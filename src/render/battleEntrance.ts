@@ -17,7 +17,7 @@
  */
 
 import { VIEWPORT, createVisualRng, hashVisualSeed, type Point2D } from './coords';
-import { PALETTE, hexToRgb, type RgbTuple } from './palette';
+import { PALETTE, withAlpha } from './palette';
 
 export const BATTLE_ENTRANCE_MS = {
   normalTotal: 1020,
@@ -207,25 +207,6 @@ const MODE_TIMINGS: Readonly<Record<BattleEntranceMode, ModeTimings>> = {
   },
 };
 
-// Pre-decoded RGB tuples from locked PALETTE tokens so per-frame rgba formatting allocates zero objects.
-const RGB_BG_ABYSS: RgbTuple = hexToRgb(PALETTE.bgAbyss);
-const RGB_INK_DEEP: RgbTuple = hexToRgb(PALETTE.inkDeep);
-const RGB_INK_WASH: RgbTuple = hexToRgb(PALETTE.inkWash);
-const RGB_JADE_DARK: RgbTuple = hexToRgb(PALETTE.jadeDark);
-const RGB_JADE_MID: RgbTuple = hexToRgb(PALETTE.jadeMid);
-const RGB_JADE_BRIGHT: RgbTuple = hexToRgb(PALETTE.jadeBright);
-const RGB_AMBER_PRIMARY: RgbTuple = hexToRgb(PALETTE.amberPrimary);
-const RGB_AMBER_BRIGHT: RgbTuple = hexToRgb(PALETTE.amberBright);
-const RGB_CLAN_EMBER: RgbTuple = hexToRgb(PALETTE.clanEmber);
-const RGB_EL_FIRE: RgbTuple = hexToRgb(PALETTE.elFire);
-const RGB_DANGER_CORAL: RgbTuple = hexToRgb(PALETTE.dangerCoral);
-const RGB_TEXT_MUTED: RgbTuple = hexToRgb(PALETTE.textMuted);
-
-function rgba(rgb: RgbTuple, alpha: number): string {
-  const a = clamp(alpha, 0, 1);
-  return `rgba(${rgb.r}, ${rgb.g}, ${rgb.b}, ${a.toFixed(3)})`;
-}
-
 const MAX_CACHED_BANNER_GRADIENTS_PER_CTX = 32;
 const bannerGradientCacheByCtx = new WeakMap<
   CanvasRenderingContext2D,
@@ -248,8 +229,8 @@ function getCachedBannerBgGradient(
     return existing;
   }
   const grad = ctx.createLinearGradient(0, -qHalfH, 0, qHalfH);
-  grad.addColorStop(0, rgba(RGB_INK_DEEP, 0.96));
-  grad.addColorStop(1, rgba(RGB_BG_ABYSS, 0.94));
+  grad.addColorStop(0, withAlpha(PALETTE.inkDeep, 0.96));
+  grad.addColorStop(1, withAlpha(PALETTE.bgAbyss, 0.94));
   if (cache.size >= MAX_CACHED_BANNER_GRADIENTS_PER_CTX) {
     cache.clear();
   }
@@ -661,7 +642,9 @@ export class BattleEntranceDirector {
 
     const rimColor = isBoss ? PALETTE.dangerCoral : PALETTE.amberBright;
     const accentColor = isBoss ? PALETTE.amberPrimary : PALETTE.foeOchre;
-    const innerLineColor = isBoss ? rgba(RGB_AMBER_BRIGHT, 0.8) : rgba(RGB_JADE_MID, 0.7);
+    const innerLineColor = isBoss
+      ? withAlpha(PALETTE.amberBright, 0.8)
+      : withAlpha(PALETTE.jadeMid, 0.7);
 
     ctx.save();
     try {
@@ -675,7 +658,9 @@ export class BattleEntranceDirector {
         const ringR = baseR * (1.02 + 0.82 * easeOutCubic(p));
         ctx.beginPath();
         traceDiamond(ctx, 0, 0, ringR, ringR);
-        ctx.strokeStyle = isBoss ? rgba(RGB_DANGER_CORAL, ringAlpha) : rgba(RGB_AMBER_PRIMARY, ringAlpha);
+        ctx.strokeStyle = isBoss
+          ? withAlpha(PALETTE.dangerCoral, ringAlpha)
+          : withAlpha(PALETTE.amberPrimary, ringAlpha);
         ctx.lineWidth = isBoss ? 2.2 : 1.6;
         ctx.stroke();
       }
@@ -717,7 +702,7 @@ export class BattleEntranceDirector {
       // 3. Drop shadow + carved dark-ink seal diamond body
       ctx.beginPath();
       traceDiamond(ctx, 0, 2.5, baseR * 1.03, baseR * 1.03);
-      ctx.fillStyle = rgba(RGB_BG_ABYSS, 0.72);
+      ctx.fillStyle = withAlpha(PALETTE.bgAbyss, 0.72);
       ctx.fill();
 
       ctx.beginPath();
@@ -1254,7 +1239,7 @@ export class BattleEntranceDirector {
           ctx.lineTo(p3x + glintInset, yStep3);
           ctx.lineTo(p4x + glintInset, yStep4);
           ctx.lineTo(p5x + glintInset, y1);
-          ctx.strokeStyle = rgba(RGB_INK_WASH, 0.45);
+          ctx.strokeStyle = withAlpha(PALETTE.inkWash, 0.45);
           ctx.lineWidth = 4.5;
           ctx.lineJoin = 'miter';
           ctx.stroke();
@@ -1268,10 +1253,10 @@ export class BattleEntranceDirector {
           ctx.lineTo(p5x, y1);
           ctx.strokeStyle =
             band.rimTone === 2
-              ? rgba(RGB_DANGER_CORAL, 0.76)
+              ? withAlpha(PALETTE.dangerCoral, 0.76)
               : band.rimTone === 0
-                ? rgba(RGB_AMBER_PRIMARY, 0.72)
-                : rgba(RGB_JADE_DARK, 0.85);
+                ? withAlpha(PALETTE.amberPrimary, 0.72)
+                : withAlpha(PALETTE.jadeDark, 0.85);
           ctx.lineWidth = band.rimTone === 2 ? 2.4 : 2.0;
           ctx.stroke();
         }
@@ -1282,15 +1267,15 @@ export class BattleEntranceDirector {
       if (seamProximity > 0.02) {
         const seamY = height * 0.5;
         ctx.strokeStyle = this.isBoss
-          ? rgba(RGB_DANGER_CORAL, seamProximity * 0.32)
-          : rgba(RGB_AMBER_PRIMARY, seamProximity * 0.26);
+          ? withAlpha(PALETTE.dangerCoral, seamProximity * 0.32)
+          : withAlpha(PALETTE.amberPrimary, seamProximity * 0.26);
         ctx.lineWidth = 1.6;
         ctx.beginPath();
         ctx.moveTo(width * 0.12, seamY - 14);
         ctx.lineTo(width * 0.88, seamY - 14);
         ctx.stroke();
 
-        ctx.strokeStyle = rgba(RGB_JADE_MID, seamProximity * 0.24);
+        ctx.strokeStyle = withAlpha(PALETTE.jadeMid, seamProximity * 0.24);
         ctx.lineWidth = 1.2;
         ctx.beginPath();
         ctx.moveTo(width * 0.18, seamY + 14);
@@ -1324,23 +1309,23 @@ export class BattleEntranceDirector {
           const rx = mote.size * mote.stretch;
           const ry = mote.size * 0.65;
 
-          const rgb =
+          const moteHex =
             mote.toneIndex === 0
-              ? RGB_AMBER_BRIGHT
+              ? PALETTE.amberBright
               : mote.toneIndex === 1
                 ? this.isBoss
-                  ? RGB_EL_FIRE
-                  : RGB_CLAN_EMBER
+                  ? PALETTE.elFire
+                  : PALETTE.clanEmber
                 : mote.toneIndex === 3
-                  ? RGB_JADE_BRIGHT
-                  : RGB_TEXT_MUTED;
+                  ? PALETTE.jadeBright
+                  : PALETTE.textMuted;
 
           ctx.save();
           ctx.translate(mx, my);
           ctx.rotate(rot);
           ctx.beginPath();
           traceDiamond(ctx, 0, 0, rx, ry);
-          ctx.fillStyle = rgba(rgb, alpha);
+          ctx.fillStyle = withAlpha(moteHex, alpha);
           ctx.fill();
           ctx.restore();
         }
@@ -1480,7 +1465,7 @@ export class BattleEntranceDirector {
       const chamfer = 12;
       ctx.beginPath();
       traceChamferedRect(ctx, -halfW - 3, -halfH + 2, tabletW + 6, tabletH + 4, chamfer + 1);
-      ctx.fillStyle = rgba(RGB_BG_ABYSS, 0.72);
+      ctx.fillStyle = withAlpha(PALETTE.bgAbyss, 0.72);
       ctx.fill();
 
       ctx.beginPath();
@@ -1488,7 +1473,7 @@ export class BattleEntranceDirector {
       if (typeof ctx.createLinearGradient === 'function') {
         ctx.fillStyle = getCachedBannerBgGradient(ctx, halfH);
       } else {
-        ctx.fillStyle = rgba(RGB_BG_ABYSS, 0.94);
+        ctx.fillStyle = withAlpha(PALETTE.bgAbyss, 0.94);
       }
       ctx.fill();
 
@@ -1501,7 +1486,9 @@ export class BattleEntranceDirector {
       // Recessed inner jade / gold hairline
       ctx.beginPath();
       traceChamferedRect(ctx, -halfW + 4, -halfH + 4, tabletW - 8, tabletH - 8, Math.max(4, chamfer - 3));
-      ctx.strokeStyle = isBoss ? rgba(RGB_AMBER_BRIGHT, 0.78) : rgba(RGB_JADE_MID, 0.74);
+      ctx.strokeStyle = isBoss
+        ? withAlpha(PALETTE.amberBright, 0.78)
+        : withAlpha(PALETTE.jadeMid, 0.74);
       ctx.lineWidth = 1.1;
       ctx.stroke();
 
@@ -1527,7 +1514,9 @@ export class BattleEntranceDirector {
         ctx.beginPath();
         ctx.moveTo(-ruleHalfW, 6);
         ctx.lineTo(ruleHalfW, 6);
-        ctx.strokeStyle = isBoss ? rgba(RGB_DANGER_CORAL, 0.55) : rgba(RGB_JADE_MID, 0.55);
+        ctx.strokeStyle = isBoss
+          ? withAlpha(PALETTE.dangerCoral, 0.55)
+          : withAlpha(PALETTE.jadeMid, 0.55);
         ctx.lineWidth = 1.0;
         ctx.stroke();
 

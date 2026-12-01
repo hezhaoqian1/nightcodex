@@ -565,6 +565,16 @@
   padding-top: 2px;
 }
 
+.nc-minimap-legend--dense {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  column-gap: 4px;
+}
+
+.nc-minimap-legend--dense .nc-legend-item {
+  gap: 2px;
+  white-space: nowrap;
+}
+
 .nc-legend-item {
   display: inline-flex;
   align-items: center;
@@ -656,6 +666,60 @@
   background: rgba(35, 78, 82, 0.56);
   box-shadow: 0 0 6px rgba(122, 212, 200, 0.28);
   color: var(--nc-jade-bright);
+}
+
+.nc-floor-chip--theme {
+  font-weight: 600;
+}
+
+.nc-floor-chip--theme-neutral {
+  border-style: solid;
+  border-color: var(--nc-border-strong);
+  background: var(--nc-ink-deep);
+  color: var(--nc-text-primary);
+}
+
+.nc-floor-chip--theme-mist {
+  border-style: dotted;
+  border-color: var(--nc-el-water);
+  background: rgba(109, 186, 224, 0.14);
+  color: var(--nc-text-primary);
+}
+
+.nc-floor-chip--theme-lantern {
+  border-style: solid;
+  border-color: var(--nc-amber-primary);
+  background: rgba(226, 164, 79, 0.16);
+  color: var(--nc-amber-bright);
+}
+
+.nc-floor-chip--theme-tide-calm {
+  border-style: solid;
+  border-color: var(--nc-ally-teal);
+  background: rgba(35, 78, 82, 0.42);
+  color: var(--nc-jade-bright);
+}
+
+.nc-floor-chip--theme-tide-warning {
+  border-style: dashed;
+  border-color: var(--nc-amber-primary);
+  background: rgba(226, 164, 79, 0.18);
+  color: var(--nc-amber-bright);
+}
+
+.nc-floor-chip--theme-tide-surge {
+  border-style: dashed;
+  border-color: var(--nc-danger-coral);
+  background: rgba(42, 20, 28, 0.56);
+  color: var(--nc-text-primary);
+}
+
+.nc-floor-chip--theme-echo {
+  border-style: solid;
+  border-color: var(--nc-weakness-violet);
+  background: rgba(183, 154, 232, 0.14);
+  box-shadow: inset 0 0 0 1px rgba(183, 154, 232, 0.36);
+  color: var(--nc-text-primary);
 }
 
 /* ---------- Bottom Region: Contextual Binding Bar + Permanent Dock ---------- */
@@ -1043,9 +1107,33 @@
 }
 
 .nc-condition-pill--unmet {
-  background: rgba(230, 141, 128, 0.14);
+  background: rgba(42, 20, 28, 0.82);
   border: 1px dashed var(--nc-danger-coral);
-  color: var(--nc-danger-coral);
+  color: var(--nc-text-primary);
+}
+
+.nc-pact-hint-strip {
+  display: block;
+  min-width: 0;
+  max-width: 100%;
+  padding: 2px 8px;
+  border-radius: var(--nc-radius);
+  border: 1px solid var(--nc-amber-primary);
+  background: rgba(226, 164, 79, 0.14);
+  color: var(--nc-amber-bright);
+  font-size: var(--nc-fs-xs);
+  font-weight: 600;
+  line-height: 1.3;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.nc-pact-hint-strip--caution {
+  border-style: dashed;
+  border-color: var(--nc-danger-coral);
+  background: rgba(42, 20, 28, 0.72);
+  color: var(--nc-text-primary);
 }
 
 /* ---------- Bottom Dock: Party Strip + Relic Bar ---------- */
@@ -4612,8 +4700,31 @@
     letter-spacing: -0.02em;
   }
 
+  .nc-pact-hint-strip {
+    padding: 1px 7px;
+    line-height: 1.22;
+  }
+
+  .nc-binding-bar {
+    padding: 5px 10px;
+    gap: 3px;
+  }
+
+  .nc-binding-factors {
+    gap: 3px;
+  }
+
+  .nc-factor-chip {
+    padding: 1px 5px;
+  }
+
   .nc-bottom-region {
     gap: 12px;
+  }
+
+  /* R49 P1-3: tighten 720p bottom-region gap to 8px so .nc-binding-bar clears allyFront telemetry ribbon (>= 426px) */
+  .nc-hud > .nc-bottom-region {
+    gap: 8px;
   }
 
   .nc-party-slot {
@@ -5407,6 +5518,20 @@
     padding-top: 1px;
   }
 
+  .nc-minimap-legend--dense {
+    column-gap: 2px;
+  }
+
+  .nc-minimap-legend--dense .nc-legend-item {
+    gap: 1px;
+    letter-spacing: -0.02em;
+  }
+
+  .nc-minimap-legend--dense .nc-legend-canvas {
+    width: 10px;
+    height: 10px;
+  }
+
   .nc-floor-telemetry {
     gap: 2px 2px;
     padding-top: 3px;
@@ -5419,6 +5544,11 @@
 }
 
 @media (max-height: 660px) {
+  .nc-pact-hint-strip {
+    padding: 1px 6px;
+    line-height: 1.18;
+  }
+
   .nc-binding-bar[hidden] + .nc-bottom-dock .nc-relic-popover {
     max-height: 176px;
   }
@@ -6556,19 +6686,37 @@
 }
 
 .nc-basecamp-loadout-detail {
-  padding: 3px 7px;
+  padding: 4px 8px;
   border-radius: var(--nc-radius);
   background: var(--nc-ink-deep);
   border: 1px solid var(--nc-border-strong);
   border-left: 2px solid var(--nc-ally-teal);
   font-size: var(--nc-fs-xs);
   color: var(--nc-text-secondary);
-  line-height: 1.3;
-  display: -webkit-box;
-  -webkit-line-clamp: 2;
-  line-clamp: 2;
-  -webkit-box-orient: vertical;
-  overflow: hidden;
+  line-height: 1.32;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  overflow: visible;
+  white-space: normal;
+}
+
+.nc-basecamp-loadout-detail-line {
+  display: block;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.nc-basecamp-loadout-detail-line--summary {
+  color: var(--nc-text-primary);
+}
+
+.nc-basecamp-loadout-detail-line--upside {
+  color: var(--nc-jade-bright);
+}
+
+.nc-basecamp-loadout-detail-line--downside {
+  color: var(--nc-danger-coral);
 }
 
 .nc-basecamp-loadout-detail--locked {
@@ -7097,8 +7245,25 @@
 
 /* Base Camp Responsive Proportions: 1280x720 Desktop Height */
 @media (max-width: 1600px) and (max-height: 780px) {
+  .nc-basecamp-harvest {
+    padding: 4px 14px;
+    gap: 3px;
+  }
+
+  .nc-basecamp-harvest-card {
+    padding: 2px 9px 2px 6px;
+    gap: 7px;
+  }
+
+  .nc-basecamp-harvest-portrait {
+    width: 30px !important;
+    height: 30px !important;
+  }
+
   .nc-basecamp-unlock-pill {
     max-width: 390px;
+    padding: 2px 8px;
+    line-height: 1.25;
     overflow: hidden;
     text-overflow: ellipsis;
   }
@@ -7118,6 +7283,8 @@
     flex: 0 0 376px;
     width: 376px;
     gap: 3px;
+    padding-bottom: 4px;
+    scroll-padding-bottom: 52px;
   }
 
   .nc-basecamp-squad-slots {
@@ -7130,6 +7297,7 @@
   }
 
   .nc-basecamp-slot--filled {
+    padding: 2px 8px;
     gap: 1px 6px;
   }
 
@@ -7138,20 +7306,79 @@
     height: 32px !important;
   }
 
+  .nc-basecamp-slot--filled .nc-basecamp-slot-portrait {
+    width: 28px !important;
+    height: 28px !important;
+  }
+
+  .nc-basecamp-slot-badge {
+    padding: 0 5px;
+    line-height: 1.2;
+  }
+
+  .nc-basecamp-promote-btn,
+  .nc-basecamp-remove-btn {
+    min-height: 20px;
+    padding: 0 6px;
+    line-height: 1.15;
+  }
+
   .nc-basecamp-slot-info {
     flex-flow: row wrap;
     align-items: center;
-    gap: 2px 6px;
+    gap: 1px 6px;
   }
 
   .nc-basecamp-stat-row {
     flex: 1 0 100%;
   }
 
+  .nc-basecamp-synergy {
+    padding: 2px 8px;
+    line-height: 1.24;
+  }
+
+  .nc-basecamp-loadout-section {
+    gap: 2px;
+    padding-top: 3px;
+  }
+
+  .nc-basecamp-loadout-chips {
+    gap: 2px 4px;
+  }
+
+  .nc-basecamp-loadout-chip {
+    min-height: 20px;
+    padding: 0 6px;
+    line-height: 1.2;
+  }
+
   .nc-basecamp-loadout-detail {
     -webkit-line-clamp: 2;
     line-clamp: 2;
     white-space: normal;
+  }
+
+  /* R49 P1-2 + R50 Finding 4: structured multi-line loadout detail renders full upside/downside numbers with zero clamping at 1280x720 */
+  .nc-basecamp-loadout-detail.nc-basecamp-loadout-detail--structured {
+    display: flex;
+    flex-direction: column;
+    padding: 3px 7px;
+    line-height: 1.24;
+    gap: 1px;
+    -webkit-line-clamp: unset;
+    line-clamp: none;
+    overflow: visible;
+    white-space: normal;
+  }
+
+  .nc-basecamp-embark-bar {
+    padding: 5px 0;
+  }
+
+  .nc-basecamp-start-btn,
+  .nc-basecamp-reset-btn {
+    min-height: 32px;
   }
 }
 
@@ -7274,11 +7501,17 @@
   }
 
   .nc-basecamp-loadout-detail {
-    padding: 2px 7px;
-    line-height: 1.22;
-    -webkit-line-clamp: 2;
-    line-clamp: 2;
+    padding: 3px 7px;
+    line-height: 1.24;
     white-space: normal;
+    overflow: visible;
+  }
+
+  .nc-basecamp-loadout-detail.nc-basecamp-loadout-detail--structured {
+    gap: 1px;
+    -webkit-line-clamp: unset;
+    line-clamp: none;
+    overflow: visible;
   }
 
   .nc-basecamp-embark-bar {
@@ -7434,11 +7667,26 @@
 }
 
 @media (max-width: 1220px) {
+  .nc-binding-factors {
+    gap: 3px;
+  }
+
+  .nc-factor-chip {
+    padding: 1px 5px;
+  }
+
   .nc-skill-popover {
     left: 0;
     right: auto;
     bottom: calc(100% + 8px);
     width: min(458px, 100%);
+  }
+
+  /* R49 P1-3: anchor popover right-aligned clear of front-ally stage left band */
+  .nc-binding-bar > .nc-skill-popover {
+    left: auto;
+    right: 0;
+    max-width: min(380px, 56vw);
   }
 }
 
@@ -7453,8 +7701,32 @@
     width: 148px;
   }
 
+  .nc-whisper-bar {
+    white-space: normal;
+    line-height: 1.3;
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+  }
+
   .nc-minimap-panel {
     width: 170px;
+  }
+
+  .nc-minimap-legend--dense {
+    column-gap: 2px;
+  }
+
+  .nc-minimap-legend--dense .nc-legend-item {
+    gap: 1px;
+    letter-spacing: -0.02em;
+  }
+
+  .nc-minimap-legend--dense .nc-legend-canvas {
+    width: 10px;
+    height: 10px;
   }
 
   .nc-skill-popover {
@@ -7473,6 +7745,22 @@
   .nc-binding-bar {
     padding: 4px 8px;
     gap: 3px;
+  }
+
+  .nc-binding-bottom {
+    gap: 4px;
+  }
+
+  .nc-binding-factors {
+    gap: 3px;
+  }
+
+  .nc-factor-chip {
+    padding: 1px 5px;
+  }
+
+  .nc-condition-pill {
+    padding: 1px 6px;
   }
 
   .nc-party-slot {
@@ -7542,13 +7830,37 @@
   }
 }
 
+/* R49 P1-3: at 1024x640 (961-1120px), dock .nc-skill-popover in the open 324px right bay beside 668px .nc-binding-bar, 100% clear of allyFront (X=275..585, Y=230..365) */
+@media (min-width: 961px) and (max-width: 1120px) {
+  .nc-binding-bar > .nc-skill-popover {
+    left: calc(100% + 8px);
+    right: auto;
+    bottom: 0;
+    width: min(324px, calc(100vw - 700px));
+    max-width: min(380px, 56vw);
+  }
+}
+
 @media (max-height: 680px) {
   .nc-relic-popover {
     max-height: 122px;
   }
 
   .nc-binding-bar[hidden] + .nc-bottom-dock .nc-relic-popover {
-    max-height: 176px;
+    max-height: 150px;
+  }
+}
+
+@media (max-height: 660px) {
+  .nc-binding-bar[hidden] + .nc-bottom-dock .nc-relic-popover {
+    max-height: 150px;
+  }
+
+  .nc-basecamp-loadout-detail.nc-basecamp-loadout-detail--structured {
+    max-height: 72px;
+    overflow-y: auto;
+    scrollbar-width: thin;
+    scrollbar-color: var(--nc-border-strong) var(--nc-ink-deep);
   }
 }
 

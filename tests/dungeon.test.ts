@@ -469,6 +469,479 @@ describe('symmetric shadowcasting FOV & fog-of-war', () => {
     expect(refreshed.visible).toEqual(frozen.visible);
     expect(refreshed.explored).toEqual(frozen.explored);
   });
+
+  it('guards invalid grid dimensions and malformed tiles without throwing in computeVisible and updateFloorVisibility', () => {
+    const baseFloor = deepFreeze(
+      makeSyntheticFloor(
+        [
+          '#####',
+          '#...#',
+          '#####',
+        ],
+        { x: 2, y: 1 },
+        4,
+      ),
+    );
+    const expectedNumericKeys = (len: number): string[] =>
+      Array.from({ length: len }, (_, i) => String(i));
+
+    const badDims: ReadonlyArray<{ readonly width: number; readonly height: number }> = [
+      { width: Number.NaN, height: 3 },
+      { width: 5, height: Number.NaN },
+      { width: Number.NaN, height: Number.NaN },
+      { width: -4, height: 3 },
+      { width: 5, height: -4 },
+      { width: -4, height: -5 },
+      { width: 0, height: 3 },
+      { width: 5, height: 0 },
+      { width: 0, height: 0 },
+      { width: 10.5, height: 3 },
+      { width: 5, height: 8.5 },
+      { width: 2.5, height: 4 }, // fractional width with integer product 10
+      { width: Number.POSITIVE_INFINITY, height: 3 },
+      { width: 5, height: Number.POSITIVE_INFINITY },
+      { width: Number.NEGATIVE_INFINITY, height: 3 },
+      { width: 1_000_000, height: 1_000_000 },
+    ];
+
+    for (const dims of badDims) {
+      const vis = computeVisible(
+        dims.width,
+        dims.height,
+        baseFloor.tiles,
+        { x: 1, y: 1 },
+        4,
+      );
+      expect(vis).toEqual([]);
+      expect(Object.keys(vis)).toEqual([]);
+
+      const badFloor = deepFreeze({
+        ...baseFloor,
+        width: dims.width,
+        height: dims.height,
+      });
+      const updated = updateFloorVisibility(badFloor);
+      expect(updated).toBe(badFloor);
+    }
+
+    // Even when tiles.length numerically matches width * height, non-integer or negative dimensions must be rejected.
+    const matchingProductCases: ReadonlyArray<{
+      readonly width: number;
+      readonly height: number;
+      readonly tiles: readonly TileKind[];
+    }> = [
+      { width: 2.5, height: 4, tiles: new Array<TileKind>(10).fill('floor') },
+      { width: -4, height: -5, tiles: new Array<TileKind>(20).fill('floor') },
+    ];
+    for (const c of matchingProductCases) {
+      expect(computeVisible(c.width, c.height, c.tiles, { x: 1, y: 1 }, 4)).toEqual([]);
+      const badFloor = deepFreeze({
+        ...baseFloor,
+        width: c.width,
+        height: c.height,
+        tiles: c.tiles,
+      });
+      expect(updateFloorVisibility(badFloor)).toBe(badFloor);
+    }
+
+    // Malformed tiles lengths (truncated or oversized) must not throw or alias stride.
+    const badTileBuffers: ReadonlyArray<readonly TileKind[]> = [
+      [],
+      baseFloor.tiles.slice(0, 5),
+      [...baseFloor.tiles, 'wall'],
+    ];
+    for (const badTiles of badTileBuffers) {
+      const vis = computeVisible(
+        baseFloor.width,
+        baseFloor.height,
+        badTiles,
+        baseFloor.playerPos,
+        baseFloor.visionRadius,
+      );
+      expect(vis).toEqual([]);
+
+      const badTilesFloor = deepFreeze({
+        ...baseFloor,
+        tiles: badTiles,
+      });
+      expect(updateFloorVisibility(badTilesFloor)).toBe(badTilesFloor);
+    }
+
+    // Defensive explored normalization when floor.explored is shorter or longer than total.
+    const total = baseFloor.width * baseFloor.height;
+    const emptyExploredFloor = deepFreeze({
+      ...baseFloor,
+      explored: [],
+    });
+    const normalizedEmpty = updateFloorVisibility(emptyExploredFloor);
+    expect(normalizedEmpty.visible).toEqual(baseFloor.visible);
+    expect(normalizedEmpty.explored).toEqual(baseFloor.visible);
+    expect(normalizedEmpty.explored.length).toBe(total);
+    expect(Object.keys(normalizedEmpty.explored)).toEqual(expectedNumericKeys(total));
+
+    const shortExploredFloor = deepFreeze({
+      ...baseFloor,
+      visionRadius: 0,
+      explored: [true, false, true],
+    });
+    const normalizedShort = updateFloorVisibility(shortExploredFloor);
+    expect(normalizedShort.explored.length).toBe(total);
+    expect(normalizedShort.explored[0]).toBe(true);
+    expect(normalizedShort.explored[2]).toBe(true);
+    expect(normalizedShort.explored[1 * baseFloor.width + 2]).toBe(true);
+    expect(normalizedShort.explored.every((v) => typeof v === 'boolean')).toBe(true);
+    expect(Object.keys(normalizedShort.explored)).toEqual(expectedNumericKeys(total));
+
+    const longExploredFloor = deepFreeze({
+      ...baseFloor,
+      explored: new Array<boolean>(total + 10).fill(true),
+    });
+    const normalizedLong = updateFloorVisibility(longExploredFloor);
+    expect(normalizedLong.explored.length).toBe(total);
+    expect(normalizedLong.explored.every((v) => v === true)).toBe(true);
+    expect(Object.keys(normalizedLong.explored)).toEqual(expectedNumericKeys(total));
+  });
+
+  it('rejects fractional, NaN, and out-of-bounds origins without writing stray keys and handles degenerate radii deterministically', () => {
+    // 10x6 grid: origin { x: 2.5, y: 3.5 } yields 3.5 * 10 + 2.5 = 37.5 (non-integer key bug).
+    const grid10x6 = deepFreeze(
+      makeSyntheticFloor(
+        [
+          '##########',
+          '#........#',
+          '#........#',
+          '#........#',
+          '#........#',
+          '##########',
+        ],
+        { x: 2, y: 2 },
+        5,
+      ),
+    );
+    const total60 = grid10x6.width * grid10x6.height;
+    const expectedKeys60 = Array.from({ length: total60 }, (_, i) => String(i));
+
+    const badOrigins: readonly Point[] = [
+      { x: 2.5, y: 3.5 },
+      { x: 2.5, y: 2 },
+      { x: 2, y: 3.5 },
+      { x: Number.NaN, y: 2 },
+      { x: 2, y: Number.NaN },
+      { x: Number.NaN, y: Number.NaN },
+      { x: Number.POSITIVE_INFINITY, y: 2 },
+      { x: 2, y: Number.NEGATIVE_INFINITY },
+      { x: -1, y: 2 },
+      { x: 10, y: 2 },
+      { x: 2, y: -1 },
+      { x: 2, y: 6 },
+    ];
+
+    for (const origin of badOrigins) {
+      const vis = computeVisible(
+        grid10x6.width,
+        grid10x6.height,
+        grid10x6.tiles,
+        origin,
+        5,
+      );
+      expect(vis.length).toBe(total60);
+      expect(vis.every((v) => v === false)).toBe(true);
+      expect(Object.keys(vis)).toEqual(expectedKeys60);
+
+      const updated = updateFloorVisibility(
+        deepFreeze({
+          ...grid10x6,
+          playerPos: origin,
+        }),
+      );
+      expect(updated.visible.length).toBe(total60);
+      expect(updated.visible.every((v) => v === false)).toBe(true);
+      expect(Object.keys(updated.visible)).toEqual(expectedKeys60);
+      expect(updated.explored).toEqual(grid10x6.explored);
+      expect(Object.keys(updated.explored)).toEqual(expectedKeys60);
+    }
+
+    // Odd-width 11x5 grid: { x: 1.5, y: 1.5 } aliases exact integer index 1.5 * 11 + 1.5 = 18.
+    const grid11x5 = deepFreeze(
+      makeSyntheticFloor(
+        [
+          '###########',
+          '#.........#',
+          '#.........#',
+          '#.........#',
+          '###########',
+        ],
+        { x: 2, y: 2 },
+        5,
+      ),
+    );
+    const total55 = grid11x5.width * grid11x5.height;
+    const expectedKeys55 = Array.from({ length: total55 }, (_, i) => String(i));
+    const aliased = computeVisible(
+      grid11x5.width,
+      grid11x5.height,
+      grid11x5.tiles,
+      { x: 1.5, y: 1.5 },
+      5,
+    );
+    expect(aliased.length).toBe(total55);
+    expect(aliased.every((v) => v === false)).toBe(true);
+    expect(Object.keys(aliased)).toEqual(expectedKeys55);
+
+    // Radius edge cases (NaN / -1 / 0 / -Infinity / fractional / +Infinity).
+    const originIdx = 2 * grid10x6.width + 2;
+    for (const r of [Number.NaN, -1, -0.5, 0, 0.9, Number.NEGATIVE_INFINITY]) {
+      const vis = computeVisible(
+        grid10x6.width,
+        grid10x6.height,
+        grid10x6.tiles,
+        { x: 2, y: 2 },
+        r,
+      );
+      expect(vis.length).toBe(total60);
+      expect(vis.filter(Boolean).length).toBe(1);
+      expect(vis[originIdx]).toBe(true);
+      expect(Object.keys(vis)).toEqual(expectedKeys60);
+    }
+
+    // Invalid origin combined with NaN / negative / 0 radius still yields all-false cleanly.
+    for (const r of [Number.NaN, -1, 0]) {
+      const vis = computeVisible(
+        grid10x6.width,
+        grid10x6.height,
+        grid10x6.tiles,
+        { x: 2.5, y: 3.5 },
+        r,
+      );
+      expect(vis.length).toBe(total60);
+      expect(vis.every((v) => v === false)).toBe(true);
+      expect(Object.keys(vis)).toEqual(expectedKeys60);
+    }
+
+    // Fractional positive radius floors cleanly; +Infinity clamps safely to full grid LOS.
+    expect(
+      computeVisible(grid10x6.width, grid10x6.height, grid10x6.tiles, { x: 2, y: 2 }, 2.7),
+    ).toEqual(
+      computeVisible(grid10x6.width, grid10x6.height, grid10x6.tiles, { x: 2, y: 2 }, 2),
+    );
+    expect(
+      computeVisible(
+        grid10x6.width,
+        grid10x6.height,
+        grid10x6.tiles,
+        { x: 2, y: 2 },
+        Number.POSITIVE_INFINITY,
+      ),
+    ).toEqual(
+      computeVisible(
+        grid10x6.width,
+        grid10x6.height,
+        grid10x6.tiles,
+        { x: 2, y: 2 },
+        grid10x6.width + grid10x6.height,
+      ),
+    );
+  });
+
+  it('handles runtime-corrupted floor, tiles, origin, radius, explored, null/sparse tiles, -0 origin, and 1x1 grids safely', () => {
+    const baseFloor = deepFreeze(
+      makeSyntheticFloor(
+        [
+          '#####',
+          '#...#',
+          '#####',
+        ],
+        { x: 2, y: 1 },
+        4,
+      ),
+    );
+    const total15 = baseFloor.width * baseFloor.height;
+    const expectedKeys15 = Array.from({ length: total15 }, (_, i) => String(i));
+
+    // Null, undefined, and array-shaped floor arguments must not throw in updateFloorVisibility.
+    const nullFloor = null as unknown as DungeonFloor;
+    const undefinedFloor = undefined as unknown as DungeonFloor;
+    const arrayFloor = Object.assign([], {
+      width: baseFloor.width,
+      height: baseFloor.height,
+      tiles: baseFloor.tiles,
+      playerPos: baseFloor.playerPos,
+      visionRadius: baseFloor.visionRadius,
+      visible: baseFloor.visible,
+      explored: baseFloor.explored,
+    }) as unknown as DungeonFloor;
+    expect(updateFloorVisibility(nullFloor)).toBe(nullFloor);
+    expect(updateFloorVisibility(undefinedFloor)).toBe(undefinedFloor);
+    expect(updateFloorVisibility(arrayFloor)).toBe(arrayFloor);
+
+    // Non-array runtime tiles (null, undefined, array-like object, string of matching length) return [].
+    const nonArrayTiles: readonly unknown[] = [
+      null,
+      undefined,
+      { length: total15 },
+      'f'.repeat(total15),
+    ];
+    for (const badTiles of nonArrayTiles) {
+      expect(
+        computeVisible(
+          baseFloor.width,
+          baseFloor.height,
+          badTiles as readonly TileKind[],
+          baseFloor.playerPos,
+          baseFloor.visionRadius,
+        ),
+      ).toEqual([]);
+      const badFloor = {
+        ...baseFloor,
+        tiles: badTiles as readonly TileKind[],
+      };
+      expect(updateFloorVisibility(badFloor)).toBe(badFloor);
+    }
+
+    // Null, undefined, primitive, and array-with-patched-x/y origins return all-false without stray keys.
+    const badRuntimeOrigins: readonly unknown[] = [
+      null,
+      undefined,
+      42,
+      '2,1',
+      [2, 1],
+      Object.assign([], { x: 2, y: 1 }),
+    ];
+    for (const badOrigin of badRuntimeOrigins) {
+      const vis = computeVisible(
+        baseFloor.width,
+        baseFloor.height,
+        baseFloor.tiles,
+        badOrigin as Point,
+        baseFloor.visionRadius,
+      );
+      expect(vis.length).toBe(total15);
+      expect(vis.every((v) => v === false)).toBe(true);
+      expect(Object.keys(vis)).toEqual(expectedKeys15);
+    }
+
+    // Negative zero origin {-0, -0} normalizes cleanly to {0, 0} without a "-0" key.
+    const negZeroVis = computeVisible(
+      baseFloor.width,
+      baseFloor.height,
+      baseFloor.tiles,
+      { x: -0, y: -0 },
+      4,
+    );
+    const posZeroVis = computeVisible(
+      baseFloor.width,
+      baseFloor.height,
+      baseFloor.tiles,
+      { x: 0, y: 0 },
+      4,
+    );
+    expect(negZeroVis).toEqual(posZeroVis);
+    expect(Object.keys(negZeroVis)).toEqual(expectedKeys15);
+    expect(Object.prototype.hasOwnProperty.call(negZeroVis, '-0')).toBe(false);
+
+    // Null and sparse (hole) tile entries are treated as opaque walls consistently with tileAt/isWalkable.
+    const nullTileRow: readonly TileKind[] = [
+      'floor',
+      'floor',
+      null as unknown as TileKind,
+      'floor',
+      'floor',
+    ];
+    const sparseTileRow: TileKind[] = ['floor', 'floor', 'floor', 'floor', 'floor'];
+    delete sparseTileRow[2];
+    expect(computeVisible(5, 1, nullTileRow, { x: 0, y: 0 }, 5)).toEqual([
+      true,
+      true,
+      true,
+      false,
+      false,
+    ]);
+    expect(computeVisible(5, 1, sparseTileRow, { x: 0, y: 0 }, 5)).toEqual([
+      true,
+      true,
+      true,
+      false,
+      false,
+    ]);
+
+    // Non-number runtime radii and -0 behave deterministically (clamped to 0 -> origin only).
+    const centerIdx = 1 * baseFloor.width + 2;
+    for (const badRadius of [undefined, null, '5', -0] as readonly unknown[]) {
+      const vis = computeVisible(
+        baseFloor.width,
+        baseFloor.height,
+        baseFloor.tiles,
+        { x: 2, y: 1 },
+        badRadius as number,
+      );
+      expect(vis.length).toBe(total15);
+      expect(vis.filter(Boolean).length).toBe(1);
+      expect(vis[centerIdx]).toBe(true);
+      expect(Object.keys(vis)).toEqual(expectedKeys15);
+    }
+
+    // Degenerate floor.visionRadius in updateFloorVisibility does not throw and preserves explored memory.
+    for (const r of [Number.NaN, -1, 0]) {
+      const updated = updateFloorVisibility(
+        deepFreeze({
+          ...baseFloor,
+          visionRadius: r,
+        }),
+      );
+      expect(updated.visible.filter(Boolean).length).toBe(1);
+      expect(updated.visible[centerIdx]).toBe(true);
+      expect(updated.explored).toEqual(baseFloor.explored);
+    }
+
+    // Corrupted floor.explored (null, undefined, sparse, truthy non-booleans, stray keys) normalizes strictly.
+    for (const badExplored of [null, undefined, { length: total15, 0: true }] as readonly unknown[]) {
+      const updated = updateFloorVisibility({
+        ...baseFloor,
+        visionRadius: 0,
+        explored: badExplored as readonly boolean[],
+      });
+      expect(updated.explored.length).toBe(total15);
+      expect(updated.explored.filter(Boolean).length).toBe(1);
+      expect(updated.explored[centerIdx]).toBe(true);
+      expect(Object.keys(updated.explored)).toEqual(expectedKeys15);
+    }
+
+    const sparseExplored = new Array<boolean>(total15);
+    sparseExplored[0] = true;
+    const fromSparse = updateFloorVisibility({
+      ...baseFloor,
+      visionRadius: 0,
+      explored: sparseExplored,
+    });
+    expect(fromSparse.explored.length).toBe(total15);
+    expect(fromSparse.explored[0]).toBe(true);
+    expect(fromSparse.explored[centerIdx]).toBe(true);
+    expect(fromSparse.explored.filter(Boolean).length).toBe(2);
+    expect(fromSparse.explored.every((v) => typeof v === 'boolean')).toBe(true);
+    expect(Object.keys(fromSparse.explored)).toEqual(expectedKeys15);
+
+    const pollutedExplored = [1, 'yes', {}, [], true, false] as unknown as boolean[];
+    (pollutedExplored as unknown as Record<string, unknown>)['37.5'] = true;
+    const fromPolluted = updateFloorVisibility({
+      ...baseFloor,
+      visionRadius: 0,
+      explored: pollutedExplored,
+    });
+    expect(fromPolluted.explored.length).toBe(total15);
+    expect(fromPolluted.explored[0]).toBe(false);
+    expect(fromPolluted.explored[1]).toBe(false);
+    expect(fromPolluted.explored[2]).toBe(false);
+    expect(fromPolluted.explored[3]).toBe(false);
+    expect(fromPolluted.explored[4]).toBe(true);
+    expect(fromPolluted.explored[centerIdx]).toBe(true);
+    expect(fromPolluted.explored.filter(Boolean).length).toBe(2);
+    expect(fromPolluted.explored.every((v) => typeof v === 'boolean')).toBe(true);
+    expect(Object.keys(fromPolluted.explored)).toEqual(expectedKeys15);
+
+    // Minimal valid 1x1 grid boundary (both walkable floor and opaque wall).
+    expect(computeVisible(1, 1, ['floor'], { x: 0, y: 0 }, 6)).toEqual([true]);
+    expect(computeVisible(1, 1, ['wall'], { x: 0, y: 0 }, 6)).toEqual([true]);
+  });
 });
 
 describe('grid movement & interactions', () => {

@@ -154,6 +154,7 @@ export interface BindingFactorBreakdown {
   readonly sameClanCount: number;
   readonly sameClanBonusPct: number;
   readonly hostilityPenaltyPct: number;
+  readonly relicAffixBonusPct?: number;
 }
 
 export interface BindingTelemetryView {
@@ -175,6 +176,7 @@ export interface BindingTelemetryView {
   readonly maxAttempts?: number;
   readonly enrageStacks?: number;
   readonly effectiveHostility?: number;
+  readonly pactSetupHint?: string | null;
 }
 
 export interface MinimapCellView {
@@ -185,6 +187,7 @@ export interface MinimapCellView {
   readonly marker: RoomMarker;
   readonly hasLantern: boolean;
   readonly chasing?: boolean;
+  readonly isCorridor?: boolean;
 }
 
 export type FloorStairsStatus = 'undiscovered' | 'locked_boss' | 'unlocked';
@@ -198,6 +201,32 @@ export interface FloorTelemetryView {
   readonly discoveredActiveTraps?: number;
   readonly stairsStatus: FloorStairsStatus;
   readonly stairsLabel: string;
+}
+
+export type FloorThemeRuleId =
+  | 'standard_lantern'
+  | 'stele_mist'
+  | 'patrol_lantern'
+  | 'corrode_tide'
+  | 'bell_echo';
+
+export type FloorThemeTone =
+  | 'neutral'
+  | 'mist'
+  | 'lantern'
+  | 'tide_calm'
+  | 'tide_warning'
+  | 'tide_surge'
+  | 'echo';
+
+export interface FloorThemeView {
+  readonly ruleId: FloorThemeRuleId;
+  readonly turn: number;
+  readonly chipLabel: string;
+  readonly title: string;
+  readonly detail: string;
+  readonly tone: FloorThemeTone;
+  readonly tidePhase?: 'calm' | 'warning' | 'surge';
 }
 
 export interface DungeonView {
@@ -214,6 +243,7 @@ export interface DungeonView {
   readonly floorHostility?: number;
   readonly stairsUnlocked?: boolean;
   readonly floorTelemetry?: FloorTelemetryView;
+  readonly floorTheme?: FloorThemeView;
   readonly cells: readonly MinimapCellView[];
 }
 

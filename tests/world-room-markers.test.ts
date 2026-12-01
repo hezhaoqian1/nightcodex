@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -10,7 +11,7 @@ import {
   drawStatusGlyph,
 } from '../src/render/emblems';
 import { FLOOR_THEMES, type FloorNumber } from '../src/render/floorThemes';
-import { PALETTE, contrastRatio, hexToRgb } from '../src/render/palette';
+import { PALETTE, contrastRatio, hexToRgb, withAlpha } from '../src/render/palette';
 import {
   disposeTileCaches,
   drawDungeonTile,
@@ -143,6 +144,24 @@ interface RasterShape {
   readonly miterLimit: number;
 }
 
+interface RecordedMarkerArc {
+  readonly x: number;
+  readonly y: number;
+  readonly radius: number;
+  readonly op: 'fill' | 'stroke';
+  readonly style: string;
+}
+
+interface RecordedStrokeSegment {
+  readonly x0: number;
+  readonly y0: number;
+  readonly x1: number;
+  readonly y1: number;
+  readonly lineWidth: number;
+  readonly lineCap: string;
+  readonly strokeIndex: number;
+}
+
 interface MarkerRecordedCtx {
   readonly ctx: CanvasRenderingContext2D;
   readonly geometryOps: string[];
@@ -150,9 +169,12 @@ interface MarkerRecordedCtx {
   readonly paintColors: string[];
   readonly strokeColors: string[];
   readonly strokeLineWidths: number[];
+  readonly strokeLineCaps: string[];
   readonly fillColors: string[];
   readonly dashCalls: readonly (readonly number[])[];
   readonly strokedSubpaths: number[];
+  readonly recordedArcs: readonly RecordedMarkerArc[];
+  readonly recordedStrokeSegments: readonly RecordedStrokeSegment[];
   readonly minX: () => number;
   readonly maxX: () => number;
   readonly minY: () => number;
@@ -182,10 +204,14 @@ function createMarkerRecordingCtx(): MarkerRecordedCtx {
   const paintColors: string[] = [];
   const strokeColors: string[] = [];
   const strokeLineWidths: number[] = [];
+  const strokeLineCaps: string[] = [];
   const fillColors: string[] = [];
   const dashCalls: (readonly number[])[] = [];
   const strokedSubpaths: number[] = [];
+  const recordedArcs: RecordedMarkerArc[] = [];
+  const recordedStrokeSegments: RecordedStrokeSegment[] = [];
   const shapes: RasterShape[] = [];
+  let pendingArcs: Array<{ readonly x: number; readonly y: number; readonly radius: number }> = [];
 
   let depth = 0;
   let tx = 0;
@@ -380,6 +406,7 @@ function createMarkerRecordingCtx(): MarkerRecordedCtx {
       currentPathMoveCount = 0;
       currentSubpaths = [];
       activeSubpath = null;
+      pendingArcs = [];
       geometryOps.push('beginPath');
       coarseGeometryOps.push('beginPath');
     },
@@ -415,6 +442,7 @@ function createMarkerRecordingCtx(): MarkerRecordedCtx {
     arc(x: number, y: number, radius: number, startAngle: number, endAngle: number, ccw = false): void {
       const wx = x + tx;
       const wy = y + ty;
+      pendingArcs.push({ x: wx, y: wy, radius });
       let start = startAngle;
       let end = endAngle;
       if (!ccw) {
@@ -469,14 +497,35 @@ function createMarkerRecordingCtx(): MarkerRecordedCtx {
       coarseGeometryOps.push(`C(${Math.round(wx)},${Math.round(wy)})`);
     },
     stroke(): void {
+      const strokeIndex = strokeLineWidths.length;
       paintColors.push(currentStrokeStyle);
       strokeColors.push(currentStrokeStyle);
       strokeLineWidths.push(currentLineWidth);
+      strokeLineCaps.push(currentLineCap);
       strokedSubpaths.push(currentPathMoveCount);
+      for (const a of pendingArcs) {
+        recordedArcs.push({ ...a, op: 'stroke', style: currentStrokeStyle });
+      }
       const cloned: SubpathRecord[] = currentSubpaths.map((sp) => ({
         pts: sp.pts.slice(),
         closed: sp.closed,
       }));
+      for (const sp of cloned) {
+        const segCount = sp.pts.length < 2 ? 0 : sp.closed ? sp.pts.length : sp.pts.length - 1;
+        for (let i = 0; i < segCount; i += 1) {
+          const p0 = sp.pts[i]!;
+          const p1 = sp.pts[(i + 1) % sp.pts.length]!;
+          recordedStrokeSegments.push({
+            x0: p0.x,
+            y0: p0.y,
+            x1: p1.x,
+            y1: p1.y,
+            lineWidth: currentLineWidth,
+            lineCap: currentLineCap,
+            strokeIndex,
+          });
+        }
+      }
       expandStrokeBounds(cloned, currentLineWidth, currentLineCap, currentLineJoin, currentMiterLimit);
       shapes.push({
         type: 'stroke',
@@ -492,6 +541,9 @@ function createMarkerRecordingCtx(): MarkerRecordedCtx {
     fill(): void {
       paintColors.push(currentFillStyle);
       fillColors.push(currentFillStyle);
+      for (const a of pendingArcs) {
+        recordedArcs.push({ ...a, op: 'fill', style: currentFillStyle });
+      }
       const cloned: SubpathRecord[] = currentSubpaths.map((sp) => {
         for (const pt of sp.pts) {
           expandExactBounds(pt.x, pt.y);
@@ -540,6 +592,7 @@ function createMarkerRecordingCtx(): MarkerRecordedCtx {
       paintColors.push(currentStrokeStyle);
       strokeColors.push(currentStrokeStyle);
       strokeLineWidths.push(currentLineWidth);
+      strokeLineCaps.push('square');
       geometryOps.push(`SR(${wx0.toFixed(2)},${wy0.toFixed(2)},${w.toFixed(2)},${h.toFixed(2)})`);
       coarseGeometryOps.push(`SR(${Math.round(wx0)},${Math.round(wy0)},${Math.round(w)},${Math.round(h)})`);
     },
@@ -666,9 +719,12 @@ function createMarkerRecordingCtx(): MarkerRecordedCtx {
     paintColors,
     strokeColors,
     strokeLineWidths,
+    strokeLineCaps,
     fillColors,
     dashCalls,
     strokedSubpaths,
+    recordedArcs,
+    recordedStrokeSegments,
     minX: () => minX,
     maxX: () => maxX,
     minY: () => minY,
@@ -1770,6 +1826,817 @@ describe('RoomMarker 1-bit emblem renderer (all 11 active markers across 11/16/2
         prevExtent = ext;
       }
     }
+  });
+
+  it('keeps relic inner dot clearance >= 0.5px and color halo strictly inside the diamond across compact minimap sizes (7..11px)', () => {
+    const cx = 32;
+    const cy = 32;
+    const compactSizes = [7, 7.5, 8, 9, 9.6, 10, 10.24, 11, 11.2, 11.99] as const;
+
+    const pointToSegmentDist = (px: number, py: number, seg: RecordedStrokeSegment): number => {
+      const dx = seg.x1 - seg.x0;
+      const dy = seg.y1 - seg.y0;
+      const lenSq = dx * dx + dy * dy;
+      if (lenSq <= 1e-12) return Math.hypot(px - seg.x0, py - seg.y0);
+      const t = Math.max(0, Math.min(1, ((px - seg.x0) * dx + (py - seg.y0) * dy) / lenSq));
+      return Math.hypot(px - (seg.x0 + t * dx), py - (seg.y0 + t * dy));
+    };
+
+    const measureActualDiamondApothem = (
+      segs: readonly RecordedStrokeSegment[],
+      px: number,
+      py: number,
+      r: number,
+      label: string,
+    ): number => {
+      expect(segs, `${label} 4 diamond edges`).toHaveLength(4);
+      let minApothem = Number.POSITIVE_INFINITY;
+      for (const seg of segs) {
+        // Every diamond vertex lies on one cardinal axis at distance 0.90*r from center
+        const ax0 = Math.abs(seg.x0 - cx);
+        const ay0 = Math.abs(seg.y0 - cy);
+        expect(Math.max(ax0, ay0), `${label} vertex major axis = 0.90*r`).toBeCloseTo(0.90 * r, 6);
+        expect(Math.min(ax0, ay0), `${label} vertex minor axis = 0 (rotated diamond, not square)`).toBeCloseTo(0, 6);
+        const dist = pointToSegmentDist(px, py, seg);
+        if (dist < minApothem) minApothem = dist;
+      }
+      expect(minApothem, `${label} measured apothem matches 0.90*r/sqrt(2)`).toBeCloseTo((0.90 * r) / Math.SQRT2, 6);
+      return minApothem;
+    };
+
+    for (const size of compactSizes) {
+      const r = size * 0.42;
+      const expectedLw = Math.max(1.0, size * 0.115);
+
+      // 1. Monochrome mode: single filled dot arc only (no halo)
+      const mono = createMarkerRecordingCtx();
+      drawRoomMarker(mono.ctx, 'relic', cx, cy, size, { monochrome: true });
+      expect(mono.saveDepth(), `relic mono @${size}px saveDepth`).toBe(0);
+      expect(mono.strokeLineWidths, `relic mono @${size}px stroke count`).toHaveLength(1);
+      expect(mono.strokeLineWidths[0], `relic mono @${size}px diamond lw`).toBeCloseTo(expectedLw, 6);
+
+      const monoFillArcs = mono.recordedArcs.filter((a) => a.op === 'fill');
+      expect(monoFillArcs, `relic mono @${size}px single inner dot arc`).toHaveLength(1);
+      const monoDot = monoFillArcs[0]!;
+      const monoDotR = monoDot.radius;
+      expect(monoDot.x).toBeCloseTo(cx, 6);
+      expect(monoDot.y).toBeCloseTo(cy, 6);
+      const monoApothem = measureActualDiamondApothem(
+        mono.recordedStrokeSegments,
+        monoDot.x,
+        monoDot.y,
+        r,
+        `relic mono @${size}px`,
+      );
+      const monoInnerApothem = monoApothem - mono.strokeLineWidths[0]! * 0.5;
+      expect(monoDotR, `relic mono @${size}px visible dot floor`).toBeGreaterThanOrEqual(0.72 - 1e-9);
+      expect(
+        monoInnerApothem - monoDotR,
+        `relic mono @${size}px inner dot clearance (${(monoInnerApothem - monoDotR).toFixed(4)}px) must be >= 0.5px`,
+      ).toBeGreaterThanOrEqual(0.5);
+
+      // 2. Color mode: inner halo arc + solid dot arc, both strictly contained inside measured diamond inner apothem
+      const col = createMarkerRecordingCtx();
+      drawRoomMarker(col.ctx, 'relic', cx, cy, size);
+      expect(col.saveDepth(), `relic color @${size}px saveDepth`).toBe(0);
+      expect(col.strokeLineWidths, `relic color @${size}px stroke count`).toHaveLength(1);
+      expect(col.strokeLineWidths[0], `relic color @${size}px diamond lw`).toBeCloseTo(expectedLw, 6);
+
+      const colFillArcs = col.recordedArcs.filter((a) => a.op === 'fill');
+      expect(colFillArcs, `relic color @${size}px halo + dot arcs`).toHaveLength(2);
+      const haloArc = colFillArcs[0]!;
+      const dotArc = colFillArcs[1]!;
+      expect(haloArc.x).toBeCloseTo(cx, 6);
+      expect(haloArc.y).toBeCloseTo(cy, 6);
+      expect(dotArc.x).toBeCloseTo(cx, 6);
+      expect(dotArc.y).toBeCloseTo(cy, 6);
+      expect(haloArc.style, `relic color @${size}px halo fill style`).toBe(withAlpha(PALETTE.jadeBright, 0.28));
+      expect(dotArc.style, `relic color @${size}px dot fill style`).toBe(PALETTE.jadeBright);
+      expect(dotArc.radius, `relic color @${size}px dot matches mono dot`).toBeCloseTo(monoDotR, 6);
+
+      const colApothem = measureActualDiamondApothem(
+        col.recordedStrokeSegments,
+        dotArc.x,
+        dotArc.y,
+        r,
+        `relic color @${size}px`,
+      );
+      const colInnerApothem = colApothem - col.strokeLineWidths[0]! * 0.5;
+      const colOuterApothem = colApothem + col.strokeLineWidths[0]! * 0.5;
+      expect(
+        colInnerApothem - dotArc.radius,
+        `relic color @${size}px inner dot clearance (${(colInnerApothem - dotArc.radius).toFixed(4)}px) must be >= 0.5px`,
+      ).toBeGreaterThanOrEqual(0.5);
+      expect(
+        haloArc.radius,
+        `relic color @${size}px halo (${haloArc.radius.toFixed(4)}px) must stay <= outer diamond apothem (${colOuterApothem.toFixed(4)}px)`,
+      ).toBeLessThanOrEqual(colOuterApothem);
+      expect(
+        haloArc.radius,
+        `relic color @${size}px halo (${haloArc.radius.toFixed(4)}px) must stay cleanly <= inner diamond apothem (${colInnerApothem.toFixed(4)}px)`,
+      ).toBeLessThanOrEqual(colInnerApothem);
+      expect(col.maxStrokeExpandedExtent(cx, cy), `relic color @${size}px bounds <= ${size * 0.5}`).toBeLessThanOrEqual(
+        size * 0.5,
+      );
+    }
+
+    // Custom color override at live 7px scale keeps identical compact dot/halo radii with tinted alpha halo
+    const tinted7 = createMarkerRecordingCtx();
+    drawRoomMarker(tinted7.ctx, 'relic', cx, cy, 7, { color: PALETTE.amberBright });
+    const tintedArcs = tinted7.recordedArcs.filter((a) => a.op === 'fill');
+    expect(tintedArcs).toHaveLength(2);
+    expect(tintedArcs[0]!.style).toBe(withAlpha(PALETTE.amberBright, 0.28));
+    expect(tintedArcs[1]!.style).toBe(PALETTE.amberBright);
+    expect(tintedArcs[1]!.radius).toBeCloseTo(0.72, 6);
+    expect(tintedArcs[0]!.radius).toBeCloseTo(0.72 * 1.85, 6);
+
+    // 1-bit rasterized negative-space ring verification across all integer compact minimap scales (7..11px)
+    const relicRingChecks: readonly {
+      readonly size: number;
+      readonly litDot: readonly (readonly [number, number])[];
+      readonly openRing: readonly (readonly [number, number])[];
+      readonly maxRingCoverage: number;
+    }[] = [
+      {
+        size: 7,
+        litDot: [[3, 3]],
+        openRing: [
+          [3, 2],
+          [2, 3],
+          [4, 3],
+          [3, 4],
+        ],
+        maxRingCoverage: 0.25,
+      },
+      {
+        size: 8,
+        litDot: [
+          [3, 3],
+          [4, 3],
+          [3, 4],
+          [4, 4],
+        ],
+        openRing: [
+          [3, 2],
+          [4, 2],
+          [2, 3],
+          [5, 3],
+          [2, 4],
+          [5, 4],
+          [3, 5],
+          [4, 5],
+        ],
+        maxRingCoverage: 0.25,
+      },
+      {
+        size: 9,
+        litDot: [[4, 4]],
+        openRing: [
+          [4, 3],
+          [3, 4],
+          [5, 4],
+          [4, 5],
+          [3, 3],
+          [5, 3],
+          [3, 5],
+          [5, 5],
+        ],
+        maxRingCoverage: 0.3,
+      },
+      {
+        size: 10,
+        litDot: [
+          [4, 4],
+          [5, 4],
+          [4, 5],
+          [5, 5],
+        ],
+        openRing: [
+          [4, 3],
+          [5, 3],
+          [3, 4],
+          [6, 4],
+          [3, 5],
+          [6, 5],
+          [4, 6],
+          [5, 6],
+        ],
+        maxRingCoverage: 0.25,
+      },
+      {
+        size: 11,
+        litDot: [[5, 5]],
+        openRing: [
+          [5, 3],
+          [3, 5],
+          [7, 5],
+          [5, 7],
+          [4, 4],
+          [6, 4],
+          [4, 6],
+          [6, 6],
+        ],
+        maxRingCoverage: 0.25,
+      },
+    ];
+    for (const chk of relicRingChecks) {
+      const rec = createMarkerRecordingCtx();
+      const c = chk.size * 0.5;
+      drawRoomMarker(rec.ctx, 'relic', c, c, chk.size, { monochrome: true });
+      const grid = rec.rasterize1Bit(c, c, chk.size);
+      for (const [dx, dy] of chk.litDot) {
+        expect(grid[dy * chk.size + dx], `relic @${chk.size}px lit center dot (${dx},${dy})`).toBeGreaterThanOrEqual(
+          0.35,
+        );
+      }
+      for (const [rx, ry] of chk.openRing) {
+        expect(
+          grid[ry * chk.size + rx],
+          `relic @${chk.size}px open negative-space ring (${rx},${ry})`,
+        ).toBeLessThan(chk.maxRingCoverage);
+      }
+    }
+  });
+
+  it('keeps entrance double-lintel vertical gap >= 0.5px, seamless pillar joins, and strict [-size/2, +size/2] containment across compact minimap sizes (7..11px)', () => {
+    const cx = 32;
+    const cy = 32;
+    const compactSizes = [7, 7.5, 7.99, 8, 9, 9.6, 10, 10.24, 11, 11.2, 11.99] as const;
+    let prevExtentMono = 0;
+    let prevExtentColor = 0;
+
+    for (const size of compactSizes) {
+      const half = size * 0.5;
+      const expectedLw = Math.max(1.0, size * 0.115);
+
+      for (const monochrome of [true, false] as const) {
+        const mode = monochrome ? 'mono' : 'color';
+        const rec = createMarkerRecordingCtx();
+        drawRoomMarker(rec.ctx, 'entrance', cx, cy, size, monochrome ? { monochrome: true } : undefined);
+        expect(rec.saveDepth(), `entrance ${mode} @${size}px saveDepth`).toBe(0);
+        expect(rec.strokeLineWidths, `entrance ${mode} @${size}px single stroke call`).toHaveLength(1);
+        expect(rec.strokeLineWidths[0], `entrance ${mode} @${size}px lw`).toBeCloseTo(expectedLw, 6);
+        expect(rec.recordedStrokeSegments, `entrance ${mode} @${size}px 4 stone gate segments`).toHaveLength(4);
+
+        const horizontals = rec.recordedStrokeSegments
+          .filter((s) => Math.abs(s.y0 - s.y1) < 1e-6 && Math.abs(s.x0 - s.x1) > 1e-6)
+          .sort((a, b) => a.y0 - b.y0);
+        const verticals = rec.recordedStrokeSegments
+          .filter((s) => Math.abs(s.x0 - s.x1) < 1e-6 && Math.abs(s.y0 - s.y1) > 1e-6)
+          .sort((a, b) => a.x0 - b.x0);
+        expect(horizontals, `entrance ${mode} @${size}px 2 horizontal lintels`).toHaveLength(2);
+        expect(verticals, `entrance ${mode} @${size}px 2 vertical pillars`).toHaveLength(2);
+
+        const topBeam = horizontals[0]!;
+        const tieBeam = horizontals[1]!;
+        const leftPillar = verticals[0]!;
+        const rightPillar = verticals[1]!;
+        const lw = topBeam.lineWidth;
+        const lintelGap = Math.abs(tieBeam.y0 - topBeam.y0) - lw;
+        expect(
+          lintelGap,
+          `entrance ${mode} @${size}px lintel negative-space gap (${lintelGap.toFixed(4)}px) must be >= 0.5px`,
+        ).toBeGreaterThanOrEqual(0.5);
+
+        // Eastern stone gate proportions & horizontal symmetry: overhanging topBeam > tieBeam > twin pillars
+        const topHalfW = Math.abs(topBeam.x1 - topBeam.x0) * 0.5;
+        const tieHalfW = Math.abs(tieBeam.x1 - tieBeam.x0) * 0.5;
+        const pillarHalfX = (rightPillar.x0 - leftPillar.x0) * 0.5;
+        expect((topBeam.x0 + topBeam.x1) * 0.5, `entrance ${mode} @${size}px topBeam centered`).toBeCloseTo(cx, 6);
+        expect((tieBeam.x0 + tieBeam.x1) * 0.5, `entrance ${mode} @${size}px tieBeam centered`).toBeCloseTo(cx, 6);
+        expect((leftPillar.x0 + rightPillar.x0) * 0.5, `entrance ${mode} @${size}px pillars centered`).toBeCloseTo(
+          cx,
+          6,
+        );
+        expect(topHalfW, `entrance ${mode} @${size}px topBeam overhangs tieBeam`).toBeGreaterThan(tieHalfW);
+        expect(tieHalfW, `entrance ${mode} @${size}px tieBeam spans outside pillars`).toBeGreaterThan(pillarHalfX);
+        expect(pillarHalfX, `entrance ${mode} @${size}px pillars separated`).toBeGreaterThan(lw);
+
+        // Pillars must connect seamlessly at topY and extend well below lintelY
+        for (const pillar of verticals) {
+          expect(Math.min(pillar.y0, pillar.y1), `entrance ${mode} @${size}px pillar connects to topY`).toBeCloseTo(
+            topBeam.y0,
+            6,
+          );
+          expect(
+            Math.max(pillar.y0, pillar.y1) - tieBeam.y0,
+            `entrance ${mode} @${size}px pillar descends past tie-beam`,
+          ).toBeGreaterThan(lw);
+        }
+
+        // Every stroke vertex + lw/2 AND exact cap/miter bounds stay strictly within [-size/2, +size/2]
+        for (const seg of rec.recordedStrokeSegments) {
+          for (const [vx, vy] of [
+            [seg.x0, seg.y0],
+            [seg.x1, seg.y1],
+          ] as const) {
+            expect(
+              Math.abs(vx - cx) + lw * 0.5,
+              `entrance ${mode} @${size}px vertex X+lw/2 within ${half}`,
+            ).toBeLessThanOrEqual(half);
+            expect(
+              Math.abs(vy - cy) + lw * 0.5,
+              `entrance ${mode} @${size}px vertex Y+lw/2 within ${half}`,
+            ).toBeLessThanOrEqual(half);
+          }
+        }
+        const extent = rec.maxStrokeExpandedExtent(cx, cy);
+        expect(extent, `entrance ${mode} @${size}px exact stroke-expanded extent within ${half}`).toBeLessThanOrEqual(
+          half,
+        );
+        // Extent must scale monotonically across <12px (no size-inversion cliff across 7.99 -> 8.00)
+        if (monochrome) {
+          expect(
+            extent,
+            `entrance mono @${size}px extent (${extent.toFixed(4)}px) must exceed prior (${prevExtentMono.toFixed(4)}px)`,
+          ).toBeGreaterThan(prevExtentMono);
+          prevExtentMono = extent;
+        } else {
+          expect(
+            extent,
+            `entrance color @${size}px extent (${extent.toFixed(4)}px) must exceed prior (${prevExtentColor.toFixed(4)}px)`,
+          ).toBeGreaterThan(prevExtentColor);
+          prevExtentColor = extent;
+        }
+      }
+    }
+
+    // 1-bit rasterized double-lintel verification at 7, 8, 9, 10, 11px:
+    // lit top overhanging beam -> open dark lintel slot -> lit lower tie-beam
+    const gapChecks: readonly {
+      readonly size: number;
+      readonly topYRow: number;
+      readonly gapRows: readonly number[];
+      readonly tieYRow: number;
+      readonly innerXs: readonly number[];
+    }[] = [
+      { size: 7, topYRow: 0, gapRows: [1, 2], tieYRow: 3, innerXs: [3] },
+      { size: 8, topYRow: 1, gapRows: [2], tieYRow: 3, innerXs: [3, 4] },
+      { size: 9, topYRow: 1, gapRows: [2], tieYRow: 3, innerXs: [3, 4, 5] },
+      { size: 10, topYRow: 1, gapRows: [2], tieYRow: 3, innerXs: [4, 5] },
+      { size: 11, topYRow: 2, gapRows: [3], tieYRow: 4, innerXs: [4, 5, 6] },
+    ];
+    for (const chk of gapChecks) {
+      const rec = createMarkerRecordingCtx();
+      const c = chk.size * 0.5;
+      drawRoomMarker(rec.ctx, 'entrance', c, c, chk.size, { monochrome: true });
+      const grid = rec.rasterize1Bit(c, c, chk.size);
+      for (const gx of chk.innerXs) {
+        expect(
+          grid[chk.topYRow * chk.size + gx],
+          `entrance @${chk.size}px lit top beam (${gx},${chk.topYRow})`,
+        ).toBeGreaterThanOrEqual(0.35);
+        for (const gapY of chk.gapRows) {
+          expect(
+            grid[gapY * chk.size + gx],
+            `entrance @${chk.size}px open lintel slot (${gx},${gapY})`,
+          ).toBeLessThan(0.35);
+        }
+        expect(
+          grid[chk.tieYRow * chk.size + gx],
+          `entrance @${chk.size}px lit tie-beam (${gx},${chk.tieYRow})`,
+        ).toBeGreaterThanOrEqual(0.35);
+      }
+    }
+
+    // Live 1x DPR integer-centered minimap cell alignment (cellSize=4 -> cy integer) and subpixel phases at 7px:
+    // must preserve a clean dark lintel slot between top beam and lower tie-beam across all vertical phases
+    const ent7Int = createMarkerRecordingCtx();
+    drawRoomMarker(ent7Int.ctx, 'entrance', 4, 4, 7, { monochrome: true });
+    const ent7IntGrid = ent7Int.rasterize1Bit(4, 4, 8);
+    for (const gx of [3, 4]) {
+      expect(ent7IntGrid[1 * 8 + gx], `entrance @7px integer-center lit top beam (${gx},1)`).toBeGreaterThanOrEqual(
+        0.35,
+      );
+      expect(ent7IntGrid[2 * 8 + gx], `entrance @7px integer-center open lintel slot (${gx},2)`).toBeLessThan(0.35);
+      expect(ent7IntGrid[3 * 8 + gx], `entrance @7px integer-center lit tie-beam (${gx},3)`).toBeGreaterThanOrEqual(
+        0.35,
+      );
+    }
+    for (const subCy of [3.5, 3.75, 4.0, 4.25] as const) {
+      const subRec = createMarkerRecordingCtx();
+      drawRoomMarker(subRec.ctx, 'entrance', 4, subCy, 7, { monochrome: true });
+      const subGrid = subRec.rasterize1Bit(4, 4, 8);
+      let seenTop = false;
+      let seenGap = false;
+      let seenTie = false;
+      for (let gy = 0; gy < 8; gy += 1) {
+        const cov = subGrid[gy * 8 + 3]!;
+        if (!seenTop && cov >= 0.35) seenTop = true;
+        else if (seenTop && !seenGap && cov < 0.35) seenGap = true;
+        else if (seenGap && !seenTie && cov >= 0.35) seenTie = true;
+      }
+      expect(
+        seenTop && seenGap && seenTie,
+        `entrance @7px subpixel phase cy=${subCy} must render lit top -> open dark lintel slot -> lit tie-beam`,
+      ).toBe(true);
+    }
+  });
+
+  it('keeps exit compact staircase endpoints >= 0.45px clear of inner arch legs (accounting for actual lineCap), preserves riser/tread spacing, and stays within [-size/2, +size/2] across <12px', () => {
+    const cx = 32;
+    const cy = 32;
+    const compactSizes = [7, 7.5, 8, 9, 9.6, 10, 10.24, 11, 11.2, 11.99] as const;
+    let prevExtentMono = 0;
+    let prevExtentColor = 0;
+
+    for (const size of compactSizes) {
+      const half = size * 0.5;
+      const expectedLw = Math.max(1.0, size * 0.115);
+      const expectedStairLw = Math.max(0.86, expectedLw * 0.86);
+
+      for (const monochrome of [true, false] as const) {
+        const mode = monochrome ? 'mono' : 'color';
+        const rec = createMarkerRecordingCtx();
+        rec.ctx.lineCap = 'round';
+        drawRoomMarker(rec.ctx, 'exit', cx, cy, size, monochrome ? { monochrome: true } : undefined);
+        expect(rec.saveDepth(), `exit ${mode} @${size}px saveDepth`).toBe(0);
+        expect(rec.ctx.lineCap, `exit ${mode} @${size}px restores caller lineCap`).toBe('round');
+        expect(rec.strokeLineWidths, `exit ${mode} @${size}px 2 stroke calls (arch + stairs)`).toHaveLength(2);
+        expect(rec.strokeLineCaps, `exit ${mode} @${size}px arch keeps square cap, compact stairs use butt cap`).toEqual(
+          ['square', 'butt'],
+        );
+        expect(rec.strokeLineWidths[0], `exit ${mode} @${size}px arch lw`).toBeCloseTo(expectedLw, 6);
+        expect(rec.strokeLineWidths[1], `exit ${mode} @${size}px stair lw`).toBeCloseTo(expectedStairLw, 6);
+
+        // Parse recorded arch leg vertical segments (stroke 0) and compute inner leg edges
+        const archSegs = rec.recordedStrokeSegments.filter((s) => s.strokeIndex === 0);
+        const archLegs = archSegs
+          .filter((s) => Math.abs(s.x0 - s.x1) < 1e-6 && Math.abs(s.y0 - s.y1) > 1e-6)
+          .sort((a, b) => a.x0 - b.x0);
+        expect(archLegs, `exit ${mode} @${size}px 2 vertical arch legs`).toHaveLength(2);
+        const archLw = rec.strokeLineWidths[0]!;
+        const leftArchInnerEdge = archLegs[0]!.x0 + archLw * 0.5;
+        const rightArchInnerEdge = archLegs[1]!.x0 - archLw * 0.5;
+        const archLegBottomInk = Math.max(archLegs[0]!.y0, archLegs[0]!.y1) + archLw * 0.5;
+        expect((archLegs[0]!.x0 + archLegs[1]!.x0) * 0.5, `exit ${mode} @${size}px arch centered`).toBeCloseTo(cx, 6);
+
+        const archArcs = rec.recordedArcs.filter((a) => a.op === 'stroke');
+        expect(archArcs, `exit ${mode} @${size}px 1 arch crown arc`).toHaveLength(1);
+        const archArc = archArcs[0]!;
+        expect(archArc.radius, `exit ${mode} @${size}px arch radius matches legs`).toBeCloseTo(
+          (archLegs[1]!.x0 - archLegs[0]!.x0) * 0.5,
+          6,
+        );
+
+        // Parse recorded staircase segments (stroke 1): 3 horizontal treads + 2 vertical risers
+        const stairSegs = rec.recordedStrokeSegments.filter((s) => s.strokeIndex === 1);
+        expect(stairSegs, `exit ${mode} @${size}px 5 staircase polyline segments`).toHaveLength(5);
+        const treads = stairSegs
+          .filter((s) => Math.abs(s.y0 - s.y1) < 1e-6 && Math.abs(s.x0 - s.x1) > 1e-6)
+          .sort((a, b) => a.y0 - b.y0);
+        const risers = stairSegs
+          .filter((s) => Math.abs(s.x0 - s.x1) < 1e-6 && Math.abs(s.y0 - s.y1) > 1e-6)
+          .sort((a, b) => a.x0 - b.x0);
+        expect(treads, `exit ${mode} @${size}px 3 staircase treads`).toHaveLength(3);
+        expect(risers, `exit ${mode} @${size}px 2 staircase risers`).toHaveLength(2);
+
+        // Account for actual recorded lineCap on the staircase stroke ('butt' adds 0, 'square'/'round' adds stairLw/2)
+        const stairLw = rec.strokeLineWidths[1]!;
+        const stairCap = rec.strokeLineCaps[1]!;
+        expect(
+          new Set(stairSegs.map((s) => s.lineCap)),
+          `exit ${mode} @${size}px consistent staircase lineCap`,
+        ).toEqual(new Set([stairCap]));
+        const capExtension = stairCap === 'butt' ? 0 : stairLw * 0.5;
+
+        const stairLeftInkX = Math.min(treads[0]!.x0, treads[0]!.x1) - capExtension;
+        const stairRightInkX = Math.max(treads[2]!.x0, treads[2]!.x1) + capExtension;
+        const leftClearance = stairLeftInkX - leftArchInnerEdge;
+        const rightClearance = rightArchInnerEdge - stairRightInkX;
+
+        expect(
+          leftClearance,
+          `exit ${mode} @${size}px left staircase clearance (${leftClearance.toFixed(4)}px, cap=${stairCap}) must be >= 0.45px`,
+        ).toBeGreaterThanOrEqual(0.45);
+        expect(
+          rightClearance,
+          `exit ${mode} @${size}px right staircase clearance (${rightClearance.toFixed(4)}px, cap=${stairCap}) must be >= 0.45px`,
+        ).toBeGreaterThanOrEqual(0.45);
+
+        // Step 1 upper-left ink corner must also stay >= 0.45px inside the curved arch crown
+        const step1TopLeftY = treads[0]!.y0 - stairLw * 0.5;
+        const radialClearance =
+          archArc.radius - archLw * 0.5 - Math.hypot(stairLeftInkX - archArc.x, step1TopLeftY - archArc.y);
+        expect(
+          radialClearance,
+          `exit ${mode} @${size}px step-1 radial clearance (${radialClearance.toFixed(4)}px) must be >= 0.45px`,
+        ).toBeGreaterThanOrEqual(0.45);
+
+        // Risers, treads, and outer step protrusions must remain cleanly separated & legible
+        const riserGap = risers[1]!.x0 - risers[0]!.x0 - stairLw;
+        expect(riserGap, `exit ${mode} @${size}px riser horizontal gap (${riserGap.toFixed(4)}px) > 0`).toBeGreaterThan(
+          0,
+        );
+        expect(
+          Math.abs(treads[0]!.x1 - treads[0]!.x0) - stairLw * 0.5,
+          `exit ${mode} @${size}px step 1 tread protrudes beyond riser 1`,
+        ).toBeGreaterThan(0);
+        expect(
+          Math.abs(treads[2]!.x1 - treads[2]!.x0) - stairLw * 0.5,
+          `exit ${mode} @${size}px step 3 tread protrudes beyond riser 2`,
+        ).toBeGreaterThan(0);
+        expect(
+          treads[1]!.y0 - treads[0]!.y0 - stairLw,
+          `exit ${mode} @${size}px step 1->2 vertical gap > 0`,
+        ).toBeGreaterThan(0);
+        expect(
+          treads[2]!.y0 - treads[1]!.y0 - stairLw,
+          `exit ${mode} @${size}px step 2->3 vertical gap > 0`,
+        ).toBeGreaterThan(0);
+        expect(
+          treads[2]!.y0 + stairLw * 0.5,
+          `exit ${mode} @${size}px step 3 stays within arch leg bottom`,
+        ).toBeLessThanOrEqual(archLegBottomInk);
+
+        const extent = rec.maxStrokeExpandedExtent(cx, cy);
+        expect(extent, `exit ${mode} @${size}px exact stroke-expanded extent within ${half}`).toBeLessThanOrEqual(half);
+        if (monochrome) {
+          expect(
+            extent,
+            `exit mono @${size}px extent (${extent.toFixed(4)}px) must exceed prior (${prevExtentMono.toFixed(4)}px)`,
+          ).toBeGreaterThan(prevExtentMono);
+          prevExtentMono = extent;
+        } else {
+          expect(
+            extent,
+            `exit color @${size}px extent (${extent.toFixed(4)}px) must exceed prior (${prevExtentColor.toFixed(4)}px)`,
+          ).toBeGreaterThan(prevExtentColor);
+          prevExtentColor = extent;
+        }
+      }
+    }
+  });
+
+  it('maintains 11/11 distinct 1-bit rasterized silhouettes and pairwise IoU/Hamming separation at 7px, 8px, and fractional live minimap sizes (9.6px, 11.2px)', () => {
+    const newSet = new Set<string>(NEW_SPECIAL_MARKERS);
+    const symCheckedSet = new Set<string>(['entrance', 'relic', ...NEW_SPECIAL_MARKERS]);
+
+    for (const size of [7, 8, 9.6, 11.2] as const) {
+      const dim = Math.round(size);
+      const half = size * 0.5;
+      const exactSignatures = new Map<string, string>();
+      const bitmapSignatures = new Map<string, string>();
+      const bitmaps = new Map<string, Uint8Array>();
+
+      for (const marker of ALL_ACTIVE_MARKERS) {
+        const mono = createMarkerRecordingCtx();
+        drawRoomMarker(mono.ctx, marker, 32, 32, size, { monochrome: true });
+        expect(mono.saveDepth(), `${marker} mono @${size}px saveDepth`).toBe(0);
+        expect(new Set(mono.paintColors), `${marker} mono @${size}px pure 1-bit`).toEqual(
+          new Set([PALETTE.textPrimary]),
+        );
+        expect(
+          mono.maxStrokeExpandedExtent(32, 32),
+          `${marker} mono @${size}px exact cap/miter extent <= ${half}`,
+        ).toBeLessThanOrEqual(half);
+
+        const exactSig = mono.geometryOps.join('|');
+        const grid = mono.rasterize1Bit(32, 32, size);
+        const binary = new Uint8Array(grid.length);
+        let bitStr = '';
+        let litCount = 0;
+        for (let k = 0; k < grid.length; k += 1) {
+          const on = grid[k]! >= 0.35 ? 1 : 0;
+          binary[k] = on;
+          bitStr += on === 1 ? '1' : '0';
+          litCount += on;
+        }
+        expect(litCount, `${marker} @${size}px visible 1-bit foreground pixels`).toBeGreaterThan(8);
+
+        // Preserve horizontal mirror symmetry on entrance, relic, and all 5 new markers at compact minimap sizes
+        if (symCheckedSet.has(marker)) {
+          for (let y = 0; y < dim; y += 1) {
+            for (let x = 0; x < dim; x += 1) {
+              expect(
+                grid[y * dim + x],
+                `${marker} @${size}px horizontal mirror symmetry at (${x},${y})`,
+              ).toBeCloseTo(grid[y * dim + (dim - 1 - x)]!, 5);
+            }
+          }
+        }
+
+        expect(
+          exactSignatures.has(exactSig),
+          `@${size}px exact monochrome geometry collision: ${marker} vs ${exactSignatures.get(exactSig)}`,
+        ).toBe(false);
+        exactSignatures.set(exactSig, marker);
+
+        expect(
+          bitmapSignatures.has(bitStr),
+          `@${size}px 1-bit rasterized bitmap collision: ${marker} vs ${bitmapSignatures.get(bitStr)}`,
+        ).toBe(false);
+        bitmapSignatures.set(bitStr, marker);
+        bitmaps.set(marker, binary);
+      }
+
+      expect(exactSignatures.size, `@${size}px 11 distinct exact silhouettes`).toBe(11);
+      expect(bitmapSignatures.size, `@${size}px 11 distinct 1-bit bitmaps`).toBe(11);
+
+      const maxAllIou = size === 7 ? 0.66 : size === 8 ? 0.62 : 0.62;
+      const minAllHamming = size === 7 ? 11 : size === 8 ? 12 : size === 9.6 ? 16 : 24;
+      const maxNewIou = size === 7 ? 0.55 : 0.52;
+      const minNewHamming = size === 7 ? 12 : size === 8 ? 14 : 22;
+
+      for (let i = 0; i < ALL_ACTIVE_MARKERS.length; i += 1) {
+        for (let j = i + 1; j < ALL_ACTIVE_MARKERS.length; j += 1) {
+          const mA = ALL_ACTIVE_MARKERS[i]!;
+          const mB = ALL_ACTIVE_MARKERS[j]!;
+          const a = bitmaps.get(mA)!;
+          const b = bitmaps.get(mB)!;
+          let inter = 0;
+          let union = 0;
+          let hamming = 0;
+          for (let k = 0; k < a.length; k += 1) {
+            if (a[k] === 1 && b[k] === 1) inter += 1;
+            if (a[k] === 1 || b[k] === 1) union += 1;
+            if (a[k] !== b[k]) hamming += 1;
+          }
+          const iou = union > 0 ? inter / union : 0;
+          const involvesNew = newSet.has(mA) || newSet.has(mB);
+          const allowedIou = involvesNew ? maxNewIou : maxAllIou;
+          const requiredHamming = involvesNew ? minNewHamming : minAllHamming;
+
+          expect(
+            iou,
+            `@${size}px 1-bit IoU(${mA}, ${mB})=${iou.toFixed(3)} exceeds ${allowedIou}`,
+          ).toBeLessThanOrEqual(allowedIou);
+          expect(
+            hamming,
+            `@${size}px 1-bit Hamming(${mA}, ${mB})=${hamming} below ${requiredHamming}`,
+          ).toBeGreaterThanOrEqual(requiredHamming);
+        }
+      }
+    }
+  });
+
+  it('locks exact SHA-256 bit-identical Canvas2D draw streams for all 11 markers across size >= 12px (12, 16, 24, 32, 64px)', () => {
+    const captureExactStream = (marker: Exclude<RoomMarker, 'none'>, size: number, monochrome: boolean): string => {
+      const ops: string[] = [];
+      let st = { ss: '', fs: '', lw: 1, lc: 'butt', lj: 'miter', ml: 10, ga: 1 };
+      const stack: Array<typeof st> = [];
+      const ctx = {
+        get strokeStyle() {
+          return st.ss;
+        },
+        set strokeStyle(v: string) {
+          st.ss = String(v);
+        },
+        get fillStyle() {
+          return st.fs;
+        },
+        set fillStyle(v: string) {
+          st.fs = String(v);
+        },
+        get lineWidth() {
+          return st.lw;
+        },
+        set lineWidth(v: number) {
+          st.lw = v;
+        },
+        get lineCap() {
+          return st.lc;
+        },
+        set lineCap(v: string) {
+          st.lc = v;
+        },
+        get lineJoin() {
+          return st.lj;
+        },
+        set lineJoin(v: string) {
+          st.lj = v;
+        },
+        get miterLimit() {
+          return st.ml;
+        },
+        set miterLimit(v: number) {
+          st.ml = v;
+        },
+        get globalAlpha() {
+          return st.ga;
+        },
+        set globalAlpha(v: number) {
+          st.ga = v;
+        },
+        save() {
+          stack.push({ ...st });
+          ops.push('save');
+        },
+        restore() {
+          const prev = stack.pop();
+          if (prev !== undefined) st = prev;
+          ops.push('restore');
+        },
+        translate(x: number, y: number) {
+          ops.push(`T:${x},${y}`);
+        },
+        scale(x: number, y: number) {
+          ops.push(`SC:${x},${y}`);
+        },
+        rotate(a: number) {
+          ops.push(`R:${a}`);
+        },
+        beginPath() {
+          ops.push('BP');
+        },
+        closePath() {
+          ops.push('CP');
+        },
+        moveTo(x: number, y: number) {
+          ops.push(`M:${x},${y}`);
+        },
+        lineTo(x: number, y: number) {
+          ops.push(`L:${x},${y}`);
+        },
+        arc(x: number, y: number, r: number, s: number, e: number, ccw = false) {
+          ops.push(`A:${x},${y},${r},${s},${e},${ccw ? 1 : 0}`);
+        },
+        quadraticCurveTo(a: number, b: number, c: number, d: number) {
+          ops.push(`Q:${a},${b},${c},${d}`);
+        },
+        bezierCurveTo(a: number, b: number, c: number, d: number, e: number, f: number) {
+          ops.push(`C:${a},${b},${c},${d},${e},${f}`);
+        },
+        stroke() {
+          ops.push(`S:${st.ss}|${st.lw}|${st.lc}|${st.lj}|${st.ml}|${st.ga}`);
+        },
+        fill() {
+          ops.push(`F:${st.fs}|${st.ga}`);
+        },
+        strokeRect(x: number, y: number, w: number, h: number) {
+          ops.push(`SR:${x},${y},${w},${h}|${st.ss}|${st.lw}|${st.lc}|${st.lj}`);
+        },
+        fillRect(x: number, y: number, w: number, h: number) {
+          ops.push(`FR:${x},${y},${w},${h}|${st.fs}`);
+        },
+        setLineDash(d: readonly number[]) {
+          ops.push(`D:${d.join(',')}`);
+        },
+      } as unknown as CanvasRenderingContext2D;
+
+      drawRoomMarker(ctx, marker, 48, 48, size, monochrome ? { monochrome: true } : undefined);
+      return ops.join('\n');
+    };
+
+    const baselineSha256BySize: Readonly<Record<12 | 16 | 24 | 32 | 64, string>> = {
+      12: '369e5f2d0310161200cd3666ab8f7696233c6da1a74fefff6a6d10c3a8fc1d96',
+      16: 'd13d42e9f3827c6f9884826b6d9f0f7af948604af07e722baa8d5f3d44a28ede',
+      24: 'cc2e67a390ff0256eab35c754b4f27069420dd8cb67dac546d73f4cbffd38fd2',
+      32: 'ae7c6797640ad12811ff5d361a988d2684e3b92472c0ee2579eeac883e753ada',
+      64: 'c15aaca669637b8dec024629640763deb1d39207defbbbc18e38db88760bc259',
+    };
+
+    for (const size of [12, 16, 24, 32, 64] as const) {
+      const hash = crypto.createHash('sha256');
+      for (const marker of ALL_ACTIVE_MARKERS) {
+        hash.update(`COLOR:${marker}:${size}\n${captureExactStream(marker, size, false)}\n`);
+        hash.update(`MONO:${marker}:${size}\n${captureExactStream(marker, size, true)}\n`);
+      }
+      expect(hash.digest('hex'), `size=${size}px must remain 100% SHA-256 bit-identical to pre-fix baseline`).toBe(
+        baselineSha256BySize[size],
+      );
+    }
+
+    // Explicit size=12 boundary lock: compact <12 overrides must NOT leak to size=12
+    const r12 = 12 * 0.42;
+    const relic12 = createMarkerRecordingCtx();
+    drawRoomMarker(relic12.ctx, 'relic', 48, 48, 12);
+    const relic12Arcs = relic12.recordedArcs.filter((a) => a.op === 'fill');
+    expect(relic12Arcs).toHaveLength(2);
+    expect(relic12Arcs[1]!.radius, 'relic @12px keeps legacy 1.4px dot floor').toBeCloseTo(1.4, 9);
+    expect(relic12Arcs[0]!.radius, 'relic @12px keeps legacy 1.4*1.85px halo').toBeCloseTo(1.4 * 1.85, 9);
+
+    const ent12 = createMarkerRecordingCtx();
+    drawRoomMarker(ent12.ctx, 'entrance', 48, 48, 12);
+    const ent12Horiz = ent12.recordedStrokeSegments
+      .filter((s) => Math.abs(s.y0 - s.y1) < 1e-6 && Math.abs(s.x0 - s.x1) > 1e-6)
+      .sort((a, b) => a.y0 - b.y0);
+    expect(ent12Horiz).toHaveLength(2);
+    expect(ent12Horiz[0]!.y0 - 48, 'entrance @12px keeps legacy -0.66*r topY').toBeCloseTo(-0.66 * r12, 9);
+    expect(ent12Horiz[1]!.y0 - 48, 'entrance @12px keeps legacy -0.34*r lintelY').toBeCloseTo(-0.34 * r12, 9);
+
+    // Explicit size=8 boundary lock for entrance: <8px lintel separation must NOT leak to size=8
+    const r8 = 8 * 0.42;
+    const ent8 = createMarkerRecordingCtx();
+    drawRoomMarker(ent8.ctx, 'entrance', 48, 48, 8);
+    const ent8Horiz = ent8.recordedStrokeSegments
+      .filter((s) => Math.abs(s.y0 - s.y1) < 1e-6 && Math.abs(s.x0 - s.x1) > 1e-6)
+      .sort((a, b) => a.y0 - b.y0);
+    expect(ent8Horiz).toHaveLength(2);
+    expect(ent8Horiz[0]!.y0 - 48, 'entrance @8px keeps -0.78*r topY').toBeCloseTo(-0.78 * r8, 9);
+    expect(ent8Horiz[1]!.y0 - 48, 'entrance @8px keeps -0.24*r lintelY').toBeCloseTo(-0.24 * r8, 9);
+
+    // Explicit size=12 boundary lock for exit: compact butt cap & compact steps must NOT leak to size=12
+    const exit12 = createMarkerRecordingCtx();
+    drawRoomMarker(exit12.ctx, 'exit', 48, 48, 12);
+    expect(exit12.strokeLineCaps, 'exit @12px keeps legacy square caps on both strokes').toEqual(['square', 'square']);
+    const exit12Treads = exit12.recordedStrokeSegments
+      .filter((s) => s.strokeIndex === 1 && Math.abs(s.y0 - s.y1) < 1e-6 && Math.abs(s.x0 - s.x1) > 1e-6)
+      .sort((a, b) => a.y0 - b.y0);
+    expect(exit12Treads).toHaveLength(3);
+    expect(exit12Treads[0]!.y0 - 48, 'exit @12px keeps legacy -0.10*r step 1').toBeCloseTo(-0.10 * r12, 9);
+    expect(exit12Treads[1]!.y0 - 48, 'exit @12px keeps legacy 0.28*r step 2').toBeCloseTo(0.28 * r12, 9);
+    expect(exit12Treads[2]!.y0 - 48, 'exit @12px keeps legacy 0.66*r step 3').toBeCloseTo(0.66 * r12, 9);
   });
 
   it('enforces explicit multi-segment geometry for secret (zero setLineDash) and exact locked PALETTE colors for all 11 markers', () => {

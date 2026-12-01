@@ -35,6 +35,7 @@ export interface CombatBurstLimiterConfig {
 export interface CombatBurstAcquisition {
   readonly allowed: boolean;
   readonly gainScale: number;
+  readonly pitchDetuneRatio: number;
 }
 
 export interface ProceduralVoiceResources {
@@ -51,6 +52,7 @@ export interface ProceduralVoiceResources {
 export interface ElementalCombatVoiceInput extends ProceduralVoiceResources {
   readonly params: ElementalCombatSfxParams;
   readonly gainScale?: number;
+  readonly pitchDetuneRatio?: number;
 }
 
 export const DEFAULT_COMBAT_BURST_LIMITER_CONFIG: CombatBurstLimiterConfig = Object.freeze({
@@ -70,7 +72,26 @@ const WINDOW_EPSILON_SEC = 1e-6;
 
 /** Smooth concurrent gain-ducking clamp bounds. */
 const MIN_BURST_GAIN_SCALE = 0.45;
+const MIN_HIGH_BURST_GAIN_SCALE = 0.36;
 const MAX_BURST_GAIN_SCALE = 1.0;
+
+/** Coordination window for high-energy combat accents (shield-break / unit-defeat) overlapping elemental voices. */
+const ACCENT_COORDINATION_WINDOW_SEC = 0.18;
+
+/**
+ * Deterministic alternating micro-detune ratios for overlapping burst voices.
+ * Index 0 is exact unity (1.0) so uncontended single hits preserve 100% pure canonical pitch,
+ * while overlapping voices alternate gentle ±1.4% / ±2.1% detune to break phase-locking.
+ */
+const BURST_PITCH_DETUNE_RATIOS: readonly number[] = Object.freeze([
+  1.0,
+  1.014,
+  0.986,
+  1.021,
+  0.979,
+]);
+const MIN_PITCH_DETUNE_RATIO = 0.95;
+const MAX_PITCH_DETUNE_RATIO = 1.05;
 
 /** Local D-minor pentatonic frequencies (equal-temperament A4 = 440Hz). */
 const PENTA_D_HZ = Object.freeze({
@@ -182,6 +203,7 @@ const TIER_DECAY_MULTIPLIER: Readonly<Record<CombatAudioTier, number>> = Object.
 interface BurstEntry {
   readonly element: ElementId;
   readonly scheduledSec: number;
+  readonly priority: CombatBurstPriority;
 }
 
 /**
@@ -195,6 +217,7 @@ export class CombatBurstLimiter {
   public readonly maxTotalCombatInWindow: number;
 
   private readonly entries: BurstEntry[] = [];
+  private readonly accentEntries: number[] = [];
   private lastSeenSec: number | null = null;
 
   constructor(config?: Partial<CombatBurstLimiterConfig>) {
@@ -217,6 +240,51 @@ export class CombatBurstLimiter {
         : DEFAULT_COMBAT_BURST_LIMITER_CONFIG.maxTotalCombatInWindow;
   }
 
+  private syncClockAndPrune(safeSec: number, clockSec: number): number {
+    const pruneRefSec = Math.min(safeSec, clockSec);
+    const accentWindowSec = Math.max(this.windowSec, ACCENT_COORDINATION_WINDOW_SEC);
+
+    // Resilient to AudioContext clock resets or restarts
+    if (this.lastSeenSec !== null && clockSec < this.lastSeenSec - CLOCK_RESET_TOLERANCE_SEC) {
+      this.entries.length = 0;
+      this.accentEntries.length = 0;
+      this.lastSeenSec = clockSec;
+    } else {
+      this.lastSeenSec =
+        this.lastSeenSec === null ? clockSec : Math.max(this.lastSeenSec, clockSec);
+    }
+
+    // Prune elemental entries older than accentWindowSec (>= windowSec) relative to pruneRefSec so accent coordination sees the full 180ms window
+    let writeIdx = 0;
+    for (let i = 0; i < this.entries.length; i++) {
+      const entry = this.entries[i];
+      if (entry === undefined) {
+        continue;
+      }
+      if (pruneRefSec - entry.scheduledSec + WINDOW_EPSILON_SEC < accentWindowSec) {
+        this.entries[writeIdx] = entry;
+        writeIdx += 1;
+      }
+    }
+    this.entries.length = writeIdx;
+
+    // Prune coordinated combat accent timestamps outside accentWindowSec
+    let accentWriteIdx = 0;
+    for (let i = 0; i < this.accentEntries.length; i++) {
+      const ts = this.accentEntries[i];
+      if (ts === undefined) {
+        continue;
+      }
+      if (pruneRefSec - ts + WINDOW_EPSILON_SEC < accentWindowSec) {
+        this.accentEntries[accentWriteIdx] = ts;
+        accentWriteIdx += 1;
+      }
+    }
+    this.accentEntries.length = accentWriteIdx;
+
+    return accentWindowSec;
+  }
+
   public tryAcquire(
     element: ElementId,
     scheduledSec: number,
@@ -225,34 +293,12 @@ export class CombatBurstLimiter {
   ): CombatBurstAcquisition {
     const safeSec = sanitizeTime(scheduledSec);
     const clockSec = baseClockSec !== undefined ? sanitizeTime(baseClockSec) : safeSec;
-    const pruneRefSec = Math.min(safeSec, clockSec);
+    const accentWindowSec = this.syncClockAndPrune(safeSec, clockSec);
 
-    // Resilient to AudioContext clock resets or restarts
-    if (this.lastSeenSec !== null && clockSec < this.lastSeenSec - CLOCK_RESET_TOLERANCE_SEC) {
-      this.entries.length = 0;
-      this.lastSeenSec = clockSec;
-    } else {
-      this.lastSeenSec =
-        this.lastSeenSec === null ? clockSec : Math.max(this.lastSeenSec, clockSec);
-    }
-
-    // Prune entries older than windowSec relative to pruneRefSec (preserves active & future-delayed entries)
-    let writeIdx = 0;
-    for (let i = 0; i < this.entries.length; i++) {
-      const entry = this.entries[i];
-      if (entry === undefined) {
-        continue;
-      }
-      if (pruneRefSec - entry.scheduledSec + WINDOW_EPSILON_SEC < this.windowSec) {
-        this.entries[writeIdx] = entry;
-        writeIdx += 1;
-      }
-    }
-    this.entries.length = writeIdx;
-
-    // Count prior sounds active within `windowSec` of `safeSec`
+    // Count prior elemental voices active within `windowSec` of `safeSec`
     let concurrentTotal = 0;
     let concurrentSameElement = 0;
+    let concurrentHigh = 0;
     for (let i = 0; i < this.entries.length; i++) {
       const entry = this.entries[i];
       if (entry === undefined) {
@@ -263,26 +309,51 @@ export class CombatBurstLimiter {
         if (entry.element === element) {
           concurrentSameElement += 1;
         }
+        if (entry.priority === 'high') {
+          concurrentHigh += 1;
+        }
+      }
+    }
+
+    // Count active high-energy playCue combat accents overlapping `safeSec`
+    let concurrentAccents = 0;
+    for (let i = 0; i < this.accentEntries.length; i++) {
+      const ts = this.accentEntries[i];
+      if (ts !== undefined && Math.abs(safeSec - ts) + WINDOW_EPSILON_SEC < accentWindowSec) {
+        concurrentAccents += 1;
       }
     }
 
     if (priority === 'high') {
-      if (concurrentTotal >= this.maxTotalCombatInWindow + 1) {
-        return { allowed: false, gainScale: 0 };
+      if (
+        concurrentSameElement >= this.maxSameElementInWindow + 1 ||
+        concurrentTotal >= this.maxTotalCombatInWindow + 1
+      ) {
+        return { allowed: false, gainScale: 0, pitchDetuneRatio: 1.0 };
       }
     } else {
       if (
         concurrentSameElement >= this.maxSameElementInWindow ||
         concurrentTotal >= this.maxTotalCombatInWindow
       ) {
-        return { allowed: false, gainScale: 0 };
+        return { allowed: false, gainScale: 0, pitchDetuneRatio: 1.0 };
       }
     }
 
-    const rawScale = 1 / Math.sqrt(1 + concurrentTotal * 0.75);
-    const gainScale = Math.max(MIN_BURST_GAIN_SCALE, Math.min(MAX_BURST_GAIN_SCALE, rawScale));
+    const effectiveOverlap = concurrentTotal + Math.max(0, concurrentSameElement - 1) * 0.5;
+    const extraHighPressure =
+      priority === 'high' ? concurrentHigh * 0.9 + (concurrentSameElement > 0 ? 0.45 : 0) : 0;
+    const accentPressure = concurrentAccents * 1.15;
+    const totalPressure = effectiveOverlap * 0.75 + extraHighPressure + accentPressure;
+    const minScale =
+      extraHighPressure > 0 || accentPressure > 0
+        ? MIN_HIGH_BURST_GAIN_SCALE
+        : MIN_BURST_GAIN_SCALE;
+    const rawScale = 1 / Math.sqrt(1 + totalPressure);
+    const gainScale = Math.max(minScale, Math.min(MAX_BURST_GAIN_SCALE, rawScale));
+    const pitchDetuneRatio = resolveBurstPitchDetune(concurrentTotal);
 
-    this.entries.push({ element, scheduledSec: safeSec });
+    this.entries.push({ element, scheduledSec: safeSec, priority });
 
     // Hard memory safety bound while comfortably holding a full 0.85s multi-wave AoE schedule
     const maxRetained = Math.max(64, (this.maxTotalCombatInWindow + 2) * 16);
@@ -290,7 +361,53 @@ export class CombatBurstLimiter {
       this.entries.splice(0, this.entries.length - maxRetained);
     }
 
-    return { allowed: true, gainScale };
+    return { allowed: true, gainScale, pitchDetuneRatio };
+  }
+
+  /**
+   * Computes smooth headroom gain scaling for a high-energy `playCue` combat accent
+   * (`hit-heavy`, `hit-crit`, `shield-break`, `unit-defeat`) relative to active elemental
+   * voices and sibling combat accents in the shared burst window.
+   * Returns exact `1.0` when completely uncontended.
+   */
+  public getAccentGainScale(scheduledSec: number, baseClockSec?: number): number {
+    const safeSec = sanitizeTime(scheduledSec);
+    const clockSec = baseClockSec !== undefined ? sanitizeTime(baseClockSec) : safeSec;
+    const accentWindowSec = this.syncClockAndPrune(safeSec, clockSec);
+
+    let activeCount = 0;
+    for (let i = 0; i < this.entries.length; i++) {
+      const entry = this.entries[i];
+      if (entry !== undefined && Math.abs(safeSec - entry.scheduledSec) + WINDOW_EPSILON_SEC < accentWindowSec) {
+        activeCount += 1;
+      }
+    }
+    for (let i = 0; i < this.accentEntries.length; i++) {
+      const ts = this.accentEntries[i];
+      if (ts !== undefined && Math.abs(safeSec - ts) + WINDOW_EPSILON_SEC < accentWindowSec) {
+        activeCount += 1;
+      }
+    }
+
+    if (activeCount <= 0) {
+      return 1.0;
+    }
+    const rawScale = 1 / Math.sqrt(1 + activeCount * 1.15);
+    return Math.max(MIN_HIGH_BURST_GAIN_SCALE, Math.min(MAX_BURST_GAIN_SCALE, rawScale));
+  }
+
+  /**
+   * Registers a successfully scheduled high-energy `playCue` combat accent in the shared
+   * burst budget so subsequent same-beat elemental voices and accents attenuate cleanly.
+   */
+  public recordAccent(scheduledSec: number, baseClockSec?: number): void {
+    const safeSec = sanitizeTime(scheduledSec);
+    const clockSec = baseClockSec !== undefined ? sanitizeTime(baseClockSec) : safeSec;
+    this.syncClockAndPrune(safeSec, clockSec);
+    this.accentEntries.push(safeSec);
+    if (this.accentEntries.length > 64) {
+      this.accentEntries.splice(0, this.accentEntries.length - 64);
+    }
   }
 
   /**
@@ -314,6 +431,7 @@ export class CombatBurstLimiter {
 
   public reset(): void {
     this.entries.length = 0;
+    this.accentEntries.length = 0;
     this.lastSeenSec = null;
   }
 }
@@ -356,6 +474,26 @@ function sanitizeGainScale(gainScale: number | undefined): number {
     return 1.0;
   }
   return Math.max(0.05, Math.min(1.0, gainScale));
+}
+
+function resolveBurstPitchDetune(concurrentTotal: number): number {
+  if (concurrentTotal <= 0) {
+    return 1.0;
+  }
+  const nonUnityCount = BURST_PITCH_DETUNE_RATIOS.length - 1;
+  const idx = 1 + ((concurrentTotal - 1) % nonUnityCount);
+  return BURST_PITCH_DETUNE_RATIOS[idx] ?? 1.014;
+}
+
+function sanitizePitchDetuneRatio(ratio: number | undefined): number {
+  if (ratio === undefined || !Number.isFinite(ratio)) {
+    return 1.0;
+  }
+  return Math.max(MIN_PITCH_DETUNE_RATIO, Math.min(MAX_PITCH_DETUNE_RATIO, ratio));
+}
+
+function detuneFreq(hz: number, pitchDetuneRatio: number, sampleRate: number): number {
+  return pitchDetuneRatio === 1.0 ? hz : sanitizeFrequency(hz * pitchDetuneRatio, sampleRate);
 }
 
 function safeUnitRandom(rng: () => number): number {
@@ -497,6 +635,7 @@ interface ElementBuildContext {
   readonly cutoffMul: number;
   readonly decayMul: number;
   readonly tierDecayMul: number;
+  readonly pitchDetuneRatio: number;
   readonly whiteNoiseBuffer: AudioBuffer | null;
   readonly pinkNoiseBuffer: AudioBuffer | null;
   readonly rng: () => number;
@@ -514,11 +653,12 @@ interface ElementBuildContext {
 function buildMetalVoice(b: ElementBuildContext): void {
   const { ctx, dest, t, effectiveBasePeak, cutoffMul, decayMul, tierDecayMul, sources, nodes } = b;
   const hasShimmer = b.tier === 'ultimate' || b.isCrit;
-  // Core layer weights keep peak summed amplitude calibrated (~0.92–0.96x) and primary partial fixed at 0.48
-  const scrapeWeight = hasShimmer ? 0.24 : 0.26;
-  const fundWeight = 0.48;
-  const overWeight = hasShimmer ? 0.24 : 0.26;
-  const shimmerWeight = 0.12;
+  // Core layer weights sum strictly <= 1.00× basePeak while holding primary partial fixed at 0.49
+  const scrapeWeight = hasShimmer ? 0.22 : 0.23;
+  const fundWeight = 0.49;
+  const overWeight = hasShimmer ? 0.22 : 0.23;
+  const shimmerWeight = 0.07;
+  const transientAtk = hasShimmer ? 0.003 : 0.002;
 
   const masterLp = createTrackedFilter(ctx, nodes, 'lowpass', Math.min(5400, 5400 * cutoffMul), 0.85, t);
   masterLp.connect(dest);
@@ -545,7 +685,7 @@ function buildMetalVoice(b: ElementBuildContext): void {
       ctx,
       nodes,
       t,
-      0.002,
+      transientAtk,
       scrapeDur,
       effectiveBasePeak * scrapeWeight,
     );
@@ -559,7 +699,7 @@ function buildMetalVoice(b: ElementBuildContext): void {
 
   // Primary steel blade fundamental (D5 587.33Hz)
   const bladeFund = createTrackedOscillator(ctx, sources, 'sine');
-  setParamValue(bladeFund.frequency, PENTA_D_HZ.D5, t);
+  setParamValue(bladeFund.frequency, detuneFreq(PENTA_D_HZ.D5, b.pitchDetuneRatio, ctx.sampleRate), t);
   const { gainNode: fundGain, endTime: fundEnd } = createTrackedEnvelopeGain(
     ctx,
     nodes,
@@ -575,12 +715,16 @@ function buildMetalVoice(b: ElementBuildContext): void {
 
   // Inharmonic 2.42x steel overtone (~1421.3Hz)
   const bladeOver = createTrackedOscillator(ctx, sources, 'sine');
-  setParamValue(bladeOver.frequency, PENTA_D_HZ.D5 * 2.42, t);
+  setParamValue(
+    bladeOver.frequency,
+    detuneFreq(PENTA_D_HZ.D5 * 2.42, b.pitchDetuneRatio, ctx.sampleRate),
+    t,
+  );
   const { gainNode: overGain, endTime: overEnd } = createTrackedEnvelopeGain(
     ctx,
     nodes,
     t,
-    0.002,
+    transientAtk,
     0.135 * tierDecayMul * decayMul,
     effectiveBasePeak * overWeight,
   );
@@ -592,7 +736,11 @@ function buildMetalVoice(b: ElementBuildContext): void {
   // `ultimate` or `isCrit` adds crystalline 3.71x (~2179Hz) blade shimmer
   if (hasShimmer) {
     const shimmer = createTrackedOscillator(ctx, sources, 'sine');
-    setParamValue(shimmer.frequency, PENTA_D_HZ.D5 * 3.71, t);
+    setParamValue(
+      shimmer.frequency,
+      detuneFreq(PENTA_D_HZ.D5 * 3.71, b.pitchDetuneRatio, ctx.sampleRate),
+      t,
+    );
     const { gainNode: shimmerGain, endTime: shimmerEnd } = createTrackedEnvelopeGain(
       ctx,
       nodes,
@@ -646,9 +794,9 @@ function buildWoodVoice(b: ElementBuildContext): void {
       ctx,
       nodes,
       t,
-      0.012,
+      0.01,
       whipDur,
-      effectiveBasePeak * 0.32,
+      effectiveBasePeak * 0.26,
     );
 
     source.connect(whipBp);
@@ -660,16 +808,24 @@ function buildWoodVoice(b: ElementBuildContext): void {
   // Primary hollow bamboo/wood body knock (triangle G3 196Hz → D3 146.83Hz)
   const bodyKnock = createTrackedOscillator(ctx, sources, 'triangle');
   const bodyDecay = 0.085 * tierDecayMul * decayMul;
-  setParamValue(bodyKnock.frequency, PENTA_D_HZ.G3, t);
-  expRampParam(bodyKnock.frequency, PENTA_D_HZ.D3, t + bodyDecay * 0.85);
+  setParamValue(
+    bodyKnock.frequency,
+    detuneFreq(PENTA_D_HZ.G3, b.pitchDetuneRatio, ctx.sampleRate),
+    t,
+  );
+  expRampParam(
+    bodyKnock.frequency,
+    detuneFreq(PENTA_D_HZ.D3, b.pitchDetuneRatio, ctx.sampleRate),
+    t + bodyDecay * 0.85,
+  );
 
   const { gainNode: bodyGain, endTime: bodyEnd } = createTrackedEnvelopeGain(
     ctx,
     nodes,
     t,
-    0.002,
+    0.009,
     bodyDecay,
-    effectiveBasePeak * 0.54,
+    effectiveBasePeak * 0.48,
   );
   bodyKnock.connect(bodyGain);
   bodyGain.connect(woodLp);
@@ -679,7 +835,11 @@ function buildWoodVoice(b: ElementBuildContext): void {
   // Secondary resonant marimba-wood knock (sine D4 293.66Hz, crisp 55ms core)
   const tRes = t + 0.008;
   const resKnock = createTrackedOscillator(ctx, sources, 'sine');
-  setParamValue(resKnock.frequency, PENTA_D_HZ.D4, tRes);
+  setParamValue(
+    resKnock.frequency,
+    detuneFreq(PENTA_D_HZ.D4, b.pitchDetuneRatio, ctx.sampleRate),
+    tRes,
+  );
 
   const { gainNode: resGain, endTime: resEnd } = createTrackedEnvelopeGain(
     ctx,
@@ -687,7 +847,7 @@ function buildWoodVoice(b: ElementBuildContext): void {
     tRes,
     0.002,
     0.055 * tierDecayMul * decayMul,
-    effectiveBasePeak * 0.38,
+    effectiveBasePeak * 0.26,
   );
   resKnock.connect(resGain);
   resGain.connect(woodLp);
@@ -707,17 +867,25 @@ function buildWaterVoice(b: ElementBuildContext): void {
   // Resonant liquid droplet pitch arch (sine 290 → 640 → 360Hz)
   const bubbleDur = 0.12 * tierDecayMul * decayMul;
   const bubbleOsc = createTrackedOscillator(ctx, sources, 'sine');
-  setParamValue(bubbleOsc.frequency, 290, t);
-  expRampParam(bubbleOsc.frequency, 640, t + bubbleDur * 0.45);
-  expRampParam(bubbleOsc.frequency, 360, t + bubbleDur);
+  setParamValue(bubbleOsc.frequency, detuneFreq(290, b.pitchDetuneRatio, ctx.sampleRate), t);
+  expRampParam(
+    bubbleOsc.frequency,
+    detuneFreq(640, b.pitchDetuneRatio, ctx.sampleRate),
+    t + bubbleDur * 0.45,
+  );
+  expRampParam(
+    bubbleOsc.frequency,
+    detuneFreq(360, b.pitchDetuneRatio, ctx.sampleRate),
+    t + bubbleDur,
+  );
 
   const { gainNode: bubbleGain, endTime: bubbleEnd } = createTrackedEnvelopeGain(
     ctx,
     nodes,
     t,
-    0.005,
+    0.006,
     bubbleDur + 0.015,
-    effectiveBasePeak * 0.56,
+    effectiveBasePeak * 0.52,
   );
   bubbleOsc.connect(bubbleGain);
   bubbleGain.connect(dest);
@@ -751,9 +919,9 @@ function buildWaterVoice(b: ElementBuildContext): void {
       ctx,
       nodes,
       t,
-      0.008,
+      0.006,
       waveDur,
-      effectiveBasePeak * 0.46,
+      effectiveBasePeak * 0.39,
     );
 
     source.connect(waveBp);
@@ -790,7 +958,7 @@ function buildWaterVoice(b: ElementBuildContext): void {
       tFoam,
       0.016,
       foamDur,
-      effectiveBasePeak * 0.24,
+      effectiveBasePeak * 0.09,
     );
 
     source.connect(foamHp);
@@ -837,9 +1005,9 @@ function buildFireVoice(b: ElementBuildContext): void {
       ctx,
       nodes,
       t,
-      0.015,
+      0.006,
       flameDur,
-      effectiveBasePeak * 0.46,
+      effectiveBasePeak * 0.41,
     );
 
     source.connect(flameLp);
@@ -851,8 +1019,12 @@ function buildFireVoice(b: ElementBuildContext): void {
   // Low hearth triangle rumble (145Hz → 62Hz)
   const hearthDur = 0.155 * tierDecayMul * decayMul;
   const hearthOsc = createTrackedOscillator(ctx, sources, 'triangle');
-  setParamValue(hearthOsc.frequency, 145, t);
-  expRampParam(hearthOsc.frequency, 62, t + hearthDur * 0.92);
+  setParamValue(hearthOsc.frequency, detuneFreq(145, b.pitchDetuneRatio, ctx.sampleRate), t);
+  expRampParam(
+    hearthOsc.frequency,
+    detuneFreq(62, b.pitchDetuneRatio, ctx.sampleRate),
+    t + hearthDur * 0.92,
+  );
 
   const hearthLp = createTrackedFilter(ctx, nodes, 'lowpass', 520 * cutoffMul, 0.9, t);
   const { gainNode: hearthGain, endTime: hearthEnd } = createTrackedEnvelopeGain(
@@ -899,7 +1071,7 @@ function buildFireVoice(b: ElementBuildContext): void {
         ti,
         0.0015,
         crackleDec,
-        effectiveBasePeak * (0.24 - i * 0.04),
+        effectiveBasePeak * (0.09 - i * 0.015),
       );
 
       source.connect(crackleBp);
@@ -923,8 +1095,12 @@ function buildEarthVoice(b: ElementBuildContext): void {
   // Heavy sub-bass seismic drop (sine 135Hz → 38Hz over 190ms)
   const subDur = 0.19 * tierDecayMul * decayMul;
   const subOsc = createTrackedOscillator(ctx, sources, 'sine');
-  setParamValue(subOsc.frequency, 135, t);
-  expRampParam(subOsc.frequency, 38, t + subDur * 0.92);
+  setParamValue(subOsc.frequency, detuneFreq(135, b.pitchDetuneRatio, ctx.sampleRate), t);
+  expRampParam(
+    subOsc.frequency,
+    detuneFreq(38, b.pitchDetuneRatio, ctx.sampleRate),
+    t + subDur * 0.92,
+  );
 
   const { gainNode: subGain, endTime: subEnd } = createTrackedEnvelopeGain(
     ctx,
@@ -942,8 +1118,12 @@ function buildEarthVoice(b: ElementBuildContext): void {
   // Heavy stone impact body (triangle 92Hz → 44Hz through 360Hz LP)
   const stoneDur = 0.15 * tierDecayMul * decayMul;
   const stoneOsc = createTrackedOscillator(ctx, sources, 'triangle');
-  setParamValue(stoneOsc.frequency, 92, t);
-  expRampParam(stoneOsc.frequency, 44, t + stoneDur * 0.9);
+  setParamValue(stoneOsc.frequency, detuneFreq(92, b.pitchDetuneRatio, ctx.sampleRate), t);
+  expRampParam(
+    stoneOsc.frequency,
+    detuneFreq(44, b.pitchDetuneRatio, ctx.sampleRate),
+    t + stoneDur * 0.9,
+  );
 
   const stoneLp = createTrackedFilter(ctx, nodes, 'lowpass', 360 * cutoffMul, 1.0, t);
   const { gainNode: stoneGain, endTime: stoneEnd } = createTrackedEnvelopeGain(
@@ -1005,7 +1185,7 @@ function buildEarthVoice(b: ElementBuildContext): void {
         tRock,
         0.012,
         rockDur,
-        effectiveBasePeak * 0.28,
+        effectiveBasePeak * 0.24,
       );
 
       rock.source.connect(rockLp);
@@ -1031,7 +1211,7 @@ function appendPentatonicBloomLayer(b: ElementBuildContext, element: ElementId):
   bloomLp.connect(dest);
 
   const bloomOsc = createTrackedOscillator(ctx, sources, 'sine');
-  setParamValue(bloomOsc.frequency, bloomHz, tBloom);
+  setParamValue(bloomOsc.frequency, detuneFreq(bloomHz, b.pitchDetuneRatio, ctx.sampleRate), tBloom);
   const bloomDec = (hasOctave ? 0.32 : 0.25) * decayMul;
   const { gainNode: bloomGain, endTime: bloomEnd } = createTrackedEnvelopeGain(
     ctx,
@@ -1049,7 +1229,11 @@ function appendPentatonicBloomLayer(b: ElementBuildContext, element: ElementId):
   // Ultimate adds a subtle warm octave bloom shimmer for extra ceremonial weight
   if (hasOctave) {
     const octOsc = createTrackedOscillator(ctx, sources, 'sine');
-    setParamValue(octOsc.frequency, bloomHz * 2, tBloom);
+    setParamValue(
+      octOsc.frequency,
+      detuneFreq(bloomHz * 2, b.pitchDetuneRatio, ctx.sampleRate),
+      tBloom,
+    );
     const { gainNode: octGain, endTime: octEnd } = createTrackedEnvelopeGain(
       ctx,
       nodes,
@@ -1083,8 +1267,8 @@ function appendCritAccentLayer(b: ElementBuildContext): void {
 
   // Extra percussive impact snap (crisp triangle pitch drop)
   const snapOsc = createTrackedOscillator(ctx, sources, 'triangle');
-  setParamValue(snapOsc.frequency, 340, t);
-  expRampParam(snapOsc.frequency, 110, t + 0.032);
+  setParamValue(snapOsc.frequency, detuneFreq(340, b.pitchDetuneRatio, ctx.sampleRate), t);
+  expRampParam(snapOsc.frequency, detuneFreq(110, b.pitchDetuneRatio, ctx.sampleRate), t + 0.032);
   const { gainNode: snapGain, endTime: snapEnd } = createTrackedEnvelopeGain(
     ctx,
     nodes,
@@ -1100,7 +1284,11 @@ function appendCritAccentLayer(b: ElementBuildContext): void {
 
   // Crystalline bronze fundamental (A4 440Hz)
   const bronzeFund = createTrackedOscillator(ctx, sources, 'sine');
-  setParamValue(bronzeFund.frequency, PENTA_D_HZ.A4, t);
+  setParamValue(
+    bronzeFund.frequency,
+    detuneFreq(PENTA_D_HZ.A4, b.pitchDetuneRatio, ctx.sampleRate),
+    t,
+  );
   const { gainNode: fundGain, endTime: fundEnd } = createTrackedEnvelopeGain(
     ctx,
     nodes,
@@ -1116,7 +1304,11 @@ function appendCritAccentLayer(b: ElementBuildContext): void {
 
   // Crystalline bronze 2.76x overtone (1214.40Hz)
   const bronzeOver = createTrackedOscillator(ctx, sources, 'sine');
-  setParamValue(bronzeOver.frequency, PENTA_D_HZ.A4 * CRIT_BRONZE_OVERTONE_RATIO, t);
+  setParamValue(
+    bronzeOver.frequency,
+    detuneFreq(PENTA_D_HZ.A4 * CRIT_BRONZE_OVERTONE_RATIO, b.pitchDetuneRatio, ctx.sampleRate),
+    t,
+  );
   const { gainNode: overGain, endTime: overEnd } = createTrackedEnvelopeGain(
     ctx,
     nodes,
@@ -1140,6 +1332,7 @@ export function buildElementalCombatVoice(input: ElementalCombatVoiceInput): voi
   const relation = sanitizeRelation(input.params.relation);
   const isCrit = input.params.isCrit === true;
   const gainScale = sanitizeGainScale(input.gainScale);
+  const pitchDetuneRatio = sanitizePitchDetuneRatio(input.pitchDetuneRatio);
 
   const basePeak = isCrit
     ? CRIT_BASE_PEAK_TABLE[relation][tier]
@@ -1167,6 +1360,7 @@ export function buildElementalCombatVoice(input: ElementalCombatVoiceInput): voi
     cutoffMul,
     decayMul,
     tierDecayMul,
+    pitchDetuneRatio,
     whiteNoiseBuffer: input.whiteNoiseBuffer,
     pinkNoiseBuffer: input.pinkNoiseBuffer,
     rng: input.rng,

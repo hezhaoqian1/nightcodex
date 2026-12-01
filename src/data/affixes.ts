@@ -704,4 +704,257 @@ export const AFFIXES: readonly AffixDef[] = [
     description:
       '窑心炽魄烈势逼人，最大气血 +12 且 +8%、攻击 +4 且 +10%、速度 +2，防御 -3 且 -8%；每战首次叠加「薪火」额外 +1 层。',
   },
+
+  // ==================== Batch 5D-1 新增普通词条 (common +4 -> 31) ====================
+  {
+    id: 'affix_stone_wall',
+    name: '石垣',
+    rarity: 'common',
+    statMods: { hp: 6, def: 2, atk: -1, spd: -2 },
+    bonusTag: 'guard',
+    description: '身如残垣沉厚护阵，开场附带 6 点护盾，最大气血 +6、防御 +2，攻击 -1、速度 -2。',
+  },
+  {
+    id: 'affix_calm_tide',
+    name: '安澜',
+    rarity: 'common',
+    statMods: { hp: 5, spd: 1, def: -2, atk: -1 },
+    bonusTag: 'bond',
+    description:
+      '气息平缓安抚兽怒，最大气血 +5、速度 +1，防御 -2、攻击 -1；在场尝试结契时成功率额外 +5%。',
+  },
+  {
+    id: 'affix_reed_step',
+    name: '苇步',
+    rarity: 'common',
+    statMods: { hp: -5, def: 4, spd: 2, atk: -2 },
+    bonusTag: 'agile',
+    description: '步履轻捷叠甲周旋，防御 +4、速度 +2，最大气血 -5、攻击 -2。',
+  },
+  {
+    id: 'affix_iron_horn',
+    name: '铁角',
+    rarity: 'common',
+    statMods: { hp: 5, atk: 5, def: -3, spd: -1 },
+    bonusTag: 'bruiser',
+    description: '角质如铁硬锋猛击，最大气血 +5、攻击 +5，防御 -3、速度 -1。',
+  },
+
+  // ==================== Batch 5D-1 新增精良词条 (uncommon +4 -> 29) ====================
+  {
+    id: 'affix_verdigris',
+    name: '绿锈',
+    rarity: 'uncommon',
+    statMods: { hp: 6, def: 2, atk: 1, spd: -2 },
+    statPctMods: { hp: 0.06, def: 0.06 },
+    bonusStatus: 'corrode',
+    bonusTag: 'corrode',
+    description:
+      '青锈凝壳久蚀不散，最大气血 +6 且 +6%、防御 +2 且 +6%、攻击 +1，速度 -2；每战首次施加「腐蚀」额外 +1 层。',
+  },
+  {
+    id: 'affix_stone_glyph',
+    name: '石篆',
+    rarity: 'uncommon',
+    statMods: { hp: 4, atk: 2, spd: 3, def: -3 },
+    statPctMods: { hp: 0.04, atk: 0.06 },
+    bonusStatus: 'seal',
+    bonusTag: 'seal',
+    description:
+      '古石轻篆疾手落印，最大气血 +4 且 +4%、攻击 +2 且 +6%、速度 +3，防御 -3；每战首次施加「印记」额外 +1 层。',
+  },
+  {
+    id: 'affix_singing_string',
+    name: '鸣弦',
+    rarity: 'uncommon',
+    statMods: { hp: -6, atk: 4, def: 3, spd: 1 },
+    statPctMods: { atk: 0.1, def: 0.06, hp: -0.04 },
+    bonusStatus: 'echo',
+    bonusTag: 'echo',
+    description:
+      '紧弦振骨重甲疾鸣，攻击 +4 且 +10%、防御 +3 且 +6%、速度 +1，最大气血 -6 且 -4%；每战首次施加「回声」额外 +1 层。',
+  },
+  {
+    id: 'affix_char_marrow',
+    name: '焦髓',
+    rarity: 'uncommon',
+    statMods: { hp: 6, atk: 2, spd: 2, def: -3 },
+    statPctMods: { hp: 0.04, atk: 0.06, def: -0.06 },
+    bonusStatus: 'ember',
+    bonusTag: 'ember',
+    description:
+      '骨髓暗炽疾燃不竭，最大气血 +6 且 +4%、攻击 +2 且 +6%、速度 +2，防御 -3 且 -6%；每战首次叠加「薪火」额外 +1 层。',
+  },
+
+  // ==================== Batch 5D-1 新增稀有词条 (rare +4 -> 24) ====================
+  {
+    id: 'affix_broken_rhythm',
+    name: '断律',
+    rarity: 'rare',
+    statMods: { hp: 8, def: 4, spd: -1, atk: -2 },
+    statPctMods: { hp: 0.06, def: 0.06, atk: -0.06 },
+    bonusStatus: 'charge_lock',
+    bonusTag: 'guard',
+    description:
+      '断声截律厚壁控能，开场附带 6 点护盾，最大气血 +8 且 +6%、防御 +4 且 +6%，速度 -1、攻击 -2 且 -6%；每战首次施加「封能」额外 +1 层。',
+  },
+  {
+    id: 'affix_wither_frost',
+    name: '凋霜',
+    rarity: 'rare',
+    statMods: { hp: 6, atk: 4, def: 3, spd: -3 },
+    statPctMods: { hp: 0.06, atk: 0.08, def: 0.06 },
+    bonusStatus: 'weakness',
+    bonusTag: 'warden',
+    description:
+      '霜意催凋攻守沉雄，最大气血 +6 且 +6%、攻击 +4 且 +8%、防御 +3 且 +6%，速度 -3；每战首次施加「虚弱」额外 +1 层。',
+  },
+  {
+    id: 'affix_riven_scale',
+    name: '破鳞',
+    rarity: 'rare',
+    statMods: { hp: -6, atk: 5, def: 3, spd: 2 },
+    statPctMods: { atk: 0.1, def: 0.08, hp: -0.04 },
+    bonusStatus: 'vulnerable',
+    bonusTag: 'breaker',
+    description:
+      '逆鳞突进撕裂残甲，攻击 +5 且 +10%、防御 +3 且 +8%、速度 +2，最大气血 -6 且 -4%；每战首次施加「易伤」额外 +1 层。',
+  },
+  {
+    id: 'affix_clear_resonance',
+    name: '清韵',
+    rarity: 'rare',
+    statMods: { hp: 10, atk: 3, spd: 3, def: -3 },
+    statPctMods: { hp: 0.08, atk: 0.08, def: -0.06 },
+    bonusTag: 'bond',
+    description:
+      '灵韵清越疾行通契，最大气血 +10 且 +8%、攻击 +3 且 +8%、速度 +3，防御 -3 且 -6%；在场尝试结契时成功率额外 +5%。',
+  },
+
+  // ==================== Batch 6B 新增普通词条 (common +4 -> 35) ====================
+  {
+    id: 'affix_ruin_wall',
+    name: '残壁',
+    rarity: 'common',
+    statMods: { hp: 14, atk: -2, def: -1, spd: -1 },
+    bonusTag: 'guard',
+    description:
+      '身如残壁厚血承压，开场附带 6 点护盾，最大气血 +14，攻击 -2、防御 -1、速度 -1。',
+  },
+  {
+    id: 'affix_clear_dew',
+    name: '清露',
+    rarity: 'common',
+    statMods: { hp: -4, atk: 1, def: 2, spd: 1 },
+    bonusTag: 'bond',
+    description:
+      '清露润鳞轻灵安魂，攻击 +1、防御 +2、速度 +1，最大气血 -4；在场尝试结契时成功率额外 +5%。',
+  },
+  {
+    id: 'affix_pale_plume',
+    name: '苍羽',
+    rarity: 'common',
+    statMods: { hp: -8, atk: 1, def: 1, spd: 5 },
+    bonusTag: 'agile',
+    description: '苍羽掠空身法极疾，攻击 +1、防御 +1、速度 +5，最大气血 -8。',
+  },
+  {
+    id: 'affix_heavy_bone',
+    name: '沉骨',
+    rarity: 'common',
+    statMods: { hp: 8, atk: 1, def: 5, spd: -3 },
+    bonusTag: 'bruiser',
+    description: '筋骨沉厚重甲固阵，最大气血 +8、攻击 +1、防御 +5，速度 -3。',
+  },
+
+  // ==================== Batch 6B 新增精良词条 (uncommon +4 -> 33) ====================
+  {
+    id: 'affix_warm_incense',
+    name: '温香',
+    rarity: 'uncommon',
+    statMods: { hp: 8, atk: 2, def: -2, spd: 2 },
+    statPctMods: { hp: 0.04, atk: 0.04, def: -0.06 },
+    bonusTag: 'bond',
+    description:
+      '温香浮动厚血通契，最大气血 +8 且 +4%、攻击 +2 且 +4%、速度 +2，防御 -2 且 -6%；在场尝试结契时成功率额外 +5%。',
+  },
+  {
+    id: 'affix_shade_haze',
+    name: '阴岚',
+    rarity: 'uncommon',
+    statMods: { hp: 8, def: 2, spd: 1, atk: -3 },
+    statPctMods: { hp: 0.04, def: 0.04, atk: -0.06 },
+    bonusStatus: 'weakness',
+    bonusTag: 'warden',
+    description:
+      '阴岚拂阵稳血挫锋，最大气血 +8 且 +4%、防御 +2 且 +4%、速度 +1，攻击 -3 且 -6%；每战首次施加「虚弱」额外 +1 层。',
+  },
+  {
+    id: 'affix_cold_thorn',
+    name: '寒棘',
+    rarity: 'uncommon',
+    statMods: { hp: 10, atk: 5, def: -3, spd: -1 },
+    statPctMods: { hp: 0.06, atk: 0.08, def: -0.04 },
+    bonusStatus: 'vulnerable',
+    bonusTag: 'breaker',
+    description:
+      '寒棘穿隙锐锋破壁，最大气血 +10 且 +6%、攻击 +5 且 +8%，防御 -3 且 -4%、速度 -1；每战首次施加「易伤」额外 +1 层。',
+  },
+  {
+    id: 'affix_halt_pulse',
+    name: '止脉',
+    rarity: 'uncommon',
+    statMods: { hp: 6, atk: 2, def: -2, spd: 3 },
+    statPctMods: { hp: 0.04, atk: 0.04, def: -0.06 },
+    bonusStatus: 'charge_lock',
+    bonusTag: 'controller',
+    description:
+      '疾手止脉断敌蓄势，最大气血 +6 且 +4%、攻击 +2 且 +4%、速度 +3，防御 -2 且 -6%；每战首次施加「封能」额外 +1 层。',
+  },
+
+  // ==================== Batch 6B 新增稀有词条 (rare +4 -> 28) ====================
+  {
+    id: 'affix_blight_marrow',
+    name: '蚀髓',
+    rarity: 'rare',
+    statMods: { hp: 10, atk: 3, def: 3, spd: -3 },
+    statPctMods: { hp: 0.08, atk: 0.08, def: 0.06 },
+    bonusStatus: 'corrode',
+    bonusTag: 'corrode',
+    description:
+      '毒蚀入髓重甲沉攻，最大气血 +10 且 +8%、攻击 +3 且 +8%、防御 +3 且 +6%，速度 -3；每战首次施加「腐蚀」额外 +1 层。',
+  },
+  {
+    id: 'affix_ink_edict',
+    name: '墨敕',
+    rarity: 'rare',
+    statMods: { hp: 8, atk: 4, def: 3, spd: -3 },
+    statPctMods: { hp: 0.06, atk: 0.1, def: 0.06 },
+    bonusStatus: 'seal',
+    bonusTag: 'seal',
+    description:
+      '墨敕重压攻守兼备，最大气血 +8 且 +6%、攻击 +4 且 +10%、防御 +3 且 +6%，速度 -3；每战首次施加「印记」额外 +1 层。',
+  },
+  {
+    id: 'affix_frost_bell',
+    name: '霜铎',
+    rarity: 'rare',
+    statMods: { hp: 4, atk: 3, def: -3, spd: 4 },
+    statPctMods: { hp: 0.06, atk: 0.08, def: -0.06 },
+    bonusStatus: 'echo',
+    bonusTag: 'echo',
+    description:
+      '霜铎急振疾影连鸣，最大气血 +4 且 +6%、攻击 +3 且 +8%、速度 +4，防御 -3 且 -6%；每战首次施加「回声」额外 +1 层。',
+  },
+  {
+    id: 'affix_dying_flame',
+    name: '残焰',
+    rarity: 'rare',
+    statMods: { hp: 8, atk: 5, def: 2, spd: -3 },
+    statPctMods: { hp: 0.06, atk: 0.1, def: 0.06 },
+    bonusStatus: 'ember',
+    bonusTag: 'ember',
+    description:
+      '残焰沉炽厚甲重击，最大气血 +8 且 +6%、攻击 +5 且 +10%、防御 +2 且 +6%，速度 -3；每战首次叠加「薪火」额外 +1 层。',
+  },
 ];

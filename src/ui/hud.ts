@@ -30,6 +30,9 @@ import type {
   DungeonView,
   FloorStairsStatus,
   FloorTelemetryView,
+  FloorThemeTone,
+  FloorThemeView,
+  MinimapCellView,
   RelicView,
   RoomMarker,
   SkillSlotView,
@@ -74,6 +77,7 @@ const MINIMAP_LANTERN_TINT_FILL = withAlpha(PALETTE.amberPrimary, 0.22);
 const MINIMAP_CHASING_HALO_FILL = withAlpha(PALETTE.foeOchre, 0.28);
 
 let minimapWalkableGridScratch = new Uint8Array(0);
+const minimapMarkedCellsScratch: MinimapCellView[] = [];
 
 const EMPTY_RELIC_COUNT_LABEL = '0 件 · 探古坛';
 const EMPTY_RELIC_TOOLTIP = '尚未拾取遗物 · 探索夜墟古坛（小地图「遗物」标记）可择一启封';
@@ -95,6 +99,16 @@ const AFFIX_POLARITY_LABELS: Readonly<Record<UnitView['affixes'][number]['polari
   positive: '增益',
   tradeoff: '权衡',
   cursed: '异变',
+};
+
+const FLOOR_THEME_TONE_CLASSES: Readonly<Record<FloorThemeTone, string>> = {
+  neutral: 'nc-floor-chip--theme-neutral',
+  mist: 'nc-floor-chip--theme-mist',
+  lantern: 'nc-floor-chip--theme-lantern',
+  tide_calm: 'nc-floor-chip--theme-tide-calm',
+  tide_warning: 'nc-floor-chip--theme-tide-warning',
+  tide_surge: 'nc-floor-chip--theme-tide-surge',
+  echo: 'nc-floor-chip--theme-echo',
 };
 
 function getMinimapCssSize(): { readonly w: number; readonly h: number } {
@@ -495,107 +509,11 @@ function renderMinimap(canvas: HTMLCanvasElement, dungeon: DungeonView): void {
     }
   }
 
-  let hasMarkers = false;
-  for (const cell of dungeon.cells) {
-    if (
-      !Number.isFinite(cell.x) ||
-      !Number.isFinite(cell.y) ||
-      cell.x < 0 ||
-      cell.x >= cols ||
-      cell.y < 0 ||
-      cell.y >= rows
-    ) {
-      continue;
-    }
-    const px = offsetX + cell.x * cellSize;
-    const py = offsetY + cell.y * cellSize;
-
-    if (cell.fog === 'hidden') {
-      ctx.fillStyle = bgFill;
-      ctx.fillRect(px, py, cellSize, cellSize);
-      continue;
-    }
-
-    if (!cell.walkable) {
-      ctx.fillStyle = cell.fog === 'visible' ? wallVisibleFill : wallExploredFill;
-      ctx.fillRect(px, py, cellSize, cellSize);
-      continue;
-    }
-
-    // Walkable chamber / corridor cell with clear contrast over floor abyss
-    if (cell.fog === 'visible') {
-      ctx.fillStyle = floorVisibleFill;
-    } else {
-      ctx.fillStyle = floorExploredFill;
-    }
-    ctx.fillRect(px, py, cellSize, cellSize);
-
-    if (cell.fog === 'visible' && cell.hasLantern) {
-      ctx.fillStyle = lanternTintFill;
-      ctx.fillRect(px, py, cellSize, cellSize);
-    }
-
-    if (cell.marker !== 'none') {
-      hasMarkers = true;
-    }
-  }
-
-  // Batch all wall-to-floor perimeter boundary segments into <= 2 ctx.stroke() calls
-  // (1 for explored walkable cells, 1 for visible walkable cells) with pixel-identical coordinates.
-  const strokeWallFogLayer = (targetFog: 1 | 2, strokeStyle: string): void => {
-    let started = false;
-    for (let y = 0; y < rows; y += 1) {
-      const rowOffset = y * cols;
-      const py = offsetY + y * cellSize;
-      for (let x = 0; x < cols; x += 1) {
-        if (walkableGrid[rowOffset + x] !== targetFog) {
-          continue;
-        }
-        const nWalk = y > 0 && walkableGrid[rowOffset - cols + x] !== 0;
-        const sWalk = y + 1 < rows && walkableGrid[rowOffset + cols + x] !== 0;
-        const wWalk = x > 0 && walkableGrid[rowOffset + x - 1] !== 0;
-        const eWalk = x + 1 < cols && walkableGrid[rowOffset + x + 1] !== 0;
-        if (nWalk && sWalk && wWalk && eWalk) {
-          continue;
-        }
-        if (!started) {
-          started = true;
-          ctx.strokeStyle = strokeStyle;
-          ctx.lineWidth = 1;
-          ctx.beginPath();
-        }
-        const px = offsetX + x * cellSize;
-        if (!nWalk) {
-          ctx.moveTo(px, py + 0.5);
-          ctx.lineTo(px + cellSize, py + 0.5);
-        }
-        if (!sWalk) {
-          ctx.moveTo(px, py + cellSize - 0.5);
-          ctx.lineTo(px + cellSize, py + cellSize - 0.5);
-        }
-        if (!wWalk) {
-          ctx.moveTo(px + 0.5, py);
-          ctx.lineTo(px + 0.5, py + cellSize);
-        }
-        if (!eWalk) {
-          ctx.moveTo(px + cellSize - 0.5, py);
-          ctx.lineTo(px + cellSize - 0.5, py + cellSize);
-        }
-      }
-    }
-    if (started) {
-      ctx.stroke();
-    }
-  };
-  strokeWallFogLayer(1, wallExploredStroke);
-  strokeWallFogLayer(2, wallVisibleStroke);
-
-  if (hasMarkers) {
+  // Pass 1: Draw all floor/wall fills & lantern glow, collecting marked cells into reusable scratch (zero per-frame alloc)
+  minimapMarkedCellsScratch.length = 0;
+  try {
     for (const cell of dungeon.cells) {
       if (
-        cell.marker === 'none' ||
-        cell.fog === 'hidden' ||
-        !cell.walkable ||
         !Number.isFinite(cell.x) ||
         !Number.isFinite(cell.y) ||
         cell.x < 0 ||
@@ -605,6 +523,92 @@ function renderMinimap(canvas: HTMLCanvasElement, dungeon: DungeonView): void {
       ) {
         continue;
       }
+      const px = offsetX + cell.x * cellSize;
+      const py = offsetY + cell.y * cellSize;
+
+      if (cell.fog === 'hidden') {
+        ctx.fillStyle = bgFill;
+        ctx.fillRect(px, py, cellSize, cellSize);
+        continue;
+      }
+
+      if (!cell.walkable) {
+        ctx.fillStyle = cell.fog === 'visible' ? wallVisibleFill : wallExploredFill;
+        ctx.fillRect(px, py, cellSize, cellSize);
+        continue;
+      }
+
+      // Walkable chamber / corridor cell with clear contrast over floor abyss
+      if (cell.fog === 'visible') {
+        ctx.fillStyle = floorVisibleFill;
+      } else {
+        ctx.fillStyle = floorExploredFill;
+      }
+      ctx.fillRect(px, py, cellSize, cellSize);
+
+      if (cell.fog === 'visible' && cell.hasLantern) {
+        ctx.fillStyle = lanternTintFill;
+        ctx.fillRect(px, py, cellSize, cellSize);
+      }
+
+      if (cell.marker !== 'none') {
+        minimapMarkedCellsScratch.push(cell);
+      }
+    }
+
+    // Batch all wall-to-floor perimeter boundary segments into <= 2 ctx.stroke() calls
+    // (1 for explored walkable cells, 1 for visible walkable cells) with pixel-identical coordinates.
+    const strokeWallFogLayer = (targetFog: 1 | 2, strokeStyle: string): void => {
+      let started = false;
+      for (let y = 0; y < rows; y += 1) {
+        const rowOffset = y * cols;
+        const py = offsetY + y * cellSize;
+        for (let x = 0; x < cols; x += 1) {
+          if (walkableGrid[rowOffset + x] !== targetFog) {
+            continue;
+          }
+          const nWalk = y > 0 && walkableGrid[rowOffset - cols + x] !== 0;
+          const sWalk = y + 1 < rows && walkableGrid[rowOffset + cols + x] !== 0;
+          const wWalk = x > 0 && walkableGrid[rowOffset + x - 1] !== 0;
+          const eWalk = x + 1 < cols && walkableGrid[rowOffset + x + 1] !== 0;
+          if (nWalk && sWalk && wWalk && eWalk) {
+            continue;
+          }
+          if (!started) {
+            started = true;
+            ctx.strokeStyle = strokeStyle;
+            ctx.lineWidth = 1;
+            ctx.beginPath();
+          }
+          const px = offsetX + x * cellSize;
+          if (!nWalk) {
+            ctx.moveTo(px, py + 0.5);
+            ctx.lineTo(px + cellSize, py + 0.5);
+          }
+          if (!sWalk) {
+            ctx.moveTo(px, py + cellSize - 0.5);
+            ctx.lineTo(px + cellSize, py + cellSize - 0.5);
+          }
+          if (!wWalk) {
+            ctx.moveTo(px + 0.5, py);
+            ctx.lineTo(px + 0.5, py + cellSize);
+          }
+          if (!eWalk) {
+            ctx.moveTo(px + cellSize - 0.5, py);
+            ctx.lineTo(px + cellSize - 0.5, py + cellSize);
+          }
+        }
+      }
+      if (started) {
+        ctx.stroke();
+      }
+    };
+    strokeWallFogLayer(1, wallExploredStroke);
+    strokeWallFogLayer(2, wallVisibleStroke);
+
+    // Pass 2: Draw all collected room markers & chasing rings cleanly ON TOP of all terrain & wall rims
+    for (let i = 0; i < minimapMarkedCellsScratch.length; i += 1) {
+      const cell = minimapMarkedCellsScratch[i]!;
       const px = offsetX + cell.x * cellSize;
       const py = offsetY + cell.y * cellSize;
       const cx = px + cellSize / 2;
@@ -645,20 +649,22 @@ function renderMinimap(canvas: HTMLCanvasElement, dungeon: DungeonView): void {
         ctx.restore();
       }
     }
-  }
 
-  // Player lantern diamond indicator (always crisp on top)
-  if (
-    Number.isFinite(dungeon.playerX) &&
-    Number.isFinite(dungeon.playerY) &&
-    dungeon.playerX >= 0 &&
-    dungeon.playerX < cols &&
-    dungeon.playerY >= 0 &&
-    dungeon.playerY < rows
-  ) {
-    const playerCx = offsetX + dungeon.playerX * cellSize + cellSize / 2;
-    const playerCy = offsetY + dungeon.playerY * cellSize + cellSize / 2;
-    drawPlayerDiamond(ctx, playerCx, playerCy, Math.max(2.5, Math.min(4.8, cellSize * 0.34)), true);
+    // Pass 3: Player lantern diamond indicator (always crisp ON TOP of all markers)
+    if (
+      Number.isFinite(dungeon.playerX) &&
+      Number.isFinite(dungeon.playerY) &&
+      dungeon.playerX >= 0 &&
+      dungeon.playerX < cols &&
+      dungeon.playerY >= 0 &&
+      dungeon.playerY < rows
+    ) {
+      const playerCx = offsetX + dungeon.playerX * cellSize + cellSize / 2;
+      const playerCy = offsetY + dungeon.playerY * cellSize + cellSize / 2;
+      drawPlayerDiamond(ctx, playerCx, playerCy, Math.max(2.5, Math.min(4.8, cellSize * 0.34)), true);
+    }
+  } finally {
+    minimapMarkedCellsScratch.length = 0;
   }
 }
 
@@ -1552,6 +1558,7 @@ export function mountHud(
   let lastMinimapSignature = '';
   let lastFloorTelemetrySignature = '';
   let lastFloorTelemetryRef: FloorTelemetryView | undefined;
+  let lastFloorThemeRef: FloorThemeView | undefined;
   let lastMinimapDungeonRef: DungeonView | null = null;
   let lastMinimapW = 0;
   let lastMinimapH = 0;
@@ -1559,6 +1566,7 @@ export function mountHud(
   let lastRenderedDpr = getHiDpiRatio();
   let lastVaultLegendVisible = false;
   let lastTrapLegendVisible = false;
+  let lastLegendDense = false;
   let pendingResizeRafId: number | null = null;
   let lastDungeonView: DungeonView | null = null;
   let hoveredRelicId: string | null = null;
@@ -1690,6 +1698,9 @@ export function mountHud(
     '本层目标状态（仅统计已探明区域内的未领遗物、憩息与石阶状态）',
   );
   floorTelemetryEl.title = '仅统计已探明区域内的未领遗物、憩息与石阶状态';
+  const floorThemeChip = createEl('span', 'nc-floor-chip nc-floor-chip--theme');
+  floorThemeChip.hidden = true;
+  floorThemeChip.dataset.telemetryKind = 'theme';
   const relicCanvases: HTMLCanvasElement[] = [];
   const relicButtonById = new Map<string, HTMLButtonElement>();
 
@@ -1699,35 +1710,80 @@ export function mountHud(
   minimapPanel.appendChild(floorTelemetryEl);
   root.appendChild(minimapPanel);
 
-  function renderFloorTelemetry(telemetry: FloorTelemetryView | undefined): void {
-    if (!telemetry) {
-      if (lastFloorTelemetrySignature !== 'none' || lastFloorTelemetryRef !== undefined) {
+  function resetFloorThemeChip(): void {
+    floorThemeChip.hidden = true;
+    floorThemeChip.className = 'nc-floor-chip nc-floor-chip--theme';
+    floorThemeChip.textContent = '';
+    floorThemeChip.title = '';
+    floorThemeChip.removeAttribute('aria-label');
+    delete floorThemeChip.dataset.ruleId;
+    delete floorThemeChip.dataset.tidePhase;
+  }
+
+  function renderFloorTelemetry(
+    telemetry: FloorTelemetryView | undefined,
+    floorTheme: FloorThemeView | undefined,
+  ): void {
+    const validTheme =
+      floorTheme !== undefined &&
+      typeof floorTheme.chipLabel === 'string' &&
+      floorTheme.chipLabel.trim().length > 0
+        ? floorTheme
+        : undefined;
+
+    if (!telemetry && !validTheme) {
+      if (
+        lastFloorTelemetrySignature !== 'none' ||
+        lastFloorTelemetryRef !== undefined ||
+        lastFloorThemeRef !== undefined
+      ) {
         lastFloorTelemetrySignature = 'none';
         lastFloorTelemetryRef = undefined;
+        lastFloorThemeRef = undefined;
+        resetFloorThemeChip();
         floorTelemetryEl.hidden = true;
         floorTelemetryEl.replaceChildren();
       }
       return;
     }
 
-    if (telemetry === lastFloorTelemetryRef && lastFloorTelemetrySignature !== '') {
+    if (
+      telemetry === lastFloorTelemetryRef &&
+      validTheme === lastFloorThemeRef &&
+      lastFloorTelemetrySignature !== ''
+    ) {
       return;
     }
 
-    const safeExploredPct = clampPct(safeInt(telemetry.exploredPct, 0));
-    const safeRoamers = safeInt(telemetry.remainingRoamers, 0);
-    const safeRelics = safeInt(telemetry.discoveredUnclaimedRelics, 0);
-    const safeSanctuaries = safeInt(telemetry.discoveredUnclaimedSanctuaries, 0);
+    const themeChipLabel = validTheme?.chipLabel.trim() ?? '';
+    const themeTitle = validTheme?.title.trim() ?? '';
+    const themeDetail = validTheme?.detail.trim() ?? '';
+    const themeTone: FloorThemeTone =
+      validTheme !== undefined &&
+      Object.prototype.hasOwnProperty.call(FLOOR_THEME_TONE_CLASSES, validTheme.tone)
+        ? validTheme.tone
+        : 'neutral';
+    const themeRuleId = validTheme?.ruleId ?? '';
+    const themeTidePhase = validTheme?.tidePhase ?? '';
+    const themeSig =
+      validTheme !== undefined
+        ? `${themeRuleId}|${safeInt(validTheme.turn, 0)}|${themeChipLabel}|${themeTone}|${themeTitle}|${themeDetail}|${themeTidePhase}`
+        : 'none';
+
+    const safeExploredPct = telemetry ? clampPct(safeInt(telemetry.exploredPct, 0)) : 0;
+    const safeRoamers = telemetry ? safeInt(telemetry.remainingRoamers, 0) : 0;
+    const safeRelics = telemetry ? safeInt(telemetry.discoveredUnclaimedRelics, 0) : 0;
+    const safeSanctuaries = telemetry ? safeInt(telemetry.discoveredUnclaimedSanctuaries, 0) : 0;
     const safeVaults =
-      telemetry.discoveredUnopenedVaults !== undefined
+      telemetry?.discoveredUnopenedVaults !== undefined
         ? safeInt(telemetry.discoveredUnopenedVaults, 0)
         : 0;
     const safeTraps =
-      telemetry.discoveredActiveTraps !== undefined
+      telemetry?.discoveredActiveTraps !== undefined
         ? safeInt(telemetry.discoveredActiveTraps, 0)
         : 0;
     const stairsStatus: FloorStairsStatus =
-      telemetry.stairsStatus === 'locked_boss' || telemetry.stairsStatus === 'unlocked'
+      telemetry?.stairsStatus === 'locked_boss' || telemetry?.stairsStatus === 'unlocked'
         ? telemetry.stairsStatus
         : 'undiscovered';
     const fallbackStairsLabel =
@@ -1736,111 +1792,143 @@ export function mountHud(
         : stairsStatus === 'locked_boss'
           ? '石阶·镇守锁'
           : '石阶·未寻';
-    const rawLabel = telemetry.stairsLabel?.trim() ?? '';
+    const rawLabel = telemetry?.stairsLabel?.trim() ?? '';
     const safeStairsLabel = rawLabel.length > 0 ? rawLabel : fallbackStairsLabel;
 
-    const nextSig = `${safeExploredPct}|${safeRoamers}|${safeRelics}|${safeSanctuaries}|${safeVaults}|${safeTraps}|${stairsStatus}|${safeStairsLabel}`;
+    const telemetrySig = telemetry
+      ? `${safeExploredPct}|${safeRoamers}|${safeRelics}|${safeSanctuaries}|${safeVaults}|${safeTraps}|${stairsStatus}|${safeStairsLabel}`
+      : 'no_telemetry';
+    const nextSig = `${telemetrySig}||${themeSig}`;
     lastFloorTelemetryRef = telemetry;
+    lastFloorThemeRef = validTheme;
     if (nextSig === lastFloorTelemetrySignature) {
       return;
     }
     lastFloorTelemetrySignature = nextSig;
     floorTelemetryEl.hidden = false;
 
-    const summaryParts: string[] = [
-      `已探明 ${safeExploredPct}%`,
-      safeRoamers > 0 ? `余异兽 ${safeRoamers} 处` : '异兽已清',
-    ];
+    const summaryParts: string[] = [];
     const chips: HTMLSpanElement[] = [];
 
-    const exploredChip = createEl(
-      'span',
-      'nc-floor-chip nc-floor-chip--explored nc-num',
-      `探索${safeExploredPct}%`,
-    );
-    exploredChip.dataset.telemetryKind = 'explored';
-    exploredChip.title = `当前已探明本层可行走区域 ${safeExploredPct}%`;
-    chips.push(exploredChip);
-
-    const roamerChip = createEl(
-      'span',
-      safeRoamers > 0
-        ? 'nc-floor-chip nc-floor-chip--roamers nc-num'
-        : 'nc-floor-chip nc-floor-chip--roamers nc-floor-chip--clear nc-num',
-      safeRoamers > 0 ? `异兽${safeRoamers}` : '异兽已清',
-    );
-    roamerChip.dataset.telemetryKind = 'roamers';
-    roamerChip.title =
-      safeRoamers > 0
-        ? `本层尚余 ${safeRoamers} 处未解决游荡异兽`
-        : '本层游荡异兽已全部清剿';
-    chips.push(roamerChip);
-
-    if (safeRelics > 0) {
-      const relicChip = createEl(
-        'span',
-        'nc-floor-chip nc-floor-chip--relic nc-num',
-        `遗物${safeRelics}`,
+    if (telemetry) {
+      summaryParts.push(
+        `已探明 ${safeExploredPct}%`,
+        safeRoamers > 0 ? `余异兽 ${safeRoamers} 处` : '异兽已清',
       );
-      relicChip.dataset.telemetryKind = 'relic';
-      relicChip.title = `已探明区域内尚有 ${safeRelics} 处未领取遗物祭坛`;
-      chips.push(relicChip);
-      summaryParts.push(`未领遗物 ${safeRelics} 处`);
+
+      const exploredChip = createEl(
+        'span',
+        'nc-floor-chip nc-floor-chip--explored nc-num',
+        `探索${safeExploredPct}%`,
+      );
+      exploredChip.dataset.telemetryKind = 'explored';
+      exploredChip.title = `当前已探明本层可行走区域 ${safeExploredPct}%`;
+      chips.push(exploredChip);
+
+      const roamerChip = createEl(
+        'span',
+        safeRoamers > 0
+          ? 'nc-floor-chip nc-floor-chip--roamers nc-num'
+          : 'nc-floor-chip nc-floor-chip--roamers nc-floor-chip--clear nc-num',
+        safeRoamers > 0 ? `异兽${safeRoamers}` : '异兽已清',
+      );
+      roamerChip.dataset.telemetryKind = 'roamers';
+      roamerChip.title =
+        safeRoamers > 0
+          ? `本层尚余 ${safeRoamers} 处未解决游荡异兽`
+          : '本层游荡异兽已全部清剿';
+      chips.push(roamerChip);
+
+      if (safeRelics > 0) {
+        const relicChip = createEl(
+          'span',
+          'nc-floor-chip nc-floor-chip--relic nc-num',
+          `遗物${safeRelics}`,
+        );
+        relicChip.dataset.telemetryKind = 'relic';
+        relicChip.title = `已探明区域内尚有 ${safeRelics} 处未领取遗物祭坛`;
+        chips.push(relicChip);
+        summaryParts.push(`未领遗物 ${safeRelics} 处`);
+      }
+
+      if (safeSanctuaries > 0) {
+        const sanctuaryChip = createEl(
+          'span',
+          'nc-floor-chip nc-floor-chip--sanctuary nc-num',
+          `憩息${safeSanctuaries}`,
+        );
+        sanctuaryChip.dataset.telemetryKind = 'sanctuary';
+        sanctuaryChip.title = `已探明区域内尚有 ${safeSanctuaries} 处未使用憩息火盆`;
+        chips.push(sanctuaryChip);
+        summaryParts.push(`未用憩息 ${safeSanctuaries} 处`);
+      }
+
+      if (safeVaults > 0) {
+        const vaultChip = createEl(
+          'span',
+          'nc-floor-chip nc-floor-chip--vault nc-num',
+          `宝库${safeVaults}`,
+        );
+        vaultChip.dataset.telemetryKind = 'vault';
+        vaultChip.title = `已探明区域内尚有 ${safeVaults} 处未启封藏器宝库`;
+        chips.push(vaultChip);
+        summaryParts.push(`未启宝库 ${safeVaults} 处`);
+      }
+
+      if (safeTraps > 0) {
+        const trapChip = createEl(
+          'span',
+          'nc-floor-chip nc-floor-chip--trap nc-num',
+          `机关${safeTraps}`,
+        );
+        trapChip.dataset.telemetryKind = 'trap';
+        trapChip.title = `已探明区域内尚有 ${safeTraps} 处未触发可见机关`;
+        chips.push(trapChip);
+        summaryParts.push(`可见机关 ${safeTraps} 处`);
+      }
+
+      const stairsClass =
+        stairsStatus === 'unlocked'
+          ? 'nc-floor-chip nc-floor-chip--stairs nc-floor-chip--stairs-unlocked'
+          : stairsStatus === 'locked_boss'
+            ? 'nc-floor-chip nc-floor-chip--stairs nc-floor-chip--stairs-locked'
+            : 'nc-floor-chip nc-floor-chip--stairs nc-floor-chip--stairs-undiscovered';
+      const stairsChip = createEl('span', stairsClass, safeStairsLabel);
+      stairsChip.dataset.telemetryKind = 'stairs';
+      stairsChip.dataset.stairsStatus = stairsStatus;
+      stairsChip.title =
+        stairsStatus === 'unlocked'
+          ? '下层石阶已探明并启封，可前往下探'
+          : stairsStatus === 'locked_boss'
+            ? '已探明下层石阶，需先击败或结契本层镇守首领解封'
+            : '下层石阶尚未探明';
+      chips.push(stairsChip);
+      summaryParts.push(safeStairsLabel);
     }
 
-    if (safeSanctuaries > 0) {
-      const sanctuaryChip = createEl(
-        'span',
-        'nc-floor-chip nc-floor-chip--sanctuary nc-num',
-        `憩息${safeSanctuaries}`,
-      );
-      sanctuaryChip.dataset.telemetryKind = 'sanctuary';
-      sanctuaryChip.title = `已探明区域内尚有 ${safeSanctuaries} 处未使用憩息火盆`;
-      chips.push(sanctuaryChip);
-      summaryParts.push(`未用憩息 ${safeSanctuaries} 处`);
+    if (validTheme !== undefined) {
+      const toneClass = FLOOR_THEME_TONE_CLASSES[themeTone];
+      floorThemeChip.hidden = false;
+      floorThemeChip.className = `nc-floor-chip nc-floor-chip--theme ${toneClass} nc-num`;
+      floorThemeChip.textContent = themeChipLabel;
+      floorThemeChip.dataset.telemetryKind = 'theme';
+      floorThemeChip.dataset.ruleId = themeRuleId;
+      if (themeTidePhase.length > 0) {
+        floorThemeChip.dataset.tidePhase = themeTidePhase;
+      } else {
+        delete floorThemeChip.dataset.tidePhase;
+      }
+      const themeTooltip =
+        themeTitle.length > 0 && themeDetail.length > 0
+          ? `${themeTitle} · ${themeDetail}`
+          : themeDetail || themeTitle || themeChipLabel;
+      floorThemeChip.title = themeTooltip;
+      floorThemeChip.setAttribute('aria-label', themeTooltip);
+      chips.push(floorThemeChip);
+      summaryParts.push(themeTitle.length > 0 ? `${themeTitle}（${themeChipLabel}）` : themeChipLabel);
+    } else {
+      resetFloorThemeChip();
     }
-
-    if (safeVaults > 0) {
-      const vaultChip = createEl(
-        'span',
-        'nc-floor-chip nc-floor-chip--vault nc-num',
-        `宝库${safeVaults}`,
-      );
-      vaultChip.dataset.telemetryKind = 'vault';
-      vaultChip.title = `已探明区域内尚有 ${safeVaults} 处未启封藏器宝库`;
-      chips.push(vaultChip);
-      summaryParts.push(`未启宝库 ${safeVaults} 处`);
-    }
-
-    if (safeTraps > 0) {
-      const trapChip = createEl(
-        'span',
-        'nc-floor-chip nc-floor-chip--trap nc-num',
-        `机关${safeTraps}`,
-      );
-      trapChip.dataset.telemetryKind = 'trap';
-      trapChip.title = `已探明区域内尚有 ${safeTraps} 处未触发可见机关`;
-      chips.push(trapChip);
-      summaryParts.push(`可见机关 ${safeTraps} 处`);
-    }
-
-    const stairsClass =
-      stairsStatus === 'unlocked'
-        ? 'nc-floor-chip nc-floor-chip--stairs nc-floor-chip--stairs-unlocked'
-        : stairsStatus === 'locked_boss'
-          ? 'nc-floor-chip nc-floor-chip--stairs nc-floor-chip--stairs-locked'
-          : 'nc-floor-chip nc-floor-chip--stairs nc-floor-chip--stairs-undiscovered';
-    const stairsChip = createEl('span', stairsClass, safeStairsLabel);
-    stairsChip.dataset.telemetryKind = 'stairs';
-    stairsChip.dataset.stairsStatus = stairsStatus;
-    stairsChip.title =
-      stairsStatus === 'unlocked'
-        ? '下层石阶已探明并启封，可前往下探'
-        : stairsStatus === 'locked_boss'
-          ? '已探明下层石阶，需先击败或结契本层镇守首领解封'
-          : '下层石阶尚未探明';
-    chips.push(stairsChip);
-    summaryParts.push(safeStairsLabel);
 
     const summaryText = `本层目标状态（仅统计已探明区域）：${summaryParts.join(' · ')}`;
     floorTelemetryEl.setAttribute('aria-label', summaryText);
@@ -1942,6 +2030,9 @@ export function mountHud(
   factorHostChip.appendChild(factorHostCanvas);
   factorHostChip.appendChild(factorHostText);
 
+  const factorBonusChip = createEl('span', 'nc-factor-chip nc-num');
+  factorBonusChip.hidden = true;
+
   function renderBindingFactorIcons(): void {
     const fwCtx = prepareCanvas(factorWeakCanvas, 13, 13);
     if (fwCtx) {
@@ -1963,6 +2054,7 @@ export function mountHud(
   bindingFactors.appendChild(factorWeakChip);
   bindingFactors.appendChild(factorClanChip);
   bindingFactors.appendChild(factorHostChip);
+  bindingFactors.appendChild(factorBonusChip);
 
   const conditionPill = createEl('span', 'nc-condition-pill');
   conditionPill.hidden = true;
@@ -1973,6 +2065,9 @@ export function mountHud(
   bindingBottom.appendChild(bindingFactors);
   bindingBottom.appendChild(conditionPill);
   bindingBottom.appendChild(battleActionHint);
+
+  const pactHintStrip = createEl('div', 'nc-pact-hint-strip nc-num');
+  pactHintStrip.hidden = true;
 
   const battleActions = createEl('div', 'nc-battle-actions');
   const buildSkillSlot = (
@@ -2052,9 +2147,13 @@ export function mountHud(
   let currentActiveSkills: readonly SkillSlotView[] = [];
   let currentBattleLivingFoeCount = 0;
   let inspectedSkillSlot: number | null = null;
+  let inspectedSkillPinned = false;
   let lastHighlightedSkillSlot: number | null = null;
   let lastSkillPopoverKey = '';
   let lastBindingTargetMetaKey = '';
+  let lastBattleTargetKey = '';
+  let lastPactSetupHintKey = '';
+  let lastFactorBonusValue = 0;
 
   function syncInspectedSkillHighlight(activeSlot: number | null): void {
     if (lastHighlightedSkillSlot === activeSlot) {
@@ -2071,6 +2170,7 @@ export function mountHud(
 
   function closeSkillPopover(): void {
     inspectedSkillSlot = null;
+    inspectedSkillPinned = false;
     syncInspectedSkillHighlight(null);
     if (!skillPopover.hidden || lastSkillPopoverKey !== '') {
       lastSkillPopoverKey = '';
@@ -2197,6 +2297,7 @@ export function mountHud(
   bindingBar.appendChild(bindingTop);
   bindingBar.appendChild(bindingTrack);
   bindingBar.appendChild(bindingBottom);
+  bindingBar.appendChild(pactHintStrip);
   bindingBar.appendChild(battleActions);
 
   // =========================================================================
@@ -2522,12 +2623,13 @@ export function mountHud(
   // =========================================================================
   // Battle Binding Telemetry & Action Strip Renderer
   // =========================================================================
-  function renderBinding(battle: BattleView | null): void {
+  function renderBinding(battle: BattleView | null, suppressPactHint = false): void {
     const binding = battle?.binding ?? null;
     if (!battle || !binding) {
       bindingBar.hidden = true;
       currentActiveSkills = [];
       currentBattleLivingFoeCount = 0;
+      lastBattleTargetKey = '';
       if (lastBindingTargetMetaKey !== '') {
         lastBindingTargetMetaKey = '';
         bindingTargetMeta.hidden = true;
@@ -2536,9 +2638,30 @@ export function mountHud(
         bindingTargetMeta.removeAttribute('aria-label');
         bindingTargetMeta.className = 'nc-binding-target-meta nc-num';
       }
+      if (lastPactSetupHintKey !== '') {
+        lastPactSetupHintKey = '';
+        pactHintStrip.hidden = true;
+        pactHintStrip.textContent = '';
+        pactHintStrip.title = '';
+        pactHintStrip.removeAttribute('aria-label');
+        pactHintStrip.className = 'nc-pact-hint-strip nc-num';
+      }
+      if (lastFactorBonusValue !== 0) {
+        lastFactorBonusValue = 0;
+        factorBonusChip.hidden = true;
+        factorBonusChip.textContent = '';
+        factorBonusChip.title = '';
+        factorBonusChip.removeAttribute('aria-label');
+        factorBonusChip.className = 'nc-factor-chip nc-num';
+      }
       closeSkillPopover();
       return;
     }
+
+    const nextBattleTargetKey = `${battle.selectedTargetName ?? ''}|${battle.selectedTargetRow ?? ''}|${binding.targetInstanceId}|${binding.targetName}`;
+    const targetChanged =
+      lastBattleTargetKey !== '' && lastBattleTargetKey !== nextBattleTargetKey;
+    lastBattleTargetKey = nextBattleTargetKey;
 
     bindingBar.hidden = false;
     currentActiveSkills = battle.activeSkills ?? [];
@@ -2691,6 +2814,32 @@ export function mountHud(
 
     factorHostText.textContent = `▼ 敌意 -${hostilityPenalty}%`;
 
+    const bonusPct =
+      breakdown.relicAffixBonusPct !== undefined
+        ? safeSignedInt(breakdown.relicAffixBonusPct, 0)
+        : 0;
+    if (bonusPct !== lastFactorBonusValue) {
+      lastFactorBonusValue = bonusPct;
+      if (bonusPct !== 0) {
+        factorBonusChip.hidden = false;
+        factorBonusChip.className =
+          bonusPct > 0
+            ? 'nc-factor-chip nc-factor-chip--pos nc-num'
+            : 'nc-factor-chip nc-factor-chip--neg nc-num';
+        factorBonusChip.textContent =
+          bonusPct > 0 ? `▲ 契修 +${bonusPct}%` : `▼ 契修 ${bonusPct}%`;
+        const bonusTip = `遗物与当前主战词条净结契修正（${bonusPct > 0 ? '+' : ''}${bonusPct}%）`;
+        factorBonusChip.title = bonusTip;
+        factorBonusChip.setAttribute('aria-label', bonusTip);
+      } else {
+        factorBonusChip.hidden = true;
+        factorBonusChip.className = 'nc-factor-chip nc-num';
+        factorBonusChip.textContent = '';
+        factorBonusChip.title = '';
+        factorBonusChip.removeAttribute('aria-label');
+      }
+    }
+
     const activeAllyUnit = battle.allies.find((a) => a.isActive);
     const activeAllyAlive =
       battle.allies.length === 0 ? false : activeAllyUnit === undefined || activeAllyUnit.hp > 0;
@@ -2715,6 +2864,27 @@ export function mountHud(
       conditionPill.hidden = true;
       conditionPill.textContent = '';
       conditionPill.title = '';
+    }
+
+    const rawPactHint = suppressPactHint ? '' : (binding.pactSetupHint?.trim() ?? '');
+    if (rawPactHint !== lastPactSetupHintKey) {
+      lastPactSetupHintKey = rawPactHint;
+      if (rawPactHint.length > 0) {
+        const hasCaution = rawPactHint.includes('遭克慎入');
+        pactHintStrip.hidden = false;
+        pactHintStrip.className = hasCaution
+          ? 'nc-pact-hint-strip nc-pact-hint-strip--caution nc-num'
+          : 'nc-pact-hint-strip nc-num';
+        pactHintStrip.textContent = `◇ ${rawPactHint}`;
+        pactHintStrip.title = rawPactHint;
+        pactHintStrip.setAttribute('aria-label', rawPactHint);
+      } else {
+        pactHintStrip.hidden = true;
+        pactHintStrip.className = 'nc-pact-hint-strip nc-num';
+        pactHintStrip.textContent = '';
+        pactHintStrip.title = '';
+        pactHintStrip.removeAttribute('aria-label');
+      }
     }
 
     const hasInteractiveActions =
@@ -2842,6 +3012,9 @@ export function mountHud(
     } else {
       battleActionHint.hidden = true;
     }
+    if (targetChanged && inspectedSkillSlot !== null && !inspectedSkillPinned) {
+      closeSkillPopover();
+    }
     syncSkillPopover();
   }
 
@@ -2898,6 +3071,7 @@ export function mountHud(
       return;
     }
     inspectedSkillSlot = slot;
+    inspectedSkillPinned = false;
     syncSkillPopover();
   };
 
@@ -2909,6 +3083,7 @@ export function mountHud(
       return;
     }
     inspectedSkillSlot = null;
+    inspectedSkillPinned = false;
     syncSkillPopover();
   };
 
@@ -2918,6 +3093,7 @@ export function mountHud(
       return;
     }
     inspectedSkillSlot = slot;
+    inspectedSkillPinned = false;
     syncSkillPopover();
   };
 
@@ -2929,6 +3105,7 @@ export function mountHud(
       return;
     }
     inspectedSkillSlot = null;
+    inspectedSkillPinned = false;
     syncSkillPopover();
   };
 
@@ -3277,6 +3454,7 @@ export function mountHud(
       closeSkillPopover();
       return null;
     }
+    inspectedSkillPinned = true;
     syncSkillPopover();
     return inspectedSkillSlot;
   }
@@ -3316,7 +3494,13 @@ export function mountHud(
     seedPill.textContent = vm.seedLabel;
     seedPill.hidden = vm.seedLabel.trim().length === 0;
 
-    if (vm.saveNotice && vm.saveNotice.text.trim().length > 0) {
+    const hasExploreBlockingModal =
+      vm.shrineOffer != null || vm.sanctuaryPrompt != null || vm.pendingVault != null;
+    if (hasExploreBlockingModal) {
+      whisperBar.hidden = true;
+      whisperBar.title = '';
+      whisperBar.className = 'nc-whisper-bar';
+    } else if (vm.saveNotice && vm.saveNotice.text.trim().length > 0) {
       whisperBar.hidden = false;
       whisperBar.textContent = vm.saveNotice.text;
       whisperBar.title = vm.saveNotice.text;
@@ -3337,10 +3521,13 @@ export function mountHud(
 
     previewBadge.hidden = options?.isPreview !== true;
     if (options?.isPreview !== true && vm.saveStatusLabel && vm.saveStatusLabel.trim().length > 0) {
+      const normalizedSaveLabel = vm.saveStatusLabel.replace(/^⚠[\uFE0E\uFE0F]?\s*/, '▲ ');
       saveBtn.hidden = false;
-      saveBtn.textContent = vm.saveStatusLabel;
+      saveBtn.textContent = normalizedSaveLabel;
       saveBtn.className =
-        vm.saveNotice?.tone === 'warn' || vm.saveStatusLabel.startsWith('⚠')
+        vm.saveNotice?.tone === 'warn' ||
+        vm.saveStatusLabel.startsWith('⚠') ||
+        normalizedSaveLabel.startsWith('▲')
           ? 'nc-btn nc-save-pill nc-save-pill--warn'
           : 'nc-btn nc-save-pill';
     } else {
@@ -3404,6 +3591,7 @@ export function mountHud(
     lastDungeonView = vm.dungeon;
     if (hideMinimapInBattle) {
       lastFloorTelemetryRef = undefined;
+      lastFloorThemeRef = undefined;
     } else {
       minimapCoord.textContent =
         vm.dungeon.floorTelemetry !== undefined
@@ -3411,7 +3599,7 @@ export function mountHud(
           : vm.dungeon.exploredPct !== undefined
             ? `(${safePlayerX}, ${safePlayerY}) · ${clampPct(safeInt(vm.dungeon.exploredPct, 0))}%`
             : `(${safePlayerX}, ${safePlayerY})`;
-      renderFloorTelemetry(vm.dungeon.floorTelemetry);
+      renderFloorTelemetry(vm.dungeon.floorTelemetry, vm.dungeon.floorTheme);
       const mmSize = getMinimapCssSize();
       const sameRefAndViewport =
         vm.dungeon === lastMinimapDungeonRef &&
@@ -3434,6 +3622,12 @@ export function mountHud(
             trapLegendItem.hidden = !hasTrap;
           }
         }
+        const visibleLegendCount = 6 + (hasVault ? 1 : 0) + (hasTrap ? 1 : 0);
+        const isDenseLegend = visibleLegendCount > 6;
+        if (isDenseLegend !== lastLegendDense) {
+          lastLegendDense = isDenseLegend;
+          minimapLegend.classList.toggle('nc-minimap-legend--dense', isDenseLegend);
+        }
         const minimapSig = buildMinimapSig(vm.dungeon, mmSize, dpr);
         lastMinimapW = mmSize.w;
         lastMinimapH = mmSize.h;
@@ -3454,8 +3648,14 @@ export function mountHud(
     // Relics
     renderRelics(vm.relics, dpr);
 
-    // Contextual Battle Binding Telemetry & Actions
-    renderBinding(vm.battle);
+    // First-minute onboarding coach strip & action button pulse highlight
+    const rawOnboarding = options?.isPreview === true ? null : (vm.onboarding ?? null);
+    const activeOnboarding =
+      rawOnboarding !== null && rawOnboarding.text.trim().length > 0 ? rawOnboarding : null;
+    const isBattleCoach = activeOnboarding !== null && activeOnboarding.mode !== 'explore';
+
+    // Contextual Battle Binding Telemetry & Actions (suppress pact hint while Battle-1 coach is visible)
+    renderBinding(vm.battle, isBattleCoach);
 
     // Shrine relic acquisition toast (non-blocking top-center banner)
     const activeRelicToast = vm.relicToast ?? null;
@@ -3473,10 +3673,6 @@ export function mountHud(
     }
     root.classList.toggle('nc-hud--relic-toast-open', hasRelicToast);
 
-    // First-minute onboarding coach strip & action button pulse highlight
-    const rawOnboarding = options?.isPreview === true ? null : (vm.onboarding ?? null);
-    const activeOnboarding =
-      rawOnboarding !== null && rawOnboarding.text.trim().length > 0 ? rawOnboarding : null;
     if (activeOnboarding !== null) {
       coachStrip.hidden = false;
       coachStrip.className =
@@ -3498,7 +3694,6 @@ export function mountHud(
     lastIsLiveBattlePhase =
       vm.phase === 'battle' && options?.isPreview !== true && options?.inBattleOutro !== true;
     lastBindingBaseVisible = !bindingBar.hidden;
-    const isBattleCoach = activeOnboarding !== null && activeOnboarding.mode !== 'explore';
     lastBattleCoachBaseVisible = isBattleCoach && !coachStrip.hidden;
     lastOnboardingHighlightAction = activeOnboarding?.highlightAction ?? null;
 
@@ -3551,13 +3746,18 @@ export function mountHud(
     hoveredRelicId = null;
     lastRenderedRelicPopoverId = null;
     lastFloorTelemetryRef = undefined;
+    lastFloorThemeRef = undefined;
     lastFloorTelemetrySignature = '';
+    lastPactSetupHintKey = '';
+    lastFactorBonusValue = 0;
+    lastBattleTargetKey = '';
     lastDungeonView = null;
     lastMinimapDungeonRef = null;
     hasRenderedParty = false;
     lastPartyUnits = [];
     lastVaultLegendVisible = false;
     lastTrapLegendVisible = false;
+    lastLegendDense = false;
     lastPartySlotSigs.fill('');
     currentRelics = [];
     currentActiveSkills = [];

@@ -15,7 +15,7 @@
  * zero gameplay logic, zero external assets.
  */
 
-import { CLAN_COLORS, ELEMENT_COLORS, PALETTE, withAlpha } from './palette';
+import { CLAN_COLORS, ELEMENT_COLORS, PALETTE, registerAlphaTableHex, withAlpha } from './palette';
 import type { ClanId, ElementId } from './palette';
 import { SPRITE_NORMALIZED, createVisualRng, hashVisualSeed } from './coords';
 import { drawElementEmblem } from './emblems';
@@ -295,6 +295,7 @@ function makeJadeGradient(ctx: CanvasRenderingContext2D, topY: number, botY: num
 }
 
 const WARM_IVORY_FLASH = '#FFF6DF';
+registerAlphaTableHex(WARM_IVORY_FLASH);
 const DASH_EMPTY: number[] = [];
 const SCRATCH_DASH_PAIR: [number, number] = [3, 2];
 const SCRATCH_ELEMENT_EMBLEM_OPTS: { color: string; lineWidth: number } = {

@@ -1389,38 +1389,74 @@ export function mountBaseCampOverlay(
     }
     loadoutSectionEl.hidden = false;
 
+    interface LoadoutDetailLine {
+      readonly text: string;
+      readonly tone?: 'summary' | 'upside' | 'downside';
+    }
+    interface LoadoutDetailContent {
+      readonly lines: readonly LoadoutDetailLine[];
+      readonly tooltip: string;
+    }
+
+    const makeDetailContent = (lines: readonly LoadoutDetailLine[]): LoadoutDetailContent => ({
+      lines,
+      tooltip: lines.map((line) => line.text).join('\n'),
+    });
+
     const selectedDiff = diffs.find((d) => d.selected) ?? diffs[0] ?? null;
     const selectedRelic = relics.find((r) => r.selected) ?? null;
-    const defaultDetailText = (() => {
-      const parts: string[] = [];
-      if (selectedDiff !== null) {
-        parts.push(`${selectedDiff.name}：${selectedDiff.description}`);
-      }
+    const defaultDetail: LoadoutDetailContent = (() => {
       if (selectedRelic !== null) {
-        parts.push(`${selectedRelic.name}（增益：${selectedRelic.upside}｜代价：${selectedRelic.downside}）`);
+        const diffSummary =
+          selectedDiff !== null
+            ? `${selectedDiff.name}${selectedDiff.badgeLabel ? `（${selectedDiff.badgeLabel}）` : ''} · 遗物：${selectedRelic.name}`
+            : `开局遗物：${selectedRelic.name}`;
+        return makeDetailContent([
+          { text: diffSummary, tone: 'summary' },
+          { text: `▲ 增益：${selectedRelic.upside}`, tone: 'upside' },
+          { text: `▼ 代价：${selectedRelic.downside}`, tone: 'downside' },
+        ]);
       }
-      return parts.join(' · ') || '点击或聚焦难度与开局遗物，可查看效果与解锁条件';
+      if (selectedDiff !== null) {
+        return makeDetailContent([
+          { text: `${selectedDiff.name}：${selectedDiff.description}`, tone: 'summary' },
+        ]);
+      }
+      return makeDetailContent([{ text: '点击或聚焦难度与开局遗物，可查看效果与解锁条件' }]);
     })();
 
-    const detailEl = createEl('div', 'nc-basecamp-loadout-detail', defaultDetailText);
+    const detailEl = createEl(
+      'div',
+      'nc-basecamp-loadout-detail nc-basecamp-loadout-detail--structured',
+    );
     detailEl.setAttribute('role', 'status');
     detailEl.setAttribute('aria-live', 'polite');
-    detailEl.title = defaultDetailText;
-    let pinnedDetailText: string | null = null;
+    let pinnedDetail: LoadoutDetailContent | null = null;
 
-    const setDetailText = (text: string, lockedTone = false): void => {
-      detailEl.textContent = text;
-      detailEl.title = text;
-      detailEl.classList.toggle('nc-basecamp-loadout-detail--locked', lockedTone);
+    const setDetailContent = (content: LoadoutDetailContent, lockedTone = false): void => {
+      detailEl.textContent = '';
+      clearElementChildren(detailEl);
+      for (let i = 0; i < content.lines.length; i += 1) {
+        const line = content.lines[i]!;
+        const lineClass =
+          line.tone !== undefined
+            ? `nc-basecamp-loadout-detail-line nc-basecamp-loadout-detail-line--${line.tone}`
+            : 'nc-basecamp-loadout-detail-line';
+        detailEl.appendChild(createEl('span', lineClass, line.text));
+      }
+      detailEl.title = content.tooltip;
+      toggleClass(detailEl, 'nc-basecamp-loadout-detail--locked', lockedTone);
     };
 
     const restoreDefaultDetail = (): void => {
-      if (pinnedDetailText !== null) {
-        setDetailText(pinnedDetailText, true);
+      if (pinnedDetail !== null) {
+        setDetailContent(pinnedDetail, true);
       } else {
-        setDetailText(defaultDetailText, false);
+        setDetailContent(defaultDetail, false);
       }
     };
+
+    setDetailContent(defaultDetail, false);
 
     if (diffs.length > 0) {
       const group = createEl('div', 'nc-basecamp-loadout-group');
@@ -1447,6 +1483,9 @@ export function mountBaseCampOverlay(
         const infoText = diff.unlocked
           ? `${diff.name}：${diff.description}`
           : `未解锁 · ${diff.name}：${diff.conditionLabel}${diff.progressLabel ? `（${diff.progressLabel}）` : ''}`;
+        const infoDetail = makeDetailContent([
+          { text: infoText, tone: diff.unlocked ? 'summary' : undefined },
+        ]);
         btn.title = infoText;
         const canSelect = diff.unlocked && !isPreview && handlers?.onSelectDifficulty !== undefined;
         if (!diff.unlocked) {
@@ -1461,7 +1500,7 @@ export function mountBaseCampOverlay(
         const diffId = diff.id;
         const onInspect = (): void => {
           if (destroyed) return;
-          setDetailText(infoText, !diff.unlocked);
+          setDetailContent(infoDetail, !diff.unlocked);
         };
         const onLeave = (): void => {
           if (destroyed) return;
@@ -1470,12 +1509,12 @@ export function mountBaseCampOverlay(
         const onPickDiff = (): void => {
           if (destroyed) return;
           if (!diff.unlocked) {
-            pinnedDetailText = infoText;
-            setDetailText(infoText, true);
+            pinnedDetail = infoDetail;
+            setDetailContent(infoDetail, true);
             return;
           }
           if (!canSelect || btn.disabled) return;
-          pinnedDetailText = null;
+          pinnedDetail = null;
           handlers?.onSelectDifficulty?.(diffId);
         };
         btn.addEventListener('mouseenter', onInspect);
@@ -1513,11 +1552,12 @@ export function mountBaseCampOverlay(
       noneBtn.dataset.relicId = '';
       noneBtn.setAttribute('aria-pressed', String(noneSelected));
       const noneInfo = '轻装无遗物：不携带开局遗物，规避一切遗物代价词条。';
+      const noneDetail = makeDetailContent([{ text: noneInfo, tone: 'summary' }]);
       noneBtn.title = noneInfo;
       noneBtn.disabled = isPreview || handlers?.onSelectStartingRelic === undefined;
       const onInspectNone = (): void => {
         if (destroyed) return;
-        setDetailText(noneInfo, false);
+        setDetailContent(noneDetail, false);
       };
       const onLeaveNone = (): void => {
         if (destroyed) return;
@@ -1525,7 +1565,7 @@ export function mountBaseCampOverlay(
       };
       const onPickNone = (): void => {
         if (destroyed || noneBtn.disabled) return;
-        pinnedDetailText = null;
+        pinnedDetail = null;
         handlers?.onSelectStartingRelic?.(null);
       };
       noneBtn.addEventListener('mouseenter', onInspectNone);
@@ -1558,10 +1598,18 @@ export function mountBaseCampOverlay(
         btn.type = 'button';
         btn.dataset.relicId = relic.id;
         btn.setAttribute('aria-pressed', String(relic.selected));
-        const infoText = relic.unlocked
-          ? `${relic.name}｜增益：${relic.upside}｜代价：${relic.downside}`
-          : `未解锁 · ${relic.name}：${relic.conditionLabel}${relic.progressLabel ? `（${relic.progressLabel}）` : ''}`;
-        btn.title = infoText;
+        const infoDetail = relic.unlocked
+          ? makeDetailContent([
+              { text: `开局遗物 · ${relic.name}`, tone: 'summary' },
+              { text: `▲ 增益：${relic.upside}`, tone: 'upside' },
+              { text: `▼ 代价：${relic.downside}`, tone: 'downside' },
+            ])
+          : makeDetailContent([
+              {
+                text: `未解锁 · ${relic.name}：${relic.conditionLabel}${relic.progressLabel ? `（${relic.progressLabel}）` : ''}`,
+              },
+            ]);
+        btn.title = infoDetail.tooltip;
         const canSelect =
           relic.unlocked && !isPreview && handlers?.onSelectStartingRelic !== undefined;
         if (!relic.unlocked) {
@@ -1576,7 +1624,7 @@ export function mountBaseCampOverlay(
         const relicId = relic.id;
         const onInspect = (): void => {
           if (destroyed) return;
-          setDetailText(infoText, !relic.unlocked);
+          setDetailContent(infoDetail, !relic.unlocked);
         };
         const onLeave = (): void => {
           if (destroyed) return;
@@ -1585,12 +1633,12 @@ export function mountBaseCampOverlay(
         const onPickRelic = (): void => {
           if (destroyed) return;
           if (!relic.unlocked) {
-            pinnedDetailText = infoText;
-            setDetailText(infoText, true);
+            pinnedDetail = infoDetail;
+            setDetailContent(infoDetail, true);
             return;
           }
           if (!canSelect || btn.disabled) return;
-          pinnedDetailText = null;
+          pinnedDetail = null;
           handlers?.onSelectStartingRelic?.(relic.selected ? null : relicId);
         };
         btn.addEventListener('mouseenter', onInspect);

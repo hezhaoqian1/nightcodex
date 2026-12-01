@@ -102,6 +102,12 @@ export interface FloorThemeSpec {
 const SLAB_WASH_ALPHAS = [0, 0.28, 0.56] as const;
 const STELE_ROOM_WASH_ALPHAS = [0, 0.36, 0.68] as const;
 const STELE_CORRIDOR_WASH_ALPHAS = [0.48, 0.68, 0.86] as const;
+const BELL_CORRIDOR_WAVE_SWEEP = Math.PI * 0.4;
+const BELL_CORRIDOR_WAVE_COS = Math.cos(BELL_CORRIDOR_WAVE_SWEEP);
+const BELL_CORRIDOR_WAVE_SIN = Math.sin(BELL_CORRIDOR_WAVE_SWEEP);
+const BELL_CORRIDOR_CENTER_SWEEP = Math.PI * 0.35;
+const BELL_CORRIDOR_CENTER_COS = Math.cos(BELL_CORRIDOR_CENTER_SWEEP);
+const BELL_CORRIDOR_CENTER_SIN = Math.sin(BELL_CORRIDOR_CENTER_SWEEP);
 
 export const FLOOR_THEMES: Readonly<Record<FloorNumber, FloorThemeSpec>> = Object.freeze({
   1: Object.freeze({
@@ -1119,9 +1125,217 @@ function drawSteleCloisterFloor(
 }
 
 /**
+ * 3F · 镇碑古庭 processional corridor (`seal_grid` with `corridorAxis !== 'none'`):
+ * Ceremonial bronze processional causeway with continuous recessed flanking side channels,
+ * warm antique-bronze lip bevels, elevated basalt runner slabs with crisp transverse joints,
+ * a recessed double-grooved central ritual track, and restrained alternating bronze corner
+ * brackets / center seal pins (keeping warm metallic accents well within <= 10% focal budget).
+ */
+function drawSealCourtCorridor(
+  ctx: CanvasRenderingContext2D,
+  theme: FloorThemeSpec,
+  gridX: number,
+  gridY: number,
+  x: number,
+  y: number,
+  size: number,
+  scale: number,
+  mortarW: number,
+  horiz: boolean,
+): void {
+  const p = theme.palette;
+  const halfMortar = mortarW * 0.5;
+  const sideW = size * 0.14;
+  const border0 = size * 0.15;
+  const border1 = size * 0.85;
+  const runnerStart = size * 0.16;
+  const runnerSpan = size * 0.68;
+  const track0 = size * 0.42;
+  const track1 = size * 0.58;
+  const trackSpan = track1 - track0;
+  const mid = size * 0.5;
+  const checker = (gridX + gridY) & 1;
+
+  // 1. Continuous recessed flanking side channels along both corridor walls (0..0.14 & 0.86..1.0).
+  ctx.fillStyle = withAlpha(p.crackInk, 0.48);
+  if (horiz) {
+    ctx.fillRect(x, y, size, sideW);
+    ctx.fillRect(x, y + size - sideW, size, sideW);
+  } else {
+    ctx.fillRect(x, y, sideW, size);
+    ctx.fillRect(x + size - sideW, y, sideW, size);
+  }
+
+  // 2. Elevated central ceremonial stone runner (0.16..0.84) with subtle alternating stone wash
+  //    (single-layer floorWash <= 0.54 over floorBase, keeping worst-case composited L <= 0.022).
+  const washA = checker === 0 ? 0.54 : 0.32;
+  const washB = checker === 0 ? 0.32 : 0.54;
+  ctx.fillStyle = withAlpha(p.floorWash, washA);
+  if (horiz) {
+    ctx.fillRect(x, y + runnerStart, mid, runnerSpan);
+  } else {
+    ctx.fillRect(x + runnerStart, y, runnerSpan, mid);
+  }
+  ctx.fillStyle = withAlpha(p.floorWash, washB);
+  if (horiz) {
+    ctx.fillRect(x + mid, y + runnerStart, size - mid, runnerSpan);
+  } else {
+    ctx.fillRect(x + runnerStart, y + mid, runnerSpan, size - mid);
+  }
+
+  // 3. Continuous recessed central ritual track bed (0.42..0.58).
+  ctx.fillStyle = withAlpha(p.crackInk, 0.38);
+  if (horiz) {
+    ctx.fillRect(x, y + track0, size, trackSpan);
+  } else {
+    ctx.fillRect(x + track0, y, trackSpan, size);
+  }
+
+  ctx.lineCap = 'butt';
+  ctx.lineJoin = 'miter';
+
+  const lipOff = Math.min(Math.max(0.8, 0.9 * scale), size * 0.05);
+  const trackLip = lipOff * 0.85;
+
+  // 4. Continuous warm antique-bronze lip bevels along outer causeway rails & central ritual track.
+  if (size >= 8) {
+    ctx.strokeStyle = withAlpha(p.wallTrimStrong, 0.28);
+    ctx.lineWidth = Math.max(0.8, 0.95 * scale);
+    ctx.beginPath();
+    if (horiz) {
+      ctx.moveTo(x, y + border0 + lipOff);
+      ctx.lineTo(x + size, y + border0 + lipOff);
+      ctx.moveTo(x, y + track1 + trackLip);
+      ctx.lineTo(x + size, y + track1 + trackLip);
+    } else {
+      ctx.moveTo(x + border0 + lipOff, y);
+      ctx.lineTo(x + border0 + lipOff, y + size);
+      ctx.moveTo(x + track1 + trackLip, y);
+      ctx.lineTo(x + track1 + trackLip, y + size);
+    }
+    ctx.stroke();
+
+    ctx.strokeStyle = withAlpha(p.wallTrimSubtle, 0.42);
+    ctx.lineWidth = Math.max(0.75, 0.9 * scale);
+    ctx.beginPath();
+    if (horiz) {
+      ctx.moveTo(x, y + border1 - lipOff);
+      ctx.lineTo(x + size, y + border1 - lipOff);
+      ctx.moveTo(x, y + track0 - trackLip);
+      ctx.lineTo(x + size, y + track0 - trackLip);
+    } else {
+      ctx.moveTo(x + border1 - lipOff, y);
+      ctx.lineTo(x + border1 - lipOff, y + size);
+      ctx.moveTo(x + track0 - trackLip, y);
+      ctx.lineTo(x + track0 - trackLip, y + size);
+    }
+    ctx.stroke();
+  }
+
+  // 5. Crisp continuous border mortar grooves (0.15 & 0.85), double-grooved central ritual track
+  //    (0.42 & 0.58), transverse basalt slab joints (span 0.15..0.85), and flanking side-channel seams.
+  ctx.strokeStyle = withAlpha(p.crackInk, 0.74);
+  ctx.lineWidth = mortarW;
+  ctx.beginPath();
+  if (horiz) {
+    ctx.moveTo(x, y + border0);
+    ctx.lineTo(x + size, y + border0);
+    ctx.moveTo(x, y + border1);
+    ctx.lineTo(x + size, y + border1);
+    ctx.moveTo(x, y + track0);
+    ctx.lineTo(x + size, y + track0);
+    ctx.moveTo(x, y + track1);
+    ctx.lineTo(x + size, y + track1);
+    // Crisp transverse basalt slab joints across elevated runner (0.15..0.85).
+    ctx.moveTo(x + halfMortar, y + border0);
+    ctx.lineTo(x + halfMortar, y + border1);
+    ctx.moveTo(x + mid, y + border0);
+    ctx.lineTo(x + mid, y + border1);
+    // Flanking side-channel drainage masonry joints.
+    ctx.moveTo(x + size * 0.25, y);
+    ctx.lineTo(x + size * 0.25, y + border0);
+    ctx.moveTo(x + size * 0.75, y + border1);
+    ctx.lineTo(x + size * 0.75, y + size);
+  } else {
+    ctx.moveTo(x + border0, y);
+    ctx.lineTo(x + border0, y + size);
+    ctx.moveTo(x + border1, y);
+    ctx.lineTo(x + border1, y + size);
+    ctx.moveTo(x + track0, y);
+    ctx.lineTo(x + track0, y + size);
+    ctx.moveTo(x + track1, y);
+    ctx.lineTo(x + track1, y + size);
+    // Crisp transverse basalt slab joints across elevated runner (0.15..0.85).
+    ctx.moveTo(x + border0, y + halfMortar);
+    ctx.lineTo(x + border1, y + halfMortar);
+    ctx.moveTo(x + border0, y + mid);
+    ctx.lineTo(x + border1, y + mid);
+    // Flanking side-channel drainage masonry joints.
+    ctx.moveTo(x, y + size * 0.25);
+    ctx.lineTo(x + border0, y + size * 0.25);
+    ctx.moveTo(x + border1, y + size * 0.75);
+    ctx.lineTo(x + size, y + size * 0.75);
+  }
+  ctx.stroke();
+
+  // 6. Restrained alternating antique-bronze corner brackets (even tiles) & center seal pin (odd tiles).
+  if (size >= 10) {
+    if (checker === 0) {
+      const bLineW = Math.max(0.8, 0.95 * scale);
+      const minShoulder = border0 + lipOff + bLineW + 0.2;
+      const maxShoulderEnd = track0 - trackLip - bLineW;
+      const shoulder0 = Math.max(size * 0.21, minShoulder);
+      const shoulder1 = size - shoulder0;
+      const bArm = Math.min(size * 0.085, maxShoulderEnd - shoulder0);
+      const bPad = Math.max(size * 0.09, mortarW + bLineW * 0.5 + 0.3);
+      if (bArm >= 1.0 && bPad + bArm < mid - halfMortar - bLineW * 0.5) {
+        ctx.strokeStyle = withAlpha(p.wallTrimStrong, 0.26);
+        ctx.lineWidth = bLineW;
+        ctx.beginPath();
+        if (horiz) {
+          ctx.moveTo(x + bPad, y + shoulder0 + bArm);
+          ctx.lineTo(x + bPad, y + shoulder0);
+          ctx.lineTo(x + bPad + bArm, y + shoulder0);
+          ctx.moveTo(x + size - bPad - bArm, y + shoulder0);
+          ctx.lineTo(x + size - bPad, y + shoulder0);
+          ctx.lineTo(x + size - bPad, y + shoulder0 + bArm);
+          ctx.moveTo(x + bPad, y + shoulder1 - bArm);
+          ctx.lineTo(x + bPad, y + shoulder1);
+          ctx.lineTo(x + bPad + bArm, y + shoulder1);
+          ctx.moveTo(x + size - bPad - bArm, y + shoulder1);
+          ctx.lineTo(x + size - bPad, y + shoulder1);
+          ctx.lineTo(x + size - bPad, y + shoulder1 - bArm);
+        } else {
+          ctx.moveTo(x + shoulder0 + bArm, y + bPad);
+          ctx.lineTo(x + shoulder0, y + bPad);
+          ctx.lineTo(x + shoulder0, y + bPad + bArm);
+          ctx.moveTo(x + shoulder0, y + size - bPad - bArm);
+          ctx.lineTo(x + shoulder0, y + size - bPad);
+          ctx.lineTo(x + shoulder0 + bArm, y + size - bPad);
+          ctx.moveTo(x + shoulder1 - bArm, y + bPad);
+          ctx.lineTo(x + shoulder1, y + bPad);
+          ctx.lineTo(x + shoulder1, y + bPad + bArm);
+          ctx.moveTo(x + shoulder1, y + size - bPad - bArm);
+          ctx.lineTo(x + shoulder1, y + size - bPad);
+          ctx.lineTo(x + shoulder1 - bArm, y + size - bPad);
+        }
+        ctx.stroke();
+      }
+    } else {
+      const pinR = Math.min(Math.max(1.1, size * 0.036), trackSpan * 0.38);
+      ctx.fillStyle = withAlpha(p.accentMid, 0.32);
+      ctx.fillRect(x + mid - pinR, y + mid - pinR, pinR * 2, pinR * 2);
+    }
+  }
+}
+
+/**
  * 3F · 镇碑古庭 (Warden's Seal Court — Mid Boss Floor):
- * Calm concentric square ceremonial seal-grid flagstones with restrained checkerboard bronze
- * corner brackets (keeping warm accents well within the <=10% focal budget).
+ * - Rooms (`corridorAxis === 'none'`): Calm concentric square ceremonial seal-grid flagstones
+ *   with restrained checkerboard bronze corner brackets (keeping warm accents well within <= 10%).
+ * - Corridors (`horizontal` | `vertical`): Ceremonial bronze processional causeway with flanking
+ *   recessed channels, elevated basalt runner slabs, double-grooved central ritual track, and
+ *   restrained alternating bronze corner brackets / center seal pins.
  */
 function drawSealCourtFloor(
   ctx: CanvasRenderingContext2D,
@@ -1131,6 +1345,7 @@ function drawSealCourtFloor(
   x: number,
   y: number,
   size: number,
+  corridorAxis: CorridorAxis = 'none',
 ): void {
   const p = theme.palette;
   const scale = size / TILE_METRICS.size;
@@ -1139,6 +1354,11 @@ function drawSealCourtFloor(
 
   ctx.fillStyle = p.floorBase;
   ctx.fillRect(x, y, size, size);
+
+  if (corridorAxis === 'horizontal' || corridorAxis === 'vertical') {
+    drawSealCourtCorridor(ctx, theme, gridX, gridY, x, y, size, scale, mortarW, corridorAxis === 'horizontal');
+    return;
+  }
 
   const checker = (gridX + gridY) & 1;
   const wash = checker === 0 ? 0.34 : pickWashAlpha() * 0.5;
@@ -1205,10 +1425,226 @@ function drawSealCourtFloor(
 }
 
 /**
+ * 4F · 蚀渊暗渠 corridor sluice (`aqueduct_grate` with `corridorAxis !== 'none'`):
+ * Continuous calm wet-slate flanking catwalks (0..0.28 & 0.72..1.0) bordering a deeply recessed
+ * central subterranean aqueduct culvert trough (0.28..0.72) spanned by deterministic 3-bar or
+ * 4-bar bridging transverse iron drainage grate rungs and quiet verdigris curb seepage.
+ * Outer catwalk margins stay dark & uncluttered so 4F `drawCorrodeTideOverlay` reads cleanly.
+ */
+function drawAqueductCorridor(
+  ctx: CanvasRenderingContext2D,
+  theme: FloorThemeSpec,
+  x: number,
+  y: number,
+  size: number,
+  scale: number,
+  mortarW: number,
+  horiz: boolean,
+): void {
+  const p = theme.palette;
+  const halfMortar = mortarW * 0.5;
+  const curb0 = size * 0.28;
+  const curb1 = size * 0.72;
+  const troughSpan = curb1 - curb0;
+  const outerSpan = size - curb1;
+
+  const wash0A = pickWashAlpha();
+  const wash0B = pickWashAlpha();
+  const wash1A = pickWashAlpha();
+  const wash1B = pickWashAlpha();
+  const jointA = size * (0.24 + nextTileRng() * 0.22);
+  const jointB = size * (0.54 + nextTileRng() * 0.22);
+  const barCount = nextTileRng() < 0.5 ? 3 : 4;
+  const seepRoll = nextTileRng();
+  const seepSide = nextTileRng() < 0.5 ? 0 : 1;
+  const seepAxis = size * (0.24 + nextTileRng() * 0.52);
+
+  // 1. Continuous wet-slate flanking catwalks (0..0.28 & 0.72..1.0) with single-layer dark wash
+  //    (strictly <= L(floorWash) <= 0.022 so 4F corrodeTide overlays separate crisply).
+  if (wash0A > 0) {
+    ctx.fillStyle = withAlpha(p.floorWash, wash0A);
+    if (horiz) {
+      ctx.fillRect(x, y, jointA, curb0);
+    } else {
+      ctx.fillRect(x, y, curb0, jointA);
+    }
+  }
+  if (wash0B > 0) {
+    ctx.fillStyle = withAlpha(p.floorWash, wash0B);
+    if (horiz) {
+      ctx.fillRect(x + jointA, y, size - jointA, curb0);
+    } else {
+      ctx.fillRect(x, y + jointA, curb0, size - jointA);
+    }
+  }
+  if (wash1A > 0) {
+    ctx.fillStyle = withAlpha(p.floorWash, wash1A);
+    if (horiz) {
+      ctx.fillRect(x, y + curb1, jointB, outerSpan);
+    } else {
+      ctx.fillRect(x + curb1, y, outerSpan, jointB);
+    }
+  }
+  if (wash1B > 0) {
+    ctx.fillStyle = withAlpha(p.floorWash, wash1B);
+    if (horiz) {
+      ctx.fillRect(x + jointB, y + curb1, size - jointB, outerSpan);
+    } else {
+      ctx.fillRect(x + curb1, y + jointB, outerSpan, size - jointB);
+    }
+  }
+
+  // 2. Continuous deeply recessed central drainage culvert trough (0.28..0.72, full 0..size).
+  ctx.fillStyle = withAlpha(p.crackInk, 0.62);
+  if (horiz) {
+    ctx.fillRect(x, y + curb0, size, troughSpan);
+  } else {
+    ctx.fillRect(x + curb0, y, troughSpan, size);
+  }
+
+  ctx.lineCap = 'butt';
+  ctx.lineJoin = 'miter';
+
+  // 3. Raised damp-stone curb lips along both trough edges (0.28 & 0.72), clamped inside the
+  //    [0.22..0.28] / [0.72..0.78] shoulder band so 4F calm tide ticks (0.08..0.22 / 0.78..0.92) stay clear.
+  if (size >= 8) {
+    const curbLineW = Math.max(0.8, 0.95 * scale);
+    const glintLineW = Math.max(0.7, 0.85 * scale);
+    const lipOff = Math.min(Math.max(0.8, 0.9 * scale), Math.max(0, size * 0.06 - curbLineW * 0.5));
+    ctx.strokeStyle = withAlpha(p.wallTrimSubtle, 0.38);
+    ctx.lineWidth = curbLineW;
+    ctx.beginPath();
+    if (horiz) {
+      ctx.moveTo(x, y + curb0 - lipOff);
+      ctx.lineTo(x + size, y + curb0 - lipOff);
+      ctx.moveTo(x, y + curb1 + lipOff);
+      ctx.lineTo(x + size, y + curb1 + lipOff);
+    } else {
+      ctx.moveTo(x + curb0 - lipOff, y);
+      ctx.lineTo(x + curb0 - lipOff, y + size);
+      ctx.moveTo(x + curb1 + lipOff, y);
+      ctx.lineTo(x + curb1 + lipOff, y + size);
+    }
+    ctx.stroke();
+
+    const glintOff = Math.min(lipOff * 1.4, Math.max(0, size * 0.06 - glintLineW * 0.5));
+    ctx.strokeStyle = withAlpha(p.wallTrimStrong, 0.18);
+    ctx.lineWidth = glintLineW;
+    ctx.beginPath();
+    if (horiz) {
+      ctx.moveTo(x, y + curb1 + glintOff);
+      ctx.lineTo(x + size, y + curb1 + glintOff);
+    } else {
+      ctx.moveTo(x + curb1 + glintOff, y);
+      ctx.lineTo(x + curb1 + glintOff, y + size);
+    }
+    ctx.stroke();
+  }
+
+  // 4. Bridging transverse iron drainage grate rungs spanning strictly across the central trough
+  //    (0.28..0.72) perpendicular to the corridor axis, leaving open water channel gaps at tile ends.
+  if (size >= 8 && troughSpan > 2) {
+    const barInset = Math.min(Math.max(0.5, scale), troughSpan * 0.14);
+    const barStart = curb0 + barInset;
+    const barEnd = curb1 - barInset;
+    const bridgePad = size * 0.18;
+    const bridgeSpan = size - bridgePad * 2;
+    const barStep = bridgeSpan / (barCount + 1);
+    const shadowOff = 0.85 * scale;
+
+    ctx.strokeStyle = withAlpha(p.abyssBg, 0.72);
+    ctx.lineWidth = Math.max(1.0, 1.2 * scale);
+    ctx.beginPath();
+    for (let i = 1; i <= barCount; i += 1) {
+      const pos = bridgePad + barStep * i + shadowOff;
+      if (horiz) {
+        ctx.moveTo(x + pos, y + barStart);
+        ctx.lineTo(x + pos, y + barEnd);
+      } else {
+        ctx.moveTo(x + barStart, y + pos);
+        ctx.lineTo(x + barEnd, y + pos);
+      }
+    }
+    ctx.stroke();
+
+    ctx.strokeStyle = withAlpha(p.wallTrimSubtle, 0.56);
+    ctx.lineWidth = Math.max(1.1, 1.35 * scale);
+    ctx.beginPath();
+    for (let i = 1; i <= barCount; i += 1) {
+      const pos = bridgePad + barStep * i;
+      if (horiz) {
+        ctx.moveTo(x + pos, y + barStart);
+        ctx.lineTo(x + pos, y + barEnd);
+      } else {
+        ctx.moveTo(x + barStart, y + pos);
+        ctx.lineTo(x + barEnd, y + pos);
+      }
+    }
+    ctx.stroke();
+  }
+
+  // 5. Crisp incised trough curb grooves (0.28 & 0.72) & staggered transverse catwalk flagstone joints.
+  ctx.strokeStyle = withAlpha(p.crackInk, 0.78);
+  ctx.lineWidth = mortarW;
+  ctx.beginPath();
+  if (horiz) {
+    ctx.moveTo(x, y + curb0);
+    ctx.lineTo(x + size, y + curb0);
+    ctx.moveTo(x, y + curb1);
+    ctx.lineTo(x + size, y + curb1);
+    ctx.moveTo(x + halfMortar, y);
+    ctx.lineTo(x + halfMortar, y + curb0);
+    ctx.moveTo(x + halfMortar, y + curb1);
+    ctx.lineTo(x + halfMortar, y + size);
+    ctx.moveTo(x + jointA, y);
+    ctx.lineTo(x + jointA, y + curb0);
+    ctx.moveTo(x + jointB, y + curb1);
+    ctx.lineTo(x + jointB, y + size);
+  } else {
+    ctx.moveTo(x + curb0, y);
+    ctx.lineTo(x + curb0, y + size);
+    ctx.moveTo(x + curb1, y);
+    ctx.lineTo(x + curb1, y + size);
+    ctx.moveTo(x, y + halfMortar);
+    ctx.lineTo(x + curb0, y + halfMortar);
+    ctx.moveTo(x + curb1, y + halfMortar);
+    ctx.lineTo(x + size, y + halfMortar);
+    ctx.moveTo(x, y + jointA);
+    ctx.lineTo(x + curb0, y + jointA);
+    ctx.moveTo(x + curb1, y + jointB);
+    ctx.lineTo(x + size, y + jointB);
+  }
+  ctx.stroke();
+
+  // 6. Quiet verdigris mineral seepage tucked cleanly along the trough curb lip (0.28 / 0.72).
+  if (size >= 10 && seepRoll < 0.65) {
+    const seepCross = seepSide === 0 ? curb0 : curb1;
+    const sx = horiz ? x + seepAxis : x + seepCross;
+    const sy = horiz ? y + seepCross : y + seepAxis;
+    const majorR = Math.max(1.3, size * 0.064);
+    const minorR = Math.max(0.75, size * 0.024);
+    const hiMajorR = Math.max(0.8, size * 0.028);
+    const hiMinorR = Math.max(0.5, size * 0.014);
+    ctx.fillStyle = withAlpha(p.accentDark, 0.46);
+    fillLocalEllipse(ctx, sx, sy, horiz ? majorR : minorR, horiz ? minorR : majorR);
+    ctx.fillStyle = withAlpha(p.accentBright, 0.22);
+    fillLocalEllipse(
+      ctx,
+      horiz ? sx + scale * 0.75 : sx,
+      horiz ? sy : sy + scale * 0.75,
+      horiz ? hiMajorR : hiMinorR,
+      horiz ? hiMinorR : hiMajorR,
+    );
+  }
+}
+
+/**
  * 4F · 蚀渊暗渠 (Corroding Abyss Aqueduct):
- * Broad damp deep-teal slate flagstones with crisp mortar seams and subtle top-left wet glint,
- * punctuated sparsely (~34%, strictly non-adjacent orthogonally) by recessed 3-bar iron drainage
- * grate frames with verdigris mineral seepage.
+ * - Rooms (`corridorAxis === 'none'`): Broad damp deep-teal slate flagstones with crisp mortar seams
+ *   and subtle top-left wet glint, punctuated sparsely (~34%, strictly non-adjacent orthogonally)
+ *   by recessed 3-bar iron drainage grate frames with verdigris mineral seepage.
+ * - Corridors (`horizontal` | `vertical`): Calm wet-slate flanking catwalks bordering a continuous
+ *   recessed central subterranean aqueduct sluice trough spanned by bridging transverse iron grates.
  */
 function drawAqueductFloor(
   ctx: CanvasRenderingContext2D,
@@ -1218,6 +1654,7 @@ function drawAqueductFloor(
   x: number,
   y: number,
   size: number,
+  corridorAxis: CorridorAxis = 'none',
 ): void {
   const p = theme.palette;
   const scale = size / TILE_METRICS.size;
@@ -1227,6 +1664,11 @@ function drawAqueductFloor(
 
   ctx.fillStyle = p.floorBase;
   ctx.fillRect(x, y, size, size);
+
+  if (corridorAxis === 'horizontal' || corridorAxis === 'vertical') {
+    drawAqueductCorridor(ctx, theme, x, y, size, scale, mortarW, corridorAxis === 'horizontal');
+    return;
+  }
 
   // Sparse checkerboard-gated deterministic roll (~34% coverage, zero orthogonal clumping).
   const grateRoll = nextTileRng();
@@ -1914,10 +2356,200 @@ function drawCourtyardFloor(
   }
 }
 
+function traceBellCorridorStandingArc(
+  ctx: CanvasRenderingContext2D,
+  horiz: boolean,
+  edge: 0 | 1,
+  x: number,
+  y: number,
+  size: number,
+  half: number,
+  r: number,
+): void {
+  if (horiz) {
+    const cy = y + half;
+    if (edge === 0) {
+      ctx.moveTo(x + r * BELL_CORRIDOR_WAVE_COS, cy - r * BELL_CORRIDOR_WAVE_SIN);
+      ctx.arc(x, cy, r, -BELL_CORRIDOR_WAVE_SWEEP, BELL_CORRIDOR_WAVE_SWEEP);
+    } else {
+      ctx.moveTo(x + size - r * BELL_CORRIDOR_WAVE_COS, cy + r * BELL_CORRIDOR_WAVE_SIN);
+      ctx.arc(x + size, cy, r, Math.PI - BELL_CORRIDOR_WAVE_SWEEP, Math.PI + BELL_CORRIDOR_WAVE_SWEEP);
+    }
+  } else {
+    const cx = x + half;
+    if (edge === 0) {
+      ctx.moveTo(cx + r * BELL_CORRIDOR_WAVE_SIN, y + r * BELL_CORRIDOR_WAVE_COS);
+      ctx.arc(cx, y, r, Math.PI * 0.5 - BELL_CORRIDOR_WAVE_SWEEP, Math.PI * 0.5 + BELL_CORRIDOR_WAVE_SWEEP);
+    } else {
+      ctx.moveTo(cx - r * BELL_CORRIDOR_WAVE_SIN, y + size - r * BELL_CORRIDOR_WAVE_COS);
+      ctx.arc(cx, y + size, r, Math.PI * 1.5 - BELL_CORRIDOR_WAVE_SWEEP, Math.PI * 1.5 + BELL_CORRIDOR_WAVE_SWEEP);
+    }
+  }
+}
+
+/**
+ * 5F · 幽鸣钟廊 acoustic corridor (`bell_arc` with `corridorAxis !== 'none'`):
+ * Flanking recessed sound-chambers bordered by continuous parallel bronze-amethyst acoustic
+ * guide rails framing a dark obsidian-amethyst nave inscribed with directional standing-wave
+ * bell-harmonic arcs (strictly bounded inside the tile and nave [0.18..0.82]) and restrained
+ * chime-blue / ember-brass harmonic filament highlights continuous across adjacent corridor seams.
+ */
+function drawBellGalleryCorridor(
+  ctx: CanvasRenderingContext2D,
+  theme: FloorThemeSpec,
+  gridX: number,
+  gridY: number,
+  x: number,
+  y: number,
+  size: number,
+  scale: number,
+  mortarW: number,
+  horiz: boolean,
+): void {
+  const p = theme.palette;
+  const chamberW = size * 0.15;
+  const rail0 = size * 0.15;
+  const rail1 = size * 0.85;
+  const guide0 = size * 0.16;
+  const guide1 = size * 0.84;
+  const naveStart = size * 0.16;
+  const naveSpan = size * 0.68;
+  const half = size * 0.5;
+
+  // 1. Continuous flanking recessed sound-chambers along both corridor walls (0..0.15 & 0.85..1.0).
+  ctx.fillStyle = withAlpha(p.crackInk, 0.48);
+  if (horiz) {
+    ctx.fillRect(x, y, size, chamberW);
+    ctx.fillRect(x, y + size - chamberW, size, chamberW);
+  } else {
+    ctx.fillRect(x, y, chamberW, size);
+    ctx.fillRect(x + size - chamberW, y, chamberW, size);
+  }
+
+  // 2. Central dark obsidian-amethyst nave (0.16..0.84, single-layer floorWash keeping L <= 0.022).
+  const wash = pickWashAlpha();
+  if (wash > 0) {
+    ctx.fillStyle = withAlpha(p.floorWash, wash);
+    if (horiz) {
+      ctx.fillRect(x, y + naveStart, size, naveSpan);
+    } else {
+      ctx.fillRect(x + naveStart, y, naveSpan, size);
+    }
+  }
+
+  ctx.lineCap = 'butt';
+  ctx.lineJoin = 'miter';
+
+  // 3. Continuous dark mortar grooves (0.15 & 0.85) + staggered recessed sound-chamber baffle seams.
+  ctx.strokeStyle = withAlpha(p.crackInk, 0.72);
+  ctx.lineWidth = mortarW;
+  ctx.beginPath();
+  if (horiz) {
+    ctx.moveTo(x, y + rail0);
+    ctx.lineTo(x + size, y + rail0);
+    ctx.moveTo(x, y + rail1);
+    ctx.lineTo(x + size, y + rail1);
+    ctx.moveTo(x + size * 0.33, y);
+    ctx.lineTo(x + size * 0.33, y + rail0);
+    ctx.moveTo(x + size * 0.67, y + rail1);
+    ctx.lineTo(x + size * 0.67, y + size);
+  } else {
+    ctx.moveTo(x + rail0, y);
+    ctx.lineTo(x + rail0, y + size);
+    ctx.moveTo(x + rail1, y);
+    ctx.lineTo(x + rail1, y + size);
+    ctx.moveTo(x, y + size * 0.33);
+    ctx.lineTo(x + rail0, y + size * 0.33);
+    ctx.moveTo(x + rail1, y + size * 0.67);
+    ctx.lineTo(x + size, y + size * 0.67);
+  }
+  ctx.stroke();
+
+  // 4. Continuous parallel bronze-amethyst acoustic guide rails (0.16 & 0.84) + directional
+  //    standing-wave bell-harmonic arcs strictly bounded within [x..x+size, y..y+size] and nave [0.18..0.82].
+  if (size >= 8) {
+    ctx.strokeStyle = withAlpha(p.wallTrimSubtle, 0.44);
+    ctx.lineWidth = Math.max(0.85, 1.0 * scale);
+    ctx.beginPath();
+    if (horiz) {
+      ctx.moveTo(x, y + guide0);
+      ctx.lineTo(x + size, y + guide0);
+      ctx.moveTo(x, y + guide1);
+      ctx.lineTo(x + size, y + guide1);
+    } else {
+      ctx.moveTo(x + guide0, y);
+      ctx.lineTo(x + guide0, y + size);
+      ctx.moveTo(x + guide1, y);
+      ctx.lineTo(x + guide1, y + size);
+    }
+    ctx.stroke();
+
+    const innerLineW = Math.max(0.85, 1.0 * scale);
+    const maxOuterCross = half - size * 0.18 - mortarW * 0.5;
+    const maxInnerCross = half - size * 0.18 - innerLineW * 0.5;
+    const rOuter = Math.min(size * 0.3, Math.max(0, maxOuterCross / BELL_CORRIDOR_WAVE_SIN));
+    const rInner = Math.min(size * 0.19, Math.max(0, maxInnerCross / BELL_CORRIDOR_WAVE_SIN));
+
+    // Carved dark acoustic standing-wave grooves (outer edge ripples + centered paired directional crescents).
+    ctx.strokeStyle = withAlpha(p.crackInk, 0.6);
+    ctx.lineWidth = mortarW;
+    ctx.beginPath();
+    if (rOuter > 0) {
+      traceBellCorridorStandingArc(ctx, horiz, 0, x, y, size, half, rOuter);
+      traceBellCorridorStandingArc(ctx, horiz, 1, x, y, size, half, rOuter);
+    }
+    if (size >= 12) {
+      const rCenter = size * 0.095;
+      const cx = x + half;
+      const cy = y + half;
+      if (horiz) {
+        ctx.moveTo(cx + rCenter * BELL_CORRIDOR_CENTER_COS, cy - rCenter * BELL_CORRIDOR_CENTER_SIN);
+        ctx.arc(cx, cy, rCenter, -BELL_CORRIDOR_CENTER_SWEEP, BELL_CORRIDOR_CENTER_SWEEP);
+        ctx.moveTo(cx - rCenter * BELL_CORRIDOR_CENTER_COS, cy + rCenter * BELL_CORRIDOR_CENTER_SIN);
+        ctx.arc(cx, cy, rCenter, Math.PI - BELL_CORRIDOR_CENTER_SWEEP, Math.PI + BELL_CORRIDOR_CENTER_SWEEP);
+      } else {
+        ctx.moveTo(cx + rCenter * BELL_CORRIDOR_CENTER_SIN, cy + rCenter * BELL_CORRIDOR_CENTER_COS);
+        ctx.arc(cx, cy, rCenter, Math.PI * 0.5 - BELL_CORRIDOR_CENTER_SWEEP, Math.PI * 0.5 + BELL_CORRIDOR_CENTER_SWEEP);
+        ctx.moveTo(cx - rCenter * BELL_CORRIDOR_CENTER_SIN, cy - rCenter * BELL_CORRIDOR_CENTER_COS);
+        ctx.arc(cx, cy, rCenter, Math.PI * 1.5 - BELL_CORRIDOR_CENTER_SWEEP, Math.PI * 1.5 + BELL_CORRIDOR_CENTER_SWEEP);
+      }
+    }
+    ctx.stroke();
+
+    // Restrained inner harmonic chime-blue / ember-brass / amethyst filament highlights keyed by
+    // shared corridor edge coordinates so adjacent corridor tiles resonate seamlessly.
+    if (rInner > 0) {
+      const styleA = resolveBellRingStrokeStyle(p, gridX, gridY);
+      const styleB = resolveBellRingStrokeStyle(p, horiz ? gridX + 1 : gridX, horiz ? gridY : gridY + 1);
+      ctx.lineWidth = innerLineW;
+      if (styleA === styleB) {
+        ctx.strokeStyle = styleA;
+        ctx.beginPath();
+        traceBellCorridorStandingArc(ctx, horiz, 0, x, y, size, half, rInner);
+        traceBellCorridorStandingArc(ctx, horiz, 1, x, y, size, half, rInner);
+        ctx.stroke();
+      } else {
+        ctx.strokeStyle = styleA;
+        ctx.beginPath();
+        traceBellCorridorStandingArc(ctx, horiz, 0, x, y, size, half, rInner);
+        ctx.stroke();
+
+        ctx.strokeStyle = styleB;
+        ctx.beginPath();
+        traceBellCorridorStandingArc(ctx, horiz, 1, x, y, size, half, rInner);
+        ctx.stroke();
+      }
+    }
+  }
+}
+
 /**
  * 5F · 幽鸣钟廊 (Resonant Bell Gallery — Final Boss Floor):
- * Interlocking quarter-arc acoustic stone inlays echoing giant temple bells, accented by
- * faint chime-blue and ember-brass resonant veins continuous across all 4 shared-vertex tiles.
+ * - Rooms (`corridorAxis === 'none'`): Interlocking quarter-arc acoustic stone inlays echoing giant
+ *   temple bells, accented by faint chime-blue and ember-brass resonant veins continuous across all
+ *   4 shared-vertex tiles.
+ * - Corridors (`horizontal` | `vertical`): Flanking recessed sound-chambers with continuous parallel
+ *   bronze-amethyst acoustic guide rails and directional standing-wave bell-harmonic arcs.
  */
 function drawBellGalleryFloor(
   ctx: CanvasRenderingContext2D,
@@ -1927,6 +2559,7 @@ function drawBellGalleryFloor(
   x: number,
   y: number,
   size: number,
+  corridorAxis: CorridorAxis = 'none',
 ): void {
   const p = theme.palette;
   const scale = size / TILE_METRICS.size;
@@ -1935,6 +2568,11 @@ function drawBellGalleryFloor(
 
   ctx.fillStyle = p.floorBase;
   ctx.fillRect(x, y, size, size);
+
+  if (corridorAxis === 'horizontal' || corridorAxis === 'vertical') {
+    drawBellGalleryCorridor(ctx, theme, gridX, gridY, x, y, size, scale, mortarW, corridorAxis === 'horizontal');
+    return;
+  }
 
   const wash = pickWashAlpha();
   if (wash > 0) {
@@ -2025,9 +2663,8 @@ function drawBellGalleryFloor(
 
 /**
  * Draws the floor-themed walkable surface for Floors 1–5.
- * Optional `corridorAxis` switches 1F (`flagstone`) and 2F (`stele_slab`) between
- * open courtyard/gallery room paving (`'none'`) and directional corridor paving
- * (`'horizontal'` | `'vertical'`); Floors 3–5 remain unchanged.
+ * Optional `corridorAxis` switches all 5 floors between open room paving (`'none'`)
+ * and dedicated directional 1-tile corridor paving (`'horizontal'` | `'vertical'`).
  */
 export function drawThemedFloorSurface(
   ctx: CanvasRenderingContext2D,
@@ -2054,13 +2691,13 @@ export function drawThemedFloorSurface(
       drawSteleCloisterFloor(ctx, theme, gridX, gridY, x, y, size, corridorAxis);
       return;
     case 'seal_grid':
-      drawSealCourtFloor(ctx, theme, gridX, gridY, x, y, size);
+      drawSealCourtFloor(ctx, theme, gridX, gridY, x, y, size, corridorAxis);
       return;
     case 'aqueduct_grate':
-      drawAqueductFloor(ctx, theme, gridX, gridY, x, y, size);
+      drawAqueductFloor(ctx, theme, gridX, gridY, x, y, size, corridorAxis);
       return;
     case 'bell_arc':
-      drawBellGalleryFloor(ctx, theme, gridX, gridY, x, y, size);
+      drawBellGalleryFloor(ctx, theme, gridX, gridY, x, y, size, corridorAxis);
       return;
     case 'flagstone':
     default:

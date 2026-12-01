@@ -100,7 +100,7 @@ const BATTLE_ENTRANCE_TIMINGS_CACHE = new Map<string, BattleEntranceExpectedTimi
 
 /**
  * Derives `expectedTotalMs`, `expectedInputUnlockMs` (`!inputLocked`), and exact
- * `hudAlpha >= 0.99` threshold (`hud.ts:applyBattleHudAlpha`) directly from
+ * `hudAlpha >= 1` threshold (`src/ui/hud.ts:3184 applyBattleHudAlpha`) directly from
  * `src/render/battleEntrance.ts` (`BATTLE_ENTRANCE_MS` + `BattleEntranceDirector`)
  * so playtest timing budgets never drift from the live renderer.
  */
@@ -144,7 +144,7 @@ export function resolveBattleEntranceTimings(
   let hudHi = expectedTotalMs;
   while (hudLo < hudHi) {
     const mid = (hudLo + hudHi) >>> 1;
-    if (sampleAt(mid).hudAlpha >= 0.99) {
+    if (sampleAt(mid).hudAlpha >= 1) {
       hudHi = mid;
     } else {
       hudLo = mid + 1;
@@ -214,6 +214,7 @@ export interface PlaythroughSummary {
   readonly battleEntryFramesOver33ms: number;
   readonly battleEntryFramesOver50ms: number;
   readonly vaultsResolved: number;
+  readonly trapsTriggered: number;
   readonly segmentHzDriftPct?: number;
   readonly segmentHzDriftWarning?: string;
   readonly reloadSegments?: {
@@ -464,7 +465,12 @@ export function validateBattleEntries(
     //   cooldown converges to real-time 1x speed (~1080ms at 24Hz --gpu).
     const minWallScale = runMedianMs > 50 ? runMedianMs / 50 : 1;
     const maxWallScale = isLowHz ? runMedianMs / 16.67 : 1;
-    const stallThresholdMs = isLowHz ? Math.max(50, runMedianMs * 1.5) : 50;
+    // Symmetrical 2+-missed-vsync stall threshold:
+    // - At 60Hz (16.67ms), >50ms (=3.0x median) allows a single 1-vsync jitter (33.4ms) with 0 LongTasks.
+    // - At low-Hz (e.g. 24Hz --gpu, 41.7ms), 2.5x median (104.25ms) allows a single 1-vsync compositor tick
+    //   (83.4ms) with 0 LongTasks while still catching 3-vsync (125ms) / 4-vsync (167ms) GPU upload stalls;
+    //   any main-thread LongTask >50ms still fails independently below.
+    const stallThresholdMs = isLowHz ? Math.max(50, runMedianMs * 2.5) : 50;
 
     const runNonBossEntries: BattleEntryMetric[] = [];
     const runBossEntries: BattleEntryMetric[] = [];
@@ -678,6 +684,7 @@ export function serializeDomCheckpoint(tag: string, dom: DomSnapshot): string {
     `rel=${String(dom.relicCount)}[${dom.relicIds.join(',')}]`,
     `cdx=${String(dom.codexPactedCount)}`,
     `mm=${dom.minimapHidden ? 'H' : `${String(dom.playerX)},${String(dom.playerY)}`}`,
+    `ft=${dom.floorTelemetryVisible === true ? `${String(dom.floorTelemetryVaultCount ?? 0)}:${String(dom.floorTelemetryTrapCount ?? 0)}` : 'H'}`,
     `bb=${dom.bindingBarVisible ? `${dom.bindingTargetName}:${String(dom.bindingChancePct)}:${dom.conditionPillState}` : 'H'}`,
     `cp=${dom.battleChasePillVisible ? 1 : 0}`,
     `bc=${dom.baseCampOpen ? 1 : 0}`,
@@ -788,7 +795,9 @@ export async function playRunOnPage(options: PlayRunOnPageOptions): Promise<Play
   let capturedBossShot = false;
   let capturedShrineShot = false;
   let capturedVaultShot = false;
+  let capturedTrapShot = false;
   let vaultsResolved = 0;
+  let trapsTriggered = 0;
   let verifiedBattleCanvas = false;
   const capturedFloors = new Set<number>([shadow.floor]);
   let midRunReloadTriggered = false;
@@ -960,6 +969,14 @@ export async function playRunOnPage(options: PlayRunOnPageOptions): Promise<Play
 
     actionsTaken += 1;
     shadow = nextShadow;
+
+    let triggeredTrapThisStep = false;
+    for (const ev of shadow.lastEvents) {
+      if (ev.type === 'trap_triggered') {
+        trapsTriggered += 1;
+        triggeredTrapThisStep = true;
+      }
+    }
 
     if (enteringBattle) {
       battlesEntered += 1;
@@ -1170,6 +1187,9 @@ export async function playRunOnPage(options: PlayRunOnPageOptions): Promise<Play
       } else if (!capturedVaultShot && shadow.pendingVaultId != null && stepSync.dom.vaultOpen) {
         capturedVaultShot = true;
         await maybeShot('vault');
+      } else if (!capturedTrapShot && triggeredTrapThisStep && shadow.phase === 'explore') {
+        capturedTrapShot = true;
+        await maybeShot('trap-triggered', 60);
       } else if (
         shadow.phase === 'explore' &&
         shadow.pendingShrineOffer == null &&
@@ -1291,6 +1311,7 @@ export async function playRunOnPage(options: PlayRunOnPageOptions): Promise<Play
     battleEntryFramesOver33ms,
     battleEntryFramesOver50ms,
     vaultsResolved,
+    trapsTriggered,
     ...(telemetry.segmentHzDriftPct !== undefined
       ? { segmentHzDriftPct: telemetry.segmentHzDriftPct }
       : {}),

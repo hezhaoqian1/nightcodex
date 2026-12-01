@@ -152,12 +152,17 @@ export function prepareFloor3AbyssCheckpoint(explicitSeed: number | null) {
   for (const seed of seeds) {
     let cur = createRun(seed, { starterParty: BOSS_PARTY, content: CONTENT_PACK, maxFloors: 5, shrineChoiceMode: true, sanctuaryMode: true });
     const mirror = new BattleUiMirror();
-    for (let g = 0; g < 360 && cur.floor < 3 && cur.phase !== 'gameover' && cur.phase !== 'victory'; g += 1) {
+    for (let g = 0; g < 420 && cur.floor < 3 && cur.phase !== 'gameover' && cur.phase !== 'victory'; g += 1) {
       const prevF = cur.floor, prevPhase = cur.phase;
       if (cur.phase === 'battle') cur = step(cur, decideBossBattleAction(cur, mirror).simInput, CONTENT_PACK);
       else if (cur.pendingShrineOffer != null || cur.pendingSanctuaryId != null) cur = step(cur, decideExploreAction(cur, { stepsOnFloor: g, battlesOnFloor: 1 }).simInput, CONTENT_PACK);
-      else if (cur.dungeon.playerPos.x === cur.dungeon.stairsPos.x && cur.dungeon.playerPos.y === cur.dungeon.stairsPos.y && cur.dungeon.stairsUnlocked) cur = step(cur, { type: 'interact' }, CONTENT_PACK);
-      else { const dir = nextBfsDir(cur.dungeon, cur.dungeon.stairsPos.x, cur.dungeon.stairsPos.y); if (dir === null) break; cur = step(cur, { type: 'move', dir }, CONTENT_PACK); }
+      else {
+        const shrine = cur.dungeon.shrines.find((s) => !s.claimed);
+        const shrineDir = shrine !== undefined ? nextBfsDir(cur.dungeon, shrine.pos.x, shrine.pos.y) : null;
+        if (shrineDir !== null) cur = step(cur, { type: 'move', dir: shrineDir }, CONTENT_PACK);
+        else if (cur.dungeon.playerPos.x === cur.dungeon.stairsPos.x && cur.dungeon.playerPos.y === cur.dungeon.stairsPos.y && cur.dungeon.stairsUnlocked) cur = step(cur, { type: 'interact' }, CONTENT_PACK);
+        else { const dir = nextBfsDir(cur.dungeon, cur.dungeon.stairsPos.x, cur.dungeon.stairsPos.y); if (dir === null) break; cur = step(cur, { type: 'move', dir }, CONTENT_PACK); }
+      }
       if (cur.floor > prevF || (prevPhase === 'battle' && cur.phase !== 'battle')) mirror.reset();
     }
     const bossNode = cur.floor === 3 && cur.phase === 'explore' ? cur.dungeon.encounters.find((e) => e.tier === 'boss' && !e.resolved && e.speciesId === 'corrode_abyss') : undefined;

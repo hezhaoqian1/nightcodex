@@ -979,11 +979,11 @@ function selectFullPartyReplacementSlot(
   replaceSlotIndex: number | undefined,
   content?: ContentPack,
 ): number {
+  if (replaceSlotIndex === -1) return -1;
   if (
     replaceSlotIndex !== undefined &&
     Number.isInteger(replaceSlotIndex) &&
-    replaceSlotIndex >= 0 &&
-    replaceSlotIndex < partyMembers.length
+    replaceSlotIndex >= 0 && replaceSlotIndex < partyMembers.length
   ) {
     const activeMember = partyMembers[activeIndex];
     if (replaceSlotIndex !== activeIndex || (activeMember !== undefined && activeMember.hp <= 0)) {
@@ -1784,10 +1784,10 @@ export function computePactFactors(
     hostility,
     chanceBp,
     breakdown: {
-      baseBp,
-      weaknessBp,
+      baseBp, weaknessBp,
       sameClanBp,
       hostilityPenaltyBp,
+      ...(safePactBonusBp !== 0 ? { bonusBp: safePactBonusBp } : {}),
     },
     bondCondition,
     conditionMet,
@@ -2210,8 +2210,8 @@ function resolveSpeedOrderedBattleTurn(
         }
         const liveTargetBefore = effectiveTargetIdx !== -1 ? enemies[effectiveTargetIdx] : undefined;
 
-        // If a faster enemy altered stacks before the player's speed slot, abort cleanly without deducting cost.
         if (usesRealStackCost(skillSpec.cost) && !hasRequiredStacks(currentActive, liveTargetBefore, skillSpec.cost)) {
+          events.push({ type: 'action_ignored', inputType: 'use_skill', reason: 'stacks_lost_mid_turn' });
           continue;
         }
 
@@ -2766,8 +2766,8 @@ function resolveSpeedOrderedBattleTurn(
           ? undefined
           : serializeEnemyAdvantageHitsByUid(enemyAdvantageHitsByUid),
       );
-      // A faster enemy (e.g., self/ally heal) may have invalidated bondCondition before our speed slot.
       if (!factors.conditionMet) {
+        events.push({ type: 'action_ignored', inputType: 'attempt_pact', reason: 'pact_condition_invalidated_mid_turn' });
         continue;
       }
       const cursor = createRngCursor(rngState);
@@ -3760,7 +3760,7 @@ function resolveSpeedOrderedBattleTurn(
         bossPacted: bossPacted || bossState.bossPacted === true,
         standardHealAmount: sumHealEventsSince(events, recEvIdx),
         events, content, dungeon: resolvedDungeon,
-        floorThemeMode: state.floorThemeMode === true, floorTheme: state.floorTheme,
+        floorThemeMode: state.floorThemeMode === true, floorTheme: state.floorTheme, battleRewardMode: state.battleRewardMode === true,
       });
       recoveredParty = bossWin.party; nextRelics = bossWin.relics;
       rngState = bossWin.rngState; floorHostility = bossWin.floorHostility; resolvedDungeon = bossWin.dungeon;
@@ -4208,6 +4208,7 @@ export function handleBattleSwitch(
           dungeon: resolvedDungeon,
           floorThemeMode: state.floorThemeMode === true,
           floorTheme: state.floorTheme,
+          battleRewardMode: state.battleRewardMode === true,
         });
         recoveredParty = bossWin.party;
         nextRelics = bossWin.relics;
@@ -4710,6 +4711,7 @@ interface ResolveBossVictoryRewardsParams {
   readonly dungeon: DungeonFloor;
   readonly floorThemeMode: boolean;
   readonly floorTheme?: FloorThemeRuntimeState;
+  readonly battleRewardMode?: boolean;
 }
 
 interface ResolveBossVictoryRewardsResult {
@@ -4738,52 +4740,54 @@ function resolveBossVictoryRewards(
     partyHealAmount += bonusRecovery.healed;
     floorHostility = Math.max(0, floorHostility - BOSS_TROPHY_HOSTILITY_RELIEF);
 
-    const candidates = selectBossTrophyRelicCandidates(relics, params.content);
-    if (candidates.length > 0) {
-      const draw = nextUint32(rngState);
-      rngState = draw.state;
-      const chosenId = candidates[draw.value % candidates.length];
-      if (chosenId !== undefined) {
-        relics = [
-          ...relics,
-          {
-            id: chosenId,
-            active: true,
-            charges: 0,
-            maxCharges: null,
-            triggeredCount: 0,
-          },
-        ];
-        party = applyRelicPickupMaxHpMod(party, chosenId, params.content);
-        relicRewardGranted = true;
-        awardedRelicId = chosenId;
-        const nextRelicProfile = computeRelicCombatProfile(relics, party, params.content);
-        const desiredVisionRadius = params.floorThemeMode
-          ? computeFloorVisionRadius(dungeon.floorIndex, nextRelicProfile.visionRadiusDelta)
-          : clampInt(
-              BOSS_BASE_VISION_RADIUS + nextRelicProfile.visionRadiusDelta,
-              BOSS_MIN_VISION_RADIUS,
-              BOSS_MAX_VISION_RADIUS,
-              BOSS_BASE_VISION_RADIUS,
-            );
-        if (desiredVisionRadius !== dungeon.visionRadius) {
-          const resizedDungeon = { ...dungeon, visionRadius: desiredVisionRadius };
-          dungeon =
-            params.floorThemeMode &&
-            params.floorTheme?.ruleId === 'patrol_lantern' &&
-            params.floorTheme.patrolLanterns !== undefined
-              ? applyPatrolLanternVisibility(resizedDungeon, params.floorTheme.patrolLanterns)
-              : updateFloorVisibility(resizedDungeon);
+    if (params.battleRewardMode !== true) {
+      const candidates = selectBossTrophyRelicCandidates(relics, params.content);
+      if (candidates.length > 0) {
+        const draw = nextUint32(rngState);
+        rngState = draw.state;
+        const chosenId = candidates[draw.value % candidates.length];
+        if (chosenId !== undefined) {
+          relics = [
+            ...relics,
+            {
+              id: chosenId,
+              active: true,
+              charges: 0,
+              maxCharges: null,
+              triggeredCount: 0,
+            },
+          ];
+          party = applyRelicPickupMaxHpMod(party, chosenId, params.content);
+          relicRewardGranted = true;
+          awardedRelicId = chosenId;
+          const nextRelicProfile = computeRelicCombatProfile(relics, party, params.content);
+          const desiredVisionRadius = params.floorThemeMode
+            ? computeFloorVisionRadius(dungeon.floorIndex, nextRelicProfile.visionRadiusDelta)
+            : clampInt(
+                BOSS_BASE_VISION_RADIUS + nextRelicProfile.visionRadiusDelta,
+                BOSS_MIN_VISION_RADIUS,
+                BOSS_MAX_VISION_RADIUS,
+                BOSS_BASE_VISION_RADIUS,
+              );
+          if (desiredVisionRadius !== dungeon.visionRadius) {
+            const resizedDungeon = { ...dungeon, visionRadius: desiredVisionRadius };
+            dungeon =
+              params.floorThemeMode &&
+              params.floorTheme?.ruleId === 'patrol_lantern' &&
+              params.floorTheme.patrolLanterns !== undefined
+                ? applyPatrolLanternVisibility(resizedDungeon, params.floorTheme.patrolLanterns)
+                : updateFloorVisibility(resizedDungeon);
+          }
         }
+      } else {
+        const fallbackRecovery = healLivingPartyByBp(
+          party,
+          BOSS_TROPHY_FALLBACK_HEAL_BP,
+          params.events,
+        );
+        party = fallbackRecovery.party;
+        partyHealAmount += fallbackRecovery.healed;
       }
-    } else {
-      const fallbackRecovery = healLivingPartyByBp(
-        party,
-        BOSS_TROPHY_FALLBACK_HEAL_BP,
-        params.events,
-      );
-      party = fallbackRecovery.party;
-      partyHealAmount += fallbackRecovery.healed;
     }
   }
 

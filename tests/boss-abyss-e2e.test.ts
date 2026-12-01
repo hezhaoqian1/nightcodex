@@ -604,10 +604,6 @@ describe('Floor 3 boss f3_abyss E2E combat loop & save validation', () => {
         ...start,
         rngState: [lane, lane * 3 + 1, lane * 7 + 2, lane * 11 + 3],
         floorHostility: 0,
-        party: {
-          ...start.party,
-          members: start.party.members.map((m) => ({ ...m, clan: 'corrode' as const })),
-        },
         battle: {
           ...start.battle!,
           enemies: [
@@ -1301,5 +1297,255 @@ describe('Floor 3 boss f3_abyss E2E combat loop & save validation', () => {
     );
     expect(phaseIdxB).toBeGreaterThanOrEqual(0);
     expect(bossSeepIdxB).toBeGreaterThan(phaseIdxB);
+  });
+
+  it('[Compat] Floor 3 f3_abyss victory with battleRewardMode: true defers relic choice to pendingBattleReward without double-granting and round-trips save/load', () => {
+    let rewardRun = createRun(abyssSeedBundle.seed, {
+      starterParty: [
+        { speciesId: 'seal_stele' },
+        { speciesId: 'echo_chime' },
+        { speciesId: 'corrode_moss' },
+      ],
+      content: CONTENT_PACK,
+      maxFloors: 5,
+      battleRewardMode: true,
+    });
+    for (let floor = 1; floor < 3; floor += 1) {
+      rewardRun = step(
+        {
+          ...rewardRun,
+          dungeon: {
+            ...rewardRun.dungeon,
+            playerPos: rewardRun.dungeon.stairsPos,
+            stairsUnlocked: true,
+            encounters: rewardRun.dungeon.encounters.map((enc) =>
+              enc.tier === 'boss' ? { ...enc, resolved: true } : enc,
+            ),
+          },
+        },
+        { type: 'interact' },
+        CONTENT_PACK,
+      );
+    }
+    const bossNode = rewardRun.dungeon.encounters.find(
+      (e) => e.tier === 'boss' && !e.resolved && e.speciesId === 'corrode_abyss',
+    )!;
+    const entered = stepIntoEncounter(rewardRun, bossNode);
+    const boss0 = entered.battle!.enemies[0]!;
+    const preHeldRelicId = 'relic_jade_bi';
+
+    // Set Phase 2 finish state with 1 pre-held valid relic, high floorHostility, and injured party to verify trophy heal + hostility relief + unmasked anti-tamper.
+    const finishReady: RunState = {
+      ...entered,
+      floorHostility: 25,
+      relics: [
+        ...entered.relics,
+        { id: preHeldRelicId, active: true, charges: 0, maxCharges: null, triggeredCount: 0 },
+      ],
+      party: {
+        ...entered.party,
+        members: entered.party.members.map((m, idx) => ({
+          ...m,
+          hp: Math.max(1, Math.floor(m.maxHp / 2)),
+          atk: idx === 0 ? 120 : m.atk,
+        })),
+      },
+      battle: {
+        ...entered.battle!,
+        bossState: {
+          ...entered.battle!.bossState!,
+          phase: 2,
+          charge: null,
+        },
+        enemies: [
+          { ...boss0, hp: 5, shield: 0 },
+          { ...entered.battle!.enemies[1]!, hp: 0, shield: 0 },
+        ],
+      },
+    };
+    const relicsBefore = finishReady.relics.length;
+    const won = step(finishReady, { type: 'use_skill', skillIndex: 0, targetIndex: 0 }, CONTENT_PACK);
+    const wonLegacy = step(
+      { ...finishReady, battleRewardMode: false },
+      { type: 'use_skill', skillIndex: 0, targetIndex: 0 },
+      CONTENT_PACK,
+    );
+    expect(won.phase).toBe('explore');
+    // Must NOT directly grant a relic (nor consume relic-draw RNG) when battleRewardMode === true, unlike legacy mode.
+    expect(won.relics.length).toBe(relicsBefore);
+    expect(wonLegacy.relics.length).toBe(relicsBefore + 1);
+    expect(won.rngState).not.toEqual(wonLegacy.rngState);
+    // Must attach 3-pick-1 pendingBattleReward for Floor 3 boss instead (excluding preHeldRelicId)!
+    expect(won.pendingBattleReward).toBeDefined();
+    expect(won.pendingBattleReward?.source).toBe('boss');
+    expect(won.pendingBattleReward?.relicIds).not.toContain(preHeldRelicId);
+    expect(won.pendingBattleReward?.relicIds.length).toBeGreaterThanOrEqual(1);
+    expect(won.pendingBattleReward?.relicIds.length).toBeLessThanOrEqual(3);
+    // Must still apply boss trophy hostility relief (-10) and +30% total heal (+10% std + 20% boss bonus).
+    expect(won.floorHostility).toBe(15);
+    const defeatedEv = won.lastEvents.find((ev) => ev.type === 'boss_defeated');
+    expect(defeatedEv).toBeDefined();
+    if (defeatedEv?.type === 'boss_defeated') {
+      expect(defeatedEv.relicRewardGranted).toBe(false);
+      expect(defeatedEv.relicId).toBeUndefined();
+      expect(defeatedEv.partyHealAmount).toBeGreaterThan(0);
+    }
+    expect(
+      won.lastEvents.some((ev) => ev.type === 'battle_reward_offered' && ev.source === 'boss'),
+    ).toBe(true);
+
+    // Must cleanly round-trip through R30 strict save/load validation!
+    const storage = new MemoryStorage();
+    expect(saveRunState(won, storage, () => 1796100500000)).toEqual({ ok: true });
+    const loaded = loadRunSave(storage);
+    expect(loaded.status).toBe('ok');
+    if (loaded.status === 'ok') {
+      expect(stateHash(loaded.data.state)).toBe(stateHash(won));
+    }
+
+    // Claiming the 3-pick-1 reward grants exactly 1 relic and also round-trips cleanly.
+    const claimed = step(won, { type: 'choose_reward', optionIndex: 0 }, CONTENT_PACK);
+    expect(claimed.pendingBattleReward).toBeUndefined();
+    expect(claimed.relics.length).toBe(relicsBefore + 1);
+    const claimedStorage = new MemoryStorage();
+    expect(saveRunState(claimed, claimedStorage, () => 1796100505000)).toEqual({ ok: true });
+    const loadedClaimed = loadRunSave(claimedStorage);
+    expect(loadedClaimed.status).toBe('ok');
+    if (loadedClaimed.status === 'ok') {
+      expect(stateHash(loadedClaimed.data.state)).toBe(stateHash(claimed));
+    }
+
+    // [P1-1] Unmasked: mutate ONLY boss_defeated on valid `won` (which already legitimately holds preHeldRelicId, outside pendingBattleReward.relicIds).
+    const forgedGrantInRewardMode: RunState = {
+      ...won,
+      lastEvents: won.lastEvents.map((ev) =>
+        ev.type === 'boss_defeated'
+          ? { ...ev, relicRewardGranted: true, relicId: preHeldRelicId }
+          : ev,
+      ),
+    };
+    const forgedGrantStore = new MemoryStorage();
+    writeHashValidSave(forgedGrantStore, forgedGrantInRewardMode);
+    expect(loadRunSave(forgedGrantStore)).toEqual({
+      status: 'corrupted',
+      reason: 'invalid_run_fields',
+    });
+
+    const dupDefeated: RunState = {
+      ...won,
+      lastEvents: [
+        ...won.lastEvents,
+        won.lastEvents.find((ev) => ev.type === 'boss_defeated')!,
+      ],
+    };
+    const dupStore = new MemoryStorage();
+    writeHashValidSave(dupStore, dupDefeated);
+    expect(loadRunSave(dupStore)).toEqual({
+      status: 'corrupted',
+      reason: 'invalid_run_fields',
+    });
+
+    const forgedPhase1Slain: RunState = {
+      ...won,
+      lastEvents: won.lastEvents.map((ev) =>
+        ev.type === 'boss_defeated' ? { ...ev, finalPhase: 1 as const, outcome: 'slain' as const } : ev,
+      ),
+    };
+    const phase1SlainStore = new MemoryStorage();
+    writeHashValidSave(phase1SlainStore, forgedPhase1Slain);
+    expect(loadRunSave(phase1SlainStore)).toEqual({
+      status: 'corrupted',
+      reason: 'invalid_run_fields',
+    });
+
+    // [P1-2] Reject forged boss intent when charge.remainingTurns === 1 (wrong side/row/0 damage or downgraded to basic_strike).
+    const charging = step(abyssSeedBundle.state, { type: 'use_skill', skillIndex: 1 }, CONTENT_PACK);
+    const chargingBossUid = charging.battle!.enemies[0]!.uid;
+    for (const tamperedIntent of [
+      { actorUid: chargingBossUid, skillId: 'abyss_deluge', targetSide: 'enemy' as const, targetRow: 'front' as const, estimatedDamage: 0 },
+      { actorUid: chargingBossUid, skillId: 'basic_strike', targetSide: 'player' as const, targetRow: 'front' as const, estimatedDamage: 1 },
+    ]) {
+      const forgedIntentRun: RunState = {
+        ...charging,
+        battle: {
+          ...charging.battle!,
+          enemyIntents: charging.battle!.enemyIntents.map((intent) =>
+            intent.actorUid === chargingBossUid ? tamperedIntent : intent,
+          ),
+        },
+      };
+      const forgedIntentStore = new MemoryStorage();
+      writeHashValidSave(forgedIntentStore, forgedIntentRun);
+      expect(loadRunSave(forgedIntentStore)).toEqual({
+        status: 'corrupted',
+        reason: 'invalid_run_fields',
+      });
+    }
+
+    // [P1-3] Unmasked: derive from a genuinely valid mid-battle bossPacted: true save, then mutate ONLY 1 field per tamper case.
+    const startBoss = abyssSeedBundle.state.battle!.enemies[0]!;
+    const startAdd = abyssSeedBundle.state.battle!.enemies[1]!;
+    let validPactedMid: RunState | null = null;
+    for (let lane = 1; lane <= 32; lane += 1) {
+      const candidate = step(
+        {
+          ...abyssSeedBundle.state,
+          rngState: [lane, lane * 3 + 1, lane * 7 + 2, lane * 11 + 3],
+          floorHostility: 0,
+          battle: {
+            ...abyssSeedBundle.state.battle!,
+            enemies: [
+              { ...startBoss, weakness: 5, hostility: 0, shield: 0 },
+              { ...startAdd, hp: 10, shield: 0 },
+            ],
+          },
+        },
+        { type: 'attempt_pact', targetIndex: 0 },
+        CONTENT_PACK,
+      );
+      if (
+        candidate.phase === 'battle' &&
+        candidate.battle?.bossState?.bossPacted === true &&
+        candidate.battle.enemies[1]!.hp > 0
+      ) {
+        validPactedMid = candidate;
+        break;
+      }
+    }
+    expect(validPactedMid).not.toBeNull();
+    const baselinePactedStore = new MemoryStorage();
+    expect(saveRunState(validPactedMid!, baselinePactedStore, () => 1796100510000)).toEqual({ ok: true });
+    expect(loadRunSave(baselinePactedStore).status).toBe('ok');
+
+    const pactedTamperCases: readonly RunState[] = [
+      // Mutate ONLY battle.pactAttempts -> 0
+      {
+        ...validPactedMid!,
+        battle: { ...validPactedMid!.battle!, pactAttempts: 0 },
+      },
+      // Mutate ONLY stats.pactsSucceeded -> 0 (keeping stats internal invariant newlyPactedSpeciesIds: [])
+      {
+        ...validPactedMid!,
+        stats: { ...validPactedMid!.stats, pactsSucceeded: 0, newlyPactedSpeciesIds: [] },
+      },
+      // Mutate ONLY bossEnemy.shield -> 1
+      {
+        ...validPactedMid!,
+        battle: {
+          ...validPactedMid!.battle!,
+          enemies: validPactedMid!.battle!.enemies.map((e, idx) =>
+            idx === 0 ? { ...e, shield: 1 } : e,
+          ),
+        },
+      },
+    ];
+    for (const tampered of pactedTamperCases) {
+      const tamperedStore = new MemoryStorage();
+      writeHashValidSave(tamperedStore, tampered);
+      expect(loadRunSave(tamperedStore)).toEqual({
+        status: 'corrupted',
+        reason: 'invalid_run_fields',
+      });
+    }
   });
 });

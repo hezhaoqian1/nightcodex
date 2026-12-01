@@ -150,6 +150,100 @@ const THROTTLED_CUES: ReadonlySet<SfxCueId> = new Set([
   'ui-click',
 ]);
 
+interface CueAntiStackPolicy {
+  readonly collisionWindowSec: number;
+  readonly capWindowSec: number;
+  readonly staggerStepSec: number;
+  readonly maxVoicesInWindow: number;
+  readonly maxDistinctElementVoicesInWindow: number;
+  readonly overlapGainScales: readonly number[];
+  readonly detuneRatios: readonly number[];
+  readonly registersCombatAccent: boolean;
+  readonly suppressesDuplicateDuck: boolean;
+}
+
+/**
+ * Deterministic anti-stacking policies for high-impact combat & healing cues.
+ * Uncontended single calls keep unity gain (1.0), unity pitch (1.0), and zero stagger;
+ * same-sample or <45ms overlapping calls micro-stagger, gently attenuate, and micro-detune
+ * to prevent phase-locked clipping and redundant ambience ducking ramps.
+ */
+const CUE_ANTI_STACK_POLICIES: Readonly<Partial<Record<SfxCueId, CueAntiStackPolicy>>> =
+  Object.freeze({
+    'unit-defeat': Object.freeze({
+      collisionWindowSec: 0.045,
+      capWindowSec: 0.22,
+      staggerStepSec: 0.065,
+      maxVoicesInWindow: 3,
+      maxDistinctElementVoicesInWindow: 3,
+      overlapGainScales: Object.freeze([1.0, 0.66, 0.5]),
+      detuneRatios: Object.freeze([1.0, 1.014, 0.986]),
+      registersCombatAccent: true,
+      suppressesDuplicateDuck: true,
+    }),
+    'hit-crit': Object.freeze({
+      collisionWindowSec: 0.045,
+      capWindowSec: 0.18,
+      staggerStepSec: 0.05,
+      maxVoicesInWindow: 3,
+      maxDistinctElementVoicesInWindow: 3,
+      overlapGainScales: Object.freeze([1.0, 0.72, 0.56]),
+      detuneRatios: Object.freeze([1.0, 1.014, 0.986]),
+      registersCombatAccent: true,
+      suppressesDuplicateDuck: false,
+    }),
+    'hit-heavy': Object.freeze({
+      collisionWindowSec: 0.045,
+      capWindowSec: 0.18,
+      staggerStepSec: 0.05,
+      maxVoicesInWindow: 3,
+      maxDistinctElementVoicesInWindow: 5,
+      overlapGainScales: Object.freeze([1.0, 0.72, 0.56, 0.48, 0.42]),
+      detuneRatios: Object.freeze([1.0, 1.014, 0.986, 1.021, 0.979]),
+      registersCombatAccent: true,
+      suppressesDuplicateDuck: false,
+    }),
+    'shield-break': Object.freeze({
+      collisionWindowSec: 0.045,
+      capWindowSec: 0.18,
+      staggerStepSec: 0.05,
+      maxVoicesInWindow: 3,
+      maxDistinctElementVoicesInWindow: 3,
+      overlapGainScales: Object.freeze([1.0, 0.72, 0.56]),
+      detuneRatios: Object.freeze([1.0, 1.014, 0.986]),
+      registersCombatAccent: true,
+      suppressesDuplicateDuck: true,
+    }),
+    heal: Object.freeze({
+      collisionWindowSec: 0.045,
+      capWindowSec: 0.18,
+      staggerStepSec: 0.05,
+      maxVoicesInWindow: 3,
+      maxDistinctElementVoicesInWindow: 3,
+      overlapGainScales: Object.freeze([1.0, 0.72, 0.56]),
+      detuneRatios: Object.freeze([1.0, 1.014, 0.986]),
+      registersCombatAccent: false,
+      suppressesDuplicateDuck: false,
+    }),
+  });
+
+interface CueStackEntry {
+  readonly requestedSec: number;
+  readonly scheduledSec: number;
+  readonly elementKey: string;
+}
+
+interface CueAntiStackPlan {
+  readonly allowed: boolean;
+  readonly requestedSec: number;
+  readonly effectiveSec: number;
+  readonly gainScale: number;
+  readonly detuneRatio: number;
+  readonly shouldDuck: boolean;
+  readonly policy: CueAntiStackPolicy | undefined;
+  readonly elementKey: string;
+}
+
 /** 5-partial inharmonic bronze temple gong ratios (`docs/ART.md` §8.3). */
 const BOSS_GONG_PARTIALS: readonly {
   readonly ratio: number;
@@ -537,7 +631,9 @@ export class NightcodexAudio {
   private muted: boolean;
   private masterVolume: number;
 
-  private readonly lastCueTime = new Map<SfxCueId, ThrottleStamp>();
+  private readonly lastCueTime = new Map<SfxCueId, ThrottleStamp[]>();
+  private readonly cueStackEntries = new Map<SfxCueId, CueStackEntry[]>();
+  private lastCueStackCtxSec = 0;
   private readonly activeVoices = new Set<TrackedVoice>();
   private readonly combatLimiter = new CombatBurstLimiter();
   private readonly ambienceDuckKnots: AmbienceDuckKnot[] = [];
@@ -688,7 +784,7 @@ export class NightcodexAudio {
     const rawDelay = options?.delaySec;
     const delaySec =
       typeof rawDelay === 'number' && Number.isFinite(rawDelay)
-        ? Math.max(0, Math.min(0.45, rawDelay))
+        ? Math.max(0, Math.min(0.85, rawDelay))
         : 0;
     const scheduledSec = nowCtx + delaySec;
     const shouldThrottle = THROTTLED_CUES.has(cue);
@@ -698,56 +794,96 @@ export class NightcodexAudio {
 
     const element = options?.element;
     const variant = options?.variant ?? 'focus';
+    const stackPlan = this.planCueAntiStack(cue, scheduledSec, nowCtx, element);
+    if (!stackPlan.allowed) {
+      return false;
+    }
+    const effectiveSec = stackPlan.effectiveSec;
 
     try {
       switch (cue) {
         case 'footstep':
-          this.playFootstep(this.ctx, this.sfxGain, scheduledSec);
+          this.playFootstep(this.ctx, this.sfxGain, effectiveSec);
           break;
         case 'ui-click':
-          this.playUiClick(this.ctx, this.sfxGain, scheduledSec, variant);
+          this.playUiClick(this.ctx, this.sfxGain, effectiveSec, variant);
           break;
         case 'hit-light':
-          this.playHitLight(this.ctx, this.sfxGain, scheduledSec, element);
+          this.playHitLight(this.ctx, this.sfxGain, effectiveSec, element);
           break;
         case 'hit-heavy':
-          this.playHitHeavy(this.ctx, this.sfxGain, scheduledSec, 1.0, element);
+          this.playHitHeavy(
+            this.ctx,
+            this.sfxGain,
+            effectiveSec,
+            stackPlan.gainScale,
+            element,
+            stackPlan.detuneRatio,
+          );
           break;
         case 'hit-crit':
-          this.playHitCrit(this.ctx, this.sfxGain, scheduledSec, element);
+          this.playHitCrit(
+            this.ctx,
+            this.sfxGain,
+            effectiveSec,
+            element,
+            stackPlan.gainScale,
+            stackPlan.detuneRatio,
+          );
           break;
         case 'shield-break':
-          this.playShieldBreak(this.ctx, this.sfxGain, scheduledSec, element);
+          this.playShieldBreak(
+            this.ctx,
+            this.sfxGain,
+            effectiveSec,
+            element,
+            stackPlan.gainScale,
+            stackPlan.detuneRatio,
+            stackPlan.shouldDuck,
+          );
           break;
         case 'weakness-add':
-          this.playWeaknessAdd(this.ctx, this.sfxGain, scheduledSec, element);
+          this.playWeaknessAdd(this.ctx, this.sfxGain, effectiveSec, element);
           break;
         case 'heal':
-          this.playHeal(this.ctx, this.sfxGain, scheduledSec);
+          this.playHeal(
+            this.ctx,
+            this.sfxGain,
+            effectiveSec,
+            stackPlan.gainScale,
+            stackPlan.detuneRatio,
+          );
           break;
         case 'unit-swap':
-          this.playUnitSwap(this.ctx, this.sfxGain, scheduledSec);
+          this.playUnitSwap(this.ctx, this.sfxGain, effectiveSec);
           break;
         case 'unit-defeat':
-          this.playUnitDefeat(this.ctx, this.sfxGain, scheduledSec);
+          this.playUnitDefeat(
+            this.ctx,
+            this.sfxGain,
+            effectiveSec,
+            stackPlan.gainScale,
+            stackPlan.detuneRatio,
+            stackPlan.shouldDuck,
+          );
           break;
         case 'bind-cast':
-          this.playBindCast(this.ctx, this.sfxGain, scheduledSec);
+          this.playBindCast(this.ctx, this.sfxGain, effectiveSec);
           break;
         case 'bind-success':
-          this.playBindSuccess(this.ctx, this.sfxGain, scheduledSec);
+          this.playBindSuccess(this.ctx, this.sfxGain, effectiveSec);
           break;
         case 'bind-fail':
-          this.playBindFail(this.ctx, this.sfxGain, scheduledSec);
+          this.playBindFail(this.ctx, this.sfxGain, effectiveSec);
           break;
         case 'boss-gong':
-          this.playBossGong(this.ctx, this.sfxGain, scheduledSec);
+          this.playBossGong(this.ctx, this.sfxGain, effectiveSec);
           break;
         case 'card-flip':
-          this.playCardFlip(this.ctx, this.sfxGain, scheduledSec);
+          this.playCardFlip(this.ctx, this.sfxGain, effectiveSec);
           break;
         case 'unlock-chime':
-          this.playUnlockChime(this.ctx, this.sfxGain, scheduledSec);
+          this.playUnlockChime(this.ctx, this.sfxGain, effectiveSec);
           break;
         default: {
           const exhaustiveCheck: never = cue;
@@ -757,6 +893,9 @@ export class NightcodexAudio {
       }
       if (shouldThrottle) {
         this.recordCueTime(cue, scheduledSec, nowCtx);
+      }
+      if (stackPlan.policy !== undefined) {
+        this.commitCueAntiStack(cue, stackPlan, nowCtx);
       }
       return true;
     } catch {
@@ -836,6 +975,7 @@ export class NightcodexAudio {
           nodes,
           params,
           gainScale: acquisition.gainScale,
+          pitchDetuneRatio: acquisition.pitchDetuneRatio,
         });
       });
     } catch {
@@ -1045,6 +1185,8 @@ export class NightcodexAudio {
     }
     this.activeVoices.clear();
     this.lastCueTime.clear();
+    this.cueStackEntries.clear();
+    this.lastCueStackCtxSec = 0;
     this.combatLimiter.reset();
     this.ambienceDuckKnots.length = 0;
     this.lastDuckCtxSec = 0;
@@ -1239,9 +1381,12 @@ export class NightcodexAudio {
   private evaluateTrackedDuckState(
     atSec: number,
     base: number,
+    requestedDuck: number,
   ): {
     readonly gain: number;
     readonly activeFloor: number;
+    readonly preservedHoldUntilSec: number;
+    readonly preservedEndSec: number;
     readonly needsLinearBridge: boolean;
   } {
     const knots = this.ambienceDuckKnots;
@@ -1274,7 +1419,7 @@ export class NightcodexAudio {
         gain = prev.value;
         // If a linear ramp ended right at `atSec`, `cancelScheduledValues(atSec)` removes that
         // ramp-end event; the Safari/WebKit fallback must re-bridge it linearly to avoid a step click.
-        needsLinearBridge = prev.kind === 'linear' && prevIdx > 0;
+        needsLinearBridge = prev.kind === 'linear';
       } else if (next !== undefined && next.kind === 'linear' && next.time > prev.time + eps) {
         const frac = (atSec - prev.time) / (next.time - prev.time);
         gain = prev.value + (next.value - prev.value) * frac;
@@ -1284,22 +1429,71 @@ export class NightcodexAudio {
       }
     }
 
-    // Preserve the deepest active descent floor before recovery starts so a lighter duck (e.g. 0.72)
-    // never clobbers a deeper duck (e.g. -6dB) on same-frame, early-descent, or delayed overlaps.
+    // Preserve the deepest active or upcoming overlapping descent floor (even when `prev === undefined`,
+    // i.e. an earlier lighter duck overlaps a later deeper duck scheduled on the same frame) along with
+    // its trough hold and recovery end time so a lighter duck never wipes a deeper -6dB duck.
     let activeFloor = gain;
-    if (prev !== undefined && nextIdx >= 0) {
+    let preservedHoldUntilSec = atSec + 0.2;
+    let preservedEndSec = atSec + 1.0;
+
+    if (nextIdx >= 0) {
+      if (prev !== undefined) {
+        let descendingFloor = gain;
+        for (let i = nextIdx; i < knots.length; i++) {
+          const knot = knots[i];
+          if (knot === undefined || knot.kind !== 'linear' || knot.value > descendingFloor + 1e-9) {
+            break;
+          }
+          descendingFloor = knot.value;
+          if (descendingFloor < activeFloor) {
+            activeFloor = descendingFloor;
+          }
+        }
+      }
+
+      const overlapTroughCutoffSec = atSec + 1.2 + eps;
+      const floorThreshold = Math.min(gain, requestedDuck);
       for (let i = nextIdx; i < knots.length; i++) {
         const knot = knots[i];
-        if (knot === undefined || knot.kind !== 'linear' || knot.value > activeFloor + 1e-9) {
+        if (knot === undefined) {
+          continue;
+        }
+        if (knot.time > overlapTroughCutoffSec) {
           break;
         }
-        activeFloor = knot.value;
+        if (knot.value < base - eps && knot.value <= floorThreshold + eps) {
+          if (knot.value < activeFloor) {
+            activeFloor = knot.value;
+          }
+          if (knot.time > preservedHoldUntilSec) {
+            preservedHoldUntilSec = knot.time;
+          }
+          let prevVal = knot.value;
+          for (let j = i + 1; j < knots.length; j++) {
+            const rec = knots[j];
+            if (rec === undefined || rec.kind !== 'linear' || rec.value < prevVal - 1e-9) {
+              break;
+            }
+            if (rec.time > preservedEndSec) {
+              preservedEndSec = rec.time;
+            }
+            prevVal = rec.value;
+            if (rec.value >= base - eps) {
+              break;
+            }
+          }
+        }
       }
     }
+
+    const safeHoldUntilSec = Math.max(atSec + 0.2, preservedHoldUntilSec);
+    const safeEndSec = Math.max(atSec + 1.0, preservedEndSec, safeHoldUntilSec + 0.8);
 
     return {
       gain: Number.isFinite(gain) ? Math.max(0, gain) : base,
       activeFloor: Number.isFinite(activeFloor) ? Math.max(0, activeFloor) : base,
+      preservedHoldUntilSec: safeHoldUntilSec,
+      preservedEndSec: safeEndSec,
       needsLinearBridge,
     };
   }
@@ -1323,8 +1517,11 @@ export class NightcodexAudio {
 
     this.pruneAmbienceDuckKnots(Math.min(ctxNow, safeNow), base);
 
-    const tracked = this.evaluateTrackedDuckState(safeNow, base);
+    const tracked = this.evaluateTrackedDuckState(safeNow, base, ducked);
     const isFuture = safeNow > ctxNow + 1e-6;
+    const holdUntilSec = tracked.preservedHoldUntilSec;
+    const recoveryEndSec = tracked.preservedEndSec;
+    const hasHoldPlateau = holdUntilSec > safeNow + 0.2 + 1e-6;
 
     let anchorGain: number;
     let targetDuck: number;
@@ -1357,7 +1554,10 @@ export class NightcodexAudio {
       }
 
       linearRampParam(param, targetDuck, safeNow + 0.2);
-      linearRampParam(param, base, safeNow + 1.0);
+      if (hasHoldPlateau) {
+        linearRampParam(param, targetDuck, holdUntilSec);
+      }
+      linearRampParam(param, base, recoveryEndSec);
     } else {
       anchorKind = 'set';
       anchorAndCancelParam(param, safeNow, base);
@@ -1365,7 +1565,10 @@ export class NightcodexAudio {
       const activeFloor = Math.min(anchorGain, tracked.activeFloor);
       targetDuck = activeFloor > 0 && activeFloor < ducked ? activeFloor : ducked;
       linearRampParam(param, targetDuck, safeNow + 0.2);
-      linearRampParam(param, base, safeNow + 1.0);
+      if (hasHoldPlateau) {
+        linearRampParam(param, targetDuck, holdUntilSec);
+      }
+      linearRampParam(param, base, recoveryEndSec);
     }
 
     // Commit tracked knots only after all AudioParam mutations succeed.
@@ -1381,8 +1584,11 @@ export class NightcodexAudio {
     this.ambienceDuckKnots.push(
       { time: safeNow, value: anchorGain, kind: anchorKind },
       { time: safeNow + 0.2, value: targetDuck, kind: 'linear' },
-      { time: safeNow + 1.0, value: base, kind: 'linear' },
     );
+    if (hasHoldPlateau) {
+      this.ambienceDuckKnots.push({ time: holdUntilSec, value: targetDuck, kind: 'linear' });
+    }
+    this.ambienceDuckKnots.push({ time: recoveryEndSec, value: base, kind: 'linear' });
     if (this.ambienceDuckKnots.length > 128) {
       this.ambienceDuckKnots.splice(0, this.ambienceDuckKnots.length - 128);
     }
@@ -1396,29 +1602,73 @@ export class NightcodexAudio {
     return Number.isFinite(ctx.currentTime) && ctx.currentTime >= 0 ? ctx.currentTime : 0;
   }
 
+  private pruneThrottleStamps(
+    stamps: ThrottleStamp[],
+    currentCtxSec: number,
+    nowWallMs: number,
+  ): void {
+    let writeIdx = 0;
+    for (let i = 0; i < stamps.length; i++) {
+      const stamp = stamps[i];
+      if (stamp === undefined) {
+        continue;
+      }
+      // Only treat as a clock reset when the underlying AudioContext clock itself regresses.
+      if (currentCtxSec < stamp.baseCtxSec) {
+        continue;
+      }
+      // Already past the throttle window relative to live currentTime (future scheduledSec >= currentCtxSec).
+      if ((currentCtxSec - stamp.ctxTimeSec) * 1000 + 1e-6 >= AUDIO_GAIN_DEFAULTS.throttleMs) {
+        continue;
+      }
+      // Frozen clock: expire non-future stamps once wall clock advances past the throttle window.
+      if (
+        currentCtxSec === stamp.baseCtxSec &&
+        stamp.ctxTimeSec <= currentCtxSec + 1e-6 &&
+        nowWallMs - stamp.wallTimeMs + 1e-6 >= AUDIO_GAIN_DEFAULTS.throttleMs
+      ) {
+        continue;
+      }
+      stamps[writeIdx] = stamp;
+      writeIdx += 1;
+    }
+    stamps.length = writeIdx;
+  }
+
   private isCueThrottled(
     cue: SfxCueId,
     scheduledCtxSec: number,
     currentCtxSec: number,
   ): boolean {
-    const prev = this.lastCueTime.get(cue);
-    if (prev === undefined) {
+    const stamps = this.lastCueTime.get(cue);
+    if (stamps === undefined || stamps.length === 0) {
       return false;
     }
-    // Only treat as a clock reset when the underlying AudioContext clock itself regresses.
-    if (currentCtxSec < prev.baseCtxSec) {
-      return false;
+    const nowWallMs = Date.now();
+    this.pruneThrottleStamps(stamps, currentCtxSec, nowWallMs);
+
+    for (let i = 0; i < stamps.length; i++) {
+      const prev = stamps[i];
+      if (prev === undefined) {
+        continue;
+      }
+      const absDeltaCtxMs = Math.abs(scheduledCtxSec - prev.ctxTimeSec) * 1000;
+      // Live advancing AudioContext clock is authoritative (never fall back to wall clock on 0ms collisions).
+      if (currentCtxSec > prev.baseCtxSec) {
+        if (absDeltaCtxMs + 1e-6 < AUDIO_GAIN_DEFAULTS.throttleMs) {
+          return true;
+        }
+        continue;
+      }
+      // Frozen AudioContext clock (e.g. OfflineAudioContext / stalled audio thread): combine
+      // absolute scheduled separation with wall-clock elapsed time so staggered cues neither overlap nor lock out.
+      const wallElapsedMs = Math.max(0, nowWallMs - prev.wallTimeMs);
+      const effectiveDeltaMs = absDeltaCtxMs + wallElapsedMs;
+      if (effectiveDeltaMs + 1e-6 < AUDIO_GAIN_DEFAULTS.throttleMs) {
+        return true;
+      }
     }
-    const deltaCtxMs = (scheduledCtxSec - prev.ctxTimeSec) * 1000;
-    // Live advancing AudioContext clock is authoritative (never fall back to wall clock on 0ms collisions).
-    if (currentCtxSec > prev.baseCtxSec) {
-      return deltaCtxMs + 1e-6 < AUDIO_GAIN_DEFAULTS.throttleMs;
-    }
-    // Frozen AudioContext clock (e.g. OfflineAudioContext / stalled audio thread): combine
-    // scheduled delay delta with wall-clock elapsed time so staggered cues neither overlap nor lock out.
-    const wallElapsedMs = Math.max(0, Date.now() - prev.wallTimeMs);
-    const effectiveDeltaMs = deltaCtxMs + wallElapsedMs;
-    return effectiveDeltaMs + 1e-6 < AUDIO_GAIN_DEFAULTS.throttleMs;
+    return false;
   }
 
   private recordCueTime(
@@ -1426,11 +1676,203 @@ export class NightcodexAudio {
     scheduledCtxSec: number,
     currentCtxSec: number,
   ): void {
-    this.lastCueTime.set(cue, {
+    const nowWallMs = Date.now();
+    let stamps = this.lastCueTime.get(cue);
+    if (stamps === undefined) {
+      stamps = [];
+      this.lastCueTime.set(cue, stamps);
+    } else {
+      this.pruneThrottleStamps(stamps, currentCtxSec, nowWallMs);
+    }
+    stamps.push({
       ctxTimeSec: scheduledCtxSec,
       baseCtxSec: currentCtxSec,
-      wallTimeMs: Date.now(),
+      wallTimeMs: nowWallMs,
     });
+    if (stamps.length > 16) {
+      stamps.splice(0, stamps.length - 16);
+    }
+  }
+
+  private pruneCueStackEntries(
+    entries: CueStackEntry[],
+    pruneRefSec: number,
+    capWindowSec: number,
+  ): void {
+    let writeIdx = 0;
+    for (let i = 0; i < entries.length; i++) {
+      const entry = entries[i];
+      if (entry === undefined) {
+        continue;
+      }
+      const latestSec = Math.max(entry.requestedSec, entry.scheduledSec);
+      if (pruneRefSec - latestSec + 1e-6 < capWindowSec) {
+        entries[writeIdx] = entry;
+        writeIdx += 1;
+      }
+    }
+    entries.length = writeIdx;
+  }
+
+  private planCueAntiStack(
+    cue: SfxCueId,
+    scheduledSec: number,
+    nowCtx: number,
+    element: ElementId | undefined,
+  ): CueAntiStackPlan {
+    const policy = CUE_ANTI_STACK_POLICIES[cue];
+    const elementKey = element ?? 'none';
+    if (policy === undefined) {
+      return {
+        allowed: true,
+        requestedSec: scheduledSec,
+        effectiveSec: scheduledSec,
+        gainScale: 1.0,
+        detuneRatio: 1.0,
+        shouldDuck: true,
+        policy: undefined,
+        elementKey,
+      };
+    }
+
+    if (nowCtx < this.lastCueStackCtxSec - 0.5) {
+      this.cueStackEntries.clear();
+    }
+    this.lastCueStackCtxSec = nowCtx;
+
+    const entries = this.cueStackEntries.get(cue);
+    if (entries !== undefined) {
+      this.pruneCueStackEntries(entries, Math.min(scheduledSec, nowCtx), policy.capWindowSec);
+    }
+
+    let totalInWindow = 0;
+    let sameElementInWindow = 0;
+    if (entries !== undefined) {
+      for (let i = 0; i < entries.length; i++) {
+        const entry = entries[i];
+        if (entry === undefined) {
+          continue;
+        }
+        const deltaSec = Math.min(
+          Math.abs(scheduledSec - entry.requestedSec),
+          Math.abs(scheduledSec - entry.scheduledSec),
+        );
+        if (deltaSec + 1e-6 < policy.capWindowSec) {
+          totalInWindow += 1;
+          if (entry.elementKey === elementKey) {
+            sameElementInWindow += 1;
+          }
+        }
+      }
+    }
+
+    if (
+      sameElementInWindow >= policy.maxVoicesInWindow ||
+      totalInWindow >= policy.maxDistinctElementVoicesInWindow
+    ) {
+      return {
+        allowed: false,
+        requestedSec: scheduledSec,
+        effectiveSec: scheduledSec,
+        gainScale: 0,
+        detuneRatio: 1.0,
+        shouldDuck: false,
+        policy,
+        elementKey,
+      };
+    }
+
+    let effectiveSec = scheduledSec;
+    if (entries !== undefined && entries.length > 0) {
+      let resolved = false;
+      for (let step = 0; step < 8; step++) {
+        let collided = false;
+        for (let i = 0; i < entries.length; i++) {
+          const entry = entries[i];
+          if (
+            entry !== undefined &&
+            Math.abs(effectiveSec - entry.scheduledSec) + 1e-6 < policy.collisionWindowSec
+          ) {
+            collided = true;
+            break;
+          }
+        }
+        if (!collided) {
+          resolved = true;
+          break;
+        }
+        effectiveSec += policy.staggerStepSec;
+      }
+      if (!resolved) {
+        return {
+          allowed: false,
+          requestedSec: scheduledSec,
+          effectiveSec: scheduledSec,
+          gainScale: 0,
+          detuneRatio: 1.0,
+          shouldDuck: false,
+          policy,
+          elementKey,
+        };
+      }
+    }
+
+    const overlapIdx = Math.min(totalInWindow, policy.overlapGainScales.length - 1);
+    const cueGainScale = policy.overlapGainScales[overlapIdx] ?? 0.5;
+    const detuneIdx = Math.min(totalInWindow, policy.detuneRatios.length - 1);
+    const detuneRatio = policy.detuneRatios[detuneIdx] ?? 1.0;
+
+    let gainScale = cueGainScale;
+    if (policy.registersCombatAccent) {
+      const burstScale = this.combatLimiter.getAccentGainScale(effectiveSec, nowCtx);
+      gainScale = Math.min(cueGainScale, burstScale);
+    }
+
+    const shouldDuck = !policy.suppressesDuplicateDuck || totalInWindow === 0;
+
+    return {
+      allowed: true,
+      requestedSec: scheduledSec,
+      effectiveSec,
+      gainScale,
+      detuneRatio,
+      shouldDuck,
+      policy,
+      elementKey,
+    };
+  }
+
+  private commitCueAntiStack(
+    cue: SfxCueId,
+    plan: CueAntiStackPlan,
+    nowCtx: number,
+  ): void {
+    const policy = plan.policy;
+    if (policy === undefined) {
+      return;
+    }
+    let entries = this.cueStackEntries.get(cue);
+    if (entries === undefined) {
+      entries = [];
+      this.cueStackEntries.set(cue, entries);
+    } else {
+      this.pruneCueStackEntries(
+        entries,
+        Math.min(plan.requestedSec, plan.effectiveSec, nowCtx),
+        policy.capWindowSec,
+      );
+    }
+    entries.push({
+      requestedSec: plan.requestedSec,
+      scheduledSec: plan.effectiveSec,
+      elementKey: plan.elementKey,
+    });
+    if (entries.length > 32) {
+      entries.splice(0, entries.length - 32);
+    }
+    if (policy.registersCombatAccent) {
+      this.combatLimiter.recordAccent(plan.effectiveSec, nowCtx);
+    }
   }
 
   /** Subtle ±3% pitch variation for rapid repeated cues (pure presentation). */
@@ -1726,17 +2168,19 @@ export class NightcodexAudio {
     element: ElementId | undefined,
     sources: AudioScheduledSourceNode[],
     nodes: AudioNode[],
+    detuneRatio = 1.0,
   ): void {
     const elMul = getElementFilterMultiplier(element);
 
     const drum = ctx.createOscillator();
     sources.push(drum);
     drum.type = 'sine';
-    setParamValue(drum.frequency, 160, t);
-    expRampParam(drum.frequency, 48, t + 0.125);
+    setParamValue(drum.frequency, 160 * detuneRatio, t);
+    expRampParam(drum.frequency, 48 * detuneRatio, t + 0.125);
 
     const drumGain = ctx.createGain();
     nodes.push(drumGain);
+    drumGain.gain.value = MIN_EXP_GAIN;
     setParamValue(drumGain.gain, MIN_EXP_GAIN, t);
     linearRampParam(drumGain.gain, 0.045 * scale, t + 0.003);
     expRampParam(drumGain.gain, MIN_EXP_GAIN, t + 0.129);
@@ -1752,11 +2196,14 @@ export class NightcodexAudio {
       const lp = ctx.createBiquadFilter();
       nodes.push(lp);
       lp.type = 'lowpass';
-      setParamValue(lp.frequency, 650 * elMul, t);
+      const lpFreq = 650 * elMul;
+      lp.frequency.value = lpFreq;
+      setParamValue(lp.frequency, lpFreq, t);
       lp.Q.value = 0.9;
 
       const noiseGain = ctx.createGain();
       nodes.push(noiseGain);
+      noiseGain.gain.value = MIN_EXP_GAIN;
       setParamValue(noiseGain.gain, MIN_EXP_GAIN, t);
       linearRampParam(noiseGain.gain, 0.022 * scale, t + 0.002);
       expRampParam(noiseGain.gain, MIN_EXP_GAIN, t + 0.128);
@@ -1775,9 +2222,10 @@ export class NightcodexAudio {
     t: number,
     scale: number,
     element: ElementId | undefined,
+    detuneRatio = 1.0,
   ): void {
     this.runTrackedVoice((sources, nodes) => {
-      this.appendHitHeavyLayers(ctx, dest, t, scale, element, sources, nodes);
+      this.appendHitHeavyLayers(ctx, dest, t, scale, element, sources, nodes, detuneRatio);
     });
   }
 
@@ -1787,28 +2235,33 @@ export class NightcodexAudio {
     dest: GainNode,
     t: number,
     element: ElementId | undefined,
+    gainScale = 1.0,
+    detuneRatio = 1.0,
   ): void {
     const elMul = getElementFilterMultiplier(element);
     this.runTrackedVoice((sources, nodes) => {
       // Scaled heavy impact body so impact + bronze chime sums cleanly around ~0.09 in one atomic voice
-      this.appendHitHeavyLayers(ctx, dest, t, 0.72, element, sources, nodes);
+      this.appendHitHeavyLayers(ctx, dest, t, 0.72 * gainScale, element, sources, nodes, detuneRatio);
 
       const chimeLp = ctx.createBiquadFilter();
       nodes.push(chimeLp);
       chimeLp.type = 'lowpass';
-      setParamValue(chimeLp.frequency, Math.min(1800, 1800 * elMul), t);
+      const chimeLpFreq = Math.min(1800, 1800 * elMul);
+      chimeLp.frequency.value = chimeLpFreq;
+      setParamValue(chimeLp.frequency, chimeLpFreq, t);
       chimeLp.Q.value = 0.8;
       chimeLp.connect(dest);
 
       const fundamental = ctx.createOscillator();
       sources.push(fundamental);
       fundamental.type = 'sine';
-      setParamValue(fundamental.frequency, PENTATONIC_D_HZ.A4, t);
+      setParamValue(fundamental.frequency, PENTATONIC_D_HZ.A4 * detuneRatio, t);
 
       const fundGain = ctx.createGain();
       nodes.push(fundGain);
+      fundGain.gain.value = MIN_EXP_GAIN;
       setParamValue(fundGain.gain, MIN_EXP_GAIN, t);
-      linearRampParam(fundGain.gain, 0.045, t + 0.004);
+      linearRampParam(fundGain.gain, 0.045 * gainScale, t + 0.004);
       expRampParam(fundGain.gain, MIN_EXP_GAIN, t + 0.324);
 
       fundamental.connect(fundGain);
@@ -1819,12 +2272,13 @@ export class NightcodexAudio {
       const overtone = ctx.createOscillator();
       sources.push(overtone);
       overtone.type = 'sine';
-      setParamValue(overtone.frequency, 1214.4, t); // 440.00 * 2.76
+      setParamValue(overtone.frequency, 1214.4 * detuneRatio, t); // 440.00 * 2.76
 
       const overGain = ctx.createGain();
       nodes.push(overGain);
+      overGain.gain.value = MIN_EXP_GAIN;
       setParamValue(overGain.gain, MIN_EXP_GAIN, t);
-      linearRampParam(overGain.gain, 0.016, t + 0.004);
+      linearRampParam(overGain.gain, 0.016 * gainScale, t + 0.004);
       expRampParam(overGain.gain, MIN_EXP_GAIN, t + 0.24);
 
       overtone.connect(overGain);
@@ -1840,6 +2294,9 @@ export class NightcodexAudio {
     dest: GainNode,
     t: number,
     element: ElementId | undefined,
+    gainScale = 1.0,
+    detuneRatio = 1.0,
+    shouldDuck = true,
   ): void {
     const elMul = getElementFilterMultiplier(element);
     this.runTrackedVoice((sources, nodes) => {
@@ -1849,19 +2306,23 @@ export class NightcodexAudio {
         const hp = ctx.createBiquadFilter();
         nodes.push(hp);
         hp.type = 'highpass';
+        hp.frequency.value = 2400;
         setParamValue(hp.frequency, 2400, t);
         hp.Q.value = 1.0;
 
         const softCap = ctx.createBiquadFilter();
         nodes.push(softCap);
         softCap.type = 'lowpass';
-        setParamValue(softCap.frequency, Math.min(8200, 7200 * elMul), t);
+        const softCapFreq = Math.min(8200, 7200 * elMul);
+        softCap.frequency.value = softCapFreq;
+        setParamValue(softCap.frequency, softCapFreq, t);
         softCap.Q.value = 0.7;
 
         const shatterGain = ctx.createGain();
         nodes.push(shatterGain);
+        shatterGain.gain.value = MIN_EXP_GAIN;
         setParamValue(shatterGain.gain, MIN_EXP_GAIN, t);
-        linearRampParam(shatterGain.gain, 0.065, t + 0.003);
+        linearRampParam(shatterGain.gain, 0.065 * gainScale, t + 0.003);
         expRampParam(shatterGain.gain, MIN_EXP_GAIN, t + 0.093);
 
         source.connect(hp);
@@ -1887,12 +2348,13 @@ export class NightcodexAudio {
         const fund = ctx.createOscillator();
         sources.push(fund);
         fund.type = 'sine';
-        setParamValue(fund.frequency, freq, ti);
+        setParamValue(fund.frequency, freq * detuneRatio, ti);
 
         const fundGain = ctx.createGain();
         nodes.push(fundGain);
+        fundGain.gain.value = MIN_EXP_GAIN;
         setParamValue(fundGain.gain, MIN_EXP_GAIN, ti);
-        linearRampParam(fundGain.gain, 0.032, ti + 0.004);
+        linearRampParam(fundGain.gain, 0.032 * gainScale, ti + 0.004);
         expRampParam(fundGain.gain, MIN_EXP_GAIN, ti + 0.364);
 
         fund.connect(fundGain);
@@ -1904,12 +2366,13 @@ export class NightcodexAudio {
         const harm = ctx.createOscillator();
         sources.push(harm);
         harm.type = 'sine';
-        setParamValue(harm.frequency, freq * 2, ti);
+        setParamValue(harm.frequency, freq * 2 * detuneRatio, ti);
 
         const harmGain = ctx.createGain();
         nodes.push(harmGain);
+        harmGain.gain.value = MIN_EXP_GAIN;
         setParamValue(harmGain.gain, MIN_EXP_GAIN, ti);
-        linearRampParam(harmGain.gain, 0.008, ti + 0.004);
+        linearRampParam(harmGain.gain, 0.008 * gainScale, ti + 0.004);
         expRampParam(harmGain.gain, MIN_EXP_GAIN, ti + 0.21);
 
         harm.connect(harmGain);
@@ -1918,7 +2381,13 @@ export class NightcodexAudio {
         harm.stop(ti + 0.216);
       }
     });
-    this.duckAmbience(t);
+    if (shouldDuck) {
+      try {
+        this.duckAmbience(t);
+      } catch {
+        // Non-fatal ambience ducking failure must not invalidate an already-started voice
+      }
+    }
   }
 
   /** 7. `weakness-add`: whisper-quiet descending stone tap (G3→D3, triangle, LP 700Hz), peak ~0.05 */
@@ -1964,7 +2433,13 @@ export class NightcodexAudio {
   }
 
   /** 8. `heal`: soft rising pure-sine jade bell dyad (F4→A4), peak ~0.08 */
-  private playHeal(ctx: AudioContext, dest: GainNode, t: number): void {
+  private playHeal(
+    ctx: AudioContext,
+    dest: GainNode,
+    t: number,
+    gainScale = 1.0,
+    detuneRatio = 1.0,
+  ): void {
     this.runTrackedVoice((sources, nodes) => {
       const notes: readonly { readonly freq: number; readonly peak: number }[] = [
         { freq: PENTATONIC_D_HZ.F4, peak: 0.05 },
@@ -1981,12 +2456,13 @@ export class NightcodexAudio {
         const osc = ctx.createOscillator();
         sources.push(osc);
         osc.type = 'sine';
-        setParamValue(osc.frequency, note.freq, ti);
+        setParamValue(osc.frequency, note.freq * detuneRatio, ti);
 
         const gain = ctx.createGain();
         nodes.push(gain);
+        gain.gain.value = MIN_EXP_GAIN;
         setParamValue(gain.gain, MIN_EXP_GAIN, ti);
-        linearRampParam(gain.gain, note.peak, ti + 0.012);
+        linearRampParam(gain.gain, note.peak * gainScale, ti + 0.012);
         expRampParam(gain.gain, MIN_EXP_GAIN, ti + 0.392);
 
         osc.connect(gain);
@@ -2042,11 +2518,19 @@ export class NightcodexAudio {
   }
 
   /** 9b. `unit-defeat`: hero accent toll for a fallen beast (G3→D3→A2 muted bronze descent + dark lowpass breath + ducking), peak ~0.34 */
-  private playUnitDefeat(ctx: AudioContext, dest: GainNode, t: number): void {
+  private playUnitDefeat(
+    ctx: AudioContext,
+    dest: GainNode,
+    t: number,
+    gainScale = 1.0,
+    detuneRatio = 1.0,
+    shouldDuck = true,
+  ): void {
     this.runTrackedVoice((sources, nodes) => {
       const lp = ctx.createBiquadFilter();
       nodes.push(lp);
       lp.type = 'lowpass';
+      lp.frequency.value = 620;
       setParamValue(lp.frequency, 620, t);
       lp.Q.value = 1.1;
       lp.connect(dest);
@@ -2062,13 +2546,14 @@ export class NightcodexAudio {
         const osc = ctx.createOscillator();
         sources.push(osc);
         osc.type = 'triangle';
-        setParamValue(osc.frequency, note.freq, ti);
-        expRampParam(osc.frequency, note.freq * 0.94, ti + note.decay);
+        setParamValue(osc.frequency, note.freq * detuneRatio, ti);
+        expRampParam(osc.frequency, note.freq * 0.94 * detuneRatio, ti + note.decay);
 
         const gain = ctx.createGain();
         nodes.push(gain);
+        gain.gain.value = MIN_EXP_GAIN;
         setParamValue(gain.gain, MIN_EXP_GAIN, ti);
-        linearRampParam(gain.gain, note.peak, ti + 0.012);
+        linearRampParam(gain.gain, note.peak * gainScale, ti + 0.012);
         expRampParam(gain.gain, MIN_EXP_GAIN, ti + 0.012 + note.decay);
 
         osc.connect(gain);
@@ -2082,8 +2567,9 @@ export class NightcodexAudio {
         sources.push(source);
         const breathGain = ctx.createGain();
         nodes.push(breathGain);
+        breathGain.gain.value = MIN_EXP_GAIN;
         setParamValue(breathGain.gain, MIN_EXP_GAIN, t);
-        linearRampParam(breathGain.gain, 0.11, t + 0.025);
+        linearRampParam(breathGain.gain, 0.11 * gainScale, t + 0.025);
         expRampParam(breathGain.gain, MIN_EXP_GAIN, t + 0.33);
 
         source.connect(breathGain);
@@ -2091,7 +2577,13 @@ export class NightcodexAudio {
         source.start(t, offset, 0.34);
       }
     });
-    this.duckAmbience(t);
+    if (shouldDuck) {
+      try {
+        this.duckAmbience(t);
+      } catch {
+        // Non-fatal ambience ducking failure must not invalidate an already-started voice
+      }
+    }
   }
 
   /** 10. `bind-cast`: subtle fifth drone swell (D4 293.66Hz + A4 440Hz), LP 300→1400Hz over 420ms, peak ~0.09 */
