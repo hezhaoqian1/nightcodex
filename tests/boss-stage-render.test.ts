@@ -1,0 +1,511 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { describe, expect, it, vi } from 'vitest';
+
+vi.mock('phaser', () => ({
+  default: {
+    Scene: class MockPhaserScene {
+      public readonly sys = {};
+      public readonly textures = { exists: () => false, remove: () => {}, createCanvas: () => null };
+      public readonly add = { image: () => null };
+      public readonly input = { on: () => {}, off: () => {}, keyboard: { on: () => {}, off: () => {} } };
+      public readonly events = { off: () => {}, once: () => {} };
+      public readonly game = { canvas: null };
+      constructor(_cfg?: unknown) {}
+    },
+    Scenes: { Events: { SHUTDOWN: 'shutdown', DESTROY: 'destroy' } },
+  },
+}));
+
+import { CONTENT_PACK } from '../src/data/content-pack';
+import { findForbiddenTerm } from '../src/data/index';
+import {
+  BOSS_PRESENTATION_CATALOG,
+  BossStageDirector,
+  drawBossEntranceWarning,
+  drawBossHudBar,
+  formatChargeTargetSummary,
+  formatInterruptInstruction,
+  getBossPresentationMeta,
+  getCounterElement,
+  getElementCounterLabel,
+  resolveBossHudLayout,
+  type BossStageHudView,
+} from '../src/render/bossStage';
+import { BATTLE_STAGE_SLOTS } from '../src/render/coords';
+import * as paletteModule from '../src/render/palette';
+import { ExploreScene } from '../src/scenes/ExploreScene';
+import { resolveBossBattleTacticalHint } from '../src/scenes/sceneHelpers';
+import { createRun, type BossSimEvent, type RunState } from '../src/sim/index';
+import { projectRunStateToViewModel } from '../src/ui/liveAdapter';
+import type { BattleView, UiViewModel } from '../src/ui/viewModel';
+import { decideBossBattleAction } from '../tools/playtest/boss-capture';
+import { BattleUiMirror } from '../tools/playtest/strategy';
+
+interface TextDraw { readonly text: string; readonly x: number; readonly y: number; readonly font: string }
+interface MockCanvas {
+  readonly ctx: CanvasRenderingContext2D;
+  readonly texts: TextDraw[];
+  readonly fonts: string[];
+  readonly colors: string[];
+  measureCalls: number;
+  saveDepth: number;
+  minSaveDepth: number;
+  minX: number; maxX: number; minY: number; maxY: number;
+}
+
+function createMockCanvas(): MockCanvas {
+  const texts: TextDraw[] = []; const fonts: string[] = []; const colors: string[] = [];
+  const stack: Array<{ tx: number; ty: number; font: string }> = [];
+  let tx = 0; let ty = 0; let font = '12px sans-serif'; let fillStyle = '#0E1422'; let strokeStyle = '#0E1422';
+  const rec: MockCanvas = {
+    ctx: null as unknown as CanvasRenderingContext2D,
+    texts, fonts, colors, measureCalls: 0, saveDepth: 0, minSaveDepth: 0,
+    minX: Infinity, maxX: -Infinity, minY: Infinity, maxY: -Infinity,
+  };
+  const pt = (x: number, y: number): void => {
+    const gx = x + tx; const gy = y + ty;
+    if (gx < rec.minX) rec.minX = gx; if (gx > rec.maxX) rec.maxX = gx;
+    if (gy < rec.minY) rec.minY = gy; if (gy > rec.maxY) rec.maxY = gy;
+  };
+  const rect = (x: number, y: number, w: number, h: number): void => { pt(x, y); pt(x + w, y + h); };
+  const noop = (): void => {};
+  const grad = { addColorStop: noop };
+  const raw = {
+    get font() { return font; }, set font(v: string) { font = v; fonts.push(v); },
+    textAlign: 'left', textBaseline: 'middle', lineWidth: 1, lineJoin: 'miter', lineCap: 'butt', miterLimit: 10, globalAlpha: 1,
+    get fillStyle() { return fillStyle; }, set fillStyle(v: string) { fillStyle = v; if (typeof v === 'string') colors.push(v); },
+    get strokeStyle() { return strokeStyle; }, set strokeStyle(v: string) { strokeStyle = v; if (typeof v === 'string') colors.push(v); },
+    save: () => { rec.saveDepth += 1; stack.push({ tx, ty, font }); },
+    restore: () => {
+      rec.saveDepth -= 1; if (rec.saveDepth < rec.minSaveDepth) rec.minSaveDepth = rec.saveDepth;
+      const p = stack.pop(); if (p) { tx = p.tx; ty = p.ty; font = p.font; }
+    },
+    translate: (dx: number, dy: number) => { tx += dx; ty += dy; },
+    scale: noop, rotate: noop, beginPath: noop, closePath: noop, clip: noop, fill: noop, stroke: noop,
+    setLineDash: noop, strokeText: noop, drawImage: noop, clearRect: noop, setTransform: noop,
+    createLinearGradient: () => grad, createRadialGradient: () => grad,
+    moveTo: pt, lineTo: pt,
+    bezierCurveTo: (_1: number, _2: number, _3: number, _4: number, x: number, y: number) => pt(x, y),
+    quadraticCurveTo: (_1: number, _2: number, x: number, y: number) => pt(x, y),
+    arc: (cx: number, cy: number, r: number) => { pt(cx - r, cy - r); pt(cx + r, cy + r); },
+    ellipse: (cx: number, cy: number, rx: number, ry: number) => { pt(cx - rx, cy - ry); pt(cx + rx, cy + ry); },
+    rect, fillRect: rect, strokeRect: rect,
+    measureText: (text: string) => {
+      rec.measureCalls += 1;
+      let width = 0; for (let i = 0; i < text.length; i += 1) width += text.charCodeAt(i) > 0x2e7f ? 12 : 7.2;
+      return { width };
+    },
+    fillText: (text: string, x: number, y: number) => { texts.push({ text, x: x + tx, y: y + ty, font }); },
+  };
+  (rec as { ctx: CanvasRenderingContext2D }).ctx = raw as unknown as CanvasRenderingContext2D;
+  return rec;
+}
+
+function makeAbyssHudView(overrides: Partial<BossStageHudView> = {}): BossStageHudView {
+  return {
+    archetypeId: 'f3_abyss', bossName: '渊蚀兽', bossTitle: '渊蚀守坛', clan: 'corrode', element: 'water',
+    hp: 96, maxHp: 140, shield: 25, phase: 1, maxPhases: 2, phaseTitle: '渊潮凝盾', phaseThresholdsBp: [5000],
+    weakness: 2, enrageStacks: 0, effectiveHostility: 15, intentSummary: null,
+    charge: { ultimateId: 'abyss_deluge', ultimateName: '渊潮覆坛', element: 'water', remainingTurns: 1, interruptLabel: '打断：击破护盾', targetSummary: '全阵', estimatedPower: 26 },
+    ...overrides,
+  };
+}
+
+function makeBossRunFixture(overrides?: {
+  readonly bossHp?: number; readonly bossShield?: number; readonly bossWeakness?: number;
+  readonly bossStatuses?: readonly { readonly id: string; readonly stacks: number; readonly duration: number }[];
+  readonly addHp?: number; readonly brokenEnemyUids?: readonly string[];
+  readonly charging?: boolean; readonly intentEstDmg?: number;
+}): RunState {
+  const base = createRun(42, {
+    starterParty: [{ speciesId: 'corrode_rust' }, { speciesId: 'echo_eave' }],
+    content: CONTENT_PACK,
+  });
+  const baseUnit = base.party.members[0]!;
+  const boss = {
+    ...baseUnit, uid: 'foe_boss', speciesId: 'corrode_abyss', clan: 'corrode' as const, element: 'water' as const,
+    row: 'front' as const, hp: overrides?.bossHp ?? 96, maxHp: 140, shield: overrides?.bossShield ?? 25,
+    weakness: overrides?.bossWeakness ?? 2, statuses: [...(overrides?.bossStatuses ?? [])],
+  };
+  const add = {
+    ...baseUnit, uid: 'foe_add', speciesId: 'corrode_rust', clan: 'corrode' as const, element: 'earth' as const,
+    row: 'back' as const, hp: overrides?.addHp ?? 45, maxHp: 60, shield: 8, weakness: 0, statuses: [],
+  };
+  return {
+    ...base, floor: 3, phase: 'battle',
+    battle: {
+      encounterId: 'enc_f3_boss', turn: 2, awaitingAction: 'player', enemies: [boss, add],
+      enemyIntents: overrides?.intentEstDmg !== undefined
+        ? [{ actorUid: 'foe_boss', skillId: 'abyss_deluge', targetSide: 'player', targetRow: 'all', estimatedDamage: overrides.intentEstDmg }]
+        : [],
+      enemyShieldBroken: (overrides?.brokenEnemyUids?.length ?? 0) > 0,
+      ...(overrides?.brokenEnemyUids !== undefined ? { brokenEnemyUids: overrides.brokenEnemyUids } : {}),
+      enemyAdvantageHits: 0, skillCooldowns: {}, pactTargetUid: 'foe_boss',
+      pactAttempts: 0, maxPactAttempts: 2, enemyEnrageStacks: 0,
+      pactFactors: {
+        weakness: boss.weakness, sameClanCount: 1, hostility: 10, chanceBp: 4800,
+        breakdown: { baseBp: 2500, weaknessBp: 1600, sameClanBp: 800, hostilityPenaltyBp: 500 },
+        bondCondition: { kind: 'min_weakness', value: 3 }, conditionMet: boss.weakness >= 3,
+      },
+      isBoss: true,
+      bossState: {
+        archetypeId: 'f3_abyss', bossUid: 'foe_boss', phase: 1, maxPhases: 2, phaseThresholdsBp: [5000],
+        turnsSinceCharge: 0, summonCount: 0,
+        charge: overrides?.charging === false ? null : {
+          ultimateId: 'abyss_deluge', element: 'water', targetRow: 'all', basePower: 44, pierceShield: false,
+          remainingTurns: 1, totalTurns: 1, interruptKinds: ['shield_break'],
+          backlashDamageBp: 800, backlashWeakness: 2, backlashVulnerable: 1,
+        },
+      },
+    },
+  };
+}
+
+function assertArtCompliance(rec: MockCanvas): void {
+  expect(rec.saveDepth).toBe(0); expect(rec.minSaveDepth).toBe(0);
+  for (const f of rec.fonts) {
+    const m = /(?:^|\s)(\d+(?:\.\d+)?)px/i.exec(f);
+    expect(m, `Font missing px size: ${f}`).not.toBeNull();
+    expect(Number(m![1])).toBeGreaterThanOrEqual(12);
+  }
+  for (const c of rec.colors) {
+    const norm = c.trim().toLowerCase();
+    expect(['#000000', '#ffffff', 'rgb(0, 0, 0)', 'rgb(255, 255, 255)']).not.toContain(norm);
+  }
+}
+
+describe('Boss Stage Presentation (`f3_abyss` trimmed scope)', () => {
+  it('exposes only f3_abyss catalog metadata with safe fallback for unknown archetypeIds', () => {
+    expect(Object.keys(BOSS_PRESENTATION_CATALOG)).toEqual(['f3_abyss']);
+    const p1 = getBossPresentationMeta('f3_abyss', 1, 'abyss_deluge', 'water');
+    const p2 = getBossPresentationMeta('f3_abyss', 2, 'abyss_deluge', 'water');
+    expect(p1).toMatchObject({ bossTitle: '渊蚀守坛', bossName: '渊蚀兽', phaseTitle: '渊潮凝盾', ultimateName: '渊潮覆坛', elementCounterLabel: '惧土' });
+    expect(p2.phaseTitle).toBe('浊渊唤潮');
+    expect(getCounterElement('water')).toBe('earth');
+    expect(getElementCounterLabel('water')).toBe('惧土');
+    expect(formatChargeTargetSummary('all')).toBe('全阵');
+    expect(formatInterruptInstruction(['shield_break'], 'water')).toBe('打断：击破护盾');
+    const fb = getBossPresentationMeta('unknown_boss', 2, 'unknown_ult', 'fire');
+    expect(fb.bossTitle.length).toBeGreaterThan(0);
+    expect(fb.elementCounterLabel).toBe('惧水');
+  });
+
+  it('resolves y=102 HUD layout, statuses, target marker, stat priority, shield chip, phase total, and 50% notch with 0 steady-state measureText', () => {
+    expect(resolveBossHudLayout(1280)).toMatchObject({ x: 240, y: 102, width: 700, chargeStripY: 158 });
+    expect(resolveBossHudLayout(1024)).toMatchObject({ x: 220, y: 102, width: 600, chargeStripY: 158 });
+
+    const view = makeAbyssHudView({
+      effectiveHostility: 80,
+      statuses: [{ id: 'vulnerable', label: '易伤', stacks: 1 }, { id: 'charge_lock', label: '封能', stacks: 1 }],
+      isSelectedTarget: true,
+    });
+    for (const [vw, maxRight] of [[1280, 1060], [1024, 842]] as const) {
+      const rec = createMockCanvas();
+      drawBossHudBar(rec.ctx, view, 0.4, false, vw);
+      expect(rec.minY).toBeGreaterThanOrEqual(102);
+      expect(rec.maxX).toBeLessThan(maxRight);
+
+      const labels = rec.texts.map((t) => t.text);
+      expect(labels).toContain('Ⅰ/Ⅱ');
+      expect(labels).toContain('惧土');
+      expect(labels).toContain('50%');
+      expect(labels).toContain('易伤×1');
+      expect(labels).toContain('封能×1');
+      expect(labels.some((s) => s.includes('◎'))).toBe(true);
+      expect(labels.some((s) => s.includes('气血 96/140'))).toBe(true);
+      expect(labels.some((s) => s.includes('盾 +25'))).toBe(true);
+      expect(labels.some((s) => s.includes('虚弱 2/5'))).toBe(true);
+      expect(labels.some((s) => s.includes('渊潮覆坛') && s.includes('预计 26 伤'))).toBe(true);
+      expect(labels).toContain('打断：击破护盾（余 25）');
+      expect(rec.texts.find((t) => t.text.includes('气血'))!.y - rec.texts.find((t) => t.text === '惧土')!.y).toBeGreaterThanOrEqual(14);
+      assertArtCompliance(rec);
+
+      const afterFrame1 = rec.measureCalls;
+      for (let f = 2; f <= 5; f += 1) drawBossHudBar(rec.ctx, view, 0.4 + f * 0.016, false, vw);
+      expect(rec.measureCalls).toBe(afterFrame1);
+    }
+
+    // Narrow bar priority: drops 敌意 before ever dropping 盾 +25; remainingTurns=0 shows 本回合释放
+    const narrow = createMockCanvas();
+    drawBossHudBar(narrow.ctx, makeAbyssHudView({
+      effectiveHostility: 80,
+      charge: { ultimateId: 'abyss_deluge', ultimateName: '渊潮覆坛', element: 'water', remainingTurns: 0, interruptLabel: '打断：击破护盾', targetSummary: '全阵', estimatedPower: 26 },
+    }), 0.2, true, 520);
+    const nLabels = narrow.texts.map((t) => t.text);
+    expect(nLabels.some((s) => s.includes('盾 +25'))).toBe(true);
+    expect(nLabels.some((s) => s.includes('本回合释放') && !s.includes('剩余 0'))).toBe(true);
+  });
+
+  it('anchors entrance warning banner cleanly below arrive tablet and above binding bar at 1280x720 and 1024x640', () => {
+    const rec1280 = createMockCanvas();
+    drawBossEntranceWarning(rec1280.ctx, 'f3_abyss', 0.5, false, 1280, 720);
+    expect(rec1280.minY).toBeGreaterThanOrEqual(348);
+    expect(rec1280.maxY).toBeLessThanOrEqual(426);
+    expect(rec1280.texts.some((t) => t.text.includes('渊潮覆坛'))).toBe(true);
+    assertArtCompliance(rec1280);
+
+    const rec1024 = createMockCanvas();
+    drawBossEntranceWarning(rec1024.ctx, 'f3_abyss', 0.5, false, 1024, 640);
+    expect(rec1024.minY).toBeGreaterThanOrEqual(312);
+    expect(rec1024.maxY).toBeLessThanOrEqual(386);
+    assertArtCompliance(rec1024);
+  });
+
+  it('runs all 5 live BossStageDirector ceremonies with interrupt 易伤 +1 and responsive burst coordinates', () => {
+    const triggerAll = (dir: BossStageDirector): void => {
+      dir.triggerPhaseChange({ fromPhase: 1, toPhase: 2, phaseTitle: '浊渊唤潮', detailTag: '护盾 +18 · 速度 +1', viewportWidth: 1024, viewportHeight: 640, seed: 7 });
+      dir.triggerSummonArrival({ speciesName: '淤蚀兽', slotPos: BATTLE_STAGE_SLOTS.foeBackSlots[0] });
+      dir.triggerChargeInterrupt({ ultimateName: '渊潮覆坛', selfDamage: 12, vulnerableApplied: 1, bossPos: BATTLE_STAGE_SLOTS.foeFront, seed: 11 });
+      dir.triggerUltimateUnleashed({ archetypeId: 'f3_abyss', ultimateId: 'abyss_deluge', element: 'water', totalDamage: 38, targetsHit: 2 });
+      dir.triggerBossDefeated({ isFinalBoss: false, outcome: 'slain', bossName: '渊蚀守坛 · 渊蚀兽', rewardSummary: '全队回血 +24 · 获赠「蚀甲残印」', viewportWidth: 1024, viewportHeight: 640 });
+    };
+
+    const normal = new BossStageDirector();
+    const recN = createMockCanvas();
+    triggerAll(normal);
+    expect(normal.isActive()).toBe(true);
+    expect(normal.getActiveShardCount()).toBeGreaterThan(0);
+    normal.update(80);
+    expect(Math.hypot(normal.getShakeOffset().x, normal.getShakeOffset().y)).toBeGreaterThan(0);
+    normal.drawOverlay(recN.ctx, 1024, 640);
+    const allTexts = recN.texts.map((t) => t.text).join(' | ');
+    expect(allTexts).toContain('浊渊唤潮');
+    expect(allTexts).toContain('淤蚀兽');
+    expect(allTexts).toContain('打断成功 · 反噬 -12 · 易伤 +1');
+    expect(allTexts).toContain('大招倾泻');
+    expect(allTexts).toContain('镇守伏诛');
+    assertArtCompliance(recN);
+    normal.update(2000);
+    expect(normal.isActive()).toBe(false);
+
+    const stim = new BossStageDirector({ reducedStimulus: true });
+    triggerAll(stim);
+    expect(stim.getActiveShardCount()).toBeLessThanOrEqual(6);
+    stim.update(60);
+    expect(Math.abs(stim.getShakeOffset().x)).toBeLessThanOrEqual(1);
+    expect(Math.abs(stim.getShakeOffset().y)).toBeLessThanOrEqual(1);
+
+    const red = new BossStageDirector({ reducedMotion: true });
+    triggerAll(red);
+    expect(red.getActiveShardCount()).toBe(0);
+    red.update(60);
+    expect(red.getShakeOffset()).toEqual({ x: 0, y: 0 });
+    red.reset();
+    expect(red.isActive()).toBe(false);
+  });
+
+  it('enforces zero animated withAlpha(), clean liveAdapter projection (statuses, target, intent dmg, whispers, relic name), and P1-1 charging coach', () => {
+    const withAlphaSpy = vi.spyOn(paletteModule, 'withAlpha');
+    try {
+      const rec = createMockCanvas();
+      const dir = new BossStageDirector();
+      dir.triggerPhaseChange({ fromPhase: 1, toPhase: 2, phaseTitle: '浊渊唤潮', detailTag: '护盾 +18' });
+      dir.triggerUltimateUnleashed({ archetypeId: 'f3_abyss', ultimateId: 'abyss_deluge', element: 'water', totalDamage: 30, targetsHit: 1 });
+      dir.update(50);
+      drawBossHudBar(rec.ctx, makeAbyssHudView(), 1.2, false, 1280);
+      drawBossEntranceWarning(rec.ctx, 'f3_abyss', 1.2, false, 1280, 720);
+      dir.drawOverlay(rec.ctx, 1280, 720);
+      expect(withAlphaSpy).toHaveBeenCalledTimes(0);
+    } finally {
+      withAlphaSpy.mockRestore();
+    }
+    expect(findForbiddenTerm(fs.readFileSync(path.resolve(process.cwd(), 'src/render/bossStage.ts'), 'utf8'))).toBeNull();
+
+    const state = makeBossRunFixture({
+      bossShield: 25, bossWeakness: 3, brokenEnemyUids: ['foe_boss'], intentEstDmg: 26,
+      bossStatuses: [{ id: 'vulnerable', stacks: 1, duration: 2 }, { id: 'charge_lock', stacks: 1, duration: 1 }],
+    });
+    const vmBossSel = projectRunStateToViewModel(state, { content: CONTENT_PACK, selectedTargetIndex: 0 });
+    const bs = vmBossSel.battle?.bossStage;
+    expect(bs?.isSelectedTarget).toBe(true);
+    expect(bs?.charge?.estimatedPower).toBe(26);
+    expect(bs?.statuses?.map((s) => `${s.id}:${s.label}:${s.stacks}`)).toEqual(['vulnerable:易伤:1', 'charge_lock:封能:1']);
+    const vmAddSel = projectRunStateToViewModel(state, { content: CONTENT_PACK, selectedTargetIndex: 1 });
+    expect(vmAddSel.battle?.bossStage?.isSelectedTarget).toBe(false);
+
+    // [P1-1] Charging boss overrides brokenEnemyUids + high weakness — NEVER says 破盾契机
+    const chargeHint = resolveBossBattleTacticalHint(state, vmBossSel, CONTENT_PACK);
+    expect(chargeHint?.stepTag).toBe('蓄力打断');
+    expect(chargeHint?.text).toContain('25');
+    expect(chargeHint?.stepTag).not.toBe('破盾契机');
+
+    // Whispers: interrupt includes 易伤 +1, phase2+summon combined, boss_defeated names real relic
+    const sampleRelic = CONTENT_PACK.relics[0]!;
+    const intVm = projectRunStateToViewModel({
+      ...state,
+      lastEvents: [{ type: 'boss_charge_interrupted', bossUid: 'foe_boss', ultimateId: 'abyss_deluge', reason: 'shield_break', selfDamage: 12, weaknessApplied: 2, vulnerableApplied: 1 } satisfies BossSimEvent],
+    }, { content: CONTENT_PACK });
+    expect(intVm.latestEventLine).toContain('易伤 +1');
+
+    const comboVm = projectRunStateToViewModel({
+      ...state,
+      lastEvents: [
+        { type: 'boss_phase_changed', bossUid: 'foe_boss', archetypeId: 'f3_abyss', fromPhase: 1, toPhase: 2, shieldGained: 18, spdDelta: 1 },
+        { type: 'boss_summoned', bossUid: 'foe_boss', summonedUid: 'add2', speciesId: 'corrode_silt', row: 'back', scaleBp: 7200 },
+      ],
+    }, { content: CONTENT_PACK });
+    expect(comboVm.latestEventLine).toContain('浊渊唤潮');
+    expect(comboVm.latestEventLine).toContain('淤蚀兽');
+    expect(findForbiddenTerm(comboVm.latestEventLine!)).toBeNull();
+
+    // Also verify Priority 3 guard: brokenEnemyUids with fresh shield (not charging) NEVER shows 破盾契机
+    const nonChargeFreshShield = makeBossRunFixture({ bossShield: 18, bossWeakness: 3, brokenEnemyUids: ['foe_boss'], charging: false });
+    const nonChargeVm = projectRunStateToViewModel(nonChargeFreshShield, { content: CONTENT_PACK, selectedTargetIndex: 0 });
+    expect(resolveBossBattleTacticalHint(nonChargeFreshShield, nonChargeVm, CONTENT_PACK)?.stepTag).not.toBe('破盾契机');
+
+    const defeatVm = projectRunStateToViewModel({
+      ...state, phase: 'explore', battle: null, relics: [{ id: sampleRelic.id, active: true, charges: 0, maxCharges: null, triggeredCount: 0 }],
+      lastEvents: [{ type: 'boss_defeated', bossUid: 'foe_boss', archetypeId: 'f3_abyss', floor: 3, finalPhase: 2, outcome: 'slain', partyHealAmount: 24, relicRewardGranted: true, relicId: sampleRelic.id }],
+    }, { content: CONTENT_PACK });
+    expect(defeatVm.latestEventLine).toContain(`获赠「${sampleRelic.name}」`);
+  });
+
+  it('fixes P0-1 promoted living add plate, P1-3 defeat persistence/gameover redraw/deferred cues, P2 audio, and P1-6 bench guard', () => {
+    interface SceneAccess {
+      bossStageDirector: BossStageDirector; currentVm: UiViewModel;
+      relicToast: { readonly id: string; readonly name: string } | null;
+      battleEntrance: { start(o: unknown): void; isActive(): boolean };
+      pendingBattleStartFeedback: unknown;
+      audio: { playCue(cue: string, opts?: unknown): void };
+      renderBattleStage(ctx: CanvasRenderingContext2D, battle: BattleView, w: number, h: number): void;
+      updatePresentationState(input: unknown, prev: RunState, next: RunState, prevBattle: BattleView | null): void;
+      triggerFeedbackForStep(state: RunState, vm: UiViewModel, prevBattle: BattleView | null, flush?: boolean): void;
+      redrawStage(): void; update(t: number, dt: number): void; dispose(): void;
+    }
+
+    const scene = new ExploreScene() as unknown as SceneAccess;
+    try {
+      // [P0-1] Dead boss (hp=0) + living add (corrode_rust, hp=45) -> draws enemy plate for promoted add, skips boss bar
+      const deadBossVm = projectRunStateToViewModel(makeBossRunFixture({ bossHp: 0, bossShield: 0, addHp: 45, charging: false }), { content: CONTENT_PACK });
+      expect(deadBossVm.battle?.bossStage?.hp).toBe(0);
+      const recAdd = createMockCanvas();
+      scene.renderBattleStage(recAdd.ctx, deadBossVm.battle!, 1280, 720);
+      const addTexts = recAdd.texts.map((t) => t.text).join(' | ');
+      expect(addTexts).toContain('锈蚀兽');
+      expect(addTexts).not.toContain('渊蚀守坛');
+
+      // [P0-1b] Final-kill outro (boss & add both hp=0 -> primaryFoe.isBoss===true) STILL draws boss bar draining to 0
+      const finalKillVm = projectRunStateToViewModel(makeBossRunFixture({ bossHp: 0, bossShield: 0, addHp: 0, charging: false }), { content: CONTENT_PACK });
+      const recOutro = createMockCanvas();
+      scene.renderBattleStage(recOutro.ctx, finalKillVm.battle!, 1280, 720);
+      expect(recOutro.texts.some((t) => t.text.includes('气血 0/140'))).toBe(true);
+
+      // [P1-3a] boss_defeated sets relicToast AND survives subsequent explore->explore move
+      const sampleRelic = CONTENT_PACK.relics[0]!;
+      const prevBattleState = makeBossRunFixture({ bossHp: 10, addHp: 0, charging: false });
+      const postDefeatState: RunState = {
+        ...prevBattleState, phase: 'explore', battle: null,
+        relics: [...prevBattleState.relics, { id: sampleRelic.id, active: true, charges: 0, maxCharges: null, triggeredCount: 0 }],
+        lastEvents: [{ type: 'boss_defeated', bossUid: 'foe_boss', archetypeId: 'f3_abyss', floor: 3, finalPhase: 2, outcome: 'slain', partyHealAmount: 24, relicRewardGranted: true, relicId: sampleRelic.id }],
+      };
+      const postDefeatVm = projectRunStateToViewModel(postDefeatState, { content: CONTENT_PACK });
+      scene.updatePresentationState({ type: 'use_skill', skillIndex: 0 }, prevBattleState, postDefeatState, deadBossVm.battle);
+      scene.triggerFeedbackForStep(postDefeatState, postDefeatVm, deadBossVm.battle);
+      expect(scene.relicToast?.id).toBe(sampleRelic.id);
+      expect(scene.bossStageDirector.isActive()).toBe(true);
+      scene.updatePresentationState({ type: 'move', dir: 'right' }, postDefeatState, { ...postDefeatState, tick: postDefeatState.tick + 1, lastEvents: [] }, null);
+      expect(scene.bossStageDirector.isActive()).toBe(true);
+
+      // [P1-3b] Lethal abyss_deluge on gameover still redraws while bossStageDirector is active
+      scene.currentVm = { ...postDefeatVm, phase: 'gameover' };
+      scene.bossStageDirector.triggerUltimateUnleashed({ archetypeId: 'f3_abyss', ultimateId: 'abyss_deluge', element: 'water', totalDamage: 90, targetsHit: 2 });
+      const redrawSpy = vi.spyOn(scene, 'redrawStage');
+      scene.update(1000, 16.67);
+      expect(redrawSpy).toHaveBeenCalled();
+      redrawSpy.mockRestore();
+
+      // [P1-3c] boss_phase_changed during battleEntrance alert is deferred until flush; [P2] boss-gong dedup & summon unit-swap
+      scene.bossStageDirector.reset();
+      scene.battleEntrance.start({ isBoss: true, reducedMotion: false, enemyWorldPos: { x: 2, y: 2 }, playerWorldPos: { x: 1, y: 2 }, seed: 1 });
+      const comboState: RunState = {
+        ...prevBattleState,
+        lastEvents: [
+          { type: 'boss_phase_changed', bossUid: 'foe_boss', archetypeId: 'f3_abyss', fromPhase: 1, toPhase: 2, shieldGained: 18, spdDelta: 1 },
+          { type: 'boss_charge_started', bossUid: 'foe_boss', ultimateId: 'abyss_deluge', element: 'water', remainingTurns: 1, shieldGained: 25, interruptKinds: ['shield_break'] },
+          { type: 'boss_summoned', bossUid: 'foe_boss', summonedUid: 'add2', speciesId: 'corrode_silt', row: 'back', scaleBp: 7200 },
+        ],
+      };
+      const comboVm = projectRunStateToViewModel(comboState, { content: CONTENT_PACK });
+      const cueSpy = vi.spyOn(scene.audio, 'playCue');
+      scene.triggerFeedbackForStep(comboState, comboVm, null, false);
+      expect(scene.bossStageDirector.isActive()).toBe(false);
+      expect(scene.pendingBattleStartFeedback).not.toBeNull();
+      scene.triggerFeedbackForStep(comboState, comboVm, null, true);
+      expect(scene.bossStageDirector.isActive()).toBe(true);
+      expect(cueSpy.mock.calls.filter(([c]) => c === 'boss-gong')).toHaveLength(1);
+      expect(cueSpy.mock.calls.some(([c]) => c === 'unit-swap')).toBe(true);
+      cueSpy.mockRestore();
+    } finally {
+      scene.dispose();
+    }
+
+    // [P1-6] decideBossBattleAction throws cleanly when active is fainted and no living bench exists
+    const base = makeBossRunFixture();
+    const deadParty: RunState = { ...base, party: { ...base.party, members: base.party.members.map((m) => ({ ...m, hp: 0 })) } };
+    expect(() => decideBossBattleAction(deadParty, new BattleUiMirror())).toThrow();
+
+    // [P1-2] 1-turn charge must NOT bait switching to bench breaker; ember_kiln Fire skill must NOT be mislabeled 克制技 vs Water
+    const oneTurnBait: RunState = {
+      ...base,
+      party: {
+        ...base.party,
+        members: [
+          { ...base.party.members[0]!, speciesId: 'echo_eave', element: 'metal', skillIds: ['echo_bell', 'echo_wind', 'echo_shatter'], hp: 80, maxHp: 84 },
+          { ...base.party.members[1]!, speciesId: 'corrode_rust', element: 'metal', skillIds: ['corrode_rend', 'corrode_dissolve', 'uni_iron_break'], hp: 100, maxHp: 106 },
+        ],
+      },
+    };
+    const baitVm = projectRunStateToViewModel(oneTurnBait, { content: CONTENT_PACK });
+    const baitHint = resolveBossBattleTacticalHint(oneTurnBait, baitVm, CONTENT_PACK);
+    expect(baitHint?.stepTag).toBe('蓄力打断');
+    expect(baitHint?.text).not.toContain('切出');
+
+    const kilnState: RunState = {
+      ...base,
+      party: {
+        ...base.party,
+        members: [
+          { ...base.party.members[0]!, speciesId: 'ember_kiln', element: 'earth', skillIds: ['ember_kindle', 'ember_flare', 'ember_pyre'], hp: 90, maxHp: 90, charge: 0 },
+        ],
+      },
+    };
+    const kilnVm = projectRunStateToViewModel(kilnState, { content: CONTENT_PACK });
+    const kilnHint = resolveBossBattleTacticalHint(kilnState, kilnVm, CONTENT_PACK);
+    expect(kilnHint?.text).not.toContain('挑灯引薪');
+
+    // [P1-3] Switch forecast defers release-turn abyss_deluge AFTER switch_active and includes corrode EOT (detects lethal switch-in)
+    const lethalSwitchState: RunState = {
+      ...base,
+      party: {
+        ...base.party,
+        members: [
+          { ...base.party.members[0]!, speciesId: 'seal_stele', element: 'earth', spd: 8, hp: 90, maxHp: 110, shield: 0 },
+          { ...base.party.members[1]!, speciesId: 'echo_eave', element: 'metal', spd: 14, hp: 26, maxHp: 84, def: 9, shield: 0 },
+        ],
+      },
+      battle: {
+        ...base.battle!,
+        enemies: [
+          { ...base.battle!.enemies[0]!, spd: 15, atk: 11, powerScaleBp: 5900, hp: 59, maxHp: 59, shield: 24, weakness: 0, statuses: [] },
+        ],
+        enemyIntents: [
+          { actorUid: 'foe_boss', skillId: 'abyss_deluge', targetSide: 'player', targetRow: 'all', estimatedDamage: 27 },
+        ],
+        bossState: {
+          ...base.battle!.bossState!,
+          charge: {
+            ...base.battle!.bossState!.charge!,
+            applyCorrode: 2,
+            applyWeakness: 1,
+          },
+        },
+      },
+    };
+    const lethalVm = projectRunStateToViewModel(lethalSwitchState, { content: CONTENT_PACK });
+    const benchSwitch = lethalVm.party[1]?.switchForecast;
+    expect(benchSwitch).toBeDefined();
+    expect(benchSwitch!.estimatedNetDamage).toBeGreaterThanOrEqual(26);
+    expect(benchSwitch!.lethalRisk).toBe(true);
+  });
+});
