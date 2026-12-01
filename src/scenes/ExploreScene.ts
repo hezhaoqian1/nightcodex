@@ -1,5 +1,9 @@
 import Phaser from 'phaser';
-import { mapBattleEventToSfx, NightcodexAudio } from '../audio/synth';
+import {
+  mapBattleEventToSfx,
+  NightcodexAudio,
+  type ElementalCombatSfxParams,
+} from '../audio/synth';
 import { CONTENT_PACK } from '../data/content-pack';
 import {
   BATTLE_FIXED_ANCHORS,
@@ -436,6 +440,63 @@ const SCRATCH_STATUS_AURA_OVERLAY: MutableStatusAuraInput = {
 function isValidElementId(el: ElementId | undefined): el is ElementId {
   return (
     el === 'metal' || el === 'wood' || el === 'water' || el === 'fire' || el === 'earth'
+  );
+}
+
+interface DeferredElementalBeatAudioEntry {
+  readonly kind: 'elemental';
+  readonly beat: number;
+  readonly delaySec: number;
+  readonly kindPriority: number;
+  readonly eventIdx: number;
+  readonly params: ElementalCombatSfxParams;
+}
+
+interface DeferredBattleEventBeatAudioEntry {
+  readonly kind: 'battle_event';
+  readonly beat: number;
+  readonly delaySec: number;
+  readonly kindPriority: number;
+  readonly eventIdx: number;
+  readonly battleEv: BattleEventView;
+  readonly element: ElementId | undefined;
+  readonly audioDelaySec: number | undefined;
+}
+
+type DeferredBeatAudioEntry =
+  | DeferredElementalBeatAudioEntry
+  | DeferredBattleEventBeatAudioEntry;
+
+function compareDeferredBeatAudio(
+  a: DeferredBeatAudioEntry,
+  b: DeferredBeatAudioEntry,
+): number {
+  if (a.beat !== b.beat) {
+    return a.beat - b.beat;
+  }
+  const delayDelta = a.delaySec - b.delaySec;
+  if (Math.abs(delayDelta) > 1e-6) {
+    return delayDelta;
+  }
+  if (a.kindPriority !== b.kindPriority) {
+    return a.kindPriority - b.kindPriority;
+  }
+  const aWave = a.kind === 'elemental' ? (a.params.multiHitIndex ?? 0) : 0;
+  const bWave = b.kind === 'elemental' ? (b.params.multiHitIndex ?? 0) : 0;
+  if (aWave !== bWave) {
+    return aWave - bWave;
+  }
+  return a.eventIdx - b.eventIdx;
+}
+
+function computeCombatAudioHitRank(battleEv: BattleEventView): number {
+  return (
+    (battleEv.kind === 'crit' ? 4 : 0) +
+    (battleEv.effectiveness === 'advantage'
+      ? 3
+      : battleEv.effectiveness === 'disadvantage'
+        ? 1
+        : 2)
   );
 }
 
@@ -2216,8 +2277,12 @@ export class ExploreScene extends Phaser.Scene {
   private readonly scratchMultiHitCountByKey = new Map<string, number>();
   private readonly scratchMultiHitSeenByKey = new Map<string, number>();
   private readonly scratchPreMultiHitSeenByKey = new Map<string, number>();
+  private readonly scratchCalmMultiHitBestIdxByKey = new Map<string, number>();
+  private readonly scratchCalmMultiHitBestRankByKey = new Map<string, number>();
   private readonly scratchAoeWaveBestIdxByKey = new Map<string, number>();
   private readonly scratchAoeWaveBestRankByKey = new Map<string, number>();
+  private readonly scratchDeferredAudioBeats = new Set<number>();
+  private readonly scratchDeferredAoeWaveSfx: DeferredBeatAudioEntry[] = [];
   private readonly scratchAoeTargetCountByKey = new Map<string, number>();
   private readonly scratchAoeTargetIdxByKey = new Map<string, number>();
   private readonly scratchAoeFarthestPosByKey = new Map<string, Point2D>();
@@ -7501,13 +7566,37 @@ export class ExploreScene extends Phaser.Scene {
     this.scratchMultiHitCountByKey.clear();
     this.scratchMultiHitSeenByKey.clear();
     this.scratchPreMultiHitSeenByKey.clear();
+    this.scratchCalmMultiHitBestIdxByKey.clear();
+    this.scratchCalmMultiHitBestRankByKey.clear();
     this.scratchAoeWaveBestIdxByKey.clear();
     this.scratchAoeWaveBestRankByKey.clear();
+    this.scratchDeferredAudioBeats.clear();
+    this.scratchDeferredAoeWaveSfx.length = 0;
     this.scratchAoeTargetCountByKey.clear();
     this.scratchAoeTargetIdxByKey.clear();
     this.scratchAoeFarthestPosByKey.clear();
     this.scratchAoeFarthestDistSqByKey.clear();
     this.scratchAoeAudioEmittedKeys.clear();
+  }
+
+  private flushDeferredAoeWaveSfx(): void {
+    const count = this.scratchDeferredAoeWaveSfx.length;
+    if (count === 0) {
+      return;
+    }
+    if (count > 1) {
+      this.scratchDeferredAoeWaveSfx.sort(compareDeferredBeatAudio);
+    }
+    for (let i = 0; i < count; i += 1) {
+      const entry = this.scratchDeferredAoeWaveSfx[i];
+      if (entry === undefined) continue;
+      if (entry.kind === 'elemental') {
+        this.audio.playElementalCombatSfx(entry.params);
+      } else {
+        this.audio.playBattleEvent(entry.battleEv, entry.element, entry.audioDelaySec);
+      }
+    }
+    this.scratchDeferredAoeWaveSfx.length = 0;
   }
 
   private populateBattleUnitScratch(
@@ -7701,6 +7790,7 @@ export class ExploreScene extends Phaser.Scene {
             this.vfx.beginTurnStep();
             this.clearPendingBossCeremonies();
           }
+          const calmMultiHitStagger = this.reducedMotion || this.reducedStimulus;
           let prePassedSwap = false;
           let preLastAttackActorId: string | null = null;
           let preExchangeBeat = 0;
@@ -7740,6 +7830,17 @@ export class ExploreScene extends Phaser.Scene {
                   preMhKey,
                   (this.scratchMultiHitCountByKey.get(preMhKey) ?? 0) + 1,
                 );
+                if (calmMultiHitStagger && preSkillProfile.isAoe !== true) {
+                  const hitRank = computeCombatAudioHitRank(battleEv);
+                  const prevBestRank = this.scratchCalmMultiHitBestRankByKey.get(preMhKey);
+                  if (prevBestRank === undefined || hitRank > prevBestRank) {
+                    this.scratchCalmMultiHitBestRankByKey.set(preMhKey, hitRank);
+                    this.scratchCalmMultiHitBestIdxByKey.set(preMhKey, preIdx);
+                    if (prevBestRank !== undefined) {
+                      this.scratchDeferredAudioBeats.add(preExchangeBeat);
+                    }
+                  }
+                }
               }
               if (preSkillProfile?.isAoe === true && !preIsBossUltChildAudio) {
                 const aoeKey = `${preExchangeBeat}|${battleEv.sourceId}|${preSkillProfile.skillId}`;
@@ -7752,18 +7853,25 @@ export class ExploreScene extends Phaser.Scene {
                 if (preSkillProfile.isMultiHit === true && preMhKey !== null) {
                   const preHitWaveIdx = this.scratchPreMultiHitSeenByKey.get(preMhKey) ?? 0;
                   this.scratchPreMultiHitSeenByKey.set(preMhKey, preHitWaveIdx + 1);
-                  const waveKey = `${aoeKey}|${preHitWaveIdx}`;
-                  const waveRank =
-                    (battleEv.kind === 'crit' ? 4 : 0) +
-                    (battleEv.effectiveness === 'advantage'
-                      ? 3
-                      : battleEv.effectiveness === 'disadvantage'
-                        ? 1
-                        : 2);
-                  const prevBestRank = this.scratchAoeWaveBestRankByKey.get(waveKey);
-                  if (prevBestRank === undefined || waveRank > prevBestRank) {
-                    this.scratchAoeWaveBestRankByKey.set(waveKey, waveRank);
-                    this.scratchAoeWaveBestIdxByKey.set(waveKey, preIdx);
+                  const waveRank = computeCombatAudioHitRank(battleEv);
+                  if (calmMultiHitStagger) {
+                    const calmAoeRank = waveRank * 10000 - Math.min(9999, preHitWaveIdx);
+                    const prevBestCalmRank = this.scratchCalmMultiHitBestRankByKey.get(aoeKey);
+                    if (prevBestCalmRank === undefined || calmAoeRank > prevBestCalmRank) {
+                      this.scratchCalmMultiHitBestRankByKey.set(aoeKey, calmAoeRank);
+                      this.scratchCalmMultiHitBestIdxByKey.set(aoeKey, preIdx);
+                      if (prevBestCalmRank !== undefined) {
+                        this.scratchDeferredAudioBeats.add(preExchangeBeat);
+                      }
+                    }
+                  } else {
+                    this.scratchDeferredAudioBeats.add(preExchangeBeat);
+                    const waveKey = `${aoeKey}|${preHitWaveIdx}`;
+                    const prevBestRank = this.scratchAoeWaveBestRankByKey.get(waveKey);
+                    if (prevBestRank === undefined || waveRank > prevBestRank) {
+                      this.scratchAoeWaveBestRankByKey.set(waveKey, waveRank);
+                      this.scratchAoeWaveBestIdxByKey.set(waveKey, preIdx);
+                    }
                   }
                 }
                 const preUsePrevForSource = this.shouldUsePrevPosForUnit(
@@ -7827,7 +7935,6 @@ export class ExploreScene extends Phaser.Scene {
           let lastAttackActorId: string | null = null;
           let exchangeBeat = 0;
           let bossUltExactUid: string | null = null;
-          const calmMultiHitStagger = this.reducedMotion || this.reducedStimulus;
           for (let eventIdx = 0; eventIdx < feedbackBattle.recentEvents.length; eventIdx += 1) {
             const battleEv = feedbackBattle.recentEvents[eventIdx];
             if (battleEv === undefined) continue;
@@ -7872,6 +7979,7 @@ export class ExploreScene extends Phaser.Scene {
             // Stagger counter-attack beats so ally lunge and foe counter-attack recoil visibly read one after another
             if (isAttackEvent && battleEv.sourceId !== null) {
               if (lastAttackActorId !== null && battleEv.sourceId !== lastAttackActorId) {
+                this.flushDeferredAoeWaveSfx();
                 if (!calmMultiHitStagger && currentBeatHadMultiHitStagger) {
                   beatDelayFloorMs = Math.min(
                     800,
@@ -7921,6 +8029,8 @@ export class ExploreScene extends Phaser.Scene {
 
             let multiHitIndex: number | undefined;
             let multiHitTotal: number | undefined;
+            let suppressMultiHitAudio = false;
+            let omitAudioMultiHit = false;
             if (
               (battleEv.kind === 'hit' || battleEv.kind === 'crit') &&
               skillProfile?.isMultiHit === true &&
@@ -7945,6 +8055,11 @@ export class ExploreScene extends Phaser.Scene {
                     motionDelayMs,
                   );
                 }
+                if (calmMultiHitStagger && skillProfile.isAoe !== true) {
+                  const calmWinnerIdx = this.scratchCalmMultiHitBestIdxByKey.get(mhKey);
+                  suppressMultiHitAudio = calmWinnerIdx !== undefined && calmWinnerIdx !== eventIdx;
+                  omitAudioMultiHit = true;
+                }
               }
             }
 
@@ -7952,7 +8067,7 @@ export class ExploreScene extends Phaser.Scene {
             let aoeTargetCount: number | undefined;
             let aoeSpanPos: Point2D | undefined;
             let emitAudioAoe = false;
-            let suppressAoeWaveAudio = false;
+            let suppressAoeWaveAudio = suppressMultiHitAudio;
             let audioMultiHitIndex: number | undefined = multiHitIndex;
             let audioMultiHitTotal: number | undefined = multiHitTotal;
             if (
@@ -7968,25 +8083,35 @@ export class ExploreScene extends Phaser.Scene {
               const resolvedAoeCount = this.scratchAoeTargetCountByKey.get(aoeKey) ?? 0;
               if (skillProfile.isMultiHit === true) {
                 const hitWaveIdx = multiHitIndex ?? 0;
-                const waveKey = `${aoeKey}|${hitWaveIdx}`;
-                const waveWinnerIdx = this.scratchAoeWaveBestIdxByKey.get(waveKey);
-                suppressAoeWaveAudio = waveWinnerIdx !== undefined && waveWinnerIdx !== eventIdx;
-                if (
-                  hitWaveIdx === 0 &&
-                  !suppressAoeWaveAudio &&
-                  !this.scratchAoeAudioEmittedKeys.has(aoeKey)
-                ) {
-                  this.scratchAoeAudioEmittedKeys.add(aoeKey);
-                  emitAudioAoe = true;
-                }
-                if (!suppressAoeWaveAudio && audioMultiHitTotal === undefined) {
-                  let castWaveTotal = 0;
-                  while (this.scratchAoeWaveBestIdxByKey.has(`${aoeKey}|${castWaveTotal}`)) {
-                    castWaveTotal += 1;
+                if (calmMultiHitStagger) {
+                  const calmWinnerIdx = this.scratchCalmMultiHitBestIdxByKey.get(aoeKey);
+                  suppressAoeWaveAudio = calmWinnerIdx !== undefined && calmWinnerIdx !== eventIdx;
+                  omitAudioMultiHit = true;
+                  if (!suppressAoeWaveAudio && !this.scratchAoeAudioEmittedKeys.has(aoeKey)) {
+                    this.scratchAoeAudioEmittedKeys.add(aoeKey);
+                    emitAudioAoe = true;
                   }
-                  if (castWaveTotal > 1) {
-                    audioMultiHitIndex = hitWaveIdx;
-                    audioMultiHitTotal = castWaveTotal;
+                } else {
+                  const waveKey = `${aoeKey}|${hitWaveIdx}`;
+                  const waveWinnerIdx = this.scratchAoeWaveBestIdxByKey.get(waveKey);
+                  suppressAoeWaveAudio = waveWinnerIdx !== undefined && waveWinnerIdx !== eventIdx;
+                  if (
+                    hitWaveIdx === 0 &&
+                    !suppressAoeWaveAudio &&
+                    !this.scratchAoeAudioEmittedKeys.has(aoeKey)
+                  ) {
+                    this.scratchAoeAudioEmittedKeys.add(aoeKey);
+                    emitAudioAoe = true;
+                  }
+                  if (!suppressAoeWaveAudio && audioMultiHitTotal === undefined) {
+                    let castWaveTotal = 0;
+                    while (this.scratchAoeWaveBestIdxByKey.has(`${aoeKey}|${castWaveTotal}`)) {
+                      castWaveTotal += 1;
+                    }
+                    if (castWaveTotal > 1) {
+                      audioMultiHitIndex = hitWaveIdx;
+                      audioMultiHitTotal = castWaveTotal;
+                    }
                   }
                 }
               } else if (resolvedAoeIdx === 0 && !this.scratchAoeAudioEmittedKeys.has(aoeKey)) {
@@ -7999,6 +8124,20 @@ export class ExploreScene extends Phaser.Scene {
                 aoeSpanPos = this.scratchAoeFarthestPosByKey.get(aoeKey);
               }
             }
+            const deferBeatAudioBeat = this.scratchDeferredAudioBeats.has(exchangeBeat)
+              ? exchangeBeat
+              : undefined;
+            const isPrimaryMultiHitAudio =
+              (battleEv.kind === 'hit' || battleEv.kind === 'crit') &&
+              skillProfile?.isMultiHit === true &&
+              !isBossUltChildAudio &&
+              (skillProfile.isAoe === true ||
+                (calmMultiHitStagger && multiHitTotal !== undefined && multiHitTotal > 1));
+            const deferBeatAudioPriority = isPrimaryMultiHitAudio
+              ? 0
+              : battleEv.kind === 'shield_break'
+                ? 1
+                : 2;
 
             if (
               battleEv.kind === 'shield_break' &&
@@ -8269,6 +8408,10 @@ export class ExploreScene extends Phaser.Scene {
               suppressAoeWaveAudio,
               audioMultiHitIndex,
               audioMultiHitTotal,
+              omitAudioMultiHit,
+              deferBeatAudioBeat,
+              deferBeatAudioPriority,
+              eventIdx,
             );
             if (mappedCue === 'boss-gong' && !skipAudio) {
               playedBossGong = true;
@@ -8297,6 +8440,7 @@ export class ExploreScene extends Phaser.Scene {
               passedSwap = true;
             }
           }
+          this.flushDeferredAoeWaveSfx();
 
           // Trigger shudder -> collapse -> ash fade-out animation strictly after each unit's lethal beat lands
           const isOngoingBattle = state.phase === 'battle' && vm.battle !== null;
@@ -8882,6 +9026,10 @@ export class ExploreScene extends Phaser.Scene {
     suppressAoeWaveAudio = false,
     audioMultiHitIndex?: number,
     audioMultiHitTotal?: number,
+    omitAudioMultiHit = false,
+    deferBeatAudioBeat?: number,
+    deferBeatAudioPriority = 2,
+    deferBeatAudioEventIdx = 0,
   ): void {
     const resolvedSourcePosMap = sourcePosById ?? posById;
     const resolvedSourceFallbackMap = sourceFallbackPosById ?? fallbackPosById;
@@ -8912,8 +9060,12 @@ export class ExploreScene extends Phaser.Scene {
       battleEv.kind === 'bind_success' ? this.resolveCodexButtonCanvasPos() : undefined;
     const hasMultiHit =
       multiHitTotal !== undefined && multiHitTotal > 1 && multiHitIndex !== undefined;
-    const resolvedAudioMultiHitIndex = audioMultiHitIndex ?? multiHitIndex;
-    const resolvedAudioMultiHitTotal = audioMultiHitTotal ?? multiHitTotal;
+    const resolvedAudioMultiHitIndex = omitAudioMultiHit
+      ? undefined
+      : (audioMultiHitIndex ?? multiHitIndex);
+    const resolvedAudioMultiHitTotal = omitAudioMultiHit
+      ? undefined
+      : (audioMultiHitTotal ?? multiHitTotal);
     const hasAudioMultiHit =
       resolvedAudioMultiHitTotal !== undefined &&
       resolvedAudioMultiHitTotal > 1 &&
@@ -8952,7 +9104,7 @@ export class ExploreScene extends Phaser.Scene {
         isValidElementId(resolvedElement)
       ) {
         if (!suppressAoeWaveAudio) {
-          this.audio.playElementalCombatSfx({
+          const sfxParams: ElementalCombatSfxParams = {
             element: resolvedElement,
             tier: skillProfile?.tier ?? (battleEv.kind === 'crit' ? 'heavy' : 'light'),
             relation:
@@ -8975,8 +9127,31 @@ export class ExploreScene extends Phaser.Scene {
               : {}),
             ...(emitAudioAoe ? { isAoe: true } : {}),
             ...(audioDelaySec !== undefined ? { delaySec: audioDelaySec } : {}),
-          });
+          };
+          if (deferBeatAudioBeat !== undefined) {
+            this.scratchDeferredAoeWaveSfx.push({
+              kind: 'elemental',
+              beat: deferBeatAudioBeat,
+              delaySec: audioDelaySec ?? 0,
+              kindPriority: deferBeatAudioPriority,
+              eventIdx: deferBeatAudioEventIdx,
+              params: sfxParams,
+            });
+          } else {
+            this.audio.playElementalCombatSfx(sfxParams);
+          }
         }
+      } else if (deferBeatAudioBeat !== undefined) {
+        this.scratchDeferredAoeWaveSfx.push({
+          kind: 'battle_event',
+          beat: deferBeatAudioBeat,
+          delaySec: audioDelaySec ?? 0,
+          kindPriority: deferBeatAudioPriority,
+          eventIdx: deferBeatAudioEventIdx,
+          battleEv,
+          element: resolvedElement,
+          audioDelaySec,
+        });
       } else {
         this.audio.playBattleEvent(battleEv, resolvedElement, audioDelaySec);
       }
