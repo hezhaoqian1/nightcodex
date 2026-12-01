@@ -3630,7 +3630,7 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     // 4. Synced verbatim 72-species/144-encounter hashes in PARITY.md & BALANCE.md and zero file:/// links
     const parityDoc = readFileSync(resolve(process.cwd(), 'docs/PARITY.md'), 'utf8');
     const balanceDoc = readFileSync(resolve(process.cwd(), 'docs/BALANCE.md'), 'utf8');
-    for (const hash of ['60c82d806685ef2b', '253a4a01b3122e4e', '0d73d15a', '0f260ea0', '905f0b2781cc1d49', 'db61353bfab7f3bf', 'cee229aad3c648e6'] as const) {
+    for (const hash of ['60c82d806685ef2b', '253a4a01b3122e4e', '0d73d15a', '0f260ea0', 'a4d66cba4af2eee0', 'd1dd95383b248778', '20e39cdf2e62cab7'] as const) {
       expect(parityDoc, `docs/PARITY.md must cite verbatim stacked hash ${hash}`).toContain(hash);
       expect(balanceDoc, `docs/BALANCE.md must cite verbatim stacked hash ${hash}`).toContain(hash);
     }
@@ -3696,5 +3696,88 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     for (const docText of [codexDoc, balanceDoc, parityDoc, unlocksDoc]) {
       expect(docText).not.toContain('file:///');
     }
+  }, 25_000);
+
+  // =========================================================================
+  // R33 Defect #3 Guard: Every non-zero affix statPctMods[k] must produce a real
+  // non-zero integer delta on >= 90% (>= 65/72) of species under live createRun applyBp
+  // =========================================================================
+  it('enforces R33 Defect #3: every non-zero affix statPctMods[k] produces a real non-zero integer delta on >= 90% (>= 65/72) of all 72 species in live createRun', () => {
+    const mins = { hp: 1, atk: 1, def: 0, spd: 1 } as const;
+    const propMap = { hp: 'maxHp', atk: 'atk', def: 'def', spd: 'spd' } as const;
+    const minActiveSpecies = Math.ceil(CODEX_DATASET.species.length * 0.9); // 65 of 72
+    const failures: string[] = [];
+
+    for (const af of CODEX_DATASET.affixes) {
+      if (af.statPctMods === undefined) continue;
+      const pctKeys = (['hp', 'atk', 'def', 'spd'] as const).filter(
+        (k) => (af.statPctMods?.[k] ?? 0) !== 0,
+      );
+      if (pctKeys.length === 0) continue;
+
+      const activeCounts: Record<'hp' | 'atk' | 'def' | 'spd', number> = { hp: 0, atk: 0, def: 0, spd: 0 };
+      for (let i = 0; i < CODEX_DATASET.species.length; i += 3) {
+        const batch = CODEX_DATASET.species.slice(i, i + 3);
+        const run = createRun(74033, {
+          starterParty: batch.map((sp) => ({ speciesId: sp.id, affixes: [af.id] })),
+          content: CONTENT_PACK,
+        });
+        for (let j = 0; j < batch.length; j += 1) {
+          const sp = batch[j]!;
+          const member = run.party.members[j]!;
+          for (const k of pctKeys) {
+            const flatOnly = Math.max(mins[k], sp.stats[k] + (af.statMods[k] ?? 0));
+            const actual = member[propMap[k]];
+            if (actual !== flatOnly) {
+              activeCounts[k] += 1;
+            }
+          }
+        }
+      }
+
+      for (const k of pctKeys) {
+        if (activeCounts[k] < minActiveSpecies) {
+          failures.push(
+            `${af.id}.${k}(flat=${String(af.statMods[k] ?? 0)},pct=${String(af.statPctMods[k])}): ${String(activeCounts[k])}/${String(CODEX_DATASET.species.length)}`,
+          );
+        }
+      }
+    }
+
+    expect(
+      failures,
+      `R33 Defect #3: every non-zero statPctMods[k] must produce an actual integer delta on >= ${String(minActiveSpecies)}/${String(CODEX_DATASET.species.length)} species in live createRun`,
+    ).toEqual([]);
+
+    // Sync guard: none of the 12 converted flat-def affixes may leave stale defPct copy in affixes.ts or docs/CODEX.md,
+    // and R31 affix_hearth_pulse must carry { hp: 6, atk: 2, def: -1 } with synced copy.
+    const codexDoc = readFileSync(resolve(process.cwd(), 'docs/CODEX.md'), 'utf8');
+    const convertedFlatDefIds = [
+      'affix_sealed_pulse',
+      'affix_vermilion_seal',
+      'affix_frost_mist',
+      'affix_miasma_tide',
+      'affix_kiln_core',
+      'affix_char_marrow',
+      'affix_clear_resonance',
+      'affix_warm_incense',
+      'affix_shade_haze',
+      'affix_cold_thorn',
+      'affix_halt_pulse',
+      'affix_frost_bell',
+    ] as const;
+    for (const id of convertedFlatDefIds) {
+      const af = CODEX_DATASET.affixes.find((a) => a.id === id);
+      expect(af, `Missing affix ${id}`).toBeDefined();
+      expect(af!.statPctMods?.def ?? 0, `${id} must drop phantom statPctMods.def`).toBe(0);
+      expect(af!.description, `${id} description must not retain phantom defPct wording`).not.toMatch(/防御\s*[+-]\d+\s*且/);
+      const row = codexDoc.split('\n').find((l) => l.includes(`\`${id}\``));
+      if (row !== undefined) {
+        expect(row, `docs/CODEX.md row for ${id} must not retain phantom defPct`).not.toMatch(/防\s*[+-]\d+\/[+-]\d+%/);
+      }
+    }
+    const hearthPulse = CODEX_DATASET.affixes.find((a) => a.id === 'affix_hearth_pulse')!;
+    expect(hearthPulse.statMods).toEqual({ hp: 6, atk: 2, def: -1 });
+    expect(hearthPulse.description).toContain('最大气血 +6、攻击 +2，防御 -1');
   }, 25_000);
 });
