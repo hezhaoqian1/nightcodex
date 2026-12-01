@@ -193,9 +193,9 @@ import {
   type AltarOfferModalController,
 } from '../ui/altarOfferModal';
 import {
-  mountEliteTrialAndSynergyOverlay,
-  type EliteTrialAndSynergyOverlayController,
-} from './eliteTrialAndSynergyOverlay';
+  mountEliteTrialModal,
+  type EliteTrialModalController,
+} from '../ui/eliteTrialModal';
 import {
   createLiveViewModelSource,
   projectSimBattleEvents,
@@ -2001,7 +2001,7 @@ export class ExploreScene extends Phaser.Scene {
   private sanctuaryModal: SanctuaryModalController | null = null;
   private vaultOfferModal: VaultOfferModalController | null = null;
   private altarOfferModal: AltarOfferModalController | null = null;
-  private eliteTrialOverlay: EliteTrialAndSynergyOverlayController | null = null;
+  private eliteTrialModal: EliteTrialModalController | null = null;
   private settlementOverlay: SettlementOverlayController | null = null;
   private baseCampOverlay: BaseCampOverlayController | null = null;
   private codexModal: CodexModalController | null = null;
@@ -2637,7 +2637,7 @@ export class ExploreScene extends Phaser.Scene {
       this.sanctuaryModal !== null ||
       this.vaultOfferModal !== null ||
       this.altarOfferModal !== null ||
-      this.eliteTrialOverlay !== null ||
+      this.eliteTrialModal !== null ||
       this.settlementOverlay !== null ||
       this.baseCampOverlay !== null ||
       this.pactReplaceModal !== null ||
@@ -2703,7 +2703,7 @@ export class ExploreScene extends Phaser.Scene {
                 this.sanctuaryModal?.isOpen() === true ||
                 this.vaultOfferModal?.isOpen() === true ||
                 this.altarOfferModal?.isOpen() === true ||
-                this.eliteTrialOverlay?.isEliteTrialOpen() === true,
+                this.eliteTrialModal?.isOpen() === true,
               pactReplaceOpen: this.pactReplaceModal?.isOpen() === true,
               settlementOpen:
                 this.settlementOverlay?.isOpen() === true || this.isBaseCampBlocking(),
@@ -2743,7 +2743,7 @@ export class ExploreScene extends Phaser.Scene {
             !this.vaultOfferModal?.isOpen() &&
             !this.altarOfferModal?.isOpen() &&
             !this.hasPendingAltarOffer() &&
-            !this.eliteTrialOverlay?.isEliteTrialOpen() &&
+            !this.eliteTrialModal?.isOpen() &&
             !this.hasPendingEliteTrialOffer() &&
             !this.pactReplaceModal?.isOpen()
           ) {
@@ -2899,7 +2899,7 @@ export class ExploreScene extends Phaser.Scene {
             !this.vaultOfferModal?.isOpen() &&
             !this.altarOfferModal?.isOpen() &&
             !this.hasPendingAltarOffer() &&
-            !this.eliteTrialOverlay?.isEliteTrialOpen() &&
+            !this.eliteTrialModal?.isOpen() &&
             !this.hasPendingEliteTrialOffer() &&
             !this.pactReplaceModal?.isOpen()
           ) {
@@ -2973,18 +2973,8 @@ export class ExploreScene extends Phaser.Scene {
         onChoose: (choice) => this.handleAltarOfferChoice(choice),
       });
 
-      this.eliteTrialOverlay = mountEliteTrialAndSynergyOverlay(this.uiContainer, {
-        onChooseEliteTrial: (choice) => this.handleEliteTrialChoice(choice),
-        isBlockedByOtherModal: () =>
-          this.isBaseCampBlocking() ||
-          this.codexModal?.isOpen() === true ||
-          this.chronicleModal?.isOpen() === true ||
-          this.settlementOverlay?.isOpen() === true ||
-          this.shrineOfferModal?.isOpen() === true ||
-          this.sanctuaryModal?.isOpen() === true ||
-          this.vaultOfferModal?.isOpen() === true ||
-          this.altarOfferModal?.isOpen() === true ||
-          this.pactReplaceModal?.isOpen() === true,
+      this.eliteTrialModal = mountEliteTrialModal(this.uiContainer, {
+        onChoose: (choice) => this.handleEliteTrialChoice(choice),
       });
 
       this.settlementOverlay = mountSettlementOverlay(this.uiContainer, {
@@ -3736,7 +3726,7 @@ export class ExploreScene extends Phaser.Scene {
     const altarActive =
       this.altarOfferModal?.isOpen() === true || this.hasPendingAltarOffer();
     const eliteTrialActive =
-      this.eliteTrialOverlay?.isEliteTrialOpen() === true || this.hasPendingEliteTrialOffer();
+      this.eliteTrialModal?.isOpen() === true || this.hasPendingEliteTrialOffer();
     const baseCampBlocking = this.isBaseCampBlocking();
     if (
       this.heldMoveDirs.length > 0 &&
@@ -3958,7 +3948,7 @@ export class ExploreScene extends Phaser.Scene {
           this.sanctuaryModal?.isOpen() === true ||
           this.vaultOfferModal?.isOpen() === true ||
           this.altarOfferModal?.isOpen() === true ||
-          this.eliteTrialOverlay?.isEliteTrialOpen() === true,
+          this.eliteTrialModal?.isOpen() === true,
         reducedMotion: this.reducedMotion || this.reducedStimulus,
         frameAccumSec: this.frameAccumSec,
         intervalSec: STAGE_FRAME_INTERVAL_SEC,
@@ -4521,17 +4511,18 @@ export class ExploreScene extends Phaser.Scene {
       this.clearHeldMovement();
     }
     this.altarOfferModal?.update(nextAltarOffer);
-    if (this.hasPendingEliteTrialOffer()) {
+    const nextEliteTrialOffer = this.currentVm.eliteTrialOffer ?? null;
+    if (nextEliteTrialOffer !== null || this.hasPendingEliteTrialOffer()) {
       this.clearHeldMovement();
     }
-    this.eliteTrialOverlay?.update(
-      this.runState,
-      CONTENT_PACK,
+    this.eliteTrialModal?.update(
       this.isPreview ||
         this.baseCampOpen ||
         this.codexModal?.isOpen() === true ||
         this.chronicleModal?.isOpen() === true ||
-        this.settlementOverlay?.isOpen() === true,
+        this.settlementOverlay?.isOpen() === true
+        ? null
+        : nextEliteTrialOffer,
     );
     if (this.baseCampOpen) {
       this.settlementOverlay?.update(null, this.currentVm.codex, this.isPreview, {
@@ -4684,6 +4675,8 @@ export class ExploreScene extends Phaser.Scene {
       this.vaultOfferModal?.isOpen() ||
       this.altarOfferModal?.isOpen() ||
       this.hasPendingAltarOffer() ||
+      this.eliteTrialModal?.isOpen() ||
+      this.hasPendingEliteTrialOffer() ||
       this.pactReplaceModal?.isOpen()
     ) {
       return;
@@ -5076,11 +5069,6 @@ export class ExploreScene extends Phaser.Scene {
     }
     if (this.codexModal.isOpen()) {
       this.codexModal.close();
-      this.eliteTrialOverlay?.update(
-        this.runState,
-        CONTENT_PACK,
-        this.isPreview || this.baseCampOpen || this.settlementOverlay?.isOpen() === true,
-      );
       return;
     }
     if (
@@ -5091,7 +5079,7 @@ export class ExploreScene extends Phaser.Scene {
       this.vaultOfferModal?.isOpen() ||
       this.altarOfferModal?.isOpen() ||
       this.hasPendingAltarOffer() ||
-      this.eliteTrialOverlay?.isEliteTrialOpen() ||
+      this.eliteTrialModal?.isOpen() ||
       this.hasPendingEliteTrialOffer() ||
       this.pactReplaceModal?.isOpen()
     ) {
@@ -5102,7 +5090,6 @@ export class ExploreScene extends Phaser.Scene {
     this.clearBattleStageHover();
     this.stageSwitchLockUntilMs = 0;
     this.codexModal.open(this.currentVm.codex);
-    this.eliteTrialOverlay?.update(this.runState, CONTENT_PACK, true);
     this.audio.playCue('ui-click', { variant: 'confirm' });
   }
 
@@ -5385,7 +5372,7 @@ export class ExploreScene extends Phaser.Scene {
     const vaultOpen = this.vaultOfferModal?.isOpen() === true;
     const altarOpen = this.altarOfferModal?.isOpen() === true;
     const eliteTrialOpen =
-      this.eliteTrialOverlay?.isEliteTrialOpen() === true || this.hasPendingEliteTrialOffer();
+      this.eliteTrialModal?.isOpen() === true || this.hasPendingEliteTrialOffer();
     const pactReplaceOpen = this.pactReplaceModal?.isOpen() === true;
     const isInteractiveTarget =
       (typeof HTMLButtonElement !== 'undefined' &&
@@ -5844,7 +5831,7 @@ export class ExploreScene extends Phaser.Scene {
       this.sanctuaryModal?.isOpen() === true ||
       this.vaultOfferModal?.isOpen() === true ||
       this.altarOfferModal?.isOpen() === true ||
-      this.eliteTrialOverlay?.isEliteTrialOpen() === true ||
+      this.eliteTrialModal?.isOpen() === true ||
       this.settlementOverlay?.isOpen() === true ||
       this.isBaseCampBlocking() ||
       this.pactReplaceModal?.isOpen() === true ||
@@ -5939,7 +5926,7 @@ export class ExploreScene extends Phaser.Scene {
         this.sanctuaryModal?.isOpen() === true ||
         this.vaultOfferModal?.isOpen() === true ||
         this.altarOfferModal?.isOpen() === true ||
-        this.eliteTrialOverlay?.isEliteTrialOpen() === true,
+        this.eliteTrialModal?.isOpen() === true,
       pactReplaceOpen: this.pactReplaceModal?.isOpen() === true,
       settlementOpen,
       hasPendingShrineOffer: this.hasPendingRewardOffer(),
@@ -12142,8 +12129,8 @@ export class ExploreScene extends Phaser.Scene {
     this.altarOfferModal?.destroy();
     this.altarOfferModal = null;
 
-    this.eliteTrialOverlay?.destroy();
-    this.eliteTrialOverlay = null;
+    this.eliteTrialModal?.destroy();
+    this.eliteTrialModal = null;
 
     this.settlementOverlay?.destroy();
     this.settlementOverlay = null;

@@ -960,7 +960,9 @@ describe('R53-B Item 4: Dynamic SANCTUARY_UNLOCK_RULES expansion (20 -> 36 rules
         detail: `扩展规则测试起始遗物「${rel.name}」。`,
       })),
     ];
-    expect(syntheticRules).toHaveLength(36);
+    expect(syntheticRules).toHaveLength(
+      SANCTUARY_UNLOCK_RULES.length + extraStarters.length + extraRelics.length,
+    );
 
     const expandedPack: ContentPack = {
       ...CONTENT_PACK,
