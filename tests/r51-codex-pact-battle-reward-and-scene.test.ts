@@ -1260,8 +1260,11 @@ describe('R51-A Task 2: parseBattleRewardModeQuery, ?battleReward=1 Opt-In & pen
     expect(parseBattleRewardModeQuery!('battleReward=true#hash')).toBe(true);
   });
 
-  it('preserves 0 hash drift on default URL, disables in preview mode, enables on ?battleReward=1, and preserves across restarts', () => {
-    // 1. Default URL -> battleRewardMode strictly omitted (0 drift vs baseline)
+  it('enables battleRewardMode on default browser URL (7-mode default), disables on ?legacy=1 & ?battleReward=0 with 0 drift, disables in preview mode, and preserves across restarts', () => {
+    // Director-mandated browser 7-mode default after R51 post-battle reward modal merge:
+    // default browser entry now enables all 7 mature opt-in modes (including battleRewardMode),
+    // while ?legacy=1 restores the pure 0-mode baseline and ?battleReward=0 explicitly opts out.
+    // 1a. Default URL -> enables battleRewardMode: true alongside the other 6 mature modes (0 drift vs 7-mode createRun)
     activeEnv = installEnv({ search: '?new=1&seed=3' });
     const defaultScene = new ExploreScene({
       uiContainer: activeEnv.host as unknown as HTMLElement,
@@ -1273,8 +1276,8 @@ describe('R51-A Task 2: parseBattleRewardModeQuery, ?battleReward=1 Opt-In & pen
     };
     defaultScene.create();
     try {
-      expect('battleRewardMode' in defaultScene.runState!).toBe(false);
-      const expectedBaseline = createRun(3, {
+      expect(defaultScene.runState!.battleRewardMode).toBe(true);
+      const expectedDefault7Mode = createRun(3, {
         starterParty: [
           { speciesId: 'echo_eave' },
           { speciesId: 'corrode_moss' },
@@ -1289,15 +1292,88 @@ describe('R51-A Task 2: parseBattleRewardModeQuery, ?battleReward=1 Opt-In & pen
         trapMode: true,
         floorThemeMode: true,
         dedupeFloorEncounters: true,
+        battleRewardMode: true,
       });
-      expect(stateHash(defaultScene.runState!)).toBe(stateHash(expectedBaseline));
+      expect(stateHash(defaultScene.runState!)).toBe(stateHash(expectedDefault7Mode));
 
-      // Even if prevState carried battleRewardMode: true (e.g. resumed save), restart preserves it
-      defaultScene.runState = { ...defaultScene.runState!, battleRewardMode: true };
       defaultScene.launchHubRun({ seedOverride: 7777 });
       expect(defaultScene.runState!.battleRewardMode).toBe(true);
     } finally {
       defaultScene.dispose();
+    }
+    activeEnv.restore();
+
+    // 1b. ?legacy=1 -> battleRewardMode & all other mature modes strictly omitted (0 drift vs pure createRun),
+    // while restarting from a resumed save carrying battleRewardMode: true still preserves it
+    activeEnv = installEnv({ search: '?legacy=1&new=1&seed=3' });
+    const legacyScene = new ExploreScene({
+      uiContainer: activeEnv.host as unknown as HTMLElement,
+    }) as unknown as {
+      create(): void;
+      dispose(): void;
+      runState: RunState | null;
+      launchHubRun(options?: { ensureMeta?: boolean; seedOverride?: number }): void;
+    };
+    legacyScene.create();
+    try {
+      expect('battleRewardMode' in legacyScene.runState!).toBe(false);
+      const expectedPureBaseline = createRun(3, {
+        starterParty: [
+          { speciesId: 'echo_eave' },
+          { speciesId: 'corrode_moss' },
+          { speciesId: 'ember_candle' },
+        ],
+        maxFloors: legacyScene.runState!.maxFloors,
+        content: CONTENT_PACK,
+        rollStarterAffixes: true,
+      });
+      expect(stateHash(legacyScene.runState!)).toBe(stateHash(expectedPureBaseline));
+
+      legacyScene.runState = { ...legacyScene.runState!, battleRewardMode: true };
+      legacyScene.launchHubRun({ seedOverride: 7778 });
+      expect(legacyScene.runState!.battleRewardMode).toBe(true);
+    } finally {
+      legacyScene.dispose();
+    }
+    activeEnv.restore();
+
+    // 1c. Explicit ?battleReward=0 -> omits battleRewardMode (0 drift vs 6-mode createRun),
+    // and keeps it OFF even when restarting from a state with battleRewardMode: true
+    activeEnv = installEnv({ search: '?new=1&seed=3&battleReward=0' });
+    const optOutScene = new ExploreScene({
+      uiContainer: activeEnv.host as unknown as HTMLElement,
+    }) as unknown as {
+      create(): void;
+      dispose(): void;
+      runState: RunState | null;
+      launchHubRun(options?: { ensureMeta?: boolean; seedOverride?: number }): void;
+    };
+    optOutScene.create();
+    try {
+      expect('battleRewardMode' in optOutScene.runState!).toBe(false);
+      const expected6Mode = createRun(3, {
+        starterParty: [
+          { speciesId: 'echo_eave' },
+          { speciesId: 'corrode_moss' },
+          { speciesId: 'ember_candle' },
+        ],
+        maxFloors: optOutScene.runState!.maxFloors,
+        content: CONTENT_PACK,
+        rollStarterAffixes: true,
+        shrineChoiceMode: true,
+        sanctuaryMode: true,
+        vaultMode: true,
+        trapMode: true,
+        floorThemeMode: true,
+        dedupeFloorEncounters: true,
+      });
+      expect(stateHash(optOutScene.runState!)).toBe(stateHash(expected6Mode));
+
+      optOutScene.runState = { ...optOutScene.runState!, battleRewardMode: true };
+      optOutScene.launchHubRun({ seedOverride: 7779 });
+      expect('battleRewardMode' in optOutScene.runState!).toBe(false);
+    } finally {
+      optOutScene.dispose();
     }
     activeEnv.restore();
 
@@ -1316,8 +1392,8 @@ describe('R51-A Task 2: parseBattleRewardModeQuery, ?battleReward=1 Opt-In & pen
     }
     activeEnv.restore();
 
-    // 3. Live ?battleReward=1 enables battleRewardMode and preserves across restarts
-    activeEnv = installEnv({ search: '?new=1&seed=20261202&battleReward=1' });
+    // 3. Live ?legacy=1&battleReward=1 enables battleRewardMode and preserves across restarts
+    activeEnv = installEnv({ search: '?legacy=1&new=1&seed=20261202&battleReward=1' });
     const liveScene = new ExploreScene({
       uiContainer: activeEnv.host as unknown as HTMLElement,
     }) as unknown as {
