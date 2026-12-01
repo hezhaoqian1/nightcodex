@@ -11354,6 +11354,9 @@ function projectBattle(
         )
       : undefined;
 
+  const isEliteTrial =
+    typeof battle.eliteTrialId === 'string' && battle.eliteTrialId.trim().length > 0;
+
   return {
     turn: battle.turn,
     allies: partyViews,
@@ -11364,9 +11367,10 @@ function projectBattle(
       state.tick,
       safePartyMembersForBattle,
     ),
-    canFlee: !battle.isBoss && battle.eliteTrialId === undefined,
+    canFlee: !battle.isBoss && !isEliteTrial,
     fleeHostilityDelta: computeFleeHostilityDeltaView(state.relics, index),
     isBoss: battle.isBoss,
+    ...(isEliteTrial ? { isEliteTrial: true } : {}),
     enemyEnrageStacks: battle.enemyEnrageStacks,
     enemyIntents,
     turnOrder,

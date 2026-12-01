@@ -461,13 +461,17 @@ export function mountShrineOfferModal(
       card.appendChild(createEl('div', 'nc-shrine-name', relic.name));
 
       const previews = Array.isArray(relic.synergyPreviews) ? relic.synergyPreviews : [];
+      const activatingAriaSummaries: string[] = [];
       if (previews.length > 0) {
+        const MAX_VISIBLE_SYNERGY_CHIPS = 3;
+        const validPreviews = previews.filter(
+          (preview): preview is NonNullable<(typeof previews)[number]> =>
+            preview !== undefined && preview !== null,
+        );
         const synergyRow = createEl('div', 'nc-shrine-synergy-row');
-        for (let j = 0; j < previews.length; j += 1) {
-          const preview = previews[j];
-          if (preview === undefined || preview === null) {
-            continue;
-          }
+        const visibleCount = Math.min(validPreviews.length, MAX_VISIBLE_SYNERGY_CHIPS);
+        for (let j = 0; j < visibleCount; j += 1) {
+          const preview = validPreviews[j]!;
           const isActivating = preview.willActivateTier === 1 || preview.willActivateTier === 2;
           const modifierClass =
             preview.willActivateTier === 2
@@ -503,6 +507,7 @@ export function mountShrineOfferModal(
 
           // Keyboard-visible inline bonus cue ONLY when picking this relic activates/upgrades a synergy tier.
           if (isActivating && bonusText.length > 0) {
+            activatingAriaSummaries.push(`${chipText}（${bonusText}）`);
             const bonusEl = createEl(
               'span',
               preview.willActivateTier === 2
@@ -524,10 +529,47 @@ export function mountShrineOfferModal(
             synergyRow.appendChild(bonusEl);
           }
         }
+        if (validPreviews.length > MAX_VISIBLE_SYNERGY_CHIPS) {
+          const collapsed = validPreviews.slice(MAX_VISIBLE_SYNERGY_CHIPS);
+          const collapsedDetails: string[] = [];
+          for (let j = 0; j < collapsed.length; j += 1) {
+            const p = collapsed[j]!;
+            const pBonus =
+              typeof p.bonusSummary === 'string' && p.bonusSummary.trim().length > 0
+                ? p.bonusSummary.trim()
+                : '';
+            const pLabel =
+              typeof p.chipLabel === 'string' && p.chipLabel.trim().length > 0
+                ? p.chipLabel.trim()
+                : `${p.tagLabel} ${p.currentCount}→${p.nextCount}`;
+            collapsedDetails.push(pBonus.length > 0 ? `${pLabel}：${pBonus}` : pLabel);
+            if ((p.willActivateTier === 1 || p.willActivateTier === 2) && pBonus.length > 0) {
+              activatingAriaSummaries.push(`${pLabel}（${pBonus}）`);
+            }
+          }
+          const moreChip = createEl(
+            'span',
+            'nc-shrine-synergy-chip nc-shrine-synergy-chip--more nc-num',
+            `+${collapsed.length} 共鸣词条`,
+          );
+          moreChip.title = collapsedDetails.join('；');
+          synergyRow.appendChild(moreChip);
+        }
         if (synergyRow.children.length > 0) {
           card.appendChild(synergyRow);
         }
       }
+
+      const cardAriaParts = [
+        `[${optionIndex + 1}] ${relic.name}`,
+        categoryLabel,
+        `增益：${relic.upside}`,
+        `代价：${relic.downside}`,
+      ];
+      if (activatingAriaSummaries.length > 0) {
+        cardAriaParts.push(`共鸣效果：${activatingAriaSummaries.join('；')}`);
+      }
+      card.setAttribute('aria-label', cardAriaParts.join('，'));
 
       const effectsBox = createEl('div', 'nc-shrine-effects');
 

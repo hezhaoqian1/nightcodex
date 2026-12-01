@@ -1669,6 +1669,11 @@ export function mountHud(
   let hoveredRelicId: string | null = null;
   let pinnedRelicId: string | null = null;
   let lastRenderedRelicPopoverId: string | null = null;
+  let currentActiveSynergies: readonly RelicSynergyBadgeView[] = [];
+  const synergyButtonByTag = new Map<string, HTMLButtonElement>();
+  let hoveredSynergyTag: string | null = null;
+  let pinnedSynergyTag: string | null = null;
+  let lastRenderedSynergyPopoverTag: string | null = null;
   const lastPartySlotSigs: string[] = Array.from({ length: PARTY_SLOT_COUNT }, () => '');
 
   const root = createEl('div', 'nc-hud');
@@ -2523,14 +2528,31 @@ export function mountHud(
     return pinnedRelicId ?? hoveredRelicId;
   }
 
+  function getActiveSynergyTag(): string | null {
+    return pinnedSynergyTag ?? hoveredSynergyTag;
+  }
+
   function syncRelicPopover(): void {
     const activeId = getActiveRelicId();
-    if (activeId === null && lastRenderedRelicPopoverId === null && relicPopover.hidden) {
+    const activeSynTag = activeId === null ? getActiveSynergyTag() : null;
+    if (
+      activeId === null &&
+      activeSynTag === null &&
+      lastRenderedRelicPopoverId === null &&
+      lastRenderedSynergyPopoverTag === null &&
+      relicPopover.hidden
+    ) {
       return;
     }
     const relic = activeId ? currentRelics.find((r) => r.id === activeId) : undefined;
+    const synergy =
+      relic === undefined && activeSynTag !== null
+        ? currentActiveSynergies.find((b) => b.tag === activeSynTag)
+        : undefined;
     const prevSelectedId = lastRenderedRelicPopoverId;
     const nextSelectedId = relic?.id ?? null;
+    const prevSelectedSyn = lastRenderedSynergyPopoverTag;
+    const nextSelectedSyn = synergy?.tag ?? null;
 
     if (prevSelectedId !== null && prevSelectedId !== nextSelectedId) {
       const prevBtn = relicButtonById.get(prevSelectedId);
@@ -2547,40 +2569,85 @@ export function mountHud(
       }
     }
 
-    if (!relic) {
-      relicPopover.hidden = true;
-      root.classList.remove('nc-hud--relic-open');
-      lastRenderedRelicPopoverId = null;
+    if (prevSelectedSyn !== null && prevSelectedSyn !== nextSelectedSyn) {
+      const prevSynBtn = synergyButtonByTag.get(prevSelectedSyn);
+      if (prevSynBtn) {
+        prevSynBtn.classList.remove('nc-synergy-pill--selected');
+        prevSynBtn.setAttribute('aria-expanded', 'false');
+      }
+    }
+    if (nextSelectedSyn !== null) {
+      const nextSynBtn = synergyButtonByTag.get(nextSelectedSyn);
+      if (nextSynBtn) {
+        nextSynBtn.classList.add('nc-synergy-pill--selected');
+        nextSynBtn.setAttribute('aria-expanded', 'true');
+      }
+    }
+
+    if (relic) {
+      popName.textContent = relic.name;
+      popCat.textContent = RELIC_CATEGORY_LABELS[relic.category];
+      popUpsideTag.textContent = '▲ 增益';
+      popUpsideDesc.textContent = relic.upside;
+      popDownsideTag.textContent = '▼ 代价';
+      popDownsideDesc.textContent = relic.downside;
+      const safeCharges = relic.charges === null ? null : safeInt(relic.charges, 0);
+      const isDepleted = !relic.active || (safeCharges !== null && safeCharges <= 0);
+      popChargeInfo.textContent =
+        safeCharges === null
+          ? '机制：被动常驻'
+          : !isDepleted && safeCharges > 0
+            ? `限次可用 · 余 ${safeCharges} 次`
+            : '限次已耗尽（下局重置）';
+      popStateInfo.textContent =
+        safeCharges === null
+          ? isDepleted
+            ? '○ 未生效'
+            : '● 生效中'
+          : isDepleted
+            ? '○ 本局已耗尽'
+            : '● 生效中';
+      if (inspectedSkillSlot !== null) {
+        closeSkillPopover();
+      }
+      relicPopover.hidden = false;
+      root.classList.add('nc-hud--relic-open');
+      lastRenderedRelicPopoverId = relic.id;
+      lastRenderedSynergyPopoverTag = null;
       return;
     }
 
-    popName.textContent = relic.name;
-    popCat.textContent = RELIC_CATEGORY_LABELS[relic.category];
-    popUpsideDesc.textContent = relic.upside;
-    popDownsideDesc.textContent = relic.downside;
-    const safeCharges = relic.charges === null ? null : safeInt(relic.charges, 0);
-    const isDepleted = !relic.active || (safeCharges !== null && safeCharges <= 0);
-    popChargeInfo.textContent =
-      safeCharges === null
-        ? '机制：被动常驻'
-        : !isDepleted && safeCharges > 0
-          ? `限次可用 · 余 ${safeCharges} 次`
-          : '限次已耗尽（下局重置）';
-    popStateInfo.textContent =
-      safeCharges === null
-        ? isDepleted
-          ? '○ 未生效'
-          : '● 生效中'
-        : isDepleted
-          ? '○ 本局已耗尽'
-          : '● 生效中';
-    // Mutually exclusive with skill popover so they never stack at 1280x720
-    if (inspectedSkillSlot !== null) {
-      closeSkillPopover();
+    if (synergy) {
+      const isTier2 = synergy.tier === 2;
+      const safeCount = safeInt(synergy.count, isTier2 ? 3 : 2);
+      popName.textContent = `${isTier2 ? '❖ ' : '✦ '}${synergy.label}共鸣（${safeCount}件）`;
+      popCat.textContent = isTier2 ? '3件 · 极鸣' : '2件 · 共鸣';
+      popUpsideTag.textContent = '▲ 生效加成';
+      popUpsideDesc.textContent =
+        typeof synergy.activeBonusSummary === 'string' && synergy.activeBonusSummary.trim().length > 0
+          ? synergy.activeBonusSummary.trim()
+          : synergy.tooltip;
+      popDownsideTag.textContent = isTier2 ? '✦ 满阶' : '◇ 下阶';
+      popDownsideDesc.textContent =
+        !isTier2 && typeof synergy.nextBonusSummary === 'string' && synergy.nextBonusSummary.trim().length > 0
+          ? `再携 1 件升格极鸣：${synergy.nextBonusSummary.trim()}`
+          : '已达满阶极鸣，全部共鸣加成常驻生效';
+      popChargeInfo.textContent = `同类词条：${safeCount} 件（同名遗物不叠）`;
+      popStateInfo.textContent = isTier2 ? '❖ 极鸣生效中' : '● 共鸣生效中';
+      if (inspectedSkillSlot !== null) {
+        closeSkillPopover();
+      }
+      relicPopover.hidden = false;
+      root.classList.add('nc-hud--relic-open');
+      lastRenderedRelicPopoverId = null;
+      lastRenderedSynergyPopoverTag = synergy.tag;
+      return;
     }
-    relicPopover.hidden = false;
-    root.classList.add('nc-hud--relic-open');
-    lastRenderedRelicPopoverId = relic.id;
+
+    relicPopover.hidden = true;
+    root.classList.remove('nc-hud--relic-open');
+    lastRenderedRelicPopoverId = null;
+    lastRenderedSynergyPopoverTag = null;
   }
 
   function computeRelicSignature(relics: readonly RelicView[], dpr = getHiDpiRatio()): string {
@@ -2611,7 +2678,15 @@ export function mountHud(
         }
       }
     }
+    currentActiveSynergies = active;
+    relicPanel.classList.toggle('nc-relic-panel--has-synergies', active.length > 0);
     if (active.length === 0) {
+      synergyButtonByTag.clear();
+      if (hoveredSynergyTag !== null || pinnedSynergyTag !== null) {
+        hoveredSynergyTag = null;
+        pinnedSynergyTag = null;
+        syncRelicPopover();
+      }
       if (lastRelicSynergySignature !== 'none' || !synergyStrip.hidden) {
         lastRelicSynergySignature = 'none';
         synergyStrip.hidden = true;
@@ -2630,8 +2705,9 @@ export function mountHud(
     }
     lastRelicSynergySignature = nextSig;
     synergyStrip.hidden = false;
+    synergyButtonByTag.clear();
 
-    const pills: HTMLSpanElement[] = [];
+    const pills: HTMLButtonElement[] = [];
     for (let i = 0; i < active.length; i += 1) {
       const badge = active[i]!;
       const isTier2 = badge.tier === 2;
@@ -2644,21 +2720,27 @@ export function mountHud(
           ? badge.pillLabel.trim()
           : fallbackLabel;
       const pill = createEl(
-        'span',
+        'button',
         isTier2 ? 'nc-synergy-pill nc-synergy-pill--tier2 nc-num' : 'nc-synergy-pill nc-num',
         labelText,
       );
+      pill.type = 'button';
       pill.dataset.synergyTag = badge.tag;
       pill.dataset.synergyTier = String(badge.tier);
+      pill.setAttribute('aria-expanded', 'false');
       const tipText =
         typeof badge.tooltip === 'string' && badge.tooltip.trim().length > 0
           ? badge.tooltip.trim()
           : `${badge.label} ${safeCount}件：${badge.activeBonusSummary}`;
       pill.title = tipText;
       pill.setAttribute('aria-label', tipText);
+      synergyButtonByTag.set(badge.tag, pill);
       pills.push(pill);
     }
     synergyStrip.replaceChildren(...pills);
+    if (hoveredSynergyTag !== null || pinnedSynergyTag !== null) {
+      syncRelicPopover();
+    }
   }
 
   function clearRelicList(): void {
@@ -2773,6 +2855,14 @@ export function mountHud(
     return found instanceof HTMLButtonElement ? found : null;
   }
 
+  function findSynergyButton(target: EventTarget | null): HTMLButtonElement | null {
+    if (!(target instanceof Element)) {
+      return null;
+    }
+    const found = target.closest('button[data-synergy-tag]');
+    return found instanceof HTMLButtonElement ? found : null;
+  }
+
   const onRelicClick = (event: MouseEvent): void => {
     const btn = findRelicButton(event.target);
     if (!btn) {
@@ -2782,6 +2872,8 @@ export function mountHud(
     if (!relicId) {
       return;
     }
+    pinnedSynergyTag = null;
+    hoveredSynergyTag = null;
     if (pinnedRelicId === relicId) {
       pinnedRelicId = null;
       hoveredRelicId = null;
@@ -2797,7 +2889,48 @@ export function mountHud(
     if (!btn) {
       return;
     }
+    hoveredSynergyTag = null;
     hoveredRelicId = btn.dataset.relicId ?? null;
+    syncRelicPopover();
+  };
+
+  const onSynergyClick = (event: MouseEvent): void => {
+    const btn = findSynergyButton(event.target);
+    if (!btn) {
+      return;
+    }
+    const tag = btn.dataset.synergyTag ?? null;
+    if (!tag) {
+      return;
+    }
+    pinnedRelicId = null;
+    hoveredRelicId = null;
+    if (pinnedSynergyTag === tag) {
+      pinnedSynergyTag = null;
+      hoveredSynergyTag = null;
+    } else {
+      pinnedSynergyTag = tag;
+    }
+    syncRelicPopover();
+  };
+
+  const onSynergyPointerOver = (event: MouseEvent): void => {
+    const btn = findSynergyButton(event.target);
+    if (!btn) {
+      return;
+    }
+    hoveredRelicId = null;
+    hoveredSynergyTag = btn.dataset.synergyTag ?? null;
+    syncRelicPopover();
+  };
+
+  const onSynergyFocusIn = (event: FocusEvent): void => {
+    const btn = findSynergyButton(event.target);
+    if (!btn) {
+      return;
+    }
+    hoveredRelicId = null;
+    hoveredSynergyTag = btn.dataset.synergyTag ?? null;
     syncRelicPopover();
   };
 
@@ -2807,6 +2940,7 @@ export function mountHud(
       return;
     }
     hoveredRelicId = null;
+    hoveredSynergyTag = null;
     syncRelicPopover();
   };
 
@@ -2815,6 +2949,7 @@ export function mountHud(
     if (!btn) {
       return;
     }
+    hoveredSynergyTag = null;
     hoveredRelicId = btn.dataset.relicId ?? null;
     syncRelicPopover();
   };
@@ -2825,11 +2960,15 @@ export function mountHud(
       return;
     }
     hoveredRelicId = null;
+    hoveredSynergyTag = null;
     syncRelicPopover();
   };
 
   relicList.addEventListener('click', onRelicClick);
   relicList.addEventListener('mouseover', onRelicPointerOver);
+  synergyStrip.addEventListener('click', onSynergyClick);
+  synergyStrip.addEventListener('mouseover', onSynergyPointerOver);
+  synergyStrip.addEventListener('focusin', onSynergyFocusIn);
   relicPanel.addEventListener('mouseout', onRelicPanelPointerOut);
   relicList.addEventListener('focusin', onRelicFocusIn);
   relicPanel.addEventListener('focusout', onRelicPanelFocusOut);
@@ -3281,7 +3420,8 @@ export function mountHud(
       pactBtn.title = pactTooltip;
       pactSlot.title = canPact ? '' : pactTooltip;
 
-      const canFlee = battle.canFlee !== false && battle.isBoss !== true;
+      const isEliteTrial = battle.isEliteTrial === true;
+      const canFlee = battle.canFlee !== false && battle.isBoss !== true && !isEliteTrial;
       const fleeDelta = safeInt(battle.fleeHostilityDelta ?? 10, 0);
       fleeBtn.disabled = !canFlee;
       fleeBtn.textContent = canFlee
@@ -3290,8 +3430,14 @@ export function mountHud(
           : `[F] 撤退 (+${fleeDelta}敌意)`
         : showTargetCycle
           ? '不可撤退'
-          : '镇守不可撤退';
-      fleeBtn.title = canFlee ? `撤退脱战（本层敌意 +${fleeDelta}）` : '镇守首领不可撤退';
+          : isEliteTrial
+            ? '试炼不可撤退'
+            : '镇守不可撤退';
+      fleeBtn.title = canFlee
+        ? `撤退脱战（本层敌意 +${fleeDelta}）`
+        : isEliteTrial
+          ? '精锐试炼不可撤退'
+          : '镇守首领不可撤退';
       battleActionHint.hidden = true;
     } else if (battle.canFlee !== undefined) {
       const fleeDelta = safeInt(battle.fleeHostilityDelta ?? 10, 0);
@@ -3300,7 +3446,9 @@ export function mountHud(
         ? `[F] 撤退 (+${fleeDelta}敌意)`
         : battle.isBoss
           ? '镇守不可撤退 · [R] 重开'
-          : '[R] 重开';
+          : battle.isEliteTrial
+            ? '试炼不可撤退 · [R] 重开'
+            : '[R] 重开';
     } else {
       battleActionHint.hidden = true;
     }
@@ -3450,7 +3598,7 @@ export function mountHud(
   };
 
   const onDocumentPointerDown = (event: MouseEvent): void => {
-    if (!pinnedRelicId) {
+    if (!pinnedRelicId && !pinnedSynergyTag) {
       return;
     }
     if (event.target instanceof Node && relicPanel.contains(event.target)) {
@@ -3458,6 +3606,8 @@ export function mountHud(
     }
     pinnedRelicId = null;
     hoveredRelicId = null;
+    pinnedSynergyTag = null;
+    hoveredSynergyTag = null;
     syncRelicPopover();
   };
 
@@ -3474,12 +3624,23 @@ export function mountHud(
 
     if (
       event.key === 'Escape' &&
-      (pinnedRelicId !== null || hoveredRelicId !== null || inspectedSkillSlot !== null)
+      (pinnedRelicId !== null ||
+        hoveredRelicId !== null ||
+        pinnedSynergyTag !== null ||
+        hoveredSynergyTag !== null ||
+        inspectedSkillSlot !== null)
     ) {
       event.preventDefault();
-      if (pinnedRelicId !== null || hoveredRelicId !== null) {
+      if (
+        pinnedRelicId !== null ||
+        hoveredRelicId !== null ||
+        pinnedSynergyTag !== null ||
+        hoveredSynergyTag !== null
+      ) {
         pinnedRelicId = null;
         hoveredRelicId = null;
+        pinnedSynergyTag = null;
+        hoveredSynergyTag = null;
         syncRelicPopover();
       }
       if (inspectedSkillSlot !== null) {
@@ -4038,6 +4199,9 @@ export function mountHud(
     relicToastDismissBtn.removeEventListener('click', onRelicToastDismissClick);
     relicList.removeEventListener('click', onRelicClick);
     relicList.removeEventListener('mouseover', onRelicPointerOver);
+    synergyStrip.removeEventListener('click', onSynergyClick);
+    synergyStrip.removeEventListener('mouseover', onSynergyPointerOver);
+    synergyStrip.removeEventListener('focusin', onSynergyFocusIn);
     relicPanel.removeEventListener('mouseout', onRelicPanelPointerOut);
     relicList.removeEventListener('focusin', onRelicFocusIn);
     relicPanel.removeEventListener('focusout', onRelicPanelFocusOut);
@@ -4057,9 +4221,15 @@ export function mountHud(
     lastRelicSynergySignature = '';
     synergyStrip.hidden = true;
     synergyStrip.replaceChildren();
+    synergyButtonByTag.clear();
+    currentActiveSynergies = [];
+    relicPanel.classList.remove('nc-relic-panel--has-synergies');
     pinnedRelicId = null;
     hoveredRelicId = null;
     lastRenderedRelicPopoverId = null;
+    pinnedSynergyTag = null;
+    hoveredSynergyTag = null;
+    lastRenderedSynergyPopoverTag = null;
     lastFloorTelemetryRef = undefined;
     lastFloorThemeRef = undefined;
     lastFloorTelemetrySignature = '';

@@ -4722,12 +4722,13 @@ export class ExploreScene extends Phaser.Scene {
     const nextEliteTrialOffer = this.currentVm.eliteTrialOffer ?? null;
     this.eliteTrialModal?.update(modalSuppressed ? null : nextEliteTrialOffer);
     if (this.synergyHudCompatEl !== null) {
+      const synergies = this.currentVm.relicSynergies;
       const hasActiveSynergy =
         !this.isPreview &&
         !modalSuppressed &&
         this.runState?.relicSynergyMode === true &&
-        Array.isArray(this.currentVm.relicSynergies) &&
-        this.currentVm.relicSynergies.some((entry) => entry.activeTier !== null);
+        synergies !== undefined &&
+        synergies.some((entry) => entry.tier === 1 || entry.tier === 2);
       this.synergyHudCompatEl.setAttribute(
         'data-relic-synergy-hud',
         hasActiveSynergy ? 'active' : 'empty',
@@ -8497,6 +8498,9 @@ export class ExploreScene extends Phaser.Scene {
     } else if (this.isPlayerOnUnusedAltar(vm)) {
       this.drawAltarPromptPill(ctx, width);
       hasBottomPromptPill = true;
+    } else if (this.isPlayerOnUnresolvedEliteTrial(vm)) {
+      this.drawEliteTrialPromptPill(ctx, width);
+      hasBottomPromptPill = true;
     }
 
     // Pass E: Nearby visible roamer threat scout pill (memoized per (vm, playerX, playerY, modalOpen), anti-spoiler, HUD-safe)
@@ -8965,6 +8969,25 @@ export class ExploreScene extends Phaser.Scene {
     );
   }
 
+  private isPlayerOnUnresolvedEliteTrial(vm: UiViewModel): boolean {
+    if (
+      vm.phase !== 'explore' ||
+      this.eliteTrialModal?.isOpen() === true ||
+      this.runState === null ||
+      this.runState.eliteTrialMode !== true ||
+      this.hasPendingEliteTrialOffer()
+    ) {
+      return false;
+    }
+    const pos = this.runState.dungeon.playerPos;
+    return (
+      this.runState.dungeon.eliteTrials?.some(
+        (t) =>
+          t != null && !t.resolved && t.pos != null && t.pos.x === pos.x && t.pos.y === pos.y,
+      ) === true
+    );
+  }
+
   private drawEliteTrialLandmark(
     ctx: CanvasRenderingContext2D,
     dungeon: DungeonFloor,
@@ -9258,6 +9281,33 @@ export class ExploreScene extends Phaser.Scene {
     ctx.textBaseline = 'middle';
     drawHaloText(ctx, label, width * 0.5, pillY + pillH * 0.5 + 0.5, accent, 3);
     ctx.restore();
+  }
+
+  private drawEliteTrialPromptPill(ctx: CanvasRenderingContext2D, width: number): void {
+    const label = '❖ 已立于精锐试炼坛旁 · 按 [E] 或 [Enter] 再次迎战';
+    const accent = PALETTE.amberBright;
+
+    ctx.save();
+    try {
+      ctx.font = FONT_MONO_13;
+      const pillW = this.measureFontCeilWidth(ctx, FONT_MONO_13, label) + 30;
+      const pillH = 30;
+      const pillX = Math.round((width - pillW) * 0.5);
+      const pillY = 486 - Math.round(pillH * 0.5);
+
+      traceRoundedRect(ctx, pillX, pillY, pillW, pillH, 4);
+      ctx.fillStyle = ALTAR_PROMPT_PILL_BG;
+      ctx.fill();
+      ctx.strokeStyle = accent;
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      drawHaloText(ctx, label, width * 0.5, pillY + pillH * 0.5 + 0.5, accent, 3);
+    } finally {
+      ctx.restore();
+    }
   }
 
   private drawTrapLandmark(
@@ -11124,9 +11174,10 @@ export class ExploreScene extends Phaser.Scene {
     const pillY = Math.round(pos.y + BATTLE_BACK_SPRITE_SIZE * 0.5 + 8);
 
     ctx.save();
-    ctx.font = FONT_MONO_12;
+    try {
+      ctx.font = FONT_MONO_12;
 
-    if (safeHp <= 0) {
+      if (safeHp <= 0) {
       let deadEntry = this.backFoeDeadPlateCache.get(foe);
       if (
         deadEntry === undefined ||
@@ -11173,7 +11224,6 @@ export class ExploreScene extends Phaser.Scene {
         2,
         pillW - 10,
       );
-      ctx.restore();
       return;
     }
 
@@ -11485,7 +11535,9 @@ export class ExploreScene extends Phaser.Scene {
         cursorX += Math.min(w, maxRemainingW) + tokenGap;
       }
     }
-    ctx.restore();
+    } finally {
+      ctx.restore();
+    }
   }
 
   private drawFixedTurnOrderRail(
