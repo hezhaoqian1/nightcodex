@@ -8454,9 +8454,9 @@ export class ExploreScene extends Phaser.Scene {
           this.pendingBattleStartFeedback = { state, vm, prevBattleView };
         }
       } else if (hasBossStageEvents) {
-        if (state.phase === 'gameover') {
-          this.clearPendingBossCeremonies();
-        }
+        // Cancel any un-fired prior-turn ceremonies and advance stepGen before scheduling this turn's ceremonies.
+        this.clearPendingBossCeremonies();
+        this.bossStageDirector.beginStep();
         let maxFoeHitDelayMs = 0;
         for (const foeUid of this.scratchLastHitDelayMsByUid.keys()) {
           const isPlayerUid = state.party.members.some((m) => m.uid === foeUid);
@@ -8470,11 +8470,17 @@ export class ExploreScene extends Phaser.Scene {
           (maxFoeHitDelayMs > 0 ? maxFoeHitDelayMs : maxStepMotionDelayMs);
         let lastBossInterruptDelayMs = 0;
         let phaseChangedIdx = -1;
+        let hasBossDefeatedEvent = false;
         for (let i = 0; i < state.lastEvents.length; i += 1) {
-          if (state.lastEvents[i]?.type === 'boss_phase_changed') {
+          const evType = state.lastEvents[i]?.type;
+          if (evType === 'boss_phase_changed' && phaseChangedIdx < 0) {
             phaseChangedIdx = i;
-            break;
+          } else if (evType === 'boss_defeated') {
+            hasBossDefeatedEvent = true;
           }
+        }
+        if (phaseChangedIdx >= 0 || hasBossDefeatedEvent) {
+          this.bossStageDirector.clearStalePriorTurnBanners();
         }
         const phaseChangedEv =
           phaseChangedIdx >= 0 ? state.lastEvents[phaseChangedIdx] : undefined;
@@ -8484,6 +8490,7 @@ export class ExploreScene extends Phaser.Scene {
           if (ev === undefined) continue;
           switch (ev.type) {
             case 'boss_phase_changed': {
+              if (state.phase === 'gameover') break;
               const meta = getBossPresentationMeta(ev.archetypeId, ev.toPhase);
               const details: string[] = [];
               if (ev.shieldGained > 0) details.push(`护盾 +${ev.shieldGained}`);
@@ -8640,6 +8647,7 @@ export class ExploreScene extends Phaser.Scene {
               break;
             }
             case 'boss_summoned': {
+              if (state.phase === 'gameover') break;
               const sp = CONTENT_PACK.species.find((s) => s.id === ev.speciesId);
               const resolvedFoes = vm.battle !== null ? resolveBattleUnits(vm.battle).foes : [];
               const summonedEntry = resolvedFoes.find((f) => f.unit.instanceId === ev.summonedUid);
@@ -8675,6 +8683,7 @@ export class ExploreScene extends Phaser.Scene {
               break;
             }
             case 'boss_element_shifted': {
+              if (state.phase === 'gameover') break;
               const shiftDelayMs = Math.max(
                 resolveBossCeremonyDelayMs(ev.bossUid),
                 lastBossInterruptDelayMs,
