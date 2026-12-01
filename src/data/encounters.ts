@@ -1893,4 +1893,274 @@ export const ENCOUNTERS: readonly EncounterDef[] = [
     allowEvade: true,
     rewardRelicChoices: 0,
   },
+
+  // =========================================================================
+  // Batch 7C 扩编遭遇（+18 组 → 144 遭遇总计：聚光全部 12 只 Batch 7A 新兽跨族实遇）
+  // 零改动 slice(0, 126) / 零新增 F1 遭遇 / 零新增 F3 首领 / 零新增 F5 精锐与首领
+  // 48 只经典夜兽 100% 零跨层栖息漂移；12 只 Batch 7A 新兽补齐 F2–F5 自然多层栖息（4 稀有均达 3~4 组）
+  // 严格遵循 R10/R23/R24/R29/R30 单调曲线与 R14/R15 奖励撤退契约，144/144 全局唯一双敌配对且 100% 实机可达
+  // =========================================================================
+  // Floor 2 (7C): +4 single-floor normals（全部 4 只 Batch 7A 罕见兽跨族入驻 2 层）
+  {
+    id: 'enc_f2_brick_string',
+    name: '青砖断弦',
+    floorMin: 2,
+    floorMax: 2,
+    kind: 'normal',
+    weight: 8,
+    enemies: [
+      { speciesId: 'corrode_brick', row: 'front', levelScale: 0.5, extraShield: 2 },
+      { speciesId: 'echo_string', row: 'back', levelScale: 0.43 },
+    ],
+    allowEvade: true,
+    rewardRelicChoices: 1,
+  },
+  {
+    id: 'enc_f2_script_incense',
+    name: '古篆浮香',
+    floorMin: 2,
+    floorMax: 2,
+    kind: 'normal',
+    weight: 8,
+    enemies: [
+      { speciesId: 'seal_script', row: 'front', levelScale: 0.5 },
+      { speciesId: 'ember_incense', row: 'back', levelScale: 0.43 },
+    ],
+    allowEvade: true,
+    rewardRelicChoices: 1,
+  },
+  {
+    id: 'enc_f2_cymbal_phosphor',
+    name: '寒钹磷火',
+    floorMin: 2,
+    floorMax: 2,
+    kind: 'normal',
+    weight: 8,
+    enemies: [
+      { speciesId: 'echo_cymbal', row: 'front', levelScale: 0.5, extraShield: 4 },
+      { speciesId: 'ember_phosphor', row: 'back', levelScale: 0.43 },
+    ],
+    allowEvade: true,
+    rewardRelicChoices: 1,
+  },
+  {
+    id: 'enc_f2_loam_peach',
+    name: '腐冢桃符',
+    floorMin: 2,
+    floorMax: 2,
+    kind: 'normal',
+    weight: 8,
+    enemies: [
+      { speciesId: 'corrode_loam', row: 'front', levelScale: 0.5, extraShield: 2 },
+      { speciesId: 'seal_peach', row: 'back', levelScale: 0.43 },
+    ],
+    allowEvade: true,
+    rewardRelicChoices: 1,
+  },
+
+  // Floor 2..3 (7C): +4 bridging normals（全部 4 只 Batch 7A 普通兽跨族衔接 F2–F3）
+  {
+    id: 'enc_f23_soot_wax',
+    name: '暗烟朱蜡',
+    floorMin: 2,
+    floorMax: 3,
+    kind: 'normal',
+    weight: 8,
+    enemies: [
+      { speciesId: 'corrode_soot', row: 'front', levelScale: 0.5, extraShield: 4 },
+      { speciesId: 'seal_wax', row: 'back', levelScale: 0.43 },
+    ],
+    allowEvade: true,
+    rewardRelicChoices: 1,
+  },
+  {
+    id: 'enc_f23_forge_needle',
+    name: '古铸银针',
+    floorMin: 2,
+    floorMax: 3,
+    kind: 'normal',
+    weight: 8,
+    enemies: [
+      { speciesId: 'ember_forge', row: 'front', levelScale: 0.5, extraShield: 4 },
+      { speciesId: 'corrode_needle', row: 'back', levelScale: 0.43 },
+    ],
+    allowEvade: true,
+    rewardRelicChoices: 1,
+  },
+  {
+    id: 'enc_f23_mulberry_soot',
+    name: '枯桑焦烟',
+    floorMin: 2,
+    floorMax: 3,
+    kind: 'normal',
+    weight: 8,
+    enemies: [
+      { speciesId: 'ember_mulberry', row: 'front', levelScale: 0.5, extraShield: 2 },
+      { speciesId: 'corrode_soot', row: 'back', levelScale: 0.43 },
+    ],
+    allowEvade: true,
+    rewardRelicChoices: 1,
+  },
+  {
+    id: 'enc_f23_soot_conch',
+    name: '焦烟法螺',
+    floorMin: 2,
+    floorMax: 3,
+    kind: 'normal',
+    weight: 8,
+    enemies: [
+      { speciesId: 'corrode_soot', row: 'front', levelScale: 0.5, extraShield: 2 },
+      { speciesId: 'echo_conch', row: 'back', levelScale: 0.43 },
+    ],
+    allowEvade: true,
+    rewardRelicChoices: 1,
+  },
+
+  // Floor 3 (7C): +2 single-floor normals + 1 double-rare F3 elite（坛烬/琴鸣/潭蚀入驻 3 层，ZERO new F3 bosses）
+  {
+    id: 'enc_f3_altar_peach',
+    name: '古坛桃符',
+    floorMin: 3,
+    floorMax: 3,
+    kind: 'normal',
+    weight: 8,
+    enemies: [
+      { speciesId: 'ember_altar', row: 'front', levelScale: 0.51, extraShield: 2 },
+      { speciesId: 'seal_peach', row: 'back', levelScale: 0.44 },
+    ],
+    allowEvade: true,
+    rewardRelicChoices: 1,
+  },
+  {
+    id: 'enc_f3_rust_zither',
+    name: '锈甲焦琴',
+    floorMin: 3,
+    floorMax: 3,
+    kind: 'normal',
+    weight: 8,
+    enemies: [
+      { speciesId: 'corrode_rust', row: 'front', levelScale: 0.51, extraShield: 2 },
+      { speciesId: 'echo_zither', row: 'back', levelScale: 0.44 },
+    ],
+    allowEvade: true,
+    rewardRelicChoices: 1,
+  },
+  {
+    id: 'enc_f3_elite_altar_tarn',
+    name: '焦坛墨潭',
+    floorMin: 3,
+    floorMax: 3,
+    kind: 'elite',
+    weight: 14,
+    enemies: [
+      { speciesId: 'ember_altar', row: 'front', levelScale: 0.58, extraShield: 6 },
+      { speciesId: 'corrode_tarn', row: 'back', levelScale: 0.5 },
+    ],
+    allowEvade: true,
+    rewardRelicChoices: 2,
+  },
+
+  // Floor 3..4 (7C): +4 bridging normals（凿印/潭蚀/砖蚀/香烬跨族衔接 F3–F4）
+  {
+    id: 'enc_f34_gouge_tide',
+    name: '铜凿暗汐',
+    floorMin: 3,
+    floorMax: 4,
+    kind: 'normal',
+    weight: 8,
+    enemies: [
+      { speciesId: 'seal_gouge', row: 'front', levelScale: 0.52, extraShield: 4 },
+      { speciesId: 'echo_tide', row: 'back', levelScale: 0.45 },
+    ],
+    allowEvade: true,
+    rewardRelicChoices: 1,
+  },
+  {
+    id: 'enc_f34_shrine_tarn',
+    name: '灰龛墨潭',
+    floorMin: 3,
+    floorMax: 4,
+    kind: 'normal',
+    weight: 8,
+    enemies: [
+      { speciesId: 'ember_shrine', row: 'front', levelScale: 0.52, extraShield: 2 },
+      { speciesId: 'corrode_tarn', row: 'back', levelScale: 0.45 },
+    ],
+    allowEvade: true,
+    rewardRelicChoices: 1,
+  },
+  {
+    id: 'enc_f34_brick_jade',
+    name: '青砖玉印',
+    floorMin: 3,
+    floorMax: 4,
+    kind: 'normal',
+    weight: 8,
+    enemies: [
+      { speciesId: 'corrode_brick', row: 'front', levelScale: 0.52, extraShield: 4 },
+      { speciesId: 'seal_jade', row: 'back', levelScale: 0.45 },
+    ],
+    allowEvade: true,
+    rewardRelicChoices: 1,
+  },
+  {
+    id: 'enc_f34_mirror_incense',
+    name: '水鉴焚香',
+    floorMin: 3,
+    floorMax: 4,
+    kind: 'normal',
+    weight: 8,
+    enemies: [
+      { speciesId: 'seal_mirror', row: 'front', levelScale: 0.52, extraShield: 2 },
+      { speciesId: 'ember_incense', row: 'back', levelScale: 0.45 },
+    ],
+    allowEvade: true,
+    rewardRelicChoices: 1,
+  },
+
+  // Floor 4 (7C): +1 F4 elite（Batch 7A 稀有+罕见双新兽精锐，单稀有主槽不抬升 4 层精锐 LCM，有效气血 130 <= 148 < F5 守关 166）
+  {
+    id: 'enc_f4_elite_gouge_cymbal',
+    name: '铜凿寒钹',
+    floorMin: 4,
+    floorMax: 4,
+    kind: 'elite',
+    weight: 20,
+    enemies: [
+      { speciesId: 'seal_gouge', row: 'front', levelScale: 0.58, extraShield: 2 },
+      { speciesId: 'echo_cymbal', row: 'back', levelScale: 0.5 },
+    ],
+    allowEvade: true,
+    rewardRelicChoices: 2,
+  },
+
+  // Floor 4..5 (7C): +2 bridging normals（坛烬/琴鸣跨族衔接 F4–F5，零新增 F5 精锐与首领）
+  {
+    id: 'enc_f45_altar_jade',
+    name: '古坛青圭',
+    floorMin: 4,
+    floorMax: 5,
+    kind: 'normal',
+    weight: 8,
+    enemies: [
+      { speciesId: 'ember_altar', row: 'front', levelScale: 0.54 },
+      { speciesId: 'seal_jade', row: 'back', levelScale: 0.46 },
+    ],
+    allowEvade: true,
+    rewardRelicChoices: 0,
+  },
+  {
+    id: 'enc_f45_edict_zither',
+    name: '玄敕焦桐',
+    floorMin: 4,
+    floorMax: 5,
+    kind: 'normal',
+    weight: 8,
+    enemies: [
+      { speciesId: 'seal_edict', row: 'front', levelScale: 0.54 },
+      { speciesId: 'echo_zither', row: 'back', levelScale: 0.46 },
+    ],
+    allowEvade: true,
+    rewardRelicChoices: 0,
+  },
 ];

@@ -67,7 +67,7 @@ describe('CodexDataset static validation', () => {
     expect(result.summary.skillCount).toBe(156);
     expect(result.summary.relicCount).toBe(96);
     expect(result.summary.affixCount).toBe(96);
-    expect(result.summary.encounterCount).toBe(126);
+    expect(result.summary.encounterCount).toBe(144);
     expect(result.summary.maxFloor).toBe(5);
   });
 
@@ -2664,7 +2664,7 @@ describe('CodexDataset static validation', () => {
   it('enforces Batch 7A 72-species / 156-skill / +6 showcase encounter balance distribution, 72x72 zero dominance, zero prefix/affix collisions, zero skill clones, and F2-F5 showcase encounter invariants', () => {
     expect(CODEX_DATASET.species).toHaveLength(72);
     expect(CODEX_DATASET.skills).toHaveLength(156);
-    expect(CODEX_DATASET.encounters).toHaveLength(126);
+    expect(CODEX_DATASET.encounters).toHaveLength(144);
 
     const batch7aSpecies = CODEX_DATASET.species.slice(60, 72);
     const batch7aSkills = CODEX_DATASET.skills.slice(132, 156);
@@ -2796,7 +2796,7 @@ describe('CodexDataset static validation', () => {
   // Batch 6C Encounters Expansion (108 -> 126, +18 F2-F5) Guardrails
   // =========================================================================
   it('enforces Batch 6C 126-encounter R10/R23/R24 monotonic scale, R14/R15 contracts, 126/126 unique pairs/names, zero classic-48 habitat drift, and multi-encounter 6A coverage', () => {
-    expect(CODEX_DATASET.encounters).toHaveLength(126);
+    expect(CODEX_DATASET.encounters.length).toBeGreaterThanOrEqual(126);
 
     const batch6c = CODEX_DATASET.encounters.slice(108, 126);
     expect(batch6c).toHaveLength(18);
@@ -2921,6 +2921,149 @@ describe('CodexDataset static validation', () => {
       expect(count, `Batch 6A species ${sp.id} must appear in >= 2 encounters`).toBeGreaterThanOrEqual(2);
       if (sp.rarity === 'rare') {
         expect(count, `Batch 6A Rare species ${sp.id} must appear in >= 3 encounters`).toBeGreaterThanOrEqual(3);
+      }
+    }
+  });
+
+  // =========================================================================
+  // Batch 7C Encounters Expansion (126 -> 144, +18 F2-F5 spotlighting Batch 7A) Guardrails
+  // =========================================================================
+  it('enforces Batch 7C 144-encounter R10/R23/R24/R29/R30 monotonic scale, weight>=8, R14/R15 contracts, EHP<=148, 144/144 unique pairs/names, zero classic-48 habitat drift, and multi-encounter 7A coverage', () => {
+    expect(CODEX_DATASET.encounters).toHaveLength(144);
+
+    const batch7c = CODEX_DATASET.encounters.slice(126, 144);
+    expect(batch7c).toHaveLength(18);
+
+    // 1. ZERO new Floor 1 encounters, ZERO new Floor 3 bosses, ZERO new Floor 5 elites/bosses
+    expect(batch7c.filter((e) => e.floorMin === 1)).toEqual([]);
+    expect(batch7c.filter((e) => e.kind === 'boss')).toEqual([]);
+    expect(batch7c.filter((e) => e.kind === 'elite' && e.floorMax >= 5)).toEqual([]);
+    expect(CODEX_DATASET.encounters.filter((e) => e.floorMin === 1)).toHaveLength(11);
+    expect(CODEX_DATASET.encounters.filter((e) => e.kind === 'boss')).toHaveLength(3);
+    expect(CODEX_DATASET.encounters.filter((e) => e.floorMin === 5 && e.kind === 'elite')).toHaveLength(2);
+
+    // 2. R10/R23/R24/R29/R30 monotonic scaling, weight >= 8, extraShield caps, EHP <= 148, reward/evade contracts, and poetic 4-char Chinese names
+    const expectedNormalScale: Readonly<Record<string, readonly [number, number]>> = {
+      '2..2': [0.5, 0.43],
+      '2..3': [0.5, 0.43],
+      '3..3': [0.51, 0.44],
+      '3..4': [0.52, 0.45],
+      '4..4': [0.53, 0.46],
+      '4..5': [0.54, 0.46],
+      '5..5': [0.54, 0.46],
+    };
+    const fourCharRe = /^[\u4e00-\u9fff]{4}$/;
+    const slangRe = /(拉满|面板|[0-9一二三四五]费|大招|开大|收编|刮痧|奶起全队|暴毙|脆皮|平砍|秒杀|人权卡|逃课|破防|真伤)/;
+    const speciesById = new Map(CODEX_DATASET.species.map((s) => [s.id, s]));
+    const calcEncLiveEhp = (enc: (typeof CODEX_DATASET.encounters)[number]): number =>
+      enc.enemies.reduce((sum, slot) => {
+        const sp = speciesById.get(slot.speciesId)!;
+        const hp = Math.max(1, Math.round(sp.stats.hp * slot.levelScale));
+        const baseSh = Math.round((sp.startingShield ?? 0) * slot.levelScale);
+        return sum + hp + baseSh + (slot.extraShield ?? 0);
+      }, 0);
+
+    for (const enc of batch7c) {
+      expect(enc.weight, `${enc.id} weight must be >= 8`).toBeGreaterThanOrEqual(8);
+      expect(enc.name, `${enc.id} (${enc.name}) must be a poetic 4-char Chinese name`).toMatch(fourCharRe);
+      expect(findForbiddenTerm(enc.name), `${enc.id} forbidden term`).toBeNull();
+      expect(slangRe.test(enc.name), `${enc.id} modern slang`).toBe(false);
+      expect(enc.enemies).toHaveLength(2);
+      const front = enc.enemies[0]!;
+      const back = enc.enemies[1]!;
+      expect(front.row).toBe('front');
+      expect(back.row).toBe('back');
+      expect(front.speciesId).not.toBe(back.speciesId);
+
+      if (enc.kind === 'elite') {
+        expect(enc.floorMin).toBe(enc.floorMax);
+        expect(enc.floorMin === 3 || enc.floorMin === 4).toBe(true);
+        if (enc.floorMin === 3) {
+          expect(front.levelScale).toBe(0.58);
+          expect(back.levelScale).toBe(0.5);
+          expect(front.extraShield ?? 0).toBeLessThanOrEqual(12);
+        } else {
+          expect(front.levelScale).toBeGreaterThanOrEqual(0.58);
+          expect(front.levelScale).toBeLessThanOrEqual(0.59);
+          expect(back.levelScale).toBeGreaterThanOrEqual(0.49);
+          expect(back.levelScale).toBeLessThanOrEqual(0.51);
+          expect(front.extraShield ?? 0).toBeLessThanOrEqual(12);
+          expect(calcEncLiveEhp(enc), `Batch 7C F4 elite ${enc.id} EHP must be <= 148`).toBeLessThanOrEqual(148);
+        }
+        expect(back.extraShield ?? 0).toBe(0);
+        expect(enc.allowEvade).toBe(true);
+        expect(enc.rewardRelicChoices).toBe(2);
+      } else {
+        expect(enc.kind).toBe('normal');
+        const span = `${String(enc.floorMin)}..${String(enc.floorMax)}`;
+        const expected = expectedNormalScale[span];
+        expect(expected, `${enc.id} span ${span}`).toBeDefined();
+        if (expected !== undefined) {
+          expect(front.levelScale, `${enc.id} front scale`).toBe(expected[0]);
+          expect(back.levelScale, `${enc.id} back scale`).toBe(expected[1]);
+        }
+        expect(front.extraShield ?? 0, `${enc.id} front extraShield <= 4`).toBeLessThanOrEqual(4);
+        expect(back.extraShield ?? 0, `${enc.id} back extraShield === 0`).toBe(0);
+        if (enc.floorMin <= 3 && enc.floorMax >= 2) {
+          expect(enc.rewardRelicChoices, `${enc.id} F2/F3 normal must drop >= 1 relic choice`).toBeGreaterThanOrEqual(1);
+        }
+        if (enc.floorMin <= 4) {
+          expect(enc.allowEvade, `${enc.id} F2..F4 normal must allow evade`).toBe(true);
+        }
+        if (enc.floorMin === 5) {
+          expect(enc.allowEvade, `${enc.id} pure F5 normal must disallow evade`).toBe(false);
+        }
+        if (enc.floorMax === 5) {
+          expect(enc.rewardRelicChoices, `${enc.id} covering F5 must drop 0 relics`).toBe(0);
+        }
+      }
+    }
+
+    // 3. 144/144 globally unique encounter names & unordered enemy pairs
+    const seenNames = new Set<string>();
+    const dupNames: string[] = [];
+    const seenPairs = new Map<string, string>();
+    const dupPairs: string[] = [];
+    for (const enc of CODEX_DATASET.encounters) {
+      if (seenNames.has(enc.name)) dupNames.push(`${enc.id}(${enc.name})`);
+      else seenNames.add(enc.name);
+      const pairKey = enc.enemies.map((s) => s.speciesId).slice().sort().join('+');
+      const prev = seenPairs.get(pairKey);
+      if (prev !== undefined) dupPairs.push(`${prev} == ${enc.id} (${pairKey})`);
+      else seenPairs.set(pairKey, enc.id);
+    }
+    expect(dupNames, 'All 144 encounters must have globally unique names').toEqual([]);
+    expect(dupPairs, 'All 144 encounters must have globally unique unordered pairs').toEqual([]);
+
+    // 4. 100% ZERO habitat drift for ALL 48 classic species (slice 0..48) across Floors 1..5
+    const classicSpeciesSet = new Set(CODEX_DATASET.species.slice(0, 48).map((s) => s.id));
+    const classicBaseFloors = new Map<string, Set<number>>();
+    for (const enc of CODEX_DATASET.encounters.slice(0, 126)) {
+      for (const slot of enc.enemies) {
+        if (!classicSpeciesSet.has(slot.speciesId)) continue;
+        const set = classicBaseFloors.get(slot.speciesId) ?? new Set<number>();
+        for (let f = enc.floorMin; f <= enc.floorMax; f += 1) set.add(f);
+        classicBaseFloors.set(slot.speciesId, set);
+      }
+    }
+    const classicHabitatDrift: string[] = [];
+    for (const enc of batch7c) {
+      for (let f = enc.floorMin; f <= enc.floorMax; f += 1) {
+        for (const slot of enc.enemies) {
+          if (classicSpeciesSet.has(slot.speciesId) && !classicBaseFloors.get(slot.speciesId)?.has(f)) {
+            classicHabitatDrift.push(`${enc.id}: ${slot.speciesId} on F${String(f)}`);
+          }
+        }
+      }
+    }
+    expect(classicHabitatDrift, 'Batch 7C must cause ZERO habitat drift across all 48 classic species').toEqual([]);
+
+    // 5. All 12 Batch 7A species (slice 60..72) appear in >= 2 encounters each, and all 4 Batch 7A Uncommons & Rares in >= 3
+    for (const sp of CODEX_DATASET.species.slice(60, 72)) {
+      const count = CODEX_DATASET.encounters.filter((e) => e.enemies.some((slot) => slot.speciesId === sp.id)).length;
+      expect(count, `Batch 7A species ${sp.id} must appear in >= 2 encounters`).toBeGreaterThanOrEqual(2);
+      if (sp.rarity === 'uncommon' || sp.rarity === 'rare') {
+        expect(count, `Batch 7A ${sp.rarity} species ${sp.id} must appear in >= 3 encounters`).toBeGreaterThanOrEqual(3);
       }
     }
   });
