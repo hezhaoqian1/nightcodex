@@ -97,6 +97,7 @@ export interface ShadowRunModeOptions {
   readonly relicSynergyMode?: boolean;
   readonly eliteTrialMode?: boolean;
   readonly altarMode?: boolean;
+  readonly secretRoomMode?: boolean;
 }
 
 const MODE_QUERY_KEYS: ReadonlyArray<readonly [BrowserMatureModeKey, string]> = [
@@ -118,7 +119,7 @@ const MODE_QUERY_KEYS: ReadonlyArray<readonly [BrowserMatureModeKey, string]> = 
  */
 export function serializeBrowserRunModeQuery(
   flags: BrowserRunModeFlags,
-  extra?: { readonly altarMode?: boolean },
+  extra?: { readonly altarMode?: boolean; readonly secretRoomMode?: boolean },
 ): string {
   const parts: string[] = [];
   if (flags.legacy) {
@@ -133,6 +134,9 @@ export function serializeBrowserRunModeQuery(
   }
   if (extra?.altarMode === true) {
     parts.push('altar=1');
+  }
+  if (extra?.secretRoomMode === true) {
+    parts.push('secretRoom=1');
   }
   return parts.join('&');
 }
@@ -182,6 +186,7 @@ export function createShadowRun(
     rollStarterAffixes: true,
     ...modePatch,
     ...(options?.altarMode === true ? { altarMode: true } : {}),
+    ...(options?.secretRoomMode === true ? { secretRoomMode: true } : {}),
   });
 }
 
@@ -201,6 +206,7 @@ export function createShadowRunFromMeta(
     rollStarterAffixes: true,
     ...modePatch,
     ...(options?.altarMode === true ? { altarMode: true } : {}),
+    ...(options?.secretRoomMode === true ? { secretRoomMode: true } : {}),
   });
   return createRun(seed, loadout);
 }
@@ -2925,6 +2931,82 @@ export function decideExploreAction(
     }
   }
 
+  // 6b2. Secret Rooms (`?secretRoom=1` / `secretRoomMode: true`): free relics/heals/hostility relief;
+  // claim revealed rooms first, otherwise approach an adjacent walkable tile and bump the cracked wall.
+  if (
+    state.secretRoomMode === true &&
+    !(dungeon.stairsUnlocked && state.floor === state.maxFloors)
+  ) {
+    const unclaimedSecrets = (dungeon.secretRooms ?? []).filter((sr) => !sr.claimed);
+    const revealedSecrets = unclaimedSecrets.filter((sr) => sr.revealed);
+    if (revealedSecrets.length > 0) {
+      const onSecret = revealedSecrets.some((sr) => sr.pos.x === pos.x && sr.pos.y === pos.y);
+      if (onSecret) {
+        return {
+          keys: ['Enter'],
+          simInput: { type: 'interact' },
+          reason: 'interact_secret_room',
+        };
+      }
+      const claimTargets = new Set(revealedSecrets.map((sr) => pointKey(sr.pos)));
+      const path = cautiousOnFloor1
+        ? bfsPath(dungeon, pos, claimTargets, true)
+        : smartPath(claimTargets);
+      if (path !== null && path.length > 0 && path.length <= 28) {
+        return moveStepFromPath(path, 'seek_secret_room_claim');
+      }
+    }
+
+    const unrevealedSecrets = unclaimedSecrets.filter((sr) => {
+      if (sr.revealed) return false;
+      const wx = sr.crackedWallPos.x;
+      const wy = sr.crackedWallPos.y;
+      return (
+        wx >= 0 &&
+        wy >= 0 &&
+        wx < dungeon.width &&
+        wy < dungeon.height &&
+        dungeon.tiles[wy * dungeon.width + wx] === 'wall'
+      );
+    });
+    if (unrevealedSecrets.length > 0) {
+      for (const sr of unrevealedSecrets) {
+        for (const dir of DIRECTIONS) {
+          const vec = DIR_VEC[dir];
+          if (
+            pos.x + vec.dx === sr.crackedWallPos.x &&
+            pos.y + vec.dy === sr.crackedWallPos.y
+          ) {
+            return {
+              keys: [DIR_TO_KEY[dir]],
+              simInput: { type: 'move', dir },
+              reason: 'reveal_secret_room',
+            };
+          }
+        }
+      }
+      const wallApproachTargets = new Set<string>();
+      for (const sr of unrevealedSecrets) {
+        for (const dir of DIRECTIONS) {
+          const vec = DIR_VEC[dir];
+          const nx = sr.crackedWallPos.x + vec.dx;
+          const ny = sr.crackedWallPos.y + vec.dy;
+          if (isWalkable(dungeon, nx, ny)) {
+            wallApproachTargets.add(`${nx},${ny}`);
+          }
+        }
+      }
+      if (wallApproachTargets.size > 0) {
+        const path = cautiousOnFloor1
+          ? bfsPath(dungeon, pos, wallApproachTargets, true)
+          : smartPath(wallApproachTargets);
+        if (path !== null && path.length > 0 && path.length <= 24) {
+          return moveStepFromPath(path, 'seek_secret_room_wall');
+        }
+      }
+    }
+  }
+
   // 6c. Unused blood-pact altars when altarMode is active (seek/interact ONLY when acceptable -> ZERO leave loop)
   if (state.altarMode === true) {
     const acceptableAltars = (dungeon.altars ?? []).filter(
@@ -3105,7 +3187,12 @@ export function findFloor1WalkCorridor(initialState: RunState): WalkCorridorPlan
         next.pendingVaultId != null ||
         next.pendingAltarId != null ||
         next.pendingEliteTrialId != null ||
-        next.lastEvents.some((ev) => ev.type === 'trap_triggered')
+        next.lastEvents.some(
+          (ev) =>
+            ev.type === 'trap_triggered' ||
+            ev.type === 'secret_room_revealed' ||
+            ev.type === 'secret_room_claimed',
+        )
       ) {
         return { ok: false, state: cur, movedCount };
       }
@@ -3145,7 +3232,12 @@ export function findFloor1WalkCorridor(initialState: RunState): WalkCorridorPlan
           next.pendingVaultId != null ||
           next.pendingAltarId != null ||
           next.pendingEliteTrialId != null ||
-          next.lastEvents.some((ev) => ev.type === 'trap_triggered');
+          next.lastEvents.some(
+            (ev) =>
+              ev.type === 'trap_triggered' ||
+              ev.type === 'secret_room_revealed' ||
+              ev.type === 'secret_room_claimed',
+          );
         if (triggeredHazard) {
           overshootHazard = true;
           break;
@@ -3595,6 +3687,35 @@ export function verifyDomMatchesShadow(
             if (dom.floorTelemetryEliteTrialCount !== expectedEliteTrials) {
               errors.push(
                 `${prefix}floor telemetry elite trial count mismatch: DOM=${String(dom.floorTelemetryEliteTrialCount)} vs shadow=${expectedEliteTrials}`,
+              );
+            }
+          }
+          if (dom.floorTelemetrySecretRoomCount !== undefined) {
+            let expectedSecretRooms = 0;
+            if (shadow.secretRoomMode === true) {
+              const visible = shadow.dungeon.visible;
+              for (const sr of shadow.dungeon.secretRooms ?? []) {
+                if (sr.claimed) {
+                  continue;
+                }
+                const anchor = sr.revealed ? sr.pos : sr.crackedWallPos;
+                const idx = anchor.y * width + anchor.x;
+                const known =
+                  Number.isInteger(anchor.x) &&
+                  Number.isInteger(anchor.y) &&
+                  anchor.x >= 0 &&
+                  anchor.y >= 0 &&
+                  anchor.x < width &&
+                  anchor.y < height &&
+                  (explored[idx] === true || visible[idx] === true);
+                if (known) {
+                  expectedSecretRooms += 1;
+                }
+              }
+            }
+            if (dom.floorTelemetrySecretRoomCount !== expectedSecretRooms) {
+              errors.push(
+                `${prefix}floor telemetry secret room count mismatch: DOM=${String(dom.floorTelemetrySecretRoomCount)} vs shadow=${expectedSecretRooms}`,
               );
             }
           }
