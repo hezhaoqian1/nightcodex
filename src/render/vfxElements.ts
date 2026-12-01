@@ -14,7 +14,7 @@
  *   and no pure white or pure black hex literals.
  * - Metal stays strictly razor-angular (0 `bezierCurveTo` calls across all 4 phases).
  * - Full `reducedMotion` & `reducedStimulus` suppression (0 time-varying rotations/flickers,
- *   fill alpha <= 0.25 in `reducedMotion`, 0.35x ivory glow in `reducedStimulus`).
+ *   fill alpha <= 0.25 & 0% ivory glow in `reducedMotion`, 0.35x ivory glow in `reducedStimulus`).
  * - Safe on minimal Canvas2D mocks lacking `ellipse`, `quadraticCurveTo`, or `bezierCurveTo`.
  */
 
@@ -32,7 +32,7 @@ export const WARM_IVORY_GLOW = '#FFF6DF';
 registerAlphaTableHex(WARM_IVORY_GLOW);
 
 export const REDUCED_STIMULUS_IVORY_FACTOR = 0.35;
-const REDUCED_STIMULUS_MOTION_SPEED = 0.35;
+const REDUCED_STIMULUS_MOTION_SPEED = 0;
 const REDUCED_STIMULUS_FILL_FACTOR = 0.72;
 const RESIDUE_ONSET_DELAY_MS = 55;
 
@@ -58,6 +58,7 @@ export interface ElementalEffectView {
   readonly skillTier?: SkillVisualTier;
   readonly isDetonate?: boolean;
   readonly isBackRow?: boolean;
+  readonly suppressCoreFlare?: boolean;
 }
 
 const OPTS_NORMAL: ElementalDrawOptions = Object.freeze({
@@ -185,13 +186,10 @@ export function targetRowScale(pos: Point2D): number {
 }
 
 export function resolveIvoryAlpha(baseAlpha: number, opts: ElementalDrawOptions): number {
-  if (!Number.isFinite(baseAlpha) || baseAlpha <= 0) {
+  if (!Number.isFinite(baseAlpha) || baseAlpha <= 0 || opts.reducedMotion) {
     return 0;
   }
   const safeAlpha = clamp(baseAlpha, 0, 1);
-  if (opts.reducedMotion) {
-    return Math.min(0.22, safeAlpha * 0.25);
-  }
   return opts.reducedStimulus ? safeAlpha * REDUCED_STIMULUS_IVORY_FACTOR : safeAlpha;
 }
 
@@ -1261,17 +1259,20 @@ export function drawWaterStrike(
   ctx.lineWidth = 1.6;
   ctx.stroke();
 
-  ctx.beginPath();
-  ctx.moveTo(-span * 0.86, 5 * sBaseClamp);
-  if (hasQuad) {
-    ctx.quadraticCurveTo(-span * 0.08, -archH + 3, span * 0.92, -10 * sBaseClamp);
-  } else {
-    ctx.lineTo(span * 0.92, -10 * sBaseClamp);
+  const foamAlpha = resolveIvoryAlpha(safeAlpha * 0.86, opts);
+  if (foamAlpha > 0.005) {
+    ctx.beginPath();
+    ctx.moveTo(-span * 0.86, 5 * sBaseClamp);
+    if (hasQuad) {
+      ctx.quadraticCurveTo(-span * 0.08, -archH + 3, span * 0.92, -10 * sBaseClamp);
+    } else {
+      ctx.lineTo(span * 0.92, -10 * sBaseClamp);
+    }
+    ctx.strokeStyle = withAlpha(WARM_IVORY_GLOW, foamAlpha);
+    ctx.lineWidth = Math.max(1.2, 2.6 * sClamp * (1 - safeT * 0.38));
+    ctx.lineCap = 'round';
+    ctx.stroke();
   }
-  ctx.strokeStyle = withAlpha(WARM_IVORY_GLOW, resolveIvoryAlpha(safeAlpha * 0.86, opts));
-  ctx.lineWidth = Math.max(1.2, 2.6 * sClamp * (1 - safeT * 0.38));
-  ctx.lineCap = 'round';
-  ctx.stroke();
 
   ctx.beginPath();
   ctx.moveTo(-span * 0.68, 16 * sBaseClamp);
@@ -1300,9 +1301,12 @@ export function drawWaterStrike(
     ctx.closePath();
     ctx.fillStyle = withAlpha(PALETTE.jadeBright, safeAlpha * (rm ? 0.18 : 0.4 * fillMul));
     ctx.fill();
-    ctx.strokeStyle = withAlpha(WARM_IVORY_GLOW, resolveIvoryAlpha(safeAlpha * 0.82, opts));
-    ctx.lineWidth = Math.max(1.1, 2.0 * sClamp * (1 - safeT * 0.35));
-    ctx.stroke();
+    const ultFoamAlpha = resolveIvoryAlpha(safeAlpha * 0.82, opts);
+    if (ultFoamAlpha > 0.005) {
+      ctx.strokeStyle = withAlpha(WARM_IVORY_GLOW, ultFoamAlpha);
+      ctx.lineWidth = Math.max(1.1, 2.0 * sClamp * (1 - safeT * 0.35));
+      ctx.stroke();
+    }
   }
 
   const dropCount = isUltimate ? 4 : effect.skillTier === 'heavy' ? 3 : 2;
@@ -1454,6 +1458,8 @@ export function drawMetalStrike(
     (6.2 + 2.0 * (1 - (rm ? 0.45 : safeT))) * sClamp * (1 - (rm ? 0.2 : safeT * 0.42));
 
   // 1. Twin (or triple on ultimate) razor-sharp metallic cross-slash sword beams (pure angular polygons, 0 beziers!)
+  const suppressFlare = effect.suppressCoreFlare === true;
+  const coreFlareMul = suppressFlare ? 0.22 : 1;
   const slashOffsets = isUltimate ? METAL_SLASH_OFFSETS_ULT : METAL_SLASH_OFFSETS_STD;
   for (let i = 0; i < slashOffsets.length; i++) {
     const ang = angle + (slashOffsets[i] ?? 0);
@@ -1475,13 +1481,16 @@ export function drawMetalStrike(
     ctx.lineWidth = 1.6;
     ctx.stroke();
 
-    ctx.beginPath();
-    ctx.moveTo(-bladeLen * 0.94, 0);
-    ctx.lineTo(bladeLen * 0.94, 0);
-    ctx.strokeStyle = withAlpha(WARM_IVORY_GLOW, resolveIvoryAlpha(safeAlpha * 0.92, opts));
-    ctx.lineWidth = Math.max(1.1, (effect.isHeavy ? 2.8 : 2.0) * (1 - safeT * 0.4));
-    ctx.lineCap = 'butt';
-    ctx.stroke();
+    const coreStrokeAlpha = resolveIvoryAlpha(safeAlpha * 0.92 * coreFlareMul, opts);
+    if (coreStrokeAlpha > 0.005) {
+      ctx.beginPath();
+      ctx.moveTo(-bladeLen * 0.94, 0);
+      ctx.lineTo(bladeLen * 0.94, 0);
+      ctx.strokeStyle = withAlpha(WARM_IVORY_GLOW, coreStrokeAlpha);
+      ctx.lineWidth = Math.max(1.1, (effect.isHeavy ? 2.8 : 2.0) * (1 - safeT * 0.4));
+      ctx.lineCap = 'butt';
+      ctx.stroke();
+    }
 
     const offsetY = (i % 2 === 0 ? -1 : 1) * (11 + 7 * safeE) * sClamp;
     ctx.beginPath();
@@ -1492,25 +1501,31 @@ export function drawMetalStrike(
     ctx.stroke();
 
     if (effect.skillTier === 'heavy' || isUltimate) {
-      const outerY = offsetY * 1.45;
-      ctx.beginPath();
-      ctx.moveTo(-bladeLen * 0.36, outerY);
-      ctx.lineTo(bladeLen * 0.42, outerY);
-      ctx.strokeStyle = withAlpha(WARM_IVORY_GLOW, resolveIvoryAlpha(safeAlpha * 0.56, opts));
-      ctx.lineWidth = 1.0;
-      ctx.stroke();
+      const outerGleamAlpha = resolveIvoryAlpha(safeAlpha * 0.56 * coreFlareMul, opts);
+      if (outerGleamAlpha > 0.005) {
+        const outerY = offsetY * 1.45;
+        ctx.beginPath();
+        ctx.moveTo(-bladeLen * 0.36, outerY);
+        ctx.lineTo(bladeLen * 0.42, outerY);
+        ctx.strokeStyle = withAlpha(WARM_IVORY_GLOW, outerGleamAlpha);
+        ctx.lineWidth = 1.0;
+        ctx.stroke();
+      }
     }
 
     ctx.restore();
   }
 
-  // 2. Crisp 4-point specular metallic glint right at the X-intersection (stroke-only in reducedMotion)
+  // 2. Crisp 4-point specular metallic glint right at the X-intersection (stroke-only in reducedMotion or governor-suppressed flare)
   const glintR = Math.min(backRow ? 26 : 36, (16 + 12 * safeE) * s);
   ctx.beginPath();
   traceFourPointStar(ctx, 0, 0, glintR, glintR * 0.16);
-  if (!rm) {
-    ctx.fillStyle = withAlpha(WARM_IVORY_GLOW, resolveIvoryAlpha(safeAlpha * 0.82, opts));
-    ctx.fill();
+  if (!rm && !suppressFlare) {
+    const glintFillAlpha = resolveIvoryAlpha(safeAlpha * 0.82, opts);
+    if (glintFillAlpha > 0.005) {
+      ctx.fillStyle = withAlpha(WARM_IVORY_GLOW, glintFillAlpha);
+      ctx.fill();
+    }
   }
   ctx.strokeStyle = withAlpha(PALETTE.elMetal, safeAlpha * (rm ? 0.42 : 0.9));
   ctx.lineWidth = 1.2;
