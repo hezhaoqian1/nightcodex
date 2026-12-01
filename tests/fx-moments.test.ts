@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import { BATTLE_STAGE_SLOTS, VIEWPORT, type Point2D } from '../src/render/coords';
+import { resolveSimEventBlockedByShield } from '../src/render/fxSkillCatalog';
 import { ELEMENT_COLORS, PALETTE, type ElementId } from '../src/render/palette';
 import { BattleVfxDirector, DEFEAT_TERMINAL_POSE, VFX_TIMING_MS } from '../src/render/vfx';
+import type { SimEvent } from '../src/sim/index';
 import {
   WARM_IVORY_GLOW,
   drawCastSigil,
@@ -1784,5 +1786,365 @@ describe('VFX Split 3 — Level-Up Ceremony (triggerLevelUp & drawLevelUp)', () 
 describe('VFX Split 3 — Token Sanity', () => {
   it('locks WARM_IVORY_GLOW to #FFF6DF', () => {
     expect(WARM_IVORY_GLOW).toBe('#FFF6DF');
+  });
+});
+
+describe('R7 — Shield-Absorb Ripple Bounce, Shield-Pierce Lance & Blocked-Shield Resolver', () => {
+  it('resolves exact positive blockedByShield from attack_resolved and status_damage events with safe 0 fallbacks', () => {
+    const events: SimEvent[] = [
+      {
+        type: 'attack_resolved',
+        actorUid: 'a0',
+        targetUid: 'f0',
+        skillId: 'echo_bell',
+        damage: 4,
+        relation: 'neutral',
+        isCrit: false,
+        blockedByShield: 9,
+      },
+      {
+        type: 'status_damage',
+        targetUid: 'f0',
+        statusId: 'corrode',
+        damage: 0,
+        blockedByShield: 6,
+        remainingHp: 40,
+        stacks: 2,
+      },
+      {
+        type: 'shield_broken',
+        targetUid: 'f0',
+      },
+    ];
+
+    expect(resolveSimEventBlockedByShield('sim_12_0', events)).toBe(9);
+    expect(resolveSimEventBlockedByShield('sim_12_1', events)).toBe(6);
+    expect(resolveSimEventBlockedByShield('sim_12_2', events)).toBe(0);
+    expect(resolveSimEventBlockedByShield('sim_12_99', events)).toBe(0);
+    expect(resolveSimEventBlockedByShield('custom_ev', events)).toBe(0);
+    expect(resolveSimEventBlockedByShield('sim_12_0', [])).toBe(0);
+  });
+
+  it('spawns shield_absorb world ripple + rebounding jade sparks on shielded hits with full reducedMotion/reducedStimulus & delayMs parity', () => {
+    const hitEv: BattleEventView = {
+      id: 'r7_shield_absorb_hit',
+      kind: 'hit',
+      sourceId: 'ally_1',
+      targetId: 'foe_1',
+      value: 0,
+      effectiveness: 'neutral',
+      label: '盾 -12',
+    };
+    const baseCtx = {
+      sourcePos: BATTLE_STAGE_SLOTS.allyFront,
+      targetPos: BATTLE_STAGE_SLOTS.foeFront,
+      element: 'metal' as ElementId,
+    };
+
+    // 1) Full mode: shieldAbsorbed > 0 adds 1 stage effect + extra rebounding jade sparks vs plain hit
+    const plain = new BattleVfxDirector();
+    plain.trigger(hitEv, baseCtx);
+    const plainFxCount = plain.getActiveEffectCount();
+    const plainParticles = plain.getActiveParticleCount();
+
+    const absorbed = new BattleVfxDirector();
+    absorbed.trigger(hitEv, { ...baseCtx, shieldAbsorbed: 12 });
+    expect(absorbed.getActiveEffectCount()).toBe(plainFxCount + 1);
+    expect(absorbed.getActiveParticleCount()).toBeGreaterThan(plainParticles);
+
+    absorbed.update(0.08);
+    const recFull = createMomentsRecorder();
+    absorbed.draw(recFull.ctx, VIEWPORT.width, VIEWPORT.height, 'world');
+    assertCleanRecorder(recFull);
+    // Shield absorb draws crisp jade/water hexagonal ripple + directional facing deflection arc
+    const hasShieldIcePaint = recFull.paints.some(
+      (p) =>
+        p.style.toUpperCase().includes('7AD4C8') ||
+        p.style.includes('122, 212, 200') ||
+        p.style.toUpperCase().includes('6DBAE0') ||
+        p.style.includes('109, 186, 224'),
+    );
+    expect(hasShieldIcePaint, 'shield_absorb must paint jade/elWater strokes').toBe(true);
+    expect(recFull.arcs.length).toBeGreaterThanOrEqual(1);
+
+    // Clean expiry
+    absorbed.update(0.8);
+    expect(absorbed.getActiveEffectCount()).toBe(0);
+    expect(absorbed.getActiveParticleCount()).toBe(0);
+
+    // 2) reducedMotion: true -> shield_absorb itself is strictly stroke-only (0 extra fills, 0 particles), zero #FFF6DF/#FFFFFF
+    const plainRm = new BattleVfxDirector({ reducedMotion: true });
+    plainRm.trigger(hitEv, baseCtx);
+    plainRm.update(0.08);
+    const recPlainRm = createMomentsRecorder();
+    plainRm.draw(recPlainRm.ctx, VIEWPORT.width, VIEWPORT.height, 'world');
+
+    const rmDir = new BattleVfxDirector({ reducedMotion: true });
+    rmDir.trigger(hitEv, { ...baseCtx, shieldAbsorbed: 12 });
+    expect(rmDir.getActiveParticleCount()).toBe(0);
+    rmDir.update(0.08);
+    const recRm = createMomentsRecorder();
+    rmDir.draw(recRm.ctx, VIEWPORT.width, VIEWPORT.height, 'world');
+    assertCleanRecorder(recRm);
+    expect(recRm.fills.length).toBe(recPlainRm.fills.length);
+    expect(recRm.strokes).toBeGreaterThan(recPlainRm.strokes);
+
+    // 3) reducedStimulus: true -> static radius (same geometry at 50ms vs 200ms) and zero #FFF6DF/#FFFFFF
+    const rsDirA = new BattleVfxDirector({ reducedMotion: false, reducedStimulus: true });
+    const rsDirB = new BattleVfxDirector({ reducedMotion: false, reducedStimulus: true });
+    const corrodeEv: BattleEventView = {
+      id: 'r7_corrode_absorb',
+      kind: 'corrode_tick',
+      sourceId: null,
+      targetId: 'foe_1',
+      value: 0,
+      effectiveness: null,
+      label: '盾 -6',
+    };
+    rsDirA.trigger(corrodeEv, { targetPos: BATTLE_STAGE_SLOTS.foeFront, shieldAbsorbed: 6 });
+    rsDirB.trigger(corrodeEv, { targetPos: BATTLE_STAGE_SLOTS.foeFront, shieldAbsorbed: 6 });
+    rsDirA.update(0.05);
+    rsDirB.update(0.2);
+    const recRsA = createMomentsRecorder();
+    const recRsB = createMomentsRecorder();
+    rsDirA.draw(recRsA.ctx, VIEWPORT.width, VIEWPORT.height, 'world');
+    rsDirB.draw(recRsB.ctx, VIEWPORT.width, VIEWPORT.height, 'world');
+    assertCleanRecorder(recRsA);
+    assertCleanRecorder(recRsB);
+    expect(
+      recRsA.paints.some(
+        (p) => p.style.toUpperCase().includes('FFF6DF') || p.style.includes('255, 246, 223'),
+      ),
+    ).toBe(false);
+    // Shield absorb's two facing deflection arcs stay calm/static under reducedStimulus
+    expect(recRsA.arcs.length).toBeGreaterThanOrEqual(2);
+    expect(recRsB.arcs.length).toBeGreaterThanOrEqual(2);
+    expect(recRsA.arcs[recRsA.arcs.length - 2]!.worldRadius).toBeCloseTo(
+      recRsB.arcs[recRsB.arcs.length - 2]!.worldRadius,
+      3,
+    );
+    expect(recRsA.arcs[recRsA.arcs.length - 1]!.worldRadius).toBeCloseTo(
+      recRsB.arcs[recRsB.arcs.length - 1]!.worldRadius,
+      3,
+    );
+
+    // 4) Delayed shield_absorb stays invisible until delayMs elapses
+    const delayed = new BattleVfxDirector();
+    delayed.trigger(corrodeEv, {
+      targetPos: BATTLE_STAGE_SLOTS.foeFront,
+      shieldAbsorbed: 8,
+      delayMs: 200,
+    });
+    delayed.update(0.1);
+    const preRec = createMomentsRecorder();
+    delayed.draw(preRec.ctx, VIEWPORT.width, VIEWPORT.height, 'world');
+    expect(preRec.strokes).toBe(0);
+    delayed.update(0.16);
+    const postRec = createMomentsRecorder();
+    delayed.draw(postRec.ctx, VIEWPORT.width, VIEWPORT.height, 'world');
+    assertCleanRecorder(postRec);
+    expect(postRec.strokes).toBeGreaterThan(0);
+
+    // 5) shieldAbsorbed: 0 vs omitted is identical
+    const zeroAbs = new BattleVfxDirector();
+    zeroAbs.trigger(hitEv, { ...baseCtx, shieldAbsorbed: 0 });
+    expect(zeroAbs.getActiveEffectCount()).toBe(plainFxCount);
+    expect(zeroAbs.getActiveParticleCount()).toBe(plainParticles);
+  });
+
+  it('spawns shield_pierce sheared-hexagon + piercing lance on piercesShield (taking precedence over shieldAbsorbed) with calm/back-row parity', () => {
+    const hitEv: BattleEventView = {
+      id: 'r7_shield_pierce_hit',
+      kind: 'hit',
+      sourceId: 'ally_1',
+      targetId: 'foe_2',
+      value: 24,
+      effectiveness: 'advantage',
+      label: '24',
+    };
+    const backCtx = {
+      sourcePos: BATTLE_STAGE_SLOTS.allyFront,
+      targetPos: BATTLE_STAGE_SLOTS.foeBackSlots[0],
+      element: 'fire' as ElementId,
+    };
+
+    const plain = new BattleVfxDirector();
+    plain.trigger(hitEv, backCtx);
+    const plainFxCount = plain.getActiveEffectCount();
+    const plainParticles = plain.getActiveParticleCount();
+
+    const pierced = new BattleVfxDirector();
+    pierced.trigger(hitEv, {
+      ...backCtx,
+      piercesShield: true,
+      shieldAbsorbed: 10, // piercesShield takes precedence (adds exactly 1 stage effect, NOT 2!)
+    });
+    expect(pierced.getActiveEffectCount()).toBe(plainFxCount + 1);
+    expect(pierced.getActiveParticleCount()).toBeGreaterThan(plainParticles);
+
+    pierced.update(0.08);
+    const recFull = createMomentsRecorder();
+    pierced.draw(recFull.ctx, VIEWPORT.width, VIEWPORT.height, 'world');
+    assertCleanRecorder(recFull);
+    // Must paint both amber-gold piercing lance and split jade shield halves
+    const hasAmber = recFull.paints.some(
+      (p) =>
+        p.style.toUpperCase().includes('F2C57C') ||
+        p.style.includes('242, 197, 124'),
+    );
+    const hasJadeShield = recFull.paints.some(
+      (p) =>
+        p.style.toUpperCase().includes('7AD4C8') ||
+        p.style.includes('122, 212, 200') ||
+        p.style.toUpperCase().includes('6DBAE0') ||
+        p.style.includes('109, 186, 224'),
+    );
+    expect(hasAmber, 'shield_pierce must paint amber-gold lance').toBe(true);
+    expect(hasJadeShield, 'shield_pierce must paint bisected shield halves').toBe(true);
+
+    // Clean expiry
+    pierced.update(0.9);
+    expect(pierced.getActiveEffectCount()).toBe(0);
+    expect(pierced.getActiveParticleCount()).toBe(0);
+
+    // reducedMotion: true -> shield_pierce itself adds 0 fills & 0 particles, balanced save/restore
+    const plainRm = new BattleVfxDirector({ reducedMotion: true });
+    plainRm.trigger(hitEv, backCtx);
+    plainRm.update(0.08);
+    const recPlainRm = createMomentsRecorder();
+    plainRm.draw(recPlainRm.ctx, VIEWPORT.width, VIEWPORT.height, 'world');
+
+    const rmDir = new BattleVfxDirector({ reducedMotion: true });
+    rmDir.trigger(hitEv, { ...backCtx, piercesShield: true });
+    expect(rmDir.getActiveParticleCount()).toBe(0);
+    rmDir.update(0.08);
+    const recRm = createMomentsRecorder();
+    rmDir.draw(recRm.ctx, VIEWPORT.width, VIEWPORT.height, 'world');
+    assertCleanRecorder(recRm);
+    expect(recRm.fills.length).toBe(recPlainRm.fills.length);
+    expect(recRm.strokes).toBeGreaterThan(recPlainRm.strokes);
+
+    // reducedStimulus: true -> shield_pierce adds zero #FFF6DF/#FFFFFF flares & clean strokes
+    const plainRs = new BattleVfxDirector({ reducedMotion: false, reducedStimulus: true });
+    plainRs.trigger(hitEv, backCtx);
+    plainRs.update(0.08);
+    const recPlainRs = createMomentsRecorder();
+    plainRs.draw(recPlainRs.ctx, VIEWPORT.width, VIEWPORT.height, 'world');
+    const isIvoryPaint = (style: string): boolean =>
+      style.toUpperCase().includes('FFF6DF') || style.includes('255, 246, 223');
+
+    const rsDir = new BattleVfxDirector({ reducedMotion: false, reducedStimulus: true });
+    rsDir.trigger(hitEv, { ...backCtx, piercesShield: true });
+    rsDir.update(0.08);
+    const recRs = createMomentsRecorder();
+    rsDir.draw(recRs.ctx, VIEWPORT.width, VIEWPORT.height, 'world');
+    assertCleanRecorder(recRs);
+    expect(recRs.paints.filter((p) => isIvoryPaint(p.style)).length).toBe(
+      recPlainRs.paints.filter((p) => isIvoryPaint(p.style)).length,
+    );
+    expect(recRs.strokes).toBeGreaterThan(recPlainRs.strokes);
+  });
+
+  it('[R7 P2-2 & P2-3] coalesces same-target same-beat shield_absorb/shield_pierce on multi-hit strikes and aims corrode_tick deflection toward arena center', () => {
+    // 1. Multi-hit same-beat shield_absorb coalesces into a single StageEffect while distinct beats stay separate
+    const absDir = new BattleVfxDirector();
+    const absInternal = absDir as unknown as {
+      stageEffects: Array<{ kind: string; targetId: string | null; angle: number; scale: number }>;
+    };
+    const multiHitA: BattleEventView = {
+      id: 'r7_coal_abs_1',
+      kind: 'hit',
+      sourceId: 'ally_1',
+      targetId: 'foe_1',
+      value: 0,
+      effectiveness: 'neutral',
+      label: '盾 -4',
+    };
+    const multiHitB: BattleEventView = { ...multiHitA, id: 'r7_coal_abs_2', label: '盾 -14' };
+    absDir.trigger(multiHitA, {
+      sourcePos: BATTLE_STAGE_SLOTS.allyFront,
+      targetPos: BATTLE_STAGE_SLOTS.foeFront,
+      element: 'metal',
+      shieldAbsorbed: 4,
+    });
+    absDir.trigger(multiHitB, {
+      sourcePos: BATTLE_STAGE_SLOTS.allyFront,
+      targetPos: BATTLE_STAGE_SLOTS.foeFront,
+      element: 'metal',
+      shieldAbsorbed: 14,
+    });
+    expect(absInternal.stageEffects.filter((e) => e.kind === 'shield_absorb').length).toBe(1);
+    // Distinct beat (delayMs: 200) remains its own StageEffect
+    absDir.trigger({ ...multiHitA, id: 'r7_coal_abs_3' }, {
+      sourcePos: BATTLE_STAGE_SLOTS.allyFront,
+      targetPos: BATTLE_STAGE_SLOTS.foeFront,
+      element: 'metal',
+      shieldAbsorbed: 8,
+      delayMs: 200,
+    });
+    expect(absInternal.stageEffects.filter((e) => e.kind === 'shield_absorb').length).toBe(2);
+
+    // 2. Multi-hit same-beat shield_pierce coalesces into a single StageEffect
+    const prcDir = new BattleVfxDirector();
+    const prcInternal = prcDir as unknown as {
+      stageEffects: Array<{ kind: string; targetId: string | null }>;
+    };
+    prcDir.trigger(
+      { ...multiHitA, id: 'r7_coal_prc_1', value: 12, label: '12' },
+      {
+        sourcePos: BATTLE_STAGE_SLOTS.allyFront,
+        targetPos: BATTLE_STAGE_SLOTS.foeFront,
+        element: 'fire',
+        piercesShield: true,
+      },
+    );
+    prcDir.trigger(
+      { ...multiHitA, id: 'r7_coal_prc_2', value: 12, label: '12' },
+      {
+        sourcePos: BATTLE_STAGE_SLOTS.allyFront,
+        targetPos: BATTLE_STAGE_SLOTS.foeFront,
+        element: 'fire',
+        piercesShield: true,
+      },
+    );
+    expect(prcInternal.stageEffects.filter((e) => e.kind === 'shield_pierce').length).toBe(1);
+
+    // 3. corrode_tick shield_absorb faces center stage (Math.PI on right-side foe, 0 on left-side ally)
+    const dirCenter = new BattleVfxDirector();
+    const centerInternal = dirCenter as unknown as {
+      stageEffects: Array<{ kind: string; targetId: string | null; angle: number }>;
+    };
+    dirCenter.trigger(
+      {
+        id: 'r7_corrode_foe_center',
+        kind: 'corrode_tick',
+        sourceId: null,
+        targetId: 'foe_1',
+        value: 0,
+        effectiveness: null,
+        label: '盾 -5',
+      },
+      { targetPos: BATTLE_STAGE_SLOTS.foeFront, shieldAbsorbed: 5 },
+    );
+    dirCenter.trigger(
+      {
+        id: 'r7_corrode_ally_center',
+        kind: 'corrode_tick',
+        sourceId: null,
+        targetId: 'ally_1',
+        value: 0,
+        effectiveness: null,
+        label: '盾 -5',
+      },
+      { targetPos: BATTLE_STAGE_SLOTS.allyFront, shieldAbsorbed: 5 },
+    );
+    const foeFx = centerInternal.stageEffects.find(
+      (e) => e.kind === 'shield_absorb' && e.targetId === 'foe_1',
+    );
+    const allyFx = centerInternal.stageEffects.find(
+      (e) => e.kind === 'shield_absorb' && e.targetId === 'ally_1',
+    );
+    expect(foeFx?.angle).toBeCloseTo(Math.PI, 5);
+    expect(allyFx?.angle).toBeCloseTo(0, 5);
   });
 });

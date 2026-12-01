@@ -23,6 +23,8 @@ import {
 import { getFloorMinimapPalette, getFloorTheme } from '../render/floorThemes';
 import {
   buildSkillVfxCatalog,
+  resolveSimEventBlockedByShield,
+  resolveSimEventIndex,
   resolveSimEventSkillId,
   type SkillVfxProfile,
 } from '../render/fxSkillCatalog';
@@ -609,6 +611,7 @@ const TRAP_BURST_REDUCED_DURATION_SEC = 0.24;
 const TIDE_SURGE_BURST_DURATION_SEC = 0.46;
 const TIDE_SURGE_BURST_REDUCED_DURATION_SEC = 0.24;
 const ALTAR_BURST_DURATION_SEC = 0.5;
+const ALTAR_BURST_REDUCED_DURATION_SEC = 0.24;
 const ALTAR_RING_INK_BACKING = withAlpha(PALETTE.inkDeep, 0.82);
 const ALTAR_RING_EXPLORED_STROKE = withAlpha(PALETTE.weaknessViolet, 0.78);
 const ALTAR_RING_INNER_AMBER_VIS = withAlpha(PALETTE.amberBright, 0.84);
@@ -1861,9 +1864,11 @@ export class ExploreScene extends Phaser.Scene {
   private readonly scratchPrevPos = new Map<string, Point2D>();
   private readonly scratchPrevElem = new Map<string, ElementId>();
   private readonly scratchPrevBoss = new Set<string>();
+  private readonly scratchPrevShield = new Map<string, number>();
   private readonly scratchNextPos = new Map<string, Point2D>();
   private readonly scratchNextElem = new Map<string, ElementId>();
   private readonly scratchNextBoss = new Set<string>();
+  private readonly scratchNextShield = new Map<string, number>();
   private readonly scratchMergedElem = new Map<string, ElementId>();
   private readonly scratchFaintedOrRemovedUids = new Set<string>();
   private readonly scratchLastHitBeatByUid = new Map<string, number>();
@@ -3004,6 +3009,7 @@ export class ExploreScene extends Phaser.Scene {
         this.uiContainer,
         () => {
           this.audio.playCue('ui-click', { variant: 'focus' });
+          this.syncEliteTrialOverlay();
         },
         {
           onUiSound: (variant) => {
@@ -3020,6 +3026,7 @@ export class ExploreScene extends Phaser.Scene {
         onClose: () => {
           this.audio.playCue('ui-click', { variant: 'focus' });
           this.stageDirty = true;
+          this.syncEliteTrialOverlay();
         },
       });
 
@@ -4433,15 +4440,7 @@ export class ExploreScene extends Phaser.Scene {
     if (this.hasPendingEliteTrialOffer()) {
       this.clearHeldMovement();
     }
-    this.eliteTrialOverlay?.update(
-      this.runState,
-      CONTENT_PACK,
-      this.isPreview ||
-        this.baseCampOpen ||
-        this.codexModal?.isOpen() === true ||
-        this.chronicleModal?.isOpen() === true ||
-        this.settlementOverlay?.isOpen() === true,
-    );
+    this.syncEliteTrialOverlay();
     if (this.baseCampOpen) {
       this.settlementOverlay?.update(null, this.currentVm.codex, this.isPreview, {
         reducedMotion: this.reducedMotion,
@@ -4593,6 +4592,8 @@ export class ExploreScene extends Phaser.Scene {
       this.vaultOfferModal?.isOpen() ||
       this.altarOfferModal?.isOpen() ||
       this.hasPendingAltarOffer() ||
+      this.eliteTrialOverlay?.isEliteTrialOpen() ||
+      this.hasPendingEliteTrialOffer() ||
       this.pactReplaceModal?.isOpen()
     ) {
       return;
@@ -4605,7 +4606,20 @@ export class ExploreScene extends Phaser.Scene {
       isPreview: this.isPreview,
       speciesNameById: SPECIES_NAME_BY_ID,
     });
+    this.syncEliteTrialOverlay();
     this.audio.playCue('ui-click', { variant: 'confirm' });
+  }
+
+  private syncEliteTrialOverlay(): void {
+    this.eliteTrialOverlay?.update(
+      this.runState,
+      CONTENT_PACK,
+      this.isPreview ||
+        this.baseCampOpen ||
+        this.codexModal?.isOpen() === true ||
+        this.chronicleModal?.isOpen() === true ||
+        this.settlementOverlay?.isOpen() === true,
+    );
   }
 
   public handleExportMetaBackup(): MetaBackupExportResult {
@@ -4985,11 +4999,7 @@ export class ExploreScene extends Phaser.Scene {
     }
     if (this.codexModal.isOpen()) {
       this.codexModal.close();
-      this.eliteTrialOverlay?.update(
-        this.runState,
-        CONTENT_PACK,
-        this.isPreview || this.baseCampOpen || this.settlementOverlay?.isOpen() === true,
-      );
+      this.syncEliteTrialOverlay();
       return;
     }
     if (
@@ -5011,7 +5021,7 @@ export class ExploreScene extends Phaser.Scene {
     this.clearBattleStageHover();
     this.stageSwitchLockUntilMs = 0;
     this.codexModal.open(this.currentVm.codex);
-    this.eliteTrialOverlay?.update(this.runState, CONTENT_PACK, true);
+    this.syncEliteTrialOverlay();
     this.audio.playCue('ui-click', { variant: 'confirm' });
   }
 
@@ -5733,6 +5743,7 @@ export class ExploreScene extends Phaser.Scene {
       this.runState === null ||
       this.isBaseCampBlocking() ||
       this.codexModal?.isOpen() === true ||
+      this.chronicleModal?.isOpen() === true ||
       this.settlementOverlay?.isOpen() === true ||
       !this.hasPendingEliteTrialOffer()
     ) {
@@ -6705,9 +6716,11 @@ export class ExploreScene extends Phaser.Scene {
     this.scratchPrevPos.clear();
     this.scratchPrevElem.clear();
     this.scratchPrevBoss.clear();
+    this.scratchPrevShield.clear();
     this.scratchNextPos.clear();
     this.scratchNextElem.clear();
     this.scratchNextBoss.clear();
+    this.scratchNextShield.clear();
     this.scratchMergedElem.clear();
     this.scratchFaintedOrRemovedUids.clear();
     this.scratchLastHitBeatByUid.clear();
@@ -6723,6 +6736,7 @@ export class ExploreScene extends Phaser.Scene {
     posOut: Map<string, Point2D>,
     elemOut: Map<string, ElementId>,
     bossOut: Set<string>,
+    shieldOut: Map<string, number>,
   ): void {
     if (battle === null) {
       return;
@@ -6733,12 +6747,14 @@ export class ExploreScene extends Phaser.Scene {
       if (entry === undefined) continue;
       posOut.set(entry.unit.instanceId, entry.pos);
       elemOut.set(entry.unit.instanceId, entry.unit.element);
+      shieldOut.set(entry.unit.instanceId, entry.unit.shield);
     }
     for (let i = 0; i < foes.length; i += 1) {
       const entry = foes[i];
       if (entry === undefined) continue;
       posOut.set(entry.unit.instanceId, entry.pos);
       elemOut.set(entry.unit.instanceId, entry.unit.element);
+      shieldOut.set(entry.unit.instanceId, entry.unit.shield);
       if (entry.unit.isBoss) {
         bossOut.add(entry.unit.instanceId);
       }
@@ -6770,6 +6786,7 @@ export class ExploreScene extends Phaser.Scene {
       let hasBattleFainted = false;
       let hasBossStageEvents = false;
       let hadPactSuccess = false;
+      let bossUltPiercedShield = false;
       for (let i = 0; i < state.lastEvents.length; i += 1) {
         const ev = state.lastEvents[i];
         if (ev === undefined) continue;
@@ -6807,12 +6824,14 @@ export class ExploreScene extends Phaser.Scene {
           this.scratchPrevPos,
           this.scratchPrevElem,
           this.scratchPrevBoss,
+          this.scratchPrevShield,
         );
         this.populateBattleUnitScratch(
           vm.battle ?? feedbackBattle,
           this.scratchNextPos,
           this.scratchNextElem,
           this.scratchNextBoss,
+          this.scratchNextShield,
         );
         for (const [uid, el] of this.scratchPrevElem) {
           this.scratchMergedElem.set(uid, el);
@@ -6852,6 +6871,7 @@ export class ExploreScene extends Phaser.Scene {
           }
           if (hasRenderableEvents) {
             this.vfx.beginTurnStep();
+            this.clearPendingBossCeremonies();
           }
           let passedSwap = false;
           let hitLightBatchIdx = 0;
@@ -6925,7 +6945,8 @@ export class ExploreScene extends Phaser.Scene {
               );
             }
 
-            const skillId = resolveSimEventSkillId(battleEv.id, state.lastEvents);
+            const simIdx = resolveSimEventIndex(battleEv.id, state.lastEvents);
+            const skillId = resolveSimEventSkillId(battleEv.id, state.lastEvents, simIdx);
             const skillProfile = skillId !== null ? SKILL_VFX_CATALOG.get(skillId) : undefined;
             const isBossUltChildAudio =
               skillId !== null && this.scratchBossUltSkillIds.has(skillId);
@@ -7001,6 +7022,69 @@ export class ExploreScene extends Phaser.Scene {
               continue;
             }
 
+            const rawBlockedByShield = resolveSimEventBlockedByShield(
+              battleEv.id,
+              state.lastEvents,
+              simIdx,
+            );
+            const nextSimEv = simIdx >= 0 ? state.lastEvents[simIdx + 1] : undefined;
+            const brokeOnThisEvent =
+              battleEv.targetId !== null &&
+              nextSimEv !== undefined &&
+              nextSimEv.type === 'shield_broken' &&
+              nextSimEv.targetUid === battleEv.targetId;
+            const shieldAbsorbed =
+              rawBlockedByShield > 0 && !brokeOnThisEvent ? rawBlockedByShield : 0;
+
+            let brokeBeforeThisEvent = false;
+            let gainedShieldBeforeThisEvent = false;
+            if (battleEv.targetId !== null && simIdx > 0) {
+              for (let j = 0; j < simIdx; j += 1) {
+                const priorEv = state.lastEvents[j];
+                if (priorEv === undefined) continue;
+                if (priorEv.type === 'shield_broken' && priorEv.targetUid === battleEv.targetId) {
+                  brokeBeforeThisEvent = true;
+                  gainedShieldBeforeThisEvent = false;
+                } else if (
+                  (priorEv.type === 'boss_phase_changed' ||
+                    priorEv.type === 'boss_charge_started') &&
+                  priorEv.bossUid === battleEv.targetId &&
+                  priorEv.shieldGained > 0
+                ) {
+                  brokeBeforeThisEvent = false;
+                  gainedShieldBeforeThisEvent = true;
+                }
+              }
+            }
+            const hasPrevShieldEntry =
+              battleEv.targetId !== null && this.scratchPrevShield.has(battleEv.targetId);
+            const prevShield =
+              battleEv.targetId !== null ? (this.scratchPrevShield.get(battleEv.targetId) ?? 0) : 0;
+            const nextShield =
+              battleEv.targetId !== null ? (this.scratchNextShield.get(battleEv.targetId) ?? 0) : 0;
+            const hadPrevUnbroken = prevShield > 0 && !brokeBeforeThisEvent;
+            const hasActivePostShield =
+              nextShield > 0 &&
+              (!hasPrevShieldEntry ||
+                brokeBeforeThisEvent ||
+                isBossUltChildAudio ||
+                exchangeBeat > 0 ||
+                passedSwap ||
+                simIdx > 0);
+            const targetHadShield =
+              battleEv.targetId !== null &&
+              (hadPrevUnbroken || gainedShieldBeforeThisEvent || hasActivePostShield);
+            const isBossUltPierce =
+              isBossUltChildAudio && prevBattleView?.bossStage?.charge?.pierceShield === true;
+            const piercesActiveShield =
+              (battleEv.kind === 'hit' || battleEv.kind === 'crit') &&
+              (skillProfile?.piercesShield === true || isBossUltPierce) &&
+              targetHadShield &&
+              rawBlockedByShield === 0;
+            if (isBossUltPierce && piercesActiveShield) {
+              bossUltPiercedShield = true;
+            }
+
             this.triggerBattleEventFeedback(
               battleEv,
               layoutBattle,
@@ -7012,6 +7096,8 @@ export class ExploreScene extends Phaser.Scene {
               audioDelaySec,
               motionDelayMs,
               skillProfile,
+              shieldAbsorbed,
+              piercesActiveShield,
             );
             if (mappedCue === 'boss-gong' && !skipAudio) {
               playedBossGong = true;
@@ -7213,6 +7299,7 @@ export class ExploreScene extends Phaser.Scene {
               this.audio.playElementalCombatSfx({
                 element: ev.element,
                 tier: 'ultimate',
+                ...(bossUltPiercedShield ? { piercesShield: true } : {}),
                 ...(rawUltDelayMs > 0 ? { delaySec: Math.min(0.85, rawUltDelayMs / 1000) } : {}),
               });
               break;
@@ -7250,14 +7337,17 @@ export class ExploreScene extends Phaser.Scene {
               break;
             }
             case 'boss_element_shifted': {
-              this.bossStageDirector.triggerElementShift({
+              const shiftDelayMs = this.scratchLastHitDelayMsByUid.get(ev.bossUid) ?? 0;
+              const shiftPayload = {
                 fromElement: ev.fromElement,
                 toElement: ev.toElement,
                 bossPos: BATTLE_STAGE_SLOTS.foeFront,
                 seed: (state.seed ^ state.tick) >>> 0,
+              };
+              this.scheduleBossCeremony(shiftDelayMs, () => {
+                this.bossStageDirector.triggerElementShift(shiftPayload);
               });
               if (!playedBossGong) {
-                const shiftDelayMs = this.scratchLastHitDelayMsByUid.get(ev.bossUid) ?? 0;
                 if (shiftDelayMs > 0) {
                   this.audio.playCue('boss-gong', {
                     delaySec: Math.min(0.85, shiftDelayMs / 1000),
@@ -7374,7 +7464,9 @@ export class ExploreScene extends Phaser.Scene {
                   x: burstPos.x,
                   y: burstPos.y,
                   elapsedSec: 0,
-                  durationSec: ALTAR_BURST_DURATION_SEC,
+                  durationSec: this.reducedStimulus
+                    ? ALTAR_BURST_REDUCED_DURATION_SEC
+                    : ALTAR_BURST_DURATION_SEC,
                 };
               }
             }
@@ -7493,6 +7585,8 @@ export class ExploreScene extends Phaser.Scene {
     audioDelaySec?: number,
     motionDelayMs = 0,
     skillProfile?: SkillVfxProfile,
+    shieldAbsorbed = 0,
+    piercesActiveShield = false,
   ): void {
     const isSwap = battleEv.kind === 'swap';
     const sourcePos = isSwap
@@ -7526,6 +7620,8 @@ export class ExploreScene extends Phaser.Scene {
       ...(battle.binding !== null ? { bindChancePct: battle.binding.chancePct } : {}),
       ...(codexButtonPos !== undefined ? { codexButtonPos } : {}),
       ...(motionDelayMs > 0 ? { delayMs: motionDelayMs } : {}),
+      ...(shieldAbsorbed > 0 ? { shieldAbsorbed } : {}),
+      ...(piercesActiveShield ? { piercesShield: true } : {}),
       ...(skillProfile !== undefined
         ? {
             skillTier: skillProfile.tier,
@@ -7549,6 +7645,11 @@ export class ExploreScene extends Phaser.Scene {
                 ? 'disadvantage'
                 : 'neutral',
           isCrit: battleEv.kind === 'crit',
+          ...(piercesActiveShield
+            ? { piercesShield: true }
+            : shieldAbsorbed > 0
+              ? { shieldAbsorbed: true }
+              : {}),
           ...(audioDelaySec !== undefined ? { delaySec: audioDelaySec } : {}),
         });
       } else {
@@ -8166,7 +8267,7 @@ export class ExploreScene extends Phaser.Scene {
       }
     }
 
-    // Pass C5: Ceremonial violet-amber halo celebration when a blood-pact altar offering resolves (suppressed in reducedMotion)
+    // Pass C5: Ceremonial violet-amber halo celebration when a blood-pact altar offering resolves (suppressed in reducedMotion; static calm halo in OS reducedStimulus)
     if (!this.reducedMotion && this.altarBurst !== null) {
       const ax = originX + (this.altarBurst.x + 0.5) * tileSize;
       const ay = originY + (this.altarBurst.y + 0.5) * tileSize;
@@ -8176,39 +8277,60 @@ export class ExploreScene extends Phaser.Scene {
           0,
           1,
         );
-        const easeOut = 1 - (1 - p) * (1 - p);
-        const alpha = (1 - p) * 0.9;
-        if (alpha > 0.02) {
-          const outerR = tileSize * (0.28 + easeOut * 0.8);
-          const innerR = tileSize * (0.18 + easeOut * 0.54);
-          ctx.save();
-          try {
-            ctx.setLineDash(DASH_EMPTY);
-            ctx.strokeStyle = withAlpha(PALETTE.inkDeep, Math.min(0.92, alpha * 1.05));
-            ctx.lineWidth = 4.2;
+        ctx.save();
+        try {
+          ctx.setLineDash(DASH_EMPTY);
+          if (this.reducedStimulus) {
+            const calmAlpha = 0.62 * (1 - p * 0.55);
+            const calmOuterR = tileSize * 0.44;
+            const calmInnerR = tileSize * 0.3;
+            ctx.strokeStyle = withAlpha(PALETTE.inkDeep, Math.min(0.82, calmAlpha * 1.15));
+            ctx.lineWidth = 3.2;
             ctx.beginPath();
-            ctx.arc(ax, ay, outerR, 0, Math.PI * 2);
+            ctx.arc(ax, ay, calmOuterR, 0, Math.PI * 2);
             ctx.stroke();
-            ctx.strokeStyle = withAlpha(PALETTE.weaknessViolet, alpha);
-            ctx.lineWidth = 2.2;
+            ctx.strokeStyle = withAlpha(PALETTE.weaknessViolet, calmAlpha);
+            ctx.lineWidth = 1.8;
             ctx.beginPath();
-            ctx.arc(ax, ay, outerR, 0, Math.PI * 2);
+            ctx.arc(ax, ay, calmOuterR, 0, Math.PI * 2);
             ctx.stroke();
+            ctx.strokeStyle = withAlpha(PALETTE.amberBright, calmAlpha * 0.8);
+            ctx.lineWidth = 1.4;
+            ctx.beginPath();
+            ctx.arc(ax, ay, calmInnerR, 0, Math.PI * 2);
+            ctx.stroke();
+          } else {
+            const easeOut = 1 - (1 - p) * (1 - p);
+            const alpha = (1 - p) * 0.9;
+            if (alpha > 0.02) {
+              const outerR = tileSize * (0.28 + easeOut * 0.8);
+              const innerR = tileSize * (0.18 + easeOut * 0.54);
+              ctx.strokeStyle = withAlpha(PALETTE.inkDeep, Math.min(0.92, alpha * 1.05));
+              ctx.lineWidth = 4.2;
+              ctx.beginPath();
+              ctx.arc(ax, ay, outerR, 0, Math.PI * 2);
+              ctx.stroke();
+              ctx.strokeStyle = withAlpha(PALETTE.weaknessViolet, alpha);
+              ctx.lineWidth = 2.2;
+              ctx.beginPath();
+              ctx.arc(ax, ay, outerR, 0, Math.PI * 2);
+              ctx.stroke();
 
-            ctx.strokeStyle = withAlpha(PALETTE.inkDeep, Math.min(0.92, alpha * 0.95));
-            ctx.lineWidth = 3.5;
-            ctx.beginPath();
-            ctx.arc(ax, ay, innerR, 0, Math.PI * 2);
-            ctx.stroke();
-            ctx.strokeStyle = withAlpha(PALETTE.amberBright, alpha * 0.88);
-            ctx.lineWidth = 1.6;
-            ctx.beginPath();
-            ctx.arc(ax, ay, innerR, 0, Math.PI * 2);
-            ctx.stroke();
-          } finally {
-            ctx.setLineDash(DASH_EMPTY);
-            ctx.restore();
+              ctx.strokeStyle = withAlpha(PALETTE.inkDeep, Math.min(0.92, alpha * 0.95));
+              ctx.lineWidth = 3.5;
+              ctx.beginPath();
+              ctx.arc(ax, ay, innerR, 0, Math.PI * 2);
+              ctx.stroke();
+              ctx.strokeStyle = withAlpha(PALETTE.amberBright, alpha * 0.88);
+              ctx.lineWidth = 1.6;
+              ctx.beginPath();
+              ctx.arc(ax, ay, innerR, 0, Math.PI * 2);
+              ctx.stroke();
+            }
           }
+        } finally {
+          ctx.setLineDash(DASH_EMPTY);
+          ctx.restore();
         }
       }
     }
@@ -8822,7 +8944,8 @@ export class ExploreScene extends Phaser.Scene {
       return;
     }
     const safeTime = Number.isFinite(animTime) ? animTime : 0;
-    const pulse = this.reducedMotion ? 0.5 : 0.5 + 0.5 * Math.sin(safeTime * 2.7);
+    const pulse =
+      this.reducedMotion || this.reducedStimulus ? 0.5 : 0.5 + 0.5 * Math.sin(safeTime * 2.7);
 
     ctx.save();
     try {

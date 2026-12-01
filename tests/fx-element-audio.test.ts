@@ -4045,3 +4045,126 @@ describe('10. 5-category audit audio fixes ([P1-5] shallower future duck preserv
     accentAudio.dispose();
   });
 });
+
+describe('11. R7 Shield-Absorb & Shield-Pierce sonic micro-layers', () => {
+  it('layers a dampened body + jade deflection ping for shieldAbsorbed hits while preserving headroom < 0.34 and intrinsic init', () => {
+    const ctx = new MockAudioContext({ initialState: 'running', initialTimeSec: 2.0 });
+    const audio = new NightcodexAudio({ createContext: () => ctx.asAudioContext() });
+    expect(audio.unlock()).toBe(true);
+
+    const normal = captureVoice(ctx, () =>
+      audio.playElementalCombatSfx({ element: 'fire', tier: 'light', relation: 'neutral' }),
+    );
+    ctx.advanceTime(0.5);
+    const absorbed = captureVoice(ctx, () =>
+      audio.playElementalCombatSfx({
+        element: 'fire',
+        tier: 'light',
+        relation: 'neutral',
+        shieldAbsorbed: true,
+      }),
+    );
+
+    expect(normal.played).toBe(true);
+    expect(absorbed.played).toBe(true);
+    // Shield absorb adds 2 extra oscillators (deflection triangle + high jade sparkle)
+    expect(absorbed.snapshot.oscs.length).toBe(normal.snapshot.oscs.length + 2);
+    // Verify crystalline jade deflection frequency sweep (1046.5Hz -> 880Hz) & sparkle (1760Hz)
+    const deflectOsc = absorbed.snapshot.oscs.find(
+      (o) =>
+        o.type === 'triangle' &&
+        Math.abs(o.frequency.evaluateAt(2.5) - 1046.5) < 2 &&
+        Math.abs(o.frequency.evaluateAt(2.56) - 880) < 2,
+    );
+    expect(deflectOsc, 'jade-armor triangle deflection sweep 1046.5->880Hz').toBeDefined();
+    expect(deflectOsc!.frequency.evaluateAt(0)).toBeCloseTo(1046.5, 1);
+
+    const sparkleOsc = absorbed.snapshot.oscs.find(
+      (o) => o.type === 'sine' && Math.abs(o.frequency.evaluateAt(2.5) - 1760) < 2,
+    );
+    expect(sparkleOsc, 'high jade sparkle 1760Hz').toBeDefined();
+    expect(sparkleOsc!.frequency.evaluateAt(0)).toBeCloseTo(1760, 1);
+
+    // Every created gain node starts at MIN_EXP_GAIN (zero click risk)
+    for (const g of absorbed.snapshot.gains) {
+      expect(g.gain.evaluateAt(0)).toBeLessThanOrEqual(0.001);
+    }
+
+    // All 5 elements × 3 tiers × crit with shieldAbsorbed stay strictly below 0.34 headroom
+    const elements: readonly ElementId[] = ['metal', 'wood', 'water', 'fire', 'earth'];
+    const tiers: readonly CombatAudioTier[] = ['light', 'heavy', 'ultimate'];
+    for (const element of elements) {
+      for (const tier of tiers) {
+        ctx.advanceTime(0.5);
+        const res = captureVoice(ctx, () =>
+          audio.playElementalCombatSfx({
+            element,
+            tier,
+            relation: 'advantage',
+            isCrit: true,
+            shieldAbsorbed: true,
+          }),
+        );
+        expect(res.played).toBe(true);
+        const peak = measureSummedPeakIntoBus(ctx, res.snapshot);
+        expect(peak, `${element}/${tier} shieldAbsorbed peak`).toBeLessThan(0.34);
+      }
+    }
+
+    audio.dispose();
+  });
+
+  it('layers a high-speed pierce glint for piercesShield (taking precedence over shieldAbsorbed) with headroom < 0.34', () => {
+    const ctx = new MockAudioContext({ initialState: 'running', initialTimeSec: 3.0 });
+    const audio = new NightcodexAudio({ createContext: () => ctx.asAudioContext() });
+    expect(audio.unlock()).toBe(true);
+
+    const normal = captureVoice(ctx, () =>
+      audio.playElementalCombatSfx({ element: 'metal', tier: 'heavy', relation: 'neutral' }),
+    );
+    ctx.advanceTime(0.5);
+    const pierced = captureVoice(ctx, () =>
+      audio.playElementalCombatSfx({
+        element: 'metal',
+        tier: 'heavy',
+        relation: 'neutral',
+        piercesShield: true,
+        shieldAbsorbed: true, // piercesShield must take precedence (no double overlay)
+      }),
+    );
+
+    expect(normal.played).toBe(true);
+    expect(pierced.played).toBe(true);
+    // Pierce adds exactly 1 precision sine glint (not absorb's 2 oscillators)
+    expect(pierced.snapshot.oscs.length).toBe(normal.snapshot.oscs.length + 1);
+    const pierceOsc = pierced.snapshot.oscs.find(
+      (o) =>
+        o.type === 'sine' &&
+        Math.abs(o.frequency.evaluateAt(3.5) - 1318.5) < 2 &&
+        Math.abs(o.frequency.evaluateAt(3.518) - 1760) < 5 &&
+        Math.abs(o.frequency.evaluateAt(3.575) - 987.8) < 5,
+    );
+    expect(pierceOsc, 'metallic pierce glint 1318.5->1760->987.8Hz').toBeDefined();
+    expect(pierceOsc!.frequency.evaluateAt(0)).toBeCloseTo(1318.5, 1);
+
+    // Peak budget across all 5 elements at maximum stress (ultimate + advantage + crit + piercesShield)
+    const elements: readonly ElementId[] = ['metal', 'wood', 'water', 'fire', 'earth'];
+    for (const element of elements) {
+      ctx.advanceTime(0.5);
+      const res = captureVoice(ctx, () =>
+        audio.playElementalCombatSfx({
+          element,
+          tier: 'ultimate',
+          relation: 'advantage',
+          isCrit: true,
+          piercesShield: true,
+        }),
+      );
+      expect(res.played).toBe(true);
+      const peak = measureSummedPeakIntoBus(ctx, res.snapshot);
+      expect(peak, `${element}/ultimate+crit+pierce peak`).toBeLessThan(0.34);
+    }
+
+    audio.dispose();
+  });
+});
