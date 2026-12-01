@@ -8327,7 +8327,25 @@ describe('Playtest Bot Integrity — QA Audit R2 Regression Guards', () => {
             }
             if (sel === '.nc-minimap-panel') return { hidden: opts.state.phase === 'battle' };
             if (sel === '.nc-floor-telemetry') {
-              return { hidden: opts.state.phase === 'battle', closest: () => null, querySelector: () => null };
+              const knownTrials =
+                opts.state.eliteTrialMode === true
+                  ? (opts.state.dungeon.eliteTrials ?? []).filter((t) => {
+                      if (t.resolved) return false;
+                      const idx = t.pos.y * opts.state.dungeon.width + t.pos.x;
+                      return (
+                        opts.state.dungeon.explored[idx] === true ||
+                        opts.state.dungeon.visible[idx] === true
+                      );
+                    }).length
+                  : 0;
+              return {
+                hidden: opts.state.phase === 'battle',
+                closest: () => null,
+                querySelector: (childSel: string) =>
+                  childSel === '.nc-floor-chip--elite-trial' && knownTrials > 0
+                    ? { textContent: `试炼${knownTrials}` }
+                    : null,
+              };
             }
             if (sel === '.nc-minimap-coord') {
               return { textContent: `(${opts.state.dungeon.playerPos.x},${opts.state.dungeon.playerPos.y})` };
@@ -8342,6 +8360,9 @@ describe('Playtest Bot Integrity — QA Audit R2 Regression Guards', () => {
             return null;
           },
           querySelectorAll: (sel: string) => {
+            if (sel === '.nc-elite-trial-options button') {
+              return opts.eliteTrialOpen ? [{}, {}] : [];
+            }
             if (sel === '.nc-relic-synergy-hud .nc-relic-synergy-chip') {
               return Array.from({ length: opts.synergyChipsCount }, () => ({}));
             }
@@ -8795,6 +8816,118 @@ describe('Playtest Bot Integrity — QA Audit R2 Regression Guards', () => {
         resolve();
       }
       await pressPromise;
+    });
+
+    it('#32 (R54 efbd033 DOM parity: PASSIVE_PROBE_SCRIPT reads official .nc-synergy-strip pills while compat .nc-relic-synergy-hud is empty)', () => {
+      const runSynergyProbe = (opts: {
+        readonly hasStrip: boolean;
+        readonly stripHidden: boolean;
+        readonly stripAncestorHidden: boolean;
+        readonly stripPillCount: number;
+        readonly compatAttr: 'active' | 'empty';
+        readonly compatText: string;
+        readonly compatChipsCount: number;
+      }): DomSnapshot => {
+        const fakeWin: Record<string, unknown> = {
+          addEventListener: () => {},
+          removeEventListener: () => {},
+          requestAnimationFrame: () => 1,
+          cancelAnimationFrame: () => {},
+          matchMedia: () => ({ matches: false }),
+          performance: { now: () => 100 },
+        };
+        const fakeStripEl = opts.hasStrip
+          ? {
+              hidden: opts.stripHidden,
+              closest: (sel: string) => (sel === '[hidden]' && opts.stripAncestorHidden ? {} : null),
+              querySelectorAll: (sel: string) =>
+                sel === '.nc-synergy-pill'
+                  ? Array.from({ length: opts.stripPillCount }, () => ({}))
+                  : [],
+            }
+          : null;
+        const fakeCompatEl = {
+          hidden: true,
+          getAttribute: (k: string) => (k === 'data-relic-synergy-hud' ? opts.compatAttr : null),
+          textContent: opts.compatText,
+        };
+        const fakeDoc = {
+          addEventListener: () => {},
+          removeEventListener: () => {},
+          querySelector: (sel: string) => {
+            if (sel === '.nc-synergy-strip') return fakeStripEl;
+            if (sel === '.nc-relic-synergy-hud') return fakeCompatEl;
+            return null;
+          },
+          querySelectorAll: (sel: string) => {
+            if (sel === '.nc-relic-synergy-hud .nc-relic-synergy-chip') {
+              return Array.from({ length: opts.compatChipsCount }, () => ({}));
+            }
+            return [];
+          },
+        };
+        new Function(
+          'window',
+          'document',
+          'performance',
+          'MutationObserver',
+          'PerformanceObserver',
+          'CanvasRenderingContext2D',
+          PASSIVE_PROBE_SCRIPT,
+        )(fakeWin, fakeDoc, fakeWin.performance, undefined, undefined, undefined);
+        return (fakeWin.__ncPlaytestProbe as { readonly readDom: () => DomSnapshot }).readDom();
+      };
+
+      // R54 official DOM: `.nc-synergy-strip` visible with 3 `.nc-synergy-pill` children,
+      // while zero-pixel compat `.nc-relic-synergy-hud` has `data-relic-synergy-hud="active"` & empty text.
+      expect(
+        runSynergyProbe({
+          hasStrip: true,
+          stripHidden: false,
+          stripAncestorHidden: false,
+          stripPillCount: 3,
+          compatAttr: 'active',
+          compatText: '',
+          compatChipsCount: 0,
+        }).relicSynergyActiveCount,
+      ).toBe(3);
+
+      // Hidden `.nc-synergy-strip` or `[hidden]` ancestor MUST report 0 even if stale pills remain
+      expect(
+        runSynergyProbe({
+          hasStrip: true,
+          stripHidden: true,
+          stripAncestorHidden: false,
+          stripPillCount: 3,
+          compatAttr: 'active',
+          compatText: '',
+          compatChipsCount: 0,
+        }).relicSynergyActiveCount,
+      ).toBe(0);
+      expect(
+        runSynergyProbe({
+          hasStrip: true,
+          stripHidden: false,
+          stripAncestorHidden: true,
+          stripPillCount: 3,
+          compatAttr: 'active',
+          compatText: '',
+          compatChipsCount: 0,
+        }).relicSynergyActiveCount,
+      ).toBe(0);
+
+      // Legacy pre-R54 fallback (no `.nc-synergy-strip` mounted): reads `.nc-relic-synergy-hud`
+      expect(
+        runSynergyProbe({
+          hasStrip: false,
+          stripHidden: true,
+          stripAncestorHidden: false,
+          stripPillCount: 0,
+          compatAttr: 'active',
+          compatText: '遗物共鸣 (2)',
+          compatChipsCount: 2,
+        }).relicSynergyActiveCount,
+      ).toBe(2);
     });
   });
 });
