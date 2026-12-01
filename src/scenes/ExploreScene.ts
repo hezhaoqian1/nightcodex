@@ -4587,6 +4587,8 @@ export class ExploreScene extends Phaser.Scene {
       this.vaultOfferModal?.isOpen() ||
       this.altarOfferModal?.isOpen() ||
       this.hasPendingAltarOffer() ||
+      this.eliteTrialOverlay?.isEliteTrialOpen() ||
+      this.hasPendingEliteTrialOffer() ||
       this.pactReplaceModal?.isOpen()
     ) {
       return;
@@ -5736,6 +5738,7 @@ export class ExploreScene extends Phaser.Scene {
       this.runState === null ||
       this.isBaseCampBlocking() ||
       this.codexModal?.isOpen() === true ||
+      this.chronicleModal?.isOpen() === true ||
       this.settlementOverlay?.isOpen() === true ||
       !this.hasPendingEliteTrialOffer()
     ) {

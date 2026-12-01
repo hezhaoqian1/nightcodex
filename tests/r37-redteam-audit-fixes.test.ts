@@ -439,6 +439,34 @@ describe('R37 RedTeam Deep Quality Audit Fixes (mon-core)', () => {
     const afterMove = step(malformedExplore, { type: 'move', dir: 'up' }, CONTENT_PACK);
     expect(afterMove.phase).toBe('gameover');
 
+    // Recovery path: restarting from malformed gameover (members=null, party=null, sparse [null]) must never crash!
+    const restartedFromNullMembers = step(afterMove, { type: 'restart', seed: 99 }, CONTENT_PACK);
+    expect(restartedFromNullMembers.phase).toBe('explore');
+    expect(restartedFromNullMembers.party.members.length).toBeGreaterThanOrEqual(1);
+
+    const malformedNullParty = { ...afterMove, party: null as unknown as RunState['party'] };
+    const restartedFromNullParty = step(malformedNullParty, { type: 'restart', seed: 100 }, CONTENT_PACK);
+    expect(restartedFromNullParty.phase).toBe('explore');
+    expect(restartedFromNullParty.party.members.length).toBeGreaterThanOrEqual(1);
+
+    const malformedSparseParty = {
+      ...afterMove,
+      party: { ...base.party, members: [null as unknown as CreatureInstance] },
+    };
+    const restartedFromSparse = step(malformedSparseParty, { type: 'restart', seed: 101 }, CONTENT_PACK);
+    expect(restartedFromSparse.phase).toBe('explore');
+    expect(restartedFromSparse.party.members.length).toBeGreaterThanOrEqual(1);
+
+    // switch_active with phase='battle', battle=null, party.members=null must not throw
+    const malformedNullBattle = {
+      ...malformedExplore,
+      phase: 'battle' as const,
+      battle: null,
+    } as RunState;
+    expect(() =>
+      step(malformedNullBattle, { type: 'switch_active', memberIndex: 0 }, CONTENT_PACK),
+    ).not.toThrow();
+
     const malformedBattle = {
       ...malformedExplore,
       phase: 'battle' as const,

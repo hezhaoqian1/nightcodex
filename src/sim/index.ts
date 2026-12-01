@@ -5238,12 +5238,18 @@ export function step(state: RunState, input: Input, content?: ContentPack): RunS
       if (state.phase === 'explore' && hasPendingBattleReward(state)) {
         return withIgnored(state, nextTick, input, 'battle_reward_pending');
       }
+      if (state.phase === 'battle' && state.battle === null) {
+        return withIgnored(state, nextTick, input, 'not_in_battle_phase');
+      }
       if (
         state.phase === 'battle' &&
         state.battle !== null &&
         !hasLivingPartyMember(state.party)
       ) {
         return handleBattleSwitch(state, input.memberIndex, nextTick, content);
+      }
+      if (!Array.isArray(state.party?.members)) {
+        return transitionExploreToPartyDefeated(state, nextTick);
       }
       const idx = input.memberIndex;
       if (!Number.isInteger(idx) || idx < 0 || idx >= state.party.members.length) {
@@ -5528,7 +5534,9 @@ export function step(state: RunState, input: Input, content?: ContentPack): RunS
         .map((r) => r.id.trim())
         .filter((id) => id.length > 0 && !startingRelicIdSet.has(id));
 
-      const sourceMembers = state.party.members.slice(0, 3);
+      const sourceMembers = Array.isArray(state.party?.members)
+        ? state.party.members.filter((m): m is CreatureInstance => m != null).slice(0, 3)
+        : [];
       const rebuiltFromBaseFlags: boolean[] = [];
       const members: CreatureInstance[] =
         sourceMembers.length > 0
