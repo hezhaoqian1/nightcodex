@@ -3096,11 +3096,11 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
 
     const thorn = CODEX_DATASET.species.find((s) => s.id === 'corrode_thorn')!;
     const fume = CODEX_DATASET.species.find((s) => s.id === 'corrode_fume')!;
-    expect(sec9, 'CODEX.md §9 must cite exact corrode_thorn HP').toContain(`HP ${String(thorn.stats.hp)} / DEF ${String(thorn.stats.def)}`);
-    expect(sec9, 'CODEX.md §9 must cite exact corrode_fume HP').toContain(`HP ${String(fume.stats.hp)} / DEF ${String(fume.stats.def)}`);
+    expect(sec9, 'CODEX.md §9 must cite exact corrode_thorn 气血/防御').toContain(`气血 ${String(thorn.stats.hp)} / 防御 ${String(thorn.stats.def)}`);
+    expect(sec9, 'CODEX.md §9 must cite exact corrode_fume 气血/防御').toContain(`气血 ${String(fume.stats.hp)} / 防御 ${String(fume.stats.def)}`);
     expect(sec9, 'CODEX.md §9 corrode_moss must not retain outdated #1 worst claim').not.toContain('全谱胜率倒数 #1');
 
-    // R15 R2-P1-2: Generic automated scan of ALL 24 base species rows in CODEX.md §9 for stale HP/ATK/DEF/SPD/startingShield numbers
+    // R15 R2-P1-2 / R32 P2-3: Generic automated scan of ALL 24 base species rows in CODEX.md §9 for stale 气血/攻击/防御/速度/startingShield numbers
     const speciesById = new Map(CODEX_DATASET.species.map((s) => [s.id, s]));
     const sec9Drift: string[] = [];
     for (const line of sec9.split(/\r?\n/)) {
@@ -3108,17 +3108,17 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
       if (idMatch === null) continue;
       const sp = speciesById.get(idMatch[1]!);
       if (sp === undefined) continue;
-      for (const m of line.matchAll(/\bHP\s*(\d+)\b/g)) {
-        if (Number(m[1]) !== sp.stats.hp) sec9Drift.push(`${sp.id}: HP ${m[1]} != ${String(sp.stats.hp)}`);
+      for (const m of line.matchAll(/(?:气血|\bHP)\s*(\d+)/g)) {
+        if (Number(m[1]) !== sp.stats.hp) sec9Drift.push(`${sp.id}: 气血 ${m[1]} != ${String(sp.stats.hp)}`);
       }
-      for (const m of line.matchAll(/\bATK\s*(\d+)\b/g)) {
-        if (Number(m[1]) !== sp.stats.atk) sec9Drift.push(`${sp.id}: ATK ${m[1]} != ${String(sp.stats.atk)}`);
+      for (const m of line.matchAll(/(?:攻击|\bATK)\s*(\d+)/g)) {
+        if (Number(m[1]) !== sp.stats.atk) sec9Drift.push(`${sp.id}: 攻击 ${m[1]} != ${String(sp.stats.atk)}`);
       }
-      for (const m of line.matchAll(/\bDEF\s*(\d+)\b/g)) {
-        if (Number(m[1]) !== sp.stats.def) sec9Drift.push(`${sp.id}: DEF ${m[1]} != ${String(sp.stats.def)}`);
+      for (const m of line.matchAll(/(?:防御|\bDEF)\s*(\d+)/g)) {
+        if (Number(m[1]) !== sp.stats.def) sec9Drift.push(`${sp.id}: 防御 ${m[1]} != ${String(sp.stats.def)}`);
       }
-      for (const m of line.matchAll(/\bSPD\s*(\d+)\b/g)) {
-        if (Number(m[1]) !== sp.stats.spd) sec9Drift.push(`${sp.id}: SPD ${m[1]} != ${String(sp.stats.spd)}`);
+      for (const m of line.matchAll(/(?:速度|\bSPD)\s*(\d+)/g)) {
+        if (Number(m[1]) !== sp.stats.spd) sec9Drift.push(`${sp.id}: 速度 ${m[1]} != ${String(sp.stats.spd)}`);
       }
       for (const m of line.matchAll(/(?:开场|仅)\s*(\d+)\s*(?:点)?(?:初始)?盾/g)) {
         const actualShield = sp.startingShield ?? 0;
