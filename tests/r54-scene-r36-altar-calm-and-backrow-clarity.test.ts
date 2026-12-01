@@ -811,8 +811,8 @@ function rectsOverlap(a: BoxRect, b: BoxRect): boolean {
 // Deliverable 1: [R36-UI-1][P1] Unify altarBurst calmStimulus Guards
 // =============================================================================
 
-describe('R54-C Deliverable 1 [R36-UI-1][P1]: Unified altarBurst calmStimulus (reducedMotion || reducedStimulus) guards', () => {
-  it('never spawns, draws, or freezes altarBurst when reducedStimulus=true and reducedMotion=false (OS prefers-reduced-motion: reduce)', () => {
+describe('R54-C Deliverable 1 [R36-UI-1][P1]: Unified altarBurst calmStimulus (reducedMotion + OS reducedStimulus) guards', () => {
+  it('uses shortened 0.24s static calm halo under OS reducedStimulus (zero radius expansion, settles cleanly in update), and suppresses under reducedMotion', () => {
     const { seed, state, altar } = findRunWithAltar(3200);
     const { positioned, dir } = positionAdjacentToAltar(state, altar);
 
@@ -858,35 +858,56 @@ describe('R54-C Deliverable 1 [R36-UI-1][P1]: Unified altarBurst calmStimulus (r
       scene.onKeyDown(makeKey(DIR_TO_KEY[dir]));
       expect(scene.runState?.pendingAltarId).toBe(altar.id);
 
-      // 1. Resolving altar offering under reducedStimulus=true && reducedMotion=false MUST NOT spawn altarBurst
+      // 1. Resolving altar offering under OS reducedStimulus spawns calm 0.24s static halo (matching mon-fx R3b)
       cueSpy.mockClear();
       scene.handleAltarOfferChoice('offer');
       expect(cueSpy).toHaveBeenCalledWith('unlock-chime');
       expect(scene.runState?.dungeon.altars?.find((a) => a.id === altar.id)?.used).toBe(true);
-      expect(scene.altarBurst).toBeNull();
+      expect(scene.altarBurst).not.toBeNull();
+      expect(scene.altarBurst!.durationSec).toBeCloseTo(0.24, 5);
 
-      // 2. Pass C5 MUST NOT draw an injected altarBurst when reducedStimulus=true && reducedMotion=false
-      scene.altarBurst = { x: altar.pos.x, y: altar.pos.y, elapsedSec: 0, durationSec: 0.5 };
-      const burstRec = createRecordingCanvas();
-      scene.renderExploreStage(burstRec.ctx, scene.currentVm, VIEWPORT.width, VIEWPORT.height);
-      expect(burstRec.saveDepth()).toBe(0);
-      expect(burstRec.nonFinite).toEqual([]);
-      expect(burstRec.strokeStyles).not.toContain(withAlpha(PALETTE.inkDeep, 0.92));
+      // 2. Pass C5 draws static non-expanding radii across elapsedSec=0.02 vs 0.16 (never full-motion 0.92 ink alpha)
+      scene.altarBurst!.elapsedSec = 0.02;
+      const earlyRec = createRecordingCanvas();
+      scene.renderExploreStage(earlyRec.ctx, scene.currentVm, VIEWPORT.width, VIEWPORT.height);
+      expect(earlyRec.saveDepth()).toBe(0);
+      expect(earlyRec.nonFinite).toEqual([]);
+      expect(earlyRec.strokeStyles).not.toContain(withAlpha(PALETTE.inkDeep, 0.92));
 
-      // 3. update() MUST clear an existing altarBurst immediately and mark stageDirty (triggering redrawStage even on a 16ms tick)
+      scene.altarBurst!.elapsedSec = 0.16;
+      const lateRec = createRecordingCanvas();
+      scene.renderExploreStage(lateRec.ctx, scene.currentVm, VIEWPORT.width, VIEWPORT.height);
+      expect(lateRec.saveDepth()).toBe(0);
+      expect(lateRec.nonFinite).toEqual([]);
+      const earlyArcs = earlyRec.strokes
+        .filter((s) => s.arc !== null)
+        .map((s) => Number(s.arc!.r.toFixed(3)));
+      const lateArcs = lateRec.strokes
+        .filter((s) => s.arc !== null)
+        .map((s) => Number(s.arc!.r.toFixed(3)));
+      expect(lateArcs).toEqual(earlyArcs);
+
+      // 3. update() expires the calm 0.24s halo cleanly and marks stageDirty (zero infinite frozen halo!)
       scene.stageDirty = false;
       scene.frameAccumSec = 0;
       const redrawSpy = vi.spyOn(scene, 'redrawStage');
-      scene.update(1000, 16);
+      scene.update(1000, 50);
+      scene.update(1050, 50);
       expect(scene.altarBurst).toBeNull();
       expect(redrawSpy).toHaveBeenCalledTimes(1);
       redrawSpy.mockRestore();
+
+      // 4. Explicit reducedMotion=true immediately clears any injected altarBurst in update()
+      scene.reducedMotion = true;
+      scene.altarBurst = { x: altar.pos.x, y: altar.pos.y, elapsedSec: 0, durationSec: 0.24 };
+      scene.update(1016, 16);
+      expect(scene.altarBurst).toBeNull();
     } finally {
       scene.dispose();
     }
   });
 
-  it('clears active altarBurst immediately inside syncMotionStimulusMode() when OS prefers-reduced-motion switches on mid-burst, while preserving full-motion burst', () => {
+  it('clamps active altarBurst duration and switches to static calm halo inside syncMotionStimulusMode() when OS prefers-reduced-motion switches on mid-burst, while preserving full-motion burst', () => {
     const { seed, state, altar } = findRunWithAltar(3250);
     const { positioned, dir } = positionAdjacentToAltar(state, altar);
 
@@ -927,16 +948,21 @@ describe('R54-C Deliverable 1 [R36-UI-1][P1]: Unified altarBurst calmStimulus (r
 
       // Full-motion spawns and renders altarBurst normally
       expect(scene.altarBurst).not.toBeNull();
+      expect(scene.altarBurst!.durationSec).toBeCloseTo(0.5, 5);
       const fullRec = createRecordingCanvas();
       scene.renderExploreStage(fullRec.ctx, scene.currentVm, VIEWPORT.width, VIEWPORT.height);
       expect(fullRec.saveDepth()).toBe(0);
       expect(fullRec.strokeStyles).toContain(withAlpha(PALETTE.inkDeep, 0.92));
 
-      // OS switches prefers-reduced-motion: reduce ON -> reducedStimulus=true, reducedMotion=false -> clears altarBurst!
+      // OS switches prefers-reduced-motion: reduce ON -> clamps active altarBurst to <= 0.24s static calm halo!
       activeEnv.triggerOsReducedMotion(true);
       expect(scene.reducedMotion).toBe(false);
       expect(scene.reducedStimulus).toBe(true);
-      expect(scene.altarBurst).toBeNull();
+      expect(scene.altarBurst).not.toBeNull();
+      expect(scene.altarBurst!.durationSec).toBeLessThanOrEqual(0.24);
+      const calmRec = createRecordingCanvas();
+      scene.renderExploreStage(calmRec.ctx, scene.currentVm, VIEWPORT.width, VIEWPORT.height);
+      expect(calmRec.strokeStyles).not.toContain(withAlpha(PALETTE.inkDeep, 0.92));
     } finally {
       scene.dispose();
     }

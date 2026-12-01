@@ -36,7 +36,7 @@ export interface DungeonRenderCell {
   /**
    * Optional explicit corridor hint (`false` = room/stairs forced to `'none'`,
    * `true` = explicit corridor axis from known cardinal walls or known cardinal corridor neighbors,
-   * `undefined` = infer with 8-neighbor isolated-pillar exclusion).
+   * `undefined` = infer with 8-neighbor + distance-2 cardinal isolated-pillar exclusion).
    */
   readonly isCorridor?: boolean;
 }
@@ -126,20 +126,23 @@ const SCRATCH_TILE_INPUT: MutableTileRenderInput = {
 };
 
 interface ResolvedPatrolLantern {
-  x: number;
-  y: number;
-  gridX: number;
-  gridY: number;
   lightRadius: number;
   phaseIndex: number;
-  hasMarker: boolean;
-  hasSconce: boolean;
+  renderX: number;
+  renderY: number;
+  renderScale: number;
 }
 
-/** Compact upper-right (or sconce-mirrored upper-left) hover placement over marked room-seal tiles. */
-const PATROL_LANTERN_MARKER_OFFSET_X = 0.81;
-const PATROL_LANTERN_MARKER_OFFSET_Y = 0.205;
-const PATROL_LANTERN_MARKER_SCALE = 0.48;
+/**
+ * Compact upper-right (or sconce-mirrored upper-left) hover placement over marked room-seal tiles.
+ * Clears both standard stone medallion rims (0.3608) and pulsing 'boss' outer crest arcs
+ * (outerR = 0.4080 + half-stroke at pulse = 1) while staying strictly inside [0, 1]^2 for tileSize >= 24px.
+ */
+const PATROL_LANTERN_MARKER_OFFSET_X = 0.885;
+const PATROL_LANTERN_MARKER_OFFSET_Y = 0.135;
+const PATROL_LANTERN_MARKER_SCALE = 0.29;
+const PATROL_LANTERN_HOVER_OUTER_DIST = 0.5;
+const PATROL_LANTERN_HOVER_INNER_DIST = 0.15;
 
 /** Reusable scratch pool and active list for 3F visible patrol lanterns (zero per-frame heap allocations). */
 const SCRATCH_PATROL_LANTERN_POOL: ResolvedPatrolLantern[] = [];
@@ -2172,32 +2175,59 @@ function resolveTileCorridorAxis(
     return 'none';
   }
 
-  // Legacy callers (isCorridor === undefined): exclude 1x1 interior room/colonnade pillars
-  // (a known wall flanked on both perpendicular sides by known walkable floor) with zero hidden-tile leakage.
+  // Legacy callers (isCorridor === undefined): exclude true 1x1 interior room/colonnade pillars
+  // (a known wall flanked on both perpendicular sides AND on its far cardinal side by known walkable floor)
+  // so 1-tile bridges across padding=1 dividing walls keep corridor paving with zero hidden-tile leakage.
   if (cell.isCorridor !== true) {
     let nw: DungeonRenderCell | undefined;
     let ne: DungeonRenderCell | undefined;
     let sw: DungeonRenderCell | undefined;
     let se: DungeonRenderCell | undefined;
+    let north2: DungeonRenderCell | undefined;
+    let south2: DungeonRenderCell | undefined;
+    let west2: DungeonRenderCell | undefined;
+    let east2: DungeonRenderCell | undefined;
     if (gridCells !== null) {
       nw = hasNorth && hasWest ? gridCells[idx - gridWidth - 1] : undefined;
       ne = hasNorth && hasEast ? gridCells[idx - gridWidth + 1] : undefined;
       sw = hasSouth && hasWest ? gridCells[idx + gridWidth - 1] : undefined;
       se = hasSouth && hasEast ? gridCells[idx + gridWidth + 1] : undefined;
+      if (hasNS) {
+        north2 = cell.y >= 2 ? gridCells[idx - gridWidth * 2] : undefined;
+        south2 = cell.y + 2 < gridHeight ? gridCells[idx + gridWidth * 2] : undefined;
+      } else if (hasWE) {
+        west2 = cell.x >= 2 ? gridCells[idx - 2] : undefined;
+        east2 = cell.x + 2 < gridWidth ? gridCells[idx + 2] : undefined;
+      }
     } else if (cellLookup !== null) {
       nw = cellLookup.get(cellKey(cell.x - 1, cell.y - 1));
       ne = cellLookup.get(cellKey(cell.x + 1, cell.y - 1));
       sw = cellLookup.get(cellKey(cell.x - 1, cell.y + 1));
       se = cellLookup.get(cellKey(cell.x + 1, cell.y + 1));
+      if (hasNS) {
+        north2 = cellLookup.get(cellKey(cell.x, cell.y - 2));
+        south2 = cellLookup.get(cellKey(cell.x, cell.y + 2));
+      } else if (hasWE) {
+        west2 = cellLookup.get(cellKey(cell.x - 2, cell.y));
+        east2 = cellLookup.get(cellKey(cell.x + 2, cell.y));
+      }
     }
     const nwWalk = isKnownWalkableCell(nw);
     const neWalk = isKnownWalkableCell(ne);
     const swWalk = isKnownWalkableCell(sw);
     const seWalk = isKnownWalkableCell(se);
-    if (hasNS && ((nwWalk && neWalk) || (swWalk && seWalk))) {
+    if (
+      hasNS &&
+      ((nwWalk && neWalk && isKnownWalkableCell(north2)) ||
+        (swWalk && seWalk && isKnownWalkableCell(south2)))
+    ) {
       hasNS = false;
     }
-    if (hasWE && ((nwWalk && swWalk) || (neWalk && seWalk))) {
+    if (
+      hasWE &&
+      ((nwWalk && swWalk && isKnownWalkableCell(west2)) ||
+        (neWalk && seWalk && isKnownWalkableCell(east2)))
+    ) {
       hasWE = false;
     }
   }
@@ -2389,11 +2419,11 @@ function tryIncrementalStaticPatch(
         changedCellCount += 1;
         dirtyFlags[idx] = 1;
         if ((diff & CELL_STATE_NEIGHBOR_MASK) !== 0) {
-          // Exact Pass 1 (resolveTileCorridorAxis cardinal walls + diagonal isolated-pillar exclusion)
+          // Exact Pass 1 (resolveTileCorridorAxis cardinal walls + diagonal & distance-2 cardinal isolated-pillar exclusion)
           // & Pass 2 (drawCorridorDepthPass cardinal neighbors) dependency ring:
           // - Always dirty the 4 cardinal neighbors on any present/fog/walkable change.
-          // - Dirty a diagonal neighbor ONLY when this cell's `isKnownWalkableCell` status actually
-          //   flipped AND the diagonal tile is a non-hidden implicit walkable tile sharing a known wall
+          // - Dirty a diagonal neighbor or distance-2 cardinal neighbor ONLY when this cell's `isKnownWalkableCell`
+          //   status actually flipped AND the target tile is a non-hidden implicit walkable tile behind a known wall
           //   (preserves 100% bit-exact cold-redraw parity without over-dirtying explored<->visible edges).
           const cy = Math.trunc(idx / gridWidth);
           const cx = idx - cy * gridWidth;
@@ -2411,25 +2441,37 @@ function tryIncrementalStaticPatch(
           if (hasEast) dirtyFlags[eIdx] = 1;
 
           if (isKnownWalkableState(prev) !== isKnownWalkableState(next)) {
-            const nWall = hasNorth && isKnownWallState(nextStates[nIdx]!);
-            const sWall = hasSouth && isKnownWallState(nextStates[sIdx]!);
-            const wWall = hasWest && isKnownWallState(nextStates[wIdx]!);
-            const eWall = hasEast && isKnownWallState(nextStates[eIdx]!);
+            const nWall = hasNorth && isKnownWallState(nextStates[nIdx] ?? 0);
+            const sWall = hasSouth && isKnownWallState(nextStates[sIdx] ?? 0);
+            const wWall = hasWest && isKnownWallState(nextStates[wIdx] ?? 0);
+            const eWall = hasEast && isKnownWallState(nextStates[eIdx] ?? 0);
             if (hasNorth) {
-              if (hasWest && (nWall || wWall) && isImplicitWalkableState(nextStates[nIdx - 1]!)) {
+              if (hasWest && (nWall || wWall) && isImplicitWalkableState(nextStates[nIdx - 1] ?? 0)) {
                 dirtyFlags[nIdx - 1] = 1;
               }
-              if (hasEast && (nWall || eWall) && isImplicitWalkableState(nextStates[nIdx + 1]!)) {
+              if (hasEast && (nWall || eWall) && isImplicitWalkableState(nextStates[nIdx + 1] ?? 0)) {
                 dirtyFlags[nIdx + 1] = 1;
+              }
+              if (cy >= 2 && nWall && isImplicitWalkableState(nextStates[nIdx - gridWidth] ?? 0)) {
+                dirtyFlags[nIdx - gridWidth] = 1;
               }
             }
             if (hasSouth) {
-              if (hasWest && (sWall || wWall) && isImplicitWalkableState(nextStates[sIdx - 1]!)) {
+              if (hasWest && (sWall || wWall) && isImplicitWalkableState(nextStates[sIdx - 1] ?? 0)) {
                 dirtyFlags[sIdx - 1] = 1;
               }
-              if (hasEast && (sWall || eWall) && isImplicitWalkableState(nextStates[sIdx + 1]!)) {
+              if (hasEast && (sWall || eWall) && isImplicitWalkableState(nextStates[sIdx + 1] ?? 0)) {
                 dirtyFlags[sIdx + 1] = 1;
               }
+              if (cy + 2 < gridHeight && sWall && isImplicitWalkableState(nextStates[sIdx + gridWidth] ?? 0)) {
+                dirtyFlags[sIdx + gridWidth] = 1;
+              }
+            }
+            if (cx >= 2 && wWall && isImplicitWalkableState(nextStates[wIdx - 1] ?? 0)) {
+              dirtyFlags[wIdx - 1] = 1;
+            }
+            if (cx + 2 < gridWidth && eWall && isImplicitWalkableState(nextStates[eIdx + 1] ?? 0)) {
+              dirtyFlags[eIdx + 1] = 1;
             }
           }
         } else if (isKnownCorridorState(prev) !== isKnownCorridorState(next)) {
@@ -2861,6 +2903,23 @@ function drawCorrodeTideOverlay(
   ctx.restore();
 }
 
+function computePatrolLanternHoverWeight(
+  x: number,
+  y: number,
+  gridX: number,
+  gridY: number,
+  hasMarker: boolean,
+): number {
+  if (!hasMarker) {
+    return 0;
+  }
+  const dist = Math.max(Math.abs(x - gridX), Math.abs(y - gridY));
+  const span = PATROL_LANTERN_HOVER_OUTER_DIST - PATROL_LANTERN_HOVER_INNER_DIST;
+  const raw = (PATROL_LANTERN_HOVER_OUTER_DIST - dist) / span;
+  const tNorm = raw <= 0 ? 0 : raw >= 1 ? 1 : raw;
+  return tNorm * tNorm * (3 - 2 * tNorm);
+}
+
 function collectVisiblePatrolLanterns(
   rawLanterns: readonly PatrolLanternRenderItem[] | undefined,
   gridCells: readonly (DungeonRenderCell | undefined)[] | null,
@@ -2931,8 +2990,8 @@ function collectVisiblePatrolLanterns(
       }
     } else {
       for (let j = allCells.length - 1; j >= 0; j -= 1) {
-        const candidate = allCells[j]!;
-        if (candidate.x === gx && candidate.y === gy) {
+        const candidate = allCells[j];
+        if (candidate !== undefined && candidate.x === gx && candidate.y === gy) {
           cell = candidate;
           break;
         }
@@ -2946,25 +3005,27 @@ function collectVisiblePatrolLanterns(
     let slot = SCRATCH_PATROL_LANTERN_POOL[slotIdx];
     if (slot === undefined) {
       slot = {
-        x: 0,
-        y: 0,
-        gridX: 0,
-        gridY: 0,
         lightRadius: 3,
         phaseIndex: 0,
-        hasMarker: false,
-        hasSconce: false,
+        renderX: 0,
+        renderY: 0,
+        renderScale: 1,
       };
       SCRATCH_PATROL_LANTERN_POOL.push(slot);
     }
-    slot.x = item.x;
-    slot.y = item.y;
-    slot.gridX = gx;
-    slot.gridY = gy;
+    const hasMarker = hasKnownRoomMarkerStyle(cell.marker);
+    const hasSconce = cell.hasLantern === true;
+    const hoverWeight = computePatrolLanternHoverWeight(item.x, item.y, gx, gy, hasMarker);
+    const markerOffsetX = hasSconce
+      ? 1 - PATROL_LANTERN_MARKER_OFFSET_X
+      : PATROL_LANTERN_MARKER_OFFSET_X;
+    const baseX = item.x + 0.5;
+    const baseY = item.y + 0.5;
     slot.lightRadius = clampedRadius;
     slot.phaseIndex = i;
-    slot.hasMarker = hasKnownRoomMarkerStyle(cell.marker);
-    slot.hasSconce = cell.hasLantern === true;
+    slot.renderX = baseX + (gx + markerOffsetX - baseX) * hoverWeight;
+    slot.renderY = baseY + (gy + PATROL_LANTERN_MARKER_OFFSET_Y - baseY) * hoverWeight;
+    slot.renderScale = 1 + (PATROL_LANTERN_MARKER_SCALE - 1) * hoverWeight;
     SCRATCH_VISIBLE_PATROL_LANTERNS.push(slot);
   }
 }
@@ -3012,11 +3073,18 @@ function drawPatrolLanternBeacon(
   const baseAlpha =
     typeof ctx.globalAlpha === 'number' && Number.isFinite(ctx.globalAlpha) ? ctx.globalAlpha : 1;
 
-  // 1. Ground contact shadow (shrinks subtly as the lantern bobs upward, i.e. negative bob in +Y-down Canvas2D).
-  const bobNorm = bobAmp > 0 ? bob / bobAmp : 0;
-  const shadowScale = 1 + bobNorm * 0.12;
-  ctx.fillStyle = withAlpha(p.abyssBg, 0.52);
-  fillScaledEllipse(ctx, cx, cy + effSize * 0.3, r * 0.72 * shadowScale, r * 0.28 * shadowScale);
+  // 1. Ground contact shadow (shrinks subtly as the lantern bobs upward, i.e. negative bob in +Y-down Canvas2D;
+  //    smoothly faded out and suppressed when corner-hovering over a room seal so no dark blob hits the rim).
+  const shadowFade =
+    beaconScale <= 0.7 ? 0 : beaconScale >= 1 ? 1 : (beaconScale - 0.7) / 0.3;
+  if (shadowFade > 0) {
+    const bobNorm = bobAmp > 0 ? bob / bobAmp : 0;
+    const shadowScale = 1 + bobNorm * 0.12;
+    ctx.globalAlpha = baseAlpha * 0.52 * shadowFade;
+    ctx.fillStyle = p.abyssBg;
+    fillScaledEllipse(ctx, cx, cy + effSize * 0.3, r * 0.72 * shadowScale, r * 0.28 * shadowScale);
+    ctx.globalAlpha = baseAlpha;
+  }
 
   // 2. Outer warm breathing aura disc (ctx.globalAlpha + PALETTE.amberPrimary -> zero withAlpha churn).
   ctx.save();
@@ -3129,9 +3197,12 @@ function drawLightPoolsForClip(
   }
 
   for (let i = 0; i < visiblePatrolLanterns.length; i += 1) {
-    const lantern = visiblePatrolLanterns[i]!;
-    const lcx = originX + (lantern.x + 0.5) * tileSize;
-    const lcy = originY + (lantern.y + 0.5) * tileSize;
+    const lantern = visiblePatrolLanterns[i];
+    if (lantern === undefined) {
+      continue;
+    }
+    const lcx = originX + lantern.renderX * tileSize;
+    const lcy = originY + lantern.renderY * tileSize;
     const breath = Math.sin(t * 2.4 + lantern.phaseIndex * 1.9);
     const radius = tileSize * (lantern.lightRadius * 0.72) * (0.96 + 0.04 * breath);
     const peakAlpha = (0.155 + 0.024 * breath) * intensityScale;
@@ -3700,15 +3771,8 @@ export function drawDungeonViewport(
       if (lantern === undefined) {
         continue;
       }
-      const markerOffsetX = lantern.hasSconce
-        ? 1 - PATROL_LANTERN_MARKER_OFFSET_X
-        : PATROL_LANTERN_MARKER_OFFSET_X;
-      const lcx = lantern.hasMarker
-        ? originX + (lantern.gridX + markerOffsetX) * tileSize
-        : originX + (lantern.x + 0.5) * tileSize;
-      const lcy = lantern.hasMarker
-        ? originY + (lantern.gridY + PATROL_LANTERN_MARKER_OFFSET_Y) * tileSize
-        : originY + (lantern.y + 0.5) * tileSize;
+      const lcx = originX + lantern.renderX * tileSize;
+      const lcy = originY + lantern.renderY * tileSize;
       if (
         lcx + beaconCullMargin > 0 &&
         lcx - beaconCullMargin < width &&
@@ -3734,15 +3798,8 @@ export function drawDungeonViewport(
         if (lantern === undefined) {
           continue;
         }
-        const markerOffsetX = lantern.hasSconce
-          ? 1 - PATROL_LANTERN_MARKER_OFFSET_X
-          : PATROL_LANTERN_MARKER_OFFSET_X;
-        const lcx = lantern.hasMarker
-          ? originX + (lantern.gridX + markerOffsetX) * tileSize
-          : originX + (lantern.x + 0.5) * tileSize;
-        const lcy = lantern.hasMarker
-          ? originY + (lantern.gridY + PATROL_LANTERN_MARKER_OFFSET_Y) * tileSize
-          : originY + (lantern.y + 0.5) * tileSize;
+        const lcx = originX + lantern.renderX * tileSize;
+        const lcy = originY + lantern.renderY * tileSize;
         if (
           lcx + beaconCullMargin > 0 &&
           lcx - beaconCullMargin < width &&
@@ -3757,7 +3814,7 @@ export function drawDungeonViewport(
             theme,
             t,
             lantern.phaseIndex,
-            lantern.hasMarker ? PATROL_LANTERN_MARKER_SCALE : 1,
+            lantern.renderScale,
           );
         }
       }

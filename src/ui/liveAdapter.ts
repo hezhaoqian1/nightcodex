@@ -25,6 +25,7 @@ import type {
   AffixDef,
   BattleRow,
   BattleState,
+  BossArchetypeId,
   BossBattleState,
   Clan,
   ContentPack,
@@ -309,11 +310,19 @@ function formatHabitat(habitat: SpeciesHabitatInfo | undefined): {
   };
 }
 
-function resolveSkillDisplayName(skillId: string, index: ContentIndex): string {
+function resolveSkillDisplayName(
+  skillId: string,
+  index: ContentIndex,
+  bossPhase?: 1 | 2 | 3,
+): string {
   if (skillId === 'basic_strike') return '基础击';
   if (skillId === 'probe_weakness') return '压制破绽';
   if (skillId === 'echo_discharge') return '余响回击';
-  return index.skillsById.get(skillId)?.name ?? resolveBossUltimateDisplayName(skillId) ?? skillId;
+  return (
+    index.skillsById.get(skillId)?.name ??
+    resolveBossUltimateDisplayName(skillId, bossPhase) ??
+    skillId
+  );
 }
 
 /**
@@ -2912,6 +2921,47 @@ interface SwitchIncomingSimResult {
   readonly benchEotPassiveDamage: number;
 }
 
+interface BossPhase2CarriedChargePreview {
+  readonly element: Element;
+  readonly targetRow: BattleRow | 'all';
+  readonly basePower: number;
+  readonly pierceShield: boolean;
+  readonly applyCorrode?: number;
+  readonly applySeal?: number;
+  readonly applyWeakness?: number;
+  readonly applyVulnerable?: number;
+}
+
+// Read-only Phase 1 -> Phase 2 carried-charge preview table keyed by BossArchetypeId
+// (stays strictly on the public `../sim/index` import boundary without deep-importing `../sim/boss/*`).
+const BOSS_PHASE2_CARRIED_CHARGE_PREVIEWS: Readonly<
+  Partial<Record<BossArchetypeId, BossPhase2CarriedChargePreview>>
+> = {
+  f3_abyss: {
+    element: 'water',
+    targetRow: 'all',
+    basePower: 48,
+    pierceShield: false,
+    applyCorrode: 2,
+    applyWeakness: 1,
+  },
+  f3_kiln: {
+    element: 'fire',
+    targetRow: 'all',
+    basePower: 42,
+    pierceShield: true,
+    applyVulnerable: 2,
+  },
+  f3_fume: {
+    element: 'fire',
+    targetRow: 'all',
+    basePower: 44,
+    pierceShield: false,
+    applyCorrode: 2,
+    applyVulnerable: 2,
+  },
+};
+
 function simulateUnitSwitchIncoming(
   benchUnit: CreatureInstance,
   benchHp: number,
@@ -4034,7 +4084,7 @@ function simulateUnitSwitchIncoming(
           ...(owner.powerScaleBp !== undefined ? { powerScaleBp: owner.powerScaleBp } : {}),
           attackElement: skillElement,
           defenderDef: targetEnemy.unit.def,
-          defenderElement: targetEnemy.unit.element,
+          defenderElement: targetEnemy.element,
           defenderRow: preWaveRow,
           rowWeightBp: rowBp,
           defenderCorrodeStacks: targetEnemy.statuses.get('corrode') ?? 0,
@@ -6150,31 +6200,36 @@ function simulateUnitSwitchIncoming(
       const bossSim = simEnemyByUid.get(releaseBossCharge.bossUid);
       if (bossSim !== undefined && bossSim.hp > 0 && partyMembers.some((_, idx) => (simMemberHp[idx] ?? 0) > 0)) {
         const ch = releaseBossCharge.charge;
-        // Mirror carriedCharge Phase 1 -> Phase 2 upgrade if non-interrupting damage crossed 50% HP on this turn
+        // Mirror carriedCharge Phase 1 -> Phase 2 upgrade if non-interrupting damage crossed threshold HP on this turn
+        // (cleanseDebuffs, shield refresh, element shift & +2 self ember are already applied in resolveSimBossPostAction).
         const crossedIntoPhase2 = battle.bossState?.phase === 1 && simBossPhase >= 2;
-        const effElement: Element =
-          crossedIntoPhase2 && battle.bossState?.archetypeId === 'f3_kiln' ? 'fire' : ch.element;
-        const effBasePower =
-          crossedIntoPhase2 && battle.bossState?.archetypeId === 'f3_kiln'
-            ? 42
-            : crossedIntoPhase2 && battle.bossState?.archetypeId === 'f3_abyss'
-              ? 48
-              : ch.basePower;
+        const phase2Preview =
+          crossedIntoPhase2 && battle.bossState !== undefined
+            ? BOSS_PHASE2_CARRIED_CHARGE_PREVIEWS[battle.bossState.archetypeId]
+            : undefined;
+        const effElement: Element = phase2Preview?.element ?? ch.element;
+        const effTargetRow: BattleRow | 'all' = phase2Preview?.targetRow ?? ch.targetRow;
+        const effBasePower = phase2Preview?.basePower ?? ch.basePower;
+        const effPierceShield = phase2Preview?.pierceShield ?? ch.pierceShield;
+        const effApplyCorrode = phase2Preview?.applyCorrode ?? ch.applyCorrode ?? 0;
+        const effApplySeal = phase2Preview?.applySeal ?? ch.applySeal ?? 0;
+        const effApplyWeakness = phase2Preview?.applyWeakness ?? ch.applyWeakness ?? 0;
+        const effApplyVulnerable = phase2Preview?.applyVulnerable ?? ch.applyVulnerable ?? 0;
         const synthEffects: Array<NonNullable<SkillDef['effects']>[number]> = [
-          { kind: 'damage', power: effBasePower, ...(ch.pierceShield ? { pierceShield: true } : {}) },
+          { kind: 'damage', power: effBasePower, ...(effPierceShield ? { pierceShield: true } : {}) },
         ];
-        if ((ch.applyCorrode ?? 0) > 0) synthEffects.push({ kind: 'apply_status', statusId: 'corrode', stacks: ch.applyCorrode!, target: 'target' });
-        if ((ch.applySeal ?? 0) > 0) synthEffects.push({ kind: 'apply_status', statusId: 'seal', stacks: ch.applySeal!, target: 'target' });
-        if ((ch.applyWeakness ?? 0) > 0) synthEffects.push({ kind: 'apply_status', statusId: 'weakness', stacks: ch.applyWeakness!, target: 'target' });
-        if ((ch.applyVulnerable ?? 0) > 0) synthEffects.push({ kind: 'apply_status', statusId: 'vulnerable', stacks: ch.applyVulnerable!, target: 'target' });
+        if (effApplyCorrode > 0) synthEffects.push({ kind: 'apply_status', statusId: 'corrode', stacks: effApplyCorrode, target: 'target' });
+        if (effApplySeal > 0) synthEffects.push({ kind: 'apply_status', statusId: 'seal', stacks: effApplySeal, target: 'target' });
+        if (effApplyWeakness > 0) synthEffects.push({ kind: 'apply_status', statusId: 'weakness', stacks: effApplyWeakness, target: 'target' });
+        if (effApplyVulnerable > 0) synthEffects.push({ kind: 'apply_status', statusId: 'vulnerable', stacks: effApplyVulnerable, target: 'target' });
         const synthBossUltSkill: SkillDef = {
           id: ch.ultimateId,
           name: ch.ultimateId,
           clan: bossSim.unit.clan,
           element: effElement,
           trigger: 'active',
-          target: ch.targetRow === 'all' ? 'enemy_all' : 'enemy_active',
-          ...(ch.targetRow === 'back' ? { rowTarget: 'back' as const } : {}),
+          target: effTargetRow === 'all' ? 'enemy_all' : 'enemy_active',
+          ...(effTargetRow === 'back' ? { rowTarget: 'back' as const } : {}),
           effect: 'damage',
           power: 100,
           basePower: effBasePower,
@@ -6183,9 +6238,9 @@ function simulateUnitSwitchIncoming(
           description: '',
         };
         const targetIndices: number[] =
-          ch.targetRow === 'all'
+          effTargetRow === 'all'
             ? resolveSimPartyTargetIndices('enemy_all', undefined, undefined, true)
-            : ch.targetRow === 'back'
+            : effTargetRow === 'back'
               ? resolveSimPartyTargetIndices('enemy_active', 'back', undefined, true)
               : resolveSimPartyTargetIndices('enemy_active', 'front', undefined, true);
         executeEnemyStructuredSkillOnSim(bossSim, synthBossUltSkill, targetIndices, 0, {
@@ -9022,11 +9077,23 @@ function formatWhisperForEvent(
     }
     case 'boss_charge_interrupted': {
       const bossState = state.battle?.bossState;
-      const meta = getBossPresentationMeta(
-        bossState?.archetypeId ?? 'f3_abyss',
-        bossState?.phase ?? 1,
-        ev.ultimateId,
-      );
+      const phaseChangedEv = state.lastEvents.find((e) => e.type === 'boss_phase_changed');
+      const bossDefeatedEv = state.lastEvents.find((e) => e.type === 'boss_defeated');
+      const archId =
+        bossState?.archetypeId ??
+        (phaseChangedEv?.type === 'boss_phase_changed' ? phaseChangedEv.archetypeId : undefined) ??
+        (bossDefeatedEv?.type === 'boss_defeated' ? bossDefeatedEv.archetypeId : undefined) ??
+        (ev.ultimateId === 'fume_blight'
+          ? 'f3_fume'
+          : ev.ultimateId === 'kiln_inferno'
+            ? 'f3_kiln'
+            : 'f3_abyss');
+      const phase =
+        (phaseChangedEv?.type === 'boss_phase_changed' ? phaseChangedEv.fromPhase : undefined) ??
+        (bossDefeatedEv?.type === 'boss_defeated' ? bossDefeatedEv.finalPhase : undefined) ??
+        bossState?.phase ??
+        1;
+      const meta = getBossPresentationMeta(archId, phase, ev.ultimateId);
       const dmgPart = ev.selfDamage > 0 ? ` · 反噬 -${ev.selfDamage}` : '';
       const weakPart = ev.weaknessApplied > 0 ? ` · 虚弱 +${ev.weaknessApplied}` : '';
       const vulnPart = ev.vulnerableApplied > 0 ? ` · 易伤 +${ev.vulnerableApplied}` : '';
@@ -9034,12 +9101,20 @@ function formatWhisperForEvent(
     }
     case 'boss_ultimate_unleashed': {
       const bossState = state.battle?.bossState;
-      const meta = getBossPresentationMeta(
-        bossState?.archetypeId ?? 'f3_abyss',
-        bossState?.phase ?? 1,
-        ev.ultimateId,
-        ev.element,
-      );
+      const phaseChangedEv = state.lastEvents.find((e) => e.type === 'boss_phase_changed');
+      const archId =
+        bossState?.archetypeId ??
+        (phaseChangedEv?.type === 'boss_phase_changed' ? phaseChangedEv.archetypeId : undefined) ??
+        (ev.ultimateId === 'fume_blight'
+          ? 'f3_fume'
+          : ev.ultimateId === 'kiln_inferno'
+            ? 'f3_kiln'
+            : 'f3_abyss');
+      const phase =
+        bossState?.phase ??
+        (phaseChangedEv?.type === 'boss_phase_changed' ? phaseChangedEv.toPhase : undefined) ??
+        (ev.ultimateId === 'fume_blight' && ev.targetsHit > 1 ? 2 : 1);
+      const meta = getBossPresentationMeta(archId, phase, ev.ultimateId, ev.element);
       return `${prefix}首领倾泻大招「${meta.ultimateName}」· 命中 ${ev.targetsHit} 兽 · 承伤 ${ev.totalDamage}`;
     }
     case 'boss_summoned': {
@@ -9123,7 +9198,11 @@ function formatWhisperForEvent(
       return `${prefix}残薪燃血消耗 -${safeDamage} 气血`;
     }
     case 'attack_resolved': {
-      const skillName = resolveSkillDisplayName(ev.skillId, index);
+      const bossPhase =
+        state.battle?.bossState !== undefined && ev.actorUid === state.battle.bossState.bossUid
+          ? state.battle.bossState.phase
+          : undefined;
+      const skillName = resolveSkillDisplayName(ev.skillId, index, bossPhase);
       const relTag =
         ev.relation === 'advantage' ? '（克制）' : ev.relation === 'disadvantage' ? '（受阻）' : '';
       if (ev.damage === 0 && ev.blockedByShield > 0) {
@@ -9601,15 +9680,21 @@ function projectEnemyIntent(
   intent: EnemyIntent,
   index: ContentIndex,
   partyMembers?: readonly CreatureInstance[],
+  bossState?: BossBattleState,
 ): EnemyIntentView {
   const def = index.skillsById.get(intent.skillId);
-  const skillName = resolveSkillDisplayName(intent.skillId, index);
+  const bossPhase =
+    bossState !== undefined && intent.actorUid === bossState.bossUid ? bossState.phase : undefined;
+  const skillName =
+    def?.name ??
+    resolveBossUltimateDisplayName(intent.skillId, bossPhase) ??
+    resolveSkillDisplayName(intent.skillId, index);
   const estDmg = Number.isFinite(intent.estimatedDamage)
     ? Math.max(0, Math.round(intent.estimatedDamage))
     : 0;
 
   if (estDmg === 0) {
-    if (resolveBossUltimateDisplayName(intent.skillId) !== undefined) {
+    if (resolveBossUltimateDisplayName(intent.skillId, bossPhase) !== undefined) {
       return {
         actorUid: intent.actorUid,
         targetRow: intent.targetRow,
@@ -11035,7 +11120,7 @@ function projectBattle(
   const rawIntents = battle.enemyIntents;
   const enemyIntents: EnemyIntentView[] = (Array.isArray(rawIntents) ? rawIntents : [])
     .filter((intent): intent is EnemyIntent => isRecord(intent))
-    .map((intent) => projectEnemyIntent(intent, index, safePartyMembersForBattle));
+    .map((intent) => projectEnemyIntent(intent, index, safePartyMembersForBattle, battle.bossState));
 
   // Speed-ordered turn queue mirroring sim execution order:
   // SPD descending -> ally wins speed ties -> ascending slot index.
@@ -11207,7 +11292,15 @@ function projectBossStageView(
         activeIndex !== undefined && activeIndex >= 0 ? safeMembers[activeIndex] : undefined;
       const previewTarget =
         rawCharge.targetRow === 'back'
-          ? (safeMembers.find((m) => m && m.hp > 0 && m.row === 'back') ??
+          ? (safeMembers.find(
+              (m, idx) =>
+                m !== undefined &&
+                m !== null &&
+                m.hp > 0 &&
+                (activeIndex !== undefined && activeIndex >= 0
+                  ? idx !== activeIndex
+                  : m.row === 'back'),
+            ) ??
             (activeAllyUnit !== undefined && activeAllyUnit.hp > 0 ? activeAllyUnit : undefined))
           : activeAllyUnit !== undefined && activeAllyUnit.hp > 0
             ? activeAllyUnit
@@ -11255,6 +11348,7 @@ function projectBossStageView(
             bossEnemy.element,
           ).ultimateName,
           element: rawCharge.element,
+          targetRow: rawCharge.targetRow,
           remainingTurns: safeNonNegInt(rawCharge.remainingTurns, 0),
           interruptLabel: formatInterruptInstruction(
             rawCharge.interruptKinds,

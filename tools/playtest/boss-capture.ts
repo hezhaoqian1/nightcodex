@@ -9,7 +9,7 @@ import { resolveBattleEntranceTimings, waitForAppReady, waitForDomSync } from '.
 import { beginBattleEntry, collectProbeTelemetry, endBattleEntry, getBattleEntryStatus, installPassiveProbe, markGameplayReady, pausePerfRecording, readDomSnapshot, resumePerfRecording, verifyCanvasNonBlank } from './probe';
 import { BattleUiMirror, DIR_TO_KEY, bfsPath, decideExploreAction, getActiveSkillSlots, getWuXingMatchup, resolveSkillDispatchTargetIndex, type BotActionPlan } from './strategy';
 
-type CaptureBossId = 'f3_abyss' | 'f3_kiln';
+type CaptureBossId = 'f3_abyss' | 'f3_kiln' | 'f3_fume';
 interface CaptureBossProfile {
   readonly id: CaptureBossId;
   readonly leadSpeciesId: string;
@@ -17,6 +17,7 @@ interface CaptureBossProfile {
   readonly openerSpeciesId: string;
   readonly exploreLeadSpeciesId: string;
   readonly requireSummon: boolean;
+  readonly expectedSummonSpeciesId: string | null;
   readonly requireElementShift: boolean;
   readonly shotPrefix: string;
 }
@@ -25,13 +26,19 @@ const CAPTURE_BOSS_PROFILES: Readonly<Record<CaptureBossId, CaptureBossProfile>>
     id: 'f3_abyss', leadSpeciesId: 'corrode_abyss',
     party: [{ speciesId: 'seal_stele' }, { speciesId: 'corrode_rust' }, { speciesId: 'echo_eave' }],
     openerSpeciesId: 'seal_stele', exploreLeadSpeciesId: 'corrode_rust',
-    requireSummon: true, requireElementShift: false, shotPrefix: 'boss-f3-abyss',
+    requireSummon: true, expectedSummonSpeciesId: 'corrode_silt', requireElementShift: false, shotPrefix: 'boss-f3-abyss',
   },
   f3_kiln: {
     id: 'f3_kiln', leadSpeciesId: 'ember_kiln',
     party: [{ speciesId: 'echo_eave' }, { speciesId: 'corrode_moss' }, { speciesId: 'seal_jade' }],
     openerSpeciesId: 'echo_eave', exploreLeadSpeciesId: 'seal_jade',
-    requireSummon: false, requireElementShift: true, shotPrefix: 'boss-f3-kiln',
+    requireSummon: false, expectedSummonSpeciesId: null, requireElementShift: true, shotPrefix: 'boss-f3-kiln',
+  },
+  f3_fume: {
+    id: 'f3_fume', leadSpeciesId: 'corrode_fume',
+    party: [{ speciesId: 'echo_eave' }, { speciesId: 'echo_well' }, { speciesId: 'seal_jade' }],
+    openerSpeciesId: 'echo_eave', exploreLeadSpeciesId: 'echo_well',
+    requireSummon: true, expectedSummonSpeciesId: 'corrode_moss', requireElementShift: false, shotPrefix: 'boss-f3-fume',
   },
 };
 const DEFAULT_PORT = 16792;
@@ -51,7 +58,7 @@ function parseArgs(argv: readonly string[], repoRoot: string) {
     else if (arg.startsWith('--out-dir=')) outDir = path.resolve(arg.slice(10));
     else if (arg.startsWith('--boss=')) {
       const b = arg.slice(7);
-      if (b !== 'f3_abyss' && b !== 'f3_kiln') throw new Error(`Unsupported --boss=${b}`);
+      if (b !== 'f3_abyss' && b !== 'f3_kiln' && b !== 'f3_fume') throw new Error(`Unsupported --boss=${b}`);
       boss = b;
     }
     else throw new Error(`Unknown CLI argument: ${arg}`);
@@ -81,14 +88,18 @@ function formatEvent(ev: SimEvent): string | null {
   }
 }
 
-function recordBossEvents(events: readonly SimEvent[], m: BossMilestones): { phase2Now: boolean; defeatedNow: boolean } {
+function recordBossEvents(
+  events: readonly SimEvent[],
+  m: BossMilestones,
+  expectedSummonSpeciesId: string | null = null,
+): { phase2Now: boolean; defeatedNow: boolean } {
   let phase2Now = false, defeatedNow = false;
   for (const ev of events) {
     if (ev.type === 'boss_charge_started') m.sawCharge = true;
     else if (ev.type === 'boss_charge_interrupted') m.sawInterrupt = true;
     else if (ev.type === 'boss_ultimate_unleashed') m.sawUltimate = true;
     else if (ev.type === 'boss_phase_changed' && ev.toPhase === 2) { m.sawPhase2 = true; phase2Now = true; }
-    else if (ev.type === 'boss_summoned' && ev.speciesId === 'corrode_silt') m.sawSummon = true;
+    else if (ev.type === 'boss_summoned' && (expectedSummonSpeciesId === null || ev.speciesId === expectedSummonSpeciesId)) m.sawSummon = true;
     else if (ev.type === 'boss_element_shifted') m.sawElementShift = true;
     else if (ev.type === 'boss_defeated') { m.sawDefeat = true; defeatedNow = true; }
   }
@@ -136,11 +147,26 @@ export function decideBossBattleAction(state: RunState, mirror: BattleUiMirror):
       if (benchCounterIdx >= 0) return makeSwitch(benchCounterIdx, 'switch_counter_interrupt');
     }
   }
+  if (!mirror.lastActionWasSwitch && charging !== null && charging.remainingTurns >= 2 && charging.interruptKinds.includes('clear_adds') && battle.enemies.some((e, i) => i > 0 && e.hp > 0)) {
+    const activeCanReachBack = getActiveSkillSlots(active).some((slot) => slot.rowTarget === 'back' || slot.def?.target === 'enemy_all');
+    if (!activeCanReachBack) {
+      const benchAddClearIdx = state.party.members.findIndex((m, idx) =>
+        idx !== state.party.activeIndex &&
+        m.hp / Math.max(1, m.maxHp) >= 0.45 &&
+        getActiveSkillSlots(m).some((slot) => slot.rowTarget === 'back' || slot.def?.target === 'enemy_all'),
+      );
+      if (benchAddClearIdx >= 0) return makeSwitch(benchAddClearIdx, 'switch_clear_adds');
+    }
+  }
   if (!mirror.lastActionWasSwitch && battle.bossState?.phase === 2 && charging === null && active.speciesId === 'seal_stele') {
     const rustIdx = state.party.members.findIndex((m) => m.speciesId === 'corrode_rust' && m.hp / Math.max(1, m.maxHp) >= 0.55);
     if (rustIdx >= 0 && rustIdx !== state.party.activeIndex) return makeSwitch(rustIdx, 'switch_p2_breaker');
   }
 
+  const wantsClearAddsNow =
+    charging !== null &&
+    charging.interruptKinds.includes('clear_adds') &&
+    battle.enemies.some((e, i) => i > 0 && e.hp > 0);
   let bestPlan: BotActionPlan | null = null, bestScore = -Infinity;
   for (const slot of getActiveSkillSlots(active)) {
     const targetIndex = resolveSkillDispatchTargetIndex({ ...(slot.rowTarget !== undefined ? { skillRowTarget: slot.rowTarget } : {}), selectedTargetIndex: selectedIdx, hasManualTargetSelection: mirror.hasManualTargetSelection });
@@ -159,7 +185,14 @@ export function decideBossBattleAction(state: RunState, mirror: BattleUiMirror):
       const nb = preview.battle?.enemies[0];
       score += Math.max(0, boss.shield - (nb?.shield ?? 0)) * (charging !== null ? 28 : 8) + Math.max(0, boss.hp - (nb?.hp ?? 0)) * 10;
     }
-    battle.enemies.forEach((e, i) => { if (i > 0 && e.hp > 0) score += Math.max(0, e.hp - (preview.battle?.enemies[i]?.hp ?? 0)) * 5; });
+    battle.enemies.forEach((e, i) => {
+      if (i > 0 && e.hp > 0) {
+        const nextAddHp = preview.battle?.enemies[i]?.hp ?? 0;
+        const addDmg = Math.max(0, e.hp - nextAddHp);
+        score += addDmg * (wantsClearAddsNow ? 18 : 5);
+        if (wantsClearAddsNow && nextAddHp <= 0) score += 320;
+      }
+    });
     score -= state.party.members.reduce((sum, m, idx) => sum + Math.max(0, m.hp - (preview.party.members[idx]?.hp ?? 0)), 0) * 2;
     if (score > bestScore) { bestScore = score; bestPlan = { keys: [slot.keyCode], simInput, reason: `cast_${slot.skillId}_${slot.keyCode}` }; }
   }
@@ -232,7 +265,7 @@ export function prepareFloor3BossCheckpoint(explicitSeed: number | null, bossId:
     const bossMirror = new BattleUiMirror();
     const m: BossMilestones = { sawCharge: false, sawInterrupt: false, sawUltimate: false, sawPhase2: false, sawSummon: false, sawElementShift: false, sawDefeat: false };
     let turns = 0;
-    while (sim.phase === 'battle' && turns < 30) { turns += 1; sim = step(sim, decideBossBattleAction(sim, bossMirror).simInput, CONTENT_PACK); recordBossEvents(sim.lastEvents, m); }
+    while (sim.phase === 'battle' && turns < 30) { turns += 1; sim = step(sim, decideBossBattleAction(sim, bossMirror).simInput, CONTENT_PACK); recordBossEvents(sim.lastEvents, m, prof.expectedSummonSpeciesId); }
     if (!m.sawCharge || !m.sawPhase2 || (prof.requireSummon && !m.sawSummon) || (prof.requireElementShift && !m.sawElementShift) || !m.sawDefeat || sim.phase === 'gameover') continue;
 
     const store = new Map<string, string>();
@@ -254,7 +287,7 @@ async function main(): Promise<void> {
   const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
   const opts = parseArgs(process.argv.slice(2), repoRoot);
   const prof = CAPTURE_BOSS_PROFILES[opts.boss];
-  if (opts.help) { console.log('Usage: node --import ./tools/balance/ts-loader.mjs tools/playtest/boss-capture.ts [--boss=f3_abyss|f3_kiln] [--port=16792] [--seed=<int>] [--out-dir=docs/screens] [--gpu] [--dry-run] [--json]'); return; }
+  if (opts.help) { console.log('Usage: node --import ./tools/balance/ts-loader.mjs tools/playtest/boss-capture.ts [--boss=f3_abyss|f3_kiln|f3_fume] [--port=16792] [--seed=<int>] [--out-dir=docs/screens] [--gpu] [--dry-run] [--json]'); return; }
   const cp = prepareFloor3BossCheckpoint(opts.seed, opts.boss);
   if (opts.dryRun) { console.log(JSON.stringify({ ok: true, dryRun: true, seed: cp.seed, entryDir: cp.entryDir, dryRunTurns: cp.dryRunTurns, dryRunInterrupted: cp.dryRunInterrupted, preBossHash: stateHash(cp.preBossState) }, null, 2)); return; }
 
@@ -320,7 +353,7 @@ async function main(): Promise<void> {
       for (const key of plan.keys) { await livePage.pressKey(key); await livePage.waitAnimationFrame(); }
       shadow = step(shadow, plan.simInput, CONTENT_PACK);
 
-      const { phase2Now, defeatedNow } = recordBossEvents(shadow.lastEvents, milestones);
+      const { phase2Now, defeatedNow } = recordBossEvents(shadow.lastEvents, milestones, prof.expectedSummonSpeciesId);
       const b = shadow.battle?.enemies[0];
       turns.push({
         turn: turnNum, action: plan.reason, keys: plan.keys, bossPhase: shadow.battle?.bossState?.phase ?? (milestones.sawPhase2 ? 2 : 1),

@@ -3961,3 +3961,762 @@ describe('Audit 03fda16f Finding 4: Step 9 Vault & Step 9.5 Altar optional-side-
     }
   });
 });
+
+describe('Audit 5cd6459f Defect #1: Step 9 Vault sentinel relocation never cheats optScore=2 by poisoning sole optional side chamber O', () => {
+  const manhattan = (a: Point, b: Point): number =>
+    Math.abs(a.x - b.x) + Math.abs(a.y - b.y);
+
+  function computeBfsDistances(
+    floor: DungeonFloor,
+    origin: Point,
+    maxDist: number,
+  ): Int32Array {
+    const { width, height, tiles } = floor;
+    const total = width * height;
+    const dist = new Int32Array(total).fill(-1);
+    const startIdx = origin.y * width + origin.x;
+    if (tiles[startIdx] === undefined || tiles[startIdx] === 'wall') {
+      return dist;
+    }
+    const queue = new Int32Array(total);
+    let head = 0;
+    let tail = 0;
+    dist[startIdx] = 0;
+    queue[tail++] = startIdx;
+    const dx = [0, 1, 0, -1] as const;
+    const dy = [-1, 0, 1, 0] as const;
+    while (head < tail) {
+      const cur = queue[head++];
+      if (cur === undefined) break;
+      const curDist = dist[cur] ?? -1;
+      if (curDist >= maxDist) continue;
+      const cx = cur % width;
+      const cy = Math.trunc(cur / width);
+      for (let d = 0; d < 4; d++) {
+        const nx = cx + (dx[d] ?? 0);
+        const ny = cy + (dy[d] ?? 0);
+        if (nx < 0 || nx >= width || ny < 0 || ny >= height) continue;
+        const nIdx = ny * width + nx;
+        if ((dist[nIdx] ?? -1) !== -1) continue;
+        const nt = tiles[nIdx];
+        if (nt === undefined || nt === 'wall') continue;
+        dist[nIdx] = curDist + 1;
+        queue[tail++] = nIdx;
+      }
+    }
+    return dist;
+  }
+
+  function findRelocatedEncounterIndex(
+    beforeVault: DungeonFloor,
+    afterVault: DungeonFloor,
+  ): number {
+    const count = Math.min(beforeVault.encounters.length, afterVault.encounters.length);
+    for (let i = 0; i < count; i++) {
+      const a = beforeVault.encounters[i];
+      const b = afterVault.encounters[i];
+      if (a !== undefined && b !== undefined && (a.pos.x !== b.pos.x || a.pos.y !== b.pos.y)) {
+        return i;
+      }
+    }
+    return -1;
+  }
+
+  function getRemainingNormalRoomsAfterVault(floor: DungeonFloor): readonly Room[] {
+    return floor.rooms.filter(
+      (r) =>
+        (r.kind === 'normal' || r.kind === 'altar') &&
+        !floor.shrines.some((s) => pointInRoom(s.pos, r)) &&
+        !(floor.sanctuaries ?? []).some((s) => pointInRoom(s.pos, r)) &&
+        !(floor.vaults ?? []).some((v) => pointInRoom(v.pos, r)),
+    );
+  }
+
+  function hasExternalNearbyVaultGuard(floor: DungeonFloor): boolean {
+    const vault = floor.vaults?.[0];
+    const vaultRoom = floor.rooms.find((r) => r.kind === 'vault');
+    if (vault === undefined || vaultRoom === undefined) {
+      return false;
+    }
+    const distFromVault = computeBfsDistances(floor, vault.pos, 13);
+    return floor.encounters.some((e) => {
+      if (e.resolved || e.tier === 'boss' || pointInRoom(e.pos, vaultRoom)) {
+        return false;
+      }
+      if (manhattan(e.pos, vault.pos) > 9) {
+        return false;
+      }
+      const wd = distFromVault[e.pos.y * floor.width + e.pos.x] ?? -1;
+      return wd >= 0 && wd <= 13;
+    });
+  }
+
+  /**
+   * Checks whether a legal non-soleOpt external sentinel relocation exists for the
+   * chosen Vault room without degrading non-optional vs sole-optional Altar parity.
+   */
+  function hasLegalNonSoleOptSentinelAlternative(
+    beforeVault: DungeonFloor,
+    afterVault: DungeonFloor,
+    soleOptRoom: Room,
+    remNormalRooms: readonly Room[],
+  ): boolean {
+    const vault = afterVault.vaults?.[0];
+    const vaultRoom = afterVault.rooms.find((r) => r.kind === 'vault');
+    const spawnRoom = beforeVault.rooms.find((r) => r.kind === 'spawn');
+    const stairsRoom = beforeVault.rooms.find((r) => r.kind === 'stairs');
+    if (
+      vault === undefined ||
+      vaultRoom === undefined ||
+      spawnRoom === undefined ||
+      stairsRoom === undefined
+    ) {
+      return false;
+    }
+
+    const { width, height, tiles } = afterVault;
+    const distFromVault = computeBfsDistances(afterVault, vault.pos, 13);
+    const distFromSpawn = computeBfsDistances(beforeVault, beforeVault.playerPos, width * height);
+    const sanctuaries = beforeVault.sanctuaries ?? [];
+    const sanctuaryRooms = beforeVault.rooms.filter((r) =>
+      sanctuaries.some((s) => pointInRoom(s.pos, r)),
+    );
+    const protectedShrineRooms = beforeVault.rooms.filter(
+      (r) => r.kind === 'shrine' || beforeVault.shrines.some((s) => pointInRoom(s.pos, r)),
+    );
+    const occupied = new Uint8Array(width * height);
+    occupied[beforeVault.playerPos.y * width + beforeVault.playerPos.x] = 1;
+    occupied[beforeVault.stairsPos.y * width + beforeVault.stairsPos.x] = 1;
+    occupied[vault.pos.y * width + vault.pos.x] = 1;
+    for (const s of beforeVault.shrines) occupied[s.pos.y * width + s.pos.x] = 1;
+    for (const s of sanctuaries) occupied[s.pos.y * width + s.pos.x] = 1;
+    for (const e of beforeVault.encounters) occupied[e.pos.y * width + e.pos.x] = 1;
+
+    const soleOptHadEncBefore = beforeVault.encounters.some(
+      (e) => !e.resolved && pointInRoom(e.pos, soleOptRoom),
+    );
+    const nonOptRooms = remNormalRooms.filter((r) => r.id !== soleOptRoom.id);
+    const nonOptHasCleanBefore = nonOptRooms.some(
+      (r) => !beforeVault.encounters.some((e) => !e.resolved && pointInRoom(e.pos, r)),
+    );
+
+    const eligibleGuards: number[] = [];
+    for (let i = 0; i < beforeVault.encounters.length; i++) {
+      const enc = beforeVault.encounters[i];
+      if (enc === undefined || enc.resolved || enc.tier !== 'common') continue;
+      if (
+        pointInRoom(enc.pos, vaultRoom) ||
+        pointInRoom(enc.pos, spawnRoom) ||
+        pointInRoom(enc.pos, stairsRoom)
+      ) {
+        continue;
+      }
+      const encRoom = beforeVault.rooms.find((r) => pointInRoom(enc.pos, r));
+      if (
+        encRoom !== undefined &&
+        protectedShrineRooms.some((r) => r.id === encRoom.id) &&
+        beforeVault.encounters.filter((e) => !e.resolved && pointInRoom(e.pos, encRoom)).length <= 1
+      ) {
+        continue;
+      }
+      // If soleOpt already has the sole encounter and no non-opt is clean, vacating soleOpt
+      // alone would hand soleOpt to Step 9.5 Altar — only count guards that do not worsen parity.
+      if (
+        soleOptHadEncBefore &&
+        nonOptRooms.length >= 1 &&
+        !nonOptHasCleanBefore &&
+        pointInRoom(enc.pos, soleOptRoom) &&
+        beforeVault.encounters.filter((e) => !e.resolved && pointInRoom(e.pos, soleOptRoom)).length === 1
+      ) {
+        continue;
+      }
+      eligibleGuards.push(i);
+    }
+
+    for (const gi of eligibleGuards) {
+      const movingEnc = beforeVault.encounters[gi];
+      if (movingEnc === undefined) continue;
+      for (let y = 1; y < height - 1; y++) {
+        for (let x = 1; x < width - 1; x++) {
+          const idx = y * width + x;
+          const wd = distFromVault[idx] ?? -1;
+          if (wd < 3 || wd > 13) continue;
+          const p: Point = { x, y };
+          if (manhattan(p, vault.pos) > 9) continue;
+          const tile = tiles[idx];
+          if (tile !== 'floor' && tile !== 'corridor') continue;
+          if (occupied[idx] !== 0) continue;
+          const sd = distFromSpawn[idx] ?? -1;
+          if (sd < 5) continue;
+          if (beforeVault.visible[idx] === true) continue;
+          if (manhattan(p, beforeVault.playerPos) <= movingEnc.aggroRadius) continue;
+          if (
+            pointInRoom(p, soleOptRoom) ||
+            pointInRoom(p, vaultRoom) ||
+            pointInRoom(p, spawnRoom) ||
+            pointInRoom(p, stairsRoom) ||
+            sanctuaryRooms.some((r) => pointInRoom(p, r)) ||
+            protectedShrineRooms.some((r) => pointInRoom(p, r))
+          ) {
+            continue;
+          }
+          if (
+            sanctuaries.some((s) => manhattan(p, s.pos) < 3) ||
+            beforeVault.shrines.some((s) => manhattan(p, s.pos) < 2)
+          ) {
+            continue;
+          }
+          if (
+            tile === 'corridor' &&
+            (isCardinallyAdjacentToRoom(p, spawnRoom) ||
+              isCardinallyAdjacentToRoom(p, vaultRoom) ||
+              isCardinallyAdjacentToRoom(p, stairsRoom) ||
+              sanctuaryRooms.some((r) => isCardinallyAdjacentToRoom(p, r)) ||
+              protectedShrineRooms.some((r) => isCardinallyAdjacentToRoom(p, r)))
+          ) {
+            continue;
+          }
+          let spaced = true;
+          for (let j = 0; j < beforeVault.encounters.length; j++) {
+            if (j === gi) continue;
+            const other = beforeVault.encounters[j];
+            if (other !== undefined && manhattan(p, other.pos) < 3) {
+              spaced = false;
+              break;
+            }
+          }
+          if (!spaced) continue;
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  it('never rewards sentinel injection into sole strictly-optional room O on concrete repro seeds (pure poison cheats + tie-breaker injections)', () => {
+    const reproCases: readonly {
+      readonly label: string;
+      readonly seed: number;
+      readonly floorIndex: number;
+      readonly useFloorProfile: boolean;
+      readonly includeSanctuary: boolean;
+      readonly expectCleanElite: boolean;
+      readonly expectCleanAltar: boolean;
+    }[] = [
+      // Pure poison cheats: corridor sentinel was stuffed into clean sole-opt O to falsely earn optScore=2
+      {
+        label: 'pure poison F4 profile seed=28619283 (all-POI)',
+        seed: 28619283,
+        floorIndex: 4,
+        useFloorProfile: true,
+        includeSanctuary: true,
+        expectCleanElite: true,
+        expectCleanAltar: true,
+      },
+      {
+        label: 'pure poison F5 profile seed=30567357 (vault-only)',
+        seed: 30567357,
+        floorIndex: 5,
+        useFloorProfile: true,
+        includeSanctuary: false,
+        expectCleanElite: true,
+        expectCleanAltar: true,
+      },
+      {
+        label: 'pure poison F1 profile seed=37068856 (all-POI)',
+        seed: 37068856,
+        floorIndex: 1,
+        useFloorProfile: true,
+        includeSanctuary: true,
+        expectCleanElite: true,
+        expectCleanAltar: true,
+      },
+      {
+        label: 'pure poison F1 profile seed=37068856 (vault-only)',
+        seed: 37068856,
+        floorIndex: 1,
+        useFloorProfile: true,
+        includeSanctuary: false,
+        expectCleanElite: true,
+        expectCleanAltar: true,
+      },
+      // Clean sole-opt O poisoned by vacated non-opt sentinel due to missing preBestOptRank / avoidsSoleOptRoom
+      {
+        label: 'clean-O poisoning F3 legacy seed=2122309',
+        seed: 2122309,
+        floorIndex: 3,
+        useFloorProfile: false,
+        includeSanctuary: true,
+        expectCleanElite: true,
+        expectCleanAltar: true,
+      },
+      {
+        label: 'clean-O poisoning F1 legacy seed=3056751',
+        seed: 3056751,
+        floorIndex: 1,
+        useFloorProfile: false,
+        includeSanctuary: true,
+        expectCleanElite: true,
+        expectCleanAltar: true,
+      },
+      // Already-occupied sole-opt O stuffed with extra / avoidable sentinel when clean non-O destination exists
+      {
+        label: '2nd-enc stuffed in sole-O F2 profile seed=7142969',
+        seed: 7142969,
+        floorIndex: 2,
+        useFloorProfile: true,
+        includeSanctuary: true,
+        expectCleanElite: false,
+        expectCleanAltar: true,
+      },
+      {
+        label: 'avoidable sole-O shuffle F1 legacy seed=1710521',
+        seed: 1710521,
+        floorIndex: 1,
+        useFloorProfile: false,
+        includeSanctuary: true,
+        expectCleanElite: true,
+        expectCleanAltar: true,
+      },
+      {
+        label: 'avoidable sole-O short-circuit F4 legacy seed=150478',
+        seed: 150478,
+        floorIndex: 4,
+        useFloorProfile: false,
+        includeSanctuary: true,
+        expectCleanElite: false,
+        expectCleanAltar: false,
+      },
+    ];
+
+    for (const tc of reproCases) {
+      const preCfg = {
+        floorIndex: tc.floorIndex,
+        useFloorProfile: tc.useFloorProfile,
+        includeSanctuary: tc.includeSanctuary,
+      } as const;
+      const beforeVault = generateDungeonFloor(createTestRng(tc.seed), preCfg);
+      const afterVault = generateDungeonFloor(createTestRng(tc.seed), {
+        ...preCfg,
+        includeVault: true,
+      });
+
+      const rngWithoutElite = createTestRng(tc.seed);
+      const rngWithElite = createTestRng(tc.seed);
+      const allWithoutElite = generateDungeonFloor(rngWithoutElite, {
+        ...preCfg,
+        includeVault: true,
+        includeAltar: true,
+        includeTraps: true,
+      });
+      const allWithElite = generateDungeonFloor(rngWithElite, {
+        ...preCfg,
+        includeVault: true,
+        includeAltar: true,
+        includeTraps: true,
+        includeEliteTrial: true,
+      });
+
+      // Zero extra RNG & strict toggle parity (including Vault-only vs Vault+Altar+Traps parity)
+      expect(rngWithElite.nextInt(0, 1_000_000), tc.label).toBe(
+        rngWithoutElite.nextInt(0, 1_000_000),
+      );
+      expect(allWithoutElite.vaults, tc.label).toEqual(afterVault.vaults);
+      expect(allWithoutElite.encounters, tc.label).toEqual(afterVault.encounters);
+      expect(allWithElite.vaults, tc.label).toEqual(allWithoutElite.vaults);
+      expect(allWithElite.altars, tc.label).toEqual(allWithoutElite.altars);
+      expect(allWithElite.sanctuaries, tc.label).toEqual(allWithoutElite.sanctuaries);
+      expect(allWithElite.encounters, tc.label).toEqual(allWithoutElite.encounters);
+
+      // Vault must remain externally guarded and preserve at least one strictly-optional side chamber
+      expect(hasExternalNearbyVaultGuard(afterVault), `${tc.label}: vault guarded`).toBe(true);
+      const remNormal = getRemainingNormalRoomsAfterVault(afterVault);
+      const remOpt = remNormal.filter((r) =>
+        isRoomIndependentlyStrictlyOptional(afterVault, r),
+      );
+      expect(remOpt.length, `${tc.label}: preserves optional room`).toBeGreaterThanOrEqual(1);
+
+      // Step 9 relocated sentinel MUST NOT land inside the sole remaining strictly-optional room O
+      const movedIdx = findRelocatedEncounterIndex(beforeVault, afterVault);
+      if (movedIdx >= 0 && remOpt.length === 1) {
+        const soleOpt = remOpt[0];
+        const movedEnc = afterVault.encounters[movedIdx];
+        if (soleOpt !== undefined && movedEnc !== undefined) {
+          expect(
+            pointInRoom(movedEnc.pos, soleOpt),
+            `${tc.label}: sentinel must not land in sole optional room ${soleOpt.id}`,
+          ).toBe(false);
+        }
+      }
+
+      // Full-POI validity + clean Elite Trial / Altar preservation
+      expect(
+        validateDungeonFloor(
+          allWithElite,
+          tc.useFloorProfile ? { requireBossHall: true } : undefined,
+        ).ok,
+        tc.label,
+      ).toBe(true);
+      expect(allWithElite.vaults?.length, tc.label).toBe(1);
+      expect(allWithElite.altars?.length, tc.label).toBe(1);
+      expect(allWithElite.eliteTrials?.length, tc.label).toBe(1);
+
+      const eliteRoom = allWithElite.rooms.find((r) => r.kind === 'elite');
+      const altarRoom = allWithElite.rooms.find((r) => r.kind === 'altar');
+      expect(eliteRoom, tc.label).toBeDefined();
+      expect(altarRoom, tc.label).toBeDefined();
+      if (eliteRoom !== undefined) {
+        expect(isRoomIndependentlyStrictlyOptional(allWithElite, eliteRoom), tc.label).toBe(true);
+        if (tc.expectCleanElite) {
+          expect(
+            allWithElite.encounters.some((e) => !e.resolved && pointInRoom(e.pos, eliteRoom)),
+            `${tc.label}: elite room should remain encounter-free`,
+          ).toBe(false);
+        }
+      }
+      if (altarRoom !== undefined && tc.expectCleanAltar) {
+        expect(
+          allWithElite.encounters.some((e) => !e.resolved && pointInRoom(e.pos, altarRoom)),
+          `${tc.label}: altar room should remain encounter-free`,
+        ).toBe(false);
+      }
+    }
+  });
+
+  it('prevents selectBestGuardable from short-circuiting onto sole-optional poisoning/injection candidates when a cleaner top-tier Vault candidate exists (remTotal===1 and remTotal>=2)', () => {
+    const candidateSelectionCases: readonly {
+      readonly label: string;
+      readonly seed: number;
+      readonly floorIndex: number;
+      readonly width: number;
+      readonly height: number;
+      readonly useFloorProfile: boolean;
+      readonly expectFullElite: boolean;
+    }[] = [
+      // remOpt === 1 && remTotal === 1: top candidate had no non-O tile and poisoned clean sole-O;
+      // sibling top-tier candidate is already externally guarded with zero relocation / zero poisoning.
+      {
+        label: '24x18 F3 profile clean sole-O poisoning seed=10787090',
+        seed: 10787090,
+        floorIndex: 3,
+        width: 24,
+        height: 18,
+        useFloorProfile: true,
+        expectFullElite: false,
+      },
+      // remOpt === 1 && remTotal === 1: top candidate could only shuffle inside sole-O;
+      // sibling top-tier candidate is already externally guarded with zero sole-O injection.
+      {
+        label: '24x18 F4 profile sole-O short-circuit seed=5891753',
+        seed: 5891753,
+        floorIndex: 4,
+        width: 24,
+        height: 18,
+        useFloorProfile: true,
+        expectFullElite: false,
+      },
+      {
+        label: '24x18 F2 profile sole-O short-circuit seed=530590',
+        seed: 530590,
+        floorIndex: 2,
+        width: 24,
+        height: 18,
+        useFloorProfile: true,
+        expectFullElite: false,
+      },
+      {
+        label: '28x22 F5 profile sole-O short-circuit seed=173326498',
+        seed: 173326498,
+        floorIndex: 5,
+        width: 28,
+        height: 22,
+        useFloorProfile: true,
+        expectFullElite: false,
+      },
+      {
+        label: '32x24 F2 legacy sole-O short-circuit seed=69004173',
+        seed: 69004173,
+        floorIndex: 2,
+        width: 32,
+        height: 24,
+        useFloorProfile: false,
+        expectFullElite: false,
+      },
+      // remOpt === 1 && remTotal >= 2: top candidate landed sentinel inside sole-O;
+      // sibling top-tier candidate avoids sole-O while preserving full-POI Elite Trial.
+      {
+        label: '32x24 F4 legacy remTotal>=2 sole-O short-circuit seed=43370507',
+        seed: 43370507,
+        floorIndex: 4,
+        width: 32,
+        height: 24,
+        useFloorProfile: false,
+        expectFullElite: true,
+      },
+    ];
+
+    for (const tc of candidateSelectionCases) {
+      const preCfg = {
+        floorIndex: tc.floorIndex,
+        width: tc.width,
+        height: tc.height,
+        useFloorProfile: tc.useFloorProfile,
+        includeSanctuary: true,
+      } as const;
+      const beforeVault = generateDungeonFloor(createTestRng(tc.seed), preCfg);
+      const afterVault = generateDungeonFloor(createTestRng(tc.seed), {
+        ...preCfg,
+        includeVault: true,
+      });
+
+      const rngNoAltar = createTestRng(tc.seed);
+      const rngNoElite = createTestRng(tc.seed);
+      const rngFull = createTestRng(tc.seed);
+      const vaultAndEliteNoAltar = generateDungeonFloor(rngNoAltar, {
+        ...preCfg,
+        includeVault: true,
+        includeAltar: false,
+        includeTraps: true,
+        includeEliteTrial: true,
+      });
+      const fullWithoutElite = generateDungeonFloor(rngNoElite, {
+        ...preCfg,
+        includeVault: true,
+        includeAltar: true,
+        includeTraps: true,
+      });
+      const fullWithElite = generateDungeonFloor(rngFull, {
+        ...preCfg,
+        includeVault: true,
+        includeAltar: true,
+        includeTraps: true,
+        includeEliteTrial: true,
+      });
+
+      // Zero extra RNG & strict toggle parity across Altar and Elite Trial toggles
+      const expectedNext = rngNoElite.nextInt(0, 1_000_000);
+      expect(rngNoAltar.nextInt(0, 1_000_000), tc.label).toBe(expectedNext);
+      expect(rngFull.nextInt(0, 1_000_000), tc.label).toBe(expectedNext);
+      expect(vaultAndEliteNoAltar.vaults, tc.label).toEqual(afterVault.vaults);
+      expect(fullWithoutElite.vaults, tc.label).toEqual(afterVault.vaults);
+      expect(fullWithElite.vaults, tc.label).toEqual(fullWithoutElite.vaults);
+      expect(fullWithElite.altars, tc.label).toEqual(fullWithoutElite.altars);
+      expect(fullWithElite.encounters, tc.label).toEqual(fullWithoutElite.encounters);
+
+      // Vault must remain externally guarded and never dump a sentinel inside sole optional room O
+      expect(hasExternalNearbyVaultGuard(afterVault), `${tc.label}: vault guarded`).toBe(true);
+      const remNormal = getRemainingNormalRoomsAfterVault(afterVault);
+      const remOpt = remNormal.filter((r) =>
+        isRoomIndependentlyStrictlyOptional(afterVault, r),
+      );
+      expect(remOpt.length, `${tc.label}: preserves optional room`).toBeGreaterThanOrEqual(1);
+      const movedIdx = findRelocatedEncounterIndex(beforeVault, afterVault);
+      if (movedIdx >= 0 && remOpt.length === 1) {
+        const soleOpt = remOpt[0];
+        const movedEnc = afterVault.encounters[movedIdx];
+        if (soleOpt !== undefined && movedEnc !== undefined) {
+          expect(
+            pointInRoom(movedEnc.pos, soleOpt),
+            `${tc.label}: sentinel must not land in sole optional room ${soleOpt.id}`,
+          ).toBe(false);
+        }
+      }
+
+      // Validator pass + Elite Trial preserved whenever Altar is off (and on remTotal>=2 full-POI)
+      const valOpts = tc.useFloorProfile ? { requireBossHall: true } : undefined;
+      expect(validateDungeonFloor(vaultAndEliteNoAltar, valOpts).ok, tc.label).toBe(true);
+      expect(validateDungeonFloor(fullWithElite, valOpts).ok, tc.label).toBe(true);
+      expect(vaultAndEliteNoAltar.eliteTrials?.length, `${tc.label}: elite without altar`).toBe(1);
+      if (tc.expectFullElite) {
+        expect(fullWithElite.eliteTrials?.length, `${tc.label}: full-POI elite`).toBe(1);
+      }
+    }
+  });
+
+  it(
+    'maintains 0 avoidable sole-optional sentinel injections across 1000 all-POI seeds + 500 Vault-only seeds + 500 compact 24x18 seeds, >=98% non-starved Elite Trial placement, 0 toggle-parity regressions, 0 extra RNG, and 0 validation errors',
+    () => {
+      const legacySeeds: readonly number[] = Array.from(
+        { length: 500 },
+        (_, i) => (i + 1) * 7919 + 17,
+      );
+      const profileSeeds: readonly number[] = Array.from(
+        { length: 500 },
+        (_, i) => (i + 501) * 7919 + 31,
+      );
+
+      let cleanSoleOptPoisonings = 0;
+      let avoidableSoleOptInjections = 0;
+      let nonStarvedTotal = 0;
+      let nonStarvedPlaced = 0;
+      let toggleParityFailures = 0;
+      let rngDriftFailures = 0;
+      let validationFailures = 0;
+
+      const batches: readonly {
+        readonly seeds: readonly number[];
+        readonly useFloorProfile: boolean;
+      }[] = [
+        { seeds: legacySeeds, useFloorProfile: false },
+        { seeds: profileSeeds, useFloorProfile: true },
+      ];
+
+      for (const batch of batches) {
+        for (let i = 0; i < batch.seeds.length; i++) {
+          const seed = batch.seeds[i];
+          if (seed === undefined) continue;
+          const floorIndex = (i % 5) + 1;
+          const preCfg = {
+            floorIndex,
+            useFloorProfile: batch.useFloorProfile,
+            includeSanctuary: true,
+          } as const;
+
+          const beforeVault = generateDungeonFloor(createTestRng(seed), preCfg);
+          const rngWithout = createTestRng(seed);
+          const rngWith = createTestRng(seed);
+          const withoutElite = generateDungeonFloor(rngWithout, {
+            ...preCfg,
+            includeVault: true,
+            includeAltar: true,
+            includeTraps: true,
+          });
+          const withElite = generateDungeonFloor(rngWith, {
+            ...preCfg,
+            includeVault: true,
+            includeAltar: true,
+            includeTraps: true,
+            includeEliteTrial: true,
+          });
+
+          if (rngWith.nextInt(0, 1_000_000) !== rngWithout.nextInt(0, 1_000_000)) {
+            rngDriftFailures++;
+          }
+          if (
+            JSON.stringify(withElite.vaults) !== JSON.stringify(withoutElite.vaults) ||
+            JSON.stringify(withElite.altars) !== JSON.stringify(withoutElite.altars) ||
+            JSON.stringify(withElite.sanctuaries) !== JSON.stringify(withoutElite.sanctuaries) ||
+            JSON.stringify(withElite.encounters) !== JSON.stringify(withoutElite.encounters)
+          ) {
+            toggleParityFailures++;
+          }
+
+          const valRes = validateDungeonFloor(
+            withElite,
+            batch.useFloorProfile ? { requireBossHall: true } : undefined,
+          );
+          if (!valRes.ok) {
+            validationFailures++;
+          }
+
+          const normalNonShrineRooms = withElite.rooms.filter(
+            (r) =>
+              r.kind !== 'spawn' &&
+              r.kind !== 'stairs' &&
+              r.kind !== 'shrine' &&
+              !withElite.shrines.some((s) => pointInRoom(s.pos, r)),
+          );
+          const sancCount = withElite.sanctuaries?.length ?? 0;
+          if (normalNonShrineRooms.length >= sancCount + 3) {
+            nonStarvedTotal++;
+            if ((withElite.eliteTrials?.length ?? 0) === 1) {
+              nonStarvedPlaced++;
+            }
+          }
+
+          // Step 9.5 Altar & Step 10 Traps never alter vaults or encounters, so stripping
+          // altars from withoutElite gives the exact post-Step-9 floor state.
+          const postVaultView: DungeonFloor = {
+            ...withoutElite,
+            altars: undefined,
+          };
+          const movedIdx = findRelocatedEncounterIndex(beforeVault, postVaultView);
+          if (movedIdx < 0) continue;
+          const movedEnc = postVaultView.encounters[movedIdx];
+          if (movedEnc === undefined) continue;
+
+          const remNormal = getRemainingNormalRoomsAfterVault(postVaultView);
+          const remOpt = remNormal.filter((r) =>
+            isRoomIndependentlyStrictlyOptional(postVaultView, r),
+          );
+          if (remOpt.length !== 1) continue;
+          const soleOpt = remOpt[0];
+          if (soleOpt === undefined || !pointInRoom(movedEnc.pos, soleOpt)) continue;
+
+          const hadEncBefore = beforeVault.encounters.some(
+            (e) => !e.resolved && pointInRoom(e.pos, soleOpt),
+          );
+          const hasAlternative = hasLegalNonSoleOptSentinelAlternative(
+            beforeVault,
+            postVaultView,
+            soleOpt,
+            remNormal,
+          );
+          if (!hadEncBefore && hasAlternative) {
+            cleanSoleOptPoisonings++;
+          }
+          if (hasAlternative) {
+            avoidableSoleOptInjections++;
+          }
+        }
+      }
+
+      // Dedicated Vault-only (includeSanctuary: false, 500 seeds) + compact 24x18 (500 seeds) sweeps
+      for (let i = 0; i < 500; i++) {
+        const seed = (i + 1) * 104729 + 3;
+        const floorIndex = (i % 5) + 1;
+        const extraCfgs = [
+          { floorIndex, useFloorProfile: true, includeSanctuary: false },
+          {
+            floorIndex,
+            width: 24,
+            height: 18,
+            useFloorProfile: true,
+            includeSanctuary: true,
+          },
+        ] as const;
+        for (const preCfg of extraCfgs) {
+          const beforeVault = generateDungeonFloor(createTestRng(seed), preCfg);
+          const afterVault = generateDungeonFloor(createTestRng(seed), {
+            ...preCfg,
+            includeVault: true,
+          });
+          const movedIdx = findRelocatedEncounterIndex(beforeVault, afterVault);
+          if (movedIdx < 0) continue;
+          const movedEnc = afterVault.encounters[movedIdx];
+          if (movedEnc === undefined) continue;
+          const remNormal = getRemainingNormalRoomsAfterVault(afterVault);
+          const remOpt = remNormal.filter((r) =>
+            isRoomIndependentlyStrictlyOptional(afterVault, r),
+          );
+          if (remOpt.length !== 1) continue;
+          const soleOpt = remOpt[0];
+          if (soleOpt === undefined || !pointInRoom(movedEnc.pos, soleOpt)) continue;
+          const hadEncBefore = beforeVault.encounters.some(
+            (e) => !e.resolved && pointInRoom(e.pos, soleOpt),
+          );
+          const hasAlternative = hasLegalNonSoleOptSentinelAlternative(
+            beforeVault,
+            afterVault,
+            soleOpt,
+            remNormal,
+          );
+          if (!hadEncBefore) {
+            cleanSoleOptPoisonings++;
+          }
+          if (hasAlternative) {
+            avoidableSoleOptInjections++;
+          }
+        }
+      }
+
+      expect(cleanSoleOptPoisonings).toBe(0);
+      expect(avoidableSoleOptInjections).toBe(0);
+      expect(toggleParityFailures).toBe(0);
+      expect(rngDriftFailures).toBe(0);
+      expect(validationFailures).toBe(0);
+      expect(nonStarvedPlaced / nonStarvedTotal).toBeGreaterThanOrEqual(0.98);
+    },
+    15_000,
+  );
+});

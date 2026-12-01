@@ -144,7 +144,6 @@ function writeHashValidSave(storage: StorageLike, tampered: RunState): void {
 
 describe('Floor 3 boss f3_abyss E2E combat loop & save validation', () => {
   const abyssSeedBundle = findFloor3BossBattle((sp) => sp === 'corrode_abyss');
-  const otherF3BossBundle = findFloor3BossBattle((sp) => sp === 'corrode_fume');
 
   it('1. initializes f3_abyss bossState without mutating entry stats and omits bossState on non-boss / unregistered / synthetic battles', () => {
     const bossBattle = abyssSeedBundle.state.battle!;
@@ -171,8 +170,12 @@ describe('Floor 3 boss f3_abyss E2E combat loop & save validation', () => {
     expect(lead.shield).toBe(11);
     expect(lead.powerScaleBp).toBe(5900);
 
-    // Unregistered Floor 3 boss (corrode_fume) omits bossState completely.
-    expect('bossState' in otherF3BossBundle.state.battle!).toBe(false);
+    // Unregistered Floor 5 boss omits bossState completely.
+    const f5Run = descendToFloor(abyssSeedBundle.seed, 5);
+    const f5Boss = f5Run.dungeon.encounters.find((e) => e.tier === 'boss' && !e.resolved)!;
+    expect(f5Boss).toBeDefined();
+    const f5BossBattle = stepIntoEncounter(f5Run, f5Boss);
+    expect('bossState' in f5BossBattle.battle!).toBe(false);
 
     // Floor 1 normal battle omits bossState completely.
     const f1 = createRun(abyssSeedBundle.seed, {

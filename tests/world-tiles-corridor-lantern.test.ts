@@ -559,6 +559,13 @@ describe('Finding 1 Part A: 3F Patrol Lantern beacon corner-hover offset over ce
       readonly fog?: FogState;
       readonly hasLantern?: boolean;
     };
+    readonly extraMarkers?: readonly {
+      readonly x: number;
+      readonly y: number;
+      readonly marker: RoomMarker;
+      readonly fog?: FogState;
+      readonly hasLantern?: boolean;
+    }[];
     readonly patrolLanterns?: readonly PatrolLanternRenderItem[];
     readonly duplicateCornerCell?: boolean;
   }): DungeonRenderView {
@@ -568,15 +575,25 @@ describe('Finding 1 Part A: 3F Patrol Lantern beacon corner-hover offset over ce
     for (let y = 0; y < height; y += 1) {
       for (let x = 0; x < width; x += 1) {
         const isWall = x === 0 || y === 0 || x === width - 1 || y === height - 1;
-        const isTarget =
-          opts.markerAt !== undefined && x === opts.markerAt.x && y === opts.markerAt.y;
+        let matched =
+          opts.markerAt !== undefined && x === opts.markerAt.x && y === opts.markerAt.y
+            ? opts.markerAt
+            : undefined;
+        if (matched === undefined && opts.extraMarkers !== undefined) {
+          for (const extra of opts.extraMarkers) {
+            if (extra.x === x && extra.y === y) {
+              matched = extra;
+              break;
+            }
+          }
+        }
         cells.push({
           x,
           y,
           walkable: !isWall,
-          fog: isTarget && opts.markerAt.fog !== undefined ? opts.markerAt.fog : 'visible',
-          marker: isTarget ? opts.markerAt.marker : 'none',
-          hasLantern: isTarget && opts.markerAt.hasLantern === true,
+          fog: matched !== undefined && matched.fog !== undefined ? matched.fog : 'visible',
+          marker: matched !== undefined ? matched.marker : 'none',
+          hasLantern: matched !== undefined && matched.hasLantern === true,
           isCorridor: false,
         });
       }
@@ -657,8 +674,14 @@ describe('Finding 1 Part A: 3F Patrol Lantern beacon corner-hover offset over ce
   ): void {
     const tileCx = tx + tileSize * 0.5;
     const tileCy = ty + tileSize * 0.5;
-    const lw = Math.max(1.35, 1.7 * (tileSize / TILE_METRICS.size));
+    const tileScale = tileSize / TILE_METRICS.size;
+    const lw = Math.max(1.35, 1.7 * tileScale);
     const markerRadius = tileSize * (0.9 * 0.48 * 0.42) + lw * 0.5;
+    // Recessed stone medallion outer engraved groove (ringR = 0.34, lw = max(1.4, 2.0 * scale))
+    const medallionRimOuterR = tileSize * 0.34 + Math.max(1.4, 2.0 * tileScale) * 0.5;
+    // Boss outer crest arc at peak pulse = 1 (outerR = 0.34 * 1.20 = 0.4080, lw = max(1, 1.2 * scale))
+    const bossCrestOuterR = tileSize * (0.34 * 1.2) + Math.max(1, 1.2 * tileScale) * 0.5;
+    const requiredSealClearanceR = opts?.marker === 'boss' ? bossCrestOuterR : medallionRimOuterR;
     const expectedSide = opts?.expectedSide ?? 'right';
     const eps = 1e-4;
 
@@ -804,6 +827,10 @@ describe('Finding 1 Part A: 3F Patrol Lantern beacon corner-hover offset over ce
           paintedClearance,
           `${label}: octagon edge ${k} must have strictly positive painted clearance from centered marker`,
         ).toBeGreaterThan(0);
+        expect(
+          edgeDist - halfStrokeMiter - requiredSealClearanceR,
+          `${label}: octagon edge ${k} must clear stone medallion rim / boss outer crest arc`,
+        ).toBeGreaterThan(0);
 
         for (const sample of realMarkerSamples) {
           const glyphDist = pointToSegmentDist(sample.x, sample.y, a.x, a.y, b.x, b.y);
@@ -815,15 +842,20 @@ describe('Finding 1 Part A: 3F Patrol Lantern beacon corner-hover offset over ce
       }
     }
 
-    // 3. Verify EVERY arc (ground shadow ellipse, outer aura, bail ring, finial dot, ember cores)
-    //    stays strictly inside [tx, tx + tileSize] x [ty, ty + tileSize], and opaque/shadow arcs stay clear of marker.
+    // 3. Verify EVERY arc (outer aura, bail ring, finial dot, ember cores) stays strictly inside
+    //    [tx, tx + tileSize] x [ty, ty + tileSize], opaque arcs clear marker + medallion rim / boss outer crest,
+    //    and NO ground contact shadow ellipse is dropped onto the stone medallion rim below!
     let opaqueArcCount = 0;
+    let scaledShadowEllipses = 0;
     for (let i = 0; i < pass2cOps.length; i += 1) {
       const op = pass2cOps[i];
       if (op === undefined || op.op !== 'arc') continue;
       if (op.x === undefined || op.y === undefined || op.r === undefined) continue;
       const rx = op.r * Math.abs(op.sx ?? 1);
       const ry = op.r * Math.abs(op.sy ?? 1);
+      if (Math.abs((op.sy ?? 1) - (op.sx ?? 1)) > 1e-3) {
+        scaledShadowEllipses += 1;
+      }
       // Look ahead for stroke lineWidth if this arc is stroked (e.g. bail ring)
       let strokePad = 0;
       let isTranslucentAura = false;
@@ -866,7 +898,11 @@ describe('Finding 1 Part A: 3F Patrol Lantern beacon corner-hover offset over ce
             : Math.max(rx, ry);
         expect(
           centerDist - supportR - strokePad - markerRadius,
-          `${label}: opaque/shadow arc at (${op.x.toFixed(1)},${op.y.toFixed(1)}) must clear centered marker`,
+          `${label}: opaque arc at (${op.x.toFixed(1)},${op.y.toFixed(1)}) must clear centered marker`,
+        ).toBeGreaterThan(0);
+        expect(
+          centerDist - supportR - strokePad - requiredSealClearanceR,
+          `${label}: opaque arc at (${op.x.toFixed(1)},${op.y.toFixed(1)}) must clear medallion rim / boss outer crest`,
         ).toBeGreaterThan(0);
 
         for (const sample of realMarkerSamples) {
@@ -879,12 +915,84 @@ describe('Finding 1 Part A: 3F Patrol Lantern beacon corner-hover offset over ce
               : Math.max(rx, ry);
           expect(
             sampleDist - sampleSupportR - strokePad - sample.pad,
-            `${label}: opaque/shadow arc at (${op.x.toFixed(1)},${op.y.toFixed(1)}) must clear real ${opts?.marker} glyph point (${sample.x.toFixed(1)},${sample.y.toFixed(1)})`,
+            `${label}: opaque arc at (${op.x.toFixed(1)},${op.y.toFixed(1)}) must clear real ${opts?.marker} glyph point (${sample.x.toFixed(1)},${sample.y.toFixed(1)})`,
           ).toBeGreaterThan(0);
         }
       }
     }
-    expect(opaqueArcCount, `${label}: opaque/shadow beacon arcs verified`).toBeGreaterThanOrEqual(7);
+    expect(scaledShadowEllipses, `${label}: corner-hover beacon must suppress ground contact shadow`).toBe(0);
+    expect(opaqueArcCount, `${label}: opaque beacon arcs verified (2 bail + 1 finial + 3 ember cores)`).toBe(6);
+
+    // 4. Verify open stroked line segments (specifically the finial stem ink outline + bronze core)
+    //    stay strictly inside [tx, tx + tileSize] x [ty, ty + tileSize] and clear marker + medallion rim / boss crest.
+    let pendingLineSegs: {
+      readonly ax: number;
+      readonly ay: number;
+      readonly bx: number;
+      readonly by: number;
+    }[] = [];
+    let penX: number | undefined;
+    let penY: number | undefined;
+    let closedPath = false;
+    let strokedOpenSegCount = 0;
+    for (let i = 0; i < pass2cOps.length; i += 1) {
+      const op = pass2cOps[i];
+      if (op === undefined) continue;
+      if (op.op === 'beginPath') {
+        pendingLineSegs = [];
+        penX = undefined;
+        penY = undefined;
+        closedPath = false;
+      } else if (op.op === 'moveTo' && op.x !== undefined && op.y !== undefined) {
+        penX = op.x;
+        penY = op.y;
+      } else if (op.op === 'lineTo' && op.x !== undefined && op.y !== undefined) {
+        if (penX !== undefined && penY !== undefined) {
+          pendingLineSegs.push({ ax: penX, ay: penY, bx: op.x, by: op.y });
+        }
+        penX = op.x;
+        penY = op.y;
+      } else if (op.op === 'closePath') {
+        closedPath = true;
+      } else if (op.op === 'stroke' && !closedPath && pendingLineSegs.length > 0) {
+        const halfLw = (op.lineWidth ?? 0) * 0.5;
+        const capPad = op.lineCap === 'square' ? halfLw * Math.SQRT2 : halfLw;
+        for (const seg of pendingLineSegs) {
+          strokedOpenSegCount += 1;
+          expect(Math.min(seg.ax, seg.bx) - capPad, `${label}: finial segment left inside tile`).toBeGreaterThanOrEqual(
+            tx - eps,
+          );
+          expect(Math.max(seg.ax, seg.bx) + capPad, `${label}: finial segment right inside tile`).toBeLessThanOrEqual(
+            tx + tileSize + eps,
+          );
+          expect(Math.min(seg.ay, seg.by) - capPad, `${label}: finial segment top inside tile`).toBeGreaterThanOrEqual(
+            ty - eps,
+          );
+          expect(
+            Math.max(seg.ay, seg.by) + capPad,
+            `${label}: finial segment bottom inside tile`,
+          ).toBeLessThanOrEqual(ty + tileSize + eps);
+
+          const segDist = pointToSegmentDist(tileCx, tileCy, seg.ax, seg.ay, seg.bx, seg.by);
+          expect(
+            segDist - capPad - markerRadius,
+            `${label}: finial stem segment must clear centered marker`,
+          ).toBeGreaterThan(0);
+          expect(
+            segDist - capPad - requiredSealClearanceR,
+            `${label}: finial stem segment must clear stone medallion rim / boss outer crest arc`,
+          ).toBeGreaterThan(0);
+          for (const sample of realMarkerSamples) {
+            const glyphDist = pointToSegmentDist(sample.x, sample.y, seg.ax, seg.ay, seg.bx, seg.by);
+            expect(
+              glyphDist - capPad - sample.pad,
+              `${label}: finial stem segment must clear real ${opts?.marker} glyph point`,
+            ).toBeGreaterThan(0);
+          }
+        }
+      }
+    }
+    expect(strokedOpenSegCount, `${label}: finial stem ink + bronze strokes verified`).toBeGreaterThanOrEqual(2);
   }
 
   it('offsets 3F patrol lantern beacon to compact upper-right corner across all 11 RoomMarkers with strictly positive painted clearance and tile-bounds containment at peak bob (48px & 64px, full & reducedMotion)', () => {
@@ -935,7 +1043,7 @@ describe('Finding 1 Part A: 3F Patrol Lantern beacon corner-hover offset over ce
             { marker },
           );
 
-          // Pass 3 radial light pool remains active (walkable + wall clips) and centered on tile center
+          // Pass 3 radial light pool remains active (walkable + wall clips) and stays locked to Pass 2c beacon anchor
           const lighterFills = rec.ops.filter((o) => o.compositeOp === 'lighter' && o.op === 'fill');
           expect(lighterFills.length).toBe(2);
           const poolArcs: RecordedOp[] = [];
@@ -953,9 +1061,34 @@ describe('Finding 1 Part A: 3F Patrol Lantern beacon corner-hover offset over ce
             }
           }
           expect(poolArcs.length).toBe(2);
-          for (const pa of poolArcs) {
-            expect(pa.x).toBeCloseTo(tx + tileSize * 0.5, 4);
-            expect(pa.y).toBeCloseTo(ty + tileSize * 0.5, 4);
+          let beaconSparkX: number | undefined;
+          let beaconSparkY: number | undefined;
+          for (let i = 1; i < pass2cOps.length; i += 1) {
+            const cur = pass2cOps[i];
+            const prev = pass2cOps[i - 1];
+            if (
+              cur !== undefined &&
+              prev !== undefined &&
+              cur.op === 'fill' &&
+              cur.style === PALETTE.textPrimary &&
+              prev.op === 'arc'
+            ) {
+              beaconSparkX = prev.x;
+              beaconSparkY = prev.y;
+            }
+          }
+          expect(beaconSparkX).toBeDefined();
+          expect(beaconSparkY).toBeDefined();
+          if (beaconSparkX !== undefined && beaconSparkY !== undefined) {
+            for (const pa of poolArcs) {
+              expect(pa.x).toBeCloseTo(beaconSparkX, 4);
+              if (t === 0) {
+                expect(pa.y).toBeCloseTo(beaconSparkY, 4);
+              } else {
+                expect(pa.y).toBeLessThan(ty + tileSize * 0.25);
+                expect(Math.abs((pa.y ?? 0) - beaconSparkY)).toBeLessThanOrEqual(tileSize * 0.02 + 1e-4);
+              }
+            }
           }
         }
       }
@@ -1004,7 +1137,7 @@ describe('Finding 1 Part A: 3F Patrol Lantern beacon corner-hover offset over ce
     expect(unmarkedSparkY).toBeCloseTo(ty + tileSize * 0.5, 4);
     const unmarkedOctHalfW = extractOuterOctagonHalfWidth(unmarkedPass2c);
     expect(unmarkedOctHalfW, 'unmarked tile outer octagon half-width present').toBeDefined();
-    expect(unmarkedOctHalfW, 'unmarked tile keeps 1.0x octagon scale rather than 0.48x').toBeCloseTo(
+    expect(unmarkedOctHalfW, 'unmarked tile keeps 1.0x octagon scale rather than compact marker scale').toBeCloseTo(
       expectedFullOctHalfW,
       4,
     );
@@ -1037,14 +1170,14 @@ describe('Finding 1 Part A: 3F Patrol Lantern beacon corner-hover offset over ce
       { marker: 'exit' },
     );
 
-    // 3. Fractional glide over a marked tile ({ x: 3.22, y: 2.85 } -> rounds to (3, 3))
-    //    must still clamp strictly inside tile (3, 3) and clear its centered marker.
+    // 3. Fractional coordinate inside the core hover zone ({ x: 3.12, y: 2.90 }, d = 0.12 <= 0.15)
+    //    must engage full corner-hover strictly inside tile (3, 3) and clear its centered marker & medallion rim.
     const fracRec = createRecordingCtx();
     drawDungeonViewport(
       fracRec.ctx,
       buildMarkerRoomView({
         markerAt: { x: gx, y: gy, marker: 'relic' },
-        patrolLanterns: [{ x: 3.22, y: 2.85, lightRadius: 3 }],
+        patrolLanterns: [{ x: 3.12, y: 2.9, lightRadius: 3 }],
       }),
       VIEWPORT.width,
       VIEWPORT.height,
@@ -1057,7 +1190,7 @@ describe('Finding 1 Part A: 3F Patrol Lantern beacon corner-hover offset over ce
       tx,
       ty,
       tileSize,
-      'fractional glide over relic marker',
+      'fractional core hover over relic marker',
       { marker: 'relic' },
     );
 
@@ -1217,6 +1350,451 @@ describe('Finding 1 Part A: 3F Patrol Lantern beacon corner-hover offset over ce
         expectedFullOctHalfW,
         4,
       );
+    }
+  });
+
+  it('[P1-A] clears boss outer crest arcs at pulse=1 (unmirrored & sconce-mirrored) with zero contact shadow and smoothly glides across marked tiles with locked Pass-3 light pools', () => {
+    const extractSparkAndPool = (
+      ops: readonly RecordedOp[],
+      expectedPoolCount = 2,
+    ): {
+      readonly sparkX: number;
+      readonly sparkY: number;
+      readonly octHalfW: number;
+      readonly shadowEllipseCount: number;
+      readonly shadowAlpha: number;
+      readonly poolArcs: readonly { readonly x: number; readonly y: number }[];
+    } => {
+      const pass2cOps = extractPass2cOps(ops);
+      let sparkX: number | undefined;
+      let sparkY: number | undefined;
+      let shadowEllipseCount = 0;
+      let shadowAlpha = 0;
+      for (let i = 0; i < pass2cOps.length; i += 1) {
+        const cur = pass2cOps[i];
+        const prev = i > 0 ? pass2cOps[i - 1] : undefined;
+        if (
+          cur !== undefined &&
+          cur.op === 'arc' &&
+          Math.abs((cur.sy ?? 1) - (cur.sx ?? 1)) > 1e-3
+        ) {
+          shadowEllipseCount += 1;
+          const nextFill = pass2cOps[i + 1];
+          if (nextFill !== undefined && nextFill.op === 'fill' && nextFill.alpha !== undefined) {
+            shadowAlpha = nextFill.alpha;
+          }
+        }
+        if (
+          cur !== undefined &&
+          prev !== undefined &&
+          cur.op === 'fill' &&
+          cur.style === PALETTE.textPrimary &&
+          prev.op === 'arc'
+        ) {
+          sparkX = prev.x;
+          sparkY = prev.y;
+        }
+      }
+      const octHalfW = extractOuterOctagonHalfWidth(pass2cOps);
+      expect(sparkX).toBeDefined();
+      expect(sparkY).toBeDefined();
+      expect(octHalfW).toBeDefined();
+
+      const poolArcs: { readonly x: number; readonly y: number }[] = [];
+      for (let i = 1; i < ops.length; i += 1) {
+        const cur = ops[i];
+        const prev = ops[i - 1];
+        if (
+          cur !== undefined &&
+          prev !== undefined &&
+          cur.compositeOp === 'lighter' &&
+          cur.op === 'fill' &&
+          prev.op === 'arc' &&
+          prev.x !== undefined &&
+          prev.y !== undefined
+        ) {
+          poolArcs.push({ x: prev.x, y: prev.y });
+        }
+      }
+      expect(poolArcs.length).toBe(expectedPoolCount);
+      return {
+        sparkX: sparkX ?? 0,
+        sparkY: sparkY ?? 0,
+        octHalfW: octHalfW ?? 0,
+        shadowEllipseCount,
+        shadowAlpha,
+        poolArcs,
+      };
+    };
+
+    // 1. Explicit 'boss' outer crest arc midpoint clearance at pulse=1 (outerR = 0.4080, diagonal midpoint
+    //    (0.7885, 0.2115) & mirrored (0.2115, 0.2115)) across 48px and 64px viewports at peak downward/upward bob.
+    const viewports = [
+      { label: '48px', gridW: 20, gridH: 13 },
+      { label: '64px', gridW: 10, gridH: 8 },
+    ] as const;
+    const peakDownT = Math.PI / 2 / 3.1;
+    const peakUpAndBreathT = 5.57;
+
+    for (const vp of viewports) {
+      const { tileSize, originX, originY } = computeViewportGeometry(
+        vp.gridW,
+        vp.gridH,
+        VIEWPORT.width,
+        VIEWPORT.height,
+      );
+      const gx = 4;
+      const gy = 3;
+      const tx = originX + gx * tileSize;
+      const ty = originY + gy * tileSize;
+      const bossArcHalfLw = Math.max(1, 1.2 * (tileSize / TILE_METRICS.size)) * 0.5;
+      const crestMidDiag = 0.34 * 1.2 * Math.SQRT1_2; // 0.4080 / sqrt(2) ~= 0.2885 -> 0.5 +- 0.2885
+
+      for (const hasSconce of [false, true] as const) {
+        const crestMidX = tx + tileSize * (hasSconce ? 0.5 - crestMidDiag : 0.5 + crestMidDiag);
+        const crestMidY = ty + tileSize * (0.5 - crestMidDiag);
+        const view = buildMarkerRoomView({
+          width: vp.gridW,
+          height: vp.gridH,
+          markerAt: { x: gx, y: gy, marker: 'boss', hasLantern: hasSconce },
+          patrolLanterns: [{ x: gx, y: gy, lightRadius: 3 }],
+        });
+        for (const t of [0, peakDownT, peakUpAndBreathT] as const) {
+          const rec = createRecordingCtx();
+          drawDungeonViewport(rec.ctx, view, VIEWPORT.width, VIEWPORT.height, t, {
+            skipPlayerToken: true,
+          });
+          expect(rec.getSaveDepth()).toBe(0);
+          const pass2cOps = extractPass2cOps(rec.ops);
+          assertBeaconBoundsAndClearance(
+            pass2cOps,
+            tx,
+            ty,
+            tileSize,
+            `${vp.label} boss sconce=${String(hasSconce)} t=${t.toFixed(2)}`,
+            { expectedSide: hasSconce ? 'left' : 'right', marker: 'boss' },
+          );
+          const metrics = extractSparkAndPool(rec.ops, hasSconce ? 4 : 2);
+          // Conservative bounding radius of the octagon cage + ink stroke clears the boss outer crest midpoint
+          const octBoundR =
+            (metrics.octHalfW / Math.cos(Math.PI / 8)) * 1.06 +
+            Math.max(2.6 * 0.29, 3.2 * ((tileSize * 0.29) / 48)) * 0.5 * 1.0824;
+          const distToCrestMid = Math.hypot(metrics.sparkX - crestMidX, metrics.sparkY - crestMidY);
+          expect(
+            distToCrestMid - octBoundR - bossArcHalfLw,
+            `${vp.label} boss sconce=${String(hasSconce)} t=${t.toFixed(2)}: beacon bounding radius must clear boss diagonal crest midpoint`,
+          ).toBeGreaterThan(0);
+          expect(metrics.shadowEllipseCount).toBe(0);
+          // At t=0 (bob === 0), the patrol lantern's two Pass 3 light pools stay locked to its beacon center
+          if (t === 0) {
+            const patrolPools = hasSconce
+              ? [metrics.poolArcs[1], metrics.poolArcs[3]]
+              : [metrics.poolArcs[0], metrics.poolArcs[1]];
+            for (const pool of patrolPools) {
+              expect(pool).toBeDefined();
+              if (pool !== undefined) {
+                expect(Math.hypot(pool.x - metrics.sparkX, pool.y - metrics.sparkY)).toBeLessThan(1e-4);
+              }
+            }
+          }
+        }
+      }
+    }
+
+    // 2. Smooth fractional gliding across marked tile (4, 3): x = 3.40 -> 4.60 in 0.01-tile steps
+    //    (explicitly covering 3.49, 3.50, 3.75, 4.00, 4.25, 4.499, 4.50).
+    const glideW = 20;
+    const glideH = 13;
+    const { tileSize, originX, originY } = computeViewportGeometry(
+      glideW,
+      glideH,
+      VIEWPORT.width,
+      VIEWPORT.height,
+    );
+    const fullOctHalfW = 0.24 * tileSize * Math.cos(Math.PI / 8);
+
+    const sampleGlide = (xPos: number) => {
+      const rec = createRecordingCtx();
+      drawDungeonViewport(
+        rec.ctx,
+        buildMarkerRoomView({
+          width: glideW,
+          height: glideH,
+          markerAt: { x: 4, y: 3, marker: 'boss' },
+          patrolLanterns: [{ x: xPos, y: 3, lightRadius: 3 }],
+        }),
+        VIEWPORT.width,
+        VIEWPORT.height,
+        0,
+        { skipPlayerToken: true },
+      );
+      expect(rec.getSaveDepth()).toBe(0);
+      return extractSparkAndPool(rec.ops);
+    };
+
+    let prevStep = sampleGlide(3.4);
+    let maxPosDelta = 0;
+    let maxScaleDelta = 0;
+    for (let step = 1; step <= 120; step += 1) {
+      const xPos = Number((3.4 + step * 0.01).toFixed(2));
+      const cur = sampleGlide(xPos);
+      const posDelta = Math.hypot(cur.sparkX - prevStep.sparkX, cur.sparkY - prevStep.sparkY);
+      const scaleDelta = Math.abs(cur.octHalfW - prevStep.octHalfW) / fullOctHalfW;
+      if (posDelta > maxPosDelta) maxPosDelta = posDelta;
+      if (scaleDelta > maxScaleDelta) maxScaleDelta = scaleDelta;
+      prevStep = cur;
+    }
+    // Zero teleport across tile boundaries (old hard-pin jumped 0.871 tiles = 41.8px!)
+    expect(maxPosDelta, 'max 0.01-tile glide displacement must stay smooth (< 0.06 tiles)').toBeLessThan(
+      tileSize * 0.06,
+    );
+    expect(maxScaleDelta, 'max 0.01-tile scale delta must stay smooth (< 0.06)').toBeLessThan(0.06);
+
+    // Key points: 3.49, 3.50, 3.75, 4.00, 4.25, 4.499, 4.50
+    const keyXs = [3.49, 3.5, 3.75, 4.0, 4.25, 4.499, 4.5] as const;
+    const keySamples = keyXs.map((xPos) => ({ xPos, metrics: sampleGlide(xPos) }));
+    for (const entry of keySamples) {
+      for (const pool of entry.metrics.poolArcs) {
+        expect(
+          Math.hypot(pool.x - entry.metrics.sparkX, pool.y - entry.metrics.sparkY),
+          `x=${entry.xPos}: Pass 3 light pool center must stay locked to Pass 2c beacon center`,
+        ).toBeLessThan(1e-4);
+      }
+    }
+
+    const s349 = keySamples[0];
+    const s350 = keySamples[1];
+    const s375 = keySamples[2];
+    const s400 = keySamples[3];
+    const s425 = keySamples[4];
+    const s4499 = keySamples[5];
+    const s450 = keySamples[6];
+    expect(s349).toBeDefined();
+    expect(s350).toBeDefined();
+    expect(s375).toBeDefined();
+    expect(s400).toBeDefined();
+    expect(s425).toBeDefined();
+    expect(s4499).toBeDefined();
+    expect(s450).toBeDefined();
+    if (
+      s349 !== undefined &&
+      s350 !== undefined &&
+      s375 !== undefined &&
+      s400 !== undefined &&
+      s425 !== undefined &&
+      s4499 !== undefined &&
+      s450 !== undefined
+    ) {
+      // Exact continuity across x = 3.49 -> 3.50 and x = 4.499 -> 4.50
+      expect(
+        Math.hypot(s350.metrics.sparkX - s349.metrics.sparkX, s350.metrics.sparkY - s349.metrics.sparkY),
+      ).toBeCloseTo(0.01 * tileSize, 3);
+      expect(
+        Math.hypot(s450.metrics.sparkX - s4499.metrics.sparkX, s450.metrics.sparkY - s4499.metrics.sparkY),
+      ).toBeLessThan(0.01 * tileSize);
+      // Full 1.0x scale and centered position at tile boundaries 3.50 and 4.50 (with contact shadow present)
+      expect(s350.metrics.sparkX).toBeCloseTo(originX + 4.0 * tileSize, 4);
+      expect(s350.metrics.sparkY).toBeCloseTo(originY + 3.5 * tileSize, 4);
+      expect(s350.metrics.octHalfW).toBeCloseTo(fullOctHalfW, 4);
+      expect(s350.metrics.shadowEllipseCount).toBe(1);
+      expect(s450.metrics.sparkX).toBeCloseTo(originX + 5.0 * tileSize, 4);
+      expect(s450.metrics.sparkY).toBeCloseTo(originY + 3.5 * tileSize, 4);
+      expect(s450.metrics.octHalfW).toBeCloseTo(fullOctHalfW, 4);
+      expect(s450.metrics.shadowEllipseCount).toBe(1);
+      // Non-zero continuous motion inside [3.50, 4.499] (zero full-tile freeze!)
+      expect(Math.hypot(s375.metrics.sparkX - s350.metrics.sparkX, s375.metrics.sparkY - s350.metrics.sparkY)).toBeGreaterThan(
+        tileSize * 0.1,
+      );
+      expect(Math.hypot(s400.metrics.sparkX - s375.metrics.sparkX, s400.metrics.sparkY - s375.metrics.sparkY)).toBeGreaterThan(
+        tileSize * 0.05,
+      );
+      expect(Math.hypot(s425.metrics.sparkX - s400.metrics.sparkX, s425.metrics.sparkY - s400.metrics.sparkY)).toBeGreaterThan(
+        tileSize * 0.05,
+      );
+      expect(Math.hypot(s4499.metrics.sparkX - s425.metrics.sparkX, s4499.metrics.sparkY - s425.metrics.sparkY)).toBeGreaterThan(
+        tileSize * 0.1,
+      );
+      // Full corner hover at tile center x = 4.00 suppresses contact shadow completely
+      expect(s400.metrics.shadowEllipseCount).toBe(0);
+    }
+
+    // 2b. Vertical fractional glide across marked tile (4, 3): y = 2.49 -> 2.50 -> 3.00 -> 3.499 -> 3.50
+    const sampleVertGlide = (yPos: number) => {
+      const rec = createRecordingCtx();
+      drawDungeonViewport(
+        rec.ctx,
+        buildMarkerRoomView({
+          width: glideW,
+          height: glideH,
+          markerAt: { x: 4, y: 3, marker: 'exit' },
+          patrolLanterns: [{ x: 4, y: yPos, lightRadius: 3 }],
+        }),
+        VIEWPORT.width,
+        VIEWPORT.height,
+        0,
+        { skipPlayerToken: true },
+      );
+      expect(rec.getSaveDepth()).toBe(0);
+      return extractSparkAndPool(rec.ops);
+    };
+    const vy249 = sampleVertGlide(2.49);
+    const vy250 = sampleVertGlide(2.5);
+    const vy300 = sampleVertGlide(3.0);
+    const vy3499 = sampleVertGlide(3.499);
+    const vy350 = sampleVertGlide(3.5);
+    expect(Math.hypot(vy250.sparkX - vy249.sparkX, vy250.sparkY - vy249.sparkY)).toBeCloseTo(
+      0.01 * tileSize,
+      3,
+    );
+    expect(Math.hypot(vy350.sparkX - vy3499.sparkX, vy350.sparkY - vy3499.sparkY)).toBeLessThan(
+      0.01 * tileSize,
+    );
+    expect(vy300.shadowEllipseCount).toBe(0);
+    for (const sample of [vy249, vy250, vy300, vy3499, vy350]) {
+      for (const pool of sample.poolArcs) {
+        expect(Math.hypot(pool.x - sample.sparkX, pool.y - sample.sparkY)).toBeLessThan(1e-4);
+      }
+    }
+
+    // 2c. Smooth monotonic contact-shadow alpha fade across beaconScale in (0.7, 1.0) -> 0 at <= 0.7
+    const fadeXs = [3.5, 3.55, 3.6, 3.63, 3.65, 3.66, 3.7, 4.0] as const;
+    const fadeSamples = fadeXs.map((xPos) => sampleGlide(xPos));
+    const firstFade = fadeSamples[0];
+    expect(firstFade?.shadowAlpha).toBeCloseTo(0.52, 4);
+    for (let i = 1; i <= 4; i += 1) {
+      const prevF = fadeSamples[i - 1];
+      const curF = fadeSamples[i];
+      expect(curF?.shadowEllipseCount, `x=${fadeXs[i]}: shadow still fading`).toBe(1);
+      expect(curF?.shadowAlpha ?? 0, `x=${fadeXs[i]}: shadow alpha strictly positive`).toBeGreaterThan(0);
+      expect(curF?.shadowAlpha ?? 1, `x=${fadeXs[i]}: shadow alpha strictly decreases`).toBeLessThan(
+        prevF?.shadowAlpha ?? 0,
+      );
+    }
+    for (let i = 5; i < fadeSamples.length; i += 1) {
+      const curF = fadeSamples[i];
+      expect(curF?.shadowEllipseCount, `x=${fadeXs[i]}: shadow fully suppressed for beaconScale <= 0.7`).toBe(0);
+      expect(curF?.shadowAlpha).toBe(0);
+    }
+
+    // 2d. Diagonal & horizontal glide across two adjacent marked tiles with OPPOSITE sconce mirroring:
+    //     (3, 3) boss sconce=false (upper-right) -> (4, 4) & (4, 3) boss sconce=true (upper-left).
+    //     C^1 smoothstep guarantees zero teleport across the shared boundary (3.5, 3.0) and corner (3.5, 3.5).
+    const sampleMultiMarked = (
+      xPos: number,
+      yPos: number,
+      secondTile: { readonly x: number; readonly y: number },
+    ) => {
+      const rec = createRecordingCtx();
+      drawDungeonViewport(
+        rec.ctx,
+        buildMarkerRoomView({
+          width: glideW,
+          height: glideH,
+          markerAt: { x: 3, y: 3, marker: 'boss', hasLantern: false },
+          extraMarkers: [{ x: secondTile.x, y: secondTile.y, marker: 'boss', hasLantern: true }],
+          patrolLanterns: [{ x: xPos, y: yPos, lightRadius: 3 }],
+        }),
+        VIEWPORT.width,
+        VIEWPORT.height,
+        0,
+        { skipPlayerToken: true },
+      );
+      expect(rec.getSaveDepth()).toBe(0);
+      expect(rec.ctx.globalAlpha).toBe(1);
+      // 1 active floor sconce + 1 patrol lantern -> 2 pools per clip (walkable + wall) = 4 total;
+      // patrol lantern pools are indices 1 and 3.
+      const m = extractSparkAndPool(rec.ops, 4);
+      const patrolPool0 = m.poolArcs[1];
+      const patrolPool1 = m.poolArcs[3];
+      expect(patrolPool0).toBeDefined();
+      expect(patrolPool1).toBeDefined();
+      if (patrolPool0 !== undefined && patrolPool1 !== undefined) {
+        expect(Math.hypot(patrolPool0.x - m.sparkX, patrolPool0.y - m.sparkY)).toBeLessThan(1e-4);
+        expect(Math.hypot(patrolPool1.x - m.sparkX, patrolPool1.y - m.sparkY)).toBeLessThan(1e-4);
+      }
+      return m;
+    };
+
+    let prevAdjH = sampleMultiMarked(3.0, 3.0, { x: 4, y: 3 });
+    let maxAdjHDelta = 0;
+    for (let step = 1; step <= 100; step += 1) {
+      const xPos = Number((3.0 + step * 0.01).toFixed(2));
+      const cur = sampleMultiMarked(xPos, 3.0, { x: 4, y: 3 });
+      const delta = Math.hypot(cur.sparkX - prevAdjH.sparkX, cur.sparkY - prevAdjH.sparkY);
+      if (delta > maxAdjHDelta) maxAdjHDelta = delta;
+      prevAdjH = cur;
+    }
+    expect(maxAdjHDelta, 'horizontal opposite-sconce glide stays smooth (< 0.06 tiles/step)').toBeLessThan(
+      tileSize * 0.06,
+    );
+    const adjHMid = sampleMultiMarked(3.5, 3.0, { x: 4, y: 3 });
+    expect(adjHMid.sparkX).toBeCloseTo(originX + 4.0 * tileSize, 4);
+    expect(adjHMid.sparkY).toBeCloseTo(originY + 3.5 * tileSize, 4);
+    expect(adjHMid.octHalfW).toBeCloseTo(fullOctHalfW, 4);
+
+    let prevDiag = sampleMultiMarked(3.0, 3.0, { x: 4, y: 4 });
+    let maxDiagDelta = 0;
+    for (let step = 1; step <= 100; step += 1) {
+      const pos = Number((3.0 + step * 0.01).toFixed(2));
+      const cur = sampleMultiMarked(pos, pos, { x: 4, y: 4 });
+      const delta = Math.hypot(cur.sparkX - prevDiag.sparkX, cur.sparkY - prevDiag.sparkY);
+      if (delta > maxDiagDelta) maxDiagDelta = delta;
+      prevDiag = cur;
+    }
+    expect(maxDiagDelta, 'diagonal opposite-sconce glide stays smooth (< 0.06 tiles/step)').toBeLessThan(
+      tileSize * 0.06,
+    );
+    const diagCorner = sampleMultiMarked(3.5, 3.5, { x: 4, y: 4 });
+    expect(diagCorner.sparkX).toBeCloseTo(originX + 4.0 * tileSize, 4);
+    expect(diagCorner.sparkY).toBeCloseTo(originY + 4.0 * tileSize, 4);
+    expect(diagCorner.octHalfW).toBeCloseTo(fullOctHalfW, 4);
+
+    // 3. Zero WITH_ALPHA_CACHE rgba churn across fractional glide weights on cached DOM path
+    activeDom = installSpyDom();
+    const glideMain = createRecordingCtx();
+    drawDungeonViewport(
+      glideMain.ctx,
+      buildMarkerRoomView({
+        width: glideW,
+        height: glideH,
+        markerAt: { x: 4, y: 3, marker: 'boss' },
+        patrolLanterns: [{ x: 3.5, y: 3, lightRadius: 3 }],
+      }),
+      VIEWPORT.width,
+      VIEWPORT.height,
+      0,
+      { skipPlayerToken: true },
+    );
+    const sc = activeDom.findStaticDungeonCanvas();
+    expect(sc).toBeDefined();
+    if (sc !== undefined) {
+      sc.ctxHandle.reset();
+      let glideRefRgba: string[] | null = null;
+      for (const xPos of [3.5, 3.6, 3.7, 3.85, 4.0, 4.25, 4.45] as const) {
+        const frameRec = createRecordingCtx();
+        drawDungeonViewport(
+          frameRec.ctx,
+          buildMarkerRoomView({
+            width: glideW,
+            height: glideH,
+            markerAt: { x: 4, y: 3, marker: 'boss' },
+            patrolLanterns: [{ x: xPos, y: 3, lightRadius: 3 }],
+          }),
+          VIEWPORT.width,
+          VIEWPORT.height,
+          0.3,
+          { skipPlayerToken: true },
+        );
+        expect(frameRec.getSaveDepth()).toBe(0);
+        const rgba = extractUniqueRgbaStrings(frameRec.styles);
+        if (glideRefRgba === null) {
+          glideRefRgba = rgba;
+        } else {
+          expect(rgba, `glide x=${xPos} must not churn withAlpha rgba strings`).toEqual(glideRefRgba);
+        }
+      }
+      expect(sc.ctxHandle.counts.clearRect).toBe(0);
+      expect(sc.ctxHandle.counts.stroke).toBe(0);
     }
   });
 });
@@ -1805,6 +2383,472 @@ describe('Finding 3: resolveTileCorridorAxis FOV-tip retention, T-junction conti
       expect(incBendAfter).toEqual(
         renderTileRef(floor, 10, 6, drawOriginX + 10 * tileSize, drawOriginY + 6 * tileSize, tileSize, 'none'),
       );
+    }
+  });
+
+  it('[P1-B] preserves horizontal & vertical corridor paving on legacy (isCorridor=undefined) 1-tile padding=1 room bridges while still excluding 1x1 interior room pillars across Floors 1-5', () => {
+    const BRIDGE_W = 14;
+    const BRIDGE_H = 12;
+    const { tileSize, originX, originY } = computeViewportGeometry(
+      BRIDGE_W,
+      BRIDGE_H,
+      VIEWPORT.width,
+      VIEWPORT.height,
+    );
+    const pad = tileSize * 2;
+    const drawOriginX = originX + pad;
+    const drawOriginY = originY + pad;
+
+    // Legacy (isCorridor: undefined everywhere) padding=1 room layout:
+    // - Room A: x in [1..4], y in [1..5]
+    // - Room B: x in [6..12], y in [1..5] with 1x1 interior pillars at (9,2) and (11,2)
+    // - 1-tile vertical dividing wall at x=5 with horizontal 1-tile room bridge at (5,3)
+    //   -> N=(5,2) wall, S=(5,4) wall, NW=(4,2) & NE=(6,2) room floors, SW=(4,4) & SE=(6,4) room floors,
+    //      while north2=(5,1) and south2=(5,5) continue as dividing wall!
+    // - Room C: x in [1..4], y in [7..10]
+    // - 1-tile horizontal dividing wall at y=6 with vertical 1-tile room bridge at (2,6)
+    //   -> W=(1,6) wall, E=(3,6) wall, NW=(1,5) & SW=(1,7) room floors, NE=(3,5) & SE=(3,7) room floors,
+    //      while west2=(0,6) and east2=(4,6) continue as dividing wall!
+    // - Real 1x1 interior room pillars inside Room B:
+    //   (9,1) pinched between outer wall (9,0) and pillar (9,2) with floor south2=(9,3) -> 'none'
+    //   (10,2) pinched between pillar (9,2) (floor west2=(8,2)) and pillar (11,2) (floor east2=(12,2)) -> 'none'
+    const buildPadding1BridgeView = (
+      floor: FloorNumber,
+      duplicateCornerCell = false,
+    ): DungeonRenderView => {
+      const cells: DungeonRenderCell[] = [];
+      for (let y = 0; y < BRIDGE_H; y += 1) {
+        for (let x = 0; x < BRIDGE_W; x += 1) {
+          const inRoomA = x >= 1 && x <= 4 && y >= 1 && y <= 5;
+          const inRoomB = x >= 6 && x <= 12 && y >= 1 && y <= 5;
+          const inRoomC = x >= 1 && x <= 4 && y >= 7 && y <= 10;
+          const isHorizBridge = x === 5 && y === 3;
+          const isVertBridge = x === 2 && y === 6;
+          const isInteriorPillar = (x === 9 && y === 2) || (x === 11 && y === 2);
+          const walkable = (inRoomA || inRoomB || inRoomC || isHorizBridge || isVertBridge) && !isInteriorPillar;
+          cells.push({
+            x,
+            y,
+            walkable,
+            fog: 'visible',
+            marker: 'none',
+            hasLantern: false,
+          });
+        }
+      }
+      if (duplicateCornerCell) {
+        cells.push({ x: 0, y: 0, walkable: false, fog: 'visible', marker: 'none', hasLantern: false });
+      }
+      return {
+        floor,
+        width: BRIDGE_W,
+        height: BRIDGE_H,
+        playerX: Number.NaN,
+        playerY: Number.NaN,
+        cells,
+      };
+    };
+
+    for (const floor of [1, 2, 3, 4, 5] as const) {
+      for (const useMapFallback of [false, true] as const) {
+        const view = buildPadding1BridgeView(floor, useMapFallback);
+        const mode = useMapFallback ? 'cellLookup' : 'gridCells';
+
+        const horizBridgeOps = renderColdAndExtract(view, 5, 3);
+        const horizRef = renderTileRef(
+          floor,
+          5,
+          3,
+          drawOriginX + 5 * tileSize,
+          drawOriginY + 3 * tileSize,
+          tileSize,
+          'horizontal',
+        );
+        const horizNoneRef = renderTileRef(
+          floor,
+          5,
+          3,
+          drawOriginX + 5 * tileSize,
+          drawOriginY + 3 * tileSize,
+          tileSize,
+          'none',
+        );
+        expect(
+          horizBridgeOps,
+          `${floor}F [${mode}] padding=1 horizontal 1-tile room bridge (5,3) must render 'horizontal'`,
+        ).toEqual(horizRef);
+        expect(horizBridgeOps).not.toEqual(horizNoneRef);
+
+        const vertBridgeOps = renderColdAndExtract(view, 2, 6);
+        const vertRef = renderTileRef(
+          floor,
+          2,
+          6,
+          drawOriginX + 2 * tileSize,
+          drawOriginY + 6 * tileSize,
+          tileSize,
+          'vertical',
+        );
+        const vertNoneRef = renderTileRef(
+          floor,
+          2,
+          6,
+          drawOriginX + 2 * tileSize,
+          drawOriginY + 6 * tileSize,
+          tileSize,
+          'none',
+        );
+        expect(
+          vertBridgeOps,
+          `${floor}F [${mode}] padding=1 vertical 1-tile room bridge (2,6) must render 'vertical'`,
+        ).toEqual(vertRef);
+        expect(vertBridgeOps).not.toEqual(vertNoneRef);
+
+        // Real 1x1 interior room pillars STILL resolve 'none' (room paving)
+        expect(
+          renderColdAndExtract(view, 9, 1),
+          `${floor}F [${mode}] N/S room tile pinched by 1x1 interior pillar (9,1) must stay 'none'`,
+        ).toEqual(
+          renderTileRef(floor, 9, 1, drawOriginX + 9 * tileSize, drawOriginY + 1 * tileSize, tileSize, 'none'),
+        );
+        expect(
+          renderColdAndExtract(view, 10, 2),
+          `${floor}F [${mode}] W/E room tile pinched between 1x1 interior pillars (10,2) must stay 'none'`,
+        ).toEqual(
+          renderTileRef(floor, 10, 2, drawOriginX + 10 * tileSize, drawOriginY + 2 * tileSize, tileSize, 'none'),
+        );
+      }
+    }
+  });
+
+  it('[P1-B] maintains bit-for-bit StaticDungeonCache incremental parity when distance-2 cardinal cells (x, y+-2) / (x+-2, y) reveal or toggle beside isCorridor=undefined bridge/pillar tiles', () => {
+    const DIST2_W = 14;
+    const DIST2_H = 12;
+    const { tileSize, originX, originY } = computeViewportGeometry(
+      DIST2_W,
+      DIST2_H,
+      VIEWPORT.width,
+      VIEWPORT.height,
+    );
+    const pad = tileSize * 2;
+    const drawOriginX = originX + pad;
+    const drawOriginY = originY + pad;
+
+    // 14x12 layout testing ALL 4 distance-2 cardinal directions for legacy isCorridor=undefined cells:
+    // - North-2 probe on (9,4): north wall/pillar at (9,3), south outer wall at (9,5), diagonals (8,3)&(10,3) visible floor;
+    //   distance-2 north cell is (9,2) (flips hidden -> visible floor -> visible wall -> explored floor -> hidden).
+    // - South-2 probe on (3,1): north outer wall at (3,0), south pillar at (3,2), diagonals (2,2)&(4,2) visible floor;
+    //   distance-2 south cell is (3,3).
+    // - West-2 probe on (10,8): west pillar at (9,8), east wall at (11,8), diagonals (9,7)&(9,9) visible floor;
+    //   distance-2 west cell is (8,8).
+    // - East-2 probe on (4,8): west wall at (3,8), east pillar at (5,8), diagonals (5,7)&(5,9) visible floor;
+    //   distance-2 east cell is (6,8).
+    // - Dividing-wall distance-2 reveal on 1-tile bridge (5,3) where dividing wall (5,1) reveals hidden -> visible wall.
+    const buildDist2View = (
+      floor: FloorNumber,
+      overrides?: {
+        readonly fogOverride?: (x: number, y: number) => FogState | undefined;
+        readonly walkableOverride?: (x: number, y: number, base: boolean) => boolean;
+        readonly omitCell?: (x: number, y: number) => boolean;
+        readonly playerX?: number;
+        readonly playerY?: number;
+      },
+    ): DungeonRenderView => {
+      const cells: DungeonRenderCell[] = [];
+      for (let y = 0; y < DIST2_H; y += 1) {
+        for (let x = 0; x < DIST2_W; x += 1) {
+          if (overrides?.omitCell?.(x, y) === true) {
+            continue;
+          }
+          const inTopLeftRoom = x >= 1 && x <= 4 && y >= 1 && y <= 4;
+          const inTopRightRoom = x >= 6 && x <= 12 && y >= 1 && y <= 4;
+          const isBridge = x === 5 && y === 3;
+          const inBottomRoom = x >= 4 && x <= 10 && y >= 7 && y <= 9;
+          const isPillar =
+            (x === 3 && y === 2) ||
+            (x === 9 && y === 3) ||
+            (x === 5 && y === 8) ||
+            (x === 9 && y === 8);
+          const baseWalkable = (inTopLeftRoom || inTopRightRoom || isBridge || inBottomRoom) && !isPillar;
+          const walkable = overrides?.walkableOverride?.(x, y, baseWalkable) ?? baseWalkable;
+          const fog = overrides?.fogOverride?.(x, y) ?? 'visible';
+          cells.push({
+            x,
+            y,
+            walkable,
+            fog,
+            marker: 'none',
+            hasLantern: false,
+          });
+        }
+      }
+      return {
+        floor,
+        width: DIST2_W,
+        height: DIST2_H,
+        playerX: overrides?.playerX ?? Number.NaN,
+        playerY: overrides?.playerY ?? Number.NaN,
+        cells,
+      };
+    };
+
+    const dist2Probes: readonly {
+      readonly label: string;
+      readonly targetX: number;
+      readonly targetY: number;
+      readonly d2X: number;
+      readonly d2Y: number;
+      readonly corridorAxisWhenD2HiddenOrWall: CorridorAxis;
+    }[] = [
+      { label: 'north-2 (x,y-2)', targetX: 9, targetY: 4, d2X: 9, d2Y: 2, corridorAxisWhenD2HiddenOrWall: 'horizontal' },
+      { label: 'south-2 (x,y+2)', targetX: 3, targetY: 1, d2X: 3, d2Y: 3, corridorAxisWhenD2HiddenOrWall: 'horizontal' },
+      { label: 'west-2 (x-2,y)', targetX: 10, targetY: 8, d2X: 8, d2Y: 8, corridorAxisWhenD2HiddenOrWall: 'vertical' },
+      { label: 'east-2 (x+2,y)', targetX: 4, targetY: 8, d2X: 6, d2Y: 8, corridorAxisWhenD2HiddenOrWall: 'vertical' },
+    ];
+
+    for (const floor of [1, 3, 5] as const) {
+      for (const probe of dist2Probes) {
+        const viewHidden = buildDist2View(floor, {
+          fogOverride: (x, y) => (x === probe.d2X && y === probe.d2Y ? 'hidden' : 'visible'),
+        });
+        const viewVisibleFloor = buildDist2View(floor);
+        const viewVisibleWall = buildDist2View(floor, {
+          walkableOverride: (x, y, base) => (x === probe.d2X && y === probe.d2Y ? false : base),
+        });
+        const viewExploredFloor = buildDist2View(floor, {
+          fogOverride: (x, y) => (x === probe.d2X && y === probe.d2Y ? 'explored' : 'visible'),
+        });
+
+        // Cold references computed before starting incremental session
+        const coldHidden = renderColdAndExtract(viewHidden, probe.targetX, probe.targetY);
+        const coldVisibleFloor = renderColdAndExtract(viewVisibleFloor, probe.targetX, probe.targetY);
+        const coldVisibleWall = renderColdAndExtract(viewVisibleWall, probe.targetX, probe.targetY);
+        const coldExploredFloor = renderColdAndExtract(viewExploredFloor, probe.targetX, probe.targetY);
+
+        const targetTx = drawOriginX + probe.targetX * tileSize;
+        const targetTy = drawOriginY + probe.targetY * tileSize;
+        expect(coldHidden, `${floor}F ${probe.label}: hidden d2 does not leak pillar`).toEqual(
+          renderTileRef(floor, probe.targetX, probe.targetY, targetTx, targetTy, tileSize, probe.corridorAxisWhenD2HiddenOrWall),
+        );
+        expect(coldVisibleFloor, `${floor}F ${probe.label}: visible floor d2 proves 1x1 pillar`).toEqual(
+          renderTileRef(floor, probe.targetX, probe.targetY, targetTx, targetTy, tileSize, 'none'),
+        );
+        expect(coldVisibleWall, `${floor}F ${probe.label}: visible wall d2 restores corridor paving`).toEqual(
+          renderTileRef(floor, probe.targetX, probe.targetY, targetTx, targetTy, tileSize, probe.corridorAxisWhenD2HiddenOrWall),
+        );
+        expect(coldExploredFloor).toEqual(coldVisibleFloor);
+
+        // Incremental session: hidden -> visible floor -> visible wall -> explored floor -> hidden
+        disposeTileCaches();
+        if (activeDom !== null) activeDom.restore();
+        activeDom = installSpyDom();
+        const incMain = createRecordingCtx();
+
+        drawDungeonViewport(incMain.ctx, viewHidden, VIEWPORT.width, VIEWPORT.height, 0.1, {
+          skipPlayerToken: true,
+        });
+        const incSc = activeDom.findStaticDungeonCanvas();
+        expect(incSc).toBeDefined();
+        if (incSc === undefined) return;
+
+        // Step 1: ONLY d2 flips hidden -> visible floor
+        incSc.ctxHandle.reset();
+        drawDungeonViewport(incMain.ctx, viewVisibleFloor, VIEWPORT.width, VIEWPORT.height, 0.2, {
+          skipPlayerToken: true,
+        });
+        expect(incSc.ctxHandle.getSaveDepth()).toBe(0);
+        expect(incSc.ctxHandle.counts.clearRect, `${floor}F ${probe.label}: hidden->visible floor uses incremental patch`).toBe(1);
+        expect(
+          extractTileClipBlock(incSc.ctxHandle.ops, targetTx, targetTy, tileSize),
+          `${floor}F ${probe.label}: incremental hidden->visible floor matches cold redraw bit-for-bit`,
+        ).toEqual(coldVisibleFloor);
+
+        // Step 2: ONLY d2 flips visible floor -> visible wall
+        incSc.ctxHandle.reset();
+        drawDungeonViewport(incMain.ctx, viewVisibleWall, VIEWPORT.width, VIEWPORT.height, 0.3, {
+          skipPlayerToken: true,
+        });
+        expect(incSc.ctxHandle.getSaveDepth()).toBe(0);
+        expect(incSc.ctxHandle.counts.clearRect, `${floor}F ${probe.label}: floor->wall uses incremental patch`).toBe(1);
+        expect(
+          extractTileClipBlock(incSc.ctxHandle.ops, targetTx, targetTy, tileSize),
+          `${floor}F ${probe.label}: incremental floor->wall matches cold redraw bit-for-bit`,
+        ).toEqual(coldVisibleWall);
+
+        // Step 3: ONLY d2 flips visible wall -> explored floor
+        incSc.ctxHandle.reset();
+        drawDungeonViewport(incMain.ctx, viewExploredFloor, VIEWPORT.width, VIEWPORT.height, 0.4, {
+          skipPlayerToken: true,
+        });
+        expect(incSc.ctxHandle.getSaveDepth()).toBe(0);
+        expect(incSc.ctxHandle.counts.clearRect, `${floor}F ${probe.label}: wall->explored floor uses incremental patch`).toBe(1);
+        expect(
+          extractTileClipBlock(incSc.ctxHandle.ops, targetTx, targetTy, tileSize),
+          `${floor}F ${probe.label}: incremental wall->explored floor matches cold redraw bit-for-bit`,
+        ).toEqual(coldExploredFloor);
+
+        // Step 4: ONLY d2 flips explored floor -> hidden
+        incSc.ctxHandle.reset();
+        drawDungeonViewport(incMain.ctx, viewHidden, VIEWPORT.width, VIEWPORT.height, 0.5, {
+          skipPlayerToken: true,
+        });
+        expect(incSc.ctxHandle.getSaveDepth()).toBe(0);
+        expect(incSc.ctxHandle.counts.clearRect, `${floor}F ${probe.label}: explored->hidden uses incremental patch`).toBe(1);
+        expect(
+          extractTileClipBlock(incSc.ctxHandle.ops, targetTx, targetTy, tileSize),
+          `${floor}F ${probe.label}: incremental explored->hidden matches cold redraw bit-for-bit`,
+        ).toEqual(coldHidden);
+      }
+
+      // Dividing wall (5,1) revealing hidden -> visible wall north-2 of bridge (5,3) keeps bridge 'horizontal'
+      // with bit-identical incremental vs cold parity!
+      const bridgeWallHidden = buildDist2View(floor, {
+        fogOverride: (x, y) => (x === 5 && y === 1 ? 'hidden' : 'visible'),
+      });
+      const bridgeWallVisible = buildDist2View(floor);
+      const coldBridgeAfter = renderColdAndExtract(bridgeWallVisible, 5, 3);
+      const bridgeTx = drawOriginX + 5 * tileSize;
+      const bridgeTy = drawOriginY + 3 * tileSize;
+      expect(coldBridgeAfter).toEqual(
+        renderTileRef(floor, 5, 3, bridgeTx, bridgeTy, tileSize, 'horizontal'),
+      );
+
+      disposeTileCaches();
+      if (activeDom !== null) activeDom.restore();
+      activeDom = installSpyDom();
+      const bridgeMain = createRecordingCtx();
+      drawDungeonViewport(bridgeMain.ctx, bridgeWallHidden, VIEWPORT.width, VIEWPORT.height, 0.1, {
+        skipPlayerToken: true,
+      });
+      const bridgeSc = activeDom.findStaticDungeonCanvas();
+      expect(bridgeSc).toBeDefined();
+      if (bridgeSc === undefined) return;
+      expect(extractTileClipBlock(bridgeSc.ctxHandle.ops, bridgeTx, bridgeTy, tileSize)).toEqual(
+        coldBridgeAfter,
+      );
+      bridgeSc.ctxHandle.reset();
+      drawDungeonViewport(bridgeMain.ctx, bridgeWallVisible, VIEWPORT.width, VIEWPORT.height, 0.2, {
+        skipPlayerToken: true,
+      });
+      expect(bridgeSc.ctxHandle.getSaveDepth()).toBe(0);
+      expect(bridgeSc.ctxHandle.counts.clearRect).toBe(1);
+      // Bridge tile (5,3) was already painted identically to coldBridgeAfter and remains valid (not corrupted)
+      const bridgePatchBlock = extractTileClipBlock(bridgeSc.ctxHandle.ops, bridgeTx, bridgeTy, tileSize);
+      if (bridgePatchBlock.length > 0) {
+        expect(bridgePatchBlock).toEqual(coldBridgeAfter);
+      }
+
+      // Absent <-> present distance-2 cardinal transition on north-2 (9,2) beside target (9,4):
+      // omitted cell -> added visible floor -> omitted again maintains exact incremental-vs-cold parity.
+      const viewAbsent = buildDist2View(floor, {
+        omitCell: (x, y) => x === 9 && y === 2,
+      });
+      const viewPresent = buildDist2View(floor);
+      const coldAbsent = renderColdAndExtract(viewAbsent, 9, 4);
+      const coldPresent = renderColdAndExtract(viewPresent, 9, 4);
+      const absentTx = drawOriginX + 9 * tileSize;
+      const absentTy = drawOriginY + 4 * tileSize;
+      expect(coldAbsent).toEqual(renderTileRef(floor, 9, 4, absentTx, absentTy, tileSize, 'horizontal'));
+      expect(coldPresent).toEqual(renderTileRef(floor, 9, 4, absentTx, absentTy, tileSize, 'none'));
+
+      disposeTileCaches();
+      if (activeDom !== null) activeDom.restore();
+      activeDom = installSpyDom();
+      const absMain = createRecordingCtx();
+      drawDungeonViewport(absMain.ctx, viewAbsent, VIEWPORT.width, VIEWPORT.height, 0.1, {
+        skipPlayerToken: true,
+      });
+      const absSc = activeDom.findStaticDungeonCanvas();
+      expect(absSc).toBeDefined();
+      if (absSc === undefined) return;
+
+      absSc.ctxHandle.reset();
+      drawDungeonViewport(absMain.ctx, viewPresent, VIEWPORT.width, VIEWPORT.height, 0.2, {
+        skipPlayerToken: true,
+      });
+      expect(absSc.ctxHandle.getSaveDepth()).toBe(0);
+      expect(absSc.ctxHandle.counts.clearRect, `${floor}F absent->present d2 uses incremental patch`).toBe(1);
+      expect(
+        extractTileClipBlock(absSc.ctxHandle.ops, absentTx, absentTy, tileSize),
+        `${floor}F absent->present d2 matches cold redraw bit-for-bit`,
+      ).toEqual(coldPresent);
+
+      absSc.ctxHandle.reset();
+      drawDungeonViewport(absMain.ctx, viewAbsent, VIEWPORT.width, VIEWPORT.height, 0.3, {
+        skipPlayerToken: true,
+      });
+      expect(absSc.ctxHandle.getSaveDepth()).toBe(0);
+      expect(absSc.ctxHandle.counts.clearRect, `${floor}F present->absent d2 uses incremental patch`).toBe(1);
+      expect(
+        extractTileClipBlock(absSc.ctxHandle.ops, absentTx, absentTy, tileSize),
+        `${floor}F present->absent d2 matches cold redraw bit-for-bit`,
+      ).toEqual(coldAbsent);
+
+      // Simultaneous hasShift scroll-blit (camera jump 3 tiles > pad = 2 tiles) + distance-2 cardinal reveal:
+      // target (9,4) stays strictly inside the shifted valid region [0, bufW + shiftX] while north-2 (9,2) reveals
+      // hidden -> visible floor, proving distance-2 dirtying triggers and matches cold rebuild under scroll-blit!
+      const shiftViewBefore = buildDist2View(floor, {
+        fogOverride: (x, y) => (x === 9 && y === 2 ? 'hidden' : 'visible'),
+        playerX: 5,
+        playerY: 5,
+      });
+      const shiftViewAfter = buildDist2View(floor, {
+        playerX: 8,
+        playerY: 5,
+      });
+      const shiftOriginAfterX = Math.round(VIEWPORT.width * 0.5 - (8 + 0.5) * tileSize);
+      const shiftOriginAfterY = Math.round(VIEWPORT.height * 0.5 - (5 + 0.5) * tileSize);
+      const shiftTargetTx = shiftOriginAfterX + pad + 9 * tileSize;
+      const shiftTargetTy = shiftOriginAfterY + pad + 4 * tileSize;
+
+      disposeTileCaches();
+      if (activeDom !== null) activeDom.restore();
+      activeDom = installSpyDom();
+      const shiftColdMain = createRecordingCtx();
+      drawDungeonViewport(shiftColdMain.ctx, shiftViewAfter, VIEWPORT.width, VIEWPORT.height, 0.2, {
+        skipPlayerToken: true,
+      });
+      const shiftColdSc = activeDom.findStaticDungeonCanvas();
+      expect(shiftColdSc).toBeDefined();
+      if (shiftColdSc === undefined) return;
+      const coldShiftTarget = extractTileClipBlock(
+        shiftColdSc.ctxHandle.ops,
+        shiftTargetTx,
+        shiftTargetTy,
+        tileSize,
+      );
+      expect(coldShiftTarget).toEqual(
+        renderTileRef(floor, 9, 4, shiftTargetTx, shiftTargetTy, tileSize, 'none'),
+      );
+
+      disposeTileCaches();
+      if (activeDom !== null) activeDom.restore();
+      activeDom = installSpyDom();
+      const shiftIncMain = createRecordingCtx();
+      drawDungeonViewport(shiftIncMain.ctx, shiftViewBefore, VIEWPORT.width, VIEWPORT.height, 0.1, {
+        skipPlayerToken: true,
+      });
+      const shiftIncSc = activeDom.findStaticDungeonCanvas();
+      expect(shiftIncSc).toBeDefined();
+      if (shiftIncSc === undefined) return;
+
+      shiftIncSc.ctxHandle.reset();
+      drawDungeonViewport(shiftIncMain.ctx, shiftViewAfter, VIEWPORT.width, VIEWPORT.height, 0.2, {
+        skipPlayerToken: true,
+      });
+      expect(shiftIncSc.ctxHandle.getSaveDepth()).toBe(0);
+      expect(
+        shiftIncSc.ctxHandle.counts.drawImage,
+        `${floor}F scroll > pad must self-blit static cache via drawImage`,
+      ).toBe(1);
+      expect(
+        shiftIncSc.ctxHandle.counts.clearRect,
+        `${floor}F scroll + d2 reveal must use incremental patch rather than full rebuild`,
+      ).toBe(1);
+      expect(
+        extractTileClipBlock(shiftIncSc.ctxHandle.ops, shiftTargetTx, shiftTargetTy, tileSize),
+        `${floor}F simultaneous hasShift + d2 reveal matches cold redraw bit-for-bit`,
+      ).toEqual(coldShiftTarget);
     }
   });
 });
