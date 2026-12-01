@@ -32,6 +32,7 @@ import type {
   FloorTelemetryView,
   FloorThemeTone,
   FloorThemeView,
+  MinimapCellView,
   RelicView,
   RoomMarker,
   SkillSlotView,
@@ -76,6 +77,7 @@ const MINIMAP_LANTERN_TINT_FILL = withAlpha(PALETTE.amberPrimary, 0.22);
 const MINIMAP_CHASING_HALO_FILL = withAlpha(PALETTE.foeOchre, 0.28);
 
 let minimapWalkableGridScratch = new Uint8Array(0);
+const minimapMarkedCellsScratch: MinimapCellView[] = [];
 
 const EMPTY_RELIC_COUNT_LABEL = '0 件 · 探古坛';
 const EMPTY_RELIC_TOOLTIP = '尚未拾取遗物 · 探索夜墟古坛（小地图「遗物」标记）可择一启封';
@@ -507,107 +509,11 @@ function renderMinimap(canvas: HTMLCanvasElement, dungeon: DungeonView): void {
     }
   }
 
-  let hasMarkers = false;
-  for (const cell of dungeon.cells) {
-    if (
-      !Number.isFinite(cell.x) ||
-      !Number.isFinite(cell.y) ||
-      cell.x < 0 ||
-      cell.x >= cols ||
-      cell.y < 0 ||
-      cell.y >= rows
-    ) {
-      continue;
-    }
-    const px = offsetX + cell.x * cellSize;
-    const py = offsetY + cell.y * cellSize;
-
-    if (cell.fog === 'hidden') {
-      ctx.fillStyle = bgFill;
-      ctx.fillRect(px, py, cellSize, cellSize);
-      continue;
-    }
-
-    if (!cell.walkable) {
-      ctx.fillStyle = cell.fog === 'visible' ? wallVisibleFill : wallExploredFill;
-      ctx.fillRect(px, py, cellSize, cellSize);
-      continue;
-    }
-
-    // Walkable chamber / corridor cell with clear contrast over floor abyss
-    if (cell.fog === 'visible') {
-      ctx.fillStyle = floorVisibleFill;
-    } else {
-      ctx.fillStyle = floorExploredFill;
-    }
-    ctx.fillRect(px, py, cellSize, cellSize);
-
-    if (cell.fog === 'visible' && cell.hasLantern) {
-      ctx.fillStyle = lanternTintFill;
-      ctx.fillRect(px, py, cellSize, cellSize);
-    }
-
-    if (cell.marker !== 'none') {
-      hasMarkers = true;
-    }
-  }
-
-  // Batch all wall-to-floor perimeter boundary segments into <= 2 ctx.stroke() calls
-  // (1 for explored walkable cells, 1 for visible walkable cells) with pixel-identical coordinates.
-  const strokeWallFogLayer = (targetFog: 1 | 2, strokeStyle: string): void => {
-    let started = false;
-    for (let y = 0; y < rows; y += 1) {
-      const rowOffset = y * cols;
-      const py = offsetY + y * cellSize;
-      for (let x = 0; x < cols; x += 1) {
-        if (walkableGrid[rowOffset + x] !== targetFog) {
-          continue;
-        }
-        const nWalk = y > 0 && walkableGrid[rowOffset - cols + x] !== 0;
-        const sWalk = y + 1 < rows && walkableGrid[rowOffset + cols + x] !== 0;
-        const wWalk = x > 0 && walkableGrid[rowOffset + x - 1] !== 0;
-        const eWalk = x + 1 < cols && walkableGrid[rowOffset + x + 1] !== 0;
-        if (nWalk && sWalk && wWalk && eWalk) {
-          continue;
-        }
-        if (!started) {
-          started = true;
-          ctx.strokeStyle = strokeStyle;
-          ctx.lineWidth = 1;
-          ctx.beginPath();
-        }
-        const px = offsetX + x * cellSize;
-        if (!nWalk) {
-          ctx.moveTo(px, py + 0.5);
-          ctx.lineTo(px + cellSize, py + 0.5);
-        }
-        if (!sWalk) {
-          ctx.moveTo(px, py + cellSize - 0.5);
-          ctx.lineTo(px + cellSize, py + cellSize - 0.5);
-        }
-        if (!wWalk) {
-          ctx.moveTo(px + 0.5, py);
-          ctx.lineTo(px + 0.5, py + cellSize);
-        }
-        if (!eWalk) {
-          ctx.moveTo(px + cellSize - 0.5, py);
-          ctx.lineTo(px + cellSize - 0.5, py + cellSize);
-        }
-      }
-    }
-    if (started) {
-      ctx.stroke();
-    }
-  };
-  strokeWallFogLayer(1, wallExploredStroke);
-  strokeWallFogLayer(2, wallVisibleStroke);
-
-  if (hasMarkers) {
+  // Pass 1: Draw all floor/wall fills & lantern glow, collecting marked cells into reusable scratch (zero per-frame alloc)
+  minimapMarkedCellsScratch.length = 0;
+  try {
     for (const cell of dungeon.cells) {
       if (
-        cell.marker === 'none' ||
-        cell.fog === 'hidden' ||
-        !cell.walkable ||
         !Number.isFinite(cell.x) ||
         !Number.isFinite(cell.y) ||
         cell.x < 0 ||
@@ -617,6 +523,92 @@ function renderMinimap(canvas: HTMLCanvasElement, dungeon: DungeonView): void {
       ) {
         continue;
       }
+      const px = offsetX + cell.x * cellSize;
+      const py = offsetY + cell.y * cellSize;
+
+      if (cell.fog === 'hidden') {
+        ctx.fillStyle = bgFill;
+        ctx.fillRect(px, py, cellSize, cellSize);
+        continue;
+      }
+
+      if (!cell.walkable) {
+        ctx.fillStyle = cell.fog === 'visible' ? wallVisibleFill : wallExploredFill;
+        ctx.fillRect(px, py, cellSize, cellSize);
+        continue;
+      }
+
+      // Walkable chamber / corridor cell with clear contrast over floor abyss
+      if (cell.fog === 'visible') {
+        ctx.fillStyle = floorVisibleFill;
+      } else {
+        ctx.fillStyle = floorExploredFill;
+      }
+      ctx.fillRect(px, py, cellSize, cellSize);
+
+      if (cell.fog === 'visible' && cell.hasLantern) {
+        ctx.fillStyle = lanternTintFill;
+        ctx.fillRect(px, py, cellSize, cellSize);
+      }
+
+      if (cell.marker !== 'none') {
+        minimapMarkedCellsScratch.push(cell);
+      }
+    }
+
+    // Batch all wall-to-floor perimeter boundary segments into <= 2 ctx.stroke() calls
+    // (1 for explored walkable cells, 1 for visible walkable cells) with pixel-identical coordinates.
+    const strokeWallFogLayer = (targetFog: 1 | 2, strokeStyle: string): void => {
+      let started = false;
+      for (let y = 0; y < rows; y += 1) {
+        const rowOffset = y * cols;
+        const py = offsetY + y * cellSize;
+        for (let x = 0; x < cols; x += 1) {
+          if (walkableGrid[rowOffset + x] !== targetFog) {
+            continue;
+          }
+          const nWalk = y > 0 && walkableGrid[rowOffset - cols + x] !== 0;
+          const sWalk = y + 1 < rows && walkableGrid[rowOffset + cols + x] !== 0;
+          const wWalk = x > 0 && walkableGrid[rowOffset + x - 1] !== 0;
+          const eWalk = x + 1 < cols && walkableGrid[rowOffset + x + 1] !== 0;
+          if (nWalk && sWalk && wWalk && eWalk) {
+            continue;
+          }
+          if (!started) {
+            started = true;
+            ctx.strokeStyle = strokeStyle;
+            ctx.lineWidth = 1;
+            ctx.beginPath();
+          }
+          const px = offsetX + x * cellSize;
+          if (!nWalk) {
+            ctx.moveTo(px, py + 0.5);
+            ctx.lineTo(px + cellSize, py + 0.5);
+          }
+          if (!sWalk) {
+            ctx.moveTo(px, py + cellSize - 0.5);
+            ctx.lineTo(px + cellSize, py + cellSize - 0.5);
+          }
+          if (!wWalk) {
+            ctx.moveTo(px + 0.5, py);
+            ctx.lineTo(px + 0.5, py + cellSize);
+          }
+          if (!eWalk) {
+            ctx.moveTo(px + cellSize - 0.5, py);
+            ctx.lineTo(px + cellSize - 0.5, py + cellSize);
+          }
+        }
+      }
+      if (started) {
+        ctx.stroke();
+      }
+    };
+    strokeWallFogLayer(1, wallExploredStroke);
+    strokeWallFogLayer(2, wallVisibleStroke);
+
+    // Pass 2: Draw all collected room markers & chasing rings cleanly ON TOP of all terrain & wall rims
+    for (let i = 0; i < minimapMarkedCellsScratch.length; i += 1) {
+      const cell = minimapMarkedCellsScratch[i]!;
       const px = offsetX + cell.x * cellSize;
       const py = offsetY + cell.y * cellSize;
       const cx = px + cellSize / 2;
@@ -657,20 +649,22 @@ function renderMinimap(canvas: HTMLCanvasElement, dungeon: DungeonView): void {
         ctx.restore();
       }
     }
-  }
 
-  // Player lantern diamond indicator (always crisp on top)
-  if (
-    Number.isFinite(dungeon.playerX) &&
-    Number.isFinite(dungeon.playerY) &&
-    dungeon.playerX >= 0 &&
-    dungeon.playerX < cols &&
-    dungeon.playerY >= 0 &&
-    dungeon.playerY < rows
-  ) {
-    const playerCx = offsetX + dungeon.playerX * cellSize + cellSize / 2;
-    const playerCy = offsetY + dungeon.playerY * cellSize + cellSize / 2;
-    drawPlayerDiamond(ctx, playerCx, playerCy, Math.max(2.5, Math.min(4.8, cellSize * 0.34)), true);
+    // Pass 3: Player lantern diamond indicator (always crisp ON TOP of all markers)
+    if (
+      Number.isFinite(dungeon.playerX) &&
+      Number.isFinite(dungeon.playerY) &&
+      dungeon.playerX >= 0 &&
+      dungeon.playerX < cols &&
+      dungeon.playerY >= 0 &&
+      dungeon.playerY < rows
+    ) {
+      const playerCx = offsetX + dungeon.playerX * cellSize + cellSize / 2;
+      const playerCy = offsetY + dungeon.playerY * cellSize + cellSize / 2;
+      drawPlayerDiamond(ctx, playerCx, playerCy, Math.max(2.5, Math.min(4.8, cellSize * 0.34)), true);
+    }
+  } finally {
+    minimapMarkedCellsScratch.length = 0;
   }
 }
 
@@ -2036,6 +2030,9 @@ export function mountHud(
   factorHostChip.appendChild(factorHostCanvas);
   factorHostChip.appendChild(factorHostText);
 
+  const factorBonusChip = createEl('span', 'nc-factor-chip nc-num');
+  factorBonusChip.hidden = true;
+
   function renderBindingFactorIcons(): void {
     const fwCtx = prepareCanvas(factorWeakCanvas, 13, 13);
     if (fwCtx) {
@@ -2057,6 +2054,7 @@ export function mountHud(
   bindingFactors.appendChild(factorWeakChip);
   bindingFactors.appendChild(factorClanChip);
   bindingFactors.appendChild(factorHostChip);
+  bindingFactors.appendChild(factorBonusChip);
 
   const conditionPill = createEl('span', 'nc-condition-pill');
   conditionPill.hidden = true;
@@ -2155,6 +2153,7 @@ export function mountHud(
   let lastBindingTargetMetaKey = '';
   let lastBattleTargetKey = '';
   let lastPactSetupHintKey = '';
+  let lastFactorBonusValue = 0;
 
   function syncInspectedSkillHighlight(activeSlot: number | null): void {
     if (lastHighlightedSkillSlot === activeSlot) {
@@ -2647,6 +2646,14 @@ export function mountHud(
         pactHintStrip.removeAttribute('aria-label');
         pactHintStrip.className = 'nc-pact-hint-strip nc-num';
       }
+      if (lastFactorBonusValue !== 0) {
+        lastFactorBonusValue = 0;
+        factorBonusChip.hidden = true;
+        factorBonusChip.textContent = '';
+        factorBonusChip.title = '';
+        factorBonusChip.removeAttribute('aria-label');
+        factorBonusChip.className = 'nc-factor-chip nc-num';
+      }
       closeSkillPopover();
       return;
     }
@@ -2806,6 +2813,32 @@ export function mountHud(
     factorClanText.textContent = `▲ 同族×${sameClanCount} ${sameClanBonus >= 0 ? `+${sameClanBonus}` : String(sameClanBonus)}%`;
 
     factorHostText.textContent = `▼ 敌意 -${hostilityPenalty}%`;
+
+    const bonusPct =
+      breakdown.relicAffixBonusPct !== undefined
+        ? safeSignedInt(breakdown.relicAffixBonusPct, 0)
+        : 0;
+    if (bonusPct !== lastFactorBonusValue) {
+      lastFactorBonusValue = bonusPct;
+      if (bonusPct !== 0) {
+        factorBonusChip.hidden = false;
+        factorBonusChip.className =
+          bonusPct > 0
+            ? 'nc-factor-chip nc-factor-chip--pos nc-num'
+            : 'nc-factor-chip nc-factor-chip--neg nc-num';
+        factorBonusChip.textContent =
+          bonusPct > 0 ? `▲ 契修 +${bonusPct}%` : `▼ 契修 ${bonusPct}%`;
+        const bonusTip = `遗物与当前主战词条净结契修正（${bonusPct > 0 ? '+' : ''}${bonusPct}%）`;
+        factorBonusChip.title = bonusTip;
+        factorBonusChip.setAttribute('aria-label', bonusTip);
+      } else {
+        factorBonusChip.hidden = true;
+        factorBonusChip.className = 'nc-factor-chip nc-num';
+        factorBonusChip.textContent = '';
+        factorBonusChip.title = '';
+        factorBonusChip.removeAttribute('aria-label');
+      }
+    }
 
     const activeAllyUnit = battle.allies.find((a) => a.isActive);
     const activeAllyAlive =
@@ -2979,10 +3012,10 @@ export function mountHud(
     } else {
       battleActionHint.hidden = true;
     }
-    syncSkillPopover();
     if (targetChanged && inspectedSkillSlot !== null && !inspectedSkillPinned) {
       closeSkillPopover();
     }
+    syncSkillPopover();
   }
 
   // =========================================================================
@@ -3716,6 +3749,7 @@ export function mountHud(
     lastFloorThemeRef = undefined;
     lastFloorTelemetrySignature = '';
     lastPactSetupHintKey = '';
+    lastFactorBonusValue = 0;
     lastBattleTargetKey = '';
     lastDungeonView = null;
     lastMinimapDungeonRef = null;
