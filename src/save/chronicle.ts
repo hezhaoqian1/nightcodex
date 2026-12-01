@@ -46,6 +46,7 @@ import {
   isNonNegSafeInt,
   isPlainRecord,
   isPositiveSafeInt,
+  isValidBoundedId,
   isValidChronicleEntry,
   isValidDifficultyClearRecord,
   isValidDifficultyRecords,
@@ -110,7 +111,8 @@ export {
 
 export const BACKUP_CODE_VERSION = 1 as const;
 export const BACKUP_CODE_PREFIX = 'NC1' as const;
-export const MAX_BACKUP_CODE_CHARS = 32768 as const;
+export const MAX_BACKUP_JSON_CHARS = 262144 as const;
+export const MAX_BACKUP_CODE_CHARS = 589824 as const;
 
 export interface DifficultySummaryItem {
   readonly difficulty: DifficultyId;
@@ -524,8 +526,7 @@ export function isValidHubLastRunSummary(value: unknown): value is HubLastRunSum
     isValidSafeIdArray(newlyPactedSpeciesIds, true) &&
     isBoundedNonNegInt(battlesWon) &&
     isValidNonEmptyId(difficultyId) &&
-    (deathCause === null ||
-      (typeof deathCause === 'string' && deathCause.length <= MAX_DEATH_CAUSE_LEN)) &&
+    (deathCause === null || isValidBoundedId(deathCause, MAX_DEATH_CAUSE_LEN)) &&
     (relicsCollected === undefined || isBoundedNonNegInt(relicsCollected, MAX_RELICS)) &&
     (codexBoundBefore === undefined || isBoundedNonNegInt(codexBoundBefore, MAX_CODEX_ENTRIES))
   );
@@ -1585,6 +1586,9 @@ export function exportMetaBackupCode(
   try {
     const clean = normalizeValidatedMetaProgress(meta, options?.content);
     const json = JSON.stringify(canonicalizeForJson(clean));
+    if (json.length > MAX_BACKUP_JSON_CHARS) {
+      return { ok: false, reason: 'oversized' };
+    }
     const payloadB64 = encodeBase64Url(encodeUtf8(json));
     const checksum = computeBackupChecksum(BACKUP_CODE_PREFIX, payloadB64);
     const code = `${BACKUP_CODE_PREFIX}-${checksum}-${payloadB64}`;
@@ -1651,6 +1655,9 @@ export function importMetaBackupCode(
   const decodedJson = decodeUtf8(decodedBytes);
   if (decodedJson === null) {
     return { ok: false, reason: 'invalid_payload' };
+  }
+  if (decodedJson.length > MAX_BACKUP_JSON_CHARS) {
+    return { ok: false, reason: 'oversized' };
   }
   let parsed: unknown;
   try {

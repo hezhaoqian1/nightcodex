@@ -2776,6 +2776,25 @@ function drawBellGalleryCorridor(
   const naveStart = size * 0.16;
   const naveSpan = size * 0.68;
   const half = size * 0.5;
+  const corrMortarW = Math.min(mortarW, size * 0.3);
+
+  // Draw all per-tile RNG rolls upfront so tile feature selection is invariant across tile sizes.
+  const wash = pickWashAlpha();
+  const baffleLowRatio = 0.18 + nextTileRng() * 0.26;
+  const baffleHighRatio = 0.56 + nextTileRng() * 0.26;
+  const baffleFlip = nextTileRng() < 0.5;
+  const fractureRoll = nextTileRng();
+  const fractureSide = nextTileRng() < 0.5 ? 0 : 1;
+  const fractureAxisT = nextTileRng();
+  const fractureStepDir = nextTileRng() < 0.5 ? -1 : 1;
+  const patinaRoll = nextTileRng();
+  const patinaSide = nextTileRng() < 0.5 ? 0 : 1;
+  const patinaCount = nextTileRng() < 0.5 ? 1 : 2;
+  const patinaAxisT = nextTileRng();
+  const patinaAlongB = (nextTileRng() - 0.5) * size * 0.12;
+  const patinaScaleA = nextTileRng();
+  const patinaScaleB = nextTileRng();
+  const centerMotifRoll = nextTileRng();
 
   // 1. Continuous flanking recessed sound-chambers along both corridor walls (0..0.15 & 0.85..1.0).
   ctx.fillStyle = withAlpha(p.crackInk, 0.48);
@@ -2788,7 +2807,6 @@ function drawBellGalleryCorridor(
   }
 
   // 2. Central dark obsidian-amethyst nave (0.16..0.84, single-layer floorWash keeping L <= 0.022).
-  const wash = pickWashAlpha();
   if (wash > 0) {
     ctx.fillStyle = withAlpha(p.floorWash, wash);
     if (horiz) {
@@ -2801,30 +2819,167 @@ function drawBellGalleryCorridor(
   ctx.lineCap = 'butt';
   ctx.lineJoin = 'miter';
 
-  // 3. Continuous dark mortar grooves (0.15 & 0.85) + staggered recessed sound-chamber baffle seams.
+  // 3. Continuous dark mortar grooves (0.15 & 0.85) + deterministically staggered sound-chamber baffle seams
+  //    strictly bounded within outer strips [0..0.15] & [0.85..1.0] (never entering the [0.16..0.84] nave).
+  const baffleA = size * (baffleFlip ? baffleHighRatio : baffleLowRatio);
+  const baffleB = size * (baffleFlip ? baffleLowRatio : baffleHighRatio);
   ctx.strokeStyle = withAlpha(p.crackInk, 0.72);
-  ctx.lineWidth = mortarW;
+  ctx.lineWidth = corrMortarW;
   ctx.beginPath();
   if (horiz) {
     ctx.moveTo(x, y + rail0);
     ctx.lineTo(x + size, y + rail0);
     ctx.moveTo(x, y + rail1);
     ctx.lineTo(x + size, y + rail1);
-    ctx.moveTo(x + size * 0.33, y);
-    ctx.lineTo(x + size * 0.33, y + rail0);
-    ctx.moveTo(x + size * 0.67, y + rail1);
-    ctx.lineTo(x + size * 0.67, y + size);
+    ctx.moveTo(x + baffleA, y);
+    ctx.lineTo(x + baffleA, y + rail0);
+    ctx.moveTo(x + baffleB, y + rail1);
+    ctx.lineTo(x + baffleB, y + size);
   } else {
     ctx.moveTo(x + rail0, y);
     ctx.lineTo(x + rail0, y + size);
     ctx.moveTo(x + rail1, y);
     ctx.lineTo(x + rail1, y + size);
-    ctx.moveTo(x, y + size * 0.33);
-    ctx.lineTo(x + rail0, y + size * 0.33);
-    ctx.moveTo(x + rail1, y + size * 0.67);
-    ctx.lineTo(x + size, y + size * 0.67);
+    ctx.moveTo(x, y + baffleA);
+    ctx.lineTo(x + rail0, y + baffleA);
+    ctx.moveTo(x + rail1, y + baffleB);
+    ctx.lineTo(x + size, y + baffleB);
   }
   ctx.stroke();
+
+  // 3b. Subtle outer sound-chamber stepped hairline fracture (~28%, size >= 12),
+  //     strictly confined to [0..0.15*size] or [0.85*size..size] (clear of rail & baffle mortar seams)
+  //     with consistent global lower-right (+x, +y) catchlight lip on both strips.
+  const hasFracture = size >= 12 && fractureRoll < 0.28;
+  if (hasFracture) {
+    const lipW = Math.max(0.6, 0.75 * scale);
+    const inkW = Math.max(0.7, 0.85 * scale);
+    const strokePad = Math.max(inkW, lipW) * 0.5;
+    const minBand = strokePad + 0.15;
+    const maxBand = rail0 - corrMortarW * 0.5 - strokePad - 0.15;
+    const lipOffAxis = Math.min(Math.max(0.35, 0.55 * scale), size * 0.016);
+    const aSpan = size * 0.14;
+    const fractureBaffle = fractureSide === 0 ? baffleA : baffleB;
+    const baffleClear = corrMortarW * 0.5 + strokePad + size * 0.04;
+    const minA = fractureBaffle < half ? fractureBaffle + baffleClear : size * 0.1;
+    const maxA =
+      fractureBaffle < half
+        ? size * 0.9 - aSpan - lipOffAxis
+        : fractureBaffle - baffleClear - aSpan - lipOffAxis;
+    if (maxBand >= minBand && maxA >= minA) {
+      const stripMin = fractureSide === 0 ? minBand : size - maxBand;
+      const stripMax = fractureSide === 0 ? maxBand : size - minBand;
+      const inkMax = stripMax - lipOffAxis > stripMin ? stripMax - lipOffAxis : stripMax;
+      const bandMid = (stripMin + inkMax) * 0.5;
+      const bandSpan = Math.min(size * 0.025, (inkMax - stripMin) * 0.42);
+      const c0 = clampCoord(bandMid - bandSpan, stripMin, inkMax);
+      const c1 = clampCoord(bandMid + bandSpan, stripMin, inkMax);
+      const startCross = fractureStepDir > 0 ? c0 : c1;
+      const stepCross = fractureStepDir > 0 ? c1 : c0;
+      const a0 = minA + fractureAxisT * (maxA - minA);
+      const a1 = a0 + aSpan * 0.5;
+      const a2 = a0 + aSpan;
+      const lipStartCross = clampCoord(startCross + lipOffAxis, stripMin, stripMax);
+      const lipStepCross = clampCoord(stepCross + lipOffAxis, stripMin, stripMax);
+
+      ctx.strokeStyle = withAlpha(p.wallTrimSubtle, 0.2);
+      ctx.lineWidth = lipW;
+      ctx.beginPath();
+      if (horiz) {
+        ctx.moveTo(x + a0 + lipOffAxis, y + lipStartCross);
+        ctx.lineTo(x + a1 + lipOffAxis, y + lipStartCross);
+        ctx.lineTo(x + a1 + lipOffAxis, y + lipStepCross);
+        ctx.lineTo(x + a2 + lipOffAxis, y + lipStepCross);
+      } else {
+        ctx.moveTo(x + lipStartCross, y + a0 + lipOffAxis);
+        ctx.lineTo(x + lipStartCross, y + a1 + lipOffAxis);
+        ctx.lineTo(x + lipStepCross, y + a1 + lipOffAxis);
+        ctx.lineTo(x + lipStepCross, y + a2 + lipOffAxis);
+      }
+      ctx.stroke();
+
+      ctx.strokeStyle = withAlpha(p.crackInk, 0.54);
+      ctx.lineWidth = inkW;
+      ctx.beginPath();
+      if (horiz) {
+        ctx.moveTo(x + a0, y + startCross);
+        ctx.lineTo(x + a1, y + startCross);
+        ctx.lineTo(x + a1, y + stepCross);
+        ctx.lineTo(x + a2, y + stepCross);
+      } else {
+        ctx.moveTo(x + startCross, y + a0);
+        ctx.lineTo(x + startCross, y + a1);
+        ctx.lineTo(x + stepCross, y + a1);
+        ctx.lineTo(x + stepCross, y + a2);
+      }
+      ctx.stroke();
+    }
+  }
+
+  // 3c. Restrained outer sound-chamber amethyst-slate patina flecks (~30%, size >= 12),
+  //     strictly bounded inside the baffle-free masonry panel of [0..0.14*size] or [0.86*size..size]
+  //     (opposite the fracture strip when both trigger, reusing 5F room patina tokens).
+  if (size >= 12 && patinaRoll < 0.3) {
+    const effPatinaSide = hasFracture ? (fractureSide === 0 ? 1 : 0) : patinaSide;
+    const patinaBaffle = effPatinaSide === 0 ? baffleA : baffleB;
+    const strip0OuterMax = Math.min(size * 0.14, rail0 - corrMortarW * 0.5);
+    const strip1OuterMin = Math.max(size * 0.86, rail1 + corrMortarW * 0.5);
+
+    const majorRA = Math.max(0.7, size * (0.02 + patinaScaleA * 0.015));
+    const minorRA = Math.min(Math.max(0.4, size * (0.012 + patinaScaleA * 0.008)), size * 0.032);
+    const rxA = horiz ? majorRA : minorRA;
+    const ryA = horiz ? minorRA : majorRA;
+    const minCrossA = effPatinaSide === 0 ? minorRA + 0.15 : strip1OuterMin + minorRA + 0.15;
+    const maxCrossA = effPatinaSide === 0 ? strip0OuterMax - minorRA - 0.15 : size - minorRA - 0.15;
+    const axisPadA = majorRA + size * 0.06;
+    const baffleClearA = corrMortarW * 0.5 + majorRA + size * 0.03;
+    const minAxisA = patinaBaffle < half ? patinaBaffle + baffleClearA : axisPadA;
+    const maxAxisA = patinaBaffle < half ? size - axisPadA : patinaBaffle - baffleClearA;
+    const fAxisA = clampCoord(minAxisA + patinaAxisT * (maxAxisA - minAxisA), minAxisA, maxAxisA);
+    const fCrossA = clampCoord(
+      effPatinaSide === 0 ? size * 0.072 : size * 0.928,
+      minCrossA,
+      maxCrossA,
+    );
+
+    ctx.fillStyle = withAlpha(p.crackInk, 0.28);
+    fillLocalEllipse(ctx, horiz ? x + fAxisA : x + fCrossA, horiz ? y + fCrossA : y + fAxisA, rxA, ryA);
+
+    if (patinaCount === 2) {
+      const majorRB = Math.max(0.65, size * (0.016 + patinaScaleB * 0.013));
+      const minorRB = Math.min(Math.max(0.38, size * (0.01 + patinaScaleB * 0.007)), size * 0.028);
+      const rxB = horiz ? majorRB : minorRB;
+      const ryB = horiz ? minorRB : majorRB;
+      const minCrossB = effPatinaSide === 0 ? minorRB + 0.15 : strip1OuterMin + minorRB + 0.15;
+      const maxCrossB = effPatinaSide === 0 ? strip0OuterMax - minorRB - 0.15 : size - minorRB - 0.15;
+      const axisPadB = majorRB + size * 0.06;
+      const baffleClearB = corrMortarW * 0.5 + majorRB + size * 0.03;
+      const minAxisB = patinaBaffle < half ? patinaBaffle + baffleClearB : axisPadB;
+      const maxAxisB = patinaBaffle < half ? size - axisPadB : patinaBaffle - baffleClearB;
+      const fAxisB = clampCoord(fAxisA + patinaAlongB, minAxisB, maxAxisB);
+      const fCrossB = clampCoord(
+        effPatinaSide === 0 ? size * 0.068 : size * 0.932,
+        minCrossB,
+        maxCrossB,
+      );
+      fillLocalEllipse(ctx, horiz ? x + fAxisB : x + fCrossB, horiz ? y + fCrossB : y + fAxisB, rxB, ryB);
+    }
+
+    const hiRx = rxA * 0.72;
+    const hiRy = ryA * 0.72;
+    const hiCrossR = horiz ? hiRy : hiRx;
+    const hiAxisR = horiz ? hiRx : hiRy;
+    const hiOff = Math.min(Math.max(0.35, 0.55 * scale), size * 0.018);
+    const hiMinCross = effPatinaSide === 0 ? hiCrossR + 0.15 : strip1OuterMin + hiCrossR + 0.15;
+    const hiMaxCross = effPatinaSide === 0 ? strip0OuterMax - hiCrossR - 0.15 : size - hiCrossR - 0.15;
+    const baffleClearHi = corrMortarW * 0.5 + hiAxisR + size * 0.025;
+    const minAxisHi = patinaBaffle < half ? patinaBaffle + baffleClearHi : hiAxisR + 0.2;
+    const maxAxisHi = patinaBaffle < half ? size - hiAxisR - 0.2 : patinaBaffle - baffleClearHi;
+    const hAxis = clampCoord(fAxisA + hiOff, minAxisHi, maxAxisHi);
+    const hCross = clampCoord(fCrossA + hiOff * 0.5, hiMinCross, hiMaxCross);
+    ctx.fillStyle = withAlpha(p.wallTrimSubtle, 0.12);
+    fillLocalEllipse(ctx, horiz ? x + hAxis : x + hCross, horiz ? y + hCross : y + hAxis, hiRx, hiRy);
+  }
 
   // 4. Continuous parallel bronze-amethyst acoustic guide rails (0.16 & 0.84) + directional
   //    standing-wave bell-harmonic arcs strictly bounded within [x..x+size, y..y+size] and nave [0.18..0.82].
@@ -2846,20 +3001,25 @@ function drawBellGalleryCorridor(
     ctx.stroke();
 
     const innerLineW = Math.max(0.85, 1.0 * scale);
-    const maxOuterCross = half - size * 0.18 - mortarW * 0.5;
+    const maxOuterCross = half - size * 0.18 - corrMortarW * 0.5;
     const maxInnerCross = half - size * 0.18 - innerLineW * 0.5;
     const rOuter = Math.min(size * 0.3, Math.max(0, maxOuterCross / BELL_CORRIDOR_WAVE_SIN));
     const rInner = Math.min(size * 0.19, Math.max(0, maxInnerCross / BELL_CORRIDOR_WAVE_SIN));
 
-    // Carved dark acoustic standing-wave grooves (outer edge ripples + centered paired directional crescents).
+    // Carved dark acoustic standing-wave grooves: shared-edge ripples on every tile (locking seamlessly
+    // across adjacent corridor tiles) + deterministic central nave motif variation on size >= 12:
+    // ~40% paired standing-wave crescents, ~32% collared acoustic tuning lozenge stud, ~28% quiet open nave.
+    const drawCenterCrescents = size >= 12 && centerMotifRoll < 0.4;
+    const drawCenterStud = size >= 12 && centerMotifRoll >= 0.4 && centerMotifRoll < 0.72;
+
     ctx.strokeStyle = withAlpha(p.crackInk, 0.6);
-    ctx.lineWidth = mortarW;
+    ctx.lineWidth = corrMortarW;
     ctx.beginPath();
     if (rOuter > 0) {
       traceBellCorridorStandingArc(ctx, horiz, 0, x, y, size, half, rOuter);
       traceBellCorridorStandingArc(ctx, horiz, 1, x, y, size, half, rOuter);
     }
-    if (size >= 12) {
+    if (drawCenterCrescents) {
       const rCenter = size * 0.095;
       const cx = x + half;
       const cy = y + half;
@@ -2876,6 +3036,53 @@ function drawBellGalleryCorridor(
       }
     }
     ctx.stroke();
+
+    // Compact collared acoustic tuning lozenge stud matching 5F room tuning-stud language (exact 4-step order).
+    if (drawCenterStud) {
+      const cx = x + half;
+      const cy = y + half;
+      const collarLineW = Math.max(0.7, 0.85 * scale);
+      const bevelLineW = Math.max(0.65, 0.8 * scale);
+      const maxSafeCollarR = half - rOuter - corrMortarW * 0.5 - Math.max(collarLineW, bevelLineW) * 0.5 * Math.SQRT2 - 0.35;
+      const collarR = Math.min(size * 0.075, Math.max(0.75, maxSafeCollarR));
+      const coreR = collarR * (0.038 / 0.075);
+
+      ctx.fillStyle = withAlpha(p.crackInk, 0.5);
+      ctx.beginPath();
+      ctx.moveTo(cx, cy - collarR);
+      ctx.lineTo(cx + collarR, cy);
+      ctx.lineTo(cx, cy + collarR);
+      ctx.lineTo(cx - collarR, cy);
+      ctx.closePath();
+      ctx.fill();
+
+      ctx.strokeStyle = withAlpha(p.crackInk, 0.5);
+      ctx.lineWidth = collarLineW;
+      ctx.beginPath();
+      ctx.moveTo(cx, cy - collarR);
+      ctx.lineTo(cx + collarR, cy);
+      ctx.lineTo(cx, cy + collarR);
+      ctx.lineTo(cx - collarR, cy);
+      ctx.closePath();
+      ctx.stroke();
+
+      ctx.strokeStyle = withAlpha(p.wallTrimSubtle, 0.28);
+      ctx.lineWidth = bevelLineW;
+      ctx.beginPath();
+      ctx.moveTo(cx - collarR, cy);
+      ctx.lineTo(cx, cy + collarR);
+      ctx.lineTo(cx + collarR, cy);
+      ctx.stroke();
+
+      ctx.fillStyle = withAlpha(p.accentMid, 0.3);
+      ctx.beginPath();
+      ctx.moveTo(cx, cy - coreR);
+      ctx.lineTo(cx + coreR, cy);
+      ctx.lineTo(cx, cy + coreR);
+      ctx.lineTo(cx - coreR, cy);
+      ctx.closePath();
+      ctx.fill();
+    }
 
     // Restrained inner harmonic chime-blue / ember-brass / amethyst filament highlights keyed by
     // shared corridor edge coordinates so adjacent corridor tiles resonate seamlessly.
@@ -2904,11 +3111,91 @@ function drawBellGalleryCorridor(
   }
 }
 
+export type BellVertexTier = 'major' | 'minor' | 'quiet';
+
+const SEED_PREFIX_BELL_VERTEX_TIER = hashVisualSeed('bell_vtier:');
+const BELL_DIAL_TICK_COS = Math.cos(Math.PI / 6);
+const BELL_DIAL_TICK_SIN = 0.5;
+
+/**
+ * Classifies each shared 5F bell-gallery ring vertex `(vx, vy)` into one of three deterministic
+ * architectural tiers (~45% `'major'` monumental bell-dial medallion, ~35% `'minor'` recessed
+ * acoustic groove, ~20% `'quiet'` open basalt negative space). Because the result depends strictly
+ * on `(vx, vy)`, all 4 incident tiles sharing a vertex meet seamlessly with zero broken arcs.
+ */
+export function resolveBellVertexTier(vx: number, vy: number): BellVertexTier {
+  const s = (hashGridSeed(SEED_PREFIX_BELL_VERTEX_TIER, 'bell_vtier:', vx, vy) + 0x6d2b79f5) >>> 0;
+  let t = Math.imul(s ^ (s >>> 15), 1 | s);
+  t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+  const roll = ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  if (roll < 0.45) {
+    return 'major';
+  }
+  if (roll < 0.8) {
+    return 'minor';
+  }
+  return 'quiet';
+}
+
+function traceBellCornerArc(
+  ctx: CanvasRenderingContext2D,
+  cx: number,
+  cy: number,
+  r: number,
+  quadIndex: 0 | 1 | 2 | 3,
+): void {
+  if (quadIndex === 0) {
+    ctx.moveTo(cx + r, cy);
+    ctx.arc(cx, cy, r, 0, Math.PI * 0.5);
+  } else if (quadIndex === 1) {
+    ctx.moveTo(cx, cy + r);
+    ctx.arc(cx, cy, r, Math.PI * 0.5, Math.PI);
+  } else if (quadIndex === 2) {
+    ctx.moveTo(cx - r, cy);
+    ctx.arc(cx, cy, r, Math.PI, Math.PI * 1.5);
+  } else {
+    ctx.moveTo(cx, cy - r);
+    ctx.arc(cx, cy, r, Math.PI * 1.5, Math.PI * 2);
+  }
+}
+
+function traceBellMajorDialTicks(
+  ctx: CanvasRenderingContext2D,
+  cx: number,
+  cy: number,
+  r0: number,
+  r1: number,
+  quadIndex: 0 | 1 | 2 | 3,
+): void {
+  if (quadIndex === 0) {
+    ctx.moveTo(cx + r0 * BELL_DIAL_TICK_COS, cy + r0 * BELL_DIAL_TICK_SIN);
+    ctx.lineTo(cx + r1 * BELL_DIAL_TICK_COS, cy + r1 * BELL_DIAL_TICK_SIN);
+    ctx.moveTo(cx + r0 * BELL_DIAL_TICK_SIN, cy + r0 * BELL_DIAL_TICK_COS);
+    ctx.lineTo(cx + r1 * BELL_DIAL_TICK_SIN, cy + r1 * BELL_DIAL_TICK_COS);
+  } else if (quadIndex === 1) {
+    ctx.moveTo(cx - r0 * BELL_DIAL_TICK_SIN, cy + r0 * BELL_DIAL_TICK_COS);
+    ctx.lineTo(cx - r1 * BELL_DIAL_TICK_SIN, cy + r1 * BELL_DIAL_TICK_COS);
+    ctx.moveTo(cx - r0 * BELL_DIAL_TICK_COS, cy + r0 * BELL_DIAL_TICK_SIN);
+    ctx.lineTo(cx - r1 * BELL_DIAL_TICK_COS, cy + r1 * BELL_DIAL_TICK_SIN);
+  } else if (quadIndex === 2) {
+    ctx.moveTo(cx - r0 * BELL_DIAL_TICK_COS, cy - r0 * BELL_DIAL_TICK_SIN);
+    ctx.lineTo(cx - r1 * BELL_DIAL_TICK_COS, cy - r1 * BELL_DIAL_TICK_SIN);
+    ctx.moveTo(cx - r0 * BELL_DIAL_TICK_SIN, cy - r0 * BELL_DIAL_TICK_COS);
+    ctx.lineTo(cx - r1 * BELL_DIAL_TICK_SIN, cy - r1 * BELL_DIAL_TICK_COS);
+  } else {
+    ctx.moveTo(cx + r0 * BELL_DIAL_TICK_SIN, cy - r0 * BELL_DIAL_TICK_COS);
+    ctx.lineTo(cx + r1 * BELL_DIAL_TICK_SIN, cy - r1 * BELL_DIAL_TICK_COS);
+    ctx.moveTo(cx + r0 * BELL_DIAL_TICK_COS, cy - r0 * BELL_DIAL_TICK_SIN);
+    ctx.lineTo(cx + r1 * BELL_DIAL_TICK_COS, cy - r1 * BELL_DIAL_TICK_SIN);
+  }
+}
+
 /**
  * 5F · 幽鸣钟廊 (Resonant Bell Gallery — Final Boss Floor):
- * - Rooms (`corridorAxis === 'none'`): Interlocking quarter-arc acoustic stone inlays echoing giant
- *   temple bells, accented by faint chime-blue and ember-brass resonant veins continuous across all
- *   4 shared-vertex tiles.
+ * - Rooms (`corridorAxis === 'none'`): Three-tier shared-vertex acoustic bell inlays (`major`
+ *   twelve-pitch dial medallions with chime-blue / ember-brass / amethyst resonant veins, `minor`
+ *   recessed harmonic grooves, and `quiet` open obsidian-amethyst corners) paired with deterministic
+ *   per-tile edge fractures, low-alpha slate patina scuffs, and collared center tuning lozenges.
  * - Corridors (`horizontal` | `vertical`): Flanking recessed sound-chambers with continuous parallel
  *   bronze-amethyst acoustic guide rails and directional standing-wave bell-harmonic arcs.
  */
@@ -2935,90 +3222,346 @@ function drawBellGalleryFloor(
     return;
   }
 
+  // Draw all per-tile RNG rolls upfront so tile feature selection is invariant across tile sizes.
   const wash = pickWashAlpha();
+  const crackRoll = nextTileRng();
+  const crackEdge = Math.floor(nextTileRng() * 4);
+  const crackPosRatio = 0.3 + nextTileRng() * 0.4;
+  const crackDir = nextTileRng() < 0.5 ? -1 : 1;
+  const patinaRoll = nextTileRng();
+  const patinaCount = nextTileRng() < 0.5 ? 1 : 2;
+  const patinaEdge = Math.floor(nextTileRng() * 4);
+  const patinaAnchorT = 0.24 + nextTileRng() * 0.52;
+  const patinaAlongA = (nextTileRng() - 0.5) * size * 0.1;
+  const patinaCrossA = (nextTileRng() - 0.5) * size * 0.03;
+  const patinaAlongB = (nextTileRng() - 0.5) * size * 0.12;
+  const patinaCrossB = (nextTileRng() - 0.5) * size * 0.03;
+  const patinaScaleA = nextTileRng();
+  const patinaScaleB = nextTileRng();
+  const studRoll = nextTileRng();
+
   if (wash > 0) {
     ctx.fillStyle = withAlpha(p.floorWash, wash);
     ctx.fillRect(x, y, size, size);
   }
 
-  // Alternating corner-anchored concentric sound-wave arcs (Truchet-like acoustic gallery tiling).
+  // Classify both alternating shared corner vertices so all 4 tiles around any (vx, vy)
+  // render matching 360-degree 'major' / 'minor' acoustic rings or 'quiet' negative space.
   const parity = (gridX + gridY) & 1;
-  const rOuter = size * 0.56;
-  const rInner = size * 0.32;
+  const vxA = parity === 0 ? gridX : gridX + 1;
+  const vyA = gridY;
+  const cxA = parity === 0 ? x : x + size;
+  const cyA = y;
+  const quadA: 0 | 1 | 2 | 3 = parity === 0 ? 0 : 1;
 
+  const vxB = parity === 0 ? gridX + 1 : gridX;
+  const vyB = gridY + 1;
+  const cxB = parity === 0 ? x + size : x;
+  const cyB = y + size;
+  const quadB: 0 | 1 | 2 | 3 = parity === 0 ? 2 : 3;
+
+  const tierA = resolveBellVertexTier(vxA, vyA);
+  const tierB = resolveBellVertexTier(vxB, vyB);
+
+  const rMajorOuter = size * 0.52;
+  const rMajorRim = size * 0.48;
+  const rMajorInner = size * 0.3;
+  const rMinorOuter = size * 0.4;
+  const rMinorInner = size * 0.22;
+  const roomMortarW = Math.min(mortarW, size);
+  const halfMortar = roomMortarW * 0.5;
+  const canDrawMajorOuter = rMajorOuter > halfMortar && rMajorOuter + halfMortar <= size;
+
+  // 1. Tile perimeter mortar seams + 'major' outer recessed bell-dial grooves.
   ctx.strokeStyle = withAlpha(p.crackInk, 0.62);
-  ctx.lineWidth = mortarW;
+  ctx.lineWidth = roomMortarW;
   ctx.lineCap = 'butt';
   ctx.lineJoin = 'miter';
   ctx.beginPath();
-  ctx.moveTo(x, y + mortarW * 0.5);
-  ctx.lineTo(x + size, y + mortarW * 0.5);
-  ctx.moveTo(x + mortarW * 0.5, y);
-  ctx.lineTo(x + mortarW * 0.5, y + size);
-  if (parity === 0) {
-    ctx.moveTo(x + rOuter, y);
-    ctx.arc(x, y, rOuter, 0, Math.PI * 0.5);
-    ctx.moveTo(x + size - rOuter, y + size);
-    ctx.arc(x + size, y + size, rOuter, Math.PI, Math.PI * 1.5);
-  } else {
-    ctx.moveTo(x + size, y + rOuter);
-    ctx.arc(x + size, y, rOuter, Math.PI * 0.5, Math.PI);
-    ctx.moveTo(x, y + size - rOuter);
-    ctx.arc(x, y + size, rOuter, Math.PI * 1.5, Math.PI * 2);
+  ctx.moveTo(x, y + halfMortar);
+  ctx.lineTo(x + size, y + halfMortar);
+  ctx.moveTo(x + halfMortar, y);
+  ctx.lineTo(x + halfMortar, y + size);
+  if (canDrawMajorOuter) {
+    if (tierA === 'major') {
+      traceBellCornerArc(ctx, cxA, cyA, rMajorOuter, quadA);
+    }
+    if (tierB === 'major') {
+      traceBellCornerArc(ctx, cxB, cyB, rMajorOuter, quadB);
+    }
   }
   ctx.stroke();
 
-  // Inner resonant arc hairline inlays keyed by shared ring center vertex (vx, vy)
-  // so all 4 quadrants spanning adjacent tiles meet seamlessly with identical vein style.
-  ctx.lineWidth = Math.max(0.85, 1.0 * scale);
-  if (parity === 0) {
-    const styleA = resolveBellRingStrokeStyle(p, gridX, gridY);
-    const styleB = resolveBellRingStrokeStyle(p, gridX + 1, gridY + 1);
-    if (styleA === styleB) {
-      ctx.strokeStyle = styleA;
+  // 2. 'major' concentric inner-rim shadow + symmetric 12-pitch radial bell-tuning ticks (size >= 16).
+  if (size >= 16 && (tierA === 'major' || tierB === 'major')) {
+    const rTick0 = size * 0.37;
+    const rTick1 = size * 0.45;
+    ctx.strokeStyle = withAlpha(p.wallTrimSubtle, 0.24);
+    ctx.lineWidth = Math.max(0.7, 0.8 * scale);
+    ctx.beginPath();
+    if (tierA === 'major') {
+      traceBellCornerArc(ctx, cxA, cyA, rMajorRim, quadA);
+      traceBellMajorDialTicks(ctx, cxA, cyA, rTick0, rTick1, quadA);
+    }
+    if (tierB === 'major') {
+      traceBellCornerArc(ctx, cxB, cyB, rMajorRim, quadB);
+      traceBellMajorDialTicks(ctx, cxB, cyB, rTick0, rTick1, quadB);
+    }
+    ctx.stroke();
+  }
+
+  // 3. 'major' inner resonant hairline veins keyed strictly by shared vertex (vx, vy).
+  const majorInnerLineW = Math.max(0.85, 1.0 * scale);
+  if (
+    (tierA === 'major' || tierB === 'major') &&
+    rMajorInner > majorInnerLineW * 0.5 &&
+    rMajorInner + majorInnerLineW * 0.5 <= size
+  ) {
+    ctx.lineWidth = majorInnerLineW;
+    if (tierA === 'major' && tierB === 'major') {
+      const styleA = resolveBellRingStrokeStyle(p, vxA, vyA);
+      const styleB = resolveBellRingStrokeStyle(p, vxB, vyB);
+      if (styleA === styleB) {
+        ctx.strokeStyle = styleA;
+        ctx.beginPath();
+        traceBellCornerArc(ctx, cxA, cyA, rMajorInner, quadA);
+        traceBellCornerArc(ctx, cxB, cyB, rMajorInner, quadB);
+        ctx.stroke();
+      } else {
+        ctx.strokeStyle = styleA;
+        ctx.beginPath();
+        traceBellCornerArc(ctx, cxA, cyA, rMajorInner, quadA);
+        ctx.stroke();
+
+        ctx.strokeStyle = styleB;
+        ctx.beginPath();
+        traceBellCornerArc(ctx, cxB, cyB, rMajorInner, quadB);
+        ctx.stroke();
+      }
+    } else if (tierA === 'major') {
+      ctx.strokeStyle = resolveBellRingStrokeStyle(p, vxA, vyA);
       ctx.beginPath();
-      ctx.moveTo(x + rInner, y);
-      ctx.arc(x, y, rInner, 0, Math.PI * 0.5);
-      ctx.moveTo(x + size - rInner, y + size);
-      ctx.arc(x + size, y + size, rInner, Math.PI, Math.PI * 1.5);
+      traceBellCornerArc(ctx, cxA, cyA, rMajorInner, quadA);
       ctx.stroke();
     } else {
-      ctx.strokeStyle = styleA;
+      ctx.strokeStyle = resolveBellRingStrokeStyle(p, vxB, vyB);
       ctx.beginPath();
-      ctx.moveTo(x + rInner, y);
-      ctx.arc(x, y, rInner, 0, Math.PI * 0.5);
-      ctx.stroke();
-
-      ctx.strokeStyle = styleB;
-      ctx.beginPath();
-      ctx.moveTo(x + size - rInner, y + size);
-      ctx.arc(x + size, y + size, rInner, Math.PI, Math.PI * 1.5);
+      traceBellCornerArc(ctx, cxB, cyB, rMajorInner, quadB);
       ctx.stroke();
     }
-  } else {
-    const styleA = resolveBellRingStrokeStyle(p, gridX + 1, gridY);
-    const styleB = resolveBellRingStrokeStyle(p, gridX, gridY + 1);
-    if (styleA === styleB) {
-      ctx.strokeStyle = styleA;
-      ctx.beginPath();
-      ctx.moveTo(x + size, y + rInner);
-      ctx.arc(x + size, y, rInner, Math.PI * 0.5, Math.PI);
-      ctx.moveTo(x, y + size - rInner);
-      ctx.arc(x, y + size, rInner, Math.PI * 1.5, Math.PI * 2);
-      ctx.stroke();
-    } else {
-      ctx.strokeStyle = styleA;
-      ctx.beginPath();
-      ctx.moveTo(x + size, y + rInner);
-      ctx.arc(x + size, y, rInner, Math.PI * 0.5, Math.PI);
-      ctx.stroke();
+  }
 
-      ctx.strokeStyle = styleB;
+  // 4. 'minor' quieter recessed acoustic grooves + faint inner chime thread (size >= 12).
+  const minorOuterLineW = Math.max(0.85, 0.95 * scale);
+  if (
+    (tierA === 'minor' || tierB === 'minor') &&
+    rMinorOuter > minorOuterLineW * 0.5 &&
+    rMinorOuter + minorOuterLineW * 0.5 <= size
+  ) {
+    ctx.strokeStyle = withAlpha(p.crackInk, 0.54);
+    ctx.lineWidth = minorOuterLineW;
+    ctx.beginPath();
+    if (tierA === 'minor') {
+      traceBellCornerArc(ctx, cxA, cyA, rMinorOuter, quadA);
+    }
+    if (tierB === 'minor') {
+      traceBellCornerArc(ctx, cxB, cyB, rMinorOuter, quadB);
+    }
+    ctx.stroke();
+
+    if (size >= 12) {
+      ctx.strokeStyle = withAlpha(p.accentMid, 0.2);
+      ctx.lineWidth = Math.max(0.75, 0.85 * scale);
       ctx.beginPath();
-      ctx.moveTo(x, y + size - rInner);
-      ctx.arc(x, y + size, rInner, Math.PI * 1.5, Math.PI * 2);
+      if (tierA === 'minor') {
+        traceBellCornerArc(ctx, cxA, cyA, rMinorInner, quadA);
+      }
+      if (tierB === 'minor') {
+        traceBellCornerArc(ctx, cxB, cyB, rMinorInner, quadB);
+      }
       ctx.stroke();
     }
+  }
+
+  // 5. Per-tile weathered orthogonal/stepped outer-margin stone fracture (~22%, size >= 12).
+  if (size >= 12 && crackRoll < 0.22) {
+    const startIn = halfMortar;
+    const endIn = size * 0.13;
+    if (endIn > startIn + 0.4) {
+      const midIn = (startIn + endIn) * 0.5;
+      const pos = size * crackPosRatio;
+      const stepAlong = crackDir * size * 0.045;
+      const lipOff = Math.min(Math.max(0.45, 0.65 * scale), size * 0.02, startIn * 0.85);
+
+      let p0x = 0;
+      let p0y = 0;
+      let p1x = 0;
+      let p1y = 0;
+      let p2x = 0;
+      let p2y = 0;
+      let p3x = 0;
+      let p3y = 0;
+
+      if (crackEdge === 0) {
+        p0x = x + pos;
+        p0y = y + startIn;
+        p1x = x + pos;
+        p1y = y + midIn;
+        p2x = x + pos + stepAlong;
+        p2y = y + midIn;
+        p3x = x + pos + stepAlong;
+        p3y = y + endIn;
+      } else if (crackEdge === 1) {
+        p0x = x + pos;
+        p0y = y + size - startIn;
+        p1x = x + pos;
+        p1y = y + size - midIn;
+        p2x = x + pos + stepAlong;
+        p2y = y + size - midIn;
+        p3x = x + pos + stepAlong;
+        p3y = y + size - endIn;
+      } else if (crackEdge === 2) {
+        p0x = x + startIn;
+        p0y = y + pos;
+        p1x = x + midIn;
+        p1y = y + pos;
+        p2x = x + midIn;
+        p2y = y + pos + stepAlong;
+        p3x = x + endIn;
+        p3y = y + pos + stepAlong;
+      } else {
+        p0x = x + size - startIn;
+        p0y = y + pos;
+        p1x = x + size - midIn;
+        p1y = y + pos;
+        p2x = x + size - midIn;
+        p2y = y + pos + stepAlong;
+        p3x = x + size - endIn;
+        p3y = y + pos + stepAlong;
+      }
+
+      const p0LipX = crackEdge === 3 ? p0x : p0x + lipOff;
+      const p0LipY = crackEdge === 1 ? p0y : p0y + lipOff;
+      ctx.strokeStyle = withAlpha(p.wallTrimSubtle, 0.2);
+      ctx.lineWidth = Math.max(0.7, 0.8 * scale);
+      ctx.beginPath();
+      ctx.moveTo(p0LipX, p0LipY);
+      ctx.lineTo(p1x + lipOff, p1y + lipOff);
+      ctx.lineTo(p2x + lipOff, p2y + lipOff);
+      ctx.lineTo(p3x + lipOff, p3y + lipOff);
+      ctx.stroke();
+
+      ctx.strokeStyle = withAlpha(p.crackInk, 0.54);
+      ctx.lineWidth = Math.max(0.8, 0.95 * scale);
+      ctx.beginPath();
+      ctx.moveTo(p0x, p0y);
+      ctx.lineTo(p1x, p1y);
+      ctx.lineTo(p2x, p2y);
+      ctx.lineTo(p3x, p3y);
+      ctx.stroke();
+    }
+  }
+
+  // 6. Per-tile subtle amethyst-slate patina / wear flecks (~26%, size >= 12).
+  if (size >= 12 && patinaRoll < 0.26) {
+    const edgeHoriz = patinaEdge < 2;
+    const anchorX = edgeHoriz
+      ? x + size * patinaAnchorT
+      : patinaEdge === 2
+        ? x + size * 0.13
+        : x + size * 0.87;
+    const anchorY = edgeHoriz
+      ? patinaEdge === 0
+        ? y + size * 0.13
+        : y + size * 0.87
+      : y + size * patinaAnchorT;
+
+    const majorRA = Math.max(0.85, size * (0.022 + patinaScaleA * 0.016));
+    const minorRA = Math.max(0.6, size * (0.013 + patinaScaleA * 0.01));
+    const rxA = edgeHoriz ? majorRA : minorRA;
+    const ryA = edgeHoriz ? minorRA : majorRA;
+    const padXA = rxA + Math.max(0.35, size * 0.02);
+    const padYA = ryA + Math.max(0.35, size * 0.02);
+    const fxA = clampCoord(anchorX + (edgeHoriz ? patinaAlongA : patinaCrossA), x + padXA, x + size - padXA);
+    const fyA = clampCoord(anchorY + (edgeHoriz ? patinaCrossA : patinaAlongA), y + padYA, y + size - padYA);
+
+    ctx.fillStyle = withAlpha(p.crackInk, 0.28);
+    fillLocalEllipse(ctx, fxA, fyA, rxA, ryA);
+
+    if (patinaCount === 2) {
+      const majorRB = Math.max(0.75, size * (0.018 + patinaScaleB * 0.014));
+      const minorRB = Math.max(0.55, size * (0.011 + patinaScaleB * 0.009));
+      const rxB = edgeHoriz ? majorRB : minorRB;
+      const ryB = edgeHoriz ? minorRB : majorRB;
+      const padXB = rxB + Math.max(0.35, size * 0.02);
+      const padYB = ryB + Math.max(0.35, size * 0.02);
+      const fxB = clampCoord(anchorX + (edgeHoriz ? patinaAlongB : patinaCrossB), x + padXB, x + size - padXB);
+      const fyB = clampCoord(anchorY + (edgeHoriz ? patinaCrossB : patinaAlongB), y + padYB, y + size - padYB);
+      fillLocalEllipse(ctx, fxB, fyB, rxB, ryB);
+    }
+
+    const hiRx = rxA * 0.72;
+    const hiRy = ryA * 0.72;
+    const hiOff = Math.min(Math.max(0.4, 0.65 * scale), size * 0.018);
+    const hfx = clampCoord(fxA + hiOff, x + hiRx + 0.2, x + size - hiRx - 0.2);
+    const hfy = clampCoord(fyA + hiOff, y + hiRy + 0.2, y + size - hiRy - 0.2);
+    ctx.fillStyle = withAlpha(p.wallTrimSubtle, 0.12);
+    fillLocalEllipse(ctx, hfx, hfy, hiRx, hiRy);
+  }
+
+  // 7. Per-tile center acoustic tuning pin / resonant lozenge stud (~28%, size >= 16).
+  //    Strictly inside [0.38*size..0.62*size] with >= 1.5px painted-edge-to-painted-edge clearance
+  //    to all corner arcs at 16px while preserving full 0.075*size stud geometry at 20px..48px+.
+  if (size >= 16 && studRoll < 0.28) {
+    const cx = x + size * 0.5;
+    const cy = y + size * 0.5;
+    const collarLineW = Math.max(0.7, 0.85 * scale);
+    const bevelLineW = Math.max(0.65, 0.8 * scale);
+    const maxSafeCollarR =
+      (size * (Math.SQRT1_2 - 0.52) - roomMortarW * 0.5 - Math.max(collarLineW, bevelLineW) * 0.5 - 1.56) *
+      Math.SQRT2;
+    const collarR = Math.min(size * 0.075, Math.max(0.75, maxSafeCollarR));
+    const coreR = collarR * (0.038 / 0.075);
+
+    // 7a. Recessed collar fill (FIRST)
+    ctx.fillStyle = withAlpha(p.crackInk, 0.5);
+    ctx.beginPath();
+    ctx.moveTo(cx, cy - collarR);
+    ctx.lineTo(cx + collarR, cy);
+    ctx.lineTo(cx, cy + collarR);
+    ctx.lineTo(cx - collarR, cy);
+    ctx.closePath();
+    ctx.fill();
+
+    // 7b. Recessed collar border stroke (SECOND)
+    ctx.strokeStyle = withAlpha(p.crackInk, 0.5);
+    ctx.lineWidth = collarLineW;
+    ctx.beginPath();
+    ctx.moveTo(cx, cy - collarR);
+    ctx.lineTo(cx + collarR, cy);
+    ctx.lineTo(cx, cy + collarR);
+    ctx.lineTo(cx - collarR, cy);
+    ctx.closePath();
+    ctx.stroke();
+
+    // 7c. Lower catchlight bevel lip (THIRD)
+    ctx.strokeStyle = withAlpha(p.wallTrimSubtle, 0.28);
+    ctx.lineWidth = bevelLineW;
+    ctx.beginPath();
+    ctx.moveTo(cx - collarR, cy);
+    ctx.lineTo(cx, cy + collarR);
+    ctx.lineTo(cx + collarR, cy);
+    ctx.stroke();
+
+    // 7d. Tiny muted chime-bronze inner lozenge core (FOURTH)
+    ctx.fillStyle = withAlpha(p.accentMid, 0.3);
+    ctx.beginPath();
+    ctx.moveTo(cx, cy - coreR);
+    ctx.lineTo(cx + coreR, cy);
+    ctx.lineTo(cx, cy + coreR);
+    ctx.lineTo(cx - coreR, cy);
+    ctx.closePath();
+    ctx.fill();
   }
 }
 
@@ -3113,10 +3656,45 @@ function traceThemedWallCapReliefPath(
     }
 
     case 'seal_grid': {
-      // Concentric double-square bronze seal impression.
-      const innerPad = Math.min(rw, rh) * 0.24;
-      ctx.rect(rx + dx, ry + dy, rw, rh);
-      ctx.rect(rx + innerPad + dx, ry + innerPad + dy, rw - innerPad * 2, rh - innerPad * 2);
+      if (variant === 0) {
+        // Concentric double-square bronze seal impression.
+        const innerPad = Math.min(rw, rh) * 0.24;
+        ctx.rect(rx + dx, ry + dy, rw, rh);
+        ctx.rect(rx + innerPad + dx, ry + innerPad + dy, rw - innerPad * 2, rh - innerPad * 2);
+      } else {
+        // Temple-seal stepped corner-bracket cartouche + recessed orthogonal center cross-stamp.
+        const x0 = rx + dx;
+        const y0 = ry + dy;
+        const x1 = x0 + rw;
+        const y1 = y0 + rh;
+        const armX = rw * 0.25;
+        const armY = rh * 0.28;
+        const cx = x0 + rw * 0.5;
+        const cy = y0 + rh * 0.5;
+        const crossX = rw * 0.21;
+        const crossY = rh * 0.22;
+
+        ctx.moveTo(x0, y0 + armY);
+        ctx.lineTo(x0, y0);
+        ctx.lineTo(x0 + armX, y0);
+
+        ctx.moveTo(x1 - armX, y0);
+        ctx.lineTo(x1, y0);
+        ctx.lineTo(x1, y0 + armY);
+
+        ctx.moveTo(x1, y1 - armY);
+        ctx.lineTo(x1, y1);
+        ctx.lineTo(x1 - armX, y1);
+
+        ctx.moveTo(x0 + armX, y1);
+        ctx.lineTo(x0, y1);
+        ctx.lineTo(x0, y1 - armY);
+
+        ctx.moveTo(cx - crossX, cy);
+        ctx.lineTo(cx + crossX, cy);
+        ctx.moveTo(cx, cy - crossY);
+        ctx.lineTo(cx, cy + crossY);
+      }
       break;
     }
 
@@ -3133,15 +3711,32 @@ function traceThemedWallCapReliefPath(
     }
 
     case 'bell_arc': {
-      // Vaulted bell-arch dome + hanging central clapper tick kept strictly inside the arch dome.
       const cx = rx + rw * 0.5 + dx;
-      const archR = Math.min(rw * 0.44, rh * 0.78);
       const baseY = ry + rh + dy;
-      const clapperBotOffset = Math.min(rh * 0.1, archR * 0.14);
-      ctx.moveTo(cx - archR, baseY);
-      ctx.arc(cx, baseY, archR, Math.PI, 0, false);
-      ctx.moveTo(cx, baseY - archR * 0.72);
-      ctx.lineTo(cx, baseY - clapperBotOffset);
+      if (variant === 0) {
+        // Vaulted bell-arch dome + hanging central clapper tick kept strictly inside the arch dome.
+        const archR = Math.min(rw * 0.44, rh * 0.78);
+        const clapperBotOffset = Math.min(rh * 0.1, archR * 0.14);
+        ctx.moveTo(cx - archR, baseY);
+        ctx.arc(cx, baseY, archR, Math.PI, 0, false);
+        ctx.moveTo(cx, baseY - archR * 0.72);
+        ctx.lineTo(cx, baseY - clapperBotOffset);
+      } else {
+        // Twin-chime nested concentric acoustic arch flanked by outer vertical chime-post ribs.
+        const outerR = Math.min(rw * 0.305, rh * 0.82);
+        const innerR = outerR * 0.37;
+        const leftRibX = rx + dx;
+        const rightRibX = rx + rw + dx;
+        const ribTopY = baseY - outerR * 0.9;
+        ctx.moveTo(cx - outerR, baseY);
+        ctx.arc(cx, baseY, outerR, Math.PI, 0, false);
+        ctx.moveTo(cx - innerR, baseY);
+        ctx.arc(cx, baseY, innerR, Math.PI, 0, false);
+        ctx.moveTo(leftRibX, ribTopY);
+        ctx.lineTo(leftRibX, baseY);
+        ctx.moveTo(rightRibX, ribTopY);
+        ctx.lineTo(rightRibX, baseY);
+      }
       break;
     }
 

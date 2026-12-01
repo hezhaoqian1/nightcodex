@@ -1460,6 +1460,13 @@ export function settleRunToMeta(
     : safeNonNegInt(isRecordObject(prevMeta.codex) ? prevMeta.codex.pactedSpeciesCount : 0);
   const codexBoundBefore = Math.min(MAX_CODEX_ENTRIES, maxPossibleBefore, rawPrevCodexBound);
 
+  const trimmedDeathCause =
+    !isVictory && typeof rawStats?.deathCause === 'string'
+      ? rawStats.deathCause.trim().slice(0, MAX_DEATH_CAUSE_LEN).trim()
+      : '';
+  const sanitizedDeathCause =
+    trimmedDeathCause.length > 0 && !isUnsafeKey(trimmedDeathCause) ? trimmedDeathCause : null;
+
   const lastRunSummary: HubLastRunSummary = {
     outcome: isVictory ? 'victory' : 'gameover',
     floorReached,
@@ -1467,10 +1474,7 @@ export function settleRunToMeta(
     newlyPactedSpeciesIds,
     battlesWon: Math.min(MAX_BOUNDED_RUN_INT, safeNonNegInt(rawStats?.battlesWon)),
     difficultyId,
-    deathCause:
-      !isVictory && typeof rawStats?.deathCause === 'string'
-        ? rawStats.deathCause.slice(0, MAX_DEATH_CAUSE_LEN)
-        : null,
+    deathCause: sanitizedDeathCause,
     relicsCollected,
     codexBoundBefore,
   };
@@ -1548,10 +1552,12 @@ export function settleRunToMeta(
       ? options.recordedOrder
       : undefined;
 
+  const knownSpeciesIds = new Set(pack.species.map((sp) => sp.id));
   const newChronicleEntry = buildChronicleEntryFromRunState(terminalState, {
     runNumber,
     difficulty: chronicleDifficulty,
     floorReached,
+    knownSpeciesIds,
     ...(recordedOrder !== undefined ? { recordedOrder } : {}),
   });
   const chronicle = recordRunChronicleEntry(prevChronicle, newChronicleEntry);

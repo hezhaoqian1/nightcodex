@@ -29,8 +29,10 @@ import {
   type PatrolLanternNode,
 } from '../src/sim/dungeon/themes';
 import type {
+  AltarNode,
   DungeonFloor,
   DungeonRng,
+  EliteTrialNode,
   EncounterNode,
   Point,
   Room,
@@ -1556,6 +1558,401 @@ describe('3F Patrol Lanterns (镇印巡灯)', () => {
     ]);
     expect(dimmed.visible[3 * 22 + 15]).toBe(false);
     expect(dimmed.explored[3 * 22 + 15]).toBe(true);
+  });
+
+  it('[P1] avoids parking 3F patrol lantern anchors on stairsPos and all static POIs (shrines/sanctuaries/vaults/altars/eliteTrials) with deterministic tie-breaking and safe fallback', () => {
+    // 1. Two non-spawn rooms where centers hold stairsPos & shrine:
+    //    both endpoints must shift off room.center to closest walkable non-POI tile
+    //    with deterministic tie-break (Manhattan distance ASC, then y ASC, then x ASC).
+    const gTwo = createGridBuilder(19, 9);
+    const rLeft = gTwo.carveRoom(0, 1, 2, 5, 5, 'shrine'); // center (3, 4)
+    const rRight = gTwo.carveRoom(1, 13, 2, 5, 5, 'stairs'); // center (15, 4)
+    gTwo.carveCorridorH(6, 12, 4);
+    const stairsAndShrineFloor = deepFreeze(
+      gTwo.buildFloor({
+        floorIndex: 3,
+        playerPos: { x: 1, y: 2 },
+        stairsPos: { x: rRight.center.x, y: rRight.center.y },
+        shrines: [
+          {
+            id: 'shrine_center',
+            pos: { x: rLeft.center.x, y: rLeft.center.y },
+            claimed: false,
+          },
+        ],
+      }),
+    );
+
+    const lanterns1 = createPatrolLanterns(stairsAndShrineFloor);
+    expect(lanterns1.length).toBe(1);
+    const l1 = lanterns1[0];
+    expect(l1).toBeDefined();
+    if (l1 === undefined) {
+      return;
+    }
+    const start1 = getPatrolLanternPosition(l1);
+    const opposite1 = l1.route[Math.floor(l1.route.length / 2)];
+    expect(start1).toEqual({ x: rLeft.center.x, y: rLeft.center.y - 1 });
+    expect(opposite1).toEqual({ x: rRight.center.x, y: rRight.center.y - 1 });
+    expect(start1).not.toEqual(rLeft.center);
+    expect(opposite1).not.toEqual(rRight.center);
+
+    // 2. Tie-break order: when (cx, cy - 1) is blocked by a wall, must choose (cx - 1, cy)
+    //    (distance 1, y === cy, smaller x) ahead of (cx + 1, cy) and (cx, cy + 1).
+    const gTie = createGridBuilder(19, 9);
+    const tLeft = gTie.carveRoom(0, 1, 2, 5, 5, 'normal'); // center (3, 4)
+    const tRight = gTie.carveRoom(1, 13, 2, 5, 5, 'stairs'); // center (15, 4)
+    gTie.carveCorridorH(6, 12, 4);
+    gTie.setTile(tLeft.center.x, tLeft.center.y - 1, 'wall');
+    gTie.setTile(tRight.center.x, tRight.center.y - 1, 'wall');
+    const tieFloor = deepFreeze(
+      gTie.buildFloor({
+        floorIndex: 3,
+        playerPos: { x: 1, y: 2 },
+        stairsPos: { x: tRight.center.x, y: tRight.center.y },
+        sanctuaries: [
+          {
+            id: 'sanc_center',
+            pos: { x: tLeft.center.x, y: tLeft.center.y },
+            used: false,
+          },
+        ],
+      }),
+    );
+    const tieLanterns = createPatrolLanterns(tieFloor);
+    expect(tieLanterns.length).toBe(1);
+    const tieL = tieLanterns[0];
+    expect(tieL).toBeDefined();
+    if (tieL === undefined) {
+      return;
+    }
+    expect(tieL.route[0]).toEqual({ x: tLeft.center.x - 1, y: tLeft.center.y });
+    expect(tieL.route[Math.floor(tieL.route.length / 2)]).toEqual({
+      x: tRight.center.x - 1,
+      y: tRight.center.y,
+    });
+
+    // 2b. Boss-hall center pillar (unwalkable center) with a POI on (cx, cy - 1):
+    //     must skip the blocked center AND the adjacent POI tile, landing on (cx - 1, cy).
+    const gPillarPoi = createGridBuilder(19, 9);
+    const ppLeft = gPillarPoi.carveRoom(0, 1, 2, 5, 5, 'normal');
+    const ppRight = gPillarPoi.carveRoom(1, 13, 2, 5, 5, 'stairs');
+    gPillarPoi.carveCorridorH(6, 12, 4);
+    gPillarPoi.setTile(ppRight.center.x, ppRight.center.y, 'wall');
+    const pillarPoiFloor = deepFreeze(
+      gPillarPoi.buildFloor({
+        floorIndex: 3,
+        playerPos: { x: 1, y: 2 },
+        stairsPos: { x: ppRight.center.x, y: ppRight.center.y - 1 },
+      }),
+    );
+    const ppLanterns = createPatrolLanterns(pillarPoiFloor);
+    expect(ppLanterns.length).toBe(1);
+    const ppL = ppLanterns[0];
+    expect(ppL).toBeDefined();
+    if (ppL === undefined) {
+      return;
+    }
+    expect(ppL.route[0]).toEqual(ppLeft.center);
+    expect(ppL.route[Math.floor(ppL.route.length / 2)]).toEqual({
+      x: ppRight.center.x - 1,
+      y: ppRight.center.y,
+    });
+
+    // 3. Vaults, altars, and eliteTrials occupying room.center must also be avoided.
+    const poiCases: readonly {
+      readonly label: string;
+      readonly patch: (
+        base: DungeonFloor,
+        leftCenter: Point,
+        rightCenter: Point,
+      ) => DungeonFloor;
+    }[] = [
+      {
+        label: 'vaults + sanctuaries',
+        patch: (base, leftCenter, rightCenter) => ({
+          ...base,
+          vaults: [
+            {
+              id: 'vault_center',
+              pos: leftCenter,
+              opened: false,
+              alertRadius: 5,
+            },
+          ],
+          sanctuaries: [
+            {
+              id: 'sanctuary_center',
+              pos: rightCenter,
+              used: false,
+            },
+          ],
+        }),
+      },
+      {
+        label: 'altars + eliteTrials',
+        patch: (base, leftCenter, rightCenter) => {
+          const altars: readonly AltarNode[] = [
+            {
+              id: 'altar_center',
+              pos: leftCenter,
+              kind: 'vitality_pact',
+              used: false,
+              hpCostPct: 20,
+            },
+          ];
+          const eliteTrials: readonly EliteTrialNode[] = [
+            {
+              id: 'trial_center',
+              pos: rightCenter,
+              kind: 'iron_gauntlet',
+              rewardKind: 'rare_relic',
+              resolved: false,
+            },
+          ];
+          return {
+            ...base,
+            altars,
+            eliteTrials,
+          };
+        },
+      },
+    ];
+
+    for (const poiCase of poiCases) {
+      const gPoi = createGridBuilder(19, 9);
+      const pLeft = gPoi.carveRoom(0, 1, 2, 5, 5, 'normal');
+      const pRight = gPoi.carveRoom(1, 13, 2, 5, 5, 'normal');
+      gPoi.carveCorridorH(6, 12, 4);
+      const basePoi = gPoi.buildFloor({
+        floorIndex: 3,
+        playerPos: { x: 1, y: 2 },
+        stairsPos: { x: 17, y: 6 },
+      });
+      const floorWithPois = deepFreeze(
+        poiCase.patch(basePoi, pLeft.center, pRight.center),
+      );
+      const poiLanterns = createPatrolLanterns(floorWithPois);
+      expect(poiLanterns.length, poiCase.label).toBe(1);
+      const pl = poiLanterns[0];
+      expect(pl, poiCase.label).toBeDefined();
+      if (pl === undefined) {
+        return;
+      }
+      expect(pl.route[0], `${poiCase.label} start avoids POI center`).toEqual({
+        x: pLeft.center.x,
+        y: pLeft.center.y - 1,
+      });
+      expect(
+        pl.route[Math.floor(pl.route.length / 2)],
+        `${poiCase.label} opposite avoids POI center`,
+      ).toEqual({
+        x: pRight.center.x,
+        y: pRight.center.y - 1,
+      });
+    }
+
+    // 4. Fallback: when a room is a 1x1 cell whose sole walkable tile is a POI/stairs,
+    //    must gracefully fall back to room.center instead of dropping the room anchor.
+    const gFallback = createGridBuilder(13, 5);
+    const soloA = gFallback.carveRoom(0, 2, 2, 1, 1, 'shrine');
+    const soloB = gFallback.carveRoom(1, 10, 2, 1, 1, 'stairs');
+    gFallback.carveCorridorH(3, 9, 2);
+    const fallbackFloor = deepFreeze(
+      gFallback.buildFloor({
+        floorIndex: 3,
+        playerPos: { x: 4, y: 2 },
+        stairsPos: soloB.center,
+        shrines: [{ id: 'solo_shrine', pos: soloA.center, claimed: false }],
+      }),
+    );
+    const fbLanterns = createPatrolLanterns(fallbackFloor);
+    expect(fbLanterns.length).toBe(1);
+    const fbL = fbLanterns[0];
+    expect(fbL).toBeDefined();
+    if (fbL === undefined) {
+      return;
+    }
+    expect(fbL.route[0]).toEqual(soloA.center);
+    expect(fbL.route[Math.floor(fbL.route.length / 2)]).toEqual(soloB.center);
+
+    // 5. Real generated 3F dungeons (20 deterministic seeds with all POI types enabled):
+    //    no Turn-0 patrol lantern position or room-anchor endpoint may park on stairsPos or any static POI.
+    for (let seed = 301; seed <= 320; seed += 1) {
+      const gen3F = deepFreeze(
+        generateDungeonFloor(createDeterministicTestRng(seed), {
+          floorIndex: 3,
+          includeSanctuary: true,
+          includeVault: true,
+          includeAltar: true,
+          includeEliteTrial: true,
+        }),
+      );
+      const poiKeys = new Set<string>();
+      poiKeys.add(`${gen3F.stairsPos.x},${gen3F.stairsPos.y}`);
+      for (const s of gen3F.shrines) poiKeys.add(`${s.pos.x},${s.pos.y}`);
+      for (const s of gen3F.sanctuaries ?? []) poiKeys.add(`${s.pos.x},${s.pos.y}`);
+      for (const v of gen3F.vaults ?? []) poiKeys.add(`${v.pos.x},${v.pos.y}`);
+      for (const a of gen3F.altars ?? []) poiKeys.add(`${a.pos.x},${a.pos.y}`);
+      for (const e of gen3F.eliteTrials ?? []) poiKeys.add(`${e.pos.x},${e.pos.y}`);
+
+      const genLanterns = createPatrolLanterns(gen3F);
+      expect(genLanterns.length, `seed ${seed} lantern count`).toBeGreaterThanOrEqual(1);
+      for (const gl of genLanterns) {
+        const turn0Pos = getPatrolLanternPosition(gl);
+        expect(turn0Pos, `seed ${seed} ${gl.id} Turn-0 pos`).not.toBeNull();
+        if (turn0Pos !== null) {
+          expect(
+            poiKeys.has(`${turn0Pos.x},${turn0Pos.y}`),
+            `seed ${seed} ${gl.id} Turn-0 (${turn0Pos.x},${turn0Pos.y}) must not sit on stairs/POI`,
+          ).toBe(false);
+        }
+        const ep0 = gl.route[0];
+        const ep1 = gl.route[Math.floor(gl.route.length / 2)];
+        if (ep0 !== undefined) {
+          expect(
+            poiKeys.has(`${ep0.x},${ep0.y}`),
+            `seed ${seed} ${gl.id} endpoint 0 (${ep0.x},${ep0.y}) must not sit on stairs/POI`,
+          ).toBe(false);
+        }
+        if (ep1 !== undefined) {
+          expect(
+            poiKeys.has(`${ep1.x},${ep1.y}`),
+            `seed ${seed} ${gl.id} endpoint 1 (${ep1.x},${ep1.y}) must not sit on stairs/POI`,
+          ).toBe(false);
+        }
+      }
+    }
+
+    // 6. Malformed POI fields must never throw and must preserve deterministic valid lanterns.
+    const malformedPoiFloor = deepFreeze({
+      ...stairsAndShrineFloor,
+      shrines: null as unknown as DungeonFloor['shrines'],
+      sanctuaries: 'bad' as unknown as DungeonFloor['sanctuaries'],
+      vaults: [null, { pos: null }, { pos: { x: Number.NaN, y: 4 } }] as unknown as DungeonFloor['vaults'],
+      altars: [42, { pos: { x: 999, y: -1 } }] as unknown as DungeonFloor['altars'],
+      eliteTrials: undefined,
+    });
+    expect(() => createPatrolLanterns(malformedPoiFloor)).not.toThrow();
+    const malformedLanterns = createPatrolLanterns(malformedPoiFloor);
+    expect(malformedLanterns.length).toBe(1);
+    const ml = malformedLanterns[0];
+    expect(ml).toBeDefined();
+    if (ml !== undefined) {
+      // With shrines nulled out, rLeft anchors at (3,4) (idx 79) while rRight shifts off
+      // stairsPos (15,4) to (15,3) (idx 72 < 79), so route[0] is (15,3) and opposite is (3,4).
+      expect(ml.route[0]).toEqual({
+        x: rRight.center.x,
+        y: rRight.center.y - 1,
+      });
+      expect(ml.route[Math.floor(ml.route.length / 2)]).toEqual(rLeft.center);
+    }
+
+    // 7. Reachability-aware anchor selection inside split rooms:
+    //    when a room contains a walled-off unreachable walkable pocket closer to (or tied with smaller y than)
+    //    room.center, findRoomWalkableAnchor must choose the closest REACHABLE non-POI tile in that room
+    //    rather than selecting the unreachable pocket and dropping the entire room from patrol routing!
+    const gSplit = createGridBuilder(19, 9);
+    const sLeft = gSplit.carveRoom(0, 1, 2, 5, 5, 'normal'); // center (3, 4)
+    const sRight = gSplit.carveRoom(1, 13, 2, 5, 5, 'stairs'); // center (15, 4)
+    gSplit.carveCorridorH(6, 12, 4);
+    // Place a center wall pillar at (15, 4) and walls at (14, 3), (16, 3), (15, 2) to seal off
+    // unreachable walkable pocket (15, 3) (dist 1, y=3); reachable POI stairsPos sits at (14, 4),
+    // leaving (16, 4) (dist 1, y=4) as the reachable non-POI winner.
+    gSplit.setTile(15, 4, 'wall');
+    gSplit.setTile(14, 3, 'wall');
+    gSplit.setTile(16, 3, 'wall');
+    gSplit.setTile(15, 2, 'wall');
+    const splitFloor = deepFreeze(
+      gSplit.buildFloor({
+        floorIndex: 3,
+        playerPos: sLeft.center,
+        stairsPos: { x: 14, y: 4 },
+      }),
+    );
+    const splitLanterns = createPatrolLanterns(splitFloor);
+    expect(splitLanterns.length).toBe(1);
+    const sl = splitLanterns[0];
+    expect(sl).toBeDefined();
+    if (sl !== undefined) {
+      // Must route between sLeft.center (3,4) and sRight's reachable non-POI (16,4),
+      // NOT drop sRight into findFallbackWalkableRoute (whose farthest corner would be (17,2) or (17,6))!
+      expect(sl.route[0]).toEqual(sLeft.center);
+      expect(sl.route[Math.floor(sl.route.length / 2)]).toEqual({ x: 16, y: 4 });
+    }
+
+    // 7b. When a room's ONLY reachable tile is a POI at room.center while an unreachable non-POI pocket exists
+    //     inside the room's bounding box, must fall back to reachable room.center rather than picking the
+    //     unreachable pocket and dropping the room.
+    const gSplitPoiOnly = createGridBuilder(19, 9);
+    const spLeft = gSplitPoiOnly.carveRoom(0, 1, 2, 5, 5, 'normal'); // center (3, 4)
+    const spRight = gSplitPoiOnly.carveRoom(1, 13, 2, 5, 5, 'stairs'); // center (15, 4)
+    gSplitPoiOnly.carveCorridorH(6, 12, 4);
+    // Wall off all of spRight except corridor entry (13,4)->(14,4)->(15,4) where (13,4),(14,4),(15,4) are POIs,
+    // plus an unreachable non-POI pocket at (15, 2) surrounded by walls!
+    for (let y = 2; y <= 6; y += 1) {
+      for (let x = 13; x <= 17; x += 1) {
+        gSplitPoiOnly.setTile(x, y, 'wall');
+      }
+    }
+    gSplitPoiOnly.setTile(13, 4, 'floor');
+    gSplitPoiOnly.setTile(14, 4, 'floor');
+    gSplitPoiOnly.setTile(15, 4, 'stairs_down');
+    gSplitPoiOnly.setTile(15, 2, 'floor'); // unreachable non-POI pocket inside spRight
+    const splitPoiOnlyFloor = deepFreeze(
+      gSplitPoiOnly.buildFloor({
+        floorIndex: 3,
+        playerPos: spLeft.center,
+        stairsPos: spRight.center,
+        shrines: [
+          { id: 'block_shrine_1', pos: { x: 13, y: 4 }, claimed: false },
+          { id: 'block_shrine_2', pos: { x: 14, y: 4 }, claimed: false },
+        ],
+      }),
+    );
+    const spPoiLanterns = createPatrolLanterns(splitPoiOnlyFloor);
+    expect(spPoiLanterns.length).toBe(1);
+    const spl = spPoiLanterns[0];
+    expect(spl).toBeDefined();
+    if (spl !== undefined) {
+      expect(spl.route[0]).toEqual(spLeft.center);
+      expect(spl.route[Math.floor(spl.route.length / 2)]).toEqual(spRight.center);
+    }
+
+    // 8. Room-less floor (rooms: []) with a playable playerPos skips the redundant playerDist BFS
+    //    and runs only the 2 fallback diameter BFS passes while returning the exact expected route.
+    const gRoomless = createGridBuilder(9, 5);
+    gRoomless.carveCorridorH(1, 7, 2);
+    const baseRoomless = gRoomless.buildFloor({
+      floorIndex: 3,
+      playerPos: { x: 1, y: 2 },
+      stairsPos: { x: 7, y: 2 },
+    });
+    const farTileIdx = 2 * baseRoomless.width + 7; // (7, 2): >1 step from playerPos, only read by BFS
+    let farTileReads = 0;
+    const trackedTiles = new Proxy(baseRoomless.tiles, {
+      get(target, prop, receiver) {
+        if (prop === String(farTileIdx)) {
+          farTileReads += 1;
+        }
+        return Reflect.get(target, prop, receiver);
+      },
+    });
+    const roomlessFloor: DungeonFloor = {
+      ...baseRoomless,
+      rooms: [],
+      tiles: trackedTiles,
+    };
+    const roomlessLanterns = createPatrolLanterns(roomlessFloor);
+    expect(farTileReads).toBe(2);
+    expect(roomlessLanterns.length).toBe(1);
+    const rl = roomlessLanterns[0];
+    expect(rl).toBeDefined();
+    if (rl !== undefined) {
+      expect(rl.route[0]).toEqual({ x: 7, y: 2 });
+      expect(rl.route[Math.floor(rl.route.length / 2)]).toEqual({ x: 1, y: 2 });
+      expect(rl.route.length).toBe(12);
+    }
   });
 });
 

@@ -1,10 +1,21 @@
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { runBaseCampCampaign, type CampaignReport } from './campaign';
 import {
+  DEFAULT_BROWSER_RUN_MODE_FLAGS,
+  resolveBrowserRunModeFlags,
+  type BrowserRunModeFlags,
+} from '../../src/save/browserModes';
+import {
+  resolveCampaignMeasuredHz,
+  runBaseCampCampaign,
+  type CampaignReport,
+} from './campaign';
+import {
+  CANONICAL_MIN_60HZ,
   DEFAULT_VITE_PORT,
   LOW_HZ_NON_COMPARABLE_TAG,
   attachMeasuredHzToEnvironment,
+  effectiveHzFromMedianMs,
   launchManagedChrome,
   resolvePlaytestEnvironment,
   sleep,
@@ -20,10 +31,14 @@ import {
   configureMotionPreset,
   playRunOnPage,
   validateBattleEntries,
+  validateCrossRunHzComparability,
+  validateCrossRunPerfComparability,
+  validateRunPerfBudget,
   waitForAppReady,
   waitForDomSync,
   type BattleEntryValidationTarget,
   type BattleLogEntry,
+  type MeasuredHzSample,
   type MotionCliOption,
   type MotionPreset,
   type MotionVerification,
@@ -38,12 +53,14 @@ import {
   readDomSnapshot,
   waitForBlitStationary,
   type FramePacingSummary,
+  type LongTaskSummary,
   type WalkSampleMetrics,
 } from './probe';
 import {
   DIR_TO_KEY,
   createShadowRun,
   findFloor1WalkCorridor,
+  serializeBrowserRunModeQuery,
   stepShadow,
 } from './strategy';
 
@@ -57,7 +74,7 @@ export {
   type PlaythroughSummary,
 };
 
-interface CliOptions {
+export interface CliOptions {
   readonly seeds: readonly number[];
   readonly floors: number;
   readonly stopAfterFloor: number | null;
@@ -65,8 +82,7 @@ interface CliOptions {
   readonly motion: MotionCliOption;
   readonly verifyDeterminism: boolean;
   readonly campaign: boolean;
-  readonly vault: boolean;
-  readonly trap: boolean;
+  readonly browserModes: BrowserRunModeFlags;
   readonly gpu: boolean;
   readonly screenshotsDir: string | null;
   readonly port: number;
@@ -83,10 +99,52 @@ export interface WalkBurstReport {
   readonly singleStep: WalkSampleMetrics | null;
   readonly continuousHold: WalkSampleMetrics | null;
   readonly framePacing: FramePacingSummary;
+  readonly longTasks?: LongTaskSummary;
   readonly errors: readonly BrowserErrorEvent[];
   readonly warnings: readonly BrowserErrorEvent[];
   readonly desyncErrors: readonly string[];
   readonly passed: boolean;
+}
+
+export interface WalkBurstPerfTarget {
+  readonly label?: string;
+  readonly seed?: number;
+  readonly motion?: MotionPreset;
+  readonly framePacing: FramePacingSummary;
+  readonly longTasks?: LongTaskSummary;
+}
+
+const EMPTY_LONG_TASK_SUMMARY: LongTaskSummary = {
+  supported: false,
+  bootCount: 0,
+  bootMaxMs: 0,
+  gameplayCount: 0,
+  gameplayMaxMs: 0,
+  gameplayTotalMs: 0,
+  totalCount: 0,
+  maxDurationMs: 0,
+};
+
+/**
+ * Validates frame-pacing & gameplay LongTask perf budgets for a Floor 1 walk burst sample
+ * using the same canonical >=50Hz (>50ms) and low-Hz (>max(50, 2.5*median)) thresholds
+ * as `validateRunPerfBudget`.
+ */
+export function validateWalkBurstPerf(report: WalkBurstPerfTarget): string[] {
+  const runLabel =
+    report.label ??
+    (report.seed !== undefined && report.motion !== undefined
+      ? `walkBurst(seed=${report.seed},${report.motion})`
+      : report.motion !== undefined
+        ? `walkBurst/${report.motion}`
+        : 'walkBurst');
+  return [
+    ...validateRunPerfBudget({
+      runLabel,
+      framePacing: report.framePacing,
+      longTasks: report.longTasks ?? EMPTY_LONG_TASK_SUMMARY,
+    }),
+  ];
 }
 
 const EMPTY_FRAME_PACING_SUMMARY: FramePacingSummary = {
@@ -126,13 +184,20 @@ interface FullPlaytestReport {
   readonly environment: PlaytestEnvironmentInfo;
   readonly port: number;
   readonly floors: number;
+  readonly legacyMode?: boolean;
+  readonly shrineChoiceMode?: boolean;
+  readonly sanctuaryMode?: boolean;
   readonly vaultMode?: boolean;
   readonly trapMode?: boolean;
+  readonly floorThemeMode?: boolean;
+  readonly dedupeFloorEncounters?: boolean;
+  readonly battleRewardMode?: boolean;
   readonly motionOption: MotionCliOption;
   readonly verifyDeterminism: boolean;
   readonly walkBursts: readonly WalkBurstReport[];
   readonly runs: readonly PlaythroughSummary[];
   readonly determinismChecks: readonly DeterminismCheckReport[];
+  readonly perfComparabilityNotes?: readonly string[];
   readonly failureReasons: readonly string[];
 }
 
@@ -144,7 +209,7 @@ function parseIntArg(raw: string, name: string, min: number, max: number): numbe
   return n;
 }
 
-function parseCliArgs(argv: readonly string[]): CliOptions {
+export function parseCliArgs(argv: readonly string[]): CliOptions {
   let seed = 42;
   let seeds: number[] | null = null;
   let floors = 5;
@@ -153,8 +218,7 @@ function parseCliArgs(argv: readonly string[]): CliOptions {
   let motion: MotionCliOption = 'normal';
   let verifyDeterminism = false;
   let campaign = false;
-  let vault = false;
-  let trap = false;
+  const modeQueryParts: string[] = [];
   let gpu = false;
   let screenshotsDir: string | null = null;
   let port = DEFAULT_VITE_PORT;
@@ -169,10 +233,38 @@ function parseCliArgs(argv: readonly string[]): CliOptions {
       verifyDeterminism = true;
     } else if (arg === '--campaign') {
       campaign = true;
+    } else if (arg === '--legacy') {
+      modeQueryParts.push('legacy=1');
+    } else if (arg === '--no-legacy') {
+      modeQueryParts.push('legacy=0');
     } else if (arg === '--vault') {
-      vault = true;
+      modeQueryParts.push('vault=1');
+    } else if (arg === '--no-vault') {
+      modeQueryParts.push('vault=0');
     } else if (arg === '--trap') {
-      trap = true;
+      modeQueryParts.push('trap=1');
+    } else if (arg === '--no-trap') {
+      modeQueryParts.push('trap=0');
+    } else if (arg === '--floor-theme' || arg === '--floorTheme') {
+      modeQueryParts.push('floorTheme=1');
+    } else if (arg === '--no-floor-theme' || arg === '--no-floorTheme') {
+      modeQueryParts.push('floorTheme=0');
+    } else if (arg === '--dedupe') {
+      modeQueryParts.push('dedupe=1');
+    } else if (arg === '--no-dedupe') {
+      modeQueryParts.push('dedupe=0');
+    } else if (arg === '--battle-reward' || arg === '--battleReward') {
+      modeQueryParts.push('battleReward=1');
+    } else if (arg === '--no-battle-reward' || arg === '--no-battleReward') {
+      modeQueryParts.push('battleReward=0');
+    } else if (arg === '--shrine') {
+      modeQueryParts.push('shrine=1');
+    } else if (arg === '--no-shrine') {
+      modeQueryParts.push('shrine=0');
+    } else if (arg === '--sanctuary') {
+      modeQueryParts.push('sanctuary=1');
+    } else if (arg === '--no-sanctuary') {
+      modeQueryParts.push('sanctuary=0');
     } else if (arg === '--gpu') {
       gpu = true;
     } else if (arg === '--json') {
@@ -225,11 +317,9 @@ function parseCliArgs(argv: readonly string[]): CliOptions {
     }
   }
 
-  if (!help && campaign && (vault || trap)) {
-    throw new Error(
-      '--vault / --trap cannot be combined with --campaign (use --vault / --trap with --seed / --seeds)',
-    );
-  }
+  const browserModes = resolveBrowserRunModeFlags(
+    modeQueryParts.length > 0 ? `?${modeQueryParts.join('&')}` : '',
+  );
 
   return {
     seeds: seeds ?? [seed],
@@ -239,8 +329,7 @@ function parseCliArgs(argv: readonly string[]): CliOptions {
     motion,
     verifyDeterminism,
     campaign,
-    vault,
-    trap,
+    browserModes,
     gpu,
     screenshotsDir,
     port,
@@ -265,8 +354,14 @@ Options:
   --motion=<mode>              normal | os-reduced | ui-reduced | both (default: normal)
   --verify-determinism         Run each seed twice in fresh pages & verify identical finalStateHash
   --campaign                   Run full-night persistent 2-run Base Camp + F5 reload campaign
-  --vault                      Enable opt-in Treasure Vault (藏器宝库) mode (?vault=1)
-  --trap                       Enable opt-in Corridor Trap (廊道机关) mode (?trap=1)
+  --legacy / --no-legacy       Toggle ?legacy=1 fallback (default: all 7 mature browser modes ON)
+  --vault / --no-vault         Override Treasure Vault mode (?vault=1 / ?vault=0)
+  --trap / --no-trap           Override Corridor Trap mode (?trap=1 / ?trap=0)
+  --floor-theme / --no-floor-theme  Override Floor Theme mode (?floorTheme=1 / ?floorTheme=0)
+  --dedupe / --no-dedupe       Override Floor Encounter Dedupe (?dedupe=1 / ?dedupe=0)
+  --shrine / --no-shrine       Override Shrine Choice mode (?shrine=1 / ?shrine=0)
+  --sanctuary / --no-sanctuary Override Sanctuary mode (?sanctuary=1 / ?sanctuary=0)
+  --battle-reward / --no-battle-reward  Override Elite/Boss Battle Reward mode (?battleReward=1 / ?battleReward=0)
   --gpu                        Enable hardware GPU compositor (default: --disable-gpu for canonical 60Hz)
   --screenshots=<dir>          Capture PNG screenshots at key moments
   --port=<int>                 Fixed Vite dev port (default: 16788)
@@ -282,24 +377,31 @@ async function openFreshGamePage(
   seed: number,
   floors: number,
   preset: MotionPreset,
-  vaultMode = false,
-  trapMode = false,
-): Promise<{ readonly page: CdpPage; readonly motionVerification: MotionVerification }> {
+  browserModes: BrowserRunModeFlags = DEFAULT_BROWSER_RUN_MODE_FLAGS,
+): Promise<{ readonly page: CdpPage; readonly motionVerification: MotionVerification; readonly bootUrl: string }> {
   const page = await browser.createIsolatedPage({ width: 1280, height: 720 });
   try {
     await installPassiveProbe(page);
     await page.setReducedMotionMedia(preset === 'os-reduced');
-    const url = `${baseUrl}/?seed=${seed}&floors=${floors}${vaultMode ? '&vault=1' : ''}${trapMode ? '&trap=1' : ''}`;
+    const modeQuery = serializeBrowserRunModeQuery(browserModes);
+    const url = `${baseUrl}/?seed=${seed}&floors=${floors}${modeQuery.length > 0 ? `&${modeQuery}` : ''}`;
     await page.navigate(url);
     await waitForAppReady(page);
     const motionVerification = await configureMotionPreset(page, preset);
     await sleep(60);
     await markGameplayReady(page);
-    return { page, motionVerification };
+    return { page, motionVerification, bootUrl: url };
   } catch (err) {
     await page.close();
     throw err;
   }
+}
+
+export function resolveWalkHoldSafetyTimeoutMs(measuredMedianMs: number): number {
+  const safeMedian =
+    Number.isFinite(measuredMedianMs) && measuredMedianMs > 0 ? measuredMedianMs : 16.67;
+  const scale = Math.max(1, safeMedian / 16.67);
+  return Math.min(3600, Math.round(1200 * scale));
 }
 
 /**
@@ -312,10 +414,11 @@ async function runWalkBurst(
   seed: number,
   floors: number,
   preset: MotionPreset,
-  vaultMode = false,
-  trapMode = false,
+  browserModes: BrowserRunModeFlags = DEFAULT_BROWSER_RUN_MODE_FLAGS,
 ): Promise<WalkBurstReport> {
-  const initialShadow = createShadowRun(seed, floors, { vaultMode, trapMode });
+  const modeQuery = serializeBrowserRunModeQuery(browserModes);
+  const resolvedModes = resolveBrowserRunModeFlags(modeQuery.length > 0 ? `?${modeQuery}` : '');
+  const initialShadow = createShadowRun(seed, floors, { browserModes: resolvedModes });
   const plan = findFloor1WalkCorridor(initialShadow);
   if (plan === null) {
     return {
@@ -339,8 +442,7 @@ async function runWalkBurst(
     seed,
     floors,
     preset,
-    vaultMode,
-    trapMode,
+    resolvedModes,
   );
   const desyncErrors: string[] = [];
   if (!motionVerification.passed) {
@@ -440,12 +542,13 @@ async function runWalkBurst(
 
     // 3. Continuous held-key walk keeping >= 1 safe overshoot buffer tile
     await waitBlitOrRecord('preContinuousHold');
+    const preHoldTelemetry = await collectProbeTelemetry(page);
     const startPos = shadow.dungeon.playerPos;
     const holdKey = DIR_TO_KEY[plan.holdDir];
     const targetHoldTiles =
       plan.holdMaxTiles >= 4 ? Math.min(4, plan.holdMaxTiles - 1) : Math.max(2, plan.holdMaxTiles - 1);
     const minRequiredHoldTiles = plan.holdMaxTiles >= 4 ? 3 : 2;
-    const holdSafetyTimeoutMs = 1200;
+    const holdSafetyTimeoutMs = resolveWalkHoldSafetyTimeoutMs(preHoldTelemetry.framePacing.medianMs);
 
     await beginWalkSession(page, 'continuous-hold');
     const holdStart = Date.now();
@@ -494,6 +597,7 @@ async function runWalkBurst(
       if (
         next.phase !== 'explore' ||
         next.pendingShrineOffer != null ||
+        next.pendingBattleReward != null ||
         next.pendingSanctuaryId != null ||
         next.pendingVaultId != null ||
         movedDist !== 1
@@ -540,6 +644,13 @@ async function runWalkBurst(
         `[walkBurst/${preset}] single-step check failed: activeFrames=${singleStepMetrics.activeFrames}, meanPx=${singleStepMetrics.meanPxPerFrame}, snapFrames=${singleStepMetrics.snapFrames}`,
       );
     }
+    const perfErrors = validateWalkBurstPerf({
+      seed,
+      motion: preset,
+      framePacing: telemetry.framePacing,
+      longTasks: telemetry.longTasks,
+    });
+    desyncErrors.push(...perfErrors);
 
     return {
       seed,
@@ -549,6 +660,7 @@ async function runWalkBurst(
       singleStep: singleStepMetrics,
       continuousHold: continuousHoldMetrics,
       framePacing: telemetry.framePacing,
+      longTasks: telemetry.longTasks,
       errors: telemetry.errors,
       warnings: telemetry.warnings,
       desyncErrors,
@@ -574,22 +686,22 @@ async function runPlaythrough(options: {
   readonly targetFloor: number | null;
   readonly maxSteps: number;
   readonly screenshotsDir: string | null;
-  readonly vaultMode?: boolean;
-  readonly trapMode?: boolean;
+  readonly browserModes?: BrowserRunModeFlags;
 }): Promise<PlaythroughSummary> {
-  const vaultMode = options.vaultMode === true;
-  const trapMode = options.trapMode === true;
-  const { page, motionVerification } = await openFreshGamePage(
+  const requestedModes = options.browserModes ?? DEFAULT_BROWSER_RUN_MODE_FLAGS;
+  const { page, motionVerification, bootUrl } = await openFreshGamePage(
     options.browser,
     options.baseUrl,
     options.seed,
     options.floors,
     options.preset,
-    vaultMode,
-    trapMode,
+    requestedModes,
   );
   try {
-    const initialShadow = createShadowRun(options.seed, options.floors, { vaultMode, trapMode });
+    const resolvedModes = resolveBrowserRunModeFlags(bootUrl);
+    const initialShadow = createShadowRun(options.seed, options.floors, {
+      browserModes: resolvedModes,
+    });
     return await playRunOnPage({
       page,
       initialShadow,
@@ -665,10 +777,63 @@ export function validateCampaignCrossMotionBattleEntries(
   return errors;
 }
 
-export function formatFramePacingLine(fp: FramePacingSummary): string {
+export function hasConstituentLowHz(
+  run: Pick<PlaythroughSummary, 'framePacing' | 'reloadSegments' | 'battleEntries'>,
+): boolean {
+  if (run.framePacing.effectiveHz > 0 && run.framePacing.effectiveHz < CANONICAL_MIN_60HZ) {
+    return true;
+  }
+  if (run.reloadSegments !== undefined) {
+    const pre = run.reloadSegments.preReload.effectiveHz;
+    const post = run.reloadSegments.postReload.effectiveHz;
+    if ((pre > 0 && pre < CANONICAL_MIN_60HZ) || (post > 0 && post < CANONICAL_MIN_60HZ)) {
+      return true;
+    }
+  }
+  for (const entry of run.battleEntries) {
+    const segHz =
+      entry.segmentEffectiveHz ??
+      (entry.segmentMedianMs !== undefined ? effectiveHzFromMedianMs(entry.segmentMedianMs) : 0);
+    const ownHz = effectiveHzFromMedianMs(entry.medianMs);
+    if ((segHz > 0 && segHz < CANONICAL_MIN_60HZ) || (ownHz > 0 && ownHz < CANONICAL_MIN_60HZ)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function formatFramePacingLine(
+  fp: FramePacingSummary,
+  constituentLowHz = false,
+): string {
   const lowHzSuffix =
-    fp.effectiveHz > 0 && fp.effectiveHz < 50 ? ` ${LOW_HZ_NON_COMPARABLE_TAG}` : '';
+    constituentLowHz || (fp.effectiveHz > 0 && fp.effectiveHz < CANONICAL_MIN_60HZ)
+      ? ` ${LOW_HZ_NON_COMPARABLE_TAG}`
+      : '';
   return `  rAF: frames=${fp.totalFrames} medianMs=${fp.medianMs}ms effectiveHz=${fp.effectiveHz}Hz max=${fp.maxFrameMs}ms p95=${fp.p95Ms}ms p99=${fp.p99Ms}ms >20ms=${fp.over20ms} >33.3ms=${fp.over33ms} >50ms=${fp.over50ms}${lowHzSuffix} | relJank: dropped(>1.5xMedian)=${fp.droppedFramesVsMedian} maxExcessOverMedian=${fp.maxExcessOverMedianMs}ms (bootMax=${fp.bootMaxFrameMs}ms)`;
+}
+
+export function formatBattleEntryLine(
+  r: Pick<
+    PlaythroughSummary,
+    | 'battleEntries'
+    | 'battleEntryMaxFrameMs'
+    | 'battleEntryColdMaxFrameMs'
+    | 'battleEntrySteadyMaxFrameMs'
+    | 'battleEntryFramesOver33ms'
+    | 'battleEntryFramesOver50ms'
+    | 'framePacing'
+    | 'reloadSegments'
+  >,
+): string {
+  const entryDurations = r.battleEntries
+    .map((e) => `${e.entranceDurationMs}ms(max=${e.maxFrameMs}ms)`)
+    .join(', ');
+  const hasSteady = r.battleEntries.some((e) => (e.segmentBattleIndex ?? e.battleIndex) > 1);
+  const coldLabel = r.battleEntries.length > 0 ? `${r.battleEntryColdMaxFrameMs}ms` : 'N/A';
+  const steadyLabel = hasSteady ? `${r.battleEntrySteadyMaxFrameMs}ms` : 'N/A';
+  const lowHzSuffix = hasConstituentLowHz(r) ? ` ${LOW_HZ_NON_COMPARABLE_TAG}` : '';
+  return `  battleEntry: count=${r.battleEntries.length} maxFrameMs=${r.battleEntryMaxFrameMs}ms (coldB1=${coldLabel} steady=${steadyLabel}) >33.3ms=${r.battleEntryFramesOver33ms} >50ms=${r.battleEntryFramesOver50ms}${lowHzSuffix}${entryDurations ? ` | perBattle=[${entryDurations}]` : ''}`;
 }
 
 export function formatReloadSegmentsLine(
@@ -677,8 +842,8 @@ export function formatReloadSegmentsLine(
 ): string {
   const pre = segs.preReload;
   const post = segs.postReload;
-  const preLowHz = pre.effectiveHz > 0 && pre.effectiveHz < 50;
-  const postLowHz = post.effectiveHz > 0 && post.effectiveHz < 50;
+  const preLowHz = pre.effectiveHz > 0 && pre.effectiveHz < CANONICAL_MIN_60HZ;
+  const postLowHz = post.effectiveHz > 0 && post.effectiveHz < CANONICAL_MIN_60HZ;
   const lowHzSuffix = preLowHz || postLowHz ? ` ${LOW_HZ_NON_COMPARABLE_TAG}` : '';
   const driftPart =
     drift?.segmentHzDriftPct !== undefined ? ` | hzDrift=${drift.segmentHzDriftPct}%` : '';
@@ -711,31 +876,105 @@ export function formatWalkBurstHeaderLine(
     | 'corridorDir'
     | 'corridorMaxTiles'
     | 'framePacing'
+    | 'longTasks'
     | 'errors'
     | 'desyncErrors'
   >,
 ): string {
   const lowHzTag =
-    burst.framePacing.effectiveHz > 0 && burst.framePacing.effectiveHz < 50
+    burst.framePacing.effectiveHz > 0 && burst.framePacing.effectiveHz < CANONICAL_MIN_60HZ
       ? ` ${LOW_HZ_NON_COMPARABLE_TAG}`
       : '';
-  return `[seed=${burst.seed} | motion=${burst.motion}] ${burst.passed ? 'PASS' : 'FAIL'} | dir=${String(burst.corridorDir)} (maxSafe=${burst.corridorMaxTiles}) | rAF=${burst.framePacing.effectiveHz}Hz (median=${burst.framePacing.medianMs}ms, max=${burst.framePacing.maxFrameMs}ms)${lowHzTag} | errors=${burst.errors.length} | desync=${burst.desyncErrors.length}`;
+  const ltPart =
+    burst.longTasks !== undefined ? ` | lt=${burst.longTasks.gameplayCount}` : '';
+  return `[seed=${burst.seed} | motion=${burst.motion}] ${burst.passed ? 'PASS' : 'FAIL'} | dir=${String(burst.corridorDir)} (maxSafe=${burst.corridorMaxTiles}) | rAF=${burst.framePacing.effectiveHz}Hz (median=${burst.framePacing.medianMs}ms, max=${burst.framePacing.maxFrameMs}ms)${lowHzTag}${ltPart} | errors=${burst.errors.length} | desync=${burst.desyncErrors.length}`;
+}
+
+type HzSampleRunTarget = Pick<PlaythroughSummary, 'runLabel' | 'framePacing' | 'reloadSegments'> &
+  Partial<Pick<PlaythroughSummary, 'battleEntries'>>;
+
+export function collectCampaignHzSamples(
+  campaigns: ReadonlyArray<{
+    readonly run1: HzSampleRunTarget | null;
+    readonly run2: HzSampleRunTarget | null;
+  }>,
+): readonly MeasuredHzSample[] {
+  const runs: HzSampleRunTarget[] = [];
+  for (const camp of campaigns) {
+    if (camp.run1 !== null) runs.push(camp.run1);
+    if (camp.run2 !== null) runs.push(camp.run2);
+  }
+  return collectSuiteHzSamples(runs, []);
+}
+
+export function collectSuiteHzSamples(
+  runs: ReadonlyArray<HzSampleRunTarget>,
+  walkBursts: ReadonlyArray<Pick<WalkBurstReport, 'seed' | 'motion' | 'framePacing'>>,
+): readonly MeasuredHzSample[] {
+  const samples: MeasuredHzSample[] = [];
+  for (const wb of walkBursts) {
+    samples.push({
+      label: `walkBurst(seed=${wb.seed},${wb.motion})`,
+      effectiveHz: wb.framePacing.effectiveHz,
+    });
+  }
+  for (const r of runs) {
+    if (r.reloadSegments !== undefined) {
+      samples.push(
+        {
+          label: `${r.runLabel}/preReload`,
+          effectiveHz: r.reloadSegments.preReload.effectiveHz,
+        },
+        {
+          label: `${r.runLabel}/postReload`,
+          effectiveHz: r.reloadSegments.postReload.effectiveHz,
+        },
+      );
+    } else {
+      samples.push({ label: r.runLabel, effectiveHz: r.framePacing.effectiveHz });
+    }
+    for (const entry of r.battleEntries ?? []) {
+      if (entry.frameCount >= 1) {
+        const ownHz = entry.medianMs > 0 ? effectiveHzFromMedianMs(entry.medianMs) : 0;
+        samples.push({
+          label: `${r.runLabel}/battle#${entry.battleIndex}`,
+          effectiveHz: ownHz,
+        });
+      }
+      if (
+        entry.segmentEffectiveHz !== undefined &&
+        Number.isFinite(entry.segmentEffectiveHz) &&
+        entry.segmentEffectiveHz > 0
+      ) {
+        samples.push({
+          label: `${r.runLabel}/battle#${entry.battleIndex}/seg`,
+          effectiveHz: Math.round(entry.segmentEffectiveHz),
+        });
+      } else if (
+        entry.segmentMedianMs !== undefined &&
+        Number.isFinite(entry.segmentMedianMs) &&
+        entry.segmentMedianMs > 0
+      ) {
+        samples.push({
+          label: `${r.runLabel}/battle#${entry.battleIndex}/seg`,
+          effectiveHz: effectiveHzFromMedianMs(entry.segmentMedianMs),
+        });
+      }
+    }
+  }
+  return samples;
 }
 
 function printPlaythroughSummary(r: PlaythroughSummary): void {
-  const entryDurations = r.battleEntries
-    .map((e) => `${e.entranceDurationMs}ms(max=${e.maxFrameMs}ms)`)
-    .join(', ');
+  const constituentLowHz = hasConstituentLowHz(r);
   console.log(
     `[${r.runLabel}] seed=${r.seed} motion=${r.motion} (HUD="${r.motionVerification.motionBtnText}", osReduced=${r.motionVerification.osReducedMedia}, attr=${String(r.motionVerification.motionAttr)})`,
   );
   console.log(
-    `  outcome=${r.outcome} phase=${r.finalPhase} floor=${r.finalFloor}/${r.floors} (maxReached=${r.floorReached})${r.deathCause !== null ? ` death=${r.deathCause}@F${String(r.deathFloor)}` : ''} steps=${r.stepsTaken} battles=${r.battlesWon}/${r.battlesEntered} pacts=${r.pactsSucceeded}/${r.pactsAttempted} relics=${r.relicsCollected}${r.vaultsResolved > 0 ? ` vaults=${r.vaultsResolved}` : ''}${r.trapsTriggered > 0 ? ` traps=${r.trapsTriggered}` : ''} hash=${r.finalStateHash} domDigest=${r.browserDomDigest} wall=${r.wallDurationMs}ms`,
+    `  outcome=${r.outcome} phase=${r.finalPhase} floor=${r.finalFloor}/${r.floors} (maxReached=${r.floorReached})${r.deathCause !== null ? ` death=${r.deathCause}@F${String(r.deathFloor)}` : ''} steps=${r.stepsTaken} battles=${r.battlesWon}/${r.battlesEntered} pacts=${r.pactsSucceeded}/${r.pactsAttempted} relics=${r.relicsCollected}${r.vaultsResolved > 0 ? ` vaults=${r.vaultsResolved}` : ''}${r.trapsTriggered > 0 ? ` traps=${r.trapsTriggered}` : ''}${r.floorThemeRulesSeen.length > 0 ? ` themes=[${r.floorThemeRulesSeen.join(',')}]` : ''}${r.corrodeTideSurges > 0 ? ` tideSurges=${r.corrodeTideSurges}(-${r.corrodeTideDamage}hp)` : ''}${r.pactHintSeenCount > 0 ? ` pactHints=${r.pactHintSeenCount}` : ''} hash=${r.finalStateHash} domDigest=${r.browserDomDigest} wall=${r.wallDurationMs}ms gameplayWall=${r.gameplayWallDurationMs}ms${r.screenshotPausedMs > 0 ? ` shotPause=${r.screenshotPausedMs}ms` : ''}${(r.canvasCheckPausedMs ?? 0) > 0 ? ` canvasPause=${r.canvasCheckPausedMs}ms` : ''}${r.reloadPausedMs > 0 ? ` reloadPause=${r.reloadPausedMs}ms` : ''}`,
   );
-  console.log(formatFramePacingLine(r.framePacing));
-  console.log(
-    `  battleEntry: count=${r.battleEntries.length} maxFrameMs=${r.battleEntryMaxFrameMs}ms (coldB1=${r.battleEntryColdMaxFrameMs}ms steady=${r.battleEntrySteadyMaxFrameMs}ms) >33.3ms=${r.battleEntryFramesOver33ms} >50ms=${r.battleEntryFramesOver50ms}${entryDurations ? ` | perBattle=[${entryDurations}]` : ''}`,
-  );
+  console.log(formatFramePacingLine(r.framePacing, constituentLowHz));
+  console.log(formatBattleEntryLine(r));
   console.log(
     `  longTasks: gameplay=${r.longTasks.gameplayCount} (max=${r.longTasks.gameplayMaxMs}ms, total=${r.longTasks.gameplayTotalMs}ms) | boot=${r.longTasks.bootCount} (max=${r.longTasks.bootMaxMs}ms)`,
   );
@@ -759,7 +998,7 @@ function printPlaythroughSummary(r: PlaythroughSummary): void {
 }
 
 export function formatEnvironmentLine(env: PlaytestEnvironmentInfo): string {
-  const isLowHz = env.measuredHz !== undefined && env.measuredHz > 0 && env.measuredHz < 50;
+  const isLowHz = env.measuredHz !== undefined && env.measuredHz > 0 && env.measuredHz < CANONICAL_MIN_60HZ;
   const lowHzTag = isLowHz ? ` ${LOW_HZ_NON_COMPARABLE_TAG}` : '';
   const measuredPart = env.measuredHz !== undefined ? ` measuredHz=${env.measuredHz}Hz` : '';
   const warningPart = env.lowHzWarning !== undefined ? ` | WARNING: ${env.lowHzWarning}` : '';
@@ -772,6 +1011,11 @@ function printCampaignHumanReport(report: CampaignReport): void {
     `Status: ${report.ok ? 'PASS' : 'FAIL'} | Label: ${report.label} | Boot: ${report.bootUrl} | Floors: ${report.floors} | Motion: ${report.motion} | Wall: ${report.wallDurationMs}ms`,
   );
   console.log(formatEnvironmentLine(report.environment));
+  if (report.perfComparabilityNotes && report.perfComparabilityNotes.length > 0) {
+    for (const note of report.perfComparabilityNotes) {
+      console.log(`PerfNote: ${note}`);
+    }
+  }
   console.log(
     `Totals: browserErrors=${report.totalBrowserErrors} | desyncErrors=${report.totalDesyncErrors} | warnings=${report.totalBrowserWarnings} | screenshots=${report.screenshots.length}`,
   );
@@ -835,7 +1079,9 @@ function printCampaignHumanReport(report: CampaignReport): void {
   }
 
   if (report.run2 !== null) {
-    console.log('\n--- Step 4c: Run 2 Full Playthrough (Aggregated Pre+Post F5 Telemetry) ---');
+    const reloadSuffix =
+      report.run2.reloadSegments !== undefined ? ' (Aggregated Pre+Post F5 Telemetry)' : '';
+    console.log(`\n--- Step 4c: Run 2 Full Playthrough${reloadSuffix} ---`);
     printPlaythroughSummary(report.run2);
   }
 
@@ -866,12 +1112,49 @@ function printCampaignHumanReport(report: CampaignReport): void {
   console.log('================================================================\n');
 }
 
+export function resolveModeSummary(
+  report: Pick<
+    FullPlaytestReport,
+    | 'legacyMode'
+    | 'shrineChoiceMode'
+    | 'sanctuaryMode'
+    | 'vaultMode'
+    | 'trapMode'
+    | 'floorThemeMode'
+    | 'dedupeFloorEncounters'
+    | 'battleRewardMode'
+  > & { readonly legacy?: boolean },
+): string {
+  const isLegacy = report.legacyMode === true || report.legacy === true;
+  const modeFlags = [
+    report.shrineChoiceMode === true ? 'shrine' : null,
+    report.sanctuaryMode === true ? 'sanctuary' : null,
+    report.vaultMode === true ? 'vault' : null,
+    report.trapMode === true ? 'trap' : null,
+    report.floorThemeMode === true ? 'floorTheme' : null,
+    report.dedupeFloorEncounters === true ? 'dedupe' : null,
+    report.battleRewardMode === true ? 'battleReward' : null,
+  ].filter((x): x is string => x !== null);
+  const modeLabel = isLegacy
+    ? 'legacy'
+    : modeFlags.length === 7
+      ? 'default-7'
+      : `custom-${modeFlags.length}`;
+  return modeFlags.length > 0 ? `${modeLabel} [${modeFlags.join('+')}]` : modeLabel;
+}
+
 function printHumanReport(report: FullPlaytestReport): void {
+  const modeSummary = resolveModeSummary(report);
   console.log('\n================ NIGHTCODEX CDP PLAYTEST REPORT ================');
   console.log(
-    `Status: ${report.ok ? 'PASS' : 'FAIL'} | Port: ${report.port} | Floors: ${report.floors}${report.vaultMode === true ? ' | Vault: true' : ''}${report.trapMode === true ? ' | Trap: true' : ''} | Motion: ${report.motionOption} | Determinism: ${report.verifyDeterminism}`,
+    `Status: ${report.ok ? 'PASS' : 'FAIL'} | Port: ${report.port} | Floors: ${report.floors} | Mode: ${modeSummary} | Motion: ${report.motionOption} | Determinism: ${report.verifyDeterminism}`,
   );
   console.log(formatEnvironmentLine(report.environment));
+  if (report.perfComparabilityNotes && report.perfComparabilityNotes.length > 0) {
+    for (const note of report.perfComparabilityNotes) {
+      console.log(`PerfNote: ${note}`);
+    }
+  }
 
   console.log('\n--- Walk Sample Bursts (Floor 1 Canvas2D Tile-Cache Blits) ---');
   for (const wb of report.walkBursts) {
@@ -1055,6 +1338,7 @@ async function main(): Promise<void> {
           preset,
           maxSteps: opts.maxSteps,
           screenshotsDir: opts.screenshotsDir,
+          browserModes: opts.browserModes,
           label,
         });
         campaigns.push(campReport);
@@ -1065,14 +1349,19 @@ async function main(): Promise<void> {
         return;
       }
 
-      const crossMotionErrors = validateCampaignCrossMotionBattleEntries(campaigns, opts.motion);
-      const campaignHzValues = campaigns
-        .flatMap((c) => [c.run1?.framePacing.effectiveHz, c.run2?.framePacing.effectiveHz])
-        .filter((hz): hz is number => typeof hz === 'number' && Number.isFinite(hz) && hz > 0);
-      const campaignEnv = attachMeasuredHzToEnvironment(
-        environment,
-        campaignHzValues.length > 0 ? Math.min(...campaignHzValues) : null,
+      const crossMotionErrors = [
+        ...validateCampaignCrossMotionBattleEntries(campaigns, opts.motion),
+        ...(campaigns.length > 1
+          ? validateCrossRunHzComparability(
+              collectCampaignHzSamples(campaigns),
+              'campaign-suite (cross-motion)',
+            )
+          : []),
+      ];
+      const campaignMinHz = resolveCampaignMeasuredHz(
+        ...campaigns.flatMap((c) => [c.run1, c.run2]),
       );
+      const campaignEnv = attachMeasuredHzToEnvironment(environment, campaignMinHz);
       const combinedFailures = [
         ...campaigns.flatMap((c) => c.failureReasons),
         ...crossMotionErrors,
@@ -1094,11 +1383,14 @@ async function main(): Promise<void> {
               };
         console.log(JSON.stringify(jsonPayload, null, 2));
       } else {
+        if (campaigns.length > 1) {
+          console.log(formatEnvironmentLine(campaignEnv));
+        }
         for (const campReport of campaigns) {
           printCampaignHumanReport(campReport);
         }
         if (crossMotionErrors.length > 0) {
-          console.log('--- Cross-Motion Battle Entry Failures ---');
+          console.log('--- Cross-Motion Failures ---');
           for (const err of crossMotionErrors) {
             console.log(`  - ${err}`);
           }
@@ -1126,6 +1418,7 @@ async function main(): Promise<void> {
       if (!run.motionVerification.passed) {
         failureReasons.push(`${run.runLabel}: motion verification failed`);
       }
+      failureReasons.push(...validateRunPerfBudget(run, run.reloadSegments));
       if (run.outcome === 'max_steps') {
         failureReasons.push(
           `${run.runLabel}: hit max_steps (${opts.maxSteps}) without reaching victory, gameover, or target floor`,
@@ -1148,8 +1441,7 @@ async function main(): Promise<void> {
           seed,
           opts.floors,
           preset,
-          opts.vault,
-          opts.trap,
+          opts.browserModes,
         );
         walkBursts.push(wb);
         if (!wb.passed) {
@@ -1175,8 +1467,7 @@ async function main(): Promise<void> {
           targetFloor: opts.targetFloor,
           maxSteps: opts.maxSteps,
           screenshotsDir: opts.screenshotsDir,
-          vaultMode: opts.vault,
-          trapMode: opts.trap,
+          browserModes: opts.browserModes,
         });
         runs.push(run1);
         seedRuns.push(run1);
@@ -1195,8 +1486,7 @@ async function main(): Promise<void> {
             targetFloor: opts.targetFloor,
             maxSteps: opts.maxSteps,
             screenshotsDir: null,
-            vaultMode: opts.vault,
-            trapMode: opts.trap,
+            browserModes: opts.browserModes,
           });
           runs.push(run2);
           seedRuns.push(run2);
@@ -1239,16 +1529,15 @@ async function main(): Promise<void> {
 
     failureReasons.push(...validateBattleEntries(runs, opts.motion));
 
-    const runHzValues = runs
-      .map((r) => r.framePacing.effectiveHz)
+    const suiteHzSamples = collectSuiteHzSamples(runs, walkBursts);
+    failureReasons.push(...validateCrossRunHzComparability(suiteHzSamples, 'playtest-suite'));
+    const perfComparabilityNotes = validateCrossRunPerfComparability(runs, 'playtest-suite');
+    const positiveHzValues = suiteHzSamples
+      .map((s) => s.effectiveHz)
       .filter((hz) => Number.isFinite(hz) && hz > 0);
-    const walkHzValues = walkBursts
-      .map((wb) => wb.framePacing.effectiveHz)
-      .filter((hz) => Number.isFinite(hz) && hz > 0);
-    const hzSource = runHzValues.length > 0 ? runHzValues : walkHzValues;
     const finalEnvironment = attachMeasuredHzToEnvironment(
       environment,
-      hzSource.length > 0 ? Math.min(...hzSource) : null,
+      positiveHzValues.length > 0 ? Math.min(...positiveHzValues) : null,
     );
 
     const report: FullPlaytestReport = {
@@ -1256,13 +1545,20 @@ async function main(): Promise<void> {
       environment: finalEnvironment,
       port: opts.port,
       floors: opts.floors,
-      ...(opts.vault ? { vaultMode: true } : {}),
-      ...(opts.trap ? { trapMode: true } : {}),
+      ...(opts.browserModes.legacy ? { legacyMode: true } : {}),
+      ...(opts.browserModes.shrineChoiceMode ? { shrineChoiceMode: true } : {}),
+      ...(opts.browserModes.sanctuaryMode ? { sanctuaryMode: true } : {}),
+      ...(opts.browserModes.vaultMode ? { vaultMode: true } : {}),
+      ...(opts.browserModes.trapMode ? { trapMode: true } : {}),
+      ...(opts.browserModes.floorThemeMode ? { floorThemeMode: true } : {}),
+      ...(opts.browserModes.dedupeFloorEncounters ? { dedupeFloorEncounters: true } : {}),
+      ...(opts.browserModes.battleRewardMode ? { battleRewardMode: true } : {}),
       motionOption: opts.motion,
       verifyDeterminism: opts.verifyDeterminism,
       walkBursts,
       runs,
       determinismChecks,
+      ...(perfComparabilityNotes.length > 0 ? { perfComparabilityNotes } : {}),
       failureReasons,
     };
 

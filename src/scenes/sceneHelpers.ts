@@ -1462,6 +1462,98 @@ export function resolveBossBattleTacticalHint(
       bindingView !== null && bindingView.targetInstanceId !== boss.uid;
     const wantsShieldBreak = bossCharge.interruptKinds.includes('shield_break');
     const wantsCounterElement = bossCharge.interruptKinds.includes('counter_element');
+    const wantsMinWeakness = bossCharge.interruptKinds.includes('min_weakness');
+    const wantsChargeLock = bossCharge.interruptKinds.includes('charge_lock');
+    const getUnitStatusStacks = (unit: CreatureInstance, statusId: string): number => {
+      if (statusId === 'weakness') {
+        return Number.isFinite(unit.weakness) ? Math.max(0, Math.floor(unit.weakness)) : 0;
+      }
+      if (!Array.isArray(unit.statuses)) return 0;
+      let total = 0;
+      for (const st of unit.statuses) {
+        if (st.id === statusId && st.stacks > 0) total += st.stacks;
+      }
+      return total;
+    };
+    const hasLivingBackFoe = (state.battle.enemies ?? []).some(
+      (enemy) => enemy.hp > 0 && enemy.row === 'back',
+    );
+    const skillCanPressBoss = (
+      def: SkillDef,
+      caster: CreatureInstance,
+      requireShieldDamage: boolean,
+      requireDirectHit: boolean,
+    ): boolean => {
+      if (
+        def.trigger !== 'active' ||
+        def.target === 'self' ||
+        def.target === 'ally_all' ||
+        def.effect === 'heal' ||
+        def.effect === 'shield'
+      ) {
+        return false;
+      }
+      if (
+        def.target !== 'enemy_all' &&
+        def.rowTarget === 'back' &&
+        boss.row === 'front' &&
+        hasLivingBackFoe
+      ) {
+        return false;
+      }
+      if (Array.isArray(def.effects) && def.effects.length > 0) {
+        for (const ef of def.effects) {
+          if (ef.kind === 'strip_shield' && !requireDirectHit) return true;
+          if (ef.kind === 'damage' && ef.power > 0) {
+            if (!requireShieldDamage || ef.pierceShield !== true) return true;
+          }
+          if (
+            ef.kind === 'detonate_status' &&
+            (ef.bonusEffect === undefined || ef.bonusEffect === 'damage') &&
+            ef.powerPerStack > 0
+          ) {
+            const stackSource = ef.from === 'self' ? caster : boss;
+            if (getUnitStatusStacks(stackSource, ef.statusId) > 0) return true;
+          }
+        }
+        return false;
+      }
+      return def.effect === 'damage' && def.power > 0;
+    };
+    const isBenchSkillReadyNextTurn = (def: SkillDef, benchMember: CreatureInstance): boolean => {
+      const cdKey = `${benchMember.uid}:${def.id}`;
+      const cd = state.battle?.skillCooldowns?.[cdKey] ?? 0;
+      if (cd > 1) return false;
+      const cost = def.cost;
+      if (cost === undefined || cost.type === 'none' || cost.amount <= 0) return true;
+      if (cost.type === 'charge') return benchMember.charge >= cost.amount;
+      if (cost.type === 'stacks') {
+        if (cost.statusId === undefined || cost.from === undefined) {
+          return benchMember.charge >= cost.amount;
+        }
+        const holder = cost.from === 'self' ? benchMember : boss;
+        const rawStacks = getUnitStatusStacks(holder, cost.statusId);
+        const effStacks = cost.statusId === 'corrode' ? Math.max(0, rawStacks - 1) : rawStacks;
+        return effStacks >= cost.amount;
+      }
+      if (cost.type === 'hp_pct') {
+        const clampedBp = Math.min(10000, Math.floor(cost.amount));
+        const rawCost = Math.max(1, Math.floor((benchMember.maxHp * clampedBp) / 10000));
+        const deltaBp = computeSelfHpCostDeltaBpForCoach(
+          benchMember,
+          def.element ?? benchMember.element,
+          state.battle?.triggeredOnceKeys,
+          state.relics,
+          content,
+        );
+        const hpCost =
+          deltaBp === 0
+            ? rawCost
+            : Math.max(1, Math.floor((rawCost * (10000 + deltaBp) + 5000) / 10000));
+        return benchMember.hp > hpCost;
+      }
+      return true;
+    };
     if (wantsShieldBreak && bossShield > 0) {
       const activeStripSkills = resolveActiveStripShieldSkillsForUnit(
         activeMember,
@@ -1497,43 +1589,7 @@ export function resolveBossBattleTacticalHint(
 
     if (wantsCounterElement || (wantsShieldBreak && bossShield > 0)) {
       const requireShieldDamage = !wantsCounterElement && wantsShieldBreak && bossShield > 0;
-      const getUnitStatusStacks = (unit: CreatureInstance, statusId: string): number => {
-        if (!Array.isArray(unit.statuses)) return 0;
-        let total = 0;
-        for (const st of unit.statuses) {
-          if (st.id === statusId && st.stacks > 0) total += st.stacks;
-        }
-        return total;
-      };
-      const skillCanPressBoss = (def: SkillDef): boolean => {
-        if (
-          def.trigger !== 'active' ||
-          def.target === 'self' ||
-          def.target === 'ally_all' ||
-          def.effect === 'heal' ||
-          def.effect === 'shield'
-        ) {
-          return false;
-        }
-        if (Array.isArray(def.effects) && def.effects.length > 0) {
-          for (const ef of def.effects) {
-            if (ef.kind === 'strip_shield') return true;
-            if (ef.kind === 'damage' && ef.power > 0) {
-              if (!requireShieldDamage || ef.pierceShield !== true) return true;
-            }
-            if (
-              ef.kind === 'detonate_status' &&
-              (ef.bonusEffect === undefined || ef.bonusEffect === 'damage') &&
-              ef.powerPerStack > 0
-            ) {
-              const stackSource = ef.from === 'self' ? activeMember : boss;
-              if (getUnitStatusStacks(stackSource, ef.statusId) > 0) return true;
-            }
-          }
-          return false;
-        }
-        return def.effect === 'damage' && def.power > 0;
-      };
+      const requireDirectHit = wantsCounterElement;
       const activeSlots = Array.isArray(activeView?.skills)
         ? activeView.skills.slice(0, ACTIVE_SKILL_KEY_HINTS.length)
         : [];
@@ -1541,7 +1597,7 @@ export function resolveBossBattleTacticalHint(
         if (slot.castable === false) return false;
         const def = skillById?.get(slot.id);
         if (def !== undefined) {
-          if (!skillCanPressBoss(def)) {
+          if (!skillCanPressBoss(def, activeMember, requireShieldDamage, requireDirectHit)) {
             return false;
           }
           return getWuXingAdvantageTarget(def.element) === boss.element;
@@ -1593,9 +1649,8 @@ export function resolveBossBattleTacticalHint(
             const def = skillById?.get(sid);
             return (
               def !== undefined &&
-              def.trigger === 'active' &&
-              def.effect === 'damage' &&
-              def.power > 0 &&
+              skillCanPressBoss(def, member, false, true) &&
+              isBenchSkillReadyNextTurn(def, member) &&
               getWuXingAdvantageTarget(def.element) === boss.element
             );
           });
@@ -1617,13 +1672,118 @@ export function resolveBossBattleTacticalHint(
       }
     }
 
+    if (wantsChargeLock || wantsMinWeakness) {
+      const bossWeakness = Number.isFinite(boss.weakness) ? Math.max(0, Math.floor(boss.weakness)) : 0;
+      const requiredWeakness = Math.max(
+        1,
+        Math.min(5, Math.floor(bossCharge.interruptMinWeakness ?? 2)),
+      );
+      const activeSlots = Array.isArray(activeView?.skills)
+        ? activeView.skills.slice(0, ACTIVE_SKILL_KEY_HINTS.length)
+        : [];
+      const inspectControlSkill = (
+        def: SkillDef,
+      ): { readonly interrupts: boolean; readonly hitsAllEnemies: boolean } => {
+        if (def.trigger !== 'active') return { interrupts: false, hitsAllEnemies: false };
+        const backLocked =
+          def.target !== 'enemy_all' &&
+          def.rowTarget === 'back' &&
+          boss.row === 'front' &&
+          hasLivingBackFoe;
+        if (def.effects !== undefined && def.effects.length > 0) {
+          let hasLock = false;
+          let lockAoe = def.target === 'enemy_all';
+          let weakGain = 0;
+          let weakAoe = def.target === 'enemy_all';
+          for (const ef of def.effects) {
+            if (ef.kind === 'apply_status' && ef.stacks > 0) {
+              const targetsEnemyAll = ef.target === 'enemy_all';
+              const targetsEnemySingle =
+                ef.target !== 'self' && ef.target !== 'ally_all' && !targetsEnemyAll && !backLocked;
+              if (!targetsEnemyAll && !targetsEnemySingle) continue;
+              if (ef.statusId === 'charge_lock') {
+                hasLock = true;
+                if (targetsEnemyAll) lockAoe = true;
+              } else if (ef.statusId === 'weakness') {
+                weakGain += ef.stacks;
+                if (targetsEnemyAll) weakAoe = true;
+              }
+            } else if (
+              ef.kind === 'detonate_status' &&
+              ef.bonusEffect === 'weakness' &&
+              !backLocked
+            ) {
+              const stackSource = ef.from === 'self' ? activeMember : boss;
+              const avail = getUnitStatusStacks(stackSource, ef.statusId);
+              if (avail > 0) {
+                // Mirror effects.ts:868,939: detonate bonus weakness adds clampInt(stacks, 1, 3).
+                const gain = Math.max(1, Math.min(3, avail));
+                weakGain += gain;
+                if (def.target === 'enemy_all') weakAoe = true;
+              }
+            }
+          }
+          if (wantsChargeLock && hasLock) {
+            return { interrupts: true, hitsAllEnemies: lockAoe };
+          }
+          if (wantsMinWeakness && weakGain > 0 && bossWeakness + weakGain >= requiredWeakness) {
+            return { interrupts: true, hitsAllEnemies: weakAoe };
+          }
+          return { interrupts: false, hitsAllEnemies: false };
+        }
+        if (backLocked) return { interrupts: false, hitsAllEnemies: false };
+        const legacyWeak =
+          def.effect === 'apply_weakness'
+            ? Math.max(1, def.weaknessStacks ?? 1)
+            : (def.weaknessStacks ?? 0);
+        if (wantsMinWeakness && legacyWeak > 0 && bossWeakness + legacyWeak >= requiredWeakness) {
+          return { interrupts: true, hitsAllEnemies: def.target === 'enemy_all' };
+        }
+        return { interrupts: false, hitsAllEnemies: false };
+      };
+      let matchedControl: {
+        readonly slot: (typeof activeSlots)[number];
+        readonly hitsAllEnemies: boolean;
+      } | null = null;
+      for (const slot of activeSlots) {
+        if (slot.castable === false) continue;
+        const def = skillById?.get(slot.id);
+        if (def === undefined) continue;
+        const check = inspectControlSkill(def);
+        if (check.interrupts) {
+          matchedControl = { slot, hitsAllEnemies: check.hitsAllEnemies };
+          break;
+        }
+      }
+      if (matchedControl !== null) {
+        const { slot: controlSlot, hitsAllEnemies: isAoe } = matchedControl;
+        const modeTag = bossCharge.pierceShield ? '穿盾大招' : '大招';
+        if (targetingOtherFoe && !isAoe) {
+          return {
+            mode: 'battle_attack',
+            stepTag: '蓄力打断',
+            text: `「${bossName}」正蓄力${modeTag}！先按 [Tab] 切回镇守，再按 [${controlSlot.keyHint}] 施放「${controlSlot.name}」施加压制打断触发反噬！`,
+            highlightAction: null,
+          };
+        }
+        return {
+          mode: 'battle_attack',
+          stepTag: '蓄力打断',
+          text: `「${bossName}」正蓄力${modeTag}！按 [${controlSlot.keyHint}] 施放「${controlSlot.name}」施加压制打断触发反噬！`,
+          highlightAction: keyHintToHighlightAction(controlSlot.keyHint),
+        };
+      }
+    }
+
     return {
       mode: 'battle_attack',
       stepTag: '蓄力打断',
       text:
         wantsShieldBreak && bossShield > 0
           ? `「${bossName}」正蓄力大招（余盾 ${bossShield}）！优先集中火力击破护盾打断，避免吃满全阵重击！`
-          : `「${bossName}」正蓄力大招！优先按蓄力条提示打断触发反噬与虚弱！`,
+          : bossCharge.pierceShield
+            ? `「${bossName}」正蓄力穿盾大招（无视护盾）！优先按蓄力条提示以五行克制/虚弱/封能打断！`
+            : `「${bossName}」正蓄力大招！优先按蓄力条提示打断触发反噬与虚弱！`,
       highlightAction: null,
     };
   }

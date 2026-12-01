@@ -13,6 +13,7 @@ import type {
   TriggeredEffect,
 } from '../types';
 import { BP_UNIT } from './damage';
+import { evaluateRelicSynergies } from './relicSynergy';
 import {
   STATUS_CHARGE_LOCK,
   STATUS_WEAKNESS,
@@ -453,6 +454,7 @@ export function computeRelicCombatProfile(
   relics: readonly RelicInstance[] | undefined,
   party: PartyState | undefined,
   content?: ContentPack,
+  relicSynergyMode?: boolean,
 ): RelicCombatProfile {
   if (content === undefined) {
     return EMPTY_RELIC_COMBAT_PROFILE;
@@ -706,6 +708,23 @@ export function computeRelicCombatProfile(
     }
   }
 
+  if (relicSynergyMode === true) {
+    const synergy = evaluateRelicSynergies(activeRelics, content).bonuses;
+    offenseDeltaBp += synergy.offenseBp;
+    detonateOffenseDeltaBp += synergy.detonateOffenseBp;
+    defenseReduceBp -= synergy.defenseBp;
+    echoDamageDeltaBp += synergy.echoDamageBp;
+    echoRatioDeltaBp += synergy.echoRatioDeltaBp;
+    selfHpCostDeltaBp += synergy.selfHpCostDeltaBp;
+    pactBonusBp += synergy.pactBonusBp;
+    breakWeaknessEnemyStacks += synergy.breakWeaknessEnemyStacks;
+    onHitHealBp += synergy.onHitHealBp;
+    floorHealDeltaBp += synergy.floorHealDeltaBp;
+    battleStartShieldActive += synergy.battleStartShieldActive;
+    battleStartChargeParty += synergy.battleStartChargeParty;
+    battleStartHostilityDelta += synergy.battleStartHostilityDelta;
+  }
+
   return {
     hasActiveEffects: true,
     offenseBp: clampInt(BP_UNIT + offenseDeltaBp, MIN_MULT_BP, MAX_MULT_BP),
@@ -753,6 +772,7 @@ export function resolveAttackerRelicModifiers(
   skillElement: Element | undefined,
   content?: ContentPack,
   triggeredOnceKeys?: ReadonlySet<string>,
+  relicSynergyMode?: boolean,
 ): AttackerRelicModifiers {
   if (content === undefined || attacker === undefined) {
     return EMPTY_ATTACKER_RELIC_MODIFIERS;
@@ -876,6 +896,17 @@ export function resolveAttackerRelicModifiers(
           }
         }
       }
+    }
+    if (relicSynergyMode === true) {
+      const synergy = evaluateRelicSynergies(activeRelics, content).bonuses;
+      offenseDeltaBp += synergy.offenseBp;
+      permOffenseDeltaBp += synergy.offenseBp;
+      detonateOffenseDeltaBp += synergy.detonateOffenseBp;
+      permDetonateOffenseDeltaBp += synergy.detonateOffenseBp;
+      echoRatioDeltaBp += synergy.echoRatioDeltaBp;
+      echoDamageDeltaBp += synergy.echoDamageBp;
+      selfHpCostDeltaBp += synergy.selfHpCostDeltaBp;
+      onHitHealBp += synergy.onHitHealBp;
     }
   }
 
@@ -1368,6 +1399,7 @@ export function applyBattleStartRelicAndAffixHooks(params: {
   readonly relics: readonly RelicInstance[];
   readonly events: SimEvent[];
   readonly content?: ContentPack;
+  readonly relicSynergyMode?: boolean;
 }): {
   readonly party: PartyState;
   readonly enemies: readonly CreatureInstance[];
@@ -1377,7 +1409,12 @@ export function applyBattleStartRelicAndAffixHooks(params: {
     return { party: params.party, enemies: params.enemies };
   }
 
-  const profile = computeRelicCombatProfile(params.relics, params.party, content);
+  const profile = computeRelicCombatProfile(
+    params.relics,
+    params.party,
+    content,
+    params.relicSynergyMode,
+  );
   const hasAnyPartyAffix = params.party.members.some(
     (m) => Array.isArray(m.affixes) && m.affixes.length > 0,
   );

@@ -34,6 +34,8 @@ export interface BossPhaseTransitionSpec {
   readonly shieldGain: number;
   readonly spdDelta: number;
   readonly cleanseDebuffs: boolean;
+  readonly shiftElementTo?: Element;
+  readonly selfEmberGain?: number;
   readonly summon?: BossSummonSpec;
 }
 
@@ -64,7 +66,7 @@ const F3_ABYSS_SPEC: BossArchetypeSpec = {
       basePower: 44,
       pierceShield: false,
       chargeTurns: 2,
-      chargeShieldGain: 24,
+      chargeShieldGain: 32,
       chargeCadenceTurns: 3,
       firstChargeTurn: 1,
       interruptKinds: ['shield_break'],
@@ -81,8 +83,9 @@ const F3_ABYSS_SPEC: BossArchetypeSpec = {
       basePower: 48,
       pierceShield: false,
       chargeTurns: 2,
-      chargeShieldGain: 26,
+      chargeShieldGain: 36,
       chargeCadenceTurns: 2,
+      firstChargeTurn: 1,
       interruptKinds: ['shield_break'],
       backlashDamageBp: 800,
       backlashWeakness: 2,
@@ -94,7 +97,7 @@ const F3_ABYSS_SPEC: BossArchetypeSpec = {
   phaseTransitions: [
     {
       phase: 2,
-      shieldGain: 18,
+      shieldGain: 22,
       spdDelta: 1,
       cleanseDebuffs: true,
       summon: {
@@ -106,12 +109,70 @@ const F3_ABYSS_SPEC: BossArchetypeSpec = {
   ],
 };
 
+const F3_KILN_SPEC: BossArchetypeSpec = {
+  archetypeId: 'f3_kiln',
+  floor: 3,
+  leadSpeciesIds: ['ember_kiln'],
+  encounterIds: ['enc_f3_boss_kiln'],
+  maxPhases: 2,
+  phaseThresholdsBp: [5000],
+  phaseCharges: {
+    1: {
+      ultimateId: 'kiln_inferno',
+      element: 'earth',
+      targetRow: 'all',
+      basePower: 38,
+      pierceShield: true,
+      chargeTurns: 2,
+      chargeShieldGain: 16,
+      chargeCadenceTurns: 3,
+      firstChargeTurn: 1,
+      interruptKinds: ['counter_element', 'min_weakness', 'charge_lock'],
+      interruptMinWeakness: 2,
+      backlashDamageBp: 800,
+      backlashWeakness: 2,
+      backlashVulnerable: 1,
+      applyVulnerable: 2,
+      applySelfEmber: 2,
+    },
+    2: {
+      ultimateId: 'kiln_inferno',
+      element: 'fire',
+      targetRow: 'all',
+      basePower: 42,
+      pierceShield: true,
+      chargeTurns: 2,
+      chargeShieldGain: 18,
+      chargeCadenceTurns: 2,
+      firstChargeTurn: 1,
+      interruptKinds: ['counter_element', 'min_weakness', 'charge_lock'],
+      interruptMinWeakness: 2,
+      backlashDamageBp: 800,
+      backlashWeakness: 2,
+      backlashVulnerable: 1,
+      applyVulnerable: 2,
+      applySelfEmber: 2,
+    },
+  },
+  phaseTransitions: [
+    {
+      phase: 2,
+      shieldGain: 22,
+      spdDelta: 1,
+      cleanseDebuffs: true,
+      shiftElementTo: 'fire',
+      selfEmberGain: 2,
+    },
+  ],
+};
+
 export const BOSS_ARCHETYPE_REGISTRY: Readonly<Partial<Record<BossArchetypeId, BossArchetypeSpec>>> =
   {
     f3_abyss: F3_ABYSS_SPEC,
+    f3_kiln: F3_KILN_SPEC,
   };
 
-const REGISTERED_ARCHETYPE_LIST: readonly BossArchetypeSpec[] = [F3_ABYSS_SPEC];
+const REGISTERED_ARCHETYPE_LIST: readonly BossArchetypeSpec[] = [F3_ABYSS_SPEC, F3_KILN_SPEC];
 
 function matchesBossFloor(spec: BossArchetypeSpec, floor: number): boolean {
   if (spec.minFloor !== undefined) {

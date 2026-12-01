@@ -1422,6 +1422,7 @@ interface LegendEntry {
   readonly marker: RoomMarker | 'player' | 'vault';
   readonly conditionalVault?: boolean;
   readonly conditionalTrap?: boolean;
+  readonly conditionalAltar?: boolean;
 }
 
 function encodeMinimapMarkerCode(marker: string): number {
@@ -1513,6 +1514,20 @@ function dungeonHasTrap(dungeon: DungeonView): boolean {
   return false;
 }
 
+function dungeonHasAltar(dungeon: DungeonView): boolean {
+  for (let i = 0; i < dungeon.cells.length; i += 1) {
+    const cell = dungeon.cells[i];
+    if (
+      cell !== undefined &&
+      (cell.fog === 'explored' || cell.fog === 'visible') &&
+      (cell.marker as string) === 'altar'
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
 const MINIMAP_LEGEND_ENTRIES: readonly LegendEntry[] = [
   { label: '我方', marker: 'player' },
   { label: '遭遇', marker: 'encounter' },
@@ -1522,6 +1537,7 @@ const MINIMAP_LEGEND_ENTRIES: readonly LegendEntry[] = [
   { label: '首领', marker: 'boss' },
   { label: '宝库', marker: 'vault', conditionalVault: true },
   { label: '机关', marker: 'trap', conditionalTrap: true },
+  { label: '血契', marker: 'altar', conditionalAltar: true },
 ];
 
 function releaseCanvas(canvas: HTMLCanvasElement): void {
@@ -1534,6 +1550,7 @@ function buildMinimapLegend(): {
   readonly canvases: readonly HTMLCanvasElement[];
   readonly vaultItem: HTMLSpanElement | null;
   readonly trapItem: HTMLSpanElement | null;
+  readonly altarItem: HTMLSpanElement | null;
   readonly redrawIcons: () => void;
 } {
   const legend = createEl('div', 'nc-minimap-legend');
@@ -1544,6 +1561,7 @@ function buildMinimapLegend(): {
   }> = [];
   let vaultItem: HTMLSpanElement | null = null;
   let trapItem: HTMLSpanElement | null = null;
+  let altarItem: HTMLSpanElement | null = null;
 
   for (const entry of MINIMAP_LEGEND_ENTRIES) {
     const item = createEl('span', 'nc-legend-item');
@@ -1554,6 +1572,9 @@ function buildMinimapLegend(): {
     } else if (entry.conditionalTrap) {
       item.hidden = true;
       trapItem = item;
+    } else if (entry.conditionalAltar) {
+      item.hidden = true;
+      altarItem = item;
     }
     const iconCanvas = createEl('canvas', 'nc-legend-canvas');
     canvases.push(iconCanvas);
@@ -1582,7 +1603,7 @@ function buildMinimapLegend(): {
   };
   redrawIcons();
 
-  return { element: legend, canvases, vaultItem, trapItem, redrawIcons };
+  return { element: legend, canvases, vaultItem, trapItem, altarItem, redrawIcons };
 }
 
 /**
@@ -1610,6 +1631,7 @@ export function mountHud(
   let lastRenderedDpr = getHiDpiRatio();
   let lastVaultLegendVisible = false;
   let lastTrapLegendVisible = false;
+  let lastAltarLegendVisible = false;
   let lastLegendDense = false;
   let pendingResizeRafId: number | null = null;
   let lastDungeonView: DungeonView | null = null;
@@ -1733,6 +1755,7 @@ export function mountHud(
     canvases: legendCanvases,
     vaultItem: vaultLegendItem,
     trapItem: trapLegendItem,
+    altarItem: altarLegendItem,
     redrawIcons: redrawMinimapLegendIcons,
   } = buildMinimapLegend();
   const floorTelemetryEl = createEl('div', 'nc-floor-telemetry');
@@ -1826,6 +1849,8 @@ export function mountHud(
       telemetry?.discoveredActiveTraps !== undefined
         ? safeInt(telemetry.discoveredActiveTraps, 0)
         : 0;
+    const safeAltars =
+      telemetry?.altarUnspent !== undefined ? safeInt(telemetry.altarUnspent, 0) : 0;
     const stairsStatus: FloorStairsStatus =
       telemetry?.stairsStatus === 'locked_boss' || telemetry?.stairsStatus === 'unlocked'
         ? telemetry.stairsStatus
@@ -1840,7 +1865,7 @@ export function mountHud(
     const safeStairsLabel = rawLabel.length > 0 ? rawLabel : fallbackStairsLabel;
 
     const telemetrySig = telemetry
-      ? `${safeExploredPct}|${safeRoamers}|${safeRelics}|${safeSanctuaries}|${safeVaults}|${safeTraps}|${stairsStatus}|${safeStairsLabel}`
+      ? `${safeExploredPct}|${safeRoamers}|${safeRelics}|${safeSanctuaries}|${safeVaults}|${safeTraps}|${safeAltars}|${stairsStatus}|${safeStairsLabel}`
       : 'no_telemetry';
     const nextSig = `${telemetrySig}||${themeSig}`;
     lastFloorTelemetryRef = telemetry;
@@ -1929,6 +1954,18 @@ export function mountHud(
         trapChip.title = `已探明区域内尚有 ${safeTraps} 处未触发可见机关`;
         chips.push(trapChip);
         summaryParts.push(`可见机关 ${safeTraps} 处`);
+      }
+
+      if (safeAltars > 0) {
+        const altarChip = createEl(
+          'span',
+          'nc-floor-chip nc-floor-chip--altar nc-num',
+          `血契${safeAltars}`,
+        );
+        altarChip.dataset.telemetryKind = 'altar';
+        altarChip.title = `已探明 ${safeAltars} 座未启血契古坛 · 踏入可献血换契`;
+        chips.push(altarChip);
+        summaryParts.push(`未启血契 ${safeAltars} 座`);
       }
 
       const stairsClass =
@@ -3624,7 +3661,10 @@ export function mountHud(
     seedPill.hidden = vm.seedLabel.trim().length === 0;
 
     const hasExploreBlockingModal =
-      vm.shrineOffer != null || vm.sanctuaryPrompt != null || vm.pendingVault != null;
+      vm.shrineOffer != null ||
+      vm.sanctuaryPrompt != null ||
+      vm.pendingVault != null ||
+      vm.altarOffer != null;
     if (hasExploreBlockingModal) {
       whisperBar.hidden = true;
       whisperBar.title = '';
@@ -3751,7 +3791,15 @@ export function mountHud(
             trapLegendItem.hidden = !hasTrap;
           }
         }
-        const visibleLegendCount = 6 + (hasVault ? 1 : 0) + (hasTrap ? 1 : 0);
+        const hasAltar = dungeonHasAltar(vm.dungeon);
+        if (hasAltar !== lastAltarLegendVisible) {
+          lastAltarLegendVisible = hasAltar;
+          if (altarLegendItem !== null) {
+            altarLegendItem.hidden = !hasAltar;
+          }
+        }
+        const visibleLegendCount =
+          6 + (hasVault ? 1 : 0) + (hasTrap ? 1 : 0) + (hasAltar ? 1 : 0);
         const isDenseLegend = visibleLegendCount > 6;
         if (isDenseLegend !== lastLegendDense) {
           lastLegendDense = isDenseLegend;
@@ -3892,6 +3940,7 @@ export function mountHud(
     lastPartyUnits = [];
     lastVaultLegendVisible = false;
     lastTrapLegendVisible = false;
+    lastAltarLegendVisible = false;
     lastLegendDense = false;
     lastPartySlotSigs.fill('');
     currentRelics = [];

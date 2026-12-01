@@ -413,6 +413,14 @@ describe('R10 deep quality audit fixes (5 verified bugs: 4x P1 + 1x P2)', () => 
       battle: {
         ...riggedBossBattle.battle!,
         enemies: [{ ...bossEnemy, hp: 1, shield: 0 }, zeroShieldSidekick],
+        ...(riggedBossBattle.battle!.bossState !== undefined
+          ? {
+              bossState: {
+                ...riggedBossBattle.battle!.bossState,
+                phase: riggedBossBattle.battle!.bossState.maxPhases,
+              },
+            }
+          : {}),
       },
     };
     const afterBossKo = step(

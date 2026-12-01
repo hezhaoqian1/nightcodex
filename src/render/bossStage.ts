@@ -1,6 +1,6 @@
 /**
  * Procedural Canvas2D Boss Stage Presentation for Nightcodex (夜谱).
- * Scoped strictly to Floor 3 boss `f3_abyss` (渊蚀守坛 · 渊蚀兽).
+ * Floor 3 bosses: `f3_abyss` (渊蚀守坛 · 渊蚀兽) & `f3_kiln` (古窑残主 · 窑烬兽).
  * `docs/ART.md` compliant: locked PALETTE tokens (zero `#000000`/`#FFFFFF`),
  * fonts >= 12px, zero animated `withAlpha()`, bounded `measureText` cache (`<= 128`),
  * `reducedMotion` & `reducedStimulus` safe, responsive at `1280×720` & `1024×640`.
@@ -21,7 +21,7 @@ export interface BossStageStatusView {
 export interface BossStageChargeView {
   readonly ultimateId: string; readonly ultimateName: string; readonly element: ElementId;
   readonly remainingTurns: number; readonly interruptLabel: string; readonly targetSummary: string;
-  readonly estimatedPower?: number;
+  readonly estimatedPower?: number; readonly pierceShield?: boolean;
 }
 export interface BossStageHudView {
   readonly archetypeId: BossArchetypeId; readonly bossName: string; readonly bossTitle: string;
@@ -49,7 +49,7 @@ export interface BossHudLayout {
 }
 export interface BossStageDirectorOptions { readonly reducedMotion?: boolean; readonly reducedStimulus?: boolean }
 
-// --- 2. Responsive Layout (`1280×720` & `1024×640`) & `f3_abyss` Catalog ---
+// --- 2. Responsive Layout (`1280×720` & `1024×640`) & Boss Presentation Catalog ---
 
 const PHASE_SEAL_SIZE = 38;
 const clamp = (v: number, min: number, max: number): number => (v < min ? min : v > max ? max : v);
@@ -79,6 +79,13 @@ export const BOSS_PRESENTATION_CATALOG = {
     phaseTitles: { 1: '渊潮凝盾', 2: '浊渊唤潮' } as Readonly<Record<1 | 2, string>>,
     ultimates: { abyss_deluge: '渊潮覆坛' } as Readonly<Record<string, string>>, defaultUltimate: '渊潮覆坛',
   },
+  f3_kiln: {
+    archetypeId: 'f3_kiln' as BossArchetypeId, floor: 3 as const, bossName: '窑烬兽', bossTitle: '古窑残主',
+    warningSummary: '半血转火 · 穿盾蓄力「窑烬焚坛」，依五行克制/虚弱/封能打断',
+    entranceSubtitleTag: '第 3 层 · 古窑残主', maxPhases: 2 as const, phaseThresholdsBp: [5000] as readonly number[],
+    phaseTitles: { 1: '古窑封土', 2: '开窑焚火' } as Readonly<Record<1 | 2, string>>,
+    ultimates: { kiln_inferno: '窑烬焚坛' } as Readonly<Record<string, string>>, defaultUltimate: '窑烬焚坛',
+  },
 } as const;
 
 const FALLBACK_ENTRY = {
@@ -98,7 +105,7 @@ export function formatInterruptInstruction(kinds: readonly BossInterruptKind[], 
   const weak = minWeakness !== undefined && Number.isFinite(minWeakness) ? Math.max(1, Math.floor(minWeakness)) : 2;
   const labels: Readonly<Record<BossInterruptKind, string>> = {
     shield_break: '击破护盾', counter_element: `${ELEMENT_LABELS[getCounterElement(currentElement)] ?? '水'}行命中`,
-    min_weakness: `虚弱≥${weak}`, charge_lock: '封能', clear_adds: '清空从兽',
+    min_weakness: `施弱至≥${weak}`, charge_lock: '施加封能', clear_adds: '清空从兽',
   };
   const clauses: string[] = [];
   for (let i = 0; i < kinds.length; i += 1) {
@@ -125,11 +132,15 @@ export function resolveBossUltimateDisplayName(ultimateId: string): string | und
 export function getBossPresentationMeta(
   archetypeId: BossArchetypeId | string, phase: 1 | 2 | 3, ultimateId?: string, currentElement?: ElementId,
 ): BossPresentationMeta {
-  const e = archetypeId === 'f3_abyss' ? BOSS_PRESENTATION_CATALOG.f3_abyss : FALLBACK_ENTRY;
+  const e = Object.prototype.hasOwnProperty.call(BOSS_PRESENTATION_CATALOG, archetypeId)
+    ? BOSS_PRESENTATION_CATALOG[archetypeId as keyof typeof BOSS_PRESENTATION_CATALOG]
+    : FALLBACK_ENTRY;
   const raw = Number.isFinite(phase) ? Math.floor(phase) : 1;
   const p: 1 | 2 | 3 = raw <= 1 ? 1 : raw >= e.maxPhases ? e.maxPhases : 2;
   const uId = trimStr(ultimateId);
-  const ultimateName = uId.length > 0 && Object.prototype.hasOwnProperty.call(e.ultimates, uId) ? (e.ultimates[uId] ?? e.defaultUltimate) : e.defaultUltimate;
+  const ultimateName = uId.length > 0
+    ? ((Object.prototype.hasOwnProperty.call(e.ultimates, uId) ? e.ultimates[uId] : resolveBossUltimateDisplayName(uId)) ?? e.defaultUltimate)
+    : e.defaultUltimate;
   return {
     archetypeId: e.archetypeId, floor: e.floor, bossName: e.bossName, bossTitle: e.bossTitle,
     warningSummary: e.warningSummary, entranceSubtitleTag: e.entranceSubtitleTag, phase: p, maxPhases: e.maxPhases,
@@ -414,6 +425,13 @@ function drawBossChargeStrip(ctx: CanvasRenderingContext2D, charge: BossStageCha
 
     const leftLimit = pillX - 8; let cx = sx + 14;
     if (cx + 18 <= leftLimit) { drawElementEmblem(ctx, charge.element, cx + 8, cy, 16); cx += 22; }
+    if (charge.pierceShield === true) {
+      const pW = measurePx(ctx, FONT_SANS_12_B, '穿盾', 12) + 12;
+      if (cx + pW + 64 <= leftLimit) {
+        drawPill(ctx, cx, cy - 9, pW, 18, PALETTE.dangerCoral, PALETTE.inkDeep, '穿盾', PALETTE.textOnAmber, FONT_SANS_12_B, false);
+        cx += pW + 6;
+      }
+    }
     const tW = strCache.tgtT.length > 0 ? measurePx(ctx, FONT_SANS_12_B, strCache.tgtT, 12) + 12 : 0;
     const cW = measurePx(ctx, FONT_SANS_13_B, strCache.chgL, 13);
     const showT = tW > 0 && cx + cW + 8 + tW <= leftLimit;
@@ -456,10 +474,10 @@ export function drawBossEntranceWarning(
   } finally { ctx.restore(); }
 }
 
-// --- 6. Ceremonial Director (`BossStageDirector`, 5 Live Ceremonies) ---
+// --- 6. Ceremonial Director (`BossStageDirector`, 6 Live Ceremonies) ---
 
 const SHARD_POOL_CAP = 24;
-const PHASE_MS = 900; const SUMMON_MS = 480; const INTERRUPT_MS = 680; const UNLEASH_MS = 760; const DEFEAT_MS = 1250;
+const PHASE_MS = 900; const ELEM_SHIFT_MS = 820; const SUMMON_MS = 480; const INTERRUPT_MS = 680; const UNLEASH_MS = 760; const DEFEAT_MS = 1250;
 interface Shard { active: boolean; ageMs: number; durMs: number; x: number; y: number; vx: number; vy: number; size: number; angle: number; spin: number; color: string }
 interface Slot { active: boolean; ageMs: number; durMs: number; delayMs?: number }
 
@@ -473,6 +491,7 @@ export class BossStageDirector {
   private readonly shakeOut = { x: 0, y: 0 };
 
   private readonly phase = { active: false, ageMs: 0, durMs: PHASE_MS, numeral: 'Ⅱ' as 'Ⅰ' | 'Ⅱ' | 'Ⅲ', sealBg: PALETTE.foeOchre as string, title: '', detail: '' };
+  private readonly elemShift = { active: false, ageMs: 0, durMs: ELEM_SHIFT_MS, fromElement: 'earth' as ElementId, toElement: 'fire' as ElementId, badge: '', x: BATTLE_STAGE_SLOTS.foeFront.x, y: BATTLE_STAGE_SLOTS.foeFront.y };
   private readonly summon = { active: false, ageMs: 0, durMs: SUMMON_MS, badge: '', x: BATTLE_STAGE_SLOTS.foeBackSlots[1].x, y: BATTLE_STAGE_SLOTS.foeBackSlots[1].y };
   private readonly interrupt = { active: false, ageMs: 0, durMs: INTERRUPT_MS, head: '', sub: '', x: BATTLE_STAGE_SLOTS.foeFront.x, y: BATTLE_STAGE_SLOTS.foeFront.y };
   private readonly unleash = { active: false, ageMs: 0, durMs: UNLEASH_MS, delayMs: 0, shakePending: false, shakeSeed: 0, element: 'water' as ElementId, head: '', sub: '' };
@@ -483,7 +502,7 @@ export class BossStageDirector {
     this.reducedMotion = options?.reducedMotion === true;
     this.reducedStimulus = options?.reducedStimulus === true;
     this.shards = Array.from({ length: SHARD_POOL_CAP }, () => ({ active: false, ageMs: 0, durMs: 1, x: 0, y: 0, vx: 0, vy: 0, size: 5, angle: 0, spin: 0, color: PALETTE.amberBright }));
-    this.slots = [this.phase, this.summon, this.interrupt, this.unleash, this.defeat];
+    this.slots = [this.phase, this.elemShift, this.summon, this.interrupt, this.unleash, this.defeat];
   }
 
   public setReducedMotion(reduced: boolean): void {
@@ -525,6 +544,23 @@ export class BossStageDirector {
       this.burst(hud.x + 9 + PHASE_SEAL_SIZE * 0.5, hud.y + hud.barHeight * 0.5, 6, PALETTE.amberBright, PALETTE.dangerCoral, seed, 95, 215, 520);
       this.burst(pos.x, pos.y, 8, PALETTE.dangerCoral, PALETTE.amberPrimary, (seed ^ 0x9e3779b9) >>> 0, 115, 245, 620);
       this.shake(5, 180, seed);
+    }
+  }
+
+  public triggerElementShift(p: { readonly fromElement: Element; readonly toElement: Element; readonly bossPos?: Point2D; readonly seed?: number }): void {
+    const pos = isFinitePt(p.bossPos) ? p.bossPos : BATTLE_STAGE_SLOTS.foeFront;
+    const fromLabel = ELEMENT_LABELS[p.fromElement] ?? '土';
+    const toLabel = ELEMENT_LABELS[p.toElement] ?? '火';
+    const counterLabel = getElementCounterLabel(p.toElement);
+    this.elemShift.active = true; this.elemShift.ageMs = 0; this.elemShift.durMs = ELEM_SHIFT_MS;
+    this.elemShift.fromElement = p.fromElement; this.elemShift.toElement = p.toElement;
+    this.elemShift.badge = `五行转相 · ${fromLabel}→${toLabel}（改${counterLabel}）`;
+    this.elemShift.x = pos.x; this.elemShift.y = pos.y;
+    if (!this.reducedMotion) {
+      const toColor = ELEMENT_COLORS[p.toElement] ?? PALETTE.amberPrimary;
+      const seed = p.seed !== undefined && Number.isFinite(p.seed) ? p.seed >>> 0 : hashVisualSeed(`el:${p.fromElement}:${p.toElement}`);
+      this.burst(pos.x, pos.y, 10, toColor, PALETTE.amberBright, seed, 105, 225, 560);
+      this.shake(4, 160, seed);
     }
   }
 
@@ -616,13 +652,16 @@ export class BossStageDirector {
     try {
       setDash(ctx, DASH_EMPTY);
       if (this.summon.active) this.drawSummon(ctx, width, height);
+      if (this.elemShift.active) this.drawElementShiftRings(ctx, width, height);
       if (!this.reducedMotion && this.activeShards > 0) this.drawShards(ctx);
       if (this.unleash.active) this.drawUnleash(ctx, width, height);
+      let interruptTopY: number | null = null;
       if (this.interrupt.active) {
         const s = this.interrupt; const t = clamp(s.ageMs / Math.max(1, s.durMs), 0, 1);
         const a = envelopeAlpha(s.ageMs, s.durMs, s.durMs * 0.16, s.durMs * 0.74);
         let cy = clampCenter(s.y - 118, 33, height);
         if (this.phase.active && Math.abs(cy - height * 0.48) < 92) cy = clampCenter(height * 0.48 - 96, 33, height);
+        interruptTopY = cy - 33;
         if (a > 0.02) this.drawCard(ctx, width, s.x, cy, this.reducedMotion ? 1 : t < 0.18 ? 1.12 - 0.12 * easeOutCubic(t / 0.18) : 1, a, 280, s.head, FONT_SERIF_22, 22, s.sub, PALETTE.jadeBright, PALETTE.jadeBright, AMBER_INNER, JADE_GLOW);
       }
       if (this.phase.active) {
@@ -631,6 +670,7 @@ export class BossStageDirector {
         const phaseCenterY = this.interrupt.active || this.unleash.active ? height * 0.49 : height * 0.43;
         if (a > 0.02) this.drawCard(ctx, width, width * 0.5, clampCenter(phaseCenterY, 39, height), sc, a, 340, s.title, FONT_SERIF_24, 24, s.detail, PALETTE.textPrimary, PALETTE.amberPrimary, AMBER_INNER, undefined, undefined, { numeral: s.numeral, bg: s.sealBg }, undefined, true);
       }
+      if (this.elemShift.active) this.drawElementShiftBadge(ctx, width, height, interruptTopY);
       if (this.defeat.active) {
         const s = this.defeat; const a = envelopeAlpha(s.ageMs, s.durMs, 220, 960);
         const acc = s.outcome === 'pacted' ? PALETTE.jadeBright : PALETTE.amberPrimary;
@@ -701,6 +741,97 @@ export class BossStageDirector {
         drawText(ctx, seal ? FONT_SANS_14_B : FONT_SANS_13_B, sub, tx, has3 ? 5 : (seal ? 20 : 15.5), subColor, 'center', 2.4, maxTW);
       }
       if (has3) { const rh = Math.min(maxTW * 0.45, 160); ctx.fillStyle = PALETTE.amberPrimary; ctx.fillRect(-rh, hasSub ? 17 : 6, rh * 2, 1); drawText(ctx, FONT_SANS_14_B, third.text, 0, hasSub ? 31 : 22, third.color, 'center', 2.6, maxTW); }
+    } finally { ctx.restore(); }
+  }
+
+  private resolveElementShiftAlpha(): number {
+    const s = this.elemShift;
+    return this.reducedMotion
+      ? (s.ageMs <= s.durMs * 0.8 ? 1 : envelopeAlpha(s.ageMs, s.durMs, 0, s.durMs * 0.8))
+      : envelopeAlpha(s.ageMs, s.durMs, 110, 620);
+  }
+
+  private drawElementShiftRings(ctx: CanvasRenderingContext2D, w: number, h: number): void {
+    const s = this.elemShift; const t = clamp(s.ageMs / Math.max(1, s.durMs), 0, 1);
+    const alpha = this.resolveElementShiftAlpha();
+    if (alpha <= 0.02 || this.reducedMotion) return;
+    const cx = clamp(s.x, 40, Math.max(40, w - 40)); const cy = clamp(s.y, 40, Math.max(40, h - 40));
+    const fromColor = ELEMENT_COLORS[s.fromElement] ?? PALETTE.amberPrimary;
+    const toColor = ELEMENT_COLORS[s.toElement] ?? PALETTE.amberBright;
+    ctx.save();
+    try {
+      if (this.reducedStimulus) {
+        ctx.globalAlpha = clamp(alpha * 0.45, 0, 1);
+        ctx.beginPath(); ctx.arc(cx, cy, 28 + 34 * easeOutCubic(t), 0, Math.PI * 2);
+        paint(ctx, null, toColor, 2);
+      } else {
+        if (t < 0.48) {
+          const ft = easeOutCubic(clamp(t / 0.48, 0, 1));
+          ctx.globalAlpha = clamp(alpha * (1 - ft * 0.55) * 0.78, 0, 1);
+          ctx.beginPath(); ctx.arc(cx, cy, 26 + 34 * ft, 0, Math.PI * 2);
+          paint(ctx, WAVE_FILLS[s.fromElement] ?? null, fromColor, 2.4);
+        }
+        const tt = easeOutCubic(clamp((t - 0.16) / 0.84, 0, 1));
+        if (tt > 0.01) {
+          const r = 24 + 52 * tt;
+          ctx.globalAlpha = clamp(alpha * 0.86, 0, 1);
+          ctx.beginPath(); ctx.arc(cx, cy, r, 0, Math.PI * 2);
+          paint(ctx, WAVE_FILLS[s.toElement] ?? null, toColor, 2.6);
+          setDash(ctx, DASH_SUMMON);
+          ctx.beginPath(); ctx.arc(cx, cy, r * 0.74, 0, Math.PI * 2);
+          paint(ctx, null, PALETTE.amberBright, 1.4);
+          setDash(ctx, DASH_EMPTY);
+        }
+      }
+    } finally { ctx.restore(); }
+  }
+
+  private drawElementShiftBadge(ctx: CanvasRenderingContext2D, w: number, h: number, interruptTopY: number | null): void {
+    const s = this.elemShift; const t = clamp(s.ageMs / Math.max(1, s.durMs), 0, 1);
+    const alpha = this.resolveElementShiftAlpha();
+    if (alpha <= 0.02) return;
+    const cx = clamp(s.x, 40, Math.max(40, w - 40)); const cy = clamp(s.y, 40, Math.max(40, h - 40));
+    const toColor = ELEMENT_COLORS[s.toElement] ?? PALETTE.amberBright;
+    ctx.save();
+    try {
+      ctx.globalAlpha = alpha;
+      const badgeH = 28; const emblemPad = 24;
+      const bw = clamp(measurePx(ctx, FONT_SANS_14_B, s.badge, 14) + 24 + emblemPad, 140, Math.max(140, w - VIEWPORT.safePadding * 2));
+      const bx = clamp(Math.round(cx - bw * 0.5), VIEWPORT.safePadding, Math.max(VIEWPORT.safePadding, w - VIEWPORT.safePadding - bw));
+      const floatY = this.reducedMotion ? 0 : -4 * easeOutCubic(t);
+      const hudLayout = resolveBossHudLayout(w);
+      const minSafeY = Math.max(VIEWPORT.safePadding, hudLayout.y + hudLayout.barHeight + 6);
+      const maxSafeY = Math.max(minSafeY, h - HUD_BANDS.bottomDockHeight - badgeH - 8);
+      let phaseTop = h;
+      let phaseBottom = 0;
+      if (this.phase.active) {
+        const phaseCenterY = this.interrupt.active || this.unleash.active ? h * 0.49 : h * 0.43;
+        const clampedPhaseCenter = clampCenter(phaseCenterY, 39, h);
+        phaseTop = clampedPhaseCenter - 39;
+        phaseBottom = clampedPhaseCenter + 39;
+      }
+      let by = Math.round(cy - 104 - badgeH * 0.5 + floatY);
+      if (this.phase.active && by + badgeH > phaseTop - 8) {
+        by = Math.round(phaseTop - 8 - badgeH);
+      }
+      if (interruptTopY !== null) {
+        const interruptBottomY = interruptTopY + 66;
+        if (by + badgeH > interruptTopY - 6 && by < interruptBottomY + 6) {
+          const aboveInt = Math.round(interruptTopY - 8 - badgeH);
+          const belowInt = Math.round(interruptBottomY + 8);
+          if (aboveInt >= minSafeY) {
+            by = aboveInt;
+          } else if (!this.phase.active || belowInt + badgeH <= phaseTop - 6) {
+            by = belowInt;
+          } else {
+            by = Math.round(phaseBottom + 10);
+          }
+        }
+      }
+      by = clamp(by, minSafeY, maxSafeY);
+      traceChamfer(ctx, bx, by, bw, badgeH, 4); paint(ctx, BANNER_BG, toColor, 1.6);
+      drawElementEmblem(ctx, s.toElement, bx + 15, by + badgeH * 0.5, 16);
+      drawText(ctx, FONT_SANS_14_B, s.badge, bx + emblemPad + (bw - emblemPad) * 0.5, by + badgeH * 0.5 + 0.5, PALETTE.amberBright, 'center', 2.4, Math.max(60, bw - emblemPad - 10));
     } finally { ctx.restore(); }
   }
 

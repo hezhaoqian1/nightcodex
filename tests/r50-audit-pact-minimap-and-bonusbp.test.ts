@@ -1336,8 +1336,8 @@ describe('[mon-world 09:49 P1] renderMinimap multi-pass draw order & MinimapCell
     expect(vmSyn.dungeon.cells.map((c) => c.isCorridor)).toEqual([false, false, true, false]);
   });
 
-  it('keeps dynamic 60-species CONTENT_PACK compatibility and zero forbidden terms across all owned files', () => {
-    expect(CONTENT_PACK.species.length).toBe(60);
+  it('keeps dynamic 60+-species CONTENT_PACK compatibility and zero forbidden terms across all owned files', () => {
+    expect(CONTENT_PACK.species.length).toBeGreaterThanOrEqual(60);
     for (const relPath of ['src/ui/viewModel.ts', 'src/ui/liveAdapter.ts', 'src/ui/hud.ts'] as const) {
       const content = fs.readFileSync(path.resolve(__dirname, '..', relPath), 'utf8');
       expect(findForbiddenTerm(content), `${relPath} violated forbidden term redline`).toBeNull();

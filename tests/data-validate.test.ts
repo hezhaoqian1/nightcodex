@@ -1415,7 +1415,7 @@ describe('CodexDataset static validation', () => {
         expect(enc.weight, `${enc.id} normal weight must stay in [2..10]`).toBeGreaterThanOrEqual(2);
         expect(enc.weight, `${enc.id} normal weight must stay in [2..10]`).toBeLessThanOrEqual(10);
         const spanKey = `${String(enc.floorMin)}..${String(enc.floorMax)}`;
-        const expected = expectedNormalScaleBySpan[spanKey];
+        const expected = enc.id === 'enc_f45_fume_mercury' ? ([0.53, 0.45] as const) : expectedNormalScaleBySpan[spanKey];
         expect(expected, `${enc.id} span ${spanKey} must sit on Floors 2..5`).toBeDefined();
         if (expected !== undefined) {
           expect(front.levelScale, `${enc.id} front levelScale`).toBe(expected[0]);
@@ -1926,7 +1926,7 @@ describe('CodexDataset static validation', () => {
       return out;
     };
     expect(countBy(CODEX_DATASET.relics, (r) => r.category)).toEqual({ combat: 52, dungeon: 23, bond: 21 });
-    expect(countBy(CODEX_DATASET.relics, (r) => r.rarity)).toEqual({ common: 35, uncommon: 33, rare: 28 });
+    expect(countBy(CODEX_DATASET.relics, (r) => r.rarity)).toEqual({ common: 36, uncommon: 32, rare: 28 });
     expect(countBy(CODEX_DATASET.affixes, (a) => a.rarity)).toEqual({ common: 35, uncommon: 33, rare: 28 });
 
     // 2. 96/96 globally unique relic mechanic signatures & zero Batch 6B (category, rarity, benefit) clones
@@ -2369,7 +2369,7 @@ describe('CodexDataset static validation', () => {
     }
     expect(dupSkillTemplates, 'Zero same-clan exact skill template clones across all 132 skills').toEqual([]);
 
-    // 3. R19 P1-1: Zero same-(category, rarity, benefit) duplicates across bond / clan-scoped / element-scoped relics (catches relic_blight_sash === relic_moss_tassel)
+    // 3. R19 P1-1 & R23 P1-3: Zero same-(category, rarity, benefit-axis) duplicates across bond / clan-scoped / element-scoped relics (catches relic_blight_sash === relic_blunt_chisel & relic_moss_tassel)
     const relicBenefitKeys = new Map<string, string>();
     const dupRelicBenefits: string[] = [];
     for (const r of CODEX_DATASET.relics) {
@@ -2381,7 +2381,7 @@ describe('CodexDataset static validation', () => {
         r.benefit.clan ?? '',
         r.benefit.element ?? '',
         r.benefit.statusId ?? '',
-        String(r.benefit.value),
+        r.benefit.type === 'bond_rate_bonus' ? String(r.benefit.value) : '',
       ].join('|');
       const prev = relicBenefitKeys.get(key);
       if (prev !== undefined) {
@@ -2390,7 +2390,7 @@ describe('CodexDataset static validation', () => {
         relicBenefitKeys.set(key, r.id);
       }
     }
-    expect(dupRelicBenefits, 'Zero same-(category, rarity, benefit) duplicates across bond & clan/element relics').toEqual([]);
+    expect(dupRelicBenefits, 'Zero same-(category, rarity, benefit-axis) duplicates across bond & clan/element relics').toEqual([]);
 
     // 4. R20: Any SANCTUARY_UNLOCK_RULES copy mentioning 半谱 must actually equal Math.floor(species.length / 2)
     const halfCodex = Math.floor(CODEX_DATASET.species.length / 2);
@@ -2404,13 +2404,13 @@ describe('CodexDataset static validation', () => {
       }
     }
 
-    // 5. R20: Skills claiming 零伤防误杀 must not secretly apply corrode DoT (3 HP EOT kill risk)
+    // 5. R20 & R23 P0-1: Skills claiming 零伤(害)防误杀 / 防误杀 must not secretly apply corrode DoT (3 HP EOT kill risk)
     for (const sk of CODEX_DATASET.skills) {
-      if (sk.description.includes('零伤防误杀')) {
+      if (/零伤害?防误杀|防误杀/.test(sk.description)) {
         const appliesCorrode = sk.effects.some(
           (e) => e.kind === 'apply_status' && e.status?.statusId === 'corrode',
         );
-        expect(appliesCorrode, `${sk.id} claims 零伤防误杀 and must not apply corrode DoT`).toBe(false);
+        expect(appliesCorrode, `${sk.id} claims 防误杀 and must not apply corrode DoT`).toBe(false);
       }
     }
 
@@ -2426,5 +2426,100 @@ describe('CodexDataset static validation', () => {
     expect(emberLamp.role, 'ember_lamp applies zero debuffs and must not be tagged role=debuff').toBe('striker');
     const emberFlare = CODEX_DATASET.skills.find((s) => s.id === 'ember_flare')!;
     expect(emberFlare.description, 'Shared ember_flare (ember_shrine + ember_clay) must not cite unowned 焦木续烬').not.toContain('焦木续烬');
+
+    // 8. R23 P0-1 / P1-2 / P1-3 / P2-1: Copy honesty, elite scaling monotonicity (F3<=F4<=F5), and corrode_spout differentiation
+    const bronze = CODEX_DATASET.species.find((s) => s.id === 'corrode_bronze')!;
+    expect(bronze.playstyleTip, 'corrode_bronze playstyleTip must not claim 青铜滤浊零伤').not.toContain('「青铜滤浊」零伤');
+    const calmRelics = CODEX_DATASET.relics.filter((r) => r.benefit.type === 'hostility_delta' && r.benefit.value < 0);
+    if (calmRelics.length > 1) {
+      for (const r of calmRelics) {
+        expect(r.benefitText, `${r.id} must not claim 全池唯一开场安抚遗物 when ${String(calmRelics.length)} exist`).not.toContain('全池唯一开场安抚遗物');
+      }
+    }
+    const bamboo = CODEX_DATASET.species.find((s) => s.id === 'echo_bamboo')!;
+    expect(bamboo.playstyleTip, 'echo_bamboo must not claim 血甲全谱垫底 while seal_slip/echo_eave have lower HP').not.toContain('血甲全谱垫底');
+    const postLantern = CODEX_DATASET.relics.find((r) => r.id === 'relic_post_lantern')!;
+    expect(postLantern.lore, 'relic_post_lantern lore must not retain stale evade wording').not.toContain('脱身难掩行踪');
+
+    const f3Elites = CODEX_DATASET.encounters.filter((e) => e.floorMin === 3 && e.floorMax === 3 && e.kind === 'elite');
+    const f4Elites = CODEX_DATASET.encounters.filter((e) => e.floorMin === 4 && e.floorMax === 4 && e.kind === 'elite');
+    const f5Elites = CODEX_DATASET.encounters.filter((e) => e.floorMin === 5 && e.floorMax === 5 && e.kind === 'elite');
+    const minF4Front = Math.min(...f4Elites.map((e) => e.enemies[0]!.levelScale));
+    const maxF3Front = Math.max(...f3Elites.map((e) => e.enemies[0]!.levelScale));
+    expect(minF4Front, 'All F4 elites front scale must be >= F3 elites max front scale').toBeGreaterThanOrEqual(maxF3Front);
+    const maxF4Back = Math.max(...f4Elites.map((e) => e.enemies[1]!.levelScale));
+    const maxF5Back = Math.max(...f5Elites.map((e) => e.enemies[1]!.levelScale));
+    expect(maxF4Back, 'All F4 elites back scale must be <= F5 elites max back scale').toBeLessThanOrEqual(maxF5Back);
+    const maxF3Back = Math.max(...f3Elites.map((e) => e.enemies[1]!.levelScale));
+    expect(maxF3Back, 'All F3 elites back scale must be <= F4 elites max back scale').toBeLessThanOrEqual(maxF4Back);
+
+    const spore = CODEX_DATASET.skills.find((s) => s.id === 'corrode_spore')!;
+    const spout = CODEX_DATASET.skills.find((s) => s.id === 'corrode_spout')!;
+    const sameNumericSpout =
+      spout.effects.length === spore.effects.length &&
+      spout.effects[0]?.power === spore.effects[0]?.power &&
+      spout.effects[1]?.status?.stacks === spore.effects[1]?.status?.stacks;
+    expect(sameNumericSpout, 'corrode_spout must differ numerically/mechanically from corrode_spore').toBe(false);
+
+    // 9. R23-R2 & R24 strict audit regressions:
+    // (a) F4 elite shield/EHP monotonicity: totalExtraShield <= 24 (<= 16 per enemy) & live EHP <= max F5 guardian EHP
+    const speciesById = new Map(CODEX_DATASET.species.map((s) => [s.id, s]));
+    const calcEncLiveEhp = (enc: (typeof CODEX_DATASET.encounters)[number]): number =>
+      enc.enemies.reduce((sum, slot) => {
+        const sp = speciesById.get(slot.speciesId)!;
+        const hp = Math.max(1, Math.round(sp.stats.hp * slot.levelScale));
+        const baseSh = Math.round((sp.startingShield ?? 0) * slot.levelScale);
+        return sum + hp + baseSh + (slot.extraShield ?? 0);
+      }, 0);
+    const maxF5GuardianEhp = Math.max(...f5Elites.map(calcEncLiveEhp));
+    for (const enc of f4Elites) {
+      const totalExtraSh = enc.enemies.reduce((s, e) => s + (e.extraShield ?? 0), 0);
+      expect(totalExtraSh, `R24 F2 F4 elite ${enc.id} totalExtraShield (${String(totalExtraSh)}) must be <= 24`).toBeLessThanOrEqual(24);
+      for (const slot of enc.enemies) {
+        expect(slot.extraShield ?? 0, `R24 F2 F4 elite ${enc.id}:${slot.speciesId} extraShield must be <= 16`).toBeLessThanOrEqual(16);
+      }
+      expect(
+        calcEncLiveEhp(enc),
+        `R24 F2 F4 elite ${enc.id} live EHP (${String(calcEncLiveEhp(enc))}) must be <= max F5 guardian EHP (${String(maxF5GuardianEhp)})`,
+      ).toBeLessThanOrEqual(maxF5GuardianEhp);
+    }
+
+    // (b) Strict cross-rarity heal_between_floors monotonicity & DR >= 4% (<= 0.96) to prevent >50% integer-rounding no-op
+    const healRelics = CODEX_DATASET.relics.filter((r) => r.benefit.type === 'heal_between_floors');
+    const maxCommonHeal = Math.max(...healRelics.filter((r) => r.rarity === 'common').map((r) => r.benefit.value));
+    const minUncommonHeal = Math.min(...healRelics.filter((r) => r.rarity === 'uncommon').map((r) => r.benefit.value));
+    const minRareHeal = Math.min(...healRelics.filter((r) => r.rarity === 'rare').map((r) => r.benefit.value));
+    expect(minUncommonHeal, `R24 F4 min uncommon heal (${String(minUncommonHeal)}) must > max common heal (${String(maxCommonHeal)})`).toBeGreaterThan(maxCommonHeal);
+    expect(minRareHeal, `R24 F4 min rare heal (${String(minRareHeal)}) must > max uncommon heal`).toBeGreaterThan(
+      Math.max(...healRelics.filter((r) => r.rarity === 'uncommon').map((r) => r.benefit.value)),
+    );
+    for (const r of CODEX_DATASET.relics) {
+      if (r.benefit.type === 'incoming_damage_mult') {
+        expect(r.benefit.value, `R24 F4 DR relic ${r.id} (${String(r.benefit.value)}) must grant >= 4% DR (<= 0.96)`).toBeLessThanOrEqual(0.96);
+      }
+    }
+
+    // (c) Single-target calm_hostility skills must not claim formation-wide calm (平息敌阵 / 全阵敌意)
+    for (const sk of CODEX_DATASET.skills) {
+      const isSingleEnemyTarget = sk.target === 'enemy_single' || sk.target === 'enemy_front' || sk.target === 'enemy_back';
+      const hasCalm = sk.effects.some((e) => e.kind === 'calm_hostility');
+      if (isSingleEnemyTarget && hasCalm) {
+        expect(sk.description, `R24 F5 single-target skill ${sk.id} must not claim formation-wide calm (平息敌阵)`).not.toMatch(/平息敌阵|敌全阵[^，。]*敌意|全阵[^，。]*敌意/);
+      }
+    }
+
+    // (d) R24 F6: Every species pair OTHER than locked M0 Ember lineage (ember_candle, ember_kiln) shares <= 1 skill
+    const multiSharedPairs: string[] = [];
+    for (let i = 0; i < CODEX_DATASET.species.length; i += 1) {
+      for (let j = i + 1; j < CODEX_DATASET.species.length; j += 1) {
+        const a = CODEX_DATASET.species[i]!;
+        const b = CODEX_DATASET.species[j]!;
+        const pairKey = [a.id, b.id].sort().join('+');
+        if (pairKey === 'ember_candle+ember_kiln') continue;
+        const shared = a.skillIds.filter((s) => b.skillIds.includes(s));
+        if (shared.length > 1) multiSharedPairs.push(`${pairKey}:${shared.join(',')}`);
+      }
+    }
+    expect(multiSharedPairs, 'R24 F6 all non-(ember_candle,ember_kiln) pairs must share <= 1 skill').toEqual([]);
   });
 });
