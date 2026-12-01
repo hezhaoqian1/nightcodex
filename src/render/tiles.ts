@@ -1657,65 +1657,73 @@ const CORRIDOR_DEPTH_STOPS: Readonly<Record<FloorNumber, CorridorDepthStops>> = 
 
 type DoorwayThresholdEdge = 'east' | 'west' | 'north' | 'south';
 
-interface DoorwayThresholdStyles {
+interface DoorwayThresholdStyleBase {
   readonly backing: string;
-  readonly mortar: string;
   readonly primary: string;
+}
+
+interface DoorwayThresholdStyleFull extends DoorwayThresholdStyleBase {
+  readonly mortar: string;
   readonly secondary: string;
+}
+
+interface DoorwayThresholdStyleMortar extends DoorwayThresholdStyleBase {
+  readonly mortar: string;
+}
+
+interface DoorwayThresholdStyleSecondary extends DoorwayThresholdStyleBase {
+  readonly secondary: string;
+}
+
+interface DoorwayThresholdStyleMap {
+  readonly 1: DoorwayThresholdStyleFull;
+  readonly 2: DoorwayThresholdStyleMortar;
+  readonly 3: DoorwayThresholdStyleFull;
+  readonly 4: DoorwayThresholdStyleSecondary;
+  readonly 5: DoorwayThresholdStyleSecondary;
 }
 
 const DOORWAY_THRESHOLD_MIN_TILE_SIZE = 16;
 const DOORWAY_THRESHOLD_EXPLORED_ALPHA = 0.62;
 
-function buildDoorwayThresholdStyles(floor: FloorNumber): DoorwayThresholdStyles {
-  const p = getFloorTheme(floor).palette;
-  switch (floor) {
-    case 1:
-      return Object.freeze({
-        backing: withAlpha(p.wallShadowInk, 0.65),
-        mortar: withAlpha(p.crackInk, 0.72),
-        primary: withAlpha(p.wallTrimSubtle, 0.58),
-        secondary: withAlpha(p.wallTrimStrong, 0.32),
-      });
-    case 2:
-      return Object.freeze({
-        backing: withAlpha(p.wallShadowInk, 0.62),
-        mortar: withAlpha(p.crackInk, 0.72),
-        primary: withAlpha(p.wallTrimStrong, 0.38),
-        secondary: withAlpha(p.wallTrimSubtle, 0.45),
-      });
-    case 3:
-      return Object.freeze({
-        backing: withAlpha(p.wallShadowInk, 0.65),
-        mortar: withAlpha(p.crackInk, 0.68),
-        primary: withAlpha(p.wallTrimStrong, 0.44),
-        secondary: withAlpha(p.lanternCoreMuted, 0.44),
-      });
-    case 4:
-      return Object.freeze({
-        backing: withAlpha(p.crackInk, 0.78),
-        mortar: withAlpha(p.crackInk, 0.78),
-        primary: withAlpha(p.wallTrimStrong, 0.42),
-        secondary: withAlpha(p.accentMid, 0.34),
-      });
-    case 5:
-      return Object.freeze({
-        backing: withAlpha(p.wallShadowInk, 0.65),
-        mortar: withAlpha(p.crackInk, 0.72),
-        primary: withAlpha(p.wallTrimStrong, 0.38),
-        secondary: withAlpha(p.accentBright, 0.3),
-      });
-  }
+function buildDoorwayThresholdStyleMap(): DoorwayThresholdStyleMap {
+  const p1 = getFloorTheme(1).palette;
+  const p2 = getFloorTheme(2).palette;
+  const p3 = getFloorTheme(3).palette;
+  const p4 = getFloorTheme(4).palette;
+  const p5 = getFloorTheme(5).palette;
+  return Object.freeze({
+    1: Object.freeze({
+      backing: withAlpha(p1.wallShadowInk, 0.65),
+      mortar: withAlpha(p1.crackInk, 0.72),
+      primary: withAlpha(p1.wallTrimStrong, 0.38),
+      secondary: withAlpha(p1.wallTrimSubtle, 0.52),
+    }),
+    2: Object.freeze({
+      backing: withAlpha(p2.wallShadowInk, 0.62),
+      mortar: withAlpha(p2.crackInk, 0.72),
+      primary: withAlpha(p2.wallTrimStrong, 0.38),
+    }),
+    3: Object.freeze({
+      backing: withAlpha(p3.wallShadowInk, 0.65),
+      mortar: withAlpha(p3.crackInk, 0.68),
+      primary: withAlpha(p3.wallTrimStrong, 0.44),
+      secondary: withAlpha(p3.lanternCoreMuted, 0.44),
+    }),
+    4: Object.freeze({
+      backing: withAlpha(p4.crackInk, 0.78),
+      primary: withAlpha(p4.wallTrimStrong, 0.42),
+      secondary: withAlpha(p4.accentMid, 0.34),
+    }),
+    5: Object.freeze({
+      backing: withAlpha(p5.wallShadowInk, 0.65),
+      primary: withAlpha(p5.wallTrimStrong, 0.38),
+      secondary: withAlpha(p5.accentBright, 0.3),
+    }),
+  });
 }
 
-const DOORWAY_THRESHOLD_STYLES: Readonly<Record<FloorNumber, DoorwayThresholdStyles>> =
-  Object.freeze({
-    1: buildDoorwayThresholdStyles(1),
-    2: buildDoorwayThresholdStyles(2),
-    3: buildDoorwayThresholdStyles(3),
-    4: buildDoorwayThresholdStyles(4),
-    5: buildDoorwayThresholdStyles(5),
-  });
+const DOORWAY_THRESHOLD_STYLES: DoorwayThresholdStyleMap = buildDoorwayThresholdStyleMap();
 
 function thresholdFillLocalRect(
   ctx: CanvasRenderingContext2D,
@@ -1813,7 +1821,6 @@ function drawDoorwayThresholdSill(
   edge: DoorwayThresholdEdge,
   isVisible: boolean,
 ): void {
-  const styles = DOORWAY_THRESHOLD_STYLES[floor];
   const inset = tileSize * 0.08;
   const u0 = inset;
   const u1 = tileSize - inset;
@@ -1836,6 +1843,7 @@ function drawDoorwayThresholdSill(
   }
 
   if (floor === 1) {
+    const styles = DOORWAY_THRESHOLD_STYLES[1];
     // 1F (courtyard): Chamfered stone sill bar + recessed crackInk mortar + 2 chamfered bolster end-notches.
     const chamfer = Math.min(depth * 0.42, tileSize * 0.045);
     ctx.fillStyle = styles.backing;
@@ -1878,6 +1886,7 @@ function drawDoorwayThresholdSill(
     thresholdLineTo(ctx, tx, ty, tileSize, edge, u1 - chamfer, depth - thinHalf);
     ctx.stroke();
   } else if (floor === 2) {
+    const styles = DOORWAY_THRESHOLD_STYLES[2];
     // 2F (cloister): Fractured stele-slab threshold bar split by centered transverse cleavage notch + silver-limestone lip.
     const uMid = tileSize * 0.5;
     const gapHalf = Math.max(1.0, tileSize * 0.036);
@@ -1914,6 +1923,7 @@ function drawDoorwayThresholdSill(
     thresholdLineTo(ctx, tx, ty, tileSize, edge, rightStart + thinHalf, depth - thinHalf);
     ctx.stroke();
   } else if (floor === 3) {
+    const styles = DOORWAY_THRESHOLD_STYLES[3];
     // 3F (seal_court): Ceremonial antique-bronze sill bar + rim + 3 crisp centered bronze stud rivets.
     ctx.fillStyle = styles.backing;
     thresholdFillLocalRect(ctx, tx, ty, tileSize, edge, u0, 0, span, depth);
@@ -1953,6 +1963,7 @@ function drawDoorwayThresholdSill(
     thresholdLineTo(ctx, tx, ty, tileSize, edge, uStud2 + studHalfLen, vMid);
     ctx.stroke();
   } else if (floor === 4) {
+    const styles = DOORWAY_THRESHOLD_STYLES[4];
     // 4F (aqueduct): Sluice drainage threshold grate (dark trough + 3 transverse iron curb bars + verdigris lip).
     ctx.fillStyle = styles.backing;
     thresholdFillLocalRect(ctx, tx, ty, tileSize, edge, u0, 0, span, depth);
@@ -1979,6 +1990,7 @@ function drawDoorwayThresholdSill(
     thresholdLineTo(ctx, tx, ty, tileSize, edge, u1 - thinHalf, thinHalf);
     ctx.stroke();
   } else {
+    const styles = DOORWAY_THRESHOLD_STYLES[5];
     // 5F (bell_gallery): Acoustic resonance threshold sill (twin curved chime notches + moonlit resonance hairline + end-pins).
     ctx.fillStyle = styles.backing;
     thresholdFillLocalRect(ctx, tx, ty, tileSize, edge, u0, 0, span, depth);

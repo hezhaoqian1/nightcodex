@@ -283,9 +283,41 @@ export function clearBattleStatuses(unit: CreatureInstance): CreatureInstance {
   return { ...unit, statuses: [], weakness: 0, shield: 0 };
 }
 
+function isWellFormedPartyMember(
+  m: CreatureInstance | null | undefined,
+): boolean {
+  return (
+    m != null &&
+    typeof m.hp === 'number' &&
+    Number.isFinite(m.hp) &&
+    typeof m.maxHp === 'number' &&
+    Number.isFinite(m.maxHp) &&
+    m.maxHp > 0 &&
+    typeof m.atk === 'number' &&
+    Number.isFinite(m.atk) &&
+    typeof m.def === 'number' &&
+    Number.isFinite(m.def) &&
+    typeof m.spd === 'number' &&
+    Number.isFinite(m.spd) &&
+    typeof m.shield === 'number' &&
+    Number.isFinite(m.shield) &&
+    typeof m.charge === 'number' &&
+    Number.isFinite(m.charge) &&
+    typeof m.maxCharge === 'number' &&
+    Number.isFinite(m.maxCharge) &&
+    m.maxCharge > 0 &&
+    typeof m.weakness === 'number' &&
+    Number.isFinite(m.weakness) &&
+    Array.isArray(m.skillIds) &&
+    Array.isArray(m.statuses) &&
+    Array.isArray(m.affixes)
+  );
+}
+
 /**
  * Compacts sparse/null-containing party arrays and repairs non-array creature lists
- * without allocating or altering indices when the party is already well-formed.
+ * or non-finite numeric stats without allocating or altering indices when the party
+ * is already well-formed.
  */
 export function compactSparseParty(
   members: readonly CreatureInstance[],
@@ -298,13 +330,7 @@ export function compactSparseParty(
 } {
   let needsRepair = false;
   for (let i = 0; i < members.length; i += 1) {
-    const m = members[i];
-    if (
-      m == null ||
-      !Array.isArray(m.skillIds) ||
-      !Array.isArray(m.statuses) ||
-      !Array.isArray(m.affixes)
-    ) {
+    if (!isWellFormedPartyMember(members[i])) {
       needsRepair = true;
       break;
     }
@@ -328,15 +354,37 @@ export function compactSparseParty(
       if (targetIndex !== undefined && i === targetIndex) {
         nextTarget = compacted.length;
       }
-      const repaired =
-        Array.isArray(m.skillIds) && Array.isArray(m.statuses) && Array.isArray(m.affixes)
-          ? m
-          : {
-              ...m,
-              skillIds: Array.isArray(m.skillIds) ? m.skillIds : [],
-              statuses: Array.isArray(m.statuses) ? m.statuses : [],
-              affixes: Array.isArray(m.affixes) ? m.affixes : [],
-            };
+      let repaired: CreatureInstance;
+      if (isWellFormedPartyMember(m)) {
+        repaired = m;
+      } else {
+        const safeMaxHp =
+          typeof m.maxHp === 'number' && Number.isFinite(m.maxHp) && m.maxHp > 0 ? m.maxHp : 1;
+        const safeHp =
+          typeof m.hp === 'number' && Number.isFinite(m.hp)
+            ? Math.min(safeMaxHp, Math.max(0, m.hp))
+            : 0;
+        const safeMaxCharge =
+          typeof m.maxCharge === 'number' && Number.isFinite(m.maxCharge) && m.maxCharge > 0
+            ? m.maxCharge
+            : 3;
+        repaired = {
+          ...m,
+          uid: typeof m.uid === 'string' ? m.uid : '',
+          hp: safeHp === 0 ? 0 : safeHp,
+          maxHp: safeMaxHp,
+          atk: typeof m.atk === 'number' && Number.isFinite(m.atk) ? m.atk : 1,
+          def: typeof m.def === 'number' && Number.isFinite(m.def) ? m.def : 0,
+          spd: typeof m.spd === 'number' && Number.isFinite(m.spd) ? m.spd : 1,
+          shield: typeof m.shield === 'number' && Number.isFinite(m.shield) ? m.shield : 0,
+          charge: typeof m.charge === 'number' && Number.isFinite(m.charge) ? m.charge : 0,
+          maxCharge: safeMaxCharge,
+          weakness: typeof m.weakness === 'number' && Number.isFinite(m.weakness) ? m.weakness : 0,
+          skillIds: Array.isArray(m.skillIds) ? m.skillIds : [],
+          statuses: Array.isArray(m.statuses) ? m.statuses : [],
+          affixes: Array.isArray(m.affixes) ? m.affixes : [],
+        };
+      }
       compacted.push(repaired);
     }
   }

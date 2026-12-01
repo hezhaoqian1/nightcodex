@@ -292,16 +292,16 @@ function isUnsafeRecordKey(key: string): boolean {
   return key === '__proto__' || key === 'constructor' || key === 'prototype';
 }
 
-function isAliveUnit(unit: CreatureInstance | undefined): unit is CreatureInstance {
-  return unit !== undefined && typeof unit.hp === 'number' && Number.isFinite(unit.hp) && unit.hp > 0;
+function isAliveUnit(unit: CreatureInstance | null | undefined): unit is CreatureInstance {
+  return unit != null && typeof unit.hp === 'number' && Number.isFinite(unit.hp) && unit.hp > 0;
 }
 
-function safePositiveHp(unit: CreatureInstance): number {
-  return clampInt(unit.hp, 0, MAX_SAFE_UNIT_HP, 0);
+function safePositiveHp(unit: CreatureInstance | null | undefined): number {
+  return unit == null ? 0 : clampInt(unit.hp, 0, MAX_SAFE_UNIT_HP, 0);
 }
 
-function safePositiveMaxHp(unit: CreatureInstance): number {
-  return clampInt(unit.maxHp, 0, MAX_SAFE_UNIT_HP, 0);
+function safePositiveMaxHp(unit: CreatureInstance | null | undefined): number {
+  return unit == null ? 0 : clampInt(unit.maxHp, 0, MAX_SAFE_UNIT_HP, 0);
 }
 
 function emitStatusOrWeaknessEvent(
@@ -467,7 +467,8 @@ export function computeRelicCombatProfile(
       : undefined;
   const activeAffixes = Array.isArray(activeMember?.affixes) ? activeMember.affixes : [];
   if (
-    activeMember !== undefined &&
+    activeMember != null &&
+    Number.isFinite(activeMember.hp) &&
     activeMember.hp > 0 &&
     activeAffixes.length > 0 &&
     content.affixes.length > 0
@@ -1223,6 +1224,9 @@ export function applyRelicPickupMaxHpMod(
   }
   let changed = false;
   const nextMembers = party.members.map((member) => {
+    if (member == null) {
+      return member;
+    }
     const safeMaxHp = Math.max(1, safePositiveMaxHp(member));
     const nextMaxHp = Math.max(
       1,
@@ -1416,7 +1420,7 @@ export function applyBattleStartRelicAndAffixHooks(params: {
     params.relicSynergyMode,
   );
   const hasAnyPartyAffix = params.party.members.some(
-    (m) => Array.isArray(m.affixes) && m.affixes.length > 0,
+    (m) => m != null && Array.isArray(m.affixes) && m.affixes.length > 0,
   );
   if (!profile.hasActiveEffects && !hasAnyPartyAffix) {
     return { party: params.party, enemies: params.enemies };

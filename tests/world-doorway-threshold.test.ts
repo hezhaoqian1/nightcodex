@@ -34,6 +34,8 @@ interface PaintOp {
   readonly exactMaxX: number;
   readonly exactMinY: number;
   readonly exactMaxY: number;
+  readonly drawnSpanY: number;
+  readonly subpathCount: number;
   readonly geometrySig: string;
 }
 
@@ -363,6 +365,8 @@ function createGeometrySpyCtx(): RecordingSpy {
         exactMaxX: pathMaxX,
         exactMinY: pathMinY,
         exactMaxY: pathMaxY,
+        drawnSpanY: 0,
+        subpathCount: pathSubpaths.length,
         geometrySig: `fill:${pathTokens.join(';')}`,
       });
     },
@@ -374,6 +378,24 @@ function createGeometrySpyCtx(): RecordingSpy {
       const s = formatStyle(strokeStyle);
       styles.push(s);
       const exact = computeExactStrokeBounds();
+      let drawnSpanY = 0;
+      for (const sp of pathSubpaths) {
+        const pts = sp.pts;
+        for (let i = 1; i < pts.length; i += 1) {
+          const prev = pts[i - 1];
+          const cur = pts[i];
+          if (prev !== undefined && cur !== undefined) {
+            drawnSpanY += Math.abs(cur.y - prev.y);
+          }
+        }
+        if (sp.closed && pts.length >= 2) {
+          const first = pts[0];
+          const last = pts[pts.length - 1];
+          if (first !== undefined && last !== undefined) {
+            drawnSpanY += Math.abs(first.y - last.y);
+          }
+        }
+      }
       paints.push({
         op: 'stroke',
         style: s,
@@ -385,6 +407,8 @@ function createGeometrySpyCtx(): RecordingSpy {
         exactMaxX: exact.maxX,
         exactMinY: exact.minY,
         exactMaxY: exact.maxY,
+        drawnSpanY,
+        subpathCount: pathSubpaths.length,
         geometrySig: `stroke(lw=${lineWidth.toFixed(2)}):${pathTokens.join(';')}`,
       });
     },
@@ -407,6 +431,8 @@ function createGeometrySpyCtx(): RecordingSpy {
         exactMaxX: Math.max(wx0, wx1),
         exactMinY: Math.min(wy0, wy1),
         exactMaxY: Math.max(wy0, wy1),
+        drawnSpanY: 0,
+        subpathCount: 1,
         geometrySig: `fillRect(${wx0.toFixed(2)},${wy0.toFixed(2)},${(w * sx).toFixed(2)},${(h * sy).toFixed(2)})`,
       });
     },
@@ -429,6 +455,8 @@ function createGeometrySpyCtx(): RecordingSpy {
         exactMaxX: Math.max(wx0, wx1) + half,
         exactMinY: Math.min(wy0, wy1) - half,
         exactMaxY: Math.max(wy0, wy1) + half,
+        drawnSpanY: Math.abs(wy1 - wy0) * 2,
+        subpathCount: 1,
         geometrySig: `strokeRect(${wx0.toFixed(2)},${wy0.toFixed(2)},${(w * sx).toFixed(2)},${(h * sy).toFixed(2)})`,
       });
     },
@@ -977,6 +1005,113 @@ describe('Criterion 2: 5 distinct floor sill styles, restrained luminance & stri
 
     expect(styleSigs.size, 'All 5 floors must have mutually distinct threshold color/op signatures').toBe(5);
     expect(geomSigs.size, 'All 5 floors must have mutually distinct pure-geometry threshold signatures').toBe(5);
+  });
+
+  it('[Audit bf14edab P2 #1] keeps explored-fog primary doorway sill strokes legible (CR >= 1.28:1) yet well below solid wall rims (< 4.5:1) across ALL 5 floors', () => {
+    const exploredGrid = buildGridFromAscii(
+      [
+        '######',
+        '###..#',
+        '#cc..#',
+        '###..#',
+        '######',
+      ],
+      { fogOverride: (x, y) => (x === 2 && y === 2 ? 'explored' : 'visible') },
+    );
+
+    const mixHex = (fgHex: string, bgHex: string, alpha: number): string => {
+      const f = hexToRgb(fgHex);
+      const b = hexToRgb(bgHex);
+      const r = Math.round(f.r * alpha + b.r * (1 - alpha));
+      const g = Math.round(f.g * alpha + b.g * (1 - alpha));
+      const bl = Math.round(f.b * alpha + b.b * (1 - alpha));
+      return `#${r.toString(16).padStart(2, '0')}${g.toString(16).padStart(2, '0')}${bl.toString(16).padStart(2, '0')}`;
+    };
+
+    const scaleColorAlpha = (style: string, mul: number): string => {
+      const m = style.match(/^rgba\(\s*(\d+),\s*(\d+),\s*(\d+),\s*([\d.]+)\s*\)$/);
+      if (m !== null) {
+        const a = Number(m[4]) * mul;
+        return `rgba(${m[1]},${m[2]},${m[3]},${a.toFixed(4)})`;
+      }
+      const rgb = hexToRgb(style);
+      return `rgba(${rgb.r},${rgb.g},${rgb.b},${mul.toFixed(4)})`;
+    };
+
+    const matchesHexRgb = (style: string, targetHex: string): boolean => {
+      const target = hexToRgb(targetHex);
+      const m = style.match(/^rgba\(\s*(\d+),\s*(\d+),\s*(\d+),\s*([\d.]+)\s*\)$/);
+      if (m !== null) {
+        return Number(m[1]) === target.r && Number(m[2]) === target.g && Number(m[3]) === target.b;
+      }
+      if (style.startsWith('#')) {
+        const rgb = hexToRgb(style);
+        return rgb.r === target.r && rgb.g === target.g && rgb.b === target.b;
+      }
+      return false;
+    };
+
+    for (const floor of ALL_FLOORS) {
+      const palette = FLOOR_THEMES[floor].palette;
+      const exploredFloorHex = mixHex(palette.abyssBg, palette.floorBase, 0.5);
+      const exploredFloorLum = relativeLuminance(exploredFloorHex);
+      const visibleFloorLum = relativeLuminance(palette.floorBase);
+
+      // 1. Explored-fog primary structural sill stroke legibility (every primary wallTrimStrong stroke >= 1.28:1).
+      const { thresholdPaints: expPaints } = extractSingleCellThresholdPaints(exploredGrid, 2, 2, {
+        floor,
+        tileSize: 48,
+      });
+      const expStrokes = expPaints.filter((p) => p.op === 'stroke');
+      expect(expStrokes.length, `${floor}F explored sill must emit stroke paints`).toBeGreaterThanOrEqual(2);
+
+      const primaryExpStrokes = expStrokes.filter((sp) => matchesHexRgb(sp.style, palette.wallTrimStrong));
+      expect(
+        primaryExpStrokes.length,
+        `${floor}F explored sill must paint primary structural strokes using wallTrimStrong`,
+      ).toBeGreaterThanOrEqual(1);
+
+      if (floor === 4) {
+        // 4F sluice grate uses 5 transverse iron bars spanning >= 24px across the doorway mouth.
+        const hasFullGrate = primaryExpStrokes.some(
+          (sp) => sp.exactMaxY - sp.exactMinY >= 24 && sp.subpathCount >= 5,
+        );
+        expect(hasFullGrate, '4F primary sill stroke must span >= 24px with >= 5 transverse grate bars').toBe(true);
+      } else {
+        // 1F, 2F, 3F, 5F must paint wallTrimStrong onto a continuous main sill bar (actual drawn Y-span >= 24px),
+        // strictly distinguishing main bars (34.5–39.3px) from short bolster ticks (3.2px), studs (7.2px) & end-pins (0px).
+        const hasMainBar = primaryExpStrokes.some((sp) => sp.drawnSpanY >= 24);
+        expect(
+          hasMainBar,
+          `${floor}F primary wallTrimStrong stroke must have actual drawn longitudinal span >= 24px`,
+        ).toBe(true);
+      }
+
+      for (const sp of primaryExpStrokes) {
+        const expStrokeLum = compositeRgbaOverHexLuminance(scaleColorAlpha(sp.style, sp.alpha), exploredFloorHex);
+        const expCr = (expStrokeLum + 0.05) / (exploredFloorLum + 0.05);
+        expect(
+          expCr,
+          `${floor}F explored primary sill stroke (${sp.style} @alpha=${sp.alpha}) CR=${expCr.toFixed(2)}:1 must be >= 1.28:1`,
+        ).toBeGreaterThanOrEqual(1.28);
+      }
+
+      // 2. Real visible-tile restraint (< 4.5:1 across ALL visible strokes so sills never read as solid wall rims).
+      const { thresholdPaints: visPaints } = extractSingleCellThresholdPaints(EAST_MOUTH_GRID, 2, 2, {
+        floor,
+        tileSize: 48,
+      });
+      const visStrokes = visPaints.filter((p) => p.op === 'stroke');
+      expect(visStrokes.length, `${floor}F visible sill must emit stroke paints`).toBeGreaterThanOrEqual(2);
+      for (const sp of visStrokes) {
+        const visStrokeLum = compositeRgbaOverHexLuminance(scaleColorAlpha(sp.style, sp.alpha), palette.floorBase);
+        const visCr = (Math.max(visStrokeLum, visibleFloorLum) + 0.05) / (Math.min(visStrokeLum, visibleFloorLum) + 0.05);
+        expect(
+          visCr,
+          `${floor}F visible sill stroke (${sp.style} @alpha=${sp.alpha}) CR=${visCr.toFixed(2)}:1 must stay < 4.5:1`,
+        ).toBeLessThan(4.5);
+      }
+    }
   });
 
   it('bounds EVERY painted stroke/fill strictly inside [tx,tx+tileSize]x[ty,ty+tileSize] and the [0,0.13*tileSize] mouth strip across all 5 floors, sizes [16..64], 4 edges, visible/explored alpha 0.62 & polluted context', () => {
