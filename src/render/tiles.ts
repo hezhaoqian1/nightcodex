@@ -1099,16 +1099,17 @@ function drawWallRoomSeal(
     }
   }
 
-  // Unrevealed cracked secret wall: radial masonry fracture fissures etched cleanly into the raised wall cap.
+  // Unrevealed cracked secret wall: widened dark masonry fracture cleft + luminous jade bevel glint
+  // etched cleanly into the raised wall cap (strictly inside y <= 0.50*size, clearing sconce & cliff).
   if (tile.marker === 'secret') {
-    const bevelOff = 0.6 * scale;
-    ctx.strokeStyle = withAlpha(theme.palette.wallTrimStrong, 0.36);
-    ctx.lineWidth = Math.max(0.6, 0.9 * scale);
-    traceWallSecretFissures(ctx, x, y, size, 0, bevelOff);
-
-    ctx.strokeStyle = withAlpha(theme.palette.crackInk, 0.86);
-    ctx.lineWidth = Math.max(0.75, 1.15 * scale);
+    ctx.strokeStyle = withAlpha(theme.palette.crackInk, 0.94);
+    ctx.lineWidth = Math.max(1.1, 1.65 * scale);
     traceWallSecretFissures(ctx, x, y, size, 0, 0);
+
+    const glintOffY = -0.45 * scale;
+    ctx.strokeStyle = withAlpha(PALETTE.jadeBright, isVisible ? 0.78 : 0.62);
+    ctx.lineWidth = Math.max(0.7, 0.95 * scale);
+    traceWallSecretFissures(ctx, x, y, size, 0, glintOffY);
   }
 
   // Deep recessed circular dark socket set into the raised stone cap for >= AA emblem contrast across 1F–5F.
@@ -1198,9 +1199,16 @@ function drawWallRoomSeal(
     }
   }
 
-  // Centered shared room emblem fitted cleanly inside the wall coping bezel.
-  SCRATCH_ROOM_MARKER_OPTS.lineWidth = Math.max(1.0, 1.4 * scale);
-  drawRoomMarker(ctx, tile.marker, cx, cy, r * 1.48, SCRATCH_ROOM_MARKER_OPTS);
+  // Centered shared room emblem fitted strictly inside the circular bezel inlay ring.
+  // When rawEmblemSize < 12, emblems.ts enables compact expanded coordinates (~1.01*r); tighten
+  // diameter & stroke so every marker (including square 'vault' & 'secret') clears inlayR at 20..38px.
+  const rawEmblemSize = r * 1.48;
+  const isCompactWallEmblem = rawEmblemSize < 12;
+  const emblemSize = isCompactWallEmblem ? r * 1.1 : rawEmblemSize;
+  SCRATCH_ROOM_MARKER_OPTS.lineWidth = isCompactWallEmblem
+    ? Math.max(0.85, 1.4 * scale)
+    : Math.max(1.0, 1.4 * scale);
+  drawRoomMarker(ctx, tile.marker, cx, cy, emblemSize, SCRATCH_ROOM_MARKER_OPTS);
   ctx.restore();
 }
 
@@ -1647,6 +1655,420 @@ const CORRIDOR_DEPTH_STOPS: Readonly<Record<FloorNumber, CorridorDepthStops>> = 
   5: buildCorridorDepthStops(5),
 });
 
+type DoorwayThresholdEdge = 'east' | 'west' | 'north' | 'south';
+
+interface DoorwayThresholdStyles {
+  readonly backing: string;
+  readonly mortar: string;
+  readonly primary: string;
+  readonly secondary: string;
+}
+
+const DOORWAY_THRESHOLD_MIN_TILE_SIZE = 16;
+const DOORWAY_THRESHOLD_EXPLORED_ALPHA = 0.62;
+
+function buildDoorwayThresholdStyles(floor: FloorNumber): DoorwayThresholdStyles {
+  const p = getFloorTheme(floor).palette;
+  switch (floor) {
+    case 1:
+      return Object.freeze({
+        backing: withAlpha(p.wallShadowInk, 0.65),
+        mortar: withAlpha(p.crackInk, 0.72),
+        primary: withAlpha(p.wallTrimSubtle, 0.58),
+        secondary: withAlpha(p.wallTrimStrong, 0.32),
+      });
+    case 2:
+      return Object.freeze({
+        backing: withAlpha(p.wallShadowInk, 0.62),
+        mortar: withAlpha(p.crackInk, 0.72),
+        primary: withAlpha(p.wallTrimStrong, 0.38),
+        secondary: withAlpha(p.wallTrimSubtle, 0.45),
+      });
+    case 3:
+      return Object.freeze({
+        backing: withAlpha(p.wallShadowInk, 0.65),
+        mortar: withAlpha(p.crackInk, 0.68),
+        primary: withAlpha(p.wallTrimStrong, 0.44),
+        secondary: withAlpha(p.lanternCoreMuted, 0.44),
+      });
+    case 4:
+      return Object.freeze({
+        backing: withAlpha(p.crackInk, 0.78),
+        mortar: withAlpha(p.crackInk, 0.78),
+        primary: withAlpha(p.wallTrimStrong, 0.42),
+        secondary: withAlpha(p.accentMid, 0.34),
+      });
+    case 5:
+      return Object.freeze({
+        backing: withAlpha(p.wallShadowInk, 0.65),
+        mortar: withAlpha(p.crackInk, 0.72),
+        primary: withAlpha(p.wallTrimStrong, 0.38),
+        secondary: withAlpha(p.accentBright, 0.3),
+      });
+  }
+}
+
+const DOORWAY_THRESHOLD_STYLES: Readonly<Record<FloorNumber, DoorwayThresholdStyles>> =
+  Object.freeze({
+    1: buildDoorwayThresholdStyles(1),
+    2: buildDoorwayThresholdStyles(2),
+    3: buildDoorwayThresholdStyles(3),
+    4: buildDoorwayThresholdStyles(4),
+    5: buildDoorwayThresholdStyles(5),
+  });
+
+function thresholdFillLocalRect(
+  ctx: CanvasRenderingContext2D,
+  tx: number,
+  ty: number,
+  tileSize: number,
+  edge: DoorwayThresholdEdge,
+  u0: number,
+  v0: number,
+  uSpan: number,
+  vSpan: number,
+): void {
+  if (uSpan <= 0 || vSpan <= 0) {
+    return;
+  }
+  if (edge === 'east') {
+    ctx.fillRect(tx + tileSize - (v0 + vSpan), ty + u0, vSpan, uSpan);
+  } else if (edge === 'west') {
+    ctx.fillRect(tx + v0, ty + u0, vSpan, uSpan);
+  } else if (edge === 'north') {
+    ctx.fillRect(tx + u0, ty + v0, uSpan, vSpan);
+  } else {
+    ctx.fillRect(tx + u0, ty + tileSize - (v0 + vSpan), uSpan, vSpan);
+  }
+}
+
+function thresholdMoveTo(
+  ctx: CanvasRenderingContext2D,
+  tx: number,
+  ty: number,
+  tileSize: number,
+  edge: DoorwayThresholdEdge,
+  u: number,
+  v: number,
+): void {
+  if (edge === 'east') {
+    ctx.moveTo(tx + tileSize - v, ty + u);
+  } else if (edge === 'west') {
+    ctx.moveTo(tx + v, ty + u);
+  } else if (edge === 'north') {
+    ctx.moveTo(tx + u, ty + v);
+  } else {
+    ctx.moveTo(tx + u, ty + tileSize - v);
+  }
+}
+
+function thresholdLineTo(
+  ctx: CanvasRenderingContext2D,
+  tx: number,
+  ty: number,
+  tileSize: number,
+  edge: DoorwayThresholdEdge,
+  u: number,
+  v: number,
+): void {
+  if (edge === 'east') {
+    ctx.lineTo(tx + tileSize - v, ty + u);
+  } else if (edge === 'west') {
+    ctx.lineTo(tx + v, ty + u);
+  } else if (edge === 'north') {
+    ctx.lineTo(tx + u, ty + v);
+  } else {
+    ctx.lineTo(tx + u, ty + tileSize - v);
+  }
+}
+
+function thresholdQuadCurveTo(
+  ctx: CanvasRenderingContext2D,
+  tx: number,
+  ty: number,
+  tileSize: number,
+  edge: DoorwayThresholdEdge,
+  cu: number,
+  cv: number,
+  u: number,
+  v: number,
+): void {
+  if (edge === 'east') {
+    ctx.quadraticCurveTo(tx + tileSize - cv, ty + cu, tx + tileSize - v, ty + u);
+  } else if (edge === 'west') {
+    ctx.quadraticCurveTo(tx + cv, ty + cu, tx + v, ty + u);
+  } else if (edge === 'north') {
+    ctx.quadraticCurveTo(tx + cu, ty + cv, tx + u, ty + v);
+  } else {
+    ctx.quadraticCurveTo(tx + cu, ty + tileSize - cv, tx + u, ty + tileSize - v);
+  }
+}
+
+function drawDoorwayThresholdSill(
+  ctx: CanvasRenderingContext2D,
+  floor: FloorNumber,
+  tx: number,
+  ty: number,
+  tileSize: number,
+  edge: DoorwayThresholdEdge,
+  isVisible: boolean,
+): void {
+  const styles = DOORWAY_THRESHOLD_STYLES[floor];
+  const inset = tileSize * 0.08;
+  const u0 = inset;
+  const u1 = tileSize - inset;
+  const span = u1 - u0;
+  const depth = tileSize * 0.13;
+  const thinLw = Math.max(0.75, Math.min(1.35, tileSize * 0.024));
+  const thinHalf = thinLw * 0.5;
+  const medLw = Math.max(0.9, Math.min(1.8, tileSize * 0.032));
+  const medHalf = medLw * 0.5;
+
+  ctx.save();
+  ctx.lineCap = 'butt';
+  ctx.lineJoin = 'miter';
+  if (!isVisible) {
+    const baseAlpha =
+      typeof ctx.globalAlpha === 'number' && Number.isFinite(ctx.globalAlpha)
+        ? ctx.globalAlpha
+        : 1;
+    ctx.globalAlpha = baseAlpha * DOORWAY_THRESHOLD_EXPLORED_ALPHA;
+  }
+
+  if (floor === 1) {
+    // 1F (courtyard): Chamfered stone sill bar + recessed crackInk mortar + 2 chamfered bolster end-notches.
+    const chamfer = Math.min(depth * 0.42, tileSize * 0.045);
+    ctx.fillStyle = styles.backing;
+    ctx.beginPath();
+    thresholdMoveTo(ctx, tx, ty, tileSize, edge, u0, 0);
+    thresholdLineTo(ctx, tx, ty, tileSize, edge, u1, 0);
+    thresholdLineTo(ctx, tx, ty, tileSize, edge, u1, depth - chamfer);
+    thresholdLineTo(ctx, tx, ty, tileSize, edge, u1 - chamfer, depth);
+    thresholdLineTo(ctx, tx, ty, tileSize, edge, u0 + chamfer, depth);
+    thresholdLineTo(ctx, tx, ty, tileSize, edge, u0, depth - chamfer);
+    ctx.closePath();
+    ctx.fill();
+
+    ctx.strokeStyle = styles.mortar;
+    ctx.lineWidth = thinLw;
+    ctx.beginPath();
+    thresholdMoveTo(ctx, tx, ty, tileSize, edge, u0 + chamfer, depth - thinHalf);
+    thresholdLineTo(ctx, tx, ty, tileSize, edge, u1 - chamfer, depth - thinHalf);
+    ctx.stroke();
+
+    const topInset = Math.max(thinHalf, chamfer * 0.5);
+    ctx.strokeStyle = styles.primary;
+    ctx.lineWidth = thinLw;
+    ctx.beginPath();
+    thresholdMoveTo(ctx, tx, ty, tileSize, edge, u0 + topInset, thinHalf);
+    thresholdLineTo(ctx, tx, ty, tileSize, edge, u1 - topInset, thinHalf);
+    ctx.stroke();
+
+    const chamferStartV = Math.max(thinHalf, depth - chamfer);
+    ctx.strokeStyle = styles.secondary;
+    ctx.lineWidth = thinLw;
+    ctx.beginPath();
+    thresholdMoveTo(ctx, tx, ty, tileSize, edge, u0 + thinHalf, chamferStartV);
+    thresholdLineTo(ctx, tx, ty, tileSize, edge, u0 + chamfer, depth - thinHalf);
+    thresholdMoveTo(ctx, tx, ty, tileSize, edge, u0 + chamfer, thinHalf);
+    thresholdLineTo(ctx, tx, ty, tileSize, edge, u0 + chamfer, depth - thinHalf);
+    thresholdMoveTo(ctx, tx, ty, tileSize, edge, u1 - thinHalf, chamferStartV);
+    thresholdLineTo(ctx, tx, ty, tileSize, edge, u1 - chamfer, depth - thinHalf);
+    thresholdMoveTo(ctx, tx, ty, tileSize, edge, u1 - chamfer, thinHalf);
+    thresholdLineTo(ctx, tx, ty, tileSize, edge, u1 - chamfer, depth - thinHalf);
+    ctx.stroke();
+  } else if (floor === 2) {
+    // 2F (cloister): Fractured stele-slab threshold bar split by centered transverse cleavage notch + silver-limestone lip.
+    const uMid = tileSize * 0.5;
+    const gapHalf = Math.max(1.0, tileSize * 0.036);
+    const leftEnd = uMid - gapHalf;
+    const rightStart = uMid + gapHalf;
+
+    ctx.fillStyle = styles.backing;
+    thresholdFillLocalRect(ctx, tx, ty, tileSize, edge, u0, 0, leftEnd - u0, depth);
+    thresholdFillLocalRect(ctx, tx, ty, tileSize, edge, rightStart, 0, u1 - rightStart, depth);
+
+    ctx.strokeStyle = styles.mortar;
+    ctx.lineWidth = thinLw;
+    ctx.beginPath();
+    thresholdMoveTo(ctx, tx, ty, tileSize, edge, uMid - gapHalf * 0.35, thinHalf);
+    thresholdLineTo(ctx, tx, ty, tileSize, edge, uMid + gapHalf * 0.3, depth * 0.52);
+    thresholdMoveTo(ctx, tx, ty, tileSize, edge, uMid + gapHalf * 0.3, depth * 0.52);
+    thresholdLineTo(ctx, tx, ty, tileSize, edge, uMid - gapHalf * 0.2, depth - thinHalf);
+    thresholdMoveTo(ctx, tx, ty, tileSize, edge, u0 + thinHalf, depth - thinHalf);
+    thresholdLineTo(ctx, tx, ty, tileSize, edge, leftEnd - thinHalf, depth - thinHalf);
+    thresholdMoveTo(ctx, tx, ty, tileSize, edge, rightStart + thinHalf, depth - thinHalf);
+    thresholdLineTo(ctx, tx, ty, tileSize, edge, u1 - thinHalf, depth - thinHalf);
+    ctx.stroke();
+
+    ctx.strokeStyle = styles.primary;
+    ctx.lineWidth = thinLw;
+    ctx.beginPath();
+    thresholdMoveTo(ctx, tx, ty, tileSize, edge, u0 + thinHalf, thinHalf);
+    thresholdLineTo(ctx, tx, ty, tileSize, edge, leftEnd - thinHalf, thinHalf);
+    thresholdMoveTo(ctx, tx, ty, tileSize, edge, rightStart + thinHalf, thinHalf);
+    thresholdLineTo(ctx, tx, ty, tileSize, edge, u1 - thinHalf, thinHalf);
+    thresholdMoveTo(ctx, tx, ty, tileSize, edge, leftEnd - thinHalf, thinHalf);
+    thresholdLineTo(ctx, tx, ty, tileSize, edge, leftEnd - thinHalf, depth - thinHalf);
+    thresholdMoveTo(ctx, tx, ty, tileSize, edge, rightStart + thinHalf, thinHalf);
+    thresholdLineTo(ctx, tx, ty, tileSize, edge, rightStart + thinHalf, depth - thinHalf);
+    ctx.stroke();
+  } else if (floor === 3) {
+    // 3F (seal_court): Ceremonial antique-bronze sill bar + rim + 3 crisp centered bronze stud rivets.
+    ctx.fillStyle = styles.backing;
+    thresholdFillLocalRect(ctx, tx, ty, tileSize, edge, u0, 0, span, depth);
+
+    ctx.strokeStyle = styles.mortar;
+    ctx.lineWidth = thinLw;
+    ctx.beginPath();
+    thresholdMoveTo(ctx, tx, ty, tileSize, edge, u0 + thinHalf, depth - thinHalf);
+    thresholdLineTo(ctx, tx, ty, tileSize, edge, u1 - thinHalf, depth - thinHalf);
+    ctx.stroke();
+
+    ctx.strokeStyle = styles.primary;
+    ctx.lineWidth = thinLw;
+    ctx.beginPath();
+    thresholdMoveTo(ctx, tx, ty, tileSize, edge, u0 + thinHalf, thinHalf);
+    thresholdLineTo(ctx, tx, ty, tileSize, edge, u1 - thinHalf, thinHalf);
+    thresholdMoveTo(ctx, tx, ty, tileSize, edge, u0 + thinHalf, thinHalf);
+    thresholdLineTo(ctx, tx, ty, tileSize, edge, u0 + thinHalf, depth - thinHalf);
+    thresholdMoveTo(ctx, tx, ty, tileSize, edge, u1 - thinHalf, thinHalf);
+    thresholdLineTo(ctx, tx, ty, tileSize, edge, u1 - thinHalf, depth - thinHalf);
+    ctx.stroke();
+
+    const studLw = Math.min(depth * 0.48, Math.max(1.0, tileSize * 0.04));
+    const studHalfLen = Math.max(0.6, Math.min(1.4, tileSize * 0.025));
+    const vMid = depth * 0.5;
+    const uStud0 = tileSize * 0.28;
+    const uStud1 = tileSize * 0.5;
+    const uStud2 = tileSize * 0.72;
+    ctx.strokeStyle = styles.secondary;
+    ctx.lineWidth = studLw;
+    ctx.beginPath();
+    thresholdMoveTo(ctx, tx, ty, tileSize, edge, uStud0 - studHalfLen, vMid);
+    thresholdLineTo(ctx, tx, ty, tileSize, edge, uStud0 + studHalfLen, vMid);
+    thresholdMoveTo(ctx, tx, ty, tileSize, edge, uStud1 - studHalfLen, vMid);
+    thresholdLineTo(ctx, tx, ty, tileSize, edge, uStud1 + studHalfLen, vMid);
+    thresholdMoveTo(ctx, tx, ty, tileSize, edge, uStud2 - studHalfLen, vMid);
+    thresholdLineTo(ctx, tx, ty, tileSize, edge, uStud2 + studHalfLen, vMid);
+    ctx.stroke();
+  } else if (floor === 4) {
+    // 4F (aqueduct): Sluice drainage threshold grate (dark trough + 3 transverse iron curb bars + verdigris lip).
+    ctx.fillStyle = styles.backing;
+    thresholdFillLocalRect(ctx, tx, ty, tileSize, edge, u0, 0, span, depth);
+
+    ctx.strokeStyle = styles.primary;
+    ctx.lineWidth = medLw;
+    ctx.beginPath();
+    thresholdMoveTo(ctx, tx, ty, tileSize, edge, u0 + medHalf, medHalf);
+    thresholdLineTo(ctx, tx, ty, tileSize, edge, u0 + medHalf, depth - medHalf);
+    thresholdMoveTo(ctx, tx, ty, tileSize, edge, tileSize * 0.28, medHalf);
+    thresholdLineTo(ctx, tx, ty, tileSize, edge, tileSize * 0.28, depth - medHalf);
+    thresholdMoveTo(ctx, tx, ty, tileSize, edge, tileSize * 0.5, medHalf);
+    thresholdLineTo(ctx, tx, ty, tileSize, edge, tileSize * 0.5, depth - medHalf);
+    thresholdMoveTo(ctx, tx, ty, tileSize, edge, tileSize * 0.72, medHalf);
+    thresholdLineTo(ctx, tx, ty, tileSize, edge, tileSize * 0.72, depth - medHalf);
+    thresholdMoveTo(ctx, tx, ty, tileSize, edge, u1 - medHalf, medHalf);
+    thresholdLineTo(ctx, tx, ty, tileSize, edge, u1 - medHalf, depth - medHalf);
+    ctx.stroke();
+
+    ctx.strokeStyle = styles.secondary;
+    ctx.lineWidth = thinLw;
+    ctx.beginPath();
+    thresholdMoveTo(ctx, tx, ty, tileSize, edge, u0 + thinHalf, thinHalf);
+    thresholdLineTo(ctx, tx, ty, tileSize, edge, u1 - thinHalf, thinHalf);
+    ctx.stroke();
+  } else {
+    // 5F (bell_gallery): Acoustic resonance threshold sill (twin curved chime notches + moonlit resonance hairline + end-pins).
+    ctx.fillStyle = styles.backing;
+    thresholdFillLocalRect(ctx, tx, ty, tileSize, edge, u0, 0, span, depth);
+
+    ctx.strokeStyle = styles.secondary;
+    ctx.lineWidth = thinLw;
+    ctx.beginPath();
+    thresholdMoveTo(ctx, tx, ty, tileSize, edge, u0 + tileSize * 0.08, depth * 0.5);
+    thresholdLineTo(ctx, tx, ty, tileSize, edge, u1 - tileSize * 0.08, depth * 0.5);
+    thresholdMoveTo(ctx, tx, ty, tileSize, edge, tileSize * 0.22, thinHalf);
+    thresholdQuadCurveTo(
+      ctx,
+      tx,
+      ty,
+      tileSize,
+      edge,
+      tileSize * 0.32,
+      depth - thinHalf,
+      tileSize * 0.42,
+      thinHalf,
+    );
+    thresholdMoveTo(ctx, tx, ty, tileSize, edge, tileSize * 0.58, thinHalf);
+    thresholdQuadCurveTo(
+      ctx,
+      tx,
+      ty,
+      tileSize,
+      edge,
+      tileSize * 0.68,
+      depth - thinHalf,
+      tileSize * 0.78,
+      thinHalf,
+    );
+    ctx.stroke();
+
+    ctx.strokeStyle = styles.primary;
+    ctx.lineWidth = thinLw;
+    ctx.beginPath();
+    thresholdMoveTo(ctx, tx, ty, tileSize, edge, u0 + thinHalf, depth - thinHalf);
+    thresholdLineTo(ctx, tx, ty, tileSize, edge, u1 - thinHalf, depth - thinHalf);
+    ctx.stroke();
+
+    const pinOffset = medHalf + tileSize * 0.02;
+    ctx.strokeStyle = styles.primary;
+    ctx.lineWidth = medLw;
+    ctx.beginPath();
+    thresholdMoveTo(ctx, tx, ty, tileSize, edge, u0 + pinOffset, medHalf);
+    thresholdLineTo(ctx, tx, ty, tileSize, edge, u0 + pinOffset, depth - medHalf);
+    thresholdMoveTo(ctx, tx, ty, tileSize, edge, u1 - pinOffset, medHalf);
+    thresholdLineTo(ctx, tx, ty, tileSize, edge, u1 - pinOffset, depth - medHalf);
+    ctx.stroke();
+  }
+
+  ctx.restore();
+}
+
+function lookupNeighborCell(
+  gridCells: readonly (DungeonRenderCell | undefined)[] | null,
+  gridWidth: number,
+  gridHeight: number,
+  cellLookup: ReadonlyMap<string, DungeonRenderCell> | null,
+  x: number,
+  y: number,
+): DungeonRenderCell | undefined {
+  if (gridCells !== null) {
+    if (x < 0 || x >= gridWidth || y < 0 || y >= gridHeight) {
+      return undefined;
+    }
+    return gridCells[y * gridWidth + x];
+  }
+  return cellLookup !== null ? cellLookup.get(cellKey(x, y)) : undefined;
+}
+
+function isRoomOpeningMouth(
+  mouth: DungeonRenderCell | undefined,
+  flankA: DungeonRenderCell | undefined,
+  flankB: DungeonRenderCell | undefined,
+): boolean {
+  if (mouth === undefined || !isKnownWalkableCell(mouth)) {
+    return false;
+  }
+  if (mouth.isCorridor === true) {
+    return false;
+  }
+  if (mouth.isCorridor === false) {
+    return true;
+  }
+  return isKnownWalkableCell(flankA) && isKnownWalkableCell(flankB);
+}
+
 const CORRIDOR_GRAD_PREFIXES: Readonly<Record<FloorNumber, string>> = Object.freeze({
   1: '',
   2: 'f2:',
@@ -1703,7 +2125,7 @@ function resolveEdgeMistAlpha(
   return 0;
 }
 
-function drawCorridorDepthPass(
+export function drawCorridorDepthPass(
   ctx: CanvasRenderingContext2D,
   onScreenCells: readonly DungeonRenderCell[],
   gridCells: readonly (DungeonRenderCell | undefined)[] | null,
@@ -1803,6 +2225,152 @@ function drawCorridorDepthPass(
           isVisible ? depthStops.westVisible : depthStops.westExplored,
         );
         fillLocalLinearGradientRect(ctx, tx, ty, 0, 0, westShadowW, tileSize, shadow);
+      }
+
+      // Carved stone corridor-to-room doorway threshold sills (石槛), strictly 3x3 local and
+      // bounded within [tx, tx + tileSize] x [ty, ty + tileSize] with zero hidden-tile leakage.
+      if (
+        Number.isFinite(tileSize) &&
+        tileSize >= DOORWAY_THRESHOLD_MIN_TILE_SIZE &&
+        cell.isCorridor !== false
+      ) {
+        const nWall = isKnownWallCell(north);
+        const sWall = isKnownWallCell(south);
+        const wWall = isKnownWallCell(west);
+        const eWall = isKnownWallCell(east);
+        const hasNS = nWall && sWall;
+        const hasWE = wWall && eWall;
+        if (hasNS && !hasWE) {
+          const checkEast = isKnownWalkableCell(east) && east?.isCorridor !== true;
+          const checkWest = isKnownWalkableCell(west) && west?.isCorridor !== true;
+          if (
+            (checkEast || checkWest) &&
+            resolveTileCorridorAxis(cell, gridCells, gridWidth, gridHeight, cellLookup) ===
+              'horizontal'
+          ) {
+            if (
+              checkEast &&
+              isRoomOpeningMouth(
+                east,
+                east?.isCorridor === undefined
+                  ? lookupNeighborCell(
+                      gridCells,
+                      gridWidth,
+                      gridHeight,
+                      cellLookup,
+                      cell.x + 1,
+                      cell.y - 1,
+                    )
+                  : undefined,
+                east?.isCorridor === undefined
+                  ? lookupNeighborCell(
+                      gridCells,
+                      gridWidth,
+                      gridHeight,
+                      cellLookup,
+                      cell.x + 1,
+                      cell.y + 1,
+                    )
+                  : undefined,
+              )
+            ) {
+              drawDoorwayThresholdSill(ctx, floor, tx, ty, tileSize, 'east', isVisible);
+            }
+            if (
+              checkWest &&
+              isRoomOpeningMouth(
+                west,
+                west?.isCorridor === undefined
+                  ? lookupNeighborCell(
+                      gridCells,
+                      gridWidth,
+                      gridHeight,
+                      cellLookup,
+                      cell.x - 1,
+                      cell.y - 1,
+                    )
+                  : undefined,
+                west?.isCorridor === undefined
+                  ? lookupNeighborCell(
+                      gridCells,
+                      gridWidth,
+                      gridHeight,
+                      cellLookup,
+                      cell.x - 1,
+                      cell.y + 1,
+                    )
+                  : undefined,
+              )
+            ) {
+              drawDoorwayThresholdSill(ctx, floor, tx, ty, tileSize, 'west', isVisible);
+            }
+          }
+        } else if (hasWE && !hasNS) {
+          const checkNorth = isKnownWalkableCell(north) && north?.isCorridor !== true;
+          const checkSouth = isKnownWalkableCell(south) && south?.isCorridor !== true;
+          if (
+            (checkNorth || checkSouth) &&
+            resolveTileCorridorAxis(cell, gridCells, gridWidth, gridHeight, cellLookup) ===
+              'vertical'
+          ) {
+            if (
+              checkNorth &&
+              isRoomOpeningMouth(
+                north,
+                north?.isCorridor === undefined
+                  ? lookupNeighborCell(
+                      gridCells,
+                      gridWidth,
+                      gridHeight,
+                      cellLookup,
+                      cell.x - 1,
+                      cell.y - 1,
+                    )
+                  : undefined,
+                north?.isCorridor === undefined
+                  ? lookupNeighborCell(
+                      gridCells,
+                      gridWidth,
+                      gridHeight,
+                      cellLookup,
+                      cell.x + 1,
+                      cell.y - 1,
+                    )
+                  : undefined,
+              )
+            ) {
+              drawDoorwayThresholdSill(ctx, floor, tx, ty, tileSize, 'north', isVisible);
+            }
+            if (
+              checkSouth &&
+              isRoomOpeningMouth(
+                south,
+                south?.isCorridor === undefined
+                  ? lookupNeighborCell(
+                      gridCells,
+                      gridWidth,
+                      gridHeight,
+                      cellLookup,
+                      cell.x - 1,
+                      cell.y + 1,
+                    )
+                  : undefined,
+                south?.isCorridor === undefined
+                  ? lookupNeighborCell(
+                      gridCells,
+                      gridWidth,
+                      gridHeight,
+                      cellLookup,
+                      cell.x + 1,
+                      cell.y + 1,
+                    )
+                  : undefined,
+              )
+            ) {
+              drawDoorwayThresholdSill(ctx, floor, tx, ty, tileSize, 'south', isVisible);
+            }
+          }
+        }
       }
     }
 
@@ -2100,12 +2668,11 @@ const CELL_STATE_LANTERN_MASK = 0x80;
 const CELL_STATE_FOG_MASK = 0x06;
 const CELL_STATE_WALKABLE_MASK = 0x01;
 const CELL_STATE_NEIGHBOR_MASK =
-  CELL_STATE_PRESENT | CELL_STATE_FOG_MASK | CELL_STATE_WALKABLE_MASK; // 0x107: present | fog | walkable (Pass 1 walls/walkables & Pass 2 depth; cardinal isCorridor flips handled via isKnownCorridorState)
+  CELL_STATE_PRESENT | CELL_STATE_FOG_MASK | CELL_STATE_WALKABLE_MASK; // 0x107: present | fog | walkable (Pass 1 walls/walkables & Pass 2 depth; cardinal isCorridor flips handled via CELL_STATE_CORRIDOR_MASK)
 const CELL_STATE_PRESENT_WALKABLE = CELL_STATE_PRESENT | CELL_STATE_WALKABLE_MASK;
 const CELL_STATE_IMPLICIT_WALKABLE_MASK =
   CELL_STATE_CORRIDOR_MASK | CELL_STATE_PRESENT | CELL_STATE_WALKABLE_MASK;
-const CELL_STATE_EXPLICIT_CORRIDOR_WALKABLE =
-  (2 << CELL_STATE_CORRIDOR_SHIFT) | CELL_STATE_PRESENT_WALKABLE;
+const CELL_STATE_EXPLICIT_ROOM_FLAG = 1 << CELL_STATE_CORRIDOR_SHIFT;
 const MAX_CACHED_GRID_CELLS = 65536;
 const INCREMENTAL_DIRTY_FLOOR_RATIO = 0.4;
 const INCREMENTAL_WALKABLE_DIFF_RATIO = 0.1;
@@ -2130,6 +2697,10 @@ function isKnownWallState(state: number): boolean {
   );
 }
 
+function isPresentNonWallState(state: number): boolean {
+  return (state & CELL_STATE_PRESENT) !== 0 && !isKnownWallState(state);
+}
+
 function isImplicitWalkableState(state: number): boolean {
   return (
     (state & CELL_STATE_IMPLICIT_WALKABLE_MASK) === CELL_STATE_PRESENT_WALKABLE &&
@@ -2137,10 +2708,10 @@ function isImplicitWalkableState(state: number): boolean {
   );
 }
 
-function isKnownCorridorState(state: number): boolean {
+function isCorridorEligibleWalkableState(state: number): boolean {
   return (
-    (state & CELL_STATE_IMPLICIT_WALKABLE_MASK) === CELL_STATE_EXPLICIT_CORRIDOR_WALKABLE &&
-    (state & CELL_STATE_FOG_MASK) !== 0
+    isKnownWalkableState(state) &&
+    (state & CELL_STATE_CORRIDOR_MASK) !== CELL_STATE_EXPLICIT_ROOM_FLAG
   );
 }
 
@@ -2331,6 +2902,10 @@ function isKnownWallCell(neighbor: DungeonRenderCell | undefined): boolean {
   return neighbor !== undefined && !neighbor.walkable && neighbor.fog !== 'hidden';
 }
 
+function isPresentNonWallCell(neighbor: DungeonRenderCell | undefined): boolean {
+  return neighbor !== undefined && !isKnownWallCell(neighbor);
+}
+
 function isKnownWalkableCell(neighbor: DungeonRenderCell | undefined): boolean {
   return neighbor !== undefined && neighbor.walkable && neighbor.fog !== 'hidden';
 }
@@ -2418,8 +2993,9 @@ function resolveTileCorridorAxis(
   }
 
   // Legacy callers (isCorridor === undefined): exclude true 1x1 interior room/colonnade pillars
-  // (a known wall flanked on both perpendicular sides AND on its far cardinal side by known walkable floor)
-  // so 1-tile bridges across padding=1 dividing walls keep corridor paving with zero hidden-tile leakage.
+  // (a known wall flanked on both perpendicular sides by known walkable floor whose far cardinal side
+  // is present and not a known wall) so 1-tile bridges across padding=1 dividing walls keep corridor
+  // paving while pillared-room peeks avoid shadow misclassification with zero hidden-tile leakage.
   if (cell.isCorridor !== true) {
     let nw: DungeonRenderCell | undefined;
     let ne: DungeonRenderCell | undefined;
@@ -2460,15 +3036,15 @@ function resolveTileCorridorAxis(
     const seWalk = isKnownWalkableCell(se);
     if (
       hasNS &&
-      ((nwWalk && neWalk && isKnownWalkableCell(north2)) ||
-        (swWalk && seWalk && isKnownWalkableCell(south2)))
+      ((nwWalk && neWalk && isPresentNonWallCell(north2)) ||
+        (swWalk && seWalk && isPresentNonWallCell(south2)))
     ) {
       hasNS = false;
     }
     if (
       hasWE &&
-      ((nwWalk && swWalk && isKnownWalkableCell(west2)) ||
-        (neWalk && seWalk && isKnownWalkableCell(east2)))
+      ((nwWalk && swWalk && isPresentNonWallCell(west2)) ||
+        (neWalk && seWalk && isPresentNonWallCell(east2)))
     ) {
       hasWE = false;
     }
@@ -2504,7 +3080,10 @@ function renderStaticTilesToContext(
   tileSize: number,
   floor: FloorNumber,
 ): void {
-  // Pass 1: Render static terrain & explored seals (hidden tiles already backed by floor abyssBg).
+  // Pass 1: Render static terrain & explored floor seals (hidden tiles already backed by floor abyssBg).
+  // All non-walkable wall seals are deferred past Pass 2 (static wall seals in Pass 2a below, dynamic
+  // wall seals in viewport Pass 2b) so Pass 2 mistFeather/rims never paint over bezels or secret fissures.
+  let hasStaticWallSeal = false;
   for (let i = 0; i < cellsToDraw.length; i += 1) {
     const cell = cellsToDraw[i];
     if (cell === undefined || cell.fog === 'hidden') {
@@ -2512,7 +3091,10 @@ function renderStaticTilesToContext(
     }
     const tx = drawOriginX + cell.x * tileSize;
     const ty = drawOriginY + cell.y * tileSize;
-    const deferWallSeal = isDynamicWallSealCell(cell);
+    const hasWallSeal = !cell.walkable && hasKnownRoomMarkerStyle(cell.marker);
+    if (hasWallSeal && !isDynamicWallSealCell(cell)) {
+      hasStaticWallSeal = true;
+    }
     const deferFloorSeal =
       cell.walkable &&
       cell.fog === 'visible' &&
@@ -2522,12 +3104,12 @@ function renderStaticTilesToContext(
     SCRATCH_TILE_INPUT.gridY = cell.y;
     SCRATCH_TILE_INPUT.walkable = cell.walkable;
     SCRATCH_TILE_INPUT.fog = cell.fog;
-    SCRATCH_TILE_INPUT.marker = deferFloorSeal || deferWallSeal ? 'none' : cell.marker;
+    SCRATCH_TILE_INPUT.marker = deferFloorSeal || hasWallSeal ? 'none' : cell.marker;
     SCRATCH_TILE_INPUT.hasLantern = cell.fog === 'visible' ? false : cell.hasLantern;
     SCRATCH_TILE_INPUT.corridorAxis = cell.walkable
       ? resolveTileCorridorAxis(cell, gridCells, gridWidth, gridHeight, cellLookup)
       : 'none';
-    drawDungeonTileInternal(targetCtx, SCRATCH_TILE_INPUT, tx, ty, tileSize, 0, deferWallSeal);
+    drawDungeonTileInternal(targetCtx, SCRATCH_TILE_INPUT, tx, ty, tileSize, 0, hasWallSeal);
   }
   SCRATCH_TILE_INPUT.corridorAxis = 'none';
 
@@ -2544,6 +3126,46 @@ function renderStaticTilesToContext(
     tileSize,
     floor,
   );
+
+  // Pass 2a: Static non-deferred wall-mounted seals (e.g. lanternless visible & explored secret walls)
+  // rendered cleanly ABOVE Pass 2 mistFeather/depth veils with zero per-frame allocations.
+  if (hasStaticWallSeal) {
+    for (let i = 0; i < cellsToDraw.length; i += 1) {
+      const cell = cellsToDraw[i];
+      if (
+        cell === undefined ||
+        cell.walkable ||
+        cell.fog === 'hidden' ||
+        !hasKnownRoomMarkerStyle(cell.marker) ||
+        isDynamicWallSealCell(cell)
+      ) {
+        continue;
+      }
+      const tx = drawOriginX + cell.x * tileSize;
+      const ty = drawOriginY + cell.y * tileSize;
+      targetCtx.save();
+      targetCtx.beginPath();
+      targetCtx.rect(tx, ty, tileSize, tileSize);
+      targetCtx.clip();
+      if (cell.fog === 'explored') {
+        const baseAlpha =
+          typeof targetCtx.globalAlpha === 'number' && Number.isFinite(targetCtx.globalAlpha)
+            ? targetCtx.globalAlpha
+            : 1;
+        targetCtx.globalAlpha = baseAlpha * 0.78;
+      }
+      SCRATCH_TILE_INPUT.floor = floor;
+      SCRATCH_TILE_INPUT.gridX = cell.x;
+      SCRATCH_TILE_INPUT.gridY = cell.y;
+      SCRATCH_TILE_INPUT.walkable = false;
+      SCRATCH_TILE_INPUT.fog = cell.fog;
+      SCRATCH_TILE_INPUT.marker = cell.marker;
+      SCRATCH_TILE_INPUT.hasLantern = cell.fog === 'visible' ? false : cell.hasLantern;
+      SCRATCH_TILE_INPUT.corridorAxis = 'none';
+      drawWallRoomSeal(targetCtx, SCRATCH_TILE_INPUT, tx, ty, tileSize, 0);
+      targetCtx.restore();
+    }
+  }
 }
 
 /**
@@ -2678,9 +3300,11 @@ function tryIncrementalStaticPatch(
           // Exact Pass 1 (resolveTileCorridorAxis cardinal walls + diagonal & distance-2 cardinal isolated-pillar exclusion)
           // & Pass 2 (drawCorridorDepthPass cardinal neighbors) dependency ring:
           // - Always dirty the 4 cardinal neighbors on any present/fog/walkable change.
-          // - Dirty a diagonal neighbor or distance-2 cardinal neighbor ONLY when this cell's `isKnownWalkableCell`
-          //   status actually flipped AND the target tile is a non-hidden implicit walkable tile behind a known wall
-          //   (preserves 100% bit-exact cold-redraw parity without over-dirtying explored<->visible edges).
+          // - Dirty a diagonal neighbor when this cell's `isKnownWalkableCell` status flipped AND the target tile
+          //   is a non-hidden implicit walkable tile behind a known wall.
+          // - Dirty a distance-2 cardinal neighbor when this cell's `isPresentNonWallCell` status flipped AND the
+          //   target tile is a non-hidden implicit walkable tile behind a known wall (covers hidden<->known wall,
+          //   wall<->walkable, and sparse absent<->present transitions with 100% bit-exact cold-redraw parity).
           const cy = Math.trunc(idx / gridWidth);
           const cx = idx - cy * gridWidth;
           const hasNorth = cy > 0;
@@ -2696,56 +3320,82 @@ function tryIncrementalStaticPatch(
           if (hasWest) dirtyFlags[wIdx] = 1;
           if (hasEast) dirtyFlags[eIdx] = 1;
 
-          if (isKnownWalkableState(prev) !== isKnownWalkableState(next)) {
+          const diagWalkChanged = isKnownWalkableState(prev) !== isKnownWalkableState(next);
+          const dist2NonWallChanged = isPresentNonWallState(prev) !== isPresentNonWallState(next);
+          if (diagWalkChanged || dist2NonWallChanged) {
             const nWall = hasNorth && isKnownWallState(nextStates[nIdx] ?? 0);
             const sWall = hasSouth && isKnownWallState(nextStates[sIdx] ?? 0);
             const wWall = hasWest && isKnownWallState(nextStates[wIdx] ?? 0);
             const eWall = hasEast && isKnownWallState(nextStates[eIdx] ?? 0);
-            if (hasNorth) {
-              if (hasWest && (nWall || wWall) && isImplicitWalkableState(nextStates[nIdx - 1] ?? 0)) {
-                dirtyFlags[nIdx - 1] = 1;
+            if (diagWalkChanged) {
+              if (hasNorth) {
+                if (
+                  hasWest &&
+                  (nWall || wWall) &&
+                  isCorridorEligibleWalkableState(nextStates[nIdx - 1] ?? 0)
+                ) {
+                  dirtyFlags[nIdx - 1] = 1;
+                }
+                if (
+                  hasEast &&
+                  (nWall || eWall) &&
+                  isCorridorEligibleWalkableState(nextStates[nIdx + 1] ?? 0)
+                ) {
+                  dirtyFlags[nIdx + 1] = 1;
+                }
               }
-              if (hasEast && (nWall || eWall) && isImplicitWalkableState(nextStates[nIdx + 1] ?? 0)) {
-                dirtyFlags[nIdx + 1] = 1;
-              }
-              if (cy >= 2 && nWall && isImplicitWalkableState(nextStates[nIdx - gridWidth] ?? 0)) {
-                dirtyFlags[nIdx - gridWidth] = 1;
+              if (hasSouth) {
+                if (
+                  hasWest &&
+                  (sWall || wWall) &&
+                  isCorridorEligibleWalkableState(nextStates[sIdx - 1] ?? 0)
+                ) {
+                  dirtyFlags[sIdx - 1] = 1;
+                }
+                if (
+                  hasEast &&
+                  (sWall || eWall) &&
+                  isCorridorEligibleWalkableState(nextStates[sIdx + 1] ?? 0)
+                ) {
+                  dirtyFlags[sIdx + 1] = 1;
+                }
               }
             }
-            if (hasSouth) {
-              if (hasWest && (sWall || wWall) && isImplicitWalkableState(nextStates[sIdx - 1] ?? 0)) {
-                dirtyFlags[sIdx - 1] = 1;
-              }
-              if (hasEast && (sWall || eWall) && isImplicitWalkableState(nextStates[sIdx + 1] ?? 0)) {
-                dirtyFlags[sIdx + 1] = 1;
+            if (dist2NonWallChanged) {
+              if (cy >= 2 && nWall && isImplicitWalkableState(nextStates[nIdx - gridWidth] ?? 0)) {
+                dirtyFlags[nIdx - gridWidth] = 1;
               }
               if (cy + 2 < gridHeight && sWall && isImplicitWalkableState(nextStates[sIdx + gridWidth] ?? 0)) {
                 dirtyFlags[sIdx + gridWidth] = 1;
               }
-            }
-            if (cx >= 2 && wWall && isImplicitWalkableState(nextStates[wIdx - 1] ?? 0)) {
-              dirtyFlags[wIdx - 1] = 1;
-            }
-            if (cx + 2 < gridWidth && eWall && isImplicitWalkableState(nextStates[eIdx + 1] ?? 0)) {
-              dirtyFlags[eIdx + 1] = 1;
+              if (cx >= 2 && wWall && isImplicitWalkableState(nextStates[wIdx - 1] ?? 0)) {
+                dirtyFlags[wIdx - 1] = 1;
+              }
+              if (cx + 2 < gridWidth && eWall && isImplicitWalkableState(nextStates[eIdx + 1] ?? 0)) {
+                dirtyFlags[eIdx + 1] = 1;
+              }
             }
           }
-        } else if (isKnownCorridorState(prev) !== isKnownCorridorState(next)) {
-          // Only `isCorridor` changed on a known walkable tile: dirty any cardinal neighbor
-          // that is itself a known explicit corridor tile (`isCorridor === true`), matching
-          // `resolveTileCorridorAxis` cardinal `isKnownCorridorCell` reads with zero fog leakage.
+        } else if ((diff & CELL_STATE_CORRIDOR_MASK) !== 0 && isKnownWalkableState(next)) {
+          // Only `isCorridor` changed on a known walkable tile (`true <-> false <-> undefined`):
+          // dirty any cardinal neighbor that is a known walkable corridor candidate (`isCorridor !== false`),
+          // matching `resolveTileCorridorAxis` cardinal `isKnownCorridorCell` reads AND
+          // `drawCorridorDepthPass` doorway threshold mouth checks with zero fog leakage.
           const cy = Math.trunc(idx / gridWidth);
           const cx = idx - cy * gridWidth;
-          if (cy > 0 && isKnownCorridorState(nextStates[idx - gridWidth] ?? 0)) {
+          if (cy > 0 && isCorridorEligibleWalkableState(nextStates[idx - gridWidth] ?? 0)) {
             dirtyFlags[idx - gridWidth] = 1;
           }
-          if (cy + 1 < gridHeight && isKnownCorridorState(nextStates[idx + gridWidth] ?? 0)) {
+          if (
+            cy + 1 < gridHeight &&
+            isCorridorEligibleWalkableState(nextStates[idx + gridWidth] ?? 0)
+          ) {
             dirtyFlags[idx + gridWidth] = 1;
           }
-          if (cx > 0 && isKnownCorridorState(nextStates[idx - 1] ?? 0)) {
+          if (cx > 0 && isCorridorEligibleWalkableState(nextStates[idx - 1] ?? 0)) {
             dirtyFlags[idx - 1] = 1;
           }
-          if (cx + 1 < gridWidth && isKnownCorridorState(nextStates[idx + 1] ?? 0)) {
+          if (cx + 1 < gridWidth && isCorridorEligibleWalkableState(nextStates[idx + 1] ?? 0)) {
             dirtyFlags[idx + 1] = 1;
           }
         }
@@ -3314,6 +3964,8 @@ function drawPatrolLanternBeacon(
   const p = theme.palette;
   const effSize = tileSize * beaconScale;
   const scale = effSize / TILE_METRICS.size;
+  const isCompactHover = effSize < 20;
+  const compactClamp = Math.min(1, tileSize / TILE_METRICS.size);
   const bobAmp = effSize * 0.045;
   const bob = Math.sin(t * 3.1 + idx * 1.7) * bobAmp;
   const breath = 0.5 + 0.5 * Math.sin(t * 2.6 + idx * 1.9);
@@ -3361,7 +4013,9 @@ function drawPatrolLanternBeacon(
   ctx.lineCap = 'round';
   ctx.lineJoin = 'round';
   ctx.strokeStyle = p.abyssBg;
-  ctx.lineWidth = Math.max(2.2 * beaconScale, 2.7 * scale);
+  ctx.lineWidth = isCompactHover
+    ? Math.max(1.25 * compactClamp, 2.7 * scale)
+    : Math.max(2.2 * beaconScale, 2.7 * scale);
   ctx.beginPath();
   ctx.arc(cx, bailY, bailR, 0, Math.PI * 2);
   ctx.moveTo(cx, finialTopY);
@@ -3369,7 +4023,9 @@ function drawPatrolLanternBeacon(
   ctx.stroke();
 
   ctx.strokeStyle = p.wallTrimStrong;
-  ctx.lineWidth = Math.max(1.15 * beaconScale, 1.45 * scale);
+  ctx.lineWidth = isCompactHover
+    ? Math.max(0.85 * compactClamp, 1.45 * scale)
+    : Math.max(1.15 * beaconScale, 1.45 * scale);
   ctx.beginPath();
   ctx.arc(cx, bailY, bailR, 0, Math.PI * 2);
   ctx.moveTo(cx, finialTopY);
@@ -3378,41 +4034,75 @@ function drawPatrolLanternBeacon(
 
   ctx.fillStyle = p.wallTrimStrong;
   ctx.beginPath();
-  ctx.arc(cx, finialBotY, Math.max(1.1 * beaconScale, r * 0.12), 0, Math.PI * 2);
+  ctx.arc(
+    cx,
+    finialBotY,
+    isCompactHover ? Math.max(0.75 * compactClamp, r * 0.12) : Math.max(1.1 * beaconScale, r * 0.12),
+    0,
+    Math.PI * 2,
+  );
   ctx.fill();
 
-  // 4. Octagonal antique-bronze floating ritual lantern cage (dark backing + ink outline + bronze rim + amber filigree).
+  // 4. Octagonal antique-bronze floating ritual lantern cage (dark backing + ink outline + bronze rim + optional amber filigree).
   traceOctagon(ctx, cx, ly, rx, ry);
   ctx.fillStyle = withAlpha(p.abyssBg, 0.88);
   ctx.fill();
   ctx.strokeStyle = p.abyssBg;
-  ctx.lineWidth = Math.max(2.6 * beaconScale, 3.2 * scale);
+  ctx.lineWidth = isCompactHover
+    ? Math.max(1.35 * compactClamp, 3.2 * scale)
+    : Math.max(2.6 * beaconScale, 3.2 * scale);
   ctx.lineJoin = 'miter';
   ctx.stroke();
 
   ctx.strokeStyle = p.wallTrimStrong;
-  ctx.lineWidth = Math.max(1.55 * beaconScale, 1.95 * scale);
+  ctx.lineWidth = isCompactHover
+    ? Math.max(0.9 * compactClamp, 1.95 * scale)
+    : Math.max(1.55 * beaconScale, 1.95 * scale);
   ctx.stroke();
 
-  traceOctagon(ctx, cx, ly, rx * 0.72, ry * 0.72);
-  ctx.strokeStyle = PALETTE.amberPrimary;
-  ctx.lineWidth = Math.max(0.95 * beaconScale, 1.15 * scale);
-  ctx.stroke();
+  if (!isCompactHover) {
+    traceOctagon(ctx, cx, ly, rx * 0.72, ry * 0.72);
+    ctx.strokeStyle = PALETTE.amberPrimary;
+    ctx.lineWidth = Math.max(0.95 * beaconScale, 1.15 * scale);
+    ctx.stroke();
+  }
 
   // 5. Crisp warm ember core (amberPrimary -> amberBright -> parchment spark).
   ctx.fillStyle = PALETTE.amberPrimary;
   ctx.beginPath();
-  ctx.arc(cx, ly, Math.max(1.8 * beaconScale, r * (0.44 + 0.05 * breath)), 0, Math.PI * 2);
+  ctx.arc(
+    cx,
+    ly,
+    isCompactHover
+      ? Math.max(1.65 * compactClamp, r * (0.44 + 0.05 * breath))
+      : Math.max(1.8 * beaconScale, r * (0.44 + 0.05 * breath)),
+    0,
+    Math.PI * 2,
+  );
   ctx.fill();
 
   ctx.fillStyle = PALETTE.amberBright;
   ctx.beginPath();
-  ctx.arc(cx, ly, Math.max(1.2 * beaconScale, r * (0.26 + 0.03 * breath)), 0, Math.PI * 2);
+  ctx.arc(
+    cx,
+    ly,
+    isCompactHover
+      ? Math.max(1.05 * compactClamp, r * (0.26 + 0.03 * breath))
+      : Math.max(1.2 * beaconScale, r * (0.26 + 0.03 * breath)),
+    0,
+    Math.PI * 2,
+  );
   ctx.fill();
 
   ctx.fillStyle = PALETTE.textPrimary;
   ctx.beginPath();
-  ctx.arc(cx, ly, Math.max(0.85 * beaconScale, r * 0.1), 0, Math.PI * 2);
+  ctx.arc(
+    cx,
+    ly,
+    isCompactHover ? Math.max(0.65 * compactClamp, r * 0.1) : Math.max(0.85 * beaconScale, r * 0.1),
+    0,
+    Math.PI * 2,
+  );
   ctx.fill();
 
   ctx.restore();

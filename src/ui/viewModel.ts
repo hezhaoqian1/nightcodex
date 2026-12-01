@@ -211,6 +211,7 @@ export interface FloorTelemetryView {
   readonly discoveredActiveTraps?: number;
   readonly altarUnspent?: number;
   readonly eliteTrialUnresolved?: number;
+  readonly secretRoomUnclaimed?: number;
   readonly stairsStatus: FloorStairsStatus;
   readonly stairsLabel: string;
 }
@@ -501,6 +502,7 @@ export interface BattleView {
   readonly canFlee?: boolean;
   readonly fleeHostilityDelta?: number;
   readonly isBoss?: boolean;
+  readonly isEliteTrial?: boolean;
   readonly enemyEnrageStacks?: number;
   readonly enemyIntents?: readonly EnemyIntentView[];
   readonly turnOrder?: readonly TurnOrderSlotView[];

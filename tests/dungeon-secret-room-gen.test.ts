@@ -251,23 +251,22 @@ function assertStrictSecretRoomGeometry(
     ).toBe(false);
   }
 
-  // Verify pos is the farthest chamber tile from crackedWallPos (tie-broken by (y, x)).
-  let expectedPos: Point | undefined;
+  // Verify pos is inside chamberTiles and achieves maximum Manhattan distance from crackedWallPos.
   let bestDist = -1;
   for (const ct of sr.chamberTiles) {
     const d = manhattan(ct, cw);
-    if (
-      expectedPos === undefined ||
-      d > bestDist ||
-      (d === bestDist && (ct.y < expectedPos.y || (ct.y === expectedPos.y && ct.x < expectedPos.x)))
-    ) {
+    if (d > bestDist) {
       bestDist = d;
-      expectedPos = ct;
     }
   }
-  expect(sr.pos, `${label}: pos should be farthest chamber tile from crackedWallPos`).toEqual(
-    expectedPos,
-  );
+  expect(
+    chamberSet.has(sr.pos.y * width + sr.pos.x),
+    `${label}: pos should lie inside chamberTiles`,
+  ).toBe(true);
+  expect(
+    manhattan(sr.pos, cw),
+    `${label}: pos should achieve farthest Manhattan distance from crackedWallPos`,
+  ).toBe(bestDist);
 }
 
 describe('Track V4 Objective 1: Compact Step 9 single-doorway Vault & Sanctuary doorway guards', () => {
@@ -1227,5 +1226,368 @@ describe('Track V4 Objective 2: Step 9.7 opt-in breakable-wall secret room gener
         }
       }
     }
+  });
+});
+
+describe('Track X2 RED/GREEN regressions: Defects #1 and #2', () => {
+  it('Defect #1 & #2: eliminates secret-room monoculture, fixed top-left rewardPos bias, occupied/ambush approach tiles, and spawn-room/Turn-0 freebies across 1,000 standard 44x28 floors', () => {
+    const totalFloors = 1000;
+    let placedCount = 0;
+    let corridorEntryCount = 0;
+    let roomEntryCount = 0;
+    let earlyMidCount = 0;
+    let midCount = 0;
+    let deepCount = 0;
+    let inIdealBandCount = 0;
+    let tiedRewardChamberCount = 0;
+    let topLeftRewardCount = 0;
+    let nonTopLeftRewardCount = 0;
+    let leftHalfCount = 0;
+    let rightHalfCount = 0;
+
+    let spawnRoomEntryCount = 0;
+    let spawnAdjOrShortCorridorCount = 0;
+    let turn0VisibleCount = 0;
+    let occupiedApproachCount = 0;
+    let pointBlankAmbushCount = 0;
+
+    for (let i = 0; i < totalFloors; i++) {
+      const useFloorProfile = i >= 500;
+      const localIdx = i % 500;
+      const floorIndex = (localIdx % 5) + 1;
+      const seed = (localIdx + 1) * 7919 + 17 + (useFloorProfile ? 100003 : 0);
+      const label = `${useFloorProfile ? 'profile' : 'legacy'} F${floorIndex} seed=${seed}`;
+
+      const rngOff = createTestRng(seed);
+      const rngOn = createTestRng(seed);
+      const cfg: DungeonConfig = {
+        width: 44,
+        height: 28,
+        floorIndex,
+        useFloorProfile,
+        includeSanctuary: true,
+        includeVault: true,
+        includeAltar: true,
+        includeEliteTrial: true,
+        includeTraps: true,
+      };
+      const offFloor = generateDungeonFloor(rngOff, { ...cfg, includeSecretRoom: false });
+      const floor = generateDungeonFloor(rngOn, { ...cfg, includeSecretRoom: true });
+
+      expect(rngOn.nextInt(0, 1_000_000), `${label}: zero extra RNG`).toBe(
+        rngOff.nextInt(0, 1_000_000),
+      );
+      expect(floor.encounters, `${label}: encounters parity`).toEqual(offFloor.encounters);
+      expect(floor.playerPos, `${label}: playerPos parity`).toEqual(offFloor.playerPos);
+      expect(
+        validateDungeonFloor(
+          floor,
+          useFloorProfile ? { requireBossHall: true } : undefined,
+        ).errors,
+        label,
+      ).toEqual([]);
+
+      const sr = floor.secretRooms?.[0];
+      if (sr === undefined) {
+        continue;
+      }
+      placedCount++;
+
+      const cw = sr.crackedWallPos;
+      if (cw.x < floor.width / 2) {
+        leftHalfCount++;
+      } else {
+        rightHalfCount++;
+      }
+      const cwIdx = cw.y * floor.width + cw.x;
+      if (floor.visible[cwIdx] === true) {
+        turn0VisibleCount++;
+      }
+
+      const chamberSet = new Set<number>(
+        sr.chamberTiles.map((ct) => ct.y * floor.width + ct.x),
+      );
+      let mainEntry: Point | undefined;
+      for (const d of CARDINAL_DIRS) {
+        const np: Point = { x: cw.x + d.x, y: cw.y + d.y };
+        const nIdx = np.y * floor.width + np.x;
+        const nt = floor.tiles[nIdx];
+        if (!chamberSet.has(nIdx) && nt !== undefined && nt !== 'wall') {
+          mainEntry = np;
+          break;
+        }
+      }
+      expect(mainEntry, `${label}: mainEntry`).toBeDefined();
+      if (mainEntry === undefined) {
+        continue;
+      }
+
+      const mainIdx = mainEntry.y * floor.width + mainEntry.x;
+      const mainTile = floor.tiles[mainIdx];
+      const mainRoom = floor.rooms.find((r) => pointInRoom(mainEntry, r));
+      const spawnRoom = floor.rooms.find((r) => r.kind === 'spawn');
+
+      if (mainRoom !== undefined && mainTile === 'floor') {
+        roomEntryCount++;
+      } else if (mainTile === 'corridor') {
+        corridorEntryCount++;
+      }
+
+      if (spawnRoom !== undefined && mainRoom !== undefined && mainRoom.id === spawnRoom.id) {
+        spawnRoomEntryCount++;
+      }
+
+      const distFromSpawn = computeBfsDistances(floor, floor.playerPos);
+      let maxWalkDist = 0;
+      for (let k = 0; k < distFromSpawn.length; k++) {
+        const d = distFromSpawn[k] ?? -1;
+        if (d > maxWalkDist) {
+          maxWalkDist = d;
+        }
+      }
+      const walkDist = distFromSpawn[mainIdx] ?? 0;
+      if (
+        walkDist < 5 ||
+        (spawnRoom !== undefined &&
+          mainRoom === undefined &&
+          isOrthogonallyAdjacentToRoom(mainEntry, spawnRoom))
+      ) {
+        spawnAdjOrShortCorridorCount++;
+      }
+
+      if (maxWalkDist > 0) {
+        const ratio = walkDist / maxWalkDist;
+        if (ratio >= 0.3 && ratio < 0.45) {
+          earlyMidCount++;
+        } else if (ratio >= 0.45 && ratio < 0.65) {
+          midCount++;
+        } else if (ratio >= 0.65 && ratio <= 0.85) {
+          deepCount++;
+        }
+        const minIdeal = Math.max(5, Math.floor(maxWalkDist * 0.3));
+        const maxIdeal = Math.max(minIdeal, Math.ceil(maxWalkDist * 0.85));
+        if (walkDist >= minIdeal && walkDist <= maxIdeal) {
+          inIdealBandCount++;
+        }
+      }
+
+      const occupiedMain =
+        (mainEntry.x === floor.playerPos.x && mainEntry.y === floor.playerPos.y) ||
+        (mainEntry.x === floor.stairsPos.x && mainEntry.y === floor.stairsPos.y) ||
+        floor.shrines.some((s) => s.pos.x === mainEntry.x && s.pos.y === mainEntry.y) ||
+        (floor.sanctuaries ?? []).some(
+          (s) => s.pos.x === mainEntry.x && s.pos.y === mainEntry.y,
+        ) ||
+        (floor.vaults ?? []).some(
+          (v) => v.pos.x === mainEntry.x && v.pos.y === mainEntry.y,
+        ) ||
+        (floor.altars ?? []).some(
+          (a) => a.pos.x === mainEntry.x && a.pos.y === mainEntry.y,
+        ) ||
+        (floor.eliteTrials ?? []).some(
+          (t) => t.pos.x === mainEntry.x && t.pos.y === mainEntry.y,
+        ) ||
+        (floor.traps ?? []).some(
+          (t) => t.pos.x === mainEntry.x && t.pos.y === mainEntry.y,
+        ) ||
+        floor.encounters.some(
+          (e) => !e.resolved && e.pos.x === mainEntry.x && e.pos.y === mainEntry.y,
+        );
+      if (occupiedMain) {
+        occupiedApproachCount++;
+      }
+
+      let minEncDist = 99;
+      for (const enc of floor.encounters) {
+        if (enc.resolved) continue;
+        const d = manhattan(mainEntry, enc.pos);
+        if (d < minEncDist) {
+          minEncDist = d;
+        }
+      }
+      if (minEncDist < 2) {
+        pointBlankAmbushCount++;
+      }
+
+      // Check rewardPos tie-breaking variety on symmetric chambers with >= 2 max-distance tiles.
+      let maxRewardDist = -1;
+      for (const ct of sr.chamberTiles) {
+        const d = manhattan(ct, cw);
+        if (d > maxRewardDist) {
+          maxRewardDist = d;
+        }
+      }
+      const maxDistTiles = sr.chamberTiles.filter(
+        (ct) => manhattan(ct, cw) === maxRewardDist,
+      );
+      expect(
+        maxDistTiles.some((ct) => ct.x === sr.pos.x && ct.y === sr.pos.y),
+        `${label}: sr.pos must achieve maxRewardDist`,
+      ).toBe(true);
+      if (maxDistTiles.length >= 2) {
+        tiedRewardChamberCount++;
+        let topLeft = maxDistTiles[0];
+        for (const ct of maxDistTiles) {
+          if (
+            topLeft === undefined ||
+            ct.y < topLeft.y ||
+            (ct.y === topLeft.y && ct.x < topLeft.x)
+          ) {
+            topLeft = ct;
+          }
+        }
+        if (
+          topLeft !== undefined &&
+          sr.pos.x === topLeft.x &&
+          sr.pos.y === topLeft.y
+        ) {
+          topLeftRewardCount++;
+        } else {
+          nonTopLeftRewardCount++;
+        }
+      }
+    }
+
+    const summary = JSON.stringify({
+      placedCount,
+      corridorEntryCount,
+      roomEntryCount,
+      earlyMidCount,
+      midCount,
+      deepCount,
+      inIdealBandCount,
+      tiedRewardChamberCount,
+      topLeftRewardCount,
+      nonTopLeftRewardCount,
+      leftHalfCount,
+      rightHalfCount,
+      spawnRoomEntryCount,
+      spawnAdjOrShortCorridorCount,
+      turn0VisibleCount,
+      occupiedApproachCount,
+      pointBlankAmbushCount,
+    });
+
+    expect(placedCount, `summary=${summary}`).toBeGreaterThanOrEqual(980);
+    expect(inIdealBandCount / placedCount, `ideal band summary=${summary}`).toBeGreaterThanOrEqual(0.95);
+    expect(leftHalfCount / placedCount, `left-half spatial balance summary=${summary}`).toBeGreaterThanOrEqual(0.4);
+    expect(rightHalfCount / placedCount, `right-half spatial balance summary=${summary}`).toBeGreaterThanOrEqual(0.4);
+    expect(corridorEntryCount / placedCount, `corridor share summary=${summary}`).toBeGreaterThanOrEqual(0.2);
+    expect(roomEntryCount / placedCount, `room share summary=${summary}`).toBeGreaterThanOrEqual(0.45);
+    expect(earlyMidCount, `early-mid [0.30..0.45) summary=${summary}`).toBeGreaterThanOrEqual(100);
+    expect(midCount, `mid [0.45..0.65) summary=${summary}`).toBeGreaterThanOrEqual(200);
+    expect(deepCount, `deep [0.65..0.85] summary=${summary}`).toBeGreaterThanOrEqual(100);
+    expect(tiedRewardChamberCount, `tied chambers summary=${summary}`).toBeGreaterThanOrEqual(100);
+    expect(nonTopLeftRewardCount / tiedRewardChamberCount, `non-top-left rewardPos share summary=${summary}`).toBeGreaterThanOrEqual(0.35);
+    expect(topLeftRewardCount / tiedRewardChamberCount, `top-left rewardPos share summary=${summary}`).toBeGreaterThanOrEqual(0.35);
+
+    expect(
+      {
+        spawnRoomEntryCount,
+        spawnAdjOrShortCorridorCount,
+        turn0VisibleCount,
+        occupiedApproachCount,
+        pointBlankAmbushCount,
+      },
+      `Defect #2 violations summary=${summary}`,
+    ).toEqual({
+      spawnRoomEntryCount: 0,
+      spawnAdjOrShortCorridorCount: 0,
+      turn0VisibleCount: 0,
+      occupiedApproachCount: 0,
+      pointBlankAmbushCount: 0,
+    });
+  });
+
+  it('Defect #2 (compact multi-room): strictly forbids spawn-room secret doors when rooms.length >= 2 and eliminates avoidable Turn-0 visible / occupied / ambush entries on compact maps', () => {
+    let compactMultiRoomSpawnEntries = 0;
+    let compactMultiRoomPlaced = 0;
+    let compactTurn0Visible = 0;
+    let compactOccupied = 0;
+    let compactAmbush = 0;
+    let compactPlaced = 0;
+
+    for (const [width, height] of [
+      [18, 14],
+      [24, 18],
+    ] as const) {
+      for (let i = 0; i < 250; i++) {
+        const useFloorProfile = i >= 125;
+        const floorIndex = (i % 5) + 1;
+        const seed = (i + 1) * 5381 + width * 97 + floorIndex * 13 + (useFloorProfile ? 30011 : 0);
+        const floor = generateDungeonFloor(createTestRng(seed), {
+          width,
+          height,
+          floorIndex,
+          useFloorProfile,
+          includeSanctuary: true,
+          includeVault: true,
+          includeAltar: true,
+          includeEliteTrial: true,
+          includeTraps: true,
+          includeSecretRoom: true,
+        });
+        const sr = floor.secretRooms?.[0];
+        if (sr === undefined) continue;
+        compactPlaced++;
+        if (floor.rooms.length >= 2) compactMultiRoomPlaced++;
+        const cw = sr.crackedWallPos;
+        if (floor.visible[cw.y * width + cw.x] === true) compactTurn0Visible++;
+        const chamberSet = new Set<number>(sr.chamberTiles.map((ct) => ct.y * width + ct.x));
+        let mainEntry: Point | undefined;
+        for (const d of CARDINAL_DIRS) {
+          const np: Point = { x: cw.x + d.x, y: cw.y + d.y };
+          const nIdx = np.y * width + np.x;
+          const nt = floor.tiles[nIdx];
+          if (!chamberSet.has(nIdx) && nt !== undefined && nt !== 'wall') {
+            mainEntry = np;
+            break;
+          }
+        }
+        expect(mainEntry, `compact ${width}x${height} F${floorIndex} seed=${seed}: mainEntry`).toBeDefined();
+        if (mainEntry === undefined) continue;
+        const spawnRoom = floor.rooms.find((r) => r.kind === 'spawn');
+        if (
+          floor.rooms.length >= 2 &&
+          spawnRoom !== undefined &&
+          pointInRoom(mainEntry, spawnRoom)
+        ) {
+          compactMultiRoomSpawnEntries++;
+        }
+        const occ =
+          (mainEntry.x === floor.playerPos.x && mainEntry.y === floor.playerPos.y) ||
+          (mainEntry.x === floor.stairsPos.x && mainEntry.y === floor.stairsPos.y) ||
+          floor.shrines.some((s) => s.pos.x === mainEntry.x && s.pos.y === mainEntry.y) ||
+          (floor.sanctuaries ?? []).some((s) => s.pos.x === mainEntry.x && s.pos.y === mainEntry.y) ||
+          (floor.vaults ?? []).some((v) => v.pos.x === mainEntry.x && v.pos.y === mainEntry.y) ||
+          (floor.altars ?? []).some((a) => a.pos.x === mainEntry.x && a.pos.y === mainEntry.y) ||
+          (floor.eliteTrials ?? []).some((t) => t.pos.x === mainEntry.x && t.pos.y === mainEntry.y) ||
+          (floor.traps ?? []).some((t) => t.pos.x === mainEntry.x && t.pos.y === mainEntry.y) ||
+          floor.encounters.some((e) => !e.resolved && e.pos.x === mainEntry.x && e.pos.y === mainEntry.y);
+        if (occ) compactOccupied++;
+        let minEnc = 99;
+        for (const e of floor.encounters) {
+          if (e.resolved) continue;
+          const d = manhattan(mainEntry, e.pos);
+          if (d < minEnc) minEnc = d;
+        }
+        if (minEnc < 2) compactAmbush++;
+      }
+    }
+
+    const summary = JSON.stringify({
+      compactPlaced,
+      compactMultiRoomPlaced,
+      compactMultiRoomSpawnEntries,
+      compactTurn0Visible,
+      compactOccupied,
+      compactAmbush,
+    });
+    expect(compactPlaced, `compact summary=${summary}`).toBeGreaterThanOrEqual(200);
+    expect(compactMultiRoomPlaced, `compact summary=${summary}`).toBeGreaterThanOrEqual(200);
+    expect(compactMultiRoomSpawnEntries, `compact summary=${summary}`).toBe(0);
+    expect(compactOccupied, `compact summary=${summary}`).toBe(0);
+    expect(compactAmbush, `compact summary=${summary}`).toBeLessThanOrEqual(5);
+    expect(compactTurn0Visible, `compact summary=${summary}`).toBeLessThanOrEqual(5);
   });
 });

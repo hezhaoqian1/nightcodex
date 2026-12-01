@@ -1505,6 +1505,17 @@ const SECRET_CHAMBER_SHAPE_TABLES: readonly (readonly SecretChamberShape[])[] = 
   buildSecretChamberShapeList(2, true),
 ];
 
+/** Murmur3 uint32 avalanche finalizer for unbiased spatial & tie-break hashing. */
+function mixUint32(value: number): number {
+  let h = value >>> 0;
+  h ^= h >>> 16;
+  h = Math.imul(h, 0x85ebca6b) >>> 0;
+  h ^= h >>> 13;
+  h = Math.imul(h, 0xc2b2ae35) >>> 0;
+  h ^= h >>> 16;
+  return h >>> 0;
+}
+
 function computeSecretRoomLayoutHash(
   floorIndex: number,
   roomCount: number,
@@ -3520,6 +3531,11 @@ export function generateDungeonFloor(
         (r) =>
           r.kind === 'shrine' || shrines.some((s) => pointInRoom(s.pos, r)),
       );
+      const singleDoorwayShrineRooms = protectedShrineRooms.filter(
+        (r) => countRoomDoorways(tiles, width, height, r) <= 1,
+      );
+      const isSingleDoorwayStairsRoom =
+        countRoomDoorways(tiles, width, height, stairsRoom) <= 1;
 
       interface GuardCandidate {
         readonly encIndex: number;
@@ -3537,10 +3553,12 @@ export function generateDungeonFloor(
 
       type CorridorDoorwayFallback =
         | 'none'
-        | 'stairs_only'
-        | 'stairs_or_shrine'
-        | 'stairs_or_sanctuary'
-        | 'non_spawn';
+        | 'stairs_multi'
+        | 'stairs_or_shrine_multi'
+        | 'stairs_or_sanctuary_multi'
+        | 'multi_door_non_spawn'
+        | 'single_stairs_last_resort'
+        | 'single_shrine_last_resort';
 
       const pointNearRoom = (p: Point, room: Room): boolean =>
         p.x >= room.x - 1 &&
@@ -3838,6 +3856,26 @@ export function generateDungeonFloor(
         });
 
         const soleOptRoom = findSoleOptRoom(candidate);
+        const blockMultiStairsDoorway = doorwayFallback === 'none';
+        const blockSingleStairsDoorway =
+          isSingleDoorwayStairsRoom &&
+          doorwayFallback !== 'single_stairs_last_resort' &&
+          doorwayFallback !== 'single_shrine_last_resort';
+        const blockStairsDoorway =
+          blockMultiStairsDoorway || blockSingleStairsDoorway;
+        const blockMultiShrineDoorway =
+          doorwayFallback === 'none' || doorwayFallback === 'stairs_multi';
+        const blockSingleShrineDoorway =
+          doorwayFallback !== 'single_shrine_last_resort';
+        const blockMultiSanctuaryDoorway =
+          doorwayFallback === 'none' ||
+          doorwayFallback === 'stairs_multi' ||
+          doorwayFallback === 'stairs_or_shrine_multi';
+        const blockVaultDoorway =
+          candidate.realDegree <= 1 ||
+          (doorwayFallback !== 'multi_door_non_spawn' &&
+            doorwayFallback !== 'single_stairs_last_resort' &&
+            doorwayFallback !== 'single_shrine_last_resort');
 
         let bestRelocation: VaultSentinelRelocation | null = null;
         let bestRelocScore = -1;
@@ -3910,24 +3948,24 @@ export function generateDungeonFloor(
                 const isBlockedCorridorDoorway =
                   tile === 'corridor' &&
                   (isOrthogonallyAdjacentToRoom(p, spawnRoom) ||
-                    ((doorwayFallback !== 'non_spawn' ||
-                      candidate.realDegree <= 1) &&
+                    (blockVaultDoorway &&
                       isOrthogonallyAdjacentToRoom(p, candidate.room)) ||
                     singleDoorwaySanctuaryRooms.some((r) =>
                       isOrthogonallyAdjacentToRoom(p, r),
                     ) ||
-                    ((doorwayFallback === 'none' ||
-                      doorwayFallback === 'stairs_only' ||
-                      doorwayFallback === 'stairs_or_shrine') &&
+                    (blockMultiSanctuaryDoorway &&
                       sanctuaryRooms.some((r) =>
                         isOrthogonallyAdjacentToRoom(p, r),
                       )) ||
-                    ((doorwayFallback === 'none' ||
-                      doorwayFallback === 'stairs_only') &&
+                    (blockSingleShrineDoorway &&
+                      singleDoorwayShrineRooms.some((r) =>
+                        isOrthogonallyAdjacentToRoom(p, r),
+                      )) ||
+                    (blockMultiShrineDoorway &&
                       protectedShrineRooms.some((r) =>
                         isOrthogonallyAdjacentToRoom(p, r),
                       )) ||
-                    (doorwayFallback === 'none' &&
+                    (blockStairsDoorway &&
                       isOrthogonallyAdjacentToRoom(p, stairsRoom)));
                 if (
                   visible[tIdx] === true ||
@@ -4063,7 +4101,7 @@ export function generateDungeonFloor(
             break;
           }
           const hasExisting = allowExistingGuard && candidate.hasExternalNearbyGuard;
-          const relocation = hasExisting
+          let relocation = hasExisting
             ? null
             : findVaultSentinelRelocation(candidate, doorwayFallback);
           if (!hasExisting && relocation === null) {
@@ -4071,8 +4109,33 @@ export function generateDungeonFloor(
           }
           const preservesFlank =
             candidate.realDegree >= 2 || firstCandidate.realDegree < 2;
-          const optScore = postVaultOptionalScore(candidate, relocation);
+          let optScore = postVaultOptionalScore(candidate, relocation);
           const soleOptRoom = findSoleOptRoom(candidate);
+          // Even when an external nearby guard already exists, probe whether relocating
+          // a common encounter out of a dirty non-optional room strictly improves
+          // downstream optional-chamber preservation (optScore < 3 -> 3) without landing
+          // inside the sole strictly-optional room O. Unconditional on includeAltar /
+          // includeEliteTrial to preserve toggle parity and zero extra RNG.
+          if (hasExisting && optScore < 3 && soleOptRoom !== null) {
+            const upgradeReloc = findVaultSentinelRelocation(
+              candidate,
+              doorwayFallback,
+            );
+            if (upgradeReloc !== null) {
+              const upgradeScore = postVaultOptionalScore(
+                candidate,
+                upgradeReloc,
+              );
+              const upgradeAvoidsSoleOpt = !pointInRoom(
+                upgradeReloc.dest,
+                soleOptRoom,
+              );
+              if (upgradeScore > optScore && upgradeAvoidsSoleOpt) {
+                relocation = upgradeReloc;
+                optScore = upgradeScore;
+              }
+            }
+          }
           const avoidsSoleOpt =
             relocation === null ||
             soleOptRoom === null ||
@@ -4114,16 +4177,19 @@ export function generateDungeonFloor(
       }
       // Compact-map last-resort tiered fallback (width <= 24 && height <= 18): when
       // 1-2 tile corridors leave zero non-doorway external sentinel tiles across all
-      // top-tier candidates, relax doorway protection in strict severity order
-      // (stairs -> shrine -> multi-door sanctuary -> multi-door vault, never spawn,
-      // single-door sanctuary, or single-door vault) so compact vaults stay guarded
-      // without sealing single-doorway rooms or blocking sanctuaries over shrines.
+      // top-tier candidates, relax multi-doorway (>= 2 doorways) protection first in
+      // strict severity order (multi-door stairs -> shrine -> sanctuary -> vault)
+      // before ever considering single-doorway stairs or shrine as an absolute last
+      // resort (never spawn, single-door sanctuary, or single-door vault) so compact
+      // vaults stay guarded without unnecessarily sealing any single-doorway room.
       if (!foundGuardable && width <= 24 && height <= 18) {
         const compactFallbacks: readonly CorridorDoorwayFallback[] = [
-          'stairs_only',
-          'stairs_or_shrine',
-          'stairs_or_sanctuary',
-          'non_spawn',
+          'stairs_multi',
+          'stairs_or_shrine_multi',
+          'stairs_or_sanctuary_multi',
+          'multi_door_non_spawn',
+          'single_stairs_last_resort',
+          'single_shrine_last_resort',
         ];
         for (const fallbackMode of compactFallbacks) {
           const fallbackSelection = selectBestGuardable(fallbackMode, false);
@@ -5516,6 +5582,8 @@ export function generateDungeonFloor(
         maxWalkDist = d;
       }
     }
+    const minIdealWalk = Math.max(5, Math.floor(maxWalkDist * 0.3));
+    const maxIdealWalk = Math.max(minIdealWalk, Math.ceil(maxWalkDist * 0.85));
 
     interface SecretRoomCandidate {
       readonly crackedWallPos: Point;
@@ -5524,13 +5592,14 @@ export function generateDungeonFloor(
       readonly ry0: number;
       readonly ry1: number;
       readonly dirIdx: number;
-      readonly outsideSpawnAndStairs: 0 | 1 | 2;
-      readonly sizeGroup: 0 | 1 | 2;
+      readonly outsideSpawnAndStairs: 0 | 1;
       readonly entryUnoccupied: 0 | 1;
+      readonly safeFromEnc: 0 | 1;
       readonly hiddenAtTurn0: 0 | 1;
+      readonly depthTier: 0 | 1;
+      readonly sizeGroup: 0 | 1 | 2;
       readonly entryKindRank: 0 | 1;
       readonly shapeRank: number;
-      readonly targetDistBucket: number;
       readonly spatialHash: number;
     }
 
@@ -5543,23 +5612,26 @@ export function generateDungeonFloor(
       if (cand.outsideSpawnAndStairs !== best.outsideSpawnAndStairs) {
         return cand.outsideSpawnAndStairs < best.outsideSpawnAndStairs;
       }
-      if (cand.sizeGroup !== best.sizeGroup) {
-        return cand.sizeGroup < best.sizeGroup;
-      }
       if (cand.entryUnoccupied !== best.entryUnoccupied) {
         return cand.entryUnoccupied < best.entryUnoccupied;
       }
+      if (cand.safeFromEnc !== best.safeFromEnc) {
+        return cand.safeFromEnc < best.safeFromEnc;
+      }
       if (cand.hiddenAtTurn0 !== best.hiddenAtTurn0) {
         return cand.hiddenAtTurn0 < best.hiddenAtTurn0;
+      }
+      if (cand.depthTier !== best.depthTier) {
+        return cand.depthTier < best.depthTier;
+      }
+      if (cand.sizeGroup !== best.sizeGroup) {
+        return cand.sizeGroup < best.sizeGroup;
       }
       if (cand.entryKindRank !== best.entryKindRank) {
         return cand.entryKindRank < best.entryKindRank;
       }
       if (cand.shapeRank !== best.shapeRank) {
         return cand.shapeRank < best.shapeRank;
-      }
-      if (cand.targetDistBucket !== best.targetDistBucket) {
-        return cand.targetDistBucket < best.targetDistBucket;
       }
       if (cand.spatialHash !== best.spatialHash) {
         return cand.spatialHash < best.spatialHash;
@@ -5573,15 +5645,16 @@ export function generateDungeonFloor(
       return cand.dirIdx < best.dirIdx;
     };
 
-    const floorShapeStyle =
-      computeSecretRoomLayoutHash(
-        floorIndex,
-        outputRooms.length,
-        playerPos,
-        stairsPos,
-        { x: width, y: height },
-        0,
-      ) % 3;
+    const floorShapeHash = computeSecretRoomLayoutHash(
+      floorIndex,
+      outputRooms.length,
+      playerPos,
+      stairsPos,
+      { x: width, y: height },
+      0,
+    );
+    const floorShapeStyle = floorShapeHash % 3;
+    const preferCorridorEntry = ((floorShapeHash >>> 3) % 10) < 4;
     const shapeTableEven =
       SECRET_CHAMBER_SHAPE_TABLES[floorShapeStyle * 2] ??
       SECRET_CHAMBER_SHAPE_TABLES[0] ??
@@ -5613,6 +5686,16 @@ export function generateDungeonFloor(
           if (
             (mainTile !== 'floor' && mainTile !== 'corridor') ||
             safeReachable[mainIdx] !== 1
+          ) {
+            continue;
+          }
+          const mainRoomIdx = roomIdxByTile[mainIdx] ?? -1;
+          const mainRoom =
+            mainRoomIdx >= 0 ? outputRooms[mainRoomIdx] : undefined;
+          if (
+            outputRooms.length >= 2 &&
+            mainRoom !== undefined &&
+            mainRoom.id === spawnRoom.id
           ) {
             continue;
           }
@@ -5728,32 +5811,39 @@ export function generateDungeonFloor(
             continue;
           }
 
-          const mainRoomIdx = roomIdxByTile[mainIdx] ?? -1;
-          const mainRoom = mainRoomIdx >= 0 ? outputRooms[mainRoomIdx] : undefined;
-          let outsideSpawnAndStairs: 0 | 1 | 2 = 0;
-          if (mainRoom !== undefined) {
-            if (mainRoom.id === spawnRoom.id) {
-              outsideSpawnAndStairs = 2;
-            } else if (mainRoom.id === stairsRoom.id) {
-              outsideSpawnAndStairs = 1;
-            }
-          }
-          const entryKindRank: 0 | 1 =
-            mainRoom !== undefined && mainTile === 'floor' ? 0 : 1;
-          const entryUnoccupied: 0 | 1 = occupied[mainIdx] === 0 ? 0 : 1;
-          const hiddenAtTurn0: 0 | 1 = visible[cwIdx] === true ? 1 : 0;
+          const mainPos: Point = { x: mainX, y: mainY };
           const walkDist = distFromSpawn[mainIdx] ?? 0;
-          const targetDistBucket = Math.floor(
-            Math.abs(walkDist * 2 - maxWalkDist) / 4,
-          );
-          const spatialHash =
-            (Math.imul(wx, 73856093) ^
+          const isSpawnOrStairsRoom =
+            mainRoom !== undefined &&
+            (mainRoom.id === spawnRoom.id || mainRoom.id === stairsRoom.id);
+          const isSpawnAdjacentCorridor =
+            mainRoom === undefined &&
+            isOrthogonallyAdjacentToRoom(mainPos, spawnRoom);
+          const outsideSpawnAndStairs: 0 | 1 =
+            isSpawnOrStairsRoom || isSpawnAdjacentCorridor || walkDist < 5
+              ? 1
+              : 0;
+          const isRoomEntry = mainRoom !== undefined && mainTile === 'floor';
+          const entryKindRank: 0 | 1 = preferCorridorEntry
+            ? isRoomEntry
+              ? 1
+              : 0
+            : isRoomEntry
+              ? 0
+              : 1;
+          const entryUnoccupied: 0 | 1 = occupied[mainIdx] === 0 ? 0 : 1;
+          const safeFromEnc: 0 | 1 = minEncounterManhattan(mainPos) >= 2 ? 0 : 1;
+          const hiddenAtTurn0: 0 | 1 = visible[cwIdx] === true ? 1 : 0;
+          const depthTier: 0 | 1 =
+            walkDist >= minIdealWalk && walkDist <= maxIdealWalk ? 0 : 1;
+          const spatialHash = mixUint32(
+            Math.imul(wx, 73856093) ^
               Math.imul(wy, 19349663) ^
               Math.imul(dirIdx + 1, 83492791) ^
               Math.imul(floorIndex, 2971215073) ^
               Math.imul((playerPos.x << 8) ^ playerPos.y, 16777619) ^
-              Math.imul((stairsPos.x << 8) ^ stairsPos.y, 2654435761)) >>>
-            0;
+              Math.imul((stairsPos.x << 8) ^ stairsPos.y, 2654435761),
+          );
 
           const cand: SecretRoomCandidate = {
             crackedWallPos: { x: wx, y: wy },
@@ -5763,12 +5853,13 @@ export function generateDungeonFloor(
             ry1: matchedRy1,
             dirIdx,
             outsideSpawnAndStairs,
-            sizeGroup: matchedShape.sizeGroup,
             entryUnoccupied,
+            safeFromEnc,
             hiddenAtTurn0,
+            depthTier,
+            sizeGroup: matchedShape.sizeGroup,
             entryKindRank,
             shapeRank: matchedShape.shapeRank,
-            targetDistBucket,
             spatialHash,
           };
 
@@ -5783,6 +5874,7 @@ export function generateDungeonFloor(
       const chamberTiles: Point[] = [];
       let rewardPos: Point | undefined;
       let maxRewardDist = -1;
+      let bestRewardHash = 0xffffffff;
       for (let cy = bestCandidate.ry0; cy <= bestCandidate.ry1; cy++) {
         const cRowOff = cy * width;
         for (let cx = bestCandidate.rx0; cx <= bestCandidate.rx1; cx++) {
@@ -5792,13 +5884,18 @@ export function generateDungeonFloor(
           const ct: Point = { x: cx, y: cy };
           chamberTiles.push(ct);
           const d = manhattan(ct, bestCandidate.crackedWallPos);
+          const rewardHash = mixUint32(
+            Math.imul(cx, 73856093) ^
+              Math.imul(cy, 19349663) ^
+              bestCandidate.spatialHash,
+          );
           if (
             rewardPos === undefined ||
             d > maxRewardDist ||
-            (d === maxRewardDist &&
-              (cy < rewardPos.y || (cy === rewardPos.y && cx < rewardPos.x)))
+            (d === maxRewardDist && rewardHash < bestRewardHash)
           ) {
             maxRewardDist = d;
+            bestRewardHash = rewardHash;
             rewardPos = ct;
           }
         }

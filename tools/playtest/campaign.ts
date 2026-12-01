@@ -780,7 +780,7 @@ export async function runBaseCampCampaign(
   if (modeQuery.length > 0) {
     queryParts.push(modeQuery);
   }
-  // Keep URL query-free on default 5-floor 7-mode runs (never add seed= or fresh=1 so persistence stays active).
+  // Keep URL query-free on default 5-floor 9-mode runs (never add seed= or fresh=1 so persistence stays active).
   const bootUrl =
     queryParts.length > 0 ? `${options.baseUrl}/?${queryParts.join('&')}` : `${options.baseUrl}/`;
   const resolvedBrowserModes = resolveBrowserRunModeFlags(bootUrl);
@@ -890,8 +890,13 @@ export async function runBaseCampCampaign(
     if (!run1.motionVerification.passed) {
       failureReasons.push(`${run1.runLabel}: motion verification failed`);
     }
-    failureReasons.push(...validateRunPerfBudget(run1, run1.reloadSegments));
-    failureReasons.push(...validateBattleEntries([run1], options.preset));
+    const requireCanonical60Hz = options.environment.gpuDisabled === true;
+    failureReasons.push(
+      ...validateRunPerfBudget(run1, run1.reloadSegments, { requireCanonical60Hz }),
+    );
+    failureReasons.push(
+      ...validateBattleEntries([run1], options.preset, { requireCanonical60Hz }),
+    );
     if (run1.outcome !== 'victory' && run1.outcome !== 'gameover') {
       failureReasons.push(
         `${run1.runLabel}: ended with outcome="${run1.outcome}" instead of victory/gameover`,
@@ -1632,7 +1637,9 @@ export async function runBaseCampCampaign(
     if (!run2.motionVerification.passed) {
       failureReasons.push(`${run2.runLabel}: motion verification failed after Base Camp F5`);
     }
-    failureReasons.push(...validateRunPerfBudget(run2, run2.reloadSegments));
+    failureReasons.push(
+      ...validateRunPerfBudget(run2, run2.reloadSegments, { requireCanonical60Hz }),
+    );
     const campaignHzSamples: MeasuredHzSample[] = [];
     const pushBattleEntryHzSamples = (run: PlaythroughSummary): void => {
       for (const entry of run.battleEntries) {
@@ -1683,8 +1690,14 @@ export async function runBaseCampCampaign(
       campaignHzSamples.push({ label: run2.runLabel, effectiveHz: run2.framePacing.effectiveHz });
     }
     pushBattleEntryHzSamples(run2);
-    failureReasons.push(...validateCrossRunHzComparability(campaignHzSamples, `${label} (run1 vs run2)`));
-    failureReasons.push(...validateBattleEntries([run2], options.preset));
+    failureReasons.push(
+      ...validateCrossRunHzComparability(campaignHzSamples, `${label} (run1 vs run2)`, {
+        requireCanonical60Hz,
+      }),
+    );
+    failureReasons.push(
+      ...validateBattleEntries([run2], options.preset, { requireCanonical60Hz }),
+    );
     if (run2.outcome !== 'victory' && run2.outcome !== 'gameover') {
       failureReasons.push(
         `${run2.runLabel}: ended with outcome="${run2.outcome}" instead of victory/gameover`,

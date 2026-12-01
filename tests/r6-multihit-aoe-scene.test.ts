@@ -1193,17 +1193,37 @@ describe('R6 Track C: ExploreScene Multi-Hit Stagger, AoE Cross-Row Sweep Anchor
   });
 
   // ---------------------------------------------------------------------------
-  // 6. Secret room audio & relicToast wiring
+  // 6. Secret room audio & relicToast wiring (strict secretRoomMode opt-in)
   // ---------------------------------------------------------------------------
-  it('wires secret_room_revealed to playSecretRevealSfx and secret_room_claimed to unlock-chime+relicToast / heal / ui-click(confirm)', () => {
+  it('wires secret_room_revealed and secret_room_claimed (unlock-chime+relicToast / heal / ui-click confirm) strictly under secretRoomMode', () => {
     const scene = createBootedScene();
     try {
-      const revealSpy = vi.spyOn(scene.audio, 'playSecretRevealSfx');
       const cueSpy = vi.spyOn(scene.audio, 'playCue');
-      const runBase = makeRunBase(660);
+      const runBase: RunState = { ...makeRunBase(660), secretRoomMode: true };
       const exploreVm: UiViewModel = { ...scene.currentVm, phase: 'explore', battle: null };
 
-      // (a) secret_room_revealed -> playSecretRevealSfx()
+      // (a) secret_room_revealed -> earth fracture SFX under secretRoomMode (strictly suppressed when secretRoomMode is off)
+      scene.triggerFeedbackForStep(
+        {
+          ...runBase,
+          secretRoomMode: false,
+          tick: 59,
+          phase: 'explore',
+          lastEvents: [
+            {
+              type: 'secret_room_revealed',
+              secretRoomId: 'sec_off',
+              kind: 'relic_cache',
+              crackedWallPos: { x: 4, y: 3 },
+              pos: { x: 5, y: 3 },
+            },
+          ],
+        },
+        exploreVm,
+        null,
+      );
+      expect(cueSpy).not.toHaveBeenCalled();
+
       scene.triggerFeedbackForStep(
         {
           ...runBase,
@@ -1222,11 +1242,9 @@ describe('R6 Track C: ExploreScene Multi-Hit Stagger, AoE Cross-Row Sweep Anchor
         exploreVm,
         null,
       );
-      expect(revealSpy).toHaveBeenCalledTimes(1);
-      expect(cueSpy).not.toHaveBeenCalled();
+      expect(cueSpy).toHaveBeenCalledWith('shield-break', { element: 'earth' });
 
       // (b) secret_room_claimed with relicId -> unlock-chime + relicToast populated
-      revealSpy.mockClear();
       cueSpy.mockClear();
       const firstRelic = CONTENT_PACK.relics[0]!;
       const prevNoRelic: RunState = { ...runBase, phase: 'explore', relics: [] };
@@ -1879,12 +1897,12 @@ describe('R6 Track C: ExploreScene Multi-Hit Stagger, AoE Cross-Row Sweep Anchor
 
       // (b) secret_room_claimed with unknown relicId falls back safely without crashing & plays unlock-chime
       const cueSpy = vi.spyOn(scene.audio, 'playCue');
-      const revealSpy = vi.spyOn(scene.audio, 'playSecretRevealSfx');
       const exploreVm: UiViewModel = { ...scene.currentVm, phase: 'explore', battle: null };
-      const prevNoRelic: RunState = { ...runBase, phase: 'explore', relics: [] };
+      const secretRunBase: RunState = { ...runBase, secretRoomMode: true };
+      const prevNoRelic: RunState = { ...secretRunBase, phase: 'explore', relics: [] };
       const unknownRelicId = 'unknown_secret_relic_999';
       const unknownRelicState: RunState = {
-        ...runBase,
+        ...secretRunBase,
         tick: 111,
         phase: 'explore',
         relics: [
@@ -1919,14 +1937,13 @@ describe('R6 Track C: ExploreScene Multi-Hit Stagger, AoE Cross-Row Sweep Anchor
       expect(scene.relicToastRemainingSec).toBe(5);
       expect(cueSpy).toHaveBeenCalledWith('unlock-chime');
 
-      // (c) Muted audio returns false cleanly (no-op) for secret_room_revealed & secret_room_claimed
+      // (c) Muted audio strictly suppresses secret_room_revealed & secret_room_claimed cues (0 cue calls)
       cueSpy.mockClear();
-      revealSpy.mockClear();
       scene.audio.setMuted(true);
       expect(scene.audio.isMuted()).toBe(true);
       scene.triggerFeedbackForStep(
         {
-          ...runBase,
+          ...secretRunBase,
           tick: 112,
           phase: 'explore',
           lastEvents: [
@@ -1949,10 +1966,7 @@ describe('R6 Track C: ExploreScene Multi-Hit Stagger, AoE Cross-Row Sweep Anchor
         exploreVm,
         null,
       );
-      expect(revealSpy).toHaveBeenCalledTimes(1);
-      expect(revealSpy.mock.results[0]?.value).toBe(false);
-      expect(cueSpy).toHaveBeenCalledWith('unlock-chime');
-      expect(cueSpy.mock.results[0]?.value).toBe(false);
+      expect(cueSpy).not.toHaveBeenCalled();
     } finally {
       scene.dispose();
     }

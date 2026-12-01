@@ -544,6 +544,9 @@ function renderMinimap(canvas: HTMLCanvasElement, dungeon: DungeonView): void {
       if (!cell.walkable) {
         ctx.fillStyle = cell.fog === 'visible' ? wallVisibleFill : wallExploredFill;
         ctx.fillRect(px, py, cellSize, cellSize);
+        if (cell.marker !== undefined && cell.marker !== 'none') {
+          minimapMarkedCellsScratch.push(cell);
+        }
         continue;
       }
 
@@ -560,7 +563,7 @@ function renderMinimap(canvas: HTMLCanvasElement, dungeon: DungeonView): void {
         ctx.fillRect(px, py, cellSize, cellSize);
       }
 
-      if (cell.marker !== 'none') {
+      if (cell.marker !== undefined && cell.marker !== 'none') {
         minimapMarkedCellsScratch.push(cell);
       }
     }
@@ -653,6 +656,8 @@ function renderMinimap(canvas: HTMLCanvasElement, dungeon: DungeonView): void {
           drawVaultMarker(ctx, cx, cy, markerSize);
         } else if ((cell.marker as string) === 'elite_trial') {
           drawRoomMarker(ctx, 'elite', cx, cy, markerSize);
+        } else if ((cell.marker as string) === 'secret' || (cell.marker as string) === 'secret_room') {
+          drawRoomMarker(ctx, 'secret', cx, cy, markerSize);
         } else {
           drawRoomMarker(ctx, cell.marker, cx, cy, markerSize);
         }
@@ -1427,23 +1432,26 @@ interface LegendEntry {
   readonly conditionalTrap?: boolean;
   readonly conditionalAltar?: boolean;
   readonly conditionalElite?: boolean;
+  readonly conditionalSecret?: boolean;
 }
 
-function encodeMinimapMarkerCode(marker: string): number {
+export function encodeMinimapMarkerCode(marker: string | undefined): number {
   switch (marker) {
+    case undefined:
+    case '':
     case 'none':
       return 0;
-    case 'encounter':
+    case 'player':
       return 1;
-    case 'relic':
+    case 'stairs':
       return 2;
-    case 'sanctuary':
+    case 'shrine':
       return 3;
-    case 'exit':
+    case 'sanctuary':
       return 4;
     case 'boss':
       return 5;
-    case 'entrance':
+    case 'encounter':
       return 6;
     case 'vault':
       return 7;
@@ -1452,38 +1460,41 @@ function encodeMinimapMarkerCode(marker: string): number {
     case 'altar':
       return 9;
     case 'elite':
-    case 'elite_trial':
       return 10;
     case 'secret':
+    case 'secret_room':
       return 11;
-    case 'start':
+    case 'relic':
       return 12;
-    case 'shrine':
+    case 'exit':
       return 13;
-    case 'stairs':
+    case 'entrance':
       return 14;
-    default:
+    case 'start':
       return 15;
+    case 'elite_trial':
+      return 16;
+    default:
+      return 31;
   }
 }
 
-function hashMinimapCells(cells: readonly DungeonView['cells'][number][]): number {
+export function hashMinimapCells(cells: readonly DungeonView['cells'][number][]): number {
   let h = 0x811c9dc5;
   for (let i = 0; i < cells.length; i += 1) {
     const c = cells[i];
     if (!c) continue;
     const fogCode = c.fog === 'visible' ? 2 : c.fog === 'explored' ? 1 : 0;
-    const marker: string = c.marker;
-    const markerCode = encodeMinimapMarkerCode(marker);
-    // 25-bit non-overlapping packing:
-    // bit 0: chasing, bit 1: walkable, bits 2..5: marker (4-bit), bits 6..7: fog (2-bit),
-    // bit 8: hasLantern, bits 9..16: y, bits 17..24: x
+    const markerCode = encodeMinimapMarkerCode(c.marker);
+    // 26-bit non-overlapping packing (zero allocation, fits positive 31-bit Smi):
+    // bit 0: chasing, bit 1: walkable, bits 2..6: marker (5-bit, 0..31),
+    // bits 7..8: fog (2-bit), bit 9: hasLantern, bits 10..17: y, bits 18..25: x
     const packed =
-      ((c.x & 255) << 17) |
-      ((c.y & 255) << 9) |
-      (c.hasLantern ? 256 : 0) |
-      (fogCode << 6) |
-      (markerCode << 2) |
+      ((c.x & 255) << 18) |
+      ((c.y & 255) << 10) |
+      (c.hasLantern ? 512 : 0) |
+      (fogCode << 7) |
+      ((markerCode & 31) << 2) |
       (c.walkable ? 2 : 0) |
       (c.chasing ? 1 : 0);
     h ^= packed;
@@ -1547,6 +1558,20 @@ function dungeonHasElite(dungeon: DungeonView): boolean {
   return false;
 }
 
+function dungeonHasSecret(dungeon: DungeonView): boolean {
+  for (let i = 0; i < dungeon.cells.length; i += 1) {
+    const cell = dungeon.cells[i];
+    if (
+      cell !== undefined &&
+      (cell.fog === 'explored' || cell.fog === 'visible') &&
+      ((cell.marker as string) === 'secret' || (cell.marker as string) === 'secret_room')
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
 const MINIMAP_LEGEND_ENTRIES: readonly LegendEntry[] = [
   { label: '我方', marker: 'player' },
   { label: '遭遇', marker: 'encounter' },
@@ -1558,6 +1583,7 @@ const MINIMAP_LEGEND_ENTRIES: readonly LegendEntry[] = [
   { label: '机关', marker: 'trap', conditionalTrap: true },
   { label: '血契', marker: 'altar', conditionalAltar: true },
   { label: '试炼', marker: 'elite', conditionalElite: true },
+  { label: '暗室', marker: 'secret', conditionalSecret: true },
 ];
 
 function releaseCanvas(canvas: HTMLCanvasElement): void {
@@ -1572,6 +1598,7 @@ function buildMinimapLegend(): {
   readonly trapItem: HTMLSpanElement | null;
   readonly altarItem: HTMLSpanElement | null;
   readonly eliteItem: HTMLSpanElement | null;
+  readonly secretItem: HTMLSpanElement | null;
   readonly redrawIcons: () => void;
 } {
   const legend = createEl('div', 'nc-minimap-legend');
@@ -1584,6 +1611,7 @@ function buildMinimapLegend(): {
   let trapItem: HTMLSpanElement | null = null;
   let altarItem: HTMLSpanElement | null = null;
   let eliteItem: HTMLSpanElement | null = null;
+  let secretItem: HTMLSpanElement | null = null;
 
   for (const entry of MINIMAP_LEGEND_ENTRIES) {
     const item = createEl('span', 'nc-legend-item');
@@ -1600,6 +1628,9 @@ function buildMinimapLegend(): {
     } else if (entry.conditionalElite) {
       item.hidden = true;
       eliteItem = item;
+    } else if (entry.conditionalSecret) {
+      item.hidden = true;
+      secretItem = item;
     }
     const iconCanvas = createEl('canvas', 'nc-legend-canvas');
     canvases.push(iconCanvas);
@@ -1628,7 +1659,16 @@ function buildMinimapLegend(): {
   };
   redrawIcons();
 
-  return { element: legend, canvases, vaultItem, trapItem, altarItem, eliteItem, redrawIcons };
+  return {
+    element: legend,
+    canvases,
+    vaultItem,
+    trapItem,
+    altarItem,
+    eliteItem,
+    secretItem,
+    redrawIcons,
+  };
 }
 
 /**
@@ -1659,12 +1699,18 @@ export function mountHud(
   let lastTrapLegendVisible = false;
   let lastAltarLegendVisible = false;
   let lastEliteLegendVisible = false;
+  let lastSecretLegendVisible = false;
   let lastLegendDense = false;
   let pendingResizeRafId: number | null = null;
   let lastDungeonView: DungeonView | null = null;
   let hoveredRelicId: string | null = null;
   let pinnedRelicId: string | null = null;
   let lastRenderedRelicPopoverId: string | null = null;
+  let currentActiveSynergies: readonly RelicSynergyBadgeView[] = [];
+  const synergyButtonByTag = new Map<string, HTMLButtonElement>();
+  let hoveredSynergyTag: string | null = null;
+  let pinnedSynergyTag: string | null = null;
+  let lastRenderedSynergyPopoverTag: string | null = null;
   const lastPartySlotSigs: string[] = Array.from({ length: PARTY_SLOT_COUNT }, () => '');
 
   const root = createEl('div', 'nc-hud');
@@ -1784,6 +1830,7 @@ export function mountHud(
     trapItem: trapLegendItem,
     altarItem: altarLegendItem,
     eliteItem: eliteLegendItem,
+    secretItem: secretLegendItem,
     redrawIcons: redrawMinimapLegendIcons,
   } = buildMinimapLegend();
   const floorTelemetryEl = createEl('div', 'nc-floor-telemetry');
@@ -1883,6 +1930,11 @@ export function mountHud(
       telemetry?.eliteTrialUnresolved !== undefined
         ? safeInt(telemetry.eliteTrialUnresolved, 0)
         : 0;
+    const rawSecretRooms = (
+      telemetry as (FloorTelemetryView & { readonly secretRoomUnclaimed?: number }) | undefined
+    )?.secretRoomUnclaimed;
+    const safeSecretRooms =
+      rawSecretRooms !== undefined ? safeInt(rawSecretRooms, 0) : 0;
     const stairsStatus: FloorStairsStatus =
       telemetry?.stairsStatus === 'locked_boss' || telemetry?.stairsStatus === 'unlocked'
         ? telemetry.stairsStatus
@@ -1897,7 +1949,7 @@ export function mountHud(
     const safeStairsLabel = rawLabel.length > 0 ? rawLabel : fallbackStairsLabel;
 
     const telemetrySig = telemetry
-      ? `${safeExploredPct}|${safeRoamers}|${safeRelics}|${safeSanctuaries}|${safeVaults}|${safeTraps}|${safeAltars}|${safeEliteTrials}|${stairsStatus}|${safeStairsLabel}`
+      ? `${safeExploredPct}|${safeRoamers}|${safeRelics}|${safeSanctuaries}|${safeVaults}|${safeTraps}|${safeAltars}|${safeEliteTrials}|${safeSecretRooms}|${stairsStatus}|${safeStairsLabel}`
       : 'no_telemetry';
     const nextSig = `${telemetrySig}||${themeSig}`;
     lastFloorTelemetryRef = telemetry;
@@ -2010,6 +2062,18 @@ export function mountHud(
         eliteTrialChip.title = `已探明 ${safeEliteTrials} 座未决精锐试炼 · 踏入可迎战双精锐赢取重赏`;
         chips.push(eliteTrialChip);
         summaryParts.push(`未决试炼 ${safeEliteTrials} 座`);
+      }
+
+      if (safeSecretRooms > 0) {
+        const secretRoomChip = createEl(
+          'span',
+          'nc-floor-chip nc-floor-chip--secret-room nc-num',
+          `暗室 ${safeSecretRooms}`,
+        );
+        secretRoomChip.dataset.telemetryKind = 'secret_room';
+        secretRoomChip.title = `已探明 ${safeSecretRooms} 处未启隐藏暗室 · 踏入可收取秘藏`;
+        chips.push(secretRoomChip);
+        summaryParts.push(`未启暗室 ${safeSecretRooms} 处`);
       }
 
       const stairsClass =
@@ -2519,14 +2583,31 @@ export function mountHud(
     return pinnedRelicId ?? hoveredRelicId;
   }
 
+  function getActiveSynergyTag(): string | null {
+    return pinnedSynergyTag ?? hoveredSynergyTag;
+  }
+
   function syncRelicPopover(): void {
     const activeId = getActiveRelicId();
-    if (activeId === null && lastRenderedRelicPopoverId === null && relicPopover.hidden) {
+    const activeSynTag = activeId === null ? getActiveSynergyTag() : null;
+    if (
+      activeId === null &&
+      activeSynTag === null &&
+      lastRenderedRelicPopoverId === null &&
+      lastRenderedSynergyPopoverTag === null &&
+      relicPopover.hidden
+    ) {
       return;
     }
     const relic = activeId ? currentRelics.find((r) => r.id === activeId) : undefined;
+    const synergy =
+      relic === undefined && activeSynTag !== null
+        ? currentActiveSynergies.find((b) => b.tag === activeSynTag)
+        : undefined;
     const prevSelectedId = lastRenderedRelicPopoverId;
     const nextSelectedId = relic?.id ?? null;
+    const prevSelectedSyn = lastRenderedSynergyPopoverTag;
+    const nextSelectedSyn = synergy?.tag ?? null;
 
     if (prevSelectedId !== null && prevSelectedId !== nextSelectedId) {
       const prevBtn = relicButtonById.get(prevSelectedId);
@@ -2543,40 +2624,85 @@ export function mountHud(
       }
     }
 
-    if (!relic) {
-      relicPopover.hidden = true;
-      root.classList.remove('nc-hud--relic-open');
-      lastRenderedRelicPopoverId = null;
+    if (prevSelectedSyn !== null && prevSelectedSyn !== nextSelectedSyn) {
+      const prevSynBtn = synergyButtonByTag.get(prevSelectedSyn);
+      if (prevSynBtn) {
+        prevSynBtn.classList.remove('nc-synergy-pill--selected');
+        prevSynBtn.setAttribute('aria-expanded', 'false');
+      }
+    }
+    if (nextSelectedSyn !== null) {
+      const nextSynBtn = synergyButtonByTag.get(nextSelectedSyn);
+      if (nextSynBtn) {
+        nextSynBtn.classList.add('nc-synergy-pill--selected');
+        nextSynBtn.setAttribute('aria-expanded', 'true');
+      }
+    }
+
+    if (relic) {
+      popName.textContent = relic.name;
+      popCat.textContent = RELIC_CATEGORY_LABELS[relic.category];
+      popUpsideTag.textContent = '▲ 增益';
+      popUpsideDesc.textContent = relic.upside;
+      popDownsideTag.textContent = '▼ 代价';
+      popDownsideDesc.textContent = relic.downside;
+      const safeCharges = relic.charges === null ? null : safeInt(relic.charges, 0);
+      const isDepleted = !relic.active || (safeCharges !== null && safeCharges <= 0);
+      popChargeInfo.textContent =
+        safeCharges === null
+          ? '机制：被动常驻'
+          : !isDepleted && safeCharges > 0
+            ? `限次可用 · 余 ${safeCharges} 次`
+            : '限次已耗尽（下局重置）';
+      popStateInfo.textContent =
+        safeCharges === null
+          ? isDepleted
+            ? '○ 未生效'
+            : '● 生效中'
+          : isDepleted
+            ? '○ 本局已耗尽'
+            : '● 生效中';
+      if (inspectedSkillSlot !== null) {
+        closeSkillPopover();
+      }
+      relicPopover.hidden = false;
+      root.classList.add('nc-hud--relic-open');
+      lastRenderedRelicPopoverId = relic.id;
+      lastRenderedSynergyPopoverTag = null;
       return;
     }
 
-    popName.textContent = relic.name;
-    popCat.textContent = RELIC_CATEGORY_LABELS[relic.category];
-    popUpsideDesc.textContent = relic.upside;
-    popDownsideDesc.textContent = relic.downside;
-    const safeCharges = relic.charges === null ? null : safeInt(relic.charges, 0);
-    const isDepleted = !relic.active || (safeCharges !== null && safeCharges <= 0);
-    popChargeInfo.textContent =
-      safeCharges === null
-        ? '机制：被动常驻'
-        : !isDepleted && safeCharges > 0
-          ? `限次可用 · 余 ${safeCharges} 次`
-          : '限次已耗尽（下局重置）';
-    popStateInfo.textContent =
-      safeCharges === null
-        ? isDepleted
-          ? '○ 未生效'
-          : '● 生效中'
-        : isDepleted
-          ? '○ 本局已耗尽'
-          : '● 生效中';
-    // Mutually exclusive with skill popover so they never stack at 1280x720
-    if (inspectedSkillSlot !== null) {
-      closeSkillPopover();
+    if (synergy) {
+      const isTier2 = synergy.tier === 2;
+      const safeCount = safeInt(synergy.count, isTier2 ? 3 : 2);
+      popName.textContent = `${isTier2 ? '❖ ' : '✦ '}${synergy.label}共鸣（${safeCount}件）`;
+      popCat.textContent = isTier2 ? '3件 · 极鸣' : '2件 · 共鸣';
+      popUpsideTag.textContent = '▲ 生效加成';
+      popUpsideDesc.textContent =
+        typeof synergy.activeBonusSummary === 'string' && synergy.activeBonusSummary.trim().length > 0
+          ? synergy.activeBonusSummary.trim()
+          : synergy.tooltip;
+      popDownsideTag.textContent = isTier2 ? '✦ 满阶' : '◇ 下阶';
+      popDownsideDesc.textContent =
+        !isTier2 && typeof synergy.nextBonusSummary === 'string' && synergy.nextBonusSummary.trim().length > 0
+          ? `再携 1 件升格极鸣：${synergy.nextBonusSummary.trim()}`
+          : '已达满阶极鸣，全部共鸣加成常驻生效';
+      popChargeInfo.textContent = `同类词条：${safeCount} 件（同名遗物不叠）`;
+      popStateInfo.textContent = isTier2 ? '❖ 极鸣生效中' : '● 共鸣生效中';
+      if (inspectedSkillSlot !== null) {
+        closeSkillPopover();
+      }
+      relicPopover.hidden = false;
+      root.classList.add('nc-hud--relic-open');
+      lastRenderedRelicPopoverId = null;
+      lastRenderedSynergyPopoverTag = synergy.tag;
+      return;
     }
-    relicPopover.hidden = false;
-    root.classList.add('nc-hud--relic-open');
-    lastRenderedRelicPopoverId = relic.id;
+
+    relicPopover.hidden = true;
+    root.classList.remove('nc-hud--relic-open');
+    lastRenderedRelicPopoverId = null;
+    lastRenderedSynergyPopoverTag = null;
   }
 
   function computeRelicSignature(relics: readonly RelicView[], dpr = getHiDpiRatio()): string {
@@ -2607,7 +2733,15 @@ export function mountHud(
         }
       }
     }
+    currentActiveSynergies = active;
+    relicPanel.classList.toggle('nc-relic-panel--has-synergies', active.length > 0);
     if (active.length === 0) {
+      synergyButtonByTag.clear();
+      if (hoveredSynergyTag !== null || pinnedSynergyTag !== null) {
+        hoveredSynergyTag = null;
+        pinnedSynergyTag = null;
+        syncRelicPopover();
+      }
       if (lastRelicSynergySignature !== 'none' || !synergyStrip.hidden) {
         lastRelicSynergySignature = 'none';
         synergyStrip.hidden = true;
@@ -2626,8 +2760,9 @@ export function mountHud(
     }
     lastRelicSynergySignature = nextSig;
     synergyStrip.hidden = false;
+    synergyButtonByTag.clear();
 
-    const pills: HTMLSpanElement[] = [];
+    const pills: HTMLButtonElement[] = [];
     for (let i = 0; i < active.length; i += 1) {
       const badge = active[i]!;
       const isTier2 = badge.tier === 2;
@@ -2640,21 +2775,27 @@ export function mountHud(
           ? badge.pillLabel.trim()
           : fallbackLabel;
       const pill = createEl(
-        'span',
+        'button',
         isTier2 ? 'nc-synergy-pill nc-synergy-pill--tier2 nc-num' : 'nc-synergy-pill nc-num',
         labelText,
       );
+      pill.type = 'button';
       pill.dataset.synergyTag = badge.tag;
       pill.dataset.synergyTier = String(badge.tier);
+      pill.setAttribute('aria-expanded', 'false');
       const tipText =
         typeof badge.tooltip === 'string' && badge.tooltip.trim().length > 0
           ? badge.tooltip.trim()
           : `${badge.label} ${safeCount}件：${badge.activeBonusSummary}`;
       pill.title = tipText;
       pill.setAttribute('aria-label', tipText);
+      synergyButtonByTag.set(badge.tag, pill);
       pills.push(pill);
     }
     synergyStrip.replaceChildren(...pills);
+    if (hoveredSynergyTag !== null || pinnedSynergyTag !== null) {
+      syncRelicPopover();
+    }
   }
 
   function clearRelicList(): void {
@@ -2769,6 +2910,14 @@ export function mountHud(
     return found instanceof HTMLButtonElement ? found : null;
   }
 
+  function findSynergyButton(target: EventTarget | null): HTMLButtonElement | null {
+    if (!(target instanceof Element)) {
+      return null;
+    }
+    const found = target.closest('button[data-synergy-tag]');
+    return found instanceof HTMLButtonElement ? found : null;
+  }
+
   const onRelicClick = (event: MouseEvent): void => {
     const btn = findRelicButton(event.target);
     if (!btn) {
@@ -2778,6 +2927,8 @@ export function mountHud(
     if (!relicId) {
       return;
     }
+    pinnedSynergyTag = null;
+    hoveredSynergyTag = null;
     if (pinnedRelicId === relicId) {
       pinnedRelicId = null;
       hoveredRelicId = null;
@@ -2793,7 +2944,48 @@ export function mountHud(
     if (!btn) {
       return;
     }
+    hoveredSynergyTag = null;
     hoveredRelicId = btn.dataset.relicId ?? null;
+    syncRelicPopover();
+  };
+
+  const onSynergyClick = (event: MouseEvent): void => {
+    const btn = findSynergyButton(event.target);
+    if (!btn) {
+      return;
+    }
+    const tag = btn.dataset.synergyTag ?? null;
+    if (!tag) {
+      return;
+    }
+    pinnedRelicId = null;
+    hoveredRelicId = null;
+    if (pinnedSynergyTag === tag) {
+      pinnedSynergyTag = null;
+      hoveredSynergyTag = null;
+    } else {
+      pinnedSynergyTag = tag;
+    }
+    syncRelicPopover();
+  };
+
+  const onSynergyPointerOver = (event: MouseEvent): void => {
+    const btn = findSynergyButton(event.target);
+    if (!btn) {
+      return;
+    }
+    hoveredRelicId = null;
+    hoveredSynergyTag = btn.dataset.synergyTag ?? null;
+    syncRelicPopover();
+  };
+
+  const onSynergyFocusIn = (event: FocusEvent): void => {
+    const btn = findSynergyButton(event.target);
+    if (!btn) {
+      return;
+    }
+    hoveredRelicId = null;
+    hoveredSynergyTag = btn.dataset.synergyTag ?? null;
     syncRelicPopover();
   };
 
@@ -2803,6 +2995,7 @@ export function mountHud(
       return;
     }
     hoveredRelicId = null;
+    hoveredSynergyTag = null;
     syncRelicPopover();
   };
 
@@ -2811,6 +3004,7 @@ export function mountHud(
     if (!btn) {
       return;
     }
+    hoveredSynergyTag = null;
     hoveredRelicId = btn.dataset.relicId ?? null;
     syncRelicPopover();
   };
@@ -2821,11 +3015,15 @@ export function mountHud(
       return;
     }
     hoveredRelicId = null;
+    hoveredSynergyTag = null;
     syncRelicPopover();
   };
 
   relicList.addEventListener('click', onRelicClick);
   relicList.addEventListener('mouseover', onRelicPointerOver);
+  synergyStrip.addEventListener('click', onSynergyClick);
+  synergyStrip.addEventListener('mouseover', onSynergyPointerOver);
+  synergyStrip.addEventListener('focusin', onSynergyFocusIn);
   relicPanel.addEventListener('mouseout', onRelicPanelPointerOut);
   relicList.addEventListener('focusin', onRelicFocusIn);
   relicPanel.addEventListener('focusout', onRelicPanelFocusOut);
@@ -3277,7 +3475,8 @@ export function mountHud(
       pactBtn.title = pactTooltip;
       pactSlot.title = canPact ? '' : pactTooltip;
 
-      const canFlee = battle.canFlee !== false && battle.isBoss !== true;
+      const isEliteTrial = battle.isEliteTrial === true;
+      const canFlee = battle.canFlee !== false && battle.isBoss !== true && !isEliteTrial;
       const fleeDelta = safeInt(battle.fleeHostilityDelta ?? 10, 0);
       fleeBtn.disabled = !canFlee;
       fleeBtn.textContent = canFlee
@@ -3286,8 +3485,14 @@ export function mountHud(
           : `[F] 撤退 (+${fleeDelta}敌意)`
         : showTargetCycle
           ? '不可撤退'
-          : '镇守不可撤退';
-      fleeBtn.title = canFlee ? `撤退脱战（本层敌意 +${fleeDelta}）` : '镇守首领不可撤退';
+          : isEliteTrial
+            ? '试炼不可撤退'
+            : '镇守不可撤退';
+      fleeBtn.title = canFlee
+        ? `撤退脱战（本层敌意 +${fleeDelta}）`
+        : isEliteTrial
+          ? '精锐试炼不可撤退'
+          : '镇守首领不可撤退';
       battleActionHint.hidden = true;
     } else if (battle.canFlee !== undefined) {
       const fleeDelta = safeInt(battle.fleeHostilityDelta ?? 10, 0);
@@ -3296,7 +3501,9 @@ export function mountHud(
         ? `[F] 撤退 (+${fleeDelta}敌意)`
         : battle.isBoss
           ? '镇守不可撤退 · [R] 重开'
-          : '[R] 重开';
+          : battle.isEliteTrial
+            ? '试炼不可撤退 · [R] 重开'
+            : '[R] 重开';
     } else {
       battleActionHint.hidden = true;
     }
@@ -3446,7 +3653,7 @@ export function mountHud(
   };
 
   const onDocumentPointerDown = (event: MouseEvent): void => {
-    if (!pinnedRelicId) {
+    if (!pinnedRelicId && !pinnedSynergyTag) {
       return;
     }
     if (event.target instanceof Node && relicPanel.contains(event.target)) {
@@ -3454,6 +3661,8 @@ export function mountHud(
     }
     pinnedRelicId = null;
     hoveredRelicId = null;
+    pinnedSynergyTag = null;
+    hoveredSynergyTag = null;
     syncRelicPopover();
   };
 
@@ -3470,12 +3679,23 @@ export function mountHud(
 
     if (
       event.key === 'Escape' &&
-      (pinnedRelicId !== null || hoveredRelicId !== null || inspectedSkillSlot !== null)
+      (pinnedRelicId !== null ||
+        hoveredRelicId !== null ||
+        pinnedSynergyTag !== null ||
+        hoveredSynergyTag !== null ||
+        inspectedSkillSlot !== null)
     ) {
       event.preventDefault();
-      if (pinnedRelicId !== null || hoveredRelicId !== null) {
+      if (
+        pinnedRelicId !== null ||
+        hoveredRelicId !== null ||
+        pinnedSynergyTag !== null ||
+        hoveredSynergyTag !== null
+      ) {
         pinnedRelicId = null;
         hoveredRelicId = null;
+        pinnedSynergyTag = null;
+        hoveredSynergyTag = null;
         syncRelicPopover();
       }
       if (inspectedSkillSlot !== null) {
@@ -3928,8 +4148,20 @@ export function mountHud(
             eliteLegendItem.hidden = !hasElite;
           }
         }
+        const hasSecret = dungeonHasSecret(vm.dungeon);
+        if (hasSecret !== lastSecretLegendVisible) {
+          lastSecretLegendVisible = hasSecret;
+          if (secretLegendItem !== null) {
+            secretLegendItem.hidden = !hasSecret;
+          }
+        }
         const visibleLegendCount =
-          6 + (hasVault ? 1 : 0) + (hasTrap ? 1 : 0) + (hasAltar ? 1 : 0) + (hasElite ? 1 : 0);
+          6 +
+          (hasVault ? 1 : 0) +
+          (hasTrap ? 1 : 0) +
+          (hasAltar ? 1 : 0) +
+          (hasElite ? 1 : 0) +
+          (hasSecret ? 1 : 0);
         const isDenseLegend = visibleLegendCount > 6;
         if (isDenseLegend !== lastLegendDense) {
           lastLegendDense = isDenseLegend;
@@ -4034,6 +4266,9 @@ export function mountHud(
     relicToastDismissBtn.removeEventListener('click', onRelicToastDismissClick);
     relicList.removeEventListener('click', onRelicClick);
     relicList.removeEventListener('mouseover', onRelicPointerOver);
+    synergyStrip.removeEventListener('click', onSynergyClick);
+    synergyStrip.removeEventListener('mouseover', onSynergyPointerOver);
+    synergyStrip.removeEventListener('focusin', onSynergyFocusIn);
     relicPanel.removeEventListener('mouseout', onRelicPanelPointerOut);
     relicList.removeEventListener('focusin', onRelicFocusIn);
     relicPanel.removeEventListener('focusout', onRelicPanelFocusOut);
@@ -4053,9 +4288,15 @@ export function mountHud(
     lastRelicSynergySignature = '';
     synergyStrip.hidden = true;
     synergyStrip.replaceChildren();
+    synergyButtonByTag.clear();
+    currentActiveSynergies = [];
+    relicPanel.classList.remove('nc-relic-panel--has-synergies');
     pinnedRelicId = null;
     hoveredRelicId = null;
     lastRenderedRelicPopoverId = null;
+    pinnedSynergyTag = null;
+    hoveredSynergyTag = null;
+    lastRenderedSynergyPopoverTag = null;
     lastFloorTelemetryRef = undefined;
     lastFloorThemeRef = undefined;
     lastFloorTelemetrySignature = '';
@@ -4076,6 +4317,7 @@ export function mountHud(
     lastTrapLegendVisible = false;
     lastAltarLegendVisible = false;
     lastEliteLegendVisible = false;
+    lastSecretLegendVisible = false;
     lastLegendDense = false;
     lastPartySlotSigs.fill('');
     currentRelics = [];

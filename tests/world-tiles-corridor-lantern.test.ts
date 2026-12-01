@@ -670,6 +670,7 @@ describe('Finding 1 Part A: 3F Patrol Lantern beacon corner-hover offset over ce
     opts?: {
       readonly expectedSide?: 'right' | 'left';
       readonly marker?: Exclude<RoomMarker, 'none'>;
+      readonly beaconScale?: number;
     },
   ): void {
     const tileCx = tx + tileSize * 0.5;
@@ -801,7 +802,12 @@ describe('Finding 1 Part A: 3F Patrol Lantern beacon corner-hover offset over ce
         octagons.push({ pts: [...currentPoly], maxInkLineWidth: maxLw });
       }
     }
-    expect(octagons.length, `${label}: outer + inner octagon cages drawn`).toBe(2);
+    const effSize = tileSize * (opts?.beaconScale ?? 0.29);
+    const expectedOctagons = effSize < 20 ? 1 : 2;
+    expect(
+      octagons.length,
+      `${label}: expected ${expectedOctagons} octagon cage(s) at effSize=${effSize.toFixed(2)}`,
+    ).toBe(expectedOctagons);
 
     const outerOct = octagons[0];
     expect(outerOct, `${label}: outer octagon present`).toBeDefined();
@@ -1475,10 +1481,32 @@ describe('Finding 1 Part A: 3F Patrol Lantern beacon corner-hover offset over ce
             { expectedSide: hasSconce ? 'left' : 'right', marker: 'boss' },
           );
           const metrics = extractSparkAndPool(rec.ops, hasSconce ? 4 : 2);
-          // Conservative bounding radius of the octagon cage + ink stroke clears the boss outer crest midpoint
+          // Read actual recorded outer octagon ink stroke width so clearance proof tracks live strokes
+          let recordedOuterInkLw = 0;
+          let polyPts = 0;
+          for (let i = 0; i < pass2cOps.length; i += 1) {
+            const op = pass2cOps[i];
+            if (op === undefined) continue;
+            if (op.op === 'beginPath') {
+              polyPts = 0;
+            } else if (op.op === 'moveTo' || op.op === 'lineTo') {
+              polyPts += 1;
+            } else if (op.op === 'closePath' && polyPts === 8) {
+              for (let k = i + 1; k < pass2cOps.length; k += 1) {
+                const next = pass2cOps[k];
+                if (next === undefined || next.op === 'beginPath') break;
+                if (next.op === 'stroke' && next.lineWidth !== undefined && next.lineWidth > recordedOuterInkLw) {
+                  recordedOuterInkLw = next.lineWidth;
+                }
+              }
+              break;
+            }
+          }
+          expect(recordedOuterInkLw).toBeGreaterThan(0);
+          // Conservative bounding radius of the octagon cage + actual ink stroke clears the boss outer crest midpoint
           const octBoundR =
             (metrics.octHalfW / Math.cos(Math.PI / 8)) * 1.06 +
-            Math.max(2.6 * 0.29, 3.2 * ((tileSize * 0.29) / 48)) * 0.5 * 1.0824;
+            recordedOuterInkLw * 0.5 * 1.0824;
           const distToCrestMid = Math.hypot(metrics.sparkX - crestMidX, metrics.sparkY - crestMidY);
           expect(
             distToCrestMid - octBoundR - bossArcHalfLw,
@@ -1796,6 +1824,207 @@ describe('Finding 1 Part A: 3F Patrol Lantern beacon corner-hover offset over ce
       expect(sc.ctxHandle.counts.clearRect).toBe(0);
       expect(sc.ctxHandle.counts.stroke).toBe(0);
     }
+  });
+
+  it('[P2-W1] applies crisp compact-hover LOD when effSize < 20 (skips sub-pixel inner filigree, enforces readable stroke & ember minimums at 48px/54px/64px) while keeping full-size beacons 2-octagon bit-identical', () => {
+    const inspectBeaconPrimitives = (pass2cOps: readonly RecordedOp[]) => {
+      let polyPts = 0;
+      const octagonStrokes: number[][] = [];
+      for (let i = 0; i < pass2cOps.length; i += 1) {
+        const op = pass2cOps[i];
+        if (op === undefined) continue;
+        if (op.op === 'beginPath') {
+          polyPts = 0;
+        } else if (op.op === 'moveTo' || op.op === 'lineTo') {
+          polyPts += 1;
+        } else if (op.op === 'closePath' && polyPts === 8) {
+          const widths: number[] = [];
+          for (let k = i + 1; k < pass2cOps.length; k += 1) {
+            const next = pass2cOps[k];
+            if (next === undefined || next.op === 'beginPath') break;
+            if (next.op === 'stroke' && next.lineWidth !== undefined) {
+              widths.push(next.lineWidth);
+            }
+          }
+          octagonStrokes.push(widths);
+        }
+      }
+
+      const bailInkWidths: number[] = [];
+      const bailBronzeWidths: number[] = [];
+      let finialDotRadius = 0;
+      let amberPrimaryR = 0;
+      let amberBrightR = 0;
+      let sparkR = 0;
+      for (let i = 1; i < pass2cOps.length; i += 1) {
+        const cur = pass2cOps[i];
+        const prev = pass2cOps[i - 1];
+        if (cur === undefined || prev === undefined) continue;
+        if (cur.op === 'stroke' && cur.lineCap === 'round' && cur.lineWidth !== undefined) {
+          if (bailInkWidths.length === 0) {
+            bailInkWidths.push(cur.lineWidth);
+          } else {
+            bailBronzeWidths.push(cur.lineWidth);
+          }
+        }
+        if (cur.op === 'fill' && prev.op === 'arc' && prev.r !== undefined) {
+          if (cur.style === PALETTE.amberPrimary && (cur.alpha ?? 1) > 0.5) {
+            amberPrimaryR = prev.r;
+          } else if (cur.style === PALETTE.amberBright) {
+            amberBrightR = prev.r;
+          } else if (cur.style === PALETTE.textPrimary) {
+            sparkR = prev.r;
+          } else if (
+            Math.abs((prev.sx ?? 1) - (prev.sy ?? 1)) < 1e-3 &&
+            cur.style !== PALETTE.amberPrimary &&
+            (cur.alpha ?? 1) > 0.9
+          ) {
+            finialDotRadius = prev.r;
+          }
+        }
+      }
+
+      return {
+        octagonCount: octagonStrokes.length,
+        outerOctInkLw: octagonStrokes[0]?.[0] ?? 0,
+        outerOctBronzeLw: octagonStrokes[0]?.[1] ?? 0,
+        innerOctFiligreeLw: octagonStrokes[1]?.[0] ?? 0,
+        bailInkLw: bailInkWidths[0] ?? 0,
+        bailBronzeLw: bailBronzeWidths[0] ?? 0,
+        finialDotRadius,
+        amberPrimaryR,
+        amberBrightR,
+        sparkR,
+      };
+    };
+
+    const viewports = [
+      { label: '48px', gridW: 20, gridH: 13 },
+      { label: '54px', gridW: 16, gridH: 10 },
+      { label: '64px', gridW: 10, gridH: 8 },
+    ] as const;
+    const peakDownT = Math.PI / 2 / 3.1;
+    const peakUpAndBreathT = 5.57;
+
+    for (const vp of viewports) {
+      const { tileSize, originX, originY } = computeViewportGeometry(
+        vp.gridW,
+        vp.gridH,
+        VIEWPORT.width,
+        VIEWPORT.height,
+      );
+      const gx = 3;
+      const gy = 3;
+      const tx = originX + gx * tileSize;
+      const ty = originY + gy * tileSize;
+
+      // 1. Compact 0.29x corner-hover over marked tiles (effSize < 20 across 48px/54px/64px)
+      for (const marker of ['boss', 'relic', 'exit'] as const) {
+        for (const hasSconce of [false, true] as const) {
+          for (const t of [0, peakDownT, peakUpAndBreathT] as const) {
+            const rec = createRecordingCtx();
+            drawDungeonViewport(
+              rec.ctx,
+              buildMarkerRoomView({
+                width: vp.gridW,
+                height: vp.gridH,
+                markerAt: { x: gx, y: gy, marker, hasLantern: hasSconce },
+                patrolLanterns: [{ x: gx, y: gy, lightRadius: 3 }],
+              }),
+              VIEWPORT.width,
+              VIEWPORT.height,
+              t,
+              { skipPlayerToken: true },
+            );
+            expect(rec.getSaveDepth()).toBe(0);
+            const pass2cOps = extractPass2cOps(rec.ops);
+            assertBeaconBoundsAndClearance(
+              pass2cOps,
+              tx,
+              ty,
+              tileSize,
+              `[P2-W1] ${vp.label} marker=${marker} sconce=${String(hasSconce)} t=${t.toFixed(2)}`,
+              { expectedSide: hasSconce ? 'left' : 'right', marker, beaconScale: 0.29 },
+            );
+            const prim = inspectBeaconPrimitives(pass2cOps);
+            expect(prim.octagonCount, `${vp.label} compact hover skips sub-pixel inner filigree`).toBe(1);
+            expect(prim.outerOctInkLw, `${vp.label} outer octagon ink >= 1.25px`).toBeGreaterThanOrEqual(1.25);
+            expect(prim.outerOctBronzeLw, `${vp.label} outer octagon bronze rim >= 0.9px`).toBeGreaterThanOrEqual(0.9);
+            expect(prim.bailInkLw, `${vp.label} bail/finial ink >= 1.25px`).toBeGreaterThanOrEqual(1.25);
+            expect(prim.bailBronzeLw, `${vp.label} bail/finial bronze >= 0.85px`).toBeGreaterThanOrEqual(0.85);
+            expect(prim.finialDotRadius, `${vp.label} finial dot radius >= 0.75px`).toBeGreaterThanOrEqual(0.75);
+            expect(prim.amberPrimaryR, `${vp.label} amberPrimary ember >= 1.65px`).toBeGreaterThanOrEqual(1.65);
+            expect(prim.amberBrightR, `${vp.label} amberBright ember >= 1.05px`).toBeGreaterThanOrEqual(1.05);
+            expect(prim.sparkR, `${vp.label} textPrimary spark >= 0.65px`).toBeGreaterThanOrEqual(0.65);
+          }
+        }
+      }
+
+      // 2. Full-size un-offset beacon (beaconScale = 1, effSize >= 20) stays 100% bit-identical with 2 octagons!
+      const fullRec = createRecordingCtx();
+      drawDungeonViewport(
+        fullRec.ctx,
+        buildMarkerRoomView({
+          width: vp.gridW,
+          height: vp.gridH,
+          markerAt: { x: gx, y: gy, marker: 'none' },
+          patrolLanterns: [{ x: gx, y: gy, lightRadius: 3 }],
+        }),
+        VIEWPORT.width,
+        VIEWPORT.height,
+        0,
+        { skipPlayerToken: true },
+      );
+      expect(fullRec.getSaveDepth()).toBe(0);
+      const fullPrim = inspectBeaconPrimitives(extractPass2cOps(fullRec.ops));
+      const fullScale = tileSize / TILE_METRICS.size;
+      const fullR = tileSize * 0.24;
+      expect(fullPrim.octagonCount, `${vp.label} full-size beacon retains outer + inner filigree octagons`).toBe(2);
+      expect(fullPrim.outerOctInkLw).toBeCloseTo(Math.max(2.6, 3.2 * fullScale), 5);
+      expect(fullPrim.outerOctBronzeLw).toBeCloseTo(Math.max(1.55, 1.95 * fullScale), 5);
+      expect(fullPrim.innerOctFiligreeLw).toBeCloseTo(Math.max(0.95, 1.15 * fullScale), 5);
+      expect(fullPrim.bailInkLw).toBeCloseTo(Math.max(2.2, 2.7 * fullScale), 5);
+      expect(fullPrim.bailBronzeLw).toBeCloseTo(Math.max(1.15, 1.45 * fullScale), 5);
+      expect(fullPrim.finialDotRadius).toBeCloseTo(Math.max(1.1, fullR * 0.12), 5);
+      expect(fullPrim.amberPrimaryR).toBeCloseTo(Math.max(1.8, fullR * (0.44 + 0.05 * 0.5)), 5);
+      expect(fullPrim.amberBrightR).toBeCloseTo(Math.max(1.2, fullR * (0.26 + 0.03 * 0.5)), 5);
+      expect(fullPrim.sparkR).toBeCloseTo(Math.max(0.85, fullR * 0.1), 5);
+    }
+
+    // 3. Fractional glide across effSize = 20 threshold transitions cleanly (2 octagons -> 1 octagon) with zero rgba churn
+    const glideRecOuter = createRecordingCtx();
+    drawDungeonViewport(
+      glideRecOuter.ctx,
+      buildMarkerRoomView({
+        width: 20,
+        height: 13,
+        markerAt: { x: 4, y: 3, marker: 'boss' },
+        patrolLanterns: [{ x: 3.5, y: 3, lightRadius: 3 }],
+      }),
+      VIEWPORT.width,
+      VIEWPORT.height,
+      0,
+      { skipPlayerToken: true },
+    );
+    const glideRecInner = createRecordingCtx();
+    drawDungeonViewport(
+      glideRecInner.ctx,
+      buildMarkerRoomView({
+        width: 20,
+        height: 13,
+        markerAt: { x: 4, y: 3, marker: 'boss' },
+        patrolLanterns: [{ x: 4.0, y: 3, lightRadius: 3 }],
+      }),
+      VIEWPORT.width,
+      VIEWPORT.height,
+      0,
+      { skipPlayerToken: true },
+    );
+    expect(inspectBeaconPrimitives(extractPass2cOps(glideRecOuter.ops)).octagonCount).toBe(2);
+    expect(inspectBeaconPrimitives(extractPass2cOps(glideRecInner.ops)).octagonCount).toBe(1);
+    expect(extractUniqueRgbaStrings(glideRecInner.styles)).toEqual(
+      extractUniqueRgbaStrings(glideRecOuter.styles),
+    );
   });
 });
 
@@ -2598,18 +2827,22 @@ describe('Finding 3: resolveTileCorridorAxis FOV-tip retention, T-junction conti
       readonly targetY: number;
       readonly d2X: number;
       readonly d2Y: number;
-      readonly corridorAxisWhenD2HiddenOrWall: CorridorAxis;
+      readonly corridorAxisWhenD2Wall: CorridorAxis;
     }[] = [
-      { label: 'north-2 (x,y-2)', targetX: 9, targetY: 4, d2X: 9, d2Y: 2, corridorAxisWhenD2HiddenOrWall: 'horizontal' },
-      { label: 'south-2 (x,y+2)', targetX: 3, targetY: 1, d2X: 3, d2Y: 3, corridorAxisWhenD2HiddenOrWall: 'horizontal' },
-      { label: 'west-2 (x-2,y)', targetX: 10, targetY: 8, d2X: 8, d2Y: 8, corridorAxisWhenD2HiddenOrWall: 'vertical' },
-      { label: 'east-2 (x+2,y)', targetX: 4, targetY: 8, d2X: 6, d2Y: 8, corridorAxisWhenD2HiddenOrWall: 'vertical' },
+      { label: 'north-2 (x,y-2)', targetX: 9, targetY: 4, d2X: 9, d2Y: 2, corridorAxisWhenD2Wall: 'horizontal' },
+      { label: 'south-2 (x,y+2)', targetX: 3, targetY: 1, d2X: 3, d2Y: 3, corridorAxisWhenD2Wall: 'horizontal' },
+      { label: 'west-2 (x-2,y)', targetX: 10, targetY: 8, d2X: 8, d2Y: 8, corridorAxisWhenD2Wall: 'vertical' },
+      { label: 'east-2 (x+2,y)', targetX: 4, targetY: 8, d2X: 6, d2Y: 8, corridorAxisWhenD2Wall: 'vertical' },
     ];
 
     for (const floor of [1, 3, 5] as const) {
       for (const probe of dist2Probes) {
-        const viewHidden = buildDist2View(floor, {
+        const viewHiddenFloor = buildDist2View(floor, {
           fogOverride: (x, y) => (x === probe.d2X && y === probe.d2Y ? 'hidden' : 'visible'),
+        });
+        const viewHiddenWall = buildDist2View(floor, {
+          fogOverride: (x, y) => (x === probe.d2X && y === probe.d2Y ? 'hidden' : 'visible'),
+          walkableOverride: (x, y, base) => (x === probe.d2X && y === probe.d2Y ? false : base),
         });
         const viewVisibleFloor = buildDist2View(floor);
         const viewVisibleWall = buildDist2View(floor, {
@@ -2620,64 +2853,59 @@ describe('Finding 3: resolveTileCorridorAxis FOV-tip retention, T-junction conti
         });
 
         // Cold references computed before starting incremental session
-        const coldHidden = renderColdAndExtract(viewHidden, probe.targetX, probe.targetY);
+        const coldHiddenFloor = renderColdAndExtract(viewHiddenFloor, probe.targetX, probe.targetY);
+        const coldHiddenWall = renderColdAndExtract(viewHiddenWall, probe.targetX, probe.targetY);
         const coldVisibleFloor = renderColdAndExtract(viewVisibleFloor, probe.targetX, probe.targetY);
         const coldVisibleWall = renderColdAndExtract(viewVisibleWall, probe.targetX, probe.targetY);
         const coldExploredFloor = renderColdAndExtract(viewExploredFloor, probe.targetX, probe.targetY);
 
         const targetTx = drawOriginX + probe.targetX * tileSize;
         const targetTy = drawOriginY + probe.targetY * tileSize;
-        expect(coldHidden, `${floor}F ${probe.label}: hidden d2 does not leak pillar`).toEqual(
-          renderTileRef(floor, probe.targetX, probe.targetY, targetTx, targetTy, tileSize, probe.corridorAxisWhenD2HiddenOrWall),
-        );
-        expect(coldVisibleFloor, `${floor}F ${probe.label}: visible floor d2 proves 1x1 pillar`).toEqual(
+        expect(coldHiddenFloor, `${floor}F ${probe.label}: hidden d2 shadow keeps room paving ('none')`).toEqual(
           renderTileRef(floor, probe.targetX, probe.targetY, targetTx, targetTy, tileSize, 'none'),
         );
-        expect(coldVisibleWall, `${floor}F ${probe.label}: visible wall d2 restores corridor paving`).toEqual(
-          renderTileRef(floor, probe.targetX, probe.targetY, targetTx, targetTy, tileSize, probe.corridorAxisWhenD2HiddenOrWall),
+        expect(coldHiddenWall, `${floor}F ${probe.label}: hidden wall vs hidden floor at d2 renders bit-identically (zero fog leak)`).toEqual(
+          coldHiddenFloor,
+        );
+        expect(coldVisibleFloor, `${floor}F ${probe.label}: visible floor d2 stays bit-identical to hidden d2 (zero pop-in)`).toEqual(
+          coldHiddenFloor,
+        );
+        expect(coldVisibleWall, `${floor}F ${probe.label}: known wall d2 restores corridor paving`).toEqual(
+          renderTileRef(floor, probe.targetX, probe.targetY, targetTx, targetTy, tileSize, probe.corridorAxisWhenD2Wall),
         );
         expect(coldExploredFloor).toEqual(coldVisibleFloor);
 
-        // Incremental session: hidden -> visible floor -> visible wall -> explored floor -> hidden
+        // Incremental session: hidden wall -> visible wall -> explored floor -> visible wall -> hidden floor -> visible floor
         disposeTileCaches();
         if (activeDom !== null) activeDom.restore();
         activeDom = installSpyDom();
         const incMain = createRecordingCtx();
 
-        drawDungeonViewport(incMain.ctx, viewHidden, VIEWPORT.width, VIEWPORT.height, 0.1, {
+        drawDungeonViewport(incMain.ctx, viewHiddenWall, VIEWPORT.width, VIEWPORT.height, 0.1, {
           skipPlayerToken: true,
         });
         const incSc = activeDom.findStaticDungeonCanvas();
         expect(incSc).toBeDefined();
         if (incSc === undefined) return;
+        expect(extractTileClipBlock(incSc.ctxHandle.ops, targetTx, targetTy, tileSize)).toEqual(
+          coldHiddenWall,
+        );
 
-        // Step 1: ONLY d2 flips hidden -> visible floor
+        // Step 1: ONLY d2 flips hidden wall -> visible wall (isPresentNonWallState true->false while isKnownWalkableState stays false!)
         incSc.ctxHandle.reset();
-        drawDungeonViewport(incMain.ctx, viewVisibleFloor, VIEWPORT.width, VIEWPORT.height, 0.2, {
+        drawDungeonViewport(incMain.ctx, viewVisibleWall, VIEWPORT.width, VIEWPORT.height, 0.2, {
           skipPlayerToken: true,
         });
         expect(incSc.ctxHandle.getSaveDepth()).toBe(0);
-        expect(incSc.ctxHandle.counts.clearRect, `${floor}F ${probe.label}: hidden->visible floor uses incremental patch`).toBe(1);
+        expect(incSc.ctxHandle.counts.clearRect, `${floor}F ${probe.label}: hidden->visible wall uses incremental patch`).toBe(1);
         expect(
           extractTileClipBlock(incSc.ctxHandle.ops, targetTx, targetTy, tileSize),
-          `${floor}F ${probe.label}: incremental hidden->visible floor matches cold redraw bit-for-bit`,
-        ).toEqual(coldVisibleFloor);
-
-        // Step 2: ONLY d2 flips visible floor -> visible wall
-        incSc.ctxHandle.reset();
-        drawDungeonViewport(incMain.ctx, viewVisibleWall, VIEWPORT.width, VIEWPORT.height, 0.3, {
-          skipPlayerToken: true,
-        });
-        expect(incSc.ctxHandle.getSaveDepth()).toBe(0);
-        expect(incSc.ctxHandle.counts.clearRect, `${floor}F ${probe.label}: floor->wall uses incremental patch`).toBe(1);
-        expect(
-          extractTileClipBlock(incSc.ctxHandle.ops, targetTx, targetTy, tileSize),
-          `${floor}F ${probe.label}: incremental floor->wall matches cold redraw bit-for-bit`,
+          `${floor}F ${probe.label}: incremental hidden->visible wall repaints target to corridor paving bit-for-bit`,
         ).toEqual(coldVisibleWall);
 
-        // Step 3: ONLY d2 flips visible wall -> explored floor
+        // Step 2: ONLY d2 flips visible wall -> explored floor (secret wall reveal: isPresentNonWallState false->true)
         incSc.ctxHandle.reset();
-        drawDungeonViewport(incMain.ctx, viewExploredFloor, VIEWPORT.width, VIEWPORT.height, 0.4, {
+        drawDungeonViewport(incMain.ctx, viewExploredFloor, VIEWPORT.width, VIEWPORT.height, 0.3, {
           skipPlayerToken: true,
         });
         expect(incSc.ctxHandle.getSaveDepth()).toBe(0);
@@ -2687,28 +2915,56 @@ describe('Finding 3: resolveTileCorridorAxis FOV-tip retention, T-junction conti
           `${floor}F ${probe.label}: incremental wall->explored floor matches cold redraw bit-for-bit`,
         ).toEqual(coldExploredFloor);
 
-        // Step 4: ONLY d2 flips explored floor -> hidden
+        // Step 3: ONLY d2 flips explored floor -> visible wall
         incSc.ctxHandle.reset();
-        drawDungeonViewport(incMain.ctx, viewHidden, VIEWPORT.width, VIEWPORT.height, 0.5, {
+        drawDungeonViewport(incMain.ctx, viewVisibleWall, VIEWPORT.width, VIEWPORT.height, 0.4, {
           skipPlayerToken: true,
         });
         expect(incSc.ctxHandle.getSaveDepth()).toBe(0);
-        expect(incSc.ctxHandle.counts.clearRect, `${floor}F ${probe.label}: explored->hidden uses incremental patch`).toBe(1);
+        expect(incSc.ctxHandle.counts.clearRect, `${floor}F ${probe.label}: explored floor->visible wall uses incremental patch`).toBe(1);
         expect(
           extractTileClipBlock(incSc.ctxHandle.ops, targetTx, targetTy, tileSize),
-          `${floor}F ${probe.label}: incremental explored->hidden matches cold redraw bit-for-bit`,
-        ).toEqual(coldHidden);
+          `${floor}F ${probe.label}: incremental explored floor->visible wall matches cold redraw bit-for-bit`,
+        ).toEqual(coldVisibleWall);
+
+        // Step 4: ONLY d2 flips visible wall -> hidden floor (isPresentNonWallState false->true while isKnownWalkableState stays false!)
+        incSc.ctxHandle.reset();
+        drawDungeonViewport(incMain.ctx, viewHiddenFloor, VIEWPORT.width, VIEWPORT.height, 0.5, {
+          skipPlayerToken: true,
+        });
+        expect(incSc.ctxHandle.getSaveDepth()).toBe(0);
+        expect(incSc.ctxHandle.counts.clearRect, `${floor}F ${probe.label}: visible wall->hidden uses incremental patch`).toBe(1);
+        expect(
+          extractTileClipBlock(incSc.ctxHandle.ops, targetTx, targetTy, tileSize),
+          `${floor}F ${probe.label}: incremental visible wall->hidden repaints target to room paving bit-for-bit`,
+        ).toEqual(coldHiddenFloor);
+
+        // Step 5: ONLY d2 flips hidden floor -> visible floor (target stays room paving 'none' with zero pop-in!)
+        incSc.ctxHandle.reset();
+        drawDungeonViewport(incMain.ctx, viewVisibleFloor, VIEWPORT.width, VIEWPORT.height, 0.6, {
+          skipPlayerToken: true,
+        });
+        expect(incSc.ctxHandle.getSaveDepth()).toBe(0);
+        expect(incSc.ctxHandle.counts.clearRect, `${floor}F ${probe.label}: hidden->visible floor uses incremental patch`).toBe(1);
+        const popInBlock = extractTileClipBlock(incSc.ctxHandle.ops, targetTx, targetTy, tileSize);
+        if (popInBlock.length > 0) {
+          expect(popInBlock).toEqual(coldVisibleFloor);
+        }
       }
 
-      // Dividing wall (5,1) revealing hidden -> visible wall north-2 of bridge (5,3) keeps bridge 'horizontal'
-      // with bit-identical incremental vs cold parity!
+      // Dividing wall (5,1) revealing hidden -> visible wall north-2 of bridge (5,3):
+      // starts as 'none' (zero hidden-wall leakage) and incrementally repaints to 'horizontal' matching cold rebuild!
       const bridgeWallHidden = buildDist2View(floor, {
         fogOverride: (x, y) => (x === 5 && y === 1 ? 'hidden' : 'visible'),
       });
       const bridgeWallVisible = buildDist2View(floor);
+      const coldBridgeBefore = renderColdAndExtract(bridgeWallHidden, 5, 3);
       const coldBridgeAfter = renderColdAndExtract(bridgeWallVisible, 5, 3);
       const bridgeTx = drawOriginX + 5 * tileSize;
       const bridgeTy = drawOriginY + 3 * tileSize;
+      expect(coldBridgeBefore).toEqual(
+        renderTileRef(floor, 5, 3, bridgeTx, bridgeTy, tileSize, 'none'),
+      );
       expect(coldBridgeAfter).toEqual(
         renderTileRef(floor, 5, 3, bridgeTx, bridgeTy, tileSize, 'horizontal'),
       );
@@ -2724,7 +2980,7 @@ describe('Finding 3: resolveTileCorridorAxis FOV-tip retention, T-junction conti
       expect(bridgeSc).toBeDefined();
       if (bridgeSc === undefined) return;
       expect(extractTileClipBlock(bridgeSc.ctxHandle.ops, bridgeTx, bridgeTy, tileSize)).toEqual(
-        coldBridgeAfter,
+        coldBridgeBefore,
       );
       bridgeSc.ctxHandle.reset();
       drawDungeonViewport(bridgeMain.ctx, bridgeWallVisible, VIEWPORT.width, VIEWPORT.height, 0.2, {
@@ -2732,24 +2988,28 @@ describe('Finding 3: resolveTileCorridorAxis FOV-tip retention, T-junction conti
       });
       expect(bridgeSc.ctxHandle.getSaveDepth()).toBe(0);
       expect(bridgeSc.ctxHandle.counts.clearRect).toBe(1);
-      // Bridge tile (5,3) was already painted identically to coldBridgeAfter and remains valid (not corrupted)
       const bridgePatchBlock = extractTileClipBlock(bridgeSc.ctxHandle.ops, bridgeTx, bridgeTy, tileSize);
-      if (bridgePatchBlock.length > 0) {
-        expect(bridgePatchBlock).toEqual(coldBridgeAfter);
-      }
+      expect(bridgePatchBlock, `${floor}F dividing wall hidden->visible wall must dirty & repaint bridge (5,3) to horizontal`).toEqual(
+        coldBridgeAfter,
+      );
 
-      // Absent <-> present distance-2 cardinal transition on north-2 (9,2) beside target (9,4):
-      // omitted cell -> added visible floor -> omitted again maintains exact incremental-vs-cold parity.
+      // Absent <-> present distance-2 cardinal transitions on north-2 (9,2) beside target (9,4):
+      // tests BOTH absent <-> present hidden (where isKnownWalkableState stays false!) AND absent <-> present visible floor.
       const viewAbsent = buildDist2View(floor, {
         omitCell: (x, y) => x === 9 && y === 2,
       });
+      const viewPresentHidden = buildDist2View(floor, {
+        fogOverride: (x, y) => (x === 9 && y === 2 ? 'hidden' : 'visible'),
+      });
       const viewPresent = buildDist2View(floor);
       const coldAbsent = renderColdAndExtract(viewAbsent, 9, 4);
+      const coldPresentHidden = renderColdAndExtract(viewPresentHidden, 9, 4);
       const coldPresent = renderColdAndExtract(viewPresent, 9, 4);
       const absentTx = drawOriginX + 9 * tileSize;
       const absentTy = drawOriginY + 4 * tileSize;
       expect(coldAbsent).toEqual(renderTileRef(floor, 9, 4, absentTx, absentTy, tileSize, 'horizontal'));
-      expect(coldPresent).toEqual(renderTileRef(floor, 9, 4, absentTx, absentTy, tileSize, 'none'));
+      expect(coldPresentHidden).toEqual(renderTileRef(floor, 9, 4, absentTx, absentTy, tileSize, 'none'));
+      expect(coldPresent).toEqual(coldPresentHidden);
 
       disposeTileCaches();
       if (activeDom !== null) activeDom.restore();
@@ -2762,15 +3022,40 @@ describe('Finding 3: resolveTileCorridorAxis FOV-tip retention, T-junction conti
       expect(absSc).toBeDefined();
       if (absSc === undefined) return;
 
+      // absent -> present hidden (isPresentNonWallState false -> true while isKnownWalkableState stays false!)
       absSc.ctxHandle.reset();
-      drawDungeonViewport(absMain.ctx, viewPresent, VIEWPORT.width, VIEWPORT.height, 0.2, {
+      drawDungeonViewport(absMain.ctx, viewPresentHidden, VIEWPORT.width, VIEWPORT.height, 0.15, {
         skipPlayerToken: true,
       });
       expect(absSc.ctxHandle.getSaveDepth()).toBe(0);
-      expect(absSc.ctxHandle.counts.clearRect, `${floor}F absent->present d2 uses incremental patch`).toBe(1);
+      expect(absSc.ctxHandle.counts.clearRect, `${floor}F absent->present hidden d2 uses incremental patch`).toBe(1);
       expect(
         extractTileClipBlock(absSc.ctxHandle.ops, absentTx, absentTy, tileSize),
-        `${floor}F absent->present d2 matches cold redraw bit-for-bit`,
+        `${floor}F absent->present hidden d2 repaints target bit-for-bit`,
+      ).toEqual(coldPresentHidden);
+
+      // present hidden -> absent
+      absSc.ctxHandle.reset();
+      drawDungeonViewport(absMain.ctx, viewAbsent, VIEWPORT.width, VIEWPORT.height, 0.2, {
+        skipPlayerToken: true,
+      });
+      expect(absSc.ctxHandle.getSaveDepth()).toBe(0);
+      expect(absSc.ctxHandle.counts.clearRect, `${floor}F present hidden->absent d2 uses incremental patch`).toBe(1);
+      expect(
+        extractTileClipBlock(absSc.ctxHandle.ops, absentTx, absentTy, tileSize),
+        `${floor}F present hidden->absent d2 repaints target bit-for-bit`,
+      ).toEqual(coldAbsent);
+
+      // absent -> present visible floor -> absent
+      absSc.ctxHandle.reset();
+      drawDungeonViewport(absMain.ctx, viewPresent, VIEWPORT.width, VIEWPORT.height, 0.25, {
+        skipPlayerToken: true,
+      });
+      expect(absSc.ctxHandle.getSaveDepth()).toBe(0);
+      expect(absSc.ctxHandle.counts.clearRect, `${floor}F absent->present floor d2 uses incremental patch`).toBe(1);
+      expect(
+        extractTileClipBlock(absSc.ctxHandle.ops, absentTx, absentTy, tileSize),
+        `${floor}F absent->present floor d2 matches cold redraw bit-for-bit`,
       ).toEqual(coldPresent);
 
       absSc.ctxHandle.reset();
@@ -2778,21 +3063,24 @@ describe('Finding 3: resolveTileCorridorAxis FOV-tip retention, T-junction conti
         skipPlayerToken: true,
       });
       expect(absSc.ctxHandle.getSaveDepth()).toBe(0);
-      expect(absSc.ctxHandle.counts.clearRect, `${floor}F present->absent d2 uses incremental patch`).toBe(1);
+      expect(absSc.ctxHandle.counts.clearRect, `${floor}F present floor->absent d2 uses incremental patch`).toBe(1);
       expect(
         extractTileClipBlock(absSc.ctxHandle.ops, absentTx, absentTy, tileSize),
-        `${floor}F present->absent d2 matches cold redraw bit-for-bit`,
+        `${floor}F present floor->absent d2 matches cold redraw bit-for-bit`,
       ).toEqual(coldAbsent);
 
       // Simultaneous hasShift scroll-blit (camera jump 3 tiles > pad = 2 tiles) + distance-2 cardinal reveal:
       // target (9,4) stays strictly inside the shifted valid region [0, bufW + shiftX] while north-2 (9,2) reveals
-      // hidden -> visible floor, proving distance-2 dirtying triggers and matches cold rebuild under scroll-blit!
+      // hidden wall -> visible wall (isPresentNonWallState true -> false), proving distance-2 dirtying triggers
+      // and matches cold rebuild under scroll-blit!
       const shiftViewBefore = buildDist2View(floor, {
         fogOverride: (x, y) => (x === 9 && y === 2 ? 'hidden' : 'visible'),
+        walkableOverride: (x, y, base) => (x === 9 && y === 2 ? false : base),
         playerX: 5,
         playerY: 5,
       });
       const shiftViewAfter = buildDist2View(floor, {
+        walkableOverride: (x, y, base) => (x === 9 && y === 2 ? false : base),
         playerX: 8,
         playerY: 5,
       });
@@ -2818,7 +3106,7 @@ describe('Finding 3: resolveTileCorridorAxis FOV-tip retention, T-junction conti
         tileSize,
       );
       expect(coldShiftTarget).toEqual(
-        renderTileRef(floor, 9, 4, shiftTargetTx, shiftTargetTy, tileSize, 'none'),
+        renderTileRef(floor, 9, 4, shiftTargetTx, shiftTargetTy, tileSize, 'horizontal'),
       );
 
       disposeTileCaches();
@@ -2847,8 +3135,432 @@ describe('Finding 3: resolveTileCorridorAxis FOV-tip retention, T-junction conti
       ).toBe(1);
       expect(
         extractTileClipBlock(shiftIncSc.ctxHandle.ops, shiftTargetTx, shiftTargetTy, tileSize),
-        `${floor}F simultaneous hasShift + d2 reveal matches cold redraw bit-for-bit`,
+        `${floor}F simultaneous hasShift + d2 hidden->visible wall reveal matches cold redraw bit-for-bit`,
       ).toEqual(coldShiftTarget);
     }
+  });
+
+  it('[P1-W1] prevents legacy (isCorridor=undefined) pillared-room shadow misclassification with zero pop-in, zero hidden-tile leakage, outer-border safety, and 500-trial StaticDungeonCache fuzz parity', () => {
+    const PEEK_W = 11;
+    const PEEK_H = 9;
+    const { tileSize, originX, originY } = computeViewportGeometry(
+      PEEK_W,
+      PEEK_H,
+      VIEWPORT.width,
+      VIEWPORT.height,
+    );
+    const pad = tileSize * 2;
+    const drawOriginX = originX + pad;
+    const drawOriginY = originY + pad;
+
+    // 1. Pillared room peek across Floors 1-5 (both gridCells & cellLookup fallback):
+    //    Room interior x in [1..9], y in [1..7], perimeter walls on border.
+    //    Interior 1x1 pillar at (5,6) directly north of floor tile (5,7) (which touches south perimeter wall (5,8)).
+    //    When peeking from south/side of the pillar: nw=(4,6) & ne=(6,6) are visible room floor,
+    //    while north2=(5,5) is in the pillar's shadow (fog: 'hidden').
+    //    Also test outer-border safety on a genuine 1-tile corridor notch on border row y=1 where north=(2,0)
+    //    is outer border wall (north2=(2,-1) is out-of-bounds undefined) and south=(2,2) is known wall.
+    const buildPillaredRoomPeekView = (
+      floor: FloorNumber,
+      north2Fog: FogState,
+      north2Walkable: boolean,
+      duplicateCornerCell = false,
+    ): DungeonRenderView => {
+      const cells: DungeonRenderCell[] = [];
+      for (let y = 0; y < PEEK_H; y += 1) {
+        for (let x = 0; x < PEEK_W; x += 1) {
+          const isOuterWall = x === 0 || y === 0 || x === PEEK_W - 1 || y === PEEK_H - 1;
+          const isPillar = x === 5 && y === 6;
+          // Border corridor pocket at (2,1): north=(2,0) outer wall (north2 out-of-bounds!), south=(2,2) wall,
+          // south2=(2,3) wall so (2,1) is a real horizontal corridor along the outer north rim!
+          const isPocketWall = (x === 2 && y === 2) || (x === 2 && y === 3);
+          let walkable = !isOuterWall && !isPillar && !isPocketWall;
+          let fog: FogState = 'visible';
+          if (x === 5 && y === 5) {
+            fog = north2Fog;
+            walkable = north2Walkable;
+          }
+          cells.push({
+            x,
+            y,
+            walkable,
+            fog,
+            marker: 'none',
+            hasLantern: false,
+          });
+        }
+      }
+      if (duplicateCornerCell) {
+        cells.push({ x: 0, y: 0, walkable: false, fog: 'visible', marker: 'none', hasLantern: false });
+      }
+      return {
+        floor,
+        width: PEEK_W,
+        height: PEEK_H,
+        playerX: Number.NaN,
+        playerY: Number.NaN,
+        cells,
+      };
+    };
+
+    for (const floor of [1, 2, 3, 4, 5] as const) {
+      for (const useMapFallback of [false, true] as const) {
+        const mode = useMapFallback ? 'cellLookup' : 'gridCells';
+        const shadowFloorOps = renderColdAndExtract(
+          buildPillaredRoomPeekView(floor, 'hidden', true, useMapFallback),
+          5,
+          7,
+        );
+        const shadowWallOps = renderColdAndExtract(
+          buildPillaredRoomPeekView(floor, 'hidden', false, useMapFallback),
+          5,
+          7,
+        );
+        const revealedFloorOps = renderColdAndExtract(
+          buildPillaredRoomPeekView(floor, 'visible', true, useMapFallback),
+          5,
+          7,
+        );
+        const roomRef = renderTileRef(
+          floor,
+          5,
+          7,
+          drawOriginX + 5 * tileSize,
+          drawOriginY + 7 * tileSize,
+          tileSize,
+          'none',
+        );
+        expect(
+          shadowFloorOps,
+          `${floor}F [${mode}] room tile (5,7) beside pillar with hidden north2 shadow must render room paving ('none')`,
+        ).toEqual(roomRef);
+        expect(
+          shadowWallOps,
+          `${floor}F [${mode}] hidden walkable vs hidden wall at north2 must render bit-identically (zero map leakage)`,
+        ).toEqual(shadowFloorOps);
+        expect(
+          revealedFloorOps,
+          `${floor}F [${mode}] stepping around pillar (hidden->visible walkable at north2) must have zero pop-in`,
+        ).toEqual(shadowFloorOps);
+
+        // Outer border safety: (2,1) has north=(2,0) with north2=undefined (OOB) and south=(2,2)+south2=(2,3) walls -> stays 'horizontal'
+        const borderPocketOps = renderColdAndExtract(
+          buildPillaredRoomPeekView(floor, 'hidden', true, useMapFallback),
+          2,
+          1,
+        );
+        expect(
+          borderPocketOps,
+          `${floor}F [${mode}] outer-border corridor (2,1) with OOB north2=undefined must keep 'horizontal' paving`,
+        ).toEqual(
+          renderTileRef(
+            floor,
+            2,
+            1,
+            drawOriginX + 2 * tileSize,
+            drawOriginY + 1 * tileSize,
+            tileSize,
+            'horizontal',
+          ),
+        );
+      }
+    }
+
+    // 2. Deterministic 500-trial stateful StaticDungeonCache incremental-vs-cold fuzz parity across Floors 1-5:
+    //    Randomly mutates 1-2 cells per trial across {absent, hidden-wall, hidden-floor, explored-wall,
+    //    explored-floor, visible-wall, visible-floor} and tri-state isCorridor, asserting 100% bit-exact parity
+    //    for EVERY cell on the persistent cached static canvas vs a fresh cold rebuild!
+    const FUZZ_W = 7;
+    const FUZZ_H = 7;
+    const fuzzGeom = computeViewportGeometry(FUZZ_W, FUZZ_H, VIEWPORT.width, VIEWPORT.height);
+    const fuzzPad = fuzzGeom.tileSize * 2;
+    const fuzzDrawX = fuzzGeom.originX + fuzzPad;
+    const fuzzDrawY = fuzzGeom.originY + fuzzPad;
+
+    let rngState = 0x5e1ec7ed;
+    const nextRand = (): number => {
+      rngState ^= rngState << 13;
+      rngState ^= rngState >>> 17;
+      rngState ^= rngState << 5;
+      return rngState >>> 0;
+    };
+
+    interface FuzzCellSpec {
+      present: boolean;
+      walkable: boolean;
+      fog: FogState;
+      isCorridor: boolean | undefined;
+    }
+
+    const randomCellSpec = (): FuzzCellSpec => {
+      const modeRoll = nextRand() % 10;
+      const present = modeRoll !== 0; // 10% absent, 90% present
+      const walkable = (nextRand() & 1) === 1;
+      const fogRoll = nextRand() % 3;
+      const fog: FogState = fogRoll === 0 ? 'hidden' : fogRoll === 1 ? 'explored' : 'visible';
+      const corrRoll = nextRand() % 10;
+      // 75%+ legacy undefined to heavily stress distance-2 & diagonal pillar/bridge transitions
+      const isCorridor: boolean | undefined = corrRoll < 7 ? undefined : corrRoll < 9 ? true : false;
+      return { present, walkable, fog, isCorridor };
+    };
+
+    const buildFuzzView = (floor: FloorNumber, grid: readonly FuzzCellSpec[]): DungeonRenderView => {
+      const cells: DungeonRenderCell[] = [];
+      for (let y = 0; y < FUZZ_H; y += 1) {
+        for (let x = 0; x < FUZZ_W; x += 1) {
+          const spec = grid[y * FUZZ_W + x];
+          if (spec === undefined || !spec.present) continue;
+          cells.push({
+            x,
+            y,
+            walkable: spec.walkable,
+            fog: spec.fog,
+            marker: 'none',
+            hasLantern: false,
+            ...(spec.isCorridor !== undefined ? { isCorridor: spec.isCorridor } : {}),
+          });
+        }
+      }
+      return {
+        floor,
+        width: FUZZ_W,
+        height: FUZZ_H,
+        playerX: Number.NaN,
+        playerY: Number.NaN,
+        cells,
+      };
+    };
+
+    const extractAllTileBlocks = (
+      ops: readonly RecordedOp[],
+      baseOriginX: number,
+      baseOriginY: number,
+    ): Map<string, RecordedOp[]> => {
+      const blocks = new Map<string, RecordedOp[]>();
+      const sizeStr = fuzzGeom.tileSize.toFixed(1);
+      for (let i = 0; i + 3 < ops.length; i += 1) {
+        const op0 = ops[i];
+        const op1 = ops[i + 1];
+        const op2 = ops[i + 2];
+        const op3 = ops[i + 3];
+        if (
+          op0 !== undefined &&
+          op1 !== undefined &&
+          op2 !== undefined &&
+          op3 !== undefined &&
+          op0.op === 'save' &&
+          op1.op === 'beginPath' &&
+          op2.op === 'rect' &&
+          op3.op === 'clip' &&
+          ops[i + 4]?.op !== 'clearRect' &&
+          op2.x !== undefined &&
+          op2.y !== undefined &&
+          op2.geometry.endsWith(`,${sizeStr},${sizeStr})`)
+        ) {
+          const gx = Math.round((op2.x - baseOriginX) / fuzzGeom.tileSize);
+          const gy = Math.round((op2.y - baseOriginY) / fuzzGeom.tileSize);
+          if (gx >= 0 && gx < FUZZ_W && gy >= 0 && gy < FUZZ_H) {
+            const block: RecordedOp[] = [];
+            let depth = 0;
+            let j = i;
+            while (j < ops.length) {
+              const cur = ops[j];
+              if (cur === undefined) break;
+              block.push(cur);
+              if (cur.op === 'save') depth += 1;
+              else if (cur.op === 'restore') {
+                depth -= 1;
+                if (depth === 0) break;
+              }
+              j += 1;
+            }
+            blocks.set(`${gx},${gy}`, block);
+            i = j;
+          }
+        }
+      }
+      return blocks;
+    };
+
+    const parseClearRectBounds = (
+      ops: readonly RecordedOp[],
+    ): { readonly x0: number; readonly y0: number; readonly x1: number; readonly y1: number } | null => {
+      for (let i = 0; i < ops.length; i += 1) {
+        const op = ops[i];
+        if (op !== undefined && op.op === 'clearRect') {
+          const m = op.geometry.match(/^clearRect\((-?[\d.]+),(-?[\d.]+),(-?[\d.]+),(-?[\d.]+)\)$/);
+          if (m !== null) {
+            const rx = Number(m[1]);
+            const ry = Number(m[2]);
+            const rw = Number(m[3]);
+            const rh = Number(m[4]);
+            return { x0: rx, y0: ry, x1: rx + rw, y1: ry + rh };
+          }
+        }
+      }
+      return null;
+    };
+
+    const fuzzFloors: readonly FloorNumber[] = [1, 2, 3, 4, 5];
+    const trialsPerFloor = 100; // 5 * 100 = 500 trials total
+    let totalIncrementalPatches = 0;
+
+    for (const floor of fuzzFloors) {
+      const grid: FuzzCellSpec[] = [];
+      for (let idx = 0; idx < FUZZ_W * FUZZ_H; idx += 1) {
+        grid.push(randomCellSpec());
+      }
+
+      disposeTileCaches();
+      if (activeDom !== null) activeDom.restore();
+      activeDom = installSpyDom();
+      const incMain = createRecordingCtx();
+      drawDungeonViewport(incMain.ctx, buildFuzzView(floor, grid), VIEWPORT.width, VIEWPORT.height, 0, {
+        skipPlayerToken: true,
+      });
+      const incSc = activeDom.findStaticDungeonCanvas();
+      expect(incSc).toBeDefined();
+      if (incSc === undefined) return;
+      const persistentBlocks = extractAllTileBlocks(incSc.ctxHandle.ops, fuzzDrawX, fuzzDrawY);
+
+      for (let trial = 0; trial < trialsPerFloor; trial += 1) {
+        const mutCount = 1 + (nextRand() % 2); // 1..2 mutated cells <= 4.1% of 49 cells -> always incremental!
+        for (let m = 0; m < mutCount; m += 1) {
+          const cellIdx = nextRand() % (FUZZ_W * FUZZ_H);
+          grid[cellIdx] = randomCellSpec();
+        }
+        const nextView = buildFuzzView(floor, grid);
+
+        incSc.ctxHandle.reset();
+        drawDungeonViewport(incMain.ctx, nextView, VIEWPORT.width, VIEWPORT.height, (trial + 1) * 0.05, {
+          skipPlayerToken: true,
+        });
+        expect(incSc.ctxHandle.getSaveDepth()).toBe(0);
+
+        const clearRectCount = incSc.ctxHandle.counts.clearRect;
+        const repaintedBlocks = extractAllTileBlocks(incSc.ctxHandle.ops, fuzzDrawX, fuzzDrawY);
+        if (clearRectCount === 1) {
+          totalIncrementalPatches += 1;
+          const clearBounds = parseClearRectBounds(incSc.ctxHandle.ops);
+          for (const [key, block] of repaintedBlocks) {
+            persistentBlocks.set(key, block);
+          }
+          // Any previously painted tile that is now hidden or absent MUST have been cleared inside clearRect
+          for (let gy = 0; gy < FUZZ_H; gy += 1) {
+            for (let gx = 0; gx < FUZZ_W; gx += 1) {
+              const spec = grid[gy * FUZZ_W + gx];
+              const isHiddenOrAbsent = spec === undefined || !spec.present || spec.fog === 'hidden';
+              const key = `${gx},${gy}`;
+              if (isHiddenOrAbsent && persistentBlocks.has(key)) {
+                const tx = fuzzDrawX + gx * fuzzGeom.tileSize;
+                const ty = fuzzDrawY + gy * fuzzGeom.tileSize;
+                expect(
+                  clearBounds,
+                  `${floor}F trial ${trial} (${gx},${gy}): cleared tile requires non-null clearRect`,
+                ).not.toBeNull();
+                if (clearBounds !== null) {
+                  expect(tx).toBeGreaterThanOrEqual(clearBounds.x0 - 0.1);
+                  expect(tx + fuzzGeom.tileSize).toBeLessThanOrEqual(clearBounds.x1 + 0.1);
+                  expect(ty).toBeGreaterThanOrEqual(clearBounds.y0 - 0.1);
+                  expect(ty + fuzzGeom.tileSize).toBeLessThanOrEqual(clearBounds.y1 + 0.1);
+                }
+                persistentBlocks.delete(key);
+              }
+            }
+          }
+        } else if (incSc.ctxHandle.ops.length > 0) {
+          // Full rebuild path (should not happen for 1-2 mutations, but handle faithfully if triggered)
+          persistentBlocks.clear();
+          for (const [key, block] of repaintedBlocks) {
+            persistentBlocks.set(key, block);
+          }
+        }
+
+        // Compare EVERY non-hidden cell's persistent cached tile block against a fresh cold render
+        // (direct mode drawDungeonViewport without touching cachedStaticDungeon!)
+        const savedDoc = (globalThis as unknown as { document?: unknown }).document;
+        (globalThis as unknown as { document?: unknown }).document = undefined;
+        const coldDirect = createRecordingCtx();
+        try {
+          drawDungeonViewport(coldDirect.ctx, nextView, VIEWPORT.width, VIEWPORT.height, 0, {
+            skipPlayerToken: true,
+          });
+        } finally {
+          (globalThis as unknown as { document?: unknown }).document = savedDoc;
+        }
+        // Single-pass extraction of all tile clip blocks from direct cold render
+        const directBlocks = extractAllTileBlocks(coldDirect.ops, fuzzGeom.originX, fuzzGeom.originY);
+        for (let gy = 0; gy < FUZZ_H; gy += 1) {
+          for (let gx = 0; gx < FUZZ_W; gx += 1) {
+            const spec = grid[gy * FUZZ_W + gx];
+            const key = `${gx},${gy}`;
+            if (spec === undefined || !spec.present || spec.fog === 'hidden') {
+              expect(
+                persistentBlocks.has(key),
+                `${floor}F trial ${trial} (${gx},${gy}): hidden/absent tile must not remain painted`,
+              ).toBe(false);
+              continue;
+            }
+            const cachedBlock = persistentBlocks.get(key);
+            const directBlock = directBlocks.get(key);
+            expect(
+              cachedBlock,
+              `${floor}F trial ${trial} (${gx},${gy}): non-hidden tile must be present on static canvas`,
+            ).toBeDefined();
+            expect(
+              directBlock,
+              `${floor}F trial ${trial} (${gx},${gy}): non-hidden tile must be present in direct cold render`,
+            ).toBeDefined();
+            if (cachedBlock !== undefined && directBlock !== undefined) {
+              if (cachedBlock.length !== directBlock.length) {
+                expect(
+                  cachedBlock.length,
+                  `${floor}F trial ${trial} (${gx},${gy}): op count matches cold direct render`,
+                ).toBe(directBlock.length);
+              }
+              for (let opIdx = 0; opIdx < cachedBlock.length; opIdx += 1) {
+                const incOp = cachedBlock[opIdx];
+                const coldOp = directBlock[opIdx];
+                const xMismatch =
+                  (incOp?.x === undefined) !== (coldOp?.x === undefined) ||
+                  (incOp?.x !== undefined &&
+                    coldOp?.x !== undefined &&
+                    Math.abs(incOp.x - fuzzPad - coldOp.x) > 1e-3);
+                const yMismatch =
+                  (incOp?.y === undefined) !== (coldOp?.y === undefined) ||
+                  (incOp?.y !== undefined &&
+                    coldOp?.y !== undefined &&
+                    Math.abs(incOp.y - fuzzPad - coldOp.y) > 1e-3);
+                if (
+                  incOp?.op !== coldOp?.op ||
+                  incOp?.style !== coldOp?.style ||
+                  incOp?.lineWidth !== coldOp?.lineWidth ||
+                  xMismatch ||
+                  yMismatch
+                ) {
+                  expect(
+                    {
+                      op: incOp?.op,
+                      style: incOp?.style,
+                      lineWidth: incOp?.lineWidth,
+                      x: incOp?.x !== undefined ? incOp.x - fuzzPad : undefined,
+                      y: incOp?.y !== undefined ? incOp.y - fuzzPad : undefined,
+                    },
+                    `${floor}F trial ${trial} (${gx},${gy}) op[${opIdx}] mismatch vs cold direct render`,
+                  ).toEqual({
+                    op: coldOp?.op,
+                    style: coldOp?.style,
+                    lineWidth: coldOp?.lineWidth,
+                    x: coldOp?.x,
+                    y: coldOp?.y,
+                  });
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+    expect(totalIncrementalPatches, '500-trial fuzz must exercise incremental patching heavily').toBeGreaterThanOrEqual(450);
   });
 });

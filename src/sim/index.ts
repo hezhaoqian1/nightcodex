@@ -28,6 +28,7 @@ import {
   applyPostBattleRecovery,
   resolveEliteTrialVictoryRewards,
 } from './battle/combat';
+import { compactSparseParty } from './battle/statuses';
 import {
   applyBossPhaseTransitionIfNeeded,
   createInitialBossBattleState,
@@ -573,6 +574,56 @@ function undoRelicMaxHpDeltaBp(currentMaxHp: number, maxHpDeltaBp: number): numb
   );
 }
 
+const VALID_RESTART_ELEMENTS: ReadonlySet<string> = new Set([
+  'metal',
+  'wood',
+  'water',
+  'fire',
+  'earth',
+]);
+const VALID_RESTART_CLANS: ReadonlySet<string> = new Set([
+  'corrode',
+  'seal',
+  'echo',
+  'ember',
+]);
+
+function isValidRestartMember(member: unknown): member is CreatureInstance {
+  if (member == null || typeof member !== 'object') {
+    return false;
+  }
+  const c = member as Partial<CreatureInstance>;
+  if (typeof c.speciesId !== 'string') {
+    return false;
+  }
+  const trimmedId = c.speciesId.trim();
+  if (trimmedId.length === 0 || trimmedId !== c.speciesId || isUnsafeCodexKey(trimmedId)) {
+    return false;
+  }
+  return (
+    Number.isFinite(c.maxHp) &&
+    (c.maxHp as number) > 0 &&
+    Number.isFinite(c.atk) &&
+    (c.atk as number) > 0 &&
+    Number.isFinite(c.def) &&
+    (c.def as number) >= 0 &&
+    Number.isFinite(c.spd) &&
+    (c.spd as number) > 0 &&
+    Number.isFinite(c.level) &&
+    (c.level as number) >= 1 &&
+    Number.isFinite(c.hostility) &&
+    (c.hostility as number) >= 0 &&
+    typeof c.element === 'string' &&
+    VALID_RESTART_ELEMENTS.has(c.element) &&
+    typeof c.clan === 'string' &&
+    VALID_RESTART_CLANS.has(c.clan) &&
+    Array.isArray(c.skillIds) &&
+    c.skillIds.every((id) => typeof id === 'string') &&
+    Array.isArray(c.affixes) &&
+    c.affixes.every((id) => typeof id === 'string')
+  );
+}
+
 function isRebuiltFromBaseOnRestart(member: CreatureInstance, content?: ContentPack): boolean {
   if (content === undefined) {
     return false;
@@ -581,7 +632,8 @@ function isRebuiltFromBaseOnRestart(member: CreatureInstance, content?: ContentP
     return true;
   }
   return (
-    resolveFallbackSpeciesProfile(member.speciesId) !== undefined && member.skillIds.length === 0
+    resolveFallbackSpeciesProfile(member.speciesId) !== undefined &&
+    (!Array.isArray(member.skillIds) || member.skillIds.length === 0)
   );
 }
 
@@ -593,9 +645,10 @@ function resetCreatureForRestart(
   codexBonusBp = 0,
   nonStartingActiveRelicIds?: readonly string[],
 ): CreatureInstance {
+  const safeAffixes = Array.isArray(member.affixes) ? member.affixes : [];
   if (isRebuiltFromBaseOnRestart(member, content)) {
     return createStarterCreature(
-      { speciesId: member.speciesId, affixes: member.affixes },
+      { speciesId: member.speciesId, affixes: safeAffixes },
       uidSeed,
       partyIndex,
       content,
@@ -640,8 +693,8 @@ function resetCreatureForRestart(
     maxCharge: DEFAULT_MAX_CHARGE,
     weakness: 0,
     hostility: member.hostility,
-    skillIds: [...member.skillIds],
-    affixes: [...member.affixes],
+    skillIds: Array.isArray(member.skillIds) ? [...member.skillIds] : [],
+    affixes: [...safeAffixes],
     statuses: [],
   };
 }
@@ -1534,10 +1587,17 @@ function collectSecretRoomRelicCandidates(
   if (content === undefined || content.relics.length === 0) {
     return [];
   }
-  const heldIds = new Set(relics.map((r) => r.id.trim()));
+  const heldIds = new Set<string>();
+  if (Array.isArray(relics)) {
+    for (const relic of relics) {
+      if (relic != null && typeof relic.id === 'string') {
+        heldIds.add(relic.id.trim());
+      }
+    }
+  }
   const rawEntries: { readonly id: string; readonly rarity: Rarity }[] = [];
   for (const relic of content.relics) {
-    if (typeof relic.id !== 'string') {
+    if (relic == null || typeof relic.id !== 'string') {
       continue;
     }
     const trimmed = relic.id.trim();
@@ -1599,9 +1659,25 @@ function healPartyForSecretRoom(
   readonly party: PartyState;
   readonly totalHealed: number;
 } {
+  if (!Array.isArray(party.members)) {
+    return { party, totalHealed: 0 };
+  }
   let totalHealed = 0;
   let partyChanged = false;
   const updatedMembers = party.members.map((member) => {
+    if (member == null || typeof member !== 'object') {
+      return member;
+    }
+    if (
+      typeof member.hp !== 'number' ||
+      !Number.isFinite(member.hp) ||
+      typeof member.maxHp !== 'number' ||
+      !Number.isFinite(member.maxHp) ||
+      member.maxHp <= 0
+    ) {
+      return member;
+    }
+    const memberUid = typeof member.uid === 'string' ? member.uid : '';
     if (member.hp <= 0) {
       if (reviveHealBp <= 0) {
         return member;
@@ -1617,8 +1693,8 @@ function healPartyForSecretRoom(
       totalHealed += revivedHp;
       events.push({
         type: 'heal_resolved',
-        actorUid: member.uid,
-        targetUid: member.uid,
+        actorUid: memberUid,
+        targetUid: memberUid,
         amount: revivedHp,
         resultingHp: revivedHp,
       });
@@ -1635,18 +1711,25 @@ function healPartyForSecretRoom(
         totalHealed += healAmount;
         events.push({
           type: 'heal_resolved',
-          actorUid: member.uid,
-          targetUid: member.uid,
+          actorUid: memberUid,
+          targetUid: memberUid,
           amount: healAmount,
           resultingHp,
         });
       }
     }
+    const hasFiniteCharge =
+      typeof member.charge === 'number' &&
+      Number.isFinite(member.charge) &&
+      typeof member.maxCharge === 'number' &&
+      Number.isFinite(member.maxCharge);
     const resultingCharge =
-      chargeGain > 0
+      chargeGain > 0 && hasFiniteCharge
         ? Math.min(member.maxCharge, member.charge + chargeGain)
         : member.charge;
-    if (resultingHp !== member.hp || resultingCharge !== member.charge) {
+    const hpChanged = resultingHp !== member.hp;
+    const chargeChanged = chargeGain > 0 && hasFiniteCharge && resultingCharge !== member.charge;
+    if (hpChanged || chargeChanged) {
       partyChanged = true;
       return { ...member, hp: resultingHp, charge: resultingCharge };
     }
@@ -2503,10 +2586,11 @@ function resolveEliteTrialEnemyPair(
     }
   }
 
+  const effectiveFloor = resolveEffectiveEncounterFloor(floor, content);
   const floorEliteSet = new Set<string>();
   const floorNonBossSet = new Set<string>();
   for (const entry of content.encounters) {
-    if (floor < entry.floorMin || floor > entry.floorMax || entry.tier === 'boss') {
+    if (effectiveFloor < entry.floorMin || effectiveFloor > entry.floorMax || entry.tier === 'boss') {
       continue;
     }
     const id = entry.speciesId.trim();
@@ -3438,6 +3522,34 @@ function pickWeightedSpeciesId(
   return weighted[cursor.nextInt(0, weighted.length - 1)] ?? first;
 }
 
+function resolveEffectiveEncounterFloor(
+  floorIndex: number,
+  content: ContentPack,
+): number {
+  let maxEncounterFloor = -Infinity;
+  for (const entry of content.encounters) {
+    const speciesId = entry.speciesId.trim();
+    if (
+      speciesId.length === 0 ||
+      !Number.isFinite(entry.weight) ||
+      entry.weight <= 0 ||
+      !Number.isFinite(entry.floorMin) ||
+      !Number.isFinite(entry.floorMax)
+    ) {
+      continue;
+    }
+    if (floorIndex >= entry.floorMin && floorIndex <= entry.floorMax) {
+      return floorIndex;
+    }
+    if (entry.floorMax > maxEncounterFloor) {
+      maxEncounterFloor = entry.floorMax;
+    }
+  }
+  return Number.isFinite(maxEncounterFloor)
+    ? Math.min(floorIndex, maxEncounterFloor)
+    : floorIndex;
+}
+
 function buildDungeonConfig(
   floorIndex: number,
   maxFloors: number,
@@ -3505,8 +3617,9 @@ function buildDungeonConfig(
     return compareCodeUnits(encounterEntryCanonicalKey(a), encounterEntryCanonicalKey(b));
   });
 
+  const effectiveFloor = resolveEffectiveEncounterFloor(floorIndex, content);
   for (const entry of sortedEncounters) {
-    if (floorIndex < entry.floorMin || floorIndex > entry.floorMax) {
+    if (effectiveFloor < entry.floorMin || effectiveFloor > entry.floorMax) {
       continue;
     }
     const speciesId = entry.speciesId.trim();
@@ -3611,8 +3724,9 @@ function resolvePartnerSpeciesId(
   const exactPartnerEntries: FloorEncounterEntry[] = [];
   const fallbackPartnerEntries: FloorEncounterEntry[] = [];
 
+  const effectiveFloor = resolveEffectiveEncounterFloor(floor, content);
   for (const entry of content.encounters) {
-    if (floor < entry.floorMin || floor > entry.floorMax) {
+    if (effectiveFloor < entry.floorMin || effectiveFloor > entry.floorMax) {
       continue;
     }
     const speciesId = entry.speciesId.trim();
@@ -4045,11 +4159,12 @@ function resolveEncounterEnemySlots(
   if (content === undefined || content.encounters.length === 0) {
     return undefined;
   }
+  const effectiveFloor = resolveEffectiveEncounterFloor(floor, content);
   const leadSpeciesId = encounter.speciesId.trim();
   const activeWithSlots = content.encounters.filter(
     (entry) =>
-      entry.floorMin <= floor &&
-      floor <= entry.floorMax &&
+      entry.floorMin <= effectiveFloor &&
+      effectiveFloor <= entry.floorMax &&
       entry.speciesId.trim() === leadSpeciesId &&
       clampEncounterEntryWeight(entry.weight) > 0 &&
       entry.enemySlots !== undefined &&
@@ -4103,11 +4218,12 @@ function resolveEncounterPairKey(
     }
   }
 
+  const effectiveFloor = resolveEffectiveEncounterFloor(floor, content);
   const leadSpeciesId = encounter.speciesId.trim();
   const exactPartnerEntries: FloorEncounterEntry[] = [];
   const fallbackPartnerEntries: FloorEncounterEntry[] = [];
   for (const entry of content.encounters) {
-    if (floor < entry.floorMin || floor > entry.floorMax) {
+    if (effectiveFloor < entry.floorMin || effectiveFloor > entry.floorMax) {
       continue;
     }
     const entrySpeciesId = entry.speciesId.trim();
@@ -4209,9 +4325,10 @@ function dedupeFloorEncountersOnFloor(
   }
 
   const floor = dungeon.floorIndex;
+  const effectiveFloor = resolveEffectiveEncounterFloor(floor, content);
   const commonWeightBySpecies = new Map<string, number>();
   for (const entry of content.encounters) {
-    if (floor < entry.floorMin || floor > entry.floorMax || entry.tier !== 'common') {
+    if (effectiveFloor < entry.floorMin || effectiveFloor > entry.floorMax || entry.tier !== 'common') {
       continue;
     }
     const speciesId = entry.speciesId.trim();
@@ -4316,7 +4433,7 @@ function hasLivingPartyMember(party: PartyState): boolean {
   return (
     party != null &&
     Array.isArray(party.members) &&
-    party.members.some((member) => member != null && member.hp > 0)
+    party.members.some((member) => member != null && Number.isFinite(member.hp) && member.hp > 0)
   );
 }
 
@@ -4490,9 +4607,17 @@ function enterBattle(
   // Promote a living bench creature (or normalize an out-of-bounds activeIndex) BEFORE
   // applying battle-start relic & affix hooks so `ally_active` / `self` bonuses land on the
   // actual active lead rather than being silently dropped on a fainted/missing slot.
-  let nextParty = state.party;
+  const compactedEnter = compactSparseParty(state.party.members, state.party.activeIndex);
+  let nextParty: PartyState =
+    compactedEnter.members === state.party.members
+      ? state.party
+      : {
+          ...state.party,
+          activeIndex: compactedEnter.activeIndex,
+          members: syncPartyRows(compactedEnter.members, compactedEnter.activeIndex),
+        };
   if ((nextParty.members[nextParty.activeIndex]?.hp ?? 0) <= 0) {
-    const replacementIdx = nextParty.members.findIndex((m) => m.hp > 0);
+    const replacementIdx = nextParty.members.findIndex((m) => m != null && m.hp > 0);
     if (replacementIdx !== -1 && replacementIdx !== nextParty.activeIndex) {
       const fromIdx = nextParty.activeIndex;
       nextParty = {
@@ -5875,7 +6000,7 @@ export function step(state: RunState, input: Input, content?: ContentPack): RunS
         return withIgnored(state, nextTick, input, 'member_already_active');
       }
       const target = state.party.members[idx];
-      if (target === undefined || target.hp <= 0) {
+      if (target == null || !Number.isFinite(target.hp) || target.hp <= 0) {
         return withIgnored(state, nextTick, input, 'member_fainted');
       }
       if (state.phase === 'battle' && state.battle !== null) {
@@ -5935,13 +6060,14 @@ export function step(state: RunState, input: Input, content?: ContentPack): RunS
         state.relics,
         content,
       );
-      let nextActiveIndex = state.party.activeIndex;
-      let cleanedMembers: readonly CreatureInstance[] = state.party.members.map(clearBattleStatuses);
+      const compactedFlee = compactSparseParty(state.party.members, state.party.activeIndex);
+      let nextActiveIndex = compactedFlee.activeIndex;
+      let cleanedMembers: readonly CreatureInstance[] = compactedFlee.members.map(clearBattleStatuses);
       const fleeEvents: SimEvent[] = [
         { type: 'fled', succeeded: true, hostilityDelta: fleeHostilityDelta },
       ];
       if ((cleanedMembers[nextActiveIndex]?.hp ?? 0) <= 0) {
-        const nextLivingIdx = cleanedMembers.findIndex((member) => member.hp > 0);
+        const nextLivingIdx = cleanedMembers.findIndex((member) => member != null && member.hp > 0);
         if (nextLivingIdx >= 0 && nextLivingIdx !== nextActiveIndex) {
           const fromIndex = nextActiveIndex;
           nextActiveIndex = nextLivingIdx;
@@ -5954,6 +6080,8 @@ export function step(state: RunState, input: Input, content?: ContentPack): RunS
             fleeEvents.push({ type: 'active_switched', fromIndex, toIndex: nextActiveIndex });
           }
         }
+      } else if (compactedFlee.members !== state.party.members) {
+        cleanedMembers = syncPartyRows(cleanedMembers, nextActiveIndex);
       }
       fleeEvents.push({ type: 'phase_changed', from: 'battle', to: 'explore' });
       return {
@@ -6151,7 +6279,7 @@ export function step(state: RunState, input: Input, content?: ContentPack): RunS
         .filter((id) => id.length > 0 && !startingRelicIdSet.has(id));
 
       const sourceMembers = Array.isArray(state.party?.members)
-        ? state.party.members.filter((m): m is CreatureInstance => m != null).slice(0, 3)
+        ? state.party.members.filter(isValidRestartMember).slice(0, 3)
         : [];
       const rebuiltFromBaseFlags: boolean[] = [];
       const members: CreatureInstance[] =

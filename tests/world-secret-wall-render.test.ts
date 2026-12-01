@@ -839,8 +839,13 @@ function extractTileClipBlock(
       blocks.push(out);
     }
   }
-  const last = blocks[blocks.length - 1];
-  return last !== undefined ? last : [];
+  const combined: string[] = [];
+  for (const blk of blocks) {
+    for (const op of blk) {
+      combined.push(op);
+    }
+  }
+  return combined;
 }
 
 function compositeHexOverHex(fgHex: string, alpha: number, bgHex: string): string {
@@ -1011,8 +1016,8 @@ describe('Track V2: Wall-mounted secret cracked wall seal rendering & StaticDung
         const emblemPaints = findSecretEmblemPaintIndices(wallSealPaints);
         expect(emblemPaints.length, `${floor}F size=${size}: secret emblem must render in wall seal`).toBeGreaterThanOrEqual(2);
 
-        // Must contain radial masonry fracture fissures in theme.palette.crackInk
-        const expectedCrackStyle = withAlpha(theme.palette.crackInk, 0.86);
+        // Must contain widened radial masonry fracture fissures in theme.palette.crackInk + luminous jade glint
+        const expectedCrackStyle = withAlpha(theme.palette.crackInk, 0.94);
         const fissurePaints = wallSealPaints.filter(
           (p) => p.op === 'stroke' && p.style === expectedCrackStyle,
         );
@@ -2166,6 +2171,226 @@ describe('Track V2: Wall-mounted secret cracked wall seal rendering & StaticDung
       expect(pollutedVp.ctx.lineCap).toBe('round');
       expect(pollutedVp.ctx.lineJoin).toBe('bevel');
       expect(pollutedVp.commands).toEqual(cleanVp.commands);
+    }
+  });
+
+  it('[f41e2cf2 Defect #3A] draws lanternless visible & explored static wall seals strictly AFTER Pass 2 mistFeather/depth veils so hidden-chamber mist never dims the bezel or fissures', () => {
+    const w = 12;
+    const h = 10;
+    const tileSize = Math.max(
+      48,
+      Math.min(64, Math.floor(Math.min((VIEWPORT.width * 0.72) / w, (VIEWPORT.height * 0.76) / h))),
+    );
+    const pad = tileSize * 2;
+    const originX = Math.round(VIEWPORT.width * 0.5 - 6.5 * tileSize);
+    const originY = Math.round(VIEWPORT.height * 0.5 - 5.5 * tileSize);
+    const drawOriginX = originX + pad;
+    const drawOriginY = originY + pad;
+
+    const directions: readonly { readonly name: string; readonly dx: number; readonly dy: number }[] = [
+      { name: 'north-hidden-chamber', dx: 0, dy: -1 },
+      { name: 'west-hidden-chamber', dx: -1, dy: 0 },
+      { name: 'east-hidden-chamber', dx: 1, dy: 0 },
+    ];
+
+    for (const dir of directions) {
+      for (const fog of ['visible', 'explored'] as const) {
+        disposeTileCaches();
+        if (activeDom !== null) {
+          activeDom.restore();
+          activeDom = null;
+        }
+        const cwX = 5;
+        const cwY = 4;
+        const hiddenX = cwX + dir.dx;
+        const hiddenY = cwY + dir.dy;
+        const view = buildDungeonView(w, h, 4, 6, 5, (x, y) => {
+          if (x === cwX && y === cwY) {
+            return { walkable: false, fog, marker: 'secret', hasLantern: false };
+          }
+          if (x === hiddenX && y === hiddenY) {
+            return { walkable: true, fog: 'hidden', marker: 'none', hasLantern: false };
+          }
+          return undefined;
+        });
+
+        activeDom = installSpyDom();
+        const vpSpy = createGeometrySpyCtx();
+        drawDungeonViewport(vpSpy.ctx, view, VIEWPORT.width, VIEWPORT.height, 0.2, { skipPlayerToken: true });
+        const staticCanvas = activeDom.findStaticDungeonCanvas();
+        expect(staticCanvas, `${dir.name} ${fog}: static canvas expected`).toBeDefined();
+        if (staticCanvas === undefined) {
+          throw new Error('Missing static canvas');
+        }
+
+        const cellX0 = drawOriginX + cwX * tileSize;
+        const cellY0 = drawOriginY + cwY * tileSize;
+        const cellPaints = staticCanvas.ctxHandle.paints.filter(
+          (p) =>
+            p.minX >= cellX0 - 0.5 &&
+            p.maxX <= cellX0 + tileSize + 0.5 &&
+            p.minY >= cellY0 - 0.5 &&
+            p.maxY <= cellY0 + tileSize + 0.5,
+        );
+        const mistStyleToken = withAlpha(FLOOR_THEMES[4].palette.abyssBg, fog === 'visible' ? 0.34 : 0.22);
+        const mistIndices = cellPaints
+          .filter((p) => p.op === 'fillRect' && p.style.includes(mistStyleToken))
+          .map((p) => p.seqIndex);
+        expect(
+          mistIndices.length,
+          `${dir.name} ${fog}: Pass 2 mistFeather must be emitted on the hidden-chamber border`,
+        ).toBeGreaterThanOrEqual(1);
+        const lastMistSeq = Math.max(...mistIndices);
+
+        const secretEmblemIndices = cellPaints
+          .filter((p) => p.style === PALETTE.jadeBright)
+          .map((p) => p.seqIndex);
+        expect(
+          secretEmblemIndices.length,
+          `${dir.name} ${fog}: secret wall seal emblem must paint on static canvas`,
+        ).toBeGreaterThanOrEqual(2);
+        const firstSealEmblemSeq = Math.min(...secretEmblemIndices);
+        expect(
+          firstSealEmblemSeq,
+          `${dir.name} ${fog}: static wall seal (seq=${firstSealEmblemSeq}) must paint strictly AFTER Pass 2 mistFeather (seq=${lastMistSeq})`,
+        ).toBeGreaterThan(lastMistSeq);
+      }
+    }
+  });
+
+  it('[f41e2cf2 Defect #3B] etches secret wall fissures with widened dark cleft + luminous jade glint meeting >= 4.5:1 visible and >= 3.0:1 explored contrast across all 5 floors', () => {
+    for (const floor of ALL_FLOORS) {
+      const p = FLOOR_THEMES[floor].palette;
+      for (const fog of ['visible', 'explored'] as const) {
+        const spy = createGeometrySpyCtx();
+        drawDungeonTile(
+          spy.ctx,
+          { floor, gridX: 4, gridY: 3, walkable: false, fog, marker: 'secret', hasLantern: false },
+          0,
+          0,
+          48,
+          0.3,
+        );
+        const expectedCleft = withAlpha(p.crackInk, 0.94);
+        const expectedGlint = withAlpha(PALETTE.jadeBright, fog === 'visible' ? 0.78 : 0.62);
+        const cleftStrokes = spy.paints.filter(
+          (pt) => pt.op === 'stroke' && pt.style === expectedCleft && pt.maxY < 48 * 0.55,
+        );
+        const glintStrokes = spy.paints.filter(
+          (pt) => pt.op === 'stroke' && pt.style === expectedGlint && pt.maxY < 48 * 0.55,
+        );
+        expect(
+          cleftStrokes.length,
+          `${floor}F ${fog}: widened dark masonry cleft (${expectedCleft}) must stroke fissures`,
+        ).toBeGreaterThanOrEqual(1);
+        expect(
+          glintStrokes.length,
+          `${floor}F ${fog}: luminous jade fissure glint (${expectedGlint}) must stroke fissures`,
+        ).toBeGreaterThanOrEqual(1);
+
+        if (fog === 'visible') {
+          const cleftHex = compositeHexOverHex(p.crackInk, 0.94, p.wallCap);
+          const glintHex = compositeHexOverHex(PALETTE.jadeBright, 0.78, p.wallCap);
+          expect(
+            contrastRatio(glintHex, p.wallCap),
+            `${floor}F visible jade fissure glint vs wallCap must meet WCAG AA >= 4.5:1`,
+          ).toBeGreaterThanOrEqual(4.5);
+          expect(
+            contrastRatio(glintHex, cleftHex),
+            `${floor}F visible jade fissure glint vs dark cleft must meet WCAG AAA >= 7.0:1`,
+          ).toBeGreaterThanOrEqual(7.0);
+        } else {
+          const exploredCap = compositeHexOverHex(p.abyssBg, 0.5, p.wallCap);
+          const cleftExp = compositeHexOverHex(p.crackInk, 0.94 * 0.78, exploredCap);
+          const glintExp = compositeHexOverHex(PALETTE.jadeBright, 0.62 * 0.78, exploredCap);
+          expect(
+            contrastRatio(glintExp, exploredCap),
+            `${floor}F explored jade fissure glint vs dimmed wallCap must meet >= 3.0:1`,
+          ).toBeGreaterThanOrEqual(3.0);
+          expect(
+            contrastRatio(glintExp, cleftExp),
+            `${floor}F explored jade fissure glint vs dimmed dark cleft must meet >= 3.5:1`,
+          ).toBeGreaterThanOrEqual(3.5);
+        }
+      }
+    }
+  });
+
+  it('[f41e2cf2 Defect #3C] keeps ALL 11 wall-mounted emblems strictly inside the circular bezel inlay ring across compact (<=38px) and full sizes (20, 24, 32, 36, 38, 39, 48, 64px)', () => {
+    const sizes = [20, 24, 32, 36, 38, 39, 48, 64] as const;
+    for (const size of sizes) {
+      const scale = size / 48;
+      const cx = size * 0.5;
+      const cy = size * 0.3;
+      const r = size * 0.21;
+      const inlayR = r * 0.9;
+      const inlayLw = Math.max(0.7, 1.05 * scale);
+      const inlayInnerR = inlayR - inlayLw * 0.5;
+
+      for (const marker of ALL_ACTIVE_MARKERS) {
+        const spy = createGeometrySpyCtx();
+        drawDungeonTile(
+          spy.ctx,
+          { floor: 3, gridX: 2, gridY: 2, walkable: false, fog: 'visible', marker, hasLantern: false },
+          0,
+          0,
+          size,
+          0.25,
+        );
+        expect(spy.getSaveDepth()).toBe(0);
+
+        // Locate the circular inlay ring stroke (arc of radius inlayR at cx, cy), then check every
+        // subsequent non-tick/non-boss-arc emblem paint fits strictly inside inlayInnerR!
+        let inlayIdx = -1;
+        for (let i = spy.paints.length - 1; i >= 0; i -= 1) {
+          const pt = spy.paints[i];
+          if (
+            pt !== undefined &&
+            pt.op === 'stroke' &&
+            pt.arcCenters.some(
+              (a) => Math.abs(a.x - cx) < 0.05 && Math.abs(a.y - cy) < 0.05 && Math.abs(a.r - inlayR) < 0.05,
+            )
+          ) {
+            inlayIdx = i;
+            break;
+          }
+        }
+        expect(inlayIdx, `size=${size} marker=${marker}: inlay ring paint must exist`).toBeGreaterThanOrEqual(0);
+        // Skip the cardinal ticks paint (non-secret) and 4 boss outer-crest arc paints (boss)
+        const postInlay = spy.paints.slice(inlayIdx + 1);
+        const skipCount = (marker !== 'secret' ? 1 : 0) + (marker === 'boss' ? 4 : 0);
+        const emblemPaints = postInlay.slice(skipCount);
+        expect(
+          emblemPaints.length,
+          `size=${size} marker=${marker}: emblem paints must follow bezel/ticks`,
+        ).toBeGreaterThanOrEqual(1);
+
+        for (const pt of emblemPaints) {
+          // For circular/arc paints, check center-dist + radius + halfLw; for polygon/rect paints, check corners
+          if (pt.arcCenters.length > 0 && pt.op !== 'strokeRect') {
+            const halfW = pt.op === 'stroke' ? pt.lineWidth * 0.5 : 0;
+            for (const a of pt.arcCenters) {
+              const dist = Math.hypot(a.x - cx, a.y - cy) + a.r + halfW;
+              expect(
+                dist,
+                `size=${size} marker=${marker}: arc emblem extent (${dist.toFixed(2)}) must stay < inlayInnerR (${inlayInnerR.toFixed(2)})`,
+              ).toBeLessThan(inlayInnerR);
+            }
+          } else {
+            const dx = Math.max(Math.abs(pt.exactMinX - cx), Math.abs(pt.exactMaxX - cx));
+            const dy = Math.max(Math.abs(pt.exactMinY - cy), Math.abs(pt.exactMaxY - cy));
+            // Tight conservative radial bound: exact corner for strokeRect/symmetric shapes, else axial max
+            const radialExtent =
+              pt.op === 'strokeRect' || marker === 'vault' || marker === 'secret' || marker === 'trap' || marker === 'exit'
+                ? Math.hypot(dx, dy)
+                : Math.max(dx, dy);
+            expect(
+              radialExtent,
+              `size=${size} marker=${marker} ${pt.op}: radial extent (${radialExtent.toFixed(2)}) must stay < inlayInnerR (${inlayInnerR.toFixed(2)})`,
+            ).toBeLessThan(inlayInnerR);
+          }
+        }
+      }
     }
   });
 });
