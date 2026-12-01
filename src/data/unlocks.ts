@@ -5,13 +5,16 @@
  * evaluated purely in integers by `src/save/progression.ts` (`evaluateMetaProgress`), and
  * presented read-only by the Sanctuary Hub UI.
  *
- * Design & Pacing Targets (calibrated via N=200 multi-run campaigns; see `docs/UNLOCKS.md`):
- * - 3 Run-1 default starters (echo_eave / corrode_moss / ember_candle) + 9 unlockable starters
- *   = 12 balanced starters across all 4 clans (exact 1 Common + 1 Uncommon + 1 Rare per clan).
- * - 5 unlockable starting relics spanning dungeon / bond / combat archetypes (codex 6 / 10 / 16 / 20 / 24).
+ * Design & Pacing Targets (calibrated for the full 72-species / 156-skill / 96-relic / 108-encounter Codex; see `docs/UNLOCKS.md`):
+ * - 3 Run-1 default starters (echo_eave / corrode_moss / ember_candle) + 21 unlockable starters
+ *   = 24 balanced starters across all 4 clans (exact 2 Common + 2 Uncommon + 2 Rare per clan,
+ *   covering all 5 elements in every single clan and all 8 tactical roles).
+ * - 9 unlockable starting relics forming an exact 3×3 (combat / dungeon / bond × C / U / R) matrix
+ *   along the monotonic Codex milestone ladder (6 / 10 / 16 / 20 / 24 / 30 / 36 / 42 / 48).
  * - 3 difficulty tiers: standard (default), ashen (codex 12), abyssal (first 5-floor clear).
- * - Smooth 3~5 runs per unlock cadence (Ordinary +25% hunt: avg 3.00 runs/unlock, Run-1 avg 0.34,
- *   median max drought 7 runs < 10; Conservative raw sim.ts 0% extra hunt: avg 4.31 runs/unlock).
+ * - Total 36 rules (4 defaults + 32 earnable unlocks); first 20 rules preserved verbatim for 100%
+ *   backwards compatibility with M3 campaign saves, extending seamlessly through half-codex (36/72),
+ *   endgame Codex cap (48/72), and per-clan mastery ladder (3 / 6 / 9 / 12 of 18 per clan).
  */
 
 import type { DifficultyDef, UnlockRuleDef } from '../sim/index';
@@ -245,5 +248,161 @@ export const SANCTUARY_UNLOCK_RULES: readonly UnlockRuleDef[] = [
     title: '墨玉剑珌',
     conditionLabel: '兽谱累计入谱 24 种夜兽（三分之一入谱里程碑）',
     detail: '开局遗物（稀有·战斗）：全队技能与引爆伤害提高 21%，最大气血上限降低 12%。',
+  },
+
+  // =========================================================================
+  // Extended Progression — Wave 4 (Codex 26–34): 4 Extra Clan Commons + Mid-Tier Relic
+  // =========================================================================
+  {
+    id: 'starter_corrode_ash',
+    order: 42,
+    reward: { kind: 'starter_species', speciesId: 'corrode_ash' },
+    condition: { kind: 'codex_bound_count', count: 26 },
+    title: '灰蚀兽',
+    conditionLabel: '兽谱累计入谱 26 种夜兽',
+    detail: '蚀渊族·火·普通：开场 8 点护盾，擅群铺腐蚀、降敌意并清蚀转虚弱，兼顾自凝护盾与稳步结契。',
+  },
+  {
+    id: 'starter_seal_nail',
+    order: 44,
+    reward: { kind: 'starter_species', speciesId: 'seal_nail' },
+    condition: { kind: 'codex_bound_count', count: 28 },
+    title: '钉印兽',
+    conditionLabel: '兽谱累计入谱 28 种夜兽',
+    detail: '刻印族·金·普通：开场 6 点护盾，前排剥盾落印并借碎盾回能叠虚弱，专治重盾守卫。',
+  },
+  {
+    id: 'relic_start_night_oil_lamp',
+    order: 46,
+    reward: { kind: 'starting_relic', relicId: 'relic_night_oil_lamp' },
+    condition: { kind: 'codex_bound_count', count: 30 },
+    title: '夜渡油灯',
+    conditionLabel: '兽谱累计入谱 30 种夜兽（中阶入谱里程碑）',
+    detail: '开局遗物（罕见·行夜提速）：每战开场全队额外获得 1 点充能（若上战充能归零则本战起手为 1 点），过层休整回血削减 7%。',
+  },
+  {
+    id: 'starter_echo_flint',
+    order: 48,
+    reward: { kind: 'starter_species', speciesId: 'echo_flint' },
+    condition: { kind: 'codex_bound_count', count: 32 },
+    title: '燧鸣兽',
+    conditionLabel: '兽谱累计入谱 32 种夜兽',
+    detail: '幽鸣族·火·普通：开场 6 点护盾，全阵铺回声与易伤，擅留层转虚弱并借回合末余鸣续叠。',
+  },
+  {
+    id: 'starter_ember_chain',
+    order: 50,
+    reward: { kind: 'starter_species', speciesId: 'ember_chain' },
+    condition: { kind: 'codex_bound_count', count: 34 },
+    title: '链烬兽',
+    conditionLabel: '兽谱累计入谱 34 种夜兽',
+    detail: '残薪族·金·普通：开场 8 点护盾，燃血借薪全阵压弱挂易伤，兼备穿盾自愈与降敌意续航。',
+  },
+
+  // =========================================================================
+  // Extended Progression — Wave 5 (Codex 36 & Clan 9): Half-Codex Relic + 4 Clan Uncommons
+  // =========================================================================
+  {
+    id: 'relic_start_hush_talisman',
+    order: 54,
+    reward: { kind: 'starting_relic', relicId: 'relic_hush_talisman' },
+    condition: { kind: 'codex_bound_count', count: 36 },
+    title: '止息玉符',
+    conditionLabel: '兽谱累计入谱 36 种夜兽（半谱里程碑）',
+    detail: '开局遗物（罕见·结契）：全队任意夜兽施加「虚弱」额外 +2 层，过层休整回血削减 11%。',
+  },
+  {
+    id: 'starter_corrode_mire',
+    order: 56,
+    reward: { kind: 'starter_species', speciesId: 'corrode_mire' },
+    condition: { kind: 'clan_bound_count', clan: 'corrode', count: 9 },
+    title: '泽蚀兽',
+    conditionLabel: '蚀渊族入谱 9 种夜兽',
+    detail: '蚀渊族·水·罕见：零伤全队护盾回血并降敌意，回合末自动润愈全阵，稳撑长线与结契节奏。',
+  },
+  {
+    id: 'starter_seal_mirror',
+    order: 57,
+    reward: { kind: 'starter_species', speciesId: 'seal_mirror' },
+    condition: { kind: 'clan_bound_count', clan: 'seal', count: 9 },
+    title: '鉴印兽',
+    conditionLabel: '刻印族入谱 9 种夜兽',
+    detail: '刻印族·水·罕见：前排受创反落双印并回能，借留印引爆自愈缠斗，兼具安抚降敌意能力。',
+  },
+  {
+    id: 'starter_echo_drum',
+    order: 58,
+    reward: { kind: 'starter_species', speciesId: 'echo_drum' },
+    condition: { kind: 'clan_bound_count', clan: 'echo', count: 9 },
+    title: '鼓鸣兽',
+    conditionLabel: '幽鸣族入谱 9 种夜兽',
+    detail: '幽鸣族·木·罕见：开场 16 点护盾，前排连擂叠鸣挂易伤并施双层封能，耗 2 充能可全阵震律清场。',
+  },
+  {
+    id: 'starter_ember_lamp',
+    order: 59,
+    reward: { kind: 'starter_species', speciesId: 'ember_lamp' },
+    condition: { kind: 'clan_bound_count', clan: 'ember', count: 9 },
+    title: '盏烬兽',
+    conditionLabel: '残薪族入谱 9 种夜兽',
+    detail: '残薪族·火·罕见：开场 8 点护盾，无自损越排穿盾配回合末续薪，蓄足薪火即横扫全阵。',
+  },
+
+  // =========================================================================
+  // Extended Progression — Wave 6 (Codex 42–48 & Clan 12): Rare Relics + 4 Clan Rares
+  // =========================================================================
+  {
+    id: 'relic_start_incense_censer',
+    order: 64,
+    reward: { kind: 'starting_relic', relicId: 'relic_incense_censer' },
+    condition: { kind: 'codex_bound_count', count: 42 },
+    title: '沉香契炉',
+    conditionLabel: '兽谱累计入谱 42 种夜兽（深阶入谱里程碑）',
+    detail: '开局遗物（稀有·结契）：结契成功率提高 22% 且不折损攻防气血，入战敌方初始敌意 +30，宜配安抚降怒阵容。',
+  },
+  {
+    id: 'starter_corrode_ruin',
+    order: 68,
+    reward: { kind: 'starter_species', speciesId: 'corrode_ruin' },
+    condition: { kind: 'clan_bound_count', clan: 'corrode', count: 12 },
+    title: '墟蚀兽',
+    conditionLabel: '蚀渊族入谱 12 种夜兽',
+    detail: '蚀渊族·土·稀有：开场 14 点护盾，回合末全阵续蚀保层，擅借留蚀化盾并全阵压弱固守前排。',
+  },
+  {
+    id: 'starter_seal_cypress',
+    order: 69,
+    reward: { kind: 'starter_species', speciesId: 'seal_cypress' },
+    condition: { kind: 'clan_bound_count', clan: 'seal', count: 12 },
+    title: '柏印兽',
+    conditionLabel: '刻印族入谱 12 种夜兽',
+    detail: '刻印族·木·稀有：开场 12 点护盾，登场免费叠盾并向敌全阵落双印降敌意，耗 2 充能清印重击攻守兼备。',
+  },
+  {
+    id: 'starter_echo_gong',
+    order: 70,
+    reward: { kind: 'starter_species', speciesId: 'echo_gong' },
+    condition: { kind: 'clan_bound_count', clan: 'echo', count: 12 },
+    title: '钲鸣兽',
+    conditionLabel: '幽鸣族入谱 12 种夜兽',
+    detail: '幽鸣族·金·稀有：17 速配开场 14 点护盾，先手全阵双层封能叠鸣，兼备越排双响与 2 充能震律收官。',
+  },
+  {
+    id: 'starter_ember_kettle',
+    order: 71,
+    reward: { kind: 'starter_species', speciesId: 'ember_kettle' },
+    condition: { kind: 'clan_bound_count', clan: 'ember', count: 12 },
+    title: '釜烬兽',
+    conditionLabel: '残薪族入谱 12 种夜兽',
+    detail: '残薪族·水·稀有：开场 10 点护盾，回合末向全队渡薪回血降敌意，耗 2 充能穿盾燃薪并挂双层封能。',
+  },
+  {
+    id: 'relic_start_bastion_mail',
+    order: 80,
+    reward: { kind: 'starting_relic', relicId: 'relic_bastion_mail' },
+    condition: { kind: 'codex_bound_count', count: 48 },
+    title: '镇关铁铠',
+    conditionLabel: '兽谱累计入谱 48 种夜兽（终局入谱里程碑）',
+    detail: '开局遗物（稀有·行夜铁壁）：全队最大气血上限提高 18% 且保留完整直伤与过层休整，结契成功率降低 24%。',
   },
 ];
