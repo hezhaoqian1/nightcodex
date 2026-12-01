@@ -53,7 +53,7 @@ import {
   drawBossHudBar,
   getBossPresentationMeta,
 } from '../render/bossStage';
-import { BattleVfxDirector } from '../render/vfx';
+import { BattleVfxDirector, type MutableUnitVfxTransform } from '../render/vfx';
 import {
   buildBackFoeMiniTokens,
   canDispatchExploreLeadSwap,
@@ -407,6 +407,16 @@ function isValidElementId(el: ElementId | undefined): el is ElementId {
 }
 
 const SCRATCH_EXPLORE_PLAYER_POS: { x: number; y: number } = { x: 0, y: 0 };
+const SCRATCH_VFX_CAM_OFFSET: { x: number; y: number } = { x: 0, y: 0 };
+const SCRATCH_UNIT_VFX_TRANSFORM: MutableUnitVfxTransform = {
+  offsetX: 0,
+  offsetY: 0,
+  scaleX: 1,
+  scaleY: 1,
+  alpha: 1,
+  hitFlash: 0,
+  isFainting: false,
+};
 
 const SCRATCH_DUNGEON_VIEWPORT_OPTS: {
   skipPlayerToken: boolean;
@@ -571,36 +581,6 @@ const FONT_SANS_12_MED = `500 12px ${FONT_SANS}`;
 const FONT_SANS_12_BOLD = `700 12px ${FONT_SANS}`;
 const FONT_SERIF_14_BOLD = `700 14px ${FONT_SERIF}`;
 const FONT_SERIF_22_BOLD = `700 22px ${FONT_SERIF}`;
-const MAX_FONT_TEXT_WIDTH_CACHE = 512;
-const fontTextWidthCacheByCtx = new WeakMap<CanvasRenderingContext2D, Map<string, number>>();
-
-function measureFontTextCached(
-  ctx: CanvasRenderingContext2D,
-  font: string,
-  text: string,
-): number {
-  let ctxCache = fontTextWidthCacheByCtx.get(ctx);
-  if (ctxCache === undefined) {
-    ctxCache = new Map<string, number>();
-    fontTextWidthCacheByCtx.set(ctx, ctxCache);
-  }
-  const cacheKey = `${font}\0${text}`;
-  const cached = ctxCache.get(cacheKey);
-  if (cached !== undefined) {
-    return cached;
-  }
-  if (ctx.font !== font) {
-    ctx.font = font;
-  }
-  const rawWidth =
-    typeof ctx.measureText === 'function' ? ctx.measureText(text).width : text.length * 10;
-  const width = Number.isFinite(rawWidth) ? rawWidth : text.length * 10;
-  if (ctxCache.size >= MAX_FONT_TEXT_WIDTH_CACHE) {
-    ctxCache.clear();
-  }
-  ctxCache.set(cacheKey, width);
-  return width;
-}
 const ALLY_KEY_LABELS = ['[1]', '[2]', '[3]'] as const;
 const ALLY_FAINT_KEY_LABELS = ['[1] ✕', '[2] ✕', '[3] ✕'] as const;
 const ALLY_KEY_BADGE_FILL = 'rgba(14, 20, 34, 0.92)';
@@ -1770,6 +1750,21 @@ export class ExploreScene extends Phaser.Scene {
       readonly linear: boolean;
     }
   >();
+  private readonly scratchEncounterVisualPos: { x: number; y: number } = { x: 0, y: 0 };
+  private readonly scratchPrevPos = new Map<string, Point2D>();
+  private readonly scratchPrevElem = new Map<string, ElementId>();
+  private readonly scratchPrevBoss = new Set<string>();
+  private readonly scratchNextPos = new Map<string, Point2D>();
+  private readonly scratchNextElem = new Map<string, ElementId>();
+  private readonly scratchNextBoss = new Set<string>();
+  private readonly scratchMergedElem = new Map<string, ElementId>();
+  private readonly scratchFaintedOrRemovedUids = new Set<string>();
+  private readonly scratchLastHitBeatByUid = new Map<string, number>();
+  private readonly scratchLastHitDelayMsByUid = new Map<string, number>();
+  private readonly scratchDefeatDelayByUid = new Map<string, number>();
+  private readonly scratchBossUltDelayByUid = new Map<string, number>();
+  private readonly scratchBossUltSkillIds = new Set<string>();
+  private readonly scratchWeaknessCueKeys = new Set<string>();
   private pactReplacedMemberName: string | null = null;
   private exploreLeadSwapWhisper: string | null = null;
   private readonly foeTrailHpByUid = new Map<string, number>();
@@ -2157,14 +2152,17 @@ export class ExploreScene extends Phaser.Scene {
     this.bossStageDirector.setReducedMotion(this.reducedMotion);
     this.bossStageDirector.setReducedStimulus(this.reducedStimulus);
     this.syncContainerMotionClasses();
-    if (this.reducedMotion) {
+    const calm = this.reducedMotion || this.reducedStimulus;
+    if (calm) {
       this.playerWallBump = null;
-      this.shrineBurst = null;
-      this.trapBurst = null;
-      this.tideSurgeBurst = null;
       this.foeTrailHpByUid.clear();
       this.foeTrailToneByUid.clear();
       this.hasActiveFoeTrail = false;
+    }
+    if (this.reducedMotion) {
+      this.shrineBurst = null;
+      this.trapBurst = null;
+      this.tideSurgeBurst = null;
       if (
         this.battleEntrance.isActive() &&
         this.battleEntrance.getSnapshot().mode !== 'reduced'
@@ -3390,8 +3388,9 @@ export class ExploreScene extends Phaser.Scene {
       }
     }
 
+    const calmStimulus = this.reducedMotion || this.reducedStimulus;
     if (this.playerWallBump !== null) {
-      if (this.reducedMotion) {
+      if (calmStimulus) {
         this.playerWallBump = null;
         this.stageDirty = true;
       } else {
@@ -3484,7 +3483,14 @@ export class ExploreScene extends Phaser.Scene {
 
     let hasActiveTrailEase = false;
     const activeBattleForTrail = this.currentVm.battle ?? this.battleOutroView;
-    if (this.hasActiveFoeTrail && activeBattleForTrail !== null && this.foeTrailHpByUid.size > 0) {
+    if (calmStimulus) {
+      if (this.hasActiveFoeTrail || this.foeTrailHpByUid.size > 0 || this.foeTrailToneByUid.size > 0) {
+        this.foeTrailHpByUid.clear();
+        this.foeTrailToneByUid.clear();
+        this.hasActiveFoeTrail = false;
+        this.stageDirty = true;
+      }
+    } else if (this.hasActiveFoeTrail && activeBattleForTrail !== null && this.foeTrailHpByUid.size > 0) {
       for (const foe of activeBattleForTrail.foes) {
         const curTrail = this.foeTrailHpByUid.get(foe.instanceId);
         const targetHp = safeInt(foe.hp, 0);
@@ -3492,7 +3498,7 @@ export class ExploreScene extends Phaser.Scene {
           this.foeTrailHpByUid.set(foe.instanceId, targetHp);
           continue;
         }
-        const nextTrail = stepTrailingBarValue(curTrail, targetHp, dtSec, this.reducedMotion);
+        const nextTrail = stepTrailingBarValue(curTrail, targetHp, dtSec, calmStimulus);
         if (nextTrail !== curTrail) {
           this.foeTrailHpByUid.set(foe.instanceId, nextTrail);
           if (nextTrail === targetHp) {
@@ -4755,14 +4761,28 @@ export class ExploreScene extends Phaser.Scene {
     if (glide === undefined) {
       return fallback;
     }
-    return interpolateStepGlide(
-      { x: glide.fromX, y: glide.fromY },
-      { x: glide.toX, y: glide.toY },
-      glide.elapsedSec,
-      glide.durationSec,
-      false,
-      glide.linear ? 'linear' : 'ease',
-    );
+    const out = this.scratchEncounterVisualPos;
+    if (
+      !Number.isFinite(glide.elapsedSec) ||
+      !Number.isFinite(glide.durationSec) ||
+      glide.durationSec <= 0 ||
+      glide.elapsedSec >= glide.durationSec
+    ) {
+      out.x = glide.toX;
+      out.y = glide.toY;
+      return out;
+    }
+    const t = clamp(glide.elapsedSec / glide.durationSec, 0, 1);
+    const mode = glide.linear ? 'linear' : 'ease';
+    let factor = t;
+    if (mode === 'ease') {
+      const inv = 1 - t;
+      const inv2 = inv * inv;
+      factor = 1 - inv2 * inv2 * inv;
+    }
+    out.x = glide.fromX + (glide.toX - glide.fromX) * factor;
+    out.y = glide.fromY + (glide.toY - glide.fromY) * factor;
+    return out;
   }
 
   private onKeyUp(event: KeyboardEvent): void {
@@ -5714,7 +5734,8 @@ export class ExploreScene extends Phaser.Scene {
     }
 
     // Seed enemy trailing damage bars from pre-step HP so damage chunks slide down smoothly
-    if (this.reducedMotion) {
+    const calmStimulus = this.reducedMotion || this.reducedStimulus;
+    if (calmStimulus) {
       this.foeTrailHpByUid.clear();
       this.foeTrailToneByUid.clear();
       this.hasActiveFoeTrail = false;
@@ -5801,7 +5822,7 @@ export class ExploreScene extends Phaser.Scene {
         continue;
       }
       if (ev.type === 'move_blocked') {
-        if (!this.reducedMotion && nextState.phase === 'explore') {
+        if (!calmStimulus && nextState.phase === 'explore') {
           const vec = DIR_VECTOR[ev.dir];
           this.playerWallBump = {
             dx: vec.dx,
@@ -5889,6 +5910,10 @@ export class ExploreScene extends Phaser.Scene {
       } else if (ev.type === 'fled') {
         hadFlee = true;
       }
+    }
+
+    if (prevState.phase !== 'battle' && nextState.phase === 'battle') {
+      this.vfx.clear();
     }
 
     if (
@@ -5992,7 +6017,7 @@ export class ExploreScene extends Phaser.Scene {
           const outroAllies = prevBattleView.allies.map((u) =>
             faintedUids.has(u.instanceId) ? { ...u, hp: 0, shield: 0 } : u,
           );
-          if (!this.reducedMotion && faintedUids.size > 0) {
+          if (!calmStimulus && faintedUids.size > 0) {
             for (const prevFoe of prevBattleView.foes) {
               if (faintedUids.has(prevFoe.instanceId)) {
                 this.foeTrailHpByUid.set(prevFoe.instanceId, safeInt(prevFoe.hp, 0));
@@ -6093,564 +6118,717 @@ export class ExploreScene extends Phaser.Scene {
     }
   }
 
+  private clearFeedbackScratch(): void {
+    this.scratchPrevPos.clear();
+    this.scratchPrevElem.clear();
+    this.scratchPrevBoss.clear();
+    this.scratchNextPos.clear();
+    this.scratchNextElem.clear();
+    this.scratchNextBoss.clear();
+    this.scratchMergedElem.clear();
+    this.scratchFaintedOrRemovedUids.clear();
+    this.scratchLastHitBeatByUid.clear();
+    this.scratchLastHitDelayMsByUid.clear();
+    this.scratchDefeatDelayByUid.clear();
+    this.scratchBossUltDelayByUid.clear();
+    this.scratchBossUltSkillIds.clear();
+    this.scratchWeaknessCueKeys.clear();
+  }
+
+  private populateBattleUnitScratch(
+    battle: BattleView | null,
+    posOut: Map<string, Point2D>,
+    elemOut: Map<string, ElementId>,
+    bossOut: Set<string>,
+  ): void {
+    if (battle === null) {
+      return;
+    }
+    const { allies, foes } = resolveBattleUnits(battle);
+    for (let i = 0; i < allies.length; i += 1) {
+      const entry = allies[i];
+      if (entry === undefined) continue;
+      posOut.set(entry.unit.instanceId, entry.pos);
+      elemOut.set(entry.unit.instanceId, entry.unit.element);
+    }
+    for (let i = 0; i < foes.length; i += 1) {
+      const entry = foes[i];
+      if (entry === undefined) continue;
+      posOut.set(entry.unit.instanceId, entry.pos);
+      elemOut.set(entry.unit.instanceId, entry.unit.element);
+      if (entry.unit.isBoss) {
+        bossOut.add(entry.unit.instanceId);
+      }
+    }
+  }
+
   private triggerFeedbackForStep(
     state: RunState,
     vm: UiViewModel,
     prevBattleView: BattleView | null,
     isDeferredBattleStartFlush = false,
   ): void {
-    let playedBattleAudio = false;
-    let playedBossGong = false;
-    let playedShieldBreakInStep = false;
-    const bossUltDelayByUid = new Map<string, number>();
-    const feedbackBattle = vm.battle ?? this.battleOutroView;
-    const hasBattleFainted = state.lastEvents.some((ev) => ev.type === 'unit_fainted');
-    const hasBossStageEvents = state.lastEvents.some(
-      (ev) =>
-        ev.type === 'boss_phase_changed' ||
-        ev.type === 'boss_charge_started' ||
-        ev.type === 'boss_charge_interrupted' ||
-        ev.type === 'boss_ultimate_unleashed' ||
-        ev.type === 'boss_summoned' ||
-        ev.type === 'boss_defeated',
-    );
-    const deferBattleStartEvents =
-      !isDeferredBattleStartFlush &&
-      this.battleEntrance.isActive() &&
-      this.battleEntrance.getSnapshot().phase !== 'arrive';
-    if (feedbackBattle !== null && (feedbackBattle.recentEvents.length > 0 || hasBattleFainted)) {
-      const buildUnitMaps = (
-        battle: BattleView | null,
-      ): {
-        readonly pos: Map<string, Point2D>;
-        readonly elem: Map<string, ElementId>;
-        readonly boss: Set<string>;
-      } => {
-        const pos = new Map<string, Point2D>();
-        const elem = new Map<string, ElementId>();
-        const boss = new Set<string>();
-        if (battle === null) {
-          return { pos, elem, boss };
-        }
-        const { allies, foes } = resolveBattleUnits(battle);
-        for (const entry of allies) {
-          pos.set(entry.unit.instanceId, entry.pos);
-          elem.set(entry.unit.instanceId, entry.unit.element);
-        }
-        for (const entry of foes) {
-          pos.set(entry.unit.instanceId, entry.pos);
-          elem.set(entry.unit.instanceId, entry.unit.element);
-          if (entry.unit.isBoss) {
-            boss.add(entry.unit.instanceId);
-          }
-        }
-        return { pos, elem, boss };
-      };
-
-      const prevMaps = buildUnitMaps(prevBattleView);
-      const nextMaps = buildUnitMaps(vm.battle ?? feedbackBattle);
-      const mergedElem = new Map<string, ElementId>([...prevMaps.elem, ...nextMaps.elem]);
-
-      if (deferBattleStartEvents) {
-        let hasDeferredEvents = hasBattleFainted;
-        for (const battleEv of feedbackBattle.recentEvents) {
-          if (battleEv.kind === 'boss_intro') {
-            const mappedCue = mapBattleEventToSfx(battleEv);
-            const audioDelaySec = computeBattleAudioDelaySec(0, mappedCue, 0);
-            this.audio.playBattleEvent(
-              battleEv,
-              mergedElem.get(battleEv.sourceId ?? '') ?? undefined,
-              audioDelaySec,
-            );
-            playedBattleAudio = true;
-            playedBossGong = true;
-          } else {
-            hasDeferredEvents = true;
-          }
-        }
-        if (hasDeferredEvents) {
-          this.pendingBattleStartFeedback = { state, vm, prevBattleView };
-        }
-      } else {
-        const faintedOrRemovedUids = new Set<string>();
-        for (const ev of state.lastEvents) {
-          if (ev.type === 'unit_fainted') {
-            faintedOrRemovedUids.add(ev.uid);
-          }
-        }
-        const hadPactSuccess = state.lastEvents.some(
-          (ev) => ev.type === 'pact_resolved' && ev.succeeded,
-        );
-
-        const hasRenderableEvents = feedbackBattle.recentEvents.some(
-          (ev) => !(isDeferredBattleStartFlush && ev.kind === 'boss_intro'),
-        );
-        if (hasRenderableEvents) {
-          this.vfx.beginTurnStep();
-        }
-        let passedSwap = false;
-        let hitLightBatchIdx = 0;
-        let playedWeaknessAddInStep = false;
-        let sawBindAttemptInStep = false;
-        let postBindDelayFloorMs = 0;
-        let lastAttackActorId: string | null = null;
-        let exchangeBeat = 0;
-        const lastHitBeatByUid = new Map<string, number>();
-        const lastHitDelayMsByUid = new Map<string, number>();
-        for (const battleEv of feedbackBattle.recentEvents) {
-          if (isDeferredBattleStartFlush && battleEv.kind === 'boss_intro') {
-            continue;
-          }
-          const usePrevForTargets =
-            prevBattleView !== null &&
-            (!passedSwap ||
-              hadPactSuccess ||
-              (battleEv.targetId !== null && faintedOrRemovedUids.has(battleEv.targetId)));
-          const activePosMap = usePrevForTargets ? prevMaps.pos : nextMaps.pos;
-          const fallbackPosMap = usePrevForTargets ? nextMaps.pos : prevMaps.pos;
-          const layoutBattle = usePrevForTargets ? prevBattleView : (vm.battle ?? feedbackBattle);
-
-          // Stagger counter-attack beats so ally lunge and foe counter-attack recoil visibly read one after another
+    this.clearFeedbackScratch();
+    try {
+      let playedBattleAudio = false;
+      let playedBossGong = false;
+      let playedShieldBreakInStep = false;
+      let maxDefeatDelayMs = 0;
+      let bindSuccessDelayMs = 0;
+      let maxStepMotionDelayMs = 0;
+      const feedbackBattle = vm.battle ?? this.battleOutroView;
+      const bossHudActiveForFeedback =
+        feedbackBattle !== null &&
+        feedbackBattle.bossStage !== undefined &&
+        (feedbackBattle.bossStage.hp > 0 ||
+          resolveBattleUnits(feedbackBattle).primaryFoe === null ||
+          resolveBattleUnits(feedbackBattle).primaryFoe?.isBoss === true);
+      this.vfx.setBossHudActive(bossHudActiveForFeedback);
+      let hasBattleFainted = false;
+      let hasBossStageEvents = false;
+      let hadPactSuccess = false;
+      for (let i = 0; i < state.lastEvents.length; i += 1) {
+        const ev = state.lastEvents[i];
+        if (ev === undefined) continue;
+        if (ev.type === 'unit_fainted') {
+          hasBattleFainted = true;
+          this.scratchFaintedOrRemovedUids.add(ev.uid);
+        } else if (ev.type === 'pact_resolved' && ev.succeeded) {
+          hadPactSuccess = true;
+        } else if (
+          ev.type === 'boss_phase_changed' ||
+          ev.type === 'boss_charge_started' ||
+          ev.type === 'boss_charge_interrupted' ||
+          ev.type === 'boss_ultimate_unleashed' ||
+          ev.type === 'boss_summoned' ||
+          ev.type === 'boss_defeated'
+        ) {
+          hasBossStageEvents = true;
           if (
-            (battleEv.kind === 'hit' ||
-              battleEv.kind === 'crit' ||
-              battleEv.kind === 'miss' ||
-              battleEv.kind === 'echo_discharge') &&
-            battleEv.sourceId !== null
+            ev.type === 'boss_ultimate_unleashed' &&
+            typeof ev.ultimateId === 'string' &&
+            ev.ultimateId.length > 0
           ) {
-            if (lastAttackActorId !== null && battleEv.sourceId !== lastAttackActorId) {
-              exchangeBeat += 1;
-              hitLightBatchIdx = 0;
-            }
-            lastAttackActorId = battleEv.sourceId;
-            if (!bossUltDelayByUid.has(battleEv.sourceId)) {
-              bossUltDelayByUid.set(battleEv.sourceId, Math.min(420, exchangeBeat * 200));
-            }
+            this.scratchBossUltSkillIds.add(ev.ultimateId);
           }
-          const baseMotionDelayMs = Math.min(420, exchangeBeat * 200);
-          let motionDelayMs: number;
-          if (battleEv.kind === 'bind_attempt') {
-            motionDelayMs = 0;
-          } else if (battleEv.kind === 'bind_success' || battleEv.kind === 'bind_fail_rage') {
-            motionDelayMs = sawBindAttemptInStep ? (this.reducedMotion ? 160 : 440) : 0;
-          } else {
-            motionDelayMs = Math.min(800, Math.max(baseMotionDelayMs, postBindDelayFloorMs));
-          }
-          if (
-            battleEv.targetId !== null &&
-            (battleEv.kind === 'hit' ||
-              battleEv.kind === 'crit' ||
-              battleEv.kind === 'miss' ||
-              battleEv.kind === 'echo_discharge' ||
-              battleEv.kind === 'corrode_tick' ||
-              battleEv.kind === 'ember_recoil')
-          ) {
-            lastHitBeatByUid.set(
-              battleEv.targetId,
-              Math.max(lastHitBeatByUid.get(battleEv.targetId) ?? 0, exchangeBeat),
-            );
-            lastHitDelayMsByUid.set(
-              battleEv.targetId,
-              Math.max(lastHitDelayMsByUid.get(battleEv.targetId) ?? 0, motionDelayMs),
-            );
-          }
+        }
+      }
+      const deferBattleStartEvents =
+        !isDeferredBattleStartFlush &&
+        this.battleEntrance.isActive() &&
+        this.battleEntrance.getSnapshot().phase !== 'arrive';
+      if (feedbackBattle !== null && (feedbackBattle.recentEvents.length > 0 || hasBattleFainted)) {
+        this.populateBattleUnitScratch(
+          prevBattleView,
+          this.scratchPrevPos,
+          this.scratchPrevElem,
+          this.scratchPrevBoss,
+        );
+        this.populateBattleUnitScratch(
+          vm.battle ?? feedbackBattle,
+          this.scratchNextPos,
+          this.scratchNextElem,
+          this.scratchNextBoss,
+        );
+        for (const [uid, el] of this.scratchPrevElem) {
+          this.scratchMergedElem.set(uid, el);
+        }
+        for (const [uid, el] of this.scratchNextElem) {
+          this.scratchMergedElem.set(uid, el);
+        }
 
-          const skillId = resolveSimEventSkillId(battleEv.id, state.lastEvents);
-          const skillProfile = skillId !== null ? SKILL_VFX_CATALOG.get(skillId) : undefined;
-
-          const mappedCue = mapBattleEventToSfx(battleEv);
-          let skipAudio = false;
-          let audioDelaySec: number | undefined;
-          if (mappedCue === 'weakness-add') {
-            if (playedWeaknessAddInStep) {
-              skipAudio = true;
+        if (deferBattleStartEvents) {
+          let hasDeferredEvents = hasBattleFainted;
+          for (const battleEv of feedbackBattle.recentEvents) {
+            if (battleEv.kind === 'boss_intro') {
+              const mappedCue = mapBattleEventToSfx(battleEv);
+              const audioDelaySec = computeBattleAudioDelaySec(0, mappedCue, 0);
+              this.audio.playBattleEvent(
+                battleEv,
+                this.scratchMergedElem.get(battleEv.sourceId ?? '') ?? undefined,
+                audioDelaySec,
+              );
+              playedBattleAudio = true;
+              playedBossGong = true;
             } else {
-              playedWeaknessAddInStep = true;
+              hasDeferredEvents = true;
+            }
+          }
+          if (hasDeferredEvents) {
+            this.pendingBattleStartFeedback = { state, vm, prevBattleView };
+          }
+        } else {
+          let hasRenderableEvents = false;
+          for (let i = 0; i < feedbackBattle.recentEvents.length; i += 1) {
+            const ev = feedbackBattle.recentEvents[i];
+            if (ev !== undefined && !(isDeferredBattleStartFlush && ev.kind === 'boss_intro')) {
+              hasRenderableEvents = true;
+              break;
+            }
+          }
+          if (hasRenderableEvents) {
+            this.vfx.beginTurnStep();
+          }
+          let passedSwap = false;
+          let hitLightBatchIdx = 0;
+          let sawBindAttemptInStep = false;
+          let postBindDelayFloorMs = 0;
+          let lastAttackActorId: string | null = null;
+          let exchangeBeat = 0;
+          let bossUltExactUid: string | null = null;
+          for (const battleEv of feedbackBattle.recentEvents) {
+            if (isDeferredBattleStartFlush && battleEv.kind === 'boss_intro') {
+              continue;
+            }
+            const usePrevForTargets =
+              prevBattleView !== null &&
+              (!passedSwap ||
+                hadPactSuccess ||
+                (battleEv.targetId !== null &&
+                  this.scratchFaintedOrRemovedUids.has(battleEv.targetId)));
+            const activePosMap = usePrevForTargets ? this.scratchPrevPos : this.scratchNextPos;
+            const fallbackPosMap = usePrevForTargets ? this.scratchNextPos : this.scratchPrevPos;
+            const layoutBattle = usePrevForTargets ? prevBattleView : (vm.battle ?? feedbackBattle);
+
+            // Stagger counter-attack beats so ally lunge and foe counter-attack recoil visibly read one after another
+            if (
+              (battleEv.kind === 'hit' ||
+                battleEv.kind === 'crit' ||
+                battleEv.kind === 'miss' ||
+                battleEv.kind === 'echo_discharge') &&
+              battleEv.sourceId !== null
+            ) {
+              if (lastAttackActorId !== null && battleEv.sourceId !== lastAttackActorId) {
+                exchangeBeat += 1;
+                hitLightBatchIdx = 0;
+              }
+              lastAttackActorId = battleEv.sourceId;
+            }
+            const baseMotionDelayMs = Math.min(420, exchangeBeat * 200);
+            let motionDelayMs: number;
+            if (battleEv.kind === 'bind_attempt') {
+              motionDelayMs = 0;
+            } else if (battleEv.kind === 'bind_success' || battleEv.kind === 'bind_fail_rage') {
+              motionDelayMs = sawBindAttemptInStep ? (this.reducedMotion ? 160 : 440) : 0;
+            } else {
+              motionDelayMs = Math.min(800, Math.max(baseMotionDelayMs, postBindDelayFloorMs));
+            }
+            if (motionDelayMs > maxStepMotionDelayMs) {
+              maxStepMotionDelayMs = motionDelayMs;
+            }
+            if (battleEv.kind === 'bind_success' && motionDelayMs > bindSuccessDelayMs) {
+              bindSuccessDelayMs = motionDelayMs;
+            }
+            if (
+              battleEv.targetId !== null &&
+              (battleEv.kind === 'hit' ||
+                battleEv.kind === 'crit' ||
+                battleEv.kind === 'miss' ||
+                battleEv.kind === 'echo_discharge' ||
+                battleEv.kind === 'corrode_tick' ||
+                battleEv.kind === 'ember_recoil')
+            ) {
+              this.scratchLastHitBeatByUid.set(
+                battleEv.targetId,
+                Math.max(this.scratchLastHitBeatByUid.get(battleEv.targetId) ?? 0, exchangeBeat),
+              );
+              this.scratchLastHitDelayMsByUid.set(
+                battleEv.targetId,
+                Math.max(
+                  this.scratchLastHitDelayMsByUid.get(battleEv.targetId) ?? 0,
+                  motionDelayMs,
+                ),
+              );
+            }
+
+            const skillId = resolveSimEventSkillId(battleEv.id, state.lastEvents);
+            const skillProfile = skillId !== null ? SKILL_VFX_CATALOG.get(skillId) : undefined;
+            const isBossUltChildAudio =
+              skillId !== null && this.scratchBossUltSkillIds.has(skillId);
+            if (battleEv.sourceId !== null) {
+              if (isBossUltChildAudio) {
+                if (bossUltExactUid !== battleEv.sourceId) {
+                  this.scratchBossUltDelayByUid.set(battleEv.sourceId, motionDelayMs);
+                  bossUltExactUid = battleEv.sourceId;
+                }
+              } else if (
+                !this.scratchBossUltDelayByUid.has(battleEv.sourceId) &&
+                (battleEv.kind === 'hit' ||
+                  battleEv.kind === 'crit' ||
+                  battleEv.kind === 'miss' ||
+                  battleEv.kind === 'echo_discharge')
+              ) {
+                this.scratchBossUltDelayByUid.set(battleEv.sourceId, motionDelayMs);
+              }
+            }
+            const resolvedEventElem =
+              skillProfile?.element ??
+              (battleEv.sourceId !== null
+                ? this.scratchMergedElem.get(battleEv.sourceId)
+                : undefined) ??
+              (battleEv.targetId !== null
+                ? this.scratchMergedElem.get(battleEv.targetId)
+                : undefined);
+            const routesToElementalSfx =
+              (battleEv.kind === 'hit' || battleEv.kind === 'crit') &&
+              isValidElementId(resolvedEventElem);
+
+            const mappedCue = mapBattleEventToSfx(battleEv);
+            let skipAudio = false;
+            let audioDelaySec: number | undefined;
+            if (isBossUltChildAudio) {
+              skipAudio = true;
+            } else if (mappedCue === 'weakness-add') {
+              const weaknessCueKey = `${battleEv.kind}:${exchangeBeat}`;
+              if (this.scratchWeaknessCueKeys.has(weaknessCueKey)) {
+                skipAudio = true;
+              } else {
+                this.scratchWeaknessCueKeys.add(weaknessCueKey);
+                audioDelaySec = computeBattleAudioDelaySec(motionDelayMs, mappedCue, 0);
+              }
+            } else if (mappedCue === 'hit-light') {
+              if (routesToElementalSfx) {
+                audioDelaySec = computeBattleAudioDelaySec(motionDelayMs, mappedCue, 0);
+              } else {
+                audioDelaySec = computeBattleAudioDelaySec(
+                  motionDelayMs,
+                  mappedCue,
+                  hitLightBatchIdx,
+                );
+                hitLightBatchIdx += 1;
+              }
+            } else {
               audioDelaySec = computeBattleAudioDelaySec(motionDelayMs, mappedCue, 0);
             }
-          } else if (mappedCue === 'hit-light') {
-            audioDelaySec = computeBattleAudioDelaySec(motionDelayMs, mappedCue, hitLightBatchIdx);
-            hitLightBatchIdx += 1;
-          } else {
-            audioDelaySec = computeBattleAudioDelaySec(motionDelayMs, mappedCue, 0);
-          }
-          if (audioDelaySec !== undefined) {
-            audioDelaySec = Math.min(0.85, audioDelaySec);
-          }
+            if (audioDelaySec !== undefined) {
+              audioDelaySec = Math.min(0.85, audioDelaySec);
+            }
 
-          if (battleEv.kind === 'boss_intro' && this.battleEntrance.isActive()) {
-            if (!skipAudio) {
-              this.audio.playBattleEvent(battleEv, mergedElem.get(battleEv.sourceId ?? '') ?? undefined, audioDelaySec);
+            if (battleEv.kind === 'boss_intro' && this.battleEntrance.isActive()) {
+              if (!skipAudio) {
+                this.audio.playBattleEvent(
+                  battleEv,
+                  this.scratchMergedElem.get(battleEv.sourceId ?? '') ?? undefined,
+                  audioDelaySec,
+                );
+                playedBossGong = true;
+              }
+              playedBattleAudio = true;
+              continue;
+            }
+
+            this.triggerBattleEventFeedback(
+              battleEv,
+              layoutBattle,
+              activePosMap,
+              fallbackPosMap,
+              this.scratchPrevPos,
+              this.scratchMergedElem,
+              skipAudio,
+              audioDelaySec,
+              motionDelayMs,
+              skillProfile,
+            );
+            if (mappedCue === 'boss-gong' && !skipAudio) {
               playedBossGong = true;
             }
-            playedBattleAudio = true;
-            continue;
-          }
-
-          this.triggerBattleEventFeedback(
-            battleEv,
-            layoutBattle,
-            activePosMap,
-            fallbackPosMap,
-            prevMaps.pos,
-            mergedElem,
-            skipAudio,
-            audioDelaySec,
-            motionDelayMs,
-            skillProfile,
-          );
-          if (mappedCue === 'boss-gong' && !skipAudio) {
-            playedBossGong = true;
-          }
-          if ((battleEv.kind === 'shield_break' || mappedCue === 'shield-break') && !skipAudio) {
-            playedShieldBreakInStep = true;
-          }
-          if (battleEv.kind === 'bind_attempt') {
-            sawBindAttemptInStep = true;
-          } else if (battleEv.kind === 'bind_fail_rage' && motionDelayMs > 0) {
-            postBindDelayFloorMs = Math.min(
-              620,
-              motionDelayMs + (this.reducedMotion ? 100 : 160),
-            );
-            hitLightBatchIdx = 0;
-          }
-          playedBattleAudio = true;
-
-          if (battleEv.kind === 'swap') {
-            passedSwap = true;
-          }
-        }
-
-        // Trigger shudder -> collapse -> ash fade-out animation strictly after each unit's lethal beat lands
-        const isOngoingBattle = state.phase === 'battle' && vm.battle !== null;
-        let maxDefeatDelayMs = 0;
-        const defeatDelayByUid = new Map<string, number>();
-        for (const ev of state.lastEvents) {
-          if (ev.type === 'unit_fainted') {
-            const faintPos = isOngoingBattle
-              ? (nextMaps.pos.get(ev.uid) ??
-                prevMaps.pos.get(ev.uid) ??
-                BATTLE_STAGE_SLOTS.foeFront)
-              : (prevMaps.pos.get(ev.uid) ??
-                nextMaps.pos.get(ev.uid) ??
-                BATTLE_STAGE_SLOTS.foeFront);
-            const killerBeat = lastHitBeatByUid.get(ev.uid) ?? 0;
-            const beatDefeatDelayMs = Math.min(420, killerBeat * 200) + 35;
-            const defeatDelayMs = Math.min(
-              800,
-              Math.max(beatDefeatDelayMs, (lastHitDelayMsByUid.get(ev.uid) ?? 0) + 35),
-            );
-            defeatDelayByUid.set(ev.uid, defeatDelayMs);
-            if (defeatDelayMs > maxDefeatDelayMs) {
-              maxDefeatDelayMs = defeatDelayMs;
-            }
-            const faintElem = mergedElem.get(ev.uid);
-            const faintIsBoss = prevMaps.boss.has(ev.uid) || nextMaps.boss.has(ev.uid);
-            this.vfx.triggerUnitDefeat(ev.uid, faintPos, defeatDelayMs, {
-              ...(faintElem !== undefined ? { element: faintElem } : {}),
-              isBoss: faintIsBoss,
-            });
-          }
-        }
-        if (isOngoingBattle && prevBattleView !== null && vm.battle !== null) {
-          const prevPrimaryFoe = resolveBattleUnits(prevBattleView).primaryFoe;
-          const nextPrimaryFoe = resolveBattleUnits(vm.battle).primaryFoe;
-          if (
-            prevPrimaryFoe !== null &&
-            nextPrimaryFoe !== null &&
-            prevPrimaryFoe.instanceId !== nextPrimaryFoe.instanceId &&
-            nextPrimaryFoe.hp > 0
-          ) {
-            const fromPos = prevMaps.pos.get(nextPrimaryFoe.instanceId);
-            const toPos = nextMaps.pos.get(nextPrimaryFoe.instanceId);
-            this.vfx.triggerUnitSwap(nextPrimaryFoe.instanceId, 'in', {
-              ...(fromPos !== undefined ? { fromPos } : {}),
-              ...(toPos !== undefined ? { toPos } : {}),
-            });
-          }
-        }
-        if (this.battleOutroRemainingSec > 0 && !hadPactSuccess && maxDefeatDelayMs > 0) {
-          this.battleOutroRemainingSec = Math.max(
-            this.battleOutroRemainingSec,
-            (maxDefeatDelayMs + 420) / 1000,
-          );
-        }
-
-        for (const ev of state.lastEvents) {
-          if (ev.type === 'unit_fainted') {
-            const delayMs = defeatDelayByUid.get(ev.uid) ?? 0;
-            this.audio.playCue(
-              'unit-defeat',
-              delayMs > 0 ? { delaySec: Math.min(0.85, delayMs / 1000) } : undefined,
-            );
-          }
-        }
-      }
-    }
-
-    if (deferBattleStartEvents) {
-      if (hasBossStageEvents && this.pendingBattleStartFeedback === null) {
-        this.pendingBattleStartFeedback = { state, vm, prevBattleView };
-      }
-    } else if (hasBossStageEvents) {
-      for (const ev of state.lastEvents) {
-        switch (ev.type) {
-          case 'boss_phase_changed': {
-            const meta = getBossPresentationMeta(ev.archetypeId, ev.toPhase);
-            const details: string[] = [];
-            if (ev.shieldGained > 0) details.push(`护盾 +${ev.shieldGained}`);
-            if (ev.spdDelta > 0) details.push(`速度 +${ev.spdDelta}`);
-            this.bossStageDirector.triggerPhaseChange({
-              fromPhase: ev.fromPhase,
-              toPhase: ev.toPhase,
-              phaseTitle: meta.phaseTitle,
-              detailTag: details.join(' · '),
-              bossPos: BATTLE_STAGE_SLOTS.foeFront,
-              viewportWidth: VIEWPORT.width,
-              viewportHeight: VIEWPORT.height,
-              seed: (state.seed ^ state.tick) >>> 0,
-            });
-            if (!playedBossGong) {
-              this.audio.playCue('boss-gong');
-              playedBossGong = true;
-            }
-            break;
-          }
-          case 'boss_charge_started':
-            if (!playedBossGong) {
-              this.audio.playCue('boss-gong');
-              playedBossGong = true;
-            }
-            break;
-          case 'boss_charge_interrupted': {
-            const archId =
-              state.battle?.bossState?.archetypeId ??
-              prevBattleView?.bossStage?.archetypeId ??
-              'f3_abyss';
-            const phase = state.battle?.bossState?.phase ?? prevBattleView?.bossStage?.phase ?? 1;
-            const meta = getBossPresentationMeta(archId, phase, ev.ultimateId);
-            this.bossStageDirector.triggerChargeInterrupt({
-              ultimateName: meta.ultimateName,
-              selfDamage: ev.selfDamage,
-              vulnerableApplied: ev.vulnerableApplied,
-              bossPos: BATTLE_STAGE_SLOTS.foeFront,
-              seed: (state.seed ^ state.tick) >>> 0,
-            });
-            if (!playedShieldBreakInStep) {
-              this.audio.playCue('shield-break');
+            if ((battleEv.kind === 'shield_break' || mappedCue === 'shield-break') && !skipAudio) {
               playedShieldBreakInStep = true;
             }
-            break;
-          }
-          case 'boss_ultimate_unleashed': {
-            const archId =
-              state.battle?.bossState?.archetypeId ??
-              prevBattleView?.bossStage?.archetypeId ??
-              'f3_abyss';
-            const phase = state.battle?.bossState?.phase ?? prevBattleView?.bossStage?.phase ?? 1;
-            const meta = getBossPresentationMeta(archId, phase, ev.ultimateId, ev.element);
-            const ultDelayMs = this.reducedMotion ? 0 : bossUltDelayByUid.get(ev.bossUid) ?? 0;
-            this.bossStageDirector.triggerUltimateUnleashed({
-              ultimateName: meta.ultimateName,
-              ultimateId: ev.ultimateId,
-              archetypeId: archId,
-              element: ev.element,
-              totalDamage: ev.totalDamage,
-              targetsHit: ev.targetsHit,
-              ...(ultDelayMs > 0 ? { delayMs: ultDelayMs } : {}),
-            });
-            this.audio.playElementalCombatSfx({
-              element: ev.element,
-              tier: 'ultimate',
-              ...(ultDelayMs > 0 ? { delaySec: Math.min(0.85, ultDelayMs / 1000) } : {}),
-            });
-            break;
-          }
-          case 'boss_summoned': {
-            const sp = CONTENT_PACK.species.find((s) => s.id === ev.speciesId);
-            const resolvedFoes = vm.battle !== null ? resolveBattleUnits(vm.battle).foes : [];
-            const summonedEntry = resolvedFoes.find((f) => f.unit.instanceId === ev.summonedUid);
-            const slot0Occupied = resolvedFoes.some(
-              (f) =>
-                !f.isFront &&
-                f.pos.x === BATTLE_STAGE_SLOTS.foeBackSlots[0].x &&
-                f.pos.y === BATTLE_STAGE_SLOTS.foeBackSlots[0].y,
-            );
-            const slotPos =
-              summonedEntry?.pos ??
-              (slot0Occupied ? BATTLE_STAGE_SLOTS.foeBackSlots[1] : BATTLE_STAGE_SLOTS.foeBackSlots[0]);
-            this.bossStageDirector.triggerSummonArrival({
-              speciesName: sp?.name ?? ev.speciesId,
-              slotPos,
-            });
-            this.audio.playCue('unit-swap');
-            break;
-          }
-          case 'boss_defeated': {
-            const meta = getBossPresentationMeta(ev.archetypeId, ev.finalPhase);
-            const rewards: string[] = [];
-            if (ev.partyHealAmount > 0) rewards.push(`全队回血 +${ev.partyHealAmount}`);
-            if (ev.relicRewardGranted) {
-              const relicId =
-                (typeof ev.relicId === 'string' && ev.relicId.length > 0 ? ev.relicId : undefined) ??
-                state.relics[state.relics.length - 1]?.id;
-              const relicDef =
-                relicId !== undefined ? CONTENT_PACK.relics.find((r) => r.id === relicId) : undefined;
-              rewards.push(relicDef !== undefined ? `获赠「${relicDef.name}」` : '获赠遗物');
+            if (battleEv.kind === 'bind_attempt') {
+              sawBindAttemptInStep = true;
+            } else if (battleEv.kind === 'bind_fail_rage' && motionDelayMs > 0) {
+              postBindDelayFloorMs = Math.min(
+                620,
+                motionDelayMs + (this.reducedMotion ? 100 : 160),
+              );
+              hitLightBatchIdx = 0;
             }
-            this.bossStageDirector.triggerBossDefeated({
-              isFinalBoss: ev.floor >= state.maxFloors,
-              outcome: ev.outcome,
-              bossName: `${meta.bossTitle} · ${meta.bossName}`,
-              rewardSummary: rewards.join(' · '),
-              viewportWidth: VIEWPORT.width,
-              viewportHeight: VIEWPORT.height,
-            });
+            playedBattleAudio = true;
+
+            if (battleEv.kind === 'swap') {
+              passedSwap = true;
+            }
+          }
+
+          // Trigger shudder -> collapse -> ash fade-out animation strictly after each unit's lethal beat lands
+          const isOngoingBattle = state.phase === 'battle' && vm.battle !== null;
+          for (const ev of state.lastEvents) {
+            if (ev.type === 'unit_fainted') {
+              const faintPos = isOngoingBattle
+                ? (this.scratchNextPos.get(ev.uid) ??
+                  this.scratchPrevPos.get(ev.uid) ??
+                  BATTLE_STAGE_SLOTS.foeFront)
+                : (this.scratchPrevPos.get(ev.uid) ??
+                  this.scratchNextPos.get(ev.uid) ??
+                  BATTLE_STAGE_SLOTS.foeFront);
+              const killerBeat = this.scratchLastHitBeatByUid.get(ev.uid) ?? 0;
+              const beatDefeatDelayMs = Math.min(420, killerBeat * 200) + 35;
+              const defeatDelayMs = Math.min(
+                800,
+                Math.max(
+                  beatDefeatDelayMs,
+                  (this.scratchLastHitDelayMsByUid.get(ev.uid) ?? 0) + 35,
+                ),
+              );
+              this.scratchDefeatDelayByUid.set(ev.uid, defeatDelayMs);
+              if (defeatDelayMs > maxDefeatDelayMs) {
+                maxDefeatDelayMs = defeatDelayMs;
+              }
+              const faintElem = this.scratchMergedElem.get(ev.uid);
+              const faintIsBoss =
+                this.scratchPrevBoss.has(ev.uid) || this.scratchNextBoss.has(ev.uid);
+              this.vfx.triggerUnitDefeat(ev.uid, faintPos, defeatDelayMs, {
+                ...(faintElem !== undefined ? { element: faintElem } : {}),
+                isBoss: faintIsBoss,
+              });
+            }
+          }
+          if (isOngoingBattle && prevBattleView !== null && vm.battle !== null) {
+            const prevPrimaryFoe = resolveBattleUnits(prevBattleView).primaryFoe;
+            const nextPrimaryFoe = resolveBattleUnits(vm.battle).primaryFoe;
+            if (
+              prevPrimaryFoe !== null &&
+              nextPrimaryFoe !== null &&
+              prevPrimaryFoe.instanceId !== nextPrimaryFoe.instanceId &&
+              nextPrimaryFoe.hp > 0
+            ) {
+              const fromPos = this.scratchPrevPos.get(nextPrimaryFoe.instanceId);
+              const toPos = this.scratchNextPos.get(nextPrimaryFoe.instanceId);
+              this.vfx.triggerUnitSwap(nextPrimaryFoe.instanceId, 'in', {
+                ...(fromPos !== undefined ? { fromPos } : {}),
+                ...(toPos !== undefined ? { toPos } : {}),
+              });
+            }
+          }
+          if (this.battleOutroRemainingSec > 0 && !hadPactSuccess && maxDefeatDelayMs > 0) {
+            this.battleOutroRemainingSec = Math.max(
+              this.battleOutroRemainingSec,
+              (maxDefeatDelayMs + 420) / 1000,
+            );
+          }
+
+          for (const ev of state.lastEvents) {
+            if (ev.type === 'unit_fainted') {
+              const delayMs = this.scratchDefeatDelayByUid.get(ev.uid) ?? 0;
+              this.audio.playCue(
+                'unit-defeat',
+                delayMs > 0 ? { delaySec: Math.min(0.85, delayMs / 1000) } : undefined,
+              );
+            }
+          }
+        }
+      }
+
+      if (deferBattleStartEvents) {
+        if (hasBossStageEvents && this.pendingBattleStartFeedback === null) {
+          this.pendingBattleStartFeedback = { state, vm, prevBattleView };
+        }
+      } else if (hasBossStageEvents) {
+        for (const ev of state.lastEvents) {
+          switch (ev.type) {
+            case 'boss_phase_changed': {
+              const meta = getBossPresentationMeta(ev.archetypeId, ev.toPhase);
+              const details: string[] = [];
+              if (ev.shieldGained > 0) details.push(`护盾 +${ev.shieldGained}`);
+              if (ev.spdDelta > 0) details.push(`速度 +${ev.spdDelta}`);
+              this.bossStageDirector.triggerPhaseChange({
+                fromPhase: ev.fromPhase,
+                toPhase: ev.toPhase,
+                phaseTitle: meta.phaseTitle,
+                detailTag: details.join(' · '),
+                bossPos: BATTLE_STAGE_SLOTS.foeFront,
+                viewportWidth: VIEWPORT.width,
+                viewportHeight: VIEWPORT.height,
+                seed: (state.seed ^ state.tick) >>> 0,
+              });
+              if (!playedBossGong) {
+                const bossPhaseDelayMs = this.scratchLastHitDelayMsByUid.get(ev.bossUid) ?? 0;
+                if (bossPhaseDelayMs > 0) {
+                  this.audio.playCue('boss-gong', {
+                    delaySec: Math.min(0.85, bossPhaseDelayMs / 1000),
+                  });
+                } else {
+                  this.audio.playCue('boss-gong');
+                }
+                playedBossGong = true;
+              }
+              break;
+            }
+            case 'boss_charge_started':
+              if (!playedBossGong) {
+                if (maxStepMotionDelayMs > 0) {
+                  this.audio.playCue('boss-gong', {
+                    delaySec: Math.min(0.85, maxStepMotionDelayMs / 1000),
+                  });
+                } else {
+                  this.audio.playCue('boss-gong');
+                }
+                playedBossGong = true;
+              }
+              break;
+            case 'boss_charge_interrupted': {
+              const archId =
+                state.battle?.bossState?.archetypeId ??
+                prevBattleView?.bossStage?.archetypeId ??
+                'f3_abyss';
+              const phase = state.battle?.bossState?.phase ?? prevBattleView?.bossStage?.phase ?? 1;
+              const meta = getBossPresentationMeta(archId, phase, ev.ultimateId);
+              this.bossStageDirector.triggerChargeInterrupt({
+                ultimateName: meta.ultimateName,
+                selfDamage: ev.selfDamage,
+                vulnerableApplied: ev.vulnerableApplied,
+                bossPos: BATTLE_STAGE_SLOTS.foeFront,
+                seed: (state.seed ^ state.tick) >>> 0,
+              });
+              if (!playedShieldBreakInStep) {
+                const interruptDelayMs = this.scratchLastHitDelayMsByUid.get(ev.bossUid) ?? 0;
+                if (interruptDelayMs > 0) {
+                  this.audio.playCue('shield-break', {
+                    delaySec: Math.min(0.85, interruptDelayMs / 1000),
+                  });
+                } else {
+                  this.audio.playCue('shield-break');
+                }
+                playedShieldBreakInStep = true;
+              }
+              break;
+            }
+            case 'boss_ultimate_unleashed': {
+              const archId =
+                state.battle?.bossState?.archetypeId ??
+                prevBattleView?.bossStage?.archetypeId ??
+                'f3_abyss';
+              const phase = state.battle?.bossState?.phase ?? prevBattleView?.bossStage?.phase ?? 1;
+              const meta = getBossPresentationMeta(archId, phase, ev.ultimateId, ev.element);
+              const rawUltDelayMs = this.scratchBossUltDelayByUid.get(ev.bossUid) ?? 0;
+              const ultVisualDelayMs = this.reducedMotion ? 0 : rawUltDelayMs;
+              this.bossStageDirector.triggerUltimateUnleashed({
+                ultimateName: meta.ultimateName,
+                ultimateId: ev.ultimateId,
+                archetypeId: archId,
+                element: ev.element,
+                totalDamage: ev.totalDamage,
+                targetsHit: ev.targetsHit,
+                ...(ultVisualDelayMs > 0 ? { delayMs: ultVisualDelayMs } : {}),
+              });
+              this.audio.playElementalCombatSfx({
+                element: ev.element,
+                tier: 'ultimate',
+                ...(rawUltDelayMs > 0 ? { delaySec: Math.min(0.85, rawUltDelayMs / 1000) } : {}),
+              });
+              break;
+            }
+            case 'boss_summoned': {
+              const sp = CONTENT_PACK.species.find((s) => s.id === ev.speciesId);
+              const resolvedFoes = vm.battle !== null ? resolveBattleUnits(vm.battle).foes : [];
+              const summonedEntry = resolvedFoes.find((f) => f.unit.instanceId === ev.summonedUid);
+              const slot0Occupied = resolvedFoes.some(
+                (f) =>
+                  !f.isFront &&
+                  f.pos.x === BATTLE_STAGE_SLOTS.foeBackSlots[0].x &&
+                  f.pos.y === BATTLE_STAGE_SLOTS.foeBackSlots[0].y,
+              );
+              const slotPos =
+                summonedEntry?.pos ??
+                (slot0Occupied
+                  ? BATTLE_STAGE_SLOTS.foeBackSlots[1]
+                  : BATTLE_STAGE_SLOTS.foeBackSlots[0]);
+              this.bossStageDirector.triggerSummonArrival({
+                speciesName: sp?.name ?? ev.speciesId,
+                slotPos,
+              });
+              const summonDelayMs = this.scratchLastHitDelayMsByUid.get(ev.bossUid) ?? 0;
+              if (summonDelayMs > 0) {
+                this.audio.playCue('unit-swap', {
+                  delaySec: Math.min(0.85, summonDelayMs / 1000),
+                });
+              } else {
+                this.audio.playCue('unit-swap');
+              }
+              break;
+            }
+            case 'boss_defeated': {
+              const meta = getBossPresentationMeta(ev.archetypeId, ev.finalPhase);
+              const rewards: string[] = [];
+              if (ev.partyHealAmount > 0) rewards.push(`全队回血 +${ev.partyHealAmount}`);
+              if (ev.relicRewardGranted) {
+                const relicId =
+                  (typeof ev.relicId === 'string' && ev.relicId.length > 0
+                    ? ev.relicId
+                    : undefined) ?? state.relics[state.relics.length - 1]?.id;
+                const relicDef =
+                  relicId !== undefined
+                    ? CONTENT_PACK.relics.find((r) => r.id === relicId)
+                    : undefined;
+                rewards.push(relicDef !== undefined ? `获赠「${relicDef.name}」` : '获赠遗物');
+              }
+              this.bossStageDirector.triggerBossDefeated({
+                isFinalBoss: ev.floor >= state.maxFloors,
+                outcome: ev.outcome,
+                bossName: `${meta.bossTitle} · ${meta.bossName}`,
+                rewardSummary: rewards.join(' · '),
+                viewportWidth: VIEWPORT.width,
+                viewportHeight: VIEWPORT.height,
+              });
+              const bossDefeatCueDelayMs =
+                ev.outcome === 'pacted'
+                  ? Math.max(maxDefeatDelayMs, bindSuccessDelayMs)
+                  : maxDefeatDelayMs;
+              if (bossDefeatCueDelayMs > 0) {
+                this.audio.playCue('unlock-chime', {
+                  delaySec: Math.min(0.85, bossDefeatCueDelayMs / 1000),
+                });
+              } else {
+                this.audio.playCue('unlock-chime');
+              }
+              break;
+            }
+            default:
+              break;
+          }
+        }
+      }
+
+      if (isDeferredBattleStartFlush) {
+        return;
+      }
+
+      for (const ev of state.lastEvents) {
+        switch (ev.type) {
+          case 'moved':
+            this.audio.playCue('footstep');
+            break;
+          case 'shrine_claimed':
+            if (!state.lastEvents.some((e) => e.type === 'reward_chosen')) {
+              this.audio.playCue('heal');
+            }
+            break;
+          case 'battle_reward_claimed':
             this.audio.playCue('unlock-chime');
             break;
+          case 'battle_reward_skipped':
+            this.audio.playCue('ui-click', { variant: 'focus' });
+            break;
+          case 'sanctuary_entered':
+            this.audio.playCue('ui-click', { variant: 'confirm' });
+            break;
+          case 'sanctuary_resolved':
+            if (ev.choice === 'kindle' || ev.choice === 'meditate') {
+              this.audio.playCue('heal');
+            }
+            break;
+          case 'vault_entered':
+            this.audio.playCue('ui-click', { variant: 'confirm' });
+            break;
+          case 'vault_resolved':
+            if (ev.choice === 'plunder' || ev.choice === 'skim') {
+              if (ev.relicId) {
+                this.audio.playCue('unlock-chime');
+              } else if ((ev.healed ?? 0) > 0) {
+                this.audio.playCue('heal');
+              }
+            }
+            break;
+          case 'trap_triggered': {
+            if (ev.kind === 'spike_plate') {
+              this.audio.playCue('hit-light', { element: 'metal' });
+            } else if (ev.kind === 'ember_vent') {
+              this.audio.playCue('hit-light', { element: 'fire' });
+            } else {
+              this.audio.playCue('weakness-add', { element: 'wood' });
+            }
+            if (
+              state.phase === 'explore' &&
+              Number.isFinite(ev.pos?.x) &&
+              Number.isFinite(ev.pos?.y)
+            ) {
+              const calmBurst = this.reducedMotion || this.reducedStimulus;
+              this.trapBurst = {
+                x: ev.pos.x,
+                y: ev.pos.y,
+                kind: ev.kind,
+                elapsedSec: 0,
+                durationSec: calmBurst
+                  ? TRAP_BURST_REDUCED_DURATION_SEC
+                  : TRAP_BURST_DURATION_SEC,
+              };
+            }
+            break;
           }
+          case 'corrode_tide_surge': {
+            this.audio.playCue('weakness-add', { element: 'water' });
+            if (
+              state.phase === 'explore' &&
+              Number.isFinite(ev.pos?.x) &&
+              Number.isFinite(ev.pos?.y)
+            ) {
+              const calmBurst = this.reducedMotion || this.reducedStimulus;
+              this.tideSurgeBurst = {
+                x: ev.pos.x,
+                y: ev.pos.y,
+                elapsedSec: 0,
+                durationSec: calmBurst
+                  ? TIDE_SURGE_BURST_REDUCED_DURATION_SEC
+                  : TIDE_SURGE_BURST_DURATION_SEC,
+              };
+            }
+            break;
+          }
+          case 'unit_fainted': {
+            if (feedbackBattle === null) {
+              this.audio.playCue('unit-defeat');
+            }
+            break;
+          }
+          case 'floor_descended': {
+            const newLevel = state.party.members[0]?.level ?? ev.floor;
+            let anchorPos: Point2D = { x: VIEWPORT.width * 0.5, y: VIEWPORT.height * 0.5 };
+            if (this.stageDungeonView.width > 0 && this.stageDungeonView.height > 0) {
+              const pPos = state.dungeon.playerPos;
+              const metrics = computeViewportMetrics(
+                this.stageDungeonView,
+                VIEWPORT.width,
+                VIEWPORT.height,
+                pPos,
+              );
+              const ax = metrics.originX + (pPos.x + 0.5) * metrics.tileSize;
+              const ay = metrics.originY + (pPos.y + 0.5) * metrics.tileSize;
+              if (Number.isFinite(ax) && Number.isFinite(ay)) {
+                anchorPos = { x: ax, y: ay };
+              }
+            }
+            this.vfx.triggerLevelUp(newLevel, anchorPos);
+            if (ev.isBossFloor) {
+              this.audio.playCue('boss-gong');
+            }
+            this.audio.playLevelUpCue(ev.isBossFloor ? 0.42 : 0);
+            break;
+          }
+          case 'fled':
+            this.audio.playCue(ev.succeeded ? 'unit-swap' : 'ui-click', {
+              variant: 'focus',
+            });
+            break;
+          case 'active_switched':
+            if (!playedBattleAudio) {
+              this.audio.playCue('unit-swap');
+            }
+            break;
+          case 'encounter_triggered':
+            if (ev.tier !== 'boss' && !playedBattleAudio) {
+              this.audio.playCue('ui-click', { variant: 'confirm' });
+            }
+            break;
+          case 'run_restarted':
+            this.audio.playCue('ui-click', { variant: 'confirm' });
+            break;
           default:
             break;
         }
       }
-    }
-
-    if (isDeferredBattleStartFlush) {
-      return;
-    }
-
-    for (const ev of state.lastEvents) {
-      switch (ev.type) {
-        case 'moved':
-          this.audio.playCue('footstep');
-          break;
-        case 'shrine_claimed':
-          if (!state.lastEvents.some((e) => e.type === 'reward_chosen')) {
-            this.audio.playCue('heal');
-          }
-          break;
-        case 'battle_reward_claimed':
-          this.audio.playCue('unlock-chime');
-          break;
-        case 'battle_reward_skipped':
-          this.audio.playCue('ui-click', { variant: 'focus' });
-          break;
-        case 'sanctuary_entered':
-          this.audio.playCue('ui-click', { variant: 'confirm' });
-          break;
-        case 'sanctuary_resolved':
-          if (ev.choice === 'kindle' || ev.choice === 'meditate') {
-            this.audio.playCue('heal');
-          }
-          break;
-        case 'vault_entered':
-          this.audio.playCue('ui-click', { variant: 'confirm' });
-          break;
-        case 'vault_resolved':
-          if (ev.choice === 'plunder' || ev.choice === 'skim') {
-            if (ev.relicId) {
-              this.audio.playCue('unlock-chime');
-            } else if ((ev.healed ?? 0) > 0) {
-              this.audio.playCue('heal');
-            }
-          }
-          break;
-        case 'trap_triggered': {
-          if (ev.kind === 'spike_plate') {
-            this.audio.playCue('hit-light', { element: 'metal' });
-          } else if (ev.kind === 'ember_vent') {
-            this.audio.playCue('hit-light', { element: 'fire' });
-          } else {
-            this.audio.playCue('weakness-add', { element: 'wood' });
-          }
-          if (
-            state.phase === 'explore' &&
-            Number.isFinite(ev.pos?.x) &&
-            Number.isFinite(ev.pos?.y)
-          ) {
-            const calmBurst = this.reducedMotion || this.reducedStimulus;
-            this.trapBurst = {
-              x: ev.pos.x,
-              y: ev.pos.y,
-              kind: ev.kind,
-              elapsedSec: 0,
-              durationSec: calmBurst
-                ? TRAP_BURST_REDUCED_DURATION_SEC
-                : TRAP_BURST_DURATION_SEC,
-            };
-          }
-          break;
-        }
-        case 'corrode_tide_surge': {
-          this.audio.playCue('weakness-add', { element: 'water' });
-          if (
-            state.phase === 'explore' &&
-            Number.isFinite(ev.pos?.x) &&
-            Number.isFinite(ev.pos?.y)
-          ) {
-            const calmBurst = this.reducedMotion || this.reducedStimulus;
-            this.tideSurgeBurst = {
-              x: ev.pos.x,
-              y: ev.pos.y,
-              elapsedSec: 0,
-              durationSec: calmBurst
-                ? TIDE_SURGE_BURST_REDUCED_DURATION_SEC
-                : TIDE_SURGE_BURST_DURATION_SEC,
-            };
-          }
-          break;
-        }
-        case 'unit_fainted': {
-          if (feedbackBattle === null) {
-            this.audio.playCue('unit-defeat');
-          }
-          break;
-        }
-        case 'floor_descended': {
-          const newLevel = state.party.members[0]?.level ?? ev.floor;
-          let anchorPos: Point2D = { x: VIEWPORT.width * 0.5, y: VIEWPORT.height * 0.5 };
-          if (this.stageDungeonView.width > 0 && this.stageDungeonView.height > 0) {
-            const pPos = state.dungeon.playerPos;
-            const metrics = computeViewportMetrics(
-              this.stageDungeonView,
-              VIEWPORT.width,
-              VIEWPORT.height,
-              pPos,
-            );
-            const ax = metrics.originX + (pPos.x + 0.5) * metrics.tileSize;
-            const ay = metrics.originY + (pPos.y + 0.5) * metrics.tileSize;
-            if (Number.isFinite(ax) && Number.isFinite(ay)) {
-              anchorPos = { x: ax, y: ay };
-            }
-          }
-          this.vfx.triggerLevelUp(newLevel, anchorPos);
-          if (ev.isBossFloor) {
-            this.audio.playCue('boss-gong');
-          }
-          this.audio.playLevelUpCue(ev.isBossFloor ? 0.18 : 0);
-          break;
-        }
-        case 'fled':
-          this.audio.playCue(ev.succeeded ? 'unit-swap' : 'ui-click', {
-            variant: 'focus',
-          });
-          break;
-        case 'active_switched':
-          if (!playedBattleAudio) {
-            this.audio.playCue('unit-swap');
-          }
-          break;
-        case 'encounter_triggered':
-          if (ev.tier !== 'boss' && !playedBattleAudio) {
-            this.audio.playCue('ui-click', { variant: 'confirm' });
-          }
-          break;
-        case 'run_restarted':
-          this.audio.playCue('ui-click', { variant: 'confirm' });
-          break;
-        default:
-          break;
-      }
+    } finally {
+      this.clearFeedbackScratch();
     }
   }
 
@@ -6909,7 +7087,8 @@ export class ExploreScene extends Phaser.Scene {
       this.playerGlideFrom !== null &&
       this.playerGlideTo !== null &&
       samePoint(this.playerGlideTo, playerPos);
-    const hasWallBump = entranceOpts === undefined && this.playerWallBump !== null;
+    const calmWallBump = this.reducedMotion || this.reducedStimulus;
+    const hasWallBump = entranceOpts === undefined && !calmWallBump && this.playerWallBump !== null;
     const renderPos = isStepGliding ? this.getCurrentPlayerVisualPos(playerPos) : playerPos;
     const cameraPos: Point2D = entranceOpts?.cameraOverride ?? renderPos;
     let hasAdjacentEncounter = false;
@@ -7056,13 +7235,13 @@ export class ExploreScene extends Phaser.Scene {
     // Pass C: Player token top-pass during smooth step glide, wall bump, adjacent encounter, or resting on floor landmarks
     if (deferPlayerTokenToPassC) {
       const bump =
-        this.playerWallBump !== null
+        !calmWallBump && this.playerWallBump !== null
           ? computeWallBumpOffset(
               this.playerWallBump.dx,
               this.playerWallBump.dy,
               this.playerWallBump.elapsedSec,
               this.playerWallBump.durationSec,
-              this.reducedMotion,
+              calmWallBump,
               Math.max(4, tileSize * 0.12),
             )
           : ZERO_POINT;
@@ -8627,12 +8806,16 @@ export class ExploreScene extends Phaser.Scene {
         SCRATCH_BACK_SNIPE_TARGET_INPUT.enemies = EMPTY_UNIT_VIEW_ARRAY;
       }
     }
-    const cam = this.vfx.getCameraOffset();
+    const cam = this.vfx.getCameraOffsetInto(SCRATCH_VFX_CAM_OFFSET);
     const bossShake = this.bossStageDirector.getShakeOffset();
+    const rawCamX = cam.x + bossShake.x;
+    const rawCamY = cam.y + bossShake.y;
+    const camX = Number.isFinite(rawCamX) ? clamp(rawCamX, -6, 6) : 0;
+    const camY = Number.isFinite(rawCamY) ? clamp(rawCamY, -6, 6) : 0;
 
-    // 2. Combat stage world (subject to damped camera shake)
+    // 2. Combat stage world (subject to damped camera shake, clamped to ±6px combined)
     ctx.save();
-    ctx.translate(cam.x + bossShake.x, cam.y + bossShake.y);
+    ctx.translate(camX, camY);
 
     // Subtle carved stage arena ring linking front positions
     ctx.save();
@@ -8744,6 +8927,10 @@ export class ExploreScene extends Phaser.Scene {
     this.vfx.draw(ctx, width, height, 'world');
 
     const drawStagePlates = entrance === null || entrance.plateAlpha > 0.01;
+    const showBossHudBar =
+      battle.bossStage !== undefined &&
+      (battle.bossStage.hp > 0 || primaryFoe === null || primaryFoe.isBoss);
+    this.vfx.setBossHudActive(showBossHudBar && !hidePrimaryFoePlate);
     if (drawStagePlates) {
       const allyBadgeAlpha = entrance !== null ? entrance.plateAlpha : 1;
       const allyBadgeSlideX = entrance !== null ? entrance.allyBackSlideX : 0;
@@ -8778,7 +8965,7 @@ export class ExploreScene extends Phaser.Scene {
           this.drawUnitClanTelemetryRibbon(ctx, entry);
         }
       }
-      if (!hidePrimaryFoePlate) {
+      if (!hidePrimaryFoePlate && !showBossHudBar) {
         for (let i = 0; i < foes.length; i += 1) {
           const entry = foes[i];
           if (entry && entry.isFront && entry.unit.hp > 0 && entry.unit.clanTelemetry !== undefined) {
@@ -8832,9 +9019,6 @@ export class ExploreScene extends Phaser.Scene {
       // Fixed Anchor #2: Enemy status plate + telegraphed intent at BATTLE_FIXED_ANCHORS.foePrimaryPlate
       // Dissolves cleanly on pact success outro so the golden seal banner has unobstructed sky.
       // Skipped only while dedicated bossStage HUD bar is active; promoted living adds get full status plate.
-      const showBossHudBar =
-        battle.bossStage !== undefined &&
-        (battle.bossStage.hp > 0 || primaryFoe === null || primaryFoe.isBoss);
       if (primaryFoe !== null && !hidePrimaryFoePlate && !showBossHudBar) {
         let primaryFoeSlotIdx = -1;
         for (let i = 0; i < foes.length; i += 1) {
@@ -8885,11 +9069,10 @@ export class ExploreScene extends Phaser.Scene {
       ctx.restore();
     }
 
-    // Overlay VFX cleanly on top (Fixed Anchor #3 callouts & boss intro banner)
-    this.vfx.draw(ctx, width, height, 'overlay');
     ctx.restore();
 
     // Fixed Anchor #1: Invariant Turn Order Rail at BATTLE_FIXED_ANCHORS.turnOrderRail (640, 68)
+    // Drawn BEFORE overlay VFX so callouts & boss intro banner never get buried behind drawBossHudBar.
     if (drawStagePlates) {
       ctx.save();
       if (entrance !== null) {
@@ -8897,15 +9080,15 @@ export class ExploreScene extends Phaser.Scene {
         ctx.globalAlpha *= entrance.plateAlpha;
       }
       this.drawFixedTurnOrderRail(ctx, battle, primaryFoe);
-      const showBossHudBar =
-        battle.bossStage !== undefined &&
-        (battle.bossStage.hp > 0 || primaryFoe === null || primaryFoe.isBoss);
       if (showBossHudBar && !hidePrimaryFoePlate && battle.bossStage !== undefined) {
         const calm = this.reducedMotion || this.reducedStimulus;
         drawBossHudBar(ctx, battle.bossStage, this.elapsedSec, calm, width);
       }
       ctx.restore();
     }
+
+    // Overlay VFX cleanly on top (Fixed Anchor #3 callouts & boss intro banner)
+    this.vfx.draw(ctx, width, height, 'overlay');
 
     if (this.bossStageDirector.isActive()) {
       this.bossStageDirector.drawOverlay(ctx, width, height);
@@ -9233,7 +9416,7 @@ export class ExploreScene extends Phaser.Scene {
       );
     }
 
-    const tf = this.vfx.getUnitTransform(unit.instanceId);
+    const tf = this.vfx.getUnitTransformInto(unit.instanceId, SCRATCH_UNIT_VFX_TRANSFORM);
     const isBoundDissolved =
       this.boundOutroUnitIds.has(unit.instanceId) && this.boundOutroConvergeRemainingSec <= 0;
     // Keep freshly bound targets visible during Phase 1 converge, then dissolved through the rest of pact-success outro (zero ghost pop-back)
@@ -9553,7 +9736,6 @@ export class ExploreScene extends Phaser.Scene {
       this.stageTextWidthCount = 0;
       this.stageTextWidthCtx = null;
     }
-    fontTextWidthCacheByCtx.delete(ctx);
   }
 
   private releaseGpuWarmupCanvas(): void {
@@ -10355,9 +10537,10 @@ export class ExploreScene extends Phaser.Scene {
 
     const denom = Math.max(safeMaxHp, safeHp + safeShield);
     const hpW = Math.round(barW * clamp(safeHp / denom, 0, 1));
-    const rawTrailHp = this.reducedMotion
-      ? safeHp
-      : (this.foeTrailHpByUid.get(foe.instanceId) ?? safeHp);
+    const rawTrailHp =
+      this.reducedMotion || this.reducedStimulus
+        ? safeHp
+        : (this.foeTrailHpByUid.get(foe.instanceId) ?? safeHp);
     const trailW = Math.round(barW * clamp(Math.max(safeHp, rawTrailHp) / denom, 0, 1));
     const shieldW = Math.min(
       barW - hpW,
@@ -10825,9 +11008,7 @@ export class ExploreScene extends Phaser.Scene {
     this.cachedRoamerScout = null;
     this.cachedFallbackTurnOrderBattle = null;
     this.cachedFallbackTurnOrder = [];
-    if (this.stageCtx !== null) {
-      fontTextWidthCacheByCtx.delete(this.stageCtx);
-    }
+    this.clearFeedbackScratch();
     lastResolvedBattleRef = null;
     lastResolvedBattleUnits = null;
     lastBackRowSnipeSkillsRef = null;

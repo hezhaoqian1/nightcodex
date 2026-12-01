@@ -96,6 +96,7 @@ vi.mock('../src/render/bossStage', async (importOriginal) => {
   return {
     ...actual,
     drawBossHudBar: vi.fn((...args: Parameters<typeof actual.drawBossHudBar>) => {
+      drawOrderLog.push('boss-hud');
       recordedBossReducedFlags.push({ fn: 'hud', reducedMotion: args[3] });
       actual.drawBossHudBar(...args);
     }),
@@ -123,14 +124,22 @@ import { findForbiddenTerm } from '../src/data/index';
 import { BATTLE_STAGE_SLOTS, VIEWPORT, type Point2D } from '../src/render/coords';
 import { buildSkillVfxCatalog, type SkillVfxProfile } from '../src/render/fxSkillCatalog';
 import { PALETTE, type ElementId } from '../src/render/palette';
+import type { BossStageDirector } from '../src/render/bossStage';
 import type { DungeonRenderView } from '../src/render/tiles';
 import type { BattleVfxDirector, VfxTriggerContext } from '../src/render/vfx';
 import { ExploreScene } from '../src/scenes/ExploreScene';
-import { createRun, type DungeonFloor, type EncounterTier, type RunState, type TrapKind } from '../src/sim/index';
+import {
+  createRun,
+  type DungeonFloor,
+  type EncounterTier,
+  type RunState,
+  type SimEvent,
+  type TrapKind,
+} from '../src/sim/index';
 import type { BattleEventView, BattleView, UiViewModel, UnitView } from '../src/ui/viewModel';
 
 interface RecordedCanvasOp {
-  readonly kind: 'stroke' | 'fill' | 'arc' | 'moveTo' | 'lineTo';
+  readonly kind: 'stroke' | 'fill' | 'arc' | 'moveTo' | 'lineTo' | 'translate';
   readonly strokeStyle: string;
   readonly fillStyle: string;
   readonly lineWidth: number;
@@ -211,6 +220,7 @@ function createCanvasRecorder(): CanvasRecorder {
     resetTransform() {},
     translate(x: number, y: number) {
       check('translate', [x, y]);
+      ops.push({ kind: 'translate', strokeStyle, fillStyle, lineWidth, args: [x, y] });
     },
     scale(x: number, y: number) {
       check('scale', [x, y]);
@@ -390,11 +400,25 @@ interface SceneInternals {
   currentVm: UiViewModel;
   stageDungeonView: DungeonRenderView;
   vfx: BattleVfxDirector;
+  bossStageDirector: BossStageDirector;
   audio: NightcodexAudio;
   elapsedSec: number;
   stageDirty: boolean;
   reducedMotion: boolean;
   reducedStimulus: boolean;
+  playerWallBump: { dx: number; dy: number; elapsedSec: number; durationSec: number } | null;
+  encounterGlides: Map<
+    string,
+    {
+      fromX: number;
+      fromY: number;
+      toX: number;
+      toY: number;
+      elapsedSec: number;
+      durationSec: number;
+      readonly linear: boolean;
+    }
+  >;
   battleOutroView: BattleView | null;
   battleOutroRemainingSec: number;
   boundOutroConvergeRemainingSec: number;
@@ -406,6 +430,16 @@ interface SceneInternals {
   shrineBurst: { x: number; y: number; elapsedSec: number; durationSec: number } | null;
   trapBurst: { x: number; y: number; kind: TrapKind; elapsedSec: number; durationSec: number } | null;
   tideSurgeBurst: { x: number; y: number; elapsedSec: number; durationSec: number } | null;
+  getEncounterVisualPos(encounterId: string, fallback: { readonly x: number; readonly y: number }): Point2D;
+  drawUnitClanTelemetryRibbon(ctx: CanvasRenderingContext2D, entry: PositionedUnitEntry): void;
+  drawEnemyStatusPlate(
+    ctx: CanvasRenderingContext2D,
+    foe: UnitView,
+    intent: unknown,
+    enrageStacks: number,
+    effectiveHostility: number,
+    isSelectedTarget: boolean,
+  ): void;
   clearBattleOutroState(): void;
   refreshViewModel(): void;
   updatePresentationState(
@@ -484,7 +518,11 @@ interface SceneInternals {
   ): void;
   stageCtx: CanvasRenderingContext2D | null;
   stageTexture: { refresh(): void } | null;
-  battleEntrance: { getSnapshot(): unknown; drawOverlay(ctx: CanvasRenderingContext2D, w: number, h: number): void };
+  battleEntrance: {
+    start(opts: unknown): void;
+    getSnapshot(): unknown;
+    drawOverlay(ctx: CanvasRenderingContext2D, w: number, h: number): void;
+  };
   dispatch(input: unknown): void;
   launchHubRun(options?: { ensureMeta?: boolean; seedOverride?: number }): void;
 }
@@ -778,13 +816,15 @@ describe('ExploreScene FX/Audio/StatusAura Wiring & Audit Fixes (P1-3.1, P2-1.2,
       };
 
       // Simulate partial alpha (e.g., mid fade) to confirm globalAlpha forwarding
-      vi.spyOn(scene.vfx, 'getUnitTransform').mockReturnValue({
-        offsetX: 6,
-        offsetY: -4,
-        scaleX: 1,
-        scaleY: 1,
-        hitFlash: 0,
-        alpha: 0.72,
+      vi.spyOn(scene.vfx, 'getUnitTransformInto').mockImplementation((_id, out) => {
+        out.offsetX = 6;
+        out.offsetY = -4;
+        out.scaleX = 1;
+        out.scaleY = 1;
+        out.hitFlash = 0;
+        out.alpha = 0.72;
+        out.isFainting = false;
+        return out;
       });
 
       const rec = createCanvasRecorder();
@@ -819,13 +859,15 @@ describe('ExploreScene FX/Audio/StatusAura Wiring & Audit Fixes (P1-3.1, P2-1.2,
       }
 
       // Dissolved boundOutroUnitIds after converge phase MUST skip both creature and status auras
-      vi.spyOn(scene.vfx, 'getUnitTransform').mockReturnValue({
-        offsetX: 0,
-        offsetY: 0,
-        scaleX: 1,
-        scaleY: 1,
-        hitFlash: 0,
-        alpha: 1,
+      vi.spyOn(scene.vfx, 'getUnitTransformInto').mockImplementation((_id, out) => {
+        out.offsetX = 0;
+        out.offsetY = 0;
+        out.scaleX = 1;
+        out.scaleY = 1;
+        out.hitFlash = 0;
+        out.alpha = 1;
+        out.isFainting = false;
+        return out;
       });
       scene.boundOutroUnitIds.add(unit.instanceId);
       scene.boundOutroConvergeRemainingSec = 0;
@@ -1308,7 +1350,7 @@ describe('ExploreScene FX/Audio/StatusAura Wiring & Audit Fixes (P1-3.1, P2-1.2,
       });
       expect(vfxDrawSpy).not.toHaveBeenCalled();
 
-      // 4) Boss floor descent plays boss-gong + delayed playLevelUpCue(0.18)
+      // 4) Boss floor descent plays boss-gong + delayed playLevelUpCue(0.42) [P1-4.3]
       levelUpVfxSpy.mockClear();
       levelUpAudioSpy.mockClear();
       cueSpy.mockClear();
@@ -1320,7 +1362,7 @@ describe('ExploreScene FX/Audio/StatusAura Wiring & Audit Fixes (P1-3.1, P2-1.2,
       scene.triggerFeedbackForStep(bossFloorState, scene.currentVm, null);
       expect(levelUpVfxSpy).toHaveBeenCalledTimes(1);
       expect(cueSpy).toHaveBeenCalledWith('boss-gong');
-      expect(levelUpAudioSpy).toHaveBeenCalledWith(0.18);
+      expect(levelUpAudioSpy).toHaveBeenCalledWith(0.42);
 
       // 5) Under reducedMotion: true, vfxWasActive -> !vfxNowActive marks stageDirty & triggers clean clear redraw
       scene.reducedMotion = true;
@@ -1565,19 +1607,65 @@ describe('ExploreScene FX/Audio/StatusAura Wiring & Audit Fixes (P1-3.1, P2-1.2,
       expect(defeatDelayMs).toBeGreaterThanOrEqual(enemyHitDelayMs + 35);
       expect(defeatDelayMs).toBeLessThanOrEqual(800);
 
-      // Multi-hit hit-light audio delays (idx 5 raw = 0.60 + 0.275 = 0.875) MUST clamp to <= 0.85s
+      // Elemental multi-hit burst keeps exact beat alignment (0.60s, zero 55ms * idx desync) [P1-4.2],
+      // while all scheduled delays strictly stay <= 0.85s
       expect(elemSfxSpy).toHaveBeenCalledTimes(6);
       for (const [params] of elemSfxSpy.mock.calls) {
-        if (params.delaySec !== undefined) {
-          expect(params.delaySec).toBeLessThanOrEqual(0.85);
-        }
+        expect(params.delaySec).toBeCloseTo(0.6, 4);
+        expect(params.delaySec!).toBeLessThanOrEqual(0.85);
       }
-      expect(elemSfxSpy.mock.calls[5]?.[0]?.delaySec).toBeCloseTo(0.85, 4);
       for (const call of battleAudioSpy.mock.calls) {
         const delaySec = call[2];
         if (delaySec !== undefined) {
           expect(delaySec).toBeLessThanOrEqual(0.85);
         }
+      }
+
+      // Non-elemental hit-light burst (echo_discharge idx 5 raw = 0.60 + 0.275 = 0.875) MUST clamp to <= 0.85s
+      battleAudioSpy.mockClear();
+      const nonElemBurstBattle = makeBattleView({
+        recentEvents: [
+          {
+            id: 'p1_ne_ba',
+            kind: 'bind_attempt',
+            sourceId: null,
+            targetId: 'f0',
+            value: 30,
+            effectiveness: null,
+            label: '结契',
+          },
+          {
+            id: 'p1_ne_bf',
+            kind: 'bind_fail_rage',
+            sourceId: null,
+            targetId: null,
+            value: 30,
+            effectiveness: null,
+            label: '结契失败 · 激怒',
+          },
+          ...Array.from({ length: 6 }, (_, idx) => ({
+            id: `p1_ne_echo_${idx}`,
+            kind: 'echo_discharge' as const,
+            sourceId: 'f0',
+            targetId: 'a0',
+            value: 10,
+            effectiveness: null,
+            label: '10',
+          })),
+        ],
+      });
+      scene.triggerFeedbackForStep(
+        { ...runBase, phase: 'battle', lastEvents: [] },
+        { ...scene.currentVm, phase: 'battle', battle: nonElemBurstBattle },
+        nonElemBurstBattle,
+      );
+      const nonElemEchoAudioCalls = battleAudioSpy.mock.calls.filter(
+        ([ev]) => ev.kind === 'echo_discharge',
+      );
+      expect(nonElemEchoAudioCalls).toHaveLength(6);
+      expect(nonElemEchoAudioCalls[5]?.[2]).toBeCloseTo(0.85, 4);
+      for (const call of nonElemEchoAudioCalls) {
+        expect(call[2] ?? 0).toBeLessThanOrEqual(0.85);
       }
       const defeatCueCall = cueSpy.mock.calls.find(([cue]) => cue === 'unit-defeat');
       const defeatAudioDelay = (defeatCueCall?.[1] as { delaySec?: number } | undefined)?.delaySec ?? 0;
@@ -1859,13 +1947,15 @@ describe('ExploreScene FX/Audio/StatusAura Wiring & Audit Fixes (P1-3.1, P2-1.2,
 
       // Status auras for bound target also hide immediately even mid-dissolve (alpha < 0.99)
       const backFoe = prevBattle.foes[1]!;
-      vi.spyOn(scene.vfx, 'getUnitTransform').mockReturnValue({
-        offsetX: 0,
-        offsetY: 0,
-        scaleX: 0.8,
-        scaleY: 0.8,
-        hitFlash: 0,
-        alpha: 0.65,
+      vi.spyOn(scene.vfx, 'getUnitTransformInto').mockImplementation((_id, out) => {
+        out.offsetX = 0;
+        out.offsetY = 0;
+        out.scaleX = 0.8;
+        out.scaleY = 0.8;
+        out.hitFlash = 0;
+        out.alpha = 0.65;
+        out.isFainting = false;
+        return out;
       });
       recordedStatusAuraCalls.length = 0;
       scene.drawBattleUnitWithPedestal(
@@ -2105,6 +2195,981 @@ describe('ExploreScene FX/Audio/StatusAura Wiring & Audit Fixes (P1-3.1, P2-1.2,
     } finally {
       stimScene.dispose();
       fullScene.dispose();
+    }
+  });
+
+  // ---------------------------------------------------------------------------
+  // 12. [P1-1.1] Clear Explore-Stage level_up VFX on explore -> battle Entry
+  // ---------------------------------------------------------------------------
+  it('[P1-1.1] clears active explore-stage level_up VFX on explore -> battle transition BEFORE battleEntrance.start', () => {
+    const scene = createBootedScene();
+    try {
+      const baseExplore = scene.runState!;
+      // Trigger explore-stage floor_descended level_up VFX
+      scene.vfx.triggerLevelUp(3, { x: 640, y: 360 });
+      expect(scene.vfx.getActiveEffectCount()).toBeGreaterThan(0);
+
+      const callOrder: string[] = [];
+      const origClear = scene.vfx.clear.bind(scene.vfx);
+      vi.spyOn(scene.vfx, 'clear').mockImplementation((releaseCaches?: boolean) => {
+        callOrder.push('vfx.clear');
+        origClear(releaseCaches);
+      });
+      const origStart = scene.battleEntrance.start.bind(scene.battleEntrance);
+      vi.spyOn(scene.battleEntrance, 'start').mockImplementation((opts: unknown) => {
+        callOrder.push('battleEntrance.start');
+        origStart(opts);
+      });
+
+      const nextBattleState: RunState = {
+        ...baseExplore,
+        tick: baseExplore.tick + 1,
+        phase: 'battle',
+        battle: {
+          encounterId: baseExplore.dungeon.encounters[0]?.id ?? 'enc_1',
+          turn: 1,
+          awaitingAction: 'player',
+          enemies: [baseExplore.party.members[0]!],
+          enemyIntents: [],
+          enemyShieldBroken: false,
+          enemyAdvantageHits: 0,
+          skillCooldowns: {},
+          pactTargetUid: baseExplore.party.members[0]!.uid,
+          pactAttempts: 0,
+          maxPactAttempts: 2,
+          enemyEnrageStacks: 0,
+          pactFactors: {
+            weakness: 0,
+            sameClanCount: 0,
+            hostility: 0,
+            chanceBp: 5000,
+            breakdown: { baseBp: 5000, weaknessBp: 0, sameClanBp: 0, hostilityPenaltyBp: 0 },
+            bondCondition: null,
+            conditionMet: true,
+          },
+          isBoss: false,
+        },
+        lastEvents: [],
+      };
+
+      scene.updatePresentationState({ type: 'move', dir: 'right' }, baseExplore, nextBattleState, null);
+
+      expect(scene.vfx.getActiveEffectCount()).toBe(0);
+      expect(scene.vfx.getActiveParticleCount()).toBe(0);
+      expect(callOrder).toEqual(['vfx.clear', 'battleEntrance.start']);
+    } finally {
+      scene.dispose();
+    }
+  });
+
+  // ---------------------------------------------------------------------------
+  // 13. [P1-1.2] Boss HUD Bar Ordering Above/Below Overlay VFX & No Orphan Front-Foe Ribbon
+  // ---------------------------------------------------------------------------
+  it('[P1-1.2] suppresses orphan front-foe clan telemetry ribbon when showBossHudBar is active, restores it for promoted living adds, and draws drawBossHudBar BEFORE vfx.draw(overlay)', () => {
+    const scene = createBootedScene();
+    try {
+      const bossUnit = makeUnit({
+        instanceId: 'boss_f0',
+        speciesId: 'corrode_abyss',
+        name: '渊蚀兽',
+        clan: 'corrode',
+        element: 'water',
+        side: 'foe',
+        row: 'front',
+        isActive: true,
+        isBoss: true,
+        hp: 96,
+        maxHp: 140,
+      });
+      const addUnit = makeUnit({
+        instanceId: 'add_f1',
+        speciesId: 'corrode_moss',
+        name: '腐苔兽',
+        clan: 'corrode',
+        element: 'wood',
+        side: 'foe',
+        row: 'back',
+        isActive: false,
+        isBoss: false,
+        hp: 45,
+        maxHp: 60,
+      });
+      const bossBattle = makeBattleView({
+        isBoss: true,
+        foes: [bossUnit, addUnit],
+        bossStage: {
+          archetypeId: 'f3_abyss',
+          bossName: '渊蚀兽',
+          bossTitle: '渊蚀守坛',
+          clan: 'corrode',
+          element: 'water',
+          hp: 96,
+          maxHp: 140,
+          shield: 20,
+          phase: 1,
+          maxPhases: 2,
+          phaseTitle: '渊潮凝盾',
+          phaseThresholdsBp: [5000],
+          weakness: 1,
+          enrageStacks: 0,
+          effectiveHostility: 10,
+          charge: null,
+          intentSummary: null,
+        },
+      });
+
+      const ribbonSides: string[] = [];
+      const origRibbon = scene.drawUnitClanTelemetryRibbon.bind(scene);
+      vi.spyOn(scene, 'drawUnitClanTelemetryRibbon').mockImplementation((ctx, entry) => {
+        ribbonSides.push(`${entry.unit.side}:${entry.unit.instanceId}`);
+        origRibbon(ctx, entry);
+      });
+
+      const origVfxDraw = scene.vfx.draw.bind(scene.vfx);
+      vi.spyOn(scene.vfx, 'draw').mockImplementation((ctx, w, h, layer) => {
+        drawOrderLog.push(`vfx:${layer ?? 'all'}`);
+        origVfxDraw(ctx, w, h, layer);
+      });
+
+      // 1) Active bossStage (showBossHudBar === true): front-ally ribbon renders, front-foe ribbon suppressed, drawBossHudBar BEFORE vfx:overlay
+      drawOrderLog.length = 0;
+      const recBoss = createCanvasRecorder();
+      scene.renderBattleStage(recBoss.ctx, bossBattle, VIEWPORT.width, VIEWPORT.height, false);
+      expect(recBoss.saveDepth()).toBe(0);
+      expect(recBoss.nonFinite).toEqual([]);
+      expect(ribbonSides).toEqual(['ally:a0']);
+      const bossHudIdx = drawOrderLog.indexOf('boss-hud');
+      const vfxOverlayIdx = drawOrderLog.indexOf('vfx:overlay');
+      expect(bossHudIdx).toBeGreaterThan(-1);
+      expect(vfxOverlayIdx).toBeGreaterThan(-1);
+      expect(bossHudIdx).toBeLessThan(vfxOverlayIdx);
+
+      // 2) Non-vacuous: Dead boss (bossStage.hp === 0) + promoted living add -> showBossHudBar === false -> front-foe ribbon DOES render
+      ribbonSides.length = 0;
+      drawOrderLog.length = 0;
+      const promotedAddBattle = makeBattleView({
+        isBoss: true,
+        foes: [{ ...bossUnit, hp: 0, isActive: false }, { ...addUnit, row: 'front', isActive: true }],
+        bossStage: { ...bossBattle.bossStage!, hp: 0, shield: 0 },
+      });
+      const recPromoted = createCanvasRecorder();
+      scene.renderBattleStage(recPromoted.ctx, promotedAddBattle, VIEWPORT.width, VIEWPORT.height, false);
+      expect(recPromoted.saveDepth()).toBe(0);
+      expect(ribbonSides).toEqual(['ally:a0', 'foe:add_f1']);
+      expect(drawOrderLog).not.toContain('boss-hud');
+    } finally {
+      scene.dispose();
+    }
+  });
+
+  // ---------------------------------------------------------------------------
+  // 14. [P0-3.1] ±6px Combined Dual-Shake Clamp & OS reducedStimulus Wall-Bump / HP Trail Restraint
+  // ---------------------------------------------------------------------------
+  it('[P0-3.1] clamps combined vfx + bossStageDirector camera shake to [-6, 6] and suppresses playerWallBump & foeTrailHpByUid under reducedStimulus', () => {
+    const fullScene = createBootedScene({ osReducedMotion: false });
+    const stimScene = createBootedScene({ osReducedMotion: true });
+    try {
+      // 1) Combined dual-shake clamp in renderBattleStage (6+6 -> 6, -9+-4 -> -6)
+      const battle = makeBattleView();
+      vi.spyOn(fullScene.vfx, 'getCameraOffsetInto').mockImplementation((out) => {
+        out.x = 6;
+        out.y = -6;
+        return out;
+      });
+      vi.spyOn(fullScene.bossStageDirector, 'getShakeOffset').mockReturnValue({ x: 6, y: -6 });
+      const recMax = createCanvasRecorder();
+      fullScene.renderBattleStage(recMax.ctx, battle, VIEWPORT.width, VIEWPORT.height, false);
+      expect(recMax.saveDepth()).toBe(0);
+      const firstTranslateMax = recMax.ops.find((op) => op.kind === 'translate');
+      expect(firstTranslateMax?.args).toEqual([6, -6]);
+
+      vi.spyOn(fullScene.vfx, 'getCameraOffsetInto').mockImplementation((out) => {
+        out.x = -8;
+        out.y = 7;
+        return out;
+      });
+      vi.spyOn(fullScene.bossStageDirector, 'getShakeOffset').mockReturnValue({ x: -5, y: 6 });
+      const recNeg = createCanvasRecorder();
+      fullScene.renderBattleStage(recNeg.ctx, battle, VIEWPORT.width, VIEWPORT.height, false);
+      const firstTranslateNeg = recNeg.ops.find((op) => op.kind === 'translate');
+      expect(firstTranslateNeg?.args).toEqual([-6, 6]);
+
+      // 2) Non-vacuous full motion: move_blocked creates playerWallBump & battle step seeds foeTrailHpByUid
+      const fullBase = fullScene.runState!;
+      const blockedFullState: RunState = {
+        ...fullBase,
+        phase: 'explore',
+        lastEvents: [{ type: 'move_blocked', dir: 'right', pos: fullBase.dungeon.playerPos }],
+      };
+      fullScene.updatePresentationState({ type: 'move', dir: 'right' }, fullBase, blockedFullState, null);
+      expect(fullScene.playerWallBump).not.toBeNull();
+
+      const fullBattleState: RunState = {
+        ...fullBase,
+        phase: 'battle',
+        battle: {
+          encounterId: 'enc_trail',
+          turn: 1,
+          awaitingAction: 'player',
+          enemies: [{ ...fullBase.party.members[0]!, uid: 'f0', hp: 50, maxHp: 100 }],
+          enemyIntents: [],
+          enemyShieldBroken: false,
+          enemyAdvantageHits: 0,
+          skillCooldowns: {},
+          pactTargetUid: 'f0',
+          pactAttempts: 0,
+          maxPactAttempts: 2,
+          enemyEnrageStacks: 0,
+          pactFactors: {
+            weakness: 0,
+            sameClanCount: 0,
+            hostility: 0,
+            chanceBp: 5000,
+            breakdown: { baseBp: 5000, weaknessBp: 0, sameClanBp: 0, hostilityPenaltyBp: 0 },
+            bondCondition: null,
+            conditionMet: true,
+          },
+          isBoss: false,
+        },
+        lastEvents: [],
+      };
+      fullScene.updatePresentationState({ type: 'use_skill', skillIndex: 0 }, fullBattleState, fullBattleState, battle);
+      expect(fullScene.foeTrailHpByUid.get('f0')).toBe(80);
+      expect(fullScene.hasActiveFoeTrail).toBe(true);
+
+      // 3) OS reducedStimulus=true (reducedMotion=false): suppresses playerWallBump & foeTrailHpByUid
+      expect(stimScene.reducedMotion).toBe(false);
+      expect(stimScene.reducedStimulus).toBe(true);
+      const stimBase = stimScene.runState!;
+      const blockedStimState: RunState = {
+        ...stimBase,
+        phase: 'explore',
+        lastEvents: [{ type: 'move_blocked', dir: 'right', pos: stimBase.dungeon.playerPos }],
+      };
+      stimScene.updatePresentationState({ type: 'move', dir: 'right' }, stimBase, blockedStimState, null);
+      expect(stimScene.playerWallBump).toBeNull();
+
+      // Even if manually seeded, update() immediately clears playerWallBump under reducedStimulus
+      stimScene.playerWallBump = { dx: 1, dy: 0, elapsedSec: 0.04, durationSec: 0.115 };
+      stimScene.update(100, 16);
+      expect(stimScene.playerWallBump).toBeNull();
+
+      // Battle damage under reducedStimulus MUST NOT seed foeTrailHpByUid or set hasActiveFoeTrail
+      stimScene.updatePresentationState({ type: 'use_skill', skillIndex: 0 }, fullBattleState, fullBattleState, battle);
+      expect(stimScene.foeTrailHpByUid.size).toBe(0);
+      expect(stimScene.hasActiveFoeTrail).toBe(false);
+
+      // Even if manually seeded, drawEnemyStatusPlate renders zero trailing bar delta under reducedStimulus
+      const foeHalfHp = makeUnit({ instanceId: 'f0', side: 'foe', hp: 40, maxHp: 100, shield: 0, clanTelemetry: undefined });
+      stimScene.foeTrailHpByUid.set('f0', 95);
+      const recNoTrail = createCanvasRecorder();
+      stimScene.drawEnemyStatusPlate(recNoTrail.ctx, foeHalfHp, null, 0, 0, false);
+      stimScene.foeTrailHpByUid.clear();
+      const recClean = createCanvasRecorder();
+      stimScene.drawEnemyStatusPlate(recClean.ctx, foeHalfHp, null, 0, 0, false);
+      expect(recNoTrail.ops).toEqual(recClean.ops);
+    } finally {
+      fullScene.dispose();
+      stimScene.dispose();
+    }
+  });
+
+  // ---------------------------------------------------------------------------
+  // 15. [P1-4.1] Zero Double-Trigger on boss_ultimate_unleashed Child Hits & Beat-Aligned Boss Cues
+  // ---------------------------------------------------------------------------
+  it('[P1-4.1] skips duplicate elemental SFX on boss_ultimate_unleashed child attack_resolved hits (preserving VFX) and beat-aligns boss_phase_changed, boss_charge_interrupted, boss_summoned, and boss_defeated cues', () => {
+    const scene = createBootedScene();
+    try {
+      const vfxTriggerSpy = vi.spyOn(scene.vfx, 'trigger');
+      const elemSfxSpy = vi.spyOn(scene.audio, 'playElementalCombatSfx');
+      const battleEvSpy = vi.spyOn(scene.audio, 'playBattleEvent');
+      const cueSpy = vi.spyOn(scene.audio, 'playCue');
+
+      const runBase = createRun(111, {
+        starterParty: [{ speciesId: 'echo_eave' }],
+        content: CONTENT_PACK,
+      });
+
+      // Part A: Beat 0 ally hit + Beat 1 boss ultimate (2 child attack_resolved hits + boss_ultimate_unleashed)
+      const ultLastEvents: RunState['lastEvents'] = [
+        {
+          type: 'attack_resolved',
+          actorUid: 'a0',
+          targetUid: 'f0',
+          skillId: 'basic_strike',
+          damage: 14,
+          relation: 'neutral',
+          isCrit: false,
+          blockedByShield: 0,
+        },
+        {
+          type: 'attack_resolved',
+          actorUid: 'f0',
+          targetUid: 'a0',
+          skillId: 'abyss_deluge',
+          damage: 28,
+          relation: 'neutral',
+          isCrit: false,
+          blockedByShield: 0,
+        },
+        {
+          type: 'attack_resolved',
+          actorUid: 'f0',
+          targetUid: 'a1',
+          skillId: 'abyss_deluge',
+          damage: 18,
+          relation: 'neutral',
+          isCrit: false,
+          blockedByShield: 0,
+        },
+        {
+          type: 'boss_ultimate_unleashed',
+          bossUid: 'f0',
+          ultimateId: 'abyss_deluge',
+          element: 'water',
+          totalDamage: 46,
+          targetsHit: 2,
+        },
+      ];
+      const ultBattle = makeBattleView({
+        isBoss: true,
+        recentEvents: [
+          { id: 'sim_20_0', kind: 'hit', sourceId: 'a0', targetId: 'f0', value: 14, effectiveness: 'neutral', label: '14' },
+          { id: 'sim_20_1', kind: 'hit', sourceId: 'f0', targetId: 'a0', value: 28, effectiveness: 'neutral', label: '28' },
+          { id: 'sim_20_2', kind: 'hit', sourceId: 'f0', targetId: 'a1', value: 18, effectiveness: 'neutral', label: '18' },
+        ],
+      });
+      scene.triggerFeedbackForStep(
+        { ...runBase, tick: 20, phase: 'battle', lastEvents: ultLastEvents },
+        { ...scene.currentVm, phase: 'battle', battle: ultBattle },
+        ultBattle,
+      );
+
+      // VFX fires on all 3 hits (ally + 2 boss ultimate child hits)
+      expect(vfxTriggerSpy).toHaveBeenCalledTimes(3);
+      // Elemental SFX fires ONLY twice: ally beat-0 hit + single tier-'ultimate' boss_ultimate_unleashed at 0.2s
+      expect(elemSfxSpy).toHaveBeenCalledTimes(2);
+      expect(elemSfxSpy).toHaveBeenNthCalledWith(1, {
+        element: 'metal',
+        tier: 'light',
+        relation: 'neutral',
+        isCrit: false,
+      });
+      expect(elemSfxSpy).toHaveBeenNthCalledWith(2, {
+        element: 'water',
+        tier: 'ultimate',
+        delaySec: 0.2,
+      });
+      expect(battleEvSpy).not.toHaveBeenCalled();
+
+      // Part B: Beat-1 delayed hit on boss ('f0') aligns boss_phase_changed, boss_charge_interrupted, boss_summoned, and boss_defeated
+      cueSpy.mockClear();
+      const delayedBossBattle = makeBattleView({
+        isBoss: true,
+        recentEvents: [
+          // Beat 0: boss acts first
+          { id: 'b0_foe', kind: 'hit', sourceId: 'f0', targetId: 'a0', value: 10, effectiveness: 'neutral', label: '10' },
+          // Beat 1 (motionDelayMs = 200): ally counter-hits boss -> lastHitDelayMsByUid['f0'] = 200
+          { id: 'b1_ally', kind: 'hit', sourceId: 'a0', targetId: 'f0', value: 25, effectiveness: 'advantage', label: '25' },
+        ],
+      });
+      const delayedBossState: RunState = {
+        ...runBase,
+        tick: 21,
+        phase: 'battle',
+        lastEvents: [
+          {
+            type: 'boss_phase_changed',
+            bossUid: 'f0',
+            archetypeId: 'f3_abyss',
+            fromPhase: 1,
+            toPhase: 2,
+            shieldGained: 18,
+            spdDelta: 1,
+          },
+          {
+            type: 'boss_charge_interrupted',
+            bossUid: 'f0',
+            ultimateId: 'abyss_deluge',
+            reason: 'shield_break',
+            selfDamage: 12,
+            weaknessApplied: 1,
+            vulnerableApplied: 1,
+          },
+          {
+            type: 'boss_summoned',
+            bossUid: 'f0',
+            summonedUid: 'f1',
+            speciesId: 'corrode_moss',
+            row: 'back',
+            scaleBp: 7200,
+          },
+          { type: 'unit_fainted', uid: 'f0', side: 'enemy' },
+          {
+            type: 'boss_defeated',
+            bossUid: 'f0',
+            archetypeId: 'f3_abyss',
+            floor: 3,
+            finalPhase: 2,
+            outcome: 'slain',
+            partyHealAmount: 24,
+            relicRewardGranted: false,
+          },
+        ],
+      };
+      scene.triggerFeedbackForStep(
+        delayedBossState,
+        { ...scene.currentVm, phase: 'battle', battle: delayedBossBattle },
+        delayedBossBattle,
+      );
+
+      expect(cueSpy).toHaveBeenCalledWith('boss-gong', { delaySec: 0.2 });
+      expect(cueSpy).toHaveBeenCalledWith('shield-break', { delaySec: 0.2 });
+      expect(cueSpy).toHaveBeenCalledWith('unit-swap', { delaySec: 0.2 });
+      expect(cueSpy).toHaveBeenCalledWith('unlock-chime', { delaySec: 0.235 });
+    } finally {
+      scene.dispose();
+    }
+  });
+
+  // ---------------------------------------------------------------------------
+  // 16. [P1-4.2] Zero 55ms * idx A/V Desync on Elemental hit-light Bursts
+  // ---------------------------------------------------------------------------
+  it('[P1-4.2] eliminates hitLightBatchIdx * 0.055 stagger on 4-hit elemental bursts while preserving stagger for non-elemental hit-light cues', () => {
+    const scene = createBootedScene();
+    try {
+      const elemSfxSpy = vi.spyOn(scene.audio, 'playElementalCombatSfx');
+      const battleEvSpy = vi.spyOn(scene.audio, 'playBattleEvent');
+      const runBase = createRun(112, {
+        starterParty: [{ speciesId: 'echo_eave' }],
+        content: CONTENT_PACK,
+      });
+
+      // Beat 0: 4-hit elemental burst from 'a0' (metal), followed by Beat 1: 4-hit elemental burst from 'f0' (wood)
+      const burstBattle = makeBattleView({
+        recentEvents: [
+          ...Array.from({ length: 4 }, (_, i) => ({
+            id: `el_b0_${i}`,
+            kind: 'hit' as const,
+            sourceId: 'a0',
+            targetId: 'f0',
+            value: 10,
+            effectiveness: 'neutral' as const,
+            label: '10',
+          })),
+          ...Array.from({ length: 4 }, (_, i) => ({
+            id: `el_b1_${i}`,
+            kind: 'hit' as const,
+            sourceId: 'f0',
+            targetId: 'a0',
+            value: 10,
+            effectiveness: 'neutral' as const,
+            label: '10',
+          })),
+        ],
+      });
+      scene.triggerFeedbackForStep(
+        { ...runBase, phase: 'battle', lastEvents: [] },
+        { ...scene.currentVm, phase: 'battle', battle: burstBattle },
+        burstBattle,
+      );
+
+      expect(elemSfxSpy).toHaveBeenCalledTimes(8);
+      for (let i = 0; i < 4; i += 1) {
+        expect(elemSfxSpy.mock.calls[i]?.[0]?.delaySec).toBeUndefined();
+      }
+      for (let i = 4; i < 8; i += 1) {
+        expect(elemSfxSpy.mock.calls[i]?.[0]?.delaySec).toBeCloseTo(0.2, 5);
+      }
+
+      // Non-elemental hit-light (echo_discharge) still gets 0, 0.055, 0.11 intra-beat stagger
+      battleEvSpy.mockClear();
+      const echoBattle = makeBattleView({
+        recentEvents: Array.from({ length: 3 }, (_, i) => ({
+          id: `echo_b0_${i}`,
+          kind: 'echo_discharge' as const,
+          sourceId: 'a0',
+          targetId: 'f0',
+          value: 8,
+          effectiveness: null,
+          label: '8',
+        })),
+      });
+      scene.triggerFeedbackForStep(
+        { ...runBase, phase: 'battle', lastEvents: [] },
+        { ...scene.currentVm, phase: 'battle', battle: echoBattle },
+        echoBattle,
+      );
+      expect(battleEvSpy).toHaveBeenCalledTimes(3);
+      expect(battleEvSpy.mock.calls[0]?.[2]).toBeUndefined();
+      expect(battleEvSpy.mock.calls[1]?.[2]).toBeCloseTo(0.055, 5);
+      expect(battleEvSpy.mock.calls[2]?.[2]).toBeCloseTo(0.11, 5);
+    } finally {
+      scene.dispose();
+    }
+  });
+
+  // ---------------------------------------------------------------------------
+  // 17. [P1-4.4] Per-(kind, exchangeBeat) weakness-add Dedupe Never Mutes corrode_tick
+  // ---------------------------------------------------------------------------
+  it('[P1-4.4] deduplicates weakness-add per (kind, exchangeBeat) so Beat 0 weakness_add never silences corrode_tick or Beat 1 weakness_add', () => {
+    const scene = createBootedScene();
+    try {
+      const battleEvSpy = vi.spyOn(scene.audio, 'playBattleEvent');
+      const runBase = createRun(113, {
+        starterParty: [{ speciesId: 'echo_eave' }],
+        content: CONTENT_PACK,
+      });
+
+      const dotBattle = makeBattleView({
+        recentEvents: [
+          { id: 'w0_a', kind: 'weakness_add', sourceId: 'a0', targetId: 'f0', value: 1, effectiveness: null, label: '虚弱+1' },
+          { id: 'w0_dup', kind: 'weakness_add', sourceId: 'a0', targetId: 'f1', value: 1, effectiveness: null, label: '虚弱+1' },
+          { id: 'c0_a', kind: 'corrode_tick', sourceId: null, targetId: 'f0', value: 6, effectiveness: null, label: '-6' },
+          { id: 'c0_dup', kind: 'corrode_tick', sourceId: null, targetId: 'f1', value: 4, effectiveness: null, label: '-4' },
+          // Advance exchangeBeat from 0 -> 1
+          { id: 'b0_hit', kind: 'hit', sourceId: 'a0', targetId: 'f0', value: 10, effectiveness: 'neutral', label: '10' },
+          { id: 'b1_hit', kind: 'hit', sourceId: 'f0', targetId: 'a0', value: 10, effectiveness: 'neutral', label: '10' },
+          { id: 'w1_a', kind: 'weakness_add', sourceId: 'f0', targetId: 'a0', value: 1, effectiveness: null, label: '虚弱+1' },
+          { id: 'c1_a', kind: 'corrode_tick', sourceId: null, targetId: 'a0', value: 5, effectiveness: null, label: '-5' },
+        ],
+      });
+
+      scene.triggerFeedbackForStep(
+        { ...runBase, phase: 'battle', lastEvents: [] },
+        { ...scene.currentVm, phase: 'battle', battle: dotBattle },
+        dotBattle,
+      );
+
+      const playedIds = battleEvSpy.mock.calls.map(([ev]) => (ev as BattleEventView).id);
+      expect(playedIds).toEqual(['w0_a', 'c0_a', 'w1_a', 'c1_a']);
+      expect(battleEvSpy.mock.calls[0]?.[2]).toBeUndefined();
+      expect(battleEvSpy.mock.calls[1]?.[2]).toBeUndefined();
+      expect(battleEvSpy.mock.calls[2]?.[2]).toBeCloseTo(0.2, 5);
+      expect(battleEvSpy.mock.calls[3]?.[2]).toBeCloseTo(0.2, 5);
+    } finally {
+      scene.dispose();
+    }
+  });
+
+  // ---------------------------------------------------------------------------
+  // 18. [P1-5.1] Reusable Scratch Containers in triggerFeedbackForStep + Zero-Alloc getEncounterVisualPos + Dead Cache Removal
+  // ---------------------------------------------------------------------------
+  it('[P1-5.1] reuses cleared scratch containers in triggerFeedbackForStep, keeps getEncounterVisualPos zero-alloc, and removes dead measureFontTextCached', () => {
+    const scene = createBootedScene();
+    try {
+      // 1) getEncounterVisualPos interpolates identically and reuses the same scratch Point2D instance across calls
+      scene.encounterGlides.set('enc_roam_1', {
+        fromX: 2,
+        fromY: 3,
+        toX: 3,
+        toY: 3,
+        elapsedSec: 0.07,
+        durationSec: 0.14,
+        linear: true,
+      });
+      const p1 = scene.getEncounterVisualPos('enc_roam_1', { x: 3, y: 3 });
+      expect(p1.x).toBeCloseTo(2.5, 5);
+      expect(p1.y).toBeCloseTo(3, 5);
+
+      scene.encounterGlides.get('enc_roam_1')!.elapsedSec = 0.105;
+      const p2 = scene.getEncounterVisualPos('enc_roam_1', { x: 3, y: 3 });
+      expect(p2.x).toBeCloseTo(2.75, 5);
+      expect(p2).toBe(p1); // same reusable scratch Point2D object (0 per-frame allocations!)
+
+      // 2) Static source guards: buildUnitMaps closure, spread array, and dead measureFontTextCached are eliminated
+      const src = fs.readFileSync(
+        path.resolve(process.cwd(), 'src/scenes/ExploreScene.ts'),
+        'utf8',
+      );
+      expect(src).not.toContain('const buildUnitMaps');
+      expect(src).not.toContain('[...prevMaps.elem, ...nextMaps.elem]');
+      expect(src).not.toContain('measureFontTextCached');
+      expect(src).not.toContain('fontTextWidthCacheByCtx');
+      expect(src).toContain('this.clearFeedbackScratch()');
+    } finally {
+      scene.dispose();
+    }
+  });
+
+  // ---------------------------------------------------------------------------
+  // 19. [P1-4.1-R2] boss_defeated (outcome === 'pacted') delays unlock-chime to bind_success
+  // ---------------------------------------------------------------------------
+  it('[P1-4.1-R2] aligns boss_defeated (outcome: pacted) unlock-chime with bind_success delay (0.44s full / 0.16s reduced)', () => {
+    for (const reducedMotion of [false, true]) {
+      const scene = createBootedScene();
+      scene.reducedMotion = reducedMotion;
+      try {
+        const cueSpy = vi.spyOn(scene.audio, 'playCue');
+        const battleEvSpy = vi.spyOn(scene.audio, 'playBattleEvent');
+        const runBase = createRun(121, {
+          starterParty: [{ speciesId: 'echo_eave' }],
+          content: CONTENT_PACK,
+        });
+        const bossBattle = makeBattleView({
+          foes: [
+            makeUnit({
+              instanceId: 'f0',
+              speciesId: 'corrode_abyss',
+              name: '渊蚀兽',
+              element: 'water',
+              clan: 'corrode',
+              side: 'foe',
+              row: 'front',
+              hp: 0,
+              maxHp: 140,
+              shield: 0,
+              spd: 12,
+              isBoss: true,
+              isActive: true,
+              statuses: [],
+            }),
+          ],
+          recentEvents: [
+            {
+              id: 'sim_30_0',
+              kind: 'bind_attempt',
+              sourceId: null,
+              targetId: 'f0',
+              value: null,
+              effectiveness: null,
+              label: '结契',
+            },
+            {
+              id: 'sim_30_1',
+              kind: 'bind_success',
+              sourceId: null,
+              targetId: null,
+              value: null,
+              effectiveness: null,
+              label: '结契成功',
+            },
+          ],
+        });
+
+        const simEvents: SimEvent[] = [
+          {
+            type: 'pact_attempted',
+            speciesId: 'corrode_abyss',
+            targetUid: 'f0',
+            chanceBp: 8000,
+          },
+          {
+            type: 'pact_resolved',
+            speciesId: 'corrode_abyss',
+            succeeded: true,
+            chanceBp: 8000,
+            enraged: false,
+          },
+          {
+            type: 'boss_defeated',
+            bossUid: 'f0',
+            archetypeId: 'f3_abyss',
+            floor: 3,
+            finalPhase: 2,
+            outcome: 'pacted',
+            partyHealAmount: 20,
+            relicRewardGranted: true,
+            relicId: 'relic_jade_peg',
+          },
+        ];
+
+        scene.battleOutroView = bossBattle;
+        scene.triggerFeedbackForStep(
+          { ...runBase, phase: 'explore', lastEvents: simEvents },
+          { ...scene.currentVm, phase: 'explore', battle: null },
+          bossBattle,
+        );
+
+        const expectedDelay = reducedMotion ? 0.16 : 0.44;
+        const bindSuccessCall = battleEvSpy.mock.calls.find(
+          ([ev]) => (ev as BattleEventView).kind === 'bind_success',
+        );
+        expect(bindSuccessCall?.[2]).toBeCloseTo(expectedDelay, 5);
+
+        const unlockCall = cueSpy.mock.calls.find(([cue]) => cue === 'unlock-chime');
+        expect(unlockCall).toBeDefined();
+        expect((unlockCall?.[1] as { delaySec?: number } | undefined)?.delaySec).toBeCloseTo(
+          expectedDelay,
+          5,
+        );
+      } finally {
+        scene.dispose();
+      }
+    }
+  });
+
+  // ---------------------------------------------------------------------------
+  // 20. [P1-4.1-R2 + P2-R2] boss_ultimate_unleashed post-failed-pact & pre-ult counter & reducedMotion audio alignment
+  // ---------------------------------------------------------------------------
+  it('[P1-4.1-R2] aligns post-failed-pact boss_ultimate_unleashed (0.60s full / 0.26s reduced audio), pre-ult counter override, and Beat-1 reducedMotion audio', () => {
+    // (a) Full mode: failed pact -> boss ultimate child hit lands at 600ms; both visual & SFX must land at 600ms
+    const fullScene = createBootedScene();
+    fullScene.reducedMotion = false;
+    try {
+      const ultSfxSpy = vi.spyOn(fullScene.audio, 'playElementalCombatSfx');
+      const ultVisSpy = vi.spyOn(fullScene.bossStageDirector, 'triggerUltimateUnleashed');
+      const runBase = createRun(122, {
+        starterParty: [{ speciesId: 'echo_eave' }],
+        content: CONTENT_PACK,
+      });
+      const failedPactUltEvents: SimEvent[] = [
+        {
+          type: 'pact_attempted',
+          speciesId: 'corrode_abyss',
+          targetUid: 'f0',
+          chanceBp: 4000,
+        },
+        {
+          type: 'pact_resolved',
+          speciesId: 'corrode_abyss',
+          succeeded: false,
+          chanceBp: 4000,
+          enraged: true,
+        },
+        {
+          type: 'attack_resolved',
+          actorUid: 'f0',
+          targetUid: 'a0',
+          skillId: 'abyss_deluge',
+          damage: 32,
+          relation: 'neutral',
+          isCrit: false,
+          blockedByShield: 0,
+        },
+        {
+          type: 'boss_ultimate_unleashed',
+          bossUid: 'f0',
+          ultimateId: 'abyss_deluge',
+          element: 'water',
+          totalDamage: 32,
+          targetsHit: 1,
+        },
+      ];
+      const battleView = makeBattleView({
+        recentEvents: [
+          {
+            id: 'sim_31_0',
+            kind: 'bind_attempt',
+            sourceId: null,
+            targetId: 'f0',
+            value: null,
+            effectiveness: null,
+            label: '结契',
+          },
+          {
+            id: 'sim_31_1',
+            kind: 'bind_fail_rage',
+            sourceId: null,
+            targetId: 'f0',
+            value: 1,
+            effectiveness: null,
+            label: '结契失败',
+          },
+          {
+            id: 'sim_31_2',
+            kind: 'hit',
+            sourceId: 'f0',
+            targetId: 'a0',
+            value: 32,
+            effectiveness: 'neutral',
+            label: '32',
+          },
+        ],
+      });
+
+      fullScene.triggerFeedbackForStep(
+        { ...runBase, tick: 31, phase: 'battle', lastEvents: failedPactUltEvents },
+        { ...fullScene.currentVm, phase: 'battle', battle: battleView },
+        battleView,
+      );
+
+      expect(ultVisSpy).toHaveBeenCalledTimes(1);
+      expect(ultVisSpy.mock.calls[0]?.[0]?.delayMs).toBe(600);
+      expect(ultSfxSpy).toHaveBeenCalledTimes(1);
+      expect(ultSfxSpy.mock.calls[0]?.[0]?.tier).toBe('ultimate');
+      expect(ultSfxSpy.mock.calls[0]?.[0]?.delaySec).toBeCloseTo(0.6, 5);
+    } finally {
+      fullScene.dispose();
+    }
+
+    // (b) Pre-ult Beat-0 boss passive hit before Beat-2 boss ultimate MUST NOT lock ult delay at 0ms
+    const counterScene = createBootedScene();
+    counterScene.reducedMotion = false;
+    try {
+      const ultSfxSpy = vi.spyOn(counterScene.audio, 'playElementalCombatSfx');
+      const ultVisSpy = vi.spyOn(counterScene.bossStageDirector, 'triggerUltimateUnleashed');
+      const runBase = createRun(123, {
+        starterParty: [{ speciesId: 'echo_eave' }],
+        content: CONTENT_PACK,
+      });
+      const simEvents: SimEvent[] = [
+        {
+          type: 'attack_resolved',
+          actorUid: 'f0',
+          targetUid: 'a0',
+          skillId: 'corrode_seep',
+          damage: 5,
+          relation: 'neutral',
+          isCrit: false,
+          blockedByShield: 0,
+        },
+        {
+          type: 'attack_resolved',
+          actorUid: 'a0',
+          targetUid: 'f0',
+          skillId: 'echo_bell',
+          damage: 14,
+          relation: 'neutral',
+          isCrit: false,
+          blockedByShield: 0,
+        },
+        {
+          type: 'attack_resolved',
+          actorUid: 'f0',
+          targetUid: 'a0',
+          skillId: 'abyss_deluge',
+          damage: 34,
+          relation: 'neutral',
+          isCrit: false,
+          blockedByShield: 0,
+        },
+        {
+          type: 'boss_ultimate_unleashed',
+          bossUid: 'f0',
+          ultimateId: 'abyss_deluge',
+          element: 'water',
+          totalDamage: 34,
+          targetsHit: 1,
+        },
+      ];
+      const battleView = makeBattleView({
+        recentEvents: [
+          { id: 'sim_32_0', kind: 'hit', sourceId: 'f0', targetId: 'a0', value: 5, effectiveness: 'neutral', label: '5' },
+          { id: 'sim_32_1', kind: 'hit', sourceId: 'a0', targetId: 'f0', value: 14, effectiveness: 'neutral', label: '14' },
+          { id: 'sim_32_2', kind: 'hit', sourceId: 'f0', targetId: 'a0', value: 34, effectiveness: 'neutral', label: '34' },
+        ],
+      });
+
+      counterScene.triggerFeedbackForStep(
+        { ...runBase, tick: 32, phase: 'battle', lastEvents: simEvents },
+        { ...counterScene.currentVm, phase: 'battle', battle: battleView },
+        battleView,
+      );
+
+      expect(ultVisSpy).toHaveBeenCalledTimes(1);
+      expect(ultVisSpy.mock.calls[0]?.[0]?.delayMs).toBe(400);
+      const ultSfxCall = ultSfxSpy.mock.calls.find(([p]) => p.tier === 'ultimate');
+      expect(ultSfxCall?.[0]?.delaySec).toBeCloseTo(0.4, 5);
+    } finally {
+      counterScene.dispose();
+    }
+
+    // (c) reducedMotion: true -> Beat-1 ultimate banner stays 0ms (delayMs omitted), while SFX aligns to Beat-1 0.20s
+    const rmScene = createBootedScene();
+    rmScene.reducedMotion = true;
+    try {
+      const ultSfxSpy = vi.spyOn(rmScene.audio, 'playElementalCombatSfx');
+      const ultVisSpy = vi.spyOn(rmScene.bossStageDirector, 'triggerUltimateUnleashed');
+      const runBase = createRun(124, {
+        starterParty: [{ speciesId: 'echo_eave' }],
+        content: CONTENT_PACK,
+      });
+      const simEvents: SimEvent[] = [
+        {
+          type: 'attack_resolved',
+          actorUid: 'a0',
+          targetUid: 'f0',
+          skillId: 'echo_bell',
+          damage: 14,
+          relation: 'neutral',
+          isCrit: false,
+          blockedByShield: 0,
+        },
+        {
+          type: 'attack_resolved',
+          actorUid: 'f0',
+          targetUid: 'a0',
+          skillId: 'abyss_deluge',
+          damage: 34,
+          relation: 'neutral',
+          isCrit: false,
+          blockedByShield: 0,
+        },
+        {
+          type: 'boss_ultimate_unleashed',
+          bossUid: 'f0',
+          ultimateId: 'abyss_deluge',
+          element: 'water',
+          totalDamage: 34,
+          targetsHit: 1,
+        },
+      ];
+      const battleView = makeBattleView({
+        recentEvents: [
+          { id: 'sim_33_0', kind: 'hit', sourceId: 'a0', targetId: 'f0', value: 14, effectiveness: 'neutral', label: '14' },
+          { id: 'sim_33_1', kind: 'hit', sourceId: 'f0', targetId: 'a0', value: 34, effectiveness: 'neutral', label: '34' },
+        ],
+      });
+
+      rmScene.triggerFeedbackForStep(
+        { ...runBase, tick: 33, phase: 'battle', lastEvents: simEvents },
+        { ...rmScene.currentVm, phase: 'battle', battle: battleView },
+        battleView,
+      );
+
+      expect(ultVisSpy).toHaveBeenCalledTimes(1);
+      expect(ultVisSpy.mock.calls[0]?.[0]?.delayMs).toBeUndefined();
+      // Only Beat-0 ally hit + Beat-1 ultimate SFX (child hit deduplicated!)
+      expect(ultSfxSpy).toHaveBeenCalledTimes(2);
+      const ultSfxCall = ultSfxSpy.mock.calls.find(([p]) => p.tier === 'ultimate');
+      expect(ultSfxCall?.[0]?.delaySec).toBeCloseTo(0.2, 5);
+    } finally {
+      rmScene.dispose();
+    }
+  });
+
+  // ---------------------------------------------------------------------------
+  // 21. [P2-R2] boss_charge_started delays boss-gong to Beat 1+ maxStepMotionDelayMs
+  // ---------------------------------------------------------------------------
+  it('[P2-R2] delays boss_charge_started boss-gong to Beat 1+ combat motion delay (0.20s) instead of 0s', () => {
+    const scene = createBootedScene();
+    scene.reducedMotion = false;
+    try {
+      const cueSpy = vi.spyOn(scene.audio, 'playCue');
+      const runBase = createRun(125, {
+        starterParty: [{ speciesId: 'echo_eave' }],
+        content: CONTENT_PACK,
+      });
+      const simEvents: SimEvent[] = [
+        {
+          type: 'boss_charge_started',
+          bossUid: 'f0',
+          ultimateId: 'abyss_deluge',
+          element: 'water',
+          remainingTurns: 2,
+          shieldGained: 24,
+          interruptKinds: ['shield_break'],
+        },
+      ];
+      const battleView = makeBattleView({
+        recentEvents: [
+          { id: 'b0', kind: 'hit', sourceId: 'a0', targetId: 'f0', value: 14, effectiveness: 'neutral', label: '14' },
+          { id: 'b1', kind: 'hit', sourceId: 'f0', targetId: 'a0', value: 12, effectiveness: 'neutral', label: '12' },
+        ],
+      });
+
+      scene.triggerFeedbackForStep(
+        { ...runBase, phase: 'battle', lastEvents: simEvents },
+        { ...scene.currentVm, phase: 'battle', battle: battleView },
+        battleView,
+      );
+
+      const gongCall = cueSpy.mock.calls.find(([cue]) => cue === 'boss-gong');
+      expect(gongCall).toBeDefined();
+      expect((gongCall?.[1] as { delaySec?: number } | undefined)?.delaySec).toBeCloseTo(0.2, 5);
+    } finally {
+      scene.dispose();
     }
   });
 });
