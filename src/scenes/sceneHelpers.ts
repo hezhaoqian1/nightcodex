@@ -1491,6 +1491,16 @@ export function resolveBossBattleTacticalHint(
               Number.isFinite(enemy.hp) &&
               enemy.hp > 0,
           );
+    const livingAddsCount = enemies.reduce(
+      (count, enemy) =>
+        enemy !== undefined &&
+        enemy.uid !== boss.uid &&
+        Number.isFinite(enemy.hp) &&
+        enemy.hp > 0
+          ? count + 1
+          : count,
+      0,
+    );
     const livingAdd = livingAddIdx >= 0 ? enemies[livingAddIdx] : undefined;
     const livingAddView =
       livingAdd !== undefined
@@ -1768,7 +1778,7 @@ export function resolveBossBattleTacticalHint(
                 text: `「${bossName}」正蓄力${chargeModeTag}！按 [${controlSlot.keyHint}] 施放「${controlSlot.name}」施加压制打断触发反噬！`,
                 highlightAction: keyHintToHighlightAction(controlSlot.keyHint),
               };
-        if (!wantsClearAdds || !targetingAdd) {
+        if (!wantsClearAdds || !targetingAdd || livingAddsCount !== 1) {
           return controlHint;
         }
         deferredControlHint = controlHint;
@@ -1847,18 +1857,26 @@ export function resolveBossBattleTacticalHint(
         const autoHitsAdd =
           chosenDef?.target === 'enemy_all' ||
           (!hasManualTargetSelection && chosenRowTarget === 'back' && livingAdd.row === 'back');
+        const multiAddPrefix =
+          livingAddsCount >= 2 ? `需先清完剩余 ${livingAddsCount} 名护卫才可打断，` : '';
+        const clearActionClause =
+          livingAddsCount >= 2
+            ? chosenDef?.target === 'enemy_all'
+              ? `群攻压低剩余 ${livingAddsCount} 名护卫以触发清场打断！`
+              : `先集火护卫「${addName}」（清完剩余 ${livingAddsCount} 名护卫后打断蓄力）！`
+            : `清除护卫「${addName}」打断蓄力！`;
         if (!targetingAdd && !autoHitsAdd) {
           return {
             mode: 'battle_attack',
             stepTag: '蓄力打断',
-            text: `「${bossName}」正蓄力${chargeModeTag}！先按 [Tab] 切至护卫「${addName}」，再按 [${chosenSlot.keyHint}] 施放「${chosenSlot.name}」清除护卫「${addName}」打断蓄力！`,
+            text: `「${bossName}」正蓄力${chargeModeTag}！${multiAddPrefix}先按 [Tab] 切至护卫「${addName}」，再按 [${chosenSlot.keyHint}] 施放「${chosenSlot.name}」${clearActionClause}`,
             highlightAction: null,
           };
         }
         return {
           mode: 'battle_attack',
           stepTag: '蓄力打断',
-          text: `「${bossName}」正蓄力${chargeModeTag}！按 [${chosenSlot.keyHint}] 施放「${chosenSlot.name}」清除护卫「${addName}」打断蓄力！`,
+          text: `「${bossName}」正蓄力${chargeModeTag}！${multiAddPrefix}按 [${chosenSlot.keyHint}] 施放「${chosenSlot.name}」${clearActionClause}`,
           highlightAction: keyHintToHighlightAction(chosenSlot.keyHint),
         };
       }

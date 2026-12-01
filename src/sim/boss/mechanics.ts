@@ -1024,6 +1024,8 @@ export function resolveBossUltimateExecution(
     element: charge.element,
     totalDamage: damageTaken,
     targetsHit: targetPlan.length,
+    phase: bossState.phase,
+    targetRow: charge.targetRow,
   });
 
   const nextBossState: BossBattleState = {

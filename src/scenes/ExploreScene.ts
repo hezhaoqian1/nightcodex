@@ -6570,14 +6570,19 @@ export class ExploreScene extends Phaser.Scene {
     if (nextState.phase !== 'battle') {
       this.bossCoachDismissed = false;
       this.battleEntrance.reset();
-      if (
-        prevState.phase === 'battle' &&
-        !nextState.lastEvents.some(
-          (ev) => ev.type === 'boss_defeated' || ev.type === 'boss_ultimate_unleashed',
-        )
-      ) {
-        this.bossStageDirector.reset();
-        this.clearPendingBossCeremonies();
+      if (prevState.phase === 'battle') {
+        const keepVictoryBossBanner =
+          nextState.phase !== 'gameover' &&
+          nextState.lastEvents.some((ev) => ev.type === 'boss_defeated');
+        const keepUltWipeBanner =
+          nextState.phase === 'gameover' &&
+          nextState.lastEvents.some((ev) => ev.type === 'boss_ultimate_unleashed');
+        if (!keepVictoryBossBanner) {
+          this.clearPendingBossCeremonies();
+        }
+        if (!keepVictoryBossBanner && !keepUltWipeBanner) {
+          this.bossStageDirector.reset();
+        }
       }
       this.battleEntranceExploreVm = null;
       this.battleEntranceExploreDungeonView = null;
@@ -7208,6 +7213,20 @@ export class ExploreScene extends Phaser.Scene {
           this.pendingBattleStartFeedback = { state, vm, prevBattleView };
         }
       } else if (hasBossStageEvents) {
+        if (state.phase === 'gameover') {
+          this.clearPendingBossCeremonies();
+        }
+        let maxFoeHitDelayMs = 0;
+        for (const foeUid of this.scratchLastHitDelayMsByUid.keys()) {
+          const isPlayerUid = state.party.members.some((m) => m.uid === foeUid);
+          if (!isPlayerUid) {
+            const d = this.scratchLastHitDelayMsByUid.get(foeUid) ?? 0;
+            if (d > maxFoeHitDelayMs) maxFoeHitDelayMs = d;
+          }
+        }
+        const resolveBossCeremonyDelayMs = (bossUid: string): number =>
+          this.scratchLastHitDelayMsByUid.get(bossUid) ??
+          (maxFoeHitDelayMs > 0 ? maxFoeHitDelayMs : maxStepMotionDelayMs);
         for (const ev of state.lastEvents) {
           switch (ev.type) {
             case 'boss_phase_changed': {
@@ -7215,7 +7234,7 @@ export class ExploreScene extends Phaser.Scene {
               const details: string[] = [];
               if (ev.shieldGained > 0) details.push(`护盾 +${ev.shieldGained}`);
               if (ev.spdDelta > 0) details.push(`速度 +${ev.spdDelta}`);
-              const bossPhaseDelayMs = this.scratchLastHitDelayMsByUid.get(ev.bossUid) ?? 0;
+              const bossPhaseDelayMs = resolveBossCeremonyDelayMs(ev.bossUid);
               const phasePayload = {
                 fromPhase: ev.fromPhase,
                 toPhase: ev.toPhase,
@@ -7266,7 +7285,7 @@ export class ExploreScene extends Phaser.Scene {
                   : state.battle?.bossState?.phase) ??
                 1;
               const meta = getBossPresentationMeta(archId, phase, ev.ultimateId);
-              const interruptDelayMs = this.scratchLastHitDelayMsByUid.get(ev.bossUid) ?? 0;
+              const interruptDelayMs = resolveBossCeremonyDelayMs(ev.bossUid);
               const interruptPayload = {
                 ultimateName: meta.ultimateName,
                 selfDamage: ev.selfDamage,
@@ -7303,6 +7322,7 @@ export class ExploreScene extends Phaser.Scene {
                     ? 'f3_kiln'
                     : 'f3_abyss');
               const phase =
+                ev.phase ??
                 state.battle?.bossState?.phase ??
                 (phaseChangedEv?.type === 'boss_phase_changed'
                   ? phaseChangedEv.toPhase
@@ -7310,12 +7330,13 @@ export class ExploreScene extends Phaser.Scene {
                 prevBattleView?.bossStage?.phase ??
                 1;
               const ultTargetRow =
-                phaseChangedEv?.type === 'boss_phase_changed' &&
+                ev.targetRow ??
+                (phaseChangedEv?.type === 'boss_phase_changed' &&
                 phaseChangedEv.toPhase === 2 &&
                 archId === 'f3_fume'
                   ? ('all' as const)
                   : (prevBattleView?.bossStage?.charge?.targetRow ??
-                    (archId === 'f3_fume' && phase === 1 ? ('back' as const) : ('all' as const)));
+                    (archId === 'f3_fume' && phase === 1 ? ('back' as const) : ('all' as const))));
               const meta = getBossPresentationMeta(archId, phase, ev.ultimateId, ev.element);
               const rawUltDelayMs = this.scratchBossUltDelayByUid.get(ev.bossUid) ?? 0;
               const ultVisualDelayMs = this.reducedMotion ? 0 : rawUltDelayMs;
@@ -7352,7 +7373,7 @@ export class ExploreScene extends Phaser.Scene {
                 (slot0Occupied
                   ? BATTLE_STAGE_SLOTS.foeBackSlots[1]
                   : BATTLE_STAGE_SLOTS.foeBackSlots[0]);
-              const summonDelayMs = this.scratchLastHitDelayMsByUid.get(ev.bossUid) ?? 0;
+              const summonDelayMs = resolveBossCeremonyDelayMs(ev.bossUid);
               const summonPayload = {
                 speciesName: sp?.name ?? ev.speciesId,
                 slotPos: { x: slotPos.x, y: slotPos.y },
@@ -7370,7 +7391,7 @@ export class ExploreScene extends Phaser.Scene {
               break;
             }
             case 'boss_element_shifted': {
-              const shiftDelayMs = this.scratchLastHitDelayMsByUid.get(ev.bossUid) ?? 0;
+              const shiftDelayMs = resolveBossCeremonyDelayMs(ev.bossUid);
               const shiftPayload = {
                 fromElement: ev.fromElement,
                 toElement: ev.toElement,

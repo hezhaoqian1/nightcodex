@@ -486,6 +486,8 @@ const VALID_BOSS_ULTIMATE_UNLEASHED_EVENT_KEYS: ReadonlySet<string> = new Set([
   'element',
   'totalDamage',
   'targetsHit',
+  'phase',
+  'targetRow',
 ]);
 const VALID_BOSS_SUMMONED_EVENT_KEYS: ReadonlySet<string> = new Set([
   'type',
@@ -568,13 +570,13 @@ const REGISTERED_BOSS_SAVE_SPECS: Readonly<Partial<Record<BossArchetypeId, Regis
           ultimateId: 'abyss_deluge',
           element: 'water',
           targetRow: 'all',
-          basePower: 44,
+          basePower: 72,
           pierceShield: false,
           chargeTurns: 2,
           interruptKinds: ['shield_break'],
-          backlashDamageBp: 800,
+          backlashDamageBp: 1200,
           backlashWeakness: 2,
-          backlashVulnerable: 1,
+          backlashVulnerable: 2,
           applyCorrode: 2,
           applyWeakness: 1,
         },
@@ -582,13 +584,13 @@ const REGISTERED_BOSS_SAVE_SPECS: Readonly<Partial<Record<BossArchetypeId, Regis
           ultimateId: 'abyss_deluge',
           element: 'water',
           targetRow: 'all',
-          basePower: 48,
+          basePower: 80,
           pierceShield: false,
           chargeTurns: 2,
           interruptKinds: ['shield_break'],
-          backlashDamageBp: 800,
+          backlashDamageBp: 1400,
           backlashWeakness: 2,
-          backlashVulnerable: 1,
+          backlashVulnerable: 2,
           applyCorrode: 2,
           applyWeakness: 1,
         },
@@ -606,14 +608,14 @@ const REGISTERED_BOSS_SAVE_SPECS: Readonly<Partial<Record<BossArchetypeId, Regis
           ultimateId: 'kiln_inferno',
           element: 'earth',
           targetRow: 'all',
-          basePower: 38,
+          basePower: 116,
           pierceShield: true,
           chargeTurns: 2,
           interruptKinds: ['counter_element', 'min_weakness', 'charge_lock'],
           interruptMinWeakness: 2,
-          backlashDamageBp: 800,
+          backlashDamageBp: 1200,
           backlashWeakness: 2,
-          backlashVulnerable: 1,
+          backlashVulnerable: 2,
           applyVulnerable: 2,
           applySelfEmber: 2,
         },
@@ -621,14 +623,14 @@ const REGISTERED_BOSS_SAVE_SPECS: Readonly<Partial<Record<BossArchetypeId, Regis
           ultimateId: 'kiln_inferno',
           element: 'fire',
           targetRow: 'all',
-          basePower: 42,
+          basePower: 120,
           pierceShield: true,
           chargeTurns: 2,
           interruptKinds: ['counter_element', 'min_weakness', 'charge_lock'],
           interruptMinWeakness: 2,
-          backlashDamageBp: 800,
+          backlashDamageBp: 1400,
           backlashWeakness: 2,
-          backlashVulnerable: 1,
+          backlashVulnerable: 2,
           applyVulnerable: 2,
           applySelfEmber: 2,
         },
@@ -647,14 +649,14 @@ const REGISTERED_BOSS_SAVE_SPECS: Readonly<Partial<Record<BossArchetypeId, Regis
           ultimateId: 'fume_blight',
           element: 'fire',
           targetRow: 'back',
-          basePower: 46,
+          basePower: 80,
           pierceShield: false,
           chargeTurns: 2,
           interruptKinds: ['clear_adds', 'min_weakness', 'charge_lock'],
           interruptMinWeakness: 2,
-          backlashDamageBp: 800,
+          backlashDamageBp: 1200,
           backlashWeakness: 2,
-          backlashVulnerable: 1,
+          backlashVulnerable: 2,
           applyCorrode: 2,
           applyVulnerable: 2,
         },
@@ -662,14 +664,14 @@ const REGISTERED_BOSS_SAVE_SPECS: Readonly<Partial<Record<BossArchetypeId, Regis
           ultimateId: 'fume_blight',
           element: 'fire',
           targetRow: 'all',
-          basePower: 44,
+          basePower: 96,
           pierceShield: false,
           chargeTurns: 2,
           interruptKinds: ['clear_adds', 'min_weakness', 'charge_lock'],
           interruptMinWeakness: 2,
-          backlashDamageBp: 800,
+          backlashDamageBp: 1400,
           backlashWeakness: 2,
-          backlashVulnerable: 1,
+          backlashVulnerable: 2,
           applyCorrode: 2,
           applyVulnerable: 2,
         },
@@ -5236,6 +5238,51 @@ function isValidRunStateShape(
       ) {
         return false;
       }
+      if (evType === 'boss_ultimate_unleashed') {
+        const evPhase = ev['phase'];
+        const evTargetRow = ev['targetRow'];
+        if (evPhase !== undefined) {
+          if (
+            (evPhase !== 1 && evPhase !== 2 && evPhase !== 3) ||
+            (pinnedMaxPhase !== undefined && evPhase > pinnedMaxPhase)
+          ) {
+            return false;
+          }
+          const matchedCharge =
+            pinnedBossSpec !== undefined
+              ? pinnedBossSpec.phaseCharges[evPhase]
+              : floorBossSpecs.find((spec) => spec.phaseCharges[evPhase]?.ultimateId === ev['ultimateId'])
+                  ?.phaseCharges[evPhase];
+          if (
+            matchedCharge === undefined ||
+            matchedCharge.ultimateId !== ev['ultimateId'] ||
+            matchedCharge.element !== ev['element'] ||
+            (evTargetRow !== undefined && matchedCharge.targetRow !== evTargetRow)
+          ) {
+            return false;
+          }
+        } else if (evTargetRow !== undefined) {
+          const anyRowMatches =
+            pinnedBossSpec !== undefined
+              ? Object.values(pinnedBossSpec.phaseCharges).some(
+                  (c) =>
+                    c !== undefined &&
+                    c.ultimateId === ev['ultimateId'] &&
+                    c.targetRow === evTargetRow,
+                )
+              : floorBossSpecs.some((spec) =>
+                  Object.values(spec.phaseCharges).some(
+                    (c) =>
+                      c !== undefined &&
+                      c.ultimateId === ev['ultimateId'] &&
+                      c.targetRow === evTargetRow,
+                  ),
+                );
+          if (!anyRowMatches) {
+            return false;
+          }
+        }
+      }
       if (
         evType === 'boss_charge_interrupted' &&
         (pinnedBossSpec !== undefined
@@ -6141,13 +6188,21 @@ function isValidSimEvent(value: unknown): boolean {
       );
     case 'boss_ultimate_unleashed':
       return (
-        hasExactRecordKeys(value, VALID_BOSS_ULTIMATE_UNLEASHED_EVENT_KEYS) &&
+        hasOnlyAllowedRecordKeys(value, VALID_BOSS_ULTIMATE_UNLEASHED_EVENT_KEYS) &&
         isValidNonEmptyId(value['bossUid']) &&
         isValidCompactBossId(value['ultimateId']) &&
         typeof value['element'] === 'string' &&
         VALID_ELEMENTS.has(value['element']) &&
         isBoundedNonNegInt(value['totalDamage'], MAX_BOUNDED_UNIT_STAT) &&
-        isBoundedNonNegInt(value['targetsHit'], 3)
+        isBoundedNonNegInt(value['targetsHit'], 3) &&
+        (value['phase'] === undefined ||
+          value['phase'] === 1 ||
+          value['phase'] === 2 ||
+          value['phase'] === 3) &&
+        (value['targetRow'] === undefined ||
+          value['targetRow'] === 'front' ||
+          value['targetRow'] === 'back' ||
+          value['targetRow'] === 'all')
       );
     case 'boss_summoned':
       return (

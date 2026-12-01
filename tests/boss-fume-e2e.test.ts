@@ -254,28 +254,28 @@ describe('Floor 3 boss f3_fume (corrode_fume) E2E combat loop & R30/R32 save val
     expect(foundF5Fume).toBe(true);
   });
 
-  it('2. telegraphs 2-turn Phase 1 fume_blight (fire, targetRow: back, basePower: 46, remainingTurns: 2) at Turn 1 EOT with matching enemyIntent', () => {
-    // Active seal_stele casts seal_bulwark (index 1) -> boss untouched (18 shield) -> Turn 1 EOT starts fume_blight.
+  it('2. telegraphs 2-turn Phase 1 fume_blight (fire, targetRow: back, basePower: 80, remainingTurns: 2) at Turn 1 EOT with matching enemyIntent', () => {
+    // Active seal_stele casts seal_bulwark (index 1) -> boss untouched (18 shield) -> Turn 1 EOT starts fume_blight (+12 -> 30 shield).
     const turn2 = step(fumeBundle.state, { type: 'use_skill', skillIndex: 1 }, CONTENT_PACK);
     expect(turn2.phase).toBe('battle');
     expect(turn2.battle?.turn).toBe(2);
 
     const boss = turn2.battle!.enemies[0]!;
     expect(boss.element).toBe('fire');
-    expect(boss.shield).toBe(18);
+    expect(boss.shield).toBe(30);
     expect(turn2.battle?.bossState?.charge).toEqual({
       ultimateId: 'fume_blight',
       element: 'fire',
       targetRow: 'back',
-      basePower: 46,
+      basePower: 80,
       pierceShield: false,
       remainingTurns: 2,
       totalTurns: 2,
       interruptKinds: ['clear_adds', 'min_weakness', 'charge_lock'],
       interruptMinWeakness: 2,
-      backlashDamageBp: 800,
+      backlashDamageBp: 1200,
       backlashWeakness: 2,
-      backlashVulnerable: 1,
+      backlashVulnerable: 2,
       applyCorrode: 2,
       applyVulnerable: 2,
     });
@@ -285,7 +285,7 @@ describe('Floor 3 boss f3_fume (corrode_fume) E2E combat loop & R30/R32 save val
       ultimateId: 'fume_blight',
       element: 'fire',
       remainingTurns: 2,
-      shieldGained: 0,
+      shieldGained: 12,
       interruptKinds: ['clear_adds', 'min_weakness', 'charge_lock'],
     });
     // Channeling turn (remainingTurns: 2) reports targetRow: 'back' with estimatedDamage: 0.
@@ -335,13 +335,13 @@ describe('Floor 3 boss f3_fume (corrode_fume) E2E combat loop & R30/R32 save val
       bossUid,
       ultimateId: 'fume_blight',
       reason: 'clear_adds',
-      selfDamage: 4, // floor(58 * 800 / 10000)
+      selfDamage: 6, // floor(58 * 1200 / 10000)
       weaknessApplied: 2,
-      vulnerableApplied: 1,
+      vulnerableApplied: 2,
     });
     expect(byClearAdds.lastEvents.some((ev) => ev.type === 'boss_ultimate_unleashed')).toBe(false);
     expect(byClearAdds.battle!.enemies[0]!.weakness).toBe(2);
-    expect(getStatusStacks(byClearAdds.battle!.enemies[0]!, 'vulnerable')).toBe(1);
+    expect(getStatusStacks(byClearAdds.battle!.enemies[0]!, 'vulnerable')).toBe(2);
 
     // 3B. Action-scoped clear_adds + shield_break + counter_element:
     //     When corrode_thorn was ALREADY dead before the turn started, switching OR breaking boss's shield with Water echo_ripple must NOT free-interrupt!
@@ -383,9 +383,9 @@ describe('Floor 3 boss f3_fume (corrode_fume) E2E combat loop & R30/R32 save val
       bossUid,
       ultimateId: 'fume_blight',
       reason: 'min_weakness',
-      selfDamage: 4,
+      selfDamage: 6,
       weaknessApplied: 2,
-      vulnerableApplied: 1,
+      vulnerableApplied: 2,
     });
     expect(byWeakness.lastEvents.some((ev) => ev.type === 'boss_ultimate_unleashed')).toBe(false);
 
@@ -427,9 +427,9 @@ describe('Floor 3 boss f3_fume (corrode_fume) E2E combat loop & R30/R32 save val
       bossUid,
       ultimateId: 'fume_blight',
       reason: 'charge_lock',
-      selfDamage: 4,
+      selfDamage: 6,
       weaknessApplied: 2,
-      vulnerableApplied: 1,
+      vulnerableApplied: 2,
     });
     expect(byChargeLock.lastEvents.some((ev) => ev.type === 'boss_ultimate_unleashed')).toBe(false);
   });
@@ -564,7 +564,7 @@ describe('Floor 3 boss f3_fume (corrode_fume) E2E combat loop & R30/R32 save val
     const p2Boss = p2State.battle!.enemies[0]!;
     expect(p2Boss.hp).toBe(29);
     expect(p2Boss.element).toBe('fire');
-    expect(p2Boss.shield).toBe(22);
+    expect(p2Boss.shield).toBe(58);
     expect(p2Boss.spd).toBe(17);
     expect(p2Boss.weakness).toBe(1);
     expect(getStatusStacks(p2Boss, 'corrode')).toBe(0);
@@ -582,7 +582,7 @@ describe('Floor 3 boss f3_fume (corrode_fume) E2E combat loop & R30/R32 save val
       archetypeId: 'f3_fume',
       fromPhase: 1,
       toPhase: 2,
-      shieldGained: 22,
+      shieldGained: 58,
       spdDelta: 1,
     });
     expect(p2State.lastEvents).toContainEqual(
@@ -598,20 +598,20 @@ describe('Floor 3 boss f3_fume (corrode_fume) E2E combat loop & R30/R32 save val
     expect(p2State.lastEvents.some((ev) => ev.type === 'boss_element_shifted')).toBe(false);
     expect(p2State.lastEvents.some((ev) => ev.type === 'unit_fainted' && ev.uid === boss0.uid)).toBe(false);
 
-    // Carried charge escalated to Phase 2 targetRow: 'all', basePower: 44 and ticked remainingTurns 2 -> 1 at Turn 2 EOT!
+    // Carried charge escalated to Phase 2 targetRow: 'all', basePower: 96 and ticked remainingTurns 2 -> 1 at Turn 2 EOT!
     expect(p2State.battle!.bossState?.charge).toEqual({
       ultimateId: 'fume_blight',
       element: 'fire',
       targetRow: 'all',
-      basePower: 44,
+      basePower: 96,
       pierceShield: false,
       remainingTurns: 1,
       totalTurns: 2,
       interruptKinds: ['clear_adds', 'min_weakness', 'charge_lock'],
       interruptMinWeakness: 2,
-      backlashDamageBp: 800,
+      backlashDamageBp: 1400,
       backlashWeakness: 2,
-      backlashVulnerable: 1,
+      backlashVulnerable: 2,
       applyCorrode: 2,
       applyVulnerable: 2,
     });
@@ -636,9 +636,9 @@ describe('Floor 3 boss f3_fume (corrode_fume) E2E combat loop & R30/R32 save val
       bossUid: boss0.uid,
       ultimateId: 'fume_blight',
       reason: 'clear_adds',
-      selfDamage: 4,
+      selfDamage: 8,
       weaknessApplied: 2,
-      vulnerableApplied: 1,
+      vulnerableApplied: 2,
     });
     expect(killSummon.lastEvents.some((ev) => ev.type === 'boss_ultimate_unleashed')).toBe(false);
 
@@ -691,7 +691,7 @@ describe('Floor 3 boss f3_fume (corrode_fume) E2E combat loop & R30/R32 save val
       ultimateId: 'fume_blight',
       element: 'fire',
       targetRow: 'all',
-      basePower: 44,
+      basePower: 96,
       remainingTurns: 2,
     });
   });
@@ -1044,27 +1044,27 @@ describe('Floor 3 boss f3_fume (corrode_fume) E2E combat loop & R30/R32 save val
         },
       },
       {
-        label: '5. wrong Phase 1 basePower: 44 (must be 46)',
+        label: '5. wrong Phase 1 basePower: 96 (must be 80)',
         state: {
           ...p1Charging,
           battle: {
             ...p1Charging.battle!,
             bossState: {
               ...p1Charging.battle!.bossState!,
-              charge: { ...p1Charging.battle!.bossState!.charge!, basePower: 44 },
+              charge: { ...p1Charging.battle!.bossState!.charge!, basePower: 96 },
             },
           },
         },
       },
       {
-        label: '6. wrong Phase 2 basePower: 46 (must be 44)',
+        label: '6. wrong Phase 2 basePower: 80 (must be 96)',
         state: {
           ...p2Summoned,
           battle: {
             ...p2Summoned.battle!,
             bossState: {
               ...p2Summoned.battle!.bossState!,
-              charge: { ...p2Summoned.battle!.bossState!.charge!, basePower: 46 },
+              charge: { ...p2Summoned.battle!.bossState!.charge!, basePower: 80 },
             },
           },
         },
