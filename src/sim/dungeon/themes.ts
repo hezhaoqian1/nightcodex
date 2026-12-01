@@ -539,6 +539,13 @@ function collectStaticPoiIndices(floor: DungeonFloor): ReadonlySet<number> {
       }
     }
   }
+  if (Array.isArray(floor.secretRooms)) {
+    for (const secretRoom of floor.secretRooms) {
+      if (isNonArrayObject(secretRoom)) {
+        addStaticPoiIndex(occupied, width, height, secretRoom.pos);
+      }
+    }
+  }
 
   return occupied;
 }
@@ -1352,11 +1359,110 @@ function markProtectedPoint(
   protectedMask: Uint8Array,
   width: number,
   height: number,
-  point: Point,
+  point: Point | undefined,
 ): void {
-  if (isPointInBounds(width, height, point)) {
+  if (point !== undefined && isPointInBounds(width, height, point)) {
     protectedMask[point.y * width + point.x] = 1;
   }
+}
+
+interface MaskNeighborGroup {
+  readonly mask: Uint8Array;
+  readonly group: readonly number[];
+}
+
+function hasOtherActiveTile(
+  activeMask: Uint8Array,
+  indices: readonly number[],
+  excludeIdx: number,
+): boolean {
+  for (let i = 0; i < indices.length; i++) {
+    const idx = indices[i];
+    if (idx !== undefined && idx !== excludeIdx && activeMask[idx] === 1) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function partitionIndicesByMaskComponent(
+  width: number,
+  height: number,
+  activeMask: Uint8Array,
+  indices: readonly number[],
+  visitedStamp: Int32Array,
+  stampState: { value: number },
+): number[][] {
+  const groups: number[][] = [];
+  const assigned = new Uint8Array(indices.length);
+
+  for (let i = 0; i < indices.length; i++) {
+    if (assigned[i] === 1) {
+      continue;
+    }
+    const startIdx = indices[i];
+    if (startIdx === undefined || activeMask[startIdx] !== 1) {
+      assigned[i] = 1;
+      continue;
+    }
+    assigned[i] = 1;
+    const group: number[] = [startIdx];
+
+    let remainingTargets = 0;
+    for (let j = i + 1; j < indices.length; j++) {
+      const targetIdx = indices[j];
+      if (
+        assigned[j] === 0 &&
+        targetIdx !== undefined &&
+        activeMask[targetIdx] === 1
+      ) {
+        remainingTargets++;
+      }
+    }
+    if (remainingTargets === 0) {
+      groups.push(group);
+      continue;
+    }
+
+    stampState.value += 1;
+    const curStamp = stampState.value;
+    visitedStamp[startIdx] = curStamp;
+    const queue: number[] = [startIdx];
+    let head = 0;
+
+    while (head < queue.length && remainingTargets > 0) {
+      const cur = queue[head++];
+      if (cur === undefined) {
+        break;
+      }
+      const cx = cur % width;
+      const cy = (cur - cx) / width;
+      for (const [dx, dy] of CARDINAL_DIRS) {
+        const nx = cx + dx;
+        const ny = cy + dy;
+        if (nx < 0 || nx >= width || ny < 0 || ny >= height) {
+          continue;
+        }
+        const nxt = ny * width + nx;
+        if (activeMask[nxt] !== 1 || visitedStamp[nxt] === curStamp) {
+          continue;
+        }
+        visitedStamp[nxt] = curStamp;
+        for (let j = i + 1; j < indices.length; j++) {
+          if (assigned[j] === 0 && indices[j] === nxt) {
+            assigned[j] = 1;
+            group.push(nxt);
+            remainingTargets--;
+          }
+        }
+        queue.push(nxt);
+      }
+    }
+
+    groups.push(group);
+  }
+
+  return groups;
 }
 
 const MAX_CORRIDOR_FLOOD_RUN = 2;
@@ -1754,7 +1860,10 @@ function findSpawnRoomProtectedTile(
  *   1. Walls and stairs tiles, valid `spawn` room centers (falling back to
  *      `playerPos` only when no valid `spawn` room exists), `stairsPos`, every
  *      unresolved `'idle'` `encounter`, and every `shrine`, `sanctuary`, `vault`,
- *      `altar`, `eliteTrial`, and active (untriggered, undisarmed) `trap` tile.
+ *      `altar`, `eliteTrial`, active (untriggered, undisarmed) `trap` tile, and
+ *      every `secretRoom` (`pos`, `crackedWallPos`, all `chamberTiles`, plus a dry
+ *      main-side threshold neighbor for unrevealed cracked walls so mid-run reveal
+ *      never encounters a flooded cut-vertex).
  *   2. Dry-tile graph connectivity (`G \ floodedTiles`), dry+trap-free connectivity
  *      (`G \ (activeTraps ∪ floodedTiles)`), and — when `'elite'` rooms exist —
  *      non-elite dry (`G \ (eliteRooms ∪ floodedTiles)`) and non-elite safe
@@ -1867,6 +1976,20 @@ export function buildCorrodeTideMask(floor: DungeonFloor): readonly boolean[] {
     for (const trap of floor.traps) {
       if (isNonArrayObject(trap) && !trap.triggered && !trap.disarmed) {
         markProtectedPoint(protectedMask, width, height, trap.pos);
+      }
+    }
+  }
+  if (Array.isArray(floor.secretRooms)) {
+    for (const secretRoom of floor.secretRooms) {
+      if (!isNonArrayObject(secretRoom)) {
+        continue;
+      }
+      markProtectedPoint(protectedMask, width, height, secretRoom.pos);
+      markProtectedPoint(protectedMask, width, height, secretRoom.crackedWallPos);
+      if (Array.isArray(secretRoom.chamberTiles)) {
+        for (const tilePos of secretRoom.chamberTiles) {
+          markProtectedPoint(protectedMask, width, height, tilePos);
+        }
       }
     }
   }
@@ -1986,6 +2109,156 @@ export function buildCorrodeTideMask(floor: DungeonFloor): readonly boolean[] {
     }
   }
 
+  // For each unrevealed secret room whose cracked wall separates its chamber from
+  // main-dungeon walkable tiles, preserve at least one dry main-side threshold neighbor
+  // per connected component across every active connectivity mask (`dry`, `walkableDry`,
+  // `nonEliteDry`, `nonEliteWalkableDry`, `singleElite*`) so mid-run `revealSecretRoom`
+  // never encounters a flooded cut-vertex or loses a trap-free / non-elite bypass.
+  const doorwayNeighborGroups: MaskNeighborGroup[] = [];
+  let unrevealedDoorwayNeighborMask: Uint8Array | null = null;
+  if (Array.isArray(floor.secretRooms) && floor.secretRooms.length > 0) {
+    const connectivityMasks: Uint8Array[] = [dry];
+    if (walkableDry !== null) {
+      connectivityMasks.push(walkableDry);
+    }
+    if (nonEliteDry !== null) {
+      connectivityMasks.push(nonEliteDry);
+    }
+    if (nonEliteWalkableDry !== null) {
+      connectivityMasks.push(nonEliteWalkableDry);
+    }
+    for (const singleMask of singleEliteDryMasks) {
+      connectivityMasks.push(singleMask);
+    }
+    for (const singleMask of singleEliteWalkableDryMasks) {
+      connectivityMasks.push(singleMask);
+    }
+
+    const allSecretTileIndices = new Set<number>();
+    for (const secretRoom of floor.secretRooms) {
+      if (!isNonArrayObject(secretRoom)) {
+        continue;
+      }
+      if (isPointInBounds(width, height, secretRoom.pos)) {
+        allSecretTileIndices.add(
+          (secretRoom.pos.y + 0) * width + (secretRoom.pos.x + 0),
+        );
+      }
+      if (isPointInBounds(width, height, secretRoom.crackedWallPos)) {
+        allSecretTileIndices.add(
+          (secretRoom.crackedWallPos.y + 0) * width +
+            (secretRoom.crackedWallPos.x + 0),
+        );
+      }
+      if (Array.isArray(secretRoom.chamberTiles)) {
+        for (const tilePos of secretRoom.chamberTiles) {
+          if (isPointInBounds(width, height, tilePos)) {
+            allSecretTileIndices.add((tilePos.y + 0) * width + (tilePos.x + 0));
+          }
+        }
+      }
+    }
+
+    let doorwayVisitedStamp: Int32Array | null = null;
+    const doorwayStampState = { value: 0 };
+
+    for (const secretRoom of floor.secretRooms) {
+      if (
+        !isNonArrayObject(secretRoom) ||
+        !isPointInBounds(width, height, secretRoom.crackedWallPos)
+      ) {
+        continue;
+      }
+      const cwX = secretRoom.crackedWallPos.x + 0;
+      const cwY = secretRoom.crackedWallPos.y + 0;
+      const cwIdx = cwY * width + cwX;
+      if (!isWallOrMissingTile(floor.tiles[cwIdx])) {
+        continue;
+      }
+
+      const ownChamberIndices = new Set<number>();
+      if (isPointInBounds(width, height, secretRoom.pos)) {
+        ownChamberIndices.add(
+          (secretRoom.pos.y + 0) * width + (secretRoom.pos.x + 0),
+        );
+      }
+      if (Array.isArray(secretRoom.chamberTiles)) {
+        for (const tilePos of secretRoom.chamberTiles) {
+          if (isPointInBounds(width, height, tilePos)) {
+            ownChamberIndices.add((tilePos.y + 0) * width + (tilePos.x + 0));
+          }
+        }
+      }
+
+      let hasChamberNeighbor = false;
+      const mainNeighbors: number[] = [];
+      for (const [dx, dy] of CARDINAL_DIRS) {
+        const nx = cwX + dx;
+        const ny = cwY + dy;
+        if (nx < 0 || nx >= width || ny < 0 || ny >= height) {
+          continue;
+        }
+        const nIdx = ny * width + nx;
+        if (isWallOrMissingTile(floor.tiles[nIdx])) {
+          continue;
+        }
+        if (ownChamberIndices.has(nIdx)) {
+          hasChamberNeighbor = true;
+        } else if (!allSecretTileIndices.has(nIdx)) {
+          mainNeighbors.push(nIdx);
+        }
+      }
+
+      if (!hasChamberNeighbor || mainNeighbors.length === 0) {
+        continue;
+      }
+
+      if (mainNeighbors.length === 1) {
+        const soleIdx = mainNeighbors[0];
+        if (soleIdx !== undefined) {
+          for (const activeMask of connectivityMasks) {
+            if (activeMask[soleIdx] === 1) {
+              protectedMask[soleIdx] = 1;
+              break;
+            }
+          }
+        }
+        continue;
+      }
+
+      if (doorwayVisitedStamp === null) {
+        doorwayVisitedStamp = new Int32Array(total);
+      }
+
+      for (const activeMask of connectivityMasks) {
+        const groups = partitionIndicesByMaskComponent(
+          width,
+          height,
+          activeMask,
+          mainNeighbors,
+          doorwayVisitedStamp,
+          doorwayStampState,
+        );
+        for (const group of groups) {
+          if (group.length === 1) {
+            const soleIdx = group[0];
+            if (soleIdx !== undefined) {
+              protectedMask[soleIdx] = 1;
+            }
+          } else if (group.length >= 2) {
+            doorwayNeighborGroups.push({ mask: activeMask, group });
+            if (unrevealedDoorwayNeighborMask === null) {
+              unrevealedDoorwayNeighborMask = new Uint8Array(total);
+            }
+            for (const nIdx of group) {
+              unrevealedDoorwayNeighborMask[nIdx] = 1;
+            }
+          }
+        }
+      }
+    }
+  }
+
   // Protect a dry+trap-free anchor inside each valid `spawn` room (falling back to
   // `playerPos` only when no `spawn` room contains a dry+trap-free tile).
   let hasValidSpawnRoom = false;
@@ -2050,6 +2323,20 @@ export function buildCorrodeTideMask(floor: DungeonFloor): readonly boolean[] {
     const r = roomIndexByTile[idx] ?? -1;
     if (r !== -1 && (roomDryCount[r] ?? 0) <= (roomMinDry[r] ?? 0)) {
       return false;
+    }
+    if (
+      unrevealedDoorwayNeighborMask !== null &&
+      unrevealedDoorwayNeighborMask[idx] === 1
+    ) {
+      for (const constraint of doorwayNeighborGroups) {
+        if (
+          constraint.mask[idx] === 1 &&
+          constraint.group.includes(idx) &&
+          !hasOtherActiveTile(constraint.mask, constraint.group, idx)
+        ) {
+          return false;
+        }
+      }
     }
     const isCorridorTile = floor.tiles[idx] === 'corridor';
     if (isCorridorTile) {
