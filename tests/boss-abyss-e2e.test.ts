@@ -273,6 +273,7 @@ describe('Floor 3 boss f3_abyss E2E combat loop & save validation', () => {
       selfDamage: 7, // floor(59 * 1200 / 10000)
       weaknessApplied: 2,
       vulnerableApplied: 2,
+      phase: 1,
     });
     expect(turn4.lastEvents.some((ev) => ev.type === 'boss_ultimate_unleashed')).toBe(false);
     // Boss must not execute an active skill or ultimate on its interrupted release turn (only on_turn_end passive corrode_seep may tick).
@@ -418,6 +419,7 @@ describe('Floor 3 boss f3_abyss E2E combat loop & save validation', () => {
       selfDamage: 0,
       weaknessApplied: 2,
       vulnerableApplied: 2,
+      phase: 1,
     });
     expect(phase2State.lastEvents).toContainEqual({
       type: 'boss_phase_changed',
@@ -623,7 +625,7 @@ describe('Floor 3 boss f3_abyss E2E combat loop & save validation', () => {
     const add0 = start.battle!.enemies[1]!;
     expect(add0.hp).toBeGreaterThan(0);
 
-    // Prepare Turn 1 state where corrode_abyss meets min_weakness (3) with 95% pact chance and living corrode_rust add.
+    // Prepare Phase 2 state where corrode_abyss meets min_weakness (3) with 95% pact chance and living corrode_rust add.
     let afterPact: RunState | null = null;
     for (let lane = 1; lane <= 32; lane += 1) {
       const pactReady: RunState = {
@@ -632,8 +634,9 @@ describe('Floor 3 boss f3_abyss E2E combat loop & save validation', () => {
         floorHostility: 0,
         battle: {
           ...start.battle!,
+          bossState: { ...start.battle!.bossState!, phase: 2, charge: null },
           enemies: [
-            { ...boss0, weakness: 5, hostility: 0, shield: 0 },
+            { ...boss0, hp: Math.floor(boss0.maxHp / 2), weakness: 5, hostility: 0, shield: 0 },
             { ...add0, hp: 10, shield: 0 },
           ],
         },
@@ -1549,8 +1552,9 @@ describe('Floor 3 boss f3_abyss E2E combat loop & save validation', () => {
           floorHostility: 0,
           battle: {
             ...abyssSeedBundle.state.battle!,
+            bossState: { ...abyssSeedBundle.state.battle!.bossState!, phase: 2, charge: null },
             enemies: [
-              { ...startBoss, weakness: 5, hostility: 0, shield: 0 },
+              { ...startBoss, hp: Math.floor(startBoss.maxHp / 2), weakness: 5, hostility: 0, shield: 0 },
               { ...startAdd, hp: 10, shield: 0 },
             ],
           },

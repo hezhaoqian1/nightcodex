@@ -4,7 +4,7 @@ import {
   clampBossHpToNextThreshold, getBossHpFloor,
   clearBossChargeIfDefeated,
   evaluateBossChargeInterrupt,
-  isBossReleasingUltimateThisTurn,
+  isBossPhaseLockedForPact, isBossReleasingUltimateThisTurn,
   resolveBossUltimateExecution,
 } from '../boss';
 import { applyPatrolLanternVisibility, computeFloorVisionRadius, markEliteTrialResolved, markEncounterResolved, updateFloorVisibility } from '../dungeon';
@@ -1731,7 +1731,7 @@ export function computePactFactors(
   enemyAdvantageHits = 0,
   pactBonusBp = 0,
   brokenEnemyUids?: readonly string[],
-  enemyAdvantageHitsByUid?: Readonly<Record<string, number>>,
+  enemyAdvantageHitsByUid?: Readonly<Record<string, number>>, bossPhaseLockedForPact = false,
 ): PactFactors {
   let sameClanCount = 0;
   if (targetEnemy !== null) {
@@ -1768,7 +1768,7 @@ export function computePactFactors(
       : isBoss
         ? { kind: 'shield_broken' }
         : null;
-  const conditionMet = evaluateBondCondition(
+  const conditionMet = !bossPhaseLockedForPact && evaluateBondCondition(
     bondCondition,
     targetEnemy,
     enemyShieldBroken,
@@ -2765,7 +2765,7 @@ function resolveSpeedOrderedBattleTurn(
         preserveLegacyAdvantageFallback
           ? undefined
           : serializeEnemyAdvantageHitsByUid(enemyAdvantageHitsByUid),
-      );
+        isBossPhaseLockedForPact(bossState, target), );
       if (!factors.conditionMet) {
         events.push({ type: 'action_ignored', inputType: 'attempt_pact', reason: 'pact_condition_invalidated_mid_turn' });
         continue;
@@ -2962,7 +2962,7 @@ function resolveSpeedOrderedBattleTurn(
       newlyAppliedCooldowns.set(makeSkillCooldownKey(enemy.uid, spec.skillId), enemyCooldownTurns);
     }
     const enemyHasStructuredEffects = spec.effects !== undefined && spec.effects.length > 0;
-    const spentEnemyHp = enemyHpCost > 0 ? Math.max(1, enemy.hp - enemyHpCost) : enemy.hp;
+    const spentEnemyHp = enemyHpCost > 0 ? Math.max(1, bossState?.bossUid === enemy.uid && enemy.hp >= (getBossHpFloor(bossState, enemies)?.minHp ?? 1) ? (getBossHpFloor(bossState, enemies)?.minHp ?? 1) : 1, enemy.hp - enemyHpCost) : enemy.hp;
     const actualEnemyRecoil = enemy.hp - spentEnemyHp;
     if (actualEnemyRecoil > 0) {
       events.push({
@@ -3818,7 +3818,7 @@ function resolveSpeedOrderedBattleTurn(
     enemyIntents: buildEnemyIntents(enemies, activePlayer, nextTurn, content, nextSkillCooldowns, nextLivingPartyCount, partyMembers, nextRelicProfile.defenseBp, bossState),
     enemyEnrageStacks, enemyShieldBroken, enemyAdvantageHits, skillCooldowns: nextSkillCooldowns,
     pactAttempts, pactTargetUid: primaryEnemy?.uid ?? null,
-    pactFactors: computePactFactors(primaryEnemy, nextParty, floorHostility, isBossTargetEnemy(battle.isBoss, enemies, primaryEnemy), enemyShieldBroken, livingEnemies.length, content, enemyAdvantageHits, nextRelicProfile.pactBonusBp + getEliteTrialPactBonusBp(battle), serializedBrokenEnemyUids, serializedAdvantageHitsByUid),
+    pactFactors: computePactFactors(primaryEnemy, nextParty, floorHostility, isBossTargetEnemy(battle.isBoss, enemies, primaryEnemy), enemyShieldBroken, livingEnemies.length, content, enemyAdvantageHits, nextRelicProfile.pactBonusBp + getEliteTrialPactBonusBp(battle), serializedBrokenEnemyUids, serializedAdvantageHitsByUid, isBossPhaseLockedForPact(bossState, primaryEnemy)),
     awaitingAction: 'player',
     ...(serializedOnceKeys !== undefined ? { triggeredOnceKeys: serializedOnceKeys } : {}),
     ...(serializedBrokenEnemyUids !== undefined ? { brokenEnemyUids: serializedBrokenEnemyUids } : {}),
@@ -4009,7 +4009,7 @@ export function handleAttemptPact(
     battle.enemyAdvantageHits,
     pactRelicProfile.pactBonusBp + getEliteTrialPactBonusBp(battle),
     battle.brokenEnemyUids,
-    battle.enemyAdvantageHitsByUid,
+    battle.enemyAdvantageHitsByUid, isBossPhaseLockedForPact(battle.bossState, target),
   );
   if (!factors.conditionMet) {
     return ignoreAction(state, nextTick, input, 'pact_condition_not_met');
@@ -4326,7 +4326,7 @@ export function handleBattleSwitch(
           enemyAdvantageHits,
           switchRelicProfile.pactBonusBp + getEliteTrialPactBonusBp(state.battle),
           serializedSwitchBrokenUids,
-          serializedSwitchAdvantageHits,
+          serializedSwitchAdvantageHits, isBossPhaseLockedForPact(bossState, primaryEnemy),
         ),
         ...(serializedSwitchOnceKeys !== undefined
           ? { triggeredOnceKeys: serializedSwitchOnceKeys }

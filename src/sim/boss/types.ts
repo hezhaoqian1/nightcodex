@@ -73,6 +73,7 @@ export type BossSimEvent =
       readonly selfDamage: number;
       readonly weaknessApplied: number;
       readonly vulnerableApplied: number;
+      readonly phase?: 1 | 2 | 3;
     }
   | {
       readonly type: 'boss_ultimate_unleashed';

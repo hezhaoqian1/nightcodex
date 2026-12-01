@@ -1369,22 +1369,26 @@ export function resolveBossBattleTacticalHint(
 
   const enemies = Array.isArray(state.battle.enemies) ? state.battle.enemies : [];
   const hasLivingEnemy = enemies.some(
-    (e) => e !== undefined && Number.isFinite(e.hp) && e.hp > 0,
+    (e) => e != null && Number.isFinite(e.hp) && e.hp > 0,
   );
   if (!hasLivingEnemy) {
     return null;
   }
 
   const members = Array.isArray(state.party?.members) ? state.party.members : [];
-  const activeMember = members[state.party.activeIndex];
-  if (members.length === 0 || activeMember === undefined) {
+  const activePartyIndex =
+    typeof state.party?.activeIndex === 'number' && Number.isInteger(state.party.activeIndex)
+      ? state.party.activeIndex
+      : -1;
+  const activeMember = activePartyIndex >= 0 ? members[activePartyIndex] : undefined;
+  if (members.length === 0 || activeMember == null) {
     return null;
   }
 
   const boss = enemies[0];
-  const bossAlive = boss !== undefined && Number.isFinite(boss.hp) && boss.hp > 0;
+  const bossAlive = boss != null && Number.isFinite(boss.hp) && boss.hp > 0;
   const bossShieldBroken = Array.isArray(state.battle.brokenEnemyUids)
-    ? boss !== undefined && state.battle.brokenEnemyUids.includes(boss.uid)
+    ? boss != null && state.battle.brokenEnemyUids.includes(boss.uid)
     : state.battle.enemyShieldBroken === true;
   const bossShield =
     bossAlive && Number.isFinite(boss.shield) && boss.shield > 0
@@ -1392,10 +1396,10 @@ export function resolveBossBattleTacticalHint(
       : 0;
 
   const bossSpecies =
-    boss !== undefined ? buildSpeciesLookup(content)?.get(boss.speciesId) : undefined;
+    boss != null ? buildSpeciesLookup(content)?.get(boss.speciesId) : undefined;
   const bossBondCondition =
     bossSpecies?.bondCondition ??
-    (boss !== undefined && state.battle.pactTargetUid === boss.uid
+    (boss != null && state.battle.pactTargetUid === boss.uid
       ? state.battle.pactFactors.bondCondition
       : null) ??
     { kind: 'shield_broken' as const };
@@ -1405,16 +1409,16 @@ export function resolveBossBattleTacticalHint(
   if (activeFainted) {
     const uncounteredLivingBenchIdx = members.findIndex(
       (m, idx) =>
-        idx !== state.party.activeIndex &&
-        m !== undefined &&
+        idx !== activePartyIndex &&
+        m != null &&
         Number.isFinite(m.hp) &&
         m.hp > 0 &&
         findCounteringLivingEnemyElement(state.battle, m.element) === null,
     );
     const firstLivingBenchIdx = members.findIndex(
       (m, idx) =>
-        idx !== state.party.activeIndex &&
-        m !== undefined &&
+        idx !== activePartyIndex &&
+        m != null &&
         Number.isFinite(m.hp) &&
         m.hp > 0,
     );
@@ -1447,17 +1451,17 @@ export function resolveBossBattleTacticalHint(
   }
 
   const bossView =
-    boss !== undefined
+    boss != null
       ? (snapshot.battle?.foes?.find((f) => f.instanceId === boss.uid) ?? snapshot.battle?.foes?.[0])
       : undefined;
   const bossName =
-    boss !== undefined ? resolveUnitDisplayName(boss, bossView, content, '镇庭首领') : '镇庭首领';
+    boss != null ? resolveUnitDisplayName(boss, bossView, content, '镇庭首领') : '镇庭首领';
   const bindingView = snapshot.battle?.binding ?? null;
 
   // Priority 0.5: Boss actively charging ultimate — interrupt takes highest tactical priority
   const bossCharge = state.battle.bossState?.charge ?? null;
   if (bossAlive && bossCharge !== null) {
-    const activeView = findPartyUnitView(snapshot, activeMember, state.party.activeIndex);
+    const activeView = findPartyUnitView(snapshot, activeMember, activePartyIndex);
     const skillById = buildSkillLookup(content);
     const targetingOtherFoe =
       bindingView !== null && bindingView.targetInstanceId !== boss.uid;
@@ -1475,7 +1479,7 @@ export function resolveBossBattleTacticalHint(
       bindingView !== null && bindingView.targetInstanceId !== boss.uid
         ? enemies.findIndex(
             (enemy) =>
-              enemy !== undefined &&
+              enemy != null &&
               enemy.uid === bindingView.targetInstanceId &&
               Number.isFinite(enemy.hp) &&
               enemy.hp > 0,
@@ -1486,14 +1490,14 @@ export function resolveBossBattleTacticalHint(
         ? targetedLivingAddIdx
         : enemies.findIndex(
             (enemy) =>
-              enemy !== undefined &&
+              enemy != null &&
               enemy.uid !== boss.uid &&
               Number.isFinite(enemy.hp) &&
               enemy.hp > 0,
           );
     const livingAddsCount = enemies.reduce(
       (count, enemy) =>
-        enemy !== undefined &&
+        enemy != null &&
         enemy.uid !== boss.uid &&
         Number.isFinite(enemy.hp) &&
         enemy.hp > 0
@@ -1503,11 +1507,11 @@ export function resolveBossBattleTacticalHint(
     );
     const livingAdd = livingAddIdx >= 0 ? enemies[livingAddIdx] : undefined;
     const livingAddView =
-      livingAdd !== undefined
+      livingAdd != null
         ? snapshot.battle?.foes?.find((f) => f.instanceId === livingAdd.uid)
         : undefined;
     const addName =
-      livingAdd !== undefined
+      livingAdd != null
         ? resolveUnitDisplayName(livingAdd, livingAddView, content, '护卫')
         : '护卫';
     const targetingAdd =
@@ -1526,7 +1530,7 @@ export function resolveBossBattleTacticalHint(
       return total;
     };
     const hasLivingBackFoe = (state.battle.enemies ?? []).some(
-      (enemy) => enemy.hp > 0 && enemy.row === 'back',
+      (enemy) => enemy != null && Number.isFinite(enemy.hp) && enemy.hp > 0 && enemy.row === 'back',
     );
     const skillCanPressBoss = (
       def: SkillDef,
@@ -1889,8 +1893,8 @@ export function resolveBossBattleTacticalHint(
     if (bossCharge.targetRow === 'back' && !(wantsShieldBreak && bossShield > 0)) {
       const snipeBenchIdx = members.findIndex(
         (m, idx) =>
-          idx !== state.party.activeIndex &&
-          m !== undefined &&
+          idx !== activePartyIndex &&
+          m != null &&
           Number.isFinite(m.hp) &&
           m.hp > 0,
       );
@@ -1940,22 +1944,27 @@ export function resolveBossBattleTacticalHint(
         }
       }
       if (wantsCounterElement) {
-        const benchCounterIdx = state.party.members.findIndex((member, idx) => {
-          if (idx === state.party.activeIndex || member.hp <= 0) return false;
+        const benchCounterIdx = members.findIndex((member, idx) => {
+          if (idx === activePartyIndex || member == null || !Number.isFinite(member.hp) || member.hp <= 0) {
+            return false;
+          }
           const unitView = snapshot.party[idx];
           if (unitView?.switchForecast?.lethalRisk === true) return false;
-          return member.skillIds.some((sid) => {
-            const def = skillById?.get(sid);
-            return (
-              def !== undefined &&
-              skillCanPressBoss(def, member, false, true) &&
-              isBenchSkillReadyNextTurn(def, member) &&
-              getWuXingAdvantageTarget(def.element) === boss.element
-            );
-          });
+          return (
+            Array.isArray(member.skillIds) &&
+            member.skillIds.some((sid: string) => {
+              const def = skillById?.get(sid);
+              return (
+                def !== undefined &&
+                skillCanPressBoss(def, member, false, true) &&
+                isBenchSkillReadyNextTurn(def, member) &&
+                getWuXingAdvantageTarget(def.element) === boss.element
+              );
+            })
+          );
         });
         if (benchCounterIdx >= 0) {
-          const benchCounter = state.party.members[benchCounterIdx]!;
+          const benchCounter = members[benchCounterIdx]!;
           const benchName = resolveUnitDisplayName(
             benchCounter,
             snapshot.party[benchCounterIdx],
@@ -1987,7 +1996,7 @@ export function resolveBossBattleTacticalHint(
   }
 
   const targetingBoss =
-    bindingView !== null && boss !== undefined && bindingView.targetInstanceId === boss.uid;
+    bindingView !== null && boss != null && bindingView.targetInstanceId === boss.uid;
   const rawBindingBondLabel =
     bindingView !== null &&
     targetingBoss &&
@@ -1999,7 +2008,7 @@ export function resolveBossBattleTacticalHint(
     rawBindingBondLabel.length > 0 &&
     rawBindingBondLabel !== '需先击破其护盾';
   const stateBossBondCondition =
-    boss !== undefined && state.battle.pactTargetUid === boss.uid
+    boss != null && state.battle.pactTargetUid === boss.uid
       ? state.battle.pactFactors.bondCondition
       : null;
   const offTargetRealNonShieldLabel =

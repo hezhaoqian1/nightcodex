@@ -214,18 +214,18 @@ describe('Floor 3 boss f3_kiln (ember_kiln) E2E combat loop & R30 save validatio
 
     const boss = turn2.battle!.enemies[0]!;
     expect(boss.element).toBe('earth');
-    expect(boss.shield).toBe(32); // refresh-capped 11 -> 32 (shieldGained: 21)
+    expect(boss.shield).toBe(16); // refresh-capped 11 -> 16 (shieldGained: 5)
     expect(turn2.battle?.bossState?.charge).toEqual({
       ultimateId: 'kiln_inferno',
       element: 'earth',
       targetRow: 'all',
-      basePower: 116,
+      basePower: 108,
       pierceShield: true,
       remainingTurns: 2,
       totalTurns: 2,
       interruptKinds: ['counter_element', 'min_weakness', 'charge_lock'],
       interruptMinWeakness: 2,
-      backlashDamageBp: 1200,
+      backlashDamageBp: 800,
       backlashWeakness: 2,
       backlashVulnerable: 2,
       applyVulnerable: 2,
@@ -237,7 +237,7 @@ describe('Floor 3 boss f3_kiln (ember_kiln) E2E combat loop & R30 save validatio
       ultimateId: 'kiln_inferno',
       element: 'earth',
       remainingTurns: 2,
-      shieldGained: 21,
+      shieldGained: 5,
       interruptKinds: ['counter_element', 'min_weakness', 'charge_lock'],
     });
     // Channeling turn (remainingTurns: 2) reports kiln_inferno with estimatedDamage: 0.
@@ -271,9 +271,10 @@ describe('Floor 3 boss f3_kiln (ember_kiln) E2E combat loop & R30 save validatio
       bossUid,
       ultimateId: 'kiln_inferno',
       reason: 'counter_element',
-      selfDamage: 8,
+      selfDamage: 5,
       weaknessApplied: 2,
       vulnerableApplied: 2,
+      phase: 1,
     });
     expect(byWood.lastEvents.some((ev) => ev.type === 'boss_ultimate_unleashed')).toBe(false);
     expect(byWood.battle!.enemies[0]!.weakness).toBe(2);
@@ -291,9 +292,10 @@ describe('Floor 3 boss f3_kiln (ember_kiln) E2E combat loop & R30 save validatio
       bossUid,
       ultimateId: 'kiln_inferno',
       reason: 'min_weakness',
-      selfDamage: 8,
+      selfDamage: 5,
       weaknessApplied: 2,
       vulnerableApplied: 2,
+      phase: 1,
     });
     expect(byWeakness.lastEvents.some((ev) => ev.type === 'boss_ultimate_unleashed')).toBe(false);
     expect(byWeakness.battle!.enemies[0]!.weakness).toBe(4);
@@ -323,9 +325,10 @@ describe('Floor 3 boss f3_kiln (ember_kiln) E2E combat loop & R30 save validatio
       bossUid,
       ultimateId: 'kiln_inferno',
       reason: 'charge_lock',
-      selfDamage: 8,
+      selfDamage: 5,
       weaknessApplied: 2,
       vulnerableApplied: 2,
+      phase: 1,
     });
     expect(byChargeLock.lastEvents.some((ev) => ev.type === 'boss_ultimate_unleashed')).toBe(false);
   });
@@ -429,7 +432,7 @@ describe('Floor 3 boss f3_kiln (ember_kiln) E2E combat loop & R30 save validatio
     expect(turn2.battle!.bossState?.charge).toMatchObject({
       ultimateId: 'kiln_inferno',
       element: 'earth',
-      basePower: 116,
+      basePower: 108,
       remainingTurns: 2,
     });
 
@@ -478,7 +481,7 @@ describe('Floor 3 boss f3_kiln (ember_kiln) E2E combat loop & R30 save validatio
     const p2Boss = p2State.battle!.enemies[0]!;
     expect(p2Boss.hp).toBe(35);
     expect(p2Boss.element).toBe('fire');
-    expect(p2Boss.shield).toBe(64);
+    expect(p2Boss.shield).toBe(22);
     expect(p2Boss.spd).toBe(9);
     expect(getStatusStacks(p2Boss, 'corrode')).toBe(0);
     expect(getStatusStacks(p2Boss, 'ember')).toBe(emberBefore + 2);
@@ -489,7 +492,7 @@ describe('Floor 3 boss f3_kiln (ember_kiln) E2E combat loop & R30 save validatio
       archetypeId: 'f3_kiln',
       fromPhase: 1,
       toPhase: 2,
-      shieldGained: 64,
+      shieldGained: 22,
       spdDelta: 1,
     });
     expect(p2State.lastEvents).toContainEqual({
@@ -504,18 +507,18 @@ describe('Floor 3 boss f3_kiln (ember_kiln) E2E combat loop & R30 save validatio
       false,
     );
 
-    // Carried charge upgraded seamlessly to Phase 2 Fire kiln_inferno (basePower 120) and ticked remainingTurns 2 -> 1 at Turn 2 EOT!
+    // Carried charge upgraded seamlessly to Phase 2 Fire kiln_inferno (basePower 236) and ticked remainingTurns 2 -> 1 at Turn 2 EOT!
     expect(p2State.battle!.bossState?.charge).toEqual({
       ultimateId: 'kiln_inferno',
       element: 'fire',
       targetRow: 'all',
-      basePower: 120,
+      basePower: 236,
       pierceShield: true,
       remainingTurns: 1,
       totalTurns: 2,
       interruptKinds: ['counter_element', 'min_weakness', 'charge_lock'],
       interruptMinWeakness: 2,
-      backlashDamageBp: 1400,
+      backlashDamageBp: 800,
       backlashWeakness: 2,
       backlashVulnerable: 2,
       applyVulnerable: 2,
@@ -575,9 +578,10 @@ describe('Floor 3 boss f3_kiln (ember_kiln) E2E combat loop & R30 save validatio
       bossUid: boss0.uid,
       ultimateId: 'kiln_inferno',
       reason: 'counter_element',
-      selfDamage: 9,
+      selfDamage: 5,
       weaknessApplied: 2,
       vulnerableApplied: 2,
+      phase: 2,
     });
     expect(afterWaterP2.lastEvents.some((ev) => ev.type === 'boss_ultimate_unleashed')).toBe(false);
   });

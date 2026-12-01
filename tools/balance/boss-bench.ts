@@ -216,7 +216,7 @@ function decideBattleAction(state: RunState, profile: BenchProfileId, lastSwitch
         if (isIgnored(preview)) return;
         let score = scorePreview(state, preview, 'counter') - 20;
         if (lowActive && m.hp * 2 >= Math.max(1, m.maxHp)) score += 160;
-        if (charging !== null && charging.remainingTurns >= 2 && canInterruptNextTurn(preview)) score += 1200;
+        if (charging !== null && charging.remainingTurns >= 2 && canInterruptNextTurn(preview)) score += 1500;
         if (score > bestScore) { bestScore = score; bestInput = sw; }
       });
     }

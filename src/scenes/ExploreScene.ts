@@ -7552,6 +7552,7 @@ export class ExploreScene extends Phaser.Scene {
                 prevBattleView?.bossStage?.archetypeId ??
                 'f3_abyss';
               const phase =
+                ev.phase ??
                 prevBattleView?.bossStage?.phase ??
                 (phaseChangedEv?.type === 'boss_phase_changed'
                   ? phaseChangedEv.fromPhase

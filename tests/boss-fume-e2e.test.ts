@@ -338,6 +338,7 @@ describe('Floor 3 boss f3_fume (corrode_fume) E2E combat loop & R30/R32 save val
       selfDamage: 6, // floor(58 * 1200 / 10000)
       weaknessApplied: 2,
       vulnerableApplied: 2,
+      phase: 1,
     });
     expect(byClearAdds.lastEvents.some((ev) => ev.type === 'boss_ultimate_unleashed')).toBe(false);
     expect(byClearAdds.battle!.enemies[0]!.weakness).toBe(2);
@@ -386,6 +387,7 @@ describe('Floor 3 boss f3_fume (corrode_fume) E2E combat loop & R30/R32 save val
       selfDamage: 6,
       weaknessApplied: 2,
       vulnerableApplied: 2,
+      phase: 1,
     });
     expect(byWeakness.lastEvents.some((ev) => ev.type === 'boss_ultimate_unleashed')).toBe(false);
 
@@ -430,6 +432,7 @@ describe('Floor 3 boss f3_fume (corrode_fume) E2E combat loop & R30/R32 save val
       selfDamage: 6,
       weaknessApplied: 2,
       vulnerableApplied: 2,
+      phase: 1,
     });
     expect(byChargeLock.lastEvents.some((ev) => ev.type === 'boss_ultimate_unleashed')).toBe(false);
   });
@@ -598,12 +601,12 @@ describe('Floor 3 boss f3_fume (corrode_fume) E2E combat loop & R30/R32 save val
     expect(p2State.lastEvents.some((ev) => ev.type === 'boss_element_shifted')).toBe(false);
     expect(p2State.lastEvents.some((ev) => ev.type === 'unit_fainted' && ev.uid === boss0.uid)).toBe(false);
 
-    // Carried charge escalated to Phase 2 targetRow: 'all', basePower: 96 and ticked remainingTurns 2 -> 1 at Turn 2 EOT!
+    // Carried charge escalated to Phase 2 targetRow: 'all', basePower: 164 and ticked remainingTurns 2 -> 1 at Turn 2 EOT!
     expect(p2State.battle!.bossState?.charge).toEqual({
       ultimateId: 'fume_blight',
       element: 'fire',
       targetRow: 'all',
-      basePower: 96,
+      basePower: 164,
       pierceShield: false,
       remainingTurns: 1,
       totalTurns: 2,
@@ -639,6 +642,7 @@ describe('Floor 3 boss f3_fume (corrode_fume) E2E combat loop & R30/R32 save val
       selfDamage: 8,
       weaknessApplied: 2,
       vulnerableApplied: 2,
+      phase: 2,
     });
     expect(killSummon.lastEvents.some((ev) => ev.type === 'boss_ultimate_unleashed')).toBe(false);
 
@@ -691,7 +695,7 @@ describe('Floor 3 boss f3_fume (corrode_fume) E2E combat loop & R30/R32 save val
       ultimateId: 'fume_blight',
       element: 'fire',
       targetRow: 'all',
-      basePower: 96,
+      basePower: 164,
       remainingTurns: 2,
     });
   });
@@ -799,57 +803,28 @@ describe('Floor 3 boss f3_fume (corrode_fume) E2E combat loop & R30/R32 save val
     const twoUnitBundle = findFloor3BossBattle((sp) => sp === 'corrode_fume', {
       starterParty: [{ speciesId: 'seal_stele' }, { speciesId: 'corrode_moss' }],
     });
-    let p1PactedMid: RunState | null = null;
-    for (let lane = 1; lane <= 32; lane += 1) {
-      const candidate = step(
-        {
-          ...twoUnitBundle.state,
-          rngState: [lane, lane * 3 + 1, lane * 7 + 2, lane * 11 + 3],
-          floorHostility: 0,
-          battle: {
-            ...twoUnitBundle.state.battle!,
-            enemies: twoUnitBundle.state.battle!.enemies.map((e, idx) =>
-              idx === 0
-                ? { ...e, weakness: 5, hostility: 0, shield: 0 }
-                : { ...e, hp: 10, shield: 0 },
-            ),
-          },
-        },
-        { type: 'attempt_pact', targetIndex: 0 },
-        CONTENT_PACK,
-      );
-      if (
-        candidate.phase === 'battle' &&
-        candidate.battle?.bossState?.phase === 1 &&
-        candidate.battle?.bossState?.bossPacted === true &&
-        candidate.party.members.length === 3
-      ) {
-        p1PactedMid = candidate;
-        break;
-      }
-    }
-    expect(p1PactedMid).not.toBeNull();
-    expect(p1PactedMid!.party.members[2]!.speciesId).toBe('corrode_fume');
-    const p1PactedVictory = step(
+    // Phase 1 boss pact is locked (multi-phase bosses must reach final phase before pacting!).
+    const p1Rejected = step(
       {
-        ...p1PactedMid!,
-        party: {
-          ...p1PactedMid!.party,
-          members: p1PactedMid!.party.members.map((m, idx) => (idx === 0 ? { ...m, atk: 120 } : m)),
+        ...twoUnitBundle.state,
+        floorHostility: 0,
+        battle: {
+          ...twoUnitBundle.state.battle!,
+          enemies: twoUnitBundle.state.battle!.enemies.map((e, idx) =>
+            idx === 0
+              ? { ...e, weakness: 5, hostility: 0, shield: 0 }
+              : { ...e, hp: 10, shield: 0 },
+          ),
         },
       },
-      { type: 'use_skill', skillIndex: 0, targetIndex: 1 },
+      { type: 'attempt_pact', targetIndex: 0 },
       CONTENT_PACK,
     );
-    expect(p1PactedVictory.phase).toBe('explore');
-    expect(p1PactedVictory.lastEvents).toContainEqual(
-      expect.objectContaining({
-        type: 'boss_defeated',
-        archetypeId: 'f3_fume',
-        finalPhase: 1,
-        outcome: 'pacted',
-      }),
-    );
+    expect(
+      p1Rejected.lastEvents.some(
+        (ev) => ev.type === 'action_ignored' && ev.inputType === 'attempt_pact' && ev.reason === 'pact_condition_not_met',
+      ),
+    ).toBe(true);
 
     // Phase 2 pact recruitment also round-trips cleanly!
     let p2PactedMid: RunState | null = null;
@@ -882,11 +857,31 @@ describe('Floor 3 boss f3_fume (corrode_fume) E2E combat loop & R30/R32 save val
       }
     }
     expect(p2PactedMid).not.toBeNull();
+    expect(p2PactedMid!.party.members[2]!.speciesId).toBe('corrode_fume');
+    const p2PactedVictory = step(
+      {
+        ...p2PactedMid!,
+        party: {
+          ...p2PactedMid!.party,
+          members: p2PactedMid!.party.members.map((m, idx) => (idx === 0 ? { ...m, atk: 120 } : m)),
+        },
+      },
+      { type: 'use_skill', skillIndex: 0, targetIndex: 1 },
+      CONTENT_PACK,
+    );
+    expect(p2PactedVictory.phase).toBe('explore');
+    expect(p2PactedVictory.lastEvents).toContainEqual(
+      expect.objectContaining({
+        type: 'boss_defeated',
+        archetypeId: 'f3_fume',
+        finalPhase: 2,
+        outcome: 'pacted',
+      }),
+    );
 
     for (const [label, snap] of [
-      ['p1_pacted_mid', p1PactedMid!],
-      ['p1_pacted_victory', p1PactedVictory],
       ['p2_pacted_mid', p2PactedMid!],
+      ['p2_pacted_victory', p2PactedVictory],
       ['reward_mode_victory', wonRewardMode],
       ['reward_mode_claimed', claimed],
     ] as const) {
