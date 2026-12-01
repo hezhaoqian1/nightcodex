@@ -1004,14 +1004,21 @@ export function serializeDomCheckpoint(tag: string, dom: DomSnapshot): string {
   const themePart = dom.floorThemeRuleId
     ? `:${dom.floorThemeRuleId}${dom.floorThemeTidePhase ? `/${dom.floorThemeTidePhase}` : ''}`
     : '';
+  const altarTelemetryPart =
+    dom.floorTelemetryAltarCount !== undefined && dom.floorTelemetryAltarCount > 0
+      ? `:a=${String(dom.floorTelemetryAltarCount)}`
+      : '';
   return [
     tag,
     `f=${String(dom.floor)}/${String(dom.maxFloors)}`,
     `st=${String(dom.stepCount)}`,
     `rel=${String(dom.relicCount)}[${dom.relicIds.join(',')}]`,
+    ...(dom.relicSynergyActiveCount !== undefined && dom.relicSynergyActiveCount > 0
+      ? [`syn=${String(dom.relicSynergyActiveCount)}`]
+      : []),
     `cdx=${String(dom.codexPactedCount)}`,
     `mm=${dom.minimapHidden ? 'H' : `${String(dom.playerX)},${String(dom.playerY)}`}`,
-    `ft=${dom.floorTelemetryVisible === true ? `${String(dom.floorTelemetryVaultCount ?? 0)}:${String(dom.floorTelemetryTrapCount ?? 0)}${themePart}` : 'H'}`,
+    `ft=${dom.floorTelemetryVisible === true ? `${String(dom.floorTelemetryVaultCount ?? 0)}:${String(dom.floorTelemetryTrapCount ?? 0)}${altarTelemetryPart}${themePart}` : 'H'}`,
     `bb=${dom.bindingBarVisible ? `${dom.bindingTargetName}:${String(dom.bindingChancePct)}:${dom.conditionPillState}` : 'H'}`,
     `cp=${dom.battleChasePillVisible ? 1 : 0}`,
     `bc=${dom.baseCampOpen ? 1 : 0}`,

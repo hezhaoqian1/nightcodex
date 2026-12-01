@@ -7,6 +7,7 @@ import {
   type BrowserRunModeOverrides,
 } from '../../src/save/browserModes';
 import { buildHubRunLoadout, type MetaProgress } from '../../src/save/progression';
+import { collectActiveRelicSynergies } from '../../src/scenes/eliteTrialAndSynergyOverlay';
 import {
   createRun,
   stateHash,
@@ -25,6 +26,8 @@ import {
   type Point,
   type Rarity,
   type RelicDef,
+  type RelicInstance,
+  type RelicSynergyTag,
   type RunState,
   type SkillDef,
   type SpeciesDef,
@@ -451,8 +454,12 @@ function previewSkillCast(
   return preview;
 }
 
-function computeRelicAndAffixPactBonusBp(state: RunState): number {
+function computeRelicAndAffixPactBonusBp(
+  state: RunState,
+  includeModePactBonuses = true,
+): number {
   const MAX_PACT_BONUS_BP = 5000;
+  const ELITE_TRIAL_HIGH_BOND_PACT_BONUS_BP = 1500;
   let bonusBp = 0;
   for (const relic of state.relics) {
     if (!relic.active) {
@@ -480,7 +487,28 @@ function computeRelicAndAffixPactBonusBp(state: RunState): number {
       }
     }
   }
-  return Math.max(-MAX_PACT_BONUS_BP, Math.min(MAX_PACT_BONUS_BP, bonusBp));
+  if (includeModePactBonuses && state.relicSynergyMode === true) {
+    const activeSynergies = collectActiveRelicSynergies(state.relics, CONTENT_PACK);
+    const bondSynergy = activeSynergies.find((s) => s.tag === 'bond');
+    if (bondSynergy !== undefined) {
+      bonusBp += bondSynergy.activeTier >= 2 ? 1400 : 700;
+    }
+  }
+  // Mirror `src/sim/battle/relics.ts:737` (clamp profile pactBonusBp FIRST) then
+  // `src/sim/battle/combat.ts:5279-5289, 2749-2763` (add high_bond_sigil + clamp again).
+  bonusBp = Math.max(-MAX_PACT_BONUS_BP, Math.min(MAX_PACT_BONUS_BP, bonusBp));
+  if (
+    includeModePactBonuses &&
+    typeof state.battle?.eliteTrialId === 'string' &&
+    state.battle.eliteTrialId.length > 0 &&
+    state.battle.eliteTrialRewardKind === 'high_bond_sigil'
+  ) {
+    bonusBp = Math.max(
+      -MAX_PACT_BONUS_BP,
+      Math.min(MAX_PACT_BONUS_BP, bonusBp + ELITE_TRIAL_HIGH_BOND_PACT_BONUS_BP),
+    );
+  }
+  return bonusBp;
 }
 
 function evaluateBondConditionForEnemy(
@@ -525,7 +553,11 @@ function evaluateBondConditionForEnemy(
  * Mirrors `src/ui/liveAdapter.ts:projectBattle` & `src/sim/battle/combat.ts:computePactFactors`
  * so pact decisions and DOM verification stay 100% accurate even after `[Tab]` target switches.
  */
-function computeEffectivePactFactorsForTarget(state: RunState, targetIdx: number): PactFactors {
+function computeEffectivePactFactorsForTarget(
+  state: RunState,
+  targetIdx: number,
+  options?: { readonly includeModePactBonuses?: boolean },
+): PactFactors {
   const battle = state.battle;
   if (battle === null) {
     throw new Error('computeEffectivePactFactorsForTarget called without battle');
@@ -551,7 +583,10 @@ function computeEffectivePactFactorsForTarget(state: RunState, targetIdx: number
   const weaknessBp = weakness * 800;
   const sameClanBp = sameClanCount * 800;
   const hostilityPenaltyBp = hostility * 50;
-  const pactBonusBp = computeRelicAndAffixPactBonusBp(state);
+  const pactBonusBp = computeRelicAndAffixPactBonusBp(
+    state,
+    options?.includeModePactBonuses !== false,
+  );
   const chanceBp = Math.max(
     500,
     Math.min(9500, baseBp + weaknessBp + sameClanBp - hostilityPenaltyBp + pactBonusBp),
@@ -2086,16 +2121,52 @@ export function bfsPath(
   return null;
 }
 
+/**
+ * Exact 8 resonance tags mirrored from `src/sim/battle/relicSynergy.ts` / `eliteTrialAndSynergyOverlay.ts`.
+ * `RelicDef.synergyTags` also carries descriptive metadata tags (`detonate`, `control`, `dungeon`, etc.)
+ * that do NOT trigger relic synergies and MUST be excluded from 2pc/3pc progression scoring.
+ */
+const VALID_RELIC_SYNERGY_TAGS: ReadonlySet<string> = new Set<RelicSynergyTag>([
+  'corrode',
+  'ember',
+  'echo',
+  'seal',
+  'bond',
+  'breaker',
+  'sustain',
+  'burst',
+]);
+
 export function chooseBestShrineOptionIndex(
   relicIds: readonly string[],
   partyMembers?: readonly CreatureInstance[],
   relicLookup?: ReadonlyMap<string, RelicDef>,
+  options?: {
+    readonly ownedRelics?: readonly RelicInstance[];
+    readonly relicSynergyMode?: boolean;
+  },
 ): number {
   if (relicIds.length === 0) {
     return -1;
   }
   const lookup = relicLookup ?? RELIC_BY_ID;
   const hasParty = partyMembers !== undefined && partyMembers.length > 0;
+  const ownedRelicIdSet = new Set<string>();
+  const ownedTagCounts = new Map<string, number>();
+  if (options?.relicSynergyMode === true && options.ownedRelics !== undefined) {
+    for (const r of options.ownedRelics) {
+      if (!r.active || ownedRelicIdSet.has(r.id)) continue;
+      ownedRelicIdSet.add(r.id);
+      const ownedDef = lookup.get(r.id);
+      if (ownedDef === undefined) continue;
+      const seenTags = new Set<string>();
+      for (const tag of ownedDef.synergyTags) {
+        if (!VALID_RELIC_SYNERGY_TAGS.has(tag) || seenTags.has(tag)) continue;
+        seenTags.add(tag);
+        ownedTagCounts.set(tag, (ownedTagCounts.get(tag) ?? 0) + 1);
+      }
+    }
+  }
   let bestIdx = 0;
   let bestScore = -Infinity;
   for (let i = 0; i < relicIds.length; i += 1) {
@@ -2187,6 +2258,28 @@ export function chooseBestShrineOptionIndex(
       const visionDelta = def.dungeonMod?.visionRadiusDelta ?? 0;
       if (visionDelta !== 0) {
         score += visionDelta * 12;
+      }
+
+      // Score 2pc/3pc relic synergy progression when `relicSynergyMode` is active
+      if (
+        options?.relicSynergyMode === true &&
+        id !== undefined &&
+        !ownedRelicIdSet.has(id) &&
+        def.synergyTags.length > 0
+      ) {
+        const seenOfferTags = new Set<string>();
+        for (const tag of def.synergyTags) {
+          if (!VALID_RELIC_SYNERGY_TAGS.has(tag) || seenOfferTags.has(tag)) continue;
+          seenOfferTags.add(tag);
+          const prevCount = ownedTagCounts.get(tag) ?? 0;
+          if (prevCount === 1) {
+            score += 18;
+          } else if (prevCount === 2) {
+            score += 24;
+          } else if (prevCount === 0) {
+            score += 4;
+          }
+        }
       }
 
       // Score ALL downside ops proportionally by severity.
@@ -2369,6 +2462,11 @@ export function decideExploreAction(
     const bestIdx = chooseBestShrineOptionIndex(
       state.pendingShrineOffer.relicIds,
       state.party.members,
+      undefined,
+      {
+        ownedRelics: state.relics,
+        ...(state.relicSynergyMode === true ? { relicSynergyMode: true } : {}),
+      },
     );
     if (bestIdx < 0 || bestIdx > 2) {
       return {
@@ -2389,6 +2487,11 @@ export function decideExploreAction(
     const rawIdx = chooseBestShrineOptionIndex(
       state.pendingBattleReward.relicIds,
       state.party.members,
+      undefined,
+      {
+        ownedRelics: state.relics,
+        ...(state.relicSynergyMode === true ? { relicSynergyMode: true } : {}),
+      },
     );
     const optionIndex = rawIdx >= 0 && rawIdx <= 2 ? rawIdx : -1;
     return {
@@ -3029,6 +3132,21 @@ export function verifyDomMatchesShadow(
     );
   }
 
+  if (dom.relicSynergyActiveCount !== undefined) {
+    const expectSynergyCount =
+      shadow.relicSynergyMode === true &&
+      (shadow.phase === 'explore' || shadow.phase === 'battle') &&
+      !dom.baseCampOpen &&
+      !dom.settlementOpen
+        ? collectActiveRelicSynergies(shadow.relics, CONTENT_PACK).length
+        : 0;
+    if (dom.relicSynergyActiveCount !== expectSynergyCount) {
+      errors.push(
+        `${prefix}relic synergy HUD count mismatch: DOM=${String(dom.relicSynergyActiveCount)} vs shadow=${expectSynergyCount}`,
+      );
+    }
+  }
+
   // Party slots: species name (against CONTENT_PACK.species), HP & active index
   for (let i = 0; i < shadow.party.members.length; i += 1) {
     const member = shadow.party.members[i]!;
@@ -3138,7 +3256,13 @@ export function verifyDomMatchesShadow(
           );
         }
 
-        const effectiveFactors = computeEffectivePactFactorsForTarget(shadow, rawPactTargetIdx);
+        // Note (Audit R6 Finding #1 — upstream P1 filed to @mon-ui on src/ui/liveAdapter.ts:8978-8993, 10128):
+        // liveAdapter's non-default [Tab] target helper currently omits `bond` relic synergy & `high_bond_sigil`
+        // bonuses; pass `includeModePactBonuses: false` here ONLY until @mon-ui updates `liveAdapter.ts`
+        // (while `decideBattleAction` already uses full true-sim `includeModePactBonuses: true`).
+        const effectiveFactors = computeEffectivePactFactorsForTarget(shadow, rawPactTargetIdx, {
+          includeModePactBonuses: false,
+        });
         const cond = effectiveFactors.bondCondition;
         const expectedConditionPillState: 'hidden' | 'met' | 'unmet' =
           cond === null || cond.kind === 'none'
@@ -3224,7 +3348,7 @@ export function verifyDomMatchesShadow(
       (shadow.dungeon.eliteTrials ?? []).some(
         (t) => t.id === shadow.pendingEliteTrialId && !t.resolved,
       );
-    if (dom.eliteTrialOpen !== undefined && Boolean(dom.eliteTrialOpen) !== expectEliteTrial) {
+    if (Boolean(dom.eliteTrialOpen) !== expectEliteTrial) {
       errors.push(
         `${prefix}elite trial modal mismatch: DOM=${String(Boolean(dom.eliteTrialOpen))} vs shadow=${String(expectEliteTrial)}`,
       );

@@ -780,7 +780,7 @@ export async function runBaseCampCampaign(
   if (modeQuery.length > 0) {
     queryParts.push(modeQuery);
   }
-  // Keep URL query-free on default 5-floor 7-mode runs (never add seed= or fresh=1 so persistence stays active).
+  // Keep URL query-free on default 5-floor 9-mode runs (never add seed= or fresh=1 so persistence stays active).
   const bootUrl =
     queryParts.length > 0 ? `${options.baseUrl}/?${queryParts.join('&')}` : `${options.baseUrl}/`;
   const resolvedBrowserModes = resolveBrowserRunModeFlags(bootUrl);
