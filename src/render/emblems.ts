@@ -595,8 +595,8 @@ export function drawRoomMarker(
         ctx.lineCap = 'square';
         ctx.lineJoin = 'miter';
 
-        const topY = size < 12 ? -0.78 * r : -0.66 * r;
-        const lintelY = size < 12 ? -0.24 * r : -0.34 * r;
+        const topY = size < 8 ? -0.90 * r : size < 12 ? -0.78 * r : -0.66 * r;
+        const lintelY = size < 8 ? -0.08 * r : size < 12 ? -0.24 * r : -0.34 * r;
         const pillarX = 0.56 * r;
         const baseY = 0.82 * r;
 
@@ -703,14 +703,17 @@ export function drawRoomMarker(
         // 3-step descending staircase inside the arch
         ctx.lineWidth =
           isCompact ? Math.max(0.86, lw * 0.86) : Math.max(1.3, lw * 0.86);
+        if (isCompact) {
+          ctx.lineCap = 'butt';
+        }
         ctx.beginPath();
         if (isCompact) {
-          ctx.moveTo(-0.48 * r, -0.08 * r);
-          ctx.lineTo(-0.14 * r, -0.08 * r);
-          ctx.lineTo(-0.14 * r, 0.35 * r);
-          ctx.lineTo(0.20 * r, 0.35 * r);
-          ctx.lineTo(0.20 * r, 0.78 * r);
-          ctx.lineTo(0.54 * r, 0.78 * r);
+          ctx.moveTo(-0.49 * r, -0.02 * r);
+          ctx.lineTo(-0.22 * r, -0.02 * r);
+          ctx.lineTo(-0.22 * r, 0.40 * r);
+          ctx.lineTo(0.22 * r, 0.40 * r);
+          ctx.lineTo(0.22 * r, 0.82 * r);
+          ctx.lineTo(0.49 * r, 0.82 * r);
         } else {
           ctx.moveTo(-0.48 * r, -0.10 * r);
           ctx.lineTo(-0.14 * r, -0.10 * r);
