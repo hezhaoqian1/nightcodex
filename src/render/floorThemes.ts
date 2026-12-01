@@ -302,6 +302,7 @@ const SEED_PREFIX_FLOOR_2 = hashVisualSeed('floor:f2:');
 const SEED_PREFIX_FLOOR_3 = hashVisualSeed('floor:f3:');
 const SEED_PREFIX_FLOOR_4 = hashVisualSeed('floor:f4:');
 const SEED_PREFIX_FLOOR_5 = hashVisualSeed('floor:f5:');
+const SEED_PREFIX_STELE_PLAQUE = hashVisualSeed('floor:f2:plaque:');
 const SEED_PREFIX_BELL_RING = hashVisualSeed('bell_ring:');
 
 /** Module-level synchronous Mulberry32 state for zero-allocation tile visual RNG. */
@@ -849,11 +850,286 @@ function drawSlabBevel(
   ctx.stroke();
 }
 
+function traceNotchedSteleCrown(
+  ctx: CanvasRenderingContext2D,
+  tabX: number,
+  tabY: number,
+  tabW: number,
+  tabH: number,
+  shX: number,
+  crH: number,
+): void {
+  ctx.beginPath();
+  ctx.moveTo(tabX + shX, tabY);
+  ctx.lineTo(tabX + tabW - shX, tabY);
+  ctx.lineTo(tabX + tabW - shX, tabY + crH);
+  ctx.lineTo(tabX + tabW, tabY + crH);
+  ctx.lineTo(tabX + tabW, tabY + tabH);
+  ctx.lineTo(tabX, tabY + tabH);
+  ctx.lineTo(tabX, tabY + crH);
+  ctx.lineTo(tabX + shX, tabY + crH);
+  ctx.closePath();
+}
+
+function traceCleavedSteleLeft(
+  ctx: CanvasRenderingContext2D,
+  tabX: number,
+  tabY: number,
+  tabW: number,
+  tabH: number,
+): void {
+  ctx.beginPath();
+  ctx.moveTo(tabX, tabY);
+  ctx.lineTo(tabX + tabW * 0.68, tabY);
+  ctx.lineTo(tabX + tabW * 0.57, tabY + tabH * 0.44);
+  ctx.lineTo(tabX + tabW * 0.62, tabY + tabH * 0.54);
+  ctx.lineTo(tabX + tabW * 0.47, tabY + tabH);
+  ctx.lineTo(tabX, tabY + tabH);
+  ctx.closePath();
+}
+
+function traceCleavedSteleRight(
+  ctx: CanvasRenderingContext2D,
+  tabX: number,
+  tabY: number,
+  tabW: number,
+  tabH: number,
+  cGap: number,
+): void {
+  ctx.beginPath();
+  ctx.moveTo(tabX + tabW * 0.68 + cGap, tabY + tabH * 0.06);
+  ctx.lineTo(tabX + tabW, tabY + tabH * 0.06);
+  ctx.lineTo(tabX + tabW, tabY + tabH);
+  ctx.lineTo(tabX + tabW * 0.47 + cGap, tabY + tabH);
+  ctx.lineTo(tabX + tabW * 0.62 + cGap, tabY + tabH * 0.54);
+  ctx.lineTo(tabX + tabW * 0.57 + cGap, tabY + tabH * 0.44);
+  ctx.closePath();
+}
+
+/**
+ * Draws a recessed inlaid ancient stele-tablet anchor (`残碑嵌板`) inside a 2F room tile.
+ * Strictly zero-allocation, palette-bound (worst fill <= L(floorWash)@0.84 <= 0.022), and bounded
+ * strictly inside the interior clear of the tile's pedestal corner grooves across all sizes >= 8px.
+ */
+function drawSteleInlaidPlaque(
+  ctx: CanvasRenderingContext2D,
+  p: FloorThemePalette,
+  x: number,
+  y: number,
+  size: number,
+  scale: number,
+  variant: 0 | 1,
+): void {
+  const isUpright = variant === 0;
+  const bedX = x + size * (isUpright ? 0.235 : 0.215);
+  const bedY = y + size * (isUpright ? 0.175 : 0.22);
+  const bedW = size * (isUpright ? 0.53 : 0.57);
+  const bedH = size * (isUpright ? 0.65 : 0.56);
+  const rimLW = Math.max(0.45, 0.9 * scale);
+  const borderLW = Math.max(0.45, 1.0 * scale);
+  const outlineLW = Math.max(0.45, 1.0 * scale);
+  const bevelLW = Math.max(0.45, 0.85 * scale);
+  const insLightLW = Math.max(0.45, 0.85 * scale);
+  const insDarkLW = Math.max(0.5, 0.95 * scale);
+  const rimLip = Math.min(0.75 * scale, size * 0.02);
+
+  ctx.lineCap = 'butt';
+  ctx.lineJoin = 'miter';
+
+  // 1. Grounded recessed mortise pit bed (masks underlying brick seams & recesses socket below floorBase).
+  ctx.fillStyle = p.floorBase;
+  ctx.fillRect(bedX, bedY, bedW, bedH);
+  ctx.fillStyle = withAlpha(p.abyssBg, 0.74);
+  ctx.fillRect(bedX, bedY, bedW, bedH);
+
+  // 2. +x/+y lower-right limestone catchlight along the recessed mortise rim.
+  ctx.strokeStyle = withAlpha(p.wallTrimStrong, 0.26);
+  ctx.lineWidth = rimLW;
+  ctx.beginPath();
+  ctx.moveTo(bedX + rimLip, bedY + bedH + rimLip);
+  ctx.lineTo(bedX + bedW + rimLip, bedY + bedH + rimLip);
+  ctx.lineTo(bedX + bedW + rimLip, bedY + rimLip);
+  ctx.stroke();
+
+  // 3. Crisp incised mortise border groove.
+  ctx.strokeStyle = withAlpha(p.crackInk, 0.78);
+  ctx.lineWidth = borderLW;
+  ctx.beginPath();
+  ctx.rect(bedX, bedY, bedW, bedH);
+  ctx.stroke();
+
+  const gap = Math.min(bedW * 0.17, Math.max(size * 0.05, (borderLW + outlineLW) * 0.5 + 0.2));
+  const tabX = bedX + gap;
+  const tabY = bedY + gap;
+  const tabW = bedW - gap * 2;
+  const tabH = bedH - gap * 2;
+  const bev = Math.max((outlineLW + bevelLW) * 0.5 + 0.12, 0.9 * scale);
+
+  if (isUpright) {
+    // Variant A: Upright notched-crown ancient stele plaque (碑首嵌板).
+    const shX = tabW * 0.18;
+    const crH = tabH * 0.16;
+
+    // Grounded inlaid limestone tablet face (strictly <= L(floorWash)@0.84 over floorBase).
+    ctx.fillStyle = p.floorBase;
+    traceNotchedSteleCrown(ctx, tabX, tabY, tabW, tabH, shX, crH);
+    ctx.fill();
+    ctx.fillStyle = withAlpha(p.floorWash, 0.84);
+    ctx.fill();
+
+    // Continuous mitered top-left limestone bevel + upward-facing right shoulder catchlight (size >= 16).
+    if (size >= 16 && shX > bev * 1.9 && crH > bev * 1.9) {
+      ctx.strokeStyle = withAlpha(p.wallTrimSubtle, 0.6);
+      ctx.lineWidth = bevelLW;
+      ctx.beginPath();
+      ctx.moveTo(tabX + bev, tabY + tabH - bev);
+      ctx.lineTo(tabX + bev, tabY + crH + bev);
+      ctx.lineTo(tabX + shX + bev, tabY + crH + bev);
+      ctx.lineTo(tabX + shX + bev, tabY + bev);
+      ctx.lineTo(tabX + tabW - shX - bev, tabY + bev);
+      if (shX > bev * 2.2) {
+        ctx.moveTo(tabX + tabW - shX + bev * 0.65, tabY + crH + bev);
+        ctx.lineTo(tabX + tabW - bev, tabY + crH + bev);
+      }
+      ctx.stroke();
+    }
+
+    // Crisp incised notched-crown stele perimeter.
+    ctx.strokeStyle = withAlpha(p.abyssBg, 0.8);
+    ctx.lineWidth = outlineLW;
+    traceNotchedSteleCrown(ctx, tabX, tabY, tabW, tabH, shX, crH);
+    ctx.stroke();
+
+    // Carved interior lintel header bar + 2 vertical inscription columns (size >= 12) + crown bar (size >= 24).
+    if (size >= 12) {
+      const bodyTop = tabY + crH;
+      const bodyH = tabH - crH;
+      const lintelY = bodyTop + bodyH * 0.18;
+      const lintelX0 = tabX + tabW * 0.22;
+      const lintelX1 = tabX + tabW * 0.78;
+      const col1X = tabX + tabW * 0.36;
+      const col2X = tabX + tabW * 0.64;
+      const insTop = bodyTop + bodyH * 0.36;
+      const insBot1 = tabY + tabH - bodyH * 0.16;
+      const insBot2 = tabY + tabH - bodyH * 0.28;
+      const lip = Math.min(Math.max(0.28, 0.75 * scale), tabW * 0.045);
+
+      for (let pass = 0; pass < 2; pass += 1) {
+        const off = pass === 0 ? lip : 0;
+        ctx.strokeStyle = pass === 0 ? withAlpha(p.wallTrimStrong, 0.32) : withAlpha(p.abyssBg, 0.78);
+        ctx.lineWidth = pass === 0 ? insLightLW : insDarkLW;
+        ctx.beginPath();
+        ctx.moveTo(lintelX0 + off, lintelY + off);
+        ctx.lineTo(lintelX1 + off, lintelY + off);
+        ctx.moveTo(col1X + off, insTop + off);
+        ctx.lineTo(col1X + off, insBot1 + off);
+        ctx.moveTo(col2X + off, insTop + off);
+        ctx.lineTo(col2X + off, insBot2 + off);
+        if (size >= 24) {
+          const crownY = tabY + crH * 0.56 + off;
+          ctx.moveTo(tabX + shX + tabW * 0.16 + off, crownY);
+          ctx.lineTo(tabX + tabW - shX - tabW * 0.16 + off, crownY);
+        }
+        ctx.stroke();
+      }
+    }
+    return;
+  }
+
+  // Variant B: Halved / cleaved fallen stele tablet fragment (断碑嵌板).
+  const cGap = Math.min(tabW * 0.185, Math.max(tabW * 0.105, outlineLW * 1.25 + 0.25));
+
+  // Grounded left main stele fragment (floorWash@0.84) & sunken offset right shard (floorWash@0.64).
+  ctx.fillStyle = p.floorBase;
+  traceCleavedSteleLeft(ctx, tabX, tabY, tabW, tabH);
+  ctx.fill();
+  ctx.fillStyle = withAlpha(p.floorWash, 0.84);
+  ctx.fill();
+
+  ctx.fillStyle = p.floorBase;
+  traceCleavedSteleRight(ctx, tabX, tabY, tabW, tabH, cGap);
+  ctx.fill();
+  ctx.fillStyle = withAlpha(p.floorWash, 0.64);
+  ctx.fill();
+
+  // Raised top-left limestone bevel strictly inside the main cleaved slab (size >= 16).
+  if (size >= 16) {
+    ctx.strokeStyle = withAlpha(p.wallTrimSubtle, 0.6);
+    ctx.lineWidth = bevelLW;
+    ctx.beginPath();
+    ctx.moveTo(tabX + bev, tabY + tabH - bev);
+    ctx.lineTo(tabX + bev, tabY + bev);
+    ctx.lineTo(tabX + tabW * 0.68 - bev * 1.25, tabY + bev);
+    ctx.stroke();
+  }
+
+  // Crisp incised perimeters around both cleaved tablet halves.
+  ctx.strokeStyle = withAlpha(p.abyssBg, 0.8);
+  ctx.lineWidth = outlineLW;
+  traceCleavedSteleLeft(ctx, tabX, tabY, tabW, tabH);
+  ctx.stroke();
+  traceCleavedSteleRight(ctx, tabX, tabY, tabW, tabH, cGap);
+  ctx.stroke();
+
+  // Broken vertical inscription ticks (size >= 12) + inset cleavage catchlight (size >= 16) + shard tick (size >= 24).
+  if (size >= 12) {
+    const lip = Math.min(Math.max(0.22, 0.75 * scale), tabW * 0.04);
+    const tTop = tabY + tabH * 0.22;
+
+    for (let pass = 0; pass < 2; pass += 1) {
+      const off = pass === 0 ? lip : 0;
+      ctx.strokeStyle = pass === 0 ? withAlpha(p.wallTrimStrong, 0.32) : withAlpha(p.abyssBg, 0.78);
+      ctx.lineWidth = pass === 0 ? insLightLW : insDarkLW;
+      ctx.beginPath();
+      if (pass === 0 && size >= 16) {
+        // Strictly inward-inset limestone cleavage catchlight along the right shard's fractured face.
+        const cleaveInset = ((outlineLW + insLightLW) * 0.5 + 0.14) / 0.89;
+        const cTopY = tabY + tabH * 0.06 + cleaveInset * 0.85;
+        const cBotY = tabY + tabH - cleaveInset * 0.85;
+        const xAtTop =
+          tabX + tabW * (0.68 + (0.57 - 0.68) * ((cTopY - (tabY + tabH * 0.06)) / (tabH * 0.38))) + cGap + cleaveInset;
+        const xAtBot =
+          tabX + tabW * (0.62 + (0.47 - 0.62) * ((cBotY - (tabY + tabH * 0.54)) / (tabH * 0.46))) + cGap + cleaveInset;
+        ctx.moveTo(xAtTop, cTopY);
+        ctx.lineTo(tabX + tabW * 0.57 + cGap + cleaveInset, tabY + tabH * 0.44);
+        ctx.lineTo(tabX + tabW * 0.62 + cGap + cleaveInset, tabY + tabH * 0.54);
+        ctx.lineTo(xAtBot, cBotY);
+      }
+      if (size < 16) {
+        const t1X = tabX + tabW * 0.18 + off;
+        const t2X = tabX + tabW * 0.36 + off;
+        ctx.moveTo(t1X, tTop + off);
+        ctx.lineTo(t1X, tabY + tabH * 0.78 + off);
+        ctx.moveTo(t2X, tTop + off);
+        ctx.lineTo(t2X, tabY + tabH * 0.62 + off);
+      } else {
+        const t1X = tabX + tabW * 0.16 + off;
+        const t2X = tabX + tabW * 0.295 + off;
+        const t3X = tabX + tabW * 0.43 + off;
+        ctx.moveTo(t1X, tTop + off);
+        ctx.lineTo(t1X, tabY + tabH * 0.78 + off);
+        ctx.moveTo(t2X, tTop + off);
+        ctx.lineTo(t2X, tabY + tabH * 0.68 + off);
+        ctx.moveTo(t3X, tTop + off);
+        ctx.lineTo(t3X, tabY + tabH * 0.4 + off);
+      }
+      if (size >= 24) {
+        const shardTickX = tabX + tabW * 0.87 + off;
+        ctx.moveTo(shardTickX, tabY + tabH * 0.44 + off);
+        ctx.lineTo(shardTickX, tabY + tabH * 0.78 + off);
+      }
+      ctx.stroke();
+    }
+  }
+}
+
 /**
  * 2F · 残碑回廊 (Broken Stele Cloister):
  * - Rooms (`corridorAxis === 'none'`): Elongated 3-course fractured gallery flagstones,
- *   carved stele pedestal corner grooves, vertical epitaph ticks, angular limestone
- *   cleavage fractures with faint verdigris veins, and creeping pale moss-lichen.
+ *   carved stele pedestal corner grooves, sparse (~28%, parity-gated) recessed inlaid
+ *   ancient stele-tablet anchors (upright notched-crown & cleaved broken fragments),
+ *   vertical epitaph ticks, angular limestone cleavage fractures with faint verdigris veins,
+ *   and creeping pale moss-lichen.
  * - Corridors (`horizontal` | `vertical`): Centered carved stone runner track with double
  *   recessed cloister borders, deterministic transverse broken-stele fracture inlays,
  *   and carved double-notch tablet marks.
@@ -1006,7 +1282,22 @@ function drawSteleCloisterFloor(
     traceStelePedestalCornerGrooves(ctx, x, y, size, cornerPad, cornerArm, cornerStep, parity, 0, 0);
   }
 
-  // Deterministic cloister details: incised epitaph ticks (~56%), fractured gallery crack (~46%), pale moss-lichen (~38%).
+  // Sparse parity-gated recessed inlaid stele-tablet anchor (~29%, zero cardinal adjacency),
+  // derived from an independent zero-allocation hash so plain-flagstone nextTileRng() streams stay untouched.
+  if (parity === 0) {
+    let plaqueHash = (hashGridSeed(SEED_PREFIX_STELE_PLAQUE, 'floor:f2:plaque:', gridX, gridY) + 0x6d2b79f5) >>> 0;
+    plaqueHash = Math.imul(plaqueHash ^ (plaqueHash >>> 15), 1 | plaqueHash);
+    plaqueHash = (plaqueHash + Math.imul(plaqueHash ^ (plaqueHash >>> 7), 61 | plaqueHash)) ^ plaqueHash;
+    plaqueHash = (plaqueHash ^ (plaqueHash >>> 14)) >>> 0;
+    if ((plaqueHash & 0xff) < 150) {
+      if (size >= 8) {
+        drawSteleInlaidPlaque(ctx, p, x, y, size, scale, ((plaqueHash >>> 8) & 1) === 0 ? 0 : 1);
+      }
+      return;
+    }
+  }
+
+  // Deterministic cloister details on plain flagstones: incised epitaph ticks (~56%), fractured crack (~46%), moss-lichen (~38%).
   const epitaphRoll = nextTileRng();
   const crackRoll = nextTileRng();
   const lichenRoll = nextTileRng();
@@ -1099,17 +1390,19 @@ function drawSteleCloisterFloor(
     ctx.lineCap = 'butt';
   }
 
-  if (lichenRoll < 0.38) {
+  if (size >= 10 && lichenRoll < 0.38) {
     // Layered pale moss-lichen clusters tucked into horizontal limestone slab seams.
     const anchorPick = Math.floor(nextTileRng() * 3);
     const lx = anchorPick === 0 ? topJointX : anchorPick === 1 ? midJointX : botJointX;
     const ly = anchorPick === 0 ? row1Y : anchorPick === 1 ? row1Y : row2Y;
     const fleckCount = 4 + Math.floor(nextTileRng() * 3);
     for (let i = 0; i < fleckCount; i += 1) {
-      const fx = lx + (nextTileRng() - 0.5) * size * 0.22;
-      const fy = ly + (nextTileRng() - 0.5) * size * 0.11;
-      const rx = Math.max(0.95, size * (0.026 + nextTileRng() * 0.028));
-      const ry = Math.max(0.75, size * (0.017 + nextTileRng() * 0.02));
+      const rawFx = lx + (nextTileRng() - 0.5) * size * 0.22;
+      const rawFy = ly + (nextTileRng() - 0.5) * size * 0.11;
+      const rx = Math.min(Math.max(0.95, size * (0.026 + nextTileRng() * 0.028)), size * 0.12);
+      const ry = Math.min(Math.max(0.75, size * (0.017 + nextTileRng() * 0.02)), size * 0.1);
+      const fx = clampCoord(rawFx, x + rx + 0.1, x + size - rx - 0.1);
+      const fy = clampCoord(rawFy, y + ry + 0.1, y + size - ry - 0.1);
       if (i === fleckCount - 1) {
         ctx.fillStyle = withAlpha(p.accentBright, 0.22);
         fillLocalEllipse(ctx, fx, fy, rx * 0.78, ry * 0.78);
