@@ -3531,6 +3531,11 @@ export function generateDungeonFloor(
         (r) =>
           r.kind === 'shrine' || shrines.some((s) => pointInRoom(s.pos, r)),
       );
+      const singleDoorwayShrineRooms = protectedShrineRooms.filter(
+        (r) => countRoomDoorways(tiles, width, height, r) <= 1,
+      );
+      const isSingleDoorwayStairsRoom =
+        countRoomDoorways(tiles, width, height, stairsRoom) <= 1;
 
       interface GuardCandidate {
         readonly encIndex: number;
@@ -3548,10 +3553,12 @@ export function generateDungeonFloor(
 
       type CorridorDoorwayFallback =
         | 'none'
-        | 'stairs_only'
-        | 'stairs_or_shrine'
-        | 'stairs_or_sanctuary'
-        | 'non_spawn';
+        | 'stairs_multi'
+        | 'stairs_or_shrine_multi'
+        | 'stairs_or_sanctuary_multi'
+        | 'multi_door_non_spawn'
+        | 'single_stairs_last_resort'
+        | 'single_shrine_last_resort';
 
       const pointNearRoom = (p: Point, room: Room): boolean =>
         p.x >= room.x - 1 &&
@@ -3849,6 +3856,26 @@ export function generateDungeonFloor(
         });
 
         const soleOptRoom = findSoleOptRoom(candidate);
+        const blockMultiStairsDoorway = doorwayFallback === 'none';
+        const blockSingleStairsDoorway =
+          isSingleDoorwayStairsRoom &&
+          doorwayFallback !== 'single_stairs_last_resort' &&
+          doorwayFallback !== 'single_shrine_last_resort';
+        const blockStairsDoorway =
+          blockMultiStairsDoorway || blockSingleStairsDoorway;
+        const blockMultiShrineDoorway =
+          doorwayFallback === 'none' || doorwayFallback === 'stairs_multi';
+        const blockSingleShrineDoorway =
+          doorwayFallback !== 'single_shrine_last_resort';
+        const blockMultiSanctuaryDoorway =
+          doorwayFallback === 'none' ||
+          doorwayFallback === 'stairs_multi' ||
+          doorwayFallback === 'stairs_or_shrine_multi';
+        const blockVaultDoorway =
+          candidate.realDegree <= 1 ||
+          (doorwayFallback !== 'multi_door_non_spawn' &&
+            doorwayFallback !== 'single_stairs_last_resort' &&
+            doorwayFallback !== 'single_shrine_last_resort');
 
         let bestRelocation: VaultSentinelRelocation | null = null;
         let bestRelocScore = -1;
@@ -3921,24 +3948,24 @@ export function generateDungeonFloor(
                 const isBlockedCorridorDoorway =
                   tile === 'corridor' &&
                   (isOrthogonallyAdjacentToRoom(p, spawnRoom) ||
-                    ((doorwayFallback !== 'non_spawn' ||
-                      candidate.realDegree <= 1) &&
+                    (blockVaultDoorway &&
                       isOrthogonallyAdjacentToRoom(p, candidate.room)) ||
                     singleDoorwaySanctuaryRooms.some((r) =>
                       isOrthogonallyAdjacentToRoom(p, r),
                     ) ||
-                    ((doorwayFallback === 'none' ||
-                      doorwayFallback === 'stairs_only' ||
-                      doorwayFallback === 'stairs_or_shrine') &&
+                    (blockMultiSanctuaryDoorway &&
                       sanctuaryRooms.some((r) =>
                         isOrthogonallyAdjacentToRoom(p, r),
                       )) ||
-                    ((doorwayFallback === 'none' ||
-                      doorwayFallback === 'stairs_only') &&
+                    (blockSingleShrineDoorway &&
+                      singleDoorwayShrineRooms.some((r) =>
+                        isOrthogonallyAdjacentToRoom(p, r),
+                      )) ||
+                    (blockMultiShrineDoorway &&
                       protectedShrineRooms.some((r) =>
                         isOrthogonallyAdjacentToRoom(p, r),
                       )) ||
-                    (doorwayFallback === 'none' &&
+                    (blockStairsDoorway &&
                       isOrthogonallyAdjacentToRoom(p, stairsRoom)));
                 if (
                   visible[tIdx] === true ||
@@ -4150,16 +4177,19 @@ export function generateDungeonFloor(
       }
       // Compact-map last-resort tiered fallback (width <= 24 && height <= 18): when
       // 1-2 tile corridors leave zero non-doorway external sentinel tiles across all
-      // top-tier candidates, relax doorway protection in strict severity order
-      // (stairs -> shrine -> multi-door sanctuary -> multi-door vault, never spawn,
-      // single-door sanctuary, or single-door vault) so compact vaults stay guarded
-      // without sealing single-doorway rooms or blocking sanctuaries over shrines.
+      // top-tier candidates, relax multi-doorway (>= 2 doorways) protection first in
+      // strict severity order (multi-door stairs -> shrine -> sanctuary -> vault)
+      // before ever considering single-doorway stairs or shrine as an absolute last
+      // resort (never spawn, single-door sanctuary, or single-door vault) so compact
+      // vaults stay guarded without unnecessarily sealing any single-doorway room.
       if (!foundGuardable && width <= 24 && height <= 18) {
         const compactFallbacks: readonly CorridorDoorwayFallback[] = [
-          'stairs_only',
-          'stairs_or_shrine',
-          'stairs_or_sanctuary',
-          'non_spawn',
+          'stairs_multi',
+          'stairs_or_shrine_multi',
+          'stairs_or_sanctuary_multi',
+          'multi_door_non_spawn',
+          'single_stairs_last_resort',
+          'single_shrine_last_resort',
         ];
         for (const fallbackMode of compactFallbacks) {
           const fallbackSelection = selectBestGuardable(fallbackMode, false);
