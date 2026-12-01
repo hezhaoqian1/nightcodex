@@ -4063,7 +4063,7 @@ export function generateDungeonFloor(
             break;
           }
           const hasExisting = allowExistingGuard && candidate.hasExternalNearbyGuard;
-          const relocation = hasExisting
+          let relocation = hasExisting
             ? null
             : findVaultSentinelRelocation(candidate, doorwayFallback);
           if (!hasExisting && relocation === null) {
@@ -4071,8 +4071,33 @@ export function generateDungeonFloor(
           }
           const preservesFlank =
             candidate.realDegree >= 2 || firstCandidate.realDegree < 2;
-          const optScore = postVaultOptionalScore(candidate, relocation);
+          let optScore = postVaultOptionalScore(candidate, relocation);
           const soleOptRoom = findSoleOptRoom(candidate);
+          // Even when an external nearby guard already exists, probe whether relocating
+          // a common encounter out of a dirty non-optional room strictly improves
+          // downstream optional-chamber preservation (optScore < 3 -> 3) without landing
+          // inside the sole strictly-optional room O. Unconditional on includeAltar /
+          // includeEliteTrial to preserve toggle parity and zero extra RNG.
+          if (hasExisting && optScore < 3 && soleOptRoom !== null) {
+            const upgradeReloc = findVaultSentinelRelocation(
+              candidate,
+              doorwayFallback,
+            );
+            if (upgradeReloc !== null) {
+              const upgradeScore = postVaultOptionalScore(
+                candidate,
+                upgradeReloc,
+              );
+              const upgradeAvoidsSoleOpt = !pointInRoom(
+                upgradeReloc.dest,
+                soleOptRoom,
+              );
+              if (upgradeScore > optScore && upgradeAvoidsSoleOpt) {
+                relocation = upgradeReloc;
+                optScore = upgradeScore;
+              }
+            }
+          }
           const avoidsSoleOpt =
             relocation === null ||
             soleOptRoom === null ||
