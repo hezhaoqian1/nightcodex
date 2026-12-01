@@ -798,9 +798,9 @@ describe('R14 Bug #5 (P1): .nc-relic-popover explore vs battle CSS cascade acros
       computeRelicPopoverMaxHeightPx(css, { width: 1024, height: 640 }, 'explore'),
     ).toBeLessThanOrEqual(180);
 
-    // 3. 720p (681px-780px) & 1080p (> 780px) remain untouched
+    // 3. 720p (681px-780px, R58-AuditFix caps explore popover at 196px to clear 3-row 11-mode minimap) & 1080p (> 780px)
     expect(computeRelicPopoverMaxHeightPx(css, { width: 1280, height: 720 }, 'battle')).toBe(144);
-    expect(computeRelicPopoverMaxHeightPx(css, { width: 1280, height: 720 }, 'explore')).toBe(220);
+    expect(computeRelicPopoverMaxHeightPx(css, { width: 1280, height: 720 }, 'explore')).toBe(196);
     expect(computeRelicPopoverMaxHeightPx(css, { width: 1920, height: 1080 }, 'battle')).toBe(145);
     expect(computeRelicPopoverMaxHeightPx(css, { width: 1920, height: 1080 }, 'explore')).toBe(220);
   });
