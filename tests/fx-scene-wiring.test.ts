@@ -441,6 +441,7 @@ interface SceneInternals {
   shrineBurst: { x: number; y: number; elapsedSec: number; durationSec: number } | null;
   trapBurst: { x: number; y: number; kind: TrapKind; elapsedSec: number; durationSec: number } | null;
   tideSurgeBurst: { x: number; y: number; elapsedSec: number; durationSec: number } | null;
+  altarBurst: { x: number; y: number; elapsedSec: number; durationSec: number } | null;
   getEncounterVisualPos(encounterId: string, fallback: { readonly x: number; readonly y: number }): Point2D;
   drawUnitClanTelemetryRibbon(ctx: CanvasRenderingContext2D, entry: PositionedUnitEntry): void;
   drawEnemyStatusPlate(
@@ -522,6 +523,12 @@ interface SceneInternals {
     animTime: number,
   ): void;
   drawTrapLandmark(
+    ctx: CanvasRenderingContext2D,
+    dungeon: DungeonFloor,
+    metrics: { tileSize: number; originX: number; originY: number },
+    animTime: number,
+  ): void;
+  drawAltarLandmark(
     ctx: CanvasRenderingContext2D,
     dungeon: DungeonFloor,
     metrics: { tileSize: number; originX: number; originY: number },
@@ -3759,6 +3766,600 @@ describe('ExploreScene FX/Audio/StatusAura Wiring & Audit Fixes (P1-3.1, P2-1.2,
       expect(dispatchSlice).toContain('this.boundOutroUnitIds.clear();');
     } finally {
       scene.dispose();
+    }
+  });
+
+  // ---------------------------------------------------------------------------
+  // 27. [R7] Shield-Absorb & Shield-Pierce VFX + Audio live wiring
+  // ---------------------------------------------------------------------------
+  it('[R7] forwards shieldAbsorbed on unbroken shielded hits, suppresses on shield_broken, and forwards piercesShield only against shielded targets', () => {
+    const scene = createBootedScene();
+    try {
+      const vfxSpy = vi.spyOn(scene.vfx, 'trigger');
+      const sfxSpy = vi.spyOn(scene.audio, 'playElementalCombatSfx');
+      const catalog = buildSkillVfxCatalog(CONTENT_PACK.skills);
+      const pierceSkill = [...catalog.values()].find((p) => p.piercesShield);
+      expect(pierceSkill, 'CONTENT_PACK must contain at least one shield-piercing skill').toBeDefined();
+
+      const runBase = createRun(140, {
+        starterParty: [{ speciesId: 'echo_eave' }],
+        content: CONTENT_PACK,
+      });
+
+      // (a) Unbroken shield absorb: blockedByShield = 9, NO shield_broken -> forwards shieldAbsorbed to VFX & Audio
+      const shieldedPrev = makeBattleView({
+        foes: [makeUnit({ instanceId: 'f0', side: 'foe', row: 'front', hp: 50, shield: 18 })],
+      });
+      const shieldedNext = makeBattleView({
+        foes: [makeUnit({ instanceId: 'f0', side: 'foe', row: 'front', hp: 50, shield: 9 })],
+        recentEvents: [
+          { id: 'sim_70_0', kind: 'hit', sourceId: 'a0', targetId: 'f0', value: 0, effectiveness: 'neutral', label: '盾 -9' },
+        ],
+      });
+      scene.triggerFeedbackForStep(
+        {
+          ...runBase,
+          tick: 70,
+          phase: 'battle',
+          lastEvents: [
+            {
+              type: 'attack_resolved',
+              actorUid: 'a0',
+              targetUid: 'f0',
+              skillId: 'echo_bell',
+              damage: 0,
+              relation: 'neutral',
+              isCrit: false,
+              blockedByShield: 9,
+            },
+          ],
+        },
+        { ...scene.currentVm, phase: 'battle', battle: shieldedNext },
+        shieldedPrev,
+      );
+      expect(vfxSpy).toHaveBeenCalledWith(
+        expect.objectContaining({ id: 'sim_70_0' }),
+        expect.objectContaining({ shieldAbsorbed: 9 }),
+      );
+      expect(sfxSpy).toHaveBeenCalledWith(
+        expect.objectContaining({ shieldAbsorbed: true }),
+      );
+
+      // (b) Same-step shield_broken suppresses shieldAbsorbed so shield_absorb never clutters shield_break
+      vfxSpy.mockClear();
+      sfxSpy.mockClear();
+      const brokenNext = makeBattleView({
+        foes: [makeUnit({ instanceId: 'f0', side: 'foe', row: 'front', hp: 44, shield: 0 })],
+        recentEvents: [
+          { id: 'sim_71_0', kind: 'hit', sourceId: 'a0', targetId: 'f0', value: 6, effectiveness: 'neutral', label: '6' },
+          { id: 'sim_71_1', kind: 'shield_break', sourceId: 'a0', targetId: 'f0', value: null, effectiveness: null, label: '破盾' },
+        ],
+      });
+      scene.triggerFeedbackForStep(
+        {
+          ...runBase,
+          tick: 71,
+          phase: 'battle',
+          lastEvents: [
+            {
+              type: 'attack_resolved',
+              actorUid: 'a0',
+              targetUid: 'f0',
+              skillId: 'echo_bell',
+              damage: 6,
+              relation: 'neutral',
+              isCrit: false,
+              blockedByShield: 9,
+            },
+            { type: 'shield_broken', targetUid: 'f0' },
+          ],
+        },
+        { ...scene.currentVm, phase: 'battle', battle: brokenNext },
+        shieldedPrev,
+      );
+      const hitCallB = vfxSpy.mock.calls.find(([ev]) => ev.id === 'sim_71_0');
+      expect(hitCallB?.[1]?.shieldAbsorbed).toBeUndefined();
+      expect(sfxSpy.mock.calls[0]?.[0]?.shieldAbsorbed).toBeUndefined();
+
+      // (c) Shield-piercing skill against shielded target (shield: 14, blockedByShield: 0) -> forwards piercesShield: true
+      vfxSpy.mockClear();
+      sfxSpy.mockClear();
+      const pierceNext = makeBattleView({
+        foes: [makeUnit({ instanceId: 'f0', side: 'foe', row: 'front', hp: 32, shield: 18 })],
+        recentEvents: [
+          { id: 'sim_72_0', kind: 'hit', sourceId: 'a0', targetId: 'f0', value: 18, effectiveness: 'neutral', label: '18' },
+        ],
+      });
+      scene.triggerFeedbackForStep(
+        {
+          ...runBase,
+          tick: 72,
+          phase: 'battle',
+          lastEvents: [
+            {
+              type: 'attack_resolved',
+              actorUid: 'a0',
+              targetUid: 'f0',
+              skillId: pierceSkill!.skillId,
+              damage: 18,
+              relation: 'neutral',
+              isCrit: false,
+              blockedByShield: 0,
+            },
+          ],
+        },
+        { ...scene.currentVm, phase: 'battle', battle: pierceNext },
+        shieldedPrev,
+      );
+      expect(vfxSpy).toHaveBeenCalledWith(
+        expect.objectContaining({ id: 'sim_72_0' }),
+        expect.objectContaining({ piercesShield: true }),
+      );
+      expect(sfxSpy).toHaveBeenCalledWith(
+        expect.objectContaining({ piercesShield: true }),
+      );
+
+      // (d) Same shield-piercing skill against unshielded target (shield: 0) -> omits piercesShield
+      vfxSpy.mockClear();
+      sfxSpy.mockClear();
+      const unshieldedPrev = makeBattleView({
+        foes: [makeUnit({ instanceId: 'f0', side: 'foe', row: 'front', hp: 50, shield: 0 })],
+      });
+      scene.triggerFeedbackForStep(
+        {
+          ...runBase,
+          tick: 73,
+          phase: 'battle',
+          lastEvents: [
+            {
+              type: 'attack_resolved',
+              actorUid: 'a0',
+              targetUid: 'f0',
+              skillId: pierceSkill!.skillId,
+              damage: 18,
+              relation: 'neutral',
+              isCrit: false,
+              blockedByShield: 0,
+            },
+          ],
+        },
+        { ...scene.currentVm, phase: 'battle', battle: unshieldedPrev },
+        unshieldedPrev,
+      );
+      expect(vfxSpy.mock.calls[0]?.[1]?.piercesShield).toBeUndefined();
+      expect(sfxSpy.mock.calls[0]?.[0]?.piercesShield).toBeUndefined();
+
+      // (e) [P1-1] Turn-0 on_enter pierce when prevBattleView === null (e.g. echo_spark_in against shielded front foe)
+      vfxSpy.mockClear();
+      sfxSpy.mockClear();
+      const turn0Next = makeBattleView({
+        foes: [makeUnit({ instanceId: 'f0', side: 'foe', row: 'front', hp: 46, shield: 12 })],
+        recentEvents: [
+          { id: 'sim_74_0', kind: 'hit', sourceId: 'a0', targetId: 'f0', value: 4, effectiveness: 'neutral', label: '4' },
+        ],
+      });
+      scene.triggerFeedbackForStep(
+        {
+          ...runBase,
+          tick: 74,
+          phase: 'battle',
+          lastEvents: [
+            {
+              type: 'attack_resolved',
+              actorUid: 'a0',
+              targetUid: 'f0',
+              skillId: pierceSkill!.skillId,
+              damage: 4,
+              relation: 'neutral',
+              isCrit: false,
+              blockedByShield: 0,
+            },
+          ],
+        },
+        { ...scene.currentVm, phase: 'battle', battle: turn0Next },
+        null,
+      );
+      expect(vfxSpy).toHaveBeenCalledWith(
+        expect.objectContaining({ id: 'sim_74_0' }),
+        expect.objectContaining({ piercesShield: true }),
+      );
+      expect(sfxSpy).toHaveBeenCalledWith(
+        expect.objectContaining({ piercesShield: true }),
+      );
+
+      // (f) [P1-1] Beat-0 shield gain (prevShield=0 -> nextShield=22) + Beat-1 f3_kiln Boss Ult pierce
+      vfxSpy.mockClear();
+      sfxSpy.mockClear();
+      const kilnChargePrev = makeBattleView({
+        isBoss: true,
+        allies: [makeUnit({ instanceId: 'a0', side: 'ally', row: 'front', hp: 80, shield: 0 })],
+        foes: [makeUnit({ instanceId: 'f0', side: 'foe', row: 'front', isBoss: true, hp: 160, shield: 16, element: 'fire' })],
+        bossStage: {
+          archetypeId: 'f3_kiln',
+          bossName: '灰炉烬主',
+          bossTitle: '焚炉古灵',
+          clan: 'ember',
+          element: 'fire',
+          hp: 160,
+          maxHp: 220,
+          shield: 16,
+          phase: 2,
+          maxPhases: 2,
+          phaseTitle: '炽窑怒燃',
+          phaseThresholdsBp: [5000],
+          weakness: 0,
+          enrageStacks: 0,
+          effectiveHostility: 40,
+          statuses: [],
+          charge: {
+            ultimateId: 'kiln_inferno',
+            ultimateName: '焚窑天火',
+            element: 'fire',
+            remainingTurns: 1,
+            interruptLabel: '水克/虚弱>=2',
+            targetSummary: '我方全体',
+            pierceShield: true,
+          },
+          intentSummary: '焚窑天火',
+        },
+      });
+      const kilnUltNext = makeBattleView({
+        isBoss: true,
+        allies: [makeUnit({ instanceId: 'a0', side: 'ally', row: 'front', hp: 46, shield: 22 })],
+        foes: [makeUnit({ instanceId: 'f0', side: 'foe', row: 'front', isBoss: true, hp: 160, shield: 16, element: 'fire' })],
+        recentEvents: [
+          { id: 'sim_75_1', kind: 'hit', sourceId: 'f0', targetId: 'a0', value: 34, effectiveness: 'neutral', label: '34' },
+        ],
+      });
+      scene.triggerFeedbackForStep(
+        {
+          ...runBase,
+          tick: 75,
+          phase: 'battle',
+          lastEvents: [
+            { type: 'status_applied', targetUid: 'f0', statusId: 'seal', stacks: 2 },
+            {
+              type: 'attack_resolved',
+              actorUid: 'f0',
+              targetUid: 'a0',
+              skillId: 'kiln_inferno',
+              damage: 34,
+              relation: 'neutral',
+              isCrit: false,
+              blockedByShield: 0,
+            },
+            {
+              type: 'boss_ultimate_unleashed',
+              bossUid: 'f0',
+              ultimateId: 'kiln_inferno',
+              element: 'fire',
+              totalDamage: 34,
+              targetsHit: 1,
+            },
+          ],
+        },
+        { ...scene.currentVm, phase: 'battle', battle: kilnUltNext },
+        kilnChargePrev,
+      );
+      expect(vfxSpy).toHaveBeenCalledWith(
+        expect.objectContaining({ id: 'sim_75_1' }),
+        expect.objectContaining({ piercesShield: true }),
+      );
+      expect(sfxSpy).toHaveBeenCalledWith(
+        expect.objectContaining({ element: 'fire', tier: 'ultimate', piercesShield: true }),
+      );
+
+      // (g) [P1-1] Beat-0 shield_broken on ally + Beat-1 f3_kiln Boss Ult -> now unshielded (nextShield=0) -> NO false pierce
+      vfxSpy.mockClear();
+      sfxSpy.mockClear();
+      const prevShieldedAlly = makeBattleView({
+        ...kilnChargePrev,
+        allies: [makeUnit({ instanceId: 'a0', side: 'ally', row: 'front', hp: 80, shield: 8 })],
+      });
+      const postBrokenAlly = makeBattleView({
+        isBoss: true,
+        allies: [makeUnit({ instanceId: 'a0', side: 'ally', row: 'front', hp: 40, shield: 0 })],
+        foes: [makeUnit({ instanceId: 'f0', side: 'foe', row: 'front', isBoss: true, hp: 160, shield: 16, element: 'fire' })],
+        recentEvents: [
+          { id: 'sim_76_0', kind: 'hit', sourceId: 'f1', targetId: 'a0', value: 2, effectiveness: 'neutral', label: '2' },
+          { id: 'sim_76_1', kind: 'shield_break', sourceId: 'f1', targetId: 'a0', value: null, effectiveness: null, label: '破盾' },
+          { id: 'sim_76_2', kind: 'hit', sourceId: 'f0', targetId: 'a0', value: 38, effectiveness: 'neutral', label: '38' },
+        ],
+      });
+      scene.triggerFeedbackForStep(
+        {
+          ...runBase,
+          tick: 76,
+          phase: 'battle',
+          lastEvents: [
+            {
+              type: 'attack_resolved',
+              actorUid: 'f1',
+              targetUid: 'a0',
+              skillId: 'echo_bell',
+              damage: 2,
+              relation: 'neutral',
+              isCrit: false,
+              blockedByShield: 8,
+            },
+            { type: 'shield_broken', targetUid: 'a0' },
+            {
+              type: 'attack_resolved',
+              actorUid: 'f0',
+              targetUid: 'a0',
+              skillId: 'kiln_inferno',
+              damage: 38,
+              relation: 'neutral',
+              isCrit: false,
+              blockedByShield: 0,
+            },
+            {
+              type: 'boss_ultimate_unleashed',
+              bossUid: 'f0',
+              ultimateId: 'kiln_inferno',
+              element: 'fire',
+              totalDamage: 38,
+              targetsHit: 1,
+            },
+          ],
+        },
+        { ...scene.currentVm, phase: 'battle', battle: postBrokenAlly },
+        prevShieldedAlly,
+      );
+      const ultHitCallG = vfxSpy.mock.calls.find(([ev]) => ev.id === 'sim_76_2');
+      expect(ultHitCallG?.[1]?.piercesShield).toBeUndefined();
+      const ultSfxCallG = sfxSpy.mock.calls.find(([p]) => p.tier === 'ultimate');
+      expect(ultSfxCallG?.[0]?.piercesShield).toBeUndefined();
+
+      // (h) [P1-2] Beat-0 unbroken absorb (10) + Beat-1 break (5 + adjacent shield_broken) -> Beat-0 keeps shieldAbsorbed, Beat-1 suppresses
+      vfxSpy.mockClear();
+      sfxSpy.mockClear();
+      const multiBeatPrev = makeBattleView({
+        foes: [makeUnit({ instanceId: 'f0', side: 'foe', row: 'front', hp: 50, shield: 15 })],
+      });
+      const multiBeatNext = makeBattleView({
+        foes: [makeUnit({ instanceId: 'f0', side: 'foe', row: 'front', hp: 46, shield: 0 })],
+        recentEvents: [
+          { id: 'sim_77_0', kind: 'hit', sourceId: 'a0', targetId: 'f0', value: 0, effectiveness: 'neutral', label: '盾 -10' },
+          { id: 'sim_77_1', kind: 'hit', sourceId: 'a1', targetId: 'f0', value: 4, effectiveness: 'neutral', label: '4' },
+          { id: 'sim_77_2', kind: 'shield_break', sourceId: 'a1', targetId: 'f0', value: null, effectiveness: null, label: '破盾' },
+        ],
+      });
+      scene.triggerFeedbackForStep(
+        {
+          ...runBase,
+          tick: 77,
+          phase: 'battle',
+          lastEvents: [
+            {
+              type: 'attack_resolved',
+              actorUid: 'a0',
+              targetUid: 'f0',
+              skillId: 'echo_bell',
+              damage: 0,
+              relation: 'neutral',
+              isCrit: false,
+              blockedByShield: 10,
+            },
+            {
+              type: 'attack_resolved',
+              actorUid: 'a1',
+              targetUid: 'f0',
+              skillId: 'echo_bell',
+              damage: 4,
+              relation: 'neutral',
+              isCrit: false,
+              blockedByShield: 5,
+            },
+            { type: 'shield_broken', targetUid: 'f0' },
+          ],
+        },
+        { ...scene.currentVm, phase: 'battle', battle: multiBeatNext },
+        multiBeatPrev,
+      );
+      const hitCallH0 = vfxSpy.mock.calls.find(([ev]) => ev.id === 'sim_77_0');
+      const hitCallH1 = vfxSpy.mock.calls.find(([ev]) => ev.id === 'sim_77_1');
+      expect(hitCallH0?.[1]?.shieldAbsorbed).toBe(10);
+      expect(hitCallH1?.[1]?.shieldAbsorbed).toBeUndefined();
+      expect(sfxSpy.mock.calls[0]?.[0]?.shieldAbsorbed).toBe(true);
+      expect(sfxSpy.mock.calls[1]?.[0]?.shieldAbsorbed).toBeUndefined();
+
+      // (i) [P2-1] attack_missed with shield-piercing skill against shielded target -> omits piercesShield
+      vfxSpy.mockClear();
+      sfxSpy.mockClear();
+      const missNext = makeBattleView({
+        foes: [makeUnit({ instanceId: 'f0', side: 'foe', row: 'front', hp: 50, shield: 18 })],
+        recentEvents: [
+          { id: 'sim_78_0', kind: 'miss', sourceId: 'a0', targetId: 'f0', value: null, effectiveness: null, label: '未命中' },
+        ],
+      });
+      scene.triggerFeedbackForStep(
+        {
+          ...runBase,
+          tick: 78,
+          phase: 'battle',
+          lastEvents: [
+            {
+              type: 'attack_missed',
+              actorUid: 'a0',
+              targetUid: 'f0',
+              skillId: pierceSkill!.skillId,
+            },
+          ],
+        },
+        { ...scene.currentVm, phase: 'battle', battle: missNext },
+        shieldedPrev,
+      );
+      expect(vfxSpy).toHaveBeenCalledWith(
+        expect.objectContaining({ id: 'sim_78_0' }),
+        expect.not.objectContaining({ piercesShield: true }),
+      );
+
+      // (j) [P1-1 guard] Beat-0 simIdx===0 pierce against unshielded target that gains shield only later (on_turn_end) -> omits piercesShield
+      vfxSpy.mockClear();
+      sfxSpy.mockClear();
+      const lateShieldNext = makeBattleView({
+        foes: [makeUnit({ instanceId: 'f0', side: 'foe', row: 'front', hp: 32, shield: 10 })],
+        recentEvents: [
+          { id: 'sim_79_0', kind: 'hit', sourceId: 'a0', targetId: 'f0', value: 18, effectiveness: 'neutral', label: '18' },
+        ],
+      });
+      scene.triggerFeedbackForStep(
+        {
+          ...runBase,
+          tick: 79,
+          phase: 'battle',
+          lastEvents: [
+            {
+              type: 'attack_resolved',
+              actorUid: 'a0',
+              targetUid: 'f0',
+              skillId: pierceSkill!.skillId,
+              damage: 18,
+              relation: 'neutral',
+              isCrit: false,
+              blockedByShield: 0,
+            },
+          ],
+        },
+        { ...scene.currentVm, phase: 'battle', battle: lateShieldNext },
+        unshieldedPrev,
+      );
+      expect(vfxSpy.mock.calls[0]?.[1]?.piercesShield).toBeUndefined();
+      expect(sfxSpy.mock.calls[0]?.[0]?.piercesShield).toBeUndefined();
+    } finally {
+      scene.dispose();
+    }
+  });
+
+  // ---------------------------------------------------------------------------
+  // 28. [Audit R3b] boss_element_shifted ceremony delay, altarBurst/drawAltarLandmark reducedStimulus, and rapid-turn pendingBossCeremonies clear
+  // ---------------------------------------------------------------------------
+  it('[Audit R3b] delays Beat-1 boss_element_shifted via scheduleBossCeremony, calms altarBurst & drawAltarLandmark under OS reducedStimulus, and clears stale pendingBossCeremonies on rapid next battle turn', () => {
+    // (a) Beat-1 boss_element_shifted waits for 200ms beat before triggering visual ceremony (Beat-0 stays synchronous)
+    const bossScene = createBootedScene();
+    try {
+      const shiftSpy = vi.spyOn(bossScene.bossStageDirector, 'triggerElementShift');
+      const cueSpy = vi.spyOn(bossScene.audio, 'playCue');
+      const runBase = createRun(141, {
+        starterParty: [{ speciesId: 'echo_eave' }],
+        content: CONTENT_PACK,
+      });
+      const beat1Battle = makeBattleView({
+        isBoss: true,
+        recentEvents: [
+          { id: 'r3b_b0', kind: 'hit', sourceId: 'f0', targetId: 'a0', value: 10, effectiveness: 'neutral', label: '10' },
+          { id: 'r3b_b1', kind: 'hit', sourceId: 'a0', targetId: 'f0', value: 26, effectiveness: 'advantage', label: '26' },
+        ],
+      });
+      const shiftEvents: SimEvent[] = [
+        {
+          type: 'boss_element_shifted',
+          bossUid: 'f0',
+          fromElement: 'earth',
+          toElement: 'fire',
+          phase: 2,
+        },
+      ];
+      bossScene.triggerFeedbackForStep(
+        { ...runBase, tick: 80, phase: 'battle', lastEvents: shiftEvents },
+        { ...bossScene.currentVm, phase: 'battle', battle: beat1Battle },
+        beat1Battle,
+      );
+      expect(shiftSpy).not.toHaveBeenCalled();
+      expect(cueSpy).toHaveBeenCalledWith('boss-gong', { delaySec: 0.2 });
+
+      // Still queued at 100ms (2x50ms clamped steps), fires cleanly after crossing 200ms (3 more 50ms steps)
+      bossScene.update(1050, 50);
+      bossScene.update(1100, 50);
+      expect(shiftSpy).not.toHaveBeenCalled();
+      bossScene.update(1150, 50);
+      bossScene.update(1200, 50);
+      bossScene.update(1250, 50);
+      expect(shiftSpy).toHaveBeenCalledTimes(1);
+
+      // (c) Rapid next battle turn clears stale queued pendingBossCeremonies alongside vfx.beginTurnStep()
+      shiftSpy.mockClear();
+      bossScene.triggerFeedbackForStep(
+        { ...runBase, tick: 81, phase: 'battle', lastEvents: shiftEvents },
+        { ...bossScene.currentVm, phase: 'battle', battle: beat1Battle },
+        beat1Battle,
+      );
+      expect(shiftSpy).not.toHaveBeenCalled();
+      // Player rapidly dispatches Turn N+1 with renderable events (no boss_element_shifted) before 200ms elapses
+      const nextTurnBattle = makeBattleView({
+        isBoss: true,
+        recentEvents: [
+          { id: 'r3b_n1', kind: 'hit', sourceId: 'a0', targetId: 'f0', value: 12, effectiveness: 'neutral', label: '12' },
+        ],
+      });
+      bossScene.triggerFeedbackForStep(
+        { ...runBase, tick: 82, phase: 'battle', lastEvents: [] },
+        { ...bossScene.currentVm, phase: 'battle', battle: nextTurnBattle },
+        beat1Battle,
+      );
+      for (let stepIdx = 0; stepIdx < 6; stepIdx += 1) {
+        bossScene.update(1300 + stepIdx * 50, 50);
+      }
+      expect(shiftSpy).not.toHaveBeenCalled();
+    } finally {
+      bossScene.dispose();
+    }
+
+    // (b) OS reducedStimulus (reducedMotion=false, reducedStimulus=true) calms altarBurst (0.24s + static radii) & drawAltarLandmark
+    const rsScene = createBootedScene({ osReducedMotion: true });
+    try {
+      expect(rsScene.reducedMotion).toBe(false);
+      expect(rsScene.reducedStimulus).toBe(true);
+      const baseRun = rsScene.runState!;
+      const altarPos = baseRun.dungeon.playerPos;
+      const altarFloor: DungeonFloor = {
+        ...baseRun.dungeon,
+        altars: [{ id: 'altar_rs_1', pos: altarPos, kind: 'vitality_pact', used: false, hpCostPct: 20 }],
+      };
+      const altarRun: RunState = {
+        ...baseRun,
+        phase: 'explore',
+        altarMode: true,
+        dungeon: altarFloor,
+        lastEvents: [
+          {
+            type: 'altar_resolved',
+            altarId: 'altar_rs_1',
+            kind: 'vitality_pact',
+            choice: 'offer',
+            hpSacrificed: 8,
+            effect: 'vitality_boost',
+          },
+        ],
+      };
+      rsScene.triggerFeedbackForStep(altarRun, rsScene.currentVm, null);
+      expect(rsScene.altarBurst).not.toBeNull();
+      expect(rsScene.altarBurst!.durationSec).toBeCloseTo(0.24, 5);
+
+      // Render altarBurst at elapsedSec = 0.02 vs 0.16 -> static calm ring radii under OS reducedStimulus
+      const recA = createCanvasRecorder();
+      rsScene.altarBurst!.elapsedSec = 0.02;
+      rsScene.renderExploreStage(recA.ctx, rsScene.currentVm, VIEWPORT.width, VIEWPORT.height);
+      const arcsA = recA.ops.filter((op) => op.kind === 'arc').map((op) => op.args[2] ?? 0);
+
+      const recB = createCanvasRecorder();
+      rsScene.altarBurst!.elapsedSec = 0.16;
+      rsScene.renderExploreStage(recB.ctx, rsScene.currentVm, VIEWPORT.width, VIEWPORT.height);
+      const arcsB = recB.ops.filter((op) => op.kind === 'arc').map((op) => op.args[2] ?? 0);
+
+      expect(arcsA.length).toBeGreaterThan(0);
+      expect(arcsA).toEqual(arcsB);
+
+      // drawAltarLandmark freezes pulse across distinct animTime values under OS reducedStimulus
+      const metrics = { tileSize: 48, originX: 120, originY: 120 };
+      const lmA = createCanvasRecorder();
+      const lmB = createCanvasRecorder();
+      rsScene.drawAltarLandmark(lmA.ctx, altarFloor, metrics, 0.1);
+      rsScene.drawAltarLandmark(lmB.ctx, altarFloor, metrics, 1.3);
+      expect(lmA.ops).toEqual(lmB.ops);
+    } finally {
+      rsScene.dispose();
     }
   });
 });

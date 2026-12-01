@@ -24,6 +24,10 @@ export interface ElementalCombatSfxParams {
   readonly relation?: CombatAudioRelation;
   readonly isCrit?: boolean;
   readonly delaySec?: number;
+  /** True when an unbroken defender shield absorbed part or all of the hit. */
+  readonly shieldAbsorbed?: boolean;
+  /** True when a shield-piercing skill bypassed an active defender shield. */
+  readonly piercesShield?: boolean;
 }
 
 export interface CombatBurstLimiterConfig {
@@ -1343,6 +1347,88 @@ function appendCritAccentLayer(b: ElementBuildContext): void {
 }
 
 /**
+ * Tactile jade-armor deflection micro-layer when an unbroken shield absorbs a hit:
+ * crisp triangle ping (1046.5Hz C6 -> 880Hz A5 through BP 1150Hz) + delicate jade sparkle (1760Hz A6).
+ */
+function appendShieldAbsorbLayer(c: ElementBuildContext, gainScale: number): void {
+  const { ctx, dest, t, pitchDetuneRatio, sources, nodes } = c;
+  const startHz = detuneFreq(1046.5, pitchDetuneRatio, ctx.sampleRate);
+  const endHz = detuneFreq(880.0, pitchDetuneRatio, ctx.sampleRate);
+  const sparkleHz = detuneFreq(1760.0, pitchDetuneRatio, ctx.sampleRate);
+
+  const deflectBp = createTrackedFilter(ctx, nodes, 'bandpass', 1150, 2.4, t);
+  deflectBp.connect(dest);
+
+  const deflectOsc = createTrackedOscillator(ctx, sources, 'triangle');
+  deflectOsc.frequency.value = startHz;
+  setParamValue(deflectOsc.frequency, startHz, t);
+  expRampParam(deflectOsc.frequency, endHz, t + 0.052);
+  const { gainNode: deflectGain, endTime: deflectEnd } = createTrackedEnvelopeGain(
+    ctx,
+    nodes,
+    t,
+    0.002,
+    0.056,
+    0.028 * gainScale,
+  );
+  deflectOsc.connect(deflectGain);
+  deflectGain.connect(deflectBp);
+  deflectOsc.start(t);
+  deflectOsc.stop(deflectEnd + 0.006);
+
+  const sparkleLp = createTrackedFilter(ctx, nodes, 'lowpass', 3200, 0.8, t);
+  sparkleLp.connect(dest);
+
+  const sparkleOsc = createTrackedOscillator(ctx, sources, 'sine');
+  sparkleOsc.frequency.value = sparkleHz;
+  setParamValue(sparkleOsc.frequency, sparkleHz, t);
+  const { gainNode: sparkleGain, endTime: sparkleEnd } = createTrackedEnvelopeGain(
+    ctx,
+    nodes,
+    t,
+    0.002,
+    0.032,
+    0.012 * gainScale,
+  );
+  sparkleOsc.connect(sparkleGain);
+  sparkleGain.connect(sparkleLp);
+  sparkleOsc.start(t);
+  sparkleOsc.stop(sparkleEnd + 0.006);
+}
+
+/**
+ * High-speed needle-through-jade pierce glint when a `pierceShield` skill bypasses an active shield:
+ * sine sweep (1318.5Hz E6 -> 1760Hz A6 -> 987.8Hz B5 through LP 3600Hz).
+ */
+function appendShieldPierceLayer(c: ElementBuildContext, gainScale: number): void {
+  const { ctx, dest, t, pitchDetuneRatio, sources, nodes } = c;
+  const startHz = detuneFreq(1318.5, pitchDetuneRatio, ctx.sampleRate);
+  const apexHz = detuneFreq(1760.0, pitchDetuneRatio, ctx.sampleRate);
+  const tailHz = detuneFreq(987.8, pitchDetuneRatio, ctx.sampleRate);
+
+  const pierceLp = createTrackedFilter(ctx, nodes, 'lowpass', 3600, 0.9, t);
+  pierceLp.connect(dest);
+
+  const pierceOsc = createTrackedOscillator(ctx, sources, 'sine');
+  pierceOsc.frequency.value = startHz;
+  setParamValue(pierceOsc.frequency, startHz, t);
+  expRampParam(pierceOsc.frequency, apexHz, t + 0.018);
+  expRampParam(pierceOsc.frequency, tailHz, t + 0.072);
+  const { gainNode: pierceGain, endTime: pierceEnd } = createTrackedEnvelopeGain(
+    ctx,
+    nodes,
+    t,
+    0.002,
+    0.068,
+    0.024 * gainScale,
+  );
+  pierceOsc.connect(pierceGain);
+  pierceGain.connect(pierceLp);
+  pierceOsc.start(t);
+  pierceOsc.stop(pierceEnd + 0.006);
+}
+
+/**
  * Synthesizes an unmistakable 5-element procedural combat impact voice into `input.dest` (`sfxGain`).
  * Every node is pushed immediately into `input.sources`/`input.nodes` for atomic tracking & rollback.
  */
@@ -1350,6 +1436,8 @@ export function buildElementalCombatVoice(input: ElementalCombatVoiceInput): voi
   const tier = sanitizeTier(input.params.tier);
   const relation = sanitizeRelation(input.params.relation);
   const isCrit = input.params.isCrit === true;
+  const piercesShield = input.params.piercesShield === true;
+  const shieldAbsorbed = !piercesShield && input.params.shieldAbsorbed === true;
   const gainScale = sanitizeGainScale(input.gainScale);
   const pitchDetuneRatio = sanitizePitchDetuneRatio(input.pitchDetuneRatio);
 
@@ -1359,8 +1447,9 @@ export function buildElementalCombatVoice(input: ElementalCombatVoiceInput): voi
   const bloomPeak = resolveBloomPeakBudget(tier, relation);
   const critPeak = resolveCritPeakBudget(relation, isCrit);
 
-  const effectiveBasePeak = basePeak * gainScale;
-  const effectiveBloomPeak = bloomPeak * gainScale;
+  const bodyScale = shieldAbsorbed ? 0.86 : piercesShield ? 0.93 : 1.0;
+  const effectiveBasePeak = basePeak * gainScale * bodyScale;
+  const effectiveBloomPeak = bloomPeak * gainScale * (shieldAbsorbed ? 0.85 : 1.0);
   const effectiveCritPeak = critPeak * gainScale;
   const cutoffMul = relation === 'disadvantage' ? 0.72 : 1.0;
   const decayMul = relation === 'disadvantage' ? 0.75 : 1.0;
@@ -1417,6 +1506,12 @@ export function buildElementalCombatVoice(input: ElementalCombatVoiceInput): voi
 
   if (effectiveCritPeak > 0) {
     appendCritAccentLayer(buildCtx);
+  }
+
+  if (piercesShield) {
+    appendShieldPierceLayer(buildCtx, gainScale);
+  } else if (shieldAbsorbed) {
+    appendShieldAbsorbLayer(buildCtx, gainScale);
   }
 }
 
