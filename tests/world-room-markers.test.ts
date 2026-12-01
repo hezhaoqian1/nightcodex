@@ -175,6 +175,7 @@ interface MarkerRecordedCtx {
   readonly strokedSubpaths: number[];
   readonly recordedArcs: readonly RecordedMarkerArc[];
   readonly recordedStrokeSegments: readonly RecordedStrokeSegment[];
+  readonly recordedFillPolygons: readonly (readonly PathPoint[])[];
   readonly minX: () => number;
   readonly maxX: () => number;
   readonly minY: () => number;
@@ -210,6 +211,7 @@ function createMarkerRecordingCtx(): MarkerRecordedCtx {
   const strokedSubpaths: number[] = [];
   const recordedArcs: RecordedMarkerArc[] = [];
   const recordedStrokeSegments: RecordedStrokeSegment[] = [];
+  const recordedFillPolygons: (readonly PathPoint[])[] = [];
   const shapes: RasterShape[] = [];
   let pendingArcs: Array<{ readonly x: number; readonly y: number; readonly radius: number }> = [];
 
@@ -450,7 +452,7 @@ function createMarkerRecordingCtx(): MarkerRecordedCtx {
       } else {
         while (end > start) end -= Math.PI * 2;
       }
-      const steps = Math.max(24, Math.ceil(Math.abs(end - start) * 16));
+      const steps = Math.max(24, Math.ceil((Math.abs(end - start) * 16) / 4) * 4);
       if (activeSubpath === null) {
         activeSubpath = { pts: [], closed: false };
         currentSubpaths.push(activeSubpath);
@@ -548,7 +550,9 @@ function createMarkerRecordingCtx(): MarkerRecordedCtx {
         for (const pt of sp.pts) {
           expandExactBounds(pt.x, pt.y);
         }
-        return { pts: sp.pts.slice(), closed: true };
+        const ptsCopy = sp.pts.slice();
+        recordedFillPolygons.push(ptsCopy);
+        return { pts: ptsCopy, closed: true };
       });
       shapes.push({
         type: 'fill',
@@ -725,6 +729,7 @@ function createMarkerRecordingCtx(): MarkerRecordedCtx {
     strokedSubpaths,
     recordedArcs,
     recordedStrokeSegments,
+    recordedFillPolygons,
     minX: () => minX,
     maxX: () => maxX,
     minY: () => minY,
@@ -2368,9 +2373,597 @@ describe('RoomMarker 1-bit emblem renderer (all 11 active markers across 11/16/2
     }
   });
 
+  it('keeps encounter compact crossed blades >= 0.50px ink-to-ink clear of chevron legs (with butt caps), monotonic bounds across 7..12px, mirror symmetry, and open 1-bit separation', () => {
+    const cx = 32;
+    const cy = 32;
+    const compactSizes = [7, 7.5, 7.99, 8, 9, 9.6, 10, 10.24, 11, 11.2, 11.99] as const;
+
+    const pointToSegDist = (
+      px: number,
+      py: number,
+      x0: number,
+      y0: number,
+      x1: number,
+      y1: number,
+    ): number => {
+      const dx = x1 - x0;
+      const dy = y1 - y0;
+      const lenSq = dx * dx + dy * dy;
+      if (lenSq <= 1e-12) return Math.hypot(px - x0, py - y0);
+      const t = Math.max(0, Math.min(1, ((px - x0) * dx + (py - y0) * dy) / lenSq));
+      return Math.hypot(px - (x0 + t * dx), py - (y0 + t * dy));
+    };
+
+    const buildStrokePolygon = (
+      x0: number,
+      y0: number,
+      x1: number,
+      y1: number,
+      lw: number,
+      cap0: number,
+      cap1: number,
+    ): readonly PathPoint[] => {
+      const dx = x1 - x0;
+      const dy = y1 - y0;
+      const len = Math.hypot(dx, dy) || 1;
+      const ux = dx / len;
+      const uy = dy / len;
+      const nx = -uy;
+      const ny = ux;
+      const h = lw * 0.5;
+      return [
+        { x: x0 - ux * cap0 + nx * h, y: y0 - uy * cap0 + ny * h },
+        { x: x0 - ux * cap0 - nx * h, y: y0 - uy * cap0 - ny * h },
+        { x: x1 + ux * cap1 - nx * h, y: y1 + uy * cap1 - ny * h },
+        { x: x1 + ux * cap1 + nx * h, y: y1 + uy * cap1 + ny * h },
+      ];
+    };
+
+    const convexPolygonGap = (a: readonly PathPoint[], b: readonly PathPoint[]): number => {
+      for (const p of a) {
+        if (pointInPolygon(p.x, p.y, b)) return -1;
+      }
+      for (const p of b) {
+        if (pointInPolygon(p.x, p.y, a)) return -1;
+      }
+      let minDist = Number.POSITIVE_INFINITY;
+      for (const p of a) {
+        for (let i = 0; i < b.length; i += 1) {
+          const p0 = b[i]!;
+          const p1 = b[(i + 1) % b.length]!;
+          const d = pointToSegDist(p.x, p.y, p0.x, p0.y, p1.x, p1.y);
+          if (d < minDist) minDist = d;
+        }
+      }
+      for (const p of b) {
+        for (let i = 0; i < a.length; i += 1) {
+          const p0 = a[i]!;
+          const p1 = a[(i + 1) % a.length]!;
+          const d = pointToSegDist(p.x, p.y, p0.x, p0.y, p1.x, p1.y);
+          if (d < minDist) minDist = d;
+        }
+      }
+      return minDist;
+    };
+
+    let prevExtentMono = 0;
+    let prevExtentColor = 0;
+
+    for (const size of compactSizes) {
+      const half = size * 0.5;
+      const expectedLw = Math.max(1.0, size * 0.115);
+      const expectedBladeLw = Math.max(0.9, expectedLw * 0.9);
+
+      for (const monochrome of [true, false] as const) {
+        const mode = monochrome ? 'mono' : 'color';
+        const rec = createMarkerRecordingCtx();
+        rec.ctx.lineCap = 'round';
+        drawRoomMarker(rec.ctx, 'encounter', cx, cy, size, monochrome ? { monochrome: true } : undefined);
+        expect(rec.saveDepth(), `encounter ${mode} @${size}px saveDepth`).toBe(0);
+        expect(rec.ctx.lineCap, `encounter ${mode} @${size}px restores caller lineCap`).toBe('round');
+        expect(rec.strokeLineWidths, `encounter ${mode} @${size}px 2 stroke calls (chevron + blades)`).toHaveLength(2);
+        expect(rec.strokeLineWidths[0], `encounter ${mode} @${size}px chevron lw`).toBeCloseTo(expectedLw, 6);
+        expect(rec.strokeLineWidths[1], `encounter ${mode} @${size}px blade lw`).toBeCloseTo(expectedBladeLw, 6);
+        expect(
+          rec.strokeLineCaps,
+          `encounter ${mode} @${size}px chevron uses square cap, compact blades use butt cap`,
+        ).toEqual(['square', 'butt']);
+
+        const chevronLegs = rec.recordedStrokeSegments.filter((s) => s.strokeIndex === 0);
+        const bladeSegs = rec.recordedStrokeSegments.filter((s) => s.strokeIndex === 1);
+        expect(chevronLegs, `encounter ${mode} @${size}px 2 chevron legs`).toHaveLength(2);
+        expect(bladeSegs, `encounter ${mode} @${size}px 2 crossed blades`).toHaveLength(2);
+
+        const chevLw = rec.strokeLineWidths[0]!;
+        const bladeLw = rec.strokeLineWidths[1]!;
+        const chevCap = rec.strokeLineCaps[0]!;
+        const bladeCap = rec.strokeLineCaps[1]!;
+        const chevOuterCapExt = chevCap === 'butt' ? 0 : chevLw * 0.5;
+        const bladeCapExt = bladeCap === 'butt' ? 0 : bladeLw * 0.5;
+
+        // Verify symmetric downward V-chevron geometry meeting at center vertex (cx, apexY)
+        const leftLeg = chevronLegs[0]!;
+        const rightLeg = chevronLegs[1]!;
+        expect(leftLeg.x1, `encounter ${mode} @${size}px chevron apex X centered`).toBeCloseTo(cx, 6);
+        expect(rightLeg.x0, `encounter ${mode} @${size}px chevron legs share apex X`).toBeCloseTo(leftLeg.x1, 6);
+        expect(rightLeg.y0, `encounter ${mode} @${size}px chevron legs share apex Y`).toBeCloseTo(leftLeg.y1, 6);
+        expect(leftLeg.x0 - cx, `encounter ${mode} @${size}px chevron shoulders mirror-symmetric X`).toBeCloseTo(
+          -(rightLeg.x1 - cx),
+          6,
+        );
+        expect(leftLeg.y0, `encounter ${mode} @${size}px chevron shoulders equal Y`).toBeCloseTo(rightLeg.y1, 6);
+        expect(leftLeg.y1, `encounter ${mode} @${size}px chevron points downward`).toBeGreaterThan(leftLeg.y0);
+
+        // Verify symmetric crossed blades centered horizontally
+        const bladeA = bladeSegs[0]!;
+        const bladeB = bladeSegs[1]!;
+        expect(bladeA.x0 - cx, `encounter ${mode} @${size}px blade top X mirror-symmetric`).toBeCloseTo(
+          -(bladeB.x0 - cx),
+          6,
+        );
+        expect(bladeA.y0, `encounter ${mode} @${size}px blade top Y equal`).toBeCloseTo(bladeB.y0, 6);
+        expect(bladeA.x1 - cx, `encounter ${mode} @${size}px blade bottom X mirror-symmetric`).toBeCloseTo(
+          -(bladeB.x1 - cx),
+          6,
+        );
+        expect(bladeA.y1, `encounter ${mode} @${size}px blade bottom Y equal`).toBeCloseTo(bladeB.y1, 6);
+        expect(
+          (bladeA.x0 - cx) * (bladeA.x1 - cx),
+          `encounter ${mode} @${size}px blades actually cross the vertical centerline`,
+        ).toBeLessThan(0);
+
+        // Build exact stroke polygons for chevron legs (square cap at outer shoulder, miter at inner apex)
+        const legPolys = chevronLegs.map((leg, idx) =>
+          buildStrokePolygon(
+            leg.x0,
+            leg.y0,
+            leg.x1,
+            leg.y1,
+            chevLw,
+            idx === 0 ? chevOuterCapExt : 0,
+            idx === 1 ? chevOuterCapExt : 0,
+          ),
+        );
+
+        // Exact perpendicular ink-to-ink clearance >= 0.50px from EVERY blade endpoint & corner to BOTH chevron legs
+        for (let bi = 0; bi < bladeSegs.length; bi += 1) {
+          const b = bladeSegs[bi]!;
+          const bPoly = buildStrokePolygon(b.x0, b.y0, b.x1, b.y1, bladeLw, bladeCapExt, bladeCapExt);
+          const endpoints: readonly PathPoint[] = [
+            { x: b.x0, y: b.y0 },
+            { x: b.x1, y: b.y1 },
+          ];
+          for (let li = 0; li < chevronLegs.length; li += 1) {
+            const leg = chevronLegs[li]!;
+            const ldx = leg.x1 - leg.x0;
+            const ldy = leg.y1 - leg.y0;
+            const llen = Math.hypot(ldx, ldy) || 1;
+            const lux = ldx / llen;
+            const luy = ldy / llen;
+            const extX0 = leg.x0 - (li === 0 ? lux * chevOuterCapExt : 0);
+            const extY0 = leg.y0 - (li === 0 ? luy * chevOuterCapExt : 0);
+            const extX1 = leg.x1 + (li === 1 ? lux * chevOuterCapExt : 0);
+            const extY1 = leg.y1 + (li === 1 ? luy * chevOuterCapExt : 0);
+
+            for (let ei = 0; ei < endpoints.length; ei += 1) {
+              const ep = endpoints[ei]!;
+              const epClearance =
+                pointToSegDist(ep.x, ep.y, extX0, extY0, extX1, extY1) -
+                chevLw * 0.5 -
+                bladeLw * 0.5 -
+                bladeCapExt;
+              expect(
+                epClearance,
+                `encounter ${mode} @${size}px blade[${bi}] endpoint[${ei}] -> leg[${li}] clearance (${epClearance.toFixed(4)}px) must be >= 0.50px`,
+              ).toBeGreaterThanOrEqual(0.5);
+            }
+
+            for (let ci = 0; ci < bPoly.length; ci += 1) {
+              const corner = bPoly[ci]!;
+              const cornerClearance =
+                pointToSegDist(corner.x, corner.y, extX0, extY0, extX1, extY1) - chevLw * 0.5;
+              expect(
+                cornerClearance,
+                `encounter ${mode} @${size}px blade[${bi}] corner[${ci}] -> leg[${li}] clearance (${cornerClearance.toFixed(4)}px) must be >= 0.50px`,
+              ).toBeGreaterThanOrEqual(0.5);
+            }
+
+            const polyGap = convexPolygonGap(bPoly, legPolys[li]!);
+            expect(
+              polyGap,
+              `encounter ${mode} @${size}px blade[${bi}] <-> leg[${li}] ink polygon gap (${polyGap.toFixed(4)}px) must be >= 0.50px`,
+            ).toBeGreaterThanOrEqual(0.5);
+          }
+        }
+
+        const extent = rec.maxStrokeExpandedExtent(cx, cy);
+        expect(extent, `encounter ${mode} @${size}px exact stroke-expanded extent <= ${half}`).toBeLessThanOrEqual(
+          half,
+        );
+        if (monochrome) {
+          expect(
+            extent,
+            `encounter mono @${size}px extent (${extent.toFixed(4)}px) must exceed prior (${prevExtentMono.toFixed(4)}px)`,
+          ).toBeGreaterThan(prevExtentMono);
+          prevExtentMono = extent;
+        } else {
+          expect(
+            extent,
+            `encounter color @${size}px extent (${extent.toFixed(4)}px) must exceed prior (${prevExtentColor.toFixed(4)}px)`,
+          ).toBeGreaterThan(prevExtentColor);
+          prevExtentColor = extent;
+        }
+      }
+    }
+
+    // No size-inversion cliff across 11.99 -> 12px boundary
+    for (const monochrome of [true, false] as const) {
+      const rec12 = createMarkerRecordingCtx();
+      drawRoomMarker(rec12.ctx, 'encounter', cx, cy, 12, monochrome ? { monochrome: true } : undefined);
+      const ext12 = rec12.maxStrokeExpandedExtent(cx, cy);
+      const prev = monochrome ? prevExtentMono : prevExtentColor;
+      expect(
+        ext12,
+        `encounter ${monochrome ? 'mono' : 'color'} @12px extent (${ext12.toFixed(4)}px) must exceed @11.99px (${prev.toFixed(4)}px)`,
+      ).toBeGreaterThan(prev);
+    }
+
+    // Horizontal mirror symmetry & 1-bit open negative-space separation across compact sizes
+    for (const size of [7, 8, 9, 9.6, 10, 11, 11.2] as const) {
+      const dim = Math.round(size);
+      const c = dim * 0.5;
+      const rec = createMarkerRecordingCtx();
+      drawRoomMarker(rec.ctx, 'encounter', c, c, size, { monochrome: true });
+      const grid = rec.rasterize1Bit(c, c, size);
+      for (let y = 0; y < dim; y += 1) {
+        for (let x = 0; x < dim; x += 1) {
+          expect(
+            grid[y * dim + x],
+            `encounter @${size}px horizontal mirror symmetry at (${x},${y})`,
+          ).toBeCloseTo(grid[y * dim + (dim - 1 - x)]!, 5);
+        }
+      }
+    }
+
+    // Explicit 1-bit open moat pixels between crossed blades and chevron cradle at 7..11px
+    const encounterGapRows: readonly {
+      readonly size: number;
+      readonly gapY: number;
+      readonly openXs: readonly number[];
+    }[] = [
+      { size: 7, gapY: 3, openXs: [1, 2, 3, 4, 5] },
+      { size: 8, gapY: 4, openXs: [2, 3, 4, 5] },
+      { size: 9, gapY: 4, openXs: [2, 3, 4, 5, 6] },
+      { size: 10, gapY: 5, openXs: [3, 4, 5, 6] },
+      { size: 11, gapY: 5, openXs: [2, 3, 4, 5, 6, 7, 8] },
+    ];
+    for (const chk of encounterGapRows) {
+      const rec = createMarkerRecordingCtx();
+      const c = chk.size * 0.5;
+      drawRoomMarker(rec.ctx, 'encounter', c, c, chk.size, { monochrome: true });
+      const grid = rec.rasterize1Bit(c, c, chk.size);
+      for (const gx of chk.openXs) {
+        expect(
+          grid[chk.gapY * chk.size + gx],
+          `encounter @${chk.size}px open gap pixel (${gx},${chk.gapY}) separating blades from chevron`,
+        ).toBeLessThan(0.3);
+      }
+    }
+
+    // Live 1x DPR integer-centered minimap cell alignment at 7px: blades, open separation notches, and chevron stay distinct
+    const enc7Int = createMarkerRecordingCtx();
+    drawRoomMarker(enc7Int.ctx, 'encounter', 4, 4, 7, { monochrome: true });
+    const enc7IntGrid = enc7Int.rasterize1Bit(4, 4, 8);
+    for (const [bx, by] of [
+      [2, 1],
+      [5, 1],
+      [3, 2],
+      [4, 2],
+    ] as const) {
+      expect(enc7IntGrid[by * 8 + bx], `encounter @7px int-center lit blades (${bx},${by})`).toBeGreaterThanOrEqual(
+        0.35,
+      );
+    }
+    for (const [gx, gy] of [
+      [2, 3],
+      [5, 3],
+      [3, 4],
+      [4, 4],
+    ] as const) {
+      expect(
+        enc7IntGrid[gy * 8 + gx],
+        `encounter @7px int-center open separation notch (${gx},${gy})`,
+      ).toBeLessThan(0.15);
+    }
+    for (const [vx, vy] of [
+      [1, 4],
+      [6, 4],
+      [2, 5],
+      [5, 5],
+      [3, 6],
+      [4, 6],
+    ] as const) {
+      expect(enc7IntGrid[vy * 8 + vx], `encounter @7px int-center lit chevron (${vx},${vy})`).toBeGreaterThanOrEqual(
+        0.35,
+      );
+    }
+  });
+
+  it('keeps sanctuary outer-ring-to-star clearance >= 0.55px, monotonic bounds (zero cliff at 10px/12px), symmetry, and 1-bit negative space across compact sizes (7..11.99px)', () => {
+    const cx = 32;
+    const cy = 32;
+    const compactSizes = [7, 7.5, 8, 9, 9.6, 9.99, 10, 10.24, 11, 11.2, 11.99] as const;
+    let prevExtentMono = 0;
+    let prevExtentColor = 0;
+
+    for (const size of compactSizes) {
+      const half = size * 0.5;
+      const expectedLw = Math.max(1.0, size * 0.115);
+
+      for (const monochrome of [true, false] as const) {
+        const mode = monochrome ? 'mono' : 'color';
+        const rec = createMarkerRecordingCtx();
+        drawRoomMarker(rec.ctx, 'sanctuary', cx, cy, size, monochrome ? { monochrome: true } : undefined);
+        expect(rec.saveDepth(), `sanctuary ${mode} @${size}px saveDepth`).toBe(0);
+        expect(rec.strokeLineWidths, `sanctuary ${mode} @${size}px single outer ring stroke`).toHaveLength(1);
+        expect(rec.strokeLineWidths[0], `sanctuary ${mode} @${size}px ring lw`).toBeCloseTo(expectedLw, 6);
+
+        const ringArcs = rec.recordedArcs.filter((a) => a.op === 'stroke');
+        expect(ringArcs, `sanctuary ${mode} @${size}px 1 stroked outer ring arc`).toHaveLength(1);
+        const ringArc = ringArcs[0]!;
+        expect(ringArc.x, `sanctuary ${mode} @${size}px ring centered X`).toBeCloseTo(cx, 6);
+        expect(ringArc.y, `sanctuary ${mode} @${size}px ring centered Y`).toBeCloseTo(cy, 6);
+
+        expect(rec.recordedFillPolygons, `sanctuary ${mode} @${size}px 1 filled 4-point star polygon`).toHaveLength(1);
+        const starPts = rec.recordedFillPolygons[0]!;
+        expect(starPts, `sanctuary ${mode} @${size}px 8-vertex 4-point star`).toHaveLength(8);
+
+        let maxStarRadius = 0;
+        let minStarRadius = Number.POSITIVE_INFINITY;
+        for (const pt of starPts) {
+          const dist = Math.hypot(pt.x - cx, pt.y - cy);
+          if (dist > maxStarRadius) maxStarRadius = dist;
+          if (dist < minStarRadius) minStarRadius = dist;
+        }
+        expect(
+          maxStarRadius / minStarRadius,
+          `sanctuary ${mode} @${size}px retains sharp 4-point star tip-to-valley ratio`,
+        ).toBeGreaterThanOrEqual(1.8);
+        expect(maxStarRadius, `sanctuary ${mode} @${size}px star stays visibly larger than lw`).toBeGreaterThan(
+          expectedLw,
+        );
+
+        const ringInnerRadius = ringArc.radius - rec.strokeLineWidths[0]! * 0.5;
+        const clearance = ringInnerRadius - maxStarRadius;
+        expect(
+          clearance,
+          `sanctuary ${mode} @${size}px ring-inner (${ringInnerRadius.toFixed(4)}px) - star-tip (${maxStarRadius.toFixed(4)}px) = ${clearance.toFixed(4)}px must be >= 0.55px`,
+        ).toBeGreaterThanOrEqual(0.55);
+
+        const extent = rec.maxStrokeExpandedExtent(cx, cy);
+        expect(extent, `sanctuary ${mode} @${size}px exact stroke-expanded extent <= ${half}`).toBeLessThanOrEqual(
+          half,
+        );
+        if (monochrome) {
+          expect(
+            extent,
+            `sanctuary mono @${size}px extent (${extent.toFixed(4)}px) must exceed prior (${prevExtentMono.toFixed(4)}px)`,
+          ).toBeGreaterThan(prevExtentMono);
+          prevExtentMono = extent;
+        } else {
+          expect(
+            extent,
+            `sanctuary color @${size}px extent (${extent.toFixed(4)}px) must exceed prior (${prevExtentColor.toFixed(4)}px)`,
+          ).toBeGreaterThan(prevExtentColor);
+          prevExtentColor = extent;
+        }
+      }
+    }
+
+    // No size-inversion cliff across 11.99 -> 12px boundary
+    for (const monochrome of [true, false] as const) {
+      const rec12 = createMarkerRecordingCtx();
+      drawRoomMarker(rec12.ctx, 'sanctuary', cx, cy, 12, monochrome ? { monochrome: true } : undefined);
+      const ext12 = rec12.maxStrokeExpandedExtent(cx, cy);
+      const prev = monochrome ? prevExtentMono : prevExtentColor;
+      expect(
+        ext12,
+        `sanctuary ${monochrome ? 'mono' : 'color'} @12px extent (${ext12.toFixed(4)}px) must exceed @11.99px (${prev.toFixed(4)}px)`,
+      ).toBeGreaterThan(prev);
+    }
+
+    // Horizontal & vertical mirror symmetry across compact sizes
+    for (const size of [7, 8, 9, 9.6, 10, 11, 11.2] as const) {
+      const dim = Math.round(size);
+      const c = dim * 0.5;
+      const rec = createMarkerRecordingCtx();
+      drawRoomMarker(rec.ctx, 'sanctuary', c, c, size, { monochrome: true });
+      const grid = rec.rasterize1Bit(c, c, size);
+      for (let y = 0; y < dim; y += 1) {
+        for (let x = 0; x < dim; x += 1) {
+          expect(
+            grid[y * dim + x],
+            `sanctuary @${size}px horizontal mirror symmetry at (${x},${y})`,
+          ).toBeCloseTo(grid[y * dim + (dim - 1 - x)]!, 5);
+          expect(
+            grid[y * dim + x],
+            `sanctuary @${size}px vertical mirror symmetry at (${x},${y})`,
+          ).toBeCloseTo(grid[(dim - 1 - y) * dim + x]!, 5);
+        }
+      }
+    }
+
+    // 1-bit open negative-space moat separating outer ring from inner 4-point star at 7..11px
+    const sanctuaryMoatChecks: readonly {
+      readonly size: number;
+      readonly litStar: readonly (readonly [number, number])[];
+      readonly openMoat: readonly (readonly [number, number])[];
+      readonly maxMoatCoverage: number;
+    }[] = [
+      {
+        size: 7,
+        litStar: [
+          [3, 3],
+          [3, 2],
+          [2, 3],
+          [4, 3],
+          [3, 4],
+        ],
+        openMoat: [
+          [2, 2],
+          [4, 2],
+          [2, 4],
+          [4, 4],
+        ],
+        maxMoatCoverage: 0.15,
+      },
+      {
+        size: 8,
+        litStar: [
+          [3, 3],
+          [4, 3],
+          [3, 4],
+          [4, 4],
+        ],
+        openMoat: [
+          [2, 2],
+          [3, 2],
+          [4, 2],
+          [5, 2],
+          [2, 3],
+          [5, 3],
+          [2, 4],
+          [5, 4],
+          [2, 5],
+          [3, 5],
+          [4, 5],
+          [5, 5],
+        ],
+        maxMoatCoverage: 0.2,
+      },
+      {
+        size: 9,
+        litStar: [
+          [4, 4],
+          [4, 3],
+          [3, 4],
+          [5, 4],
+          [4, 5],
+        ],
+        openMoat: [
+          [4, 2],
+          [2, 4],
+          [6, 4],
+          [4, 6],
+          [3, 2],
+          [5, 2],
+          [2, 3],
+          [6, 3],
+          [2, 5],
+          [6, 5],
+          [3, 6],
+          [5, 6],
+        ],
+        maxMoatCoverage: 0.15,
+      },
+      {
+        size: 10,
+        litStar: [
+          [4, 4],
+          [5, 4],
+          [4, 5],
+          [5, 5],
+        ],
+        openMoat: [
+          [4, 2],
+          [5, 2],
+          [2, 4],
+          [7, 4],
+          [2, 5],
+          [7, 5],
+          [4, 7],
+          [5, 7],
+          [3, 3],
+          [6, 3],
+          [3, 6],
+          [6, 6],
+        ],
+        maxMoatCoverage: 0.15,
+      },
+      {
+        size: 11,
+        litStar: [
+          [5, 5],
+          [5, 4],
+          [4, 5],
+          [6, 5],
+          [5, 6],
+        ],
+        openMoat: [
+          [5, 2],
+          [2, 5],
+          [8, 5],
+          [5, 8],
+          [4, 3],
+          [6, 3],
+          [3, 4],
+          [7, 4],
+          [3, 6],
+          [7, 6],
+          [4, 7],
+          [6, 7],
+        ],
+        maxMoatCoverage: 0.15,
+      },
+    ];
+    for (const chk of sanctuaryMoatChecks) {
+      const rec = createMarkerRecordingCtx();
+      const c = chk.size * 0.5;
+      drawRoomMarker(rec.ctx, 'sanctuary', c, c, chk.size, { monochrome: true });
+      const grid = rec.rasterize1Bit(c, c, chk.size);
+      for (const [sx, sy] of chk.litStar) {
+        expect(
+          grid[sy * chk.size + sx],
+          `sanctuary @${chk.size}px lit star pixel (${sx},${sy})`,
+        ).toBeGreaterThanOrEqual(0.35);
+      }
+      for (const [mx, my] of chk.openMoat) {
+        expect(
+          grid[my * chk.size + mx],
+          `sanctuary @${chk.size}px open ring-to-star moat (${mx},${my})`,
+        ).toBeLessThan(chk.maxMoatCoverage);
+      }
+    }
+
+    // Live 1x DPR integer-centered minimap cell alignment at 7px: all 8 cardinal moat pixels stay cleanly open (< 0.12)
+    const sanc7Int = createMarkerRecordingCtx();
+    drawRoomMarker(sanc7Int.ctx, 'sanctuary', 4, 4, 7, { monochrome: true });
+    const sanc7IntGrid = sanc7Int.rasterize1Bit(4, 4, 8);
+    for (const [sx, sy] of [
+      [3, 3],
+      [4, 3],
+      [3, 4],
+      [4, 4],
+    ] as const) {
+      expect(sanc7IntGrid[sy * 8 + sx], `sanctuary @7px int-center lit star (${sx},${sy})`).toBeGreaterThanOrEqual(0.35);
+    }
+    for (const [mx, my] of [
+      [3, 2],
+      [4, 2],
+      [2, 3],
+      [5, 3],
+      [2, 4],
+      [5, 4],
+      [3, 5],
+      [4, 5],
+    ] as const) {
+      expect(sanc7IntGrid[my * 8 + mx], `sanctuary @7px int-center open cardinal moat (${mx},${my})`).toBeLessThan(0.12);
+    }
+  });
+
   it('maintains 11/11 distinct 1-bit rasterized silhouettes and pairwise IoU/Hamming separation at 7px, 8px, and fractional live minimap sizes (9.6px, 11.2px)', () => {
     const newSet = new Set<string>(NEW_SPECIAL_MARKERS);
-    const symCheckedSet = new Set<string>(['entrance', 'relic', ...NEW_SPECIAL_MARKERS]);
+    const symCheckedSet = new Set<string>(['entrance', 'encounter', 'relic', 'sanctuary', ...NEW_SPECIAL_MARKERS]);
 
     for (const size of [7, 8, 9.6, 11.2] as const) {
       const dim = Math.round(size);
@@ -2637,6 +3230,37 @@ describe('RoomMarker 1-bit emblem renderer (all 11 active markers across 11/16/2
     expect(exit12Treads[0]!.y0 - 48, 'exit @12px keeps legacy -0.10*r step 1').toBeCloseTo(-0.10 * r12, 9);
     expect(exit12Treads[1]!.y0 - 48, 'exit @12px keeps legacy 0.28*r step 2').toBeCloseTo(0.28 * r12, 9);
     expect(exit12Treads[2]!.y0 - 48, 'exit @12px keeps legacy 0.66*r step 3').toBeCloseTo(0.66 * r12, 9);
+
+    // Explicit size=12 boundary lock for encounter: compact butt cap & compact coordinates must NOT leak to size=12
+    const enc12 = createMarkerRecordingCtx();
+    drawRoomMarker(enc12.ctx, 'encounter', 48, 48, 12);
+    expect(enc12.strokeLineCaps, 'encounter @12px keeps legacy square caps on both strokes').toEqual([
+      'square',
+      'square',
+    ]);
+    const enc12Chev = enc12.recordedStrokeSegments.filter((s) => s.strokeIndex === 0);
+    const enc12Blades = enc12.recordedStrokeSegments.filter((s) => s.strokeIndex === 1);
+    expect(enc12Chev).toHaveLength(2);
+    expect(enc12Blades).toHaveLength(2);
+    expect(enc12Chev[0]!.x0 - 48, 'encounter @12px keeps legacy -0.86*r chevron X').toBeCloseTo(-0.86 * r12, 9);
+    expect(enc12Chev[0]!.y0 - 48, 'encounter @12px keeps legacy -0.16*r chevron top Y').toBeCloseTo(-0.16 * r12, 9);
+    expect(enc12Chev[0]!.y1 - 48, 'encounter @12px keeps legacy 0.88*r chevron bottom Y').toBeCloseTo(0.88 * r12, 9);
+    expect(enc12Blades[0]!.x0 - 48, 'encounter @12px keeps legacy -0.58*r blade top X').toBeCloseTo(-0.58 * r12, 9);
+    expect(enc12Blades[0]!.y0 - 48, 'encounter @12px keeps legacy -0.78*r blade top Y').toBeCloseTo(-0.78 * r12, 9);
+    expect(enc12Blades[0]!.x1 - 48, 'encounter @12px keeps legacy 0.32*r blade bottom X').toBeCloseTo(0.32 * r12, 9);
+    expect(enc12Blades[0]!.y1 - 48, 'encounter @12px keeps legacy 0.14*r blade bottom Y').toBeCloseTo(0.14 * r12, 9);
+
+    // Explicit size=12 boundary lock for sanctuary: compact 0.48*r outerStar must NOT leak to size=12
+    const sanc12 = createMarkerRecordingCtx();
+    drawRoomMarker(sanc12.ctx, 'sanctuary', 48, 48, 12);
+    const sanc12Rings = sanc12.recordedArcs.filter((a) => a.op === 'stroke');
+    expect(sanc12Rings).toHaveLength(1);
+    expect(sanc12Rings[0]!.radius, 'sanctuary @12px keeps legacy 0.90*r ring radius').toBeCloseTo(0.90 * r12, 9);
+    expect(sanc12.recordedFillPolygons).toHaveLength(1);
+    const sanc12MaxR = Math.max(
+      ...sanc12.recordedFillPolygons[0]!.map((p) => Math.hypot(p.x - 48, p.y - 48)),
+    );
+    expect(sanc12MaxR, 'sanctuary @12px keeps legacy 0.58*r outerStar tip').toBeCloseTo(0.58 * r12, 9);
   });
 
   it('enforces explicit multi-segment geometry for secret (zero setLineDash) and exact locked PALETTE colors for all 11 markers', () => {

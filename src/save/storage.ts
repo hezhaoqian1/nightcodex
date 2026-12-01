@@ -42,12 +42,16 @@ import {
   DEFAULT_STARTER_SPECIES_IDS,
   DEFAULT_UNLOCK_RULES,
   buildHubRunLoadout,
+  buildUnlockedRuleMap,
+  cloneHubLastRunSummary,
+  cloneMetaUnlockNotices,
   createDefaultMetaProgress,
   evaluateMetaProgress,
   mergeCodexMonotonic,
   resolveDefaultStarterSpeciesIds,
   resolvePackDifficulties,
   resolvePackUnlockRules,
+  resolveValidSelectedStarterIds,
   settleRunToMeta,
   updateHubSelection,
   type EvaluatedUnlockRule,
@@ -59,6 +63,54 @@ import {
   type MetaProgress,
   type MetaUnlockNotice,
 } from './progression';
+import {
+  MAX_BOUNDED_RUN_INT,
+  MAX_CODEX_ENTRIES,
+  MAX_ID_ARRAY_LEN,
+  MAX_META_UNLOCK_NOTICES,
+  MAX_RELICS,
+  compareCodeUnits,
+  containsUnsafeOwnKey,
+  hasOnlyAllowedKeys,
+  isBoundedNonNegInt,
+  isBoundedPositiveInt,
+  isNonNegSafeInt,
+  isPlainRecord,
+  isPositiveSafeInt,
+  isSafeInt,
+  isUnsafeKey,
+  isValidNonEmptyId,
+  isValidSafeIdArray,
+  safeNonNegInt,
+} from './chronicleCore';
+import {
+  KNOWN_AFFIX_IDS,
+  KNOWN_RELIC_IDS,
+  KNOWN_SPECIES_IDS,
+  META_HASH_HEX_REGEX,
+  cloneChronicleEntries,
+  cloneDifficultyRecords,
+  importMetaBackupCode,
+  isConsistentDifficultyRecords,
+  isConsistentHubLastRunSummary,
+  isConsistentMetaUnlockNotice,
+  isConsistentRunChronicle,
+  isValidCodexSnapshot,
+  isValidDifficultyRecords,
+  isValidHubLastRunSummary,
+  isValidMetaProgress,
+  isValidMetaUnlockNotice,
+  isValidMetaUnlockNotices,
+  isValidRunChronicle,
+  normalizeValidatedMetaProgress,
+  sanitizeChronicleForMeta,
+  sanitizeDifficultyRecordsForMeta,
+  type DifficultyRecordsMap,
+  type MetaBackupImportErrorReason,
+  type MetaBackupImportMode,
+  type MetaBackupImportOptions,
+  type RunChronicleEntry,
+} from './chronicle';
 
 export {
   DEFAULT_DIFFICULTIES,
@@ -474,7 +526,7 @@ const REGISTERED_BOSS_SAVE_SPECS: Readonly<Partial<Record<BossArchetypeId, Regis
           targetRow: 'all',
           basePower: 44,
           pierceShield: false,
-          chargeTurns: 1,
+          chargeTurns: 2,
           interruptKinds: ['shield_break'],
           backlashDamageBp: 800,
           backlashWeakness: 2,
@@ -488,7 +540,7 @@ const REGISTERED_BOSS_SAVE_SPECS: Readonly<Partial<Record<BossArchetypeId, Regis
           targetRow: 'all',
           basePower: 48,
           pierceShield: false,
-          chargeTurns: 1,
+          chargeTurns: 2,
           interruptKinds: ['shield_break'],
           backlashDamageBp: 800,
           backlashWeakness: 2,
@@ -613,18 +665,6 @@ const VALID_RELIC_INSTANCE_KEYS: ReadonlySet<string> = new Set([
   'charges',
   'maxCharges',
   'triggeredCount',
-]);
-const VALID_CODEX_KEYS: ReadonlySet<string> = new Set([
-  'entries',
-  'pactedSpeciesCount',
-  'totalSpeciesCount',
-  'globalBonusBp',
-]);
-const VALID_CODEX_ENTRY_KEYS: ReadonlySet<string> = new Set([
-  'speciesId',
-  'seenCount',
-  'pactedCount',
-  'discoveredAffixes',
 ]);
 const VALID_BATTLE_KEYS: ReadonlySet<string> = new Set([
   'turn',
@@ -776,114 +816,8 @@ const VALID_SIM_EVENT_KEYS_BY_TYPE: Readonly<Record<string, ReadonlySet<string>>
   boss_defeated: VALID_BOSS_DEFEATED_EVENT_KEYS,
 };
 
-function hasOnlyAllowedKeys(
-  record: Record<string, unknown>,
-  allowed: ReadonlySet<string>,
-): boolean {
-  const keys = Object.keys(record);
-  for (let i = 0; i < keys.length; i += 1) {
-    if (!allowed.has(keys[i]!)) {
-      return false;
-    }
-  }
-  return true;
-}
-
-function safeNonNegInt(value: number): number {
-  return typeof value === 'number' && Number.isFinite(value) && value > 0
-    ? Math.min(Number.MAX_SAFE_INTEGER, Math.floor(value))
-    : 0;
-}
-
-function isUnsafeKey(key: string): boolean {
-  return key === '__proto__' || key === 'constructor' || key === 'prototype';
-}
-
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
-    return false;
-  }
-  const proto: unknown = Object.getPrototypeOf(value);
-  if (proto !== Object.prototype && proto !== null) {
-    return false;
-  }
-  if (
-    Object.prototype.hasOwnProperty.call(value, '__proto__') ||
-    Object.prototype.hasOwnProperty.call(value, 'constructor') ||
-    Object.prototype.hasOwnProperty.call(value, 'prototype')
-  ) {
-    return false;
-  }
-  return true;
-}
-
-const MAX_SAFE_JSON_SCAN_DEPTH = 32;
-
-function containsUnsafeOwnKey(value: unknown, depth = 0): boolean {
-  if (depth > MAX_SAFE_JSON_SCAN_DEPTH || typeof value !== 'object' || value === null) {
-    return depth > MAX_SAFE_JSON_SCAN_DEPTH;
-  }
-  if (Array.isArray(value)) {
-    for (const item of value) {
-      if (containsUnsafeOwnKey(item, depth + 1)) {
-        return true;
-      }
-    }
-    return false;
-  }
-  if (
-    Object.prototype.hasOwnProperty.call(value, '__proto__') ||
-    Object.prototype.hasOwnProperty.call(value, 'constructor') ||
-    Object.prototype.hasOwnProperty.call(value, 'prototype')
-  ) {
-    return true;
-  }
-  for (const key of Object.keys(value)) {
-    if (isUnsafeKey(key)) {
-      return true;
-    }
-    if (containsUnsafeOwnKey((value as Record<string, unknown>)[key], depth + 1)) {
-      return true;
-    }
-  }
-  return false;
-}
-
-const MAX_BOUNDED_RUN_INT = 1_000_000_000;
 const MAX_BOUNDED_UNIT_STAT = 100_000_000;
-
-function isSafeInt(value: unknown): value is number {
-  return typeof value === 'number' && Number.isSafeInteger(value) && !Object.is(value, -0);
-}
-
-function isNonNegSafeInt(value: unknown): value is number {
-  return isSafeInt(value) && value >= 0;
-}
-
-function isPositiveSafeInt(value: unknown): value is number {
-  return isSafeInt(value) && value >= 1;
-}
-
-function isBoundedNonNegInt(value: unknown, max = MAX_BOUNDED_RUN_INT): value is number {
-  return isNonNegSafeInt(value) && value <= max;
-}
-
-function isBoundedPositiveInt(value: unknown, max = MAX_BOUNDED_RUN_INT): value is number {
-  return isPositiveSafeInt(value) && value <= max;
-}
-
-const MAX_ID_LENGTH = 128;
 const MAX_DEATH_CAUSE_LENGTH = 160;
-
-function isValidNonEmptyId(value: unknown): value is string {
-  return (
-    typeof value === 'string' &&
-    value.length > 0 &&
-    value.length <= MAX_ID_LENGTH &&
-    value === value.trim() &&
-    !isUnsafeKey(value)
-  );
-}
 
 function isValidPoint(value: unknown): value is { readonly x: number; readonly y: number } {
   return (
@@ -928,17 +862,13 @@ const PATROL_LANTERN_LIGHT_RADIUS = 3;
 const CORRODE_TIDE_PERIOD = 4;
 const MAX_CORRODE_TIDE_SURGE_DAMAGE = 10;
 const MAX_BATTLE_ENEMIES = 16;
-const MAX_RELICS = 256;
 const MAX_STARTING_RELICS = 4;
 const MAX_LAST_EVENTS = 512;
-const MAX_CODEX_ENTRIES = 512;
-const MAX_ID_ARRAY_LEN = 256;
 const MAX_UNIT_STATUSES = 32;
 const MAX_STATUS_STACKS_SAVE = 99;
 const MAX_PENDING_ECHO_STACKS_SAVE = 1_000_000;
 const MAX_SKILL_COOLDOWNS = 64;
 const MAX_ONCE_KEYS = 256;
-const MIN_VALID_CODEX_TOTAL_SPECIES = 19;
 const DEFAULT_BASE_PACT_BP_SAVE = 2500;
 const WEAKNESS_PACT_BP_SAVE = 800;
 const SAME_CLAN_PACT_BP_SAVE = 800;
@@ -950,15 +880,12 @@ const MAX_PACT_BONUS_BP_SAVE = 5000;
 const KNOWN_SPECIES_BY_ID: ReadonlyMap<string, SpeciesDef> = new Map(
   CONTENT_PACK.species.map((sp) => [sp.id, sp]),
 );
-const KNOWN_SPECIES_IDS: ReadonlySet<string> = new Set(KNOWN_SPECIES_BY_ID.keys());
 const KNOWN_RELICS_BY_ID: ReadonlyMap<string, RelicDef> = new Map(
   CONTENT_PACK.relics.map((r) => [r.id, r]),
 );
-const KNOWN_RELIC_IDS: ReadonlySet<string> = new Set(KNOWN_RELICS_BY_ID.keys());
 const KNOWN_AFFIXES_BY_ID: ReadonlyMap<string, AffixDef> = new Map(
   CONTENT_PACK.affixes.map((a) => [a.id, a]),
 );
-const KNOWN_AFFIX_IDS: ReadonlySet<string> = new Set(KNOWN_AFFIXES_BY_ID.keys());
 const KNOWN_SKILLS_BY_ID: ReadonlyMap<string, SkillDef> = new Map(
   CONTENT_PACK.skills.map((s) => [s.id, s]),
 );
@@ -1010,19 +937,9 @@ const WUXING_ADVANTAGE_TARGET_SAVE: Readonly<Record<string, string>> = {
   fire: 'metal',
 };
 
-function compareCodeUnits(a: string, b: string): number {
-  if (a === b) return 0;
-  return a < b ? -1 : 1;
-}
-
 const FNV1A64_OFFSET_BASIS = 0xcbf29ce484222325n;
 const FNV1A64_PRIME = 0x100000001b3n;
 const FNV1A64_MASK = 0xffffffffffffffffn;
-const META_HASH_HEX_REGEX = /^[0-9a-f]{16}$/;
-const MAX_META_UNLOCK_NOTICES = 128;
-const MAX_DEATH_CAUSE_LEN = 256;
-const MAX_NOTICE_TITLE_LEN = 128;
-const MAX_NOTICE_DETAIL_LEN = 512;
 
 class Fnv1a64Hasher {
   private hash = FNV1A64_OFFSET_BASIS;
@@ -1131,6 +1048,8 @@ export interface MetaHashInput {
   readonly selectedDifficultyId: string;
   readonly lastRunSummary: HubLastRunSummary | null;
   readonly lastRunUnlocks: readonly MetaUnlockNotice[];
+  readonly chronicle?: readonly RunChronicleEntry[];
+  readonly difficultyRecords?: DifficultyRecordsMap;
 }
 
 function isSortedCodeUnits(list: readonly string[]): boolean {
@@ -1163,6 +1082,10 @@ function computeMetaHashInternal(meta: MetaHashInput, canonicalizeUnlockedRelics
     selectedDifficultyId: meta.selectedDifficultyId,
     lastRunSummary: meta.lastRunSummary,
     lastRunUnlocks: meta.lastRunUnlocks,
+    ...(meta.chronicle !== undefined ? { chronicle: meta.chronicle } : {}),
+    ...(meta.difficultyRecords !== undefined
+      ? { difficultyRecords: meta.difficultyRecords }
+      : {}),
   };
   const hasher = new Fnv1a64Hasher();
   feedCanonicalMetaValue(canonicalBody, hasher, new Set<object>());
@@ -1171,219 +1094,6 @@ function computeMetaHashInternal(meta: MetaHashInput, canonicalizeUnlockedRelics
 
 export function computeMetaHash(meta: MetaHashInput): string {
   return computeMetaHashInternal(meta, true);
-}
-
-function isValidHubLastRunSummary(value: unknown): value is HubLastRunSummary {
-  if (!isPlainRecord(value)) {
-    return false;
-  }
-  const outcome = value['outcome'];
-  const floorReached = value['floorReached'];
-  const maxFloors = value['maxFloors'];
-  const newlyPactedSpeciesIds = value['newlyPactedSpeciesIds'];
-  const battlesWon = value['battlesWon'];
-  const difficultyId = value['difficultyId'];
-  const deathCause = value['deathCause'];
-  const relicsCollected = value['relicsCollected'];
-  const codexBoundBefore = value['codexBoundBefore'];
-  return (
-    (outcome === 'victory' || outcome === 'gameover') &&
-    isBoundedPositiveInt(floorReached, 1000) &&
-    isBoundedPositiveInt(maxFloors, 1000) &&
-    floorReached <= maxFloors &&
-    isValidSafeIdArray(newlyPactedSpeciesIds, true) &&
-    isBoundedNonNegInt(battlesWon) &&
-    isValidNonEmptyId(difficultyId) &&
-    (deathCause === null ||
-      (typeof deathCause === 'string' && deathCause.length <= MAX_DEATH_CAUSE_LEN)) &&
-    (relicsCollected === undefined || isBoundedNonNegInt(relicsCollected, MAX_RELICS)) &&
-    (codexBoundBefore === undefined || isBoundedNonNegInt(codexBoundBefore, MAX_CODEX_ENTRIES))
-  );
-}
-
-function isValidMetaUnlockNotice(value: unknown): value is MetaUnlockNotice {
-  if (!isPlainRecord(value)) {
-    return false;
-  }
-  const id = value['id'];
-  const kind = value['kind'];
-  const title = value['title'];
-  const detail = value['detail'];
-  const speciesId = value['speciesId'];
-  const relicId = value['relicId'];
-  const difficultyId = value['difficultyId'];
-
-  if (
-    !isValidNonEmptyId(id) ||
-    (kind !== 'starter_species' && kind !== 'starting_relic' && kind !== 'difficulty') ||
-    typeof title !== 'string' ||
-    title.length === 0 ||
-    title.length > MAX_NOTICE_TITLE_LEN ||
-    typeof detail !== 'string' ||
-    detail.length === 0 ||
-    detail.length > MAX_NOTICE_DETAIL_LEN
-  ) {
-    return false;
-  }
-  if (kind === 'starter_species') {
-    return isValidNonEmptyId(speciesId) && relicId === undefined && difficultyId === undefined;
-  }
-  if (kind === 'starting_relic') {
-    return isValidNonEmptyId(relicId) && speciesId === undefined && difficultyId === undefined;
-  }
-  return isValidNonEmptyId(difficultyId) && speciesId === undefined && relicId === undefined;
-}
-
-function isConsistentHubLastRunSummary(
-  summary: HubLastRunSummary,
-  codex: CodexSnapshot,
-  bestFloor: number,
-  runsCompleted: number,
-  runsAttempted: number,
-  authDifficultySet: ReadonlySet<string>,
-): boolean {
-  if (runsAttempted < 1) {
-    return false;
-  }
-  if (summary.outcome === 'victory' && (runsCompleted < 1 || summary.deathCause !== null)) {
-    return false;
-  }
-  if (summary.floorReached > bestFloor) {
-    return false;
-  }
-  if (!authDifficultySet.has(summary.difficultyId)) {
-    return false;
-  }
-  const entries = codex?.entries;
-  if (
-    entries === null ||
-    entries === undefined ||
-    typeof entries !== 'object' ||
-    Array.isArray(entries)
-  ) {
-    return false;
-  }
-  for (const speciesId of summary.newlyPactedSpeciesIds) {
-    const entry = Object.prototype.hasOwnProperty.call(entries, speciesId)
-      ? entries[speciesId]
-      : undefined;
-    if (
-      entry === undefined ||
-      entry === null ||
-      typeof entry !== 'object' ||
-      safeNonNegInt(entry.pactedCount) < 1
-    ) {
-      return false;
-    }
-  }
-  if (
-    summary.codexBoundBefore !== undefined &&
-    summary.codexBoundBefore >
-      Math.max(0, safeNonNegInt(codex.pactedSpeciesCount) - summary.newlyPactedSpeciesIds.length)
-  ) {
-    return false;
-  }
-  return true;
-}
-
-function buildUnlockedRuleMap(evaluated: MetaEvaluationResult): ReadonlyMap<string, UnlockRuleDef> {
-  const unlockedIds = new Set(evaluated.unlockedRuleIds);
-  const map = new Map<string, UnlockRuleDef>();
-  for (const item of evaluated.rules) {
-    if (item.unlocked && unlockedIds.has(item.rule.id)) {
-      map.set(item.rule.id, item.rule);
-    }
-  }
-  return map;
-}
-
-function isConsistentMetaUnlockNotice(
-  notice: MetaUnlockNotice,
-  authRuleById: ReadonlyMap<string, UnlockRuleDef>,
-  authStarterSet: ReadonlySet<string>,
-  authRelicSet: ReadonlySet<string>,
-  authDifficultySet: ReadonlySet<string>,
-): boolean {
-  const matchedRule = authRuleById.get(notice.id);
-  if (matchedRule === undefined || matchedRule.reward.kind !== notice.kind) {
-    return false;
-  }
-  if (notice.kind === 'starter_species' && matchedRule.reward.kind === 'starter_species') {
-    return (
-      notice.speciesId === matchedRule.reward.speciesId && authStarterSet.has(notice.speciesId)
-    );
-  }
-  if (notice.kind === 'starting_relic' && matchedRule.reward.kind === 'starting_relic') {
-    return notice.relicId === matchedRule.reward.relicId && authRelicSet.has(notice.relicId);
-  }
-  if (notice.kind === 'difficulty' && matchedRule.reward.kind === 'difficulty') {
-    return (
-      notice.difficultyId === matchedRule.reward.difficultyId &&
-      authDifficultySet.has(notice.difficultyId)
-    );
-  }
-  return false;
-}
-
-function isValidMetaUnlockNotices(value: unknown): value is readonly MetaUnlockNotice[] {
-  if (!Array.isArray(value) || value.length > MAX_META_UNLOCK_NOTICES) {
-    return false;
-  }
-  const seenIds = new Set<string>();
-  for (const item of value) {
-    if (!isValidMetaUnlockNotice(item) || seenIds.has(item.id)) {
-      return false;
-    }
-    seenIds.add(item.id);
-  }
-  return true;
-}
-
-function cloneHubLastRunSummary(summary: HubLastRunSummary): HubLastRunSummary {
-  return {
-    outcome: summary.outcome,
-    floorReached: summary.floorReached,
-    maxFloors: summary.maxFloors,
-    newlyPactedSpeciesIds: [...summary.newlyPactedSpeciesIds],
-    battlesWon: summary.battlesWon,
-    difficultyId: summary.difficultyId,
-    deathCause: summary.deathCause,
-    ...(summary.relicsCollected !== undefined ? { relicsCollected: summary.relicsCollected } : {}),
-    ...(summary.codexBoundBefore !== undefined
-      ? { codexBoundBefore: summary.codexBoundBefore }
-      : {}),
-  };
-}
-
-function cloneMetaUnlockNotices(notices: readonly MetaUnlockNotice[]): readonly MetaUnlockNotice[] {
-  return notices.map((notice) => ({
-    id: notice.id,
-    kind: notice.kind,
-    title: notice.title,
-    detail: notice.detail,
-    ...(notice.speciesId !== undefined ? { speciesId: notice.speciesId } : {}),
-    ...(notice.relicId !== undefined ? { relicId: notice.relicId } : {}),
-    ...(notice.difficultyId !== undefined ? { difficultyId: notice.difficultyId } : {}),
-  }));
-}
-
-function isValidSafeIdArray(value: unknown, requireUnique = false): value is readonly string[] {
-  if (!Array.isArray(value) || value.length > MAX_ID_ARRAY_LEN) {
-    return false;
-  }
-  const seen = requireUnique ? new Set<string>() : null;
-  for (const item of value) {
-    if (!isValidNonEmptyId(item)) {
-      return false;
-    }
-    if (seen !== null) {
-      if (seen.has(item)) {
-        return false;
-      }
-      seen.add(item);
-    }
-  }
-  return true;
 }
 
 function isValidStatusEffect(value: unknown): value is { readonly id: string } {
@@ -1508,6 +1218,7 @@ function isValidEnemyIntent(
     readonly bossUid: string;
     readonly ultimateId: string;
     readonly targetRow: 'front' | 'back' | 'all';
+    readonly remainingTurns: number;
   },
 ): boolean {
   if (!isPlainRecord(value) || !hasOnlyAllowedKeys(value, VALID_ENEMY_INTENT_KEYS)) {
@@ -1518,11 +1229,15 @@ function isValidEnemyIntent(
   const targetSide = value['targetSide'];
   const targetRow = value['targetRow'];
   if (allowedBossUltimate !== undefined && actorUid === allowedBossUltimate.bossUid) {
+    const validEst =
+      allowedBossUltimate.remainingTurns === 1
+        ? isBoundedPositiveInt(value['estimatedDamage'])
+        : value['estimatedDamage'] === 0;
     return (
       skillId === allowedBossUltimate.ultimateId &&
       targetSide === 'player' &&
       targetRow === allowedBossUltimate.targetRow &&
-      isBoundedPositiveInt(value['estimatedDamage'])
+      validEst
     );
   }
   return (
@@ -2559,110 +2274,6 @@ function isValidFloorThemeRuntimeState(
   return patrolLanterns === undefined && corrodeTide === undefined;
 }
 
-function isValidCodexSnapshot(
-  value: unknown,
-  knownSpeciesIds?: ReadonlySet<string>,
-  knownAffixIds?: ReadonlySet<string>,
-  extraAllowedSpeciesIds?: ReadonlySet<string>,
-  extraSeenOnlySpeciesIds?: ReadonlySet<string>,
-): value is CodexSnapshot {
-  if (!isPlainRecord(value) || !hasOnlyAllowedKeys(value, VALID_CODEX_KEYS)) {
-    return false;
-  }
-  const entries = value['entries'];
-  if (!isPlainRecord(entries)) {
-    return false;
-  }
-  const pactedSpeciesCount = value['pactedSpeciesCount'];
-  const totalSpeciesCount = value['totalSpeciesCount'];
-  const globalBonusBp = value['globalBonusBp'];
-  const minAllowedTotal =
-    knownSpeciesIds !== undefined
-      ? Math.max(1, Math.min(MIN_VALID_CODEX_TOTAL_SPECIES, knownSpeciesIds.size))
-      : MIN_VALID_CODEX_TOTAL_SPECIES;
-  if (
-    !isNonNegSafeInt(pactedSpeciesCount) ||
-    !isPositiveSafeInt(totalSpeciesCount) ||
-    totalSpeciesCount < minAllowedTotal ||
-    pactedSpeciesCount > totalSpeciesCount ||
-    !isNonNegSafeInt(globalBonusBp) ||
-    globalBonusBp > 1000
-  ) {
-    return false;
-  }
-
-  const entryKeys = Object.keys(entries);
-  if (entryKeys.length > MAX_CODEX_ENTRIES) {
-    return false;
-  }
-
-  const effectiveKnown = knownSpeciesIds ?? KNOWN_SPECIES_IDS;
-  const effectiveKnownAffixes = knownAffixIds ?? KNOWN_AFFIX_IDS;
-  let countedPacted = 0;
-  let knownPactedCount = 0;
-  let unknownEntryCount = 0;
-  for (const key of entryKeys) {
-    if (!isValidNonEmptyId(key)) {
-      return false;
-    }
-    const entry = entries[key];
-    if (!isPlainRecord(entry) || !hasOnlyAllowedKeys(entry, VALID_CODEX_ENTRY_KEYS)) {
-      return false;
-    }
-    if (
-      entry['speciesId'] !== key ||
-      !isBoundedNonNegInt(entry['seenCount']) ||
-      !isBoundedNonNegInt(entry['pactedCount']) ||
-      entry['pactedCount'] > entry['seenCount'] ||
-      !isValidSafeIdArray(entry['discoveredAffixes'], true) ||
-      !entry['discoveredAffixes'].every((affixId) => effectiveKnownAffixes.has(affixId))
-    ) {
-      return false;
-    }
-    const isBaseKnown = effectiveKnown.has(key);
-    const isExtraAllowed =
-      extraAllowedSpeciesIds !== undefined && extraAllowedSpeciesIds.has(key);
-    const isExtraSeenOnly =
-      extraSeenOnlySpeciesIds !== undefined &&
-      extraSeenOnlySpeciesIds.has(key) &&
-      entry['pactedCount'] === 0;
-    if (!isBaseKnown && !isExtraAllowed && !isExtraSeenOnly) {
-      unknownEntryCount += 1;
-    }
-    if (entry['pactedCount'] > 0) {
-      countedPacted += 1;
-      if (isBaseKnown) {
-        knownPactedCount += 1;
-      }
-    }
-  }
-  if (unknownEntryCount > 0) {
-    if (knownSpeciesIds !== undefined) {
-      return false;
-    }
-    // Only permit forward-compatible expanded-roster entries when the full base roster is already
-    // pacted (so unknown species can never inject unearned globalBonusBp stat bonuses).
-    if (
-      totalSpeciesCount <= KNOWN_SPECIES_IDS.size ||
-      unknownEntryCount > totalSpeciesCount - KNOWN_SPECIES_IDS.size ||
-      knownPactedCount < KNOWN_SPECIES_IDS.size
-    ) {
-      return false;
-    }
-  }
-  if (pactedSpeciesCount !== countedPacted) {
-    return false;
-  }
-  const expectedBonusBp =
-    totalSpeciesCount > 0
-      ? Math.min(1000, Math.floor((countedPacted * 1000) / totalSpeciesCount))
-      : 0;
-  if (globalBonusBp !== expectedBonusBp) {
-    return false;
-  }
-  return true;
-}
-
 function isValidRngState(value: unknown): boolean {
   if (!Array.isArray(value) || value.length !== 4) {
     return false;
@@ -2678,38 +2289,83 @@ function isValidRngState(value: unknown): boolean {
   return combined !== 0;
 }
 
-const MAX_VISION_RADIUS_SAVE = 12;
+const MAX_VISION_RADIUS_SAVE = 10;
 const MAX_SKILL_COOLDOWN_TURNS = 20;
 const CANONICAL_ONCE_EFFECT_INDEX_RE = /^(0|[1-9]\d?)$/;
 
-function isValidCanonicalOnceKeyFormat(key: string): boolean {
+function isValidCanonicalOnceKeyEntry(
+  key: string,
+  heldRelicIds: ReadonlySet<string>,
+  participantAffixesByUid: ReadonlyMap<string, ReadonlySet<string>>,
+): boolean {
   const parts = key.split(':');
   if (parts.length === 3) {
-    return (
-      parts[0] === 'relic' &&
-      isValidNonEmptyId(parts[1]) &&
-      CANONICAL_ONCE_EFFECT_INDEX_RE.test(parts[2]!)
-    );
+    const relicId = parts[1]!;
+    const idxStr = parts[2]!;
+    if (
+      parts[0] !== 'relic' ||
+      !isValidNonEmptyId(relicId) ||
+      !CANONICAL_ONCE_EFFECT_INDEX_RE.test(idxStr) ||
+      !heldRelicIds.has(relicId)
+    ) {
+      return false;
+    }
+    const relicDef = KNOWN_RELICS_BY_ID.get(relicId);
+    if (relicDef === undefined) {
+      return false;
+    }
+    const effectIdx = Number(idxStr);
+    const totalEffects = relicDef.effects.length + (relicDef.downside !== undefined ? 1 : 0);
+    if (effectIdx < 0 || effectIdx >= totalEffects) {
+      return false;
+    }
+    const trig = effectIdx < relicDef.effects.length ? relicDef.effects[effectIdx] : relicDef.downside;
+    return trig?.oncePerBattle === true;
   }
   if (parts.length === 4) {
-    return (
-      isValidNonEmptyId(parts[0]) &&
-      parts[1] === 'affix' &&
-      isValidNonEmptyId(parts[2]) &&
-      CANONICAL_ONCE_EFFECT_INDEX_RE.test(parts[3]!)
-    );
+    const actorUid = parts[0]!;
+    const affixId = parts[2]!;
+    const idxStr = parts[3]!;
+    if (
+      !isValidNonEmptyId(actorUid) ||
+      parts[1] !== 'affix' ||
+      !isValidNonEmptyId(affixId) ||
+      !CANONICAL_ONCE_EFFECT_INDEX_RE.test(idxStr)
+    ) {
+      return false;
+    }
+    const ownedAffixes = participantAffixesByUid.get(actorUid);
+    if (ownedAffixes === undefined || !ownedAffixes.has(affixId)) {
+      return false;
+    }
+    const affixDef = KNOWN_AFFIXES_BY_ID.get(affixId);
+    if (affixDef?.effects === undefined) {
+      return false;
+    }
+    const effectIdx = Number(idxStr);
+    if (effectIdx < 0 || effectIdx >= affixDef.effects.length) {
+      return false;
+    }
+    return affixDef.effects[effectIdx]?.oncePerBattle === true;
   }
   return false;
 }
 
-function isValidCanonicalOnceKeys(value: unknown): boolean {
+function isValidCanonicalOnceKeys(
+  value: unknown,
+  heldRelicIds: ReadonlySet<string>,
+  participantAffixesByUid: ReadonlyMap<string, ReadonlySet<string>>,
+): boolean {
   if (!Array.isArray(value) || value.length === 0 || value.length > MAX_ONCE_KEYS) {
     return false;
   }
   let prev = '';
   for (let i = 0; i < value.length; i += 1) {
     const key = value[i];
-    if (!isValidNonEmptyId(key) || !isValidCanonicalOnceKeyFormat(key)) {
+    if (
+      !isValidNonEmptyId(key) ||
+      !isValidCanonicalOnceKeyEntry(key, heldRelicIds, participantAffixesByUid)
+    ) {
       return false;
     }
     if (i > 0 && !(prev < key)) {
@@ -2718,6 +2374,37 @@ function isValidCanonicalOnceKeys(value: unknown): boolean {
     prev = key;
   }
   return true;
+}
+
+function computeExpectedMaxVisionRadiusForSave(
+  floor: number,
+  floorThemeMode: boolean,
+  altarMode: boolean,
+  relics: readonly { readonly id: string; readonly active: boolean }[],
+  altars: unknown,
+): number {
+  const baseVision = floorThemeMode && floor === 2 ? 5 : 7;
+  let relicVisionDelta = 0;
+  for (const relic of relics) {
+    if (!relic.active) {
+      continue;
+    }
+    const delta = KNOWN_RELICS_BY_ID.get(relic.id)?.dungeonMod?.visionRadiusDelta;
+    if (delta !== undefined && Number.isFinite(delta)) {
+      const clampedSingle = Math.max(-3, Math.min(3, Math.floor(delta)));
+      relicVisionDelta += clampedSingle;
+    }
+  }
+  relicVisionDelta = Math.max(-2, Math.min(3, relicVisionDelta));
+  let usedSightAltars = 0;
+  if (altarMode && Array.isArray(altars)) {
+    for (const altar of altars as readonly { readonly used?: unknown; readonly kind?: unknown }[]) {
+      if (altar.used === true && altar.kind === 'sight_pact') {
+        usedSightAltars += 1;
+      }
+    }
+  }
+  return Math.max(3, Math.min(MAX_VISION_RADIUS_SAVE, baseVision + relicVisionDelta + usedSightAltars * 2));
 }
 
 function isValidPendingShrineOffer(
@@ -3114,7 +2801,10 @@ function computeReachableTileMask(
 
 function isValidRunStateShape(
   value: unknown,
-  options?: { readonly requireExplicitPactBonusBp?: boolean },
+  options?: {
+    readonly requireExplicitPactBonusBp?: boolean;
+    readonly allowAllFaintedMembers?: boolean;
+  },
 ): value is RunState {
   if (!isPlainRecord(value) || !hasOnlyAllowedKeys(value, VALID_RUN_STATE_KEYS)) {
     return false;
@@ -3330,6 +3020,7 @@ function isValidRunStateShape(
   if (!isPlainRecord(party) || !hasOnlyAllowedKeys(party, VALID_PARTY_KEYS)) {
     return false;
   }
+  const allowAllFaintedMembers = options?.allowAllFaintedMembers === true;
   const members = party['members'];
   const activeIndex = party['activeIndex'];
   if (
@@ -3353,7 +3044,13 @@ function isValidRunStateShape(
     }
     seenPartyUids.add(member.uid);
   }
-  if (isResumablePhase(phase as RunPhase)) {
+  const hasAnyLivingPartyMember = (members as readonly { readonly hp: number }[]).some(
+    (member) => member.hp > 0,
+  );
+  if (
+    isResumablePhase(phase as RunPhase) &&
+    (!allowAllFaintedMembers || hasAnyLivingPartyMember)
+  ) {
     const activeMember = members[activeIndex] as { readonly hp: number; readonly row: string } | undefined;
     if (activeMember === undefined || activeMember.hp <= 0 || activeMember.row !== 'front') {
       return false;
@@ -3423,11 +3120,21 @@ function isValidRunStateShape(
     return false;
   }
   const seenRelicIds = new Set<string>();
-  for (const relic of relics as readonly { readonly id: string }[]) {
+  for (const relic of relics as readonly { readonly id: string; readonly active: boolean }[]) {
     if (seenRelicIds.has(relic.id)) {
       return false;
     }
     seenRelicIds.add(relic.id);
+  }
+  const expectedMaxVisionRadius = computeExpectedMaxVisionRadiusForSave(
+    value['floor'] as number,
+    value['floorThemeMode'] === true,
+    value['altarMode'] === true,
+    relics as readonly { readonly id: string; readonly active: boolean }[],
+    dungeon['altars'],
+  );
+  if ((dungeon['visionRadius'] as number) > expectedMaxVisionRadius) {
+    return false;
   }
 
   const battle = value['battle'];
@@ -3461,9 +3168,7 @@ function isValidRunStateShape(
       (battle['pactTargetUid'] !== null && !isValidNonEmptyId(battle['pactTargetUid'])) ||
       !isValidPactFactors(battle['pactFactors']) ||
       battle['awaitingAction'] !== 'player' ||
-      typeof battle['isBoss'] !== 'boolean' ||
-      (battle['triggeredOnceKeys'] !== undefined &&
-        !isValidCanonicalOnceKeys(battle['triggeredOnceKeys']))
+      typeof battle['isBoss'] !== 'boolean'
     ) {
       return false;
     }
@@ -3492,6 +3197,24 @@ function isValidRunStateShape(
     }
     if (livingFrontEnemyCount !== 1) {
       return false;
+    }
+    if (battle['triggeredOnceKeys'] !== undefined) {
+      const participantAffixesByUid = new Map<string, ReadonlySet<string>>();
+      for (const member of members as readonly ValidatedCreatureShape[]) {
+        participantAffixesByUid.set(member.uid, new Set(member.affixes));
+      }
+      for (const enemy of validatedEnemies) {
+        participantAffixesByUid.set(enemy.uid, new Set(enemy.affixes));
+      }
+      if (
+        !isValidCanonicalOnceKeys(
+          battle['triggeredOnceKeys'],
+          seenRelicIds,
+          participantAffixesByUid,
+        )
+      ) {
+        return false;
+      }
     }
     const encList = dungeon['encounters'] as readonly {
       readonly id: string;
@@ -3533,13 +3256,12 @@ function isValidRunStateShape(
     }
     validatedBattleEnemyUids = enemyUidSet;
     const allowedBossUltimate =
-      validatedBossState !== undefined &&
-      validatedBossState.charge !== null &&
-      validatedBossState.charge.remainingTurns === 1
+      validatedBossState !== undefined && validatedBossState.charge !== null
         ? {
             bossUid: validatedBossState.bossUid,
             ultimateId: validatedBossState.charge.ultimateId,
             targetRow: validatedBossState.charge.targetRow,
+            remainingTurns: validatedBossState.charge.remainingTurns,
           }
         : undefined;
     if (
@@ -5665,26 +5387,6 @@ export function clearRunSave(storage?: StorageLike | null): void {
   safeRemoveItem(target, RUN_STORAGE_KEY);
 }
 
-function normalizeSelectedStartersForSave(
-  candidate: readonly string[] | undefined,
-  unlockedSet: ReadonlySet<string>,
-  fallback: readonly string[],
-): readonly string[] {
-  if (!Array.isArray(candidate) || candidate.length < 1 || candidate.length > 3) {
-    return [...fallback];
-  }
-  const seen = new Set<string>();
-  const valid: string[] = [];
-  for (const id of candidate) {
-    if (!isValidNonEmptyId(id) || seen.has(id) || !unlockedSet.has(id)) {
-      return [...fallback];
-    }
-    seen.add(id);
-    valid.push(id);
-  }
-  return valid.length > 0 ? valid : [...fallback];
-}
-
 export function saveMetaProgress(
   meta: MetaProgress,
   storage?: StorageLike | null,
@@ -5788,7 +5490,7 @@ export function saveMetaProgress(
   const unlockedRuleById = buildUnlockedRuleMap(evaluated);
   const defaultStarters = resolveDefaultStarterSpeciesIds(pack);
 
-  const selectedStarterIds = normalizeSelectedStartersForSave(
+  const selectedStarterIds = resolveValidSelectedStarterIds(
     meta.selectedStarterIds,
     unlockedStarterSet,
     defaultStarters,
@@ -5844,6 +5546,20 @@ export function saveMetaProgress(
     }
   }
   const lastRunUnlocks = cloneMetaUnlockNotices(filteredUnlocks);
+  const sanitizedChronicle = sanitizeChronicleForMeta(
+    meta.chronicle,
+    bestFloor,
+    runsCompleted,
+    runsAttempted,
+    unlockedDifficultySet,
+  );
+  const sanitizedDifficultyRecords = sanitizeDifficultyRecordsForMeta(
+    meta.difficultyRecords,
+    bestFloor,
+    runsCompleted,
+    runsAttempted,
+    unlockedDifficultySet,
+  );
 
   if (
     !isValidSafeIdArray(unlockedRelicIds, true) ||
@@ -5878,6 +5594,10 @@ export function saveMetaProgress(
       selectedDifficultyId,
       lastRunSummary,
       lastRunUnlocks,
+      ...(sanitizedChronicle !== undefined ? { chronicle: sanitizedChronicle } : {}),
+      ...(sanitizedDifficultyRecords !== undefined
+        ? { difficultyRecords: sanitizedDifficultyRecords }
+        : {}),
     };
     const metaHash = computeMetaHash(hashBody);
     const payload: MetaSavePayload = {
@@ -5898,6 +5618,10 @@ export function saveMetaProgress(
       selectedDifficultyId,
       lastRunSummary,
       lastRunUnlocks,
+      ...(sanitizedChronicle !== undefined ? { chronicle: sanitizedChronicle } : {}),
+      ...(sanitizedDifficultyRecords !== undefined
+        ? { difficultyRecords: sanitizedDifficultyRecords }
+        : {}),
     };
     if (containsUnsafeOwnKey(payload)) {
       return { ok: false, reason: 'invalid_meta_fields' };
@@ -6083,6 +5807,8 @@ export function loadMetaSave(
   const selectedDifficultyId = parsed['selectedDifficultyId'];
   const lastRunSummary = parsed['lastRunSummary'];
   const lastRunUnlocks = parsed['lastRunUnlocks'];
+  const chronicle = parsed['chronicle'];
+  const difficultyRecords = parsed['difficultyRecords'];
 
   if (
     typeof savedMetaHash !== 'string' ||
@@ -6097,7 +5823,13 @@ export function loadMetaSave(
     (selectedStartingRelicId !== null && !isValidNonEmptyId(selectedStartingRelicId)) ||
     !isValidNonEmptyId(selectedDifficultyId) ||
     (lastRunSummary !== null && !isValidHubLastRunSummary(lastRunSummary)) ||
-    !isValidMetaUnlockNotices(lastRunUnlocks)
+    !isValidMetaUnlockNotices(lastRunUnlocks) ||
+    (chronicle !== undefined &&
+      (!isValidRunChronicle(chronicle) ||
+        !isConsistentRunChronicle(chronicle, bestFloor, runsCompleted, runsAttempted))) ||
+    (difficultyRecords !== undefined &&
+      (!isValidDifficultyRecords(difficultyRecords) ||
+        !isConsistentDifficultyRecords(difficultyRecords, bestFloor, runsCompleted, runsAttempted)))
   ) {
     return { status: 'corrupted', reason: 'invalid_meta_fields' };
   }
@@ -6118,6 +5850,8 @@ export function loadMetaSave(
     selectedDifficultyId,
     lastRunSummary,
     lastRunUnlocks,
+    ...(chronicle !== undefined ? { chronicle } : {}),
+    ...(difficultyRecords !== undefined ? { difficultyRecords } : {}),
   };
   let expectedHash: string;
   let legacyRawHash: string | null = null;
@@ -6166,7 +5900,23 @@ export function loadMetaSave(
           authRelicSet,
           authDifficultySet,
         ),
-    );
+    ) ||
+    (chronicle !== undefined &&
+      !isConsistentRunChronicle(
+        chronicle,
+        bestFloor,
+        runsCompleted,
+        runsAttempted,
+        authDifficultySet,
+      )) ||
+    (difficultyRecords !== undefined &&
+      !isConsistentDifficultyRecords(
+        difficultyRecords,
+        bestFloor,
+        runsCompleted,
+        runsAttempted,
+        authDifficultySet,
+      ));
 
   if (hasForgedUnlock) {
     return { status: 'corrupted', reason: 'tampered_meta_unlocks' };
@@ -6175,6 +5925,9 @@ export function loadMetaSave(
   // Authoritative monotonic union (future content patches adding qualifying rules auto-unlock cleanly)
   const cleanSummary = lastRunSummary === null ? null : cloneHubLastRunSummary(lastRunSummary);
   const cleanUnlocks = cloneMetaUnlockNotices(lastRunUnlocks);
+  const cleanChronicle = chronicle !== undefined ? cloneChronicleEntries(chronicle) : undefined;
+  const cleanDifficultyRecords =
+    difficultyRecords !== undefined ? cloneDifficultyRecords(difficultyRecords) : undefined;
   const resultBody: MetaHashInput = {
     schemaVersion: META_SCHEMA_VERSION,
     codex,
@@ -6191,6 +5944,8 @@ export function loadMetaSave(
     selectedDifficultyId,
     lastRunSummary: cleanSummary,
     lastRunUnlocks: cleanUnlocks,
+    ...(cleanChronicle !== undefined ? { chronicle: cleanChronicle } : {}),
+    ...(cleanDifficultyRecords !== undefined ? { difficultyRecords: cleanDifficultyRecords } : {}),
   };
 
   return {
@@ -6213,6 +5968,8 @@ export function loadMetaSave(
       selectedDifficultyId: resultBody.selectedDifficultyId,
       lastRunSummary: resultBody.lastRunSummary,
       lastRunUnlocks: resultBody.lastRunUnlocks,
+      ...(cleanChronicle !== undefined ? { chronicle: cleanChronicle } : {}),
+      ...(cleanDifficultyRecords !== undefined ? { difficultyRecords: cleanDifficultyRecords } : {}),
     },
   };
 }
@@ -6395,6 +6152,14 @@ export function saveRunState(
       return { ok: false, reason: 'invalid_run_fields' };
     }
   }
+  if (
+    !isValidRunStateShape(state, {
+      requireExplicitPactBonusBp: true,
+      allowAllFaintedMembers: true,
+    })
+  ) {
+    return { ok: false, reason: 'invalid_run_fields' };
+  }
   const hasLivingMember =
     state.party.members.length >= 1 &&
     state.party.members.some((member) => member.hp > 0);
@@ -6406,9 +6171,6 @@ export function saveRunState(
   }
   if (target === null) {
     return { ok: false, reason: 'unavailable' };
-  }
-  if (!isValidRunStateShape(state, { requireExplicitPactBonusBp: true })) {
-    return { ok: false, reason: 'invalid_run_fields' };
   }
   try {
     const hash = stateHash(state);
@@ -6720,6 +6482,12 @@ export function mergeMetaFromRun(
       : {}),
     ...(prev?.lastRunSummary !== undefined ? { lastRunSummary: prev.lastRunSummary } : {}),
     ...(Array.isArray(prev?.lastRunUnlocks) ? { lastRunUnlocks: [...prev.lastRunUnlocks] } : {}),
+    ...(isValidRunChronicle(prev?.chronicle)
+      ? { chronicle: cloneChronicleEntries(prev.chronicle) }
+      : {}),
+    ...(isValidDifficultyRecords(prev?.difficultyRecords)
+      ? { difficultyRecords: cloneDifficultyRecords(prev.difficultyRecords) }
+      : {}),
   };
 }
 
@@ -6922,3 +6690,194 @@ export function resolveBootPlan(
     notice,
   };
 }
+
+export interface MetaBackupStorageImportOptions extends MetaBackupImportOptions {
+  readonly now?: () => number;
+}
+
+export type MetaBackupStorageImportErrorReason =
+  | MetaBackupImportErrorReason
+  | 'storage_unavailable'
+  | 'existing_meta_unreadable'
+  | 'quota_or_write_error';
+
+export type MetaBackupStorageImportResult =
+  | {
+      readonly ok: true;
+      readonly mode: MetaBackupImportMode;
+      readonly meta: MetaProgress;
+    }
+  | {
+      readonly ok: false;
+      readonly reason: MetaBackupStorageImportErrorReason;
+    };
+
+export function importMetaBackupToStorage(
+  code: string,
+  storage?: StorageLike | null,
+  options?: MetaBackupStorageImportOptions,
+): MetaBackupStorageImportResult {
+  // Pre-validate backup code before touching storage at all
+  const precheck = importMetaBackupCode(code, undefined, {
+    mode: 'replace',
+    content: options?.content,
+  });
+  if (!precheck.ok) {
+    return { ok: false, reason: precheck.reason };
+  }
+
+  const target = getStorage(storage);
+  if (target === null) {
+    return { ok: false, reason: 'storage_unavailable' };
+  }
+
+  const mode: MetaBackupImportMode = options?.mode === 'replace' ? 'replace' : 'merge';
+  let existingMeta: MetaProgress | undefined;
+
+  if (mode === 'merge') {
+    const loadedExisting = loadMetaSave(target, { content: options?.content });
+    if (loadedExisting.status === 'ok') {
+      existingMeta = loadedExisting.data;
+    } else if (loadedExisting.status === 'empty') {
+      if (loadedExisting.reason === 'storage_unavailable') {
+        return { ok: false, reason: 'storage_unavailable' };
+      }
+    } else {
+      return { ok: false, reason: 'existing_meta_unreadable' };
+    }
+  }
+
+  const imported = importMetaBackupCode(code, existingMeta, {
+    mode,
+    content: options?.content,
+  });
+  if (!imported.ok) {
+    return { ok: false, reason: imported.reason };
+  }
+
+  const normalized = normalizeValidatedMetaProgress(imported.meta, options?.content);
+
+  // Authoritative final validator guard (same validator family as `loadMetaSave`):
+  // guarantees a backup import can NEVER write an invalid `MetaProgress` into `localStorage`.
+  if (
+    !isValidMetaProgress(normalized, {
+      content: options?.content,
+      allowSavePayloadWrapper: false,
+    })
+  ) {
+    return { ok: false, reason: 'invalid_meta' };
+  }
+
+  let serialized: string;
+  try {
+    const hashBody: MetaHashInput = {
+      schemaVersion: META_SCHEMA_VERSION,
+      codex: normalized.codex,
+      unlockedRelicIds: normalized.unlockedRelicIds,
+      bestFloor: normalized.bestFloor,
+      runsCompleted: normalized.runsCompleted,
+      runsAttempted: normalized.runsAttempted,
+      unlockedStarterIds: normalized.unlockedStarterIds!,
+      unlockedStartingRelicIds: normalized.unlockedStartingRelicIds!,
+      unlockedDifficultyIds: normalized.unlockedDifficultyIds!,
+      unlockedRuleIds: normalized.unlockedRuleIds!,
+      selectedStarterIds: normalized.selectedStarterIds!,
+      selectedStartingRelicId: normalized.selectedStartingRelicId ?? null,
+      selectedDifficultyId: normalized.selectedDifficultyId ?? 'standard',
+      lastRunSummary: normalized.lastRunSummary ?? null,
+      lastRunUnlocks: normalized.lastRunUnlocks ?? [],
+      ...(normalized.chronicle !== undefined ? { chronicle: normalized.chronicle } : {}),
+      ...(normalized.difficultyRecords !== undefined
+        ? { difficultyRecords: normalized.difficultyRecords }
+        : {}),
+    };
+    const metaHash = computeMetaHash(hashBody);
+    const payload: MetaSavePayload = {
+      schemaVersion: META_SCHEMA_VERSION,
+      savedAt: safeTimestamp(options?.now),
+      metaHash,
+      codex: hashBody.codex,
+      unlockedRelicIds: hashBody.unlockedRelicIds,
+      bestFloor: hashBody.bestFloor,
+      runsCompleted: hashBody.runsCompleted,
+      runsAttempted: hashBody.runsAttempted,
+      unlockedStarterIds: hashBody.unlockedStarterIds,
+      unlockedStartingRelicIds: hashBody.unlockedStartingRelicIds,
+      unlockedDifficultyIds: hashBody.unlockedDifficultyIds,
+      unlockedRuleIds: hashBody.unlockedRuleIds,
+      selectedStarterIds: hashBody.selectedStarterIds,
+      selectedStartingRelicId: hashBody.selectedStartingRelicId,
+      selectedDifficultyId: hashBody.selectedDifficultyId,
+      lastRunSummary: hashBody.lastRunSummary,
+      lastRunUnlocks: hashBody.lastRunUnlocks,
+      ...(hashBody.chronicle !== undefined ? { chronicle: hashBody.chronicle } : {}),
+      ...(hashBody.difficultyRecords !== undefined
+        ? { difficultyRecords: hashBody.difficultyRecords }
+        : {}),
+    };
+    if (containsUnsafeOwnKey(payload)) {
+      return { ok: false, reason: 'invalid_meta' };
+    }
+    serialized = JSON.stringify(payload);
+    if (serialized.length > MAX_META_SAVE_CHARS) {
+      return { ok: false, reason: 'oversized' };
+    }
+  } catch {
+    return { ok: false, reason: 'invalid_meta' };
+  }
+
+  try {
+    target.setItem(META_STORAGE_KEY, serialized);
+    return { ok: true, mode, meta: normalized };
+  } catch {
+    return { ok: false, reason: 'quota_or_write_error' };
+  }
+}
+
+export {
+  BACKUP_CODE_PREFIX,
+  BACKUP_CODE_VERSION,
+  DIFFICULTY_IDS,
+  MAX_BACKUP_CODE_CHARS,
+  MAX_CHRONICLE_ENTRIES,
+  MAX_CHRONICLE_FLOOR,
+  MAX_CHRONICLE_ID_LEN,
+  MAX_CHRONICLE_PARTY_LEN,
+  MAX_CHRONICLE_RELICS_LEN,
+  buildChronicleEntryFromRunState,
+  cloneChronicleEntries,
+  cloneChronicleEntry,
+  cloneDifficultyClearRecord,
+  cloneDifficultyRecords,
+  compareChronicleNewestFirst,
+  computeBackupChecksum,
+  exportMetaBackupCode,
+  importMetaBackupCode,
+  isConsistentDifficultyRecords,
+  isConsistentRunChronicle,
+  isValidChronicleEntry,
+  isValidDifficultyClearRecord,
+  isValidDifficultyId,
+  isValidDifficultyRecords,
+  isValidMetaProgress,
+  isValidRunChronicle,
+  mergeChronicleEntries,
+  mergeDifficultyRecords,
+  mergeMetaProgressMonotonic,
+  recordRunChronicleEntry,
+  summarizeMetaChronicle,
+  updateDifficultyRecords,
+  type DifficultyClearRecord,
+  type DifficultyId,
+  type DifficultyRecordsMap,
+  type DifficultySummaryItem,
+  type MetaBackupExportResult,
+  type MetaBackupImportErrorReason,
+  type MetaBackupImportMode,
+  type MetaBackupImportOptions,
+  type MetaBackupImportResult,
+  type MetaChronicleSummary,
+  type RunChronicleEntry,
+  type RunChronicleOutcome,
+  type ValidateMetaProgressOptions,
+} from './chronicle';

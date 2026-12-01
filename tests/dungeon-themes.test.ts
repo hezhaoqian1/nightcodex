@@ -3498,6 +3498,421 @@ describe('4F Corrode Tide (蚀潮漫阶)', () => {
 });
 
 // =============================================================================
+// 3b. [P2] Defensive Grid & Malformed-Input Hardening (Parity with fov.ts)
+// =============================================================================
+
+describe('[P2] Defensive grid & malformed-input hardening in themes.ts (parity with fov.ts)', () => {
+  it('returns floor unchanged (no blackout) from applyPatrolLanternVisibility when 5x5 tiles are truncated (24) or overlong (26)', () => {
+    const g = createGridBuilder(5, 5);
+    g.carveRoom(0, 1, 1, 3, 3, 'spawn');
+    const base = updateFloorVisibility(
+      g.buildFloor({
+        floorIndex: 3,
+        playerPos: { x: 2, y: 2 },
+        stairsPos: { x: 3, y: 3 },
+        visionRadius: 3,
+      }),
+    );
+    expect(base.visible.some((v) => v === true)).toBe(true);
+
+    const activeLantern: readonly PatrolLanternNode[] = deepFreeze([
+      {
+        id: 'patrol_lantern_1',
+        route: [
+          { x: 1, y: 1 },
+          { x: 2, y: 1 },
+        ],
+        routeIndex: 0,
+        lightRadius: 3,
+      },
+    ]);
+
+    const truncatedFloor: DungeonFloor = deepFreeze({
+      ...base,
+      tiles: base.tiles.slice(0, 24),
+    });
+    const overlongFloor: DungeonFloor = deepFreeze({
+      ...base,
+      tiles: [...base.tiles, 'wall'],
+    });
+
+    // Must match updateFloorVisibility: return exact input floor unchanged, never wipe visible to all-false
+    expect(updateFloorVisibility(truncatedFloor)).toBe(truncatedFloor);
+    expect(updateFloorVisibility(overlongFloor)).toBe(overlongFloor);
+    expect(applyPatrolLanternVisibility(truncatedFloor, [])).toBe(truncatedFloor);
+    expect(applyPatrolLanternVisibility(overlongFloor, [])).toBe(overlongFloor);
+    expect(applyPatrolLanternVisibility(truncatedFloor, activeLantern)).toBe(truncatedFloor);
+    expect(applyPatrolLanternVisibility(overlongFloor, activeLantern)).toBe(overlongFloor);
+
+    // Other grid-consuming theme APIs must also reject mismatched tiles cleanly
+    expect(createPatrolLanterns(truncatedFloor)).toEqual([]);
+    expect(createPatrolLanterns(overlongFloor)).toEqual([]);
+    const truncated4F: DungeonFloor = deepFreeze({ ...truncatedFloor, floorIndex: 4 });
+    const overlong4F: DungeonFloor = deepFreeze({ ...overlongFloor, floorIndex: 4 });
+    expect(buildCorrodeTideMask(truncated4F)).toEqual([]);
+    expect(buildCorrodeTideMask(overlong4F)).toEqual([]);
+  });
+
+  it('survives null/undefined/array floor, width*height > 0xffffffff, malformed playerPos, and non-array/short visible/explored without throwing', () => {
+    const activeLantern: readonly PatrolLanternNode[] = deepFreeze([
+      {
+        id: 'patrol_lantern_1',
+        route: [
+          { x: 2, y: 2 },
+          { x: 3, y: 2 },
+        ],
+        routeIndex: 0,
+        lightRadius: 3,
+      },
+    ]);
+
+    // 1. null / undefined / array floor inputs across all theme entry points
+    for (const badFloor of [null, undefined, []] as unknown as readonly DungeonFloor[]) {
+      expect(() => applyPatrolLanternVisibility(badFloor, [])).not.toThrow();
+      expect(applyPatrolLanternVisibility(badFloor, [])).toBe(badFloor);
+      expect(applyPatrolLanternVisibility(badFloor, activeLantern)).toBe(badFloor);
+
+      expect(() => createPatrolLanterns(badFloor)).not.toThrow();
+      expect(createPatrolLanterns(badFloor)).toEqual([]);
+
+      expect(() => buildCorrodeTideMask(badFloor)).not.toThrow();
+      expect(buildCorrodeTideMask(badFloor)).toEqual([]);
+
+      let tideState = evaluateCorrodeTide(badFloor, 3);
+      expect(tideState.floodedMask).toEqual([]);
+      expect(tideState.phase).toBe('calm');
+      expect(() => advanceCorrodeTide(tideState, 4)).not.toThrow();
+      tideState = advanceCorrodeTide(tideState, 4);
+      expect(tideState.floodedMask).toEqual([]);
+
+      // Direct malformed prev state passed to advanceCorrodeTide & isTileUnderCorrodeTide
+      const badState = badFloor as unknown as ReturnType<typeof evaluateCorrodeTide>;
+      expect(() => advanceCorrodeTide(badState, 3)).not.toThrow();
+      const recovered = advanceCorrodeTide(badState, 3);
+      expect(recovered.phase).toBe('calm');
+      expect(recovered.floodedMask).toEqual([]);
+      expect(isTileUnderCorrodeTide(badState, 0, 0, 5)).toBe(false);
+    }
+
+    // 2. width * height > 0xffffffff (must not throw RangeError)
+    const g5 = createGridBuilder(5, 5);
+    g5.carveRoom(0, 1, 1, 3, 3, 'spawn');
+    const valid3F = deepFreeze(
+      updateFloorVisibility(
+        g5.buildFloor({
+          floorIndex: 3,
+          playerPos: { x: 2, y: 2 },
+          stairsPos: { x: 3, y: 3 },
+          visionRadius: 3,
+        }),
+      ),
+    );
+    const valid4F = deepFreeze({ ...valid3F, floorIndex: 4 });
+
+    const overflowFloor3F = deepFreeze({
+      ...valid3F,
+      width: 0x10000,
+      height: 0x10000,
+    });
+    const overflowFloor4F = deepFreeze({
+      ...valid4F,
+      width: 0x10000,
+      height: 0x10000,
+    });
+
+    expect(() => applyPatrolLanternVisibility(overflowFloor3F, [])).not.toThrow();
+    expect(applyPatrolLanternVisibility(overflowFloor3F, [])).toBe(overflowFloor3F);
+    expect(() => createPatrolLanterns(overflowFloor3F)).not.toThrow();
+    expect(createPatrolLanterns(overflowFloor3F)).toEqual([]);
+    expect(() => buildCorrodeTideMask(overflowFloor4F)).not.toThrow();
+    expect(buildCorrodeTideMask(overflowFloor4F)).toEqual([]);
+    expect(() => evaluateCorrodeTide(overflowFloor4F, 3)).not.toThrow();
+    const overflowTide = evaluateCorrodeTide(overflowFloor4F, 3);
+    expect(overflowTide.floodedMask).toEqual([]);
+    expect(() => advanceCorrodeTide(overflowTide, 4)).not.toThrow();
+
+    // 3. Malformed / null / undefined / array playerPos on valid 3F & 4F floors
+    for (const badPos of [null, undefined, [], [2, 2], '2,2', 42] as unknown as readonly Point[]) {
+      const badPos3F: DungeonFloor = deepFreeze({
+        ...valid3F,
+        playerPos: badPos,
+      });
+      const badPos4F: DungeonFloor = deepFreeze({
+        ...valid4F,
+        playerPos: badPos,
+      });
+
+      expect(() => applyPatrolLanternVisibility(badPos3F, [])).not.toThrow();
+      const visNoLantern = applyPatrolLanternVisibility(badPos3F, []);
+      expect(visNoLantern.visible.length).toBe(25);
+      expect(visNoLantern.visible.every((v) => v === false)).toBe(true);
+      expect(visNoLantern.explored.length).toBe(25);
+
+      const visWithLantern = applyPatrolLanternVisibility(badPos3F, activeLantern);
+      expect(visWithLantern.visible[2 * 5 + 2]).toBe(true);
+      expect(visWithLantern.explored[2 * 5 + 2]).toBe(true);
+
+      expect(() => createPatrolLanterns(badPos3F)).not.toThrow();
+      expect(() => buildCorrodeTideMask(badPos4F)).not.toThrow();
+      expect(buildCorrodeTideMask(badPos4F).length).toBe(25);
+      expect(() => evaluateCorrodeTide(badPos4F, 3)).not.toThrow();
+      expect(() => advanceCorrodeTide(evaluateCorrodeTide(badPos4F, 2), 3)).not.toThrow();
+    }
+
+    // 4. Non-array and short visible / explored arrays on valid 3F floor
+    for (const badMask of [
+      null,
+      undefined,
+      {},
+      'true',
+      [],
+      [true, false],
+    ] as unknown as readonly (readonly boolean[])[]) {
+      const corruptVisExpFloor: DungeonFloor = deepFreeze({
+        ...valid3F,
+        visible: badMask,
+        explored: badMask,
+      });
+      expect(() => applyPatrolLanternVisibility(corruptVisExpFloor, [])).not.toThrow();
+      const repaired = applyPatrolLanternVisibility(corruptVisExpFloor, []);
+      expect(Array.isArray(repaired.visible)).toBe(true);
+      expect(Array.isArray(repaired.explored)).toBe(true);
+      expect(repaired.visible.length).toBe(25);
+      expect(repaired.explored.length).toBe(25);
+      expect(repaired.visible[2 * 5 + 2]).toBe(true);
+      for (let i = 0; i < 25; i++) {
+        if (repaired.visible[i]) {
+          expect(repaired.explored[i]).toBe(true);
+        }
+      }
+      if (Array.isArray(badMask) && badMask[0] === true) {
+        expect(repaired.explored[0]).toBe(true);
+      }
+    }
+
+    // 5. Sparse/undefined-filled visible & explored arrays of exact length `total`
+    // must be repaired to strict booleans rather than returned corrupt by reference
+    const sparseVisible = new Array<boolean>(25);
+    const sparseExplored = new Array<boolean>(25);
+    const sparseFloor: DungeonFloor = deepFreeze({
+      ...valid3F,
+      playerPos: null as unknown as Point,
+      visible: sparseVisible,
+      explored: sparseExplored,
+    });
+    const repairedSparse = applyPatrolLanternVisibility(sparseFloor, []);
+    expect(repairedSparse).not.toBe(sparseFloor);
+    expect(repairedSparse.visible.every((v) => v === false)).toBe(true);
+    expect(repairedSparse.explored.every((v) => v === false)).toBe(true);
+
+    // 6. Null tile entries in `floor.tiles` are treated as opaque walls (parity with fov.ts)
+    const tilesWithNull = [...valid3F.tiles];
+    tilesWithNull[2 * 5 + 2] = null as unknown as TileKind;
+    const nullTile3F: DungeonFloor = deepFreeze({
+      ...valid3F,
+      tiles: tilesWithNull,
+    });
+    const nullTile4F: DungeonFloor = deepFreeze({
+      ...valid4F,
+      tiles: tilesWithNull,
+    });
+    const lanternOnNullTile: readonly PatrolLanternNode[] = deepFreeze([
+      {
+        id: 'patrol_lantern_null',
+        route: [
+          { x: 2, y: 2 },
+          { x: 3, y: 2 },
+        ],
+        routeIndex: 0,
+        lightRadius: 3,
+      },
+    ]);
+    const visWithNullLantern = applyPatrolLanternVisibility(
+      deepFreeze({ ...nullTile3F, playerPos: { x: -1, y: -1 } }),
+      lanternOnNullTile,
+    );
+    expect(visWithNullLantern.visible.every((v) => v === false)).toBe(true);
+    for (const lantern of createPatrolLanterns(nullTile3F)) {
+      for (const pt of lantern.route) {
+        expect(pt.x === 2 && pt.y === 2).toBe(false);
+      }
+    }
+    const nullTileTideMask = buildCorrodeTideMask(nullTile4F);
+    expect(nullTileTideMask.length).toBe(25);
+    expect(nullTileTideMask[2 * 5 + 2]).toBe(false);
+
+    // 7. Non-boolean truthy entries, stray non-index keys, -0 playerPos, and odd-width fractional aliasing
+    //    must match updateFloorVisibility (f0e3860) while keeping clean floors identical by reference
+    expect(applyPatrolLanternVisibility(valid3F, [])).toBe(valid3F);
+    const expectedKeys25 = Array.from({ length: 25 }, (_, i) => String(i));
+    const truthyVis = valid3F.visible.map((v) => (v ? 1 : 0)) as unknown as boolean[];
+    const truthyExp = valid3F.explored.map((v) => (v ? 'true' : '')) as unknown as boolean[];
+    const repairedTruthy = applyPatrolLanternVisibility(
+      deepFreeze({ ...valid3F, visible: truthyVis, explored: truthyExp }),
+      [],
+    );
+    expect(repairedTruthy.visible).toEqual(valid3F.visible);
+    expect(repairedTruthy.explored).toEqual(valid3F.visible);
+    expect(repairedTruthy.visible.every((v) => typeof v === 'boolean')).toBe(true);
+    expect(repairedTruthy.explored.every((v) => typeof v === 'boolean')).toBe(true);
+    expect(Object.keys(repairedTruthy.visible)).toEqual(expectedKeys25);
+    expect(Object.keys(repairedTruthy.explored)).toEqual(expectedKeys25);
+
+    const strayVis = [...valid3F.visible];
+    (strayVis as unknown as Record<string, unknown>)['37.5'] = true;
+    const strayExp = [...valid3F.explored];
+    (strayExp as unknown as Record<string, unknown>)['37.5'] = true;
+    const strayVisFloor = deepFreeze({ ...valid3F, visible: strayVis });
+    const strayExpFloor = deepFreeze({ ...valid3F, explored: strayExp });
+    const cleanedStrayVis = applyPatrolLanternVisibility(strayVisFloor, []);
+    const cleanedStrayExp = applyPatrolLanternVisibility(strayExpFloor, []);
+    expect(cleanedStrayVis).not.toBe(strayVisFloor);
+    expect(cleanedStrayExp).not.toBe(strayExpFloor);
+    expect(Object.keys(cleanedStrayVis.visible)).toEqual(expectedKeys25);
+    expect(Object.keys(cleanedStrayExp.explored)).toEqual(expectedKeys25);
+
+    const negZeroVis = applyPatrolLanternVisibility(
+      deepFreeze({
+        ...valid3F,
+        playerPos: { x: -0, y: -0 },
+        visible: new Array<boolean>(25).fill(false),
+        explored: new Array<boolean>(25).fill(false),
+      }),
+      [],
+    );
+    expect(negZeroVis.visible[0]).toBe(true);
+    expect(Object.keys(negZeroVis.visible)).toEqual(expectedKeys25);
+
+    // Odd-width 11x5 grid: { x: 1.5, y: 1.5 } aliases exact integer index 18 if unguarded
+    const g11 = createGridBuilder(11, 5);
+    g11.carveRoom(0, 1, 1, 9, 3, 'spawn');
+    const oddFloor = deepFreeze(
+      updateFloorVisibility(
+        g11.buildFloor({
+          floorIndex: 3,
+          playerPos: { x: 2, y: 2 },
+          stairsPos: { x: 8, y: 2 },
+          visionRadius: 4,
+        }),
+      ),
+    );
+    const aliasedRes = applyPatrolLanternVisibility(
+      deepFreeze({ ...oddFloor, playerPos: { x: 1.5, y: 1.5 } }),
+      [],
+    );
+    expect(aliasedRes.visible.every((v) => v === false)).toBe(true);
+    expect(Object.keys(aliasedRes.visible)).toEqual(
+      Array.from({ length: 55 }, (_, i) => String(i)),
+    );
+
+    // 8. getPatrolLanternPosition rejects non-integer/NaN/Infinity route coordinates and normalizes -0
+    expect(
+      getPatrolLanternPosition({
+        id: 'nan_pt',
+        route: [{ x: Number.NaN, y: 2 }],
+        routeIndex: 0,
+        lightRadius: 3,
+      }),
+    ).toBeNull();
+    expect(
+      getPatrolLanternPosition({
+        id: 'inf_pt',
+        route: [{ x: Number.POSITIVE_INFINITY, y: 2 }],
+        routeIndex: 0,
+        lightRadius: 3,
+      }),
+    ).toBeNull();
+    expect(
+      getPatrolLanternPosition({
+        id: 'frac_pt',
+        route: [{ x: 1.5, y: 2 }],
+        routeIndex: 0,
+        lightRadius: 3,
+      }),
+    ).toBeNull();
+    const negZeroLanternPos = getPatrolLanternPosition({
+      id: 'neg_zero_pt',
+      route: [{ x: -0, y: -0 }],
+      routeIndex: 0,
+      lightRadius: 3,
+    });
+    expect(negZeroLanternPos).toEqual({ x: 0, y: 0 });
+    expect(Object.is(negZeroLanternPos?.x, 0)).toBe(true);
+    expect(Object.is(negZeroLanternPos?.y, 0)).toBe(true);
+
+    // 9. Malformed rooms (null/array/Infinity/string bounds) and malformed traps/eliteTrials
+    //    must not throw or hijack buildCorrodeTideMask / createPatrolLanterns
+    const gTwo = createGridBuilder(9, 5);
+    gTwo.carveRoom(0, 1, 1, 3, 3, 'spawn');
+    gTwo.carveRoom(1, 5, 1, 3, 3, 'stairs');
+    gTwo.carveCorridorH(4, 4, 2);
+    const cleanTwo4F = deepFreeze(
+      gTwo.buildFloor({
+        floorIndex: 4,
+        playerPos: { x: 2, y: 2 },
+        stairsPos: { x: 6, y: 2 },
+      }),
+    );
+    const cleanTwoMask = buildCorrodeTideMask(cleanTwo4F);
+    const malformedExtrasFloor = deepFreeze({
+      ...cleanTwo4F,
+      rooms: [
+        ...cleanTwo4F.rooms,
+        null as unknown as Room,
+        [] as unknown as Room,
+        {
+          id: 98,
+          x: 1,
+          y: 1,
+          width: Number.POSITIVE_INFINITY,
+          height: 3,
+          center: null as unknown as Point,
+          kind: 'normal' as const,
+        },
+        {
+          id: 99,
+          x: 1,
+          y: 1,
+          width: '3' as unknown as number,
+          height: '3' as unknown as number,
+          center: null as unknown as Point,
+          kind: 'normal' as const,
+        },
+      ],
+      traps: [
+        null,
+        [],
+        { id: 'bad_trap', pos: null, kind: 'spike_plate', triggered: false, disarmed: false, visible: true },
+        { id: 'frac_trap', pos: { x: 1.5, y: 2 }, kind: 'spike_plate', triggered: false, disarmed: false, visible: true },
+      ] as unknown as DungeonFloor['traps'],
+      eliteTrials: [
+        null,
+        [],
+        { id: 'bad_trial', pos: { x: -1, y: 99 }, kind: 'iron_gauntlet', rewardKind: 'rare_relic', resolved: false },
+      ] as unknown as DungeonFloor['eliteTrials'],
+    });
+    expect(buildCorrodeTideMask(malformedExtrasFloor)).toEqual(cleanTwoMask);
+    expect(() =>
+      createPatrolLanterns(deepFreeze({ ...malformedExtrasFloor, floorIndex: 3 })),
+    ).not.toThrow();
+
+    // 10. evaluateCorrodeTide rejects sparse / non-boolean / stray-key existingMask while reusing valid masks by ref
+    const validTwoTide = evaluateCorrodeTide(cleanTwo4F, 3, cleanTwoMask);
+    expect(validTwoTide.floodedMask).toBe(cleanTwoMask);
+    const sparseExisting = new Array<boolean>(cleanTwoMask.length);
+    sparseExisting[0] = 1 as unknown as boolean;
+    const rejectedSparseTide = evaluateCorrodeTide(cleanTwo4F, 3, sparseExisting);
+    expect(rejectedSparseTide.floodedMask).not.toBe(sparseExisting);
+    expect(rejectedSparseTide.floodedMask).toEqual(cleanTwoMask);
+    const strayExisting = [...cleanTwoMask];
+    (strayExisting as unknown as Record<string, unknown>)['37.5'] = true;
+    const rejectedStrayTide = evaluateCorrodeTide(cleanTwo4F, 3, strayExisting);
+    expect(rejectedStrayTide.floodedMask).not.toBe(strayExisting);
+    expect(rejectedStrayTide.floodedMask).toEqual(cleanTwoMask);
+  });
+});
+
+// =============================================================================
 // 4. Purity & Originality Redline Guards
 // =============================================================================
 

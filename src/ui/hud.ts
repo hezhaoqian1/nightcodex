@@ -198,6 +198,14 @@ function clampPct(value: number): number {
   return Math.max(0, Math.min(100, value));
 }
 
+function formatScaleRatio(ratio: number): number {
+  if (!Number.isFinite(ratio)) {
+    return 0;
+  }
+  const clamped = Math.max(0, Math.min(1, ratio));
+  return Number(clamped.toFixed(4));
+}
+
 function safeInt(value: number, min = 0, fallback = min): number {
   if (!Number.isFinite(value)) {
     return fallback;
@@ -707,6 +715,8 @@ interface PartySlotRefs {
   switchForecastKey: string;
   eotWarningKey: string;
   statusKey: string;
+  hpBarTransform: string;
+  shieldBarTransform: string;
 }
 
 function buildPartySlot(index: number, onSelect: (idx: number) => void): PartySlotRefs {
@@ -783,6 +793,9 @@ function buildPartySlot(index: number, onSelect: (idx: number) => void): PartySl
   const barTrack = createEl('div', 'nc-bar-track');
   const hpBar = createEl('div', 'nc-bar-hp');
   const shieldBar = createEl('div', 'nc-bar-shield');
+  hpBar.style.transform = 'scaleX(0)';
+  shieldBar.style.transform = 'translateX(0%) scaleX(0)';
+  shieldBar.hidden = true;
   barTrack.appendChild(hpBar);
   barTrack.appendChild(shieldBar);
   vitalBlock.appendChild(barTrack);
@@ -868,6 +881,8 @@ function buildPartySlot(index: number, onSelect: (idx: number) => void): PartySl
     switchForecastKey: '',
     eotWarningKey: '',
     statusKey: '',
+    hpBarTransform: 'scaleX(0)',
+    shieldBarTransform: 'translateX(0%) scaleX(0)',
   };
 }
 
@@ -964,6 +979,15 @@ function updatePartySlot(
     slot.contentWrap.style.display = 'none';
     slot.shieldWrap.hidden = true;
     slot.shieldText.textContent = '';
+    if (slot.hpBarTransform !== 'scaleX(0)') {
+      slot.hpBarTransform = 'scaleX(0)';
+      slot.hpBar.style.transform = 'scaleX(0)';
+    }
+    if (slot.shieldBarTransform !== 'translateX(0%) scaleX(0)') {
+      slot.shieldBarTransform = 'translateX(0%) scaleX(0)';
+      slot.shieldBar.style.transform = 'translateX(0%) scaleX(0)';
+    }
+    slot.shieldBar.hidden = true;
     slot.weaknessBadge.hidden = true;
     slot.weaknessText.textContent = '';
     clearPartySlotSwitchBadge(slot);
@@ -1098,12 +1122,14 @@ function updatePartySlot(
     slot.affixWrap.replaceChildren();
     if (unit.affixes.length > 0) {
       slot.affixWrap.hidden = false;
-      const fullTooltip = unit.affixes
+      const affixListText = unit.affixes
         .map(
           (a) =>
             `${AFFIX_POLARITY_GLYPHS[a.polarity]} ${a.name}（${AFFIX_POLARITY_LABELS[a.polarity]}）：${a.summary}`,
         )
         .join('；');
+      const fullTooltip =
+        unit.affixes.length > 1 ? `共 ${unit.affixes.length} 条词条：${affixListText}` : affixListText;
       const first = unit.affixes[0]!;
       const primaryChip = createEl(
         'span',
@@ -1113,8 +1139,14 @@ function updatePartySlot(
       primaryChip.title = fullTooltip;
       slot.affixWrap.appendChild(primaryChip);
       if (unit.affixes.length > 1) {
-        const moreChip = createEl('span', 'nc-affix-chip nc-affix-chip--more nc-num', `+${unit.affixes.length - 1}`);
+        const extraCount = unit.affixes.length - 1;
+        const moreChip = createEl(
+          'span',
+          'nc-affix-chip nc-affix-chip--more nc-num',
+          `+${extraCount}词`,
+        );
         moreChip.title = fullTooltip;
+        moreChip.setAttribute('aria-label', `另有 ${extraCount} 条词条（${fullTooltip}）`);
         slot.affixWrap.appendChild(moreChip);
       }
     } else {
@@ -1148,10 +1180,22 @@ function updatePartySlot(
   const denom = Math.max(safeMaxHp, safeHp + safeShield);
   const hpPct = clampPct((safeHp / denom) * 100);
   const shieldPct = isFainted ? 0 : clampPct(Math.min(100 - hpPct, (safeShield / denom) * 100));
+  const hpRatio = formatScaleRatio(hpPct / 100);
+  const shieldRatio = formatScaleRatio(Math.min(1 - hpRatio, shieldPct / 100));
 
-  slot.hpBar.style.width = `${hpPct.toFixed(1)}%`;
+  const nextHpTransform = `scaleX(${hpRatio})`;
+  if (slot.hpBarTransform !== nextHpTransform) {
+    slot.hpBarTransform = nextHpTransform;
+    slot.hpBar.style.transform = nextHpTransform;
+  }
   slot.hpBar.className = isLowHp ? 'nc-bar-hp nc-bar-hp--low' : 'nc-bar-hp';
-  slot.shieldBar.style.width = `${shieldPct.toFixed(1)}%`;
+
+  const hpOffsetPct = Number((hpRatio * 100).toFixed(2));
+  const nextShieldTransform = `translateX(${hpOffsetPct}%) scaleX(${shieldRatio})`;
+  if (slot.shieldBarTransform !== nextShieldTransform) {
+    slot.shieldBarTransform = nextShieldTransform;
+    slot.shieldBar.style.transform = nextShieldTransform;
+  }
   slot.shieldBar.hidden = isFainted || safeShield <= 0;
 
   if (isFainted) {
@@ -2006,6 +2050,7 @@ export function mountHud(
   bindingTrack.setAttribute('aria-valuemax', '100');
   bindingTrack.setAttribute('aria-valuenow', '0');
   const bindingFill = createEl('div', 'nc-binding-meter-fill');
+  bindingFill.style.transform = 'scaleX(0)';
   bindingTrack.appendChild(bindingFill);
 
   const bindingBottom = createEl('div', 'nc-binding-bottom');
@@ -2153,7 +2198,13 @@ export function mountHud(
   let lastBindingTargetMetaKey = '';
   let lastBattleTargetKey = '';
   let lastPactSetupHintKey = '';
-  let lastFactorBonusValue = 0;
+  let lastBindingFillTransform = 'scaleX(0)';
+  let lastBindingFactorsCompact = false;
+  let lastFactorBaseKey = 'hidden';
+  let lastFactorWeakKey = '';
+  let lastFactorClanKey = '';
+  let lastFactorHostKey = '';
+  let lastFactorBonusKey = '0|0';
 
   function syncInspectedSkillHighlight(activeSlot: number | null): void {
     if (lastHighlightedSkillSlot === activeSlot) {
@@ -2646,8 +2697,16 @@ export function mountHud(
         pactHintStrip.removeAttribute('aria-label');
         pactHintStrip.className = 'nc-pact-hint-strip nc-num';
       }
-      if (lastFactorBonusValue !== 0) {
-        lastFactorBonusValue = 0;
+      if (lastBindingFillTransform !== 'scaleX(0)') {
+        lastBindingFillTransform = 'scaleX(0)';
+        bindingFill.style.transform = 'scaleX(0)';
+      }
+      if (lastBindingFactorsCompact) {
+        lastBindingFactorsCompact = false;
+        bindingFactors.classList.remove('nc-binding-factors--compact');
+      }
+      if (lastFactorBonusKey !== '0|0') {
+        lastFactorBonusKey = '0|0';
         factorBonusChip.hidden = true;
         factorBonusChip.textContent = '';
         factorBonusChip.title = '';
@@ -2793,14 +2852,66 @@ export function mountHud(
         : '结契成功率';
     bindingChanceVal.textContent = `${chance}%`;
     bindingTrack.setAttribute('aria-valuenow', String(chance));
-    bindingFill.style.width = `${chance}%`;
+    const chanceRatio = formatScaleRatio(chance / 100);
+    const nextBindingFillTransform = `scaleX(${chanceRatio})`;
+    if (lastBindingFillTransform !== nextBindingFillTransform) {
+      lastBindingFillTransform = nextBindingFillTransform;
+      bindingFill.style.transform = nextBindingFillTransform;
+    }
+
+    const activeAllyUnit = battle.allies.find((a) => a.isActive);
+    const activeAllyAlive =
+      battle.allies.length === 0 ? false : activeAllyUnit === undefined || activeAllyUnit.hp > 0;
+    const attemptsExhausted = attemptsRem !== undefined && attemptsRem <= 0;
+
+    const rawBondConditionLabel = binding.bondConditionLabel?.trim() ?? '';
+    const hasBondCondition = rawBondConditionLabel.length > 0;
+    const progressText = binding.bondConditionProgress?.trim() ?? '';
+    const hasBondProgress = progressText.length > 0;
+    const progressSuffix = hasBondProgress ? `（${progressText}）` : '';
+    const conditionText = hasBondCondition
+      ? binding.conditionMet
+        ? activeAllyAlive || attemptsExhausted
+          ? `✓ 条件达成：${binding.bondConditionLabel}${progressSuffix}`
+          : `✓ 条件达成：${binding.bondConditionLabel}${progressSuffix}（需先换存活主战）`
+        : `✕ 未满足：${binding.bondConditionLabel}${progressSuffix}`
+      : '';
 
     const { breakdown } = binding;
-    if (breakdown.basePct !== undefined) {
-      factorBaseChip.hidden = false;
-      factorBaseChip.textContent = `基础 ${safeInt(breakdown.basePct, 0)}%`;
-    } else {
-      factorBaseChip.hidden = true;
+    const bonusPct =
+      breakdown.relicAffixBonusPct !== undefined
+        ? safeSignedInt(breakdown.relicAffixBonusPct, 0)
+        : 0;
+    const hasBonus = bonusPct !== 0;
+    const useCompactContainer = hasBonus && hasBondCondition;
+    const useCompactLabels =
+      useCompactContainer && (conditionText.length >= 16 || hasBondProgress);
+
+    if (useCompactContainer !== lastBindingFactorsCompact) {
+      lastBindingFactorsCompact = useCompactContainer;
+      bindingFactors.classList.toggle('nc-binding-factors--compact', useCompactContainer);
+    }
+
+    const basePctVal =
+      breakdown.basePct !== undefined ? safeInt(breakdown.basePct, 0) : null;
+    const nextFactorBaseKey =
+      basePctVal !== null ? `${basePctVal}|${useCompactLabels ? 1 : 0}` : 'hidden';
+    if (nextFactorBaseKey !== lastFactorBaseKey) {
+      lastFactorBaseKey = nextFactorBaseKey;
+      if (basePctVal !== null) {
+        factorBaseChip.hidden = false;
+        factorBaseChip.textContent = useCompactLabels
+          ? `基础${basePctVal}%`
+          : `基础 ${basePctVal}%`;
+        const baseTip = `基础结契率 ${basePctVal}%`;
+        factorBaseChip.title = baseTip;
+        factorBaseChip.setAttribute('aria-label', baseTip);
+      } else {
+        factorBaseChip.hidden = true;
+        factorBaseChip.textContent = '';
+        factorBaseChip.title = '';
+        factorBaseChip.removeAttribute('aria-label');
+      }
     }
 
     const weakBonus = safeSignedInt(breakdown.weaknessBonusPct, 0);
@@ -2808,26 +2919,57 @@ export function mountHud(
     const sameClanBonus = safeSignedInt(breakdown.sameClanBonusPct, 0);
     const hostilityPenalty = Math.abs(safeSignedInt(breakdown.hostilityPenaltyPct, 0));
 
-    factorWeakText.textContent = `▲ 虚弱 ${weakBonus >= 0 ? `+${weakBonus}` : String(weakBonus)}%`;
+    const weakSigned = weakBonus >= 0 ? `+${weakBonus}` : String(weakBonus);
+    const nextFactorWeakKey = `${weakBonus}|${useCompactLabels ? 1 : 0}`;
+    if (nextFactorWeakKey !== lastFactorWeakKey) {
+      lastFactorWeakKey = nextFactorWeakKey;
+      factorWeakText.textContent = useCompactLabels
+        ? `▲弱${weakSigned}%`
+        : `▲ 虚弱 ${weakSigned}%`;
+      const weakTip = `目标虚弱结契加成（${weakSigned}%）`;
+      factorWeakChip.title = weakTip;
+      factorWeakChip.setAttribute('aria-label', weakTip);
+    }
 
-    factorClanText.textContent = `▲ 同族×${sameClanCount} ${sameClanBonus >= 0 ? `+${sameClanBonus}` : String(sameClanBonus)}%`;
+    const clanSigned = sameClanBonus >= 0 ? `+${sameClanBonus}` : String(sameClanBonus);
+    const nextFactorClanKey = `${sameClanCount}|${sameClanBonus}|${useCompactLabels ? 1 : 0}`;
+    if (nextFactorClanKey !== lastFactorClanKey) {
+      lastFactorClanKey = nextFactorClanKey;
+      factorClanText.textContent = useCompactLabels
+        ? `▲同×${sameClanCount}${clanSigned}%`
+        : `▲ 同族×${sameClanCount} ${clanSigned}%`;
+      const clanTip = `队伍同族结契加成（同族×${sameClanCount}，${clanSigned}%）`;
+      factorClanChip.title = clanTip;
+      factorClanChip.setAttribute('aria-label', clanTip);
+    }
 
-    factorHostText.textContent = `▼ 敌意 -${hostilityPenalty}%`;
+    const nextFactorHostKey = `${hostilityPenalty}|${useCompactLabels ? 1 : 0}`;
+    if (nextFactorHostKey !== lastFactorHostKey) {
+      lastFactorHostKey = nextFactorHostKey;
+      factorHostText.textContent = useCompactLabels
+        ? `▼敌-${hostilityPenalty}%`
+        : `▼ 敌意 -${hostilityPenalty}%`;
+      const hostTip = `敌意结契减益（-${hostilityPenalty}%）`;
+      factorHostChip.title = hostTip;
+      factorHostChip.setAttribute('aria-label', hostTip);
+    }
 
-    const bonusPct =
-      breakdown.relicAffixBonusPct !== undefined
-        ? safeSignedInt(breakdown.relicAffixBonusPct, 0)
-        : 0;
-    if (bonusPct !== lastFactorBonusValue) {
-      lastFactorBonusValue = bonusPct;
-      if (bonusPct !== 0) {
+    const nextFactorBonusKey = hasBonus ? `${bonusPct}|${useCompactLabels ? 1 : 0}` : '0|0';
+    if (nextFactorBonusKey !== lastFactorBonusKey) {
+      lastFactorBonusKey = nextFactorBonusKey;
+      if (hasBonus) {
         factorBonusChip.hidden = false;
         factorBonusChip.className =
           bonusPct > 0
             ? 'nc-factor-chip nc-factor-chip--pos nc-num'
             : 'nc-factor-chip nc-factor-chip--neg nc-num';
-        factorBonusChip.textContent =
-          bonusPct > 0 ? `▲ 契修 +${bonusPct}%` : `▼ 契修 ${bonusPct}%`;
+        factorBonusChip.textContent = useCompactLabels
+          ? bonusPct > 0
+            ? `▲契+${bonusPct}%`
+            : `▼契${bonusPct}%`
+          : bonusPct > 0
+            ? `▲ 契修 +${bonusPct}%`
+            : `▼ 契修 ${bonusPct}%`;
         const bonusTip = `遗物与当前主战词条净结契修正（${bonusPct > 0 ? '+' : ''}${bonusPct}%）`;
         factorBonusChip.title = bonusTip;
         factorBonusChip.setAttribute('aria-label', bonusTip);
@@ -2840,26 +2982,13 @@ export function mountHud(
       }
     }
 
-    const activeAllyUnit = battle.allies.find((a) => a.isActive);
-    const activeAllyAlive =
-      battle.allies.length === 0 ? false : activeAllyUnit === undefined || activeAllyUnit.hp > 0;
-    const attemptsExhausted = attemptsRem !== undefined && attemptsRem <= 0;
-
-    if (binding.bondConditionLabel) {
+    if (hasBondCondition) {
       conditionPill.hidden = false;
-      const progressText = binding.bondConditionProgress?.trim() ?? '';
-      const progressSuffix = progressText.length > 0 ? `（${progressText}）` : '';
-      if (binding.conditionMet) {
-        conditionPill.className = 'nc-condition-pill nc-condition-pill--met';
-        conditionPill.textContent =
-          activeAllyAlive || attemptsExhausted
-            ? `✓ 条件达成：${binding.bondConditionLabel}${progressSuffix}`
-            : `✓ 条件达成：${binding.bondConditionLabel}${progressSuffix}（需先换存活主战）`;
-      } else {
-        conditionPill.className = 'nc-condition-pill nc-condition-pill--unmet';
-        conditionPill.textContent = `✕ 未满足：${binding.bondConditionLabel}${progressSuffix}`;
-      }
-      conditionPill.title = conditionPill.textContent ?? '';
+      conditionPill.className = binding.conditionMet
+        ? 'nc-condition-pill nc-condition-pill--met'
+        : 'nc-condition-pill nc-condition-pill--unmet';
+      conditionPill.textContent = conditionText;
+      conditionPill.title = conditionText;
     } else {
       conditionPill.hidden = true;
       conditionPill.textContent = '';
@@ -3749,7 +3878,13 @@ export function mountHud(
     lastFloorThemeRef = undefined;
     lastFloorTelemetrySignature = '';
     lastPactSetupHintKey = '';
-    lastFactorBonusValue = 0;
+    lastBindingFillTransform = '';
+    lastBindingFactorsCompact = false;
+    lastFactorBaseKey = 'hidden';
+    lastFactorWeakKey = '';
+    lastFactorClanKey = '';
+    lastFactorHostKey = '';
+    lastFactorBonusKey = '0|0';
     lastBattleTargetKey = '';
     lastDungeonView = null;
     lastMinimapDungeonRef = null;

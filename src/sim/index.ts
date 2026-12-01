@@ -279,7 +279,8 @@ function safeFiniteInt(
   max = MAX_SAFE_STAT,
 ): number {
   if (typeof value !== 'number' || !Number.isFinite(value)) {
-    return 0;
+    const fallback = 0 < min ? min : 0 > max ? max : 0;
+    return fallback === 0 ? 0 : fallback;
   }
   const floored = Math.floor(value);
   const clamped = floored < min ? min : floored > max ? max : floored;
@@ -1153,7 +1154,16 @@ function resolveTrapTrigger(
   readonly damageTakenDelta: number;
   readonly event: Extract<SimEvent, { readonly type: 'trap_triggered' }>;
 } {
-  const triggeredFloor = markTrapTriggered(floor, trap.id);
+  const rawTriggeredFloor = markTrapTriggered(floor, trap.id);
+  const triggeredFloor: DungeonFloor =
+    !trap.visible && rawTriggeredFloor.traps !== undefined
+      ? {
+          ...rawTriggeredFloor,
+          traps: rawTriggeredFloor.traps.map((t) =>
+            t.id === trap.id && !t.visible ? { ...t, visible: true } : t,
+          ),
+        }
+      : rawTriggeredFloor;
   const safeFloor = safeFiniteInt(state.floor, 1, 1000);
   const activeMember = state.party.members[state.party.activeIndex];
   const targetIdx =
@@ -1742,7 +1752,7 @@ function handleChooseAltar(
   }
 
   // altar.kind === 'sight_pact'
-  const currentVision = safeFiniteInt(usedDungeon.visionRadius, 1, MAX_SAFE_STAT);
+  const currentVision = safeFiniteInt(usedDungeon.visionRadius, MIN_VISION_RADIUS, MAX_SAFE_STAT);
   const boostedVision =
     currentVision >= MAX_VISION_RADIUS
       ? currentVision

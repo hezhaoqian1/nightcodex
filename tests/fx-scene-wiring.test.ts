@@ -958,6 +958,7 @@ describe('ExploreScene FX/Audio/StatusAura Wiring & Audit Fixes (P1-3.1, P2-1.2,
       expect(elemSfxSpy).toHaveBeenNthCalledWith(3, {
         element: 'water',
         tier: 'ultimate',
+        delaySec: 0.2,
       });
 
       // 2) Mutually exclusive: even though playElementalCombatSfx returned false, e_hit & e_crit did NOT call playBattleEvent!
