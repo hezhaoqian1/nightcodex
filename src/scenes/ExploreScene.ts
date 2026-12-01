@@ -22,12 +22,18 @@ import {
 } from '../render/emblems';
 import { getFloorMinimapPalette, getFloorTheme } from '../render/floorThemes';
 import {
+  buildSkillVfxCatalog,
+  resolveSimEventSkillId,
+  type SkillVfxProfile,
+} from '../render/fxSkillCatalog';
+import {
   PALETTE,
   registerAlphaTableHex,
   withAlpha,
   type ClanId,
   type ElementId,
 } from '../render/palette';
+import { drawUnitStatusAuras, type StatusAuraLayer } from '../render/statusAura';
 import {
   disposeTileCaches,
   drawDungeonViewport,
@@ -189,6 +195,7 @@ import type {
   TurnOrderSlotView,
   UiViewModel,
   UiViewModelSource,
+  UnitClanTelemetryView,
   UnitView,
 } from '../ui/viewModel';
 
@@ -337,6 +344,66 @@ function drawCreatureScratch(
   }
 }
 
+interface MutableStatusAuraInput {
+  x: number;
+  y: number;
+  plinthX: number;
+  plinthY: number;
+  size: number;
+  isFront: boolean;
+  shield: number;
+  maxHp: number;
+  weakness: number;
+  statuses: readonly StatusEffectView[] | undefined;
+  clanTelemetry: UnitClanTelemetryView | undefined;
+  animTimeSec: number;
+  reducedMotion: boolean;
+  reducedStimulus: boolean;
+  readonly layer: StatusAuraLayer;
+}
+
+const SCRATCH_STATUS_AURA_UNDERLAY: MutableStatusAuraInput = {
+  x: 0,
+  y: 0,
+  plinthX: 0,
+  plinthY: 0,
+  size: 128,
+  isFront: true,
+  shield: 0,
+  maxHp: 1,
+  weakness: 0,
+  statuses: undefined,
+  clanTelemetry: undefined,
+  animTimeSec: 0,
+  reducedMotion: false,
+  reducedStimulus: false,
+  layer: 'underlay',
+};
+
+const SCRATCH_STATUS_AURA_OVERLAY: MutableStatusAuraInput = {
+  x: 0,
+  y: 0,
+  plinthX: 0,
+  plinthY: 0,
+  size: 128,
+  isFront: true,
+  shield: 0,
+  maxHp: 1,
+  weakness: 0,
+  statuses: undefined,
+  clanTelemetry: undefined,
+  animTimeSec: 0,
+  reducedMotion: false,
+  reducedStimulus: false,
+  layer: 'overlay',
+};
+
+function isValidElementId(el: ElementId | undefined): el is ElementId {
+  return (
+    el === 'metal' || el === 'wood' || el === 'water' || el === 'fire' || el === 'earth'
+  );
+}
+
 const SCRATCH_EXPLORE_PLAYER_POS: { x: number; y: number } = { x: 0, y: 0 };
 
 const SCRATCH_DUNGEON_VIEWPORT_OPTS: {
@@ -451,6 +518,7 @@ const DEFAULT_STARTER_PARTY: readonly StarterCreatureSpec[] = [
 const SPECIES_RARITY_BY_ID: ReadonlyMap<string, Rarity> = new Map(
   CONTENT_PACK.species.map((sp) => [sp.id, sp.rarity]),
 );
+const SKILL_VFX_CATALOG = buildSkillVfxCatalog(CONTENT_PACK.skills);
 const MAX_TRAIL_POINTS = 6;
 const STAGE_FRAME_INTERVAL_SEC = 1 / 24;
 const MAX_DELTA_SEC = 0.05;
@@ -461,6 +529,7 @@ const PLAYER_STEP_GLIDE_SEC = 0.14;
 const ENCOUNTER_STEP_GLIDE_SEC = 0.14;
 const WALL_BUMP_DURATION_SEC = 0.115;
 const SHRINE_BURST_DURATION_SEC = 0.48;
+const SHRINE_BURST_REDUCED_DURATION_SEC = 0.24;
 const TRAP_BURST_DURATION_SEC = 0.42;
 const TRAP_BURST_REDUCED_DURATION_SEC = 0.24;
 const TIDE_SURGE_BURST_DURATION_SEC = 0.46;
@@ -1540,6 +1609,7 @@ export class ExploreScene extends Phaser.Scene {
   private readonly foeTrailHpByUid = new Map<string, number>();
   private battleOutroView: BattleView | null = null;
   private battleOutroRemainingSec = 0;
+  private boundOutroConvergeRemainingSec = 0;
   private battleOutroHideFoePlate = false;
   private readonly boundOutroUnitIds = new Set<string>();
 
@@ -2941,6 +3011,41 @@ export class ExploreScene extends Phaser.Scene {
           warmVfx.draw(wCtx, VIEWPORT.width, VIEWPORT.height, 'overlay');
           warmVfx.clear(true);
 
+          drawUnitStatusAuras(wCtx, {
+            x: BATTLE_STAGE_SLOTS.foeFront.x,
+            y: BATTLE_STAGE_SLOTS.foeFront.y,
+            plinthX: BATTLE_STAGE_SLOTS.foeFront.x,
+            plinthY: BATTLE_STAGE_SLOTS.foeFront.y + 128 * 0.37,
+            size: 128,
+            isFront: true,
+            shield: 24,
+            maxHp: 100,
+            weakness: 2,
+            statuses: [
+              { id: 'corrode', shortLabel: '蚀', stacks: 2, duration: 2, tone: 'corrode' },
+              { id: 'ember', shortLabel: '烬', stacks: 2, duration: 2, tone: 'ember' },
+              { id: 'seal', shortLabel: '印', stacks: 3, duration: 2, tone: 'seal' },
+              { id: 'echo', shortLabel: '鸣', stacks: 1, duration: 2, tone: 'echo' },
+              { id: 'vulnerable', shortLabel: '易伤', stacks: 1, duration: 2, tone: 'debuff' },
+              { id: 'charge_lock', shortLabel: '封蓄', stacks: 1, duration: 1, tone: 'debuff' },
+            ],
+            clanTelemetry: {
+              corrodeStacks: 2,
+              corrodeDefShred: 4,
+              corrodeEotDamage: 6,
+              sealStacks: 3,
+              sealSlow: 2,
+              echoStacks: 1,
+              pendingEcho: 12,
+              emberStacks: 2,
+              emberBonusPct: 16,
+            },
+            animTimeSec: 0.25,
+            reducedMotion: false,
+            reducedStimulus: false,
+            layer: 'all',
+          });
+
           const warmEntrance = new BattleEntranceDirector();
           warmEntrance.prewarm(wCtx, VIEWPORT.width, VIEWPORT.height);
 
@@ -3065,12 +3170,16 @@ export class ExploreScene extends Phaser.Scene {
         this.refreshViewModel();
       }
     }
+    if (this.boundOutroConvergeRemainingSec > 0) {
+      this.boundOutroConvergeRemainingSec = Math.max(
+        0,
+        this.boundOutroConvergeRemainingSec - dtSec,
+      );
+    }
     if (this.battleOutroRemainingSec > 0) {
       this.battleOutroRemainingSec = Math.max(0, this.battleOutroRemainingSec - dtSec);
       if (this.battleOutroRemainingSec <= 0) {
-        this.battleOutroView = null;
-        this.battleOutroHideFoePlate = false;
-        this.boundOutroUnitIds.clear();
+        this.clearBattleOutroState();
         this.vfx.clear();
         this.refreshViewModel();
         this.stageDirty = true;
@@ -3284,7 +3393,14 @@ export class ExploreScene extends Phaser.Scene {
       }
     }
 
+    const vfxWasActive =
+      this.vfx.getActiveEffectCount() > 0 || this.vfx.getActiveParticleCount() > 0;
     this.vfx.update(dtSec);
+    const vfxNowActive =
+      this.vfx.getActiveEffectCount() > 0 || this.vfx.getActiveParticleCount() > 0;
+    if (vfxWasActive && !vfxNowActive) {
+      this.stageDirty = true;
+    }
     const bossStageWasActive = this.bossStageDirector.isActive();
     this.bossStageDirector.update(dtSec * 1000);
     const bossStageActive = this.bossStageDirector.isActive();
@@ -3292,12 +3408,13 @@ export class ExploreScene extends Phaser.Scene {
       this.stageDirty = true;
     }
 
+    const calmExploreBursts = this.reducedMotion || this.reducedStimulus;
     const isStepGliding =
       (this.playerGlideFrom !== null && this.playerGlideTo !== null) ||
       this.playerWallBump !== null ||
-      this.shrineBurst !== null ||
-      (!this.reducedMotion && this.trapBurst !== null) ||
-      (!this.reducedMotion && this.tideSurgeBurst !== null) ||
+      (!calmExploreBursts && this.shrineBurst !== null) ||
+      (!calmExploreBursts && this.trapBurst !== null) ||
+      (!calmExploreBursts && this.tideSurgeBurst !== null) ||
       this.encounterGlides.size > 0;
     const hasActiveVfx =
       isStepGliding ||
@@ -3305,8 +3422,7 @@ export class ExploreScene extends Phaser.Scene {
       this.battleEntrance.isActive() ||
       this.battleOutroRemainingSec > 0 ||
       bossStageActive ||
-      this.vfx.getActiveEffectCount() > 0 ||
-      this.vfx.getActiveParticleCount() > 0;
+      vfxNowActive;
     const isStaticPhase =
       this.currentVm.phase === 'victory' || this.currentVm.phase === 'gameover';
     const settlementOpen =
@@ -4219,10 +4335,7 @@ export class ExploreScene extends Phaser.Scene {
     this.pactedEncounterIds.clear();
     this.selectedTargetIndex = 0;
     this.hasManualTargetSelection = false;
-    this.battleOutroView = null;
-    this.battleOutroRemainingSec = 0;
-    this.battleOutroHideFoePlate = false;
-    this.boundOutroUnitIds.clear();
+    this.clearBattleOutroState();
     this.playerGlideFrom = null;
     this.playerGlideTo = null;
     this.playerGlideElapsedSec = 0;
@@ -4233,9 +4346,6 @@ export class ExploreScene extends Phaser.Scene {
     this.trapBurst = null;
     this.tideSurgeBurst = null;
     this.encounterGlides.clear();
-    this.foeTrailHpByUid.clear();
-    this.foeTrailToneByUid.clear();
-    this.hasActiveFoeTrail = false;
     this.relicToast = null;
     this.relicToastRemainingSec = 0;
     this.battleBackdropKey = '';
@@ -5043,6 +5153,17 @@ export class ExploreScene extends Phaser.Scene {
     return null;
   }
 
+  private clearBattleOutroState(): void {
+    this.battleOutroView = null;
+    this.battleOutroRemainingSec = 0;
+    this.boundOutroConvergeRemainingSec = 0;
+    this.battleOutroHideFoePlate = false;
+    this.boundOutroUnitIds.clear();
+    this.foeTrailHpByUid.clear();
+    this.foeTrailToneByUid.clear();
+    this.hasActiveFoeTrail = false;
+  }
+
   private dispatch(input: Input, isRepeat = false, glideCarryoverSec = 0): void {
     if (this.isPreview || this.runState === null) {
       return;
@@ -5052,9 +5173,7 @@ export class ExploreScene extends Phaser.Scene {
     const prevState = this.runState;
     const prevBattleView = this.currentVm.battle;
     if (this.battleOutroRemainingSec > 0) {
-      this.battleOutroView = null;
-      this.battleOutroRemainingSec = 0;
-      this.battleOutroHideFoePlate = false;
+      this.clearBattleOutroState();
       this.boundOutroUnitIds.clear();
       this.vfx.clear();
     }
@@ -5298,13 +5417,7 @@ export class ExploreScene extends Phaser.Scene {
       this.playerWallBump = null;
       this.shrineBurst = null;
       this.trapBurst = null;
-      this.foeTrailHpByUid.clear();
-      this.foeTrailToneByUid.clear();
-      this.hasActiveFoeTrail = false;
-      this.battleOutroView = null;
-      this.battleOutroRemainingSec = 0;
-      this.battleOutroHideFoePlate = false;
-      this.boundOutroUnitIds.clear();
+      this.clearBattleOutroState();
       this.relicToast = null;
       this.relicToastRemainingSec = 0;
       this.battleBackdropKey = '';
@@ -5482,7 +5595,9 @@ export class ExploreScene extends Phaser.Scene {
             x: nextState.dungeon.playerPos.x,
             y: nextState.dungeon.playerPos.y,
             elapsedSec: 0,
-            durationSec: SHRINE_BURST_DURATION_SEC,
+            durationSec: this.reducedStimulus
+              ? SHRINE_BURST_REDUCED_DURATION_SEC
+              : SHRINE_BURST_DURATION_SEC,
           };
         }
       } else if (
@@ -5494,7 +5609,9 @@ export class ExploreScene extends Phaser.Scene {
             x: nextState.dungeon.playerPos.x,
             y: nextState.dungeon.playerPos.y,
             elapsedSec: 0,
-            durationSec: SHRINE_BURST_DURATION_SEC,
+            durationSec: this.reducedStimulus
+              ? SHRINE_BURST_REDUCED_DURATION_SEC
+              : SHRINE_BURST_DURATION_SEC,
           };
         }
       } else if (ev.type === 'encounter_moved') {
@@ -5679,14 +5796,46 @@ export class ExploreScene extends Phaser.Scene {
             recentEvents: closingEvents,
             ...(outroBossStage !== undefined ? { bossStage: outroBossStage } : {}),
           };
-          this.battleOutroRemainingSec = pactSucceeded ? 0.82 : 0.74;
+          let sawAttemptBeforeSuccess = false;
+          let hasStagedBindConverge = false;
+          for (const cEv of closingEvents) {
+            if (cEv.kind === 'bind_attempt') {
+              sawAttemptBeforeSuccess = true;
+            } else if (cEv.kind === 'bind_success' && sawAttemptBeforeSuccess) {
+              hasStagedBindConverge = true;
+              break;
+            }
+          }
+          const bindDelayMs = this.reducedMotion ? 160 : 440;
+          this.boundOutroConvergeRemainingSec =
+            pactSucceeded && hasStagedBindConverge ? bindDelayMs / 1000 : 0;
+          this.battleOutroRemainingSec = pactSucceeded
+            ? hasStagedBindConverge
+              ? this.reducedMotion
+                ? 0.62
+                : this.reducedStimulus
+                  ? 0.96
+                  : 1.18
+              : this.reducedMotion
+                ? 0.46
+                : this.reducedStimulus
+                  ? 0.64
+                  : 0.82
+            : this.reducedMotion
+              ? 0.42
+              : this.reducedStimulus
+                ? 0.56
+                : 0.74;
           this.battleOutroHideFoePlate = pactSucceeded;
           this.clearBattleStageHover(false);
           this.stageSwitchLockUntilMs = 0;
           this.boundOutroUnitIds.clear();
           if (pactSucceeded) {
             for (const cEv of closingEvents) {
-              if (cEv.kind === 'bind_success' && cEv.targetId !== null) {
+              if (
+                (cEv.kind === 'bind_success' || cEv.kind === 'bind_attempt') &&
+                cEv.targetId !== null
+              ) {
                 this.boundOutroUnitIds.add(cEv.targetId);
               }
             }
@@ -5695,24 +5844,18 @@ export class ExploreScene extends Phaser.Scene {
             }
           }
         } else {
-          this.foeTrailHpByUid.clear();
-          this.foeTrailToneByUid.clear();
-          this.hasActiveFoeTrail = false;
-          this.battleOutroView = null;
-          this.battleOutroRemainingSec = 0;
-          this.battleOutroHideFoePlate = false;
-          this.boundOutroUnitIds.clear();
+          this.clearBattleOutroState();
           this.vfx.clear();
         }
       } else {
-        this.foeTrailHpByUid.clear();
-        this.foeTrailToneByUid.clear();
-        this.hasActiveFoeTrail = false;
-        this.battleOutroView = null;
-        this.battleOutroRemainingSec = 0;
-        this.battleOutroHideFoePlate = false;
-        this.boundOutroUnitIds.clear();
-        this.vfx.clear();
+        const hadBattleOrOutro =
+          prevState.phase === 'battle' ||
+          prevBattleView !== null ||
+          this.battleOutroView !== null;
+        this.clearBattleOutroState();
+        if (hadBattleOrOutro) {
+          this.vfx.clear();
+        }
       }
     }
 
@@ -5737,6 +5880,7 @@ export class ExploreScene extends Phaser.Scene {
   ): void {
     let playedBattleAudio = false;
     let playedBossGong = false;
+    let playedShieldBreakInStep = false;
     const feedbackBattle = vm.battle ?? this.battleOutroView;
     const hasBattleFainted = state.lastEvents.some((ev) => ev.type === 'unit_fainted');
     const hasBossStageEvents = state.lastEvents.some(
@@ -5755,11 +5899,16 @@ export class ExploreScene extends Phaser.Scene {
     if (feedbackBattle !== null && (feedbackBattle.recentEvents.length > 0 || hasBattleFainted)) {
       const buildUnitMaps = (
         battle: BattleView | null,
-      ): { readonly pos: Map<string, Point2D>; readonly elem: Map<string, ElementId> } => {
+      ): {
+        readonly pos: Map<string, Point2D>;
+        readonly elem: Map<string, ElementId>;
+        readonly boss: Set<string>;
+      } => {
         const pos = new Map<string, Point2D>();
         const elem = new Map<string, ElementId>();
+        const boss = new Set<string>();
         if (battle === null) {
-          return { pos, elem };
+          return { pos, elem, boss };
         }
         const { allies, foes } = resolveBattleUnits(battle);
         for (const entry of allies) {
@@ -5769,8 +5918,11 @@ export class ExploreScene extends Phaser.Scene {
         for (const entry of foes) {
           pos.set(entry.unit.instanceId, entry.pos);
           elem.set(entry.unit.instanceId, entry.unit.element);
+          if (entry.unit.isBoss) {
+            boss.add(entry.unit.instanceId);
+          }
         }
-        return { pos, elem };
+        return { pos, elem, boss };
       };
 
       const prevMaps = buildUnitMaps(prevBattleView);
@@ -5817,9 +5969,12 @@ export class ExploreScene extends Phaser.Scene {
         let passedSwap = false;
         let hitLightBatchIdx = 0;
         let playedWeaknessAddInStep = false;
+        let sawBindAttemptInStep = false;
+        let postBindDelayFloorMs = 0;
         let lastAttackActorId: string | null = null;
         let exchangeBeat = 0;
         const lastHitBeatByUid = new Map<string, number>();
+        const lastHitDelayMsByUid = new Map<string, number>();
         for (const battleEv of feedbackBattle.recentEvents) {
           if (isDeferredBattleStartFlush && battleEv.kind === 'boss_intro') {
             continue;
@@ -5847,10 +6002,36 @@ export class ExploreScene extends Phaser.Scene {
             }
             lastAttackActorId = battleEv.sourceId;
           }
-          if (battleEv.targetId !== null) {
-            lastHitBeatByUid.set(battleEv.targetId, exchangeBeat);
+          const baseMotionDelayMs = Math.min(420, exchangeBeat * 200);
+          let motionDelayMs: number;
+          if (battleEv.kind === 'bind_attempt') {
+            motionDelayMs = 0;
+          } else if (battleEv.kind === 'bind_success' || battleEv.kind === 'bind_fail_rage') {
+            motionDelayMs = sawBindAttemptInStep ? (this.reducedMotion ? 160 : 440) : 0;
+          } else {
+            motionDelayMs = Math.min(800, Math.max(baseMotionDelayMs, postBindDelayFloorMs));
           }
-          const motionDelayMs = Math.min(420, exchangeBeat * 200);
+          if (
+            battleEv.targetId !== null &&
+            (battleEv.kind === 'hit' ||
+              battleEv.kind === 'crit' ||
+              battleEv.kind === 'miss' ||
+              battleEv.kind === 'echo_discharge' ||
+              battleEv.kind === 'corrode_tick' ||
+              battleEv.kind === 'ember_recoil')
+          ) {
+            lastHitBeatByUid.set(
+              battleEv.targetId,
+              Math.max(lastHitBeatByUid.get(battleEv.targetId) ?? 0, exchangeBeat),
+            );
+            lastHitDelayMsByUid.set(
+              battleEv.targetId,
+              Math.max(lastHitDelayMsByUid.get(battleEv.targetId) ?? 0, motionDelayMs),
+            );
+          }
+
+          const skillId = resolveSimEventSkillId(battleEv.id, state.lastEvents);
+          const skillProfile = skillId !== null ? SKILL_VFX_CATALOG.get(skillId) : undefined;
 
           const mappedCue = mapBattleEventToSfx(battleEv);
           let skipAudio = false;
@@ -5867,6 +6048,9 @@ export class ExploreScene extends Phaser.Scene {
             hitLightBatchIdx += 1;
           } else {
             audioDelaySec = computeBattleAudioDelaySec(motionDelayMs, mappedCue, 0);
+          }
+          if (audioDelaySec !== undefined) {
+            audioDelaySec = Math.min(0.85, audioDelaySec);
           }
 
           if (battleEv.kind === 'boss_intro' && this.battleEntrance.isActive()) {
@@ -5888,9 +6072,22 @@ export class ExploreScene extends Phaser.Scene {
             skipAudio,
             audioDelaySec,
             motionDelayMs,
+            skillProfile,
           );
           if (mappedCue === 'boss-gong' && !skipAudio) {
             playedBossGong = true;
+          }
+          if ((battleEv.kind === 'shield_break' || mappedCue === 'shield-break') && !skipAudio) {
+            playedShieldBreakInStep = true;
+          }
+          if (battleEv.kind === 'bind_attempt') {
+            sawBindAttemptInStep = true;
+          } else if (battleEv.kind === 'bind_fail_rage' && motionDelayMs > 0) {
+            postBindDelayFloorMs = Math.min(
+              620,
+              motionDelayMs + (this.reducedMotion ? 100 : 160),
+            );
+            hitLightBatchIdx = 0;
           }
           playedBattleAudio = true;
 
@@ -5913,12 +6110,21 @@ export class ExploreScene extends Phaser.Scene {
                 nextMaps.pos.get(ev.uid) ??
                 BATTLE_STAGE_SLOTS.foeFront);
             const killerBeat = lastHitBeatByUid.get(ev.uid) ?? 0;
-            const defeatDelayMs = Math.min(420, killerBeat * 200) + 35;
+            const beatDefeatDelayMs = Math.min(420, killerBeat * 200) + 35;
+            const defeatDelayMs = Math.min(
+              800,
+              Math.max(beatDefeatDelayMs, (lastHitDelayMsByUid.get(ev.uid) ?? 0) + 35),
+            );
             defeatDelayByUid.set(ev.uid, defeatDelayMs);
             if (defeatDelayMs > maxDefeatDelayMs) {
               maxDefeatDelayMs = defeatDelayMs;
             }
-            this.vfx.triggerUnitDefeat(ev.uid, faintPos, defeatDelayMs);
+            const faintElem = mergedElem.get(ev.uid);
+            const faintIsBoss = prevMaps.boss.has(ev.uid) || nextMaps.boss.has(ev.uid);
+            this.vfx.triggerUnitDefeat(ev.uid, faintPos, defeatDelayMs, {
+              ...(faintElem !== undefined ? { element: faintElem } : {}),
+              isBoss: faintIsBoss,
+            });
           }
         }
         if (isOngoingBattle && prevBattleView !== null && vm.battle !== null) {
@@ -5950,7 +6156,7 @@ export class ExploreScene extends Phaser.Scene {
             const delayMs = defeatDelayByUid.get(ev.uid) ?? 0;
             this.audio.playCue(
               'unit-defeat',
-              delayMs > 0 ? { delaySec: delayMs / 1000 } : undefined,
+              delayMs > 0 ? { delaySec: Math.min(0.85, delayMs / 1000) } : undefined,
             );
           }
         }
@@ -6005,7 +6211,10 @@ export class ExploreScene extends Phaser.Scene {
               bossPos: BATTLE_STAGE_SLOTS.foeFront,
               seed: (state.seed ^ state.tick) >>> 0,
             });
-            this.audio.playCue('shield-break');
+            if (!playedShieldBreakInStep) {
+              this.audio.playCue('shield-break');
+              playedShieldBreakInStep = true;
+            }
             break;
           }
           case 'boss_ultimate_unleashed': {
@@ -6023,7 +6232,7 @@ export class ExploreScene extends Phaser.Scene {
               totalDamage: ev.totalDamage,
               targetsHit: ev.targetsHit,
             });
-            this.audio.playCue('hit-heavy', { element: ev.element });
+            this.audio.playElementalCombatSfx({ element: ev.element, tier: 'ultimate' });
             break;
           }
           case 'boss_summoned': {
@@ -6122,12 +6331,13 @@ export class ExploreScene extends Phaser.Scene {
             Number.isFinite(ev.pos?.x) &&
             Number.isFinite(ev.pos?.y)
           ) {
+            const calmBurst = this.reducedMotion || this.reducedStimulus;
             this.trapBurst = {
               x: ev.pos.x,
               y: ev.pos.y,
               kind: ev.kind,
               elapsedSec: 0,
-              durationSec: this.reducedMotion
+              durationSec: calmBurst
                 ? TRAP_BURST_REDUCED_DURATION_SEC
                 : TRAP_BURST_DURATION_SEC,
             };
@@ -6141,11 +6351,12 @@ export class ExploreScene extends Phaser.Scene {
             Number.isFinite(ev.pos?.x) &&
             Number.isFinite(ev.pos?.y)
           ) {
+            const calmBurst = this.reducedMotion || this.reducedStimulus;
             this.tideSurgeBurst = {
               x: ev.pos.x,
               y: ev.pos.y,
               elapsedSec: 0,
-              durationSec: this.reducedMotion
+              durationSec: calmBurst
                 ? TIDE_SURGE_BURST_REDUCED_DURATION_SEC
                 : TIDE_SURGE_BURST_DURATION_SEC,
             };
@@ -6158,11 +6369,30 @@ export class ExploreScene extends Phaser.Scene {
           }
           break;
         }
-        case 'floor_descended':
-          this.audio.playCue(ev.isBossFloor ? 'boss-gong' : 'ui-click', {
-            variant: 'confirm',
-          });
+        case 'floor_descended': {
+          const newLevel = state.party.members[0]?.level ?? ev.floor;
+          let anchorPos: Point2D = { x: VIEWPORT.width * 0.5, y: VIEWPORT.height * 0.5 };
+          if (this.stageDungeonView.width > 0 && this.stageDungeonView.height > 0) {
+            const pPos = state.dungeon.playerPos;
+            const metrics = computeViewportMetrics(
+              this.stageDungeonView,
+              VIEWPORT.width,
+              VIEWPORT.height,
+              pPos,
+            );
+            const ax = metrics.originX + (pPos.x + 0.5) * metrics.tileSize;
+            const ay = metrics.originY + (pPos.y + 0.5) * metrics.tileSize;
+            if (Number.isFinite(ax) && Number.isFinite(ay)) {
+              anchorPos = { x: ax, y: ay };
+            }
+          }
+          this.vfx.triggerLevelUp(newLevel, anchorPos);
+          if (ev.isBossFloor) {
+            this.audio.playCue('boss-gong');
+          }
+          this.audio.playLevelUpCue(ev.isBossFloor ? 0.18 : 0);
           break;
+        }
         case 'fled':
           this.audio.playCue(ev.succeeded ? 'unit-swap' : 'ui-click', {
             variant: 'focus',
@@ -6197,6 +6427,7 @@ export class ExploreScene extends Phaser.Scene {
     skipAudio = false,
     audioDelaySec?: number,
     motionDelayMs = 0,
+    skillProfile?: SkillVfxProfile,
   ): void {
     const isSwap = battleEv.kind === 'swap';
     const sourcePos = isSwap
@@ -6204,15 +6435,21 @@ export class ExploreScene extends Phaser.Scene {
       : battleEv.sourceId !== null
         ? (posById.get(battleEv.sourceId) ?? fallbackPosById.get(battleEv.sourceId))
         : undefined;
+    const effectiveTargetId =
+      battleEv.targetId ??
+      (battleEv.kind === 'bind_success' || battleEv.kind === 'bind_fail_rage'
+        ? (battle.binding?.targetInstanceId ?? null)
+        : null);
     const targetPos = isSwap
       ? (battleEv.targetId !== null ? prevPosById.get(battleEv.targetId) : undefined) ??
         BATTLE_STAGE_SLOTS.allyBack
-      : battleEv.targetId !== null
-        ? (posById.get(battleEv.targetId) ?? fallbackPosById.get(battleEv.targetId))
+      : effectiveTargetId !== null
+        ? (posById.get(effectiveTargetId) ?? fallbackPosById.get(effectiveTargetId))
         : undefined;
     const element =
       (battleEv.sourceId !== null ? elemById.get(battleEv.sourceId) : undefined) ??
-      (battleEv.targetId !== null ? elemById.get(battleEv.targetId) : undefined);
+      (effectiveTargetId !== null ? elemById.get(effectiveTargetId) : undefined);
+    const resolvedElement = skillProfile?.element ?? element;
 
     const codexButtonPos =
       battleEv.kind === 'bind_success' ? this.resolveCodexButtonCanvasPos() : undefined;
@@ -6220,13 +6457,38 @@ export class ExploreScene extends Phaser.Scene {
     this.vfx.trigger(battleEv, {
       ...(sourcePos !== undefined ? { sourcePos } : {}),
       ...(targetPos !== undefined ? { targetPos } : {}),
-      ...(element !== undefined ? { element } : {}),
+      ...(resolvedElement !== undefined ? { element: resolvedElement } : {}),
       ...(battle.binding !== null ? { bindChancePct: battle.binding.chancePct } : {}),
       ...(codexButtonPos !== undefined ? { codexButtonPos } : {}),
       ...(motionDelayMs > 0 ? { delayMs: motionDelayMs } : {}),
+      ...(skillProfile !== undefined
+        ? {
+            skillTier: skillProfile.tier,
+            isAoe: skillProfile.isAoe,
+            isDetonate: skillProfile.isDetonate,
+          }
+        : {}),
     });
     if (!skipAudio) {
-      this.audio.playBattleEvent(battleEv, element, audioDelaySec);
+      if (
+        (battleEv.kind === 'hit' || battleEv.kind === 'crit') &&
+        isValidElementId(resolvedElement)
+      ) {
+        this.audio.playElementalCombatSfx({
+          element: resolvedElement,
+          tier: skillProfile?.tier ?? (battleEv.kind === 'crit' ? 'heavy' : 'light'),
+          relation:
+            battleEv.effectiveness === 'advantage'
+              ? 'advantage'
+              : battleEv.effectiveness === 'disadvantage'
+                ? 'disadvantage'
+                : 'neutral',
+          isCrit: battleEv.kind === 'crit',
+          ...(audioDelaySec !== undefined ? { delaySec: audioDelaySec } : {}),
+        });
+      } else {
+        this.audio.playBattleEvent(battleEv, resolvedElement, audioDelaySec);
+      }
     }
   }
 
@@ -6336,11 +6598,12 @@ export class ExploreScene extends Phaser.Scene {
       if (entSnap.active) {
         this.battleEntrance.drawOverlay(ctx, w, h);
         if (vm.battle.bossStage !== undefined && entSnap.bannerAlpha > 0.01) {
+          const calm = this.reducedMotion || this.reducedStimulus;
           drawBossEntranceWarning(
             ctx,
             vm.battle.bossStage.archetypeId,
             this.elapsedSec,
-            this.reducedMotion,
+            calm,
             w,
             h,
             entSnap.bannerAlpha,
@@ -6576,30 +6839,45 @@ export class ExploreScene extends Phaser.Scene {
       drawPlayerToken(ctx, playerCx, playerCy, tileSize, animTime);
     }
 
-    // Pass C2: Expanding jade-amber seal halo when claiming a dungeon shrine
+    // Pass C2: Expanding jade-amber seal halo when claiming a dungeon shrine (static calm ring under reducedStimulus)
     if (!this.reducedMotion && this.shrineBurst !== null) {
-      const p = clamp(this.shrineBurst.elapsedSec / this.shrineBurst.durationSec, 0, 1);
-      const easeOut = 1 - (1 - p) * (1 - p);
-      const alpha = (1 - p) * 0.88;
-      if (alpha > 0.02) {
-        const sx = originX + (this.shrineBurst.x + 0.5) * tileSize;
-        const sy = originY + (this.shrineBurst.y + 0.5) * tileSize;
+      const sx = originX + (this.shrineBurst.x + 0.5) * tileSize;
+      const sy = originY + (this.shrineBurst.y + 0.5) * tileSize;
+      if (this.reducedStimulus) {
         ctx.save();
-        ctx.strokeStyle = withAlpha(PALETTE.jadeBright, alpha);
-        ctx.lineWidth = 2.2;
+        ctx.strokeStyle = withAlpha(PALETTE.jadeBright, 0.62);
+        ctx.lineWidth = 2.0;
         ctx.beginPath();
-        ctx.arc(sx, sy, tileSize * (0.32 + easeOut * 0.82), 0, Math.PI * 2);
+        ctx.arc(sx, sy, tileSize * 0.44, 0, Math.PI * 2);
         ctx.stroke();
-        ctx.strokeStyle = withAlpha(PALETTE.amberBright, alpha * 0.8);
-        ctx.lineWidth = 1.4;
+        ctx.strokeStyle = withAlpha(PALETTE.amberBright, 0.5);
+        ctx.lineWidth = 1.3;
         ctx.beginPath();
-        ctx.arc(sx, sy, tileSize * (0.2 + easeOut * 0.52), 0, Math.PI * 2);
+        ctx.arc(sx, sy, tileSize * 0.3, 0, Math.PI * 2);
         ctx.stroke();
         ctx.restore();
+      } else {
+        const p = clamp(this.shrineBurst.elapsedSec / this.shrineBurst.durationSec, 0, 1);
+        const easeOut = 1 - (1 - p) * (1 - p);
+        const alpha = (1 - p) * 0.88;
+        if (alpha > 0.02) {
+          ctx.save();
+          ctx.strokeStyle = withAlpha(PALETTE.jadeBright, alpha);
+          ctx.lineWidth = 2.2;
+          ctx.beginPath();
+          ctx.arc(sx, sy, tileSize * (0.32 + easeOut * 0.82), 0, Math.PI * 2);
+          ctx.stroke();
+          ctx.strokeStyle = withAlpha(PALETTE.amberBright, alpha * 0.8);
+          ctx.lineWidth = 1.4;
+          ctx.beginPath();
+          ctx.arc(sx, sy, tileSize * (0.2 + easeOut * 0.52), 0, Math.PI * 2);
+          ctx.stroke();
+          ctx.restore();
+        }
       }
     }
 
-    // Pass C3: Deterministic tactile burst pulse on triggered corridor trap tile (static/subtle under reduced motion)
+    // Pass C3: Deterministic tactile burst pulse on triggered corridor trap tile (static/subtle under reduced motion or reduced stimulus)
     if (this.trapBurst !== null) {
       const tx = originX + (this.trapBurst.x + 0.5) * tileSize;
       const ty = originY + (this.trapBurst.y + 0.5) * tileSize;
@@ -6616,10 +6894,11 @@ export class ExploreScene extends Phaser.Scene {
             : this.trapBurst.kind === 'ember_vent'
               ? PALETTE.amberBright
               : PALETTE.weaknessViolet;
+        const calm = this.reducedMotion || this.reducedStimulus;
         ctx.save();
         try {
           ctx.setLineDash(DASH_EMPTY);
-          if (this.reducedMotion) {
+          if (calm) {
             const outerR = tileSize * 0.44;
             const innerR = tileSize * 0.34;
             ctx.strokeStyle = withAlpha(PALETTE.inkDeep, 0.92);
@@ -6714,10 +6993,11 @@ export class ExploreScene extends Phaser.Scene {
       const sx = originX + (this.tideSurgeBurst.x + 0.5) * tileSize;
       const sy = originY + (this.tideSurgeBurst.y + 0.5) * tileSize;
       if (Number.isFinite(sx) && Number.isFinite(sy)) {
+        const calm = this.reducedMotion || this.reducedStimulus;
         ctx.save();
         try {
           ctx.setLineDash(DASH_EMPTY);
-          if (this.reducedMotion) {
+          if (calm) {
             const outerR = tileSize * 0.44;
             const innerR = tileSize * 0.32;
             ctx.strokeStyle = withAlpha(PALETTE.inkDeep, 0.92);
@@ -6824,6 +7104,14 @@ export class ExploreScene extends Phaser.Scene {
           vm.relicToast != null,
         );
       }
+    }
+
+    // Pass F: Active explore-stage VFX (e.g. floor_descended party level-up ascension)
+    if (
+      entranceOpts === undefined &&
+      (this.vfx.getActiveEffectCount() > 0 || this.vfx.getActiveParticleCount() > 0)
+    ) {
+      this.vfx.draw(ctx, width, height, 'all');
     }
   }
 
@@ -6974,7 +7262,8 @@ export class ExploreScene extends Phaser.Scene {
       return;
     }
     const { tileSize, originX, originY } = metrics;
-    const pulse = this.reducedMotion ? 0.5 : 0.5 + 0.5 * Math.sin(animTime * 2.8);
+    const calm = this.reducedMotion || this.reducedStimulus;
+    const pulse = calm ? 0.5 : 0.5 + 0.5 * Math.sin(animTime * 2.8);
 
     ctx.save();
     try {
@@ -7116,7 +7405,8 @@ export class ExploreScene extends Phaser.Scene {
       return;
     }
     const safeTime = Number.isFinite(animTime) ? animTime : 0;
-    const pulse = this.reducedMotion ? 0.5 : 0.5 + 0.5 * Math.sin(safeTime * 2.6);
+    const calm = this.reducedMotion || this.reducedStimulus;
+    const pulse = calm ? 0.5 : 0.5 + 0.5 * Math.sin(safeTime * 2.6);
 
     ctx.save();
     try {
@@ -7261,7 +7551,8 @@ export class ExploreScene extends Phaser.Scene {
       return;
     }
     const safeTime = Number.isFinite(animTime) ? animTime : 0;
-    const pulse = this.reducedMotion ? 0.5 : 0.5 + 0.5 * Math.sin(safeTime * 3.1);
+    const calm = this.reducedMotion || this.reducedStimulus;
+    const pulse = calm ? 0.5 : 0.5 + 0.5 * Math.sin(safeTime * 3.1);
 
     ctx.save();
     try {
@@ -7707,7 +7998,8 @@ export class ExploreScene extends Phaser.Scene {
   ): void {
     ctx.save();
     if (chasing) {
-      const pulse = this.reducedMotion ? 0.5 : 0.5 + 0.5 * Math.sin(this.elapsedSec * 4.4);
+      const calm = this.reducedMotion || this.reducedStimulus;
+      const pulse = calm ? 0.5 : 0.5 + 0.5 * Math.sin(this.elapsedSec * 4.4);
       const auraR = tileSize * (0.54 + 0.04 * pulse);
       // Zero-allocation concentric ochre glow instead of per-frame createRadialGradient
       ctx.fillStyle = withAlpha(PALETTE.foeOchre, 0.12);
@@ -8250,7 +8542,12 @@ export class ExploreScene extends Phaser.Scene {
       for (let i = 0; i < foes.length; i += 1) {
         const entry = foes[i];
         if (!entry || entry.isFront) continue;
-        if (this.boundOutroUnitIds.has(entry.unit.instanceId)) continue;
+        if (
+          this.boundOutroUnitIds.has(entry.unit.instanceId) &&
+          this.boundOutroConvergeRemainingSec <= 0
+        ) {
+          continue;
+        }
         const isTargeted =
           selectedTargetIdx >= 0 && entry.slotIndex === selectedTargetIdx && entry.unit.hp > 0;
         let backIntent: EnemyIntentView | null = null;
@@ -8346,7 +8643,8 @@ export class ExploreScene extends Phaser.Scene {
         battle.bossStage !== undefined &&
         (battle.bossStage.hp > 0 || primaryFoe === null || primaryFoe.isBoss);
       if (showBossHudBar && !hidePrimaryFoePlate && battle.bossStage !== undefined) {
-        drawBossHudBar(ctx, battle.bossStage, this.elapsedSec, this.reducedMotion, width);
+        const calm = this.reducedMotion || this.reducedStimulus;
+        drawBossHudBar(ctx, battle.bossStage, this.elapsedSec, calm, width);
       }
       ctx.restore();
     }
@@ -8361,7 +8659,8 @@ export class ExploreScene extends Phaser.Scene {
     entry: PositionedBattleUnit,
   ): void {
     const { pos, size } = entry;
-    const pulse = this.reducedMotion ? 0.5 : 0.5 + 0.5 * Math.sin(this.elapsedSec * 4.2);
+    const calm = this.reducedMotion || this.reducedStimulus;
+    const pulse = calm ? 0.5 : 0.5 + 0.5 * Math.sin(this.elapsedSec * 4.2);
     const pad = Math.round(size * 0.48 + pulse * 2);
     const boxW = pad * 2;
     const boxH = pad * 2;
@@ -8440,7 +8739,8 @@ export class ExploreScene extends Phaser.Scene {
     entry: PositionedBattleUnit,
   ): void {
     const { pos, size } = entry;
-    const pulse = this.reducedMotion ? 0.5 : 0.5 + 0.5 * Math.sin(this.elapsedSec * 4.6);
+    const calm = this.reducedMotion || this.reducedStimulus;
+    const pulse = calm ? 0.5 : 0.5 + 0.5 * Math.sin(this.elapsedSec * 4.6);
     const pad = Math.round(size * 0.46 + pulse * 1.5);
     const boxW = pad * 2;
     const boxH = pad * 2;
@@ -8475,7 +8775,8 @@ export class ExploreScene extends Phaser.Scene {
     entry: PositionedBattleUnit,
   ): void {
     const { pos, size } = entry;
-    const pulse = this.reducedMotion ? 0.5 : 0.5 + 0.5 * Math.sin(this.elapsedSec * 4.2 + 1.2);
+    const calm = this.reducedMotion || this.reducedStimulus;
+    const pulse = calm ? 0.5 : 0.5 + 0.5 * Math.sin(this.elapsedSec * 4.2 + 1.2);
     const pad = Math.round(size * 0.46 + pulse * 1.5);
     const boxW = pad * 2;
     const boxH = pad * 2;
@@ -8675,8 +8976,10 @@ export class ExploreScene extends Phaser.Scene {
     }
 
     const tf = this.vfx.getUnitTransform(unit.instanceId);
-    // Keep freshly bound targets dissolved through the entire pact-success outro (zero ghost pop-back)
-    if (this.boundOutroUnitIds.has(unit.instanceId) && !tf.isFainting && tf.alpha >= 0.99) {
+    const isBoundDissolved =
+      this.boundOutroUnitIds.has(unit.instanceId) && this.boundOutroConvergeRemainingSec <= 0;
+    // Keep freshly bound targets visible during Phase 1 converge, then dissolved through the rest of pact-success outro (zero ghost pop-back)
+    if (isBoundDissolved && !tf.isFainting && tf.alpha >= 0.99) {
       return;
     }
     const useFaintedPose = !tf.isFainting && unit.hp <= 0;
@@ -8699,6 +9002,36 @@ export class ExploreScene extends Phaser.Scene {
     if (renderAlpha <= 0.01) {
       return;
     }
+    const animTimeSec = this.getAnimTimeSec();
+    const drawStatusAuras =
+      unit.hp > 0 && entrance === null && renderAlpha > 0.05 && !isBoundDissolved;
+
+    if (drawStatusAuras) {
+      SCRATCH_STATUS_AURA_UNDERLAY.x = pos.x + renderOffsetX;
+      SCRATCH_STATUS_AURA_UNDERLAY.y = pos.y + renderOffsetY;
+      SCRATCH_STATUS_AURA_UNDERLAY.plinthX = pos.x + entranceOffsetX;
+      SCRATCH_STATUS_AURA_UNDERLAY.plinthY = plinthY;
+      SCRATCH_STATUS_AURA_UNDERLAY.size = size;
+      SCRATCH_STATUS_AURA_UNDERLAY.isFront = isFront;
+      SCRATCH_STATUS_AURA_UNDERLAY.shield = unit.shield;
+      SCRATCH_STATUS_AURA_UNDERLAY.maxHp = unit.maxHp;
+      SCRATCH_STATUS_AURA_UNDERLAY.weakness = unit.weakness;
+      SCRATCH_STATUS_AURA_UNDERLAY.statuses = unit.statuses;
+      SCRATCH_STATUS_AURA_UNDERLAY.clanTelemetry = unit.clanTelemetry;
+      SCRATCH_STATUS_AURA_UNDERLAY.animTimeSec = animTimeSec;
+      SCRATCH_STATUS_AURA_UNDERLAY.reducedMotion = this.reducedMotion;
+      SCRATCH_STATUS_AURA_UNDERLAY.reducedStimulus = this.reducedStimulus;
+      ctx.save();
+      try {
+        ctx.globalAlpha *= renderAlpha;
+        drawUnitStatusAuras(ctx, SCRATCH_STATUS_AURA_UNDERLAY);
+      } finally {
+        SCRATCH_STATUS_AURA_UNDERLAY.statuses = undefined;
+        SCRATCH_STATUS_AURA_UNDERLAY.clanTelemetry = undefined;
+        ctx.restore();
+      }
+    }
+
     ctx.save();
     ctx.globalAlpha *= renderAlpha;
     ctx.translate(pos.x + renderOffsetX, pos.y + renderOffsetY);
@@ -8716,12 +9049,34 @@ export class ExploreScene extends Phaser.Scene {
       0,
       0,
       size,
-      this.getAnimTimeSec(),
+      animTimeSec,
     );
     ctx.restore();
 
-    if (unit.hp > 0 && unit.clanTelemetry !== undefined && entrance === null) {
-      this.drawUnitClanPresenceAura(ctx, entry, tf.offsetX, tf.offsetY);
+    if (drawStatusAuras) {
+      SCRATCH_STATUS_AURA_OVERLAY.x = pos.x + renderOffsetX;
+      SCRATCH_STATUS_AURA_OVERLAY.y = pos.y + renderOffsetY;
+      SCRATCH_STATUS_AURA_OVERLAY.plinthX = pos.x + entranceOffsetX;
+      SCRATCH_STATUS_AURA_OVERLAY.plinthY = plinthY;
+      SCRATCH_STATUS_AURA_OVERLAY.size = size;
+      SCRATCH_STATUS_AURA_OVERLAY.isFront = isFront;
+      SCRATCH_STATUS_AURA_OVERLAY.shield = unit.shield;
+      SCRATCH_STATUS_AURA_OVERLAY.maxHp = unit.maxHp;
+      SCRATCH_STATUS_AURA_OVERLAY.weakness = unit.weakness;
+      SCRATCH_STATUS_AURA_OVERLAY.statuses = unit.statuses;
+      SCRATCH_STATUS_AURA_OVERLAY.clanTelemetry = unit.clanTelemetry;
+      SCRATCH_STATUS_AURA_OVERLAY.animTimeSec = animTimeSec;
+      SCRATCH_STATUS_AURA_OVERLAY.reducedMotion = this.reducedMotion;
+      SCRATCH_STATUS_AURA_OVERLAY.reducedStimulus = this.reducedStimulus;
+      ctx.save();
+      try {
+        ctx.globalAlpha *= renderAlpha;
+        drawUnitStatusAuras(ctx, SCRATCH_STATUS_AURA_OVERLAY);
+      } finally {
+        SCRATCH_STATUS_AURA_OVERLAY.statuses = undefined;
+        SCRATCH_STATUS_AURA_OVERLAY.clanTelemetry = undefined;
+        ctx.restore();
+      }
     }
   }
 
@@ -8803,140 +9158,6 @@ export class ExploreScene extends Phaser.Scene {
       isFainted ? PALETTE.textMuted : PALETTE.amberBright,
       2,
     );
-    ctx.restore();
-  }
-
-  private drawUnitClanPresenceAura(
-    ctx: CanvasRenderingContext2D,
-    entry: PositionedBattleUnit,
-    offsetX: number,
-    offsetY: number,
-  ): void {
-    const t = entry.unit.clanTelemetry;
-    if (t === undefined) {
-      return;
-    }
-    const { pos, size, isFront } = entry;
-    const calmAura = this.reducedMotion || this.reducedStimulus;
-    const auraAlphaMul = calmAura ? 0.58 : 1;
-    const animTime = this.getAnimTimeSec();
-    const cx = pos.x + offsetX;
-    const cy = pos.y + offsetY;
-    const plinthY = pos.y + size * 0.37;
-    const r = size * 0.46;
-
-    ctx.save();
-
-    // 1. 蚀渊族 (corrode): fractured emerald erosion arc + falling acid droplets
-    if (t.corrodeStacks > 0) {
-      const count = Math.min(5, t.corrodeStacks);
-      ctx.strokeStyle = withAlpha(PALETTE.clanCorrode, 0.72);
-      ctx.lineWidth = isFront ? 2 : 1.4;
-      ctx.setLineDash(DASH_CORRODE_RING);
-      ctx.beginPath();
-      ctx.ellipse(pos.x, plinthY, size * 0.52, size * 0.18, 0, 0.25, Math.PI * 1.15);
-      ctx.stroke();
-      ctx.setLineDash(DASH_EMPTY);
-
-      for (let i = 0; i < count; i += 1) {
-        const phase = calmAura ? (i + 0.5) / count : (animTime * 0.55 + i / count) % 1;
-        const spread = ((i - (count - 1) * 0.5) / Math.max(1, count - 1 || 1)) * (r * 1.15);
-        const dx = cx + spread;
-        const dy = cy - r * 0.35 + phase * (r * 1.25);
-        const dropAlpha = 0.9 * (1 - Math.abs(phase - 0.5) * 1.6) * auraAlphaMul;
-        if (dropAlpha > 0.08) {
-          ctx.fillStyle = withAlpha(PALETTE.clanCorrode, dropAlpha);
-          ctx.strokeStyle = withAlpha(PALETTE.inkDeep, dropAlpha * 0.9);
-          ctx.lineWidth = 1;
-          ctx.beginPath();
-          ctx.arc(dx, dy, isFront ? 3.2 : 2.2, 0, Math.PI * 2);
-          ctx.fill();
-          ctx.stroke();
-        }
-      }
-    }
-
-    // 2. 刻印族 (seal): carved amber square seal pips + dashed slow-shackle ring at >= 3 stacks
-    if (t.sealStacks > 0) {
-      if (t.sealSlow > 0) {
-        const pulse = calmAura ? 0.5 : 0.5 + 0.5 * Math.sin(animTime * 3.8);
-        ctx.strokeStyle = withAlpha(PALETTE.amberBright, 0.65 + 0.28 * pulse);
-        ctx.lineWidth = isFront ? 1.8 : 1.3;
-        ctx.setLineDash(DASH_SEAL_SLOW);
-        ctx.beginPath();
-        ctx.ellipse(pos.x, plinthY, size * 0.58, size * 0.21, 0, 0, Math.PI * 2);
-        ctx.stroke();
-        ctx.setLineDash(DASH_EMPTY);
-      }
-
-      const pips = Math.min(5, t.sealStacks);
-      const pipSize = isFront ? 7 : 5;
-      const pipGap = isFront ? 4 : 3;
-      const totalW = pips * pipSize + (pips - 1) * pipGap;
-      const startX = Math.round(pos.x - totalW * 0.5);
-      const pipY = Math.round(plinthY - (isFront ? 13 : 9));
-      const fillColor = t.sealSlow > 0 ? PALETTE.amberBright : PALETTE.clanSeal;
-      for (let i = 0; i < pips; i += 1) {
-        const px = startX + i * (pipSize + pipGap);
-        ctx.fillStyle = fillColor;
-        ctx.fillRect(px, pipY, pipSize, pipSize);
-        ctx.strokeStyle = PALETTE.inkDeep;
-        ctx.lineWidth = 1.25;
-        ctx.strokeRect(px + 0.5, pipY + 0.5, pipSize - 1, pipSize - 1);
-      }
-    }
-
-    // 3. 幽鸣族 (echo): flanking concentric moonlit-sapphire lunar chime arcs
-    if (t.echoStacks > 0 || t.pendingEcho > 0) {
-      const rings = Math.min(3, Math.max(t.echoStacks, t.pendingEcho > 0 ? 1 : 0));
-      const pulse = calmAura ? 0 : Math.sin(animTime * 3.4) * 2.5;
-      ctx.lineCap = 'round';
-      for (let i = 0; i < rings; i += 1) {
-        const ringR = r * (0.94 + i * 0.14) + pulse;
-        const alpha = 0.72 - i * 0.16;
-        ctx.strokeStyle = withAlpha(PALETTE.clanEcho, alpha);
-        ctx.lineWidth = isFront ? 1.8 : 1.3;
-        ctx.beginPath();
-        ctx.arc(cx, cy, ringR, -Math.PI * 0.24, Math.PI * 0.24);
-        ctx.stroke();
-        ctx.beginPath();
-        ctx.arc(cx, cy, ringR, Math.PI * 0.76, Math.PI * 1.24);
-        ctx.stroke();
-      }
-    }
-
-    // 4. 残薪族 (ember): rising warm ember sparks & brazier pedestal glow
-    if (t.emberBonusPct > 0 || t.emberStacks > 0) {
-      const sparkCount = Math.min(
-        5,
-        Math.max(t.emberStacks, Math.ceil(t.emberBonusPct / 12)),
-      );
-      const glowPulse = calmAura ? 0.5 : 0.5 + 0.5 * Math.sin(animTime * 4.5);
-      ctx.fillStyle = withAlpha(PALETTE.clanEmber, 0.1 + 0.08 * glowPulse);
-      ctx.beginPath();
-      ctx.ellipse(pos.x, plinthY, size * 0.46, size * 0.15, 0, 0, Math.PI * 2);
-      ctx.fill();
-
-      for (let i = 0; i < sparkCount; i += 1) {
-        const phase = calmAura
-          ? (i + 0.35) / sparkCount
-          : (animTime * 0.75 + i / sparkCount) % 1;
-        const spread = ((i - (sparkCount - 1) * 0.5) / Math.max(1, sparkCount - 1 || 1)) * (r * 0.9);
-        const sx = cx + spread + (calmAura ? 0 : Math.sin(animTime * 5 + i) * 3);
-        const sy = plinthY - 4 - phase * (r * 1.45);
-        const sparkAlpha = 0.92 * (1 - phase * 0.75) * auraAlphaMul;
-        const sz = isFront ? 3.2 : 2.3;
-        ctx.fillStyle = withAlpha(i % 2 === 0 ? PALETTE.amberBright : PALETTE.clanEmber, sparkAlpha);
-        ctx.beginPath();
-        ctx.moveTo(sx, sy - sz * 1.3);
-        ctx.lineTo(sx + sz * 0.8, sy);
-        ctx.lineTo(sx, sy + sz * 1.3);
-        ctx.lineTo(sx - sz * 0.8, sy);
-        ctx.closePath();
-        ctx.fill();
-      }
-    }
-
     ctx.restore();
   }
 
@@ -10340,18 +10561,16 @@ export class ExploreScene extends Phaser.Scene {
     lastResolvedBattleUnits = null;
     lastBackRowSnipeSkillsRef = null;
     lastBackRowSnipeKeysResult = EMPTY_STRING_ARRAY;
+    SCRATCH_STATUS_AURA_UNDERLAY.statuses = undefined;
+    SCRATCH_STATUS_AURA_UNDERLAY.clanTelemetry = undefined;
+    SCRATCH_STATUS_AURA_OVERLAY.statuses = undefined;
+    SCRATCH_STATUS_AURA_OVERLAY.clanTelemetry = undefined;
     this.pendingBattleStartFeedback = null;
-    this.battleOutroView = null;
-    this.battleOutroRemainingSec = 0;
-    this.battleOutroHideFoePlate = false;
-    this.boundOutroUnitIds.clear();
+    this.clearBattleOutroState();
     this.relicToast = null;
     this.relicToastRemainingSec = 0;
     this.chasingTrails.clear();
     this.pactedEncounterIds.clear();
-    this.foeTrailHpByUid.clear();
-    this.foeTrailToneByUid.clear();
-    this.hasActiveFoeTrail = false;
     for (const badgeCanvas of this.railSpriteCache.values()) {
       badgeCanvas.width = 0;
       badgeCanvas.height = 0;
