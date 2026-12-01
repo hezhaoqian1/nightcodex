@@ -93,6 +93,8 @@
 .nc-vault-backdrop *,
 .nc-altar-backdrop,
 .nc-altar-backdrop *,
+.nc-elite-trial-backdrop,
+.nc-elite-trial-backdrop *,
 .nc-settlement-backdrop,
 .nc-settlement-backdrop *,
 .nc-basecamp-backdrop,
@@ -110,6 +112,7 @@
 .nc-sanctuary-backdrop [hidden],
 .nc-vault-backdrop [hidden],
 .nc-altar-backdrop [hidden],
+.nc-elite-trial-backdrop [hidden],
 .nc-settlement-backdrop [hidden],
 .nc-basecamp-backdrop [hidden],
 .nc-chronicle-backdrop [hidden],
@@ -123,6 +126,7 @@
 .nc-sanctuary-backdrop,
 .nc-vault-backdrop,
 .nc-altar-backdrop,
+.nc-elite-trial-backdrop,
 .nc-settlement-backdrop,
 .nc-basecamp-backdrop,
 .nc-chronicle-backdrop,
@@ -196,6 +200,8 @@
 .nc-vault-leave-btn:focus-visible,
 .nc-altar-option:focus-visible,
 .nc-altar-leave-btn:focus-visible,
+.nc-elite-trial-option:focus-visible,
+.nc-elite-trial-leave-btn:focus-visible,
 .nc-starter-card:focus-visible,
 .nc-basecamp-loadout-chip:focus-visible,
 .nc-basecamp-chronicle-btn:focus-visible,
@@ -660,6 +666,12 @@
   border-color: var(--nc-weakness-violet);
   background: rgba(43, 27, 54, 0.84);
   color: var(--nc-weakness-violet);
+}
+
+.nc-floor-chip--elite-trial {
+  border-color: var(--nc-amber-primary);
+  background: rgba(52, 24, 26, 0.88);
+  color: var(--nc-amber-bright);
 }
 
 .nc-floor-chip--trap {
@@ -1737,6 +1749,40 @@
   padding: 2px 4px 2px 2px;
   scrollbar-width: thin;
   scrollbar-color: var(--nc-border-strong) var(--nc-bg-abyss);
+}
+
+.nc-synergy-strip {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 5px;
+  padding-top: 4px;
+  border-top: 1px solid var(--nc-border-subtle);
+}
+
+.nc-synergy-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 1px 6px;
+  border-radius: 2px;
+  border: 1px solid var(--nc-ally-teal);
+  background: rgba(20, 44, 52, 0.88);
+  color: var(--nc-jade-bright);
+  font-family: var(--nc-font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: var(--nc-fs-xs);
+  font-weight: 600;
+  line-height: 1.25;
+  white-space: nowrap;
+}
+
+.nc-synergy-pill--tier2 {
+  border-color: var(--nc-amber-bright);
+  box-shadow: inset 0 0 0 1px var(--nc-amber-primary);
+  background: rgba(54, 34, 18, 0.92);
+  color: var(--nc-amber-bright);
+  font-weight: 700;
 }
 
 .nc-relic-slot {
@@ -2937,6 +2983,7 @@
 .nc-sanctuary-modal,
 .nc-vault-card,
 .nc-altar-card,
+.nc-elite-trial-card,
 .nc-chronicle-card {
   animation: nc-panel-enter 200ms var(--nc-ease-ink);
 }
@@ -2959,6 +3006,7 @@
 [data-nc-motion="reduced"] .nc-sanctuary-modal,
 [data-nc-motion="reduced"] .nc-vault-card,
 [data-nc-motion="reduced"] .nc-altar-card,
+[data-nc-motion="reduced"] .nc-elite-trial-card,
 [data-nc-motion="reduced"] .nc-chronicle-card,
 [data-nc-motion="reduced"] .nc-pact-replace-card,
 .nc-motion--reduced .nc-codex-modal,
@@ -2967,6 +3015,7 @@
 .nc-motion--reduced .nc-sanctuary-modal,
 .nc-motion--reduced .nc-vault-card,
 .nc-motion--reduced .nc-altar-card,
+.nc-motion--reduced .nc-elite-trial-card,
 .nc-motion--reduced .nc-chronicle-card,
 .nc-motion--reduced .nc-pact-replace-card {
   animation: none;
@@ -2981,6 +3030,8 @@
 [data-nc-motion="reduced"] .nc-vault-leave-btn,
 [data-nc-motion="reduced"] .nc-altar-option,
 [data-nc-motion="reduced"] .nc-altar-leave-btn,
+[data-nc-motion="reduced"] .nc-elite-trial-option,
+[data-nc-motion="reduced"] .nc-elite-trial-leave-btn,
 [data-nc-motion="reduced"] .nc-pact-replace-slot,
 [data-nc-motion="reduced"] .nc-party-slot,
 [data-nc-motion="reduced"] .nc-relic-slot,
@@ -3003,6 +3054,8 @@
 .nc-motion--reduced .nc-vault-leave-btn,
 .nc-motion--reduced .nc-altar-option,
 .nc-motion--reduced .nc-altar-leave-btn,
+.nc-motion--reduced .nc-elite-trial-option,
+.nc-motion--reduced .nc-elite-trial-leave-btn,
 .nc-motion--reduced .nc-pact-replace-slot,
 .nc-motion--reduced .nc-party-slot,
 .nc-motion--reduced .nc-relic-slot,
@@ -3030,6 +3083,10 @@
 [data-nc-motion="reduced"] .nc-altar-option:focus-visible,
 [data-nc-motion="reduced"] .nc-altar-option:active,
 [data-nc-motion="reduced"] .nc-altar-leave-btn:active,
+[data-nc-motion="reduced"] .nc-elite-trial-option:hover,
+[data-nc-motion="reduced"] .nc-elite-trial-option:focus-visible,
+[data-nc-motion="reduced"] .nc-elite-trial-option:active,
+[data-nc-motion="reduced"] .nc-elite-trial-leave-btn:active,
 [data-nc-motion="reduced"] .nc-pact-replace-slot:hover:not(:disabled),
 [data-nc-motion="reduced"] .nc-pact-replace-slot:focus-visible:not(:disabled),
 [data-nc-motion="reduced"] .nc-pact-replace-slot:active:not(:disabled),
@@ -3053,6 +3110,10 @@
 .nc-motion--reduced .nc-altar-option:focus-visible,
 .nc-motion--reduced .nc-altar-option:active,
 .nc-motion--reduced .nc-altar-leave-btn:active,
+.nc-motion--reduced .nc-elite-trial-option:hover,
+.nc-motion--reduced .nc-elite-trial-option:focus-visible,
+.nc-motion--reduced .nc-elite-trial-option:active,
+.nc-motion--reduced .nc-elite-trial-leave-btn:active,
 .nc-motion--reduced .nc-pact-replace-slot:hover:not(:disabled),
 .nc-motion--reduced .nc-pact-replace-slot:focus-visible:not(:disabled),
 .nc-motion--reduced .nc-pact-replace-slot:active:not(:disabled),
@@ -3072,6 +3133,7 @@
   :not([data-nc-motion="full"]):not(.nc-motion--full) > .nc-sanctuary-backdrop .nc-sanctuary-modal,
   :not([data-nc-motion="full"]):not(.nc-motion--full) > .nc-vault-backdrop .nc-vault-card,
   :not([data-nc-motion="full"]):not(.nc-motion--full) > .nc-altar-backdrop .nc-altar-card,
+  :not([data-nc-motion="full"]):not(.nc-motion--full) > .nc-elite-trial-backdrop .nc-elite-trial-card,
   :not([data-nc-motion="full"]):not(.nc-motion--full) > .nc-chronicle-backdrop .nc-chronicle-card,
   :not([data-nc-motion="full"]):not(.nc-motion--full) > .nc-pact-replace-backdrop .nc-pact-replace-card {
     animation: none;
@@ -3084,6 +3146,7 @@
   :not([data-nc-motion="full"]):not(.nc-motion--full) > .nc-sanctuary-backdrop .nc-btn,
   :not([data-nc-motion="full"]):not(.nc-motion--full) > .nc-vault-backdrop .nc-btn,
   :not([data-nc-motion="full"]):not(.nc-motion--full) > .nc-altar-backdrop .nc-btn,
+  :not([data-nc-motion="full"]):not(.nc-motion--full) > .nc-elite-trial-backdrop .nc-btn,
   :not([data-nc-motion="full"]):not(.nc-motion--full) > .nc-chronicle-backdrop .nc-btn,
   :not([data-nc-motion="full"]):not(.nc-motion--full) > .nc-pact-replace-backdrop .nc-btn,
   :not([data-nc-motion="full"]):not(.nc-motion--full) > .nc-codex-backdrop .nc-filter-chip,
@@ -3094,6 +3157,8 @@
   :not([data-nc-motion="full"]):not(.nc-motion--full) > .nc-vault-backdrop .nc-vault-leave-btn,
   :not([data-nc-motion="full"]):not(.nc-motion--full) > .nc-altar-backdrop .nc-altar-option,
   :not([data-nc-motion="full"]):not(.nc-motion--full) > .nc-altar-backdrop .nc-altar-leave-btn,
+  :not([data-nc-motion="full"]):not(.nc-motion--full) > .nc-elite-trial-backdrop .nc-elite-trial-option,
+  :not([data-nc-motion="full"]):not(.nc-motion--full) > .nc-elite-trial-backdrop .nc-elite-trial-leave-btn,
   :not([data-nc-motion="full"]):not(.nc-motion--full) > .nc-pact-replace-backdrop .nc-pact-replace-slot,
   :not([data-nc-motion="full"]):not(.nc-motion--full) > .nc-hud .nc-party-slot,
   :not([data-nc-motion="full"]):not(.nc-motion--full) > .nc-hud .nc-relic-slot,
@@ -3111,6 +3176,7 @@
   :not([data-nc-motion="full"]):not(.nc-motion--full) > .nc-sanctuary-backdrop .nc-btn:active:not(:disabled),
   :not([data-nc-motion="full"]):not(.nc-motion--full) > .nc-vault-backdrop .nc-btn:active:not(:disabled),
   :not([data-nc-motion="full"]):not(.nc-motion--full) > .nc-altar-backdrop .nc-btn:active:not(:disabled),
+  :not([data-nc-motion="full"]):not(.nc-motion--full) > .nc-elite-trial-backdrop .nc-btn:active:not(:disabled),
   :not([data-nc-motion="full"]):not(.nc-motion--full) > .nc-chronicle-backdrop .nc-btn:active:not(:disabled),
   :not([data-nc-motion="full"]):not(.nc-motion--full) > .nc-pact-replace-backdrop .nc-btn:active:not(:disabled),
   :not([data-nc-motion="full"]):not(.nc-motion--full) > .nc-codex-backdrop .nc-filter-chip:active,
@@ -3129,6 +3195,10 @@
   :not([data-nc-motion="full"]):not(.nc-motion--full) > .nc-altar-backdrop .nc-altar-option:focus-visible,
   :not([data-nc-motion="full"]):not(.nc-motion--full) > .nc-altar-backdrop .nc-altar-option:active,
   :not([data-nc-motion="full"]):not(.nc-motion--full) > .nc-altar-backdrop .nc-altar-leave-btn:active,
+  :not([data-nc-motion="full"]):not(.nc-motion--full) > .nc-elite-trial-backdrop .nc-elite-trial-option:hover,
+  :not([data-nc-motion="full"]):not(.nc-motion--full) > .nc-elite-trial-backdrop .nc-elite-trial-option:focus-visible,
+  :not([data-nc-motion="full"]):not(.nc-motion--full) > .nc-elite-trial-backdrop .nc-elite-trial-option:active,
+  :not([data-nc-motion="full"]):not(.nc-motion--full) > .nc-elite-trial-backdrop .nc-elite-trial-leave-btn:active,
   :not([data-nc-motion="full"]):not(.nc-motion--full) > .nc-pact-replace-backdrop .nc-pact-replace-slot:hover:not(:disabled),
   :not([data-nc-motion="full"]):not(.nc-motion--full) > .nc-pact-replace-backdrop .nc-pact-replace-slot:focus-visible:not(:disabled),
   :not([data-nc-motion="full"]):not(.nc-motion--full) > .nc-pact-replace-backdrop .nc-pact-replace-slot:active:not(:disabled),
@@ -3860,6 +3930,7 @@
 }
 
 .nc-shrine-effect--upside {
+  flex: 1 1 0;
   background: rgba(35, 78, 82, 0.34);
   border: 1px solid var(--nc-ally-teal);
 }
@@ -3868,6 +3939,53 @@
   flex: 1 0 auto;
   background: rgba(42, 20, 28, 0.42);
   border: 1px dashed var(--nc-danger-coral);
+}
+
+.nc-shrine-effects > .nc-shrine-effect--upside,
+.nc-shrine-effects > .nc-shrine-effect--downside {
+  flex: 1 1 0;
+}
+
+.nc-shrine-synergy-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 5px;
+  margin: 0;
+}
+
+.nc-shrine-synergy-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 1px 6px;
+  border-radius: 2px;
+  border: 1px solid var(--nc-border-strong);
+  background: var(--nc-ink-deep);
+  color: var(--nc-text-secondary);
+  font-family: var(--nc-font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: var(--nc-fs-xs);
+  font-weight: 600;
+  line-height: 1.25;
+  white-space: nowrap;
+}
+
+.nc-shrine-synergy-chip--activate {
+  border-style: solid;
+  border-color: var(--nc-ally-teal);
+  background: rgba(20, 44, 52, 0.90);
+  color: var(--nc-jade-bright);
+  font-weight: 700;
+}
+
+.nc-shrine-synergy-chip--max {
+  border-style: solid;
+  border-color: var(--nc-amber-bright);
+  box-shadow: inset 0 0 0 1px var(--nc-amber-primary);
+  background: rgba(54, 34, 18, 0.92);
+  color: var(--nc-amber-bright);
+  font-weight: 700;
 }
 
 .nc-shrine-effect-tag {
@@ -4398,6 +4516,7 @@
 .nc-vault-upside {
   margin: 0;
   width: 100%;
+  flex: 1 1 0;
   padding: 7px 9px;
   border-radius: var(--nc-radius);
   background: rgba(35, 78, 82, 0.34);
@@ -4423,6 +4542,11 @@
 
 .nc-vault-option--plunder .nc-vault-downside {
   border: 1px dashed var(--nc-danger-coral);
+}
+
+.nc-vault-option > .nc-vault-upside,
+.nc-vault-option > .nc-vault-downside {
+  flex: 1 1 0;
 }
 
 .nc-vault-cta {
@@ -4846,6 +4970,378 @@
 }
 
 .nc-altar-leave-btn:active {
+  transform: translateY(1px);
+}
+
+/* ==========================================================================
+   Elite Trial Altar Modal (❖ 精锐试炼坛 · 迎战精锐试炼 / 暂离保留)
+   ========================================================================== */
+
+.nc-elite-trial-backdrop {
+  position: absolute;
+  inset: 0;
+  z-index: 56;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 18px;
+  background: rgba(16, 10, 14, 0.90);
+  pointer-events: auto;
+}
+
+.nc-elite-trial-backdrop[hidden] {
+  display: none;
+}
+
+.nc-elite-trial-card {
+  width: min(780px, calc(100% - 24px));
+  max-height: calc(100% - 20px);
+  overflow-y: auto;
+  padding: 18px 22px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  border-radius: var(--nc-radius);
+  background: linear-gradient(180deg, rgba(52, 24, 26, 0.97) 0%, rgba(18, 17, 30, 0.98) 100%);
+  border: 1px solid var(--nc-amber-primary);
+  box-shadow:
+    inset 0 0 0 1px rgba(226, 164, 79, 0.34),
+    0 20px 52px rgba(11, 15, 26, 0.86);
+}
+
+.nc-elite-trial-eyebrow {
+  display: inline-flex;
+  align-items: center;
+  align-self: center;
+  padding: 2px 10px;
+  border-radius: 2px;
+  background: rgba(52, 24, 26, 0.90);
+  border: 1px solid var(--nc-amber-primary);
+  color: var(--nc-amber-bright);
+  font-size: var(--nc-fs-xs);
+  font-weight: 700;
+  letter-spacing: 0.08em;
+}
+
+.nc-elite-trial-title {
+  margin: 0;
+  text-align: center;
+  font-family: var(--nc-font-serif);
+  font-size: var(--nc-fs-lg);
+  font-weight: 700;
+  color: var(--nc-amber-bright);
+  letter-spacing: 0.05em;
+}
+
+.nc-elite-trial-subtitle {
+  margin: 0;
+  text-align: center;
+  font-size: var(--nc-fs-sm);
+  color: var(--nc-text-secondary);
+  line-height: 1.45;
+}
+
+.nc-elite-trial-meta {
+  margin: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  padding: 5px 10px;
+  border-radius: var(--nc-radius);
+  background: var(--nc-ink-deep);
+  border: 1px solid var(--nc-border-strong);
+  font-family: var(--nc-font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: var(--nc-fs-xs);
+  color: var(--nc-text-secondary);
+  line-height: 1.35;
+}
+
+.nc-elite-trial-options {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  align-items: stretch;
+}
+
+.nc-elite-trial-option {
+  appearance: none;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  width: 100%;
+  height: 100%;
+  gap: 10px;
+  padding: 14px 15px 12px;
+  text-align: left;
+  border-radius: var(--nc-radius);
+  border: 1px solid var(--nc-border-strong);
+  border-top: 3px solid var(--nc-border-strong);
+  background: linear-gradient(180deg, rgba(25, 34, 56, 0.96) 0%, rgba(18, 25, 43, 0.97) 100%);
+  box-shadow: inset 0 0 0 1px var(--nc-border-subtle);
+  color: var(--nc-text-primary);
+  font-family: var(--nc-font-sans);
+  font-size: var(--nc-fs-sm);
+  line-height: 1.4;
+  cursor: pointer;
+  transition:
+    transform 140ms var(--nc-ease-ink),
+    opacity 140ms var(--nc-ease-ink);
+}
+
+.nc-elite-trial-option:hover,
+.nc-elite-trial-option:focus-visible {
+  transform: translateY(-2px);
+}
+
+.nc-elite-trial-option:focus-visible,
+.nc-elite-trial-leave-btn:focus-visible {
+  outline: 2px solid var(--nc-amber-bright);
+  outline-offset: 2px;
+}
+
+.nc-elite-trial-option:active {
+  transform: translateY(0);
+}
+
+.nc-elite-trial-option--accept {
+  border-top-color: var(--nc-amber-primary);
+  background: linear-gradient(180deg, rgba(52, 24, 26, 0.96) 0%, rgba(24, 18, 28, 0.98) 100%);
+}
+
+.nc-elite-trial-option--accept:hover,
+.nc-elite-trial-option--accept:focus-visible {
+  border-color: var(--nc-amber-bright);
+  box-shadow:
+    inset 0 0 0 1px var(--nc-amber-primary),
+    0 10px 24px rgba(11, 15, 26, 0.64);
+}
+
+.nc-elite-trial-option--leave {
+  border-top-color: var(--nc-ally-teal);
+}
+
+.nc-elite-trial-option--leave:hover,
+.nc-elite-trial-option--leave:focus-visible {
+  border-color: var(--nc-jade-bright);
+  box-shadow:
+    inset 0 0 0 1px var(--nc-ally-teal),
+    0 10px 24px rgba(11, 15, 26, 0.6);
+}
+
+.nc-elite-trial-option-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.nc-elite-trial-option-key {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 1px 7px;
+  border-radius: 2px;
+  background: var(--nc-ink-deep);
+  border: 1px solid var(--nc-amber-primary);
+  color: var(--nc-amber-bright);
+  font-family: var(--nc-font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: var(--nc-fs-xs);
+  font-weight: 700;
+}
+
+.nc-elite-trial-option-tag {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: 2px;
+  font-size: var(--nc-fs-xs);
+  font-weight: 600;
+  border: 1px solid var(--nc-border-strong);
+  background: var(--nc-ink-deep);
+  color: var(--nc-text-secondary);
+}
+
+.nc-elite-trial-option--accept .nc-elite-trial-option-tag {
+  border-color: var(--nc-amber-primary);
+  color: var(--nc-amber-bright);
+}
+
+.nc-elite-trial-option--leave .nc-elite-trial-option-tag {
+  border-color: var(--nc-ally-teal);
+  color: var(--nc-jade-bright);
+}
+
+.nc-elite-trial-option-name {
+  font-family: var(--nc-font-serif);
+  font-size: var(--nc-fs-md);
+  font-weight: 700;
+  color: var(--nc-text-primary);
+  line-height: 1.3;
+}
+
+.nc-elite-trial-upside {
+  margin: 0;
+  width: 100%;
+  flex: 1 1 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px 10px;
+  border-radius: var(--nc-radius);
+  background: rgba(56, 36, 20, 0.84);
+  border: 1px solid var(--nc-amber-primary);
+  color: var(--nc-text-primary);
+}
+
+.nc-elite-trial-upside--leave {
+  background: rgba(35, 78, 82, 0.34);
+  border-color: var(--nc-ally-teal);
+}
+
+.nc-elite-trial-downside {
+  margin: 0;
+  width: 100%;
+  flex: 1 1 0;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 8px 10px;
+  border-radius: var(--nc-radius);
+  background: rgba(52, 24, 26, 0.84);
+  border: 1px dashed var(--nc-danger-coral);
+  color: var(--nc-text-primary);
+}
+
+.nc-elite-trial-downside--leave {
+  background: rgba(18, 25, 43, 0.72);
+  border-color: var(--nc-border-strong);
+}
+
+.nc-elite-trial-section-label {
+  display: inline-flex;
+  align-items: center;
+  font-size: var(--nc-fs-xs);
+  font-weight: 700;
+  line-height: 1.25;
+  letter-spacing: 0.04em;
+}
+
+.nc-elite-trial-section-label--upside {
+  color: var(--nc-amber-bright);
+}
+
+.nc-elite-trial-upside--leave .nc-elite-trial-section-label--upside {
+  color: var(--nc-jade-bright);
+}
+
+.nc-elite-trial-section-label--downside {
+  color: var(--nc-danger-coral);
+}
+
+.nc-elite-trial-section-label--tradeoff {
+  color: var(--nc-text-secondary);
+}
+
+.nc-elite-trial-reward-headline {
+  margin: 0;
+  font-size: var(--nc-fs-sm);
+  font-weight: 700;
+  color: var(--nc-amber-bright);
+  line-height: 1.35;
+}
+
+.nc-elite-trial-reward-detail {
+  margin: 0;
+  font-size: var(--nc-fs-xs);
+  color: var(--nc-text-primary);
+  line-height: 1.45;
+}
+
+.nc-elite-trial-modifier-headline {
+  margin: 0;
+  font-size: var(--nc-fs-sm);
+  font-weight: 700;
+  color: var(--nc-danger-coral);
+  line-height: 1.35;
+}
+
+.nc-elite-trial-modifier-detail {
+  margin: 0;
+  font-size: var(--nc-fs-xs);
+  color: var(--nc-text-primary);
+  line-height: 1.45;
+}
+
+.nc-elite-trial-enemy-strip {
+  margin: 0;
+  padding: 4px 7px;
+  border-radius: 2px;
+  background: var(--nc-ink-deep);
+  border: 1px solid var(--nc-border-subtle);
+  font-size: var(--nc-fs-xs);
+  color: var(--nc-amber-bright);
+  line-height: 1.35;
+}
+
+.nc-elite-trial-leave-note {
+  margin: 0;
+  padding: 4px 7px;
+  border-radius: 2px;
+  background: var(--nc-ink-deep);
+  border: 1px solid var(--nc-border-subtle);
+  font-size: var(--nc-fs-xs);
+  color: var(--nc-text-secondary);
+  line-height: 1.35;
+}
+
+.nc-elite-trial-cta {
+  margin-top: auto;
+  width: 100%;
+  flex-shrink: 0;
+  padding-top: 8px;
+  border-top: 1px solid var(--nc-border-subtle);
+  text-align: center;
+  font-size: var(--nc-fs-xs);
+  font-weight: 600;
+  color: var(--nc-amber-bright);
+}
+
+.nc-elite-trial-option--accept .nc-elite-trial-cta {
+  color: var(--nc-amber-bright);
+}
+
+.nc-elite-trial-option--leave .nc-elite-trial-cta {
+  color: var(--nc-jade-bright);
+}
+
+.nc-elite-trial-leave-btn {
+  align-self: center;
+  min-height: 36px;
+  padding: 6px 18px;
+  border-radius: var(--nc-radius);
+  border: 1px dashed var(--nc-border-strong);
+  background: rgba(14, 20, 34, 0.92);
+  color: var(--nc-text-secondary);
+  font-family: var(--nc-font-sans);
+  font-size: var(--nc-fs-sm);
+  font-weight: 500;
+  cursor: pointer;
+  transition:
+    transform 130ms var(--nc-ease-ink),
+    opacity 130ms var(--nc-ease-ink);
+}
+
+.nc-elite-trial-leave-btn:hover {
+  border-style: solid;
+  border-color: var(--nc-amber-primary);
+  color: var(--nc-text-primary);
+}
+
+.nc-elite-trial-leave-btn:active {
   transform: translateY(1px);
 }
 
@@ -5971,6 +6467,26 @@
     padding: 7px 9px;
   }
 
+  .nc-elite-trial-backdrop {
+    padding: 12px;
+  }
+
+  .nc-elite-trial-card {
+    max-height: calc(100% - 10px);
+    padding: 14px 18px 12px;
+    gap: 10px;
+  }
+
+  .nc-elite-trial-option {
+    padding: 11px 13px 10px;
+    gap: 8px;
+  }
+
+  .nc-elite-trial-upside,
+  .nc-elite-trial-downside {
+    padding: 7px 9px;
+  }
+
   .nc-chronicle-backdrop {
     padding: 12px;
   }
@@ -5990,7 +6506,7 @@
   }
 
   .nc-chronicle-ledger {
-    max-height: 148px;
+    max-height: 158px;
   }
 
   .nc-chronicle-backup {
@@ -5998,7 +6514,7 @@
   }
 
   .nc-chronicle-backup-input {
-    min-height: 48px;
+    min-height: 46px;
   }
 
   .nc-settlement-bound-list {
@@ -6582,6 +7098,10 @@
     grid-template-columns: minmax(0, 1fr);
   }
 
+  .nc-elite-trial-options {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
   .nc-chronicle-overview {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
@@ -6818,6 +7338,29 @@
     min-height: 32px;
     padding: 4px 14px;
   }
+
+  .nc-elite-trial-backdrop {
+    padding: 10px;
+  }
+
+  .nc-elite-trial-card {
+    padding: 12px 14px;
+    gap: 9px;
+  }
+
+  .nc-elite-trial-options {
+    gap: 9px;
+  }
+
+  .nc-elite-trial-option {
+    padding: 10px 11px;
+    gap: 7px;
+  }
+
+  .nc-elite-trial-leave-btn {
+    min-height: 32px;
+    padding: 4px 14px;
+  }
 }
 
 /* Graceful 1920x1080 Full-HD proportions so overlays and HUD scale cleanly */
@@ -6939,6 +7482,7 @@
   .nc-sanctuary-modal,
   .nc-vault-card,
   .nc-altar-card,
+  .nc-elite-trial-card,
   .nc-chronicle-card,
   .nc-pact-replace-card {
     width: min(860px, 100%);
@@ -6953,14 +7497,16 @@
   .nc-shrine-cards,
   .nc-sanctuary-cards,
   .nc-vault-options,
-  .nc-altar-options {
+  .nc-altar-options,
+  .nc-elite-trial-options {
     gap: 18px;
   }
 
   .nc-shrine-card,
   .nc-sanctuary-card,
   .nc-vault-option,
-  .nc-altar-option {
+  .nc-altar-option,
+  .nc-elite-trial-option {
     padding: 16px 18px;
     gap: 11px;
   }
@@ -8093,6 +8639,8 @@
   height: 24px;
   padding: 0 14px;
   background: rgba(15, 19, 32, 0.94);
+  background-image: linear-gradient(180deg, rgba(11, 15, 26, 0.96) 0%, #0B0F1A 45%, #0B0F1A 100%);
+  box-shadow: 0 -10px 14px rgba(11, 15, 26, 0.92);
   border-top: 1px solid rgba(226, 164, 79, 0.42);
   color: var(--nc-amber-bright);
   font-size: var(--nc-fs-xs);
@@ -8851,6 +9399,37 @@
   }
 }
 
+@media (max-width: 1360px), (max-height: 780px) {
+  .nc-codex-filters {
+    padding: 4px 10px;
+    gap: 3px 6px;
+  }
+
+  .nc-codex-filters .nc-filter-group {
+    gap: 2px;
+  }
+
+  .nc-codex-filters .nc-filter-label {
+    margin-right: 0;
+  }
+
+  .nc-codex-filters .nc-filter-chip {
+    min-height: 24px;
+    padding: 1px 5px;
+  }
+
+  .nc-codex-search-group {
+    margin-left: auto;
+    gap: 4px;
+  }
+
+  .nc-codex-search-input {
+    width: 142px;
+    height: 24px;
+    padding: 1px 22px 1px 6px;
+  }
+}
+
 @media (max-width: 1220px) {
   .nc-binding-factors {
     gap: 3px;
@@ -8884,6 +9463,10 @@
 @media (max-width: 1120px), (max-height: 680px) {
   .nc-codex-search-input {
     width: 148px;
+  }
+
+  .nc-codex-search-group {
+    margin-left: 0;
   }
 
   .nc-whisper-bar {
@@ -9047,6 +9630,36 @@
     padding: 4px 12px;
   }
 
+  .nc-elite-trial-backdrop {
+    padding: 8px;
+  }
+
+  .nc-elite-trial-card {
+    max-height: calc(100% - 6px);
+    padding: 10px 12px;
+    gap: 7px;
+  }
+
+  .nc-elite-trial-options {
+    gap: 8px;
+  }
+
+  .nc-elite-trial-option {
+    padding: 9px 10px;
+    gap: 6px;
+  }
+
+  .nc-elite-trial-upside,
+  .nc-elite-trial-downside {
+    padding: 6px 8px;
+    gap: 4px;
+  }
+
+  .nc-elite-trial-leave-btn {
+    min-height: 30px;
+    padding: 4px 12px;
+  }
+
   .nc-chronicle-backdrop {
     padding: 8px;
   }
@@ -9100,6 +9713,23 @@
     overflow-y: auto;
     scrollbar-width: thin;
     scrollbar-color: var(--nc-border-strong) var(--nc-ink-deep);
+  }
+
+  .nc-elite-trial-card {
+    max-height: calc(100% - 6px);
+    padding: 9px 12px;
+    gap: 6px;
+  }
+
+  .nc-elite-trial-option {
+    padding: 8px 10px;
+    gap: 5px;
+  }
+
+  .nc-elite-trial-upside,
+  .nc-elite-trial-downside {
+    padding: 5px 7px;
+    gap: 3px;
   }
 }
 

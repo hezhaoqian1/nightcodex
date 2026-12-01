@@ -306,6 +306,7 @@ export function mountChronicleModal(
   let lastRenderSignature: string | null = null;
   let previouslyFocused: FocusableLike | null = null;
   let backupAsyncSeq = 0;
+  let currentBackupStatusTone: BackupStatusTone = 'idle';
 
   const restoreFocus = (): void => {
     const target = previouslyFocused;
@@ -415,7 +416,7 @@ export function mountChronicleModal(
   backupSection.appendChild(previewNoticeEl);
 
   const backupInput = createEl('textarea', 'nc-chronicle-backup-input nc-num');
-  backupInput.rows = 3;
+  backupInput.rows = 2;
   backupInput.placeholder = '粘贴 NC1-... 跨设备备份码...';
   backupInput.setAttribute('aria-label', '跨设备备份码输入框');
   backupInput.setAttribute('spellcheck', 'false');
@@ -468,14 +469,17 @@ export function mountChronicleModal(
   // Backup Status & Actions
   // =========================================================================
   const setBackupStatus = (message: string, tone: BackupStatusTone): void => {
+    currentBackupStatusTone = tone;
     backupStatusEl.textContent = message;
     backupStatusEl.classList.toggle('nc-chronicle-backup-status--idle', tone === 'idle');
     backupStatusEl.classList.toggle('nc-chronicle-backup-status--ok', tone === 'ok');
     backupStatusEl.classList.toggle('nc-chronicle-backup-status--error', tone === 'error');
+    backupStatusEl.hidden = currentIsPreview && tone !== 'error';
   };
 
   const syncBackupControls = (isPreview: boolean): void => {
     previewNoticeEl.hidden = !isPreview;
+    backupStatusEl.hidden = isPreview && currentBackupStatusTone !== 'error';
     backupInput.disabled = isPreview;
     backupInput.readOnly = isPreview;
     exportBtn.disabled = isPreview || callbacks.onExportBackup === undefined;
@@ -897,9 +901,7 @@ export function mountChronicleModal(
       backupAsyncSeq += 1;
       backupInput.value = '';
       setBackupStatus(
-        currentIsPreview
-          ? '预览模式仅展示夜行档案，跨设备备份操作已暂停。'
-          : '可生成 NC1 备份码迁移跨设备进度，或粘贴备份码进行合并 / 覆盖导入。',
+        '可生成 NC1 备份码迁移跨设备进度，或粘贴备份码进行合并 / 覆盖导入。',
         'idle',
       );
       openState = true;
