@@ -6,6 +6,9 @@ import type {
   CorrodeTideTileState,
   Direction,
   DungeonFloor,
+  EliteTrialKind,
+  EliteTrialNode,
+  EliteTrialRewardKind,
   EncounterAiState,
   EncounterNode,
   EncounterTier,
@@ -46,6 +49,9 @@ export type {
   CorrodeTideTileState,
   Direction,
   DungeonFloor,
+  EliteTrialKind,
+  EliteTrialNode,
+  EliteTrialRewardKind,
   EncounterAiState,
   EncounterNode,
   EncounterTier,
@@ -444,6 +450,10 @@ export interface BattleState {
   readonly enemyAdvantageHitsByUid?: Readonly<Record<string, number>>;
   /** Optional deterministic boss encounter state (omitted on non-boss or unregistered encounters). */
   readonly bossState?: BossBattleState;
+  /** Optional Elite Trial metadata when fighting an Elite Trial chamber (omitted on normal battles). */
+  readonly eliteTrialId?: string;
+  readonly eliteTrialKind?: EliteTrialKind;
+  readonly eliteTrialRewardKind?: EliteTrialRewardKind;
 }
 
 export interface RelicInstance {
@@ -507,6 +517,8 @@ export type VaultChoice = 'plunder' | 'skim' | 'leave';
 
 export type AltarChoice = 'offer' | 'leave';
 
+export type EliteTrialChoice = 'accept' | 'leave';
+
 export type AltarEffectKind =
   | 'left'
   | 'vitality_boost'
@@ -527,6 +539,7 @@ export interface Loadout {
   readonly sanctuaryMode?: boolean;
   readonly vaultMode?: boolean;
   readonly altarMode?: boolean;
+  readonly eliteTrialMode?: boolean;
   readonly trapMode?: boolean;
   readonly floorThemeMode?: boolean;
   readonly dedupeFloorEncounters?: boolean;
@@ -552,6 +565,7 @@ export type Input =
   | { readonly type: 'choose_sanctuary'; readonly choice: SanctuaryChoice }
   | { readonly type: 'choose_vault'; readonly choice: VaultChoice }
   | { readonly type: 'choose_altar'; readonly choice: AltarChoice }
+  | { readonly type: 'choose_elite_trial'; readonly choice: EliteTrialChoice }
   | { readonly type: 'descend' }
   | { readonly type: 'restart'; readonly seed?: number };
 
@@ -628,6 +642,23 @@ export type SimEvent =
       readonly visionRadius?: number;
       readonly revealedTraps?: number;
       readonly revealedNodes?: number;
+    }
+  | {
+      readonly type: 'elite_trial_entered';
+      readonly eliteTrialId: string;
+      readonly kind: EliteTrialKind;
+      readonly rewardKind: EliteTrialRewardKind;
+      readonly pos: Point;
+    }
+  | {
+      readonly type: 'elite_trial_resolved';
+      readonly eliteTrialId: string;
+      readonly kind: EliteTrialKind;
+      readonly rewardKind: EliteTrialRewardKind;
+      readonly choice: EliteTrialChoice;
+      readonly relicId?: string;
+      readonly healed?: number;
+      readonly hostilityDelta?: number;
     }
   | {
       readonly type: 'trap_triggered';
@@ -762,6 +793,8 @@ export interface RunState {
   readonly pendingVaultId?: string;
   readonly altarMode?: boolean;
   readonly pendingAltarId?: string;
+  readonly eliteTrialMode?: boolean;
+  readonly pendingEliteTrialId?: string;
   readonly trapMode?: boolean;
   readonly floorThemeMode?: boolean;
   readonly floorTheme?: FloorThemeRuntimeState;
