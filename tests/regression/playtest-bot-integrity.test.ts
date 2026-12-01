@@ -27,6 +27,7 @@ import {
   buildExpectedPreRunBaseline,
   chooseBaseCampSquadEditPlan,
   deriveExpectedEmbarkSeed,
+  resolveCampaignMeasuredHz,
   validateBaseCampHarvestPersistence,
   validatePostReloadRunSave,
   validateRunPreRunBaseline,
@@ -61,6 +62,7 @@ import {
   formatPlaythroughIntegrityLine,
   formatReloadSegmentsLine,
   formatWalkBurstHeaderLine,
+  resolveWalkHoldSafetyTimeoutMs,
   validateCampaignCrossMotionBattleEntries,
 } from '../../tools/playtest/run';
 import {
@@ -815,26 +817,25 @@ describe('Playtest Bot Integrity — QA Audit R2 Regression Guards', () => {
       expect(pickIdx).toBeGreaterThanOrEqual(0);
       expect(pickIdx).toBeLessThan(3);
 
-      // Verify live decideExploreAction shrine_skip integration using dynamically detected <45 relics (immune to re-tuning)
-      if (netHarmfulIds.length >= 1) {
-        const skipOffer = [
-          netHarmfulIds[0]!,
-          netHarmfulIds[Math.min(1, netHarmfulIds.length - 1)]!,
-          netHarmfulIds[Math.min(2, netHarmfulIds.length - 1)]!,
-        ];
-        const shrineState: RunState = {
-          ...base,
-          phase: 'explore',
-          pendingShrineOffer: {
-            shrineId: 'shrine_smoke_skip',
-            relicIds: skipOffer,
-          },
-        };
-        const plan = decideExploreAction(shrineState, { stepsOnFloor: 5, battlesOnFloor: 0 });
-        expect(plan.keys).toEqual(['Digit0']);
-        expect(plan.simInput).toEqual({ type: 'choose_reward', optionIndex: -1 });
-        expect(plan.reason).toBe('shrine_skip');
-      }
+      // Unconditionally verify decideExploreAction shrine_skip integration (no silent conditional skip!)
+      expect(netHarmfulIds.length).toBeGreaterThanOrEqual(1);
+      const skipOffer = [
+        netHarmfulIds[0]!,
+        netHarmfulIds[Math.min(1, netHarmfulIds.length - 1)]!,
+        netHarmfulIds[Math.min(2, netHarmfulIds.length - 1)]!,
+      ];
+      const shrineState: RunState = {
+        ...base,
+        phase: 'explore',
+        pendingShrineOffer: {
+          shrineId: 'shrine_smoke_skip',
+          relicIds: skipOffer,
+        },
+      };
+      const plan = decideExploreAction(shrineState, { stepsOnFloor: 5, battlesOnFloor: 0 });
+      expect(plan.keys).toEqual(['Digit0']);
+      expect(plan.simInput).toEqual({ type: 'choose_reward', optionIndex: -1 });
+      expect(plan.reason).toBe('shrine_skip');
     });
   });
 
@@ -1461,7 +1462,7 @@ describe('Playtest Bot Integrity — QA Audit R2 Regression Guards', () => {
                 expectedTotalMs: 1020,
                 entranceDurationMs: 3300, // > 1020 * (42.3/16.67) + 600 = 3188.3ms
                 framesOver50ms: 1,
-                maxFrameMs: 125, // > 42.3 * 1.5 = 63.45ms low-Hz stall threshold
+                maxFrameMs: 125, // > 42.3 * 2.5 = 105.75ms low-Hz stall threshold
                 longTasksCount: 1,
                 longTasksMaxMs: 60,
                 frameCount: 0,
@@ -3952,6 +3953,492 @@ describe('Playtest Bot Integrity — QA Audit R2 Regression Guards', () => {
       expect(parsedHiddenAncestor.floorTelemetryVisible).toBe(false);
       expect(parsedHiddenAncestor.floorTelemetryVaultCount).toBe(0);
       expect(parsedHiddenAncestor.floorTelemetryTrapCount).toBe(0);
+    });
+
+    it('#20 [Quality Retro Repro] prevents zero-damage shield stalemate loops, captures HUD-unlock frame stalls, enforces per-segment & cross-motion Hz comparability', () => {
+      // Repro 1 (Cat-1 P1): Full-HP high-shield ember_hearth with 2 ember stacks MUST NOT loop zero-damage ember_hearth_wall!
+      const hearth = makeEnemy('ember_hearth', 'ally_hearth', 'front', {
+        hp: 146,
+        maxHp: 146,
+        shield: 68,
+        charge: 1,
+        statuses: [{ id: 'ember', stacks: 2, duration: 3 }],
+      });
+      const sootBench = makeEnemy('corrode_soot', 'ally_soot', 'back', {
+        hp: 110,
+        maxHp: 135,
+      });
+      const shrineFoe = makeEnemy('ember_shrine', 'foe_shrine', 'front', {
+        hp: 45,
+        maxHp: 45,
+        shield: 7,
+      });
+      const baseHearthBattle = makeBattleRunState({
+        enemies: [shrineFoe],
+        turn: 4,
+      });
+      const hearthLoopState: RunState = {
+        ...baseHearthBattle,
+        party: {
+          ...baseHearthBattle.party,
+          activeIndex: 0,
+          members: [hearth, sootBench],
+        },
+        codex: {
+          ...baseHearthBattle.codex,
+          entries: {
+            ...baseHearthBattle.codex.entries,
+            ember_shrine: {
+              speciesId: 'ember_shrine',
+              seenCount: 1,
+              pactedCount: 1,
+              discoveredAffixes: [],
+            },
+          },
+        },
+      };
+      const hearthPlan = decideBattleAction(hearthLoopState, new BattleUiMirror());
+      expect(hearthPlan.reason).not.toContain('ember_hearth_wall');
+
+      // Repro 1a (P1-1 transitive stalemate breaker): at turn >= 12, default starters (corrode_moss wood atk=14
+      // vs Earth foe => eff=17.5, ember_candle fire atk=19 => eff=19.0, diff=1.5 < 3) MUST NOT oscillate A <-> B;
+      // and when a strictly higher effective-offense bench ally exists (eff >= activeEff + 3), switching A -> B
+      // MUST NOT bounce back B -> A on the subsequent turn!
+      const earthFoe = makeEnemy('seal_stele', 'foe_earth_t12', 'front', { hp: 90, maxHp: 90 });
+      const mossStarter = makeEnemy('corrode_moss', 'ally_moss_t12', 'front', { hp: 84, maxHp: 84 });
+      const candleStarter = makeEnemy('ember_candle', 'ally_candle_t12', 'back', { hp: 84, maxHp: 84 });
+      const noOscState: RunState = {
+        ...makeBattleRunState({ enemies: [earthFoe], turn: 12 }),
+        party: {
+          ...baseHearthBattle.party,
+          activeIndex: 0,
+          members: [mossStarter, candleStarter],
+        },
+      };
+      // corrode_moss (14*1.25=17.5) vs ember_candle (19*1.0=19.0): delta=1.5 < 3 -> must NOT switch-loop!
+      expect(decideBattleAction(noOscState, new BattleUiMirror()).reason).not.toContain(
+        'switch_stalemate_breaker',
+      );
+      // With a true high-offense bench striker (atk=26, neutral => eff=26 >= 17.5+3), switches moss -> striker,
+      // then from striker active, NEVER bounces back to moss!
+      const strikerBench = makeEnemy('ember_candle', 'ally_striker_t12', 'back', {
+        hp: 84,
+        maxHp: 84,
+        atk: 26,
+      });
+      const breakStateA: RunState = {
+        ...noOscState,
+        party: { ...noOscState.party, activeIndex: 0, members: [mossStarter, strikerBench] },
+      };
+      const planAtoB = decideBattleAction(breakStateA, new BattleUiMirror());
+      expect(planAtoB.reason).toBe('switch_stalemate_breaker_to_slot_2');
+      const breakStateB: RunState = {
+        ...breakStateA,
+        party: { ...breakStateA.party, activeIndex: 1 },
+      };
+      expect(decideBattleAction(breakStateB, new BattleUiMirror()).reason).not.toContain(
+        'switch_stalemate_breaker',
+      );
+
+      // Repro 1b (Cat-1 P1 / P1-3): Official seed=2025 --vault MUST terminate cleanly within run.ts's
+      // 900-action cap with maxSingleBattleTurns <= 30 (catching any stalemate directly without brittle 2-step margin!)
+      let sim2025 = createShadowRun(2025, 5, { vaultMode: true });
+      const mirror2025 = new BattleUiMirror();
+      let stepsOnFloor2025 = 0;
+      let battlesOnFloor2025 = 0;
+      let totalActions2025 = 0;
+      let maxSingleBattleTurns2025 = 0;
+      while (sim2025.phase !== 'victory' && sim2025.phase !== 'gameover' && totalActions2025 < 900) {
+        const plan =
+          sim2025.phase === 'battle'
+            ? decideBattleAction(sim2025, mirror2025)
+            : decideExploreAction(sim2025, {
+                stepsOnFloor: stepsOnFloor2025,
+                battlesOnFloor: battlesOnFloor2025,
+              });
+        const prev = sim2025;
+        sim2025 = stepShadow(sim2025, plan.simInput);
+        totalActions2025 += 1;
+        if (sim2025.battle !== null && sim2025.battle.turn > maxSingleBattleTurns2025) {
+          maxSingleBattleTurns2025 = sim2025.battle.turn;
+        }
+        if (prev.phase !== 'battle' && sim2025.phase === 'battle') {
+          battlesOnFloor2025 += 1;
+          mirror2025.reset();
+        } else if (prev.phase === 'battle' && sim2025.phase !== 'battle') {
+          mirror2025.reset();
+        }
+        if (sim2025.floor > prev.floor) {
+          stepsOnFloor2025 = 0;
+          battlesOnFloor2025 = 0;
+        } else if (sim2025.phase === 'explore' && plan.simInput.type === 'move') {
+          stepsOnFloor2025 += 1;
+        }
+      }
+      expect(['victory', 'gameover']).toContain(sim2025.phase);
+      expect(maxSingleBattleTurns2025).toBeLessThanOrEqual(30);
+
+      // Repro 2 (Cat-2 P1 + Cat-3 P1 + P1-5): Probe MUST capture a 120ms paint/composite stall AND
+      // LongTask on the HUD-unlock frame even when remainingAfterHudMs === 0, keep readyForInput=false
+      // while awaitFinalHudFrame=true, attribute LongTasks on early endBattleEntry, and clear on pause!
+      let nowMs = 0;
+      let rafCb: ((t: number) => void) | null = null;
+      const keydowns: Array<() => void> = [];
+      const mutHook: { cb: (() => void) | null } = { cb: null };
+      const perfObsHook: {
+        cb:
+          | ((list: { getEntries: () => Array<{ startTime: number; duration: number; name: string }> }) => void)
+          | null;
+      } = { cb: null };
+      class FakePerfObs {
+        constructor(cb: NonNullable<typeof perfObsHook.cb>) {
+          perfObsHook.cb = cb;
+        }
+        observe() {}
+      }
+      const bindingBarEl = {
+        hidden: true,
+        style: { opacity: '0', pointerEvents: 'none' },
+      };
+      const fakeDoc = {
+        querySelector(sel: string) {
+          if (sel === '.nc-binding-bar') return bindingBarEl;
+          return null;
+        },
+        querySelectorAll: () => [],
+      };
+      class FakeMutObs {
+        constructor(cb: () => void) {
+          mutHook.cb = cb;
+        }
+        observe() {}
+        disconnect() {}
+      }
+      const fakeWin: Record<string, unknown> = {
+        addEventListener(t: string, fn: () => void) {
+          if (t === 'keydown') keydowns.push(fn);
+        },
+        requestAnimationFrame(cb: (t: number) => void) {
+          rafCb = cb;
+          return 1;
+        },
+        matchMedia: () => ({ matches: false }),
+      };
+      const initProbe = new Function(
+        'window',
+        'document',
+        'performance',
+        'PerformanceObserver',
+        'MutationObserver',
+        'CanvasRenderingContext2D',
+        PASSIVE_PROBE_SCRIPT,
+      ) as (
+        w: Record<string, unknown>,
+        d: typeof fakeDoc,
+        p: { now(): number },
+        po: typeof FakePerfObs,
+        mo: typeof FakeMutObs,
+        ctx2d: undefined,
+      ) => void;
+      initProbe(fakeWin, fakeDoc, { now: () => nowMs }, FakePerfObs, FakeMutObs, undefined);
+      const probe = fakeWin.__ncPlaytestProbe as Record<string, (...args: unknown[]) => unknown>;
+      const tick = (t: number): void => {
+        nowMs = t;
+        const cb = rafCb;
+        rafCb = null;
+        cb?.(t);
+      };
+      tick(100);
+      probe.markGameplayReady!();
+      const uiTimings = resolveBattleEntranceTimings('ui-reduced', false);
+      probe.beginBattleEntry!(uiTimings.expectedTotalMs, uiTimings.exactHudThresholdMs, {
+        floor: 1,
+        isBoss: false,
+        speciesId: 'seal_stele',
+        expectedInputUnlockMs: uiTimings.expectedInputUnlockMs,
+      });
+      nowMs = 200;
+      for (const fn of keydowns) fn();
+      for (let i = 1; i <= 21; i += 1) {
+        tick(200 + i * 16.67);
+      }
+      // Phaser clears opacity & pointerEvents on frame 21; MutationObserver fires BEFORE frame 21 finishes painting!
+      const tHudUnlock = 200 + 21 * 16.67;
+      bindingBarEl.hidden = false;
+      bindingBarEl.style.opacity = '';
+      bindingBarEl.style.pointerEvents = '';
+      mutHook.cb?.();
+      expect((probe.getBattleEntryStatus!() as BattleEntryStatus).readyForInput).toBe(false);
+      // LongTask + 120ms paint/composite stall on the HUD-unlock frame!
+      perfObsHook.cb?.({ getEntries: () => [{ startTime: tHudUnlock + 5, duration: 90, name: 'self' }] });
+      tick(tHudUnlock + 120);
+      tick(tHudUnlock + 120 + 16.67);
+      const unlockStallMetric = probe.endBattleEntry!() as BattleEntryMetric;
+      expect(unlockStallMetric.maxFrameMs).toBeGreaterThanOrEqual(115);
+      expect(unlockStallMetric.framesOver50ms).toBeGreaterThanOrEqual(1);
+      expect(unlockStallMetric.longTasksCount).toBe(1);
+
+      // P1-5a: Early endBattleEntry() while awaitFinalHudFrame=true MUST use endTs (not pre-paint entranceFinishedTs)
+      bindingBarEl.hidden = true;
+      bindingBarEl.style.opacity = '0';
+      bindingBarEl.style.pointerEvents = 'none';
+      probe.beginBattleEntry!(uiTimings.expectedTotalMs, uiTimings.exactHudThresholdMs, {
+        floor: 1,
+        isBoss: false,
+        speciesId: 'seal_stele',
+        expectedInputUnlockMs: uiTimings.expectedInputUnlockMs,
+      });
+      nowMs = 2000;
+      for (const fn of keydowns) fn();
+      for (let i = 1; i <= 21; i += 1) tick(2000 + i * 16.67);
+      const tEarly = 2000 + 21 * 16.67;
+      bindingBarEl.hidden = false;
+      bindingBarEl.style.opacity = '';
+      bindingBarEl.style.pointerEvents = '';
+      mutHook.cb?.();
+      perfObsHook.cb?.({ getEntries: () => [{ startTime: tEarly + 10, duration: 70, name: 'self' }] });
+      nowMs = tEarly + 90;
+      const earlyEndMetric = probe.endBattleEntry!() as BattleEntryMetric;
+      expect(earlyEndMetric.longTasksCount).toBe(1);
+
+      // P1-5b: Pause/unpause while awaitFinalHudFrame=true MUST clear the latch without smearing post-resume dt!
+      bindingBarEl.hidden = true;
+      bindingBarEl.style.opacity = '0';
+      bindingBarEl.style.pointerEvents = 'none';
+      probe.beginBattleEntry!(uiTimings.expectedTotalMs, uiTimings.exactHudThresholdMs, {
+        floor: 1,
+        isBoss: false,
+        speciesId: 'seal_stele',
+        expectedInputUnlockMs: uiTimings.expectedInputUnlockMs,
+      });
+      nowMs = 4000;
+      for (const fn of keydowns) fn();
+      for (let i = 1; i <= 21; i += 1) tick(4000 + i * 16.67);
+      const tPauseBase = 4000 + 21 * 16.67;
+      bindingBarEl.hidden = false;
+      bindingBarEl.style.opacity = '';
+      bindingBarEl.style.pointerEvents = '';
+      mutHook.cb?.();
+      probe.pausePerfRecording!();
+      tick(tPauseBase + 150); // paused frame clears awaitFinalHudFrame without recording 150ms dt
+      probe.resumePerfRecording!();
+      tick(tPauseBase + 150 + 16.67); // post-pause skipped frame
+      tick(tPauseBase + 150 + 200); // unrelated later post-resume spike MUST NOT smear into battle entry!
+      const pausedHudMetric = probe.endBattleEntry!() as BattleEntryMetric;
+      expect(pausedHudMetric.maxFrameMs).toBeLessThan(25);
+      expect(pausedHudMetric.framesOver50ms).toBe(0);
+
+      // Repro 3 (Cat-3 P1): Cross-F5 60Hz pre-reload battle with 80ms stall MUST NOT be masked by 24Hz post-reload pooled median!
+      const makeBattle = (overrides: Partial<BattleEntryMetric>): BattleEntryMetric => ({
+        battleIndex: 1,
+        floor: 1,
+        isBoss: false,
+        speciesId: 'seal_stele',
+        expectedTotalMs: 1020,
+        expectedInputUnlockMs: 820,
+        hudVisibleMs: 825,
+        entranceDurationMs: 825,
+        frameCount: 50,
+        medianMs: 16.7,
+        maxFrameMs: 16.8,
+        p95FrameMs: 16.8,
+        droppedFramesVsMedian: 0,
+        maxExcessOverMedianMs: 0.1,
+        framesOver20ms: 0,
+        framesOver33ms: 0,
+        framesOver50ms: 0,
+        longTasksCount: 0,
+        longTasksMaxMs: 0,
+        ...overrides,
+      });
+      const pre60Seg: ProbeTelemetrySegment = {
+        errors: [],
+        warnings: [],
+        framePacing: {
+          totalFrames: 30,
+          medianMs: 16.67,
+          effectiveHz: 60,
+          maxFrameMs: 80,
+          p95Ms: 16.8,
+          p99Ms: 80,
+          over20ms: 1,
+          over33ms: 1,
+          over50ms: 1,
+          droppedFramesVsMedian: 1,
+          maxExcessOverMedianMs: 63.33,
+          bootFrames: 5,
+          bootMaxFrameMs: 40,
+        },
+        longTasks: {
+          supported: true,
+          bootCount: 0,
+          bootMaxMs: 0,
+          gameplayCount: 0,
+          gameplayMaxMs: 0,
+          gameplayTotalMs: 0,
+          totalCount: 0,
+          maxDurationMs: 0,
+        },
+        battleEntries: [makeBattle({ battleIndex: 1, framesOver50ms: 1, maxFrameMs: 80 })],
+        rawFrames: { gameplayFrameDeltas: Array.from({ length: 30 }, () => 16.67), bootFrameDeltas: [] },
+      };
+      const post24Seg: ProbeTelemetrySegment = {
+        errors: [],
+        warnings: [],
+        framePacing: {
+          totalFrames: 300,
+          medianMs: 41.7,
+          effectiveHz: 24,
+          maxFrameMs: 42.1,
+          p95Ms: 42,
+          p99Ms: 42.1,
+          over20ms: 300,
+          over33ms: 300,
+          over50ms: 0,
+          droppedFramesVsMedian: 0,
+          maxExcessOverMedianMs: 0.4,
+          bootFrames: 5,
+          bootMaxFrameMs: 45,
+        },
+        longTasks: {
+          supported: true,
+          bootCount: 0,
+          bootMaxMs: 0,
+          gameplayCount: 0,
+          gameplayMaxMs: 0,
+          gameplayTotalMs: 0,
+          totalCount: 0,
+          maxDurationMs: 0,
+        },
+        battleEntries: [makeBattle({ battleIndex: 1, medianMs: 41.7, maxFrameMs: 42.1, entranceDurationMs: 870 })],
+        rawFrames: { gameplayFrameDeltas: Array.from({ length: 300 }, () => 41.7), bootFrameDeltas: [] },
+      };
+      const mixedAgg = aggregateProbeTelemetry([pre60Seg, post24Seg]);
+      const mixedErrors = validateBattleEntries(
+        [
+          {
+            runLabel: 'mixed-60-24',
+            motion: 'normal',
+            framePacing: mixedAgg.framePacing, // pooled medianMs = 41.7 (24Hz)!
+            battleEntries: mixedAgg.battleEntries,
+          },
+        ],
+        'normal',
+      );
+      expect(mixedErrors.some((e) => e.includes('battle #1') && e.includes('> 50ms'))).toBe(true);
+
+      // Repro 4 (Cat-3 P1): --motion=both MUST reject comparing a 60Hz preset against a 24Hz preset!
+      const crossHzBothErrors = validateBattleEntries(
+        [
+          {
+            runLabel: 'normal-60hz',
+            motion: 'normal',
+            framePacing: { medianMs: 16.7 },
+            battleEntries: [makeBattle({ battleIndex: 2, segmentBattleIndex: 2, entranceDurationMs: 825 })],
+          },
+          {
+            runLabel: 'os-24hz',
+            motion: 'os-reduced',
+            framePacing: { medianMs: 41.7 },
+            battleEntries: [
+              makeBattle({
+                battleIndex: 2,
+                segmentBattleIndex: 2,
+                medianMs: 41.7,
+                maxFrameMs: 42.1,
+                entranceDurationMs: 871,
+              }),
+            ],
+          },
+        ],
+        'both',
+      );
+      expect(crossHzBothErrors.some((e) => e.includes('motion=both:') && e.toLowerCase().includes('hz'))).toBe(true);
+
+      // P1-4: Cooldown-only 24Hz preset omitting framePacing AND intra-preset 60Hz+24Hz dilution MUST both be rejected!
+      const cooldownOnlyLowHzMismatch = validateBattleEntries(
+        [
+          {
+            runLabel: 'normal-60hz',
+            motion: 'normal',
+            battleEntries: [makeBattle({ battleIndex: 2, segmentBattleIndex: 2, segmentMedianMs: 16.7 })],
+          },
+          {
+            runLabel: 'ui-24hz-b1-only',
+            motion: 'ui-reduced',
+            battleEntries: [
+              makeBattle({
+                battleIndex: 1,
+                segmentBattleIndex: 1,
+                segmentMedianMs: 41.7,
+                entranceDurationMs: 620,
+              }),
+            ],
+          },
+        ],
+        'both',
+      );
+      expect(
+        cooldownOnlyLowHzMismatch.some((e) => e.includes('motion=both:') && e.includes('cross-preset effectiveHz')),
+      ).toBe(true);
+
+      const intraPresetMixedErrors = validateBattleEntries(
+        [
+          {
+            runLabel: 'normal-seedA-60hz',
+            motion: 'normal',
+            battleEntries: Array.from({ length: 8 }, (_, idx) =>
+              makeBattle({ battleIndex: idx + 1, segmentBattleIndex: idx + 1, segmentMedianMs: 16.7 }),
+            ),
+          },
+          {
+            runLabel: 'normal-seedB-24hz',
+            motion: 'normal',
+            battleEntries: [
+              makeBattle({ battleIndex: 1, segmentBattleIndex: 1, segmentMedianMs: 41.7, entranceDurationMs: 1080 }),
+            ],
+          },
+          {
+            runLabel: 'ui-60hz',
+            motion: 'ui-reduced',
+            battleEntries: [
+              makeBattle({
+                battleIndex: 2,
+                segmentBattleIndex: 2,
+                segmentMedianMs: 16.7,
+                expectedTotalMs: 840,
+                expectedInputUnlockMs: 340,
+                entranceDurationMs: 345,
+              }),
+            ],
+          },
+        ],
+        'both',
+      );
+      expect(
+        intraPresetMixedErrors.some((e) => e.includes('motion=both:') && e.includes('intra-preset effectiveHz')),
+      ).toBe(true);
+
+      // Repro 5 (Cat-3 P1): resolveCampaignMeasuredHz inspects preReload/postReload segments so a 24Hz
+      // pre-reload segment NEVER loses [LOW-HZ] tagging behind a 60Hz pooled median!
+      const fakePre24 = toReloadSegmentMetrics(post24Seg);
+      const fakePost60 = toReloadSegmentMetrics(pre60Seg);
+      expect(
+        resolveCampaignMeasuredHz(
+          { framePacing: pre60Seg.framePacing },
+          {
+            framePacing: pre60Seg.framePacing,
+            reloadSegments: { preReload: fakePre24, postReload: fakePost60 },
+          },
+        ),
+      ).toBe(24);
+
+      // Repro 6 (Cat-1 P2): resolveWalkHoldSafetyTimeoutMs keeps 1200ms at 60Hz and scales proportionally at low-Hz
+      expect(resolveWalkHoldSafetyTimeoutMs(16.67)).toBe(1200);
+      expect(resolveWalkHoldSafetyTimeoutMs(41.7)).toBeGreaterThanOrEqual(2900);
+      expect(resolveWalkHoldSafetyTimeoutMs(50)).toBe(3599);
+      expect(resolveWalkHoldSafetyTimeoutMs(60)).toBe(3600);
+      expect(resolveWalkHoldSafetyTimeoutMs(100)).toBe(3600);
     });
   });
 });

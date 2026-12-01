@@ -1,0 +1,923 @@
+/**
+ * Round 5 Regression Guards for `main @ 78f1950`:
+ * - Guard #1 (`mon-content` Batch 5D-2 96 encounters + `mon-core` `dedupeFloorEncounters`)
+ * - Guard #2 (`mon-world` `includeAltar` coexistence with `includeVault` + `includeTraps` + 4F tide)
+ * - Guard #3 (`mon-fx` `statusAura.ts` live ViewModel seam, zero-alloc dash reuse, palette & reducedMotion)
+ * - Guard #4 (`mon-fx` `CombatBurstLimiter` priority/window/reset & `NightcodexAudio` mute/dispose safety)
+ */
+
+import { describe, expect, it } from 'vitest';
+import {
+  CombatBurstLimiter,
+  isValidElementId,
+  resolveCombatPriority,
+} from '../../src/audio/elementSfx';
+import { NightcodexAudio } from '../../src/audio/synth';
+import { CONTENT_PACK } from '../../src/data/content-pack';
+import type { ElementId } from '../../src/render/palette';
+import {
+  drawUnitStatusAuras,
+  hasVisibleStatusAura,
+  type UnitStatusAuraInput,
+} from '../../src/render/statusAura';
+import { loadRunSave, saveRunState, type StorageLike } from '../../src/save/storage';
+import {
+  buildCorrodeTideMask,
+  generateDungeonFloor,
+  markAltarUsed,
+  movePlayer,
+  renderDungeonAscii,
+  validateDungeonFloor,
+  type DungeonFloor,
+  type DungeonRng,
+} from '../../src/sim/dungeon/index';
+import {
+  createRun,
+  stateHash,
+  step,
+  type Direction,
+  type EncounterNode,
+  type RunState,
+  type StarterCreatureSpec,
+} from '../../src/sim/index';
+import { projectRunStateToViewModel } from '../../src/ui/liveAdapter';
+
+const DEFAULT_STARTERS: readonly StarterCreatureSpec[] = [
+  { speciesId: 'echo_eave' },
+  { speciesId: 'corrode_moss' },
+  { speciesId: 'ember_candle' },
+];
+
+const BATCH_5D2_ENCOUNTER_IDS = [
+  'enc_f23_sheng_mirror',
+  'enc_f23_rime_rust',
+  'enc_f23_script_drum',
+  'enc_f23_shrine_forge',
+  'enc_f23_jade_rust',
+  'enc_f3_abyss_shrine',
+  'enc_f3_kiln_loam',
+  'enc_f3_elite_kiln_tide',
+  'enc_f34_fume_mirror',
+  'enc_f45_locust_ruin',
+  'enc_f45_fume_mercury',
+  'enc_f45_jade_ruin',
+  'enc_f45_edict_fume',
+  'enc_f45_beacon_thorn',
+  'enc_f45_brazier_tide',
+  'enc_f45_brand_ruin',
+] as const;
+
+const DIRS: ReadonlyArray<{ readonly dir: Direction; readonly dx: number; readonly dy: number }> = [
+  { dir: 'up', dx: 0, dy: -1 },
+  { dir: 'down', dx: 0, dy: 1 },
+  { dir: 'left', dx: -1, dy: 0 },
+  { dir: 'right', dx: 1, dy: 0 },
+];
+
+class MemoryStorage implements StorageLike {
+  public readonly map = new Map<string, string>();
+  public getItem(key: string): string | null {
+    return this.map.get(key) ?? null;
+  }
+  public setItem(key: string, value: string): void {
+    this.map.set(key, value);
+  }
+  public removeItem(key: string): void {
+    this.map.delete(key);
+  }
+}
+
+function descendOneFloor(state: RunState): RunState {
+  const ready: RunState = {
+    ...state,
+    dungeon: {
+      ...state.dungeon,
+      playerPos: state.dungeon.stairsPos,
+      stairsUnlocked: true,
+      encounters: state.dungeon.encounters.map((enc) =>
+        enc.tier === 'boss' ? { ...enc, resolved: true } : enc,
+      ),
+    },
+  };
+  return step(ready, { type: 'interact' }, CONTENT_PACK);
+}
+
+function stepIntoEncounter(state: RunState, encounter: EncounterNode): RunState | null {
+  const { width, height, tiles, encounters } = state.dungeon;
+  const otherOccupied = new Set(
+    encounters
+      .filter((e) => !e.resolved && e.id !== encounter.id)
+      .map((e) => `${e.pos.x},${e.pos.y}`),
+  );
+  for (const d of DIRS) {
+    const px = encounter.pos.x - d.dx;
+    const py = encounter.pos.y - d.dy;
+    if (px < 0 || py < 0 || px >= width || py >= height) continue;
+    if (tiles[py * width + px] === 'wall' || otherOccupied.has(`${px},${py}`)) continue;
+    const staged: RunState = {
+      ...state,
+      dungeon: {
+        ...state.dungeon,
+        playerPos: { x: px, y: py },
+      },
+    };
+    const next = step(staged, { type: 'move', dir: d.dir }, CONTENT_PACK);
+    if (next.phase === 'battle' && next.battle !== null) {
+      return next;
+    }
+  }
+  return null;
+}
+
+function isPureBlackOrWhite(color: string): boolean {
+  const normalized = color.trim().toLowerCase().replace(/\s+/g, '');
+  if (
+    normalized === '#000' ||
+    normalized === '#000000' ||
+    normalized === '#fff' ||
+    normalized === '#ffffff' ||
+    normalized === 'black' ||
+    normalized === 'white'
+  ) {
+    return true;
+  }
+  if (/^rgba?\(0,0,0(?:,[^)]+)?\)$/.test(normalized)) return true;
+  if (/^rgba?\(255,255,255(?:,[^)]+)?\)$/.test(normalized)) return true;
+  return false;
+}
+
+interface AuraCanvasSpy {
+  readonly ctx: CanvasRenderingContext2D;
+  readonly ops: string[];
+  readonly dashRefs: number[][];
+  readonly colors: string[];
+  readonly getSaveBalance: () => number;
+  readonly getMaxShadowBlur: () => number;
+  readonly getNonFiniteCount: () => number;
+  reset(): void;
+}
+
+function createAuraCanvasSpy(options?: {
+  readonly omitOptionalMethods?: boolean;
+}): AuraCanvasSpy {
+  const ops: string[] = [];
+  const dashRefs: number[][] = [];
+  const colors: string[] = [];
+  let saveDepth = 0;
+  let maxShadowBlur = 0;
+  let nonFiniteCount = 0;
+  let fillStyle = '';
+  let strokeStyle = '';
+  let lineWidth = 1;
+  let globalAlpha = 1;
+  let shadowBlur = 0;
+
+  const checkNums = (...nums: number[]): string => {
+    const parts: string[] = [];
+    for (const n of nums) {
+      if (!Number.isFinite(n)) {
+        nonFiniteCount += 1;
+        parts.push('NaN');
+      } else {
+        parts.push(n.toFixed(3));
+      }
+    }
+    return parts.join(',');
+  };
+
+  const rawCtx: Record<string, unknown> = {
+    get fillStyle() {
+      return fillStyle;
+    },
+    set fillStyle(v: string) {
+      fillStyle = String(v);
+      colors.push(fillStyle);
+    },
+    get strokeStyle() {
+      return strokeStyle;
+    },
+    set strokeStyle(v: string) {
+      strokeStyle = String(v);
+      colors.push(strokeStyle);
+    },
+    get lineWidth() {
+      return lineWidth;
+    },
+    set lineWidth(v: number) {
+      lineWidth = Number(v);
+      checkNums(lineWidth);
+    },
+    get globalAlpha() {
+      return globalAlpha;
+    },
+    set globalAlpha(v: number) {
+      globalAlpha = Number(v);
+      checkNums(globalAlpha);
+    },
+    get shadowBlur() {
+      return shadowBlur;
+    },
+    set shadowBlur(v: number) {
+      shadowBlur = Number(v);
+      if (shadowBlur > maxShadowBlur) maxShadowBlur = shadowBlur;
+    },
+    lineCap: 'butt',
+    lineJoin: 'miter',
+    save() {
+      saveDepth += 1;
+      ops.push('save');
+    },
+    restore() {
+      saveDepth -= 1;
+      ops.push('restore');
+    },
+    translate(x: number, y: number) {
+      ops.push(`translate(${checkNums(x, y)})`);
+    },
+    rotate(rad: number) {
+      ops.push(`rotate(${checkNums(rad)})`);
+    },
+    scale(x: number, y: number) {
+      ops.push(`scale(${checkNums(x, y)})`);
+    },
+    beginPath() {
+      ops.push('beginPath');
+    },
+    closePath() {
+      ops.push('closePath');
+    },
+    moveTo(x: number, y: number) {
+      ops.push(`M(${checkNums(x, y)})`);
+    },
+    lineTo(x: number, y: number) {
+      ops.push(`L(${checkNums(x, y)})`);
+    },
+    arc(x: number, y: number, r: number, s: number, e: number) {
+      ops.push(`arc(${checkNums(x, y, r, s, e)})`);
+    },
+    rect(x: number, y: number, w: number, h: number) {
+      ops.push(`rect(${checkNums(x, y, w, h)})`);
+    },
+    fillRect(x: number, y: number, w: number, h: number) {
+      ops.push(`fillRect(${checkNums(x, y, w, h)},${fillStyle})`);
+    },
+    strokeRect(x: number, y: number, w: number, h: number) {
+      ops.push(`strokeRect(${checkNums(x, y, w, h)},${strokeStyle})`);
+    },
+    fill() {
+      ops.push(`fill(${fillStyle},${globalAlpha.toFixed(3)})`);
+    },
+    stroke() {
+      ops.push(`stroke(${strokeStyle},${lineWidth.toFixed(2)},${globalAlpha.toFixed(3)})`);
+    },
+  };
+
+  if (options?.omitOptionalMethods !== true) {
+    rawCtx.ellipse = (x: number, y: number, rx: number, ry: number, rot: number, s: number, e: number) => {
+      ops.push(`ellipse(${checkNums(x, y, rx, ry, rot, s, e)})`);
+    };
+    rawCtx.quadraticCurveTo = (cpx: number, cpy: number, x: number, y: number) => {
+      ops.push(`Q(${checkNums(cpx, cpy, x, y)})`);
+    };
+    rawCtx.setLineDash = (segments: number[]) => {
+      dashRefs.push(segments);
+      ops.push(`dash([${segments.join(',')}])`);
+    };
+  }
+
+  return {
+    ctx: rawCtx as unknown as CanvasRenderingContext2D,
+    ops,
+    dashRefs,
+    colors,
+    getSaveBalance: () => saveDepth,
+    getMaxShadowBlur: () => maxShadowBlur,
+    getNonFiniteCount: () => nonFiniteCount,
+    reset() {
+      ops.length = 0;
+      dashRefs.length = 0;
+      colors.length = 0;
+      saveDepth = 0;
+      maxShadowBlur = 0;
+      nonFiniteCount = 0;
+    },
+  };
+}
+
+function makeTrackedDungeonRng(seed: number): { readonly rng: DungeonRng; readonly getCalls: () => number } {
+  let s = (seed >>> 0) || 1;
+  let calls = 0;
+  const nextUint32 = (): number => {
+    calls += 1;
+    s = (s + 0x6d2b79f5) >>> 0;
+    let t = Math.imul(s ^ (s >>> 15), 1 | s);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0);
+  };
+  return {
+    getCalls: () => calls,
+    rng: {
+      nextFloat: () => nextUint32() / 0x100000000,
+      nextInt: (min: number, max: number) => {
+        const lo = Math.ceil(min);
+        const hi = Math.floor(max);
+        if (hi <= lo) return lo;
+        return lo + (nextUint32() % (hi - lo + 1));
+      },
+    },
+  };
+}
+
+describe('Round 5 Regression Guards — Batch 5D-2 96 encounters, includeAltar & mon-fx (main @ 78f1950)', () => {
+  it('Guard #1 (5D-2 + Core): 96-encounter pack has all 16 new IDs, 0 same-floor dedupe duplicates, 0 RNG drift, and roundtrips save/load', () => {
+    const packById = new Map(
+      CONTENT_PACK.encounters
+        .filter((e): e is typeof e & { readonly encounterId: string } => typeof e.encounterId === 'string' && e.encounterId.length > 0)
+        .map((e) => [e.encounterId, e]),
+    );
+    expect(packById.size).toBeGreaterThanOrEqual(96);
+
+    // Every authored encounter has a unique unordered enemy-species pair; index all 16 Batch 5D-2 pairs
+    const batch5D2PairToAuthored = new Map<
+      string,
+      { readonly id: string; readonly expectedOrderedSpecies: readonly string[] }
+    >();
+    for (const id of BATCH_5D2_ENCOUNTER_IDS) {
+      const authored = packById.get(id);
+      expect(authored).toBeDefined();
+      const speciesList =
+        authored!.enemySlots !== undefined && authored!.enemySlots.length > 0
+          ? authored!.enemySlots.map((s) => s.speciesId)
+          : authored!.partnerSpeciesId !== undefined
+            ? [authored!.speciesId, authored!.partnerSpeciesId]
+            : [authored!.speciesId];
+      const pairKey = [...speciesList].sort().join('+');
+      expect(batch5D2PairToAuthored.has(pairKey)).toBe(false);
+      batch5D2PairToAuthored.set(pairKey, { id, expectedOrderedSpecies: speciesList });
+    }
+
+    const baseLoadout = {
+      starterParty: DEFAULT_STARTERS,
+      maxFloors: 5,
+      content: CONTENT_PACK,
+      rollStarterAffixes: true,
+      shrineChoiceMode: true,
+      sanctuaryMode: true,
+      vaultMode: true,
+      trapMode: true,
+      floorThemeMode: true,
+    } as const;
+
+    let baselineDuplicateFloors = 0;
+    const seen5D2Ids = new Set<string>();
+    const storage = new MemoryStorage();
+    let verifiedSaveRoundtrip = false;
+
+    for (let seed = 3001; seed < 3016; seed += 1) {
+      let baseState = createRun(seed, baseLoadout);
+      let dedupeState = createRun(seed, { ...baseLoadout, dedupeFloorEncounters: true });
+
+      for (let floorNum = 1; floorNum <= 5; floorNum += 1) {
+        // Zero RNG drift between dedupe off vs on at every floor 1..5
+        expect(dedupeState.rngState).toEqual(baseState.rngState);
+
+        // Positive-control measurement on baseline (without dedupe)
+        const basePairs: string[] = [];
+        for (const node of baseState.dungeon.encounters) {
+          if (node.tier !== 'common' || node.resolved) continue;
+          const b = stepIntoEncounter(baseState, node);
+          expect(b?.battle).not.toBeNull();
+          basePairs.push([...b!.battle!.enemies.map((e) => e.speciesId)].sort().join('+'));
+        }
+        if (new Set(basePairs).size < basePairs.length) {
+          baselineDuplicateFloors += 1;
+        }
+
+        // With dedupeFloorEncounters: true, 0 duplicate common enemy-species pairs on EVERY floor!
+        const dedupePairs = new Set<string>();
+        for (const node of dedupeState.dungeon.encounters) {
+          if (node.resolved) continue;
+          const b = stepIntoEncounter(dedupeState, node);
+          expect(b?.battle).not.toBeNull();
+          const pairKey = [...b!.battle!.enemies.map((e) => e.speciesId)].sort().join('+');
+          const matched5D2 = batch5D2PairToAuthored.get(pairKey);
+          if (matched5D2 !== undefined) {
+            seen5D2Ids.add(matched5D2.id);
+            // Live sim aligns enemies[0] to overworld node.speciesId (`alignEncounterSlotsToLead`),
+            // preserving exact enemy count & boss flag!
+            expect(b!.battle!.enemies[0]?.speciesId).toBe(node.speciesId);
+            expect(b!.battle!.enemies.length).toBe(matched5D2.expectedOrderedSpecies.length);
+            expect(b!.battle!.isBoss).toBe(node.tier === 'boss');
+          }
+          if (node.tier === 'common') {
+            expect(dedupePairs.has(pairKey)).toBe(false);
+            dedupePairs.add(pairKey);
+          }
+        }
+
+        // Save/load roundtrip check on Floor 3 (mid-campaign with 4 modes active)
+        if (!verifiedSaveRoundtrip && floorNum === 3) {
+          const saved = saveRunState(dedupeState, storage);
+          expect(saved.ok).toBe(true);
+          const loaded = loadRunSave(storage);
+          expect(loaded.status).toBe('ok');
+          if (loaded.status === 'ok') {
+            expect(stateHash(loaded.data.state)).toBe(stateHash(dedupeState));
+          }
+          verifiedSaveRoundtrip = true;
+        }
+
+        if (floorNum < 5) {
+          baseState = descendOneFloor(baseState);
+          dedupeState = descendOneFloor(dedupeState);
+        }
+      }
+    }
+
+    // Positive controls: baseline actually had duplicates, and Batch 5D-2 encounters actually spawned live!
+    expect(baselineDuplicateFloors).toBeGreaterThan(0);
+    expect(seen5D2Ids.size).toBeGreaterThan(0);
+    expect(verifiedSaveRoundtrip).toBe(true);
+  }, 15_000);
+
+  it('Guard #2 (World): includeAltar coexists with vault/traps/4F tide with 0 RNG drift, trap-free dry access, and pure markAltarUsed lifecycle', () => {
+    let totalAltarsSeen = 0;
+    let floor4AltarsChecked = 0;
+    let lifecycleFloor: DungeonFloor | null = null;
+
+    for (let seed = 4001; seed < 4031; seed += 1) {
+      for (let floorIndex = 1; floorIndex <= 5; floorIndex += 1) {
+        const floorSeed = seed * 17 + floorIndex;
+        const baseCfg = {
+          floorIndex,
+          isBossFloor: floorIndex === 3 || floorIndex === 5,
+          useFloorProfile: true,
+          includeSanctuary: true,
+          includeVault: true,
+          includeTraps: true,
+        } as const;
+
+        const rngWithout = makeTrackedDungeonRng(floorSeed);
+        const rngWith = makeTrackedDungeonRng(floorSeed);
+        const withoutAltar = generateDungeonFloor(rngWithout.rng, baseCfg);
+        const withAltar = generateDungeonFloor(rngWith.rng, { ...baseCfg, includeAltar: true });
+
+        // Zero extra RNG calls & zero layout mutation outside room kind & altars array
+        expect(rngWith.getCalls()).toBe(rngWithout.getCalls());
+        expect(withoutAltar.altars).toBeUndefined();
+        expect(withAltar.tiles).toEqual(withoutAltar.tiles);
+        expect(withAltar.encounters).toEqual(withoutAltar.encounters);
+        expect(withAltar.shrines).toEqual(withoutAltar.shrines);
+        expect(withAltar.sanctuaries).toEqual(withoutAltar.sanctuaries);
+        expect(withAltar.vaults).toEqual(withoutAltar.vaults);
+        expect(withAltar.traps).toEqual(withoutAltar.traps);
+
+        const validation = validateDungeonFloor(withAltar, {
+          requireBossHall: floorIndex === 3 || floorIndex === 5,
+        });
+        expect(validation.ok).toBe(true);
+
+        const altars = withAltar.altars ?? [];
+        if (altars.length > 0) {
+          totalAltarsSeen += altars.length;
+          const altar = altars[0]!;
+          if (lifecycleFloor === null) {
+            lifecycleFloor = withAltar;
+          }
+
+          // Zero coordinate overlap with any other POI or stairs/spawn
+          const forbiddenCoords = new Set<string>([
+            `${withAltar.playerPos.x},${withAltar.playerPos.y}`,
+            `${withAltar.stairsPos.x},${withAltar.stairsPos.y}`,
+            ...withAltar.shrines.map((s) => `${s.pos.x},${s.pos.y}`),
+            ...(withAltar.sanctuaries ?? []).map((s) => `${s.pos.x},${s.pos.y}`),
+            ...(withAltar.vaults ?? []).map((v) => `${v.pos.x},${v.pos.y}`),
+            ...(withAltar.traps ?? []).map((t) => `${t.pos.x},${t.pos.y}`),
+          ]);
+          expect(forbiddenCoords.has(`${altar.pos.x},${altar.pos.y}`)).toBe(false);
+
+          // 4F Corrode Tide MUST leave altar tile dry AND reachable via trap-free dry BFS
+          const tideMask = floorIndex === 4 ? buildCorrodeTideMask(withAltar) : null;
+          if (tideMask !== null) {
+            floor4AltarsChecked += 1;
+            expect(tideMask[altar.pos.y * withAltar.width + altar.pos.x]).toBe(false);
+          }
+
+          const trapCoords = new Set(
+            (withAltar.traps ?? [])
+              .filter((t) => !t.triggered && !t.disarmed)
+              .map((t) => `${t.pos.x},${t.pos.y}`),
+          );
+          const startKey = `${withAltar.playerPos.x},${withAltar.playerPos.y}`;
+          const targetKey = `${altar.pos.x},${altar.pos.y}`;
+          const visited = new Set<string>([startKey]);
+          const queue = [withAltar.playerPos];
+          let reachedAltarSafely = false;
+          while (queue.length > 0) {
+            const cur = queue.shift()!;
+            if (`${cur.x},${cur.y}` === targetKey) {
+              reachedAltarSafely = true;
+              break;
+            }
+            for (const d of DIRS) {
+              const nx = cur.x + d.dx;
+              const ny = cur.y + d.dy;
+              if (nx < 0 || ny < 0 || nx >= withAltar.width || ny >= withAltar.height) continue;
+              const idx = ny * withAltar.width + nx;
+              if (withAltar.tiles[idx] === 'wall') continue;
+              const k = `${nx},${ny}`;
+              if (visited.has(k) || trapCoords.has(k)) continue;
+              if (tideMask !== null && tideMask[idx] === true) continue;
+              visited.add(k);
+              queue.push({ x: nx, y: ny });
+            }
+          }
+          expect(reachedAltarSafely).toBe(true);
+        }
+      }
+    }
+
+    expect(totalAltarsSeen).toBeGreaterThan(0);
+    expect(floor4AltarsChecked).toBeGreaterThan(0);
+    expect(lifecycleFloor).not.toBeNull();
+
+    // Stateful altar interaction chain: movePlayer -> outcome:'altar' -> markAltarUsed -> ASCII '&' gone & re-step is 'moved'
+    const altar = lifecycleFloor!.altars![0]!;
+    expect(renderDungeonAscii(lifecycleFloor!, 'full')).toContain('&');
+
+    let steppedOutcome: string | null = null;
+    let steppedAltarId: string | undefined;
+    let usedFloor: DungeonFloor | null = null;
+    for (const d of DIRS) {
+      const px = altar.pos.x - d.dx;
+      const py = altar.pos.y - d.dy;
+      if (
+        px < 0 ||
+        py < 0 ||
+        px >= lifecycleFloor!.width ||
+        py >= lifecycleFloor!.height ||
+        lifecycleFloor!.tiles[py * lifecycleFloor!.width + px] === 'wall'
+      ) {
+        continue;
+      }
+      const stagedFloor: DungeonFloor = {
+        ...lifecycleFloor!,
+        playerPos: { x: px, y: py },
+        encounters: lifecycleFloor!.encounters.filter(
+          (e) => !(e.pos.x === altar.pos.x && e.pos.y === altar.pos.y),
+        ),
+      };
+      const res = movePlayer(stagedFloor, d.dir);
+      steppedOutcome = res.outcome;
+      steppedAltarId = res.altarId;
+      usedFloor = markAltarUsed(res.floor, altar.id);
+      // Purity check: original floor altar remains unused
+      expect(lifecycleFloor!.altars![0]!.used).toBe(false);
+      expect(usedFloor.altars![0]!.used).toBe(true);
+      expect(renderDungeonAscii(usedFloor, 'full')).not.toContain('&');
+      // Re-stepping onto the used altar from adjacent tile yields ordinary 'moved'
+      const reStep = movePlayer({ ...usedFloor, playerPos: { x: px, y: py } }, d.dir);
+      expect(reStep.outcome).toBe('moved');
+      expect(
+        validateDungeonFloor(usedFloor, { allowPlayerOutsideSpawn: true }).ok,
+      ).toBe(true);
+      break;
+    }
+    expect(steppedOutcome).toBe('altar');
+    expect(steppedAltarId).toBe(altar.id);
+
+    // Default createRun isolation guard: altars remain omitted until core wires altarMode
+    const defaultRun = createRun(42, {
+      starterParty: DEFAULT_STARTERS,
+      maxFloors: 5,
+      content: CONTENT_PACK,
+    });
+    expect(defaultRun.dungeon.altars).toBeUndefined();
+  });
+
+  it('Guard #3 (FX StatusAura): live ViewModel seam, zero-alloc dash reuse, palette redline, reducedMotion determinism & minimal-mock resilience', () => {
+    // 1. Live sim -> projectRunStateToViewModel -> statusAura seam check
+    const run = createRun(42, {
+      starterParty: DEFAULT_STARTERS,
+      maxFloors: 5,
+      content: CONTENT_PACK,
+      rollStarterAffixes: true,
+    });
+    const firstEnc = run.dungeon.encounters.find((e) => !e.resolved);
+    expect(firstEnc).toBeDefined();
+    const battleRun = stepIntoEncounter(run, firstEnc!);
+    expect(battleRun?.battle).not.toBeNull();
+    const vm = projectRunStateToViewModel(battleRun!, { content: CONTENT_PACK });
+    expect(vm.battle).not.toBeNull();
+
+    const liveUnits = [...vm.battle!.allies, ...vm.battle!.foes];
+    expect(liveUnits.length).toBeGreaterThanOrEqual(2);
+    const liveSpy = createAuraCanvasSpy();
+    for (const unit of liveUnits) {
+      const auraInput: UnitStatusAuraInput = {
+        x: 320,
+        y: 260,
+        plinthX: 320,
+        plinthY: 307,
+        size: 128,
+        isFront: unit.row === 'front',
+        shield: unit.shield,
+        maxHp: unit.maxHp,
+        weakness: unit.weakness,
+        statuses: unit.statuses,
+        ...(unit.clanTelemetry !== undefined ? { clanTelemetry: unit.clanTelemetry } : {}),
+        animTimeSec: 0.4,
+        reducedMotion: false,
+      };
+      // Must never throw on real ViewModel projections
+      drawUnitStatusAuras(liveSpy.ctx, auraInput);
+    }
+    expect(liveSpy.ops.length).toBeGreaterThan(0);
+    expect(liveSpy.getSaveBalance()).toBe(0);
+    expect(liveSpy.getNonFiniteCount()).toBe(0);
+
+    // 2. Stacked 8-channel status fixture: zero-alloc dash reuse + palette redline + reducedMotion invariance
+    const allStatusInputBase: Omit<UnitStatusAuraInput, 'animTimeSec' | 'reducedMotion'> = {
+      x: 420,
+      y: 280,
+      plinthX: 420,
+      plinthY: 327,
+      size: 128,
+      isFront: true,
+      shield: 24,
+      maxHp: 100,
+      weakness: 3,
+      statuses: [
+        { id: 'corrode', shortLabel: '蚀', stacks: 3, duration: 2, tone: 'corrode' },
+        { id: 'ember', shortLabel: '燃', stacks: 2, duration: 2, tone: 'ember' },
+        { id: 'seal', shortLabel: '印', stacks: 2, duration: 2, tone: 'seal' },
+        { id: 'echo', shortLabel: '鸣', stacks: 2, duration: 2, tone: 'echo' },
+        { id: 'vulnerable', shortLabel: '破', stacks: 1, duration: 1, tone: 'debuff' },
+        { id: 'charge_lock', shortLabel: '封', stacks: 1, duration: 1, tone: 'debuff' },
+      ],
+      clanTelemetry: {
+        corrodeStacks: 3,
+        corrodeDefShred: 6,
+        corrodeEotDamage: 6,
+        sealStacks: 2,
+        sealSlow: 2,
+        echoStacks: 2,
+        pendingEcho: 8,
+        emberStacks: 2,
+        emberBonusPct: 18,
+      },
+    };
+    expect(hasVisibleStatusAura(allStatusInputBase)).toBe(true);
+    expect(
+      hasVisibleStatusAura({ shield: 0, weakness: 0, statuses: [] }),
+    ).toBe(false);
+
+    // Zero-alloc dash reuse across 5 animated frames
+    const frameSpy = createAuraCanvasSpy();
+    drawUnitStatusAuras(frameSpy.ctx, { ...allStatusInputBase, animTimeSec: 0, reducedMotion: false });
+    const frame1Ops = frameSpy.ops.join('|');
+    expect(frameSpy.ops.length).toBeGreaterThan(20);
+    expect(frameSpy.dashRefs.length).toBeGreaterThan(0);
+    const allowedDashRefs = new Set<number[]>(frameSpy.dashRefs);
+    expect(frameSpy.dashRefs[frameSpy.dashRefs.length - 1]).toEqual([]);
+
+    for (const t of [0.25, 0.5, 0.75, 1.0]) {
+      frameSpy.reset();
+      drawUnitStatusAuras(frameSpy.ctx, {
+        ...allStatusInputBase,
+        animTimeSec: t,
+        reducedMotion: false,
+      });
+      expect(frameSpy.getSaveBalance()).toBe(0);
+      expect(frameSpy.getMaxShadowBlur()).toBe(0);
+      expect(frameSpy.getNonFiniteCount()).toBe(0);
+      for (const ref of frameSpy.dashRefs) {
+        expect(allowedDashRefs.has(ref)).toBe(true);
+      }
+      expect(frameSpy.dashRefs[frameSpy.dashRefs.length - 1]).toEqual([]);
+      for (const color of frameSpy.colors) {
+        expect(isPureBlackOrWhite(color)).toBe(false);
+      }
+    }
+    // Positive control: animated mode DOES vary across animTimeSec
+    const frameLastOps = frameSpy.ops.join('|');
+    expect(frameLastOps).not.toBe(frame1Ops);
+
+    // reducedMotion: true MUST produce byte-identical Canvas2D op traces across arbitrary animTimeSec!
+    const reducedTraces: string[] = [];
+    for (const t of [0, 0.37, 12.5, 9999]) {
+      frameSpy.reset();
+      drawUnitStatusAuras(frameSpy.ctx, {
+        ...allStatusInputBase,
+        animTimeSec: t,
+        reducedMotion: true,
+      });
+      expect(frameSpy.ops.length).toBeGreaterThan(20);
+      expect(frameSpy.getSaveBalance()).toBe(0);
+      expect(frameSpy.getNonFiniteCount()).toBe(0);
+      reducedTraces.push(frameSpy.ops.join('|'));
+    }
+    for (let i = 1; i < reducedTraces.length; i += 1) {
+      expect(reducedTraces[i]).toBe(reducedTraces[0]);
+    }
+
+    // 3. Minimal Canvas2D mock (no ellipse/setLineDash/quadraticCurveTo) + degenerate NaN/Infinity inputs
+    const minimalSpy = createAuraCanvasSpy({ omitOptionalMethods: true });
+    expect(() =>
+      drawUnitStatusAuras(minimalSpy.ctx, {
+        ...allStatusInputBase,
+        animTimeSec: 0.5,
+        reducedMotion: false,
+      }),
+    ).not.toThrow();
+    expect(minimalSpy.getSaveBalance()).toBe(0);
+    expect(minimalSpy.getNonFiniteCount()).toBe(0);
+
+    // 3a. Valid x/y/size with degenerate plinth/maxHp/animTimeSec exercises internal fallback branches
+    minimalSpy.reset();
+    expect(() =>
+      drawUnitStatusAuras(minimalSpy.ctx, {
+        ...allStatusInputBase,
+        plinthX: Number.NEGATIVE_INFINITY,
+        plinthY: Number.NaN,
+        maxHp: 0,
+        animTimeSec: Number.NaN,
+        reducedMotion: false,
+      }),
+    ).not.toThrow();
+    expect(minimalSpy.ops.length).toBeGreaterThan(0);
+    expect(minimalSpy.getSaveBalance()).toBe(0);
+    expect(minimalSpy.getNonFiniteCount()).toBe(0);
+
+    // 3b. Degenerate x/y/size exercises early-exit guard cleanly without throwing or leaking save depth
+    minimalSpy.reset();
+    expect(() =>
+      drawUnitStatusAuras(minimalSpy.ctx, {
+        ...allStatusInputBase,
+        x: Number.NaN,
+        y: Number.POSITIVE_INFINITY,
+        plinthX: Number.NEGATIVE_INFINITY,
+        plinthY: Number.NaN,
+        size: -40,
+        maxHp: 0,
+        animTimeSec: Number.NaN,
+        reducedMotion: false,
+      }),
+    ).not.toThrow();
+    expect(minimalSpy.getSaveBalance()).toBe(0);
+    expect(minimalSpy.getNonFiniteCount()).toBe(0);
+  });
+
+  it('Guard #4 (FX Audio): CombatBurstLimiter enforces per-element/total caps, high-priority override & clock reset; NightcodexAudio mute/dispose spawns 0 nodes', () => {
+    // 1. Element ID runtime guard
+    const validElements: readonly ElementId[] = ['metal', 'wood', 'water', 'fire', 'earth'];
+    for (const el of validElements) {
+      expect(isValidElementId(el)).toBe(true);
+    }
+    expect(isValidElementId('lightning')).toBe(false);
+    expect(isValidElementId('')).toBe(false);
+    expect(isValidElementId(null)).toBe(false);
+
+    // 2. Priority resolution
+    expect(resolveCombatPriority({ element: 'fire', tier: 'light', relation: 'neutral' })).toBe('normal');
+    expect(resolveCombatPriority({ element: 'fire', tier: 'light', isCrit: true })).toBe('high');
+    expect(resolveCombatPriority({ element: 'metal', tier: 'ultimate' })).toBe('high');
+    expect(resolveCombatPriority({ element: 'wood', relation: 'advantage' })).toBe('high');
+
+    // 3. CombatBurstLimiter window, per-element cap (2), total cap (4), high-priority +1 override & clock reset
+    const limiter = new CombatBurstLimiter();
+    const a1 = limiter.tryAcquire('fire', 1.0, 'normal');
+    const a2 = limiter.tryAcquire('fire', 1.01, 'normal');
+    const a3SameElementCap = limiter.tryAcquire('fire', 1.02, 'normal');
+    expect(a1.allowed).toBe(true);
+    expect(a2.allowed).toBe(true);
+    expect(a1.gainScale).toBe(1);
+    expect(a2.gainScale).toBeGreaterThanOrEqual(0.45);
+    expect(a2.gainScale).toBeLessThanOrEqual(a1.gainScale);
+    expect(a3SameElementCap).toEqual({ allowed: false, gainScale: 0 });
+
+    const a4 = limiter.tryAcquire('metal', 1.02, 'normal');
+    const a5 = limiter.tryAcquire('water', 1.03, 'normal');
+    const a6TotalCap = limiter.tryAcquire('wood', 1.04, 'normal');
+    expect(a4.allowed).toBe(true);
+    expect(a5.allowed).toBe(true);
+    expect(a6TotalCap).toEqual({ allowed: false, gainScale: 0 });
+
+    // 1 high-priority slot overrides total cap (4 -> 5), then 2nd high-priority hits hard cap
+    const a7High = limiter.tryAcquire('wood', 1.04, 'high');
+    const a8HighCap = limiter.tryAcquire('earth', 1.04, 'high');
+    expect(a7High.allowed).toBe(true);
+    expect(a7High.gainScale).toBeGreaterThanOrEqual(0.45);
+    expect(a8HighCap).toEqual({ allowed: false, gainScale: 0 });
+
+    // Window expiration (+0.09s > 0.085s) restores full gainScale = 1
+    const afterWindow = limiter.tryAcquire('fire', 1.15, 'normal');
+    expect(afterWindow).toEqual({ allowed: true, gainScale: 1 });
+
+    // Clock reset resilience (10.0s -> 0.02s clears prior window)
+    limiter.tryAcquire('earth', 10.0, 'normal');
+    limiter.tryAcquire('earth', 10.01, 'normal');
+    const afterReset = limiter.tryAcquire('earth', 0.02, 'normal');
+    expect(afterReset).toEqual({ allowed: true, gainScale: 1 });
+
+    // 4. NightcodexAudio mute & dispose safety: 0 nodes created, 0 throws
+    let createdNodeCount = 0;
+    const makeFakeAudioParam = () => ({
+      value: 1,
+      setValueAtTime() {},
+      linearRampToValueAtTime() {},
+      exponentialRampToValueAtTime() {},
+      cancelScheduledValues() {},
+    });
+    const fakeCtx = {
+      state: 'running',
+      currentTime: 1.0,
+      sampleRate: 44100,
+      destination: {},
+      resume: async () => {},
+      close: async () => {},
+      createGain() {
+        createdNodeCount += 1;
+        return { gain: makeFakeAudioParam(), connect() {}, disconnect() {} };
+      },
+      createOscillator() {
+        createdNodeCount += 1;
+        return {
+          type: 'sine',
+          frequency: makeFakeAudioParam(),
+          connect() {},
+          disconnect() {},
+          start() {},
+          stop() {},
+          onended: null,
+        };
+      },
+      createBiquadFilter() {
+        createdNodeCount += 1;
+        return {
+          type: 'lowpass',
+          frequency: makeFakeAudioParam(),
+          Q: makeFakeAudioParam(),
+          connect() {},
+          disconnect() {},
+        };
+      },
+      createDynamicsCompressor() {
+        createdNodeCount += 1;
+        return {
+          threshold: makeFakeAudioParam(),
+          knee: makeFakeAudioParam(),
+          ratio: makeFakeAudioParam(),
+          attack: makeFakeAudioParam(),
+          release: makeFakeAudioParam(),
+          connect() {},
+          disconnect() {},
+        };
+      },
+      createBufferSource() {
+        createdNodeCount += 1;
+        return {
+          buffer: null,
+          loop: false,
+          playbackRate: makeFakeAudioParam(),
+          connect() {},
+          disconnect() {},
+          start() {},
+          stop() {},
+          onended: null,
+        };
+      },
+      createBuffer(_ch: number, len: number) {
+        return { getChannelData: () => new Float32Array(len) };
+      },
+    } as unknown as AudioContext;
+
+    const audio = new NightcodexAudio({
+      createContext: () => fakeCtx,
+    });
+    // Positive control (P1-2): unlock graph first and prove unmuted elemental SFX + level-up cue
+    // genuinely return `true` and spawn > 0 WebAudio nodes!
+    expect(audio.unlock()).toBe(true);
+    const nodesBeforeUnmuted = createdNodeCount;
+    expect(audio.playElementalCombatSfx({ element: 'fire', tier: 'heavy', isCrit: true })).toBe(true);
+    expect(audio.playLevelUpCue()).toBe(true);
+    expect(createdNodeCount).toBeGreaterThan(nodesBeforeUnmuted);
+
+    // Now prove setMuted(true) returns false and creates ZERO additional audio nodes
+    audio.setMuted(true);
+    const nodesBeforeMutedCalls = createdNodeCount;
+    for (const el of validElements) {
+      expect(audio.playElementalCombatSfx({ element: el, tier: 'heavy', isCrit: true })).toBe(false);
+    }
+    expect(audio.playLevelUpCue()).toBe(false);
+    expect(createdNodeCount).toBe(nodesBeforeMutedCalls);
+
+    // Now prove dispose() permanently blocks playback with ZERO additional nodes created
+    audio.setMuted(false);
+    audio.dispose();
+    const nodesBeforeDisposedCalls = createdNodeCount;
+    expect(audio.playElementalCombatSfx({ element: 'fire', tier: 'ultimate' })).toBe(false);
+    expect(audio.playLevelUpCue()).toBe(false);
+    expect(createdNodeCount).toBe(nodesBeforeDisposedCalls);
+  });
+});

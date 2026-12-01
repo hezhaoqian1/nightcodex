@@ -1,6 +1,10 @@
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { runBaseCampCampaign, type CampaignReport } from './campaign';
+import {
+  resolveCampaignMeasuredHz,
+  runBaseCampCampaign,
+  type CampaignReport,
+} from './campaign';
 import {
   DEFAULT_VITE_PORT,
   LOW_HZ_NON_COMPARABLE_TAG,
@@ -302,6 +306,13 @@ async function openFreshGamePage(
   }
 }
 
+export function resolveWalkHoldSafetyTimeoutMs(measuredMedianMs: number): number {
+  const safeMedian =
+    Number.isFinite(measuredMedianMs) && measuredMedianMs > 0 ? measuredMedianMs : 16.67;
+  const scale = Math.max(1, safeMedian / 16.67);
+  return Math.min(3600, Math.round(1200 * scale));
+}
+
 /**
  * Dedicated Floor 1 walk sample burst: measures per-frame Canvas2D tile-cache displacement
  * during BOTH discrete single-step walking AND continuous held-key walking across >= 3 tiles.
@@ -440,12 +451,13 @@ async function runWalkBurst(
 
     // 3. Continuous held-key walk keeping >= 1 safe overshoot buffer tile
     await waitBlitOrRecord('preContinuousHold');
+    const preHoldTelemetry = await collectProbeTelemetry(page);
     const startPos = shadow.dungeon.playerPos;
     const holdKey = DIR_TO_KEY[plan.holdDir];
     const targetHoldTiles =
       plan.holdMaxTiles >= 4 ? Math.min(4, plan.holdMaxTiles - 1) : Math.max(2, plan.holdMaxTiles - 1);
     const minRequiredHoldTiles = plan.holdMaxTiles >= 4 ? 3 : 2;
-    const holdSafetyTimeoutMs = 1200;
+    const holdSafetyTimeoutMs = resolveWalkHoldSafetyTimeoutMs(preHoldTelemetry.framePacing.medianMs);
 
     await beginWalkSession(page, 'continuous-hold');
     const holdStart = Date.now();
@@ -730,7 +742,7 @@ function printPlaythroughSummary(r: PlaythroughSummary): void {
     `[${r.runLabel}] seed=${r.seed} motion=${r.motion} (HUD="${r.motionVerification.motionBtnText}", osReduced=${r.motionVerification.osReducedMedia}, attr=${String(r.motionVerification.motionAttr)})`,
   );
   console.log(
-    `  outcome=${r.outcome} phase=${r.finalPhase} floor=${r.finalFloor}/${r.floors} (maxReached=${r.floorReached})${r.deathCause !== null ? ` death=${r.deathCause}@F${String(r.deathFloor)}` : ''} steps=${r.stepsTaken} battles=${r.battlesWon}/${r.battlesEntered} pacts=${r.pactsSucceeded}/${r.pactsAttempted} relics=${r.relicsCollected}${r.vaultsResolved > 0 ? ` vaults=${r.vaultsResolved}` : ''}${r.trapsTriggered > 0 ? ` traps=${r.trapsTriggered}` : ''} hash=${r.finalStateHash} domDigest=${r.browserDomDigest} wall=${r.wallDurationMs}ms`,
+    `  outcome=${r.outcome} phase=${r.finalPhase} floor=${r.finalFloor}/${r.floors} (maxReached=${r.floorReached})${r.deathCause !== null ? ` death=${r.deathCause}@F${String(r.deathFloor)}` : ''} steps=${r.stepsTaken} battles=${r.battlesWon}/${r.battlesEntered} pacts=${r.pactsSucceeded}/${r.pactsAttempted} relics=${r.relicsCollected}${r.vaultsResolved > 0 ? ` vaults=${r.vaultsResolved}` : ''}${r.trapsTriggered > 0 ? ` traps=${r.trapsTriggered}` : ''} hash=${r.finalStateHash} domDigest=${r.browserDomDigest} wall=${r.wallDurationMs}ms gameplayWall=${r.gameplayWallDurationMs}ms${r.screenshotPausedMs > 0 ? ` shotPause=${r.screenshotPausedMs}ms` : ''}`,
   );
   console.log(formatFramePacingLine(r.framePacing));
   console.log(
@@ -1066,13 +1078,10 @@ async function main(): Promise<void> {
       }
 
       const crossMotionErrors = validateCampaignCrossMotionBattleEntries(campaigns, opts.motion);
-      const campaignHzValues = campaigns
-        .flatMap((c) => [c.run1?.framePacing.effectiveHz, c.run2?.framePacing.effectiveHz])
-        .filter((hz): hz is number => typeof hz === 'number' && Number.isFinite(hz) && hz > 0);
-      const campaignEnv = attachMeasuredHzToEnvironment(
-        environment,
-        campaignHzValues.length > 0 ? Math.min(...campaignHzValues) : null,
+      const campaignMinHz = resolveCampaignMeasuredHz(
+        ...campaigns.flatMap((c) => [c.run1, c.run2]),
       );
+      const campaignEnv = attachMeasuredHzToEnvironment(environment, campaignMinHz);
       const combinedFailures = [
         ...campaigns.flatMap((c) => c.failureReasons),
         ...crossMotionErrors,

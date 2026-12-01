@@ -55,6 +55,8 @@ export interface BlitStatus {
 export interface BattleEntryMetric {
   readonly battleIndex: number;
   readonly segmentBattleIndex?: number;
+  readonly segmentMedianMs?: number;
+  readonly segmentEffectiveHz?: number;
   readonly floor: number;
   readonly isBoss: boolean;
   readonly speciesId: string;
@@ -502,6 +504,10 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
     ) {
       activeBattleEntry.entranceFinishedAtMs = hudMs;
       activeBattleEntry.entranceFinishedTs = now;
+      // MutationObserver runs in the microtask of the HUD-unlock frame BEFORE the browser finishes
+      // painting/compositing that frame; capture the very next rAF delta so HUD-unlock paint stalls
+      // are never silently dropped when effectiveRemainingAfterHudMs === 0!
+      activeBattleEntry.awaitFinalHudFrame = true;
     }
   };
 
@@ -587,9 +593,14 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
         if (activeBattleEntry.entranceActualStartTs === null && checkBattleEntered()) {
           activeBattleEntry.entranceActualStartTs = performance.now();
         }
+        if (activeBattleEntry.awaitFinalHudFrame && (isPerfPaused || isSkippedPostPauseRaf)) {
+          // Never latch awaitFinalHudFrame across a screenshot/perf pause or smear post-resume dt
+          // onto the finished battle-entry window.
+          activeBattleEntry.awaitFinalHudFrame = false;
+        }
         if (
           activeBattleEntry.entranceActualStartTs !== null &&
-          activeBattleEntry.entranceFinishedAtMs === null &&
+          (activeBattleEntry.entranceFinishedAtMs === null || activeBattleEntry.awaitFinalHudFrame) &&
           ts > activeBattleEntry.entranceActualStartTs &&
           !isPerfPaused &&
           !isSkippedPostPauseRaf
@@ -599,7 +610,14 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
               ? dt
               : Math.max(0, ts - activeBattleEntry.entranceActualStartTs);
           activeBattleEntry.frameDeltas.push(effectiveDt);
-          if (activeBattleEntry.hudVisibleAtMs === null) {
+          if (activeBattleEntry.awaitFinalHudFrame) {
+            activeBattleEntry.awaitFinalHudFrame = false;
+            const postHudNow = performance.now();
+            activeBattleEntry.entranceFinishedTs = Math.max(
+              activeBattleEntry.entranceFinishedTs || 0,
+              postHudNow,
+            );
+          } else if (activeBattleEntry.hudVisibleAtMs === null) {
             activeBattleEntry.preHudFrames += 1;
             activeBattleEntry.preHudWallSum += effectiveDt;
             activeBattleEntry.clampedElapsedBeforeHudMs += Math.min(effectiveDt, 50);
@@ -1044,6 +1062,7 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
         clampedElapsedSinceHudMs: 0,
         hudVisibleAtMs: null,
         entranceFinishedAtMs: null,
+        awaitFinalHudFrame: false,
       };
       ensureBindingBarObserver();
       return battleEntryCounter;
@@ -1067,6 +1086,7 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
       const hudVisible = activeBattleEntry.hudVisibleAtMs !== null;
       const readyForInput =
         hudVisible &&
+        !activeBattleEntry.awaitFinalHudFrame &&
         activeBattleEntry.clampedElapsedSinceHudMs >=
           activeBattleEntry.effectiveRemainingAfterHudMs + activeBattleEntry.readySafetyBufferMs;
       return {
@@ -1113,7 +1133,9 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
       const windowStartTs =
         entry.entranceActualStartTs !== null ? entry.entranceActualStartTs : entry.startTs;
       const windowEndTs =
-        entry.entranceFinishedTs !== null ? entry.entranceFinishedTs : endTs;
+        entry.entranceFinishedTs !== null && !entry.awaitFinalHudFrame
+          ? entry.entranceFinishedTs
+          : endTs;
       let ltCount = 0;
       let ltMax = 0;
       for (let i = 0; i < longTasks.length; i += 1) {
@@ -1669,12 +1691,32 @@ export function aggregateProbeTelemetry(
   }
   if (segments.length === 1) {
     const sole = segments[0]!;
+    const segMedianMs =
+      Number.isFinite(sole.framePacing.medianMs) && sole.framePacing.medianMs > 0
+        ? sole.framePacing.medianMs
+        : undefined;
+    const segEffectiveHz =
+      Number.isFinite(sole.framePacing.effectiveHz) && sole.framePacing.effectiveHz > 0
+        ? sole.framePacing.effectiveHz
+        : undefined;
     return {
       errors: sole.errors,
       warnings: sole.warnings,
       framePacing: sole.framePacing,
       longTasks: sole.longTasks,
-      battleEntries: sole.battleEntries,
+      battleEntries: sole.battleEntries.map((entry) => ({
+        ...entry,
+        ...(entry.segmentMedianMs !== undefined
+          ? {}
+          : segMedianMs !== undefined
+            ? { segmentMedianMs: segMedianMs }
+            : {}),
+        ...(entry.segmentEffectiveHz !== undefined
+          ? {}
+          : segEffectiveHz !== undefined
+            ? { segmentEffectiveHz: segEffectiveHz }
+            : {}),
+      })),
     };
   }
 
@@ -1715,10 +1757,28 @@ export function aggregateProbeTelemetry(
     totalCount += seg.longTasks.totalCount;
     if (seg.longTasks.maxDurationMs > maxDurationMs) maxDurationMs = seg.longTasks.maxDurationMs;
 
+    const segMedianMs =
+      Number.isFinite(seg.framePacing.medianMs) && seg.framePacing.medianMs > 0
+        ? seg.framePacing.medianMs
+        : undefined;
+    const segEffectiveHz =
+      Number.isFinite(seg.framePacing.effectiveHz) && seg.framePacing.effectiveHz > 0
+        ? seg.framePacing.effectiveHz
+        : undefined;
     for (const entry of seg.battleEntries) {
       battleEntries.push({
         ...entry,
         segmentBattleIndex: entry.segmentBattleIndex ?? entry.battleIndex,
+        ...(entry.segmentMedianMs !== undefined
+          ? {}
+          : segMedianMs !== undefined
+            ? { segmentMedianMs: segMedianMs }
+            : {}),
+        ...(entry.segmentEffectiveHz !== undefined
+          ? {}
+          : segEffectiveHz !== undefined
+            ? { segmentEffectiveHz: segEffectiveHz }
+            : {}),
         battleIndex: battleEntries.length + 1,
       });
     }

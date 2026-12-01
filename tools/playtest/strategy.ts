@@ -990,6 +990,45 @@ export function decideBattleAction(state: RunState, mirror: BattleUiMirror): Bot
     }
   }
 
+  // 4b. Stalemate breaker: on long fights (turn >= 12), compare a single transitive effective-offense
+  // scalar across active vs healthy bench allies so switching A -> B and B -> A are mutually exclusive
+  // (mathematically impossible to oscillate) while breaking low-ATK tank stalemates cleanly.
+  if (!mirror.lastActionWasSwitch && battle.turn >= 12 && target !== undefined) {
+    const effectiveOffense = (member: CreatureInstance): number => {
+      const rel = getWuXingMatchup(member.element, target.element);
+      const mult = rel === 'advantage' ? 1.25 : rel === 'disadvantage' ? 0.8 : 1.0;
+      return member.atk * mult;
+    };
+    const activeEff = effectiveOffense(active);
+    let bestBreakerIdx = -1;
+    let bestBreakerEff = activeEff + 3;
+    for (let i = 0; i < state.party.members.length; i += 1) {
+      if (i === state.party.activeIndex) continue;
+      const bench = state.party.members[i];
+      if (bench === undefined || bench.hp <= 0) continue;
+      const benchHpRatio = bench.hp / Math.max(1, bench.maxHp);
+      if (benchHpRatio < 0.55) continue;
+      const benchRel = getWuXingMatchup(bench.element, target.element);
+      if (benchRel === 'disadvantage') continue;
+      const benchEff = effectiveOffense(bench);
+      if (benchEff < bestBreakerEff) continue;
+      const switchPreview = step(state, { type: 'switch_active', memberIndex: i }, CONTENT_PACK);
+      if (switchPreview.lastEvents.some((ev) => ev.type === 'action_ignored')) continue;
+      if (benchEff > bestBreakerEff || bestBreakerIdx === -1) {
+        bestBreakerEff = benchEff;
+        bestBreakerIdx = i;
+      }
+    }
+    if (bestBreakerIdx >= 0) {
+      mirror.lastActionWasSwitch = true;
+      return {
+        keys: [...prefixKeys, `Digit${bestBreakerIdx + 1}`],
+        simInput: { type: 'switch_active', memberIndex: bestBreakerIdx },
+        reason: `switch_stalemate_breaker_to_slot_${bestBreakerIdx + 1}`,
+      };
+    }
+  }
+
   // 5. Tactical switch-in of healthy weakness/calm bench ally for early pact setup.
   if (setupBenchIdx >= 0) {
     mirror.lastActionWasSwitch = true;
@@ -1027,9 +1066,15 @@ export function decideBattleAction(state: RunState, mirror: BattleUiMirror): Bot
       def.effects?.some(
         (e) => e.kind === 'damage' || (e.kind === 'detonate_status' && e.bonusEffect !== 'shield'),
       ) === true;
+    const activeAlreadySafe =
+      (activeHpRatio >= 0.75 && active.shield >= 12) ||
+      (battle.turn >= 10 && activeHpRatio >= 0.65 && active.shield >= 8);
     let score = isDirectDamageSkill
-      ? Math.round(rawBasePower * backRowDamageMultiplier)
-      : rawBasePower;
+      ? Math.round(rawBasePower * backRowDamageMultiplier) +
+        (activeAlreadySafe && battle.turn >= 6 ? 25 : 0)
+      : activeAlreadySafe
+        ? 0
+        : Math.min(18, Math.round(rawBasePower * 0.6));
     const skillElement = def?.element ?? active.element;
 
     if (effTarget !== undefined) {
@@ -1116,10 +1161,21 @@ export function decideBattleAction(state: RunState, mirror: BattleUiMirror): Bot
           } else if (eff.kind === 'detonate_status') {
             const holder = eff.from === 'self' ? active : effTarget;
             const stacks = getStatusStacks(holder, eff.statusId);
-            const detonateMult = eff.bonusEffect === 'shield' ? 1 : backRowDamageMultiplier;
-            score += stacks > 0 ? Math.round(stacks * 40 * detonateMult) : -35;
-          } else if (eff.kind === 'heal' || eff.kind === 'shield') {
-            score += activeHpRatio < 0.55 ? 55 : 10;
+            if (eff.bonusEffect === 'shield') {
+              const needShield = activeHpRatio < 0.65 || active.shield < 12;
+              score += stacks > 0 ? (needShield ? Math.min(35, stacks * 15) : -25) : -35;
+            } else {
+              score += stacks > 0 ? Math.round(stacks * 40 * backRowDamageMultiplier) : -35;
+            }
+          } else if (eff.kind === 'heal') {
+            score += activeHpRatio < 0.55 ? 55 : activeHpRatio < 0.85 ? 12 : -15;
+          } else if (eff.kind === 'shield') {
+            score +=
+              activeHpRatio < 0.55 && active.shield < 12
+                ? 50
+                : active.shield < 12 && !activeAlreadySafe
+                  ? 12
+                  : -18;
           } else if (eff.kind === 'apply_status' && eff.target === 'target') {
             score += 20;
           }
@@ -1127,8 +1183,10 @@ export function decideBattleAction(state: RunState, mirror: BattleUiMirror): Bot
       }
     }
 
-    if (def?.effect === 'heal' || def?.effect === 'shield') {
-      score += activeHpRatio < 0.5 ? 60 : -10;
+    if (def?.effect === 'heal') {
+      score += activeHpRatio < 0.5 ? 60 : activeHpRatio < 0.85 ? 5 : -20;
+    } else if (def?.effect === 'shield') {
+      score += activeHpRatio < 0.5 && active.shield < 12 ? 60 : -20;
     }
 
     // Slight preference to avoid paying HP cost when already low HP

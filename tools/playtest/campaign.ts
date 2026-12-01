@@ -717,6 +717,30 @@ async function verifySettlementAndStorage(
  * Run 1 (seed 20261128) -> Settlement -> [B] Base Camp -> Loadout Edit -> F5 Reload in Base Camp ->
  * [Enter] Embark Run 2 (seed 20261129) -> Mid-Run F5 Resume -> Run 2 Completion -> Settlement.
  */
+export function resolveCampaignMeasuredHz(
+  ...runs: ReadonlyArray<
+    | Pick<PlaythroughSummary, 'framePacing' | 'reloadSegments'>
+    | null
+    | undefined
+  >
+): number | null {
+  const positiveHz: number[] = [];
+  for (const run of runs) {
+    if (run == null) continue;
+    const candidates = [
+      run.framePacing.effectiveHz,
+      run.reloadSegments?.preReload.effectiveHz,
+      run.reloadSegments?.postReload.effectiveHz,
+    ];
+    for (const hz of candidates) {
+      if (typeof hz === 'number' && Number.isFinite(hz) && hz > 0) {
+        positiveHz.push(hz);
+      }
+    }
+  }
+  return positiveHz.length > 0 ? Math.min(...positiveHz) : null;
+}
+
 export async function runBaseCampCampaign(
   options: RunBaseCampCampaignOptions,
 ): Promise<CampaignReport> {
@@ -1565,6 +1589,9 @@ export async function runBaseCampCampaign(
     if (!run2.motionVerification.passed) {
       failureReasons.push(`${run2.runLabel}: motion verification failed after Base Camp F5`);
     }
+    if (run2.segmentHzDriftWarning !== undefined) {
+      failureReasons.push(`${run2.runLabel}: ${run2.segmentHzDriftWarning}`);
+    }
     failureReasons.push(...validateBattleEntries([run2], options.preset));
     if (run2.outcome !== 'victory' && run2.outcome !== 'gameover') {
       failureReasons.push(
@@ -1605,10 +1632,7 @@ export async function runBaseCampCampaign(
         `${label}: ${extraErrors.length} browser error(s) during settlement/Base Camp phases`,
       );
     }
-    const positiveHz = [run1?.framePacing.effectiveHz, run2?.framePacing.effectiveHz].filter(
-      (hz): hz is number => typeof hz === 'number' && Number.isFinite(hz) && hz > 0,
-    );
-    const measuredHz = positiveHz.length > 0 ? Math.min(...positiveHz) : null;
+    const measuredHz = resolveCampaignMeasuredHz(run1, run2);
     const environment = attachMeasuredHzToEnvironment(options.environment, measuredHz);
     return {
       ok: failureReasons.length === 0 && totalBrowserErrors === 0 && totalDesyncErrors === 0,

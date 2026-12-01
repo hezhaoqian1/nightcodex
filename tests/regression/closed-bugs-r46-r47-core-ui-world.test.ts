@@ -15,7 +15,6 @@ import { CONTENT_PACK } from '../../src/data/content-pack';
 import {
   createDefaultMetaProgress,
   loadRunSave,
-  resolvePackUnlockRules,
   saveRunState,
   type StorageLike,
 } from '../../src/save/storage';
@@ -411,14 +410,24 @@ describe('Regression guards for R46/R47 UI, Core multi-mode & World fairness (ma
       floorThemeMode: true,
     } as const;
 
-    // Positive control on seed 2026: WITHOUT dedupeFloorEncounters, Floor 1 resolves duplicate enemy pairs
-    const baselineNoDedupe = createRun(2026, sharedLoadout);
-    const baselineKeys = collectFloor1CommonBattlePairKeys(baselineNoDedupe);
-    expect(baselineKeys.length).toBeGreaterThanOrEqual(2);
+    // Dynamically find the first seed in [1..200] where baseline (without dedupe) has a Floor 1 collision
+    // so Guard #3 never flakes if Batch 6A / future encounter edits shift any single hardcoded seed!
+    let collidingSeed: number | null = null;
+    let baselineKeys: string[] = [];
+    for (let candidateSeed = 1; candidateSeed <= 200; candidateSeed += 1) {
+      const candidateRun = createRun(candidateSeed, sharedLoadout);
+      const keys = collectFloor1CommonBattlePairKeys(candidateRun);
+      if (keys.length >= 2 && new Set(keys).size < keys.length) {
+        collidingSeed = candidateSeed;
+        baselineKeys = keys;
+        break;
+      }
+    }
+    expect(collidingSeed).not.toBeNull();
     expect(new Set(baselineKeys).size).toBeLessThan(baselineKeys.length);
 
-    // WITH dedupeFloorEncounters: true on the exact same seed 2026, 0 duplicate resolved enemy compositions!
-    const state = createRun(2026, { ...sharedLoadout, dedupeFloorEncounters: true });
+    // WITH dedupeFloorEncounters: true on the exact same colliding seed, 0 duplicate resolved enemy compositions!
+    const state = createRun(collidingSeed!, { ...sharedLoadout, dedupeFloorEncounters: true });
     expect(state.vaultMode).toBe(true);
     expect(state.trapMode).toBe(true);
     expect(state.floorThemeMode).toBe(true);
@@ -518,19 +527,40 @@ describe('Regression guards for R46/R47 UI, Core multi-mode & World fairness (ma
   });
 
   it('Guard #5 (Core): resolveNextSettlementUnlockGoal counts down dynamically and skips already-unlocked rules', () => {
-    const freshMeta = createDefaultMetaProgress(CONTENT_PACK);
-    const goal0 = resolveNextSettlementUnlockGoal(freshMeta.codex, CONTENT_PACK, freshMeta);
-    expect(goal0).not.toBeNull();
-    expect(goal0!.remaining).toBeGreaterThanOrEqual(2);
+    // 1. Live CONTENT_PACK smoke check: fresh meta always exposes a valid locked goal with remaining >= 1
+    const liveMeta = createDefaultMetaProgress(CONTENT_PACK);
+    const liveGoal = resolveNextSettlementUnlockGoal(liveMeta.codex, CONTENT_PACK, liveMeta);
+    expect(liveGoal).not.toBeNull();
+    expect(liveGoal!.remaining).toBeGreaterThanOrEqual(1);
 
-    const rules = resolvePackUnlockRules(CONTENT_PACK);
-    const firstRule = rules.find((r) => {
-      if (r.id === goal0!.id) return true;
-      if (r.reward.kind === 'starter_species') return r.reward.speciesId === goal0!.id;
-      if (r.reward.kind === 'starting_relic') return r.reward.relicId === goal0!.id;
-      return r.reward.difficultyId === goal0!.id;
-    });
-    expect(firstRule).toBeDefined();
+    // 2. Deterministic synthetic unlock-rule subset (immune to future CONTENT_PACK rule ordering changes):
+    //    Rule A requires 3 corrode species (for a non-default corrode starter); Rule B requires 5 total species.
+    const defaultStarterSet = new Set(CONTENT_PACK.defaultStarterSpeciesIds ?? []);
+    const corrodeSpecies = CONTENT_PACK.species.filter((sp) => sp.clan === 'corrode').map((sp) => sp.id);
+    const nonDefaultCorrode = corrodeSpecies.find((id) => !defaultStarterSet.has(id));
+    expect(corrodeSpecies.length).toBeGreaterThanOrEqual(3);
+    expect(nonDefaultCorrode).toBeDefined();
+    const syntheticPack = {
+      ...CONTENT_PACK,
+      unlockRules: [
+        {
+          id: 'syn_rule_corrode_3',
+          order: 1,
+          title: '蚀渊试炼首发',
+          conditionLabel: '蚀渊族入谱满 3 种',
+          condition: { kind: 'clan_bound_count' as const, clan: 'corrode' as const, count: 3 },
+          reward: { kind: 'starter_species' as const, speciesId: nonDefaultCorrode! },
+        },
+        {
+          id: 'syn_rule_codex_5',
+          order: 2,
+          title: '五谱行夜遗物',
+          conditionLabel: '总兽谱入谱满 5 种',
+          condition: { kind: 'codex_bound_count' as const, count: 5 },
+          reward: { kind: 'starting_relic' as const, relicId: CONTENT_PACK.relics[0]!.id },
+        },
+      ],
+    };
 
     const makeEntries = (ids: readonly string[]): Record<string, CodexEntry> => {
       const entries: Record<string, CodexEntry> = {};
@@ -539,51 +569,36 @@ describe('Regression guards for R46/R47 UI, Core multi-mode & World fairness (ma
       }
       return entries;
     };
-
-    const cond = firstRule!.condition;
-    const candidateSpecies =
-      cond.kind === 'clan_bound_count' || cond.kind === 'clan_complete'
-        ? CONTENT_PACK.species.filter((sp) => sp.clan === cond.clan).map((sp) => sp.id)
-        : cond.kind === 'bound_species'
-          ? [cond.speciesId]
-          : CONTENT_PACK.species.map((sp) => sp.id);
-    const unboundCandidates = candidateSpecies.filter(
-      (id) => (freshMeta.codex.entries[id]?.pactedCount ?? 0) === 0,
-    );
-    expect(unboundCandidates.length).toBeGreaterThanOrEqual(goal0!.remaining);
-
-    // Step 1: Intermediate countdown — binding 1 matching species MUST decrement remaining by 1 for the same goal
-    const midEntries = { ...freshMeta.codex.entries, ...makeEntries(unboundCandidates.slice(0, 1)) };
-    const midCodex = {
-      ...freshMeta.codex,
-      entries: midEntries,
-      pactedSpeciesCount: Object.values(midEntries).filter((e) => e.pactedCount > 0).length,
+    const makeCodex = (ids: readonly string[]) => {
+      const entries = makeEntries(ids);
+      return {
+        ...liveMeta.codex,
+        entries,
+        pactedSpeciesCount: ids.length,
+      };
     };
-    const goalMid = resolveNextSettlementUnlockGoal(midCodex, CONTENT_PACK, {
-      ...freshMeta,
-      codex: midCodex,
-    });
+
+    const emptyCodex = makeCodex([]);
+    const synMeta = { ...liveMeta, unlockedStarterIds: [], unlockedStartingRelicIds: [], unlockedRuleIds: [], codex: emptyCodex };
+    const goal0 = resolveNextSettlementUnlockGoal(emptyCodex, syntheticPack, synMeta);
+    expect(goal0).not.toBeNull();
+    expect(goal0!.id).toBe('syn_rule_corrode_3');
+    expect(goal0!.remaining).toBe(3);
+
+    // Intermediate countdown: binding 1 corrode species MUST decrement remaining 3 -> 2 for the same rule!
+    const midCodex = makeCodex(corrodeSpecies.slice(0, 1));
+    const goalMid = resolveNextSettlementUnlockGoal(midCodex, syntheticPack, { ...synMeta, codex: midCodex });
     expect(goalMid).not.toBeNull();
-    expect(goalMid!.id).toBe(goal0!.id);
-    expect(goalMid!.remaining).toBe(goal0!.remaining - 1);
+    expect(goalMid!.id).toBe('syn_rule_corrode_3');
+    expect(goalMid!.remaining).toBe(2);
 
-    // Step 2: Completing goal0 MUST advance to a non-null subsequent locked rule (never returning null while rules remain locked!)
-    const fullEntries = {
-      ...freshMeta.codex.entries,
-      ...makeEntries(unboundCandidates.slice(0, goal0!.remaining)),
-    };
-    const fullCodex = {
-      ...freshMeta.codex,
-      entries: fullEntries,
-      pactedSpeciesCount: Object.values(fullEntries).filter((e) => e.pactedCount > 0).length,
-    };
-    const goalAfter = resolveNextSettlementUnlockGoal(fullCodex, CONTENT_PACK, {
-      ...freshMeta,
-      codex: fullCodex,
-    });
+    // Completing Rule A (3 corrode species) MUST skip Rule A and advance cleanly to Rule B (remaining = 5 - 3 = 2)!
+    const fullCodex = makeCodex(corrodeSpecies.slice(0, 3));
+    const goalAfter = resolveNextSettlementUnlockGoal(fullCodex, syntheticPack, { ...synMeta, codex: fullCodex });
     expect(goalAfter).not.toBeNull();
-    expect(`${goalAfter!.kind}:${goalAfter!.id}`).not.toBe(`${goal0!.kind}:${goal0!.id}`);
-    expect(goalAfter!.remaining).toBeGreaterThanOrEqual(1);
+    expect(goalAfter!.kind).toBe('starting_relic');
+    expect(goalAfter!.id).toBe('syn_rule_codex_5');
+    expect(goalAfter!.remaining).toBe(2);
   });
 
   it('Guard #6 (R46-A): src/ui/styles.css contains zero active backdrop-filter blur rules', () => {
