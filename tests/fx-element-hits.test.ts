@@ -3220,6 +3220,7 @@ describe('RedTeam Audit Fixes (9b97589c + 7a0e268b Photosensitivity, Calm Mode &
     const rsPartRec = createRecorder();
     rsIvoryPart.draw(rsPartRec.ctx, VIEWPORT.width, VIEWPORT.height, 'world');
     assertCleanCanvas(rsPartRec);
+    expect(rsPartRec.fills.length).toBeGreaterThan(0);
     expect(
       rsPartRec.paints.filter((p) => isWarmIvoryStyle(p.style)).length,
       'reducedStimulus must drop #FFF6DF particle fills/streaks',

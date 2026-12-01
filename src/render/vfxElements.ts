@@ -165,6 +165,17 @@ function easeInOutQuad(t: number): number {
 }
 
 /**
+ * Runtime own-property guard validating that an unknown input is a canonical WuXing ElementId
+ * (rejects prototype keys such as `'__proto__'`, `'constructor'`, and `'toString'`).
+ */
+export function isValidElementId(value: unknown): value is ElementId {
+  return (
+    typeof value === 'string' &&
+    Object.prototype.hasOwnProperty.call(ELEMENT_COLORS, value)
+  );
+}
+
+/**
  * Returns one of 4 frozen singleton option objects (zero per-frame allocation).
  */
 export function getElementalDrawOptions(
@@ -328,7 +339,7 @@ export function drawCastSigil(
   opts: ElementalDrawOptions,
 ): void {
   const element = effect.element;
-  if (!element || !isValidTimedEffect(effect)) {
+  if (!isValidElementId(element) || !isValidTimedEffect(effect)) {
     return;
   }
   const t = clamp(effect.ageMs / effect.durationMs, 0, 1);
@@ -651,7 +662,7 @@ export function drawElementProjectile(
 ): void {
   const element = effect.element;
   if (
-    !element ||
+    !isValidElementId(element) ||
     !isValidTimedEffect(effect) ||
     !Number.isFinite(effect.sourceX) ||
     !Number.isFinite(effect.sourceY)
@@ -1741,7 +1752,7 @@ export function drawElementResidue(
   opts: ElementalDrawOptions,
 ): void {
   const element = effect.element;
-  if (!element || !isValidTimedEffect(effect) || effect.ageMs < RESIDUE_ONSET_DELAY_MS) {
+  if (!isValidElementId(element) || !isValidTimedEffect(effect) || effect.ageMs < RESIDUE_ONSET_DELAY_MS) {
     return;
   }
   const activeDurationMs = Math.max(1, effect.durationMs - RESIDUE_ONSET_DELAY_MS);
