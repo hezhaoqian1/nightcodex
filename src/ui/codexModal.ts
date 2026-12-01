@@ -486,6 +486,9 @@ export function mountCodexModal(
   progressTrack.setAttribute('aria-valuemax', '100');
   progressTrack.setAttribute('aria-valuenow', '0');
   const progressFill = createEl('div', 'nc-codex-progress-fill');
+  if (progressFill.style) {
+    progressFill.style.transform = 'scaleX(0)';
+  }
   progressTrack.appendChild(progressFill);
 
   progressInfo.appendChild(bonusEl);
@@ -1381,9 +1384,12 @@ export function mountCodexModal(
     missingStrong.textContent = String(missingCount);
     discoveredStrong.textContent = String(discoveredCount);
     const pct = clampPct(safeInt(currentCodex.completionPct, 0));
+    const ratio = Math.max(0, Math.min(1, pct / 100));
     progressPctEl.textContent = `${pct}%`;
     progressTrack.setAttribute('aria-valuenow', String(pct));
-    progressFill.style.width = `${pct}%`;
+    if (progressFill.style) {
+      progressFill.style.transform = `scaleX(${ratio})`;
+    }
     bonusEl.textContent = currentCodex.globalBonusSummary;
     bonusEl.title = currentCodex.globalBonusSummary;
 

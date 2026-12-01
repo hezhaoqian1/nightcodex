@@ -727,6 +727,9 @@ export function mountBaseCampOverlay(
   resonanceTrack.setAttribute('aria-valuemax', '100');
   resonanceTrack.setAttribute('aria-valuenow', '0');
   const resonanceFill = createEl('div', 'nc-basecamp-resonance-fill');
+  if (resonanceFill.style) {
+    resonanceFill.style.transform = 'scaleX(0)';
+  }
   resonanceTrack.appendChild(resonanceFill);
   resonanceWrap.appendChild(resonanceTextEl);
   resonanceWrap.appendChild(resonanceTrack);
@@ -833,8 +836,9 @@ export function mountBaseCampOverlay(
       syncFilterChipStates();
       if (currentView !== null) {
         renderRoster(currentView, currentIsPreview);
+      } else {
+        queueRosterScrollCue();
       }
-      queueRosterScrollCue();
     };
     btn.addEventListener('click', onClick);
     dynamicCleanupFns.push(() => btn.removeEventListener('click', onClick));
@@ -867,8 +871,9 @@ export function mountBaseCampOverlay(
       syncFilterChipStates();
       if (currentView !== null) {
         renderRoster(currentView, currentIsPreview);
+      } else {
+        queueRosterScrollCue();
       }
-      queueRosterScrollCue();
     };
     btn.addEventListener('click', onClick);
     dynamicCleanupFns.push(() => btn.removeEventListener('click', onClick));
@@ -899,11 +904,14 @@ export function mountBaseCampOverlay(
 
   let rosterScrollRafId: number | null = null;
   let lastRosterHasMoreBelow = false;
+  let rosterScrollListenerAttached = false;
 
   function cancelRosterScrollRaf(): void {
     if (rosterScrollRafId !== null) {
       if (typeof window !== 'undefined' && typeof window.cancelAnimationFrame === 'function') {
         window.cancelAnimationFrame(rosterScrollRafId);
+      } else if (typeof cancelAnimationFrame === 'function') {
+        cancelAnimationFrame(rosterScrollRafId);
       }
       rosterScrollRafId = null;
     }
@@ -928,8 +936,8 @@ export function mountBaseCampOverlay(
       Number.isFinite(scrollHeight) &&
       Number.isFinite(clientHeight) &&
       Number.isFinite(scrollTop) &&
-      scrollHeight > clientHeight + 4 &&
-      scrollTop + clientHeight < scrollHeight - 4;
+      scrollHeight > clientHeight + 12 &&
+      scrollTop + clientHeight < scrollHeight - 12;
     if (hasMoreBelow !== lastRosterHasMoreBelow || rosterScrollCueEl.hidden === hasMoreBelow) {
       setRosterHasMoreBelow(hasMoreBelow);
     }
@@ -939,33 +947,53 @@ export function mountBaseCampOverlay(
     if (destroyed || !openState) {
       return;
     }
-    syncRosterScrollCue();
-    if (
-      typeof window !== 'undefined' &&
-      typeof window.requestAnimationFrame === 'function' &&
-      rosterScrollRafId === null
-    ) {
+    const useWindowRaf =
+      typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function';
+    const useGlobalRaf = !useWindowRaf && typeof requestAnimationFrame === 'function';
+    if (useWindowRaf || useGlobalRaf) {
+      if (rosterScrollRafId !== null) {
+        return;
+      }
       let completedSync = false;
-      const id = window.requestAnimationFrame(() => {
+      const flush = (): void => {
         completedSync = true;
         rosterScrollRafId = null;
         syncRosterScrollCue();
-      });
+      };
+      const id = useWindowRaf
+        ? window.requestAnimationFrame(flush)
+        : requestAnimationFrame(flush);
       if (!completedSync) {
         rosterScrollRafId = id;
       }
+    } else {
+      syncRosterScrollCue();
     }
   }
 
   const onRosterScroll = (): void => {
-    syncRosterScrollCue();
+    queueRosterScrollCue();
   };
+
+  function attachRosterScrollListener(): void {
+    if (rosterScrollListenerAttached || destroyed) {
+      return;
+    }
+    rosterGridEl.addEventListener('scroll', onRosterScroll, { passive: true });
+    rosterScrollListenerAttached = true;
+  }
+
+  function detachRosterScrollListener(): void {
+    if (!rosterScrollListenerAttached) {
+      return;
+    }
+    rosterGridEl.removeEventListener('scroll', onRosterScroll);
+    rosterScrollListenerAttached = false;
+  }
 
   const onWindowResize = (): void => {
     queueRosterScrollCue();
   };
-
-  rosterGridEl.addEventListener('scroll', onRosterScroll);
 
   // =========================================================================
   // Static Button Handlers
@@ -1921,11 +1949,11 @@ export function mountBaseCampOverlay(
     return entry;
   }
 
-  function renderRoster(view: BaseCampView, isPreview: boolean): void {
+  function renderRoster(view: BaseCampView, isPreview: boolean): boolean {
     const dpr = getHiDpiRatio();
     const nextSig = computeRosterSignature(view, availabilityFilter, clanFilter, isPreview, dpr);
     if (nextSig === lastRosterSignature) {
-      return;
+      return false;
     }
     lastRosterSignature = nextSig;
 
@@ -1991,7 +2019,7 @@ export function mountBaseCampOverlay(
       }
       reconcileChildren(rosterGridEl, [emptyRosterEl]);
       queueRosterScrollCue();
-      return;
+      return true;
     }
 
     const desiredNodes: HTMLElement[] = [];
@@ -2137,6 +2165,7 @@ export function mountBaseCampOverlay(
 
     reconcileChildren(rosterGridEl, desiredNodes);
     queueRosterScrollCue();
+    return true;
   }
 
   // =========================================================================
@@ -2323,6 +2352,7 @@ export function mountBaseCampOverlay(
       clearRosterCardCache();
       clearElementChildren(rosterGridEl);
       cancelRosterScrollRaf();
+      detachRosterScrollListener();
       setRosterHasMoreBelow(false);
       return;
     }
@@ -2335,6 +2365,7 @@ export function mountBaseCampOverlay(
     currentView = view;
     currentIsPreview = isPreview;
     backdrop.hidden = false;
+    attachRosterScrollListener();
 
     // Header stats & resonance meter
     const runsAttempted = safeInt(view.runsAttempted, 0);
@@ -2348,9 +2379,10 @@ export function mountBaseCampOverlay(
     const bonusStr = formatBonusPct(view.globalBonusPct);
     resonanceTextEl.textContent = `兽谱 ${boundCount}/${totalSpecies} · 下局全员 +${bonusStr}%`;
     resonanceTextEl.title = view.globalBonusSummary;
+    const completionRatio = Math.max(0, Math.min(1, completionPct / 100));
     resonanceTrack.setAttribute('aria-valuenow', String(completionPct));
     if (resonanceFill.style) {
-      resonanceFill.style.width = `${completionPct}%`;
+      resonanceFill.style.transform = `scaleX(${completionRatio})`;
     }
 
     codexBtn.hidden = handlers?.onOpenCodex === undefined;
@@ -2394,11 +2426,14 @@ export function mountBaseCampOverlay(
     }
 
     // Render Harvest, Squad, Loadout (Difficulty & Starting Relic), and Roster
+    const prevHarvestSig = lastHarvestSignature;
     renderHarvest(view.lastRun, instantReveal);
     renderSquad(view, isPreview);
     renderLoadout(view, isPreview);
-    renderRoster(view, isPreview);
-    queueRosterScrollCue();
+    const rosterRendered = renderRoster(view, isPreview);
+    if (!rosterRendered && lastHarvestSignature !== prevHarvestSig) {
+      queueRosterScrollCue();
+    }
 
     if (!wasOpen && openState) {
       if (!startBtn.disabled) {
@@ -2463,7 +2498,7 @@ export function mountBaseCampOverlay(
     }
     cancelRosterScrollRaf();
     setRosterHasMoreBelow(false);
-    rosterGridEl.removeEventListener('scroll', onRosterScroll);
+    detachRosterScrollListener();
     codexBtn.removeEventListener('click', onCodexClick);
     startBtn.removeEventListener('click', onStartClick);
     resetBtn.removeEventListener('click', onResetClick);

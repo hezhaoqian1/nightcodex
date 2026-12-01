@@ -279,7 +279,7 @@
   position: absolute;
   top: calc(var(--nc-topbar-h) + 10px);
   left: var(--nc-safe-pad);
-  max-width: min(410px, calc(50% - 252px));
+  max-width: min(372px, calc(50% - 268px));
   padding: 4px 10px;
   border-radius: var(--nc-radius);
   background: rgba(11, 16, 30, 0.88);
@@ -305,7 +305,7 @@
   border-color: var(--nc-danger-coral);
   color: var(--nc-amber-bright);
   background: rgba(42, 20, 28, 0.95);
-  max-width: min(410px, calc(50% - 252px));
+  max-width: min(372px, calc(50% - 268px));
 }
 
 .nc-whisper-bar--saved,
@@ -1032,9 +1032,11 @@
 }
 
 .nc-binding-meter-fill {
+  width: 100%;
   height: 100%;
   background: linear-gradient(90deg, var(--nc-amber-muted), var(--nc-amber-primary), var(--nc-amber-bright));
-  transition: width 220ms var(--nc-ease-ink);
+  transform-origin: left center;
+  transition: transform 220ms var(--nc-ease-ink);
 }
 
 .nc-binding-bottom {
@@ -1056,6 +1058,10 @@
   min-width: 0;
 }
 
+.nc-binding-factors--compact {
+  gap: 3px;
+}
+
 .nc-factor-chip {
   display: inline-flex;
   align-items: center;
@@ -1068,6 +1074,10 @@
   flex-shrink: 0;
   background: var(--nc-bg-panel);
   border: 1px solid var(--nc-border-strong);
+}
+
+.nc-binding-factors--compact .nc-factor-chip {
+  padding: 1px 5px;
 }
 
 .nc-factor-chip--pos {
@@ -1420,6 +1430,7 @@
 }
 
 .nc-bar-track {
+  position: relative;
   display: flex;
   height: 8px;
   width: 100%;
@@ -1430,9 +1441,15 @@
 }
 
 .nc-bar-hp {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 100%;
   height: 100%;
   background: var(--nc-ally-teal);
-  transition: width 220ms var(--nc-ease-ink);
+  transform-origin: left center;
+  transition: transform 220ms var(--nc-ease-ink);
 }
 
 .nc-bar-hp--low {
@@ -1447,6 +1464,11 @@
 }
 
 .nc-bar-shield {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 100%;
   height: 100%;
   background-color: var(--nc-jade-bright);
   background-image: repeating-linear-gradient(
@@ -1457,7 +1479,8 @@
     transparent 6px
   );
   border-left: 1px solid var(--nc-ink-deep);
-  transition: width 220ms var(--nc-ease-ink);
+  transform-origin: left center;
+  transition: transform 220ms var(--nc-ease-ink);
 }
 
 /* Status Row: Weakness & Charge */
@@ -2122,9 +2145,12 @@
 }
 
 .nc-codex-progress-fill {
+  width: 100%;
   height: 100%;
   background: var(--nc-amber-primary);
-  transition: width 240ms var(--nc-ease-ink);
+  transform-origin: left center;
+  transform: scaleX(0);
+  transition: transform 240ms var(--nc-ease-ink);
 }
 
 /* Filter Bar */
@@ -3783,6 +3809,7 @@
 }
 
 .nc-shrine-effect--downside {
+  flex: 1 0 auto;
   background: rgba(42, 20, 28, 0.42);
   border: 1px dashed var(--nc-danger-coral);
 }
@@ -4700,6 +4727,8 @@
   .nc-minimap-panel {
     padding-top: 6px;
     padding-bottom: 6px;
+    padding-left: 6px;
+    padding-right: 6px;
     gap: 4px;
   }
 
@@ -4711,6 +4740,11 @@
   .nc-floor-chip {
     padding: 0 3px;
     letter-spacing: -0.02em;
+  }
+
+  .nc-floor-telemetry > .nc-floor-chip {
+    padding: 0 2px;
+    letter-spacing: -0.03em;
   }
 
   .nc-pact-hint-strip {
@@ -5807,7 +5841,7 @@
     padding-top: 6px;
     margin-top: 2px;
     border-top: 1px solid var(--nc-border-subtle);
-    gap: 4px 6px;
+    gap: 3px 4px;
   }
 
   .nc-party-strip {
@@ -6303,9 +6337,12 @@
 }
 
 .nc-basecamp-resonance-fill {
+  width: 100%;
   height: 100%;
   background: linear-gradient(90deg, var(--nc-amber-muted), var(--nc-amber-primary), var(--nc-amber-bright));
-  transition: width 260ms var(--nc-ease-ink);
+  transform-origin: left center;
+  transform: scaleX(0);
+  transition: transform 260ms var(--nc-ease-ink);
 }
 
 .nc-basecamp-codex-btn {
@@ -6952,6 +6989,7 @@
 /* Right Column: Filterable Starter Roster & Unlock Conditions */
 
 .nc-basecamp-roster-col {
+  position: relative;
   flex: 1;
   min-width: 0;
   min-height: 0;
@@ -7003,14 +7041,18 @@
 }
 
 .nc-basecamp-roster-scroll-cue {
-  flex-shrink: 0;
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 2;
   display: flex;
   align-items: center;
   justify-content: center;
   height: 24px;
   padding: 0 14px;
-  background: var(--nc-bg-indigo);
-  border-top: 1px solid var(--nc-border-subtle);
+  background: rgba(15, 19, 32, 0.94);
+  border-top: 1px solid rgba(226, 164, 79, 0.42);
   color: var(--nc-amber-bright);
   font-size: var(--nc-fs-xs);
   font-weight: 600;
@@ -7851,6 +7893,8 @@
 
   .nc-binding-bottom {
     gap: 4px;
+    flex-wrap: wrap;
+    row-gap: 3px;
   }
 
   .nc-binding-factors {
@@ -7862,6 +7906,7 @@
   }
 
   .nc-condition-pill {
+    flex: 1 1 auto;
     padding: 1px 6px;
   }
 

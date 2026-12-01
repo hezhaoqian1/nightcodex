@@ -190,11 +190,12 @@ export function mountPactReplaceModal(
   const footerHint = createEl(
     'span',
     'nc-pact-replace-hint',
-    '提示：当前出战且存活之兽不可替换；按 [0] 仅结契入谱不换阵，点击或按对应数字键立即发起结契。',
+    '提示：出战存活之兽不可替换；按 [0] 仅入谱不换阵，按数字键立即结契。',
   );
+  const actions = createEl('div', 'nc-pact-replace-actions');
   const codexOnlyBtn = createEl(
     'button',
-    'nc-btn nc-btn--teal nc-pact-replace-codex-btn',
+    'nc-btn nc-pact-replace-codex-btn',
     '[0] 仅结契入谱（保留当前三兽）',
   );
   codexOnlyBtn.type = 'button';
@@ -204,9 +205,10 @@ export function mountPactReplaceModal(
   codexOnlyBtn.setAttribute('aria-label', '仅结契入谱，保留当前三兽（快捷键 0）');
   const cancelBtn = createEl('button', 'nc-btn nc-pact-replace-cancel', '取消 [Esc]');
   cancelBtn.type = 'button';
+  actions.appendChild(codexOnlyBtn);
+  actions.appendChild(cancelBtn);
   footer.appendChild(footerHint);
-  footer.appendChild(codexOnlyBtn);
-  footer.appendChild(cancelBtn);
+  footer.appendChild(actions);
   card.appendChild(footer);
 
   backdrop.appendChild(card);

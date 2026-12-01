@@ -322,17 +322,20 @@ class FakeElement {
   public addEventListener(
     type: string,
     listener: (event: unknown) => void,
-    capture = false,
+    options?: boolean | { capture?: boolean; passive?: boolean },
   ): void {
-    this.listeners.push({ type, listener, capture: Boolean(capture) });
+    const cap =
+      typeof options === 'object' && options !== null ? Boolean(options.capture) : Boolean(options);
+    this.listeners.push({ type, listener, capture: cap });
   }
 
   public removeEventListener(
     type: string,
     listener: (event: unknown) => void,
-    capture = false,
+    options?: boolean | { capture?: boolean; passive?: boolean },
   ): void {
-    const cap = Boolean(capture);
+    const cap =
+      typeof options === 'object' && options !== null ? Boolean(options.capture) : Boolean(options);
     const idx = this.listeners.findIndex(
       (e) => e.type === type && e.listener === listener && e.capture === cap,
     );
@@ -741,10 +744,11 @@ describe('R51-C Task 3: Base Camp right-column 12-beast roster bottom scroll cue
     ctrl.update(view, { reducedMotion: true });
     expect(scrollCue.hidden).toBe(true);
 
-    // 2. Overflow at 1280x720 (scrollHeight > clientHeight + 4, scrollTop = 0) -> visible
+    // 2. Overflow at 1280x720 (scrollHeight > clientHeight + 12, scrollTop = 0) -> visible
     rosterGrid.scrollHeight = 760;
     rosterGrid.clientHeight = 430;
     rosterGrid.scrollTop = 0;
+    ctrl.update(null);
     ctrl.update(view, { reducedMotion: true });
     expect(scrollCue.hidden).toBe(false);
 
@@ -788,15 +792,17 @@ describe('R51-C Task 3: Base Camp right-column 12-beast roster bottom scroll cue
     activeDom.dispatchWindowEvent('resize');
     expect(scrollCue.hidden).toBe(true);
 
-    // 9. Update(null) hides cue cleanly
+    // 9. Update(null) hides cue and detaches scroll listener cleanly
     rosterGrid.scrollHeight = 760;
     rosterGrid.clientHeight = 430;
     activeDom.dispatchWindowEvent('resize');
     expect(scrollCue.hidden).toBe(false);
     ctrl.update(null);
     expect(scrollCue.hidden).toBe(true);
+    expect(rosterGrid.listeners.filter((l) => l.type === 'scroll')).toHaveLength(0);
 
-    // 10. Destroy removes scroll listener on rosterGrid AND all window listeners cleanly
+    // 10. Re-opening attaches scroll listener and destroy removes scroll listener + all window listeners cleanly
+    ctrl.update(view, { reducedMotion: true });
     expect(rosterGrid.listeners.some((l) => l.type === 'scroll')).toBe(true);
     ctrl.destroy();
     expect(rosterGrid.listeners.filter((l) => l.type === 'scroll')).toHaveLength(0);
@@ -807,7 +813,11 @@ describe('R51-C Task 3: Base Camp right-column 12-beast roster bottom scroll cue
     const css = stripComments(readWorkspaceFile('src/ui/styles.css'));
     const cueRule = extractStandaloneRuleBlock(css, '.nc-basecamp-roster-scroll-cue');
     expect(cueRule.length).toBeGreaterThan(0);
-    expect(cueRule).toMatch(/flex-shrink:\s*0/);
+    expect(cueRule).toMatch(/position:\s*absolute/);
+    expect(cueRule).toMatch(/left:\s*0\b/);
+    expect(cueRule).toMatch(/right:\s*0\b/);
+    expect(cueRule).toMatch(/bottom:\s*0\b/);
+    expect(cueRule).toMatch(/z-index:\s*2\b/);
     expect(cueRule).toMatch(/pointer-events:\s*none/);
     expect(cueRule).toMatch(/user-select:\s*none/);
     expect(cueRule).toMatch(/font-size:\s*var\(--nc-fs-xs\)/);
