@@ -3008,7 +3008,7 @@ const BOSS_PHASE2_CARRIED_CHARGE_PREVIEWS: Readonly<
   f3_kiln: {
     element: 'fire',
     targetRow: 'all',
-    basePower: 236,
+    basePower: 340,
     pierceShield: true,
     applyVulnerable: 2,
   },
@@ -9244,7 +9244,7 @@ function formatWhisperForEvent(
       const bossEnemy = bossEnemies.find((e) => isRecord(e) && e.uid === ev.bossUid);
       const bossElement = bossEnemy?.element ?? ev.element;
       const hasLivingAdds =
-        isRecord(state.battle) && Array.isArray(state.battle.enemies)
+        bossEnemies.length > 0
           ? bossEnemies.some(
               (e) => isRecord(e) && e.uid !== ev.bossUid && Number.isFinite(e.hp) && e.hp > 0,
             )
@@ -9292,7 +9292,8 @@ function formatWhisperForEvent(
     }
     case 'boss_ultimate_unleashed': {
       const bossState = state.battle?.bossState;
-      const phaseChangedEv = state.lastEvents.find((e) => e.type === 'boss_phase_changed');
+      const safeLastEvents = Array.isArray(state.lastEvents) ? state.lastEvents : [];
+      const phaseChangedEv = safeLastEvents.find((e) => isRecord(e) && e.type === 'boss_phase_changed');
       const archId =
         bossState?.archetypeId ??
         (phaseChangedEv?.type === 'boss_phase_changed' ? phaseChangedEv.archetypeId : undefined) ??

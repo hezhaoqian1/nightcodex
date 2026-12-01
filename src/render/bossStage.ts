@@ -527,7 +527,7 @@ export function drawBossEntranceWarning(
     const stripH = 50; const stripX = Math.round((width - stripW) * 0.5);
     const stripY = height <= 650
       ? clamp(Math.min(Math.round(height * 0.42) + 46, height - 256 - stripH), pad, Math.max(pad, height - 256 - stripH))
-      : clamp(Math.round(height * 0.42) + 52, pad, Math.max(pad, height - 294 - stripH));
+      : clamp(Math.round(height * 0.42) + 34, pad, Math.max(pad, height - 332 - stripH));
     traceChamfer(ctx, stripX, stripY, stripW, stripH, 5); paint(ctx, BANNER_BG);
     ctx.fillStyle = PALETTE.amberPrimary; ctx.fillRect(stripX + 4, stripY, stripW - 8, 1); ctx.fillRect(stripX + 4, stripY + stripH - 1, stripW - 8, 1);
     traceDiamond(ctx, stripX + 12, stripY + stripH * 0.5, 4, 4); paint(ctx, PALETTE.dangerCoral);
@@ -600,6 +600,12 @@ export class BossStageDirector {
   public isActive(): boolean { return this.shakeSt.active || this.activeShards > 0 || this.slots.some((s) => s.active); }
 
   public triggerPhaseChange(p: { readonly fromPhase: 1 | 2; readonly toPhase: 2 | 3; readonly phaseTitle: string; readonly detailTag: string; readonly bossPos?: Point2D; readonly viewportWidth?: number; readonly viewportHeight?: number; readonly seed?: number }): void {
+    // Clear stale prior-turn interrupt/unleash banners so phase ceremony never stacks over an old turn's banner,
+    // while preserving same-turn simultaneous ceremonies (ageMs === 0).
+    if (this.interrupt.active && this.interrupt.ageMs > 0) this.interrupt.active = false;
+    if (this.unleash.active && this.unleash.ageMs > 0) {
+      this.unleash.active = false; this.unleash.flashPending = false; this.unleash.shakePending = false;
+    }
     const to: 2 | 3 = p.toPhase === 3 ? 3 : 2; const num = PHASE_NUMERALS[to - 1] ?? 'Ⅱ'; const raw = trimStr(p.phaseTitle);
     const hasNum = raw.startsWith('Ⅰ') || raw.startsWith('Ⅱ') || raw.startsWith('Ⅲ');
     this.phase.active = true; this.phase.ageMs = 0; this.phase.durMs = PHASE_MS; this.phase.numeral = num;
@@ -653,9 +659,9 @@ export class BossStageDirector {
     }
   }
 
-  public triggerUltimateUnleashed(p: { readonly ultimateName?: string; readonly ultimateId?: string; readonly archetypeId: BossArchetypeId; readonly element: Element; readonly totalDamage: number; readonly targetsHit: number; readonly delayMs?: number; readonly targetRow?: BattleRow | 'all' }): void {
+  public triggerUltimateUnleashed(p: { readonly ultimateName?: string; readonly ultimateId?: string; readonly archetypeId: BossArchetypeId; readonly element: Element; readonly totalDamage: number; readonly targetsHit: number; readonly delayMs?: number; readonly targetRow?: BattleRow | 'all'; readonly suppressFlash?: boolean }): void {
     const dmg = nonNegInt(p.totalDamage, 0); const hits = nonNegInt(p.targetsHit, 0);
-    const delayMs = this.reducedMotion ? 0 : clamp(p.delayMs !== undefined && Number.isFinite(p.delayMs) ? p.delayMs : 0, 0, 1500);
+    const delayMs = this.reducedMotion ? 0 : clamp(p.delayMs !== undefined && Number.isFinite(p.delayMs) ? p.delayMs : 0, 0, 800);
     const name = trimStr(p.ultimateName) || getBossPresentationMeta(p.archetypeId, 1, p.ultimateId, p.element).ultimateName;
     const seed = hashVisualSeed(`ult:${p.archetypeId}:${name}:${dmg}`);
     this.unleash.active = true; this.unleash.ageMs = 0; this.unleash.durMs = UNLEASH_MS; this.unleash.delayMs = delayMs;
@@ -664,7 +670,7 @@ export class BossStageDirector {
     this.unleash.shakeSeed = seed;
     this.unleash.targetRow =
       p.targetRow ?? (p.archetypeId === 'f3_fume' && p.ultimateId === 'fume_blight' && hits === 1 ? 'back' : 'all');
-    if (this.reducedMotion || this.reducedStimulus) {
+    if (this.reducedMotion || this.reducedStimulus || p.suppressFlash === true) {
       this.unleash.suppressFlash = true;
       this.unleash.flashPending = false;
     } else if (delayMs > 0) {
@@ -688,6 +694,14 @@ export class BossStageDirector {
   }
 
   public triggerBossDefeated(p: { readonly isFinalBoss?: boolean; readonly outcome: 'slain' | 'pacted'; readonly bossName: string; readonly rewardSummary: string; readonly viewportWidth?: number; readonly viewportHeight?: number }): void {
+    // Clear stale prior-turn banners (ageMs > 0) so victory ceremony never stacks behind old unleash/interrupt plaques.
+    if (this.unleash.active && this.unleash.ageMs > 0) {
+      this.unleash.active = false; this.unleash.flashPending = false; this.unleash.shakePending = false;
+    }
+    if (this.interrupt.active && this.interrupt.ageMs > 0) this.interrupt.active = false;
+    if (this.phase.active && this.phase.ageMs > 0) this.phase.active = false;
+    if (this.elemShift.active && this.elemShift.ageMs > 0) this.elemShift.active = false;
+    if (this.summon.active && this.summon.ageMs > 0) this.summon.active = false;
     const outcome: 'slain' | 'pacted' = p.outcome === 'pacted' ? 'pacted' : 'slain'; const name = trimStr(p.bossName);
     this.defeat.active = true; this.defeat.ageMs = 0; this.defeat.durMs = DEFEAT_MS; this.defeat.outcome = outcome;
     this.defeat.head = p.isFinalBoss === true ? (outcome === 'pacted' ? '终夜归契 · 破晓归亭' : '终夜伏诛 · 破晓归亭') : (outcome === 'pacted' ? '镇守归契 · 古庭解封' : '镇守伏诛 · 古庭解封');
