@@ -3526,14 +3526,21 @@ export function generateDungeonFloor(
         );
       };
 
-      // 3-tier downstream optional-chamber preservation score:
-      // 2 = survives both Step 9 Vault and downstream Step 9.5 Altar (remOpt >= 2, remTotal < 2, or non-opt matches/beats opt Altar rank)
-      // 1 = survives Step 9 Vault (remOpt >= 1; preserves Elite Trial whenever Altar is disabled)
-      // 0 = Vault steals the sole strictly-optional side chamber (remOpt === 0) or shares a Sanctuary room
+      // 4-tier downstream optional-chamber preservation score:
+      // 3 = survives both Step 9 Vault and downstream Step 9.5 Altar without degrading any
+      //     sole remaining strictly-optional side chamber (remOpt >= 2, remTotal < 2 without
+      //     degrading O, or remOpt === 1 && remTotal >= 2 with non-opt >= opt Altar rank and
+      //     post-relocation opt rank >= pre-relocation opt rank)
+      // 2 = survives Step 9 Vault without degrading the sole strictly-optional side chamber O
+      //     (remOpt === 1, postOptRank >= preOptRank; preserves clean O whenever Altar is off)
+      // 1 = remOpt === 1, but relocation degrades O's Altar/safety rank (postOptRank < preOptRank)
+      //     — strictly below any non-degrading destination/candidate, strictly above stealing O
+      // 0 = Vault steals the sole strictly-optional side chamber (remOpt === 0), shares a
+      //     Sanctuary room, or leaves no free floor tile in O (postOptRank < 0)
       const postVaultOptionalScore = (
         candidate: VaultCandidate,
         relocation: VaultSentinelRelocation | null,
-      ): 0 | 1 | 2 => {
+      ): 0 | 1 | 2 | 3 => {
         if (candidate.hasSanctuary) {
           return 0;
         }
@@ -3551,9 +3558,10 @@ export function generateDungeonFloor(
         if (remOpt <= 0) {
           return 0;
         }
-        if (remOpt >= 2 || remTotal < 2) {
-          return 2;
+        if (remOpt >= 2) {
+          return 3;
         }
+        let preBestOptRank = -1;
         let bestOptRank = -1;
         let bestNonOptRank = -1;
         for (const other of candidates) {
@@ -3571,6 +3579,19 @@ export function generateDungeonFloor(
             continue;
           }
           if (other.isStrictlyOptional) {
+            const preRank =
+              relocation === null
+                ? rank
+                : roomAltarPriorityRank(
+                    other.room,
+                    null,
+                    other.safeFromEnc,
+                    other.nonDoorway,
+                    other.hasEncounter,
+                  );
+            if (preRank > preBestOptRank) {
+              preBestOptRank = preRank;
+            }
             if (rank > bestOptRank) {
               bestOptRank = rank;
             }
@@ -3581,10 +3602,34 @@ export function generateDungeonFloor(
         if (bestOptRank < 0) {
           return 0;
         }
-        if (bestNonOptRank >= bestOptRank) {
-          return 2;
+        if (bestOptRank < preBestOptRank) {
+          return 1;
         }
-        return 1;
+        if (remTotal < 2 || bestNonOptRank >= bestOptRank) {
+          return 3;
+        }
+        return 2;
+      };
+
+      const findSoleOptRoom = (candidate: VaultCandidate): Room | null => {
+        if (candidate.hasSanctuary) {
+          return null;
+        }
+        let remOptCount = 0;
+        let foundOptRoom: Room | null = null;
+        for (const other of candidates) {
+          if (other.hasSanctuary || other.room.id === candidate.room.id) {
+            continue;
+          }
+          if (other.isStrictlyOptional) {
+            remOptCount++;
+            if (remOptCount > 1) {
+              return null;
+            }
+            foundOptRoom = other.room;
+          }
+        }
+        return remOptCount === 1 ? foundOptRoom : null;
       };
 
       // Read-only probe: deterministically finds 1 existing non-boss 'common'
@@ -3669,8 +3714,11 @@ export function generateDungeonFloor(
           return a.encIndex - b.encIndex;
         });
 
+        const soleOptRoom = findSoleOptRoom(candidate);
+
         let bestRelocation: VaultSentinelRelocation | null = null;
         let bestRelocScore = -1;
+        let bestRelocAvoidsSoleOpt = Number.MAX_SAFE_INTEGER;
         for (const selectedGuard of guardCandidates) {
           const movingEnc = encounters[selectedGuard.encIndex];
           if (movingEnc === undefined) {
@@ -3679,9 +3727,16 @@ export function generateDungeonFloor(
           const requireCorridorDest = selectedGuard.isSoleAqueductChokepoint;
           const findSentinelDest = (
             minWalkDist: number,
-          ): { readonly dest: Point; readonly score: 0 | 1 | 2 } | undefined => {
+          ):
+            | {
+                readonly dest: Point;
+                readonly score: 0 | 1 | 2 | 3;
+                readonly avoidsSoleOptRoom: number;
+              }
+            | undefined => {
             let bestDest: Point | undefined;
-            let bestOptScore: 0 | 1 | 2 = 0;
+            let bestOptScore: 0 | 1 | 2 | 3 = 0;
+            let bestAvoidsSoleOptRoom = Number.MAX_SAFE_INTEGER;
             let bestDistFromIdeal = Number.MAX_SAFE_INTEGER;
             let bestTileRank = Number.MAX_SAFE_INTEGER;
             let bestSpawnDist = -1;
@@ -3770,6 +3825,8 @@ export function generateDungeonFloor(
                   encIndex: selectedGuard.encIndex,
                   dest: p,
                 });
+                const avoidsSoleOptRoom =
+                  soleOptRoom !== null && pointInRoom(p, soleOptRoom) ? 1 : 0;
                 const distFromIdeal = Math.abs(walkDist - 6);
                 const tileRank = tile === 'floor' ? 0 : 1;
                 const spatialHash = ((p.x * 73856093) ^ (p.y * 19349663)) >>> 0;
@@ -3777,15 +3834,18 @@ export function generateDungeonFloor(
                   bestDest === undefined ||
                   optScore > bestOptScore ||
                   (optScore === bestOptScore &&
-                    (distFromIdeal < bestDistFromIdeal ||
-                      (distFromIdeal === bestDistFromIdeal &&
-                        (tileRank < bestTileRank ||
-                          (tileRank === bestTileRank &&
-                            (spawnDist > bestSpawnDist ||
-                              (spawnDist === bestSpawnDist &&
-                                spatialHash < bestSpatialHash)))))))
+                    (avoidsSoleOptRoom < bestAvoidsSoleOptRoom ||
+                      (avoidsSoleOptRoom === bestAvoidsSoleOptRoom &&
+                        (distFromIdeal < bestDistFromIdeal ||
+                          (distFromIdeal === bestDistFromIdeal &&
+                            (tileRank < bestTileRank ||
+                              (tileRank === bestTileRank &&
+                                (spawnDist > bestSpawnDist ||
+                                  (spawnDist === bestSpawnDist &&
+                                    spatialHash < bestSpatialHash)))))))))
                 ) {
                   bestOptScore = optScore;
+                  bestAvoidsSoleOptRoom = avoidsSoleOptRoom;
                   bestDistFromIdeal = distFromIdeal;
                   bestTileRank = tileRank;
                   bestSpawnDist = spawnDist;
@@ -3796,16 +3856,27 @@ export function generateDungeonFloor(
             }
 
             return bestDest !== undefined
-              ? { dest: bestDest, score: bestOptScore }
+              ? {
+                  dest: bestDest,
+                  score: bestOptScore,
+                  avoidsSoleOptRoom: bestAvoidsSoleOptRoom,
+                }
               : undefined;
           };
 
           let chosenDest = findSentinelDest(4);
-          if (chosenDest === undefined || chosenDest.score < 2) {
+          if (
+            chosenDest === undefined ||
+            chosenDest.score < 3 ||
+            chosenDest.avoidsSoleOptRoom > 0
+          ) {
             const d3 = findSentinelDest(3);
             if (
               d3 !== undefined &&
-              (chosenDest === undefined || d3.score > chosenDest.score)
+              (chosenDest === undefined ||
+                d3.score > chosenDest.score ||
+                (d3.score === chosenDest.score &&
+                  d3.avoidsSoleOptRoom < chosenDest.avoidsSoleOptRoom))
             ) {
               chosenDest = d3;
             }
@@ -3815,11 +3886,16 @@ export function generateDungeonFloor(
               encIndex: selectedGuard.encIndex,
               dest: chosenDest.dest,
             };
-            if (chosenDest.score === 2) {
+            if (chosenDest.score === 3 && chosenDest.avoidsSoleOptRoom === 0) {
               return candidateRelocation;
             }
-            if (chosenDest.score > bestRelocScore) {
+            if (
+              chosenDest.score > bestRelocScore ||
+              (chosenDest.score === bestRelocScore &&
+                chosenDest.avoidsSoleOptRoom < bestRelocAvoidsSoleOpt)
+            ) {
               bestRelocScore = chosenDest.score;
+              bestRelocAvoidsSoleOpt = chosenDest.avoidsSoleOptRoom;
               bestRelocation = candidateRelocation;
             }
           }
@@ -3831,9 +3907,9 @@ export function generateDungeonFloor(
       // Select the highest-priority candidate (within the top sanctuary-avoidance,
       // encounter-spacing, and non-doorway safety tier) that either already has an
       // external nearby guard or can relocate a patrol sentinel while maximizing
-      // (flankability, downstream optional-chamber preservation score); fall back to
-      // `candidates[0]` (preferring highest optional preservation in the top tier)
-      // if none is guardable to preserve 100% vault placement.
+      // (flankability, downstream optional-chamber preservation score, sole-optional
+      // avoidance); fall back to `candidates[0]` (preferring highest optional
+      // preservation in the top tier) if none is guardable to preserve 100% vault placement.
       const selectBestGuardable = (
         doorwayFallback: CorridorDoorwayFallback,
         allowExistingGuard: boolean,
@@ -3845,7 +3921,8 @@ export function generateDungeonFloor(
           readonly candidate: VaultCandidate;
           readonly relocation: VaultSentinelRelocation | null;
           readonly preservesFlank: boolean;
-          readonly optScore: 0 | 1 | 2;
+          readonly optScore: 0 | 1 | 2 | 3;
+          readonly avoidsSoleOpt: boolean;
         } | null = null;
         for (const candidate of candidates) {
           if (
@@ -3865,15 +3942,30 @@ export function generateDungeonFloor(
           const preservesFlank =
             candidate.realDegree >= 2 || firstCandidate.realDegree < 2;
           const optScore = postVaultOptionalScore(candidate, relocation);
-          if (preservesFlank && optScore === 2) {
+          const soleOptRoom = findSoleOptRoom(candidate);
+          const avoidsSoleOpt =
+            relocation === null ||
+            soleOptRoom === null ||
+            !pointInRoom(relocation.dest, soleOptRoom);
+          if (preservesFlank && optScore === 3 && avoidsSoleOpt) {
             return { candidate, relocation };
           }
           if (
             best === null ||
             (preservesFlank && !best.preservesFlank) ||
-            (preservesFlank === best.preservesFlank && optScore > best.optScore)
+            (preservesFlank === best.preservesFlank &&
+              (optScore > best.optScore ||
+                (optScore === best.optScore &&
+                  avoidsSoleOpt &&
+                  !best.avoidsSoleOpt)))
           ) {
-            best = { candidate, relocation, preservesFlank, optScore };
+            best = {
+              candidate,
+              relocation,
+              preservesFlank,
+              optScore,
+              avoidsSoleOpt,
+            };
           }
         }
         return best !== null
@@ -3927,7 +4019,7 @@ export function generateDungeonFloor(
           if (score > bestUnguardedScore) {
             bestUnguarded = candidate;
             bestUnguardedScore = score;
-            if (score === 2) {
+            if (score === 3) {
               break;
             }
           }
