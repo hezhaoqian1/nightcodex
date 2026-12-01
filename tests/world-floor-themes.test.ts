@@ -18,12 +18,15 @@ import {
   disposeTileCaches,
   drawDungeonTile,
   drawDungeonViewport,
+  drawPlayerToken,
   type CorrodeTideRenderState,
   type DungeonRenderCell,
   type DungeonRenderView,
   type PatrolLanternRenderItem,
   type TileRenderInput,
 } from '../src/render/tiles';
+import { generateDungeonFloor } from '../src/sim/dungeon/generator';
+import { createRngCursor, createRngState } from '../src/sim/rng';
 
 // =============================================================================
 // Headless Recording & Spy DOM Canvas Harness
@@ -36,6 +39,8 @@ interface RecordedOp {
   readonly alpha?: number;
   readonly compositeOp?: string;
   readonly lineWidth?: number;
+  readonly lineCap?: CanvasLineCap;
+  readonly lineJoin?: CanvasLineJoin;
 }
 
 interface RecordingCtxHandle {
@@ -73,6 +78,8 @@ function createRecordingCtx(): RecordingCtxHandle {
     fillStyle: unknown;
     strokeStyle: unknown;
     lineWidth: number;
+    lineCap: CanvasLineCap;
+    lineJoin: CanvasLineJoin;
     globalAlpha: number;
     globalCompositeOperation: string;
     tx: number;
@@ -82,6 +89,8 @@ function createRecordingCtx(): RecordingCtxHandle {
   let fillStyle: unknown = '';
   let strokeStyle: unknown = '';
   let lineWidth = 1;
+  let lineCap: CanvasLineCap = 'butt';
+  let lineJoin: CanvasLineJoin = 'miter';
   let globalAlpha = 1;
   let globalCompositeOperation = 'source-over';
   let tx = 0;
@@ -104,7 +113,7 @@ function createRecordingCtx(): RecordingCtxHandle {
       style: s,
       alpha: globalAlpha,
       compositeOp: globalCompositeOperation,
-      ...(op === 'stroke' || op === 'strokeRect' ? { lineWidth } : {}),
+      ...(op === 'stroke' || op === 'strokeRect' ? { lineWidth, lineCap, lineJoin } : {}),
     });
   };
 
@@ -127,8 +136,18 @@ function createRecordingCtx(): RecordingCtxHandle {
     set lineWidth(v: number) {
       lineWidth = v;
     },
-    lineCap: 'butt',
-    lineJoin: 'miter',
+    get lineCap() {
+      return lineCap;
+    },
+    set lineCap(v: CanvasLineCap) {
+      lineCap = v;
+    },
+    get lineJoin() {
+      return lineJoin;
+    },
+    set lineJoin(v: CanvasLineJoin) {
+      lineJoin = v;
+    },
     miterLimit: 10,
     get globalAlpha() {
       return globalAlpha;
@@ -144,7 +163,17 @@ function createRecordingCtx(): RecordingCtxHandle {
     },
     save(): void {
       saveDepth += 1;
-      stack.push({ fillStyle, strokeStyle, lineWidth, globalAlpha, globalCompositeOperation, tx, ty });
+      stack.push({
+        fillStyle,
+        strokeStyle,
+        lineWidth,
+        lineCap,
+        lineJoin,
+        globalAlpha,
+        globalCompositeOperation,
+        tx,
+        ty,
+      });
       ops.push({ op: 'save', geometry: 'save' });
     },
     restore(): void {
@@ -154,6 +183,8 @@ function createRecordingCtx(): RecordingCtxHandle {
         fillStyle = prev.fillStyle;
         strokeStyle = prev.strokeStyle;
         lineWidth = prev.lineWidth;
+        lineCap = prev.lineCap;
+        lineJoin = prev.lineJoin;
         globalAlpha = prev.globalAlpha;
         globalCompositeOperation = prev.globalCompositeOperation;
         tx = prev.tx;
@@ -5724,6 +5755,1115 @@ describe('All-5-floor directional corridors: 3F bronze causeway, 4F aqueduct slu
       expect(body, `${fnName} must not allocate template strings`).not.toContain('`');
       expect(body, `${fnName} must not allocate arrow closures`).not.toContain('=>');
       expect(body, `${fnName} must not call createVisualRng`).not.toContain('createVisualRng(');
+    }
+  });
+});
+
+// =============================================================================
+// 9. Audit Findings #2 [P1] & #4 [P2]: Pillar/Colonnade Non-Misfire,
+//    8-Neighbor Diagonal Incremental Patch Parity & Polluted lineCap/lineJoin Immunity
+// =============================================================================
+
+describe('Audit fixes: pillar/colonnade non-misfire, 8-neighbor incremental parity & polluted lineCap/lineJoin immunity', () => {
+  function extractTileClipBlock(
+    ops: readonly RecordedOp[],
+    tilePxX: number,
+    tilePxY: number,
+    tileSize: number,
+  ): RecordedOp[] {
+    const targetRect = `rect(${tilePxX.toFixed(1)},${tilePxY.toFixed(1)},${tileSize.toFixed(1)},${tileSize.toFixed(1)})`;
+    let lastBlock: RecordedOp[] = [];
+    for (let i = 0; i < ops.length; i += 1) {
+      if (ops[i]?.op !== 'save') continue;
+      let k = i + 1;
+      if (ops[k]?.op === 'setLineDash') k += 1;
+      if (
+        ops[k]?.op === 'beginPath' &&
+        ops[k + 1]?.op === 'rect' &&
+        ops[k + 1]?.geometry === targetRect &&
+        ops[k + 2]?.op === 'clip' &&
+        ops[k + 3]?.op !== 'clearRect'
+      ) {
+        const block: RecordedOp[] = [];
+        let depth = 1;
+        block.push(ops[i]!);
+        let j = i + 1;
+        while (j < ops.length && depth > 0) {
+          const cur = ops[j]!;
+          if (cur.op === 'save') depth += 1;
+          else if (cur.op === 'restore') depth -= 1;
+          block.push(cur);
+          j += 1;
+        }
+        lastBlock = block;
+      }
+    }
+    return lastBlock;
+  }
+
+  function buildPillarAndColonnadeDungeon(
+    floor: FloorNumber,
+    opts?: {
+      readonly isCorridorOverride?: (x: number, y: number, isRealCorridor: boolean) => boolean | undefined;
+      readonly fogOverride?: (x: number, y: number) => FogState | undefined;
+      readonly duplicateCornerCell?: boolean;
+    },
+  ): DungeonRenderView {
+    // 20x13 grid (960x624px @48px -> 100% inside 1280x720 viewport & static cache):
+    // - Standard Room A: x in [1..6], y in [1..5] with placeRuinedPillars 1x1 interior pillars at (2,2), (5,2), (2,4)
+    // - Real Horizontal Corridor: y = 3, x in [7..9] (walls at y = 2 & y = 4)
+    // - Boss Hall B (9x7): x in [10..18], y in [1..7] with placeBossHallSymmetricPillars colonnade
+    //   at (12,2), (16,2), (12,4), (16,4), (12,6), (16,6)
+    // - Real Vertical Corridor: x = 4, y in [6..8] (walls at x = 3 & x = 5)
+    // - Room C: x in [1..6], y in [9..11] with horizontally aligned interior pillars at (2,10) & (4,10)
+    const width = 20;
+    const height = 13;
+    const pillarSet = new Set<string>([
+      '2,2',
+      '5,2',
+      '2,4',
+      '12,2',
+      '16,2',
+      '12,4',
+      '16,4',
+      '12,6',
+      '16,6',
+      '2,10',
+      '4,10',
+    ]);
+    const cells: DungeonRenderCell[] = [];
+    for (let y = 0; y < height; y += 1) {
+      for (let x = 0; x < width; x += 1) {
+        const inRoomA = x >= 1 && x <= 6 && y >= 1 && y <= 5;
+        const inHorizCorr = y === 3 && x >= 7 && x <= 9;
+        const inBossHallB = x >= 10 && x <= 18 && y >= 1 && y <= 7;
+        const inVertCorr = x === 4 && y >= 6 && y <= 8;
+        const inRoomC = x >= 1 && x <= 6 && y >= 9 && y <= 11;
+        const isPillar = pillarSet.has(`${x},${y}`);
+        const walkable = (inRoomA || inHorizCorr || inBossHallB || inVertCorr || inRoomC) && !isPillar;
+        const isRealCorridor = inHorizCorr || inVertCorr;
+        const fog = opts?.fogOverride?.(x, y) ?? 'visible';
+        const isCorridor = opts?.isCorridorOverride?.(x, y, isRealCorridor);
+        cells.push({
+          x,
+          y,
+          walkable,
+          fog,
+          marker: 'none',
+          hasLantern: false,
+          ...(isCorridor !== undefined ? { isCorridor } : {}),
+        });
+      }
+    }
+    if (opts?.duplicateCornerCell === true) {
+      // Forces cellLookup Map fallback path in drawDungeonViewport to exercise non-grid 8-neighbor lookup too.
+      cells.push({ x: 0, y: 0, walkable: false, fog: 'visible', marker: 'none', hasLantern: false });
+    }
+    return {
+      floor,
+      width,
+      height,
+      playerX: Number.NaN,
+      playerY: Number.NaN,
+      cells,
+    };
+  }
+
+  it('[P1] prevents corridor paving misfires on room corner pillars & 3F/5F Boss Hall colonnades across Floors 1-5 (isCorridor undefined / false / true) and invalidates StaticDungeonCache on isCorridor toggles', () => {
+    const dungeonW = 20;
+    const dungeonH = 13;
+    const tileSize = Math.max(
+      48,
+      Math.min(64, Math.floor(Math.min((VIEWPORT.width * 0.72) / dungeonW, (VIEWPORT.height * 0.76) / dungeonH))),
+    );
+    const pad = tileSize * 2;
+    const drawOriginX = Math.round(VIEWPORT.width * 0.5 - ((dungeonW - 1) * 0.5 + 0.5) * tileSize) + pad;
+    const drawOriginY = Math.round(VIEWPORT.height * 0.5 - ((dungeonH - 1) * 0.5 + 0.5) * tileSize) + pad;
+
+    const renderTileRef = (floor: FloorNumber, gx: number, gy: number, axis: CorridorAxis): RecordedOp[] => {
+      const ref = createRecordingCtx();
+      drawDungeonTile(
+        ref.ctx,
+        {
+          floor,
+          gridX: gx,
+          gridY: gy,
+          walkable: true,
+          fog: 'visible',
+          marker: 'none',
+          hasLantern: false,
+          corridorAxis: axis,
+        },
+        drawOriginX + gx * tileSize,
+        drawOriginY + gy * tileSize,
+        tileSize,
+        0,
+      );
+      expect(ref.getSaveDepth()).toBe(0);
+      return ref.ops;
+    };
+
+    const pillarAdjacentRoomTiles: readonly (readonly [string, number, number])[] = [
+      ['Room A wall-to-pillar N/S pinch', 2, 1],
+      ['Room A wall-to-pillar W/E pinch', 1, 2],
+      ['Room A pillar-to-pillar N/S pinch', 2, 3],
+      ['Boss Hall B north-wall-to-colonnade pinch', 12, 1],
+      ['Boss Hall B colonnade-to-colonnade N/S pinch (left)', 12, 3],
+      ['Boss Hall B colonnade-to-colonnade N/S pinch (right)', 16, 5],
+      ['Boss Hall B colonnade-to-south-wall pinch', 16, 7],
+      ['Room C pillar-to-pillar W/E pinch', 3, 10],
+    ];
+
+    const realCorridorTiles: readonly (readonly [string, number, number, CorridorAxis])[] = [
+      ['Horiz corridor entry', 7, 3, 'horizontal'],
+      ['Horiz corridor center', 8, 3, 'horizontal'],
+      ['Horiz corridor exit', 9, 3, 'horizontal'],
+      ['Vert corridor entry', 4, 6, 'vertical'],
+      ['Vert corridor center', 4, 7, 'vertical'],
+      ['Vert corridor exit', 4, 8, 'vertical'],
+    ];
+
+    for (const floor of [1, 2, 3, 4, 5] as const) {
+      // 1. Legacy callers (isCorridor: undefined): 8-neighbor isolated-pillar exclusion MUST keep ALL
+      //    pillar-adjacent & Boss Hall colonnade tiles on room paving ('none') while preserving real corridors!
+      disposeTileCaches();
+      if (activeDom !== null) {
+        activeDom.restore();
+      }
+      activeDom = installSpyDom();
+      const main = createRecordingCtx();
+      drawDungeonViewport(main.ctx, buildPillarAndColonnadeDungeon(floor), VIEWPORT.width, VIEWPORT.height, 0, {
+        skipPlayerToken: true,
+      });
+      const sc = activeDom.findStaticDungeonCanvas()!;
+      expect(sc).toBeDefined();
+      expect(sc.ctxHandle.getSaveDepth()).toBe(0);
+
+      for (const [label, gx, gy] of pillarAdjacentRoomTiles) {
+        const rendered = extractTileClipBlock(
+          sc.ctxHandle.ops,
+          drawOriginX + gx * tileSize,
+          drawOriginY + gy * tileSize,
+          tileSize,
+        );
+        const roomRef = renderTileRef(floor, gx, gy, 'none');
+        expect(rendered.length, `${floor}F ${label} (${gx},${gy}) rendered ops`).toBeGreaterThan(10);
+        expect(rendered, `${floor}F ${label} (${gx},${gy}) must render as room paving ('none')`).toEqual(roomRef);
+      }
+
+      for (const [label, gx, gy, expectedAxis] of realCorridorTiles) {
+        const rendered = extractTileClipBlock(
+          sc.ctxHandle.ops,
+          drawOriginX + gx * tileSize,
+          drawOriginY + gy * tileSize,
+          tileSize,
+        );
+        const corrRef = renderTileRef(floor, gx, gy, expectedAxis);
+        const roomRef = renderTileRef(floor, gx, gy, 'none');
+        expect(rendered, `${floor}F ${label} (${gx},${gy}) must preserve ${expectedAxis} corridor paving`).toEqual(corrRef);
+        expect(rendered, `${floor}F ${label} (${gx},${gy}) must differ from room paving`).not.toEqual(roomRef);
+      }
+
+      // 2. Map-based cellLookup fallback (duplicate cell disables gridCells): must match gridCells 100%!
+      disposeTileCaches();
+      activeDom.restore();
+      activeDom = installSpyDom();
+      const mapMain = createRecordingCtx();
+      drawDungeonViewport(
+        mapMain.ctx,
+        buildPillarAndColonnadeDungeon(floor, { duplicateCornerCell: true }),
+        VIEWPORT.width,
+        VIEWPORT.height,
+        0,
+        { skipPlayerToken: true },
+      );
+      const mapSc = activeDom.findStaticDungeonCanvas()!;
+      expect(
+        extractTileClipBlock(mapSc.ctxHandle.ops, drawOriginX + 12 * tileSize, drawOriginY + 3 * tileSize, tileSize),
+        `${floor}F cellLookup fallback colonnade (12,3) must stay room paving`,
+      ).toEqual(renderTileRef(floor, 12, 3, 'none'));
+      expect(
+        extractTileClipBlock(mapSc.ctxHandle.ops, drawOriginX + 8 * tileSize, drawOriginY + 3 * tileSize, tileSize),
+        `${floor}F cellLookup fallback corridor (8,3) must stay horizontal`,
+      ).toEqual(renderTileRef(floor, 8, 3, 'horizontal'));
+
+      // 3. Explicit isCorridor: false forces 'none' even in a real 1-tile corridor pinch,
+      //    while explicit isCorridor: true renders directional corridor paving (and still respects hidden flanks)!
+      disposeTileCaches();
+      activeDom.restore();
+      activeDom = installSpyDom();
+      const explicitMain = createRecordingCtx();
+      const explicitView = buildPillarAndColonnadeDungeon(floor, {
+        isCorridorOverride: (x, y) => {
+          if (x === 8 && y === 3) return false; // real H corridor forced to room
+          if (x === 4 && y === 7) return false; // real V corridor forced to room
+          if (x === 2 && y === 1) return true; // wall-pillar N/S pinch explicitly flagged corridor
+          if (x === 1 && y === 2) return true; // wall-pillar W/E pinch explicitly flagged corridor
+          if (x === 9 && y === 3) return true; // corridor with hidden south flank below -> must stay 'none'
+          return undefined;
+        },
+        fogOverride: (x, y) => (x === 9 && y === 4 ? 'hidden' : 'visible'),
+      });
+      drawDungeonViewport(explicitMain.ctx, explicitView, VIEWPORT.width, VIEWPORT.height, 0, {
+        skipPlayerToken: true,
+      });
+      const expSc = activeDom.findStaticDungeonCanvas()!;
+      expect(
+        extractTileClipBlock(expSc.ctxHandle.ops, drawOriginX + 8 * tileSize, drawOriginY + 3 * tileSize, tileSize),
+        `${floor}F explicit isCorridor=false on (8,3) must force room paving`,
+      ).toEqual(renderTileRef(floor, 8, 3, 'none'));
+      expect(
+        extractTileClipBlock(expSc.ctxHandle.ops, drawOriginX + 4 * tileSize, drawOriginY + 7 * tileSize, tileSize),
+        `${floor}F explicit isCorridor=false on (4,7) must force room paving`,
+      ).toEqual(renderTileRef(floor, 4, 7, 'none'));
+      expect(
+        extractTileClipBlock(expSc.ctxHandle.ops, drawOriginX + 2 * tileSize, drawOriginY + 1 * tileSize, tileSize),
+        `${floor}F explicit isCorridor=true on (2,1) must render horizontal corridor`,
+      ).toEqual(renderTileRef(floor, 2, 1, 'horizontal'));
+      expect(
+        extractTileClipBlock(expSc.ctxHandle.ops, drawOriginX + 1 * tileSize, drawOriginY + 2 * tileSize, tileSize),
+        `${floor}F explicit isCorridor=true on (1,2) must render vertical corridor`,
+      ).toEqual(renderTileRef(floor, 1, 2, 'vertical'));
+      expect(
+        extractTileClipBlock(expSc.ctxHandle.ops, drawOriginX + 9 * tileSize, drawOriginY + 3 * tileSize, tileSize),
+        `${floor}F explicit isCorridor=true on (9,3) with hidden flank (9,4) must stay room paving (zero fog leak)`,
+      ).toEqual(renderTileRef(floor, 9, 3, 'none'));
+
+      // 4. Toggling ONLY cell.isCorridor (true -> false -> undefined) MUST invalidate StaticDungeonCache
+      //    and repaint incrementally with bit-for-bit parity, while steady frames stay at 0 draws!
+      disposeTileCaches();
+      activeDom.restore();
+      activeDom = installSpyDom();
+      const cacheMain = createRecordingCtx();
+
+      const viewTrue = buildPillarAndColonnadeDungeon(floor, {
+        isCorridorOverride: (x, y) => (x === 8 && y === 3 ? true : undefined),
+      });
+      const viewFalse = buildPillarAndColonnadeDungeon(floor, {
+        isCorridorOverride: (x, y) => (x === 8 && y === 3 ? false : undefined),
+      });
+      const viewUndef = buildPillarAndColonnadeDungeon(floor);
+
+      drawDungeonViewport(cacheMain.ctx, viewTrue, VIEWPORT.width, VIEWPORT.height, 0.1, { skipPlayerToken: true });
+      const cacheSc = activeDom.findStaticDungeonCanvas()!;
+      expect(
+        extractTileClipBlock(cacheSc.ctxHandle.ops, drawOriginX + 8 * tileSize, drawOriginY + 3 * tileSize, tileSize),
+      ).toEqual(renderTileRef(floor, 8, 3, 'horizontal'));
+
+      // Toggle true -> false (ONLY isCorridor changes on (8,3))
+      cacheSc.ctxHandle.reset();
+      drawDungeonViewport(cacheMain.ctx, viewFalse, VIEWPORT.width, VIEWPORT.height, 0.2, { skipPlayerToken: true });
+      expect(cacheSc.ctxHandle.getSaveDepth()).toBe(0);
+      expect(cacheSc.ctxHandle.counts.clearRect, `${floor}F isCorridor true->false must trigger incremental patch`).toBe(1);
+      expect(
+        extractTileClipBlock(cacheSc.ctxHandle.ops, drawOriginX + 8 * tileSize, drawOriginY + 3 * tileSize, tileSize),
+        `${floor}F isCorridor true->false must repaint (8,3) to room paving`,
+      ).toEqual(renderTileRef(floor, 8, 3, 'none'));
+
+      // Steady cloned viewFalse -> 0 offscreen draws (signature matches!)
+      cacheSc.ctxHandle.reset();
+      drawDungeonViewport(
+        cacheMain.ctx,
+        { ...viewFalse, cells: viewFalse.cells.map((c) => ({ ...c })) },
+        VIEWPORT.width,
+        VIEWPORT.height,
+        0.25,
+        { skipPlayerToken: true },
+      );
+      expect(cacheSc.ctxHandle.counts.clearRect).toBe(0);
+      expect(cacheSc.ctxHandle.counts.stroke).toBe(0);
+
+      // Toggle false -> undefined (ONLY isCorridor changes on (8,3))
+      cacheSc.ctxHandle.reset();
+      drawDungeonViewport(cacheMain.ctx, viewUndef, VIEWPORT.width, VIEWPORT.height, 0.3, { skipPlayerToken: true });
+      expect(cacheSc.ctxHandle.getSaveDepth()).toBe(0);
+      expect(cacheSc.ctxHandle.counts.clearRect, `${floor}F isCorridor false->undefined must trigger incremental patch`).toBe(1);
+      expect(
+        extractTileClipBlock(cacheSc.ctxHandle.ops, drawOriginX + 8 * tileSize, drawOriginY + 3 * tileSize, tileSize),
+        `${floor}F isCorridor false->undefined must repaint (8,3) to horizontal corridor`,
+      ).toEqual(renderTileRef(floor, 8, 3, 'horizontal'));
+    }
+  });
+
+  it('[P1] repaints pillar-adjacent tiles on diagonal fog reveals via 8-neighbor tryIncrementalStaticPatch with bit-for-bit cold redraw parity', () => {
+    const width = 11;
+    const height = 9;
+    const tileSize = Math.max(
+      48,
+      Math.min(64, Math.floor(Math.min((VIEWPORT.width * 0.72) / width, (VIEWPORT.height * 0.76) / height))),
+    );
+    const pad = tileSize * 2;
+    const drawOriginX = Math.round(VIEWPORT.width * 0.5 - ((width - 1) * 0.5 + 0.5) * tileSize) + pad;
+    const drawOriginY = Math.round(VIEWPORT.height * 0.5 - ((height - 1) * 0.5 + 0.5) * tileSize) + pad;
+
+    // Room interior: x in [1..9], y in [1..7].
+    // - N/S pillar at (5,2): tile (5,1) has visible north wall (5,0) & visible south pillar (5,2),
+    //   with diagonal room tiles sw=(4,2) & se=(6,2) flanking the pillar.
+    // - W/E pillar at (2,5): tile (1,5) has visible west wall (0,5) & visible east pillar (2,5),
+    //   with diagonal room tiles ne=(2,4) & se=(2,6) flanking the pillar.
+    const buildDiagRevealView = (floor: FloorNumber, hiddenCoords: ReadonlySet<string>): DungeonRenderView => {
+      const cells: DungeonRenderCell[] = [];
+      for (let y = 0; y < height; y += 1) {
+        for (let x = 0; x < width; x += 1) {
+          const isOuterWall = x === 0 || y === 0 || x === width - 1 || y === height - 1;
+          const isPillar = (x === 5 && y === 2) || (x === 2 && y === 5);
+          cells.push({
+            x,
+            y,
+            walkable: !isOuterWall && !isPillar,
+            fog: hiddenCoords.has(`${x},${y}`) ? 'hidden' : 'visible',
+            marker: 'none',
+            hasLantern: false,
+          });
+        }
+      }
+      return {
+        floor,
+        width,
+        height,
+        playerX: Number.NaN,
+        playerY: Number.NaN,
+        cells,
+      };
+    };
+
+    const renderColdTile = (view: DungeonRenderView, gx: number, gy: number): RecordedOp[] => {
+      disposeTileCaches();
+      if (activeDom !== null) {
+        activeDom.restore();
+      }
+      activeDom = installSpyDom();
+      const coldMain = createRecordingCtx();
+      drawDungeonViewport(coldMain.ctx, view, VIEWPORT.width, VIEWPORT.height, 0, { skipPlayerToken: true });
+      const coldSc = activeDom.findStaticDungeonCanvas()!;
+      expect(coldSc.ctxHandle.getSaveDepth()).toBe(0);
+      return extractTileClipBlock(
+        coldSc.ctxHandle.ops,
+        drawOriginX + gx * tileSize,
+        drawOriginY + gy * tileSize,
+        tileSize,
+      );
+    };
+
+    const renderRoomRef = (floor: FloorNumber, gx: number, gy: number): RecordedOp[] => {
+      const ref = createRecordingCtx();
+      drawDungeonTile(
+        ref.ctx,
+        { floor, gridX: gx, gridY: gy, walkable: true, fog: 'visible', marker: 'none', hasLantern: false, corridorAxis: 'none' },
+        drawOriginX + gx * tileSize,
+        drawOriginY + gy * tileSize,
+        tileSize,
+        0,
+      );
+      return ref.ops;
+    };
+
+    const renderCorridorRef = (floor: FloorNumber, gx: number, gy: number, axis: CorridorAxis): RecordedOp[] => {
+      const ref = createRecordingCtx();
+      drawDungeonTile(
+        ref.ctx,
+        { floor, gridX: gx, gridY: gy, walkable: true, fog: 'visible', marker: 'none', hasLantern: false, corridorAxis: axis },
+        drawOriginX + gx * tileSize,
+        drawOriginY + gy * tileSize,
+        tileSize,
+        0,
+      );
+      return ref.ops;
+    };
+
+    for (const floor of [1, 2, 3, 4, 5] as const) {
+      const hiddenAllDiags = new Set<string>(['4,2', '6,2', '2,4', '2,6']);
+      const hiddenOnePerPillar = new Set<string>(['6,2', '2,6']);
+      const hiddenNone = new Set<string>();
+
+      const view0 = buildDiagRevealView(floor, hiddenAllDiags);
+      const view1 = buildDiagRevealView(floor, hiddenOnePerPillar);
+      const view2 = buildDiagRevealView(floor, hiddenNone);
+
+      // Compute fresh cold references first so our incremental session runs cleanly afterward.
+      const cold2H = renderColdTile(view2, 5, 1);
+      const cold2V = renderColdTile(view2, 1, 5);
+      const cold1H = renderColdTile(view1, 5, 1);
+      const cold1V = renderColdTile(view1, 1, 5);
+
+      disposeTileCaches();
+      if (activeDom !== null) {
+        activeDom.restore();
+      }
+      activeDom = installSpyDom();
+      const main = createRecordingCtx();
+
+      // Frame 0: both diagonal room tiles flanking each pillar are 'hidden' -> zero hidden-tile leak!
+      drawDungeonViewport(main.ctx, view0, VIEWPORT.width, VIEWPORT.height, 0.1, { skipPlayerToken: true });
+      const sc = activeDom.findStaticDungeonCanvas()!;
+      expect(sc.ctxHandle.getSaveDepth()).toBe(0);
+      const frame0H = extractTileClipBlock(sc.ctxHandle.ops, drawOriginX + 5 * tileSize, drawOriginY + 1 * tileSize, tileSize);
+      const frame0V = extractTileClipBlock(sc.ctxHandle.ops, drawOriginX + 1 * tileSize, drawOriginY + 5 * tileSize, tileSize);
+      expect(frame0H, `${floor}F Frame 0 (5,1) with hidden diagonals must not leak hidden pillar status`).toEqual(
+        renderCorridorRef(floor, 5, 1, 'horizontal'),
+      );
+      expect(frame0V, `${floor}F Frame 0 (1,5) with hidden diagonals must not leak hidden pillar status`).toEqual(
+        renderCorridorRef(floor, 1, 5, 'vertical'),
+      );
+
+      // Frame 1: reveal only ONE diagonal room tile per pillar ((4,2) & (2,4)) -> still not proven isolated pillar!
+      sc.ctxHandle.reset();
+      drawDungeonViewport(main.ctx, view1, VIEWPORT.width, VIEWPORT.height, 0.2, { skipPlayerToken: true });
+      expect(sc.ctxHandle.getSaveDepth()).toBe(0);
+      expect(sc.ctxHandle.counts.clearRect, `${floor}F Frame 1 partial diagonal reveal must patch incrementally`).toBe(1);
+      expect(
+        extractTileClipBlock(sc.ctxHandle.ops, drawOriginX + 5 * tileSize, drawOriginY + 1 * tileSize, tileSize),
+        `${floor}F Frame 1 (5,1) must match cold redraw (still horizontal)`,
+      ).toEqual(cold1H);
+      expect(
+        extractTileClipBlock(sc.ctxHandle.ops, drawOriginX + 1 * tileSize, drawOriginY + 5 * tileSize, tileSize),
+        `${floor}F Frame 1 (1,5) must match cold redraw (still vertical)`,
+      ).toEqual(cold1V);
+
+      // Frame 2: reveal ONLY the second diagonal room tiles ((6,2) & (2,6) — strictly Chebyshev diagonal from (5,1) & (1,5)!) ->
+      // tryIncrementalStaticPatch MUST mark 8-neighbor ring dirty and repaint (5,1) & (1,5) to room paving bit-for-bit!
+      sc.ctxHandle.reset();
+      drawDungeonViewport(main.ctx, view2, VIEWPORT.width, VIEWPORT.height, 0.3, { skipPlayerToken: true });
+      expect(sc.ctxHandle.getSaveDepth()).toBe(0);
+      expect(sc.ctxHandle.counts.clearRect, `${floor}F Frame 2 diagonal reveal must patch incrementally`).toBe(1);
+      const patched2H = extractTileClipBlock(sc.ctxHandle.ops, drawOriginX + 5 * tileSize, drawOriginY + 1 * tileSize, tileSize);
+      const patched2V = extractTileClipBlock(sc.ctxHandle.ops, drawOriginX + 1 * tileSize, drawOriginY + 5 * tileSize, tileSize);
+      expect(patched2H.length, `${floor}F Frame 2 (5,1) must be repainted by 8-neighbor dirtying`).toBeGreaterThan(10);
+      expect(patched2V.length, `${floor}F Frame 2 (1,5) must be repainted by 8-neighbor dirtying`).toBeGreaterThan(10);
+      expect(patched2H, `${floor}F Frame 2 (5,1) must match room paving`).toEqual(renderRoomRef(floor, 5, 1));
+      expect(patched2V, `${floor}F Frame 2 (1,5) must match room paving`).toEqual(renderRoomRef(floor, 1, 5));
+      expect(patched2H, `${floor}F Frame 2 (5,1) incremental patch must match cold redraw bit-for-bit`).toEqual(cold2H);
+      expect(patched2V, `${floor}F Frame 2 (1,5) incremental patch must match cold redraw bit-for-bit`).toEqual(cold2V);
+
+      // Frame 3: reverse (re-hide (6,2) & (2,6)) -> incremental patch MUST also revert (5,1) & (1,5) bit-for-bit!
+      sc.ctxHandle.reset();
+      drawDungeonViewport(main.ctx, view1, VIEWPORT.width, VIEWPORT.height, 0.4, { skipPlayerToken: true });
+      expect(sc.ctxHandle.getSaveDepth()).toBe(0);
+      expect(sc.ctxHandle.counts.clearRect).toBe(1);
+      expect(
+        extractTileClipBlock(sc.ctxHandle.ops, drawOriginX + 5 * tileSize, drawOriginY + 1 * tileSize, tileSize),
+      ).toEqual(cold1H);
+      expect(
+        extractTileClipBlock(sc.ctxHandle.ops, drawOriginX + 1 * tileSize, drawOriginY + 5 * tileSize, tileSize),
+      ).toEqual(cold1V);
+
+      // Frame 4: diagonal reveal directly to 'explored' (hidden -> explored) MUST also flip (5,1) & (1,5) to room paving!
+      const viewExploredDiags: DungeonRenderView = {
+        ...view1,
+        cells: view1.cells.map((c) =>
+          (c.x === 6 && c.y === 2) || (c.x === 2 && c.y === 6) ? { ...c, fog: 'explored' } : c,
+        ),
+      };
+      sc.ctxHandle.reset();
+      drawDungeonViewport(main.ctx, viewExploredDiags, VIEWPORT.width, VIEWPORT.height, 0.45, { skipPlayerToken: true });
+      expect(sc.ctxHandle.getSaveDepth()).toBe(0);
+      expect(sc.ctxHandle.counts.clearRect).toBe(1);
+      expect(
+        extractTileClipBlock(sc.ctxHandle.ops, drawOriginX + 5 * tileSize, drawOriginY + 1 * tileSize, tileSize),
+        `${floor}F Frame 4 hidden->explored diagonal reveal must repaint (5,1) to room paving`,
+      ).toEqual(cold2H);
+      expect(
+        extractTileClipBlock(sc.ctxHandle.ops, drawOriginX + 1 * tileSize, drawOriginY + 5 * tileSize, tileSize),
+        `${floor}F Frame 4 hidden->explored diagonal reveal must repaint (1,5) to room paving`,
+      ).toEqual(cold2V);
+
+      // Frame 5: diagonal tile (6,2) becomes a wall (walkable: true -> false while explored) ->
+      // (5,2) is no longer an isolated 1x1 pillar, so (5,1) MUST revert to horizontal corridor paving bit-for-bit!
+      const viewDiagWall: DungeonRenderView = {
+        ...viewExploredDiags,
+        cells: viewExploredDiags.cells.map((c) => (c.x === 6 && c.y === 2 ? { ...c, walkable: false } : c)),
+      };
+      sc.ctxHandle.reset();
+      drawDungeonViewport(main.ctx, viewDiagWall, VIEWPORT.width, VIEWPORT.height, 0.5, { skipPlayerToken: true });
+      expect(sc.ctxHandle.getSaveDepth()).toBe(0);
+      expect(sc.ctxHandle.counts.clearRect).toBe(1);
+      expect(
+        extractTileClipBlock(sc.ctxHandle.ops, drawOriginX + 5 * tileSize, drawOriginY + 1 * tileSize, tileSize),
+        `${floor}F Frame 5 diagonal walkable->wall flip must repaint (5,1) to horizontal corridor`,
+      ).toEqual(cold1H);
+    }
+  });
+
+  it('[P2] insulates 2F-5F drawThemedRuinWall & drawFloorRoomSeal / drawDungeonViewport Pass 2b from polluted caller ctx.lineCap and ctx.lineJoin', () => {
+    const pollutedStates: readonly (readonly [CanvasLineCap, CanvasLineJoin])[] = [
+      ['round', 'round'],
+      ['square', 'bevel'],
+    ];
+
+    // 1. Standalone drawDungeonTile on 1F-5F walls (2F-5F drawThemedRuinWall + 1F drawCarvedRuinWall)
+    //    across visible/explored states, with/without lantern sconces, and multiple coords (relief & non-relief).
+    for (const [pollutedCap, pollutedJoin] of pollutedStates) {
+      for (const floor of [1, 2, 3, 4, 5] as const) {
+        for (const fog of ['visible', 'explored'] as const) {
+          for (const hasLantern of [false, true] as const) {
+            for (const [gx, gy] of [
+              [1, 1],
+              [2, 3],
+              [4, 2],
+            ] as const) {
+              const wallTile: TileRenderInput = {
+                floor,
+                gridX: gx,
+                gridY: gy,
+                walkable: false,
+                fog,
+                marker: 'none',
+                hasLantern,
+              };
+              const cleanRec = createRecordingCtx();
+              const pollutedRec = createRecordingCtx();
+              pollutedRec.ctx.lineCap = pollutedCap;
+              pollutedRec.ctx.lineJoin = pollutedJoin;
+
+              drawDungeonTile(cleanRec.ctx, wallTile, 0, 0, 48, 0.35);
+              drawDungeonTile(pollutedRec.ctx, wallTile, 0, 0, 48, 0.35);
+
+              expect(cleanRec.getSaveDepth()).toBe(0);
+              expect(pollutedRec.getSaveDepth()).toBe(0);
+              expect(pollutedRec.ctx.lineCap, `${floor}F wall (${gx},${gy}) must restore caller lineCap`).toBe(pollutedCap);
+              expect(pollutedRec.ctx.lineJoin, `${floor}F wall (${gx},${gy}) must restore caller lineJoin`).toBe(pollutedJoin);
+              expect(
+                pollutedRec.ops,
+                `${floor}F ${fog} wall (${gx},${gy}) lantern=${hasLantern} polluted (${pollutedCap}/${pollutedJoin}) must match clean ops 100%`,
+              ).toEqual(cleanRec.ops);
+              expect(pollutedRec.styles).toEqual(cleanRec.styles);
+            }
+          }
+        }
+
+        // 2. Standalone drawDungeonTile with floor room seals ('exit', 'boss', 'relic', 'altar')
+        for (const marker of ['exit', 'boss', 'relic', 'altar'] as const) {
+          for (const fog of ['visible', 'explored'] as const) {
+            const sealTile: TileRenderInput = {
+              floor,
+              gridX: 3,
+              gridY: 3,
+              walkable: true,
+              fog,
+              marker,
+              hasLantern: false,
+            };
+            const cleanRec = createRecordingCtx();
+            const pollutedRec = createRecordingCtx();
+            pollutedRec.ctx.lineCap = pollutedCap;
+            pollutedRec.ctx.lineJoin = pollutedJoin;
+
+            drawDungeonTile(cleanRec.ctx, sealTile, 0, 0, 48, 0.5);
+            drawDungeonTile(pollutedRec.ctx, sealTile, 0, 0, 48, 0.5);
+
+            expect(cleanRec.getSaveDepth()).toBe(0);
+            expect(pollutedRec.getSaveDepth()).toBe(0);
+            expect(pollutedRec.ctx.lineCap).toBe(pollutedCap);
+            expect(pollutedRec.ctx.lineJoin).toBe(pollutedJoin);
+            expect(
+              pollutedRec.ops,
+              `${floor}F ${fog} ${marker} seal polluted (${pollutedCap}/${pollutedJoin}) must match clean ops 100%`,
+            ).toEqual(cleanRec.ops);
+            expect(pollutedRec.styles).toEqual(cleanRec.styles);
+          }
+        }
+      }
+    }
+
+    // 3. Full drawDungeonViewport with visible 'exit' & 'boss' seals (Pass 2b!), visible sconces, and player token
+    //    on BOTH cached Spy DOM path AND direct fallback path (no DOM)!
+    const buildSealViewportDungeon = (floor: FloorNumber): DungeonRenderView => {
+      const width = 9;
+      const height = 7;
+      const cells: DungeonRenderCell[] = [];
+      for (let y = 0; y < height; y += 1) {
+        for (let x = 0; x < width; x += 1) {
+          const isWall = x === 0 || y === 0 || x === width - 1 || y === height - 1;
+          cells.push({
+            x,
+            y,
+            walkable: !isWall,
+            fog: 'visible',
+            marker: x === 2 && y === 3 ? 'exit' : x === 6 && y === 3 ? 'boss' : x === 4 && y === 2 ? 'relic' : 'none',
+            hasLantern: x === 4 && y === 0,
+          });
+        }
+      }
+      return { floor, width, height, playerX: 4, playerY: 3, cells };
+    };
+
+    for (const [pollutedCap, pollutedJoin] of pollutedStates) {
+      for (const floor of [1, 2, 3, 4, 5] as const) {
+        const view = buildSealViewportDungeon(floor);
+
+        // 3a. Cached static buffer path (Pass 2b animated exit/boss seals + sconces + Pass 5 player token run directly on caller ctx!)
+        disposeTileCaches();
+        if (activeDom !== null) {
+          activeDom.restore();
+        }
+        activeDom = installSpyDom();
+        const cachedClean = createRecordingCtx();
+        drawDungeonViewport(cachedClean.ctx, view, VIEWPORT.width, VIEWPORT.height, 0.45);
+
+        const cachedPolluted = createRecordingCtx();
+        cachedPolluted.ctx.lineCap = pollutedCap;
+        cachedPolluted.ctx.lineJoin = pollutedJoin;
+        drawDungeonViewport(cachedPolluted.ctx, view, VIEWPORT.width, VIEWPORT.height, 0.45);
+
+        expect(cachedClean.getSaveDepth()).toBe(0);
+        expect(cachedPolluted.getSaveDepth()).toBe(0);
+        expect(cachedPolluted.ctx.lineCap, `${floor}F cached viewport must restore caller lineCap`).toBe(pollutedCap);
+        expect(cachedPolluted.ctx.lineJoin, `${floor}F cached viewport must restore caller lineJoin`).toBe(pollutedJoin);
+        expect(
+          cachedPolluted.ops,
+          `${floor}F cached viewport Pass 2b seals polluted (${pollutedCap}/${pollutedJoin}) must match clean ops 100%`,
+        ).toEqual(cachedClean.ops);
+        expect(cachedPolluted.styles).toEqual(cachedClean.styles);
+
+        // 3b. Direct fallback path (no DOM: Pass 1 walls/floors + Pass 2 depth + Pass 2b seals all run directly on caller ctx!)
+        disposeTileCaches();
+        activeDom.restore();
+        activeDom = null;
+        const directClean = createRecordingCtx();
+        drawDungeonViewport(directClean.ctx, view, VIEWPORT.width, VIEWPORT.height, 0.45);
+
+        const directPolluted = createRecordingCtx();
+        directPolluted.ctx.lineCap = pollutedCap;
+        directPolluted.ctx.lineJoin = pollutedJoin;
+        drawDungeonViewport(directPolluted.ctx, view, VIEWPORT.width, VIEWPORT.height, 0.45);
+
+        expect(directClean.getSaveDepth()).toBe(0);
+        expect(directPolluted.getSaveDepth()).toBe(0);
+        expect(directPolluted.ctx.lineCap, `${floor}F direct viewport must restore caller lineCap`).toBe(pollutedCap);
+        expect(directPolluted.ctx.lineJoin, `${floor}F direct viewport must restore caller lineJoin`).toBe(pollutedJoin);
+        expect(
+          directPolluted.ops,
+          `${floor}F direct viewport polluted (${pollutedCap}/${pollutedJoin}) must match clean ops 100%`,
+        ).toEqual(directClean.ops);
+        expect(directPolluted.styles).toEqual(directClean.styles);
+      }
+    }
+  });
+
+  it('[P1] keeps 4-walled enclosed pockets on room paving (\'none\') even when diagonals outside one wall are walkable', () => {
+    // 7x7 grid containing TWO 4-walled 1x1 walkable pockets:
+    // - Pocket A at (2,2): N=(2,1), S=(2,3), W=(1,2), E=(3,2) are all walls;
+    //   diagonals NW=(1,1) & NE=(3,1) are walkable (adjacent room north of (2,1)), while SW & SE are walls.
+    // - Pocket B at (4,4): N=(4,3), S=(4,5), W=(3,4), E=(5,4) are all walls;
+    //   diagonals NW=(3,3) & SW=(3,5) are walkable, while NE & SE are walls.
+    // Neither pocket may falsely classify as 'vertical' or 'horizontal' when isCorridor is undefined!
+    const width = 7;
+    const height = 7;
+    const tileSize = Math.max(
+      48,
+      Math.min(64, Math.floor(Math.min((VIEWPORT.width * 0.72) / width, (VIEWPORT.height * 0.76) / height))),
+    );
+    const pad = tileSize * 2;
+    const drawOriginX = Math.round(VIEWPORT.width * 0.5 - ((width - 1) * 0.5 + 0.5) * tileSize) + pad;
+    const drawOriginY = Math.round(VIEWPORT.height * 0.5 - ((height - 1) * 0.5 + 0.5) * tileSize) + pad;
+
+    const walkableSet = new Set<string>(['2,2', '1,1', '3,1', '4,4', '3,3', '3,5']);
+    for (const floor of [1, 2, 3, 4, 5] as const) {
+      const cells: DungeonRenderCell[] = [];
+      for (let y = 0; y < height; y += 1) {
+        for (let x = 0; x < width; x += 1) {
+          cells.push({
+            x,
+            y,
+            walkable: walkableSet.has(`${x},${y}`),
+            fog: 'visible',
+            marker: 'none',
+            hasLantern: false,
+          });
+        }
+      }
+      const view: DungeonRenderView = {
+        floor,
+        width,
+        height,
+        playerX: Number.NaN,
+        playerY: Number.NaN,
+        cells,
+      };
+
+      disposeTileCaches();
+      if (activeDom !== null) {
+        activeDom.restore();
+      }
+      activeDom = installSpyDom();
+      const main = createRecordingCtx();
+      drawDungeonViewport(main.ctx, view, VIEWPORT.width, VIEWPORT.height, 0, { skipPlayerToken: true });
+      const sc = activeDom.findStaticDungeonCanvas()!;
+      expect(sc.ctxHandle.getSaveDepth()).toBe(0);
+
+      for (const [label, gx, gy] of [
+        ['4-walled pocket with walkable NW+NE', 2, 2],
+        ['4-walled pocket with walkable NW+SW', 4, 4],
+      ] as const) {
+        const rendered = extractTileClipBlock(
+          sc.ctxHandle.ops,
+          drawOriginX + gx * tileSize,
+          drawOriginY + gy * tileSize,
+          tileSize,
+        );
+        const roomRef = createRecordingCtx();
+        drawDungeonTile(
+          roomRef.ctx,
+          { floor, gridX: gx, gridY: gy, walkable: true, fog: 'visible', marker: 'none', hasLantern: false, corridorAxis: 'none' },
+          drawOriginX + gx * tileSize,
+          drawOriginY + gy * tileSize,
+          tileSize,
+          0,
+        );
+        expect(rendered, `${floor}F ${label} (${gx},${gy}) must remain room paving ('none')`).toEqual(roomRef.ops);
+      }
+    }
+  });
+
+  it('[P1] renders zero corridor misfires on room & Boss Hall colonnade tiles across real generated 1F-5F dungeons when isCorridor is omitted', () => {
+    // Verify real generator.ts maps across all 5 floors (including 3F & 5F Boss Halls with placeBossHallSymmetricPillars
+    // and 1F-5F standard rooms with placeRuinedPillars) through drawDungeonViewport with isCorridor omitted.
+    const floorSeeds: readonly (readonly [FloorNumber, number])[] = [
+      [1, 1000],
+      [2, 1001],
+      [3, 1002],
+      [4, 1003],
+      [5, 1004],
+    ];
+
+    for (const [floor, seed] of floorSeeds) {
+      const generated = generateDungeonFloor(createRngCursor(createRngState(seed)), { floorIndex: floor });
+      const { width, height, tiles, rooms } = generated;
+      const focusRoom = rooms.find((r) => r.kind === 'stairs') ?? rooms[0]!;
+      const focusX = focusRoom.center.x;
+      const focusY = focusRoom.center.y;
+
+      const cells: DungeonRenderCell[] = [];
+      for (let y = 0; y < height; y += 1) {
+        for (let x = 0; x < width; x += 1) {
+          const kind = tiles[y * width + x]!;
+          cells.push({
+            x,
+            y,
+            walkable: kind !== 'wall',
+            fog: 'visible',
+            marker: 'none',
+            hasLantern: false,
+          });
+        }
+      }
+
+      const view: DungeonRenderView = { floor, width, height, playerX: focusX, playerY: focusY, cells };
+      const tileSize = Math.max(
+        48,
+        Math.min(64, Math.floor(Math.min((VIEWPORT.width * 0.72) / width, (VIEWPORT.height * 0.76) / height))),
+      );
+      const pad = tileSize * 2;
+      const bufW = VIEWPORT.width + pad * 2;
+      const bufH = VIEWPORT.height + pad * 2;
+      const drawOriginX = Math.round(VIEWPORT.width * 0.5 - (focusX + 0.5) * tileSize) + pad;
+      const drawOriginY = Math.round(VIEWPORT.height * 0.5 - (focusY + 0.5) * tileSize) + pad;
+
+      disposeTileCaches();
+      if (activeDom !== null) {
+        activeDom.restore();
+      }
+      activeDom = installSpyDom();
+      const main = createRecordingCtx();
+      drawDungeonViewport(main.ctx, view, VIEWPORT.width, VIEWPORT.height, 0, { skipPlayerToken: true });
+      const sc = activeDom.findStaticDungeonCanvas()!;
+      expect(sc.ctxHandle.getSaveDepth()).toBe(0);
+
+      let checkedRoomPinchCount = 0;
+      let checkedStraightCorrCount = 0;
+
+      for (let y = 1; y < height - 1; y += 1) {
+        for (let x = 1; x < width - 1; x += 1) {
+          const kind = tiles[y * width + x]!;
+          if (kind === 'wall') continue;
+          const tx = drawOriginX + x * tileSize;
+          const ty = drawOriginY + y * tileSize;
+          if (tx + tileSize <= 0 || tx >= bufW || ty + tileSize <= 0 || ty >= bufH) continue;
+
+          const nWall = tiles[(y - 1) * width + x] === 'wall';
+          const sWall = tiles[(y + 1) * width + x] === 'wall';
+          const wWall = tiles[y * width + (x - 1)] === 'wall';
+          const eWall = tiles[y * width + (x + 1)] === 'wall';
+          const rawNS = nWall && sWall;
+          const rawWE = wWall && eWall;
+
+          if (kind !== 'corridor' && rawNS !== rawWE) {
+            // Room/stairs tile pinched between walls/pillars: MUST render as room paving ('none')!
+            const rendered = extractTileClipBlock(sc.ctxHandle.ops, tx, ty, tileSize);
+            const roomRef = createRecordingCtx();
+            drawDungeonTile(
+              roomRef.ctx,
+              { floor, gridX: x, gridY: y, walkable: true, fog: 'visible', marker: 'none', hasLantern: false, corridorAxis: 'none' },
+              tx,
+              ty,
+              tileSize,
+              0,
+            );
+            expect(rendered, `${floor}F seed=${seed} room tile (${x},${y}) pinched by pillar must not misfire corridor paving`).toEqual(
+              roomRef.ops,
+            );
+            checkedRoomPinchCount += 1;
+          } else if (kind === 'corridor' && rawNS !== rawWE) {
+            // Real straight corridor whose flanking walls are solid (no walkable on both sides of either wall):
+            const nwWalk = tiles[(y - 1) * width + (x - 1)] !== 'wall';
+            const neWalk = tiles[(y - 1) * width + (x + 1)] !== 'wall';
+            const swWalk = tiles[(y + 1) * width + (x - 1)] !== 'wall';
+            const seWalk = tiles[(y + 1) * width + (x + 1)] !== 'wall';
+            const solidH = rawNS && !(nwWalk && neWalk) && !(swWalk && seWalk);
+            const solidV = rawWE && !(nwWalk && swWalk) && !(neWalk && seWalk);
+            if (solidH || solidV) {
+              const axis: CorridorAxis = solidH ? 'horizontal' : 'vertical';
+              const rendered = extractTileClipBlock(sc.ctxHandle.ops, tx, ty, tileSize);
+              const corrRef = createRecordingCtx();
+              drawDungeonTile(
+                corrRef.ctx,
+                { floor, gridX: x, gridY: y, walkable: true, fog: 'visible', marker: 'none', hasLantern: false, corridorAxis: axis },
+                tx,
+                ty,
+                tileSize,
+                0,
+              );
+              expect(rendered, `${floor}F seed=${seed} straight corridor (${x},${y}) must keep ${axis} paving`).toEqual(
+                corrRef.ops,
+              );
+              checkedStraightCorrCount += 1;
+            }
+          }
+        }
+      }
+
+      expect(checkedStraightCorrCount, `${floor}F seed=${seed} should verify straight corridors in viewport`).toBeGreaterThan(0);
+      if (floor === 3 || floor === 5) {
+        expect(checkedRoomPinchCount, `${floor}F Boss Hall colonnade must exercise pillar-pinched room tiles`).toBeGreaterThan(0);
+      }
+    }
+  });
+
+  it('[P1] preserves bit-for-bit cold redraw parity on simultaneous hasShift scroll + strictly diagonal-only pillar reveal & absent<->present diagonal transitions', () => {
+    // 26x13 grid: player starts at x=8, jumps to x=11 (+3 tiles -> crosses 2-tile pad, forcing hasShift!)
+    // on the EXACT same frame that diagonal room tile (10,2) transitions hidden->visible beside pillar (9,2),
+    // flipping room tile (9,1) from horizontal corridor to room paving ('none').
+    const width = 26;
+    const height = 13;
+    const tileSize = Math.max(
+      48,
+      Math.min(64, Math.floor(Math.min((VIEWPORT.width * 0.72) / width, (VIEWPORT.height * 0.76) / height))),
+    );
+    const pad = tileSize * 2;
+
+    const buildShiftDiagView = (
+      floor: FloorNumber,
+      playerX: number,
+      diagMode: 'hidden' | 'visible' | 'absent',
+    ): DungeonRenderView => {
+      const cells: DungeonRenderCell[] = [];
+      for (let y = 0; y < height; y += 1) {
+        for (let x = 0; x < width; x += 1) {
+          if (x === 10 && y === 2 && diagMode === 'absent') {
+            continue;
+          }
+          const isOuterWall = x === 0 || y === 0 || x === width - 1 || y === height - 1;
+          const isPillar = x === 9 && y === 2;
+          const fog: FogState = x === 10 && y === 2 && diagMode === 'hidden' ? 'hidden' : 'visible';
+          cells.push({
+            x,
+            y,
+            walkable: !isOuterWall && !isPillar,
+            fog,
+            marker: 'none',
+            hasLantern: false,
+          });
+        }
+      }
+      return { floor, width, height, playerX, playerY: 6, cells };
+    };
+
+    for (const floor of [1, 3, 5] as const) {
+      const viewStart = buildShiftDiagView(floor, 8, 'hidden');
+      const viewShiftReveal = buildShiftDiagView(floor, 11, 'visible');
+      const viewAbsent = buildShiftDiagView(floor, 11, 'absent');
+
+      const shiftDrawOriginX = Math.round(VIEWPORT.width * 0.5 - (11 + 0.5) * tileSize) + pad;
+      const shiftDrawOriginY = Math.round(VIEWPORT.height * 0.5 - (6 + 0.5) * tileSize) + pad;
+
+      // Fresh cold references at shifted origin (playerX = 11)
+      const renderColdAt = (view: DungeonRenderView): RecordedOp[] => {
+        disposeTileCaches();
+        if (activeDom !== null) {
+          activeDom.restore();
+        }
+        activeDom = installSpyDom();
+        const coldMain = createRecordingCtx();
+        drawDungeonViewport(coldMain.ctx, view, VIEWPORT.width, VIEWPORT.height, 0, { skipPlayerToken: true });
+        const coldSc = activeDom.findStaticDungeonCanvas()!;
+        expect(coldSc.ctxHandle.getSaveDepth()).toBe(0);
+        return extractTileClipBlock(
+          coldSc.ctxHandle.ops,
+          shiftDrawOriginX + 9 * tileSize,
+          shiftDrawOriginY + 1 * tileSize,
+          tileSize,
+        );
+      };
+
+      const coldRoomOps = renderColdAt(viewShiftReveal);
+      const coldAbsentHorizOps = renderColdAt(viewAbsent);
+      expect(coldRoomOps).not.toEqual(coldAbsentHorizOps);
+
+      // Incremental session: Frame 0 (playerX=8, diag hidden) -> Frame 1 (playerX=11 hasShift + diag visible!)
+      disposeTileCaches();
+      if (activeDom !== null) {
+        activeDom.restore();
+      }
+      activeDom = installSpyDom();
+      const main = createRecordingCtx();
+      drawDungeonViewport(main.ctx, viewStart, VIEWPORT.width, VIEWPORT.height, 0.1, { skipPlayerToken: true });
+      const sc = activeDom.findStaticDungeonCanvas()!;
+      expect(sc.ctxHandle.getSaveDepth()).toBe(0);
+
+      sc.ctxHandle.reset();
+      drawDungeonViewport(main.ctx, viewShiftReveal, VIEWPORT.width, VIEWPORT.height, 0.2, { skipPlayerToken: true });
+      expect(sc.ctxHandle.getSaveDepth()).toBe(0);
+      expect(sc.ctxHandle.counts.drawImage, `${floor}F Frame 1 must execute hasShift self-blit`).toBe(1);
+      expect(sc.ctxHandle.counts.clearRect, `${floor}F Frame 1 must patch incrementally`).toBe(1);
+      const patchedReveal = extractTileClipBlock(
+        sc.ctxHandle.ops,
+        shiftDrawOriginX + 9 * tileSize,
+        shiftDrawOriginY + 1 * tileSize,
+        tileSize,
+      );
+      expect(patchedReveal, `${floor}F combined hasShift + diagonal reveal must match cold redraw bit-for-bit`).toEqual(
+        coldRoomOps,
+      );
+
+      // Frame 2: diagonal cell (10,2) becomes absent -> (9,1) must incrementally revert to horizontal corridor!
+      sc.ctxHandle.reset();
+      drawDungeonViewport(main.ctx, viewAbsent, VIEWPORT.width, VIEWPORT.height, 0.3, { skipPlayerToken: true });
+      expect(sc.ctxHandle.getSaveDepth()).toBe(0);
+      expect(sc.ctxHandle.counts.clearRect).toBe(1);
+      const patchedAbsent = extractTileClipBlock(
+        sc.ctxHandle.ops,
+        shiftDrawOriginX + 9 * tileSize,
+        shiftDrawOriginY + 1 * tileSize,
+        tileSize,
+      );
+      expect(patchedAbsent, `${floor}F diagonal present->absent must repaint (9,1) bit-for-bit`).toEqual(
+        coldAbsentHorizOps,
+      );
+
+      // Frame 3: absent -> present visible diagonal -> (9,1) must incrementally return to room paving!
+      sc.ctxHandle.reset();
+      drawDungeonViewport(main.ctx, viewShiftReveal, VIEWPORT.width, VIEWPORT.height, 0.4, { skipPlayerToken: true });
+      expect(sc.ctxHandle.getSaveDepth()).toBe(0);
+      expect(sc.ctxHandle.counts.clearRect).toBe(1);
+      const patchedBack = extractTileClipBlock(
+        sc.ctxHandle.ops,
+        shiftDrawOriginX + 9 * tileSize,
+        shiftDrawOriginY + 1 * tileSize,
+        tileSize,
+      );
+      expect(patchedBack, `${floor}F diagonal absent->present must repaint (9,1) bit-for-bit`).toEqual(coldRoomOps);
+    }
+  });
+
+  it('[P2] insulates drawDungeonTile (including early-return non-finite grid coords + lantern sconce), standalone drawPlayerToken, and viewport corrodeTide/patrolLanterns from polluted lineCap/lineJoin', () => {
+    const pollutedStates: readonly (readonly [CanvasLineCap, CanvasLineJoin])[] = [
+      ['round', 'round'],
+      ['square', 'bevel'],
+    ];
+
+    for (const [pollutedCap, pollutedJoin] of pollutedStates) {
+      // 1. drawDungeonTile on walkable tile where drawThemedFloorSurface early-returns (non-finite gridX)
+      //    before drawLanternSconce strokes plinth/housing/eaves!
+      const nanGridLanternTile: TileRenderInput = {
+        floor: 2,
+        gridX: Number.NaN,
+        gridY: 0,
+        walkable: true,
+        fog: 'visible',
+        marker: 'none',
+        hasLantern: true,
+      };
+      const tileClean = createRecordingCtx();
+      const tilePolluted = createRecordingCtx();
+      tilePolluted.ctx.lineCap = pollutedCap;
+      tilePolluted.ctx.lineJoin = pollutedJoin;
+      drawDungeonTile(tileClean.ctx, nanGridLanternTile, 0, 0, 48, 0.4);
+      drawDungeonTile(tilePolluted.ctx, nanGridLanternTile, 0, 0, 48, 0.4);
+
+      expect(tilePolluted.getSaveDepth()).toBe(0);
+      expect(tilePolluted.ctx.lineCap).toBe(pollutedCap);
+      expect(tilePolluted.ctx.lineJoin).toBe(pollutedJoin);
+      expect(
+        tilePolluted.ops,
+        `drawDungeonTile early-return floor + lantern sconce polluted (${pollutedCap}/${pollutedJoin}) must match clean ops 100%`,
+      ).toEqual(tileClean.ops);
+
+      // 2. Standalone drawPlayerToken
+      const playerClean = createRecordingCtx();
+      const playerPolluted = createRecordingCtx();
+      playerPolluted.ctx.lineCap = pollutedCap;
+      playerPolluted.ctx.lineJoin = pollutedJoin;
+      drawPlayerToken(playerClean.ctx, 120, 120, 48, 0.4);
+      drawPlayerToken(playerPolluted.ctx, 120, 120, 48, 0.4);
+
+      expect(playerPolluted.getSaveDepth()).toBe(0);
+      expect(playerPolluted.ctx.lineCap).toBe(pollutedCap);
+      expect(playerPolluted.ctx.lineJoin).toBe(pollutedJoin);
+      expect(playerPolluted.ops).toEqual(playerClean.ops);
+
+      // 3. Full drawDungeonViewport with 4F corrodeTide (calm/warning/surge + flooded static seal) & 3F patrolLanterns
+      for (const phase of ['calm', 'warning', 'surge'] as const) {
+        const w = 7;
+        const h = 5;
+        const floodedMask = new Array<boolean>(w * h).fill(false);
+        const cells: DungeonRenderCell[] = [];
+        for (let y = 0; y < h; y += 1) {
+          for (let x = 0; x < w; x += 1) {
+            const isWall = x === 0 || y === 0 || x === w - 1 || y === h - 1;
+            if (!isWall) floodedMask[y * w + x] = true;
+            cells.push({
+              x,
+              y,
+              walkable: !isWall,
+              fog: 'visible',
+              marker: x === 2 && y === 2 ? 'relic' : x === 4 && y === 2 ? 'exit' : x === 5 && y === 2 ? 'boss' : 'none',
+              hasLantern: x === 3 && y === 0,
+            });
+          }
+        }
+        const tide: CorrodeTideRenderState = { phase, floodedMask };
+        const patrolLanterns: readonly PatrolLanternRenderItem[] = [{ x: 3, y: 3, lightRadius: 3 }];
+        const view: DungeonRenderView = {
+          floor: 4,
+          width: w,
+          height: h,
+          playerX: 3,
+          playerY: 2,
+          cells,
+          corrodeTide: tide,
+          patrolLanterns,
+        };
+
+        disposeTileCaches();
+        if (activeDom !== null) {
+          activeDom.restore();
+        }
+        activeDom = null;
+        const vpClean = createRecordingCtx();
+        const vpPolluted = createRecordingCtx();
+        vpPolluted.ctx.lineCap = pollutedCap;
+        vpPolluted.ctx.lineJoin = pollutedJoin;
+        drawDungeonViewport(vpClean.ctx, view, VIEWPORT.width, VIEWPORT.height, 0.55);
+        drawDungeonViewport(vpPolluted.ctx, view, VIEWPORT.width, VIEWPORT.height, 0.55);
+
+        expect(vpPolluted.getSaveDepth()).toBe(0);
+        expect(vpPolluted.ctx.lineCap).toBe(pollutedCap);
+        expect(vpPolluted.ctx.lineJoin).toBe(pollutedJoin);
+        expect(
+          vpPolluted.ops,
+          `viewport corrodeTide(${phase})+patrolLanterns polluted (${pollutedCap}/${pollutedJoin}) must match clean ops 100%`,
+        ).toEqual(vpClean.ops);
+      }
     }
   });
 });
