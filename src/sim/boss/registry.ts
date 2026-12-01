@@ -166,13 +166,78 @@ const F3_KILN_SPEC: BossArchetypeSpec = {
   ],
 };
 
+const F3_FUME_SPEC: BossArchetypeSpec = {
+  archetypeId: 'f3_fume',
+  floor: 3,
+  leadSpeciesIds: ['corrode_fume'],
+  encounterIds: ['enc_f3_boss_fume'],
+  maxPhases: 2,
+  phaseThresholdsBp: [5000],
+  phaseCharges: {
+    1: {
+      ultimateId: 'fume_blight',
+      element: 'fire',
+      targetRow: 'back',
+      basePower: 46,
+      pierceShield: false,
+      chargeTurns: 2,
+      chargeShieldGain: 18,
+      chargeCadenceTurns: 3,
+      firstChargeTurn: 1,
+      interruptKinds: ['clear_adds', 'min_weakness', 'charge_lock'],
+      interruptMinWeakness: 2,
+      backlashDamageBp: 800,
+      backlashWeakness: 2,
+      backlashVulnerable: 1,
+      applyCorrode: 2,
+      applyVulnerable: 2,
+    },
+    2: {
+      ultimateId: 'fume_blight',
+      element: 'fire',
+      targetRow: 'all',
+      basePower: 44,
+      pierceShield: false,
+      chargeTurns: 2,
+      chargeShieldGain: 20,
+      chargeCadenceTurns: 2,
+      firstChargeTurn: 1,
+      interruptKinds: ['clear_adds', 'min_weakness', 'charge_lock'],
+      interruptMinWeakness: 2,
+      backlashDamageBp: 800,
+      backlashWeakness: 2,
+      backlashVulnerable: 1,
+      applyCorrode: 2,
+      applyVulnerable: 2,
+    },
+  },
+  phaseTransitions: [
+    {
+      phase: 2,
+      shieldGain: 22,
+      spdDelta: 1,
+      cleanseDebuffs: true,
+      summon: {
+        speciesId: 'corrode_moss',
+        scaleRatioBp: 7200,
+        fallbackAllShield: 10,
+      },
+    },
+  ],
+};
+
 export const BOSS_ARCHETYPE_REGISTRY: Readonly<Partial<Record<BossArchetypeId, BossArchetypeSpec>>> =
   {
     f3_abyss: F3_ABYSS_SPEC,
     f3_kiln: F3_KILN_SPEC,
+    f3_fume: F3_FUME_SPEC,
   };
 
-const REGISTERED_ARCHETYPE_LIST: readonly BossArchetypeSpec[] = [F3_ABYSS_SPEC, F3_KILN_SPEC];
+const REGISTERED_ARCHETYPE_LIST: readonly BossArchetypeSpec[] = [
+  F3_ABYSS_SPEC,
+  F3_KILN_SPEC,
+  F3_FUME_SPEC,
+];
 
 function matchesBossFloor(spec: BossArchetypeSpec, floor: number): boolean {
   if (spec.minFloor !== undefined) {
