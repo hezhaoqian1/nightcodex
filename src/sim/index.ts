@@ -3735,7 +3735,7 @@ function enterBattle(
     enterCreaturesLost = passiveState.creaturesLost;
   }
 
-  if (bossState !== undefined) {
+  if (bossState !== undefined && nextParty.members.some((m) => m.hp > 0)) {
     const enterTransition = applyBossPhaseTransitionIfNeeded({
       bossState,
       enemies,

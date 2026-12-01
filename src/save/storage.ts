@@ -1720,6 +1720,7 @@ function isValidBossBattleStateForSave(
   enemyUidSet: ReadonlySet<string>,
   enemies: readonly ValidatedCreatureShape[],
   floor: number,
+  battleTurn: number,
 ): value is BossBattleState {
   if (!isPlainRecord(value) || !hasOnlyAllowedRecordKeys(value, VALID_BOSS_STATE_KEYS)) {
     return false;
@@ -1739,6 +1740,7 @@ function isValidBossBattleStateForSave(
     !VALID_BOSS_ARCHETYPE_IDS.has(archetypeId) ||
     !isValidNonEmptyId(bossUid) ||
     bossUid.length > MAX_BOSS_ID_LEN_SAVE ||
+    bossUid.startsWith('enemy_summon_') ||
     !enemyUidSet.has(bossUid) ||
     enemies[0]?.uid !== bossUid ||
     (maxPhases !== 2 && maxPhases !== 3) ||
@@ -1746,6 +1748,7 @@ function isValidBossBattleStateForSave(
     !Array.isArray(phaseThresholdsBp) ||
     phaseThresholdsBp.length !== maxPhases - 1 ||
     !isBoundedNonNegInt(turnsSinceCharge, MAX_BOSS_COUNTER_SAVE) ||
+    turnsSinceCharge >= battleTurn ||
     !isBoundedNonNegInt(summonCount, MAX_BOSS_SUMMON_COUNT_SAVE)
   ) {
     return false;
@@ -1783,7 +1786,13 @@ function isValidBossBattleStateForSave(
   }
 
   const maxAllowedSummons = spec.maxSummonsByPhase[phase as 1 | 2 | 3] ?? 0;
-  if (summonCount > maxAllowedSummons) {
+  let actualSummonCount = 0;
+  for (const enemy of enemies) {
+    if (enemy.uid !== bossUid && enemy.uid.startsWith('enemy_summon_')) {
+      actualSummonCount += 1;
+    }
+  }
+  if (summonCount > maxAllowedSummons || summonCount !== actualSummonCount) {
     return false;
   }
 
@@ -1806,7 +1815,7 @@ function isValidBossBattleStateForSave(
   }
 
   if (charge !== null) {
-    if (bossEnemy.hp <= 0) {
+    if (battleTurn < 2 || turnsSinceCharge !== 0 || bossEnemy.hp <= 0) {
       return false;
     }
     const expectedChargeSpec = spec.phaseCharges[phase as 1 | 2 | 3];
@@ -3509,7 +3518,13 @@ function isValidRunStateShape(
       }
     } else {
       if (
-        !isValidBossBattleStateForSave(rawBossState, enemyUidSet, validatedEnemies, battleFloor)
+        !isValidBossBattleStateForSave(
+          rawBossState,
+          enemyUidSet,
+          validatedEnemies,
+          battleFloor,
+          battle['turn'] as number,
+        )
       ) {
         return false;
       }

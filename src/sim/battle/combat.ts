@@ -3791,7 +3791,7 @@ function resolveSpeedOrderedBattleTurn(
     };
   }
 
-  const nextSkillCooldowns = advanceSkillCooldownsBatch(battle.skillCooldowns, newlyAppliedCooldowns);
+  const nextSkillCooldowns = pruneSkillCooldownsToParticipants(advanceSkillCooldownsBatch(battle.skillCooldowns, newlyAppliedCooldowns), nextParty.members, enemies);
   enemies = syncEnemyRows(enemies);
   const livingEnemies = enemies.filter((enemy) => enemy.hp > 0);
   const primaryEnemy = livingEnemies[0] ?? null;
@@ -4804,4 +4804,46 @@ function resolveBossVictoryRewards(
   });
 
   return { party, relics, rngState, floorHostility, dungeon };
+}
+
+function pruneSkillCooldownsToParticipants(
+  cooldowns: Readonly<Record<string, number>>,
+  partyMembers: readonly CreatureInstance[],
+  enemies: readonly CreatureInstance[],
+): Readonly<Record<string, number>> {
+  const keys = Object.keys(cooldowns);
+  if (keys.length === 0) {
+    return cooldowns;
+  }
+  const participantUids = new Set<string>();
+  for (const member of partyMembers) {
+    participantUids.add(member.uid);
+  }
+  for (const enemy of enemies) {
+    participantUids.add(enemy.uid);
+  }
+  let hasOrphan = false;
+  for (const key of keys) {
+    const sepIdx = key.indexOf(':');
+    const actorUid = sepIdx > 0 ? key.slice(0, sepIdx) : '';
+    if (!participantUids.has(actorUid)) {
+      hasOrphan = true;
+      break;
+    }
+  }
+  if (!hasOrphan) {
+    return cooldowns;
+  }
+  const pruned: Record<string, number> = {};
+  for (const key of keys) {
+    const sepIdx = key.indexOf(':');
+    const actorUid = sepIdx > 0 ? key.slice(0, sepIdx) : '';
+    if (participantUids.has(actorUid)) {
+      const value = cooldowns[key];
+      if (value !== undefined) {
+        pruned[key] = value;
+      }
+    }
+  }
+  return pruned;
 }
