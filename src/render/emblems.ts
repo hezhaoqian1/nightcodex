@@ -619,22 +619,39 @@ export function drawRoomMarker(
         // Sharp notched downward chevron cradling crossed blades.
         ctx.lineCap = 'square';
         ctx.lineJoin = 'miter';
+        const isCompact = size < 12;
 
         // Sharp downward outer chevron
         ctx.beginPath();
-        ctx.moveTo(-0.86 * r, -0.16 * r);
-        ctx.lineTo(0, 0.88 * r);
-        ctx.lineTo(0.86 * r, -0.16 * r);
+        if (isCompact) {
+          ctx.moveTo(-0.90 * r, 0.12 * r);
+          ctx.lineTo(0, 0.86 * r);
+          ctx.lineTo(0.90 * r, 0.12 * r);
+        } else {
+          ctx.moveTo(-0.86 * r, -0.16 * r);
+          ctx.lineTo(0, 0.88 * r);
+          ctx.lineTo(0.86 * r, -0.16 * r);
+        }
         ctx.stroke();
 
         // Crossed upper blades forming a notched combat silhouette
         ctx.lineWidth =
-          size < 12 ? Math.max(0.9, lw * 0.9) : Math.max(1.3, lw * 0.9);
+          isCompact ? Math.max(0.9, lw * 0.9) : Math.max(1.3, lw * 0.9);
+        if (isCompact) {
+          ctx.lineCap = 'butt';
+        }
         ctx.beginPath();
-        ctx.moveTo(-0.58 * r, -0.78 * r);
-        ctx.lineTo(0.32 * r, 0.14 * r);
-        ctx.moveTo(0.58 * r, -0.78 * r);
-        ctx.lineTo(-0.32 * r, 0.14 * r);
+        if (isCompact) {
+          ctx.moveTo(-0.78 * r, -0.94 * r);
+          ctx.lineTo(0.30 * r, -0.12 * r);
+          ctx.moveTo(0.78 * r, -0.94 * r);
+          ctx.lineTo(-0.30 * r, -0.12 * r);
+        } else {
+          ctx.moveTo(-0.58 * r, -0.78 * r);
+          ctx.lineTo(0.32 * r, 0.14 * r);
+          ctx.moveTo(0.58 * r, -0.78 * r);
+          ctx.lineTo(-0.32 * r, 0.14 * r);
+        }
         ctx.stroke();
         break;
       }
@@ -668,7 +685,7 @@ export function drawRoomMarker(
         ctx.arc(0, 0, 0.90 * r, 0, Math.PI * 2);
         ctx.stroke();
 
-        const outerStar = 0.58 * r;
+        const outerStar = (size < 12 ? 0.48 : 0.58) * r;
         const innerStar = 0.17 * r;
         ctx.beginPath();
         ctx.moveTo(0, -outerStar);
