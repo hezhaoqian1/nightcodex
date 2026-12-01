@@ -72,7 +72,11 @@ const WINDOW_EPSILON_SEC = 1e-6;
 
 /** Smooth concurrent gain-ducking clamp bounds. */
 const MIN_BURST_GAIN_SCALE = 0.45;
+const MIN_HIGH_BURST_GAIN_SCALE = 0.36;
 const MAX_BURST_GAIN_SCALE = 1.0;
+
+/** Coordination window for high-energy combat accents (shield-break / unit-defeat) overlapping elemental voices. */
+const ACCENT_COORDINATION_WINDOW_SEC = 0.18;
 
 /**
  * Deterministic alternating micro-detune ratios for overlapping burst voices.
@@ -199,6 +203,7 @@ const TIER_DECAY_MULTIPLIER: Readonly<Record<CombatAudioTier, number>> = Object.
 interface BurstEntry {
   readonly element: ElementId;
   readonly scheduledSec: number;
+  readonly priority: CombatBurstPriority;
 }
 
 /**
@@ -212,6 +217,7 @@ export class CombatBurstLimiter {
   public readonly maxTotalCombatInWindow: number;
 
   private readonly entries: BurstEntry[] = [];
+  private readonly accentEntries: number[] = [];
   private lastSeenSec: number | null = null;
 
   constructor(config?: Partial<CombatBurstLimiterConfig>) {
@@ -234,6 +240,51 @@ export class CombatBurstLimiter {
         : DEFAULT_COMBAT_BURST_LIMITER_CONFIG.maxTotalCombatInWindow;
   }
 
+  private syncClockAndPrune(safeSec: number, clockSec: number): number {
+    const pruneRefSec = Math.min(safeSec, clockSec);
+    const accentWindowSec = Math.max(this.windowSec, ACCENT_COORDINATION_WINDOW_SEC);
+
+    // Resilient to AudioContext clock resets or restarts
+    if (this.lastSeenSec !== null && clockSec < this.lastSeenSec - CLOCK_RESET_TOLERANCE_SEC) {
+      this.entries.length = 0;
+      this.accentEntries.length = 0;
+      this.lastSeenSec = clockSec;
+    } else {
+      this.lastSeenSec =
+        this.lastSeenSec === null ? clockSec : Math.max(this.lastSeenSec, clockSec);
+    }
+
+    // Prune elemental entries older than accentWindowSec (>= windowSec) relative to pruneRefSec so accent coordination sees the full 180ms window
+    let writeIdx = 0;
+    for (let i = 0; i < this.entries.length; i++) {
+      const entry = this.entries[i];
+      if (entry === undefined) {
+        continue;
+      }
+      if (pruneRefSec - entry.scheduledSec + WINDOW_EPSILON_SEC < accentWindowSec) {
+        this.entries[writeIdx] = entry;
+        writeIdx += 1;
+      }
+    }
+    this.entries.length = writeIdx;
+
+    // Prune coordinated combat accent timestamps outside accentWindowSec
+    let accentWriteIdx = 0;
+    for (let i = 0; i < this.accentEntries.length; i++) {
+      const ts = this.accentEntries[i];
+      if (ts === undefined) {
+        continue;
+      }
+      if (pruneRefSec - ts + WINDOW_EPSILON_SEC < accentWindowSec) {
+        this.accentEntries[accentWriteIdx] = ts;
+        accentWriteIdx += 1;
+      }
+    }
+    this.accentEntries.length = accentWriteIdx;
+
+    return accentWindowSec;
+  }
+
   public tryAcquire(
     element: ElementId,
     scheduledSec: number,
@@ -242,34 +293,12 @@ export class CombatBurstLimiter {
   ): CombatBurstAcquisition {
     const safeSec = sanitizeTime(scheduledSec);
     const clockSec = baseClockSec !== undefined ? sanitizeTime(baseClockSec) : safeSec;
-    const pruneRefSec = Math.min(safeSec, clockSec);
+    const accentWindowSec = this.syncClockAndPrune(safeSec, clockSec);
 
-    // Resilient to AudioContext clock resets or restarts
-    if (this.lastSeenSec !== null && clockSec < this.lastSeenSec - CLOCK_RESET_TOLERANCE_SEC) {
-      this.entries.length = 0;
-      this.lastSeenSec = clockSec;
-    } else {
-      this.lastSeenSec =
-        this.lastSeenSec === null ? clockSec : Math.max(this.lastSeenSec, clockSec);
-    }
-
-    // Prune entries older than windowSec relative to pruneRefSec (preserves active & future-delayed entries)
-    let writeIdx = 0;
-    for (let i = 0; i < this.entries.length; i++) {
-      const entry = this.entries[i];
-      if (entry === undefined) {
-        continue;
-      }
-      if (pruneRefSec - entry.scheduledSec + WINDOW_EPSILON_SEC < this.windowSec) {
-        this.entries[writeIdx] = entry;
-        writeIdx += 1;
-      }
-    }
-    this.entries.length = writeIdx;
-
-    // Count prior sounds active within `windowSec` of `safeSec`
+    // Count prior elemental voices active within `windowSec` of `safeSec`
     let concurrentTotal = 0;
     let concurrentSameElement = 0;
+    let concurrentHigh = 0;
     for (let i = 0; i < this.entries.length; i++) {
       const entry = this.entries[i];
       if (entry === undefined) {
@@ -280,6 +309,18 @@ export class CombatBurstLimiter {
         if (entry.element === element) {
           concurrentSameElement += 1;
         }
+        if (entry.priority === 'high') {
+          concurrentHigh += 1;
+        }
+      }
+    }
+
+    // Count active high-energy playCue combat accents overlapping `safeSec`
+    let concurrentAccents = 0;
+    for (let i = 0; i < this.accentEntries.length; i++) {
+      const ts = this.accentEntries[i];
+      if (ts !== undefined && Math.abs(safeSec - ts) + WINDOW_EPSILON_SEC < accentWindowSec) {
+        concurrentAccents += 1;
       }
     }
 
@@ -300,11 +341,19 @@ export class CombatBurstLimiter {
     }
 
     const effectiveOverlap = concurrentTotal + Math.max(0, concurrentSameElement - 1) * 0.5;
-    const rawScale = 1 / Math.sqrt(1 + effectiveOverlap * 0.75);
-    const gainScale = Math.max(MIN_BURST_GAIN_SCALE, Math.min(MAX_BURST_GAIN_SCALE, rawScale));
+    const extraHighPressure =
+      priority === 'high' ? concurrentHigh * 0.9 + (concurrentSameElement > 0 ? 0.45 : 0) : 0;
+    const accentPressure = concurrentAccents * 1.15;
+    const totalPressure = effectiveOverlap * 0.75 + extraHighPressure + accentPressure;
+    const minScale =
+      extraHighPressure > 0 || accentPressure > 0
+        ? MIN_HIGH_BURST_GAIN_SCALE
+        : MIN_BURST_GAIN_SCALE;
+    const rawScale = 1 / Math.sqrt(1 + totalPressure);
+    const gainScale = Math.max(minScale, Math.min(MAX_BURST_GAIN_SCALE, rawScale));
     const pitchDetuneRatio = resolveBurstPitchDetune(concurrentTotal);
 
-    this.entries.push({ element, scheduledSec: safeSec });
+    this.entries.push({ element, scheduledSec: safeSec, priority });
 
     // Hard memory safety bound while comfortably holding a full 0.85s multi-wave AoE schedule
     const maxRetained = Math.max(64, (this.maxTotalCombatInWindow + 2) * 16);
@@ -313,6 +362,52 @@ export class CombatBurstLimiter {
     }
 
     return { allowed: true, gainScale, pitchDetuneRatio };
+  }
+
+  /**
+   * Computes smooth headroom gain scaling for a high-energy `playCue` combat accent
+   * (`hit-heavy`, `hit-crit`, `shield-break`, `unit-defeat`) relative to active elemental
+   * voices and sibling combat accents in the shared burst window.
+   * Returns exact `1.0` when completely uncontended.
+   */
+  public getAccentGainScale(scheduledSec: number, baseClockSec?: number): number {
+    const safeSec = sanitizeTime(scheduledSec);
+    const clockSec = baseClockSec !== undefined ? sanitizeTime(baseClockSec) : safeSec;
+    const accentWindowSec = this.syncClockAndPrune(safeSec, clockSec);
+
+    let activeCount = 0;
+    for (let i = 0; i < this.entries.length; i++) {
+      const entry = this.entries[i];
+      if (entry !== undefined && Math.abs(safeSec - entry.scheduledSec) + WINDOW_EPSILON_SEC < accentWindowSec) {
+        activeCount += 1;
+      }
+    }
+    for (let i = 0; i < this.accentEntries.length; i++) {
+      const ts = this.accentEntries[i];
+      if (ts !== undefined && Math.abs(safeSec - ts) + WINDOW_EPSILON_SEC < accentWindowSec) {
+        activeCount += 1;
+      }
+    }
+
+    if (activeCount <= 0) {
+      return 1.0;
+    }
+    const rawScale = 1 / Math.sqrt(1 + activeCount * 1.15);
+    return Math.max(MIN_HIGH_BURST_GAIN_SCALE, Math.min(MAX_BURST_GAIN_SCALE, rawScale));
+  }
+
+  /**
+   * Registers a successfully scheduled high-energy `playCue` combat accent in the shared
+   * burst budget so subsequent same-beat elemental voices and accents attenuate cleanly.
+   */
+  public recordAccent(scheduledSec: number, baseClockSec?: number): void {
+    const safeSec = sanitizeTime(scheduledSec);
+    const clockSec = baseClockSec !== undefined ? sanitizeTime(baseClockSec) : safeSec;
+    this.syncClockAndPrune(safeSec, clockSec);
+    this.accentEntries.push(safeSec);
+    if (this.accentEntries.length > 64) {
+      this.accentEntries.splice(0, this.accentEntries.length - 64);
+    }
   }
 
   /**
@@ -336,6 +431,7 @@ export class CombatBurstLimiter {
 
   public reset(): void {
     this.entries.length = 0;
+    this.accentEntries.length = 0;
     this.lastSeenSec = null;
   }
 }
@@ -557,11 +653,12 @@ interface ElementBuildContext {
 function buildMetalVoice(b: ElementBuildContext): void {
   const { ctx, dest, t, effectiveBasePeak, cutoffMul, decayMul, tierDecayMul, sources, nodes } = b;
   const hasShimmer = b.tier === 'ultimate' || b.isCrit;
-  // Core layer weights keep peak summed amplitude calibrated (~0.92–0.96x) and primary partial fixed at 0.48
-  const scrapeWeight = hasShimmer ? 0.24 : 0.26;
-  const fundWeight = 0.48;
-  const overWeight = hasShimmer ? 0.24 : 0.26;
-  const shimmerWeight = 0.12;
+  // Core layer weights sum strictly <= 1.00× basePeak while holding primary partial fixed at 0.49
+  const scrapeWeight = hasShimmer ? 0.22 : 0.23;
+  const fundWeight = 0.49;
+  const overWeight = hasShimmer ? 0.22 : 0.23;
+  const shimmerWeight = 0.07;
+  const transientAtk = hasShimmer ? 0.003 : 0.002;
 
   const masterLp = createTrackedFilter(ctx, nodes, 'lowpass', Math.min(5400, 5400 * cutoffMul), 0.85, t);
   masterLp.connect(dest);
@@ -588,7 +685,7 @@ function buildMetalVoice(b: ElementBuildContext): void {
       ctx,
       nodes,
       t,
-      0.002,
+      transientAtk,
       scrapeDur,
       effectiveBasePeak * scrapeWeight,
     );
@@ -627,7 +724,7 @@ function buildMetalVoice(b: ElementBuildContext): void {
     ctx,
     nodes,
     t,
-    0.002,
+    transientAtk,
     0.135 * tierDecayMul * decayMul,
     effectiveBasePeak * overWeight,
   );
@@ -697,9 +794,9 @@ function buildWoodVoice(b: ElementBuildContext): void {
       ctx,
       nodes,
       t,
-      0.012,
+      0.01,
       whipDur,
-      effectiveBasePeak * 0.32,
+      effectiveBasePeak * 0.26,
     );
 
     source.connect(whipBp);
@@ -726,9 +823,9 @@ function buildWoodVoice(b: ElementBuildContext): void {
     ctx,
     nodes,
     t,
-    0.002,
+    0.009,
     bodyDecay,
-    effectiveBasePeak * 0.54,
+    effectiveBasePeak * 0.48,
   );
   bodyKnock.connect(bodyGain);
   bodyGain.connect(woodLp);
@@ -750,7 +847,7 @@ function buildWoodVoice(b: ElementBuildContext): void {
     tRes,
     0.002,
     0.055 * tierDecayMul * decayMul,
-    effectiveBasePeak * 0.38,
+    effectiveBasePeak * 0.26,
   );
   resKnock.connect(resGain);
   resGain.connect(woodLp);
@@ -786,9 +883,9 @@ function buildWaterVoice(b: ElementBuildContext): void {
     ctx,
     nodes,
     t,
-    0.005,
+    0.006,
     bubbleDur + 0.015,
-    effectiveBasePeak * 0.56,
+    effectiveBasePeak * 0.52,
   );
   bubbleOsc.connect(bubbleGain);
   bubbleGain.connect(dest);
@@ -822,9 +919,9 @@ function buildWaterVoice(b: ElementBuildContext): void {
       ctx,
       nodes,
       t,
-      0.008,
+      0.006,
       waveDur,
-      effectiveBasePeak * 0.46,
+      effectiveBasePeak * 0.39,
     );
 
     source.connect(waveBp);
@@ -861,7 +958,7 @@ function buildWaterVoice(b: ElementBuildContext): void {
       tFoam,
       0.016,
       foamDur,
-      effectiveBasePeak * 0.24,
+      effectiveBasePeak * 0.09,
     );
 
     source.connect(foamHp);
@@ -908,9 +1005,9 @@ function buildFireVoice(b: ElementBuildContext): void {
       ctx,
       nodes,
       t,
-      0.015,
+      0.006,
       flameDur,
-      effectiveBasePeak * 0.46,
+      effectiveBasePeak * 0.41,
     );
 
     source.connect(flameLp);
@@ -974,7 +1071,7 @@ function buildFireVoice(b: ElementBuildContext): void {
         ti,
         0.0015,
         crackleDec,
-        effectiveBasePeak * (0.24 - i * 0.04),
+        effectiveBasePeak * (0.09 - i * 0.015),
       );
 
       source.connect(crackleBp);
@@ -1088,7 +1185,7 @@ function buildEarthVoice(b: ElementBuildContext): void {
         tRock,
         0.012,
         rockDur,
-        effectiveBasePeak * 0.28,
+        effectiveBasePeak * 0.24,
       );
 
       rock.source.connect(rockLp);

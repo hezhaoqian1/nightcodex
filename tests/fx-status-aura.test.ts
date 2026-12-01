@@ -1643,4 +1643,215 @@ describe('On-Creature Status Aura Renderer (src/render/statusAura.ts)', () => {
       expect(badRec.paints).toHaveLength(0);
     });
   });
+
+  describe('7. RedTeam 8d9efd84 reduced-stimulus restraint & 3-status clarity fixes', () => {
+    it('attenuates frozen acid droplets, venom bubbles, diamond cinders, and flame tongues in calmMotion (both reducedMotion and reducedStimulus) below normal sine average (~0.63)', () => {
+      for (const mode of [
+        { label: 'reducedMotion', reducedMotion: true, reducedStimulus: false },
+        { label: 'reducedStimulus', reducedMotion: false, reducedStimulus: true },
+      ] as const) {
+        // 1. Corrode single status: frozen droplets <= 0.55 and frozen bubbles <= 0.55 (still readable >= 0.40)
+        const corrRec = createCanvasRecorder();
+        drawUnitStatusAuras(
+          corrRec.ctx,
+          makeBaseInput({
+            clanTelemetry: { ...ZERO_TELEMETRY, corrodeStacks: 3 },
+            reducedMotion: mode.reducedMotion,
+            reducedStimulus: mode.reducedStimulus,
+          }),
+        );
+        assertCleanRecorder(corrRec, `${mode.label}-corrode`);
+        const drops = corrRec.paints.filter((p) => p.kind === 'fill' && p.path.quadratics.length === 4);
+        const bubbles = corrRec.paints.filter(
+          (p) =>
+            p.kind === 'stroke' &&
+            p.path.arcs.length === 1 &&
+            Math.abs(p.path.arcs[0]!.end - p.path.arcs[0]!.start - Math.PI * 2) < 1e-4,
+        );
+        expect(drops.length).toBe(3);
+        expect(bubbles.length).toBe(3);
+        for (const d of drops) {
+          const a = extractAlpha(d.style);
+          expect(a, `${mode.label} drop alpha`).toBeLessThanOrEqual(0.55);
+          expect(a, `${mode.label} drop readable`).toBeGreaterThanOrEqual(0.4);
+        }
+        for (const b of bubbles) {
+          const a = extractAlpha(b.style);
+          expect(a, `${mode.label} bubble alpha`).toBeLessThanOrEqual(0.55);
+          expect(a, `${mode.label} bubble readable`).toBeGreaterThanOrEqual(0.4);
+        }
+
+        // 2. Ember single status: frozen flame tongues <= 0.60 and frozen cinders <= 0.55
+        const emberRec = createCanvasRecorder();
+        drawUnitStatusAuras(
+          emberRec.ctx,
+          makeBaseInput({
+            clanTelemetry: { ...ZERO_TELEMETRY, emberStacks: 3, emberBonusPct: 24 },
+            reducedMotion: mode.reducedMotion,
+            reducedStimulus: mode.reducedStimulus,
+          }),
+        );
+        assertCleanRecorder(emberRec, `${mode.label}-ember`);
+        const outerFlames = emberRec.paints.filter(
+          (p) => p.kind === 'fill' && p.path.quadratics.length === 3,
+        );
+        const innerFlames = emberRec.paints.filter(
+          (p) => p.kind === 'fill' && p.path.quadratics.length === 2,
+        );
+        const cinders = emberRec.paints.filter(
+          (p) => p.kind === 'fill' && p.path.closed && p.path.points.length === 4,
+        );
+        expect(outerFlames.length).toBe(3);
+        expect(innerFlames.length).toBe(3);
+        expect(cinders.length).toBe(3);
+        for (const f of outerFlames) {
+          const a = extractAlpha(f.style);
+          expect(a, `${mode.label} outer flame alpha`).toBeLessThanOrEqual(0.58);
+          expect(a, `${mode.label} outer flame readable`).toBeGreaterThanOrEqual(0.45);
+        }
+        for (const f of innerFlames) {
+          const a = extractAlpha(f.style);
+          expect(a, `${mode.label} inner flame alpha`).toBeLessThanOrEqual(0.6);
+          expect(a, `${mode.label} inner flame readable`).toBeGreaterThanOrEqual(0.45);
+        }
+        for (const c of cinders) {
+          const a = extractAlpha(c.style);
+          expect(a, `${mode.label} cinder alpha`).toBeLessThanOrEqual(0.55);
+          expect(a, `${mode.label} cinder readable`).toBeGreaterThanOrEqual(0.4);
+        }
+      }
+    });
+
+    it('trims ambient debris under calmMotion (including reducedStimulus) at activeCount >= 2 and preserves reducedMotion < reducedStimulus < normal ordering on all-8 stacks', () => {
+      // 2-status combo: corrode + ember
+      const twoNormal = createCanvasRecorder();
+      const twoStimulus = createCanvasRecorder();
+      const twoReduced = createCanvasRecorder();
+
+      const twoBase = makeBaseInput({
+        clanTelemetry: { ...ZERO_TELEMETRY, corrodeStacks: 3, emberStacks: 3, emberBonusPct: 24 },
+      });
+      drawUnitStatusAuras(twoNormal.ctx, { ...twoBase, reducedMotion: false, reducedStimulus: false });
+      drawUnitStatusAuras(twoStimulus.ctx, { ...twoBase, reducedMotion: false, reducedStimulus: true });
+      drawUnitStatusAuras(twoReduced.ctx, { ...twoBase, reducedMotion: true, reducedStimulus: false });
+
+      assertCleanRecorder(twoNormal, 'two-normal');
+      assertCleanRecorder(twoStimulus, 'two-reducedStimulus');
+      assertCleanRecorder(twoReduced, 'two-reducedMotion');
+
+      // Both reducedStimulus and reducedMotion emit visibly calmer auras (strictly fewer paint ops & 0 ambient cinders)
+      expect(twoStimulus.paints.length).toBeLessThan(twoNormal.paints.length);
+      expect(twoReduced.paints.length).toBeLessThan(twoNormal.paints.length);
+
+      const cindersNormal = twoNormal.paints.filter(
+        (p) => p.kind === 'fill' && p.path.closed && p.path.points.length === 4,
+      );
+      const cindersStimulus = twoStimulus.paints.filter(
+        (p) => p.kind === 'fill' && p.path.closed && p.path.points.length === 4,
+      );
+      expect(cindersNormal.length).toBeGreaterThanOrEqual(2);
+      expect(cindersStimulus.length).toBe(0);
+
+      // All-8 stack: reducedMotion < reducedStimulus < normal, and all <= 64 paint ops
+      const allNormal = createCanvasRecorder();
+      const allStimulus = createCanvasRecorder();
+      const allReduced = createCanvasRecorder();
+      drawUnitStatusAuras(allNormal.ctx, makeAllEightInput({ reducedMotion: false, reducedStimulus: false }));
+      drawUnitStatusAuras(allStimulus.ctx, makeAllEightInput({ reducedMotion: false, reducedStimulus: true }));
+      drawUnitStatusAuras(allReduced.ctx, makeAllEightInput({ reducedMotion: true, reducedStimulus: false }));
+
+      expect(allNormal.paints.length).toBeLessThanOrEqual(64);
+      expect(allStimulus.paints.length).toBeLessThan(allNormal.paints.length);
+      expect(allReduced.paints.length).toBeLessThan(allStimulus.paints.length);
+      expect(allReduced.paints.length).toBeGreaterThan(35);
+    });
+
+    it('activates dense compression at activeCount >= 3 and softens chest-crossing charge_lock bar/clasp alpha on common 3-status stacks', () => {
+      // 1. Common 3-status stack: shield + ember + charge_lock
+      const threeLockRec = createCanvasRecorder();
+      drawUnitStatusAuras(
+        threeLockRec.ctx,
+        makeBaseInput({
+          shield: 40,
+          maxHp: 100,
+          clanTelemetry: { ...ZERO_TELEMETRY, emberStacks: 3 },
+          statuses: [makeStatus('charge_lock', 1)],
+          reducedMotion: false,
+        }),
+      );
+      assertCleanRecorder(threeLockRec, 'three-shield-ember-chargelock');
+
+      // Shield in dense 3-status mode omits the 6 vertex crystal diamond fills
+      const shieldSoloRec = createCanvasRecorder();
+      drawUnitStatusAuras(shieldSoloRec.ctx, makeBaseInput({ shield: 40, maxHp: 100 }));
+      const soloDiamonds = shieldSoloRec.paints.filter(
+        (p) => p.kind === 'fill' && p.path.closed && p.path.points.length === 4,
+      );
+      expect(soloDiamonds.length).toBe(6);
+
+      // Only ember's 2 dense cinders (not 6 shield diamonds!) appear as 4-vertex closed non-clasp fills
+      const threeDiamondsAndClasps = threeLockRec.paints.filter(
+        (p) => p.kind === 'fill' && p.path.closed && p.path.points.length === 4,
+      );
+      // In dense mode: clasps are batched into 1 single path (12 points), so only the 2 cinders have length === 4!
+      expect(threeDiamondsAndClasps.length).toBe(2);
+
+      // Chest-crossing charge_lock bars (4-point unclosed strokes) and batched clasps are softened (<= 0.80 alpha)
+      const soloLockRec = createCanvasRecorder();
+      drawUnitStatusAuras(
+        soloLockRec.ctx,
+        makeBaseInput({ statuses: [makeStatus('charge_lock', 1)], reducedMotion: false }),
+      );
+      const soloBarStrokes = soloLockRec.paints.filter(
+        (p) => p.kind === 'stroke' && !p.path.closed && p.path.points.length === 4,
+      );
+      const denseBarStrokes = threeLockRec.paints.filter(
+        (p) =>
+          p.kind === 'stroke' &&
+          !p.path.closed &&
+          p.path.points.length === 4 &&
+          p.path.points[0]!.y > 320,
+      );
+      expect(soloBarStrokes).toHaveLength(3);
+      expect(denseBarStrokes).toHaveLength(3);
+      for (let i = 0; i < 3; i += 1) {
+        expect(extractAlpha(denseBarStrokes[i]!.style)).toBeLessThan(
+          extractAlpha(soloBarStrokes[i]!.style),
+        );
+        expect(extractAlpha(denseBarStrokes[i]!.style)).toBeLessThanOrEqual(0.78);
+      }
+
+      // Batched clasps (12 points = 3 square subpaths) softened <= 0.80 alpha & 3 compact rivets instead of 5
+      const denseClaspFill = threeLockRec.paints.find(
+        (p) => p.kind === 'fill' && p.path.closed && p.path.points.length === 12,
+      );
+      expect(denseClaspFill).toBeDefined();
+      expect(extractAlpha(denseClaspFill!.style)).toBeLessThanOrEqual(0.8);
+
+      const denseRivets = threeLockRec.paints.filter(
+        (p) => p.kind === 'fill' && p.path.arcs.length === 1,
+      );
+      expect(denseRivets).toHaveLength(3);
+
+      // 2. Common 3-status stack: corrode + ember + vulnerable compresses cleanly (drops vulnerable outer echo chevrons & corrode droplet cap <= 2)
+      const threeDebuffRec = createCanvasRecorder();
+      drawUnitStatusAuras(
+        threeDebuffRec.ctx,
+        makeBaseInput({
+          clanTelemetry: { ...ZERO_TELEMETRY, corrodeStacks: 4, emberStacks: 3 },
+          statuses: [makeStatus('vulnerable', 2)],
+        }),
+      );
+      assertCleanRecorder(threeDebuffRec, 'three-corrode-ember-vulnerable');
+      const corrodeDrops = threeDebuffRec.paints.filter(
+        (p) => p.kind === 'fill' && p.path.quadratics.length === 4,
+      );
+      expect(corrodeDrops.length).toBe(2);
+      // Vulnerable outer echo chevrons (3-point open strokes) omitted in dense 3-status stacks
+      const vulnOuterEchoes = threeDebuffRec.paints.filter(
+        (p) => p.kind === 'stroke' && !p.path.closed && p.path.points.length === 3,
+      );
+      expect(vulnOuterEchoes.length).toBe(0);
+    });
+  });
 });
