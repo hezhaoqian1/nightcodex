@@ -67,7 +67,7 @@ describe('CodexDataset static validation', () => {
     expect(result.summary.skillCount).toBe(156);
     expect(result.summary.relicCount).toBe(96);
     expect(result.summary.affixCount).toBe(96);
-    expect(result.summary.encounterCount).toBe(108);
+    expect(result.summary.encounterCount).toBe(126);
     expect(result.summary.maxFloor).toBe(5);
   });
 
@@ -1610,7 +1610,7 @@ describe('CodexDataset static validation', () => {
     ).toEqual([]);
   });
 
-  it('validates Sanctuary unlock table (12 balanced starters, 5 starting relics, 3 difficulties, zero forbidden terms/slang, monotonic pacing)', () => {
+  it('validates Sanctuary unlock table (24 balanced starters across 4x5 elements, 9 starting relics in 3x3 matrix, 3 difficulties, zero forbidden terms/slang/abbrs, numeric parity, monotonic pacing)', () => {
     const speciesById = new Map(CODEX_DATASET.species.map((s) => [s.id, s]));
     const relicById = new Map(CODEX_DATASET.relics.map((r) => [r.id, r]));
     const diffById = new Map(SANCTUARY_DIFFICULTIES.map((d) => [d.id, d]));
@@ -1636,15 +1636,79 @@ describe('CodexDataset static validation', () => {
     expect(SANCTUARY_DIFFICULTIES[1]!.enemyScaleBp).toBeGreaterThan(SANCTUARY_DIFFICULTIES[0]!.enemyScaleBp);
     expect(SANCTUARY_DIFFICULTIES[2]!.enemyScaleBp).toBeGreaterThan(SANCTUARY_DIFFICULTIES[1]!.enemyScaleBp);
 
-    // 2. 20 unique rules (4 defaults + 16 unlockables) with unique IDs, strictly increasing order, and unique reward targets
-    expect(SANCTUARY_UNLOCK_RULES).toHaveLength(20);
+    // 2. 36 unique rules (4 defaults + 32 unlockables) with unique IDs, strictly increasing order, and unique reward targets
+    expect(SANCTUARY_UNLOCK_RULES).toHaveLength(36);
     const seenIds = new Set<string>();
     const seenRewards = new Set<string>();
     let prevOrder = 0;
     const starterByClanRarity = new Map<string, number>();
+    const starterElementsByClan = new Map<string, Set<string>>();
+    const startingRelicByCatRarity = new Map<string, number>();
     let startingRelicRuleCount = 0;
     let difficultyRuleCount = 0;
     const codexRelicCounts: number[] = [];
+
+    const assertRelicModifierCited = (
+      ruleId: string,
+      detail: string,
+      mod: { readonly type: string; readonly value: number },
+      role: 'benefit' | 'drawback',
+    ): void => {
+      const boundedNum = (n: number): RegExp => new RegExp(`(?:^|[^\\d])${String(n)}(?:[^\\d]|$)`);
+      const boundedPct = (pct: number): RegExp => new RegExp(`(?:^|[^\\d])${String(pct)}%`);
+      switch (mod.type) {
+        case 'bond_rate_bonus':
+        case 'echo_ratio_bonus':
+        case 'heal_between_floors': {
+          const pct = Math.round(Math.abs(mod.value) * 100);
+          expect(
+            boundedPct(pct).test(detail),
+            `${ruleId} ${role} (${mod.type}=${String(mod.value)}) must cite exact ${String(pct)}% in detail: ${detail}`,
+          ).toBe(true);
+          break;
+        }
+        case 'damage_mult':
+        case 'max_hp_mult':
+        case 'incoming_damage_mult': {
+          const pct = Math.round(Math.abs(1 - mod.value) * 100);
+          expect(
+            boundedPct(pct).test(detail),
+            `${ruleId} ${role} (${mod.type}=${String(mod.value)}) must cite exact ${String(pct)}% in detail: ${detail}`,
+          ).toBe(true);
+          break;
+        }
+        case 'hostility_delta': {
+          const absVal = Math.abs(mod.value);
+          const sign = mod.value >= 0 ? '\\+' : '-';
+          const hostilityRe = new RegExp(`敌意\\s*(?:提高|降低|增加|减少)?\\s*(?:${sign})?\\s*${String(absVal)}(?:[^\\d]|$)`);
+          expect(
+            hostilityRe.test(detail),
+            `${ruleId} ${role} (${mod.type}=${String(mod.value)}) must cite exact hostility ${String(mod.value)} in detail: ${detail}`,
+          ).toBe(true);
+          break;
+        }
+        case 'start_shield':
+        case 'start_charge':
+        case 'clan_status_bonus': {
+          const absVal = Math.abs(mod.value);
+          expect(
+            boundedNum(absVal).test(detail),
+            `${ruleId} ${role} (${mod.type}=${String(mod.value)}) must cite exact ${String(absVal)} in detail: ${detail}`,
+          ).toBe(true);
+          break;
+        }
+        case 'evade_cost_delta': {
+          if (mod.value === -0.05) {
+            expect(detail, `${ruleId} ${role} (evade_cost_delta=-0.05) must cite 撤退敌意增幅减半`).toContain(
+              '撤退敌意增幅减半',
+            );
+          }
+          break;
+        }
+        default:
+          break;
+      }
+    };
 
     for (const rule of SANCTUARY_UNLOCK_RULES) {
       expect(seenIds.has(rule.id), `duplicate unlock rule id ${rule.id}`).toBe(false);
@@ -1667,13 +1731,30 @@ describe('CodexDataset static validation', () => {
         expect(rule.title).toBe(sp!.name);
         const key = `${sp!.clan}:${sp!.rarity}`;
         starterByClanRarity.set(key, (starterByClanRarity.get(key) ?? 0) + 1);
+        const elems = starterElementsByClan.get(sp!.clan) ?? new Set<string>();
+        elems.add(sp!.element);
+        starterElementsByClan.set(sp!.clan, elems);
       } else if (rule.reward.kind === 'starting_relic') {
         const rel = relicById.get(rule.reward.relicId);
         expect(rel, `unknown starting relic ${rule.reward.relicId}`).toBeDefined();
         expect(rule.title).toBe(rel!.name);
         startingRelicRuleCount += 1;
+        const relKey = `${rel!.category}:${rel!.rarity}`;
+        startingRelicByCatRarity.set(relKey, (startingRelicByCatRarity.get(relKey) ?? 0) + 1);
         if (rule.condition.kind === 'codex_bound_count') {
           codexRelicCounts.push(rule.condition.count);
+        }
+        // Numeric parity guard: every starting_relic rule detail must accurately cite live benefit & drawback values
+        const detail = rule.detail ?? '';
+        assertRelicModifierCited(rule.id, detail, rel!.benefit, 'benefit');
+        assertRelicModifierCited(rule.id, detail, rel!.drawback, 'drawback');
+        // Starting relic copy accuracy for start_charge +1 & damage_mult drawbacks
+        if (rel!.benefit.type === 'start_charge' && rel!.benefit.value === 1) {
+          expect(detail, `${rule.id} (+1 start_charge) must note 归零 carry-over`).toContain('归零');
+          expect(detail, `${rule.id} (+1 start_charge) must not claim 满格`).not.toContain('满格');
+        }
+        if (rel!.drawback.type === 'damage_mult') {
+          expect(detail, `${rule.id} damage_mult drawback must note 引爆结算不受此减成`).toContain('引爆结算不受此减成');
         }
       } else {
         const diff = diffById.get(rule.reward.difficultyId);
@@ -1682,13 +1763,19 @@ describe('CodexDataset static validation', () => {
         difficultyRuleCount += 1;
       }
 
-      // Copy hygiene: zero forbidden terms & zero modern gaming slang
-      const slangRegex = /([0-9一二三四五]费|大招|开大|收编|刮痧|奶起全队|暴毙|脆皮|平砍|秒杀|人权卡|逃课)/;
+      // Copy hygiene: zero forbidden terms, zero modern gaming slang, zero English stat abbreviations, zero false 满能 wording
+      const slangRegex = /([0-9一二三四五]费|大招|开大|收编|刮痧|奶起全队|暴毙|脆皮|平砍|秒杀|人权卡|逃课|拉满|面板|破防|真伤)/;
+      const enStatRegex = /\b(HP|ATK|DEF|SPD)\b/;
       const allTexts = [rule.title, rule.conditionLabel, rule.detail ?? ''];
       for (const text of allTexts) {
         expect(findForbiddenTerm(text), `forbidden term in ${rule.id}: ${text}`).toBeNull();
         expect(slangRegex.test(text), `modern slang in ${rule.id}: ${text}`).toBe(false);
+        expect(enStatRegex.test(text), `English stat abbreviation in ${rule.id}: ${text}`).toBe(false);
       }
+      expect(
+        rule.detail ?? '',
+        `${rule.id} must not use false 满能 wording (DEFAULT_MAX_CHARGE=4 while charge skills cost 2)`,
+      ).not.toContain('满能');
 
       // Starter detail accuracy: never claim solo 腐蚀引爆 without detonate_status or 破盾 without strip_shield
       if (rule.reward.kind === 'starter_species' && rule.detail !== undefined) {
@@ -1713,27 +1800,70 @@ describe('CodexDataset static validation', () => {
       }
     }
 
-    // 3. Exact 4 clans × (1 common + 1 uncommon + 1 rare) = 12 starters, 5 starting relics, 3 difficulties
+    // 3. Exact 4 clans × (2 common + 2 uncommon + 2 rare) = 24 starters with ALL 5 elements covered in every clan,
+    //    exact 3×3 (combat/dungeon/bond × common/uncommon/rare) = 9 starting relics, and 3 difficulties
     for (const clan of ['corrode', 'seal', 'echo', 'ember'] as const) {
       for (const rarity of ['common', 'uncommon', 'rare'] as const) {
         expect(
           starterByClanRarity.get(`${clan}:${rarity}`),
-          `expected exactly 1 ${clan} ${rarity} starter`,
+          `expected exactly 2 ${clan} ${rarity} starters`,
+        ).toBe(2);
+      }
+      expect(
+        starterElementsByClan.get(clan)?.size,
+        `expected all 5 elements covered in ${clan} starters`,
+      ).toBe(5);
+    }
+    expect(startingRelicRuleCount).toBe(9);
+    for (const cat of ['combat', 'dungeon', 'bond'] as const) {
+      for (const rarity of ['common', 'uncommon', 'rare'] as const) {
+        expect(
+          startingRelicByCatRarity.get(`${cat}:${rarity}`),
+          `expected exactly 1 ${cat} ${rarity} starting relic`,
         ).toBe(1);
       }
     }
-    expect(startingRelicRuleCount).toBe(5);
     expect(difficultyRuleCount).toBe(3);
 
-    // 4. Starting relic codex milestones strictly increasing & starting at >= 6 (no Run-1 dump)
-    expect(codexRelicCounts).toEqual([6, 10, 16, 20, 24]);
+    // 4. Starting relic codex milestones strictly increasing across 6..48 (half-codex = 36 of 72, endgame = 48 of 72)
+    expect(codexRelicCounts).toEqual([6, 10, 16, 20, 24, 30, 36, 42, 48]);
+    // 4b. M3 save-migration compatibility: first 20 rule IDs preserved verbatim in order; zero stale 60-species fraction labels
+    expect(SANCTUARY_UNLOCK_RULES.slice(0, 20).map((r) => r.id)).toEqual([
+      'default_starter_echo_eave',
+      'default_starter_corrode_moss',
+      'default_starter_ember_candle',
+      'default_difficulty_standard',
+      'starter_seal_stele',
+      'relic_start_night_lantern',
+      'starter_corrode_rust',
+      'starter_echo_well',
+      'starter_seal_vermilion',
+      'starter_ember_shrine',
+      'relic_start_vermilion_cord',
+      'difficulty_ashen',
+      'difficulty_abyssal',
+      'relic_start_bronze_ruler',
+      'relic_start_echo_bell',
+      'starter_corrode_abyss',
+      'starter_seal_script',
+      'starter_echo_chime',
+      'starter_ember_kiln',
+      'relic_start_obsidian_jade',
+    ]);
+    for (const rule of SANCTUARY_UNLOCK_RULES) {
+      expect(
+        /(?:四成|六成|七成|八成)入谱/.test(rule.conditionLabel),
+        `${rule.id} must not retain stale 60-species fraction label: ${rule.conditionLabel}`,
+      ).toBe(false);
+    }
 
-    // 5. All difficulty copy strings also clean of forbidden terms & slang
-    const diffSlangRegex = /([0-9一二三四五]费|大招|开大|收编|刮痧|奶起全队|暴毙|脆皮|平砍|秒杀|人权卡|逃课)/;
+    // 5. All difficulty copy strings also clean of forbidden terms, slang, and English stat abbrs
+    const diffSlangRegex = /([0-9一二三四五]费|大招|开大|收编|刮痧|奶起全队|暴毙|脆皮|平砍|秒杀|人权卡|逃课|拉满|面板|破防|真伤)/;
     for (const d of SANCTUARY_DIFFICULTIES) {
       for (const text of [d.name, d.description, d.badgeLabel ?? '']) {
         expect(findForbiddenTerm(text), `forbidden term in difficulty ${d.id}: ${text}`).toBeNull();
         expect(diffSlangRegex.test(text), `modern slang in difficulty ${d.id}: ${text}`).toBe(false);
+        expect(/\b(HP|ATK|DEF|SPD)\b/.test(text), `English stat abbr in difficulty ${d.id}: ${text}`).toBe(false);
       }
     }
   });
@@ -2313,7 +2443,7 @@ describe('CodexDataset static validation', () => {
     const allPairs = new Set(
       CODEX_DATASET.encounters.map((e) => e.enemies.map((s) => s.speciesId).slice().sort().join('+')),
     );
-    expect(allPairs.size, 'All encounters must have globally unique unordered enemy pairs').toBe(
+    expect(allPairs.size, 'All authored encounters must have globally unique unordered enemy pairs').toBe(
       CODEX_DATASET.encounters.length,
     );
 
@@ -2529,12 +2659,12 @@ describe('CodexDataset static validation', () => {
   });
 
   // =========================================================================
-  // Batch 7A Expansion (60 -> 72 species, 132 -> 156 skills, 102 -> 108 encounters)
+  // Batch 7A Expansion (60 -> 72 species, 132 -> 156 skills, +6 showcase encounters)
   // =========================================================================
-  it('enforces Batch 7A 72-species / 156-skill / 108-encounter balance distribution, 72x72 zero dominance, zero prefix/affix collisions, zero skill clones, and F2-F5 showcase encounter invariants', () => {
+  it('enforces Batch 7A 72-species / 156-skill / +6 showcase encounter balance distribution, 72x72 zero dominance, zero prefix/affix collisions, zero skill clones, and F2-F5 showcase encounter invariants', () => {
     expect(CODEX_DATASET.species).toHaveLength(72);
     expect(CODEX_DATASET.skills).toHaveLength(156);
-    expect(CODEX_DATASET.encounters).toHaveLength(108);
+    expect(CODEX_DATASET.encounters).toHaveLength(126);
 
     const batch7aSpecies = CODEX_DATASET.species.slice(60, 72);
     const batch7aSkills = CODEX_DATASET.skills.slice(132, 156);
@@ -2660,5 +2790,138 @@ describe('CodexDataset static validation', () => {
       for (const slot of enc.enemies) showcaseSpecies.add(slot.speciesId);
     }
     expect(showcaseSpecies).toEqual(new Set(batch7aSpecies.map((s) => s.id)));
+  });
+
+  // =========================================================================
+  // Batch 6C Encounters Expansion (108 -> 126, +18 F2-F5) Guardrails
+  // =========================================================================
+  it('enforces Batch 6C 126-encounter R10/R23/R24 monotonic scale, R14/R15 contracts, 126/126 unique pairs/names, zero classic-48 habitat drift, and multi-encounter 6A coverage', () => {
+    expect(CODEX_DATASET.encounters).toHaveLength(126);
+
+    const batch6c = CODEX_DATASET.encounters.slice(108, 126);
+    expect(batch6c).toHaveLength(18);
+
+    // 1. ZERO new Floor 1 encounters, ZERO new Floor 3 bosses, ZERO new Floor 5 elites/bosses
+    expect(batch6c.filter((e) => e.floorMin === 1)).toEqual([]);
+    expect(batch6c.filter((e) => e.kind === 'boss')).toEqual([]);
+    expect(batch6c.filter((e) => e.kind === 'elite' && e.floorMax >= 5)).toEqual([]);
+    expect(CODEX_DATASET.encounters.filter((e) => e.floorMin === 1)).toHaveLength(11);
+    expect(CODEX_DATASET.encounters.filter((e) => e.kind === 'boss')).toHaveLength(3);
+    expect(CODEX_DATASET.encounters.filter((e) => e.floorMin === 5 && e.kind === 'elite')).toHaveLength(2);
+
+    // 2. R10/R23 monotonic scaling, extraShield, reward/evade contracts, and poetic 4-char Chinese names
+    const expectedNormalScale: Readonly<Record<string, readonly [number, number]>> = {
+      '2..2': [0.5, 0.43],
+      '2..3': [0.5, 0.43],
+      '3..3': [0.51, 0.44],
+      '3..4': [0.52, 0.45],
+      '4..4': [0.53, 0.46],
+      '4..5': [0.54, 0.46],
+      '5..5': [0.54, 0.46],
+    };
+    const fourCharRe = /^[\u4e00-\u9fff]{4}$/;
+    const slangRe = /(拉满|面板|[0-9一二三四五]费|大招|开大|收编|刮痧|奶起全队|暴毙|脆皮|平砍|秒杀|人权卡|逃课|破防)/;
+
+    for (const enc of batch6c) {
+      expect(enc.name, `${enc.id} (${enc.name}) must be a poetic 4-char Chinese name`).toMatch(fourCharRe);
+      expect(findForbiddenTerm(enc.name), `${enc.id} forbidden term`).toBeNull();
+      expect(slangRe.test(enc.name), `${enc.id} modern slang`).toBe(false);
+      expect(enc.enemies).toHaveLength(2);
+      const front = enc.enemies[0]!;
+      const back = enc.enemies[1]!;
+      expect(front.row).toBe('front');
+      expect(back.row).toBe('back');
+      expect(front.speciesId).not.toBe(back.speciesId);
+
+      if (enc.kind === 'elite') {
+        expect(enc.floorMin).toBe(enc.floorMax);
+        expect(enc.floorMin === 3 || enc.floorMin === 4).toBe(true);
+        if (enc.floorMin === 3) {
+          expect(front.levelScale).toBe(0.58);
+          expect(back.levelScale).toBe(0.5);
+          expect(front.extraShield ?? 0).toBeLessThanOrEqual(4);
+        } else {
+          expect(front.levelScale).toBeGreaterThanOrEqual(0.58);
+          expect(front.levelScale).toBeLessThanOrEqual(0.59);
+          expect(back.levelScale).toBeGreaterThanOrEqual(0.49);
+          expect(back.levelScale).toBeLessThanOrEqual(0.51);
+          expect(front.extraShield ?? 0).toBeLessThanOrEqual(4);
+        }
+        expect(back.extraShield ?? 0).toBe(0);
+        expect(enc.allowEvade).toBe(true);
+        expect(enc.rewardRelicChoices).toBe(2);
+      } else {
+        expect(enc.kind).toBe('normal');
+        const span = `${String(enc.floorMin)}..${String(enc.floorMax)}`;
+        const expected = expectedNormalScale[span];
+        expect(expected, `${enc.id} span ${span}`).toBeDefined();
+        if (expected !== undefined) {
+          expect(front.levelScale, `${enc.id} front scale`).toBe(expected[0]);
+          expect(back.levelScale, `${enc.id} back scale`).toBe(expected[1]);
+        }
+        expect(front.extraShield ?? 0, `${enc.id} front extraShield <= 4`).toBeLessThanOrEqual(4);
+        expect(back.extraShield ?? 0, `${enc.id} back extraShield === 0`).toBe(0);
+        if (enc.floorMin <= 3 && enc.floorMax >= 2) {
+          expect(enc.rewardRelicChoices, `${enc.id} F2/F3 normal must drop >= 1 relic choice`).toBeGreaterThanOrEqual(1);
+        }
+        if (enc.floorMin <= 4) {
+          expect(enc.allowEvade, `${enc.id} F2..F4 normal must allow evade`).toBe(true);
+        }
+        if (enc.floorMin === 5) {
+          expect(enc.allowEvade, `${enc.id} pure F5 normal must disallow evade`).toBe(false);
+        }
+        if (enc.floorMax === 5) {
+          expect(enc.rewardRelicChoices, `${enc.id} covering F5 must drop 0 relics`).toBe(0);
+        }
+      }
+    }
+
+    // 3. 126/126 globally unique encounter names & unordered enemy pairs
+    const seenNames = new Set<string>();
+    const dupNames: string[] = [];
+    const seenPairs = new Map<string, string>();
+    const dupPairs: string[] = [];
+    for (const enc of CODEX_DATASET.encounters) {
+      if (seenNames.has(enc.name)) dupNames.push(`${enc.id}(${enc.name})`);
+      else seenNames.add(enc.name);
+      const pairKey = enc.enemies.map((s) => s.speciesId).slice().sort().join('+');
+      const prev = seenPairs.get(pairKey);
+      if (prev !== undefined) dupPairs.push(`${prev} == ${enc.id} (${pairKey})`);
+      else seenPairs.set(pairKey, enc.id);
+    }
+    expect(dupNames, 'All 126 encounters must have globally unique names').toEqual([]);
+    expect(dupPairs, 'All 126 encounters must have globally unique unordered pairs').toEqual([]);
+
+    // 4. 100% ZERO habitat drift for ALL 48 classic species (slice 0..48) across Floors 1..5
+    const classicSpeciesSet = new Set(CODEX_DATASET.species.slice(0, 48).map((s) => s.id));
+    const classicBaseFloors = new Map<string, Set<number>>();
+    for (const enc of CODEX_DATASET.encounters.slice(0, 102)) {
+      for (const slot of enc.enemies) {
+        if (!classicSpeciesSet.has(slot.speciesId)) continue;
+        const set = classicBaseFloors.get(slot.speciesId) ?? new Set<number>();
+        for (let f = enc.floorMin; f <= enc.floorMax; f += 1) set.add(f);
+        classicBaseFloors.set(slot.speciesId, set);
+      }
+    }
+    const classicHabitatDrift: string[] = [];
+    for (const enc of batch6c) {
+      for (let f = enc.floorMin; f <= enc.floorMax; f += 1) {
+        for (const slot of enc.enemies) {
+          if (classicSpeciesSet.has(slot.speciesId) && !classicBaseFloors.get(slot.speciesId)?.has(f)) {
+            classicHabitatDrift.push(`${enc.id}: ${slot.speciesId} on F${String(f)}`);
+          }
+        }
+      }
+    }
+    expect(classicHabitatDrift, 'Batch 6C must cause ZERO habitat drift across all 48 classic species').toEqual([]);
+
+    // 5. All 12 Batch 6A species (slice 48..60) appear in >= 2 encounters each (and all 4 Batch 6A Rares in >= 3), while all 72 species are reachable
+    for (const sp of CODEX_DATASET.species.slice(48, 60)) {
+      const count = CODEX_DATASET.encounters.filter((e) => e.enemies.some((slot) => slot.speciesId === sp.id)).length;
+      expect(count, `Batch 6A species ${sp.id} must appear in >= 2 encounters`).toBeGreaterThanOrEqual(2);
+      if (sp.rarity === 'rare') {
+        expect(count, `Batch 6A Rare species ${sp.id} must appear in >= 3 encounters`).toBeGreaterThanOrEqual(3);
+      }
+    }
   });
 });

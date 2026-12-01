@@ -1117,6 +1117,7 @@ export interface HubRunLoadoutOptions {
   readonly battleRewardMode?: boolean;
   readonly relicSynergyMode?: boolean;
   readonly eliteTrialMode?: boolean;
+  readonly secretRoomMode?: boolean;
   readonly rollStarterAffixes?: boolean;
 }
 
@@ -1180,6 +1181,7 @@ export function buildHubRunLoadout(
     ...(options?.battleRewardMode === true ? { battleRewardMode: true } : {}),
     ...(options?.relicSynergyMode === true ? { relicSynergyMode: true } : {}),
     ...(options?.eliteTrialMode === true ? { eliteTrialMode: true } : {}),
+    ...(options?.secretRoomMode === true ? { secretRoomMode: true } : {}),
   };
 }
 

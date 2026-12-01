@@ -1666,6 +1666,13 @@ export function validateDungeonFloor(
                 );
               }
             }
+            for (const room of rooms) {
+              if (isRoomGeometryValid(room) && isPointInRoom(cwPos, room)) {
+                errors.push(
+                  `Secret room ${srIdLabel} crackedWallPos (${cwPos.x}, ${cwPos.y}) overlaps room #${room.id}`,
+                );
+              }
+            }
             recordStaticOccupancy(
               `${srOwnerLabel} cracked wall`,
               cwPos,
@@ -1950,8 +1957,8 @@ export function validateDungeonFloor(
 
       // Cross-secret-room, perimeter-seal & main-graph post-pass:
       // 1. crackedWallPos cannot overlap another secret room's chamberTiles (checked by entry index so duplicate IDs never mask overlaps).
-      // 2. crackedWallPos must border at least one true main-graph reachable walkable tile (outside ALL secret chambers and cracked walls), preventing chained secret rooms from passing once the outer room is revealed.
-      // 3. Distinct secret chambers must never touch orthogonally without a separating wall, no crackedWallPos may border a different secret room's chamberTiles, and every chamber tile's 4-neighbors outside chamberTiles and crackedWallPos must remain sealed wall (guaranteeing closure under revealSecretRoom and rejecting back-doors, truncated chamberTiles, and bridge-tile chains).
+      // 2. crackedWallPos must border (cardinally) at least one true main-graph reachable walkable tile (outside ALL secret chambers and cracked walls), preventing chained secret rooms from passing once the outer room is revealed.
+      // 3. Distinct secret chambers must never touch orthogonally or diagonally without a separating wall, no crackedWallPos may border (orthogonally or diagonally) a different secret room's chamberTiles, and every chamber tile's 8-neighbors outside chamberTiles and crackedWallPos must remain sealed wall (guaranteeing closure under revealSecretRoom and preventing diagonal wall-pinch FOV leaks, back-doors, truncated chamberTiles, and bridge-tile chains).
       if (
         gridUsable &&
         secretChamberOwnerIdx !== null &&
@@ -1972,9 +1979,11 @@ export function validateDungeonFloor(
 
             let hasMainReachableNeighbor = false;
             const reportedAdjOwners = new Set<number>();
-            for (let dir = 0; dir < 4; dir++) {
-              const nx: number = entry.cwPos.x + (CARDINAL_DX[dir] ?? 0);
-              const ny: number = entry.cwPos.y + (CARDINAL_DY[dir] ?? 0);
+            for (let dir = 0; dir < 8; dir++) {
+              const dx: number = OCTILE_DX[dir] ?? 0;
+              const dy: number = OCTILE_DY[dir] ?? 0;
+              const nx: number = entry.cwPos.x + dx;
+              const ny: number = entry.cwPos.y + dy;
               if (nx < 0 || nx >= width || ny < 0 || ny >= height) {
                 continue;
               }
@@ -1990,6 +1999,7 @@ export function validateDungeonFloor(
                   );
                 }
               } else if (
+                (dx === 0 || dy === 0) &&
                 adjChamberSi === -1 &&
                 (secretCrackedWallOwnerIdx[nIdx] ?? -1) === -1 &&
                 isWalkableTile(tiles[nIdx]) &&
@@ -2013,9 +2023,9 @@ export function validateDungeonFloor(
             }
             const tx: number = tIdx % width;
             const ty: number = Math.trunc(tIdx / width);
-            for (let dir = 0; dir < 4; dir++) {
-              const nx: number = tx + (CARDINAL_DX[dir] ?? 0);
-              const ny: number = ty + (CARDINAL_DY[dir] ?? 0);
+            for (let dir = 0; dir < 8; dir++) {
+              const nx: number = tx + (OCTILE_DX[dir] ?? 0);
+              const ny: number = ty + (OCTILE_DY[dir] ?? 0);
               if (nx < 0 || nx >= width || ny < 0 || ny >= height) {
                 continue;
               }
@@ -2575,6 +2585,7 @@ export function validateDungeonFloor(
           (dist[entry.posIdx] ?? -1) >= 0 &&
           (trapFreeDist[entry.posIdx] ?? -1) < 0
         ) {
+          trapBlockedTargets.add(`secret:${entry.si}`);
           errors.push(
             `Trap-free bypass violation: secret room ${entry.idLabel} at (${entry.pos.x}, ${entry.pos.y}) is unreachable without stepping on an active trap`,
           );
@@ -2606,6 +2617,7 @@ export function validateDungeonFloor(
           }
         }
         if (hasReachableMainNeighbor && !hasTrapFreeMainNeighbor) {
+          trapBlockedTargets.add(`secret:${entry.si}`);
           errors.push(
             `Trap-free bypass violation: secret room ${entry.idLabel} crackedWallPos (${entry.cwPos.x}, ${entry.cwPos.y}) is unreachable without stepping on an active trap`,
           );
@@ -2736,6 +2748,29 @@ export function validateDungeonFloor(
       errors.push(
         `FOV inconsistency: ${fovMismatchCount} visible tile(s) are not marked explored (first at (${firstMismatchIdx % width}, ${Math.trunc(firstMismatchIdx / width)}))`,
       );
+    }
+    for (const entry of parsedSecretRooms) {
+      if (entry.revealed !== false) {
+        continue;
+      }
+      let leakedFovCount = 0;
+      let firstLeakedFovIdx = -1;
+      for (const tIdx of entry.chamberIndices) {
+        if (tIdx < 0 || tIdx >= expectedTiles) {
+          continue;
+        }
+        if (visible[tIdx] === true || explored[tIdx] === true) {
+          leakedFovCount++;
+          if (firstLeakedFovIdx === -1) {
+            firstLeakedFovIdx = tIdx;
+          }
+        }
+      }
+      if (leakedFovCount > 0 && firstLeakedFovIdx >= 0) {
+        errors.push(
+          `FOV inconsistency: unrevealed secret room ${entry.idLabel} has ${leakedFovCount} visible/explored chamber tile(s) (first at (${firstLeakedFovIdx % width}, ${Math.trunc(firstLeakedFovIdx / width)}))`,
+        );
+      }
     }
   }
 
@@ -2965,6 +3000,8 @@ export function validateDungeonFloor(
           readonly label: string;
           readonly tileIdx: number;
           readonly roomRef: Room | null;
+          readonly secretMainNeighborIndices?: readonly number[];
+          readonly secretCwIdx?: number;
           readonly isMidRunMobileBoss?: boolean;
         }
 
@@ -3036,6 +3073,59 @@ export function validateDungeonFloor(
             });
           }
         }
+        for (const entry of parsedSecretRooms) {
+          if (entry.claimed !== false) {
+            continue;
+          }
+          if (entry.revealed === true) {
+            if (
+              entry.pos !== null &&
+              entry.posIdx >= 0 &&
+              isWalkableTile(tiles[entry.posIdx]) &&
+              (baseSpawnDist[entry.posIdx] ?? -1) >= 0
+            ) {
+              bypassTargets.push({
+                key: `secret:${entry.si}`,
+                label: `secret room ${entry.idLabel} at (${entry.pos.x}, ${entry.pos.y})`,
+                tileIdx: entry.posIdx,
+                roomRef: null,
+              });
+            }
+          } else if (
+            entry.revealed === false &&
+            entry.cwPos !== null &&
+            secretChamberOwnerIdx !== null &&
+            secretCrackedWallOwnerIdx !== null
+          ) {
+            const mainNeighborIndices: number[] = [];
+            for (let dir = 0; dir < 4; dir++) {
+              const nx: number = entry.cwPos.x + (CARDINAL_DX[dir] ?? 0);
+              const ny: number = entry.cwPos.y + (CARDINAL_DY[dir] ?? 0);
+              if (nx < 0 || nx >= width || ny < 0 || ny >= height) {
+                continue;
+              }
+              const nIdx: number = ny * width + nx;
+              if (
+                (secretChamberOwnerIdx[nIdx] ?? -1) === -1 &&
+                (secretCrackedWallOwnerIdx[nIdx] ?? -1) === -1 &&
+                isWalkableTile(tiles[nIdx]) &&
+                (baseSpawnDist[nIdx] ?? -1) >= 0
+              ) {
+                mainNeighborIndices.push(nIdx);
+              }
+            }
+            if (mainNeighborIndices.length > 0) {
+              bypassTargets.push({
+                key: `secret:${entry.si}`,
+                label: `secret room ${entry.idLabel} crackedWallPos (${entry.cwPos.x}, ${entry.cwPos.y})`,
+                tileIdx: -1,
+                roomRef: null,
+                secretMainNeighborIndices: mainNeighborIndices,
+                secretCwIdx: entry.cwIdx,
+              });
+            }
+          }
+        }
         const isMidRunMobileBoss =
           allowBossOutsideStairs && allowPlayerOutsideSpawn;
         for (const { pos, idLabel, index, isUnresolvedBoss } of validEncounterEntries) {
@@ -3070,12 +3160,29 @@ export function validateDungeonFloor(
           target: BypassTarget,
           distArr: Int32Array | null,
           trapMaskForCenter: Uint8Array | null,
+          blockedMaskForSecretCw: Uint8Array | null,
         ): boolean => {
           if (distArr === null) {
             return false;
           }
           if (target.roomRef !== null) {
             return isRoomReachableIn(target.roomRef, distArr, trapMaskForCenter);
+          }
+          if (target.secretMainNeighborIndices !== undefined) {
+            if (
+              blockedMaskForSecretCw !== null &&
+              target.secretCwIdx !== undefined &&
+              target.secretCwIdx >= 0 &&
+              blockedMaskForSecretCw[target.secretCwIdx] === 1
+            ) {
+              return false;
+            }
+            for (const nIdx of target.secretMainNeighborIndices) {
+              if ((distArr[nIdx] ?? -1) >= 0) {
+                return true;
+              }
+            }
+            return false;
           }
           return (distArr[target.tileIdx] ?? -1) >= 0;
         };
@@ -3130,7 +3237,7 @@ export function validateDungeonFloor(
             ) {
               continue;
             }
-            if (!isTargetReachableIn(target, bypassEliteDist, null)) {
+            if (!isTargetReachableIn(target, bypassEliteDist, null, eliteMask)) {
               individuallyBlockedByElite.add(target.key);
               blockedByElite.add(target.key);
               errors.push(
@@ -3172,7 +3279,7 @@ export function validateDungeonFloor(
             ) {
               continue;
             }
-            if (!isTargetReachableIn(target, jointDist, null)) {
+            if (!isTargetReachableIn(target, jointDist, null, eliteMask)) {
               blockedByElite.add(target.key);
               if (!individuallyBlockedByElite.has(target.key)) {
                 errors.push(
@@ -3219,7 +3326,12 @@ export function validateDungeonFloor(
               trapFreeDist !== null &&
               (trapFreeDist[unmaskedOriginIdx] ?? -1) >= 0
             ) {
-              return isTargetReachableIn(target, trapFreeDist, activeTrapMask);
+              return isTargetReachableIn(
+                target,
+                trapFreeDist,
+                activeTrapMask,
+                activeTrapMask,
+              );
             }
             if (spawnTrapOnlyDist === undefined) {
               const trapOnlyOrigin = findSpawnOriginForMask(activeTrapMask);
@@ -3234,7 +3346,12 @@ export function validateDungeonFloor(
                     )
                   : null;
             }
-            return isTargetReachableIn(target, spawnTrapOnlyDist, activeTrapMask);
+            return isTargetReachableIn(
+              target,
+              spawnTrapOnlyDist,
+              activeTrapMask,
+              activeTrapMask,
+            );
           };
 
           for (const target of bypassTargets) {
@@ -3249,7 +3366,12 @@ export function validateDungeonFloor(
               continue;
             }
             if (
-              !isTargetReachableIn(target, jointTrapEliteDist, activeTrapMask) &&
+              !isTargetReachableIn(
+                target,
+                jointTrapEliteDist,
+                activeTrapMask,
+                jointTrapEliteMask,
+              ) &&
               !blockedByElite.has(target.key) &&
               isReachableWithTrapsOnly(target)
             ) {

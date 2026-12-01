@@ -23,6 +23,10 @@ export interface EliteTrialModalView {
   readonly floor: number;
   readonly kind: EliteTrialKind;
   readonly rewardKind: EliteTrialRewardKind;
+  readonly title?: string;
+  readonly subtitle?: string;
+  readonly tag?: string;
+  readonly rewardBadge?: string;
   readonly floorHostility?: number;
   readonly rewardHeadline?: string;
   readonly rewardDetail?: string;
@@ -101,6 +105,9 @@ const ELITE_TRIAL_REWARD_META: Readonly<Record<EliteTrialRewardKind, EliteTrialR
   },
 };
 
+const DEFAULT_ELITE_TRIAL_SUBTITLE =
+  '古坛试炼阵石犹炽，迎战双精锐强敌即可赢取厚赏，或暂离试炼坛整备后再行启战。';
+
 const SIG_FIELD = '\u001f';
 const SIG_RECORD = '\u001e';
 
@@ -136,18 +143,23 @@ function safeInt(value: number, min = 0): number {
   return Math.max(min, Math.round(value));
 }
 
-function nonEmptyTrimmed(value: unknown): string {
-  return typeof value === 'string' ? value.trim() : '';
+function sanitizeOptionalCopy(value: unknown): string {
+  if (typeof value !== 'string') {
+    return '';
+  }
+  return value.replace(/[\u0000-\u001f\u007f]+/g, ' ').replace(/\s+/g, ' ').trim();
 }
 
 function resolveKindMeta(kind: EliteTrialKind): EliteTrialKindMeta {
-  return Object.prototype.hasOwnProperty.call(ELITE_TRIAL_KIND_META, kind)
+  return typeof kind === 'string' &&
+    Object.prototype.hasOwnProperty.call(ELITE_TRIAL_KIND_META, kind)
     ? ELITE_TRIAL_KIND_META[kind]!
     : ELITE_TRIAL_KIND_META.iron_gauntlet;
 }
 
 function resolveRewardMeta(rewardKind: EliteTrialRewardKind): EliteTrialRewardMeta {
-  return Object.prototype.hasOwnProperty.call(ELITE_TRIAL_REWARD_META, rewardKind)
+  return typeof rewardKind === 'string' &&
+    Object.prototype.hasOwnProperty.call(ELITE_TRIAL_REWARD_META, rewardKind)
     ? ELITE_TRIAL_REWARD_META[rewardKind]!
     : ELITE_TRIAL_REWARD_META.rare_relic;
 }
@@ -155,23 +167,27 @@ function resolveRewardMeta(rewardKind: EliteTrialRewardKind): EliteTrialRewardMe
 function buildTrialSignature(trial: EliteTrialModalView): string {
   const names = Array.isArray(trial.enemyPreviewNames) ? trial.enemyPreviewNames : [];
   const parts: string[] = [
-    String(trial.eliteTrialId ?? ''),
+    sanitizeOptionalCopy(trial.eliteTrialId),
     String(trial.floor),
-    String(trial.kind ?? ''),
-    String(trial.rewardKind ?? ''),
+    sanitizeOptionalCopy(trial.kind),
+    sanitizeOptionalCopy(trial.rewardKind),
+    sanitizeOptionalCopy(trial.title),
+    sanitizeOptionalCopy(trial.subtitle),
+    sanitizeOptionalCopy(trial.tag),
+    sanitizeOptionalCopy(trial.rewardBadge),
     trial.floorHostility !== undefined && Number.isFinite(trial.floorHostility)
       ? String(Math.round(trial.floorHostility))
       : '',
-    nonEmptyTrimmed(trial.rewardHeadline),
-    nonEmptyTrimmed(trial.rewardDetail),
-    nonEmptyTrimmed(trial.modifierHeadline),
-    nonEmptyTrimmed(trial.modifierDetail),
+    sanitizeOptionalCopy(trial.rewardHeadline),
+    sanitizeOptionalCopy(trial.rewardDetail),
+    sanitizeOptionalCopy(trial.modifierHeadline),
+    sanitizeOptionalCopy(trial.modifierDetail),
     String(names.length),
   ];
   for (let i = 0; i < names.length; i += 1) {
-    const name = names[i];
-    if (typeof name === 'string' && name.trim().length > 0) {
-      parts.push(`${SIG_RECORD}${name.trim()}`);
+    const name = sanitizeOptionalCopy(names[i]);
+    if (name.length > 0) {
+      parts.push(`${SIG_RECORD}${name}`);
     }
   }
   return parts.join(SIG_FIELD);
@@ -235,7 +251,7 @@ export function mountEliteTrialModal(
   const subtitleEl = createEl(
     'p',
     'nc-elite-trial-subtitle',
-    '古坛试炼阵石犹炽，迎战双精锐强敌即可赢取厚赏，或暂离试炼坛整备后再行启战。',
+    DEFAULT_ELITE_TRIAL_SUBTITLE,
   );
   const metaEl = createEl('p', 'nc-elite-trial-meta nc-num', '');
 
@@ -460,15 +476,16 @@ export function mountEliteTrialModal(
     btn.type = 'button';
     btn.dataset.choice = 'accept';
 
+    const resolvedTag = sanitizeOptionalCopy(trial.tag) || kindMeta.tag;
     const head = createEl('div', 'nc-elite-trial-option-head');
     head.appendChild(createEl('span', 'nc-elite-trial-option-key nc-num', '[1]'));
-    head.appendChild(createEl('span', 'nc-elite-trial-option-tag', kindMeta.tag));
+    head.appendChild(createEl('span', 'nc-elite-trial-option-tag', resolvedTag));
     btn.appendChild(head);
 
     btn.appendChild(createEl('div', 'nc-elite-trial-option-name', '迎战精锐试炼'));
 
-    const rewardHeadline = nonEmptyTrimmed(trial.rewardHeadline) || rewardMeta.headline;
-    const rewardDetail = nonEmptyTrimmed(trial.rewardDetail) || rewardMeta.detail;
+    const rewardHeadline = sanitizeOptionalCopy(trial.rewardHeadline) || rewardMeta.headline;
+    const rewardDetail = sanitizeOptionalCopy(trial.rewardDetail) || rewardMeta.detail;
 
     const upsideBox = createEl('div', 'nc-elite-trial-upside');
     upsideBox.appendChild(
@@ -482,8 +499,8 @@ export function mountEliteTrialModal(
     upsideBox.appendChild(createEl('p', 'nc-elite-trial-reward-detail', rewardDetail));
     btn.appendChild(upsideBox);
 
-    const modifierHeadline = nonEmptyTrimmed(trial.modifierHeadline) || kindMeta.modifierHeadline;
-    const modifierDetail = nonEmptyTrimmed(trial.modifierDetail) || kindMeta.modifierDetail;
+    const modifierHeadline = sanitizeOptionalCopy(trial.modifierHeadline) || kindMeta.modifierHeadline;
+    const modifierDetail = sanitizeOptionalCopy(trial.modifierDetail) || kindMeta.modifierDetail;
 
     const downsideBox = createEl('div', 'nc-elite-trial-downside');
     downsideBox.appendChild(
@@ -498,8 +515,8 @@ export function mountEliteTrialModal(
 
     const previewNames = Array.isArray(trial.enemyPreviewNames)
       ? trial.enemyPreviewNames
-          .filter((n): n is string => typeof n === 'string' && n.trim().length > 0)
-          .map((n) => n.trim())
+          .map((n) => sanitizeOptionalCopy(n))
+          .filter((n) => n.length > 0)
       : [];
     if (previewNames.length > 0) {
       const enemyStrip = createEl(
@@ -620,8 +637,14 @@ export function mountEliteTrialModal(
         ? ` · 本层敌意 ${safeInt(trial.floorHostility, 0)}`
         : '';
 
-    titleEl.textContent = `第 ${safeFloor} 层 · 精锐试炼坛（${kindMeta.title}）`;
-    metaEl.textContent = `第 ${safeFloor} 层 · 奖赏品阶：${rewardMeta.label} · 试炼法则：${kindMeta.shortRule}${hostilitySuffix}`;
+    const resolvedTitle = sanitizeOptionalCopy(trial.title) || kindMeta.title;
+    const resolvedSubtitle = sanitizeOptionalCopy(trial.subtitle) || DEFAULT_ELITE_TRIAL_SUBTITLE;
+    const resolvedRewardBadge = sanitizeOptionalCopy(trial.rewardBadge) || rewardMeta.label;
+    const resolvedRuleSummary = sanitizeOptionalCopy(trial.modifierHeadline) || kindMeta.shortRule;
+
+    titleEl.textContent = `第 ${safeFloor} 层 · 精锐试炼坛（${resolvedTitle}）`;
+    subtitleEl.textContent = resolvedSubtitle;
+    metaEl.textContent = `第 ${safeFloor} 层 · 奖赏品阶：${resolvedRewardBadge} · 试炼法则：${resolvedRuleSummary}${hostilitySuffix}`;
 
     clearOptionListeners();
     optionsWrap.replaceChildren();
