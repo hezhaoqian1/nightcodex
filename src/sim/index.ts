@@ -269,6 +269,16 @@ export type {
   WuXingRelation,
 } from './types';
 
+export type {
+  ActiveRelicSynergy,
+  RelicSynergyAggregatedBonus,
+  RelicSynergyEvaluation,
+  RelicSynergyTag,
+  RelicSynergyTier,
+  RelicSynergyTierBonus,
+  RelicSynergyTierRule,
+} from './battle/relicSynergy';
+
 const MAX_SAFE_STAT = 1000000;
 const MIN_STAT_BP = -9999;
 const MAX_STAT_BP = 100000;
@@ -686,6 +696,7 @@ const OPT_IN_RUN_MODE_KEYS = [
   'floorThemeMode',
   'dedupeFloorEncounters',
   'battleRewardMode',
+  'relicSynergyMode',
 ] as const;
 
 function stripExplorePendingAndFalseFlags(state: RunState): RunState {
@@ -2284,8 +2295,14 @@ function advancePartyOnDescend(
   events: SimEvent[],
   relics?: readonly RelicInstance[],
   content?: ContentPack,
+  relicSynergyMode?: boolean,
 ): PartyState {
-  const floorHealDeltaBp = computeRelicCombatProfile(relics, party, content).floorHealDeltaBp;
+  const floorHealDeltaBp = computeRelicCombatProfile(
+    relics,
+    party,
+    content,
+    relicSynergyMode,
+  ).floorHealDeltaBp;
   const livingHealBp = Math.max(0, Math.min(7000, DESCEND_HEAL_LIVING_BP + floorHealDeltaBp));
   const reviveHealBp = Math.max(500, Math.min(7500, DESCEND_REVIVE_BP + floorHealDeltaBp));
   const members = party.members.map((member) => {
@@ -3622,6 +3639,7 @@ function enterBattle(
       relics: state.relics,
       events,
       content,
+      ...(state.relicSynergyMode === true ? { relicSynergyMode: true } : {}),
     });
     nextParty = battleStartHooks.party;
     enemies = [...battleStartHooks.enemies];
@@ -3835,12 +3853,14 @@ function enterBattle(
     state.floorHostility,
     content,
     state.relics,
+    state.relicSynergyMode,
   );
   const livingEnemies = enemies.filter((e) => e.hp > 0);
   const postEnterPactBonusBp = computeRelicCombatProfile(
     state.relics,
     nextParty,
     content,
+    state.relicSynergyMode,
   ).pactBonusBp;
   const serializedEnterOnceKeys = serializeTriggeredOnceKeys(enterTriggeredOnceKeys);
   const serializedEnterBrokenUids = serializeBrokenEnemyUids(enterBrokenEnemyUids);
@@ -3999,7 +4019,12 @@ function handleDescend(
   const nextFloor = state.floor + 1;
   const cursor = createRngCursor(state.rngState);
   const difficulty = resolveDifficultyProfile(state.difficultyId, content);
-  const descendRelicProfile = computeRelicCombatProfile(state.relics, state.party, content);
+  const descendRelicProfile = computeRelicCombatProfile(
+    state.relics,
+    state.party,
+    content,
+    state.relicSynergyMode,
+  );
   const useFloorTheme = state.floorThemeMode === true;
   const dedupeEncounters = state.dedupeFloorEncounters === true;
   const prevFloorPairKeys =
@@ -4032,6 +4057,7 @@ function handleDescend(
     descendEvents,
     state.relics,
     content,
+    state.relicSynergyMode,
   );
   descendEvents.push({
     type: 'floor_descended',
@@ -4113,7 +4139,12 @@ export function createRun(seed: number, loadout: Loadout): RunState {
   for (const relicId of startingRelicIds) {
     party = applyRelicPickupMaxHpMod(party, relicId, loadout.content);
   }
-  const startRelicProfile = computeRelicCombatProfile(startingRelics, party, loadout.content);
+  const startRelicProfile = computeRelicCombatProfile(
+    startingRelics,
+    party,
+    loadout.content,
+    loadout.relicSynergyMode,
+  );
 
   const useFloorTheme = loadout.floorThemeMode === true;
   const dedupeEncounters = loadout.dedupeFloorEncounters === true;
@@ -4176,6 +4207,7 @@ export function createRun(seed: number, loadout: Loadout): RunState {
       : {}),
     ...(dedupeEncounters ? { dedupeFloorEncounters: true } : {}),
     ...(loadout.battleRewardMode === true ? { battleRewardMode: true } : {}),
+    ...(loadout.relicSynergyMode === true ? { relicSynergyMode: true } : {}),
     ...(difficulty.id !== DEFAULT_DIFFICULTY_ID ? { difficultyId: difficulty.id } : {}),
     ...(startingRelicIds.length > 0 ? { startingRelicIds } : {}),
   };
@@ -5006,7 +5038,12 @@ export function step(state: RunState, input: Input, content?: ContentPack): RunS
             })
           : members;
       const party = createInitialParty(scaledMembers);
-      const restartRelicProfile = computeRelicCombatProfile(startingRelics, party, content);
+      const restartRelicProfile = computeRelicCombatProfile(
+        startingRelics,
+        party,
+        content,
+        state.relicSynergyMode,
+      );
 
       const useFloorTheme = state.floorThemeMode === true;
       const dedupeEncounters = state.dedupeFloorEncounters === true;
@@ -5062,6 +5099,7 @@ export function step(state: RunState, input: Input, content?: ContentPack): RunS
           : {}),
         ...(dedupeEncounters ? { dedupeFloorEncounters: true } : {}),
         ...(state.battleRewardMode === true ? { battleRewardMode: true } : {}),
+        ...(state.relicSynergyMode === true ? { relicSynergyMode: true } : {}),
         ...(difficulty.id !== DEFAULT_DIFFICULTY_ID ? { difficultyId: difficulty.id } : {}),
         ...(startingRelicIds.length > 0 ? { startingRelicIds } : {}),
       };
