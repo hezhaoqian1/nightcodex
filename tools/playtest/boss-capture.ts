@@ -9,12 +9,37 @@ import { resolveBattleEntranceTimings, waitForAppReady, waitForDomSync } from '.
 import { beginBattleEntry, collectProbeTelemetry, endBattleEntry, getBattleEntryStatus, installPassiveProbe, markGameplayReady, pausePerfRecording, readDomSnapshot, resumePerfRecording, verifyCanvasNonBlank } from './probe';
 import { BattleUiMirror, DIR_TO_KEY, bfsPath, decideExploreAction, getActiveSkillSlots, getWuXingMatchup, resolveSkillDispatchTargetIndex, type BotActionPlan } from './strategy';
 
+type CaptureBossId = 'f3_abyss' | 'f3_kiln';
+interface CaptureBossProfile {
+  readonly id: CaptureBossId;
+  readonly leadSpeciesId: string;
+  readonly party: readonly StarterCreatureSpec[];
+  readonly openerSpeciesId: string;
+  readonly exploreLeadSpeciesId: string;
+  readonly requireSummon: boolean;
+  readonly requireElementShift: boolean;
+  readonly shotPrefix: string;
+}
+const CAPTURE_BOSS_PROFILES: Readonly<Record<CaptureBossId, CaptureBossProfile>> = {
+  f3_abyss: {
+    id: 'f3_abyss', leadSpeciesId: 'corrode_abyss',
+    party: [{ speciesId: 'seal_stele' }, { speciesId: 'corrode_rust' }, { speciesId: 'echo_eave' }],
+    openerSpeciesId: 'seal_stele', exploreLeadSpeciesId: 'corrode_rust',
+    requireSummon: true, requireElementShift: false, shotPrefix: 'boss-f3-abyss',
+  },
+  f3_kiln: {
+    id: 'f3_kiln', leadSpeciesId: 'ember_kiln',
+    party: [{ speciesId: 'echo_eave' }, { speciesId: 'corrode_moss' }, { speciesId: 'seal_jade' }],
+    openerSpeciesId: 'echo_eave', exploreLeadSpeciesId: 'seal_jade',
+    requireSummon: false, requireElementShift: true, shotPrefix: 'boss-f3-kiln',
+  },
+};
 const DEFAULT_PORT = 16792;
-const BOSS_PARTY: readonly StarterCreatureSpec[] = [{ speciesId: 'seal_stele' }, { speciesId: 'corrode_rust' }, { speciesId: 'echo_eave' }];
-interface BossMilestones { sawCharge: boolean; sawInterrupt: boolean; sawUltimate: boolean; sawPhase2: boolean; sawSummon: boolean; sawDefeat: boolean; }
+interface BossMilestones { sawCharge: boolean; sawInterrupt: boolean; sawUltimate: boolean; sawPhase2: boolean; sawSummon: boolean; sawElementShift: boolean; sawDefeat: boolean; }
 
 function parseArgs(argv: readonly string[], repoRoot: string) {
   let port = DEFAULT_PORT, seed: number | null = null, outDir = path.join(repoRoot, 'docs', 'screens');
+  let boss: CaptureBossId = 'f3_abyss';
   let gpu = false, dryRun = false, json = false, help = false;
   for (const arg of argv) {
     if (arg === '--help' || arg === '-h') help = true;
@@ -24,11 +49,16 @@ function parseArgs(argv: readonly string[], repoRoot: string) {
     else if (arg.startsWith('--port=')) port = Number.parseInt(arg.slice(7), 10);
     else if (arg.startsWith('--seed=')) seed = Number.parseInt(arg.slice(7), 10);
     else if (arg.startsWith('--out-dir=')) outDir = path.resolve(arg.slice(10));
+    else if (arg.startsWith('--boss=')) {
+      const b = arg.slice(7);
+      if (b !== 'f3_abyss' && b !== 'f3_kiln') throw new Error(`Unsupported --boss=${b}`);
+      boss = b;
+    }
     else throw new Error(`Unknown CLI argument: ${arg}`);
   }
   if (!Number.isInteger(port) || port < 1024 || port > 65535) throw new Error(`Invalid --port=${String(port)}`);
   if (seed !== null && (!Number.isInteger(seed) || seed < 0)) throw new Error(`Invalid --seed=${String(seed)}`);
-  return { port, seed, outDir, gpu, dryRun, json, help };
+  return { port, seed, boss, outDir, gpu, dryRun, json, help };
 }
 
 function formatEvent(ev: SimEvent): string | null {
@@ -59,6 +89,7 @@ function recordBossEvents(events: readonly SimEvent[], m: BossMilestones): { pha
     else if (ev.type === 'boss_ultimate_unleashed') m.sawUltimate = true;
     else if (ev.type === 'boss_phase_changed' && ev.toPhase === 2) { m.sawPhase2 = true; phase2Now = true; }
     else if (ev.type === 'boss_summoned' && ev.speciesId === 'corrode_silt') m.sawSummon = true;
+    else if (ev.type === 'boss_element_shifted') m.sawElementShift = true;
     else if (ev.type === 'boss_defeated') { m.sawDefeat = true; defeatedNow = true; }
   }
   return { phase2Now, defeatedNow };
@@ -97,6 +128,13 @@ export function decideBossBattleAction(state: RunState, mirror: BattleUiMirror):
     const idx = pickBench();
     const bench = idx >= 0 ? state.party.members[idx] : undefined;
     if (bench !== undefined && bench.hp / Math.max(1, bench.maxHp) >= 0.55) return makeSwitch(idx, 'switch_low_hp');
+  }
+  if (!mirror.lastActionWasSwitch && charging !== null && charging.remainingTurns >= 2 && boss !== undefined && boss.hp > 0 && charging.interruptKinds.includes('counter_element')) {
+    const activeCounters = getWuXingMatchup(active.element, boss.element) === 'advantage';
+    if (!activeCounters) {
+      const benchCounterIdx = state.party.members.findIndex((m, idx) => idx !== state.party.activeIndex && m.hp > 0 && getWuXingMatchup(m.element, boss.element) === 'advantage');
+      if (benchCounterIdx >= 0) return makeSwitch(benchCounterIdx, 'switch_counter_interrupt');
+    }
   }
   if (!mirror.lastActionWasSwitch && battle.bossState?.phase === 2 && charging === null && active.speciesId === 'seal_stele') {
     const rustIdx = state.party.members.findIndex((m) => m.speciesId === 'corrode_rust' && m.hp / Math.max(1, m.maxHp) >= 0.55);
@@ -145,12 +183,13 @@ function nextBfsDir(dungeon: DungeonFloor, x: number, y: number): Direction | nu
   return route !== null && route.length > 0 ? route[0]! : null;
 }
 
-export function prepareFloor3AbyssCheckpoint(explicitSeed: number | null) {
+export function prepareFloor3BossCheckpoint(explicitSeed: number | null, bossId: CaptureBossId = 'f3_abyss') {
+  const prof = CAPTURE_BOSS_PROFILES[bossId];
   const seeds = explicitSeed !== null ? [explicitSeed] : Array.from({ length: 300 }, (_, i) => i + 1);
   let fallback: { readonly seed: number; readonly preBossState: RunState; readonly entryDir: Direction; readonly runSaveJson: string; readonly dryRunTurns: number; readonly dryRunInterrupted: boolean } | null = null;
 
   for (const seed of seeds) {
-    let cur = createRun(seed, { starterParty: BOSS_PARTY, content: CONTENT_PACK, maxFloors: 5, shrineChoiceMode: true, sanctuaryMode: true });
+    let cur = createRun(seed, { starterParty: prof.party, content: CONTENT_PACK, maxFloors: 5, shrineChoiceMode: true, sanctuaryMode: true });
     const mirror = new BattleUiMirror();
     for (let g = 0; g < 420 && cur.floor < 3 && cur.phase !== 'gameover' && cur.phase !== 'victory'; g += 1) {
       const prevF = cur.floor, prevPhase = cur.phase;
@@ -165,10 +204,10 @@ export function prepareFloor3AbyssCheckpoint(explicitSeed: number | null) {
       }
       if (cur.floor > prevF || (prevPhase === 'battle' && cur.phase !== 'battle')) mirror.reset();
     }
-    const bossNode = cur.floor === 3 && cur.phase === 'explore' ? cur.dungeon.encounters.find((e) => e.tier === 'boss' && !e.resolved && e.speciesId === 'corrode_abyss') : undefined;
+    const bossNode = cur.floor === 3 && cur.phase === 'explore' ? cur.dungeon.encounters.find((e) => e.tier === 'boss' && !e.resolved && e.speciesId === prof.leadSpeciesId) : undefined;
     if (bossNode === undefined) continue;
-    const rustIdx = cur.party.members.findIndex((m) => m.speciesId === 'corrode_rust' && m.hp > 0);
-    if (rustIdx >= 0 && cur.party.activeIndex !== rustIdx) cur = step(cur, { type: 'switch_active', memberIndex: rustIdx }, CONTENT_PACK);
+    const exploreLeadIdx = cur.party.members.findIndex((m) => m.speciesId === prof.exploreLeadSpeciesId && m.hp > 0);
+    if (exploreLeadIdx >= 0 && cur.party.activeIndex !== exploreLeadIdx) cur = step(cur, { type: 'switch_active', memberIndex: exploreLeadIdx }, CONTENT_PACK);
 
     let preBoss: RunState | null = null, entryDir: Direction | null = null, sim: RunState | null = null;
     for (let g = 0; g < 180 && cur.phase !== 'gameover'; g += 1) {
@@ -178,11 +217,11 @@ export function prepareFloor3AbyssCheckpoint(explicitSeed: number | null) {
       const dir = liveBoss !== undefined ? nextBfsDir(cur.dungeon, liveBoss.pos.x, liveBoss.pos.y) : null;
       if (dir === null) break;
       const probeNext = step(cur, { type: 'move', dir }, CONTENT_PACK);
-      if (probeNext.phase === 'battle' && probeNext.battle?.bossState?.archetypeId === 'f3_abyss') {
-        const steleIdx = cur.party.members.findIndex((m) => m.speciesId === 'seal_stele' && m.hp > 0);
-        const prepared = steleIdx >= 0 && cur.party.activeIndex !== steleIdx ? step(cur, { type: 'switch_active', memberIndex: steleIdx }, CONTENT_PACK) : cur;
+      if (probeNext.phase === 'battle' && probeNext.battle?.bossState?.archetypeId === prof.id) {
+        const openerIdx = cur.party.members.findIndex((m) => m.speciesId === prof.openerSpeciesId && m.hp > 0);
+        const prepared = openerIdx >= 0 && cur.party.activeIndex !== openerIdx ? step(cur, { type: 'switch_active', memberIndex: openerIdx }, CONTENT_PACK) : cur;
         const entered = step(prepared, { type: 'move', dir }, CONTENT_PACK);
-        if (entered.phase === 'battle' && entered.battle?.bossState?.archetypeId === 'f3_abyss') {
+        if (entered.phase === 'battle' && entered.battle?.bossState?.archetypeId === prof.id) {
           preBoss = prepared; entryDir = dir; sim = entered; break;
         }
       }
@@ -191,10 +230,10 @@ export function prepareFloor3AbyssCheckpoint(explicitSeed: number | null) {
     if (preBoss === null || entryDir === null || sim === null || !preBoss.party.members.every((m) => m.hp > 0)) continue;
 
     const bossMirror = new BattleUiMirror();
-    const m: BossMilestones = { sawCharge: false, sawInterrupt: false, sawUltimate: false, sawPhase2: false, sawSummon: false, sawDefeat: false };
+    const m: BossMilestones = { sawCharge: false, sawInterrupt: false, sawUltimate: false, sawPhase2: false, sawSummon: false, sawElementShift: false, sawDefeat: false };
     let turns = 0;
     while (sim.phase === 'battle' && turns < 30) { turns += 1; sim = step(sim, decideBossBattleAction(sim, bossMirror).simInput, CONTENT_PACK); recordBossEvents(sim.lastEvents, m); }
-    if (!m.sawCharge || !m.sawPhase2 || !m.sawSummon || !m.sawDefeat || sim.phase === 'gameover') continue;
+    if (!m.sawCharge || !m.sawPhase2 || (prof.requireSummon && !m.sawSummon) || (prof.requireElementShift && !m.sawElementShift) || !m.sawDefeat || sim.phase === 'gameover') continue;
 
     const store = new Map<string, string>();
     const mem: StorageLike = { getItem: (k) => store.get(k) ?? null, setItem: (k, v) => { store.set(k, v); }, removeItem: (k) => { store.delete(k); } };
@@ -206,14 +245,17 @@ export function prepareFloor3AbyssCheckpoint(explicitSeed: number | null) {
     if (fallback === null) fallback = cp;
   }
   if (fallback !== null) return fallback;
-  throw new Error(`No deterministic Floor 3 corrode_abyss victory seed found (seed=${String(explicitSeed)})`);
+  throw new Error(`No deterministic Floor 3 ${prof.leadSpeciesId} victory seed found (seed=${String(explicitSeed)})`);
 }
+
+export const prepareFloor3AbyssCheckpoint = (explicitSeed: number | null) => prepareFloor3BossCheckpoint(explicitSeed, 'f3_abyss');
 
 async function main(): Promise<void> {
   const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
   const opts = parseArgs(process.argv.slice(2), repoRoot);
-  if (opts.help) { console.log('Usage: node --import ./tools/balance/ts-loader.mjs tools/playtest/boss-capture.ts [--port=16792] [--seed=<int>] [--out-dir=docs/screens] [--gpu] [--dry-run] [--json]'); return; }
-  const cp = prepareFloor3AbyssCheckpoint(opts.seed);
+  const prof = CAPTURE_BOSS_PROFILES[opts.boss];
+  if (opts.help) { console.log('Usage: node --import ./tools/balance/ts-loader.mjs tools/playtest/boss-capture.ts [--boss=f3_abyss|f3_kiln] [--port=16792] [--seed=<int>] [--out-dir=docs/screens] [--gpu] [--dry-run] [--json]'); return; }
+  const cp = prepareFloor3BossCheckpoint(opts.seed, opts.boss);
   if (opts.dryRun) { console.log(JSON.stringify({ ok: true, dryRun: true, seed: cp.seed, entryDir: cp.entryDir, dryRunTurns: cp.dryRunTurns, dryRunInterrupted: cp.dryRunInterrupted, preBossHash: stateHash(cp.preBossState) }, null, 2)); return; }
 
   let vite: ViteServerHandle | null = null, chrome: ManagedChromeHandle | null = null, page: CdpPage | null = null;
@@ -249,7 +291,7 @@ async function main(): Promise<void> {
     shadow = step(shadow, { type: 'move', dir: cp.entryDir }, CONTENT_PACK);
     const timing = resolveBattleEntranceTimings('normal', true);
     await beginBattleEntry(livePage, timing.expectedTotalMs, timing.exactHudThresholdMs, {
-      floor: shadow.floor, isBoss: true, speciesId: shadow.battle?.enemies[0]?.speciesId ?? 'corrode_abyss', expectedInputUnlockMs: timing.expectedInputUnlockMs,
+      floor: shadow.floor, isBoss: true, speciesId: shadow.battle?.enemies[0]?.speciesId ?? prof.leadSpeciesId, expectedInputUnlockMs: timing.expectedInputUnlockMs,
     });
     await livePage.pressKey(DIR_TO_KEY[cp.entryDir]);
 
@@ -257,7 +299,7 @@ async function main(): Promise<void> {
     let entranceTimedOut = true;
     for (const deadline = Date.now() + 7000; Date.now() < deadline;) {
       const st = await getBattleEntryStatus(livePage);
-      if (shots.entrance === null && st.hudVisible) shots.entrance = await shot('boss-f3-abyss-entrance.png');
+      if (shots.entrance === null && st.hudVisible) shots.entrance = await shot(`${prof.shotPrefix}-entrance.png`);
       if (st.readyForInput) { entranceTimedOut = false; break; }
       await sleep(25);
     }
@@ -268,11 +310,11 @@ async function main(): Promise<void> {
     desyncErrors.push(...(await waitForDomSync(livePage, shadow, { checkCoords: false, checkBindingChance: true, context: 'boss-enter' })).errors);
 
     const mirror = new BattleUiMirror();
-    const milestones: BossMilestones = { sawCharge: false, sawInterrupt: false, sawUltimate: false, sawPhase2: false, sawSummon: false, sawDefeat: false };
+    const milestones: BossMilestones = { sawCharge: false, sawInterrupt: false, sawUltimate: false, sawPhase2: false, sawSummon: false, sawElementShift: false, sawDefeat: false };
     const turns: Array<{ readonly turn: number; readonly action: string; readonly keys: readonly string[]; readonly bossPhase: number; readonly bossHp: number; readonly bossMaxHp: number; readonly bossShield: number; readonly chargeActive: boolean; readonly events: readonly string[] }> = [];
 
     for (let i = 0; i < 30 && shadow.phase === 'battle'; i += 1) {
-      if (shots.charge === null && shadow.battle?.bossState?.charge != null) shots.charge = await shot('boss-f3-abyss-charge.png');
+      if (shots.charge === null && shadow.battle?.bossState?.charge != null) shots.charge = await shot(`${prof.shotPrefix}-charge.png`);
       const turnNum = shadow.battle?.turn ?? i + 1;
       const plan = decideBossBattleAction(shadow, mirror);
       for (const key of plan.keys) { await livePage.pressKey(key); await livePage.waitAnimationFrame(); }
@@ -285,8 +327,8 @@ async function main(): Promise<void> {
         bossHp: b?.hp ?? 0, bossMaxHp: b?.maxHp ?? 0, bossShield: b?.shield ?? 0, chargeActive: shadow.battle?.bossState?.charge != null,
         events: shadow.lastEvents.map(formatEvent).filter((s): s is string => s !== null),
       });
-      if (phase2Now && shots.phase === null) { await sleep(240); shots.phase = await shot('boss-f3-abyss-phase.png'); }
-      if (defeatedNow && shots.defeat === null) { await sleep(300); shots.defeat = await shot('boss-f3-abyss-defeat.png'); }
+      if (phase2Now && shots.phase === null) { await sleep(240); shots.phase = await shot(`${prof.shotPrefix}-phase.png`); }
+      if (defeatedNow && shots.defeat === null) { await sleep(300); shots.defeat = await shot(`${prof.shotPrefix}-defeat.png`); }
       if (shadow.phase === 'battle') {
         desyncErrors.push(...(await waitForDomSync(livePage, shadow, { checkCoords: false, checkBindingChance: true, context: `turn#${turnNum}` })).errors);
         await sleep(220);
@@ -308,17 +350,20 @@ async function main(): Promise<void> {
     });
     const ok = p99Pass && consoleErrors.length === 0 && pageErrors.length === 0 && desyncErrors.length === 0 &&
       canvasNonBlank && !entranceTimedOut && shotsValid &&
-      milestones.sawCharge && milestones.sawInterrupt && milestones.sawPhase2 && milestones.sawSummon && milestones.sawDefeat &&
+      milestones.sawCharge && milestones.sawInterrupt && milestones.sawPhase2 &&
+      (!prof.requireSummon || milestones.sawSummon) &&
+      (!prof.requireElementShift || milestones.sawElementShift) &&
+      milestones.sawDefeat &&
       shots.entrance !== null && shots.charge !== null && shots.phase !== null && shots.defeat !== null;
     const report = {
-      ok, port: opts.port, seed: cp.seed, party: shadow.party.members.map((m) => `${m.speciesId}(${m.hp}/${m.maxHp})`),
+      ok, boss: prof.id, port: opts.port, seed: cp.seed, party: shadow.party.members.map((m) => `${m.speciesId}(${m.hp}/${m.maxHp})`),
       relics: shadow.relics.map((r) => r.id), finalPhase: shadow.phase, finalStateHash: stateHash(shadow),
       canvasNonBlank, entranceTimedOut, shotsValid, milestones, screenshots: shots, framePacing: telemetry.framePacing, p99Pass, consoleErrors, pageErrors, desyncErrors, turns,
     };
 
     if (!opts.json) {
       const fp = report.framePacing;
-      console.log(`=== Nightcodex Floor 3 Boss (f3_abyss) Live Capture [${ok ? 'PASS' : 'FAIL'}] ===`);
+      console.log(`=== Nightcodex Floor 3 Boss (${prof.id}) Live Capture [${ok ? 'PASS' : 'FAIL'}] ===`);
       console.log(`seed=${report.seed} port=${report.port} party=[${report.party.join(', ')}] relics=[${report.relics.join(', ')}]`);
       console.log(`rAF: frames=${fp.totalFrames} median=${fp.medianMs}ms p95=${fp.p95Ms}ms p99=${fp.p99Ms}ms (<=17ms:${String(p99Pass)}) max=${fp.maxFrameMs}ms >20ms=${fp.over20ms} >50ms=${fp.over50ms}`);
       console.log(`errors: console=${consoleErrors.length} page=${pageErrors.length} desync=${desyncErrors.length}`);

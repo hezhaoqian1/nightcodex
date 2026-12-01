@@ -24,6 +24,9 @@ import {
   type ContentPack,
   type CorrodeTidePhase,
   type CorrodeTideTileState,
+  type Element,
+  type EliteTrialKind,
+  type EliteTrialRewardKind,
   type FloorRuleId,
   type FloorThemeRuntimeState,
   type PactConditionDef,
@@ -241,6 +244,7 @@ const VALID_ROOM_KINDS: ReadonlySet<string> = new Set([
   'stairs',
   'vault',
   'altar',
+  'elite',
 ]);
 const VALID_ENCOUNTER_TIERS: ReadonlySet<string> = new Set(['common', 'elite', 'boss']);
 const VALID_AI_STATES: ReadonlySet<string> = new Set(['idle', 'chasing']);
@@ -267,6 +271,7 @@ const VALID_INPUT_TYPES: ReadonlySet<string> = new Set([
   'choose_sanctuary',
   'choose_vault',
   'choose_altar',
+  'choose_elite_trial',
   'descend',
   'restart',
 ]);
@@ -312,6 +317,40 @@ const VALID_ALTAR_RESOLVED_EVENT_KEYS: ReadonlySet<string> = new Set([
   'visionRadius',
   'revealedTraps',
   'revealedNodes',
+]);
+const VALID_ELITE_TRIAL_CHOICES: ReadonlySet<string> = new Set(['accept', 'leave']);
+const VALID_ELITE_TRIAL_KINDS: ReadonlySet<string> = new Set([
+  'iron_gauntlet',
+  'ember_crucible',
+  'echo_duel',
+]);
+const VALID_ELITE_TRIAL_REWARD_KINDS: ReadonlySet<string> = new Set([
+  'rare_relic',
+  'high_bond_sigil',
+]);
+const VALID_ELITE_TRIAL_NODE_KEYS: ReadonlySet<string> = new Set([
+  'id',
+  'pos',
+  'kind',
+  'rewardKind',
+  'resolved',
+]);
+const VALID_ELITE_TRIAL_ENTERED_EVENT_KEYS: ReadonlySet<string> = new Set([
+  'type',
+  'eliteTrialId',
+  'kind',
+  'rewardKind',
+  'pos',
+]);
+const VALID_ELITE_TRIAL_RESOLVED_EVENT_KEYS: ReadonlySet<string> = new Set([
+  'type',
+  'eliteTrialId',
+  'kind',
+  'rewardKind',
+  'choice',
+  'relicId',
+  'healed',
+  'hostilityDelta',
 ]);
 const VALID_TRAP_KINDS: ReadonlySet<string> = new Set([
   'spike_plate',
@@ -508,6 +547,7 @@ interface RegisteredBossSaveSpec {
   readonly maxPhases: 2 | 3;
   readonly phaseThresholdsBp: readonly number[];
   readonly maxSummonsByPhase: Readonly<Partial<Record<1 | 2 | 3, number>>>;
+  readonly phaseElements?: Readonly<Partial<Record<1 | 2 | 3, Element>>>;
   readonly phaseCharges: Readonly<Partial<Record<1 | 2 | 3, RegisteredBossPhaseChargeSaveSpec>>>;
 }
 
@@ -550,6 +590,46 @@ const REGISTERED_BOSS_SAVE_SPECS: Readonly<Partial<Record<BossArchetypeId, Regis
         },
       },
     },
+    f3_kiln: {
+      floor: 3,
+      leadSpeciesIds: ['ember_kiln'],
+      maxPhases: 2,
+      phaseThresholdsBp: [5000],
+      maxSummonsByPhase: { 1: 0, 2: 0 },
+      phaseElements: { 1: 'earth', 2: 'fire' },
+      phaseCharges: {
+        1: {
+          ultimateId: 'kiln_inferno',
+          element: 'earth',
+          targetRow: 'all',
+          basePower: 38,
+          pierceShield: true,
+          chargeTurns: 2,
+          interruptKinds: ['counter_element', 'min_weakness', 'charge_lock'],
+          interruptMinWeakness: 2,
+          backlashDamageBp: 800,
+          backlashWeakness: 2,
+          backlashVulnerable: 1,
+          applyVulnerable: 2,
+          applySelfEmber: 2,
+        },
+        2: {
+          ultimateId: 'kiln_inferno',
+          element: 'fire',
+          targetRow: 'all',
+          basePower: 42,
+          pierceShield: true,
+          chargeTurns: 2,
+          interruptKinds: ['counter_element', 'min_weakness', 'charge_lock'],
+          interruptMinWeakness: 2,
+          backlashDamageBp: 800,
+          backlashWeakness: 2,
+          backlashVulnerable: 1,
+          applyVulnerable: 2,
+          applySelfEmber: 2,
+        },
+      },
+    },
   };
 const VALID_PACT_BREAKDOWN_KEYS: ReadonlySet<string> = new Set([
   'baseBp',
@@ -583,12 +663,15 @@ const VALID_RUN_STATE_KEYS: ReadonlySet<string> = new Set([
   'pendingVaultId',
   'altarMode',
   'pendingAltarId',
+  'eliteTrialMode',
+  'pendingEliteTrialId',
   'trapMode',
   'floorThemeMode',
   'floorTheme',
   'dedupeFloorEncounters',
   'battleRewardMode',
   'pendingBattleReward',
+  'relicSynergyMode',
   'difficultyId',
   'startingRelicIds',
 ]);
@@ -607,6 +690,7 @@ const VALID_DUNGEON_KEYS: ReadonlySet<string> = new Set([
   'sanctuaries',
   'vaults',
   'altars',
+  'eliteTrials',
   'traps',
   'visionRadius',
   'visible',
@@ -685,6 +769,9 @@ const VALID_BATTLE_KEYS: ReadonlySet<string> = new Set([
   'brokenEnemyUids',
   'enemyAdvantageHitsByUid',
   'bossState',
+  'eliteTrialId',
+  'eliteTrialKind',
+  'eliteTrialRewardKind',
 ]);
 const VALID_ENEMY_INTENT_KEYS: ReadonlySet<string> = new Set([
   'actorUid',
@@ -767,6 +854,8 @@ const VALID_SIM_EVENT_KEYS_BY_TYPE: Readonly<Record<string, ReadonlySet<string>>
   ]),
   altar_entered: VALID_ALTAR_ENTERED_EVENT_KEYS,
   altar_resolved: VALID_ALTAR_RESOLVED_EVENT_KEYS,
+  elite_trial_entered: VALID_ELITE_TRIAL_ENTERED_EVENT_KEYS,
+  elite_trial_resolved: VALID_ELITE_TRIAL_RESOLVED_EVENT_KEYS,
   trap_triggered: VALID_TRAP_TRIGGERED_EVENT_KEYS,
   corrode_tide_surge: VALID_CORRODE_TIDE_SURGE_EVENT_KEYS,
   waited: new Set(['type', 'tick']),
@@ -852,6 +941,9 @@ const MAX_ALTARS = 4;
 const MIN_ALTAR_HP_COST_PCT = 10;
 const MAX_ALTAR_HP_COST_PCT = 40;
 const MAX_ALTAR_VISION_RADIUS_SAVE = 10;
+const MAX_ELITE_TRIALS = 4;
+const ELITE_TRIAL_HIGH_BOND_PACT_BONUS_BP_SAVE = 1500;
+const MAX_ELITE_TRIAL_HOSTILITY_RELIEF_SAVE = 15;
 const MAX_TRAPS = 16;
 const MAX_TRAP_DAMAGE = 20;
 const MAX_TRAP_CHARGE_GAINED = 1;
@@ -1132,6 +1224,7 @@ function isValidCreatureInstance(
   value: unknown,
   allowFallbackStarters = false,
   allowFallbackEncounters = false,
+  allowedElements?: ReadonlySet<string>,
 ): value is ValidatedCreatureShape {
   if (!isPlainRecord(value) || !hasOnlyAllowedKeys(value, VALID_CREATURE_KEYS)) {
     return false;
@@ -1193,11 +1286,14 @@ function isValidCreatureInstance(
     return false;
   }
   const knownSpec = KNOWN_SPECIES_BY_ID.get(speciesId);
-  if (
-    knownSpec !== undefined &&
-    (value['element'] !== knownSpec.element || value['clan'] !== knownSpec.clan)
-  ) {
-    return false;
+  if (knownSpec !== undefined) {
+    const element = value['element'];
+    const elementAllowed =
+      element === knownSpec.element ||
+      (allowedElements !== undefined && allowedElements.has(element));
+    if (!elementAllowed || value['clan'] !== knownSpec.clan) {
+      return false;
+    }
   }
   const seenStatusIds = new Set<string>();
   for (const status of value['statuses']) {
@@ -1430,6 +1526,48 @@ function getRegisteredBossSpecsForFloor(floor: number): readonly RegisteredBossS
   return matched;
 }
 
+function isValidBossElementShiftForSpec(
+  spec: RegisteredBossSaveSpec,
+  ev: Record<string, unknown>,
+): boolean {
+  const phaseElements = spec.phaseElements;
+  if (phaseElements === undefined) {
+    return false;
+  }
+  const toPhase = ev['phase'];
+  if (toPhase !== 2 && toPhase !== 3) {
+    return false;
+  }
+  const fromPhase: 1 | 2 = toPhase === 2 ? 1 : 2;
+  const expectedFrom = phaseElements[fromPhase];
+  const expectedTo = phaseElements[toPhase];
+  return (
+    expectedFrom !== undefined &&
+    expectedTo !== undefined &&
+    expectedFrom !== expectedTo &&
+    ev['fromElement'] === expectedFrom &&
+    ev['toElement'] === expectedTo
+  );
+}
+
+function bossSpecHasUltimateId(spec: RegisteredBossSaveSpec, ultimateId: string): boolean {
+  for (const phaseCharge of Object.values(spec.phaseCharges)) {
+    if (phaseCharge !== undefined && phaseCharge.ultimateId === ultimateId) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function bossSpecCanSummon(spec: RegisteredBossSaveSpec, maxPhase: number): boolean {
+  for (let p = 1; p <= maxPhase && p <= 3; p += 1) {
+    if ((spec.maxSummonsByPhase[p as 1 | 2 | 3] ?? 0) > 0) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function isValidBossBattleStateForSave(
   value: unknown,
   enemyUidSet: ReadonlySet<string>,
@@ -1500,6 +1638,11 @@ function isValidBossBattleStateForSave(
     return false;
   }
 
+  const expectedPhaseElement = spec.phaseElements?.[phase as 1 | 2 | 3];
+  if (expectedPhaseElement !== undefined && bossEnemy.element !== expectedPhaseElement) {
+    return false;
+  }
+
   const maxAllowedSummons = spec.maxSummonsByPhase[phase as 1 | 2 | 3] ?? 0;
   let actualSummonCount = 0;
   for (const enemy of enemies) {
@@ -1518,12 +1661,16 @@ function isValidBossBattleStateForSave(
       ? Math.max(1, Math.floor((safeMaxHp * firstThresholdBp) / 10000))
       : null;
   if (thresholdHp !== null) {
+    if (phase === 1 && archetypeId === 'f3_kiln' && bossPacted === true) {
+      return false;
+    }
     if (phase === 1 && bossEnemy.hp === 0 && bossPacted !== true) {
       return false;
     }
     if (phase === 1 && bossEnemy.hp !== 0 && bossEnemy.hp <= thresholdHp) {
       return false;
     }
+    // Only enforce Phase 2 HP <= thresholdHp for bosses with no self/ally healing (f3_kiln heals via ember_kindle).
     if (archetypeId === 'f3_abyss' && phase === 2 && bossEnemy.hp > thresholdHp) {
       return false;
     }
@@ -1605,9 +1752,13 @@ function clampSaveInt(value: number, min: number, max: number): number {
   return clamped === 0 ? 0 : clamped;
 }
 
+const BOND_SYNERGY_2PC_PACT_BP_SAVE = 700;
+const BOND_SYNERGY_3PC_PACT_BP_SAVE = 1400;
+
 function computeExpectedPactBonusBp(
   relics: readonly { readonly id: string; readonly active: boolean }[],
   activeMember: ValidatedCreatureShape | undefined,
+  relicSynergyMode = false,
 ): number {
   let pactBonusBp = 0;
   if (activeMember !== undefined && activeMember.hp > 0) {
@@ -1618,6 +1769,8 @@ function computeExpectedPactBonusBp(
       }
     }
   }
+  const seenActiveRelicIds = new Set<string>();
+  let bondTagCount = 0;
   for (const relic of relics) {
     if (!relic.active) {
       continue;
@@ -1626,11 +1779,24 @@ function computeExpectedPactBonusBp(
     if (def === undefined) {
       continue;
     }
+    if (!seenActiveRelicIds.has(relic.id)) {
+      seenActiveRelicIds.add(relic.id);
+      if (def.synergyTags.includes('bond')) {
+        bondTagCount += 1;
+      }
+    }
     const triggers = def.downside !== undefined ? [...def.effects, def.downside] : def.effects;
     for (const trig of triggers) {
       if (trig.hook === 'on_pact_calc' && trig.op.op === 'modify_pact_bp') {
         pactBonusBp += clampSaveInt(trig.op.value, -MAX_PACT_BONUS_BP_SAVE, MAX_PACT_BONUS_BP_SAVE);
       }
+    }
+  }
+  if (relicSynergyMode) {
+    if (bondTagCount >= 3) {
+      pactBonusBp += BOND_SYNERGY_3PC_PACT_BP_SAVE;
+    } else if (bondTagCount >= 2) {
+      pactBonusBp += BOND_SYNERGY_2PC_PACT_BP_SAVE;
     }
   }
   return clampSaveInt(pactBonusBp, -MAX_PACT_BONUS_BP_SAVE, MAX_PACT_BONUS_BP_SAVE);
@@ -2048,6 +2214,49 @@ function isValidAltarNode(
     !isSafeInt(hpCostPct) ||
     hpCostPct < MIN_ALTAR_HP_COST_PCT ||
     hpCostPct > MAX_ALTAR_HP_COST_PCT
+  ) {
+    return false;
+  }
+  const typedPos = pos as { readonly x: number; readonly y: number };
+  const tile = tiles[typedPos.y * width + typedPos.x];
+  return tile !== 'wall' && tile !== 'stairs_down';
+}
+
+function isValidEliteTrialNode(
+  value: unknown,
+  width: number,
+  height: number,
+  tiles: readonly unknown[],
+): value is {
+  readonly id: string;
+  readonly pos: { readonly x: number; readonly y: number };
+  readonly kind: EliteTrialKind;
+  readonly rewardKind: EliteTrialRewardKind;
+  readonly resolved: boolean;
+} {
+  if (!isPlainRecord(value)) {
+    return false;
+  }
+  const keys = Object.keys(value);
+  if (
+    keys.length !== VALID_ELITE_TRIAL_NODE_KEYS.size ||
+    !keys.every((k) => VALID_ELITE_TRIAL_NODE_KEYS.has(k))
+  ) {
+    return false;
+  }
+  const pos = value['pos'];
+  const kind = value['kind'];
+  const rewardKind = value['rewardKind'];
+  if (
+    !isValidNonEmptyId(value['id']) ||
+    !isPointInBounds(pos, width, height) ||
+    !isPlainRecord(pos) ||
+    Object.keys(pos).length !== 2 ||
+    typeof kind !== 'string' ||
+    !VALID_ELITE_TRIAL_KINDS.has(kind) ||
+    typeof rewardKind !== 'string' ||
+    !VALID_ELITE_TRIAL_REWARD_KINDS.has(rewardKind) ||
+    typeof value['resolved'] !== 'boolean'
   ) {
     return false;
   }
@@ -2504,6 +2713,7 @@ function deriveExpectedBattleRewardRelicIds(
   encounterId: string,
   source: 'elite' | 'boss',
   heldRelicIds: ReadonlySet<string>,
+  rarePreferred = false,
 ): readonly string[] {
   const rawEntries: { readonly id: string; readonly rarity: RelicDef['rarity'] }[] = [];
   for (const relic of CONTENT_PACK.relics) {
@@ -2533,7 +2743,7 @@ function deriveExpectedBattleRewardRelicIds(
   }
   const targetCount = source === 'boss' ? 3 : 2;
   const buckets: readonly (readonly string[])[] =
-    source === 'boss'
+    source === 'boss' || rarePreferred
       ? [
           uniqueUnowned
             .filter((r) => r.rarity === 'rare' || r.rarity === 'boss')
@@ -2591,6 +2801,12 @@ function isValidPendingBattleReward(
     readonly resolved: boolean;
   }[],
   heldRelicIds: ReadonlySet<string>,
+  eliteTrialMode = false,
+  eliteTrials?: readonly {
+    readonly id: string;
+    readonly rewardKind: EliteTrialRewardKind;
+    readonly resolved: boolean;
+  }[],
 ): value is {
   readonly encounterId: string;
   readonly source: 'elite' | 'boss';
@@ -2618,12 +2834,26 @@ function isValidPendingBattleReward(
   }
   const typedSource = source as 'elite' | 'boss';
   const matchedEnc = encounters.find((e) => e.id === encounterId);
-  if (
-    matchedEnc === undefined ||
-    !matchedEnc.resolved ||
-    matchedEnc.tier !== typedSource ||
-    (typedSource === 'boss' && floor >= maxFloors)
-  ) {
+  let rarePreferred = false;
+  if (matchedEnc !== undefined) {
+    if (
+      !matchedEnc.resolved ||
+      matchedEnc.tier !== typedSource ||
+      (typedSource === 'boss' && floor >= maxFloors)
+    ) {
+      return false;
+    }
+  } else if (eliteTrialMode && typedSource === 'elite' && eliteTrials !== undefined) {
+    const matchedTrial = eliteTrials.find((t) => t.id === encounterId);
+    if (
+      matchedTrial === undefined ||
+      !matchedTrial.resolved ||
+      matchedTrial.rewardKind !== 'rare_relic'
+    ) {
+      return false;
+    }
+    rarePreferred = true;
+  } else {
     return false;
   }
   const maxChoices = typedSource === 'boss' ? 3 : 2;
@@ -2645,6 +2875,7 @@ function isValidPendingBattleReward(
     encounterId,
     typedSource,
     heldRelicIds,
+    rarePreferred,
   );
   if (expected.length !== relicIds.length) {
     return false;
@@ -3141,9 +3372,40 @@ function isValidRunStateShape(
   let validatedBossState: BossBattleState | undefined;
   let validatedBossSpeciesId: string | undefined;
   let validatedBattleEnemyUids: ReadonlySet<string> | undefined;
+  let validatedBattleEliteTrial:
+    | {
+        readonly id: string;
+        readonly kind: EliteTrialKind;
+        readonly rewardKind: EliteTrialRewardKind;
+      }
+    | undefined;
   if (phase === 'battle') {
     const allowFallbackBattleEnemies =
       allowFallbackEncounters && hasFallbackEncounterSpecies && !hasKnownEncounterSpecies;
+    const battleFloor = value['floor'] as number;
+    let leadBossAllowedElements: ReadonlySet<string> | undefined;
+    if (
+      isPlainRecord(battle) &&
+      battle['isBoss'] === true &&
+      isPlainRecord(battle['bossState'])
+    ) {
+      const leadSpec = getRegisteredBossSaveSpec(battle['bossState']['archetypeId']);
+      if (
+        leadSpec !== undefined &&
+        bossSaveSpecMatchesFloor(leadSpec, battleFloor) &&
+        leadSpec.phaseElements !== undefined
+      ) {
+        const elems = new Set<string>();
+        for (const el of Object.values(leadSpec.phaseElements)) {
+          if (el !== undefined) {
+            elems.add(el);
+          }
+        }
+        if (elems.size > 0) {
+          leadBossAllowedElements = elems;
+        }
+      }
+    }
     if (
       !isPlainRecord(battle) ||
       !hasOnlyAllowedKeys(battle, VALID_BATTLE_KEYS) ||
@@ -3152,8 +3414,13 @@ function isValidRunStateShape(
       !Array.isArray(battle['enemies']) ||
       battle['enemies'].length < 1 ||
       battle['enemies'].length > MAX_BATTLE_ENEMIES ||
-      !battle['enemies'].every((enemy) =>
-        isValidCreatureInstance(enemy, false, allowFallbackBattleEnemies),
+      !battle['enemies'].every((enemy, idx) =>
+        isValidCreatureInstance(
+          enemy,
+          false,
+          allowFallbackBattleEnemies,
+          idx === 0 ? leadBossAllowedElements : undefined,
+        ),
       ) ||
       !(battle['enemies'] as readonly { readonly hp: number }[]).some((e) => e.hp > 0) ||
       !Array.isArray(battle['enemyIntents']) ||
@@ -3216,21 +3483,46 @@ function isValidRunStateShape(
         return false;
       }
     }
+    const rawBattleEliteTrialId = battle['eliteTrialId'];
+    const rawBattleEliteTrialKind = battle['eliteTrialKind'];
+    const rawBattleEliteTrialRewardKind = battle['eliteTrialRewardKind'];
     const encList = dungeon['encounters'] as readonly {
       readonly id: string;
       readonly resolved: boolean;
       readonly tier: string;
     }[];
-    const matchedEnc = encList.find((e) => e.id === battle['encounterId']);
-    if (
-      matchedEnc === undefined ||
-      matchedEnc.resolved ||
-      battle['isBoss'] !== (matchedEnc.tier === 'boss')
-    ) {
-      return false;
+    if (rawBattleEliteTrialId !== undefined) {
+      if (
+        value['eliteTrialMode'] !== true ||
+        battle['isBoss'] !== false ||
+        !isValidNonEmptyId(rawBattleEliteTrialId) ||
+        battle['encounterId'] !== rawBattleEliteTrialId ||
+        typeof rawBattleEliteTrialKind !== 'string' ||
+        !VALID_ELITE_TRIAL_KINDS.has(rawBattleEliteTrialKind) ||
+        typeof rawBattleEliteTrialRewardKind !== 'string' ||
+        !VALID_ELITE_TRIAL_REWARD_KINDS.has(rawBattleEliteTrialRewardKind)
+      ) {
+        return false;
+      }
+      validatedBattleEliteTrial = {
+        id: rawBattleEliteTrialId,
+        kind: rawBattleEliteTrialKind as EliteTrialKind,
+        rewardKind: rawBattleEliteTrialRewardKind as EliteTrialRewardKind,
+      };
+    } else {
+      if (rawBattleEliteTrialKind !== undefined || rawBattleEliteTrialRewardKind !== undefined) {
+        return false;
+      }
+      const matchedEnc = encList.find((e) => e.id === battle['encounterId']);
+      if (
+        matchedEnc === undefined ||
+        matchedEnc.resolved ||
+        battle['isBoss'] !== (matchedEnc.tier === 'boss')
+      ) {
+        return false;
+      }
     }
     const rawBossState = battle['bossState'];
-    const battleFloor = value['floor'] as number;
     if (battle['isBoss'] === false) {
       if (rawBossState !== undefined) {
         return false;
@@ -3419,7 +3711,19 @@ function isValidRunStateShape(
       return false;
     }
     const validatedRelics = relics as readonly { readonly id: string; readonly active: boolean }[];
-    const expectedPactBonusBp = computeExpectedPactBonusBp(validatedRelics, activeBattleMember);
+    const eliteTrialPactBonusBp =
+      validatedBattleEliteTrial?.rewardKind === 'high_bond_sigil'
+        ? ELITE_TRIAL_HIGH_BOND_PACT_BONUS_BP_SAVE
+        : 0;
+    const expectedPactBonusBp = clampSaveInt(
+      computeExpectedPactBonusBp(
+        validatedRelics,
+        activeBattleMember,
+        value['relicSynergyMode'] === true,
+      ) + eliteTrialPactBonusBp,
+      -MAX_PACT_BONUS_BP_SAVE,
+      MAX_PACT_BONUS_BP_SAVE,
+    );
     if (pactFactors.breakdown.bonusBp !== undefined) {
       if (pactFactors.breakdown.bonusBp !== expectedPactBonusBp) {
         return false;
@@ -3903,6 +4207,184 @@ function isValidRunStateShape(
     validatedPendingAltar = matchedAltar;
   }
 
+  const eliteTrialMode = value['eliteTrialMode'];
+  if (eliteTrialMode !== undefined && eliteTrialMode !== true) {
+    return false;
+  }
+
+  const eliteTrials = dungeon['eliteTrials'];
+  if (eliteTrialMode === true && eliteTrials === undefined) {
+    return false;
+  }
+  let validEliteTrials:
+    | readonly {
+        readonly id: string;
+        readonly pos: { readonly x: number; readonly y: number };
+        readonly kind: EliteTrialKind;
+        readonly rewardKind: EliteTrialRewardKind;
+        readonly resolved: boolean;
+      }[]
+    | undefined;
+  if (eliteTrials !== undefined) {
+    if (
+      eliteTrialMode !== true ||
+      !Array.isArray(eliteTrials) ||
+      eliteTrials.length > MAX_ELITE_TRIALS
+    ) {
+      return false;
+    }
+    const seenEliteTrialIds = new Set<string>();
+    const seenEliteTrialPos = new Set<number>();
+    const checked: {
+      readonly id: string;
+      readonly pos: { readonly x: number; readonly y: number };
+      readonly kind: EliteTrialKind;
+      readonly rewardKind: EliteTrialRewardKind;
+      readonly resolved: boolean;
+    }[] = [];
+    for (const node of eliteTrials) {
+      if (!isValidEliteTrialNode(node, width, height, tiles)) {
+        return false;
+      }
+      if (seenEliteTrialIds.has(node.id) || seenEncounterIds.has(node.id)) {
+        return false;
+      }
+      const etIdx = node.pos.y * width + node.pos.x;
+      if (seenEliteTrialPos.has(etIdx) || reachable[etIdx] !== 1) {
+        return false;
+      }
+      if (
+        (node.pos.x === stairsPos.x && node.pos.y === stairsPos.y) ||
+        tiles[etIdx] === 'stairs_down'
+      ) {
+        return false;
+      }
+      if (shrines.some((sh) => sh.pos.x === node.pos.x && sh.pos.y === node.pos.y)) {
+        return false;
+      }
+      if (
+        validSanctuaries !== undefined &&
+        validSanctuaries.some((s) => s.pos.x === node.pos.x && s.pos.y === node.pos.y)
+      ) {
+        return false;
+      }
+      if (
+        validVaults !== undefined &&
+        validVaults.some((v) => v.pos.x === node.pos.x && v.pos.y === node.pos.y)
+      ) {
+        return false;
+      }
+      if (
+        validAltars !== undefined &&
+        validAltars.some((a) => a.pos.x === node.pos.x && a.pos.y === node.pos.y)
+      ) {
+        return false;
+      }
+      if (
+        encounters.some(
+          (enc) =>
+            !enc.resolved &&
+            enc.aiState === 'idle' &&
+            ((stats['encountersAvoided'] as number) === 0 || enc.tier === 'boss') &&
+            enc.pos.x === node.pos.x &&
+            enc.pos.y === node.pos.y,
+        )
+      ) {
+        return false;
+      }
+      seenEliteTrialIds.add(node.id);
+      seenEliteTrialPos.add(etIdx);
+      checked.push({
+        id: node.id,
+        pos: node.pos,
+        kind: node.kind,
+        rewardKind: node.rewardKind,
+        resolved: node.resolved,
+      });
+    }
+    validEliteTrials = checked;
+  }
+
+  if (eliteTrialMode !== true) {
+    if (dungeonRooms.some((r) => r.kind === 'elite')) {
+      return false;
+    }
+  } else {
+    const eliteRooms = dungeonRooms.filter((r) => r.kind === 'elite');
+    const spawnRoomsForElite = dungeonRooms.filter((r) => r.kind === 'spawn');
+    const stairsRoomsForElite = dungeonRooms.filter((r) => r.kind === 'stairs');
+    const checkedEliteTrials = validEliteTrials ?? [];
+    for (const eliteRoom of eliteRooms) {
+      if (!checkedEliteTrials.some((t) => isPointInValidatedRoom(t.pos, eliteRoom))) {
+        return false;
+      }
+    }
+    for (const trialNode of checkedEliteTrials) {
+      if (
+        dungeonRooms.length >= 2 &&
+        (spawnRoomsForElite.some((sr) => isPointInValidatedRoom(trialNode.pos, sr)) ||
+          stairsRoomsForElite.some((sr) => isPointInValidatedRoom(trialNode.pos, sr)))
+      ) {
+        return false;
+      }
+      if (!eliteRooms.some((er) => isPointInValidatedRoom(trialNode.pos, er))) {
+        return false;
+      }
+    }
+  }
+
+  const pendingEliteTrialId = value['pendingEliteTrialId'];
+  let validatedPendingEliteTrial:
+    | {
+        readonly id: string;
+        readonly pos: { readonly x: number; readonly y: number };
+        readonly kind: EliteTrialKind;
+        readonly rewardKind: EliteTrialRewardKind;
+        readonly resolved: boolean;
+      }
+    | undefined;
+  if (pendingEliteTrialId !== undefined) {
+    if (
+      eliteTrialMode !== true ||
+      phase !== 'explore' ||
+      (pendingShrineOffer !== undefined && pendingShrineOffer !== null) ||
+      pendingSanctuaryId !== undefined ||
+      pendingVaultId !== undefined ||
+      pendingAltarId !== undefined ||
+      !isValidNonEmptyId(pendingEliteTrialId) ||
+      validEliteTrials === undefined
+    ) {
+      return false;
+    }
+    const matchedTrial = validEliteTrials.find((t) => t.id === pendingEliteTrialId);
+    if (
+      matchedTrial === undefined ||
+      matchedTrial.resolved ||
+      matchedTrial.pos.x !== playerPos.x ||
+      matchedTrial.pos.y !== playerPos.y
+    ) {
+      return false;
+    }
+    validatedPendingEliteTrial = matchedTrial;
+  }
+
+  if (validatedBattleEliteTrial !== undefined) {
+    if (eliteTrialMode !== true || phase !== 'battle' || validEliteTrials === undefined) {
+      return false;
+    }
+    const matchedBattleTrial = validEliteTrials.find((t) => t.id === validatedBattleEliteTrial!.id);
+    if (
+      matchedBattleTrial === undefined ||
+      matchedBattleTrial.resolved ||
+      matchedBattleTrial.kind !== validatedBattleEliteTrial.kind ||
+      matchedBattleTrial.rewardKind !== validatedBattleEliteTrial.rewardKind ||
+      matchedBattleTrial.pos.x !== playerPos.x ||
+      matchedBattleTrial.pos.y !== playerPos.y
+    ) {
+      return false;
+    }
+  }
+
   const trapMode = value['trapMode'];
   if (trapMode !== undefined && trapMode !== true) {
     return false;
@@ -3976,6 +4458,12 @@ function isValidRunStateShape(
       if (
         validAltars !== undefined &&
         validAltars.some((a) => a.pos.x === node.pos.x && a.pos.y === node.pos.y)
+      ) {
+        return false;
+      }
+      if (
+        validEliteTrials !== undefined &&
+        validEliteTrials.some((t) => t.pos.x === node.pos.x && t.pos.y === node.pos.y)
       ) {
         return false;
       }
@@ -4080,6 +4568,18 @@ function isValidRunStateShape(
         return false;
       }
       if (
+        validEliteTrials !== undefined &&
+        validEliteTrials.some((t) => {
+          if (t.resolved) {
+            return false;
+          }
+          const idx = t.pos.y * width + t.pos.x;
+          return reachable[idx] === 1 && trapFreeReachable[idx] !== 1;
+        })
+      ) {
+        return false;
+      }
+      if (
         encounters.some((enc) => {
           if (enc.tier !== 'boss' || enc.resolved) {
             return false;
@@ -4168,6 +4668,11 @@ function isValidRunStateShape(
     return false;
   }
 
+  const relicSynergyMode = value['relicSynergyMode'];
+  if (relicSynergyMode !== undefined && relicSynergyMode !== true) {
+    return false;
+  }
+
   const pendingBattleReward = value['pendingBattleReward'];
   let validatedPendingBattleReward:
     | {
@@ -4185,6 +4690,7 @@ function isValidRunStateShape(
       pendingSanctuaryId !== undefined ||
       pendingVaultId !== undefined ||
       pendingAltarId !== undefined ||
+      pendingEliteTrialId !== undefined ||
       !isValidPendingBattleReward(
         pendingBattleReward,
         value['seed'] as number,
@@ -4192,6 +4698,8 @@ function isValidRunStateShape(
         value['maxFloors'] as number,
         encounters,
         seenRelicIds,
+        eliteTrialMode === true,
+        validEliteTrials,
       )
     ) {
       return false;
@@ -4255,6 +4763,12 @@ function isValidRunStateShape(
       ) {
         return false;
       }
+      if (
+        validEliteTrials !== undefined &&
+        validEliteTrials.some((t) => floodBlockMask[t.pos.y * width + t.pos.x] === 1)
+      ) {
+        return false;
+      }
       let activeTrapCountForTide = 0;
       if (validTraps !== undefined) {
         for (const t of validTraps) {
@@ -4298,6 +4812,15 @@ function isValidRunStateShape(
           validAltars !== undefined &&
           validAltars.some((a) => {
             const idx = a.pos.y * width + a.pos.x;
+            return reachable[idx] === 1 && dryMask[idx] !== 1;
+          })
+        ) {
+          return false;
+        }
+        if (
+          validEliteTrials !== undefined &&
+          validEliteTrials.some((t) => {
+            const idx = t.pos.y * width + t.pos.x;
             return reachable[idx] === 1 && dryMask[idx] !== 1;
           })
         ) {
@@ -4408,6 +4931,7 @@ function isValidRunStateShape(
   }
 
   let altarEventCount = 0;
+  let eliteTrialEventCount = 0;
   let trapTriggeredCount = 0;
   let corrodeTideSurgeCount = 0;
   let battleRewardEventCount = 0;
@@ -4423,12 +4947,28 @@ function isValidRunStateShape(
       }
     }
   }
-  const defeatedBossUidsInEvents = new Set<string>();
+  const defeatedBossByUid = new Map<
+    string,
+    { readonly archetypeId: BossArchetypeId; readonly finalPhase: number }
+  >();
   for (const ev of value['lastEvents'] as readonly Record<string, unknown>[]) {
-    if (ev['type'] === 'boss_defeated' && typeof ev['bossUid'] === 'string') {
-      defeatedBossUidsInEvents.add(ev['bossUid']);
+    if (
+      ev['type'] === 'boss_defeated' &&
+      typeof ev['bossUid'] === 'string' &&
+      typeof ev['archetypeId'] === 'string' &&
+      VALID_BOSS_ARCHETYPE_IDS.has(ev['archetypeId']) &&
+      typeof ev['finalPhase'] === 'number'
+    ) {
+      defeatedBossByUid.set(ev['bossUid'], {
+        archetypeId: ev['archetypeId'] as BossArchetypeId,
+        finalPhase: ev['finalPhase'],
+      });
     }
   }
+  const activeBossSpec =
+    validatedBossState !== undefined
+      ? getRegisteredBossSaveSpec(validatedBossState.archetypeId)
+      : undefined;
   for (const ev of value['lastEvents'] as readonly Record<string, unknown>[]) {
     const evType = ev['type'];
     if (evType === 'boss_defeated') {
@@ -4451,6 +4991,7 @@ function isValidRunStateShape(
         (ev['archetypeId'] === 'f3_abyss' &&
           ev['outcome'] === 'slain' &&
           ev['finalPhase'] === 1) ||
+        (ev['archetypeId'] === 'f3_kiln' && ev['finalPhase'] === 1) ||
         dungeon['stairsUnlocked'] !== true ||
         !encounters.some(
           (enc) =>
@@ -4485,14 +5026,22 @@ function isValidRunStateShape(
       evType === 'boss_summoned' ||
       evType === 'boss_element_shifted'
     ) {
-      if (floorBossSpecs.length === 0 || evType === 'boss_element_shifted') {
+      if (floorBossSpecs.length === 0) {
         return false;
       }
       const evBossUid = ev['bossUid'];
+      let pinnedBossSpec: RegisteredBossSaveSpec | undefined;
+      let pinnedMaxPhase: number | undefined;
       if (phase === 'battle') {
-        if (validatedBossState === undefined || evBossUid !== validatedBossState.bossUid) {
+        if (
+          validatedBossState === undefined ||
+          activeBossSpec === undefined ||
+          evBossUid !== validatedBossState.bossUid
+        ) {
           return false;
         }
+        pinnedBossSpec = activeBossSpec;
+        pinnedMaxPhase = validatedBossState.phase;
         if (evType === 'boss_phase_changed' && ev['archetypeId'] !== validatedBossState.archetypeId) {
           return false;
         }
@@ -4500,12 +5049,38 @@ function isValidRunStateShape(
           evType === 'boss_summoned' &&
           (typeof ev['summonedUid'] !== 'string' ||
             validatedBattleEnemyUids === undefined ||
-            !validatedBattleEnemyUids.has(ev['summonedUid']))
+            !validatedBattleEnemyUids.has(ev['summonedUid']) ||
+            !bossSpecCanSummon(activeBossSpec, validatedBossState.phase))
         ) {
           return false;
         }
       } else if (phase === 'explore' || phase === 'victory') {
-        if (typeof evBossUid !== 'string' || !defeatedBossUidsInEvents.has(evBossUid)) {
+        const defeatedInfo =
+          typeof evBossUid === 'string' ? defeatedBossByUid.get(evBossUid) : undefined;
+        const defeatedSpec =
+          defeatedInfo !== undefined ? getRegisteredBossSaveSpec(defeatedInfo.archetypeId) : undefined;
+        if (defeatedInfo === undefined || defeatedSpec === undefined) {
+          return false;
+        }
+        pinnedBossSpec = defeatedSpec;
+        pinnedMaxPhase = defeatedInfo.finalPhase;
+        if (evType === 'boss_phase_changed' && ev['archetypeId'] !== defeatedInfo.archetypeId) {
+          return false;
+        }
+        if (evType === 'boss_summoned' && !bossSpecCanSummon(defeatedSpec, defeatedInfo.finalPhase)) {
+          return false;
+        }
+      }
+      if (evType === 'boss_element_shifted') {
+        const shiftPhase = ev['phase'] as number;
+        if (pinnedBossSpec !== undefined) {
+          if (
+            (pinnedMaxPhase !== undefined && shiftPhase > pinnedMaxPhase) ||
+            !isValidBossElementShiftForSpec(pinnedBossSpec, ev)
+          ) {
+            return false;
+          }
+        } else if (!floorBossSpecs.some((spec) => isValidBossElementShiftForSpec(spec, ev))) {
           return false;
         }
       }
@@ -4519,7 +5094,10 @@ function isValidRunStateShape(
         (evType === 'boss_charge_started' ||
           evType === 'boss_charge_interrupted' ||
           evType === 'boss_ultimate_unleashed') &&
-        (typeof ev['ultimateId'] !== 'string' || !floorBossUltimateIds.has(ev['ultimateId']))
+        (typeof ev['ultimateId'] !== 'string' ||
+          (pinnedBossSpec !== undefined
+            ? !bossSpecHasUltimateId(pinnedBossSpec, ev['ultimateId'])
+            : !floorBossUltimateIds.has(ev['ultimateId'])))
       ) {
         return false;
       }
@@ -4604,6 +5182,88 @@ function isValidRunStateShape(
             ev['visionRadius'] !== dungeon['visionRadius']
           ) {
             return false;
+          }
+        }
+      }
+    }
+    if (evType === 'elite_trial_entered' || evType === 'elite_trial_resolved') {
+      eliteTrialEventCount += 1;
+      if (eliteTrialEventCount > 1 || eliteTrialMode !== true || validEliteTrials === undefined) {
+        return false;
+      }
+      const evTrialId = ev['eliteTrialId'];
+      const matchedTrial =
+        typeof evTrialId === 'string'
+          ? validEliteTrials.find((t) => t.id === evTrialId)
+          : undefined;
+      if (
+        matchedTrial === undefined ||
+        ev['kind'] !== matchedTrial.kind ||
+        ev['rewardKind'] !== matchedTrial.rewardKind
+      ) {
+        return false;
+      }
+      if (evType === 'elite_trial_entered') {
+        if (
+          phase !== 'explore' ||
+          matchedTrial.resolved ||
+          validatedPendingEliteTrial === undefined ||
+          validatedPendingEliteTrial.id !== matchedTrial.id ||
+          !isPointInBounds(ev['pos'], width, height) ||
+          (ev['pos'] as { readonly x: number; readonly y: number }).x !== matchedTrial.pos.x ||
+          (ev['pos'] as { readonly x: number; readonly y: number }).y !== matchedTrial.pos.y ||
+          playerPos.x !== matchedTrial.pos.x ||
+          playerPos.y !== matchedTrial.pos.y
+        ) {
+          return false;
+        }
+      } else {
+        if (phase !== 'explore' || validatedPendingEliteTrial !== undefined) {
+          return false;
+        }
+        const evChoice = ev['choice'];
+        if (evChoice === 'leave') {
+          if (
+            matchedTrial.resolved ||
+            playerPos.x !== matchedTrial.pos.x ||
+            playerPos.y !== matchedTrial.pos.y ||
+            ev['relicId'] !== undefined ||
+            ev['healed'] !== undefined ||
+            ev['hostilityDelta'] !== undefined
+          ) {
+            return false;
+          }
+        } else {
+          if (!matchedTrial.resolved || (stats['battlesWon'] as number) < 1) {
+            return false;
+          }
+          if (matchedTrial.rewardKind === 'rare_relic') {
+            if (ev['healed'] !== undefined || ev['hostilityDelta'] !== undefined) {
+              return false;
+            }
+            const evRelicId = ev['relicId'];
+            if (evRelicId !== undefined) {
+              if (
+                battleRewardMode === true ||
+                typeof evRelicId !== 'string' ||
+                !KNOWN_RELIC_IDS.has(evRelicId) ||
+                !seenRelicIds.has(evRelicId)
+              ) {
+                return false;
+              }
+            }
+          } else {
+            const evHealed = ev['healed'];
+            const evHostilityDelta = ev['hostilityDelta'];
+            if (
+              ev['relicId'] !== undefined ||
+              !isBoundedNonNegInt(evHealed, MAX_BOUNDED_UNIT_STAT) ||
+              !isSafeInt(evHostilityDelta) ||
+              evHostilityDelta < -MAX_ELITE_TRIAL_HOSTILITY_RELIEF_SAVE ||
+              evHostilityDelta > 0
+            ) {
+              return false;
+            }
           }
         }
       }
@@ -4723,12 +5383,26 @@ function isValidRunStateShape(
         return false;
       }
       const matchedEnc = encounters.find((e) => e.id === evEncounterId);
-      if (
-        matchedEnc === undefined ||
-        !matchedEnc.resolved ||
-        matchedEnc.tier !== evSource ||
-        (evSource === 'boss' && (value['floor'] as number) >= (value['maxFloors'] as number))
-      ) {
+      let isRarePreferredTrialReward = false;
+      if (matchedEnc !== undefined) {
+        if (
+          !matchedEnc.resolved ||
+          matchedEnc.tier !== evSource ||
+          (evSource === 'boss' && (value['floor'] as number) >= (value['maxFloors'] as number))
+        ) {
+          return false;
+        }
+      } else if (eliteTrialMode === true && evSource === 'elite' && validEliteTrials !== undefined) {
+        const matchedTrial = validEliteTrials.find((t) => t.id === evEncounterId);
+        if (
+          matchedTrial === undefined ||
+          !matchedTrial.resolved ||
+          matchedTrial.rewardKind !== 'rare_relic'
+        ) {
+          return false;
+        }
+        isRarePreferredTrialReward = true;
+      } else {
         return false;
       }
       if (evType === 'battle_reward_offered') {
@@ -4764,6 +5438,7 @@ function isValidRunStateShape(
           evEncounterId,
           evSource,
           priorHeldRelicIds,
+          isRarePreferredTrialReward,
         );
         if (!expectedBeforeClaim.includes(evRelicId)) {
           return false;
@@ -5037,6 +5712,61 @@ function isValidSimEvent(value: unknown): boolean {
         isBoundedPositiveInt(visionRadius, MAX_ALTAR_VISION_RADIUS_SAVE) &&
         isBoundedNonNegInt(revealedTraps, MAX_TRAPS) &&
         isBoundedNonNegInt(revealedNodes, MAX_DUNGEON_DIM * MAX_DUNGEON_DIM)
+      );
+    }
+    case 'elite_trial_entered': {
+      const keys = Object.keys(value);
+      const pos = value['pos'];
+      const kind = value['kind'];
+      const rewardKind = value['rewardKind'];
+      return (
+        keys.length === VALID_ELITE_TRIAL_ENTERED_EVENT_KEYS.size &&
+        keys.every((k) => VALID_ELITE_TRIAL_ENTERED_EVENT_KEYS.has(k)) &&
+        isValidNonEmptyId(value['eliteTrialId']) &&
+        typeof kind === 'string' &&
+        VALID_ELITE_TRIAL_KINDS.has(kind) &&
+        typeof rewardKind === 'string' &&
+        VALID_ELITE_TRIAL_REWARD_KINDS.has(rewardKind) &&
+        isValidPoint(pos) &&
+        Object.keys(pos).length === 2
+      );
+    }
+    case 'elite_trial_resolved': {
+      const kind = value['kind'];
+      const rewardKind = value['rewardKind'];
+      const choice = value['choice'];
+      if (
+        !isValidNonEmptyId(value['eliteTrialId']) ||
+        typeof kind !== 'string' ||
+        !VALID_ELITE_TRIAL_KINDS.has(kind) ||
+        typeof rewardKind !== 'string' ||
+        !VALID_ELITE_TRIAL_REWARD_KINDS.has(rewardKind) ||
+        typeof choice !== 'string' ||
+        !VALID_ELITE_TRIAL_CHOICES.has(choice)
+      ) {
+        return false;
+      }
+      const relicId = value['relicId'];
+      const healed = value['healed'];
+      const hostilityDelta = value['hostilityDelta'];
+      if (choice === 'leave') {
+        return relicId === undefined && healed === undefined && hostilityDelta === undefined;
+      }
+      if (rewardKind === 'rare_relic') {
+        if (healed !== undefined || hostilityDelta !== undefined) {
+          return false;
+        }
+        return (
+          relicId === undefined ||
+          (isValidNonEmptyId(relicId) && KNOWN_RELICS_BY_ID.has(relicId))
+        );
+      }
+      return (
+        relicId === undefined &&
+        isBoundedNonNegInt(healed, MAX_BOUNDED_UNIT_STAT) &&
+        isSafeInt(hostilityDelta) &&
+        hostilityDelta >= -MAX_ELITE_TRIAL_HOSTILITY_RELIEF_SAVE &&
+        hostilityDelta <= 0
       );
     }
     case 'trap_triggered': {
