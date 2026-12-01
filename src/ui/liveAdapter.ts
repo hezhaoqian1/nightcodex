@@ -7145,6 +7145,45 @@ function projectDungeon(state: RunState): DungeonView {
   };
 }
 
+function projectRelics(state: RunState, index: ContentIndex): readonly RelicView[] {
+  if (!Array.isArray(state.relics)) {
+    return [];
+  }
+  const synergyEnabled = state.relicSynergyMode === true;
+  const out: RelicView[] = [];
+  for (let i = 0; i < state.relics.length; i += 1) {
+    const inst = state.relics[i];
+    if (!isRecord(inst) || typeof inst.id !== 'string') continue;
+    const def = index.relicsById.get(inst.id);
+    const chargesNum =
+      typeof inst.charges === 'number' && Number.isFinite(inst.charges) ? inst.charges : 0;
+    const hasMaxCharges =
+      typeof inst.maxCharges === 'number' && Number.isFinite(inst.maxCharges);
+    const synergyTags = synergyEnabled ? extractCanonicalRelicSynergyTags(def) : [];
+    out.push({
+      id: inst.id,
+      name: def?.name ?? inst.id,
+      category: def?.category ?? 'combat',
+      upside: def?.upsideSummary ?? '遗物增益待内容包载入',
+      downside: def?.downsideSummary ?? '无额外代价',
+      charges: hasMaxCharges ? chargesNum : chargesNum > 0 ? chargesNum : null,
+      active: Boolean(inst.active),
+      ...(synergyTags.length > 0 ? { synergyTags } : {}),
+    });
+  }
+  return out;
+}
+
+function clampSynergyInt(value: number, min: number, max: number, fallback = 0): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) {
+    const safeFallback = fallback < min ? min : fallback > max ? max : fallback;
+    return safeFallback === 0 ? 0 : safeFallback;
+  }
+  const floored = Math.floor(value);
+  const clamped = floored < min ? min : floored > max ? max : floored;
+  return clamped === 0 ? 0 : clamped;
+}
+
 const RELIC_SYNERGY_TAG_ORDER: readonly RelicSynergyTag[] = Object.freeze([
   'corrode',
   'ember',
@@ -7239,16 +7278,6 @@ const EMPTY_SYNERGY_EVALUATION_VIEW: RelicSynergyEvaluation = Object.freeze({
   activeTiers: Object.freeze([]),
   bonuses: EMPTY_SYNERGY_BONUSES_VIEW,
 });
-
-function clampSynergyInt(value: number, min: number, max: number, fallback = 0): number {
-  if (typeof value !== 'number' || !Number.isFinite(value)) {
-    const safeFallback = fallback < min ? min : fallback > max ? max : fallback;
-    return safeFallback === 0 ? 0 : safeFallback;
-  }
-  const floored = Math.floor(value);
-  const clamped = floored < min ? min : floored > max ? max : floored;
-  return clamped === 0 ? 0 : clamped;
-}
 
 function isCanonicalRelicSynergyTag(tag: string): tag is RelicSynergyTag {
   return RELIC_SYNERGY_TAG_SET.has(tag);
@@ -7653,35 +7682,6 @@ function buildOfferSynergyPreviews(
   });
 
   return previews;
-}
-
-function projectRelics(state: RunState, index: ContentIndex): readonly RelicView[] {
-  if (!Array.isArray(state.relics)) {
-    return [];
-  }
-  const synergyEnabled = state.relicSynergyMode === true;
-  const out: RelicView[] = [];
-  for (let i = 0; i < state.relics.length; i += 1) {
-    const inst = state.relics[i];
-    if (!isRecord(inst) || typeof inst.id !== 'string') continue;
-    const def = index.relicsById.get(inst.id);
-    const chargesNum =
-      typeof inst.charges === 'number' && Number.isFinite(inst.charges) ? inst.charges : 0;
-    const hasMaxCharges =
-      typeof inst.maxCharges === 'number' && Number.isFinite(inst.maxCharges);
-    const synergyTags = synergyEnabled ? extractCanonicalRelicSynergyTags(def) : [];
-    out.push({
-      id: inst.id,
-      name: def?.name ?? inst.id,
-      category: def?.category ?? 'combat',
-      upside: def?.upsideSummary ?? '遗物增益待内容包载入',
-      downside: def?.downsideSummary ?? '无额外代价',
-      charges: hasMaxCharges ? chargesNum : chargesNum > 0 ? chargesNum : null,
-      active: Boolean(inst.active),
-      ...(synergyTags.length > 0 ? { synergyTags } : {}),
-    });
-  }
-  return out;
 }
 
 function projectOfferRelicOptions(
