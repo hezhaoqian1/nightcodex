@@ -51,6 +51,7 @@ vi.mock('phaser', () => ({
 import { CONTENT_PACK } from '../src/data/content-pack';
 import { findForbiddenTerm } from '../src/data/index';
 import type { BattleEntranceDirector } from '../src/render/battleEntrance';
+import { resolveBossHudLayout } from '../src/render/bossStage';
 import {
   BATTLE_FIXED_ANCHORS,
   BATTLE_STAGE_SLOTS,
@@ -1337,5 +1338,159 @@ describe('R51-Fix-C Task 4: Round-1 & Boss arrive banner positioned in open uppe
     } finally {
       scene.dispose();
     }
+  });
+
+  it('[R51-ReAudit P1-1] keeps Floor-3 bossStage arrive banner centered clear of drawBossHudBar and paired above drawBossEntranceWarning', () => {
+    activeEnv = installFakeEnv('?preview=battle');
+    const rec = createRecordingCanvas();
+    phaserTexturesState.nextCtx = rec.ctx;
+
+    const scene = new ExploreScene({
+      uiContainer: activeEnv.host as unknown as HTMLElement,
+    }) as unknown as {
+      create(): void;
+      dispose(): void;
+      redrawStage(): void;
+      battleEntrance: BattleEntranceDirector;
+      currentVm: UiViewModel;
+    };
+    scene.create();
+    try {
+      const baseSnap = scene.currentVm;
+      scene.currentVm = {
+        ...baseSnap,
+        battle: {
+          ...baseSnap.battle!,
+          bossStage: {
+            archetypeId: 'f3_abyss',
+            bossName: '渊蚀兽',
+            bossTitle: '渊蚀守坛',
+            clan: 'corrode',
+            element: 'water',
+            hp: 180,
+            maxHp: 180,
+            shield: 18,
+            phase: 1,
+            maxPhases: 2,
+            phaseTitle: '深渊初潮',
+            phaseThresholdsBp: [5000],
+            weakness: 0,
+            enrageStacks: 0,
+            effectiveHostility: 24,
+            charge: null,
+            intentSummary: null,
+          },
+        },
+      };
+
+      scene.battleEntrance.start({
+        isBoss: true,
+        reducedMotion: false,
+        enemyWorldPos: { x: 6, y: 5 },
+        playerWorldPos: { x: 5, y: 5 },
+        enemyName: '渊蚀兽',
+        seed: 42,
+      });
+      scene.battleEntrance.update(1.08);
+      expect(scene.battleEntrance.getSnapshot().phase).toBe('arrive');
+      expect(scene.battleEntrance.getSnapshot().bannerAlpha).toBeGreaterThan(0.5);
+
+      rec.reset();
+      scene.redrawStage();
+      expect(rec.saveDepth()).toBe(0);
+
+      const titleDraw = rec.texts.find((t) => {
+        if (t.op !== 'fillText' || t.text !== '镇守遭遇 · 第 1 回合') return false;
+        const m = /(\d+)px/.exec(t.font);
+        return m !== null && Number(m[1]) >= 22;
+      });
+      expect(titleDraw, 'Expected centered bossStage arrive banner title').toBeDefined();
+
+      const bannerCenterY = titleDraw!.screenY + 13 * titleDraw!.scaleY;
+      const halfH = 42 * titleDraw!.scaleY;
+      const bannerTop = bannerCenterY - halfH;
+      const bannerBottom = bannerCenterY + halfH;
+
+      const bossHud1280 = resolveBossHudLayout(VIEWPORT.width);
+      const bossHudBottomWithCharge = bossHud1280.y + bossHud1280.totalHeightWithCharge;
+      expect(bannerTop).toBeGreaterThan(bossHudBottomWithCharge + 40);
+      expect(bannerBottom).toBeLessThanOrEqual(354);
+      expect(titleDraw!.screenX).toBeCloseTo(VIEWPORT.width * 0.5, 0);
+    } finally {
+      scene.dispose();
+    }
+  });
+
+  it('[R51-ReAudit P2-1] guards malformed non-Set triggeredOnceKeys in computeRelicPreviewBonus without throwing', () => {
+    const baseRelic = CONTENT_PACK.relics[0]!;
+    const syntheticPack = {
+      ...CONTENT_PACK,
+      relics: [
+        ...CONTENT_PACK.relics,
+        {
+          ...baseRelic,
+          id: 'test_once_per_battle_relic',
+          effects: [
+            {
+              hook: 'on_hit' as const,
+              oncePerBattle: true,
+              op: { op: 'add_damage_bp' as const, value: 1500 },
+            },
+          ],
+        },
+      ],
+    };
+    const baseRun = createRun(7, {
+      starterParty: [
+        { speciesId: 'echo_eave' },
+        { speciesId: 'corrode_moss' },
+        { speciesId: 'ember_candle' },
+      ],
+      content: syntheticPack,
+    });
+    const enc = baseRun.dungeon.encounters.find((e) => !e.resolved)!;
+    const adjDirs: readonly { readonly dir: Direction; readonly dx: number; readonly dy: number }[] =
+      [
+        { dir: 'right', dx: -1, dy: 0 },
+        { dir: 'left', dx: 1, dy: 0 },
+        { dir: 'down', dx: 0, dy: -1 },
+        { dir: 'up', dx: 0, dy: 1 },
+      ];
+    let run: RunState | null = null;
+    for (const d of adjDirs) {
+      const px = enc.pos.x + d.dx;
+      const py = enc.pos.y + d.dy;
+      if (px < 0 || py < 0 || px >= baseRun.dungeon.width || py >= baseRun.dungeon.height) continue;
+      if (baseRun.dungeon.tiles[py * baseRun.dungeon.width + px] === 'wall') continue;
+      const cand = step(
+        { ...baseRun, dungeon: { ...baseRun.dungeon, playerPos: { x: px, y: py } } },
+        { type: 'move', dir: d.dir },
+        syntheticPack,
+      );
+      if (cand.phase === 'battle') {
+        run = cand;
+        break;
+      }
+    }
+    expect(run?.phase).toBe('battle');
+
+    const malformed: RunState = {
+      ...run!,
+      relics: [
+        ...run!.relics,
+        {
+          id: 'test_once_per_battle_relic',
+          charges: 0,
+          maxCharges: 0,
+          triggeredCount: 0,
+          active: true,
+        },
+      ],
+      battle: {
+        ...run!.battle!,
+        triggeredOnceKeys: { corrupted: true } as unknown as string[],
+      },
+    };
+    expect(() => projectRunStateToViewModel(malformed, { content: syntheticPack })).not.toThrow();
   });
 });

@@ -6565,7 +6565,7 @@ export class ExploreScene extends Phaser.Scene {
     } else if (vm.phase === 'battle' && vm.battle !== null) {
       this.renderBattleStage(ctx, vm.battle, w, h, false, entSnap.active ? entSnap : null);
       if (entSnap.active) {
-        if (entSnap.phase === 'arrive') {
+        if (entSnap.phase === 'arrive' && vm.battle.bossStage === undefined) {
           const bannerLayout = computeBattleArriveBannerLayout(w, h);
           ctx.save();
           try {

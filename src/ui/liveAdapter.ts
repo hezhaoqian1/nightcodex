@@ -1298,7 +1298,9 @@ function resolvePreviewAttackerMods(
         ? triggeredOnceKeys.length > 0
           ? new Set<string>(triggeredOnceKeys)
           : undefined
-        : (triggeredOnceKeys as ReadonlySet<string>);
+        : triggeredOnceKeys instanceof Set
+          ? triggeredOnceKeys
+          : undefined;
 
   if (Array.isArray(relics) && relics.length > 0) {
     for (const relic of relics) {
