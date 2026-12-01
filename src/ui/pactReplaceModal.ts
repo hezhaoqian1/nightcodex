@@ -190,7 +190,7 @@ export function mountPactReplaceModal(
   const footerHint = createEl(
     'span',
     'nc-pact-replace-hint',
-    '提示：出战存活之兽不可替换；按 [0] 仅入谱不换阵，按数字键立即结契。',
+    '提示：出战存活兽不可换；按 [0] 仅入谱不换阵，按数字键立即结契。',
   );
   const actions = createEl('div', 'nc-pact-replace-actions');
   const codexOnlyBtn = createEl(
