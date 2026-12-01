@@ -263,7 +263,7 @@ describe('R13 P1-1: Encounter-to-Battle Lead Alignment & Floor-5 Boss Assignment
     expect(explicitVm.battle?.foes[1]?.speciesId).toBe('seal_edict');
   });
 
-  it('aligns enemies[0].speciesId === encounter.speciesId (front) and remaining slots to back across ALL CONTENT_PACK.encounters', () => {
+  it('aligns enemies[0] (front) and remaining slots to back across ALL CONTENT_PACK.encounters while preserving authored front/back order on non-boss elites', () => {
     const floorStates = new Map<number, RunState>();
     for (let f = 1; f <= 5; f += 1) {
       floorStates.set(f, reachFloor(42, f, 5));
@@ -273,11 +273,12 @@ describe('R13 P1-1: Encounter-to-Battle Lead Alignment & Floor-5 Boss Assignment
 
     for (let idx = 0; idx < CONTENT_PACK.encounters.length; idx += 1) {
       const entry = CONTENT_PACK.encounters[idx]!;
+      const entrySpeciesId = entry.speciesId.trim();
       const floorState = floorStates.get(entry.floorMin) ?? reachFloor(42, entry.floorMin, Math.max(5, entry.floorMin));
       const anchorPos = floorState.dungeon.encounters[0]?.pos ?? floorState.dungeon.stairsPos;
       const syntheticEncounter: EncounterNode = {
         id: `enc_verify_${idx}`,
-        speciesId: entry.speciesId.trim(),
+        speciesId: entrySpeciesId,
         pos: anchorPos,
         tier: entry.tier,
         aiState: 'idle',
@@ -286,18 +287,38 @@ describe('R13 P1-1: Encounter-to-Battle Lead Alignment & Floor-5 Boss Assignment
       };
       const battleState = stepIntoEncounterNode(floorState, syntheticEncounter);
       const enemies = battleState.battle!.enemies;
-      expect(
-        enemies[0]?.speciesId,
-        `entry #${idx} (F${entry.floorMin} ${entry.tier} ${entry.speciesId}) must spawn lead at enemies[0]`,
-      ).toBe(entry.speciesId.trim());
+      const authoredFrontSlot = entry.enemySlots?.[0];
+      const preservesAuthoredEliteFront =
+        entry.tier === 'elite' &&
+        authoredFrontSlot !== undefined &&
+        authoredFrontSlot.row === 'front' &&
+        authoredFrontSlot.speciesId.trim().length > 0;
+      if (preservesAuthoredEliteFront) {
+        const expectedFrontId = authoredFrontSlot.speciesId.trim();
+        expect(
+          enemies[0]?.speciesId,
+          `entry #${idx} (F${entry.floorMin} ${entry.tier} ${entrySpeciesId}) must preserve authored front ${expectedFrontId} at enemies[0]`,
+        ).toBe(expectedFrontId);
+        if (entrySpeciesId !== expectedFrontId) {
+          expect(
+            enemies.slice(1).some((enemy) => enemy.speciesId === entrySpeciesId && enemy.row === 'back'),
+            `entry #${idx} (F${entry.floorMin} ${entry.tier} ${entrySpeciesId}) secondary co-guardian must remain present in back row`,
+          ).toBe(true);
+        }
+      } else {
+        expect(
+          enemies[0]?.speciesId,
+          `entry #${idx} (F${entry.floorMin} ${entry.tier} ${entrySpeciesId}) must spawn lead at enemies[0]`,
+        ).toBe(entrySpeciesId);
+      }
       expect(
         enemies[0]?.row,
-        `entry #${idx} (${entry.speciesId}) lead enemies[0] must be front row`,
+        `entry #${idx} (${entrySpeciesId}) lead enemies[0] must be front row`,
       ).toBe('front');
       for (let slotIdx = 1; slotIdx < enemies.length; slotIdx += 1) {
         expect(
           enemies[slotIdx]?.row,
-          `entry #${idx} (${entry.speciesId}) partner enemies[${slotIdx}] must be back row`,
+          `entry #${idx} (${entrySpeciesId}) partner enemies[${slotIdx}] must be back row`,
         ).toBe('back');
       }
     }
