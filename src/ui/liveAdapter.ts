@@ -46,6 +46,9 @@ import type {
 } from '../sim/index';
 import type {
   AffixView,
+  AltarKindView,
+  AltarOfferMemberCostPreview,
+  AltarOfferView,
   BattleEventView,
   BattleView,
   BindingTelemetryView,
@@ -55,6 +58,7 @@ import type {
   CodexView,
   DungeonView,
   EnemyIntentView,
+  FloorTelemetryView,
   FloorThemeView,
   FogState,
   MinimapCellView,
@@ -6850,6 +6854,17 @@ function projectDungeon(state: RunState): DungeonView {
     rawDungeon !== null && Array.isArray(rawDungeon.visible) ? rawDungeon.visible : [];
   const explored =
     rawDungeon !== null && Array.isArray(rawDungeon.explored) ? rawDungeon.explored : [];
+  const altars = rawDungeon !== null && Array.isArray(rawDungeon.altars) ? rawDungeon.altars : [];
+  let altarUnspent = 0;
+  for (let i = 0; i < altars.length; i += 1) {
+    const altar = altars[i];
+    if (!isRecord(altar) || altar.used === true || !isRecord(altar.pos)) continue;
+    const altarIdx = toCellIdx(altar.pos.x, altar.pos.y);
+    if (altarIdx >= 0 && (explored[altarIdx] === true || visible[altarIdx] === true)) {
+      markerGrid[altarIdx] = 'altar';
+      altarUnspent += 1;
+    }
+  }
   const encounters =
     rawDungeon !== null && Array.isArray(rawDungeon.encounters) ? rawDungeon.encounters : [];
 
@@ -6909,7 +6924,9 @@ function projectDungeon(state: RunState): DungeonView {
     }
   }
 
-  const floorTelemetry = computeFloorTelemetry(rawDungeon as RunState['dungeon'] | null);
+  const baseFloorTelemetry = computeFloorTelemetry(rawDungeon as RunState['dungeon'] | null);
+  const floorTelemetry: FloorTelemetryView =
+    altarUnspent > 0 ? { ...baseFloorTelemetry, altarUnspent } : baseFloorTelemetry;
   const safeFloor =
     typeof state.floor === 'number' && Number.isFinite(state.floor)
       ? Math.max(1, Math.floor(state.floor))
@@ -7334,6 +7351,249 @@ function projectVaultPrompt(state: RunState, index: ContentIndex): VaultPromptVi
     hasUnownedCommonRelic,
     plunderFallbackTotalHeal,
     skimFallbackHeal,
+  };
+}
+
+function projectAltarOffer(state: RunState, index: ContentIndex): AltarOfferView | null {
+  if (
+    state.phase !== 'explore' ||
+    state.altarMode !== true ||
+    typeof state.pendingAltarId !== 'string'
+  ) {
+    return null;
+  }
+  const altarId = state.pendingAltarId.trim();
+  if (altarId.length === 0) {
+    return null;
+  }
+  const rawDungeon = isRecord(state.dungeon) ? state.dungeon : null;
+  const altars = rawDungeon !== null && Array.isArray(rawDungeon.altars) ? rawDungeon.altars : [];
+  const altar = altars.find((a) => isRecord(a) && a.id === altarId && a.used !== true);
+  if (
+    altar === undefined ||
+    (altar.kind !== 'vitality_pact' &&
+      altar.kind !== 'charge_pact' &&
+      altar.kind !== 'sight_pact')
+  ) {
+    return null;
+  }
+
+  const kind: AltarKindView = altar.kind;
+  const hpCostPct =
+    typeof altar.hpCostPct === 'number' && Number.isFinite(altar.hpCostPct)
+      ? Math.max(10, Math.min(40, Math.floor(altar.hpCostPct)))
+      : 10;
+
+  const members =
+    isRecord(state.party) && Array.isArray(state.party.members) ? state.party.members : [];
+  const memberPreviews: AltarOfferMemberCostPreview[] = [];
+  let totalHpSacrificed = 0;
+  let anyClampedToOneHp = false;
+  let totalVitalityMaxHpGain = 0;
+  let totalVitalityHealGain = 0;
+
+  for (let i = 0; i < members.length; i += 1) {
+    const member = members[i];
+    if (!isRecord(member)) continue;
+    const safeMaxHp = Math.max(1, safeNonNegInt(member.maxHp, 1));
+    const safeHp = safeNonNegInt(member.hp, 0);
+    if (safeHp <= 0) continue;
+
+    const rawLoss = Math.floor((safeMaxHp * hpCostPct) / 100);
+    const desiredLoss = Math.max(1, rawLoss);
+    const hpLoss = safeHp > 1 ? Math.min(safeHp - 1, desiredLoss) : 0;
+    const hpAfter = safeHp - hpLoss;
+    if (hpAfter === 1 && (safeHp === 1 || desiredLoss >= safeHp)) {
+      anyClampedToOneHp = true;
+    }
+    totalHpSacrificed += hpLoss;
+    const speciesId = typeof member.speciesId === 'string' ? member.speciesId : '';
+    const name = speciesId.length > 0 ? resolveNameWithIndex(speciesId, index) : `己方 #${i + 1}`;
+    memberPreviews.push({
+      name,
+      currentHp: safeHp,
+      maxHp: safeMaxHp,
+      hpLoss,
+      hpAfter,
+    });
+
+    if (kind === 'vitality_pact') {
+      const rawBonus = Math.max(4, Math.floor((safeMaxHp * 15) / 100));
+      const nextMaxHp = Math.min(1_000_000, safeMaxHp + rawBonus);
+      const actualMaxHpBonus = Math.max(0, nextMaxHp - safeMaxHp);
+      const healBack = Math.floor(actualMaxHpBonus / 2);
+      const actualHeal = Math.max(0, Math.min(nextMaxHp, hpAfter + healBack) - hpAfter);
+      totalVitalityMaxHpGain += actualMaxHpBonus;
+      totalVitalityHealGain += actualHeal;
+    }
+  }
+
+  const livingCount = memberPreviews.length;
+  let blessingHeadline: string;
+  let blessingDetail: string;
+  let fallbackNote: string | null = null;
+
+  if (kind === 'vitality_pact') {
+    blessingHeadline = '全队气血上限 +15%（保底 +4）· 攻击 +1';
+    blessingDetail =
+      livingCount > 0
+        ? `存活 ${livingCount} 兽永久上限合计 +${totalVitalityMaxHpGain}，即刻回血 +${totalVitalityHealGain}，攻击各 +1（合计 +${livingCount}）。`
+        : '需至少 1 名存活成员方可承接命脉血契。';
+  } else if (kind === 'charge_pact') {
+    const heldRelicIds = new Set<string>();
+    if (Array.isArray(state.relics)) {
+      for (let i = 0; i < state.relics.length; i += 1) {
+        const r = state.relics[i];
+        if (isRecord(r) && typeof r.id === 'string') {
+          heldRelicIds.add(r.id);
+        }
+      }
+    }
+    let hasUnownedRelic = false;
+    for (const relic of index.relicsById.values()) {
+      const trimmed = relic.id.trim();
+      if (
+        trimmed.length === 0 ||
+        trimmed === '__proto__' ||
+        trimmed === 'constructor' ||
+        trimmed === 'prototype' ||
+        heldRelicIds.has(trimmed)
+      ) {
+        continue;
+      }
+      hasUnownedRelic = true;
+      break;
+    }
+    if (hasUnownedRelic) {
+      blessingHeadline = '全队满充能 · 启封 1 件高阶遗物';
+      blessingDetail = '存活成员充能回满，并按稀珍优先直获 1 件未持遗物。';
+    } else {
+      blessingHeadline = '全队满充能 · 全队攻击 +2';
+      blessingDetail =
+        livingCount > 0
+          ? `存活 ${livingCount} 兽充能回满，攻击永久各 +2（合计 +${livingCount * 2}）。`
+          : '存活成员充能回满，攻击永久各 +2。';
+      fallbackNote = '遗物已全拥，改赐全队攻击 +2';
+    }
+  } else {
+    const currentVision =
+      rawDungeon !== null &&
+      typeof rawDungeon.visionRadius === 'number' &&
+      Number.isFinite(rawDungeon.visionRadius)
+        ? Math.max(3, Math.floor(rawDungeon.visionRadius))
+        : 7;
+    const nextVision = currentVision >= 10 ? currentVision : Math.min(10, currentVision + 2);
+
+    let hiddenTrapCount = 0;
+    if (rawDungeon !== null && Array.isArray(rawDungeon.traps)) {
+      for (let i = 0; i < rawDungeon.traps.length; i += 1) {
+        const trap = rawDungeon.traps[i];
+        if (
+          isRecord(trap) &&
+          trap.triggered !== true &&
+          trap.disarmed !== true &&
+          trap.visible === false
+        ) {
+          hiddenTrapCount += 1;
+        }
+      }
+    }
+
+    const width =
+      rawDungeon !== null &&
+      typeof rawDungeon.width === 'number' &&
+      Number.isInteger(rawDungeon.width) &&
+      rawDungeon.width > 0
+        ? rawDungeon.width
+        : 0;
+    const height =
+      rawDungeon !== null &&
+      typeof rawDungeon.height === 'number' &&
+      Number.isInteger(rawDungeon.height) &&
+      rawDungeon.height > 0
+        ? rawDungeon.height
+        : 0;
+    const explored =
+      rawDungeon !== null && Array.isArray(rawDungeon.explored) ? rawDungeon.explored : [];
+    const seenNodeIdx = new Set<number>();
+    let unexploredNodeCount = 0;
+    const countUnexploredNode = (pos: unknown): void => {
+      if (!isRecord(pos) || width <= 0 || height <= 0) return;
+      const x = pos.x;
+      const y = pos.y;
+      if (
+        typeof x !== 'number' ||
+        typeof y !== 'number' ||
+        !Number.isInteger(x) ||
+        !Number.isInteger(y) ||
+        x < 0 ||
+        x >= width ||
+        y < 0 ||
+        y >= height
+      ) {
+        return;
+      }
+      const idx = y * width + x;
+      if (seenNodeIdx.has(idx)) return;
+      seenNodeIdx.add(idx);
+      if (explored[idx] !== true) {
+        unexploredNodeCount += 1;
+      }
+    };
+    if (rawDungeon !== null) {
+      countUnexploredNode(rawDungeon.stairsPos);
+      if (Array.isArray(rawDungeon.shrines)) {
+        for (let i = 0; i < rawDungeon.shrines.length; i += 1) {
+          const s = rawDungeon.shrines[i];
+          if (isRecord(s) && s.claimed !== true) countUnexploredNode(s.pos);
+        }
+      }
+      if (Array.isArray(rawDungeon.sanctuaries)) {
+        for (let i = 0; i < rawDungeon.sanctuaries.length; i += 1) {
+          const s = rawDungeon.sanctuaries[i];
+          if (isRecord(s) && s.used !== true) countUnexploredNode(s.pos);
+        }
+      }
+      if (Array.isArray(rawDungeon.vaults)) {
+        for (let i = 0; i < rawDungeon.vaults.length; i += 1) {
+          const v = rawDungeon.vaults[i];
+          if (isRecord(v) && v.opened !== true) countUnexploredNode(v.pos);
+        }
+      }
+      for (let i = 0; i < altars.length; i += 1) {
+        const a = altars[i];
+        if (isRecord(a) && a.used !== true) countUnexploredNode(a.pos);
+      }
+      if (Array.isArray(rawDungeon.eliteTrials)) {
+        for (let i = 0; i < rawDungeon.eliteTrials.length; i += 1) {
+          const e = rawDungeon.eliteTrials[i];
+          if (isRecord(e) && e.resolved !== true) countUnexploredNode(e.pos);
+        }
+      }
+    }
+
+    blessingHeadline = `本层视野 +2（${currentVision}→${nextVision}）· 全层节点显形`;
+    const detailParts: string[] = [
+      unexploredNodeCount > 0 ? `显形 ${unexploredNodeCount} 处未探节点` : '本层特殊节点已尽数探明',
+    ];
+    if (hiddenTrapCount > 0) {
+      detailParts.push(`识破 ${hiddenTrapCount} 处潜伏机关`);
+    }
+    blessingDetail = `立即刷新视野至 ${nextVision} 格，${detailParts.join('，')}。`;
+  }
+
+  return {
+    altarId,
+    floor: Math.max(1, safeNonNegInt(state.floor, 1)),
+    kind,
+    hpCostPct,
+    livingCount,
+    totalHpSacrificed,
+    anyClampedToOneHp,
+    memberPreviews,
+    blessingHeadline,
+    blessingDetail,
+    fallbackNote,
   };
 }
 
@@ -8061,6 +8321,55 @@ function formatWhisperForEvent(
         : `主战+${safeNonNegInt(ev.healed ?? 0, 0)}血`;
       return `${prefix}慎启偏匣 · ${skimGain}（零敌意）`;
     }
+    case 'altar_entered': {
+      const kindLabel =
+        ev.kind === 'vitality_pact'
+          ? '命脉血契'
+          : ev.kind === 'charge_pact'
+            ? '灵势血契'
+            : ev.kind === 'sight_pact'
+              ? '夜瞳血契'
+              : '血契古坛';
+      const costPct =
+        typeof ev.hpCostPct === 'number' && Number.isFinite(ev.hpCostPct)
+          ? Math.max(10, Math.min(40, Math.floor(ev.hpCostPct)))
+          : 0;
+      const costSuffix = costPct > 0 ? `（献血 ${costPct}%）` : '';
+      return isFinitePoint(ev.pos)
+        ? `${prefix}步入血契古坛(${ev.pos.x},${ev.pos.y}) · ${kindLabel}${costSuffix}`
+        : `${prefix}步入血契古坛 · ${kindLabel}${costSuffix}`;
+    }
+    case 'altar_resolved': {
+      if (ev.effect === 'left' || ev.choice === 'leave') {
+        return `${prefix}暂离血契古坛 · 旁按 [E] 可再启`;
+      }
+      const sac = safeNonNegInt(ev.hpSacrificed, 0);
+      const sacPart = sac > 0 ? `献血 -${sac}` : '1 血保底未损';
+      if (ev.effect === 'vitality_boost') {
+        const maxHpBonus = safeNonNegInt(ev.maxHpBonus ?? 0, 0);
+        const atkBonus = safeNonNegInt(ev.atkBonus ?? 0, 0);
+        return `${prefix}命脉血契已成 · ${sacPart} · 上限 +${maxHpBonus} · 攻 +${atkBonus}`;
+      }
+      if (ev.effect === 'charge_and_relic') {
+        const relicId = typeof ev.relicId === 'string' ? ev.relicId.trim() : '';
+        const relicDef = relicId.length > 0 ? index.relicsById.get(relicId) : undefined;
+        const relicLabel = relicDef?.name ?? (relicId.length > 0 ? relicId : '高阶遗物');
+        return `${prefix}灵势血契已成 · ${sacPart} · 满充能 · 获「${relicLabel}」`;
+      }
+      if (ev.effect === 'charge_and_atk') {
+        const atkBonus = safeNonNegInt(ev.atkBonus ?? 0, 0);
+        return `${prefix}灵势血契已成 · ${sacPart} · 满充能 · 攻 +${atkBonus}`;
+      }
+      const vision = safeNonNegInt(ev.visionRadius ?? 0, 0);
+      const traps = safeNonNegInt(ev.revealedTraps ?? 0, 0);
+      const nodes = safeNonNegInt(ev.revealedNodes ?? 0, 0);
+      const visionPart = vision > 0 ? `视野 ${vision}` : '视野扩明';
+      const revealParts: string[] = [];
+      if (nodes > 0) revealParts.push(`显形 ${nodes} 节点`);
+      if (traps > 0) revealParts.push(`识破 ${traps} 机关`);
+      const revealSuffix = revealParts.length > 0 ? ` · ${revealParts.join(' · ')}` : ' · 全层显形';
+      return `${prefix}夜瞳血契已成 · ${sacPart} · ${visionPart}${revealSuffix}`;
+    }
     case 'trap_triggered': {
       const trapLabel =
         ev.kind === 'spike_plate'
@@ -8172,6 +8481,8 @@ function formatWhisperForEvent(
           return `${prefix}先择火盆 · [1]燃灯/[2]敛息/[0]暂留`;
         case 'vault_choice_pending':
           return `${prefix}先择宝库·[1]夺珍/[2]慎启偏匣/[0]暂离`;
+        case 'altar_choice_pending':
+          return `${prefix}先择血契古坛 · [1]献血立契 / [2]暂离保留`;
         case 'battle_reward_pending':
           return `${prefix}先择战利遗物 · [1]/[2]/[3]取用或[0]跳过`;
         case 'stacks_lost_mid_turn':
@@ -8206,6 +8517,8 @@ const HEADLINE_EVENT_TYPES: ReadonlySet<SimEvent['type']> = new Set([
   'sanctuary_resolved',
   'vault_entered',
   'vault_resolved',
+  'altar_entered',
+  'altar_resolved',
   'trap_triggered',
   'corrode_tide_surge',
   'fled',
@@ -8268,6 +8581,18 @@ function formatLatestWhisper(
     safeVaults.some((v) => isRecord(v) && v.id === state.pendingVaultId && !v.opened) === true
   ) {
     return '◆ 藏器宝库 · [1]夺珍/[2]慎启偏匣/[0]暂离';
+  }
+  const safeAltars =
+    isRecord(state.dungeon) && Array.isArray(state.dungeon.altars) ? state.dungeon.altars : [];
+  const trimmedPendingAltarId =
+    typeof state.pendingAltarId === 'string' ? state.pendingAltarId.trim() : '';
+  if (
+    state.phase === 'explore' &&
+    state.altarMode === true &&
+    trimmedPendingAltarId.length > 0 &&
+    safeAltars.some((a) => isRecord(a) && a.id === trimmedPendingAltarId && a.used !== true) === true
+  ) {
+    return '血契古坛 · [1]献血立契 / [2]暂离保留';
   }
   const lastEvents = Array.isArray(state.lastEvents) ? state.lastEvents : [];
   const tick = typeof state.tick === 'number' && Number.isFinite(state.tick) ? state.tick : 0;
@@ -10478,6 +10803,7 @@ function projectWithIndex(
   const shrineOffer = projectShrineOffer(state, index);
   const sanctuaryPrompt = projectSanctuaryPrompt(state);
   const pendingVault = projectVaultPrompt(state, index);
+  const altarOffer = projectAltarOffer(state, index);
 
   return {
     phase: state.phase,
@@ -10493,6 +10819,7 @@ function projectWithIndex(
     ...(shrineOffer !== null ? { shrineOffer } : {}),
     ...(sanctuaryPrompt !== null ? { sanctuaryPrompt } : {}),
     ...(pendingVault !== null ? { pendingVault } : {}),
+    ...(altarOffer !== null ? { altarOffer } : {}),
   };
 }
 
