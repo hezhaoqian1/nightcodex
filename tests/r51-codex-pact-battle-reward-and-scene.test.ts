@@ -1013,8 +1013,8 @@ describe('R51-A Task 1: Full-Party (3/3) Codex-Only Pact [0] 仅结契入谱（�
     expect(codexBtn!.tagName).toBe('BUTTON');
     expect(codexBtn!.type).toBe('button');
     expect(codexBtn!.classList.contains('nc-btn')).toBe(true);
-    expect(codexBtn!.classList.contains('nc-btn--teal')).toBe(true);
     expect(codexBtn!.classList.contains('nc-pact-replace-codex-btn')).toBe(true);
+    expect(codexBtn!.parentElement?.classList.contains('nc-pact-replace-actions')).toBe(true);
     expect(codexBtn!.textContent).toBe('[0] 仅结契入谱（保留当前三兽）');
     expect(codexBtn!.dataset.slotIndex).toBe('-1');
     expect(codexBtn!.dataset.action).toBe('codex-only');
@@ -1285,6 +1285,10 @@ describe('R51-A Task 2: parseBattleRewardModeQuery, ?battleReward=1 Opt-In & pen
         rollStarterAffixes: true,
         shrineChoiceMode: true,
         sanctuaryMode: true,
+        vaultMode: true,
+        trapMode: true,
+        floorThemeMode: true,
+        dedupeFloorEncounters: true,
       });
       expect(stateHash(defaultScene.runState!)).toBe(stateHash(expectedBaseline));
 
