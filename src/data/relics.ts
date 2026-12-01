@@ -106,13 +106,13 @@ export const RELICS: readonly RelicDef[] = [
     synergyTags: ['dungeon', 'sustain', 'ember', 'low_hp'],
     benefit: {
       type: 'heal_between_floors',
-      value: 0.09,
+      value: 0.08,
     },
     drawback: {
       type: 'bond_rate_bonus',
       value: -0.26,
     },
-    benefitText: '每推进一层全队额外回复 9% 最大气血，允许每层以血换节奏硬拼',
+    benefitText: '每推进一层全队额外回复 8% 最大气血，允许每层以血换节奏硬拼',
     drawbackText: '苦药气味令夜兽抗拒，结契成功率降低 26%，迫使转向纯战推进',
     lore: '石井边捞起的旧木瓢，内壁青苔渗出的清露能迅速止血。',
   },
@@ -527,10 +527,10 @@ export const RELICS: readonly RelicDef[] = [
     },
     drawback: {
       type: 'max_hp_mult',
-      value: 0.91,
+      value: 0.9,
     },
     benefitText: '每场战斗开场为首发夜兽赋予 16 点寒玉护盾，凭借每战再生的厚障无伤换取先手爆发窗口',
-    drawbackText: '寒玉汲精微损根本，全队最大气血上限降低 9%，护盾一破或遇穿盾重击仍须稳控血线',
+    drawbackText: '寒玉汲精微损根本，全队最大气血上限降低 10%，护盾一破或遇穿盾重击仍须稳控血线',
     lore: '祭坛瓦砾中掘出的半阙青白玉璧，触之生寒，能在交锋刹那凝起清冷玉障。',
   },
   {
@@ -614,13 +614,13 @@ export const RELICS: readonly RelicDef[] = [
     synergyTags: ['dungeon', 'sustain', 'detonate', 'corrode', 'seal'],
     benefit: {
       type: 'heal_between_floors',
-      value: 0.14,
+      value: 0.13,
     },
     drawback: {
       type: 'damage_mult',
       value: 0.95,
     },
-    benefitText: '每推进一层全队额外回复 14% 最大气血，大幅增强长线清图与多战磨血的容错',
+    benefitText: '每推进一层全队额外回复 13% 最大气血，大幅增强长线清图与多战磨血的容错',
     drawbackText: '持钵苦行须敛锐锋，全队直接伤害降低 5%（引爆结算不受此减成），迫使改打稳守续航与状态引爆',
     lore: '枯泉旁旧僧遗落的粗胎陶钵，每过一阶皆聚冷露润脉，却容不得半点躁急杀意。',
   },
@@ -879,10 +879,10 @@ export const RELICS: readonly RelicDef[] = [
     },
     drawback: {
       type: 'incoming_damage_mult',
-      value: 1.09,
+      value: 1.1,
     },
     benefitText: '每场战斗开场为首发夜兽赋予 15 点石甲护盾且不折损气血上限与输出，稳吃暗廊遭遇的首轮冲击',
-    drawbackText: '重甲缝隙笨拙难避，全队承受的敌方攻击与回声伤害提高 9%，护盾健在时占尽先机、拖入持久战破盾后便须速切防线止损',
+    drawbackText: '重甲缝隙笨拙难避，全队承受的敌方攻击与回声伤害提高 10%，护盾健在时占尽先机、拖入持久战破盾后便须速切防线止损',
     lore: '荒关石门旁卸下的厚重片甲，虽已斑驳生苔，披挂入廊仍能替首发夜兽硬挡开局杀锋，唯盾碎后极难闪避重击。',
   },
   {
@@ -897,10 +897,10 @@ export const RELICS: readonly RelicDef[] = [
     },
     drawback: {
       type: 'damage_mult',
-      value: 0.84,
+      value: 0.85,
     },
     benefitText: '全队每场战斗开场额外获得 +1 点充能，加快首回合施放耗 1~2 充能的控场、群蚀或清场技节奏（若上战充能归零则本战起手为 1 点）',
-    drawbackText: '敲梆示警敛去骤杀锐气，全队直接伤害降低 16%（引爆结算不受此减成），更宜搭配控场、叠层与引爆流',
+    drawbackText: '敲梆示警敛去骤杀锐气，全队直接伤害降低 15%（引爆结算不受此减成），更宜搭配控场、叠层与引爆流',
     lore: '昔年打更人悬于腰间的老枣木梆子，入室轻叩一声便先聚灵气，却不擅正面蛮力搏杀。',
   },
 
@@ -1058,16 +1058,16 @@ export const RELICS: readonly RelicDef[] = [
     synergyTags: ['dungeon', 'sustain', 'ember', 'low_hp'],
     benefit: {
       type: 'heal_between_floors',
-      value: 0.08,
+      value: 0.07,
     },
     drawback: {
       type: 'max_hp_mult',
-      value: 0.93,
+      value: 0.94,
     },
     benefitText:
-      '每推进一层全队额外回复 8% 最大气血，稳步抚平暗廊连战累积的血线磨损',
+      '每推进一层全队额外回复 7% 最大气血，稳步抚平暗廊连战累积的血线磨损',
     drawbackText:
-      '浅胎粗杯难纳盈气，全队最大气血上限降低 7%，单战爆发容错略降、更宜打长线稳推',
+      '浅胎粗杯难纳盈气，全队最大气血上限降低 6%，单战爆发容错略降、更宜打长线稳推',
     lore: '枯井石栏上遗留的粗陶小杯，每逢晨雾沉降便聚起一汪甘露，虽浅却足以润脉续行。',
   },
   {
@@ -1305,11 +1305,11 @@ export const RELICS: readonly RelicDef[] = [
     },
     drawback: {
       type: 'incoming_damage_mult',
-      value: 1.1,
+      value: 1.07,
     },
     benefitText:
       '全队每场战斗开场额外获得 +1 点充能且保留完整直伤与结契，加快首回合施放耗 1~2 充能的核心技节奏（若上战充能归零则本战起手为 1 点）',
-    drawbackText: '鸣锣露阵疏于戒备，全队承受的敌方攻击与回声伤害提高 10%，须靠先手控场与护盾稳住前两回合',
+    drawbackText: '鸣锣露阵疏于戒备，全队承受的敌方攻击与回声伤害提高 7%，须靠先手控场与护盾稳住前两回合',
     lore: '旧巡夜哨塔遗落的斑驳小铜锣，入室一击便振起全队灵气，却令周遭夜兽群起扑击。',
   },
   {
@@ -1790,14 +1790,14 @@ export const RELICS: readonly RelicDef[] = [
     synergyTags: ['dungeon', 'tank', 'bruiser', 'sustain'],
     benefit: {
       type: 'incoming_damage_mult',
-      value: 0.97,
+      value: 0.96,
     },
     drawback: {
       type: 'evade_cost_delta',
       value: 0.1,
     },
     benefitText:
-      '石囊护身卸去暗锋，全队承受的敌方攻击与回声伤害降低 3% 且保留完整血池、火力与休整，稳步降低暗廊连战战损',
+      '石囊护身卸去暗锋，全队承受的敌方攻击与回声伤害降低 4% 且保留完整血池、火力与休整，稳步降低暗廊连战战损',
     drawbackText:
       '负囊沉重难避强敌，探索视野 -1 且战斗撤退引起的本层敌意增幅提高 100%（升至 20 点敌意），迫使正面硬撼每一房遭遇',
     lore: '荒驿守夜人遗落的粗布压石行囊，背之可缓去袭身暗劲，唯负重行廊难于闪避抽身。',
@@ -1810,14 +1810,14 @@ export const RELICS: readonly RelicDef[] = [
     synergyTags: ['dungeon', 'sustain', 'ember', 'bruiser'],
     benefit: {
       type: 'heal_between_floors',
-      value: 0.09,
+      value: 0.1,
     },
     drawback: {
       type: 'hostility_delta',
       value: 28,
     },
     benefitText:
-      '每推进一层全队额外回复 9% 最大气血且保留完整直伤与血池，稳健增强长线多战续航',
+      '每推进一层全队额外回复 10% 最大气血且保留完整直伤与血池，稳健增强长线多战续航',
     drawbackText:
       '药筒草木浓香惊扰兽性，敌方开场初始敌意提高 28 点，须搭配安抚技或凭充裕续航纯战推进',
     lore: '青竹截节密封的旧药筒，筒内冷露每过一阶皆能润伤止血，清冽药香却令夜兽戒备倍增。',

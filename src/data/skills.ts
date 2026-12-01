@@ -1136,7 +1136,7 @@ export const SKILLS: readonly SkillDef[] = [
       { kind: 'calm_hostility', hostilityDelta: -4 },
     ],
     tags: ['generator', 'backline', 'corrode', 'calm', 'water'],
-    description: '无耗、+1 充能：冷浊满伤喷袭敌后排（无视掩护，无后排顺延前排），打 10 点水伤、挂 3 层「腐蚀」并平息敌阵 4 点敌意。',
+    description: '无耗、+1 充能：冷浊满伤喷袭敌后排（无视掩护，无后排顺延前排），打 10 点水伤、挂 3 层「腐蚀」并平息目标 4 点敌意。',
   },
   {
     id: 'corrode_ambush',

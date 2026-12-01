@@ -471,7 +471,7 @@ export const SPECIES: readonly SpeciesDef[] = [
     rarity: 'rare',
     role: 'bruiser',
     preferredRow: 'front',
-    stats: { hp: 126, atk: 20, def: 11, spd: 8 },
+    stats: { hp: 124, atk: 19, def: 11, spd: 8 },
     startingShield: 12,
     skillIds: ['ember_kindle', 'ember_molten', 'ember_stoke'],
     weaknessNote: '惧火行熔铜（1.35倍）；行动迟缓（速度 8）且褪盾后铜躯护甲平平，依赖慢热蓄薪与熔铜崩炉，最怕火行高伤融甲与先手封能打断。',
