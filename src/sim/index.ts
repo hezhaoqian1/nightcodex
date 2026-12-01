@@ -618,17 +618,6 @@ function omitPendingVaultId(state: RunState): RunState {
   return rest;
 }
 
-function omitFalseDedupeFloorEncounters(state: RunState): RunState {
-  if (
-    !Object.prototype.hasOwnProperty.call(state, 'dedupeFloorEncounters') ||
-    state.dedupeFloorEncounters === true
-  ) {
-    return state;
-  }
-  const { dedupeFloorEncounters: _omitted, ...rest } = state;
-  return rest;
-}
-
 function hasPendingBattleReward(state: RunState): state is RunState & {
   readonly pendingBattleReward: BattleRewardOffer;
 } {
@@ -647,15 +636,38 @@ function omitPendingBattleReward(state: RunState): RunState {
   return rest;
 }
 
-function omitFalseBattleRewardMode(state: RunState): RunState {
-  if (
-    !Object.prototype.hasOwnProperty.call(state, 'battleRewardMode') ||
-    state.battleRewardMode === true
-  ) {
-    return state;
+const OPT_IN_RUN_MODE_KEYS = [
+  'shrineChoiceMode',
+  'sanctuaryMode',
+  'vaultMode',
+  'trapMode',
+  'floorThemeMode',
+  'dedupeFloorEncounters',
+  'battleRewardMode',
+] as const;
+
+function stripExplorePendingAndFalseFlags(state: RunState): RunState {
+  let cleaned = omitPendingBattleReward(
+    omitPendingVaultId(omitPendingSanctuaryId(omitPendingShrineOffer(state))),
+  );
+  let hasFalseFlag = false;
+  for (const key of OPT_IN_RUN_MODE_KEYS) {
+    if (Object.prototype.hasOwnProperty.call(cleaned, key) && cleaned[key] !== true) {
+      hasFalseFlag = true;
+      break;
+    }
   }
-  const { battleRewardMode: _omitted, ...rest } = state;
-  return rest;
+  if (!hasFalseFlag) {
+    return cleaned;
+  }
+  const mutable: Record<string, unknown> = { ...cleaned };
+  for (const key of OPT_IN_RUN_MODE_KEYS) {
+    if (Object.prototype.hasOwnProperty.call(mutable, key) && mutable[key] !== true) {
+      delete mutable[key];
+    }
+  }
+  cleaned = mutable as unknown as RunState;
+  return cleaned;
 }
 
 function battleRewardRarityRank(rarity: Rarity): number {
@@ -1191,20 +1203,31 @@ function collectVaultRelicCandidates(
     return [];
   }
   const heldIds = new Set(relics.map((r) => r.id));
-  const seen = new Set<string>();
-  const allUnowned: { readonly id: string; readonly rarity: Rarity }[] = [];
+  const rawEntries: { readonly id: string; readonly rarity: Rarity }[] = [];
   for (const relic of content.relics) {
     const trimmed = relic.id.trim();
-    if (
-      trimmed.length === 0 ||
-      isUnsafeCodexKey(trimmed) ||
-      heldIds.has(trimmed) ||
-      seen.has(trimmed)
-    ) {
+    if (trimmed.length === 0 || isUnsafeCodexKey(trimmed) || heldIds.has(trimmed)) {
       continue;
     }
-    seen.add(trimmed);
-    allUnowned.push({ id: trimmed, rarity: relic.rarity });
+    rawEntries.push({ id: trimmed, rarity: relic.rarity });
+  }
+  if (rawEntries.length === 0) {
+    return [];
+  }
+  rawEntries.sort((a, b) => {
+    const idCmp = compareCodeUnits(a.id, b.id);
+    if (idCmp !== 0) {
+      return idCmp;
+    }
+    return battleRewardRarityRank(b.rarity) - battleRewardRarityRank(a.rarity);
+  });
+  const allUnowned: { readonly id: string; readonly rarity: Rarity }[] = [];
+  let lastId = '';
+  for (const entry of rawEntries) {
+    if (entry.id !== lastId) {
+      lastId = entry.id;
+      allUnowned.push(entry);
+    }
   }
   if (allUnowned.length === 0) {
     return [];
@@ -1657,6 +1680,7 @@ function collectAvailableShrineRelicIds(
       available.push(trimmed);
     }
   }
+  available.sort(compareCodeUnits);
   return available;
 }
 
@@ -2129,8 +2153,11 @@ function pickWeightedSpeciesId(
   entries: readonly FloorEncounterEntry[],
   cursor?: RngCursor,
 ): string | undefined {
+  const sortedEntries = [...entries].sort((a, b) =>
+    compareCodeUnits(encounterEntryCanonicalKey(a), encounterEntryCanonicalKey(b)),
+  );
   const weighted: string[] = [];
-  for (const entry of entries) {
+  for (const entry of sortedEntries) {
     const speciesId = entry.speciesId.trim();
     if (speciesId.length === 0 || !Number.isFinite(entry.weight) || entry.weight <= 0) {
       continue;
@@ -2186,8 +2213,32 @@ function buildDungeonConfig(
   const bossEntries: FloorEncounterEntry[] = [];
   const eliteEntries: FloorEncounterEntry[] = [];
   const commonEntries: FloorEncounterEntry[] = [];
+  const sortedEncounters = [...content.encounters].sort((a, b) => {
+    const tierCmp = compareCodeUnits(a.tier, b.tier);
+    if (tierCmp !== 0) {
+      return tierCmp;
+    }
+    const fMinCmp = Math.floor(a.floorMin) - Math.floor(b.floorMin);
+    if (fMinCmp !== 0) {
+      return fMinCmp;
+    }
+    const fMaxCmp = Math.floor(a.floorMax) - Math.floor(b.floorMax);
+    if (fMaxCmp !== 0) {
+      return fMaxCmp;
+    }
+    if (a.tier === 'common') {
+      const partnerCmp = compareCodeUnits(
+        a.partnerSpeciesId?.trim() ?? '',
+        b.partnerSpeciesId?.trim() ?? '',
+      );
+      if (partnerCmp !== 0) {
+        return partnerCmp;
+      }
+    }
+    return compareCodeUnits(encounterEntryCanonicalKey(a), encounterEntryCanonicalKey(b));
+  });
 
-  for (const entry of content.encounters) {
+  for (const entry of sortedEncounters) {
     if (floorIndex < entry.floorMin || floorIndex > entry.floorMax) {
       continue;
     }
@@ -2216,7 +2267,17 @@ function buildDungeonConfig(
   let bossSpeciesId: string | undefined;
   if (isBossFloor) {
     const rarityById = new Map<string, Rarity>();
-    for (const sp of content.species) {
+    const sortedSpecies = [...content.species]
+      .map((sp) => ({ id: sp.id.trim(), rarity: sp.rarity }))
+      .filter((sp) => sp.id.length > 0)
+      .sort((a, b) => {
+        const idCmp = compareCodeUnits(a.id, b.id);
+        if (idCmp !== 0) {
+          return idCmp;
+        }
+        return battleRewardRarityRank(b.rarity) - battleRewardRarityRank(a.rarity);
+      });
+    for (const sp of sortedSpecies) {
       if (!rarityById.has(sp.id)) {
         rarityById.set(sp.id, sp.rarity);
       }
@@ -2993,9 +3054,7 @@ function transitionExploreToPartyDefeated(
   nextStepsTaken: number = state.stats.stepsTaken,
 ): RunState {
   return {
-    ...omitPendingBattleReward(
-      omitPendingVaultId(omitPendingSanctuaryId(omitPendingShrineOffer(state))),
-    ),
+    ...stripExplorePendingAndFalseFlags(state),
     tick: nextTick,
     phase: 'gameover',
     dungeon,
@@ -3115,8 +3174,26 @@ function enterBattle(
     to: 'battle',
   });
 
-  // Reset per-battle base shields cleanly before applying battle-start relic & creature-affix hooks.
+  // Promote a living bench creature (or normalize an out-of-bounds activeIndex) BEFORE
+  // applying battle-start relic & affix hooks so `ally_active` / `self` bonuses land on the
+  // actual active lead rather than being silently dropped on a fainted/missing slot.
   let nextParty = state.party;
+  if ((nextParty.members[nextParty.activeIndex]?.hp ?? 0) <= 0) {
+    const replacementIdx = nextParty.members.findIndex((m) => m.hp > 0);
+    if (replacementIdx !== -1 && replacementIdx !== nextParty.activeIndex) {
+      const fromIdx = nextParty.activeIndex;
+      nextParty = {
+        ...nextParty,
+        activeIndex: replacementIdx,
+        members: syncPartyRows(nextParty.members, replacementIdx),
+      };
+      if (Number.isInteger(fromIdx) && fromIdx >= 0 && fromIdx < nextParty.members.length) {
+        events.push({ type: 'active_switched', fromIndex: fromIdx, toIndex: replacementIdx });
+      }
+    }
+  }
+
+  // Reset per-battle base shields cleanly before applying battle-start relic & creature-affix hooks.
   if (content !== undefined) {
     const resetMembers = nextParty.members.map((member) => {
       const speciesDef = content.species.find((s) => s.id === member.speciesId);
@@ -3181,7 +3258,13 @@ function enterBattle(
         }
         const fromIdx = passiveState.activeIndex;
         const syncedMembers = syncPartyRows(passiveState.partyMembers, replacementIdx);
-        events.push({ type: 'active_switched', fromIndex: fromIdx, toIndex: replacementIdx });
+        if (
+          Number.isInteger(fromIdx) &&
+          fromIdx >= 0 &&
+          fromIdx < passiveState.partyMembers.length
+        ) {
+          events.push({ type: 'active_switched', fromIndex: fromIdx, toIndex: replacementIdx });
+        }
         passiveState = {
           ...passiveState,
           partyMembers: syncedMembers,
@@ -3259,14 +3342,16 @@ function enterBattle(
         activeIndex: replacementIdx,
         members: syncPartyRows(nextParty.members, replacementIdx),
       };
-      events.push({ type: 'active_switched', fromIndex: fromIdx, toIndex: replacementIdx });
+      if (Number.isInteger(fromIdx) && fromIdx >= 0 && fromIdx < nextParty.members.length) {
+        events.push({ type: 'active_switched', fromIndex: fromIdx, toIndex: replacementIdx });
+      }
     }
   }
 
   if (!nextParty.members.some((m) => m.hp > 0)) {
     events.push({ type: 'phase_changed', from: 'battle', to: 'gameover' });
     return {
-      ...omitPendingBattleReward(omitPendingVaultId(state)),
+      ...stripExplorePendingAndFalseFlags(state),
       tick: nextTick,
       rngState: cursor.getState(),
       phase: 'gameover',
@@ -3292,7 +3377,7 @@ function enterBattle(
     const recoveredParty = applyPostBattleRecovery(nextParty, events);
     events.push({ type: 'phase_changed', from: 'battle', to: 'explore' });
     const wonState: RunState = {
-      ...omitPendingBattleReward(omitPendingVaultId(state)),
+      ...stripExplorePendingAndFalseFlags(state),
       tick: nextTick,
       rngState: cursor.getState(),
       phase: 'explore',
@@ -3368,7 +3453,7 @@ function enterBattle(
       : baseBattle;
 
   return {
-    ...omitPendingBattleReward(omitPendingVaultId(state)),
+    ...stripExplorePendingAndFalseFlags(state),
     tick: nextTick,
     rngState: cursor.getState(),
     phase: 'battle',
@@ -3472,9 +3557,7 @@ function handleDescend(
   }
   if (state.floor >= state.maxFloors) {
     return {
-      ...omitPendingBattleReward(
-        omitPendingVaultId(omitPendingSanctuaryId(omitPendingShrineOffer(state))),
-      ),
+      ...stripExplorePendingAndFalseFlags(state),
       tick: nextTick,
       phase: 'victory',
       lastEvents: [{ type: 'phase_changed', from: 'explore', to: 'victory' }],
@@ -3524,11 +3607,7 @@ function handleDescend(
   });
 
   return {
-    ...omitFalseBattleRewardMode(
-      omitFalseDedupeFloorEncounters(
-        omitPendingBattleReward(omitPendingVaultId(omitPendingSanctuaryId(state))),
-      ),
-    ),
+    ...stripExplorePendingAndFalseFlags(state),
     tick: nextTick,
     rngState: cursor.getState(),
     floor: nextFloor,
@@ -4090,13 +4169,16 @@ export function step(state: RunState, input: Input, content?: ContentPack): RunS
         activeIndex: idx,
         members: syncPartyRows(state.party.members, idx),
       };
-      const switchEvent: SimEvent = { type: 'active_switched', fromIndex, toIndex: idx };
+      const switchEvents: SimEvent[] =
+        Number.isInteger(fromIndex) && fromIndex >= 0 && fromIndex < state.party.members.length
+          ? [{ type: 'active_switched', fromIndex, toIndex: idx }]
+          : [];
 
       return {
         ...state,
         tick: nextTick,
         party: switchedParty,
-        lastEvents: [switchEvent],
+        lastEvents: switchEvents,
       };
     }
 
@@ -4106,7 +4188,7 @@ export function step(state: RunState, input: Input, content?: ContentPack): RunS
       }
       if (!state.party.members.some((member) => member.hp > 0)) {
         return {
-          ...state,
+          ...stripExplorePendingAndFalseFlags(state),
           tick: nextTick,
           phase: 'gameover',
           battle: null,
@@ -4141,12 +4223,18 @@ export function step(state: RunState, input: Input, content?: ContentPack): RunS
           const fromIndex = nextActiveIndex;
           nextActiveIndex = nextLivingIdx;
           cleanedMembers = syncPartyRows(cleanedMembers, nextActiveIndex);
-          fleeEvents.push({ type: 'active_switched', fromIndex, toIndex: nextActiveIndex });
+          if (
+            Number.isInteger(fromIndex) &&
+            fromIndex >= 0 &&
+            fromIndex < cleanedMembers.length
+          ) {
+            fleeEvents.push({ type: 'active_switched', fromIndex, toIndex: nextActiveIndex });
+          }
         }
       }
       fleeEvents.push({ type: 'phase_changed', from: 'battle', to: 'explore' });
       return {
-        ...state,
+        ...stripExplorePendingAndFalseFlags(state),
         tick: nextTick,
         phase: 'explore',
         floorHostility: state.floorHostility + fleeHostilityDelta,

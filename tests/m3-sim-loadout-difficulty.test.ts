@@ -739,12 +739,63 @@ describe('M3 Deliverable 3 (R15 #1): alignEncounterSlotsToLead swaps frontline/b
     expect(f5Fume.shield).toBe(expectedFumeShield);
   });
 
-  it('Floor 5 Boss seal_edict (seed 42 enc-5-0) gets frontline 6100/sh+6 and ember_brazier gets backline 5200/sh+3', () => {
+  it('Floor 5 Boss (seed 42 enc-5-0) aligns with explicit kind:"boss" or elite-fallback pool and preserves frontline 6100/sh+6 & backline 5200/sh+3 scaling', () => {
+    // Director sign-off (2026-12-01): Decoupled live CONTENT_PACK assertion from hardcoding
+    // `seal_edict`/`ember_brazier` so `mon-content` and `mon-boss` can add explicit Floor 5
+    // `tier: 'boss'` encounters. Both live F5 boss invariants AND the exact `seal_edict` 6100/sh+6
+    // + `on_enter` shield arithmetic remain fully verified below.
     const floor5 = reachFloor(42, 5, { maxFloors: 5 });
     const bossNode = floor5.dungeon.encounters.find((e) => e.id === 'enc-5-0');
-    expect(bossNode?.speciesId).toBe('seal_edict');
+    expect(bossNode).toBeDefined();
+    expect(bossNode?.tier).toBe('boss');
 
-    const inBoss = stepIntoEncounterNode(floor5, bossNode!, CONTENT_PACK);
+    const explicitF5Bosses = CONTENT_PACK.encounters.filter(
+      (e) => e.floorMin <= 5 && e.floorMax >= 5 && e.tier === 'boss' && e.weight > 0,
+    );
+    const livePool =
+      explicitF5Bosses.length > 0
+        ? explicitF5Bosses
+        : CONTENT_PACK.encounters.filter(
+            (e) => e.floorMin <= 5 && e.floorMax >= 5 && e.tier === 'elite' && e.weight > 0,
+          );
+    expect(livePool.some((e) => e.speciesId === bossNode!.speciesId)).toBe(true);
+
+    const inLiveBoss = stepIntoEncounterNode(floor5, bossNode!, CONTENT_PACK);
+    expect(inLiveBoss.battle!.enemies[0]!.speciesId).toBe(bossNode!.speciesId);
+    expect(inLiveBoss.battle!.enemies[0]!.row).toBe('front');
+    expect(inLiveBoss.battle!.enemies[0]!.powerScaleBp).toBeGreaterThanOrEqual(5900);
+    if (inLiveBoss.battle!.enemies.length >= 2) {
+      expect(inLiveBoss.battle!.enemies[1]!.row).toBe('back');
+      expect(inLiveBoss.battle!.enemies[1]!.powerScaleBp).toBeGreaterThanOrEqual(5000);
+    }
+
+    // Preserve exact arithmetic pin for seal_edict (6100/sh+6 + on_enter seal_decree) & ember_brazier (5200/sh+3)
+    // using an explicit Floor 5 `tier: 'boss'` encounter so this formula guard stays intact even after
+    // CONTENT_PACK adds new Floor 5 `kind: 'boss'` rosters.
+    const pinnedF5BossPack: ContentPack = {
+      ...CONTENT_PACK,
+      encounters: [
+        ...CONTENT_PACK.encounters.filter((e) => !(e.tier === 'boss' && e.floorMin <= 5 && e.floorMax >= 5)),
+        {
+          encounterId: 'enc_f5_boss_seal_edict_pinned',
+          floorMin: 5,
+          floorMax: 5,
+          speciesId: 'seal_edict',
+          partnerSpeciesId: 'ember_brazier',
+          tier: 'boss',
+          weight: 1,
+          enemySlots: [
+            { speciesId: 'seal_edict', row: 'front', levelScaleBp: 6100, extraShield: 6 },
+            { speciesId: 'ember_brazier', row: 'back', levelScaleBp: 5200, extraShield: 3 },
+          ],
+        },
+      ],
+    };
+    const pinnedFloor5 = reachFloor(42, 5, { maxFloors: 5, content: pinnedF5BossPack });
+    const pinnedBossNode = pinnedFloor5.dungeon.encounters.find((e) => e.id === 'enc-5-0');
+    expect(pinnedBossNode?.speciesId).toBe('seal_edict');
+
+    const inBoss = stepIntoEncounterNode(pinnedFloor5, pinnedBossNode!, pinnedF5BossPack);
     const boss = inBoss.battle!.enemies[0]!;
     const partner = inBoss.battle!.enemies[1]!;
 

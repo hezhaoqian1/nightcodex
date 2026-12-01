@@ -1575,8 +1575,10 @@ describe('R45-A Item 3: LiveAdapter Vault Projection & Whisper Formatting', () =
 // =============================================================================
 
 describe('R45-A Item 4: ExploreScene Vault Wiring, ?vault=1, Landmark & Atomic Starter Swap', () => {
-  it('enables vaultMode ONLY when ?vault=1 is present (zero drift for default / ?seed=3) and wires vault modal end-to-end', () => {
-    // 1. Default ?seed=3 keeps vaultMode omitted
+  it('enables vaultMode by default on browser entry, disables on ?legacy=1 / ?vault=0, and wires vault modal end-to-end', () => {
+    // Director sign-off (2026-12-01): Default browser URL enables all 6 mature modes including vaultMode,
+    // while ?legacy=1 and ?vault=0 cleanly omit vaultMode.
+    // 1a. Default ?new=1&seed=3 enables vaultMode
     activeEnv = installFakeEnv({ search: '?new=1&seed=3' });
     const defaultScene = new ExploreScene({
       uiContainer: activeEnv.host as unknown as HTMLElement,
@@ -1587,14 +1589,33 @@ describe('R45-A Item 4: ExploreScene Vault Wiring, ?vault=1, Landmark & Atomic S
     };
     defaultScene.create();
     try {
-      expect('vaultMode' in defaultScene.runState!).toBe(false);
+      expect(defaultScene.runState?.vaultMode).toBe(true);
     } finally {
       defaultScene.dispose();
     }
     activeEnv.restore();
 
-    // 2. Opt-in ?vault=1 enables vaultMode and opens vaultOfferModal upon stepping onto the vault
-    activeEnv = installFakeEnv({ search: '?new=1&seed=20261130&vault=1' });
+    // 1b. ?legacy=1 and ?vault=0 omit vaultMode cleanly
+    for (const offSearch of ['?legacy=1&new=1&seed=3', '?new=1&seed=3&vault=0'] as const) {
+      activeEnv = installFakeEnv({ search: offSearch });
+      const offScene = new ExploreScene({
+        uiContainer: activeEnv.host as unknown as HTMLElement,
+      }) as unknown as {
+        create(): void;
+        dispose(): void;
+        runState: RunState | null;
+      };
+      offScene.create();
+      try {
+        expect('vaultMode' in offScene.runState!).toBe(false);
+      } finally {
+        offScene.dispose();
+      }
+      activeEnv.restore();
+    }
+
+    // 2. Opt-in ?legacy=1&vault=1 enables vaultMode and opens vaultOfferModal upon stepping onto the vault
+    activeEnv = installFakeEnv({ search: '?legacy=1&new=1&seed=20261130&vault=1' });
     const vaultScene = new ExploreScene({
       uiContainer: activeEnv.host as unknown as HTMLElement,
     }) as unknown as {

@@ -898,8 +898,11 @@ describe('R47-B Item 1: LiveAdapter Trap Projection & Canonical trap_triggered W
 // =============================================================================
 
 describe('R47-B Item 2: ExploreScene ?trap=1 Opt-In, Restart, Stage Stripping, SFX & trapBurst', () => {
-  it('enables trapMode ONLY when ?trap=1 is present (zero hash drift on default / ?seed=3) and preserves trapMode across restart', () => {
-    // 1. Default ?new=1&seed=3 keeps trapMode strictly omitted (0 hash drift!)
+  it('enables trapMode by default on browser entry, disables on ?legacy=1 / ?trap=0 (zero hash drift), and preserves trapMode across restart', () => {
+    // Director sign-off (2026-12-01): Browser default URL now enables all 6 mature modes
+    // (shrineChoiceMode, sanctuaryMode, vaultMode, trapMode, floorThemeMode, dedupeFloorEncounters),
+    // while ?legacy=1 restores the zero-drift original baseline (all 6 omitted) and ?trap=0 opts out.
+    // 1a. Default ?new=1&seed=3 enables all 6 mature modes including trapMode
     activeEnv = installFakeEnv({ search: '?new=1&seed=3' });
     const defaultScene = new ExploreScene({
       uiContainer: activeEnv.host as unknown as HTMLElement,
@@ -910,9 +913,9 @@ describe('R47-B Item 2: ExploreScene ?trap=1 Opt-In, Restart, Stage Stripping, S
     };
     defaultScene.create();
     try {
-      expect('trapMode' in defaultScene.runState!).toBe(false);
-      expect('traps' in defaultScene.runState!.dungeon).toBe(false);
-      const expectedBaseline = createRun(3, {
+      expect(defaultScene.runState?.trapMode).toBe(true);
+      expect(Array.isArray(defaultScene.runState?.dungeon.traps)).toBe(true);
+      const expectedDefaultBaseline = createRun(3, {
         starterParty: [
           { speciesId: 'echo_eave' },
           { speciesId: 'corrode_moss' },
@@ -923,10 +926,43 @@ describe('R47-B Item 2: ExploreScene ?trap=1 Opt-In, Restart, Stage Stripping, S
         rollStarterAffixes: true,
         shrineChoiceMode: true,
         sanctuaryMode: true,
+        vaultMode: true,
+        trapMode: true,
+        floorThemeMode: true,
+        dedupeFloorEncounters: true,
       });
-      expect(stateHash(defaultScene.runState!)).toBe(stateHash(expectedBaseline));
+      expect(stateHash(defaultScene.runState!)).toBe(stateHash(expectedDefaultBaseline));
     } finally {
       defaultScene.dispose();
+    }
+    activeEnv.restore();
+
+    // 1b. ?legacy=1&new=1&seed=3 restores zero-drift legacy baseline with trapMode strictly omitted
+    activeEnv = installFakeEnv({ search: '?legacy=1&new=1&seed=3' });
+    const legacyScene = new ExploreScene({
+      uiContainer: activeEnv.host as unknown as HTMLElement,
+    }) as unknown as {
+      create(): void;
+      dispose(): void;
+      runState: RunState | null;
+    };
+    legacyScene.create();
+    try {
+      expect('trapMode' in legacyScene.runState!).toBe(false);
+      expect('traps' in legacyScene.runState!.dungeon).toBe(false);
+      const expectedLegacy = createRun(3, {
+        starterParty: [
+          { speciesId: 'echo_eave' },
+          { speciesId: 'corrode_moss' },
+          { speciesId: 'ember_candle' },
+        ],
+        maxFloors: legacyScene.runState!.maxFloors,
+        content: CONTENT_PACK,
+        rollStarterAffixes: true,
+      });
+      expect(stateHash(legacyScene.runState!)).toBe(stateHash(expectedLegacy));
+    } finally {
+      legacyScene.dispose();
     }
     activeEnv.restore();
 
@@ -948,8 +984,8 @@ describe('R47-B Item 2: ExploreScene ?trap=1 Opt-In, Restart, Stage Stripping, S
     }
     activeEnv.restore();
 
-    // 3. Opt-in ?trap=1 enables trapMode, strips 'trap' from stageDungeonView while keeping minimap marker, and preserves trapMode across restart
-    activeEnv = installFakeEnv({ search: '?new=1&seed=20261130&trap=1' });
+    // 3. Opt-in ?legacy=1&trap=1 enables trapMode, strips 'trap' from stageDungeonView while keeping minimap marker, and preserves trapMode across restart
+    activeEnv = installFakeEnv({ search: '?legacy=1&new=1&seed=20261130&trap=1' });
     const trapScene = new ExploreScene({
       uiContainer: activeEnv.host as unknown as HTMLElement,
     }) as unknown as {
@@ -984,8 +1020,8 @@ describe('R47-B Item 2: ExploreScene ?trap=1 Opt-In, Restart, Stage Stripping, S
     }
     activeEnv.restore();
 
-    // 4. Resumed trapMode run (without ?trap=1 in URL) still preserves trapMode on restart!
-    activeEnv = installFakeEnv({ search: '?new=1&seed=3' });
+    // 4. Resumed trapMode run (even on ?legacy=1 URL without ?trap=1) still preserves trapMode on restart!
+    activeEnv = installFakeEnv({ search: '?legacy=1&new=1&seed=3' });
     const resumedTrapScene = new ExploreScene({
       uiContainer: activeEnv.host as unknown as HTMLElement,
     }) as unknown as {

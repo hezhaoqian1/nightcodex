@@ -760,24 +760,54 @@ describe('M2-E Relic & Affix Execution in src/sim', () => {
           baseDamagedBattle.battle!.enemies[0]!.hostility ||
         relicDamagedBattle.battle!.pactFactors.chanceBp !==
           baseDamagedBattle.battle!.pactFactors.chanceBp ||
-        relicDamagedBattle.battle!.enemyIntents[0]!.estimatedDamage !==
-          baseDamagedBattle.battle!.enemyIntents[0]!.estimatedDamage
+        JSON.stringify(relicDamagedBattle.battle!.enemyIntents) !==
+          JSON.stringify(baseDamagedBattle.battle!.enemyIntents)
       ) {
         observedDelta = true;
       }
 
-      // 2. Turn 1 combat (direct damage, on-hit status/weakness/heal, echo discharge)
+      // 2. Turn 1 combat (direct damage, incoming damage downside, on-hit status/weakness/heal, echo discharge)
       const relicT1 = step({ ...baseBattle, relics: relicArr }, { type: 'use_skill', skillIndex: 0 }, CONTENT_PACK);
       if (
-        relicT1.battle?.enemies[0]?.hp !== baseT1.battle?.enemies[0]?.hp ||
-        relicT1.battle?.enemies[0]?.weakness !== baseT1.battle?.enemies[0]?.weakness ||
-        JSON.stringify(relicT1.battle?.enemies[0]?.statuses) !==
-          JSON.stringify(baseT1.battle?.enemies[0]?.statuses) ||
+        JSON.stringify(relicT1.battle?.enemies) !== JSON.stringify(baseT1.battle?.enemies) ||
         JSON.stringify(relicT1.party.members[0]?.statuses) !==
           JSON.stringify(baseT1.party.members[0]?.statuses) ||
         relicT1.party.members[0]?.hp !== baseT1.party.members[0]?.hp
       ) {
         observedDelta = true;
+      }
+
+      // 2b. Incoming enemy strike scaling (verify `on_damaged` `reduce_damage_taken_bp` even if F1 foe uses a buff on Turn 1)
+      if (!observedDelta) {
+        const attackerFoe = baseBattle.battle!.enemies[0]!;
+        const strikeProbeBase: RunState = {
+          ...baseBattle,
+          battle: {
+            ...baseBattle.battle!,
+            enemies: [{ ...attackerFoe, hp: 200, maxHp: 200, atk: 40, spd: 99, skillIds: ['basic_strike'] }],
+            enemyIntents: [
+              {
+                actorUid: attackerFoe.uid,
+                skillId: 'basic_strike',
+                targetSide: 'player',
+                targetRow: 'front',
+                estimatedDamage: 20,
+              },
+            ],
+          },
+        };
+        const baseIncoming = step(strikeProbeBase, { type: 'use_skill', skillIndex: 0 }, CONTENT_PACK);
+        const relicIncoming = step(
+          { ...strikeProbeBase, relics: relicArr },
+          { type: 'use_skill', skillIndex: 0 },
+          CONTENT_PACK,
+        );
+        if (
+          relicIncoming.party.members[0]?.hp !== baseIncoming.party.members[0]?.hp ||
+          relicIncoming.party.members[0]?.shield !== baseIncoming.party.members[0]?.shield
+        ) {
+          observedDelta = true;
+        }
       }
 
       // 3. Shield break (on_break weakness)

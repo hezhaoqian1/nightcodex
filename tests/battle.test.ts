@@ -2715,9 +2715,40 @@ describe('M2-A: advantage_hits bond condition, final-floor guardian boss lock, a
     );
   });
 
-  it('locks final Floor 5 stairs behind a promoted rare Guardian Boss, filters Floor 3 bosses to rare species, and preserves non-boss short runs', () => {
-    const f3AllowedBosses = new Set(['corrode_abyss', 'ember_kiln', 'corrode_fume']);
-    const f5AllowedGuardians = new Set(['corrode_fume', 'corrode_abyss', 'ember_brazier', 'seal_edict']);
+  it('locks final Floor 5 stairs behind a Floor 5 Boss/Guardian (preferring explicit kind:"boss" pool when present), filters Floor 3 bosses, and preserves non-boss short runs', () => {
+    // Director sign-off (2026-12-01): Floor 5 boss pool is no longer hardcoded to the original
+    // 2 Floor-5 elite fallback encounters (`corrode_fume`, `corrode_abyss`, `ember_brazier`, `seal_edict`)
+    // so `mon-content` and `mon-boss` can introduce explicit Floor 5 `tier: 'boss'` (kind: 'boss')
+    // encounters. Mirrors `buildDungeonConfig`: prefer positive-weight `tier === 'boss'` entries on
+    // that floor when present, otherwise fall back to `tier === 'elite'` entries (preferring boss/rare rarity).
+    const resolveAuthoritativeFloorBossPool = (pack: ContentPack, floor: number): Set<string> => {
+      const rarityById = new Map(pack.species.map((sp) => [sp.id.trim(), sp.rarity] as const));
+      const covering = pack.encounters.filter(
+        (enc) =>
+          floor >= enc.floorMin &&
+          floor <= enc.floorMax &&
+          enc.speciesId.trim().length > 0 &&
+          Number.isFinite(enc.weight) &&
+          enc.weight > 0,
+      );
+      const explicitBosses = covering.filter((enc) => enc.tier === 'boss');
+      const preferred =
+        explicitBosses.length > 0 ? explicitBosses : covering.filter((enc) => enc.tier === 'elite');
+      const bossRarity = preferred.filter(
+        (enc) => rarityById.get(enc.speciesId.trim()) === 'boss',
+      );
+      const rareRarity = preferred.filter(
+        (enc) => rarityById.get(enc.speciesId.trim()) === 'rare',
+      );
+      const finalEntries =
+        bossRarity.length > 0 ? bossRarity : rareRarity.length > 0 ? rareRarity : preferred;
+      return new Set(finalEntries.map((enc) => enc.speciesId.trim()));
+    };
+
+    const f3AllowedBosses = resolveAuthoritativeFloorBossPool(CONTENT_PACK, 3);
+    const f5AllowedGuardians = resolveAuthoritativeFloorBossPool(CONTENT_PACK, 5);
+    expect(f3AllowedBosses.size).toBeGreaterThanOrEqual(1);
+    expect(f5AllowedGuardians.size).toBeGreaterThanOrEqual(1);
     const seenF3Bosses = new Set<string>();
     const seenF5Bosses = new Set<string>();
 
@@ -2781,9 +2812,85 @@ describe('M2-A: advantage_hits bond condition, final-floor guardian boss lock, a
       }
     }
 
-    // Multiple seeds actually rotate across distinct bosses rather than always hardcoding the first entry
-    expect(seenF3Bosses.size).toBeGreaterThanOrEqual(2);
-    expect(seenF5Bosses.size).toBeGreaterThanOrEqual(2);
+    // Multiple seeds actually rotate across distinct bosses whenever the floor pool has >= 2 distinct species
+    expect(seenF3Bosses.size).toBeGreaterThanOrEqual(Math.min(2, f3AllowedBosses.size));
+    expect(seenF5Bosses.size).toBeGreaterThanOrEqual(Math.min(2, f5AllowedGuardians.size));
+
+    // Explicit Floor 5 `tier: 'boss'` preference proof: when a ContentPack supplies explicit F5 boss
+    // entries, Floor 5 selects exclusively from that boss pool (never falling back to F5 elites) and
+    // still locks stairs behind `boss_locks_stairs`.
+    const explicitF5BossPack: ContentPack = {
+      ...CONTENT_PACK,
+      encounters: [
+        ...CONTENT_PACK.encounters.filter(
+          (e) => !(e.tier === 'boss' && e.floorMin <= 5 && e.floorMax >= 5),
+        ),
+        {
+          encounterId: 'enc_f5_explicit_boss_a',
+          floorMin: 5,
+          floorMax: 5,
+          speciesId: 'ember_kiln',
+          partnerSpeciesId: 'ember_brazier',
+          tier: 'boss',
+          weight: 2,
+          enemySlots: [
+            { speciesId: 'ember_kiln', row: 'front', levelScaleBp: 6100, extraShield: 6 },
+            { speciesId: 'ember_brazier', row: 'back', levelScaleBp: 5200, extraShield: 3 },
+          ],
+        },
+        {
+          encounterId: 'enc_f5_explicit_boss_b',
+          floorMin: 5,
+          floorMax: 5,
+          speciesId: 'corrode_abyss',
+          partnerSpeciesId: 'corrode_fume',
+          tier: 'boss',
+          weight: 2,
+          enemySlots: [
+            { speciesId: 'corrode_abyss', row: 'front', levelScaleBp: 6100, extraShield: 6 },
+            { speciesId: 'corrode_fume', row: 'back', levelScaleBp: 5200, extraShield: 3 },
+          ],
+        },
+      ],
+    };
+    const seenExplicitF5 = new Set<string>();
+    for (let i = 0; i < 8; i += 1) {
+      let s = createRun(9100 + i, {
+        starterParty: [{ speciesId: 'echo_eave' }],
+        maxFloors: 5,
+        content: explicitF5BossPack,
+      });
+      for (let f = 2; f <= 5; f += 1) {
+        s = step(
+          deepFreeze({
+            ...s,
+            dungeon: { ...s.dungeon, playerPos: s.dungeon.stairsPos, stairsUnlocked: true },
+          }),
+          { type: 'descend' },
+          explicitF5BossPack,
+        );
+      }
+      const f5ExplicitBoss = s.dungeon.encounters.find((e) => e.tier === 'boss');
+      expect(f5ExplicitBoss).toBeDefined();
+      expect(['ember_kiln', 'corrode_abyss']).toContain(f5ExplicitBoss!.speciesId);
+      expect(s.dungeon.stairsUnlocked).toBe(false);
+      if (i === 0) {
+        const blockedExplicitExit = step(
+          deepFreeze({
+            ...s,
+            dungeon: { ...s.dungeon, playerPos: s.dungeon.stairsPos },
+          }),
+          { type: 'descend' },
+          explicitF5BossPack,
+        );
+        expect(blockedExplicitExit.phase).toBe('explore');
+        expect(blockedExplicitExit.lastEvents).toEqual([
+          { type: 'action_ignored', inputType: 'descend', reason: 'boss_locks_stairs' },
+        ]);
+      }
+      seenExplicitF5.add(f5ExplicitBoss!.speciesId);
+    }
+    expect(seenExplicitF5.size).toBe(2);
 
     // Short 2-floor runs stay non-boss on Floor 2 (maxFloors >= 5 guard)
     const shortStart = createRun(8900, {

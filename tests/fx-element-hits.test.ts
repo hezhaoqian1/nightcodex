@@ -1,0 +1,2967 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { describe, expect, it } from 'vitest';
+import { CONTENT_PACK } from '../src/data/content-pack';
+import { BATTLE_STAGE_SLOTS, VIEWPORT, type Point2D } from '../src/render/coords';
+import {
+  buildSkillVfxCatalog,
+  classifySkillVfxProfile,
+  resolveSimEventSkillId,
+} from '../src/render/fxSkillCatalog';
+import { PALETTE, withAlpha, type ElementId } from '../src/render/palette';
+import { BattleVfxDirector, type VfxTriggerContext } from '../src/render/vfx';
+import {
+  WARM_IVORY_GLOW,
+  drawCastSigil,
+  drawEarthStrike,
+  drawElementProjectile,
+  drawElementResidue,
+  drawFireStrike,
+  drawMetalStrike,
+  drawUltimateSealRing,
+  drawWaterStrike,
+  drawWoodStrike,
+  getElementalDrawOptions,
+  isBackRowX,
+  targetRowScale,
+  type ElementalEffectView,
+} from '../src/render/vfxElements';
+import type { SimEvent, SkillDef } from '../src/sim/index';
+import type { BattleEventKind, BattleEventView } from '../src/ui/viewModel';
+
+interface RecordedGradientStop {
+  readonly offset: number;
+  readonly color: string;
+}
+
+interface MockGradient {
+  readonly kind: 'linear' | 'radial';
+  readonly stops: RecordedGradientStop[];
+  addColorStop(offset: number, color: string): void;
+}
+
+type PaintStyle = string | MockGradient;
+
+interface RecordedArc {
+  readonly x: number;
+  readonly y: number;
+  readonly radius: number;
+  readonly worldX: number;
+  readonly worldY: number;
+  readonly worldRadius: number;
+}
+
+interface RecordedEllipse {
+  readonly worldX: number;
+  readonly worldY: number;
+  readonly worldRx: number;
+  readonly worldRy: number;
+}
+
+interface PaintOpRecord {
+  readonly op: 'fill' | 'stroke' | 'fillRect' | 'strokeRect';
+  readonly style: PaintStyle;
+  readonly globalAlpha: number;
+  readonly effectiveAlpha: number;
+}
+
+interface AffineMatrix {
+  readonly a: number;
+  readonly b: number;
+  readonly c: number;
+  readonly d: number;
+  readonly e: number;
+  readonly f: number;
+}
+
+interface CanvasState {
+  fillStyle: PaintStyle;
+  strokeStyle: PaintStyle;
+  font: string;
+  globalAlpha: number;
+  globalCompositeOperation: string;
+  lineWidth: number;
+  lineCap: string;
+  lineJoin: string;
+  miterLimit: number;
+  textAlign: string;
+  textBaseline: string;
+}
+
+interface ElementFxRecorder {
+  readonly ctx: CanvasRenderingContext2D;
+  readonly opNames: string[];
+  readonly arcs: RecordedArc[];
+  readonly recordedEllipses: RecordedEllipse[];
+  readonly paints: PaintOpRecord[];
+  readonly rotations: number[];
+  readonly worldPts: Point2D[];
+  readonly quadCtrlPts: Point2D[];
+  readonly ellipses: number;
+  readonly beziers: number;
+  readonly quadratics: number;
+  readonly lineTos: number;
+  readonly radialGradients: number;
+  readonly fills: PaintStyle[];
+  readonly fillRects: Array<{ readonly w: number; readonly h: number; readonly fillStyle: PaintStyle }>;
+  readonly strokes: number;
+  readonly nonFiniteCalls: string[];
+  readonly domainViolations: string[];
+  readonly saveDepth: () => number;
+  readonly minSaveDepth: () => number;
+}
+
+const ALL_ELEMENTS: readonly ElementId[] = ['metal', 'wood', 'water', 'fire', 'earth'];
+
+function parseColorAlpha(style: PaintStyle): number {
+  if (typeof style !== 'string') {
+    let maxStop = 0;
+    for (const s of style.stops) {
+      const a = parseColorAlpha(s.color);
+      if (a > maxStop) maxStop = a;
+    }
+    return maxStop;
+  }
+  const rgba = /rgba\(\s*\d+\s*,\s*\d+\s*,\s*\d+\s*,\s*([0-9.]+)\s*\)/i.exec(style);
+  if (rgba?.[1]) {
+    return Number(rgba[1]);
+  }
+  return 1;
+}
+
+function isPureWhite(style: PaintStyle): boolean {
+  if (typeof style !== 'string') {
+    return style.stops.some((s) => isPureWhite(s.color));
+  }
+  const c = style.trim().toLowerCase().replace(/\s+/g, '');
+  return (
+    c === '#fff' ||
+    c === '#ffff' ||
+    c === '#ffffff' ||
+    c === 'white' ||
+    c === 'rgb(255,255,255)' ||
+    c.startsWith('rgba(255,255,255,')
+  );
+}
+
+function isWarmIvoryStyle(style: PaintStyle): boolean {
+  if (typeof style !== 'string') {
+    return style.stops.some((s) => isWarmIvoryStyle(s.color));
+  }
+  const low = style.trim().toLowerCase().replace(/\s+/g, '');
+  return low === '#fff6df' || low.startsWith('rgba(255,246,223,') || low === 'rgb(255,246,223)';
+}
+
+function createRecorder(minimal = false): ElementFxRecorder {
+  const opNames: string[] = [];
+  const arcs: RecordedArc[] = [];
+  const recordedEllipses: RecordedEllipse[] = [];
+  const paints: PaintOpRecord[] = [];
+  const rotations: number[] = [];
+  const worldPts: Point2D[] = [];
+  const quadCtrlPts: Point2D[] = [];
+  const fills: PaintStyle[] = [];
+  const fillRects: Array<{ readonly w: number; readonly h: number; readonly fillStyle: PaintStyle }> = [];
+  const nonFiniteCalls: string[] = [];
+  const domainViolations: string[] = [];
+
+  let depth = 0;
+  let minDepth = 0;
+  let ellipses = 0;
+  let beziers = 0;
+  let quadratics = 0;
+  let lineTos = 0;
+  let strokes = 0;
+  let radialGradients = 0;
+
+  let m: AffineMatrix = { a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 };
+  let state: CanvasState = {
+    fillStyle: PALETTE.inkDeep,
+    strokeStyle: PALETTE.inkDeep,
+    font: '12px sans-serif',
+    globalAlpha: 1,
+    globalCompositeOperation: 'source-over',
+    lineWidth: 1,
+    lineCap: 'butt',
+    lineJoin: 'miter',
+    miterLimit: 10,
+    textAlign: 'start',
+    textBaseline: 'alphabetic',
+  };
+  const stack: Array<{ state: CanvasState; mat: AffineMatrix }> = [];
+
+  const toWorld = (x: number, y: number): Point2D => ({
+    x: m.a * x + m.c * y + m.e,
+    y: m.b * x + m.d * y + m.f,
+  });
+
+  const checkFinite = (label: string, vals: readonly number[]): void => {
+    for (let i = 0; i < vals.length; i += 1) {
+      const v = vals[i];
+      if (v === undefined || !Number.isFinite(v)) {
+        nonFiniteCalls.push(`${label}[${i}]=${String(v)}`);
+      }
+    }
+  };
+
+  const makeGrad = (kind: 'linear' | 'radial', coords: readonly number[]): MockGradient => {
+    checkFinite(`${kind}Gradient`, coords);
+    if (kind === 'radial' && ((coords[2] ?? 0) < 0 || (coords[5] ?? 0) < 0)) {
+      domainViolations.push(`radialGradient negative radius: ${coords.join(',')}`);
+    }
+    const stops: RecordedGradientStop[] = [];
+    const grad: MockGradient = {
+      kind,
+      stops,
+      addColorStop(offset: number, color: string) {
+        checkFinite('addColorStop', [offset]);
+        if (offset < 0 || offset > 1) {
+          domainViolations.push(`addColorStop out of range: ${offset}`);
+        }
+        stops.push({ offset, color });
+      },
+    };
+    opNames.push(`${kind}Gradient`);
+    if (kind === 'radial') {
+      radialGradients += 1;
+    }
+    return grad;
+  };
+
+  const ctxObj: Record<string, unknown> = {
+    get fillStyle(): PaintStyle {
+      return state.fillStyle;
+    },
+    set fillStyle(v: PaintStyle) {
+      state.fillStyle = v;
+    },
+    get strokeStyle(): PaintStyle {
+      return state.strokeStyle;
+    },
+    set strokeStyle(v: PaintStyle) {
+      state.strokeStyle = v;
+    },
+    get font(): string {
+      return state.font;
+    },
+    set font(v: string) {
+      state.font = v;
+    },
+    get globalAlpha(): number {
+      return state.globalAlpha;
+    },
+    set globalAlpha(v: number) {
+      checkFinite('globalAlpha', [v]);
+      if (v < 0 || v > 1) {
+        domainViolations.push(`globalAlpha out of range: ${v}`);
+      }
+      state.globalAlpha = v;
+    },
+    get globalCompositeOperation(): string {
+      return state.globalCompositeOperation;
+    },
+    set globalCompositeOperation(v: string) {
+      state.globalCompositeOperation = v;
+    },
+    get lineWidth(): number {
+      return state.lineWidth;
+    },
+    set lineWidth(v: number) {
+      checkFinite('lineWidth', [v]);
+      if (v <= 0) {
+        domainViolations.push(`lineWidth non-positive: ${v}`);
+      }
+      state.lineWidth = v;
+    },
+    get lineCap(): string {
+      return state.lineCap;
+    },
+    set lineCap(v: string) {
+      state.lineCap = v;
+    },
+    get lineJoin(): string {
+      return state.lineJoin;
+    },
+    set lineJoin(v: string) {
+      state.lineJoin = v;
+    },
+    get miterLimit(): number {
+      return state.miterLimit;
+    },
+    set miterLimit(v: number) {
+      checkFinite('miterLimit', [v]);
+      state.miterLimit = v;
+    },
+    get textAlign(): string {
+      return state.textAlign;
+    },
+    set textAlign(v: string) {
+      state.textAlign = v;
+    },
+    get textBaseline(): string {
+      return state.textBaseline;
+    },
+    set textBaseline(v: string) {
+      state.textBaseline = v;
+    },
+    save() {
+      depth += 1;
+      stack.push({ state: { ...state }, mat: { ...m } });
+      opNames.push('save');
+    },
+    restore() {
+      depth -= 1;
+      if (depth < minDepth) minDepth = depth;
+      const prev = stack.pop();
+      if (prev) {
+        state = prev.state;
+        m = prev.mat;
+      }
+      opNames.push('restore');
+    },
+    translate(tx: number, ty: number) {
+      checkFinite('translate', [tx, ty]);
+      m = { ...m, e: m.a * tx + m.c * ty + m.e, f: m.b * tx + m.d * ty + m.f };
+      opNames.push('translate');
+    },
+    scale(sx: number, sy: number) {
+      checkFinite('scale', [sx, sy]);
+      m = { ...m, a: m.a * sx, b: m.b * sx, c: m.c * sy, d: m.d * sy };
+      opNames.push('scale');
+    },
+    rotate(ang: number) {
+      checkFinite('rotate', [ang]);
+      rotations.push(ang);
+      const cos = Math.cos(ang);
+      const sin = Math.sin(ang);
+      m = {
+        a: m.a * cos + m.c * sin,
+        b: m.b * cos + m.d * sin,
+        c: m.c * cos - m.a * sin,
+        d: m.d * cos - m.b * sin,
+        e: m.e,
+        f: m.f,
+      };
+      opNames.push('rotate');
+    },
+    beginPath() {
+      opNames.push('beginPath');
+    },
+    closePath() {
+      opNames.push('closePath');
+    },
+    moveTo(x: number, y: number) {
+      checkFinite('moveTo', [x, y]);
+      worldPts.push(toWorld(x, y));
+      opNames.push('moveTo');
+    },
+    lineTo(x: number, y: number) {
+      checkFinite('lineTo', [x, y]);
+      lineTos += 1;
+      worldPts.push(toWorld(x, y));
+      opNames.push('lineTo');
+    },
+    arc(x: number, y: number, r: number, sa: number, ea: number) {
+      checkFinite('arc', [x, y, r, sa, ea]);
+      if (r < 0) domainViolations.push(`arc negative radius: ${r}`);
+      const wCenter = toWorld(x, y);
+      const scaleFactor = Math.max(Math.hypot(m.a, m.b), Math.hypot(m.c, m.d));
+      arcs.push({ x, y, radius: r, worldX: wCenter.x, worldY: wCenter.y, worldRadius: r * scaleFactor });
+      opNames.push('arc');
+    },
+    rect(x: number, y: number, w: number, h: number) {
+      checkFinite('rect', [x, y, w, h]);
+      opNames.push('rect');
+    },
+    clip() {
+      opNames.push('clip');
+    },
+    stroke() {
+      strokes += 1;
+      paints.push({
+        op: 'stroke',
+        style: state.strokeStyle,
+        globalAlpha: state.globalAlpha,
+        effectiveAlpha: state.globalAlpha * parseColorAlpha(state.strokeStyle),
+      });
+      opNames.push('stroke');
+    },
+    fill() {
+      fills.push(state.fillStyle);
+      paints.push({
+        op: 'fill',
+        style: state.fillStyle,
+        globalAlpha: state.globalAlpha,
+        effectiveAlpha: state.globalAlpha * parseColorAlpha(state.fillStyle),
+      });
+      opNames.push('fill');
+    },
+    strokeRect(x: number, y: number, w: number, h: number) {
+      checkFinite('strokeRect', [x, y, w, h]);
+      strokes += 1;
+      paints.push({
+        op: 'strokeRect',
+        style: state.strokeStyle,
+        globalAlpha: state.globalAlpha,
+        effectiveAlpha: state.globalAlpha * parseColorAlpha(state.strokeStyle),
+      });
+      opNames.push('strokeRect');
+    },
+    fillRect(x: number, y: number, w: number, h: number) {
+      checkFinite('fillRect', [x, y, w, h]);
+      fillRects.push({ w, h, fillStyle: state.fillStyle });
+      paints.push({
+        op: 'fillRect',
+        style: state.fillStyle,
+        globalAlpha: state.globalAlpha,
+        effectiveAlpha: state.globalAlpha * parseColorAlpha(state.fillStyle),
+      });
+      opNames.push('fillRect');
+    },
+    clearRect(x: number, y: number, w: number, h: number) {
+      checkFinite('clearRect', [x, y, w, h]);
+      opNames.push('clearRect');
+    },
+    fillText(text: string, x: number, y: number) {
+      checkFinite('fillText', [x, y]);
+      void text;
+      opNames.push('fillText');
+    },
+    strokeText(text: string, x: number, y: number) {
+      checkFinite('strokeText', [x, y]);
+      void text;
+      opNames.push('strokeText');
+    },
+    createLinearGradient(x0: number, y0: number, x1: number, y1: number) {
+      return makeGrad('linear', [x0, y0, x1, y1]);
+    },
+    createRadialGradient(x0: number, y0: number, r0: number, x1: number, y1: number, r1: number) {
+      return makeGrad('radial', [x0, y0, r0, x1, y1, r1]);
+    },
+  };
+
+  if (!minimal) {
+    ctxObj.ellipse = (
+      x: number,
+      y: number,
+      rx: number,
+      ry: number,
+      rot: number,
+      sa: number,
+      ea: number,
+    ) => {
+      checkFinite('ellipse', [x, y, rx, ry, rot, sa, ea]);
+      if (rx < 0 || ry < 0) domainViolations.push(`ellipse negative radius: ${rx},${ry}`);
+      const wCenter = toWorld(x, y);
+      const scaleX = Math.hypot(m.a, m.b);
+      const scaleY = Math.hypot(m.c, m.d);
+      recordedEllipses.push({
+        worldX: wCenter.x,
+        worldY: wCenter.y,
+        worldRx: rx * scaleX,
+        worldRy: ry * scaleY,
+      });
+      ellipses += 1;
+      opNames.push('ellipse');
+    };
+    ctxObj.bezierCurveTo = (
+      c1x: number,
+      c1y: number,
+      c2x: number,
+      c2y: number,
+      x: number,
+      y: number,
+    ) => {
+      checkFinite('bezierCurveTo', [c1x, c1y, c2x, c2y, x, y]);
+      beziers += 1;
+      worldPts.push(toWorld(x, y));
+      opNames.push('bezierCurveTo');
+    };
+    ctxObj.quadraticCurveTo = (cx: number, cy: number, x: number, y: number) => {
+      checkFinite('quadraticCurveTo', [cx, cy, x, y]);
+      quadratics += 1;
+      quadCtrlPts.push(toWorld(cx, cy));
+      worldPts.push(toWorld(x, y));
+      opNames.push('quadraticCurveTo');
+    };
+    ctxObj.setLineDash = (seg: readonly number[]) => {
+      checkFinite('setLineDash', seg);
+    };
+    ctxObj.measureText = (text: string) => ({ width: text.length * 10 });
+  }
+
+  return {
+    ctx: ctxObj as unknown as CanvasRenderingContext2D,
+    opNames,
+    arcs,
+    recordedEllipses,
+    paints,
+    rotations,
+    worldPts,
+    quadCtrlPts,
+    get ellipses() {
+      return ellipses;
+    },
+    get beziers() {
+      return beziers;
+    },
+    get quadratics() {
+      return quadratics;
+    },
+    get lineTos() {
+      return lineTos;
+    },
+    get radialGradients() {
+      return radialGradients;
+    },
+    fills,
+    fillRects,
+    get strokes() {
+      return strokes;
+    },
+    nonFiniteCalls,
+    domainViolations,
+    saveDepth: () => depth,
+    minSaveDepth: () => minDepth,
+  };
+}
+
+function makeEvent(
+  overrides: Partial<BattleEventView> & { readonly id: string; readonly kind: BattleEventKind },
+): BattleEventView {
+  return {
+    id: overrides.id,
+    kind: overrides.kind,
+    sourceId: overrides.sourceId !== undefined ? overrides.sourceId : 'ally_1',
+    targetId: overrides.targetId !== undefined ? overrides.targetId : 'foe_1',
+    value: overrides.value !== undefined ? overrides.value : 36,
+    effectiveness: overrides.effectiveness !== undefined ? overrides.effectiveness : 'neutral',
+    label: overrides.label !== undefined ? overrides.label : '',
+  };
+}
+
+function assertCleanCanvas(rec: ElementFxRecorder): void {
+  expect(rec.saveDepth()).toBe(0);
+  expect(rec.minSaveDepth()).toBe(0);
+  expect(rec.nonFiniteCalls).toEqual([]);
+  expect(rec.domainViolations).toEqual([]);
+  for (const f of rec.fills) {
+    expect(isPureWhite(f), 'Pure white fill is forbidden').toBe(false);
+  }
+  for (const r of rec.fillRects) {
+    expect(isPureWhite(r.fillStyle), 'Pure white fillRect is forbidden').toBe(false);
+  }
+}
+
+describe('fxSkillCatalog — pure read-only skill tier & element classification', () => {
+  it('classifies CONTENT_PACK.skills across light / heavy / ultimate tiers and extracts real skill elements', () => {
+    const catalog = buildSkillVfxCatalog(CONTENT_PACK.skills);
+    expect(catalog.size).toBe(CONTENT_PACK.skills.length);
+
+    expect(catalog.get('corrode_spore')).toEqual({
+      skillId: 'corrode_spore',
+      element: 'wood',
+      tier: 'light',
+      isAoe: false,
+      isDetonate: false,
+      isMultiHit: false,
+      piercesShield: false,
+    });
+    expect(catalog.get('echo_bell')?.tier).toBe('light');
+    expect(catalog.get('echo_bell')?.isMultiHit).toBe(true);
+    expect(catalog.get('corrode_rend')?.tier).toBe('heavy');
+    expect(catalog.get('seal_shackle')?.tier).toBe('heavy');
+    expect(catalog.get('corrode_miasma')?.tier).toBe('ultimate');
+    expect(catalog.get('corrode_miasma')?.isAoe).toBe(true);
+    expect(catalog.get('corrode_bloom')?.isDetonate).toBe(true);
+    expect(catalog.get('seal_cinnabar')).toEqual({
+      skillId: 'seal_cinnabar',
+      element: 'fire',
+      tier: 'ultimate',
+      isAoe: false,
+      isDetonate: true,
+      isMultiHit: false,
+      piercesShield: true,
+    });
+
+    // Cross-element skill lookup: fire species owning earth skill seal_etch resolves 'earth'
+    const crossElementPair = CONTENT_PACK.species.flatMap((sp) =>
+      sp.skillIds
+        .map((skillId) => ({ species: sp, profile: catalog.get(skillId) }))
+        .filter((pair) => pair.profile !== undefined && pair.profile.element !== pair.species.element),
+    );
+    expect(crossElementPair.length).toBeGreaterThan(0);
+    const sealEtchFireCaster = crossElementPair.find(
+      (p) => p.species.element === 'fire' && p.profile!.skillId === 'seal_etch',
+    );
+    expect(sealEtchFireCaster?.profile?.element).toBe('earth');
+
+    // Exact synthetic tier boundaries & null-effect resilience
+    const baseSkill: SkillDef = {
+      id: 'synth_base',
+      name: '试技',
+      description: 'test',
+      element: 'water',
+      trigger: 'active',
+      target: 'enemy_active',
+      effect: 'damage',
+      power: 144,
+      cost: { type: 'none', amount: 0 },
+    };
+    expect(classifySkillVfxProfile(baseSkill).tier).toBe('light');
+    expect(classifySkillVfxProfile({ ...baseSkill, power: 145 }).tier).toBe('heavy');
+    expect(classifySkillVfxProfile({ ...baseSkill, power: 199 }).tier).toBe('heavy');
+    expect(classifySkillVfxProfile({ ...baseSkill, power: 200 }).tier).toBe('ultimate');
+    expect(
+      classifySkillVfxProfile({ ...baseSkill, power: 100, cost: { type: 'hp_pct', amount: 1000 } }).tier,
+    ).toBe('heavy');
+    expect(
+      classifySkillVfxProfile({ ...baseSkill, power: 100, cost: { type: 'charge', amount: 1 } }).tier,
+    ).toBe('heavy');
+    expect(
+      classifySkillVfxProfile({ ...baseSkill, power: 100, cost: { type: 'charge', amount: 2 } }).tier,
+    ).toBe('ultimate');
+    expect(
+      classifySkillVfxProfile({ ...baseSkill, power: 80, target: 'enemy_all', cost: { type: 'none', amount: 0 } }).tier,
+    ).toBe('light');
+    expect(
+      classifySkillVfxProfile({ ...baseSkill, power: 80, target: 'enemy_all', cost: { type: 'cooldown', amount: 1 } }).tier,
+    ).toBe('ultimate');
+
+    const malformedSkill = {
+      ...baseSkill,
+      effects: [null, undefined, { kind: 'damage', power: 10, hits: 2 }],
+    } as unknown as SkillDef;
+    expect(classifySkillVfxProfile(malformedSkill).isMultiHit).toBe(true);
+    expect(buildSkillVfxCatalog(null as unknown as SkillDef[]).size).toBe(0);
+  });
+
+  it('resolveSimEventSkillId parses sim_<tick>_<idx>, trims whitespace, and guards malformed inputs', () => {
+    const events: readonly SimEvent[] = [
+      {
+        type: 'attack_resolved',
+        actorUid: 'ally_1',
+        targetUid: 'foe_1',
+        skillId: 'seal_cinnabar',
+        damage: 42,
+        relation: 'advantage',
+        isCrit: false,
+        blockedByShield: 0,
+      },
+      {
+        type: 'attack_missed',
+        actorUid: 'foe_1',
+        targetUid: 'ally_1',
+        skillId: 'echo_bell',
+      },
+      {
+        type: 'heal_resolved',
+        actorUid: 'ally_1',
+        targetUid: 'ally_1',
+        amount: 16,
+        resultingHp: 60,
+      },
+    ];
+
+    expect(resolveSimEventSkillId('sim_12_0', events)).toBe('seal_cinnabar');
+    expect(resolveSimEventSkillId('sim_0_1', events)).toBe('echo_bell');
+    expect(resolveSimEventSkillId('sim_12_2', events)).toBeNull();
+    expect(resolveSimEventSkillId('sim_12_3', events)).toBeNull();
+    expect(resolveSimEventSkillId('sim_12_-1', events)).toBeNull();
+    expect(resolveSimEventSkillId('sim_12_1.5', events)).toBeNull();
+    expect(resolveSimEventSkillId('sim_12_abc', events)).toBeNull();
+    expect(resolveSimEventSkillId('ev_0', events)).toBeNull();
+    expect(resolveSimEventSkillId('', events)).toBeNull();
+    expect(resolveSimEventSkillId(null as unknown as string, events)).toBeNull();
+    expect(resolveSimEventSkillId('sim_12_0', null as unknown as SimEvent[])).toBeNull();
+
+    const trimmedEvents = [
+      null,
+      { type: 'attack_resolved', skillId: '   ' },
+      { type: 'attack_resolved', skillId: '  seal_cinnabar  ' },
+      { type: 'attack_missed', skillId: '\techo_bell\n' },
+    ] as unknown as SimEvent[];
+    expect(resolveSimEventSkillId('sim_5_0', trimmedEvents)).toBeNull();
+    expect(resolveSimEventSkillId('sim_5_1', trimmedEvents)).toBeNull();
+    expect(resolveSimEventSkillId('sim_5_2', trimmedEvents)).toBe('seal_cinnabar');
+    expect(resolveSimEventSkillId('sim_5_3', trimmedEvents)).toBe('echo_bell');
+  });
+});
+
+describe('WuXing 4-Phase Elemental Hit Choreography', () => {
+  it('renders 5 pairwise-distinct geometric signatures at t=0ms, t=90ms, and residue-only t=360ms with metal strictly 0 beziers', () => {
+    for (const sampleDtSec of [0, 0.09, 0.36]) {
+      const sigs = new Map<ElementId, string>();
+      for (const element of ALL_ELEMENTS) {
+        const dir = new BattleVfxDirector();
+        dir.trigger(
+          makeEvent({ id: 'choreo_seed', kind: 'hit', value: 30, effectiveness: 'neutral' }),
+          {
+            sourcePos: BATTLE_STAGE_SLOTS.allyFront,
+            targetPos: BATTLE_STAGE_SLOTS.foeFront,
+            element,
+            skillTier: 'light',
+          },
+        );
+        if (sampleDtSec > 0) {
+          dir.update(sampleDtSec);
+        }
+        const rec = createRecorder();
+        dir.draw(rec.ctx, VIEWPORT.width, VIEWPORT.height, 'world');
+        assertCleanCanvas(rec);
+        expect(rec.opNames.length, `${element} at t=${sampleDtSec * 1000}ms must draw visibly`).toBeGreaterThan(4);
+        sigs.set(element, rec.opNames.join(','));
+
+        if (element === 'metal') {
+          expect(
+            rec.beziers,
+            `metal must use strictly 0 bezierCurveTo calls at t=${sampleDtSec * 1000}ms`,
+          ).toBe(0);
+        }
+      }
+
+      expect(
+        new Set(sigs.values()).size,
+        `Expected 5 distinct structural signatures at t=${sampleDtSec * 1000}ms`,
+      ).toBe(5);
+    }
+
+    // Coincident sourcePos === targetPos never produces NaN or domain errors
+    for (const element of ALL_ELEMENTS) {
+      const coinDir = new BattleVfxDirector();
+      coinDir.trigger(
+        makeEvent({ id: `coin_${element}`, kind: 'hit', value: 24 }),
+        {
+          sourcePos: BATTLE_STAGE_SLOTS.foeFront,
+          targetPos: BATTLE_STAGE_SLOTS.foeFront,
+          element,
+          skillTier: 'ultimate',
+        },
+      );
+      const rec = createRecorder();
+      coinDir.draw(rec.ctx, VIEWPORT.width, VIEWPORT.height, 'world');
+      assertCleanCanvas(rec);
+    }
+  });
+
+  it('escalates strictly light < heavy < ultimate across all 5 elements (particles, shake, geometry, residue) and promotes isDetonate without skillTier', () => {
+    for (const element of ALL_ELEMENTS) {
+      const counts: number[] = [];
+      const particles: number[] = [];
+      const shakes: number[] = [];
+
+      for (const tier of ['light', 'heavy', 'ultimate'] as const) {
+        const d = new BattleVfxDirector();
+        d.trigger(
+          makeEvent({ id: `tier_prog_${element}`, kind: 'hit', value: 42, effectiveness: 'neutral' }),
+          {
+            sourcePos: BATTLE_STAGE_SLOTS.allyFront,
+            targetPos: BATTLE_STAGE_SLOTS.foeFront,
+            element,
+            skillTier: tier,
+          },
+        );
+        particles.push(d.getActiveParticleCount());
+        shakes.push(Math.hypot(d.getCameraOffset().x, d.getCameraOffset().y));
+        d.update(0.09);
+        const rec = createRecorder();
+        d.draw(rec.ctx, VIEWPORT.width, VIEWPORT.height, 'world');
+        assertCleanCanvas(rec);
+        counts.push(rec.strokes + rec.fills.length);
+        if (element === 'metal') {
+          expect(rec.beziers).toBe(0);
+        }
+      }
+
+      expect(particles).toEqual([8, 11, 15]);
+      expect(shakes[0]!).toBeLessThan(shakes[1]!);
+      expect(shakes[1]!).toBeLessThan(shakes[2]!);
+      expect(counts[0]!, `${element} heavy must draw richer geometry than light`).toBeLessThan(counts[1]!);
+      expect(counts[1]!, `${element} ultimate must draw richer geometry than heavy`).toBeLessThan(counts[2]!);
+
+      // Residue persistence: light (440ms) expires before t=600ms while ultimate (760ms) persists cleanly
+      const lightDir = new BattleVfxDirector();
+      const ultDir = new BattleVfxDirector();
+      const baseCtx: VfxTriggerContext = {
+        sourcePos: BATTLE_STAGE_SLOTS.allyFront,
+        targetPos: BATTLE_STAGE_SLOTS.foeFront,
+        element,
+      };
+      lightDir.trigger(makeEvent({ id: `res_${element}`, kind: 'hit', value: 30 }), { ...baseCtx, skillTier: 'light' });
+      ultDir.trigger(makeEvent({ id: `res_${element}`, kind: 'hit', value: 30 }), { ...baseCtx, skillTier: 'ultimate' });
+      lightDir.update(0.6);
+      ultDir.update(0.6);
+      const lightLate = createRecorder();
+      const ultLate = createRecorder();
+      lightDir.draw(lightLate.ctx, VIEWPORT.width, VIEWPORT.height, 'world');
+      ultDir.draw(ultLate.ctx, VIEWPORT.width, VIEWPORT.height, 'world');
+      assertCleanCanvas(lightLate);
+      assertCleanCanvas(ultLate);
+      expect(lightLate.opNames).toEqual(['save', 'restore']);
+      expect(ultLate.opNames.length).toBeGreaterThan(4);
+    }
+
+    // isDetonate: true without skillTier promotes cleanly to ultimate particles (15) & 760ms residue
+    const detDir = new BattleVfxDirector();
+    detDir.trigger(
+      makeEvent({ id: 'det_no_tier', kind: 'hit', value: 68, effectiveness: 'neutral' }),
+      {
+        sourcePos: BATTLE_STAGE_SLOTS.allyFront,
+        targetPos: BATTLE_STAGE_SLOTS.foeFront,
+        element: 'fire',
+        isDetonate: true,
+      },
+    );
+    expect(detDir.getActiveParticleCount()).toBe(15);
+    detDir.update(0.6);
+    const detLate = createRecorder();
+    detDir.draw(detLate.ctx, VIEWPORT.width, VIEWPORT.height, 'world');
+    assertCleanCanvas(detLate);
+    expect(detLate.opNames.length).toBeGreaterThan(4);
+  });
+
+  it('keeps foe->ally (dx < 0) earth pillars and water wave crests upright, applies back-row 0.74x scaling, and deduplicates AoE cast_sigil', () => {
+    // 1. Earth foe -> ally projectile: mid-lane stone spikes sit on floor (y ~ 340) and erupt UPWARD
+    const earthDir = new BattleVfxDirector();
+    earthDir.trigger(
+      makeEvent({ id: 'orient_earth', kind: 'hit', value: 30 }),
+      {
+        sourcePos: BATTLE_STAGE_SLOTS.foeFront,
+        targetPos: BATTLE_STAGE_SLOTS.allyFront,
+        element: 'earth',
+        skillTier: 'heavy',
+      },
+    );
+    earthDir.update(0.06);
+    const earthRec = createRecorder();
+    earthDir.draw(earthRec.ctx, VIEWPORT.width, VIEWPORT.height, 'world');
+    assertCleanCanvas(earthRec);
+    const midLaneEarthPts = earthRec.worldPts.filter(
+      (p) => p.x > BATTLE_STAGE_SLOTS.allyFront.x + 80 && p.x < BATTLE_STAGE_SLOTS.foeFront.x - 80,
+    );
+    expect(midLaneEarthPts.length).toBeGreaterThanOrEqual(8);
+    const earthFloorY = BATTLE_STAGE_SLOTS.foeFront.y + 28; // 340
+    expect(Math.max(...midLaneEarthPts.map((p) => p.y))).toBeLessThanOrEqual(earthFloorY + 12);
+    expect(Math.max(...midLaneEarthPts.map((p) => p.y))).toBeGreaterThanOrEqual(earthFloorY - 4);
+    expect(Math.min(...midLaneEarthPts.map((p) => p.y))).toBeLessThan(earthFloorY - 12);
+
+    // 2. Water foe -> ally projectile: mid-lane wave crest control points arch SKYWARD (worldY < sourceY)
+    const waterDir = new BattleVfxDirector();
+    waterDir.trigger(
+      makeEvent({ id: 'orient_water', kind: 'hit', value: 30 }),
+      {
+        sourcePos: BATTLE_STAGE_SLOTS.foeFront,
+        targetPos: BATTLE_STAGE_SLOTS.allyFront,
+        element: 'water',
+        skillTier: 'heavy',
+      },
+    );
+    waterDir.update(0.06);
+    const waterRec = createRecorder();
+    waterDir.draw(waterRec.ctx, VIEWPORT.width, VIEWPORT.height, 'world');
+    assertCleanCanvas(waterRec);
+    const midLaneWaterCtrls = waterRec.quadCtrlPts.filter(
+      (p) => p.x > BATTLE_STAGE_SLOTS.allyFront.x + 80 && p.x < BATTLE_STAGE_SLOTS.foeFront.x - 80,
+    );
+    expect(midLaneWaterCtrls.length).toBeGreaterThanOrEqual(2);
+    expect(Math.min(...midLaneWaterCtrls.map((p) => p.y))).toBeLessThan(BATTLE_STAGE_SLOTS.foeFront.y - 18);
+
+    // 3. Back-row 0.74x scaling & back-row detection helpers
+    expect(isBackRowX(BATTLE_STAGE_SLOTS.allyBack.x)).toBe(true);
+    expect(isBackRowX(BATTLE_STAGE_SLOTS.foeBack.x)).toBe(true);
+    expect(isBackRowX(BATTLE_STAGE_SLOTS.allyFront.x)).toBe(false);
+    expect(isBackRowX(BATTLE_STAGE_SLOTS.foeFront.x)).toBe(false);
+    expect(targetRowScale(BATTLE_STAGE_SLOTS.foeBack)).toBe(0.74);
+    expect(targetRowScale(BATTLE_STAGE_SLOTS.foeFront)).toBe(1);
+
+    const frontDir = new BattleVfxDirector();
+    const backDir = new BattleVfxDirector();
+    frontDir.trigger(makeEvent({ id: 'row_cmp', kind: 'hit', value: 45 }), {
+      sourcePos: BATTLE_STAGE_SLOTS.allyFront,
+      targetPos: BATTLE_STAGE_SLOTS.foeFront,
+      element: 'fire',
+      skillTier: 'ultimate',
+    });
+    backDir.trigger(makeEvent({ id: 'row_cmp', kind: 'hit', value: 45 }), {
+      sourcePos: BATTLE_STAGE_SLOTS.allyFront,
+      targetPos: BATTLE_STAGE_SLOTS.foeBack,
+      element: 'fire',
+      skillTier: 'ultimate',
+    });
+    const frontStrike = (
+      frontDir as unknown as { stageEffects: Array<{ kind: string; scale: number; isBackRow?: boolean }> }
+    ).stageEffects.find((e) => e.kind === 'strike_arc')!;
+    const backStrike = (
+      backDir as unknown as { stageEffects: Array<{ kind: string; scale: number; isBackRow?: boolean }> }
+    ).stageEffects.find((e) => e.kind === 'strike_arc')!;
+    expect(frontStrike.isBackRow).toBe(false);
+    expect(backStrike.isBackRow).toBe(true);
+    expect(backStrike.scale).toBeCloseTo(frontStrike.scale * 0.74, 4);
+    expect(frontStrike.scale).toBeLessThanOrEqual(1.45);
+
+    // 4. 3-target AoE deduplicates caster cast_sigil (1 cast_sigil, 3 projectiles, 3 strikes, 3 residues) & scales particles 0.65x
+    const aoeDir = new BattleVfxDirector();
+    const foeSlots: readonly Point2D[] = [
+      BATTLE_STAGE_SLOTS.foeFront,
+      BATTLE_STAGE_SLOTS.foeBackSlots[0],
+      BATTLE_STAGE_SLOTS.foeBackSlots[1],
+    ];
+    for (let i = 0; i < foeSlots.length; i += 1) {
+      aoeDir.trigger(
+        makeEvent({ id: `aoe_hit_${i}`, kind: 'hit', targetId: `foe_${i + 1}`, value: 36 }),
+        {
+          sourcePos: BATTLE_STAGE_SLOTS.allyFront,
+          targetPos: foeSlots[i],
+          element: 'water',
+          skillTier: 'ultimate',
+          isAoe: true,
+        },
+      );
+    }
+    const aoeEffects = (aoeDir as unknown as { stageEffects: Array<{ kind: string; scale: number }> }).stageEffects;
+    expect(aoeEffects.filter((e) => e.kind === 'cast_sigil').length).toBe(1);
+    expect(aoeEffects.filter((e) => e.kind === 'element_projectile').length).toBe(3);
+    expect(aoeEffects.filter((e) => e.kind === 'strike_arc').length).toBe(3);
+    expect(aoeEffects.filter((e) => e.kind === 'element_residue').length).toBe(3);
+    // Ultimate 15 * 0.65 -> 10 particles per target => 30 total (vs 45 unscaled)
+    expect(aoeDir.getActiveParticleCount()).toBe(30);
+  });
+});
+
+describe('reducedMotion & reducedStimulus Full-Timeline Suppression + Minimal Mock Safety', () => {
+  it('suppresses time-varying rotation/flicker and caps fill alpha <= 0.25 across full timeline in reducedMotion (static & dynamic toggle)', () => {
+    for (const useDynamicToggle of [false, true]) {
+      for (const element of ALL_ELEMENTS) {
+        const dir = useDynamicToggle ? new BattleVfxDirector() : new BattleVfxDirector({ reducedMotion: true });
+        if (useDynamicToggle) {
+          dir.setReducedMotion(true);
+        }
+        dir.trigger(
+          makeEvent({ id: `rm_hit_${element}`, kind: 'hit', value: 52, effectiveness: 'neutral' }),
+          {
+            sourcePos: BATTLE_STAGE_SLOTS.allyFront,
+            targetPos: BATTLE_STAGE_SLOTS.foeFront,
+            element,
+            skillTier: 'ultimate',
+            isDetonate: true,
+          },
+        );
+
+        const rec0 = createRecorder();
+        dir.draw(rec0.ctx, VIEWPORT.width, VIEWPORT.height, 'world');
+        assertCleanCanvas(rec0);
+
+        dir.update(0.09);
+        const rec90 = createRecorder();
+        dir.draw(rec90.ctx, VIEWPORT.width, VIEWPORT.height, 'world');
+        assertCleanCanvas(rec90);
+
+        // Zero time-varying rotation drift between t=0ms and t=90ms!
+        expect(rec90.rotations, `${element} (dyn=${useDynamicToggle}) must freeze rotations`).toEqual(
+          rec0.rotations,
+        );
+
+        // Every fill effective alpha <= 0.25 and WARM_IVORY_GLOW <= 0.25 across both frames
+        for (const p of [...rec0.paints, ...rec90.paints]) {
+          if (p.op === 'fill') {
+            expect(
+              p.effectiveAlpha,
+              `reducedMotion ${element} fill alpha must be <= 0.25`,
+            ).toBeLessThanOrEqual(0.25 + 1e-4);
+          }
+          if (isWarmIvoryStyle(p.style)) {
+            expect(
+              p.effectiveAlpha,
+              `reducedMotion ${element} WARM_IVORY_GLOW alpha must be <= 0.25`,
+            ).toBeLessThanOrEqual(0.25 + 1e-4);
+          }
+        }
+
+        // Residue phase (t=360ms): strictly 0 fills and >= 1 calm stroke
+        dir.update(0.27);
+        const rec360 = createRecorder();
+        dir.draw(rec360.ctx, VIEWPORT.width, VIEWPORT.height, 'world');
+        assertCleanCanvas(rec360);
+        expect(rec360.fills.length, `reducedMotion ${element} residue must emit 0 fills`).toBe(0);
+        expect(rec360.strokes, `reducedMotion ${element} residue must emit calm stroke`).toBeGreaterThanOrEqual(1);
+      }
+    }
+  });
+
+  it('scales WARM_IVORY_GLOW to <= 0.35 under reducedStimulus and keeps getElementalDrawOptions allocation-free', () => {
+    // Frozen singleton identity check (0 per-frame object allocations)
+    expect(getElementalDrawOptions(false, false)).toBe(getElementalDrawOptions(false, false));
+    expect(getElementalDrawOptions(false, true)).toBe(getElementalDrawOptions(false, true));
+    expect(getElementalDrawOptions(true, false)).toBe(getElementalDrawOptions(true, false));
+    expect(getElementalDrawOptions(true, true)).toBe(getElementalDrawOptions(true, true));
+    expect(Object.isFrozen(getElementalDrawOptions(false, true))).toBe(true);
+
+    for (const element of ALL_ELEMENTS) {
+      const dir = new BattleVfxDirector({ reducedMotion: false, reducedStimulus: true });
+      dir.trigger(
+        makeEvent({ id: `stim_${element}`, kind: 'hit', value: 48, effectiveness: 'neutral' }),
+        {
+          sourcePos: BATTLE_STAGE_SLOTS.allyFront,
+          targetPos: BATTLE_STAGE_SLOTS.foeFront,
+          element,
+          skillTier: 'ultimate',
+        },
+      );
+
+      for (const dt of [0, 0.06, 0.3]) {
+        if (dt > 0) dir.update(dt);
+        const rec = createRecorder();
+        dir.draw(rec.ctx, VIEWPORT.width, VIEWPORT.height, 'world');
+        assertCleanCanvas(rec);
+        for (const p of rec.paints) {
+          if (isWarmIvoryStyle(p.style)) {
+            expect(
+              p.effectiveAlpha,
+              `reducedStimulus ${element} WARM_IVORY_GLOW must be <= 0.35`,
+            ).toBeLessThanOrEqual(0.355);
+          }
+        }
+      }
+    }
+  });
+
+  it('draws all 5 elements cleanly across all 4 phases on a minimal Canvas2D mock missing ellipse/quadraticCurveTo/bezierCurveTo/setLineDash', () => {
+    const opts = getElementalDrawOptions(false, false);
+    const strikeFns = {
+      fire: drawFireStrike,
+      water: drawWaterStrike,
+      wood: drawWoodStrike,
+      metal: drawMetalStrike,
+      earth: drawEarthStrike,
+    } as const;
+
+    for (const element of ALL_ELEMENTS) {
+      const sampleEffect: ElementalEffectView = {
+        ageMs: 90,
+        durationMs: 320,
+        x: BATTLE_STAGE_SLOTS.foeFront.x,
+        y: BATTLE_STAGE_SLOTS.foeFront.y,
+        sourceX: BATTLE_STAGE_SLOTS.allyFront.x,
+        sourceY: BATTLE_STAGE_SLOTS.allyFront.y,
+        color: PALETTE.amberBright,
+        secondaryColor: PALETTE.elFire,
+        angle: 0,
+        scale: 1.1,
+        seedPhase: 1.2,
+        isHeavy: true,
+        element,
+        skillTier: 'ultimate',
+        isDetonate: true,
+        isBackRow: false,
+      };
+      const minRec = createRecorder(true);
+      drawCastSigil(minRec.ctx, sampleEffect, opts);
+      drawElementProjectile(minRec.ctx, sampleEffect, opts);
+      strikeFns[element](minRec.ctx, sampleEffect, 0.28, 0.62, 0.92, opts);
+      drawElementResidue(minRec.ctx, { ...sampleEffect, ageMs: 140, durationMs: 440 }, opts);
+      assertCleanCanvas(minRec);
+      expect(minRec.opNames.length).toBeGreaterThan(8);
+    }
+
+    // Static hygiene check on Commit 1 new modules
+    for (const rel of ['src/render/vfxElements.ts', 'src/render/fxSkillCatalog.ts']) {
+      const src = fs.readFileSync(path.resolve(process.cwd(), rel), 'utf8');
+      expect(src, `${rel} must not contain pure white/black hex`).not.toMatch(/#(?:ffffff|000000)\b/i);
+      expect(src, `${rel} must not contain Math.random`).not.toMatch(/\bMath\.random\b/);
+      expect(src, `${rel} must not contain shadowBlur`).not.toMatch(/\bshadowBlur\b/);
+      expect(src, `${rel} must not contain inline setLineDash([`).not.toMatch(/setLineDash\s*\(\s*\[/);
+      expect(src, `${rel} must not contain @ts-ignore or eslint-disable`).not.toMatch(/@ts-ignore|eslint-disable/);
+    }
+  });
+});
+
+describe('MAX_STAGE_EFFECTS = 24 Cap, Priority Protection, Residue Coalescing & Full Expiry', () => {
+  it('bounds stageEffects <= 24 under 120-event burst and strictly protects higher-priority effects from lower-priority eviction', () => {
+    // 1. 120-event elemental burst stays bounded & fast
+    const burst = new BattleVfxDirector();
+    const t0 = performance.now();
+    for (let i = 0; i < 120; i += 1) {
+      burst.trigger(
+        makeEvent({
+          id: `elem_burst_${i}`,
+          kind: i % 3 === 0 ? 'crit' : 'hit',
+          sourceId: 'ally_1',
+          targetId: `foe_${i % 3}`,
+          value: 20 + (i % 10),
+          effectiveness: 'advantage',
+        }),
+        {
+          sourcePos: BATTLE_STAGE_SLOTS.allyFront,
+          targetPos: i % 2 === 0 ? BATTLE_STAGE_SLOTS.foeFront : BATTLE_STAGE_SLOTS.foeBack,
+          element: ALL_ELEMENTS[i % ALL_ELEMENTS.length],
+          skillTier: i % 4 === 0 ? 'ultimate' : 'heavy',
+        },
+      );
+    }
+    const elapsedMs = performance.now() - t0;
+    const burstInternal = burst as unknown as {
+      stageEffects: Array<{ kind: string }>;
+      callouts: unknown[];
+      shakes: unknown[];
+    };
+    expect(elapsedMs).toBeLessThan(150);
+    expect(burstInternal.stageEffects.length).toBeLessThanOrEqual(24);
+    expect(burstInternal.callouts.length).toBeLessThanOrEqual(16);
+    expect(burstInternal.shakes.length).toBeLessThanOrEqual(4);
+    expect(burst.getActiveParticleCount()).toBeLessThanOrEqual(80);
+
+    // 2. Monotonic priority protection: active Tier-4 rituals survive 40 burst attacks!
+    const prioDir = new BattleVfxDirector();
+    prioDir.trigger(
+      makeEvent({ id: 'prio_boss', kind: 'boss_intro', sourceId: null, targetId: null, label: '镇庭巨像' }),
+    );
+    prioDir.trigger(
+      makeEvent({ id: 'prio_bind', kind: 'bind_attempt', targetId: 'foe_1', value: 75 }),
+      { targetPos: BATTLE_STAGE_SLOTS.foeFront, bindChancePct: 75 },
+    );
+    for (let i = 0; i < 40; i += 1) {
+      prioDir.trigger(
+        makeEvent({ id: `prio_spam_${i}`, kind: 'crit', targetId: `foe_${i % 4}`, value: 50 + i }),
+        {
+          sourcePos: BATTLE_STAGE_SLOTS.allyFront,
+          targetPos: i % 2 === 0 ? BATTLE_STAGE_SLOTS.foeFront : BATTLE_STAGE_SLOTS.foeBack,
+          element: ALL_ELEMENTS[i % ALL_ELEMENTS.length],
+          skillTier: 'ultimate',
+        },
+      );
+    }
+    const prioEffects = (prioDir as unknown as { stageEffects: Array<{ kind: string }> }).stageEffects;
+    expect(prioEffects.length).toBeLessThanOrEqual(24);
+    expect(prioEffects.some((e) => e.kind === 'boss_intro')).toBe(true);
+    expect(prioEffects.some((e) => e.kind === 'bind_attempt')).toBe(true);
+
+    // 3. Strict monotonic eviction: when all 24 slots are Tier-3/Tier-4, lower-priority Tier-2 projectile/Tier-1 sigil/Tier-0 residue CANNOT evict them
+    const monoDir = new BattleVfxDirector();
+    for (let i = 0; i < 24; i += 1) {
+      monoDir.trigger(
+        makeEvent({ id: `mono_heal_${i}`, kind: 'heal', targetId: `ally_${i}`, value: 12 }),
+        { targetPos: BATTLE_STAGE_SLOTS.allyFront },
+      );
+    }
+    const monoEffects = (monoDir as unknown as { stageEffects: Array<{ kind: string }> }).stageEffects;
+    expect(monoEffects.length).toBe(24);
+    expect(monoEffects.every((e) => e.kind === 'heal_ripple')).toBe(true);
+
+    // Triggering an elemental hit pushes residue (Tier 0), cast_sigil (Tier 1), projectile (Tier 2), strike_arc (Tier 3), impact_flash (Tier 1)
+    // ONLY Tier-3 strike_arc may evict a Tier-3 heal_ripple; Tier 0/1/2 must NOT evict Tier-3!
+    monoDir.trigger(
+      makeEvent({ id: 'mono_elem_hit', kind: 'hit', targetId: 'foe_1', value: 30 }),
+      {
+        sourcePos: BATTLE_STAGE_SLOTS.allyFront,
+        targetPos: BATTLE_STAGE_SLOTS.foeFront,
+        element: 'fire',
+        skillTier: 'light',
+      },
+    );
+    expect(monoEffects.length).toBe(24);
+    expect(monoEffects.filter((e) => e.kind === 'heal_ripple').length).toBe(23);
+    expect(monoEffects.filter((e) => e.kind === 'strike_arc').length).toBe(1);
+    expect(monoEffects.some((e) => e.kind === 'element_residue')).toBe(false);
+    expect(monoEffects.some((e) => e.kind === 'cast_sigil')).toBe(false);
+    expect(monoEffects.some((e) => e.kind === 'element_projectile')).toBe(false);
+  });
+
+  it('coalesces same-beat element_residue preserving max duration/scale, replaces stale residues, and expires fully < 2000ms', () => {
+    // 1. Same-beat light follow-up NEVER downgrades an ultimate residue
+    const coalDir = new BattleVfxDirector();
+    coalDir.trigger(
+      makeEvent({ id: 'res_ult', kind: 'hit', targetId: 'foe_1', value: 70 }),
+      {
+        sourcePos: BATTLE_STAGE_SLOTS.allyFront,
+        targetPos: BATTLE_STAGE_SLOTS.foeFront,
+        element: 'fire',
+        skillTier: 'ultimate',
+      },
+    );
+    coalDir.trigger(
+      makeEvent({ id: 'res_light_followup', kind: 'hit', targetId: 'foe_1', value: 18 }),
+      {
+        sourcePos: BATTLE_STAGE_SLOTS.allyFront,
+        targetPos: BATTLE_STAGE_SLOTS.foeFront,
+        element: 'metal',
+        skillTier: 'light',
+      },
+    );
+    const residues = (
+      coalDir as unknown as {
+        stageEffects: Array<{ kind: string; durationMs: number; scale: number; ageMs: number; element?: ElementId }>;
+      }
+    ).stageEffects.filter((e) => e.kind === 'element_residue');
+    expect(residues.length).toBe(1);
+    expect(residues[0]!.durationMs).toBe(760);
+    expect(residues[0]!.scale).toBeGreaterThanOrEqual(1.2);
+    expect(residues[0]!.element).toBe('fire');
+
+    // 2. Stale decayed residue (> 30ms older) IS cleanly replaced by a fresh hit's residue
+    coalDir.update(0.25); // advances past hitstop + > 30ms into residue life
+    expect(residues[0]!.ageMs).toBeGreaterThan(30);
+    coalDir.trigger(
+      makeEvent({ id: 'res_fresh_water', kind: 'hit', targetId: 'foe_1', value: 26 }),
+      {
+        sourcePos: BATTLE_STAGE_SLOTS.allyFront,
+        targetPos: BATTLE_STAGE_SLOTS.foeFront,
+        element: 'water',
+        skillTier: 'light',
+      },
+    );
+    const afterReplace = (
+      coalDir as unknown as {
+        stageEffects: Array<{ kind: string; durationMs: number; ageMs: number; element?: ElementId }>;
+      }
+    ).stageEffects.filter((e) => e.kind === 'element_residue');
+    expect(afterReplace.length).toBe(1);
+    expect(afterReplace[0]!.ageMs).toBe(0);
+    expect(afterReplace[0]!.durationMs).toBe(440);
+    expect(afterReplace[0]!.element).toBe('water');
+
+    // 3. Full expiry strictly < 2000ms across all 5 elements (ultimate + detonate + crit)
+    for (const element of ALL_ELEMENTS) {
+      const dir = new BattleVfxDirector();
+      dir.trigger(
+        makeEvent({ id: `exp_${element}`, kind: 'crit', value: 92, effectiveness: 'advantage' }),
+        {
+          sourcePos: BATTLE_STAGE_SLOTS.allyFront,
+          targetPos: BATTLE_STAGE_SLOTS.foeFront,
+          element,
+          skillTier: 'ultimate',
+          isDetonate: true,
+        },
+      );
+      for (let f = 0; f < 120; f += 1) {
+        dir.update(0.016); // 1920ms < 2000ms
+      }
+      expect(dir.getActiveEffectCount(), `${element} effects must expire < 2000ms`).toBe(0);
+      expect(dir.getActiveParticleCount(), `${element} particles must expire < 2000ms`).toBe(0);
+      expect(dir.getHitstopRemainingMs()).toBe(0);
+      expect(dir.getCameraOffset()).toEqual({ x: 0, y: 0 });
+    }
+  });
+});
+
+describe('RedTeam Audit Regression Suite (P0/P1/P2 Fixes)', () => {
+  it('[P0-1] suppresses crit overlay fills & freezes ring expansion in reducedMotion and attenuates warm ivory/amber in reducedStimulus', () => {
+    // 1. reducedMotion: untyped crit emits strictly 0 fills, calm stroke-only halo, and frozen ring radii across time
+    const rmUntyped = new BattleVfxDirector({ reducedMotion: true });
+    rmUntyped.trigger(
+      makeEvent({ id: 'rm_crit_untyped', kind: 'crit', value: 88, effectiveness: 'neutral' }),
+      { sourcePos: BATTLE_STAGE_SLOTS.allyFront, targetPos: BATTLE_STAGE_SLOTS.foeFront },
+    );
+    const recRm0 = createRecorder();
+    rmUntyped.draw(recRm0.ctx, VIEWPORT.width, VIEWPORT.height, 'world');
+    assertCleanCanvas(recRm0);
+    expect(recRm0.fills.length, 'reducedMotion untyped crit must emit 0 bright flash fills').toBe(0);
+    expect(recRm0.radialGradients, 'reducedMotion crit must emit 0 radial glow flashes').toBe(0);
+
+    // Advance past 75ms crit hitstop + 90ms into strike_arc life -> ring radii must remain frozen!
+    rmUntyped.update(0.165);
+    const recRmLate = createRecorder();
+    rmUntyped.draw(recRmLate.ctx, VIEWPORT.width, VIEWPORT.height, 'world');
+    assertCleanCanvas(recRmLate);
+    expect(recRmLate.fills.length).toBe(0);
+    const rmArcs0 = recRm0.arcs.map((a) => Number(a.worldRadius.toFixed(3)));
+    const rmArcsLate = recRmLate.arcs.map((a) => Number(a.worldRadius.toFixed(3)));
+    expect(rmArcs0.length).toBeGreaterThanOrEqual(2);
+    expect(rmArcsLate, 'reducedMotion crit rings must not expand outward over time').toEqual(rmArcs0);
+
+    // Every elemental crit under reducedMotion respects fill <= 0.25 and WARM_IVORY_GLOW <= 0.25
+    for (const element of ALL_ELEMENTS) {
+      const dir = new BattleVfxDirector({ reducedMotion: true });
+      dir.trigger(
+        makeEvent({ id: `rm_crit_${element}`, kind: 'crit', value: 95, effectiveness: 'advantage' }),
+        {
+          sourcePos: BATTLE_STAGE_SLOTS.allyFront,
+          targetPos: BATTLE_STAGE_SLOTS.foeFront,
+          element,
+          skillTier: 'ultimate',
+        },
+      );
+      dir.update(0.12);
+      const rec = createRecorder();
+      dir.draw(rec.ctx, VIEWPORT.width, VIEWPORT.height, 'world');
+      assertCleanCanvas(rec);
+      expect(rec.radialGradients).toBe(0);
+      for (const p of rec.paints) {
+        if (p.op === 'fill') {
+          expect(p.effectiveAlpha, `reducedMotion crit ${element} fill alpha`).toBeLessThanOrEqual(0.25 + 1e-4);
+        }
+        if (isWarmIvoryStyle(p.style)) {
+          expect(p.effectiveAlpha, `reducedMotion crit ${element} ivory alpha`).toBeLessThanOrEqual(0.25 + 1e-4);
+        }
+      }
+    }
+
+    // 2. reducedStimulus (full motion): crit ivory fills & strokes attenuated <= 0.36, amber starburst lowered
+    const stimCrit = new BattleVfxDirector({ reducedMotion: false, reducedStimulus: true });
+    stimCrit.trigger(
+      makeEvent({ id: 'stim_crit_metal', kind: 'crit', value: 84, effectiveness: 'neutral' }),
+      {
+        sourcePos: BATTLE_STAGE_SLOTS.allyFront,
+        targetPos: BATTLE_STAGE_SLOTS.foeFront,
+        element: 'metal',
+        skillTier: 'ultimate',
+      },
+    );
+    for (const dt of [0, 0.11]) {
+      if (dt > 0) stimCrit.update(dt);
+      const rec = createRecorder();
+      stimCrit.draw(rec.ctx, VIEWPORT.width, VIEWPORT.height, 'world');
+      assertCleanCanvas(rec);
+      for (const p of rec.paints) {
+        if (isWarmIvoryStyle(p.style)) {
+          expect(
+            p.effectiveAlpha,
+            `reducedStimulus crit WARM_IVORY_GLOW must stay <= 0.36 (dt=${dt})`,
+          ).toBeLessThanOrEqual(0.36);
+        }
+      }
+    }
+  });
+
+  it('[P0-2/P1-1/P1-2/P2] enforces isBackRow-aware pixel caps under giant scale=3.0 across all elemental phases, crit overlay, and impact_flash + widens isBackRowX', () => {
+    // Widened isBackRowX boundaries: x <= 320 || x >= 900
+    expect(isBackRowX(320)).toBe(true);
+    expect(isBackRowX(900)).toBe(true);
+    expect(isBackRowX(321)).toBe(false);
+    expect(isBackRowX(899)).toBe(false);
+    expect(isBackRowX(Number.NaN)).toBe(false);
+
+    const opts = getElementalDrawOptions(false, false);
+    const strikeFns = {
+      fire: drawFireStrike,
+      water: drawWaterStrike,
+      wood: drawWoodStrike,
+      metal: drawMetalStrike,
+      earth: drawEarthStrike,
+    } as const;
+
+    const maxExcursion = (rec: ElementFxRecorder, cx: number, cy: number): number => {
+      let maxD = 0;
+      for (const p of rec.worldPts) {
+        const d = Math.hypot(p.x - cx, p.y - cy);
+        if (d > maxD) maxD = d;
+      }
+      for (const a of rec.arcs) {
+        const d = Math.hypot(a.worldX - cx, a.worldY - cy) + a.worldRadius;
+        if (d > maxD) maxD = d;
+      }
+      for (const el of rec.recordedEllipses) {
+        const d = Math.hypot(el.worldX - cx, el.worldY - cy) + Math.max(el.worldRx, el.worldRy);
+        if (d > maxD) maxD = d;
+      }
+      return maxD;
+    };
+
+    for (const isBackRow of [false, true]) {
+      const anchor = isBackRow ? BATTLE_STAGE_SLOTS.foeBack : BATTLE_STAGE_SLOTS.foeFront;
+      const giantEffectBase: Omit<ElementalEffectView, 'element'> = {
+        ageMs: 180,
+        durationMs: 320,
+        x: anchor.x,
+        y: anchor.y,
+        sourceX: BATTLE_STAGE_SLOTS.allyFront.x,
+        sourceY: BATTLE_STAGE_SLOTS.allyFront.y,
+        color: PALETTE.amberBright,
+        secondaryColor: PALETTE.elFire,
+        angle: 0,
+        scale: 3.0,
+        seedPhase: 0.7,
+        isHeavy: true,
+        skillTier: 'ultimate',
+        isDetonate: true,
+        isBackRow,
+      };
+
+      for (const element of ALL_ELEMENTS) {
+        const eff: ElementalEffectView = { ...giantEffectBase, element };
+
+        const sigilRec = createRecorder();
+        drawCastSigil(sigilRec.ctx, eff, opts);
+        assertCleanCanvas(sigilRec);
+        expect(
+          maxExcursion(sigilRec, anchor.x, anchor.y),
+          `cast_sigil ${element} back=${isBackRow} scale=3.0 must stay bounded`,
+        ).toBeLessThanOrEqual(isBackRow ? 74 : 98);
+
+        const strikeRec = createRecorder();
+        strikeRec.ctx.save();
+        strikeRec.ctx.translate(anchor.x, anchor.y);
+        strikeFns[element](strikeRec.ctx, eff, 0.5, 0.9, 0.95, opts);
+        strikeRec.ctx.restore();
+        assertCleanCanvas(strikeRec);
+        expect(
+          maxExcursion(strikeRec, anchor.x, anchor.y),
+          `strike ${element} back=${isBackRow} scale=3.0 must stay bounded`,
+        ).toBeLessThanOrEqual(isBackRow ? 84 : 114);
+
+        const sealRec = createRecorder();
+        sealRec.ctx.save();
+        sealRec.ctx.translate(anchor.x, anchor.y);
+        drawUltimateSealRing(sealRec.ctx, eff, 0.5, 0.95, 0.95, opts);
+        sealRec.ctx.restore();
+        assertCleanCanvas(sealRec);
+        expect(
+          maxExcursion(sealRec, anchor.x, anchor.y),
+          `ultimate_seal ${element} back=${isBackRow} scale=3.0 must stay bounded`,
+        ).toBeLessThanOrEqual(isBackRow ? 64 : 92);
+
+        const resRec = createRecorder();
+        drawElementResidue(resRec.ctx, { ...eff, ageMs: 260, durationMs: 440 }, opts);
+        assertCleanCanvas(resRec);
+        expect(
+          maxExcursion(resRec, anchor.x, anchor.y),
+          `element_residue ${element} back=${isBackRow} scale=3.0 must stay bounded`,
+        ).toBeLessThanOrEqual(isBackRow ? 78 : 110);
+      }
+
+      // Giant scale=3.0 crit overlay + impact_flash hard pixel caps via BattleVfxDirector
+      const critCapDir = new BattleVfxDirector();
+      const internal = critCapDir as unknown as {
+        stageEffects: Array<Record<string, unknown>>;
+      };
+      internal.stageEffects.push({
+        kind: 'strike_arc',
+        ageMs: 140,
+        durationMs: 360,
+        freezeDuringHitstop: true,
+        x: anchor.x,
+        y: anchor.y,
+        sourceX: BATTLE_STAGE_SLOTS.allyFront.x,
+        sourceY: BATTLE_STAGE_SLOTS.allyFront.y,
+        auxX: 1,
+        auxY: 0,
+        color: PALETTE.amberBright,
+        secondaryColor: PALETTE.elMetal,
+        angle: 0,
+        scale: 3.0,
+        seedPhase: 0.4,
+        bindChancePct: 0,
+        targetId: 'foe_1',
+        label: '',
+        isHeavy: true,
+        element: 'metal',
+        skillTier: 'ultimate',
+        isDetonate: false,
+        isBackRow,
+        isCrit: true,
+      });
+      const critRec = createRecorder();
+      critCapDir.draw(critRec.ctx, VIEWPORT.width, VIEWPORT.height, 'world');
+      assertCleanCanvas(critRec);
+      const sortedCritRings = critRec.arcs.map((a) => a.worldRadius).sort((a, b) => a - b);
+      expect(sortedCritRings.length).toBe(2);
+      expect(
+        sortedCritRings[0]!,
+        `crit inner ring back=${isBackRow} scale=3.0 must cap <= ${isBackRow ? 46 : 68}`,
+      ).toBeLessThanOrEqual(isBackRow ? 46 : 68);
+      expect(
+        sortedCritRings[1]!,
+        `crit outer ring back=${isBackRow} scale=3.0 must cap <= ${isBackRow ? 64 : 96}`,
+      ).toBeLessThanOrEqual(isBackRow ? 64 : 96);
+
+      // Untyped crit overlay: verifies 8-point starburst longR hard cap <= 44 (back) / 62 (front)
+      const untypedCritDir = new BattleVfxDirector();
+      (untypedCritDir as unknown as { stageEffects: Array<Record<string, unknown>> }).stageEffects.push({
+        kind: 'strike_arc',
+        ageMs: 220,
+        durationMs: 360,
+        freezeDuringHitstop: true,
+        x: anchor.x,
+        y: anchor.y,
+        sourceX: BATTLE_STAGE_SLOTS.allyFront.x,
+        sourceY: BATTLE_STAGE_SLOTS.allyFront.y,
+        auxX: 1,
+        auxY: 0,
+        color: PALETTE.amberBright,
+        secondaryColor: PALETTE.elFire,
+        angle: 0,
+        scale: 3.0,
+        seedPhase: 0.4,
+        bindChancePct: 0,
+        targetId: 'foe_1',
+        label: '',
+        isHeavy: true,
+        element: null,
+        isBackRow,
+        isCrit: true,
+      });
+      const untypedCritRec = createRecorder();
+      untypedCritDir.draw(untypedCritRec.ctx, VIEWPORT.width, VIEWPORT.height, 'world');
+      assertCleanCanvas(untypedCritRec);
+      const maxStarR = Math.max(0, ...untypedCritRec.worldPts.map((p) => Math.hypot(p.x - anchor.x, p.y - anchor.y)));
+      expect(
+        maxStarR,
+        `crit starburst longR back=${isBackRow} scale=3.0 must cap <= ${isBackRow ? 44 : 62}`,
+      ).toBeLessThanOrEqual(isBackRow ? 44 : 62);
+
+      const flashCapDir = new BattleVfxDirector();
+      const flashInternal = flashCapDir as unknown as {
+        stageEffects: Array<Record<string, unknown>>;
+      };
+      flashInternal.stageEffects.push({
+        kind: 'impact_flash',
+        ageMs: 40,
+        durationMs: 145,
+        freezeDuringHitstop: true,
+        x: anchor.x,
+        y: anchor.y,
+        sourceX: BATTLE_STAGE_SLOTS.allyFront.x,
+        sourceY: BATTLE_STAGE_SLOTS.allyFront.y,
+        auxX: 1,
+        auxY: 0,
+        color: PALETTE.amberBright,
+        secondaryColor: PALETTE.elFire,
+        angle: 0,
+        scale: 3.0,
+        seedPhase: 0.4,
+        bindChancePct: 0,
+        targetId: 'foe_1',
+        label: '',
+        isHeavy: true,
+        element: 'fire',
+        isBackRow,
+      });
+      const flashRec = createRecorder();
+      flashCapDir.draw(flashRec.ctx, VIEWPORT.width, VIEWPORT.height, 'world');
+      assertCleanCanvas(flashRec);
+      const maxFlashR = Math.max(0, ...flashRec.arcs.map((a) => a.worldRadius));
+      expect(
+        maxFlashR,
+        `impact_flash coreR back=${isBackRow} scale=3.0 must cap <= ${isBackRow ? 36 : 56}`,
+      ).toBeLessThanOrEqual(isBackRow ? 36 : 56);
+    }
+
+    // Spawned impact_flash applies rowScale (0.74x) and aoeMul (0.8x)
+    const fFront = new BattleVfxDirector();
+    const fBackAoe = new BattleVfxDirector();
+    fFront.trigger(makeEvent({ id: 'flash_row_front', kind: 'crit', value: 80 }), {
+      sourcePos: BATTLE_STAGE_SLOTS.allyFront,
+      targetPos: BATTLE_STAGE_SLOTS.foeFront,
+      element: 'fire',
+    });
+    fBackAoe.trigger(makeEvent({ id: 'flash_row_back_aoe', kind: 'crit', value: 80 }), {
+      sourcePos: BATTLE_STAGE_SLOTS.allyFront,
+      targetPos: BATTLE_STAGE_SLOTS.foeBack,
+      element: 'fire',
+      isAoe: true,
+    });
+    const frontFlash = (
+      fFront as unknown as { stageEffects: Array<{ kind: string; scale: number; isBackRow?: boolean }> }
+    ).stageEffects.find((e) => e.kind === 'impact_flash')!;
+    const backAoeFlash = (
+      fBackAoe as unknown as { stageEffects: Array<{ kind: string; scale: number; isBackRow?: boolean }> }
+    ).stageEffects.find((e) => e.kind === 'impact_flash')!;
+    expect(frontFlash.isBackRow).toBe(false);
+    expect(backAoeFlash.isBackRow).toBe(true);
+    expect(backAoeFlash.scale).toBeCloseTo(frontFlash.scale * 0.74 * 0.8, 4);
+  });
+
+  it('[P0-2/P1-2/P1-5] coalesces same-beat impact_flash (<=80ms) and duplicate projectile/strike (<=30ms) without rewinding active ageMs < 0', () => {
+    // 1. impact_flash coalescing across 3 hits within 80ms (same target & within 24px), preserving strongest scale & active ageMs >= 0
+    const flashDir = new BattleVfxDirector();
+    flashDir.trigger(
+      makeEvent({ id: 'fl_1', kind: 'hit', targetId: 'foe_1', value: 40, effectiveness: 'advantage' }),
+      {
+        sourcePos: BATTLE_STAGE_SLOTS.allyFront,
+        targetPos: BATTLE_STAGE_SLOTS.foeFront,
+        element: 'fire',
+        skillTier: 'heavy',
+        delayMs: 0,
+      },
+    );
+    flashDir.trigger(
+      makeEvent({ id: 'fl_2', kind: 'crit', targetId: 'foe_1', value: 92, effectiveness: 'neutral' }),
+      {
+        sourcePos: BATTLE_STAGE_SLOTS.allyFront,
+        targetPos: BATTLE_STAGE_SLOTS.foeFront,
+        element: 'metal',
+        skillTier: 'ultimate',
+        delayMs: 45,
+      },
+    );
+    flashDir.trigger(
+      makeEvent({ id: 'fl_3', kind: 'hit', targetId: 'foe_near', value: 38, effectiveness: 'advantage' }),
+      {
+        sourcePos: BATTLE_STAGE_SLOTS.allyFront,
+        targetPos: { x: BATTLE_STAGE_SLOTS.foeFront.x + 12, y: BATTLE_STAGE_SLOTS.foeFront.y + 8 },
+        element: 'water',
+        skillTier: 'heavy',
+        delayMs: 70,
+      },
+    );
+    const flashes = (
+      flashDir as unknown as { stageEffects: Array<{ kind: string; scale: number; ageMs: number }> }
+    ).stageEffects.filter((e) => e.kind === 'impact_flash');
+    expect(flashes.length, '3 rapid impact_flashes within 80ms / 24px must coalesce into 1').toBe(1);
+    expect(flashes[0]!.scale).toBeGreaterThanOrEqual(1.45);
+    expect(flashes[0]!.ageMs, 'active impact_flash must NEVER rewind below 0').toBeGreaterThanOrEqual(0);
+
+    // 2. Duplicate same-source/same-target/same-element/same-beat (<=30ms) projectile & strike coalesce and NEVER rewind active ageMs < 0
+    const dupDir = new BattleVfxDirector();
+    dupDir.trigger(
+      makeEvent({ id: 'dup_1', kind: 'hit', targetId: 'foe_1', value: 32 }),
+      {
+        sourcePos: BATTLE_STAGE_SLOTS.allyFront,
+        targetPos: BATTLE_STAGE_SLOTS.foeFront,
+        element: 'wood',
+        skillTier: 'light',
+        delayMs: 0,
+      },
+    );
+    dupDir.trigger(
+      makeEvent({ id: 'dup_2', kind: 'crit', targetId: 'foe_1', value: 84 }),
+      {
+        sourcePos: BATTLE_STAGE_SLOTS.allyFront,
+        targetPos: BATTLE_STAGE_SLOTS.foeFront,
+        element: 'wood',
+        skillTier: 'ultimate',
+        delayMs: 20,
+      },
+    );
+    const dupEffects = (
+      dupDir as unknown as {
+        stageEffects: Array<{ kind: string; ageMs: number; scale: number; isCrit?: boolean; skillTier?: string }>;
+      }
+    ).stageEffects;
+    const projs = dupEffects.filter((e) => e.kind === 'element_projectile');
+    const strikes = dupEffects.filter((e) => e.kind === 'strike_arc');
+    const sigils = dupEffects.filter((e) => e.kind === 'cast_sigil');
+    const residues = dupEffects.filter((e) => e.kind === 'element_residue');
+
+    expect(projs.length).toBe(1);
+    expect(strikes.length).toBe(1);
+    expect(sigils.length).toBe(1);
+    expect(residues.length).toBe(1);
+    expect(strikes[0]!.isCrit).toBe(true);
+    expect(strikes[0]!.skillTier).toBe('ultimate');
+    expect(projs[0]!.ageMs).toBeGreaterThanOrEqual(0);
+    expect(strikes[0]!.ageMs).toBeGreaterThanOrEqual(0);
+    expect(sigils[0]!.ageMs).toBeGreaterThanOrEqual(0);
+    expect(residues[0]!.ageMs).toBeGreaterThanOrEqual(0);
+  });
+
+  it('[P0-2/P1-2] skips impact_flash on disadvantage & explicit light neutral hits and applies 0.82 strike damp on disadvantage', () => {
+    const neuDir = new BattleVfxDirector();
+    const disDir = new BattleVfxDirector();
+    const lightDir = new BattleVfxDirector();
+
+    neuDir.trigger(
+      makeEvent({ id: 'cmp_dis', kind: 'hit', value: 42, effectiveness: 'neutral' }),
+      {
+        sourcePos: BATTLE_STAGE_SLOTS.allyFront,
+        targetPos: BATTLE_STAGE_SLOTS.foeFront,
+        element: 'fire',
+        skillTier: 'heavy',
+      },
+    );
+    disDir.trigger(
+      makeEvent({ id: 'cmp_dis', kind: 'hit', value: 24, effectiveness: 'disadvantage' }),
+      {
+        sourcePos: BATTLE_STAGE_SLOTS.allyFront,
+        targetPos: BATTLE_STAGE_SLOTS.foeFront,
+        element: 'fire',
+        skillTier: 'heavy',
+      },
+    );
+    lightDir.trigger(
+      makeEvent({ id: 'cmp_light', kind: 'hit', value: 22, effectiveness: 'neutral' }),
+      {
+        sourcePos: BATTLE_STAGE_SLOTS.allyFront,
+        targetPos: BATTLE_STAGE_SLOTS.foeFront,
+        element: 'fire',
+        skillTier: 'light',
+      },
+    );
+
+    const neuEffects = (neuDir as unknown as { stageEffects: Array<{ kind: string; scale: number }> }).stageEffects;
+    const disEffects = (disDir as unknown as { stageEffects: Array<{ kind: string; scale: number }> }).stageEffects;
+    const lightEffects = (lightDir as unknown as { stageEffects: Array<{ kind: string; scale: number }> }).stageEffects;
+
+    expect(neuEffects.some((e) => e.kind === 'impact_flash')).toBe(true);
+    expect(disEffects.some((e) => e.kind === 'impact_flash')).toBe(false);
+    expect(lightEffects.some((e) => e.kind === 'impact_flash')).toBe(false);
+
+    const neuStrike = neuEffects.find((e) => e.kind === 'strike_arc')!;
+    const disStrike = disEffects.find((e) => e.kind === 'strike_arc')!;
+    expect(disStrike.scale).toBeCloseTo(neuStrike.scale * 0.82, 4);
+  });
+
+  it('[P1-4] preserves continuous symmetric rotation across foe->ally horizontal branch cut (sourceY = y +/- 1) on water and wood strikes', () => {
+    const opts = getElementalDrawOptions(false, false);
+    const x = BATTLE_STAGE_SLOTS.allyFront.x;
+    const y = BATTLE_STAGE_SLOTS.allyFront.y;
+    const sourceX = BATTLE_STAGE_SLOTS.foeFront.x;
+
+    for (const [label, fn] of [
+      ['water', drawWaterStrike],
+      ['wood', drawWoodStrike],
+    ] as const) {
+      const effAbove: ElementalEffectView = {
+        ageMs: 60,
+        durationMs: 280,
+        x,
+        y,
+        sourceX,
+        sourceY: y - 1,
+        color: PALETTE.elWater,
+        secondaryColor: PALETTE.jadeBright,
+        angle: Math.atan2(1, x - sourceX),
+        scale: 1,
+        seedPhase: 0.5,
+        isHeavy: false,
+        element: label,
+      };
+      const effBelow: ElementalEffectView = {
+        ...effAbove,
+        sourceY: y + 1,
+        angle: Math.atan2(-1, x - sourceX),
+      };
+
+      const recAbove = createRecorder();
+      fn(recAbove.ctx, effAbove, 0.25, 0.55, 0.9, opts);
+      assertCleanCanvas(recAbove);
+
+      const recBelow = createRecorder();
+      fn(recBelow.ctx, effBelow, 0.25, 0.55, 0.9, opts);
+      assertCleanCanvas(recBelow);
+
+      expect(recAbove.rotations.length).toBeGreaterThanOrEqual(1);
+      expect(recBelow.rotations.length).toBeGreaterThanOrEqual(1);
+      const diff = Math.abs(recAbove.rotations[0]! - recBelow.rotations[0]!);
+      expect(
+        diff,
+        `${label} foe->ally rotation must not jump across +/-PI branch cut (got diff=${diff.toFixed(3)} rad)`,
+      ).toBeLessThan(0.05);
+    }
+  });
+
+  it('[P1-5] unlatches reducedStimulus when setReducedMotion(false) is called after constructor({ reducedMotion: true }), unless explicitly enabled', () => {
+    // 1. Implicit reducedStimulus via reducedMotion unlatches cleanly
+    const dir = new BattleVfxDirector({ reducedMotion: true });
+    expect(dir.isReducedStimulus()).toBe(true);
+    dir.setReducedMotion(false);
+    expect(dir.isReducedStimulus()).toBe(false);
+
+    const fullRef = new BattleVfxDirector({ reducedMotion: false, reducedStimulus: false });
+    const ev = makeEvent({ id: 'unlatch_crit', kind: 'crit', value: 86 });
+    const ctx: VfxTriggerContext = {
+      sourcePos: BATTLE_STAGE_SLOTS.allyFront,
+      targetPos: BATTLE_STAGE_SLOTS.foeFront,
+      element: 'fire',
+    };
+    dir.trigger(ev, ctx);
+    fullRef.trigger(ev, ctx);
+    expect(dir.getUnitTransform('foe_1').hitFlash).toBeCloseTo(fullRef.getUnitTransform('foe_1').hitFlash, 4);
+    expect(dir.getUnitTransform('foe_1').hitFlash).toBeGreaterThan(0.9);
+    expect(dir.getCameraOffset().x).toBeCloseTo(fullRef.getCameraOffset().x, 4);
+    expect(dir.getCameraOffset().y).toBeCloseTo(fullRef.getCameraOffset().y, 4);
+
+    // 2. Explicit reducedStimulus stays active when reducedMotion is disabled, until explicitly cleared
+    const explicitDir = new BattleVfxDirector({ reducedMotion: true, reducedStimulus: true });
+    explicitDir.setReducedMotion(false);
+    expect(explicitDir.isReducedStimulus()).toBe(true);
+    explicitDir.trigger(ev, ctx);
+    expect(explicitDir.getUnitTransform('foe_1').hitFlash).toBeLessThanOrEqual(0.36);
+
+    explicitDir.setReducedStimulus(false);
+    expect(explicitDir.isReducedStimulus()).toBe(false);
+  });
+
+  it('[P1-3/P1-6/P1-7] survives 100-turn marathon with bounded pools, cached gradients, clean clear(), Tier-1 ivory alpha, and degenerate input fuzzing', () => {
+    // 1. Tier-1 WARM_IVORY_GLOW alpha table returns exact cached rgba without fallback mismatch
+    const a1 = withAlpha(WARM_IVORY_GLOW, 0.5);
+    const a2 = withAlpha(WARM_IVORY_GLOW, 0.5);
+    expect(a1).toBe('rgba(255, 246, 223, 0.500)');
+    expect(a1).toBe(a2);
+
+    // 2. 100-turn marathon endurance test with shared canvas ctx
+    const marathon = new BattleVfxDirector();
+    const rec = createRecorder();
+    let gradsAtTurn50 = 0;
+    const foeTargets = [
+      BATTLE_STAGE_SLOTS.foeFront,
+      BATTLE_STAGE_SLOTS.foeBackSlots[0],
+      BATTLE_STAGE_SLOTS.foeBackSlots[1],
+    ] as const;
+    const tiers = ['light', 'heavy', 'ultimate'] as const;
+
+    for (let turn = 0; turn < 100; turn += 1) {
+      const element = ALL_ELEMENTS[turn % ALL_ELEMENTS.length]!;
+      const tier = tiers[turn % tiers.length]!;
+      const kind: BattleEventKind = turn % 7 === 0 ? 'shield_break' : turn % 3 === 0 ? 'crit' : 'hit';
+      marathon.trigger(
+        makeEvent({
+          id: `marathon_${turn}`,
+          kind,
+          targetId: `foe_${turn % 3}`,
+          value: 28 + (turn % 40),
+          effectiveness: turn % 4 === 0 ? 'advantage' : turn % 5 === 0 ? 'disadvantage' : 'neutral',
+        }),
+        {
+          sourcePos: turn % 2 === 0 ? BATTLE_STAGE_SLOTS.allyFront : BATTLE_STAGE_SLOTS.allyBack,
+          targetPos: foeTargets[turn % foeTargets.length]!,
+          element,
+          skillTier: tier,
+          isAoe: turn % 6 === 0,
+          isDetonate: turn % 9 === 0,
+        },
+      );
+
+      for (let f = 0; f < 4; f += 1) {
+        marathon.update(0.016);
+        marathon.draw(rec.ctx, VIEWPORT.width, VIEWPORT.height);
+      }
+
+      const internal = marathon as unknown as {
+        stageEffects: unknown[];
+        callouts: unknown[];
+        shakes: unknown[];
+      };
+      expect(internal.stageEffects.length).toBeLessThanOrEqual(24);
+      expect(internal.callouts.length).toBeLessThanOrEqual(16);
+      expect(internal.shakes.length).toBeLessThanOrEqual(4);
+      expect(marathon.getActiveParticleCount()).toBeLessThanOrEqual(80);
+      if (turn === 50) {
+        gradsAtTurn50 = rec.radialGradients;
+      }
+    }
+    assertCleanCanvas(rec);
+    // All radial flash gradients are warmed up well before turn 50 -> 0 new allocations on turns 51..99!
+    expect(rec.radialGradients).toBe(gradsAtTurn50);
+
+    marathon.clear(true);
+    expect(marathon.getActiveEffectCount()).toBe(0);
+    expect(marathon.getActiveParticleCount()).toBe(0);
+    expect(marathon.getHitstopRemainingMs()).toBe(0);
+    expect(marathon.getCameraOffset()).toEqual({ x: 0, y: 0 });
+
+    // 3. Degenerate input fuzzing across every exported vfxElements.ts draw entry
+    const opts = getElementalDrawOptions(false, false);
+    const strikeFns = [drawFireStrike, drawWaterStrike, drawWoodStrike, drawMetalStrike, drawEarthStrike] as const;
+    const baseEff: ElementalEffectView = {
+      ageMs: 50,
+      durationMs: 280,
+      x: 600,
+      y: 312,
+      sourceX: 430,
+      sourceY: 312,
+      color: PALETTE.amberBright,
+      secondaryColor: PALETTE.elFire,
+      angle: 0,
+      scale: 1,
+      seedPhase: 0.5,
+      isHeavy: true,
+      element: 'fire',
+      skillTier: 'ultimate',
+      isDetonate: true,
+    };
+
+    const badEffects: readonly ElementalEffectView[] = [
+      { ...baseEff, durationMs: 0 },
+      { ...baseEff, durationMs: -10 },
+      { ...baseEff, durationMs: Number.NaN },
+      { ...baseEff, durationMs: Number.POSITIVE_INFINITY },
+      { ...baseEff, scale: 0 },
+      { ...baseEff, scale: -1 },
+      { ...baseEff, scale: Number.NaN },
+      { ...baseEff, scale: Number.POSITIVE_INFINITY },
+      { ...baseEff, x: Number.NaN },
+      { ...baseEff, y: Number.NEGATIVE_INFINITY },
+      { ...baseEff, sourceX: Number.NaN, sourceY: Number.NaN },
+      { ...baseEff, ageMs: Number.NaN },
+      { ...baseEff, angle: Number.NaN, seedPhase: Number.NaN },
+      { ...baseEff, sourceX: baseEff.x, sourceY: baseEff.y },
+      { ...baseEff, sourceX: baseEff.x - 2, sourceY: baseEff.y },
+    ];
+
+    for (const element of ALL_ELEMENTS) {
+      for (const bad of badEffects) {
+        const eff: ElementalEffectView = { ...bad, element };
+        const fuzzRec = createRecorder();
+        drawCastSigil(fuzzRec.ctx, eff, opts);
+        drawElementProjectile(fuzzRec.ctx, eff, opts);
+        drawElementResidue(fuzzRec.ctx, eff, opts);
+        for (const fn of strikeFns) {
+          fn(fuzzRec.ctx, eff, 0.3, 0.5, 0.9, opts);
+          fn(fuzzRec.ctx, eff, Number.NaN, Number.POSITIVE_INFINITY, Number.NaN, opts);
+        }
+        drawUltimateSealRing(fuzzRec.ctx, eff, 0.3, 0.5, 0.9, opts);
+        drawUltimateSealRing(fuzzRec.ctx, eff, Number.NaN, Number.NaN, Number.NaN, opts);
+        assertCleanCanvas(fuzzRec);
+      }
+    }
+  });
+});
+
+describe('Split 1 RedTeam Audit Fixes (4b845d1d + 8d9efd84)', () => {
+  it('[4b845d1d P1 + 8d9efd84 P0-1] fixes mergeCoalescedAgeMs, prevents impact_flash self-strobing, enforces <3Hz flash-rate governor, AoE single-flash, crit+break dedup, and unit hitFlash anti-strobe', () => {
+    // 1. Delayed-then-immediate coalescing: delayMs:20 followed by delayMs:0 must keep ageMs === 0 (never hide immediate hit at -20!)
+    const delThenImm = new BattleVfxDirector();
+    delThenImm.trigger(
+      makeEvent({ id: 'coal_del_first', kind: 'hit', targetId: 'foe_1', value: 30, effectiveness: 'advantage' }),
+      {
+        sourcePos: BATTLE_STAGE_SLOTS.allyFront,
+        targetPos: BATTLE_STAGE_SLOTS.foeFront,
+        element: 'fire',
+        skillTier: 'heavy',
+        delayMs: 20,
+      },
+    );
+    delThenImm.trigger(
+      makeEvent({ id: 'coal_imm_second', kind: 'hit', targetId: 'foe_1', value: 34, effectiveness: 'advantage' }),
+      {
+        sourcePos: BATTLE_STAGE_SLOTS.allyFront,
+        targetPos: BATTLE_STAGE_SLOTS.foeFront,
+        element: 'fire',
+        skillTier: 'heavy',
+        delayMs: 0,
+      },
+    );
+    const delImmEffects = (
+      delThenImm as unknown as { stageEffects: Array<{ kind: string; ageMs: number }> }
+    ).stageEffects;
+    for (const kind of ['cast_sigil', 'element_projectile', 'strike_arc', 'impact_flash']) {
+      const matching = delImmEffects.filter((e) => e.kind === kind);
+      expect(matching.length, `${kind} should coalesce delayed+immediate`).toBe(1);
+      expect(matching[0]!.ageMs, `${kind} delayed-then-immediate must surface immediately at ageMs=0`).toBe(0);
+    }
+
+    // 2. Chained delayed coalescing:
+    //    (a) Within 30ms window (200, 215, 228ms): all 4 kinds coalesce to earliest beat (-200), NEVER drifting to -228!
+    const chainedDel = new BattleVfxDirector();
+    for (const delayMs of [200, 215, 228]) {
+      chainedDel.trigger(
+        makeEvent({ id: `chain_${delayMs}`, kind: 'hit', targetId: 'foe_1', value: 28, effectiveness: 'advantage' }),
+        {
+          sourcePos: BATTLE_STAGE_SLOTS.allyFront,
+          targetPos: BATTLE_STAGE_SLOTS.foeFront,
+          element: 'water',
+          skillTier: 'heavy',
+          delayMs,
+        },
+      );
+    }
+    const chainedEffects = (
+      chainedDel as unknown as { stageEffects: Array<{ kind: string; ageMs: number }> }
+    ).stageEffects;
+    for (const kind of ['cast_sigil', 'element_projectile', 'strike_arc', 'impact_flash']) {
+      const matching = chainedEffects.filter((e) => e.kind === kind);
+      expect(matching.length, `${kind} chained delays should coalesce into 1`).toBe(1);
+      expect(matching[0]!.ageMs, `${kind} chained delays (200,215,228) must stay at earliest -200`).toBe(-200);
+    }
+
+    //    (b) Wider delayed chain (200, 250, 300ms): impact_flash stays strictly 1 at earliest -200 (zero chain-creep to -300!)
+    const wideChain = new BattleVfxDirector();
+    for (const delayMs of [200, 250, 300]) {
+      wideChain.trigger(
+        makeEvent({ id: `wchain_${delayMs}`, kind: 'hit', targetId: 'foe_1', value: 28, effectiveness: 'advantage' }),
+        {
+          sourcePos: BATTLE_STAGE_SLOTS.allyFront,
+          targetPos: BATTLE_STAGE_SLOTS.foeFront,
+          element: 'water',
+          skillTier: 'heavy',
+          delayMs,
+        },
+      );
+    }
+    const wideFlashes = (
+      wideChain as unknown as { stageEffects: Array<{ kind: string; ageMs: number }> }
+    ).stageEffects.filter((e) => e.kind === 'impact_flash');
+    expect(wideFlashes.length, 'impact_flash across 200,250,300ms stays strictly 1').toBe(1);
+    expect(wideFlashes[0]!.ageMs, 'impact_flash across 200,250,300ms stays at earliest -200').toBe(-200);
+
+    // 3. Active decaying impact_flash (ageMs = 70ms) MUST NOT rewind to 0 when follow-up hits land (prevents ~14Hz self-strobing!)
+    const strobeDir = new BattleVfxDirector();
+    strobeDir.trigger(
+      makeEvent({ id: 'strobe_1', kind: 'crit', targetId: 'foe_1', value: 80 }),
+      {
+        sourcePos: BATTLE_STAGE_SLOTS.allyFront,
+        targetPos: BATTLE_STAGE_SLOTS.foeFront,
+        element: 'metal',
+        skillTier: 'ultimate',
+      },
+    );
+    // Advance past 75ms crit hitstop + 70ms active flash decay (wait: impact_flash freezes during hitstop, so 75 + 70 = 145ms? No, duration is 145ms!)
+    // Advance 75ms (hitstop) + 70ms = 145ms real time -> impact_flash ageMs === 70ms!
+    strobeDir.update(0.145);
+    const flashBeforeFollowup = (
+      strobeDir as unknown as { stageEffects: Array<{ kind: string; ageMs: number; durationMs: number }> }
+    ).stageEffects.find((e) => e.kind === 'impact_flash')!;
+    expect(flashBeforeFollowup).toBeDefined();
+    expect(flashBeforeFollowup.ageMs).toBeCloseTo(70, 3);
+    const origDuration = flashBeforeFollowup.durationMs;
+
+    strobeDir.trigger(
+      makeEvent({ id: 'strobe_2', kind: 'shield_break', targetId: 'foe_1', value: null }),
+      { targetPos: BATTLE_STAGE_SLOTS.foeFront },
+    );
+    const flashesAfterFollowup = (
+      strobeDir as unknown as { stageEffects: Array<{ kind: string; ageMs: number; durationMs: number }> }
+    ).stageEffects.filter((e) => e.kind === 'impact_flash');
+    expect(flashesAfterFollowup.length).toBe(1);
+    expect(
+      flashesAfterFollowup[0]!.ageMs,
+      'Decaying impact_flash at ageMs=70 MUST NOT rewind back to 0 on follow-up hit',
+    ).toBeCloseTo(70, 3);
+    expect(
+      flashesAfterFollowup[0]!.durationMs,
+      'Decaying impact_flash MUST NOT extend duration to re-brighten mid-decay',
+    ).toBe(origDuration);
+
+    // 4. Global & per-unit <3Hz (>= 333ms) flash-rate governor across rapid 100ms multi-beats over 1000ms
+    const rateDir = new BattleVfxDirector();
+    const emittedFlashTimestamps: number[] = [];
+    let prevFlashObj: object | null = null;
+    for (let stepIdx = 0; stepIdx < 10; stepIdx += 1) {
+      if (stepIdx > 0) {
+        rateDir.update(0.1); // 100ms real time between beats
+      }
+      const clockMs = stepIdx * 100;
+      rateDir.trigger(
+        makeEvent({ id: `rate_crit_${stepIdx}`, kind: 'crit', targetId: `foe_${stepIdx % 2}`, value: 75 }),
+        {
+          sourcePos: BATTLE_STAGE_SLOTS.allyFront,
+          targetPos: stepIdx % 2 === 0 ? BATTLE_STAGE_SLOTS.foeFront : BATTLE_STAGE_SLOTS.foeBack,
+          element: 'fire',
+          skillTier: 'ultimate',
+        },
+      );
+      const curFlashes = (
+        rateDir as unknown as { stageEffects: Array<{ kind: string; ageMs: number }> }
+      ).stageEffects.filter((e) => e.kind === 'impact_flash');
+      expect(curFlashes.length).toBeLessThanOrEqual(1);
+      const curObj = curFlashes[0] ?? null;
+      if (curObj !== null && curObj !== prevFlashObj && curObj.ageMs === 0) {
+        emittedFlashTimestamps.push(clockMs);
+        prevFlashObj = curObj;
+      }
+    }
+    expect(emittedFlashTimestamps.length, 'At most 3 impact_flashes permitted in 1000ms (<3Hz)').toBeLessThanOrEqual(3);
+    expect(emittedFlashTimestamps.length, 'Governor must still allow prominent flashes >= 333ms apart').toBeGreaterThanOrEqual(2);
+    for (let i = 1; i < emittedFlashTimestamps.length; i += 1) {
+      expect(
+        emittedFlashTimestamps[i]! - emittedFlashTimestamps[i - 1]!,
+        'Consecutive impact_flashes must be separated by >= 333ms',
+      ).toBeGreaterThanOrEqual(333);
+    }
+
+    // 5. AoE 3-target same-beat burst emits strictly 1 impact_flash (no triple full-stage flash!)
+    const aoeFlashDir = new BattleVfxDirector();
+    const aoeTargets = [
+      BATTLE_STAGE_SLOTS.foeFront,
+      BATTLE_STAGE_SLOTS.foeBackSlots[0],
+      BATTLE_STAGE_SLOTS.foeBackSlots[1],
+    ] as const;
+    for (let i = 0; i < aoeTargets.length; i += 1) {
+      aoeFlashDir.trigger(
+        makeEvent({ id: `aoe_fl_${i}`, kind: 'crit', targetId: `foe_${i}`, value: 64 }),
+        {
+          sourcePos: BATTLE_STAGE_SLOTS.allyFront,
+          targetPos: aoeTargets[i]!,
+          element: 'fire',
+          skillTier: 'ultimate',
+          isAoe: true,
+        },
+      );
+    }
+    const aoeFlashes = (
+      aoeFlashDir as unknown as { stageEffects: Array<{ kind: string }> }
+    ).stageEffects.filter((e) => e.kind === 'impact_flash');
+    expect(aoeFlashes.length, 'Same-beat 3-target AoE must emit strictly 1 impact_flash').toBe(1);
+
+    // 6. Crit + shield_break on same target within same beat coalesce into 1 bounded impact_flash
+    const critBreakDir = new BattleVfxDirector();
+    critBreakDir.trigger(
+      makeEvent({ id: 'cb_crit', kind: 'crit', targetId: 'foe_1', value: 92 }),
+      { sourcePos: BATTLE_STAGE_SLOTS.allyFront, targetPos: BATTLE_STAGE_SLOTS.foeFront, element: 'metal' },
+    );
+    critBreakDir.trigger(
+      makeEvent({ id: 'cb_break', kind: 'shield_break', targetId: 'foe_1', value: null }),
+      { targetPos: BATTLE_STAGE_SLOTS.foeFront },
+    );
+    const cbFlashes = (
+      critBreakDir as unknown as { stageEffects: Array<{ kind: string }> }
+    ).stageEffects.filter((e) => e.kind === 'impact_flash');
+    expect(cbFlashes.length, 'Crit + shield_break on same target must coalesce into 1 impact_flash').toBe(1);
+
+    // 7. setUnitHitFlash suppresses >3Hz dark->bright counter-attack strobing on the same unit within <333ms
+    const unitFlashDir = new BattleVfxDirector();
+    unitFlashDir.trigger(
+      makeEvent({ id: 'uf_1', kind: 'hit', targetId: 'foe_1', value: 20 }),
+      { sourcePos: BATTLE_STAGE_SLOTS.allyFront, targetPos: BATTLE_STAGE_SLOTS.foeFront },
+    );
+    expect(unitFlashDir.getUnitTransform('foe_1').hitFlash).toBeGreaterThan(0);
+    unitFlashDir.update(0.06); // 60ms: first 33ms flash ended (unit is dark)
+    expect(unitFlashDir.getUnitTransform('foe_1').hitFlash).toBe(0);
+
+    // Repeated hits at 60ms and 160ms (< 333ms) must NOT re-strobe unit hitFlash!
+    unitFlashDir.trigger(
+      makeEvent({ id: 'uf_2', kind: 'hit', targetId: 'foe_1', value: 20 }),
+      { sourcePos: BATTLE_STAGE_SLOTS.allyFront, targetPos: BATTLE_STAGE_SLOTS.foeFront },
+    );
+    expect(unitFlashDir.getUnitTransform('foe_1').hitFlash, 'Second hit at 60ms (<333ms) must not strobe unit hitFlash').toBe(0);
+    unitFlashDir.update(0.1); // t=160ms
+    unitFlashDir.trigger(
+      makeEvent({ id: 'uf_3', kind: 'hit', targetId: 'foe_1', value: 20 }),
+      { sourcePos: BATTLE_STAGE_SLOTS.allyFront, targetPos: BATTLE_STAGE_SLOTS.foeFront },
+    );
+    expect(unitFlashDir.getUnitTransform('foe_1').hitFlash, 'Third hit at 160ms (<333ms) must not strobe unit hitFlash').toBe(0);
+
+    // After >= 340ms total, a fresh hit DOES flash cleanly again!
+    unitFlashDir.update(0.2); // t=360ms >= 334ms
+    unitFlashDir.trigger(
+      makeEvent({ id: 'uf_4', kind: 'hit', targetId: 'foe_1', value: 20 }),
+      { sourcePos: BATTLE_STAGE_SLOTS.allyFront, targetPos: BATTLE_STAGE_SLOTS.foeFront },
+    );
+    expect(unitFlashDir.getUnitTransform('foe_1').hitFlash, 'Hit after >=334ms should re-enable unit hitFlash').toBeGreaterThan(0);
+  });
+
+  it('[8d9efd84 P0-2 + P1-2 + 4b845d1d P2-2 + P1-8] bounds drawFrostRing by row (<=58 back / <=88 front) and gates frost_ring + all 10 stage-effect renderers on reducedMotion & reducedStimulus', () => {
+    const maxExcursion = (rec: ElementFxRecorder, cx: number, cy: number): number => {
+      let maxD = 0;
+      for (const p of rec.worldPts) {
+        const d = Math.hypot(p.x - cx, p.y - cy);
+        if (d > maxD) maxD = d;
+      }
+      for (const a of rec.arcs) {
+        const d = Math.hypot(a.worldX - cx, a.worldY - cy) + a.worldRadius;
+        if (d > maxD) maxD = d;
+      }
+      for (const el of rec.recordedEllipses) {
+        const d = Math.hypot(el.worldX - cx, el.worldY - cy) + Math.max(el.worldRx, el.worldRy);
+        if (d > maxD) maxD = d;
+      }
+      return maxD;
+    };
+
+    // 1. triggerShieldBreak populates isBackRow & targetRowScale on frost_ring, and drawFrostRing enforces <=58 (back) / <=88 (front) even at giant scale=3.0
+    const sbFront = new BattleVfxDirector();
+    const sbBack = new BattleVfxDirector();
+    sbFront.trigger(makeEvent({ id: 'sb_f', kind: 'shield_break', value: null }), {
+      targetPos: BATTLE_STAGE_SLOTS.foeFront,
+    });
+    sbBack.trigger(makeEvent({ id: 'sb_b', kind: 'shield_break', value: null }), {
+      targetPos: BATTLE_STAGE_SLOTS.foeBack,
+    });
+    const frontFrost = (
+      sbFront as unknown as { stageEffects: Array<{ kind: string; scale: number; isBackRow?: boolean }> }
+    ).stageEffects.find((e) => e.kind === 'frost_ring')!;
+    const backFrost = (
+      sbBack as unknown as { stageEffects: Array<{ kind: string; scale: number; isBackRow?: boolean }> }
+    ).stageEffects.find((e) => e.kind === 'frost_ring')!;
+    expect(frontFrost.isBackRow).toBe(false);
+    expect(backFrost.isBackRow).toBe(true);
+    expect(backFrost.scale).toBeCloseTo(frontFrost.scale * 0.74, 4);
+
+    for (const isBackRow of [false, true]) {
+      const anchor = isBackRow ? BATTLE_STAGE_SLOTS.foeBack : BATTLE_STAGE_SLOTS.foeFront;
+      const capDir = new BattleVfxDirector();
+      (capDir as unknown as { stageEffects: Array<Record<string, unknown>> }).stageEffects.push({
+        kind: 'frost_ring',
+        ageMs: 220,
+        durationMs: 460,
+        freezeDuringHitstop: true,
+        x: anchor.x,
+        y: anchor.y,
+        sourceX: anchor.x,
+        sourceY: anchor.y,
+        auxX: 0,
+        auxY: 0,
+        color: PALETTE.elWater,
+        secondaryColor: PALETTE.jadeBright,
+        angle: 0.4,
+        scale: 3.0,
+        seedPhase: 0.8,
+        bindChancePct: 0,
+        targetId: 'foe_1',
+        label: '',
+        isHeavy: true,
+        isBackRow,
+      });
+      const rec = createRecorder();
+      capDir.draw(rec.ctx, VIEWPORT.width, VIEWPORT.height, 'world');
+      assertCleanCanvas(rec);
+      expect(
+        maxExcursion(rec, anchor.x, anchor.y),
+        `frost_ring back=${isBackRow} scale=3.0 must cap strictly <= ${isBackRow ? 58 : 88}`,
+      ).toBeLessThanOrEqual((isBackRow ? 58 : 88) + 0.5);
+    }
+
+    // 2. frost_ring under reducedMotion: 0 rotation drift, static ring radius, 0 fills, ivory <= 0.25; under reducedStimulus: ivory <= 0.36
+    const rmFrost = new BattleVfxDirector({ reducedMotion: true });
+    rmFrost.trigger(makeEvent({ id: 'rm_frost', kind: 'shield_break', value: null }), {
+      targetPos: BATTLE_STAGE_SLOTS.foeFront,
+    });
+    const rf0 = createRecorder();
+    rmFrost.draw(rf0.ctx, VIEWPORT.width, VIEWPORT.height, 'world');
+    assertCleanCanvas(rf0);
+    rmFrost.update(0.24); // past 95ms hitstop + 145ms active
+    const rfLate = createRecorder();
+    rmFrost.draw(rfLate.ctx, VIEWPORT.width, VIEWPORT.height, 'world');
+    assertCleanCanvas(rfLate);
+    expect(rf0.fills.length, 'reducedMotion frost_ring must emit 0 fills').toBe(0);
+    expect(rfLate.fills.length, 'reducedMotion frost_ring must emit 0 fills late').toBe(0);
+    expect(rfLate.rotations, 'reducedMotion frost_ring must not rotate over time').toEqual(rf0.rotations);
+    expect(
+      rfLate.arcs.map((a) => Number(a.worldRadius.toFixed(2))),
+      'reducedMotion frost_ring must freeze radius',
+    ).toEqual(rf0.arcs.map((a) => Number(a.worldRadius.toFixed(2))));
+    for (const p of [...rf0.paints, ...rfLate.paints]) {
+      if (isWarmIvoryStyle(p.style)) {
+        expect(p.effectiveAlpha).toBeLessThanOrEqual(0.25 + 1e-4);
+      }
+    }
+
+    const rsFrost = new BattleVfxDirector({ reducedMotion: false, reducedStimulus: true });
+    rsFrost.trigger(makeEvent({ id: 'rs_frost', kind: 'shield_break', value: null }), {
+      targetPos: BATTLE_STAGE_SLOTS.foeFront,
+    });
+    rsFrost.update(0.15);
+    const rsFrostRec = createRecorder();
+    rsFrost.draw(rsFrostRec.ctx, VIEWPORT.width, VIEWPORT.height, 'world');
+    assertCleanCanvas(rsFrostRec);
+    for (const p of rsFrostRec.paints) {
+      if (isWarmIvoryStyle(p.style)) {
+        expect(p.effectiveAlpha, 'reducedStimulus frost_ring ivory must stay <= 0.36').toBeLessThanOrEqual(0.36);
+      }
+    }
+
+    // 3. Parity across ALL 10 remaining stage-effect renderers:
+    //    bind_success, bind_attempt, bind_fail_rage, defeat_ring, weakness_glyph,
+    //    seal_stamp, corrode_burst, echo_wave, ember_flare, heal_ripple, swap_pedestal
+    const stageScenarios: ReadonlyArray<{
+      readonly name: string;
+      readonly triggerFn: (d: BattleVfxDirector) => void;
+      readonly tEarlySec: number;
+      readonly tLateSec: number;
+      readonly checkArcRadiusFreeze?: boolean;
+      readonly checkPtFreeze?: boolean;
+    }> = [
+      {
+        name: 'bind_success',
+        triggerFn: (d) =>
+          d.trigger(makeEvent({ id: 'par_bs', kind: 'bind_success', targetId: 'foe_1', value: 80 }), {
+            targetPos: BATTLE_STAGE_SLOTS.foeFront,
+            codexButtonPos: { x: 1060, y: 24 },
+          }),
+        tEarlySec: 0.04,
+        tLateSec: 0.14,
+        checkArcRadiusFreeze: true,
+      },
+      {
+        name: 'bind_attempt',
+        triggerFn: (d) =>
+          d.trigger(makeEvent({ id: 'par_ba', kind: 'bind_attempt', targetId: 'foe_1', value: 70 }), {
+            targetPos: BATTLE_STAGE_SLOTS.foeFront,
+            bindChancePct: 70,
+          }),
+        tEarlySec: 0.04,
+        tLateSec: 0.2,
+        checkArcRadiusFreeze: true,
+      },
+      {
+        name: 'bind_fail_rage',
+        triggerFn: (d) =>
+          d.trigger(makeEvent({ id: 'par_bf', kind: 'bind_fail_rage', targetId: 'foe_1', value: 40 }), {
+            targetPos: BATTLE_STAGE_SLOTS.foeFront,
+          }),
+        tEarlySec: 0.03,
+        tLateSec: 0.16,
+        checkPtFreeze: true,
+      },
+      {
+        name: 'defeat_ring',
+        triggerFn: (d) => d.triggerUnitDefeat('foe_1', BATTLE_STAGE_SLOTS.foeFront, 0),
+        tEarlySec: 0.04,
+        tLateSec: 0.16,
+        checkPtFreeze: true,
+      },
+      {
+        name: 'miss_ghost',
+        triggerFn: (d) =>
+          d.trigger(makeEvent({ id: 'par_mg', kind: 'miss', targetId: 'foe_1', value: null }), {
+            sourcePos: BATTLE_STAGE_SLOTS.allyFront,
+            targetPos: BATTLE_STAGE_SLOTS.foeFront,
+          }),
+        tEarlySec: 0.03,
+        tLateSec: 0.07,
+        checkPtFreeze: true,
+      },
+      {
+        name: 'weakness_glyph',
+        triggerFn: (d) =>
+          d.trigger(makeEvent({ id: 'par_wk', kind: 'weakness_add', targetId: 'foe_1', value: 2 }), {
+            targetPos: BATTLE_STAGE_SLOTS.foeFront,
+          }),
+        tEarlySec: 0.03,
+        tLateSec: 0.14,
+        checkPtFreeze: true,
+      },
+      {
+        name: 'seal_stamp',
+        triggerFn: (d) =>
+          d.trigger(makeEvent({ id: 'par_sl', kind: 'weakness_add', targetId: 'foe_1', value: 2, label: '印 +2' }), {
+            targetPos: BATTLE_STAGE_SLOTS.foeFront,
+          }),
+        tEarlySec: 0.03,
+        tLateSec: 0.14,
+        checkPtFreeze: true,
+      },
+      {
+        name: 'corrode_burst',
+        triggerFn: (d) =>
+          d.trigger(makeEvent({ id: 'par_cr', kind: 'corrode_tick', targetId: 'foe_1', value: 9, label: '蚀 -9' }), {
+            targetPos: BATTLE_STAGE_SLOTS.foeFront,
+          }),
+        tEarlySec: 0.04,
+        tLateSec: 0.16,
+        checkArcRadiusFreeze: true,
+      },
+      {
+        name: 'echo_wave',
+        triggerFn: (d) =>
+          d.trigger(makeEvent({ id: 'par_ec', kind: 'echo_discharge', targetId: 'foe_1', value: 16, label: '回声 16' }), {
+            sourcePos: BATTLE_STAGE_SLOTS.allyFront,
+            targetPos: BATTLE_STAGE_SLOTS.foeFront,
+          }),
+        tEarlySec: 0.07,
+        tLateSec: 0.16,
+        checkArcRadiusFreeze: true,
+      },
+      {
+        name: 'ember_flare',
+        triggerFn: (d) =>
+          d.trigger(makeEvent({ id: 'par_em', kind: 'ember_recoil', targetId: 'ally_1', value: 8, label: '燃血 -8' }), {
+            targetPos: BATTLE_STAGE_SLOTS.allyFront,
+          }),
+        tEarlySec: 0.04,
+        tLateSec: 0.16,
+        checkPtFreeze: true,
+      },
+      {
+        name: 'heal_ripple',
+        triggerFn: (d) =>
+          d.trigger(makeEvent({ id: 'par_hl', kind: 'heal', targetId: 'ally_1', value: 24 }), {
+            targetPos: BATTLE_STAGE_SLOTS.allyFront,
+          }),
+        tEarlySec: 0.04,
+        tLateSec: 0.14,
+      },
+      {
+        name: 'swap_pedestal',
+        triggerFn: (d) =>
+          d.trigger(makeEvent({ id: 'par_sw', kind: 'swap', sourceId: 'ally_1', targetId: 'ally_2', value: 1 }), {
+            sourcePos: BATTLE_STAGE_SLOTS.allyFront,
+            targetPos: BATTLE_STAGE_SLOTS.allyBack,
+          }),
+        tEarlySec: 0.04,
+        tLateSec: 0.14,
+        checkPtFreeze: true,
+      },
+    ];
+
+    for (const sc of stageScenarios) {
+      // reducedMotion: zero rotation drift, frozen radii/geometry, and ivory <= 0.25
+      const rmDir = new BattleVfxDirector({ reducedMotion: true });
+      sc.triggerFn(rmDir);
+      rmDir.update(sc.tEarlySec);
+      const rmEarly = createRecorder();
+      rmDir.draw(rmEarly.ctx, VIEWPORT.width, VIEWPORT.height, 'world');
+      assertCleanCanvas(rmEarly);
+      expect(rmEarly.opNames.length, `reducedMotion ${sc.name} should draw calmly`).toBeGreaterThan(2);
+
+      rmDir.update(sc.tLateSec);
+      const rmLate = createRecorder();
+      rmDir.draw(rmLate.ctx, VIEWPORT.width, VIEWPORT.height, 'world');
+      assertCleanCanvas(rmLate);
+      if (sc.name === 'defeat_ring') {
+        expect(rmEarly.fills.length, 'defeat_ring reducedMotion early must emit 0 fills').toBe(0);
+        expect(rmLate.fills.length, 'defeat_ring reducedMotion late must emit 0 fills').toBe(0);
+      }
+
+      expect(rmLate.rotations, `reducedMotion ${sc.name} must have zero rotation drift`).toEqual(rmEarly.rotations);
+      if (sc.checkArcRadiusFreeze) {
+        expect(
+          rmLate.arcs.map((a) => Number(a.worldRadius.toFixed(2))),
+          `reducedMotion ${sc.name} arcs must not violently expand/shrink`,
+        ).toEqual(rmEarly.arcs.map((a) => Number(a.worldRadius.toFixed(2))));
+      }
+      if (sc.checkPtFreeze) {
+        expect(
+          rmLate.worldPts.map((p) => `${p.x.toFixed(1)},${p.y.toFixed(1)}`),
+          `reducedMotion ${sc.name} geometry must stay static`,
+        ).toEqual(rmEarly.worldPts.map((p) => `${p.x.toFixed(1)},${p.y.toFixed(1)}`));
+      }
+      if (sc.name === 'heal_ripple' || sc.name === 'swap_pedestal' || sc.name === 'ember_flare' || sc.name === 'defeat_ring') {
+        expect(
+          rmLate.recordedEllipses.map((el) => `${el.worldRx.toFixed(1)},${el.worldRy.toFixed(1)}`),
+          `reducedMotion ${sc.name} ellipses must stay static`,
+        ).toEqual(rmEarly.recordedEllipses.map((el) => `${el.worldRx.toFixed(1)},${el.worldRy.toFixed(1)}`));
+      }
+      for (const p of [...rmEarly.paints, ...rmLate.paints]) {
+        if (isWarmIvoryStyle(p.style)) {
+          expect(p.effectiveAlpha, `reducedMotion ${sc.name} ivory alpha <= 0.25`).toBeLessThanOrEqual(0.25 + 1e-4);
+        }
+      }
+
+      // reducedStimulus: softer peak alpha than normal & ivory <= 0.36
+      const normDir = new BattleVfxDirector({ reducedMotion: false, reducedStimulus: false });
+      const rsDir = new BattleVfxDirector({ reducedMotion: false, reducedStimulus: true });
+      sc.triggerFn(normDir);
+      sc.triggerFn(rsDir);
+      normDir.update(sc.tEarlySec);
+      rsDir.update(sc.tEarlySec);
+      const normRec = createRecorder();
+      const rsRec = createRecorder();
+      normDir.draw(normRec.ctx, VIEWPORT.width, VIEWPORT.height, 'world');
+      rsDir.draw(rsRec.ctx, VIEWPORT.width, VIEWPORT.height, 'world');
+      assertCleanCanvas(rsRec);
+
+      const normMaxAlpha = Math.max(0, ...normRec.paints.map((p) => p.effectiveAlpha));
+      const rsMaxAlpha = Math.max(0, ...rsRec.paints.map((p) => p.effectiveAlpha));
+      expect(
+        rsMaxAlpha,
+        `reducedStimulus ${sc.name} peak alpha (${rsMaxAlpha.toFixed(3)}) must be strictly softer than normal (${normMaxAlpha.toFixed(3)})`,
+      ).toBeLessThan(normMaxAlpha - 0.05);
+      for (const p of rsRec.paints) {
+        if (isWarmIvoryStyle(p.style)) {
+          expect(p.effectiveAlpha, `reducedStimulus ${sc.name} ivory alpha <= 0.36`).toBeLessThanOrEqual(0.36);
+        }
+      }
+    }
+
+    // [P1-8] drawSealStamp must not allocate an inline traceStamp closure per frame
+    const vfxSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/render/vfx.ts'), 'utf8');
+    expect(vfxSrc).not.toMatch(/const\s+traceStamp\s*=/);
+  });
+
+  it('[8d9efd84 P1-1] separates element_residue aftermath after impact (>=55ms) and softens cast_sigil & element_projectile opacity once impact lands', () => {
+    const opts = getElementalDrawOptions(false, false);
+    for (const element of ALL_ELEMENTS) {
+      const baseEff: ElementalEffectView = {
+        ageMs: 0,
+        durationMs: 440,
+        x: BATTLE_STAGE_SLOTS.foeFront.x,
+        y: BATTLE_STAGE_SLOTS.foeFront.y,
+        sourceX: BATTLE_STAGE_SLOTS.allyFront.x,
+        sourceY: BATTLE_STAGE_SLOTS.allyFront.y,
+        color: PALETTE.amberBright,
+        secondaryColor: PALETTE.elFire,
+        angle: 0,
+        scale: 1,
+        seedPhase: 0.6,
+        isHeavy: true,
+        element,
+        skillTier: 'heavy',
+      };
+
+      // During hitstop (ageMs=0) and immediate strike window (ageMs=30ms < 55ms), residue draws 0 ops!
+      for (const earlyAge of [0, 30]) {
+        const earlyRec = createRecorder();
+        drawElementResidue(earlyRec.ctx, { ...baseEff, ageMs: earlyAge }, opts);
+        assertCleanCanvas(earlyRec);
+        expect(
+          earlyRec.opNames.length,
+          `${element} residue must remain silent at ageMs=${earlyAge}ms (<55ms aftermath stagger)`,
+        ).toBe(0);
+      }
+
+      // After impact (>= 80ms), residue blooms cleanly!
+      const bloomRec = createRecorder();
+      drawElementResidue(bloomRec.ctx, { ...baseEff, ageMs: 120 }, opts);
+      assertCleanCanvas(bloomRec);
+      expect(bloomRec.opNames.length, `${element} residue should bloom at ageMs=120ms`).toBeGreaterThan(4);
+
+      // cast_sigil & element_projectile stay subordinate (peak <= 0.80) and decay below 0.25 by mid-life
+      const sigilEarly = createRecorder();
+      const sigilMid = createRecorder();
+      drawCastSigil(sigilEarly.ctx, { ...baseEff, ageMs: 20, durationMs: 200 }, opts);
+      drawCastSigil(sigilMid.ctx, { ...baseEff, ageMs: 110, durationMs: 200 }, opts);
+      const maxSigilEarly = Math.max(0, ...sigilEarly.paints.map((p) => p.effectiveAlpha));
+      const maxSigilMid = Math.max(0, ...sigilMid.paints.map((p) => p.effectiveAlpha));
+      expect(maxSigilEarly, `${element} cast_sigil peak alpha must stay <= 0.80`).toBeLessThanOrEqual(0.80);
+      expect(maxSigilMid, `${element} cast_sigil must soften cleanly after impact`).toBeLessThan(0.25);
+
+      const projEarly = createRecorder();
+      const projMid = createRecorder();
+      drawElementProjectile(projEarly.ctx, { ...baseEff, ageMs: 20, durationMs: 165 }, opts);
+      drawElementProjectile(projMid.ctx, { ...baseEff, ageMs: 95, durationMs: 165 }, opts);
+      const maxProjEarly = Math.max(0, ...projEarly.paints.map((p) => p.effectiveAlpha));
+      const maxProjMid = Math.max(0, ...projMid.paints.map((p) => p.effectiveAlpha));
+      expect(maxProjEarly, `${element} projectile peak alpha must stay <= 0.82`).toBeLessThanOrEqual(0.82);
+      expect(maxProjMid, `${element} projectile must soften cleanly after impact`).toBeLessThan(0.25);
+    }
+  });
+
+  it('[8d9efd84 P1-3] keeps callouts clear of foeBackSlots[1] crown/plate and preserves creature-crown & back-plate protection in Phase 3 fallback', () => {
+    const foeBack1 = BATTLE_STAGE_SLOTS.foeBackSlots[1]; // (1156, 334)
+
+    for (const reducedMotion of [false, true]) {
+      // 1. Targeted burst on foeBackSlots[1] clears crown (1106..1206, 256..382) and mini-plate (x>860, y>382)
+      const dir = new BattleVfxDirector({ reducedMotion });
+      for (let i = 0; i < 4; i += 1) {
+        dir.trigger(
+          makeEvent({
+            id: `fb1_${reducedMotion}_${i}`,
+            kind: i === 0 ? 'crit' : 'hit',
+            targetId: 'foe_back_1',
+            value: 30 + i * 7,
+            effectiveness: 'advantage',
+          }),
+          {
+            sourcePos: BATTLE_STAGE_SLOTS.allyFront,
+            targetPos: foeBack1,
+            element: ALL_ELEMENTS[i % ALL_ELEMENTS.length],
+          },
+        );
+      }
+
+      const callouts = (
+        dir as unknown as {
+          callouts: Array<{ x: number; y: number; text: string; fontSize: number; element: ElementId | null }>;
+        }
+      ).callouts;
+      expect(callouts.length).toBe(4);
+      for (const c of callouts) {
+        const halfW = Math.max(24, Math.ceil(c.text.length * c.fontSize * 0.44)) + (c.element ? Math.ceil(c.fontSize * 0.9) : 0);
+        const halfH = Math.ceil(c.fontSize * 0.55) + 3;
+        const hitsFoeBack1Crown =
+          c.x + halfW > 1106 && c.x - halfW < 1206 && c.y + halfH > 256 && c.y - halfH < 382;
+        const hitsBackMiniPlate = c.x + halfW > 860 && c.y + halfH > 382;
+        expect(
+          hitsFoeBack1Crown,
+          `reduced=${reducedMotion} "${c.text}" at (${c.x},${c.y}) overlapped foeBackSlots[1] crown`,
+        ).toBe(false);
+        expect(
+          hitsBackMiniPlate,
+          `reduced=${reducedMotion} "${c.text}" at (${c.x},${c.y}) overlapped foeBack mini-plate`,
+        ).toBe(false);
+      }
+
+      // 2. Crowded 16-event AoE burst forcing Phase 3 fallback across all slots still protects creature crowns & back-foe mini-plates!
+      const crowded = new BattleVfxDirector({ reducedMotion });
+      const allTargets = [
+        BATTLE_STAGE_SLOTS.foeFront,
+        BATTLE_STAGE_SLOTS.foeBackSlots[0],
+        BATTLE_STAGE_SLOTS.foeBackSlots[1],
+        BATTLE_STAGE_SLOTS.allyFront,
+      ] as const;
+      for (let i = 0; i < 16; i += 1) {
+        crowded.trigger(
+          makeEvent({
+            id: `p3_crowd_${reducedMotion}_${i}`,
+            kind: i % 4 === 0 ? 'crit' : 'hit',
+            targetId: `u_${i % 4}`,
+            value: 15 + i * 3,
+            effectiveness: i % 2 === 0 ? 'advantage' : 'neutral',
+          }),
+          {
+            sourcePos: BATTLE_STAGE_SLOTS.allyFront,
+            targetPos: allTargets[i % allTargets.length]!,
+            element: ALL_ELEMENTS[i % ALL_ELEMENTS.length],
+          },
+        );
+      }
+      const p3Callouts = (
+        crowded as unknown as {
+          callouts: Array<{ x: number; y: number; text: string; fontSize: number; element: ElementId | null }>;
+        }
+      ).callouts;
+      expect(p3Callouts.length).toBe(16);
+      for (const c of p3Callouts) {
+        const halfW = Math.max(20, Math.ceil(c.text.length * c.fontSize * 0.4)) + (c.element ? Math.ceil(c.fontSize * 0.85) : 0);
+        const halfH = Math.ceil(c.fontSize * 0.5) + 2;
+        const hitsFoeFrontCrown = c.x + halfW > 730 && c.x - halfW < 830 && c.y + halfH > 260 && c.y - halfH < 366;
+        const hitsFoeBack1Crown = c.x + halfW > 1116 && c.x - halfW < 1196 && c.y + halfH > 270 && c.y - halfH < 372;
+        const hitsBackMiniPlate = c.x + halfW > 860 && c.y + halfH > 384;
+        expect(hitsFoeFrontCrown, `Phase-3 "${c.text}" (${c.x},${c.y}) overlapped foeFront crown`).toBe(false);
+        expect(hitsFoeBack1Crown, `Phase-3 "${c.text}" (${c.x},${c.y}) overlapped foeBackSlots[1] crown`).toBe(false);
+        expect(hitsBackMiniPlate, `Phase-3 "${c.text}" (${c.x},${c.y}) overlapped back-foe mini-plate`).toBe(false);
+      }
+    }
+  });
+
+  it('[8d9efd84 P1-4] damps unit tremors (0.35x amp, 0.5x freq), particles (0.65x), and elemental flicker/rotation speeds under reducedStimulus', () => {
+    // 1. Unit tremors: bind_tremor, rage_surge, and defeat_fade shudder damped <= 0.40x peak amplitude under reducedStimulus
+    const samplePeakTremor = (
+      setup: (d: BattleVfxDirector) => void,
+      unitId: string,
+      startSec: number,
+      steps: number,
+      dtSec: number,
+    ): { normalPeak: number; stimulusPeak: number } => {
+      const norm = new BattleVfxDirector({ reducedMotion: false, reducedStimulus: false });
+      const stim = new BattleVfxDirector({ reducedMotion: false, reducedStimulus: true });
+      setup(norm);
+      setup(stim);
+      if (startSec > 0) {
+        norm.update(startSec);
+        stim.update(startSec);
+      }
+      let normalPeak = 0;
+      let stimulusPeak = 0;
+      for (let i = 0; i < steps; i += 1) {
+        const nt = norm.getUnitTransform(unitId);
+        const st = stim.getUnitTransform(unitId);
+        normalPeak = Math.max(normalPeak, Math.abs(nt.offsetX));
+        stimulusPeak = Math.max(stimulusPeak, Math.abs(st.offsetX));
+        norm.update(dtSec);
+        stim.update(dtSec);
+      }
+      return { normalPeak, stimulusPeak };
+    };
+
+    const bindT = samplePeakTremor(
+      (d) =>
+        d.trigger(makeEvent({ id: 'rs_bind_t', kind: 'bind_attempt', targetId: 'foe_1', value: 65 }), {
+          targetPos: BATTLE_STAGE_SLOTS.foeFront,
+        }),
+      'foe_1',
+      0.43,
+      20,
+      0.01,
+    );
+    expect(bindT.normalPeak).toBeGreaterThan(1.0);
+    expect(bindT.stimulusPeak).toBeGreaterThan(0.1);
+    expect(bindT.stimulusPeak).toBeLessThanOrEqual(bindT.normalPeak * 0.4);
+
+    const rageT = samplePeakTremor(
+      (d) =>
+        d.trigger(makeEvent({ id: 'rs_rage_t', kind: 'bind_fail_rage', targetId: 'foe_1', value: 40 }), {
+          targetPos: BATTLE_STAGE_SLOTS.foeFront,
+        }),
+      'foe_1',
+      0.02,
+      20,
+      0.01,
+    );
+    expect(rageT.normalPeak).toBeGreaterThan(1.0);
+    expect(rageT.stimulusPeak).toBeGreaterThan(0.1);
+    expect(rageT.stimulusPeak).toBeLessThanOrEqual(rageT.normalPeak * 0.4);
+
+    const defeatT = samplePeakTremor(
+      (d) => d.triggerUnitDefeat('foe_1', BATTLE_STAGE_SLOTS.foeFront, 0),
+      'foe_1',
+      0.005,
+      10,
+      0.005,
+    );
+    expect(defeatT.normalPeak).toBeGreaterThan(3.0);
+    expect(defeatT.stimulusPeak).toBeGreaterThan(0.5);
+    expect(defeatT.stimulusPeak).toBeLessThanOrEqual(defeatT.normalPeak * 0.42);
+
+    // 2. drawParticles damps ALL non-ivory particle alpha to <= 0.66 under reducedStimulus
+    const pNorm = new BattleVfxDirector({ reducedMotion: false, reducedStimulus: false });
+    const pStim = new BattleVfxDirector({ reducedMotion: false, reducedStimulus: true });
+    pNorm.trigger(makeEvent({ id: 'rs_part', kind: 'heal', targetId: 'ally_1', value: 25 }), {
+      targetPos: BATTLE_STAGE_SLOTS.allyFront,
+    });
+    pStim.trigger(makeEvent({ id: 'rs_part', kind: 'heal', targetId: 'ally_1', value: 25 }), {
+      targetPos: BATTLE_STAGE_SLOTS.allyFront,
+    });
+    // Strip stageEffects so ONLY particles render
+    (pNorm as unknown as { stageEffects: unknown[] }).stageEffects.length = 0;
+    (pStim as unknown as { stageEffects: unknown[] }).stageEffects.length = 0;
+    const pNormRec = createRecorder();
+    const pStimRec = createRecorder();
+    pNorm.draw(pNormRec.ctx, VIEWPORT.width, VIEWPORT.height, 'world');
+    pStim.draw(pStimRec.ctx, VIEWPORT.width, VIEWPORT.height, 'world');
+    expect(pStimRec.fills.length).toBe(pNormRec.fills.length);
+    const maxNormPAlpha = Math.max(0, ...pNormRec.paints.map((p) => p.effectiveAlpha));
+    const maxStimPAlpha = Math.max(0, ...pStimRec.paints.map((p) => p.effectiveAlpha));
+    expect(maxNormPAlpha).toBeGreaterThan(0.9);
+    expect(maxStimPAlpha, 'reducedStimulus particles must damp alpha <= 0.66').toBeLessThanOrEqual(0.66);
+
+    // 3. vfxElements.ts slows flicker/rotation and softens peak fill alpha under reducedStimulus
+    const optsNorm = getElementalDrawOptions(false, false);
+    const optsStim = getElementalDrawOptions(false, true);
+    const fireEff: ElementalEffectView = {
+      ageMs: 25,
+      durationMs: 280,
+      x: BATTLE_STAGE_SLOTS.foeFront.x,
+      y: BATTLE_STAGE_SLOTS.foeFront.y,
+      sourceX: BATTLE_STAGE_SLOTS.allyFront.x,
+      sourceY: BATTLE_STAGE_SLOTS.allyFront.y,
+      color: PALETTE.elFire,
+      secondaryColor: PALETTE.amberBright,
+      angle: 0,
+      scale: 1,
+      seedPhase: 0.4,
+      isHeavy: true,
+      element: 'fire',
+      skillTier: 'heavy',
+    };
+    const fNorm = createRecorder();
+    const fStim = createRecorder();
+    drawFireStrike(fNorm.ctx, fireEff, 0.2, 0.5, 1, optsNorm);
+    drawFireStrike(fStim.ctx, fireEff, 0.2, 0.5, 1, optsStim);
+    const maxFireFillNorm = Math.max(
+      0,
+      ...fNorm.paints.filter((p) => p.op === 'fill' && !isWarmIvoryStyle(p.style)).map((p) => p.effectiveAlpha),
+    );
+    const maxFireFillStim = Math.max(
+      0,
+      ...fStim.paints.filter((p) => p.op === 'fill' && !isWarmIvoryStyle(p.style)).map((p) => p.effectiveAlpha),
+    );
+    expect(maxFireFillStim).toBeLessThanOrEqual(maxFireFillNorm * 0.75 + 1e-4);
+
+    // Fire strike tongue tip lateral flicker delta between t=0.05 and t=0.25 must be strictly slower under reducedStimulus
+    const measureTipDeltaX = (opts: ReturnType<typeof getElementalDrawOptions>): number => {
+      const r1 = createRecorder();
+      const r2 = createRecorder();
+      drawFireStrike(r1.ctx, fireEff, 0.05, 0.5, 1, opts);
+      drawFireStrike(r2.ctx, fireEff, 0.25, 0.5, 1, opts);
+      let sum = 0;
+      const n = Math.min(r1.worldPts.length, r2.worldPts.length);
+      for (let i = 0; i < n; i += 1) {
+        sum += Math.abs(r2.worldPts[i]!.x - r1.worldPts[i]!.x);
+      }
+      return sum;
+    };
+    const normFlicker = measureTipDeltaX(optsNorm);
+    const stimFlicker = measureTipDeltaX(optsStim);
+    expect(normFlicker).toBeGreaterThan(20);
+    expect(stimFlicker, 'reducedStimulus fire tongue flicker must be damped < 0.55x normal').toBeLessThan(
+      normFlicker * 0.55,
+    );
+  });
+
+  it('[8d9efd84 P1-6] prunes prior-turn unshown delayed effects in beginTurnStep() and never evicts fresh ageMs=0 ahead of negative-age entries at cap', () => {
+    // 1. beginTurnStep() discards unshown delayed stageEffects, particles, shakes, hitFlashes, and unitMotions
+    //    while preserving already-active (ageMs >= 0) current effects!
+    const turnDir = new BattleVfxDirector();
+    turnDir.trigger(
+      makeEvent({ id: 't1_active', kind: 'crit', sourceId: 'ally_1', targetId: 'foe_1', value: 65 }),
+      {
+        sourcePos: BATTLE_STAGE_SLOTS.allyFront,
+        targetPos: BATTLE_STAGE_SLOTS.foeFront,
+        element: 'metal',
+        delayMs: 0,
+      },
+    );
+    turnDir.trigger(
+      makeEvent({ id: 't1_delayed', kind: 'crit', sourceId: 'foe_2', targetId: 'ally_2', value: 45 }),
+      {
+        sourcePos: BATTLE_STAGE_SLOTS.foeBack,
+        targetPos: BATTLE_STAGE_SLOTS.allyBack,
+        element: 'fire',
+        delayMs: 200,
+      },
+    );
+    turnDir.update(0.02); // t=20ms: t1_active is active (>=0); t1_delayed is still unshown (<0 / ageMs < delayMs)
+
+    turnDir.beginTurnStep();
+
+    const internal = turnDir as unknown as {
+      stageEffects: Array<{ ageMs: number; targetId: string | null }>;
+      shakes: Array<{ ageMs: number }>;
+      hitFlashes: Array<{ ageMs: number; unitId: string }>;
+      unitMotions: Array<{ ageMs: number; delayMs: number; unitId: string }>;
+      particles: Array<{ active: boolean; ageMs: number }>;
+    };
+    expect(internal.stageEffects.some((e) => e.ageMs < 0), 'beginTurnStep must discard negative-age stageEffects').toBe(false);
+    expect(internal.stageEffects.length, 'already-active stageEffects must survive beginTurnStep').toBeGreaterThan(0);
+    expect(internal.shakes.some((s) => s.ageMs < 0), 'beginTurnStep must discard negative-age shakes').toBe(false);
+    expect(internal.shakes.length, 'already-active shake must survive beginTurnStep').toBeGreaterThan(0);
+    expect(internal.hitFlashes.some((f) => f.ageMs < 0), 'beginTurnStep must discard negative-age hitFlashes').toBe(false);
+    expect(internal.hitFlashes.some((f) => f.unitId === 'foe_1'), 'already-active hitFlash must survive').toBe(true);
+    expect(
+      internal.unitMotions.some((m) => m.ageMs < m.delayMs),
+      'beginTurnStep must discard unstarted delayed unitMotions',
+    ).toBe(false);
+    expect(internal.unitMotions.some((m) => m.unitId === 'foe_1'), 'already-active unitMotion must survive').toBe(true);
+    const activeDelayedParticles = internal.particles.filter((p) => p.active && p.ageMs < 0);
+    expect(activeDelayedParticles.length, 'beginTurnStep must deactivate negative-age particles').toBe(0);
+    expect(turnDir.getActiveParticleCount(), 'active particle count must equal active >=0 particles only').toBe(
+      internal.particles.filter((p) => p.active).length,
+    );
+    expect(turnDir.getActiveParticleCount()).toBeGreaterThan(0);
+
+    // 2. pushStageEffect cap eviction: 23 delayed Tier-3 (ageMs=-200) + 1 fresh active Tier-3 (ageMs=0)
+    //    pushing another Tier-3 must evict a negative-age (-200) entry, NEVER the fresh active ageMs=0 entry!
+    const capDir = new BattleVfxDirector();
+    const capInternal = capDir as unknown as {
+      stageEffects: Array<{ kind: string; ageMs: number; targetId: string | null }>;
+    };
+    // Trigger 23 delayed Tier-3 heal_ripple entries (delayMs = 200 -> ageMs = -200)
+    for (let i = 0; i < 23; i += 1) {
+      capDir.trigger(
+        makeEvent({ id: `cap_del_${i}`, kind: 'heal', targetId: `del_${i}`, value: 10 }),
+        { targetPos: BATTLE_STAGE_SLOTS.allyFront, delayMs: 200 },
+      );
+    }
+    // Trigger 1 brand-new active Tier-3 heal_ripple (delayMs = 0 -> ageMs = 0)
+    capDir.trigger(
+      makeEvent({ id: 'cap_keep_fresh', kind: 'heal', targetId: 'keep_fresh_active', value: 15 }),
+      { targetPos: BATTLE_STAGE_SLOTS.allyFront, delayMs: 0 },
+    );
+    expect(capInternal.stageEffects.length).toBe(24);
+
+    // Push 1 more active Tier-3 heal_ripple -> MUST evict one of the -200 entries, keeping 'keep_fresh_active'!
+    capDir.trigger(
+      makeEvent({ id: 'cap_new_incoming', kind: 'heal', targetId: 'new_incoming', value: 20 }),
+      { targetPos: BATTLE_STAGE_SLOTS.allyFront, delayMs: 0 },
+    );
+    expect(capInternal.stageEffects.length).toBe(24);
+    expect(
+      capInternal.stageEffects.some((e) => e.targetId === 'keep_fresh_active'),
+      'Fresh active ageMs=0 entry must NEVER be evicted ahead of negative-age delayed entries',
+    ).toBe(true);
+    expect(capInternal.stageEffects.some((e) => e.targetId === 'new_incoming')).toBe(true);
+    expect(capInternal.stageEffects.filter((e) => e.ageMs < 0).length).toBe(22);
+  });
+
+  it('[8d9efd84 P1-7] spawns and simulates strictly 0 particles when reducedMotion === true (initial and dynamic toggle)', () => {
+    const rmDir = new BattleVfxDirector({ reducedMotion: true });
+    rmDir.trigger(makeEvent({ id: 'rmp_crit', kind: 'crit', value: 88 }), {
+      sourcePos: BATTLE_STAGE_SLOTS.allyFront,
+      targetPos: BATTLE_STAGE_SLOTS.foeFront,
+      element: 'fire',
+      skillTier: 'ultimate',
+    });
+    rmDir.trigger(makeEvent({ id: 'rmp_break', kind: 'shield_break', value: null }), {
+      targetPos: BATTLE_STAGE_SLOTS.foeFront,
+    });
+    rmDir.trigger(makeEvent({ id: 'rmp_bind', kind: 'bind_success', value: 90 }), {
+      targetPos: BATTLE_STAGE_SLOTS.foeFront,
+    });
+    rmDir.trigger(makeEvent({ id: 'rmp_heal', kind: 'heal', value: 30 }), {
+      targetPos: BATTLE_STAGE_SLOTS.allyFront,
+    });
+    rmDir.triggerUnitDefeat('foe_1', BATTLE_STAGE_SLOTS.foeFront, 0);
+    expect(rmDir.getActiveParticleCount(), 'reducedMotion must spawn strictly 0 particles').toBe(0);
+
+    // Dynamic toggle: enabling reducedMotion mid-combat immediately clears active particles to 0
+    const dynDir = new BattleVfxDirector({ reducedMotion: false });
+    dynDir.trigger(makeEvent({ id: 'dyn_crit', kind: 'crit', value: 80 }), {
+      sourcePos: BATTLE_STAGE_SLOTS.allyFront,
+      targetPos: BATTLE_STAGE_SLOTS.foeFront,
+      element: 'metal',
+    });
+    expect(dynDir.getActiveParticleCount()).toBe(20);
+    dynDir.setReducedMotion(true);
+    expect(dynDir.getActiveParticleCount(), 'setReducedMotion(true) must clear active particles to 0').toBe(0);
+  });
+
+  it('[4b845d1d P2-1] promotes { skillTier: "light", isDetonate: true } consistently to ultimate across hit, crit, and choreography', () => {
+    for (const kind of ['hit', 'crit'] as const) {
+      const lightDet = new BattleVfxDirector();
+      const ultDet = new BattleVfxDirector();
+      const ev = makeEvent({ id: `det_promo_${kind}`, kind, value: 64, effectiveness: 'neutral' });
+      lightDet.trigger(ev, {
+        sourcePos: BATTLE_STAGE_SLOTS.allyFront,
+        targetPos: BATTLE_STAGE_SLOTS.foeFront,
+        element: 'fire',
+        skillTier: 'light',
+        isDetonate: true,
+      });
+      ultDet.trigger(ev, {
+        sourcePos: BATTLE_STAGE_SLOTS.allyFront,
+        targetPos: BATTLE_STAGE_SLOTS.foeFront,
+        element: 'fire',
+        skillTier: 'ultimate',
+        isDetonate: true,
+      });
+
+      expect(lightDet.getActiveParticleCount()).toBe(ultDet.getActiveParticleCount());
+      expect(lightDet.getActiveParticleCount()).toBe(kind === 'hit' ? 15 : 24);
+      expect(lightDet.getCameraOffset()).toEqual(ultDet.getCameraOffset());
+
+      const lightEffects = (
+        lightDet as unknown as { stageEffects: Array<{ kind: string; skillTier?: string; durationMs: number }> }
+      ).stageEffects;
+      for (const effKind of ['cast_sigil', 'element_projectile', 'strike_arc', 'element_residue']) {
+        const eff = lightEffects.find((e) => e.kind === effKind);
+        expect(eff, `${kind} ${effKind} should exist`).toBeDefined();
+        expect(eff!.skillTier, `${kind} ${effKind} must promote light+isDetonate to ultimate`).toBe('ultimate');
+      }
+      const residue = lightEffects.find((e) => e.kind === 'element_residue')!;
+      expect(residue.durationMs).toBe(760);
+    }
+  });
+
+  it('[551814a1 P1] never pulls unshown delayed impact_flash or unit hitFlash forward past the <3Hz (334ms) governor during coalescing', () => {
+    // 1. Cross-frame impact_flash pull-forward bypass (would produce 3.92Hz = 255ms strobe)
+    const dir = new BattleVfxDirector();
+    dir.trigger(makeEvent({ id: 'pf_if_0', kind: 'crit', targetId: 'foe_1', value: 80 }), {
+      sourcePos: BATTLE_STAGE_SLOTS.allyFront,
+      targetPos: BATTLE_STAGE_SLOTS.foeFront,
+      element: 'fire',
+      delayMs: 0,
+    });
+    dir.update(0.255); // t = 255ms (first flash finished; 79ms left before 334ms cooldown expires)
+    dir.trigger(makeEvent({ id: 'pf_if_1', kind: 'crit', targetId: 'foe_1', value: 82 }), {
+      sourcePos: BATTLE_STAGE_SLOTS.allyFront,
+      targetPos: BATTLE_STAGE_SLOTS.foeFront,
+      element: 'metal',
+      delayMs: 80, // effectiveClockMs = 335 >= 334 -> accepted as delayed (-80ms)
+    });
+    dir.trigger(makeEvent({ id: 'pf_if_2', kind: 'crit', targetId: 'foe_1', value: 90 }), {
+      sourcePos: BATTLE_STAGE_SLOTS.allyFront,
+      targetPos: BATTLE_STAGE_SLOTS.foeFront,
+      element: 'water',
+      delayMs: 0, // within 80ms of -80ms, MUST NOT pull -80ms to 0ms (255ms < 334ms)!
+    });
+    const flashesA = (
+      dir as unknown as { stageEffects: Array<{ kind: string; ageMs: number }> }
+    ).stageEffects.filter((e) => e.kind === 'impact_flash');
+    expect(flashesA).toHaveLength(1);
+    expect(flashesA[0]!.ageMs, 'delayed impact_flash must stay at -80ms (t=335ms >= 334ms)').toBeCloseTo(-80, 4);
+
+    // 2. Single-step impact_flash pull-forward bypass (0ms, 340ms, then 265ms would produce 3.77Hz = 265ms strobe)
+    const stepDir = new BattleVfxDirector();
+    stepDir.trigger(makeEvent({ id: 'pf_ss_0', kind: 'crit', targetId: 'foe_1', value: 70 }), {
+      sourcePos: BATTLE_STAGE_SLOTS.allyFront,
+      targetPos: BATTLE_STAGE_SLOTS.foeFront,
+      element: 'fire',
+      delayMs: 0,
+    });
+    stepDir.trigger(makeEvent({ id: 'pf_ss_1', kind: 'crit', targetId: 'foe_1', value: 75 }), {
+      sourcePos: BATTLE_STAGE_SLOTS.allyFront,
+      targetPos: BATTLE_STAGE_SLOTS.foeFront,
+      element: 'fire',
+      delayMs: 340,
+    });
+    stepDir.trigger(makeEvent({ id: 'pf_ss_2', kind: 'crit', targetId: 'foe_1', value: 85 }), {
+      sourcePos: BATTLE_STAGE_SLOTS.allyFront,
+      targetPos: BATTLE_STAGE_SLOTS.foeFront,
+      element: 'fire',
+      delayMs: 265, // 75ms earlier than 340ms, MUST NOT pull -340ms to -265ms (< 334ms from 0ms)!
+    });
+    const flashesB = (
+      stepDir as unknown as { stageEffects: Array<{ kind: string; ageMs: number }> }
+    ).stageEffects.filter((e) => e.kind === 'impact_flash');
+    expect(flashesB).toHaveLength(2);
+    expect(flashesB[1]!.ageMs, 'delayed impact_flash must remain at -340ms, not pulled to -265ms').toBeCloseTo(-340, 4);
+
+    // 3. setUnitHitFlash pull-forward bypass (t=0, t=306 delay=28, then delay=0 would produce 3.27Hz = 306ms strobe)
+    const hfDir = new BattleVfxDirector();
+    hfDir.trigger(makeEvent({ id: 'pf_hf_0', kind: 'hit', targetId: 'foe_1', value: 25 }), {
+      sourcePos: BATTLE_STAGE_SLOTS.allyFront,
+      targetPos: BATTLE_STAGE_SLOTS.foeFront,
+      element: 'earth',
+      delayMs: 0,
+    });
+    hfDir.update(0.306); // t = 306ms (dark since 33ms; 28ms left before 334ms cooldown expires)
+    expect(hfDir.getUnitTransform('foe_1').hitFlash).toBe(0);
+    hfDir.trigger(makeEvent({ id: 'pf_hf_1', kind: 'hit', targetId: 'foe_1', value: 28 }), {
+      sourcePos: BATTLE_STAGE_SLOTS.allyFront,
+      targetPos: BATTLE_STAGE_SLOTS.foeFront,
+      element: 'earth',
+      delayMs: 28, // effectiveClockMs = 334 >= 334 -> queued at -28ms
+    });
+    hfDir.trigger(makeEvent({ id: 'pf_hf_2', kind: 'hit', targetId: 'foe_1', value: 30 }), {
+      sourcePos: BATTLE_STAGE_SLOTS.allyFront,
+      targetPos: BATTLE_STAGE_SLOTS.foeFront,
+      element: 'earth',
+      delayMs: 0, // within 30ms of -28ms, MUST NOT promote -28ms to 0ms at t=306ms!
+    });
+    expect(hfDir.getUnitTransform('foe_1').hitFlash, 'must stay dark at t=306ms (<334ms)').toBe(0);
+    hfDir.update(0.03); // t = 336ms (>= 334ms)
+    expect(hfDir.getUnitTransform('foe_1').hitFlash, 'governor-approved flash fires cleanly at t=334ms').toBeGreaterThan(0);
+  });
+});
