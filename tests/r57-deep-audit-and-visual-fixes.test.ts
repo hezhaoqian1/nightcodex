@@ -573,6 +573,55 @@ describe('R57 Deep Audit (26a7c132) & Live 16781 Visual Honesty Fixes (RED -> GR
     activeDom.triggerResize();
     expect(relicLabel.textContent).toContain('可下滑');
 
+    // [ReAudit P2-1] Selecting a starting relic at 1080p rebuilds loadout without rebuilding roster:
+    // queueRosterScrollCue() MUST still fire so syncLoadoutRelicScrollHint strips 可下滑 without a manual resize!
+    // Wire FakeElement prototype default for newly created chips containers to simulate 1080p non-overflow (96/96)
+    const origCreateElement = (globalThis.document as unknown as { createElement: (tag: string) => FakeElement }).createElement;
+    (globalThis.document as unknown as { createElement: (tag: string) => FakeElement }).createElement = (tag: string) => {
+      const el = origCreateElement(tag);
+      el.scrollHeight = 96;
+      el.clientHeight = 96;
+      return el;
+    };
+    try {
+      const unlockedRelic = preview.startingRelicOptions?.find((r) => r.unlocked);
+      const selectedView: BaseCampView = {
+        ...preview,
+        selectedStartingRelicId: unlockedRelic?.id ?? null,
+        startingRelicOptions: (preview.startingRelicOptions ?? []).map((r) => ({
+          ...r,
+          selected: r.id === unlockedRelic?.id,
+        })),
+      };
+      overlay.update(selectedView, { isPreview: false });
+      const rebuiltLabel = activeDom.host
+        .findAllByClass('nc-basecamp-loadout-label')
+        .find((el) => el.textContent.startsWith('开局遗物'))!;
+      expect(rebuiltLabel).toBeDefined();
+      expect(rebuiltLabel.textContent).not.toContain('可下滑');
+
+      // [ReAudit P2-2] Clearing to empty loadout or update(null) MUST clear detached refs so resize never mutates detached label
+      rebuiltLabel.textContent = 'DETACHED_SENTINEL';
+      overlay.update(
+        { ...selectedView, startingRelicOptions: [], difficultyOptions: [] },
+        { isPreview: false },
+      );
+      activeDom.triggerResize();
+      expect(rebuiltLabel.textContent).toBe('DETACHED_SENTINEL');
+
+      // Re-populate then update(null) -> detached label stays untouched on resize
+      overlay.update(selectedView, { isPreview: false });
+      const labelBeforeNull = activeDom.host
+        .findAllByClass('nc-basecamp-loadout-label')
+        .find((el) => el.textContent.startsWith('开局遗物'))!;
+      labelBeforeNull.textContent = 'DETACHED_NULL_SENTINEL';
+      overlay.update(null);
+      activeDom.triggerResize();
+      expect(labelBeforeNull.textContent).toBe('DETACHED_NULL_SENTINEL');
+    } finally {
+      (globalThis.document as unknown as { createElement: (tag: string) => FakeElement }).createElement = origCreateElement;
+    }
+
     overlay.destroy();
   });
 

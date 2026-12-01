@@ -949,6 +949,13 @@ export function mountBaseCampOverlay(
   let loadoutRelicUnlockedCount = 0;
   let loadoutRelicTotalCount = 0;
 
+  function clearLoadoutRelicRefs(): void {
+    loadoutRelicLabelEl = null;
+    loadoutRelicChipsEl = null;
+    loadoutRelicUnlockedCount = 0;
+    loadoutRelicTotalCount = 0;
+  }
+
   function syncLoadoutRelicScrollHint(): void {
     if (
       destroyed ||
@@ -1553,7 +1560,7 @@ export function mountBaseCampOverlay(
     }
   }
 
-  function renderLoadout(view: BaseCampView, isPreview: boolean): void {
+  function renderLoadout(view: BaseCampView, isPreview: boolean): boolean {
     const relics = view.startingRelicOptions ?? [];
     const diffs = view.difficultyOptions ?? [];
     const masteryByDiff = new Map<string, DifficultyMasteryItem>();
@@ -1577,15 +1584,16 @@ export function mountBaseCampOverlay(
       sig += `${SIG_RECORD}${d.id}${SIG_FIELD}${d.unlocked ? '1' : '0'}${SIG_FIELD}${d.selected ? '1' : '0'}${SIG_FIELD}${d.progressLabel ?? ''}${SIG_FIELD}${masterySig}`;
     }
     if (sig === lastLoadoutSignature) {
-      return;
+      return false;
     }
     lastLoadoutSignature = sig;
     runCleanup(loadoutCleanupFns);
+    clearLoadoutRelicRefs();
     clearElementChildren(loadoutSectionEl);
 
     if (relics.length === 0 && diffs.length === 0) {
       loadoutSectionEl.hidden = true;
-      return;
+      return true;
     }
     loadoutSectionEl.hidden = false;
 
@@ -1744,10 +1752,6 @@ export function mountBaseCampOverlay(
       loadoutSectionEl.appendChild(group);
     }
 
-    loadoutRelicLabelEl = null;
-    loadoutRelicChipsEl = null;
-    loadoutRelicUnlockedCount = 0;
-    loadoutRelicTotalCount = 0;
     if (relics.length > 0) {
       const totalRelicCount = relics.length;
       let unlockedRelicCount = 0;
@@ -1892,6 +1896,7 @@ export function mountBaseCampOverlay(
     }
 
     loadoutSectionEl.appendChild(detailEl);
+    return true;
   }
 
   // =========================================================================
@@ -2481,6 +2486,7 @@ export function mountBaseCampOverlay(
       runCleanup(loadoutCleanupFns);
       clearSquadCaches();
       clearElementChildren(squadSlotsEl);
+      clearLoadoutRelicRefs();
       clearElementChildren(loadoutSectionEl);
       loadoutSectionEl.hidden = true;
       clearRosterCardCache();
@@ -2566,9 +2572,9 @@ export function mountBaseCampOverlay(
     const prevHarvestSig = lastHarvestSignature;
     renderHarvest(view.lastRun, instantReveal);
     renderSquad(view, isPreview);
-    renderLoadout(view, isPreview);
+    const loadoutRendered = renderLoadout(view, isPreview);
     const rosterRendered = renderRoster(view, isPreview);
-    if (!rosterRendered && lastHarvestSignature !== prevHarvestSig) {
+    if (!rosterRendered && (loadoutRendered || lastHarvestSignature !== prevHarvestSig)) {
       queueRosterScrollCue();
     }
 
@@ -2636,10 +2642,7 @@ export function mountBaseCampOverlay(
     cancelRosterScrollRaf();
     setRosterHasMoreBelow(false);
     detachRosterScrollListener();
-    loadoutRelicLabelEl = null;
-    loadoutRelicChipsEl = null;
-    loadoutRelicUnlockedCount = 0;
-    loadoutRelicTotalCount = 0;
+    clearLoadoutRelicRefs();
     chronicleBtn.removeEventListener('click', onChronicleClick);
     codexBtn.removeEventListener('click', onCodexClick);
     startBtn.removeEventListener('click', onStartClick);
