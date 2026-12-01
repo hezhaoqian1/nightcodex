@@ -6854,18 +6854,13 @@ function projectRelics(state: RunState, index: ContentIndex): readonly RelicView
   return out;
 }
 
-function projectShrineOffer(state: RunState, index: ContentIndex): ShrineOfferView | null {
-  const offer = state.pendingShrineOffer;
-  if (state.phase !== 'explore' || !isRecord(offer)) {
-    return null;
-  }
-  const shrineId = typeof offer.shrineId === 'string' ? offer.shrineId.trim() : '';
-  if (shrineId.length === 0 || !Array.isArray(offer.relicIds)) {
-    return null;
-  }
+function projectOfferRelicOptions(
+  relicIds: readonly unknown[],
+  index: ContentIndex,
+): readonly RelicView[] {
   const options: RelicView[] = [];
   const seen = new Set<string>();
-  for (const rawId of offer.relicIds) {
+  for (const rawId of relicIds) {
     if (typeof rawId !== 'string') {
       continue;
     }
@@ -6885,13 +6880,46 @@ function projectShrineOffer(state: RunState, index: ContentIndex): ShrineOfferVi
       active: true,
     });
   }
-  if (options.length === 0) {
+  return options;
+}
+
+function projectShrineOffer(state: RunState, index: ContentIndex): ShrineOfferView | null {
+  if (state.phase !== 'explore') {
     return null;
   }
-  return {
-    shrineId,
-    options,
-  };
+  const offer = state.pendingShrineOffer;
+  if (isRecord(offer)) {
+    const shrineId = typeof offer.shrineId === 'string' ? offer.shrineId.trim() : '';
+    if (shrineId.length > 0 && Array.isArray(offer.relicIds)) {
+      const options = projectOfferRelicOptions(offer.relicIds, index);
+      if (options.length > 0) {
+        return {
+          shrineId,
+          options,
+        };
+      }
+    }
+  }
+  const battleReward = state.pendingBattleReward;
+  if (isRecord(battleReward)) {
+    const encounterId =
+      typeof battleReward.encounterId === 'string' ? battleReward.encounterId.trim() : '';
+    const source =
+      battleReward.source === 'elite' || battleReward.source === 'boss'
+        ? battleReward.source
+        : null;
+    if (encounterId.length > 0 && source !== null && Array.isArray(battleReward.relicIds)) {
+      const options = projectOfferRelicOptions(battleReward.relicIds, index);
+      if (options.length > 0) {
+        return {
+          shrineId: `battle_reward:${encounterId}`,
+          source,
+          options,
+        };
+      }
+    }
+  }
+  return null;
 }
 
 function projectSanctuaryPrompt(state: RunState): SanctuaryPromptView | null {
@@ -7638,11 +7666,41 @@ function isFinitePoint(p: unknown): p is { readonly x: number; readonly y: numbe
   );
 }
 
+function isCodexOnlyPactResolved(
+  ev: Extract<SimEvent, { readonly type: 'pact_resolved' }>,
+  state: RunState,
+  partyUnchangedOnPact = false,
+): boolean {
+  if (!ev.succeeded) {
+    return false;
+  }
+  const rawEv = ev as Record<string, unknown>;
+  if (rawEv.codexOnly === true || rawEv.replacedSlotIndex === -1) {
+    return true;
+  }
+  if (partyUnchangedOnPact) {
+    return true;
+  }
+  const members =
+    isRecord(state.party) && Array.isArray(state.party.members) ? state.party.members : [];
+  const maxSize =
+    isRecord(state.party) &&
+    typeof state.party.maxSize === 'number' &&
+    Number.isFinite(state.party.maxSize)
+      ? Math.max(1, Math.floor(state.party.maxSize))
+      : 3;
+  return (
+    members.length >= maxSize &&
+    !members.some((m) => isRecord(m) && m.speciesId === ev.speciesId)
+  );
+}
+
 function formatWhisperForEvent(
   ev: SimEvent,
   state: RunState,
   index: ContentIndex,
   prefix: string,
+  partyUnchangedOnPact = false,
 ): string | null {
   if (!ev || typeof ev.type !== 'string') {
     return null;
@@ -7670,9 +7728,12 @@ function formatWhisperForEvent(
     case 'pact_resolved': {
       const name = resolveNameWithIndex(ev.speciesId, index);
       const pct = bpToDisplayPct(ev.chanceBp);
-      return ev.succeeded
-        ? `${prefix}结契成功！${name} 已结契入谱（${pct}%）`
-        : `${prefix}结契未果（${pct}%）· ${name}${ev.enraged ? ' 陷入激怒！攻防跃升' : ' 挣脱封印'}`;
+      if (ev.succeeded) {
+        return isCodexOnlyPactResolved(ev, state, partyUnchangedOnPact)
+          ? `${prefix}结契成功！${name} 结契入谱 · 保留当前三兽（${pct}%）`
+          : `${prefix}结契成功！${name} 已结契入谱（${pct}%）`;
+      }
+      return `${prefix}结契未果（${pct}%）· ${name}${ev.enraged ? ' 陷入激怒！攻防跃升' : ' 挣脱封印'}`;
     }
     case 'boss_appeared': {
       const name = resolveNameWithIndex(ev.speciesId, index);
@@ -7871,6 +7932,17 @@ function formatWhisperForEvent(
       }
       return `踏入夜墟 · WASD 探路 · C 兽谱`;
     }
+    case 'battle_reward_claimed': {
+      const relicId = typeof ev.relicId === 'string' ? ev.relicId.trim() : '';
+      const relicDef = relicId.length > 0 ? index.relicsById.get(relicId) : undefined;
+      const relicName = relicDef?.name ?? (relicId.length > 0 ? relicId : '遗物');
+      const sourceLabel = ev.source === 'boss' ? '镇守战利择遗' : '战利择遗';
+      return `${prefix}${sourceLabel} · 获「${relicName}」`;
+    }
+    case 'battle_reward_skipped':
+      return ev.source === 'boss'
+        ? `${prefix}暂弃镇守战利遗物，稳步前行`
+        : `${prefix}暂弃战利遗物，稳步前行`;
     case 'reward_chosen':
       return ev.optionIndex === -1 ? `${prefix}已跳过本次祭坛遗物，保留当前配置` : null;
     case 'action_ignored': {
@@ -7897,6 +7969,8 @@ function formatWhisperForEvent(
           return `${prefix}先择火盆 · [1]燃灯/[2]敛息/[0]暂留`;
         case 'vault_choice_pending':
           return `${prefix}先择宝库·[1]夺珍/[2]慎启偏匣/[0]暂离`;
+        case 'battle_reward_pending':
+          return `${prefix}先择战利遗物 · [1]/[2]/[3]取用或[0]跳过`;
         case 'stacks_lost_mid_turn':
           return `${prefix}状态层数被敌方提前清除，技能未消耗取消`;
         case 'pact_condition_invalidated_mid_turn':
@@ -7916,6 +7990,8 @@ const HEADLINE_EVENT_TYPES: ReadonlySet<SimEvent['type']> = new Set([
   'encounter_triggered',
   'floor_descended',
   'shrine_claimed',
+  'battle_reward_claimed',
+  'battle_reward_skipped',
   'sanctuary_entered',
   'sanctuary_resolved',
   'vault_entered',
@@ -7931,7 +8007,11 @@ const HEADLINE_ACTION_IGNORED_REASONS: ReadonlySet<string> = new Set([
   'pact_condition_invalidated_mid_turn',
 ]);
 
-function formatLatestWhisper(state: RunState, index: ContentIndex): string | null {
+function formatLatestWhisper(
+  state: RunState,
+  index: ContentIndex,
+  partyUnchangedOnPact = false,
+): string | null {
   if (
     state.phase === 'explore' &&
     isRecord(state.pendingShrineOffer) &&
@@ -7939,6 +8019,19 @@ function formatLatestWhisper(state: RunState, index: ContentIndex): string | nul
     state.pendingShrineOffer.relicIds.length > 0
   ) {
     return '祭坛启封 · 择一取用遗物，或按 [0]/[S]/[Esc] 跳过';
+  }
+  if (
+    state.phase === 'explore' &&
+    isRecord(state.pendingBattleReward) &&
+    typeof state.pendingBattleReward.encounterId === 'string' &&
+    state.pendingBattleReward.encounterId.trim().length > 0 &&
+    (state.pendingBattleReward.source === 'elite' || state.pendingBattleReward.source === 'boss') &&
+    Array.isArray(state.pendingBattleReward.relicIds) &&
+    state.pendingBattleReward.relicIds.some((id) => typeof id === 'string' && id.trim().length > 0)
+  ) {
+    return state.pendingBattleReward.source === 'boss'
+      ? '镇守战利 · 择一取用遗物，或按 [0]/[S]/[Esc] 跳过'
+      : '精锐战利 · 择一取用遗物，或按 [0]/[S]/[Esc] 跳过';
   }
   const safeSanctuaries =
     isRecord(state.dungeon) && Array.isArray(state.dungeon.sanctuaries)
@@ -7978,13 +8071,13 @@ function formatLatestWhisper(state: RunState, index: ContentIndex): string | nul
     ) {
       continue;
     }
-    const line = formatWhisperForEvent(ev, state, index, prefix);
+    const line = formatWhisperForEvent(ev, state, index, prefix, partyUnchangedOnPact);
     if (line !== null) return line;
   }
   for (let i = lastEvents.length - 1; i >= 0; i--) {
     const ev = lastEvents[i];
     if (!isRecord(ev)) continue;
-    const line = formatWhisperForEvent(ev, state, index, prefix);
+    const line = formatWhisperForEvent(ev, state, index, prefix, partyUnchangedOnPact);
     if (line !== null) return line;
   }
   return null;
@@ -9722,7 +9815,7 @@ function projectSettlement(
   const deathCauseName = resolveDeathCauseLabel(state, index, lastBattleEnemies);
 
   const boundCount = safeNonNegInt(codexView.boundSpeciesCount, 0);
-  const discoveredCount = safeNonNegInt(codexView.discoveredCount, boundCount);
+  const discoveredCount = Math.max(boundCount, safeNonNegInt(codexView.discoveredCount, boundCount));
   const totalSpecies = Math.max(1, safeNonNegInt(codexView.totalSpecies, 1));
   const simTotalRaw = safeNonNegInt(rawCodex !== null ? rawCodex.totalSpeciesCount : 0, 0);
   const simTotalSpecies = simTotalRaw > 0 ? simTotalRaw : totalSpecies;
@@ -9774,14 +9867,14 @@ function projectSettlement(
   const isVictoryOutcome = state.phase === 'victory';
   const carryoverBullets: string[] = [
     effectiveNewlyBound > 0
-      ? `兽谱进度永久继承：${prevBoundCount}/${totalSpecies} → ${boundCount}/${totalSpecies}（本局新增 +${effectiveNewlyBound} 种，${isVictoryOutcome ? '跨局永久留存' : '战败不重置'}）`
-      : `兽谱进度永久保留：当前 ${boundCount}/${totalSpecies} 种，重开直接继承全部已录档案`,
+      ? `兽谱进度永久继承：已结契 ${prevBoundCount}/${totalSpecies} → ${boundCount}/${totalSpecies}（本局新增 +${effectiveNewlyBound} 种，${isVictoryOutcome ? '跨局永久留存' : '战败不重置'}）`
+      : `兽谱进度永久保留：已结契 ${boundCount}/${totalSpecies} 种，重开直接继承全部已录档案`,
     runBonusDeltaLabel !== null
       ? `兽谱全局共鸣提升：+${formatTenthsPct(prevTenths)} → ${nextRunBonusLabel}（本局 ${runBonusDeltaLabel}；下局开局全队气血/攻击/防御同步生效，上限 +10%）`
       : `兽谱全局共鸣保留：当前 ${nextRunBonusLabel}（下局开局全队气血/攻击/防御生效 · ${resonanceMilestoneLabel}）`,
     nextUnlockGoal !== null
-      ? `据点下项解锁：${nextUnlockGoal.label}（已录 ${discoveredCount}/${totalSpecies} 种夜兽档案，按 [C] 查弱点与出没层）`
-      : `已解锁 ${discoveredCount}/${totalSpecies} 种夜兽档案、弱点与出没层数，下局随时按 [C] 对照寻兽`,
+      ? `据点下项解锁：${nextUnlockGoal.label}（已结契 ${boundCount}/${totalSpecies} · 已目击 ${discoveredCount}/${totalSpecies}，按 [C] 查弱点与出没层）`
+      : `已解锁全谱目录（已结契 ${boundCount}/${totalSpecies} · 已目击 ${discoveredCount}/${totalSpecies}），下局随时按 [C] 查弱点与出没层`,
   ];
 
   return {
@@ -9798,6 +9891,7 @@ function projectSettlement(
     deathCauseName,
     codexBoundCount: boundCount,
     previousCodexBoundCount: prevBoundCount,
+    codexDiscoveredCount: discoveredCount,
     codexTotalSpecies: totalSpecies,
     nextRunBonusPct: codexView.globalBonusPct ?? bpToDisplayPct(currBonusBp),
     nextRunBonusLabel,
@@ -9847,6 +9941,48 @@ function computeUncoveredPartyCodexKey(
   return key;
 }
 
+function computePartyUnchangedOnPact(prevState: RunState | null, nextState: RunState): boolean {
+  if (
+    prevState === null ||
+    prevState.seed !== nextState.seed ||
+    typeof prevState.tick !== 'number' ||
+    typeof nextState.tick !== 'number' ||
+    nextState.tick <= prevState.tick
+  ) {
+    return false;
+  }
+  const prevMembers =
+    isRecord(prevState.party) && Array.isArray(prevState.party.members)
+      ? prevState.party.members
+      : null;
+  const nextMembers =
+    isRecord(nextState.party) && Array.isArray(nextState.party.members)
+      ? nextState.party.members
+      : null;
+  const maxSize =
+    isRecord(nextState.party) &&
+    typeof nextState.party.maxSize === 'number' &&
+    Number.isFinite(nextState.party.maxSize)
+      ? Math.max(1, Math.floor(nextState.party.maxSize))
+      : 3;
+  if (
+    prevMembers === null ||
+    nextMembers === null ||
+    nextMembers.length < maxSize ||
+    prevMembers.length !== nextMembers.length
+  ) {
+    return false;
+  }
+  for (let i = 0; i < prevMembers.length; i += 1) {
+    const a = prevMembers[i];
+    const b = nextMembers[i];
+    if (!isRecord(a) || !isRecord(b) || a.uid !== b.uid) {
+      return false;
+    }
+  }
+  return true;
+}
+
 function projectWithIndex(
   state: RunState,
   index: ContentIndex,
@@ -9857,6 +9993,7 @@ function projectWithIndex(
   switchIncomingSimCache?: Map<CreatureInstance, SwitchIncomingSimResult>,
   meta?: SettlementUnlockGoalMeta | null,
   lastBattleEnemies?: readonly CreatureInstance[],
+  partyUnchangedOnPact = false,
 ): UiViewModel {
   const rawBattleEnemies =
     state.phase === 'battle' && isRecord(state.battle) ? state.battle.enemies : undefined;
@@ -9929,7 +10066,7 @@ function projectWithIndex(
     battle: projectBattle(state, party, index, selectedTargetIndex),
     settlement: projectSettlement(state, codex, index, meta, lastBattleEnemies),
     audioMuted,
-    latestEventLine: formatLatestWhisper(state, index),
+    latestEventLine: formatLatestWhisper(state, index, partyUnchangedOnPact),
     ...(shrineOffer !== null ? { shrineOffer } : {}),
     ...(sanctuaryPrompt !== null ? { sanctuaryPrompt } : {}),
     ...(pendingVault !== null ? { pendingVault } : {}),
@@ -9989,6 +10126,7 @@ export function createLiveViewModelSource(
   let lastVmAudioMuted = false;
   let lastVmMetaRef: SettlementUnlockGoalMeta | null = null;
   let lastVmBattleEnemiesRef: readonly CreatureInstance[] | undefined = undefined;
+  let lastPactPartyUnchanged = false;
   let cachedViewModel: UiViewModel | null = null;
 
   let lastBattleRunSeed: number | null = null;
@@ -10144,6 +10282,10 @@ export function createLiveViewModelSource(
         cachedSwitchSimByBenchUnit.clear();
       }
 
+      if (state !== lastVmStateRef) {
+        lastPactPartyUnchanged = computePartyUnchangedOnPact(lastVmStateRef, state);
+      }
+
       const nextVm = projectWithIndex(
         state,
         index,
@@ -10154,6 +10296,7 @@ export function createLiveViewModelSource(
         activeBattle !== null ? cachedSwitchSimByBenchUnit : undefined,
         currentMeta,
         terminalBattleEnemies,
+        lastPactPartyUnchanged,
       );
       lastVmStateRef = state;
       lastVmContentRef = currentContent;

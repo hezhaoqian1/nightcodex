@@ -248,6 +248,7 @@ export interface RelicView {
 
 export interface ShrineOfferView {
   readonly shrineId: string;
+  readonly source?: 'shrine' | 'elite' | 'boss';
   readonly options: readonly RelicView[];
 }
 
@@ -424,6 +425,7 @@ export interface SettlementView {
   readonly deathCauseName?: string | null;
   readonly codexBoundCount?: number;
   readonly previousCodexBoundCount?: number;
+  readonly codexDiscoveredCount?: number;
   readonly codexTotalSpecies?: number;
   readonly nextRunBonusPct?: number;
   readonly nextRunBonusLabel?: string;

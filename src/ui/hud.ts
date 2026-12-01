@@ -1098,12 +1098,14 @@ function updatePartySlot(
     slot.affixWrap.replaceChildren();
     if (unit.affixes.length > 0) {
       slot.affixWrap.hidden = false;
-      const fullTooltip = unit.affixes
+      const affixListText = unit.affixes
         .map(
           (a) =>
             `${AFFIX_POLARITY_GLYPHS[a.polarity]} ${a.name}（${AFFIX_POLARITY_LABELS[a.polarity]}）：${a.summary}`,
         )
         .join('；');
+      const fullTooltip =
+        unit.affixes.length > 1 ? `共 ${unit.affixes.length} 条词条：${affixListText}` : affixListText;
       const first = unit.affixes[0]!;
       const primaryChip = createEl(
         'span',
@@ -1113,8 +1115,14 @@ function updatePartySlot(
       primaryChip.title = fullTooltip;
       slot.affixWrap.appendChild(primaryChip);
       if (unit.affixes.length > 1) {
-        const moreChip = createEl('span', 'nc-affix-chip nc-affix-chip--more nc-num', `+${unit.affixes.length - 1}`);
+        const extraCount = unit.affixes.length - 1;
+        const moreChip = createEl(
+          'span',
+          'nc-affix-chip nc-affix-chip--more nc-num',
+          `+${extraCount}词`,
+        );
         moreChip.title = fullTooltip;
+        moreChip.setAttribute('aria-label', `另有 ${extraCount} 条词条（${fullTooltip}）`);
         slot.affixWrap.appendChild(moreChip);
       }
     } else {
