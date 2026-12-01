@@ -84,15 +84,41 @@ class FakeElement {
   innerHTML = '';
   textContent = '';
   className = '';
+  hidden = false;
   width = 1280;
   height = 720;
   disabled = false;
   tabIndex = 0;
   dataset: Record<string, string> = {};
   parentElement: FakeElement | null = null;
+  get parentNode(): FakeElement | null {
+    return this.parentElement;
+  }
+  focusedCount = 0;
 
   constructor(tagName: string) {
     this.tagName = tagName.toUpperCase();
+  }
+
+  focus(): void {
+    this.focusedCount += 1;
+    const doc = (globalThis as Record<string, unknown>)['document'] as
+      | { activeElement?: unknown }
+      | undefined;
+    if (doc) {
+      doc.activeElement = this;
+    }
+  }
+
+  closest(sel: string): FakeElement | null {
+    let cur: FakeElement | null = this;
+    while (cur !== null) {
+      if (sel === '[hidden]' && (cur.hidden === true || cur.attributes.has('hidden'))) {
+        return cur;
+      }
+      cur = cur.parentElement;
+    }
+    return null;
   }
 
   appendChild(child: FakeElement): FakeElement {
@@ -138,13 +164,27 @@ class FakeElement {
     this.attributes.delete(name);
   }
 
+  getAttributeNames(): string[] {
+    return [...this.attributes.keys()];
+  }
+
   addEventListener(_type: string, _fn: unknown): void {}
   removeEventListener(_type: string, _fn: unknown): void {}
   querySelector(_sel: string): FakeElement | null {
     return null;
   }
-  querySelectorAll(_sel: string): FakeElement[] {
-    return [];
+  querySelectorAll(sel: string): FakeElement[] {
+    const out: FakeElement[] = [];
+    const visit = (node: FakeElement): void => {
+      for (const child of node.children) {
+        if (sel === '[role="dialog"]' && child.getAttribute('role') === 'dialog') {
+          out.push(child);
+        }
+        visit(child);
+      }
+    };
+    visit(this);
+    return out;
   }
   getBoundingClientRect(): {
     left: number;
@@ -199,7 +239,6 @@ class FakeElement {
       },
     );
   }
-  focus(): void {}
 }
 
 interface InstalledBrowserEnv {
@@ -776,6 +815,151 @@ describe('Browser default 9-mode launch + ?legacy=1 escape hatch', () => {
     expect(listeners.get('keydown')?.size ?? 0).toBe(0);
     expect(children.some((c) => c.className === 'nc-elite-trial-backdrop')).toBe(false);
     expect(children.some((c) => c.className === 'nc-relic-synergy-hud')).toBe(false);
+  });
+
+  it('closes RedTeam P0/P1/P2 audit defects: backdrop.hidden contract, Enter on leaveBtn, modifier/IME guards, focus trap & NaN/null safety', () => {
+    activeEnv = installBrowserEnv('?new=1&seed=42');
+    const listeners = new Map<string, Set<(...args: unknown[]) => void>>();
+    const winObj = (globalThis as Record<string, unknown>)['window'] as Record<string, unknown>;
+    const docObj = (globalThis as Record<string, unknown>)['document'] as Record<string, unknown>;
+    winObj['addEventListener'] = (type: string, fn: (...args: unknown[]) => void) => {
+      if (!listeners.has(type)) listeners.set(type, new Set());
+      listeners.get(type)!.add(fn);
+    };
+    winObj['removeEventListener'] = (type: string, fn: (...args: unknown[]) => void) => {
+      listeners.get(type)?.delete(fn);
+    };
+
+    const priorTrigger = new FakeElement('button');
+    activeEnv.host.appendChild(priorTrigger);
+    priorTrigger.focus();
+    expect(docObj['activeElement']).toBe(priorTrigger);
+
+    const choices: EliteTrialChoice[] = [];
+    const ctrl = mountEliteTrialAndSynergyOverlay(activeEnv.host as unknown as HTMLElement, {
+      onChooseEliteTrial: (c) => choices.push(c),
+    });
+
+    const hostChildren = (activeEnv.host as unknown as { children: FakeElement[] }).children;
+    const backdrop = hostChildren.find((c) => c.className === 'nc-elite-trial-backdrop')!;
+    expect(backdrop).toBeDefined();
+
+    // [P0] Closed dialog MUST have hidden = true so BaseCamp/Altar/Shrine/Sanctuary/Vault/Settlement
+    // querySelectorAll('[role="dialog"]') scans see 0 visible higher dialogs!
+    expect(backdrop.hidden).toBe(true);
+    const visibleDialogsOnMount = activeEnv.host
+      .querySelectorAll('[role="dialog"]')
+      .filter((dlg) => !dlg.hidden && dlg.closest('[hidden]') === null);
+    expect(visibleDialogsOnMount).toEqual([]);
+
+    const baseRun = createRun(42, {
+      starterParty: [{ speciesId: 'echo_eave' }, { speciesId: 'corrode_moss' }, { speciesId: 'ember_candle' }],
+      maxFloors: 5,
+      content: CONTENT_PACK,
+      relicSynergyMode: true,
+      eliteTrialMode: true,
+    });
+    const trialNode = {
+      id: 'trial_f1_0',
+      pos: { x: 2, y: 2 },
+      kind: 'iron_gauntlet' as const,
+      rewardKind: 'high_bond_sigil' as const,
+      resolved: false,
+    };
+    const pendingState: RunState = {
+      ...baseRun,
+      floor: Number.NaN, // [P2] malformed floor must degrade to 第 1 层, never 第 NaN 层
+      phase: 'explore',
+      pendingEliteTrialId: trialNode.id,
+      dungeon: {
+        ...baseRun.dungeon,
+        eliteTrials: [trialNode],
+      },
+    };
+
+    // [P2] null content must never throw
+    ctrl.update(pendingState, null as unknown as undefined, false);
+    expect(backdrop.hidden).toBe(false);
+    const card = backdrop.children[0]!;
+    const kicker = card.children[0]!;
+    const actions = card.children[4]!;
+    const acceptBtn = actions.children[0]!;
+    const leaveBtn = actions.children[1]!;
+
+    // [P2] floor NaN sanitized
+    expect(kicker.textContent).toContain('第 1 层');
+    expect(kicker.textContent).not.toContain('NaN');
+
+    // [P1] Opening dialog moves focus to acceptBtn
+    expect(docObj['activeElement']).toBe(acceptBtn);
+
+    let immediateStopped = 0;
+    let prevented = 0;
+    const fireKey = (opts: Record<string, unknown>): void => {
+      for (const fn of [...(listeners.get('keydown') ?? [])]) {
+        fn({
+          code: '',
+          key: '',
+          repeat: false,
+          defaultPrevented: false,
+          ctrlKey: false,
+          metaKey: false,
+          altKey: false,
+          shiftKey: false,
+          isComposing: false,
+          target: docObj['activeElement'],
+          preventDefault: () => {
+            prevented += 1;
+          },
+          stopPropagation: () => {},
+          stopImmediatePropagation: () => {
+            immediateStopped += 1;
+          },
+          ...opts,
+        });
+      }
+    };
+
+    // [P1] Modifier keys, IME composition, and defaultPrevented must be ignored
+    fireKey({ code: 'KeyS', key: 's', ctrlKey: true });
+    fireKey({ code: 'Digit1', key: '1', ctrlKey: true });
+    fireKey({ code: 'Digit2', key: '2', altKey: true });
+    fireKey({ code: 'Digit1', key: '1', metaKey: true });
+    fireKey({ code: 'Digit1', key: '1', defaultPrevented: true });
+    fireKey({ code: 'Digit1', key: '1', isComposing: true });
+    fireKey({ code: 'Digit1', key: 'Process' });
+    expect(choices).toEqual([]);
+    expect(prevented).toBe(0);
+
+    // [P1] Tab traps focus strictly between acceptBtn and leaveBtn
+    fireKey({ code: 'Tab', key: 'Tab' });
+    expect(docObj['activeElement']).toBe(leaveBtn);
+    fireKey({ code: 'Tab', key: 'Tab' });
+    expect(docObj['activeElement']).toBe(acceptBtn);
+    fireKey({ code: 'Tab', key: 'Tab', shiftKey: true });
+    expect(docObj['activeElement']).toBe(leaveBtn);
+
+    // [P1] Enter / NumpadEnter while focused on leaveBtn MUST dispatch 'leave', NOT 'accept'!
+    fireKey({ code: 'Enter', key: 'Enter', target: leaveBtn });
+    fireKey({ code: 'NumpadEnter', key: 'Enter', target: leaveBtn });
+    expect(choices).toEqual(['leave', 'leave']);
+    expect(immediateStopped).toBeGreaterThanOrEqual(2);
+
+    // Enter while focused on acceptBtn dispatches 'accept'
+    acceptBtn.focus();
+    fireKey({ code: 'Enter', key: 'Enter', target: acceptBtn });
+    expect(choices).toEqual(['leave', 'leave', 'accept']);
+
+    // [P0 + P1] Closing dialog restores backdrop.hidden = true and returns focus to priorTrigger
+    ctrl.update({ ...baseRun, pendingEliteTrialId: undefined }, CONTENT_PACK, false);
+    expect(backdrop.hidden).toBe(true);
+    const visibleAfterClose = activeEnv.host
+      .querySelectorAll('[role="dialog"]')
+      .filter((dlg) => !dlg.hidden && dlg.closest('[hidden]') === null);
+    expect(visibleAfterClose).toEqual([]);
+    expect(docObj['activeElement']).toBe(priorTrigger);
+
+    ctrl.destroy();
   });
 
   it('keeps eliteTrialAndSynergyOverlay free of forbidden terms and deep src/sim/* imports', () => {

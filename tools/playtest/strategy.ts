@@ -108,7 +108,7 @@ const MODE_QUERY_KEYS: ReadonlyArray<readonly [BrowserMatureModeKey, string]> = 
 /**
  * Serializes `BrowserRunModeFlags` into minimal URL query params (without leading `?`/`&`)
  * that round-trip 1:1 through `resolveBrowserRunModeFlags` in `ExploreScene.ts`.
- * Returns `""` for default 7-mode browser entry so `/` stays query-free.
+ * Returns `""` for default 9-mode browser entry so `/` stays query-free.
  */
 export function serializeBrowserRunModeQuery(flags: BrowserRunModeFlags): string {
   const parts: string[] = [];

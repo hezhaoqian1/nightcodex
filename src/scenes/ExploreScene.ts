@@ -3603,7 +3603,8 @@ export class ExploreScene extends Phaser.Scene {
         shrineOfferActive ||
         sanctuaryActive ||
         vaultActive ||
-        altarActive)
+        altarActive ||
+        eliteTrialActive)
     ) {
       this.clearHeldMovement();
     }
@@ -4753,6 +4754,11 @@ export class ExploreScene extends Phaser.Scene {
     }
     if (this.codexModal.isOpen()) {
       this.codexModal.close();
+      this.eliteTrialOverlay?.update(
+        this.runState,
+        CONTENT_PACK,
+        this.isPreview || this.baseCampOpen || this.settlementOverlay?.isOpen() === true,
+      );
       return;
     }
     if (
@@ -4773,6 +4779,7 @@ export class ExploreScene extends Phaser.Scene {
     this.clearBattleStageHover();
     this.stageSwitchLockUntilMs = 0;
     this.codexModal.open(this.currentVm.codex);
+    this.eliteTrialOverlay?.update(this.runState, CONTENT_PACK, true);
     this.audio.playCue('ui-click', { variant: 'confirm' });
   }
 
@@ -5731,6 +5738,7 @@ export class ExploreScene extends Phaser.Scene {
           input.type === 'choose_sanctuary' ||
           input.type === 'choose_vault' ||
           input.type === 'choose_altar' ||
+          input.type === 'choose_elite_trial' ||
           nextState.phase === 'battle' ||
           nextState.lastEvents.some(
             (ev) =>
@@ -5741,6 +5749,8 @@ export class ExploreScene extends Phaser.Scene {
               ev.type === 'vault_resolved' ||
               ev.type === 'altar_entered' ||
               ev.type === 'altar_resolved' ||
+              ev.type === 'elite_trial_entered' ||
+              ev.type === 'elite_trial_resolved' ||
               ev.type === 'battle_reward_offered' ||
               ev.type === 'battle_reward_claimed' ||
               ev.type === 'battle_reward_skipped' ||
@@ -5886,6 +5896,11 @@ export class ExploreScene extends Phaser.Scene {
       nextState.altarMode === true &&
       typeof nextState.pendingAltarId === 'string' &&
       nextState.pendingAltarId.trim().length > 0;
+    const nextHasPendingEliteTrial =
+      nextState.phase === 'explore' &&
+      nextState.eliteTrialMode === true &&
+      typeof nextState.pendingEliteTrialId === 'string' &&
+      nextState.pendingEliteTrialId.trim().length > 0;
     if (input.type === 'restart' || descended) {
       this.bossCoachDismissed = false;
       this.pactReplaceModal?.close();
@@ -5940,6 +5955,7 @@ export class ExploreScene extends Phaser.Scene {
       nextState.pendingSanctuaryId == null &&
       nextState.pendingVaultId == null &&
       !nextHasPendingAltar &&
+      !nextHasPendingEliteTrial &&
       manhattan(prevState.dungeon.playerPos, nextState.dungeon.playerPos) === 1
     ) {
       // Chain smoothly from the currently drawn visual position and lock velocity <= 1 / PLAYER_STEP_GLIDE_SEC
@@ -5966,6 +5982,7 @@ export class ExploreScene extends Phaser.Scene {
       nextState.pendingSanctuaryId != null ||
       nextState.pendingVaultId != null ||
       nextHasPendingAltar ||
+      nextHasPendingEliteTrial ||
       !samePoint(prevState.dungeon.playerPos, nextState.dungeon.playerPos)
     ) {
       if (
@@ -5974,7 +5991,8 @@ export class ExploreScene extends Phaser.Scene {
         nextState.pendingBattleReward != null ||
         nextState.pendingSanctuaryId != null ||
         nextState.pendingVaultId != null ||
-        nextHasPendingAltar
+        nextHasPendingAltar ||
+        nextHasPendingEliteTrial
       ) {
         this.clearHeldMovement();
         this.encounterGlides.clear();

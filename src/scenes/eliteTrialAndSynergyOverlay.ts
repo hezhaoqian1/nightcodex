@@ -145,12 +145,12 @@ const SYNERGY_TAG_COPY: Readonly<Record<RelicSynergyTag, SynergyTagCopy>> = {
  */
 export function collectActiveRelicSynergies(
   relics: readonly RelicInstance[],
-  content?: ContentPack,
+  content?: ContentPack | null,
 ): readonly ActiveRelicSynergy[] {
   if (
     !Array.isArray(relics) ||
     relics.length < 2 ||
-    content === undefined ||
+    content == null ||
     !Array.isArray(content.relics) ||
     content.relics.length === 0
   ) {
@@ -252,9 +252,9 @@ function resolveSynergyTagCopy(tag: string): SynergyTagCopy | null {
   return null;
 }
 
-function resolvePendingEliteTrialNode(state: RunState | null): EliteTrialNode | null {
+function resolvePendingEliteTrialNode(state: RunState | null | undefined): EliteTrialNode | null {
   if (
-    state === null ||
+    state == null ||
     state.phase !== 'explore' ||
     state.eliteTrialMode !== true ||
     typeof state.pendingEliteTrialId !== 'string'
@@ -275,14 +275,14 @@ function resolvePendingEliteTrialNode(state: RunState | null): EliteTrialNode | 
 }
 
 function buildRelicSig(
-  state: RunState | null,
-  content: ContentPack | undefined,
+  state: RunState | null | undefined,
+  content: ContentPack | null | undefined,
   hidden: boolean,
 ): string {
   if (
     hidden ||
-    state === null ||
-    content === undefined ||
+    state == null ||
+    content == null ||
     state.relicSynergyMode !== true ||
     state.phase === 'gameover' ||
     state.phase === 'victory' ||
@@ -316,6 +316,16 @@ function formatSynergyChipText(
   };
 }
 
+function tryFocus(el: unknown): void {
+  if (el != null && typeof (el as { focus?: unknown }).focus === 'function') {
+    try {
+      (el as { focus: () => void }).focus();
+    } catch {
+      // Ignore detached or non-focusable mock elements
+    }
+  }
+}
+
 export function mountEliteTrialAndSynergyOverlay(
   container: HTMLElement,
   callbacks: EliteTrialAndSynergyOverlayCallbacks,
@@ -330,9 +340,10 @@ export function mountEliteTrialAndSynergyOverlay(
     };
   }
 
-  // 1. Elite Trial Modal DOM (mounted hidden until pendingEliteTrialId is active)
+  // 1. Elite Trial Modal DOM (mounted hidden with backdrop.hidden = true until pendingEliteTrialId is active)
   const backdrop = doc.createElement('div');
   backdrop.className = 'nc-elite-trial-backdrop';
+  backdrop.hidden = true;
   backdrop.setAttribute('role', 'dialog');
   backdrop.setAttribute('aria-modal', 'true');
   backdrop.setAttribute('aria-label', '精锐试炼坛');
@@ -408,12 +419,12 @@ export function mountEliteTrialAndSynergyOverlay(
   card.appendChild(actions);
   backdrop.appendChild(card);
 
-  // 2. Active Relic Synergy HUD Pill (pointer-events:none; bottom-right above relic bar in explore, top-right in battle)
+  // 2. Active Relic Synergy HUD Pill (pointer-events:none; above .nc-hud z-index:40, below modals z-index:48)
   const synergyHost = doc.createElement('div');
   synergyHost.className = 'nc-relic-synergy-hud';
   synergyHost.setAttribute('data-relic-synergy-hud', 'empty');
   synergyHost.style.cssText =
-    'position:fixed;right:16px;bottom:118px;top:auto;z-index:22;display:none;flex-direction:column;gap:4px;' +
+    'position:fixed;right:16px;bottom:118px;top:auto;z-index:42;display:none;flex-direction:column;gap:4px;' +
     'align-items:flex-end;pointer-events:none;max-width:340px;' +
     'font-family:"Noto Sans SC","Microsoft YaHei",sans-serif;';
 
@@ -423,6 +434,7 @@ export function mountEliteTrialAndSynergyOverlay(
   let openTrialSig = '';
   let synergySig = '';
   let keyListenerAttached = false;
+  let previouslyFocused: unknown = null;
   let destroyed = false;
 
   const choose = (choice: EliteTrialChoice): void => {
@@ -433,6 +445,19 @@ export function mountEliteTrialAndSynergyOverlay(
       return;
     }
     callbacks.onChooseEliteTrial(choice);
+  };
+
+  const restoreFocus = (): void => {
+    const prev = previouslyFocused;
+    previouslyFocused = null;
+    if (prev == null || prev === acceptBtn || prev === leaveBtn) {
+      return;
+    }
+    const isConnected = (prev as { isConnected?: unknown }).isConnected;
+    if (isConnected === false) {
+      return;
+    }
+    tryFocus(prev);
   };
 
   const onAcceptClick = (): void => choose('accept');
@@ -447,14 +472,45 @@ export function mountEliteTrialAndSynergyOverlay(
     if (callbacks.isBlockedByOtherModal?.() === true) {
       return;
     }
-    if (event.repeat) {
+    if (
+      event.defaultPrevented ||
+      event.repeat ||
+      event.ctrlKey ||
+      event.metaKey ||
+      event.altKey ||
+      event.isComposing === true ||
+      event.key === 'Process'
+    ) {
       return;
     }
     const code = event.code;
     const key = typeof event.key === 'string' ? event.key.toLowerCase() : '';
-    if (code === 'Digit1' || code === 'Numpad1' || key === '1' || code === 'Enter') {
+    const consumeEvent = (): void => {
       event.preventDefault();
       event.stopPropagation();
+      event.stopImmediatePropagation?.();
+    };
+
+    if (code === 'Tab' || key === 'tab') {
+      consumeEvent();
+      const activeEl = doc.activeElement;
+      if (event.shiftKey) {
+        tryFocus(activeEl === acceptBtn ? leaveBtn : acceptBtn);
+      } else {
+        tryFocus(activeEl === leaveBtn ? acceptBtn : leaveBtn);
+      }
+      return;
+    }
+
+    if (code === 'Enter' || code === 'NumpadEnter' || key === 'enter') {
+      consumeEvent();
+      const onLeave = doc.activeElement === leaveBtn || event.target === leaveBtn;
+      choose(onLeave ? 'leave' : 'accept');
+      return;
+    }
+
+    if (code === 'Digit1' || code === 'Numpad1' || key === '1') {
+      consumeEvent();
       choose('accept');
       return;
     }
@@ -467,10 +523,10 @@ export function mountEliteTrialAndSynergyOverlay(
       code === 'KeyS' ||
       key === '2' ||
       key === '0' ||
-      key === 's'
+      key === 's' ||
+      key === 'escape'
     ) {
-      event.preventDefault();
-      event.stopPropagation();
+      consumeEvent();
       choose('leave');
     }
   };
@@ -480,10 +536,14 @@ export function mountEliteTrialAndSynergyOverlay(
       return;
     }
     if (wantAttached) {
-      win.addEventListener('keydown', onKeyDown, true);
-      keyListenerAttached = true;
+      if (typeof win.addEventListener === 'function') {
+        win.addEventListener('keydown', onKeyDown, true);
+        keyListenerAttached = true;
+      }
     } else {
-      win.removeEventListener('keydown', onKeyDown, true);
+      if (typeof win.removeEventListener === 'function') {
+        win.removeEventListener('keydown', onKeyDown, true);
+      }
       keyListenerAttached = false;
     }
   };
@@ -501,15 +561,29 @@ export function mountEliteTrialAndSynergyOverlay(
           ? `${state?.floor ?? 1}|${pendingNode.id}|${pendingNode.kind}|${pendingNode.rewardKind}`
           : '';
       if (nextTrialSig !== openTrialSig) {
+        const wasOpen = openTrialSig.length > 0;
         openTrialSig = nextTrialSig;
         if (pendingNode === null) {
+          backdrop.hidden = true;
           backdrop.style.display = 'none';
           backdrop.setAttribute('data-elite-trial-modal', 'closed');
           syncKeyListener(false);
+          if (wasOpen) {
+            restoreFocus();
+          }
         } else {
+          if (!wasOpen) {
+            const activeEl = doc.activeElement;
+            previouslyFocused =
+              activeEl != null && activeEl !== acceptBtn && activeEl !== leaveBtn ? activeEl : null;
+          }
           const kindCopy = resolveTrialKindCopy(pendingNode.kind);
           const rewardCopy = resolveRewardKindCopy(pendingNode.rewardKind);
-          const floorNum = Math.max(1, Math.floor(state?.floor ?? 1));
+          const rawFloor = state?.floor;
+          const floorNum =
+            typeof rawFloor === 'number' && Number.isFinite(rawFloor)
+              ? Math.max(1, Math.floor(rawFloor))
+              : 1;
           kicker.textContent = `第 ${floorNum} 层 · ${kindCopy.subtitle}`;
           kicker.style.borderColor = kindCopy.accentColor;
           card.style.borderColor = kindCopy.accentColor;
@@ -517,9 +591,13 @@ export function mountEliteTrialAndSynergyOverlay(
           modEl.textContent = kindCopy.modifierLine;
           rewardBadgeEl.textContent = rewardCopy.badge;
           rewardDescEl.textContent = rewardCopy.summary;
+          backdrop.hidden = false;
           backdrop.style.display = 'flex';
           backdrop.setAttribute('data-elite-trial-modal', 'open');
           syncKeyListener(true);
+          if (!wasOpen) {
+            tryFocus(acceptBtn);
+          }
         }
       }
 
@@ -527,7 +605,7 @@ export function mountEliteTrialAndSynergyOverlay(
       const nextSynergySig = buildRelicSig(state, content, hidden);
       if (nextSynergySig !== synergySig) {
         synergySig = nextSynergySig;
-        if (nextSynergySig.length === 0 || state === null) {
+        if (nextSynergySig.length === 0 || state == null) {
           synergyHost.style.display = 'none';
           synergyHost.setAttribute('data-relic-synergy-hud', 'empty');
           synergyHost.textContent = '';
@@ -595,10 +673,17 @@ export function mountEliteTrialAndSynergyOverlay(
       if (destroyed) {
         return;
       }
+      const wasOpen = openTrialSig.length > 0;
       destroyed = true;
       openTrialSig = '';
       synergySig = '';
+      backdrop.hidden = true;
       syncKeyListener(false);
+      if (wasOpen) {
+        restoreFocus();
+      } else {
+        previouslyFocused = null;
+      }
       if (typeof acceptBtn.removeEventListener === 'function') {
         acceptBtn.removeEventListener('click', onAcceptClick);
       }
@@ -607,12 +692,12 @@ export function mountEliteTrialAndSynergyOverlay(
       }
       if (typeof backdrop.remove === 'function') {
         backdrop.remove();
-      } else if (backdrop.parentNode !== null && typeof backdrop.parentNode.removeChild === 'function') {
+      } else if (backdrop.parentNode != null && typeof backdrop.parentNode.removeChild === 'function') {
         backdrop.parentNode.removeChild(backdrop);
       }
       if (typeof synergyHost.remove === 'function') {
         synergyHost.remove();
-      } else if (synergyHost.parentNode !== null && typeof synergyHost.parentNode.removeChild === 'function') {
+      } else if (synergyHost.parentNode != null && typeof synergyHost.parentNode.removeChild === 'function') {
         synergyHost.parentNode.removeChild(synergyHost);
       }
     },
