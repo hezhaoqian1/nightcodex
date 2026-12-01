@@ -168,6 +168,10 @@ import {
   type VaultOfferModalController,
 } from '../ui/vaultOfferModal';
 import {
+  mountAltarOfferModal,
+  type AltarOfferModalController,
+} from '../ui/altarOfferModal';
+import {
   createLiveViewModelSource,
   projectSimBattleEvents,
   resolveVisualClanForSpecies,
@@ -1776,6 +1780,7 @@ export class ExploreScene extends Phaser.Scene {
   private shrineOfferModal: ShrineOfferModalController | null = null;
   private sanctuaryModal: SanctuaryModalController | null = null;
   private vaultOfferModal: VaultOfferModalController | null = null;
+  private altarOfferModal: AltarOfferModalController | null = null;
   private settlementOverlay: SettlementOverlayController | null = null;
   private baseCampOverlay: BaseCampOverlayController | null = null;
   private codexModal: CodexModalController | null = null;
@@ -2403,6 +2408,7 @@ export class ExploreScene extends Phaser.Scene {
       this.shrineOfferModal !== null ||
       this.sanctuaryModal !== null ||
       this.vaultOfferModal !== null ||
+      this.altarOfferModal !== null ||
       this.settlementOverlay !== null ||
       this.baseCampOverlay !== null ||
       this.pactReplaceModal !== null ||
@@ -2464,7 +2470,9 @@ export class ExploreScene extends Phaser.Scene {
               codexOpen: this.codexModal?.isOpen() === true,
               shrineOfferOpen: this.shrineOfferModal?.isOpen() === true,
               sanctuaryOpen:
-                this.sanctuaryModal?.isOpen() === true || this.vaultOfferModal?.isOpen() === true,
+                this.sanctuaryModal?.isOpen() === true ||
+                this.vaultOfferModal?.isOpen() === true ||
+                this.altarOfferModal?.isOpen() === true,
               pactReplaceOpen: this.pactReplaceModal?.isOpen() === true,
               settlementOpen:
                 this.settlementOverlay?.isOpen() === true || this.isBaseCampBlocking(),
@@ -2501,6 +2509,7 @@ export class ExploreScene extends Phaser.Scene {
             !this.hasPendingRewardOffer() &&
             !this.sanctuaryModal?.isOpen() &&
             !this.vaultOfferModal?.isOpen() &&
+            !this.altarOfferModal?.isOpen() &&
             !this.hasPendingAltarOffer() &&
             !this.pactReplaceModal?.isOpen()
           ) {
@@ -2531,6 +2540,7 @@ export class ExploreScene extends Phaser.Scene {
             !this.shrineOfferModal?.isOpen() &&
             !this.sanctuaryModal?.isOpen() &&
             !this.vaultOfferModal?.isOpen() &&
+            !this.altarOfferModal?.isOpen() &&
             !this.settlementOverlay?.isOpen() &&
             !this.pactReplaceModal?.isOpen()
           ) {
@@ -2568,6 +2578,7 @@ export class ExploreScene extends Phaser.Scene {
             !this.shrineOfferModal?.isOpen() &&
             !this.sanctuaryModal?.isOpen() &&
             !this.vaultOfferModal?.isOpen() &&
+            !this.altarOfferModal?.isOpen() &&
             !this.settlementOverlay?.isOpen() &&
             !this.pactReplaceModal?.isOpen()
           ) {
@@ -2590,6 +2601,7 @@ export class ExploreScene extends Phaser.Scene {
             !this.shrineOfferModal?.isOpen() &&
             !this.sanctuaryModal?.isOpen() &&
             !this.vaultOfferModal?.isOpen() &&
+            !this.altarOfferModal?.isOpen() &&
             !this.settlementOverlay?.isOpen() &&
             !this.pactReplaceModal?.isOpen()
           ) {
@@ -2612,6 +2624,7 @@ export class ExploreScene extends Phaser.Scene {
             !this.shrineOfferModal?.isOpen() &&
             !this.sanctuaryModal?.isOpen() &&
             !this.vaultOfferModal?.isOpen() &&
+            !this.altarOfferModal?.isOpen() &&
             !this.settlementOverlay?.isOpen() &&
             !this.pactReplaceModal?.isOpen()
           ) {
@@ -2650,6 +2663,7 @@ export class ExploreScene extends Phaser.Scene {
             !this.shrineOfferModal?.isOpen() &&
             !this.sanctuaryModal?.isOpen() &&
             !this.vaultOfferModal?.isOpen() &&
+            !this.altarOfferModal?.isOpen() &&
             !this.hasPendingAltarOffer() &&
             !this.pactReplaceModal?.isOpen()
           ) {
@@ -2719,9 +2733,9 @@ export class ExploreScene extends Phaser.Scene {
         },
       });
 
-      // Integration hook (R52-A): mountAltarOfferModal(this.uiContainer, {
-      //   onChoose: (choice) => this.handleAltarOfferChoice(choice),
-      // });
+      this.altarOfferModal = mountAltarOfferModal(this.uiContainer, {
+        onChoose: (choice) => this.handleAltarOfferChoice(choice),
+      });
 
       this.settlementOverlay = mountSettlementOverlay(this.uiContainer, {
         onRestartRun: () => {
@@ -3409,7 +3423,8 @@ export class ExploreScene extends Phaser.Scene {
       this.sanctuaryModal?.isOpen() === true || this.runState?.pendingSanctuaryId != null;
     const vaultActive =
       this.vaultOfferModal?.isOpen() === true || this.runState?.pendingVaultId != null;
-    const altarActive = this.hasPendingAltarOffer();
+    const altarActive =
+      this.altarOfferModal?.isOpen() === true || this.hasPendingAltarOffer();
     const baseCampBlocking = this.isBaseCampBlocking();
     if (
       this.heldMoveDirs.length > 0 &&
@@ -3588,7 +3603,9 @@ export class ExploreScene extends Phaser.Scene {
         shrineOfferOpen: this.shrineOfferModal?.isOpen() === true,
         pactReplaceOpen: this.pactReplaceModal?.isOpen() === true,
         sanctuaryOpen:
-          this.sanctuaryModal?.isOpen() === true || this.vaultOfferModal?.isOpen() === true,
+          this.sanctuaryModal?.isOpen() === true ||
+          this.vaultOfferModal?.isOpen() === true ||
+          this.altarOfferModal?.isOpen() === true,
         reducedMotion: this.reducedMotion,
         frameAccumSec: this.frameAccumSec,
         intervalSec: STAGE_FRAME_INTERVAL_SEC,
@@ -4146,10 +4163,11 @@ export class ExploreScene extends Phaser.Scene {
       this.clearHeldMovement();
     }
     this.vaultOfferModal?.update(nextPendingVault);
-    if (this.hasPendingAltarOffer()) {
+    const nextAltarOffer = this.currentVm.altarOffer ?? null;
+    if (nextAltarOffer !== null || this.hasPendingAltarOffer()) {
       this.clearHeldMovement();
     }
-    // Integration hook (R52-A): sync altarOfferModal?.update(this.currentVm.pendingAltar ?? null) here.
+    this.altarOfferModal?.update(nextAltarOffer);
     if (this.baseCampOpen) {
       this.settlementOverlay?.update(null, this.currentVm.codex, this.isPreview, {
         reducedMotion: this.reducedMotion,
@@ -4577,6 +4595,7 @@ export class ExploreScene extends Phaser.Scene {
       this.hasPendingRewardOffer() ||
       this.sanctuaryModal?.isOpen() ||
       this.vaultOfferModal?.isOpen() ||
+      this.altarOfferModal?.isOpen() ||
       this.hasPendingAltarOffer() ||
       this.pactReplaceModal?.isOpen()
     ) {
@@ -4837,6 +4856,7 @@ export class ExploreScene extends Phaser.Scene {
     const shrineOfferOpen = this.shrineOfferModal?.isOpen() === true;
     const sanctuaryOpen = this.sanctuaryModal?.isOpen() === true;
     const vaultOpen = this.vaultOfferModal?.isOpen() === true;
+    const altarOpen = this.altarOfferModal?.isOpen() === true;
     const pactReplaceOpen = this.pactReplaceModal?.isOpen() === true;
     const isInteractiveTarget =
       (typeof HTMLButtonElement !== 'undefined' &&
@@ -4850,6 +4870,27 @@ export class ExploreScene extends Phaser.Scene {
           event.target.tabIndex >= 0));
 
     const isKeyC = event.code === 'KeyC' || (typeof event.key === 'string' && event.key.toLowerCase() === 'c');
+
+    if (altarOpen) {
+      this.clearHeldMovement();
+      if (isKeyC) {
+        event.preventDefault();
+        return;
+      }
+      if (
+        shouldPreventStageKeyDefault(event.code, {
+          codexOpen,
+          settlementOpen,
+          shrineOfferOpen,
+          sanctuaryOpen: sanctuaryOpen || vaultOpen || altarOpen,
+          pactReplaceOpen,
+          isInteractiveTarget,
+        })
+      ) {
+        event.preventDefault();
+      }
+      return;
+    }
 
     if (vaultOpen) {
       this.clearHeldMovement();
@@ -5221,6 +5262,7 @@ export class ExploreScene extends Phaser.Scene {
       this.shrineOfferModal?.isOpen() === true ||
       this.sanctuaryModal?.isOpen() === true ||
       this.vaultOfferModal?.isOpen() === true ||
+      this.altarOfferModal?.isOpen() === true ||
       this.settlementOverlay?.isOpen() === true ||
       this.isBaseCampBlocking() ||
       this.pactReplaceModal?.isOpen() === true ||
@@ -5311,7 +5353,9 @@ export class ExploreScene extends Phaser.Scene {
       codexOpen: this.codexModal?.isOpen() === true,
       shrineOfferOpen: this.shrineOfferModal?.isOpen() === true,
       sanctuaryOpen:
-        this.sanctuaryModal?.isOpen() === true || this.vaultOfferModal?.isOpen() === true,
+        this.sanctuaryModal?.isOpen() === true ||
+        this.vaultOfferModal?.isOpen() === true ||
+        this.altarOfferModal?.isOpen() === true,
       pactReplaceOpen: this.pactReplaceModal?.isOpen() === true,
       settlementOpen,
       hasPendingShrineOffer: this.hasPendingRewardOffer(),
@@ -7716,6 +7760,7 @@ export class ExploreScene extends Phaser.Scene {
   private isPlayerOnUnusedAltar(vm: UiViewModel): boolean {
     if (
       vm.phase !== 'explore' ||
+      this.altarOfferModal?.isOpen() === true ||
       this.runState === null ||
       this.runState.altarMode !== true ||
       this.hasPendingAltarOffer()
@@ -10989,6 +11034,9 @@ export class ExploreScene extends Phaser.Scene {
 
     this.vaultOfferModal?.destroy();
     this.vaultOfferModal = null;
+
+    this.altarOfferModal?.destroy();
+    this.altarOfferModal = null;
 
     this.settlementOverlay?.destroy();
     this.settlementOverlay = null;

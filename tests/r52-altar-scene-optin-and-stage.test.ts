@@ -1566,7 +1566,7 @@ describe('R52-C Task 3: Stage Blood-Pact Altar Landmark, Spent Plinth, altarBurs
     }
   });
 
-  it('enforces zero per-frame rgba() template allocs in altar stage rendering, zero altarOfferModal import (R52-A isolation), and zero redline violations', () => {
+  it('enforces zero per-frame rgba() template allocs in altar stage rendering, mounts altarOfferModal end-to-end, and passes all redlines', () => {
     const scenePath = path.resolve(process.cwd(), 'src/scenes/ExploreScene.ts');
     const sceneSrc = fs.readFileSync(scenePath, 'utf8');
     const testSrc = fs.readFileSync(
@@ -1574,8 +1574,8 @@ describe('R52-C Task 3: Stage Blood-Pact Altar Landmark, Spent Plinth, altarBurs
       'utf8',
     );
 
-    // Zero conflict with concurrent R52-A worktree
-    expect(sceneSrc).not.toMatch(/from\s+['"]\.\.\/ui\/altarOfferModal['"]/);
+    // R52-Integration: ExploreScene mounts altarOfferModal directly
+    expect(sceneSrc).toMatch(/from\s+['"]\.\.\/ui\/altarOfferModal['"]/);
     expect(sceneSrc).toContain('mountAltarOfferModal');
 
     // Zero per-frame rgba() template allocations inside drawAltarLandmark & Pass C5 altarBurst
