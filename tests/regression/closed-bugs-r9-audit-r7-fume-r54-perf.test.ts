@@ -236,6 +236,16 @@ class MiniElement {
   public matchesSimple(part: string): boolean {
     let rest = part.trim();
     if (rest.length === 0) return false;
+    // Support :not(...) negation pseudo-class
+    const notRe = /:not\(([^)]+)\)/g;
+    let notMatch: RegExpExecArray | null;
+    while ((notMatch = notRe.exec(rest)) !== null) {
+      if (this.matches(notMatch[1]!)) return false;
+    }
+    rest = rest.replace(notRe, '');
+    if (rest.includes(':')) {
+      throw new Error(`Unsupported pseudo-selector in MiniElement harness: "${part}"`);
+    }
     // Attribute selectors: [attr] or [attr="val"]
     const attrRe = /\[([^\]=]+)(?:=["']?([^\]"']+)["']?)?\]/g;
     let m: RegExpExecArray | null;
@@ -263,25 +273,49 @@ class MiniElement {
     return true;
   }
 
-  public matches(selector: string): boolean {
-    const parts = selector.trim().split(/\s+/);
-    if (parts.length === 0) return false;
-    if (!this.matchesSimple(parts[parts.length - 1]!)) return false;
-    let anc: MiniElement | null = this.parentNode;
-    for (let i = parts.length - 2; i >= 0; i -= 1) {
-      const targetPart = parts[i]!;
-      let found = false;
-      while (anc !== null) {
-        if (anc.matchesSimple(targetPart)) {
-          found = true;
-          anc = anc.parentNode;
-          break;
+  private matchesSingleSelector(selector: string): boolean {
+    const tokens = selector
+      .trim()
+      .replace(/\s*>\s*/g, ' > ')
+      .split(/\s+/)
+      .filter((t) => t.length > 0);
+    if (tokens.length === 0) return false;
+    let idx = tokens.length - 1;
+    if (!this.matchesSimple(tokens[idx]!)) return false;
+    idx -= 1;
+    let cur: MiniElement | null = this.parentNode;
+    while (idx >= 0) {
+      if (tokens[idx] === '>') {
+        idx -= 1;
+        if (idx < 0 || cur === null || !cur.matchesSimple(tokens[idx]!)) {
+          return false;
         }
-        anc = anc.parentNode;
+        cur = cur.parentNode;
+        idx -= 1;
+      } else {
+        const targetPart = tokens[idx]!;
+        let found = false;
+        while (cur !== null) {
+          if (cur.matchesSimple(targetPart)) {
+            found = true;
+            cur = cur.parentNode;
+            break;
+          }
+          cur = cur.parentNode;
+        }
+        if (!found) return false;
+        idx -= 1;
       }
-      if (!found) return false;
     }
     return true;
+  }
+
+  public matches(selector: string): boolean {
+    return selector
+      .split(',')
+      .map((s) => s.trim())
+      .filter((s) => s.length > 0)
+      .some((branch) => this.matchesSingleSelector(branch));
   }
 
   public closest(selector: string): MiniElement | null {
@@ -570,8 +604,8 @@ describe('Round 9 Regression Guards — Audit R7 (#1–#5: R54 Real-DOM Settleme
     const renderAll = (state: RunState): DomSnapshot => {
       const vm = projectRunStateToViewModel(state, { content: CONTENT_PACK });
       hud.update(vm);
-      const suppressed = state.phase === 'victory' || state.phase === 'gameover';
-      eliteTrialModal.update(suppressed ? null : (vm.eliteTrialOffer ?? null));
+      // Let real `projectRunStateToViewModel` (not synthetic test logic) decide modal offer projection
+      eliteTrialModal.update(vm.eliteTrialOffer ?? null);
       settlementOverlay.update(vm.settlement, vm.codex, false);
       return mountedEnv!.readDom();
     };

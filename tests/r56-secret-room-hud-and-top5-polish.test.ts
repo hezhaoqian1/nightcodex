@@ -968,12 +968,12 @@ describe('R56-B Deliverable 2: Top-5 Visual Polish Items (#1-#5)', () => {
     expect(compactBlockedWrap).toMatch(/padding:\s*3px\s+8px\s+4px/);
     expect(compactBlockedWrap).toMatch(/gap:\s*1px/);
 
-    // Desktop 720p (>= 1221px & <= 780px) widens blocked popover to 464px without overriding <= 1220px or 1024x640 right bay
+    // Desktop 720p (>= 1221px & 681..780px) widens blocked popover to 464px without overriding <= 1220px, 1024x640, or <= 680px short-wide viewports
     const desktop720 = extractMediaBlock(
       css,
-      /@media\s*\(\s*min-width:\s*1221px\s*\)\s*and\s*\(\s*max-height:\s*780px\s*\)/,
+      /@media\s*\(\s*min-width:\s*1221px\s*\)\s*and\s*\(\s*min-height:\s*681px\s*\)\s*and\s*\(\s*max-height:\s*780px\s*\)/,
     );
-    expect(desktop720.length, 'Missing @media (min-width: 1221px) and (max-height: 780px)').toBeGreaterThan(0);
+    expect(desktop720.length, 'Missing @media (min-width: 1221px) and (min-height: 681px) and (max-height: 780px)').toBeGreaterThan(0);
     const wideBlocked = extractRuleBlock(
       desktop720,
       /\.nc-skill-popover\.nc-skill-popover--has-impact\.nc-skill-popover--blocked\s*\{([^}]*)\}/,
@@ -1238,7 +1238,7 @@ describe('R56 Audit f7da65d9 Fixes (P1 cracked-wall minimap marker + P2 alias & 
     }
     const mqBody = css.slice(openBrace + 1, closeBrace);
     expect(mqBody).toMatch(
-      /\.nc-hud--explore-coach-open\s+\.nc-whisper-bar\s*\{[^}]*max-width:\s*min\(\s*500px\s*,\s*calc\(\s*50%\s*-\s*410px\s*\)\s*\)/,
+      /\.nc-hud--explore-coach-open\s+\.nc-whisper-bar\s*\{[^}]*max-width:\s*min\(\s*500px\s*,\s*calc\(\s*50%\s*-\s*var\(--nc-safe-pad\)\s*-\s*394px\s*\)\s*\)/,
     );
   });
 });

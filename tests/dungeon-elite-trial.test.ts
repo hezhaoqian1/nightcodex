@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import * as dungeonModule from '../src/sim/dungeon';
 import {
   advanceEncounters,
+  alertEncountersNear,
   buildCorrodeTideMask,
   computeVisible,
   generateDungeonFloor,
@@ -5256,4 +5257,115 @@ describe('Audit cdd62c92 Defect #2: selectBestGuardable runs optScore < 3 sentin
     },
     20_000,
   );
+});
+
+describe('Audit 5e7c7b42 #5 [P2]: Step 9 secondary non-boss elite sentinel fallback & guarded fallback preference', () => {
+  it('eliminates unguarded vaults across 600 floors (Floors 1..5 x seeds 1..120, 44x28) while preserving 0 RNG drift, toggle parity, valid floors, and non-starved Elite Trial placement', () => {
+    const unguardedFailures: string[] = [];
+    const eliteStarvationFailures: string[] = [];
+    const parityFailures: string[] = [];
+    let totalVaults = 0;
+    let nonStarvedBossFloors = 0;
+    let pigeonhole7Room2ShrineFloors = 0;
+
+    for (let floorIndex = 1; floorIndex <= 5; floorIndex++) {
+      for (let seed = 1; seed <= 120; seed++) {
+        const baseCfg = {
+          floorIndex,
+          useFloorProfile: true,
+          includeSanctuary: true,
+          includeVault: true,
+          includeAltar: true,
+          includeTraps: true,
+          includeSecretRoom: true,
+        } as const;
+        const rngNoElite = createTestRng(seed);
+        const rngWithElite = createTestRng(seed);
+        const withoutElite = generateDungeonFloor(rngNoElite, baseCfg);
+        const floor = generateDungeonFloor(rngWithElite, {
+          ...baseCfg,
+          includeEliteTrial: true,
+        });
+
+        if (rngWithElite.nextInt(0, 1_000_000) !== rngNoElite.nextInt(0, 1_000_000)) {
+          parityFailures.push(`F${floorIndex} seed=${seed} RNG drift`);
+        }
+        if (
+          JSON.stringify(floor.vaults) !== JSON.stringify(withoutElite.vaults) ||
+          JSON.stringify(floor.altars) !== JSON.stringify(withoutElite.altars) ||
+          JSON.stringify(floor.encounters) !== JSON.stringify(withoutElite.encounters)
+        ) {
+          parityFailures.push(`F${floorIndex} seed=${seed} includeEliteTrial toggle parity drift`);
+        }
+
+        const val = validateDungeonFloor(floor, { requireBossHall: true });
+        const vault = floor.vaults?.[0];
+        if (!val.ok || vault === undefined) {
+          unguardedFailures.push(
+            `F${floorIndex} seed=${seed} vault=${vault ? '1' : '0'} ok=${String(val.ok)} errs=${val.errors.join('|')}`,
+          );
+          continue;
+        }
+        totalVaults++;
+
+        // Vault must NEVER remain unguarded (either in-room guard or alert-radius sentinel).
+        const vaultRoom = floor.rooms.find((r) => r.kind === 'vault');
+        const hasInRoomGuard =
+          vaultRoom !== undefined &&
+          floor.encounters.some((e) => !e.resolved && pointInRoom(e.pos, vaultRoom));
+        const alerted = alertEncountersNear(floor, vault.pos, vault.alertRadius).alertedIds;
+        if (!hasInRoomGuard && alerted.length === 0) {
+          const tiers = floor.encounters.map((e) => e.tier).join(',');
+          unguardedFailures.push(
+            `F${floorIndex} seed=${seed} UNGUARDED rooms=${floor.rooms.length} shrines=${floor.shrines.length} tiers=[${tiers}] vaultRoom=${vaultRoom?.id ?? -1}`,
+          );
+        }
+
+        // Boss encounters must NEVER be relocated out of the stairs/boss room.
+        const stairsRoom = floor.rooms.find((r) => r.kind === 'stairs');
+        for (const enc of floor.encounters) {
+          if (enc.tier === 'boss' && (stairsRoom === undefined || !pointInRoom(enc.pos, stairsRoom))) {
+            parityFailures.push(`F${floorIndex} seed=${seed} boss relocated out of stairs room`);
+          }
+        }
+
+        // On Boss floors (3F/5F), verify secondary sentinel fallback never starves Elite Trial on
+        // any non-pigeonhole floor (rooms >= 8 or shrines <= 1), while 7-room / 2-shrine full-POI
+        // floors gracefully emit [] per the locked room-exclusivity contract.
+        if (floorIndex === 3 || floorIndex === 5) {
+          const isPigeonhole7x2 =
+            floor.rooms.length === 7 &&
+            floor.shrines.length === 2 &&
+            (floor.sanctuaries?.length ?? 0) === 1 &&
+            (floor.vaults?.length ?? 0) === 1 &&
+            (floor.altars?.length ?? 0) === 1;
+          if (isPigeonhole7x2) {
+            pigeonhole7Room2ShrineFloors++;
+            if ((floor.eliteTrials?.length ?? 0) !== 0) {
+              eliteStarvationFailures.push(
+                `F${floorIndex} seed=${seed} expected graceful [] on 7-room/2-shrine pigeonhole floor`,
+              );
+            }
+          } else {
+            nonStarvedBossFloors++;
+            if ((floor.eliteTrials?.length ?? 0) !== 1) {
+              eliteStarvationFailures.push(
+                `F${floorIndex} seed=${seed} STARVED rooms=${floor.rooms.length} shrines=${floor.shrines.length} elite=${floor.eliteTrials?.length ?? 0}`,
+              );
+            }
+          }
+        }
+      }
+    }
+
+    expect(totalVaults).toBe(600);
+    expect(nonStarvedBossFloors).toBeGreaterThan(100);
+    expect(pigeonhole7Room2ShrineFloors).toBeGreaterThan(0);
+    expect(parityFailures).toEqual([]);
+    expect(unguardedFailures, `Unguarded vaults (${unguardedFailures.length}/600)`).toEqual([]);
+    expect(
+      eliteStarvationFailures,
+      `Non-starved Boss-floor Elite Trial failures (${eliteStarvationFailures.length})`,
+    ).toEqual([]);
+  }, 20_000);
 });

@@ -9121,6 +9121,77 @@ function isCodexOnlyPactResolved(
   );
 }
 
+export function formatSecretRoomEventWhisper(
+  ev: Extract<SimEvent, { readonly type: 'secret_room_revealed' | 'secret_room_claimed' }>,
+  prefix: string,
+  resolveRelicName: (relicId: string) => string,
+): string {
+  if (ev.type === 'secret_room_revealed') {
+    return `${prefix}石壁裂痕豁然崩开，现出一处隐秘暗室！`;
+  }
+  const kindLabel =
+    ev.kind === 'relic_cache'
+      ? '暗室藏器'
+      : ev.kind === 'shrine_alcove'
+        ? '隐秘神龛圣泉'
+        : ev.kind === 'lore_vault'
+          ? '古卷秘室暗阁'
+          : '隐秘暗室';
+  const relicId = typeof ev.relicId === 'string' ? ev.relicId.trim() : '';
+  const healAmount = safeNonNegInt(ev.healAmount ?? 0, 0);
+  const rawHostDelta =
+    typeof ev.hostilityDelta === 'number' && Number.isFinite(ev.hostilityDelta)
+      ? Math.trunc(ev.hostilityDelta)
+      : 0;
+  const parts: string[] = [];
+  if (relicId.length > 0) {
+    parts.push(`获「${resolveRelicName(relicId)}」`);
+  }
+  if (healAmount > 0) {
+    parts.push(`全队回血 +${healAmount}`);
+  }
+  if (rawHostDelta < 0) {
+    parts.push(`本层敌意 ${rawHostDelta}`);
+  } else if (rawHostDelta > 0) {
+    parts.push(`本层敌意 +${rawHostDelta}`);
+  }
+  if (ev.kind === 'shrine_alcove' || ev.kind === 'lore_vault' || relicId.length === 0) {
+    parts.push('充能 +1');
+  }
+  const suffix = parts.length > 0 ? ` · ${parts.join(' · ')}` : ' · 秘藏已收';
+  return `${prefix}探得${kindLabel}${suffix}`;
+}
+
+export function formatSecretRoomWhisperFromEvents(
+  events: readonly SimEvent[] | undefined,
+  tick?: number,
+  resolveRelicName: (relicId: string) => string = (id) => id,
+): string | null {
+  if (!Array.isArray(events) || events.length === 0) {
+    return null;
+  }
+  const prefix =
+    typeof tick === 'number' && Number.isFinite(tick) && tick > 0 ? `#${Math.floor(tick)} ` : '';
+  let claimedEv: Extract<SimEvent, { readonly type: 'secret_room_claimed' }> | null = null;
+  let revealedEv: Extract<SimEvent, { readonly type: 'secret_room_revealed' }> | null = null;
+  for (let i = events.length - 1; i >= 0; i -= 1) {
+    const ev = events[i];
+    if (!isRecord(ev)) continue;
+    if (ev.type === 'secret_room_claimed' && claimedEv === null) {
+      claimedEv = ev as Extract<SimEvent, { readonly type: 'secret_room_claimed' }>;
+      break;
+    }
+    if (ev.type === 'secret_room_revealed' && revealedEv === null) {
+      revealedEv = ev as Extract<SimEvent, { readonly type: 'secret_room_revealed' }>;
+    }
+  }
+  const target = claimedEv ?? revealedEv;
+  if (target === null) {
+    return null;
+  }
+  return formatSecretRoomEventWhisper(target, prefix, resolveRelicName);
+}
+
 function formatWhisperForEvent(
   ev: SimEvent,
   state: RunState,
@@ -9185,7 +9256,7 @@ function formatWhisperForEvent(
       const bossEnemy = bossEnemies.find((e) => isRecord(e) && e.uid === ev.bossUid);
       const bossElement = bossEnemy?.element ?? ev.element;
       const hasLivingAdds =
-        isRecord(state.battle) && Array.isArray(state.battle.enemies)
+        bossEnemies.length > 0
           ? bossEnemies.some(
               (e) => isRecord(e) && e.uid !== ev.bossUid && Number.isFinite(e.hp) && e.hp > 0,
             )
@@ -9528,43 +9599,13 @@ function formatWhisperForEvent(
       return `${prefix}${kindLabel}告捷 · 秘藏试炼已破`;
     }
     case 'secret_room_revealed':
+    case 'secret_room_claimed':
       if (state.secretRoomMode !== true) return null;
-      return `${prefix}石壁裂痕豁然崩开，现出一处隐秘暗室！`;
-    case 'secret_room_claimed': {
-      if (state.secretRoomMode !== true) return null;
-      const kindLabel =
-        ev.kind === 'relic_cache'
-          ? '暗室藏器'
-          : ev.kind === 'shrine_alcove'
-            ? '隐秘神龛'
-            : ev.kind === 'lore_vault'
-              ? '古卷秘室'
-              : '隐秘暗室';
-      const relicId = typeof ev.relicId === 'string' ? ev.relicId.trim() : '';
-      const relicDef = relicId.length > 0 ? index.relicsById.get(relicId) : undefined;
-      const healAmount = safeNonNegInt(ev.healAmount ?? 0, 0);
-      const rawHostDelta =
-        typeof ev.hostilityDelta === 'number' && Number.isFinite(ev.hostilityDelta)
-          ? Math.trunc(ev.hostilityDelta)
-          : 0;
-      const parts: string[] = [];
-      if (relicId.length > 0) {
-        parts.push(`获「${relicDef?.name ?? relicId}」`);
-      }
-      if (healAmount > 0) {
-        parts.push(`全队回血 +${healAmount}`);
-      }
-      if (rawHostDelta < 0) {
-        parts.push(`本层敌意 ${rawHostDelta}`);
-      } else if (rawHostDelta > 0) {
-        parts.push(`本层敌意 +${rawHostDelta}`);
-      }
-      if (ev.kind === 'shrine_alcove' || ev.kind === 'lore_vault' || relicId.length === 0) {
-        parts.push('充能 +1');
-      }
-      const suffix = parts.length > 0 ? ` · ${parts.join(' · ')}` : ' · 秘藏已收';
-      return `${prefix}探得${kindLabel}${suffix}`;
-    }
+      return formatSecretRoomEventWhisper(
+        ev,
+        prefix,
+        (relicId) => index.relicsById.get(relicId)?.name ?? relicId,
+      );
     case 'trap_triggered': {
       const trapLabel =
         ev.kind === 'spike_plate'

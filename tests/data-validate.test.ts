@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { CONTENT_PACK } from '../src/data/content-pack';
 import {
@@ -67,7 +69,7 @@ describe('CodexDataset static validation', () => {
     expect(result.summary.skillCount).toBe(156);
     expect(result.summary.relicCount).toBe(96);
     expect(result.summary.affixCount).toBe(96);
-    expect(result.summary.encounterCount).toBe(126);
+    expect(result.summary.encounterCount).toBe(144);
     expect(result.summary.maxFloor).toBe(5);
   });
 
@@ -1970,8 +1972,8 @@ describe('CodexDataset static validation', () => {
   });
 
   it('prevents R15 5-category audit regressions (P1-7 zero modern slang 拉满/面板, P2-1 unlocks detonate exemption & no SPD abbr, P2-3 integer-percent relic modifiers)', () => {
-    // 1. P1-7: Zero modern slang ('拉满' / '面板') across all player-facing copy
-    const slangRe = /拉满|面板/;
+    // 1. P1-7 / R32 P0-3: Zero modern slang ('拉满' / '面板' / '破防' / '真伤') across all player-facing copy
+    const slangRe = /拉满|面板|破防|真伤/;
     const slangHits: string[] = [];
     for (const r of CODEX_DATASET.relics) {
       if (slangRe.test(`${r.benefitText} ${r.drawbackText} ${r.lore}`)) {
@@ -1988,7 +1990,7 @@ describe('CodexDataset static validation', () => {
         slangHits.push(`skill:${sk.id}`);
       }
     }
-    expect(slangHits, 'Player-facing content must not contain modern slang 拉满/面板').toEqual([]);
+    expect(slangHits, 'Player-facing content must not contain modern slang 拉满/面板/破防/真伤').toEqual([]);
 
     // 2. P2-1: Sanctuary starting relic unlock details must state detonate exemption and avoid English SPD abbreviation
     const cordRule = SANCTUARY_UNLOCK_RULES.find((u) => u.id === 'relic_start_vermilion_cord')!;
@@ -2399,7 +2401,7 @@ describe('CodexDataset static validation', () => {
     expect(fullSkillClones, 'Zero same-element skill clones across full skill pool').toEqual([]);
 
     // 4. Batch 6A copy hygiene: zero forbidden terms, zero modern slang (incl. 破防), zero English stat abbreviations
-    const slangRe = /(拉满|面板|[0-9一二三四五]费|大招|开大|收编|刮痧|奶起全队|暴毙|脆皮|平砍|秒杀|人权卡|逃课|破防)/;
+    const slangRe = /(拉满|面板|[0-9一二三四五]费|大招|开大|收编|刮痧|奶起全队|暴毙|脆皮|平砍|秒杀|人权卡|逃课|破防|真伤)/;
     const enStatRe = /\b(HP|ATK|DEF|SPD)\b/;
     for (const sp of batch6aSpecies) {
       const txt = `${sp.name}|${sp.weaknessNote}|${sp.lore}|${sp.playstyleTip ?? ''}`;
@@ -2664,7 +2666,7 @@ describe('CodexDataset static validation', () => {
   it('enforces Batch 7A 72-species / 156-skill / +6 showcase encounter balance distribution, 72x72 zero dominance, zero prefix/affix collisions, zero skill clones, and F2-F5 showcase encounter invariants', () => {
     expect(CODEX_DATASET.species).toHaveLength(72);
     expect(CODEX_DATASET.skills).toHaveLength(156);
-    expect(CODEX_DATASET.encounters).toHaveLength(126);
+    expect(CODEX_DATASET.encounters).toHaveLength(144);
 
     const batch7aSpecies = CODEX_DATASET.species.slice(60, 72);
     const batch7aSkills = CODEX_DATASET.skills.slice(132, 156);
@@ -2741,7 +2743,7 @@ describe('CodexDataset static validation', () => {
     expect(batch7aClones, 'Zero Batch 7A skill template clones across all 156 skills').toEqual([]);
 
     // 4. Copy hygiene: zero forbidden terms, zero modern slang, zero English HP/ATK/DEF/SPD
-    const slangRe = /(拉满|面板|[0-9一二三四五]费|大招|开大|收编|刮痧|奶起全队|暴毙|脆皮|平砍|秒杀|人权卡|逃课|破防)/;
+    const slangRe = /(拉满|面板|[0-9一二三四五]费|大招|开大|收编|刮痧|奶起全队|暴毙|脆皮|平砍|秒杀|人权卡|逃课|破防|真伤)/;
     const enStatRe = /\b(HP|ATK|DEF|SPD)\b/;
     for (const sp of batch7aSpecies) {
       const txt = `${sp.name}|${sp.weaknessNote}|${sp.lore}|${sp.playstyleTip ?? ''}`;
@@ -2796,7 +2798,7 @@ describe('CodexDataset static validation', () => {
   // Batch 6C Encounters Expansion (108 -> 126, +18 F2-F5) Guardrails
   // =========================================================================
   it('enforces Batch 6C 126-encounter R10/R23/R24 monotonic scale, R14/R15 contracts, 126/126 unique pairs/names, zero classic-48 habitat drift, and multi-encounter 6A coverage', () => {
-    expect(CODEX_DATASET.encounters).toHaveLength(126);
+    expect(CODEX_DATASET.encounters.length).toBeGreaterThanOrEqual(126);
 
     const batch6c = CODEX_DATASET.encounters.slice(108, 126);
     expect(batch6c).toHaveLength(18);
@@ -2820,7 +2822,7 @@ describe('CodexDataset static validation', () => {
       '5..5': [0.54, 0.46],
     };
     const fourCharRe = /^[\u4e00-\u9fff]{4}$/;
-    const slangRe = /(拉满|面板|[0-9一二三四五]费|大招|开大|收编|刮痧|奶起全队|暴毙|脆皮|平砍|秒杀|人权卡|逃课|破防)/;
+    const slangRe = /(拉满|面板|[0-9一二三四五]费|大招|开大|收编|刮痧|奶起全队|暴毙|脆皮|平砍|秒杀|人权卡|逃课|破防|真伤)/;
 
     for (const enc of batch6c) {
       expect(enc.name, `${enc.id} (${enc.name}) must be a poetic 4-char Chinese name`).toMatch(fourCharRe);
@@ -2923,5 +2925,260 @@ describe('CodexDataset static validation', () => {
         expect(count, `Batch 6A Rare species ${sp.id} must appear in >= 3 encounters`).toBeGreaterThanOrEqual(3);
       }
     }
+  });
+
+  // =========================================================================
+  // Batch 7C Encounters Expansion (126 -> 144, +18 F2-F5 spotlighting Batch 7A) Guardrails
+  // =========================================================================
+  it('enforces Batch 7C 144-encounter R10/R23/R24/R29/R30 monotonic scale, weight>=8, R14/R15 contracts, EHP<=148, 144/144 unique pairs/names, zero classic-48 habitat drift, and multi-encounter 7A coverage', () => {
+    expect(CODEX_DATASET.encounters).toHaveLength(144);
+
+    const batch7c = CODEX_DATASET.encounters.slice(126, 144);
+    expect(batch7c).toHaveLength(18);
+
+    // 1. ZERO new Floor 1 encounters, ZERO new Floor 3 bosses, ZERO new Floor 5 elites/bosses
+    expect(batch7c.filter((e) => e.floorMin === 1)).toEqual([]);
+    expect(batch7c.filter((e) => e.kind === 'boss')).toEqual([]);
+    expect(batch7c.filter((e) => e.kind === 'elite' && e.floorMax >= 5)).toEqual([]);
+    expect(CODEX_DATASET.encounters.filter((e) => e.floorMin === 1)).toHaveLength(11);
+    expect(CODEX_DATASET.encounters.filter((e) => e.kind === 'boss')).toHaveLength(3);
+    expect(CODEX_DATASET.encounters.filter((e) => e.floorMin === 5 && e.kind === 'elite')).toHaveLength(2);
+
+    // 2. R10/R23/R24/R29/R30 monotonic scaling, weight >= 8, extraShield caps, EHP <= 148, reward/evade contracts, and poetic 4-char Chinese names
+    const expectedNormalScale: Readonly<Record<string, readonly [number, number]>> = {
+      '2..2': [0.5, 0.43],
+      '2..3': [0.5, 0.43],
+      '3..3': [0.51, 0.44],
+      '3..4': [0.52, 0.45],
+      '4..4': [0.53, 0.46],
+      '4..5': [0.54, 0.46],
+      '5..5': [0.54, 0.46],
+    };
+    const fourCharRe = /^[\u4e00-\u9fff]{4}$/;
+    const slangRe = /(拉满|面板|[0-9一二三四五]费|大招|开大|收编|刮痧|奶起全队|暴毙|脆皮|平砍|秒杀|人权卡|逃课|破防|真伤)/;
+    const speciesById = new Map(CODEX_DATASET.species.map((s) => [s.id, s]));
+    const calcEncLiveEhp = (enc: (typeof CODEX_DATASET.encounters)[number]): number =>
+      enc.enemies.reduce((sum, slot) => {
+        const sp = speciesById.get(slot.speciesId)!;
+        const hp = Math.max(1, Math.round(sp.stats.hp * slot.levelScale));
+        const baseSh = Math.round((sp.startingShield ?? 0) * slot.levelScale);
+        return sum + hp + baseSh + (slot.extraShield ?? 0);
+      }, 0);
+
+    for (const enc of batch7c) {
+      expect(enc.weight, `${enc.id} weight must be >= 8`).toBeGreaterThanOrEqual(8);
+      expect(enc.name, `${enc.id} (${enc.name}) must be a poetic 4-char Chinese name`).toMatch(fourCharRe);
+      expect(findForbiddenTerm(enc.name), `${enc.id} forbidden term`).toBeNull();
+      expect(slangRe.test(enc.name), `${enc.id} modern slang`).toBe(false);
+      expect(enc.enemies).toHaveLength(2);
+      const front = enc.enemies[0]!;
+      const back = enc.enemies[1]!;
+      expect(front.row).toBe('front');
+      expect(back.row).toBe('back');
+      expect(front.speciesId).not.toBe(back.speciesId);
+
+      if (enc.kind === 'elite') {
+        expect(enc.floorMin).toBe(enc.floorMax);
+        expect(enc.floorMin === 3 || enc.floorMin === 4).toBe(true);
+        if (enc.floorMin === 3) {
+          expect(front.levelScale).toBe(0.58);
+          expect(back.levelScale).toBe(0.5);
+          expect(front.extraShield ?? 0).toBeLessThanOrEqual(12);
+        } else {
+          expect(front.levelScale).toBeGreaterThanOrEqual(0.58);
+          expect(front.levelScale).toBeLessThanOrEqual(0.59);
+          expect(back.levelScale).toBeGreaterThanOrEqual(0.49);
+          expect(back.levelScale).toBeLessThanOrEqual(0.51);
+          expect(front.extraShield ?? 0).toBeLessThanOrEqual(12);
+          expect(calcEncLiveEhp(enc), `Batch 7C F4 elite ${enc.id} EHP must be <= 148`).toBeLessThanOrEqual(148);
+        }
+        expect(back.extraShield ?? 0).toBe(0);
+        expect(enc.allowEvade).toBe(true);
+        expect(enc.rewardRelicChoices).toBe(2);
+      } else {
+        expect(enc.kind).toBe('normal');
+        const span = `${String(enc.floorMin)}..${String(enc.floorMax)}`;
+        const expected = expectedNormalScale[span];
+        expect(expected, `${enc.id} span ${span}`).toBeDefined();
+        if (expected !== undefined) {
+          expect(front.levelScale, `${enc.id} front scale`).toBe(expected[0]);
+          expect(back.levelScale, `${enc.id} back scale`).toBe(expected[1]);
+        }
+        expect(front.extraShield ?? 0, `${enc.id} front extraShield <= 4`).toBeLessThanOrEqual(4);
+        expect(back.extraShield ?? 0, `${enc.id} back extraShield === 0`).toBe(0);
+        if (enc.floorMin <= 3 && enc.floorMax >= 2) {
+          expect(enc.rewardRelicChoices, `${enc.id} F2/F3 normal must drop >= 1 relic choice`).toBeGreaterThanOrEqual(1);
+        }
+        if (enc.floorMin <= 4) {
+          expect(enc.allowEvade, `${enc.id} F2..F4 normal must allow evade`).toBe(true);
+        }
+        if (enc.floorMin === 5) {
+          expect(enc.allowEvade, `${enc.id} pure F5 normal must disallow evade`).toBe(false);
+        }
+        if (enc.floorMax === 5) {
+          expect(enc.rewardRelicChoices, `${enc.id} covering F5 must drop 0 relics`).toBe(0);
+        }
+      }
+    }
+
+    // 3. 144/144 globally unique encounter names & unordered enemy pairs
+    const seenNames = new Set<string>();
+    const dupNames: string[] = [];
+    const seenPairs = new Map<string, string>();
+    const dupPairs: string[] = [];
+    for (const enc of CODEX_DATASET.encounters) {
+      if (seenNames.has(enc.name)) dupNames.push(`${enc.id}(${enc.name})`);
+      else seenNames.add(enc.name);
+      const pairKey = enc.enemies.map((s) => s.speciesId).slice().sort().join('+');
+      const prev = seenPairs.get(pairKey);
+      if (prev !== undefined) dupPairs.push(`${prev} == ${enc.id} (${pairKey})`);
+      else seenPairs.set(pairKey, enc.id);
+    }
+    expect(dupNames, 'All 144 encounters must have globally unique names').toEqual([]);
+    expect(dupPairs, 'All 144 encounters must have globally unique unordered pairs').toEqual([]);
+
+    // 4. 100% ZERO habitat drift for ALL 48 classic species (slice 0..48) across Floors 1..5
+    const classicSpeciesSet = new Set(CODEX_DATASET.species.slice(0, 48).map((s) => s.id));
+    const classicBaseFloors = new Map<string, Set<number>>();
+    for (const enc of CODEX_DATASET.encounters.slice(0, 126)) {
+      for (const slot of enc.enemies) {
+        if (!classicSpeciesSet.has(slot.speciesId)) continue;
+        const set = classicBaseFloors.get(slot.speciesId) ?? new Set<number>();
+        for (let f = enc.floorMin; f <= enc.floorMax; f += 1) set.add(f);
+        classicBaseFloors.set(slot.speciesId, set);
+      }
+    }
+    const classicHabitatDrift: string[] = [];
+    for (const enc of batch7c) {
+      for (let f = enc.floorMin; f <= enc.floorMax; f += 1) {
+        for (const slot of enc.enemies) {
+          if (classicSpeciesSet.has(slot.speciesId) && !classicBaseFloors.get(slot.speciesId)?.has(f)) {
+            classicHabitatDrift.push(`${enc.id}: ${slot.speciesId} on F${String(f)}`);
+          }
+        }
+      }
+    }
+    expect(classicHabitatDrift, 'Batch 7C must cause ZERO habitat drift across all 48 classic species').toEqual([]);
+
+    // 5. All 12 Batch 7A species (slice 60..72) appear in >= 2 encounters each, and all 4 Batch 7A Uncommons & Rares in >= 3
+    for (const sp of CODEX_DATASET.species.slice(60, 72)) {
+      const count = CODEX_DATASET.encounters.filter((e) => e.enemies.some((slot) => slot.speciesId === sp.id)).length;
+      expect(count, `Batch 7A species ${sp.id} must appear in >= 2 encounters`).toBeGreaterThanOrEqual(2);
+      if (sp.rarity === 'uncommon' || sp.rarity === 'rare') {
+        expect(count, `Batch 7A ${sp.rarity} species ${sp.id} must appear in >= 3 encounters`).toBeGreaterThanOrEqual(3);
+      }
+    }
+  });
+
+  // =========================================================================
+  // R32 [P0-3] / [P2-3] / [P2-4] Zero-Drift Copy & Doc-Contract Guardrails
+  // =========================================================================
+  it('enforces R32 P0-3 zero false max-charge claims, zero 真伤 slang, and zero fake 减速 in seal_gouge across CODEX_DATASET & SANCTUARY_UNLOCK_RULES', () => {
+    const falseMaxChargeRe = /蓄满\s*[123]?\s*点?充能|攒满\s*[123]?\s*点?充能|充能满\s*[123]?\s*点?|满\s*[123]\s*点?充能|满能/;
+    const modernSlangRe = /(拉满|面板|破防|真伤|[0-9一二三四五]费|大招|开大|收编|刮痧|奶起全队|暴毙|脆皮|平砍|秒杀|人权卡|逃课)/;
+
+    // 1. Recursive scan over ALL string fields in CODEX_DATASET + SANCTUARY_UNLOCK_RULES + SANCTUARY_DIFFICULTIES
+    const maxChargeHits: string[] = [];
+    const slangHits: string[] = [];
+    const scanAllStrings = (val: unknown, pathStr: string): void => {
+      if (typeof val === 'string') {
+        const mc = val.match(falseMaxChargeRe);
+        if (mc !== null) maxChargeHits.push(`${pathStr} -> "${mc[0]}"`);
+        const sl = val.match(modernSlangRe);
+        if (sl !== null) slangHits.push(`${pathStr} -> "${sl[0]}"`);
+        return;
+      }
+      if (Array.isArray(val)) {
+        val.forEach((item, idx) => scanAllStrings(item, `${pathStr}[${String(idx)}]`));
+        return;
+      }
+      if (val !== null && typeof val === 'object') {
+        for (const [key, entry] of Object.entries(val as Record<string, unknown>)) {
+          scanAllStrings(entry, `${pathStr}.${key}`);
+        }
+      }
+    };
+    scanAllStrings(CODEX_DATASET.species, 'CODEX_DATASET.species');
+    scanAllStrings(CODEX_DATASET.skills, 'CODEX_DATASET.skills');
+    scanAllStrings(CODEX_DATASET.relics, 'CODEX_DATASET.relics');
+    scanAllStrings(CODEX_DATASET.affixes, 'CODEX_DATASET.affixes');
+    scanAllStrings(CODEX_DATASET.encounters, 'CODEX_DATASET.encounters');
+    scanAllStrings(SANCTUARY_UNLOCK_RULES, 'SANCTUARY_UNLOCK_RULES');
+    scanAllStrings(SANCTUARY_DIFFICULTIES, 'SANCTUARY_DIFFICULTIES');
+
+    expect(
+      maxChargeHits,
+      'R32 P0-3: Zero false max-charge claims (DEFAULT_MAX_CHARGE = 4) across CODEX_DATASET & SANCTUARY_UNLOCK_RULES',
+    ).toEqual([]);
+    expect(
+      slangHits,
+      'R32 P0-3: Zero modern RPG slang (incl. 真伤/拉满/面板/破防) across CODEX_DATASET & SANCTUARY_UNLOCK_RULES',
+    ).toEqual([]);
+
+    // 2. Reject fake 减速 status wording in seal_gouge lore
+    const sealGouge = CODEX_DATASET.species.find((s) => s.id === 'seal_gouge');
+    expect(sealGouge, 'seal_gouge must exist in CODEX_DATASET.species').toBeDefined();
+    expect(sealGouge!.lore, 'R32 P0-3: seal_gouge.lore must not cite nonexistent 减速 status').not.toContain('减速');
+  });
+
+  it('enforces R32 P2-3/P2-4 doc-sync & Chinese stat-name contracts across docs/{BALANCE,PARITY,CODEX,UNLOCKS}.md and src/data/unlocks.ts', () => {
+    const falseMaxChargeRe = /蓄满\s*[123]?\s*点?充能|攒满\s*[123]?\s*点?充能|充能满\s*[123]?\s*点?|满\s*[123]\s*点?充能|满能/;
+    const unlockCount = SANCTUARY_UNLOCK_RULES.length;
+    const encCount = CODEX_DATASET.encounters.length;
+    const rareCount = CODEX_DATASET.species.filter((s) => s.rarity === 'rare').length;
+
+    const balanceDoc = readFileSync(resolve(process.cwd(), 'docs/BALANCE.md'), 'utf8');
+    expect(balanceDoc, 'docs/BALANCE.md must not retain stale 20 条归灯亭据点解锁规则').not.toContain('20 条归灯亭据点解锁规则');
+    expect(
+      balanceDoc,
+      `docs/BALANCE.md must cite current ${String(unlockCount)} 条归灯亭据点解锁规则`,
+    ).toContain(`${String(unlockCount)} 条归灯亭据点解锁规则`);
+    expect(balanceDoc, 'docs/BALANCE.md §0.3 must not retain stale 20 只稀有/首领兽').not.toContain('20 只稀有/首领兽');
+    expect(balanceDoc, `docs/BALANCE.md §0.3 must cite ${String(rareCount)} 只稀有夜兽`).toContain(`${String(rareCount)} 只稀有夜兽`);
+    expect(balanceDoc, 'docs/BALANCE.md §0.4 must not retain stale 60 兽在场贡献').not.toContain('60 兽在场贡献');
+    expect(
+      balanceDoc,
+      `docs/BALANCE.md §0.4 must cite ${String(CODEX_DATASET.species.length)} 兽在场贡献`,
+    ).toContain(`${String(CODEX_DATASET.species.length)} 兽在场贡献`);
+    expect(balanceDoc, 'docs/BALANCE.md §0.2 must not retain English SPD 19').not.toMatch(/全谱最快\s*`?SPD\s*19`?/);
+    const balanceSec2Idx = balanceDoc.indexOf('## 二、');
+    const balanceSec01 = balanceSec2Idx > 0 ? balanceDoc.slice(0, balanceSec2Idx) : balanceDoc;
+    expect(balanceSec01, 'docs/BALANCE.md §0/§1 must contain zero 逃课/面板 slang').not.toMatch(/逃课|面板/);
+
+    const parityDoc = readFileSync(resolve(process.cwd(), 'docs/PARITY.md'), 'utf8');
+    expect(parityDoc, 'docs/PARITY.md must not retain stale 20 据点解锁').not.toContain('20 据点解锁');
+    expect(
+      parityDoc,
+      `docs/PARITY.md must cite current ${String(unlockCount)} 据点解锁`,
+    ).toContain(`${String(unlockCount)} 据点解锁`);
+
+    const unlocksDoc = readFileSync(resolve(process.cwd(), 'docs/UNLOCKS.md'), 'utf8');
+    expect(unlocksDoc, 'docs/UNLOCKS.md current-state rows must not retain stale 72 兽 / 108 遭遇').not.toContain('72 兽 / 108 遭遇');
+    expect(
+      unlocksDoc,
+      `docs/UNLOCKS.md current-state rows must cite 72 兽 / ${String(encCount)} 遭遇`,
+    ).toContain(`72 兽 / ${String(encCount)} 遭遇`);
+    const unlocksSrc = readFileSync(resolve(process.cwd(), 'src/data/unlocks.ts'), 'utf8');
+    expect(unlocksSrc, 'src/data/unlocks.ts header must not retain stale 108-encounter Codex').not.toContain('108-encounter Codex');
+    expect(unlocksSrc, `src/data/unlocks.ts header must cite ${String(encCount)}-encounter Codex`).toContain(
+      `${String(encCount)}-encounter Codex`,
+    );
+
+    const codexDoc = readFileSync(resolve(process.cwd(), 'docs/CODEX.md'), 'utf8');
+    const codexLines = codexDoc.split(/\r?\n/);
+    const codexMaxChargeLines: string[] = [];
+    const codexTrueDmgLines: string[] = [];
+    const codexEnStatLines: string[] = [];
+    codexLines.forEach((line, idx) => {
+      if (falseMaxChargeRe.test(line)) codexMaxChargeLines.push(`L${String(idx + 1)}: ${line.trim().slice(0, 80)}`);
+      if (/真伤/.test(line)) codexTrueDmgLines.push(`L${String(idx + 1)}: ${line.trim().slice(0, 80)}`);
+      if (/\b(HP|ATK|DEF|SPD)\b/.test(line)) codexEnStatLines.push(`L${String(idx + 1)}: ${line.trim().slice(0, 80)}`);
+    });
+    expect(codexMaxChargeLines, 'docs/CODEX.md must contain zero false max-charge claims').toEqual([]);
+    expect(codexTrueDmgLines, 'docs/CODEX.md must contain zero 真伤 wording').toEqual([]);
+    expect(
+      codexEnStatLines,
+      'docs/CODEX.md must contain zero English HP/ATK/DEF/SPD abbreviations in Chinese prose/tables',
+    ).toEqual([]);
   });
 });

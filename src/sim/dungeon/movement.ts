@@ -1334,7 +1334,7 @@ export function advanceEncounters(floor: DungeonFloor): AdvanceEncountersResult 
 
     if (aiState === 'chasing') {
       if (dist <= 1) {
-        if (wasIdle) {
+        if (wasIdle && dist === 1) {
           continue;
         }
         triggeredEncounterId = enc.id;
