@@ -1826,7 +1826,7 @@ describe('audited generator quality regressions (550a4c11 #3 & 1788ebd6 Finding 
       });
     });
 
-    it('strictly tiers compact-map (width <= 24 && height <= 18) fallback so Vault, Sanctuary, and Shrine doorways are never chosen when cleaner options exist', () => {
+    it('strictly tiers compact-map (width <= 24 && height <= 18) fallback so multi-doorway rooms always precede single-doorway stairs/shrines and never seal single-doorway vault/sanctuary/spawn', () => {
       const VAULT_ALERT_RADIUS = 9;
       const MAX_VAULT_ALERT_WALK_DIST = 13;
 
@@ -1861,9 +1861,19 @@ describe('audited generator quality regressions (550a4c11 #3 & 1788ebd6 Finding 
           config: { width: 24, height: 18, floorIndex: 3, useFloorProfile: true, includeSanctuary: true, includeVault: true },
         },
         {
-          label: '18x14 F4 legacy avoidable vaultDoor seed=150478',
+          label: '18x14 F4 legacy avoidable single-doorway stairs vs 2-doorway vault seed=150478',
           seed: 150478,
           config: { width: 18, height: 14, floorIndex: 4, useFloorProfile: false, includeSanctuary: true, includeVault: true },
+        },
+        {
+          label: '20x15 F3 legacy avoidable single-doorway stairs seed=1355090',
+          seed: 1355090,
+          config: { width: 20, height: 15, floorIndex: 3, useFloorProfile: false, includeSanctuary: true, includeVault: true },
+        },
+        {
+          label: '24x18 F5 legacy last-resort single-doorway stairs seed=1094',
+          seed: 1094,
+          config: { width: 24, height: 18, floorIndex: 5, useFloorProfile: false, includeSanctuary: true, includeVault: true },
         },
         {
           label: '18x14 F3 profile avoidable sancDoor seed=18752209',
@@ -1884,7 +1894,11 @@ describe('audited generator quality regressions (550a4c11 #3 & 1788ebd6 Finding 
 
       let compactRelocs = 0;
       let spawnDoorViolations = 0;
+      let singleVaultDoorViolations = 0;
+      let singleSancDoorViolations = 0;
       let avoidableAnyClean = 0;
+      let avoidableSingleDoor = 0;
+      let avoidableSingleShrineOverSingleStairs = 0;
       let avoidableVaultDoor = 0;
       let avoidableSancDoor = 0;
       let avoidableShrineDoor = 0;
@@ -1916,6 +1930,12 @@ describe('audited generator quality regressions (550a4c11 #3 & 1788ebd6 Finding 
             r.kind === 'shrine' ||
             post.shrines.some((s) => pointInRoom(s.pos, r)),
         );
+        const isSingleDoorway = (room: Room): boolean =>
+          countRoomDoorways(post.tiles, post.width, post.height, room) <= 1;
+        const vaultSingle = isSingleDoorway(vaultRoom);
+        const stairsSingle = isSingleDoorway(stairsRoom);
+        const singleSancRooms = sancRooms.filter(isSingleDoorway);
+        const singleShrineRooms = shrineRooms.filter(isSingleDoorway);
 
         for (let idx = 0; idx < post.encounters.length; idx++) {
           const after = post.encounters[idx];
@@ -1927,10 +1947,16 @@ describe('audited generator quality regressions (550a4c11 #3 & 1788ebd6 Finding 
           if (post.tiles[after.pos.y * post.width + after.pos.x] !== 'corridor') continue;
           const hitSpawn = isOrthogonallyAdjacentToRoom(after.pos, spawnRoom);
           const hitVault = isOrthogonallyAdjacentToRoom(after.pos, vaultRoom);
+          const hitSingleVault = vaultSingle && hitVault;
           const hitSanc = sancRooms.some((r) => isOrthogonallyAdjacentToRoom(after.pos, r));
+          const hitSingleSanc = singleSancRooms.some((r) => isOrthogonallyAdjacentToRoom(after.pos, r));
           const hitShrine = shrineRooms.some((r) => isOrthogonallyAdjacentToRoom(after.pos, r));
+          const hitSingleShrine = singleShrineRooms.some((r) => isOrthogonallyAdjacentToRoom(after.pos, r));
           const hitStairs = isOrthogonallyAdjacentToRoom(after.pos, stairsRoom);
+          const hitSingleStairs = stairsSingle && hitStairs;
           if (hitSpawn) spawnDoorViolations++;
+          if (hitSingleVault) singleVaultDoorViolations++;
+          if (hitSingleSanc) singleSancDoorViolations++;
           if (!hitVault && !hitSanc && !hitShrine && !hitStairs) continue;
 
           // Enumerate all legal sentinel destinations for this vault room on `pre`.
@@ -1952,8 +1978,11 @@ describe('audited generator quality regressions (550a4c11 #3 & 1788ebd6 Finding 
           const preserveAqueduct = cfg.useFloorProfile === true && cfg.floorIndex === 4;
 
           let hasClean = false;
-          let hasStairsOnly = false;
-          let hasNonVault = false;
+          let hasMultiStairsOnly = false;
+          let hasMultiStairsOrShrine = false;
+          let hasMultiNonVault = false;
+          let hasAnyMultiDoor = false;
+          let hasSingleStairsNoSingleShrine = false;
 
           for (let eIdx = 0; eIdx < pre.encounters.length; eIdx++) {
             const enc = pre.encounters[eIdx];
@@ -2008,7 +2037,12 @@ describe('audited generator quality regressions (550a4c11 #3 & 1788ebd6 Finding 
                 if (pre.visible[ti] === true || manhattan(p, pre.playerPos) <= enc.aggroRadius) {
                   continue;
                 }
-                if (tile === 'corridor' && isOrthogonallyAdjacentToRoom(p, spawnRoom)) {
+                if (
+                  tile === 'corridor' &&
+                  (isOrthogonallyAdjacentToRoom(p, spawnRoom) ||
+                    (vaultSingle && isOrthogonallyAdjacentToRoom(p, vaultRoom)) ||
+                    singleSancRooms.some((r) => isOrthogonallyAdjacentToRoom(p, r)))
+                ) {
                   continue;
                 }
                 let spaced = true;
@@ -2026,9 +2060,17 @@ describe('audited generator quality regressions (550a4c11 #3 & 1788ebd6 Finding 
                 const osa = tile === 'corridor' && sancRooms.some((r) => isOrthogonallyAdjacentToRoom(p, r));
                 const osh = tile === 'corridor' && shrineRooms.some((r) => isOrthogonallyAdjacentToRoom(p, r));
                 const ost = tile === 'corridor' && isOrthogonallyAdjacentToRoom(p, stairsRoom);
+                const oSingleStairs = stairsSingle && ost;
+                const oSingleShrine =
+                  tile === 'corridor' &&
+                  singleShrineRooms.some((r) => isOrthogonallyAdjacentToRoom(p, r));
+                const oSingleAny = oSingleStairs || oSingleShrine;
                 if (!ov && !osa && !osh && !ost) hasClean = true;
-                if (!ov && !osa && !osh) hasStairsOnly = true;
-                if (!ov) hasNonVault = true;
+                if (!oSingleAny && !ov && !osa && !osh) hasMultiStairsOnly = true;
+                if (!oSingleAny && !ov && !osa) hasMultiStairsOrShrine = true;
+                if (!oSingleAny && !ov) hasMultiNonVault = true;
+                if (!oSingleAny) hasAnyMultiDoor = true;
+                if (!oSingleShrine) hasSingleStairsNoSingleShrine = true;
               }
             }
           }
@@ -2037,15 +2079,23 @@ describe('audited generator quality regressions (550a4c11 #3 & 1788ebd6 Finding 
             avoidableAnyClean++;
             if (samples.length < 10) samples.push(`clean-missed:${label}`);
           }
-          if (hitVault && hasNonVault) {
+          if ((hitSingleStairs || hitSingleShrine) && hasAnyMultiDoor) {
+            avoidableSingleDoor++;
+            if (samples.length < 10) samples.push(`single-door-avoidable:${label}`);
+          }
+          if (hitSingleShrine && hasSingleStairsNoSingleShrine) {
+            avoidableSingleShrineOverSingleStairs++;
+            if (samples.length < 10) samples.push(`single-shrine-over-stairs:${label}`);
+          }
+          if (!hitSingleStairs && !hitSingleShrine && hitVault && hasMultiNonVault) {
             avoidableVaultDoor++;
             if (samples.length < 10) samples.push(`vault-avoidable:${label}`);
           }
-          if (!hitVault && hitSanc && hasStairsOnly) {
+          if (!hitSingleStairs && !hitSingleShrine && !hitVault && hitSanc && hasMultiStairsOrShrine) {
             avoidableSancDoor++;
             if (samples.length < 10) samples.push(`sanc-avoidable:${label}`);
           }
-          if (!hitVault && hitShrine && hasStairsOnly) {
+          if (!hitSingleStairs && !hitSingleShrine && !hitVault && !hitSanc && hitShrine && hasMultiStairsOnly) {
             avoidableShrineDoor++;
             if (samples.length < 10) samples.push(`shrine-avoidable:${label}`);
           }
@@ -2078,7 +2128,11 @@ describe('audited generator quality regressions (550a4c11 #3 & 1788ebd6 Finding 
       expect(
         {
           spawnDoorViolations,
+          singleVaultDoorViolations,
+          singleSancDoorViolations,
           avoidableAnyClean,
+          avoidableSingleDoor,
+          avoidableSingleShrineOverSingleStairs,
           avoidableVaultDoor,
           avoidableSancDoor,
           avoidableShrineDoor,
@@ -2086,7 +2140,11 @@ describe('audited generator quality regressions (550a4c11 #3 & 1788ebd6 Finding 
         `Avoidable compact doorway picks: ${samples.join('; ')}`,
       ).toEqual({
         spawnDoorViolations: 0,
+        singleVaultDoorViolations: 0,
+        singleSancDoorViolations: 0,
         avoidableAnyClean: 0,
+        avoidableSingleDoor: 0,
+        avoidableSingleShrineOverSingleStairs: 0,
         avoidableVaultDoor: 0,
         avoidableSancDoor: 0,
         avoidableShrineDoor: 0,
@@ -2535,6 +2593,355 @@ describe('audited generator quality regressions (550a4c11 #3 & 1788ebd6 Finding 
         aqueductCorridorRegressions: 0,
         compactShrineRoomRelocations: 0,
         compactShrineAdjacentRelocations: 0,
+      });
+    });
+  });
+
+  describe('f41e2cf2 Defect #4: Compact Step 9 single-doorway stairs & shrine doorway protection', () => {
+    it('protects single-doorway stairs and shrine rooms over multi-doorway rooms, preserves last-resort guardability, and passes 2000 compact floors with zero extra RNG calls', () => {
+      const VAULT_ALERT_RADIUS = 9;
+      const MAX_VAULT_ALERT_WALK_DIST = 13;
+
+      const createCountingRng = (
+        seed: number,
+      ): { readonly rng: DungeonRng; readonly getCalls: () => number } => {
+        const base = createTestRng(seed);
+        let calls = 0;
+        return {
+          rng: {
+            nextFloat(): number {
+              calls++;
+              return base.nextFloat();
+            },
+            nextInt(min: number, maxInclusive: number): number {
+              calls++;
+              return base.nextInt(min, maxInclusive);
+            },
+          },
+          getCalls: () => calls,
+        };
+      };
+
+      // 1. Avoidable single-doorway stairs repros must choose a multi-doorway doorway instead of sealing stairs.
+      const avoidableSingleStairsRepros: readonly {
+        readonly label: string;
+        readonly seed: number;
+        readonly config: DungeonConfig;
+      }[] = [
+        {
+          label: '18x14 F4 legacy seed=150478',
+          seed: 150478,
+          config: {
+            width: 18,
+            height: 14,
+            floorIndex: 4,
+            useFloorProfile: false,
+            includeSanctuary: true,
+            includeVault: true,
+          },
+        },
+        {
+          label: '20x15 F3 legacy seed=1355090',
+          seed: 1355090,
+          config: {
+            width: 20,
+            height: 15,
+            floorIndex: 3,
+            useFloorProfile: false,
+            includeSanctuary: true,
+            includeVault: true,
+          },
+        },
+      ];
+
+      for (const tc of avoidableSingleStairsRepros) {
+        const pre = generateDungeonFloor(createTestRng(tc.seed), {
+          ...tc.config,
+          includeVault: false,
+        });
+        const post = generateDungeonFloor(createTestRng(tc.seed), tc.config);
+        expect(validateDungeonFloor(post).errors, tc.label).toEqual([]);
+        const vault = post.vaults?.[0];
+        expect(vault, tc.label).toBeDefined();
+        if (vault === undefined) continue;
+        const vaultRoom = post.rooms.find((r) => pointInRoom(vault.pos, r));
+        const stairsRoom = post.rooms.find((r) => r.kind === 'stairs');
+        expect(vaultRoom, tc.label).toBeDefined();
+        expect(stairsRoom, tc.label).toBeDefined();
+        if (vaultRoom === undefined || stairsRoom === undefined) continue;
+
+        expect(
+          countRoomDoorways(post.tiles, post.width, post.height, stairsRoom),
+          `${tc.label}: stairsRoom must be single-doorway`,
+        ).toBeLessThanOrEqual(1);
+
+        const alert = alertEncountersNear(post, vault.pos, vault.alertRadius);
+        const alertedExternal = alert.alertedIds.filter((id) => {
+          const enc = post.encounters.find((e) => e.id === id);
+          return enc !== undefined && !pointInRoom(enc.pos, vaultRoom);
+        });
+        expect(alertedExternal.length, `${tc.label}: vault remains guarded`).toBeGreaterThanOrEqual(1);
+
+        let movedCount = 0;
+        for (let idx = 0; idx < post.encounters.length; idx++) {
+          const after = post.encounters[idx];
+          const before = pre.encounters[idx];
+          if (after === undefined || before === undefined) continue;
+          if (after.pos.x === before.pos.x && after.pos.y === before.pos.y) continue;
+          movedCount++;
+          const sealsSingleStairs =
+            post.tiles[after.pos.y * post.width + after.pos.x] === 'corridor' &&
+            isOrthogonallyAdjacentToRoom(after.pos, stairsRoom);
+          expect(sealsSingleStairs, `${tc.label}: must not seal single-doorway stairs`).toBe(false);
+        }
+        expect(movedCount, `${tc.label}: expected sentinel relocation`).toBeGreaterThanOrEqual(1);
+      }
+
+      // 2. Last-resort repro: seed=1094 has zero multi-doorway external sentinel tiles; Tier 5 keeps Vault guarded.
+      {
+        const cfg: DungeonConfig = {
+          width: 24,
+          height: 18,
+          floorIndex: 5,
+          useFloorProfile: false,
+          includeSanctuary: true,
+          includeVault: true,
+        };
+        const post = generateDungeonFloor(createTestRng(1094), cfg);
+        expect(validateDungeonFloor(post).errors).toEqual([]);
+        const vault = post.vaults?.[0];
+        expect(vault).toBeDefined();
+        if (vault !== undefined) {
+          const vaultRoom = post.rooms.find((r) => pointInRoom(vault.pos, r));
+          expect(vaultRoom).toBeDefined();
+          if (vaultRoom !== undefined) {
+            const alert = alertEncountersNear(post, vault.pos, vault.alertRadius);
+            const alertedExternal = alert.alertedIds.filter((id) => {
+              const enc = post.encounters.find((e) => e.id === id);
+              return enc !== undefined && !pointInRoom(enc.pos, vaultRoom);
+            });
+            expect(alertedExternal.length).toBeGreaterThanOrEqual(1);
+          }
+        }
+      }
+
+      // 3. 2,000-floor compact sweep (24x18 + 18x14, legacy + five-floor profiles).
+      let floorsAudited = 0;
+      let compactRelocs = 0;
+      let rngCallMismatches = 0;
+      let spawnDoorViolations = 0;
+      let singleVaultViolations = 0;
+      let singleSancViolations = 0;
+      let avoidableSingleStairsOrShrine = 0;
+      const violationSamples: string[] = [];
+
+      for (const [w, h] of [
+        [24, 18],
+        [18, 14],
+      ] as const) {
+        for (const useFloorProfile of [false, true]) {
+          for (let i = 0; i < 500; i++) {
+            const seed = (i + 1) * 7919 + 17;
+            const floorIndex = (i % 5) + 1;
+            const cfg: DungeonConfig = {
+              width: w,
+              height: h,
+              floorIndex,
+              useFloorProfile,
+              includeSanctuary: true,
+              includeVault: true,
+            };
+            const cOff = createCountingRng(seed);
+            const cOn = createCountingRng(seed);
+            const pre = generateDungeonFloor(cOff.rng, { ...cfg, includeVault: false });
+            const post = generateDungeonFloor(cOn.rng, cfg);
+            floorsAudited++;
+            if (cOff.getCalls() !== cOn.getCalls()) {
+              rngCallMismatches++;
+            }
+            const label = `${w}x${h} F${floorIndex} ${useFloorProfile ? 'profile' : 'legacy'} seed=${seed}`;
+            expect(
+              validateDungeonFloor(
+                post,
+                useFloorProfile ? { requireBossHall: true } : undefined,
+              ).errors,
+              label,
+            ).toEqual([]);
+
+            const vault = post.vaults?.[0];
+            if (vault === undefined) continue;
+            const vaultRoom = post.rooms.find((r) => pointInRoom(vault.pos, r));
+            const spawnRoom = post.rooms.find((r) => r.kind === 'spawn');
+            const stairsRoom = post.rooms.find((r) => r.kind === 'stairs');
+            if (vaultRoom === undefined || spawnRoom === undefined || stairsRoom === undefined) {
+              continue;
+            }
+            const sanctuaries = post.sanctuaries ?? [];
+            const sancRooms = post.rooms.filter((r) =>
+              sanctuaries.some((s) => pointInRoom(s.pos, r)),
+            );
+            const shrineRooms = post.rooms.filter(
+              (r) =>
+                r.kind === 'shrine' || post.shrines.some((s) => pointInRoom(s.pos, r)),
+            );
+            const isSingle = (r: Room): boolean =>
+              countRoomDoorways(post.tiles, post.width, post.height, r) <= 1;
+            const vaultSingle = isSingle(vaultRoom);
+            const stairsSingle = isSingle(stairsRoom);
+            const singleSancRooms = sancRooms.filter(isSingle);
+            const singleShrineRooms = shrineRooms.filter(isSingle);
+
+            for (let idx = 0; idx < post.encounters.length; idx++) {
+              const after = post.encounters[idx];
+              const before = pre.encounters[idx];
+              if (after === undefined || before === undefined) continue;
+              if (after.pos.x === before.pos.x && after.pos.y === before.pos.y) continue;
+              compactRelocs++;
+
+              if (post.tiles[after.pos.y * post.width + after.pos.x] !== 'corridor') continue;
+              if (isOrthogonallyAdjacentToRoom(after.pos, spawnRoom)) {
+                spawnDoorViolations++;
+                if (violationSamples.length < 10) violationSamples.push(`spawn:${label}`);
+              }
+              if (vaultSingle && isOrthogonallyAdjacentToRoom(after.pos, vaultRoom)) {
+                singleVaultViolations++;
+                if (violationSamples.length < 10) violationSamples.push(`singleVault:${label}`);
+              }
+              if (singleSancRooms.some((r) => isOrthogonallyAdjacentToRoom(after.pos, r))) {
+                singleSancViolations++;
+                if (violationSamples.length < 10) violationSamples.push(`singleSanc:${label}`);
+              }
+              const hitSingleStairs =
+                stairsSingle && isOrthogonallyAdjacentToRoom(after.pos, stairsRoom);
+              const hitSingleShrine = singleShrineRooms.some((r) =>
+                isOrthogonallyAdjacentToRoom(after.pos, r),
+              );
+              if (!hitSingleStairs && !hitSingleShrine) continue;
+
+              // Verify zero multi-doorway legal external sentinel tiles existed on `pre`.
+              const distFromVault = computeBfsDistances(pre, vault.pos, MAX_VAULT_ALERT_WALK_DIST);
+              const distFromSpawn = computeBfsDistances(pre, pre.playerPos);
+              const occ = new Uint8Array(pre.width * pre.height);
+              occ[pre.playerPos.y * pre.width + pre.playerPos.x] = 1;
+              occ[pre.stairsPos.y * pre.width + pre.stairsPos.x] = 1;
+              occ[vault.pos.y * pre.width + vault.pos.x] = 1;
+              for (const s of pre.shrines) occ[s.pos.y * pre.width + s.pos.x] = 1;
+              for (const s of sanctuaries) occ[s.pos.y * pre.width + s.pos.x] = 1;
+              for (const e of pre.encounters) {
+                if (!e.resolved) occ[e.pos.y * pre.width + e.pos.x] = 1;
+              }
+              const corrCount = pre.encounters.filter(
+                (e) => !e.resolved && pre.tiles[e.pos.y * pre.width + e.pos.x] === 'corridor',
+              ).length;
+              const preserveAqueduct = useFloorProfile && floorIndex === 4;
+
+              let hasMultiDoorOption = false;
+              for (let eIdx = 0; eIdx < pre.encounters.length && !hasMultiDoorOption; eIdx++) {
+                const enc = pre.encounters[eIdx];
+                if (enc === undefined || enc.resolved || enc.tier !== 'common') continue;
+                if (
+                  pointInRoom(enc.pos, vaultRoom) ||
+                  pointInRoom(enc.pos, spawnRoom) ||
+                  pointInRoom(enc.pos, stairsRoom)
+                ) {
+                  continue;
+                }
+                const encRoom = pre.rooms.find((r) => pointInRoom(enc.pos, r));
+                if (
+                  encRoom !== undefined &&
+                  shrineRooms.some((r) => r.id === encRoom.id) &&
+                  pre.encounters.filter((e) => !e.resolved && pointInRoom(e.pos, encRoom)).length <=
+                    1
+                ) {
+                  continue;
+                }
+                const reqCorr =
+                  preserveAqueduct &&
+                  pre.tiles[enc.pos.y * pre.width + enc.pos.x] === 'corridor' &&
+                  corrCount <= 1;
+
+                for (let y = 1; y < pre.height - 1 && !hasMultiDoorOption; y++) {
+                  for (let x = 1; x < pre.width - 1 && !hasMultiDoorOption; x++) {
+                    const ti = y * pre.width + x;
+                    const wd = distFromVault[ti] ?? -1;
+                    if (wd < 3 || wd > MAX_VAULT_ALERT_WALK_DIST) continue;
+                    const p: Point = { x, y };
+                    if (manhattan(p, vault.pos) > VAULT_ALERT_RADIUS) continue;
+                    const tile = pre.tiles[ti];
+                    if (reqCorr ? tile !== 'corridor' : tile !== 'floor' && tile !== 'corridor') {
+                      continue;
+                    }
+                    if (occ[ti] !== 0 || (distFromSpawn[ti] ?? -1) < 5) continue;
+                    if (
+                      pointInRoom(p, vaultRoom) ||
+                      pointInRoom(p, spawnRoom) ||
+                      pointInRoom(p, stairsRoom)
+                    ) {
+                      continue;
+                    }
+                    if (
+                      sanctuaries.some((s) => manhattan(p, s.pos) < 3) ||
+                      sancRooms.some((r) => pointInRoom(p, r)) ||
+                      pre.shrines.some((s) => manhattan(p, s.pos) < 2) ||
+                      shrineRooms.some((r) => pointInRoom(p, r))
+                    ) {
+                      continue;
+                    }
+                    if (pre.visible[ti] === true || manhattan(p, pre.playerPos) <= enc.aggroRadius) {
+                      continue;
+                    }
+                    let spaced = true;
+                    for (let j = 0; j < pre.encounters.length; j++) {
+                      if (j === eIdx) continue;
+                      const other = pre.encounters[j];
+                      if (other !== undefined && manhattan(p, other.pos) < 3) {
+                        spaced = false;
+                        break;
+                      }
+                    }
+                    if (!spaced) continue;
+                    if (tile === 'corridor') {
+                      if (isOrthogonallyAdjacentToRoom(p, spawnRoom)) continue;
+                      if (vaultSingle && isOrthogonallyAdjacentToRoom(p, vaultRoom)) continue;
+                      if (singleSancRooms.some((r) => isOrthogonallyAdjacentToRoom(p, r))) continue;
+                      if (singleShrineRooms.some((r) => isOrthogonallyAdjacentToRoom(p, r))) {
+                        continue;
+                      }
+                      if (stairsSingle && isOrthogonallyAdjacentToRoom(p, stairsRoom)) continue;
+                    }
+                    hasMultiDoorOption = true;
+                  }
+                }
+              }
+
+              if (hasMultiDoorOption) {
+                avoidableSingleStairsOrShrine++;
+                if (violationSamples.length < 10) {
+                  violationSamples.push(`avoidableSingle:${label}`);
+                }
+              }
+            }
+          }
+        }
+      }
+
+      expect(floorsAudited).toBe(2000);
+      expect(compactRelocs).toBeGreaterThanOrEqual(100);
+      expect(
+        {
+          rngCallMismatches,
+          spawnDoorViolations,
+          singleVaultViolations,
+          singleSancViolations,
+          avoidableSingleStairsOrShrine,
+        },
+        `Compact single-doorway violations: ${violationSamples.join('; ')}`,
+      ).toEqual({
+        rngCallMismatches: 0,
+        spawnDoorViolations: 0,
+        singleVaultViolations: 0,
+        singleSancViolations: 0,
+        avoidableSingleStairsOrShrine: 0,
       });
     });
   });

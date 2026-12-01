@@ -1,7 +1,7 @@
 # 夜谱（Nightcodex）—— 五层地牢世界观、建筑语法与主题圣经 (`docs/WORLD.md`)
 
 > **文档归属**：【夜谱 · 地牢组】 (`world-artist` / `dev-world`)  
-> **同步基线**：`github/dev-world @ ee41e17`（Commits 1–22）  
+> **同步基线**：`github/dev-world @ 27d4546`（Commits 1–61；Commits 1–57 已零冲突入 `github/main @ fbf3d73` / `3c4ac63`）  
 > **单一真值同步**：严格对齐 [`docs/ART.md`](./ART.md)、[`src/render/palette.ts`](../src/render/palette.ts)、[`src/render/coords.ts`](../src/render/coords.ts)、[`src/render/floorThemes.ts`](../src/render/floorThemes.ts)、[`src/render/tiles.ts`](../src/render/tiles.ts)、[`src/render/emblems.ts`](../src/render/emblems.ts)、[`src/sim/dungeon/index.ts`](../src/sim/dungeon/index.ts)（`types.ts` / `themes.ts` / `generator.ts` / `movement.ts` / `validator.ts` / `fov.ts` / `ascii.ts`）、[`src/ui/liveAdapter.ts`](../src/ui/liveAdapter.ts)（`FLOOR_TITLES`）与 [`src/data/species.ts`](../src/data/species.ts) / [`src/data/encounters.ts`](../src/data/encounters.ts)  
 > **核心铁律**：100% 原创东方夜色废墟世界观（仅使用《夜谱》原创术语：**兽、兽谱、结契、族系、五行、词条、遗物**）；**零外部图片/字体/音频资产**；全部地形、地标与氛围由程序化 Canvas 2D 生成；所有地表与结构色均经 Node.js 实算验证 **WCAG 2.1 AA 与三类色觉障碍（红/绿/蓝盲）安全**；全部可选地牢特性默认关闭且严格满足 **零 RNG 漂移（Zero-RNG-Drift）**。
 
@@ -13,11 +13,11 @@
 
 | 层数 | 主题键 `FloorThemeId` | 官方中文层名（对齐 `FLOOR_TITLES`） | 英文副标 | 地表几何母题 `FloorSurfaceMotif` | 专属层规则 (`FloorRuleId`) | 架构定位 |
 |---|---|---|---|---|---|---|
-| **1F** | `courtyard` | **残灯外庭** | Outer Lantern Courtyard | `flagstone`（深靛板岩切角八边庭砖 + `±0.42` 菱形角嵌 + 走廊双侧石缘排水沟步石道 + 切角灯龛女墙帽） | **残灯照径** `standard_lantern`（标准基准 `7` 格视野） | 新手入夜基准层 · 教学与探索上手 |
-| **2F** | `cloister` | **残碑回廊** | Broken Stele Cloister | `stele_slab`（黑曜石炭风化断碑三阶石板 + 不跨竖缝碑座角槽 + 走廊贯通雕石引道与锯齿断碑裂面 + 碑雾暗角） | **碑雾蔽目** `stele_mist`（视野缩窄至 `5` 格，`-2`） | 雾廊侦察层 · 提灯遗物价值凸显 |
-| **3F** | `seal_court` | **镇碑古庭** | Warden's Seal Court | `seal_grid`（同心方印地砖 + 双框铜印墙帽） | **镇印巡灯** `patrol_lantern`（`1–2` 盏确定性游移巡灯 `3` 格照亮） | **中层首领层** · 四向仪式大殿（`>= 9×7`） |
-| **4F** | `aqueduct` | **蚀渊暗渠** | Corroding Abyss Aqueduct | `aqueduct_grate`（湿碧板岩大砖混铺稀疏三栅排水渠 + 滴槽墙帽） | **蚀潮漫阶** `corrode_tide`（`4` 回合确定性蚀潮周期） | 深层高危层 · 时机步法与地形绕行 |
-| **5F** | `bell_gallery` | **幽鸣钟廊** | Resonant Bell Gallery | `bell_arc`（交错声弧嵌石 + 拱肋垂钟墙帽） | **钟鸣引惊** `bell_echo`（全层警戒半径 `+1`） | **终局首领层** · 四向双翼钟殿（`>= 10×7`） |
+| **1F** | `courtyard` | **残灯外庭** | Outer Lantern Courtyard | `flagstone`（深靛板岩切角八边庭砖 + 稀疏下凹八角灯座石盘/庭心矩砖双变体锚点 + 走廊双侧石缘排水沟步石道 + 切角灯龛女墙帽） | **残灯照径** `standard_lantern`（标准基准 `7` 格视野） | 新手入夜基准层 · 教学与探索上手 |
+| **2F** | `cloister` | **残碑回廊** | Broken Stele Cloister | `stele_slab`（黑曜石炭风化断碑三阶石板 + 稀疏下凹嵌碑砖双变体锚点 + 走廊贯通雕石引道与锯齿断碑裂面 + 碑雾暗角） | **碑雾蔽目** `stele_mist`（视野缩窄至 `5` 格，`-2`） | 雾廊侦察层 · 提灯遗物价值凸显 |
+| **3F** | `seal_court` | **镇碑古庭** | Warden's Seal Court | `seal_grid`（双框古铜同心方印地砖 + 走廊古铜导轨引道 + 双纹样印章/缺角十字墙帽） | **镇印巡灯** `patrol_lantern`（`1–2` 盏确定性游移巡灯 `3` 格照亮，带 $C^1$ 避让徽章悬停与紧凑 LOD） | **中层首领层** · 四向仪式大殿（`>= 9×7`） |
+| **4F** | `aqueduct` | **蚀渊暗渠** | Corroding Abyss Aqueduct | `aqueduct_grate`（湿碧板岩大砖混铺稀疏三栅排水渠 + 走廊中槽暗渠铁栅水道 + 滴槽墙帽） | **蚀潮漫阶** `corrode_tide`（`4` 回合确定性蚀潮周期，全 POI/暗室/门槛双连通守卫） | 深层高危层 · 时机步法与地形绕行 |
+| **5F** | `bell_gallery` | **幽鸣钟廊** | Resonant Bell Gallery | `bell_arc`（三层同心交错声弧嵌石 + 走廊交错声学挡板/外侧铜绿微裂/中轴共鸣环 + 双钟拱/双磬柱墙帽） | **钟鸣引惊** `bell_echo`（全层警戒半径 `+1`） | **终局首领层** · 四向双翼钟殿（`>= 10×7`） |
 
 > 注：`src/ui/liveAdapter.ts` 的 `FLOOR_TITLES` 另预留第 6 位 `残薪深坛` 作为未来扩展/无尽层槽位；当前 5 层核心战役与 `resolveFloorNumber(floor)`（渲染层）/ `normalizeCampaignFloor(floorIndex)`（模拟层）严格覆盖 **1F–5F**（`>= 5` 安全夹紧至 `5F`，`<= 1` 或非有限值安全回退至 `1F` 基准）。
 
@@ -48,7 +48,7 @@
 ### 2.1 1F · 残灯外庭（Outer Lantern Courtyard · `courtyard`）
 
 - **空间意象**：雨后微湿的古庭外院，月光漫洒在切角八边深靛青石铺地与石缘排水步石道上，切角灯龛女墙下残纸灯尚存微火，是提灯行者踏入夜墟的第一重门槛。
-- **实机视觉参考**：[`docs/screens/world-f1-courtyard.png`](./screens/world-f1-courtyard.png)（`16787` 实机 `seed=20261128`）
+- **实机视觉参考**：[`docs/screens/world-f1-courtyard.png`](./screens/world-f1-courtyard.png)（`16787` 实机 `b8e8819` · `seed=20270115`）
 - **锁定色板（100% 沿用 `src/render/palette.ts` `PALETTE` 基准，零偏移；暗场表面最高 `L = 0.01636`，即 `<= 0.0164`，`wallCap` `L = 0.04312`）**：
   - `abyssBg`: `#0B0F1A` (`PALETTE.bgAbyss`, `L = 0.00487`) · `abyssGlint`: `#1F2B44` (`PALETTE.inkMid`)
   - `floorBase`: `#12192B` (`PALETTE.bgIndigo`, `L = 0.00998`) · `floorWash`: `#192238` (`PALETTE.bgPanel`, `L = 0.01636`)
@@ -57,7 +57,7 @@
   - `accentDark`: `#234E52` (`PALETTE.jadeDark`) · `accentMid`: `#3C7E7B` (`PALETTE.jadeMid`) · `accentBright`: `#7AD4C8` (`PALETTE.jadeBright`) · `crackInk`: `#0B0F1A` (`PALETTE.bgAbyss`)
   - `lanternCorePrimary / Bright / Muted`: `#E2A44F` / `#F2C57C` / `#A97434`
 - **程序化地形语法（`flagstone` — 房间/走廊双态 `corridorAxis`）**：
-  - **房间地表 (`corridorAxis === 'none'`)**：**深靛板岩切角八边庭院铺地（chamfered octagonal courtyard paving slabs，`ch = max(pad + 0.01, 0.235 * size)`）**。底层先铺四角凹陷楔石砂浆垫（`crackInk@0.42`），其上压叠抬升态八边青石主砖（3 档 `floorWash` 洗色 + 约 `24%` 瓦片微浸 `wallCap@0.14`，合成亮度 `L = 0.013 < L(floorWash)`）；左上切角肩部勾勒双层月光斜棱（`wallTrimSubtle@0.54` + `wallTrimStrong@0.34`），约 `44%` 房砖（`size >= 16`）内嵌静谧二次八边细框线；四角偏移 **`±0.42`**（`0.08` 与 `0.92`，菱半径 `lozR = 0.048`，与 `ch = 0.235` 切角缝严格零碰撞）嵌刻**凹陷菱形角嵌（recessed diamond corner inlays，约 `36%` 翠玉暗苔 / `64%` 石青刻块，配左上受光棱与右下深槽影）**；约 `22%` 瓦片带分叉细裂纹，约 `26%` 切角砖缝滋生暗翠玉苔点。
+  - **房间地表 (`corridorAxis === 'none'`)**：**深靛板岩切角八边庭院铺地（chamfered octagonal courtyard paving slabs，`ch = max(pad + 0.01, 0.235 * size)`）**。底层先铺四角凹陷楔石砂浆垫（`crackInk@0.42`），其上压叠抬升态八边青石主砖（3 档 `floorWash` 洗色 + 约 `24%` 瓦片微浸 `wallCap@0.14`，合成亮度 `L = 0.013 < L(floorWash)`）；左上切角肩部勾勒双层月光斜棱（`wallTrimSubtle@0.54` + `wallTrimStrong@0.34`），约 `44%` 房砖（`size >= 16`）内嵌静谧二次八边细框线；四角偏移 **`±0.42`**（`0.08` 与 `0.92`，菱半径 `lozR = 0.048`，与 `ch = 0.235` 切角缝严格零碰撞）嵌刻**凹陷菱形角嵌（recessed diamond corner inlays，约 `36%` 翠玉暗苔 / `64%` 石青刻块，配左上受光棱与右下深槽影）**；约 **`26.6%` 稀疏棋盘奇偶门控房间格（`((gridX + gridY) & 1) === 0`，`SEED_PREFIX_COURTYARD_PLINTH` 独立哈希零平砖漂移、零正交紧邻、`<12px`/`<16px` LOD 门控、`deltaL <= 0.0203`）** 嵌入**双变体庭院地砖锚点**——**变体 A 下凹八角灯座石盘（`灯座石盘`，四向凹槽 + 暗古铜微环 `PALETTE.amberMuted@0.24`）** 与 **变体 B 阴刻庭心矩砖（`庭心矩砖`，切角内方铭板 + 四角石钉与左上月光棱）**；约 `22%` 瓦片带分叉细裂纹，约 `26%` 切角砖缝滋生暗翠玉苔点。
   - **走廊地表 (`corridorAxis === 'horizontal' | 'vertical'`)**：当 `resolveTileCorridorAxis` 检测到南北或东西对夹已知墙体时，自动切换为**双侧下沉石缘排水沟（`gutterW = 0.14 * size`、`curbLine = 0.15 / 0.85`）+ 中央切角步石引道（continuous stone-curb gutter corridor causeways，`walkSpan = 0.68 * size`）**——每格由错位接缝分为双块步石，并在步石横缝与瓦片接缝的石缘交点处对称凹切 `0.045 * size` 三角楔口，跨瓦片接缝无缝拼接成完整八边步石韵律；配贯通月光石缘护棱与约 `32%` 沟沿翠玉苔簇。
   - **墙体（`drawCarvedRuinWall` — 切角灯龛女墙）**：南侧 `32%` 高度砖砌立面 + 顶部 `68%` 高度女墙石帽（带顶额线 `browY = 0.15 * capH` 与双斜棱石块缝）；约 **`62%`** 墙帽阴刻**双斜棱庭院灯龛女墙壁柱**——`variant 0`（`58%`）为左右女墙壁柱夹中央切角八边凹龛（`PALETTE.bgElevated@0.42` 凹槽填底），`variant 1`（`42%`）为女墙肩柱配上下阶梯双回形钩槽；`size >= 16` 时向南墙立面垂落双道竖向落水柱槽（pilaster drop-flutes），墙缝苔点约 `14%`。
 - **夜墟生态（对齐 48 兽 `src/data/species.ts` & `encounters.ts`）**：
@@ -71,7 +71,7 @@
 ### 2.2 2F · 残碑回廊（Broken Stele Cloister · `cloister`）
 
 - **空间意象**：雾气沉郁的黑曜石炭断碑长廊，风化冷灰石灰岩旧碑被重铺作漫长回廊地坪与贯通雕石引道，碑面阴刻残字与锯齿断碑裂痕在霜白银灰石理与淡霜石藓间清晰可辨。
-- **实机视觉参考**：[`docs/screens/world-f2-cloister.png`](./screens/world-f2-cloister.png)（`16787` 实机 `seed=20261128`）
+- **实机视觉参考**：[`docs/screens/world-f2-cloister.png`](./screens/world-f2-cloister.png)（`16787` 实机 `b8e8819` · `seed=20270115`）
 - **锁定色板（黑曜石炭 / 风化冷灰石灰岩 × 淡霜藓苔，与 1F 深靛、4F 幽碧彻底分离；暗场表面最高 `L = 0.01585`，即 `<= 0.0159`，不可行走 `wallCap` 保持 1F 同级 2.5D 阶跃 `L = 0.04215`）**：
   - `abyssBg`: `#08090B` (`L = 0.00271`) · `abyssGlint`: `#2A2C30`（用于单瓦片 `drawHiddenTile` 与小地图已探墙色）
   - `floorBase`: `#141414` (`L = 0.00700`) · `floorWash`: `#1E2023` (`L = 0.01430`)
@@ -80,7 +80,7 @@
   - `accentDark`: `#2C423B` · `accentMid`: `#587A6D` · `accentBright`: `#8CB5A4` · `crackInk`: `#0A0B0C`
   - `lanternCorePrimary / Bright / Muted`: `#E2A44F` / `#F2C57C` / `#A97434`（暖琥珀灯火与冷银灰碑石形成极强冷暖反差，2F–5F 石雕灯龛采用抬升态 `wallCap` 着色以与深色南墙立面拉开清晰立体轮廓）
 - **程序化地形语法（`stele_slab` — 房间/走廊双态 `corridorAxis`，灰度与已探迷雾下亦与 1F 截然不同）**：
-  - **房间地表 (`corridorAxis === 'none'`)**：**黑曜石炭风化断碑三阶狭长石板（3-course elongated fractured stele gallery flagstones）**，大阶差洗色 `STELE_ROOM_WASH_ALPHAS = [0, 0.36, 0.68]`（严格 `<= L(floorWash)`）+ 银灰斜棱（`wallTrimSubtle@52%`）+ 深砖缝（`crackInk@76%`），并在横向长缝与竖向断碑分缝双通道叠加风化石灰高光唇边（`wallTrimStrong@16%`）；四角新增**不跨竖缝的碑座刻槽（non-crossing pedestal corner grooves，`traceStelePedestalCornerGrooves`，严格限域 `[0.075, 0.175]` 与 `[0.825, 0.925]`，永不与 `topJointX ∈ [0.20, 0.80]` 碰撞；偶格四角全刻、奇格对角双刻）**；约 **`56%`** 瓦片在中央宽碑上阴刻**横额眉线 + `2–3` 道竖向残碑碑铭刻痕**（`wallTrimStrong@30%` + `abyssBg@76%`，在 `explored` 50% 暗罩下依旧清晰可读）；约 **`46%`** 瓦片呈锋利折线石灰岩节理裂隙 + 石灰受光唇（`wallTrimStrong@24%`）+ 淡铜绿矿脉反光（`#8CB5A4@22%`）；约 **`38%`** 瓦片在横向碑缝处簇生三层冷霜青苔（`accentDark@50%` / `accentMid@36%` / `accentBright@22%`）。
+  - **房间地表 (`corridorAxis === 'none'`)**：**黑曜石炭风化断碑三阶狭长石板（3-course elongated fractured stele gallery flagstones）**，大阶差洗色 `STELE_ROOM_WASH_ALPHAS = [0, 0.36, 0.68]`（严格 `<= L(floorWash)`）+ 银灰斜棱（`wallTrimSubtle@52%`）+ 深砖缝（`crackInk@76%`），并在横向长缝与竖向断碑分缝双通道叠加风化石灰高光唇边（`wallTrimStrong@16%`）；约 **`25%` 稀疏奇偶门控房间格（`SEED_PREFIX_STELE_PLAQUE` 独立哈希零平砖漂移、零正交紧邻、`6..64px` 严格正净空、常规 `>= 6.06:1` / CVD `>= 4.5:1`）** 嵌入**下凹残碑铭板锚点**（**变体 A 竖立缺口碑首 `碑首` + 变体 B 斜裂断碑残片**），显著拉开 2F 房间视觉记忆点；四角叠加不跨竖缝的碑座刻槽，约 `56%` 瓦片阴刻横额眉线与 `2–3` 道竖向残碑碑铭刻痕，约 `46%` 呈折线节理裂隙，约 `38%` 簇生三层冷霜青苔。
   - **走廊地表 (`corridorAxis === 'horizontal' | 'vertical'`)**：由 `resolveTileCorridorAxis` 自动切换为**居中贯通雕石引道（continuous carved stone runner track，`runnerSpan = 0.66 * size`、`STELE_CORRIDOR_WASH_ALPHAS = [0.48, 0.68, 0.86]`，内嵌 `0.24 / 0.76` 双道凹槽护轨与侧缘石板横缝）**；约 **`66%`** 瓦片在引道中段贯通**锯齿状横向断碑裂面多边形（jagged transverse broken-stele cleavage polygons，`splitPos ∈ [0.42, 0.58]`）**，断碑两半严格沿同一锯齿折线分色并叠加石灰受光唇（`wallTrimStrong@42%`）、淡铜绿矿脉（`accentBright@24%`）与黑曜石深裂口（`abyssBg@80%`）；约 **`74%`** 瓦片在较宽未断半碑内阴刻**对称双缺口碑肩与 `2–3` 道碑铭刻痕**（`traceSteleTabletNotchMarks`）；约 **`36%`** 护轨接缝生出冷霜石藓。
   - **墙体与碑雾暗角**：约 **`58%`** 墙帽阴刻**竖列残碑铭文格（方框内三列长短竖刻）或双柱夹菱碑额**（`drawThemedWallCapRelief` 采用高光唇边 `wallTrimStrong@30%` + 深刻槽 `wallShadowInk@72%`）；砖缝苔藓覆率 `22%`；视口采用 2F 专属收紧冷灰碑雾暗角（`innerR = 0.30`、中段 `wallFace@14%` 雾层与 `abyssBg@36%/62%` 边缘压暗），与「碑雾蔽目」规则呼应。
 - **夜墟生态（对齐 48 兽 `src/data/species.ts` & `encounters.ts`）**：
@@ -94,7 +94,7 @@
 ### 2.3 3F · 镇碑古庭（Warden's Seal Court · `seal_court` · 中层首领层）
 
 - **空间意象**：沉重庄严的古印礼仪中庭，焦褐玄武古石与节制沉铜方印交错铺陈，是考验队伍成型度的第一道镇守关隘。
-- **实机视觉参考**：[`docs/screens/world-f3-seal-court.png`](./screens/world-f3-seal-court.png)（`16787` 实机 `seed=20261128`）
+- **实机视觉参考**：[`docs/screens/world-f3-seal-court.png`](./screens/world-f3-seal-court.png)（`16787` 实机 `b8e8819` · `seed=20270115`）
 - **锁定色板（焦褐玄武岩 / 古庙铜石 `R > G > B` × 暖羊皮锡廊边 × 古铜细点缀，彻底脱离 5F 紫调；暗场表面最高 `L = 0.01608`，即 `<= 0.0161`，`wallCap` `L = 0.04277`）**：
   - `abyssBg`: `#120C08` (`L = 0.00409`) · `abyssGlint`: `#37291E`
   - `floorBase`: `#1F150E` (`L = 0.00859`) · `floorWash`: `#291E15` (`L = 0.01454`)
@@ -116,7 +116,7 @@
 ### 2.4 4F · 蚀渊暗渠（Corroding Abyss Aqueduct · `aqueduct`）
 
 - **空间意象**：沉于古庭地脉之下的湿冷暗渠排水道，宽幅幽碧湿板岩间稀疏嵌布内凹铁栅明渠，铜绿苔水顺石框悄然渗流。
-- **实机视觉参考**：[`docs/screens/world-f4-aqueduct.png`](./screens/world-f4-aqueduct.png)（`16787` 实机 `seed=20261128`）
+- **实机视觉参考**：[`docs/screens/world-f4-aqueduct.png`](./screens/world-f4-aqueduct.png)（`16787` 实机 `b8e8819` · `seed=20270115`）
 - **锁定色板（幽碧浸水板岩 × 铜绿蚀液；暗场表面最高 `L = 0.01713`，即 `<= 0.0172`，`wallCap` `L = 0.04316`）**：
   - `abyssBg`: `#071212` (`L = 0.00521`) · `abyssGlint`: `#17302E`
   - `floorBase`: `#0C1B1A` (`L = 0.00937`) · `floorWash`: `#112523` (`L = 0.01564`)
@@ -136,7 +136,7 @@
 ### 2.5 5F · 幽鸣钟廊（Resonant Bell Gallery · `bell_gallery` · 终局首领层）
 
 - **空间意象**：幽夜废墟最深处的巨钟回音长廊，唯一暮紫玄石地面嵌满同心声纹弧线，脚步轻响亦在穹顶间层层荡开。
-- **实机视觉参考**：[`docs/screens/world-f5-bell-gallery.png`](./screens/world-f5-bell-gallery.png)（`16787` 实机 `seed=20261128`）
+- **实机视觉参考**：[`docs/screens/world-f5-bell-gallery.png`](./screens/world-f5-bell-gallery.png)（`16787` 实机 `b8e8819` · `seed=20270115`）
 - **锁定色板（唯一暮紫玄曜石 × 残烬铜 / 幽鸣月蓝声纹；暗场表面最高 `L = 0.01472`，即 `<= 0.0148`，`wallCap` `L = 0.04128`）**：
   - `abyssBg`: `#0E0A16` (`L = 0.00368`) · `abyssGlint`: `#332546`
   - `floorBase`: `#181222` (`L = 0.00742`) · `floorWash`: `#241B32` (`L = 0.01389`)
@@ -172,17 +172,17 @@
 
 ---
 
-### 2.7 五层实机截图校验总览（`16787` Live Playtest · `b401bc2`）
+### 2.7 五层实机截图校验总览（`16787` Live Playtest · `b8e8819`）
 
-以下 5 张实机截图在本地 `16787` 实机联调下按同一战役种子 `seed=20261128` 逐层采集，涵盖 1F 八边庭砖/石缘排水走廊/切角灯龛女墙与 2F 黑曜石断碑三阶石板/贯通雕石引道/碑雾暗角升级后的全五层真实表现（全程 **0 控制台报错、0 页面报错**）：
+以下 5 张实机截图在本地 `16787` 实机联调下按同一战役种子 `seed=20270115` 逐层采集，涵盖 1F 下凹八角灯座石盘/庭心矩砖锚点、2F 下凹嵌碑地板锚点、3F 暖古铜四柱神龛厅（零柱影走廊误判）与双纹样墙帽、4F 三柱暗渠憩息厅与铁栅排水廊、5F 同心声钟主厅与交错声学挡板走廊（全程 **0 控制台报错、0 页面报错**）：
 
 | 层数 | 主题层名 | 实机截图路径 | 核心肉眼验收要点 |
 |---|---|---|---|
-| **1F** | 残灯外庭 | [`docs/screens/world-f1-courtyard.png`](./screens/world-f1-courtyard.png) | 切角八边深靛庭砖 + `±0.42` 菱形角嵌 + 双侧石缘步石走廊 + 切角灯龛女墙帽 |
-| **2F** | 残碑回廊 | [`docs/screens/world-f2-cloister.png`](./screens/world-f2-cloister.png) | 黑曜石炭风化断碑三阶石板 + 四角碑座刻槽 + 走廊贯通雕石引道与锯齿断碑裂面 + 冷灰碑雾暗角 |
-| **3F** | 镇碑古庭 | [`docs/screens/world-f3-seal-court.png`](./screens/world-f3-seal-court.png) | 焦褐玄武同心方印地砖 + 棋盘古铜折角嵌线 + 重框双印墙帽 + 暖羊皮锡廊边 |
-| **4F** | 蚀渊暗渠 | [`docs/screens/world-f4-aqueduct.png`](./screens/world-f4-aqueduct.png) | 幽碧湿板岩大砖 + 稀疏非相邻三栅铁格排水渠 + 竖向滴槽墙帽 |
-| **5F** | 幽鸣钟廊 | [`docs/screens/world-f5-bell-gallery.png`](./screens/world-f5-bell-gallery.png) | 暮紫玄曜石跨格闭合四分之一圆共鸣声弧 + 拱肋垂钟墙帽 + 暮紫回廊暗角 |
+| **1F** | 残灯外庭 | [`docs/screens/world-f1-courtyard.png`](./screens/world-f1-courtyard.png) | 切角八边深靛庭砖 + 稀疏下凹八角灯座石盘/庭心矩砖双变体锚点 + 双侧石缘步石走廊 + 切角灯龛女墙帽 |
+| **2F** | 残碑回廊 | [`docs/screens/world-f2-cloister.png`](./screens/world-f2-cloister.png) | 黑曜石炭风化断碑三阶石板 + 稀疏缺口碑首/斜裂残碑下凹铭板锚点 + 走廊贯通雕石引道与锯齿断碑裂面 + 冷灰碑雾暗角 |
+| **3F** | 镇碑古庭 | [`docs/screens/world-f3-seal-court.png`](./screens/world-f3-seal-court.png) | 焦褐玄武双框古铜同心方印地砖 + 四柱神龛厅零柱影误判 + 走廊古铜导轨引道 + 缺角十字/重框双纹样墙帽 |
+| **4F** | 蚀渊暗渠 | [`docs/screens/world-f4-aqueduct.png`](./screens/world-f4-aqueduct.png) | 幽碧湿板岩大砖 + 稀疏非相邻三栅铁格排水渠 + 三柱憩息厅与南向暗渠水槽走廊 + 竖向滴槽墙帽 |
+| **5F** | 幽鸣钟廊 | [`docs/screens/world-f5-bell-gallery.png`](./screens/world-f5-bell-gallery.png) | 暮紫玄曜石三层同心声弧圆盘 + 走廊交错声学挡板/中轴共鸣环 + 双钟拱/双磬柱墙帽 + 暮紫回廊暗角 |
 
 ---
 
@@ -190,15 +190,15 @@
 
 > 下表涵盖已实装与规划中的全部特殊房间/事件，以及 [`src/render/coords.ts`](../src/render/coords.ts) & [`src/render/emblems.ts`](../src/render/emblems.ts) 中的全量 **11 个活跃 `RoomMarker` 地标**；全部符号均遵守 [`docs/ART.md`](./ART.md) §3 四通道冗余编码规范，**1-bit 单色 9px–64px 一眼可辨**，绝不依赖红绿色差。
 
-| 房间/事件类型 | 中文名 | `ee41e17` 实装状态 | 核心风险-收益玩家抉择 | 正向收益 | 代价 / 风险 | 1-Bit 色盲安全地标语法（形态 + 配色锚点 + ASCII） |
+| 房间/事件类型 | 中文名 | `27d4546` 实装状态 | 核心风险-收益玩家抉择 | 正向收益 | 代价 / 风险 | 1-Bit 色盲安全地标语法（形态 + 配色锚点 + ASCII） |
 |---|---|---|---|---|---|---|
 | `sanctuary` | **憩息灯台** | **已实装**（`includeSanctuary`） | 战后休整时机：提前回血稳进或保留至高危首领前使用 | 恢复队伍状态 / 安全休整锚点 | 单次使用（`used: true`） | 完整圆环 + 实心四角星灯（`allyTeal` `#68C3B7` / 环 `jadeBright`） |
 | `vault` | **藏器宝库** | **已实装**（`includeVault`） | 启封珍藏：慎启或破印夺珍并应对周围 `alertRadius = 9`（BFS `<= 13`）护库守卫警觉 | 高阶遗物多选一 / 稀有词条强化 | 触发外部护库守卫追击（`alertEncountersNear`） | **双室嵌锁方库印**：外方框 + 横扣梁 + 中央倒梯形铜锁心（`amberBright` `#F2C57C` · ASCII `'$'`） |
 | `trap` | **机关暗廊** | **已实装**（Round 3A · `includeTraps`） | 路线取舍：沿保证连通的绕行路多走 `>= 4` 步，或硬闯/拆除机关捷径 | 显著缩短通往石阶/宝库的真实步数（`detourDist >= 4`） | 误踏触发机关效果（`spike_plate` / `ember_vent` / `corrode_snare`） | **对刺双楔陷坑印**：左右内向对刺三角齿 + 底部压力板水平线（`dangerCoral` `#E68D80` · ASCII `'^'`） |
 | `altar` | **血契祭坛** | **已实装**（Round 3B · `includeAltar`） | 不可逆献祭：献出 `hpCostPct`（`15% / 20% / 25%`）气血换取定向强力契约增幅 | `charge_pact` / `vitality_pact` / `sight_pact` 强力增幅 | 扣减队伍气血（按契约锁定 `15/20/25%`） | **承盘残月祭坛印**：下方外扩梯形石座 + 上弦月弧盘 + 中心献祭菱滴（`weaknessViolet` `#B79AE8` · ASCII `'&'`） |
 | `boss_sanctum` | **镇守大殿** | **已实装**（3F/5F 四向大殿 · `useFloorProfile`） | 先探两侧整备厢房补给再步入大殿，或沿主轴直取镇守首领 | 解锁下潜石阶 + 首领奖励（3F）/ 终局通关（5F） | 不可逃跑的镇守首领死战（石阶锁定直至首领解决） | **既有 `boss` 双角六边形祭坛印**（`dangerCoral` 外框 + `amberPrimary` 中心菱核 · ASCII `'X'`） |
-| `elite` | **试炼秘室** | **1-Bit 地标已实装**（生成器规划于后续轮次） | 主动破封迎战高强度精锐组合，或绕开保存状态 | 双选遗物奖励 + 更高稀有兽入谱机会 | 高战损与充能消耗风险 | **双锋交戟冠印**：上方三齿试炼冠 + `amberBright` 冠心点 + 下方陡斜交错长戟与斧耳（`foeOchre` `#DF8466`） |
-| `secret` | **暗壁隐藏房** | **1-Bit 地标已实装**（生成器规划于后续轮次） | 观察异常裂纹墙体与线索，主动探查破开暗壁 | 隐藏遗物匣 / 额外兽谱线索 / 无敌意补给 | 消耗探索回合与视野注意力 | **三段断拱暗门印**：显式三段缺口拱门（零 `setLineDash` 依赖）+ 中央四角菱星（`jadeBright` `#7AD4C8`） |
+| `elite` | **精锐试炼秘室** | **已实装**（Round 4A · `includeEliteTrial`） | 主动破封迎战高强度精锐试炼，或走保证连通的绕行侧路规避 | `rare_relic` / `high_bond_sigil` 高阶赏赐 | 不可撤退的高战损与充能消耗风险 | **双锋交戟冠印**：上方三齿试炼冠 + `amberBright` 冠心点 + 下方陡斜交错长戟与斧耳（`foeOchre` `#DF8466` · ASCII `'T'`） |
+| `secret` | **可破墙暗室** | **已实装**（Round 4B · `includeSecretRoom`） | 观察墙顶宽暗槽与亮玉反光裂纹，主动撞墙破开 8-way 密封暗室 | `relic_cache` / `shrine_alcove` / `lore_vault` 隐藏珍藏 | 消耗探索步数与视野注意力 | **三段断拱暗门印 + 2.5D 墙顶裂缝印章**：Pass 2a 抬升于迷雾之上（`visible >= 4.5:1` / `explored >= 3.0:1`，`20..64px` 全内圈正净空 · ASCII `'?'`） |
 
 > **既有基础地标对照（已实装于 `src/render/emblems.ts`）**：`entrance` 入口（平顶双柱 `Π` 石门 · `textPrimary`）、`encounter` 遭遇（向下尖折角 + 交叉双刃 · `foeOchre`）、`relic` 遗物坛（空心旋转方菱 + 中心实心圆 · `jadeBright` · ASCII `'!'`）、`sanctuary` 憩息灯台（完整圆环 + 四角星灯 · `allyTeal`）、`exit` 下潜石阶（拱门 + 三阶梯 · `amberBright` · ASCII `'>'`）。
 
@@ -323,7 +323,7 @@
 
 ## 6. 可选特殊房间、机关暗廊与纯模拟 API 契约（`src/sim/dungeon/**`）
 
-> **零 RNG 漂移总纲**：[`DungeonConfig`](../src/sim/dungeon/types.ts) 中所有扩展开关——`useFloorProfile`、`includeSanctuary`、`includeVault`、`includeAltar`、`includeTraps`——均**默认关闭（`false` / `undefined`）**。开启 `includeSanctuary` / `includeVault` / `includeAltar` / `includeTraps` 均在主骨架、遭遇与初始 FOV 定型之后执行**零额外 `rng` 调用**的纯确定性编排，保证默认模式输出与既有全量测试基线 **100% 字节一致（Zero-Diff）**；且全部数据结构严格可 JSON 序列化（无 `Map`/`Set`/类实例）。
+> **零 RNG 漂移总纲**：[`DungeonConfig`](../src/sim/dungeon/types.ts) 中所有扩展开关——`useFloorProfile`、`includeSanctuary`、`includeVault`、`includeAltar`、`includeEliteTrial`、`includeTraps`、`includeSecretRoom`——均**默认关闭（`false` / `undefined`）**。开启任意可选房间与机关组合均在主骨架、遭遇与初始 FOV 定型之后执行**零额外 `rng` 调用**的纯确定性编排，保证默认模式输出与既有全量测试基线 **100% 字节一致（Zero-Diff）**；且全部数据结构严格可 JSON 序列化（无 `Map`/`Set`/类实例）。
 
 ### 6.1 `includeSanctuary`（憩息灯台 · Step 8）
 
@@ -370,7 +370,19 @@
   - `movePlayer` 踏上未使用祭坛返回 `outcome: 'altar', altarId`；`markAltarUsed(floor, altarId)` 幂等标记已用（之后自由通行）；
   - `validateDungeonFloor` 强制执行 `'altar'` 房间与 `AltarNode` 的**双向完整性校验**（每间 `altar` 室必含有效 `AltarNode`，每个 `AltarNode` 必落在 `altar` 室内，且校验类型、布尔 `used`、整数 `hpCostPct ∈ [10, 40]`、不可位于 `spawn`/`stairs`/`stairs_down`、未使用祭坛与全部 `altar` 室的无陷阱绕行可达性）。
 
-### 6.5 公平性、验证器与底层健壮性硬护栏
+### 6.5 `includeEliteTrial`（精锐试炼秘室 · Round 4A · Step 9.6）与 `includeSecretRoom`（可破墙暗室 · Round 4B · Step 9.7）
+
+- **精锐试炼秘室（`includeEliteTrial`, Step 9.6）**：
+  - 零额外 RNG 将 1 间严格非关键路径（`G \ eliteRoom` 仍保持全部其他房间与关键目标连通）的侧室升级为 `room.kind = 'elite'`，输出 `floor.eliteTrials` 中的 `EliteTrialNode`（`{ id, pos, trialKind: 'gauntlet' | 'ironclad' | 'frenzy', rewardKind: 'rare_relic' | 'high_bond_sigil', resolved }`），ASCII 符号 `'T'`。
+  - Step 9 四档 `postVaultOptionalScore`（含外部守卫存在时 `optScore < 3` 无条件升档重定位）与 Step 9.5 血契祭坛协同礼让唯一严格可选侧室 `O`，将全功能标准图非匮乏层精锐试炼落位率稳定推至 **`>= 99%`**；Step 10 机关、4F 蚀潮与 `validator.ts` 全链路保障单精锐/多精锐与陷阱+精锐联合安全绕行。
+  - 移动交互：`movePlayer` 踏上返回 `outcome: 'elite_trial', eliteTrialId`，由 `markEliteTrialResolved(floor, eliteTrialId)` 幂等标记已解。
+- **可破墙暗室（`includeSecretRoom`, Step 9.7）**：
+  - 零额外 RNG 在 Step 10 机关落位后，从联合安全可达图 `G \ (activeTraps ∪ eliteRooms)` 中确定性雕凿 1 间 **8-way 实墙完全密封**（彻底杜绝 Albert Ford 对角 FOV 首回合泄漏）的隐藏暗室，输出 `floor.secretRooms` 中的 `SecretRoomNode`（`{ id, kind: 'relic_cache' | 'shrine_alcove' | 'lore_vault', pos, crackedWallPos, chamberTiles, revealed, claimed }`），ASCII 符号 `'?'`。
+  - 兼顾多样性与防白给/防纯坑：标准 `44×28` 五层实测 **1,000/1,000（100.0%）** 放置率；每层按布局哈希分配 ~40% 走廊暗门 / ~60% 房间暗门与三类紧凑轮廓（`2×2` 方室 / 宽 `2×3` 龛室 / 深 `3×2` 密室）；`30%..85%` 宽深度带与 Murmur3 `mixUint32` 消除右边缘列偏置与左上角固定奖励格；多房图严格禁止出生地直连，并优先过滤占格、贴脸遇敌（`minEncounterManhattan >= 2`）与首回合可见暗门。
+  - 纯推进与 2.5D 墙顶渲染：`revealSecretRoom(floor, secretRoomId)` 破墙翻 `'floor'`、`markSecretRoomClaimed(floor, secretRoomId)` 领奖；渲染侧 `drawWallRoomSeal` 在 Pass 2a 抬升至 `mistFeather` 迷雾之上，配宽暗槽（`crackInk@0.94`）+ 亮玉反光裂纹（`visible >= 4.5:1` / `explored >= 3.0:1`）及 `20..38px` 紧凑内圈正净空，并与 `StaticDungeonCache` 逐操作零差。
+  - Step 9 紧凑地图（`<= 24×18`）同步采用 6 阶多门优先降级（`stairs_multi` → `stairs_or_shrine_multi` → `stairs_or_sanctuary_multi` → `multi_door_non_spawn` → `single_stairs_last_resort` → `single_shrine_last_resort`），在存在任何多门可侧翼位时绝不封堵单门神龛/楼梯，并永久封禁出生室、单门宝库与单门憩息室门洞。
+
+### 6.6 公平性、验证器与底层健壮性硬护栏
 
 1. **零 Turn-1 LOS+警戒突袭（跨 `19,000+` 层实测 0 违规）**：
    - 在 Step 5 几何与列柱定型后、Step 6.3 遭遇落位前零 RNG 预计算 `initialVisible` 并复用于 Step 7 输出；
@@ -380,24 +392,24 @@
 3. **整数坐标、步幅与边界硬防御**：
    - `tileAt`、`isWalkable`、`countRoomDoorways`（[`src/sim/dungeon/generator.ts`](../src/sim/dungeon/generator.ts)，其中 `countRoomDoorways` 精准排除死胡同 Ring1 凹槽、Ring1/Ring2 单格割点咽喉）以及 [`src/sim/dungeon/movement.ts`](../src/sim/dungeon/movement.ts)（`movePlayer` / `findPath` / `alertEncountersNear` / `advanceEncounters`）全面校验 `Number.isInteger`、`width > 0 && height > 0`、`tiles.length === width * height` 与合法边界，彻底阻断浮点/NaN/Infinity/异常步幅引起的行跨界索引混叠。
 4. **完整 ASCII 调试图例（[`src/sim/dungeon/ascii.ts`](../src/sim/dungeon/ascii.ts) `renderDungeonAscii(floor, mode = 'fog' | 'full')`）**：
-   - `@` 玩家 · `E` 普通遭遇 · `X` 精锐/首领遭遇 · `!` 遗物坛 · `$` 藏器宝库 · `>` 下潜石阶 · `&` 血契祭坛 · `^` 可见激活机关 · `#` 可见墙 · `.` 可见房砖 · `,` 可见走廊 · `:` 已探非可见地面 · `+` 已探非可见墙 · ` ` 未探索迷雾。
+   - `@` 玩家 · `E` 普通遭遇 · `X` 精锐/首领遭遇 · `!` 遗物坛 · `$` 藏器宝库 · `>` 下潜石阶 · `&` 血契祭坛 · `T` 精锐试炼 · `?` 可破墙暗室 · `^` 可见激活机关 · `#` 可见墙 · `.` 可见房砖 · `,` 可见走廊 · `:` 已探非可见地面 · `+` 已探非可见墙 · ` ` 未探索迷雾。
 5. **纯模拟公共导出清单（[`src/sim/dungeon/index.ts`](../src/sim/dungeon/index.ts)）**：
    - FOV：`computeVisible`、`updateFloorVisibility`
    - 生成与查询：`generateDungeonFloor`、`isWalkable`、`tileAt`（`countRoomDoorways` 直接导出自 `src/sim/dungeon/generator.ts`）
-   - 移动与状态推进：`movePlayer`、`findPath`、`advanceEncounters`、`alertEncountersNear`、`markEncounterResolved`、`markShrineClaimed`、`markSanctuaryUsed`、`markVaultOpened`、`markAltarUsed`、`markTrapTriggered`、`markTrapDisarmed`
+   - 移动与状态推进：`movePlayer`、`findPath`、`advanceEncounters`、`alertEncountersNear`、`markEncounterResolved`、`markShrineClaimed`、`markSanctuaryUsed`、`markVaultOpened`、`markAltarUsed`、`markEliteTrialResolved`、`markTrapTriggered`、`markTrapDisarmed`、`revealSecretRoom`、`markSecretRoomClaimed`
    - 主题原型与动态规则：`MIN_VISION_RADIUS`、`MAX_VISION_RADIUS`、`BASE_NORMAL_AGGRO_RADIUS`、`BASE_BOSS_AGGRO_RADIUS`、`FLOOR_STRUCTURAL_PROFILES`、`normalizeCampaignFloor`、`getFloorStructuralProfile`、`computeFloorVisionRadius`、`computeFloorAggroRadius`、`createPatrolLanterns`、`advancePatrolLanterns`、`getPatrolLanternPosition`、`applyPatrolLanternVisibility`、`computeCorrodeTidePhase`、`buildCorrodeTideMask`、`evaluateCorrodeTide`、`advanceCorrodeTide`、`isTileUnderCorrodeTide`
    - 验证与可视化：`validateDungeonFloor`、`validateDungeonBatch`、`renderDungeonAscii`
 
 ---
 
-## 7. 工程验证基准快照（`github/dev-world @ ee41e17`，Commits 1–22）
+## 7. 工程验证基准快照（`github/dev-world @ 27d4546`，Commits 1–61）
 
-| 验证闸门 | 实测结果（`@ ee41e17`） | 覆盖范围与关键断言 |
+| 验证闸门 | 实测结果（`@ 27d4546`） | 覆盖范围与关键断言 |
 |---|---|---|
 | TypeScript 类型检查 | `npx tsc --noEmit`：**`0` errors** | 全项目严格模式通过 |
-| 生产包构建 | `vite build`：**`406ms`** | 零报错、零外部资源依赖 |
+| 生产包构建 | `vite build`：**`402ms`** | 零报错、零外部资源依赖 |
 | 确定性奇偶校验 | `npm run parity -- --strict`：**`662/662 + 7/7 ZERO-DIFF`** | 默认模式 100% 字节与 RNG 零漂移 |
-| Vitest 全量单测 | **`91` files / `1,029` tests PASS** | 含 `world-floor-themes`、`world-room-markers`、`dungeon-themes`、`dungeon-validator`、`dungeon-traps`、`dungeon-altar`、`dungeon-generator-fairness` 等全量回归 |
+| Vitest 全量单测 | **`97` files / `1,226` tests PASS** | 含 `world-floor-themes`、`world-room-markers`、`world-tiles-corridor-lantern`、`world-secret-wall-render`、`dungeon-themes`、`dungeon-validator`、`dungeon-traps`、`dungeon-altar`、`dungeon-elite-trial`、`dungeon-secret-room-contract`、`dungeon-secret-room-gen`、`dungeon-movement-ascii-hardening`、`dungeon-generator-fairness` 等全量回归 |
 | 静态类型卫生 | `src/sim/dungeon/*.ts`：**`0` 个 `!` 非空断言** | 全部纯模拟模块零非空断言逃逸 |
-| 五层实机联调 (`16787`) | **`0` console / page errors**（`seed=20261128`） | `docs/screens/world-f1-courtyard.png` .. `world-f5-bell-gallery.png` 5 层实机验收通过 |
-| 千种子公平性压测 | **`0` 次 Turn-1 LOS+警戒房/廊/首领突袭** | 跨 `19,000+` 层（标准/紧凑/高视野/全可选组合/病态 RNG）100% 通过 `validateDungeonFloor` |
+| 五层实机联调 (`16787`) | **`0` console / page errors**（`b8e8819` · `seed=20270115`） | `docs/screens/world-f1-courtyard.png` .. `world-f5-bell-gallery.png` 5 层实机验收通过 |
+| 千种子公平性压测 | **`0` 次 Turn-1 LOS+警戒房/廊/首领突袭** | 跨 `24,000+` 紧凑与标准层（含全可选房间+暗室+机关+病态 RNG）100% 通过 `validateDungeonFloor` |

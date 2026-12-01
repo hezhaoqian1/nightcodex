@@ -150,6 +150,8 @@ import {
   type Point,
   type Rarity,
   type RunState,
+  type SecretRoomNode,
+  type SimEvent,
   type StarterCreatureSpec,
   type TrapKind,
   type TrapNode,
@@ -653,6 +655,9 @@ const TIDE_SURGE_BURST_DURATION_SEC = 0.46;
 const TIDE_SURGE_BURST_REDUCED_DURATION_SEC = 0.24;
 const ALTAR_BURST_DURATION_SEC = 0.5;
 const ALTAR_BURST_REDUCED_DURATION_SEC = 0.24;
+const SECRET_REVEAL_BURST_DURATION_SEC = 0.44;
+const SECRET_REVEAL_BURST_REDUCED_DURATION_SEC = 0.22;
+const SECRET_REVEAL_SHAKE_DURATION_SEC = 0.18;
 const ALTAR_RING_INK_BACKING = withAlpha(PALETTE.inkDeep, 0.82);
 const ALTAR_RING_EXPLORED_STROKE = withAlpha(PALETTE.weaknessViolet, 0.78);
 const ALTAR_RING_INNER_AMBER_VIS = withAlpha(PALETTE.amberBright, 0.84);
@@ -836,6 +841,100 @@ export function parseAltarModeQuery(search: string): boolean {
   return false;
 }
 
+export function parseSecretRoomModeQuery(search: string): boolean {
+  if (typeof search !== 'string' || search.length === 0) {
+    return false;
+  }
+  const withoutHash = search.split('#', 1)[0] ?? '';
+  const queryIndex = withoutHash.indexOf('?');
+  const rawQuery = queryIndex >= 0 ? withoutHash.slice(queryIndex + 1) : withoutHash;
+  const params = new URLSearchParams(rawQuery);
+  for (const [key, value] of params.entries()) {
+    const lowerKey = key.trim().toLowerCase();
+    if (
+      lowerKey === 'secret' ||
+      lowerKey === 'secretroom' ||
+      lowerKey === 'secretroommode'
+    ) {
+      const normalized = value.trim().toLowerCase();
+      return normalized === '1' || normalized === 'true';
+    }
+  }
+  return false;
+}
+
+export function formatSecretRoomWhisper(
+  events: readonly SimEvent[] | undefined,
+  tick?: number,
+): string | null {
+  if (!Array.isArray(events) || events.length === 0) {
+    return null;
+  }
+  const prefix =
+    typeof tick === 'number' && Number.isFinite(tick) && tick > 0 ? `#${Math.floor(tick)} ` : '';
+
+  let claimedEv: Extract<SimEvent, { readonly type: 'secret_room_claimed' }> | null = null;
+  let revealedEv: Extract<SimEvent, { readonly type: 'secret_room_revealed' }> | null = null;
+  for (let i = events.length - 1; i >= 0; i -= 1) {
+    const ev = events[i];
+    if (!ev || typeof ev !== 'object') {
+      continue;
+    }
+    if (ev.type === 'secret_room_claimed' && claimedEv === null) {
+      claimedEv = ev;
+      break;
+    }
+    if (ev.type === 'secret_room_revealed' && revealedEv === null) {
+      revealedEv = ev;
+    }
+  }
+
+  if (claimedEv !== null) {
+    const header =
+      claimedEv.kind === 'relic_cache'
+        ? '暗室密匣'
+        : claimedEv.kind === 'shrine_alcove'
+          ? '暗龛圣泉'
+          : claimedEv.kind === 'lore_vault'
+            ? '秘典暗阁'
+            : '隐秘暗室';
+    const parts: string[] = [];
+    const rawRelicId = typeof claimedEv.relicId === 'string' ? claimedEv.relicId.trim() : '';
+    if (rawRelicId.length > 0) {
+      const relicName = RELIC_DEF_BY_ID.get(rawRelicId)?.name ?? rawRelicId;
+      parts.push(`拾得遗物「${relicName}」`);
+    }
+    const healAmount =
+      typeof claimedEv.healAmount === 'number' && Number.isFinite(claimedEv.healAmount)
+        ? Math.floor(claimedEv.healAmount)
+        : null;
+    if (healAmount !== null && healAmount > 0) {
+      parts.push(`全队恢复 ${healAmount} HP`);
+    } else if (healAmount === 0 && rawRelicId.length === 0) {
+      parts.push('全队气血已满 · 充能 +1');
+    }
+    const hostilityDelta =
+      typeof claimedEv.hostilityDelta === 'number' && Number.isFinite(claimedEv.hostilityDelta)
+        ? Math.trunc(claimedEv.hostilityDelta)
+        : 0;
+    if (hostilityDelta < 0) {
+      parts.push(`本层敌意 ${hostilityDelta}`);
+    } else if (hostilityDelta > 0) {
+      parts.push(`本层敌意 +${hostilityDelta}`);
+    }
+    if (parts.length === 0) {
+      parts.push('收获暗室秘藏');
+    }
+    return `${prefix}${header} · ${parts.join(' · ')}`;
+  }
+
+  if (revealedEv !== null) {
+    return `${prefix}石壁裂隙坍开 · 发现隐秘暗室！`;
+  }
+
+  return null;
+}
+
 function detectReducedMotion(): boolean {
   return detectOsReducedMotion();
 }
@@ -963,25 +1062,119 @@ function resolveCorrodeTideRenderState(
   };
 }
 
+function isInBoundsGridPoint(pos: unknown, width: number, height: number): pos is Point {
+  if (pos === null || typeof pos !== 'object') {
+    return false;
+  }
+  const pt = pos as { readonly x?: unknown; readonly y?: unknown };
+  return (
+    typeof pt.x === 'number' &&
+    typeof pt.y === 'number' &&
+    Number.isInteger(pt.x) &&
+    Number.isInteger(pt.y) &&
+    pt.x >= 0 &&
+    pt.x < width &&
+    pt.y >= 0 &&
+    pt.y < height
+  );
+}
+
 export function buildStageDungeonView(
   dungeon: DungeonView,
   floorTheme?: FloorThemeRuntimeState,
+  secretRooms?: readonly SecretRoomNode[],
 ): DungeonRenderView {
-  const cells: DungeonRenderCell[] = dungeon.cells.map((cell) => ({
-    x: cell.x,
-    y: cell.y,
-    walkable: cell.walkable,
-    fog: cell.fog,
-    marker:
+  let secretOverrides: Map<number, 'wall' | 'floor'> | null = null;
+  let claimedSecretClear: Set<number> | null = null;
+  const gridWidth = dungeon.width;
+  const gridHeight = dungeon.height;
+  if (
+    Array.isArray(secretRooms) &&
+    secretRooms.length > 0 &&
+    Number.isInteger(gridWidth) &&
+    Number.isInteger(gridHeight) &&
+    gridWidth > 0 &&
+    gridHeight > 0
+  ) {
+    for (let i = 0; i < secretRooms.length; i += 1) {
+      const sr = secretRooms[i];
+      if (sr === null || sr === undefined || typeof sr !== 'object') {
+        continue;
+      }
+      if (typeof sr.revealed !== 'boolean' || typeof sr.claimed !== 'boolean') {
+        continue;
+      }
+      if (!sr.revealed && !sr.claimed) {
+        if (isInBoundsGridPoint(sr.crackedWallPos, gridWidth, gridHeight)) {
+          if (secretOverrides === null) {
+            secretOverrides = new Map();
+          }
+          secretOverrides.set(sr.crackedWallPos.y * gridWidth + sr.crackedWallPos.x, 'wall');
+        }
+      } else if (sr.revealed && !sr.claimed) {
+        if (isInBoundsGridPoint(sr.pos, gridWidth, gridHeight)) {
+          if (secretOverrides === null) {
+            secretOverrides = new Map();
+          }
+          secretOverrides.set(sr.pos.y * gridWidth + sr.pos.x, 'floor');
+        }
+      } else if (sr.claimed) {
+        if (isInBoundsGridPoint(sr.pos, gridWidth, gridHeight)) {
+          if (claimedSecretClear === null) {
+            claimedSecretClear = new Set();
+          }
+          claimedSecretClear.add(sr.pos.y * gridWidth + sr.pos.x);
+        }
+      }
+    }
+  }
+
+  const cells: DungeonRenderCell[] = dungeon.cells.map((cell) => {
+    const baseMarker =
       cell.marker === 'encounter' ||
       cell.marker === 'boss' ||
       cell.marker === 'vault' ||
       cell.marker === 'trap'
         ? 'none'
-        : cell.marker,
-    hasLantern: cell.hasLantern,
-    ...(cell.isCorridor !== undefined ? { isCorridor: cell.isCorridor } : {}),
-  }));
+        : cell.marker;
+    let marker = baseMarker;
+    if (cell.fog === 'hidden') {
+      if (marker === 'secret') {
+        marker = 'none';
+      }
+    } else if (
+      (secretOverrides !== null || claimedSecretClear !== null) &&
+      Number.isInteger(cell.x) &&
+      Number.isInteger(cell.y) &&
+      cell.x >= 0 &&
+      cell.x < gridWidth &&
+      cell.y >= 0 &&
+      cell.y < gridHeight
+    ) {
+      const idx = cell.y * gridWidth + cell.x;
+      const expectedTerrain = secretOverrides?.get(idx);
+      if (expectedTerrain === 'wall') {
+        if (!cell.walkable && marker === 'none') {
+          marker = 'secret';
+        }
+      } else if (expectedTerrain === 'floor') {
+        if (cell.walkable && marker === 'none') {
+          marker = 'secret';
+        }
+      } else if (claimedSecretClear?.has(idx) === true && marker === 'secret') {
+        marker = 'none';
+      }
+    }
+    return {
+      x: cell.x,
+      y: cell.y,
+      walkable: cell.walkable,
+      fog: cell.fog,
+      marker,
+      hasLantern: cell.hasLantern,
+      ...(cell.isCorridor !== undefined ? { isCorridor: cell.isCorridor } : {}),
+    };
+  });
 
   const patrolLanterns = resolvePatrolLanternRenderItems(floorTheme?.patrolLanterns);
   const corrodeTide = resolveCorrodeTideRenderState(
@@ -1929,6 +2122,7 @@ export class ExploreScene extends Phaser.Scene {
   private currentVm: UiViewModel;
   private lastDungeonSource: UiViewModel['dungeon'] | null = null;
   private lastFloorThemeSource: FloorThemeRuntimeState | undefined = undefined;
+  private lastSecretRoomsSource: readonly SecretRoomNode[] | undefined = undefined;
   private stageDungeonView: DungeonRenderView;
 
   private readonly chasingTrails = new Map<string, Point[]>();
@@ -1971,6 +2165,12 @@ export class ExploreScene extends Phaser.Scene {
     durationSec: number;
   } | null = null;
   private altarBurst: {
+    x: number;
+    y: number;
+    elapsedSec: number;
+    durationSec: number;
+  } | null = null;
+  private secretRevealBurst: {
     x: number;
     y: number;
     elapsedSec: number;
@@ -2029,6 +2229,7 @@ export class ExploreScene extends Phaser.Scene {
   private readonly relicSynergyModeEnabled: boolean;
   private readonly eliteTrialModeEnabled: boolean;
   private readonly altarModeEnabled: boolean;
+  private readonly secretRoomModeEnabled: boolean;
   private readonly bootSeedBase: number;
   private metaProgress: MetaProgress | null = null;
   private preRunBestFloor: number | null = null;
@@ -2126,6 +2327,93 @@ export class ExploreScene extends Phaser.Scene {
       this.currentVm.phase === 'battle' &&
       this.currentVm.battle !== null
     );
+  }
+
+  private canInteractWithExploreStage(): boolean {
+    return (
+      !this.isPreview &&
+      !this.isBattleEntranceInputLocked() &&
+      this.battleOutroRemainingSec <= 0 &&
+      this.battleOutroView === null &&
+      !this.isAnyModalOrPendingChoiceOpen() &&
+      this.runState !== null &&
+      this.runState.phase === 'explore' &&
+      this.currentVm.phase === 'explore'
+    );
+  }
+
+  private resolveExploreAdjacentSecretWallClickDir(
+    stageX: number,
+    stageY: number,
+  ): Direction | null {
+    if (!Number.isFinite(stageX) || !Number.isFinite(stageY)) {
+      return null;
+    }
+    const state = this.runState;
+    if (state === null || state.phase !== 'explore' || state.secretRoomMode !== true) {
+      return null;
+    }
+    const floor = state.dungeon;
+    if (
+      !Array.isArray(floor.secretRooms) ||
+      floor.secretRooms.length === 0 ||
+      this.stageDungeonView.width <= 0 ||
+      this.stageDungeonView.height <= 0
+    ) {
+      return null;
+    }
+    const playerPos = floor.playerPos;
+    const isStepGliding =
+      this.playerGlideFrom !== null &&
+      this.playerGlideTo !== null &&
+      samePoint(this.playerGlideTo, playerPos);
+    const cameraPos = isStepGliding ? this.getCurrentPlayerVisualPos(playerPos) : playerPos;
+    const metrics = computeViewportMetrics(
+      this.stageDungeonView,
+      VIEWPORT.width,
+      VIEWPORT.height,
+      cameraPos,
+      SCRATCH_VIEWPORT_METRICS,
+    );
+    if (!Number.isFinite(metrics.tileSize) || metrics.tileSize <= 0) {
+      return null;
+    }
+    const tileX = Math.floor((stageX - metrics.originX) / metrics.tileSize);
+    const tileY = Math.floor((stageY - metrics.originY) / metrics.tileSize);
+    if (tileX < 0 || tileY < 0 || tileX >= floor.width || tileY >= floor.height) {
+      return null;
+    }
+    const dx = tileX - playerPos.x;
+    const dy = tileY - playerPos.y;
+    if (Math.abs(dx) + Math.abs(dy) !== 1) {
+      return null;
+    }
+    if (!isTileVisible(floor, { x: tileX, y: tileY })) {
+      return null;
+    }
+    if (floor.tiles[tileY * floor.width + tileX] !== 'wall') {
+      return null;
+    }
+    for (let i = 0; i < floor.secretRooms.length; i += 1) {
+      const sr = floor.secretRooms[i];
+      if (
+        sr === null ||
+        sr === undefined ||
+        typeof sr !== 'object' ||
+        sr.revealed !== false ||
+        sr.claimed !== false ||
+        !isInBoundsGridPoint(sr.crackedWallPos, floor.width, floor.height)
+      ) {
+        continue;
+      }
+      if (sr.crackedWallPos.x === tileX && sr.crackedWallPos.y === tileY) {
+        if (dx === 1) return 'right';
+        if (dx === -1) return 'left';
+        if (dy === 1) return 'down';
+        return 'up';
+      }
+    }
+    return null;
   }
 
   private setStageCanvasCursor(cursor: '' | 'pointer'): void {
@@ -2289,7 +2577,25 @@ export class ExploreScene extends Phaser.Scene {
   }
 
   private readonly handleStagePointerMove = (pointer: Phaser.Input.Pointer): void => {
-    if (!pointer || !this.canInteractWithBattleStage() || this.currentVm.battle === null) {
+    if (!pointer) {
+      this.clearBattleStageHover();
+      return;
+    }
+    const rawTarget = (pointer.event as { target?: unknown } | undefined)?.target;
+    const canvas = this.game?.canvas;
+    if (rawTarget !== undefined && rawTarget !== null && canvas && rawTarget !== canvas) {
+      this.clearBattleStageHover();
+      return;
+    }
+    if (!this.canInteractWithBattleStage() || this.currentVm.battle === null) {
+      if (this.canInteractWithExploreStage()) {
+        if (this.hoveredBackAllyPartyIndex !== null || this.hoveredClickableFoeSlotIndex !== null) {
+          this.clearBattleStageHover();
+        }
+        const secretDir = this.resolveExploreAdjacentSecretWallClickDir(pointer.x, pointer.y);
+        this.setStageCanvasCursor(secretDir !== null ? 'pointer' : '');
+        return;
+      }
       this.clearBattleStageHover();
       return;
     }
@@ -2335,6 +2641,14 @@ export class ExploreScene extends Phaser.Scene {
     if (this.isBattleEntranceInputLocked()) {
       this.clearBattleStageHover(false);
       this.skipBattleEntrance();
+      return;
+    }
+    if (this.canInteractWithExploreStage()) {
+      const secretWallDir = this.resolveExploreAdjacentSecretWallClickDir(pointer.x, pointer.y);
+      if (secretWallDir !== null) {
+        this.setStageCanvasCursor('');
+        this.dispatch({ type: 'move', dir: secretWallDir }, false, 0);
+      }
       return;
     }
     if (!this.canInteractWithBattleStage() || this.currentVm.battle === null) {
@@ -2411,6 +2725,12 @@ export class ExploreScene extends Phaser.Scene {
           ALTAR_BURST_REDUCED_DURATION_SEC,
         );
       }
+      if (this.secretRevealBurst !== null) {
+        this.secretRevealBurst.durationSec = Math.min(
+          this.secretRevealBurst.durationSec,
+          SECRET_REVEAL_BURST_REDUCED_DURATION_SEC,
+        );
+      }
       this.foeTrailHpByUid.clear();
       this.foeTrailToneByUid.clear();
       this.hasActiveFoeTrail = false;
@@ -2420,6 +2740,7 @@ export class ExploreScene extends Phaser.Scene {
       this.trapBurst = null;
       this.tideSurgeBurst = null;
       this.altarBurst = null;
+      this.secretRevealBurst = null;
       if (
         this.battleEntrance.isActive() &&
         this.battleEntrance.getSnapshot().mode !== 'reduced'
@@ -2476,6 +2797,7 @@ export class ExploreScene extends Phaser.Scene {
       this.relicSynergyModeEnabled = false;
       this.eliteTrialModeEnabled = false;
       this.altarModeEnabled = false;
+      this.secretRoomModeEnabled = false;
       this.bootSeedBase = DEFAULT_SEED;
       this.runState = null;
       this.vmSource = createPreviewViewModelSource(this.previewScenario);
@@ -2489,6 +2811,7 @@ export class ExploreScene extends Phaser.Scene {
       this.relicSynergyModeEnabled = this.browserRunModes.relicSynergyMode;
       this.eliteTrialModeEnabled = this.browserRunModes.eliteTrialMode;
       this.altarModeEnabled = parseAltarModeQuery(search);
+      this.secretRoomModeEnabled = parseSecretRoomModeQuery(search);
       const bootQuery = parseBootQuery(search);
       const isIsolatedBoot =
         !bootQuery.forceResume && (bootQuery.explicitSeed !== null || bootQuery.freshMeta);
@@ -2585,6 +2908,7 @@ export class ExploreScene extends Phaser.Scene {
             rollStarterAffixes: true,
             ...initialModePatch,
             ...(this.altarModeEnabled ? { altarMode: true } : {}),
+            ...(this.secretRoomModeEnabled ? { secretRoomMode: true } : {}),
           });
           this.preRunUnboundStarterIds = hubLoadout.starterParty
             .map((spec) => spec.speciesId)
@@ -2601,6 +2925,7 @@ export class ExploreScene extends Phaser.Scene {
             rollStarterAffixes: true,
             ...initialModePatch,
             ...(this.altarModeEnabled ? { altarMode: true } : {}),
+            ...(this.secretRoomModeEnabled ? { secretRoomMode: true } : {}),
             ...(bootPlan.initialCodex !== undefined ? { codex: bootPlan.initialCodex } : {}),
             ...(bootPlan.initialUnlockedRelicIds !== undefined
               ? { unlockedRelicIds: bootPlan.initialUnlockedRelicIds }
@@ -2678,7 +3003,14 @@ export class ExploreScene extends Phaser.Scene {
     const initialFloorTheme =
       this.runState?.floorThemeMode === false ? undefined : this.runState?.floorTheme;
     this.lastFloorThemeSource = initialFloorTheme;
-    this.stageDungeonView = buildStageDungeonView(this.currentVm.dungeon, initialFloorTheme);
+    const initialSecretRooms =
+      this.runState?.secretRoomMode === true ? this.runState.dungeon?.secretRooms : undefined;
+    this.lastSecretRoomsSource = initialSecretRooms;
+    this.stageDungeonView = buildStageDungeonView(
+      this.currentVm.dungeon,
+      initialFloorTheme,
+      initialSecretRooms,
+    );
   }
 
   public create(): void {
@@ -3770,6 +4102,19 @@ export class ExploreScene extends Phaser.Scene {
       }
     }
 
+    if (this.secretRevealBurst !== null) {
+      if (this.reducedMotion) {
+        this.secretRevealBurst = null;
+        this.stageDirty = true;
+      } else {
+        this.secretRevealBurst.elapsedSec += dtSec;
+        if (this.secretRevealBurst.elapsedSec >= this.secretRevealBurst.durationSec) {
+          this.secretRevealBurst = null;
+          this.stageDirty = true;
+        }
+      }
+    }
+
     if (this.encounterGlides.size > 0) {
       for (const [encId, glide] of this.encounterGlides.entries()) {
         glide.elapsedSec += dtSec;
@@ -3981,6 +4326,7 @@ export class ExploreScene extends Phaser.Scene {
       this.playerWallBump !== null ||
       (!calmExploreBursts && this.shrineBurst !== null) ||
       (!calmExploreBursts && this.altarBurst !== null) ||
+      (!calmExploreBursts && this.secretRevealBurst !== null) ||
       (!calmExploreBursts && this.trapBurst !== null) ||
       (!calmExploreBursts && this.tideSurgeBurst !== null) ||
       this.encounterGlides.size > 0;
@@ -4156,14 +4502,27 @@ export class ExploreScene extends Phaser.Scene {
     }
 
     const onboarding = this.resolveOnboardingHint(snapshot);
+    const secretRoomWhisper =
+      this.runState !== null &&
+      this.runState.secretRoomMode === true &&
+      this.runState.phase === 'explore' &&
+      !this.hasPendingRewardOffer() &&
+      this.runState.pendingSanctuaryId == null &&
+      this.runState.pendingVaultId == null &&
+      !this.hasPendingAltarOffer() &&
+      !this.hasPendingEliteTrialOffer()
+        ? formatSecretRoomWhisper(this.runState.lastEvents, this.runState.tick)
+        : null;
     const latestEventLine =
       this.exploreLeadSwapWhisper !== null
         ? this.exploreLeadSwapWhisper
-        : this.pactReplacedMemberName !== null &&
-            typeof snapshot.latestEventLine === 'string' &&
-            snapshot.latestEventLine.includes('结契成功')
-          ? `${snapshot.latestEventLine}（已替换「${this.pactReplacedMemberName}」）`
-          : snapshot.latestEventLine;
+        : secretRoomWhisper !== null
+          ? secretRoomWhisper
+          : this.pactReplacedMemberName !== null &&
+              typeof snapshot.latestEventLine === 'string' &&
+              snapshot.latestEventLine.includes('结契成功')
+            ? `${snapshot.latestEventLine}（已替换「${this.pactReplacedMemberName}」）`
+            : snapshot.latestEventLine;
 
     let settlement = snapshot.settlement;
     if (settlement !== null && this.lastRunPrevCodexCount !== null) {
@@ -4551,13 +4910,21 @@ export class ExploreScene extends Phaser.Scene {
     this.currentVm = this.readSnapshot();
     const nextFloorTheme =
       this.runState?.floorThemeMode === false ? undefined : this.runState?.floorTheme;
+    const nextSecretRooms =
+      this.runState?.secretRoomMode === true ? this.runState.dungeon?.secretRooms : undefined;
     if (
       this.currentVm.dungeon !== this.lastDungeonSource ||
-      nextFloorTheme !== this.lastFloorThemeSource
+      nextFloorTheme !== this.lastFloorThemeSource ||
+      nextSecretRooms !== this.lastSecretRoomsSource
     ) {
       this.lastDungeonSource = this.currentVm.dungeon;
       this.lastFloorThemeSource = nextFloorTheme;
-      this.stageDungeonView = buildStageDungeonView(this.currentVm.dungeon, nextFloorTheme);
+      this.lastSecretRoomsSource = nextSecretRooms;
+      this.stageDungeonView = buildStageDungeonView(
+        this.currentVm.dungeon,
+        nextFloorTheme,
+        nextSecretRooms,
+      );
     }
     this.syncHudPresentation();
     const nextShrineOffer = this.currentVm.shrineOffer ?? null;
@@ -4768,8 +5135,8 @@ export class ExploreScene extends Phaser.Scene {
         !this.isPreview &&
         !modalSuppressed &&
         this.runState?.relicSynergyMode === true &&
-        synergies !== undefined &&
-        synergies.some((entry) => entry.tier === 1 || entry.tier === 2);
+        Array.isArray(synergies) &&
+        synergies.some((entry) => entry != null && (entry.tier === 1 || entry.tier === 2));
       this.synergyHudCompatEl.setAttribute(
         'data-relic-synergy-hud',
         hasActiveSynergy ? 'active' : 'empty',
@@ -5061,6 +5428,9 @@ export class ExploreScene extends Phaser.Scene {
       rollStarterAffixes: true,
       ...restartModePatch,
       ...(this.altarModeEnabled || prevState?.altarMode === true ? { altarMode: true } : {}),
+      ...(this.secretRoomModeEnabled || prevState?.secretRoomMode === true
+        ? { secretRoomMode: true }
+        : {}),
     });
     const loadout =
       meta === null && prevState !== null ? { ...baseLoadout, codex: prevState.codex } : baseLoadout;
@@ -5103,6 +5473,7 @@ export class ExploreScene extends Phaser.Scene {
     this.trapBurst = null;
     this.tideSurgeBurst = null;
     this.altarBurst = null;
+    this.secretRevealBurst = null;
     this.encounterGlides.clear();
     this.relicToast = null;
     this.relicToastRemainingSec = 0;
@@ -6217,6 +6588,8 @@ export class ExploreScene extends Phaser.Scene {
               ev.type === 'altar_resolved' ||
               ev.type === 'elite_trial_entered' ||
               ev.type === 'elite_trial_resolved' ||
+              (nextState.secretRoomMode === true &&
+                (ev.type === 'secret_room_revealed' || ev.type === 'secret_room_claimed')) ||
               ev.type === 'battle_reward_offered' ||
               ev.type === 'battle_reward_claimed' ||
               ev.type === 'battle_reward_skipped' ||
@@ -6400,6 +6773,7 @@ export class ExploreScene extends Phaser.Scene {
       this.railSpriteCache.clear();
       this.tideSurgeBurst = null;
       this.altarBurst = null;
+      this.secretRevealBurst = null;
       if (input.type === 'restart') {
         this.baseCampOpen = false;
         this.openBaseCampOnCreate = false;
@@ -6468,6 +6842,7 @@ export class ExploreScene extends Phaser.Scene {
         this.trapBurst = null;
         this.tideSurgeBurst = null;
         this.altarBurst = null;
+        this.secretRevealBurst = null;
       }
       this.playerGlideFrom = null;
       this.playerGlideTo = null;
@@ -6524,6 +6899,7 @@ export class ExploreScene extends Phaser.Scene {
         (ev) =>
           ev.type === 'shrine_claimed' ||
           ev.type === 'vault_resolved' ||
+          (nextState.secretRoomMode === true && ev.type === 'secret_room_claimed') ||
           (ev.type === 'altar_resolved' && ev.effect === 'charge_and_relic') ||
           (ev.type === 'elite_trial_resolved' &&
             ev.choice === 'accept' &&
@@ -6554,11 +6930,23 @@ export class ExploreScene extends Phaser.Scene {
           typeof ev.relicId === 'string' &&
           ev.relicId.length > 0,
       );
+      const secretRoomRelicEv =
+        nextState.secretRoomMode === true
+          ? nextState.lastEvents.find(
+              (ev) =>
+                ev.type === 'secret_room_claimed' &&
+                typeof ev.relicId === 'string' &&
+                ev.relicId.length > 0,
+            )
+          : undefined;
       const gainedId =
         (bossDefeatEv?.type === 'boss_defeated' ? bossDefeatEv.relicId : undefined) ??
         (altarRelicEv?.type === 'altar_resolved' ? altarRelicEv.relicId : undefined) ??
         (eliteTrialRelicEv?.type === 'elite_trial_resolved'
           ? eliteTrialRelicEv.relicId
+          : undefined) ??
+        (secretRoomRelicEv?.type === 'secret_room_claimed'
+          ? secretRoomRelicEv.relicId
           : undefined) ??
         nextState.relics[nextState.relics.length - 1]?.id;
       if (gainedId !== undefined) {
@@ -6623,6 +7011,43 @@ export class ExploreScene extends Phaser.Scene {
               ? SHRINE_BURST_REDUCED_DURATION_SEC
               : SHRINE_BURST_DURATION_SEC,
           };
+        }
+      } else if (ev.type === 'secret_room_revealed') {
+        if (nextState.secretRoomMode === true) {
+          this.battleBackdropKey = '';
+          this.settlementBackdropKey = '';
+          if (
+            !this.reducedMotion &&
+            nextState.phase === 'explore' &&
+            Number.isFinite(ev.crackedWallPos?.x) &&
+            Number.isFinite(ev.crackedWallPos?.y)
+          ) {
+            this.secretRevealBurst = {
+              x: ev.crackedWallPos.x,
+              y: ev.crackedWallPos.y,
+              elapsedSec: 0,
+              durationSec: this.reducedStimulus
+                ? SECRET_REVEAL_BURST_REDUCED_DURATION_SEC
+                : SECRET_REVEAL_BURST_DURATION_SEC,
+            };
+          }
+        }
+      } else if (ev.type === 'secret_room_claimed') {
+        if (nextState.secretRoomMode === true) {
+          this.battleBackdropKey = '';
+          this.settlementBackdropKey = '';
+          if (!this.reducedMotion && nextState.phase === 'explore') {
+            const bx = Number.isFinite(ev.pos?.x) ? ev.pos.x : nextState.dungeon.playerPos.x;
+            const by = Number.isFinite(ev.pos?.y) ? ev.pos.y : nextState.dungeon.playerPos.y;
+            this.shrineBurst = {
+              x: bx,
+              y: by,
+              elapsedSec: 0,
+              durationSec: this.reducedStimulus
+                ? SHRINE_BURST_REDUCED_DURATION_SEC
+                : SHRINE_BURST_DURATION_SEC,
+            };
+          }
         }
       } else if (ev.type === 'encounter_moved') {
         if (nextState.phase === 'explore') {
@@ -7812,6 +8237,25 @@ export class ExploreScene extends Phaser.Scene {
               }
             }
             break;
+          case 'secret_room_revealed':
+            if (state.secretRoomMode === true && !this.audio.isMuted()) {
+              this.audio.playCue('shield-break', { element: 'earth' });
+            }
+            break;
+          case 'secret_room_claimed':
+            if (state.secretRoomMode === true && !this.audio.isMuted()) {
+              if (typeof ev.relicId === 'string' && ev.relicId.trim().length > 0) {
+                this.audio.playCue('unlock-chime');
+              } else if (
+                ev.kind === 'shrine_alcove' ||
+                (typeof ev.healAmount === 'number' && ev.healAmount > 0)
+              ) {
+                this.audio.playCue('heal');
+              } else {
+                this.audio.playCue('unlock-chime');
+              }
+            }
+            break;
           case 'trap_triggered': {
             if (ev.kind === 'spike_plate') {
               this.audio.playCue('hit-light', { element: 'metal' });
@@ -8244,6 +8688,25 @@ export class ExploreScene extends Phaser.Scene {
           }
         }
       }
+      if (
+        !hasPlayerOnFloorLandmark &&
+        this.runState.secretRoomMode === true &&
+        Array.isArray(d.secretRooms)
+      ) {
+        for (let i = 0; i < d.secretRooms.length; i += 1) {
+          const sr = d.secretRooms[i];
+          if (
+            sr != null &&
+            sr.revealed === true &&
+            sr.claimed !== true &&
+            sr.pos != null &&
+            samePoint(sr.pos, playerPos)
+          ) {
+            hasPlayerOnFloorLandmark = true;
+            break;
+          }
+        }
+      }
       if (!hasPlayerOnFloorLandmark && Array.isArray(d.encounters)) {
         for (let i = 0; i < d.encounters.length; i += 1) {
           const enc = d.encounters[i];
@@ -8258,6 +8721,26 @@ export class ExploreScene extends Phaser.Scene {
     const deferPlayerTokenToPassC =
       hasAdjacentEncounter || isStepGliding || hasWallBump || hasPlayerOnFloorLandmark;
 
+    const hasSecretRevealShake =
+      entranceOpts === undefined &&
+      !this.reducedMotion &&
+      !this.reducedStimulus &&
+      this.secretRevealBurst !== null &&
+      this.secretRevealBurst.elapsedSec < SECRET_REVEAL_SHAKE_DURATION_SEC;
+    if (hasSecretRevealShake && this.secretRevealBurst !== null) {
+      const shakeP = clamp(
+        this.secretRevealBurst.elapsedSec / SECRET_REVEAL_SHAKE_DURATION_SEC,
+        0,
+        1,
+      );
+      const shakeAmp = (1 - shakeP) * (1 - shakeP) * 2.5;
+      const shakeX = Math.sin(shakeP * Math.PI * 6) * shakeAmp;
+      const shakeY = Math.cos(shakeP * Math.PI * 4) * shakeAmp * 0.6;
+      ctx.save();
+      ctx.translate(shakeX, shakeY);
+    }
+
+    try {
     SCRATCH_DUNGEON_VIEWPORT_OPTS.skipPlayerToken = deferPlayerTokenToPassC;
     SCRATCH_DUNGEON_VIEWPORT_OPTS.cameraX = cameraPos.x;
     SCRATCH_DUNGEON_VIEWPORT_OPTS.cameraY = cameraPos.y;
@@ -8679,7 +9162,70 @@ export class ExploreScene extends Phaser.Scene {
       }
     }
 
-    // Pass D: Contextual stairs, sanctuary, vault, or unused blood-pact altar prompt pill
+    // Pass C6: Stone-fracture jade seal burst when a breakable secret wall opens (suppressed in reducedMotion; calm ring in reducedStimulus)
+    if (!this.reducedMotion && this.secretRevealBurst !== null) {
+      const rx = originX + (this.secretRevealBurst.x + 0.5) * tileSize;
+      const ry = originY + (this.secretRevealBurst.y + 0.5) * tileSize;
+      if (Number.isFinite(rx) && Number.isFinite(ry)) {
+        const p = clamp(
+          this.secretRevealBurst.elapsedSec / Math.max(0.01, this.secretRevealBurst.durationSec),
+          0,
+          1,
+        );
+        ctx.save();
+        try {
+          ctx.setLineDash(DASH_EMPTY);
+          if (this.reducedStimulus) {
+            const calmAlpha = 0.6 * (1 - p * 0.55);
+            ctx.strokeStyle = withAlpha(PALETTE.jadeBright, calmAlpha);
+            ctx.lineWidth = 1.8;
+            ctx.beginPath();
+            ctx.arc(rx, ry, tileSize * 0.42, 0, Math.PI * 2);
+            ctx.stroke();
+          } else {
+            const easeOut = 1 - (1 - p) * (1 - p);
+            const alpha = (1 - p) * 0.88;
+            if (alpha > 0.02) {
+              const outerR = tileSize * (0.24 + easeOut * 0.72);
+              ctx.strokeStyle = withAlpha(PALETTE.inkDeep, Math.min(0.9, alpha * 1.05));
+              ctx.lineWidth = 3.8;
+              ctx.beginPath();
+              ctx.arc(rx, ry, outerR, 0, Math.PI * 2);
+              ctx.stroke();
+
+              ctx.strokeStyle = withAlpha(PALETTE.jadeBright, alpha);
+              ctx.lineWidth = 2.0;
+              ctx.beginPath();
+              ctx.arc(rx, ry, outerR, 0, Math.PI * 2);
+              ctx.stroke();
+
+              // Four subtle radial stone-dust fracture sparks
+              const rIn = tileSize * (0.14 + easeOut * 0.18);
+              const rOut = tileSize * (0.34 + easeOut * 0.42);
+              const diag = 0.70710678;
+              ctx.lineCap = 'round';
+              ctx.strokeStyle = withAlpha(PALETTE.amberBright, alpha * 0.78);
+              ctx.lineWidth = 1.5;
+              ctx.beginPath();
+              ctx.moveTo(rx - rIn * diag, ry - rIn * diag);
+              ctx.lineTo(rx - rOut * diag, ry - rOut * diag);
+              ctx.moveTo(rx + rIn * diag, ry - rIn * diag);
+              ctx.lineTo(rx + rOut * diag, ry - rOut * diag);
+              ctx.moveTo(rx - rIn * diag, ry + rIn * diag);
+              ctx.lineTo(rx - rOut * diag, ry + rOut * diag);
+              ctx.moveTo(rx + rIn * diag, ry + rIn * diag);
+              ctx.lineTo(rx + rOut * diag, ry + rOut * diag);
+              ctx.stroke();
+            }
+          }
+        } finally {
+          ctx.setLineDash(DASH_EMPTY);
+          ctx.restore();
+        }
+      }
+    }
+
+    // Pass D: Contextual stairs, sanctuary, vault, unused blood-pact altar, or adjacent cracked-wall prompt pill
     let hasBottomPromptPill = false;
     if (this.isPlayerOnStairs(vm)) {
       const unlocked =
@@ -8699,6 +9245,9 @@ export class ExploreScene extends Phaser.Scene {
       hasBottomPromptPill = true;
     } else if (this.isPlayerOnUnresolvedEliteTrial(vm)) {
       this.drawEliteTrialPromptPill(ctx, width);
+      hasBottomPromptPill = true;
+    } else if (this.isPlayerAdjacentToUnrevealedSecretWall(vm)) {
+      this.drawSecretWallPromptPill(ctx, width);
       hasBottomPromptPill = true;
     }
 
@@ -8731,6 +9280,11 @@ export class ExploreScene extends Phaser.Scene {
       (this.vfx.getActiveEffectCount() > 0 || this.vfx.getActiveParticleCount() > 0)
     ) {
       this.vfx.draw(ctx, width, height, 'all');
+    }
+    } finally {
+      if (hasSecretRevealShake) {
+        ctx.restore();
+      }
     }
   }
 
@@ -9509,6 +10063,69 @@ export class ExploreScene extends Phaser.Scene {
     }
   }
 
+  private isPlayerAdjacentToUnrevealedSecretWall(vm: UiViewModel): boolean {
+    if (
+      vm.phase !== 'explore' ||
+      this.runState === null ||
+      this.runState.secretRoomMode !== true ||
+      this.isAnyModalOrPendingChoiceOpen()
+    ) {
+      return false;
+    }
+    const floor = this.runState.dungeon;
+    if (!Array.isArray(floor.secretRooms) || floor.secretRooms.length === 0) {
+      return false;
+    }
+    const pos = floor.playerPos;
+    for (let i = 0; i < floor.secretRooms.length; i += 1) {
+      const sr = floor.secretRooms[i];
+      if (
+        sr == null ||
+        typeof sr !== 'object' ||
+        sr.revealed !== false ||
+        sr.claimed !== false ||
+        !isInBoundsGridPoint(sr.crackedWallPos, floor.width, floor.height)
+      ) {
+        continue;
+      }
+      if (
+        manhattan(pos, sr.crackedWallPos) === 1 &&
+        isTileVisible(floor, sr.crackedWallPos) &&
+        floor.tiles[sr.crackedWallPos.y * floor.width + sr.crackedWallPos.x] === 'wall'
+      ) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private drawSecretWallPromptPill(ctx: CanvasRenderingContext2D, width: number): void {
+    const label = '◈ 石壁裂隙 · 撞击裂墙或按 [E] 破开暗室';
+    const accent = PALETTE.jadeBright;
+
+    ctx.save();
+    try {
+      ctx.font = FONT_MONO_13;
+      const pillW = this.measureFontCeilWidth(ctx, FONT_MONO_13, label) + 30;
+      const pillH = 30;
+      const pillX = Math.round((width - pillW) * 0.5);
+      const pillY = 486 - Math.round(pillH * 0.5);
+
+      traceRoundedRect(ctx, pillX, pillY, pillW, pillH, 4);
+      ctx.fillStyle = 'rgba(11, 15, 26, 0.94)';
+      ctx.fill();
+      ctx.strokeStyle = accent;
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      drawHaloText(ctx, label, width * 0.5, pillY + pillH * 0.5 + 0.5, accent, 3);
+    } finally {
+      ctx.restore();
+    }
+  }
+
   private drawTrapLandmark(
     ctx: CanvasRenderingContext2D,
     dungeon: DungeonFloor,
@@ -10265,7 +10882,21 @@ export class ExploreScene extends Phaser.Scene {
   private getBackdropDungeonKey(width: number, height: number): string {
     const d = this.currentVm.dungeon;
     const seed = this.runState?.seed ?? '';
-    return `${seed}|${d.floor}|${d.playerX}|${d.playerY}|${d.exploredPct ?? ''}|${d.width}x${d.height}|${width}x${height}`;
+    const secretRooms =
+      this.runState?.secretRoomMode === true ? this.runState.dungeon?.secretRooms : undefined;
+    let secretSig = '';
+    if (Array.isArray(secretRooms) && secretRooms.length > 0) {
+      let bits = 0;
+      for (let i = 0; i < secretRooms.length; i += 1) {
+        const sr = secretRooms[i];
+        if (sr !== null && sr !== undefined && typeof sr === 'object') {
+          const code = sr.claimed === true ? 2 : sr.revealed === true ? 1 : 0;
+          bits = (bits * 3 + code) | 0;
+        }
+      }
+      secretSig = `|sr:${secretRooms.length}:${bits}`;
+    }
+    return `${seed}|${d.floor}|${d.playerX}|${d.playerY}|${d.exploredPct ?? ''}|${d.width}x${d.height}|${width}x${height}${secretSig}`;
   }
 
   private drawCachedBattleBackdrop(
@@ -12718,6 +13349,8 @@ export class ExploreScene extends Phaser.Scene {
     this.trapBurst = null;
     this.tideSurgeBurst = null;
     this.altarBurst = null;
+    this.secretRevealBurst = null;
+    this.lastSecretRoomsSource = undefined;
     this.hasManualTargetSelection = false;
     this.clearBattleStageHover(false);
     this.backAllyHitTargetsScratch.length = 0;
