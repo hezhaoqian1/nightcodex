@@ -1,32 +1,23 @@
 /**
- * Round 10 Regression Guards — Strict Audit R8 Findings #1, #2, #3 (`HEAD = 2333682`):
- * - Finding #1 [P0]: `captureTaggedScreenshot()` / `resumePerfRecording(page)` MUST drain the 2-rAF
- *   post-pause cooldown window inside the browser (`awaitPromise: true`) BEFORE returning, so the very
- *   next gameplay frame, cold-VFX LongTask, or immediate `beginBattleEntry()` (e.g. Battle #1 Turn 1
- *   after `verifyCanvasPaused` or Elite Trial after `maybeShot('elite-trial')`) is NEVER swallowed.
- * - Finding #2 [P1]: Full `secretRoomMode` (`--secret-room` / `?secretRoom=1`) support across
- *   `probe.ts`, `strategy.ts`, `playthrough.ts`, `run.ts`, and `campaign.ts`, including anti-spoiler
- *   `.nc-floor-chip--secret-room` parity, explore reveal+claim routing, and `findFloor1WalkCorridor`
- *   cracked-wall overshoot hazard exclusion.
- * - Finding #3 [P1]: Real-mounted `mountHud` + `projectRunStateToViewModel` + `PASSIVE_PROBE_SCRIPT`
- *   coverage for `secretRoomMode` (all 5 anti-spoiler states + negative controls) and real
- *   `captureTaggedScreenshot` / `resumePerfRecording` lifecycle tests.
+ * Round 10 + Audit R9 Regression Guards (`HEAD` merged with `github/main @ cdac3cb` default 11-mode):
+ * - Finding #1 [P0] + QA-R9-05/06/07/08: `captureTaggedScreenshot()` / `resumePerfRecording(page)`
+ *   drains 2-rAF cooldown with `awaitPromise: true`; `settleBeforeMs` runs BEFORE `pausePerfRecording`;
+ *   `waitResumeSettled` timeout & `resetPerfBuffers` both reset `prevRafTs = null` (zero fake stall leak);
+ *   zero real `setTimeout` timer flakes (`vi.useFakeTimers`).
+ * - Finding #2 [P1] + QA-R9-01/02/03/04: 11-mode default (`altarMode` + `secretRoomMode`) CLI/query/summary
+ *   round-trip through live `resolveBrowserRunModeFlags`, anti-spoiler `.nc-floor-chip--secret-room` real-DOM
+ *   parity, `6b2` interior bounds `1..w-2` + 4F `corrode_tide` warning guard, `findFloor1WalkCorridor`
+ *   cracked-wall hazard exclusion, and 11-mode `shouldAcceptBloodPactAltar` safety thresholds.
+ * - Bonus QA-R9-10 [P0]: Multi-phase boss Phase-1 pact lock (`cdac3cb` `isBossPhaseLockedForPact`)
+ *   real-DOM `mountHud` + `verifyDomMatchesShadow` + `decideBattleAction` parity.
  */
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
-
-vi.mock('phaser', () => ({
-  default: {
-    Scene: class {
-      constructor(_cfg?: unknown) {}
-    },
-    Scenes: { Events: { SHUTDOWN: 'shutdown', DESTROY: 'destroy' } },
-  },
-}));
-
 import { CONTENT_PACK } from '../../src/data/content-pack';
-import { DEFAULT_BROWSER_RUN_MODE_FLAGS } from '../../src/save/browserModes';
-import { parseSecretRoomModeQuery } from '../../src/scenes/ExploreScene';
+import {
+  DEFAULT_BROWSER_RUN_MODE_FLAGS,
+  resolveBrowserRunModeFlags,
+} from '../../src/save/browserModes';
 import {
   step,
   type Direction,
@@ -52,10 +43,13 @@ import {
 } from '../../tools/playtest/probe';
 import { parseCliArgs, resolveModeSummary } from '../../tools/playtest/run';
 import {
+  BattleUiMirror,
   createShadowRun,
+  decideBattleAction,
   decideExploreAction,
   findFloor1WalkCorridor,
   serializeBrowserRunModeQuery,
+  shouldAcceptBloodPactAltar,
   verifyDomMatchesShadow,
 } from '../../tools/playtest/strategy';
 
@@ -262,7 +256,6 @@ class MiniElement {
   public matchesSimple(part: string): boolean {
     let rest = part.trim();
     if (rest.length === 0) return false;
-    // Support :not(...) negation pseudo-class
     const notRe = /:not\(([^)]+)\)/g;
     let notMatch: RegExpExecArray | null;
     while ((notMatch = notRe.exec(rest)) !== null) {
@@ -445,7 +438,7 @@ function installMountedUiEnv(): MountedUiEnv {
 }
 
 // =============================================================================
-// Controlled Probe + Mock CdpPage Harness for Finding #1 (Pause Cooldown Drain)
+// Controlled Probe + Mock CdpPage Harness for Probe/Pause/Reset Tests
 // =============================================================================
 
 interface ProbeRuntimeHarness {
@@ -458,6 +451,7 @@ interface ProbeRuntimeHarness {
   readonly advanceNow: (ms: number) => void;
   readonly getProbe: () => {
     readonly markGameplayReady: () => number;
+    readonly resetPerfBuffers: () => boolean;
     readonly beginBattleEntry: (
       expectedTotalMs: number,
       exactHudThresholdMs: number,
@@ -480,8 +474,10 @@ interface ProbeRuntimeHarness {
 
 function createProbeRuntimeHarness(options?: {
   readonly autoTickRafOnScreenshot?: boolean;
+  readonly screenshotDurationMs?: number;
   readonly autoTickRafIntervalMs?: number;
   readonly stallRaf?: boolean;
+  readonly onScreenshotCapture?: () => void;
 }): ProbeRuntimeHarness {
   let nowMs = 1000;
   let rafQueue: Array<(ts: number) => void> = [];
@@ -563,6 +559,7 @@ function createProbeRuntimeHarness(options?: {
   };
 
   const autoTickIntervalMs = options?.autoTickRafIntervalMs ?? 16.67;
+  const screenshotDurationMs = options?.screenshotDurationMs ?? 120;
 
   const mockPage = {
     async evaluate<T>(expression: string, awaitPromise = false): Promise<T> {
@@ -575,7 +572,6 @@ function createProbeRuntimeHarness(options?: {
       );
       const raw = fn(fakeWin, fakeDoc, fakePerformance, fakeRaf);
       if (awaitPromise && raw && typeof (raw as Promise<T>).then === 'function') {
-        // Drive rAF ticks while awaiting the in-browser promise unless stallRaf is enabled.
         if (options?.stallRaf !== true) {
           let settled = false;
           let resolvedValue: T | undefined;
@@ -603,19 +599,17 @@ function createProbeRuntimeHarness(options?: {
         }
         return await (raw as Promise<T>);
       }
-      // Mirror real CDP Runtime.evaluate(awaitPromise = false): do NOT await returned Promise!
       return raw as T;
     },
     async captureScreenshot(_outPath: string): Promise<void> {
-      // Simulate real Chrome screenshot capture taking ~90ms while paused
-      nowMs += 90;
-      if (options?.autoTickRafOnScreenshot !== false) {
+      options?.onScreenshotCapture?.();
+      nowMs += screenshotDurationMs;
+      if (options?.autoTickRafOnScreenshot === true) {
         tickRaf(16.67);
       }
     },
   } as unknown as CdpPage;
 
-  // Prime rAF baseline and mark gameplay ready
   tickRaf(16.67);
   const probe = fakeWin.__ncPlaytestProbe as ProbeRuntimeHarness['getProbe'] extends () => infer R
     ? R
@@ -648,34 +642,43 @@ function createProbeRuntimeHarness(options?: {
 // Tests
 // =============================================================================
 
-describe('Round 10 Regression Guards — Strict Audit R8 Findings #1, #2, #3 (2333682)', () => {
+describe('Round 10 + Audit R9 Regression Guards (11-Mode Default, Probe Integrity, Secret Room & Phase-1 Boss Lock)', () => {
   let mountedEnv: MountedUiEnv | null = null;
 
   afterEach(() => {
     mountedEnv?.restore();
     mountedEnv = null;
+    vi.useRealTimers();
   });
 
-  it('Finding #1 [P0]: captureTaggedScreenshot() & resumePerfRecording(page) drain 2-rAF cooldown BEFORE returning so immediate Turn-1 / Elite-Trial battle entry frames & LongTasks are NEVER swallowed', async () => {
-    const h = createProbeRuntimeHarness();
+  it('Finding #1 [P0] + QA-R9-05: captureTaggedScreenshot() with zero rAFs during 120ms PNG readback excludes the 120ms pause delta yet drains cooldown BEFORE returning so immediate Turn-1 / Elite-Trial spikes are recorded', async () => {
+    // autoTickRafOnScreenshot: false ensures the 120ms PNG capture spans directly into rAF #1 of resume!
+    const h = createProbeRuntimeHarness({
+      autoTickRafOnScreenshot: false,
+      screenshotDurationMs: 120,
+    });
     const probe = h.getProbe();
 
-    // Execute REAL captureTaggedScreenshot (exact production path before Elite Trial accept or Turn 1)
     const pauseStart = h.getNow();
-    const outPath = await captureTaggedScreenshot(h.page, 'D:/learn-data/.tmp/fake-shots', 'seed42', 'elite-trial');
+    const outPath = await captureTaggedScreenshot(
+      h.page,
+      'D:/learn-data/.tmp/fake-shots',
+      'seed42',
+      'elite-trial',
+    );
     expect(outPath).toContain('seed42-elite-trial.png');
     // Negative control: a LongTask that occurred *during* the paused screenshot capture MUST be filtered out
     h.emitLongTask(pauseStart + 10, 65);
 
-    // Immediately upon return (0 extra rAFs!), pause window MUST already be completely drained & closed
-    expect(typeof probe.getPerfPauseState).toBe('function');
     const pauseState = probe.getPerfPauseState!();
     expect(pauseState.pauseDepth).toBe(0);
     expect(pauseState.skipGameplayRafRemaining).toBe(0);
     expect(pauseState.pauseActive).toBe(false);
     expect(pauseState.pauseWindowCount).toBe(1);
+    // 120ms screenshot readback delta MUST NOT leak into gameplayFrameDeltas
+    expect(probe.getTelemetry().framePacing.over50ms).toBe(0);
 
-    // Immediately launch battle entry + keypress + emit 75ms frame spike & 70ms cold-VFX LongTask on rAF #1!
+    // Immediately launch battle entry + keypress + emit 75ms frame spike & 70ms cold-VFX LongTask on next rAF!
     probe.beginBattleEntry(1020, 820, { floor: 2, isBoss: false, speciesId: 'echo_warden' });
     h.fireKeydown();
     h.setBattleHudVisible(true);
@@ -686,9 +689,9 @@ describe('Round 10 Regression Guards — Strict Audit R8 Findings #1, #2, #3 (23
     const entry = probe.endBattleEntry();
 
     const telemetry = probe.getTelemetry();
-    // NONE of these may be silently dropped by an undrained post-pause cooldown window!
     expect(telemetry.framePacing.over50ms).toBe(1);
     expect(telemetry.framePacing.maxFrameMs).toBeGreaterThanOrEqual(75);
+    expect(telemetry.framePacing.maxFrameMs).toBeLessThan(100);
     expect(telemetry.longTasks.gameplayCount).toBe(1);
     expect(telemetry.longTasks.gameplayMaxMs).toBe(70);
     expect(entry).not.toBeNull();
@@ -697,15 +700,15 @@ describe('Round 10 Regression Guards — Strict Audit R8 Findings #1, #2, #3 (23
     expect(entry!.maxFrameMs).toBeGreaterThanOrEqual(75);
     expect(entry!.longTasksCount).toBe(1);
     expect(entry!.longTasksMaxMs).toBe(70);
-    // Entrance duration must reflect full ~91.67ms elapsed, NEVER shortened by a dangling pause window
     expect(entry!.entranceDurationMs).toBeGreaterThanOrEqual(90);
   });
 
-  it('Finding #1 [P0] edge cases: nested pausePerfRecording resolves immediately until outermost resume, and stalled rAF closes pause window cleanly on timeout', async () => {
+  it('QA-R9-05 + QA-R9-06 [P0]: nested pause, fake-timer stalled-rAF timeout failsafe resets prevRafTs so the next rAF NEVER injects a fake 600ms+ gameplay stall', async () => {
+    vi.useFakeTimers();
     const h = createProbeRuntimeHarness();
     const probe = h.getProbe();
 
-    // Nested pause: depth 0 -> 1 -> 2 -> 1 (must NOT drain yet) -> 0 (MUST drain 2 rAFs)
+    // Nested pause: depth 0 -> 1 -> 2 -> 1 (stays paused) -> 0 (drains 2 rAFs)
     await pausePerfRecording(h.page);
     await pausePerfRecording(h.page);
     expect(probe.getPerfPauseState!().pauseDepth).toBe(2);
@@ -719,18 +722,85 @@ describe('Round 10 Regression Guards — Strict Audit R8 Findings #1, #2, #3 (23
     expect(probe.getPerfPauseState!().skipGameplayRafRemaining).toBe(0);
     expect(probe.getPerfPauseState!().pauseActive).toBe(false);
 
-    // Stalled rAF failsafe: even if rAF stops firing, resumePerfRecording times out cleanly and closes pause
+    // QA-R9-06 [P0] repro: rAF stalls across pause + 600ms timeout -> deterministic fake timer triggers failsafe!
     const stalled = createProbeRuntimeHarness({ stallRaf: true, autoTickRafOnScreenshot: false });
     await pausePerfRecording(stalled.page);
-    await resumePerfRecording(stalled.page, 60);
+    stalled.advanceNow(600);
+    const resumePromise = resumePerfRecording(stalled.page, 600);
+    await vi.advanceTimersByTimeAsync(600);
+    await resumePromise;
+
     const stState = stalled.getProbe().getPerfPauseState!();
     expect(stState.pauseDepth).toBe(0);
     expect(stState.skipGameplayRafRemaining).toBe(0);
     expect(stState.pauseActive).toBe(false);
     expect(stState.pauseWindowCount).toBe(1);
+
+    // Next rAF after recovery (10ms later, then steady 16.67ms): MUST NOT synthesize a 610ms+ fake stall!
+    stalled.tickRaf(10);
+    stalled.tickRaf(16.67);
+    const fp = stalled.getProbe().getTelemetry().framePacing;
+    expect(fp.over50ms).toBe(0);
+    expect(fp.maxFrameMs).toBeLessThan(25);
   });
 
-  it('Finding #2 [P1] + #3 [P1]: real mountHud + projectRunStateToViewModel + PASSIVE_PROBE_SCRIPT enforce 1:1 secretRoomMode anti-spoiler parity across all 5 states', () => {
+  it('QA-R9-07 [P1]: captureTaggedScreenshot runs settleBeforeMs BEFORE pausePerfRecording so post-floor-transition / post-VFX live frames & LongTasks are NOT blacked out', async () => {
+    vi.useFakeTimers();
+    let pauseStateDuringCapture = false;
+    const h = createProbeRuntimeHarness({
+      autoTickRafOnScreenshot: false,
+      screenshotDurationMs: 100,
+      onScreenshotCapture: () => {
+        pauseStateDuringCapture = h.getProbe().getPerfPauseState!().pauseActive;
+      },
+    });
+    const probe = h.getProbe();
+
+    const shotPromise = captureTaggedScreenshot(
+      h.page,
+      'D:/learn-data/.tmp/fake-shots',
+      'seed42',
+      'floor-2',
+      80,
+    );
+
+    // Mid-settle (at t=40ms of the 80ms settle window): game is still rendering live floor-transition frames!
+    await vi.advanceTimersByTimeAsync(40);
+    expect(probe.getPerfPauseState!().pauseActive).toBe(false);
+    const ltStart = h.getNow() + 1;
+    h.tickRaf(65);
+    h.emitLongTask(ltStart, 60);
+
+    // Finish settle window -> now captureScreenshot pauses, captures PNG, and drains cooldown
+    await vi.advanceTimersByTimeAsync(50);
+    await shotPromise;
+
+    expect(pauseStateDuringCapture).toBe(true);
+    const telemetry = probe.getTelemetry();
+    expect(telemetry.framePacing.over50ms).toBe(1);
+    expect(telemetry.framePacing.maxFrameMs).toBeGreaterThanOrEqual(65);
+    expect(telemetry.framePacing.maxFrameMs).toBeLessThan(90);
+    expect(telemetry.longTasks.gameplayCount).toBe(1);
+    expect(telemetry.longTasks.gameplayMaxMs).toBe(60);
+  });
+
+  it('QA-R9-08 [P1]: resetPerfBuffers() resets prevRafTs so cross-phase Base Camp delay NEVER bleeds into Run 2 bootFrameDeltas', () => {
+    const h = createProbeRuntimeHarness();
+    const probe = h.getProbe();
+
+    // Simulate 250ms Base Camp teardown & IPC delay before Run 2 embark resets perf buffers
+    h.advanceNow(250);
+    probe.resetPerfBuffers();
+
+    // First two rAFs of Run 2 boot
+    h.tickRaf(16.67);
+    h.tickRaf(16.67);
+    const fp = probe.getTelemetry().framePacing;
+    expect(fp.bootFrames).toBe(1);
+    expect(fp.bootMaxFrameMs).toBeLessThan(25);
+  });
+
+  it('Finding #2 [P1] + QA-R9-04 [P0]: real mountHud + projectRunStateToViewModel + PASSIVE_PROBE_SCRIPT enforce 1:1 secretRoomMode anti-spoiler parity across all 5 states (default 11-mode)', () => {
     mountedEnv = installMountedUiEnv();
     const hud = mountHud(mountedEnv.root as unknown as HTMLElement);
 
@@ -740,30 +810,34 @@ describe('Round 10 Regression Guards — Strict Audit R8 Findings #1, #2, #3 (23
       return mountedEnv!.readDom();
     };
 
-    // State 1: Default 9-mode (`secretRoomMode` OFF) -> 0 secret room chips
-    const defaultRun = createShadowRun(42, 5);
-    expect(defaultRun.secretRoomMode).not.toBe(true);
-    const domDefault = renderAndRead(defaultRun);
-    expect(domDefault.floorTelemetrySecretRoomCount).toBe(0);
-    expect(verifyDomMatchesShadow(domDefault, defaultRun)).toEqual([]);
+    // Default browser run now enables all 11 mature modes (incl. altarMode + secretRoomMode)
+    const default11 = createShadowRun(42, 5);
+    expect(default11.altarMode).toBe(true);
+    expect(default11.secretRoomMode).toBe(true);
+
+    // State 1: Explicitly disabled (`secretRoomMode: false`) -> 0 secret room chips
+    const disabledRun = createShadowRun(42, 5, { secretRoomMode: false });
+    expect(disabledRun.secretRoomMode).not.toBe(true);
+    const domDisabled = renderAndRead(disabledRun);
+    expect(domDisabled.floorTelemetrySecretRoomCount).toBe(0);
+    expect(verifyDomMatchesShadow(domDisabled, disabledRun)).toEqual([]);
     expect(
       verifyDomMatchesShadow(
-        { ...domDefault, floorTelemetrySecretRoomCount: 1 },
-        defaultRun,
+        { ...domDisabled, floorTelemetrySecretRoomCount: 1 },
+        disabledRun,
       ).some((e) => e.includes('floor telemetry secret room count')),
     ).toBe(true);
 
-    // Find a seed with a Floor 1 secretRoom under `secretRoomMode: true`
+    // Find a seed with a Floor 1 secretRoom under default 11-mode (`secretRoomMode: true`)
     let secretRun: RunState | null = null;
     for (let s = 1; s <= 50; s += 1) {
-      const cand = createShadowRun(s, 5, { secretRoomMode: true });
+      const cand = createShadowRun(s, 5);
       if ((cand.dungeon.secretRooms?.length ?? 0) > 0) {
         secretRun = cand;
         break;
       }
     }
     expect(secretRun).not.toBeNull();
-    expect(secretRun!.secretRoomMode).toBe(true);
     const sr = secretRun!.dungeon.secretRooms![0]!;
     const width = secretRun!.dungeon.width;
     const wallIdx = sr.crackedWallPos.y * width + sr.crackedWallPos.x;
@@ -809,7 +883,7 @@ describe('Round 10 Regression Guards — Strict Audit R8 Findings #1, #2, #3 (23
       ).some((e) => e.includes('floor telemetry secret room count')),
     ).toBe(true);
 
-    // State 4: Revealed (via real sim bump into crackedWallPos) & unclaimed -> chip still "暗室 1" (anchor = sr.pos)
+    // State 4: Revealed (via real sim bump into crackedWallPos) & unclaimed -> chip still "暗室 1"
     const dirs: ReadonlyArray<{ readonly dir: Direction; readonly dx: number; readonly dy: number }> = [
       { dir: 'up', dx: 0, dy: -1 },
       { dir: 'down', dx: 0, dy: 1 },
@@ -850,7 +924,6 @@ describe('Round 10 Regression Guards — Strict Audit R8 Findings #1, #2, #3 (23
     const revealedNode = revealedState.dungeon.secretRooms!.find((n) => n.id === sr.id)!;
     expect(revealedNode.revealed).toBe(true);
     expect(revealedNode.claimed).toBe(false);
-    // Ensure revealed chamber sr.pos is explored (as FOV reveals it)
     const revExplored = [...revealedState.dungeon.explored];
     revExplored[posIdx] = true;
     const revealedKnownState: RunState = {
@@ -889,17 +962,16 @@ describe('Round 10 Regression Guards — Strict Audit R8 Findings #1, #2, #3 (23
     ).toBe(true);
   });
 
-  it('Finding #2 [P1]: decideExploreAction routes to secret room cracked wall, bumps to reveal, and steps onto sr.pos to claim with zero loops', () => {
+  it('Finding #2 [P1] + QA-R9-02 [P1]: decideExploreAction reveals+claims interior secret rooms, skips perimeter walls (1..w-2), and steps off flooded tile on 4F corrode_tide warning', () => {
     let secretRun: RunState | null = null;
     for (let s = 1; s <= 50; s += 1) {
-      const cand = createShadowRun(s, 5, { secretRoomMode: true });
+      const cand = createShadowRun(s, 5);
       if ((cand.dungeon.secretRooms?.length ?? 0) > 0) {
         secretRun = cand;
         break;
       }
     }
     expect(secretRun).not.toBeNull();
-    // Clear shrines/vaults/altars/trials/encounters so explore AI cleanly demonstrates secret-room lifecycle
     let state: RunState = {
       ...secretRun!,
       dungeon: {
@@ -922,32 +994,178 @@ describe('Round 10 Regression Guards — Strict Audit R8 Findings #1, #2, #3 (23
         avoidEncounters: true,
       });
       state = step(state, plan.simInput, CONTENT_PACK);
-      if (state.lastEvents.some((ev) => ev.type === 'action_ignored')) {
-        sawIgnored = true;
-      }
-      if (state.lastEvents.some((ev) => ev.type === 'secret_room_revealed')) {
-        sawReveal = true;
-      }
-      if (state.lastEvents.some((ev) => ev.type === 'secret_room_claimed')) {
-        sawClaim = true;
-      }
+      if (state.lastEvents.some((ev) => ev.type === 'action_ignored')) sawIgnored = true;
+      if (state.lastEvents.some((ev) => ev.type === 'secret_room_revealed')) sawReveal = true;
+      if (state.lastEvents.some((ev) => ev.type === 'secret_room_claimed')) sawClaim = true;
     }
-
     expect(sawIgnored).toBe(false);
     expect(sawReveal).toBe(true);
     expect(sawClaim).toBe(true);
     expect(state.dungeon.secretRooms!.every((sr) => sr.revealed && sr.claimed)).toBe(true);
+
+    // QA-R9-02 Part A: perimeter crackedWallPos (x=0) MUST be ignored (matches sim isInteriorPointInBounds 1..w-2)
+    const width = 9;
+    const height = 9;
+    const tiles: RunState['dungeon']['tiles'][number][] = new Array(width * height).fill('wall');
+    const explored: boolean[] = new Array(width * height).fill(true);
+    const visible: boolean[] = new Array(width * height).fill(true);
+    for (let x = 1; x <= 4; x += 1) tiles[4 * width + x] = 'floor';
+    const perimeterSecret: SecretRoomNode = {
+      id: 'sr_perimeter',
+      kind: 'relic_cache',
+      pos: { x: 0, y: 4 },
+      crackedWallPos: { x: 0, y: 4 },
+      chamberTiles: [{ x: 0, y: 4 }],
+      revealed: false,
+      claimed: false,
+    };
+    const perimeterState: RunState = {
+      ...state,
+      floor: 2,
+      dungeon: {
+        ...state.dungeon,
+        width,
+        height,
+        tiles,
+        explored,
+        visible,
+        playerPos: { x: 1, y: 4 },
+        stairsPos: { x: 4, y: 4 },
+        stairsUnlocked: true,
+        encounters: [],
+        shrines: [],
+        sanctuaries: [],
+        vaults: [],
+        traps: [],
+        altars: [],
+        eliteTrials: [],
+        secretRooms: [perimeterSecret],
+      },
+    };
+    const perimPlan = decideExploreAction(perimeterState, {
+      stepsOnFloor: 5,
+      battlesOnFloor: 1,
+      avoidEncounters: true,
+    });
+    expect(perimPlan.reason).not.toBe('reveal_secret_room');
+    expect(perimPlan.reason).not.toBe('seek_secret_room_wall');
+
+    // QA-R9-02 Part B: 4F corrode_tide warning while standing on flooded exterior tile (3,4) next to
+    // interior crackedWallPos (4,4) with dry walkable neighbor (2,4) MUST step onto dry (2,4) first!
+    const tideTiles: RunState['dungeon']['tiles'][number][] = new Array(width * height).fill('wall');
+    tideTiles[4 * width + 2] = 'floor'; // dry
+    tideTiles[4 * width + 3] = 'floor'; // flooded exterior approach tile
+    tideTiles[4 * width + 5] = 'floor'; // chamber behind crackedWallPos (4,4)
+    const floodedMask: boolean[] = new Array(width * height).fill(false);
+    floodedMask[4 * width + 3] = true; // player standing on flooded tile!
+    const tideSecret: SecretRoomNode = {
+      id: 'sr_tide',
+      kind: 'relic_cache',
+      pos: { x: 5, y: 4 },
+      crackedWallPos: { x: 4, y: 4 },
+      chamberTiles: [{ x: 5, y: 4 }],
+      revealed: false,
+      claimed: false,
+    };
+    const tideState: RunState = {
+      ...perimeterState,
+      floor: 4,
+      floorThemeMode: true,
+      floorTheme: {
+        ruleId: 'corrode_tide',
+        turn: 2,
+        corrodeTide: {
+          period: 4,
+          turn: 2,
+          phase: 'warning',
+          floodedMask,
+        },
+      },
+      dungeon: {
+        ...perimeterState.dungeon,
+        tiles: tideTiles,
+        playerPos: { x: 3, y: 4 },
+        stairsPos: { x: 2, y: 4 },
+        stairsUnlocked: false,
+        secretRooms: [tideSecret],
+      },
+    };
+    const tidePlan = decideExploreAction(tideState, {
+      stepsOnFloor: 10,
+      battlesOnFloor: 1,
+      avoidEncounters: true,
+    });
+    expect(tidePlan.reason).not.toBe('reveal_secret_room');
+    expect(tidePlan.simInput).toEqual({ type: 'move', dir: 'left' });
+  });
+
+  it('QA-R9-03 [P1]: shouldAcceptBloodPactAltar avoids over-sacrificing HP under default 11-mode (sight_pact & early-floor boss-unresolved guards)', () => {
+    const base = createShadowRun(42, 5);
+    const makeStateAtHpPct = (
+      hpRatio: number,
+      opts?: { readonly floor?: number; readonly hasSanctuary?: boolean; readonly hasLantern?: boolean },
+    ): RunState => ({
+      ...base,
+      altarMode: true,
+      floor: opts?.floor ?? 2,
+      relics: opts?.hasLantern
+        ? [{ id: 'relic_night_lantern', active: true, charges: 0, maxCharges: null, triggeredCount: 0 }]
+        : [],
+      party: {
+        ...base.party,
+        members: base.party.members.map((m) => ({
+          ...m,
+          hp: Math.max(1, Math.round(m.maxHp * hpRatio)),
+        })),
+      },
+      dungeon: {
+        ...base.dungeon,
+        stairsUnlocked: false,
+        sanctuaries: opts?.hasSanctuary
+          ? [{ id: 'sanc_1', pos: { x: 2, y: 2 }, used: false }]
+          : [],
+      },
+    });
+
+    // 1. sight_pact (+1 floor vision only) MUST be declined at 72% HP (post ~52%) AND when night lantern is already held
+    expect(
+      shouldAcceptBloodPactAltar(makeStateAtHpPct(0.72), { kind: 'sight_pact', hpCostPct: 20 }),
+    ).toBe(false);
+    expect(
+      shouldAcceptBloodPactAltar(makeStateAtHpPct(1.0, { hasLantern: true }), {
+        kind: 'sight_pact',
+        hpCostPct: 20,
+      }),
+    ).toBe(false);
+    // Very healthy party (>=95% -> >=75% post) without vision relic may still accept sight_pact
+    expect(
+      shouldAcceptBloodPactAltar(makeStateAtHpPct(0.98), { kind: 'sight_pact', hpCostPct: 20 }),
+    ).toBe(true);
+
+    // 2. charge_pact on Floor 2 with boss unresolved & no unused sanctuary MUST decline at 72% HP (post ~52%)
+    expect(
+      shouldAcceptBloodPactAltar(makeStateAtHpPct(0.72, { floor: 2, hasSanctuary: false }), {
+        kind: 'charge_pact',
+        hpCostPct: 20,
+      }),
+    ).toBe(false);
+    // Healthy (>=85% -> >=65% post) OR with an unused sanctuary on the floor can safely accept charge_pact
+    expect(
+      shouldAcceptBloodPactAltar(makeStateAtHpPct(0.86, { floor: 2, hasSanctuary: false }), {
+        kind: 'charge_pact',
+        hpCostPct: 20,
+      }),
+    ).toBe(true);
+    expect(
+      shouldAcceptBloodPactAltar(makeStateAtHpPct(0.72, { floor: 2, hasSanctuary: true }), {
+        kind: 'charge_pact',
+        hpCostPct: 20,
+      }),
+    ).toBe(true);
   });
 
   it('Finding #2 [P1]: findFloor1WalkCorridor treats unrevealed crackedWallPos overshoot as a hazard so runWalkBurst never desyncs stepsTaken', () => {
-    const base = createShadowRun(42, 5, { secretRoomMode: true });
-    // Build a minimal deterministic 9x9 Floor 1 layout from player start (1,4) with a single-step
-    // approach to (2,4), then TWO identical-length 3-tile corridors:
-    // - Right (3,4)->(4,4)->(5,4): terminates at an UNREVEALED crackedWallPos at (6,4) -> overshootHazard!
-    // - Down  (2,5)->(2,6)->(2,7): terminates at a normal solid wall at (2,8) -> safe!
-    // Note: starting from (1,4) makes `right` from (1,4) length 4 (into crackedWallPos!) vs `down` from (2,4) length 3,
-    // so WITHOUT crackedWallPos hazard penalty, `right` scores much higher (+125 vs lower) and wins!
-    // WITH crackedWallPos hazard penalty (-120), `right` is penalized and `down` (solid wall) wins!
+    const base = createShadowRun(42, 5);
     const width = 9;
     const height = 9;
     const tiles: RunState['dungeon']['tiles'][number][] = new Array(width * height).fill('wall');
@@ -956,8 +1174,6 @@ describe('Round 10 Regression Guards — Strict Audit R8 Findings #1, #2, #3 (23
     const setFloor = (x: number, y: number): void => {
       tiles[y * width + x] = 'floor';
     };
-    // Start (2,4), right corridor (3,4)..(5,4) ending at cracked wall (6,4) + secret chamber (7,4),
-    // and down corridor (2,5)..(2,7) ending at solid wall (2,8), plus 1-tile spur (2,3) for single-step approach!
     setFloor(2, 3);
     for (let x = 2; x <= 5; x += 1) setFloor(x, 4);
     setFloor(7, 4);
@@ -997,72 +1213,302 @@ describe('Round 10 Regression Guards — Strict Audit R8 Findings #1, #2, #3 (23
 
     const plan = findFloor1WalkCorridor(syntheticState);
     expect(plan).not.toBeNull();
-    // From (2,3) -> approach down to (2,4): `down` has 3 tiles ending at solid wall (2,8) with 0 hazard,
-    // while `right` has 3 tiles ending at unrevealed crackedWallPos (6,4) -> MUST NOT pick `right`!
     expect(plan!.holdDir).not.toBe('right');
-    // And verify the chosen hold corridor never reveals or claims a secret room even on +1 overshoot step!
     let cur = syntheticState;
     for (const dir of [...plan!.approachMoves, ...plan!.singleStepMoves]) {
       cur = step(cur, { type: 'move', dir }, CONTENT_PACK);
-      expect(cur.lastEvents.some((ev) => ev.type === 'secret_room_revealed' || ev.type === 'secret_room_claimed')).toBe(false);
+      expect(
+        cur.lastEvents.some(
+          (ev) => ev.type === 'secret_room_revealed' || ev.type === 'secret_room_claimed',
+        ),
+      ).toBe(false);
     }
     for (let k = 0; k <= plan!.holdMaxTiles; k += 1) {
       cur = step(cur, { type: 'move', dir: plan!.holdDir }, CONTENT_PACK);
-      expect(cur.lastEvents.some((ev) => ev.type === 'secret_room_revealed' || ev.type === 'secret_room_claimed')).toBe(false);
+      expect(
+        cur.lastEvents.some(
+          (ev) => ev.type === 'secret_room_revealed' || ev.type === 'secret_room_claimed',
+        ),
+      ).toBe(false);
     }
   });
 
-  it('Finding #2 [P1]: CLI --secret-room / --no-secret-room, query serialization round-trip through parseSecretRoomModeQuery, and resolveModeSummary', () => {
+  it('QA-R9-01 + QA-R9-04 [P0]: 11-mode CLI flags, tri-state query serialization round-trip through live resolveBrowserRunModeFlags, and default-11 resolveModeSummary', () => {
     const defaultOpts = parseCliArgs([]);
-    expect((defaultOpts as { secretRoomMode?: boolean }).secretRoomMode).toBe(false);
+    expect(defaultOpts.altarMode).toBe(true);
+    expect(defaultOpts.secretRoomMode).toBe(true);
+    expect(defaultOpts.browserModes.altarMode).toBe(true);
+    expect(defaultOpts.browserModes.secretRoomMode).toBe(true);
 
-    const enabledOpts = parseCliArgs(['--secret-room']);
-    expect((enabledOpts as { secretRoomMode?: boolean }).secretRoomMode).toBe(true);
+    const disabledSecret = parseCliArgs(['--no-secret-room']);
+    expect(disabledSecret.secretRoomMode).toBe(false);
+    expect(disabledSecret.browserModes.secretRoomMode).toBe(false);
+    const disabledSecretQuery = serializeBrowserRunModeQuery(disabledSecret.browserModes);
+    expect(disabledSecretQuery).toBe('secretRoom=0');
+    expect(resolveBrowserRunModeFlags(`?${disabledSecretQuery}`).secretRoomMode).toBe(false);
 
-    const disabledOpts = parseCliArgs(['--secret-room', '--no-secret-room']);
-    expect((disabledOpts as { secretRoomMode?: boolean }).secretRoomMode).toBe(false);
+    const disabledAltar = parseCliArgs(['--no-altar']);
+    expect(disabledAltar.altarMode).toBe(false);
+    expect(serializeBrowserRunModeQuery(disabledAltar.browserModes)).toBe('altar=0');
+    expect(resolveBrowserRunModeFlags('?altar=0').altarMode).toBe(false);
 
-    const query = serializeBrowserRunModeQuery(DEFAULT_BROWSER_RUN_MODE_FLAGS, {
-      secretRoomMode: true,
-    } as Parameters<typeof serializeBrowserRunModeQuery>[1]);
-    expect(query).toBe('secretRoom=1');
-    expect(parseSecretRoomModeQuery(`?${query}`)).toBe(true);
+    // Default 11-mode serializes to empty query "" so `/` stays query-free
+    expect(serializeBrowserRunModeQuery(DEFAULT_BROWSER_RUN_MODE_FLAGS)).toBe('');
+    expect(resolveBrowserRunModeFlags('').secretRoomMode).toBe(true);
+    expect(resolveBrowserRunModeFlags('').altarMode).toBe(true);
 
-    const bothQuery = serializeBrowserRunModeQuery(DEFAULT_BROWSER_RUN_MODE_FLAGS, {
-      altarMode: true,
-      secretRoomMode: true,
-    } as Parameters<typeof serializeBrowserRunModeQuery>[1]);
-    expect(bothQuery).toBe('altar=1&secretRoom=1');
-    expect(parseSecretRoomModeQuery(`?${bothQuery}`)).toBe(true);
+    // Tri-state extra overrides: disabling on default-11 emits =0; enabling on legacy emits =1
+    expect(
+      serializeBrowserRunModeQuery(DEFAULT_BROWSER_RUN_MODE_FLAGS, { secretRoomMode: false }),
+    ).toBe('secretRoom=0');
+    const legacyFlags = resolveBrowserRunModeFlags('?legacy=1');
+    const legacyWithSecret = serializeBrowserRunModeQuery(legacyFlags, { secretRoomMode: true });
+    expect(legacyWithSecret).toBe('legacy=1&secretRoom=1');
+    const parsedLegacySecret = resolveBrowserRunModeFlags(`?${legacyWithSecret}`);
+    expect(parsedLegacySecret.legacy).toBe(true);
+    expect(parsedLegacySecret.secretRoomMode).toBe(true);
+    expect(parsedLegacySecret.altarMode).toBe(false);
 
-    const summary9Secret = resolveModeSummary({
-      shrineChoiceMode: true,
-      sanctuaryMode: true,
-      vaultMode: true,
-      trapMode: true,
-      floorThemeMode: true,
-      dedupeFloorEncounters: true,
-      battleRewardMode: true,
-      relicSynergyMode: true,
-      eliteTrialMode: true,
-      secretRoomMode: true,
-    } as Parameters<typeof resolveModeSummary>[0]);
-    expect(summary9Secret).toContain('default-9+secretRoom');
-    expect(summary9Secret).toContain('secretRoom');
+    expect(
+      resolveModeSummary({
+        shrineChoiceMode: true,
+        sanctuaryMode: true,
+        vaultMode: true,
+        trapMode: true,
+        floorThemeMode: true,
+        dedupeFloorEncounters: true,
+        battleRewardMode: true,
+        relicSynergyMode: true,
+        eliteTrialMode: true,
+        altarMode: true,
+        secretRoomMode: true,
+      }),
+    ).toContain('default-11');
 
-    const summary11 = resolveModeSummary({
-      shrineChoiceMode: true,
-      sanctuaryMode: true,
-      vaultMode: true,
-      trapMode: true,
-      floorThemeMode: true,
-      dedupeFloorEncounters: true,
-      battleRewardMode: true,
-      relicSynergyMode: true,
-      eliteTrialMode: true,
-      altarMode: true,
-      secretRoomMode: true,
-    } as Parameters<typeof resolveModeSummary>[0]);
-    expect(summary11).toContain('default-9+altar+secretRoom');
+    expect(
+      resolveModeSummary({
+        shrineChoiceMode: true,
+        sanctuaryMode: true,
+        vaultMode: true,
+        trapMode: true,
+        floorThemeMode: true,
+        dedupeFloorEncounters: true,
+        battleRewardMode: true,
+        relicSynergyMode: true,
+        eliteTrialMode: true,
+        altarMode: true,
+        secretRoomMode: false,
+      }),
+    ).toContain('custom-10');
+  });
+
+  it('QA-R9-10 [P0]: multi-phase boss Phase-1 pact lock (cdac3cb) stays 100% synced across real mountHud, verifyDomMatchesShadow (incl. [Tab] & kind=none), and decideBattleAction', () => {
+    mountedEnv = installMountedUiEnv();
+    const hud = mountHud(mountedEnv.root as unknown as HTMLElement);
+    const base = createShadowRun(42, 5);
+    const bossSpecies = CONTENT_PACK.species.find((s) => s.id === 'corrode_abyss')!;
+    const addSpecies = CONTENT_PACK.species.find((s) => s.id === 'corrode_rust')!;
+
+    const bossUnit = {
+      uid: 'boss_abyss_1',
+      speciesId: bossSpecies.id,
+      clan: bossSpecies.clan,
+      element: bossSpecies.element,
+      row: 'front' as const,
+      level: 3,
+      maxHp: 120,
+      hp: 100,
+      atk: 20,
+      def: 12,
+      spd: 14,
+      shield: 0,
+      weakness: 4, // Exceeds min_weakness=3 bondCondition!
+      charge: 0,
+      maxCharge: 4,
+      hostility: 0,
+      skillIds: [...bossSpecies.skillIds],
+      statuses: [],
+      affixes: [],
+    };
+    const addUnit = {
+      ...bossUnit,
+      uid: 'add_rust_1',
+      speciesId: addSpecies.id,
+      clan: addSpecies.clan,
+      element: addSpecies.element,
+      row: 'back' as const,
+      maxHp: 60,
+      hp: 60,
+      weakness: 0,
+      skillIds: [...addSpecies.skillIds],
+    };
+
+    const phase1BattleState: RunState = {
+      ...base,
+      phase: 'battle',
+      floor: 3,
+      battle: {
+        encounterId: 'enc_f3_boss_abyss',
+        isBoss: true,
+        turn: 2,
+        enemies: [bossUnit, addUnit],
+        pactTargetUid: addUnit.uid, // Force `[Tab]` non-default lookup on bossUnit (index 0)!
+        enemyIntents: [],
+        awaitingAction: 'player',
+        pactAttempts: 0,
+        maxPactAttempts: 3,
+        enemyEnrageStacks: 0,
+        enemyShieldBroken: true,
+        brokenEnemyUids: [bossUnit.uid],
+        enemyAdvantageHits: 2,
+        enemyAdvantageHitsByUid: { [bossUnit.uid]: 2 },
+        bossState: {
+          archetypeId: 'f3_abyss',
+          bossUid: bossUnit.uid,
+          phase: 1,
+          maxPhases: 2,
+          phaseThresholdsBp: [5000],
+          turnsSinceCharge: 0,
+          summonCount: 0,
+          charge: null,
+        },
+        skillCooldowns: {},
+        pactFactors: {
+          weakness: 0,
+          sameClanCount: 1,
+          hostility: 0,
+          chanceBp: 5000,
+          breakdown: { baseBp: 3000, weaknessBp: 0, sameClanBp: 800, hostilityPenaltyBp: 0 },
+          bondCondition: null,
+          conditionMet: true,
+        },
+      },
+    };
+
+    // (1) Real mountHud with selectedTargetIndex=0 (Phase-1 boss with 4 weakness stacks!):
+    //     liveAdapter MUST render `conditionPillState === 'unmet'` (Phase-1 lock!), and verifyDomMatchesShadow MUST agree!
+    const vmPhase1 = projectRunStateToViewModel(phase1BattleState, {
+      content: CONTENT_PACK,
+      selectedTargetIndex: 0,
+    });
+    hud.update(vmPhase1);
+    const domPhase1 = mountedEnv.readDom();
+    expect(domPhase1.conditionPillState).toBe('unmet');
+    expect(
+      verifyDomMatchesShadow(domPhase1, phase1BattleState, {
+        selectedTargetIndex: 0,
+        checkBindingChance: true,
+      }),
+    ).toEqual([]);
+    expect(
+      verifyDomMatchesShadow({ ...domPhase1, conditionPillState: 'met' }, phase1BattleState, {
+        selectedTargetIndex: 0,
+        checkBindingChance: true,
+      }).some((e) => e.includes('condition pill state mismatch')),
+    ).toBe(true);
+
+    // (2) Phase-1 boss whose species has NO bondCondition (`kind === 'none'` / `null`):
+    //     liveAdapter STILL sets showPhaseLockLabel=true -> `conditionPillState === 'unmet'` (NOT `'hidden'`)!
+    const noCondSpecies = CONTENT_PACK.species.find((s) => s.bondCondition == null)!;
+    expect(noCondSpecies).toBeDefined();
+    const noCondBossState: RunState = {
+      ...phase1BattleState,
+      battle: {
+        ...phase1BattleState.battle!,
+        enemies: [{ ...bossUnit, speciesId: noCondSpecies.id, skillIds: [...noCondSpecies.skillIds] }],
+        pactTargetUid: bossUnit.uid,
+        pactFactors: {
+          ...phase1BattleState.battle!.pactFactors,
+          bondCondition: null,
+          conditionMet: false,
+        },
+      },
+    };
+    const vmNoCond = projectRunStateToViewModel(noCondBossState, {
+      content: CONTENT_PACK,
+      selectedTargetIndex: 0,
+    });
+    hud.update(vmNoCond);
+    const domNoCond = mountedEnv.readDom();
+    expect(domNoCond.conditionPillState).toBe('unmet');
+    expect(
+      verifyDomMatchesShadow(domNoCond, noCondBossState, {
+        selectedTargetIndex: 0,
+        checkBindingChance: true,
+      }),
+    ).toEqual([]);
+
+    // (3) decideBattleAction exercises the `[Tab]` non-default `computeEffectivePactFactorsForTarget` path:
+    //     with `addUnit` already bound in codex and `bossUnit` unbound at weakness=4 (high confidence >=50%),
+    //     Phase 1 MUST NOT emit `'attempt_pact'` on the boss, while Phase 2 (positive control on identical state)
+    //     MUST emit `'attempt_pact'` targeting `bossUnit` (index 0)!
+    const pactChoiceBaseState: RunState = {
+      ...phase1BattleState,
+      codex: {
+        ...phase1BattleState.codex,
+        entries: {
+          ...phase1BattleState.codex.entries,
+          [addSpecies.id]: {
+            speciesId: addSpecies.id,
+            seenCount: 1,
+            pactedCount: 1,
+            discoveredAffixes: [],
+          },
+        },
+      },
+      battle: {
+        ...phase1BattleState.battle!,
+        enemies: [bossUnit, addUnit],
+        pactTargetUid: addUnit.uid,
+      },
+    };
+    const mirrorPhase1 = new BattleUiMirror();
+    mirrorPhase1.selectedTargetIndex = 0;
+    mirrorPhase1.hasManualTargetSelection = true;
+    const planPhase1 = decideBattleAction(pactChoiceBaseState, mirrorPhase1);
+    expect(planPhase1.simInput.type).not.toBe('attempt_pact');
+
+    // Defensive fast-path check ([P2]): even with primary target & synthetic `conditionMet: true` in Phase 1,
+    // `computeEffectivePactFactorsForTarget` clamps `conditionMet: false` and refuses `'attempt_pact'`!
+    const primaryPhase1State: RunState = {
+      ...pactChoiceBaseState,
+      battle: {
+        ...pactChoiceBaseState.battle!,
+        enemies: [bossUnit],
+        pactTargetUid: bossUnit.uid,
+        pactFactors: {
+          weakness: 4,
+          sameClanCount: 1,
+          hostility: 0,
+          chanceBp: 9000,
+          breakdown: { baseBp: 3000, weaknessBp: 3200, sameClanBp: 800, hostilityPenaltyBp: 0 },
+          bondCondition: bossSpecies.bondCondition ?? null,
+          conditionMet: true,
+        },
+      },
+    };
+    const planPrimaryPhase1 = decideBattleAction(primaryPhase1State, new BattleUiMirror());
+    expect(planPrimaryPhase1.simInput.type).not.toBe('attempt_pact');
+
+    // Positive control: identical `[Tab]` state in Phase 2 (final phase) MUST emit `'attempt_pact'` on boss (index 0)!
+    const phase2BattleState: RunState = {
+      ...pactChoiceBaseState,
+      battle: {
+        ...pactChoiceBaseState.battle!,
+        bossState: {
+          ...pactChoiceBaseState.battle!.bossState!,
+          phase: 2,
+          maxPhases: 2,
+        },
+      },
+    };
+    const mirrorPhase2 = new BattleUiMirror();
+    mirrorPhase2.selectedTargetIndex = 0;
+    mirrorPhase2.hasManualTargetSelection = true;
+    const planPhase2 = decideBattleAction(phase2BattleState, mirrorPhase2);
+    expect(planPhase2.simInput.type).toBe('attempt_pact');
+    if (planPhase2.simInput.type === 'attempt_pact') {
+      expect(planPhase2.simInput.targetIndex).toBe(0);
+    }
   });
 });

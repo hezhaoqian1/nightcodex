@@ -7305,8 +7305,10 @@ describe('Playtest Bot Integrity — QA Audit R2 Regression Guards', () => {
           battleRewardMode: true,
           relicSynergyMode: true,
           eliteTrialMode: true,
+          altarMode: true,
+          secretRoomMode: true,
         }),
-      ).toContain('default-9');
+      ).toContain('default-11');
 
       // Repro #10 (WalkBurst perf budget catches LongTasks & >50ms stalls):
       const cleanBurstErrs = validateWalkBurstPerf({
@@ -7929,13 +7931,23 @@ describe('Playtest Bot Integrity — QA Audit R2 Regression Guards', () => {
       });
       expect(nextAfterLeave.simInput.type).not.toBe('interact');
 
-      // CLI `--altar`, query serialization, mode summary, `shouldAcceptBloodPactAltar`,
-      // `verifyDomMatchesShadow` altar modal/whisper/telemetry & probe `readDom()` extraction
+      // CLI `--altar`/`--no-altar`/`--secret-room`/`--no-secret-room`, query serialization, mode summary,
+      // `shouldAcceptBloodPactAltar`, `verifyDomMatchesShadow` altar modal/whisper/telemetry & probe `readDom()` extraction
       expect(parseCliArgs(['--altar']).altarMode).toBe(true);
       expect(parseCliArgs(['--altar', '--no-altar']).altarMode).toBe(false);
+      expect(parseCliArgs(['--no-altar']).browserModes.altarMode).toBe(false);
+      expect(serializeBrowserRunModeQuery(parseCliArgs(['--no-altar']).browserModes)).toBe(
+        'altar=0',
+      );
       expect(
         serializeBrowserRunModeQuery(DEFAULT_BROWSER_RUN_MODE_FLAGS, { altarMode: true }),
-      ).toBe('altar=1');
+      ).toBe('');
+      expect(
+        serializeBrowserRunModeQuery(resolveBrowserRunModeFlags('?altar=0'), { altarMode: true }),
+      ).toBe('');
+      expect(
+        serializeBrowserRunModeQuery(resolveBrowserRunModeFlags('?legacy=1'), { altarMode: true }),
+      ).toBe('legacy=1&altar=1');
       expect(
         resolveModeSummary({
           legacy: false,
@@ -7949,8 +7961,9 @@ describe('Playtest Bot Integrity — QA Audit R2 Regression Guards', () => {
           relicSynergyMode: true,
           eliteTrialMode: true,
           altarMode: true,
+          secretRoomMode: true,
         }),
-      ).toContain('default-9+altar');
+      ).toContain('default-11');
       expect(shouldAcceptBloodPactAltar(pendingAltarState, firstAltar)).toBe(true);
       expect(shouldAcceptBloodPactAltar(hurtPendingAltarState, firstAltar)).toBe(false);
       expect(

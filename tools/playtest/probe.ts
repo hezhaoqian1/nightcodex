@@ -1133,6 +1133,7 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
           }
           if (!drainedByRaf && pauseDepth === 0) {
             skipGameplayRafRemaining = 0;
+            prevRafTs = null;
             if (activePerfPauseStart !== null) {
               const now = performance.now();
               perfPauseWindows.push({
@@ -1429,6 +1430,7 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
       pauseDepth = 0;
       activePerfPauseStart = null;
       skipGameplayRafRemaining = 0;
+      prevRafTs = null;
       gameplayReadyTs = null;
       battleEntryCounter = 0;
       activeBattleEntry = null;

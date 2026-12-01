@@ -18,6 +18,7 @@ export interface BossCaseDef {
 export interface BossBenchOptions {
   readonly runs?: number; readonly seed?: number;
   readonly bossIds?: readonly BossCaseId[]; readonly profiles?: readonly BenchProfileId[];
+  readonly relicSynergyMode?: boolean;
 }
 
 interface BossBenchMetrics {
@@ -64,7 +65,7 @@ export const BOSS_CASES: readonly BossCaseDef[] = [
 ];
 
 const BLIND_LOADOUT: LoadoutSpec = { party: ['echo_eave', 'corrode_moss', 'ember_candle'], relics: [] };
-const TYPICAL_F3: LoadoutSpec = { party: ['seal_stele', 'corrode_rust', 'echo_eave'], relics: ['relic_watch_buckler', 'relic_jade_pendant'] };
+const TYPICAL_F3: LoadoutSpec = { party: ['echo_eave', 'seal_stele', 'corrode_rust'], relics: ['relic_watch_buckler', 'relic_jade_pendant'] };
 const TYPICAL_F5: LoadoutSpec = { party: ['seal_edict', 'corrode_rust', 'ember_phosphor'], relics: ['relic_watch_buckler', 'relic_jade_pendant', 'relic_night_oil_lamp'] };
 
 const SKILL_BY_ID: ReadonlyMap<string, SkillDef> = new Map(CONTENT_PACK.skills.map((sk) => [sk.id, sk]));
@@ -83,9 +84,9 @@ const cmpCodeUnits = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 :
 const resolveLoadout = (bossCase: BossCaseDef, profile: BenchProfileId): LoadoutSpec =>
   profile === 'blind' ? BLIND_LOADOUT : profile === 'typical' ? (bossCase.floor === 3 ? TYPICAL_F3 : TYPICAL_F5) : { party: bossCase.counterParty, relics: bossCase.counterRelics };
 
-function prepareBossBattle(seed: number, bossCase: BossCaseDef, profile: BenchProfileId) {
+function prepareBossBattle(seed: number, bossCase: BossCaseDef, profile: BenchProfileId, relicSynergyMode = false) {
   const { party, relics } = resolveLoadout(bossCase, profile);
-  let state = createRun(seed, { starterParty: party.map((speciesId) => ({ speciesId })), startingRelicIds: relics, content: CONTENT_PACK, maxFloors: 5 });
+  let state = createRun(seed, { starterParty: party.map((speciesId) => ({ speciesId })), startingRelicIds: relics, content: CONTENT_PACK, maxFloors: 5, ...(relicSynergyMode ? { relicSynergyMode: true } : {}) });
   if (state.relics.length !== relics.length) throw new Error(`Starting relics mismatch for ${bossCase.id}/${profile}`);
   for (let floor = 1; floor < bossCase.floor; floor += 1) {
     const encounters = state.dungeon.encounters.map((e) => (e.tier === 'boss' ? { ...e, resolved: true } : e));
@@ -172,12 +173,12 @@ function decideBattleAction(state: RunState, profile: BenchProfileId, lastSwitch
     return idx >= 0 ? { type: 'switch_active', memberIndex: idx } : { type: 'use_skill', skillIndex: 0 };
   }
   if (profile === 'blind') {
-    const slots = getActiveSkillIndices(active);
+    const slots = [...getActiveSkillIndices(active)].reverse();
     for (const skillIndex of slots) {
       const input: SimInput = { type: 'use_skill', skillIndex };
       if (!isIgnored(step(state, input, CONTENT_PACK))) return input;
     }
-    return { type: 'use_skill', skillIndex: slots[0] ?? 0 };
+    return { type: 'use_skill', skillIndex: slots[slots.length - 1] ?? 0 };
   }
 
   let bestInput: SimInput | null = null, bestScore = -Infinity, bestSkillCritical = false;
@@ -215,7 +216,7 @@ function decideBattleAction(state: RunState, profile: BenchProfileId, lastSwitch
         if (isIgnored(preview)) return;
         let score = scorePreview(state, preview, 'counter') - 20;
         if (lowActive && m.hp * 2 >= Math.max(1, m.maxHp)) score += 160;
-        if (charging !== null && charging.remainingTurns >= 2 && canInterruptNextTurn(preview)) score += 1200;
+        if (charging !== null && charging.remainingTurns >= 2 && canInterruptNextTurn(preview)) score += 1500;
         if (score > bestScore) { bestScore = score; bestInput = sw; }
       });
     }
@@ -235,8 +236,8 @@ function recordBossEvents(events: readonly SimEvent[], phase: number | undefined
   }
 }
 
-function simulateBossFight(seed: number, bossCase: BossCaseDef, profile: BenchProfileId) {
-  const prep = prepareBossBattle(seed, bossCase, profile);
+function simulateBossFight(seed: number, bossCase: BossCaseDef, profile: BenchProfileId, relicSynergyMode = false) {
+  const prep = prepareBossBattle(seed, bossCase, profile, relicSynergyMode);
   let state = prep.state, turns = 0, lastSwitched = false;
   const acc: BossEventAcc = { p2: false, p3: false, tele: 0, inter: 0, unl: 0 };
   recordBossEvents(state.lastEvents, state.battle?.bossState?.phase, acc);
@@ -293,6 +294,7 @@ export function runBossBenchmark(options: BossBenchOptions = {}): BossBenchRepor
     seenProf.add(p);
   }
 
+  const relicSynergyMode = options.relicSynergyMode === true;
   const rows: BossBenchRow[] = [];
   for (const bossId of bossIds) {
     const bossCase = BOSS_CASE_BY_ID.get(bossId)!;
@@ -300,7 +302,7 @@ export function runBossBenchmark(options: BossBenchOptions = {}): BossBenchRepor
       let wins = 0, losses = 0, timeouts = 0, turns = 0, dmg = 0, fainted = 0, p2 = 0, p3 = 0, tele = 0, inter = 0, unl = 0;
       const hashes: string[] = [];
       for (let i = 0; i < runsPerCase; i += 1) {
-        const res = simulateBossFight(seed + i, bossCase, profile);
+        const res = simulateBossFight(seed + i, bossCase, profile, relicSynergyMode);
         if (res.outcome === 'win') wins += 1; else if (res.outcome === 'loss') losses += 1; else timeouts += 1;
         turns += res.turns; dmg += res.partyDamage; fainted += res.partyFainted;
         if (res.acc.p2) p2 += 1; if (res.acc.p3) p3 += 1;
@@ -321,7 +323,8 @@ export function runBossBenchmark(options: BossBenchOptions = {}): BossBenchRepor
   const summary = summarizeBossBenchRows(rows);
   const canonical = [...rows].sort((a, b) => (a.bossId === b.bossId ? cmpCodeUnits(a.profile, b.profile) : cmpCodeUnits(a.bossId, b.bossId)));
   const payload = canonical.map((r) => [r.bossId, r.profile, r.fights, r.wins, r.losses, r.timeouts, r.avgTurns.toFixed(6), r.avgPartyDamage.toFixed(6), r.avgPartyFainted.toFixed(6), r.phase2Rate.toFixed(6), r.phase3Rate.toFixed(6), r.ultimatesTelegraphed, r.ultimatesInterrupted, r.ultimatesUnleashed, r.rowStateHash].join('|')).join('\n');
-  return { seed, runsPerCase, bossIds, profiles, rows, summary, reportHash: fnv1aHex(`s=${String(seed)};n=${String(runsPerCase)}\n${payload}`) };
+  const synTag = relicSynergyMode ? ';syn=1' : '';
+  return { seed, runsPerCase, bossIds, profiles, rows, summary, reportHash: fnv1aHex(`s=${String(seed)};n=${String(runsPerCase)}${synTag}\n${payload}`) };
 }
 
 export function formatBossBenchMarkdown(report: BossBenchReport): string {
@@ -338,7 +341,7 @@ export function formatBossBenchMarkdown(report: BossBenchReport): string {
 }
 
 export function parseCliArgs(argv: readonly string[]): { readonly options: BossBenchOptions; readonly json: boolean; readonly help: boolean } {
-  let runs = DEFAULT_RUNS, seed = DEFAULT_SEED, json = false, help = false;
+  let runs = DEFAULT_RUNS, seed = DEFAULT_SEED, json = false, help = false, relicSynergyMode = false;
   let bossIds: BossCaseId[] | undefined, profiles: BenchProfileId[] | undefined;
   const parseUintFlag = (raw: string, flag: string, min: number): number => {
     if (!/^\d+$/.test(raw)) throw new RangeError(`Invalid ${flag}: ${raw}`);
@@ -359,6 +362,7 @@ export function parseCliArgs(argv: readonly string[]): { readonly options: BossB
   for (const arg of argv) {
     if (arg === '--help' || arg === '-h') help = true;
     else if (arg === '--json') json = true;
+    else if (arg === '--synergy') relicSynergyMode = true;
     else if (arg.startsWith('--runs=')) runs = parseUintFlag(arg.slice(7), '--runs', 1);
     else if (arg.startsWith('--seed=')) seed = parseUintFlag(arg.slice(7), '--seed', 0);
     else if (arg.startsWith('--boss=')) bossIds = parseCsv(arg.slice(7), '--boss', (id) => BOSS_CASE_BY_ID.get(id)?.id);
@@ -366,7 +370,7 @@ export function parseCliArgs(argv: readonly string[]): { readonly options: BossB
     else throw new RangeError(`Unknown argument: ${arg}`);
   }
   if (seed + runs - 1 > 0xffffffff) throw new RangeError(`Seed range overflow: ${String(seed)}+${String(runs)}`);
-  return { options: { runs, seed, ...(bossIds !== undefined ? { bossIds } : {}), ...(profiles !== undefined ? { profiles } : {}) }, json, help };
+  return { options: { runs, seed, ...(relicSynergyMode ? { relicSynergyMode: true } : {}), ...(bossIds !== undefined ? { bossIds } : {}), ...(profiles !== undefined ? { profiles } : {}) }, json, help };
 }
 
 if (process.argv[1] !== undefined && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

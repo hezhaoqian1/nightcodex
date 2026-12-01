@@ -217,7 +217,14 @@ export function triggerUnitPassives(params: TriggerPassiveParams): PassiveExecut
     } else if (cost.type === 'hp_pct') {
       const hpCost = computePassiveHpCost(updatedOwner, cost);
       if (hpCost > 0) {
-        const nextHp = Math.max(1, updatedOwner.hp - hpCost);
+        const recoilFloor =
+          params.ownerSide === 'enemy' &&
+          cur.bossHpFloor !== undefined &&
+          cur.bossHpFloor.uid === updatedOwner.uid &&
+          updatedOwner.hp >= cur.bossHpFloor.minHp
+            ? cur.bossHpFloor.minHp
+            : 1;
+        const nextHp = Math.max(1, recoilFloor, updatedOwner.hp - hpCost);
         const actualRecoil = updatedOwner.hp - nextHp;
         updatedOwner = { ...updatedOwner, hp: nextHp };
         if (actualRecoil > 0) {

@@ -130,16 +130,23 @@ export const getCounterElement = (el: ElementId): ElementId => COUNTER_BY_DEFEND
 export const getElementCounterLabel = (el: ElementId): string => COUNTER_LABEL[el] ?? '惧水';
 export const formatChargeTargetSummary = (row: BattleRow | 'all'): string => (row === 'all' ? '全阵' : row === 'back' ? '后排' : '前排');
 
-export function formatInterruptInstruction(kinds: readonly BossInterruptKind[], currentElement: ElementId, minWeakness?: number): string {
+export function formatInterruptInstruction(
+  kinds: readonly BossInterruptKind[],
+  currentElement: ElementId,
+  minWeakness?: number,
+  hasLivingAdds = true,
+): string {
   if (kinds.length === 0) return '打断：按机制反制';
   const weak = minWeakness !== undefined && Number.isFinite(minWeakness) ? Math.max(1, Math.floor(minWeakness)) : 2;
   const labels: Readonly<Record<BossInterruptKind, string>> = {
     shield_break: '击破护盾', counter_element: `${ELEMENT_LABELS[getCounterElement(currentElement)] ?? '水'}行命中`,
     min_weakness: `施弱至≥${weak}`, charge_lock: '施加封能', clear_adds: '清除护卫',
   };
+  const omitClearAdds = !hasLivingAdds && kinds.some((k) => k !== 'clear_adds');
   const clauses: string[] = [];
   for (let i = 0; i < kinds.length; i += 1) {
     const k = kinds[i];
+    if (k === 'clear_adds' && omitClearAdds) continue;
     const t = k !== undefined ? labels[k] : undefined;
     if (t !== undefined && !clauses.includes(t)) clauses.push(t);
   }

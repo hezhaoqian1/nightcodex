@@ -110,12 +110,14 @@ const MODE_QUERY_KEYS: ReadonlyArray<readonly [BrowserMatureModeKey, string]> = 
   ['battleRewardMode', 'battleReward'],
   ['relicSynergyMode', 'relicSynergy'],
   ['eliteTrialMode', 'eliteTrial'],
+  ['altarMode', 'altar'],
+  ['secretRoomMode', 'secretRoom'],
 ];
 
 /**
  * Serializes `BrowserRunModeFlags` into minimal URL query params (without leading `?`/`&`)
  * that round-trip 1:1 through `resolveBrowserRunModeFlags` in `ExploreScene.ts`.
- * Returns `""` for default 9-mode browser entry so `/` stays query-free.
+ * Returns `""` for default 11-mode browser entry so `/` stays query-free.
  */
 export function serializeBrowserRunModeQuery(
   flags: BrowserRunModeFlags,
@@ -127,16 +129,15 @@ export function serializeBrowserRunModeQuery(
   }
   const baseDefault = !flags.legacy;
   for (const [modeKey, queryKey] of MODE_QUERY_KEYS) {
-    const val = flags[modeKey];
+    const val =
+      modeKey === 'altarMode' && extra?.altarMode !== undefined
+        ? extra.altarMode
+        : modeKey === 'secretRoomMode' && extra?.secretRoomMode !== undefined
+          ? extra.secretRoomMode
+          : flags[modeKey];
     if (val !== baseDefault) {
       parts.push(`${queryKey}=${val ? '1' : '0'}`);
     }
-  }
-  if (extra?.altarMode === true) {
-    parts.push('altar=1');
-  }
-  if (extra?.secretRoomMode === true) {
-    parts.push('secretRoom=1');
   }
   return parts.join('&');
 }
@@ -168,6 +169,8 @@ function resolveEffectiveShadowModes(options?: ShadowRunModeOptions): BrowserRun
     battleRewardMode: overrides.battleRewardMode ?? base.battleRewardMode,
     relicSynergyMode: overrides.relicSynergyMode ?? base.relicSynergyMode,
     eliteTrialMode: overrides.eliteTrialMode ?? base.eliteTrialMode,
+    altarMode: overrides.altarMode ?? base.altarMode,
+    secretRoomMode: overrides.secretRoomMode ?? base.secretRoomMode,
     explicitOverrides: overrides as BrowserRunModeOverrides,
   };
 }
@@ -185,8 +188,6 @@ export function createShadowRun(
     content: CONTENT_PACK,
     rollStarterAffixes: true,
     ...modePatch,
-    ...(options?.altarMode === true ? { altarMode: true } : {}),
-    ...(options?.secretRoomMode === true ? { secretRoomMode: true } : {}),
   });
 }
 
@@ -205,8 +206,6 @@ export function createShadowRunFromMeta(
     maxFloors,
     rollStarterAffixes: true,
     ...modePatch,
-    ...(options?.altarMode === true ? { altarMode: true } : {}),
-    ...(options?.secretRoomMode === true ? { secretRoomMode: true } : {}),
   });
   return createRun(seed, loadout);
 }
@@ -548,6 +547,18 @@ function evaluateBondConditionForEnemy(
 }
 
 /**
+ * Mirrors `src/sim/boss/mechanics.ts:isBossPhaseLockedForPact` & `src/ui/liveAdapter.ts:11354`:
+ * multi-phase bosses cannot be pacted before reaching their final phase.
+ */
+function isBossPhaseLockedForTarget(battle: BattleState, enemy: CreatureInstance): boolean {
+  return (
+    battle.bossState !== undefined &&
+    battle.bossState.bossUid === enemy.uid &&
+    battle.bossState.phase < battle.bossState.maxPhases
+  );
+}
+
+/**
  * Mirrors `src/ui/liveAdapter.ts:projectBattle` & `src/sim/battle/combat.ts:computePactFactors`
  * so pact decisions and DOM verification stay 100% accurate even after `[Tab]` target switches.
  */
@@ -557,8 +568,13 @@ function computeEffectivePactFactorsForTarget(state: RunState, targetIdx: number
     throw new Error('computeEffectivePactFactorsForTarget called without battle');
   }
   const enemy = battle.enemies[targetIdx];
-  if (enemy === undefined || enemy.uid === battle.pactTargetUid) {
+  if (enemy === undefined) {
     return battle.pactFactors;
+  }
+  if (enemy.uid === battle.pactTargetUid) {
+    return isBossPhaseLockedForTarget(battle, enemy) && battle.pactFactors.conditionMet
+      ? { ...battle.pactFactors, conditionMet: false }
+      : battle.pactFactors;
   }
   const speciesDef = SPECIES_BY_ID.get(enemy.speciesId);
   const isTargetBoss = battle.isBoss && targetIdx === 0;
@@ -588,7 +604,9 @@ function computeEffectivePactFactorsForTarget(state: RunState, targetIdx: number
       : isTargetBoss
         ? { kind: 'shield_broken' }
         : null;
-  const conditionMet = evaluateBondConditionForEnemy(bondCondition, enemy, battle);
+  const conditionMet =
+    !isBossPhaseLockedForTarget(battle, enemy) &&
+    evaluateBondConditionForEnemy(bondCondition, enemy, battle);
   return {
     weakness,
     sameClanCount,
@@ -2535,19 +2553,43 @@ export function shouldAcceptBloodPactAltar(
   }
   const rawPct = Number.isFinite(altar.hpCostPct) ? Math.floor(altar.hpCostPct) : 20;
   const safeHpCostPct = Math.max(10, Math.min(40, rawPct));
+  const hasVisionRelic = state.relics.some(
+    (r) => r.active && (r.id === 'relic_night_lantern' || r.id === 'relic_shadow_compass'),
+  );
+  if (altar.kind === 'sight_pact' && hasVisionRelic) {
+    return false;
+  }
+  const hasUnusedSanctuary = (state.dungeon.sanctuaries ?? []).some((s) => !s.used);
+  const earlyUnresolvedWithoutRecovery =
+    state.floor <= 2 && !state.dungeon.stairsUnlocked && !hasUnusedSanctuary;
+  const minAllyPostRatio =
+    altar.kind === 'sight_pact'
+      ? 0.6
+      : earlyUnresolvedWithoutRecovery
+        ? 0.45
+        : 0.35;
   let postRatioSum = 0;
   for (const m of living) {
     const safeMax = Math.max(1, m.maxHp);
     const desiredLoss = Math.max(1, Math.floor((safeMax * safeHpCostPct) / 100));
     const postHp = Math.max(1, m.hp - desiredLoss);
     const postRatio = postHp / safeMax;
-    if (postHp <= 1 || postRatio < 0.35) {
+    if (postHp <= 1 || postRatio < minAllyPostRatio) {
       return false;
     }
     postRatioSum += postRatio;
   }
   const avgPostRatio = postRatioSum / living.length;
-  const minAvgPostRatio = altar.kind === 'vitality_pact' ? 0.42 : 0.5;
+  const minAvgPostRatio =
+    altar.kind === 'sight_pact'
+      ? 0.75
+      : altar.kind === 'vitality_pact'
+        ? earlyUnresolvedWithoutRecovery
+          ? 0.5
+          : 0.42
+        : earlyUnresolvedWithoutRecovery
+          ? 0.6
+          : 0.5;
   return avgPostRatio >= minAvgPostRatio;
 }
 
@@ -2961,15 +3003,22 @@ export function decideExploreAction(
       if (sr.revealed) return false;
       const wx = sr.crackedWallPos.x;
       const wy = sr.crackedWallPos.y;
+      // Match `src/sim/dungeon/movement.ts:isInteriorPointInBounds` (`1..width-2`, `1..height-2`)
+      // so perimeter walls can never trigger an infinite `move_blocked` bump loop.
       return (
-        wx >= 0 &&
-        wy >= 0 &&
-        wx < dungeon.width &&
-        wy < dungeon.height &&
+        wx >= 1 &&
+        wy >= 1 &&
+        wx <= dungeon.width - 2 &&
+        wy <= dungeon.height - 2 &&
         dungeon.tiles[wy * dungeon.width + wx] === 'wall'
       );
     });
     if (unrevealedSecrets.length > 0) {
+      const isTideWarning =
+        state.floorThemeMode === true &&
+        state.floorTheme?.ruleId === 'corrode_tide' &&
+        state.floorTheme.corrodeTide?.phase === 'warning';
+      const tideMask = isTideWarning ? state.floorTheme?.corrodeTide?.floodedMask : undefined;
       for (const sr of unrevealedSecrets) {
         for (const dir of DIRECTIONS) {
           const vec = DIR_VEC[dir];
@@ -2977,6 +3026,28 @@ export function decideExploreAction(
             pos.x + vec.dx === sr.crackedWallPos.x &&
             pos.y + vec.dy === sr.crackedWallPos.y
           ) {
+            // Bumping a cracked wall advances `corrode_tide` (`src/sim/index.ts:5440-5449`).
+            // If standing on a flooded exterior tile during `'warning'`, step onto an adjacent
+            // dry tile first to avoid unnecessary tide-surge damage.
+            if (isTideWarning && !standingOnDryBeforeSurge && tideMask !== undefined) {
+              const occupiedByEnemy = new Set(unresolvedEncounters.map((e) => pointKey(e.pos)));
+              for (const escapeDir of DIRECTIONS) {
+                const ev = DIR_VEC[escapeDir];
+                const ex = pos.x + ev.dx;
+                const ey = pos.y + ev.dy;
+                if (
+                  isWalkable(dungeon, ex, ey) &&
+                  tideMask[ey * dungeon.width + ex] !== true &&
+                  !occupiedByEnemy.has(`${ex},${ey}`)
+                ) {
+                  return {
+                    keys: [DIR_TO_KEY[escapeDir]],
+                    simInput: { type: 'move', dir: escapeDir },
+                    reason: 'avoid_4f_tide_before_secret_bump',
+                  };
+                }
+              }
+            }
             return {
               keys: [DIR_TO_KEY[dir]],
               simInput: { type: 'move', dir },
@@ -2986,20 +3057,29 @@ export function decideExploreAction(
         }
       }
       const wallApproachTargets = new Set<string>();
+      const dryWallApproachTargets = new Set<string>();
       for (const sr of unrevealedSecrets) {
         for (const dir of DIRECTIONS) {
           const vec = DIR_VEC[dir];
           const nx = sr.crackedWallPos.x + vec.dx;
           const ny = sr.crackedWallPos.y + vec.dy;
           if (isWalkable(dungeon, nx, ny)) {
-            wallApproachTargets.add(`${nx},${ny}`);
+            const key = `${nx},${ny}`;
+            wallApproachTargets.add(key);
+            if (tideMask === undefined || tideMask[ny * dungeon.width + nx] !== true) {
+              dryWallApproachTargets.add(key);
+            }
           }
         }
       }
-      if (wallApproachTargets.size > 0) {
+      const preferredWallTargets =
+        isTideWarning && dryWallApproachTargets.size > 0
+          ? dryWallApproachTargets
+          : wallApproachTargets;
+      if (preferredWallTargets.size > 0) {
         const path = cautiousOnFloor1
-          ? bfsPath(dungeon, pos, wallApproachTargets, true)
-          : smartPath(wallApproachTargets);
+          ? bfsPath(dungeon, pos, preferredWallTargets, true)
+          : smartPath(preferredWallTargets);
         if (path !== null && path.length > 0 && path.length <= 24) {
           return moveStepFromPath(path, 'seek_secret_room_wall');
         }
@@ -3473,12 +3553,14 @@ export function verifyDomMatchesShadow(
           );
         }
 
-        // R55 (`9fe4af0` in `main @ 3c4ac63`) aligned `src/ui/liveAdapter.ts:computeRelicAndAffixPactBonusBpView`
-        // 1:1 with sim (`bond` relic synergy + `high_bond_sigil` trial bonus on `[Tab]` non-default targets).
+        // R55 (`9fe4af0`) aligned `[Tab]` pact bonus parity; `b464453` (`cdac3cb`) added Phase-1
+        // multi-phase boss pact lock (`showPhaseLockLabel` forces `.nc-condition-pill` = `'unmet'`).
         const effectiveFactors = computeEffectivePactFactorsForTarget(shadow, rawPactTargetIdx);
         const cond = effectiveFactors.bondCondition;
-        const expectedConditionPillState: 'hidden' | 'met' | 'unmet' =
-          cond === null || cond.kind === 'none'
+        const isPactTargetPhaseLocked = isBossPhaseLockedForTarget(battle, rawPactTarget);
+        const expectedConditionPillState: 'hidden' | 'met' | 'unmet' = isPactTargetPhaseLocked
+          ? 'unmet'
+          : cond === null || cond.kind === 'none'
             ? 'hidden'
             : effectiveFactors.conditionMet
               ? 'met'

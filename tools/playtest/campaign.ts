@@ -772,17 +772,37 @@ export async function runBaseCampCampaign(
   const wallStart = Date.now();
   const label = options.label ?? 'campaign';
   const requestedModes = options.browserModes ?? DEFAULT_BROWSER_RUN_MODE_FLAGS;
-  const altarMode = options.altarMode === true;
-  const secretRoomMode = options.secretRoomMode === true;
+  const altarOverride =
+    options.altarMode !== undefined && options.altarMode !== requestedModes.altarMode
+      ? options.altarMode
+      : undefined;
+  const secretRoomOverride =
+    options.secretRoomMode !== undefined &&
+    options.secretRoomMode !== requestedModes.secretRoomMode
+      ? options.secretRoomMode
+      : undefined;
+  const effectiveRequestedModes: BrowserRunModeFlags =
+    altarOverride !== undefined || secretRoomOverride !== undefined
+      ? {
+          ...requestedModes,
+          ...(altarOverride !== undefined ? { altarMode: altarOverride } : {}),
+          ...(secretRoomOverride !== undefined ? { secretRoomMode: secretRoomOverride } : {}),
+          explicitOverrides: {
+            ...requestedModes.explicitOverrides,
+            ...(altarOverride !== undefined ? { altarMode: altarOverride } : {}),
+            ...(secretRoomOverride !== undefined ? { secretRoomMode: secretRoomOverride } : {}),
+          },
+        }
+      : requestedModes;
   const queryParts: string[] = [];
   if (options.floors !== 5) {
     queryParts.push(`floors=${options.floors}`);
   }
-  const modeQuery = serializeBrowserRunModeQuery(requestedModes, { altarMode, secretRoomMode });
+  const modeQuery = serializeBrowserRunModeQuery(effectiveRequestedModes);
   if (modeQuery.length > 0) {
     queryParts.push(modeQuery);
   }
-  // Keep URL query-free on default 5-floor 9-mode runs (never add seed= or fresh=1 so persistence stays active).
+  // Keep URL query-free on default 5-floor 11-mode runs (never add seed= or fresh=1 so persistence stays active).
   const bootUrl =
     queryParts.length > 0 ? `${options.baseUrl}/?${queryParts.join('&')}` : `${options.baseUrl}/`;
   const resolvedBrowserModes = resolveBrowserRunModeFlags(bootUrl);
@@ -857,8 +877,6 @@ export async function runBaseCampCampaign(
 
     const shadowRun1 = createShadowRun(DEFAULT_CAMPAIGN_SEED, options.floors, {
       browserModes: resolvedBrowserModes,
-      ...(altarMode ? { altarMode: true } : {}),
-      ...(secretRoomMode ? { secretRoomMode: true } : {}),
     });
     run1 = await playRunOnPage({
       page,
@@ -1332,8 +1350,6 @@ export async function runBaseCampCampaign(
     const shadowRun2 = createShadowRunFromMeta(expectedRun2Seed, options.floors, metaBeforeRun2, {
       browserModes: resolvedBrowserModes,
       prevState: shadowRun1,
-      ...(altarMode ? { altarMode: true } : {}),
-      ...(secretRoomMode ? { secretRoomMode: true } : {}),
     });
     const expectedRun2Hash = hashShadow(shadowRun2);
     const expectedPreRunBaseline = buildExpectedPreRunBaseline(

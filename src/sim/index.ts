@@ -33,6 +33,7 @@ import {
   applyBossPhaseTransitionIfNeeded,
   createInitialBossBattleState,
   getBossHpFloor,
+  isBossPhaseLockedForPact,
 } from './boss';
 import {
   advanceCorrodeTide,
@@ -5031,6 +5032,7 @@ function enterBattle(
             postEnterPactBonusBp,
             serializedEnterBrokenUids,
             serializedEnterAdvantageHits,
+            isBossPhaseLockedForPact(bossState, livingEnemies[0] ?? null),
           ),
           ...(serializedEnterOnceKeys !== undefined
             ? { triggeredOnceKeys: serializedEnterOnceKeys }

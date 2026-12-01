@@ -2821,8 +2821,8 @@ export class ExploreScene extends Phaser.Scene {
       this.battleRewardModeEnabled = this.browserRunModes.battleRewardMode;
       this.relicSynergyModeEnabled = this.browserRunModes.relicSynergyMode;
       this.eliteTrialModeEnabled = this.browserRunModes.eliteTrialMode;
-      this.altarModeEnabled = parseAltarModeQuery(search);
-      this.secretRoomModeEnabled = parseSecretRoomModeQuery(search);
+      this.altarModeEnabled = this.browserRunModes.altarMode;
+      this.secretRoomModeEnabled = this.browserRunModes.secretRoomMode;
       const bootQuery = parseBootQuery(search);
       const isIsolatedBoot =
         !bootQuery.forceResume && (bootQuery.explicitSeed !== null || bootQuery.freshMeta);
@@ -2918,8 +2918,6 @@ export class ExploreScene extends Phaser.Scene {
             maxFloors: bootPlan.maxFloors,
             rollStarterAffixes: true,
             ...initialModePatch,
-            ...(this.altarModeEnabled ? { altarMode: true } : {}),
-            ...(this.secretRoomModeEnabled ? { secretRoomMode: true } : {}),
           });
           this.preRunUnboundStarterIds = hubLoadout.starterParty
             .map((spec) => spec.speciesId)
@@ -2935,8 +2933,6 @@ export class ExploreScene extends Phaser.Scene {
             content: CONTENT_PACK,
             rollStarterAffixes: true,
             ...initialModePatch,
-            ...(this.altarModeEnabled ? { altarMode: true } : {}),
-            ...(this.secretRoomModeEnabled ? { secretRoomMode: true } : {}),
             ...(bootPlan.initialCodex !== undefined ? { codex: bootPlan.initialCodex } : {}),
             ...(bootPlan.initialUnlockedRelicIds !== undefined
               ? { unlockedRelicIds: bootPlan.initialUnlockedRelicIds }
@@ -5438,10 +5434,6 @@ export class ExploreScene extends Phaser.Scene {
       maxFloors,
       rollStarterAffixes: true,
       ...restartModePatch,
-      ...(this.altarModeEnabled || prevState?.altarMode === true ? { altarMode: true } : {}),
-      ...(this.secretRoomModeEnabled || prevState?.secretRoomMode === true
-        ? { secretRoomMode: true }
-        : {}),
     });
     const loadout =
       meta === null && prevState !== null ? { ...baseLoadout, codex: prevState.codex } : baseLoadout;
@@ -7190,14 +7182,19 @@ export class ExploreScene extends Phaser.Scene {
     if (nextState.phase !== 'battle') {
       this.bossCoachDismissed = false;
       this.battleEntrance.reset();
-      if (
-        prevState.phase === 'battle' &&
-        !nextState.lastEvents.some(
-          (ev) => ev.type === 'boss_defeated' || ev.type === 'boss_ultimate_unleashed',
-        )
-      ) {
-        this.bossStageDirector.reset();
-        this.clearPendingBossCeremonies();
+      if (prevState.phase === 'battle') {
+        const keepVictoryBossBanner =
+          nextState.phase !== 'gameover' &&
+          nextState.lastEvents.some((ev) => ev.type === 'boss_defeated');
+        const keepUltWipeBanner =
+          nextState.phase === 'gameover' &&
+          nextState.lastEvents.some((ev) => ev.type === 'boss_ultimate_unleashed');
+        if (!keepVictoryBossBanner) {
+          this.clearPendingBossCeremonies();
+        }
+        if (!keepVictoryBossBanner && !keepUltWipeBanner) {
+          this.bossStageDirector.reset();
+        }
       }
       this.battleEntranceExploreVm = null;
       this.battleEntranceExploreDungeonView = null;
@@ -8244,6 +8241,20 @@ export class ExploreScene extends Phaser.Scene {
           this.pendingBattleStartFeedback = { state, vm, prevBattleView };
         }
       } else if (hasBossStageEvents) {
+        if (state.phase === 'gameover') {
+          this.clearPendingBossCeremonies();
+        }
+        let maxFoeHitDelayMs = 0;
+        for (const foeUid of this.scratchLastHitDelayMsByUid.keys()) {
+          const isPlayerUid = state.party.members.some((m) => m.uid === foeUid);
+          if (!isPlayerUid) {
+            const d = this.scratchLastHitDelayMsByUid.get(foeUid) ?? 0;
+            if (d > maxFoeHitDelayMs) maxFoeHitDelayMs = d;
+          }
+        }
+        const resolveBossCeremonyDelayMs = (bossUid: string): number =>
+          this.scratchLastHitDelayMsByUid.get(bossUid) ??
+          (maxFoeHitDelayMs > 0 ? maxFoeHitDelayMs : maxStepMotionDelayMs);
         let lastBossInterruptDelayMs = 0;
         let phaseChangedIdx = -1;
         for (let i = 0; i < state.lastEvents.length; i += 1) {
@@ -8265,7 +8276,7 @@ export class ExploreScene extends Phaser.Scene {
               if (ev.shieldGained > 0) details.push(`护盾 +${ev.shieldGained}`);
               if (ev.spdDelta > 0) details.push(`速度 +${ev.spdDelta}`);
               const bossPhaseDelayMs = Math.max(
-                this.scratchLastHitDelayMsByUid.get(ev.bossUid) ?? 0,
+                resolveBossCeremonyDelayMs(ev.bossUid),
                 lastBossInterruptDelayMs,
               );
               const phasePayload = {
@@ -8311,6 +8322,7 @@ export class ExploreScene extends Phaser.Scene {
                 prevBattleView?.bossStage?.archetypeId ??
                 'f3_abyss';
               const phase =
+                ev.phase ??
                 prevBattleView?.bossStage?.phase ??
                 (phaseChangedEv?.type === 'boss_phase_changed'
                   ? phaseChangedEv.fromPhase
@@ -8320,7 +8332,12 @@ export class ExploreScene extends Phaser.Scene {
               const directBossHitDelayMs = this.scratchLastHitDelayMsByUid.get(ev.bossUid);
               const interruptDelayMs =
                 ev.reason === 'clear_adds' || directBossHitDelayMs === undefined
-                  ? Math.max(directBossHitDelayMs ?? 0, maxDefeatDelayMs, maxStepMotionDelayMs)
+                  ? Math.max(
+                      directBossHitDelayMs ?? 0,
+                      maxFoeHitDelayMs,
+                      maxDefeatDelayMs,
+                      maxStepMotionDelayMs,
+                    )
                   : directBossHitDelayMs;
               if (interruptDelayMs > lastBossInterruptDelayMs) {
                 lastBossInterruptDelayMs = interruptDelayMs;
@@ -8361,19 +8378,21 @@ export class ExploreScene extends Phaser.Scene {
                     ? 'f3_kiln'
                     : 'f3_abyss');
               const phase =
-                phaseChangedEv?.type === 'boss_phase_changed'
+                ev.phase ??
+                (phaseChangedEv?.type === 'boss_phase_changed'
                   ? phaseChangedBeforeUlt
                     ? phaseChangedEv.toPhase
                     : phaseChangedEv.fromPhase
-                  : (state.battle?.bossState?.phase ?? prevBattleView?.bossStage?.phase ?? 1);
+                  : (state.battle?.bossState?.phase ?? prevBattleView?.bossStage?.phase ?? 1));
               const ultTargetRow =
-                phaseChangedBeforeUlt &&
+                ev.targetRow ??
+                (phaseChangedBeforeUlt &&
                 phaseChangedEv?.type === 'boss_phase_changed' &&
                 phaseChangedEv.toPhase === 2 &&
                 archId === 'f3_fume'
                   ? ('all' as const)
                   : (prevBattleView?.bossStage?.charge?.targetRow ??
-                    (archId === 'f3_fume' && phase === 1 ? ('back' as const) : ('all' as const)));
+                    (archId === 'f3_fume' && phase === 1 ? ('back' as const) : ('all' as const))));
               const meta = getBossPresentationMeta(archId, phase, ev.ultimateId, ev.element);
               const rawUltDelayMs = this.scratchBossUltDelayByUid.get(ev.bossUid) ?? 0;
               const ultVisualDelayMs = this.reducedMotion ? 0 : rawUltDelayMs;
@@ -8418,7 +8437,7 @@ export class ExploreScene extends Phaser.Scene {
                   ? BATTLE_STAGE_SLOTS.foeBackSlots[1]
                   : BATTLE_STAGE_SLOTS.foeBackSlots[0]);
               const summonDelayMs = Math.max(
-                this.scratchLastHitDelayMsByUid.get(ev.bossUid) ?? 0,
+                resolveBossCeremonyDelayMs(ev.bossUid),
                 lastBossInterruptDelayMs,
               );
               const summonPayload = {
@@ -8439,7 +8458,7 @@ export class ExploreScene extends Phaser.Scene {
             }
             case 'boss_element_shifted': {
               const shiftDelayMs = Math.max(
-                this.scratchLastHitDelayMsByUid.get(ev.bossUid) ?? 0,
+                resolveBossCeremonyDelayMs(ev.bossUid),
                 lastBossInterruptDelayMs,
               );
               const shiftPayload = {

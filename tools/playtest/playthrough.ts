@@ -1115,11 +1115,11 @@ export async function captureTaggedScreenshot(
   }
   const safeLabel = label.replace(/[^a-zA-Z0-9_-]/g, '_');
   const outPath = path.join(screenshotsDir, `${safeLabel}-${tag}.png`);
+  if (settleBeforeMs > 0) {
+    await sleep(settleBeforeMs);
+  }
   await pausePerfRecording(page);
   try {
-    if (settleBeforeMs > 0) {
-      await sleep(settleBeforeMs);
-    }
     await page.captureScreenshot(outPath);
   } finally {
     try {
@@ -1160,13 +1160,16 @@ export async function playRunOnPage(options: PlayRunOnPageOptions): Promise<Play
     if (options.screenshotsDir === null) {
       return;
     }
+    if (settleBeforeMs > 0) {
+      await sleep(settleBeforeMs);
+    }
     const shotStart = Date.now();
     const outPath = await captureTaggedScreenshot(
       page,
       options.screenshotsDir,
       options.runLabel,
       tag,
-      settleBeforeMs,
+      0,
     );
     screenshotPausedMs += Math.max(0, Date.now() - shotStart);
     if (outPath !== null) {
