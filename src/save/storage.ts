@@ -5086,7 +5086,13 @@ function isValidRunStateShape(
       }
       if (evType === 'boss_phase_changed') {
         const evSpec = getRegisteredBossSaveSpec(ev['archetypeId']);
-        if (evSpec === undefined || !bossSaveSpecMatchesFloor(evSpec, runFloor)) {
+        const toPhase = ev['toPhase'] as number;
+        if (
+          evSpec === undefined ||
+          !bossSaveSpecMatchesFloor(evSpec, runFloor) ||
+          toPhase > evSpec.maxPhases ||
+          (pinnedMaxPhase !== undefined && toPhase > pinnedMaxPhase)
+        ) {
           return false;
         }
       }

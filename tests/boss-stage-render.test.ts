@@ -1106,6 +1106,49 @@ describe('Boss Stage Presentation (`f3_abyss` & `f3_kiln` Floor 3 bosses)', () =
       expect(shiftBot <= intTop || shiftTop >= intBot).toBe(true);
       expect(shiftBot <= phaseTop || shiftTop >= phaseBot).toBe(true);
       expect(recTriple.texts.indexOf(shiftText!)).toBeGreaterThan(recTriple.texts.indexOf(intText!));
+
+      // [Audit P2-2b] Simultaneous unleash + phase + elementShift keeps badge clear of Charge Strip (>=192) & unleash/phase cards!
+      scene.bossStageDirector.reset();
+      scene.bossStageDirector.triggerUltimateUnleashed({
+        ultimateName: '窑烬焚坛',
+        ultimateId: 'kiln_inferno',
+        archetypeId: 'f3_kiln',
+        element: 'fire',
+        totalDamage: 42,
+        targetsHit: 3,
+      });
+      scene.bossStageDirector.triggerPhaseChange({
+        fromPhase: 1,
+        toPhase: 2,
+        phaseTitle: '开窑焚火',
+        detailTag: '护盾 +22 · 速度 +1',
+        bossPos: BATTLE_STAGE_SLOTS.foeFront,
+        viewportWidth: 1280,
+        viewportHeight: 720,
+        seed: 177,
+      });
+      scene.bossStageDirector.triggerElementShift({
+        fromElement: 'earth',
+        toElement: 'fire',
+        bossPos: BATTLE_STAGE_SLOTS.foeFront,
+        seed: 177,
+      });
+      scene.bossStageDirector.update(180);
+      const recUnleashCombo = createMockCanvas();
+      scene.bossStageDirector.drawOverlay(recUnleashCombo.ctx, 1280, 720);
+      const uShift = recUnleashCombo.texts.find((t) => t.text === '五行转相 · 土→火（改惧水）');
+      const uUlt = recUnleashCombo.texts.find((t) => t.text.includes('大招倾泻'));
+      const uPhase = recUnleashCombo.texts.find((t) => t.text.includes('开窑焚火'));
+      expect(uShift && uUlt && uPhase).toBeTruthy();
+      const uShiftTop = uShift!.y - 14;
+      const uShiftBot = uShift!.y + 14;
+      const uUltTop = uUlt!.y - 23;
+      const uUltBot = uUlt!.y + 43;
+      const uPhaseTop = uPhase!.y - 26;
+      const uPhaseBot = uPhase!.y + 52;
+      expect(uShiftTop).toBeGreaterThanOrEqual(192);
+      expect(uShiftBot <= uUltTop || uShiftTop >= uUltBot).toBe(true);
+      expect(uShiftBot <= uPhaseTop || uShiftTop >= uPhaseBot).toBe(true);
       cueSpy.mockRestore();
     } finally {
       scene.dispose();

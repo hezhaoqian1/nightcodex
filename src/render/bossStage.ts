@@ -800,32 +800,50 @@ export class BossStageDirector {
       const bx = clamp(Math.round(cx - bw * 0.5), VIEWPORT.safePadding, Math.max(VIEWPORT.safePadding, w - VIEWPORT.safePadding - bw));
       const floatY = this.reducedMotion ? 0 : -4 * easeOutCubic(t);
       const hudLayout = resolveBossHudLayout(w);
-      const minSafeY = Math.max(VIEWPORT.safePadding, hudLayout.y + hudLayout.barHeight + 6);
+      const minSafeY = Math.max(
+        VIEWPORT.safePadding,
+        hudLayout.chargeStripY + hudLayout.chargeHeight + 6,
+      );
       const maxSafeY = Math.max(minSafeY, h - HUD_BANDS.bottomDockHeight - badgeH - 8);
-      let phaseTop = h;
-      let phaseBottom = 0;
+      const blockers: Array<{ readonly top: number; readonly bot: number }> = [];
+      if (this.unleash.active && this.unleash.ageMs >= this.unleash.delayMs) {
+        const unleashCenterY = clampCenter(
+          this.phase.active ? h * 0.27 : h * 0.34,
+          33,
+          h - HUD_BANDS.bottomDockHeight,
+        );
+        blockers.push({ top: unleashCenterY - 33, bot: unleashCenterY + 33 });
+      }
+      if (interruptTopY !== null) {
+        blockers.push({ top: interruptTopY, bot: interruptTopY + 66 });
+      }
       if (this.phase.active) {
         const phaseCenterY = this.interrupt.active || this.unleash.active ? h * 0.49 : h * 0.43;
         const clampedPhaseCenter = clampCenter(phaseCenterY, 39, h);
-        phaseTop = clampedPhaseCenter - 39;
-        phaseBottom = clampedPhaseCenter + 39;
+        blockers.push({ top: clampedPhaseCenter - 39, bot: clampedPhaseCenter + 39 });
       }
-      let by = Math.round(cy - 104 - badgeH * 0.5 + floatY);
-      if (this.phase.active && by + badgeH > phaseTop - 8) {
-        by = Math.round(phaseTop - 8 - badgeH);
-      }
-      if (interruptTopY !== null) {
-        const interruptBottomY = interruptTopY + 66;
-        if (by + badgeH > interruptTopY - 6 && by < interruptBottomY + 6) {
-          const aboveInt = Math.round(interruptTopY - 8 - badgeH);
-          const belowInt = Math.round(interruptBottomY + 8);
-          if (aboveInt >= minSafeY) {
-            by = aboveInt;
-          } else if (!this.phase.active || belowInt + badgeH <= phaseTop - 6) {
-            by = belowInt;
-          } else {
-            by = Math.round(phaseBottom + 10);
+      const overlapsAny = (candY: number): boolean =>
+        blockers.some((b) => candY + badgeH > b.top - 6 && candY < b.bot + 6);
+      const preferredY = clamp(Math.round(cy - 104 - badgeH * 0.5 + floatY), minSafeY, maxSafeY);
+      let by = preferredY;
+      if (overlapsAny(by)) {
+        const candidates: number[] = [];
+        for (const b of blockers) {
+          candidates.push(Math.round(b.top - 8 - badgeH));
+          candidates.push(Math.round(b.bot + 8));
+        }
+        let bestY: number | null = null;
+        let bestDist = Number.POSITIVE_INFINITY;
+        for (const rawC of candidates) {
+          if (rawC < minSafeY || rawC > maxSafeY || overlapsAny(rawC)) continue;
+          const dist = Math.abs(rawC - preferredY);
+          if (dist < bestDist) {
+            bestDist = dist;
+            bestY = rawC;
           }
+        }
+        if (bestY !== null) {
+          by = bestY;
         }
       }
       by = clamp(by, minSafeY, maxSafeY);
