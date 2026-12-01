@@ -7077,7 +7077,11 @@ function projectDungeon(state: RunState): DungeonView {
   }
 
   const sanctuaries =
-    rawDungeon !== null && Array.isArray(rawDungeon.sanctuaries) ? rawDungeon.sanctuaries : [];
+    state.sanctuaryMode === true &&
+    rawDungeon !== null &&
+    Array.isArray(rawDungeon.sanctuaries)
+      ? rawDungeon.sanctuaries
+      : [];
   for (let i = 0; i < sanctuaries.length; i += 1) {
     const sanctuary = sanctuaries[i];
     if (!isRecord(sanctuary) || sanctuary.used === true || !isRecord(sanctuary.pos)) continue;
@@ -7087,7 +7091,12 @@ function projectDungeon(state: RunState): DungeonView {
     }
   }
 
-  const vaults = rawDungeon !== null && Array.isArray(rawDungeon.vaults) ? rawDungeon.vaults : [];
+  const vaults =
+    state.vaultMode === true &&
+    rawDungeon !== null &&
+    Array.isArray(rawDungeon.vaults)
+      ? rawDungeon.vaults
+      : [];
   for (let i = 0; i < vaults.length; i += 1) {
     const vault = vaults[i];
     if (!isRecord(vault) || vault.opened === true || !isRecord(vault.pos)) continue;
@@ -7097,7 +7106,12 @@ function projectDungeon(state: RunState): DungeonView {
     }
   }
 
-  const traps = rawDungeon !== null && Array.isArray(rawDungeon.traps) ? rawDungeon.traps : [];
+  const traps =
+    state.trapMode === true &&
+    rawDungeon !== null &&
+    Array.isArray(rawDungeon.traps)
+      ? rawDungeon.traps
+      : [];
   for (let i = 0; i < traps.length; i += 1) {
     const trap = traps[i];
     if (
@@ -7120,7 +7134,12 @@ function projectDungeon(state: RunState): DungeonView {
     rawDungeon !== null && Array.isArray(rawDungeon.visible) ? rawDungeon.visible : [];
   const explored =
     rawDungeon !== null && Array.isArray(rawDungeon.explored) ? rawDungeon.explored : [];
-  const altars = rawDungeon !== null && Array.isArray(rawDungeon.altars) ? rawDungeon.altars : [];
+  const altars =
+    state.altarMode === true &&
+    rawDungeon !== null &&
+    Array.isArray(rawDungeon.altars)
+      ? rawDungeon.altars
+      : [];
   let altarUnspent = 0;
   for (let i = 0; i < altars.length; i += 1) {
     const altar = altars[i];
@@ -7231,7 +7250,12 @@ function projectDungeon(state: RunState): DungeonView {
     }
   }
 
-  const baseFloorTelemetry = computeFloorTelemetry(rawDungeon as RunState['dungeon'] | null);
+  const baseFloorTelemetry = computeFloorTelemetry(rawDungeon as RunState['dungeon'] | null, {
+    sanctuaryMode: state.sanctuaryMode === true,
+    vaultMode: state.vaultMode === true,
+    trapMode: state.trapMode === true,
+    altarMode: state.altarMode === true,
+  });
   const floorTelemetry: FloorTelemetryView =
     altarUnspent > 0 || eliteTrialUnresolved > 0 || secretRoomUnclaimed > 0
       ? {
@@ -12216,6 +12240,10 @@ export function createLiveViewModelSource(
   let lastSteps = -1;
   let lastFloorThemeMode: boolean | undefined;
   let lastFloorThemeRef: RunState['floorTheme'];
+  let lastSanctuaryMode: boolean | undefined;
+  let lastVaultMode: boolean | undefined;
+  let lastTrapMode: boolean | undefined;
+  let lastAltarMode: boolean | undefined;
   let lastEliteTrialMode: boolean | undefined;
   let lastSecretRoomMode: boolean | undefined;
   let cachedDungeonView: DungeonView | null = null;
@@ -12317,6 +12345,10 @@ export function createLiveViewModelSource(
         stepsTaken !== lastSteps ||
         state.floorThemeMode !== lastFloorThemeMode ||
         state.floorTheme !== lastFloorThemeRef ||
+        state.sanctuaryMode !== lastSanctuaryMode ||
+        state.vaultMode !== lastVaultMode ||
+        state.trapMode !== lastTrapMode ||
+        state.altarMode !== lastAltarMode ||
         state.eliteTrialMode !== lastEliteTrialMode ||
         state.secretRoomMode !== lastSecretRoomMode
       ) {
@@ -12327,6 +12359,10 @@ export function createLiveViewModelSource(
         lastSteps = stepsTaken;
         lastFloorThemeMode = state.floorThemeMode;
         lastFloorThemeRef = state.floorTheme;
+        lastSanctuaryMode = state.sanctuaryMode;
+        lastVaultMode = state.vaultMode;
+        lastTrapMode = state.trapMode;
+        lastAltarMode = state.altarMode;
         lastEliteTrialMode = state.eliteTrialMode;
         lastSecretRoomMode = state.secretRoomMode;
         cachedDungeonView = projectDungeon(state);

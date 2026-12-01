@@ -2163,7 +2163,7 @@ export function mountHud(
   // =========================================================================
   const bindingBar = createEl('section', 'nc-binding-bar');
   bindingBar.hidden = true;
-  bindingBar.setAttribute('aria-label', '结契概率面板');
+  bindingBar.setAttribute('aria-label', '结契概率明细');
 
   const bindingTop = createEl('div', 'nc-binding-top');
   const bindingTargetWrap = createEl('div', 'nc-binding-target');

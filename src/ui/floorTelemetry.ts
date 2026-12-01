@@ -6,8 +6,10 @@
  * - Pure integer arithmetic, zero side effects, zero hot-path temporary collections.
  * - `exploredPct` counts strictly walkable tiles (`tile !== 'wall'`) where `explored[idx] === true`.
  * - `discoveredUnclaimedRelics`, `discoveredUnclaimedSanctuaries`, `discoveredUnopenedVaults`,
- *   & `discoveredActiveTraps` ONLY count nodes on tiles with `explored[idx] === true`
+ *   `discoveredActiveTraps`, & `altarUnspent` ONLY count nodes on explored/visible tiles
  *   (and `trap.visible !== false` for traps), never leaking undiscovered floor contents.
+ * - Optional `modes` gates sanctuaries/vaults/traps/altars strictly on `=== true` when provided
+ *   (omitting `modes` preserves backward-compatible counting for standalone telemetry callers).
  * - `stairsStatus` reports `'undiscovered'` whenever the stairs tile is not yet `explored === true`,
  *   never spoiling whether a Boss locks the stairs before the player discovers them.
  */
@@ -16,6 +18,13 @@ import type { DungeonFloor, Point } from '../sim/index';
 import type { FloorStairsStatus, FloorTelemetryView } from './viewModel';
 
 export type { FloorStairsStatus, FloorTelemetryView };
+
+export interface FloorTelemetryModeFlags {
+  readonly sanctuaryMode?: boolean;
+  readonly vaultMode?: boolean;
+  readonly trapMode?: boolean;
+  readonly altarMode?: boolean;
+}
 
 export const FLOOR_STAIRS_LABELS: Readonly<Record<FloorStairsStatus, string>> = {
   undiscovered: '石阶·未寻',
@@ -53,6 +62,7 @@ function isTileExploredAt(
 
 export function computeFloorTelemetry(
   dungeon: DungeonFloor | null | undefined,
+  modes?: FloorTelemetryModeFlags,
 ): FloorTelemetryView {
   if (!dungeon) {
     return {
@@ -65,6 +75,11 @@ export function computeFloorTelemetry(
     };
   }
 
+  const allowSanctuaries = modes === undefined || modes.sanctuaryMode === true;
+  const allowVaults = modes === undefined || modes.vaultMode === true;
+  const allowTraps = modes === undefined || modes.trapMode === true;
+  const allowAltars = modes === undefined || modes.altarMode === true;
+
   const width =
     typeof dungeon.width === 'number' && Number.isFinite(dungeon.width) && dungeon.width > 0
       ? Math.floor(dungeon.width)
@@ -76,6 +91,7 @@ export function computeFloorTelemetry(
   const totalCells = width * height;
 
   const tiles = Array.isArray(dungeon.tiles) ? dungeon.tiles : [];
+  const visible = Array.isArray(dungeon.visible) ? dungeon.visible : [];
   const explored = Array.isArray(dungeon.explored) ? dungeon.explored : [];
   const scanCells = Math.min(totalCells, tiles.length);
 
@@ -128,11 +144,11 @@ export function computeFloorTelemetry(
   }
 
   let discoveredUnclaimedSanctuaries = 0;
-  if (totalCells > 0 && Array.isArray(dungeon.sanctuaries)) {
+  if (allowSanctuaries && totalCells > 0 && Array.isArray(dungeon.sanctuaries)) {
     for (let i = 0; i < dungeon.sanctuaries.length; i += 1) {
       const sanctuary = dungeon.sanctuaries[i];
       if (
-        sanctuary !== undefined &&
+        typeof sanctuary === 'object' &&
         sanctuary !== null &&
         sanctuary.used !== true &&
         isTileExploredAt(sanctuary.pos, width, height, explored)
@@ -143,11 +159,11 @@ export function computeFloorTelemetry(
   }
 
   let discoveredUnopenedVaults = 0;
-  if (totalCells > 0 && Array.isArray(dungeon.vaults)) {
+  if (allowVaults && totalCells > 0 && Array.isArray(dungeon.vaults)) {
     for (let i = 0; i < dungeon.vaults.length; i += 1) {
       const vault = dungeon.vaults[i];
       if (
-        vault !== undefined &&
+        typeof vault === 'object' &&
         vault !== null &&
         vault.opened !== true &&
         isTileExploredAt(vault.pos, width, height, explored)
@@ -158,11 +174,11 @@ export function computeFloorTelemetry(
   }
 
   let discoveredActiveTraps = 0;
-  if (totalCells > 0 && Array.isArray(dungeon.traps)) {
+  if (allowTraps && totalCells > 0 && Array.isArray(dungeon.traps)) {
     for (let i = 0; i < dungeon.traps.length; i += 1) {
       const trap = dungeon.traps[i];
       if (
-        trap !== undefined &&
+        typeof trap === 'object' &&
         trap !== null &&
         trap.triggered !== true &&
         trap.disarmed !== true &&
@@ -170,6 +186,22 @@ export function computeFloorTelemetry(
         isTileExploredAt(trap.pos, width, height, explored)
       ) {
         discoveredActiveTraps += 1;
+      }
+    }
+  }
+
+  let altarUnspent = 0;
+  if (allowAltars && totalCells > 0 && Array.isArray(dungeon.altars)) {
+    for (let i = 0; i < dungeon.altars.length; i += 1) {
+      const altar = dungeon.altars[i];
+      if (
+        typeof altar === 'object' &&
+        altar !== null &&
+        altar.used !== true &&
+        (isTileExploredAt(altar.pos, width, height, explored) ||
+          isTileExploredAt(altar.pos, width, height, visible))
+      ) {
+        altarUnspent += 1;
       }
     }
   }
@@ -196,6 +228,7 @@ export function computeFloorTelemetry(
     discoveredUnclaimedSanctuaries,
     ...(discoveredUnopenedVaults > 0 ? { discoveredUnopenedVaults } : {}),
     ...(discoveredActiveTraps > 0 ? { discoveredActiveTraps } : {}),
+    ...(altarUnspent > 0 ? { altarUnspent } : {}),
     stairsStatus,
     stairsLabel: FLOOR_STAIRS_LABELS[stairsStatus],
   };
