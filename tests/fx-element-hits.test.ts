@@ -4878,4 +4878,175 @@ describe('RedTeam Audit Fixes (9b97589c + 7a0e268b Photosensitivity, Calm Mode &
     expect(Math.abs(lvBanner.x - 780)).toBeLessThanOrEqual(4);
     expect(Math.abs(lvBanner.y - 400)).toBeLessThanOrEqual(4);
   });
+
+  it('[Audit R4 P2-5] excludes wide [J]/[K] 越排满伤 back-foe pills in Phases 1-3 and allyFront clan telemetry ribbon in Phase 3', () => {
+    const assertCalloutsClearRects = (
+      dir: BattleVfxDirector,
+      rects: ReadonlyArray<{ readonly name: string; readonly minX: number; readonly maxX: number; readonly minY: number; readonly maxY: number }>,
+    ): void => {
+      const internal = dir as unknown as {
+        callouts: Array<{ text: string; x: number; y: number; fontSize: number; durationMs: number }>;
+        computeCalloutOffsetY: (ageMs: number, durationMs: number) => number;
+      };
+      expect(internal.callouts.length).toBeGreaterThan(0);
+      for (const c of internal.callouts) {
+        let units = 0;
+        for (let idx = 0; idx < c.text.length; idx += 1) {
+          units += c.text.charCodeAt(idx) > 0x2e7f ? 1.0 : 0.62;
+        }
+        const halfW = Math.max(20, Math.ceil(units * c.fontSize * 0.5) + 4);
+        const halfH = Math.ceil(c.fontSize * 0.62);
+        const topY = c.y + internal.computeCalloutOffsetY(c.durationMs, c.durationMs) - halfH;
+        const botY = c.y + halfH;
+        for (const rect of rects) {
+          const overlaps =
+            c.x + halfW > rect.minX &&
+            c.x - halfW < rect.maxX &&
+            botY > rect.minY &&
+            topY < rect.maxY;
+          expect(
+            overlaps,
+            `Callout "${c.text}" at (${c.x.toFixed(1)}, ${topY.toFixed(1)}..${botY.toFixed(1)}) must NOT overlap ${rect.name}`,
+          ).toBe(false);
+        }
+      }
+    };
+
+    const rects = [
+      { name: 'foeBack[0] [J]/[K] pill', minX: 896, maxX: 1036, minY: 262, maxY: 282 },
+      { name: 'foeBack[1] [J]/[K] pill', minX: 1086, maxX: 1226, minY: 262, maxY: 282 },
+      { name: 'allyFront telemetry ribbon', minX: 270, maxX: 590, minY: 390, maxY: 424 },
+    ] as const;
+
+    // 1. Direct outer wings of [J]/[K] 越排满伤 pills (896..916 / 1016..1036, y=262..282)
+    const wingDir = new BattleVfxDirector({ calloutClarity: false, reducedStimulus: true });
+    const directTargets: readonly { readonly pos: Point2D; readonly label: string }[] = [
+      { pos: { x: 890, y: 380 }, label: '印' },
+      { pos: { x: 1042, y: 380 }, label: '印' },
+      { pos: { x: 1080, y: 380 }, label: '印' },
+      { pos: { x: 1232, y: 380 }, label: '印' },
+    ];
+    for (let i = 0; i < directTargets.length; i += 1) {
+      wingDir.trigger(
+        makeEvent({
+          id: `r4_p25_wing_${i}`,
+          kind: 'weakness_add',
+          sourceId: 'ally_1',
+          targetId: `foe_wing_${i}`,
+          value: 1,
+          label: directTargets[i]!.label,
+        }),
+        { sourcePos: BATTLE_STAGE_SLOTS.allyFront, targetPos: directTargets[i]!.pos },
+      );
+    }
+    assertCalloutsClearRects(wingDir, rects);
+
+    // 2. Crowded Phase-3 fallback on allyFront (saturating upper sky so Phase 3 must still reject allyFront telemetry ribbon)
+    const allyDir = new BattleVfxDirector({ calloutClarity: false, reducedStimulus: true });
+    for (let i = 0; i < 12; i += 1) {
+      allyDir.trigger(
+        makeEvent({
+          id: `r4_p25_ally_${i}`,
+          kind: i < 8 ? 'crit' : 'hit',
+          sourceId: 'foe_1',
+          targetId: `ally_f_${i}`,
+          value: 20 + i * 3,
+          label: i < 8 ? '绝杀暴击' : `${18 + i}`,
+        }),
+        {
+          sourcePos: BATTLE_STAGE_SLOTS.foeFront,
+          targetPos: i >= 8 ? { x: 430, y: 496 } : BATTLE_STAGE_SLOTS.allyFront,
+        },
+      );
+    }
+    assertCalloutsClearRects(allyDir, rects);
+  });
+
+  it('[Audit R5 #1 & #5] excludes active battle relic-synergy HUD bounds from callouts and enforces <3Hz across external Boss unleash flashes', () => {
+    // (#1) Active .nc-relic-synergy-hud rect at top-right (924..1264, 62..232) must not occlude back-row foe callouts
+    const synDir = new BattleVfxDirector({ calloutClarity: true, reducedStimulus: false });
+    synDir.setBossHudActive(true);
+    const synergyRect = { x: 924, y: 62, width: 340, height: 170 } as const;
+    synDir.setRelicSynergyHudBounds(synergyRect);
+
+    const backEvents: readonly { readonly id: string; readonly kind: BattleEventView['kind']; readonly pos: Point2D; readonly label: string; readonly value: number | null }[] = [
+      { id: 'r5_syn_0', kind: 'shield_break', pos: BATTLE_STAGE_SLOTS.foeBackSlots[0], label: '破盾', value: null },
+      { id: 'r5_syn_1', kind: 'weakness_add', pos: BATTLE_STAGE_SLOTS.foeBackSlots[0], label: '弱+2', value: 2 },
+      { id: 'r5_syn_2', kind: 'hit', pos: BATTLE_STAGE_SLOTS.foeBackSlots[1], label: '31', value: 31 },
+      { id: 'r5_syn_3', kind: 'crit', pos: BATTLE_STAGE_SLOTS.foeBackSlots[1], label: '48', value: 48 },
+    ];
+    for (const item of backEvents) {
+      synDir.trigger(
+        makeEvent({
+          id: item.id,
+          kind: item.kind,
+          sourceId: 'ally_1',
+          targetId: item.id,
+          value: item.value,
+          label: item.label,
+        }),
+        { sourcePos: BATTLE_STAGE_SLOTS.allyFront, targetPos: item.pos },
+      );
+    }
+    const synInternal = synDir as unknown as {
+      callouts: Array<{ text: string; x: number; y: number; fontSize: number; durationMs: number }>;
+      computeCalloutOffsetY: (ageMs: number, durationMs: number) => number;
+    };
+    expect(synInternal.callouts.length).toBeGreaterThanOrEqual(3);
+    for (const c of synInternal.callouts) {
+      let units = 0;
+      for (let idx = 0; idx < c.text.length; idx += 1) {
+        units += c.text.charCodeAt(idx) > 0x2e7f ? 1.0 : 0.62;
+      }
+      const halfW = Math.max(20, Math.ceil(units * c.fontSize * 0.5) + 4);
+      const halfH = Math.ceil(c.fontSize * 0.62);
+      const topY = c.y + synInternal.computeCalloutOffsetY(c.durationMs, c.durationMs) - halfH;
+      const botY = c.y + halfH;
+      const overlaps =
+        c.x + halfW > synergyRect.x &&
+        c.x - halfW < synergyRect.x + synergyRect.width &&
+        botY > synergyRect.y &&
+        topY < synergyRect.y + synergyRect.height;
+      expect(
+        overlaps,
+        `Callout "${c.text}" at (${c.x.toFixed(1)}, ${topY.toFixed(1)}..${botY.toFixed(1)}) must clear active synergy HUD`,
+      ).toBe(false);
+    }
+    synDir.setRelicSynergyHudBounds(null);
+
+    // (#5) External Boss unleash flash at t=0ms must block Beat-1 (200ms) impact_flash & UnitHitFlash (both post-queued and pre-queued!)
+    const flashDir = new BattleVfxDirector();
+    // Simulate ExploreScene Loop 1 queueing Beat-1 crit at delayMs=200 BEFORE Loop 2 invokes recordExternalFlash(0)
+    flashDir.trigger(
+      makeEvent({ id: 'r5_ext_b1_crit', kind: 'crit', sourceId: 'ally_1', targetId: 'boss_1', value: 42 }),
+      {
+        sourcePos: BATTLE_STAGE_SLOTS.allyFront,
+        targetPos: BATTLE_STAGE_SLOTS.foeFront,
+        element: 'fire',
+        delayMs: 200,
+      },
+    );
+    flashDir.recordExternalFlash(0);
+    expect(flashDir.wouldExceedFlashRateAt(200)).toBe(true);
+    expect(flashDir.wouldExceedFlashRateAt(350)).toBe(false);
+    // Advance to 210ms: Beat-1 crit must have ZERO impact_flash and ZERO UnitHitFlash
+    flashDir.update(0.21);
+    const flashInternal = flashDir as unknown as {
+      stageEffects: Array<{ kind: string; ageMs: number; suppressCoreFlare?: boolean }>;
+      hitFlashes: Array<{ unitId: string; ageMs: number }>;
+    };
+    expect(flashInternal.stageEffects.some((e) => e.kind === 'impact_flash')).toBe(false);
+    expect(flashInternal.hitFlashes.length).toBe(0);
+    // Subsequent hit triggered at 210ms (still < 334ms after external flash) must also be blocked
+    flashDir.trigger(
+      makeEvent({ id: 'r5_ext_late_crit', kind: 'crit', sourceId: 'ally_1', targetId: 'boss_1', value: 36 }),
+      {
+        sourcePos: BATTLE_STAGE_SLOTS.allyFront,
+        targetPos: BATTLE_STAGE_SLOTS.foeFront,
+        element: 'metal',
+      },
+    );
+    expect(flashInternal.stageEffects.some((e) => e.kind === 'impact_flash')).toBe(false);
+    expect(flashInternal.hitFlashes.length).toBe(0);
+  });
 });

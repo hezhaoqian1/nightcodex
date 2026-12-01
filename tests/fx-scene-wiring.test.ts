@@ -4227,6 +4227,262 @@ describe('ExploreScene FX/Audio/StatusAura Wiring & Audit Fixes (P1-3.1, P2-1.2,
       );
       expect(vfxSpy.mock.calls[0]?.[1]?.piercesShield).toBeUndefined();
       expect(sfxSpy.mock.calls[0]?.[0]?.piercesShield).toBeUndefined();
+
+      // (k) [Audit R4 P1-1] ember_furnace (HP-cost recoil at lastEvents[0] + pierce hit at lastEvents[1]) vs 0-shield Boss that gains +25 shield on boss_phase_changed -> NO false pierce
+      vfxSpy.mockClear();
+      sfxSpy.mockClear();
+      const zeroShieldBossPrev = makeBattleView({
+        isBoss: true,
+        foes: [makeUnit({ instanceId: 'f0', side: 'foe', row: 'front', isBoss: true, hp: 160, shield: 0, element: 'earth' })],
+      });
+      const postPhaseBossNext = makeBattleView({
+        isBoss: true,
+        foes: [makeUnit({ instanceId: 'f0', side: 'foe', row: 'front', isBoss: true, hp: 100, shield: 25, element: 'fire' })],
+        recentEvents: [
+          { id: 'sim_80_0', kind: 'ember_recoil', sourceId: null, targetId: 'a0', value: 8, effectiveness: null, label: '燃血 8' },
+          { id: 'sim_80_1', kind: 'hit', sourceId: 'a0', targetId: 'f0', value: 30, effectiveness: 'neutral', label: '30' },
+        ],
+      });
+      scene.triggerFeedbackForStep(
+        {
+          ...runBase,
+          tick: 80,
+          phase: 'battle',
+          lastEvents: [
+            {
+              type: 'status_damage',
+              targetUid: 'a0',
+              statusId: 'ember_recoil',
+              damage: 8,
+              blockedByShield: 0,
+              remainingHp: 72,
+              stacks: 0,
+            },
+            {
+              type: 'attack_resolved',
+              actorUid: 'a0',
+              targetUid: 'f0',
+              skillId: 'ember_furnace',
+              damage: 30,
+              relation: 'neutral',
+              isCrit: false,
+              blockedByShield: 0,
+            },
+            {
+              type: 'boss_phase_changed',
+              bossUid: 'f0',
+              archetypeId: 'f3_kiln',
+              fromPhase: 1,
+              toPhase: 2,
+              shieldGained: 25,
+              spdDelta: 1,
+            },
+          ],
+        },
+        { ...scene.currentVm, phase: 'battle', battle: postPhaseBossNext },
+        zeroShieldBossPrev,
+      );
+      const hitCallK = vfxSpy.mock.calls.find(([ev]) => ev.id === 'sim_80_1');
+      expect(hitCallK?.[1]?.piercesShield).toBeUndefined();
+      expect(sfxSpy.mock.calls[0]?.[0]?.piercesShield).toBeUndefined();
+
+      // (l) [Audit R4 P1-1] Beat-0 Boss hit + Beat-1 uni_cinder_thrust vs 0-shield Boss + EOT boss_charge_started (+25 shield) -> NO false pierce;
+      //     AND Beat-0 non-boss foe non-shield hit + Beat-1 uni_cinder_thrust + EOT seal_rebound (+10 shield) -> NO false pierce
+      vfxSpy.mockClear();
+      sfxSpy.mockClear();
+      const beat1ChargeNext = makeBattleView({
+        isBoss: true,
+        foes: [makeUnit({ instanceId: 'f0', side: 'foe', row: 'front', isBoss: true, hp: 136, shield: 25, element: 'earth' })],
+        recentEvents: [
+          { id: 'sim_81_0', kind: 'hit', sourceId: 'f0', targetId: 'a0', value: 12, effectiveness: 'neutral', label: '12' },
+          { id: 'sim_81_1', kind: 'hit', sourceId: 'a0', targetId: 'f0', value: 24, effectiveness: 'neutral', label: '24' },
+        ],
+      });
+      scene.triggerFeedbackForStep(
+        {
+          ...runBase,
+          tick: 81,
+          phase: 'battle',
+          lastEvents: [
+            {
+              type: 'attack_resolved',
+              actorUid: 'f0',
+              targetUid: 'a0',
+              skillId: 'echo_bell',
+              damage: 12,
+              relation: 'neutral',
+              isCrit: false,
+              blockedByShield: 0,
+            },
+            {
+              type: 'attack_resolved',
+              actorUid: 'a0',
+              targetUid: 'f0',
+              skillId: 'uni_cinder_thrust',
+              damage: 24,
+              relation: 'neutral',
+              isCrit: false,
+              blockedByShield: 0,
+            },
+            {
+              type: 'boss_charge_started',
+              bossUid: 'f0',
+              ultimateId: 'kiln_inferno',
+              element: 'earth',
+              remainingTurns: 2,
+              shieldGained: 25,
+              interruptKinds: ['counter_element'],
+            },
+          ],
+        },
+        { ...scene.currentVm, phase: 'battle', battle: beat1ChargeNext },
+        zeroShieldBossPrev,
+      );
+      const hitCallL1 = vfxSpy.mock.calls.find(([ev]) => ev.id === 'sim_81_1');
+      expect(hitCallL1?.[1]?.piercesShield).toBeUndefined();
+      expect(sfxSpy.mock.calls[1]?.[0]?.piercesShield).toBeUndefined();
+
+      vfxSpy.mockClear();
+      sfxSpy.mockClear();
+      const eotPassiveNext = makeBattleView({
+        foes: [makeUnit({ instanceId: 'f0', side: 'foe', row: 'front', hp: 26, shield: 10 })],
+        recentEvents: [
+          { id: 'sim_82_0', kind: 'hit', sourceId: 'f0', targetId: 'a0', value: 10, effectiveness: 'neutral', label: '10' },
+          { id: 'sim_82_1', kind: 'hit', sourceId: 'a0', targetId: 'f0', value: 24, effectiveness: 'neutral', label: '24' },
+        ],
+      });
+      scene.triggerFeedbackForStep(
+        {
+          ...runBase,
+          tick: 82,
+          phase: 'battle',
+          lastEvents: [
+            {
+              type: 'attack_resolved',
+              actorUid: 'f0',
+              targetUid: 'a0',
+              skillId: 'echo_bell',
+              damage: 10,
+              relation: 'neutral',
+              isCrit: false,
+              blockedByShield: 0,
+            },
+            {
+              type: 'attack_resolved',
+              actorUid: 'a0',
+              targetUid: 'f0',
+              skillId: 'uni_cinder_thrust',
+              damage: 24,
+              relation: 'neutral',
+              isCrit: false,
+              blockedByShield: 0,
+            },
+            { type: 'status_applied', targetUid: 'a0', statusId: 'seal', stacks: 1 },
+          ],
+        },
+        { ...scene.currentVm, phase: 'battle', battle: eotPassiveNext },
+        unshieldedPrev,
+      );
+      const hitCallL2 = vfxSpy.mock.calls.find(([ev]) => ev.id === 'sim_82_1');
+      expect(hitCallL2?.[1]?.piercesShield).toBeUndefined();
+      expect(sfxSpy.mock.calls[1]?.[0]?.piercesShield).toBeUndefined();
+
+      // (m) [Audit R4 P1-1] Mixed pierce + non-piercing detonate_status skill (seal_cinnabar): Effect 1 gets piercesShield, Effect 2 follow-up detonate hit MUST omit piercesShield
+      vfxSpy.mockClear();
+      sfxSpy.mockClear();
+      const cinnabarNext = makeBattleView({
+        foes: [makeUnit({ instanceId: 'f0', side: 'foe', row: 'front', hp: 10, shield: 18 })],
+        recentEvents: [
+          { id: 'sim_83_0', kind: 'hit', sourceId: 'a0', targetId: 'f0', value: 14, effectiveness: 'neutral', label: '14' },
+          { id: 'sim_83_1', kind: 'hit', sourceId: 'a0', targetId: 'f0', value: 26, effectiveness: 'neutral', label: '26' },
+        ],
+      });
+      scene.triggerFeedbackForStep(
+        {
+          ...runBase,
+          tick: 83,
+          phase: 'battle',
+          lastEvents: [
+            {
+              type: 'attack_resolved',
+              actorUid: 'a0',
+              targetUid: 'f0',
+              skillId: 'seal_cinnabar',
+              damage: 14,
+              relation: 'neutral',
+              isCrit: false,
+              blockedByShield: 0,
+            },
+            {
+              type: 'attack_resolved',
+              actorUid: 'a0',
+              targetUid: 'f0',
+              skillId: 'seal_cinnabar',
+              damage: 26,
+              relation: 'neutral',
+              isCrit: false,
+              blockedByShield: 0,
+            },
+          ],
+        },
+        { ...scene.currentVm, phase: 'battle', battle: cinnabarNext },
+        shieldedPrev,
+      );
+      const hitCallM0 = vfxSpy.mock.calls.find(([ev]) => ev.id === 'sim_83_0');
+      const hitCallM1 = vfxSpy.mock.calls.find(([ev]) => ev.id === 'sim_83_1');
+      expect(hitCallM0?.[1]?.piercesShield).toBe(true);
+      expect(hitCallM1?.[1]?.piercesShield).toBeUndefined();
+      expect(sfxSpy.mock.calls[0]?.[0]?.piercesShield).toBe(true);
+      expect(sfxSpy.mock.calls[1]?.[0]?.piercesShield).toBeUndefined();
+
+      // (n) [Audit R4 P2 symmetry] Non-piercing f3_abyss Boss Ult (abyss_deluge) hitting surviving ally shield forwards shieldAbsorbed: true to ultimate SFX
+      vfxSpy.mockClear();
+      sfxSpy.mockClear();
+      const abyssShieldPrev = makeBattleView({
+        isBoss: true,
+        allies: [makeUnit({ instanceId: 'a0', side: 'ally', row: 'front', hp: 80, shield: 30 })],
+        foes: [makeUnit({ instanceId: 'f0', side: 'foe', row: 'front', isBoss: true, hp: 160, shield: 0, element: 'water' })],
+      });
+      const abyssShieldNext = makeBattleView({
+        isBoss: true,
+        allies: [makeUnit({ instanceId: 'a0', side: 'ally', row: 'front', hp: 80, shield: 18 })],
+        foes: [makeUnit({ instanceId: 'f0', side: 'foe', row: 'front', isBoss: true, hp: 160, shield: 0, element: 'water' })],
+        recentEvents: [
+          { id: 'sim_84_0', kind: 'hit', sourceId: 'f0', targetId: 'a0', value: 0, effectiveness: 'neutral', label: '盾 -12' },
+        ],
+      });
+      scene.triggerFeedbackForStep(
+        {
+          ...runBase,
+          tick: 84,
+          phase: 'battle',
+          lastEvents: [
+            {
+              type: 'attack_resolved',
+              actorUid: 'f0',
+              targetUid: 'a0',
+              skillId: 'abyss_deluge',
+              damage: 0,
+              relation: 'neutral',
+              isCrit: false,
+              blockedByShield: 12,
+            },
+            {
+              type: 'boss_ultimate_unleashed',
+              bossUid: 'f0',
+              ultimateId: 'abyss_deluge',
+              element: 'water',
+              totalDamage: 0,
+              targetsHit: 1,
+            },
+          ],
+        },
+        { ...scene.currentVm, phase: 'battle', battle: abyssShieldNext },
+        abyssShieldPrev,
+      );
+      expect(sfxSpy).toHaveBeenCalledWith(
+        expect.objectContaining({ element: 'water', tier: 'ultimate', shieldAbsorbed: true }),
+      );
     } finally {
       scene.dispose();
     }
@@ -4360,6 +4616,450 @@ describe('ExploreScene FX/Audio/StatusAura Wiring & Audit Fixes (P1-3.1, P2-1.2,
       expect(lmA.ops).toEqual(lmB.ops);
     } finally {
       rsScene.dispose();
+    }
+  });
+
+  // ---------------------------------------------------------------------------
+  // 29. [Audit R4 P1-3 & P2-7] Post-pact heal deferral past bind_success & openBaseCampFromSettlement cleanup
+  // ---------------------------------------------------------------------------
+  it('[Audit R4 P1-3 & P2-7] delays post-pact heal_resolved events past bind_success convergence and resets bossStage/ceremonies/vfx on openBaseCampFromSettlement', () => {
+    // (a) Post-pact heal_resolved events must NOT fire at t=0ms during the 440ms (160ms reduced) bind convergence ritual
+    for (const reducedMotion of [false, true]) {
+      const scene = createBootedScene();
+      scene.reducedMotion = reducedMotion;
+      try {
+        const vfxSpy = vi.spyOn(scene.vfx, 'trigger');
+        const audioSpy = vi.spyOn(scene.audio, 'playBattleEvent');
+        const runBase = createRun(145, {
+          starterParty: [{ speciesId: 'echo_eave' }],
+          content: CONTENT_PACK,
+        });
+        const pactBattle = makeBattleView({
+          recentEvents: [
+            { id: 'sim_90_0', kind: 'bind_attempt', sourceId: null, targetId: 'f0', value: 75, effectiveness: null, label: '结契 75%' },
+            { id: 'sim_90_1', kind: 'bind_success', sourceId: null, targetId: 'f0', value: 75, effectiveness: null, label: '结契成功' },
+            { id: 'sim_90_2', kind: 'heal', sourceId: null, targetId: 'a0', value: 14, effectiveness: null, label: '+14' },
+            { id: 'sim_90_3', kind: 'heal', sourceId: null, targetId: 'a1', value: 12, effectiveness: null, label: '+12' },
+          ],
+        });
+        scene.triggerFeedbackForStep(
+          {
+            ...runBase,
+            tick: 90,
+            phase: 'explore',
+            lastEvents: [
+              { type: 'pact_attempted', speciesId: 'echo_eave', targetUid: 'f0', chanceBp: 7500 },
+              { type: 'pact_resolved', speciesId: 'echo_eave', succeeded: true, chanceBp: 7500, enraged: false },
+            ],
+          },
+          { ...scene.currentVm, phase: 'explore', battle: pactBattle },
+          pactBattle,
+        );
+
+        const minExpectedDelayMs = reducedMotion ? 240 : 560;
+        const healVfxCalls = vfxSpy.mock.calls.filter(([ev]) => ev.kind === 'heal');
+        expect(healVfxCalls.length).toBe(2);
+        for (const [, ctxArg] of healVfxCalls) {
+          expect(ctxArg?.delayMs ?? 0).toBeGreaterThanOrEqual(minExpectedDelayMs);
+        }
+        const healAudioCalls = audioSpy.mock.calls.filter(([ev]) => ev.kind === 'heal');
+        expect(healAudioCalls.length).toBe(2);
+        for (const [, , delaySec] of healAudioCalls) {
+          expect(delaySec ?? 0).toBeGreaterThanOrEqual(minExpectedDelayMs / 1000 - 1e-6);
+        }
+      } finally {
+        scene.dispose();
+      }
+    }
+
+    // (b) openBaseCampFromSettlement() immediately clears active bossStageDirector, pendingBossCeremonies, battleOutroState, and vfx
+    const campScene = createBootedScene();
+    try {
+      const campInternals = campScene as unknown as {
+        pendingBossCeremonies: Array<{ remainingSec: number; run: () => void }>;
+        battleOutroRemainingSec: number;
+        openBaseCampFromSettlement: () => void;
+      };
+      campScene.bossStageDirector.triggerBossDefeated({
+        isFinalBoss: true,
+        outcome: 'slain',
+        bossName: '镇渊首领',
+        rewardSummary: '凯旋',
+      });
+      campScene.vfx.triggerLevelUp(5, { x: 430, y: 312 });
+      campInternals.pendingBossCeremonies.push({ remainingSec: 0.4, run: () => undefined });
+      campInternals.battleOutroRemainingSec = 1.1;
+
+      expect(campScene.bossStageDirector.isActive()).toBe(true);
+      expect(campScene.vfx.isActive()).toBe(true);
+      expect(campInternals.pendingBossCeremonies.length).toBe(1);
+
+      campInternals.openBaseCampFromSettlement();
+
+      expect(campScene.bossStageDirector.isActive()).toBe(false);
+      expect(campScene.vfx.isActive()).toBe(false);
+      expect(campInternals.pendingBossCeremonies.length).toBe(0);
+      expect(campInternals.battleOutroRemainingSec).toBe(0);
+    } finally {
+      campScene.dispose();
+    }
+  });
+
+  // ---------------------------------------------------------------------------
+  // 30. [Audit R5 #2, #3, #4a, #4b, #5, #7] SHIELD_GRANTING_SKILL_IDS detonate-shield,
+  //     echo_seven_chords, Elite Trial entrance & audio/toast, f3_fume choreography, external flash
+  // ---------------------------------------------------------------------------
+  it('[Audit R5 #2/#3/#4/#5/#7] fixes detonate-to-shield pierce & echo_seven_chords, Elite Trial entrance/audio/toast, f3_fume Beat-1 clear_adds & Phase 1->2 unleash, and Beat-0 boss flash coordination', () => {
+    const scene = createBootedScene();
+    try {
+      const vfxSpy = vi.spyOn(scene.vfx, 'trigger');
+      const sfxSpy = vi.spyOn(scene.audio, 'playElementalCombatSfx');
+      const cueSpy = vi.spyOn(scene.audio, 'playCue');
+      const runBase = createRun(150, {
+        starterParty: [{ speciesId: 'echo_eave' }],
+        content: CONTENT_PACK,
+      });
+
+      // (#2a) Fast defender casts seal_aegis (detonate_status bonusEffect:'shield') -> gains shield -> slower corrode_prick (pierceShield:true) MUST forward piercesShield:true
+      const prevNoShield = makeBattleView({
+        foes: [makeUnit({ instanceId: 'f0', side: 'foe', row: 'front', hp: 60, shield: 0 })],
+      });
+      const nextWithDetonateShield = makeBattleView({
+        foes: [makeUnit({ instanceId: 'f0', side: 'foe', row: 'front', hp: 46, shield: 20 })],
+        recentEvents: [
+          { id: 'sim_100_0', kind: 'hit', sourceId: 'f0', targetId: 'a0', value: 14, effectiveness: 'neutral', label: '14' },
+          { id: 'sim_100_1', kind: 'hit', sourceId: 'a0', targetId: 'f0', value: 14, effectiveness: 'neutral', label: '14' },
+        ],
+      });
+      scene.triggerFeedbackForStep(
+        {
+          ...runBase,
+          tick: 100,
+          phase: 'battle',
+          lastEvents: [
+            {
+              type: 'attack_resolved',
+              actorUid: 'f0',
+              targetUid: 'a0',
+              skillId: 'seal_aegis',
+              damage: 14,
+              relation: 'neutral',
+              isCrit: false,
+              blockedByShield: 0,
+            },
+            {
+              type: 'attack_resolved',
+              actorUid: 'a0',
+              targetUid: 'f0',
+              skillId: 'corrode_prick',
+              damage: 14,
+              relation: 'neutral',
+              isCrit: false,
+              blockedByShield: 0,
+            },
+          ],
+        },
+        { ...scene.currentVm, phase: 'battle', battle: nextWithDetonateShield },
+        prevNoShield,
+      );
+      const prickVfx = vfxSpy.mock.calls.find(([ev]) => ev.id === 'sim_100_1');
+      expect(prickVfx?.[1]?.piercesShield).toBe(true);
+      expect(sfxSpy.mock.calls[1]?.[0]?.piercesShield).toBe(true);
+
+      // (#2b) Batch 7A echo_seven_chords (hits:2 pierceShield:true + 3rd non-piercing detonate_status hit): hits 1 & 2 pierce, hit 3 omits piercesShield
+      vfxSpy.mockClear();
+      sfxSpy.mockClear();
+      const shieldedPrev = makeBattleView({
+        foes: [makeUnit({ instanceId: 'f0', side: 'foe', row: 'front', hp: 60, shield: 18 })],
+      });
+      const sevenChordsNext = makeBattleView({
+        foes: [makeUnit({ instanceId: 'f0', side: 'foe', row: 'front', hp: 30, shield: 18 })],
+        recentEvents: [
+          { id: 'sim_101_0', kind: 'hit', sourceId: 'a0', targetId: 'f0', value: 8, effectiveness: 'neutral', label: '8' },
+          { id: 'sim_101_1', kind: 'hit', sourceId: 'a0', targetId: 'f0', value: 8, effectiveness: 'neutral', label: '8' },
+          { id: 'sim_101_2', kind: 'hit', sourceId: 'a0', targetId: 'f0', value: 14, effectiveness: 'neutral', label: '14' },
+        ],
+      });
+      scene.triggerFeedbackForStep(
+        {
+          ...runBase,
+          tick: 101,
+          phase: 'battle',
+          lastEvents: [
+            { type: 'attack_resolved', actorUid: 'a0', targetUid: 'f0', skillId: 'echo_seven_chords', damage: 8, relation: 'neutral', isCrit: false, blockedByShield: 0 },
+            { type: 'attack_resolved', actorUid: 'a0', targetUid: 'f0', skillId: 'echo_seven_chords', damage: 8, relation: 'neutral', isCrit: false, blockedByShield: 0 },
+            { type: 'attack_resolved', actorUid: 'a0', targetUid: 'f0', skillId: 'echo_seven_chords', damage: 14, relation: 'neutral', isCrit: false, blockedByShield: 0 },
+          ],
+        },
+        { ...scene.currentVm, phase: 'battle', battle: sevenChordsNext },
+        shieldedPrev,
+      );
+      expect(vfxSpy.mock.calls.find(([ev]) => ev.id === 'sim_101_0')?.[1]?.piercesShield).toBe(true);
+      expect(vfxSpy.mock.calls.find(([ev]) => ev.id === 'sim_101_1')?.[1]?.piercesShield).toBe(true);
+      expect(vfxSpy.mock.calls.find(([ev]) => ev.id === 'sim_101_2')?.[1]?.piercesShield).toBeUndefined();
+
+      // (#3) Accepting Elite Trial aims battleEntrance at trial.pos (NOT distant fogged wild encounter) and uses battle.enemies[0] name
+      const startSpy = vi.spyOn(scene.battleEntrance, 'start');
+      const trialPos = { x: 4, y: 4 };
+      const distantFogPos = { x: 11, y: 11 };
+      const hiddenVisible = new Array<boolean>(runBase.dungeon.visible.length).fill(false);
+      hiddenVisible[trialPos.y * runBase.dungeon.width + trialPos.x] = true;
+      const prevExploreWithTrial: RunState = {
+        ...runBase,
+        phase: 'explore',
+        eliteTrialMode: true,
+        dungeon: {
+          ...runBase.dungeon,
+          playerPos: trialPos,
+          visible: hiddenVisible,
+          encounters: [
+            {
+              id: 'enc_far_fog',
+              pos: distantFogPos,
+              speciesId: 'seal_stele',
+              tier: 'common',
+              aiState: 'idle',
+              aggroRadius: 4,
+              resolved: false,
+            },
+          ],
+          eliteTrials: [
+            {
+              id: 'elite_trial_f1_0',
+              pos: trialPos,
+              kind: 'echo_duel',
+              rewardKind: 'rare_relic',
+              resolved: false,
+            },
+          ],
+        },
+      };
+      const nextTrialBattle: RunState = {
+        ...prevExploreWithTrial,
+        tick: runBase.tick + 1,
+        phase: 'battle',
+        battle: {
+          encounterId: 'elite_trial_f1_0',
+          eliteTrialId: 'elite_trial_f1_0',
+          turn: 1,
+          isBoss: false,
+          awaitingAction: 'player',
+          enemies: [
+            {
+              ...runBase.party.members[0]!,
+              uid: 'trial_e0',
+              speciesId: 'ember_kiln',
+              row: 'front',
+            },
+          ],
+          enemyIntents: [],
+          enemyEnrageStacks: 0,
+          enemyShieldBroken: false,
+          enemyAdvantageHits: 0,
+          skillCooldowns: {},
+          pactAttempts: 0,
+          maxPactAttempts: 3,
+          pactTargetUid: 'trial_e0',
+          pactFactors: {
+            weakness: 0,
+            sameClanCount: 0,
+            hostility: 0,
+            chanceBp: 2000,
+            breakdown: { baseBp: 2000, weaknessBp: 0, sameClanBp: 0, hostilityPenaltyBp: 0 },
+            bondCondition: null,
+            conditionMet: true,
+          },
+        },
+        lastEvents: [],
+      };
+      scene.updatePresentationState(
+        { type: 'choose_elite_trial', choice: 'accept' },
+        prevExploreWithTrial,
+        nextTrialBattle,
+        null,
+      );
+      expect(startSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          enemyWorldPos: trialPos,
+          enemyName: CONTENT_PACK.species.find((s) => s.id === 'ember_kiln')?.name,
+        }),
+      );
+      const leakedSprites = (
+        scene as unknown as { battleEntranceExploreSprites: Array<{ id: string }> }
+      ).battleEntranceExploreSprites;
+      expect(leakedSprites.some((s) => s.id === 'enc_far_fog')).toBe(false);
+      startSpy.mockRestore();
+      (scene.battleEntrance as unknown as { reset(): void }).reset();
+
+      // (#4a) f3_fume Beat-1 clear_adds interrupt + backlash phase/summon wait >= 200ms (no t=0ms premature fire)
+      const intSpy = vi.spyOn(scene.bossStageDirector, 'triggerChargeInterrupt');
+      const phaseSpy = vi.spyOn(scene.bossStageDirector, 'triggerPhaseChange');
+      const sumSpy = vi.spyOn(scene.bossStageDirector, 'triggerSummonArrival');
+      cueSpy.mockClear();
+      const fumeClearAddsBattle = makeBattleView({
+        isBoss: true,
+        foes: [
+          makeUnit({ instanceId: 'f0', side: 'foe', row: 'front', isBoss: true, hp: 90, shield: 10, element: 'wood' }),
+          makeUnit({ instanceId: 'f_add2', side: 'foe', row: 'back', hp: 35, shield: 0, element: 'water' }),
+        ],
+        recentEvents: [
+          { id: 'sim_102_0', kind: 'hit', sourceId: 'f0', targetId: 'a0', value: 12, effectiveness: 'neutral', label: '12' },
+          { id: 'sim_102_1', kind: 'hit', sourceId: 'a0', targetId: 'f_add1', value: 30, effectiveness: 'advantage', label: '30' },
+        ],
+      });
+      scene.triggerFeedbackForStep(
+        {
+          ...runBase,
+          tick: 102,
+          phase: 'battle',
+          lastEvents: [
+            { type: 'attack_resolved', actorUid: 'f0', targetUid: 'a0', skillId: 'echo_bell', damage: 12, relation: 'neutral', isCrit: false, blockedByShield: 0 },
+            { type: 'attack_resolved', actorUid: 'a0', targetUid: 'f_add1', skillId: 'echo_bell', damage: 30, relation: 'advantage', isCrit: false, blockedByShield: 0 },
+            { type: 'unit_fainted', uid: 'f_add1', side: 'enemy' },
+            { type: 'boss_charge_interrupted', bossUid: 'f0', ultimateId: 'fume_blight', reason: 'clear_adds', selfDamage: 16, weaknessApplied: 2, vulnerableApplied: 1 },
+            { type: 'boss_phase_changed', bossUid: 'f0', archetypeId: 'f3_fume', fromPhase: 1, toPhase: 2, shieldGained: 18, spdDelta: 1 },
+            { type: 'boss_summoned', bossUid: 'f0', summonedUid: 'f_add2', speciesId: 'corrode_moss', row: 'back', scaleBp: 7200 },
+          ],
+        },
+        { ...scene.currentVm, phase: 'battle', battle: fumeClearAddsBattle },
+        fumeClearAddsBattle,
+      );
+      expect(intSpy).not.toHaveBeenCalled();
+      expect(phaseSpy).not.toHaveBeenCalled();
+      expect(sumSpy).not.toHaveBeenCalled();
+      const sbCue = cueSpy.mock.calls.find(([c]) => c === 'shield-break');
+      const bgCue = cueSpy.mock.calls.find(([c]) => c === 'boss-gong');
+      const swCue = cueSpy.mock.calls.find(([c]) => c === 'unit-swap');
+      expect((sbCue?.[1] as { delaySec?: number } | undefined)?.delaySec ?? 0).toBeGreaterThanOrEqual(0.2);
+      expect((bgCue?.[1] as { delaySec?: number } | undefined)?.delaySec ?? 0).toBeGreaterThanOrEqual(0.2);
+      expect((swCue?.[1] as { delaySec?: number } | undefined)?.delaySec ?? 0).toBeGreaterThanOrEqual(0.2);
+      intSpy.mockRestore();
+      phaseSpy.mockRestore();
+      sumSpy.mockRestore();
+
+      // (#4b) Same-turn f3_fume Phase 1 unleash BEFORE Phase 1->2 transition keeps '赤瘴狙阵' & targetRow:'back'
+      // AND (#5) Beat-0 boss unleash calls vfx.recordExternalFlash(0) to keep Beat-1 player crit <3Hz
+      const ultSpy = vi.spyOn(scene.bossStageDirector, 'triggerUltimateUnleashed');
+      const extFlashSpy = vi.spyOn(scene.vfx, 'recordExternalFlash');
+      const fumeP1Prev = makeBattleView({
+        isBoss: true,
+        bossStage: {
+          archetypeId: 'f3_fume',
+          bossName: '瘴蚀兽',
+          bossTitle: '赤瘴荆坛',
+          clan: 'corrode',
+          element: 'wood',
+          hp: 115,
+          maxHp: 220,
+          shield: 0,
+          phase: 1,
+          maxPhases: 2,
+          phaseTitle: '赤瘴初涌',
+          phaseThresholdsBp: [5000],
+          weakness: 0,
+          enrageStacks: 0,
+          effectiveHostility: 40,
+          statuses: [],
+          charge: {
+            ultimateId: 'fume_blight',
+            ultimateName: '赤瘴狙阵',
+            element: 'wood',
+            remainingTurns: 1,
+            interruptLabel: '清护卫/虚弱>=2',
+            targetSummary: '我方后排',
+            targetRow: 'back',
+          },
+          intentSummary: '赤瘴狙阵',
+        },
+      });
+      const fumeP1UltNext = makeBattleView({
+        isBoss: true,
+        recentEvents: [
+          { id: 'sim_103_0', kind: 'hit', sourceId: 'f0', targetId: 'a1', value: 26, effectiveness: 'neutral', label: '26' },
+          { id: 'sim_103_2', kind: 'crit', sourceId: 'a0', targetId: 'f0', value: 38, effectiveness: 'advantage', label: '38' },
+        ],
+      });
+      scene.triggerFeedbackForStep(
+        {
+          ...runBase,
+          tick: 103,
+          phase: 'battle',
+          lastEvents: [
+            { type: 'attack_resolved', actorUid: 'f0', targetUid: 'a1', skillId: 'fume_blight', damage: 26, relation: 'neutral', isCrit: false, blockedByShield: 0 },
+            { type: 'boss_ultimate_unleashed', bossUid: 'f0', ultimateId: 'fume_blight', element: 'wood', totalDamage: 26, targetsHit: 1 },
+            { type: 'attack_resolved', actorUid: 'a0', targetUid: 'f0', skillId: 'echo_bell', damage: 38, relation: 'advantage', isCrit: true, blockedByShield: 0 },
+            { type: 'boss_phase_changed', bossUid: 'f0', archetypeId: 'f3_fume', fromPhase: 1, toPhase: 2, shieldGained: 18, spdDelta: 1 },
+          ],
+        },
+        { ...scene.currentVm, phase: 'battle', battle: fumeP1UltNext },
+        fumeP1Prev,
+      );
+      expect(ultSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          ultimateName: '赤瘴狙阵',
+          targetRow: 'back',
+        }),
+      );
+      expect(extFlashSpy).toHaveBeenCalledWith(0);
+      ultSpy.mockRestore();
+      extFlashSpy.mockRestore();
+
+      // (#7) elite_trial_entered & elite_trial_resolved emit audio cues and direct relicId populates relicToast
+      cueSpy.mockClear();
+      const firstRelic = CONTENT_PACK.relics[0]!;
+      scene.triggerFeedbackForStep(
+        {
+          ...runBase,
+          tick: 104,
+          phase: 'explore',
+          lastEvents: [
+            { type: 'elite_trial_entered', eliteTrialId: 'et_1', kind: 'echo_duel', rewardKind: 'rare_relic', pos: { x: 3, y: 3 } },
+          ],
+        },
+        { ...scene.currentVm, phase: 'explore', battle: null },
+        null,
+      );
+      expect(cueSpy).toHaveBeenCalledWith('ui-click', { variant: 'confirm' });
+
+      cueSpy.mockClear();
+      scene.triggerFeedbackForStep(
+        {
+          ...runBase,
+          tick: 105,
+          phase: 'explore',
+          lastEvents: [
+            { type: 'elite_trial_resolved', eliteTrialId: 'et_1', kind: 'echo_duel', rewardKind: 'rare_relic', choice: 'leave' },
+          ],
+        },
+        { ...scene.currentVm, phase: 'explore', battle: null },
+        null,
+      );
+      expect(cueSpy).toHaveBeenCalledWith('ui-click', { variant: 'focus' });
+
+      cueSpy.mockClear();
+      const prevNoRelic = { ...runBase, phase: 'explore' as const, relics: [] };
+      const nextTrialRelic: RunState = {
+        ...runBase,
+        tick: 106,
+        phase: 'explore',
+        relics: [{ id: firstRelic.id, active: true, charges: 0, maxCharges: null, triggeredCount: 0 }],
+        lastEvents: [
+          {
+            type: 'elite_trial_resolved',
+            eliteTrialId: 'et_1',
+            kind: 'echo_duel',
+            rewardKind: 'rare_relic',
+            choice: 'accept',
+            relicId: firstRelic.id,
+          },
+        ],
+      };
+      scene.updatePresentationState({ type: 'wait' }, prevNoRelic, nextTrialRelic, null);
+      scene.triggerFeedbackForStep(nextTrialRelic, { ...scene.currentVm, phase: 'explore', battle: null }, null);
+      expect(cueSpy).toHaveBeenCalledWith('unlock-chime');
+      expect((scene as unknown as { relicToast: { id: string } | null }).relicToast?.id).toBe(firstRelic.id);
+    } finally {
+      scene.dispose();
     }
   });
 });

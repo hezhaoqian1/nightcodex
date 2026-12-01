@@ -19,8 +19,12 @@ import type { FogState, RoomMarker } from '../render/coords';
 import type { ClanId, ElementId } from '../render/palette';
 import type {
   BattleRow,
+  EliteTrialKind,
+  EliteTrialRewardKind,
   Rarity,
   RelicCategory,
+  RelicSynergyTag,
+  RelicSynergyTier,
   RunPhase,
   WuXingRelation,
 } from '../sim/index';
@@ -29,9 +33,15 @@ export type {
   BossStageChargeView,
   BossStageHudView,
   BossStageStatusView,
+  EliteTrialKind,
+  EliteTrialRewardKind,
   FogState,
+  RelicSynergyTag,
+  RelicSynergyTier,
   RoomMarker,
 };
+
+export type MinimapMarkerKind = RoomMarker;
 
 export type ScreenPhase = 'base_camp' | RunPhase;
 export type RowPosition = BattleRow;
@@ -200,6 +210,7 @@ export interface FloorTelemetryView {
   readonly discoveredUnopenedVaults?: number;
   readonly discoveredActiveTraps?: number;
   readonly altarUnspent?: number;
+  readonly eliteTrialUnresolved?: number;
   readonly stairsStatus: FloorStairsStatus;
   readonly stairsLabel: string;
 }
@@ -248,6 +259,37 @@ export interface DungeonView {
   readonly cells: readonly MinimapCellView[];
 }
 
+export interface RelicSynergyTagView {
+  readonly tag: RelicSynergyTag;
+  readonly label: string;
+}
+
+export interface RelicSynergyBadgeView {
+  readonly tag: RelicSynergyTag;
+  readonly label: string;
+  readonly count: number;
+  /** 0 = approaching (1-piece), 1 = 2-piece resonance, 2 = 3-piece max resonance. */
+  readonly tier: 0 | RelicSynergyTier;
+  readonly nextThreshold: 2 | 3 | null;
+  readonly pillLabel: string;
+  readonly activeBonusSummary: string;
+  readonly nextBonusSummary: string | null;
+  readonly tooltip: string;
+}
+
+export interface RelicOfferSynergyPreview {
+  readonly tag: RelicSynergyTag;
+  readonly tagLabel: string;
+  readonly currentCount: number;
+  readonly nextCount: number;
+  readonly currentTier: 0 | RelicSynergyTier;
+  readonly nextTier: 0 | RelicSynergyTier;
+  readonly willActivateTier: RelicSynergyTier | null;
+  readonly threshold: 2 | 3;
+  readonly chipLabel: string;
+  readonly bonusSummary: string;
+}
+
 export interface RelicView {
   readonly id: string;
   readonly name: string;
@@ -256,12 +298,17 @@ export interface RelicView {
   readonly downside: string;
   readonly charges: number | null;
   readonly active: boolean;
+  readonly synergyTags?: readonly RelicSynergyTagView[];
+}
+
+export interface ShrineOfferOptionView extends RelicView {
+  readonly synergyPreviews?: readonly RelicOfferSynergyPreview[];
 }
 
 export interface ShrineOfferView {
   readonly shrineId: string;
   readonly source?: 'shrine' | 'elite' | 'boss';
-  readonly options: readonly RelicView[];
+  readonly options: readonly ShrineOfferOptionView[];
 }
 
 export interface SanctuaryPromptView {
@@ -317,6 +364,28 @@ export interface AltarOfferView {
   readonly blessingHeadline: string;
   readonly blessingDetail: string;
   readonly fallbackNote?: string | null;
+}
+
+export interface EliteTrialOfferView {
+  readonly eliteTrialId: string;
+  readonly floor: number;
+  readonly kind: EliteTrialKind;
+  readonly rewardKind: EliteTrialRewardKind;
+  readonly title: string;
+  readonly tag: string;
+  readonly modifierHeadline: string;
+  readonly modifierDetail: string;
+  readonly rewardBadge: string;
+  readonly rewardHeadline: string;
+  readonly rewardDetail: string;
+  readonly floorHostility: number;
+  readonly livingCount: number;
+  readonly partyCount: number;
+  readonly isRareRelicOfferChoice: boolean;
+  readonly hasUnownedRelic: boolean;
+  readonly pactBonusPct: number;
+  readonly victoryHealPct: number;
+  readonly hostilityRelief: number;
 }
 
 export interface CodexBaseStatsView {
@@ -432,6 +501,7 @@ export interface BattleView {
   readonly canFlee?: boolean;
   readonly fleeHostilityDelta?: number;
   readonly isBoss?: boolean;
+  readonly isEliteTrial?: boolean;
   readonly enemyEnrageStacks?: number;
   readonly enemyIntents?: readonly EnemyIntentView[];
   readonly turnOrder?: readonly TurnOrderSlotView[];
@@ -501,6 +571,7 @@ export interface UiViewModel {
   /** Up to 3 party slots, ordered left-to-right; active combatant flagged via `isActive`. */
   readonly party: readonly UnitView[];
   readonly relics: readonly RelicView[];
+  readonly relicSynergies?: readonly RelicSynergyBadgeView[];
   readonly codex: CodexView;
   readonly battle: BattleView | null;
   readonly settlement: SettlementView | null;
@@ -514,6 +585,7 @@ export interface UiViewModel {
   readonly sanctuaryPrompt?: SanctuaryPromptView | null;
   readonly pendingVault?: VaultPromptView | null;
   readonly altarOffer?: AltarOfferView | null;
+  readonly eliteTrialOffer?: EliteTrialOfferView | null;
 }
 
 export interface UiViewModelSource {

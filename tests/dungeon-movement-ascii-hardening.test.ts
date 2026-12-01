@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   advanceEncounters,
   alertEncountersNear,
+  findPath,
   generateDungeonFloor,
   markAltarUsed,
   markEliteTrialResolved,
@@ -21,9 +22,11 @@ import type {
   DungeonRng,
   EliteTrialNode,
   EncounterNode,
+  FindPathOptions,
   Point,
   Room,
   SanctuaryNode,
+  SecretRoomNode,
   ShrineNode,
   TileKind,
   TrapNode,
@@ -1024,6 +1027,702 @@ describe('Finding 5: renderDungeonAscii Rest Sanctuary "H" rendering & malformed
         expect(full.split('\n')[1]?.[2], `${key} full should keep corridor ','`).toBe(',');
         expect(fog.split('\n')[1]?.[2], `${key} fog should keep corridor ','`).toBe(',');
       }
+    }
+  });
+});
+
+describe('Audit Defect #2: strict boolean & string-id blocking parity in markActiveStaticPois, findPath, and advanceEncounters', () => {
+  const CORRIDOR_ROWS: readonly string[] = [
+    '#######',
+    '#.....#',
+    '#####>#',
+    '#######',
+  ];
+
+  const STRAIGHT_PATH_1_TO_4: readonly Point[] = [
+    { x: 1, y: 1 },
+    { x: 2, y: 1 },
+    { x: 3, y: 1 },
+    { x: 4, y: 1 },
+  ];
+
+  it('findPath same-tile (startIdx === goalIdx) with avoidEncounters ignores corrupted non-boolean resolved and non-string id while blocking valid active encounters', () => {
+    const base = makeSyntheticFloor(CORRIDOR_ROWS, { x: 1, y: 1 });
+    const target: Point = { x: 2, y: 1 };
+    const arrayEnc = Object.assign([], makeEncounter({ id: 'arr_enc', pos: target }));
+
+    const corruptedEncounters: readonly unknown[] = [
+      { ...makeEncounter({ id: 'e_undef', pos: target }), resolved: undefined },
+      { ...makeEncounter({ id: 'e_null', pos: target }), resolved: null },
+      { ...makeEncounter({ id: 'e_zero', pos: target }), resolved: 0 },
+      { ...makeEncounter({ id: 'e_empty', pos: target }), resolved: '' },
+      { ...makeEncounter({ id: 'unused', pos: target, resolved: false }), id: 123 },
+      { ...makeEncounter({ id: 'unused', pos: target, resolved: false }), id: null },
+      { ...makeEncounter({ id: 'unused', pos: target, resolved: false }), id: undefined },
+      { ...makeEncounter({ id: 'unused', pos: target, resolved: false }), id: {} },
+      arrayEnc,
+    ];
+
+    for (const badEnc of corruptedEncounters) {
+      const floor = deepFreeze({
+        ...base,
+        encounters: [badEnc as unknown as EncounterNode],
+      });
+      expect(
+        findPath(floor, target, target, { avoidEncounters: true }),
+        `same-tile without ignoreEncounterId for ${JSON.stringify(badEnc)}`,
+      ).toEqual([target]);
+      expect(
+        findPath(floor, target, target, {
+          avoidEncounters: true,
+          ignoreEncounterId: 'other_id',
+        }),
+        `same-tile with ignoreEncounterId for ${JSON.stringify(badEnc)}`,
+      ).toEqual([target]);
+    }
+
+    // Positive control: valid unresolved encounter blocks same-tile unless ignored or resolved
+    const validFloor = deepFreeze({
+      ...base,
+      encounters: [makeEncounter({ id: 'real_enc', pos: target, resolved: false })],
+    });
+    expect(findPath(validFloor, target, target, { avoidEncounters: true })).toBeNull();
+    expect(
+      findPath(validFloor, target, target, {
+        avoidEncounters: true,
+        ignoreEncounterId: 'real_enc',
+      }),
+    ).toEqual([target]);
+
+    const resolvedFloor = deepFreeze({
+      ...base,
+      encounters: [makeEncounter({ id: 'real_enc', pos: target, resolved: true })],
+    });
+    expect(findPath(resolvedFloor, target, target, { avoidEncounters: true })).toEqual([target]);
+  });
+
+  it('findPath multi-tile with avoidEncounters ignores corrupted encounters on both intermediate and goal tiles while blocking valid active encounters', () => {
+    const base = makeSyntheticFloor(CORRIDOR_ROWS, { x: 1, y: 1 });
+    const mid: Point = { x: 3, y: 1 };
+
+    const corruptedEncounters: readonly unknown[] = [
+      { ...makeEncounter({ id: 'e_undef', pos: mid }), resolved: undefined },
+      { ...makeEncounter({ id: 'e_null', pos: mid }), resolved: null },
+      { ...makeEncounter({ id: 'e_zero', pos: mid }), resolved: 0 },
+      { ...makeEncounter({ id: 'e_empty', pos: mid }), resolved: '' },
+      { ...makeEncounter({ id: 'unused', pos: mid, resolved: false }), id: 123 },
+      { ...makeEncounter({ id: 'unused', pos: mid, resolved: false }), id: null },
+      { ...makeEncounter({ id: 'unused', pos: mid, resolved: false }), id: undefined },
+      { ...makeEncounter({ id: 'unused', pos: mid, resolved: false }), id: {} },
+    ];
+
+    for (const badEnc of corruptedEncounters) {
+      const floor = deepFreeze({
+        ...base,
+        encounters: [badEnc as unknown as EncounterNode],
+      });
+      // Intermediate tile must remain passable
+      expect(
+        findPath(floor, { x: 1, y: 1 }, { x: 4, y: 1 }, { avoidEncounters: true }),
+      ).toEqual(STRAIGHT_PATH_1_TO_4);
+      expect(
+        findPath(floor, { x: 1, y: 1 }, { x: 4, y: 1 }, {
+          avoidEncounters: true,
+          ignoreEncounterId: 'other_id',
+        }),
+      ).toEqual(STRAIGHT_PATH_1_TO_4);
+      // Goal tile must also remain passable
+      expect(
+        findPath(floor, { x: 1, y: 1 }, mid, {
+          avoidEncounters: true,
+          ignoreEncounterId: 'other_id',
+        }),
+      ).toEqual([
+        { x: 1, y: 1 },
+        { x: 2, y: 1 },
+        mid,
+      ]);
+    }
+
+    // Positive control: valid unresolved encounter still blocks intermediate and goal tiles
+    const validFloor = deepFreeze({
+      ...base,
+      encounters: [makeEncounter({ id: 'real_blocker', pos: mid, resolved: false })],
+    });
+    expect(
+      findPath(validFloor, { x: 1, y: 1 }, { x: 4, y: 1 }, { avoidEncounters: true }),
+    ).toBeNull();
+    expect(
+      findPath(validFloor, { x: 1, y: 1 }, mid, { avoidEncounters: true }),
+    ).toBeNull();
+    expect(
+      findPath(validFloor, { x: 1, y: 1 }, { x: 4, y: 1 }, {
+        avoidEncounters: true,
+        ignoreEncounterId: 'real_blocker',
+      }),
+    ).toEqual(STRAIGHT_PATH_1_TO_4);
+  });
+
+  it('findPath with avoidTraps ignores corrupted non-boolean trap flags and non-string id while blocking valid armed traps', () => {
+    const base = makeSyntheticFloor(CORRIDOR_ROWS, { x: 1, y: 1 });
+    const mid: Point = { x: 3, y: 1 };
+
+    const corruptedTraps: readonly Record<string, unknown>[] = [
+      { id: 't_trig_undef', pos: mid, kind: 'spike_plate', triggered: undefined, disarmed: false, visible: true },
+      { id: 't_dis_undef', pos: mid, kind: 'spike_plate', triggered: false, disarmed: undefined, visible: true },
+      { id: 't_both_missing', pos: mid, kind: 'spike_plate', visible: true },
+      { id: 't_zero_empty', pos: mid, kind: 'spike_plate', triggered: 0, disarmed: '', visible: true },
+      { id: 't_null_flags', pos: mid, kind: 'spike_plate', triggered: null, disarmed: null, visible: true },
+      { id: 't_str_true', pos: mid, kind: 'spike_plate', triggered: 'true', disarmed: false, visible: true },
+      { id: 't_num_one', pos: mid, kind: 'spike_plate', triggered: false, disarmed: 1, visible: true },
+      { id: 123, pos: mid, kind: 'spike_plate', triggered: false, disarmed: false, visible: true },
+      { id: undefined, pos: mid, kind: 'spike_plate', triggered: false, disarmed: false, visible: true },
+      { id: null, pos: mid, kind: 'spike_plate', triggered: false, disarmed: false, visible: true },
+    ];
+
+    for (const badTrap of corruptedTraps) {
+      const floor = deepFreeze({
+        ...base,
+        traps: [badTrap as unknown as TrapNode],
+      });
+      expect(
+        findPath(floor, { x: 1, y: 1 }, { x: 4, y: 1 }, { avoidTraps: true }),
+        `corrupted trap should not block findPath: ${JSON.stringify(badTrap)}`,
+      ).toEqual(STRAIGHT_PATH_1_TO_4);
+    }
+
+    // Positive control: valid armed trap still blocks intermediate tiles, while triggered/disarmed traps do not
+    const armedFloor = deepFreeze({
+      ...base,
+      traps: [makeTrap({ id: 'armed_trap', pos: mid, triggered: false, disarmed: false })],
+    });
+    expect(
+      findPath(armedFloor, { x: 1, y: 1 }, { x: 4, y: 1 }, { avoidTraps: true }),
+    ).toBeNull();
+    // Endpoint passability preserved when armed trap sits on goal tile
+    expect(
+      findPath(armedFloor, { x: 1, y: 1 }, mid, { avoidTraps: true }),
+    ).toEqual([
+      { x: 1, y: 1 },
+      { x: 2, y: 1 },
+      mid,
+    ]);
+
+    const triggeredFloor = deepFreeze({
+      ...base,
+      traps: [makeTrap({ id: 'spent_trig', pos: mid, triggered: true, disarmed: false })],
+    });
+    expect(
+      findPath(triggeredFloor, { x: 1, y: 1 }, { x: 4, y: 1 }, { avoidTraps: true }),
+    ).toEqual(STRAIGHT_PATH_1_TO_4);
+
+    const disarmedFloor = deepFreeze({
+      ...base,
+      traps: [makeTrap({ id: 'spent_disarm', pos: mid, triggered: false, disarmed: true })],
+    });
+    expect(
+      findPath(disarmedFloor, { x: 1, y: 1 }, { x: 4, y: 1 }, { avoidTraps: true }),
+    ).toEqual(STRAIGHT_PATH_1_TO_4);
+  });
+
+  it('findPath with avoidStaticPois (markActiveStaticPois) ignores corrupted non-boolean flags and non-string id across all 5 static POI types while blocking valid active POIs', () => {
+    const base = makeSyntheticFloor(CORRIDOR_ROWS, { x: 1, y: 1 });
+    const mid: Point = { x: 3, y: 1 };
+
+    type PoiSpec = {
+      readonly key: 'shrines' | 'sanctuaries' | 'vaults' | 'altars' | 'eliteTrials';
+      readonly flag: 'claimed' | 'used' | 'opened' | 'resolved';
+      readonly makeValid: () => Record<string, unknown>;
+    };
+
+    const specs: readonly PoiSpec[] = [
+      { key: 'shrines', flag: 'claimed', makeValid: () => ({ ...makeShrine({ id: 'sh_1', pos: mid }) }) },
+      { key: 'sanctuaries', flag: 'used', makeValid: () => ({ ...makeSanctuary({ id: 'sa_1', pos: mid }) }) },
+      { key: 'vaults', flag: 'opened', makeValid: () => ({ ...makeVault({ id: 'va_1', pos: mid }) }) },
+      { key: 'altars', flag: 'used', makeValid: () => ({ ...makeAltar({ id: 'al_1', pos: mid }) }) },
+      { key: 'eliteTrials', flag: 'resolved', makeValid: () => ({ ...makeEliteTrial({ id: 'et_1', pos: mid }) }) },
+    ];
+
+    for (const spec of specs) {
+      // Corrupted non-boolean flags must NOT block
+      for (const badFlag of [undefined, null, 0, '', 'false', 1, 'true']) {
+        const corrupted = { ...spec.makeValid(), [spec.flag]: badFlag };
+        const floor = deepFreeze({
+          ...base,
+          [spec.key]: [corrupted],
+        } as unknown as DungeonFloor);
+        expect(
+          findPath(floor, { x: 1, y: 1 }, { x: 4, y: 1 }, { avoidStaticPois: true }),
+          `${spec.key} with ${spec.flag}=${String(badFlag)} should not block`,
+        ).toEqual(STRAIGHT_PATH_1_TO_4);
+      }
+
+      // Corrupted non-string id with strict false flag must NOT block
+      for (const badId of [123, undefined, null, {}]) {
+        const corrupted = { ...spec.makeValid(), id: badId, [spec.flag]: false };
+        const floor = deepFreeze({
+          ...base,
+          [spec.key]: [corrupted],
+        } as unknown as DungeonFloor);
+        expect(
+          findPath(floor, { x: 1, y: 1 }, { x: 4, y: 1 }, { avoidStaticPois: true }),
+          `${spec.key} with id=${String(badId)} should not block`,
+        ).toEqual(STRAIGHT_PATH_1_TO_4);
+      }
+
+      // Positive control: valid active POI still blocks intermediate tile, while spent POI (flag: true) is passable
+      const activeFloor = deepFreeze({
+        ...base,
+        [spec.key]: [spec.makeValid()],
+      } as unknown as DungeonFloor);
+      expect(
+        findPath(activeFloor, { x: 1, y: 1 }, { x: 4, y: 1 }, { avoidStaticPois: true }),
+        `${spec.key} valid active POI should block`,
+      ).toBeNull();
+
+      const spentFloor = deepFreeze({
+        ...base,
+        [spec.key]: [{ ...spec.makeValid(), [spec.flag]: true }],
+      } as unknown as DungeonFloor);
+      expect(
+        findPath(spentFloor, { x: 1, y: 1 }, { x: 4, y: 1 }, { avoidStaticPois: true }),
+        `${spec.key} spent POI should not block`,
+      ).toEqual(STRAIGHT_PATH_1_TO_4);
+    }
+  });
+
+  it('advanceEncounters does not let corrupted encounters (occupiedByOther), traps (activeTrapMask), or static POIs (activeStaticPoiMask) act as ghost walls, while valid active entities still block chasing beasts', () => {
+    const base = makeSyntheticFloor(CORRIDOR_ROWS, { x: 1, y: 1 });
+    const chaser = makeEncounter({
+      id: 'chaser_1',
+      pos: { x: 4, y: 1 },
+      aiState: 'chasing',
+      resolved: false,
+    });
+    const mid: Point = { x: 3, y: 1 };
+
+    const expectChaserStepsOntoMid = (floor: DungeonFloor, label: string): void => {
+      const res = advanceEncounters(deepFreeze(floor));
+      expect(res.triggeredEncounterId, label).toBeUndefined();
+      expect(res.movedEncounters, label).toEqual([
+        {
+          encounterId: 'chaser_1',
+          from: { x: 4, y: 1 },
+          to: mid,
+          aiState: 'chasing',
+        },
+      ]);
+    };
+
+    const expectChaserBlocked = (floor: DungeonFloor, label: string): void => {
+      const res = advanceEncounters(deepFreeze(floor));
+      expect(res.triggeredEncounterId, label).toBeUndefined();
+      expect(res.movedEncounters, label).toEqual([]);
+    };
+
+    // 1. Corrupted encounter on (3, 1) must not block chaser via occupiedByOther or findPath
+    const corruptBlockers: readonly unknown[] = [
+      { ...makeEncounter({ id: 'ghost_undef', pos: mid }), resolved: undefined },
+      { ...makeEncounter({ id: 'ghost_null', pos: mid }), resolved: null },
+      { ...makeEncounter({ id: 'ghost_zero', pos: mid }), resolved: 0 },
+      { ...makeEncounter({ id: 'ghost_empty', pos: mid }), resolved: '' },
+      { ...makeEncounter({ id: 'unused', pos: mid, resolved: false }), id: 123 },
+      { ...makeEncounter({ id: 'unused', pos: mid, resolved: false }), id: undefined },
+      { ...makeEncounter({ id: 'unused', pos: mid, resolved: false }), id: null },
+    ];
+    for (const ghost of corruptBlockers) {
+      expectChaserStepsOntoMid(
+        {
+          ...base,
+          encounters: [ghost as unknown as EncounterNode, chaser],
+        },
+        `corrupt encounter ${JSON.stringify(ghost)}`,
+      );
+    }
+    // Positive control: valid unresolved idle encounter on (3, 1) still blocks chaser
+    expectChaserBlocked(
+      {
+        ...base,
+        encounters: [
+          makeEncounter({
+            id: 'live_blocker',
+            pos: mid,
+            aiState: 'idle',
+            aggroRadius: 0,
+            resolved: false,
+          }),
+          chaser,
+        ],
+      },
+      'valid unresolved encounter blocker',
+    );
+
+    // 2. Corrupted trap on (3, 1) must not block chaser via activeTrapMask or findPath
+    //    (tested both alone and alongside a real active trap at (5, 1) so activeTrapMask is non-null)
+    const distantArmedTrap = makeTrap({
+      id: 'distant_armed',
+      pos: { x: 5, y: 1 },
+      triggered: false,
+      disarmed: false,
+    });
+    const corruptTraps: readonly Record<string, unknown>[] = [
+      { id: 't_undef', pos: mid, kind: 'spike_plate', triggered: undefined, disarmed: false, visible: true },
+      { id: 't_dis_undef', pos: mid, kind: 'spike_plate', triggered: false, disarmed: undefined, visible: true },
+      { id: 't_zero', pos: mid, kind: 'spike_plate', triggered: 0, disarmed: '', visible: true },
+      { id: 't_str_true', pos: mid, kind: 'spike_plate', triggered: 'true', disarmed: false, visible: true },
+      { id: 123, pos: mid, kind: 'spike_plate', triggered: false, disarmed: false, visible: true },
+      { id: undefined, pos: mid, kind: 'spike_plate', triggered: false, disarmed: false, visible: true },
+    ];
+    for (const badTrap of corruptTraps) {
+      expectChaserStepsOntoMid(
+        {
+          ...base,
+          encounters: [chaser],
+          traps: [badTrap as unknown as TrapNode],
+        },
+        `corrupt trap alone ${JSON.stringify(badTrap)}`,
+      );
+      expectChaserStepsOntoMid(
+        {
+          ...base,
+          encounters: [chaser],
+          traps: [distantArmedTrap, badTrap as unknown as TrapNode],
+        },
+        `corrupt trap alongside distant armed trap ${JSON.stringify(badTrap)}`,
+      );
+    }
+    // Positive control: valid armed trap on (3, 1) still blocks chaser
+    expectChaserBlocked(
+      {
+        ...base,
+        encounters: [chaser],
+        traps: [makeTrap({ id: 'armed_mid', pos: mid, triggered: false, disarmed: false })],
+      },
+      'valid armed trap blocker',
+    );
+
+    // 3. Corrupted static POIs on (3, 1) across all 5 POI collections must not block chaser
+    const poiCases: readonly {
+      readonly key: 'shrines' | 'sanctuaries' | 'vaults' | 'altars' | 'eliteTrials';
+      readonly flag: 'claimed' | 'used' | 'opened' | 'resolved';
+      readonly makeValid: () => Record<string, unknown>;
+    }[] = [
+      { key: 'shrines', flag: 'claimed', makeValid: () => ({ ...makeShrine({ id: 'sh_mid', pos: mid }) }) },
+      { key: 'sanctuaries', flag: 'used', makeValid: () => ({ ...makeSanctuary({ id: 'sa_mid', pos: mid }) }) },
+      { key: 'vaults', flag: 'opened', makeValid: () => ({ ...makeVault({ id: 'va_mid', pos: mid }) }) },
+      { key: 'altars', flag: 'used', makeValid: () => ({ ...makeAltar({ id: 'al_mid', pos: mid }) }) },
+      { key: 'eliteTrials', flag: 'resolved', makeValid: () => ({ ...makeEliteTrial({ id: 'et_mid', pos: mid }) }) },
+    ];
+
+    for (const poi of poiCases) {
+      for (const badFlag of [undefined, null, 0, '', 'true']) {
+        expectChaserStepsOntoMid(
+          {
+            ...base,
+            encounters: [chaser],
+            [poi.key]: [{ ...poi.makeValid(), [poi.flag]: badFlag }],
+          } as unknown as DungeonFloor,
+          `advanceEncounters ${poi.key} ${poi.flag}=${String(badFlag)}`,
+        );
+      }
+      for (const badId of [123, undefined, null]) {
+        expectChaserStepsOntoMid(
+          {
+            ...base,
+            encounters: [chaser],
+            [poi.key]: [{ ...poi.makeValid(), id: badId, [poi.flag]: false }],
+          } as unknown as DungeonFloor,
+          `advanceEncounters ${poi.key} id=${String(badId)}`,
+        );
+      }
+      // Positive control: valid active POI still blocks chaser
+      expectChaserBlocked(
+        {
+          ...base,
+          encounters: [chaser],
+          [poi.key]: [poi.makeValid()],
+        } as unknown as DungeonFloor,
+        `advanceEncounters valid active ${poi.key}`,
+      );
+    }
+  });
+
+  it('keeps movePlayer/findPath/advanceEncounters parity on mixed [corrupted, valid] same-tile entries, sparse/array entries, 2-lane chases, fallback occupiedByOther, spent/secret POIs, and non-plain-object findPath options', () => {
+    const corridor = makeSyntheticFloor(CORRIDOR_ROWS, { x: 2, y: 1 });
+    const twoLane = makeSyntheticFloor(
+      [
+        '#######',
+        '#.....#',
+        '#.....#',
+        '#####>#',
+        '#######',
+      ],
+      { x: 1, y: 1 },
+    );
+    const mid: Point = { x: 3, y: 1 };
+    const chaser = makeEncounter({
+      id: 'chaser_main',
+      pos: { x: 4, y: 1 },
+      aiState: 'chasing',
+      resolved: false,
+    });
+
+    // 1. Direct movePlayer <-> findPath / advanceEncounters parity on corrupted vs valid entities
+    const corruptEnc = {
+      ...makeEncounter({ id: 'ghost_parity', pos: mid }),
+      resolved: undefined,
+    } as unknown as EncounterNode;
+    const corruptEncFloor = deepFreeze({
+      ...corridor,
+      encounters: [corruptEnc],
+    });
+    const moveOverGhostEnc = movePlayer(corruptEncFloor, 'right');
+    expect(moveOverGhostEnc.moved).toBe(true);
+    expect(moveOverGhostEnc.outcome).toBe('moved');
+    expect(
+      findPath(corruptEncFloor, { x: 1, y: 1 }, { x: 4, y: 1 }, { avoidEncounters: true }),
+    ).toEqual(STRAIGHT_PATH_1_TO_4);
+
+    // 2. Mixed [corrupted, valid] on the same tile: leading corrupted/null/array/sparse entries
+    //    must NEVER shadow a trailing valid active blocker in findPath or advanceEncounters
+    const validEncAtMid = makeEncounter({
+      id: 'real_mid_enc',
+      pos: mid,
+      aiState: 'idle',
+      aggroRadius: 0,
+      resolved: false,
+    });
+    const arrayEncAtMid = Object.assign([], validEncAtMid) as unknown as EncounterNode;
+    const mixedEncFloor = deepFreeze({
+      ...corridor,
+      playerPos: { x: 1, y: 1 },
+      encounters: [null as unknown as EncounterNode, corruptEnc, arrayEncAtMid, validEncAtMid, chaser],
+    });
+    expect(
+      findPath(mixedEncFloor, mid, mid, { avoidEncounters: true }),
+    ).toBeNull();
+    expect(
+      findPath(mixedEncFloor, { x: 1, y: 1 }, { x: 4, y: 1 }, {
+        avoidEncounters: true,
+        ignoreEncounterId: chaser.id,
+      }),
+    ).toBeNull();
+    expect(
+      findPath(mixedEncFloor, { x: 1, y: 1 }, mid, { avoidEncounters: true }),
+    ).toBeNull();
+    expect(advanceEncounters(mixedEncFloor).movedEncounters).toEqual([]);
+
+    // Leading sparse hole + valid trap/POI still blocks
+    const validTrapAtMid = makeTrap({ id: 'real_mid_trap', pos: mid, triggered: false, disarmed: false });
+    const corruptTrapAtMid = {
+      id: 'corrupt_mid_trap',
+      pos: mid,
+      kind: 'spike_plate',
+      triggered: undefined,
+      disarmed: false,
+      visible: true,
+    } as unknown as TrapNode;
+    const arrayTrapAtMid = Object.assign([], validTrapAtMid) as unknown as TrapNode;
+    const mixedTrapFloor = deepFreeze({
+      ...corridor,
+      playerPos: { x: 1, y: 1 },
+      encounters: [chaser],
+      traps: [null as unknown as TrapNode, corruptTrapAtMid, arrayTrapAtMid, validTrapAtMid],
+    });
+    expect(
+      findPath(mixedTrapFloor, { x: 1, y: 1 }, { x: 4, y: 1 }, { avoidTraps: true }),
+    ).toBeNull();
+    expect(advanceEncounters(mixedTrapFloor).movedEncounters).toEqual([]);
+    // Start-endpoint passability when armed trap sits on `from`
+    const trapOnStartFloor = deepFreeze({
+      ...corridor,
+      traps: [makeTrap({ id: 'trap_on_start', pos: { x: 1, y: 1 }, triggered: false, disarmed: false })],
+    });
+    expect(
+      findPath(trapOnStartFloor, { x: 1, y: 1 }, { x: 4, y: 1 }, { avoidTraps: true }),
+    ).toEqual(STRAIGHT_PATH_1_TO_4);
+
+    // Sparse trap array still blocks in findPath and advanceEncounters
+    const sparseTrapFloor: DungeonFloor = {
+      ...corridor,
+      playerPos: { x: 1, y: 1 },
+      encounters: [chaser],
+      traps: makeSparseWithEntry(validTrapAtMid),
+    };
+    expect(
+      findPath(sparseTrapFloor, { x: 1, y: 1 }, { x: 4, y: 1 }, { avoidTraps: true }),
+    ).toBeNull();
+    expect(advanceEncounters(sparseTrapFloor).movedEncounters).toEqual([]);
+
+    // Static POIs (all 5 + secretRooms): mixed [corrupted, valid], array-mimicking, movePlayer parity, endpoint passability, and spent POIs in advanceEncounters
+    const validShrineAtMid = makeShrine({ id: 'real_mid_shrine', pos: mid });
+    const corruptShrineAtMid = { id: 'corrupt_mid_shrine', pos: mid, claimed: undefined } as unknown as ShrineNode;
+    const arrayShrineAtMid = Object.assign([], validShrineAtMid) as unknown as ShrineNode;
+    const corruptShrineOnlyFloor = deepFreeze({
+      ...corridor,
+      stairsPos: null as unknown as Point,
+      shrines: [corruptShrineAtMid, arrayShrineAtMid],
+      encounters: [chaser],
+    });
+    expect(movePlayer(corruptShrineOnlyFloor, 'right').outcome).toBe('moved');
+    expect(
+      findPath(corruptShrineOnlyFloor, { x: 1, y: 1 }, { x: 4, y: 1 }, { avoidStaticPois: true }),
+    ).toEqual(STRAIGHT_PATH_1_TO_4);
+    expect(advanceEncounters({ ...corruptShrineOnlyFloor, playerPos: { x: 1, y: 1 } }).movedEncounters).toEqual([
+      { encounterId: 'chaser_main', from: { x: 4, y: 1 }, to: mid, aiState: 'chasing' },
+    ]);
+
+    const mixedShrineFloor = deepFreeze({
+      ...corridor,
+      playerPos: { x: 1, y: 1 },
+      shrines: [null as unknown as ShrineNode, corruptShrineAtMid, arrayShrineAtMid, validShrineAtMid],
+      encounters: [chaser],
+    });
+    expect(
+      findPath(mixedShrineFloor, { x: 1, y: 1 }, { x: 4, y: 1 }, { avoidStaticPois: true }),
+    ).toBeNull();
+    expect(advanceEncounters(mixedShrineFloor).movedEncounters).toEqual([]);
+    // Endpoint passability: valid active POI on `from` or `to` remains passable
+    expect(
+      findPath(mixedShrineFloor, { x: 1, y: 1 }, mid, { avoidStaticPois: true }),
+    ).toEqual([{ x: 1, y: 1 }, { x: 2, y: 1 }, mid]);
+    expect(
+      findPath(mixedShrineFloor, mid, { x: 4, y: 1 }, { avoidStaticPois: true }),
+    ).toEqual([mid, { x: 4, y: 1 }]);
+
+    // Secret rooms parity in markActiveStaticPois
+    const validSecretAtMid: SecretRoomNode = {
+      id: 'sec_mid',
+      crackedWallPos: { x: 3, y: 0 },
+      pos: mid,
+      chamberTiles: [mid],
+      kind: 'relic_cache',
+      revealed: true,
+      claimed: false,
+    };
+    const corruptSecretFloor = deepFreeze({
+      ...corridor,
+      playerPos: { x: 1, y: 1 },
+      secretRooms: [
+        { ...validSecretAtMid, revealed: 'true' } as unknown as SecretRoomNode,
+        { ...validSecretAtMid, claimed: undefined } as unknown as SecretRoomNode,
+        { ...validSecretAtMid, id: 777 } as unknown as SecretRoomNode,
+      ],
+      encounters: [chaser],
+    });
+    expect(
+      findPath(corruptSecretFloor, { x: 1, y: 1 }, { x: 4, y: 1 }, { avoidStaticPois: true }),
+    ).toEqual(STRAIGHT_PATH_1_TO_4);
+    expect(advanceEncounters(corruptSecretFloor).movedEncounters).toEqual([
+      { encounterId: 'chaser_main', from: { x: 4, y: 1 }, to: mid, aiState: 'chasing' },
+    ]);
+    const validSecretFloor = deepFreeze({
+      ...corruptSecretFloor,
+      secretRooms: [...(corruptSecretFloor.secretRooms ?? []), validSecretAtMid],
+    });
+    expect(
+      findPath(validSecretFloor, { x: 1, y: 1 }, { x: 4, y: 1 }, { avoidStaticPois: true }),
+    ).toBeNull();
+    expect(advanceEncounters(validSecretFloor).movedEncounters).toEqual([]);
+
+    // Spent trap and spent static POI remain passable in advanceEncounters
+    const spentObstacleFloor = deepFreeze({
+      ...corridor,
+      playerPos: { x: 1, y: 1 },
+      encounters: [chaser],
+      traps: [
+        makeTrap({ id: 't_spent_1', pos: mid, triggered: true, disarmed: false }),
+        makeTrap({ id: 't_spent_2', pos: mid, triggered: false, disarmed: true }),
+      ],
+      shrines: [makeShrine({ id: 'sh_spent', pos: mid, claimed: true })],
+      sanctuaries: [makeSanctuary({ id: 'sa_spent', pos: mid, used: true })],
+      vaults: [makeVault({ id: 'va_spent', pos: mid, opened: true })],
+      altars: [makeAltar({ id: 'al_spent', pos: mid, used: true })],
+      eliteTrials: [makeEliteTrial({ id: 'et_spent', pos: mid, resolved: true })],
+    });
+    expect(advanceEncounters(spentObstacleFloor).movedEncounters).toEqual([
+      { encounterId: 'chaser_main', from: { x: 4, y: 1 }, to: mid, aiState: 'chasing' },
+    ]);
+
+    // 3. 2-lane room: advanceEncounters must step straight onto (3, 1) and NEVER detour to (4, 2)
+    //    around a corrupted encounter, trap, or static POI (catches findPath regressions during chase)
+    const twoLaneGhostEnc = deepFreeze({
+      ...twoLane,
+      encounters: [corruptEnc, chaser],
+    });
+    expect(advanceEncounters(twoLaneGhostEnc).movedEncounters).toEqual([
+      { encounterId: 'chaser_main', from: { x: 4, y: 1 }, to: mid, aiState: 'chasing' },
+    ]);
+
+    const twoLaneGhostTrap = deepFreeze({
+      ...twoLane,
+      encounters: [chaser],
+      traps: [
+        makeTrap({ id: 'armed_far', pos: { x: 5, y: 2 }, triggered: false, disarmed: false }),
+        corruptTrapAtMid,
+      ],
+    });
+    expect(advanceEncounters(twoLaneGhostTrap).movedEncounters).toEqual([
+      { encounterId: 'chaser_main', from: { x: 4, y: 1 }, to: mid, aiState: 'chasing' },
+    ]);
+
+    const twoLaneGhostPoi = deepFreeze({
+      ...twoLane,
+      encounters: [chaser],
+      vaults: [{ ...makeVault({ id: 'v_ghost', pos: mid }), opened: undefined } as unknown as VaultNode],
+    });
+    expect(advanceEncounters(twoLaneGhostPoi).movedEncounters).toEqual([
+      { encounterId: 'chaser_main', from: { x: 4, y: 1 }, to: mid, aiState: 'chasing' },
+    ]);
+
+    // 4. 1-lane queued behind a real idle blocker at (2, 1): forces primaryOptions -> null and
+    //    directly exercises the fallbackOptions -> occupiedByOther path across a corrupted ghost at (3, 1)
+    const liveAt2 = makeEncounter({
+      id: 'live_at_2',
+      pos: { x: 2, y: 1 },
+      aiState: 'idle',
+      aggroRadius: 0,
+      resolved: false,
+    });
+    const queuedFallbackFloor = deepFreeze({
+      ...corridor,
+      playerPos: { x: 1, y: 1 },
+      encounters: [liveAt2, corruptEnc, chaser],
+    });
+    expect(
+      findPath(queuedFallbackFloor, chaser.pos, { x: 1, y: 1 }, {
+        avoidEncounters: true,
+        ignoreEncounterId: chaser.id,
+      }),
+    ).toBeNull();
+    expect(advanceEncounters(queuedFallbackFloor).movedEncounters).toEqual([
+      { encounterId: 'chaser_main', from: { x: 4, y: 1 }, to: mid, aiState: 'chasing' },
+    ]);
+
+    // 5. findPath ignores non-plain-object options (arrays/functions with attached properties),
+    //    matching alertEncountersNear's safeOptions hardening
+    const validBlockersFloor = deepFreeze({
+      ...corridor,
+      playerPos: { x: 1, y: 1 },
+      encounters: [validEncAtMid],
+      traps: [validTrapAtMid],
+      shrines: [validShrineAtMid],
+    });
+    const arrayOptions = Object.assign([], {
+      avoidEncounters: true,
+      avoidTraps: true,
+      avoidStaticPois: true,
+    }) as unknown as FindPathOptions;
+    const fnOptions = Object.assign(() => undefined, {
+      avoidEncounters: true,
+      avoidTraps: true,
+      avoidStaticPois: true,
+    }) as unknown as FindPathOptions;
+    for (const nonPlainOpts of [arrayOptions, fnOptions]) {
+      expect(findPath(validBlockersFloor, mid, mid, nonPlainOpts)).toEqual([mid]);
+      expect(findPath(validBlockersFloor, { x: 1, y: 1 }, { x: 4, y: 1 }, nonPlainOpts)).toEqual(
+        STRAIGHT_PATH_1_TO_4,
+      );
     }
   });
 });

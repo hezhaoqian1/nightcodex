@@ -4720,3 +4720,540 @@ describe('Audit 5cd6459f Defect #1: Step 9 Vault sentinel relocation never cheat
     15_000,
   );
 });
+
+describe('Audit cdd62c92 Defect #2: selectBestGuardable runs optScore < 3 sentinel upgrade when hasExternalNearbyGuard is true', () => {
+  const manhattan = (a: Point, b: Point): number =>
+    Math.abs(a.x - b.x) + Math.abs(a.y - b.y);
+
+  function computeBfsDistances(
+    floor: DungeonFloor,
+    origin: Point,
+    maxDist: number,
+  ): Int32Array {
+    const { width, height, tiles } = floor;
+    const total = width * height;
+    const dist = new Int32Array(total).fill(-1);
+    const startIdx = origin.y * width + origin.x;
+    if (tiles[startIdx] === undefined || tiles[startIdx] === 'wall') {
+      return dist;
+    }
+    const queue = new Int32Array(total);
+    let head = 0;
+    let tail = 0;
+    dist[startIdx] = 0;
+    queue[tail++] = startIdx;
+    const dx = [0, 1, 0, -1] as const;
+    const dy = [-1, 0, 1, 0] as const;
+    while (head < tail) {
+      const cur = queue[head++];
+      if (cur === undefined) break;
+      const curDist = dist[cur] ?? -1;
+      if (curDist >= maxDist) continue;
+      const cx = cur % width;
+      const cy = Math.trunc(cur / width);
+      for (let d = 0; d < 4; d++) {
+        const nx = cx + (dx[d] ?? 0);
+        const ny = cy + (dy[d] ?? 0);
+        if (nx < 0 || nx >= width || ny < 0 || ny >= height) continue;
+        const nIdx = ny * width + nx;
+        if ((dist[nIdx] ?? -1) !== -1) continue;
+        const nt = tiles[nIdx];
+        if (nt === undefined || nt === 'wall') continue;
+        dist[nIdx] = curDist + 1;
+        queue[tail++] = nIdx;
+      }
+    }
+    return dist;
+  }
+
+  function findRelocatedEncounterIndex(
+    beforeVault: DungeonFloor,
+    afterVault: DungeonFloor,
+  ): number {
+    const count = Math.min(beforeVault.encounters.length, afterVault.encounters.length);
+    for (let i = 0; i < count; i++) {
+      const a = beforeVault.encounters[i];
+      const b = afterVault.encounters[i];
+      if (
+        a !== undefined &&
+        b !== undefined &&
+        (a.pos.x !== b.pos.x || a.pos.y !== b.pos.y)
+      ) {
+        return i;
+      }
+    }
+    return -1;
+  }
+
+  function hasExternalNearbyVaultGuard(floor: DungeonFloor): boolean {
+    const vault = floor.vaults?.[0];
+    const vaultRoom = floor.rooms.find((r) => r.kind === 'vault');
+    if (vault === undefined || vaultRoom === undefined) {
+      return false;
+    }
+    const distFromVault = computeBfsDistances(floor, vault.pos, 13);
+    return floor.encounters.some((e) => {
+      if (e.resolved || e.tier === 'boss' || pointInRoom(e.pos, vaultRoom)) {
+        return false;
+      }
+      if (manhattan(e.pos, vault.pos) > 9) {
+        return false;
+      }
+      const wd = distFromVault[e.pos.y * floor.width + e.pos.x] ?? -1;
+      return wd >= 0 && wd <= 13;
+    });
+  }
+
+  function isSentinelOnProtectedDoorway(floor: DungeonFloor, pos: Point): boolean {
+    const idx = pos.y * floor.width + pos.x;
+    if (floor.tiles[idx] !== 'corridor') {
+      return false;
+    }
+    const sanctuaries = floor.sanctuaries ?? [];
+    for (const room of floor.rooms) {
+      const isProtected =
+        room.kind === 'spawn' ||
+        room.kind === 'stairs' ||
+        room.kind === 'vault' ||
+        room.kind === 'shrine' ||
+        floor.shrines.some((s) => pointInRoom(s.pos, room)) ||
+        sanctuaries.some((s) => pointInRoom(s.pos, room));
+      if (isProtected && isCardinallyAdjacentToRoom(pos, room)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  it('rescues Elite Trial on concrete procedural seeds where hasExternalNearbyGuard previously blocked optScore < 3 upgrade relocation (standard, five-floor profile, and compact 24x18)', () => {
+    const reproCases: readonly {
+      readonly label: string;
+      readonly seed: number;
+      readonly floorIndex: number;
+      readonly useFloorProfile: boolean;
+      readonly includeSanctuary: boolean;
+      readonly width?: number;
+      readonly height?: number;
+    }[] = [
+      // Variant 1: dirty non-optional room N holds the existing external Vault guard itself
+      {
+        label: 'F2 legacy seed=688970 (dirty N enc is external Vault guard)',
+        seed: 688970,
+        floorIndex: 2,
+        useFloorProfile: false,
+        includeSanctuary: true,
+      },
+      {
+        label: 'F3 profile seed=19029388 (dirty N enc is external Vault guard)',
+        seed: 19029388,
+        floorIndex: 3,
+        useFloorProfile: true,
+        includeSanctuary: true,
+      },
+      {
+        label: 'F1 profile seed=22973050 (2 dirty non-opt rooms, 1 is external Vault guard)',
+        seed: 22973050,
+        floorIndex: 1,
+        useFloorProfile: true,
+        includeSanctuary: true,
+      },
+      // Variant 2: Shrine guard provides hasExternalNearbyGuard while dirty non-opt N holds a separate common encounter
+      {
+        label: 'F3 legacy seed=19306539 (shrine guard + separate dirty N enc)',
+        seed: 19306539,
+        floorIndex: 3,
+        useFloorProfile: false,
+        includeSanctuary: true,
+      },
+      {
+        label: 'F3 profile seed=27225553 (shrine guard + separate dirty N enc)',
+        seed: 27225553,
+        floorIndex: 3,
+        useFloorProfile: true,
+        includeSanctuary: true,
+      },
+      {
+        label: 'F5 profile seed=29023166 (shrine guard + separate dirty N enc)',
+        seed: 29023166,
+        floorIndex: 5,
+        useFloorProfile: true,
+        includeSanctuary: true,
+      },
+      {
+        label: 'F3 profile seed=32095738 (shrine + dirty N dual external guards)',
+        seed: 32095738,
+        floorIndex: 3,
+        useFloorProfile: true,
+        includeSanctuary: true,
+      },
+      // Compact 24x18 (sanctuary-off) repro seed
+      {
+        label: '24x18 F3 legacy seed=80431875 (compact hasExternalNearbyGuard upgrade)',
+        seed: 80431875,
+        floorIndex: 3,
+        useFloorProfile: false,
+        includeSanctuary: false,
+        width: 24,
+        height: 18,
+      },
+    ];
+
+    for (const tc of reproCases) {
+      const preCfg = {
+        floorIndex: tc.floorIndex,
+        useFloorProfile: tc.useFloorProfile,
+        includeSanctuary: tc.includeSanctuary,
+        ...(tc.width !== undefined ? { width: tc.width } : {}),
+        ...(tc.height !== undefined ? { height: tc.height } : {}),
+      } as const;
+
+      const beforeVault = generateDungeonFloor(createTestRng(tc.seed), preCfg);
+      const rngVaultOnly = createTestRng(tc.seed);
+      const rngNoElite = createTestRng(tc.seed);
+      const rngWithElite = createTestRng(tc.seed);
+      const rngWithSecret = createTestRng(tc.seed);
+
+      const vaultOnly = generateDungeonFloor(rngVaultOnly, {
+        ...preCfg,
+        includeVault: true,
+      });
+      const withoutElite = generateDungeonFloor(rngNoElite, {
+        ...preCfg,
+        includeVault: true,
+        includeAltar: true,
+        includeTraps: true,
+      });
+      const withElite = generateDungeonFloor(rngWithElite, {
+        ...preCfg,
+        includeVault: true,
+        includeAltar: true,
+        includeTraps: true,
+        includeEliteTrial: true,
+      });
+      const withSecret = generateDungeonFloor(rngWithSecret, {
+        ...preCfg,
+        includeVault: true,
+        includeAltar: true,
+        includeTraps: true,
+        includeEliteTrial: true,
+        includeSecretRoom: true,
+      });
+
+      // Strict zero extra RNG & toggle parity across Vault / Altar / EliteTrial / SecretRoom
+      const expectedRng = rngVaultOnly.nextInt(0, 1_000_000);
+      expect(rngNoElite.nextInt(0, 1_000_000), `${tc.label}: Altar/Traps RNG parity`).toBe(
+        expectedRng,
+      );
+      expect(rngWithElite.nextInt(0, 1_000_000), `${tc.label}: EliteTrial RNG parity`).toBe(
+        expectedRng,
+      );
+      expect(rngWithSecret.nextInt(0, 1_000_000), `${tc.label}: SecretRoom RNG parity`).toBe(
+        expectedRng,
+      );
+
+      expect(withoutElite.vaults, `${tc.label}: Vault parity vs Altar`).toEqual(vaultOnly.vaults);
+      expect(withoutElite.encounters, `${tc.label}: Encounters parity vs Altar`).toEqual(
+        vaultOnly.encounters,
+      );
+      expect(withElite.vaults, `${tc.label}: Vault parity vs EliteTrial`).toEqual(
+        withoutElite.vaults,
+      );
+      expect(withElite.altars, `${tc.label}: Altar parity vs EliteTrial`).toEqual(
+        withoutElite.altars,
+      );
+      expect(withElite.sanctuaries, `${tc.label}: Sanctuary parity vs EliteTrial`).toEqual(
+        withoutElite.sanctuaries,
+      );
+      expect(withElite.encounters, `${tc.label}: Encounters parity vs EliteTrial`).toEqual(
+        withoutElite.encounters,
+      );
+      expect(withSecret.vaults, `${tc.label}: Vault parity vs SecretRoom`).toEqual(
+        withElite.vaults,
+      );
+      expect(withSecret.altars, `${tc.label}: Altar parity vs SecretRoom`).toEqual(
+        withElite.altars,
+      );
+      expect(withSecret.eliteTrials, `${tc.label}: EliteTrial parity vs SecretRoom`).toEqual(
+        withElite.eliteTrials,
+      );
+      expect(withSecret.encounters, `${tc.label}: Encounters parity vs SecretRoom`).toEqual(
+        withElite.encounters,
+      );
+
+      // Step 9 upgrade relocation must have fired, moved a sentinel out of a dirty non-optional
+      // room without poisoning the sole optional room, and kept the Vault externally guarded.
+      const movedIdx = findRelocatedEncounterIndex(beforeVault, vaultOnly);
+      expect(movedIdx, `${tc.label}: upgrade relocation must trigger`).toBeGreaterThanOrEqual(0);
+      expect(hasExternalNearbyVaultGuard(vaultOnly), `${tc.label}: vault remains guarded`).toBe(
+        true,
+      );
+
+      const movedBefore = beforeVault.encounters[movedIdx];
+      const movedAfter = vaultOnly.encounters[movedIdx];
+      expect(movedBefore, tc.label).toBeDefined();
+      expect(movedAfter, tc.label).toBeDefined();
+      if (movedBefore !== undefined && movedAfter !== undefined) {
+        expect(
+          isSentinelOnProtectedDoorway(vaultOnly, movedAfter.pos),
+          `${tc.label}: relocated sentinel must not block protected doorways`,
+        ).toBe(false);
+        const origRoom = beforeVault.rooms.find((r) => pointInRoom(movedBefore.pos, r));
+        expect(origRoom, `${tc.label}: relocated sentinel originated in dirty room N`).toBeDefined();
+        if (origRoom !== undefined) {
+          expect(
+            pointInRoom(movedAfter.pos, origRoom),
+            `${tc.label}: sentinel must actually vacate dirty room N`,
+          ).toBe(false);
+        }
+      }
+
+      // Full-POI validity: Vault + clean Altar in vacated N + clean strictly-optional Elite Trial in O
+      const valOpts = tc.useFloorProfile ? { requireBossHall: true } : undefined;
+      expect(validateDungeonFloor(withElite, valOpts).ok, `${tc.label}: valid withElite`).toBe(
+        true,
+      );
+      expect(validateDungeonFloor(withSecret, valOpts).ok, `${tc.label}: valid withSecret`).toBe(
+        true,
+      );
+      expect(withElite.vaults?.length, `${tc.label}: 1 vault`).toBe(1);
+      expect(withElite.altars?.length, `${tc.label}: 1 altar`).toBe(1);
+      expect(withElite.eliteTrials?.length, `${tc.label}: Elite Trial rescued`).toBe(1);
+
+      const altarRoom = withElite.rooms.find((r) => r.kind === 'altar');
+      const eliteRoom = withElite.rooms.find((r) => r.kind === 'elite');
+      expect(altarRoom, `${tc.label}: altar room`).toBeDefined();
+      expect(eliteRoom, `${tc.label}: elite room`).toBeDefined();
+      if (altarRoom !== undefined) {
+        expect(
+          withElite.encounters.some((e) => !e.resolved && pointInRoom(e.pos, altarRoom)),
+          `${tc.label}: Altar room cleaned by upgrade relocation`,
+        ).toBe(false);
+      }
+      if (eliteRoom !== undefined) {
+        expect(
+          isRoomIndependentlyStrictlyOptional(withElite, eliteRoom),
+          `${tc.label}: Elite Trial room strictly optional`,
+        ).toBe(true);
+        expect(
+          preservesIndependentJointTrapAndEliteBypass(withElite),
+          `${tc.label}: joint trap+elite bypass`,
+        ).toBe(true);
+        expect(
+          withElite.encounters.some((e) => !e.resolved && pointInRoom(e.pos, eliteRoom)),
+          `${tc.label}: Elite Trial room remains clean`,
+        ).toBe(false);
+        if (movedAfter !== undefined) {
+          expect(
+            pointInRoom(movedAfter.pos, eliteRoom),
+            `${tc.label}: sentinel never lands inside sole optional room O`,
+          ).toBe(false);
+        }
+      }
+    }
+  });
+
+  it(
+    'preserves 0 regressions across 1,000 standard floors (500 legacy + 500 five-floor profiles) + 200 compact 24x18 floors: 0 Altar thefts of sole-O, 0 toggle-parity/RNG drifts, 0 protected doorway violations, 0 sole-O sentinel injections, and >=99% non-starved Elite Trial rate',
+    () => {
+      let validationFailures = 0;
+      let toggleParityFailures = 0;
+      let rngDriftFailures = 0;
+      let unguardedVaultRegressions = 0;
+      let protectedDoorwayViolations = 0;
+      let soleOptSentinelInjections = 0;
+      let altarSoleOptThefts = 0;
+      let nonStarvedTotal = 0;
+      let nonStarvedPlaced = 0;
+
+      const standardBatches: readonly {
+        readonly seeds: readonly number[];
+        readonly useFloorProfile: boolean;
+      }[] = [
+        {
+          seeds: Array.from({ length: 500 }, (_, i) => (i + 1) * 7919 + 17),
+          useFloorProfile: false,
+        },
+        {
+          seeds: Array.from({ length: 500 }, (_, i) => (i + 1) * 7919 + 31),
+          useFloorProfile: true,
+        },
+      ];
+
+      for (const batch of standardBatches) {
+        const valOpts = batch.useFloorProfile ? { requireBossHall: true } : undefined;
+        for (let i = 0; i < batch.seeds.length; i++) {
+          const seed = batch.seeds[i];
+          if (seed === undefined) continue;
+          const floorIndex = (i % 5) + 1;
+          const preCfg = {
+            floorIndex,
+            useFloorProfile: batch.useFloorProfile,
+            includeSanctuary: true,
+          } as const;
+
+          const beforeVault = generateDungeonFloor(createTestRng(seed), preCfg);
+          const rngNoElite = createTestRng(seed);
+          const rngWithElite = createTestRng(seed);
+          const rngWithSecret = createTestRng(seed);
+
+          const withoutElite = generateDungeonFloor(rngNoElite, {
+            ...preCfg,
+            includeVault: true,
+            includeAltar: true,
+            includeTraps: true,
+          });
+          const withElite = generateDungeonFloor(rngWithElite, {
+            ...preCfg,
+            includeVault: true,
+            includeAltar: true,
+            includeTraps: true,
+            includeEliteTrial: true,
+          });
+          const withSecret = generateDungeonFloor(rngWithSecret, {
+            ...preCfg,
+            includeVault: true,
+            includeAltar: true,
+            includeTraps: true,
+            includeEliteTrial: true,
+            includeSecretRoom: true,
+          });
+
+          const rngExpected = rngNoElite.nextInt(0, 1_000_000);
+          if (
+            rngWithElite.nextInt(0, 1_000_000) !== rngExpected ||
+            rngWithSecret.nextInt(0, 1_000_000) !== rngExpected
+          ) {
+            rngDriftFailures++;
+          }
+          if (
+            JSON.stringify(withElite.vaults) !== JSON.stringify(withoutElite.vaults) ||
+            JSON.stringify(withElite.altars) !== JSON.stringify(withoutElite.altars) ||
+            JSON.stringify(withElite.sanctuaries) !== JSON.stringify(withoutElite.sanctuaries) ||
+            JSON.stringify(withElite.encounters) !== JSON.stringify(withoutElite.encounters) ||
+            JSON.stringify(withSecret.vaults) !== JSON.stringify(withElite.vaults) ||
+            JSON.stringify(withSecret.altars) !== JSON.stringify(withElite.altars) ||
+            JSON.stringify(withSecret.eliteTrials) !== JSON.stringify(withElite.eliteTrials) ||
+            JSON.stringify(withSecret.encounters) !== JSON.stringify(withElite.encounters)
+          ) {
+            toggleParityFailures++;
+          }
+
+          if (
+            !validateDungeonFloor(withElite, valOpts).ok ||
+            !validateDungeonFloor(withSecret, valOpts).ok
+          ) {
+            validationFailures++;
+          }
+
+          const movedIdx = findRelocatedEncounterIndex(beforeVault, withoutElite);
+          if (movedIdx >= 0) {
+            if (!hasExternalNearbyVaultGuard(withoutElite)) {
+              unguardedVaultRegressions++;
+            }
+            const movedEnc = withoutElite.encounters[movedIdx];
+            if (movedEnc !== undefined) {
+              if (isSentinelOnProtectedDoorway(withoutElite, movedEnc.pos)) {
+                protectedDoorwayViolations++;
+              }
+              const postVaultView: DungeonFloor = { ...withoutElite, altars: undefined };
+              const remNormal = postVaultView.rooms.filter(
+                (r) =>
+                  (r.kind === 'normal' || r.kind === 'altar') &&
+                  !postVaultView.shrines.some((s) => pointInRoom(s.pos, r)) &&
+                  !(postVaultView.sanctuaries ?? []).some((s) => pointInRoom(s.pos, r)) &&
+                  !(postVaultView.vaults ?? []).some((v) => pointInRoom(v.pos, r)),
+              );
+              const remOpt = remNormal.filter((r) =>
+                isRoomIndependentlyStrictlyOptional(postVaultView, r),
+              );
+              const soleOpt = remOpt.length === 1 ? remOpt[0] : undefined;
+              if (soleOpt !== undefined && pointInRoom(movedEnc.pos, soleOpt)) {
+                soleOptSentinelInjections++;
+              }
+            }
+          }
+
+          const normalNonShrine = withElite.rooms.filter(
+            (r) =>
+              r.kind !== 'spawn' &&
+              r.kind !== 'stairs' &&
+              r.kind !== 'shrine' &&
+              !withElite.shrines.some((s) => pointInRoom(s.pos, r)),
+          );
+          const sancCount = withElite.sanctuaries?.length ?? 0;
+          if (normalNonShrine.length >= sancCount + 3) {
+            nonStarvedTotal++;
+            if ((withElite.eliteTrials?.length ?? 0) === 1) {
+              nonStarvedPlaced++;
+            } else {
+              const noAltar = generateDungeonFloor(createTestRng(seed), {
+                ...preCfg,
+                includeVault: true,
+                includeAltar: false,
+                includeEliteTrial: true,
+              });
+              if ((noAltar.eliteTrials?.length ?? 0) === 1) {
+                altarSoleOptThefts++;
+              }
+            }
+          }
+        }
+      }
+
+      // 200 compact 24x18 floors (100 legacy + 100 five-floor profiles)
+      for (const useFloorProfile of [false, true]) {
+        const valOpts = useFloorProfile ? { requireBossHall: true } : undefined;
+        for (let i = 0; i < 100; i++) {
+          const seed = (i + 1) * 104729 + (useFloorProfile ? 7 : 3);
+          const floorIndex = (i % 5) + 1;
+          const rngNoElite = createTestRng(seed);
+          const rngWithElite = createTestRng(seed);
+          const withoutElite = generateDungeonFloor(rngNoElite, {
+            floorIndex,
+            width: 24,
+            height: 18,
+            useFloorProfile,
+            includeSanctuary: true,
+            includeVault: true,
+            includeAltar: true,
+            includeTraps: true,
+          });
+          const withElite = generateDungeonFloor(rngWithElite, {
+            floorIndex,
+            width: 24,
+            height: 18,
+            useFloorProfile,
+            includeSanctuary: true,
+            includeVault: true,
+            includeAltar: true,
+            includeTraps: true,
+            includeEliteTrial: true,
+          });
+          if (rngWithElite.nextInt(0, 1_000_000) !== rngNoElite.nextInt(0, 1_000_000)) {
+            rngDriftFailures++;
+          }
+          if (
+            JSON.stringify(withElite.vaults) !== JSON.stringify(withoutElite.vaults) ||
+            JSON.stringify(withElite.altars) !== JSON.stringify(withoutElite.altars) ||
+            JSON.stringify(withElite.encounters) !== JSON.stringify(withoutElite.encounters)
+          ) {
+            toggleParityFailures++;
+          }
+          if (!validateDungeonFloor(withElite, valOpts).ok) {
+            validationFailures++;
+          }
+        }
+      }
+
+      expect(validationFailures).toBe(0);
+      expect(toggleParityFailures).toBe(0);
+      expect(rngDriftFailures).toBe(0);
+      expect(unguardedVaultRegressions).toBe(0);
+      expect(protectedDoorwayViolations).toBe(0);
+      expect(soleOptSentinelInjections).toBe(0);
+      expect(altarSoleOptThefts).toBe(0);
+      expect(nonStarvedPlaced / nonStarvedTotal).toBeGreaterThanOrEqual(0.99);
+    },
+    20_000,
+  );
+});

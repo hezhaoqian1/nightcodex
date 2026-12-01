@@ -4167,4 +4167,61 @@ describe('11. R7 Shield-Absorb & Shield-Pierce sonic micro-layers', () => {
 
     audio.dispose();
   });
+
+  it('[Audit R4 P1-2] registers unlock-chime as a combat accent so Boss slay and Boss pact scale headroom while uncontended unlock-chime stays 1.0x', () => {
+    const ctx = new MockAudioContext({ initialState: 'running', initialTimeSec: 2.0 });
+    const audio = new NightcodexAudio({ createContext: () => ctx.asAudioContext() });
+    expect(audio.unlock()).toBe(true);
+
+    // 1. Uncontended unlock-chime (outside combat) plays at full 1.0x headroom
+    const soloUnlock = captureVoice(ctx, () => audio.playCue('unlock-chime'));
+    expect(soloUnlock.played).toBe(true);
+    const soloPeak = measureSummedPeakIntoBus(ctx, soloUnlock.snapshot);
+    expect(soloPeak).toBeGreaterThan(0.28);
+
+    // 2. Boss Slay: elemental crit hit (t=0) + unit-defeat (0.035s) + unlock-chime (0.035s)
+    // unlock-chime MUST be attenuated via CombatBurstLimiter (registersCombatAccent: true)
+    ctx.advanceTime(1.0);
+    audio.playElementalCombatSfx({
+      element: 'fire',
+      tier: 'ultimate',
+      relation: 'advantage',
+      isCrit: true,
+    });
+    audio.playCue('unit-defeat', { delaySec: 0.035 });
+    const slayUnlock = captureVoice(ctx, () => audio.playCue('unlock-chime', { delaySec: 0.035 }));
+    expect(slayUnlock.played).toBe(true);
+    const slayUnlockPeak = measureSummedPeakIntoBus(ctx, slayUnlock.snapshot);
+    expect(
+      slayUnlockPeak,
+      'Boss slay unlock-chime must attenuate when overlapping elemental hit + unit-defeat',
+    ).toBeLessThan(soloPeak * 0.65);
+
+    // 3. Boss Pact: bind-success (0.44s) + unlock-chime (0.44s)
+    // unlock-chime MUST attenuate against bind-success AND register itself so trailing heal sees it
+    ctx.advanceTime(1.5);
+    audio.playCue('bind-success', { delaySec: 0.44 });
+    const pactUnlock = captureVoice(ctx, () => audio.playCue('unlock-chime', { delaySec: 0.44 }));
+    expect(pactUnlock.played).toBe(true);
+    const pactUnlockPeak = measureSummedPeakIntoBus(ctx, pactUnlock.snapshot);
+    expect(
+      pactUnlockPeak,
+      'Boss pact unlock-chime must attenuate against concurrent bind-success',
+    ).toBeLessThan(soloPeak * 0.72);
+
+    // Verify unlock-chime also registered in CombatBurstLimiter (attenuating an immediate follow-up cue)
+    ctx.advanceTime(1.5);
+    const soloHeal = captureVoice(ctx, () => audio.playCue('heal'));
+    const soloHealPeak = measureSummedPeakIntoBus(ctx, soloHeal.snapshot);
+    ctx.advanceTime(1.0);
+    audio.playCue('unlock-chime');
+    const postUnlockHeal = captureVoice(ctx, () => audio.playCue('heal', { delaySec: 0.04 }));
+    const postUnlockHealPeak = measureSummedPeakIntoBus(ctx, postUnlockHeal.snapshot);
+    expect(
+      postUnlockHealPeak,
+      'unlock-chime must register in CombatBurstLimiter so sibling accents attenuate',
+    ).toBeLessThan(soloHealPeak * 0.8);
+
+    audio.dispose();
+  });
 });

@@ -48,10 +48,12 @@ import {
   markAltarUsed,
   markEncounterResolved,
   markSanctuaryUsed,
+  markSecretRoomClaimed,
   markShrineClaimed,
   markTrapTriggered,
   markVaultOpened,
   movePlayer,
+  revealSecretRoom,
   updateFloorVisibility,
   type DungeonConfig,
   type DungeonFloor,
@@ -71,6 +73,7 @@ import type {
   ContentPack,
   CreatureInstance,
   DifficultyDef,
+  Direction,
   EliteTrialChoice,
   EliteTrialKind,
   EliteTrialNode,
@@ -88,6 +91,8 @@ import type {
   RunState,
   RunStats,
   SanctuaryChoice,
+  SecretRoomKind,
+  SecretRoomNode,
   ShrineOffer,
   SimEvent,
   SpeciesDef,
@@ -161,6 +166,14 @@ const ELITE_TRIAL_FRONT_FLOOR_SCALE_STEP_BP = 150;
 const ELITE_TRIAL_BACK_BASE_SCALE_BP = 4700;
 const ELITE_TRIAL_BACK_FLOOR_SCALE_STEP_BP = 125;
 const ELITE_TRIAL_FRONT_BASE_EXTRA_SHIELD = 4;
+const SECRET_ROOM_FALLBACK_HEAL_BP = 2500;
+const SECRET_ROOM_SHRINE_HEAL_BP = 3000;
+const SECRET_ROOM_SHRINE_REVIVE_BP = 2500;
+const SECRET_ROOM_SHRINE_HOSTILITY_RELIEF = 15;
+const SECRET_ROOM_SHRINE_CHARGE_GAIN = 1;
+const SECRET_ROOM_LORE_FALLBACK_HEAL_BP = 2000;
+const SECRET_ROOM_LORE_HOSTILITY_RELIEF = 10;
+const SECRET_ROOM_LORE_CHARGE_GAIN = 1;
 
 const DEFAULT_ELITE_TRIAL_FALLBACK_PAIRS: Readonly<
   Record<EliteTrialKind, readonly [string, string]>
@@ -265,6 +278,7 @@ export type {
   RelicCategory,
   RelicDef,
   RelicInstance,
+  RevealSecretRoomResult,
   RngState,
   Room,
   RoomKind,
@@ -273,6 +287,8 @@ export type {
   RunStats,
   SanctuaryChoice,
   SanctuaryNode,
+  SecretRoomKind,
+  SecretRoomNode,
   ShrineNode,
   ShrineOffer,
   SimEvent,
@@ -740,6 +756,7 @@ const OPT_IN_RUN_MODE_KEYS = [
   'vaultMode',
   'altarMode',
   'eliteTrialMode',
+  'secretRoomMode',
   'trapMode',
   'floorThemeMode',
   'dedupeFloorEncounters',
@@ -1365,6 +1382,459 @@ function resolveTrapTrigger(
       hostilityDelta,
     },
   };
+}
+
+const SECRET_ROOM_CARDINAL_DIRS: readonly Direction[] = ['up', 'right', 'down', 'left'];
+
+function isPlainObjectRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function isValidSecretRoomKind(value: unknown): value is SecretRoomKind {
+  return value === 'relic_cache' || value === 'shrine_alcove' || value === 'lore_vault';
+}
+
+function isIntegerPointRecord(value: unknown): value is Point {
+  return (
+    isPlainObjectRecord(value) &&
+    Number.isInteger(value['x']) &&
+    Number.isInteger(value['y'])
+  );
+}
+
+function stepPointInDirection(pos: Point, dir: Direction): Point {
+  switch (dir) {
+    case 'up':
+      return { x: pos.x, y: pos.y - 1 };
+    case 'right':
+      return { x: pos.x + 1, y: pos.y };
+    case 'down':
+      return { x: pos.x, y: pos.y + 1 };
+    case 'left':
+      return { x: pos.x - 1, y: pos.y };
+  }
+}
+
+function isWellFormedSecretRoomEntry(value: unknown): value is SecretRoomNode {
+  if (!isPlainObjectRecord(value)) {
+    return false;
+  }
+  return (
+    typeof value['id'] === 'string' &&
+    value['id'].trim().length > 0 &&
+    isValidSecretRoomKind(value['kind']) &&
+    typeof value['revealed'] === 'boolean' &&
+    typeof value['claimed'] === 'boolean' &&
+    isIntegerPointRecord(value['crackedWallPos']) &&
+    isIntegerPointRecord(value['pos'])
+  );
+}
+
+function findSecretRoomById(
+  secretRooms: readonly SecretRoomNode[] | undefined,
+  secretRoomId: string,
+): SecretRoomNode | undefined {
+  if (!Array.isArray(secretRooms) || typeof secretRoomId !== 'string') {
+    return undefined;
+  }
+  for (let i = 0; i < secretRooms.length; i += 1) {
+    const entry = secretRooms[i];
+    if (isWellFormedSecretRoomEntry(entry) && entry.id === secretRoomId) {
+      return entry;
+    }
+  }
+  return undefined;
+}
+
+function findUnrevealedSecretRoomAtWallPos(
+  secretRooms: readonly SecretRoomNode[] | undefined,
+  wallPos: Point,
+): SecretRoomNode | undefined {
+  if (!Array.isArray(secretRooms) || !isIntegerPointRecord(wallPos)) {
+    return undefined;
+  }
+  for (let i = 0; i < secretRooms.length; i += 1) {
+    const entry = secretRooms[i];
+    if (
+      isWellFormedSecretRoomEntry(entry) &&
+      entry.revealed === false &&
+      entry.claimed === false &&
+      entry.crackedWallPos.x === wallPos.x &&
+      entry.crackedWallPos.y === wallPos.y
+    ) {
+      return entry;
+    }
+  }
+  return undefined;
+}
+
+function findRevealedUnclaimedSecretRoomAtPos(
+  secretRooms: readonly SecretRoomNode[] | undefined,
+  pos: Point,
+): SecretRoomNode | undefined {
+  if (!Array.isArray(secretRooms) || !isIntegerPointRecord(pos)) {
+    return undefined;
+  }
+  for (let i = 0; i < secretRooms.length; i += 1) {
+    const entry = secretRooms[i];
+    if (
+      isWellFormedSecretRoomEntry(entry) &&
+      entry.revealed === true &&
+      entry.claimed === false &&
+      entry.pos.x === pos.x &&
+      entry.pos.y === pos.y
+    ) {
+      return entry;
+    }
+  }
+  return undefined;
+}
+
+function findAdjacentUnrevealedSecretRoomWallPos(
+  floor: DungeonFloor,
+  pos: Point,
+): Point | undefined {
+  if (
+    !Array.isArray(floor.secretRooms) ||
+    floor.secretRooms.length === 0 ||
+    !isIntegerPointRecord(pos) ||
+    !Number.isInteger(floor.width) ||
+    !Number.isInteger(floor.height) ||
+    floor.width < 3 ||
+    floor.height < 3 ||
+    !Array.isArray(floor.tiles)
+  ) {
+    return undefined;
+  }
+  for (const dir of SECRET_ROOM_CARDINAL_DIRS) {
+    const candidate = stepPointInDirection(pos, dir);
+    if (
+      candidate.x < 1 ||
+      candidate.x > floor.width - 2 ||
+      candidate.y < 1 ||
+      candidate.y > floor.height - 2
+    ) {
+      continue;
+    }
+    if (floor.tiles[candidate.y * floor.width + candidate.x] !== 'wall') {
+      continue;
+    }
+    if (findUnrevealedSecretRoomAtWallPos(floor.secretRooms, candidate) !== undefined) {
+      return candidate;
+    }
+  }
+  return undefined;
+}
+
+function collectSecretRoomRelicCandidates(
+  relics: readonly RelicInstance[],
+  kind: 'relic_cache' | 'lore_vault',
+  content?: ContentPack,
+): readonly string[] {
+  if (content === undefined || content.relics.length === 0) {
+    return [];
+  }
+  const heldIds = new Set(relics.map((r) => r.id.trim()));
+  const rawEntries: { readonly id: string; readonly rarity: Rarity }[] = [];
+  for (const relic of content.relics) {
+    if (typeof relic.id !== 'string') {
+      continue;
+    }
+    const trimmed = relic.id.trim();
+    if (trimmed.length === 0 || isUnsafeCodexKey(trimmed) || heldIds.has(trimmed)) {
+      continue;
+    }
+    rawEntries.push({ id: trimmed, rarity: relic.rarity });
+  }
+  if (rawEntries.length === 0) {
+    return [];
+  }
+  rawEntries.sort((a, b) => {
+    const idCmp = compareCodeUnits(a.id, b.id);
+    if (idCmp !== 0) {
+      return idCmp;
+    }
+    return battleRewardRarityRank(b.rarity) - battleRewardRarityRank(a.rarity);
+  });
+  const uniqueUnowned: { readonly id: string; readonly rarity: Rarity }[] = [];
+  let lastId = '';
+  for (const entry of rawEntries) {
+    if (entry.id !== lastId) {
+      lastId = entry.id;
+      uniqueUnowned.push(entry);
+    }
+  }
+  if (uniqueUnowned.length === 0) {
+    return [];
+  }
+  if (kind === 'relic_cache') {
+    const rare = uniqueUnowned.filter((r) => r.rarity === 'rare').map((r) => r.id);
+    if (rare.length > 0) {
+      return rare;
+    }
+    const uncommon = uniqueUnowned.filter((r) => r.rarity === 'uncommon').map((r) => r.id);
+    if (uncommon.length > 0) {
+      return uncommon;
+    }
+    return uniqueUnowned.map((r) => r.id);
+  }
+  const uncommon = uniqueUnowned.filter((r) => r.rarity === 'uncommon').map((r) => r.id);
+  if (uncommon.length > 0) {
+    return uncommon;
+  }
+  const rare = uniqueUnowned.filter((r) => r.rarity === 'rare').map((r) => r.id);
+  if (rare.length > 0) {
+    return rare;
+  }
+  return uniqueUnowned.map((r) => r.id);
+}
+
+function healPartyForSecretRoom(
+  party: PartyState,
+  livingHealBp: number,
+  reviveHealBp: number,
+  chargeGain: number,
+  events: SimEvent[],
+): {
+  readonly party: PartyState;
+  readonly totalHealed: number;
+} {
+  let totalHealed = 0;
+  let partyChanged = false;
+  const updatedMembers = party.members.map((member) => {
+    if (member.hp <= 0) {
+      if (reviveHealBp <= 0) {
+        return member;
+      }
+      const revivedHp = Math.min(
+        member.maxHp,
+        Math.max(1, Math.floor((member.maxHp * reviveHealBp) / 10000)),
+      );
+      if (revivedHp <= 0) {
+        return member;
+      }
+      partyChanged = true;
+      totalHealed += revivedHp;
+      events.push({
+        type: 'heal_resolved',
+        actorUid: member.uid,
+        targetUid: member.uid,
+        amount: revivedHp,
+        resultingHp: revivedHp,
+      });
+      return { ...member, hp: revivedHp };
+    }
+    let resultingHp = member.hp;
+    if (livingHealBp > 0 && member.hp < member.maxHp) {
+      const healAmount = Math.min(
+        member.maxHp - member.hp,
+        Math.max(1, Math.floor((member.maxHp * livingHealBp) / 10000)),
+      );
+      if (healAmount > 0) {
+        resultingHp = member.hp + healAmount;
+        totalHealed += healAmount;
+        events.push({
+          type: 'heal_resolved',
+          actorUid: member.uid,
+          targetUid: member.uid,
+          amount: healAmount,
+          resultingHp,
+        });
+      }
+    }
+    const resultingCharge =
+      chargeGain > 0
+        ? Math.min(member.maxCharge, member.charge + chargeGain)
+        : member.charge;
+    if (resultingHp !== member.hp || resultingCharge !== member.charge) {
+      partyChanged = true;
+      return { ...member, hp: resultingHp, charge: resultingCharge };
+    }
+    return member;
+  });
+  return {
+    party: partyChanged ? { ...party, members: updatedMembers } : party,
+    totalHealed,
+  };
+}
+
+function claimSecretRoom(
+  state: RunState,
+  floor: DungeonFloor,
+  secretRoom: SecretRoomNode,
+  nextTick: number,
+  nextStepsTaken: number,
+  priorEvents: readonly SimEvent[],
+  content?: ContentPack,
+): RunState {
+  const claimedFloor = markSecretRoomClaimed(floor, secretRoom.id);
+  if (claimedFloor === floor) {
+    return advanceEncountersAndMaybeEngage(
+      state,
+      floor,
+      state.rngState,
+      nextTick,
+      nextStepsTaken,
+      priorEvents,
+      content,
+    );
+  }
+
+  const events: SimEvent[] = [...priorEvents];
+  let nextParty = state.party;
+  let nextRelics = state.relics;
+  let nextHostility = state.floorHostility;
+  const claimPos: Point = { x: secretRoom.pos.x, y: secretRoom.pos.y };
+
+  if (secretRoom.kind === 'relic_cache') {
+    const candidates = collectSecretRoomRelicCandidates(state.relics, 'relic_cache', content);
+    const drawHash = hashEncounterSelectionUint32(
+      state.seed,
+      state.floor,
+      `${secretRoom.id}:relic_cache`,
+      'secret_room',
+    );
+    const chosenId = candidates.length > 0 ? candidates[drawHash % candidates.length] : undefined;
+    if (chosenId !== undefined) {
+      nextRelics = [
+        ...state.relics,
+        {
+          id: chosenId,
+          active: true,
+          charges: 0,
+          maxCharges: null,
+          triggeredCount: 0,
+        },
+      ];
+      nextParty = applyRelicPickupMaxHpMod(nextParty, chosenId, content);
+      events.push({
+        type: 'secret_room_claimed',
+        secretRoomId: secretRoom.id,
+        kind: 'relic_cache',
+        pos: claimPos,
+        relicId: chosenId,
+      });
+    } else {
+      const healRes = healPartyForSecretRoom(
+        nextParty,
+        SECRET_ROOM_FALLBACK_HEAL_BP,
+        0,
+        SECRET_ROOM_SHRINE_CHARGE_GAIN,
+        events,
+      );
+      nextParty = healRes.party;
+      events.push({
+        type: 'secret_room_claimed',
+        secretRoomId: secretRoom.id,
+        kind: 'relic_cache',
+        pos: claimPos,
+        healAmount: healRes.totalHealed,
+      });
+    }
+  } else if (secretRoom.kind === 'shrine_alcove') {
+    const healRes = healPartyForSecretRoom(
+      nextParty,
+      SECRET_ROOM_SHRINE_HEAL_BP,
+      SECRET_ROOM_SHRINE_REVIVE_BP,
+      SECRET_ROOM_SHRINE_CHARGE_GAIN,
+      events,
+    );
+    nextParty = healRes.party;
+    nextHostility = Math.max(0, state.floorHostility - SECRET_ROOM_SHRINE_HOSTILITY_RELIEF);
+    const rawDelta = nextHostility - state.floorHostility;
+    const hostilityDelta = rawDelta === 0 ? 0 : rawDelta;
+    events.push({
+      type: 'secret_room_claimed',
+      secretRoomId: secretRoom.id,
+      kind: 'shrine_alcove',
+      pos: claimPos,
+      healAmount: healRes.totalHealed,
+      hostilityDelta,
+    });
+  } else {
+    // lore_vault
+    nextHostility = Math.max(0, state.floorHostility - SECRET_ROOM_LORE_HOSTILITY_RELIEF);
+    const rawDelta = nextHostility - state.floorHostility;
+    const hostilityDelta = rawDelta === 0 ? 0 : rawDelta;
+    const candidates = collectSecretRoomRelicCandidates(state.relics, 'lore_vault', content);
+    const drawHash = hashEncounterSelectionUint32(
+      state.seed,
+      state.floor,
+      `${secretRoom.id}:lore_vault`,
+      'secret_room',
+    );
+    const chosenId = candidates.length > 0 ? candidates[drawHash % candidates.length] : undefined;
+    if (chosenId !== undefined) {
+      nextRelics = [
+        ...state.relics,
+        {
+          id: chosenId,
+          active: true,
+          charges: 0,
+          maxCharges: null,
+          triggeredCount: 0,
+        },
+      ];
+      nextParty = applyRelicPickupMaxHpMod(nextParty, chosenId, content);
+      nextParty = healPartyForSecretRoom(
+        nextParty,
+        0,
+        0,
+        SECRET_ROOM_LORE_CHARGE_GAIN,
+        events,
+      ).party;
+      events.push({
+        type: 'secret_room_claimed',
+        secretRoomId: secretRoom.id,
+        kind: 'lore_vault',
+        pos: claimPos,
+        relicId: chosenId,
+        hostilityDelta,
+      });
+    } else {
+      const healRes = healPartyForSecretRoom(
+        nextParty,
+        SECRET_ROOM_LORE_FALLBACK_HEAL_BP,
+        0,
+        SECRET_ROOM_LORE_CHARGE_GAIN,
+        events,
+      );
+      nextParty = healRes.party;
+      events.push({
+        type: 'secret_room_claimed',
+        secretRoomId: secretRoom.id,
+        kind: 'lore_vault',
+        pos: claimPos,
+        healAmount: healRes.totalHealed,
+        hostilityDelta,
+      });
+    }
+  }
+
+  const effectiveFloor = applyRelicVisionRadius(
+    claimedFloor,
+    nextRelics,
+    nextParty,
+    content,
+    state.floorThemeMode === true,
+    state.floorTheme,
+    state.altarMode === true,
+  );
+  const claimedState: RunState = {
+    ...state,
+    floorHostility: nextHostility,
+    party: nextParty,
+    relics: nextRelics,
+  };
+  return advanceEncountersAndMaybeEngage(
+    claimedState,
+    effectiveFloor,
+    state.rngState,
+    nextTick,
+    nextStepsTaken,
+    events,
+    content,
+  );
 }
 
 function collectVaultRelicCandidates(
@@ -2980,6 +3450,7 @@ function buildDungeonConfig(
   useFloorProfile = false,
   includeAltar = false,
   includeEliteTrial = false,
+  includeSecretRoom = false,
 ): DungeonConfig {
   const isBossFloor = floorIndex % 3 === 0 || (maxFloors >= 5 && floorIndex === maxFloors);
   const visionRadius = useFloorProfile
@@ -2999,6 +3470,7 @@ function buildDungeonConfig(
       ...(includeAltar ? { includeAltar: true } : {}),
       ...(includeEliteTrial ? { includeEliteTrial: true } : {}),
       ...(includeTraps ? { includeTraps: true } : {}),
+      ...(includeSecretRoom ? { includeSecretRoom: true } : {}),
       ...(useFloorProfile ? { useFloorProfile: true } : {}),
     };
   }
@@ -3100,6 +3572,7 @@ function buildDungeonConfig(
     ...(includeAltar ? { includeAltar: true } : {}),
     ...(includeEliteTrial ? { includeEliteTrial: true } : {}),
     ...(includeTraps ? { includeTraps: true } : {}),
+    ...(includeSecretRoom ? { includeSecretRoom: true } : {}),
     ...(useFloorProfile ? { useFloorProfile: true } : {}),
     ...(speciesPool.length > 0 ? { speciesPool } : {}),
     ...(eliteSpeciesPool.length > 0 ? { eliteSpeciesPool } : {}),
@@ -4503,6 +4976,7 @@ function handleDescend(
       useFloorTheme,
       state.altarMode === true,
       state.eliteTrialMode === true,
+      state.secretRoomMode === true,
     ),
   );
   const dedupedNextDungeon = dedupeEncounters
@@ -4621,6 +5095,7 @@ export function createRun(seed: number, loadout: Loadout): RunState {
       useFloorTheme,
       loadout.altarMode === true,
       loadout.eliteTrialMode === true,
+      loadout.secretRoomMode === true,
     ),
   );
   const dedupedDungeon = dedupeEncounters
@@ -4662,6 +5137,7 @@ export function createRun(seed: number, loadout: Loadout): RunState {
     ...(loadout.vaultMode === true ? { vaultMode: true } : {}),
     ...(loadout.altarMode === true ? { altarMode: true } : {}),
     ...(loadout.eliteTrialMode === true ? { eliteTrialMode: true } : {}),
+    ...(loadout.secretRoomMode === true ? { secretRoomMode: true } : {}),
     ...(loadout.trapMode === true ? { trapMode: true } : {}),
     ...(initialThemed !== null
       ? { floorThemeMode: true, floorTheme: initialThemed.floorTheme }
@@ -4716,6 +5192,48 @@ export function step(state: RunState, input: Input, content?: ContentPack): RunS
       const moveResult = movePlayer(state.dungeon, input.dir);
 
       if (moveResult.outcome === 'blocked') {
+        if (
+          state.secretRoomMode === true &&
+          Array.isArray(state.dungeon.secretRooms) &&
+          state.dungeon.secretRooms.length > 0
+        ) {
+          const targetPos = stepPointInDirection(fromPos, input.dir);
+          const candidateNode = findUnrevealedSecretRoomAtWallPos(
+            state.dungeon.secretRooms,
+            targetPos,
+          );
+          if (candidateNode !== undefined) {
+            const revealResult = revealSecretRoom(state.dungeon, targetPos);
+            if (revealResult.revealed && revealResult.secretRoomId !== undefined) {
+              const revealedRoom = findSecretRoomById(
+                revealResult.floor.secretRooms,
+                revealResult.secretRoomId,
+              );
+              if (revealedRoom !== undefined) {
+                const revealedEvent: SimEvent = {
+                  type: 'secret_room_revealed',
+                  secretRoomId: revealedRoom.id,
+                  kind: revealedRoom.kind,
+                  crackedWallPos: {
+                    x: revealedRoom.crackedWallPos.x,
+                    y: revealedRoom.crackedWallPos.y,
+                  },
+                  pos: { x: revealedRoom.pos.x, y: revealedRoom.pos.y },
+                };
+                const themeStep = advanceFloorThemeStep(state, revealResult.floor);
+                return advanceEncountersAndMaybeEngage(
+                  themeStep.state,
+                  themeStep.dungeon,
+                  state.rngState,
+                  nextTick,
+                  state.stats.stepsTaken + 1,
+                  [revealedEvent, ...themeStep.events],
+                  content,
+                );
+              }
+            }
+          }
+        }
         return {
           ...state,
           tick: nextTick,
@@ -4928,6 +5446,40 @@ export function step(state: RunState, input: Input, content?: ContentPack): RunS
               },
             ],
           };
+        }
+      }
+
+      if (
+        moveResult.outcome === 'secret' &&
+        state.secretRoomMode === true &&
+        moveResult.secretRoomId !== undefined
+      ) {
+        const matchedSecretRoom = findSecretRoomById(
+          moveResult.floor.secretRooms,
+          moveResult.secretRoomId,
+        );
+        if (
+          matchedSecretRoom !== undefined &&
+          matchedSecretRoom.revealed &&
+          !matchedSecretRoom.claimed
+        ) {
+          const movedEvent: SimEvent = {
+            type: 'moved',
+            dir: input.dir,
+            from: fromPos,
+            to: moveResult.floor.playerPos,
+            floor: state.floor,
+          };
+          const themeStep = advanceFloorThemeStep(state, moveResult.floor);
+          return claimSecretRoom(
+            themeStep.state,
+            themeStep.dungeon,
+            matchedSecretRoom,
+            nextTick,
+            state.stats.stepsTaken + 1,
+            [movedEvent, ...themeStep.events],
+            content,
+          );
         }
       }
 
@@ -5171,6 +5723,70 @@ export function step(state: RunState, input: Input, content?: ContentPack): RunS
             },
           ],
         };
+      }
+      if (
+        state.secretRoomMode === true &&
+        Array.isArray(state.dungeon.secretRooms) &&
+        state.dungeon.secretRooms.length > 0
+      ) {
+        const claimableSecretHere = findRevealedUnclaimedSecretRoomAtPos(
+          state.dungeon.secretRooms,
+          state.dungeon.playerPos,
+        );
+        if (claimableSecretHere !== undefined) {
+          return claimSecretRoom(
+            state,
+            state.dungeon,
+            claimableSecretHere,
+            nextTick,
+            state.stats.stepsTaken,
+            [],
+            content,
+          );
+        }
+        const adjacentWallPos = findAdjacentUnrevealedSecretRoomWallPos(
+          state.dungeon,
+          state.dungeon.playerPos,
+        );
+        if (adjacentWallPos !== undefined) {
+          const revealResult = revealSecretRoom(state.dungeon, adjacentWallPos);
+          if (revealResult.revealed && revealResult.secretRoomId !== undefined) {
+            const revealedRoom = findSecretRoomById(
+              revealResult.floor.secretRooms,
+              revealResult.secretRoomId,
+            );
+            if (revealedRoom !== undefined) {
+              const effectiveRevealedFloor =
+                state.floorThemeMode === true &&
+                state.floorTheme?.ruleId === 'patrol_lantern' &&
+                state.floorTheme.patrolLanterns !== undefined
+                  ? applyPatrolLanternVisibility(
+                      revealResult.floor,
+                      state.floorTheme.patrolLanterns,
+                    )
+                  : revealResult.floor;
+              const revealedEvent: SimEvent = {
+                type: 'secret_room_revealed',
+                secretRoomId: revealedRoom.id,
+                kind: revealedRoom.kind,
+                crackedWallPos: {
+                  x: revealedRoom.crackedWallPos.x,
+                  y: revealedRoom.crackedWallPos.y,
+                },
+                pos: { x: revealedRoom.pos.x, y: revealedRoom.pos.y },
+              };
+              return advanceEncountersAndMaybeEngage(
+                state,
+                effectiveRevealedFloor,
+                state.rngState,
+                nextTick,
+                state.stats.stepsTaken,
+                [revealedEvent],
+                content,
+              );
+            }
+          }
+        }
       }
       return {
         ...state,
@@ -5621,6 +6237,7 @@ export function step(state: RunState, input: Input, content?: ContentPack): RunS
           useFloorTheme,
           state.altarMode === true,
           state.eliteTrialMode === true,
+          state.secretRoomMode === true,
         ),
       );
       const dedupedDungeon = dedupeEncounters
@@ -5655,6 +6272,7 @@ export function step(state: RunState, input: Input, content?: ContentPack): RunS
         ...(state.vaultMode === true ? { vaultMode: true } : {}),
         ...(state.altarMode === true ? { altarMode: true } : {}),
         ...(state.eliteTrialMode === true ? { eliteTrialMode: true } : {}),
+        ...(state.secretRoomMode === true ? { secretRoomMode: true } : {}),
         ...(state.trapMode === true ? { trapMode: true } : {}),
         ...(restartThemed !== null
           ? { floorThemeMode: true, floorTheme: restartThemed.floorTheme }

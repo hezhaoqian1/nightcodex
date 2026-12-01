@@ -2119,6 +2119,876 @@ describe('Round 4B Split 1: Validator rejects every broken secret-room state', (
     const bypassRevRes = validateDungeonFloor(bypassRev.floor);
     expect(bypassRevRes.ok, bypassRevRes.errors.join('; ')).toBe(true);
   });
+
+  it('enforces single-elite and multi-elite joint optional bypass for unclaimed secretRooms (unrevealed and revealed) while allowing non-elite bypasses and claimed rooms', () => {
+    // 1. Single elite room (#2) is the sole path to unclaimed secret room "sr_behind_elite":
+    //   0123456789012
+    // 0 #############
+    // 1 #...##...#..#  spawn(1..3,1..3), elite(6..8,1..3), secret(10..11,1..3)
+    // 2 #...,,...#..#  corridor(4..5,2), cw=(9,2), pos=(11,2)
+    // 3 #...##...#..#
+    // 4 ##,##########  corridor(2,4)
+    // 5 #...#########  stairs(1..3,5..7)
+    // 6 #...#########
+    // 7 #..>#########
+    // 8 #############
+    const singleEliteRows = [
+      '#############',
+      '#...##...#..#',
+      '#...,,...#..#',
+      '#...##...#..#',
+      '##,##########',
+      '#...#########',
+      '#...#########',
+      '#..>#########',
+      '#############',
+    ];
+    const singleEliteRooms: readonly Room[] = [
+      { id: 0, x: 1, y: 1, width: 3, height: 3, center: { x: 2, y: 2 }, kind: 'spawn' },
+      { id: 1, x: 1, y: 5, width: 3, height: 3, center: { x: 2, y: 6 }, kind: 'stairs' },
+      { id: 2, x: 6, y: 1, width: 3, height: 3, center: { x: 7, y: 2 }, kind: 'elite' },
+    ];
+    const trialTop: EliteTrialNode = {
+      id: 'trial_top',
+      pos: { x: 7, y: 2 },
+      kind: 'iron_gauntlet',
+      rewardKind: 'rare_relic',
+      resolved: false,
+    };
+    const srBehindElite: SecretRoomNode = {
+      id: 'sr_behind_elite',
+      crackedWallPos: { x: 9, y: 2 },
+      pos: { x: 11, y: 2 },
+      chamberTiles: [
+        { x: 10, y: 1 },
+        { x: 11, y: 1 },
+        { x: 10, y: 2 },
+        { x: 11, y: 2 },
+        { x: 10, y: 3 },
+        { x: 11, y: 3 },
+      ],
+      kind: 'relic_cache',
+      revealed: false,
+      claimed: false,
+    };
+
+    const singleEliteUnrev = makeSyntheticFloor(singleEliteRows, { x: 2, y: 2 }, {
+      rooms: singleEliteRooms,
+      eliteTrials: [trialTop],
+      secretRooms: [srBehindElite],
+    });
+    const singleUnrevRes = validateDungeonFloor(singleEliteUnrev);
+    expect(singleUnrevRes.ok).toBe(false);
+    expect(
+      singleUnrevRes.errors.some((e) =>
+        /elite room #2 blocks the critical path.*secret room "sr_behind_elite" crackedWallPos \(9, 2\)/i.test(
+          e,
+        ),
+      ),
+    ).toBe(true);
+
+    const singleEliteRev = revealSecretRoom(singleEliteUnrev, 'sr_behind_elite');
+    expect(singleEliteRev.revealed).toBe(true);
+    const singleRevRes = validateDungeonFloor(singleEliteRev.floor);
+    expect(singleRevRes.ok).toBe(false);
+    expect(
+      singleRevRes.errors.some((e) =>
+        /elite room #2 blocks the critical path.*secret room "sr_behind_elite" at \(11, 2\)/i.test(
+          e,
+        ),
+      ),
+    ).toBe(true);
+
+    // Claimed secret room behind an elite room is no longer an unclaimed mandatory bypass target
+    const singleClaimed = markSecretRoomClaimed(singleEliteRev.floor, 'sr_behind_elite');
+    const singleClaimedRes = validateDungeonFloor(singleClaimed);
+    expect(singleClaimedRes.ok, singleClaimedRes.errors.join('; ')).toBe(true);
+
+    // 2. Alternative non-elite bypass corridor around elite room #2 makes both unrevealed & revealed valid:
+    //   012345678901234
+    // 0 ###############
+    // 1 #...##...###..#  spawn(1..3,1..3), elite(6..8,1..3), secret(12..13,1..3)
+    // 2 #...,,...,,#..#  corr(4..5,2), corr(9..10,2), cw=(11,2), pos=(13,2)
+    // 3 #...##...#,#..#  corr(10,3)
+    // 4 ##,#######,####  corr(2,4), corr(10,4)
+    // 5 #...,,,,,,,####  stairs(1..3,5..7), bypass corr(4..10,5)
+    // 6 #...###########
+    // 7 #..>###########
+    // 8 ###############
+    const nonEliteBypassRows = [
+      '###############',
+      '#...##...###..#',
+      '#...,,...,,#..#',
+      '#...##...#,#..#',
+      '##,#######,####',
+      '#...,,,,,,,####',
+      '#...###########',
+      '#..>###########',
+      '###############',
+    ];
+    const srBypassed: SecretRoomNode = {
+      id: 'sr_bypassed',
+      crackedWallPos: { x: 11, y: 2 },
+      pos: { x: 13, y: 2 },
+      chamberTiles: [
+        { x: 12, y: 1 },
+        { x: 13, y: 1 },
+        { x: 12, y: 2 },
+        { x: 13, y: 2 },
+        { x: 12, y: 3 },
+        { x: 13, y: 3 },
+      ],
+      kind: 'shrine_alcove',
+      revealed: false,
+      claimed: false,
+    };
+    const bypassedUnrev = makeSyntheticFloor(nonEliteBypassRows, { x: 2, y: 2 }, {
+      rooms: singleEliteRooms,
+      eliteTrials: [trialTop],
+      secretRooms: [srBypassed],
+    });
+    const bypassedUnrevRes = validateDungeonFloor(bypassedUnrev);
+    expect(bypassedUnrevRes.ok, bypassedUnrevRes.errors.join('; ')).toBe(true);
+
+    const bypassedRev = revealSecretRoom(bypassedUnrev, 'sr_bypassed');
+    expect(bypassedRev.revealed).toBe(true);
+    const bypassedRevRes = validateDungeonFloor(bypassedRev.floor);
+    expect(bypassedRevRes.ok, bypassedRevRes.errors.join('; ')).toBe(true);
+
+    // 3. Multi-elite joint bypass: two parallel elite rooms (#2 and #3) both lead to "sr_dual_elite".
+    // Removing either single elite room leaves the other path open, but removing both cuts off the secret room!
+    const dualEliteRows = [
+      '###############',
+      '#...##...###..#',
+      '#...,,...,,#..#',
+      '#...##...#,#..#',
+      '##,#######,####',
+      '#...##...#,####',
+      '#...,,...,,####',
+      '#..>##...######',
+      '###############',
+    ];
+    const dualEliteRooms: readonly Room[] = [
+      { id: 0, x: 1, y: 1, width: 3, height: 3, center: { x: 2, y: 2 }, kind: 'spawn' },
+      { id: 1, x: 1, y: 5, width: 3, height: 3, center: { x: 2, y: 6 }, kind: 'stairs' },
+      { id: 2, x: 6, y: 1, width: 3, height: 3, center: { x: 7, y: 2 }, kind: 'elite' },
+      { id: 3, x: 6, y: 5, width: 3, height: 3, center: { x: 7, y: 6 }, kind: 'elite' },
+    ];
+    const trialBottom: EliteTrialNode = {
+      id: 'trial_bottom',
+      pos: { x: 7, y: 6 },
+      kind: 'ember_crucible',
+      rewardKind: 'high_bond_sigil',
+      resolved: false,
+    };
+    const srDualElite: SecretRoomNode = {
+      ...srBypassed,
+      id: 'sr_dual_elite',
+    };
+
+    const dualUnrev = makeSyntheticFloor(dualEliteRows, { x: 2, y: 2 }, {
+      rooms: dualEliteRooms,
+      eliteTrials: [trialTop, trialBottom],
+      secretRooms: [srDualElite],
+    });
+    const dualUnrevRes = validateDungeonFloor(dualUnrev);
+    expect(dualUnrevRes.ok).toBe(false);
+    expect(
+      dualUnrevRes.errors.some((e) =>
+        /elite rooms \(#2, #3\) jointly block all non-elite critical paths.*secret room "sr_dual_elite" crackedWallPos \(11, 2\)/i.test(
+          e,
+        ),
+      ),
+    ).toBe(true);
+    expect(
+      dualUnrevRes.errors.some((e) =>
+        /elite room #\d+ blocks the critical path.*sr_dual_elite/i.test(e),
+      ),
+    ).toBe(false);
+
+    const dualRev = revealSecretRoom(dualUnrev, 'sr_dual_elite');
+    expect(dualRev.revealed).toBe(true);
+    const dualRevRes = validateDungeonFloor(dualRev.floor);
+    expect(dualRevRes.ok).toBe(false);
+    expect(
+      dualRevRes.errors.some((e) =>
+        /elite rooms \(#2, #3\) jointly block all non-elite critical paths.*secret room "sr_dual_elite" at \(13, 2\)/i.test(
+          e,
+        ),
+      ),
+    ).toBe(true);
+    expect(
+      dualRevRes.errors.some((e) =>
+        /elite room #\d+ blocks the critical path.*sr_dual_elite/i.test(e),
+      ),
+    ).toBe(false);
+
+    const dualClaimed = markSecretRoomClaimed(dualRev.floor, 'sr_dual_elite');
+    const dualClaimedRes = validateDungeonFloor(dualClaimed);
+    expect(dualClaimedRes.ok, dualClaimedRes.errors.join('; ')).toBe(true);
+  });
+
+  it('enforces joint activeTrap + eliteRoom bypass for unclaimed secretRooms without double-reporting trap-only blocks', () => {
+    const jointRows = [
+      '###############',
+      '#...##...###..#',
+      '#...,,...,,#..#',
+      '#...##...#,#..#',
+      '##,#######,####',
+      '#...,,,,,,,####',
+      '#...###########',
+      '#..>###########',
+      '###############',
+    ];
+    const jointRooms: readonly Room[] = [
+      { id: 0, x: 1, y: 1, width: 3, height: 3, center: { x: 2, y: 2 }, kind: 'spawn' },
+      { id: 1, x: 1, y: 5, width: 3, height: 3, center: { x: 2, y: 6 }, kind: 'stairs' },
+      { id: 2, x: 6, y: 1, width: 3, height: 3, center: { x: 7, y: 2 }, kind: 'elite' },
+    ];
+    const trial: EliteTrialNode = {
+      id: 'trial_joint',
+      pos: { x: 7, y: 2 },
+      kind: 'iron_gauntlet',
+      rewardKind: 'rare_relic',
+      resolved: false,
+    };
+    const srJoint: SecretRoomNode = {
+      id: 'sr_joint',
+      crackedWallPos: { x: 11, y: 2 },
+      pos: { x: 13, y: 2 },
+      chamberTiles: [
+        { x: 12, y: 1 },
+        { x: 13, y: 1 },
+        { x: 12, y: 2 },
+        { x: 13, y: 2 },
+        { x: 12, y: 3 },
+        { x: 13, y: 3 },
+      ],
+      kind: 'lore_vault',
+      revealed: false,
+      claimed: false,
+    };
+
+    // 1. Active trap at (7, 5) blocks the sole non-elite bypass while elite room #2 remains trap-free:
+    // neither trap alone nor elite room alone disconnects "sr_joint", but jointly they block every safe non-elite path!
+    const jointTrapUnrev = makeSyntheticFloor(jointRows, { x: 2, y: 2 }, {
+      rooms: jointRooms,
+      eliteTrials: [trial],
+      traps: [makeTrap({ id: 'trap_bypass_choke', pos: { x: 7, y: 5 } })],
+      secretRooms: [srJoint],
+    });
+    const jointUnrevRes = validateDungeonFloor(jointTrapUnrev);
+    expect(jointUnrevRes.ok).toBe(false);
+    expect(
+      jointUnrevRes.errors.some((e) =>
+        /trap-free & non-elite bypass violation:.*active traps and elite room\(s\) \(#2\).*secret room "sr_joint" crackedWallPos \(11, 2\)/i.test(
+          e,
+        ),
+      ),
+    ).toBe(true);
+    expect(
+      jointUnrevRes.errors.some((e) => /trap-free bypass violation/i.test(e)),
+    ).toBe(false);
+    expect(
+      jointUnrevRes.errors.some((e) => /elite room #2 blocks the critical path/i.test(e)),
+    ).toBe(false);
+
+    // Same joint trap + elite violation after revealing the unclaimed secret room
+    const jointTrapRev = revealSecretRoom(jointTrapUnrev, 'sr_joint');
+    expect(jointTrapRev.revealed).toBe(true);
+    const jointRevRes = validateDungeonFloor(jointTrapRev.floor);
+    expect(jointRevRes.ok).toBe(false);
+    expect(
+      jointRevRes.errors.some((e) =>
+        /trap-free & non-elite bypass violation:.*active traps and elite room\(s\) \(#2\).*secret room "sr_joint" at \(13, 2\)/i.test(
+          e,
+        ),
+      ),
+    ).toBe(true);
+    expect(
+      jointRevRes.errors.some((e) => /trap-free bypass violation/i.test(e)),
+    ).toBe(false);
+    expect(
+      jointRevRes.errors.some((e) => /elite room #2 blocks the critical path/i.test(e)),
+    ).toBe(false);
+
+    // Passes when allowTrapOnCriticalPath is enabled, trap is spent, or secret room is claimed
+    expect(
+      validateDungeonFloor(jointTrapUnrev, { allowTrapOnCriticalPath: true }).ok,
+    ).toBe(true);
+    expect(
+      validateDungeonFloor(jointTrapRev.floor, { allowTrapOnCriticalPath: true }).ok,
+    ).toBe(true);
+    expect(
+      validateDungeonFloor({
+        ...jointTrapUnrev,
+        traps: [makeTrap({ id: 'trap_disarmed', pos: { x: 7, y: 5 }, disarmed: true })],
+      }).ok,
+    ).toBe(true);
+    expect(
+      validateDungeonFloor(markSecretRoomClaimed(jointTrapRev.floor, 'sr_joint')).ok,
+    ).toBe(true);
+
+    // 2. Active trap at (10, 2) blocks BOTH branches alone (sole choke before crackedWallPos (11, 2)):
+    // MUST report ONLY trap-free bypass violation and MUST NOT duplicate a joint trap+elite error!
+    const trapAloneUnrev = makeSyntheticFloor(jointRows, { x: 2, y: 2 }, {
+      rooms: jointRooms,
+      eliteTrials: [trial],
+      traps: [makeTrap({ id: 'trap_sole_choke', pos: { x: 10, y: 2 } })],
+      secretRooms: [srJoint],
+    });
+    const trapAloneUnrevRes = validateDungeonFloor(trapAloneUnrev);
+    expect(trapAloneUnrevRes.ok).toBe(false);
+    expect(
+      trapAloneUnrevRes.errors.some((e) =>
+        /trap-free bypass violation: secret room "sr_joint" crackedWallPos \(11, 2\)/i.test(
+          e,
+        ),
+      ),
+    ).toBe(true);
+    expect(
+      trapAloneUnrevRes.errors.some((e) =>
+        /trap-free & non-elite bypass violation/i.test(e),
+      ),
+    ).toBe(false);
+
+    const trapAloneRev = revealSecretRoom(trapAloneUnrev, 'sr_joint');
+    expect(trapAloneRev.revealed).toBe(true);
+    const trapAloneRevRes = validateDungeonFloor(trapAloneRev.floor);
+    expect(trapAloneRevRes.ok).toBe(false);
+    expect(
+      trapAloneRevRes.errors.some((e) =>
+        /trap-free bypass violation: secret room "sr_joint" at \(13, 2\)/i.test(e),
+      ),
+    ).toBe(true);
+    expect(
+      trapAloneRevRes.errors.some((e) =>
+        /trap-free & non-elite bypass violation/i.test(e),
+      ),
+    ).toBe(false);
+  });
+
+  it('rejects 10x7 diagonal wall-pinch secret chambers via 8-way perimeter seal and unrevealed FOV leak guard, plus diagonal cross-secret contact', () => {
+    // Exact 10x7 diagonal wall-pinch repro:
+    //   0123456789
+    // 0 ##########
+    // 1 #...##...#  spawn(1..3,1..3), stairs(6..8,1..3)
+    // 2 #...,,..>#  corridor(4..5,2), stairs(8,2)
+    // 3 #...##...#  player at (3,3), crackedWallPos at (4,3)
+    // 4 ####.#####  chamberTiles[0] at (4,4) touches walkable (3,3) diagonally across walls (3,4) and (4,3)!
+    // 5 ####.#####  chamberTiles[1] = pos at (4,5)
+    // 6 ##########
+    const pinchRows = [
+      '##########',
+      '#...##...#',
+      '#...,,..>#',
+      '#...##...#',
+      '####.#####',
+      '####.#####',
+      '##########',
+    ];
+    const pinchRooms: readonly Room[] = [
+      { id: 0, x: 1, y: 1, width: 3, height: 3, center: { x: 2, y: 2 }, kind: 'spawn' },
+      { id: 1, x: 6, y: 1, width: 3, height: 3, center: { x: 7, y: 2 }, kind: 'stairs' },
+    ];
+    const pinchSecret: SecretRoomNode = {
+      id: 'sr_pinch',
+      crackedWallPos: { x: 4, y: 3 },
+      pos: { x: 4, y: 5 },
+      chamberTiles: [
+        { x: 4, y: 4 },
+        { x: 4, y: 5 },
+      ],
+      kind: 'relic_cache',
+      revealed: false,
+      claimed: false,
+    };
+
+    const pinchFloor = makeSyntheticFloor(pinchRows, { x: 3, y: 3 }, {
+      rooms: pinchRooms,
+      visionRadius: 6,
+      secretRooms: [pinchSecret],
+    });
+    const idx44 = 4 * pinchFloor.width + 4;
+    const idx45 = 5 * pinchFloor.width + 4;
+    // Confirm bevelled-wall shadowcasting actually leaks both unrevealed chamber tiles through the diagonal pinch
+    expect(pinchFloor.visible[idx44]).toBe(true);
+    expect(pinchFloor.explored[idx44]).toBe(true);
+    expect(pinchFloor.visible[idx45]).toBe(true);
+    expect(pinchFloor.explored[idx45]).toBe(true);
+
+    const pinchRes = validateDungeonFloor(pinchFloor);
+    expect(pinchRes.ok).toBe(false);
+    expect(
+      pinchRes.errors.some((e) =>
+        /secret room "sr_pinch" chamber tile \(4, 4\) is adjacent to walkable tile \(3, 3\) outside chamberTiles and crackedWallPos/i.test(
+          e,
+        ),
+      ),
+    ).toBe(true);
+    expect(
+      pinchRes.errors.some((e) =>
+        /fov inconsistency: unrevealed secret room "sr_pinch" has 2 visible\/explored chamber tile\(s\) \(first at \(4, 4\)\)/i.test(
+          e,
+        ),
+      ),
+    ).toBe(true);
+
+    // Even when FOV has NOT reached the pinch yet (visionRadius=1 at (1,1)), the 8-way perimeter seal still rejects it
+    const farPinchFloor = makeSyntheticFloor(pinchRows, { x: 1, y: 1 }, {
+      rooms: pinchRooms,
+      visionRadius: 1,
+      secretRooms: [pinchSecret],
+    });
+    expect(farPinchFloor.visible[idx44]).toBe(false);
+    expect(farPinchFloor.explored[idx44]).toBe(false);
+    const farPinchRes = validateDungeonFloor(farPinchFloor);
+    expect(farPinchRes.ok).toBe(false);
+    expect(
+      farPinchRes.errors.some((e) =>
+        /chamber tile \(4, 4\) is adjacent to walkable tile \(3, 3\) outside chamberTiles and crackedWallPos/i.test(
+          e,
+        ),
+      ),
+    ).toBe(true);
+
+    // Standalone Section 8 FOV guard on a geometrically clean unrevealed secret room:
+    // catches both stale explored-only leaks and visible+explored leaks
+    const cleanBase = makeStandardSecretFloor();
+    const cleanChamberIdx = 2 * cleanBase.width + 5;
+    const tamperedExplored = cleanBase.explored.slice();
+    tamperedExplored[cleanChamberIdx] = true;
+    const exploredLeakRes = validateDungeonFloor({
+      ...cleanBase,
+      explored: tamperedExplored,
+    });
+    expect(exploredLeakRes.ok).toBe(false);
+    expect(
+      exploredLeakRes.errors.some((e) =>
+        /fov inconsistency: unrevealed secret room "secret_1" has 1 visible\/explored chamber tile\(s\) \(first at \(5, 2\)\)/i.test(
+          e,
+        ),
+      ),
+    ).toBe(true);
+
+    const tamperedVisible = cleanBase.visible.slice();
+    tamperedVisible[cleanChamberIdx] = true;
+    const visibleLeakRes = validateDungeonFloor({
+      ...cleanBase,
+      visible: tamperedVisible,
+      explored: tamperedExplored,
+    });
+    expect(visibleLeakRes.ok).toBe(false);
+    expect(
+      visibleLeakRes.errors.some((e) =>
+        /fov inconsistency: unrevealed secret room "secret_1" has 1 visible\/explored chamber tile\(s\) \(first at \(5, 2\)\)/i.test(
+          e,
+        ),
+      ),
+    ).toBe(true);
+
+    // Diagonal chamber-to-chamber contact between two secret rooms (zero 4-way contact) is rejected:
+    //   0123456789
+    // 0 ##########
+    // 1 #...#.####  spawn(1..3,1..3), sr_diag_a: cw=(4,1), chamber=[(5,1)]
+    // 2 #...##.###  sr_diag_b: chamber=[(6,2)] touches (5,1) ONLY diagonally across walls (6,1) & (5,2)
+    // 3 #...######  sr_diag_b: cw=(6,3)
+    // 4 ##,###...#  corr(2,4), stairs(6..8,4..6)
+    // 5 ##,,,,...#  corr(2..5,5)
+    // 6 ######..>#  stairs_down(8,6)
+    // 7 ##########
+    const diagPairRooms: readonly Room[] = [
+      { id: 0, x: 1, y: 1, width: 3, height: 3, center: { x: 2, y: 2 }, kind: 'spawn' },
+      { id: 1, x: 6, y: 4, width: 3, height: 3, center: { x: 7, y: 5 }, kind: 'stairs' },
+    ];
+    const diagPairCleanRows = [
+      '##########',
+      '#...#.####',
+      '#...##.###',
+      '#...######',
+      '##,###...#',
+      '##,,,,...#',
+      '######..>#',
+      '##########',
+    ];
+    const diagSrA: SecretRoomNode = {
+      id: 'sr_diag_a',
+      crackedWallPos: { x: 4, y: 1 },
+      pos: { x: 5, y: 1 },
+      chamberTiles: [{ x: 5, y: 1 }],
+      kind: 'relic_cache',
+      revealed: false,
+      claimed: false,
+    };
+    const diagSrB: SecretRoomNode = {
+      id: 'sr_diag_b',
+      crackedWallPos: { x: 6, y: 3 },
+      pos: { x: 6, y: 2 },
+      chamberTiles: [{ x: 6, y: 2 }],
+      kind: 'lore_vault',
+      revealed: false,
+      claimed: false,
+    };
+    const diagPairFloor = makeSyntheticFloor(diagPairCleanRows, { x: 2, y: 2 }, {
+      rooms: diagPairRooms,
+      secretRooms: [diagSrA, diagSrB],
+    });
+    const diagPairRes = validateDungeonFloor(diagPairFloor);
+    expect(diagPairRes.ok).toBe(false);
+    expect(
+      diagPairRes.errors.some((e) =>
+        /secret room "sr_diag_a" chamber tile \(5, 1\) is adjacent to secret room "sr_diag_b" chamberTiles without a separating wall/i.test(
+          e,
+        ),
+      ),
+    ).toBe(true);
+  });
+
+  it('keeps straight-through clean unrevealed secret chambers dark in FOV and valid even with player right next to crackedWallPos and room corners', () => {
+    const vantagePoints: readonly Point[] = [
+      { x: 3, y: 2 }, // directly west of crackedWallPos (4, 2)
+      { x: 3, y: 1 }, // NE corner of spawn room
+      { x: 3, y: 3 }, // SE corner of spawn room
+    ];
+    for (const playerPos of vantagePoints) {
+      const floor = makeStandardSecretFloor({}, { playerPos, visionRadius: 10 });
+      const cwIdx = 2 * floor.width + 4;
+      expect(floor.visible[cwIdx]).toBe(true);
+
+      const sr = floor.secretRooms?.[0];
+      expect(sr).toBeDefined();
+      if (sr !== undefined) {
+        for (const ct of sr.chamberTiles) {
+          const tIdx = ct.y * floor.width + ct.x;
+          expect(
+            floor.visible[tIdx],
+            `visible leak at (${ct.x},${ct.y}) from player (${playerPos.x},${playerPos.y})`,
+          ).toBe(false);
+          expect(
+            floor.explored[tIdx],
+            `explored leak at (${ct.x},${ct.y}) from player (${playerPos.x},${playerPos.y})`,
+          ).toBe(false);
+        }
+      }
+
+      const res = validateDungeonFloor(floor);
+      expect(
+        res.ok,
+        `player (${playerPos.x},${playerPos.y}): ${res.errors.join('; ')}`,
+      ).toBe(true);
+      expect(res.errors).toEqual([]);
+    }
+  });
+
+  it('rejects crackedWallPos overlapping any room (including elite rooms) before reveal so revealSecretRoom preserves validator closure', () => {
+    // 1. crackedWallPos (5,2) lies inside elite room #2 (x=5..8, y=2..2), while both its
+    //    main-graph neighbor (5,1) and its chamber tile (5,3) lie strictly outside room #2.
+    //    Without rejecting crackedWallPos room overlap and checking cwIdx against eliteMask,
+    //    the unrevealed floor would pass validation and then fail Step 9 after revealSecretRoom!
+    //   01234567890
+    // 0 ###########
+    // 1 #...,,,,,##  spawn(1..3,1..3), corridor(4..8,1)
+    // 2 #...###..##  elite#2(5..8,2..2): (5,2)=cwPos('#'), (6,2)='#', (7,2)='.'(trial), (8,2)='.'
+    // 3 #...#.#####  secret chamber=[(5,3)], pos=(5,3)
+    // 4 ##,########
+    // 5 #...#######  stairs(1..3,5..7)
+    // 6 #...#######
+    // 7 #..>#######
+    // 8 ###########
+    const cwInEliteRows = [
+      '###########',
+      '#...,,,,,##',
+      '#...###..##',
+      '#...#.#####',
+      '##,########',
+      '#...#######',
+      '#...#######',
+      '#..>#######',
+      '###########',
+    ];
+    const cwInEliteRooms: readonly Room[] = [
+      { id: 0, x: 1, y: 1, width: 3, height: 3, center: { x: 2, y: 2 }, kind: 'spawn' },
+      { id: 1, x: 1, y: 5, width: 3, height: 3, center: { x: 2, y: 6 }, kind: 'stairs' },
+      { id: 2, x: 5, y: 2, width: 4, height: 1, center: { x: 7, y: 2 }, kind: 'elite' },
+    ];
+    const cwInEliteTrial: EliteTrialNode = {
+      id: 'trial_cw_overlap',
+      pos: { x: 7, y: 2 },
+      kind: 'iron_gauntlet',
+      rewardKind: 'rare_relic',
+      resolved: false,
+    };
+    const srCwInElite: SecretRoomNode = {
+      id: 'sr_cw_in_elite',
+      crackedWallPos: { x: 5, y: 2 },
+      pos: { x: 5, y: 3 },
+      chamberTiles: [{ x: 5, y: 3 }],
+      kind: 'relic_cache',
+      revealed: false,
+      claimed: false,
+    };
+    const cwInEliteFloor = makeSyntheticFloor(cwInEliteRows, { x: 2, y: 2 }, {
+      rooms: cwInEliteRooms,
+      eliteTrials: [cwInEliteTrial],
+      secretRooms: [srCwInElite],
+    });
+
+    const cwEliteUnrevRes = validateDungeonFloor(cwInEliteFloor);
+    expect(cwEliteUnrevRes.ok).toBe(false);
+    expect(
+      cwEliteUnrevRes.errors.some((e) =>
+        /secret room "sr_cw_in_elite" crackedWallPos \(5, 2\) overlaps room #2/i.test(e),
+      ),
+    ).toBe(true);
+    expect(
+      cwEliteUnrevRes.errors.some((e) =>
+        /elite room #2 blocks the critical path.*secret room "sr_cw_in_elite" crackedWallPos \(5, 2\)/i.test(
+          e,
+        ),
+      ),
+    ).toBe(true);
+
+    // 2. crackedWallPos overlapping a non-elite room (#2 normal) is also rejected upfront
+    const cwInNormalRooms: readonly Room[] = [
+      { id: 0, x: 1, y: 1, width: 3, height: 3, center: { x: 2, y: 2 }, kind: 'spawn' },
+      { id: 1, x: 1, y: 5, width: 3, height: 3, center: { x: 2, y: 6 }, kind: 'stairs' },
+      { id: 2, x: 5, y: 2, width: 4, height: 1, center: { x: 7, y: 2 }, kind: 'normal' },
+    ];
+    const cwInNormalFloor = makeSyntheticFloor(cwInEliteRows, { x: 2, y: 2 }, {
+      rooms: cwInNormalRooms,
+      secretRooms: [srCwInElite],
+    });
+    const cwNormalRes = validateDungeonFloor(cwInNormalFloor);
+    expect(cwNormalRes.ok).toBe(false);
+    expect(
+      cwNormalRes.errors.some((e) =>
+        /secret room "sr_cw_in_elite" crackedWallPos \(5, 2\) overlaps room #2/i.test(e),
+      ),
+    ).toBe(true);
+  });
+
+  it('handles mid-run allowPlayerOutsideSpawn trap+elite secret-room fallbacks, 2-elite+trap joint blocks, and diagonal cross-room crackedWallPos contact', () => {
+    const jointRows = [
+      '###############',
+      '#...##...###..#',
+      '#...,,...,,#..#',
+      '#...##...#,#..#',
+      '##,#######,####',
+      '#...,,,,,,,####',
+      '#...###########',
+      '#..>###########',
+      '###############',
+    ];
+    const jointRooms: readonly Room[] = [
+      { id: 0, x: 1, y: 1, width: 3, height: 3, center: { x: 2, y: 2 }, kind: 'spawn' },
+      { id: 1, x: 1, y: 5, width: 3, height: 3, center: { x: 2, y: 6 }, kind: 'stairs' },
+      { id: 2, x: 6, y: 1, width: 3, height: 3, center: { x: 7, y: 2 }, kind: 'elite' },
+    ];
+    const trial: EliteTrialNode = {
+      id: 'trial_midrun',
+      pos: { x: 7, y: 2 },
+      kind: 'iron_gauntlet',
+      rewardKind: 'rare_relic',
+      resolved: false,
+    };
+    const srMidRun: SecretRoomNode = {
+      id: 'sr_midrun',
+      crackedWallPos: { x: 11, y: 2 },
+      pos: { x: 13, y: 2 },
+      chamberTiles: [
+        { x: 12, y: 1 },
+        { x: 13, y: 1 },
+        { x: 12, y: 2 },
+        { x: 13, y: 2 },
+        { x: 12, y: 3 },
+        { x: 13, y: 3 },
+      ],
+      kind: 'lore_vault',
+      revealed: false,
+      claimed: false,
+    };
+
+    // 1. Mid-run player inside revealed secret room behind a sole-choke trap at (10,2):
+    //    spawnTrapOnlyDist fallback must NOT emit a false joint trap+elite error for sr_midrun
+    const revSoleTrapBase = revealSecretRoom(
+      makeSyntheticFloor(jointRows, { x: 2, y: 2 }, {
+        rooms: jointRooms,
+        eliteTrials: [trial],
+        traps: [makeTrap({ id: 't_sole_midrun', pos: { x: 10, y: 2 } })],
+        secretRooms: [srMidRun],
+      }),
+      'sr_midrun',
+    ).floor;
+    const playerInsideBehindSoleTrap = updateFloorVisibility({
+      ...revSoleTrapBase,
+      playerPos: { x: 12, y: 2 },
+    });
+    const soleMidRunRes = validateDungeonFloor(playerInsideBehindSoleTrap, {
+      allowPlayerOutsideSpawn: true,
+    });
+    expect(soleMidRunRes.ok).toBe(false);
+    expect(
+      soleMidRunRes.errors.some((e) => /trap-free & non-elite bypass violation/i.test(e)),
+    ).toBe(false);
+
+    // 2. Mid-run player inside revealed secret room when trap at (7,5) blocks only the non-elite bypass:
+    //    joint trap+elite violation MUST still fire for sr_midrun
+    const revBypassTrapBase = revealSecretRoom(
+      makeSyntheticFloor(jointRows, { x: 2, y: 2 }, {
+        rooms: jointRooms,
+        eliteTrials: [trial],
+        traps: [makeTrap({ id: 't_byp_midrun', pos: { x: 7, y: 5 } })],
+        secretRooms: [srMidRun],
+      }),
+      'sr_midrun',
+    ).floor;
+    const playerInsideWithBypassTrap = updateFloorVisibility({
+      ...revBypassTrapBase,
+      playerPos: { x: 12, y: 2 },
+    });
+    const bypassMidRunRes = validateDungeonFloor(playerInsideWithBypassTrap, {
+      allowPlayerOutsideSpawn: true,
+    });
+    expect(bypassMidRunRes.ok).toBe(false);
+    expect(
+      bypassMidRunRes.errors.some((e) =>
+        /trap-free & non-elite bypass violation:.*secret room "sr_midrun" at \(13, 2\)/i.test(e),
+      ),
+    ).toBe(true);
+
+    // 3. Mid-run player standing directly ON sole-choke trap (10,2) with unrevealed secret room:
+    //    switchedBypassOrigin reports trap-only violation and NO duplicate joint trap+elite violation
+    const playerOnSoleTrap = makeSyntheticFloor(jointRows, { x: 10, y: 2 }, {
+      rooms: jointRooms,
+      eliteTrials: [trial],
+      traps: [makeTrap({ id: 't_on_sole', pos: { x: 10, y: 2 } })],
+      secretRooms: [srMidRun],
+    });
+    const onSoleRes = validateDungeonFloor(playerOnSoleTrap, {
+      allowPlayerOutsideSpawn: true,
+    });
+    expect(onSoleRes.ok).toBe(false);
+    expect(
+      onSoleRes.errors.some((e) =>
+        /trap-free bypass violation: secret room "sr_midrun" crackedWallPos \(11, 2\)/i.test(e),
+      ),
+    ).toBe(true);
+    expect(
+      onSoleRes.errors.some((e) => /trap-free & non-elite bypass violation/i.test(e)),
+    ).toBe(false);
+
+    // 4. Two elite rooms (#2, #3) + active trap on 3rd non-elite corridor jointly block sr_midrun:
+    const triPathRows = [
+      '###############',
+      '#...##...###..#',
+      '#...,,...,,#..#',
+      '#...##...#,#..#',
+      '##,#######,####',
+      '#...##...#,####',
+      '#...,,...,,####',
+      '#..>##...#,####',
+      '##,#######,####',
+      '##,,,,,,,,,####',
+      '###############',
+    ];
+    const triPathRooms: readonly Room[] = [
+      { id: 0, x: 1, y: 1, width: 3, height: 3, center: { x: 2, y: 2 }, kind: 'spawn' },
+      { id: 1, x: 1, y: 5, width: 3, height: 3, center: { x: 2, y: 6 }, kind: 'stairs' },
+      { id: 2, x: 6, y: 1, width: 3, height: 3, center: { x: 7, y: 2 }, kind: 'elite' },
+      { id: 3, x: 6, y: 5, width: 3, height: 3, center: { x: 7, y: 6 }, kind: 'elite' },
+    ];
+    const triPathTrials: readonly EliteTrialNode[] = [
+      trial,
+      {
+        id: 'trial_midrun_3',
+        pos: { x: 7, y: 6 },
+        kind: 'ember_crucible',
+        rewardKind: 'high_bond_sigil',
+        resolved: false,
+      },
+    ];
+    const triClean = makeSyntheticFloor(triPathRows, { x: 2, y: 2 }, {
+      rooms: triPathRooms,
+      eliteTrials: triPathTrials,
+      secretRooms: [srMidRun],
+    });
+    expect(validateDungeonFloor(triClean).ok).toBe(true);
+
+    const triTrappedUnrev = makeSyntheticFloor(triPathRows, { x: 2, y: 2 }, {
+      rooms: triPathRooms,
+      eliteTrials: triPathTrials,
+      traps: [makeTrap({ id: 't_tri_3rd', pos: { x: 6, y: 9 } })],
+      secretRooms: [srMidRun],
+    });
+    const triUnrevRes = validateDungeonFloor(triTrappedUnrev);
+    expect(triUnrevRes.ok).toBe(false);
+    expect(
+      triUnrevRes.errors.some((e) =>
+        /trap-free & non-elite bypass violation:.*active traps and elite room\(s\) \(#2, #3\).*secret room "sr_midrun" crackedWallPos \(11, 2\)/i.test(
+          e,
+        ),
+      ),
+    ).toBe(true);
+
+    const triTrappedRev = revealSecretRoom(triTrappedUnrev, 'sr_midrun').floor;
+    const triRevRes = validateDungeonFloor(triTrappedRev);
+    expect(triRevRes.ok).toBe(false);
+    expect(
+      triRevRes.errors.some((e) =>
+        /trap-free & non-elite bypass violation:.*active traps and elite room\(s\) \(#2, #3\).*secret room "sr_midrun" at \(13, 2\)/i.test(
+          e,
+        ),
+      ),
+    ).toBe(true);
+
+    // 5. Diagonal crackedWallPos-to-other-chamberTiles contact (0 cardinal contact) rejected upfront
+    const diagCwRows = [
+      '###########',
+      '#...#.#####',
+      '#...###,###',
+      '#...##.,###',
+      '##,########',
+      '#...#######',
+      '#...#######',
+      '#..>#######',
+      '###########',
+    ];
+    const diagCwRooms: readonly Room[] = [
+      { id: 0, x: 1, y: 1, width: 3, height: 3, center: { x: 2, y: 2 }, kind: 'spawn' },
+      { id: 1, x: 1, y: 5, width: 3, height: 3, center: { x: 2, y: 6 }, kind: 'stairs' },
+    ];
+    const diagCwSrA: SecretRoomNode = {
+      id: 'sr_diag_cw_a',
+      crackedWallPos: { x: 4, y: 1 },
+      pos: { x: 5, y: 1 },
+      chamberTiles: [{ x: 5, y: 1 }],
+      kind: 'relic_cache',
+      revealed: false,
+      claimed: false,
+    };
+    const diagCwSrB: SecretRoomNode = {
+      id: 'sr_diag_cw_b',
+      crackedWallPos: { x: 6, y: 2 },
+      pos: { x: 6, y: 3 },
+      chamberTiles: [{ x: 6, y: 3 }],
+      kind: 'lore_vault',
+      revealed: false,
+      claimed: false,
+    };
+    const diagCwFloor = makeSyntheticFloor(diagCwRows, { x: 2, y: 2 }, {
+      rooms: diagCwRooms,
+      secretRooms: [diagCwSrA, diagCwSrB],
+    });
+    const diagCwRes = validateDungeonFloor(diagCwFloor);
+    expect(diagCwRes.ok).toBe(false);
+    expect(
+      diagCwRes.errors.some((e) =>
+        /secret room "sr_diag_cw_b" crackedWallPos \(6, 2\) is adjacent to secret room "sr_diag_cw_a" chamberTiles/i.test(
+          e,
+        ),
+      ),
+    ).toBe(true);
+  });
 });
 
 describe('Round 4B Split 1: renderDungeonAscii "?" glyph & hardening', () => {

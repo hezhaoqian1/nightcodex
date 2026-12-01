@@ -82,6 +82,7 @@ import {
   formatPlaythroughIntegrityLine,
   formatReloadSegmentsLine,
   formatWalkBurstHeaderLine,
+  parseCliArgs,
   resolveModeSummary,
   resolveWalkHoldSafetyTimeoutMs,
   validateCampaignCrossMotionBattleEntries,
@@ -98,6 +99,8 @@ import {
   resolveBackRowDamageMultiplier,
   resolveRecommendedPactReplaceSlot,
   serializeBrowserRunModeQuery,
+  shouldAcceptBloodPactAltar,
+  shouldAcceptEliteTrial,
   stepShadow,
   verifyDomMatchesShadow,
 } from '../../tools/playtest/strategy';
@@ -6598,6 +6601,57 @@ describe('Playtest Bot Integrity — QA Audit R2 Regression Guards', () => {
       const afterB = stepShadow(caseBState, planB.simInput);
       expect(afterB.lastEvents.some((ev) => ev.type === 'boss_charge_interrupted')).toBe(true);
 
+      // Case B2 (Audit R5 Finding #4 — genuinely discriminating `hasPierceShield` -120 guard):
+      // Bound `f3_abyss` (water, shield: 60, def: 15, remainingTurns: 2) so NEITHER skill interrupts on T1
+      // (`+350` cannot mask the score delta): `seal_wash` chips shield without `strip_shield` (score ~113)
+      // while `ember_furnace` (earth > water, `pierceShield: true`) deals 0 shield dmg (score 148 WITHOUT
+      // `-120` penalty vs 28 WITH `-120` penalty). Deleting the `hasPierceShield` penalty MUST flip this test RED!
+      const highShieldAbyssB2 = makeEnemy('corrode_abyss', 'boss-f3-abyss-b2', 'front', {
+        hp: 220,
+        maxHp: 220,
+        shield: 60,
+        def: 15,
+      });
+      const pierceDiscriminatorAlly = makeEnemy('corrode_rust', 'ally-pierce-discrim', 'front', {
+        hp: 100,
+        maxHp: 100,
+        shield: 12,
+        atk: 12,
+        charge: 1,
+        skillIds: ['ember_furnace', 'seal_wash'],
+      });
+      const caseB2Base = makeBattleRunState({
+        enemies: [highShieldAbyssB2],
+        activeIndex: 0,
+        turn: 2,
+        isBoss: true,
+        pactedSpeciesIds: ['corrode_abyss'],
+      });
+      const caseB2State: RunState = {
+        ...caseB2Base,
+        floor: 3,
+        party: { ...caseB2Base.party, activeIndex: 0, members: [pierceDiscriminatorAlly] },
+        battle: {
+          ...caseB2Base.battle!,
+          encounterId: 'enc_f3_boss_abyss',
+          isBoss: true,
+          bossState: {
+            ...makeAbyssBossState(2),
+            bossUid: highShieldAbyssB2.uid,
+          },
+        },
+      };
+      // Non-vacuous sanity: neither skill triggers boss_charge_interrupted on T1; ember_furnace removes 0 shield while seal_wash chips shield > 0
+      const afterFurnaceB2 = stepShadow(caseB2State, { type: 'use_skill', skillIndex: 0, targetIndex: 0 });
+      const afterWashB2 = stepShadow(caseB2State, { type: 'use_skill', skillIndex: 1, targetIndex: 0 });
+      expect(afterFurnaceB2.lastEvents.some((ev) => ev.type === 'boss_charge_interrupted')).toBe(false);
+      expect(afterWashB2.lastEvents.some((ev) => ev.type === 'boss_charge_interrupted')).toBe(false);
+      expect(afterFurnaceB2.battle?.enemies[0]?.shield).toBe(60);
+      expect(afterWashB2.battle?.enemies[0]?.shield ?? 60).toBeLessThan(60);
+      const planB2 = decideBattleAction(caseB2State, new BattleUiMirror());
+      expect(planB2.simInput).toMatchObject({ type: 'use_skill', skillIndex: 1 });
+      expect(planB2.reason).toContain('seal_wash');
+
       // Case C: remainingTurns === 2, active lacks shield-break, bench has healthy uncountered
       // `strip_shield` ally (`corrode_rust`, metal vs water boss) -> switches in bench breaker!
       const nonBreakerActive = makeEnemy('echo_well', 'ally-well-no-break', 'front', {
@@ -7249,8 +7303,10 @@ describe('Playtest Bot Integrity — QA Audit R2 Regression Guards', () => {
           floorThemeMode: true,
           dedupeFloorEncounters: true,
           battleRewardMode: true,
+          relicSynergyMode: true,
+          eliteTrialMode: true,
         }),
-      ).toContain('default-7');
+      ).toContain('default-9');
 
       // Repro #10 (WalkBurst perf budget catches LongTasks & >50ms stalls):
       const cleanBurstErrs = validateWalkBurstPerf({
@@ -7352,6 +7408,987 @@ describe('Playtest Bot Integrity — QA Audit R2 Regression Guards', () => {
         },
       );
       expect(zeroFrameSegErrs.some((e) => e.includes('preReload'))).toBe(true);
+    });
+
+    it('#29 (Audit R5 Findings #1, #2, #3, #5, #6: f3_kiln back-row Tab lock, multi-kind bench switch / min_weakness / pierceShield, R52 altarMode & eliteTrial guards, 0-frame/0Hz perf & battleEntry Hz loopholes)', () => {
+      const makeKilnBossState = (
+        phase: 1 | 2,
+        bossUid: string,
+        remainingTurns: number,
+      ): NonNullable<RunState['battle']>['bossState'] => ({
+        archetypeId: 'f3_kiln',
+        bossUid,
+        phase,
+        maxPhases: 2,
+        phaseThresholdsBp: [5000],
+        turnsSinceCharge: 0,
+        summonCount: 0,
+        charge: {
+          ultimateId: 'kiln_inferno',
+          element: phase === 1 ? 'earth' : 'fire',
+          targetRow: 'all',
+          basePower: phase === 1 ? 38 : 42,
+          pierceShield: true,
+          remainingTurns,
+          totalTurns: 2,
+          interruptKinds: ['counter_element', 'min_weakness', 'charge_lock'],
+          interruptMinWeakness: 2,
+          backlashDamageBp: 800,
+          backlashWeakness: 2,
+          backlashVulnerable: 1,
+          applyVulnerable: 2,
+          applySelfEmber: 2,
+        },
+      });
+
+      // Finding #1 [P0]: Charging front boss at bossIndex===0 + living back add + active holding
+      // `rowTarget: 'back'` skill (`ember_wisp`, water) starting at `hasManualTargetSelection=false`:
+      // MUST emit `['Tab', 'Tab', 'KeyJ']` and dispatch `{ type: 'use_skill', skillIndex: 0, targetIndex: 0 }`
+      // so `ember_wisp` hits & interrupts/KOs `f3_kiln` instead of auto-sniping the back add!
+      const kilnP2Front = makeEnemy('ember_kiln', 'boss-f3-kiln-p2', 'front', {
+        element: 'fire',
+        hp: 28,
+        maxHp: 210,
+        shield: 22,
+        def: 10,
+      });
+      const backAdd = makeEnemy('seal_vermilion', 'add-back-vermilion', 'back', {
+        element: 'fire',
+        hp: 49,
+        maxHp: 60,
+        shield: 6,
+      });
+      const phosphorActive = makeEnemy('ember_phosphor', 'ally-phosphor-wisp', 'front', {
+        element: 'water',
+        hp: 85,
+        maxHp: 90,
+        shield: 10,
+        atk: 26,
+        charge: 1,
+        skillIds: ['ember_wisp'],
+      });
+      const f1Base = makeBattleRunState({
+        enemies: [kilnP2Front, backAdd],
+        activeIndex: 0,
+        turn: 2,
+        isBoss: true,
+        pactedSpeciesIds: ['ember_kiln', 'seal_vermilion'],
+      });
+      const f1State: RunState = {
+        ...f1Base,
+        floor: 3,
+        party: { ...f1Base.party, activeIndex: 0, members: [phosphorActive] },
+        battle: {
+          ...f1Base.battle!,
+          encounterId: 'enc_f3_boss_kiln',
+          isBoss: true,
+          bossState: makeKilnBossState(2, kilnP2Front.uid, 2),
+        },
+      };
+      // Non-vacuous proof: auto-snipe (no targetIndex) leaves charging boss alive & uninterrupted,
+      // while manual targetIndex: 0 interrupts/KOs the charging boss!
+      const autoSnipeRes = stepShadow(f1State, { type: 'use_skill', skillIndex: 0 });
+      expect(autoSnipeRes.battle?.enemies[0]?.hp ?? 0).toBe(28);
+      expect(autoSnipeRes.lastEvents.some((ev) => ev.type === 'boss_charge_interrupted')).toBe(false);
+      const mirrorF1 = new BattleUiMirror();
+      const planF1 = decideBattleAction(f1State, mirrorF1);
+      expect(planF1.keys).toEqual(['Tab', 'Tab', 'KeyJ']);
+      expect(planF1.simInput).toEqual({ type: 'use_skill', skillIndex: 0, targetIndex: 0 });
+      expect(mirrorF1.hasManualTargetSelection).toBe(true);
+      const afterF1 = stepShadow(f1State, planF1.simInput);
+      expect(
+        afterF1.lastEvents.some((ev) => ev.type === 'boss_charge_interrupted') ||
+          (afterF1.battle?.enemies[0]?.hp ?? 0) === 0 ||
+          afterF1.phase !== 'battle',
+      ).toBe(true);
+
+      // Finding #2a [P1]: f3_kiln P1 (`earth`, `remainingTurns: 2`) — active Fire ally cannot interrupt,
+      // healthy uncountered Wood bench ally (`corrode_moss`) interrupts via `counter_element` on follow-up!
+      const kilnP1 = makeEnemy('ember_kiln', 'boss-f3-kiln-p1', 'front', {
+        element: 'earth',
+        hp: 190,
+        maxHp: 210,
+        shield: 16,
+        def: 12,
+      });
+      const fireActive = makeEnemy('ember_candle', 'ally-fire-no-int', 'front', {
+        hp: 85,
+        maxHp: 90,
+        shield: 8,
+        atk: 16,
+        charge: 1,
+        skillIds: ['ember_kindle'],
+      });
+      const woodBench = makeEnemy('corrode_moss', 'ally-wood-counter', 'back', {
+        hp: 95,
+        maxHp: 95,
+        shield: 8,
+        atk: 18,
+        charge: 1,
+        skillIds: ['corrode_spore'],
+      });
+      const f2aBase = makeBattleRunState({
+        enemies: [kilnP1],
+        activeIndex: 0,
+        turn: 2,
+        isBoss: true,
+        pactedSpeciesIds: ['ember_kiln'],
+      });
+      const f2aState: RunState = {
+        ...f2aBase,
+        floor: 3,
+        party: { ...f2aBase.party, activeIndex: 0, members: [fireActive, woodBench] },
+        battle: {
+          ...f2aBase.battle!,
+          encounterId: 'enc_f3_boss_kiln',
+          isBoss: true,
+          bossState: makeKilnBossState(1, kilnP1.uid, 2),
+        },
+      };
+      const mirrorF2a = new BattleUiMirror();
+      const planF2a = decideBattleAction(f2aState, mirrorF2a);
+      expect(planF2a.simInput).toEqual({ type: 'switch_active', memberIndex: 1 });
+      expect(planF2a.keys).toEqual(['Digit2']);
+      const afterSwitchF2a = stepShadow(f2aState, planF2a.simInput);
+      const followPlanF2a = decideBattleAction(afterSwitchF2a, mirrorF2a);
+      const afterInterruptF2a = stepShadow(afterSwitchF2a, followPlanF2a.simInput);
+      expect(afterInterruptF2a.lastEvents.some((ev) => ev.type === 'boss_charge_interrupted')).toBe(
+        true,
+      );
+
+      // Finding #2b [P1] (Non-vacuous control + flip): Low-HP Section 4 switch during f3_kiln P2 (`fire`):
+      // `benchWaterCounter` has lower raw score (55/90 HP, shield 0 -> 89.11) than `benchHighHpFire`
+      // (95/95 HP, shield 10 -> 110). Non-charging control MUST pick memberIndex 1 (Fire);
+      // charging `kiln_inferno` MUST flip via `+1500` interrupter priority to memberIndex 2 (Water)!
+      const kilnP2Full = makeEnemy('ember_kiln', 'boss-f3-kiln-p2-full', 'front', {
+        element: 'fire',
+        hp: 100,
+        maxHp: 210,
+        shield: 22,
+        def: 12,
+      });
+      const lowHpActive = makeEnemy('ember_hearth', 'ally-low-hearth', 'front', {
+        hp: 20,
+        maxHp: 100,
+        shield: 0,
+        atk: 12,
+        charge: 0,
+        skillIds: ['ember_kindle'],
+      });
+      const benchHighHpFire = makeEnemy('ember_candle', 'ally-bench-fire-hp', 'back', {
+        hp: 95,
+        maxHp: 95,
+        shield: 10,
+        atk: 20,
+        charge: 1,
+        skillIds: ['ember_kindle'],
+      });
+      const benchWaterCounter = makeEnemy('echo_well', 'ally-bench-water-int', 'back', {
+        hp: 55,
+        maxHp: 90,
+        shield: 0,
+        atk: 16,
+        charge: 1,
+        skillIds: ['echo_ripple'],
+      });
+      const f2bNoChargeControl: RunState = {
+        ...f2aBase,
+        floor: 3,
+        party: {
+          ...f2aBase.party,
+          activeIndex: 0,
+          members: [lowHpActive, benchHighHpFire, benchWaterCounter],
+        },
+        battle: {
+          ...f2aBase.battle!,
+          encounterId: 'enc_f3_boss_kiln',
+          isBoss: true,
+          enemies: [kilnP2Full],
+          bossState: {
+            ...makeKilnBossState(2, kilnP2Full.uid, 2)!,
+            charge: null,
+          },
+        },
+      };
+      expect(decideBattleAction(f2bNoChargeControl, new BattleUiMirror()).simInput).toEqual({
+        type: 'switch_active',
+        memberIndex: 1,
+      });
+      const f2bState: RunState = {
+        ...f2bNoChargeControl,
+        battle: {
+          ...f2bNoChargeControl.battle!,
+          bossState: makeKilnBossState(2, kilnP2Full.uid, 2),
+        },
+      };
+      const planF2b = decideBattleAction(f2bState, new BattleUiMirror());
+      expect(planF2b.simInput).toEqual({ type: 'switch_active', memberIndex: 2 });
+
+      // Finding #2c [P1] (Non-vacuous control + flip): Against `pierceShield: true` `kiln_inferno` (`remainingTurns: 1`),
+      // hurt active (`charge: 2`, `ember: 3`, real `['ember_hearth_wall', 'ember_kindle']`, BOTH verified castable):
+      // - Control (`pierceShield: false`) picks `ember_hearth_wall` (`skillIndex: 0`, shield +50 + detonate +35)
+      // - `pierceShield: true` flips to `ember_kindle` (`skillIndex: 1`), refusing wasted pure shield!
+      const hearthPierceTest = makeEnemy('ember_hearth', 'ally-hearth-pierce', 'front', {
+        hp: 35,
+        maxHp: 100,
+        shield: 0,
+        atk: 14,
+        charge: 2,
+        statuses: [{ id: 'ember', stacks: 3, duration: 2 }],
+        skillIds: ['ember_hearth_wall', 'ember_kindle'],
+      });
+      const kilnP1Charge = makeKilnBossState(1, kilnP1.uid, 1)!;
+      const f2cControlNonPierce: RunState = {
+        ...f2aBase,
+        floor: 3,
+        party: { ...f2aBase.party, activeIndex: 0, members: [hearthPierceTest] },
+        battle: {
+          ...f2aBase.battle!,
+          encounterId: 'enc_f3_boss_kiln',
+          isBoss: true,
+          enemies: [kilnP1],
+          bossState: {
+            ...kilnP1Charge,
+            charge: { ...kilnP1Charge.charge!, pierceShield: false },
+          },
+        },
+      };
+      // Non-vacuous castability check: BOTH skills are legal (`!action_ignored`)!
+      expect(
+        stepShadow(f2cControlNonPierce, { type: 'use_skill', skillIndex: 0, targetIndex: 0 }).lastEvents.some(
+          (ev) => ev.type === 'action_ignored',
+        ),
+      ).toBe(false);
+      expect(
+        stepShadow(f2cControlNonPierce, { type: 'use_skill', skillIndex: 1, targetIndex: 0 }).lastEvents.some(
+          (ev) => ev.type === 'action_ignored',
+        ),
+      ).toBe(false);
+      const planF2cControl = decideBattleAction(f2cControlNonPierce, new BattleUiMirror());
+      expect(planF2cControl.simInput).toMatchObject({ type: 'use_skill', skillIndex: 0 });
+      expect(planF2cControl.reason).toContain('ember_hearth_wall');
+      const f2cState: RunState = {
+        ...f2cControlNonPierce,
+        battle: {
+          ...f2cControlNonPierce.battle!,
+          bossState: kilnP1Charge,
+        },
+      };
+      const planF2c = decideBattleAction(f2cState, new BattleUiMirror());
+      expect(planF2c.simInput).toMatchObject({ type: 'use_skill', skillIndex: 1 });
+      expect(planF2c.reason).toContain('ember_kindle');
+
+      // Finding #2d [P1] (Non-vacuous control + flip): 2-turn `min_weakness` setup (`remainingTurns: 2`,
+      // `weakness: 0`, `interruptMinWeakness: 2`, neutral attacker holding real `['ember_furnace', 'echo_pluck']`):
+      // - Non-charging control picks `ember_furnace` (`skillIndex: 0`, higher raw score 63 vs 57);
+      // - Charging `f3_kiln` P1 flips to `echo_pluck` (`skillIndex: 1`, +140) on T1 (weakness 0->1),
+      //   then `echo_pluck` on T2 (weakness 1->2 -> `boss_charge_interrupted`)!
+      const neutralWeakSetter = makeEnemy('echo_eave', 'ally-weak-setter', 'front', {
+        element: 'fire',
+        hp: 90,
+        maxHp: 90,
+        shield: 12,
+        atk: 16,
+        charge: 1,
+        skillIds: ['ember_furnace', 'echo_pluck'],
+      });
+      const f2dControlNoCharge: RunState = {
+        ...f2aBase,
+        floor: 3,
+        party: { ...f2aBase.party, activeIndex: 0, members: [neutralWeakSetter] },
+        battle: {
+          ...f2aBase.battle!,
+          encounterId: 'enc_f3_boss_kiln',
+          isBoss: true,
+          enemies: [{ ...kilnP1, weakness: 0 }],
+          bossState: {
+            ...makeKilnBossState(1, kilnP1.uid, 2)!,
+            charge: null,
+          },
+        },
+      };
+      expect(decideBattleAction(f2dControlNoCharge, new BattleUiMirror()).simInput).toMatchObject({
+        type: 'use_skill',
+        skillIndex: 0,
+      });
+      const f2dState: RunState = {
+        ...f2dControlNoCharge,
+        battle: {
+          ...f2dControlNoCharge.battle!,
+          bossState: makeKilnBossState(1, kilnP1.uid, 2),
+        },
+      };
+      const mirrorF2d = new BattleUiMirror();
+      const planF2dT1 = decideBattleAction(f2dState, mirrorF2d);
+      expect(planF2dT1.simInput).toMatchObject({ type: 'use_skill', skillIndex: 1 });
+      expect(planF2dT1.reason).toContain('echo_pluck');
+      const afterF2dT1 = stepShadow(f2dState, planF2dT1.simInput);
+      expect(afterF2dT1.battle?.enemies[0]?.weakness).toBe(1);
+      expect(afterF2dT1.battle?.bossState?.charge?.remainingTurns).toBe(1);
+      const planF2dT2 = decideBattleAction(afterF2dT1, mirrorF2d);
+      const afterF2dT2 = stepShadow(afterF2dT1, planF2dT2.simInput);
+      expect(afterF2dT2.lastEvents.some((ev) => ev.type === 'boss_charge_interrupted')).toBe(true);
+
+      // Finding #2e [P1] (`cancelsBossCharge` on boss KO -> `phase: 'explore'`, zero dead `'victory'` checks):
+      // (i) `remainingTurns === 1`: healthy active holds legally castable non-lethal `ember_hearth_wall` (`charge: 2`),
+      //     while bench `echo_chime` (`on_enter` `echo_toll`) KOs 12-HP charging `f3_kiln` P2 immediately into
+      //     `phase: 'explore'` with zero `boss_ultimate_unleashed`:
+      //     - Non-charging control MUST cast `ember_hearth_wall` (`type: 'use_skill'`, proving NOT `switch_no_castable_skill` or Sec 4);
+      //     - Charging `remainingTurns === 1` MUST emit `switch_boss_interrupt_on_enter_to_slot_2`!
+      const lowHpKilnP2 = makeEnemy('ember_kiln', 'boss-f3-kiln-12hp', 'front', {
+        element: 'fire',
+        hp: 12,
+        maxHp: 210,
+        shield: 0,
+        def: 8,
+      });
+      const nonLethalActive = makeEnemy('ember_hearth', 'ally-no-kill', 'front', {
+        hp: 75,
+        maxHp: 90,
+        shield: 0,
+        atk: 5,
+        charge: 2,
+        skillIds: ['ember_hearth_wall'],
+      });
+      const onEnterChimeBench = makeEnemy('echo_chime', 'ally-chime-on-enter', 'back', {
+        hp: 90,
+        maxHp: 96,
+        shield: 4,
+        atk: 24,
+        charge: 0,
+        skillIds: ['uni_stone_step', 'echo_toll', 'echo_shatter'],
+      });
+      const f2eNoChargeControl: RunState = {
+        ...f2aBase,
+        floor: 3,
+        party: { ...f2aBase.party, activeIndex: 0, members: [nonLethalActive, onEnterChimeBench] },
+        battle: {
+          ...f2aBase.battle!,
+          encounterId: 'enc_f3_boss_kiln',
+          isBoss: true,
+          enemies: [lowHpKilnP2],
+          bossState: {
+            ...makeKilnBossState(2, lowHpKilnP2.uid, 1)!,
+            charge: null,
+          },
+        },
+      };
+      // Non-vacuous castability & non-charging control: `ember_hearth_wall` is castable & chosen when boss is NOT charging
+      expect(
+        stepShadow(f2eNoChargeControl, { type: 'use_skill', skillIndex: 0, targetIndex: 0 }).lastEvents.some(
+          (ev) => ev.type === 'action_ignored',
+        ),
+      ).toBe(false);
+      const planF2eControl = decideBattleAction(f2eNoChargeControl, new BattleUiMirror());
+      expect(planF2eControl.simInput).toMatchObject({ type: 'use_skill', skillIndex: 0 });
+      const f2eOnEnterState: RunState = {
+        ...f2eNoChargeControl,
+        battle: {
+          ...f2eNoChargeControl.battle!,
+          bossState: makeKilnBossState(2, lowHpKilnP2.uid, 1),
+        },
+      };
+      const planF2eOnEnter = decideBattleAction(f2eOnEnterState, new BattleUiMirror());
+      expect(planF2eOnEnter.simInput).toEqual({ type: 'switch_active', memberIndex: 1 });
+      expect(planF2eOnEnter.reason).toBe('switch_boss_interrupt_on_enter_to_slot_2');
+      const afterF2eOnEnter = stepShadow(f2eOnEnterState, planF2eOnEnter.simInput);
+      expect(afterF2eOnEnter.phase).toBe('explore');
+      expect(afterF2eOnEnter.lastEvents.some((ev) => ev.type === 'boss_ultimate_unleashed')).toBe(
+        false,
+      );
+
+      // (ii) `remainingTurns === 2`: active holding lethal `ember_furnace` (KOs 15-HP P2 charging `f3_kiln` into `explore`)
+      //      AND non-lethal `echo_pluck` (+140 `min_weakness`, absorbed by 20 shield), with Water bench interrupter:
+      //      MUST NOT switch away from lethal AND MUST cast lethal `ember_furnace` (`skillIndex: 0`)!
+      const lethalKilnP2 = makeEnemy('ember_kiln', 'boss-f3-kiln-15hp', 'front', {
+        element: 'fire',
+        hp: 15,
+        maxHp: 210,
+        shield: 20,
+        def: 10,
+      });
+      const lethalActiveAlly = makeEnemy('echo_eave', 'ally-lethal-setter', 'front', {
+        element: 'fire',
+        hp: 90,
+        maxHp: 90,
+        shield: 12,
+        atk: 24,
+        charge: 1,
+        skillIds: ['ember_furnace', 'echo_pluck'],
+      });
+      const f2eLethalState: RunState = {
+        ...f2aBase,
+        floor: 3,
+        party: { ...f2aBase.party, activeIndex: 0, members: [lethalActiveAlly, benchWaterCounter] },
+        battle: {
+          ...f2aBase.battle!,
+          encounterId: 'enc_f3_boss_kiln',
+          isBoss: true,
+          enemies: [{ ...lethalKilnP2, weakness: 0 }],
+          bossState: makeKilnBossState(2, lethalKilnP2.uid, 2),
+        },
+      };
+      // Non-vacuous check: `ember_furnace` kills boss into `explore` (no `boss_charge_interrupted`); `echo_pluck` leaves boss alive
+      const furnaceLethalRes = stepShadow(f2eLethalState, {
+        type: 'use_skill',
+        skillIndex: 0,
+        targetIndex: 0,
+      });
+      expect(furnaceLethalRes.phase).toBe('explore');
+      expect(
+        furnaceLethalRes.lastEvents.some((ev) => ev.type === 'boss_charge_interrupted'),
+      ).toBe(false);
+      const pluckNonLethalRes = stepShadow(f2eLethalState, {
+        type: 'use_skill',
+        skillIndex: 1,
+        targetIndex: 0,
+      });
+      expect(pluckNonLethalRes.phase).toBe('battle');
+      const planF2eLethal = decideBattleAction(f2eLethalState, new BattleUiMirror());
+      expect(planF2eLethal.simInput).toMatchObject({ type: 'use_skill', skillIndex: 0 });
+      expect(planF2eLethal.reason).toContain('ember_furnace');
+
+      // Finding #3 [P1]: R52 `altarMode` (`pendingAltarId`) + `pendingEliteTrialId` guards
+      let altarSeedState: RunState | null = null;
+      for (let s = 1; s <= 60; s += 1) {
+        const candidate = createRun(s, {
+          starterParty: [
+            { speciesId: 'echo_eave' },
+            { speciesId: 'corrode_moss' },
+            { speciesId: 'ember_candle' },
+          ],
+          maxFloors: 5,
+          content: CONTENT_PACK,
+          rollStarterAffixes: true,
+          shrineChoiceMode: true,
+          sanctuaryMode: true,
+          vaultMode: true,
+          trapMode: true,
+          floorThemeMode: true,
+          dedupeFloorEncounters: true,
+          battleRewardMode: true,
+          altarMode: true,
+        });
+        if ((candidate.dungeon.altars?.length ?? 0) > 0) {
+          altarSeedState = candidate;
+          break;
+        }
+      }
+      expect(altarSeedState).not.toBeNull();
+      const firstAltar = altarSeedState!.dungeon.altars![0]!;
+      const pendingAltarState: RunState = {
+        ...altarSeedState!,
+        dungeon: {
+          ...altarSeedState!.dungeon,
+          playerPos: firstAltar.pos,
+        },
+        pendingAltarId: firstAltar.id,
+      };
+      // Reload guard MUST block BOTH pendingAltarId AND pendingEliteTrialId
+      expect(canTriggerMidRunReload(pendingAltarState)).toBe(false);
+      expect(
+        canTriggerMidRunReload({
+          ...altarSeedState!,
+          pendingEliteTrialId: 'trial_f1_0',
+        }),
+      ).toBe(false);
+      // Healthy party accepts altar (`Digit1` / `'offer'`) -> resolves cleanly with ZERO action_ignored
+      const offerPlan = decideExploreAction(pendingAltarState, {
+        stepsOnFloor: 5,
+        battlesOnFloor: 0,
+      });
+      expect(offerPlan.keys).toEqual(['Digit1']);
+      expect(offerPlan.simInput).toEqual({ type: 'choose_altar', choice: 'offer' });
+      const afterOffer = stepShadow(pendingAltarState, offerPlan.simInput);
+      expect(afterOffer.pendingAltarId).toBeUndefined();
+      expect(afterOffer.lastEvents.some((ev) => ev.type === 'action_ignored')).toBe(false);
+      expect(afterOffer.dungeon.altars?.find((a) => a.id === firstAltar.id)?.used).toBe(true);
+
+      // Hurt/fainted party leaves altar (`Digit2` / `'leave'`) and MUST NOT loop via `interact` on next step!
+      const hurtPendingAltarState: RunState = {
+        ...pendingAltarState,
+        party: {
+          ...pendingAltarState.party,
+          members: pendingAltarState.party.members.map((m, idx) =>
+            idx === 0 ? { ...m, hp: Math.max(1, Math.floor(m.maxHp * 0.3)) } : { ...m, hp: 0 },
+          ),
+        },
+      };
+      const leavePlan = decideExploreAction(hurtPendingAltarState, {
+        stepsOnFloor: 5,
+        battlesOnFloor: 0,
+      });
+      expect(leavePlan.keys).toEqual(['Digit2']);
+      expect(leavePlan.simInput).toEqual({ type: 'choose_altar', choice: 'leave' });
+      const afterLeave = stepShadow(hurtPendingAltarState, leavePlan.simInput);
+      expect(afterLeave.pendingAltarId).toBeUndefined();
+      expect(afterLeave.dungeon.altars?.find((a) => a.id === firstAltar.id)?.used).toBe(false);
+      const nextAfterLeave = decideExploreAction(afterLeave, {
+        stepsOnFloor: 6,
+        battlesOnFloor: 0,
+      });
+      expect(nextAfterLeave.simInput.type).not.toBe('interact');
+
+      // CLI `--altar`, query serialization, mode summary, `shouldAcceptBloodPactAltar`,
+      // `verifyDomMatchesShadow` altar modal/whisper/telemetry & probe `readDom()` extraction
+      expect(parseCliArgs(['--altar']).altarMode).toBe(true);
+      expect(parseCliArgs(['--altar', '--no-altar']).altarMode).toBe(false);
+      expect(
+        serializeBrowserRunModeQuery(DEFAULT_BROWSER_RUN_MODE_FLAGS, { altarMode: true }),
+      ).toBe('altar=1');
+      expect(
+        resolveModeSummary({
+          legacy: false,
+          shrineChoiceMode: true,
+          sanctuaryMode: true,
+          vaultMode: true,
+          trapMode: true,
+          floorThemeMode: true,
+          dedupeFloorEncounters: true,
+          battleRewardMode: true,
+          relicSynergyMode: true,
+          eliteTrialMode: true,
+          altarMode: true,
+        }),
+      ).toContain('default-9+altar');
+      expect(shouldAcceptBloodPactAltar(pendingAltarState, firstAltar)).toBe(true);
+      expect(shouldAcceptBloodPactAltar(hurtPendingAltarState, firstAltar)).toBe(false);
+      expect(
+        shouldAcceptBloodPactAltar(
+          {
+            ...pendingAltarState,
+            floor: pendingAltarState.maxFloors,
+            dungeon: { ...pendingAltarState.dungeon, stairsUnlocked: true },
+          },
+          firstAltar,
+        ),
+      ).toBe(false);
+
+      // Probe `readDom()` parses `.nc-altar-backdrop`, `.nc-altar-options button` (2), and `.nc-floor-chip--altar` (`血契1`)
+      const altarDomWin: Record<string, unknown> = {
+        requestAnimationFrame: () => 1,
+        performance: { now: () => 100 },
+        addEventListener: () => {},
+        matchMedia: () => ({ matches: false }),
+      };
+      const altarFloorTelemetryEl = {
+        hidden: false,
+        closest: () => null,
+        querySelector: (sel: string) =>
+          sel === '.nc-floor-chip--altar' ? { hidden: false, textContent: '血契1' } : null,
+      };
+      const altarDoc = {
+        querySelector: (sel: string) => {
+          if (sel === '.nc-floor-badge') return { textContent: '第 1 / 5 层' };
+          if (sel === '.nc-relic-count') return { textContent: '0 件' };
+          if (sel === '.nc-codex-btn') {
+            return { textContent: `兽谱 (${pendingAltarState.codex.pactedSpeciesCount}/60)` };
+          }
+          if (sel === '.nc-minimap-panel') return { hidden: false };
+          if (sel === '.nc-floor-telemetry') return altarFloorTelemetryEl;
+          if (sel === '.nc-minimap-coord') {
+            return { textContent: `(${firstAltar.pos.x},${firstAltar.pos.y})` };
+          }
+          if (sel === '.nc-altar-backdrop') return { hidden: false };
+          if (sel === '.nc-whisper-bar') return { hidden: true, closest: () => null };
+          return null;
+        },
+        querySelectorAll: (sel: string) => {
+          if (sel === '.nc-altar-options button') return [{}, {}];
+          if (sel === '.nc-topbar-left .nc-meta-pill') {
+            return [
+              {
+                querySelector: (s: string) =>
+                  s === 'span'
+                    ? { textContent: '步数' }
+                    : s === 'strong'
+                      ? { textContent: String(pendingAltarState.stats.stepsTaken) }
+                      : null,
+              },
+            ];
+          }
+          if (sel === '.nc-party-slot') {
+            return pendingAltarState.party.members.map((m, idx) => ({
+              classList: {
+                contains: (c: string) =>
+                  c === 'nc-party-slot--active' && idx === pendingAltarState.party.activeIndex,
+              },
+              querySelector: (s: string) => {
+                if (s === '.nc-slot-name') {
+                  return { textContent: SPECIES_BY_ID.get(m.speciesId)?.name ?? m.speciesId };
+                }
+                if (s === '.nc-hp-text') {
+                  return { textContent: `${m.hp}/${m.maxHp}` };
+                }
+                return null;
+              },
+            }));
+          }
+          return [];
+        },
+      };
+      new Function(
+        'window',
+        'document',
+        'performance',
+        'MutationObserver',
+        'PerformanceObserver',
+        'CanvasRenderingContext2D',
+        PASSIVE_PROBE_SCRIPT,
+      )(altarDomWin, altarDoc, altarDomWin.performance, undefined, undefined, undefined);
+      const altarReadDom = (
+        altarDomWin.__ncPlaytestProbe as { readonly readDom: () => DomSnapshot }
+      ).readDom();
+      expect(altarReadDom.altarOpen).toBe(true);
+      expect(altarReadDom.altarOptionCount).toBe(2);
+      expect(altarReadDom.floorTelemetryAltarCount).toBe(1);
+
+      const exploredWithAltar = [...pendingAltarState.dungeon.explored];
+      exploredWithAltar[firstAltar.pos.y * pendingAltarState.dungeon.width + firstAltar.pos.x] =
+        true;
+      const syncedAltarShadow: RunState = {
+        ...pendingAltarState,
+        dungeon: { ...pendingAltarState.dungeon, explored: exploredWithAltar },
+      };
+      // Synced altar snapshot passes; wrong optionCount, leaked whisperBar, or wrong altar telemetry chip all FAIL!
+      expect(
+        verifyDomMatchesShadow(
+          {
+            ...altarReadDom,
+            floorThemeRuleId: syncedAltarShadow.floorTheme?.ruleId ?? null,
+            floorThemeChipText: syncedAltarShadow.floorTheme ? '霜雾' : null,
+            floorThemeTidePhase: null,
+          },
+          syncedAltarShadow,
+        ),
+      ).toEqual([]);
+      const badAltarDomErrs = verifyDomMatchesShadow(
+        {
+          ...altarReadDom,
+          altarOptionCount: 1,
+          whisperBarVisible: true,
+          floorTelemetryAltarCount: 0,
+          floorThemeRuleId: syncedAltarShadow.floorTheme?.ruleId ?? null,
+          floorThemeChipText: syncedAltarShadow.floorTheme ? '霜雾' : null,
+          floorThemeTidePhase: null,
+        },
+        syncedAltarShadow,
+      );
+      expect(badAltarDomErrs.some((e) => e.includes('altar option count'))).toBe(true);
+      expect(badAltarDomErrs.some((e) => e.includes('.nc-whisper-bar'))).toBe(true);
+      expect(badAltarDomErrs.some((e) => e.includes('floor telemetry altar count'))).toBe(true);
+
+      // Finding #5 [P1]: Single-segment / WalkBurst 0-frame & 0Hz rejection
+      const emptyLongTasks = {
+        supported: true,
+        bootCount: 0,
+        bootMaxMs: 0,
+        gameplayCount: 0,
+        gameplayMaxMs: 0,
+        gameplayTotalMs: 0,
+        totalCount: 0,
+        maxDurationMs: 0,
+      };
+      const zeroFp: FramePacingSummary = {
+        totalFrames: 0,
+        medianMs: 0,
+        effectiveHz: 0,
+        maxFrameMs: 0,
+        p95Ms: 0,
+        p99Ms: 0,
+        over20ms: 0,
+        over33ms: 0,
+        over50ms: 0,
+        droppedFramesVsMedian: 0,
+        maxExcessOverMedianMs: 0,
+        bootFrames: 0,
+        bootMaxFrameMs: 0,
+      };
+      expect(
+        validateRunPerfBudget({
+          runLabel: 'run-0-frames',
+          framePacing: zeroFp,
+          longTasks: emptyLongTasks,
+        }).length,
+      ).toBeGreaterThan(0);
+      expect(
+        validateRunPerfBudget({
+          runLabel: 'run-0-hz',
+          framePacing: { ...zeroFp, totalFrames: 60 },
+          longTasks: emptyLongTasks,
+        }).length,
+      ).toBeGreaterThan(0);
+      expect(
+        validateWalkBurstPerf({
+          label: 'walk-0-frames',
+          framePacing: zeroFp,
+          longTasks: emptyLongTasks,
+        }).length,
+      ).toBeGreaterThan(0);
+      const singleZeroSegAgg = aggregateProbeTelemetry([
+        {
+          errors: [],
+          warnings: [],
+          framePacing: zeroFp,
+          longTasks: emptyLongTasks,
+          battleEntries: [],
+          rawFrames: { gameplayFrameDeltas: [], bootFrameDeltas: [] },
+        },
+      ]);
+      expect(singleZeroSegAgg.segmentHzDriftWarning).toBeDefined();
+
+      // Finding #6 [P1]: validateBattleEntries 3 Hz loopholes (single-preset 0Hz, intra-entry drift
+      // without segmentMedianMs / short frameCount<4, and cross-preset runMedianMs blindness)
+      const baseEntry: BattleEntryMetric = {
+        battleIndex: 1,
+        segmentBattleIndex: 1,
+        floor: 1,
+        isBoss: false,
+        speciesId: 'echo_eave',
+        expectedTotalMs: 1020,
+        expectedInputUnlockMs: 820,
+        hudVisibleMs: 820,
+        entranceDurationMs: 830,
+        frameCount: 20,
+        medianMs: 16.7,
+        maxFrameMs: 16.8,
+        p95FrameMs: 16.8,
+        droppedFramesVsMedian: 0,
+        maxExcessOverMedianMs: 0.1,
+        framesOver20ms: 0,
+        framesOver33ms: 0,
+        framesOver50ms: 0,
+        longTasksCount: 0,
+        longTasksMaxMs: 0,
+      };
+      // (6a) Single-preset 0Hz battle entry MUST fail under 'normal'
+      const singlePreset0HzErrs = validateBattleEntries(
+        [
+          {
+            runLabel: 'run-single-0hz',
+            motion: 'normal',
+            framePacing: { medianMs: 0 },
+            battleEntries: [{ ...baseEntry, medianMs: 0 }],
+          },
+        ],
+        'normal',
+      );
+      expect(singlePreset0HzErrs.length).toBeGreaterThan(0);
+
+      // (6b) 24Hz battle (no segmentMedianMs) inside 60Hz run MUST fail intra-entry Hz drift (even at frameCount: 2)
+      const noSegDriftErrs = validateBattleEntries(
+        [
+          {
+            runLabel: 'run-60hz-24hz-battle',
+            motion: 'normal',
+            framePacing: { medianMs: 16.7 },
+            battleEntries: [{ ...baseEntry, frameCount: 20, medianMs: 41.7, maxFrameMs: 42 }],
+          },
+        ],
+        'normal',
+      );
+      expect(noSegDriftErrs.some((e) => e.includes('drifted'))).toBe(true);
+      const shortFrameDriftErrs = validateBattleEntries(
+        [
+          {
+            runLabel: 'run-60hz-short-24hz-battle',
+            motion: 'normal',
+            framePacing: { medianMs: 16.7 },
+            battleEntries: [{ ...baseEntry, frameCount: 2, medianMs: 41.7, maxFrameMs: 42 }],
+          },
+        ],
+        'normal',
+      );
+      expect(shortFrameDriftErrs.some((e) => e.includes('drifted'))).toBe(true);
+
+      // (6c) Cross-preset runMedianMs blindness: ui-reduced ran at 24Hz overall (framePacing.medianMs: 41.7)
+      // even though its sole pre-reload battle ran at 60Hz (segmentMedianMs: 16.7, medianMs: 16.7)
+      const crossRunMedianDriftErrs = validateBattleEntries(
+        [
+          {
+            runLabel: 'normal-60',
+            motion: 'normal',
+            framePacing: { medianMs: 16.7 },
+            battleEntries: [{ ...baseEntry, segmentMedianMs: 16.7, entranceDurationMs: 1020 }],
+          },
+          {
+            runLabel: 'ui-24-overall-60-battle',
+            motion: 'ui-reduced',
+            framePacing: { medianMs: 41.7 },
+            battleEntries: [
+              {
+                ...baseEntry,
+                expectedTotalMs: 840,
+                expectedInputUnlockMs: 640,
+                entranceDurationMs: 650,
+                segmentMedianMs: 16.7,
+                medianMs: 16.7,
+              },
+            ],
+          },
+        ],
+        'both',
+      );
+      expect(crossRunMedianDriftErrs.some((e) => e.startsWith('motion=both:'))).toBe(true);
+    });
+
+    it('#30 (Default 9-mode browser launch 0404b5f: eliteTrialMode accept/leave zero-loop, relicSynergyMode CLI/probe/DOM sync)', () => {
+      // 1. Default CLI & shadow run enable all 9 mature modes (`relicSynergyMode` + `eliteTrialMode`)
+      const defaultOpts = parseCliArgs([]);
+      expect(defaultOpts.browserModes.relicSynergyMode).toBe(true);
+      expect(defaultOpts.browserModes.eliteTrialMode).toBe(true);
+      expect(serializeBrowserRunModeQuery(defaultOpts.browserModes)).toBe('');
+      const optOutOpts = parseCliArgs(['--no-relic-synergy', '--no-elite-trial']);
+      expect(optOutOpts.browserModes.relicSynergyMode).toBe(false);
+      expect(optOutOpts.browserModes.eliteTrialMode).toBe(false);
+      expect(serializeBrowserRunModeQuery(optOutOpts.browserModes)).toBe(
+        'relicSynergy=0&eliteTrial=0',
+      );
+
+      // Find a deterministic default-9 seed with an Floor 1 eliteTrial node
+      let trialSeedState: RunState | null = null;
+      for (let s = 1; s <= 40; s += 1) {
+        const cand = createShadowRun(s, 5);
+        if ((cand.dungeon.eliteTrials?.length ?? 0) > 0) {
+          trialSeedState = cand;
+          break;
+        }
+      }
+      expect(trialSeedState).not.toBeNull();
+      expect(trialSeedState!.relicSynergyMode).toBe(true);
+      expect(trialSeedState!.eliteTrialMode).toBe(true);
+      const firstTrial = trialSeedState!.dungeon.eliteTrials![0]!;
+
+      // 2. Floor 1 with 0 relics -> `shouldAcceptEliteTrial` returns false -> chooses `'leave'` (`Digit2`),
+      //    clears `pendingEliteTrialId`, and next step on same tile MUST NOT emit `interact` (ZERO loop)!
+      const pendingTrialF1NoRelic: RunState = {
+        ...trialSeedState!,
+        dungeon: { ...trialSeedState!.dungeon, playerPos: firstTrial.pos },
+        pendingEliteTrialId: firstTrial.id,
+      };
+      expect(shouldAcceptEliteTrial(pendingTrialF1NoRelic, firstTrial)).toBe(false);
+      expect(canTriggerMidRunReload(pendingTrialF1NoRelic)).toBe(false);
+      const leaveTrialPlan = decideExploreAction(pendingTrialF1NoRelic, {
+        stepsOnFloor: 5,
+        battlesOnFloor: 0,
+      });
+      expect(leaveTrialPlan.keys).toEqual(['Digit2']);
+      expect(leaveTrialPlan.simInput).toEqual({ type: 'choose_elite_trial', choice: 'leave' });
+      const afterLeaveTrial = stepShadow(pendingTrialF1NoRelic, leaveTrialPlan.simInput);
+      expect(afterLeaveTrial.pendingEliteTrialId).toBeUndefined();
+      expect(afterLeaveTrial.lastEvents.some((ev) => ev.type === 'action_ignored')).toBe(false);
+      const nextStepAfterTrialLeave = decideExploreAction(afterLeaveTrial, {
+        stepsOnFloor: 6,
+        battlesOnFloor: 0,
+      });
+      expect(nextStepAfterTrialLeave.simInput.type).not.toBe('interact');
+
+      // 3. Floor 2+ with healthy 3-member squad -> `shouldAcceptEliteTrial` returns true -> chooses `'accept'` (`Digit1`)
+      //    and enters themed non-fleeable elite trial battle (`phase === 'battle'`, `battle.eliteTrialId === firstTrial.id`)!
+      const pendingTrialHealthyF2: RunState = {
+        ...pendingTrialF1NoRelic,
+        floor: 2,
+      };
+      expect(shouldAcceptEliteTrial(pendingTrialHealthyF2, firstTrial)).toBe(true);
+      const acceptTrialPlan = decideExploreAction(pendingTrialHealthyF2, {
+        stepsOnFloor: 5,
+        battlesOnFloor: 0,
+      });
+      expect(acceptTrialPlan.keys).toEqual(['Digit1']);
+      expect(acceptTrialPlan.simInput).toEqual({ type: 'choose_elite_trial', choice: 'accept' });
+      const afterAcceptTrial = stepShadow(pendingTrialHealthyF2, acceptTrialPlan.simInput);
+      expect(afterAcceptTrial.phase).toBe('battle');
+      expect(afterAcceptTrial.battle?.eliteTrialId).toBe(firstTrial.id);
+      expect(afterAcceptTrial.lastEvents.some((ev) => ev.type === 'action_ignored')).toBe(false);
+
+      // 4. Probe `readDom()` extracts `.nc-elite-trial-backdrop` & `.nc-relic-synergy-hud` active count,
+      //    and `verifyDomMatchesShadow` catches eliteTrialOpen mismatches!
+      const trialWin: Record<string, unknown> = {
+        requestAnimationFrame: () => 1,
+        performance: { now: () => 100 },
+        addEventListener: () => {},
+        matchMedia: () => ({ matches: false }),
+      };
+      const trialDoc = {
+        querySelector: (sel: string) => {
+          if (sel === '.nc-floor-badge') return { textContent: '第 1 / 5 层' };
+          if (sel === '.nc-relic-count') return { textContent: '0 件' };
+          if (sel === '.nc-codex-btn') {
+            return { textContent: `兽谱 (${pendingTrialF1NoRelic.codex.pactedSpeciesCount}/60)` };
+          }
+          if (sel === '.nc-minimap-panel') return { hidden: false };
+          if (sel === '.nc-floor-telemetry') {
+            return { hidden: false, closest: () => null, querySelector: () => null };
+          }
+          if (sel === '.nc-minimap-coord') {
+            return { textContent: `(${firstTrial.pos.x},${firstTrial.pos.y})` };
+          }
+          if (sel === '.nc-elite-trial-backdrop') return { hidden: false };
+          if (sel === '.nc-relic-synergy-hud') {
+            return {
+              getAttribute: (k: string) => (k === 'data-relic-synergy-hud' ? 'active' : null),
+              textContent: '❖ 遗物共鸣 (2) 蚀渊共鸣×2 余烬共鸣×2',
+            };
+          }
+          return null;
+        },
+        querySelectorAll: (sel: string) => {
+          if (sel === '.nc-topbar-left .nc-meta-pill') {
+            return [
+              {
+                querySelector: (s: string) =>
+                  s === 'span'
+                    ? { textContent: '步数' }
+                    : s === 'strong'
+                      ? { textContent: String(pendingTrialF1NoRelic.stats.stepsTaken) }
+                      : null,
+              },
+            ];
+          }
+          if (sel === '.nc-party-slot') {
+            return pendingTrialF1NoRelic.party.members.map((m, idx) => ({
+              classList: {
+                contains: (c: string) =>
+                  c === 'nc-party-slot--active' && idx === pendingTrialF1NoRelic.party.activeIndex,
+              },
+              querySelector: (s: string) => {
+                if (s === '.nc-slot-name') {
+                  return { textContent: SPECIES_BY_ID.get(m.speciesId)?.name ?? m.speciesId };
+                }
+                if (s === '.nc-hp-text') {
+                  return { textContent: `${m.hp}/${m.maxHp}` };
+                }
+                return null;
+              },
+            }));
+          }
+          return [];
+        },
+      };
+      new Function(
+        'window',
+        'document',
+        'performance',
+        'MutationObserver',
+        'PerformanceObserver',
+        'CanvasRenderingContext2D',
+        PASSIVE_PROBE_SCRIPT,
+      )(trialWin, trialDoc, trialWin.performance, undefined, undefined, undefined);
+      const trialDom = (trialWin.__ncPlaytestProbe as { readonly readDom: () => DomSnapshot }).readDom();
+      expect(trialDom.eliteTrialOpen).toBe(true);
+      expect(trialDom.relicSynergyActiveCount).toBe(2);
+      const syncedTrialDom: DomSnapshot = {
+        ...trialDom,
+        floorThemeRuleId: pendingTrialF1NoRelic.floorTheme?.ruleId ?? null,
+        floorThemeChipText: pendingTrialF1NoRelic.floorTheme ? '霜雾' : null,
+        floorThemeTidePhase: null,
+      };
+      expect(verifyDomMatchesShadow(syncedTrialDom, pendingTrialF1NoRelic)).toEqual([]);
+      const badTrialErrs = verifyDomMatchesShadow(
+        { ...syncedTrialDom, eliteTrialOpen: false },
+        pendingTrialF1NoRelic,
+      );
+      expect(badTrialErrs.some((e) => e.includes('elite trial modal mismatch'))).toBe(true);
     });
   });
 });

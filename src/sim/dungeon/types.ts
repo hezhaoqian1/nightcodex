@@ -231,7 +231,7 @@ export interface FindPathOptions {
   /** Optional encounter ID to ignore when avoidEncounters is true (e.g. the moving beast itself). */
   readonly ignoreEncounterId?: string;
   /**
-   * When true, active traps (`triggered !== true && disarmed !== true`) are
+   * When true, active traps (`triggered === false && disarmed === false`) are
    * treated as impassable (except the `from`/`to` endpoints so chasing
    * encounters can still approach a player standing on a trap to adjacent
    * range without stepping onto the trap itself).

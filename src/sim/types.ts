@@ -15,9 +15,12 @@ import type {
   FloorRuleId,
   PatrolLanternNode,
   Point,
+  RevealSecretRoomResult,
   Room,
   RoomKind,
   SanctuaryNode,
+  SecretRoomKind,
+  SecretRoomNode,
   ShrineNode,
   TileKind,
   TrapKind,
@@ -58,10 +61,13 @@ export type {
   FloorRuleId,
   PatrolLanternNode,
   Point,
+  RevealSecretRoomResult,
   RngState,
   Room,
   RoomKind,
   SanctuaryNode,
+  SecretRoomKind,
+  SecretRoomNode,
   ShrineNode,
   TileKind,
   TrapKind,
@@ -540,6 +546,7 @@ export interface Loadout {
   readonly vaultMode?: boolean;
   readonly altarMode?: boolean;
   readonly eliteTrialMode?: boolean;
+  readonly secretRoomMode?: boolean;
   readonly trapMode?: boolean;
   readonly floorThemeMode?: boolean;
   readonly dedupeFloorEncounters?: boolean;
@@ -658,6 +665,22 @@ export type SimEvent =
       readonly choice: EliteTrialChoice;
       readonly relicId?: string;
       readonly healed?: number;
+      readonly hostilityDelta?: number;
+    }
+  | {
+      readonly type: 'secret_room_revealed';
+      readonly secretRoomId: string;
+      readonly kind: SecretRoomKind;
+      readonly crackedWallPos: Point;
+      readonly pos: Point;
+    }
+  | {
+      readonly type: 'secret_room_claimed';
+      readonly secretRoomId: string;
+      readonly kind: SecretRoomKind;
+      readonly pos: Point;
+      readonly relicId?: string;
+      readonly healAmount?: number;
       readonly hostilityDelta?: number;
     }
   | {
@@ -795,6 +818,7 @@ export interface RunState {
   readonly pendingAltarId?: string;
   readonly eliteTrialMode?: boolean;
   readonly pendingEliteTrialId?: string;
+  readonly secretRoomMode?: boolean;
   readonly trapMode?: boolean;
   readonly floorThemeMode?: boolean;
   readonly floorTheme?: FloorThemeRuntimeState;
