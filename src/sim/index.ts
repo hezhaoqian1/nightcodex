@@ -23,7 +23,11 @@ import {
   triggerUnitPassives,
   type PassiveExecutionState,
 } from './battle';
-import { applyPostBattleRecovery } from './battle/combat';
+import {
+  ELITE_TRIAL_HIGH_BOND_PACT_BONUS_BP,
+  applyPostBattleRecovery,
+  resolveEliteTrialVictoryRewards,
+} from './battle/combat';
 import {
   applyBossPhaseTransitionIfNeeded,
   createInitialBossBattleState,
@@ -67,6 +71,10 @@ import type {
   ContentPack,
   CreatureInstance,
   DifficultyDef,
+  EliteTrialChoice,
+  EliteTrialKind,
+  EliteTrialNode,
+  EliteTrialRewardKind,
   FloorEncounterEnemySlot,
   FloorEncounterEntry,
   FloorThemeRuntimeState,
@@ -144,6 +152,23 @@ const MAX_ENCOUNTER_SLOT_EXTRA_SHIELD = 100000;
 const MAX_ENCOUNTER_ENTRY_WEIGHT = 200;
 const BATTLE_REWARD_ELITE_CHOICES = 2;
 const BATTLE_REWARD_BOSS_CHOICES = 3;
+const ELITE_TRIAL_IRON_EXTRA_SHIELD = 6;
+const ELITE_TRIAL_EMBER_OFFENSE_BONUS_BP = 1000;
+const ELITE_TRIAL_ECHO_SPD_BONUS = 2;
+const ELITE_TRIAL_ECHO_CHARGE_BONUS = 2;
+const ELITE_TRIAL_FRONT_BASE_SCALE_BP = 5500;
+const ELITE_TRIAL_FRONT_FLOOR_SCALE_STEP_BP = 150;
+const ELITE_TRIAL_BACK_BASE_SCALE_BP = 4700;
+const ELITE_TRIAL_BACK_FLOOR_SCALE_STEP_BP = 125;
+const ELITE_TRIAL_FRONT_BASE_EXTRA_SHIELD = 4;
+
+const DEFAULT_ELITE_TRIAL_FALLBACK_PAIRS: Readonly<
+  Record<EliteTrialKind, readonly [string, string]>
+> = {
+  iron_gauntlet: ['wild_seal_01', 'wild_corrode_01'],
+  ember_crucible: ['wild_ember_01', 'wild_corrode_01'],
+  echo_duel: ['wild_echo_01', 'wild_seal_01'],
+};
 
 interface ResolvedDifficultyProfile {
   readonly id: string;
@@ -216,6 +241,10 @@ export type {
   DungeonRelicMod,
   EffectHook,
   Element,
+  EliteTrialChoice,
+  EliteTrialKind,
+  EliteTrialNode,
+  EliteTrialRewardKind,
   EncounterAiState,
   EncounterNode,
   EncounterTier,
@@ -659,6 +688,24 @@ function omitPendingAltarId(state: RunState): RunState {
   return rest;
 }
 
+function hasPendingEliteTrial(state: RunState): state is RunState & {
+  readonly pendingEliteTrialId: string;
+} {
+  return (
+    state.eliteTrialMode === true &&
+    typeof state.pendingEliteTrialId === 'string' &&
+    state.pendingEliteTrialId.trim().length > 0
+  );
+}
+
+function omitPendingEliteTrialId(state: RunState): RunState {
+  if (!('pendingEliteTrialId' in state)) {
+    return state;
+  }
+  const { pendingEliteTrialId: _cleared, ...rest } = state;
+  return rest;
+}
+
 function hasPendingBattleReward(state: RunState): state is RunState & {
   readonly pendingBattleReward: BattleRewardOffer;
 } {
@@ -682,6 +729,7 @@ const OPT_IN_RUN_MODE_KEYS = [
   'sanctuaryMode',
   'vaultMode',
   'altarMode',
+  'eliteTrialMode',
   'trapMode',
   'floorThemeMode',
   'dedupeFloorEncounters',
@@ -690,8 +738,10 @@ const OPT_IN_RUN_MODE_KEYS = [
 
 function stripExplorePendingAndFalseFlags(state: RunState): RunState {
   let cleaned = omitPendingBattleReward(
-    omitPendingAltarId(
-      omitPendingVaultId(omitPendingSanctuaryId(omitPendingShrineOffer(state))),
+    omitPendingEliteTrialId(
+      omitPendingAltarId(
+        omitPendingVaultId(omitPendingSanctuaryId(omitPendingShrineOffer(state))),
+      ),
     ),
   );
   let hasFalseFlag = false;
@@ -769,6 +819,7 @@ function buildBattleRewardRelicIds(
   source: BattleRewardSource,
   relics: readonly RelicInstance[],
   content?: ContentPack,
+  rarePreferred = false,
 ): readonly string[] {
   if (content === undefined || content.relics.length === 0) {
     return [];
@@ -816,7 +867,7 @@ function buildBattleRewardRelicIds(
   );
 
   const buckets: readonly (readonly string[])[] =
-    source === 'boss'
+    source === 'boss' || rarePreferred
       ? [
           uniqueUnowned
             .filter((r) => r.rarity === 'rare' || r.rarity === 'boss')
@@ -859,9 +910,53 @@ function attachBattleRewardForVictory(
   state: RunState,
   encounterId: string,
   content?: ContentPack,
+  eliteTrialRewardKind?: EliteTrialRewardKind,
 ): RunState {
   if (state.battleRewardMode !== true || state.phase !== 'explore') {
     return state;
+  }
+  if (eliteTrialRewardKind !== undefined) {
+    if (eliteTrialRewardKind !== 'rare_relic' || state.eliteTrialMode !== true) {
+      return state;
+    }
+    const trial = state.dungeon.eliteTrials?.find((t) => t.id === encounterId);
+    if (trial === undefined || !trial.resolved || trial.rewardKind !== 'rare_relic') {
+      return state;
+    }
+    const relicIds = buildBattleRewardRelicIds(
+      state.seed,
+      state.floor,
+      trial.id,
+      'elite',
+      state.relics,
+      content,
+      true,
+    );
+    if (relicIds.length === 0) {
+      return state;
+    }
+    const offer: BattleRewardOffer = {
+      encounterId: trial.id,
+      source: 'elite',
+      relicIds,
+    };
+    const offeredEvent: SimEvent = {
+      type: 'battle_reward_offered',
+      encounterId: trial.id,
+      source: 'elite',
+      relicIds: [...relicIds],
+    };
+    return {
+      ...omitPendingBattleReward(
+        omitPendingEliteTrialId(
+          omitPendingAltarId(
+            omitPendingVaultId(omitPendingSanctuaryId(omitPendingShrineOffer(state))),
+          ),
+        ),
+      ),
+      pendingBattleReward: offer,
+      lastEvents: [...state.lastEvents, offeredEvent],
+    };
   }
   const encounter = state.dungeon.encounters.find((e) => e.id === encounterId);
   if (encounter === undefined || !encounter.resolved) {
@@ -899,8 +994,10 @@ function attachBattleRewardForVictory(
   };
   return {
     ...omitPendingBattleReward(
-      omitPendingAltarId(
-        omitPendingVaultId(omitPendingSanctuaryId(omitPendingShrineOffer(state))),
+      omitPendingEliteTrialId(
+        omitPendingAltarId(
+          omitPendingVaultId(omitPendingSanctuaryId(omitPendingShrineOffer(state))),
+        ),
       ),
     ),
     pendingBattleReward: offer,
@@ -923,7 +1020,16 @@ function maybeAttachBattleReward(
   ) {
     return nextState;
   }
-  return attachBattleRewardForVictory(nextState, prevState.battle.encounterId, content);
+  const trialRewardKind =
+    prevState.battle.eliteTrialId !== undefined
+      ? prevState.battle.eliteTrialRewardKind
+      : undefined;
+  return attachBattleRewardForVictory(
+    nextState,
+    prevState.battle.encounterId,
+    content,
+    trialRewardKind,
+  );
 }
 
 function acquireExploreRelic(
@@ -1321,6 +1427,9 @@ function handleChooseVault(
   if (hasPendingAltar(state)) {
     return withIgnored(state, nextTick, input, 'altar_choice_pending');
   }
+  if (hasPendingEliteTrial(state)) {
+    return withIgnored(state, nextTick, input, 'pending_elite_trial_choice');
+  }
   if (!hasPendingVault(state)) {
     return withIgnored(state, nextTick, input, 'no_pending_vault');
   }
@@ -1553,6 +1662,9 @@ function handleChooseAltar(
   }
   if (hasPendingVault(state)) {
     return withIgnored(state, nextTick, input, 'vault_choice_pending');
+  }
+  if (hasPendingEliteTrial(state)) {
+    return withIgnored(state, nextTick, input, 'pending_elite_trial_choice');
   }
   if (!hasPendingAltar(state)) {
     return withIgnored(state, nextTick, input, 'no_pending_altar');
@@ -1861,6 +1973,262 @@ function handleChooseAltar(
   };
 }
 
+interface EliteTrialBattleContext {
+  readonly trial: EliteTrialNode;
+  readonly partnerSpeciesId: string;
+}
+
+function matchesEliteTrialPrimaryClan(species: SpeciesDef, kind: EliteTrialKind): boolean {
+  if (kind === 'iron_gauntlet') {
+    return species.clan === 'seal';
+  }
+  if (kind === 'ember_crucible') {
+    return species.clan === 'ember';
+  }
+  return species.clan === 'echo';
+}
+
+function matchesEliteTrialAffinity(species: SpeciesDef, kind: EliteTrialKind): boolean {
+  if (kind === 'iron_gauntlet') {
+    return species.clan === 'seal' || species.element === 'metal' || species.element === 'earth';
+  }
+  if (kind === 'ember_crucible') {
+    return species.clan === 'ember' || species.element === 'fire';
+  }
+  return species.clan === 'echo' || species.element === 'metal' || species.element === 'water';
+}
+
+function resolveEliteTrialEnemyPair(
+  trial: EliteTrialNode,
+  floor: number,
+  seed: number,
+  content?: ContentPack,
+): readonly [string, string] {
+  if (
+    content === undefined ||
+    (content.species.length === 0 && content.encounters.length === 0)
+  ) {
+    return DEFAULT_ELITE_TRIAL_FALLBACK_PAIRS[trial.kind];
+  }
+
+  const speciesById = new Map<string, SpeciesDef>();
+  const sortedSpecies = [...content.species]
+    .filter((sp) => typeof sp.id === 'string' && sp.id.trim().length > 0 && !isUnsafeCodexKey(sp.id.trim()))
+    .sort((a, b) => compareCodeUnits(a.id.trim(), b.id.trim()));
+  for (const sp of sortedSpecies) {
+    const trimmed = sp.id.trim();
+    if (!speciesById.has(trimmed)) {
+      speciesById.set(trimmed, sp);
+    }
+  }
+
+  const floorEliteSet = new Set<string>();
+  const floorNonBossSet = new Set<string>();
+  for (const entry of content.encounters) {
+    if (floor < entry.floorMin || floor > entry.floorMax || entry.tier === 'boss') {
+      continue;
+    }
+    const id = entry.speciesId.trim();
+    if (id.length === 0 || isUnsafeCodexKey(id) || clampEncounterEntryWeight(entry.weight) <= 0) {
+      continue;
+    }
+    const sp = speciesById.get(id);
+    if (sp?.rarity === 'boss') {
+      continue;
+    }
+    floorNonBossSet.add(id);
+    if (entry.tier === 'elite') {
+      floorEliteSet.add(id);
+    }
+  }
+
+  const floorEliteIds = [...floorEliteSet].sort(compareCodeUnits);
+  const floorNonBossIds = [...floorNonBossSet].sort(compareCodeUnits);
+  const allNonBossIds = [...speciesById.entries()]
+    .filter(([, sp]) => sp.rarity !== 'boss')
+    .map(([id]) => id)
+    .sort(compareCodeUnits);
+  const allSpeciesIds = [...speciesById.keys()].sort(compareCodeUnits);
+
+  const filterByPrimaryClan = (ids: readonly string[]): readonly string[] =>
+    ids.filter((id) => {
+      const sp = speciesById.get(id);
+      return sp !== undefined && matchesEliteTrialPrimaryClan(sp, trial.kind);
+    });
+  const filterByAffinity = (ids: readonly string[]): readonly string[] =>
+    ids.filter((id) => {
+      const sp = speciesById.get(id);
+      return sp !== undefined && matchesEliteTrialAffinity(sp, trial.kind);
+    });
+
+  const prioritizedPools: readonly (readonly string[])[] = [
+    filterByPrimaryClan(floorEliteIds),
+    filterByAffinity(floorEliteIds),
+    filterByPrimaryClan(floorNonBossIds),
+    filterByAffinity(floorNonBossIds),
+    floorEliteIds,
+    floorNonBossIds,
+    filterByPrimaryClan(allNonBossIds),
+    filterByAffinity(allNonBossIds),
+    allNonBossIds,
+    allSpeciesIds,
+  ];
+
+  let leadSpeciesId: string | undefined;
+  for (const pool of prioritizedPools) {
+    if (pool.length > 0) {
+      const roll = hashEncounterSelectionUint32(seed, floor, `${trial.id}:lead`, trial.kind);
+      leadSpeciesId = pool[roll % pool.length];
+      break;
+    }
+  }
+  if (leadSpeciesId === undefined) {
+    return DEFAULT_ELITE_TRIAL_FALLBACK_PAIRS[trial.kind];
+  }
+
+  let partnerSpeciesId: string | undefined;
+  for (const pool of prioritizedPools) {
+    const distinct = pool.filter((id) => id !== leadSpeciesId);
+    if (distinct.length > 0) {
+      const roll = hashEncounterSelectionUint32(seed, floor, `${trial.id}:partner`, trial.kind);
+      partnerSpeciesId = distinct[roll % distinct.length];
+      break;
+    }
+  }
+  return [leadSpeciesId, partnerSpeciesId ?? leadSpeciesId];
+}
+
+function applyEliteTrialModifier(
+  enemy: CreatureInstance,
+  kind: EliteTrialKind,
+): CreatureInstance {
+  if (kind === 'iron_gauntlet') {
+    return {
+      ...enemy,
+      shield: Math.min(MAX_SAFE_STAT, enemy.shield + ELITE_TRIAL_IRON_EXTRA_SHIELD),
+    };
+  }
+  if (kind === 'ember_crucible') {
+    const baseScaleBp =
+      enemy.powerScaleBp !== undefined &&
+      Number.isFinite(enemy.powerScaleBp) &&
+      enemy.powerScaleBp > 0
+        ? Math.max(1, Math.min(MAX_ENCOUNTER_SLOT_SCALE_BP, Math.floor(enemy.powerScaleBp)))
+        : 10000;
+    const boostedScaleBp = Math.min(
+      MAX_ENCOUNTER_SLOT_SCALE_BP,
+      baseScaleBp + ELITE_TRIAL_EMBER_OFFENSE_BONUS_BP,
+    );
+    const boostedAtk = applyBp(enemy.atk, ELITE_TRIAL_EMBER_OFFENSE_BONUS_BP, 1);
+    const { powerScaleBp: _prevScale, ...enemyBase } = enemy;
+    void _prevScale;
+    return {
+      ...enemyBase,
+      atk: boostedAtk,
+      ...(boostedScaleBp !== 10000 ? { powerScaleBp: boostedScaleBp } : {}),
+    };
+  }
+  // kind === 'echo_duel'
+  return {
+    ...enemy,
+    spd: Math.min(MAX_SAFE_STAT, enemy.spd + ELITE_TRIAL_ECHO_SPD_BONUS),
+    charge: Math.min(enemy.maxCharge, enemy.charge + ELITE_TRIAL_ECHO_CHARGE_BONUS),
+  };
+}
+
+function handleChooseEliteTrial(
+  state: RunState,
+  input: Extract<Input, { readonly type: 'choose_elite_trial' }>,
+  nextTick: number,
+  content?: ContentPack,
+): RunState {
+  if (state.phase !== 'explore') {
+    return withIgnored(state, nextTick, input, 'not_in_explore_phase');
+  }
+  if (!hasLivingPartyMember(state.party)) {
+    return transitionExploreToPartyDefeated(state, nextTick);
+  }
+  if (hasPendingBattleReward(state)) {
+    return withIgnored(state, nextTick, input, 'battle_reward_pending');
+  }
+  if (hasPendingShrineOffer(state)) {
+    return withIgnored(state, nextTick, input, 'shrine_offer_pending');
+  }
+  if (hasPendingSanctuary(state)) {
+    return withIgnored(state, nextTick, input, 'sanctuary_choice_pending');
+  }
+  if (hasPendingVault(state)) {
+    return withIgnored(state, nextTick, input, 'vault_choice_pending');
+  }
+  if (hasPendingAltar(state)) {
+    return withIgnored(state, nextTick, input, 'altar_choice_pending');
+  }
+  if (!hasPendingEliteTrial(state)) {
+    return withIgnored(state, nextTick, input, 'no_pending_elite_trial');
+  }
+
+  const eliteTrialId = state.pendingEliteTrialId;
+  const trial = state.dungeon.eliteTrials?.find((t) => t.id === eliteTrialId);
+  if (
+    trial === undefined ||
+    trial.resolved ||
+    trial.pos.x !== state.dungeon.playerPos.x ||
+    trial.pos.y !== state.dungeon.playerPos.y
+  ) {
+    return withIgnored(state, nextTick, input, 'elite_trial_not_found');
+  }
+
+  const choice: EliteTrialChoice = input.choice;
+  if (choice !== 'accept' && choice !== 'leave') {
+    return withIgnored(state, nextTick, input, 'invalid_elite_trial_choice');
+  }
+
+  if (choice === 'leave') {
+    return {
+      ...omitPendingEliteTrialId(state),
+      tick: nextTick,
+      lastEvents: [
+        {
+          type: 'elite_trial_resolved',
+          eliteTrialId: trial.id,
+          kind: trial.kind,
+          rewardKind: trial.rewardKind,
+          choice: 'leave',
+        },
+      ],
+    };
+  }
+
+  const [leadSpeciesId, partnerSpeciesId] = resolveEliteTrialEnemyPair(
+    trial,
+    state.floor,
+    state.seed,
+    content,
+  );
+  const trialEncounter: EncounterNode = {
+    id: trial.id,
+    speciesId: leadSpeciesId,
+    pos: trial.pos,
+    tier: 'elite',
+    aiState: 'idle',
+    aggroRadius: 0,
+    resolved: false,
+  };
+
+  return enterBattle(
+    omitPendingEliteTrialId(state),
+    state.dungeon,
+    state.rngState,
+    nextTick,
+    state.stats.stepsTaken,
+    trialEncounter,
+    'player',
+    [],
+    content,
+    { trial, partnerSpeciesId },
+  );
+}
+
 function handleChooseSanctuary(
   state: RunState,
   input: Extract<Input, { readonly type: 'choose_sanctuary' }>,
@@ -1877,6 +2245,9 @@ function handleChooseSanctuary(
   }
   if (hasPendingAltar(state)) {
     return withIgnored(state, nextTick, input, 'altar_choice_pending');
+  }
+  if (hasPendingEliteTrial(state)) {
+    return withIgnored(state, nextTick, input, 'pending_elite_trial_choice');
   }
   if (!hasPendingSanctuary(state)) {
     return withIgnored(state, nextTick, input, 'no_pending_sanctuary');
@@ -2591,6 +2962,7 @@ function buildDungeonConfig(
   includeTraps = false,
   useFloorProfile = false,
   includeAltar = false,
+  includeEliteTrial = false,
 ): DungeonConfig {
   const isBossFloor = floorIndex % 3 === 0 || (maxFloors >= 5 && floorIndex === maxFloors);
   const visionRadius = useFloorProfile
@@ -2608,6 +2980,7 @@ function buildDungeonConfig(
       ...(includeSanctuary ? { includeSanctuary: true } : {}),
       ...(includeVault ? { includeVault: true } : {}),
       ...(includeAltar ? { includeAltar: true } : {}),
+      ...(includeEliteTrial ? { includeEliteTrial: true } : {}),
       ...(includeTraps ? { includeTraps: true } : {}),
       ...(useFloorProfile ? { useFloorProfile: true } : {}),
     };
@@ -2708,6 +3081,7 @@ function buildDungeonConfig(
     ...(includeSanctuary ? { includeSanctuary: true } : {}),
     ...(includeVault ? { includeVault: true } : {}),
     ...(includeAltar ? { includeAltar: true } : {}),
+    ...(includeEliteTrial ? { includeEliteTrial: true } : {}),
     ...(includeTraps ? { includeTraps: true } : {}),
     ...(useFloorProfile ? { useFloorProfile: true } : {}),
     ...(speciesPool.length > 0 ? { speciesPool } : {}),
@@ -3485,6 +3859,7 @@ function enterBattle(
   initiatedBy: 'player' | 'enemy',
   priorEvents: readonly SimEvent[],
   content?: ContentPack,
+  eliteTrialContext?: EliteTrialBattleContext,
 ): RunState {
   if (!hasLivingPartyMember(state.party)) {
     return transitionExploreToPartyDefeated(
@@ -3496,12 +3871,46 @@ function enterBattle(
     );
   }
   const cursor = createRngCursor(rngState);
-  const isBoss = encounter.tier === 'boss';
+  const isBoss = eliteTrialContext === undefined && encounter.tier === 'boss';
   const difficulty = resolveDifficultyProfile(state.difficultyId, content);
-  const explicitSlots = resolveEncounterEnemySlots(encounter, state.floor, state.seed, content);
+  const explicitSlots =
+    eliteTrialContext === undefined
+      ? resolveEncounterEnemySlots(encounter, state.floor, state.seed, content)
+      : undefined;
   let enemies: CreatureInstance[] = [];
 
-  if (explicitSlots !== undefined && explicitSlots.length > 0) {
+  if (eliteTrialContext !== undefined) {
+    const safeFloor = Math.max(1, Math.floor(state.floor));
+    const trialSlots: readonly FloorEncounterEnemySlot[] = [
+      {
+        speciesId: encounter.speciesId,
+        row: 'front',
+        levelScaleBp: Math.min(
+          MAX_ENCOUNTER_SLOT_SCALE_BP,
+          ELITE_TRIAL_FRONT_BASE_SCALE_BP + safeFloor * ELITE_TRIAL_FRONT_FLOOR_SCALE_STEP_BP,
+        ),
+        extraShield: ELITE_TRIAL_FRONT_BASE_EXTRA_SHIELD + Math.min(6, Math.max(0, safeFloor - 1)),
+      },
+      {
+        speciesId: eliteTrialContext.partnerSpeciesId,
+        row: 'back',
+        levelScaleBp: Math.min(
+          MAX_ENCOUNTER_SLOT_SCALE_BP,
+          ELITE_TRIAL_BACK_BASE_SCALE_BP + safeFloor * ELITE_TRIAL_BACK_FLOOR_SCALE_STEP_BP,
+        ),
+      },
+    ];
+    for (const slot of trialSlots) {
+      const scaledSlot = applyDifficultyToEncounterSlot(slot, difficulty);
+      const baseEnemy = createEnemyCreatureFromSlot(
+        scaledSlot,
+        state.floor,
+        cursor.nextUint32(),
+        content,
+      );
+      enemies.push(applyEliteTrialModifier(baseEnemy, eliteTrialContext.trial.kind));
+    }
+  } else if (explicitSlots !== undefined && explicitSlots.length > 0) {
     for (const slot of explicitSlots) {
       const scaledSlot = applyDifficultyToEncounterSlot(slot, difficulty);
       enemies.push(
@@ -3803,16 +4212,45 @@ function enterBattle(
   }
 
   if (!enemies.some((e) => e.hp > 0)) {
-    const resolvedDungeon = markEncounterResolved(dungeon, encounter.id);
-    const recoveredParty = applyPostBattleRecovery(nextParty, events);
+    let resolvedDungeon = markEncounterResolved(dungeon, encounter.id);
+    let recoveredParty = applyPostBattleRecovery(nextParty, events);
+    let nextRelics = state.relics;
+    let nextFloorHostility = state.floorHostility;
+    if (eliteTrialContext !== undefined) {
+      const trialWin = resolveEliteTrialVictoryRewards({
+        battle: {
+          eliteTrialId: eliteTrialContext.trial.id,
+          eliteTrialKind: eliteTrialContext.trial.kind,
+          eliteTrialRewardKind: eliteTrialContext.trial.rewardKind,
+        },
+        seed: state.seed,
+        floor: state.floor,
+        floorHostility: nextFloorHostility,
+        dungeon: resolvedDungeon,
+        party: recoveredParty,
+        relics: nextRelics,
+        events,
+        content,
+        floorThemeMode: state.floorThemeMode === true,
+        floorTheme: state.floorTheme,
+        battleRewardMode: state.battleRewardMode === true,
+        altarMode: state.altarMode === true,
+      });
+      resolvedDungeon = trialWin.dungeon;
+      recoveredParty = trialWin.party;
+      nextRelics = trialWin.relics;
+      nextFloorHostility = trialWin.floorHostility;
+    }
     events.push({ type: 'phase_changed', from: 'battle', to: 'explore' });
     const wonState: RunState = {
       ...stripExplorePendingAndFalseFlags(state),
       tick: nextTick,
       rngState: cursor.getState(),
       phase: 'explore',
+      floorHostility: nextFloorHostility,
       dungeon: resolvedDungeon,
       party: recoveredParty,
+      relics: nextRelics,
       codex: nextCodex,
       battle: null,
       stats: {
@@ -3825,9 +4263,18 @@ function enterBattle(
       },
       lastEvents: events,
     };
-    return attachBattleRewardForVictory(wonState, encounter.id, content);
+    return attachBattleRewardForVictory(
+      wonState,
+      encounter.id,
+      content,
+      eliteTrialContext?.trial.rewardKind,
+    );
   }
 
+  const eliteTrialPactBonusBp =
+    eliteTrialContext?.trial.rewardKind === 'high_bond_sigil'
+      ? ELITE_TRIAL_HIGH_BOND_PACT_BONUS_BP
+      : 0;
   const baseBattle = createInitialBattleState(
     encounter,
     enemies,
@@ -3835,13 +4282,12 @@ function enterBattle(
     state.floorHostility,
     content,
     state.relics,
+    eliteTrialPactBonusBp,
   );
   const livingEnemies = enemies.filter((e) => e.hp > 0);
-  const postEnterPactBonusBp = computeRelicCombatProfile(
-    state.relics,
-    nextParty,
-    content,
-  ).pactBonusBp;
+  const postEnterPactBonusBp =
+    computeRelicCombatProfile(state.relics, nextParty, content).pactBonusBp +
+    eliteTrialPactBonusBp;
   const serializedEnterOnceKeys = serializeTriggeredOnceKeys(enterTriggeredOnceKeys);
   const serializedEnterBrokenUids = serializeBrokenEnemyUids(enterBrokenEnemyUids);
   const serializedEnterAdvantageHits = serializeEnemyAdvantageHitsByUid(enterAdvantageHitsByUid);
@@ -3852,7 +4298,8 @@ function enterBattle(
     serializedEnterOnceKeys !== undefined ||
     serializedEnterBrokenUids !== undefined ||
     serializedEnterAdvantageHits !== undefined ||
-    bossState !== undefined
+    bossState !== undefined ||
+    eliteTrialContext !== undefined
       ? {
           ...baseBattle,
           enemyShieldBroken: enterShieldBroken,
@@ -3881,6 +4328,13 @@ function enterBattle(
             ? { enemyAdvantageHitsByUid: serializedEnterAdvantageHits }
             : {}),
           ...(bossState !== undefined ? { bossState } : {}),
+          ...(eliteTrialContext !== undefined
+            ? {
+                eliteTrialId: eliteTrialContext.trial.id,
+                eliteTrialKind: eliteTrialContext.trial.kind,
+                eliteTrialRewardKind: eliteTrialContext.trial.rewardKind,
+              }
+            : {}),
         }
       : baseBattle;
 
@@ -4019,6 +4473,7 @@ function handleDescend(
       state.trapMode === true,
       useFloorTheme,
       state.altarMode === true,
+      state.eliteTrialMode === true,
     ),
   );
   const dedupedNextDungeon = dedupeEncounters
@@ -4130,6 +4585,7 @@ export function createRun(seed: number, loadout: Loadout): RunState {
       loadout.trapMode === true,
       useFloorTheme,
       loadout.altarMode === true,
+      loadout.eliteTrialMode === true,
     ),
   );
   const dedupedDungeon = dedupeEncounters
@@ -4170,6 +4626,7 @@ export function createRun(seed: number, loadout: Loadout): RunState {
     ...(loadout.sanctuaryMode === true ? { sanctuaryMode: true } : {}),
     ...(loadout.vaultMode === true ? { vaultMode: true } : {}),
     ...(loadout.altarMode === true ? { altarMode: true } : {}),
+    ...(loadout.eliteTrialMode === true ? { eliteTrialMode: true } : {}),
     ...(loadout.trapMode === true ? { trapMode: true } : {}),
     ...(initialThemed !== null
       ? { floorThemeMode: true, floorTheme: initialThemed.floorTheme }
@@ -4203,6 +4660,9 @@ export function step(state: RunState, input: Input, content?: ContentPack): RunS
       }
       if (hasPendingAltar(state)) {
         return withIgnored(state, nextTick, input, 'altar_choice_pending');
+      }
+      if (hasPendingEliteTrial(state)) {
+        return withIgnored(state, nextTick, input, 'pending_elite_trial_choice');
       }
       if (hasPendingBattleReward(state)) {
         return withIgnored(state, nextTick, input, 'battle_reward_pending');
@@ -4395,6 +4855,47 @@ export function step(state: RunState, input: Input, content?: ContentPack): RunS
       }
 
       if (
+        moveResult.outcome === 'elite_trial' &&
+        state.eliteTrialMode === true &&
+        moveResult.eliteTrialId !== undefined
+      ) {
+        const matchedTrial = moveResult.floor.eliteTrials?.find(
+          (t) => t.id === moveResult.eliteTrialId && !t.resolved,
+        );
+        if (matchedTrial !== undefined) {
+          const movedEvent: SimEvent = {
+            type: 'moved',
+            dir: input.dir,
+            from: fromPos,
+            to: moveResult.floor.playerPos,
+            floor: state.floor,
+          };
+          const themeStep = advanceFloorThemeStep(state, moveResult.floor);
+          return {
+            ...omitPendingEliteTrialId(themeStep.state),
+            tick: nextTick,
+            dungeon: themeStep.dungeon,
+            pendingEliteTrialId: matchedTrial.id,
+            stats: {
+              ...themeStep.state.stats,
+              stepsTaken: state.stats.stepsTaken + 1,
+            },
+            lastEvents: [
+              movedEvent,
+              ...themeStep.events,
+              {
+                type: 'elite_trial_entered',
+                eliteTrialId: matchedTrial.id,
+                kind: matchedTrial.kind,
+                rewardKind: matchedTrial.rewardKind,
+                pos: themeStep.dungeon.playerPos,
+              },
+            ],
+          };
+        }
+      }
+
+      if (
         moveResult.outcome === 'trap' &&
         state.trapMode === true &&
         moveResult.trapId !== undefined
@@ -4474,6 +4975,9 @@ export function step(state: RunState, input: Input, content?: ContentPack): RunS
       if (hasPendingAltar(state)) {
         return withIgnored(state, nextTick, input, 'altar_choice_pending');
       }
+      if (hasPendingEliteTrial(state)) {
+        return withIgnored(state, nextTick, input, 'pending_elite_trial_choice');
+      }
       if (hasPendingBattleReward(state)) {
         return withIgnored(state, nextTick, input, 'battle_reward_pending');
       }
@@ -4508,6 +5012,9 @@ export function step(state: RunState, input: Input, content?: ContentPack): RunS
       }
       if (hasPendingAltar(state)) {
         return withIgnored(state, nextTick, input, 'altar_choice_pending');
+      }
+      if (hasPendingEliteTrial(state)) {
+        return withIgnored(state, nextTick, input, 'pending_elite_trial_choice');
       }
       if (hasPendingBattleReward(state)) {
         return withIgnored(state, nextTick, input, 'battle_reward_pending');
@@ -4604,6 +5111,31 @@ export function step(state: RunState, input: Input, content?: ContentPack): RunS
           ],
         };
       }
+      const unresolvedEliteTrialHere =
+        state.eliteTrialMode === true
+          ? state.dungeon.eliteTrials?.find(
+              (t) =>
+                !t.resolved &&
+                t.pos.x === state.dungeon.playerPos.x &&
+                t.pos.y === state.dungeon.playerPos.y,
+            )
+          : undefined;
+      if (unresolvedEliteTrialHere !== undefined) {
+        return {
+          ...omitPendingEliteTrialId(state),
+          tick: nextTick,
+          pendingEliteTrialId: unresolvedEliteTrialHere.id,
+          lastEvents: [
+            {
+              type: 'elite_trial_entered',
+              eliteTrialId: unresolvedEliteTrialHere.id,
+              kind: unresolvedEliteTrialHere.kind,
+              rewardKind: unresolvedEliteTrialHere.rewardKind,
+              pos: state.dungeon.playerPos,
+            },
+          ],
+        };
+      }
       return {
         ...state,
         tick: nextTick,
@@ -4636,6 +5168,9 @@ export function step(state: RunState, input: Input, content?: ContentPack): RunS
       if (hasPendingAltar(state)) {
         return withIgnored(state, nextTick, input, 'altar_choice_pending');
       }
+      if (hasPendingEliteTrial(state)) {
+        return withIgnored(state, nextTick, input, 'pending_elite_trial_choice');
+      }
       if (hasPendingBattleReward(state)) {
         return withIgnored(state, nextTick, input, 'battle_reward_pending');
       }
@@ -4660,6 +5195,9 @@ export function step(state: RunState, input: Input, content?: ContentPack): RunS
       }
       if (state.phase === 'explore' && hasPendingAltar(state)) {
         return withIgnored(state, nextTick, input, 'altar_choice_pending');
+      }
+      if (state.phase === 'explore' && hasPendingEliteTrial(state)) {
+        return withIgnored(state, nextTick, input, 'pending_elite_trial_choice');
       }
       if (state.phase === 'explore' && hasPendingBattleReward(state)) {
         return withIgnored(state, nextTick, input, 'battle_reward_pending');
@@ -4731,6 +5269,9 @@ export function step(state: RunState, input: Input, content?: ContentPack): RunS
           lastEvents: [{ type: 'fled', succeeded: false, hostilityDelta: 0 }],
         };
       }
+      if (state.battle.eliteTrialId !== undefined) {
+        return withIgnored(state, nextTick, input, 'cannot_flee_elite_trial');
+      }
       const fleeHostilityDelta = computeFleeHostilityDelta(
         FLEE_HOSTILITY_DELTA,
         state.relics,
@@ -4793,6 +5334,9 @@ export function step(state: RunState, input: Input, content?: ContentPack): RunS
       }
       if (state.phase === 'explore' && hasPendingAltar(state)) {
         return withIgnored(state, nextTick, input, 'altar_choice_pending');
+      }
+      if (state.phase === 'explore' && hasPendingEliteTrial(state)) {
+        return withIgnored(state, nextTick, input, 'pending_elite_trial_choice');
       }
       if (hasPendingBattleReward(state)) {
         if (state.phase !== 'explore') {
@@ -4910,6 +5454,10 @@ export function step(state: RunState, input: Input, content?: ContentPack): RunS
       return handleChooseAltar(state, input, nextTick, content);
     }
 
+    case 'choose_elite_trial': {
+      return handleChooseEliteTrial(state, input, nextTick, content);
+    }
+
     case 'restart': {
       if (
         input.seed !== undefined &&
@@ -5023,6 +5571,7 @@ export function step(state: RunState, input: Input, content?: ContentPack): RunS
           state.trapMode === true,
           useFloorTheme,
           state.altarMode === true,
+          state.eliteTrialMode === true,
         ),
       );
       const dedupedDungeon = dedupeEncounters
@@ -5056,6 +5605,7 @@ export function step(state: RunState, input: Input, content?: ContentPack): RunS
         ...(state.sanctuaryMode === true ? { sanctuaryMode: true } : {}),
         ...(state.vaultMode === true ? { vaultMode: true } : {}),
         ...(state.altarMode === true ? { altarMode: true } : {}),
+        ...(state.eliteTrialMode === true ? { eliteTrialMode: true } : {}),
         ...(state.trapMode === true ? { trapMode: true } : {}),
         ...(restartThemed !== null
           ? { floorThemeMode: true, floorTheme: restartThemed.floorTheme }
