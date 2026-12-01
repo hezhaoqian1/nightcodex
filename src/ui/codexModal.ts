@@ -748,6 +748,28 @@ export function mountCodexModal(
       maxScroll > 4 &&
       Number.isFinite(detailPane.scrollTop) &&
       detailPane.scrollTop < maxScroll - 4;
+    if (hasMoreBelow) {
+      let nextCueText = '↓ 下滑查看更多技能';
+      if (
+        typeof detailPane.getBoundingClientRect === 'function' &&
+        typeof detailPane.querySelectorAll === 'function'
+      ) {
+        const paneRect = detailPane.getBoundingClientRect();
+        const skillCards = detailPane.querySelectorAll('.nc-codex-skill-card');
+        if (paneRect.height > 0 && skillCards.length > 0) {
+          const lastCard = skillCards[skillCards.length - 1];
+          if (lastCard && typeof lastCard.getBoundingClientRect === 'function') {
+            const lastRect = lastCard.getBoundingClientRect();
+            if (lastRect.height > 0 && lastRect.bottom <= paneRect.bottom + 2) {
+              nextCueText = '↓ 下滑查看兽谱纪要';
+            }
+          }
+        }
+      }
+      if (detailScrollCue.textContent !== nextCueText) {
+        detailScrollCue.textContent = nextCueText;
+      }
+    }
     if (hasMoreBelow !== lastDetailHasMoreBelow) {
       setDetailHasMoreBelow(hasMoreBelow);
     }
@@ -764,10 +786,15 @@ export function mountCodexModal(
       if (detailScrollRafId !== null) {
         return;
       }
-      detailScrollRafId = window.requestAnimationFrame(() => {
+      let completedSync = false;
+      const id = window.requestAnimationFrame(() => {
+        completedSync = true;
         detailScrollRafId = null;
         syncDetailScrollCue();
       });
+      if (!completedSync) {
+        detailScrollRafId = id;
+      }
     } else {
       syncDetailScrollCue();
     }

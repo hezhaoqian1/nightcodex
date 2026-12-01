@@ -1324,6 +1324,9 @@ function formatNonShieldBossBondGuidance(
   condition: PactConditionDef,
   bondConditionLabel: string,
 ): string {
+  if (bondConditionLabel.includes('终阶')) {
+    return `先将镇守压入终阶（${bondConditionLabel}）`;
+  }
   if (condition.kind === 'min_weakness' || bondConditionLabel.includes('虚弱')) {
     return `先叠「虚弱」满足结契条件（${bondConditionLabel}）`;
   }
@@ -1369,22 +1372,26 @@ export function resolveBossBattleTacticalHint(
 
   const enemies = Array.isArray(state.battle.enemies) ? state.battle.enemies : [];
   const hasLivingEnemy = enemies.some(
-    (e) => e !== undefined && Number.isFinite(e.hp) && e.hp > 0,
+    (e) => e != null && Number.isFinite(e.hp) && e.hp > 0,
   );
   if (!hasLivingEnemy) {
     return null;
   }
 
   const members = Array.isArray(state.party?.members) ? state.party.members : [];
-  const activeMember = members[state.party.activeIndex];
-  if (members.length === 0 || activeMember === undefined) {
+  const activePartyIndex =
+    typeof state.party?.activeIndex === 'number' && Number.isInteger(state.party.activeIndex)
+      ? state.party.activeIndex
+      : -1;
+  const activeMember = activePartyIndex >= 0 ? members[activePartyIndex] : undefined;
+  if (members.length === 0 || activeMember == null) {
     return null;
   }
 
   const boss = enemies[0];
-  const bossAlive = boss !== undefined && Number.isFinite(boss.hp) && boss.hp > 0;
+  const bossAlive = boss != null && Number.isFinite(boss.hp) && boss.hp > 0;
   const bossShieldBroken = Array.isArray(state.battle.brokenEnemyUids)
-    ? boss !== undefined && state.battle.brokenEnemyUids.includes(boss.uid)
+    ? boss != null && state.battle.brokenEnemyUids.includes(boss.uid)
     : state.battle.enemyShieldBroken === true;
   const bossShield =
     bossAlive && Number.isFinite(boss.shield) && boss.shield > 0
@@ -1392,10 +1399,10 @@ export function resolveBossBattleTacticalHint(
       : 0;
 
   const bossSpecies =
-    boss !== undefined ? buildSpeciesLookup(content)?.get(boss.speciesId) : undefined;
+    boss != null ? buildSpeciesLookup(content)?.get(boss.speciesId) : undefined;
   const bossBondCondition =
     bossSpecies?.bondCondition ??
-    (boss !== undefined && state.battle.pactTargetUid === boss.uid
+    (boss != null && state.battle.pactTargetUid === boss.uid
       ? state.battle.pactFactors.bondCondition
       : null) ??
     { kind: 'shield_broken' as const };
@@ -1405,16 +1412,16 @@ export function resolveBossBattleTacticalHint(
   if (activeFainted) {
     const uncounteredLivingBenchIdx = members.findIndex(
       (m, idx) =>
-        idx !== state.party.activeIndex &&
-        m !== undefined &&
+        idx !== activePartyIndex &&
+        m != null &&
         Number.isFinite(m.hp) &&
         m.hp > 0 &&
         findCounteringLivingEnemyElement(state.battle, m.element) === null,
     );
     const firstLivingBenchIdx = members.findIndex(
       (m, idx) =>
-        idx !== state.party.activeIndex &&
-        m !== undefined &&
+        idx !== activePartyIndex &&
+        m != null &&
         Number.isFinite(m.hp) &&
         m.hp > 0,
     );
@@ -1447,17 +1454,17 @@ export function resolveBossBattleTacticalHint(
   }
 
   const bossView =
-    boss !== undefined
+    boss != null
       ? (snapshot.battle?.foes?.find((f) => f.instanceId === boss.uid) ?? snapshot.battle?.foes?.[0])
       : undefined;
   const bossName =
-    boss !== undefined ? resolveUnitDisplayName(boss, bossView, content, '镇庭首领') : '镇庭首领';
+    boss != null ? resolveUnitDisplayName(boss, bossView, content, '镇庭首领') : '镇庭首领';
   const bindingView = snapshot.battle?.binding ?? null;
 
   // Priority 0.5: Boss actively charging ultimate — interrupt takes highest tactical priority
   const bossCharge = state.battle.bossState?.charge ?? null;
   if (bossAlive && bossCharge !== null) {
-    const activeView = findPartyUnitView(snapshot, activeMember, state.party.activeIndex);
+    const activeView = findPartyUnitView(snapshot, activeMember, activePartyIndex);
     const skillById = buildSkillLookup(content);
     const targetingOtherFoe =
       bindingView !== null && bindingView.targetInstanceId !== boss.uid;
@@ -1475,7 +1482,7 @@ export function resolveBossBattleTacticalHint(
       bindingView !== null && bindingView.targetInstanceId !== boss.uid
         ? enemies.findIndex(
             (enemy) =>
-              enemy !== undefined &&
+              enemy != null &&
               enemy.uid === bindingView.targetInstanceId &&
               Number.isFinite(enemy.hp) &&
               enemy.hp > 0,
@@ -1486,18 +1493,28 @@ export function resolveBossBattleTacticalHint(
         ? targetedLivingAddIdx
         : enemies.findIndex(
             (enemy) =>
-              enemy !== undefined &&
+              enemy != null &&
               enemy.uid !== boss.uid &&
               Number.isFinite(enemy.hp) &&
               enemy.hp > 0,
           );
+    const livingAddsCount = enemies.reduce(
+      (count, enemy) =>
+        enemy != null &&
+        enemy.uid !== boss.uid &&
+        Number.isFinite(enemy.hp) &&
+        enemy.hp > 0
+          ? count + 1
+          : count,
+      0,
+    );
     const livingAdd = livingAddIdx >= 0 ? enemies[livingAddIdx] : undefined;
     const livingAddView =
-      livingAdd !== undefined
+      livingAdd != null
         ? snapshot.battle?.foes?.find((f) => f.instanceId === livingAdd.uid)
         : undefined;
     const addName =
-      livingAdd !== undefined
+      livingAdd != null
         ? resolveUnitDisplayName(livingAdd, livingAddView, content, '护卫')
         : '护卫';
     const targetingAdd =
@@ -1516,7 +1533,7 @@ export function resolveBossBattleTacticalHint(
       return total;
     };
     const hasLivingBackFoe = (state.battle.enemies ?? []).some(
-      (enemy) => enemy.hp > 0 && enemy.row === 'back',
+      (enemy) => enemy != null && Number.isFinite(enemy.hp) && enemy.hp > 0 && enemy.row === 'back',
     );
     const skillCanPressBoss = (
       def: SkillDef,
@@ -1650,7 +1667,7 @@ export function resolveBossBattleTacticalHint(
         const shieldClause = bossShield > 0 ? `（余盾 ${bossShield}）` : '';
         const actionPhrase = wantsCounterElement
           ? `以克制技「${counterSlot.name}」优先打断触发反噬与虚弱`
-          : `施放克制技「${counterSlot.name}」优先压盾破防`;
+          : `施放克制技「${counterSlot.name}」优先压盾破壁`;
         if (targetingOtherFoe && !isAoe) {
           return {
             mode: 'battle_attack',
@@ -1768,7 +1785,7 @@ export function resolveBossBattleTacticalHint(
                 text: `「${bossName}」正蓄力${chargeModeTag}！按 [${controlSlot.keyHint}] 施放「${controlSlot.name}」施加压制打断触发反噬！`,
                 highlightAction: keyHintToHighlightAction(controlSlot.keyHint),
               };
-        if (!wantsClearAdds || !targetingAdd) {
+        if (!wantsClearAdds || !targetingAdd || livingAddsCount !== 1) {
           return controlHint;
         }
         deferredControlHint = controlHint;
@@ -1847,18 +1864,26 @@ export function resolveBossBattleTacticalHint(
         const autoHitsAdd =
           chosenDef?.target === 'enemy_all' ||
           (!hasManualTargetSelection && chosenRowTarget === 'back' && livingAdd.row === 'back');
+        const multiAddPrefix =
+          livingAddsCount >= 2 ? `需先清完剩余 ${livingAddsCount} 名护卫才可打断，` : '';
+        const clearActionClause =
+          livingAddsCount >= 2
+            ? chosenDef?.target === 'enemy_all'
+              ? `群攻压低剩余 ${livingAddsCount} 名护卫以触发清场打断！`
+              : `先集火护卫「${addName}」（清完剩余 ${livingAddsCount} 名护卫后打断蓄力）！`
+            : `清除护卫「${addName}」打断蓄力！`;
         if (!targetingAdd && !autoHitsAdd) {
           return {
             mode: 'battle_attack',
             stepTag: '蓄力打断',
-            text: `「${bossName}」正蓄力${chargeModeTag}！先按 [Tab] 切至护卫「${addName}」，再按 [${chosenSlot.keyHint}] 施放「${chosenSlot.name}」清除护卫「${addName}」打断蓄力！`,
+            text: `「${bossName}」正蓄力${chargeModeTag}！${multiAddPrefix}先按 [Tab] 切至护卫「${addName}」，再按 [${chosenSlot.keyHint}] 施放「${chosenSlot.name}」${clearActionClause}`,
             highlightAction: null,
           };
         }
         return {
           mode: 'battle_attack',
           stepTag: '蓄力打断',
-          text: `「${bossName}」正蓄力${chargeModeTag}！按 [${chosenSlot.keyHint}] 施放「${chosenSlot.name}」清除护卫「${addName}」打断蓄力！`,
+          text: `「${bossName}」正蓄力${chargeModeTag}！${multiAddPrefix}按 [${chosenSlot.keyHint}] 施放「${chosenSlot.name}」${clearActionClause}`,
           highlightAction: keyHintToHighlightAction(chosenSlot.keyHint),
         };
       }
@@ -1868,11 +1893,137 @@ export function resolveBossBattleTacticalHint(
       return deferredControlHint;
     }
 
+    if (bossCharge.remainingTurns >= 2) {
+      if (wantsShieldBreak && bossShield > 0) {
+        const benchStrip = findStripShieldBenchAllyWithRisk(state, snapshot, boss, true, content);
+        if (benchStrip !== null) {
+          return {
+            mode: 'battle_attack',
+            stepTag: '蓄力打断',
+            text: `「${bossName}」正蓄力大招（余盾 ${bossShield}）！可按 [${benchStrip.slotNumber}] 切出「${benchStrip.name}」下回合施放「${benchStrip.skillName}」优先破盾打断触发反噬与虚弱！`,
+            highlightAction: null,
+          };
+        }
+      }
+      if (wantsCounterElement) {
+        const benchCounterIdx = members.findIndex((member, idx) => {
+          if (idx === activePartyIndex || member == null || !Number.isFinite(member.hp) || member.hp <= 0) {
+            return false;
+          }
+          const unitView = snapshot.party[idx];
+          if (unitView?.switchForecast?.lethalRisk === true) return false;
+          return (
+            Array.isArray(member.skillIds) &&
+            member.skillIds.some((sid: string) => {
+              const def = skillById?.get(sid);
+              return (
+                def !== undefined &&
+                skillCanPressBoss(def, member, false, true) &&
+                isBenchSkillReadyNextTurn(def, member) &&
+                getWuXingAdvantageTarget(def.element) === boss.element
+              );
+            })
+          );
+        });
+        if (benchCounterIdx >= 0) {
+          const benchCounter = members[benchCounterIdx]!;
+          const benchName = resolveUnitDisplayName(
+            benchCounter,
+            snapshot.party[benchCounterIdx],
+            content,
+          );
+          return {
+            mode: 'battle_attack',
+            stepTag: '蓄力打断',
+            text: `「${bossName}」正蓄力大招！可按 [${benchCounterIdx + 1}] 切出「${benchName}」下回合以五行克制技打断触发反噬与虚弱！`,
+            highlightAction: null,
+          };
+        }
+      }
+      if (wantsChargeLock || wantsMinWeakness) {
+        const requiredWeak = Math.max(
+          1,
+          Math.min(5, Math.floor(bossCharge.interruptMinWeakness ?? 2)),
+        );
+        const curBossWeak = readStatusStacks(boss, 'weakness');
+        let benchControlMatch: {
+          readonly slotNumber: number;
+          readonly name: string;
+          readonly skillName: string;
+          readonly kindLabel: string;
+        } | null = null;
+        for (let idx = 0; idx < members.length && benchControlMatch === null; idx += 1) {
+          const member = members[idx];
+          if (idx === activePartyIndex || member == null || !Number.isFinite(member.hp) || member.hp <= 0) {
+            continue;
+          }
+          if (snapshot.party[idx]?.switchForecast?.lethalRisk === true) continue;
+          if (!Array.isArray(member.skillIds)) continue;
+          for (const sid of member.skillIds) {
+            const def = skillById?.get(sid);
+            if (def === undefined || def.trigger !== 'active' || !isBenchSkillReadyNextTurn(def, member)) {
+              continue;
+            }
+            const backLocked =
+              def.target !== 'enemy_all' &&
+              def.rowTarget === 'back' &&
+              boss.row === 'front' &&
+              hasLivingBackFoe;
+            let hasLock = false;
+            let weakGain = 0;
+            if (def.effects !== undefined && def.effects.length > 0) {
+              for (const ef of def.effects) {
+                if (ef.kind === 'apply_status' && ef.stacks > 0) {
+                  const targetsEnemyAll = ef.target === 'enemy_all';
+                  const targetsEnemySingle =
+                    ef.target !== 'self' && ef.target !== 'ally_all' && !targetsEnemyAll && !backLocked;
+                  if (!targetsEnemyAll && !targetsEnemySingle) continue;
+                  if (ef.statusId === 'charge_lock') hasLock = true;
+                  else if (ef.statusId === 'weakness') weakGain += ef.stacks;
+                }
+              }
+            } else if (!backLocked) {
+              weakGain =
+                def.effect === 'apply_weakness'
+                  ? Math.max(1, def.weaknessStacks ?? 1)
+                  : (def.weaknessStacks ?? 0);
+            }
+            if (wantsChargeLock && hasLock) {
+              benchControlMatch = {
+                slotNumber: idx + 1,
+                name: resolveUnitDisplayName(member, snapshot.party[idx], content),
+                skillName: def.name,
+                kindLabel: '施加封能',
+              };
+              break;
+            }
+            if (wantsMinWeakness && weakGain > 0 && curBossWeak + weakGain >= requiredWeak) {
+              benchControlMatch = {
+                slotNumber: idx + 1,
+                name: resolveUnitDisplayName(member, snapshot.party[idx], content),
+                skillName: def.name,
+                kindLabel: '叠满虚弱',
+              };
+              break;
+            }
+          }
+        }
+        if (benchControlMatch !== null) {
+          return {
+            mode: 'battle_attack',
+            stepTag: '蓄力打断',
+            text: `「${bossName}」正蓄力${chargeModeTag}！可按 [${benchControlMatch.slotNumber}] 切出「${benchControlMatch.name}」下回合施放「${benchControlMatch.skillName}」${benchControlMatch.kindLabel}打断触发反噬与虚弱！`,
+            highlightAction: null,
+          };
+        }
+      }
+    }
+
     if (bossCharge.targetRow === 'back' && !(wantsShieldBreak && bossShield > 0)) {
       const snipeBenchIdx = members.findIndex(
         (m, idx) =>
-          idx !== state.party.activeIndex &&
-          m !== undefined &&
+          idx !== activePartyIndex &&
+          m != null &&
           Number.isFinite(m.hp) &&
           m.hp > 0,
       );
@@ -1909,50 +2060,6 @@ export function resolveBossBattleTacticalHint(
       };
     }
 
-    if (bossCharge.remainingTurns >= 2) {
-      if (wantsShieldBreak && bossShield > 0) {
-        const benchStrip = findStripShieldBenchAllyWithRisk(state, snapshot, boss, true, content);
-        if (benchStrip !== null) {
-          return {
-            mode: 'battle_attack',
-            stepTag: '蓄力打断',
-            text: `「${bossName}」正蓄力大招（余盾 ${bossShield}）！可按 [${benchStrip.slotNumber}] 切出「${benchStrip.name}」下回合施放「${benchStrip.skillName}」优先破盾打断触发反噬与虚弱！`,
-            highlightAction: null,
-          };
-        }
-      }
-      if (wantsCounterElement) {
-        const benchCounterIdx = state.party.members.findIndex((member, idx) => {
-          if (idx === state.party.activeIndex || member.hp <= 0) return false;
-          const unitView = snapshot.party[idx];
-          if (unitView?.switchForecast?.lethalRisk === true) return false;
-          return member.skillIds.some((sid) => {
-            const def = skillById?.get(sid);
-            return (
-              def !== undefined &&
-              skillCanPressBoss(def, member, false, true) &&
-              isBenchSkillReadyNextTurn(def, member) &&
-              getWuXingAdvantageTarget(def.element) === boss.element
-            );
-          });
-        });
-        if (benchCounterIdx >= 0) {
-          const benchCounter = state.party.members[benchCounterIdx]!;
-          const benchName = resolveUnitDisplayName(
-            benchCounter,
-            snapshot.party[benchCounterIdx],
-            content,
-          );
-          return {
-            mode: 'battle_attack',
-            stepTag: '蓄力打断',
-            text: `「${bossName}」正蓄力大招！可按 [${benchCounterIdx + 1}] 切出「${benchName}」下回合以五行克制技打断触发反噬与虚弱！`,
-            highlightAction: null,
-          };
-        }
-      }
-    }
-
     return {
       mode: 'battle_attack',
       stepTag: '蓄力打断',
@@ -1968,8 +2075,18 @@ export function resolveBossBattleTacticalHint(
     };
   }
 
+  const bossPhaseLockedForPact =
+    state.battle.bossState !== undefined &&
+    boss != null &&
+    state.battle.bossState.bossUid === boss.uid &&
+    state.battle.bossState.phase < state.battle.bossState.maxPhases;
+  const bossPhaseLockLabel =
+    bossPhaseLockedForPact && state.battle.bossState !== undefined
+      ? `需先将镇守压入终阶（当前 ${state.battle.bossState.phase}/${state.battle.bossState.maxPhases} 阶）`
+      : null;
+
   const targetingBoss =
-    bindingView !== null && boss !== undefined && bindingView.targetInstanceId === boss.uid;
+    bindingView !== null && boss != null && bindingView.targetInstanceId === boss.uid;
   const rawBindingBondLabel =
     bindingView !== null &&
     targetingBoss &&
@@ -1981,7 +2098,7 @@ export function resolveBossBattleTacticalHint(
     rawBindingBondLabel.length > 0 &&
     rawBindingBondLabel !== '需先击破其护盾';
   const stateBossBondCondition =
-    boss !== undefined && state.battle.pactTargetUid === boss.uid
+    boss != null && state.battle.pactTargetUid === boss.uid
       ? state.battle.pactFactors.bondCondition
       : null;
   const offTargetRealNonShieldLabel =
@@ -2002,11 +2119,14 @@ export function resolveBossBattleTacticalHint(
       ? formatNonShieldBossBondGuidance(bossBondCondition, unmetNonShieldBondLabel)
       : null;
   const metRealNonShieldBond =
-    bindingView !== null && hasRealNonShieldBondLabel && bindingView.conditionMet === true;
+    !bossPhaseLockedForPact &&
+    bindingView !== null &&
+    hasRealNonShieldBondLabel &&
+    bindingView.conditionMet === true;
 
   // Priority 1: Boss shield still intact & boss shield not yet broken
   if (bossAlive && !bossShieldBroken && bossShield > 0) {
-    const activeView = findPartyUnitView(snapshot, activeMember, state.party.activeIndex);
+    const activeView = findPartyUnitView(snapshot, activeMember, activePartyIndex);
     const skillById = buildSkillLookup(content);
     const activeStripSkills = resolveActiveStripShieldSkillsForUnit(
       activeMember,
@@ -2030,7 +2150,9 @@ export function resolveBossBattleTacticalHint(
           mode: 'battle_attack',
           stepTag: '镇守破盾',
           text: bossPactRequiresShieldBreak
-            ? `镇守「${bossName}」尚余 ${bossShield} 盾：先按 [Tab] 切回镇守，再按 [${activeCastable.keyHint}] 施放「${activeCastable.skillName}」剥盾破防，击碎护盾后解锁 [P] 结契！`
+            ? bossPhaseLockLabel !== null
+              ? `镇守「${bossName}」尚余 ${bossShield} 盾：先按 [Tab] 切回镇守，再按 [${activeCastable.keyHint}] 施放「${activeCastable.skillName}」破盾增伤；${bossPhaseLockLabel}后方可结契！`
+              : `镇守「${bossName}」尚余 ${bossShield} 盾：先按 [Tab] 切回镇守，再按 [${activeCastable.keyHint}] 施放「${activeCastable.skillName}」剥盾破防，击碎护盾后解锁 [P] 结契！`
             : unmetNonShieldGuidance !== null
               ? `镇守「${bossName}」尚余 ${bossShield} 盾：先按 [Tab] 切回镇守，再按 [${activeCastable.keyHint}] 施放「${activeCastable.skillName}」剥盾破防增伤；若欲结契，请${unmetNonShieldGuidance}！`
               : `镇守「${bossName}」尚余 ${bossShield} 盾：先按 [Tab] 切回镇守，再按 [${activeCastable.keyHint}] 施放「${activeCastable.skillName}」剥盾破防，击碎护盾后再推进结契或集火击溃！`,
@@ -2041,7 +2163,9 @@ export function resolveBossBattleTacticalHint(
         mode: 'battle_attack',
         stepTag: '镇守破盾',
         text: bossPactRequiresShieldBreak
-          ? `镇守「${bossName}」尚余 ${bossShield} 盾：先按 [${activeCastable.keyHint}] 施放「${activeCastable.skillName}」剥盾破防，击碎护盾后解锁 [P] 结契！`
+          ? bossPhaseLockLabel !== null
+            ? `镇守「${bossName}」尚余 ${bossShield} 盾：先按 [${activeCastable.keyHint}] 施放「${activeCastable.skillName}」破盾增伤；${bossPhaseLockLabel}后方可结契！`
+            : `镇守「${bossName}」尚余 ${bossShield} 盾：先按 [${activeCastable.keyHint}] 施放「${activeCastable.skillName}」剥盾破防，击碎护盾后解锁 [P] 结契！`
           : unmetNonShieldGuidance !== null
             ? `镇守「${bossName}」尚余 ${bossShield} 盾：先按 [${activeCastable.keyHint}] 施放「${activeCastable.skillName}」剥盾破防增伤；若欲结契，请${unmetNonShieldGuidance}！`
             : metRealNonShieldBond
@@ -2057,7 +2181,9 @@ export function resolveBossBattleTacticalHint(
         mode: 'battle_attack',
         stepTag: '镇守破盾',
         text: bossPactRequiresShieldBreak
-          ? `镇守「${bossName}」尚余 ${bossShield} 盾：可按 [${benchStrip.slotNumber}] 切出「${benchStrip.name}」施放「${benchStrip.skillName}」破盾，击碎护盾后解锁 [P] 结契！`
+          ? bossPhaseLockLabel !== null
+            ? `镇守「${bossName}」尚余 ${bossShield} 盾：可按 [${benchStrip.slotNumber}] 切出「${benchStrip.name}」施放「${benchStrip.skillName}」破盾增伤；${bossPhaseLockLabel}后方可结契！`
+            : `镇守「${bossName}」尚余 ${bossShield} 盾：可按 [${benchStrip.slotNumber}] 切出「${benchStrip.name}」施放「${benchStrip.skillName}」破盾，击碎护盾后解锁 [P] 结契！`
           : unmetNonShieldGuidance !== null
             ? `镇守「${bossName}」尚余 ${bossShield} 盾：可按 [${benchStrip.slotNumber}] 切出「${benchStrip.name}」施放「${benchStrip.skillName}」破盾增伤；若欲结契，请${unmetNonShieldGuidance}！`
             : metRealNonShieldBond
@@ -2071,7 +2197,9 @@ export function resolveBossBattleTacticalHint(
       mode: 'battle_attack',
       stepTag: '镇守破盾',
       text: bossPactRequiresShieldBreak
-        ? `镇守「${bossName}」尚余 ${bossShield} 盾：集中攻击或用五行克制击碎护盾，破盾后方可按 [P] 结契！`
+        ? bossPhaseLockLabel !== null
+          ? `镇守「${bossName}」尚余 ${bossShield} 盾：集中攻击或用五行克制破盾增伤；${bossPhaseLockLabel}后方可结契！`
+          : `镇守「${bossName}」尚余 ${bossShield} 盾：集中攻击或用五行克制击碎护盾，破盾后方可按 [P] 结契！`
         : unmetNonShieldGuidance !== null
           ? `镇守「${bossName}」尚余 ${bossShield} 盾：集中攻击或用五行克制破盾增伤；若欲结契，请${unmetNonShieldGuidance}！`
           : metRealNonShieldBond

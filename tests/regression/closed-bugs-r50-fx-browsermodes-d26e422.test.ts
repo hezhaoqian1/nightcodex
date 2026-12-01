@@ -1873,8 +1873,8 @@ afterEach(() => {
 // Guard #1: 4dd5ab7 + d26e422 + cc02159 Browser Default 7-Mode Boot & ?legacy=1 Fallback
 // =============================================================================
 
-describe('Guard #1 (4dd5ab7 + d26e422 + cc02159 + 9-mode default): Browser default 9-mode boot & ?legacy=1 fallback', () => {
-  it('enables all 9 mature modes by default (incl. battleRewardMode, relicSynergyMode, eliteTrialMode), disables all 9 on ?legacy=1, enforces per-flag overrides & null/prevState patch rules', () => {
+describe('Guard #1 (4dd5ab7 + d26e422 + cc02159 + 11-mode default): Browser default 11-mode boot & ?legacy=1 fallback', () => {
+  it('enables all 11 mature modes by default (incl. battleRewardMode, relicSynergyMode, eliteTrialMode, altarMode, secretRoomMode), disables all 11 on ?legacy=1, enforces per-flag overrides & null/prevState patch rules', () => {
     expect(DEFAULT_BROWSER_RUN_MODE_FLAGS).toEqual({
       legacy: false,
       shrineChoiceMode: true,
@@ -1886,6 +1886,8 @@ describe('Guard #1 (4dd5ab7 + d26e422 + cc02159 + 9-mode default): Browser defau
       battleRewardMode: true,
       relicSynergyMode: true,
       eliteTrialMode: true,
+      altarMode: true,
+      secretRoomMode: true,
       explicitOverrides: {},
     });
 
@@ -1900,6 +1902,8 @@ describe('Guard #1 (4dd5ab7 + d26e422 + cc02159 + 9-mode default): Browser defau
     expect(defaultFlags.battleRewardMode).toBe(true);
     expect(defaultFlags.relicSynergyMode).toBe(true);
     expect(defaultFlags.eliteTrialMode).toBe(true);
+    expect(defaultFlags.altarMode).toBe(true);
+    expect(defaultFlags.secretRoomMode).toBe(true);
     expect(buildBrowserRunModeLoadoutPatch(defaultFlags)).toEqual({
       shrineChoiceMode: true,
       sanctuaryMode: true,
@@ -1910,9 +1914,11 @@ describe('Guard #1 (4dd5ab7 + d26e422 + cc02159 + 9-mode default): Browser defau
       battleRewardMode: true,
       relicSynergyMode: true,
       eliteTrialMode: true,
+      altarMode: true,
+      secretRoomMode: true,
     });
 
-    // ?legacy=1 disables all 9 modes cleanly and emits zero `: false` keys
+    // ?legacy=1 disables all 11 modes cleanly and emits zero `: false` keys
     const legacyFlags = resolveBrowserRunModeFlags('?legacy=1');
     expect(legacyFlags.legacy).toBe(true);
     expect(legacyFlags.shrineChoiceMode).toBe(false);
@@ -1924,6 +1930,8 @@ describe('Guard #1 (4dd5ab7 + d26e422 + cc02159 + 9-mode default): Browser defau
     expect(legacyFlags.battleRewardMode).toBe(false);
     expect(legacyFlags.relicSynergyMode).toBe(false);
     expect(legacyFlags.eliteTrialMode).toBe(false);
+    expect(legacyFlags.altarMode).toBe(false);
+    expect(legacyFlags.secretRoomMode).toBe(false);
     expect(buildBrowserRunModeLoadoutPatch(legacyFlags)).toEqual({});
 
     // Per-flag overrides take precedence over default ON and over ?legacy=1
@@ -1939,6 +1947,8 @@ describe('Guard #1 (4dd5ab7 + d26e422 + cc02159 + 9-mode default): Browser defau
       dedupeFloorEncounters: true,
       relicSynergyMode: true,
       eliteTrialMode: true,
+      altarMode: true,
+      secretRoomMode: true,
     });
 
     const selectiveOff = resolveBrowserRunModeFlags('?trap=0&vault=false&floorTheme=0&dedupe=0');
@@ -1948,6 +1958,8 @@ describe('Guard #1 (4dd5ab7 + d26e422 + cc02159 + 9-mode default): Browser defau
       battleRewardMode: true,
       relicSynergyMode: true,
       eliteTrialMode: true,
+      altarMode: true,
+      secretRoomMode: true,
     });
 
     const legacyBattleRewardOnly = resolveBrowserRunModeFlags('?legacy=1&battleReward=1');
@@ -1972,9 +1984,11 @@ describe('Guard #1 (4dd5ab7 + d26e422 + cc02159 + 9-mode default): Browser defau
     expect(hardened.battleRewardMode).toBe(true);
     expect(hardened.relicSynergyMode).toBe(true);
     expect(hardened.eliteTrialMode).toBe(true);
+    expect(hardened.altarMode).toBe(true);
+    expect(hardened.secretRoomMode).toBe(true);
     expect(Object.keys(hardened.explicitOverrides)).toEqual([]);
 
-    // Null/undefined flags safely default to all 9 modes ON
+    // Null/undefined flags safely default to all 11 modes ON
     expect(buildBrowserRunModeLoadoutPatch(null)).toEqual({
       shrineChoiceMode: true,
       sanctuaryMode: true,
@@ -1985,6 +1999,8 @@ describe('Guard #1 (4dd5ab7 + d26e422 + cc02159 + 9-mode default): Browser defau
       battleRewardMode: true,
       relicSynergyMode: true,
       eliteTrialMode: true,
+      altarMode: true,
+      secretRoomMode: true,
     });
 
     // prevState active modes are preserved under ?legacy=1 unless explicitly disabled via =0/=false
@@ -2012,6 +2028,8 @@ describe('Guard #1 (4dd5ab7 + d26e422 + cc02159 + 9-mode default): Browser defau
       battleRewardMode: true,
       relicSynergyMode: true,
       eliteTrialMode: true,
+      altarMode: true,
+      secretRoomMode: true,
     });
 
     const explicitlyDisabledBattleRewardFromPrev = buildBrowserRunModeLoadoutPatch(battleRewardOff, {
@@ -2026,16 +2044,20 @@ describe('Guard #1 (4dd5ab7 + d26e422 + cc02159 + 9-mode default): Browser defau
       dedupeFloorEncounters: true,
       relicSynergyMode: true,
       eliteTrialMode: true,
+      altarMode: true,
+      secretRoomMode: true,
     });
 
     expect(BROWSER_PREVIEW_RUN_MODE_FLAGS.legacy).toBe(true);
     expect(BROWSER_PREVIEW_RUN_MODE_FLAGS.battleRewardMode).toBe(false);
     expect(BROWSER_PREVIEW_RUN_MODE_FLAGS.relicSynergyMode).toBe(false);
     expect(BROWSER_PREVIEW_RUN_MODE_FLAGS.eliteTrialMode).toBe(false);
+    expect(BROWSER_PREVIEW_RUN_MODE_FLAGS.altarMode).toBe(false);
+    expect(BROWSER_PREVIEW_RUN_MODE_FLAGS.secretRoomMode).toBe(false);
     expect(buildBrowserRunModeLoadoutPatch(BROWSER_PREVIEW_RUN_MODE_FLAGS)).toEqual({});
   });
 
-  it('keeps pure createRun() opt-in modes disabled while browser-default patch activates all 7 and roundtrips saveRunState -> loadRunSave', () => {
+  it('keeps pure createRun() opt-in modes disabled while browser-default patch activates all 11 and roundtrips saveRunState -> loadRunSave', () => {
     const pureRun = createRun(42, {
       starterParty: DEFAULT_STARTERS,
       maxFloors: 5,
@@ -2048,6 +2070,10 @@ describe('Guard #1 (4dd5ab7 + d26e422 + cc02159 + 9-mode default): Browser defau
     expect(pureRun.floorThemeMode).toBeUndefined();
     expect(pureRun.dedupeFloorEncounters).toBeUndefined();
     expect('battleRewardMode' in pureRun).toBe(false);
+    expect('relicSynergyMode' in pureRun).toBe(false);
+    expect('eliteTrialMode' in pureRun).toBe(false);
+    expect('altarMode' in pureRun).toBe(false);
+    expect('secretRoomMode' in pureRun).toBe(false);
 
     const browserPatch = buildBrowserRunModeLoadoutPatch(resolveBrowserRunModeFlags(''));
     const browserRun = createRun(42, {
@@ -2063,6 +2089,10 @@ describe('Guard #1 (4dd5ab7 + d26e422 + cc02159 + 9-mode default): Browser defau
     expect(browserRun.floorThemeMode).toBe(true);
     expect(browserRun.dedupeFloorEncounters).toBe(true);
     expect(browserRun.battleRewardMode).toBe(true);
+    expect(browserRun.relicSynergyMode).toBe(true);
+    expect(browserRun.eliteTrialMode).toBe(true);
+    expect(browserRun.altarMode).toBe(true);
+    expect(browserRun.secretRoomMode).toBe(true);
     expect(Array.isArray(browserRun.dungeon.vaults)).toBe(true);
     expect(Array.isArray(browserRun.dungeon.traps)).toBe(true);
     expect(browserRun.floorTheme).toBeDefined();
@@ -2078,6 +2108,10 @@ describe('Guard #1 (4dd5ab7 + d26e422 + cc02159 + 9-mode default): Browser defau
     expect(loaded.data.state.floorThemeMode).toBe(true);
     expect(loaded.data.state.dedupeFloorEncounters).toBe(true);
     expect(loaded.data.state.battleRewardMode).toBe(true);
+    expect(loaded.data.state.relicSynergyMode).toBe(true);
+    expect(loaded.data.state.eliteTrialMode).toBe(true);
+    expect(loaded.data.state.altarMode).toBe(true);
+    expect(loaded.data.state.secretRoomMode).toBe(true);
   });
 });
 

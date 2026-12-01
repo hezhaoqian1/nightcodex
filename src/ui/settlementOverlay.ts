@@ -80,6 +80,14 @@ function removeClass(el: HTMLElement, token: string): void {
   el.className = tokens.join(' ');
 }
 
+function setClass(el: HTMLElement, token: string, enabled: boolean): void {
+  if (enabled) {
+    addClass(el, token);
+  } else {
+    removeClass(el, token);
+  }
+}
+
 function safeSetAttr(el: HTMLElement, name: string, value: string): void {
   if (typeof el.setAttribute === 'function') {
     el.setAttribute(name, value);
@@ -276,7 +284,7 @@ export function mountSettlementOverlay(
   const baseCampBtn = createEl(
     'button',
     hasBaseCamp
-      ? 'nc-btn nc-btn--active nc-settlement-cta nc-settlement-basecamp-btn'
+      ? 'nc-btn nc-btn--active nc-btn--amber nc-settlement-cta nc-settlement-cta--primary nc-settlement-basecamp-btn'
       : 'nc-btn nc-settlement-basecamp-btn',
     '[B] 返回据点 · 整备选阵',
   );
@@ -286,13 +294,17 @@ export function mountSettlementOverlay(
   const restartBtn = createEl(
     'button',
     hasBaseCamp
-      ? 'nc-btn nc-settlement-restart-btn'
-      : 'nc-btn nc-btn--active nc-settlement-cta',
+      ? 'nc-btn nc-settlement-restart-btn nc-settlement-cta--secondary'
+      : 'nc-btn nc-btn--active nc-btn--amber nc-settlement-cta nc-settlement-cta--primary',
     hasBaseCamp ? '[R] 原阵快速再潜' : '[R] 携兽谱再潜一夜',
   );
   restartBtn.type = 'button';
 
-  const codexBtn = createEl('button', 'nc-btn nc-btn--amber', '[C] 翻阅兽谱 · 查尚缺与出没层');
+  const codexBtn = createEl(
+    'button',
+    'nc-btn nc-settlement-codex-btn nc-settlement-cta--secondary',
+    '[C] 翻阅兽谱 · 查尚缺与出没层',
+  );
   codexBtn.type = 'button';
 
   if (hasBaseCamp) {
@@ -842,16 +854,29 @@ export function mountSettlementOverlay(
       nextHook.hidden = true;
     }
 
+    const baseCampIsPrimary = hasBaseCamp && !baseCampDisabled;
+    const restartIsPrimary = !hasBaseCamp && !restartDisabled;
+    const codexIsPromoted = isPreview || (!baseCampIsPrimary && !restartIsPrimary);
+
     baseCampBtn.hidden = !hasBaseCamp;
     baseCampBtn.disabled = baseCampDisabled;
     baseCampBtn.textContent = '[B] 返回据点 · 整备选阵';
+    setClass(baseCampBtn, 'nc-btn--amber', baseCampIsPrimary);
+    setClass(baseCampBtn, 'nc-settlement-cta--primary', baseCampIsPrimary);
+
     restartBtn.disabled = restartDisabled;
     restartBtn.textContent = isPreview
       ? '预览模式结算展示'
       : hasBaseCamp
         ? '[R] 原阵快速再潜'
         : '[R] 携兽谱再潜一夜';
+    setClass(restartBtn, 'nc-btn--amber', restartIsPrimary);
+    setClass(restartBtn, 'nc-settlement-cta--primary', restartIsPrimary);
+    setClass(restartBtn, 'nc-settlement-cta--secondary', hasBaseCamp);
+
     codexBtn.hidden = codexHidden;
+    setClass(codexBtn, 'nc-btn--amber', codexIsPromoted);
+    setClass(codexBtn, 'nc-settlement-cta--secondary', !codexIsPromoted);
 
     if (!wasOpen && openState) {
       if (!baseCampBtn.hidden && !baseCampBtn.disabled) {
