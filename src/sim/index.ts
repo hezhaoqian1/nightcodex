@@ -1587,10 +1587,17 @@ function collectSecretRoomRelicCandidates(
   if (content === undefined || content.relics.length === 0) {
     return [];
   }
-  const heldIds = new Set(relics.map((r) => r.id.trim()));
+  const heldIds = new Set<string>();
+  if (Array.isArray(relics)) {
+    for (const relic of relics) {
+      if (relic != null && typeof relic.id === 'string') {
+        heldIds.add(relic.id.trim());
+      }
+    }
+  }
   const rawEntries: { readonly id: string; readonly rarity: Rarity }[] = [];
   for (const relic of content.relics) {
-    if (typeof relic.id !== 'string') {
+    if (relic == null || typeof relic.id !== 'string') {
       continue;
     }
     const trimmed = relic.id.trim();
@@ -1652,9 +1659,25 @@ function healPartyForSecretRoom(
   readonly party: PartyState;
   readonly totalHealed: number;
 } {
+  if (!Array.isArray(party.members)) {
+    return { party, totalHealed: 0 };
+  }
   let totalHealed = 0;
   let partyChanged = false;
   const updatedMembers = party.members.map((member) => {
+    if (member == null || typeof member !== 'object') {
+      return member;
+    }
+    if (
+      typeof member.hp !== 'number' ||
+      !Number.isFinite(member.hp) ||
+      typeof member.maxHp !== 'number' ||
+      !Number.isFinite(member.maxHp) ||
+      member.maxHp <= 0
+    ) {
+      return member;
+    }
+    const memberUid = typeof member.uid === 'string' ? member.uid : '';
     if (member.hp <= 0) {
       if (reviveHealBp <= 0) {
         return member;
@@ -1670,8 +1693,8 @@ function healPartyForSecretRoom(
       totalHealed += revivedHp;
       events.push({
         type: 'heal_resolved',
-        actorUid: member.uid,
-        targetUid: member.uid,
+        actorUid: memberUid,
+        targetUid: memberUid,
         amount: revivedHp,
         resultingHp: revivedHp,
       });
@@ -1688,18 +1711,25 @@ function healPartyForSecretRoom(
         totalHealed += healAmount;
         events.push({
           type: 'heal_resolved',
-          actorUid: member.uid,
-          targetUid: member.uid,
+          actorUid: memberUid,
+          targetUid: memberUid,
           amount: healAmount,
           resultingHp,
         });
       }
     }
+    const hasFiniteCharge =
+      typeof member.charge === 'number' &&
+      Number.isFinite(member.charge) &&
+      typeof member.maxCharge === 'number' &&
+      Number.isFinite(member.maxCharge);
     const resultingCharge =
-      chargeGain > 0
+      chargeGain > 0 && hasFiniteCharge
         ? Math.min(member.maxCharge, member.charge + chargeGain)
         : member.charge;
-    if (resultingHp !== member.hp || resultingCharge !== member.charge) {
+    const hpChanged = resultingHp !== member.hp;
+    const chargeChanged = chargeGain > 0 && hasFiniteCharge && resultingCharge !== member.charge;
+    if (hpChanged || chargeChanged) {
       partyChanged = true;
       return { ...member, hp: resultingHp, charge: resultingCharge };
     }
