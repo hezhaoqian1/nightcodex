@@ -473,7 +473,7 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     expect(relicById.get('relic_cinnabar_casket')).toMatchObject({
       category: 'pact',
       effects: [{ hook: 'on_pact_calc', op: { op: 'modify_pact_bp', value: 2100 } }],
-      downside: { hook: 'on_floor_enter', op: { op: 'drain_hp_bp', value: 1800, target: 'self' } },
+      downside: { hook: 'on_floor_enter', op: { op: 'drain_hp_bp', value: 1500, target: 'self' } },
     });
     expect(relicById.get('relic_night_lantern')).toMatchObject({
       category: 'dungeon',
@@ -500,7 +500,7 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     expect(relicById.get('relic_shatter_net')).toMatchObject({
       category: 'pact',
       effects: [{ hook: 'on_break', op: { op: 'apply_weakness', stacks: 2, target: 'enemy' } }],
-      downside: { hook: 'on_damaged', op: { op: 'reduce_damage_taken_bp', value: -1200 } },
+      downside: { hook: 'on_damaged', op: { op: 'reduce_damage_taken_bp', value: -1300 } },
     });
     expect(relicById.get('relic_echo_bell')).toMatchObject({
       category: 'combat',
@@ -528,7 +528,7 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     });
     expect(affixById.get('affix_spirit_calm')).toMatchObject({
       statMod: {
-        hpFlat: 12,
+        hpFlat: 10,
         atkFlat: -2,
         defFlat: 2,
         maxHpBp: 800,
@@ -986,10 +986,10 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     expect(m1?.spd).toBe((steleDef?.baseStats.spd ?? 0) - 3);
     expect(m1?.skillIds).toEqual(steleDef?.skillIds);
 
-    // affix_sharp_fang applies lossless v1.3 atkFlat: +3, defFlat: -2
+    // affix_sharp_fang applies lossless v1.3 atkFlat: +3, defFlat: -1
     expect(m2?.speciesId).toBe('echo_eave');
     expect(m2?.atk).toBe((eaveDef?.baseStats.atk ?? 0) + 3);
-    expect(m2?.def).toBe((eaveDef?.baseStats.def ?? 0) - 2);
+    expect(m2?.def).toBe((eaveDef?.baseStats.def ?? 0) - 1);
     expect(m2?.skillIds).toEqual(eaveDef?.skillIds);
 
     // Floor 1 spawned encounters all come from CONTENT_PACK Floor 1 pool
@@ -2995,8 +2995,13 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     expect(parityDoc, 'docs/PARITY.md must not retain stale 7cc59bfc0ce4f1ae Part 1 hash').not.toContain('7cc59bfc0ce4f1ae');
     expect(parityDoc, 'docs/PARITY.md must not retain stale 785/785 Part 1 frame counts').not.toContain('785/785');
     expect(parityDoc, 'docs/PARITY.md must not retain stale 6949ae01839b5cfd Part 1 hash').not.toContain('6949ae01839b5cfd');
-    expect(parityDoc, 'docs/PARITY.md must cite current 817/817 Part 1 frame count').toContain('817/817');
-    expect(parityDoc, 'docs/PARITY.md must cite current defeec164aa77831 Part 1 hash').toContain('defeec164aa77831');
+    expect(parityDoc, 'docs/PARITY.md must not retain stale 817/817 Part 1 frame counts').not.toContain('817/817');
+    expect(parityDoc, 'docs/PARITY.md must not retain stale defeec164aa77831 Part 1 hash').not.toContain('defeec164aa77831');
+    expect(parityDoc, 'docs/PARITY.md must not retain stale 666/666 Part 1 frame counts').not.toContain('666/666');
+    expect(parityDoc, 'docs/PARITY.md must not retain stale ebeb78578be3e2e1 Part 1 hash').not.toContain('ebeb78578be3e2e1');
+    expect(parityDoc, 'docs/PARITY.md must not retain stale 35d6a546e72c7ac2 Part 1 hash').not.toContain('35d6a546e72c7ac2');
+    expect(parityDoc, 'docs/PARITY.md must cite current 662/662 Part 1 frame count').toContain('662/662');
+    expect(parityDoc, 'docs/PARITY.md must cite current 765b8323b55ceb4f Part 1 hash').toContain('765b8323b55ceb4f');
 
     const unlocksDoc = readFileSync(resolve(process.cwd(), 'docs/UNLOCKS.md'), 'utf8');
     expect(
@@ -3206,6 +3211,22 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
 
     const encountersSrc = readFileSync(resolve(process.cwd(), 'src/data/encounters.ts'), 'utf8');
     expect(encountersSrc, 'src/data/encounters.ts must not keep misleading 零改动 slice(0, 96) comment').not.toContain('零改动 slice(0, 96)');
+
+    // R23 P1-4: docs/PARITY.md top table (L17-19) and §5 (L120+) must cite the exact same live-sim-bench and sim.ts hashes
+    const sec5Idx = parityDoc.indexOf('## 五、');
+    expect(sec5Idx).toBeGreaterThan(0);
+    const parityTop = parityDoc.slice(0, sec5Idx);
+    const paritySec5 = parityDoc.slice(sec5Idx);
+    const topLiveHash = parityTop.match(/live-sim-bench\.ts --runs=200[^\n]*?`([0-9a-f]{8})`/)?.[1];
+    expect(topLiveHash, 'PARITY.md top table must contain 8-hex live-sim-bench hash').toBeDefined();
+    expect(paritySec5, `PARITY.md §5 must match top table live-sim-bench hash ${String(topLiveHash)}`).toContain(`\`${String(topLiveHash)}\``);
+    const topSimHashes = [...parityTop.matchAll(/`([0-9a-f]{16})`/g)]
+      .map((m) => m[1]!)
+      .filter((h) => h !== '361c52cbedaed1b6' && !parityTop.includes(`hash=${h}`) && !parityTop.includes(`\`666/666\` \`${h}\``));
+    expect(topSimHashes.length, 'PARITY.md top table must cite all 3 sim.ts 16-hex hashes').toBeGreaterThanOrEqual(3);
+    for (const h of topSimHashes) {
+      expect(paritySec5, `PARITY.md §5 must match top table sim.ts hash ${h}`).toContain(`\`${h}\``);
+    }
   });
 
   it('prevents mon-core [06:23] Floor 2 enc_f2_hearth_soot endless shield+heal stall against low-ATK starters (seal_stele) in live src/sim engine', () => {
@@ -3280,5 +3301,88 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     expect(st.phase, 'Live Floor 2 enc_f2_hearth_soot fight must terminate cleanly').not.toBe('battle');
     expect(turns, `Live F2 enc_f2_hearth_soot vs seal_stele must resolve in < 35 turns (was 81..113 stall, got ${String(turns)})`).toBeLessThan(35);
     expect(enemyHeals, `ember_hearth must not spam endless heals (${String(enemyHeals)} enemy heals)`).toBeLessThanOrEqual(8);
+  });
+
+  it('prevents R24 P0 live src/sim silent +1 chargeGain on zero-charge active skills (ember_knead & ember_snuff) and CODEX.md sync drift', () => {
+    // 1. R24 Finding 1 (P0): Zero-charge active skills must project explicit chargeGain: 0 into CONTENT_PACK and grant 0 charge in live src/sim
+    for (const skId of ['ember_knead', 'ember_snuff'] as const) {
+      const projected = CONTENT_PACK.skills.find((s) => s.id === skId);
+      expect(projected, `Missing projected skill ${skId}`).toBeDefined();
+      expect(projected!.chargeGain, `R24 P0 ${skId} must explicitly project chargeGain: 0 to disable src/sim default +1`).toBe(0);
+    }
+
+    const f1TankSlot = CONTENT_PACK.encounters
+      .filter((e) => e.encounterId === 'enc_f3_boss_abyss')
+      .map((e) => ({ ...e, floorMin: 1, floorMax: 5 }));
+    const probePack: ContentPack = { ...CONTENT_PACK, encounters: f1TankSlot };
+    const bfsTo = (st: RunState, target: { readonly x: number; readonly y: number }): Direction[] => {
+      const { width, height, tiles } = st.dungeon;
+      const start = st.dungeon.playerPos;
+      const q: Array<[number, number, Direction[]]> = [[start.x, start.y, []]];
+      const seen = new Set<string>([`${String(start.x)},${String(start.y)}`]);
+      const dirs: readonly [Direction, number, number][] = [
+        ['up', 0, -1],
+        ['down', 0, 1],
+        ['left', -1, 0],
+        ['right', 1, 0],
+      ];
+      while (q.length > 0) {
+        const [x, y, path] = q.shift()!;
+        if (x === target.x && y === target.y) return path;
+        for (const [d, dx, dy] of dirs) {
+          const nx = x + dx;
+          const ny = y + dy;
+          if (nx < 0 || ny < 0 || nx >= width || ny >= height) continue;
+          const k = `${String(nx)},${String(ny)}`;
+          if (seen.has(k)) continue;
+          if (tiles[ny * width + nx] === 'wall') continue;
+          seen.add(k);
+          q.push([nx, ny, [...path, d]]);
+        }
+      }
+      return [];
+    };
+
+    for (const speciesId of ['ember_clay', 'ember_lamp'] as const) {
+      let st = createRun(10001, {
+        starterParty: [{ speciesId }, { speciesId: 'seal_stele' }, { speciesId: 'corrode_moss' }],
+        content: probePack,
+        maxFloors: 5,
+      });
+      const enc = st.dungeon.encounters[0]!;
+      for (const d of bfsTo(st, enc.pos)) {
+        if (st.phase === 'battle') break;
+        st = step(st, { type: 'move', dir: d }, probePack);
+      }
+      expect(st.phase).toBe('battle');
+      const chargeBefore = st.party.members[0]!.charge;
+      const tIdx = st.battle!.enemies.findIndex((e) => e.hp > 0);
+      st = step(st, { type: 'use_skill', skillIndex: 0, targetIndex: tIdx }, probePack);
+      expect(
+        st.party.members[0]!.charge,
+        `R24 P0 live src/sim cast of skill[0] on ${speciesId} must NOT grant +1 charge (before=${String(chargeBefore)})`,
+      ).toBe(chargeBefore);
+    }
+
+    // 2. R24 Finding 5 & 6 + R23 P1-4: docs/CODEX.md must not pair 青铜滤浊 with 零伤, and must sync Batch 6A weights & 96-relic rarity counts
+    const codexDoc = readFileSync(resolve(process.cwd(), 'docs/CODEX.md'), 'utf8');
+    for (const line of codexDoc.split('\n')) {
+      if (line.includes('青铜滤浊')) {
+        expect(line, `R24 F5 docs/CODEX.md line must not pair 青铜滤浊 with 零伤: ${line}`).not.toMatch(/青铜滤浊[^\n]*零伤/);
+      }
+    }
+    for (const enc of CODEX_DATASET.encounters.slice(96, 102)) {
+      const row = codexDoc.split('\n').find((l) => l.includes(`\`${enc.id}\``));
+      expect(row, `Missing CODEX.md §13 row for ${enc.id}`).toBeDefined();
+      const cells = row!.split('|').map((c) => c.trim());
+      expect(Number(cells[5]), `R24 F6 CODEX.md §13 weight for ${enc.id} must match src/data/encounters.ts (${String(enc.weight)})`).toBe(enc.weight);
+    }
+    const cCount = CODEX_DATASET.relics.filter((r) => r.rarity === 'common').length;
+    const uCount = CODEX_DATASET.relics.filter((r) => r.rarity === 'uncommon').length;
+    const rCount = CODEX_DATASET.relics.filter((r) => r.rarity === 'rare').length;
+    expect(
+      codexDoc,
+      `R24 F6 CODEX.md §14 header must sync live relic rarity counts (${String(cCount)} 普通 / ${String(uCount)} 罕见 / ${String(rCount)} 稀有)`,
+    ).toContain(`${String(cCount)} 普通 / ${String(uCount)} 罕见 / ${String(rCount)} 稀有`);
   });
 });

@@ -1131,11 +1131,12 @@ export const SKILLS: readonly SkillDef[] = [
     cost: { type: 'none' },
     chargeGain: 1,
     effects: [
-      { kind: 'damage', power: 12 },
-      { kind: 'apply_status', status: { statusId: 'corrode', stacks: 2, target: 'target' } },
+      { kind: 'damage', power: 10 },
+      { kind: 'apply_status', status: { statusId: 'corrode', stacks: 3, target: 'target' } },
+      { kind: 'calm_hostility', hostilityDelta: -4 },
     ],
-    tags: ['generator', 'backline', 'corrode', 'water'],
-    description: '无耗，+1 充能：冷浊满伤喷袭敌后排（无视掩护减伤，无后排顺延前排），造成 12 点水行伤害并挂 2 层「腐蚀」，迅速削薄敌甲。',
+    tags: ['generator', 'backline', 'corrode', 'calm', 'water'],
+    description: '无耗、+1 充能：冷浊满伤喷袭敌后排（无视掩护，无后排顺延前排），打 10 点水伤、挂 3 层「腐蚀」并平息目标 4 点敌意。',
   },
   {
     id: 'corrode_ambush',
@@ -1608,7 +1609,7 @@ export const SKILLS: readonly SkillDef[] = [
     ],
     tags: ['support', 'heal', 'shield', 'corrode', 'metal'],
     description:
-      '冷却 2、零伤害防误杀：以古铜器滤净浊气，为己方全体存活兽（含待命位）各回 8 点气血并凝 6 点护盾，同时向敌方全阵渗入 1 层「腐蚀」（回合末 -1 层）。',
+      '冷却 2、无直伤（敌 1 层腐蚀回合末扣 3 血，残血结契留神收割）：为己全体存活兽（含待命位）各回 8 血凝 6 盾，向敌全阵挂 1 蚀。',
   },
   {
     id: 'corrode_smudge',
@@ -2136,14 +2137,14 @@ export const SKILLS: readonly SkillDef[] = [
     target: 'ally_all',
     cost: { type: 'charge', value: 1 },
     effects: [
-      { kind: 'shield', power: 9 },
-      { kind: 'heal', power: 4 },
+      { kind: 'shield', power: 10 },
+      { kind: 'heal', power: 5 },
       { kind: 'apply_status', status: { statusId: 'weakness', stacks: 1, target: 'enemy_all' } },
       { kind: 'calm_hostility', hostilityDelta: -8 },
     ],
     tags: ['support', 'shield', 'heal', 'weakness', 'calm', 'bond_setup', 'corrode', 'water'],
     description:
-      '耗 1 充能、零伤防误杀：升起寒泽水岚为己方全队（含待命位）各凝 9 盾并回 4 血，同时令敌全阵挂 1 层「虚弱」并降 8 点敌意。',
+      '耗 1 充能、零伤防误杀：升起寒泽水岚为己方全队（含待命位）各凝 10 盾并回 5 血，同时令敌全阵挂 1 层「虚弱」并降 8 点敌意。',
   },
   {
     id: 'corrode_sap',
@@ -2241,12 +2242,12 @@ export const SKILLS: readonly SkillDef[] = [
     chargeGain: 1,
     effects: [
       { kind: 'damage', power: 11 },
-      { kind: 'shield', power: 8 },
+      { kind: 'shield', power: 9 },
       { kind: 'apply_status', status: { statusId: 'seal', stacks: 1, target: 'enemy_all' } },
     ],
     tags: ['generator', 'aoe', 'shield', 'seal', 'earth'],
     description:
-      '无耗、+1 充能：震落古瓦残纹横扫敌全阵，造成 11 点土行群伤、自凝 8 点护盾并向敌全阵各落 1 层「印记」，稳步铺印蓄能。',
+      '无耗、+1 充能：震落古瓦残纹横扫敌全阵，造成 11 点土行群伤、自凝 9 点护盾并向敌全阵各落 1 层「印记」，稳步铺印蓄能。',
   },
   {
     id: 'seal_ridge',
@@ -2510,13 +2511,13 @@ export const SKILLS: readonly SkillDef[] = [
     cost: { type: 'none' },
     effects: [
       { kind: 'damage', power: 11, pierceShield: true },
-      { kind: 'shield', power: 4 },
+      { kind: 'shield', power: 6 },
       { kind: 'apply_status', status: { statusId: 'ember', stacks: 1, target: 'self' } },
       { kind: 'calm_hostility', hostilityDelta: -6 },
     ],
     tags: ['generator', 'backline', 'pierce', 'shield', 'calm', 'ember', 'fire'],
     description:
-      '无耗：越排满伤袭敌后排（空顺延前排），打 11 点穿盾火伤（不剥盾），自凝 4 盾、蓄 1 层「薪火」并降 6 点敌意。',
+      '无耗：越排满伤袭敌后排（空顺延前排），打 11 点穿盾火伤（不剥盾），自凝 6 盾、蓄 1 层「薪火」并降 6 点敌意。',
   },
   {
     id: 'ember_glimmer',
@@ -2545,13 +2546,13 @@ export const SKILLS: readonly SkillDef[] = [
     chargeGain: 1,
     effects: [
       { kind: 'damage', power: 9 },
-      { kind: 'shield', power: 2 },
+      { kind: 'shield', power: 4 },
       { kind: 'apply_status', status: { statusId: 'ember', stacks: 2, target: 'self' } },
       { kind: 'calm_hostility', hostilityDelta: -8 },
     ],
     tags: ['generator', 'aoe', 'shield', 'calm', 'ember', 'water'],
     description:
-      '无耗、+1 充能：蒸腾沸浪扫荡敌全阵，打 9 点水行群伤并自凝 2 盾，自蓄 2 层「薪火」并平息全阵 8 点敌意。',
+      '无耗、+1 充能：蒸腾沸浪扫荡敌全阵，打 9 点水行群伤并自凝 4 盾，自蓄 2 层「薪火」并平息全阵 8 点敌意。',
   },
   {
     id: 'ember_cauldron',
