@@ -667,7 +667,7 @@ describe('default-mode backward compatibility & zero RNG drift for Elite Trial C
 
     // Even when room.center is unoccupied, an adjacent encounter (manhattan === 1)
     // must steer Step 9.6 off-center to a safe non-doorway interior tile.
-    const freeCenterEncFloor = generateDungeonFloor(createTestRng(7936), {
+    const freeCenterEncFloor = generateDungeonFloor(createTestRng(166316), {
       floorIndex: 1,
       useFloorProfile: false,
       includeSanctuary: true,
