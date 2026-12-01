@@ -5841,7 +5841,11 @@
     padding-top: 6px;
     margin-top: 2px;
     border-top: 1px solid var(--nc-border-subtle);
-    gap: 3px 4px;
+    gap: 4px 6px;
+  }
+
+  .nc-floor-telemetry > .nc-floor-chip {
+    padding: 1px 4px;
   }
 
   .nc-party-strip {

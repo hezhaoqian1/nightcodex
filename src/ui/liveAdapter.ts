@@ -684,7 +684,7 @@ function projectUnitSkills(
 ): readonly SkillSlotView[] {
   const keyHints = ['J', 'K', 'L'] as const;
   const candidateEntries: readonly { readonly skillId: string; readonly rawIndex: number }[] =
-    (unit.skillIds ?? []).length > 0
+    Array.isArray(unit.skillIds) && unit.skillIds.length > 0
       ? unit.skillIds.map((skillId, rawIndex) => ({ skillId, rawIndex }))
       : [
           { skillId: 'basic_strike', rawIndex: 0 },
@@ -1611,7 +1611,9 @@ function simulateSkillImpact(
       : safeNonNegInt(unit.hp, 1);
 
   const casterStatuses = buildPreviewStatusMap(unit);
-  const simConsumedOnce = new Set<string>(triggeredOnceKeys ?? []);
+  const simConsumedOnce = new Set<string>(
+    Array.isArray(triggeredOnceKeys) || triggeredOnceKeys instanceof Set ? triggeredOnceKeys : [],
+  );
 
   const allEnemySims: TargetPreviewSim[] = livingEnemies.map((enemy) => ({
     unit: enemy,
@@ -1635,7 +1637,8 @@ function simulateSkillImpact(
     .filter((sim): sim is TargetPreviewSim => sim !== undefined);
 
   const onBreakPassives: SkillDef[] = [];
-  for (const passiveId of unit.skillIds ?? []) {
+  const unitSkillIds = Array.isArray(unit.skillIds) ? unit.skillIds : [];
+  for (const passiveId of unitSkillIds) {
     const pDef = index.skillsById.get(passiveId);
     if (
       pDef !== undefined &&
@@ -3141,7 +3144,9 @@ function simulateUnitSwitchIncoming(
       m !== undefined && m !== null ? safeNonNegInt(m.hostility, 0) : 0,
     );
     const simMemberOnHitTriggered: boolean[] = partyMembers.map(() => false);
-    const simConsumedOnce = new Set<string>(battle.triggeredOnceKeys ?? []);
+    const simConsumedOnce = new Set<string>(
+      Array.isArray(battle.triggeredOnceKeys) ? battle.triggeredOnceKeys : [],
+    );
 
     const addStatusToMap = (map: Map<string, number>, statusId: string, stacks: number): void => {
       if (stacks <= 0) {
@@ -3791,7 +3796,8 @@ function simulateUnitSwitchIncoming(
       if (trigger === 'on_hit' && simEnemy.onHitTriggered) {
         return;
       }
-      for (const passiveId of simEnemy.unit.skillIds ?? []) {
+      const enemySkillIds = Array.isArray(simEnemy.unit.skillIds) ? simEnemy.unit.skillIds : [];
+      for (const passiveId of enemySkillIds) {
         if (simEnemy.hp <= 0 || !partyMembers.some((_, idx) => (simMemberHp[idx] ?? 0) > 0)) {
           break;
         }
@@ -4236,7 +4242,8 @@ function simulateUnitSwitchIncoming(
       if (trigger === 'on_hit' && simMemberOnHitTriggered[ownerIdx] === true) {
         return;
       }
-      for (const passiveId of owner.skillIds ?? []) {
+      const ownerSkillIds = Array.isArray(owner.skillIds) ? owner.skillIds : [];
+      for (const passiveId of ownerSkillIds) {
         if ((simMemberHp[ownerIdx] ?? 0) <= 0 || !simEnemies.some((e) => e.hp > 0)) {
           break;
         }
@@ -5293,7 +5300,7 @@ function simulateUnitSwitchIncoming(
     const selectSimEnemyFallbackSkill = (
       simEnemy: SimEnemyState,
     ): { readonly skillId: string; readonly skillDef: SkillDef | undefined } | null => {
-      const skillIds = simEnemy.unit.skillIds ?? [];
+      const skillIds = Array.isArray(simEnemy.unit.skillIds) ? simEnemy.unit.skillIds : [];
       if (skillIds.length === 0) {
         return null;
       }
@@ -6747,7 +6754,7 @@ function projectDungeon(state: RunState): DungeonView {
 
   if (rawDungeon !== null && isRecord(rawDungeon.stairsPos)) {
     const exitIdx = toCellIdx(rawDungeon.stairsPos.x, rawDungeon.stairsPos.y);
-    if (exitIdx >= 0) {
+    if (exitIdx >= 0 && markerGrid[exitIdx] !== 'encounter' && markerGrid[exitIdx] !== 'boss') {
       markerGrid[exitIdx] = 'exit';
     }
   }
@@ -6760,7 +6767,13 @@ function projectDungeon(state: RunState): DungeonView {
       const isVisible = visible[idx] === true;
       const isExplored = explored[idx] === true;
       const fog: FogState = isVisible ? 'visible' : isExplored ? 'explored' : 'hidden';
-      const marker: RoomMarker = tile === 'stairs_down' ? 'exit' : (markerGrid[idx] ?? 'none');
+      const gridMarker = markerGrid[idx] ?? 'none';
+      const marker: RoomMarker =
+        gridMarker === 'encounter' || gridMarker === 'boss'
+          ? gridMarker
+          : tile === 'stairs_down'
+            ? 'exit'
+            : gridMarker;
       const isChasing = chasingGrid[idx] === 1;
 
       cells[idx] = {
@@ -8501,7 +8514,8 @@ function simulateUnitPassivesForTrigger(
   let curPendingEcho = pendingEcho;
   let curOnceKeys = new Set<string>(triggeredOnceKeys);
 
-  for (const skillId of caster.skillIds ?? []) {
+  const casterSkillIds = Array.isArray(caster.skillIds) ? caster.skillIds : [];
+  for (const skillId of casterSkillIds) {
     if (curCaster.hp <= 0 || curEnemies.length === 0) {
       break;
     }
@@ -8626,7 +8640,8 @@ function simulatePlayerPendingEchoDischarge(
   }
 
   if (shieldBroken && curEnemies.length > 0 && curCaster.hp > 0) {
-    for (const skillId of curCaster.skillIds ?? []) {
+    const curCasterSkillIds = Array.isArray(curCaster.skillIds) ? curCaster.skillIds : [];
+    for (const skillId of curCasterSkillIds) {
       if (curEnemies.length === 0 || curCaster.hp <= 0) break;
       const pDef = index.skillsById.get(skillId);
       if (
@@ -8968,7 +8983,9 @@ function computePactSetupHint(
       ? rawBreakdownSum
       : currentChanceBp;
 
-  const baseTriggeredOnceKeys = new Set<string>(battle.triggeredOnceKeys ?? []);
+  const baseTriggeredOnceKeys = new Set<string>(
+    Array.isArray(battle.triggeredOnceKeys) ? battle.triggeredOnceKeys : [],
+  );
 
   // Precompute outgoing active ally's switch-out `pending_echo` discharge onto livingEnemies[0]
   // (combat.ts:2133-2192). Per-bench `on_enter` passives and switch-turn EOT run inside the bench loop!

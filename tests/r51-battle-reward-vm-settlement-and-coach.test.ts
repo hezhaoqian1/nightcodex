@@ -1043,6 +1043,74 @@ describe('R51-B Task 3: Boss tactical coach real bondCondition alignment & HUD c
     hud.destroy();
   });
 
+  it('[mon-world 13:12 & mon-core 13:36 P2] preserves visible encounter/boss marker over stairs exit and guards non-array skillIds/triggeredOnceKeys in liveAdapter', () => {
+    const run = createRun(20261201, {
+      starterParty: DEFAULT_STARTERS,
+      content: CONTENT_PACK,
+    });
+    const stairs = run.dungeon.stairsPos;
+    const stairsIdx = stairs.y * run.dungeon.width + stairs.x;
+    const visibleWithStairs = [...run.dungeon.visible];
+    visibleWithStairs[stairsIdx] = true;
+    const exploredWithStairs = [...run.dungeon.explored];
+    exploredWithStairs[stairsIdx] = true;
+
+    const encOnStairs = {
+      ...run.dungeon.encounters[0]!,
+      resolved: false,
+      pos: { x: stairs.x, y: stairs.y },
+      tier: 'normal' as const,
+    };
+    const stateOverlap: RunState = {
+      ...run,
+      dungeon: {
+        ...run.dungeon,
+        visible: visibleWithStairs,
+        explored: exploredWithStairs,
+        encounters: [encOnStairs, ...run.dungeon.encounters.slice(1)],
+      },
+    };
+    const vmOverlap = projectRunStateToViewModel(stateOverlap, { content: CONTENT_PACK });
+    const stairsCell = vmOverlap.dungeon.cells.find(
+      (c) => c.x === stairs.x && c.y === stairs.y,
+    );
+    expect(stairsCell?.marker).toBe('encounter');
+
+    // Resolved encounter on stairs -> shows 'exit' cleanly
+    const stateResolved: RunState = {
+      ...stateOverlap,
+      dungeon: {
+        ...stateOverlap.dungeon,
+        encounters: [{ ...encOnStairs, resolved: true }, ...run.dungeon.encounters.slice(1)],
+      },
+    };
+    const vmResolved = projectRunStateToViewModel(stateResolved, { content: CONTENT_PACK });
+    const resolvedCell = vmResolved.dungeon.cells.find(
+      (c) => c.x === stairs.x && c.y === stairs.y,
+    );
+    expect(resolvedCell?.marker).toBe('exit');
+
+    // Non-array malformed skillIds / triggeredOnceKeys in battle state must never throw
+    const battleRun = findRealBossBattle('corrode_abyss', 3, DEFAULT_STARTERS);
+    const malformedBattle: RunState = {
+      ...battleRun,
+      party: {
+        ...battleRun.party,
+        members: battleRun.party.members.map((m, idx) =>
+          idx === 0 ? ({ ...m, skillIds: 'corrupted_not_array' } as unknown as typeof m) : m,
+        ),
+      },
+      battle: {
+        ...battleRun.battle!,
+        triggeredOnceKeys: { corrupted: true } as unknown as string[],
+        enemies: battleRun.battle!.enemies.map((e, idx) =>
+          idx === 0 ? { ...e, weakness: 3, shield: 0 } : e,
+        ),
+      },
+    };
+    expect(() => projectRunStateToViewModel(malformedBattle, { content: CONTENT_PACK })).not.toThrow();
+  });
+
   it('keeps all R51-B owned files free of forbidden terms, hardcoded species counts, and pure black/white hex', () => {
     const owned = [
       'src/ui/viewModel.ts',
