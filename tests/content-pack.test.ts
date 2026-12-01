@@ -500,7 +500,7 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     expect(relicById.get('relic_shatter_net')).toMatchObject({
       category: 'pact',
       effects: [{ hook: 'on_break', op: { op: 'apply_weakness', stacks: 2, target: 'enemy' } }],
-      downside: { hook: 'on_damaged', op: { op: 'reduce_damage_taken_bp', value: -1400 } },
+      downside: { hook: 'on_damaged', op: { op: 'reduce_damage_taken_bp', value: -1200 } },
     });
     expect(relicById.get('relic_echo_bell')).toMatchObject({
       category: 'combat',
@@ -2550,8 +2550,8 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
       'combat.ts:1988',
       'combat.ts:3849',
       'combat.ts:3949',
-      'relics.ts:1081',
-      'API.md:210',
+      'relics.ts:1138',
+      'API.md:246',
     ]) {
       expect(parityDoc, `PARITY.md must sync post-7362f8d reference ${ref}`).toContain(ref);
     }
@@ -2993,8 +2993,10 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     expect(parityDoc, 'docs/PARITY.md must not retain stale 4c4f7f350979e15b Part 1 hash').not.toContain('4c4f7f350979e15b');
     expect(parityDoc, 'docs/PARITY.md must not retain stale 545/545 Part 1 frame counts').not.toContain('545/545');
     expect(parityDoc, 'docs/PARITY.md must not retain stale 7cc59bfc0ce4f1ae Part 1 hash').not.toContain('7cc59bfc0ce4f1ae');
-    expect(parityDoc, 'docs/PARITY.md must cite current 785/785 Part 1 frame count').toContain('785/785');
-    expect(parityDoc, 'docs/PARITY.md must cite current 6949ae01839b5cfd Part 1 hash').toContain('6949ae01839b5cfd');
+    expect(parityDoc, 'docs/PARITY.md must not retain stale 785/785 Part 1 frame counts').not.toContain('785/785');
+    expect(parityDoc, 'docs/PARITY.md must not retain stale 6949ae01839b5cfd Part 1 hash').not.toContain('6949ae01839b5cfd');
+    expect(parityDoc, 'docs/PARITY.md must cite current 817/817 Part 1 frame count').toContain('817/817');
+    expect(parityDoc, 'docs/PARITY.md must cite current defeec164aa77831 Part 1 hash').toContain('defeec164aa77831');
 
     const unlocksDoc = readFileSync(resolve(process.cwd(), 'docs/UNLOCKS.md'), 'utf8');
     expect(
@@ -3065,9 +3067,9 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     expect(codexDoc, 'CODEX.md §10.1 relic_bronze_plectrum must cite current +7% relic_jade_peg').toContain('`残弦玉轸`（`+7%`）');
     expect(codexDoc, 'CODEX.md §7 seal_rime_ward must use canonical 友全体 target label').toContain('| `seal_rime_ward` | 霜箓护阵 | 水 | `active` | 友全体 |');
     const stoneMirror = CODEX_DATASET.relics.find((r) => r.id === 'relic_stone_mirror')!;
-    const stoneMirrorPct = Math.round(Math.abs(1 - stoneMirror.drawback.value) * 100);
-    expect(codexDoc, 'CODEX.md §10.1 relic_stone_mirror must match live max_hp_mult drawback').toContain(
-      `| \`relic_stone_mirror\` | 青石护镜 | 地牢 | 普通 | 承受伤害 \`-6%\` | 最大气血 \`-${String(stoneMirrorPct)}%\` |`,
+    const stoneMirrorBenPct = Math.round(Math.abs(1 - stoneMirror.benefit.value) * 100);
+    expect(codexDoc, 'CODEX.md §10.1 relic_stone_mirror must match live hostility_delta drawback').toContain(
+      `| \`relic_stone_mirror\` | 青石护镜 | 地牢 | 普通 | 承受伤害 \`-${String(stoneMirrorBenPct)}%\` | 敌方开场敌意 \`+${String(stoneMirror.drawback.value)}\` |`,
     );
 
     // Automated scan of ALL 60 species rows in CODEX.md §6: hp/atk/def/spd/budget/shield & zero English HP/ATK/DEF/SPD abbreviations
@@ -3179,5 +3181,104 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
       const text = readFileSync(resolve(process.cwd(), docRel), 'utf8');
       expect(text, `${docRel} must not contain local file:/// links`).not.toContain('file:///');
     }
+  });
+
+  it('prevents R19 + R20 docs & copy regressions (PARITY.md line citations, UNLOCKS.md half-codex & abyss starter shield, encounters.ts comment)', () => {
+    const parityDoc = readFileSync(resolve(process.cwd(), 'docs/PARITY.md'), 'utf8');
+    expect(parityDoc, 'PARITY.md must cite relics.ts:1138 instead of stale 1081').toContain('src/sim/battle/relics.ts:1138');
+    expect(parityDoc, 'PARITY.md must not cite stale relics.ts:1081').not.toContain('src/sim/battle/relics.ts:1081');
+    expect(parityDoc, 'PARITY.md must cite effects.ts:539-571 instead of stale 501-506').toContain('src/sim/battle/effects.ts:539-571');
+    expect(parityDoc, 'PARITY.md must not cite stale effects.ts:501-506').not.toContain('src/sim/battle/effects.ts:501-506');
+    expect(parityDoc, 'PARITY.md must cite effects.ts:311 instead of stale 305').toContain('effects.ts:311');
+    expect(parityDoc, 'PARITY.md must not cite stale effects.ts:305').not.toContain('effects.ts:305');
+    expect(parityDoc, 'PARITY.md must cite docs/API.md:246 instead of stale 210').toContain('docs/API.md:246');
+    expect(parityDoc, 'PARITY.md must not cite stale docs/API.md:210').not.toContain('docs/API.md:210');
+    expect(parityDoc, 'PARITY.md must cite docs/API.md:128-131 instead of stale 118-121').toContain('docs/API.md:128-131');
+    expect(parityDoc, 'PARITY.md must not cite stale docs/API.md:118-121').not.toContain('docs/API.md:118-121');
+
+    const abyssUnlock = CONTENT_PACK.unlockRules?.find((r) => r.id === 'starter_corrode_abyss');
+    expect(abyssUnlock?.detail, 'starter_corrode_abyss detail must cite 开场 8 点护盾').toContain('开场 8 点护盾');
+
+    const unlocksDoc = readFileSync(resolve(process.cwd(), 'docs/UNLOCKS.md'), 'utf8');
+    expect(unlocksDoc, 'docs/UNLOCKS.md must not keep stale 48 兽半谱 wording').not.toContain('48 兽半谱');
+    expect(unlocksDoc, 'docs/UNLOCKS.md must not keep stale 单族半谱 wording').not.toContain('单族半谱');
+    expect(unlocksDoc, 'docs/UNLOCKS.md must not keep stale 24 种（半谱） wording').not.toContain('24** 种（半谱）');
+
+    const encountersSrc = readFileSync(resolve(process.cwd(), 'src/data/encounters.ts'), 'utf8');
+    expect(encountersSrc, 'src/data/encounters.ts must not keep misleading 零改动 slice(0, 96) comment').not.toContain('零改动 slice(0, 96)');
+  });
+
+  it('prevents mon-core [06:23] Floor 2 enc_f2_hearth_soot endless shield+heal stall against low-ATK starters (seal_stele) in live src/sim engine', () => {
+    const f2Slots = CONTENT_PACK.encounters
+      .filter((e) => e.encounterId === 'enc_f2_hearth_soot')
+      .map((e) => ({ ...e, floorMin: 1, floorMax: 5 }));
+    const f2Pack: ContentPack = { ...CONTENT_PACK, encounters: f2Slots };
+
+    const bfsTo = (st: RunState, target: { readonly x: number; readonly y: number }): Direction[] => {
+      const { width, height, tiles } = st.dungeon;
+      const start = st.dungeon.playerPos;
+      const q: Array<[number, number, Direction[]]> = [[start.x, start.y, []]];
+      const seen = new Set<string>([`${String(start.x)},${String(start.y)}`]);
+      const dirs: readonly [Direction, number, number][] = [
+        ['up', 0, -1],
+        ['down', 0, 1],
+        ['left', -1, 0],
+        ['right', 1, 0],
+      ];
+      while (q.length > 0) {
+        const [x, y, path] = q.shift()!;
+        if (x === target.x && y === target.y) return path;
+        for (const [d, dx, dy] of dirs) {
+          const nx = x + dx;
+          const ny = y + dy;
+          if (nx < 0 || ny < 0 || nx >= width || ny >= height) continue;
+          const k = `${String(nx)},${String(ny)}`;
+          if (seen.has(k)) continue;
+          if (tiles[ny * width + nx] === 'wall') continue;
+          seen.add(k);
+          q.push([nx, ny, [...path, d]]);
+        }
+      }
+      return [];
+    };
+
+    // Descend to Floor 2 and fight enc_f2_hearth_soot with seal_stele frontliner (exact mon-core [06:23] stall setup)
+    let st = createRun(10001, {
+      starterParty: [{ speciesId: 'seal_stele' }, { speciesId: 'echo_eave' }, { speciesId: 'corrode_moss' }],
+      content: f2Pack,
+      maxFloors: 5,
+    });
+    for (const d of bfsTo(st, st.dungeon.stairsPos)) {
+      if (st.phase === 'battle') break;
+      st = step(st, { type: 'move', dir: d }, f2Pack);
+    }
+    if (st.phase === 'explore') {
+      st = step(st, { type: 'descend' }, f2Pack);
+      const enc = st.dungeon.encounters[0]!;
+      for (const d of bfsTo(st, enc.pos)) {
+        if (st.phase === 'battle') break;
+        st = step(st, { type: 'move', dir: d }, f2Pack);
+      }
+    }
+    expect(st.phase).toBe('battle');
+    expect(st.floor).toBe(2);
+
+    let turns = 0;
+    let enemyHeals = 0;
+    while (st.phase === 'battle' && turns < 120) {
+      const tIdx = st.battle!.enemies.findIndex((e) => e.hp > 0);
+      let next = step(st, { type: 'use_skill', skillIndex: 1, targetIndex: tIdx }, f2Pack);
+      if (next.lastEvents.some((e) => e.type === 'action_ignored')) {
+        next = step(st, { type: 'use_skill', skillIndex: 0, targetIndex: tIdx }, f2Pack);
+      }
+      for (const ev of next.lastEvents) {
+        if (ev.type === 'heal_resolved' && ev.targetUid.startsWith('enemy')) enemyHeals += 1;
+      }
+      st = next;
+      turns += 1;
+    }
+    expect(st.phase, 'Live Floor 2 enc_f2_hearth_soot fight must terminate cleanly').not.toBe('battle');
+    expect(turns, `Live F2 enc_f2_hearth_soot vs seal_stele must resolve in < 35 turns (was 81..113 stall, got ${String(turns)})`).toBeLessThan(35);
+    expect(enemyHeals, `ember_hearth must not spam endless heals (${String(enemyHeals)} enemy heals)`).toBeLessThanOrEqual(8);
   });
 });
