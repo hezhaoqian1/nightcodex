@@ -16,6 +16,7 @@ import type {
   FindPathOptions,
   MoveResult,
   Point,
+  RevealSecretRoomResult,
 } from './types';
 
 function manhattan(a: Point, b: Point): number {
@@ -56,6 +57,22 @@ function isIntegerPointInBounds(
     p.x < width &&
     p.y >= 0 &&
     p.y < height
+  );
+}
+
+function isInteriorPointInBounds(
+  p: Point,
+  width: number,
+  height: number,
+): boolean {
+  return (
+    isPlainObject(p) &&
+    Number.isInteger(p.x) &&
+    Number.isInteger(p.y) &&
+    p.x >= 1 &&
+    p.x <= width - 2 &&
+    p.y >= 1 &&
+    p.y <= height - 2
   );
 }
 
@@ -126,6 +143,19 @@ function markActiveStaticPois(
     }
   }
 
+  if (Array.isArray(floor.secretRooms)) {
+    for (const secretRoom of floor.secretRooms) {
+      if (
+        isPlainObject(secretRoom) &&
+        typeof secretRoom.id === 'string' &&
+        secretRoom.revealed === true &&
+        secretRoom.claimed === false
+      ) {
+        markPoint(secretRoom.pos);
+      }
+    }
+  }
+
   return mask;
 }
 
@@ -170,6 +200,10 @@ const BFS_NEIGHBORS: readonly Point[] = [
  *   Resolved elite trials are walked over freely as `'moved'`.
  * - `'stairs_down'` on target tile -> player steps onto the tile (`moved: true`,
  *   `outcome: 'stairs'`, FOV updated).
+ * - Revealed unclaimed secret room reward (`revealed === true && claimed === false`)
+ *   on target tile -> player steps onto the tile (`moved: true`,
+ *   `outcome: 'secret'`, `secretRoomId`, FOV updated). Claimed secret rooms are
+ *   walked over freely as `'moved'`.
  * - Active corridor trap (`!triggered && !disarmed`) on target tile -> player
  *   steps onto the tile (`moved: true`, `outcome: 'trap'`, `trapId`, FOV
  *   updated). Triggered or disarmed traps are walked over freely as `'moved'`.
@@ -344,6 +378,27 @@ export function movePlayer(floor: DungeonFloor, dir: Direction): MoveResult {
       floor: movedFloor,
       moved: true,
       outcome: 'stairs',
+    };
+  }
+
+  const secretRoom = Array.isArray(movedFloor.secretRooms)
+    ? movedFloor.secretRooms.find(
+        (s) =>
+          isPlainObject(s) &&
+          typeof s.id === 'string' &&
+          s.revealed === true &&
+          s.claimed === false &&
+          isPlainObject(s.pos) &&
+          s.pos.x === targetX &&
+          s.pos.y === targetY,
+      )
+    : undefined;
+  if (secretRoom !== undefined) {
+    return {
+      floor: movedFloor,
+      moved: true,
+      outcome: 'secret',
+      secretRoomId: secretRoom.id,
     };
   }
 
@@ -588,6 +643,135 @@ export function markEliteTrialResolved(
   return {
     ...floor,
     eliteTrials,
+  };
+}
+
+/**
+ * Pure, immutable, deterministic, idempotent helper to reveal a breakable-wall
+ * secret room by `id` or by a `Point` matching `crackedWallPos`.
+ *
+ * Requires an unrevealed, unclaimed `SecretRoomNode` whose `crackedWallPos` is
+ * strictly interior (`1 <= x <= width - 2`, `1 <= y <= height - 2`, never
+ * breaching the outer perimeter border) and currently `'wall'`.
+ *
+ * When revealed, copies `tiles` turning `crackedWallPos` from `'wall'` to
+ * `'floor'`, marks the matching secret room `{ ...s, revealed: true }`, and
+ * recomputes `visible` and `explored` via `updateFloorVisibility`.
+ * Fails closed returning `{ floor, revealed: false }` with the exact same
+ * `floor` reference on invalid, missing, or already-revealed inputs.
+ */
+export function revealSecretRoom(
+  floor: DungeonFloor,
+  secretRoomIdOrPos: string | Point,
+): RevealSecretRoomResult {
+  if (!isValidGrid(floor)) {
+    return { floor, revealed: false };
+  }
+  const existingList = floor.secretRooms;
+  if (!Array.isArray(existingList)) {
+    return { floor, revealed: false };
+  }
+
+  let matchById: string | null = null;
+  let matchByPos: Point | null = null;
+  if (typeof secretRoomIdOrPos === 'string') {
+    matchById = secretRoomIdOrPos;
+  } else if (
+    isInteriorPointInBounds(secretRoomIdOrPos, floor.width, floor.height)
+  ) {
+    matchByPos = secretRoomIdOrPos;
+  } else {
+    return { floor, revealed: false };
+  }
+
+  const width = floor.width;
+  const height = floor.height;
+  const idx = existingList.findIndex((s) => {
+    if (
+      !isPlainObject(s) ||
+      typeof s.id !== 'string' ||
+      s.revealed !== false ||
+      s.claimed !== false ||
+      !isInteriorPointInBounds(s.crackedWallPos, width, height)
+    ) {
+      return false;
+    }
+    const wallIdx = s.crackedWallPos.y * width + s.crackedWallPos.x;
+    if (floor.tiles[wallIdx] !== 'wall') {
+      return false;
+    }
+    if (matchById !== null) {
+      return s.id === matchById;
+    }
+    return (
+      matchByPos !== null &&
+      s.crackedWallPos.x === matchByPos.x &&
+      s.crackedWallPos.y === matchByPos.y
+    );
+  });
+
+  if (idx === -1) {
+    return { floor, revealed: false };
+  }
+
+  const target = existingList[idx];
+  if (target === undefined) {
+    return { floor, revealed: false };
+  }
+
+  const tiles = floor.tiles.slice();
+  tiles[target.crackedWallPos.y * width + target.crackedWallPos.x] = 'floor';
+
+  const secretRooms = existingList.map((s, i) =>
+    i === idx ? { ...s, revealed: true } : s,
+  );
+
+  const updatedFloor = updateFloorVisibility({
+    ...floor,
+    tiles,
+    secretRooms,
+  });
+
+  return {
+    floor: updatedFloor,
+    revealed: true,
+    secretRoomId: target.id,
+  };
+}
+
+/**
+ * Pure helper to mark a revealed secret room's interior reward claimed.
+ * Requires `revealed === true && claimed === false` (refuses claiming an
+ * unrevealed secret room). Idempotent and never mutates the input floor.
+ */
+export function markSecretRoomClaimed(
+  floor: DungeonFloor,
+  secretRoomId: string,
+): DungeonFloor {
+  if (!isPlainObject(floor) || typeof secretRoomId !== 'string') {
+    return floor;
+  }
+  const existingList = floor.secretRooms;
+  if (!Array.isArray(existingList)) {
+    return floor;
+  }
+  const idx = existingList.findIndex(
+    (s) =>
+      isPlainObject(s) &&
+      typeof s.id === 'string' &&
+      s.id === secretRoomId &&
+      s.revealed === true &&
+      s.claimed === false,
+  );
+  if (idx === -1) {
+    return floor;
+  }
+  const secretRooms = existingList.map((s, i) =>
+    i === idx ? { ...s, claimed: true } : s,
+  );
+  return {
+    ...floor,
+    secretRooms,
   };
 }
 
@@ -866,9 +1050,9 @@ export function alertEncountersNear(
  *
  * When `options?.avoidStaticPois === true`, `stairsPos` and all active static
  * POIs (unclaimed shrines, unused sanctuaries, unopened vaults, unused altars,
- * and unresolved elite trials where `claimed`/`used`/`opened`/`resolved !== true`)
- * on intermediate tiles are treated as impassable while leaving `from` and `to`
- * passable.
+ * unresolved elite trials, and revealed unclaimed secret rooms where
+ * `revealed === true && claimed === false`) on intermediate tiles are
+ * treated as impassable while leaving `from` and `to` passable.
  *
  * Returns the inclusive path `[from, ..., to]` or `null` if either endpoint is
  * unwalkable/out-of-bounds or no path exists.
@@ -1044,11 +1228,11 @@ export function findPath(
  *   4-directional BFS path toward `floor.playerPos`, treating other unresolved
  *   encounters, active traps (`triggered !== true && disarmed !== true`), and
  *   active static POIs (`stairsPos`, unclaimed shrines, unused sanctuaries,
- *   unopened vaults, unused altars, and unresolved elite trials where
- *   `claimed`/`used`/`opened`/`resolved !== true`) as impassable so two beasts
- *   never occupy the same tile and chasing beasts never step onto armed traps
- *   or active interactive POIs. Spent traps and used/claimed/opened/resolved
- *   POIs remain freely traversable.
+ *   unopened vaults, unused altars, unresolved elite trials, and revealed
+ *   unclaimed secret rooms where `revealed === true && claimed === false`)
+ *   as impassable so two beasts never occupy the same tile and chasing beasts
+ *   never step onto armed traps or active interactive POIs. Spent traps and
+ *   used/claimed/opened/resolved POIs remain freely traversable.
  *
  * Pure function: never mutates the input floor.
  */

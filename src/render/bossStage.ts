@@ -1,6 +1,6 @@
 /**
  * Procedural Canvas2D Boss Stage Presentation for Nightcodex (夜谱).
- * Floor 3 bosses: `f3_abyss` (渊蚀守坛 · 渊蚀兽) & `f3_kiln` (古窑残主 · 窑烬兽).
+ * Floor 3 bosses: `f3_abyss` (渊蚀守坛 · 渊蚀兽), `f3_kiln` (古窑残主 · 窑烬兽), & `f3_fume` (赤瘴荆坛 · 瘴蚀兽).
  * `docs/ART.md` compliant: locked PALETTE tokens (zero `#000000`/`#FFFFFF`),
  * fonts >= 12px, zero animated `withAlpha()`, bounded `measureText` cache (`<= 128`),
  * `reducedMotion` & `reducedStimulus` safe, responsive at `1280×720` & `1024×640`.
@@ -21,6 +21,7 @@ export interface BossStageStatusView {
 export interface BossStageChargeView {
   readonly ultimateId: string; readonly ultimateName: string; readonly element: ElementId;
   readonly remainingTurns: number; readonly interruptLabel: string; readonly targetSummary: string;
+  readonly targetRow?: BattleRow | 'all';
   readonly estimatedPower?: number; readonly pierceShield?: boolean;
 }
 export interface BossStageHudView {
@@ -71,6 +72,22 @@ const COUNTER_BY_DEFENDER: Readonly<Record<ElementId, ElementId>> = { metal: 'fi
 const COUNTER_LABEL: Readonly<Record<ElementId, string>> = { metal: '惧火', wood: '惧金', water: '惧土', fire: '惧水', earth: '惧木' };
 const PHASE_NUMERALS: readonly ['Ⅰ', 'Ⅱ', 'Ⅲ'] = ['Ⅰ', 'Ⅱ', 'Ⅲ'];
 
+interface BossPresentationCatalogEntry {
+  readonly archetypeId: BossArchetypeId;
+  readonly floor: 3 | 5;
+  readonly bossName: string;
+  readonly bossTitle: string;
+  readonly warningSummary: string;
+  readonly entranceSubtitleTag: string;
+  readonly maxPhases: 2 | 3;
+  readonly phaseThresholdsBp: readonly number[];
+  readonly phaseTitles: Readonly<Record<1 | 2, string>>;
+  readonly ultimates: Readonly<Record<string, string>>;
+  readonly phaseUltimates?: Readonly<Partial<Record<1 | 2 | 3, Readonly<Record<string, string>>>>>;
+  readonly phaseDefaultUltimates?: Readonly<Partial<Record<1 | 2 | 3, string>>>;
+  readonly defaultUltimate: string;
+}
+
 export const BOSS_PRESENTATION_CATALOG = {
   f3_abyss: {
     archetypeId: 'f3_abyss' as BossArchetypeId, floor: 3 as const, bossName: '渊蚀兽', bossTitle: '渊蚀守坛',
@@ -86,9 +103,22 @@ export const BOSS_PRESENTATION_CATALOG = {
     phaseTitles: { 1: '古窑封土', 2: '开窑焚火' } as Readonly<Record<1 | 2, string>>,
     ultimates: { kiln_inferno: '窑烬焚坛' } as Readonly<Record<string, string>>, defaultUltimate: '窑烬焚坛',
   },
-} as const;
+  f3_fume: {
+    archetypeId: 'f3_fume' as BossArchetypeId, floor: 3 as const, bossName: '瘴蚀兽', bossTitle: '赤瘴荆坛',
+    warningSummary: '越排狙后 · 清护卫/施弱/封能打断「赤瘴狙阵」，半血唤援合围',
+    entranceSubtitleTag: '第 3 层 · 赤瘴荆坛', maxPhases: 2 as const, phaseThresholdsBp: [5000] as readonly number[],
+    phaseTitles: { 1: '赤瘴布阵', 2: '焦瘴合围' } as Readonly<Record<1 | 2, string>>,
+    ultimates: { fume_blight: '赤瘴狙阵' } as Readonly<Record<string, string>>,
+    phaseUltimates: {
+      1: { fume_blight: '赤瘴狙阵' },
+      2: { fume_blight: '焦瘴覆阵' },
+    } as Readonly<Partial<Record<1 | 2 | 3, Readonly<Record<string, string>>>>>,
+    phaseDefaultUltimates: { 1: '赤瘴狙阵', 2: '焦瘴覆阵' } as Readonly<Partial<Record<1 | 2 | 3, string>>>,
+    defaultUltimate: '赤瘴狙阵',
+  },
+} as const satisfies Readonly<Record<string, BossPresentationCatalogEntry>>;
 
-const FALLBACK_ENTRY = {
+const FALLBACK_ENTRY: BossPresentationCatalogEntry = {
   archetypeId: 'f3_abyss' as BossArchetypeId, floor: 3 as const, bossName: '夜墟镇守', bossTitle: '古庭镇守',
   warningSummary: '蓄力蓄势 · 留心机制打断镇守大招', entranceSubtitleTag: '镇守首领',
   maxPhases: 2 as const, phaseThresholdsBp: [5000] as readonly number[],
@@ -105,7 +135,7 @@ export function formatInterruptInstruction(kinds: readonly BossInterruptKind[], 
   const weak = minWeakness !== undefined && Number.isFinite(minWeakness) ? Math.max(1, Math.floor(minWeakness)) : 2;
   const labels: Readonly<Record<BossInterruptKind, string>> = {
     shield_break: '击破护盾', counter_element: `${ELEMENT_LABELS[getCounterElement(currentElement)] ?? '水'}行命中`,
-    min_weakness: `施弱至≥${weak}`, charge_lock: '施加封能', clear_adds: '清空从兽',
+    min_weakness: `施弱至≥${weak}`, charge_lock: '施加封能', clear_adds: '清除护卫',
   };
   const clauses: string[] = [];
   for (let i = 0; i < kinds.length; i += 1) {
@@ -116,13 +146,24 @@ export function formatInterruptInstruction(kinds: readonly BossInterruptKind[], 
   return clauses.length === 0 ? '打断：按机制反制' : clauses.length === 1 ? `打断：${clauses[0]}` : `任一打断：${clauses.join(' 或 ')}`;
 }
 
-export function resolveBossUltimateDisplayName(ultimateId: string): string | undefined {
+export function resolveBossUltimateDisplayName(ultimateId: string, phase?: 1 | 2 | 3): string | undefined {
   const id = trimStr(ultimateId);
   if (id.length === 0) return undefined;
-  const catalogEntries = Object.values(BOSS_PRESENTATION_CATALOG);
+  const normPhase: 1 | 2 | 3 | undefined =
+    phase !== undefined && Number.isFinite(phase)
+      ? (Math.floor(phase) <= 1 ? 1 : Math.floor(phase) >= 3 ? 3 : 2)
+      : undefined;
+  const catalogEntries: readonly BossPresentationCatalogEntry[] = Object.values(BOSS_PRESENTATION_CATALOG);
   for (let i = 0; i < catalogEntries.length; i += 1) {
     const entry = catalogEntries[i];
-    if (entry !== undefined && Object.prototype.hasOwnProperty.call(entry.ultimates, id)) {
+    if (entry === undefined) continue;
+    if (normPhase !== undefined && entry.phaseUltimates !== undefined) {
+      const phasedMap = entry.phaseUltimates[normPhase] ?? (normPhase > 2 ? entry.phaseUltimates[2] : undefined);
+      if (phasedMap !== undefined && Object.prototype.hasOwnProperty.call(phasedMap, id)) {
+        return phasedMap[id];
+      }
+    }
+    if (Object.prototype.hasOwnProperty.call(entry.ultimates, id)) {
       return entry.ultimates[id];
     }
   }
@@ -132,15 +173,21 @@ export function resolveBossUltimateDisplayName(ultimateId: string): string | und
 export function getBossPresentationMeta(
   archetypeId: BossArchetypeId | string, phase: 1 | 2 | 3, ultimateId?: string, currentElement?: ElementId,
 ): BossPresentationMeta {
-  const e = Object.prototype.hasOwnProperty.call(BOSS_PRESENTATION_CATALOG, archetypeId)
+  const e: BossPresentationCatalogEntry = Object.prototype.hasOwnProperty.call(BOSS_PRESENTATION_CATALOG, archetypeId)
     ? BOSS_PRESENTATION_CATALOG[archetypeId as keyof typeof BOSS_PRESENTATION_CATALOG]
     : FALLBACK_ENTRY;
   const raw = Number.isFinite(phase) ? Math.floor(phase) : 1;
   const p: 1 | 2 | 3 = raw <= 1 ? 1 : raw >= e.maxPhases ? e.maxPhases : 2;
   const uId = trimStr(ultimateId);
+  const phasedUltMap = e.phaseUltimates?.[p];
+  const phaseFallbackUlt = e.phaseDefaultUltimates?.[p] ?? e.defaultUltimate;
   const ultimateName = uId.length > 0
-    ? ((Object.prototype.hasOwnProperty.call(e.ultimates, uId) ? e.ultimates[uId] : resolveBossUltimateDisplayName(uId)) ?? e.defaultUltimate)
-    : e.defaultUltimate;
+    ? ((phasedUltMap !== undefined && Object.prototype.hasOwnProperty.call(phasedUltMap, uId)
+        ? phasedUltMap[uId]
+        : Object.prototype.hasOwnProperty.call(e.ultimates, uId)
+          ? e.ultimates[uId]
+          : resolveBossUltimateDisplayName(uId, p)) ?? phaseFallbackUlt)
+    : phaseFallbackUlt;
   return {
     archetypeId: e.archetypeId, floor: e.floor, bossName: e.bossName, bossTitle: e.bossTitle,
     warningSummary: e.warningSummary, entranceSubtitleTag: e.entranceSubtitleTag, phase: p, maxPhases: e.maxPhases,
@@ -432,7 +479,17 @@ function drawBossChargeStrip(ctx: CanvasRenderingContext2D, charge: BossStageCha
         cx += pW + 6;
       }
     }
-    const tW = strCache.tgtT.length > 0 ? measurePx(ctx, FONT_SANS_12_B, strCache.tgtT, 12) + 12 : 0;
+    let drewBackSnipePill = false;
+    if (charge.targetRow === 'back') {
+      const sW = measurePx(ctx, FONT_SANS_12_B, '后排狙击', 12) + 12;
+      if (cx + sW + 64 <= leftLimit) {
+        drawPill(ctx, cx, cy - 9, sW, 18, PALETTE.amberPrimary, PALETTE.inkDeep, '后排狙击', PALETTE.textOnAmber, FONT_SANS_12_B, false);
+        cx += sW + 6;
+        drewBackSnipePill = true;
+      }
+    }
+    const suppressRedundantTarget = drewBackSnipePill && strCache.tgtT === '后排';
+    const tW = !suppressRedundantTarget && strCache.tgtT.length > 0 ? measurePx(ctx, FONT_SANS_12_B, strCache.tgtT, 12) + 12 : 0;
     const cW = measurePx(ctx, FONT_SANS_13_B, strCache.chgL, 13);
     const showT = tW > 0 && cx + cW + 8 + tW <= leftLimit;
     const drawW = Math.min(cW, Math.max(60, leftLimit - cx - (showT ? tW + 8 : 0)));
@@ -477,6 +534,7 @@ export function drawBossEntranceWarning(
 // --- 6. Ceremonial Director (`BossStageDirector`, 6 Live Ceremonies) ---
 
 const SHARD_POOL_CAP = 24;
+const UNLEASH_FLASH_MIN_INTERVAL_MS = 334;
 const PHASE_MS = 900; const ELEM_SHIFT_MS = 820; const SUMMON_MS = 480; const INTERRUPT_MS = 680; const UNLEASH_MS = 760; const DEFEAT_MS = 1250;
 interface Shard { active: boolean; ageMs: number; durMs: number; x: number; y: number; vx: number; vy: number; size: number; angle: number; spin: number; color: string }
 interface Slot { active: boolean; ageMs: number; durMs: number; delayMs?: number }
@@ -484,6 +542,8 @@ interface Slot { active: boolean; ageMs: number; durMs: number; delayMs?: number
 export class BossStageDirector {
   private reducedMotion: boolean;
   private reducedStimulus: boolean;
+  private elapsedMs = 0;
+  private lastUnleashFlashMs = -1e9;
   private readonly shards: Shard[];
   private shardCursor = 0;
   private activeShards = 0;
@@ -494,7 +554,7 @@ export class BossStageDirector {
   private readonly elemShift = { active: false, ageMs: 0, durMs: ELEM_SHIFT_MS, fromElement: 'earth' as ElementId, toElement: 'fire' as ElementId, badge: '', x: BATTLE_STAGE_SLOTS.foeFront.x, y: BATTLE_STAGE_SLOTS.foeFront.y };
   private readonly summon = { active: false, ageMs: 0, durMs: SUMMON_MS, badge: '', x: BATTLE_STAGE_SLOTS.foeBackSlots[1].x, y: BATTLE_STAGE_SLOTS.foeBackSlots[1].y };
   private readonly interrupt = { active: false, ageMs: 0, durMs: INTERRUPT_MS, head: '', sub: '', x: BATTLE_STAGE_SLOTS.foeFront.x, y: BATTLE_STAGE_SLOTS.foeFront.y };
-  private readonly unleash = { active: false, ageMs: 0, durMs: UNLEASH_MS, delayMs: 0, shakePending: false, shakeSeed: 0, element: 'water' as ElementId, head: '', sub: '' };
+  private readonly unleash = { active: false, ageMs: 0, durMs: UNLEASH_MS, delayMs: 0, shakePending: false, shakeSeed: 0, suppressFlash: false, flashPending: false, targetRow: 'all' as BattleRow | 'all', element: 'water' as ElementId, head: '', sub: '' };
   private readonly defeat = { active: false, ageMs: 0, durMs: DEFEAT_MS, outcome: 'slain' as 'slain' | 'pacted', head: '', name: '', reward: '' };
   private readonly slots: readonly Slot[];
 
@@ -519,10 +579,13 @@ export class BossStageDirector {
   }
 
   public reset(): void {
+    this.elapsedMs = 0;
+    this.lastUnleashFlashMs = -1e9;
     for (const s of this.shards) s.active = false;
     this.activeShards = 0; Object.assign(this.shakeSt, { active: false, ageMs: 0, durMs: 1, amp: 0 }); this.shakeOut.x = 0; this.shakeOut.y = 0;
     for (const sl of this.slots) { sl.active = false; sl.ageMs = 0; }
     this.unleash.delayMs = 0; this.unleash.shakePending = false;
+    this.unleash.suppressFlash = false; this.unleash.flashPending = false; this.unleash.targetRow = 'all';
   }
 
   public getActiveShardCount(): number { return this.activeShards; }
@@ -583,7 +646,7 @@ export class BossStageDirector {
     }
   }
 
-  public triggerUltimateUnleashed(p: { readonly ultimateName?: string; readonly ultimateId?: string; readonly archetypeId: BossArchetypeId; readonly element: Element; readonly totalDamage: number; readonly targetsHit: number; readonly delayMs?: number }): void {
+  public triggerUltimateUnleashed(p: { readonly ultimateName?: string; readonly ultimateId?: string; readonly archetypeId: BossArchetypeId; readonly element: Element; readonly totalDamage: number; readonly targetsHit: number; readonly delayMs?: number; readonly targetRow?: BattleRow | 'all' }): void {
     const dmg = nonNegInt(p.totalDamage, 0); const hits = nonNegInt(p.targetsHit, 0);
     const delayMs = this.reducedMotion ? 0 : clamp(p.delayMs !== undefined && Number.isFinite(p.delayMs) ? p.delayMs : 0, 0, 1500);
     const name = trimStr(p.ultimateName) || getBossPresentationMeta(p.archetypeId, 1, p.ultimateId, p.element).ultimateName;
@@ -592,6 +655,23 @@ export class BossStageDirector {
     this.unleash.element = p.element; this.unleash.head = `大招倾泻 · 承伤 ${dmg}`;
     this.unleash.sub = hits > 0 ? `「${name}」· 命中 ${hits} 兽` : `「${name}」`;
     this.unleash.shakeSeed = seed;
+    this.unleash.targetRow =
+      p.targetRow ?? (p.archetypeId === 'f3_fume' && p.ultimateId === 'fume_blight' && hits === 1 ? 'back' : 'all');
+    if (this.reducedMotion || this.reducedStimulus) {
+      this.unleash.suppressFlash = true;
+      this.unleash.flashPending = false;
+    } else if (delayMs > 0) {
+      this.unleash.suppressFlash = false;
+      this.unleash.flashPending = true;
+    } else {
+      this.unleash.flashPending = false;
+      if (this.elapsedMs - this.lastUnleashFlashMs < UNLEASH_FLASH_MIN_INTERVAL_MS) {
+        this.unleash.suppressFlash = true;
+      } else {
+        this.unleash.suppressFlash = false;
+        this.lastUnleashFlashMs = this.elapsedMs;
+      }
+    }
     if (!this.reducedMotion) {
       if (delayMs > 0) this.unleash.shakePending = true;
       else { this.unleash.shakePending = false; this.shake(6, 280, seed); }
@@ -614,8 +694,19 @@ export class BossStageDirector {
 
   public update(dtMs: number): void {
     if (!Number.isFinite(dtMs) || dtMs <= 0) return;
+    this.elapsedMs += dtMs;
     const dtSec = dtMs * 0.001;
     for (const s of this.slots) if (s.active && (s.ageMs += dtMs) >= (s.delayMs ?? 0) + s.durMs) s.active = false;
+    if (this.unleash.active && this.unleash.flashPending && this.unleash.ageMs >= this.unleash.delayMs) {
+      this.unleash.flashPending = false;
+      const triggerTimeMs = this.elapsedMs - Math.max(0, this.unleash.ageMs - this.unleash.delayMs);
+      if (this.reducedMotion || this.reducedStimulus || triggerTimeMs - this.lastUnleashFlashMs < UNLEASH_FLASH_MIN_INTERVAL_MS) {
+        this.unleash.suppressFlash = true;
+      } else {
+        this.unleash.suppressFlash = false;
+        this.lastUnleashFlashMs = triggerTimeMs;
+      }
+    }
     let delayedShakeJustStarted = false;
     if (this.unleash.active && this.unleash.shakePending && this.unleash.ageMs >= this.unleash.delayMs) {
       this.unleash.shakePending = false;
@@ -631,8 +722,17 @@ export class BossStageDirector {
       if (this.reducedMotion || sk.ageMs >= sk.durMs) { sk.active = false; this.shakeOut.x = 0; this.shakeOut.y = 0; }
       else {
         const decay = (1 - clamp(sk.ageMs / sk.durMs, 0, 1)) ** 2; const maxA = this.reducedStimulus ? 1 : 6; const amp = Math.min(sk.amp, maxA);
-        this.shakeOut.x = clamp(Math.sin(sk.ageMs * 0.058 + sk.px) * amp * decay, -maxA, maxA);
-        this.shakeOut.y = clamp(Math.cos(sk.ageMs * 0.071 + sk.py) * amp * 0.72 * decay, -maxA, maxA);
+        if (this.reducedStimulus) {
+          const dirX = Math.cos(sk.px) >= 0 ? 1 : -1;
+          const dirY = Math.sin(sk.py) >= 0 ? 1 : -1;
+          const rx = clamp(dirX * amp * decay, -1, 1);
+          const ry = clamp(dirY * amp * 0.72 * decay, -1, 1);
+          this.shakeOut.x = rx === 0 ? 0 : rx;
+          this.shakeOut.y = ry === 0 ? 0 : ry;
+        } else {
+          this.shakeOut.x = clamp(Math.sin(sk.ageMs * 0.058 + sk.px) * amp * decay, -maxA, maxA);
+          this.shakeOut.y = clamp(Math.cos(sk.ageMs * 0.071 + sk.py) * amp * 0.72 * decay, -maxA, maxA);
+        }
       }
     } else { this.shakeOut.x = 0; this.shakeOut.y = 0; }
     if (this.activeShards > 0) {
@@ -800,32 +900,50 @@ export class BossStageDirector {
       const bx = clamp(Math.round(cx - bw * 0.5), VIEWPORT.safePadding, Math.max(VIEWPORT.safePadding, w - VIEWPORT.safePadding - bw));
       const floatY = this.reducedMotion ? 0 : -4 * easeOutCubic(t);
       const hudLayout = resolveBossHudLayout(w);
-      const minSafeY = Math.max(VIEWPORT.safePadding, hudLayout.y + hudLayout.barHeight + 6);
+      const minSafeY = Math.max(
+        VIEWPORT.safePadding,
+        hudLayout.chargeStripY + hudLayout.chargeHeight + 6,
+      );
       const maxSafeY = Math.max(minSafeY, h - HUD_BANDS.bottomDockHeight - badgeH - 8);
-      let phaseTop = h;
-      let phaseBottom = 0;
+      const blockers: Array<{ readonly top: number; readonly bot: number }> = [];
+      if (this.unleash.active && this.unleash.ageMs >= this.unleash.delayMs) {
+        const unleashCenterY = clampCenter(
+          this.phase.active ? h * 0.27 : h * 0.34,
+          33,
+          h - HUD_BANDS.bottomDockHeight,
+        );
+        blockers.push({ top: unleashCenterY - 33, bot: unleashCenterY + 33 });
+      }
+      if (interruptTopY !== null) {
+        blockers.push({ top: interruptTopY, bot: interruptTopY + 66 });
+      }
       if (this.phase.active) {
         const phaseCenterY = this.interrupt.active || this.unleash.active ? h * 0.49 : h * 0.43;
         const clampedPhaseCenter = clampCenter(phaseCenterY, 39, h);
-        phaseTop = clampedPhaseCenter - 39;
-        phaseBottom = clampedPhaseCenter + 39;
+        blockers.push({ top: clampedPhaseCenter - 39, bot: clampedPhaseCenter + 39 });
       }
-      let by = Math.round(cy - 104 - badgeH * 0.5 + floatY);
-      if (this.phase.active && by + badgeH > phaseTop - 8) {
-        by = Math.round(phaseTop - 8 - badgeH);
-      }
-      if (interruptTopY !== null) {
-        const interruptBottomY = interruptTopY + 66;
-        if (by + badgeH > interruptTopY - 6 && by < interruptBottomY + 6) {
-          const aboveInt = Math.round(interruptTopY - 8 - badgeH);
-          const belowInt = Math.round(interruptBottomY + 8);
-          if (aboveInt >= minSafeY) {
-            by = aboveInt;
-          } else if (!this.phase.active || belowInt + badgeH <= phaseTop - 6) {
-            by = belowInt;
-          } else {
-            by = Math.round(phaseBottom + 10);
+      const overlapsAny = (candY: number): boolean =>
+        blockers.some((b) => candY + badgeH > b.top - 6 && candY < b.bot + 6);
+      const preferredY = clamp(Math.round(cy - 104 - badgeH * 0.5 + floatY), minSafeY, maxSafeY);
+      let by = preferredY;
+      if (overlapsAny(by)) {
+        const candidates: number[] = [];
+        for (const b of blockers) {
+          candidates.push(Math.round(b.top - 8 - badgeH));
+          candidates.push(Math.round(b.bot + 8));
+        }
+        let bestY: number | null = null;
+        let bestDist = Number.POSITIVE_INFINITY;
+        for (const rawC of candidates) {
+          if (rawC < minSafeY || rawC > maxSafeY || overlapsAny(rawC)) continue;
+          const dist = Math.abs(rawC - preferredY);
+          if (dist < bestDist) {
+            bestDist = dist;
+            bestY = rawC;
           }
+        }
+        if (bestY !== null) {
+          by = bestY;
         }
       }
       by = clamp(by, minSafeY, maxSafeY);
@@ -858,24 +976,38 @@ export class BossStageDirector {
     const t = clamp(effAge / Math.max(1, s.durMs), 0, 1);
     const alpha = envelopeAlpha(effAge, s.durMs, 55, 540); if (alpha <= 0.02) return;
     const elColor = ELEMENT_COLORS[s.element] ?? PALETTE.dangerCoral; const sx = w / VIEWPORT.width; const sy = h / VIEWPORT.height;
+    const calmRing = this.reducedStimulus || s.suppressFlash;
+    const isBackSnipe = s.targetRow === 'back';
     ctx.save();
     try {
       if (this.reducedMotion) {
         ctx.globalAlpha = alpha; ctx.strokeStyle = PALETTE.foeOchre; ctx.lineWidth = 3;
         ctx.strokeRect(VIEWPORT.safePadding + 2, HUD_BANDS.topBarHeight + 8, Math.max(40, w - (VIEWPORT.safePadding + 2) * 2), Math.max(40, h - HUD_BANDS.topBarHeight - HUD_BANDS.bottomDockHeight - 16));
-      } else if (this.reducedStimulus) {
+      } else if (calmRing) {
         ctx.globalAlpha = clamp(alpha * 0.45, 0, 1);
-        ctx.beginPath(); ctx.arc(BATTLE_STAGE_SLOTS.allyFront.x * sx, BATTLE_STAGE_SLOTS.allyFront.y * sy, 34 + 38 * easeOutCubic(t), 0, Math.PI * 2); paint(ctx, null, elColor, 2);
+        const anchor = isBackSnipe ? BATTLE_STAGE_SLOTS.allyBackSlots[0] : BATTLE_STAGE_SLOTS.allyFront;
+        ctx.beginPath(); ctx.arc(anchor.x * sx, anchor.y * sy, 34 + 38 * easeOutCubic(t), 0, Math.PI * 2); paint(ctx, null, elColor, 2);
       } else {
         const waveX = w * (0.58 - 0.46 * easeOutCubic(t)); const topY = Math.max(HUD_BANDS.topBarHeight + 48, h * 0.22); const botY = Math.min(h - HUD_BANDS.bottomDockHeight - 12, h * 0.64); const bw = clamp(w * 0.09, 64, 118);
         ctx.globalAlpha = clamp(alpha * 0.88, 0, 1);
         ctx.beginPath(); ctx.moveTo(waveX + bw, topY); ctx.lineTo(waveX, (topY + botY) * 0.5); ctx.lineTo(waveX + bw, botY); ctx.lineTo(waveX + bw * 0.48, botY); ctx.lineTo(waveX - bw * 0.42, (topY + botY) * 0.5); ctx.lineTo(waveX + bw * 0.48, topY); ctx.closePath();
         paint(ctx, WAVE_FILLS[s.element] ?? CHARGE_TINT, elColor, 2.4);
         const r = 0.7 + 0.55 * easeOutCubic(t);
-        for (const p of ALLY_UNLEASH_SLOTS) { traceDiamond(ctx, p.x * sx, p.y * sy + 18, 36 * r, 16 * r); paint(ctx, null, PALETTE.dangerCoral, 1.6); }
+        if (isBackSnipe) {
+          const backPrimary = BATTLE_STAGE_SLOTS.allyBackSlots[0];
+          const backSecondary = BATTLE_STAGE_SLOTS.allyBackSlots[1];
+          traceDiamond(ctx, backPrimary.x * sx, backPrimary.y * sy + 18, 38 * r, 17 * r);
+          paint(ctx, null, PALETTE.dangerCoral, 2.0);
+          traceDiamond(ctx, backPrimary.x * sx, backPrimary.y * sy + 18, 25 * r, 11 * r);
+          paint(ctx, null, PALETTE.amberBright, 1.4);
+          traceDiamond(ctx, backSecondary.x * sx, backSecondary.y * sy + 18, 26 * r, 12 * r);
+          paint(ctx, null, PALETTE.foeOchre, 1.2);
+        } else {
+          for (const p of ALLY_UNLEASH_SLOTS) { traceDiamond(ctx, p.x * sx, p.y * sy + 18, 36 * r, 16 * r); paint(ctx, null, PALETTE.dangerCoral, 1.6); }
+        }
       }
     } finally { ctx.restore(); }
     const unleashCenterY = this.phase.active ? h * 0.27 : h * 0.34;
-    this.drawCard(ctx, w, w * 0.5, clampCenter(unleashCenterY, 33, h - HUD_BANDS.bottomDockHeight), 1, alpha, 260, s.head, FONT_SERIF_22, 22, s.sub, PALETTE.dangerCoral, this.reducedMotion ? PALETTE.foeOchre : elColor, CORAL_INNER, CHARGE_TINT);
+    this.drawCard(ctx, w, w * 0.5, clampCenter(unleashCenterY, 33, h - HUD_BANDS.bottomDockHeight), 1, alpha, 260, s.head, FONT_SERIF_22, 22, s.sub, PALETTE.dangerCoral, this.reducedMotion ? PALETTE.foeOchre : elColor, CORAL_INNER, calmRing ? undefined : CHARGE_TINT);
   }
 }

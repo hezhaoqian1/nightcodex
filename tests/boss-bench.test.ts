@@ -31,22 +31,26 @@ describe('Headless boss benchmark (tools/balance/boss-bench.ts)', { timeout: 20_
     expect(summarizeBossBenchRows(reportA.rows)).toEqual(reportA.summary);
   });
 
-  it('exercises f3_abyss & f3_kiln Phase 2, telegraphs/interrupts ultimates, and rewards counter play', () => {
-    const report = runBossBenchmark({ runs: 2, seed: 20001, bossIds: ['f3_abyss', 'f3_kiln'] });
+  it('exercises f3_abyss, f3_kiln & f3_fume Phase 2, telegraphs/interrupts ultimates, and rewards counter play', () => {
+    const report = runBossBenchmark({ runs: 2, seed: 20001, bossIds: ['f3_abyss', 'f3_kiln', 'f3_fume'] });
     const get = (bossId: BossCaseId, profile: BenchProfileId) =>
       report.rows.find((r) => r.bossId === bossId && r.profile === profile);
     const aBlind = get('f3_abyss', 'blind'), aTyp = get('f3_abyss', 'typical'), aCnt = get('f3_abyss', 'counter');
     const kBlind = get('f3_kiln', 'blind'), kTyp = get('f3_kiln', 'typical'), kCnt = get('f3_kiln', 'counter');
+    const fBlind = get('f3_fume', 'blind'), fTyp = get('f3_fume', 'typical'), fCnt = get('f3_fume', 'counter');
 
-    expect(aBlind && aTyp && aCnt && kBlind && kTyp && kCnt).toBeTruthy();
-    if (!aBlind || !aTyp || !aCnt || !kBlind || !kTyp || !kCnt) return;
+    expect(aBlind && aTyp && aCnt && kBlind && kTyp && kCnt && fBlind && fTyp && fCnt).toBeTruthy();
+    if (!aBlind || !aTyp || !aCnt || !kBlind || !kTyp || !kCnt || !fBlind || !fTyp || !fCnt) return;
 
-    // f3_abyss: Phase 2 + telegraph/interrupt telemetry fire cleanly & counter decisively outperforms blind/typical.
+    // f3_abyss: Phase 2 + genuine shield-break counterplay (blind Slot-0 must NOT 100%-interrupt) & counter 0 faint.
     expect(aCnt.phase2Rate).toBe(1);
     expect(aTyp.phase2Rate).toBe(1);
     expect(aCnt.ultimatesTelegraphed).toBeGreaterThan(0);
     expect(aCnt.ultimatesInterrupted).toBeGreaterThan(0);
+    expect(aBlind.interruptRate).toBeLessThan(1);
     expect(aCnt.winRate).toBe(1);
+    expect(aCnt.interruptRate).toBe(1);
+    expect(aCnt.avgPartyFainted).toBe(0);
     expect(aCnt.winRate).toBeGreaterThan(aTyp.winRate);
     expect(aCnt.avgPartyFainted).toBeLessThan(aBlind.avgPartyFainted);
     expect(aCnt.avgPartyDamage).toBeLessThan(aBlind.avgPartyDamage);
@@ -59,6 +63,19 @@ describe('Headless boss benchmark (tools/balance/boss-bench.ts)', { timeout: 20_
     expect(kTyp.ultimatesInterrupted).toBeGreaterThan(0);
     expect(kCnt.winRate).toBeGreaterThan(kBlind.winRate);
     expect(kCnt.avgPartyFainted).toBeLessThan(kBlind.avgPartyFainted);
+
+    // f3_fume: Phase 2 + backline snipe/AoE blight punish blind & typical, while counter interrupts cleanly and wins 100%.
+    expect(fCnt.phase2Rate).toBe(1);
+    expect(fCnt.ultimatesTelegraphed).toBeGreaterThan(0);
+    expect(fCnt.ultimatesInterrupted).toBeGreaterThan(0);
+    expect(fCnt.ultimatesUnleashed).toBe(0);
+    expect(fBlind.ultimatesUnleashed).toBeGreaterThan(0);
+    expect(fTyp.ultimatesUnleashed).toBeGreaterThan(0);
+    expect(fCnt.winRate).toBe(1);
+    expect(fCnt.winRate).toBeGreaterThan(fBlind.winRate);
+    expect(fCnt.winRate).toBeGreaterThan(fTyp.winRate);
+    expect(fCnt.avgPartyFainted).toBeLessThan(fBlind.avgPartyFainted);
+    expect(fCnt.avgPartyDamage).toBeLessThan(fBlind.avgPartyDamage);
   });
 
   it('renders a clean Markdown benchmark table via formatBossBenchMarkdown', () => {

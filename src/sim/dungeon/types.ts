@@ -104,6 +104,23 @@ export interface TrapNode {
   readonly visible: boolean;
 }
 
+export type SecretRoomKind = 'relic_cache' | 'shrine_alcove' | 'lore_vault';
+
+export interface SecretRoomNode {
+  readonly id: string;
+  /** Breakable cracked-wall tile separating the main dungeon from the hidden chamber. */
+  readonly crackedWallPos: Point;
+  /** Interior anchor / reward point inside the hidden chamber (walkable `'floor'` tile). */
+  readonly pos: Point;
+  /** All interior walkable tile coordinates belonging to this secret chamber. */
+  readonly chamberTiles: readonly Point[];
+  readonly kind: SecretRoomKind;
+  /** False until the player breaks/inspects the cracked wall via `revealSecretRoom`. */
+  readonly revealed: boolean;
+  /** False until the player claims the secret chamber's interior reward/interaction. */
+  readonly claimed: boolean;
+}
+
 export interface DungeonFloor {
   readonly width: number;
   readonly height: number;
@@ -121,6 +138,7 @@ export interface DungeonFloor {
   readonly altars?: readonly AltarNode[];
   readonly eliteTrials?: readonly EliteTrialNode[];
   readonly traps?: readonly TrapNode[];
+  readonly secretRooms?: readonly SecretRoomNode[];
   readonly visionRadius: number;
   readonly visible: readonly boolean[];
   readonly explored: readonly boolean[];
@@ -138,6 +156,7 @@ export interface DungeonConfig {
   readonly includeAltar?: boolean;
   readonly includeEliteTrial?: boolean;
   readonly includeTraps?: boolean;
+  readonly includeSecretRoom?: boolean;
   readonly useFloorProfile?: boolean;
   readonly speciesPool?: readonly string[];
   readonly eliteSpeciesPool?: readonly string[];
@@ -153,6 +172,7 @@ export type MoveOutcome =
   | 'vault'
   | 'altar'
   | 'elite_trial'
+  | 'secret'
   | 'trap'
   | 'stairs';
 
@@ -166,7 +186,14 @@ export interface MoveResult {
   readonly vaultId?: string;
   readonly altarId?: string;
   readonly eliteTrialId?: string;
+  readonly secretRoomId?: string;
   readonly trapId?: string;
+}
+
+export interface RevealSecretRoomResult {
+  readonly floor: DungeonFloor;
+  readonly revealed: boolean;
+  readonly secretRoomId?: string;
 }
 
 export interface AlertEncountersOptions {
@@ -212,11 +239,12 @@ export interface FindPathOptions {
   readonly avoidTraps?: boolean;
   /**
    * When true, `stairsPos` and all active static POIs (unclaimed `shrines`,
-   * unused `sanctuaries`, unopened `vaults`, unused `altars`, and unresolved
-   * `eliteTrials` where `claimed`/`used`/`opened`/`resolved !== true`) on
-   * intermediate tiles are treated as impassable while leaving `from` and `to`
-   * passable (mirroring `avoidTraps` so chasing encounters can still approach
-   * a player standing on stairs or an active POI without stepping onto it).
+   * unused `sanctuaries`, unopened `vaults`, unused `altars`, unresolved
+   * `eliteTrials`, and revealed unclaimed `secretRooms` where
+   * `revealed === true && claimed === false`) on intermediate tiles are
+   * treated as impassable while leaving `from` and `to` passable (mirroring
+   * `avoidTraps` so chasing encounters can still approach a player standing on
+   * stairs or an active POI without stepping onto it).
    */
   readonly avoidStaticPois?: boolean;
 }

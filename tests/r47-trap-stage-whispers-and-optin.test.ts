@@ -931,6 +931,8 @@ describe('R47-B Item 2: ExploreScene ?trap=1 Opt-In, Restart, Stage Stripping, S
         floorThemeMode: true,
         dedupeFloorEncounters: true,
         battleRewardMode: true,
+        relicSynergyMode: true,
+        eliteTrialMode: true,
       });
       expect(stateHash(defaultScene.runState!)).toBe(stateHash(expectedDefaultBaseline));
     } finally {

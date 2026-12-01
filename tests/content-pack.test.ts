@@ -684,8 +684,8 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
       encounterableSpecies.add(enc.speciesId);
     }
 
-    // All 60 species remain encounterable across Floors 1..5, and every live 2-enemy authored entry carries valid partnerSpeciesId & v1.2 enemySlots
-    expect(encounterableSpecies.size).toBe(60);
+    // All 72 species remain encounterable across Floors 1..5, and every live 2-enemy authored entry carries valid partnerSpeciesId & v1.2 enemySlots
+    expect(encounterableSpecies.size).toBe(72);
     const speciesIdSet = new Set(CONTENT_PACK.species.map((s) => s.id));
     for (const enc of CONTENT_PACK.encounters) {
       expect(enc.partnerSpeciesId).toBeDefined();
@@ -1420,10 +1420,10 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
       }
     }
 
-    expect(executedSkillIds.size).toBe(132);
-    expect(activeAttackOrStripCount + activeNonDamageCount + passiveSkillCount).toBe(132);
-    expect(activeAttackOrStripCount).toBe(98);
-    expect(activeNonDamageCount).toBe(11);
+    expect(executedSkillIds.size).toBe(156);
+    expect(activeAttackOrStripCount + activeNonDamageCount + passiveSkillCount).toBe(156);
+    expect(activeAttackOrStripCount).toBe(119);
+    expect(activeNonDamageCount).toBe(14);
     expect(passiveSkillCount).toBe(23);
 
     // 2. Live shield_broken bondCondition & sameClanCount + basePactBp on seal_edict (startingShield: 26)
@@ -1784,9 +1784,9 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
 
     const vm = projectRunStateToViewModel(stateWithAllRelics, { content: CONTENT_PACK });
 
-    // 1. All 60 species project with localized Chinese names, non-empty lore, and zero missing-pack fallback strings
-    expect(vm.codex.totalSpecies).toBe(60);
-    expect(vm.codex.entries).toHaveLength(60);
+    // 1. All 72 species project with localized Chinese names, non-empty lore, and zero missing-pack fallback strings
+    expect(vm.codex.totalSpecies).toBe(72);
+    expect(vm.codex.entries).toHaveLength(72);
     const projectedAffixIds = new Set<string>();
     for (const entry of vm.codex.entries) {
       expect(entry.name).not.toBe(entry.speciesId);
@@ -1955,11 +1955,11 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     ).toBeGreaterThanOrEqual(1);
   });
 
-  it('projects Codex UI playstyle guides for ALL 60/60 species and locks exact live [J]/[K]/[L] HUD skill slot parity', () => {
+  it('projects Codex UI playstyle guides for ALL 72/72 species and locks exact live [J]/[K]/[L] HUD skill slot parity', () => {
     const skillById = new Map(CODEX_DATASET.skills.map((s) => [s.id, s]));
     const keyHintRe = /\[([JKL])\]「([^」]+)」/g;
 
-    expect(CODEX_DATASET.species).toHaveLength(60);
+    expect(CODEX_DATASET.species).toHaveLength(72);
     for (const rawSpecies of CODEX_DATASET.species) {
       const tip = rawSpecies.playstyleTip?.trim() ?? '';
       expect(tip.length, `${rawSpecies.id} must define a concise player-facing playstyleTip`).toBeGreaterThanOrEqual(60);
@@ -3000,8 +3000,10 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     expect(parityDoc, 'docs/PARITY.md must not retain stale 666/666 Part 1 frame counts').not.toContain('666/666');
     expect(parityDoc, 'docs/PARITY.md must not retain stale ebeb78578be3e2e1 Part 1 hash').not.toContain('ebeb78578be3e2e1');
     expect(parityDoc, 'docs/PARITY.md must not retain stale 35d6a546e72c7ac2 Part 1 hash').not.toContain('35d6a546e72c7ac2');
-    expect(parityDoc, 'docs/PARITY.md must cite current 662/662 Part 1 frame count').toContain('662/662');
-    expect(parityDoc, 'docs/PARITY.md must cite current 765b8323b55ceb4f Part 1 hash').toContain('765b8323b55ceb4f');
+    expect(parityDoc, 'docs/PARITY.md must not retain stale 662/662 Part 1 frame count').not.toContain('662/662');
+    expect(parityDoc, 'docs/PARITY.md must not retain stale 765b8323b55ceb4f Part 1 hash').not.toContain('765b8323b55ceb4f');
+    expect(parityDoc, 'docs/PARITY.md must cite current 694/694 Part 1 frame count').toContain('694/694');
+    expect(parityDoc, 'docs/PARITY.md must cite current 3b6f468cc591c6d8 Part 1 hash').toContain('3b6f468cc591c6d8');
 
     const unlocksDoc = readFileSync(resolve(process.cwd(), 'docs/UNLOCKS.md'), 'utf8');
     expect(
@@ -3122,17 +3124,17 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
   // Batch 6A & 6B Expansion (60 species / 132 skills / 96 relics / 96 affixes / 102 encounters) ContentPack & Doc Guards
   // =========================================================================
   it('projects all 12 Batch 6A species, 24 skills, 6 F2-F5 encounters, and 12 Batch 6B relics/affixes cleanly into live CONTENT_PACK and keeps docs synced with zero file:/// links', () => {
-    expect(CONTENT_PACK.species).toHaveLength(60);
-    expect(CONTENT_PACK.skills).toHaveLength(132);
+    expect(CONTENT_PACK.species.length).toBeGreaterThanOrEqual(60);
+    expect(CONTENT_PACK.skills.length).toBeGreaterThanOrEqual(132);
     expect(CONTENT_PACK.relics).toHaveLength(96);
     expect(CONTENT_PACK.affixes).toHaveLength(96);
-    expect(CODEX_DATASET.encounters).toHaveLength(102);
+    expect(CODEX_DATASET.encounters.length).toBeGreaterThanOrEqual(102);
 
     // 1. All 6 Batch 6A encounters are 100% live-reachable in CONTENT_PACK.encounters with independent lead slots & <= 50 slot weights
     const batch6aEncs = CODEX_DATASET.encounters.slice(96, 102);
     expect(batch6aEncs).toHaveLength(6);
     const liveIds = new Set(CONTENT_PACK.encounters.map((e) => e.encounterId));
-    expect(liveIds.size).toBe(102);
+    expect(liveIds.size).toBe(CODEX_DATASET.encounters.length);
     for (const enc of batch6aEncs) {
       expect(liveIds.has(enc.id), `Batch 6A encounter ${enc.id} must be live-reachable`).toBe(true);
       const slots = CONTENT_PACK.encounters.filter((e) => e.encounterId === enc.id);
@@ -3144,16 +3146,16 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
       expect(leadSlot, `Batch 6A encounter ${enc.id} must own an independent leadSpeciesId slot`).toBeDefined();
     }
 
-    // 2. 60/60 unique visualSeeds and non-empty habitatLabels in liveAdapter Codex projection
+    // 2. All species have pairwise-unique visualSeeds and non-empty habitatLabels in liveAdapter Codex projection
     const seeds = new Set(CONTENT_PACK.species.map((s) => s.visualSeed));
-    expect(seeds.size, 'All 60 species must have pairwise-unique visualSeeds').toBe(60);
+    expect(seeds.size, 'All species must have pairwise-unique visualSeeds').toBe(CONTENT_PACK.species.length);
     const sampleState = createRun(60101, {
       starterParty: [{ speciesId: 'echo_eave' }, { speciesId: 'corrode_moss' }, { speciesId: 'ember_candle' }],
       content: CONTENT_PACK,
     });
     const vm = projectRunStateToViewModel(sampleState, { content: CONTENT_PACK });
-    expect(vm.codex.totalSpecies).toBe(60);
-    for (const sp of CODEX_DATASET.species.slice(48)) {
+    expect(vm.codex.totalSpecies).toBe(CONTENT_PACK.species.length);
+    for (const sp of CODEX_DATASET.species.slice(48, 60)) {
       const entry = vm.codex.entries.find((e) => e.speciesId === sp.id);
       expect(entry, `Batch 6A species ${sp.id} missing from liveAdapter codex`).toBeDefined();
       expect(entry?.habitatLabel?.trim().length ?? 0, `Batch 6A species ${sp.id} missing habitatLabel`).toBeGreaterThan(0);
@@ -3161,15 +3163,15 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
 
     // 3. Docs sync & zero file:/// links across CODEX, BALANCE, PARITY, UNLOCKS
     const codexDoc = readFileSync(resolve(process.cwd(), 'docs/CODEX.md'), 'utf8');
-    expect(codexDoc, 'docs/CODEX.md must reflect 60 兽').toContain('60 兽');
-    expect(codexDoc, 'docs/CODEX.md must reflect 132 技').toContain('132 技');
+    expect(codexDoc, 'docs/CODEX.md must reflect current species count').toContain(`${String(CODEX_DATASET.species.length)} 兽`);
+    expect(codexDoc, 'docs/CODEX.md must reflect current skill count').toContain(`${String(CODEX_DATASET.skills.length)} 技`);
     expect(codexDoc, 'docs/CODEX.md must reflect 96 遗物').toContain('96 遗物');
     expect(codexDoc, 'docs/CODEX.md must reflect 96 词条').toContain('96 词条');
-    expect(codexDoc, 'docs/CODEX.md must reflect 102 遭遇').toContain('102 遭遇');
-    for (const sp of CODEX_DATASET.species.slice(48)) {
+    expect(codexDoc, 'docs/CODEX.md must reflect current encounter count').toContain(`${String(CODEX_DATASET.encounters.length)} 遭遇`);
+    for (const sp of CODEX_DATASET.species.slice(48, 60)) {
       expect(codexDoc, `docs/CODEX.md must document Batch 6A species ${sp.id}`).toContain(`\`${sp.id}\``);
     }
-    for (const sk of CODEX_DATASET.skills.slice(108)) {
+    for (const sk of CODEX_DATASET.skills.slice(108, 132)) {
       expect(codexDoc, `docs/CODEX.md must document Batch 6A skill ${sk.id}`).toContain(`\`${sk.id}\``);
     }
     for (const r of CODEX_DATASET.relics.slice(84)) {
@@ -3384,5 +3386,85 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
       codexDoc,
       `R24 F6 CODEX.md §14 header must sync live relic rarity counts (${String(cCount)} 普通 / ${String(uCount)} 罕见 / ${String(rCount)} 稀有)`,
     ).toContain(`${String(cCount)} 普通 / ${String(uCount)} 罕见 / ${String(rCount)} 稀有`);
+  });
+
+  // =========================================================================
+  // Batch 7A Expansion (72 species / 156 skills / 108 encounters) ContentPack & Doc Sync Guards
+  // =========================================================================
+  it('projects all 12 Batch 7A species, 24 active skills, and 6 F2-F5 showcase encounters cleanly into live CONTENT_PACK, liveAdapter Codex, and docs/{CODEX,PARITY,BALANCE,UNLOCKS}.md', () => {
+    expect(CONTENT_PACK.species).toHaveLength(72);
+    expect(CONTENT_PACK.skills).toHaveLength(156);
+    expect(CODEX_DATASET.encounters).toHaveLength(108);
+
+    const batch7aSpecies = CODEX_DATASET.species.slice(60, 72);
+    const batch7aSkills = CODEX_DATASET.skills.slice(132, 156);
+    const batch7aEncs = CODEX_DATASET.encounters.slice(102, 108);
+    expect(batch7aSpecies).toHaveLength(12);
+    expect(batch7aSkills).toHaveLength(24);
+    expect(batch7aEncs).toHaveLength(6);
+
+    // 1. All 6 Batch 7A encounters live-reachable in CONTENT_PACK.encounters with independent lead slots & <= 50 slot weights
+    const liveIds = new Set(CONTENT_PACK.encounters.map((e) => e.encounterId));
+    expect(liveIds.size).toBe(108);
+    for (const enc of batch7aEncs) {
+      expect(liveIds.has(enc.id), `Batch 7A encounter ${enc.id} must be live-reachable`).toBe(true);
+      const slots = CONTENT_PACK.encounters.filter((e) => e.encounterId === enc.id);
+      expect(slots.length).toBeGreaterThanOrEqual(1);
+      for (const s of slots) {
+        expect(s.weight, `${enc.id} slot weight must stay <= 50`).toBeLessThanOrEqual(50);
+      }
+      const leadSlot = slots.find((s) => s.speciesId === enc.enemies[0]!.speciesId);
+      expect(leadSlot, `Batch 7A encounter ${enc.id} must own an independent leadSpeciesId slot`).toBeDefined();
+    }
+
+    // 2. 72/72 pairwise-unique visualSeeds and non-empty habitatLabels in liveAdapter Codex
+    const seeds = new Set(CONTENT_PACK.species.map((s) => s.visualSeed));
+    expect(seeds.size, 'All 72 species must have pairwise-unique visualSeeds').toBe(72);
+    const sampleState = createRun(70101, {
+      starterParty: [{ speciesId: 'echo_eave' }, { speciesId: 'corrode_moss' }, { speciesId: 'ember_candle' }],
+      content: CONTENT_PACK,
+    });
+    const vm = projectRunStateToViewModel(sampleState, { content: CONTENT_PACK });
+    expect(vm.codex.totalSpecies).toBe(72);
+    for (const sp of batch7aSpecies) {
+      const entry = vm.codex.entries.find((e) => e.speciesId === sp.id);
+      expect(entry, `Batch 7A species ${sp.id} missing from liveAdapter codex`).toBeDefined();
+      expect(entry?.habitatLabel?.trim().length ?? 0, `Batch 7A species ${sp.id} missing habitatLabel`).toBeGreaterThan(0);
+    }
+
+    // 3. docs/CODEX.md documents all 12 Batch 7A species, 24 skills, and 6 encounters with exact synced weights & zero honest-copy regressions
+    const codexDoc = readFileSync(resolve(process.cwd(), 'docs/CODEX.md'), 'utf8');
+    expect(codexDoc).toContain('72 兽');
+    expect(codexDoc).toContain('156 技');
+    expect(codexDoc).toContain('108 遭遇');
+    for (const sp of batch7aSpecies) {
+      expect(codexDoc, `docs/CODEX.md must document Batch 7A species ${sp.id}`).toContain(`\`${sp.id}\``);
+    }
+    for (const sk of batch7aSkills) {
+      expect(codexDoc, `docs/CODEX.md must document Batch 7A skill ${sk.id}`).toContain(`\`${sk.id}\``);
+    }
+    for (const enc of batch7aEncs) {
+      const row = codexDoc.split('\n').find((l) => l.includes(`\`${enc.id}\``));
+      expect(row, `Missing CODEX.md §15 row for ${enc.id}`).toBeDefined();
+      const cells = row!.split('|').map((c) => c.trim());
+      expect(Number(cells[5]), `CODEX.md §15 weight for ${enc.id} must match src/data/encounters.ts (${String(enc.weight)})`).toBe(enc.weight);
+    }
+    for (const line of codexDoc.split('\n')) {
+      if (line.includes('古砖沉壁')) {
+        expect(line, `CODEX.md must not pair 古砖沉壁 with 零伤防误杀: ${line}`).not.toMatch(/古砖沉壁[^\n]*零伤/);
+      }
+    }
+
+    // 4. Synced verbatim Batch 7A hashes in PARITY.md & BALANCE.md and zero file:/// links
+    const parityDoc = readFileSync(resolve(process.cwd(), 'docs/PARITY.md'), 'utf8');
+    const balanceDoc = readFileSync(resolve(process.cwd(), 'docs/BALANCE.md'), 'utf8');
+    for (const hash of ['3b6f468cc591c6d8', '253a4a01b3122e4e', '99512da5', 'cfb01ccc245b63d6', 'a0657f393002b77f', 'e3c37e6917dd8f7d'] as const) {
+      expect(parityDoc, `docs/PARITY.md must cite verbatim Batch 7A hash ${hash}`).toContain(hash);
+      expect(balanceDoc, `docs/BALANCE.md must cite verbatim Batch 7A hash ${hash}`).toContain(hash);
+    }
+    for (const docRel of ['docs/CODEX.md', 'docs/BALANCE.md', 'docs/PARITY.md', 'docs/UNLOCKS.md'] as const) {
+      const text = readFileSync(resolve(process.cwd(), docRel), 'utf8');
+      expect(text, `${docRel} must not contain local file:/// links`).not.toContain('file:///');
+    }
   });
 });

@@ -144,7 +144,6 @@ function writeHashValidSave(storage: StorageLike, tampered: RunState): void {
 
 describe('Floor 3 boss f3_abyss E2E combat loop & save validation', () => {
   const abyssSeedBundle = findFloor3BossBattle((sp) => sp === 'corrode_abyss');
-  const otherF3BossBundle = findFloor3BossBattle((sp) => sp === 'corrode_fume');
 
   it('1. initializes f3_abyss bossState without mutating entry stats and omits bossState on non-boss / unregistered / synthetic battles', () => {
     const bossBattle = abyssSeedBundle.state.battle!;
@@ -171,8 +170,12 @@ describe('Floor 3 boss f3_abyss E2E combat loop & save validation', () => {
     expect(lead.shield).toBe(11);
     expect(lead.powerScaleBp).toBe(5900);
 
-    // Unregistered Floor 3 boss (corrode_fume) omits bossState completely.
-    expect('bossState' in otherF3BossBundle.state.battle!).toBe(false);
+    // Unregistered Floor 5 boss omits bossState completely.
+    const f5Run = descendToFloor(abyssSeedBundle.seed, 5);
+    const f5Boss = f5Run.dungeon.encounters.find((e) => e.tier === 'boss' && !e.resolved)!;
+    expect(f5Boss).toBeDefined();
+    const f5BossBattle = stepIntoEncounter(f5Run, f5Boss);
+    expect('bossState' in f5BossBattle.battle!).toBe(false);
 
     // Floor 1 normal battle omits bossState completely.
     const f1 = createRun(abyssSeedBundle.seed, {
@@ -202,7 +205,7 @@ describe('Floor 3 boss f3_abyss E2E combat loop & save validation', () => {
     expect(turn2.battle?.turn).toBe(2);
 
     const boss = turn2.battle!.enemies[0]!;
-    expect(boss.shield).toBe(32); // refresh-capped from 11 -> 32 (shieldGained: 21)
+    expect(boss.shield).toBe(36); // refresh-capped from 11 -> 36 (shieldGained: 25)
     expect(turn2.battle?.bossState?.charge).toEqual({
       ultimateId: 'abyss_deluge',
       element: 'water',
@@ -224,7 +227,7 @@ describe('Floor 3 boss f3_abyss E2E combat loop & save validation', () => {
       ultimateId: 'abyss_deluge',
       element: 'water',
       remainingTurns: 2,
-      shieldGained: 21,
+      shieldGained: 25,
       interruptKinds: ['shield_break'],
     });
   });
@@ -244,7 +247,7 @@ describe('Floor 3 boss f3_abyss E2E combat loop & save validation', () => {
     );
     const bossBefore = releaseTurn.battle!.enemies[0]!;
     expect(bossBefore.shield).toBeGreaterThan(0);
-    expect(bossBefore.shield).toBeLessThan(32);
+    expect(bossBefore.shield).toBeLessThan(36);
     expect(releaseTurn.battle?.bossState?.charge?.remainingTurns).toBe(1);
 
     // Turn 3 (release turn): unmodified Floor 3 seal_stele breaks the remaining charge shield cleanly and prevents ultimate + boss turn!
@@ -398,7 +401,7 @@ describe('Floor 3 boss f3_abyss E2E combat loop & save validation', () => {
     // Boss HP clamped at exactly 29 HP, no premature unit_fainted on boss, refresh-capped 22 shield, spd 15 -> 16.
     const bossP2 = phase2State.battle!.enemies[0]!;
     expect(bossP2.hp).toBe(29);
-    expect(bossP2.shield).toBe(22);
+    expect(bossP2.shield).toBe(18);
     expect(bossP2.spd).toBe(16);
     expect(
       phase2State.lastEvents.some(
@@ -422,7 +425,7 @@ describe('Floor 3 boss f3_abyss E2E combat loop & save validation', () => {
       archetypeId: 'f3_abyss',
       fromPhase: 1,
       toPhase: 2,
-      shieldGained: 22,
+      shieldGained: 18,
       spdDelta: 1,
     });
 
@@ -1002,14 +1005,14 @@ describe('Floor 3 boss f3_abyss E2E combat loop & save validation', () => {
     expect(bossNode).toBeDefined();
     const battleStart = stepIntoEncounter(realF3, bossNode);
 
-    // Turn 1: seal_etch on partner -> boss keeps 11 shield, then refreshes to 32 at Turn 1 end (NOT additive 43!).
+    // Turn 1: seal_etch on partner -> boss keeps 11 shield, then refreshes to 36 at Turn 1 end (NOT additive 47!).
     const t2 = step(battleStart, { type: 'use_skill', skillIndex: 0, targetIndex: 1 }, CONTENT_PACK);
-    expect(t2.battle!.enemies[0]!.shield).toBe(32);
+    expect(t2.battle!.enemies[0]!.shield).toBe(36);
     expect(t2.lastEvents).toContainEqual(
-      expect.objectContaining({ type: 'boss_charge_started', shieldGained: 21 }),
+      expect.objectContaining({ type: 'boss_charge_started', shieldGained: 25 }),
     );
 
-    // Branch A: Unmodified seal_stele (seal_etch = Earth advantage) breaks Phase 1's 32 shield cleanly across the 2-turn window!
+    // Branch A: Unmodified seal_stele (seal_etch = Earth advantage) breaks Phase 1's 36 shield cleanly across the 2-turn window!
     const t2Chip = step(t2, { type: 'use_skill', skillIndex: 0, targetIndex: 0 }, CONTENT_PACK);
     const t3Interrupt = step(t2Chip, { type: 'use_skill', skillIndex: 0, targetIndex: 0 }, CONTENT_PACK);
     expect(t3Interrupt.lastEvents).toContainEqual(
@@ -1069,7 +1072,7 @@ describe('Floor 3 boss f3_abyss E2E combat loop & save validation', () => {
         maxObservedP1Shield = Math.max(maxObservedP1Shield, skipState.battle!.enemies[0]!.shield);
       }
     }
-    expect(maxObservedP1Shield).toBeLessThanOrEqual(32);
+    expect(maxObservedP1Shield).toBeLessThanOrEqual(36);
   });
 
   it('[Repro P1-2] boss trophy relic emits boss_defeated.relicId and updates floor visionRadius immediately', () => {

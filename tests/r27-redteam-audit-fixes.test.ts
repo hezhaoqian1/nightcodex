@@ -100,7 +100,7 @@ function makeVeteranCodexAllClans(): CodexSnapshot {
   }
   const picked: string[] = [];
   for (const ids of byClan.values()) {
-    picked.push(...ids.slice(0, 6));
+    picked.push(...ids);
   }
   return makeCodex(picked);
 }

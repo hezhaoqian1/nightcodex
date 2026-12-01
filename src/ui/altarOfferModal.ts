@@ -500,6 +500,13 @@ export function mountAltarOfferModal(
         '暂不启封本座血契古坛，稍后重返此格可按 [E] 再次抉择。',
       ),
     );
+    downsideBox.appendChild(
+      createEl(
+        'p',
+        'nc-altar-leave-note',
+        '当前存活全员气血保持不变，可先探图补血或整备后再折返立契。',
+      ),
+    );
     btn.appendChild(downsideBox);
 
     btn.appendChild(createEl('div', 'nc-altar-cta nc-num', '按 [2] 或点击暂离保留'));

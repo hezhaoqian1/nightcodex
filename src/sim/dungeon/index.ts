@@ -23,9 +23,12 @@ export type {
   MoveOutcome,
   MoveResult,
   Point,
+  RevealSecretRoomResult,
   Room,
   RoomKind,
   SanctuaryNode,
+  SecretRoomKind,
+  SecretRoomNode,
   ShrineNode,
   TileKind,
   TrapKind,
@@ -43,11 +46,13 @@ export {
   markEliteTrialResolved,
   markEncounterResolved,
   markSanctuaryUsed,
+  markSecretRoomClaimed,
   markShrineClaimed,
   markTrapDisarmed,
   markTrapTriggered,
   markVaultOpened,
   movePlayer,
+  revealSecretRoom,
 } from './movement';
 export { renderDungeonAscii } from './ascii';
 export type { AsciiRenderMode } from './ascii';

@@ -2160,13 +2160,13 @@ function resolveSpeedOrderedBattleTurn(
             return makeGameoverState('passive_counter');
           }
           if ((partyMembers[playerAction.toIndex]?.hp ?? 0) <= 0) {
-            if (echoFainted) {
+            const prePromEvLen = events.length; if (echoFainted) {
               const over = promoteReplacementOrGameover('passive_counter');
               if (over !== null) {
                 return over;
               }
             }
-            runBossPostAction(bossSnap, didSkillAttemptWeaknessOnBoss(bossState, enemies, undefined, [], undefined, relicProfile.breakWeaknessEnemyStacks, bossSnap, events, [currentActive], content, echoFainted ? partyMembers[activeIndex] : undefined));
+            runBossPostAction(bossSnap, didSwitchAttemptWeaknessOnBoss(bossState, enemies, relicProfile.breakWeaknessEnemyStacks, bossSnap, events, currentActive, undefined, echoFainted ? partyMembers[activeIndex] : undefined, prePromEvLen, content));
             if (!enemies.some((enemy) => enemy.hp > 0)) {
               break;
             }
@@ -2174,8 +2174,8 @@ function resolveSpeedOrderedBattleTurn(
           }
         }
 
-        const fromIndex = activeIndex;
-        activeIndex = playerAction.toIndex;
+        const fromIndex = activeIndex; const preEnterEvLen = events.length;
+        activeIndex = playerAction.toIndex; const enteredUnit = partyMembers[activeIndex];
         partyMembers = syncPartyRows(partyMembers, activeIndex);
         if (Number.isInteger(fromIndex) && fromIndex >= 0 && fromIndex < partyMembers.length) events.push({ type: 'active_switched', fromIndex, toIndex: activeIndex });
         if (enemies.some((enemy) => enemy.hp > 0)) {
@@ -2194,7 +2194,7 @@ function resolveSpeedOrderedBattleTurn(
             }
           }
         }
-        runBossPostAction(bossSnap, didSkillAttemptWeaknessOnBoss(bossState, enemies, undefined, [], undefined, relicProfile.breakWeaknessEnemyStacks, bossSnap, events, [currentActive, partyMembers[activeIndex]], content, partyMembers[activeIndex]));
+        runBossPostAction(bossSnap, didSwitchAttemptWeaknessOnBoss(bossState, enemies, relicProfile.breakWeaknessEnemyStacks, bossSnap, events, currentActive, enteredUnit, partyMembers[activeIndex], preEnterEvLen, content));
         if (!enemies.some((enemy) => enemy.hp > 0)) {
           break;
         }
@@ -2792,7 +2792,7 @@ function resolveSpeedOrderedBattleTurn(
           enraged: false,
         });
 
-        const encounterNode = state.dungeon.encounters.find((e) => e.id === battle.encounterId);
+        const encounterNode = state.dungeon.encounters.find((e) => e.id === battle.encounterId) ?? (battle.eliteTrialId !== undefined ? { id: battle.eliteTrialId, speciesId: target.speciesId, pos: state.dungeon.playerPos, tier: 'elite' as const, aiState: 'idle' as const, aggroRadius: 0, resolved: false } : undefined);
         const allowAffixRoll = partyMembers.some((member) => Array.isArray(member.affixes) && member.affixes.length > 0);
         let recruited: CreatureInstance | null = null;
 
@@ -3546,7 +3546,7 @@ function resolveSpeedOrderedBattleTurn(
           );
         }
       }
-      if (playerEotBossSnap !== null) runBossPostAction(playerEotBossSnap);
+      if (playerEotBossSnap !== null) runBossPostAction(playerEotBossSnap, didSkillAttemptWeaknessOnBoss(bossState, enemies, undefined, [], undefined, relicProfile.breakWeaknessEnemyStacks, playerEotBossSnap, events, endActive !== undefined ? [endActive] : [], content));
     }
 
     if (enemies.some((enemy) => enemy.hp > 0)) {
@@ -3856,7 +3856,7 @@ export function handleUseSkill(
     return ignoreAction(state, nextTick, input, 'not_in_battle_phase');
   }
 
-  if (!state.party.members.some((member) => member.hp > 0)) {
+  if (!Array.isArray(state.party?.members) || !state.party.members.some((member) => member != null && member.hp > 0)) {
     return transitionBattleToPartyDefeated(state, nextTick);
   }
 
@@ -3956,7 +3956,7 @@ export function handleAttemptPact(
     return ignoreAction(state, nextTick, input, 'not_in_battle_phase');
   }
 
-  if (!state.party.members.some((member) => member.hp > 0)) {
+  if (!Array.isArray(state.party?.members) || !state.party.members.some((member) => member != null && member.hp > 0)) {
     return transitionBattleToPartyDefeated(state, nextTick);
   }
 
@@ -4049,7 +4049,7 @@ export function handleBattleSwitch(
     };
   }
 
-  if (!state.party.members.some((member) => member.hp > 0)) {
+  if (!Array.isArray(state.party?.members) || !state.party.members.some((member) => member != null && member.hp > 0)) {
     return transitionBattleToPartyDefeated(state, nextTick);
   }
 
@@ -4090,12 +4090,19 @@ export function handleBattleSwitch(
       switchAdvantageHitsByUid,
     );
 
+    const forcedEnteredUnits: CreatureInstance[] = [];
+    const forcedBreakUnits: CreatureInstance[] = [];
     if (content !== undefined) {
       let guard = 0;
       const maxChainSteps = Math.max(1, partyMembers.length);
       const onHitTriggeredUids = new Set<string>();
       while (guard < maxChainSteps && enemies.some((e) => e.hp > 0)) {
         guard += 1;
+        const stepEnteredUnit = partyMembers[activeIndex];
+        const preStepEvLen = events.length;
+        if (stepEnteredUnit !== undefined) {
+          forcedEnteredUnits.push(stepEnteredUnit);
+        }
         const switchFloor = getBossHpFloor(bossState, enemies);
         const enterState = triggerUnitPassives({
           state: {
@@ -4130,6 +4137,13 @@ export function handleBattleSwitch(
         damageDealt = enterState.damageDealt;
         damageTaken = enterState.damageTaken;
         creaturesLost = enterState.creaturesLost;
+        if (
+          bossState !== undefined &&
+          stepEnteredUnit !== undefined &&
+          hasShieldBrokenEventRange(events, preStepEvLen, events.length, bossState.bossUid)
+        ) {
+          forcedBreakUnits.push(stepEnteredUnit);
+        }
         if (!partyMembers.some((m) => m.hp > 0)) {
           events.push({ type: 'phase_changed', from: 'battle', to: 'gameover' });
           return {
@@ -4164,6 +4178,21 @@ export function handleBattleSwitch(
     }
 
     if (bossState !== undefined) {
+      const forcedRelicProfile = computeRelicCombatProfile(
+        state.relics,
+        { ...state.party, members: partyMembers, activeIndex },
+        content, state.relicSynergyMode,
+      );
+      const forcedWeakAttempted = didForcedSwitchAttemptWeaknessOnBoss(
+        bossState,
+        enemies,
+        forcedRelicProfile.breakWeaknessEnemyStacks,
+        switchBossSnap,
+        events,
+        forcedBreakUnits,
+        forcedEnteredUnits,
+        content,
+      );
       const postSwitchBoss = resolveBossPostAction({
         bossState,
         snap: switchBossSnap,
@@ -4175,6 +4204,7 @@ export function handleBattleSwitch(
         enemyAdvantageHitsByUid: switchAdvantageHitsByUid,
         floor: state.floor,
         content,
+        weaknessAttemptedOnBoss: forcedWeakAttempted,
       });
       bossState = postSwitchBoss.bossState;
       enemies = postSwitchBoss.enemies;
@@ -4513,6 +4543,123 @@ function recordSpeciesSeenInBattle(codex: CodexSnapshot, speciesId: string): Cod
       [speciesId]: updatedEntry,
     },
   };
+}
+
+function hasShieldBrokenEventRange(
+  events: readonly SimEvent[],
+  startIdx: number,
+  endIdx: number,
+  targetUid: string,
+): boolean {
+  const from = Math.max(0, startIdx);
+  const to = Math.min(events.length, endIdx);
+  for (let i = from; i < to; i += 1) {
+    const ev = events[i];
+    if (ev !== undefined && ev.type === 'shield_broken' && ev.targetUid === targetUid) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function didSwitchAttemptWeaknessOnBoss(
+  bossState: BossBattleState | undefined,
+  enemies: readonly CreatureInstance[],
+  breakWeaknessEnemyStacks: number,
+  snap: BossActionSnapshot | null,
+  events: readonly SimEvent[],
+  outgoingUnit: CreatureInstance | undefined,
+  enteredUnit: CreatureInstance | undefined,
+  finalActiveUnit: CreatureInstance | undefined,
+  preEnterEvLen: number,
+  content: ContentPack | undefined,
+): boolean {
+  if (bossState === undefined || snap === null) {
+    return false;
+  }
+  const echoBroken = hasShieldBrokenEventRange(events, snap.eventsLen, preEnterEvLen, bossState.bossUid);
+  const enterBroken = hasShieldBrokenEventRange(events, preEnterEvLen, events.length, bossState.bossUid);
+  const breakUnits: CreatureInstance[] = [];
+  if (echoBroken && outgoingUnit !== undefined) {
+    breakUnits.push(outgoingUnit);
+  }
+  if (enterBroken) {
+    if (enteredUnit !== undefined) {
+      breakUnits.push(enteredUnit);
+    }
+    if (finalActiveUnit !== undefined && finalActiveUnit.uid !== enteredUnit?.uid) {
+      breakUnits.push(finalActiveUnit);
+    }
+  }
+  const enterUnits: CreatureInstance[] = [];
+  if (enteredUnit !== undefined) {
+    enterUnits.push(enteredUnit);
+  }
+  if (finalActiveUnit !== undefined && finalActiveUnit.uid !== enteredUnit?.uid) {
+    enterUnits.push(finalActiveUnit);
+  }
+  return didForcedSwitchAttemptWeaknessOnBoss(
+    bossState,
+    enemies,
+    breakWeaknessEnemyStacks,
+    snap,
+    events,
+    breakUnits,
+    enterUnits,
+    content,
+  );
+}
+
+function didForcedSwitchAttemptWeaknessOnBoss(
+  bossState: BossBattleState | undefined,
+  enemies: readonly CreatureInstance[],
+  breakWeaknessEnemyStacks: number,
+  snap: BossActionSnapshot | null,
+  events: readonly SimEvent[],
+  onBreakUnits: readonly (CreatureInstance | undefined)[],
+  enterUnits: readonly (CreatureInstance | undefined)[],
+  content: ContentPack | undefined,
+): boolean {
+  if (bossState === undefined || snap === null) {
+    return false;
+  }
+  if (
+    didSkillAttemptWeaknessOnBoss(
+      bossState,
+      enemies,
+      undefined,
+      [],
+      undefined,
+      breakWeaknessEnemyStacks,
+      snap,
+      events,
+      onBreakUnits,
+      content,
+      enterUnits[0],
+    )
+  ) {
+    return true;
+  }
+  for (let i = 1; i < enterUnits.length; i += 1) {
+    if (
+      didSkillAttemptWeaknessOnBoss(
+        bossState,
+        enemies,
+        undefined,
+        [],
+        undefined,
+        0,
+        snap,
+        events,
+        [],
+        content,
+        enterUnits[i],
+      )
+    ) {
+      return true;
+    }
+  }
+  return false;
 }
 
 function didSkillAttemptWeaknessOnBoss(

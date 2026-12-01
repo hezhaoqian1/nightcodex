@@ -10841,3 +10841,765 @@ describe('Audit 1788ebd6 Findings 2 & 3: 5F corridor visual variety and 3F/5F wa
     expect(fnBody).not.toContain('setLineDash');
   });
 });
+
+// =============================================================================
+// 13. Track T: 2F 残碑回廊 (Stele Cloister) Recessed Inlaid Stele-Tablet Anchor
+// =============================================================================
+
+describe('2F 残碑回廊 (stele_slab): recessed inlaid stele-tablet room anchors, variants, clearances, bounds & corridor isolation', () => {
+  interface PaintedSeg {
+    readonly x0: number;
+    readonly y0: number;
+    readonly x1: number;
+    readonly y1: number;
+    readonly lineWidth: number;
+    readonly lineCap: CanvasLineCap;
+    readonly style: string;
+  }
+
+  function extractPaintedSegments(ops: readonly RecordedOp[]): PaintedSeg[] {
+    const segs: PaintedSeg[] = [];
+    let curPath: Array<
+      | { readonly t: 'M' | 'L'; readonly x: number; readonly y: number }
+      | { readonly t: 'Z' }
+      | { readonly t: 'R'; readonly x: number; readonly y: number; readonly w: number; readonly h: number }
+    > = [];
+    for (const op of ops) {
+      if (op.op === 'beginPath') {
+        curPath = [];
+      } else if (op.op === 'closePath') {
+        curPath.push({ t: 'Z' });
+      } else if (op.op === 'moveTo' || op.op === 'lineTo') {
+        const m = /^(?:moveTo|lineTo)\((-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?)\)$/.exec(op.geometry);
+        if (m !== null) {
+          curPath.push({ t: op.op === 'moveTo' ? 'M' : 'L', x: Number(m[1]), y: Number(m[2]) });
+        }
+      } else if (op.op === 'rect') {
+        const m = /^rect\((-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?)\)$/.exec(op.geometry);
+        if (m !== null) {
+          curPath.push({ t: 'R', x: Number(m[1]), y: Number(m[2]), w: Number(m[3]), h: Number(m[4]) });
+        }
+      } else if (op.op === 'stroke') {
+        const lw = op.lineWidth ?? 1;
+        const cap: CanvasLineCap = op.lineCap ?? 'butt';
+        const style = op.style ?? '';
+        let mx = 0;
+        let my = 0;
+        let px = 0;
+        let py = 0;
+        let hasSub = false;
+        for (const cmd of curPath) {
+          if (cmd.t === 'M') {
+            mx = cmd.x;
+            my = cmd.y;
+            px = cmd.x;
+            py = cmd.y;
+            hasSub = true;
+          } else if (cmd.t === 'L') {
+            if (hasSub) {
+              segs.push({ x0: px, y0: py, x1: cmd.x, y1: cmd.y, lineWidth: lw, lineCap: cap, style });
+            }
+            px = cmd.x;
+            py = cmd.y;
+          } else if (cmd.t === 'Z') {
+            if (hasSub && (Math.abs(px - mx) > 1e-6 || Math.abs(py - my) > 1e-6)) {
+              segs.push({ x0: px, y0: py, x1: mx, y1: my, lineWidth: lw, lineCap: cap, style });
+            }
+            px = mx;
+            py = my;
+          } else if (cmd.t === 'R') {
+            const rx = cmd.x;
+            const ry = cmd.y;
+            const rw = cmd.w;
+            const rh = cmd.h;
+            segs.push(
+              { x0: rx, y0: ry, x1: rx + rw, y1: ry, lineWidth: lw, lineCap: cap, style },
+              { x0: rx + rw, y0: ry, x1: rx + rw, y1: ry + rh, lineWidth: lw, lineCap: cap, style },
+              { x0: rx + rw, y0: ry + rh, x1: rx, y1: ry + rh, lineWidth: lw, lineCap: cap, style },
+              { x0: rx, y0: ry + rh, x1: rx, y1: ry, lineWidth: lw, lineCap: cap, style },
+            );
+          }
+        }
+      }
+    }
+    return segs;
+  }
+
+  function segmentDistance(a: PaintedSeg, b: PaintedSeg): number {
+    const ptSegDist = (px: number, py: number, x0: number, y0: number, x1: number, y1: number): number => {
+      const dx = x1 - x0;
+      const dy = y1 - y0;
+      const l2 = dx * dx + dy * dy;
+      if (l2 < 1e-12) return Math.hypot(px - x0, py - y0);
+      const t = Math.max(0, Math.min(1, ((px - x0) * dx + (py - y0) * dy) / l2));
+      return Math.hypot(px - (x0 + t * dx), py - (y0 + t * dy));
+    };
+    const cross = (ux: number, uy: number, vx: number, vy: number): number => ux * vy - uy * vx;
+    const d1 = cross(b.x1 - b.x0, b.y1 - b.y0, a.x0 - b.x0, a.y0 - b.y0);
+    const d2 = cross(b.x1 - b.x0, b.y1 - b.y0, a.x1 - b.x0, a.y1 - b.y0);
+    const d3 = cross(a.x1 - a.x0, a.y1 - a.y0, b.x0 - a.x0, b.y0 - a.y0);
+    const d4 = cross(a.x1 - a.x0, a.y1 - a.y0, b.x1 - a.x0, b.y1 - a.y0);
+    if (((d1 > 0 && d2 < 0) || (d1 < 0 && d2 > 0)) && ((d3 > 0 && d4 < 0) || (d3 < 0 && d4 > 0))) {
+      return 0;
+    }
+    return Math.min(
+      ptSegDist(a.x0, a.y0, b.x0, b.y0, b.x1, b.y1),
+      ptSegDist(a.x1, a.y1, b.x0, b.y0, b.x1, b.y1),
+      ptSegDist(b.x0, b.y0, a.x0, a.y0, a.x1, a.y1),
+      ptSegDist(b.x1, b.y1, a.x0, a.y0, a.x1, a.y1),
+    );
+  }
+
+  function minPaintedGap(groupA: readonly PaintedSeg[], groupB: readonly PaintedSeg[]): number {
+    let minGap = Number.POSITIVE_INFINITY;
+    for (const a of groupA) {
+      for (const b of groupB) {
+        const gap = segmentDistance(a, b) - (a.lineWidth + b.lineWidth) * 0.5;
+        if (gap < minGap) minGap = gap;
+      }
+    }
+    return minGap;
+  }
+
+  function assertStrictTileBoundsNoBang(
+    ops: readonly RecordedOp[],
+    ox: number,
+    oy: number,
+    sz: number,
+    label: string,
+  ): void {
+    const eps = 0.08;
+    const scaleStack: Array<readonly [number, number]> = [];
+    let sx = 1;
+    let sy = 1;
+
+    for (const op of ops) {
+      expect(
+        /NaN|Infinity/i.test(op.geometry),
+        `${label} op ${op.op} emitted non-finite geometry: ${op.geometry}`,
+      ).toBe(false);
+      expect(op.op === 'setLineDash', `${label} must never call setLineDash`).toBe(false);
+
+      if (op.op === 'save') {
+        scaleStack.push([sx, sy]);
+      } else if (op.op === 'restore') {
+        const prev = scaleStack.pop();
+        if (prev !== undefined) {
+          sx = prev[0];
+          sy = prev[1];
+        } else {
+          sx = 1;
+          sy = 1;
+        }
+      } else if (op.op === 'scale') {
+        const m = /^scale\((-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?)\)$/.exec(op.geometry);
+        expect(m, `${label} unparseable scale: ${op.geometry}`).not.toBeNull();
+        if (m !== null) {
+          sx *= Number(m[1]);
+          sy *= Number(m[2]);
+        }
+      } else if (op.op === 'moveTo' || op.op === 'lineTo') {
+        const m = /^(?:moveTo|lineTo)\((-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?)\)$/.exec(op.geometry);
+        expect(m, `${label} unparseable ${op.op}: ${op.geometry}`).not.toBeNull();
+        if (m !== null) {
+          const px = Number(m[1]);
+          const py = Number(m[2]);
+          expect(px, `${label} ${op.op} x=${px} >= ${ox}`).toBeGreaterThanOrEqual(ox - eps);
+          expect(px, `${label} ${op.op} x=${px} <= ${ox + sz}`).toBeLessThanOrEqual(ox + sz + eps);
+          expect(py, `${label} ${op.op} y=${py} >= ${oy}`).toBeGreaterThanOrEqual(oy - eps);
+          expect(py, `${label} ${op.op} y=${py} <= ${oy + sz}`).toBeLessThanOrEqual(oy + sz + eps);
+        }
+      } else if (op.op === 'rect' || op.op === 'fillRect' || op.op === 'strokeRect') {
+        const m = /^(?:rect|fillRect|strokeRect)\((-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?)\)$/.exec(
+          op.geometry,
+        );
+        expect(m, `${label} unparseable ${op.op}: ${op.geometry}`).not.toBeNull();
+        if (m !== null) {
+          const rx = Number(m[1]);
+          const ry = Number(m[2]);
+          const rw = Number(m[3]);
+          const rh = Number(m[4]);
+          expect(rw, `${label} ${op.op} w >= 0`).toBeGreaterThanOrEqual(0);
+          expect(rh, `${label} ${op.op} h >= 0`).toBeGreaterThanOrEqual(0);
+          expect(rx, `${label} ${op.op} x >= ${ox}`).toBeGreaterThanOrEqual(ox - eps);
+          expect(rx + rw, `${label} ${op.op} x+w <= ${ox + sz}`).toBeLessThanOrEqual(ox + sz + eps);
+          expect(ry, `${label} ${op.op} y >= ${oy}`).toBeGreaterThanOrEqual(oy - eps);
+          expect(ry + rh, `${label} ${op.op} y+h <= ${oy + sz}`).toBeLessThanOrEqual(oy + sz + eps);
+        }
+      } else if (op.op === 'arc') {
+        const m = /^arc\((-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?),/.exec(op.geometry);
+        expect(m, `${label} unparseable arc: ${op.geometry}`).not.toBeNull();
+        if (m !== null) {
+          const acx = Number(m[1]);
+          const acy = Number(m[2]);
+          const ar = Number(m[3]);
+          const arx = Math.abs(ar * sx);
+          const ary = Math.abs(ar * sy);
+          expect(ar, `${label} arc r >= 0`).toBeGreaterThanOrEqual(0);
+          expect(acx - arx, `${label} arc xMin >= ${ox}`).toBeGreaterThanOrEqual(ox - eps);
+          expect(acx + arx, `${label} arc xMax <= ${ox + sz}`).toBeLessThanOrEqual(ox + sz + eps);
+          expect(acy - ary, `${label} arc yMin >= ${oy}`).toBeGreaterThanOrEqual(oy - eps);
+          expect(acy + ary, `${label} arc yMax <= ${oy + sz}`).toBeLessThanOrEqual(oy + sz + eps);
+        }
+      }
+    }
+
+    // Also enforce painted stroke extents (centerline +- lineWidth/2 & round caps) stay inside [ox..ox+sz, oy..oy+sz].
+    for (const s of extractPaintedSegments(ops)) {
+      const dx = s.x1 - s.x0;
+      const dy = s.y1 - s.y0;
+      const len = Math.hypot(dx, dy);
+      if (len <= 1e-6) continue;
+      const hw = s.lineWidth * 0.5;
+      const nx = (-dy / len) * hw;
+      const ny = (dx / len) * hw;
+      const capX = s.lineCap === 'round' ? (dx / len) * hw : 0;
+      const capY = s.lineCap === 'round' ? (dy / len) * hw : 0;
+      for (const [px, py] of [
+        [s.x0 + nx - capX, s.y0 + ny - capY],
+        [s.x0 - nx - capX, s.y0 - ny - capY],
+        [s.x1 + nx + capX, s.y1 + ny + capY],
+        [s.x1 - nx + capX, s.y1 - ny + capY],
+      ] as const) {
+        expect(px, `${label} painted seg x >= ${ox}`).toBeGreaterThanOrEqual(ox - eps);
+        expect(px, `${label} painted seg x <= ${ox + sz}`).toBeLessThanOrEqual(ox + sz + eps);
+        expect(py, `${label} painted seg y >= ${oy}`).toBeGreaterThanOrEqual(oy - eps);
+        expect(py, `${label} painted seg y <= ${oy + sz}`).toBeLessThanOrEqual(oy + sz + eps);
+      }
+    }
+  }
+
+  function extractFilledPathSignatures(ops: readonly RecordedOp[], targetStyle: string): string[] {
+    const sigs: string[] = [];
+    let currentPath: string[] = [];
+    for (const op of ops) {
+      if (op.op === 'beginPath') {
+        currentPath = [];
+      } else if (op.op === 'moveTo' || op.op === 'lineTo' || op.op === 'closePath' || op.op === 'rect') {
+        currentPath.push(op.geometry);
+      } else if (op.op === 'fill' && op.style === targetStyle) {
+        sigs.push(currentPath.join('|'));
+      }
+    }
+    return sigs;
+  }
+
+  function extractUniqueRgbaTokens(styles: readonly string[]): string[] {
+    const set = new Set<string>();
+    const re = /rgba\([^)]+\)/g;
+    for (const s of styles) {
+      const matches = s.match(re);
+      if (matches !== null) {
+        for (const m of matches) {
+          set.add(m);
+        }
+      }
+    }
+    return Array.from(set).sort();
+  }
+
+  it('renders recessed inlaid stele-tablet anchors across 20%-38% of an 8x8 2F room grid with zero cardinal crowding, >=2 architectural variants, focal restraint, and strict contrast safety', () => {
+    const p2 = FLOOR_THEMES[2].palette;
+    const size = 48;
+    const gridW = 8;
+    const gridH = 8;
+
+    const mortiseRimStyle = withAlpha(p2.wallTrimStrong, 0.26);
+    const mortisePitStyle = withAlpha(p2.abyssBg, 0.74);
+    const mortiseBorderStyle = withAlpha(p2.crackInk, 0.78);
+    const plaquePrimaryFillStyle = withAlpha(p2.floorWash, 0.84);
+    const plaqueShardFillStyle = withAlpha(p2.floorWash, 0.64);
+    const plaqueBevelStyle = withAlpha(p2.wallTrimSubtle, 0.6);
+    const plaqueOutlineStyle = withAlpha(p2.abyssBg, 0.8);
+    const plaqueInscribeLightStyle = withAlpha(p2.wallTrimStrong, 0.32);
+    const plaqueInscribeDarkStyle = withAlpha(p2.abyssBg, 0.78);
+
+    const hasPlaqueGrid: boolean[][] = Array.from({ length: gridH }, () => Array<boolean>(gridW).fill(false));
+    const plaqueVariantSigs = new Set<string>();
+    let plaqueCount = 0;
+    let plainCount = 0;
+    let uprightCrownCount = 0;
+    let cleavedFragmentCount = 0;
+
+    for (let gy = 0; gy < gridH; gy += 1) {
+      const row = hasPlaqueGrid[gy];
+      expect(row).toBeDefined();
+      for (let gx = 0; gx < gridW; gx += 1) {
+        const rec = createRecordingCtx();
+        const recRepeat = createRecordingCtx();
+        drawThemedFloorSurface(rec.ctx, FLOOR_THEMES[2], gx, gy, 0, 0, size, 'none');
+        drawThemedFloorSurface(recRepeat.ctx, FLOOR_THEMES[2], gx, gy, 0, 0, size, 'none');
+
+        expect(rec.getSaveDepth()).toBe(0);
+        expect(rec.ctx.lineCap).toBe('butt');
+        expect(rec.ctx.lineJoin).toBe('miter');
+        expect(rec.ops, `2F room (${gx},${gy}) must be 100% deterministic`).toEqual(recRepeat.ops);
+        assertStrictTileBoundsNoBang(rec.ops, 0, 0, size, `2F room @48px (${gx},${gy})`);
+
+        const primaryTabletPolys = extractFilledPathSignatures(rec.ops, plaquePrimaryFillStyle);
+        const isPlaque = primaryTabletPolys.length > 0;
+        if (row !== undefined) {
+          row[gx] = isPlaque;
+        }
+
+        if (isPlaque) {
+          plaqueCount += 1;
+          // Every recessed stele plaque tile must sit in a recessed mortise bed with catchlight rim,
+          // incised border, raised bevel, incised tablet outline, and carved interior inscription grooves.
+          expect(rec.styles.includes(mortisePitStyle), `2F plaque (${gx},${gy}) missing recessed mortise pit fill`).toBe(true);
+          expect(rec.styles.includes(mortiseRimStyle), `2F plaque (${gx},${gy}) missing mortise rim catchlight`).toBe(true);
+          expect(rec.styles.includes(mortiseBorderStyle), `2F plaque (${gx},${gy}) missing mortise border groove`).toBe(true);
+          expect(rec.styles.includes(plaqueBevelStyle), `2F plaque (${gx},${gy}) missing top-left limestone bevel`).toBe(true);
+          expect(rec.styles.includes(plaqueOutlineStyle), `2F plaque (${gx},${gy}) missing incised stele outline`).toBe(true);
+          expect(rec.styles.includes(plaqueInscribeLightStyle), `2F plaque (${gx},${gy}) missing inscription catchlight`).toBe(true);
+          expect(rec.styles.includes(plaqueInscribeDarkStyle), `2F plaque (${gx},${gy}) missing inscription groove`).toBe(true);
+
+          // Plaque bright highlight strokes (mortise rim + carved inscription lips) must stay <= 8% of tile area
+          // so floor plaques stay subtle architectural masonry beneath player tokens and centered room markers.
+          const plaqueLightSegs = extractPaintedSegments(rec.ops).filter(
+            (s) => s.style === mortiseRimStyle || s.style === plaqueInscribeLightStyle,
+          );
+          let plaqueHighlightArea = 0;
+          for (const s of plaqueLightSegs) {
+            plaqueHighlightArea += Math.hypot(s.x1 - s.x0, s.y1 - s.y0) * s.lineWidth;
+          }
+          expect(
+            plaqueHighlightArea / (size * size),
+            `2F plaque (${gx},${gy}) bright highlight area <= 8%`,
+          ).toBeLessThanOrEqual(0.08);
+
+          const shardPolys = extractFilledPathSignatures(rec.ops, plaqueShardFillStyle);
+          const combinedSilhouette = `${primaryTabletPolys.join('||')}##${shardPolys.join('||')}`;
+          plaqueVariantSigs.add(combinedSilhouette);
+
+          if (shardPolys.length > 0) {
+            cleavedFragmentCount += 1;
+          } else {
+            uprightCrownCount += 1;
+            // Upright notched-crown stele must trace an 8-vertex closed crown silhouette (1 moveTo + 7 lineTo + closePath).
+            const poly = primaryTabletPolys[0] ?? '';
+            const lineToMatches = poly.match(/lineTo\(/g);
+            expect(lineToMatches?.length ?? 0, `2F upright crown stele (${gx},${gy}) vertex count`).toBeGreaterThanOrEqual(7);
+          }
+        } else {
+          plainCount += 1;
+          expect(rec.styles.includes(mortiseRimStyle), `2F plain tile (${gx},${gy}) must not draw plaque rim`).toBe(false);
+          expect(rec.styles.includes(plaqueShardFillStyle), `2F plain tile (${gx},${gy}) must not draw cleaved shard`).toBe(false);
+        }
+      }
+    }
+
+    const hitRate = plaqueCount / (gridW * gridH);
+    expect(hitRate, `2F 8x8 plaque hit rate ${(hitRate * 100).toFixed(1)}% must be >= 20%`).toBeGreaterThanOrEqual(0.2);
+    expect(hitRate, `2F 8x8 plaque hit rate ${(hitRate * 100).toFixed(1)}% must be <= 38%`).toBeLessThanOrEqual(0.38);
+    expect(plainCount, '2F 8x8 grid must retain majority 3-course ashlar flagstone tiles').toBeGreaterThanOrEqual(36);
+    expect(plaqueVariantSigs.size, '2F 8x8 grid must emit at least 2 distinct stele-tablet plaque variants').toBeGreaterThanOrEqual(2);
+    expect(uprightCrownCount, '2F 8x8 grid must render multiple upright notched-crown stele plaques').toBeGreaterThanOrEqual(3);
+    expect(cleavedFragmentCount, '2F 8x8 grid must render multiple cleaved broken stele fragments').toBeGreaterThanOrEqual(3);
+
+    // Zero cardinal-adjacent plaque crowding across the entire 8x8 room grid (and negative-coordinate 8x8 window).
+    for (let gy = 0; gy < gridH; gy += 1) {
+      const curRow = hasPlaqueGrid[gy];
+      const nextRow = hasPlaqueGrid[gy + 1];
+      if (curRow === undefined) continue;
+      for (let gx = 0; gx < gridW; gx += 1) {
+        if (curRow[gx] !== true) continue;
+        if (gx + 1 < gridW) {
+          expect(curRow[gx + 1], `2F stele plaques must not double-stack horizontally at (${gx},${gy})`).toBe(false);
+        }
+        if (nextRow !== undefined) {
+          expect(nextRow[gx], `2F stele plaques must not double-stack vertically at (${gx},${gy})`).toBe(false);
+        }
+      }
+    }
+
+    // Negative-coordinate 8x8 window ([-8..-1] x [-8..-1]): deterministic, bounded, non-empty, zero cardinal adjacency.
+    let negPlaqueCount = 0;
+    const negPlaqueGrid: boolean[][] = [];
+    for (let ny = 0; ny < gridH; ny += 1) {
+      const negRow: boolean[] = [];
+      const gy = ny - gridH;
+      for (let nx = 0; nx < gridW; nx += 1) {
+        const gx = nx - gridW;
+        const recNegA = createRecordingCtx();
+        const recNegB = createRecordingCtx();
+        drawThemedFloorSurface(recNegA.ctx, FLOOR_THEMES[2], gx, gy, 0, 0, size, 'none');
+        drawThemedFloorSurface(recNegB.ctx, FLOOR_THEMES[2], gx, gy, 0, 0, size, 'none');
+        expect(recNegA.ops, `2F negative tile (${gx},${gy}) must be deterministic`).toEqual(recNegB.ops);
+        assertStrictTileBoundsNoBang(recNegA.ops, 0, 0, size, `2F negative tile (${gx},${gy})`);
+        const isNegPlaque = recNegA.styles.includes(plaquePrimaryFillStyle);
+        negRow.push(isNegPlaque);
+        if (isNegPlaque) {
+          negPlaqueCount += 1;
+        }
+      }
+      negPlaqueGrid.push(negRow);
+    }
+    expect(negPlaqueCount, '2F negative 8x8 window must emit inlaid stele plaques').toBeGreaterThanOrEqual(8);
+    expect(negPlaqueCount, '2F negative 8x8 window must stay sparse (<= 38%)').toBeLessThanOrEqual(24);
+    for (let ny = 0; ny < gridH; ny += 1) {
+      const curRow = negPlaqueGrid[ny];
+      const nextRow = negPlaqueGrid[ny + 1];
+      if (curRow === undefined) continue;
+      for (let nx = 0; nx < gridW; nx += 1) {
+        if (curRow[nx] !== true) continue;
+        if (nx + 1 < gridW) {
+          expect(curRow[nx + 1], `2F negative window plaques must not double-stack horizontally at (${nx - gridW},${ny - gridH})`).toBe(false);
+        }
+        if (nextRow !== undefined) {
+          expect(nextRow[nx], `2F negative window plaques must not double-stack vertically at (${nx - gridW},${ny - gridH})`).toBe(false);
+        }
+      }
+    }
+
+    // Worst-case plaque stone fill (floorWash@0.84 over floorBase) stays strictly dark (L <= 0.022)
+    // and clears >= 4.5:1 WCAG 2.1 AA + Machado P/D/T CVD against all foreground tokens & all 11 room markers.
+    const plaqueWorstRgb = blendHex(p2.floorWash, p2.floorBase, 0.84);
+    const plaqueWorstLum = rgbLuminance(plaqueWorstRgb.r, plaqueWorstRgb.g, plaqueWorstRgb.b);
+    expect(plaqueWorstLum, '2F plaque surface luminance must stay <= 0.022').toBeLessThanOrEqual(0.022);
+    const cvdModes = [
+      ['Protanopia', MACHADO_PROTAN],
+      ['Deuteranopia', MACHADO_DEUTAN],
+      ['Tritanopia', MACHADO_TRITAN],
+    ] as const;
+    const allElevenRoomMarkerColors: Readonly<Record<Exclude<RoomMarker, 'none'>, string>> = {
+      entrance: PALETTE.textPrimary,
+      encounter: PALETTE.foeOchre,
+      relic: PALETTE.jadeBright,
+      sanctuary: PALETTE.allyTeal,
+      exit: PALETTE.amberBright,
+      boss: PALETTE.dangerCoral,
+      vault: PALETTE.amberBright,
+      trap: PALETTE.dangerCoral,
+      altar: PALETTE.weaknessViolet,
+      elite: PALETTE.foeOchre,
+      secret: PALETTE.jadeBright,
+    };
+    const fgAndMarkerTokens: readonly (readonly [string, string])[] = [
+      ['textPrimary', PALETTE.textPrimary],
+      ['textSecondary', PALETTE.textSecondary],
+      ['textMuted', PALETTE.textMuted],
+      ['amberPrimary', PALETTE.amberPrimary],
+      ['amberBright', PALETTE.amberBright],
+      ['allyTeal', PALETTE.allyTeal],
+      ['foeOchre', PALETTE.foeOchre],
+      ['dangerCoral', PALETTE.dangerCoral],
+      ['jadeBright', PALETTE.jadeBright],
+      ['weaknessViolet', PALETTE.weaknessViolet],
+      ...Object.entries(allElevenRoomMarkerColors).map(([k, v]) => [`marker:${k}`, v] as const),
+    ];
+    for (const [fgName, fgHex] of fgAndMarkerTokens) {
+      const fgRgb = hexToRgb(fgHex);
+      expect(
+        lumContrastRatio(rgbLuminance(fgRgb.r, fgRgb.g, fgRgb.b), plaqueWorstLum),
+        `2F plaque vs ${fgName} [Normal] >= 4.5:1`,
+      ).toBeGreaterThanOrEqual(4.5);
+      for (const [modeName, matrix] of cvdModes) {
+        expect(
+          lumContrastRatio(
+            simulatedLuminanceRgb(fgRgb.r, fgRgb.g, fgRgb.b, matrix),
+            simulatedLuminanceRgb(plaqueWorstRgb.r, plaqueWorstRgb.g, plaqueWorstRgb.b, matrix),
+          ),
+          `2F plaque vs ${fgName} [${modeName}] >= 4.5:1`,
+        ).toBeGreaterThanOrEqual(4.5);
+      }
+    }
+  });
+
+  it('bounds all 2F room painted strokes/fills strictly inside [x,x+size]x[y,y+size] across [6,8,10,12,16,24,40,48,64] with LOD size-gating and positive painted internal clearances', () => {
+    const p2 = FLOOR_THEMES[2].palette;
+    const cornerLightStyle = withAlpha(p2.wallTrimStrong, 0.3);
+    const cornerDarkStyle = withAlpha(p2.abyssBg, 0.76);
+    const mortiseRimStyle = withAlpha(p2.wallTrimStrong, 0.26);
+    const mortiseBorderStyle = withAlpha(p2.crackInk, 0.78);
+    const plaquePrimaryFillStyle = withAlpha(p2.floorWash, 0.84);
+    const plaqueShardFillStyle = withAlpha(p2.floorWash, 0.64);
+    const plaqueBevelStyle = withAlpha(p2.wallTrimSubtle, 0.6);
+    const plaqueOutlineStyle = withAlpha(p2.abyssBg, 0.8);
+    const plaqueInscribeLightStyle = withAlpha(p2.wallTrimStrong, 0.32);
+    const plaqueInscribeDarkStyle = withAlpha(p2.abyssBg, 0.78);
+
+    // Find a concrete Variant A plaque tile, Variant B plaque tile, and plain tile at 48px.
+    let samplePlaqueA: readonly [number, number] | null = null;
+    let samplePlaqueB: readonly [number, number] | null = null;
+    let samplePlain: readonly [number, number] | null = null;
+
+    for (let gy = 0; gy < 8; gy += 1) {
+      for (let gx = 0; gx < 8; gx += 1) {
+        const rec = createRecordingCtx();
+        drawThemedFloorSurface(rec.ctx, FLOOR_THEMES[2], gx, gy, 0, 0, 48, 'none');
+        const hasPrimary = rec.styles.includes(plaquePrimaryFillStyle);
+        const hasShard = rec.styles.includes(plaqueShardFillStyle);
+        if (hasPrimary && !hasShard && samplePlaqueA === null) {
+          samplePlaqueA = [gx, gy];
+        } else if (hasPrimary && hasShard && samplePlaqueB === null) {
+          samplePlaqueB = [gx, gy];
+        } else if (!hasPrimary && samplePlain === null) {
+          samplePlain = [gx, gy];
+        }
+      }
+    }
+    expect(samplePlaqueA, 'Must locate a 2F Variant A upright stele plaque tile in 8x8 grid').not.toBeNull();
+    expect(samplePlaqueB, 'Must locate a 2F Variant B cleaved stele plaque tile in 8x8 grid').not.toBeNull();
+    expect(samplePlain, 'Must locate a 2F plain 3-course flagstone tile in 8x8 grid').not.toBeNull();
+
+    const samples: Array<readonly [string, number, number, 'A' | 'B' | 'plain']> = [];
+    if (samplePlaqueA !== null) samples.push(['plaqueA', samplePlaqueA[0], samplePlaqueA[1], 'A']);
+    if (samplePlaqueB !== null) samples.push(['plaqueB', samplePlaqueB[0], samplePlaqueB[1], 'B']);
+    if (samplePlain !== null) samples.push(['plain', samplePlain[0], samplePlain[1], 'plain']);
+
+    const origins: readonly (readonly [number, number])[] = [
+      [0, 0],
+      [48, 96],
+      [-96, -144],
+    ];
+
+    for (const sz of [6, 8, 10, 12, 16, 20, 24, 40, 48, 64] as const) {
+      for (const [ox, oy] of origins) {
+        for (const [tag, gx, gy, kind] of samples) {
+          const recA = createRecordingCtx();
+          const recB = createRecordingCtx();
+          recA.ctx.lineCap = 'round';
+          recA.ctx.lineJoin = 'bevel';
+          drawThemedFloorSurface(recA.ctx, FLOOR_THEMES[2], gx, gy, ox, oy, sz, 'none');
+          drawThemedFloorSurface(recB.ctx, FLOOR_THEMES[2], gx, gy, ox, oy, sz, 'none');
+
+          expect(recA.getSaveDepth()).toBe(0);
+          expect(recA.ctx.lineCap, `2F ${tag} @${sz}px must normalize lineCap='butt'`).toBe('butt');
+          expect(recA.ctx.lineJoin, `2F ${tag} @${sz}px must normalize lineJoin='miter'`).toBe('miter');
+          expect(recA.ops, `2F ${tag} @${sz}px (${ox},${oy}) must be deterministic`).toEqual(recB.ops);
+          assertStrictTileBoundsNoBang(recA.ops, ox, oy, sz, `2F ${tag} @${sz}px origin=(${ox},${oy})`);
+
+          if (kind !== 'plain') {
+            if (sz < 8) {
+              expect(
+                recA.styles.includes(plaquePrimaryFillStyle),
+                `2F ${tag} @${sz}px must gate plaque silhouette off for tiny tiles`,
+              ).toBe(false);
+              expect(
+                recA.styles.includes(plaqueInscribeLightStyle),
+                `2F ${tag} @${sz}px must gate interior inscription grooves off`,
+              ).toBe(false);
+            } else if (sz < 12) {
+              expect(recA.styles.includes(plaquePrimaryFillStyle), `2F ${tag} @${sz}px must render plaque silhouette`).toBe(
+                true,
+              );
+              expect(
+                recA.styles.includes(plaqueInscribeLightStyle),
+                `2F ${tag} @${sz}px must gate fine interior inscription grooves off below 12px`,
+              ).toBe(false);
+            } else {
+              expect(recA.styles.includes(plaquePrimaryFillStyle), `2F ${tag} @${sz}px must render inlaid stele plaque`).toBe(
+                true,
+              );
+              expect(
+                recA.styles.includes(plaqueInscribeLightStyle),
+                `2F ${tag} @${sz}px must render carved interior inscriptions`,
+              ).toBe(true);
+            }
+
+            // Internal painted clearances on origin=(0,0) across ALL active plaque sizes >= 8px:
+            if (ox === 0 && oy === 0 && sz >= 8) {
+              const allSegs = extractPaintedSegments(recA.ops);
+              const mortiseSegs = allSegs.filter((s) => s.style === mortiseRimStyle || s.style === mortiseBorderStyle);
+              const outlineSegs = allSegs.filter((s) => s.style === plaqueOutlineStyle);
+              expect(mortiseSegs.length, `2F ${tag} @${sz}px mortise segments`).toBeGreaterThanOrEqual(6);
+              expect(outlineSegs.length, `2F ${tag} @${sz}px tablet outline segments`).toBeGreaterThanOrEqual(8);
+
+              // 1. Recessed mortise border must clear inlaid tablet outline (moat gap > 0).
+              const moatGap = minPaintedGap(mortiseSegs, outlineSegs);
+              expect(moatGap, `2F ${tag} @${sz}px mortise-to-tablet moat > 0 (got ${moatGap.toFixed(3)})`).toBeGreaterThan(0);
+
+              // 2. When pedestal corner grooves are active (size >= 10), mortise bed & rim must strictly clear them.
+              if (sz >= 10) {
+                const cornerSegs = allSegs.filter((s) => s.style === cornerLightStyle || s.style === cornerDarkStyle);
+                expect(cornerSegs.length, `2F ${tag} @${sz}px pedestal corner segments`).toBeGreaterThanOrEqual(16);
+                const cornerGap = minPaintedGap(cornerSegs, mortiseSegs);
+                expect(
+                  cornerGap,
+                  `2F ${tag} @${sz}px mortise must clear pedestal corner grooves (got ${cornerGap.toFixed(3)})`,
+                ).toBeGreaterThan(0);
+              }
+
+              // 3. When raised top-left tablet bevel is active (size >= 16), bevel must stay strictly inside outline (> 0),
+              //    and Variant A must draw a single continuous mitered 4-segment top-left polyline (no split inner elbow).
+              if (sz >= 16) {
+                const bevelSegs = allSegs.filter((s) => s.style === plaqueBevelStyle);
+                expect(bevelSegs.length, `2F ${tag} @${sz}px tablet bevel segments`).toBeGreaterThanOrEqual(
+                  kind === 'A' ? 4 : 2,
+                );
+                const bevelGap = minPaintedGap(bevelSegs, outlineSegs);
+                expect(
+                  bevelGap,
+                  `2F ${tag} @${sz}px bevel must clear tablet outline (got ${bevelGap.toFixed(3)})`,
+                ).toBeGreaterThan(0);
+                const insSegsForBevel = allSegs.filter(
+                  (s) => s.style === plaqueInscribeLightStyle || s.style === plaqueInscribeDarkStyle,
+                );
+                expect(insSegsForBevel.length, `2F ${tag} @${sz}px inscription segments for bevel gap`).toBeGreaterThanOrEqual(4);
+                const bevelToInsGap = minPaintedGap(bevelSegs, insSegsForBevel);
+                expect(
+                  bevelToInsGap,
+                  `2F ${tag} @${sz}px bevel must clear interior inscriptions (got ${bevelToInsGap.toFixed(3)})`,
+                ).toBeGreaterThan(0);
+                if (kind === 'A') {
+                  // Verify first 4 bevel segments form one connected chain (s[k].x1,y1 === s[k+1].x0,y0).
+                  for (let k = 0; k < 3; k += 1) {
+                    const prev = bevelSegs[k];
+                    const next = bevelSegs[k + 1];
+                    expect(prev).toBeDefined();
+                    expect(next).toBeDefined();
+                    if (prev !== undefined && next !== undefined) {
+                      expect(Math.hypot(prev.x1 - next.x0, prev.y1 - next.y0)).toBeLessThan(0.05);
+                    }
+                  }
+                }
+              }
+
+              // 4. Variant B cleaved halves: left vs right outline chasm > 0 at ALL sizes >= 8px,
+              //    and carved inscriptions + cleavage catchlight strictly clear both shard outlines at size >= 12px.
+              if (kind === 'B') {
+                // First 6 outline segments belong to traceCleavedSteleLeft, remaining 6 belong to traceCleavedSteleRight.
+                expect(outlineSegs.length, `2F plaqueB @${sz}px must emit 12 cleaved outline segments`).toBe(12);
+                const leftOut = outlineSegs.slice(0, 6);
+                const rightOut = outlineSegs.slice(6, 12);
+                const chasmGap = minPaintedGap(leftOut, rightOut);
+                expect(
+                  chasmGap,
+                  `2F plaqueB @${sz}px cleavage chasm must stay open > 0 (got ${chasmGap.toFixed(3)})`,
+                ).toBeGreaterThan(0);
+
+                if (sz >= 12) {
+                  const insSegs = allSegs.filter(
+                    (s) => s.style === plaqueInscribeLightStyle || s.style === plaqueInscribeDarkStyle,
+                  );
+                  expect(insSegs.length, `2F plaqueB @${sz}px inscription segments`).toBeGreaterThanOrEqual(4);
+                  const insToOutGap = minPaintedGap(insSegs, outlineSegs);
+                  expect(
+                    insToOutGap,
+                    `2F plaqueB @${sz}px inscriptions/cleavage catchlight must clear shard outlines (got ${insToOutGap.toFixed(3)})`,
+                  ).toBeGreaterThan(0);
+                }
+              }
+
+              // 5. Variant A carved lintel & vertical columns must strictly clear crown outline at size >= 12px.
+              if (kind === 'A' && sz >= 12) {
+                const insSegs = allSegs.filter(
+                  (s) => s.style === plaqueInscribeLightStyle || s.style === plaqueInscribeDarkStyle,
+                );
+                expect(insSegs.length, `2F plaqueA @${sz}px inscription segments`).toBeGreaterThanOrEqual(6);
+                const insToOutGap = minPaintedGap(insSegs, outlineSegs);
+                expect(
+                  insToOutGap,
+                  `2F plaqueA @${sz}px inscriptions must clear crown outline (got ${insToOutGap.toFixed(3)})`,
+                ).toBeGreaterThan(0);
+              }
+            }
+          }
+        }
+      }
+    }
+
+    // Exhaustive painted-bounds check at tiny size=6 across an entire 8x8 grid (catching any edge-case crack/lichen/seam protrusion).
+    for (let gy = 0; gy < 8; gy += 1) {
+      for (let gx = 0; gx < 8; gx += 1) {
+        const rec6 = createRecordingCtx();
+        drawThemedFloorSurface(rec6.ctx, FLOOR_THEMES[2], gx, gy, 12, 18, 6, 'none');
+        expect(rec6.getSaveDepth()).toBe(0);
+        assertStrictTileBoundsNoBang(rec6.ops, 12, 18, 6, `2F grid (${gx},${gy}) @6px`);
+      }
+    }
+  });
+
+  it('keeps 2F room plaques distinct from Floors 1/3/4/5, leaves 2F horizontal/vertical corridors completely clean, prevents WITH_ALPHA_CACHE churn, and maintains zero-alloc static hygiene', () => {
+    const p2 = FLOOR_THEMES[2].palette;
+    const size = 48;
+    const mortisePitStyle = withAlpha(p2.abyssBg, 0.74);
+    const mortiseRimStyle = withAlpha(p2.wallTrimStrong, 0.26);
+    const plaquePrimaryFillStyle = withAlpha(p2.floorWash, 0.84);
+    const plaqueShardFillStyle = withAlpha(p2.floorWash, 0.64);
+    const plaqueInscribeLightStyle = withAlpha(p2.wallTrimStrong, 0.32);
+
+    // 1. All 5 floors remain mutually distinct in both pure geometry and color sets across a 6x6 room patch.
+    const floorGeomSigs = new Set<string>();
+    const floorColorSigs = new Set<string>();
+    for (const floor of [1, 2, 3, 4, 5] as const) {
+      const rec = createRecordingCtx();
+      for (let gy = 0; gy < 6; gy += 1) {
+        for (let gx = 0; gx < 6; gx += 1) {
+          drawThemedFloorSurface(rec.ctx, FLOOR_THEMES[floor], gx, gy, gx * size, gy * size, size, 'none');
+        }
+      }
+      expect(rec.getSaveDepth()).toBe(0);
+      floorGeomSigs.add(rec.ops.map((o) => o.geometry).join('|'));
+      floorColorSigs.add(Array.from(new Set(rec.styles)).sort().join(','));
+    }
+    expect(floorGeomSigs.size).toBe(5);
+    expect(floorColorSigs.size).toBe(5);
+
+    // 2. 2F corridors (both 'horizontal' and 'vertical') emit zero room-plaque styles and stay cleanly bounded & distinct.
+    for (const axis of ['horizontal', 'vertical'] as const) {
+      for (let i = 0; i < 8; i += 1) {
+        const gx = axis === 'horizontal' ? i : 2;
+        const gy = axis === 'horizontal' ? 2 : i;
+        const corrRec = createRecordingCtx();
+        const roomRec = createRecordingCtx();
+        drawThemedFloorSurface(corrRec.ctx, FLOOR_THEMES[2], gx, gy, 0, 0, size, axis);
+        drawThemedFloorSurface(roomRec.ctx, FLOOR_THEMES[2], gx, gy, 0, 0, size, 'none');
+
+        expect(corrRec.getSaveDepth()).toBe(0);
+        expect(corrRec.ctx.lineCap).toBe('butt');
+        expect(corrRec.ctx.lineJoin).toBe('miter');
+        assertStrictTileBoundsNoBang(corrRec.ops, 0, 0, size, `2F ${axis} corridor (${gx},${gy})`);
+
+        expect(corrRec.styles.includes(mortisePitStyle), `2F ${axis} corridor must not emit room mortise pit`).toBe(false);
+        expect(corrRec.styles.includes(mortiseRimStyle), `2F ${axis} corridor must not emit room mortise rim`).toBe(false);
+        expect(corrRec.styles.includes(plaquePrimaryFillStyle), `2F ${axis} corridor must not emit room plaque fill`).toBe(false);
+        expect(corrRec.styles.includes(plaqueShardFillStyle), `2F ${axis} corridor must not emit room plaque shard`).toBe(false);
+        expect(corrRec.styles.includes(plaqueInscribeLightStyle), `2F ${axis} corridor must not emit room plaque inscription`).toBe(false);
+        expect(corrRec.ops.map((o) => o.geometry).join('|')).not.toBe(
+          roomRec.ops.map((o) => o.geometry).join('|'),
+        );
+      }
+    }
+
+    // 3. Zero WITH_ALPHA_CACHE churn across two distant 100-tile 2F room windows.
+    const win1Rgba = new Set<string>();
+    const win2Rgba = new Set<string>();
+    for (let gy = 0; gy < 10; gy += 1) {
+      for (let gx = 0; gx < 10; gx += 1) {
+        const r1 = createRecordingCtx();
+        drawThemedFloorSurface(r1.ctx, FLOOR_THEMES[2], gx, gy, 0, 0, size, 'none');
+        for (const token of extractUniqueRgbaTokens(r1.styles)) win1Rgba.add(token);
+
+        const r2 = createRecordingCtx();
+        drawThemedFloorSurface(r2.ctx, FLOOR_THEMES[2], 200 + gx, 150 + gy, 0, 0, size, 'none');
+        for (const token of extractUniqueRgbaTokens(r2.styles)) win2Rgba.add(token);
+      }
+    }
+    expect(win1Rgba.size, `2F room finite rgba cache set (got ${win1Rgba.size})`).toBeLessThanOrEqual(24);
+    expect(Array.from(win2Rgba).sort()).toEqual(Array.from(win1Rgba).sort());
+
+    // 4. Static hygiene check across all 2F stele plaque helpers & drawSteleCloisterFloor: zero allocations & zero `!`.
+    const themesSrc = fs.readFileSync(path.resolve('src/render/floorThemes.ts'), 'utf8');
+    for (const fnSig of [
+      'function traceNotchedSteleCrown(',
+      'function traceCleavedSteleLeft(',
+      'function traceCleavedSteleRight(',
+      'function drawSteleInlaidPlaque(',
+      'function drawSteleCloisterFloor(',
+    ] as const) {
+      const fnStart = themesSrc.indexOf(fnSig);
+      expect(fnStart, `src/render/floorThemes.ts must define ${fnSig}`).toBeGreaterThan(-1);
+      const fnEnd = themesSrc.indexOf('\n}\n', fnStart + 1);
+      expect(fnEnd).toBeGreaterThan(fnStart);
+      const fnBody = themesSrc.slice(fnStart, fnEnd + 2);
+      expect(fnBody, `${fnSig} must not use template literals`).not.toContain('`');
+      expect(fnBody, `${fnSig} must not allocate closures`).not.toContain('=>');
+      expect(fnBody, `${fnSig} must not allocate objects with new`).not.toContain('new ');
+      expect(fnBody, `${fnSig} must not allocate arrays`).not.toContain('Array(');
+      expect(fnBody, `${fnSig} must not call setLineDash`).not.toContain('setLineDash');
+      expect(fnBody, `${fnSig} must not use ! non-null assertions`).not.toMatch(/[\w)\]]!\s*[.[,;)]/);
+    }
+  });
+});

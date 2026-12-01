@@ -1,0 +1,983 @@
+/**
+ * Standalone Accessible Run Chronicle & Cross-Device Backup Modal (夜行志与跨设备备份)
+ * for Nightcodex (夜谱).
+ *
+ * Strictly presentation-only:
+ * - Consumes immutable `MetaChronicleSummary` snapshots; zero game logic, zero RNG, zero direct storage writes.
+ * - Renders 4 compact sections fitting 1280×720 (`max-width: 860px`, `max-height: calc(100vh - 34px)`):
+ *   1. Header (`❖ 夜行档案 · 跨局记录` / `夜行志与跨设备备份` / `[Esc] 关闭`)
+ *   2. Overview Strip (4 metric tiles with strictly integer `Math.floor(winRateBp / 100)`%)
+ *   3. Difficulty Mastery (3 equal cards: `常规夜行` / `灰烬深夜` / `渊夜试炼`)
+ *   4. Recent 10 Runs Ledger (`recentRuns`) + Portable Backup (`NC1-...`) Panel
+ * - Enforces capture-phase `Escape` / `Tab` / `Shift+Tab` trap respecting editable `<textarea>`/`<input>`
+ *   focus, `defaultPrevented`, `repeat`, IME `isComposing`, flat string render signatures (zero
+ *   serialization overhead, zero non-deterministic RNG), headless safety without `HTMLElement`, and clean `destroy()`.
+ */
+
+import {
+  DIFFICULTY_IDS,
+  MAX_CHRONICLE_FLOOR,
+  type DifficultyId,
+  type DifficultySummaryItem,
+  type MetaBackupExportResult,
+  type MetaBackupImportErrorReason,
+  type MetaBackupImportMode,
+  type MetaChronicleSummary,
+  type RunChronicleEntry,
+} from '../save/chronicle';
+
+export type ChronicleImportCallbackResult =
+  | { readonly ok: true; readonly mode: MetaBackupImportMode }
+  | { readonly ok: false; readonly reason: string };
+
+export interface ChronicleModalCallbacks {
+  readonly onExportBackup?: () => MetaBackupExportResult;
+  readonly onImportBackup?: (
+    code: string,
+    mode: MetaBackupImportMode,
+  ) => ChronicleImportCallbackResult;
+  readonly onClose?: () => void;
+}
+
+export interface ChronicleModalOpenOptions {
+  readonly isPreview?: boolean;
+  readonly speciesNameById?: ReadonlyMap<string, string>;
+}
+
+export interface ChronicleModalController {
+  readonly root: HTMLElement;
+  open(summary: MetaChronicleSummary, options?: ChronicleModalOpenOptions): void;
+  update(summary: MetaChronicleSummary | null, options?: ChronicleModalOpenOptions): void;
+  close(): void;
+  isOpen(): boolean;
+  destroy(): void;
+}
+
+interface FocusableLike {
+  focus?: () => void;
+  readonly isConnected?: boolean;
+}
+
+type BackupStatusTone = 'idle' | 'ok' | 'error';
+
+const DIFFICULTY_LABELS: Readonly<Record<DifficultyId, string>> = {
+  standard: '常规夜行',
+  ashen: '灰烬深夜',
+  abyssal: '渊夜试炼',
+};
+
+const SIG_FIELD = '\u001f';
+const SIG_RECORD = '\u001e';
+const SIG_GROUP = '\u001d';
+
+let nextChronicleTitleId = 1;
+
+function isFocusableLike(value: unknown): value is FocusableLike {
+  if (typeof value !== 'object' || value === null) {
+    return false;
+  }
+  if (typeof HTMLElement !== 'undefined') {
+    return value instanceof HTMLElement;
+  }
+  return typeof (value as { readonly focus?: unknown }).focus === 'function';
+}
+
+function createEl<K extends keyof HTMLElementTagNameMap>(
+  tag: K,
+  className?: string,
+  text?: string,
+): HTMLElementTagNameMap[K] {
+  const el = document.createElement(tag);
+  if (className) {
+    el.className = className;
+  }
+  if (text !== undefined) {
+    el.textContent = text;
+  }
+  return el;
+}
+
+function safeNonNegInt(value: number): number {
+  if (!Number.isFinite(value) || value <= 0) {
+    return 0;
+  }
+  return Math.floor(value);
+}
+
+function winRateBpToPct(winRateBp: number): number {
+  if (!Number.isFinite(winRateBp) || winRateBp <= 0) {
+    return 0;
+  }
+  return Math.min(100, Math.floor(Math.floor(winRateBp) / 100));
+}
+
+function formatTurnsLabel(turns: number | null): string {
+  if (turns === null || !Number.isFinite(turns) || turns < 0) {
+    return '尚无通关';
+  }
+  return `${Math.floor(turns)} 回合`;
+}
+
+export function formatDifficultyLabel(difficultyId: string): string {
+  if (difficultyId === 'standard') return DIFFICULTY_LABELS.standard;
+  if (difficultyId === 'ashen') return DIFFICULTY_LABELS.ashen;
+  if (difficultyId === 'abyssal' || difficultyId === 'abyss') return DIFFICULTY_LABELS.abyssal;
+  return difficultyId;
+}
+
+export function formatBackupExportError(reason: string): string {
+  if (reason === 'oversized') {
+    return '导出失败：档案体量超出备份码上限。';
+  }
+  if (reason === 'invalid_meta') {
+    return '导出失败：当前跨局档案校验异常，暂无法生成备份码。';
+  }
+  return '导出失败：暂无法生成跨设备备份码。';
+}
+
+export function formatBackupImportError(
+  reason: MetaBackupImportErrorReason | string,
+): string {
+  switch (reason) {
+    case 'empty':
+    case '':
+      return '请先粘贴 NC1-... 跨设备备份码后再导入。';
+    case 'oversized':
+      return '导入失败：备份码长度超出上限，请确认未粘贴多余内容。';
+    case 'invalid_format':
+      return '导入失败：备份码格式无效，应为 NC1-校验码-数据 三段结构。';
+    case 'unsupported_version':
+      return '导入失败：不支持该备份码版本，请使用对应版本导入。';
+    case 'checksum_mismatch':
+      return '导入失败：防篡改校验未通过，请核对备份码是否完整无误。';
+    case 'invalid_payload':
+      return '导入失败：备份码数据段已损坏或无法解码。';
+    case 'invalid_meta':
+      return '导入失败：备份档案未通过完整性校验，已拒绝写入。';
+    case 'storage_unavailable':
+      return '导入失败：本地存储不可用（可能处于隐私模式），无法保存。';
+    case 'existing_meta_unreadable':
+      return '导入失败：本地现有存档无法读取，请改用「覆盖导入」。';
+    case 'quota_or_write_error':
+      return '导入失败：本地存储空间不足或写入受限，请稍后重试。';
+    default:
+      return `导入失败：备份码校验未通过（${reason}）。`;
+  }
+}
+
+function resolveSpeciesName(
+  speciesId: string,
+  speciesNameById?: ReadonlyMap<string, string>,
+): string {
+  const mapped = speciesNameById?.get(speciesId);
+  return mapped !== undefined && mapped.length > 0 ? mapped : speciesId;
+}
+
+function resolveDefeatCauseLabel(
+  entry: RunChronicleEntry,
+  speciesNameById?: ReadonlyMap<string, string>,
+): string | null {
+  if (entry.outcome !== 'defeat') {
+    return null;
+  }
+  const extendedCause = (entry as { readonly deathCause?: unknown }).deathCause;
+  if (typeof extendedCause === 'string' && extendedCause.trim().length > 0) {
+    const trimmed = extendedCause.trim();
+    return speciesNameById?.get(trimmed) ?? trimmed;
+  }
+  if (typeof entry.finalFoeSpeciesId === 'string' && entry.finalFoeSpeciesId.trim().length > 0) {
+    const trimmed = entry.finalFoeSpeciesId.trim();
+    return resolveSpeciesName(trimmed, speciesNameById);
+  }
+  return null;
+}
+
+function resolveEntryMaxFloors(entry: RunChronicleEntry, safeMaxFloor: number): number {
+  const extendedMax = (entry as { readonly maxFloors?: unknown }).maxFloors;
+  if (typeof extendedMax === 'number' && Number.isFinite(extendedMax) && extendedMax >= 1) {
+    return Math.max(safeMaxFloor, Math.floor(extendedMax));
+  }
+  return Math.max(safeMaxFloor, MAX_CHRONICLE_FLOOR);
+}
+
+function resolveDifficultyItem(
+  summary: MetaChronicleSummary,
+  difficulty: DifficultyId,
+): DifficultySummaryItem {
+  for (let i = 0; i < summary.difficulties.length; i += 1) {
+    const item = summary.difficulties[i];
+    if (!item) {
+      continue;
+    }
+    if (
+      item.difficulty === difficulty ||
+      (difficulty === 'abyssal' && (item.difficulty as string) === 'abyss')
+    ) {
+      return item;
+    }
+  }
+  return {
+    difficulty,
+    unlocked: difficulty === 'standard',
+    cleared: false,
+    runs: 0,
+    victories: 0,
+    winRateBp: 0,
+    currentStreak: 0,
+    bestStreak: 0,
+    bestFloor: 0,
+    fastestVictoryTurns: null,
+  };
+}
+
+function buildChronicleSignature(
+  summary: MetaChronicleSummary,
+  isPreview: boolean,
+  speciesNameById?: ReadonlyMap<string, string>,
+): string {
+  const parts: string[] = [
+    isPreview ? '1' : '0',
+    String(safeNonNegInt(summary.totalRuns)),
+    String(safeNonNegInt(summary.totalVictories)),
+    String(winRateBpToPct(summary.winRateBp)),
+    String(safeNonNegInt(summary.bestFloor)),
+    String(safeNonNegInt(summary.bestWinStreak)),
+    String(safeNonNegInt(summary.currentBestStreak)),
+    summary.fastestVictoryTurns === null ? '' : String(safeNonNegInt(summary.fastestVictoryTurns)),
+    String(safeNonNegInt(summary.clearedDifficultyCount)),
+    String(safeNonNegInt(summary.totalDifficultyCount)),
+  ];
+
+  for (let i = 0; i < DIFFICULTY_IDS.length; i += 1) {
+    const diff = DIFFICULTY_IDS[i]!;
+    const item = resolveDifficultyItem(summary, diff);
+    parts.push(
+      `${SIG_GROUP}${diff}${SIG_RECORD}${item.unlocked ? '1' : '0'}${SIG_RECORD}${item.cleared ? '1' : '0'}` +
+        `${SIG_RECORD}${safeNonNegInt(item.runs)}${SIG_RECORD}${safeNonNegInt(item.victories)}` +
+        `${SIG_RECORD}${winRateBpToPct(item.winRateBp)}${SIG_RECORD}${safeNonNegInt(item.bestStreak)}` +
+        `${SIG_RECORD}${item.fastestVictoryTurns === null ? '' : safeNonNegInt(item.fastestVictoryTurns)}`,
+    );
+  }
+
+  parts.push(`${SIG_GROUP}${summary.recentRuns.length}`);
+  for (let i = 0; i < summary.recentRuns.length; i += 1) {
+    const run = summary.recentRuns[i];
+    if (!run) {
+      continue;
+    }
+    const safeFloor = Math.max(1, safeNonNegInt(run.maxFloor));
+    const maxFloors = resolveEntryMaxFloors(run, safeFloor);
+    const partyNames = run.partySpeciesIds
+      .map((id) => resolveSpeciesName(id, speciesNameById))
+      .join(',');
+    const defeatCause = resolveDefeatCauseLabel(run, speciesNameById) ?? '';
+    parts.push(
+      `${SIG_RECORD}${safeNonNegInt(run.runNumber)}${SIG_FIELD}${run.outcome}${SIG_FIELD}${run.difficulty}` +
+        `${SIG_FIELD}${safeFloor}/${maxFloors}${SIG_FIELD}${safeNonNegInt(run.turns)}` +
+        `${SIG_FIELD}${safeNonNegInt(run.defeatedCount)}${SIG_FIELD}${safeNonNegInt(run.bondedCount)}` +
+        `${SIG_FIELD}${partyNames}${SIG_FIELD}${defeatCause}`,
+    );
+  }
+
+  return parts.join(SIG_FIELD);
+}
+
+function isEditableEventTarget(target: EventTarget | null): boolean {
+  if (target === null || typeof target !== 'object') {
+    return false;
+  }
+  const el = target as { readonly tagName?: string; readonly isContentEditable?: boolean };
+  if (el.isContentEditable === true) {
+    return true;
+  }
+  const tag = typeof el.tagName === 'string' ? el.tagName.toUpperCase() : '';
+  return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
+}
+
+export function mountChronicleModal(
+  container: HTMLElement,
+  callbacks: ChronicleModalCallbacks,
+): ChronicleModalController {
+  let destroyed = false;
+  let openState = false;
+  let currentSummary: MetaChronicleSummary | null = null;
+  let currentIsPreview = false;
+  let currentSpeciesNameById: ReadonlyMap<string, string> | undefined;
+  let lastRenderSignature: string | null = null;
+  let previouslyFocused: FocusableLike | null = null;
+  let backupAsyncSeq = 0;
+
+  const restoreFocus = (): void => {
+    const target = previouslyFocused;
+    previouslyFocused = null;
+    if (target !== null && (target.isConnected === undefined || target.isConnected)) {
+      target.focus?.();
+    }
+  };
+
+  // =========================================================================
+  // Static Skeleton DOM
+  // =========================================================================
+  const backdrop = createEl('div', 'nc-chronicle-backdrop');
+  backdrop.hidden = true;
+
+  const titleId = `nc-chronicle-title-${nextChronicleTitleId++}`;
+  const dialog = createEl('section', 'nc-chronicle-card nc-panel-frame');
+  dialog.setAttribute('role', 'dialog');
+  dialog.setAttribute('aria-modal', 'true');
+  dialog.setAttribute('aria-labelledby', titleId);
+  dialog.tabIndex = -1;
+
+  // 1. Header
+  const header = createEl('header', 'nc-chronicle-header');
+  const titleGroup = createEl('div', 'nc-chronicle-title-group');
+  const eyebrowEl = createEl('span', 'nc-chronicle-eyebrow', '❖ 夜行档案 · 跨局记录');
+  const titleEl = createEl('h2', 'nc-chronicle-title', '夜行志与跨设备备份');
+  titleEl.id = titleId;
+  titleGroup.appendChild(eyebrowEl);
+  titleGroup.appendChild(titleEl);
+
+  const closeBtn = createEl('button', 'nc-btn nc-chronicle-close-btn', '[Esc] 关闭');
+  closeBtn.type = 'button';
+  closeBtn.dataset.action = 'close';
+  closeBtn.setAttribute('aria-label', '关闭夜行志与跨设备备份');
+
+  header.appendChild(titleGroup);
+  header.appendChild(closeBtn);
+  dialog.appendChild(header);
+
+  // 2. Overview Strip (4 compact metric tiles)
+  const overviewEl = createEl('section', 'nc-chronicle-overview');
+  overviewEl.setAttribute('aria-label', '跨局总览');
+
+  const buildOverviewTile = (
+    labelText: string,
+    modifier?: string,
+  ): { readonly tile: HTMLDivElement; readonly valueEl: HTMLDivElement } => {
+    const tile = createEl(
+      'div',
+      modifier ? `nc-chronicle-stat ${modifier}` : 'nc-chronicle-stat',
+    );
+    tile.appendChild(createEl('span', 'nc-chronicle-stat-label', labelText));
+    const valueEl = createEl('div', 'nc-chronicle-stat-val nc-num', '');
+    tile.appendChild(valueEl);
+    return { tile, valueEl };
+  };
+
+  const runsTile = buildOverviewTile('通关 / 总潜行 · 胜率', 'nc-chronicle-stat--amber');
+  const floorTile = buildOverviewTile('最高深入');
+  const streakTile = buildOverviewTile('最佳连胜');
+  const fastestTile = buildOverviewTile('最快通关');
+  overviewEl.appendChild(runsTile.tile);
+  overviewEl.appendChild(floorTile.tile);
+  overviewEl.appendChild(streakTile.tile);
+  overviewEl.appendChild(fastestTile.tile);
+  dialog.appendChild(overviewEl);
+
+  // 3. Difficulty Mastery (3 equal cards)
+  const diffSection = createEl('section', 'nc-chronicle-section');
+  diffSection.setAttribute('aria-label', '难度专精');
+  const diffSectionHead = createEl('div', 'nc-chronicle-section-head');
+  diffSectionHead.appendChild(createEl('h3', 'nc-chronicle-section-title', '难度专精'));
+  const diffCountEl = createEl('span', 'nc-chronicle-section-meta nc-num', '0/3 已通关');
+  diffSectionHead.appendChild(diffCountEl);
+  const diffGridEl = createEl('div', 'nc-chronicle-diff-grid');
+  diffSection.appendChild(diffSectionHead);
+  diffSection.appendChild(diffGridEl);
+  dialog.appendChild(diffSection);
+
+  // 4a. Recent 10 Runs Ledger
+  const ledgerSection = createEl('section', 'nc-chronicle-section nc-chronicle-ledger-section');
+  ledgerSection.setAttribute('aria-label', '近期夜行记录');
+  const ledgerHead = createEl('div', 'nc-chronicle-section-head');
+  ledgerHead.appendChild(createEl('h3', 'nc-chronicle-section-title', '近期夜行录'));
+  const ledgerCountEl = createEl('span', 'nc-chronicle-section-meta nc-num', '近 0 / 10 局');
+  ledgerHead.appendChild(ledgerCountEl);
+  const ledgerEl = createEl('div', 'nc-chronicle-ledger');
+  ledgerSection.appendChild(ledgerHead);
+  ledgerSection.appendChild(ledgerEl);
+  dialog.appendChild(ledgerSection);
+
+  // 4b. Portable Backup (NC1-...) Panel
+  const backupSection = createEl('section', 'nc-chronicle-section nc-chronicle-backup');
+  backupSection.setAttribute('aria-label', '跨设备存档备份');
+  const backupHead = createEl('div', 'nc-chronicle-section-head');
+  backupHead.appendChild(createEl('h3', 'nc-chronicle-section-title', '跨设备备份码（NC1）'));
+  backupHead.appendChild(createEl('span', 'nc-chronicle-section-meta', '防篡改校验 · 本地导入导出'));
+  backupSection.appendChild(backupHead);
+
+  const previewNoticeEl = createEl(
+    'p',
+    'nc-chronicle-preview-notice',
+    '预览模式：跨设备备份码导出与导入已禁用，切换正式存档后即可使用。',
+  );
+  previewNoticeEl.hidden = true;
+  backupSection.appendChild(previewNoticeEl);
+
+  const backupInput = createEl('textarea', 'nc-chronicle-backup-input nc-num');
+  backupInput.rows = 3;
+  backupInput.placeholder = '粘贴 NC1-... 跨设备备份码...';
+  backupInput.setAttribute('aria-label', '跨设备备份码输入框');
+  backupInput.setAttribute('spellcheck', 'false');
+  backupInput.setAttribute('autocomplete', 'off');
+  backupSection.appendChild(backupInput);
+
+  const backupActions = createEl('div', 'nc-chronicle-backup-actions');
+  const exportBtn = createEl(
+    'button',
+    'nc-btn nc-btn--amber nc-chronicle-export-btn',
+    '生成并复制备份码',
+  );
+  exportBtn.type = 'button';
+  exportBtn.dataset.action = 'export-backup';
+
+  const importMergeBtn = createEl(
+    'button',
+    'nc-btn nc-chronicle-import-merge-btn',
+    '合并导入（保留更高进度）',
+  );
+  importMergeBtn.type = 'button';
+  importMergeBtn.dataset.action = 'import-merge';
+
+  const importReplaceBtn = createEl(
+    'button',
+    'nc-btn nc-chronicle-import-replace-btn',
+    '覆盖导入',
+  );
+  importReplaceBtn.type = 'button';
+  importReplaceBtn.dataset.action = 'import-replace';
+
+  backupActions.appendChild(exportBtn);
+  backupActions.appendChild(importMergeBtn);
+  backupActions.appendChild(importReplaceBtn);
+  backupSection.appendChild(backupActions);
+
+  const backupStatusEl = createEl(
+    'div',
+    'nc-chronicle-backup-status nc-chronicle-backup-status--idle',
+    '可生成 NC1 备份码迁移跨设备进度，或粘贴备份码进行合并 / 覆盖导入。',
+  );
+  backupStatusEl.setAttribute('role', 'status');
+  backupStatusEl.setAttribute('aria-live', 'polite');
+  backupSection.appendChild(backupStatusEl);
+
+  dialog.appendChild(backupSection);
+  backdrop.appendChild(dialog);
+
+  // =========================================================================
+  // Backup Status & Actions
+  // =========================================================================
+  const setBackupStatus = (message: string, tone: BackupStatusTone): void => {
+    backupStatusEl.textContent = message;
+    backupStatusEl.classList.toggle('nc-chronicle-backup-status--idle', tone === 'idle');
+    backupStatusEl.classList.toggle('nc-chronicle-backup-status--ok', tone === 'ok');
+    backupStatusEl.classList.toggle('nc-chronicle-backup-status--error', tone === 'error');
+  };
+
+  const syncBackupControls = (isPreview: boolean): void => {
+    previewNoticeEl.hidden = !isPreview;
+    backupInput.disabled = isPreview;
+    backupInput.readOnly = isPreview;
+    exportBtn.disabled = isPreview || callbacks.onExportBackup === undefined;
+    importMergeBtn.disabled = isPreview || callbacks.onImportBackup === undefined;
+    importReplaceBtn.disabled = isPreview || callbacks.onImportBackup === undefined;
+  };
+
+  const handleExportClick = (): void => {
+    if (destroyed || !openState || currentIsPreview || callbacks.onExportBackup === undefined) {
+      return;
+    }
+    backupAsyncSeq += 1;
+    const seq = backupAsyncSeq;
+    const res = callbacks.onExportBackup();
+    if (!res.ok) {
+      setBackupStatus(formatBackupExportError(res.reason), 'error');
+      return;
+    }
+    backupInput.value = res.code;
+    backupInput.select?.();
+
+    const nav =
+      typeof navigator !== 'undefined'
+        ? (navigator as { readonly clipboard?: { readonly writeText?: (text: string) => unknown } })
+        : undefined;
+    const writeText = nav?.clipboard?.writeText;
+    if (typeof writeText === 'function') {
+      try {
+        const maybePromise = writeText.call(nav?.clipboard, res.code);
+        if (
+          maybePromise !== null &&
+          typeof maybePromise === 'object' &&
+          typeof (maybePromise as PromiseLike<unknown>).then === 'function'
+        ) {
+          setBackupStatus('已生成 NC1 备份码，请手动全选复制', 'ok');
+          (maybePromise as PromiseLike<unknown>).then(
+            () => {
+              if (!destroyed && openState && seq === backupAsyncSeq) {
+                setBackupStatus('已生成 NC1 备份码（已复制至剪贴板）', 'ok');
+              }
+            },
+            () => {
+              if (!destroyed && openState && seq === backupAsyncSeq) {
+                setBackupStatus('已生成 NC1 备份码，请手动全选复制', 'ok');
+              }
+            },
+          );
+          return;
+        }
+        setBackupStatus('已生成 NC1 备份码（已复制至剪贴板）', 'ok');
+        return;
+      } catch {
+        setBackupStatus('已生成 NC1 备份码，请手动全选复制', 'ok');
+        return;
+      }
+    }
+    setBackupStatus('已生成 NC1 备份码，请手动全选复制', 'ok');
+  };
+
+  const handleImport = (mode: MetaBackupImportMode): void => {
+    if (destroyed || !openState || currentIsPreview || callbacks.onImportBackup === undefined) {
+      return;
+    }
+    backupAsyncSeq += 1;
+    const rawCode = typeof backupInput.value === 'string' ? backupInput.value.trim() : '';
+    if (rawCode.length === 0) {
+      setBackupStatus(formatBackupImportError('empty'), 'error');
+      return;
+    }
+    const res = callbacks.onImportBackup(rawCode, mode);
+    if (!res.ok) {
+      setBackupStatus(formatBackupImportError(res.reason), 'error');
+      return;
+    }
+    if (res.mode === 'merge') {
+      setBackupStatus('已合并导入备份码，更高进度与夜行记录已保留。', 'ok');
+    } else {
+      setBackupStatus('已覆盖导入备份码，当前档案已同步完成。', 'ok');
+    }
+  };
+
+  const onImportMergeClick = (): void => {
+    handleImport('merge');
+  };
+
+  const onImportReplaceClick = (): void => {
+    handleImport('replace');
+  };
+
+  // =========================================================================
+  // Rendering
+  // =========================================================================
+  const buildDifficultyCard = (item: DifficultySummaryItem): HTMLDivElement => {
+    const stateMod = item.cleared
+      ? 'nc-chronicle-diff-card--cleared'
+      : item.unlocked
+        ? 'nc-chronicle-diff-card--unlocked'
+        : 'nc-chronicle-diff-card--locked';
+    const card = createEl('div', `nc-chronicle-diff-card ${stateMod}`);
+    card.dataset.difficulty = item.difficulty;
+
+    const head = createEl('div', 'nc-chronicle-diff-head');
+    head.appendChild(createEl('span', 'nc-chronicle-diff-name', formatDifficultyLabel(item.difficulty)));
+
+    const statusText = item.cleared ? '✓ 已通关' : item.unlocked ? '已解锁' : '未解锁';
+    const statusMod = item.cleared
+      ? 'nc-chronicle-diff-status--cleared'
+      : item.unlocked
+        ? 'nc-chronicle-diff-status--unlocked'
+        : 'nc-chronicle-diff-status--locked';
+    head.appendChild(createEl('span', `nc-chronicle-diff-status ${statusMod}`, statusText));
+    card.appendChild(head);
+
+    const metrics = createEl('div', 'nc-chronicle-diff-metrics nc-num');
+    const safeRuns = safeNonNegInt(item.runs);
+    const safeWins = safeNonNegInt(item.victories);
+    const winRatePct = winRateBpToPct(item.winRateBp);
+    const safeBestStreak = safeNonNegInt(item.bestStreak);
+
+    const row1 = createEl('div', 'nc-chronicle-diff-row');
+    row1.appendChild(createEl('span', 'nc-chronicle-diff-key', '胜率 / 场次'));
+    row1.appendChild(
+      createEl('span', 'nc-chronicle-diff-val', `${winRatePct}%（${safeWins}/${safeRuns}）`),
+    );
+
+    const row2 = createEl('div', 'nc-chronicle-diff-row');
+    row2.appendChild(createEl('span', 'nc-chronicle-diff-key', '最佳连胜'));
+    row2.appendChild(createEl('span', 'nc-chronicle-diff-val', `${safeBestStreak} 连胜`));
+
+    const row3 = createEl('div', 'nc-chronicle-diff-row');
+    row3.appendChild(createEl('span', 'nc-chronicle-diff-key', '最快回合'));
+    row3.appendChild(
+      createEl('span', 'nc-chronicle-diff-val', formatTurnsLabel(item.fastestVictoryTurns)),
+    );
+
+    metrics.appendChild(row1);
+    metrics.appendChild(row2);
+    metrics.appendChild(row3);
+    card.appendChild(metrics);
+    return card;
+  };
+
+  const buildRunRow = (
+    entry: RunChronicleEntry,
+    speciesNameById?: ReadonlyMap<string, string>,
+  ): HTMLDivElement => {
+    const isVictory = entry.outcome === 'victory';
+    const row = createEl(
+      'div',
+      `nc-chronicle-run-row ${isVictory ? 'nc-chronicle-run-row--victory' : 'nc-chronicle-run-row--defeat'}`,
+    );
+
+    const top = createEl('div', 'nc-chronicle-run-top');
+    top.appendChild(
+      createEl(
+        'span',
+        `nc-chronicle-outcome ${isVictory ? 'nc-chronicle-outcome--victory' : 'nc-chronicle-outcome--defeat'}`,
+        isVictory ? '凯旋' : '止步',
+      ),
+    );
+    top.appendChild(
+      createEl('span', 'nc-chronicle-diff-tag', formatDifficultyLabel(entry.difficulty)),
+    );
+
+    const safeFloor = Math.max(1, safeNonNegInt(entry.maxFloor));
+    const maxFloors = resolveEntryMaxFloors(entry, safeFloor);
+    const stats = createEl('div', 'nc-chronicle-run-stats nc-num');
+    stats.appendChild(createEl('span', 'nc-chronicle-run-chip', `第 ${safeFloor}/${maxFloors} 层`));
+    stats.appendChild(createEl('span', 'nc-chronicle-run-chip', `${safeNonNegInt(entry.turns)} 回合`));
+    stats.appendChild(
+      createEl('span', 'nc-chronicle-run-chip', `胜 ${safeNonNegInt(entry.defeatedCount)} 战`),
+    );
+    stats.appendChild(
+      createEl('span', 'nc-chronicle-run-chip nc-chronicle-run-chip--jade', `新契 +${safeNonNegInt(entry.bondedCount)}`),
+    );
+    top.appendChild(stats);
+    row.appendChild(top);
+
+    const detail = createEl('div', 'nc-chronicle-run-detail');
+    const partyNames =
+      entry.partySpeciesIds.length > 0
+        ? entry.partySpeciesIds.map((id) => resolveSpeciesName(id, speciesNameById)).join(' · ')
+        : '未记录';
+    detail.appendChild(createEl('span', 'nc-chronicle-run-party', `阵容：${partyNames}`));
+
+    const defeatCause = resolveDefeatCauseLabel(entry, speciesNameById);
+    if (defeatCause !== null) {
+      detail.appendChild(createEl('span', 'nc-chronicle-run-cause', `止步于：${defeatCause}`));
+    }
+    row.appendChild(detail);
+
+    return row;
+  };
+
+  const renderSummary = (
+    summary: MetaChronicleSummary,
+    isPreview: boolean,
+    speciesNameById?: ReadonlyMap<string, string>,
+  ): void => {
+    const signature = buildChronicleSignature(summary, isPreview, speciesNameById);
+    syncBackupControls(isPreview);
+    if (signature === lastRenderSignature) {
+      return;
+    }
+    lastRenderSignature = signature;
+
+    const totalRuns = safeNonNegInt(summary.totalRuns);
+    const totalVictories = safeNonNegInt(summary.totalVictories);
+    const winRatePct = winRateBpToPct(summary.winRateBp);
+    const bestFloor = safeNonNegInt(summary.bestFloor);
+    const bestWinStreak = safeNonNegInt(summary.bestWinStreak);
+
+    runsTile.valueEl.textContent = `${totalVictories} / ${totalRuns} · ${winRatePct}%`;
+    floorTile.valueEl.textContent = `第 ${bestFloor} 层`;
+    streakTile.valueEl.textContent = `${bestWinStreak} 连胜`;
+    fastestTile.valueEl.textContent = formatTurnsLabel(summary.fastestVictoryTurns);
+
+    const clearedCount = safeNonNegInt(summary.clearedDifficultyCount);
+    const totalDiffCount = Math.max(DIFFICULTY_IDS.length, safeNonNegInt(summary.totalDifficultyCount));
+    diffCountEl.textContent = `${clearedCount}/${totalDiffCount} 已通关`;
+
+    diffGridEl.replaceChildren();
+    for (let i = 0; i < DIFFICULTY_IDS.length; i += 1) {
+      const diff = DIFFICULTY_IDS[i]!;
+      const item = resolveDifficultyItem(summary, diff);
+      diffGridEl.appendChild(buildDifficultyCard(item));
+    }
+
+    ledgerCountEl.textContent = `近 ${summary.recentRuns.length} / 10 局`;
+    ledgerEl.replaceChildren();
+    if (summary.recentRuns.length === 0) {
+      ledgerEl.appendChild(
+        createEl('p', 'nc-chronicle-empty', '尚无归档夜行记录，完成一局后将自动刻录。'),
+      );
+    } else {
+      for (let i = 0; i < summary.recentRuns.length; i += 1) {
+        const entry = summary.recentRuns[i];
+        if (entry) {
+          ledgerEl.appendChild(buildRunRow(entry, speciesNameById));
+        }
+      }
+    }
+  };
+
+  // =========================================================================
+  // Keyboard Defense-in-Depth & Focus Trap
+  // =========================================================================
+  const getModalFocusables = (): readonly HTMLElement[] => {
+    const candidates: readonly (HTMLButtonElement | HTMLTextAreaElement)[] = [
+      closeBtn,
+      backupInput,
+      exportBtn,
+      importMergeBtn,
+      importReplaceBtn,
+    ];
+    const out: HTMLElement[] = [];
+    for (let i = 0; i < candidates.length; i += 1) {
+      const el = candidates[i];
+      if (el && !el.disabled && !el.hidden) {
+        out.push(el);
+      }
+    }
+    return out;
+  };
+
+  const hasHigherOpenDialog = (): boolean => {
+    const active = typeof document !== 'undefined' ? (document.activeElement ?? null) : null;
+    if (active !== null && typeof (active as Element).closest === 'function') {
+      const activeDialog = (active as Element).closest('[role="dialog"]');
+      if (activeDialog !== null && activeDialog !== dialog) {
+        return true;
+      }
+    }
+    if (typeof container.querySelectorAll === 'function') {
+      const dialogs = container.querySelectorAll('[role="dialog"]');
+      let seenSelf = false;
+      for (let i = 0; i < dialogs.length; i += 1) {
+        const dlg = dialogs[i] as HTMLElement | undefined;
+        if (!dlg) {
+          continue;
+        }
+        if (dlg === dialog) {
+          seenSelf = true;
+          continue;
+        }
+        if (!seenSelf) {
+          continue;
+        }
+        const hiddenAncestor = typeof dlg.closest === 'function' ? dlg.closest('[hidden]') : null;
+        if (!dlg.hidden && hiddenAncestor === null) {
+          return true;
+        }
+      }
+    }
+    return false;
+  };
+
+  const onWindowKeyDown = (event: KeyboardEvent): void => {
+    if (!openState || destroyed || event.defaultPrevented) {
+      return;
+    }
+    if (event.isComposing === true || event.key === 'Process') {
+      return;
+    }
+    if (hasHigherOpenDialog()) {
+      return;
+    }
+
+    const code = event.code ?? '';
+    const key = event.key ?? '';
+
+    if (key === 'Tab' || code === 'Tab') {
+      event.stopPropagation?.();
+      event.stopImmediatePropagation?.();
+      const focusables = getModalFocusables();
+      if (focusables.length === 0) {
+        event.preventDefault();
+        dialog.focus?.();
+        return;
+      }
+      const first = focusables[0];
+      const last = focusables[focusables.length - 1];
+      if (!first || !last) {
+        return;
+      }
+      const active = typeof document !== 'undefined' ? document.activeElement : null;
+      const activeIndex = focusables.indexOf(active as HTMLElement);
+      const insideModal = activeIndex >= 0 || active === dialog;
+      if (event.shiftKey) {
+        if (!insideModal || active === first || active === dialog) {
+          event.preventDefault();
+          last.focus?.();
+        }
+      } else if (!insideModal || active === last) {
+        event.preventDefault();
+        first.focus?.();
+      }
+      return;
+    }
+
+    if (key === 'Escape' || code === 'Escape') {
+      if (event.ctrlKey || event.metaKey || event.altKey) {
+        return;
+      }
+      const active = typeof document !== 'undefined' ? (document.activeElement ?? null) : null;
+      const insideBackupInput = event.target === backupInput || active === backupInput;
+      if (insideBackupInput) {
+        event.preventDefault();
+        event.stopPropagation?.();
+        event.stopImmediatePropagation?.();
+        if (!event.repeat) {
+          backupInput.blur?.();
+          closeBtn.focus?.();
+        }
+        return;
+      }
+      if (isEditableEventTarget(event.target) || isEditableEventTarget(active)) {
+        return;
+      }
+      event.preventDefault();
+      event.stopPropagation?.();
+      event.stopImmediatePropagation?.();
+      if (!event.repeat) {
+        close();
+      }
+    }
+  };
+
+  const onCloseBtnClick = (): void => {
+    close();
+  };
+
+  const onBackdropClick = (event: MouseEvent): void => {
+    if (event.target === backdrop) {
+      close();
+    }
+  };
+
+  const hasWindowListeners =
+    typeof window !== 'undefined' && typeof window.addEventListener === 'function';
+  if (hasWindowListeners) {
+    window.addEventListener('keydown', onWindowKeyDown, true);
+  }
+
+  closeBtn.addEventListener('click', onCloseBtnClick);
+  backdrop.addEventListener('click', onBackdropClick);
+  exportBtn.addEventListener('click', handleExportClick);
+  importMergeBtn.addEventListener('click', onImportMergeClick);
+  importReplaceBtn.addEventListener('click', onImportReplaceClick);
+  container.appendChild(backdrop);
+
+  // =========================================================================
+  // Controller API
+  // =========================================================================
+  const hideSilently = (): void => {
+    const wasOpen = openState;
+    backupAsyncSeq += 1;
+    openState = false;
+    backdrop.hidden = true;
+    if (wasOpen) {
+      restoreFocus();
+    }
+  };
+
+  function open(summary: MetaChronicleSummary, options?: ChronicleModalOpenOptions): void {
+    if (destroyed) {
+      return;
+    }
+    const wasOpen = openState;
+    currentSummary = summary;
+    currentIsPreview = Boolean(options?.isPreview);
+    currentSpeciesNameById = options?.speciesNameById;
+
+    if (!wasOpen) {
+      if (typeof document !== 'undefined') {
+        const active: unknown = document.activeElement;
+        previouslyFocused = isFocusableLike(active) ? active : null;
+      }
+      backupAsyncSeq += 1;
+      backupInput.value = '';
+      setBackupStatus(
+        currentIsPreview
+          ? '预览模式仅展示夜行档案，跨设备备份操作已暂停。'
+          : '可生成 NC1 备份码迁移跨设备进度，或粘贴备份码进行合并 / 覆盖导入。',
+        'idle',
+      );
+      openState = true;
+      backdrop.hidden = false;
+    }
+
+    renderSummary(summary, currentIsPreview, currentSpeciesNameById);
+
+    if (!wasOpen) {
+      closeBtn.focus?.();
+    }
+  }
+
+  function update(summary: MetaChronicleSummary | null, options?: ChronicleModalOpenOptions): void {
+    if (destroyed) {
+      return;
+    }
+    if (summary === null) {
+      currentSummary = null;
+      lastRenderSignature = null;
+      hideSilently();
+      return;
+    }
+    currentSummary = summary;
+    if (options?.isPreview !== undefined) {
+      currentIsPreview = Boolean(options.isPreview);
+    }
+    if (options?.speciesNameById !== undefined) {
+      currentSpeciesNameById = options.speciesNameById;
+    }
+    if (!openState) {
+      return;
+    }
+    renderSummary(summary, currentIsPreview, currentSpeciesNameById);
+  }
+
+  function close(): void {
+    if (destroyed || !openState) {
+      return;
+    }
+    hideSilently();
+    callbacks.onClose?.();
+  }
+
+  function isOpen(): boolean {
+    return openState && !destroyed;
+  }
+
+  function destroy(): void {
+    if (destroyed) {
+      return;
+    }
+    const wasOpen = openState;
+    destroyed = true;
+    openState = false;
+    backupAsyncSeq += 1;
+    currentSummary = null;
+    currentSpeciesNameById = undefined;
+    lastRenderSignature = null;
+
+    closeBtn.removeEventListener('click', onCloseBtnClick);
+    backdrop.removeEventListener('click', onBackdropClick);
+    exportBtn.removeEventListener('click', handleExportClick);
+    importMergeBtn.removeEventListener('click', onImportMergeClick);
+    importReplaceBtn.removeEventListener('click', onImportReplaceClick);
+    if (hasWindowListeners && typeof window !== 'undefined') {
+      window.removeEventListener('keydown', onWindowKeyDown, true);
+    }
+    diffGridEl.replaceChildren();
+    ledgerEl.replaceChildren();
+    backdrop.remove();
+    if (wasOpen) {
+      restoreFocus();
+    }
+  }
+
+  // Keep reference live for debug/type parity
+  void currentSummary;
+
+  return { root: backdrop, open, update, close, isOpen, destroy };
+}
