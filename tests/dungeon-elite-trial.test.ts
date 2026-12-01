@@ -1409,12 +1409,16 @@ describe('ASCII rendering for Elite Trial Chambers ("*")', () => {
 });
 
 describe('4F Corrode Tide elite trial protection (themes.ts)', () => {
-  it('never floods any elite trial tile and preserves dry/safe connectivity across 300 4F aqueduct floors with all features enabled', () => {
+  it('never floods any elite trial tile and preserves dry/safe/non-elite bypass connectivity across 300 4F aqueduct floors with all features enabled', () => {
     let totalTrialsChecked = 0;
     let floodedTrials = 0;
     let floodedActiveTraps = 0;
     let disconnectedDryFloors = 0;
     let disconnectedSafeFloors = 0;
+    let unreachableEliteInSafeFloors = 0;
+    let disconnectedNonEliteDryFloors = 0;
+    let disconnectedNonEliteSafeFloors = 0;
+    let unreachableNonEliteTargets = 0;
     let permMismatches = 0;
 
     for (let i = 0; i < 300; i++) {
@@ -1453,6 +1457,15 @@ describe('4F Corrode Tide elite trial protection (themes.ts)', () => {
           if (tideMask[idx] === true) floodedActiveTraps++;
         }
       }
+      const eliteRoomMask = new Uint8Array(w * h);
+      for (const room of floor.rooms) {
+        if (room.kind !== 'elite') continue;
+        for (let y = room.y; y < room.y + room.height; y++) {
+          for (let x = room.x; x < room.x + room.width; x++) {
+            eliteRoomMask[y * w + x] = 1;
+          }
+        }
+      }
       for (const trial of floor.eliteTrials ?? []) {
         totalTrialsChecked++;
         if (tideMask[trial.pos.y * w + trial.pos.x] === true) {
@@ -1460,12 +1473,19 @@ describe('4F Corrode Tide elite trial protection (themes.ts)', () => {
         }
       }
 
-      const checkConnected = (blockTraps: boolean): boolean => {
+      const runBfs = (
+        blockTide: boolean,
+        blockTraps: boolean,
+        blockEliteRooms: boolean,
+      ): Uint8Array => {
         const start = floor.playerPos.y * w + floor.playerPos.x;
         const vis = new Uint8Array(w * h);
         const queue = new Int32Array(w * h);
         let head = 0;
         let tail = 0;
+        if (blockEliteRooms && eliteRoomMask[start] === 1) return vis;
+        if (blockTraps && activeTrapMask[start] === 1) return vis;
+        if (blockTide && tideMask[start] === true) return vis;
         vis[start] = 1;
         queue[tail++] = start;
         const dx = [0, 1, 0, -1] as const;
@@ -1480,25 +1500,116 @@ describe('4F Corrode Tide elite trial protection (themes.ts)', () => {
             const ny = cy + (dy[d] ?? 0);
             if (nx < 0 || nx >= w || ny < 0 || ny >= h) continue;
             const nIdx = ny * w + nx;
-            if (vis[nIdx] === 1 || tideMask[nIdx] === true) continue;
+            if (vis[nIdx] === 1) continue;
+            if (blockTide && tideMask[nIdx] === true) continue;
             if (blockTraps && activeTrapMask[nIdx] === 1) continue;
+            if (blockEliteRooms && eliteRoomMask[nIdx] === 1) continue;
             const nt = floor.tiles[nIdx];
             if (nt === undefined || nt === 'wall') continue;
             vis[nIdx] = 1;
             queue[tail++] = nIdx;
           }
         }
+        return vis;
+      };
+
+      const isFullyConnected = (
+        vis: Uint8Array,
+        blockTraps: boolean,
+        blockEliteRooms: boolean,
+      ): boolean => {
         for (let idx = 0; idx < w * h; idx++) {
           const t = floor.tiles[idx];
           if (t === undefined || t === 'wall' || tideMask[idx] === true) continue;
           if (blockTraps && activeTrapMask[idx] === 1) continue;
+          if (blockEliteRooms && eliteRoomMask[idx] === 1) continue;
           if (vis[idx] !== 1) return false;
         }
         return true;
       };
 
-      if (!checkConnected(false)) disconnectedDryFloors++;
-      if (!checkConnected(true)) disconnectedSafeFloors++;
+      const dryVis = runBfs(true, false, false);
+      const safeVis = runBfs(true, true, false);
+      const nonEliteDryVis = runBfs(true, false, true);
+      const baseNonEliteSafeVis = runBfs(false, true, true);
+      const nonEliteSafeVis = runBfs(true, true, true);
+
+      if (!isFullyConnected(dryVis, false, false)) disconnectedDryFloors++;
+      if (!isFullyConnected(safeVis, true, false)) disconnectedSafeFloors++;
+      if (!isFullyConnected(nonEliteDryVis, false, true)) {
+        disconnectedNonEliteDryFloors++;
+      }
+
+      // G \ (tideMask U activeTraps) must still reach every elite trial tile and every elite room
+      let eliteReachableInSafe = true;
+      for (const trial of floor.eliteTrials ?? []) {
+        if (safeVis[trial.pos.y * w + trial.pos.x] !== 1) {
+          eliteReachableInSafe = false;
+        }
+      }
+      for (const room of floor.rooms) {
+        if (room.kind !== 'elite') continue;
+        let roomReached = false;
+        for (let y = room.y; y < room.y + room.height && !roomReached; y++) {
+          for (let x = room.x; x < room.x + room.width; x++) {
+            if (safeVis[y * w + x] === 1) {
+              roomReached = true;
+              break;
+            }
+          }
+        }
+        if (!roomReached) eliteReachableInSafe = false;
+      }
+      if (!eliteReachableInSafe) unreachableEliteInSafeFloors++;
+
+      // G \ (tideMask U activeTraps U eliteRooms) must preserve 100% of every tile
+      // reachable in pre-tide G \ (activeTraps U eliteRooms) (note: corridor doorway stubs
+      // trapped between an active trap and a masked-out elite room may already lie outside
+      // spawn's pre-tide component, so comparing against baseNonEliteSafeVis is exact).
+      let severedNonEliteSafe = false;
+      for (let idx = 0; idx < w * h; idx++) {
+        if (baseNonEliteSafeVis[idx] === 1 && tideMask[idx] !== true) {
+          if (nonEliteSafeVis[idx] !== 1) {
+            severedNonEliteSafe = true;
+            break;
+          }
+        }
+      }
+      if (severedNonEliteSafe) disconnectedNonEliteSafeFloors++;
+
+      // Both G \ (tideMask U eliteRooms) and G \ (tideMask U activeTraps U eliteRooms)
+      // must connect spawn to all non-elite required targets (stairs, shrines, sanctuaries,
+      // vaults, altars, unresolved bosses, and every non-elite room).
+      const requiredNonEliteIndices: number[] = [
+        floor.stairsPos.y * w + floor.stairsPos.x,
+        ...floor.shrines.map((s) => s.pos.y * w + s.pos.x),
+        ...(floor.sanctuaries ?? []).map((s) => s.pos.y * w + s.pos.x),
+        ...(floor.vaults ?? []).map((v) => v.pos.y * w + v.pos.x),
+        ...(floor.altars ?? []).map((a) => a.pos.y * w + a.pos.x),
+        ...floor.encounters
+          .filter((e) => e.tier === 'boss' && !e.resolved)
+          .map((e) => e.pos.y * w + e.pos.x),
+      ];
+      for (const targetIdx of requiredNonEliteIndices) {
+        if (nonEliteDryVis[targetIdx] !== 1 || nonEliteSafeVis[targetIdx] !== 1) {
+          unreachableNonEliteTargets++;
+        }
+      }
+      for (const room of floor.rooms) {
+        if (room.kind === 'elite') continue;
+        let reachedDry = false;
+        let reachedSafe = false;
+        for (let y = room.y; y < room.y + room.height; y++) {
+          for (let x = room.x; x < room.x + room.width; x++) {
+            const idx = y * w + x;
+            if (nonEliteDryVis[idx] === 1) reachedDry = true;
+            if (nonEliteSafeVis[idx] === 1) reachedSafe = true;
+          }
+        }
+        if (!reachedDry || !reachedSafe) {
+          unreachableNonEliteTargets++;
+        }
+      }
     }
 
     expect(totalTrialsChecked).toBeGreaterThanOrEqual(220);
@@ -1506,7 +1617,391 @@ describe('4F Corrode Tide elite trial protection (themes.ts)', () => {
     expect(floodedActiveTraps).toBe(0);
     expect(disconnectedDryFloors).toBe(0);
     expect(disconnectedSafeFloors).toBe(0);
+    expect(unreachableEliteInSafeFloors).toBe(0);
+    expect(disconnectedNonEliteDryFloors).toBe(0);
+    expect(disconnectedNonEliteSafeFloors).toBe(0);
+    expect(unreachableNonEliteTargets).toBe(0);
     expect(permMismatches).toBe(0);
+  });
+
+  it('[P1] never floods the sole non-elite bypass corridor on a 15x7 4F floor (preserves G \\ (tideMask U eliteRooms))', () => {
+    const rows = [
+      '###############',
+      '##,,,,,,,,,,,##',
+      '##,#########,##',
+      '#...#.....#...#',
+      '#...,.....,.>.#',
+      '#...#.....#...#',
+      '###############',
+    ];
+    const rooms: readonly Room[] = [
+      { id: 0, x: 1, y: 3, width: 3, height: 3, center: { x: 2, y: 4 }, kind: 'spawn' },
+      { id: 1, x: 5, y: 3, width: 5, height: 3, center: { x: 7, y: 4 }, kind: 'elite' },
+      { id: 2, x: 11, y: 3, width: 3, height: 3, center: { x: 12, y: 4 }, kind: 'stairs' },
+    ];
+    const floor = deepFreeze(
+      makeSyntheticFloor(rows, { x: 2, y: 4 }, {
+        floorIndex: 4,
+        rooms,
+        eliteTrials: [
+          makeEliteTrial({ id: 'trial_sole_bypass_4f', pos: { x: 7, y: 4 } }),
+        ],
+      }),
+    );
+
+    expect(validateDungeonFloor(floor).ok).toBe(true);
+
+    const tideMask = buildCorrodeTideMask(floor);
+    expect(tideMask.length).toBe(floor.width * floor.height);
+    expect(tideMask[4 * floor.width + 7]).toBe(false);
+
+    // Sole non-elite bypass corridor tiles ((2,1)..(12,1), (2,2), (12,2)) must stay completely dry
+    for (let x = 2; x <= 12; x++) {
+      expect(tideMask[1 * floor.width + x], `bypass tile (${x}, 1)`).toBe(false);
+    }
+    expect(tideMask[2 * floor.width + 2], 'bypass tile (2, 2)').toBe(false);
+    expect(tideMask[2 * floor.width + 12], 'bypass tile (12, 2)').toBe(false);
+
+    // Room-order permutation must yield a bit-identical mask
+    const revMask = buildCorrodeTideMask(
+      deepFreeze({ ...floor, rooms: [...floor.rooms].reverse() }),
+    );
+    expect(revMask).toEqual(tideMask);
+
+    // Independently verify BOTH G \ tideMask AND G \ (tideMask U eliteRooms) stay fully connected
+    const checkGraphConnected = (blockEliteRooms: boolean): boolean => {
+      const w = floor.width;
+      const h = floor.height;
+      const blocked = new Uint8Array(w * h);
+      for (let i = 0; i < w * h; i++) {
+        if (tideMask[i] === true) blocked[i] = 1;
+      }
+      if (blockEliteRooms) {
+        for (const room of floor.rooms) {
+          if (room.kind !== 'elite') continue;
+          for (let y = room.y; y < room.y + room.height; y++) {
+            for (let x = room.x; x < room.x + room.width; x++) {
+              blocked[y * w + x] = 1;
+            }
+          }
+        }
+      }
+      const start = floor.playerPos.y * w + floor.playerPos.x;
+      if (blocked[start] === 1) return false;
+      const vis = new Uint8Array(w * h);
+      const q = new Int32Array(w * h);
+      let head = 0;
+      let tail = 0;
+      vis[start] = 1;
+      q[tail++] = start;
+      const dx = [0, 1, 0, -1] as const;
+      const dy = [-1, 0, 1, 0] as const;
+      while (head < tail) {
+        const c = q[head++];
+        if (c === undefined) break;
+        const cx = c % w;
+        const cy = Math.trunc(c / w);
+        for (let d = 0; d < 4; d++) {
+          const nx = cx + (dx[d] ?? 0);
+          const ny = cy + (dy[d] ?? 0);
+          if (nx < 0 || nx >= w || ny < 0 || ny >= h) continue;
+          const nIdx = ny * w + nx;
+          if (vis[nIdx] === 1 || blocked[nIdx] === 1) continue;
+          if (floor.tiles[nIdx] === 'wall') continue;
+          vis[nIdx] = 1;
+          q[tail++] = nIdx;
+        }
+      }
+      for (let i = 0; i < w * h; i++) {
+        if (floor.tiles[i] === 'wall' || blocked[i] === 1) continue;
+        if (vis[i] !== 1) return false;
+      }
+      return vis[floor.stairsPos.y * w + floor.stairsPos.x] === 1;
+    };
+
+    expect(checkGraphConnected(false)).toBe(true);
+    expect(checkGraphConnected(true)).toBe(true);
+
+    // Non-vacuity proof: when the middle chamber is a regular 'normal' room instead of
+    // 'elite', the upper bypass corridor IS flooded (proving the non-elite guard actively fired).
+    const normalMidFloor = deepFreeze({
+      ...floor,
+      rooms: floor.rooms.map((r) => (r.id === 1 ? { ...r, kind: 'normal' as const } : r)),
+      eliteTrials: undefined,
+    });
+    const normalMask = buildCorrodeTideMask(normalMidFloor);
+    let normalTopFlooded = 0;
+    for (let x = 2; x <= 12; x++) {
+      if (normalMask[1 * floor.width + x] === true) normalTopFlooded++;
+    }
+    expect(normalTopFlooded).toBeGreaterThan(0);
+  });
+
+  it('[P1] preserves G \\ (tideMask U activeTraps U eliteRooms) on a 3-branch 4F floor (clean bypass + elite room + active trap branch)', () => {
+    const rows = [
+      '###############',
+      '##,,,,,,,,,,,##',
+      '##,#########,##',
+      '#...#.....#...#',
+      '#...,.....,.>.#',
+      '#...#.....#...#',
+      '##,#########,##',
+      '##,,,,,,,,,,,##',
+      '###############',
+    ];
+    const rooms: readonly Room[] = [
+      { id: 0, x: 1, y: 3, width: 3, height: 3, center: { x: 2, y: 4 }, kind: 'spawn' },
+      { id: 1, x: 5, y: 3, width: 5, height: 3, center: { x: 7, y: 4 }, kind: 'elite' },
+      { id: 2, x: 11, y: 3, width: 3, height: 3, center: { x: 12, y: 4 }, kind: 'stairs' },
+    ];
+    const floor = deepFreeze(
+      makeSyntheticFloor(rows, { x: 2, y: 4 }, {
+        floorIndex: 4,
+        rooms,
+        eliteTrials: [
+          makeEliteTrial({ id: 'trial_3branch_4f', pos: { x: 7, y: 4 } }),
+        ],
+        traps: [
+          makeTrap({ id: 'trap_bottom_branch_4f', pos: { x: 7, y: 7 } }),
+        ],
+      }),
+    );
+
+    expect(validateDungeonFloor(floor).ok).toBe(true);
+
+    const tideMask = buildCorrodeTideMask(floor);
+    expect(tideMask.length).toBe(floor.width * floor.height);
+    expect(tideMask[4 * floor.width + 7]).toBe(false); // elite trial dry
+    expect(tideMask[7 * floor.width + 7]).toBe(false); // active trap dry
+
+    // Top branch is the SOLE clean (non-elite, trap-free) bypass corridor -> must stay completely dry
+    for (let x = 2; x <= 12; x++) {
+      expect(tideMask[1 * floor.width + x], `clean bypass (${x}, 1)`).toBe(false);
+    }
+    expect(tideMask[2 * floor.width + 2], 'clean bypass (2, 2)').toBe(false);
+    expect(tideMask[2 * floor.width + 12], 'clean bypass (12, 2)').toBe(false);
+
+    // Room-order permutation invariance
+    const revMask = buildCorrodeTideMask(
+      deepFreeze({ ...floor, rooms: [...floor.rooms].reverse() }),
+    );
+    expect(revMask).toEqual(tideMask);
+
+    // All 4 subgraphs must stay connected:
+    // G \ tideMask, G \ (tideMask U activeTraps), G \ (tideMask U eliteRooms),
+    // and G \ (tideMask U activeTraps U eliteRooms)
+    const checkSubgraph = (blockTraps: boolean, blockElite: boolean): boolean => {
+      const w = floor.width;
+      const h = floor.height;
+      const blocked = new Uint8Array(w * h);
+      for (let i = 0; i < w * h; i++) {
+        if (tideMask[i] === true) blocked[i] = 1;
+      }
+      if (blockTraps) {
+        for (const trap of floor.traps ?? []) {
+          if (!trap.triggered && !trap.disarmed) {
+            blocked[trap.pos.y * w + trap.pos.x] = 1;
+          }
+        }
+      }
+      if (blockElite) {
+        for (const room of floor.rooms) {
+          if (room.kind !== 'elite') continue;
+          for (let y = room.y; y < room.y + room.height; y++) {
+            for (let x = room.x; x < room.x + room.width; x++) {
+              blocked[y * w + x] = 1;
+            }
+          }
+        }
+      }
+      const start = floor.playerPos.y * w + floor.playerPos.x;
+      if (blocked[start] === 1) return false;
+      const vis = new Uint8Array(w * h);
+      const q = new Int32Array(w * h);
+      let head = 0;
+      let tail = 0;
+      vis[start] = 1;
+      q[tail++] = start;
+      const dx = [0, 1, 0, -1] as const;
+      const dy = [-1, 0, 1, 0] as const;
+      while (head < tail) {
+        const c = q[head++];
+        if (c === undefined) break;
+        const cx = c % w;
+        const cy = Math.trunc(c / w);
+        for (let d = 0; d < 4; d++) {
+          const nx = cx + (dx[d] ?? 0);
+          const ny = cy + (dy[d] ?? 0);
+          if (nx < 0 || nx >= w || ny < 0 || ny >= h) continue;
+          const nIdx = ny * w + nx;
+          if (vis[nIdx] === 1 || blocked[nIdx] === 1) continue;
+          if (floor.tiles[nIdx] === 'wall') continue;
+          vis[nIdx] = 1;
+          q[tail++] = nIdx;
+        }
+      }
+      for (let i = 0; i < w * h; i++) {
+        if (floor.tiles[i] === 'wall' || blocked[i] === 1) continue;
+        if (vis[i] !== 1) return false;
+      }
+      return vis[floor.stairsPos.y * w + floor.stairsPos.x] === 1;
+    };
+
+    expect(checkSubgraph(false, false)).toBe(true);
+    expect(checkSubgraph(true, false)).toBe(true);
+    expect(checkSubgraph(false, true)).toBe(true);
+    expect(checkSubgraph(true, true)).toBe(true);
+
+    // Non-vacuity proof: when room #1 is 'normal' instead of 'elite', the top branch
+    // gets flooded (proving the joint non-elite + trap-free bypass guard actively fired).
+    const normalMidFloor = deepFreeze({
+      ...floor,
+      rooms: floor.rooms.map((r) => (r.id === 1 ? { ...r, kind: 'normal' as const } : r)),
+      eliteTrials: undefined,
+    });
+    const normalMask = buildCorrodeTideMask(normalMidFloor);
+    let normalTopFlooded = 0;
+    for (let x = 2; x <= 12; x++) {
+      if (normalMask[1 * floor.width + x] === true) normalTopFlooded++;
+    }
+    expect(normalTopFlooded).toBeGreaterThan(0);
+  });
+
+  it('[P1] preserves individual and joint non-elite bypass connectivity on a 2-elite-room 4F floor (with and without active traps)', () => {
+    // Topology:
+    // - Top bypass: Spawn (1..3, 3..5) -> (2,1)..(18,1) -> Stairs (17..19, 3..5)
+    // - Middle chain: Spawn -> (4,4) -> E1 (5..9, 3..5) -> (10,4) -> E2 (11..15, 3..5)
+    // - Bottom direct bypass to E2: Spawn -> (2,6)..(12,6) -> E2
+    // Each elite room is individually optional: E1 is reachable without E2 via (4,4),
+    // E2 is reachable without E1 via bottom bypass, and Stairs is reachable without E1 U E2 via top bypass.
+    const rows = [
+      '#####################',
+      '##,,,,,,,,,,,,,,,,,##',
+      '##,###############,##',
+      '#...#.....#.....#...#',
+      '#...,.....,.....#.>.#',
+      '#...#.....#.....#...#',
+      '##,#########,########',
+      '##,,,,,,,,,,,########',
+      '#####################',
+    ];
+    const rooms: readonly Room[] = [
+      { id: 0, x: 1, y: 3, width: 3, height: 3, center: { x: 2, y: 4 }, kind: 'spawn' },
+      { id: 1, x: 5, y: 3, width: 5, height: 3, center: { x: 7, y: 4 }, kind: 'elite' },
+      { id: 2, x: 11, y: 3, width: 5, height: 3, center: { x: 13, y: 4 }, kind: 'elite' },
+      { id: 3, x: 17, y: 3, width: 3, height: 3, center: { x: 18, y: 4 }, kind: 'stairs' },
+    ];
+    const baseTwoElite = deepFreeze(
+      makeSyntheticFloor(rows, { x: 2, y: 4 }, {
+        floorIndex: 4,
+        rooms,
+        eliteTrials: [
+          makeEliteTrial({ id: 'trial_multi_1', pos: { x: 7, y: 4 } }),
+          makeEliteTrial({
+            id: 'trial_multi_2',
+            pos: { x: 13, y: 4 },
+            kind: 'ember_crucible',
+            rewardKind: 'high_bond_sigil',
+          }),
+        ],
+      }),
+    );
+    const trappedTwoElite = deepFreeze({
+      ...baseTwoElite,
+      traps: [makeTrap({ id: 'trap_between_elites', pos: { x: 10, y: 4 } })],
+    });
+
+    const bfsReachable = (
+      floor: DungeonFloor,
+      tideMask: readonly boolean[],
+      blockedRooms: readonly Room[],
+      blockTraps: boolean,
+    ): Uint8Array => {
+      const w = floor.width;
+      const h = floor.height;
+      const blocked = new Uint8Array(w * h);
+      for (let i = 0; i < w * h; i++) {
+        if (tideMask[i] === true) blocked[i] = 1;
+      }
+      if (blockTraps) {
+        for (const trap of floor.traps ?? []) {
+          if (!trap.triggered && !trap.disarmed) {
+            blocked[trap.pos.y * w + trap.pos.x] = 1;
+          }
+        }
+      }
+      for (const room of blockedRooms) {
+        for (let y = room.y; y < room.y + room.height; y++) {
+          for (let x = room.x; x < room.x + room.width; x++) {
+            blocked[y * w + x] = 1;
+          }
+        }
+      }
+      const start = floor.playerPos.y * w + floor.playerPos.x;
+      const vis = new Uint8Array(w * h);
+      if (blocked[start] === 1) return vis;
+      const q = new Int32Array(w * h);
+      let head = 0;
+      let tail = 0;
+      vis[start] = 1;
+      q[tail++] = start;
+      const dx = [0, 1, 0, -1] as const;
+      const dy = [-1, 0, 1, 0] as const;
+      while (head < tail) {
+        const c = q[head++];
+        if (c === undefined) break;
+        const cx = c % w;
+        const cy = Math.trunc(c / w);
+        for (let d = 0; d < 4; d++) {
+          const nx = cx + (dx[d] ?? 0);
+          const ny = cy + (dy[d] ?? 0);
+          if (nx < 0 || nx >= w || ny < 0 || ny >= h) continue;
+          const nIdx = ny * w + nx;
+          if (vis[nIdx] === 1 || blocked[nIdx] === 1) continue;
+          if (floor.tiles[nIdx] === 'wall') continue;
+          vis[nIdx] = 1;
+          q[tail++] = nIdx;
+        }
+      }
+      return vis;
+    };
+
+    const elite1 = rooms[1];
+    const elite2 = rooms[2];
+    expect(elite1).toBeDefined();
+    expect(elite2).toBeDefined();
+    if (elite1 === undefined || elite2 === undefined) return;
+
+    for (const variant of [baseTwoElite, trappedTwoElite]) {
+      expect(validateDungeonFloor(variant).ok).toBe(true);
+
+      const tideMask = buildCorrodeTideMask(variant);
+      const w = variant.width;
+      expect(tideMask[4 * w + 4], 'sole E2-free entrance to E1 must stay dry').toBe(false);
+      expect(tideMask[4 * w + 7]).toBe(false);
+      expect(tideMask[4 * w + 13]).toBe(false);
+
+      // Room-order permutation invariance
+      const revMask = buildCorrodeTideMask(
+        deepFreeze({ ...variant, rooms: [...variant.rooms].reverse() }),
+      );
+      expect(revMask).toEqual(tideMask);
+
+      // Individual elite optionality & joint non-elite bypass (both dry and trap-free)
+      for (const blockTraps of [false, true]) {
+        const withoutE1 = bfsReachable(variant, tideMask, [elite1], blockTraps);
+        const withoutE2 = bfsReachable(variant, tideMask, [elite2], blockTraps);
+        const withoutBoth = bfsReachable(variant, tideMask, [elite1, elite2], blockTraps);
+        const allAllowed = bfsReachable(variant, tideMask, [], blockTraps);
+
+        expect(withoutE1[4 * w + 13], `E2 reachable in G\\(tide${blockTraps ? ' U traps' : ''} U E1)`).toBe(1);
+        expect(withoutE2[4 * w + 7], `E1 reachable in G\\(tide${blockTraps ? ' U traps' : ''} U E2)`).toBe(1);
+        expect(withoutBoth[4 * w + 18], `stairs reachable in G\\(tide${blockTraps ? ' U traps' : ''} U E1 U E2)`).toBe(1);
+        expect(allAllowed[4 * w + 7]).toBe(1);
+        expect(allAllowed[4 * w + 13]).toBe(1);
+        expect(allAllowed[4 * w + 18]).toBe(1);
+      }
+    }
   });
 
   it('actively switches an otherwise-flooded 4F tile to dry when an EliteTrialNode is placed on it (non-vacuous proof)', () => {

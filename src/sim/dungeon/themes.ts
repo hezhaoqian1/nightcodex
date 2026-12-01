@@ -9,7 +9,7 @@
  */
 
 import { computeVisible } from './fov';
-import type { DungeonFloor, Point, Room } from './types';
+import type { DungeonFloor, Point, Room, TileKind } from './types';
 
 // =============================================================================
 // 1. Five-Floor Structural Archetypes & Rule Specifications
@@ -222,12 +222,31 @@ const CARDINAL_DIRS: readonly (readonly [number, number])[] = Object.freeze([
   Object.freeze([-1, 0] as const),
 ]);
 
+function isNonArrayObject(value: unknown): boolean {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function isWallOrMissingTile(tile: TileKind | undefined): boolean {
+  return (tile ?? 'wall') === 'wall';
+}
+
 function hasValidGridDimensions(floor: DungeonFloor): boolean {
+  if (!isNonArrayObject(floor)) {
+    return false;
+  }
+  if (
+    !Number.isInteger(floor.width) ||
+    !Number.isInteger(floor.height) ||
+    floor.width <= 0 ||
+    floor.height <= 0
+  ) {
+    return false;
+  }
+  const total = floor.width * floor.height;
   return (
-    Number.isInteger(floor.width) &&
-    Number.isInteger(floor.height) &&
-    floor.width > 0 &&
-    floor.height > 0
+    total <= 0xffffffff &&
+    Array.isArray(floor.tiles) &&
+    floor.tiles.length === total
   );
 }
 
@@ -242,12 +261,70 @@ function isInBounds(width: number, height: number, x: number, y: number): boolea
   );
 }
 
+function isPointInBounds(
+  width: number,
+  height: number,
+  point: Point,
+): boolean {
+  if (!isNonArrayObject(point)) {
+    return false;
+  }
+  return isInBounds(width, height, point.x, point.y);
+}
+
+function hasFiniteRoomBounds(room: Room): boolean {
+  return (
+    isNonArrayObject(room) &&
+    Number.isFinite(room.x) &&
+    Number.isFinite(room.y) &&
+    Number.isFinite(room.width) &&
+    Number.isFinite(room.height)
+  );
+}
+
+function isStrictBooleanMask(
+  mask: readonly boolean[] | undefined,
+  expectedLength: number,
+): mask is readonly boolean[] {
+  if (!Array.isArray(mask) || mask.length !== expectedLength) {
+    return false;
+  }
+  for (let i = 0; i < expectedLength; i++) {
+    const value = mask[i];
+    if (value !== true && value !== false) {
+      return false;
+    }
+  }
+  return Object.keys(mask).length === expectedLength;
+}
+
+function isValidInBoundsRoom(
+  room: Room,
+  width: number,
+  height: number,
+): boolean {
+  return (
+    isNonArrayObject(room) &&
+    Number.isInteger(room.x) &&
+    Number.isInteger(room.y) &&
+    Number.isInteger(room.width) &&
+    Number.isInteger(room.height) &&
+    room.width >= 1 &&
+    room.height >= 1 &&
+    room.x >= 0 &&
+    room.y >= 0 &&
+    room.x < width &&
+    room.y < height &&
+    room.width <= width - room.x &&
+    room.height <= height - room.y
+  );
+}
+
 function isWalkableAt(floor: DungeonFloor, x: number, y: number): boolean {
   if (!hasValidGridDimensions(floor) || !isInBounds(floor.width, floor.height, x, y)) {
     return false;
   }
-  const tile = floor.tiles[y * floor.width + x];
-  return tile !== undefined && tile !== 'wall';
+  return !isWallOrMissingTile(floor.tiles[y * floor.width + x]);
 }
 
 function positiveMod(value: number, modulus: number): number {
@@ -271,15 +348,33 @@ function compareFiniteNum(a: number, b: number): number {
 }
 
 function compareRoomsDeterministic(a: Room, b: Room): number {
+  const aCenterY =
+    isNonArrayObject(a.center) && typeof a.center.y === 'number'
+      ? a.center.y
+      : Number.NaN;
+  const bCenterY =
+    isNonArrayObject(b.center) && typeof b.center.y === 'number'
+      ? b.center.y
+      : Number.NaN;
+  const aCenterX =
+    isNonArrayObject(a.center) && typeof a.center.x === 'number'
+      ? a.center.x
+      : Number.NaN;
+  const bCenterX =
+    isNonArrayObject(b.center) && typeof b.center.x === 'number'
+      ? b.center.x
+      : Number.NaN;
+  const aKind = typeof a.kind === 'string' ? a.kind : '';
+  const bKind = typeof b.kind === 'string' ? b.kind : '';
   return (
     compareFiniteNum(a.id, b.id) ||
     compareFiniteNum(a.y, b.y) ||
     compareFiniteNum(a.x, b.x) ||
     compareFiniteNum(a.height, b.height) ||
     compareFiniteNum(a.width, b.width) ||
-    compareFiniteNum(a.center.y, b.center.y) ||
-    compareFiniteNum(a.center.x, b.center.x) ||
-    (a.kind < b.kind ? -1 : a.kind > b.kind ? 1 : 0)
+    compareFiniteNum(aCenterY, bCenterY) ||
+    compareFiniteNum(aCenterX, bCenterX) ||
+    (aKind < bKind ? -1 : aKind > bKind ? 1 : 0)
   );
 }
 
@@ -299,7 +394,7 @@ function runWalkableBfs(floor: DungeonFloor, startIdx: number): BfsTree {
     return { dist, parent };
   }
   const startTile = floor.tiles[startIdx];
-  if (startTile === undefined || startTile === 'wall') {
+  if (isWallOrMissingTile(startTile)) {
     return { dist, parent };
   }
 
@@ -327,7 +422,7 @@ function runWalkableBfs(floor: DungeonFloor, startIdx: number): BfsTree {
         continue;
       }
       const tile = floor.tiles[nextIdx];
-      if (tile === undefined || tile === 'wall') {
+      if (isWallOrMissingTile(tile)) {
         continue;
       }
       dist[nextIdx] = nextDist;
@@ -392,8 +487,17 @@ export interface PatrolLanternNode {
 }
 
 function findRoomWalkableAnchor(floor: DungeonFloor, room: Room): Point | null {
-  if (isWalkableAt(floor, room.center.x, room.center.y)) {
-    return { x: room.center.x, y: room.center.y };
+  if (!isNonArrayObject(room)) {
+    return null;
+  }
+  if (
+    isPointInBounds(floor.width, floor.height, room.center) &&
+    isWalkableAt(floor, room.center.x, room.center.y)
+  ) {
+    return { x: room.center.x + 0, y: room.center.y + 0 };
+  }
+  if (!hasFiniteRoomBounds(room)) {
+    return null;
   }
 
   const minX = Math.max(0, Math.floor(room.x));
@@ -404,11 +508,19 @@ function findRoomWalkableAnchor(floor: DungeonFloor, room: Room): Point | null {
     return null;
   }
 
-  const targetX = Number.isFinite(room.center.x)
-    ? room.center.x
+  const centerX =
+    isNonArrayObject(room.center) && typeof room.center.x === 'number'
+      ? room.center.x
+      : Number.NaN;
+  const centerY =
+    isNonArrayObject(room.center) && typeof room.center.y === 'number'
+      ? room.center.y
+      : Number.NaN;
+  const targetX = Number.isFinite(centerX)
+    ? centerX
     : minX + Math.floor((maxX - minX) / 2);
-  const targetY = Number.isFinite(room.center.y)
-    ? room.center.y
+  const targetY = Number.isFinite(centerY)
+    ? centerY
     : minY + Math.floor((maxY - minY) / 2);
 
   let best: Point | null = null;
@@ -520,6 +632,7 @@ function findFallbackWalkableRoute(floor: DungeonFloor): readonly Point[] {
   // Prefer the connected walkable component containing `playerPos` (when valid and non-isolated).
   let seedIdx = -1;
   if (
+    isPointInBounds(width, height, floor.playerPos) &&
     isWalkableAt(floor, floor.playerPos.x, floor.playerPos.y) &&
     hasWalkableCardinalNeighbor(floor, floor.playerPos.x, floor.playerPos.y)
   ) {
@@ -538,7 +651,7 @@ function findFallbackWalkableRoute(floor: DungeonFloor): readonly Point[] {
           continue;
         }
         const tile = floor.tiles[startIdx];
-        if (tile === undefined || tile === 'wall') {
+        if (isWallOrMissingTile(tile)) {
           continue;
         }
 
@@ -563,7 +676,7 @@ function findFallbackWalkableRoute(floor: DungeonFloor): readonly Point[] {
               continue;
             }
             const nextTile = floor.tiles[nxt];
-            if (nextTile === undefined || nextTile === 'wall') {
+            if (isWallOrMissingTile(nextTile)) {
               continue;
             }
             visited[nxt] = 1;
@@ -623,16 +736,24 @@ function findFallbackWalkableRoute(floor: DungeonFloor): readonly Point[] {
  *   always have Manhattan distance === 1.
  */
 export function createPatrolLanterns(floor: DungeonFloor): readonly PatrolLanternNode[] {
+  if (!hasValidGridDimensions(floor)) {
+    return [];
+  }
   const profile = getFloorStructuralProfile(floor.floorIndex);
-  if (profile.patrolLanternLightRadius <= 0 || !hasValidGridDimensions(floor)) {
+  if (profile.patrolLanternLightRadius <= 0) {
     return [];
   }
 
   const width = floor.width;
+  const height = floor.height;
   const lightRadius = profile.patrolLanternLightRadius;
 
   // Deterministic room ordering independent of input array permutation.
-  const sortedRooms = [...floor.rooms].sort(compareRoomsDeterministic);
+  const sortedRooms = Array.isArray(floor.rooms)
+    ? floor.rooms
+        .filter((room) => isNonArrayObject(room))
+        .sort(compareRoomsDeterministic)
+    : [];
 
   const nonSpawnAnchors: number[] = [];
   const spawnAnchors: number[] = [];
@@ -659,14 +780,18 @@ export function createPatrolLanterns(floor: DungeonFloor): readonly PatrolLanter
 
   // Prefer room anchors reachable from `playerPos` so disconnected secret alcoves
   // cannot hijack patrol lantern placement away from the playable dungeon component.
+  const validPlayerPos = isPointInBounds(width, height, floor.playerPos)
+    ? floor.playerPos
+    : null;
   const hasPlayablePlayerComponent =
-    isWalkableAt(floor, floor.playerPos.x, floor.playerPos.y) &&
-    hasWalkableCardinalNeighbor(floor, floor.playerPos.x, floor.playerPos.y);
+    validPlayerPos !== null &&
+    isWalkableAt(floor, validPlayerPos.x, validPlayerPos.y) &&
+    hasWalkableCardinalNeighbor(floor, validPlayerPos.x, validPlayerPos.y);
 
   let reachableNonSpawnAnchors = nonSpawnAnchors;
   let reachableAllAnchors = allAnchors;
-  if (hasPlayablePlayerComponent) {
-    const playerIdx = floor.playerPos.y * width + floor.playerPos.x;
+  if (hasPlayablePlayerComponent && validPlayerPos !== null) {
+    const playerIdx = validPlayerPos.y * width + validPlayerPos.x;
     const playerDist = runWalkableBfs(floor, playerIdx).dist;
     reachableNonSpawnAnchors = nonSpawnAnchors.filter(
       (idx) => (playerDist[idx] ?? -1) >= 0,
@@ -770,10 +895,16 @@ export function advancePatrolLanterns(
   lanterns: readonly PatrolLanternNode[],
   steps = 1,
 ): readonly PatrolLanternNode[] {
+  if (!Array.isArray(lanterns)) {
+    return [];
+  }
   const safeSteps =
     Number.isFinite(steps) && steps > 0 ? Math.floor(steps) : 0;
 
   return lanterns.map((lantern) => {
+    if (!isNonArrayObject(lantern) || !Array.isArray(lantern.route)) {
+      return lantern;
+    }
     const len = lantern.route.length;
     if (len === 0) {
       return lantern;
@@ -794,13 +925,24 @@ export function advancePatrolLanterns(
  * route is empty or its route index is non-finite.
  */
 export function getPatrolLanternPosition(lantern: PatrolLanternNode): Point | null {
+  if (!isNonArrayObject(lantern) || !Array.isArray(lantern.route)) {
+    return null;
+  }
   const len = lantern.route.length;
   if (len === 0 || !Number.isFinite(lantern.routeIndex)) {
     return null;
   }
   const idx = normalizeRouteIndex(lantern.routeIndex, len);
   const pt = lantern.route[idx];
-  return pt === undefined ? null : { x: pt.x, y: pt.y };
+  if (
+    pt === undefined ||
+    !isNonArrayObject(pt) ||
+    !Number.isInteger(pt.x) ||
+    !Number.isInteger(pt.y)
+  ) {
+    return null;
+  }
+  return { x: pt.x + 0, y: pt.y + 0 };
 }
 
 /**
@@ -823,12 +965,7 @@ export function applyPatrolLanternVisibility(
   }
 
   const total = floor.width * floor.height;
-  const playerVisible = isInBounds(
-    floor.width,
-    floor.height,
-    floor.playerPos.x,
-    floor.playerPos.y,
-  )
+  const playerVisible = isPointInBounds(floor.width, floor.height, floor.playerPos)
     ? computeVisible(
         floor.width,
         floor.height,
@@ -840,48 +977,66 @@ export function applyPatrolLanternVisibility(
 
   let mergedLanternLit: Uint8Array | null = null;
 
-  for (const lantern of lanterns) {
-    if (
-      !Number.isFinite(lantern.lightRadius) ||
-      Math.floor(lantern.lightRadius) <= 0
-    ) {
-      continue;
-    }
-    const pos = getPatrolLanternPosition(lantern);
-    if (pos === null || !isWalkableAt(floor, pos.x, pos.y)) {
-      continue;
-    }
-    const lit = computeVisible(
-      floor.width,
-      floor.height,
-      floor.tiles,
-      pos,
-      lantern.lightRadius,
-    );
-    if (mergedLanternLit === null) {
-      mergedLanternLit = new Uint8Array(total);
-    }
-    for (let i = 0; i < total; i++) {
-      if (lit[i] === true) {
-        mergedLanternLit[i] = 1;
+  if (Array.isArray(lanterns)) {
+    for (const lantern of lanterns) {
+      if (
+        !isNonArrayObject(lantern) ||
+        !Number.isFinite(lantern.lightRadius) ||
+        Math.floor(lantern.lightRadius) <= 0
+      ) {
+        continue;
+      }
+      const pos = getPatrolLanternPosition(lantern);
+      if (pos === null || !isWalkableAt(floor, pos.x, pos.y)) {
+        continue;
+      }
+      const lit = computeVisible(
+        floor.width,
+        floor.height,
+        floor.tiles,
+        pos,
+        lantern.lightRadius,
+      );
+      if (mergedLanternLit === null) {
+        mergedLanternLit = new Uint8Array(total);
+      }
+      for (let i = 0; i < total; i++) {
+        if (lit[i] === true) {
+          mergedLanternLit[i] = 1;
+        }
       }
     }
   }
 
+  const prevVisible = Array.isArray(floor.visible) ? floor.visible : null;
+  const prevExplored = Array.isArray(floor.explored) ? floor.explored : null;
+  const prevVisibleLen = prevVisible !== null ? prevVisible.length : 0;
+  const prevExploredLen = prevExplored !== null ? prevExplored.length : 0;
+
   let changed =
-    floor.visible.length !== total || floor.explored.length !== total;
-  if (!changed) {
+    prevVisible === null ||
+    prevExplored === null ||
+    prevVisibleLen !== total ||
+    prevExploredLen !== total;
+  if (!changed && prevVisible !== null && prevExplored !== null) {
     for (let i = 0; i < total; i++) {
-      const prevVis = floor.visible[i] === true;
-      const prevExp = floor.explored[i] === true;
+      const rawPrevVis = prevVisible[i];
+      const rawPrevExp = prevExplored[i];
       const nextVis =
         (playerVisible !== null && playerVisible[i] === true) ||
         (mergedLanternLit !== null && mergedLanternLit[i] === 1);
-      const nextExp = prevExp || nextVis;
-      if (nextVis !== prevVis || nextExp !== prevExp) {
+      const nextExp = rawPrevExp === true || nextVis;
+      if (rawPrevVis !== nextVis || rawPrevExp !== nextExp) {
         changed = true;
         break;
       }
+    }
+    if (
+      !changed &&
+      (Object.keys(prevVisible).length !== total ||
+        Object.keys(prevExplored).length !== total)
+    ) {
+      changed = true;
     }
   }
 
@@ -896,7 +1051,9 @@ export function applyPatrolLanternVisibility(
       (playerVisible !== null && playerVisible[i] === true) ||
       (mergedLanternLit !== null && mergedLanternLit[i] === 1);
     nextVisible[i] = vis;
-    nextExplored[i] = floor.explored[i] === true || vis;
+    nextExplored[i] =
+      (prevExplored !== null && i < prevExploredLen && prevExplored[i] === true) ||
+      vis;
   }
 
   return {
@@ -1068,7 +1225,7 @@ function markProtectedPoint(
   height: number,
   point: Point,
 ): void {
-  if (isInBounds(width, height, point.x, point.y)) {
+  if (isPointInBounds(width, height, point)) {
     protectedMask[point.y * width + point.x] = 1;
   }
 }
@@ -1158,7 +1315,7 @@ function hasFloodedNonCorridorNeighbor(
     }
     const nxt = ny * width + nx;
     const tile = floor.tiles[nxt];
-    if (tile !== undefined && tile !== 'wall' && tile !== 'corridor' && mask[nxt] === true) {
+    if (!isWallOrMissingTile(tile) && tile !== 'corridor' && mask[nxt] === true) {
       return true;
     }
   }
@@ -1268,12 +1425,13 @@ function countDryTacticalLoops(
   roomComp.fill(-1);
   let roomCount = 0;
 
+  const tiles = floor.tiles;
   for (let i = 0; i < total; i++) {
     if (roomComp[i] !== -1 || dry[i] !== 1) {
       continue;
     }
-    const tile = floor.tiles[i];
-    if (tile === undefined || tile === 'wall' || tile === 'corridor') {
+    const tile = tiles[i];
+    if (tile === 'corridor' || tile === 'wall' || tile == null) {
       continue;
     }
     const id = roomCount++;
@@ -1298,8 +1456,8 @@ function countDryTacticalLoops(
         if (roomComp[nxt] !== -1 || dry[nxt] !== 1) {
           continue;
         }
-        const nxtTile = floor.tiles[nxt];
-        if (nxtTile === undefined || nxtTile === 'wall' || nxtTile === 'corridor') {
+        const nxtTile = tiles[nxt];
+        if (nxtTile === 'corridor' || nxtTile === 'wall' || nxtTile == null) {
           continue;
         }
         roomComp[nxt] = id;
@@ -1367,7 +1525,8 @@ function countDryTacticalLoops(
       holeVisited[startIdx] = 1;
       queue[hTail++] = startIdx;
 
-      let containsWall = floor.tiles[startIdx] === 'wall';
+      const startTile = tiles[startIdx];
+      let containsWall = startTile === 'wall' || startTile == null;
       let touchesCorridor = false;
       let firstRoomComp = -1;
       let spansMultipleRooms = false;
@@ -1377,7 +1536,8 @@ function countDryTacticalLoops(
         if (cur === undefined) {
           break;
         }
-        if (floor.tiles[cur] === 'wall') {
+        const curTile = tiles[cur];
+        if (curTile === 'wall' || curTile == null) {
           containsWall = true;
         }
         const cx = cur % width;
@@ -1394,7 +1554,7 @@ function countDryTacticalLoops(
               holeVisited[nxt] = 1;
               queue[hTail++] = nxt;
             }
-          } else if (floor.tiles[nxt] === 'corridor') {
+          } else if (tiles[nxt] === 'corridor') {
             touchesCorridor = true;
           } else {
             const rc = roomComp[nxt] ?? -1;
@@ -1424,11 +1584,17 @@ function findSpawnRoomProtectedTile(
   room: Room,
   dry: Uint8Array,
 ): Point | null {
+  if (!isNonArrayObject(room)) {
+    return null;
+  }
   if (
-    isInBounds(width, height, room.center.x, room.center.y) &&
+    isPointInBounds(width, height, room.center) &&
     dry[room.center.y * width + room.center.x] === 1
   ) {
     return room.center;
+  }
+  if (!hasFiniteRoomBounds(room)) {
+    return null;
   }
 
   const minX = Math.max(0, Math.floor(room.x));
@@ -1460,15 +1626,19 @@ function findSpawnRoomProtectedTile(
  *      `playerPos` only when no valid `spawn` room exists), `stairsPos`, every
  *      unresolved `'idle'` `encounter`, and every `shrine`, `sanctuary`, `vault`,
  *      `altar`, `eliteTrial`, and active (untriggered, undisarmed) `trap` tile.
- *   2. Both dry-tile graph connectivity (`G \ floodedTiles`) and simultaneously
- *      dry+trap-free connectivity (`G \ (activeTraps ∪ floodedTiles)`), so unique
- *      hazard-free bottlenecks are never flooded and active traps are never marooned.
+ *   2. Dry-tile graph connectivity (`G \ floodedTiles`), dry+trap-free connectivity
+ *      (`G \ (activeTraps ∪ floodedTiles)`), and — when `'elite'` rooms exist —
+ *      non-elite dry (`G \ (eliteRooms ∪ floodedTiles)`) and non-elite safe
+ *      (`G \ (activeTraps ∪ eliteRooms ∪ floodedTiles)`) bypass connectivity so
+ *      sole non-elite / hazard-free bypass corridors are never flooded and active
+ *      traps are never marooned.
  *   3. Fair corridor timing (4-connected flooded corridor runs never exceed 2 tiles
  *      so every flooded shortcut is cleanly crossable within the 4-turn tide period)
  *      and flanking loops (floors with >= 2 base dry loops retain >= 1 dry flanking
  *      loop in `G \ floodedTiles`, and floors with >= 2 base dry+trap-free loops
  *      retain >= 1 simultaneously dry+trap-free flanking loop in
- *      `G \ (activeTraps ∪ floodedTiles)` during surge).
+ *      `G \ (activeTraps ∪ floodedTiles)` — and analogously for non-elite bypass
+ *      graphs when `'elite'` rooms exist — during surge).
  *   4. Raised safe walkways inside every room (>= 60% of each room's walkable tiles
  *      remain dry and trap-free when available).
  */
@@ -1494,7 +1664,7 @@ export function buildCorrodeTideMask(floor: DungeonFloor): readonly boolean[] {
 
   for (let i = 0; i < total; i++) {
     const tile = floor.tiles[i];
-    if (tile !== undefined && tile !== 'wall') {
+    if (!isWallOrMissingTile(tile)) {
       dry[i] = 1;
       totalWalkable++;
       if (tile === 'stairs_down') {
@@ -1511,54 +1681,64 @@ export function buildCorrodeTideMask(floor: DungeonFloor): readonly boolean[] {
 
   // Sort rooms deterministically up front so spawn protection and room drainage are
   // completely invariant to `floor.rooms` array order.
-  const sortedRooms = [...floor.rooms].sort(compareRoomsDeterministic);
+  const sortedRooms = Array.isArray(floor.rooms)
+    ? floor.rooms
+        .filter((room) => isNonArrayObject(room))
+        .sort(compareRoomsDeterministic)
+    : [];
 
   markProtectedPoint(protectedMask, width, height, floor.stairsPos);
-  for (const encounter of floor.encounters) {
-    if (!encounter.resolved && encounter.aiState === 'idle') {
-      markProtectedPoint(protectedMask, width, height, encounter.pos);
+  if (Array.isArray(floor.encounters)) {
+    for (const encounter of floor.encounters) {
+      if (
+        isNonArrayObject(encounter) &&
+        !encounter.resolved &&
+        encounter.aiState === 'idle'
+      ) {
+        markProtectedPoint(protectedMask, width, height, encounter.pos);
+      }
     }
   }
-  for (const shrine of floor.shrines) {
-    markProtectedPoint(protectedMask, width, height, shrine.pos);
+  if (Array.isArray(floor.shrines)) {
+    for (const shrine of floor.shrines) {
+      if (isNonArrayObject(shrine)) {
+        markProtectedPoint(protectedMask, width, height, shrine.pos);
+      }
+    }
   }
-  for (const sanctuary of floor.sanctuaries ?? []) {
-    markProtectedPoint(protectedMask, width, height, sanctuary.pos);
+  if (Array.isArray(floor.sanctuaries)) {
+    for (const sanctuary of floor.sanctuaries) {
+      if (isNonArrayObject(sanctuary)) {
+        markProtectedPoint(protectedMask, width, height, sanctuary.pos);
+      }
+    }
   }
-  for (const vault of floor.vaults ?? []) {
-    markProtectedPoint(protectedMask, width, height, vault.pos);
+  if (Array.isArray(floor.vaults)) {
+    for (const vault of floor.vaults) {
+      if (isNonArrayObject(vault)) {
+        markProtectedPoint(protectedMask, width, height, vault.pos);
+      }
+    }
   }
   if (Array.isArray(floor.altars)) {
     for (const altar of floor.altars) {
-      if (
-        altar !== undefined &&
-        altar !== null &&
-        altar.pos !== undefined &&
-        altar.pos !== null
-      ) {
+      if (isNonArrayObject(altar)) {
         markProtectedPoint(protectedMask, width, height, altar.pos);
       }
     }
   }
   if (Array.isArray(floor.eliteTrials)) {
     for (const trial of floor.eliteTrials) {
-      if (
-        trial !== undefined &&
-        trial !== null &&
-        typeof trial === 'object' &&
-        !Array.isArray(trial) &&
-        trial.pos !== undefined &&
-        trial.pos !== null &&
-        typeof trial.pos === 'object' &&
-        !Array.isArray(trial.pos)
-      ) {
+      if (isNonArrayObject(trial)) {
         markProtectedPoint(protectedMask, width, height, trial.pos);
       }
     }
   }
-  for (const trap of floor.traps ?? []) {
-    if (!trap.triggered && !trap.disarmed) {
-      markProtectedPoint(protectedMask, width, height, trap.pos);
+  if (Array.isArray(floor.traps)) {
+    for (const trap of floor.traps) {
+      if (isNonArrayObject(trap) && !trap.triggered && !trap.disarmed) {
+        markProtectedPoint(protectedMask, width, height, trap.pos);
+      }
     }
   }
 
@@ -1569,7 +1749,7 @@ export function buildCorrodeTideMask(floor: DungeonFloor): readonly boolean[] {
 
   for (let r = 0; r < sortedRooms.length; r++) {
     const room = sortedRooms[r];
-    if (room === undefined) {
+    if (room === undefined || !hasFiniteRoomBounds(room)) {
       continue;
     }
     const minX = Math.max(0, Math.floor(room.x));
@@ -1599,22 +1779,80 @@ export function buildCorrodeTideMask(floor: DungeonFloor): readonly boolean[] {
   // so flooding never maroons an active trap tile or collapses dry flanking loops
   // in G \ floodedTiles.
   let walkableDry: Uint8Array | null = null;
-  for (const trap of floor.traps ?? []) {
-    if (trap.triggered || trap.disarmed) {
-      continue;
-    }
-    if (!isInBounds(width, height, trap.pos.x, trap.pos.y)) {
-      continue;
-    }
-    const idx = trap.pos.y * width + trap.pos.x;
-    if (dry[idx] === 1) {
-      if (walkableDry === null) {
-        walkableDry = dry.slice();
+  if (Array.isArray(floor.traps)) {
+    for (const trap of floor.traps) {
+      if (!isNonArrayObject(trap) || trap.triggered || trap.disarmed) {
+        continue;
       }
-      dry[idx] = 0;
-      const r = roomIndexByTile[idx] ?? -1;
-      if (r !== -1) {
-        roomDryCount[r] = (roomDryCount[r] ?? 0) - 1;
+      if (!isPointInBounds(width, height, trap.pos)) {
+        continue;
+      }
+      const idx = trap.pos.y * width + trap.pos.x;
+      if (dry[idx] === 1) {
+        if (walkableDry === null) {
+          walkableDry = dry.slice();
+        }
+        dry[idx] = 0;
+        const r = roomIndexByTile[idx] ?? -1;
+        if (r !== -1) {
+          roomDryCount[r] = (roomDryCount[r] ?? 0) - 1;
+        }
+      }
+    }
+  }
+
+  // When valid `'elite'` rooms exist, also track `nonEliteDry` (G \ (activeTraps U eliteRooms U floodedTiles))
+  // and `nonEliteWalkableDry` (G \ (eliteRooms U floodedTiles)) so flooding can never sever
+  // a sole non-elite (or sole clean non-elite) bypass corridor while leaving floors without
+  // `'elite'` rooms 100% bit-identical. When 2+ distinct `'elite'` rooms exist, also track
+  // per-elite-room dry masks (G \ (activeTraps U E_i U floodedTiles) and G \ (E_i U floodedTiles))
+  // so flooding never forces traversal through one elite room to reach another.
+  const validEliteRooms: Room[] = [];
+  const seenEliteBounds = new Set<string>();
+  for (const room of sortedRooms) {
+    if (room.kind === 'elite' && isValidInBoundsRoom(room, width, height)) {
+      const boundsKey = `${room.x},${room.y},${room.width},${room.height}`;
+      if (!seenEliteBounds.has(boundsKey)) {
+        seenEliteBounds.add(boundsKey);
+        validEliteRooms.push(room);
+      }
+    }
+  }
+  let nonEliteDry: Uint8Array | null = null;
+  let nonEliteWalkableDry: Uint8Array | null = null;
+  const singleEliteDryMasks: Uint8Array[] = [];
+  const singleEliteWalkableDryMasks: Uint8Array[] = [];
+  if (validEliteRooms.length > 0) {
+    nonEliteDry = dry.slice();
+    nonEliteWalkableDry = walkableDry !== null ? walkableDry.slice() : null;
+    const trackSingleElite = validEliteRooms.length >= 2;
+    for (const room of validEliteRooms) {
+      const singleDry = trackSingleElite ? dry.slice() : null;
+      const singleWalkableDry =
+        trackSingleElite && walkableDry !== null ? walkableDry.slice() : null;
+      const endY = room.y + room.height;
+      const endX = room.x + room.width;
+      for (let y = room.y; y < endY; y++) {
+        const rowOffset = y * width;
+        for (let x = room.x; x < endX; x++) {
+          const idx = rowOffset + x;
+          nonEliteDry[idx] = 0;
+          if (nonEliteWalkableDry !== null) {
+            nonEliteWalkableDry[idx] = 0;
+          }
+          if (singleDry !== null) {
+            singleDry[idx] = 0;
+          }
+          if (singleWalkableDry !== null) {
+            singleWalkableDry[idx] = 0;
+          }
+        }
+      }
+      if (singleDry !== null) {
+        singleEliteDryMasks.push(singleDry);
+      }
+      if (singleWalkableDry !== null) {
+        singleEliteWalkableDryMasks.push(singleWalkableDry);
       }
     }
   }
@@ -1654,6 +1892,22 @@ export function buildCorrodeTideMask(floor: DungeonFloor): readonly boolean[] {
   const minWalkableDryLoops =
     baseWalkableDryLoops >= 2
       ? Math.max(1, Math.floor(baseWalkableDryLoops / 2))
+      : 0;
+  const baseNonEliteDryLoops =
+    nonEliteDry !== null
+      ? countDryTacticalLoops(floor, nonEliteDry, loopScratch)
+      : 0;
+  const minNonEliteDryLoops =
+    baseNonEliteDryLoops >= 2
+      ? Math.max(1, Math.floor(baseNonEliteDryLoops / 2))
+      : 0;
+  const baseNonEliteWalkableDryLoops =
+    nonEliteWalkableDry !== null
+      ? countDryTacticalLoops(floor, nonEliteWalkableDry, loopScratch)
+      : 0;
+  const minNonEliteWalkableDryLoops =
+    baseNonEliteWalkableDryLoops >= 2
+      ? Math.max(1, Math.floor(baseNonEliteWalkableDryLoops / 2))
       : 0;
 
   const visitedStamp = new Int32Array(total);
@@ -1706,12 +1960,96 @@ export function buildCorrodeTideMask(floor: DungeonFloor): readonly boolean[] {
         return false;
       }
     }
+    const isNonEliteDryTile = nonEliteDry !== null && nonEliteDry[idx] === 1;
+    if (nonEliteDry !== null && isNonEliteDryTile) {
+      stamp++;
+      if (
+        !canRemoveWithoutDisconnectingDry(
+          width,
+          height,
+          nonEliteDry,
+          visitedStamp,
+          stamp,
+          x,
+          y,
+        )
+      ) {
+        return false;
+      }
+    }
+    const isNonEliteWalkableDryTile =
+      nonEliteWalkableDry !== null && nonEliteWalkableDry[idx] === 1;
+    if (nonEliteWalkableDry !== null && isNonEliteWalkableDryTile) {
+      stamp++;
+      if (
+        !canRemoveWithoutDisconnectingDry(
+          width,
+          height,
+          nonEliteWalkableDry,
+          visitedStamp,
+          stamp,
+          x,
+          y,
+        )
+      ) {
+        return false;
+      }
+    }
+    for (let i = 0; i < singleEliteDryMasks.length; i++) {
+      const singleMask = singleEliteDryMasks[i];
+      if (singleMask !== undefined && singleMask[idx] === 1) {
+        stamp++;
+        if (
+          !canRemoveWithoutDisconnectingDry(
+            width,
+            height,
+            singleMask,
+            visitedStamp,
+            stamp,
+            x,
+            y,
+          )
+        ) {
+          return false;
+        }
+      }
+    }
+    for (let i = 0; i < singleEliteWalkableDryMasks.length; i++) {
+      const singleMask = singleEliteWalkableDryMasks[i];
+      if (singleMask !== undefined && singleMask[idx] === 1) {
+        stamp++;
+        if (
+          !canRemoveWithoutDisconnectingDry(
+            width,
+            height,
+            singleMask,
+            visitedStamp,
+            stamp,
+            x,
+            y,
+          )
+        ) {
+          return false;
+        }
+      }
+    }
     const mayAffectLoops =
       minDryLoops > 0 && mayTileRemovalReduceTacticalLoops(floor, dry, x, y);
     const mayAffectWalkableLoops =
       walkableDry !== null &&
       minWalkableDryLoops > 0 &&
       mayTileRemovalReduceTacticalLoops(floor, walkableDry, x, y);
+    const mayAffectNonEliteLoops =
+      nonEliteDry !== null &&
+      isNonEliteDryTile &&
+      minNonEliteDryLoops > 0 &&
+      mayTileRemovalReduceTacticalLoops(floor, nonEliteDry, x, y);
+    const mayAffectNonEliteWalkableLoops =
+      nonEliteWalkableDry !== null &&
+      isNonEliteWalkableDryTile &&
+      minNonEliteWalkableDryLoops > 0 &&
+      mayTileRemovalReduceTacticalLoops(floor, nonEliteWalkableDry, x, y);
+
     dry[idx] = 0;
     if (
       mayAffectLoops &&
@@ -1729,6 +2067,50 @@ export function buildCorrodeTideMask(floor: DungeonFloor): readonly boolean[] {
         walkableDry[idx] = 1;
         dry[idx] = 1;
         return false;
+      }
+    }
+    if (nonEliteDry !== null && isNonEliteDryTile) {
+      nonEliteDry[idx] = 0;
+      if (
+        mayAffectNonEliteLoops &&
+        countDryTacticalLoops(floor, nonEliteDry, loopScratch) < minNonEliteDryLoops
+      ) {
+        nonEliteDry[idx] = 1;
+        if (walkableDry !== null) {
+          walkableDry[idx] = 1;
+        }
+        dry[idx] = 1;
+        return false;
+      }
+    }
+    if (nonEliteWalkableDry !== null && isNonEliteWalkableDryTile) {
+      nonEliteWalkableDry[idx] = 0;
+      if (
+        mayAffectNonEliteWalkableLoops &&
+        countDryTacticalLoops(floor, nonEliteWalkableDry, loopScratch) <
+          minNonEliteWalkableDryLoops
+      ) {
+        nonEliteWalkableDry[idx] = 1;
+        if (nonEliteDry !== null && isNonEliteDryTile) {
+          nonEliteDry[idx] = 1;
+        }
+        if (walkableDry !== null) {
+          walkableDry[idx] = 1;
+        }
+        dry[idx] = 1;
+        return false;
+      }
+    }
+    for (let i = 0; i < singleEliteDryMasks.length; i++) {
+      const singleMask = singleEliteDryMasks[i];
+      if (singleMask !== undefined && singleMask[idx] === 1) {
+        singleMask[idx] = 0;
+      }
+    }
+    for (let i = 0; i < singleEliteWalkableDryMasks.length; i++) {
+      const singleMask = singleEliteWalkableDryMasks[i];
+      if (singleMask !== undefined && singleMask[idx] === 1) {
+        singleMask[idx] = 0;
       }
     }
     mask[idx] = true;
@@ -1839,7 +2221,7 @@ export function buildCorrodeTideMask(floor: DungeonFloor): readonly boolean[] {
 
   for (let r = 0; r < sortedRooms.length; r++) {
     const room = sortedRooms[r];
-    if (room === undefined) {
+    if (room === undefined || !hasFiniteRoomBounds(room)) {
       continue;
     }
     const minX = Math.max(0, Math.floor(room.x));
@@ -1974,16 +2356,21 @@ export function evaluateCorrodeTide(
   turn: number,
   existingMask?: readonly boolean[],
 ): CorrodeTideTileState {
-  const profile = getFloorStructuralProfile(floor.floorIndex);
+  const floorIndex =
+    isNonArrayObject(floor) && typeof floor.floorIndex === 'number'
+      ? floor.floorIndex
+      : 1;
+  const profile = getFloorStructuralProfile(floorIndex);
   const period = profile.corrodeTidePeriod;
   const normalizedTurn = Number.isFinite(turn) ? Math.floor(turn) || 0 : 0;
   const phase = computeCorrodeTidePhase(normalizedTurn, period);
 
-  const total = hasValidGridDimensions(floor) ? floor.width * floor.height : 0;
+  const validGrid = hasValidGridDimensions(floor);
+  const total = validGrid ? floor.width * floor.height : 0;
   const canReuseExisting =
+    validGrid &&
     period > 0 &&
-    existingMask !== undefined &&
-    existingMask.length === total;
+    isStrictBooleanMask(existingMask, total);
 
   const floodedMask = canReuseExisting
     ? existingMask
@@ -2009,17 +2396,35 @@ export function advanceCorrodeTide(
   nextTurn: number,
 ): CorrodeTideTileState {
   const normalizedTurn = Number.isFinite(nextTurn) ? Math.floor(nextTurn) || 0 : 0;
-  const phase = computeCorrodeTidePhase(normalizedTurn, prev.period);
+  if (!isNonArrayObject(prev)) {
+    return {
+      period: 0,
+      turn: normalizedTurn,
+      phase: 'calm',
+      floodedMask: [],
+    };
+  }
+  const period =
+    typeof prev.period === 'number' && Number.isFinite(prev.period)
+      ? prev.period
+      : 0;
+  const phase = computeCorrodeTidePhase(normalizedTurn, period);
+  const floodedMask = Array.isArray(prev.floodedMask) ? prev.floodedMask : [];
 
-  if (Object.is(normalizedTurn, prev.turn) && phase === prev.phase) {
+  if (
+    Object.is(normalizedTurn, prev.turn) &&
+    phase === prev.phase &&
+    Object.is(period, prev.period) &&
+    floodedMask === prev.floodedMask
+  ) {
     return prev;
   }
 
   return {
-    period: prev.period,
+    period,
     turn: normalizedTurn,
     phase,
-    floodedMask: prev.floodedMask,
+    floodedMask,
   };
 }
 
@@ -2033,7 +2438,10 @@ export function isTileUnderCorrodeTide(
   y: number,
   width: number,
 ): boolean {
-  if (state.phase !== 'surge') {
+  if (!isNonArrayObject(state) || state.phase !== 'surge') {
+    return false;
+  }
+  if (!Array.isArray(state.floodedMask)) {
     return false;
   }
   if (!Number.isInteger(width) || width <= 0) {
