@@ -1583,6 +1583,30 @@ export function drawFireStrike(
       ctx.closePath();
       ctx.fillStyle = withAlpha(WARM_IVORY_GLOW, resolveIvoryAlpha(safeAlpha * 0.46, opts));
       ctx.fill();
+    } else if (!rm && suppressFlare) {
+      // Subtle non-ivory mineral inner ridge when core flare is suppressed (stroke-only, 0 #FFF6DF)
+      const coreH = h * 0.5;
+      const ridgeAlpha = Math.min(0.32, safeAlpha * 0.32 * strokeMul);
+      if (ridgeAlpha > 0.005) {
+        ctx.beginPath();
+        ctx.moveTo(baseX, baseY - 3);
+        if (hasBezier) {
+          ctx.bezierCurveTo(
+            baseX + curl * 0.18,
+            baseY - coreH * 0.42,
+            baseX + curl * 0.45,
+            baseY - coreH * 0.78,
+            baseX + curl * 0.52,
+            baseY - coreH,
+          );
+        } else {
+          ctx.lineTo(baseX + curl * 0.52, baseY - coreH);
+        }
+        ctx.strokeStyle = withAlpha(PALETTE.amberPrimary, ridgeAlpha);
+        ctx.lineWidth = Math.max(1.0, 1.35 * sClamp);
+        ctx.lineCap = 'round';
+        ctx.stroke();
+      }
     }
   }
   if (Math.abs(tilt) > 0.0001) {
@@ -1931,6 +1955,23 @@ export function drawMetalStrike(
   ctx.strokeStyle = withAlpha(PALETTE.elMetal, safeAlpha * (rm ? 0.42 : 0.9 * strokeMul));
   ctx.lineWidth = 1.2;
   ctx.stroke();
+
+  if (!rm && suppressFlare) {
+    // Subtle non-ivory mineral inner cross-edge at the X-intersection (stroke-only, 0 #FFF6DF, 0 curves)
+    const innerEdgeR = glintR * 0.62;
+    const innerEdgeAlpha = Math.min(0.32, safeAlpha * 0.32 * strokeMul);
+    if (innerEdgeAlpha > 0.005) {
+      ctx.beginPath();
+      ctx.moveTo(-innerEdgeR, 0);
+      ctx.lineTo(innerEdgeR, 0);
+      ctx.moveTo(0, -innerEdgeR);
+      ctx.lineTo(0, innerEdgeR);
+      ctx.strokeStyle = withAlpha(PALETTE.elMetal, innerEdgeAlpha);
+      ctx.lineWidth = 1.1;
+      ctx.lineCap = 'butt';
+      ctx.stroke();
+    }
+  }
 }
 
 export function drawEarthStrike(
