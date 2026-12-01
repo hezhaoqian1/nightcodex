@@ -438,6 +438,14 @@ export interface ShrineOffer {
   readonly relicIds: readonly string[];
 }
 
+export type BattleRewardSource = 'elite' | 'boss';
+
+export interface BattleRewardOffer {
+  readonly encounterId: string;
+  readonly source: BattleRewardSource;
+  readonly relicIds: readonly string[];
+}
+
 export interface CodexEntry {
   readonly speciesId: string;
   readonly seenCount: number;
@@ -491,6 +499,7 @@ export interface Loadout {
   readonly trapMode?: boolean;
   readonly floorThemeMode?: boolean;
   readonly dedupeFloorEncounters?: boolean;
+  readonly battleRewardMode?: boolean;
 }
 
 export type Input =
@@ -653,6 +662,23 @@ export type SimEvent =
     }
   | { readonly type: 'unit_fainted'; readonly uid: string; readonly side: 'player' | 'enemy' }
   | { readonly type: 'fled'; readonly succeeded: boolean; readonly hostilityDelta: number }
+  | {
+      readonly type: 'battle_reward_offered';
+      readonly encounterId: string;
+      readonly source: BattleRewardSource;
+      readonly relicIds: readonly string[];
+    }
+  | {
+      readonly type: 'battle_reward_claimed';
+      readonly encounterId: string;
+      readonly source: BattleRewardSource;
+      readonly relicId: string;
+    }
+  | {
+      readonly type: 'battle_reward_skipped';
+      readonly encounterId: string;
+      readonly source: BattleRewardSource;
+    }
   | { readonly type: 'reward_chosen'; readonly optionIndex: number }
   | { readonly type: 'action_ignored'; readonly inputType: Input['type']; readonly reason: string };
 
@@ -683,6 +709,8 @@ export interface RunState {
   readonly floorThemeMode?: boolean;
   readonly floorTheme?: FloorThemeRuntimeState;
   readonly dedupeFloorEncounters?: boolean;
+  readonly battleRewardMode?: boolean;
+  readonly pendingBattleReward?: BattleRewardOffer;
   /** Optional non-standard difficulty ID (omitted when 'standard' for zero hash drift). */
   readonly difficultyId?: string;
   /** Optional validated starting relic IDs granted at run start (omitted when empty). */
