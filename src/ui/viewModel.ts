@@ -143,6 +143,7 @@ export interface BindingFactorBreakdown {
   readonly sameClanCount: number;
   readonly sameClanBonusPct: number;
   readonly hostilityPenaltyPct: number;
+  readonly relicAffixBonusPct?: number;
 }
 
 export interface BindingTelemetryView {
@@ -175,6 +176,7 @@ export interface MinimapCellView {
   readonly marker: RoomMarker;
   readonly hasLantern: boolean;
   readonly chasing?: boolean;
+  readonly isCorridor?: boolean;
 }
 
 export type FloorStairsStatus = 'undiscovered' | 'locked_boss' | 'unlocked';

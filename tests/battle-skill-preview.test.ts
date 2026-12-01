@@ -1021,13 +1021,15 @@ describe('Track E — HUD .nc-skill-popover-impact & .nc-binding-target-meta DOM
     expect(targetMeta.textContentWrites).toBe(metaWritesBefore);
     expect(impactEffect.textContentWrites).toBe(effectWritesBefore);
 
-    // 2. Hover [K] (corrode_spore: currently targets front earth enemy -> wood advantage 1.35x)
-    actionsEl.dispatch('mouseover', { target: skillSlots[1]! });
+    // 2. Pin [K] via [I] cycle (corrode_spore: currently targets front earth enemy -> wood advantage 1.35x)
+    // (Unpinned mouseover popovers auto-close on [Tab] target switch since R49-Fix-B, while [I]-pinned popovers live-update!)
+    hud.cycleSkillInspect?.(); // cycles from slot 0 (hovered) -> slot 1 ([K]) pinned!
+    expect(popover.hidden).toBe(false);
     expect(impactTarget.textContent).toBe('命中 碑印兽·前排');
     expect(impactMatchup.hidden).toBe(false);
     expect(impactMatchup.textContent).toBe('▲ 克制 1.35×');
 
-    // 3. Simulate [Tab] selecting back-row enemy while [K] popover stays open!
+    // 3. Simulate [Tab] selecting back-row enemy while [I]-pinned [K] popover stays open!
     const vmBack = projectRunStateToViewModel(state, {
       content: CONTENT_PACK,
       selectedTargetIndex: 1,
@@ -1041,7 +1043,8 @@ describe('Track E — HUD .nc-skill-popover-impact & .nc-binding-target-meta DOM
     expect(targetMeta.title).toContain('后排');
     expect(targetMeta.title).toContain('气血 90/110');
 
-    // Open [K] popover live-updates to back enemy (wood vs wood = neutral -> matchup hidden!)
+    // Open [I]-pinned [K] popover live-updates to back enemy (wood vs wood = neutral -> matchup hidden!)
+    expect(popover.hidden).toBe(false);
     expect(impactTarget.textContent).toBe('命中 简印兽·后排');
     expect(impactMatchup.hidden).toBe(true);
     expect(impactEffect.textContent).toContain('削盾 13→');
