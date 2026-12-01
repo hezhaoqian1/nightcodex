@@ -2072,7 +2072,7 @@ export function simulateRun(
     const guardianPool = bosses.length > 0 ? bosses : floor === effectiveMaxFloor ? elites : [];
     const roomEncounters: EncounterDef[] = [];
     const isBossFloor = (floor % 3 === 0 || floor === effectiveMaxFloor) && guardianPool.length > 0;
-    const scoutHpCutoff = floorVisionDelta >= 2 ? 0.96 : 0.9;
+    const scoutHpCutoff = floorVisionDelta >= 2 ? 0.99 : 0.9;
     if (isBossFloor) {
       const preBossPool =
         bosses.length > 0
@@ -2089,8 +2089,17 @@ export function simulateRun(
     } else if (nonBosses.length > 0) {
       const f1SafeCutoff = floorVisionDelta < 0 ? 0.5 : 0.7;
       const scoutAvoidsElite = floorVisionDelta > 0 && floorStartHpRatio < scoutHpCutoff && normals.length > 0;
+      const avgLivingMaxHp =
+        livingAtFloorStart.length > 0
+          ? livingAtFloorStart.reduce((acc, u) => acc + u.maxHp, 0) / livingAtFloorStart.length
+          : 0;
       const scoutHuntsElite =
-        floorVisionDelta >= 2 && floor === 2 && floorStartHpRatio >= 0.9 && elites.length > 0;
+        floorVisionDelta >= 2 &&
+        floor === 2 &&
+        livingAtFloorStart.length >= 3 &&
+        avgLivingMaxHp >= 95 &&
+        floorStartHpRatio >= 0.96 &&
+        elites.length > 0;
       const pool = scoutHuntsElite
         ? elites
         : scoutAvoidsElite || (floor === 1 && normals.length > 0 && rng.next() < f1SafeCutoff)

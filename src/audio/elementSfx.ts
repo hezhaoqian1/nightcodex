@@ -55,6 +55,13 @@ export interface ElementalCombatVoiceInput extends ProceduralVoiceResources {
   readonly pitchDetuneRatio?: number;
 }
 
+export interface LevelUpVoiceOptions {
+  readonly gainScale?: number;
+  readonly detuneRatio?: number;
+}
+
+export type LevelUpVoiceInput = ProceduralVoiceResources;
+
 export const DEFAULT_COMBAT_BURST_LIMITER_CONFIG: CombatBurstLimiterConfig = Object.freeze({
   windowSec: 0.085,
   maxSameElementInWindow: 2,
@@ -203,6 +210,7 @@ const TIER_DECAY_MULTIPLIER: Readonly<Record<CombatAudioTier, number>> = Object.
 interface BurstEntry {
   readonly element: ElementId;
   readonly scheduledSec: number;
+  readonly requestedSec: number;
   readonly priority: CombatBurstPriority;
 }
 
@@ -261,7 +269,8 @@ export class CombatBurstLimiter {
       if (entry === undefined) {
         continue;
       }
-      if (pruneRefSec - entry.scheduledSec + WINDOW_EPSILON_SEC < accentWindowSec) {
+      const latestEntrySec = Math.max(entry.scheduledSec, entry.requestedSec);
+      if (pruneRefSec - latestEntrySec + WINDOW_EPSILON_SEC < accentWindowSec) {
         this.entries[writeIdx] = entry;
         writeIdx += 1;
       }
@@ -290,12 +299,16 @@ export class CombatBurstLimiter {
     scheduledSec: number,
     priority: CombatBurstPriority,
     baseClockSec?: number,
+    requestedSec?: number,
   ): CombatBurstAcquisition {
     const safeSec = sanitizeTime(scheduledSec);
+    const safeReqSec = requestedSec !== undefined ? sanitizeTime(requestedSec) : safeSec;
     const clockSec = baseClockSec !== undefined ? sanitizeTime(baseClockSec) : safeSec;
-    const accentWindowSec = this.syncClockAndPrune(safeSec, clockSec);
+    const accentWindowSec = this.syncClockAndPrune(Math.min(safeSec, safeReqSec), clockSec);
 
-    // Count prior elemental voices active within `windowSec` of `safeSec`
+    // Count prior elemental voices active within `windowSec` of either post-stagger playback onset
+    // (`safeSec`) or same-burst requested beat (`safeReqSec`) so micro-staggered bursts cannot slide
+    // past the per-window cap while follow-up waves still see post-stagger voices accurately.
     let concurrentTotal = 0;
     let concurrentSameElement = 0;
     let concurrentHigh = 0;
@@ -304,7 +317,11 @@ export class CombatBurstLimiter {
       if (entry === undefined) {
         continue;
       }
-      if (Math.abs(safeSec - entry.scheduledSec) + WINDOW_EPSILON_SEC < this.windowSec) {
+      const deltaSec = Math.min(
+        Math.abs(safeSec - entry.scheduledSec),
+        Math.abs(safeReqSec - entry.requestedSec),
+      );
+      if (deltaSec + WINDOW_EPSILON_SEC < this.windowSec) {
         concurrentTotal += 1;
         if (entry.element === element) {
           concurrentSameElement += 1;
@@ -353,7 +370,7 @@ export class CombatBurstLimiter {
     const gainScale = Math.max(minScale, Math.min(MAX_BURST_GAIN_SCALE, rawScale));
     const pitchDetuneRatio = resolveBurstPitchDetune(concurrentTotal);
 
-    this.entries.push({ element, scheduledSec: safeSec, priority });
+    this.entries.push({ element, scheduledSec: safeSec, requestedSec: safeReqSec, priority });
 
     // Hard memory safety bound while comfortably holding a full 0.85s multi-wave AoE schedule
     const maxRetained = Math.max(64, (this.maxTotalCombatInWindow + 2) * 16);
@@ -563,7 +580,9 @@ function createTrackedFilter(
   const filter = ctx.createBiquadFilter();
   nodes.push(filter);
   filter.type = type;
-  setParamValue(filter.frequency, sanitizeFrequency(frequencyHz, ctx.sampleRate), t);
+  const safeHz = sanitizeFrequency(frequencyHz, ctx.sampleRate);
+  filter.frequency.value = safeHz;
+  setParamValue(filter.frequency, safeHz, t);
   filter.Q.value = sanitizeQ(q);
   return filter;
 }
@@ -1411,9 +1430,14 @@ export function buildElementalCombatVoice(input: ElementalCombatVoiceInput): voi
  * spaced 70ms) with subtle warm 2nd harmonic shimmer + soft breathy chime strike,
  * smooth lowpass 3200Hz → 1800Hz, total tail ~680ms, summed peak ~0.24.
  */
-export function buildLevelUpVoice(input: ProceduralVoiceResources): void {
+export function buildLevelUpVoice(
+  input: LevelUpVoiceInput,
+  options?: LevelUpVoiceOptions,
+): void {
   const { ctx, dest, whiteNoiseBuffer, rng, sources, nodes } = input;
   const t = sanitizeTime(input.startTimeSec);
+  const gainScale = sanitizeGainScale(options?.gainScale);
+  const detuneRatio = sanitizePitchDetuneRatio(options?.detuneRatio);
 
   const fanfareLp = createTrackedFilter(ctx, nodes, 'lowpass', 3200, 0.85, t);
   expRampParam(fanfareLp.frequency, sanitizeFrequency(1800, ctx.sampleRate), t + 0.68);
@@ -1432,17 +1456,18 @@ export function buildLevelUpVoice(input: ProceduralVoiceResources): void {
 
   for (const note of notes) {
     const ti = t + note.offset;
+    const noteFreq = detuneFreq(note.freq, detuneRatio, ctx.sampleRate);
 
     // Pure jade-bell fundamental
     const fund = createTrackedOscillator(ctx, sources, 'sine');
-    setParamValue(fund.frequency, note.freq, ti);
+    setParamValue(fund.frequency, noteFreq, ti);
     const { gainNode: fundGain, endTime: fundEnd } = createTrackedEnvelopeGain(
       ctx,
       nodes,
       ti,
       0.006,
       note.decay,
-      note.peak,
+      note.peak * gainScale,
     );
     fund.connect(fundGain);
     fundGain.connect(fanfareLp);
@@ -1451,14 +1476,14 @@ export function buildLevelUpVoice(input: ProceduralVoiceResources): void {
 
     // Subtle warm 2nd harmonic shimmer
     const harm = createTrackedOscillator(ctx, sources, 'sine');
-    setParamValue(harm.frequency, note.freq * 2, ti);
+    setParamValue(harm.frequency, detuneFreq(note.freq * 2, detuneRatio, ctx.sampleRate), ti);
     const { gainNode: harmGain, endTime: harmEnd } = createTrackedEnvelopeGain(
       ctx,
       nodes,
       ti,
       0.005,
       note.decay * 0.62,
-      note.peak * 0.24,
+      note.peak * 0.24 * gainScale,
     );
     harm.connect(harmGain);
     harmGain.connect(fanfareLp);
@@ -1475,14 +1500,14 @@ export function buildLevelUpVoice(input: ProceduralVoiceResources): void {
         rng,
       );
 
-      const strikeBp = createTrackedFilter(ctx, nodes, 'bandpass', note.freq * 3.2, 2.8, ti);
+      const strikeBp = createTrackedFilter(ctx, nodes, 'bandpass', noteFreq * 3.2, 2.8, ti);
       const { gainNode: strikeGain } = createTrackedEnvelopeGain(
         ctx,
         nodes,
         ti,
         0.002,
         0.016,
-        note.peak * 0.14,
+        note.peak * 0.14 * gainScale,
       );
 
       source.connect(strikeBp);

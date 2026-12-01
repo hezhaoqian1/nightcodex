@@ -783,7 +783,7 @@ describe('sim/boss: f3_kiln (ember_kiln) element shift, pierceShield ultimate & 
       atk: 14,
       def: 7,
       spd: 8,
-      shield: 13,
+      shield: 11,
       powerScaleBp: 5900,
     });
     expect(partner.speciesId).toBe('seal_vermilion');
@@ -805,7 +805,7 @@ describe('sim/boss: f3_kiln (ember_kiln) element shift, pierceShield ultimate & 
     expect(createInitialBossBattleState(5, 'enc_f5_kiln_thorn', boss)).toBeUndefined();
     expect(getNextBossPhaseThresholdHp(boss, init)).toBe(35);
 
-    // Turn 1 EOT starts Phase 1 Earth kiln_inferno (remainingTurns: 2, pierceShield: true, refresh shield 13 -> 16).
+    // Turn 1 EOT starts Phase 1 Earth kiln_inferno (remainingTurns: 2, pierceShield: true, refresh shield 11 -> 16).
     const t1 = advanceBossTurnEnd({ bossState: init, enemies, battleTurn: 1 });
     expect(t1.enemies[0]!.shield).toBe(16);
     expect(t1.bossState.charge).toEqual({
@@ -831,7 +831,7 @@ describe('sim/boss: f3_kiln (ember_kiln) element shift, pierceShield ultimate & 
         ultimateId: 'kiln_inferno',
         element: 'earth',
         remainingTurns: 2,
-        shieldGained: 3,
+        shieldGained: 5,
         interruptKinds: ['counter_element', 'min_weakness', 'charge_lock'],
       },
     ]);

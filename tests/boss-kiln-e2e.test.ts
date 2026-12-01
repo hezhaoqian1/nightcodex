@@ -184,7 +184,7 @@ describe('Floor 3 boss f3_kiln (ember_kiln) E2E combat loop & R30 save validatio
     expect(lead.atk).toBe(14);
     expect(lead.def).toBe(7);
     expect(lead.spd).toBe(8);
-    expect(lead.shield).toBe(13);
+    expect(lead.shield).toBe(11);
     expect(lead.powerScaleBp).toBe(5900);
     expect(bossBattle.enemies[1]!.speciesId).toBe('seal_vermilion');
 
@@ -214,7 +214,7 @@ describe('Floor 3 boss f3_kiln (ember_kiln) E2E combat loop & R30 save validatio
 
     const boss = turn2.battle!.enemies[0]!;
     expect(boss.element).toBe('earth');
-    expect(boss.shield).toBe(16); // refresh-capped 13 -> 16 (shieldGained: 3)
+    expect(boss.shield).toBe(16); // refresh-capped 11 -> 16 (shieldGained: 5)
     expect(turn2.battle?.bossState?.charge).toEqual({
       ultimateId: 'kiln_inferno',
       element: 'earth',
@@ -237,7 +237,7 @@ describe('Floor 3 boss f3_kiln (ember_kiln) E2E combat loop & R30 save validatio
       ultimateId: 'kiln_inferno',
       element: 'earth',
       remainingTurns: 2,
-      shieldGained: 3,
+      shieldGained: 5,
       interruptKinds: ['counter_element', 'min_weakness', 'charge_lock'],
     });
     // Channeling turn (remainingTurns: 2) reports kiln_inferno with estimatedDamage: 0.
