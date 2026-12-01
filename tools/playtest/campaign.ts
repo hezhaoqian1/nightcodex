@@ -36,11 +36,13 @@ import {
   configureMotionPreset,
   playRunOnPage,
   validateBattleEntries,
+  validateCrossRunHzComparability,
   verifyMotionPreset,
   waitForAppReady,
   waitForBaseCampOpen,
   waitForDomSync,
   waitForSettlementSettled,
+  type MeasuredHzSample,
   type MotionPreset,
   type PlaythroughSummary,
 } from './playthrough';
@@ -1592,6 +1594,25 @@ export async function runBaseCampCampaign(
     if (run2.segmentHzDriftWarning !== undefined) {
       failureReasons.push(`${run2.runLabel}: ${run2.segmentHzDriftWarning}`);
     }
+    const campaignHzSamples: MeasuredHzSample[] = [];
+    if (run1 !== null) {
+      campaignHzSamples.push({ label: run1.runLabel, effectiveHz: run1.framePacing.effectiveHz });
+    }
+    if (run2.reloadSegments !== undefined) {
+      campaignHzSamples.push(
+        {
+          label: `${run2.runLabel}/preReload`,
+          effectiveHz: run2.reloadSegments.preReload.effectiveHz,
+        },
+        {
+          label: `${run2.runLabel}/postReload`,
+          effectiveHz: run2.reloadSegments.postReload.effectiveHz,
+        },
+      );
+    } else {
+      campaignHzSamples.push({ label: run2.runLabel, effectiveHz: run2.framePacing.effectiveHz });
+    }
+    failureReasons.push(...validateCrossRunHzComparability(campaignHzSamples, `${label} (run1 vs run2)`));
     failureReasons.push(...validateBattleEntries([run2], options.preset));
     if (run2.outcome !== 'victory' && run2.outcome !== 'gameover') {
       failureReasons.push(

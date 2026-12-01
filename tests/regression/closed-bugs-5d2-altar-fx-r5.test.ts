@@ -386,7 +386,8 @@ describe('Round 5 Regression Guards — Batch 5D-2 96 encounters, includeAltar &
         for (const node of baseState.dungeon.encounters) {
           if (node.tier !== 'common' || node.resolved) continue;
           const b = stepIntoEncounter(baseState, node);
-          expect(b?.battle).not.toBeNull();
+          expect(b).not.toBeNull();
+          expect(b!.battle).not.toBeNull();
           basePairs.push([...b!.battle!.enemies.map((e) => e.speciesId)].sort().join('+'));
         }
         if (new Set(basePairs).size < basePairs.length) {
@@ -398,7 +399,8 @@ describe('Round 5 Regression Guards — Batch 5D-2 96 encounters, includeAltar &
         for (const node of dedupeState.dungeon.encounters) {
           if (node.resolved) continue;
           const b = stepIntoEncounter(dedupeState, node);
-          expect(b?.battle).not.toBeNull();
+          expect(b).not.toBeNull();
+          expect(b!.battle).not.toBeNull();
           const pairKey = [...b!.battle!.enemies.map((e) => e.speciesId)].sort().join('+');
           const matched5D2 = batch5D2PairToAuthored.get(pairKey);
           if (matched5D2 !== undefined) {
@@ -606,7 +608,8 @@ describe('Round 5 Regression Guards — Batch 5D-2 96 encounters, includeAltar &
     const firstEnc = run.dungeon.encounters.find((e) => !e.resolved);
     expect(firstEnc).toBeDefined();
     const battleRun = stepIntoEncounter(run, firstEnc!);
-    expect(battleRun?.battle).not.toBeNull();
+    expect(battleRun).not.toBeNull();
+    expect(battleRun!.battle).not.toBeNull();
     const vm = projectRunStateToViewModel(battleRun!, { content: CONTENT_PACK });
     expect(vm.battle).not.toBeNull();
 
@@ -784,7 +787,7 @@ describe('Round 5 Regression Guards — Batch 5D-2 96 encounters, includeAltar &
     expect(resolveCombatPriority({ element: 'metal', tier: 'ultimate' })).toBe('high');
     expect(resolveCombatPriority({ element: 'wood', relation: 'advantage' })).toBe('high');
 
-    // 3. CombatBurstLimiter window, per-element cap (2), total cap (4), high-priority +1 override & clock reset
+    // 3. CombatBurstLimiter window, per-element cap (2), total cap (4), high-priority +1 override (incl. same-element <= 3), micro-detune & clock reset
     const limiter = new CombatBurstLimiter();
     const a1 = limiter.tryAcquire('fire', 1.0, 'normal');
     const a2 = limiter.tryAcquire('fire', 1.01, 'normal');
@@ -792,33 +795,41 @@ describe('Round 5 Regression Guards — Batch 5D-2 96 encounters, includeAltar &
     expect(a1.allowed).toBe(true);
     expect(a2.allowed).toBe(true);
     expect(a1.gainScale).toBe(1);
+    expect(a1.pitchDetuneRatio).toBe(1);
     expect(a2.gainScale).toBeGreaterThanOrEqual(0.45);
     expect(a2.gainScale).toBeLessThanOrEqual(a1.gainScale);
-    expect(a3SameElementCap).toEqual({ allowed: false, gainScale: 0 });
+    expect(a2.pitchDetuneRatio).not.toBe(1);
+    expect(a3SameElementCap).toEqual({ allowed: false, gainScale: 0, pitchDetuneRatio: 1 });
 
+    // High-priority same-element hard cap: 3rd same-element high-priority allowed, 4th rejected
+    const a3HighSame = limiter.tryAcquire('fire', 1.02, 'high');
+    const a4HighSameCap = limiter.tryAcquire('fire', 1.02, 'high');
+    expect(a3HighSame.allowed).toBe(true);
+    expect(a3HighSame.gainScale).toBeGreaterThanOrEqual(0.45);
+    expect(a3HighSame.pitchDetuneRatio).not.toBe(1);
+    expect(a4HighSameCap).toEqual({ allowed: false, gainScale: 0, pitchDetuneRatio: 1 });
+
+    // Total cap (4 normal) + 1 high-priority override (5th total allowed, 6th rejected)
     const a4 = limiter.tryAcquire('metal', 1.02, 'normal');
-    const a5 = limiter.tryAcquire('water', 1.03, 'normal');
-    const a6TotalCap = limiter.tryAcquire('wood', 1.04, 'normal');
+    const a5TotalCap = limiter.tryAcquire('water', 1.03, 'normal');
     expect(a4.allowed).toBe(true);
-    expect(a5.allowed).toBe(true);
-    expect(a6TotalCap).toEqual({ allowed: false, gainScale: 0 });
+    expect(a5TotalCap).toEqual({ allowed: false, gainScale: 0, pitchDetuneRatio: 1 });
 
-    // 1 high-priority slot overrides total cap (4 -> 5), then 2nd high-priority hits hard cap
-    const a7High = limiter.tryAcquire('wood', 1.04, 'high');
-    const a8HighCap = limiter.tryAcquire('earth', 1.04, 'high');
-    expect(a7High.allowed).toBe(true);
-    expect(a7High.gainScale).toBeGreaterThanOrEqual(0.45);
-    expect(a8HighCap).toEqual({ allowed: false, gainScale: 0 });
+    const a6High = limiter.tryAcquire('wood', 1.04, 'high');
+    const a7HighCap = limiter.tryAcquire('earth', 1.04, 'high');
+    expect(a6High.allowed).toBe(true);
+    expect(a6High.gainScale).toBeGreaterThanOrEqual(0.45);
+    expect(a7HighCap).toEqual({ allowed: false, gainScale: 0, pitchDetuneRatio: 1 });
 
-    // Window expiration (+0.09s > 0.085s) restores full gainScale = 1
+    // Window expiration (+0.09s > 0.085s) restores full gainScale = 1 and pure pitchDetuneRatio = 1
     const afterWindow = limiter.tryAcquire('fire', 1.15, 'normal');
-    expect(afterWindow).toEqual({ allowed: true, gainScale: 1 });
+    expect(afterWindow).toEqual({ allowed: true, gainScale: 1, pitchDetuneRatio: 1 });
 
     // Clock reset resilience (10.0s -> 0.02s clears prior window)
     limiter.tryAcquire('earth', 10.0, 'normal');
     limiter.tryAcquire('earth', 10.01, 'normal');
     const afterReset = limiter.tryAcquire('earth', 0.02, 'normal');
-    expect(afterReset).toEqual({ allowed: true, gainScale: 1 });
+    expect(afterReset).toEqual({ allowed: true, gainScale: 1, pitchDetuneRatio: 1 });
 
     // 4. NightcodexAudio mute & dispose safety: 0 nodes created, 0 throws
     let createdNodeCount = 0;

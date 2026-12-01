@@ -392,7 +392,8 @@ describe('Regression guards for R46/R47 UI, Core multi-mode & World fairness (ma
             }
           }
         }
-        expect(battleRun?.battle).not.toBeNull();
+        expect(battleRun).not.toBeNull();
+        expect(battleRun!.battle).not.toBeNull();
         keys.push([...battleRun!.battle!.enemies.map((e) => e.speciesId)].sort().join('+'));
       }
       return keys;

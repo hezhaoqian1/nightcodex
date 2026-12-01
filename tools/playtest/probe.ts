@@ -1,4 +1,4 @@
-import { sleep, type BrowserErrorEvent, type CdpPage } from './cdp';
+import { CANONICAL_MIN_60HZ, sleep, type BrowserErrorEvent, type CdpPage } from './cdp';
 
 export interface FramePacingSummary {
   readonly totalFrames: number;
@@ -112,6 +112,9 @@ export interface DomSnapshot {
   readonly floorTelemetryVisible?: boolean;
   readonly floorTelemetryVaultCount?: number;
   readonly floorTelemetryTrapCount?: number;
+  readonly floorThemeChipText?: string | null;
+  readonly floorThemeRuleId?: string | null;
+  readonly floorThemeTidePhase?: string | null;
   readonly playerX: number | null;
   readonly playerY: number | null;
   readonly motionBtnText: string;
@@ -122,6 +125,9 @@ export interface DomSnapshot {
   readonly bindingTargetName: string;
   readonly bindingChancePct: number | null;
   readonly conditionPillState: 'hidden' | 'met' | 'unmet';
+  readonly pactHintVisible?: boolean;
+  readonly pactHintText?: string;
+  readonly whisperBarVisible?: boolean;
   readonly battleChasePillVisible: boolean;
   readonly baseCampOpen: boolean;
   readonly shrineOpen: boolean;
@@ -357,7 +363,7 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
     proto.clearRect = function patchedClearRect(x, y, w, h) {
       const targetCanvas = this && this.canvas ? this.canvas : null;
       if (trackedStaticCanvas !== null && targetCanvas === trackedStaticCanvas) {
-        // Incremental dirty-cell patches in src/render/tiles.ts:1862 always call clearRect before fillRect.
+        // Incremental dirty-cell patches in src/render/tiles.ts (TileLayerCache) always call clearRect before fillRect.
         lastStaticClearRect = {
           x: Number(x),
           y: Number(y),
@@ -382,7 +388,7 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
           prevClear.y <= y &&
           prevClear.x + prevClear.w >= x + w &&
           prevClear.y + prevClear.h >= y + h;
-        // Full cache rebuild in src/render/tiles.ts:2339 fills (0, 0, bufW, bufH) WITHOUT a preceding clearRect.
+        // Full cache rebuild in src/render/tiles.ts (TileLayerCache) fills (0, 0, bufW, bufH) WITHOUT a preceding clearRect.
         if (
           !precededByMatchingClear &&
           x === 0 &&
@@ -408,12 +414,12 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
 
   const isInPerfPauseWindow = (startMs, durationMs) => {
     const endMs = startMs + durationMs;
-    if (activePerfPauseStart !== null && endMs >= activePerfPauseStart) {
+    if (activePerfPauseStart !== null && endMs > activePerfPauseStart) {
       return true;
     }
     for (let i = 0; i < perfPauseWindows.length; i += 1) {
       const w = perfPauseWindows[i];
-      if (endMs >= w.startTs && startMs <= w.endTs) {
+      if (endMs > w.startTs && startMs < w.endTs) {
         return true;
       }
     }
@@ -481,7 +487,7 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
     const preHudFrames = activeBattleEntry.preHudFrames;
     const preHudAvgDt =
       preHudFrames > 0 ? activeBattleEntry.preHudWallSum / preHudFrames : 16.67;
-    const isLowHz = preHudFrames >= 4 && preHudAvgDt > 25;
+    const isLowHz = preHudFrames >= 4 && preHudAvgDt > 0 && Math.round(1000 / preHudAvgDt) < 50;
     activeBattleEntry.postHudPerFrameCap = isLowHz
       ? Math.min(50, Math.max(12, activeBattleEntry.exactHudThresholdMs / preHudFrames))
       : 50;
@@ -626,7 +632,7 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
         if (activeBattleEntry.entranceActualStartTs !== null) {
           if (activeBattleEntry.hudVisibleAtMs === null) {
             recordHudVisibleIfReady();
-          } else {
+          } else if (!isPerfPaused && !isSkippedPostPauseRaf) {
             activeBattleEntry.clampedElapsedSinceHudMs += Math.min(
               dt,
               activeBattleEntry.postHudPerFrameCap,
@@ -784,6 +790,25 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
     const trapChipEl = floorTelemetryVisible ? floorTelemetryEl.querySelector('.nc-floor-chip--trap') : null;
     const trapChipMatch = trapChipEl ? /机关\\s*(\\d+)/.exec(String(trapChipEl.textContent || '')) : null;
     const floorTelemetryTrapCount = trapChipMatch ? Number.parseInt(trapChipMatch[1], 10) : 0;
+    const rawThemeChipEl = floorTelemetryVisible
+      ? floorTelemetryEl.querySelector('.nc-floor-chip--theme')
+      : null;
+    const themeChipVisible = Boolean(
+      rawThemeChipEl &&
+        !rawThemeChipEl.hidden &&
+        !(typeof rawThemeChipEl.closest === 'function' && rawThemeChipEl.closest('[hidden]')),
+    );
+    const floorThemeChipText = themeChipVisible
+      ? String(rawThemeChipEl.textContent || '').trim() || null
+      : null;
+    const floorThemeRuleId =
+      themeChipVisible && rawThemeChipEl.dataset && rawThemeChipEl.dataset.ruleId
+        ? String(rawThemeChipEl.dataset.ruleId).trim() || null
+        : null;
+    const floorThemeTidePhase =
+      themeChipVisible && rawThemeChipEl.dataset && rawThemeChipEl.dataset.tidePhase
+        ? String(rawThemeChipEl.dataset.tidePhase).trim() || null
+        : null;
     const coordEl = document.querySelector('.nc-minimap-coord');
     const minimapCoordText = coordEl ? String(coordEl.textContent || '').trim() : '';
     const coordMatch = /\\(\\s*(-?\\d+)\\s*,\\s*(-?\\d+)\\s*\\)/.exec(minimapCoordText);
@@ -818,6 +843,21 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
           : conditionPillEl.classList.contains('nc-condition-pill--unmet')
             ? 'unmet'
             : 'hidden';
+
+    const pactHintEl = bindingBarVisible ? document.querySelector('.nc-pact-hint-strip') : null;
+    const pactHintVisible = Boolean(
+      pactHintEl &&
+        !pactHintEl.hidden &&
+        !(typeof pactHintEl.closest === 'function' && pactHintEl.closest('[hidden]')),
+    );
+    const pactHintText = pactHintVisible ? String(pactHintEl.textContent || '').trim() : '';
+
+    const whisperBarEl = document.querySelector('.nc-whisper-bar');
+    const whisperBarVisible = Boolean(
+      whisperBarEl &&
+        !whisperBarEl.hidden &&
+        !(typeof whisperBarEl.closest === 'function' && whisperBarEl.closest('[hidden]')),
+    );
 
     const chasingPill = document.querySelector('.nc-chasing-pill');
     const battleChasePillVisible = Boolean(chasingPill && !chasingPill.hidden);
@@ -878,6 +918,9 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
       floorTelemetryVisible,
       floorTelemetryVaultCount,
       floorTelemetryTrapCount,
+      floorThemeChipText,
+      floorThemeRuleId,
+      floorThemeTidePhase,
       playerX,
       playerY,
       motionBtnText,
@@ -888,6 +931,9 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
       bindingTargetName,
       bindingChancePct,
       conditionPillState,
+      pactHintVisible,
+      pactHintText,
+      whisperBarVisible,
       battleChasePillVisible,
       baseCampOpen,
       shrineOpen,
@@ -969,7 +1015,7 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
       const sess = activeWalkSession;
       activeWalkSession = null;
 
-      // ExploreScene.ts:3690-3692,4149 uses linear glide (~5.71px/frame at 60Hz) for both keyboard
+      // src/scenes/ExploreScene.ts (player tile glide) uses linear glide (~5.71px/frame at 60Hz) for both keyboard
       // single-step taps and continuous-hold, so >= 24px (half of a 48px tile) catches real snaps in both modes.
       const snapThresholdPx = 24;
 
@@ -1206,6 +1252,21 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
         framePacing: summarizeFrames(),
         longTasks: summarizeLongTasks(),
         battleEntries: completedBattleEntries.slice(),
+      };
+    },
+
+    getTelemetrySegment() {
+      const gameplaySlice = gameplayFrameDeltas.slice();
+      const bootSlice = bootFrameDeltas.slice();
+      return {
+        errors: probeErrors.slice(),
+        framePacing: summarizeFrames(),
+        longTasks: summarizeLongTasks(),
+        battleEntries: completedBattleEntries.slice(),
+        rawFrames: {
+          gameplayFrameDeltas: gameplaySlice,
+          bootFrameDeltas: bootSlice,
+        },
       };
     },
   };
@@ -1658,13 +1719,22 @@ export async function collectProbeTelemetrySegment(
     readonly probeErrorStartIndex?: number;
   },
 ): Promise<ProbeTelemetrySegment> {
-  const telemetry = await collectProbeTelemetry(page, options);
-  const rawFrames = await page.evaluate<RawFrameDeltas>(
-    'window.__ncPlaytestProbe.getRawFrameDeltas()',
-  );
+  const probe = await page.evaluate<
+    Omit<ProbeTelemetrySnapshot, 'warnings'> & { readonly rawFrames: RawFrameDeltas }
+  >('window.__ncPlaytestProbe.getTelemetrySegment()');
+  const cdpErrors = page.getCdpErrors().slice(options?.cdpErrorStartIndex ?? 0);
+  const probeErrors = probe.errors.slice(options?.probeErrorStartIndex ?? 0);
+  const mergedErrors = deduplicateBrowserErrors(cdpErrors, probeErrors);
+  const warnings: BrowserErrorEvent[] = page
+    .getCdpWarnings()
+    .slice(options?.cdpWarningStartIndex ?? 0);
   return {
-    ...telemetry,
-    rawFrames,
+    errors: mergedErrors,
+    warnings,
+    framePacing: probe.framePacing,
+    longTasks: probe.longTasks,
+    battleEntries: probe.battleEntries,
+    rawFrames: probe.rawFrames,
   };
 }
 
@@ -1791,7 +1861,8 @@ export function aggregateProbeTelemetry(
     const minHz = Math.min(...positiveSegmentHz);
     if (maxHz > 0) {
       segmentHzDriftPct = round2(((maxHz - minHz) / maxHz) * 100);
-      if (segmentHzDriftPct > 20) {
+      const crossesCanonical50Hz = minHz < CANONICAL_MIN_60HZ && maxHz >= CANONICAL_MIN_60HZ;
+      if (segmentHzDriftPct >= 20 || crossesCanonical50Hz) {
         segmentHzDriftWarning = `Cross-reload effectiveHz drifted ${segmentHzDriftPct}% across segments (${positiveSegmentHz.map((h) => `${h}Hz`).join(' vs ')})`;
       }
     }
