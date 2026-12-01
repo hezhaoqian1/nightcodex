@@ -33,6 +33,7 @@ import type {
   FloorThemeTone,
   FloorThemeView,
   MinimapCellView,
+  RelicSynergyBadgeView,
   RelicView,
   RoomMarker,
   SkillSlotView,
@@ -650,6 +651,8 @@ function renderMinimap(canvas: HTMLCanvasElement, dungeon: DungeonView): void {
         }
         if ((cell.marker as string) === 'vault') {
           drawVaultMarker(ctx, cx, cy, markerSize);
+        } else if ((cell.marker as string) === 'elite_trial') {
+          drawRoomMarker(ctx, 'elite', cx, cy, markerSize);
         } else {
           drawRoomMarker(ctx, cell.marker, cx, cy, markerSize);
         }
@@ -1423,6 +1426,7 @@ interface LegendEntry {
   readonly conditionalVault?: boolean;
   readonly conditionalTrap?: boolean;
   readonly conditionalAltar?: boolean;
+  readonly conditionalElite?: boolean;
 }
 
 function encodeMinimapMarkerCode(marker: string): number {
@@ -1448,6 +1452,7 @@ function encodeMinimapMarkerCode(marker: string): number {
     case 'altar':
       return 9;
     case 'elite':
+    case 'elite_trial':
       return 10;
     case 'secret':
       return 11;
@@ -1528,6 +1533,20 @@ function dungeonHasAltar(dungeon: DungeonView): boolean {
   return false;
 }
 
+function dungeonHasElite(dungeon: DungeonView): boolean {
+  for (let i = 0; i < dungeon.cells.length; i += 1) {
+    const cell = dungeon.cells[i];
+    if (
+      cell !== undefined &&
+      (cell.fog === 'explored' || cell.fog === 'visible') &&
+      ((cell.marker as string) === 'elite' || (cell.marker as string) === 'elite_trial')
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
 const MINIMAP_LEGEND_ENTRIES: readonly LegendEntry[] = [
   { label: '我方', marker: 'player' },
   { label: '遭遇', marker: 'encounter' },
@@ -1538,6 +1557,7 @@ const MINIMAP_LEGEND_ENTRIES: readonly LegendEntry[] = [
   { label: '宝库', marker: 'vault', conditionalVault: true },
   { label: '机关', marker: 'trap', conditionalTrap: true },
   { label: '血契', marker: 'altar', conditionalAltar: true },
+  { label: '试炼', marker: 'elite', conditionalElite: true },
 ];
 
 function releaseCanvas(canvas: HTMLCanvasElement): void {
@@ -1551,6 +1571,7 @@ function buildMinimapLegend(): {
   readonly vaultItem: HTMLSpanElement | null;
   readonly trapItem: HTMLSpanElement | null;
   readonly altarItem: HTMLSpanElement | null;
+  readonly eliteItem: HTMLSpanElement | null;
   readonly redrawIcons: () => void;
 } {
   const legend = createEl('div', 'nc-minimap-legend');
@@ -1562,6 +1583,7 @@ function buildMinimapLegend(): {
   let vaultItem: HTMLSpanElement | null = null;
   let trapItem: HTMLSpanElement | null = null;
   let altarItem: HTMLSpanElement | null = null;
+  let eliteItem: HTMLSpanElement | null = null;
 
   for (const entry of MINIMAP_LEGEND_ENTRIES) {
     const item = createEl('span', 'nc-legend-item');
@@ -1575,6 +1597,9 @@ function buildMinimapLegend(): {
     } else if (entry.conditionalAltar) {
       item.hidden = true;
       altarItem = item;
+    } else if (entry.conditionalElite) {
+      item.hidden = true;
+      eliteItem = item;
     }
     const iconCanvas = createEl('canvas', 'nc-legend-canvas');
     canvases.push(iconCanvas);
@@ -1603,7 +1628,7 @@ function buildMinimapLegend(): {
   };
   redrawIcons();
 
-  return { element: legend, canvases, vaultItem, trapItem, altarItem, redrawIcons };
+  return { element: legend, canvases, vaultItem, trapItem, altarItem, eliteItem, redrawIcons };
 }
 
 /**
@@ -1617,6 +1642,7 @@ export function mountHud(
   let wroteDatasetMotion = false;
   let currentRelics: readonly RelicView[] = [];
   let lastRelicSignature = '';
+  let lastRelicSynergySignature = '';
   let hasRenderedRelics = false;
   let hasRenderedParty = false;
   let lastPartyUnits: readonly UnitView[] = [];
@@ -1632,6 +1658,7 @@ export function mountHud(
   let lastVaultLegendVisible = false;
   let lastTrapLegendVisible = false;
   let lastAltarLegendVisible = false;
+  let lastEliteLegendVisible = false;
   let lastLegendDense = false;
   let pendingResizeRafId: number | null = null;
   let lastDungeonView: DungeonView | null = null;
@@ -1756,6 +1783,7 @@ export function mountHud(
     vaultItem: vaultLegendItem,
     trapItem: trapLegendItem,
     altarItem: altarLegendItem,
+    eliteItem: eliteLegendItem,
     redrawIcons: redrawMinimapLegendIcons,
   } = buildMinimapLegend();
   const floorTelemetryEl = createEl('div', 'nc-floor-telemetry');
@@ -1851,6 +1879,10 @@ export function mountHud(
         : 0;
     const safeAltars =
       telemetry?.altarUnspent !== undefined ? safeInt(telemetry.altarUnspent, 0) : 0;
+    const safeEliteTrials =
+      telemetry?.eliteTrialUnresolved !== undefined
+        ? safeInt(telemetry.eliteTrialUnresolved, 0)
+        : 0;
     const stairsStatus: FloorStairsStatus =
       telemetry?.stairsStatus === 'locked_boss' || telemetry?.stairsStatus === 'unlocked'
         ? telemetry.stairsStatus
@@ -1865,7 +1897,7 @@ export function mountHud(
     const safeStairsLabel = rawLabel.length > 0 ? rawLabel : fallbackStairsLabel;
 
     const telemetrySig = telemetry
-      ? `${safeExploredPct}|${safeRoamers}|${safeRelics}|${safeSanctuaries}|${safeVaults}|${safeTraps}|${safeAltars}|${stairsStatus}|${safeStairsLabel}`
+      ? `${safeExploredPct}|${safeRoamers}|${safeRelics}|${safeSanctuaries}|${safeVaults}|${safeTraps}|${safeAltars}|${safeEliteTrials}|${stairsStatus}|${safeStairsLabel}`
       : 'no_telemetry';
     const nextSig = `${telemetrySig}||${themeSig}`;
     lastFloorTelemetryRef = telemetry;
@@ -1966,6 +1998,18 @@ export function mountHud(
         altarChip.title = `已探明 ${safeAltars} 座未启血契古坛 · 踏入可献血换契`;
         chips.push(altarChip);
         summaryParts.push(`未启血契 ${safeAltars} 座`);
+      }
+
+      if (safeEliteTrials > 0) {
+        const eliteTrialChip = createEl(
+          'span',
+          'nc-floor-chip nc-floor-chip--elite-trial nc-num',
+          `试炼${safeEliteTrials}`,
+        );
+        eliteTrialChip.dataset.telemetryKind = 'elite_trial';
+        eliteTrialChip.title = `已探明 ${safeEliteTrials} 座未决精锐试炼 · 踏入可迎战双精锐赢取重赏`;
+        chips.push(eliteTrialChip);
+        summaryParts.push(`未决试炼 ${safeEliteTrials} 座`);
       }
 
       const stairsClass =
@@ -2418,6 +2462,10 @@ export function mountHud(
   relicHeader.appendChild(relicTitle);
   relicHeader.appendChild(relicCount);
 
+  const synergyStrip = createEl('div', 'nc-synergy-strip');
+  synergyStrip.hidden = true;
+  synergyStrip.setAttribute('aria-label', '已激活遗物共鸣');
+
   const relicList = createEl('div', 'nc-relic-list');
 
   // Accessible Relic Popover anchored above the relic panel
@@ -2456,6 +2504,7 @@ export function mountHud(
 
   relicPanel.appendChild(relicPopover);
   relicPanel.appendChild(relicHeader);
+  relicPanel.appendChild(synergyStrip);
   relicPanel.appendChild(relicList);
 
   bottomDock.appendChild(partyStrip);
@@ -2534,9 +2583,78 @@ export function mountHud(
     if (relics.length === 0) return 'empty';
     let sig = `${relics.length}@${dpr}`;
     for (const r of relics) {
-      sig += `|${r.id}:${r.category}:${r.charges ?? 'p'}:${r.active ? '1' : '0'}:${r.name}:${r.upside}:${r.downside}`;
+      let tagSig = '';
+      if (Array.isArray(r.synergyTags) && r.synergyTags.length > 0) {
+        for (let i = 0; i < r.synergyTags.length; i += 1) {
+          const t = r.synergyTags[i];
+          if (t !== undefined) {
+            tagSig += `,${t.tag}:${t.label}`;
+          }
+        }
+      }
+      sig += `|${r.id}:${r.category}:${r.charges ?? 'p'}:${r.active ? '1' : '0'}:${r.name}:${r.upside}:${r.downside}:${tagSig}`;
     }
     return sig;
+  }
+
+  function renderRelicSynergies(synergies: readonly RelicSynergyBadgeView[] | undefined): void {
+    const active: RelicSynergyBadgeView[] = [];
+    if (Array.isArray(synergies)) {
+      for (let i = 0; i < synergies.length; i += 1) {
+        const badge = synergies[i];
+        if (badge !== undefined && badge !== null && (badge.tier === 1 || badge.tier === 2)) {
+          active.push(badge);
+        }
+      }
+    }
+    if (active.length === 0) {
+      if (lastRelicSynergySignature !== 'none' || !synergyStrip.hidden) {
+        lastRelicSynergySignature = 'none';
+        synergyStrip.hidden = true;
+        synergyStrip.replaceChildren();
+      }
+      return;
+    }
+
+    let nextSig = String(active.length);
+    for (let i = 0; i < active.length; i += 1) {
+      const b = active[i]!;
+      nextSig += `\u001e${b.tag}\u001f${b.tier}\u001f${safeInt(b.count, 2)}\u001f${b.pillLabel}\u001f${b.tooltip}`;
+    }
+    if (nextSig === lastRelicSynergySignature) {
+      return;
+    }
+    lastRelicSynergySignature = nextSig;
+    synergyStrip.hidden = false;
+
+    const pills: HTMLSpanElement[] = [];
+    for (let i = 0; i < active.length; i += 1) {
+      const badge = active[i]!;
+      const isTier2 = badge.tier === 2;
+      const safeCount = safeInt(badge.count, isTier2 ? 3 : 2);
+      const fallbackLabel = isTier2
+        ? `❖ ${badge.label} ${safeCount}件·极鸣`
+        : `✦ ${badge.label} ${safeCount}件`;
+      const labelText =
+        typeof badge.pillLabel === 'string' && badge.pillLabel.trim().length > 0
+          ? badge.pillLabel.trim()
+          : fallbackLabel;
+      const pill = createEl(
+        'span',
+        isTier2 ? 'nc-synergy-pill nc-synergy-pill--tier2 nc-num' : 'nc-synergy-pill nc-num',
+        labelText,
+      );
+      pill.dataset.synergyTag = badge.tag;
+      pill.dataset.synergyTier = String(badge.tier);
+      const tipText =
+        typeof badge.tooltip === 'string' && badge.tooltip.trim().length > 0
+          ? badge.tooltip.trim()
+          : `${badge.label} ${safeCount}件：${badge.activeBonusSummary}`;
+      pill.title = tipText;
+      pill.setAttribute('aria-label', tipText);
+      pills.push(pill);
+    }
+    synergyStrip.replaceChildren(...pills);
   }
 
   function clearRelicList(): void {
@@ -2604,7 +2722,11 @@ export function mountHud(
           : safeCharges > 0 && relic.active
             ? `限次可用，余 ${safeCharges} 次`
             : '本局次数已耗尽';
-      const ariaDesc = `${relic.name}（${RELIC_CATEGORY_LABELS[relic.category]} · ${stateDesc}），增益：${relic.upside}，代价：${relic.downside}`;
+      const synergySuffix =
+        Array.isArray(relic.synergyTags) && relic.synergyTags.length > 0
+          ? `，共鸣：${relic.synergyTags.map((t) => t.label).join('/')}`
+          : '';
+      const ariaDesc = `${relic.name}（${RELIC_CATEGORY_LABELS[relic.category]} · ${stateDesc}），增益：${relic.upside}，代价：${relic.downside}${synergySuffix}`;
       btn.setAttribute('aria-label', ariaDesc);
       btn.title = ariaDesc;
 
@@ -3664,7 +3786,8 @@ export function mountHud(
       vm.shrineOffer != null ||
       vm.sanctuaryPrompt != null ||
       vm.pendingVault != null ||
-      vm.altarOffer != null;
+      vm.altarOffer != null ||
+      vm.eliteTrialOffer != null;
     if (hasExploreBlockingModal) {
       whisperBar.hidden = true;
       whisperBar.title = '';
@@ -3798,8 +3921,15 @@ export function mountHud(
             altarLegendItem.hidden = !hasAltar;
           }
         }
+        const hasElite = dungeonHasElite(vm.dungeon);
+        if (hasElite !== lastEliteLegendVisible) {
+          lastEliteLegendVisible = hasElite;
+          if (eliteLegendItem !== null) {
+            eliteLegendItem.hidden = !hasElite;
+          }
+        }
         const visibleLegendCount =
-          6 + (hasVault ? 1 : 0) + (hasTrap ? 1 : 0) + (hasAltar ? 1 : 0);
+          6 + (hasVault ? 1 : 0) + (hasTrap ? 1 : 0) + (hasAltar ? 1 : 0) + (hasElite ? 1 : 0);
         const isDenseLegend = visibleLegendCount > 6;
         if (isDenseLegend !== lastLegendDense) {
           lastLegendDense = isDenseLegend;
@@ -3822,8 +3952,9 @@ export function mountHud(
     lastPartyUnits = vm.party;
     syncPartySlots(vm.party, dpr);
 
-    // Relics
+    // Relics & Active Relic Synergy Pills
     renderRelics(vm.relics, dpr);
+    renderRelicSynergies(vm.relicSynergies);
 
     // First-minute onboarding coach strip & action button pulse highlight
     const rawOnboarding = options?.isPreview === true ? null : (vm.onboarding ?? null);
@@ -3919,6 +4050,9 @@ export function mountHud(
       delete container.dataset.ncMotion;
     }
     clearRelicList();
+    lastRelicSynergySignature = '';
+    synergyStrip.hidden = true;
+    synergyStrip.replaceChildren();
     pinnedRelicId = null;
     hoveredRelicId = null;
     lastRenderedRelicPopoverId = null;
@@ -3941,6 +4075,7 @@ export function mountHud(
     lastVaultLegendVisible = false;
     lastTrapLegendVisible = false;
     lastAltarLegendVisible = false;
+    lastEliteLegendVisible = false;
     lastLegendDense = false;
     lastPartySlotSigs.fill('');
     currentRelics = [];
