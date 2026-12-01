@@ -35,6 +35,7 @@ import {
   type RelicDef,
   type RunPhase,
   type RunState,
+  type SecretRoomKind,
   type SkillDef,
   type SpeciesDef,
   type TrapKind,
@@ -350,6 +351,36 @@ const VALID_ELITE_TRIAL_RESOLVED_EVENT_KEYS: ReadonlySet<string> = new Set([
   'choice',
   'relicId',
   'healed',
+  'hostilityDelta',
+]);
+const VALID_SECRET_ROOM_KINDS: ReadonlySet<string> = new Set<SecretRoomKind>([
+  'relic_cache',
+  'shrine_alcove',
+  'lore_vault',
+]);
+const VALID_SECRET_ROOM_NODE_KEYS: ReadonlySet<string> = new Set([
+  'id',
+  'crackedWallPos',
+  'pos',
+  'chamberTiles',
+  'kind',
+  'revealed',
+  'claimed',
+]);
+const VALID_SECRET_ROOM_REVEALED_EVENT_KEYS: ReadonlySet<string> = new Set([
+  'type',
+  'secretRoomId',
+  'kind',
+  'crackedWallPos',
+  'pos',
+]);
+const VALID_SECRET_ROOM_CLAIMED_EVENT_KEYS: ReadonlySet<string> = new Set([
+  'type',
+  'secretRoomId',
+  'kind',
+  'pos',
+  'relicId',
+  'healAmount',
   'hostilityDelta',
 ]);
 const VALID_TRAP_KINDS: ReadonlySet<string> = new Set([
@@ -710,6 +741,7 @@ const VALID_RUN_STATE_KEYS: ReadonlySet<string> = new Set([
   'pendingAltarId',
   'eliteTrialMode',
   'pendingEliteTrialId',
+  'secretRoomMode',
   'trapMode',
   'floorThemeMode',
   'floorTheme',
@@ -737,6 +769,7 @@ const VALID_DUNGEON_KEYS: ReadonlySet<string> = new Set([
   'altars',
   'eliteTrials',
   'traps',
+  'secretRooms',
   'visionRadius',
   'visible',
   'explored',
@@ -901,6 +934,8 @@ const VALID_SIM_EVENT_KEYS_BY_TYPE: Readonly<Record<string, ReadonlySet<string>>
   altar_resolved: VALID_ALTAR_RESOLVED_EVENT_KEYS,
   elite_trial_entered: VALID_ELITE_TRIAL_ENTERED_EVENT_KEYS,
   elite_trial_resolved: VALID_ELITE_TRIAL_RESOLVED_EVENT_KEYS,
+  secret_room_revealed: VALID_SECRET_ROOM_REVEALED_EVENT_KEYS,
+  secret_room_claimed: VALID_SECRET_ROOM_CLAIMED_EVENT_KEYS,
   trap_triggered: VALID_TRAP_TRIGGERED_EVENT_KEYS,
   corrode_tide_surge: VALID_CORRODE_TIDE_SURGE_EVENT_KEYS,
   waited: new Set(['type', 'tick']),
@@ -972,6 +1007,20 @@ function isPointInBounds(value: unknown, width: number, height: number): boolean
   );
 }
 
+function isInteriorPointInBounds(
+  value: unknown,
+  width: number,
+  height: number,
+): value is { readonly x: number; readonly y: number } {
+  return (
+    isValidPoint(value) &&
+    value.x >= 1 &&
+    value.x <= width - 2 &&
+    value.y >= 1 &&
+    value.y <= height - 2
+  );
+}
+
 const MAX_META_SAVE_CHARS = 256 * 1024;
 const MAX_RUN_SAVE_CHARS = 1024 * 1024;
 const MAX_DUNGEON_DIM = 128;
@@ -989,6 +1038,10 @@ const MAX_ALTAR_VISION_RADIUS_SAVE = 10;
 const MAX_ELITE_TRIALS = 4;
 const ELITE_TRIAL_HIGH_BOND_PACT_BONUS_BP_SAVE = 1500;
 const MAX_ELITE_TRIAL_HOSTILITY_RELIEF_SAVE = 15;
+const MAX_SECRET_ROOMS = 4;
+const MAX_SECRET_ROOM_CHAMBER_TILES = 64;
+const MAX_SECRET_ROOM_HOSTILITY_RELIEF_SAVE = 15;
+const MAX_SECRET_ROOM_LORE_HOSTILITY_RELIEF_SAVE = 10;
 const MAX_TRAPS = 16;
 const MAX_TRAP_DAMAGE = 20;
 const MAX_TRAP_CHARGE_GAINED = 1;
@@ -2397,6 +2450,160 @@ function isValidTrapNode(
   const typedPos = pos as { readonly x: number; readonly y: number };
   const tile = tiles[typedPos.y * width + typedPos.x];
   return tile !== 'wall' && tile !== 'stairs_down';
+}
+
+interface ValidatedSecretRoomShape {
+  readonly id: string;
+  readonly crackedWallPos: { readonly x: number; readonly y: number };
+  readonly pos: { readonly x: number; readonly y: number };
+  readonly chamberTiles: readonly { readonly x: number; readonly y: number }[];
+  readonly chamberIndices: ReadonlySet<number>;
+  readonly kind: SecretRoomKind;
+  readonly revealed: boolean;
+  readonly claimed: boolean;
+}
+
+function validateSecretRoomNode(
+  value: unknown,
+  width: number,
+  height: number,
+  tiles: readonly unknown[],
+  reachable: Uint8Array,
+): ValidatedSecretRoomShape | null {
+  if (!isPlainRecord(value)) {
+    return null;
+  }
+  const keys = Object.keys(value);
+  if (
+    keys.length !== VALID_SECRET_ROOM_NODE_KEYS.size ||
+    !keys.every((k) => VALID_SECRET_ROOM_NODE_KEYS.has(k))
+  ) {
+    return null;
+  }
+  const id = value['id'];
+  const crackedWallPos = value['crackedWallPos'];
+  const pos = value['pos'];
+  const chamberTiles = value['chamberTiles'];
+  const kind = value['kind'];
+  const revealed = value['revealed'];
+  const claimed = value['claimed'];
+  if (
+    !isValidNonEmptyId(id) ||
+    !isInteriorPointInBounds(crackedWallPos, width, height) ||
+    !isInteriorPointInBounds(pos, width, height) ||
+    typeof kind !== 'string' ||
+    !VALID_SECRET_ROOM_KINDS.has(kind) ||
+    typeof revealed !== 'boolean' ||
+    typeof claimed !== 'boolean' ||
+    (claimed && !revealed) ||
+    !Array.isArray(chamberTiles) ||
+    chamberTiles.length < 1 ||
+    chamberTiles.length > MAX_SECRET_ROOM_CHAMBER_TILES
+  ) {
+    return null;
+  }
+
+  const cwIdx = crackedWallPos.y * width + crackedWallPos.x;
+  const posIdx = pos.y * width + pos.x;
+  if (cwIdx === posIdx) {
+    return null;
+  }
+
+  const cwTile = tiles[cwIdx];
+  if (!revealed) {
+    if (cwTile !== 'wall') {
+      return null;
+    }
+  } else if ((cwTile !== 'floor' && cwTile !== 'corridor') || reachable[cwIdx] !== 1) {
+    return null;
+  }
+
+  if (tiles[posIdx] !== 'floor') {
+    return null;
+  }
+  if (revealed ? reachable[posIdx] !== 1 : reachable[posIdx] === 1) {
+    return null;
+  }
+
+  const chamberIndices = new Set<number>();
+  const validChamberTiles: { readonly x: number; readonly y: number }[] = [];
+  let posInChamber = false;
+  for (const rawTile of chamberTiles) {
+    if (!isInteriorPointInBounds(rawTile, width, height)) {
+      return null;
+    }
+    const ctIdx = rawTile.y * width + rawTile.x;
+    if (ctIdx === cwIdx || chamberIndices.has(ctIdx)) {
+      return null;
+    }
+    if (tiles[ctIdx] !== 'floor') {
+      return null;
+    }
+    if (revealed ? reachable[ctIdx] !== 1 : reachable[ctIdx] === 1) {
+      return null;
+    }
+    if (ctIdx === posIdx) {
+      posInChamber = true;
+    }
+    chamberIndices.add(ctIdx);
+    validChamberTiles.push({ x: rawTile.x, y: rawTile.y });
+  }
+  if (!posInChamber) {
+    return null;
+  }
+
+  // Verify crackedWallPos borders chamberTiles and all chamberTiles form one 4-connected component.
+  const cardinalDx = [0, 1, 0, -1];
+  const cardinalDy = [-1, 0, 1, 0];
+  const visited = new Set<number>();
+  const queue: number[] = [];
+  for (let d = 0; d < 4; d += 1) {
+    const nx = crackedWallPos.x + cardinalDx[d]!;
+    const ny = crackedWallPos.y + cardinalDy[d]!;
+    if (nx < 0 || nx >= width || ny < 0 || ny >= height) {
+      continue;
+    }
+    const nIdx = ny * width + nx;
+    if (chamberIndices.has(nIdx) && !visited.has(nIdx)) {
+      visited.add(nIdx);
+      queue.push(nIdx);
+    }
+  }
+  if (queue.length === 0) {
+    return null;
+  }
+  let head = 0;
+  while (head < queue.length) {
+    const cur = queue[head++]!;
+    const cx = cur % width;
+    const cy = Math.floor(cur / width);
+    for (let d = 0; d < 4; d += 1) {
+      const nx = cx + cardinalDx[d]!;
+      const ny = cy + cardinalDy[d]!;
+      if (nx < 0 || nx >= width || ny < 0 || ny >= height) {
+        continue;
+      }
+      const nIdx = ny * width + nx;
+      if (chamberIndices.has(nIdx) && !visited.has(nIdx)) {
+        visited.add(nIdx);
+        queue.push(nIdx);
+      }
+    }
+  }
+  if (visited.size !== chamberIndices.size) {
+    return null;
+  }
+
+  return {
+    id,
+    crackedWallPos: { x: crackedWallPos.x, y: crackedWallPos.y },
+    pos: { x: pos.x, y: pos.y },
+    chamberTiles: validChamberTiles,
+    chamberIndices,
+    kind: kind as SecretRoomKind,
+    revealed,
+    claimed,
+  };
 }
 
 function expectedFloorRuleIdForFloor(floor: number): FloorRuleId {
@@ -4747,6 +4954,153 @@ function isValidRunStateShape(
     validTraps = checked;
   }
 
+  const secretRoomMode = value['secretRoomMode'];
+  if (secretRoomMode !== undefined && secretRoomMode !== true) {
+    return false;
+  }
+
+  const secretRooms = dungeon['secretRooms'];
+  let validSecretRooms: readonly ValidatedSecretRoomShape[] | undefined;
+  if (secretRooms !== undefined) {
+    if (
+      secretRoomMode !== true ||
+      !Array.isArray(secretRooms) ||
+      secretRooms.length > MAX_SECRET_ROOMS
+    ) {
+      return false;
+    }
+    const seenSecretRoomIds = new Set<string>();
+    const seenSecretCrackedWallPos = new Set<number>();
+    const secretChamberOwner = new Int32Array(width * height);
+    secretChamberOwner.fill(-1);
+    const secretCrackedWallOwner = new Int32Array(width * height);
+    secretCrackedWallOwner.fill(-1);
+    const checked: ValidatedSecretRoomShape[] = [];
+
+    const staticOccupiedIndices = new Set<number>();
+    staticOccupiedIndices.add(stairsPos.y * width + stairsPos.x);
+    for (const sh of shrines) {
+      staticOccupiedIndices.add(sh.pos.y * width + sh.pos.x);
+    }
+    if (validSanctuaries !== undefined) {
+      for (const s of validSanctuaries) {
+        staticOccupiedIndices.add(s.pos.y * width + s.pos.x);
+      }
+    }
+    if (validVaults !== undefined) {
+      for (const v of validVaults) {
+        staticOccupiedIndices.add(v.pos.y * width + v.pos.x);
+      }
+    }
+    if (validAltars !== undefined) {
+      for (const a of validAltars) {
+        staticOccupiedIndices.add(a.pos.y * width + a.pos.x);
+      }
+    }
+    if (validEliteTrials !== undefined) {
+      for (const t of validEliteTrials) {
+        staticOccupiedIndices.add(t.pos.y * width + t.pos.x);
+      }
+    }
+    if (validTraps !== undefined) {
+      for (const tr of validTraps) {
+        staticOccupiedIndices.add(tr.pos.y * width + tr.pos.x);
+      }
+    }
+
+    for (let si = 0; si < secretRooms.length; si += 1) {
+      const parsed = validateSecretRoomNode(secretRooms[si], width, height, tiles, reachable);
+      if (parsed === null) {
+        return false;
+      }
+      if (seenSecretRoomIds.has(parsed.id)) {
+        return false;
+      }
+      const cwIdx = parsed.crackedWallPos.y * width + parsed.crackedWallPos.x;
+      if (seenSecretCrackedWallPos.has(cwIdx) || staticOccupiedIndices.has(cwIdx)) {
+        return false;
+      }
+      for (const ct of parsed.chamberTiles) {
+        const ctIdx = ct.y * width + ct.x;
+        if (staticOccupiedIndices.has(ctIdx)) {
+          return false;
+        }
+        if (dungeonRooms.some((room) => isPointInValidatedRoom(ct, room))) {
+          return false;
+        }
+        if (
+          !parsed.revealed &&
+          encounters.some((enc) => !enc.resolved && enc.pos.x === ct.x && enc.pos.y === ct.y)
+        ) {
+          return false;
+        }
+        if (secretChamberOwner[ctIdx] !== -1) {
+          return false;
+        }
+        secretChamberOwner[ctIdx] = si;
+      }
+      seenSecretRoomIds.add(parsed.id);
+      seenSecretCrackedWallPos.add(cwIdx);
+      secretCrackedWallOwner[cwIdx] = si;
+      checked.push(parsed);
+    }
+
+    const srCardinalDx: readonly number[] = [0, 1, 0, -1];
+    const srCardinalDy: readonly number[] = [-1, 0, 1, 0];
+    for (let si = 0; si < checked.length; si += 1) {
+      const secretEntry: ValidatedSecretRoomShape = checked[si]!;
+      const cwIdx: number = secretEntry.crackedWallPos.y * width + secretEntry.crackedWallPos.x;
+      if (secretChamberOwner[cwIdx] !== -1) {
+        return false;
+      }
+      let hasMainReachableNeighbor = false;
+      for (let d = 0; d < 4; d += 1) {
+        const adjX: number = secretEntry.crackedWallPos.x + (srCardinalDx[d] ?? 0);
+        const adjY: number = secretEntry.crackedWallPos.y + (srCardinalDy[d] ?? 0);
+        if (adjX < 0 || adjX >= width || adjY < 0 || adjY >= height) {
+          continue;
+        }
+        const nIdx: number = adjY * width + adjX;
+        const adjChamberOwner = secretChamberOwner[nIdx] ?? -1;
+        if (adjChamberOwner !== -1 && adjChamberOwner !== si) {
+          return false;
+        }
+        if (
+          adjChamberOwner === -1 &&
+          (secretCrackedWallOwner[nIdx] ?? -1) === -1 &&
+          reachable[nIdx] === 1
+        ) {
+          hasMainReachableNeighbor = true;
+        }
+      }
+      if (!hasMainReachableNeighbor) {
+        return false;
+      }
+
+      for (const secretTile of secretEntry.chamberTiles) {
+        for (let d = 0; d < 4; d += 1) {
+          const adjX: number = secretTile.x + (srCardinalDx[d] ?? 0);
+          const adjY: number = secretTile.y + (srCardinalDy[d] ?? 0);
+          if (adjX < 0 || adjX >= width || adjY < 0 || adjY >= height) {
+            continue;
+          }
+          const nIdx: number = adjY * width + adjX;
+          if (secretEntry.chamberIndices.has(nIdx) || nIdx === cwIdx) {
+            continue;
+          }
+          if ((secretChamberOwner[nIdx] ?? -1) !== -1 || (secretCrackedWallOwner[nIdx] ?? -1) !== -1) {
+            return false;
+          }
+          if (tiles[nIdx] !== 'wall') {
+            return false;
+          }
+        }
+      }
+    }
+
+    validSecretRooms = checked;
+  }
+
   const floorThemeMode = value['floorThemeMode'];
   if (floorThemeMode !== undefined && floorThemeMode !== true) {
     return false;
@@ -5026,6 +5380,8 @@ function isValidRunStateShape(
 
   let altarEventCount = 0;
   let eliteTrialEventCount = 0;
+  let secretRoomRevealedCount = 0;
+  let secretRoomClaimedCount = 0;
   let trapTriggeredCount = 0;
   let corrodeTideSurgeCount = 0;
   let battleRewardEventCount = 0;
@@ -5409,6 +5765,83 @@ function isValidRunStateShape(
             }
           }
         }
+      }
+    }
+    if (evType === 'secret_room_revealed') {
+      secretRoomRevealedCount += 1;
+      if (
+        secretRoomRevealedCount > 1 ||
+        secretRoomClaimedCount > 0 ||
+        secretRoomMode !== true ||
+        validSecretRooms === undefined
+      ) {
+        return false;
+      }
+      const evSecretRoomId = ev['secretRoomId'];
+      const matchedSecret =
+        typeof evSecretRoomId === 'string'
+          ? validSecretRooms.find((s) => s.id === evSecretRoomId)
+          : undefined;
+      if (
+        matchedSecret === undefined ||
+        !matchedSecret.revealed ||
+        ev['kind'] !== matchedSecret.kind ||
+        !isPointInBounds(ev['crackedWallPos'], width, height) ||
+        !isPointInBounds(ev['pos'], width, height)
+      ) {
+        return false;
+      }
+      const evWallPos = ev['crackedWallPos'] as { readonly x: number; readonly y: number };
+      const evPos = ev['pos'] as { readonly x: number; readonly y: number };
+      const distToWall =
+        Math.abs(playerPos.x - matchedSecret.crackedWallPos.x) +
+        Math.abs(playerPos.y - matchedSecret.crackedWallPos.y);
+      if (
+        evWallPos.x !== matchedSecret.crackedWallPos.x ||
+        evWallPos.y !== matchedSecret.crackedWallPos.y ||
+        evPos.x !== matchedSecret.pos.x ||
+        evPos.y !== matchedSecret.pos.y ||
+        distToWall !== 1
+      ) {
+        return false;
+      }
+    }
+    if (evType === 'secret_room_claimed') {
+      secretRoomClaimedCount += 1;
+      if (
+        secretRoomClaimedCount > 1 ||
+        secretRoomRevealedCount > 0 ||
+        secretRoomMode !== true ||
+        validSecretRooms === undefined
+      ) {
+        return false;
+      }
+      const evSecretRoomId = ev['secretRoomId'];
+      const matchedSecret =
+        typeof evSecretRoomId === 'string'
+          ? validSecretRooms.find((s) => s.id === evSecretRoomId)
+          : undefined;
+      if (
+        matchedSecret === undefined ||
+        !matchedSecret.revealed ||
+        !matchedSecret.claimed ||
+        ev['kind'] !== matchedSecret.kind ||
+        !isPointInBounds(ev['pos'], width, height)
+      ) {
+        return false;
+      }
+      const evPos = ev['pos'] as { readonly x: number; readonly y: number };
+      if (
+        evPos.x !== matchedSecret.pos.x ||
+        evPos.y !== matchedSecret.pos.y ||
+        playerPos.x !== matchedSecret.pos.x ||
+        playerPos.y !== matchedSecret.pos.y
+      ) {
+        return false;
+      }
+      const evRelicId = ev['relicId'];
+      if (evRelicId !== undefined && (typeof evRelicId !== 'string' || !seenRelicIds.has(evRelicId))) {
+        return false;
       }
     }
     if (evType === 'trap_triggered') {
@@ -5909,6 +6342,66 @@ function isValidSimEvent(value: unknown): boolean {
         isBoundedNonNegInt(healed, MAX_BOUNDED_UNIT_STAT) &&
         isSafeInt(hostilityDelta) &&
         hostilityDelta >= -MAX_ELITE_TRIAL_HOSTILITY_RELIEF_SAVE &&
+        hostilityDelta <= 0
+      );
+    }
+    case 'secret_room_revealed': {
+      const keys = Object.keys(value);
+      const kind = value['kind'];
+      const crackedWallPos = value['crackedWallPos'];
+      const pos = value['pos'];
+      return (
+        keys.length === VALID_SECRET_ROOM_REVEALED_EVENT_KEYS.size &&
+        keys.every((k) => VALID_SECRET_ROOM_REVEALED_EVENT_KEYS.has(k)) &&
+        isValidNonEmptyId(value['secretRoomId']) &&
+        typeof kind === 'string' &&
+        VALID_SECRET_ROOM_KINDS.has(kind) &&
+        isValidPoint(crackedWallPos) &&
+        isValidPoint(pos) &&
+        (crackedWallPos.x !== pos.x || crackedWallPos.y !== pos.y)
+      );
+    }
+    case 'secret_room_claimed': {
+      const kind = value['kind'];
+      const pos = value['pos'];
+      if (
+        !isValidNonEmptyId(value['secretRoomId']) ||
+        typeof kind !== 'string' ||
+        !VALID_SECRET_ROOM_KINDS.has(kind) ||
+        !isValidPoint(pos)
+      ) {
+        return false;
+      }
+      const relicId = value['relicId'];
+      const healAmount = value['healAmount'];
+      const hostilityDelta = value['hostilityDelta'];
+      if (
+        relicId !== undefined &&
+        (!isValidNonEmptyId(relicId) || !KNOWN_RELICS_BY_ID.has(relicId))
+      ) {
+        return false;
+      }
+      if (healAmount !== undefined && !isBoundedNonNegInt(healAmount, MAX_BOUNDED_UNIT_STAT)) {
+        return false;
+      }
+      if (
+        hostilityDelta !== undefined &&
+        (!isSafeInt(hostilityDelta) ||
+          hostilityDelta < -MAX_SECRET_ROOM_HOSTILITY_RELIEF_SAVE ||
+          hostilityDelta > 0)
+      ) {
+        return false;
+      }
+      if (kind === 'relic_cache') {
+        return (relicId !== undefined) !== (healAmount !== undefined) && hostilityDelta === undefined;
+      }
+      if (kind === 'shrine_alcove') {
+        return relicId === undefined && healAmount !== undefined && hostilityDelta !== undefined;
+      }
+      return (
+        (relicId !== undefined) !== (healAmount !== undefined) &&
+        hostilityDelta !== undefined &&
+        hostilityDelta >= -MAX_SECRET_ROOM_LORE_HOSTILITY_RELIEF_SAVE &&
         hostilityDelta <= 0
       );
     }
