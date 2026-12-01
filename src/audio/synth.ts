@@ -537,7 +537,7 @@ export class NightcodexAudio {
   private muted: boolean;
   private masterVolume: number;
 
-  private readonly lastCueTime = new Map<SfxCueId, ThrottleStamp>();
+  private readonly lastCueTime = new Map<SfxCueId, ThrottleStamp[]>();
   private readonly activeVoices = new Set<TrackedVoice>();
   private readonly combatLimiter = new CombatBurstLimiter();
   private readonly ambienceDuckKnots: AmbienceDuckKnot[] = [];
@@ -836,6 +836,7 @@ export class NightcodexAudio {
           nodes,
           params,
           gainScale: acquisition.gainScale,
+          pitchDetuneRatio: acquisition.pitchDetuneRatio,
         });
       });
     } catch {
@@ -1239,9 +1240,12 @@ export class NightcodexAudio {
   private evaluateTrackedDuckState(
     atSec: number,
     base: number,
+    requestedDuck: number,
   ): {
     readonly gain: number;
     readonly activeFloor: number;
+    readonly preservedHoldUntilSec: number;
+    readonly preservedEndSec: number;
     readonly needsLinearBridge: boolean;
   } {
     const knots = this.ambienceDuckKnots;
@@ -1274,7 +1278,7 @@ export class NightcodexAudio {
         gain = prev.value;
         // If a linear ramp ended right at `atSec`, `cancelScheduledValues(atSec)` removes that
         // ramp-end event; the Safari/WebKit fallback must re-bridge it linearly to avoid a step click.
-        needsLinearBridge = prev.kind === 'linear' && prevIdx > 0;
+        needsLinearBridge = prev.kind === 'linear';
       } else if (next !== undefined && next.kind === 'linear' && next.time > prev.time + eps) {
         const frac = (atSec - prev.time) / (next.time - prev.time);
         gain = prev.value + (next.value - prev.value) * frac;
@@ -1284,22 +1288,71 @@ export class NightcodexAudio {
       }
     }
 
-    // Preserve the deepest active descent floor before recovery starts so a lighter duck (e.g. 0.72)
-    // never clobbers a deeper duck (e.g. -6dB) on same-frame, early-descent, or delayed overlaps.
+    // Preserve the deepest active or upcoming overlapping descent floor (even when `prev === undefined`,
+    // i.e. an earlier lighter duck overlaps a later deeper duck scheduled on the same frame) along with
+    // its trough hold and recovery end time so a lighter duck never wipes a deeper -6dB duck.
     let activeFloor = gain;
-    if (prev !== undefined && nextIdx >= 0) {
+    let preservedHoldUntilSec = atSec + 0.2;
+    let preservedEndSec = atSec + 1.0;
+
+    if (nextIdx >= 0) {
+      if (prev !== undefined) {
+        let descendingFloor = gain;
+        for (let i = nextIdx; i < knots.length; i++) {
+          const knot = knots[i];
+          if (knot === undefined || knot.kind !== 'linear' || knot.value > descendingFloor + 1e-9) {
+            break;
+          }
+          descendingFloor = knot.value;
+          if (descendingFloor < activeFloor) {
+            activeFloor = descendingFloor;
+          }
+        }
+      }
+
+      const overlapTroughCutoffSec = atSec + 1.2 + eps;
+      const floorThreshold = Math.min(gain, requestedDuck);
       for (let i = nextIdx; i < knots.length; i++) {
         const knot = knots[i];
-        if (knot === undefined || knot.kind !== 'linear' || knot.value > activeFloor + 1e-9) {
+        if (knot === undefined) {
+          continue;
+        }
+        if (knot.time > overlapTroughCutoffSec) {
           break;
         }
-        activeFloor = knot.value;
+        if (knot.value < base - eps && knot.value <= floorThreshold + eps) {
+          if (knot.value < activeFloor) {
+            activeFloor = knot.value;
+          }
+          if (knot.time > preservedHoldUntilSec) {
+            preservedHoldUntilSec = knot.time;
+          }
+          let prevVal = knot.value;
+          for (let j = i + 1; j < knots.length; j++) {
+            const rec = knots[j];
+            if (rec === undefined || rec.kind !== 'linear' || rec.value < prevVal - 1e-9) {
+              break;
+            }
+            if (rec.time > preservedEndSec) {
+              preservedEndSec = rec.time;
+            }
+            prevVal = rec.value;
+            if (rec.value >= base - eps) {
+              break;
+            }
+          }
+        }
       }
     }
+
+    const safeHoldUntilSec = Math.max(atSec + 0.2, preservedHoldUntilSec);
+    const safeEndSec = Math.max(atSec + 1.0, preservedEndSec, safeHoldUntilSec + 0.8);
 
     return {
       gain: Number.isFinite(gain) ? Math.max(0, gain) : base,
       activeFloor: Number.isFinite(activeFloor) ? Math.max(0, activeFloor) : base,
+      preservedHoldUntilSec: safeHoldUntilSec,
+      preservedEndSec: safeEndSec,
       needsLinearBridge,
     };
   }
@@ -1323,8 +1376,11 @@ export class NightcodexAudio {
 
     this.pruneAmbienceDuckKnots(Math.min(ctxNow, safeNow), base);
 
-    const tracked = this.evaluateTrackedDuckState(safeNow, base);
+    const tracked = this.evaluateTrackedDuckState(safeNow, base, ducked);
     const isFuture = safeNow > ctxNow + 1e-6;
+    const holdUntilSec = tracked.preservedHoldUntilSec;
+    const recoveryEndSec = tracked.preservedEndSec;
+    const hasHoldPlateau = holdUntilSec > safeNow + 0.2 + 1e-6;
 
     let anchorGain: number;
     let targetDuck: number;
@@ -1357,7 +1413,10 @@ export class NightcodexAudio {
       }
 
       linearRampParam(param, targetDuck, safeNow + 0.2);
-      linearRampParam(param, base, safeNow + 1.0);
+      if (hasHoldPlateau) {
+        linearRampParam(param, targetDuck, holdUntilSec);
+      }
+      linearRampParam(param, base, recoveryEndSec);
     } else {
       anchorKind = 'set';
       anchorAndCancelParam(param, safeNow, base);
@@ -1365,7 +1424,10 @@ export class NightcodexAudio {
       const activeFloor = Math.min(anchorGain, tracked.activeFloor);
       targetDuck = activeFloor > 0 && activeFloor < ducked ? activeFloor : ducked;
       linearRampParam(param, targetDuck, safeNow + 0.2);
-      linearRampParam(param, base, safeNow + 1.0);
+      if (hasHoldPlateau) {
+        linearRampParam(param, targetDuck, holdUntilSec);
+      }
+      linearRampParam(param, base, recoveryEndSec);
     }
 
     // Commit tracked knots only after all AudioParam mutations succeed.
@@ -1381,8 +1443,11 @@ export class NightcodexAudio {
     this.ambienceDuckKnots.push(
       { time: safeNow, value: anchorGain, kind: anchorKind },
       { time: safeNow + 0.2, value: targetDuck, kind: 'linear' },
-      { time: safeNow + 1.0, value: base, kind: 'linear' },
     );
+    if (hasHoldPlateau) {
+      this.ambienceDuckKnots.push({ time: holdUntilSec, value: targetDuck, kind: 'linear' });
+    }
+    this.ambienceDuckKnots.push({ time: recoveryEndSec, value: base, kind: 'linear' });
     if (this.ambienceDuckKnots.length > 128) {
       this.ambienceDuckKnots.splice(0, this.ambienceDuckKnots.length - 128);
     }
@@ -1396,29 +1461,73 @@ export class NightcodexAudio {
     return Number.isFinite(ctx.currentTime) && ctx.currentTime >= 0 ? ctx.currentTime : 0;
   }
 
+  private pruneThrottleStamps(
+    stamps: ThrottleStamp[],
+    currentCtxSec: number,
+    nowWallMs: number,
+  ): void {
+    let writeIdx = 0;
+    for (let i = 0; i < stamps.length; i++) {
+      const stamp = stamps[i];
+      if (stamp === undefined) {
+        continue;
+      }
+      // Only treat as a clock reset when the underlying AudioContext clock itself regresses.
+      if (currentCtxSec < stamp.baseCtxSec) {
+        continue;
+      }
+      // Already past the throttle window relative to live currentTime (future scheduledSec >= currentCtxSec).
+      if ((currentCtxSec - stamp.ctxTimeSec) * 1000 + 1e-6 >= AUDIO_GAIN_DEFAULTS.throttleMs) {
+        continue;
+      }
+      // Frozen clock: expire non-future stamps once wall clock advances past the throttle window.
+      if (
+        currentCtxSec === stamp.baseCtxSec &&
+        stamp.ctxTimeSec <= currentCtxSec + 1e-6 &&
+        nowWallMs - stamp.wallTimeMs + 1e-6 >= AUDIO_GAIN_DEFAULTS.throttleMs
+      ) {
+        continue;
+      }
+      stamps[writeIdx] = stamp;
+      writeIdx += 1;
+    }
+    stamps.length = writeIdx;
+  }
+
   private isCueThrottled(
     cue: SfxCueId,
     scheduledCtxSec: number,
     currentCtxSec: number,
   ): boolean {
-    const prev = this.lastCueTime.get(cue);
-    if (prev === undefined) {
+    const stamps = this.lastCueTime.get(cue);
+    if (stamps === undefined || stamps.length === 0) {
       return false;
     }
-    // Only treat as a clock reset when the underlying AudioContext clock itself regresses.
-    if (currentCtxSec < prev.baseCtxSec) {
-      return false;
+    const nowWallMs = Date.now();
+    this.pruneThrottleStamps(stamps, currentCtxSec, nowWallMs);
+
+    for (let i = 0; i < stamps.length; i++) {
+      const prev = stamps[i];
+      if (prev === undefined) {
+        continue;
+      }
+      const absDeltaCtxMs = Math.abs(scheduledCtxSec - prev.ctxTimeSec) * 1000;
+      // Live advancing AudioContext clock is authoritative (never fall back to wall clock on 0ms collisions).
+      if (currentCtxSec > prev.baseCtxSec) {
+        if (absDeltaCtxMs + 1e-6 < AUDIO_GAIN_DEFAULTS.throttleMs) {
+          return true;
+        }
+        continue;
+      }
+      // Frozen AudioContext clock (e.g. OfflineAudioContext / stalled audio thread): combine
+      // absolute scheduled separation with wall-clock elapsed time so staggered cues neither overlap nor lock out.
+      const wallElapsedMs = Math.max(0, nowWallMs - prev.wallTimeMs);
+      const effectiveDeltaMs = absDeltaCtxMs + wallElapsedMs;
+      if (effectiveDeltaMs + 1e-6 < AUDIO_GAIN_DEFAULTS.throttleMs) {
+        return true;
+      }
     }
-    const deltaCtxMs = (scheduledCtxSec - prev.ctxTimeSec) * 1000;
-    // Live advancing AudioContext clock is authoritative (never fall back to wall clock on 0ms collisions).
-    if (currentCtxSec > prev.baseCtxSec) {
-      return deltaCtxMs + 1e-6 < AUDIO_GAIN_DEFAULTS.throttleMs;
-    }
-    // Frozen AudioContext clock (e.g. OfflineAudioContext / stalled audio thread): combine
-    // scheduled delay delta with wall-clock elapsed time so staggered cues neither overlap nor lock out.
-    const wallElapsedMs = Math.max(0, Date.now() - prev.wallTimeMs);
-    const effectiveDeltaMs = deltaCtxMs + wallElapsedMs;
-    return effectiveDeltaMs + 1e-6 < AUDIO_GAIN_DEFAULTS.throttleMs;
+    return false;
   }
 
   private recordCueTime(
@@ -1426,11 +1535,22 @@ export class NightcodexAudio {
     scheduledCtxSec: number,
     currentCtxSec: number,
   ): void {
-    this.lastCueTime.set(cue, {
+    const nowWallMs = Date.now();
+    let stamps = this.lastCueTime.get(cue);
+    if (stamps === undefined) {
+      stamps = [];
+      this.lastCueTime.set(cue, stamps);
+    } else {
+      this.pruneThrottleStamps(stamps, currentCtxSec, nowWallMs);
+    }
+    stamps.push({
       ctxTimeSec: scheduledCtxSec,
       baseCtxSec: currentCtxSec,
-      wallTimeMs: Date.now(),
+      wallTimeMs: nowWallMs,
     });
+    if (stamps.length > 16) {
+      stamps.splice(0, stamps.length - 16);
+    }
   }
 
   /** Subtle ±3% pitch variation for rapid repeated cues (pure presentation). */
