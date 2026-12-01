@@ -304,6 +304,7 @@ const SEED_PREFIX_FLOOR_4 = hashVisualSeed('floor:f4:');
 const SEED_PREFIX_FLOOR_5 = hashVisualSeed('floor:f5:');
 const SEED_PREFIX_COURTYARD_PLINTH = hashVisualSeed('floor:f1:plinth:');
 const SEED_PREFIX_STELE_PLAQUE = hashVisualSeed('floor:f2:plaque:');
+const SEED_PREFIX_AQUEDUCT_CORRIDOR = hashVisualSeed('floor:f4:corridor:');
 const SEED_PREFIX_BELL_RING = hashVisualSeed('bell_ring:');
 
 /** Module-level synchronous Mulberry32 state for zero-allocation tile visual RNG. */
@@ -2079,16 +2080,74 @@ function drawSealCourtFloor(
   }
 }
 
+function drawAqueductCurbWeepSlot(
+  ctx: CanvasRenderingContext2D,
+  p: FloorThemePalette,
+  x: number,
+  y: number,
+  size: number,
+  scale: number,
+  horiz: boolean,
+  side: 0 | 1,
+  curbPos: number,
+  sideJoint: number,
+  corrMortarW: number,
+  axisT: number,
+): void {
+  const weepW = Math.max(2.0, size * 0.085);
+  const weepD = Math.max(1.1, size * 0.052);
+  const halfW = weepW * 0.5;
+  const jointClear = corrMortarW * 0.5 + halfW + size * 0.045;
+  const minAxis = sideJoint < size * 0.5 ? Math.max(sideJoint + jointClear, size * 0.26 + halfW) : size * 0.26 + halfW;
+  const maxAxis = sideJoint < size * 0.5 ? size * 0.74 - halfW : Math.min(sideJoint - jointClear, size * 0.74 - halfW);
+  if (maxAxis < minAxis) {
+    return;
+  }
+
+  const centerAxis = minAxis + axisT * (maxAxis - minAxis);
+  const notchStart = centerAxis - halfW;
+  const notchCross = side === 0 ? curbPos - weepD : curbPos;
+
+  ctx.fillStyle = withAlpha(p.abyssBg, 0.82);
+  if (horiz) {
+    ctx.fillRect(x + notchStart, y + notchCross, weepW, weepD);
+  } else {
+    ctx.fillRect(x + notchCross, y + notchStart, weepD, weepW);
+  }
+
+  ctx.strokeStyle = withAlpha(p.wallTrimSubtle, 0.42);
+  ctx.lineWidth = Math.max(0.6, 0.75 * scale);
+  ctx.beginPath();
+  if (horiz) {
+    ctx.moveTo(x + notchStart, y + notchCross);
+    ctx.lineTo(x + notchStart, y + notchCross + weepD);
+    ctx.moveTo(x + notchStart + weepW, y + notchCross);
+    ctx.lineTo(x + notchStart + weepW, y + notchCross + weepD);
+  } else {
+    ctx.moveTo(x + notchCross, y + notchStart);
+    ctx.lineTo(x + notchCross + weepD, y + notchStart);
+    ctx.moveTo(x + notchCross, y + notchStart + weepW);
+    ctx.lineTo(x + notchCross + weepD, y + notchStart + weepW);
+  }
+  ctx.stroke();
+}
+
 /**
  * 4F · 蚀渊暗渠 corridor sluice (`aqueduct_grate` with `corridorAxis !== 'none'`):
  * Continuous calm wet-slate flanking catwalks (0..0.28 & 0.72..1.0) bordering a deeply recessed
- * central subterranean aqueduct culvert trough (0.28..0.72) spanned by deterministic 3-bar or
- * 4-bar bridging transverse iron drainage grate rungs and quiet verdigris curb seepage.
+ * central subterranean aqueduct culvert trough (0.28..0.72), varied deterministically per tile
+ * across three orthogonal layers (gated at `size >= 16`):
+ * - Layer A (center channel): 3-bar transverse iron drainage grates, staggered stone weir-baffles
+ *   with calm water specular shimmer, or twin stepped drainage sluice collar plates with center gap.
+ * - Layer B (flanking curb stonework): staggered transverse catwalk slab seams & drainage weep-slots.
+ * - Layer C (weathering): restrained verdigris mineral seepage streaks & flanking-curb hairline cracks.
  * Outer catwalk margins stay dark & uncluttered so 4F `drawCorrodeTideOverlay` reads cleanly.
  */
 function drawAqueductCorridor(
   ctx: CanvasRenderingContext2D,
   theme: FloorThemeSpec,
+  gridX: number,
+  gridY: number,
   x: number,
   y: number,
   size: number,
@@ -2097,22 +2156,48 @@ function drawAqueductCorridor(
   horiz: boolean,
 ): void {
   const p = theme.palette;
-  const halfMortar = mortarW * 0.5;
+  const corrMortarW = Math.min(mortarW, size * 0.28);
+  const halfMortar = corrMortarW * 0.5;
   const curb0 = size * 0.28;
   const curb1 = size * 0.72;
   const troughSpan = curb1 - curb0;
   const outerSpan = size - curb1;
 
+  // Independent zero-allocation per-tile deterministic hash over (gridX, gridY, horiz).
+  let corrSeed = hashGridSeed(SEED_PREFIX_AQUEDUCT_CORRIDOR, 'floor:f4:corridor:', gridX, gridY);
+  if (!horiz) {
+    corrSeed = Math.imul(corrSeed ^ 0x9e3779b9, 0x85ebca6b) >>> 0;
+  }
+  seedTileRng(corrSeed);
+
+  // Draw all per-tile RNG rolls upfront so feature selection is strictly invariant across tile sizes.
   const wash0A = pickWashAlpha();
   const wash0B = pickWashAlpha();
   const wash1A = pickWashAlpha();
   const wash1B = pickWashAlpha();
-  const jointA = size * (0.24 + nextTileRng() * 0.22);
-  const jointB = size * (0.54 + nextTileRng() * 0.22);
-  const barCount = nextTileRng() < 0.5 ? 3 : 4;
+  const jointFlip = nextTileRng() < 0.5;
+  const jointLowRatio = 0.2 + nextTileRng() * 0.24;
+  const jointHighRatio = 0.56 + nextTileRng() * 0.24;
+  const centerRoll = nextTileRng();
+  const weirFlip = nextTileRng() < 0.5;
+  const weirShimmerT = nextTileRng();
+  const weepRoll = nextTileRng();
+  const weepSideFlip = nextTileRng() < 0.5;
+  const weepAxisT0 = nextTileRng();
+  const weepAxisT1 = nextTileRng();
   const seepRoll = nextTileRng();
   const seepSide = nextTileRng() < 0.5 ? 0 : 1;
-  const seepAxis = size * (0.24 + nextTileRng() * 0.52);
+  const seepAxisRatio = 0.24 + nextTileRng() * 0.52;
+  const seepSizeT = nextTileRng();
+  const seepTrailDir = nextTileRng() < 0.5 ? -1 : 1;
+  const crackRoll = nextTileRng();
+  const crackSideRoll = nextTileRng() < 0.5 ? 0 : 1;
+  const crackAxisT = nextTileRng();
+  const crackStepDir = nextTileRng() < 0.5 ? -1 : 1;
+
+  const jointA = size * (jointFlip ? jointHighRatio : jointLowRatio);
+  const jointB = size * (jointFlip ? jointLowRatio : jointHighRatio);
+  const centerVariant: 0 | 1 | 2 = centerRoll < 0.36 ? 0 : centerRoll < 0.7 ? 1 : 2;
 
   // 1. Continuous wet-slate flanking catwalks (0..0.28 & 0.72..1.0) with single-layer dark wash
   //    (strictly <= L(floorWash) <= 0.022 so 4F corrodeTide overlays separate crisply).
@@ -2196,51 +2281,262 @@ function drawAqueductCorridor(
     ctx.stroke();
   }
 
-  // 4. Bridging transverse iron drainage grate rungs spanning strictly across the central trough
-  //    (0.28..0.72) perpendicular to the corridor axis, leaving open water channel gaps at tile ends.
-  if (size >= 8 && troughSpan > 2) {
-    const barInset = Math.min(Math.max(0.5, scale), troughSpan * 0.14);
-    const barStart = curb0 + barInset;
-    const barEnd = curb1 - barInset;
-    const bridgePad = size * 0.18;
-    const bridgeSpan = size - bridgePad * 2;
-    const barStep = bridgeSpan / (barCount + 1);
-    const shadowOff = 0.85 * scale;
+  // 4. Layer A (size >= 16): Deterministic 3-variant center channel architecture inside [0.28..0.72].
+  if (size >= 16 && troughSpan > 2) {
+    if (centerVariant === 0) {
+      // Variant 0: Recessed 3-bar transverse iron drainage grate rungs spanning strictly inside the trough.
+      const barInset = Math.min(Math.max(0.8, 1.4 * scale), troughSpan * 0.14);
+      const barStart = curb0 + barInset;
+      const barEnd = curb1 - barInset;
+      const bridgePad = size * 0.18;
+      const bridgeSpan = size - bridgePad * 2;
+      const barStep = bridgeSpan * 0.25;
+      const shadowOff = 0.85 * scale;
 
-    ctx.strokeStyle = withAlpha(p.abyssBg, 0.72);
-    ctx.lineWidth = Math.max(1.0, 1.2 * scale);
-    ctx.beginPath();
-    for (let i = 1; i <= barCount; i += 1) {
-      const pos = bridgePad + barStep * i + shadowOff;
-      if (horiz) {
-        ctx.moveTo(x + pos, y + barStart);
-        ctx.lineTo(x + pos, y + barEnd);
-      } else {
-        ctx.moveTo(x + barStart, y + pos);
-        ctx.lineTo(x + barEnd, y + pos);
+      ctx.strokeStyle = withAlpha(p.abyssBg, 0.72);
+      ctx.lineWidth = Math.max(1.0, 1.2 * scale);
+      ctx.beginPath();
+      for (let i = 1; i <= 3; i += 1) {
+        const pos = bridgePad + barStep * i + shadowOff;
+        if (horiz) {
+          ctx.moveTo(x + pos, y + barStart);
+          ctx.lineTo(x + pos, y + barEnd);
+        } else {
+          ctx.moveTo(x + barStart, y + pos);
+          ctx.lineTo(x + barEnd, y + pos);
+        }
       }
-    }
-    ctx.stroke();
+      ctx.stroke();
 
-    ctx.strokeStyle = withAlpha(p.wallTrimSubtle, 0.56);
-    ctx.lineWidth = Math.max(1.1, 1.35 * scale);
-    ctx.beginPath();
-    for (let i = 1; i <= barCount; i += 1) {
-      const pos = bridgePad + barStep * i;
-      if (horiz) {
-        ctx.moveTo(x + pos, y + barStart);
-        ctx.lineTo(x + pos, y + barEnd);
-      } else {
-        ctx.moveTo(x + barStart, y + pos);
-        ctx.lineTo(x + barEnd, y + pos);
+      ctx.strokeStyle = withAlpha(p.wallTrimSubtle, 0.56);
+      ctx.lineWidth = Math.max(1.1, 1.35 * scale);
+      ctx.beginPath();
+      for (let i = 1; i <= 3; i += 1) {
+        const pos = bridgePad + barStep * i;
+        if (horiz) {
+          ctx.moveTo(x + pos, y + barStart);
+          ctx.lineTo(x + pos, y + barEnd);
+        } else {
+          ctx.moveTo(x + barStart, y + pos);
+          ctx.lineTo(x + barEnd, y + pos);
+        }
       }
+      ctx.stroke();
+    } else if (centerVariant === 1) {
+      // Variant 1: Staggered opposing stone weir-baffle lips + restrained central calm water specular streak.
+      const baffleThick = Math.max(1.8, size * 0.075);
+      const edgeClear = Math.max(halfMortar + 0.45 * scale, 0.85 * scale);
+      const baffleDepth = Math.max(1.6, troughSpan * 0.34 - edgeClear);
+      const axis1 = size * (weirFlip ? 0.24 : 0.3);
+      const axis2 = size * (weirFlip ? 0.68 : 0.62) - baffleThick;
+      const cross1Start = curb0 + edgeClear;
+      const cross2Start = curb1 - edgeClear - baffleDepth;
+
+      ctx.fillStyle = p.floorBase;
+      if (horiz) {
+        ctx.fillRect(x + axis1, y + cross1Start, baffleThick, baffleDepth);
+        ctx.fillRect(x + axis2, y + cross2Start, baffleThick, baffleDepth);
+      } else {
+        ctx.fillRect(x + cross1Start, y + axis1, baffleDepth, baffleThick);
+        ctx.fillRect(x + cross2Start, y + axis2, baffleDepth, baffleThick);
+      }
+      ctx.fillStyle = withAlpha(p.floorWash, 0.42);
+      if (horiz) {
+        ctx.fillRect(x + axis1, y + cross1Start, baffleThick, baffleDepth);
+        ctx.fillRect(x + axis2, y + cross2Start, baffleThick, baffleDepth);
+      } else {
+        ctx.fillRect(x + cross1Start, y + axis1, baffleDepth, baffleThick);
+        ctx.fillRect(x + cross2Start, y + axis2, baffleDepth, baffleThick);
+      }
+
+      // Downstream shadow lip along each recessed stone weir-baffle.
+      ctx.strokeStyle = withAlpha(p.abyssBg, 0.76);
+      ctx.lineWidth = Math.max(0.8, 1.0 * scale);
+      ctx.beginPath();
+      if (horiz) {
+        ctx.moveTo(x + axis1 + baffleThick, y + cross1Start);
+        ctx.lineTo(x + axis1 + baffleThick, y + cross1Start + baffleDepth);
+        ctx.lineTo(x + axis1, y + cross1Start + baffleDepth);
+        ctx.moveTo(x + axis2, y + cross2Start);
+        ctx.lineTo(x + axis2 + baffleThick, y + cross2Start);
+        ctx.lineTo(x + axis2 + baffleThick, y + cross2Start + baffleDepth);
+      } else {
+        ctx.moveTo(x + cross1Start, y + axis1 + baffleThick);
+        ctx.lineTo(x + cross1Start + baffleDepth, y + axis1 + baffleThick);
+        ctx.lineTo(x + cross1Start + baffleDepth, y + axis1);
+        ctx.moveTo(x + cross2Start, y + axis2);
+        ctx.lineTo(x + cross2Start, y + axis2 + baffleThick);
+        ctx.lineTo(x + cross2Start + baffleDepth, y + axis2 + baffleThick);
+      }
+      ctx.stroke();
+
+      // Damp upstream stone bevel catchlight on each weir-baffle lip.
+      ctx.strokeStyle = withAlpha(p.wallTrimSubtle, 0.44);
+      ctx.lineWidth = Math.max(0.7, 0.85 * scale);
+      ctx.beginPath();
+      if (horiz) {
+        ctx.moveTo(x + axis1, y + cross1Start);
+        ctx.lineTo(x + axis1, y + cross1Start + baffleDepth);
+        ctx.moveTo(x + axis2, y + cross2Start);
+        ctx.lineTo(x + axis2, y + cross2Start + baffleDepth);
+      } else {
+        ctx.moveTo(x + cross1Start, y + axis1);
+        ctx.lineTo(x + cross1Start + baffleDepth, y + axis1);
+        ctx.moveTo(x + cross2Start, y + axis2);
+        ctx.lineTo(x + cross2Start + baffleDepth, y + axis2);
+      }
+      ctx.stroke();
+
+      // Restrained central calm water specular streak & opposite-side micro-glint (L <= 0.020),
+      // keeping both strokes strictly disjoint and clear of both weir-baffle shadows for all size >= 24.
+      const shimmerLW = Math.max(0.75, 0.95 * scale);
+      const glintLW = Math.max(0.6, 0.75 * scale);
+      const shimmerCross = size * (0.485 + weirShimmerT * 0.03);
+      const glintDir = weirShimmerT < 0.5 ? 1 : -1;
+      const glintSep = Math.max(size * 0.032, (shimmerLW + glintLW) * 0.5 + 0.18);
+      const glintCross = shimmerCross + glintDir * glintSep;
+      ctx.strokeStyle = withAlpha(p.accentMid, 0.18);
+      ctx.lineWidth = shimmerLW;
+      ctx.beginPath();
+      if (horiz) {
+        ctx.moveTo(x + size * 0.18, y + shimmerCross);
+        ctx.lineTo(x + size * 0.82, y + shimmerCross);
+      } else {
+        ctx.moveTo(x + shimmerCross, y + size * 0.18);
+        ctx.lineTo(x + shimmerCross, y + size * 0.82);
+      }
+      ctx.stroke();
+
+      if (size >= 24) {
+        ctx.strokeStyle = withAlpha(p.accentBright, 0.12);
+        ctx.lineWidth = glintLW;
+        ctx.beginPath();
+        if (horiz) {
+          ctx.moveTo(x + size * 0.34, y + glintCross);
+          ctx.lineTo(x + size * 0.64, y + glintCross);
+        } else {
+          ctx.moveTo(x + glintCross, y + size * 0.34);
+          ctx.lineTo(x + glintCross, y + size * 0.64);
+        }
+        ctx.stroke();
+      }
+    } else {
+      // Variant 2: Twin stepped drainage sluice collar plates framing a recessed open center gap.
+      const plateInset = Math.min(Math.max(0.85, 1.45 * scale), troughSpan * 0.14);
+      const plateCross0 = curb0 + plateInset;
+      const plateCrossSpan = troughSpan - plateInset * 2;
+      const plateLen = size * 0.27;
+      const plate1Start = size * 0.13;
+      const plate2Start = size * 0.6;
+      const stepInset = Math.min(Math.max(0.85, size * 0.042), plateLen * 0.28, plateCrossSpan * 0.26);
+      const innerLen = plateLen - stepInset * 2;
+      const innerCrossSpan = plateCrossSpan - stepInset * 2;
+
+      // Grounded dark wet-slate outer collar flanges (L <= 0.012).
+      ctx.fillStyle = p.floorBase;
+      if (horiz) {
+        ctx.fillRect(x + plate1Start, y + plateCross0, plateLen, plateCrossSpan);
+        ctx.fillRect(x + plate2Start, y + plateCross0, plateLen, plateCrossSpan);
+      } else {
+        ctx.fillRect(x + plateCross0, y + plate1Start, plateCrossSpan, plateLen);
+        ctx.fillRect(x + plateCross0, y + plate2Start, plateCrossSpan, plateLen);
+      }
+      ctx.fillStyle = withAlpha(p.floorWash, 0.44);
+      if (horiz) {
+        ctx.fillRect(x + plate1Start, y + plateCross0, plateLen, plateCrossSpan);
+        ctx.fillRect(x + plate2Start, y + plateCross0, plateLen, plateCrossSpan);
+      } else {
+        ctx.fillRect(x + plateCross0, y + plate1Start, plateCrossSpan, plateLen);
+        ctx.fillRect(x + plateCross0, y + plate2Start, plateCrossSpan, plateLen);
+      }
+
+      // Recessed inner stepped sluice collar saddles.
+      if (innerLen > 0.5 && innerCrossSpan > 0.5) {
+        ctx.fillStyle = withAlpha(p.abyssBg, 0.48);
+        if (horiz) {
+          ctx.fillRect(x + plate1Start + stepInset, y + plateCross0 + stepInset, innerLen, innerCrossSpan);
+          ctx.fillRect(x + plate2Start + stepInset, y + plateCross0 + stepInset, innerLen, innerCrossSpan);
+        } else {
+          ctx.fillRect(x + plateCross0 + stepInset, y + plate1Start + stepInset, innerCrossSpan, innerLen);
+          ctx.fillRect(x + plateCross0 + stepInset, y + plate2Start + stepInset, innerCrossSpan, innerLen);
+        }
+      }
+
+      // Crisp incised plate outlines around both stepped collar plates.
+      ctx.strokeStyle = withAlpha(p.abyssBg, 0.76);
+      ctx.lineWidth = Math.max(0.75, 0.95 * scale);
+      ctx.beginPath();
+      if (horiz) {
+        ctx.moveTo(x + plate1Start, y + plateCross0);
+        ctx.lineTo(x + plate1Start + plateLen, y + plateCross0);
+        ctx.lineTo(x + plate1Start + plateLen, y + plateCross0 + plateCrossSpan);
+        ctx.lineTo(x + plate1Start, y + plateCross0 + plateCrossSpan);
+        ctx.closePath();
+
+        ctx.moveTo(x + plate2Start, y + plateCross0);
+        ctx.lineTo(x + plate2Start + plateLen, y + plateCross0);
+        ctx.lineTo(x + plate2Start + plateLen, y + plateCross0 + plateCrossSpan);
+        ctx.lineTo(x + plate2Start, y + plateCross0 + plateCrossSpan);
+        ctx.closePath();
+      } else {
+        ctx.moveTo(x + plateCross0, y + plate1Start);
+        ctx.lineTo(x + plateCross0 + plateCrossSpan, y + plate1Start);
+        ctx.lineTo(x + plateCross0 + plateCrossSpan, y + plate1Start + plateLen);
+        ctx.lineTo(x + plateCross0, y + plate1Start + plateLen);
+        ctx.closePath();
+
+        ctx.moveTo(x + plateCross0, y + plate2Start);
+        ctx.lineTo(x + plateCross0 + plateCrossSpan, y + plate2Start);
+        ctx.lineTo(x + plateCross0 + plateCrossSpan, y + plate2Start + plateLen);
+        ctx.lineTo(x + plateCross0, y + plate2Start + plateLen);
+        ctx.closePath();
+      }
+      ctx.stroke();
+
+      // Damp top-left metallic stone bevel strictly inside each collar plate.
+      const bevPad = Math.max(0.6, 0.85 * scale);
+      if (plateLen > bevPad * 2.4 && plateCrossSpan > bevPad * 2.4) {
+        ctx.strokeStyle = withAlpha(p.wallTrimSubtle, 0.46);
+        ctx.lineWidth = Math.max(0.65, 0.85 * scale);
+        ctx.beginPath();
+        if (horiz) {
+          ctx.moveTo(x + plate1Start + bevPad, y + plateCross0 + plateCrossSpan - bevPad);
+          ctx.lineTo(x + plate1Start + bevPad, y + plateCross0 + bevPad);
+          ctx.lineTo(x + plate1Start + plateLen - bevPad, y + plateCross0 + bevPad);
+
+          ctx.moveTo(x + plate2Start + bevPad, y + plateCross0 + plateCrossSpan - bevPad);
+          ctx.lineTo(x + plate2Start + bevPad, y + plateCross0 + bevPad);
+          ctx.lineTo(x + plate2Start + plateLen - bevPad, y + plateCross0 + bevPad);
+        } else {
+          ctx.moveTo(x + plateCross0 + plateCrossSpan - bevPad, y + plate1Start + bevPad);
+          ctx.lineTo(x + plateCross0 + bevPad, y + plate1Start + bevPad);
+          ctx.lineTo(x + plateCross0 + bevPad, y + plate1Start + plateLen - bevPad);
+
+          ctx.moveTo(x + plateCross0 + plateCrossSpan - bevPad, y + plate2Start + bevPad);
+          ctx.lineTo(x + plateCross0 + bevPad, y + plate2Start + bevPad);
+          ctx.lineTo(x + plateCross0 + bevPad, y + plate2Start + plateLen - bevPad);
+        }
+        ctx.stroke();
+      }
+
+      // Quiet recessed water-flow glint inside the open center drainage gap [0.40..0.60].
+      ctx.strokeStyle = withAlpha(p.accentMid, 0.18);
+      ctx.lineWidth = Math.max(0.65, 0.8 * scale);
+      ctx.beginPath();
+      if (horiz) {
+        ctx.moveTo(x + size * 0.46, y + size * 0.5);
+        ctx.lineTo(x + size * 0.54, y + size * 0.5);
+      } else {
+        ctx.moveTo(x + size * 0.5, y + size * 0.46);
+        ctx.lineTo(x + size * 0.5, y + size * 0.54);
+      }
+      ctx.stroke();
     }
-    ctx.stroke();
   }
 
   // 5. Crisp incised trough curb grooves (0.28 & 0.72) & staggered transverse catwalk flagstone joints.
   ctx.strokeStyle = withAlpha(p.crackInk, 0.78);
-  ctx.lineWidth = mortarW;
+  ctx.lineWidth = corrMortarW;
   ctx.beginPath();
   if (horiz) {
     ctx.moveTo(x, y + curb0);
@@ -2271,18 +2567,70 @@ function drawAqueductCorridor(
   }
   ctx.stroke();
 
-  // 6. Quiet verdigris mineral seepage tucked cleanly along the trough curb lip (0.28 / 0.72).
-  if (size >= 10 && seepRoll < 0.65) {
+  // 6. Layer B (size >= 16): Staggered side drainage weep-notches on alternating flanking masonry curbs.
+  if (size >= 16 && weepRoll < 0.84) {
+    const primaryWeepSide: 0 | 1 = (((gridX + gridY) & 1) ^ (weepSideFlip ? 1 : 0)) === 0 ? 0 : 1;
+    drawAqueductCurbWeepSlot(
+      ctx,
+      p,
+      x,
+      y,
+      size,
+      scale,
+      horiz,
+      primaryWeepSide,
+      primaryWeepSide === 0 ? curb0 : curb1,
+      primaryWeepSide === 0 ? jointA : jointB,
+      corrMortarW,
+      weepAxisT0,
+    );
+    if (weepRoll < 0.34) {
+      const secondaryWeepSide: 0 | 1 = primaryWeepSide === 0 ? 1 : 0;
+      drawAqueductCurbWeepSlot(
+        ctx,
+        p,
+        x,
+        y,
+        size,
+        scale,
+        horiz,
+        secondaryWeepSide,
+        secondaryWeepSide === 0 ? curb0 : curb1,
+        secondaryWeepSide === 0 ? jointA : jointB,
+        corrMortarW,
+        weepAxisT1,
+      );
+    }
+  }
+
+  // 7. Layer C Part 1 (size >= 16): Restrained verdigris mineral seepage streaks anchored along trough curbs
+  //    (0.28 / 0.72), keeping luminance deltas strictly <= 0.022 over every floor substrate.
+  const hasSeep = size >= 16 && seepRoll < 0.58;
+  if (hasSeep) {
+    const seepAxis = size * seepAxisRatio;
     const seepCross = seepSide === 0 ? curb0 : curb1;
     const sx = horiz ? x + seepAxis : x + seepCross;
     const sy = horiz ? y + seepCross : y + seepAxis;
-    const majorR = Math.max(1.3, size * 0.064);
-    const minorR = Math.max(0.75, size * 0.024);
-    const hiMajorR = Math.max(0.8, size * 0.028);
-    const hiMinorR = Math.max(0.5, size * 0.014);
-    ctx.fillStyle = withAlpha(p.accentDark, 0.46);
+    const majorR = Math.max(1.3, size * (0.052 + seepSizeT * 0.022));
+    const minorR = Math.max(0.75, size * 0.022);
+    const midMajorR = majorR * 0.72;
+    const midMinorR = minorR * 0.72;
+    const hiMajorR = Math.max(0.8, size * 0.026);
+    const hiMinorR = Math.max(0.5, size * 0.013);
+    const midShiftAxis = seepTrailDir * size * 0.032;
+    const midShiftCross = seepSide === 0 ? -size * 0.012 : size * 0.012;
+
+    ctx.fillStyle = withAlpha(p.accentDark, 0.22);
     fillLocalEllipse(ctx, sx, sy, horiz ? majorR : minorR, horiz ? minorR : majorR);
-    ctx.fillStyle = withAlpha(p.accentBright, 0.22);
+    ctx.fillStyle = withAlpha(p.accentMid, 0.08);
+    fillLocalEllipse(
+      ctx,
+      horiz ? sx + midShiftAxis : sx + midShiftCross,
+      horiz ? sy + midShiftCross : sy + midShiftAxis,
+      horiz ? midMajorR : midMinorR,
+      horiz ? midMinorR : midMajorR,
+    );
+    ctx.fillStyle = withAlpha(p.accentBright, 0.05);
     fillLocalEllipse(
       ctx,
       horiz ? sx + scale * 0.75 : sx,
@@ -2290,6 +2638,73 @@ function drawAqueductCorridor(
       horiz ? hiMajorR : hiMinorR,
       horiz ? hiMinorR : hiMajorR,
     );
+  }
+
+  // 8. Layer C Part 2 (size >= 16): Sparse crisp hairline masonry fractures tucked along flanking curbs
+  //    (strictly inside [0.05..0.19] or [0.81..0.95], clear of tile borders, slab joints & trough lips).
+  if (size >= 16 && crackRoll < 0.4) {
+    const effCrackSide: 0 | 1 = hasSeep ? (seepSide === 0 ? 1 : 0) : crackSideRoll === 0 ? 0 : 1;
+    const sideJoint = effCrackSide === 0 ? jointA : jointB;
+    const lipW = Math.max(0.6, 0.75 * scale);
+    const inkW = Math.max(0.7, 0.9 * scale);
+    const strokePad = Math.max(lipW, inkW) * 0.5;
+    const lipOff = Math.min(Math.max(0.4, 0.6 * scale), size * 0.018);
+    const bandMin = Math.max(size * 0.05, strokePad + 0.3);
+    const bandMax = Math.min(size * 0.19, curb0 - lipOff - strokePad - 0.5);
+    const aSpan = size * 0.15;
+    const jointClear = corrMortarW * 0.5 + strokePad + size * 0.05;
+    const minA = sideJoint < size * 0.5 ? sideJoint + jointClear : size * 0.14;
+    const maxA =
+      sideJoint < size * 0.5 ? size * 0.86 - aSpan - lipOff : sideJoint - jointClear - aSpan - lipOff;
+
+    if (bandMax > bandMin && maxA >= minA) {
+      const stripMin = effCrackSide === 0 ? bandMin : size - bandMax;
+      const stripMax = effCrackSide === 0 ? bandMax : size - bandMin;
+      const inkMax = stripMax - lipOff > stripMin ? stripMax - lipOff : stripMax;
+      const bandMid = (stripMin + inkMax) * 0.5;
+      const bandSpan = Math.min(size * 0.032, (inkMax - stripMin) * 0.42);
+      const c0 = clampCoord(bandMid - bandSpan, stripMin, inkMax);
+      const c1 = clampCoord(bandMid + bandSpan, stripMin, inkMax);
+      const startCross = crackStepDir > 0 ? c0 : c1;
+      const endCross = crackStepDir > 0 ? c1 : c0;
+      const a0 = minA + crackAxisT * (maxA - minA);
+      const a1 = a0 + aSpan * 0.5;
+      const a2 = a0 + aSpan;
+      const lipStartCross = clampCoord(startCross + lipOff, stripMin, stripMax);
+      const lipEndCross = clampCoord(endCross + lipOff, stripMin, stripMax);
+
+      ctx.strokeStyle = withAlpha(p.wallTrimSubtle, 0.2);
+      ctx.lineWidth = lipW;
+      ctx.beginPath();
+      if (horiz) {
+        ctx.moveTo(x + a0 + lipOff, y + lipStartCross);
+        ctx.lineTo(x + a1 + lipOff, y + lipStartCross);
+        ctx.lineTo(x + a1 + lipOff, y + lipEndCross);
+        ctx.lineTo(x + a2 + lipOff, y + lipEndCross);
+      } else {
+        ctx.moveTo(x + lipStartCross, y + a0 + lipOff);
+        ctx.lineTo(x + lipStartCross, y + a1 + lipOff);
+        ctx.lineTo(x + lipEndCross, y + a1 + lipOff);
+        ctx.lineTo(x + lipEndCross, y + a2 + lipOff);
+      }
+      ctx.stroke();
+
+      ctx.strokeStyle = withAlpha(p.crackInk, 0.66);
+      ctx.lineWidth = inkW;
+      ctx.beginPath();
+      if (horiz) {
+        ctx.moveTo(x + a0, y + startCross);
+        ctx.lineTo(x + a1, y + startCross);
+        ctx.lineTo(x + a1, y + endCross);
+        ctx.lineTo(x + a2, y + endCross);
+      } else {
+        ctx.moveTo(x + startCross, y + a0);
+        ctx.lineTo(x + startCross, y + a1);
+        ctx.lineTo(x + endCross, y + a1);
+        ctx.lineTo(x + endCross, y + a2);
+      }
+      ctx.stroke();
+    }
   }
 }
 
@@ -2299,7 +2714,8 @@ function drawAqueductCorridor(
  *   and subtle top-left wet glint, punctuated sparsely (~34%, strictly non-adjacent orthogonally)
  *   by recessed 3-bar iron drainage grate frames with verdigris mineral seepage.
  * - Corridors (`horizontal` | `vertical`): Calm wet-slate flanking catwalks bordering a continuous
- *   recessed central subterranean aqueduct sluice trough spanned by bridging transverse iron grates.
+ *   recessed central subterranean aqueduct sluice trough with 3-variant center channel features,
+ *   staggered curb stonework & drainage weep-slots, and restrained mineral weathering.
  */
 function drawAqueductFloor(
   ctx: CanvasRenderingContext2D,
@@ -2321,7 +2737,7 @@ function drawAqueductFloor(
   ctx.fillRect(x, y, size, size);
 
   if (corridorAxis === 'horizontal' || corridorAxis === 'vertical') {
-    drawAqueductCorridor(ctx, theme, x, y, size, scale, mortarW, corridorAxis === 'horizontal');
+    drawAqueductCorridor(ctx, theme, gridX, gridY, x, y, size, scale, mortarW, corridorAxis === 'horizontal');
     return;
   }
 
