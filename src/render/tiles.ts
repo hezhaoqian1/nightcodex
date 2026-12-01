@@ -2130,6 +2130,10 @@ function isKnownWallState(state: number): boolean {
   );
 }
 
+function isPresentNonWallState(state: number): boolean {
+  return (state & CELL_STATE_PRESENT) !== 0 && !isKnownWallState(state);
+}
+
 function isImplicitWalkableState(state: number): boolean {
   return (
     (state & CELL_STATE_IMPLICIT_WALKABLE_MASK) === CELL_STATE_PRESENT_WALKABLE &&
@@ -2331,6 +2335,10 @@ function isKnownWallCell(neighbor: DungeonRenderCell | undefined): boolean {
   return neighbor !== undefined && !neighbor.walkable && neighbor.fog !== 'hidden';
 }
 
+function isPresentNonWallCell(neighbor: DungeonRenderCell | undefined): boolean {
+  return neighbor !== undefined && !isKnownWallCell(neighbor);
+}
+
 function isKnownWalkableCell(neighbor: DungeonRenderCell | undefined): boolean {
   return neighbor !== undefined && neighbor.walkable && neighbor.fog !== 'hidden';
 }
@@ -2418,8 +2426,9 @@ function resolveTileCorridorAxis(
   }
 
   // Legacy callers (isCorridor === undefined): exclude true 1x1 interior room/colonnade pillars
-  // (a known wall flanked on both perpendicular sides AND on its far cardinal side by known walkable floor)
-  // so 1-tile bridges across padding=1 dividing walls keep corridor paving with zero hidden-tile leakage.
+  // (a known wall flanked on both perpendicular sides by known walkable floor whose far cardinal side
+  // is present and not a known wall) so 1-tile bridges across padding=1 dividing walls keep corridor
+  // paving while pillared-room peeks avoid shadow misclassification with zero hidden-tile leakage.
   if (cell.isCorridor !== true) {
     let nw: DungeonRenderCell | undefined;
     let ne: DungeonRenderCell | undefined;
@@ -2460,15 +2469,15 @@ function resolveTileCorridorAxis(
     const seWalk = isKnownWalkableCell(se);
     if (
       hasNS &&
-      ((nwWalk && neWalk && isKnownWalkableCell(north2)) ||
-        (swWalk && seWalk && isKnownWalkableCell(south2)))
+      ((nwWalk && neWalk && isPresentNonWallCell(north2)) ||
+        (swWalk && seWalk && isPresentNonWallCell(south2)))
     ) {
       hasNS = false;
     }
     if (
       hasWE &&
-      ((nwWalk && swWalk && isKnownWalkableCell(west2)) ||
-        (neWalk && seWalk && isKnownWalkableCell(east2)))
+      ((nwWalk && swWalk && isPresentNonWallCell(west2)) ||
+        (neWalk && seWalk && isPresentNonWallCell(east2)))
     ) {
       hasWE = false;
     }
@@ -2678,9 +2687,11 @@ function tryIncrementalStaticPatch(
           // Exact Pass 1 (resolveTileCorridorAxis cardinal walls + diagonal & distance-2 cardinal isolated-pillar exclusion)
           // & Pass 2 (drawCorridorDepthPass cardinal neighbors) dependency ring:
           // - Always dirty the 4 cardinal neighbors on any present/fog/walkable change.
-          // - Dirty a diagonal neighbor or distance-2 cardinal neighbor ONLY when this cell's `isKnownWalkableCell`
-          //   status actually flipped AND the target tile is a non-hidden implicit walkable tile behind a known wall
-          //   (preserves 100% bit-exact cold-redraw parity without over-dirtying explored<->visible edges).
+          // - Dirty a diagonal neighbor when this cell's `isKnownWalkableCell` status flipped AND the target tile
+          //   is a non-hidden implicit walkable tile behind a known wall.
+          // - Dirty a distance-2 cardinal neighbor when this cell's `isPresentNonWallCell` status flipped AND the
+          //   target tile is a non-hidden implicit walkable tile behind a known wall (covers hidden<->known wall,
+          //   wall<->walkable, and sparse absent<->present transitions with 100% bit-exact cold-redraw parity).
           const cy = Math.trunc(idx / gridWidth);
           const cx = idx - cy * gridWidth;
           const hasNorth = cy > 0;
@@ -2696,38 +2707,44 @@ function tryIncrementalStaticPatch(
           if (hasWest) dirtyFlags[wIdx] = 1;
           if (hasEast) dirtyFlags[eIdx] = 1;
 
-          if (isKnownWalkableState(prev) !== isKnownWalkableState(next)) {
+          const diagWalkChanged = isKnownWalkableState(prev) !== isKnownWalkableState(next);
+          const dist2NonWallChanged = isPresentNonWallState(prev) !== isPresentNonWallState(next);
+          if (diagWalkChanged || dist2NonWallChanged) {
             const nWall = hasNorth && isKnownWallState(nextStates[nIdx] ?? 0);
             const sWall = hasSouth && isKnownWallState(nextStates[sIdx] ?? 0);
             const wWall = hasWest && isKnownWallState(nextStates[wIdx] ?? 0);
             const eWall = hasEast && isKnownWallState(nextStates[eIdx] ?? 0);
-            if (hasNorth) {
-              if (hasWest && (nWall || wWall) && isImplicitWalkableState(nextStates[nIdx - 1] ?? 0)) {
-                dirtyFlags[nIdx - 1] = 1;
+            if (diagWalkChanged) {
+              if (hasNorth) {
+                if (hasWest && (nWall || wWall) && isImplicitWalkableState(nextStates[nIdx - 1] ?? 0)) {
+                  dirtyFlags[nIdx - 1] = 1;
+                }
+                if (hasEast && (nWall || eWall) && isImplicitWalkableState(nextStates[nIdx + 1] ?? 0)) {
+                  dirtyFlags[nIdx + 1] = 1;
+                }
               }
-              if (hasEast && (nWall || eWall) && isImplicitWalkableState(nextStates[nIdx + 1] ?? 0)) {
-                dirtyFlags[nIdx + 1] = 1;
-              }
-              if (cy >= 2 && nWall && isImplicitWalkableState(nextStates[nIdx - gridWidth] ?? 0)) {
-                dirtyFlags[nIdx - gridWidth] = 1;
+              if (hasSouth) {
+                if (hasWest && (sWall || wWall) && isImplicitWalkableState(nextStates[sIdx - 1] ?? 0)) {
+                  dirtyFlags[sIdx - 1] = 1;
+                }
+                if (hasEast && (sWall || eWall) && isImplicitWalkableState(nextStates[sIdx + 1] ?? 0)) {
+                  dirtyFlags[sIdx + 1] = 1;
+                }
               }
             }
-            if (hasSouth) {
-              if (hasWest && (sWall || wWall) && isImplicitWalkableState(nextStates[sIdx - 1] ?? 0)) {
-                dirtyFlags[sIdx - 1] = 1;
-              }
-              if (hasEast && (sWall || eWall) && isImplicitWalkableState(nextStates[sIdx + 1] ?? 0)) {
-                dirtyFlags[sIdx + 1] = 1;
+            if (dist2NonWallChanged) {
+              if (cy >= 2 && nWall && isImplicitWalkableState(nextStates[nIdx - gridWidth] ?? 0)) {
+                dirtyFlags[nIdx - gridWidth] = 1;
               }
               if (cy + 2 < gridHeight && sWall && isImplicitWalkableState(nextStates[sIdx + gridWidth] ?? 0)) {
                 dirtyFlags[sIdx + gridWidth] = 1;
               }
-            }
-            if (cx >= 2 && wWall && isImplicitWalkableState(nextStates[wIdx - 1] ?? 0)) {
-              dirtyFlags[wIdx - 1] = 1;
-            }
-            if (cx + 2 < gridWidth && eWall && isImplicitWalkableState(nextStates[eIdx + 1] ?? 0)) {
-              dirtyFlags[eIdx + 1] = 1;
+              if (cx >= 2 && wWall && isImplicitWalkableState(nextStates[wIdx - 1] ?? 0)) {
+                dirtyFlags[wIdx - 1] = 1;
+              }
+              if (cx + 2 < gridWidth && eWall && isImplicitWalkableState(nextStates[eIdx + 1] ?? 0)) {
+                dirtyFlags[eIdx + 1] = 1;
+              }
             }
           }
         } else if (isKnownCorridorState(prev) !== isKnownCorridorState(next)) {
@@ -3314,6 +3331,8 @@ function drawPatrolLanternBeacon(
   const p = theme.palette;
   const effSize = tileSize * beaconScale;
   const scale = effSize / TILE_METRICS.size;
+  const isCompactHover = effSize < 20;
+  const compactClamp = Math.min(1, tileSize / TILE_METRICS.size);
   const bobAmp = effSize * 0.045;
   const bob = Math.sin(t * 3.1 + idx * 1.7) * bobAmp;
   const breath = 0.5 + 0.5 * Math.sin(t * 2.6 + idx * 1.9);
@@ -3361,7 +3380,9 @@ function drawPatrolLanternBeacon(
   ctx.lineCap = 'round';
   ctx.lineJoin = 'round';
   ctx.strokeStyle = p.abyssBg;
-  ctx.lineWidth = Math.max(2.2 * beaconScale, 2.7 * scale);
+  ctx.lineWidth = isCompactHover
+    ? Math.max(1.25 * compactClamp, 2.7 * scale)
+    : Math.max(2.2 * beaconScale, 2.7 * scale);
   ctx.beginPath();
   ctx.arc(cx, bailY, bailR, 0, Math.PI * 2);
   ctx.moveTo(cx, finialTopY);
@@ -3369,7 +3390,9 @@ function drawPatrolLanternBeacon(
   ctx.stroke();
 
   ctx.strokeStyle = p.wallTrimStrong;
-  ctx.lineWidth = Math.max(1.15 * beaconScale, 1.45 * scale);
+  ctx.lineWidth = isCompactHover
+    ? Math.max(0.85 * compactClamp, 1.45 * scale)
+    : Math.max(1.15 * beaconScale, 1.45 * scale);
   ctx.beginPath();
   ctx.arc(cx, bailY, bailR, 0, Math.PI * 2);
   ctx.moveTo(cx, finialTopY);
@@ -3378,41 +3401,75 @@ function drawPatrolLanternBeacon(
 
   ctx.fillStyle = p.wallTrimStrong;
   ctx.beginPath();
-  ctx.arc(cx, finialBotY, Math.max(1.1 * beaconScale, r * 0.12), 0, Math.PI * 2);
+  ctx.arc(
+    cx,
+    finialBotY,
+    isCompactHover ? Math.max(0.75 * compactClamp, r * 0.12) : Math.max(1.1 * beaconScale, r * 0.12),
+    0,
+    Math.PI * 2,
+  );
   ctx.fill();
 
-  // 4. Octagonal antique-bronze floating ritual lantern cage (dark backing + ink outline + bronze rim + amber filigree).
+  // 4. Octagonal antique-bronze floating ritual lantern cage (dark backing + ink outline + bronze rim + optional amber filigree).
   traceOctagon(ctx, cx, ly, rx, ry);
   ctx.fillStyle = withAlpha(p.abyssBg, 0.88);
   ctx.fill();
   ctx.strokeStyle = p.abyssBg;
-  ctx.lineWidth = Math.max(2.6 * beaconScale, 3.2 * scale);
+  ctx.lineWidth = isCompactHover
+    ? Math.max(1.35 * compactClamp, 3.2 * scale)
+    : Math.max(2.6 * beaconScale, 3.2 * scale);
   ctx.lineJoin = 'miter';
   ctx.stroke();
 
   ctx.strokeStyle = p.wallTrimStrong;
-  ctx.lineWidth = Math.max(1.55 * beaconScale, 1.95 * scale);
+  ctx.lineWidth = isCompactHover
+    ? Math.max(0.9 * compactClamp, 1.95 * scale)
+    : Math.max(1.55 * beaconScale, 1.95 * scale);
   ctx.stroke();
 
-  traceOctagon(ctx, cx, ly, rx * 0.72, ry * 0.72);
-  ctx.strokeStyle = PALETTE.amberPrimary;
-  ctx.lineWidth = Math.max(0.95 * beaconScale, 1.15 * scale);
-  ctx.stroke();
+  if (!isCompactHover) {
+    traceOctagon(ctx, cx, ly, rx * 0.72, ry * 0.72);
+    ctx.strokeStyle = PALETTE.amberPrimary;
+    ctx.lineWidth = Math.max(0.95 * beaconScale, 1.15 * scale);
+    ctx.stroke();
+  }
 
   // 5. Crisp warm ember core (amberPrimary -> amberBright -> parchment spark).
   ctx.fillStyle = PALETTE.amberPrimary;
   ctx.beginPath();
-  ctx.arc(cx, ly, Math.max(1.8 * beaconScale, r * (0.44 + 0.05 * breath)), 0, Math.PI * 2);
+  ctx.arc(
+    cx,
+    ly,
+    isCompactHover
+      ? Math.max(1.65 * compactClamp, r * (0.44 + 0.05 * breath))
+      : Math.max(1.8 * beaconScale, r * (0.44 + 0.05 * breath)),
+    0,
+    Math.PI * 2,
+  );
   ctx.fill();
 
   ctx.fillStyle = PALETTE.amberBright;
   ctx.beginPath();
-  ctx.arc(cx, ly, Math.max(1.2 * beaconScale, r * (0.26 + 0.03 * breath)), 0, Math.PI * 2);
+  ctx.arc(
+    cx,
+    ly,
+    isCompactHover
+      ? Math.max(1.05 * compactClamp, r * (0.26 + 0.03 * breath))
+      : Math.max(1.2 * beaconScale, r * (0.26 + 0.03 * breath)),
+    0,
+    Math.PI * 2,
+  );
   ctx.fill();
 
   ctx.fillStyle = PALETTE.textPrimary;
   ctx.beginPath();
-  ctx.arc(cx, ly, Math.max(0.85 * beaconScale, r * 0.1), 0, Math.PI * 2);
+  ctx.arc(
+    cx,
+    ly,
+    isCompactHover ? Math.max(0.65 * compactClamp, r * 0.1) : Math.max(0.85 * beaconScale, r * 0.1),
+    0,
+    Math.PI * 2,
+  );
   ctx.fill();
 
   ctx.restore();
