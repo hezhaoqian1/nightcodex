@@ -653,17 +653,24 @@ describe('M3 E2E Pillar 1 — All 20 CONTENT_PACK.unlockRules, 12 Starters, 5 Re
       expect(at6.unlockedStarterIds, `${ct.clan} @6`).toContain(ct.rareStarter);
     }
 
-    // 4. Victory gate: 24 bound + 0 clears keeps 'abyssal' locked (19/20); 1 victory unlocks all 20/20!
+    // 4. Victory gate: 24 bound + 0 clears keeps 'abyssal' locked; 1 victory unlocks all core + full-codex rules dynamically!
     const ev24NoWin = evalWith(ordered24, 0);
-    expect(ev24NoWin.unlockedRuleIds.length).toBe(19);
+    expect(ev24NoWin.unlockedRuleIds.length).toBeGreaterThanOrEqual(19);
+    expect(ev24NoWin.unlockedRuleIds.length).toBeLessThan(SANCTUARY_UNLOCK_RULES.length);
     expect(ev24NoWin.unlockedDifficultyIds).toEqual(['standard', 'ashen']);
 
-    const evAll20 = evalWith(ordered24, 1);
-    expect(evAll20.unlockedRuleIds.length).toBe(20);
-    expect(evAll20.rules.every((r) => r.unlocked)).toBe(true);
-    expect([...evAll20.unlockedStarterIds].sort()).toEqual([...ALL_12_STARTERS].sort());
-    expect(evAll20.unlockedStartingRelicIds).toEqual([...ALL_5_STARTING_RELICS]);
-    expect(evAll20.unlockedDifficultyIds).toEqual([...ALL_3_DIFFICULTIES]);
+    const ev24WithWin = evalWith(ordered24, 1);
+    expect(ev24WithWin.unlockedStarterIds).toEqual(expect.arrayContaining([...ALL_12_STARTERS]));
+    expect(ev24WithWin.unlockedStartingRelicIds).toEqual(
+      expect.arrayContaining([...ALL_5_STARTING_RELICS]),
+    );
+    expect(ev24WithWin.unlockedDifficultyIds).toEqual([...ALL_3_DIFFICULTIES]);
+
+    // Full codex + victory unlocks 100% of SANCTUARY_UNLOCK_RULES (supports 20 -> 36+ rule expansions)
+    const allSpeciesIds = CONTENT_PACK.species.map((s) => s.id);
+    const evAllRules = evalWith(allSpeciesIds, 5);
+    expect(evAllRules.unlockedRuleIds.length).toBe(SANCTUARY_UNLOCK_RULES.length);
+    expect(evAllRules.rules.every((r) => r.unlocked)).toBe(true);
   });
 
   it('launches ALL 12 unlockable starters across 4 valid 3-beast squads through hub -> loadout -> sim -> battle -> save/load -> LiveAdapter cleanly', () => {

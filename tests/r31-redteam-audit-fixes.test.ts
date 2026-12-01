@@ -105,6 +105,15 @@ describe('RedTeam R31 Strict Quality Audit Fixes (5 mon-core P1/P2 bugs)', () =>
     expect(resNullMember).toEqual({ ok: false, reason: 'invalid_run_fields' });
     expect(storage.getItem(RUN_STORAGE_KEY)).toBe(savedRawBefore);
 
+    // Sparse array hole (new Array(2)) must also be rejected without wiping existing save
+    const sparseMembers = new Array(2);
+    const resSparseMembers = saveRunState(
+      { ...validRun, party: { ...validRun.party, members: sparseMembers } } as unknown as RunState,
+      storage,
+    );
+    expect(resSparseMembers).toEqual({ ok: false, reason: 'invalid_run_fields' });
+    expect(storage.getItem(RUN_STORAGE_KEY)).toBe(savedRawBefore);
+
     // 2. Malformed non-terminal empty party / empty object must NOT wipe existing valid save
     const resMalformedEmptyParty = saveRunState(
       { phase: 'explore', party: { members: [] } } as unknown as RunState,

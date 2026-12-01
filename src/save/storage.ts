@@ -5915,13 +5915,21 @@ export function saveRunState(
     !isPlainRecord(state['dungeon']) ||
     !isPlainRecord(state['codex']) ||
     !isPlainRecord(state['stats']) ||
-    !Array.isArray(state['rngState']) ||
-    !state['party']['members'].every(
-      (member) =>
-        isPlainRecord(member) && typeof member['hp'] === 'number' && Number.isFinite(member['hp']),
-    )
+    !Array.isArray(state['rngState'])
   ) {
     return { ok: false, reason: 'invalid_run_fields' };
+  }
+  const rawMembers = state['party']['members'];
+  for (let i = 0; i < rawMembers.length; i += 1) {
+    const member = rawMembers[i];
+    if (
+      !Object.prototype.hasOwnProperty.call(rawMembers, i) ||
+      !isPlainRecord(member) ||
+      typeof member['hp'] !== 'number' ||
+      !Number.isFinite(member['hp'])
+    ) {
+      return { ok: false, reason: 'invalid_run_fields' };
+    }
   }
   const hasLivingMember =
     state.party.members.length >= 1 &&
