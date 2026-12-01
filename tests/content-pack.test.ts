@@ -325,6 +325,20 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
       statusId: 'charge_lock',
       statusStacks: 1,
     });
+    // R34 [P1-4]: charge_lock hard control must be preserved in SimSkillDef.statusId
+    // regardless of effect order (even when clan status precedes charge_lock in effects[]).
+    expect(byId.get('seal_shatter_mark')).toMatchObject({
+      statusId: 'charge_lock',
+      statusStacks: 1,
+    });
+    expect(byId.get('echo_reverberate')).toMatchObject({
+      statusId: 'charge_lock',
+      statusStacks: 2,
+    });
+    expect(byId.get('echo_halt')).toMatchObject({
+      statusId: 'charge_lock',
+      statusStacks: 2,
+    });
     // strip_shield skills never under-scale below their combined damage + detonate power
     expect(byId.get('ember_resin')).toMatchObject({
       effect: 'strip_shield',
