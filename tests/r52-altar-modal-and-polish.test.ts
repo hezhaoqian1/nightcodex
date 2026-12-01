@@ -1225,4 +1225,35 @@ describe('R52-A Redlines: zero blur, zero pure hex, >= 12px font floor, balanced
       expect(cleaned, `Pure white/black hex in ${rel}`).not.toMatch(/#(?:000000|ffffff)\b/i);
     }
   });
+
+  it('[R52-Audit P2 #1] omits (保底) tag on exact non-clamped landing (hp - desiredLoss === 1) and shows (保底) on true clamp', () => {
+    activeDom = installFakeDom();
+    const modal = mountAltarOfferModal(activeDom.host as unknown as HTMLElement, {
+      onChoose: () => {},
+    });
+    modal.update({
+      altarId: 'altar_f2_exact',
+      floor: 2,
+      kind: 'vitality_pact',
+      hpCostPct: 20,
+      livingCount: 3,
+      totalHpSacrificed: 10,
+      anyClampedToOneHp: true,
+      memberPreviews: [
+        // maxHp=30, 20% => desiredLoss=6; curHp=7 -> afterHp=1 (EXACT landing, NOT clamped!)
+        { name: '檐鸣兽', currentHp: 7, maxHp: 30, hpLoss: 6, hpAfter: 1 },
+        // maxHp=30, 20% => desiredLoss=6; curHp=5 -> afterHp=1 (TRUE clamp!)
+        { name: '苔蚀兽', currentHp: 5, maxHp: 30, hpLoss: 4, hpAfter: 1 },
+        // Already at 1 HP -> afterHp=1 (TRUE clamp!)
+        { name: '烛烬兽', currentHp: 1, maxHp: 30, hpLoss: 0, hpAfter: 1 },
+      ],
+      blessingHeadline: '全队气血上限 +15%（保底 +4）· 攻击 +1',
+      blessingDetail: '3 只存活夜兽共增最大气血 +14。',
+      fallbackNote: null,
+    });
+    const strip = activeDom.host.findByClass('nc-altar-member-strip');
+    expect(strip).not.toBeNull();
+    expect(strip!.textContent).toBe('檐鸣兽 7→1 · 苔蚀兽 5→1(保底) · 烛烬兽 1→1(保底)');
+    modal.destroy();
+  });
 });

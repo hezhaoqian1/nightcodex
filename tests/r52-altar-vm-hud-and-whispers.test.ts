@@ -928,7 +928,7 @@ describe('R52-B Item 2: AltarOfferView exact sim-matching cost math & blessing c
     expect(vm.altarOffer?.blessingDetail).toContain('节点');
     expect(vm.altarOffer?.fallbackNote).toBeNull();
 
-    // Vision radius near cap (9 -> 10)
+    // Vision radius near cap (9 -> 10 => +1) and at cap (10 -> 10 => 已达上限)
     const capState: RunState = deepFreeze({
       ...prepared,
       dungeon: {
@@ -937,7 +937,17 @@ describe('R52-B Item 2: AltarOfferView exact sim-matching cost math & blessing c
       },
     });
     const capVm = projectRunStateToViewModel(capState, { content: CONTENT_PACK });
-    expect(capVm.altarOffer?.blessingHeadline).toBe('本层视野 +2（9→10）· 全层节点显形');
+    expect(capVm.altarOffer?.blessingHeadline).toBe('本层视野 +1（9→10）· 全层节点显形');
+
+    const atCapState: RunState = deepFreeze({
+      ...prepared,
+      dungeon: {
+        ...prepared.dungeon,
+        visionRadius: 10,
+      },
+    });
+    const atCapVm = projectRunStateToViewModel(atCapState, { content: CONTENT_PACK });
+    expect(atCapVm.altarOffer?.blessingHeadline).toBe('本层视野已达上限（10）· 全层节点显形');
   });
 
   it('invalidates createLiveViewModelSource cache cleanly across altar discovery, entry, leave, and offer', () => {

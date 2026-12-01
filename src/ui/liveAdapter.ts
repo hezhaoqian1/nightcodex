@@ -7572,7 +7572,11 @@ function projectAltarOffer(state: RunState, index: ContentIndex): AltarOfferView
       }
     }
 
-    blessingHeadline = `本层视野 +2（${currentVision}→${nextVision}）· 全层节点显形`;
+    const visionGain = Math.max(0, nextVision - currentVision);
+    blessingHeadline =
+      visionGain > 0
+        ? `本层视野 +${visionGain}（${currentVision}→${nextVision}）· 全层节点显形`
+        : `本层视野已达上限（${currentVision}）· 全层节点显形`;
     const detailParts: string[] = [
       unexploredNodeCount > 0 ? `显形 ${unexploredNodeCount} 处未探节点` : '本层特殊节点已尽数探明',
     ];

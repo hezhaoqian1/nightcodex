@@ -1029,7 +1029,7 @@ describe('R52-C Task 2: pendingAltarId Input Gates, handleAltarOfferChoice, Reli
           ): void;
         }
       ).renderExploreStage(promptRec.ctx, scene.currentVm, 1280, 720);
-      expect(promptRec.texts.some((t) => t.includes('血契祭坛'))).toBe(true);
+      expect(promptRec.texts.some((t) => t.includes('血契古坛'))).toBe(true);
 
       // Now standing on the unused altar: KeyE reopens pendingAltarId cleanly
       cueSpy.mockClear();
@@ -1603,5 +1603,11 @@ describe('R52-C Task 3: Stage Blood-Pact Altar Landmark, Spent Plinth, altarBurs
     );
     expect(sceneSrc, 'forbidden canvas blur in ExploreScene.ts').not.toContain('shadow' + 'Blur');
     expect(sceneSrc, 'western star glyph in ExploreScene.ts').not.toContain('\u2605');
+
+    // R52-Audit P2 #4 & #5: consistent ❖ 血契古坛 prompt copy and .trim() guards on pendingAltarId
+    expect(sceneSrc).toContain('❖ 已立于血契古坛旁 · 按 [E] 或 [Enter] 启坛立契');
+    expect(sceneSrc).not.toContain('◆ 已立于血契祭坛旁');
+    expect(sceneSrc).toContain('this.runState.pendingAltarId.trim().length > 0');
+    expect(sceneSrc).toContain('nextState.pendingAltarId.trim().length > 0');
   });
 });

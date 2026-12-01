@@ -5234,7 +5234,7 @@ export class ExploreScene extends Phaser.Scene {
       this.runState.phase === 'explore' &&
       this.runState.altarMode === true &&
       typeof this.runState.pendingAltarId === 'string' &&
-      this.runState.pendingAltarId.length > 0
+      this.runState.pendingAltarId.trim().length > 0
     );
   }
 
@@ -5660,7 +5660,7 @@ export class ExploreScene extends Phaser.Scene {
       nextState.phase === 'explore' &&
       nextState.altarMode === true &&
       typeof nextState.pendingAltarId === 'string' &&
-      nextState.pendingAltarId.length > 0;
+      nextState.pendingAltarId.trim().length > 0;
     if (input.type === 'restart' || descended) {
       this.bossCoachDismissed = false;
       this.pactReplaceModal?.close();
@@ -7943,7 +7943,7 @@ export class ExploreScene extends Phaser.Scene {
   }
 
   private drawAltarPromptPill(ctx: CanvasRenderingContext2D, width: number): void {
-    const label = '◆ 已立于血契祭坛旁 · 按 [E] 或 [Enter] 启坛献祭';
+    const label = '❖ 已立于血契古坛旁 · 按 [E] 或 [Enter] 启坛立契';
     const accent = PALETTE.weaknessViolet;
 
     ctx.save();

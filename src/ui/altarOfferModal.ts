@@ -449,7 +449,9 @@ export function mountAltarOfferModal(
         const maxHp = safeInt(member.maxHp, 1);
         const loss = safeInt(member.hpLoss, 0);
         const afterHp = safeInt(member.hpAfter, 0);
-        const clampTag = afterHp <= 1 && curHp > 0 ? '(保底)' : '';
+        const desiredLoss = Math.max(1, Math.floor((maxHp * safePct) / 100));
+        const clampTag =
+          afterHp === 1 && curHp > 0 && (curHp === 1 || desiredLoss >= curHp) ? '(保底)' : '';
         stripParts.push(`${member.name} ${curHp}→${afterHp}${clampTag}`);
         tooltipParts.push(`${member.name} ${curHp}/${maxHp} → ${afterHp}/${maxHp}（-${loss}）`);
       }
