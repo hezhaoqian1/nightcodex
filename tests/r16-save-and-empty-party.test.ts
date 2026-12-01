@@ -983,19 +983,47 @@ describe('R16 Save Anti-Tamper & Empty-Party Audit Fixes', () => {
     const phaseChanges = bumped.lastEvents.filter((ev) => ev.type === 'phase_changed');
     expect(phaseChanges).toEqual([{ type: 'phase_changed', from: 'explore', to: 'gameover' }]);
 
-    // 3. saveRunState rejects empty-party and all-fainted states with invalid_phase and clears any stale run slot
+    // 3. R33 non-destructive save-protection upgrade:
+    //    - Malformed empty-party states (`party.members = []`) are rejected with `invalid_run_fields`
+    //      WITHOUT destroying an existing valid run save.
+    //    - Structurally valid all-fainted or terminal (`gameover`) states return `invalid_phase`
+    //      and clear the stale run slot so dead/finished runs cannot resurrect.
     const storage = new MemoryStorage();
     expect(saveRunState(base, storage, () => 1000).ok).toBe(true);
     expect(storage.store.has(RUN_STORAGE_KEY)).toBe(true);
 
     expect(saveRunState(emptyPartyOnFinalStairs, storage, () => 2000)).toEqual({
       ok: false,
+      reason: 'invalid_run_fields',
+    });
+    expect(storage.store.has(RUN_STORAGE_KEY)).toBe(true);
+
+    const allFaintedStructurallyValid: RunState = {
+      ...base,
+      party: {
+        ...base.party,
+        members: base.party.members.map((m) => ({ ...m, hp: 0 })),
+        activeIndex: 0,
+      },
+    };
+    expect(saveRunState(allFaintedStructurallyValid, storage, () => 4000)).toEqual({
+      ok: false,
       reason: 'invalid_phase',
     });
     expect(storage.store.has(RUN_STORAGE_KEY)).toBe(false);
 
-    expect(saveRunState(base, storage, () => 3000).ok).toBe(true);
-    expect(saveRunState(allFaintedOnFinalStairs, storage, () => 4000)).toEqual({
+    expect(saveRunState(base, storage, () => 5000).ok).toBe(true);
+    const genuineGameover: RunState = {
+      ...allFaintedStructurallyValid,
+      phase: 'gameover',
+      battle: null,
+      stats: {
+        ...allFaintedStructurallyValid.stats,
+        deathFloor: 1,
+        deathCause: 'party_defeated',
+      },
+    };
+    expect(saveRunState(genuineGameover, storage, () => 6000)).toEqual({
       ok: false,
       reason: 'invalid_phase',
     });

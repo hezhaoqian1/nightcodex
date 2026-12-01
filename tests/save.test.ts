@@ -632,15 +632,31 @@ describe('M0-D dual-slot local save (nightcodex.meta.v1 + nightcodex.run.v1)', (
         },
         'non-string triggeredOnceKeys item',
       );
+      // R33 tightened triggeredOnceKeys validation to verify real participant ownership and oncePerBattle effect bounds.
+      const activeUid = baseBattle.party.members[0]!.uid;
+      const validOnceAffixKey = `${activeUid}:affix:affix_deep_miasma:0`;
       const validOnceBattle: RunState = {
         ...baseBattle,
-        battle: { ...baseBattle.battle, triggeredOnceKeys: ['p0:affix:a:0', 'relic:b:1'] },
+        party: {
+          ...baseBattle.party,
+          members: baseBattle.party.members.map((member, idx) =>
+            idx === 0
+              ? {
+                  ...member,
+                  affixes: member.affixes.includes('affix_deep_miasma')
+                    ? member.affixes
+                    : [...member.affixes, 'affix_deep_miasma'],
+                }
+              : member,
+          ),
+        },
+        battle: { ...baseBattle.battle, triggeredOnceKeys: [validOnceAffixKey] },
       };
       expect(saveRunState(validOnceBattle, storage, () => 2500).ok).toBe(true);
       const loadedOnce = loadRunSave(storage);
       expect(loadedOnce.status).toBe('ok');
       if (loadedOnce.status === 'ok') {
-        expect(loadedOnce.data.state.battle?.triggeredOnceKeys).toEqual(['p0:affix:a:0', 'relic:b:1']);
+        expect(loadedOnce.data.state.battle?.triggeredOnceKeys).toEqual([validOnceAffixKey]);
       }
     }
   });

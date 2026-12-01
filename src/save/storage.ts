@@ -2683,38 +2683,83 @@ function isValidRngState(value: unknown): boolean {
   return combined !== 0;
 }
 
-const MAX_VISION_RADIUS_SAVE = 12;
+const MAX_VISION_RADIUS_SAVE = 10;
 const MAX_SKILL_COOLDOWN_TURNS = 20;
 const CANONICAL_ONCE_EFFECT_INDEX_RE = /^(0|[1-9]\d?)$/;
 
-function isValidCanonicalOnceKeyFormat(key: string): boolean {
+function isValidCanonicalOnceKeyEntry(
+  key: string,
+  heldRelicIds: ReadonlySet<string>,
+  participantAffixesByUid: ReadonlyMap<string, ReadonlySet<string>>,
+): boolean {
   const parts = key.split(':');
   if (parts.length === 3) {
-    return (
-      parts[0] === 'relic' &&
-      isValidNonEmptyId(parts[1]) &&
-      CANONICAL_ONCE_EFFECT_INDEX_RE.test(parts[2]!)
-    );
+    const relicId = parts[1]!;
+    const idxStr = parts[2]!;
+    if (
+      parts[0] !== 'relic' ||
+      !isValidNonEmptyId(relicId) ||
+      !CANONICAL_ONCE_EFFECT_INDEX_RE.test(idxStr) ||
+      !heldRelicIds.has(relicId)
+    ) {
+      return false;
+    }
+    const relicDef = KNOWN_RELICS_BY_ID.get(relicId);
+    if (relicDef === undefined) {
+      return false;
+    }
+    const effectIdx = Number(idxStr);
+    const totalEffects = relicDef.effects.length + (relicDef.downside !== undefined ? 1 : 0);
+    if (effectIdx < 0 || effectIdx >= totalEffects) {
+      return false;
+    }
+    const trig = effectIdx < relicDef.effects.length ? relicDef.effects[effectIdx] : relicDef.downside;
+    return trig?.oncePerBattle === true;
   }
   if (parts.length === 4) {
-    return (
-      isValidNonEmptyId(parts[0]) &&
-      parts[1] === 'affix' &&
-      isValidNonEmptyId(parts[2]) &&
-      CANONICAL_ONCE_EFFECT_INDEX_RE.test(parts[3]!)
-    );
+    const actorUid = parts[0]!;
+    const affixId = parts[2]!;
+    const idxStr = parts[3]!;
+    if (
+      !isValidNonEmptyId(actorUid) ||
+      parts[1] !== 'affix' ||
+      !isValidNonEmptyId(affixId) ||
+      !CANONICAL_ONCE_EFFECT_INDEX_RE.test(idxStr)
+    ) {
+      return false;
+    }
+    const ownedAffixes = participantAffixesByUid.get(actorUid);
+    if (ownedAffixes === undefined || !ownedAffixes.has(affixId)) {
+      return false;
+    }
+    const affixDef = KNOWN_AFFIXES_BY_ID.get(affixId);
+    if (affixDef?.effects === undefined) {
+      return false;
+    }
+    const effectIdx = Number(idxStr);
+    if (effectIdx < 0 || effectIdx >= affixDef.effects.length) {
+      return false;
+    }
+    return affixDef.effects[effectIdx]?.oncePerBattle === true;
   }
   return false;
 }
 
-function isValidCanonicalOnceKeys(value: unknown): boolean {
+function isValidCanonicalOnceKeys(
+  value: unknown,
+  heldRelicIds: ReadonlySet<string>,
+  participantAffixesByUid: ReadonlyMap<string, ReadonlySet<string>>,
+): boolean {
   if (!Array.isArray(value) || value.length === 0 || value.length > MAX_ONCE_KEYS) {
     return false;
   }
   let prev = '';
   for (let i = 0; i < value.length; i += 1) {
     const key = value[i];
-    if (!isValidNonEmptyId(key) || !isValidCanonicalOnceKeyFormat(key)) {
+    if (
+      !isValidNonEmptyId(key) ||
+      !isValidCanonicalOnceKeyEntry(key, heldRelicIds, participantAffixesByUid)
+    ) {
       return false;
     }
     if (i > 0 && !(prev < key)) {
@@ -2723,6 +2768,37 @@ function isValidCanonicalOnceKeys(value: unknown): boolean {
     prev = key;
   }
   return true;
+}
+
+function computeExpectedMaxVisionRadiusForSave(
+  floor: number,
+  floorThemeMode: boolean,
+  altarMode: boolean,
+  relics: readonly { readonly id: string; readonly active: boolean }[],
+  altars: unknown,
+): number {
+  const baseVision = floorThemeMode && floor === 2 ? 5 : 7;
+  let relicVisionDelta = 0;
+  for (const relic of relics) {
+    if (!relic.active) {
+      continue;
+    }
+    const delta = KNOWN_RELICS_BY_ID.get(relic.id)?.dungeonMod?.visionRadiusDelta;
+    if (delta !== undefined && Number.isFinite(delta)) {
+      const clampedSingle = Math.max(-3, Math.min(3, Math.floor(delta)));
+      relicVisionDelta += clampedSingle;
+    }
+  }
+  relicVisionDelta = Math.max(-2, Math.min(3, relicVisionDelta));
+  let usedSightAltars = 0;
+  if (altarMode && Array.isArray(altars)) {
+    for (const altar of altars as readonly { readonly used?: unknown; readonly kind?: unknown }[]) {
+      if (altar.used === true && altar.kind === 'sight_pact') {
+        usedSightAltars += 1;
+      }
+    }
+  }
+  return Math.max(3, Math.min(MAX_VISION_RADIUS_SAVE, baseVision + relicVisionDelta + usedSightAltars * 2));
 }
 
 function isValidPendingShrineOffer(
@@ -3119,7 +3195,10 @@ function computeReachableTileMask(
 
 function isValidRunStateShape(
   value: unknown,
-  options?: { readonly requireExplicitPactBonusBp?: boolean },
+  options?: {
+    readonly requireExplicitPactBonusBp?: boolean;
+    readonly allowAllFaintedMembers?: boolean;
+  },
 ): value is RunState {
   if (!isPlainRecord(value) || !hasOnlyAllowedKeys(value, VALID_RUN_STATE_KEYS)) {
     return false;
@@ -3335,6 +3414,7 @@ function isValidRunStateShape(
   if (!isPlainRecord(party) || !hasOnlyAllowedKeys(party, VALID_PARTY_KEYS)) {
     return false;
   }
+  const allowAllFaintedMembers = options?.allowAllFaintedMembers === true;
   const members = party['members'];
   const activeIndex = party['activeIndex'];
   if (
@@ -3358,7 +3438,13 @@ function isValidRunStateShape(
     }
     seenPartyUids.add(member.uid);
   }
-  if (isResumablePhase(phase as RunPhase)) {
+  const hasAnyLivingPartyMember = (members as readonly { readonly hp: number }[]).some(
+    (member) => member.hp > 0,
+  );
+  if (
+    isResumablePhase(phase as RunPhase) &&
+    (!allowAllFaintedMembers || hasAnyLivingPartyMember)
+  ) {
     const activeMember = members[activeIndex] as { readonly hp: number; readonly row: string } | undefined;
     if (activeMember === undefined || activeMember.hp <= 0 || activeMember.row !== 'front') {
       return false;
@@ -3428,11 +3514,21 @@ function isValidRunStateShape(
     return false;
   }
   const seenRelicIds = new Set<string>();
-  for (const relic of relics as readonly { readonly id: string }[]) {
+  for (const relic of relics as readonly { readonly id: string; readonly active: boolean }[]) {
     if (seenRelicIds.has(relic.id)) {
       return false;
     }
     seenRelicIds.add(relic.id);
+  }
+  const expectedMaxVisionRadius = computeExpectedMaxVisionRadiusForSave(
+    value['floor'] as number,
+    value['floorThemeMode'] === true,
+    value['altarMode'] === true,
+    relics as readonly { readonly id: string; readonly active: boolean }[],
+    dungeon['altars'],
+  );
+  if ((dungeon['visionRadius'] as number) > expectedMaxVisionRadius) {
+    return false;
   }
 
   const battle = value['battle'];
@@ -3466,9 +3562,7 @@ function isValidRunStateShape(
       (battle['pactTargetUid'] !== null && !isValidNonEmptyId(battle['pactTargetUid'])) ||
       !isValidPactFactors(battle['pactFactors']) ||
       battle['awaitingAction'] !== 'player' ||
-      typeof battle['isBoss'] !== 'boolean' ||
-      (battle['triggeredOnceKeys'] !== undefined &&
-        !isValidCanonicalOnceKeys(battle['triggeredOnceKeys']))
+      typeof battle['isBoss'] !== 'boolean'
     ) {
       return false;
     }
@@ -3497,6 +3591,24 @@ function isValidRunStateShape(
     }
     if (livingFrontEnemyCount !== 1) {
       return false;
+    }
+    if (battle['triggeredOnceKeys'] !== undefined) {
+      const participantAffixesByUid = new Map<string, ReadonlySet<string>>();
+      for (const member of members as readonly ValidatedCreatureShape[]) {
+        participantAffixesByUid.set(member.uid, new Set(member.affixes));
+      }
+      for (const enemy of validatedEnemies) {
+        participantAffixesByUid.set(enemy.uid, new Set(enemy.affixes));
+      }
+      if (
+        !isValidCanonicalOnceKeys(
+          battle['triggeredOnceKeys'],
+          seenRelicIds,
+          participantAffixesByUid,
+        )
+      ) {
+        return false;
+      }
     }
     const encList = dungeon['encounters'] as readonly {
       readonly id: string;
@@ -6399,6 +6511,14 @@ export function saveRunState(
       return { ok: false, reason: 'invalid_run_fields' };
     }
   }
+  if (
+    !isValidRunStateShape(state, {
+      requireExplicitPactBonusBp: true,
+      allowAllFaintedMembers: true,
+    })
+  ) {
+    return { ok: false, reason: 'invalid_run_fields' };
+  }
   const hasLivingMember =
     state.party.members.length >= 1 &&
     state.party.members.some((member) => member.hp > 0);
@@ -6410,9 +6530,6 @@ export function saveRunState(
   }
   if (target === null) {
     return { ok: false, reason: 'unavailable' };
-  }
-  if (!isValidRunStateShape(state, { requireExplicitPactBonusBp: true })) {
-    return { ok: false, reason: 'invalid_run_fields' };
   }
   try {
     const hash = stateHash(state);
