@@ -53,6 +53,7 @@ import {
   readDomSnapshot,
   waitForBlitStationary,
   type FramePacingSummary,
+  type LongTaskSummary,
   type WalkSampleMetrics,
 } from './probe';
 import {
@@ -73,7 +74,7 @@ export {
   type PlaythroughSummary,
 };
 
-interface CliOptions {
+export interface CliOptions {
   readonly seeds: readonly number[];
   readonly floors: number;
   readonly stopAfterFloor: number | null;
@@ -98,10 +99,52 @@ export interface WalkBurstReport {
   readonly singleStep: WalkSampleMetrics | null;
   readonly continuousHold: WalkSampleMetrics | null;
   readonly framePacing: FramePacingSummary;
+  readonly longTasks?: LongTaskSummary;
   readonly errors: readonly BrowserErrorEvent[];
   readonly warnings: readonly BrowserErrorEvent[];
   readonly desyncErrors: readonly string[];
   readonly passed: boolean;
+}
+
+export interface WalkBurstPerfTarget {
+  readonly label?: string;
+  readonly seed?: number;
+  readonly motion?: MotionPreset;
+  readonly framePacing: FramePacingSummary;
+  readonly longTasks?: LongTaskSummary;
+}
+
+const EMPTY_LONG_TASK_SUMMARY: LongTaskSummary = {
+  supported: false,
+  bootCount: 0,
+  bootMaxMs: 0,
+  gameplayCount: 0,
+  gameplayMaxMs: 0,
+  gameplayTotalMs: 0,
+  totalCount: 0,
+  maxDurationMs: 0,
+};
+
+/**
+ * Validates frame-pacing & gameplay LongTask perf budgets for a Floor 1 walk burst sample
+ * using the same canonical >=50Hz (>50ms) and low-Hz (>max(50, 2.5*median)) thresholds
+ * as `validateRunPerfBudget`.
+ */
+export function validateWalkBurstPerf(report: WalkBurstPerfTarget): string[] {
+  const runLabel =
+    report.label ??
+    (report.seed !== undefined && report.motion !== undefined
+      ? `walkBurst(seed=${report.seed},${report.motion})`
+      : report.motion !== undefined
+        ? `walkBurst/${report.motion}`
+        : 'walkBurst');
+  return [
+    ...validateRunPerfBudget({
+      runLabel,
+      framePacing: report.framePacing,
+      longTasks: report.longTasks ?? EMPTY_LONG_TASK_SUMMARY,
+    }),
+  ];
 }
 
 const EMPTY_FRAME_PACING_SUMMARY: FramePacingSummary = {
@@ -148,6 +191,7 @@ interface FullPlaytestReport {
   readonly trapMode?: boolean;
   readonly floorThemeMode?: boolean;
   readonly dedupeFloorEncounters?: boolean;
+  readonly battleRewardMode?: boolean;
   readonly motionOption: MotionCliOption;
   readonly verifyDeterminism: boolean;
   readonly walkBursts: readonly WalkBurstReport[];
@@ -165,7 +209,7 @@ function parseIntArg(raw: string, name: string, min: number, max: number): numbe
   return n;
 }
 
-function parseCliArgs(argv: readonly string[]): CliOptions {
+export function parseCliArgs(argv: readonly string[]): CliOptions {
   let seed = 42;
   let seeds: number[] | null = null;
   let floors = 5;
@@ -209,6 +253,10 @@ function parseCliArgs(argv: readonly string[]): CliOptions {
       modeQueryParts.push('dedupe=1');
     } else if (arg === '--no-dedupe') {
       modeQueryParts.push('dedupe=0');
+    } else if (arg === '--battle-reward' || arg === '--battleReward') {
+      modeQueryParts.push('battleReward=1');
+    } else if (arg === '--no-battle-reward' || arg === '--no-battleReward') {
+      modeQueryParts.push('battleReward=0');
     } else if (arg === '--shrine') {
       modeQueryParts.push('shrine=1');
     } else if (arg === '--no-shrine') {
@@ -306,13 +354,14 @@ Options:
   --motion=<mode>              normal | os-reduced | ui-reduced | both (default: normal)
   --verify-determinism         Run each seed twice in fresh pages & verify identical finalStateHash
   --campaign                   Run full-night persistent 2-run Base Camp + F5 reload campaign
-  --legacy / --no-legacy       Toggle ?legacy=1 fallback (default: all 6 mature browser modes ON)
+  --legacy / --no-legacy       Toggle ?legacy=1 fallback (default: all 7 mature browser modes ON)
   --vault / --no-vault         Override Treasure Vault mode (?vault=1 / ?vault=0)
   --trap / --no-trap           Override Corridor Trap mode (?trap=1 / ?trap=0)
   --floor-theme / --no-floor-theme  Override Floor Theme mode (?floorTheme=1 / ?floorTheme=0)
   --dedupe / --no-dedupe       Override Floor Encounter Dedupe (?dedupe=1 / ?dedupe=0)
   --shrine / --no-shrine       Override Shrine Choice mode (?shrine=1 / ?shrine=0)
   --sanctuary / --no-sanctuary Override Sanctuary mode (?sanctuary=1 / ?sanctuary=0)
+  --battle-reward / --no-battle-reward  Override Elite/Boss Battle Reward mode (?battleReward=1 / ?battleReward=0)
   --gpu                        Enable hardware GPU compositor (default: --disable-gpu for canonical 60Hz)
   --screenshots=<dir>          Capture PNG screenshots at key moments
   --port=<int>                 Fixed Vite dev port (default: 16788)
@@ -548,6 +597,7 @@ async function runWalkBurst(
       if (
         next.phase !== 'explore' ||
         next.pendingShrineOffer != null ||
+        next.pendingBattleReward != null ||
         next.pendingSanctuaryId != null ||
         next.pendingVaultId != null ||
         movedDist !== 1
@@ -594,6 +644,13 @@ async function runWalkBurst(
         `[walkBurst/${preset}] single-step check failed: activeFrames=${singleStepMetrics.activeFrames}, meanPx=${singleStepMetrics.meanPxPerFrame}, snapFrames=${singleStepMetrics.snapFrames}`,
       );
     }
+    const perfErrors = validateWalkBurstPerf({
+      seed,
+      motion: preset,
+      framePacing: telemetry.framePacing,
+      longTasks: telemetry.longTasks,
+    });
+    desyncErrors.push(...perfErrors);
 
     return {
       seed,
@@ -603,6 +660,7 @@ async function runWalkBurst(
       singleStep: singleStepMetrics,
       continuousHold: continuousHoldMetrics,
       framePacing: telemetry.framePacing,
+      longTasks: telemetry.longTasks,
       errors: telemetry.errors,
       warnings: telemetry.warnings,
       desyncErrors,
@@ -818,6 +876,7 @@ export function formatWalkBurstHeaderLine(
     | 'corridorDir'
     | 'corridorMaxTiles'
     | 'framePacing'
+    | 'longTasks'
     | 'errors'
     | 'desyncErrors'
   >,
@@ -826,16 +885,21 @@ export function formatWalkBurstHeaderLine(
     burst.framePacing.effectiveHz > 0 && burst.framePacing.effectiveHz < CANONICAL_MIN_60HZ
       ? ` ${LOW_HZ_NON_COMPARABLE_TAG}`
       : '';
-  return `[seed=${burst.seed} | motion=${burst.motion}] ${burst.passed ? 'PASS' : 'FAIL'} | dir=${String(burst.corridorDir)} (maxSafe=${burst.corridorMaxTiles}) | rAF=${burst.framePacing.effectiveHz}Hz (median=${burst.framePacing.medianMs}ms, max=${burst.framePacing.maxFrameMs}ms)${lowHzTag} | errors=${burst.errors.length} | desync=${burst.desyncErrors.length}`;
+  const ltPart =
+    burst.longTasks !== undefined ? ` | lt=${burst.longTasks.gameplayCount}` : '';
+  return `[seed=${burst.seed} | motion=${burst.motion}] ${burst.passed ? 'PASS' : 'FAIL'} | dir=${String(burst.corridorDir)} (maxSafe=${burst.corridorMaxTiles}) | rAF=${burst.framePacing.effectiveHz}Hz (median=${burst.framePacing.medianMs}ms, max=${burst.framePacing.maxFrameMs}ms)${lowHzTag}${ltPart} | errors=${burst.errors.length} | desync=${burst.desyncErrors.length}`;
 }
+
+type HzSampleRunTarget = Pick<PlaythroughSummary, 'runLabel' | 'framePacing' | 'reloadSegments'> &
+  Partial<Pick<PlaythroughSummary, 'battleEntries'>>;
 
 export function collectCampaignHzSamples(
   campaigns: ReadonlyArray<{
-    readonly run1: Pick<PlaythroughSummary, 'runLabel' | 'framePacing' | 'reloadSegments'> | null;
-    readonly run2: Pick<PlaythroughSummary, 'runLabel' | 'framePacing' | 'reloadSegments'> | null;
+    readonly run1: HzSampleRunTarget | null;
+    readonly run2: HzSampleRunTarget | null;
   }>,
 ): readonly MeasuredHzSample[] {
-  const runs: Array<Pick<PlaythroughSummary, 'runLabel' | 'framePacing' | 'reloadSegments'>> = [];
+  const runs: HzSampleRunTarget[] = [];
   for (const camp of campaigns) {
     if (camp.run1 !== null) runs.push(camp.run1);
     if (camp.run2 !== null) runs.push(camp.run2);
@@ -844,7 +908,7 @@ export function collectCampaignHzSamples(
 }
 
 export function collectSuiteHzSamples(
-  runs: ReadonlyArray<Pick<PlaythroughSummary, 'runLabel' | 'framePacing' | 'reloadSegments'>>,
+  runs: ReadonlyArray<HzSampleRunTarget>,
   walkBursts: ReadonlyArray<Pick<WalkBurstReport, 'seed' | 'motion' | 'framePacing'>>,
 ): readonly MeasuredHzSample[] {
   const samples: MeasuredHzSample[] = [];
@@ -868,6 +932,34 @@ export function collectSuiteHzSamples(
       );
     } else {
       samples.push({ label: r.runLabel, effectiveHz: r.framePacing.effectiveHz });
+    }
+    for (const entry of r.battleEntries ?? []) {
+      if (entry.frameCount >= 1) {
+        const ownHz = entry.medianMs > 0 ? effectiveHzFromMedianMs(entry.medianMs) : 0;
+        samples.push({
+          label: `${r.runLabel}/battle#${entry.battleIndex}`,
+          effectiveHz: ownHz,
+        });
+      }
+      if (
+        entry.segmentEffectiveHz !== undefined &&
+        Number.isFinite(entry.segmentEffectiveHz) &&
+        entry.segmentEffectiveHz > 0
+      ) {
+        samples.push({
+          label: `${r.runLabel}/battle#${entry.battleIndex}/seg`,
+          effectiveHz: Math.round(entry.segmentEffectiveHz),
+        });
+      } else if (
+        entry.segmentMedianMs !== undefined &&
+        Number.isFinite(entry.segmentMedianMs) &&
+        entry.segmentMedianMs > 0
+      ) {
+        samples.push({
+          label: `${r.runLabel}/battle#${entry.battleIndex}/seg`,
+          effectiveHz: effectiveHzFromMedianMs(entry.segmentMedianMs),
+        });
+      }
     }
   }
   return samples;
@@ -1020,10 +1112,20 @@ function printCampaignHumanReport(report: CampaignReport): void {
   console.log('================================================================\n');
 }
 
-function printHumanReport(report: FullPlaytestReport): void {
-  const modeSummary = report.legacyMode === true
-    ? ' | Mode: legacy'
-    : ' | Mode: default-6';
+export function resolveModeSummary(
+  report: Pick<
+    FullPlaytestReport,
+    | 'legacyMode'
+    | 'shrineChoiceMode'
+    | 'sanctuaryMode'
+    | 'vaultMode'
+    | 'trapMode'
+    | 'floorThemeMode'
+    | 'dedupeFloorEncounters'
+    | 'battleRewardMode'
+  > & { readonly legacy?: boolean },
+): string {
+  const isLegacy = report.legacyMode === true || report.legacy === true;
   const modeFlags = [
     report.shrineChoiceMode === true ? 'shrine' : null,
     report.sanctuaryMode === true ? 'sanctuary' : null,
@@ -1031,10 +1133,21 @@ function printHumanReport(report: FullPlaytestReport): void {
     report.trapMode === true ? 'trap' : null,
     report.floorThemeMode === true ? 'floorTheme' : null,
     report.dedupeFloorEncounters === true ? 'dedupe' : null,
+    report.battleRewardMode === true ? 'battleReward' : null,
   ].filter((x): x is string => x !== null);
+  const modeLabel = isLegacy
+    ? 'legacy'
+    : modeFlags.length === 7
+      ? 'default-7'
+      : `custom-${modeFlags.length}`;
+  return modeFlags.length > 0 ? `${modeLabel} [${modeFlags.join('+')}]` : modeLabel;
+}
+
+function printHumanReport(report: FullPlaytestReport): void {
+  const modeSummary = resolveModeSummary(report);
   console.log('\n================ NIGHTCODEX CDP PLAYTEST REPORT ================');
   console.log(
-    `Status: ${report.ok ? 'PASS' : 'FAIL'} | Port: ${report.port} | Floors: ${report.floors}${modeSummary}${modeFlags.length > 0 ? ` [${modeFlags.join('+')}]` : ''} | Motion: ${report.motionOption} | Determinism: ${report.verifyDeterminism}`,
+    `Status: ${report.ok ? 'PASS' : 'FAIL'} | Port: ${report.port} | Floors: ${report.floors} | Mode: ${modeSummary} | Motion: ${report.motionOption} | Determinism: ${report.verifyDeterminism}`,
   );
   console.log(formatEnvironmentLine(report.environment));
   if (report.perfComparabilityNotes && report.perfComparabilityNotes.length > 0) {
@@ -1305,7 +1418,7 @@ async function main(): Promise<void> {
       if (!run.motionVerification.passed) {
         failureReasons.push(`${run.runLabel}: motion verification failed`);
       }
-      failureReasons.push(...validateRunPerfBudget(run));
+      failureReasons.push(...validateRunPerfBudget(run, run.reloadSegments));
       if (run.outcome === 'max_steps') {
         failureReasons.push(
           `${run.runLabel}: hit max_steps (${opts.maxSteps}) without reaching victory, gameover, or target floor`,
@@ -1439,6 +1552,7 @@ async function main(): Promise<void> {
       ...(opts.browserModes.trapMode ? { trapMode: true } : {}),
       ...(opts.browserModes.floorThemeMode ? { floorThemeMode: true } : {}),
       ...(opts.browserModes.dedupeFloorEncounters ? { dedupeFloorEncounters: true } : {}),
+      ...(opts.browserModes.battleRewardMode ? { battleRewardMode: true } : {}),
       motionOption: opts.motion,
       verifyDeterminism: opts.verifyDeterminism,
       walkBursts,

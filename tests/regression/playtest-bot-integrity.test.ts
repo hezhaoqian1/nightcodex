@@ -21,6 +21,8 @@ import {
 import {
   createRun,
   type BattleState,
+  type BossBattleState,
+  type BossChargeState,
   type CreatureInstance,
   type DungeonFloor,
   type PactConditionDef,
@@ -55,8 +57,11 @@ import {
   toReloadSegmentMetrics,
   validateBattleEntries,
   validateCrossRunHzComparability,
+  canTriggerMidRunReload,
   validateCrossRunPerfComparability,
   validateRunPerfBudget,
+  type PlaythroughSummary,
+  type ReloadSegmentMetrics,
 } from '../../tools/playtest/playthrough';
 import {
   PASSIVE_PROBE_SCRIPT,
@@ -77,8 +82,10 @@ import {
   formatPlaythroughIntegrityLine,
   formatReloadSegmentsLine,
   formatWalkBurstHeaderLine,
+  resolveModeSummary,
   resolveWalkHoldSafetyTimeoutMs,
   validateCampaignCrossMotionBattleEntries,
+  validateWalkBurstPerf,
 } from '../../tools/playtest/run';
 import {
   BattleUiMirror,
@@ -89,6 +96,7 @@ import {
   decideExploreAction,
   findFloor1WalkCorridor,
   resolveBackRowDamageMultiplier,
+  resolveRecommendedPactReplaceSlot,
   serializeBrowserRunModeQuery,
   stepShadow,
   verifyDomMatchesShadow,
@@ -1673,16 +1681,18 @@ describe('Playtest Bot Integrity — QA Audit R2 Regression Guards', () => {
       h.tickRaf(536.68); // skipped post-pause rAF #2 (2-rAF compositor cooldown)
       h.tickRaf(553.35); // clean 16.67ms frame (4)
 
-      // Trigger binding bar becoming visible at t=974ms (raw 764ms minus 185ms [255..440] pause = 579ms)
+      // Trigger binding bar becoming visible at t=974ms
+      // (raw 764ms minus unified [255..536.68] = 281.68ms pause+2-rAF cooldown = 482.32ms)
       h.showBindingBarFull(974);
 
       const disconnectsBeforeEnd = h.observerHooks.mutationDisconnectCount;
       const entry = h.probe.endBattleEntry!() as BattleEntryMetric;
-      expect(entry.frameCount).toBe(4);
+      // Partial 6.67ms start-frame (< 12ms) is filtered out -> 3 clean 16.67ms frames remain
+      expect(entry.frameCount).toBe(3);
       expect(entry.framesOver50ms).toBe(0);
       expect(entry.maxFrameMs).toBeLessThan(25);
       expect(entry.longTasksCount).toBe(0);
-      expect(entry.hudVisibleMs).toBeCloseTo(579, 1);
+      expect(entry.hudVisibleMs).toBeCloseTo(482.32, 1);
       expect(h.observerHooks.mutationDisconnectCount).toBe(disconnectsBeforeEnd + 1);
 
       // [P1] #3 + [P2-8]: resetPerfBuffers clears perf buffers, PRESERVES probeErrors, and drops async LongTasks with startTime < perfResetTs
@@ -5097,32 +5107,27 @@ describe('Playtest Bot Integrity — QA Audit R2 Regression Guards', () => {
       expect(onEnterPlan.keys).toContain('Tab');
 
       // (b) A damaging weakness skill that KILLS an unbound target must NOT receive +weakness pact bonus
-      //     over a non-lethal zero-damage weakness skill (Audit 1.3 P2)!
-      const lethalWeakSkill = CONTENT_PACK.skills.find(
-        (sk) =>
-          sk.trigger === 'active' &&
-          sk.cost.type === 'none' &&
-          (sk.effects ?? []).some((e) => e.kind === 'damage' && e.power >= 8) &&
-          (sk.effects ?? []).some((e) => e.kind === 'apply_status' && e.statusId === 'weakness'),
-      );
-      const safeWeakSkill = CONTENT_PACK.skills.find(
-        (sk) =>
-          sk.trigger === 'active' &&
-          (sk.cost.type === 'none' || sk.cost.type === 'cooldown') &&
-          !(sk.effects ?? []).some((e) => e.kind === 'damage') &&
-          (sk.effects ?? []).some((e) => e.kind === 'apply_status' && e.statusId === 'weakness'),
-      );
+      //     over a non-lethal zero-damage weakness skill (Audit 1.3 P2 / Audit R4 Finding #8):
+      //     Use matched water/water neutral skills & matched 1-stack weakness (`ember_wisp` vs `corrode_fen`)
+      //     against a neutral water unbound foe (`def: 10, shield: 0, hostility: 0`) with `active.shield = 15`:
+      //     - Non-lethal positive control (`hp: 45/45`): `ember_wisp` (106) strictly beats `corrode_fen` (52) -> skillIndex 0!
+      //     - Lethal negative control (`hp: 4/45`): `!killsEffTarget` drops `ember_wisp` to 41 < `corrode_fen` (97),
+      //       strictly picking skillIndex 1 (removing `!killsEffTarget` would yield 106 > 97 and fail!).
+      const lethalWeakSkill = CONTENT_PACK.skills.find((sk) => sk.id === 'ember_wisp');
+      const safeWeakSkill = CONTENT_PACK.skills.find((sk) => sk.id === 'corrode_fen');
       expect(lethalWeakSkill).toBeDefined();
       expect(safeWeakSkill).toBeDefined();
-      const lowHpUnbound: CreatureInstance = {
+      const neutralUnboundBase: CreatureInstance = {
         ...calmEnemy,
-        hp: 4,
+        element: 'water',
+        def: 10,
+        hp: 45,
         maxHp: 45,
         shield: 0,
         weakness: 0,
         hostility: 0,
       };
-      const overkillFixture: RunState = {
+      const nonLethalFixture: RunState = {
         ...calmFixture,
         floorHostility: 0,
         codex: { ...calmFixture.codex, entries: {} },
@@ -5134,15 +5139,19 @@ describe('Playtest Bot Integrity — QA Audit R2 Regression Guards', () => {
               ...calmFixture.party.members[0]!,
               hp: 90,
               maxHp: 90,
+              shield: 15,
+              charge: 2,
               atk: 30,
+              affixes: [],
               skillIds: [lethalWeakSkill!.id, safeWeakSkill!.id],
             },
           ],
         },
         battle: {
           ...calmFixture.battle!,
-          enemies: [lowHpUnbound],
-          pactTargetUid: lowHpUnbound.uid,
+          turn: 1,
+          enemies: [neutralUnboundBase],
+          pactTargetUid: neutralUnboundBase.uid,
           pactFactors: {
             ...calmFixture.battle!.pactFactors,
             weakness: 0,
@@ -5151,6 +5160,20 @@ describe('Playtest Bot Integrity — QA Audit R2 Regression Guards', () => {
             conditionMet: true,
             bondCondition: null,
           },
+        },
+      };
+      // Positive control (non-lethal hp: 45/45): strictly picks lethalWeakSkill (skillIndex 0)
+      const nonLethalPlan = decideBattleAction(nonLethalFixture, new BattleUiMirror());
+      expect(nonLethalPlan.simInput).toMatchObject({ type: 'use_skill', skillIndex: 0 });
+
+      // Negative control (lethal hp: 4/45): strictly rejects lethalWeakSkill and picks safeWeakSkill (skillIndex 1)
+      const lowHpUnbound: CreatureInstance = { ...neutralUnboundBase, hp: 4, maxHp: 45 };
+      const overkillFixture: RunState = {
+        ...nonLethalFixture,
+        battle: {
+          ...nonLethalFixture.battle!,
+          enemies: [lowHpUnbound],
+          pactTargetUid: lowHpUnbound.uid,
         },
       };
       const overkillPlan = decideBattleAction(overkillFixture, new BattleUiMirror());
@@ -5735,13 +5758,91 @@ describe('Playtest Bot Integrity — QA Audit R2 Regression Guards', () => {
         memberIndex: 2,
       });
 
-      // Repro 1.3a: 2-foe battle where bench ally echo_chime has on_enter damage passive (`echo_toll`)
-      // and unbound front target is at 2 HP (while back foe is healthy): switch_pact_setup MUST NOT KO target!
+      // Audit R4 Finding #9a: Multi-enemy stalemate breaker (turn: 12) in 2-enemy (Front Earth + Back Metal)
+      // fight MUST reject high-ATK Wood bench ally countered by Back Metal and switch to uncountered Fire ally!
+      const stalemateMultiFoe: RunState = {
+        ...lowHpMultiFoe,
+        party: {
+          ...lowHpMultiFoe.party,
+          activeIndex: 0,
+          members: [
+            {
+              ...lowHpMultiFoe.party.members[0]!,
+              element: 'earth',
+              hp: 70,
+              maxHp: 70,
+              atk: 10,
+              affixes: [],
+            },
+            {
+              ...lowHpMultiFoe.party.members[1]!, // corrode_moss (wood, atk=40 -> 50 eff vs Earth, BUT countered by Back Metal!)
+              hp: 100,
+              maxHp: 100,
+              atk: 40,
+              affixes: [],
+            },
+            {
+              ...lowHpMultiFoe.party.members[2]!, // ember_candle (fire, atk=24 >= 13, uncountered by Earth & Metal!)
+              hp: 100,
+              maxHp: 100,
+              atk: 24,
+              affixes: [],
+            },
+          ],
+        },
+        battle: {
+          ...lowHpMultiFoe.battle!,
+          encounterId: 'enc_stalemate_test',
+          turn: 12,
+        },
+      };
+      const stalematePlan = decideBattleAction(stalemateMultiFoe, new BattleUiMirror());
+      expect(stalematePlan.simInput).toEqual({ type: 'switch_active', memberIndex: 2 });
+      expect(stalematePlan.reason).toContain('switch_stalemate_breaker');
+
+      // Audit R4 Finding #9b: 4a61bab zero-skill fallback (castableSlots.length === 0) in 2-enemy
+      // (Front Earth + Back Metal) fight MUST switch to uncountered bench ally instead of 100%-HP shielded Wood!
+      const noSkillActiveUid = shieldedCounteredVsNeutral.party.members[0]!.uid;
+      const zeroSkillMultiFoe: RunState = {
+        ...shieldedCounteredVsNeutral,
+        party: {
+          ...shieldedCounteredVsNeutral.party,
+          activeIndex: 0,
+          members: [
+            {
+              ...shieldedCounteredVsNeutral.party.members[0]!,
+              hp: 60,
+              maxHp: 60,
+              charge: 0,
+              affixes: [],
+              skillIds: ['corrode_miasma', 'uni_moss_dew'], // charge 2 unmet + cooldown 2 -> 0 castable skills
+            },
+            shieldedCounteredVsNeutral.party.members[1]!, // 100%-HP shielded Wood (countered by Back Metal)
+            shieldedCounteredVsNeutral.party.members[2]!, // 90%-HP uncountered neutral Earth
+          ],
+        },
+        battle: {
+          ...shieldedCounteredVsNeutral.battle!,
+          encounterId: 'enc_noskill_test',
+          turn: 3,
+          skillCooldowns: { [`${noSkillActiveUid}:uni_moss_dew`]: 2 },
+        },
+      };
+      const zeroSkillPlan = decideBattleAction(zeroSkillMultiFoe, new BattleUiMirror());
+      expect(zeroSkillPlan.simInput).toEqual({ type: 'switch_active', memberIndex: 2 });
+      expect(zeroSkillPlan.reason).toContain('switch_no_castable_skill');
+
+      // Repro 1.3a (Audit R4 Finding #8 non-vacuous negative + positive control):
+      // 2-foe battle where bench ally echo_chime (`hp: 140/140`, post-switch HP ratio >= 0.70 > 0.55)
+      // has on_enter damage passive (`echo_toll`) and unbound front target has `shield: 0`:
+      // - Negative control (`hp: 2/4`): `echo_toll` KOs target on switch -> refuses `switch_pact_setup`!
+      // - Positive control (`hp: 100/100`): target survives `echo_toll` -> strictly returns `switch_pact_setup_to_slot_2`!
       const chimeSp = SPECIES_BY_ID.get('echo_chime')!;
       const lullabyId = 'echo_lullaby';
       const fragileTarget = makeEnemy('seal_stele', 'foe-fragile', 'front', {
         hp: 2,
-        maxHp: 4, // 2/4 = 0.50 >= 0.45 passes healthy gate, but 2 HP dies to echo_toll on_enter!
+        maxHp: 4, // 2/4 = 0.50 >= 0.45 passes healthy gate, but 2 HP (shield: 0) dies to echo_toll on_enter!
+        shield: 0,
         weakness: 0,
         hostility: 20,
       });
@@ -5760,8 +5861,8 @@ describe('Playtest Bot Integrity — QA Audit R2 Regression Guards', () => {
               speciesId: chimeSp.id,
               clan: chimeSp.clan,
               element: 'earth',
-              hp: 70,
-              maxHp: 70,
+              hp: 140,
+              maxHp: 140,
               atk: 24,
               affixes: [],
               skillIds: [lullabyId, 'echo_toll'],
@@ -5783,8 +5884,27 @@ describe('Playtest Bot Integrity — QA Audit R2 Regression Guards', () => {
           },
         },
       };
+      // Verify bench-chime itself stays healthy (>= 0.70 HP) on switch while KOing fragileTarget,
+      // proving the rejection is strictly due to `previewPactTarget.hp <= 0` (NOT the 0.55 HP ratio gate)!
+      const onEnterSwitchSim = stepShadow(onEnterKoFixture, { type: 'switch_active', memberIndex: 1 });
+      const switchedChime = onEnterSwitchSim.party.members[1]!;
+      expect(switchedChime.hp / switchedChime.maxHp).toBeGreaterThanOrEqual(0.7);
+      expect(onEnterSwitchSim.battle?.enemies.find((e) => e.uid === fragileTarget.uid)?.hp ?? 0).toBe(0);
       const onEnterPlan = decideBattleAction(onEnterKoFixture, new BattleUiMirror());
       expect(onEnterPlan.reason).not.toContain('switch_pact_setup');
+
+      // Positive control: identical fixture with healthy target (`hp: 100/100`) MUST trigger `switch_pact_setup_to_slot_2`!
+      const durableTarget: CreatureInstance = { ...fragileTarget, hp: 100, maxHp: 100 };
+      const onEnterHealthyFixture: RunState = {
+        ...onEnterKoFixture,
+        battle: {
+          ...onEnterKoFixture.battle!,
+          enemies: [durableTarget, healthyBack],
+          pactTargetUid: durableTarget.uid,
+        },
+      };
+      const onEnterHealthyPlan = decideBattleAction(onEnterHealthyFixture, new BattleUiMirror());
+      expect(onEnterHealthyPlan.reason).toBe('switch_pact_setup_to_slot_2');
 
       // Repro 1.3b: Active only holds a LETHAL weakness-applying skill while unbound target has
       // chanceBp=4000, conditionMet=true, activeHpRatio=1.0 -> MUST choose attempt_pact (not skip pact to kill!)
@@ -6106,9 +6226,9 @@ describe('Playtest Bot Integrity — QA Audit R2 Regression Guards', () => {
       const metric = probe.endBattleEntry();
       expect(metric).not.toBeNull();
       expect(metric!.hudVisibleMs).toBeLessThan(700);
-      // Unpaused total ≈ 634 + 48 + 3*16.7 ≈ 732ms (raw wall ≈ 1432ms!)
-      expect(metric!.entranceDurationMs).toBeGreaterThan(680);
-      expect(metric!.entranceDurationMs).toBeLessThan(820);
+      // Unpaused total excludes both pause windows (400 + 300ms) AND both 2-rAF cooldowns (4 * 16.7 = 66.8ms) -> ~665.4ms
+      expect(metric!.entranceDurationMs).toBeGreaterThan(620);
+      expect(metric!.entranceDurationMs).toBeLessThan(720);
 
       // Repro 3.1/3.3/3.5: validateCrossRunPerfComparability, collectCampaignHzSamples & validateRunPerfBudget
       const mixedShotNotes = validateCrossRunPerfComparability(
@@ -6178,6 +6298,1060 @@ describe('Playtest Bot Integrity — QA Audit R2 Regression Guards', () => {
       });
       expect(badPerfErrs.some((e) => e.includes('gameplay LongTask(s)'))).toBe(true);
       expect(badPerfErrs.some((e) => e.includes('gameplay frame(s) > 50ms'))).toBe(true);
+    });
+
+    it('#27 (Audit R4 Cat-1: R51 compact chip, 7-mode battleReward, [0] codex-only bind, f3_abyss boss charge & zero-damage support WuXing)', () => {
+      // Repro #1 (R51 compact chip): PASSIVE_PROBE_SCRIPT readDom() MUST parse compact chips
+      // `▲契+5%` and `▼契-19%` (no `修`, no spaces) into bindingBonusPct === 5 and -19!
+      const compactChips: Array<{ hidden: boolean; textContent: string }> = [
+        { hidden: false, textContent: '基础25%' },
+        { hidden: false, textContent: '▲契+5%' },
+      ];
+      const compactProbeWin: Record<string, unknown> = {
+        requestAnimationFrame: () => 1,
+        performance: { now: () => 0 },
+        addEventListener: () => {},
+        matchMedia: () => ({ matches: false }),
+      };
+      const compactProbeDoc = {
+        querySelector: (sel: string) => {
+          if (sel === '.nc-binding-bar') {
+            return { hidden: false, style: { opacity: '', pointerEvents: '' } };
+          }
+          if (sel === '.nc-binding-chance-value') return { textContent: '30%' };
+          return null;
+        },
+        querySelectorAll: (sel: string) =>
+          sel === '.nc-binding-factors .nc-factor-chip' ? compactChips : [],
+      };
+      const initCompactProbe = new Function(
+        'window',
+        'document',
+        'performance',
+        'MutationObserver',
+        'PerformanceObserver',
+        'CanvasRenderingContext2D',
+        PASSIVE_PROBE_SCRIPT,
+      );
+      initCompactProbe(
+        compactProbeWin,
+        compactProbeDoc,
+        compactProbeWin.performance,
+        undefined,
+        undefined,
+        undefined,
+      );
+      const readCompactDom = (
+        compactProbeWin.__ncPlaytestProbe as { readonly readDom: () => DomSnapshot }
+      ).readDom;
+      expect(readCompactDom().bindingBonusPct).toBe(5);
+      compactChips[1]!.textContent = '▼契-19%';
+      expect(readCompactDom().bindingBonusPct).toBe(-19);
+      compactChips[1]!.hidden = true;
+      expect(readCompactDom().bindingBonusPct).toBeNull();
+
+      // Repro #2 (`battleRewardMode` 7-mode default & `pendingBattleReward`):
+      const defaultShadow = createShadowRun(42, 5);
+      expect(defaultShadow.battleRewardMode).toBe(true);
+      expect(createShadowRun(42, 5, { vaultMode: false }).battleRewardMode).toBe(true);
+      const battleRewardOffQuery = serializeBrowserRunModeQuery({
+        ...DEFAULT_BROWSER_RUN_MODE_FLAGS,
+        battleRewardMode: false,
+        explicitOverrides: { battleRewardMode: false },
+      });
+      expect(battleRewardOffQuery).toContain('battleReward=0');
+
+      const battleRewardShadow: RunState = {
+        ...defaultShadow,
+        phase: 'explore',
+        pendingBattleReward: {
+          encounterId: 'enc_f1_elite_rust',
+          source: 'elite',
+          relicIds: [CONTENT_PACK.relics[0]!.id, CONTENT_PACK.relics[1]!.id],
+        },
+      };
+      const rewardPlan = decideExploreAction(battleRewardShadow, {
+        stepsOnFloor: 3,
+        battlesOnFloor: 1,
+      });
+      expect(rewardPlan.simInput.type).toBe('choose_reward');
+      expect(rewardPlan.keys).toHaveLength(1);
+      expect(['Digit1', 'Digit2', 'Digit3', 'Digit0']).toContain(rewardPlan.keys[0]);
+
+      const makeExploreDomForReward = (
+        state: RunState,
+        overrides?: Partial<DomSnapshot>,
+      ): DomSnapshot => ({
+        ready: true,
+        floorBadgeText: `第 ${state.floor}/${state.maxFloors} 层`,
+        floor: state.floor,
+        maxFloors: state.maxFloors,
+        stepCount: state.stats.stepsTaken,
+        relicCount: state.relics.length,
+        relicIds: state.relics.map((r) => r.id),
+        codexPactedCount: state.codex.pactedSpeciesCount,
+        minimapHidden: false,
+        playerX: state.dungeon.playerPos.x,
+        playerY: state.dungeon.playerPos.y,
+        motionBtnText: '动画：完整',
+        motionBtnTitle: '动画：完整',
+        motionAttr: 'full',
+        osReducedMedia: false,
+        bindingBarVisible: false,
+        bindingTargetName: '',
+        bindingChancePct: null,
+        conditionPillState: 'hidden',
+        whisperBarVisible: false,
+        battleChasePillVisible: false,
+        baseCampOpen: false,
+        shrineOpen: true,
+        sanctuaryOpen: false,
+        vaultOpen: false,
+        vaultOptionCount: 0,
+        pactReplaceOpen: false,
+        settlementOpen: false,
+        settlementOutcome: null,
+        partySlots: state.party.members.map((m, idx) => ({
+          index: idx,
+          empty: false,
+          active: idx === state.party.activeIndex,
+          name: SPECIES_BY_ID.get(m.speciesId)?.name ?? m.speciesId,
+          hpText: `${m.hp}/${m.maxHp}`,
+          hp: m.hp,
+          maxHp: m.maxHp,
+        })),
+        ...overrides,
+      });
+      expect(
+        verifyDomMatchesShadow(
+          makeExploreDomForReward(battleRewardShadow, { shrineOpen: true, whisperBarVisible: false }),
+          battleRewardShadow,
+        ),
+      ).toEqual([]);
+      expect(
+        verifyDomMatchesShadow(
+          makeExploreDomForReward(battleRewardShadow, { shrineOpen: false, whisperBarVisible: false }),
+          battleRewardShadow,
+        ).length,
+      ).toBeGreaterThan(0);
+      expect(
+        verifyDomMatchesShadow(
+          makeExploreDomForReward(battleRewardShadow, { shrineOpen: true, whisperBarVisible: true }),
+          battleRewardShadow,
+        ).some((e) => e.includes('.nc-whisper-bar hidden')),
+      ).toBe(true);
+
+      // Repro #3 (`[0]` codex-only bind): 3/3 healthy squad of rare/uncommon species binding a
+      // lower-rarity common unbound target MUST choose `-1` (Digit0 codex-only bind, preserving squad!).
+      const codexOnlyMembers: readonly CreatureInstance[] = [
+        makeEnemy('echo_chime', 'ally-chime-rare', 'front'), // rare
+        makeEnemy('corrode_rust', 'ally-rust-uncommon', 'back'), // uncommon
+        makeEnemy('seal_vermilion', 'ally-verm-uncommon', 'back'), // uncommon
+      ];
+      const resolvePactSlot: (
+        members: readonly CreatureInstance[],
+        activeIndex: number,
+        targetSpeciesId?: string,
+      ) => number = resolveRecommendedPactReplaceSlot;
+      expect(resolvePactSlot(codexOnlyMembers, 0, 'seal_stele')).toBe(-1);
+
+      const commonBindTarget = makeEnemy('seal_stele', 'foe-common-codex', 'front', {
+        hp: 50,
+        maxHp: 50,
+        weakness: 2,
+        hostility: 0,
+      });
+      const codexOnlyBase = makeBattleRunState({
+        enemies: [commonBindTarget],
+        activeIndex: 0,
+        turn: 2,
+        chanceBp: 6000,
+        conditionMet: true,
+        bondCondition: null,
+      });
+      const codexOnlyState: RunState = {
+        ...codexOnlyBase,
+        codex: { ...codexOnlyBase.codex, entries: {}, pactedSpeciesCount: 0 },
+        party: { members: codexOnlyMembers, activeIndex: 0, maxSize: 3 },
+        battle: { ...codexOnlyBase.battle!, encounterId: 'enc_codex_only_test' },
+      };
+      const codexOnlyPlan = decideBattleAction(codexOnlyState, new BattleUiMirror());
+      expect(codexOnlyPlan.expectsPactReplaceModal).toBe(true);
+      expect(codexOnlyPlan.keys).toEqual(['KeyP', 'Digit0']);
+      expect(codexOnlyPlan.simInput).toEqual({
+        type: 'attempt_pact',
+        targetIndex: 0,
+        replaceSlotIndex: -1,
+      });
+
+      // Repro #4 (`f3_abyss` `bossState.charge` tactics):
+      const abyssBoss = makeEnemy('corrode_abyss', 'boss-f3-abyss', 'front', {
+        hp: 140,
+        maxHp: 200,
+        shield: 26,
+        def: 11,
+      });
+      const siltAdd = makeEnemy('corrode_silt', 'add-f3-silt', 'back', {
+        hp: 60,
+        maxHp: 60,
+        shield: 0,
+      });
+      const makeAbyssBossState = (remainingTurns: number): BossBattleState => {
+        const charge: BossChargeState = {
+          ultimateId: 'abyss_deluge',
+          element: 'water',
+          targetRow: 'all',
+          basePower: 48,
+          pierceShield: false,
+          remainingTurns,
+          totalTurns: 2,
+          interruptKinds: ['shield_break'],
+          backlashDamageBp: 800,
+          backlashWeakness: 2,
+          backlashVulnerable: 1,
+          applyCorrode: 2,
+          applyWeakness: 1,
+        };
+        return {
+          archetypeId: 'f3_abyss',
+          bossUid: abyssBoss.uid,
+          phase: 2,
+          maxPhases: 2,
+          phaseThresholdsBp: [5000],
+          turnsSinceCharge: 0,
+          summonCount: 1,
+          charge,
+        };
+      };
+
+      // Case A: remainingTurns === 1, bound boss + unbound add corrode_silt, active shield-breaker:
+      // MUST NOT [Tab] away to pact add; targets boss (targetIndex: 0) to break shield!
+      const rustBreaker = makeEnemy('corrode_rust', 'ally-rust-breaker', 'front', {
+        hp: 100,
+        maxHp: 100,
+        shield: 12,
+        atk: 20,
+        charge: 2,
+      });
+      const caseABase = makeBattleRunState({
+        enemies: [abyssBoss, siltAdd],
+        activeIndex: 0,
+        turn: 3,
+        isBoss: true,
+        pactedSpeciesIds: ['corrode_abyss'],
+        chanceBp: 3000,
+        conditionMet: false,
+        bondCondition: { kind: 'min_weakness', value: 3 },
+      });
+      const caseAState: RunState = {
+        ...caseABase,
+        floor: 3,
+        party: { ...caseABase.party, activeIndex: 0, members: [rustBreaker] },
+        battle: {
+          ...caseABase.battle!,
+          encounterId: 'enc_f3_boss_abyss',
+          isBoss: true,
+          bossState: makeAbyssBossState(1),
+        },
+      };
+      const planA = decideBattleAction(caseAState, new BattleUiMirror());
+      expect(planA.keys).not.toContain('Tab');
+      expect(planA.simInput).toMatchObject({ type: 'use_skill', targetIndex: 0 });
+      const afterA = stepShadow(caseAState, planA.simInput);
+      expect(afterA.lastEvents.some((ev) => ev.type === 'boss_charge_interrupted')).toBe(true);
+
+      // Case B: remainingTurns === 1, unbound boss chanceBp: 5000, breakable shield:
+      // MUST break boss shield (`boss_charge_interrupted`) instead of `attempt_pact`,
+      // and MUST prefer non-piercing `corrode_rend` over higher-scoring `pierceShield: true` `ember_furnace`!
+      const pierceVsBreakAlly = makeEnemy('corrode_rust', 'ally-pierce-vs-break', 'front', {
+        hp: 100,
+        maxHp: 100,
+        shield: 12,
+        atk: 20,
+        charge: 1,
+        skillIds: ['ember_furnace', 'corrode_rend'],
+      });
+      const caseBBase = makeBattleRunState({
+        enemies: [abyssBoss],
+        activeIndex: 0,
+        turn: 3,
+        isBoss: true,
+        chanceBp: 5000,
+        conditionMet: true,
+        bondCondition: null,
+      });
+      const caseBState: RunState = {
+        ...caseBBase,
+        floor: 3,
+        codex: { ...caseBBase.codex, entries: {}, pactedSpeciesCount: 0 },
+        party: { ...caseBBase.party, activeIndex: 0, members: [pierceVsBreakAlly] },
+        battle: {
+          ...caseBBase.battle!,
+          encounterId: 'enc_f3_boss_abyss',
+          isBoss: true,
+          bossState: makeAbyssBossState(1),
+        },
+      };
+      const planB = decideBattleAction(caseBState, new BattleUiMirror());
+      expect(planB.simInput).toMatchObject({ type: 'use_skill', skillIndex: 1, targetIndex: 0 });
+      expect(planB.reason).toContain('corrode_rend');
+      const afterB = stepShadow(caseBState, planB.simInput);
+      expect(afterB.lastEvents.some((ev) => ev.type === 'boss_charge_interrupted')).toBe(true);
+
+      // Case C: remainingTurns === 2, active lacks shield-break, bench has healthy uncountered
+      // `strip_shield` ally (`corrode_rust`, metal vs water boss) -> switches in bench breaker!
+      const nonBreakerActive = makeEnemy('echo_well', 'ally-well-no-break', 'front', {
+        hp: 90,
+        maxHp: 90,
+        shield: 10,
+        atk: 12,
+        charge: 1,
+        skillIds: ['echo_ripple', 'echo_lullaby'],
+      });
+      const benchRustBreaker = makeEnemy('corrode_rust', 'ally-rust-bench', 'back', {
+        hp: 100,
+        maxHp: 100,
+        shield: 12,
+        atk: 20,
+        charge: 1,
+      });
+      const caseCBase = makeBattleRunState({
+        enemies: [abyssBoss],
+        activeIndex: 0,
+        turn: 3,
+        isBoss: true,
+        pactedSpeciesIds: ['corrode_abyss'],
+        chanceBp: 3000,
+        conditionMet: false,
+        bondCondition: { kind: 'min_weakness', value: 3 },
+      });
+      const caseCState: RunState = {
+        ...caseCBase,
+        floor: 3,
+        party: {
+          ...caseCBase.party,
+          activeIndex: 0,
+          members: [nonBreakerActive, benchRustBreaker],
+        },
+        battle: {
+          ...caseCBase.battle!,
+          encounterId: 'enc_f3_boss_abyss',
+          isBoss: true,
+          bossState: makeAbyssBossState(2),
+        },
+      };
+      const planC = decideBattleAction(caseCState, new BattleUiMirror());
+      expect(planC.simInput).toEqual({ type: 'switch_active', memberIndex: 1 });
+      expect(planC.keys).toEqual(['Digit2']);
+
+      // Case D (RedTeam Audit-R4 Closure [P1]): gameover preview on unbreakable remainingTurns === 1
+      // MUST NOT fabricate activeCanInterruptBossCharge=true and suppress a run-saving high-chance pact!
+      const highShieldBoss = makeEnemy('corrode_abyss', 'boss-f3-abyss', 'front', {
+        hp: 160,
+        maxHp: 200,
+        shield: 90,
+        def: 15,
+      });
+      const fragileActiveForPact = makeEnemy('echo_well', 'ally-fragile-pact', 'front', {
+        hp: 25,
+        maxHp: 90,
+        shield: 0,
+        atk: 10,
+        charge: 0,
+        skillIds: ['echo_ripple'],
+      });
+      const caseDBase = makeBattleRunState({
+        enemies: [highShieldBoss],
+        activeIndex: 0,
+        turn: 4,
+        isBoss: true,
+        pactedSpeciesIds: [],
+        chanceBp: 9000,
+        conditionMet: true,
+        bondCondition: null,
+      });
+      const caseDState: RunState = {
+        ...caseDBase,
+        floor: 3,
+        codex: { ...caseDBase.codex, entries: {}, pactedSpeciesCount: 0 },
+        party: { ...caseDBase.party, activeIndex: 0, members: [fragileActiveForPact] },
+        battle: {
+          ...caseDBase.battle!,
+          encounterId: 'enc_f3_boss_abyss',
+          isBoss: true,
+          bossState: makeAbyssBossState(1),
+        },
+      };
+      // Sanity: casting echo_ripple truly leads to gameover (party wipe by abyss_deluge)
+      expect(
+        stepShadow(caseDState, { type: 'use_skill', skillIndex: 0, targetIndex: 0 }).phase,
+      ).toBe('gameover');
+      const planD = decideBattleAction(caseDState, new BattleUiMirror());
+      expect(planD.simInput).toMatchObject({ type: 'attempt_pact', targetIndex: 0 });
+
+      // Case E (RedTeam Audit-R4 Closure [P1]): non-shield_break interruptKind boss (`counter_element`)
+      // whose small shield breaks to 0 via neutral Metal attacker (NOT emitting boss_charge_interrupted)
+      // MUST NOT suppress high-chance attempt_pact!
+      const smallShieldBoss = makeEnemy('corrode_abyss', 'boss-f3-abyss', 'front', {
+        hp: 160,
+        maxHp: 200,
+        shield: 5,
+        def: 10,
+      });
+      const caseEState: RunState = {
+        ...caseDBase,
+        floor: 3,
+        codex: { ...caseDBase.codex, entries: {}, pactedSpeciesCount: 0 },
+        party: { ...caseDBase.party, activeIndex: 0, members: [rustBreaker] },
+        battle: {
+          ...caseDBase.battle!,
+          encounterId: 'enc_f3_boss_abyss',
+          isBoss: true,
+          enemies: [smallShieldBoss],
+          bossState: {
+            ...makeAbyssBossState(1),
+            charge: {
+              ...makeAbyssBossState(1).charge!,
+              interruptKinds: ['counter_element'],
+            },
+          },
+        },
+      };
+      // Non-vacuous sanity: neutral Metal breaks shield to 0 WITHOUT emitting boss_charge_interrupted
+      const afterBreakE = stepShadow(caseEState, { type: 'use_skill', skillIndex: 0, targetIndex: 0 });
+      expect(afterBreakE.battle?.enemies[0]?.shield ?? 0).toBe(0);
+      expect(afterBreakE.lastEvents.some((ev) => ev.type === 'boss_charge_interrupted')).toBe(false);
+      const planE = decideBattleAction(caseEState, new BattleUiMirror());
+      expect(planE.simInput).toMatchObject({ type: 'attempt_pact', targetIndex: 0 });
+
+      // Case F (RedTeam Audit-R4 Closure [P1]): Section 4c bench shield-breaker lookahead MUST NOT
+      // treat a suicidal followPreview.phase === 'gameover' as full shield break!
+      const suicidalBenchStripper = makeEnemy('corrode_rust', 'ally-suicidal-bench', 'back', {
+        hp: 15,
+        maxHp: 20, // >= 55% HP ratio so it passes initial health filter, survives free T1 switch, but wipes on T2 abyss_deluge!
+        shield: 0,
+        atk: 10,
+        charge: 0,
+        skillIds: ['corrode_rend'], // cannot break 90 shield -> followPreview triggers gameover!
+      });
+      const fragileActiveForBenchLookahead = makeEnemy('echo_well', 'ally-fragile-bench-check', 'front', {
+        hp: 20,
+        maxHp: 30,
+        shield: 0,
+        atk: 12,
+        charge: 0,
+        skillIds: ['echo_ripple'],
+      });
+      const caseFState: RunState = {
+        ...caseCBase,
+        floor: 3,
+        party: {
+          ...caseCBase.party,
+          activeIndex: 0,
+          members: [fragileActiveForBenchLookahead, suicidalBenchStripper],
+        },
+        battle: {
+          ...caseCBase.battle!,
+          encounterId: 'enc_f3_boss_abyss',
+          isBoss: true,
+          enemies: [highShieldBoss],
+          bossState: makeAbyssBossState(2),
+        },
+      };
+      // Non-vacuous sanity: switching into suicidalBenchStripper then casting corrode_rend wipes the party!
+      const swF = stepShadow(caseFState, { type: 'switch_active', memberIndex: 1 });
+      expect(swF.phase).toBe('battle');
+      expect(stepShadow(swF, { type: 'use_skill', skillIndex: 0, targetIndex: 0 }).phase).toBe('gameover');
+      const planF = decideBattleAction(caseFState, new BattleUiMirror());
+      expect(planF.simInput.type).not.toBe('switch_active');
+
+      // Repro #5 (Zero-damage support/heal skills skip offensive WuXing +85/-55):
+      // (a) echo_sheng (80/80 HP, 20 shield, Turn 10) vs bound seal_stele (Earth):
+      //     MUST cast attacking echo_shatter, NOT wood ally_all 0-dmg echo_chorus!
+      const earthStele = makeEnemy('seal_stele', 'foe-earth-stele', 'front', {
+        hp: 80,
+        maxHp: 104,
+        shield: 0,
+        statuses: [],
+      });
+      const shengUnit = makeEnemy('echo_sheng', 'ally-echo-sheng', 'front', {
+        hp: 80,
+        maxHp: 80,
+        shield: 20,
+        charge: 2,
+        skillIds: ['echo_chorus', 'echo_shatter'],
+      });
+      const shengBase = makeBattleRunState({
+        enemies: [earthStele],
+        activeIndex: 0,
+        turn: 10,
+        pactedSpeciesIds: ['seal_stele'],
+      });
+      const shengState: RunState = {
+        ...shengBase,
+        party: { ...shengBase.party, activeIndex: 0, members: [shengUnit] },
+        battle: { ...shengBase.battle!, encounterId: 'enc_wuxing_support_sheng' },
+      };
+      const shengPlan = decideBattleAction(shengState, new BattleUiMirror());
+      expect(shengPlan.simInput).toMatchObject({ type: 'use_skill', skillIndex: 1 });
+      expect(shengPlan.reason).toContain('echo_shatter');
+      expect(shengPlan.reason).not.toContain('echo_chorus');
+
+      // (b) echo_well (14/70 HP) vs bound seal_stele (Earth):
+      //     MUST cast healing water ally_all echo_lullaby (skipping -55 WuXing), NOT echo_ripple!
+      const wellUnit = makeEnemy('echo_well', 'ally-echo-well', 'front', {
+        hp: 14,
+        maxHp: 70,
+        shield: 0,
+        charge: 1,
+      });
+      const wellBase = makeBattleRunState({
+        enemies: [earthStele],
+        activeIndex: 0,
+        turn: 2,
+        pactedSpeciesIds: ['seal_stele'],
+      });
+      const wellState: RunState = {
+        ...wellBase,
+        party: { ...wellBase.party, activeIndex: 0, members: [wellUnit] },
+        battle: { ...wellBase.battle!, encounterId: 'enc_wuxing_support_well' },
+      };
+      const wellPlan = decideBattleAction(wellState, new BattleUiMirror());
+      expect(wellPlan.simInput).toMatchObject({ type: 'use_skill', skillIndex: 1 });
+      expect(wellPlan.reason).toContain('echo_lullaby');
+      expect(wellPlan.reason).not.toContain('echo_ripple');
+    });
+
+    it('#28 (Audit R4 Cat-3: WalkBurst perf, ReloadSegment budget/0-frame, Suite/Campaign battleEntry Hz, 0Hz preset & Probe pauseDepth/cooldown/sub-frame)', () => {
+      const fp60: FramePacingSummary = {
+        totalFrames: 60,
+        medianMs: 16.67,
+        effectiveHz: 60,
+        maxFrameMs: 16.8,
+        p95Ms: 16.8,
+        p99Ms: 16.8,
+        over20ms: 0,
+        over33ms: 0,
+        over50ms: 0,
+        droppedFramesVsMedian: 0,
+        maxExcessOverMedianMs: 0.13,
+        bootFrames: 5,
+        bootMaxFrameMs: 16.8,
+      };
+      const emptyLongTasks = {
+        supported: true,
+        bootCount: 0,
+        bootMaxMs: 0,
+        gameplayCount: 0,
+        gameplayMaxMs: 0,
+        gameplayTotalMs: 0,
+        totalCount: 0,
+        maxDurationMs: 0,
+      };
+      const makeBattleMetric = (ov?: Partial<BattleEntryMetric>): BattleEntryMetric => ({
+        battleIndex: 1,
+        segmentBattleIndex: 1,
+        floor: 1,
+        isBoss: false,
+        speciesId: 'echo_eave',
+        expectedTotalMs: 1020,
+        expectedInputUnlockMs: 820,
+        hudVisibleMs: 820,
+        entranceDurationMs: 830,
+        frameCount: 49,
+        medianMs: 16.7,
+        segmentMedianMs: 16.7,
+        segmentEffectiveHz: 60,
+        maxFrameMs: 16.8,
+        p95FrameMs: 16.8,
+        droppedFramesVsMedian: 0,
+        maxExcessOverMedianMs: 0.1,
+        framesOver20ms: 0,
+        framesOver33ms: 0,
+        framesOver50ms: 0,
+        longTasksCount: 0,
+        longTasksMaxMs: 0,
+        ...ov,
+      });
+
+      // Repro #11 (`aggregateProbeTelemetry` 0-frame reload segment):
+      // 2-segment array where segment 1 has 0 frames (totalFrames: 0, effectiveHz: 0) and
+      // segment 2 has 60Hz MUST populate `segmentHzDriftWarning`!
+      const zeroFrameSeg: ProbeTelemetrySegment = {
+        errors: [],
+        warnings: [],
+        framePacing: {
+          totalFrames: 0,
+          medianMs: 0,
+          effectiveHz: 0,
+          maxFrameMs: 0,
+          p95Ms: 0,
+          p99Ms: 0,
+          over20ms: 0,
+          over33ms: 0,
+          over50ms: 0,
+          droppedFramesVsMedian: 0,
+          maxExcessOverMedianMs: 0,
+          bootFrames: 0,
+          bootMaxFrameMs: 0,
+        },
+        longTasks: emptyLongTasks,
+        battleEntries: [],
+        rawFrames: { gameplayFrameDeltas: [], bootFrameDeltas: [] },
+      };
+      const sixtyHzSeg: ProbeTelemetrySegment = {
+        errors: [],
+        warnings: [],
+        framePacing: fp60,
+        longTasks: emptyLongTasks,
+        battleEntries: [],
+        rawFrames: {
+          gameplayFrameDeltas: Array.from({ length: 60 }, () => 16.67),
+          bootFrameDeltas: [],
+        },
+      };
+      const zeroSegAgg = aggregateProbeTelemetry([zeroFrameSeg, sixtyHzSeg]);
+      expect(zeroSegAgg.segmentHzDriftWarning).toBeDefined();
+      expect(zeroSegAgg.segmentHzDriftWarning!.length).toBeGreaterThan(0);
+
+      // Repro #12a (`collectSuiteHzSamples` & `collectCampaignHzSamples`):
+      // A 60Hz PlaythroughSummary containing a 24Hz (medianMs: 41.7) battleEntry MUST include 24Hz
+      // in BOTH collectSuiteHzSamples and collectCampaignHzSamples!
+      const runWith24HzBattle: Pick<
+        PlaythroughSummary,
+        'runLabel' | 'framePacing' | 'reloadSegments' | 'battleEntries'
+      > = {
+        runLabel: 'seed42-normal-run1',
+        framePacing: fp60,
+        battleEntries: [
+          makeBattleMetric({
+            frameCount: 20,
+            medianMs: 41.7,
+            segmentMedianMs: 16.7,
+            segmentEffectiveHz: 60,
+          }),
+        ],
+      };
+      const suiteHzSamples = collectSuiteHzSamples([runWith24HzBattle], []);
+      expect(suiteHzSamples.some((s) => s.effectiveHz === 24)).toBe(true);
+      const campaignHzSamples = collectCampaignHzSamples([
+        { run1: runWith24HzBattle, run2: null },
+      ]);
+      expect(campaignHzSamples.some((s) => s.effectiveHz === 24)).toBe(true);
+
+      // Repro #12b (`validateBattleEntries(..., 'both')` 0Hz preset):
+      // When ui-reduced has battleEntries.length > 0 with medianMs: 0, segmentMedianMs: undefined,
+      // and framePacing.medianMs: 0, validateBattleEntries MUST return an error!
+      const zeroHzPresetErrs = validateBattleEntries(
+        [
+          {
+            runLabel: 'seed42-normal',
+            motion: 'normal',
+            framePacing: { medianMs: 16.7 },
+            battleEntries: [makeBattleMetric()],
+          },
+          {
+            runLabel: 'seed42-ui-reduced-0hz',
+            motion: 'ui-reduced',
+            framePacing: { medianMs: 0 },
+            battleEntries: [
+              makeBattleMetric({
+                expectedTotalMs: 340,
+                expectedInputUnlockMs: 340,
+                hudVisibleMs: 340,
+                entranceDurationMs: 350,
+                frameCount: 20,
+                medianMs: 0,
+                segmentMedianMs: undefined,
+                segmentEffectiveHz: undefined,
+                maxFrameMs: 0,
+                p95FrameMs: 0,
+                maxExcessOverMedianMs: 0,
+              }),
+            ],
+          },
+        ],
+        'both',
+      );
+      expect(zeroHzPresetErrs.length).toBeGreaterThan(0);
+
+      // Repro #13 (`PASSIVE_PROBE_SCRIPT` re-entrant `pauseDepth` + unified 2-rAF cooldown pause window):
+      const rafCallbacks: Array<(ts: number) => void> = [];
+      let nowMs = 1000;
+      let barHidden = true;
+      let barOpacity = '0';
+      let emitLongTask: ((startTime: number, duration: number) => void) | null = null;
+      class FakePerformanceObserver {
+        private readonly cb: (list: {
+          getEntries: () => Array<{ startTime: number; duration: number; name: string }>;
+        }) => void;
+        public constructor(
+          cb: (list: {
+            getEntries: () => Array<{ startTime: number; duration: number; name: string }>;
+          }) => void,
+        ) {
+          this.cb = cb;
+        }
+        public observe(): void {
+          emitLongTask = (startTime: number, duration: number) => {
+            this.cb({
+              getEntries: () => [{ startTime, duration, name: 'self' }],
+            });
+          };
+        }
+      }
+      const pauseWin: Record<string, unknown> = {
+        requestAnimationFrame: (cb: (ts: number) => void) => {
+          rafCallbacks.push(cb);
+          return rafCallbacks.length;
+        },
+        performance: { now: () => nowMs },
+        addEventListener: () => {},
+        matchMedia: () => ({ matches: false }),
+      };
+      const pauseBar = {
+        get hidden() {
+          return barHidden;
+        },
+        style: {
+          get opacity() {
+            return barOpacity;
+          },
+          pointerEvents: '',
+        },
+      };
+      const pauseDoc = {
+        querySelector: (sel: string) =>
+          sel === '.nc-binding-bar'
+            ? pauseBar
+            : sel === '.nc-minimap-panel'
+              ? { hidden: true }
+              : null,
+        querySelectorAll: () => [],
+      };
+      const initPauseProbe = new Function(
+        'window',
+        'document',
+        'performance',
+        'MutationObserver',
+        'PerformanceObserver',
+        'CanvasRenderingContext2D',
+        PASSIVE_PROBE_SCRIPT,
+      );
+      initPauseProbe(
+        pauseWin,
+        pauseDoc,
+        pauseWin.performance,
+        undefined,
+        FakePerformanceObserver,
+        undefined,
+      );
+      const pauseProbe = pauseWin.__ncPlaytestProbe as {
+        readonly markGameplayReady: () => number;
+        readonly pausePerfRecording: () => number;
+        readonly resumePerfRecording: () => number;
+        readonly beginBattleEntry: (
+          total: number,
+          hud: number,
+          meta?: Record<string, unknown>,
+        ) => void;
+        readonly getBattleEntryStatus: () => BattleEntryStatus;
+        readonly endBattleEntry: () => BattleEntryMetric | null;
+        readonly getTelemetrySegment: () => ProbeTelemetrySegment;
+      };
+      const tickPauseRaf = (stepMs: number): void => {
+        nowMs += stepMs;
+        const cb = rafCallbacks.shift();
+        if (cb) cb(nowMs);
+      };
+      expect(emitLongTask).not.toBeNull();
+      pauseProbe.markGameplayReady();
+      tickPauseRaf(16.7);
+      tickPauseRaf(16.7);
+      const framesBeforeNestedPause =
+        pauseProbe.getTelemetrySegment().rawFrames.gameplayFrameDeltas.length;
+      // Pause twice, resume once -> depth stays 1 (STILL paused!):
+      // BOTH a 95ms rAF frame AND a 70ms LongTask MUST remain ignored until the 2nd resume!
+      pauseProbe.pausePerfRecording();
+      pauseProbe.pausePerfRecording();
+      pauseProbe.resumePerfRecording();
+      emitLongTask!(nowMs + 10, 70);
+      tickPauseRaf(16.7);
+      tickPauseRaf(16.7);
+      tickPauseRaf(95);
+      const segWhileNestedPaused = pauseProbe.getTelemetrySegment();
+      expect(segWhileNestedPaused.rawFrames.gameplayFrameDeltas.length).toBe(
+        framesBeforeNestedPause,
+      );
+      expect(segWhileNestedPaused.framePacing.maxFrameMs).toBeLessThan(50);
+      expect(segWhileNestedPaused.longTasks.gameplayCount).toBe(0);
+
+      // Final 2nd resume exits pause -> after 2 cooldown rAFs, normal rAF recording resumes
+      pauseProbe.resumePerfRecording();
+      tickPauseRaf(16.7); // cooldown #1
+      tickPauseRaf(16.7); // cooldown #2
+      tickPauseRaf(16.7); // first resumed frame
+      expect(pauseProbe.getTelemetrySegment().rawFrames.gameplayFrameDeltas.length).toBe(
+        framesBeforeNestedPause + 1,
+      );
+
+      // Unified 2-rAF cooldown pause window: during the 2 skipped cooldown rAFs after resume,
+      // a 70ms LongTask MUST be excluded AND cooldown elapsed time (160ms) MUST NOT inflate entranceDurationMs!
+      barHidden = true;
+      barOpacity = '0';
+      pauseProbe.beginBattleEntry(1020, 764, { expectedInputUnlockMs: 820 });
+      tickPauseRaf(16.7); // anchors entranceActualStartTs
+      for (let i = 0; i < 5; i += 1) {
+        tickPauseRaf(16.7); // 83.5ms unpaused pre-HUD
+      }
+      pauseProbe.pausePerfRecording();
+      nowMs += 200; // 200ms explicit pause
+      pauseProbe.resumePerfRecording();
+      const cooldownLtStart = nowMs + 5;
+      tickPauseRaf(80); // skipped cooldown rAF #1 (+80ms)
+      emitLongTask!(cooldownLtStart, 70); // 70ms LongTask strictly inside cooldown window
+      tickPauseRaf(80); // skipped cooldown rAF #2 (+80ms; total 160ms cooldown)
+      barHidden = false;
+      barOpacity = '';
+      tickPauseRaf(16.7); // HUD visible (unpaused ~100.2ms; buggy w/ cooldown ~260.2ms)
+      tickPauseRaf(30);
+      tickPauseRaf(30); // finishes entrance (unpaused ~160.2ms; buggy w/ cooldown ~320.2ms)
+      const cooldownMetric = pauseProbe.endBattleEntry();
+      expect(cooldownMetric).not.toBeNull();
+      expect(pauseProbe.getTelemetrySegment().longTasks.gameplayCount).toBe(0);
+      expect(cooldownMetric!.longTasksCount).toBe(0);
+      expect(cooldownMetric!.entranceDurationMs).toBeGreaterThan(120);
+      expect(cooldownMetric!.entranceDurationMs).toBeLessThan(200);
+
+      // Repro #14 (`PASSIVE_PROBE_SCRIPT` sub-frame `effectiveDt` filter):
+      // Triggering beginBattleEntry() 2ms before next rAF (prevRafTs=100, start=114.7, ts=116.7 ->
+      // effectiveDt=2ms) MUST NOT push the 2ms partial slice into frameDeltas or increment preHudFrames!
+      const subRafCbs: Array<(ts: number) => void> = [];
+      let subNowMs = 83.3;
+      let subBarHidden = true;
+      let subBarOpacity = '0';
+      let subKeydownHandler: (() => void) | null = null;
+      const subWin: Record<string, unknown> = {
+        requestAnimationFrame: (cb: (ts: number) => void) => {
+          subRafCbs.push(cb);
+          return subRafCbs.length;
+        },
+        performance: { now: () => subNowMs },
+        addEventListener: (ev: string, cb: () => void) => {
+          if (ev === 'keydown') {
+            subKeydownHandler = cb;
+          }
+        },
+        matchMedia: () => ({ matches: false }),
+      };
+      const subBar = {
+        get hidden() {
+          return subBarHidden;
+        },
+        style: {
+          get opacity() {
+            return subBarOpacity;
+          },
+          pointerEvents: '',
+        },
+      };
+      const subDoc = {
+        querySelector: (sel: string) =>
+          sel === '.nc-binding-bar'
+            ? subBar
+            : sel === '.nc-minimap-panel'
+              ? { hidden: false }
+              : null,
+        querySelectorAll: () => [],
+      };
+      const initSubProbe = new Function(
+        'window',
+        'document',
+        'performance',
+        'MutationObserver',
+        'PerformanceObserver',
+        'CanvasRenderingContext2D',
+        PASSIVE_PROBE_SCRIPT,
+      );
+      initSubProbe(subWin, subDoc, subWin.performance, undefined, undefined, undefined);
+      const subProbe = subWin.__ncPlaytestProbe as {
+        readonly markGameplayReady: () => number;
+        readonly beginBattleEntry: (
+          total: number,
+          hud: number,
+          meta?: Record<string, unknown>,
+        ) => void;
+        readonly getBattleEntryStatus: () => BattleEntryStatus;
+        readonly endBattleEntry: () => BattleEntryMetric | null;
+      };
+      const tickSubRafTo = (targetTs: number): void => {
+        subNowMs = targetTs;
+        const cb = subRafCbs.shift();
+        if (cb) cb(subNowMs);
+      };
+      expect(subKeydownHandler).not.toBeNull();
+      subProbe.markGameplayReady();
+      tickSubRafTo(100); // prevRafTs = 100
+
+      // 14a: 2ms partial slice MUST NOT enter frameDeltas (frameCount stays 1, medianMs stays 16.7ms)
+      subNowMs = 114.7;
+      subProbe.beginBattleEntry(1020, 764, { expectedInputUnlockMs: 820 });
+      subKeydownHandler!(); // entranceActualStartTs = 114.7
+      tickSubRafTo(116.7); // effectiveDt = 2ms (partial slice -> MUST be filtered!)
+      tickSubRafTo(133.4); // full 16.7ms frame
+      const subMetric1 = subProbe.endBattleEntry();
+      expect(subMetric1).not.toBeNull();
+      expect(subMetric1!.frameCount).toBe(1);
+      expect(subMetric1!.medianMs).toBeCloseTo(16.7, 1);
+
+      // 14b: 2ms partial slice MUST NOT increment preHudFrames (3 real 41.7ms pre-HUD frames stay < 4,
+      // keeping isLowHz=false & postHudPerFrameCap=50ms instead of clamping 45ms down to 25ms!)
+      subBarHidden = true;
+      subBarOpacity = '0';
+      tickSubRafTo(200); // prevRafTs = 200
+      subNowMs = 214.7;
+      subProbe.beginBattleEntry(200, 100, { expectedInputUnlockMs: 200 });
+      subKeydownHandler!(); // entranceActualStartTs = 214.7
+      tickSubRafTo(216.7); // effectiveDt = 2ms (partial slice -> MUST NOT increment preHudFrames!)
+      tickSubRafTo(258.4); // 41.7ms pre-HUD frame #1
+      tickSubRafTo(300.1); // 41.7ms pre-HUD frame #2
+      subBarHidden = false;
+      subBarOpacity = '';
+      tickSubRafTo(341.8); // 41.7ms pre-HUD frame #3 + HUD visible
+      tickSubRafTo(386.8); // 45ms post-HUD frame -> full 45ms if preHudFrames=3, clamped to 25ms if buggy preHudFrames=4!
+      expect(subProbe.getBattleEntryStatus().clampedElapsedSinceHudMs).toBeCloseTo(45, 1);
+      const subMetric2 = subProbe.endBattleEntry();
+      expect(subMetric2).not.toBeNull();
+      expect(subMetric2!.frameCount).toBe(4);
+
+      // Repro #2c (Mid-run F5 reload modal guard) & #2d (resolveModeSummary default-7):
+      const baseExplore = createShadowRun(42, 5);
+      expect(canTriggerMidRunReload(baseExplore)).toBe(true);
+      expect(
+        canTriggerMidRunReload({
+          ...baseExplore,
+          pendingBattleReward: { encounterId: 'enc_f1_elite_rust', source: 'elite', relicIds: [] },
+        }),
+      ).toBe(false);
+      expect(
+        canTriggerMidRunReload({
+          ...baseExplore,
+          pendingShrineOffer: { shrineId: 'shrine_1', relicIds: [] },
+        }),
+      ).toBe(false);
+      expect(
+        resolveModeSummary({
+          legacy: false,
+          shrineChoiceMode: true,
+          sanctuaryMode: true,
+          vaultMode: true,
+          trapMode: true,
+          floorThemeMode: true,
+          dedupeFloorEncounters: true,
+          battleRewardMode: true,
+        }),
+      ).toContain('default-7');
+
+      // Repro #10 (WalkBurst perf budget catches LongTasks & >50ms stalls):
+      const cleanBurstErrs = validateWalkBurstPerf({
+        label: 'walk-clean',
+        framePacing: fp60,
+        longTasks: emptyLongTasks,
+      });
+      expect(cleanBurstErrs).toEqual([]);
+      const badBurstErrs = validateWalkBurstPerf({
+        label: 'walk-stalled',
+        framePacing: { ...fp60, maxFrameMs: 92, over50ms: 1 },
+        longTasks: {
+          ...emptyLongTasks,
+          gameplayCount: 1,
+          gameplayMaxMs: 120,
+          gameplayTotalMs: 120,
+          totalCount: 1,
+          maxDurationMs: 120,
+        },
+      });
+      expect(badBurstErrs.length).toBeGreaterThanOrEqual(2);
+      expect(badBurstErrs.some((e) => e.includes('LongTask'))).toBe(true);
+
+      // Repro #11b (Per-segment reloadSegments catches preReload stall hidden behind slower postReload median & 0-frame segment):
+      const hiddenPreStallReload: {
+        readonly preReload: ReloadSegmentMetrics;
+        readonly postReload: ReloadSegmentMetrics;
+      } = {
+        preReload: {
+          frames: 26,
+          medianMs: 20.8,
+          effectiveHz: 48,
+          p95Ms: 21,
+          p99Ms: 22,
+          over50ms: 1,
+          droppedFramesVsMedian: 1,
+          maxFrameMs: 60, // > 48Hz threshold 20.8 * 2.5 = 52ms!
+          bootMaxFrameMs: 20.8,
+          gameplayLongTasks: 0,
+          bootLongTasks: 0,
+        },
+        postReload: {
+          frames: 1493,
+          medianMs: 25,
+          effectiveHz: 40, // pooled median 25ms -> threshold 62.5ms would hide 60ms!
+          p95Ms: 25.5,
+          p99Ms: 26,
+          over50ms: 0,
+          droppedFramesVsMedian: 0,
+          maxFrameMs: 26,
+          bootMaxFrameMs: 50,
+          gameplayLongTasks: 0,
+          bootLongTasks: 0,
+        },
+      };
+      const pooledFp40: FramePacingSummary = {
+        ...fp60,
+        effectiveHz: 40,
+        medianMs: 25,
+        maxFrameMs: 60,
+        over50ms: 1,
+      };
+      const pooledPassOnly = validateRunPerfBudget({
+        runLabel: 'reload-pooled',
+        framePacing: pooledFp40,
+        longTasks: emptyLongTasks,
+      });
+      expect(pooledPassOnly).toEqual([]);
+      const segErrs = validateRunPerfBudget(
+        {
+          runLabel: 'reload-per-seg',
+          framePacing: pooledFp40,
+          longTasks: emptyLongTasks,
+        },
+        hiddenPreStallReload,
+      );
+      expect(segErrs.some((e) => e.includes('preReload') && e.includes('60'))).toBe(true);
+      const zeroFrameSegErrs = validateRunPerfBudget(
+        {
+          runLabel: 'reload-zero-seg',
+          framePacing: fp60,
+          longTasks: emptyLongTasks,
+        },
+        {
+          preReload: {
+            ...hiddenPreStallReload.preReload,
+            frames: 0,
+            effectiveHz: 0,
+            medianMs: 0,
+            maxFrameMs: 0,
+            over50ms: 0,
+          },
+          postReload: {
+            ...hiddenPreStallReload.postReload,
+            effectiveHz: 60,
+            medianMs: 16.7,
+            maxFrameMs: 16.8,
+          },
+        },
+      );
+      expect(zeroFrameSegErrs.some((e) => e.includes('preReload'))).toBe(true);
     });
   });
 });

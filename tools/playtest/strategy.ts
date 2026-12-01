@@ -88,6 +88,7 @@ export interface ShadowRunModeOptions {
   readonly trapMode?: boolean;
   readonly floorThemeMode?: boolean;
   readonly dedupeFloorEncounters?: boolean;
+  readonly battleRewardMode?: boolean;
 }
 
 const MODE_QUERY_KEYS: ReadonlyArray<readonly [BrowserMatureModeKey, string]> = [
@@ -97,12 +98,13 @@ const MODE_QUERY_KEYS: ReadonlyArray<readonly [BrowserMatureModeKey, string]> = 
   ['trapMode', 'trap'],
   ['floorThemeMode', 'floorTheme'],
   ['dedupeFloorEncounters', 'dedupe'],
+  ['battleRewardMode', 'battleReward'],
 ];
 
 /**
  * Serializes `BrowserRunModeFlags` into minimal URL query params (without leading `?`/`&`)
  * that round-trip 1:1 through `resolveBrowserRunModeFlags` in `ExploreScene.ts`.
- * Returns `""` for default 6-mode browser entry so `/` stays query-free.
+ * Returns `""` for default 7-mode browser entry so `/` stays query-free.
  */
 export function serializeBrowserRunModeQuery(flags: BrowserRunModeFlags): string {
   const parts: string[] = [];
@@ -143,6 +145,7 @@ function resolveEffectiveShadowModes(options?: ShadowRunModeOptions): BrowserRun
     trapMode: overrides.trapMode ?? base.trapMode,
     floorThemeMode: overrides.floorThemeMode ?? base.floorThemeMode,
     dedupeFloorEncounters: overrides.dedupeFloorEncounters ?? base.dedupeFloorEncounters,
+    battleRewardMode: overrides.battleRewardMode ?? base.battleRewardMode,
     explicitOverrides: overrides as BrowserRunModeOverrides,
   };
 }
@@ -291,15 +294,35 @@ function rarityRank(rarity: Rarity | undefined): number {
 }
 
 /**
- * Mirrors `src/scenes/sceneHelpers.ts:resolveRecommendedPactReplaceSlot`.
+ * Mirrors `src/scenes/sceneHelpers.ts:resolveRecommendedPactReplaceSlot`,
+ * returning `-1` (Codex-only `[0]` bind) when a full 3-member squad is alive,
+ * healthy (`hp / maxHp >= 0.45`), and strictly higher rarity than `targetSpeciesId`.
  */
 export function resolveRecommendedPactReplaceSlot(
   members: readonly CreatureInstance[],
   activeIndex: number,
+  targetSpeciesId?: string,
 ): number {
   const firstFainted = members.findIndex((m) => m.hp <= 0);
   if (firstFainted !== -1) {
     return firstFainted;
+  }
+  if (targetSpeciesId !== undefined && members.length >= 3) {
+    const targetRarity = SPECIES_RARITY_BY_ID.get(targetSpeciesId);
+    if (targetRarity !== undefined) {
+      const targetRank = rarityRank(targetRarity);
+      const allHealthyHigherRarity = members.every((m) => {
+        const safeMaxHp = Math.max(1, m.maxHp);
+        return (
+          m.hp > 0 &&
+          m.hp / safeMaxHp >= 0.45 &&
+          rarityRank(SPECIES_RARITY_BY_ID.get(m.speciesId)) > targetRank
+        );
+      });
+      if (allHealthyHigherRarity) {
+        return -1;
+      }
+    }
   }
   let weakestIdx = -1;
   let weakestRank = Number.MAX_SAFE_INTEGER;
@@ -914,6 +937,25 @@ export function decideBattleAction(state: RunState, mirror: BattleUiMirror): Bot
   // 2. [Tab] target switching (mirrors ExploreScene.cycleBattleTarget 1:1):
   // Switch to an unbound capturable living enemy when current target is already bound in Codex
   // OR has an unachievable `advantage_hits` bond condition (no living party member has the counter element).
+  // While a boss is actively charging (`bossState.charge`), keep focus locked on the boss unless `clear_adds` is the sole interrupt kind.
+  const bossCharge = battle.bossState?.charge ?? null;
+  const resolvedBossIdx =
+    battle.bossState?.bossUid !== undefined
+      ? battle.enemies.findIndex((e) => e.uid === battle.bossState!.bossUid)
+      : 0;
+  const bossIdx = resolvedBossIdx >= 0 ? resolvedBossIdx : 0;
+  const bossUnit = battle.enemies[bossIdx];
+  const activeBossCharge =
+    bossCharge !== null && bossUnit !== undefined && bossUnit.hp > 0
+      ? { charge: bossCharge, boss: bossUnit, bossIndex: bossIdx }
+      : null;
+  const lockTargetOnChargingBoss =
+    activeBossCharge !== null &&
+    !(
+      activeBossCharge.charge.interruptKinds.length === 1 &&
+      activeBossCharge.charge.interruptKinds[0] === 'clear_adds'
+    );
+
   const prefixKeys: string[] = [];
   const livingIndices: number[] = [];
   for (let i = 0; i < battle.enemies.length; i += 1) {
@@ -921,7 +963,21 @@ export function decideBattleAction(state: RunState, mirror: BattleUiMirror): Bot
       livingIndices.push(i);
     }
   }
-  if (livingIndices.length >= 2 && battle.pactAttempts < battle.maxPactAttempts) {
+  if (lockTargetOnChargingBoss && activeBossCharge !== null) {
+    if (selectedTargetIndex !== activeBossCharge.bossIndex) {
+      const curPos = livingIndices.indexOf(selectedTargetIndex);
+      const bossPos = livingIndices.indexOf(activeBossCharge.bossIndex);
+      if (curPos >= 0 && bossPos >= 0 && bossPos !== curPos) {
+        const tabCount = (bossPos - curPos + livingIndices.length) % livingIndices.length;
+        for (let t = 0; t < tabCount; t += 1) {
+          prefixKeys.push('Tab');
+        }
+        mirror.selectedTargetIndex = activeBossCharge.bossIndex;
+        mirror.hasManualTargetSelection = true;
+        selectedTargetIndex = activeBossCharge.bossIndex;
+      }
+    }
+  } else if (livingIndices.length >= 2 && battle.pactAttempts < battle.maxPactAttempts) {
     const curTarget = battle.enemies[selectedTargetIndex];
     const curAlreadyPacted =
       curTarget !== undefined && (state.codex.entries[curTarget.speciesId]?.pactedCount ?? 0) > 0;
@@ -1017,6 +1073,10 @@ export function decideBattleAction(state: RunState, mirror: BattleUiMirror): Bot
   const castableSlots: Array<{ readonly slot: ActiveSkillSlot; readonly preview: RunState }> = [];
   let activeHasCastablePactSetup = false;
   let activeHasZeroCostSetup = false;
+  let activeInterruptsBossCharge = false;
+  let activeCanInterruptBossCharge = false;
+  let activeHasBossStripShield = false;
+  let activeMaxBossShieldDmg = 0;
 
   for (const slot of activeSlots) {
     const preview = previewSkillCast(state, slot, selectedTargetIndex, mirror.hasManualTargetSelection);
@@ -1024,6 +1084,38 @@ export function decideBattleAction(state: RunState, mirror: BattleUiMirror): Bot
       continue;
     }
     castableSlots.push({ slot, preview });
+    if (activeBossCharge !== null && preview.phase !== 'gameover') {
+      const slotInterrupts = preview.lastEvents.some(
+        (ev) => ev.type === 'boss_charge_interrupted',
+      );
+      if (slotInterrupts) {
+        activeInterruptsBossCharge = true;
+        activeCanInterruptBossCharge = true;
+      }
+      if (
+        activeBossCharge.charge.interruptKinds.includes('shield_break') &&
+        activeBossCharge.boss.shield > 0
+      ) {
+        const previewBoss = preview.battle?.enemies.find(
+          (e) => e.uid === activeBossCharge.boss.uid,
+        );
+        const shieldDmg =
+          preview.phase === 'battle' && previewBoss !== undefined && previewBoss.hp > 0
+            ? Math.max(0, activeBossCharge.boss.shield - previewBoss.shield)
+            : slotInterrupts
+              ? activeBossCharge.boss.shield
+              : 0;
+        if (shieldDmg > activeMaxBossShieldDmg) {
+          activeMaxBossShieldDmg = shieldDmg;
+        }
+        const slotHasStrip =
+          slot.def?.effect === 'strip_shield' ||
+          slot.def?.effects?.some((e) => e.kind === 'strip_shield') === true;
+        if (slotHasStrip && shieldDmg > 0) {
+          activeHasBossStripShield = true;
+        }
+      }
+    }
     const usesBackAuto =
       !mirror.hasManualTargetSelection && slot.rowTarget === 'back' && backLiving !== undefined;
     const hitsSelectedTarget =
@@ -1075,7 +1167,13 @@ export function decideBattleAction(state: RunState, mirror: BattleUiMirror): Bot
   }
 
   // 3. Pact evaluation (aligned 1:1 with ExploreScene.requestAttemptPact targeting selectedTargetIndex).
+  // Suppress pact on an imminent boss charge ultimate (remainingTurns <= 1) whenever active can break/interrupt it.
+  const suppressPactForBossInterrupt =
+    activeBossCharge !== null &&
+    activeBossCharge.charge.remainingTurns <= 1 &&
+    activeCanInterruptBossCharge;
   const canAttemptPact =
+    !suppressPactForBossInterrupt &&
     target !== undefined &&
     target.hp > 0 &&
     !alreadyPacted &&
@@ -1106,7 +1204,20 @@ export function decideBattleAction(state: RunState, mirror: BattleUiMirror): Bot
       const replaceSlotIndex = resolveRecommendedPactReplaceSlot(
         state.party.members,
         state.party.activeIndex,
+        target?.speciesId,
       );
+      if (replaceSlotIndex === -1) {
+        return {
+          keys: [...prefixKeys, 'KeyP', 'Digit0'],
+          expectsPactReplaceModal: true,
+          simInput: {
+            type: 'attempt_pact',
+            targetIndex: selectedTargetIndex,
+            replaceSlotIndex: -1,
+          },
+          reason: `pact_codex_only_chance_${Math.round(targetPactFactors.chanceBp / 100)}pct`,
+        };
+      }
       return {
         keys: [...prefixKeys, 'KeyP', 'Enter'],
         expectsPactReplaceModal: true,
@@ -1131,7 +1242,7 @@ export function decideBattleAction(state: RunState, mirror: BattleUiMirror): Bot
 
   // 4. Tactical switch if active HP is low and a healthier/advantaged bench ally is available
   // (rank ALL eligible uncountered bench candidates and pick the highest-scoring survivor via real-sim lookahead).
-  if (!mirror.lastActionWasSwitch && activeHpRatio <= 0.32 && target !== undefined) {
+  if (!mirror.lastActionWasSwitch && !suppressPactForBossInterrupt && activeHpRatio <= 0.32 && target !== undefined) {
     const activeRel = getWuXingMatchup(active.element, target.element);
     const rankedCandidates: Array<{ readonly idx: number; readonly score: number }> = [];
     for (let i = 0; i < state.party.members.length; i += 1) {
@@ -1183,7 +1294,7 @@ export function decideBattleAction(state: RunState, mirror: BattleUiMirror): Bot
   // 4b. Stalemate breaker: on long fights (turn >= 12), compare a single transitive effective-offense
   // scalar across active vs healthy bench allies so switching A -> B and B -> A are mutually exclusive
   // (mathematically impossible to oscillate) while breaking low-ATK tank stalemates cleanly.
-  if (!mirror.lastActionWasSwitch && battle.turn >= 12 && target !== undefined) {
+  if (!mirror.lastActionWasSwitch && !suppressPactForBossInterrupt && battle.turn >= 12 && target !== undefined) {
     const effectiveOffense = (member: CreatureInstance): number => {
       const rel = getWuXingMatchup(member.element, target.element);
       const mult = rel === 'advantage' ? 1.25 : rel === 'disadvantage' ? 0.8 : 1.0;
@@ -1231,6 +1342,102 @@ export function decideBattleAction(state: RunState, mirror: BattleUiMirror): Bot
     }
   }
 
+  // 4c. Boss charge (remainingTurns >= 2, free channeling turn): when charging boss requires
+  // shield_break and active lacks a 1-turn break / strip_shield, switch in the best healthy
+  // uncountered bench shield-breaker verified via real-sim lookahead.
+  if (
+    !mirror.lastActionWasSwitch &&
+    activeBossCharge !== null &&
+    activeBossCharge.charge.remainingTurns >= 2 &&
+    activeBossCharge.charge.interruptKinds.includes('shield_break') &&
+    activeBossCharge.boss.shield > 0 &&
+    !activeInterruptsBossCharge &&
+    !activeHasBossStripShield
+  ) {
+    const bossUid = activeBossCharge.boss.uid;
+    let bestShieldBreakerIdx = -1;
+    let bestShieldBreakerScore = -Infinity;
+    for (let i = 0; i < state.party.members.length; i += 1) {
+      if (i === state.party.activeIndex) continue;
+      const bench = state.party.members[i];
+      if (bench === undefined || bench.hp <= 0) continue;
+      const benchHpRatio = bench.hp / Math.max(1, bench.maxHp);
+      if (benchHpRatio < 0.55) continue;
+      if (
+        livingEnemies.some((foe) => getWuXingMatchup(foe.element, bench.element) === 'advantage')
+      ) {
+        continue;
+      }
+      const switchPreview = step(state, { type: 'switch_active', memberIndex: i }, CONTENT_PACK);
+      if (switchPreview.lastEvents.some((ev) => ev.type === 'action_ignored')) continue;
+      const switchedMember = switchPreview.party.members[i];
+      if (
+        switchPreview.phase !== 'battle' ||
+        switchedMember === undefined ||
+        switchedMember.hp <= 0 ||
+        switchedMember.hp / Math.max(1, switchedMember.maxHp) < 0.45
+      ) {
+        continue;
+      }
+      let benchInterrupts = switchPreview.lastEvents.some(
+        (ev) => ev.type === 'boss_charge_interrupted',
+      );
+      let benchHasStrip = false;
+      let benchMaxShieldDmg = 0;
+      const switchBoss = switchPreview.battle?.enemies.find((e) => e.uid === bossUid);
+      if (!benchInterrupts && switchBoss !== undefined && switchBoss.hp > 0) {
+        for (const benchSlot of getActiveSkillSlots(switchedMember)) {
+          const followPreview = previewSkillCast(
+            switchPreview,
+            benchSlot,
+            activeBossCharge.bossIndex,
+            mirror.hasManualTargetSelection,
+          );
+          if (followPreview === null || followPreview.phase === 'gameover') continue;
+          if (followPreview.lastEvents.some((ev) => ev.type === 'boss_charge_interrupted')) {
+            benchInterrupts = true;
+          }
+          const followBoss = followPreview.battle?.enemies.find((e) => e.uid === bossUid);
+          const followShield =
+            followPreview.phase === 'battle' && followBoss !== undefined && followBoss.hp > 0
+              ? followBoss.shield
+              : 0;
+          const shieldDmg = Math.max(0, switchBoss.shield - followShield);
+          const slotHasStrip =
+            benchSlot.def?.effect === 'strip_shield' ||
+            benchSlot.def?.effects?.some((e) => e.kind === 'strip_shield') === true;
+          if (slotHasStrip && shieldDmg > 0) {
+            benchHasStrip = true;
+          }
+          if (shieldDmg > benchMaxShieldDmg) {
+            benchMaxShieldDmg = shieldDmg;
+          }
+        }
+      }
+      if (!benchInterrupts && !(benchHasStrip && benchMaxShieldDmg > activeMaxBossShieldDmg)) {
+        continue;
+      }
+      const candScore =
+        (benchInterrupts ? 1000 : 0) +
+        (benchHasStrip ? 200 : 0) +
+        benchMaxShieldDmg * 10 +
+        Math.round(benchHpRatio * 100) +
+        (getWuXingMatchup(bench.element, activeBossCharge.boss.element) === 'advantage' ? 80 : 0);
+      if (candScore > bestShieldBreakerScore) {
+        bestShieldBreakerScore = candScore;
+        bestShieldBreakerIdx = i;
+      }
+    }
+    if (bestShieldBreakerIdx >= 0) {
+      mirror.lastActionWasSwitch = true;
+      return {
+        keys: [...prefixKeys, `Digit${bestShieldBreakerIdx + 1}`],
+        simInput: { type: 'switch_active', memberIndex: bestShieldBreakerIdx },
+        reason: `switch_boss_shield_breaker_to_slot_${bestShieldBreakerIdx + 1}`,
+      };
+    }
+  }
+
   // 5. Tactical switch-in of healthy weakness/calm bench ally for early pact setup.
   if (setupBenchIdx >= 0) {
     mirror.lastActionWasSwitch = true;
@@ -1268,6 +1475,8 @@ export function decideBattleAction(state: RunState, mirror: BattleUiMirror): Bot
       def.effects?.some(
         (e) => e.kind === 'damage' || (e.kind === 'detonate_status' && e.bonusEffect !== 'shield'),
       ) === true;
+    const isAllyOrSelfSkill =
+      def?.target === 'self' || def?.target === 'ally_all' || def?.target === 'ally_active';
     const activeAlreadySafe =
       (activeHpRatio >= 0.75 && active.shield >= 12) ||
       (battle.turn >= 10 && activeHpRatio >= 0.65 && active.shield >= 8);
@@ -1281,10 +1490,12 @@ export function decideBattleAction(state: RunState, mirror: BattleUiMirror): Bot
 
     if (effTarget !== undefined) {
       const rel = getWuXingMatchup(skillElement, effTarget.element);
-      if (rel === 'advantage') {
-        score += 85;
-      } else if (rel === 'disadvantage') {
-        score -= 55;
+      if (isDirectDamageSkill && !isAllyOrSelfSkill) {
+        if (rel === 'advantage') {
+          score += 85;
+        } else if (rel === 'disadvantage') {
+          score -= 55;
+        }
       }
 
       const hasStrip =
@@ -1412,6 +1623,32 @@ export function decideBattleAction(state: RunState, mirror: BattleUiMirror): Bot
     // Slight preference to avoid paying HP cost when already low HP
     if (def?.cost.type === 'hp_pct' && activeHpRatio < 0.45) {
       score -= 45;
+    }
+
+    // Boss charge interrupt & shield-break scoring (e.g. f3_abyss `abyss_deluge`)
+    if (activeBossCharge !== null && preview.phase !== 'gameover') {
+      if (preview.lastEvents.some((ev) => ev.type === 'boss_charge_interrupted')) {
+        score += 350;
+      }
+      if (
+        activeBossCharge.charge.interruptKinds.includes('shield_break') &&
+        activeBossCharge.boss.shield > 0
+      ) {
+        const previewBoss = preview.battle?.enemies.find(
+          (e) => e.uid === activeBossCharge.boss.uid,
+        );
+        const killsBoss =
+          preview.phase !== 'battle' || previewBoss === undefined || previewBoss.hp <= 0;
+        if (!killsBoss) {
+          const shieldReduction = Math.max(0, activeBossCharge.boss.shield - previewBoss.shield);
+          score += shieldReduction * 8;
+          const hasPierceShield =
+            def?.effects?.some((e) => e.kind === 'damage' && e.pierceShield === true) === true;
+          if (hasPierceShield && shieldReduction === 0) {
+            score -= 120;
+          }
+        }
+      }
     }
 
     if (score > bestScore) {
@@ -1790,6 +2027,20 @@ export function decideExploreAction(
       keys: [`Digit${bestIdx + 1}`],
       simInput: { type: 'choose_reward', optionIndex: bestIdx },
       reason: `shrine_pick_${state.pendingShrineOffer.relicIds[bestIdx] ?? bestIdx}`,
+    };
+  }
+
+  // 1b. Pending battle reward relic modal (`battleRewardMode: true`)
+  if (state.pendingBattleReward != null) {
+    const rawIdx = chooseBestShrineOptionIndex(
+      state.pendingBattleReward.relicIds,
+      state.party.members,
+    );
+    const optionIndex = rawIdx >= 0 && rawIdx <= 2 ? rawIdx : -1;
+    return {
+      keys: [optionIndex === -1 ? 'Digit0' : `Digit${optionIndex + 1}`],
+      simInput: { type: 'choose_reward', optionIndex },
+      reason: optionIndex === -1 ? 'battle_reward_skip' : `battle_reward_pick_${optionIndex}`,
     };
   }
 
@@ -2180,6 +2431,7 @@ export function findFloor1WalkCorridor(initialState: RunState): WalkCorridorPlan
       if (
         next.phase !== 'explore' ||
         next.pendingShrineOffer != null ||
+        next.pendingBattleReward != null ||
         next.pendingSanctuaryId != null ||
         next.pendingVaultId != null ||
         next.lastEvents.some((ev) => ev.type === 'trap_triggered')
@@ -2217,6 +2469,7 @@ export function findFloor1WalkCorridor(initialState: RunState): WalkCorridorPlan
         const triggeredHazard =
           next.phase !== 'explore' ||
           next.pendingShrineOffer != null ||
+          next.pendingBattleReward != null ||
           next.pendingSanctuaryId != null ||
           next.pendingVaultId != null ||
           next.lastEvents.some((ev) => ev.type === 'trap_triggered');
@@ -2485,7 +2738,7 @@ export function verifyDomMatchesShadow(
     if (dom.settlementOpen) {
       errors.push(`${prefix}unexpected settlement overlay open during explore`);
     }
-    const expectShrine = shadow.pendingShrineOffer != null;
+    const expectShrine = shadow.pendingShrineOffer != null || shadow.pendingBattleReward != null;
     if (dom.shrineOpen !== expectShrine) {
       errors.push(`${prefix}shrine modal mismatch: DOM=${String(dom.shrineOpen)} vs shadow=${String(expectShrine)}`);
     }

@@ -1,8 +1,8 @@
 /**
- * Regression Guards for `github/main @ d26e422`:
- * - Guard #1 (`4dd5ab7 + d26e422`): Browser default 6-mode boot, `?legacy=1` fallback, per-flag overrides & `createRun`/save roundtrip
+ * Regression Guards for `github/main @ d26e422` (updated for `main @ 717a7cd`):
+ * - Guard #1 (`4dd5ab7 + d26e422 + cc02159`): Browser default 7-mode boot (incl. `battleRewardMode`), `?legacy=1` fallback, per-flag overrides & `createRun`/save roundtrip
  * - Guard #2 (`4ab8cfd`): Core R30 save guard (invalid shape + oversized non-clobber), re-signed inner whitelists (`BattleState` + `SimEvent`), `enterBattle` early promotion, and ContentPack permutation invariance (`rollDeterministicAffixes` & `buildDungeonConfig`)
- * - Guard #3 (`7466d2d` / R50): Pact passive safety (`on_enter` & `on_turn_end`), honest `bonusBp` projection + mounted HUD 5th chip (`契修`), 3-pass `renderMinimap` + `isCorridor`, `sanctuaryModal.ts` copy & CVD `.nc-condition-pill--unmet`
+ * - Guard #3 (`7466d2d` / R50 + R51): Pact passive safety (`on_enter` & `on_turn_end`), honest `bonusBp` projection + mounted HUD 5th chip (`契修` full & `.nc-binding-factors--compact` `▲契+N%`/`▼契-N%`), 3-pass `renderMinimap` + `isCorridor`, `sanctuaryModal.ts` copy & CVD `.nc-condition-pill--unmet`
  * - Guard #4 (`91bebfe + 48d19af`): FX R4 Audio cue anti-stacking & multi-element peak headroom (`< 1.0`), VFX Split 1 five-element hit choreography, `< 3Hz (334ms)` flash governor, row-bounded frost ring (`<= 58px` back / `<= 88px` front), `reducedMotion` 0-particle allocation, `beginTurnStep()` delayed cleanup, and `statusAura` `reducedStimulus` dampening + `dense >= 3`
  * - Guard #5 (`8a01bd4 + 1e7d5cf + 9498a1e`): World `DungeonRenderCell.isCorridor` + 8-neighbor isolated-pillar exclusion & full-vs-incremental cache parity, 7px `exit`/`entrance` emblem clearance & lintel slot integrity, and 5F explicit `kind: 'boss'` (`tier: 'boss'`) `boss_locks_stairs` + `isBoss` end-to-end lifecycle
  */
@@ -34,6 +34,7 @@ import {
 import { BattleVfxDirector } from '../../src/render/vfx';
 import {
   BROWSER_PREVIEW_RUN_MODE_FLAGS,
+  DEFAULT_BROWSER_RUN_MODE_FLAGS,
   buildBrowserRunModeLoadoutPatch,
   resolveBrowserRunModeFlags,
 } from '../../src/save/browserModes';
@@ -54,6 +55,7 @@ import {
   type CreatureInstance,
   type Direction,
   type EncounterNode,
+  type PactConditionDef,
   type RelicInstance,
   type RunState,
   type SimEvent,
@@ -247,6 +249,8 @@ function withSyntheticBattle(
     readonly relics?: readonly RelicInstance[];
     readonly floorHostility?: number;
     readonly bonusBp?: number;
+    readonly bondCondition?: PactConditionDef | null;
+    readonly conditionMet?: boolean;
   },
 ): RunState {
   const activeIndex = overrides.activeIndex ?? 0;
@@ -300,8 +304,8 @@ function withSyntheticBattle(
         hostilityPenaltyBp,
         ...(bonusBp !== 0 ? { bonusBp } : {}),
       },
-      bondCondition: null,
-      conditionMet: true,
+      bondCondition: overrides.bondCondition ?? null,
+      conditionMet: overrides.conditionMet ?? true,
     },
     awaitingAction: 'player',
     isBoss: false,
@@ -1866,11 +1870,23 @@ afterEach(() => {
 });
 
 // =============================================================================
-// Guard #1: 4dd5ab7 + d26e422 Browser Default 6-Mode Boot & ?legacy=1 Fallback
+// Guard #1: 4dd5ab7 + d26e422 + cc02159 Browser Default 7-Mode Boot & ?legacy=1 Fallback
 // =============================================================================
 
-describe('Guard #1 (4dd5ab7 + d26e422): Browser default 6-mode boot & ?legacy=1 fallback', () => {
-  it('enables all 6 mature modes by default, disables all 6 on ?legacy=1, enforces per-flag overrides & null/prevState patch rules', () => {
+describe('Guard #1 (4dd5ab7 + d26e422 + cc02159): Browser default 7-mode boot & ?legacy=1 fallback', () => {
+  it('enables all 7 mature modes by default (incl. battleRewardMode), disables all 7 on ?legacy=1, enforces per-flag overrides & null/prevState patch rules', () => {
+    expect(DEFAULT_BROWSER_RUN_MODE_FLAGS).toEqual({
+      legacy: false,
+      shrineChoiceMode: true,
+      sanctuaryMode: true,
+      vaultMode: true,
+      trapMode: true,
+      floorThemeMode: true,
+      dedupeFloorEncounters: true,
+      battleRewardMode: true,
+      explicitOverrides: {},
+    });
+
     const defaultFlags = resolveBrowserRunModeFlags('');
     expect(defaultFlags.legacy).toBe(false);
     expect(defaultFlags.shrineChoiceMode).toBe(true);
@@ -1879,6 +1895,7 @@ describe('Guard #1 (4dd5ab7 + d26e422): Browser default 6-mode boot & ?legacy=1 
     expect(defaultFlags.trapMode).toBe(true);
     expect(defaultFlags.floorThemeMode).toBe(true);
     expect(defaultFlags.dedupeFloorEncounters).toBe(true);
+    expect(defaultFlags.battleRewardMode).toBe(true);
     expect(buildBrowserRunModeLoadoutPatch(defaultFlags)).toEqual({
       shrineChoiceMode: true,
       sanctuaryMode: true,
@@ -1886,9 +1903,10 @@ describe('Guard #1 (4dd5ab7 + d26e422): Browser default 6-mode boot & ?legacy=1 
       trapMode: true,
       floorThemeMode: true,
       dedupeFloorEncounters: true,
+      battleRewardMode: true,
     });
 
-    // ?legacy=1 disables all 6 modes cleanly and emits zero `: false` keys
+    // ?legacy=1 disables all 7 modes cleanly and emits zero `: false` keys
     const legacyFlags = resolveBrowserRunModeFlags('?legacy=1');
     expect(legacyFlags.legacy).toBe(true);
     expect(legacyFlags.shrineChoiceMode).toBe(false);
@@ -1897,17 +1915,39 @@ describe('Guard #1 (4dd5ab7 + d26e422): Browser default 6-mode boot & ?legacy=1 
     expect(legacyFlags.trapMode).toBe(false);
     expect(legacyFlags.floorThemeMode).toBe(false);
     expect(legacyFlags.dedupeFloorEncounters).toBe(false);
+    expect(legacyFlags.battleRewardMode).toBe(false);
     expect(buildBrowserRunModeLoadoutPatch(legacyFlags)).toEqual({});
 
     // Per-flag overrides take precedence over default ON and over ?legacy=1
+    const battleRewardOff = resolveBrowserRunModeFlags('?battleReward=0');
+    expect(battleRewardOff.legacy).toBe(false);
+    expect(battleRewardOff.battleRewardMode).toBe(false);
+    expect(buildBrowserRunModeLoadoutPatch(battleRewardOff)).toEqual({
+      shrineChoiceMode: true,
+      sanctuaryMode: true,
+      vaultMode: true,
+      trapMode: true,
+      floorThemeMode: true,
+      dedupeFloorEncounters: true,
+    });
+
     const selectiveOff = resolveBrowserRunModeFlags('?trap=0&vault=false&floorTheme=0&dedupe=0');
     expect(buildBrowserRunModeLoadoutPatch(selectiveOff)).toEqual({
       shrineChoiceMode: true,
       sanctuaryMode: true,
+      battleRewardMode: true,
+    });
+
+    const legacyBattleRewardOnly = resolveBrowserRunModeFlags('?legacy=1&battleReward=1');
+    expect(legacyBattleRewardOnly.legacy).toBe(true);
+    expect(legacyBattleRewardOnly.battleRewardMode).toBe(true);
+    expect(buildBrowserRunModeLoadoutPatch(legacyBattleRewardOnly)).toEqual({
+      battleRewardMode: true,
     });
 
     const legacySelectiveOn = resolveBrowserRunModeFlags('?legacy=1&vault=1&trap=true');
     expect(legacySelectiveOn.legacy).toBe(true);
+    expect(legacySelectiveOn.battleRewardMode).toBe(false);
     expect(buildBrowserRunModeLoadoutPatch(legacySelectiveOn)).toEqual({
       vaultMode: true,
       trapMode: true,
@@ -1917,9 +1957,10 @@ describe('Guard #1 (4dd5ab7 + d26e422): Browser default 6-mode boot & ?legacy=1 
     const hardened = resolveBrowserRunModeFlags('?constructor=1&__proto__=0&toString=1#legacy=1&trap=0');
     expect(hardened.legacy).toBe(false);
     expect(hardened.trapMode).toBe(true);
+    expect(hardened.battleRewardMode).toBe(true);
     expect(Object.keys(hardened.explicitOverrides)).toEqual([]);
 
-    // Null/undefined flags safely default to all 6 modes ON
+    // Null/undefined flags safely default to all 7 modes ON
     expect(buildBrowserRunModeLoadoutPatch(null)).toEqual({
       shrineChoiceMode: true,
       sanctuaryMode: true,
@@ -1927,16 +1968,19 @@ describe('Guard #1 (4dd5ab7 + d26e422): Browser default 6-mode boot & ?legacy=1 
       trapMode: true,
       floorThemeMode: true,
       dedupeFloorEncounters: true,
+      battleRewardMode: true,
     });
 
     // prevState active modes are preserved under ?legacy=1 unless explicitly disabled via =0/=false
     const preservedFromPrev = buildBrowserRunModeLoadoutPatch(legacyFlags, {
       vaultMode: true,
       floorThemeMode: true,
+      battleRewardMode: true,
     });
     expect(preservedFromPrev).toEqual({
       vaultMode: true,
       floorThemeMode: true,
+      battleRewardMode: true,
     });
 
     const explicitlyDisabledFromPrev = buildBrowserRunModeLoadoutPatch(selectiveOff, {
@@ -1949,13 +1993,27 @@ describe('Guard #1 (4dd5ab7 + d26e422): Browser default 6-mode boot & ?legacy=1 
     expect(explicitlyDisabledFromPrev).toEqual({
       shrineChoiceMode: true,
       sanctuaryMode: true,
+      battleRewardMode: true,
+    });
+
+    const explicitlyDisabledBattleRewardFromPrev = buildBrowserRunModeLoadoutPatch(battleRewardOff, {
+      battleRewardMode: true,
+    });
+    expect(explicitlyDisabledBattleRewardFromPrev).toEqual({
+      shrineChoiceMode: true,
+      sanctuaryMode: true,
+      vaultMode: true,
+      trapMode: true,
+      floorThemeMode: true,
+      dedupeFloorEncounters: true,
     });
 
     expect(BROWSER_PREVIEW_RUN_MODE_FLAGS.legacy).toBe(true);
+    expect(BROWSER_PREVIEW_RUN_MODE_FLAGS.battleRewardMode).toBe(false);
     expect(buildBrowserRunModeLoadoutPatch(BROWSER_PREVIEW_RUN_MODE_FLAGS)).toEqual({});
   });
 
-  it('keeps pure createRun() opt-in modes disabled while browser-default patch activates all 6 and roundtrips saveRunState -> loadRunSave', () => {
+  it('keeps pure createRun() opt-in modes disabled while browser-default patch activates all 7 and roundtrips saveRunState -> loadRunSave', () => {
     const pureRun = createRun(42, {
       starterParty: DEFAULT_STARTERS,
       maxFloors: 5,
@@ -1982,7 +2040,7 @@ describe('Guard #1 (4dd5ab7 + d26e422): Browser default 6-mode boot & ?legacy=1 
     expect(browserRun.trapMode).toBe(true);
     expect(browserRun.floorThemeMode).toBe(true);
     expect(browserRun.dedupeFloorEncounters).toBe(true);
-    expect('battleRewardMode' in browserRun).toBe(false);
+    expect(browserRun.battleRewardMode).toBe(true);
     expect(Array.isArray(browserRun.dungeon.vaults)).toBe(true);
     expect(Array.isArray(browserRun.dungeon.traps)).toBe(true);
     expect(browserRun.floorTheme).toBeDefined();
@@ -1997,6 +2055,7 @@ describe('Guard #1 (4dd5ab7 + d26e422): Browser default 6-mode boot & ?legacy=1 
     expect(stateHash(loaded.data.state)).toBe(stateHash(browserRun));
     expect(loaded.data.state.floorThemeMode).toBe(true);
     expect(loaded.data.state.dedupeFloorEncounters).toBe(true);
+    expect(loaded.data.state.battleRewardMode).toBe(true);
   });
 });
 
@@ -2288,10 +2347,10 @@ describe('Guard #2 (4ab8cfd): Core R30 save guard, re-signed inner whitelists, e
 });
 
 // =============================================================================
-// Guard #3: 7466d2d UI R50 Pact Passive Safety, bonusBp 5th Chip & Minimap 3-Pass
+// Guard #3: 7466d2d UI R50 + R51 Pact Passive Safety, bonusBp 5th Chip & Minimap 3-Pass
 // =============================================================================
 
-describe('Guard #3 (7466d2d / R50): Pact passive safety, bonusBp 5th chip, minimap 3-pass & UI copy/CVD', () => {
+describe('Guard #3 (7466d2d / R50 + R51): Pact passive safety, bonusBp 5th chip (full & compact), minimap 3-pass & UI copy/CVD', () => {
   it('projects non-zero bonusBp (+18% / -19%), omits zero, and renders/hides mounted HUD 5th chip (契修) with ▲/▼', () => {
     const { host } = installFakeHudDom();
     const hud = mountHud(host as unknown as HTMLElement);
@@ -2346,6 +2405,163 @@ describe('Guard #3 (7466d2d / R50): Pact passive safety, bonusBp 5th chip, minim
       hud.update(vmZero, { isPreview: false });
       expect(bonusChip.hidden).toBe(true);
       expect(bonusChip.textContent).toBe('');
+    } finally {
+      hud.destroy();
+    }
+  });
+
+  it('toggles mounted HUD .nc-binding-factors--compact and compact 5th chip labels (▲契+N% / ▼契-N%) cleanly alongside full ▲ 契修 +N% under R51 rules', () => {
+    const base = createRun(2026309, {
+      starterParty: [{ speciesId: 'echo_eave' }],
+      content: CONTENT_PACK,
+    });
+    const activeEave = makeUnitFromContent('echo_eave', { uid: 'ally_eave_r51' });
+    const benchEmber = makeUnitFromContent('ember_candle', { uid: 'ally_ember_r51', row: 'back' });
+    const benchMoss = makeUnitFromContent('corrode_moss', { uid: 'ally_moss_r51', row: 'back' });
+
+    const { host } = installFakeHudDom();
+    const hud = mountHud(host as unknown as HTMLElement);
+    try {
+      const bindingFactors = host.findByClass('nc-binding-factors');
+      expect(bindingFactors).not.toBeNull();
+      expect(bindingFactors!.children).toHaveLength(5);
+      const baseChip = bindingFactors!.children[0]!;
+      const weakChip = bindingFactors!.children[1]!;
+      const clanChip = bindingFactors!.children[2]!;
+      const hostChip = bindingFactors!.children[3]!;
+      const bonusChip = bindingFactors!.children[4]!;
+      const conditionPill = host.findByClass('nc-condition-pill');
+      expect(conditionPill).not.toBeNull();
+
+      // 1. No bondCondition + positive bonusBp (+18%): non-compact container, full labels (`▲ 契修 +18%`)
+      const noCondBattle = withSyntheticBattle(base, {
+        enemies: [makeUnitFromContent('seal_stele', { uid: 'foe_stele_r51', weakness: 1 })],
+        partyMembers: [activeEave],
+        bonusBp: 1800,
+        bondCondition: null,
+        conditionMet: true,
+      });
+      hud.update(projectRunStateToViewModel(noCondBattle, { content: CONTENT_PACK }), { isPreview: false });
+      expect(bindingFactors!.classList.contains('nc-binding-factors--compact')).toBe(false);
+      expect(conditionPill!.hidden).toBe(true);
+      expect(baseChip.textContent).toBe('基础 44%');
+      expect(weakChip.textContent).toBe('▲ 虚弱 +8%');
+      expect(clanChip.textContent).toBe('▲ 同族×0 +0%');
+      expect(hostChip.textContent).toBe('▼ 敌意 -11%');
+      expect(bonusChip.hidden).toBe(false);
+      expect(bonusChip.classList.contains('nc-factor-chip--pos')).toBe(true);
+      expect(bonusChip.classList.contains('nc-factor-chip--neg')).toBe(false);
+      expect(bonusChip.textContent).toBe('▲ 契修 +18%');
+
+      // 2. Short bondCondition without progress (`seal_script` shield_broken -> length 13 < 16) + bonusBp (+18%):
+      //    container gets `.nc-binding-factors--compact`, while labels remain full (`▲ 契修 +18%`).
+      const shortCondBattle = withSyntheticBattle(base, {
+        enemies: [makeUnitFromContent('seal_script', { uid: 'foe_script_r51' })],
+        partyMembers: [activeEave],
+        bonusBp: 1800,
+        bondCondition: { kind: 'shield_broken' },
+        conditionMet: false,
+      });
+      const vmShortCond = projectRunStateToViewModel(shortCondBattle, { content: CONTENT_PACK });
+      expect(vmShortCond.battle?.binding?.bondConditionLabel).toBe('需先击破其护盾');
+      expect(vmShortCond.battle?.binding?.bondConditionProgress).toBeNull();
+      hud.update(vmShortCond, { isPreview: false });
+      expect(bindingFactors!.classList.contains('nc-binding-factors--compact')).toBe(true);
+      expect(conditionPill!.hidden).toBe(false);
+      expect(conditionPill!.textContent).toBe('✕ 未满足：需先击破其护盾');
+      expect(conditionPill!.textContent.length).toBeLessThan(16);
+      expect(baseChip.textContent).toBe('基础 20%');
+      expect(bonusChip.textContent).toBe('▲ 契修 +18%');
+
+      // 3. Compact labels (positive +18%): `ember_kiln` hp_below_pct has progress (`100%`) & length >= 16 -> `▲契+18%`
+      //    Also verifies cache invalidation when `bonusPct` stays +18 while `useCompactLabels` flips 0 -> 1.
+      const compactPosBattle = withSyntheticBattle(base, {
+        enemies: [makeUnitFromContent('ember_kiln', { uid: 'foe_kiln_r51', weakness: 1 })],
+        partyMembers: [activeEave, benchEmber],
+        bonusBp: 1800,
+        bondCondition: { kind: 'hp_below_pct', value: 50 },
+        conditionMet: false,
+      });
+      const vmCompactPos = projectRunStateToViewModel(compactPosBattle, { content: CONTENT_PACK });
+      expect(vmCompactPos.battle?.binding?.bondConditionProgress).toBe('100%');
+      hud.update(vmCompactPos, { isPreview: false });
+      expect(bindingFactors!.classList.contains('nc-binding-factors--compact')).toBe(true);
+      expect(conditionPill!.hidden).toBe(false);
+      expect(conditionPill!.classList.contains('nc-condition-pill--unmet')).toBe(true);
+      expect(conditionPill!.textContent).toBe('✕ 未满足：需将目标生命压至 50% 以下（100%）');
+      expect(baseChip.textContent).toBe('基础18%');
+      expect(weakChip.textContent).toBe('▲弱+8%');
+      expect(clanChip.textContent).toBe('▲同×1+8%');
+      expect(hostChip.textContent).toBe('▼敌-26%');
+      expect(bonusChip.hidden).toBe(false);
+      expect(bonusChip.classList.contains('nc-factor-chip--pos')).toBe(true);
+      expect(bonusChip.classList.contains('nc-factor-chip--neg')).toBe(false);
+      expect(bonusChip.textContent).toBe('▲契+18%');
+      expect(bonusChip.title).toBe('遗物与当前主战词条净结契修正（+18%）');
+      expect(bonusChip.getAttribute('aria-label')).toBe('遗物与当前主战词条净结契修正（+18%）');
+
+      // 4. Compact labels (negative -19%): `corrode_abyss` min_weakness (progress `1/3`) -> `▼契-19%`
+      const compactNegBattle = withSyntheticBattle(base, {
+        enemies: [makeUnitFromContent('corrode_abyss', { uid: 'foe_abyss_r51', weakness: 1 })],
+        partyMembers: [activeEave],
+        bonusBp: -1900,
+        bondCondition: { kind: 'min_weakness', value: 3 },
+        conditionMet: false,
+      });
+      const vmCompactNeg = projectRunStateToViewModel(compactNegBattle, { content: CONTENT_PACK });
+      expect(vmCompactNeg.battle?.binding?.bondConditionProgress).toBe('1/3');
+      hud.update(vmCompactNeg, { isPreview: false });
+      expect(bindingFactors!.classList.contains('nc-binding-factors--compact')).toBe(true);
+      expect(baseChip.textContent).toBe('基础22%');
+      expect(weakChip.textContent).toBe('▲弱+8%');
+      expect(clanChip.textContent).toBe('▲同×0+0%');
+      expect(hostChip.textContent).toBe('▼敌-22%');
+      expect(bonusChip.hidden).toBe(false);
+      expect(bonusChip.classList.contains('nc-factor-chip--neg')).toBe(true);
+      expect(bonusChip.classList.contains('nc-factor-chip--pos')).toBe(false);
+      expect(bonusChip.textContent).toBe('▼契-19%');
+      expect(bonusChip.title).toBe('遗物与当前主战词条净结契修正（-19%）');
+      expect(bonusChip.getAttribute('aria-label')).toBe('遗物与当前主战词条净结契修正（-19%）');
+
+      // 5. Pure `conditionText.length >= 16` trigger WITHOUT `hasBondProgress`:
+      //    `seal_script` shield_broken (progress: null) + conditionMet + fainted active ally appends `（需先换存活主战）` (length 23 >= 16).
+      const longNoProgressBattle = withSyntheticBattle(base, {
+        enemies: [makeUnitFromContent('seal_script', { uid: 'foe_script_met_r51' })],
+        partyMembers: [{ ...activeEave, hp: 0 }, benchMoss],
+        activeIndex: 0,
+        bonusBp: 1800,
+        bondCondition: { kind: 'shield_broken' },
+        conditionMet: true,
+      });
+      const vmLongNoProgress = projectRunStateToViewModel(longNoProgressBattle, {
+        content: CONTENT_PACK,
+      });
+      expect(vmLongNoProgress.battle?.binding?.bondConditionProgress).toBeNull();
+      hud.update(vmLongNoProgress, { isPreview: false });
+      expect(bindingFactors!.classList.contains('nc-binding-factors--compact')).toBe(true);
+      expect(conditionPill!.textContent).toBe('✓ 条件达成：需先击破其护盾（需先换存活主战）');
+      expect(conditionPill!.textContent.length).toBeGreaterThanOrEqual(16);
+      expect(baseChip.textContent).toBe('基础20%');
+      expect(bonusChip.textContent).toBe('▲契+18%');
+
+      // 6. Clearing bonusBp to 0 while bondCondition remains exits compact mode and restores full labels on chips 1..4
+      const zeroBonusWithCondBattle = withSyntheticBattle(base, {
+        enemies: [makeUnitFromContent('corrode_abyss', { uid: 'foe_abyss_zero_r51', weakness: 1 })],
+        partyMembers: [activeEave],
+        bonusBp: 0,
+        bondCondition: { kind: 'min_weakness', value: 3 },
+        conditionMet: false,
+      });
+      hud.update(projectRunStateToViewModel(zeroBonusWithCondBattle, { content: CONTENT_PACK }), {
+        isPreview: false,
+      });
+      expect(bindingFactors!.classList.contains('nc-binding-factors--compact')).toBe(false);
+      expect(bonusChip.hidden).toBe(true);
+      expect(bonusChip.textContent).toBe('');
+      expect(baseChip.textContent).toBe('基础 22%');
+      expect(weakChip.textContent).toBe('▲ 虚弱 +8%');
+      expect(clanChip.textContent).toBe('▲ 同族×0 +0%');
+      expect(hostChip.textContent).toBe('▼ 敌意 -22%');
     } finally {
       hud.destroy();
     }

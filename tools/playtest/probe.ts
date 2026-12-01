@@ -409,6 +409,7 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
   const bootFrameDeltas = [];
   const gameplayFrameDeltas = [];
   const perfPauseWindows = [];
+  let pauseDepth = 0;
   let activePerfPauseStart = null;
   let skipGameplayRafRemaining = 0;
   let prevRafTs = null;
@@ -572,11 +573,18 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
     rafSeq += 1;
     if (prevRafTs !== null) {
       const dt = Math.max(0, ts - prevRafTs);
-      const isPerfPaused = activePerfPauseStart !== null;
+      const isPerfPaused = pauseDepth > 0;
       const isSkippedPostPauseRaf = !isPerfPaused && skipGameplayRafRemaining > 0;
       if (!isPerfPaused) {
         if (skipGameplayRafRemaining > 0) {
           skipGameplayRafRemaining -= 1;
+          if (skipGameplayRafRemaining === 0 && activePerfPauseStart !== null) {
+            perfPauseWindows.push({
+              startTs: activePerfPauseStart,
+              endTs: Math.max(activePerfPauseStart, ts),
+            });
+            activePerfPauseStart = null;
+          }
         } else if (gameplayReadyTs !== null && prevRafTs >= gameplayReadyTs) {
           gameplayFrameDeltas.push(dt);
         } else {
@@ -640,23 +648,27 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
           !isPerfPaused &&
           !isSkippedPostPauseRaf
         ) {
-          const effectiveDt =
-            prevRafTs >= activeBattleEntry.entranceActualStartTs
-              ? dt
-              : Math.max(0, ts - activeBattleEntry.entranceActualStartTs);
-          activeBattleEntry.frameDeltas.push(effectiveDt);
-          if (activeBattleEntry.awaitFinalHudFrame) {
+          const isPartialStartFrame = prevRafTs < activeBattleEntry.entranceActualStartTs;
+          const effectiveDt = isPartialStartFrame
+            ? Math.max(0, ts - activeBattleEntry.entranceActualStartTs)
+            : dt;
+          if (!isPartialStartFrame || effectiveDt >= 12) {
+            activeBattleEntry.frameDeltas.push(effectiveDt);
+            if (activeBattleEntry.awaitFinalHudFrame) {
+              activeBattleEntry.awaitFinalHudFrame = false;
+              const postHudNow = performance.now();
+              activeBattleEntry.entranceFinishedTs = Math.max(
+                activeBattleEntry.entranceFinishedTs || 0,
+                postHudNow,
+              );
+            } else if (activeBattleEntry.hudVisibleAtMs === null) {
+              activeBattleEntry.preHudFrames += 1;
+              activeBattleEntry.preHudWallSum += effectiveDt;
+              activeBattleEntry.preHudFrameDeltas.push(effectiveDt);
+              activeBattleEntry.clampedElapsedBeforeHudMs += Math.min(effectiveDt, 50);
+            }
+          } else if (activeBattleEntry.awaitFinalHudFrame) {
             activeBattleEntry.awaitFinalHudFrame = false;
-            const postHudNow = performance.now();
-            activeBattleEntry.entranceFinishedTs = Math.max(
-              activeBattleEntry.entranceFinishedTs || 0,
-              postHudNow,
-            );
-          } else if (activeBattleEntry.hudVisibleAtMs === null) {
-            activeBattleEntry.preHudFrames += 1;
-            activeBattleEntry.preHudWallSum += effectiveDt;
-            activeBattleEntry.preHudFrameDeltas.push(effectiveDt);
-            activeBattleEntry.clampedElapsedBeforeHudMs += Math.min(effectiveDt, 50);
           }
         }
         if (activeBattleEntry.entranceActualStartTs !== null) {
@@ -870,7 +882,7 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
       for (let i = 0; i < factorChips.length; i += 1) {
         const chip = factorChips[i];
         if (!chip || chip.hidden) continue;
-        const m = /^[▲▼]\\s*契修\\s*([+-]?\\d+)\\s*%$/.exec(String(chip.textContent || '').trim());
+        const m = /^[▲▼]\\s*契修?\\s*([+-]?\\d+)\\s*%$/.exec(String(chip.textContent || '').trim());
         if (m) {
           const parsed = Number.parseInt(m[1], 10);
           if (Number.isFinite(parsed)) {
@@ -1003,19 +1015,22 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
     },
 
     pausePerfRecording() {
-      if (activePerfPauseStart === null) {
-        activePerfPauseStart = performance.now();
+      pauseDepth += 1;
+      if (pauseDepth === 1) {
+        skipGameplayRafRemaining = 0;
+        if (activePerfPauseStart === null) {
+          activePerfPauseStart = performance.now();
+        }
       }
       return activePerfPauseStart;
     },
 
     resumePerfRecording() {
-      if (activePerfPauseStart !== null) {
-        const endTs = performance.now();
-        perfPauseWindows.push({ startTs: activePerfPauseStart, endTs });
-        activePerfPauseStart = null;
-        skipGameplayRafRemaining = 2;
-        return endTs;
+      if (pauseDepth > 0) {
+        pauseDepth -= 1;
+        if (pauseDepth === 0) {
+          skipGameplayRafRemaining = 2;
+        }
       }
       return performance.now();
     },
@@ -1282,6 +1297,7 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
       longTasks.length = 0;
       completedBattleEntries.length = 0;
       perfPauseWindows.length = 0;
+      pauseDepth = 0;
       activePerfPauseStart = null;
       skipGameplayRafRemaining = 0;
       gameplayReadyTs = null;
@@ -1859,7 +1875,9 @@ export function aggregateProbeTelemetry(
   let maxDurationMs = 0;
 
   const positiveSegmentHz: number[] = [];
-  for (const seg of segments) {
+  const unmeasuredSegmentDetails: string[] = [];
+  for (let segIdx = 0; segIdx < segments.length; segIdx += 1) {
+    const seg = segments[segIdx]!;
     errors.push(...seg.errors);
     warnings.push(...seg.warnings);
     gameplayFrameDeltas.push(...seg.rawFrames.gameplayFrameDeltas);
@@ -1870,6 +1888,13 @@ export function aggregateProbeTelemetry(
       seg.framePacing.effectiveHz > 0
     ) {
       positiveSegmentHz.push(seg.framePacing.effectiveHz);
+    } else {
+      const hzLabel = Number.isFinite(seg.framePacing.effectiveHz)
+        ? `${seg.framePacing.effectiveHz}Hz`
+        : 'NaNHz';
+      unmeasuredSegmentDetails.push(
+        `seg#${segIdx + 1}: ${seg.framePacing.totalFrames} frames / ${hzLabel}`,
+      );
     }
 
     if (seg.longTasks.supported) supported = true;
@@ -1920,6 +1945,12 @@ export function aggregateProbeTelemetry(
         segmentHzDriftWarning = `Cross-reload effectiveHz drifted ${segmentHzDriftPct}% across segments (${positiveSegmentHz.map((h) => `${h}Hz`).join(' vs ')})`;
       }
     }
+  }
+  if (unmeasuredSegmentDetails.length > 0) {
+    const unmeasuredWarning = `Cross-reload segment telemetry incomplete: ${unmeasuredSegmentDetails.length}/${segments.length} reload segment(s) recorded 0 frames / 0Hz (${unmeasuredSegmentDetails.join(', ')})`;
+    segmentHzDriftWarning = segmentHzDriftWarning
+      ? `${segmentHzDriftWarning}; ${unmeasuredWarning}`
+      : unmeasuredWarning;
   }
 
   return {

@@ -503,14 +503,47 @@ export function validateCrossRunPerfComparability(
 }
 
 /**
+ * Returns true iff the shadow run is in clean explore phase with no blocking modal
+ * (shrine offer, elite/boss battle reward offer, sanctuary, or vault) open over `.nc-save-pill`.
+ */
+export function canTriggerMidRunReload(
+  state: Pick<
+    RunState,
+    | 'phase'
+    | 'pendingShrineOffer'
+    | 'pendingBattleReward'
+    | 'pendingSanctuaryId'
+    | 'pendingVaultId'
+  >,
+): boolean {
+  return (
+    state.phase === 'explore' &&
+    state.pendingShrineOffer == null &&
+    state.pendingBattleReward == null &&
+    state.pendingSanctuaryId == null &&
+    state.pendingVaultId == null
+  );
+}
+
+/**
  * Validates non-battle frame pacing & main-thread LongTask budgets for a completed run.
  * - Any main-thread gameplay LongTask (>50ms) fails at ALL refresh rates.
  * - At canonical >=50Hz, any gameplay frame >50ms fails.
  * - At low-Hz (<50Hz), any gameplay frame > max(50, medianMs * 2.5) fails.
  * - Propagates any cross-reload `segmentHzDriftWarning`.
+ * - When `reloadSegments` is provided, inspects `preReload` and `postReload` independently
+ *   (catching 0-frame/0Hz segments, per-segment LongTasks, and canonical stalls hidden behind
+ *   a low-Hz sibling segment).
  */
 export function validateRunPerfBudget(
-  run: Pick<PlaythroughSummary, 'runLabel' | 'framePacing' | 'longTasks' | 'segmentHzDriftWarning'>,
+  run: Pick<
+    PlaythroughSummary,
+    'runLabel' | 'framePacing' | 'longTasks' | 'segmentHzDriftWarning' | 'reloadSegments'
+  >,
+  reloadSegmentsOverride?: {
+    readonly preReload: ReloadSegmentMetrics;
+    readonly postReload: ReloadSegmentMetrics;
+  },
 ): readonly string[] {
   const errors: string[] = [];
   if (run.segmentHzDriftWarning !== undefined) {
@@ -535,6 +568,47 @@ export function validateRunPerfBudget(
       errors.push(
         `${run.runLabel}: had ${fp.over50ms} gameplay frame(s) > 50ms at ${fp.effectiveHz}Hz (max=${fp.maxFrameMs}ms)`,
       );
+    }
+  }
+  const reloadSegments = reloadSegmentsOverride ?? run.reloadSegments;
+  if (reloadSegments !== undefined) {
+    const segments: ReadonlyArray<readonly ['preReload' | 'postReload', ReloadSegmentMetrics]> = [
+      ['preReload', reloadSegments.preReload],
+      ['postReload', reloadSegments.postReload],
+    ];
+    for (const [segName, seg] of segments) {
+      const segLabel = `${run.runLabel}/${segName}`;
+      const unmeasured =
+        seg.frames <= 0 || !Number.isFinite(seg.effectiveHz) || seg.effectiveHz <= 0;
+      if (unmeasured) {
+        errors.push(
+          `${segLabel}: unmeasured reload segment (frames=${seg.frames}, effectiveHz=${seg.effectiveHz}Hz)`,
+        );
+      }
+      if (seg.gameplayLongTasks > 0) {
+        errors.push(`${segLabel}: had ${seg.gameplayLongTasks} gameplay LongTask(s)`);
+      }
+      if (!unmeasured) {
+        if (seg.effectiveHz >= CANONICAL_MIN_60HZ) {
+          if (seg.over50ms > 0) {
+            errors.push(
+              `${segLabel}: had ${seg.over50ms} gameplay frame(s) > 50ms at ${seg.effectiveHz}Hz (max=${seg.maxFrameMs}ms)`,
+            );
+          }
+        } else {
+          const segMedian =
+            Number.isFinite(seg.medianMs) && seg.medianMs > 0
+              ? seg.medianMs
+              : 1000 / seg.effectiveHz;
+          const rawThresholdMs = Math.max(50, segMedian * 2.5);
+          if (seg.maxFrameMs > rawThresholdMs) {
+            const stallThresholdMs = Math.round(rawThresholdMs * 100) / 100;
+            errors.push(
+              `${segLabel}: gameplay maxFrameMs=${seg.maxFrameMs}ms exceeded low-Hz stall threshold ${stallThresholdMs}ms (median=${seg.medianMs}ms, ${seg.effectiveHz}Hz)`,
+            );
+          }
+        }
+      }
     }
   }
   return errors;
@@ -715,7 +789,14 @@ export function validateBattleEntries(
     const boundsByPreset = new Map<MotionPreset, NonNullable<ReturnType<typeof resolvePresetHzBounds>>>();
     for (const preset of presetsPresent) {
       const b = resolvePresetHzBounds(preset);
-      if (b === null) continue;
+      if (b === null) {
+        if (rawEntryCounts[preset] > 0) {
+          errors.push(
+            `motion=both: ${preset} had ${rawEntryCounts[preset]} battle entry(ies) with unmeasured 0Hz frame pacing — non-comparable across refresh rates`,
+          );
+        }
+        continue;
+      }
       boundsByPreset.set(preset, b);
       const intraDriftPct = b.maxHz > 0 ? round2(((b.maxHz - b.minHz) / b.maxHz) * 100) : 0;
       if (intraDriftPct >= 20 || (b.hasLowHz && b.hasHighHz)) {
@@ -1034,6 +1115,7 @@ export async function playRunOnPage(options: PlayRunOnPageOptions): Promise<Play
   let capturedBattleShot = false;
   let capturedBossShot = false;
   let capturedShrineShot = false;
+  let capturedBattleRewardShot = false;
   let capturedVaultShot = false;
   let capturedTrapShot = false;
   let capturedTideSurgeShot = false;
@@ -1076,7 +1158,7 @@ export async function playRunOnPage(options: PlayRunOnPageOptions): Promise<Play
       options.midRunReloadOnce === undefined ||
       midRunReloadTriggered ||
       desyncErrors.length > 0 ||
-      shadow.phase !== 'explore'
+      !canTriggerMidRunReload(shadow)
     ) {
       return;
     }
@@ -1195,7 +1277,8 @@ export async function playRunOnPage(options: PlayRunOnPageOptions): Promise<Play
         outcome = 'desync_aborted';
         break;
       }
-      await page.pressKey('Enter');
+      const confirmKey = plan.keys[plan.keys.length - 1] ?? 'Enter';
+      await page.pressKey(confirmKey);
       await page.waitAnimationFrame();
       const closeDeadline = Date.now() + 1500;
       let modalClosed = false;
@@ -1209,7 +1292,7 @@ export async function playRunOnPage(options: PlayRunOnPageOptions): Promise<Play
       }
       if (!modalClosed) {
         desyncErrors.push(
-          `[${options.runLabel}/act#${actionsTaken}] pactReplaceModal failed to close within 1500ms after Enter (${plan.reason})`,
+          `[${options.runLabel}/act#${actionsTaken}] pactReplaceModal failed to close within 1500ms after ${confirmKey} (${plan.reason})`,
         );
         outcome = 'desync_aborted';
         break;
@@ -1369,6 +1452,14 @@ export async function playRunOnPage(options: PlayRunOnPageOptions): Promise<Play
       });
       desyncErrors.push(...postBattleSync.errors);
       domCheckpoints.push(serializeDomCheckpoint(`battle-exit#${battlesEntered}`, postBattleSync.dom));
+      if (
+        !capturedBattleRewardShot &&
+        shadow.pendingBattleReward != null &&
+        postBattleSync.dom.shrineOpen
+      ) {
+        capturedBattleRewardShot = true;
+        await maybeShot('battle-reward');
+      }
       await runMidRunReloadHookIfDue('battle_exit');
     } else {
       if (endedBattleToTerminal && activeBattleTracker !== null) {
@@ -1452,6 +1543,13 @@ export async function playRunOnPage(options: PlayRunOnPageOptions): Promise<Play
       } else if (!capturedShrineShot && shadow.pendingShrineOffer != null && stepSync.dom.shrineOpen) {
         capturedShrineShot = true;
         await maybeShot('shrine');
+      } else if (
+        !capturedBattleRewardShot &&
+        shadow.pendingBattleReward != null &&
+        stepSync.dom.shrineOpen
+      ) {
+        capturedBattleRewardShot = true;
+        await maybeShot('battle-reward');
       } else if (!capturedVaultShot && shadow.pendingVaultId != null && stepSync.dom.vaultOpen) {
         capturedVaultShot = true;
         await maybeShot('vault');
@@ -1461,13 +1559,7 @@ export async function playRunOnPage(options: PlayRunOnPageOptions): Promise<Play
       } else if (!capturedTideSurgeShot && triggeredTideSurgeThisStep && shadow.phase === 'explore') {
         capturedTideSurgeShot = true;
         await maybeShot('tide-surge', 60);
-      } else if (
-        shadow.phase === 'explore' &&
-        shadow.pendingShrineOffer == null &&
-        shadow.pendingSanctuaryId == null &&
-        shadow.pendingVaultId == null &&
-        shadow.stats.stepsTaken >= 6
-      ) {
+      } else if (canTriggerMidRunReload(shadow) && shadow.stats.stepsTaken >= 6) {
         await runMidRunReloadHookIfDue('explore_checkpoint');
       }
     }

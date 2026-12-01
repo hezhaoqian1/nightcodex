@@ -778,7 +778,7 @@ export async function runBaseCampCampaign(
   if (modeQuery.length > 0) {
     queryParts.push(modeQuery);
   }
-  // Keep URL query-free on default 5-floor 6-mode runs (never add seed= or fresh=1 so persistence stays active).
+  // Keep URL query-free on default 5-floor 7-mode runs (never add seed= or fresh=1 so persistence stays active).
   const bootUrl =
     queryParts.length > 0 ? `${options.baseUrl}/?${queryParts.join('&')}` : `${options.baseUrl}/`;
   const resolvedBrowserModes = resolveBrowserRunModeFlags(bootUrl);
@@ -887,7 +887,7 @@ export async function runBaseCampCampaign(
     if (!run1.motionVerification.passed) {
       failureReasons.push(`${run1.runLabel}: motion verification failed`);
     }
-    failureReasons.push(...validateRunPerfBudget(run1));
+    failureReasons.push(...validateRunPerfBudget(run1, run1.reloadSegments));
     failureReasons.push(...validateBattleEntries([run1], options.preset));
     if (run1.outcome !== 'victory' && run1.outcome !== 'gameover') {
       failureReasons.push(
@@ -1628,10 +1628,41 @@ export async function runBaseCampCampaign(
     if (!run2.motionVerification.passed) {
       failureReasons.push(`${run2.runLabel}: motion verification failed after Base Camp F5`);
     }
-    failureReasons.push(...validateRunPerfBudget(run2));
+    failureReasons.push(...validateRunPerfBudget(run2, run2.reloadSegments));
     const campaignHzSamples: MeasuredHzSample[] = [];
+    const pushBattleEntryHzSamples = (run: PlaythroughSummary): void => {
+      for (const entry of run.battleEntries) {
+        if (entry.frameCount >= 1) {
+          const ownHz = entry.medianMs > 0 ? effectiveHzFromMedianMs(entry.medianMs) : 0;
+          campaignHzSamples.push({
+            label: `${run.runLabel}/battle#${entry.battleIndex}`,
+            effectiveHz: ownHz,
+          });
+        }
+        if (
+          entry.segmentEffectiveHz !== undefined &&
+          Number.isFinite(entry.segmentEffectiveHz) &&
+          entry.segmentEffectiveHz > 0
+        ) {
+          campaignHzSamples.push({
+            label: `${run.runLabel}/battle#${entry.battleIndex}/seg`,
+            effectiveHz: Math.round(entry.segmentEffectiveHz),
+          });
+        } else if (
+          entry.segmentMedianMs !== undefined &&
+          Number.isFinite(entry.segmentMedianMs) &&
+          entry.segmentMedianMs > 0
+        ) {
+          campaignHzSamples.push({
+            label: `${run.runLabel}/battle#${entry.battleIndex}/seg`,
+            effectiveHz: effectiveHzFromMedianMs(entry.segmentMedianMs),
+          });
+        }
+      }
+    };
     if (run1 !== null) {
       campaignHzSamples.push({ label: run1.runLabel, effectiveHz: run1.framePacing.effectiveHz });
+      pushBattleEntryHzSamples(run1);
     }
     if (run2.reloadSegments !== undefined) {
       campaignHzSamples.push(
@@ -1647,6 +1678,7 @@ export async function runBaseCampCampaign(
     } else {
       campaignHzSamples.push({ label: run2.runLabel, effectiveHz: run2.framePacing.effectiveHz });
     }
+    pushBattleEntryHzSamples(run2);
     failureReasons.push(...validateCrossRunHzComparability(campaignHzSamples, `${label} (run1 vs run2)`));
     failureReasons.push(...validateBattleEntries([run2], options.preset));
     if (run2.outcome !== 'victory' && run2.outcome !== 'gameover') {

@@ -488,8 +488,33 @@ describe('Round 5 Regression Guards — Batch 5D-2 96 encounters, includeAltar &
   }, 15_000);
 
   it('Guard #2 (World): includeAltar coexists with vault/traps/4F tide with 0 RNG drift, trap-free dry access, and pure markAltarUsed lifecycle', () => {
+    const isOrthogonallyAdjacentToRoom = (
+      p: { readonly x: number; readonly y: number },
+      room: { readonly x: number; readonly y: number; readonly width: number; readonly height: number },
+    ): boolean => {
+      for (const d of DIRS) {
+        const nx = p.x + d.dx;
+        const ny = p.y + d.dy;
+        if (
+          nx >= room.x &&
+          nx < room.x + room.width &&
+          ny >= room.y &&
+          ny < room.y + room.height
+        ) {
+          return true;
+        }
+      }
+      return false;
+    };
+    const manhattan = (
+      a: { readonly x: number; readonly y: number },
+      b: { readonly x: number; readonly y: number },
+    ): number => Math.abs(a.x - b.x) + Math.abs(a.y - b.y);
+
     let totalAltarsSeen = 0;
     let floor4AltarsChecked = 0;
+    let identicalTrapFloors = 0;
+    let doorwayRewriteFloors = 0;
     let lifecycleFloor: DungeonFloor | null = null;
 
     for (let seed = 4001; seed < 4031; seed += 1) {
@@ -509,7 +534,8 @@ describe('Round 5 Regression Guards — Batch 5D-2 96 encounters, includeAltar &
         const withoutAltar = generateDungeonFloor(rngWithout.rng, baseCfg);
         const withAltar = generateDungeonFloor(rngWith.rng, { ...baseCfg, includeAltar: true });
 
-        // Zero extra RNG calls & zero layout mutation outside room kind & altars array
+        // Zero extra RNG calls & zero layout mutation outside room kind, altars array,
+        // and Step 10 altar-room doorway trap exclusion (`2ffb299` encounter-free altar rooms).
         expect(rngWith.getCalls()).toBe(rngWithout.getCalls());
         expect(withoutAltar.altars).toBeUndefined();
         expect(withAltar.tiles).toEqual(withoutAltar.tiles);
@@ -517,7 +543,48 @@ describe('Round 5 Regression Guards — Batch 5D-2 96 encounters, includeAltar &
         expect(withAltar.shrines).toEqual(withoutAltar.shrines);
         expect(withAltar.sanctuaries).toEqual(withoutAltar.sanctuaries);
         expect(withAltar.vaults).toEqual(withoutAltar.vaults);
-        expect(withAltar.traps).toEqual(withoutAltar.traps);
+
+        const baseTraps = withoutAltar.traps ?? [];
+        const altarTraps = withAltar.traps ?? [];
+        const altarRoom = withAltar.rooms.find((r) => r.kind === 'altar');
+        const doorwayTrapsInBase = altarRoom
+          ? baseTraps.filter((t) => isOrthogonallyAdjacentToRoom(t.pos, altarRoom))
+          : [];
+
+        if (doorwayTrapsInBase.length === 0 || altarRoom === undefined) {
+          expect(withAltar.traps).toEqual(withoutAltar.traps);
+          identicalTrapFloors += 1;
+        } else {
+          doorwayRewriteFloors += 1;
+          const firstDoorwayIdx = baseTraps.findIndex((t) =>
+            isOrthogonallyAdjacentToRoom(t.pos, altarRoom),
+          );
+          expect(firstDoorwayIdx).toBeGreaterThanOrEqual(0);
+          // 1. Prefix strictly before the first removed doorway trap stays bit-identical.
+          expect(altarTraps.slice(0, firstDoorwayIdx)).toEqual(
+            baseTraps.slice(0, firstDoorwayIdx),
+          );
+          // 2. Every baseline doorway trap adjacent to the altar room is removed (0 remain).
+          expect(
+            altarTraps.some((t) => isOrthogonallyAdjacentToRoom(t.pos, altarRoom)),
+          ).toBe(false);
+          // 3. Rewritten traps preserve cap, sequential ids, corridor tiles, spacing >= 4,
+          //    and unresolved-encounter Manhattan clearance >= 2.
+          expect(altarTraps.length).toBeLessThanOrEqual(floorIndex >= 3 ? 3 : 2);
+          for (let i = 0; i < altarTraps.length; i += 1) {
+            const trap = altarTraps[i]!;
+            expect(trap.id).toBe(`trap_f${floorIndex}_${i}`);
+            expect(withAltar.tiles[trap.pos.y * withAltar.width + trap.pos.x]).toBe('corridor');
+            for (let j = i + 1; j < altarTraps.length; j += 1) {
+              expect(manhattan(trap.pos, altarTraps[j]!.pos)).toBeGreaterThanOrEqual(4);
+            }
+            for (const enc of withAltar.encounters) {
+              if (!enc.resolved) {
+                expect(manhattan(trap.pos, enc.pos)).toBeGreaterThanOrEqual(2);
+              }
+            }
+          }
+        }
 
         const validation = validateDungeonFloor(withAltar, {
           requireBossHall: floorIndex === 3 || floorIndex === 5,
@@ -586,6 +653,8 @@ describe('Round 5 Regression Guards — Batch 5D-2 96 encounters, includeAltar &
 
     expect(totalAltarsSeen).toBeGreaterThan(0);
     expect(floor4AltarsChecked).toBeGreaterThan(0);
+    expect(identicalTrapFloors).toBeGreaterThan(0);
+    expect(doorwayRewriteFloors).toBeGreaterThan(0);
     expect(lifecycleFloor).not.toBeNull();
 
     // Stateful altar interaction chain: movePlayer -> outcome:'altar' -> markAltarUsed -> ASCII '&' gone & re-step is 'moved'
