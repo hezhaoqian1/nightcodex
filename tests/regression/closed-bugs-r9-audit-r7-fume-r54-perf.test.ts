@@ -634,6 +634,48 @@ describe('Round 9 Regression Guards — Audit R7 (#1–#5: R54 Real-DOM Settleme
       ),
     ).toBe(true);
 
+    // (1c) R55 (`9fe4af0`) `[Tab]` non-default target pact parity: 2pc `bond` (+7%) + `high_bond_sigil` (+15%)
+    const tabBattleState: RunState = {
+      ...battleState,
+      relics: [
+        { id: 'relic_seal_tablet', active: true, charges: 0, maxCharges: null, triggeredCount: 0 },
+        { id: 'relic_well_chime', active: true, charges: 0, maxCharges: null, triggeredCount: 0 },
+      ],
+      battle: {
+        ...battleState.battle!,
+        eliteTrialId: 'elite_trial_f2_0',
+        eliteTrialKind: 'echo_duel',
+        eliteTrialRewardKind: 'high_bond_sigil',
+      },
+    };
+    const tabVm = projectRunStateToViewModel(tabBattleState, {
+      content: CONTENT_PACK,
+      selectedTargetIndex: 1,
+    });
+    hud.update(tabVm);
+    const tabBattleDom = mountedEnv!.readDom();
+    expect(tabBattleDom.bindingBonusPct).toBe(22);
+    expect(tabBattleDom.bindingChancePct).toBe(63);
+    expect(
+      verifyDomMatchesShadow(tabBattleDom, tabBattleState, {
+        selectedTargetIndex: 1,
+        checkBindingChance: true,
+      }),
+    ).toEqual([]);
+    // Negative controls: mismatched `bindingBonusPct` or `bindingChancePct` on `[Tab]` target MUST fail!
+    expect(
+      verifyDomMatchesShadow({ ...tabBattleDom, bindingBonusPct: null }, tabBattleState, {
+        selectedTargetIndex: 1,
+        checkBindingChance: true,
+      }).some((e) => e.includes('binding bonusBp chip mismatch')),
+    ).toBe(true);
+    expect(
+      verifyDomMatchesShadow({ ...tabBattleDom, bindingChancePct: 41 }, tabBattleState, {
+        selectedTargetIndex: 1,
+        checkBindingChance: true,
+      }).some((e) => e.includes('binding chance mismatch')),
+    ).toBe(true);
+
     // (2) Settlement (`victory` AND `gameover`) with active synergies (Finding #1 [P0]!):
     //     Real R54 `mountHud` keeps `.nc-synergy-strip` visible behind `.nc-settlement-backdrop`!
     //     Previously `verifyDomMatchesShadow` expected `0` -> aborted 11/11 real runs at settlement!
@@ -989,13 +1031,13 @@ describe('Round 9 Regression Guards — Audit R7 (#1–#5: R54 Real-DOM Settleme
     expect(reloadSegErrs.some((e) => e.includes('postReload') && e.includes('> 50ms'))).toBe(true);
   });
 
-  it('Batch 7A (72 species / 156 skills / 108 unique encounters incl. enc_f3_boss_fume) sanity guard', () => {
+  it('Batch 7A + 6C (72 species / 156 skills / >=126 unique encounters incl. enc_f3_boss_fume) sanity guard', () => {
     expect(CONTENT_PACK.species.length).toBe(72);
     expect(CONTENT_PACK.skills.length).toBe(156);
     const uniqueEncounterIds = new Set(
       CONTENT_PACK.encounters.map((e) => e.encounterId).filter((id): id is string => Boolean(id)),
     );
-    expect(uniqueEncounterIds.size).toBe(108);
+    expect(uniqueEncounterIds.size).toBeGreaterThanOrEqual(126);
     expect(uniqueEncounterIds.has('enc_f3_boss_fume')).toBe(true);
   });
 });

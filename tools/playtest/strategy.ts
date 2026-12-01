@@ -454,10 +454,7 @@ function previewSkillCast(
   return preview;
 }
 
-function computeRelicAndAffixPactBonusBp(
-  state: RunState,
-  includeModePactBonuses = true,
-): number {
+function computeRelicAndAffixPactBonusBp(state: RunState): number {
   const MAX_PACT_BONUS_BP = 5000;
   const ELITE_TRIAL_HIGH_BOND_PACT_BONUS_BP = 1500;
   let bonusBp = 0;
@@ -487,14 +484,13 @@ function computeRelicAndAffixPactBonusBp(
       }
     }
   }
-  if (includeModePactBonuses && state.relicSynergyMode === true) {
+  if (state.relicSynergyMode === true) {
     bonusBp += evaluateRelicSynergiesReadOnly(state.relics, CONTENT_PACK).bonuses.pactBonusBp;
   }
   // Mirror `src/sim/battle/relics.ts:737` (clamp profile pactBonusBp FIRST) then
   // `src/sim/battle/combat.ts:5279-5289, 2749-2763` (add high_bond_sigil + clamp again).
   bonusBp = Math.max(-MAX_PACT_BONUS_BP, Math.min(MAX_PACT_BONUS_BP, bonusBp));
   if (
-    includeModePactBonuses &&
     typeof state.battle?.eliteTrialId === 'string' &&
     state.battle.eliteTrialId.length > 0 &&
     state.battle.eliteTrialRewardKind === 'high_bond_sigil'
@@ -549,11 +545,7 @@ function evaluateBondConditionForEnemy(
  * Mirrors `src/ui/liveAdapter.ts:projectBattle` & `src/sim/battle/combat.ts:computePactFactors`
  * so pact decisions and DOM verification stay 100% accurate even after `[Tab]` target switches.
  */
-function computeEffectivePactFactorsForTarget(
-  state: RunState,
-  targetIdx: number,
-  options?: { readonly includeModePactBonuses?: boolean },
-): PactFactors {
+function computeEffectivePactFactorsForTarget(state: RunState, targetIdx: number): PactFactors {
   const battle = state.battle;
   if (battle === null) {
     throw new Error('computeEffectivePactFactorsForTarget called without battle');
@@ -579,10 +571,7 @@ function computeEffectivePactFactorsForTarget(
   const weaknessBp = weakness * 800;
   const sameClanBp = sameClanCount * 800;
   const hostilityPenaltyBp = hostility * 50;
-  const pactBonusBp = computeRelicAndAffixPactBonusBp(
-    state,
-    options?.includeModePactBonuses !== false,
-  );
+  const pactBonusBp = computeRelicAndAffixPactBonusBp(state);
   const chanceBp = Math.max(
     500,
     Math.min(9500, baseBp + weaknessBp + sameClanBp - hostilityPenaltyBp + pactBonusBp),
@@ -3392,13 +3381,9 @@ export function verifyDomMatchesShadow(
           );
         }
 
-        // Note (Audit R6 Finding #1 — upstream P1 filed to @mon-ui on src/ui/liveAdapter.ts:8978-8993, 10128):
-        // liveAdapter's non-default [Tab] target helper currently omits `bond` relic synergy & `high_bond_sigil`
-        // bonuses; pass `includeModePactBonuses: false` here ONLY until @mon-ui updates `liveAdapter.ts`
-        // (while `decideBattleAction` already uses full true-sim `includeModePactBonuses: true`).
-        const effectiveFactors = computeEffectivePactFactorsForTarget(shadow, rawPactTargetIdx, {
-          includeModePactBonuses: false,
-        });
+        // R55 (`9fe4af0` in `main @ 3c4ac63`) aligned `src/ui/liveAdapter.ts:computeRelicAndAffixPactBonusBpView`
+        // 1:1 with sim (`bond` relic synergy + `high_bond_sigil` trial bonus on `[Tab]` non-default targets).
+        const effectiveFactors = computeEffectivePactFactorsForTarget(shadow, rawPactTargetIdx);
         const cond = effectiveFactors.bondCondition;
         const expectedConditionPillState: 'hidden' | 'met' | 'unmet' =
           cond === null || cond.kind === 'none'
