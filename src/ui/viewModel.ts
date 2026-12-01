@@ -164,6 +164,7 @@ export interface BindingTelemetryView {
   readonly maxAttempts?: number;
   readonly enrageStacks?: number;
   readonly effectiveHostility?: number;
+  readonly pactSetupHint?: string | null;
 }
 
 export interface MinimapCellView {
@@ -189,6 +190,32 @@ export interface FloorTelemetryView {
   readonly stairsLabel: string;
 }
 
+export type FloorThemeRuleId =
+  | 'standard_lantern'
+  | 'stele_mist'
+  | 'patrol_lantern'
+  | 'corrode_tide'
+  | 'bell_echo';
+
+export type FloorThemeTone =
+  | 'neutral'
+  | 'mist'
+  | 'lantern'
+  | 'tide_calm'
+  | 'tide_warning'
+  | 'tide_surge'
+  | 'echo';
+
+export interface FloorThemeView {
+  readonly ruleId: FloorThemeRuleId;
+  readonly turn: number;
+  readonly chipLabel: string;
+  readonly title: string;
+  readonly detail: string;
+  readonly tone: FloorThemeTone;
+  readonly tidePhase?: 'calm' | 'warning' | 'surge';
+}
+
 export interface DungeonView {
   readonly floor: number;
   readonly maxFloor: number;
@@ -203,6 +230,7 @@ export interface DungeonView {
   readonly floorHostility?: number;
   readonly stairsUnlocked?: boolean;
   readonly floorTelemetry?: FloorTelemetryView;
+  readonly floorTheme?: FloorThemeView;
   readonly cells: readonly MinimapCellView[];
 }
 

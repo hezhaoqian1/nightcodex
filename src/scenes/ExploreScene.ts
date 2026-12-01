@@ -32,8 +32,10 @@ import {
   disposeTileCaches,
   drawDungeonViewport,
   drawPlayerToken,
+  type CorrodeTideRenderState,
   type DungeonRenderCell,
   type DungeonRenderView,
+  type PatrolLanternRenderItem,
 } from '../render/tiles';
 import {
   BattleEntranceDirector,
@@ -108,7 +110,9 @@ import {
   type Direction,
   type DungeonFloor,
   type EncounterTier,
+  type FloorThemeRuntimeState,
   type Input,
+  type PatrolLanternNode,
   type Point,
   type Rarity,
   type RunState,
@@ -289,6 +293,8 @@ const WALL_BUMP_DURATION_SEC = 0.115;
 const SHRINE_BURST_DURATION_SEC = 0.48;
 const TRAP_BURST_DURATION_SEC = 0.42;
 const TRAP_BURST_REDUCED_DURATION_SEC = 0.24;
+const TIDE_SURGE_BURST_DURATION_SEC = 0.46;
+const TIDE_SURGE_BURST_REDUCED_DURATION_SEC = 0.24;
 const DIR_VECTOR: Readonly<Record<Direction, { readonly dx: number; readonly dy: number }>> = {
   up: { dx: 0, dy: -1 },
   down: { dx: 0, dy: 1 },
@@ -459,6 +465,20 @@ function parseTrapModeQuery(search: string): boolean {
   return rawTrap === '1' || rawTrap === 'true';
 }
 
+export function parseFloorThemeModeQuery(search: string): boolean {
+  const withoutHash = search.split('#', 1)[0] ?? '';
+  const queryIndex = withoutHash.indexOf('?');
+  const rawQuery = queryIndex >= 0 ? withoutHash.slice(queryIndex + 1) : withoutHash;
+  const params = new URLSearchParams(rawQuery);
+  for (const [key, value] of params.entries()) {
+    if (key.toLowerCase() === 'floortheme') {
+      const normalized = value.trim().toLowerCase();
+      return normalized === '1' || normalized === 'true';
+    }
+  }
+  return false;
+}
+
 function detectReducedMotion(): boolean {
   return detectOsReducedMotion();
 }
@@ -509,7 +529,80 @@ function computeViewportMetrics(
   return { tileSize, originX, originY };
 }
 
-function buildStageDungeonView(dungeon: DungeonView): DungeonRenderView {
+function resolvePatrolLanternRenderItems(
+  rawLanterns: readonly PatrolLanternNode[] | undefined,
+): readonly PatrolLanternRenderItem[] | undefined {
+  if (!Array.isArray(rawLanterns) || rawLanterns.length === 0) {
+    return undefined;
+  }
+  const items: PatrolLanternRenderItem[] = [];
+  for (let i = 0; i < rawLanterns.length; i += 1) {
+    const lantern = rawLanterns[i];
+    if (!lantern || typeof lantern !== 'object') {
+      continue;
+    }
+    if (
+      !Array.isArray(lantern.route) ||
+      lantern.route.length === 0 ||
+      typeof lantern.routeIndex !== 'number' ||
+      !Number.isFinite(lantern.routeIndex)
+    ) {
+      continue;
+    }
+    const len = lantern.route.length;
+    const floored = Math.floor(lantern.routeIndex);
+    const idx = ((floored % len) + len) % len;
+    const pt = lantern.route[idx];
+    if (
+      !pt ||
+      typeof pt.x !== 'number' ||
+      typeof pt.y !== 'number' ||
+      !Number.isFinite(pt.x) ||
+      !Number.isFinite(pt.y)
+    ) {
+      continue;
+    }
+    const hasValidRadius =
+      typeof lantern.lightRadius === 'number' &&
+      Number.isFinite(lantern.lightRadius) &&
+      lantern.lightRadius > 0;
+    items.push(
+      hasValidRadius ? { x: pt.x, y: pt.y, lightRadius: lantern.lightRadius } : { x: pt.x, y: pt.y },
+    );
+  }
+  return items.length > 0 ? items : undefined;
+}
+
+function resolveCorrodeTideRenderState(
+  rawTide: FloorThemeRuntimeState['corrodeTide'],
+  width: number,
+  height: number,
+): CorrodeTideRenderState | undefined {
+  if (!rawTide || typeof rawTide !== 'object') {
+    return undefined;
+  }
+  const phase = rawTide.phase;
+  if (phase !== 'calm' && phase !== 'warning' && phase !== 'surge') {
+    return undefined;
+  }
+  const mask = rawTide.floodedMask;
+  const expectedCells =
+    Number.isInteger(width) && Number.isInteger(height) && width > 0 && height > 0
+      ? width * height
+      : 0;
+  if (!Array.isArray(mask) || (expectedCells > 0 && mask.length < expectedCells)) {
+    return undefined;
+  }
+  return {
+    phase,
+    floodedMask: mask,
+  };
+}
+
+export function buildStageDungeonView(
+  dungeon: DungeonView,
+  floorTheme?: FloorThemeRuntimeState,
+): DungeonRenderView {
   const cells: DungeonRenderCell[] = dungeon.cells.map((cell) => ({
     x: cell.x,
     y: cell.y,
@@ -525,6 +618,13 @@ function buildStageDungeonView(dungeon: DungeonView): DungeonRenderView {
     hasLantern: cell.hasLantern,
   }));
 
+  const patrolLanterns = resolvePatrolLanternRenderItems(floorTheme?.patrolLanterns);
+  const corrodeTide = resolveCorrodeTideRenderState(
+    floorTheme?.corrodeTide,
+    dungeon.width,
+    dungeon.height,
+  );
+
   return {
     floor: dungeon.floor,
     width: dungeon.width,
@@ -532,6 +632,8 @@ function buildStageDungeonView(dungeon: DungeonView): DungeonRenderView {
     playerX: dungeon.playerX,
     playerY: dungeon.playerY,
     cells,
+    ...(patrolLanterns !== undefined ? { patrolLanterns } : {}),
+    ...(corrodeTide !== undefined ? { corrodeTide } : {}),
   };
 }
 
@@ -1165,6 +1267,7 @@ export class ExploreScene extends Phaser.Scene {
   private runState: RunState | null;
   private currentVm: UiViewModel;
   private lastDungeonSource: UiViewModel['dungeon'] | null = null;
+  private lastFloorThemeSource: FloorThemeRuntimeState | undefined = undefined;
   private stageDungeonView: DungeonRenderView;
 
   private readonly chasingTrails = new Map<string, Point[]>();
@@ -1200,6 +1303,12 @@ export class ExploreScene extends Phaser.Scene {
     elapsedSec: number;
     durationSec: number;
   } | null = null;
+  private tideSurgeBurst: {
+    x: number;
+    y: number;
+    elapsedSec: number;
+    durationSec: number;
+  } | null = null;
   private readonly encounterGlides = new Map<
     string,
     {
@@ -1226,6 +1335,7 @@ export class ExploreScene extends Phaser.Scene {
   private readonly runProtected: boolean;
   private readonly vaultModeEnabled: boolean;
   private readonly trapModeEnabled: boolean;
+  private readonly floorThemeModeEnabled: boolean;
   private readonly bootSeedBase: number;
   private metaProgress: MetaProgress | null = null;
   private preRunBestFloor: number | null = null;
@@ -1596,6 +1706,7 @@ export class ExploreScene extends Phaser.Scene {
       this.playerWallBump = null;
       this.shrineBurst = null;
       this.trapBurst = null;
+      this.tideSurgeBurst = null;
       this.foeTrailHpByUid.clear();
       this.foeTrailToneByUid.clear();
       this.hasActiveFoeTrail = false;
@@ -1644,6 +1755,7 @@ export class ExploreScene extends Phaser.Scene {
       this.runProtected = false;
       this.vaultModeEnabled = false;
       this.trapModeEnabled = false;
+      this.floorThemeModeEnabled = false;
       this.bootSeedBase = DEFAULT_SEED;
       this.runState = null;
       this.vmSource = createPreviewViewModelSource(this.previewScenario);
@@ -1651,6 +1763,7 @@ export class ExploreScene extends Phaser.Scene {
       const search = typeof window !== 'undefined' ? window.location.search : '';
       this.vaultModeEnabled = parseVaultModeQuery(search);
       this.trapModeEnabled = parseTrapModeQuery(search);
+      this.floorThemeModeEnabled = parseFloorThemeModeQuery(search);
       const bootQuery = parseBootQuery(search);
       const isIsolatedBoot =
         !bootQuery.forceResume && (bootQuery.explicitSeed !== null || bootQuery.freshMeta);
@@ -1748,6 +1861,7 @@ export class ExploreScene extends Phaser.Scene {
             sanctuaryMode: true,
             ...(this.vaultModeEnabled ? { vaultMode: true } : {}),
             ...(this.trapModeEnabled ? { trapMode: true } : {}),
+            ...(this.floorThemeModeEnabled ? { floorThemeMode: true } : {}),
           });
           this.preRunUnboundStarterIds = hubLoadout.starterParty
             .map((spec) => spec.speciesId)
@@ -1766,6 +1880,7 @@ export class ExploreScene extends Phaser.Scene {
             sanctuaryMode: true,
             ...(this.vaultModeEnabled ? { vaultMode: true } : {}),
             ...(this.trapModeEnabled ? { trapMode: true } : {}),
+            ...(this.floorThemeModeEnabled ? { floorThemeMode: true } : {}),
             ...(bootPlan.initialCodex !== undefined ? { codex: bootPlan.initialCodex } : {}),
             ...(bootPlan.initialUnlockedRelicIds !== undefined
               ? { unlockedRelicIds: bootPlan.initialUnlockedRelicIds }
@@ -1840,7 +1955,10 @@ export class ExploreScene extends Phaser.Scene {
 
     this.currentVm = this.readSnapshot();
     this.lastDungeonSource = this.currentVm.dungeon;
-    this.stageDungeonView = buildStageDungeonView(this.currentVm.dungeon);
+    const initialFloorTheme =
+      this.runState?.floorThemeMode === false ? undefined : this.runState?.floorTheme;
+    this.lastFloorThemeSource = initialFloorTheme;
+    this.stageDungeonView = buildStageDungeonView(this.currentVm.dungeon, initialFloorTheme);
   }
 
   public create(): void {
@@ -2706,6 +2824,14 @@ export class ExploreScene extends Phaser.Scene {
       }
     }
 
+    if (this.tideSurgeBurst !== null) {
+      this.tideSurgeBurst.elapsedSec += dtSec;
+      if (this.tideSurgeBurst.elapsedSec >= this.tideSurgeBurst.durationSec) {
+        this.tideSurgeBurst = null;
+        this.stageDirty = true;
+      }
+    }
+
     if (this.encounterGlides.size > 0) {
       for (const [encId, glide] of this.encounterGlides.entries()) {
         glide.elapsedSec += dtSec;
@@ -2865,6 +2991,7 @@ export class ExploreScene extends Phaser.Scene {
       this.playerWallBump !== null ||
       this.shrineBurst !== null ||
       (!this.reducedMotion && this.trapBurst !== null) ||
+      (!this.reducedMotion && this.tideSurgeBurst !== null) ||
       this.encounterGlides.size > 0;
     const hasActiveVfx =
       isStepGliding ||
@@ -3416,9 +3543,15 @@ export class ExploreScene extends Phaser.Scene {
 
   private refreshViewModel(): void {
     this.currentVm = this.readSnapshot();
-    if (this.currentVm.dungeon !== this.lastDungeonSource) {
+    const nextFloorTheme =
+      this.runState?.floorThemeMode === false ? undefined : this.runState?.floorTheme;
+    if (
+      this.currentVm.dungeon !== this.lastDungeonSource ||
+      nextFloorTheme !== this.lastFloorThemeSource
+    ) {
       this.lastDungeonSource = this.currentVm.dungeon;
-      this.stageDungeonView = buildStageDungeonView(this.currentVm.dungeon);
+      this.lastFloorThemeSource = nextFloorTheme;
+      this.stageDungeonView = buildStageDungeonView(this.currentVm.dungeon, nextFloorTheme);
     }
     this.syncHudPresentation();
     const nextShrineOffer = this.currentVm.shrineOffer ?? null;
@@ -3752,6 +3885,9 @@ export class ExploreScene extends Phaser.Scene {
       sanctuaryMode: true,
       ...(this.vaultModeEnabled || prevState?.vaultMode === true ? { vaultMode: true } : {}),
       ...(this.trapModeEnabled || prevState?.trapMode === true ? { trapMode: true } : {}),
+      ...(this.floorThemeModeEnabled || prevState?.floorThemeMode === true
+        ? { floorThemeMode: true }
+        : {}),
     });
     const loadout =
       meta === null && prevState !== null ? { ...baseLoadout, codex: prevState.codex } : baseLoadout;
@@ -3792,6 +3928,7 @@ export class ExploreScene extends Phaser.Scene {
     this.playerWallBump = null;
     this.shrineBurst = null;
     this.trapBurst = null;
+    this.tideSurgeBurst = null;
     this.encounterGlides.clear();
     this.foeTrailHpByUid.clear();
     this.foeTrailToneByUid.clear();
@@ -4873,6 +5010,7 @@ export class ExploreScene extends Phaser.Scene {
         badgeCanvas.height = 0;
       }
       this.railSpriteCache.clear();
+      this.tideSurgeBurst = null;
       if (input.type === 'restart') {
         this.baseCampOpen = false;
         this.openBaseCampOnCreate = false;
@@ -4928,6 +5066,7 @@ export class ExploreScene extends Phaser.Scene {
         this.playerWallBump = null;
         this.shrineBurst = null;
         this.trapBurst = null;
+        this.tideSurgeBurst = null;
       }
       this.playerGlideFrom = null;
       this.playerGlideTo = null;
@@ -5530,6 +5669,24 @@ export class ExploreScene extends Phaser.Scene {
           }
           break;
         }
+        case 'corrode_tide_surge': {
+          this.audio.playCue('weakness-add', { element: 'water' });
+          if (
+            state.phase === 'explore' &&
+            Number.isFinite(ev.pos?.x) &&
+            Number.isFinite(ev.pos?.y)
+          ) {
+            this.tideSurgeBurst = {
+              x: ev.pos.x,
+              y: ev.pos.y,
+              elapsedSec: 0,
+              durationSec: this.reducedMotion
+                ? TIDE_SURGE_BURST_REDUCED_DURATION_SEC
+                : TIDE_SURGE_BURST_DURATION_SEC,
+            };
+          }
+          break;
+        }
         case 'unit_fainted': {
           if (feedbackBattle === null) {
             this.audio.playCue('unit-defeat');
@@ -5974,15 +6131,28 @@ export class ExploreScene extends Phaser.Scene {
         try {
           ctx.setLineDash(DASH_EMPTY);
           if (this.reducedMotion) {
-            ctx.strokeStyle = withAlpha(primary, 0.64);
+            const outerR = tileSize * 0.44;
+            const innerR = tileSize * 0.34;
+            ctx.strokeStyle = withAlpha(PALETTE.inkDeep, 0.92);
+            ctx.lineWidth = 4.0;
+            ctx.beginPath();
+            ctx.arc(tx, ty, outerR, 0, Math.PI * 2);
+            ctx.stroke();
+            ctx.strokeStyle = withAlpha(primary, 0.88);
             ctx.lineWidth = 2.0;
             ctx.beginPath();
-            ctx.arc(tx, ty, tileSize * 0.44, 0, Math.PI * 2);
+            ctx.arc(tx, ty, outerR, 0, Math.PI * 2);
             ctx.stroke();
-            ctx.strokeStyle = withAlpha(secondary, 0.48);
+
+            ctx.strokeStyle = withAlpha(PALETTE.inkDeep, 0.92);
+            ctx.lineWidth = 3.3;
+            ctx.beginPath();
+            ctx.arc(tx, ty, innerR, 0, Math.PI * 2);
+            ctx.stroke();
+            ctx.strokeStyle = withAlpha(secondary, 0.88);
             ctx.lineWidth = 1.3;
             ctx.beginPath();
-            ctx.arc(tx, ty, tileSize * 0.34, 0, Math.PI * 2);
+            ctx.arc(tx, ty, innerR, 0, Math.PI * 2);
             ctx.stroke();
           } else {
             const p = clamp(
@@ -5993,18 +6163,23 @@ export class ExploreScene extends Phaser.Scene {
             const easeOut = 1 - (1 - p) * (1 - p);
             const alpha = (1 - p) * 0.88;
             if (alpha > 0.02) {
+              const outerR = tileSize * (0.28 + easeOut * 0.72);
+              const backingAlpha = Math.min(0.92, alpha * 1.05);
+              ctx.strokeStyle = withAlpha(PALETTE.inkDeep, backingAlpha);
+              ctx.lineWidth = 4.2;
+              ctx.beginPath();
+              ctx.arc(tx, ty, outerR, 0, Math.PI * 2);
+              ctx.stroke();
               ctx.strokeStyle = withAlpha(primary, alpha);
               ctx.lineWidth = 2.2;
               ctx.beginPath();
-              ctx.arc(tx, ty, tileSize * (0.28 + easeOut * 0.72), 0, Math.PI * 2);
+              ctx.arc(tx, ty, outerR, 0, Math.PI * 2);
               ctx.stroke();
 
               if (this.trapBurst.kind === 'spike_plate') {
                 const rInner = tileSize * (0.16 + easeOut * 0.16);
                 const rOuter = tileSize * (0.36 + easeOut * 0.44);
                 const diag = 0.70710678;
-                ctx.strokeStyle = withAlpha(secondary, alpha * 0.86);
-                ctx.lineWidth = 1.6;
                 ctx.lineCap = 'round';
                 ctx.beginPath();
                 ctx.moveTo(tx - rInner * diag, ty - rInner * diag);
@@ -6015,16 +6190,104 @@ export class ExploreScene extends Phaser.Scene {
                 ctx.lineTo(tx - rOuter * diag, ty + rOuter * diag);
                 ctx.moveTo(tx + rInner * diag, ty + rInner * diag);
                 ctx.lineTo(tx + rOuter * diag, ty + rOuter * diag);
+                ctx.strokeStyle = withAlpha(PALETTE.inkDeep, Math.min(0.92, alpha * 0.95));
+                ctx.lineWidth = 3.6;
+                ctx.stroke();
+                ctx.strokeStyle = withAlpha(secondary, alpha * 0.86);
+                ctx.lineWidth = 1.6;
                 ctx.stroke();
               } else {
                 const innerScale = this.trapBurst.kind === 'ember_vent' ? 0.48 : 0.56;
                 const innerBase = this.trapBurst.kind === 'ember_vent' ? 0.18 : 0.22;
+                const innerR = tileSize * (innerBase + easeOut * innerScale);
+                ctx.strokeStyle = withAlpha(PALETTE.inkDeep, Math.min(0.92, alpha * 0.95));
+                ctx.lineWidth = 3.5;
+                ctx.beginPath();
+                ctx.arc(tx, ty, innerR, 0, Math.PI * 2);
+                ctx.stroke();
                 ctx.strokeStyle = withAlpha(secondary, alpha * 0.84);
                 ctx.lineWidth = 1.5;
                 ctx.beginPath();
-                ctx.arc(tx, ty, tileSize * (innerBase + easeOut * innerScale), 0, Math.PI * 2);
+                ctx.arc(tx, ty, innerR, 0, Math.PI * 2);
                 ctx.stroke();
               }
+            }
+          }
+        } finally {
+          ctx.setLineDash(DASH_EMPTY);
+          ctx.restore();
+        }
+      }
+    }
+
+    // Pass C4: Deterministic explore-stage ripple pulse when 4F corrode tide surges under the player
+    if (this.tideSurgeBurst !== null) {
+      const sx = originX + (this.tideSurgeBurst.x + 0.5) * tileSize;
+      const sy = originY + (this.tideSurgeBurst.y + 0.5) * tileSize;
+      if (Number.isFinite(sx) && Number.isFinite(sy)) {
+        ctx.save();
+        try {
+          ctx.setLineDash(DASH_EMPTY);
+          if (this.reducedMotion) {
+            const outerR = tileSize * 0.44;
+            const innerR = tileSize * 0.32;
+            ctx.strokeStyle = withAlpha(PALETTE.inkDeep, 0.92);
+            ctx.lineWidth = 4.0;
+            ctx.beginPath();
+            ctx.arc(sx, sy, outerR, 0, Math.PI * 2);
+            ctx.stroke();
+            ctx.strokeStyle = withAlpha(PALETTE.jadeBright, 0.88);
+            ctx.lineWidth = 2.0;
+            ctx.beginPath();
+            ctx.arc(sx, sy, outerR, 0, Math.PI * 2);
+            ctx.stroke();
+
+            ctx.setLineDash(DASH_EMPTY);
+            ctx.strokeStyle = withAlpha(PALETTE.inkDeep, 0.92);
+            ctx.lineWidth = 3.4;
+            ctx.beginPath();
+            ctx.arc(sx, sy, innerR, 0, Math.PI * 2);
+            ctx.stroke();
+            ctx.setLineDash(DASH_CORRODE_RING);
+            ctx.strokeStyle = withAlpha(PALETTE.elWater, 0.88);
+            ctx.lineWidth = 1.4;
+            ctx.beginPath();
+            ctx.arc(sx, sy, innerR, 0, Math.PI * 2);
+            ctx.stroke();
+          } else {
+            const p = clamp(
+              this.tideSurgeBurst.elapsedSec / Math.max(0.01, this.tideSurgeBurst.durationSec),
+              0,
+              1,
+            );
+            const easeOut = 1 - (1 - p) * (1 - p);
+            const alpha = (1 - p) * 0.86;
+            if (alpha > 0.02) {
+              const outerR = tileSize * (0.26 + easeOut * 0.78);
+              const innerR = tileSize * (0.16 + easeOut * 0.56);
+              ctx.strokeStyle = withAlpha(PALETTE.inkDeep, Math.min(0.92, alpha * 1.07));
+              ctx.lineWidth = 4.2;
+              ctx.beginPath();
+              ctx.arc(sx, sy, outerR, 0, Math.PI * 2);
+              ctx.stroke();
+              ctx.strokeStyle = withAlpha(PALETTE.jadeBright, alpha);
+              ctx.lineWidth = 2.2;
+              ctx.beginPath();
+              ctx.arc(sx, sy, outerR, 0, Math.PI * 2);
+              ctx.stroke();
+
+              ctx.setLineDash(DASH_EMPTY);
+              ctx.strokeStyle = withAlpha(PALETTE.inkDeep, Math.min(0.92, alpha * 0.95));
+              ctx.lineWidth = 3.6;
+              ctx.beginPath();
+              ctx.arc(sx, sy, innerR, 0, Math.PI * 2);
+              ctx.stroke();
+              ctx.setLineDash(DASH_CORRODE_RING);
+              ctx.strokeStyle = withAlpha(PALETTE.elWater, alpha * 0.84);
+              ctx.lineWidth = 1.6;
+              ctx.beginPath();
+              ctx.arc(sx, sy, innerR, 0, Math.PI * 2);
+              ctx.stroke();
             }
           }
         } finally {
@@ -7426,11 +7689,20 @@ export class ExploreScene extends Phaser.Scene {
             leadIntent = intents[0] ?? null;
           }
         }
+        const rawFloorHostility =
+          typeof this.currentVm.dungeon.floorHostility === 'number' &&
+          Number.isFinite(this.currentVm.dungeon.floorHostility)
+            ? this.currentVm.dungeon.floorHostility
+            : (this.runState?.floorHostility ?? 0);
+        const baseFloorHostility = Number.isFinite(rawFloorHostility)
+          ? Math.floor(rawFloorHostility)
+          : 0;
         const effectiveHostility =
           battle.binding?.targetInstanceId === primaryFoe.instanceId &&
-          battle.binding.effectiveHostility !== undefined
+          battle.binding.effectiveHostility !== undefined &&
+          Number.isFinite(battle.binding.effectiveHostility)
             ? battle.binding.effectiveHostility
-            : primaryFoe.hostility;
+            : Math.max(0, baseFloorHostility + safeInt(primaryFoe.hostility, 0));
         this.drawEnemyStatusPlate(
           ctx,
           primaryFoe,
@@ -9348,6 +9620,7 @@ export class ExploreScene extends Phaser.Scene {
     this.playerWallBump = null;
     this.shrineBurst = null;
     this.trapBurst = null;
+    this.tideSurgeBurst = null;
     this.hasManualTargetSelection = false;
     this.clearBattleStageHover(false);
     this.backAllyHitTargetsScratch.length = 0;
