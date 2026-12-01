@@ -5771,24 +5771,23 @@ function isValidRunStateShape(
           ) {
             return false;
           }
-        } else if (evTargetRow !== undefined) {
-          const anyRowMatches =
-            pinnedBossSpec !== undefined
-              ? Object.values(pinnedBossSpec.phaseCharges).some(
-                  (c) =>
-                    c !== undefined &&
-                    c.ultimateId === ev['ultimateId'] &&
-                    c.targetRow === evTargetRow,
-                )
-              : floorBossSpecs.some((spec) =>
-                  Object.values(spec.phaseCharges).some(
-                    (c) =>
-                      c !== undefined &&
-                      c.ultimateId === ev['ultimateId'] &&
-                      c.targetRow === evTargetRow,
-                  ),
-                );
-          if (!anyRowMatches) {
+        } else {
+          const specsToCheck =
+            pinnedBossSpec !== undefined ? [pinnedBossSpec] : floorBossSpecs;
+          const anyPhaseChargeMatches = specsToCheck.some((spec) => {
+            const maxAllowedPhase = Math.min(spec.maxPhases, pinnedMaxPhase ?? spec.maxPhases);
+            return Object.entries(spec.phaseCharges).some(([phaseKey, charge]) => {
+              const phaseNum = Number(phaseKey);
+              return (
+                charge !== undefined &&
+                phaseNum <= maxAllowedPhase &&
+                charge.ultimateId === ev['ultimateId'] &&
+                charge.element === ev['element'] &&
+                (evTargetRow === undefined || charge.targetRow === evTargetRow)
+              );
+            });
+          });
+          if (!anyPhaseChargeMatches) {
             return false;
           }
         }

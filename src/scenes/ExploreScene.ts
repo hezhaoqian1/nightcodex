@@ -6850,10 +6850,10 @@ export class ExploreScene extends Phaser.Scene {
       nextState.phase === 'explore' &&
       input.type === 'switch_active'
     ) {
-      const switchedEv = nextState.lastEvents.find((ev) => ev.type === 'active_switched');
+      const switchedEv = nextState.lastEvents.find((ev) => ev != null && ev.type === 'active_switched');
       if (switchedEv !== undefined && switchedEv.type === 'active_switched') {
         const newLead = nextState.party.members[switchedEv.toIndex];
-        if (newLead !== undefined && newLead.hp > 0) {
+        if (newLead != null && newLead.hp > 0) {
           const leadSpecies = CONTENT_PACK.species.find((s) => s.id === newLead.speciesId);
           this.exploreLeadSwapWhisper = formatExploreLeadSwapWhisper(
             leadSpecies?.name ?? newLead.speciesId,
@@ -6863,7 +6863,7 @@ export class ExploreScene extends Phaser.Scene {
         }
       }
     }
-    const descended = nextState.lastEvents.some((ev) => ev.type === 'floor_descended');
+    const descended = nextState.lastEvents.some((ev) => ev != null && ev.type === 'floor_descended');
     const nextHasPendingAltar =
       nextState.phase === 'explore' &&
       nextState.altarMode === true &&
@@ -7032,23 +7032,25 @@ export class ExploreScene extends Phaser.Scene {
     } else if (
       nextState.lastEvents.some(
         (ev) =>
-          ev.type === 'shrine_claimed' ||
-          ev.type === 'vault_resolved' ||
-          (nextState.secretRoomMode === true && ev.type === 'secret_room_claimed') ||
-          (ev.type === 'altar_resolved' && ev.effect === 'charge_and_relic') ||
-          (ev.type === 'elite_trial_resolved' &&
-            ev.choice === 'accept' &&
-            typeof ev.relicId === 'string' &&
-            ev.relicId.length > 0) ||
-          (ev.type === 'secret_room_claimed' &&
-            typeof ev.relicId === 'string' &&
-            ev.relicId.length > 0) ||
-          (ev.type === 'boss_defeated' && ev.relicRewardGranted),
+          ev != null &&
+          (ev.type === 'shrine_claimed' ||
+            ev.type === 'vault_resolved' ||
+            (nextState.secretRoomMode === true && ev.type === 'secret_room_claimed') ||
+            (ev.type === 'altar_resolved' && ev.effect === 'charge_and_relic') ||
+            (ev.type === 'elite_trial_resolved' &&
+              ev.choice === 'accept' &&
+              typeof ev.relicId === 'string' &&
+              ev.relicId.length > 0) ||
+            (ev.type === 'secret_room_claimed' &&
+              typeof ev.relicId === 'string' &&
+              ev.relicId.length > 0) ||
+            (ev.type === 'boss_defeated' && ev.relicRewardGranted)),
       ) &&
       nextState.relics.length > prevState.relics.length
     ) {
       const bossDefeatEv = nextState.lastEvents.find(
         (ev) =>
+          ev != null &&
           ev.type === 'boss_defeated' &&
           ev.relicRewardGranted &&
           typeof ev.relicId === 'string' &&
@@ -7056,6 +7058,7 @@ export class ExploreScene extends Phaser.Scene {
       );
       const altarRelicEv = nextState.lastEvents.find(
         (ev) =>
+          ev != null &&
           ev.type === 'altar_resolved' &&
           ev.effect === 'charge_and_relic' &&
           typeof ev.relicId === 'string' &&
@@ -7063,6 +7066,7 @@ export class ExploreScene extends Phaser.Scene {
       );
       const eliteTrialRelicEv = nextState.lastEvents.find(
         (ev) =>
+          ev != null &&
           ev.type === 'elite_trial_resolved' &&
           ev.choice === 'accept' &&
           typeof ev.relicId === 'string' &&
@@ -7072,6 +7076,7 @@ export class ExploreScene extends Phaser.Scene {
         nextState.secretRoomMode === true
           ? nextState.lastEvents.find(
               (ev) =>
+                ev != null &&
                 ev.type === 'secret_room_claimed' &&
                 typeof ev.relicId === 'string' &&
                 ev.relicId.length > 0,
@@ -7319,10 +7324,10 @@ export class ExploreScene extends Phaser.Scene {
       if (prevState.phase === 'battle') {
         const keepVictoryBossBanner =
           nextState.phase !== 'gameover' &&
-          nextState.lastEvents.some((ev) => ev.type === 'boss_defeated');
+          nextState.lastEvents.some((ev) => ev != null && ev.type === 'boss_defeated');
         const keepUltWipeBanner =
           nextState.phase === 'gameover' &&
-          nextState.lastEvents.some((ev) => ev.type === 'boss_ultimate_unleashed');
+          nextState.lastEvents.some((ev) => ev != null && ev.type === 'boss_ultimate_unleashed');
         if (!keepVictoryBossBanner) {
           this.clearPendingBossCeremonies();
         }
@@ -7355,7 +7360,7 @@ export class ExploreScene extends Phaser.Scene {
         if (closingEvents.length > 0) {
           const faintedUids = new Set<string>();
           for (const ev of nextState.lastEvents) {
-            if (ev.type === 'unit_fainted') {
+            if (ev != null && ev.type === 'unit_fainted') {
               faintedUids.add(ev.uid);
             }
           }
@@ -7617,7 +7622,7 @@ export class ExploreScene extends Phaser.Scene {
       let bossUltShieldAbsorbed = false;
       for (let i = 0; i < state.lastEvents.length; i += 1) {
         const ev = state.lastEvents[i];
-        if (ev === undefined) continue;
+        if (ev == null) continue;
         if (ev.type === 'unit_fainted') {
           hasBattleFainted = true;
           if (ev.side === 'enemy') {
@@ -8178,7 +8183,7 @@ export class ExploreScene extends Phaser.Scene {
             const nextSimEv = simIdx >= 0 ? state.lastEvents[simIdx + 1] : undefined;
             const brokeOnThisEvent =
               battleEv.targetId !== null &&
-              nextSimEv !== undefined &&
+              nextSimEv != null &&
               nextSimEv.type === 'shield_broken' &&
               nextSimEv.targetUid === battleEv.targetId;
             const shieldAbsorbed =
@@ -8210,7 +8215,7 @@ export class ExploreScene extends Phaser.Scene {
             if (battleEv.targetId !== null && simIdx > 0) {
               for (let j = 0; j < simIdx; j += 1) {
                 const priorEv = state.lastEvents[j];
-                if (priorEv === undefined) continue;
+                if (priorEv == null) continue;
                 const isSelfRecoilPriorEv =
                   priorEv.type === 'status_damage' &&
                   battleEv.sourceId !== null &&
@@ -8256,7 +8261,7 @@ export class ExploreScene extends Phaser.Scene {
             if (battleEv.targetId !== null && simIdx >= 0) {
               for (let j = simIdx + 1; j < state.lastEvents.length; j += 1) {
                 const laterEv = state.lastEvents[j];
-                if (laterEv === undefined) continue;
+                if (laterEv == null) continue;
                 if (
                   (laterEv.type === 'boss_phase_changed' ||
                     laterEv.type === 'boss_charge_started') &&
@@ -8369,7 +8374,7 @@ export class ExploreScene extends Phaser.Scene {
           // Trigger shudder -> collapse -> ash fade-out animation strictly after each unit's lethal beat lands
           const isOngoingBattle = state.phase === 'battle' && vm.battle !== null;
           for (const ev of state.lastEvents) {
-            if (ev.type === 'unit_fainted') {
+            if (ev != null && ev.type === 'unit_fainted') {
               const faintPos = isOngoingBattle
                 ? (this.scratchNextPos.get(ev.uid) ??
                   this.scratchPrevPos.get(ev.uid) ??
@@ -8383,7 +8388,7 @@ export class ExploreScene extends Phaser.Scene {
               const isInterruptBacklashDefeat =
                 directHitDelayMs === undefined &&
                 state.lastEvents.some(
-                  (e) => e.type === 'boss_charge_interrupted' && e.bossUid === ev.uid,
+                  (e) => e != null && e.type === 'boss_charge_interrupted' && e.bossUid === ev.uid,
                 );
               const baseHitDelayMs = isInterruptBacklashDefeat
                 ? maxStepMotionDelayMs
@@ -8438,7 +8443,7 @@ export class ExploreScene extends Phaser.Scene {
           }
 
           for (const ev of state.lastEvents) {
-            if (ev.type === 'unit_fainted') {
+            if (ev != null && ev.type === 'unit_fainted') {
               const delayMs = this.scratchDefeatDelayByUid.get(ev.uid) ?? 0;
               this.audio.playCue(
                 'unit-defeat',
@@ -8459,7 +8464,7 @@ export class ExploreScene extends Phaser.Scene {
         }
         let maxFoeHitDelayMs = 0;
         for (const foeUid of this.scratchLastHitDelayMsByUid.keys()) {
-          const isPlayerUid = state.party.members.some((m) => m.uid === foeUid);
+          const isPlayerUid = state.party.members.some((m) => m != null && m.uid === foeUid);
           if (!isPlayerUid) {
             const d = this.scratchLastHitDelayMsByUid.get(foeUid) ?? 0;
             if (d > maxFoeHitDelayMs) maxFoeHitDelayMs = d;
@@ -8481,7 +8486,8 @@ export class ExploreScene extends Phaser.Scene {
 
         for (let evIdx = 0; evIdx < state.lastEvents.length; evIdx += 1) {
           const ev = state.lastEvents[evIdx];
-          if (ev === undefined) continue;
+          if (ev == null) continue;
+          if (state.phase === 'gameover' && ev.type !== 'boss_ultimate_unleashed') continue;
           switch (ev.type) {
             case 'boss_phase_changed': {
               const meta = getBossPresentationMeta(ev.archetypeId, ev.toPhase);
@@ -8750,12 +8756,13 @@ export class ExploreScene extends Phaser.Scene {
       }
 
       for (const ev of state.lastEvents) {
+        if (ev == null) continue;
         switch (ev.type) {
           case 'moved':
             this.audio.playCue('footstep');
             break;
           case 'shrine_claimed':
-            if (!state.lastEvents.some((e) => e.type === 'reward_chosen')) {
+            if (!state.lastEvents.some((e) => e != null && e.type === 'reward_chosen')) {
               this.audio.playCue('heal');
             }
             break;
@@ -8796,7 +8803,7 @@ export class ExploreScene extends Phaser.Scene {
               this.audio.playCue('ui-click', { variant: 'focus' });
             } else if (
               ev.choice === 'accept' &&
-              !state.lastEvents.some((e) => e.type === 'battle_reward_claimed') &&
+              !state.lastEvents.some((e) => e != null && e.type === 'battle_reward_claimed') &&
               ((typeof ev.relicId === 'string' && ev.relicId.length > 0) ||
                 ev.rewardKind === 'high_bond_sigil')
             ) {

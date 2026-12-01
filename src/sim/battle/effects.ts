@@ -165,7 +165,7 @@ export function resolveRowTargetIndices(
     const all: number[] = [];
     for (let i = 0; i < opponents.length; i += 1) {
       const opp = opponents[i];
-      if (opp !== undefined && opp.hp > 0) {
+      if (opp != null && opp.hp > 0) {
         all.push(i);
       }
     }
@@ -173,22 +173,22 @@ export function resolveRowTargetIndices(
   }
   if (explicitTargetIndex !== undefined && Number.isInteger(explicitTargetIndex)) {
     const explicit = opponents[explicitTargetIndex];
-    if (explicit !== undefined && explicit.hp > 0) {
+    if (explicit != null && explicit.hp > 0) {
       return [explicitTargetIndex];
     }
   }
   if (rowTarget === 'back') {
-    const backIdx = opponents.findIndex((opp) => opp.hp > 0 && opp.row === 'back');
+    const backIdx = opponents.findIndex((opp) => opp != null && opp.hp > 0 && opp.row === 'back');
     if (backIdx !== -1) {
       return [backIdx];
     }
   } else if (rowTarget === 'front') {
-    const frontIdx = opponents.findIndex((opp) => opp.hp > 0 && opp.row === 'front');
+    const frontIdx = opponents.findIndex((opp) => opp != null && opp.hp > 0 && opp.row === 'front');
     if (frontIdx !== -1) {
       return [frontIdx];
     }
   }
-  const firstLiving = opponents.findIndex((opp) => opp.hp > 0);
+  const firstLiving = opponents.findIndex((opp) => opp != null && opp.hp > 0);
   return firstLiving !== -1 ? [firstLiving] : [];
 }
 

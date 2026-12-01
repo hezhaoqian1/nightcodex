@@ -6367,8 +6367,8 @@ export function step(state: RunState, input: Input, content?: ContentPack): RunS
       const startingRelicIds = sanitizeStartingRelicIds(state.startingRelicIds, content);
       const startingRelics = createStartingRelicInstances(startingRelicIds);
       const startingRelicIdSet = new Set<string>(startingRelicIds);
-      const nonStartingActiveRelicIds = state.relics
-        .filter((r) => r.active)
+      const nonStartingActiveRelicIds = (Array.isArray(state.relics) ? state.relics : [])
+        .filter((r) => r != null && r.active && typeof r.id === 'string')
         .map((r) => r.id.trim())
         .filter((id) => id.length > 0 && !startingRelicIdSet.has(id));
 
@@ -6415,7 +6415,10 @@ export function step(state: RunState, input: Input, content?: ContentPack): RunS
             })();
 
       const priorActiveRelicIds = new Set<string>(
-        state.relics.filter((r) => r.active).map((r) => r.id.trim()),
+        (Array.isArray(state.relics) ? state.relics : [])
+          .filter((r) => r != null && r.active && typeof r.id === 'string')
+          .map((r) => r.id.trim())
+          .filter((id) => id.length > 0),
       );
       const scaledMembers =
         startingRelicIds.length > 0
