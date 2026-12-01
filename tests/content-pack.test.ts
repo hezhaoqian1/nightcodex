@@ -2561,7 +2561,7 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
       'combat.ts:1988',
       'combat.ts:3849',
       'combat.ts:3949',
-      'relics.ts:1138',
+      'relics.ts:1165',
       'API.md:246',
     ]) {
       expect(parityDoc, `PARITY.md must sync post-7362f8d reference ${ref}`).toContain(ref);
@@ -2918,7 +2918,7 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     expect(unlocksDoc, 'docs/UNLOCKS.md must document 36 条规则').toContain('36 条规则');
     expect(unlocksDoc, 'docs/UNLOCKS.md must sync 72 兽 count').toContain('72 兽');
     expect(unlocksDoc, 'docs/UNLOCKS.md must sync 156 技 count').toContain('156 技');
-    expect(unlocksDoc, 'docs/UNLOCKS.md must sync 96 遗物 count').toContain('96 遗物');
+    expect(unlocksDoc, 'docs/UNLOCKS.md must sync 108 遗物 count').toContain('108 遗物');
     expect(unlocksDoc, 'docs/UNLOCKS.md must sync 96 词条 count').toContain('96 词条');
     expect(unlocksDoc, 'docs/UNLOCKS.md must sync 126 遭遇 count').toContain('126 遭遇');
     expect(unlocksDoc, 'docs/UNLOCKS.md must cite exact +30 hostility for relic_incense_censer').toContain('敌方入战初始敌意 +30');
@@ -3073,8 +3073,10 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     expect(parityDoc, 'docs/PARITY.md must not retain stale 3b6f468cc591c6d8 Part 1 hash').not.toContain('3b6f468cc591c6d8');
     expect(parityDoc, 'docs/PARITY.md must not retain stale 699/699 Part 1 frame count').not.toContain('699/699');
     expect(parityDoc, 'docs/PARITY.md must not retain stale 12db55e6e0adba60 Part 1 hash').not.toContain('12db55e6e0adba60');
-    expect(parityDoc, 'docs/PARITY.md must cite current 947/947 Part 1 frame count').toContain('947/947');
-    expect(parityDoc, 'docs/PARITY.md must cite current db8bf8c83057b3e2 Part 1 hash').toContain('db8bf8c83057b3e2');
+    expect(parityDoc, 'docs/PARITY.md must not retain stale 947/947 Part 1 frame count').not.toContain('947/947');
+    expect(parityDoc, 'docs/PARITY.md must not retain stale db8bf8c83057b3e2 Part 1 hash').not.toContain('db8bf8c83057b3e2');
+    expect(parityDoc, 'docs/PARITY.md must cite current 539/539 Part 1 frame count').toContain('539/539');
+    expect(parityDoc, 'docs/PARITY.md must cite current 03a858a72b4cc3bb Part 1 hash').toContain('03a858a72b4cc3bb');
 
     const unlocksDoc = readFileSync(resolve(process.cwd(), 'docs/UNLOCKS.md'), 'utf8');
     expect(
@@ -3197,7 +3199,7 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
   it('projects all 12 Batch 6A species, 24 skills, 6 F2-F5 encounters, and 12 Batch 6B relics/affixes cleanly into live CONTENT_PACK and keeps docs synced with zero file:/// links', () => {
     expect(CONTENT_PACK.species.length).toBeGreaterThanOrEqual(60);
     expect(CONTENT_PACK.skills.length).toBeGreaterThanOrEqual(132);
-    expect(CONTENT_PACK.relics).toHaveLength(96);
+    expect(CONTENT_PACK.relics).toHaveLength(108);
     expect(CONTENT_PACK.affixes).toHaveLength(96);
     expect(CODEX_DATASET.encounters.length).toBeGreaterThanOrEqual(102);
 
@@ -3236,7 +3238,7 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     const codexDoc = readFileSync(resolve(process.cwd(), 'docs/CODEX.md'), 'utf8');
     expect(codexDoc, 'docs/CODEX.md must reflect current species count').toContain(`${String(CODEX_DATASET.species.length)} 兽`);
     expect(codexDoc, 'docs/CODEX.md must reflect current skill count').toContain(`${String(CODEX_DATASET.skills.length)} 技`);
-    expect(codexDoc, 'docs/CODEX.md must reflect 96 遗物').toContain('96 遗物');
+    expect(codexDoc, 'docs/CODEX.md must reflect 108 遗物').toContain('108 遗物');
     expect(codexDoc, 'docs/CODEX.md must reflect 96 词条').toContain('96 词条');
     expect(codexDoc, `docs/CODEX.md must reflect ${String(CODEX_DATASET.encounters.length)} 遭遇`).toContain(
       `${String(CODEX_DATASET.encounters.length)} 遭遇`,
@@ -3265,11 +3267,11 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
 
   it('prevents R19 + R20 docs & copy regressions (PARITY.md line citations, UNLOCKS.md half-codex & abyss starter shield, encounters.ts comment)', () => {
     const parityDoc = readFileSync(resolve(process.cwd(), 'docs/PARITY.md'), 'utf8');
-    expect(parityDoc, 'PARITY.md must cite relics.ts:1138 instead of stale 1081').toContain('src/sim/battle/relics.ts:1138');
+    expect(parityDoc, 'PARITY.md must cite relics.ts:1165 instead of stale 1081/1138').toContain('src/sim/battle/relics.ts:1165');
     expect(parityDoc, 'PARITY.md must not cite stale relics.ts:1081').not.toContain('src/sim/battle/relics.ts:1081');
-    expect(parityDoc, 'PARITY.md must cite effects.ts:539-571 instead of stale 501-506').toContain('src/sim/battle/effects.ts:539-571');
+    expect(parityDoc, 'PARITY.md must cite effects.ts:552-584 instead of stale 501-506/539-571').toContain('src/sim/battle/effects.ts:552-584');
     expect(parityDoc, 'PARITY.md must not cite stale effects.ts:501-506').not.toContain('src/sim/battle/effects.ts:501-506');
-    expect(parityDoc, 'PARITY.md must cite effects.ts:311 instead of stale 305').toContain('effects.ts:311');
+    expect(parityDoc, 'PARITY.md must cite effects.ts:324 instead of stale 305/311').toContain('effects.ts:324');
     expect(parityDoc, 'PARITY.md must not cite stale effects.ts:305').not.toContain('effects.ts:305');
     expect(parityDoc, 'PARITY.md must cite docs/API.md:246 instead of stale 210').toContain('docs/API.md:246');
     expect(parityDoc, 'PARITY.md must not cite stale docs/API.md:210').not.toContain('docs/API.md:210');
@@ -3597,16 +3599,60 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
       }
     }
 
-    // 4. Synced verbatim 72-species/126-encounter hashes in PARITY.md & BALANCE.md and zero file:/// links
+    // 4. Synced verbatim 72-species/108-relic/96-affix/126-encounter hashes in PARITY.md & BALANCE.md and zero file:/// links
     const parityDoc = readFileSync(resolve(process.cwd(), 'docs/PARITY.md'), 'utf8');
     const balanceDoc = readFileSync(resolve(process.cwd(), 'docs/BALANCE.md'), 'utf8');
-    for (const hash of ['db8bf8c83057b3e2', '253a4a01b3122e4e', '2305d91a', 'eb8c49ce', 'd5f6fc4770b93325', 'd57ebdef687c05df', 'e6bd121c3dedac6c'] as const) {
+    for (const hash of ['03a858a72b4cc3bb', '253a4a01b3122e4e', '9d26ef73', '50d21aad', '3cb5c0163154b3e0', '74ffc56e94e71198', '8238d444d2d1d8a2'] as const) {
       expect(parityDoc, `docs/PARITY.md must cite verbatim stacked hash ${hash}`).toContain(hash);
       expect(balanceDoc, `docs/BALANCE.md must cite verbatim stacked hash ${hash}`).toContain(hash);
     }
     for (const docRel of ['docs/CODEX.md', 'docs/BALANCE.md', 'docs/PARITY.md', 'docs/UNLOCKS.md'] as const) {
       const text = readFileSync(resolve(process.cwd(), docRel), 'utf8');
       expect(text, `${docRel} must not contain local file:/// links`).not.toContain('file:///');
+    }
+  });
+
+  // =========================================================================
+  // Batch 7B-Part2 Expansion (96 -> 108 relics ONLY; affixes stay 96) Live ContentPack & P1-2 Doc Accuracy Guards
+  // =========================================================================
+  it('projects all 12 Batch 7B-Part2 relics into live CONTENT_PACK (108 relics / 96 affixes) and enforces P1-2 verbatim CODEX/BALANCE relic names & percentages', () => {
+    expect(CONTENT_PACK.relics).toHaveLength(108);
+    expect(CONTENT_PACK.affixes).toHaveLength(96);
+
+    const batch7bRelics = CODEX_DATASET.relics.slice(96, 108);
+    expect(batch7bRelics).toHaveLength(12);
+    const liveRelicById = new Map(CONTENT_PACK.relics.map((r) => [r.id, r]));
+    const codexDoc = readFileSync(resolve(process.cwd(), 'docs/CODEX.md'), 'utf8');
+    const balanceDoc = readFileSync(resolve(process.cwd(), 'docs/BALANCE.md'), 'utf8');
+
+    for (const r of batch7bRelics) {
+      expect(liveRelicById.has(r.id), `Batch 7B-Part2 relic ${r.id} must project into CONTENT_PACK.relics`).toBe(true);
+      expect(codexDoc, `docs/CODEX.md §17.1 must document ${r.id}`).toContain(`\`${r.id}\``);
+      expect(codexDoc, `docs/CODEX.md §17.1 must document ${r.name}`).toContain(r.name);
+    }
+
+    // [P1-2] Verify exact pre-existing relic names & percentages cited in docs/CODEX.md §17.1 & docs/BALANCE.md
+    for (const exactCitation of [
+      '冷泉玉瓶 +38%',
+      '寒渊古砚 +30%',
+      '玄土镇石 +38%',
+      '沉岩石杵 +22%',
+      '巡夜铁牌 +9',
+      '负石行囊',
+    ] as const) {
+      expect(codexDoc, `docs/CODEX.md §17.1 must cite real relic/value ${exactCitation}`).toContain(exactCitation);
+    }
+    expect(balanceDoc, 'docs/BALANCE.md must cite real relic name 负石行囊').toContain('负石行囊');
+    for (const hallucinated of [
+      '霜纹水盂',
+      '寒渊古砚 +34%',
+      '黄土符印',
+      '沉岩石杵 +26%',
+      '乌铁巡牌',
+      '负重石囊',
+    ] as const) {
+      expect(codexDoc, `docs/CODEX.md must not contain hallucinated citation ${hallucinated}`).not.toContain(hallucinated);
+      expect(balanceDoc, `docs/BALANCE.md must not contain hallucinated citation ${hallucinated}`).not.toContain(hallucinated);
     }
   });
 });
