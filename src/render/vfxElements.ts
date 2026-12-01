@@ -34,6 +34,8 @@ registerAlphaTableHex(WARM_IVORY_GLOW);
 export const REDUCED_STIMULUS_IVORY_FACTOR = 0.35;
 const REDUCED_STIMULUS_MOTION_SPEED = 0;
 const REDUCED_STIMULUS_FILL_FACTOR = 0.72;
+const REDUCED_STIMULUS_STROKE_FACTOR = 0.72;
+const SUPPRESSED_CORE_FLARE_FACTOR = 0.22;
 const RESIDUE_ONSET_DELAY_MS = 55;
 
 export interface ElementalDrawOptions {
@@ -360,6 +362,9 @@ export function drawCastSigil(
   const hasQuad = typeof ctx.quadraticCurveTo === 'function';
   const motionMul = opts.reducedStimulus ? REDUCED_STIMULUS_MOTION_SPEED : 1;
   const fillMul = opts.reducedStimulus ? REDUCED_STIMULUS_FILL_FACTOR : 1;
+  const strokeMul = opts.reducedStimulus ? REDUCED_STIMULUS_STROKE_FACTOR : 1;
+  const suppressFlare = effect.suppressCoreFlare === true;
+  const coreFlareMul = suppressFlare ? SUPPRESSED_CORE_FLARE_FACTOR : 1;
 
   ctx.save();
   ctx.translate(effect.x, effect.y);
@@ -416,7 +421,7 @@ export function drawCastSigil(
           alpha * (0.8 - l * 0.08) * fillMul,
         );
         ctx.fill();
-        ctx.strokeStyle = withAlpha(PALETTE.inkDeep, alpha * 0.9);
+        ctx.strokeStyle = withAlpha(PALETTE.inkDeep, alpha * 0.9 * strokeMul);
         ctx.lineWidth = Math.max(1, 1.5 * (1 - t * 0.35));
         ctx.stroke();
       }
@@ -425,27 +430,35 @@ export function drawCastSigil(
       const dR = Math.min(backRow ? 28 : 38, (15 + 10 * e) * s);
       ctx.beginPath();
       traceDiamond(ctx, 0, 0, dR, dR);
-      ctx.fillStyle = withAlpha(WARM_IVORY_GLOW, resolveIvoryAlpha(alpha * 0.2, opts));
-      ctx.fill();
-      ctx.strokeStyle = withAlpha(PALETTE.elMetal, alpha * 0.92);
+      if (!suppressFlare) {
+        const diamondIvoryAlpha = resolveIvoryAlpha(alpha * 0.2, opts);
+        if (diamondIvoryAlpha > 0.005) {
+          ctx.fillStyle = withAlpha(WARM_IVORY_GLOW, diamondIvoryAlpha);
+          ctx.fill();
+        }
+      }
+      ctx.strokeStyle = withAlpha(PALETTE.elMetal, alpha * 0.92 * strokeMul);
       ctx.lineWidth = Math.max(1, 1.8 * (1 - t * 0.35));
       ctx.stroke();
 
-      const tickLen = Math.min(backRow ? 46 : 62, dR * (isUlt ? 1.55 : 1.3));
-      ctx.beginPath();
-      ctx.moveTo(-tickLen, 0);
-      ctx.lineTo(tickLen, 0);
-      ctx.moveTo(0, -tickLen);
-      ctx.lineTo(0, tickLen);
-      ctx.strokeStyle = withAlpha(WARM_IVORY_GLOW, resolveIvoryAlpha(alpha * 0.85, opts));
-      ctx.lineWidth = Math.max(0.9, 1.4 * (1 - t * 0.35));
-      ctx.stroke();
+      const tickIvoryAlpha = resolveIvoryAlpha(alpha * 0.85 * coreFlareMul, opts);
+      if (tickIvoryAlpha > 0.005) {
+        const tickLen = Math.min(backRow ? 46 : 62, dR * (isUlt ? 1.55 : 1.3));
+        ctx.beginPath();
+        ctx.moveTo(-tickLen, 0);
+        ctx.lineTo(tickLen, 0);
+        ctx.moveTo(0, -tickLen);
+        ctx.lineTo(0, tickLen);
+        ctx.strokeStyle = withAlpha(WARM_IVORY_GLOW, tickIvoryAlpha);
+        ctx.lineWidth = Math.max(0.9, 1.4 * (1 - t * 0.35));
+        ctx.stroke();
+      }
 
       if (isUlt) {
         const ultDiamondR = Math.min(backRow ? 42 : 56, dR * 1.45);
         ctx.beginPath();
         traceDiamond(ctx, 0, 0, ultDiamondR, ultDiamondR);
-        ctx.strokeStyle = withAlpha(PALETTE.amberBright, alpha * 0.78);
+        ctx.strokeStyle = withAlpha(PALETTE.amberBright, alpha * 0.78 * strokeMul);
         ctx.lineWidth = Math.max(1, 1.6 * (1 - t * 0.4));
         ctx.stroke();
       }
@@ -458,7 +471,10 @@ export function drawCastSigil(
       for (let rIdx = 0; rIdx < ringCount; rIdx++) {
         const r = Math.min(backRow ? 40 : 56, (18 + 10 * e + rIdx * 10) * s);
         const rot = seedPhase + t * (rIdx === 0 ? 2.1 : -1.6) * motionMul;
-        ctx.strokeStyle = withAlpha(rIdx === 0 ? PALETTE.elWood : PALETTE.jadeBright, alpha * 0.88);
+        ctx.strokeStyle = withAlpha(
+          rIdx === 0 ? PALETTE.elWood : PALETTE.jadeBright,
+          alpha * 0.88 * strokeMul,
+        );
         ctx.lineWidth = Math.max(1, (2.2 - rIdx * 0.5) * (1 - t * 0.35));
         ctx.lineCap = 'round';
         ctx.beginPath();
@@ -496,7 +512,7 @@ export function drawCastSigil(
           alpha * 0.86 * fillMul,
         );
         ctx.fill();
-        ctx.strokeStyle = withAlpha(PALETTE.inkDeep, alpha * 0.85);
+        ctx.strokeStyle = withAlpha(PALETTE.inkDeep, alpha * 0.85 * strokeMul);
         ctx.lineWidth = 1;
         ctx.stroke();
       }
@@ -514,7 +530,7 @@ export function drawCastSigil(
         ctx.arc(0, 0, r, startA, endA);
         ctx.strokeStyle = withAlpha(
           i % 2 === 0 ? PALETTE.elWater : PALETTE.jadeBright,
-          alpha * Math.max(0.32, 0.9 - i * 0.14),
+          alpha * Math.max(0.32, 0.9 - i * 0.14) * strokeMul,
         );
         ctx.lineWidth = Math.max(1, (2.5 - i * 0.35) * (1 - t * 0.35));
         ctx.lineCap = 'round';
@@ -536,9 +552,12 @@ export function drawCastSigil(
       ctx.closePath();
       ctx.fillStyle = withAlpha(PALETTE.elWater, alpha * 0.56 * fillMul);
       ctx.fill();
-      ctx.strokeStyle = withAlpha(WARM_IVORY_GLOW, resolveIvoryAlpha(alpha * 0.88, opts));
-      ctx.lineWidth = 1.4;
-      ctx.stroke();
+      const crestIvoryAlpha = resolveIvoryAlpha(alpha * 0.88 * coreFlareMul, opts);
+      if (crestIvoryAlpha > 0.005) {
+        ctx.strokeStyle = withAlpha(WARM_IVORY_GLOW, crestIvoryAlpha);
+        ctx.lineWidth = 1.4;
+        ctx.stroke();
+      }
       ctx.restore();
       break;
     }
@@ -550,14 +569,14 @@ export function drawCastSigil(
       ctx.arc(0, 2 * s, baseR, 0, Math.PI * 2);
       ctx.fillStyle = withAlpha(PALETTE.elFire, alpha * 0.16 * fillMul);
       ctx.fill();
-      ctx.strokeStyle = withAlpha(PALETTE.elFire, alpha * 0.86);
+      ctx.strokeStyle = withAlpha(PALETTE.elFire, alpha * 0.86 * strokeMul);
       ctx.lineWidth = Math.max(1.1, 2.4 * (1 - t * 0.4));
       ctx.stroke();
 
       if (isUlt) {
         ctx.beginPath();
         ctx.arc(0, 2 * s, Math.min(backRow ? 44 : 60, baseR * 1.42), 0, Math.PI * 2);
-        ctx.strokeStyle = withAlpha(PALETTE.amberBright, alpha * 0.78);
+        ctx.strokeStyle = withAlpha(PALETTE.amberBright, alpha * 0.78 * strokeMul);
         ctx.lineWidth = Math.max(1, 1.8 * (1 - t * 0.4));
         ctx.stroke();
       }
@@ -623,7 +642,10 @@ export function drawCastSigil(
           ctx.fillStyle = withAlpha(PALETTE.elEarth, alpha * 0.16 * fillMul);
           ctx.fill();
         }
-        ctx.strokeStyle = withAlpha(l === 0 ? PALETTE.elEarth : PALETTE.amberBright, alpha * 0.92);
+        ctx.strokeStyle = withAlpha(
+          l === 0 ? PALETTE.elEarth : PALETTE.amberBright,
+          alpha * 0.92 * strokeMul,
+        );
         ctx.lineWidth = Math.max(1.1, (2.5 - l * 0.6) * (1 - t * 0.35));
         ctx.stroke();
       }
@@ -637,7 +659,10 @@ export function drawCastSigil(
         ctx.moveTo(tx, gy);
         ctx.lineTo(tx + (i % 2 === 0 ? -3 : 3) * s, gy - th * 0.55);
         ctx.lineTo(tx, gy - th);
-        ctx.strokeStyle = withAlpha(i % 2 === 0 ? PALETTE.amberBright : PALETTE.elEarth, alpha * 0.88);
+        ctx.strokeStyle = withAlpha(
+          i % 2 === 0 ? PALETTE.amberBright : PALETTE.elEarth,
+          alpha * 0.88 * strokeMul,
+        );
         ctx.lineWidth = Math.max(1, 1.8 * (1 - t * 0.4));
         ctx.stroke();
       }
@@ -693,6 +718,9 @@ export function drawElementProjectile(
   const hasQuad = typeof ctx.quadraticCurveTo === 'function';
   const motionMul = opts.reducedStimulus ? REDUCED_STIMULUS_MOTION_SPEED : 1;
   const fillMul = opts.reducedStimulus ? REDUCED_STIMULUS_FILL_FACTOR : 1;
+  const strokeMul = opts.reducedStimulus ? REDUCED_STIMULUS_STROKE_FACTOR : 1;
+  const suppressFlare = effect.suppressCoreFlare === true;
+  const coreFlareMul = suppressFlare ? SUPPRESSED_CORE_FLARE_FACTOR : 1;
 
   // Calm, non-flashing directional beam in reducedMotion (safe padding for short distances)
   if (opts.reducedMotion) {
@@ -734,10 +762,10 @@ export function drawElementProjectile(
       const cy = gyU + dy * u + (k % 2 === 0 ? -4.5 : 4.5) * s * (1 - (k / crackSteps) * 0.3);
       ctx.lineTo(cx, cy);
     }
-    ctx.strokeStyle = withAlpha(PALETTE.bgAbyss, alpha * 0.88);
+    ctx.strokeStyle = withAlpha(PALETTE.bgAbyss, alpha * 0.88 * strokeMul);
     ctx.lineWidth = Math.max(1.4, 3.6 * (1 - t * 0.35));
     ctx.stroke();
-    ctx.strokeStyle = withAlpha(PALETTE.elEarth, alpha * 0.9);
+    ctx.strokeStyle = withAlpha(PALETTE.elEarth, alpha * 0.9 * strokeMul);
     ctx.lineWidth = Math.max(1, 1.6 * (1 - t * 0.35));
     ctx.stroke();
 
@@ -763,7 +791,7 @@ export function drawElementProjectile(
       ctx.closePath();
       ctx.fillStyle = withAlpha(i % 2 === 0 ? PALETTE.elEarth : PALETTE.inkMid, alpha * 0.86 * fillMul);
       ctx.fill();
-      ctx.strokeStyle = withAlpha(PALETTE.amberBright, alpha * 0.84);
+      ctx.strokeStyle = withAlpha(PALETTE.amberBright, alpha * 0.84 * strokeMul);
       ctx.lineWidth = 1.2;
       ctx.stroke();
     }
@@ -801,21 +829,25 @@ export function drawElementProjectile(
         ctx.lineTo(headX, 0);
         ctx.lineTo(tailX + segLen * 0.68, beamHalfW);
         ctx.closePath();
+        const useIvoryBeam = i % 2 !== 0 && !suppressFlare;
         ctx.fillStyle = withAlpha(
-          i % 2 === 0 ? PALETTE.elMetal : WARM_IVORY_GLOW,
-          i % 2 === 0 ? alpha * 0.84 * fillMul : resolveIvoryAlpha(alpha * 0.84, opts),
+          useIvoryBeam ? WARM_IVORY_GLOW : PALETTE.elMetal,
+          useIvoryBeam ? resolveIvoryAlpha(alpha * 0.84, opts) : alpha * 0.84 * fillMul,
         );
         ctx.fill();
-        ctx.strokeStyle = withAlpha(PALETTE.inkDeep, alpha * 0.85);
+        ctx.strokeStyle = withAlpha(PALETTE.inkDeep, alpha * 0.85 * strokeMul);
         ctx.lineWidth = 1.2;
         ctx.stroke();
 
-        ctx.beginPath();
-        ctx.moveTo(tailX, 0);
-        ctx.lineTo(headX, 0);
-        ctx.strokeStyle = withAlpha(WARM_IVORY_GLOW, resolveIvoryAlpha(alpha * 0.94, opts));
-        ctx.lineWidth = Math.max(0.9, (isHeavyTier ? 2.0 : 1.6) * (1 - t * 0.35));
-        ctx.stroke();
+        const needleIvoryAlpha = resolveIvoryAlpha(alpha * 0.94 * coreFlareMul, opts);
+        if (needleIvoryAlpha > 0.005) {
+          ctx.beginPath();
+          ctx.moveTo(tailX, 0);
+          ctx.lineTo(headX, 0);
+          ctx.strokeStyle = withAlpha(WARM_IVORY_GLOW, needleIvoryAlpha);
+          ctx.lineWidth = Math.max(0.9, (isHeavyTier ? 2.0 : 1.6) * (1 - t * 0.35));
+          ctx.stroke();
+        }
         ctx.restore();
       }
       break;
@@ -832,7 +864,7 @@ export function drawElementProjectile(
 
         ctx.lineCap = 'round';
         traceWoodRibbon(ctx, tailX, headX, midX, c1x, c2x, amp, hasQuad);
-        ctx.strokeStyle = withAlpha(PALETTE.inkDeep, alpha * 0.86);
+        ctx.strokeStyle = withAlpha(PALETTE.inkDeep, alpha * 0.86 * strokeMul);
         ctx.lineWidth = Math.max(
           1.6,
           (isUlt ? 6.6 : isHeavyTier ? 5.6 : 4.8) * s * (1 - t * 0.35),
@@ -840,7 +872,10 @@ export function drawElementProjectile(
         ctx.stroke();
 
         traceWoodRibbon(ctx, tailX, headX, midX, c1x, c2x, amp, hasQuad);
-        ctx.strokeStyle = withAlpha(v === 0 ? PALETTE.elWood : PALETTE.jadeBright, alpha * 0.94);
+        ctx.strokeStyle = withAlpha(
+          v === 0 ? PALETTE.elWood : PALETTE.jadeBright,
+          alpha * 0.94 * strokeMul,
+        );
         ctx.lineWidth = Math.max(
           1,
           (isUlt ? 3.4 : isHeavyTier ? 2.9 : 2.5) * s * (1 - t * 0.35),
@@ -879,7 +914,7 @@ export function drawElementProjectile(
             alpha * 0.84 * fillMul,
           );
           ctx.fill();
-          ctx.strokeStyle = withAlpha(PALETTE.inkDeep, alpha * 0.75);
+          ctx.strokeStyle = withAlpha(PALETTE.inkDeep, alpha * 0.75 * strokeMul);
           ctx.lineWidth = 0.9;
           ctx.stroke();
           ctx.restore();
@@ -918,22 +953,25 @@ export function drawElementProjectile(
         ctx.fillStyle = withAlpha(c === 0 ? PALETTE.elWater : PALETTE.jadeBright, alpha * 0.52 * fillMul);
         ctx.fill();
 
-        ctx.beginPath();
-        ctx.moveTo(tailX + segLen * 0.1, baseShift - upY * 2 * s);
-        if (hasQuad) {
-          ctx.quadraticCurveTo(
-            tailX + segLen * 0.55,
-            baseShift + upY * (archLift - 2 * s),
-            headX,
-            baseShift + upY * 2 * s,
-          );
-        } else {
-          ctx.lineTo(headX, baseShift + upY * 2 * s);
+        const waveFoamAlpha = resolveIvoryAlpha(alpha * 0.88 * coreFlareMul, opts);
+        if (waveFoamAlpha > 0.005) {
+          ctx.beginPath();
+          ctx.moveTo(tailX + segLen * 0.1, baseShift - upY * 2 * s);
+          if (hasQuad) {
+            ctx.quadraticCurveTo(
+              tailX + segLen * 0.55,
+              baseShift + upY * (archLift - 2 * s),
+              headX,
+              baseShift + upY * 2 * s,
+            );
+          } else {
+            ctx.lineTo(headX, baseShift + upY * 2 * s);
+          }
+          ctx.strokeStyle = withAlpha(WARM_IVORY_GLOW, waveFoamAlpha);
+          ctx.lineWidth = Math.max(1.1, 2.4 * s * (1 - t * 0.35));
+          ctx.lineCap = 'round';
+          ctx.stroke();
         }
-        ctx.strokeStyle = withAlpha(WARM_IVORY_GLOW, resolveIvoryAlpha(alpha * 0.88, opts));
-        ctx.lineWidth = Math.max(1.1, 2.4 * s * (1 - t * 0.35));
-        ctx.lineCap = 'round';
-        ctx.stroke();
       }
 
       const sprayCount = isUlt ? 4 : isHeavyTier ? 3 : 2;
@@ -948,7 +986,7 @@ export function drawElementProjectile(
           upY < 0 ? -Math.PI * 0.8 : -Math.PI * 0.25,
           upY < 0 ? Math.PI * 0.25 : Math.PI * 0.8,
         );
-        ctx.strokeStyle = withAlpha(PALETTE.jadeBright, alpha * 0.85);
+        ctx.strokeStyle = withAlpha(PALETTE.jadeBright, alpha * 0.85 * strokeMul);
         ctx.lineWidth = 1.4;
         ctx.stroke();
       }
@@ -986,7 +1024,7 @@ export function drawElementProjectile(
       ctx.closePath();
       ctx.fillStyle = withAlpha(PALETTE.elFire, alpha * 0.72 * fillMul);
       ctx.fill();
-      ctx.strokeStyle = withAlpha(PALETTE.inkDeep, alpha * 0.8);
+      ctx.strokeStyle = withAlpha(PALETTE.inkDeep, alpha * 0.8 * strokeMul);
       ctx.lineWidth = 1.4;
       ctx.stroke();
 
@@ -1040,32 +1078,35 @@ export function drawElementProjectile(
         } else {
           ctx.lineTo(headX + 6 * s, 0);
         }
-        ctx.strokeStyle = withAlpha(PALETTE.amberBright, alpha * 0.84);
+        ctx.strokeStyle = withAlpha(PALETTE.amberBright, alpha * 0.84 * strokeMul);
         ctx.lineWidth = Math.max(1.2, 2.4 * (1 - t * 0.35));
         ctx.stroke();
       }
 
-      ctx.beginPath();
-      ctx.moveTo(tailX + segLen * 0.18, 0);
-      if (hasBezier) {
-        ctx.bezierCurveTo(
-          tailX + segLen * 0.45,
-          sway * 0.5,
-          tailX + segLen * 0.76,
-          -sway * 0.4,
-          headX - 3,
-          0,
+      const fireCoreAlpha = resolveIvoryAlpha(alpha * 0.92 * coreFlareMul, opts);
+      if (fireCoreAlpha > 0.005) {
+        ctx.beginPath();
+        ctx.moveTo(tailX + segLen * 0.18, 0);
+        if (hasBezier) {
+          ctx.bezierCurveTo(
+            tailX + segLen * 0.45,
+            sway * 0.5,
+            tailX + segLen * 0.76,
+            -sway * 0.4,
+            headX - 3,
+            0,
+          );
+        } else {
+          ctx.lineTo(headX - 3, 0);
+        }
+        ctx.strokeStyle = withAlpha(WARM_IVORY_GLOW, fireCoreAlpha);
+        ctx.lineWidth = Math.max(
+          1.2,
+          (isUlt ? 4.4 : isHeavyTier ? 3.4 : 2.6) * s * (1 - t * 0.35),
         );
-      } else {
-        ctx.lineTo(headX - 3, 0);
+        ctx.lineCap = 'round';
+        ctx.stroke();
       }
-      ctx.strokeStyle = withAlpha(WARM_IVORY_GLOW, resolveIvoryAlpha(alpha * 0.92, opts));
-      ctx.lineWidth = Math.max(
-        1.2,
-        (isUlt ? 4.4 : isHeavyTier ? 3.4 : 2.6) * s * (1 - t * 0.35),
-      );
-      ctx.lineCap = 'round';
-      ctx.stroke();
       break;
     }
 
@@ -1103,6 +1144,8 @@ export function drawFireStrike(
   const rm = opts.reducedMotion;
   const motionMul = opts.reducedStimulus ? REDUCED_STIMULUS_MOTION_SPEED : 1;
   const fillMul = !rm && opts.reducedStimulus ? REDUCED_STIMULUS_FILL_FACTOR : 1;
+  const strokeMul = !rm && opts.reducedStimulus ? REDUCED_STIMULUS_STROKE_FACTOR : 1;
+  const suppressFlare = effect.suppressCoreFlare === true;
   const coronaR = Math.min(backRow ? 58 : 82, (26 + 20 * safeE) * s);
   const innerR = Math.min(backRow ? 38 : 54, (16 + 12 * safeE) * s);
 
@@ -1111,13 +1154,13 @@ export function drawFireStrike(
   ctx.arc(0, 2 * Math.min(backRow ? 0.85 : 1.1, s), coronaR, 0, Math.PI * 2);
   ctx.fillStyle = withAlpha(PALETTE.elFire, safeAlpha * (rm ? 0.12 : 0.16 * fillMul));
   ctx.fill();
-  ctx.strokeStyle = withAlpha(PALETTE.elFire, safeAlpha * (rm ? 0.45 : 0.9));
+  ctx.strokeStyle = withAlpha(PALETTE.elFire, safeAlpha * (rm ? 0.45 : 0.9 * strokeMul));
   ctx.lineWidth = Math.max(1.2, 3.2 * sClamp * (1 - safeT * 0.45));
   ctx.stroke();
 
   ctx.beginPath();
   ctx.arc(0, 2 * Math.min(backRow ? 0.85 : 1.1, s), innerR, 0, Math.PI * 2);
-  ctx.strokeStyle = withAlpha(PALETTE.amberBright, safeAlpha * (rm ? 0.38 : 0.86));
+  ctx.strokeStyle = withAlpha(PALETTE.amberBright, safeAlpha * (rm ? 0.38 : 0.86 * strokeMul));
   ctx.lineWidth = Math.max(1, 2.0 * sClamp * (1 - safeT * 0.45));
   ctx.stroke();
 
@@ -1167,12 +1210,12 @@ export function drawFireStrike(
       safeAlpha * (rm ? 0.2 : 0.54 * fillMul),
     );
     ctx.fill();
-    ctx.strokeStyle = withAlpha(PALETTE.inkDeep, safeAlpha * (rm ? 0.42 : 0.82));
+    ctx.strokeStyle = withAlpha(PALETTE.inkDeep, safeAlpha * (rm ? 0.42 : 0.82 * strokeMul));
     ctx.lineWidth = 1.4;
     ctx.stroke();
 
-    // Translucent inner flame core lick (suppressed in reducedMotion to prevent high-contrast flicker)
-    if (!rm) {
+    // Translucent inner flame core lick (suppressed in reducedMotion or governor-suppressed flare)
+    if (!rm && !suppressFlare) {
       const coreH = h * 0.54;
       const coreW = halfW * 0.42;
       ctx.beginPath();
@@ -1225,6 +1268,9 @@ export function drawWaterStrike(
   const sBaseClamp = Math.min(backRow ? 0.88 : 1.15, s);
   const rm = opts.reducedMotion;
   const fillMul = !rm && opts.reducedStimulus ? REDUCED_STIMULUS_FILL_FACTOR : 1;
+  const strokeMul = !rm && opts.reducedStimulus ? REDUCED_STIMULUS_STROKE_FACTOR : 1;
+  const suppressFlare = effect.suppressCoreFlare === true;
+  const coreFlareMul = suppressFlare ? SUPPRESSED_CORE_FLARE_FACTOR : 1;
   const hasQuad = typeof ctx.quadraticCurveTo === 'function';
   const groundY = backRow ? 22 : 28;
 
@@ -1236,13 +1282,13 @@ export function drawWaterStrike(
 
   ctx.beginPath();
   traceEllipseSafe(ctx, 0, groundY, rxOuter, ryOuter);
-  ctx.strokeStyle = withAlpha(PALETTE.elWater, safeAlpha * (rm ? 0.48 : 0.92));
+  ctx.strokeStyle = withAlpha(PALETTE.elWater, safeAlpha * (rm ? 0.48 : 0.92 * strokeMul));
   ctx.lineWidth = Math.max(1.2, 2.6 * Math.min(backRow ? 0.92 : 1.25, s) * (1 - safeT * 0.42));
   ctx.stroke();
 
   ctx.beginPath();
   traceEllipseSafe(ctx, 0, groundY, rxInner, ryInner);
-  ctx.strokeStyle = withAlpha(PALETTE.jadeBright, safeAlpha * (rm ? 0.42 : 0.84));
+  ctx.strokeStyle = withAlpha(PALETTE.jadeBright, safeAlpha * (rm ? 0.42 : 0.84 * strokeMul));
   ctx.lineWidth = Math.max(1, 1.8 * Math.min(backRow ? 0.92 : 1.25, s) * (1 - safeT * 0.4));
   ctx.stroke();
 
@@ -1266,11 +1312,11 @@ export function drawWaterStrike(
   ctx.closePath();
   ctx.fillStyle = withAlpha(PALETTE.elWater, safeAlpha * (rm ? 0.2 : 0.56 * fillMul));
   ctx.fill();
-  ctx.strokeStyle = withAlpha(PALETTE.inkDeep, safeAlpha * (rm ? 0.44 : 0.84));
+  ctx.strokeStyle = withAlpha(PALETTE.inkDeep, safeAlpha * (rm ? 0.44 : 0.84 * strokeMul));
   ctx.lineWidth = 1.6;
   ctx.stroke();
 
-  const foamAlpha = resolveIvoryAlpha(safeAlpha * 0.86, opts);
+  const foamAlpha = resolveIvoryAlpha(safeAlpha * 0.86 * coreFlareMul, opts);
   if (foamAlpha > 0.005) {
     ctx.beginPath();
     ctx.moveTo(-span * 0.86, 5 * sBaseClamp);
@@ -1292,7 +1338,7 @@ export function drawWaterStrike(
   } else {
     ctx.lineTo(span * 0.72, 4 * sBaseClamp);
   }
-  ctx.strokeStyle = withAlpha(PALETTE.jadeBright, safeAlpha * (rm ? 0.42 : 0.8));
+  ctx.strokeStyle = withAlpha(PALETTE.jadeBright, safeAlpha * (rm ? 0.42 : 0.8 * strokeMul));
   ctx.lineWidth = Math.max(1, 2.0 * sClamp * (1 - safeT * 0.4));
   ctx.stroke();
 
@@ -1312,7 +1358,7 @@ export function drawWaterStrike(
     ctx.closePath();
     ctx.fillStyle = withAlpha(PALETTE.jadeBright, safeAlpha * (rm ? 0.18 : 0.4 * fillMul));
     ctx.fill();
-    const ultFoamAlpha = resolveIvoryAlpha(safeAlpha * 0.82, opts);
+    const ultFoamAlpha = resolveIvoryAlpha(safeAlpha * 0.82 * coreFlareMul, opts);
     if (ultFoamAlpha > 0.005) {
       ctx.strokeStyle = withAlpha(WARM_IVORY_GLOW, ultFoamAlpha);
       ctx.lineWidth = Math.max(1.1, 2.0 * sClamp * (1 - safeT * 0.35));
@@ -1332,7 +1378,7 @@ export function drawWaterStrike(
       -Math.PI * 0.9,
       Math.PI * 0.35,
     );
-    ctx.strokeStyle = withAlpha(PALETTE.jadeBright, safeAlpha * (rm ? 0.44 : 0.88));
+    ctx.strokeStyle = withAlpha(PALETTE.jadeBright, safeAlpha * (rm ? 0.44 : 0.88 * strokeMul));
     ctx.lineWidth = 1.6;
     ctx.stroke();
   }
@@ -1360,6 +1406,7 @@ export function drawWoodStrike(
   const rm = opts.reducedMotion;
   const motionMul = opts.reducedStimulus ? REDUCED_STIMULUS_MOTION_SPEED : 1;
   const fillMul = !rm && opts.reducedStimulus ? REDUCED_STIMULUS_FILL_FACTOR : 1;
+  const strokeMul = !rm && opts.reducedStimulus ? REDUCED_STIMULUS_STROKE_FACTOR : 1;
   const hasQuad = typeof ctx.quadraticCurveTo === 'function';
   const isUltimate = effect.skillTier === 'ultimate' || effect.isDetonate === true;
   const isHeavyTier = effect.skillTier === 'heavy';
@@ -1385,20 +1432,20 @@ export function drawWoodStrike(
 
     ctx.lineCap = 'round';
     traceWoodVine(ctx, x0, y0, cpx1, cpy1, mx, my, cpx2, cpy2, x2, y2, hasQuad);
-    ctx.strokeStyle = withAlpha(PALETTE.inkDeep, safeAlpha * (rm ? 0.45 : 0.86));
+    ctx.strokeStyle = withAlpha(PALETTE.inkDeep, safeAlpha * (rm ? 0.45 : 0.86 * strokeMul));
     ctx.lineWidth = Math.max(1.5, (effect.isHeavy ? 6.8 : 5.2) * sClamp * (1 - safeT * 0.4));
     ctx.stroke();
 
     traceWoodVine(ctx, x0, y0, cpx1, cpy1, mx, my, cpx2, cpy2, x2, y2, hasQuad);
     ctx.strokeStyle = withAlpha(
       v % 2 === 0 ? PALETTE.elWood : PALETTE.jadeMid,
-      safeAlpha * (rm ? 0.5 : 0.94),
+      safeAlpha * (rm ? 0.5 : 0.94 * strokeMul),
     );
     ctx.lineWidth = Math.max(1, (effect.isHeavy ? 3.5 : 2.6) * sClamp * (1 - safeT * 0.4));
     ctx.stroke();
 
     traceWoodVine(ctx, x0, y0, cpx1, cpy1, mx, my, cpx2, cpy2, x2, y2, hasQuad);
-    ctx.strokeStyle = withAlpha(PALETTE.jadeBright, safeAlpha * (rm ? 0.38 : 0.72));
+    ctx.strokeStyle = withAlpha(PALETTE.jadeBright, safeAlpha * (rm ? 0.38 : 0.72 * strokeMul));
     ctx.lineWidth = Math.max(0.8, 1.3 * sClamp * (1 - safeT * 0.4));
     ctx.stroke();
 
@@ -1418,7 +1465,7 @@ export function drawWoodStrike(
       ctx.closePath();
       ctx.fillStyle = withAlpha(PALETTE.amberBright, safeAlpha * (rm ? 0.2 : 0.88 * fillMul));
       ctx.fill();
-      ctx.strokeStyle = withAlpha(PALETTE.inkDeep, safeAlpha * (rm ? 0.45 : 0.82));
+      ctx.strokeStyle = withAlpha(PALETTE.inkDeep, safeAlpha * (rm ? 0.45 : 0.82 * strokeMul));
       ctx.lineWidth = 1;
       ctx.stroke();
     }
@@ -1427,14 +1474,14 @@ export function drawWoodStrike(
   // Swirling petal whorl ring framing the lash strike (frozen rotation in reducedMotion)
   const whorlR = Math.min(backRow ? 46 : 64, (26 + 18 * safeE) * s);
   const spinA = rm ? seedPhase : seedPhase + safeT * 1.6 * motionMul;
-  ctx.strokeStyle = withAlpha(PALETTE.elWood, safeAlpha * (rm ? 0.38 : 0.72));
+  ctx.strokeStyle = withAlpha(PALETTE.elWood, safeAlpha * (rm ? 0.38 : 0.72 * strokeMul));
   ctx.lineWidth = 1.6;
   ctx.beginPath();
   ctx.arc(0, 0, whorlR, spinA, spinA + Math.PI * 0.85);
   ctx.stroke();
   if (isUltimate) {
     const spinB = rm ? seedPhase + Math.PI : seedPhase - safeT * 1.4 * motionMul + Math.PI;
-    ctx.strokeStyle = withAlpha(PALETTE.jadeBright, safeAlpha * (rm ? 0.38 : 0.78));
+    ctx.strokeStyle = withAlpha(PALETTE.jadeBright, safeAlpha * (rm ? 0.38 : 0.78 * strokeMul));
     ctx.lineWidth = 1.8;
     ctx.beginPath();
     ctx.arc(0, 0, Math.min(backRow ? 58 : 82, whorlR * 1.26), spinB, spinB + Math.PI * 1.15);
@@ -1463,6 +1510,7 @@ export function drawMetalStrike(
   const angle = Number.isFinite(effect.angle) ? effect.angle : 0;
   const rm = opts.reducedMotion;
   const fillMul = !rm && opts.reducedStimulus ? REDUCED_STIMULUS_FILL_FACTOR : 1;
+  const strokeMul = !rm && opts.reducedStimulus ? REDUCED_STIMULUS_STROKE_FACTOR : 1;
   const isUltimate = effect.skillTier === 'ultimate' || effect.isDetonate === true;
   const bladeLen = Math.min(backRow ? 62 : 90, (48 + 22 * safeE) * s);
   const halfW =
@@ -1470,7 +1518,7 @@ export function drawMetalStrike(
 
   // 1. Twin (or triple on ultimate) razor-sharp metallic cross-slash sword beams (pure angular polygons, 0 beziers!)
   const suppressFlare = effect.suppressCoreFlare === true;
-  const coreFlareMul = suppressFlare ? 0.22 : 1;
+  const coreFlareMul = suppressFlare ? SUPPRESSED_CORE_FLARE_FACTOR : 1;
   const slashOffsets = isUltimate ? METAL_SLASH_OFFSETS_ULT : METAL_SLASH_OFFSETS_STD;
   for (let i = 0; i < slashOffsets.length; i++) {
     const ang = angle + (slashOffsets[i] ?? 0);
@@ -1488,7 +1536,7 @@ export function drawMetalStrike(
       safeAlpha * (rm ? 0.2 : 0.82 * fillMul),
     );
     ctx.fill();
-    ctx.strokeStyle = withAlpha(PALETTE.inkDeep, safeAlpha * (rm ? 0.45 : 0.9));
+    ctx.strokeStyle = withAlpha(PALETTE.inkDeep, safeAlpha * (rm ? 0.45 : 0.9 * strokeMul));
     ctx.lineWidth = 1.6;
     ctx.stroke();
 
@@ -1507,7 +1555,7 @@ export function drawMetalStrike(
     ctx.beginPath();
     ctx.moveTo(-bladeLen * 0.52, offsetY);
     ctx.lineTo(bladeLen * 0.58, offsetY);
-    ctx.strokeStyle = withAlpha(PALETTE.elMetal, safeAlpha * (rm ? 0.35 : 0.62));
+    ctx.strokeStyle = withAlpha(PALETTE.elMetal, safeAlpha * (rm ? 0.35 : 0.62 * strokeMul));
     ctx.lineWidth = 1.1;
     ctx.stroke();
 
@@ -1538,7 +1586,7 @@ export function drawMetalStrike(
       ctx.fill();
     }
   }
-  ctx.strokeStyle = withAlpha(PALETTE.elMetal, safeAlpha * (rm ? 0.42 : 0.9));
+  ctx.strokeStyle = withAlpha(PALETTE.elMetal, safeAlpha * (rm ? 0.42 : 0.9 * strokeMul));
   ctx.lineWidth = 1.2;
   ctx.stroke();
 }
@@ -1563,16 +1611,18 @@ export function drawEarthStrike(
   const sStrokeClamp = Math.min(backRow ? 0.92 : 1.25, s);
   const seedPhase = Number.isFinite(effect.seedPhase) ? effect.seedPhase : 0;
   const rm = opts.reducedMotion;
+  const calm = rm || opts.reducedStimulus;
   const fillMul = !rm && opts.reducedStimulus ? REDUCED_STIMULUS_FILL_FACTOR : 1;
+  const strokeMul = !rm && opts.reducedStimulus ? REDUCED_STIMULUS_STROKE_FACTOR : 1;
   const isUltimate = effect.skillTier === 'ultimate' || effect.isDetonate === true;
   const groundY = backRow ? 22 : 28;
 
-  // 1. Heavy downward seismic slam crush monolith plunging onto target
-  const slamProgress = rm ? 1 : clamp(safeT / 0.28, 0, 1);
-  const slamY = rm ? 0 : -24 * sClamp * (1 - easeOutCubic(slamProgress));
+  // 1. Heavy downward seismic slam crush monolith plunging onto target (frozen under reducedMotion || reducedStimulus)
+  const slamProgress = calm ? 1 : clamp(safeT / 0.28, 0, 1);
+  const slamY = calm ? 0 : -24 * sClamp * (1 - easeOutCubic(slamProgress));
   const monoMul = isUltimate ? 1.12 : effect.skillTier === 'heavy' ? 1.06 : 1;
-  const slamW = Math.min(backRow ? 28 : 38, (22 + 5 * (1 - (rm ? 0.45 : safeT))) * s * monoMul);
-  const slamH = Math.min(backRow ? 52 : 72, (40 + 8 * (1 - (rm ? 0.45 : safeT))) * s * monoMul);
+  const slamW = Math.min(backRow ? 28 : 38, (22 + 5 * (1 - (calm ? 0.45 : safeT))) * s * monoMul);
+  const slamH = Math.min(backRow ? 52 : 72, (40 + 8 * (1 - (calm ? 0.45 : safeT))) * s * monoMul);
 
   ctx.beginPath();
   ctx.moveTo(0, groundY + slamY * 0.35);
@@ -1583,7 +1633,7 @@ export function drawEarthStrike(
   ctx.closePath();
   ctx.fillStyle = withAlpha(PALETTE.inkMid, safeAlpha * (rm ? 0.2 : 0.42 * fillMul));
   ctx.fill();
-  ctx.strokeStyle = withAlpha(PALETTE.elEarth, safeAlpha * (rm ? 0.5 : 0.94));
+  ctx.strokeStyle = withAlpha(PALETTE.elEarth, safeAlpha * (rm ? 0.5 : 0.94 * strokeMul));
   ctx.lineWidth = Math.max(1.4, 2.6 * sStrokeClamp * (1 - safeT * 0.35));
   ctx.stroke();
 
@@ -1593,7 +1643,7 @@ export function drawEarthStrike(
     ctx.beginPath();
     ctx.moveTo(lx, groundY - slamH * 1.12);
     ctx.lineTo(lx, groundY - slamH * 0.25);
-    ctx.strokeStyle = withAlpha(PALETTE.amberBright, safeAlpha * (rm ? 0.35 : 0.72));
+    ctx.strokeStyle = withAlpha(PALETTE.amberBright, safeAlpha * (rm ? 0.35 : 0.72 * strokeMul));
     ctx.lineWidth = k === 0 ? 2.2 : 1.3;
     ctx.stroke();
   }
@@ -1605,7 +1655,7 @@ export function drawEarthStrike(
   traceEllipseSafe(ctx, 0, groundY, rx, ry);
   ctx.fillStyle = withAlpha(PALETTE.elEarth, safeAlpha * (rm ? 0.1 : 0.16 * fillMul));
   ctx.fill();
-  ctx.strokeStyle = withAlpha(PALETTE.elEarth, safeAlpha * (rm ? 0.48 : 0.92));
+  ctx.strokeStyle = withAlpha(PALETTE.elEarth, safeAlpha * (rm ? 0.48 : 0.92 * strokeMul));
   ctx.lineWidth = Math.max(1.3, 3.0 * sStrokeClamp * (1 - safeT * 0.45));
   ctx.stroke();
 
@@ -1632,7 +1682,7 @@ export function drawEarthStrike(
     ctx.lineTo(x1, y1);
     ctx.lineTo(x2, y2);
     ctx.lineTo(x3, y3);
-    ctx.strokeStyle = withAlpha(PALETTE.bgAbyss, safeAlpha * (rm ? 0.45 : 0.88));
+    ctx.strokeStyle = withAlpha(PALETTE.bgAbyss, safeAlpha * (rm ? 0.45 : 0.88 * strokeMul));
     ctx.lineWidth = Math.max(1.4, 3.2 * (1 - safeT * 0.4));
     ctx.stroke();
 
@@ -1641,7 +1691,7 @@ export function drawEarthStrike(
     ctx.lineTo(x1, y1);
     ctx.lineTo(x2, y2);
     ctx.lineTo(x3, y3);
-    ctx.strokeStyle = withAlpha(PALETTE.elEarth, safeAlpha * (rm ? 0.48 : 0.9));
+    ctx.strokeStyle = withAlpha(PALETTE.elEarth, safeAlpha * (rm ? 0.48 : 0.9 * strokeMul));
     ctx.lineWidth = Math.max(0.9, 1.5 * (1 - safeT * 0.4));
     ctx.stroke();
   }
@@ -1670,7 +1720,7 @@ export function drawEarthStrike(
         safeAlpha * (rm ? 0.2 : 0.72 * fillMul),
       );
       ctx.fill();
-      ctx.strokeStyle = withAlpha(PALETTE.inkDeep, safeAlpha * (rm ? 0.45 : 0.88));
+      ctx.strokeStyle = withAlpha(PALETTE.inkDeep, safeAlpha * (rm ? 0.45 : 0.88 * strokeMul));
       ctx.lineWidth = 1.4;
       ctx.stroke();
     }
@@ -1694,7 +1744,8 @@ export function drawUltimateSealRing(
   const backRow = effect.isBackRow ?? isBackRowX(effect.x);
   const seedPhase = Number.isFinite(effect.seedPhase) ? effect.seedPhase : 0;
   const sealR = Math.min(backRow ? 62 : 90, (40 + 30 * safeE) * effect.scale);
-  const ringAlphaMul = opts.reducedMotion ? 0.35 : 0.82;
+  const strokeMul = !opts.reducedMotion && opts.reducedStimulus ? REDUCED_STIMULUS_STROKE_FACTOR : 1;
+  const ringAlphaMul = opts.reducedMotion ? 0.35 : 0.82 * strokeMul;
   if (effect.element === 'metal' || effect.element === 'earth') {
     // Pure angular octagonal seal (0 bezier curves!)
     ctx.beginPath();
@@ -1776,6 +1827,9 @@ export function drawElementResidue(
   const hasQuad = typeof ctx.quadraticCurveTo === 'function';
   const motionMul = opts.reducedStimulus ? REDUCED_STIMULUS_MOTION_SPEED : 1;
   const fillMul = opts.reducedStimulus ? REDUCED_STIMULUS_FILL_FACTOR : 1;
+  const strokeMul = opts.reducedStimulus ? REDUCED_STIMULUS_STROKE_FACTOR : 1;
+  const suppressFlare = effect.suppressCoreFlare === true;
+  const coreFlareMul = suppressFlare ? SUPPRESSED_CORE_FLARE_FACTOR : 1;
 
   ctx.save();
   ctx.translate(effect.x, effect.y);
@@ -1836,7 +1890,10 @@ export function drawElementResidue(
       const scarColor =
         t < 0.35 ? WARM_IVORY_GLOW : t < 0.7 ? PALETTE.elMetal : PALETTE.borderStrong;
       const scarAlpha =
-        scarColor === WARM_IVORY_GLOW ? resolveIvoryAlpha(alpha * 0.82, opts) : alpha * 0.82;
+        scarColor === WARM_IVORY_GLOW
+          ? resolveIvoryAlpha(alpha * 0.82 * coreFlareMul, opts)
+          : alpha * 0.82 * strokeMul;
+      const tickIvoryAlpha = resolveIvoryAlpha(alpha * 0.65 * coreFlareMul, opts);
       for (let i = 0; i < scarCount; i++) {
         const ang =
           angle +
@@ -1847,23 +1904,27 @@ export function drawElementResidue(
         const oy = (i % 2 === 0 ? -4 : 4) * s;
         const dx = Math.cos(ang) * len;
         const dy = Math.sin(ang) * len;
-        ctx.beginPath();
-        ctx.moveTo(ox - dx, oy - dy);
-        ctx.lineTo(ox + dx, oy + dy);
-        ctx.strokeStyle = withAlpha(scarColor, scarAlpha);
-        ctx.lineWidth = Math.max(0.8, (2.2 - t * 1.2) * (i < 2 ? 1 : 0.75));
-        ctx.lineCap = 'butt';
-        ctx.stroke();
+        if (scarAlpha > 0.005) {
+          ctx.beginPath();
+          ctx.moveTo(ox - dx, oy - dy);
+          ctx.lineTo(ox + dx, oy + dy);
+          ctx.strokeStyle = withAlpha(scarColor, scarAlpha);
+          ctx.lineWidth = Math.max(0.8, (2.2 - t * 1.2) * (i < 2 ? 1 : 0.75));
+          ctx.lineCap = 'butt';
+          ctx.stroke();
+        }
 
-        const tick = 5.5 * s * (1 - t * 0.5);
-        ctx.beginPath();
-        ctx.moveTo(ox - tick, oy);
-        ctx.lineTo(ox + tick, oy);
-        ctx.moveTo(ox, oy - tick);
-        ctx.lineTo(ox, oy + tick);
-        ctx.strokeStyle = withAlpha(WARM_IVORY_GLOW, resolveIvoryAlpha(alpha * 0.65, opts));
-        ctx.lineWidth = 0.9;
-        ctx.stroke();
+        if (tickIvoryAlpha > 0.005) {
+          const tick = 5.5 * s * (1 - t * 0.5);
+          ctx.beginPath();
+          ctx.moveTo(ox - tick, oy);
+          ctx.lineTo(ox + tick, oy);
+          ctx.moveTo(ox, oy - tick);
+          ctx.lineTo(ox, oy + tick);
+          ctx.strokeStyle = withAlpha(WARM_IVORY_GLOW, tickIvoryAlpha);
+          ctx.lineWidth = 0.9;
+          ctx.stroke();
+        }
       }
       break;
     }
@@ -1879,7 +1940,7 @@ export function drawElementResidue(
         seedPhase + t * 0.8 * motionMul,
         seedPhase + t * 0.8 * motionMul + Math.PI * 1.15,
       );
-      ctx.strokeStyle = withAlpha(PALETTE.elWood, alpha * 0.58);
+      ctx.strokeStyle = withAlpha(PALETTE.elWood, alpha * 0.58 * strokeMul);
       ctx.lineWidth = Math.max(0.9, 1.8 * (1 - t * 0.45));
       ctx.stroke();
 
@@ -1903,7 +1964,7 @@ export function drawElementResidue(
         ctx.beginPath();
         ctx.moveTo(-r * 0.7, 0);
         ctx.lineTo(r * 0.7, 0);
-        ctx.strokeStyle = withAlpha(PALETTE.inkDeep, alpha * 0.7);
+        ctx.strokeStyle = withAlpha(PALETTE.inkDeep, alpha * 0.7 * strokeMul);
         ctx.lineWidth = 0.9;
         ctx.stroke();
         ctx.restore();
@@ -1921,7 +1982,7 @@ export function drawElementResidue(
         traceEllipseSafe(ctx, 0, gy, rx, ry);
         ctx.strokeStyle = withAlpha(
           i % 2 === 0 ? PALETTE.elWater : PALETTE.jadeBright,
-          alpha * (0.72 - i * 0.16),
+          alpha * (0.72 - i * 0.16) * strokeMul,
         );
         ctx.lineWidth = Math.max(0.9, (2.0 - i * 0.4) * (1 - t * 0.4));
         ctx.stroke();
@@ -1935,9 +1996,10 @@ export function drawElementResidue(
         const br = Math.max(1.2, (2.8 + (i % 2) * 0.9) * s * (1 - t * 0.3));
         ctx.beginPath();
         ctx.arc(bx, by, br, 0, Math.PI * 2);
+        const useIvoryBead = i % 2 !== 0 && !suppressFlare;
         ctx.fillStyle = withAlpha(
-          i % 2 === 0 ? PALETTE.jadeBright : WARM_IVORY_GLOW,
-          i % 2 === 0 ? alpha * 0.62 * fillMul : resolveIvoryAlpha(alpha * 0.62, opts),
+          useIvoryBead ? WARM_IVORY_GLOW : PALETTE.jadeBright,
+          useIvoryBead ? resolveIvoryAlpha(alpha * 0.62, opts) : alpha * 0.62 * fillMul,
         );
         ctx.fill();
       }
@@ -1950,7 +2012,7 @@ export function drawElementResidue(
       const ry = rx * 0.35;
       ctx.beginPath();
       traceEllipseSafe(ctx, 0, gy, rx, ry);
-      ctx.strokeStyle = withAlpha(PALETTE.elFire, alpha * 0.78);
+      ctx.strokeStyle = withAlpha(PALETTE.elFire, alpha * 0.78 * strokeMul);
       ctx.lineWidth = Math.max(1, 2.2 * (1 - t * 0.45));
       ctx.stroke();
 
@@ -1976,7 +2038,7 @@ export function drawElementResidue(
         }
         ctx.strokeStyle = withAlpha(
           i % 2 === 0 ? PALETTE.amberBright : PALETTE.elFire,
-          alpha * 0.76,
+          alpha * 0.76 * strokeMul,
         );
         ctx.lineWidth = Math.max(0.9, 1.8 * (1 - t * 0.45));
         ctx.lineCap = 'round';
@@ -1998,7 +2060,7 @@ export function drawElementResidue(
         ctx.moveTo(0, gy);
         ctx.lineTo(cosA * len * 0.5 - sinA * jag, gy + sinA * len * 0.5 + cosA * jag * 0.35);
         ctx.lineTo(cosA * len, gy + sinA * len);
-        ctx.strokeStyle = withAlpha(PALETTE.elEarth, alpha * 0.76);
+        ctx.strokeStyle = withAlpha(PALETTE.elEarth, alpha * 0.76 * strokeMul);
         ctx.lineWidth = Math.max(0.9, 1.8 * (1 - t * 0.45));
         ctx.stroke();
       }

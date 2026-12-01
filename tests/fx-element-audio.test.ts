@@ -1555,8 +1555,8 @@ describe('4. CombatBurstLimiter & burst concurrency rate-limiting', () => {
       requireDefined(firePeaks[1], '2nd fire peak') / requireDefined(firePeaks[0], '1st fire peak'),
     ).toBeCloseTo(1 / Math.sqrt(1.75), 4);
 
-    // 2. Advance past 90ms -> window reopens cleanly for 10 mixed-element normal hits -> capped at 4
-    mockCtx.advanceTime(0.09);
+    // 2. Advance past 90ms after the 2nd staggered fire voice (+22ms -> 4.022 + 0.093 = 4.115) -> window reopens cleanly for 10 mixed-element normal hits -> capped at 4
+    mockCtx.advanceTime(0.115);
     const mixedOrder: readonly ElementId[] = [
       'metal',
       'wood',
@@ -1610,8 +1610,8 @@ describe('4. CombatBurstLimiter & burst concurrency rate-limiting', () => {
     ).toBe(false);
     expect(mockCtx.allNodes.length).toBe(floodNodesBefore);
 
-    // 4. Advance past 90ms -> window reopens cleanly at full gainScale (1.0)
-    mockCtx.advanceTime(0.095);
+    // 4. Advance past 90ms after the 5th staggered voice (+88ms -> +0.185 total) -> window reopens cleanly at full gainScale (1.0)
+    mockCtx.advanceTime(0.185);
     const freshFire = captureVoice(mockCtx, () =>
       audio.playElementalCombatSfx({ element: 'fire', tier: 'light', relation: 'neutral' }),
     );
@@ -1942,14 +1942,16 @@ describe('5. Fault rollback, lifecycle guards, OfflineAudioContext, and dispose(
     ambienceGain.gain.cancelAndHoldAtTime = () => {
       throw new Error('Injected ambienceGain ducking fault');
     };
-    expect(audio.playElementalCombatSfx({ element: 'earth', tier: 'ultimate' })).toBe(true);
-    expect(audio.playLevelUpCue()).toBe(true);
-    expect(audio.playCue('shield-break')).toBe(true);
-    expect(audio.playCue('unit-defeat')).toBe(true);
-    // Subsequent identical shield-break must still be micro-staggered (proving anti-stack committed despite duck fault)
+    expect(audio.playElementalCombatSfx({ element: 'earth', tier: 'ultimate' })).toBe(true); // 11.000
+    expect(audio.playLevelUpCue()).toBe(true); // 11.022
+    const sbFirst = captureVoice(mockCtx, () => audio.playCue('shield-break')); // 11.044
+    expect(sbFirst.played).toBe(true);
+    expect(requireDefined(sbFirst.snapshot.oscs[0]?.startTime, 'sbFirst start')).toBeCloseTo(11.044, 6);
+    expect(audio.playCue('unit-defeat')).toBe(true); // 11.066
+    // Subsequent identical shield-break must still be micro-staggered >= 45ms past sbFirst (proving anti-stack committed despite duck fault)
     const sbFollow = captureVoice(mockCtx, () => audio.playCue('shield-break'));
     expect(sbFollow.played).toBe(true);
-    expect(requireDefined(sbFollow.snapshot.oscs[0]?.startTime, 'sbFollow start')).toBeCloseTo(11.05, 6);
+    expect(requireDefined(sbFollow.snapshot.oscs[0]?.startTime, 'sbFollow start')).toBeCloseTo(11.1, 6);
     ambienceGain.gain.cancelAndHoldAtTime = origCancelAndHold;
 
     audio.dispose();
@@ -3122,5 +3124,615 @@ describe('8. RedTeam 9b97589c cross-cue micro-stagger, tighter headroom, click-f
 
       audio.dispose();
     }
+  });
+});
+
+describe('9. Audit 289ff54a audio fixes (post-stagger limiter, cross-cue symmetry, level-up anti-stack, legacy gain init & horizon overflow)', () => {
+  it('[P1-4.1] resolves post-stagger effectiveSec before combatLimiter.tryAcquire/rollbackLast and recordElementalDuckTime, with zero phantom onsets on dropped voices', () => {
+    // Capture solo baseline earth peak
+    const soloCtx = new MockAudioContext({ initialState: 'running', initialTimeSec: 0.5 });
+    const soloAudio = new NightcodexAudio({ createContext: () => soloCtx.asAudioContext() });
+    expect(soloAudio.unlock()).toBe(true);
+    const soloEarth = captureVoice(soloCtx, () =>
+      soloAudio.playElementalCombatSfx({ element: 'earth', tier: 'light', relation: 'neutral' }),
+    );
+    expect(soloEarth.played).toBe(true);
+    const soloEarthPeak = measureSummedPeakIntoBus(soloCtx, soloEarth.snapshot);
+    soloAudio.dispose();
+
+    // A. Wave 1 (4-voice AoE at t=1.000 -> post-stagger 1.000, 1.022, 1.044, 1.066) + Wave 2 at t=1.086
+    const waveCtx = new MockAudioContext({ initialState: 'running', initialTimeSec: 1.0 });
+    const waveAudio = new NightcodexAudio({ createContext: () => waveCtx.asAudioContext() });
+    expect(waveAudio.unlock()).toBe(true);
+
+    const wave1Elements: readonly ElementId[] = ['metal', 'fire', 'fire', 'wood'];
+    const wave1Starts: number[] = [];
+    for (const el of wave1Elements) {
+      const res = captureVoice(waveCtx, () =>
+        waveAudio.playElementalCombatSfx({ element: el, tier: 'light', relation: 'neutral' }),
+      );
+      expect(res.played, `wave1 ${el}`).toBe(true);
+      wave1Starts.push(
+        Math.min(...res.snapshot.sources.map((s) => s.startTime ?? Number.POSITIVE_INFINITY)),
+      );
+    }
+    expect(wave1Starts[0]).toBeCloseTo(1.0, 6);
+    expect(wave1Starts[1]).toBeCloseTo(1.022, 6);
+    expect(wave1Starts[2]).toBeCloseTo(1.044, 6);
+    expect(wave1Starts[3]).toBeCloseTo(1.066, 6);
+
+    // Advance +86ms to t=1.086: pre-stagger 1.000 expired (>= 85ms), but post-stagger 1.022/1.044/1.066 are STILL active!
+    waveCtx.advanceTime(0.086);
+
+    // Wave 2 fire hit MUST be capped (0 nodes) because Wave 1's two fire voices at 1.022 & 1.044 are still inside the 85ms window
+    const nodesBeforeCappedFire = waveCtx.allNodes.length;
+    expect(
+      waveAudio.playElementalCombatSfx({ element: 'fire', tier: 'light', relation: 'neutral' }),
+    ).toBe(false);
+    expect(waveCtx.allNodes.length).toBe(nodesBeforeCappedFire);
+
+    // Wave 2 earth hit MUST see Wave 1's 3 active post-stagger voices (1.022, 1.044, 1.066) and attenuate to ~0.555x
+    const wave2Earth = captureVoice(waveCtx, () =>
+      waveAudio.playElementalCombatSfx({ element: 'earth', tier: 'light', relation: 'neutral' }),
+    );
+    expect(wave2Earth.played).toBe(true);
+    const wave2EarthPeak = measureSummedPeakIntoBus(waveCtx, wave2Earth.snapshot);
+    expect(wave2EarthPeak / soloEarthPeak).toBeCloseTo(1 / Math.sqrt(1 + 3 * 0.75), 2);
+    expect(wave2EarthPeak).toBeLessThan(soloEarthPeak * 0.65);
+    waveAudio.dispose();
+
+    // B. Dropped voices must NOT leave phantom onset timestamps in elementalOnsetTimesSec
+    const dropCtx = new MockAudioContext({ initialState: 'running', initialTimeSec: 3.0 });
+    const dropAudio = new NightcodexAudio({ createContext: () => dropCtx.asAudioContext() });
+    expect(dropAudio.unlock()).toBe(true);
+    expect(dropAudio.playElementalCombatSfx({ element: 'fire', tier: 'light' })).toBe(true); // 3.000
+    expect(dropAudio.playElementalCombatSfx({ element: 'fire', tier: 'light' })).toBe(true); // 3.022
+    expect(dropAudio.playElementalCombatSfx({ element: 'fire', tier: 'light' })).toBe(false); // dropped!
+    const nextWater = captureVoice(dropCtx, () =>
+      dropAudio.playElementalCombatSfx({ element: 'water', tier: 'light' }),
+    );
+    expect(nextWater.played).toBe(true);
+    const nextWaterStart = Math.min(
+      ...nextWater.snapshot.sources.map((s) => s.startTime ?? Number.POSITIVE_INFINITY),
+    );
+    expect(nextWaterStart).toBeCloseTo(3.044, 6);
+    dropAudio.dispose();
+
+    // C. Mid-voice fault on a staggered voice rolls back the exact post-stagger effectiveSec in combatLimiter
+    const rbCtx = new MockAudioContext({ initialState: 'running', initialTimeSec: 5.0 });
+    const rbAudio = new NightcodexAudio({ createContext: () => rbCtx.asAudioContext() });
+    expect(rbAudio.unlock()).toBe(true);
+    const firstMetal = captureVoice(rbCtx, () =>
+      rbAudio.playElementalCombatSfx({ element: 'metal', tier: 'light', relation: 'neutral' }),
+    );
+    expect(firstMetal.played).toBe(true);
+    rbCtx.failOscillatorAfter = 1;
+    expect(
+      rbAudio.playElementalCombatSfx({ element: 'metal', tier: 'light', relation: 'neutral' }),
+    ).toBe(false);
+    // Retry must succeed at 5.022 with 1-overlap gainScale (not blocked as 3rd metal hit or bumped to 5.044)
+    const retryMetal = captureVoice(rbCtx, () =>
+      rbAudio.playElementalCombatSfx({ element: 'metal', tier: 'light', relation: 'neutral' }),
+    );
+    expect(retryMetal.played).toBe(true);
+    expect(
+      Math.min(...retryMetal.snapshot.sources.map((s) => s.startTime ?? Number.POSITIVE_INFINITY)),
+    ).toBeCloseTo(5.022, 6);
+    expect(retryMetal.snapshot.maxPeakGain / firstMetal.snapshot.maxPeakGain).toBeCloseTo(
+      1 / Math.sqrt(1.75),
+      4,
+    );
+    rbAudio.dispose();
+
+    // D. recordElementalDuckTime records post-stagger effectiveSec so follow-up crit within 90ms of actual duck suppresses duplicate duck
+    const duckCtx = new MockAudioContext({ initialState: 'running', initialTimeSec: 7.0 });
+    const duckAudio = new NightcodexAudio({ createContext: () => duckCtx.asAudioContext() });
+    expect(duckAudio.unlock()).toBe(true);
+    const { ambienceGain } = duckCtx.getBusNodes();
+    expect(duckAudio.playCue('weakness-add')).toBe(true); // 7.000 (no duck)
+    expect(duckAudio.playElementalCombatSfx({ element: 'metal', tier: 'light' })).toBe(true); // 7.022 (no duck)
+    expect(duckAudio.playElementalCombatSfx({ element: 'fire', isCrit: true })).toBe(true); // staggered to 7.044 (ducks at 7.044!)
+    expect(ambienceGain.gain.events).toHaveLength(4);
+
+    // Advance +100ms to 7.100 (> 90ms after pre-stagger 7.000, but only 56ms after actual duck at 7.044)
+    duckCtx.advanceTime(0.1);
+    expect(duckAudio.playElementalCombatSfx({ element: 'water', isCrit: true })).toBe(true);
+    expect(ambienceGain.gain.events).toHaveLength(4);
+    duckAudio.dispose();
+  });
+
+  it('[P1-4.2] symmetrically micro-staggers playCue combat/hero cues off elementalOnsetTimesSec by >= 20ms', () => {
+    // 1. Elemental hit at t=1.000 followed by shield-break + unit-defeat at t=1.000
+    const comboCtx = new MockAudioContext({ initialState: 'running', initialTimeSec: 1.0 });
+    const comboAudio = new NightcodexAudio({ createContext: () => comboCtx.asAudioContext() });
+    expect(comboAudio.unlock()).toBe(true);
+
+    const elemHit = captureVoice(comboCtx, () =>
+      comboAudio.playElementalCombatSfx({ element: 'fire', tier: 'heavy', relation: 'neutral' }),
+    );
+    const shieldBreak = captureVoice(comboCtx, () => comboAudio.playCue('shield-break'));
+    const unitDefeat = captureVoice(comboCtx, () => comboAudio.playCue('unit-defeat'));
+
+    expect(elemHit.played).toBe(true);
+    expect(shieldBreak.played).toBe(true);
+    expect(unitDefeat.played).toBe(true);
+
+    const elemStart = Math.min(
+      ...elemHit.snapshot.sources.map((s) => s.startTime ?? Number.POSITIVE_INFINITY),
+    );
+    const sbStart = Math.min(
+      ...shieldBreak.snapshot.sources.map((s) => s.startTime ?? Number.POSITIVE_INFINITY),
+    );
+    const koStart = Math.min(
+      ...unitDefeat.snapshot.sources.map((s) => s.startTime ?? Number.POSITIVE_INFINITY),
+    );
+
+    expect(elemStart).toBeCloseTo(1.0, 6);
+    expect(sbStart - elemStart).toBeGreaterThanOrEqual(0.02 - 1e-6);
+    expect(koStart - sbStart).toBeGreaterThanOrEqual(0.02 - 1e-6);
+    comboAudio.dispose();
+
+    // 2. Every cross-cue-participating playCue staggers >= 20ms off an immediately preceding elemental onset
+    const crossCues = [
+      'shield-break',
+      'unit-defeat',
+      'boss-gong',
+      'hit-crit',
+      'hit-heavy',
+      'weakness-add',
+      'bind-success',
+      'unlock-chime',
+      'heal',
+    ] as const;
+
+    for (const cue of crossCues) {
+      const ctx = new MockAudioContext({ initialState: 'running', initialTimeSec: 2.0 });
+      const audio = new NightcodexAudio({ createContext: () => ctx.asAudioContext() });
+      expect(audio.unlock()).toBe(true);
+
+      const elem = captureVoice(ctx, () =>
+        audio.playElementalCombatSfx({ element: 'metal', tier: 'light', relation: 'neutral' }),
+      );
+      const follow = captureVoice(ctx, () => audio.playCue(cue));
+      expect(elem.played).toBe(true);
+      expect(follow.played, `${cue} after elemental`).toBe(true);
+
+      const tElem = Math.min(
+        ...elem.snapshot.sources.map((s) => s.startTime ?? Number.POSITIVE_INFINITY),
+      );
+      const tCue = Math.min(
+        ...follow.snapshot.sources.map((s) => s.startTime ?? Number.POSITIVE_INFINITY),
+      );
+      expect(tCue - tElem, `${cue} cross-cue stagger off elemental`).toBeGreaterThanOrEqual(
+        0.02 - 1e-6,
+      );
+      audio.dispose();
+    }
+  });
+
+  it('[P1-4.3] routes playLevelUpCue through anti-stacking (cap <= 2), cross-cue stagger, combatLimiter accent scaling, duck dedupe, and buildLevelUpVoice options', () => {
+    // 1. Worst-case lethal celebration storm at t=1.000 (both orders):
+    //    lethal elemental ult crit + unit-defeat + unlock-chime + 3x playLevelUpCue
+    for (const order of ['combat-first', 'levelup-first'] as const) {
+      const mockCtx = new MockAudioContext({ initialState: 'running', initialTimeSec: 1.0 });
+      const audio = new NightcodexAudio({ createContext: () => mockCtx.asAudioContext() });
+      expect(audio.unlock()).toBe(true);
+      const { ambienceGain } = mockCtx.getBusNodes();
+
+      const acceptedSnaps: VoiceSnapshot[] = [];
+      const acceptedStarts: number[] = [];
+      const recordAccepted = (snap: VoiceSnapshot): void => {
+        acceptedSnaps.push(snap);
+        acceptedStarts.push(
+          Math.min(...snap.sources.map((s) => s.startTime ?? Number.POSITIVE_INFINITY)),
+        );
+      };
+
+      const fireCombatCluster = (): void => {
+        const lethal = captureVoice(mockCtx, () =>
+          audio.playElementalCombatSfx({
+            element: 'fire',
+            tier: 'ultimate',
+            relation: 'advantage',
+            isCrit: true,
+          }),
+        );
+        const ko = captureVoice(mockCtx, () => audio.playCue('unit-defeat'));
+        const chime = captureVoice(mockCtx, () => audio.playCue('unlock-chime'));
+        expect(lethal.played).toBe(true);
+        expect(ko.played).toBe(true);
+        expect(chime.played).toBe(true);
+        recordAccepted(lethal.snapshot);
+        recordAccepted(ko.snapshot);
+        recordAccepted(chime.snapshot);
+      };
+
+      const levelUpResults: boolean[] = [];
+      const fireTripleLevelUp = (): void => {
+        for (let i = 0; i < 3; i++) {
+          const nodesBefore = mockCtx.allNodes.length;
+          const res = captureVoice(mockCtx, () => audio.playLevelUpCue());
+          levelUpResults.push(res.played);
+          if (res.played) {
+            recordAccepted(res.snapshot);
+          } else {
+            expect(mockCtx.allNodes.length).toBe(nodesBefore);
+          }
+        }
+      };
+
+      if (order === 'combat-first') {
+        fireCombatCluster();
+        const duckCountBeforeLevelUps = ambienceGain.gain.events.length;
+        fireTripleLevelUp();
+        // Level-ups must NOT schedule redundant deep ducks within 90ms of unit-defeat's deep duck
+        expect(ambienceGain.gain.events.length, `${order} level-up duck dedupe`).toBe(
+          duckCountBeforeLevelUps,
+        );
+      } else {
+        fireTripleLevelUp();
+        // Standalone triple level-up schedules exactly ONE 4-event deep duck
+        expect(ambienceGain.gain.events, `${order} triple level-up single duck`).toHaveLength(4);
+        fireCombatCluster();
+        // unit-defeat / unlock-chime / lethal fire crit within 90ms of level-up's deep duck also avoid redundant deep ducks
+        expect(ambienceGain.gain.events, `${order} same-beat deep duck dedupe`).toHaveLength(4);
+      }
+
+      // Level-up strictly capped at <= 2 (3rd dropped with 0 nodes)
+      expect(levelUpResults, `${order} level-up cap`).toEqual([true, true, false]);
+      expect(acceptedSnaps).toHaveLength(5);
+
+      // Every single accepted voice staggers cleanly off every other onset (>= 18ms apart)
+      const sortedStarts = [...acceptedStarts].sort((a, b) => a - b);
+      for (let i = 1; i < sortedStarts.length; i++) {
+        expect(sortedStarts[i]! - sortedStarts[i - 1]!, `${order} onset gap ${i}`).toBeGreaterThanOrEqual(
+          0.018 - 1e-6,
+        );
+      }
+
+      // Combined peak entering sfxGain stays strictly < 0.82
+      expect(measureSummedPeakIntoBus(mockCtx, acceptedSnaps), `${order} peak`).toBeLessThan(0.82);
+
+      audio.dispose();
+    }
+
+    // 2. Standalone triple playLevelUpCue verifies detune, attenuation, and non-fatal duck fault isolation
+    const soloCtx = new MockAudioContext({ initialState: 'running', initialTimeSec: 2.0 });
+    const soloAudio = new NightcodexAudio({ createContext: () => soloCtx.asAudioContext() });
+    expect(soloAudio.unlock()).toBe(true);
+    const soloLevel = captureVoice(soloCtx, () => soloAudio.playLevelUpCue());
+    expect(soloLevel.played).toBe(true);
+    const soloLevelPeak = measureSummedPeakIntoBus(soloCtx, soloLevel.snapshot);
+    const soloFreq0 = soloLevel.snapshot.oscs[0]!.frequency.evaluateAt(2.0);
+    soloAudio.dispose();
+
+    const faultCtx = new MockAudioContext({ initialState: 'running', initialTimeSec: 4.0 });
+    const faultAudio = new NightcodexAudio({ createContext: () => faultCtx.asAudioContext() });
+    expect(faultAudio.unlock()).toBe(true);
+    const { ambienceGain: faultAmbience } = faultCtx.getBusNodes();
+    faultAmbience.gain.cancelAndHoldAtTime = () => {
+      throw new Error('Injected level-up duck fault');
+    };
+
+    const lv1 = captureVoice(faultCtx, () => faultAudio.playLevelUpCue());
+    const lv2 = captureVoice(faultCtx, () => faultAudio.playLevelUpCue());
+    const lv3NodesBefore = faultCtx.allNodes.length;
+    const lv3Played = faultAudio.playLevelUpCue();
+
+    expect(lv1.played).toBe(true);
+    expect(lv2.played).toBe(true);
+    expect(lv3Played).toBe(false);
+    expect(faultCtx.allNodes.length).toBe(lv3NodesBefore);
+
+    const lv1Start = requireDefined(lv1.snapshot.oscs[0]?.startTime, 'lv1 start');
+    const lv2Start = requireDefined(lv2.snapshot.oscs[0]?.startTime, 'lv2 start');
+    expect(lv2Start - lv1Start).toBeGreaterThanOrEqual(0.045 - 1e-6);
+    const lv2Freq0 = lv2.snapshot.oscs[0]!.frequency.evaluateAt(lv2Start);
+    expect(lv2Freq0 / soloFreq0).not.toBeCloseTo(1.0, 4);
+    expect(measureSummedPeakIntoBus(faultCtx, lv2.snapshot)).toBeLessThan(soloLevelPeak * 0.55);
+    faultAudio.dispose();
+
+    // 3. Direct buildLevelUpVoice accepts optional gainScale & detuneRatio (backward-compatible)
+    const directCtx = new MockAudioContext({ initialState: 'running', initialTimeSec: 1.0 });
+    const dest = directCtx.createGain();
+    dest.connect(directCtx.destination);
+    const baseSources: AudioScheduledSourceNode[] = [];
+    const baseNodes: AudioNode[] = [];
+    const oscIdxBase = directCtx.oscillators.length;
+    const gainIdxBase = directCtx.gains.length;
+    buildLevelUpVoice({
+      ctx: directCtx.asAudioContext(),
+      dest: dest as unknown as GainNode,
+      startTimeSec: 1.0,
+      whiteNoiseBuffer: null,
+      pinkNoiseBuffer: null,
+      rng: () => 0.5,
+      sources: baseSources,
+      nodes: baseNodes,
+    });
+    const baseFreq = directCtx.oscillators[oscIdxBase]!.frequency.evaluateAt(1.0);
+    const baseMaxGain = Math.max(
+      ...directCtx.gains.slice(gainIdxBase).flatMap((g) => g.gain.events.map((e) => e.value ?? 0)),
+    );
+
+    const scaledSources: AudioScheduledSourceNode[] = [];
+    const scaledNodes: AudioNode[] = [];
+    const oscIdxScaled = directCtx.oscillators.length;
+    const gainIdxScaled = directCtx.gains.length;
+    buildLevelUpVoice(
+      {
+        ctx: directCtx.asAudioContext(),
+        dest: dest as unknown as GainNode,
+        startTimeSec: 1.0,
+        whiteNoiseBuffer: null,
+        pinkNoiseBuffer: null,
+        rng: () => 0.5,
+        sources: scaledSources,
+        nodes: scaledNodes,
+      },
+      { gainScale: 0.5, detuneRatio: 1.02 },
+    );
+    const scaledFreq = directCtx.oscillators[oscIdxScaled]!.frequency.evaluateAt(1.0);
+    const scaledMaxGain = Math.max(
+      ...directCtx.gains.slice(gainIdxScaled).flatMap((g) => g.gain.events.map((e) => e.value ?? 0)),
+    );
+    expect(scaledFreq).toBeCloseTo(baseFreq * 1.02, 4);
+    expect(scaledMaxGain).toBeCloseTo(baseMaxGain * 0.5, 6);
+  });
+
+  it('[P2-4.4] initializes gain.value = MIN_EXP_GAIN and initial filter frequency on all 7 legacy cues when delayed', () => {
+    const legacyCases: readonly {
+      readonly label: string;
+      readonly invoke: (audio: NightcodexAudio) => boolean;
+    }[] = [
+      { label: 'footstep', invoke: (a) => a.playCue('footstep', { delaySec: 0.3 }) },
+      { label: 'ui-click(focus)', invoke: (a) => a.playCue('ui-click', { variant: 'focus', delaySec: 0.3 }) },
+      { label: 'ui-click(confirm)', invoke: (a) => a.playCue('ui-click', { variant: 'confirm', delaySec: 0.3 }) },
+      { label: 'hit-light', invoke: (a) => a.playCue('hit-light', { element: 'metal', delaySec: 0.3 }) },
+      { label: 'unit-swap', invoke: (a) => a.playCue('unit-swap', { delaySec: 0.3 }) },
+      { label: 'bind-cast', invoke: (a) => a.playCue('bind-cast', { delaySec: 0.3 }) },
+      { label: 'bind-fail', invoke: (a) => a.playCue('bind-fail', { delaySec: 0.3 }) },
+      { label: 'card-flip', invoke: (a) => a.playCue('card-flip', { delaySec: 0.3 }) },
+    ];
+
+    for (const { label, invoke } of legacyCases) {
+      const mockCtx = new MockAudioContext({ initialState: 'running', initialTimeSec: 2.0 });
+      const audio = new NightcodexAudio({ createContext: () => mockCtx.asAudioContext() });
+      expect(audio.unlock()).toBe(true);
+
+      const { played, snapshot } = captureVoice(mockCtx, () => invoke(audio));
+      expect(played, label).toBe(true);
+      expect(snapshot.gains.length, `${label} gains`).toBeGreaterThan(0);
+
+      // Before the delayed start (currentTime = 2.0 < 2.3), every gain node must sit at MIN_EXP_GAIN (0.0001), never default 1.0
+      for (let i = 0; i < snapshot.gains.length; i++) {
+        const g = requireDefined(snapshot.gains[i], `${label} gain ${i}`);
+        expect(g.gain.value, `${label} gain[${i}] intrinsic pre-start value`).toBeCloseTo(0.0001, 6);
+      }
+
+      // Every filter node must initialize its intrinsic frequency to its scheduled start frequency at t = 2.3
+      for (let i = 0; i < snapshot.filters.length; i++) {
+        const f = requireDefined(snapshot.filters[i], `${label} filter ${i}`);
+        const firstSetEvent = f.frequency.events.find((e) => e.kind === 'setValueAtTime');
+        const expectedStartHz = requireDefined(firstSetEvent?.value, `${label} filter[${i}] startHz`);
+        expect(f.frequency.value, `${label} filter[${i}] intrinsic frequency`).toBeCloseTo(
+          expectedStartHz,
+          4,
+        );
+      }
+
+      audio.dispose();
+    }
+  });
+
+  it('[P2-4.5] attenuates colliding onsets by 0.7x when micro-stagger hits the 0.85s MAX_SFX_DELAY_SEC horizon while preserving the <= 0.85s clamp', () => {
+    // 1. Elemental horizon collision at delaySec: 0.85
+    const baseElemCtx = new MockAudioContext({ initialState: 'running', initialTimeSec: 5.0 });
+    const baseElemAudio = new NightcodexAudio({ createContext: () => baseElemCtx.asAudioContext() });
+    expect(baseElemAudio.unlock()).toBe(true);
+    expect(
+      baseElemAudio.playElementalCombatSfx({ element: 'water', tier: 'light', delaySec: 0 }),
+    ).toBe(true);
+    const nonCollidingFire = captureVoice(baseElemCtx, () =>
+      baseElemAudio.playElementalCombatSfx({ element: 'fire', tier: 'light', delaySec: 0 }),
+    );
+    expect(nonCollidingFire.played).toBe(true);
+    const nonCollidingFirePeak = measureSummedPeakIntoBus(baseElemCtx, nonCollidingFire.snapshot);
+    baseElemAudio.dispose();
+
+    const horizonElemCtx = new MockAudioContext({ initialState: 'running', initialTimeSec: 5.0 });
+    const horizonElemAudio = new NightcodexAudio({
+      createContext: () => horizonElemCtx.asAudioContext(),
+    });
+    expect(horizonElemAudio.unlock()).toBe(true);
+    expect(
+      horizonElemAudio.playElementalCombatSfx({ element: 'water', tier: 'light', delaySec: 0.85 }),
+    ).toBe(true);
+    const collidingFire = captureVoice(horizonElemCtx, () =>
+      horizonElemAudio.playElementalCombatSfx({ element: 'fire', tier: 'light', delaySec: 0.85 }),
+    );
+    expect(collidingFire.played).toBe(true);
+    const collidingFireStart = Math.min(
+      ...collidingFire.snapshot.sources.map((s) => s.startTime ?? Number.POSITIVE_INFINITY),
+    );
+    expect(collidingFireStart).toBeCloseTo(5.85, 6);
+    const collidingFirePeak = measureSummedPeakIntoBus(horizonElemCtx, collidingFire.snapshot);
+    expect(collidingFirePeak / nonCollidingFirePeak).toBeCloseTo(0.7, 2);
+    horizonElemAudio.dispose();
+
+    // 2. Cross-cue playCue horizon collision at delaySec: 0.85
+    const baseCueCtx = new MockAudioContext({ initialState: 'running', initialTimeSec: 8.0 });
+    const baseCueAudio = new NightcodexAudio({ createContext: () => baseCueCtx.asAudioContext() });
+    expect(baseCueAudio.unlock()).toBe(true);
+    const soloWeak = captureVoice(baseCueCtx, () =>
+      baseCueAudio.playCue('weakness-add', { delaySec: 0 }),
+    );
+    expect(soloWeak.played).toBe(true);
+    const soloWeakPeak = measureSummedPeakIntoBus(baseCueCtx, soloWeak.snapshot);
+    baseCueAudio.dispose();
+
+    const horizonCueCtx = new MockAudioContext({ initialState: 'running', initialTimeSec: 8.0 });
+    const horizonCueAudio = new NightcodexAudio({
+      createContext: () => horizonCueCtx.asAudioContext(),
+    });
+    expect(horizonCueAudio.unlock()).toBe(true);
+    expect(horizonCueAudio.playCue('hit-crit', { delaySec: 0.85 })).toBe(true);
+    const collidingWeak = captureVoice(horizonCueCtx, () =>
+      horizonCueAudio.playCue('weakness-add', { delaySec: 0.85 }),
+    );
+    expect(collidingWeak.played).toBe(true);
+    const collidingWeakStart = Math.min(
+      ...collidingWeak.snapshot.sources.map((s) => s.startTime ?? Number.POSITIVE_INFINITY),
+    );
+    expect(collidingWeakStart).toBeCloseTo(8.85, 6);
+    const collidingWeakPeak = measureSummedPeakIntoBus(horizonCueCtx, collidingWeak.snapshot);
+    expect(collidingWeak.snapshot.maxPeakGain / soloWeak.snapshot.maxPeakGain).toBeCloseTo(0.7, 6);
+    expect(collidingWeakPeak / soloWeakPeak).toBeCloseTo(0.7, 1);
+    expect(collidingWeakPeak).toBeLessThan(soloWeakPeak * 0.75);
+    horizonCueAudio.dispose();
+
+    // 3. Same-cue horizon collision (2x playLevelUpCue(0.85) must stay <= nowCtx + 0.85 and attenuate by 0.7x)
+    const baseLvCtx = new MockAudioContext({ initialState: 'running', initialTimeSec: 5.0 });
+    const baseLvAudio = new NightcodexAudio({ createContext: () => baseLvCtx.asAudioContext() });
+    expect(baseLvAudio.unlock()).toBe(true);
+    expect(baseLvAudio.playLevelUpCue(0)).toBe(true);
+    const secondLvNormal = captureVoice(baseLvCtx, () => baseLvAudio.playLevelUpCue(0));
+    expect(secondLvNormal.played).toBe(true);
+    baseLvAudio.dispose();
+
+    const horizonLvCtx = new MockAudioContext({ initialState: 'running', initialTimeSec: 5.0 });
+    const horizonLvAudio = new NightcodexAudio({
+      createContext: () => horizonLvCtx.asAudioContext(),
+    });
+    expect(horizonLvAudio.unlock()).toBe(true);
+    expect(horizonLvAudio.playLevelUpCue(0.85)).toBe(true);
+    const secondLvHorizon = captureVoice(horizonLvCtx, () => horizonLvAudio.playLevelUpCue(0.85));
+    expect(secondLvHorizon.played).toBe(true);
+    const secondLvHorizonStart = Math.min(
+      ...secondLvHorizon.snapshot.sources.map((s) => s.startTime ?? Number.POSITIVE_INFINITY),
+    );
+    expect(secondLvHorizonStart).toBeLessThanOrEqual(5.85 + 1e-6);
+    expect(secondLvHorizon.snapshot.maxPeakGain / secondLvNormal.snapshot.maxPeakGain).toBeCloseTo(
+      0.7,
+      4,
+    );
+    horizonLvAudio.dispose();
+
+    // 4. Same-cue + elemental cross-cue at horizon (unit-defeat 0.80 + fire 0.85 + unit-defeat 0.80 <= 5.85)
+    const mixedHorizonCtx = new MockAudioContext({ initialState: 'running', initialTimeSec: 5.0 });
+    const mixedHorizonAudio = new NightcodexAudio({
+      createContext: () => mixedHorizonCtx.asAudioContext(),
+    });
+    expect(mixedHorizonAudio.unlock()).toBe(true);
+    expect(mixedHorizonAudio.playCue('unit-defeat', { delaySec: 0.8 })).toBe(true);
+    expect(
+      mixedHorizonAudio.playElementalCombatSfx({ element: 'fire', tier: 'light', delaySec: 0.85 }),
+    ).toBe(true);
+    const secondDefeatHorizon = captureVoice(mixedHorizonCtx, () =>
+      mixedHorizonAudio.playCue('unit-defeat', { delaySec: 0.8 }),
+    );
+    expect(secondDefeatHorizon.played).toBe(true);
+    const secondDefeatStart = Math.min(
+      ...secondDefeatHorizon.snapshot.sources.map((s) => s.startTime ?? Number.POSITIVE_INFINITY),
+    );
+    expect(secondDefeatStart).toBeLessThanOrEqual(5.85 + 1e-6);
+    mixedHorizonAudio.dispose();
+  });
+
+  it('[P1-4.3] deduplicates mid-ramp deep ducks (0.22s window) for boss-gong + playLevelUpCue(0.16) while attenuating gain, and cleanly schedules boss-gong + playLevelUpCue(0.42) within headroom', () => {
+    const baseAmbience = AUDIO_GAIN_DEFAULTS.ambience;
+    const deepDuck = baseAmbience * 0.5;
+
+    // Baseline solo level-up summed peak for exact attenuation verification
+    const soloCtx = new MockAudioContext({ initialState: 'running', initialTimeSec: 1.0 });
+    const soloAudio = new NightcodexAudio({ createContext: () => soloCtx.asAudioContext() });
+    expect(soloAudio.unlock()).toBe(true);
+    const soloLevel = captureVoice(soloCtx, () => soloAudio.playLevelUpCue());
+    expect(soloLevel.played).toBe(true);
+    const soloLevelPeak = measureSummedPeakIntoBus(soloCtx, soloLevel.snapshot);
+    soloAudio.dispose();
+
+    // 1. boss-gong at t=0 followed by playLevelUpCue(0.16) (inside 0.18s accent coordination & 0.22s deep-duck dedupe windows):
+    //    must attenuate playLevelUpCue gain AND suppress duplicate mid-ramp duckAmbience()
+    const midCtx = new MockAudioContext({ initialState: 'running', initialTimeSec: 2.0 });
+    const midAudio = new NightcodexAudio({ createContext: () => midCtx.asAudioContext() });
+    expect(midAudio.unlock()).toBe(true);
+    const { ambienceGain: midAmbience } = midCtx.getBusNodes();
+
+    const midGong = captureVoice(midCtx, () => midAudio.playCue('boss-gong'));
+    expect(midGong.played).toBe(true);
+    expect(midAmbience.gain.events).toHaveLength(4);
+
+    const midLevel = captureVoice(midCtx, () => midAudio.playLevelUpCue(0.16));
+    expect(midLevel.played).toBe(true);
+
+    const midLevelStart = Math.min(
+      ...midLevel.snapshot.sources.map((s) => s.startTime ?? Number.POSITIVE_INFINITY),
+    );
+    expect(midLevelStart).toBeCloseTo(2.16, 6);
+
+    // Gain attenuated via shared 0.18s accent coordination window (1 / sqrt(1 + 1.65) ≈ 0.614)
+    const midLevelPeak = measureSummedPeakIntoBus(midCtx, midLevel.snapshot);
+    expect(midLevel.snapshot.maxPeakGain / soloLevel.snapshot.maxPeakGain).toBeCloseTo(
+      1 / Math.sqrt(1 + 1.65),
+      6,
+    );
+    expect(midLevelPeak).toBeLessThan(soloLevelPeak * 0.7);
+
+    // Duplicate mid-ramp duckAmbience() suppressed: ambience retains only boss-gong's single 4-event envelope
+    expect(midAmbience.gain.events).toHaveLength(4);
+    expect(midAmbience.gain.evaluateAt(2.2)).toBeCloseTo(deepDuck, 6);
+    expect(midAmbience.gain.evaluateAt(3.0)).toBeCloseTo(baseAmbience, 6);
+
+    // Combined peak stays strictly well within headroom
+    expect(measureSummedPeakIntoBus(midCtx, [midGong.snapshot, midLevel.snapshot])).toBeLessThan(0.65);
+    midAudio.dispose();
+
+    // 1b. Also verify 0.18s boss-floor follow-up stays inside the 0.22s deep-duck dedupe window
+    const bossFloorCtx = new MockAudioContext({ initialState: 'running', initialTimeSec: 4.0 });
+    const bossFloorAudio = new NightcodexAudio({
+      createContext: () => bossFloorCtx.asAudioContext(),
+    });
+    expect(bossFloorAudio.unlock()).toBe(true);
+    const { ambienceGain: bossFloorAmbience } = bossFloorCtx.getBusNodes();
+    expect(bossFloorAudio.playCue('boss-gong')).toBe(true);
+    expect(bossFloorAmbience.gain.events).toHaveLength(4);
+    expect(bossFloorAudio.playLevelUpCue(0.18)).toBe(true);
+    expect(bossFloorAmbience.gain.events).toHaveLength(4);
+    bossFloorAudio.dispose();
+
+    // 2. boss-gong at t=0 followed by playLevelUpCue(0.42):
+    //    cleanly schedules level-up after the initial gong attack & deep-duck attack ramp, within headroom
+    const lateCtx = new MockAudioContext({ initialState: 'running', initialTimeSec: 6.0 });
+    const lateAudio = new NightcodexAudio({ createContext: () => lateCtx.asAudioContext() });
+    expect(lateAudio.unlock()).toBe(true);
+    const { ambienceGain: lateAmbience } = lateCtx.getBusNodes();
+
+    const lateGong = captureVoice(lateCtx, () => lateAudio.playCue('boss-gong'));
+    expect(lateGong.played).toBe(true);
+    expect(lateAmbience.gain.events).toHaveLength(4);
+    const expectedAt6_42 = lateAmbience.gain.evaluateAt(6.42);
+
+    const lateLevel = captureVoice(lateCtx, () => lateAudio.playLevelUpCue(0.42));
+    expect(lateLevel.played).toBe(true);
+
+    const lateLevelStart = Math.min(
+      ...lateLevel.snapshot.sources.map((s) => s.startTime ?? Number.POSITIVE_INFINITY),
+    );
+    expect(lateLevelStart).toBeCloseTo(6.42, 6);
+
+    // Outside 0.18s accent window -> full canonical level-up voice peak
+    const lateLevelPeak = measureSummedPeakIntoBus(lateCtx, lateLevel.snapshot);
+    expect(lateLevelPeak).toBeCloseTo(soloLevelPeak, 4);
+
+    // Outside 0.22s deep-duck dedupe window -> smoothly extends ambience duck with zero click
+    expect(lateAmbience.gain.events.length).toBeGreaterThan(4);
+    expect(lateAmbience.gain.evaluateAt(6.42)).toBeCloseTo(expectedAt6_42, 6);
+    expect(lateAmbience.gain.evaluateAt(6.62)).toBeCloseTo(deepDuck, 6);
+    expect(lateAmbience.gain.evaluateAt(7.42)).toBeCloseTo(baseAmbience, 6);
+
+    // Combined peak across gong + delayed level-up stays cleanly within headroom
+    expect(measureSummedPeakIntoBus(lateCtx, [lateGong.snapshot, lateLevel.snapshot])).toBeLessThan(0.55);
+    lateAudio.dispose();
   });
 });

@@ -1461,6 +1461,113 @@ describe('VFX Split 3 — Level-Up Ceremony (triggerLevelUp & drawLevelUp)', () 
     expect(busyOverlay.fillTexts.length).toBeLessThanOrEqual(4);
     expect(busyOverlay.fillTexts.some((t) => t.text === '全队晋阶 · Lv.5')).toBe(true);
   });
+
+  it('[df3d5bb6 P1-1.1] centers explore-stage isLevelUp callouts cleanly above anchorPos and excludes explore minimap without battle-only shoves', () => {
+    for (const calloutClarity of [false, true]) {
+      // 1. Center explore stage (640, 360): banner stays centered near x ≈ 640 (NOT shoved +481px behind minimap!)
+      const centerDir = new BattleVfxDirector({ calloutClarity });
+      centerDir.triggerLevelUp(2, { x: 640, y: 360 });
+      const centerCallouts = (
+        centerDir as unknown as {
+          callouts: Array<{ text: string; x: number; y: number; fontSize: number; banner: boolean }>;
+        }
+      ).callouts;
+      expect(centerCallouts).toHaveLength(2);
+      const banner = centerCallouts.find((c) => c.text === '全队晋阶 · Lv.2')!;
+      const note = centerCallouts.find((c) => c.text === '气血+3 · 攻+1 · 防+1')!;
+      expect(banner).toBeDefined();
+      expect(note).toBeDefined();
+      expect(
+        Math.abs(banner.x - 640),
+        `clarity=${calloutClarity} explore level-up banner drifted to x=${banner.x} instead of staying centered near 640`,
+      ).toBeLessThanOrEqual(60);
+      expect(Math.abs(note.x - 640)).toBeLessThanOrEqual(60);
+      const bannerHalfW = Math.max(28, Math.ceil(banner.text.length * banner.fontSize * 0.48) + 6) + 20;
+      expect(banner.x + bannerHalfW, 'center explore banner must stay strictly clear of minimap (x<=1050)').toBeLessThanOrEqual(1050);
+      expect(Math.abs(banner.y - note.y), 'banner and statsNote must not overlap vertically').toBeGreaterThanOrEqual(34);
+
+      // 2. Right-edge near top-right minimap (1160, 180): both banner and statsNote shift clear of minimap (x > 1050 && y < 316) & top bar (y < 56)
+      const edgeDir = new BattleVfxDirector({ calloutClarity });
+      edgeDir.triggerLevelUp(2, { x: 1160, y: 180 });
+      const edgeCallouts = (
+        edgeDir as unknown as {
+          callouts: Array<{ text: string; x: number; y: number; fontSize: number; banner: boolean }>;
+        }
+      ).callouts;
+      expect(edgeCallouts).toHaveLength(2);
+      const edgeBanner = edgeCallouts.find((c) => c.text === '全队晋阶 · Lv.2')!;
+      const edgeNote = edgeCallouts.find((c) => c.text === '气血+3 · 攻+1 · 防+1')!;
+      for (const c of [edgeBanner, edgeNote]) {
+        const halfW =
+          Math.max(28, Math.ceil(c.text.length * c.fontSize * 0.48) + 6) + (c.banner ? 20 : 0);
+        const halfH = Math.ceil(c.fontSize * 0.6) + 4;
+        // Check both start (y) and peak rise (y - 48)
+        for (const drawY of [c.y, c.y - 48]) {
+          const topY = drawY - halfH;
+          const botY = drawY + halfH;
+          expect(topY, `"${c.text}" must clear top bar (y >= 56)`).toBeGreaterThanOrEqual(56);
+          expect(botY, `"${c.text}" must clear bottom party dock (y <= 572)`).toBeLessThanOrEqual(572);
+          const hitsMinimap = c.x + halfW > 1050 && topY < 316;
+          expect(
+            hitsMinimap,
+            `clarity=${calloutClarity} right-edge "${c.text}" at (${c.x}, ${drawY}) collided with explore minimap (x>1050, y<316)`,
+          ).toBe(false);
+        }
+      }
+      const sepX = Math.abs(edgeBanner.x - edgeNote.x);
+      const sepY = Math.abs(edgeBanner.y - edgeNote.y);
+      expect(sepX >= 120 || sepY >= 34, 'right-edge banner and statsNote must not overlap').toBe(true);
+    }
+  });
+
+  it('[df3d5bb6 P0-3.1] freezes drawLevelUp expanding plinth radii, column heights, and chevron liftY under reducedStimulus', () => {
+    const dir = new BattleVfxDirector({ reducedMotion: false, reducedStimulus: true, maxParticles: 0 });
+    dir.triggerLevelUp(4, BATTLE_STAGE_SLOTS.allyFront);
+
+    // Sample at t = 0.15 (172.5ms) vs t = 0.55 (632.5ms) of 1150ms duration
+    dir.update(0.1725);
+    const earlyRec = createMomentsRecorder();
+    dir.draw(earlyRec.ctx, VIEWPORT.width, VIEWPORT.height, 'world');
+    assertCleanRecorder(earlyRec);
+
+    dir.update(0.46); // total 632.5ms (t = 0.55)
+    const lateRec = createMomentsRecorder();
+    dir.draw(lateRec.ctx, VIEWPORT.width, VIEWPORT.height, 'world');
+    assertCleanRecorder(lateRec);
+
+    expect(earlyRec.ellipses.length).toBeGreaterThanOrEqual(3);
+    expect(lateRec.ellipses.length).toBe(earlyRec.ellipses.length);
+    expect(
+      lateRec.ellipses.map((el) => ({ rx: Number(el.worldRx.toFixed(2)), ry: Number(el.worldRy.toFixed(2)) })),
+      'reducedStimulus level_up plinth radii must remain static between t=0.15 and t=0.55',
+    ).toEqual(
+      earlyRec.ellipses.map((el) => ({ rx: Number(el.worldRx.toFixed(2)), ry: Number(el.worldRy.toFixed(2)) })),
+    );
+
+    // Static vertical column segments & static chevron path vertices (zero expanding rise)
+    const earlyVertYs = earlyRec.pathVertices.map((pt) => Number(pt.y.toFixed(2)));
+    const lateVertYs = lateRec.pathVertices.map((pt) => Number(pt.y.toFixed(2)));
+    expect(earlyVertYs.length).toBeGreaterThan(10);
+    expect(
+      lateVertYs,
+      'reducedStimulus level_up columns and chevrons must stay at static Y between t=0.15 and t=0.55',
+    ).toEqual(earlyVertYs);
+
+    // Zero #FFF6DF and flanking columns <= 0.45 alpha
+    expect(earlyRec.paints.filter((p) => isWarmIvoryStyle(p.style))).toHaveLength(0);
+    expect(lateRec.paints.filter((p) => isWarmIvoryStyle(p.style))).toHaveLength(0);
+    const anchorX = BATTLE_STAGE_SLOTS.allyFront.x;
+    for (const rec of [earlyRec, lateRec]) {
+      const cols = rec.strokeSegments.filter((seg) => {
+        const dx = Math.abs(seg.x0 - anchorX);
+        return Math.abs(seg.x0 - seg.x1) < 0.1 && Math.abs(seg.y1 - seg.y0) > 40 && dx >= 33 && dx <= 43;
+      });
+      expect(cols.length).toBe(4);
+      for (const col of cols) {
+        expect(col.effectiveAlpha).toBeLessThanOrEqual(0.451);
+      }
+    }
+  });
 });
 
 // Keep WARM_IVORY_GLOW imported & verified against Tier-1 constant
