@@ -214,12 +214,12 @@ describe('Floor 3 boss f3_kiln (ember_kiln) E2E combat loop & R30 save validatio
 
     const boss = turn2.battle!.enemies[0]!;
     expect(boss.element).toBe('earth');
-    expect(boss.shield).toBe(41); // refresh-capped 11 -> 41 (shieldGained: 30)
+    expect(boss.shield).toBe(46); // refresh-capped 11 -> 46 (shieldGained: 35)
     expect(turn2.battle?.bossState?.charge).toEqual({
       ultimateId: 'kiln_inferno',
       element: 'earth',
       targetRow: 'all',
-      basePower: 76,
+      basePower: 240,
       pierceShield: true,
       remainingTurns: 2,
       totalTurns: 2,
@@ -237,7 +237,7 @@ describe('Floor 3 boss f3_kiln (ember_kiln) E2E combat loop & R30 save validatio
       ultimateId: 'kiln_inferno',
       element: 'earth',
       remainingTurns: 2,
-      shieldGained: 30,
+      shieldGained: 35,
       interruptKinds: ['counter_element', 'min_weakness', 'charge_lock'],
     });
     // Channeling turn (remainingTurns: 2) reports kiln_inferno with estimatedDamage: 0.
@@ -352,7 +352,8 @@ describe('Floor 3 boss f3_kiln (ember_kiln) E2E combat loop & R30 save validatio
         ...releaseTurn.party,
         members: releaseTurn.party.members.map((m) => ({
           ...m,
-          hp: m.maxHp,
+          maxHp: Math.max(m.maxHp, 200),
+          hp: Math.max(m.maxHp, 200),
           shield: 30,
           charge: 4,
           statuses: [],
@@ -432,7 +433,7 @@ describe('Floor 3 boss f3_kiln (ember_kiln) E2E combat loop & R30 save validatio
     expect(turn2.battle!.bossState?.charge).toMatchObject({
       ultimateId: 'kiln_inferno',
       element: 'earth',
-      basePower: 76,
+      basePower: 240,
       remainingTurns: 2,
     });
 
@@ -482,7 +483,7 @@ describe('Floor 3 boss f3_kiln (ember_kiln) E2E combat loop & R30 save validatio
     expect(p2Boss.hp).toBe(35);
     expect(p2Boss.element).toBe('fire');
     expect(p2Boss.shield).toBe(22);
-    expect(p2Boss.spd).toBe(9);
+    expect(p2Boss.spd).toBe(14);
     expect(getStatusStacks(p2Boss, 'corrode')).toBe(0);
     expect(getStatusStacks(p2Boss, 'ember')).toBe(emberBefore + 2);
 
@@ -493,7 +494,7 @@ describe('Floor 3 boss f3_kiln (ember_kiln) E2E combat loop & R30 save validatio
       fromPhase: 1,
       toPhase: 2,
       shieldGained: 22,
-      spdDelta: 1,
+      spdDelta: 6,
     });
     expect(p2State.lastEvents).toContainEqual({
       type: 'boss_element_shifted',
@@ -507,12 +508,12 @@ describe('Floor 3 boss f3_kiln (ember_kiln) E2E combat loop & R30 save validatio
       false,
     );
 
-    // Carried charge upgraded seamlessly to Phase 2 Fire kiln_inferno (basePower 340) and ticked remainingTurns 2 -> 1 at Turn 2 EOT!
+    // Carried charge upgraded seamlessly to Phase 2 Fire kiln_inferno (basePower 360) and ticked remainingTurns 2 -> 1 at Turn 2 EOT!
     expect(p2State.battle!.bossState?.charge).toEqual({
       ultimateId: 'kiln_inferno',
       element: 'fire',
       targetRow: 'all',
-      basePower: 340,
+      basePower: 360,
       pierceShield: true,
       remainingTurns: 1,
       totalTurns: 2,
@@ -1031,7 +1032,7 @@ describe('Floor 3 boss f3_kiln (ember_kiln) E2E combat loop & R30 save validatio
           ...start.party,
           members: start.party.members.map((m) => ({
             ...m,
-            atk: 80,
+            atk: 95,
             hp: m.maxHp,
           })),
         },
