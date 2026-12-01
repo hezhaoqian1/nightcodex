@@ -5,6 +5,7 @@ import { hexToRgb, PALETTE, withAlpha } from '../src/render/palette';
 import {
   drawUnitStatusAuras,
   hasVisibleStatusAura,
+  type StatusAuraLayer,
   type UnitStatusAuraInput,
 } from '../src/render/statusAura';
 import type { StatusEffectView, UnitClanTelemetryView } from '../src/ui/viewModel';
@@ -26,6 +27,7 @@ interface RecordedPaint {
   readonly kind: 'fill' | 'stroke';
   readonly style: string;
   readonly lineWidth: number;
+  readonly lineJoin: string;
   readonly lineDash: readonly number[];
   readonly path: RecordedPath;
 }
@@ -73,6 +75,8 @@ function makeBaseInput(overrides: Partial<UnitStatusAuraInput> = {}): UnitStatus
     clanTelemetry: overrides.clanTelemetry,
     animTimeSec: overrides.animTimeSec ?? 0.5,
     reducedMotion: overrides.reducedMotion ?? false,
+    reducedStimulus: overrides.reducedStimulus,
+    layer: overrides.layer,
   };
 }
 
@@ -330,6 +334,7 @@ function createCanvasRecorder(options?: {
         kind: 'fill',
         style: fillStyle,
         lineWidth,
+        lineJoin,
         lineDash: lineDash.slice(),
         path: snapshotPath(),
       });
@@ -340,6 +345,7 @@ function createCanvasRecorder(options?: {
         kind: 'stroke',
         style: strokeStyle,
         lineWidth,
+        lineJoin,
         lineDash: lineDash.slice(),
         path: snapshotPath(),
       });
@@ -1370,6 +1376,271 @@ describe('On-Creature Status Aura Renderer (src/render/statusAura.ts)', () => {
       expect(src).not.toMatch(/\bMath\.random\b/);
       expect(src).not.toMatch(/\bshadowBlur\b/);
       expect(src).not.toMatch(/setLineDash\s*\(\s*\[/);
+    });
+  });
+
+  describe('6. Layer split, high-stack density budget, back-row clearance, and reducedStimulus contract', () => {
+    it('splits layer="underlay" (plinth ground rings only) and layer="overlay" (foreground body auras only) whose paint counts sum cleanly to layer="all"', () => {
+      const layers: readonly StatusAuraLayer[] = ['underlay', 'overlay', 'all'];
+      expect(layers).toHaveLength(3);
+
+      for (const isFront of [true, false]) {
+        const size = isFront ? 128 : 86;
+        const base = makeAllEightInput({ size, isFront, reducedMotion: true });
+
+        const underlayRec = createCanvasRecorder();
+        const overlayRec = createCanvasRecorder();
+        const allRec = createCanvasRecorder();
+
+        drawUnitStatusAuras(underlayRec.ctx, { ...base, layer: 'underlay' });
+        drawUnitStatusAuras(overlayRec.ctx, { ...base, layer: 'overlay' });
+        drawUnitStatusAuras(allRec.ctx, { ...base, layer: 'all' });
+
+        assertCleanRecorder(underlayRec, `layer-underlay-${isFront ? 'front' : 'back'}`);
+        assertCleanRecorder(overlayRec, `layer-overlay-${isFront ? 'front' : 'back'}`);
+        assertCleanRecorder(allRec, `layer-all-${isFront ? 'front' : 'back'}`);
+
+        // Underlay draws ONLY plinth ground rings/halos (every paint is a plinth ellipse, 0 foreground paths)
+        expect(underlayRec.paints.length).toBeGreaterThan(0);
+        for (const p of underlayRec.paints) {
+          expect(p.path.ellipses).toHaveLength(1);
+          expect(p.path.points).toHaveLength(0);
+          expect(p.path.arcs).toHaveLength(0);
+          expect(p.path.quadratics).toHaveLength(0);
+          expect(p.path.ellipses[0]!.x).toBeCloseTo(base.plinthX, 1);
+          expect(p.path.ellipses[0]!.y).toBeCloseTo(base.plinthY, 1);
+        }
+
+        // Overlay draws ONLY foreground body auras (0 plinth ellipses anchored at plinthY)
+        expect(overlayRec.paints.length).toBeGreaterThan(0);
+        const overlayPlinthEllipses = overlayRec.paints.filter((p) =>
+          p.path.ellipses.some((e) => Math.abs(e.y - base.plinthY) < 1),
+        );
+        expect(overlayPlinthEllipses).toHaveLength(0);
+
+        // Underlay + Overlay paint counts sum cleanly to layer="all"
+        expect(underlayRec.paints.length + overlayRec.paints.length).toBe(allRec.paints.length);
+      }
+
+      // Overlay-only statuses emit 0 ops when layer="underlay"
+      const overlayOnlyUnderlay = createCanvasRecorder();
+      drawUnitStatusAuras(
+        overlayOnlyUnderlay.ctx,
+        makeBaseInput({
+          shield: 30,
+          weakness: 2,
+          statuses: [makeStatus('vulnerable', 2), makeStatus('charge_lock', 1)],
+          layer: 'underlay',
+        }),
+      );
+      expect(overlayOnlyUnderlay.paints).toHaveLength(0);
+      expect(overlayOnlyUnderlay.saveCount()).toBe(0);
+
+      // sealSlow-only unit emits 0 ops when layer="overlay"
+      const plinthOnlyOverlay = createCanvasRecorder();
+      drawUnitStatusAuras(
+        plinthOnlyOverlay.ctx,
+        makeBaseInput({
+          clanTelemetry: { ...ZERO_TELEMETRY, sealSlow: 2 },
+          layer: 'overlay',
+        }),
+      );
+      expect(plinthOnlyOverlay.paints).toHaveLength(0);
+      expect(plinthOnlyOverlay.saveCount()).toBe(0);
+    });
+
+    it('keeps 8-status stack bounded strictly in (35, 70] paint ops and preserves back-row plinth & crown clearance', () => {
+      const maxStacksAllEight = makeBaseInput({
+        shield: 100,
+        maxHp: 100,
+        weakness: 5,
+        clanTelemetry: {
+          ...ZERO_TELEMETRY,
+          corrodeStacks: 5,
+          corrodeDefShred: 10,
+          corrodeEotDamage: 20,
+          sealStacks: 5,
+          sealSlow: 3,
+          echoStacks: 5,
+          pendingEcho: 24,
+          emberStacks: 5,
+          emberBonusPct: 60,
+        },
+        statuses: [makeStatus('vulnerable', 5), makeStatus('charge_lock', 2)],
+      });
+
+      for (const [label, input] of [
+        ['all-8-front', makeAllEightInput({ size: 128, isFront: true })],
+        ['all-8-back', makeAllEightInput({ size: 84, isFront: false, y: 334 })],
+        ['max-8-front', { ...maxStacksAllEight, size: 128, isFront: true }],
+        ['max-8-back', { ...maxStacksAllEight, size: 84, isFront: false, y: 334, plinthY: 334 + 84 * 0.37 }],
+        ['all-8-reducedMotion', makeAllEightInput({ size: 128, isFront: true, reducedMotion: true })],
+      ] as const) {
+        const rec = createCanvasRecorder();
+        drawUnitStatusAuras(rec.ctx, input);
+        assertCleanRecorder(rec, label);
+        expect(rec.paints.length, `${label}: keep signature density > 35`).toBeGreaterThan(35);
+        expect(rec.paints.length, `${label}: stay strictly bounded <= 70`).toBeLessThanOrEqual(70);
+      }
+
+      // Back-row plinth clearance: size=84, isFront=false, y=334 -> sealSlow shackle bottom edge <= 379.5 (>= 4.5px above pillY=384)
+      const backInput = makeBaseInput({
+        size: 84,
+        isFront: false,
+        x: 640,
+        y: 334,
+        plinthX: 640,
+        plinthY: 334 + 84 * 0.37,
+        weakness: 5,
+        clanTelemetry: {
+          ...ZERO_TELEMETRY,
+          emberStacks: 3,
+          corrodeStacks: 3,
+          sealStacks: 4,
+          sealSlow: 2,
+        },
+        reducedMotion: true,
+      });
+      const backPlinthRec = createCanvasRecorder();
+      drawUnitStatusAuras(backPlinthRec.ctx, { ...backInput, layer: 'underlay' });
+      assertCleanRecorder(backPlinthRec, 'back-row-plinth-clearance');
+
+      const shackleStrokes = backPlinthRec.paints.filter(
+        (p) => p.kind === 'stroke' && p.lineDash.length > 0 && p.path.ellipses.length === 1,
+      );
+      expect(shackleStrokes.length).toBeGreaterThanOrEqual(2);
+      for (const p of backPlinthRec.paints) {
+        const e = p.path.ellipses[0]!;
+        const halfStroke = p.kind === 'stroke' ? p.lineWidth * 0.5 : 0;
+        const bottomEdge = e.y + e.ry + halfStroke;
+        expect(bottomEdge, 'plinth bottom edge must clear back-row mini plate pillY=384').toBeLessThanOrEqual(
+          379.5,
+        );
+      }
+
+      // Back-row upper weakness crown stays compact below slot-0 badge clearance
+      const backCrownRec = createCanvasRecorder();
+      drawUnitStatusAuras(
+        backCrownRec.ctx,
+        makeBaseInput({
+          size: 84,
+          isFront: false,
+          x: 640,
+          y: 334,
+          weakness: 5,
+          reducedMotion: true,
+        }),
+      );
+      assertCleanRecorder(backCrownRec, 'back-row-crown-clearance');
+      let minCrownY = Number.POSITIVE_INFINITY;
+      for (const p of backCrownRec.paints) {
+        for (const pt of p.path.points) {
+          if (pt.y < minCrownY) minCrownY = pt.y;
+        }
+        for (const e of p.path.ellipses) {
+          const topY = e.y - e.ry;
+          if (topY < minCrownY) minCrownY = topY;
+        }
+      }
+      expect(minCrownY).toBeGreaterThanOrEqual(334 - 35);
+    });
+
+    it('freezes all animation deterministically when reducedStimulus=true even if reducedMotion=false (OS prefers-reduced-motion contract)', () => {
+      const times = [0, 0.17, 0.83, 4.12, 19.7, -3.4];
+      let baseline: string[] | null = null;
+      let stimulusAllEightPaintCount = 0;
+
+      for (const t of times) {
+        const rec = createCanvasRecorder();
+        drawUnitStatusAuras(
+          rec.ctx,
+          makeAllEightInput({
+            animTimeSec: t,
+            reducedMotion: false,
+            reducedStimulus: true,
+          }),
+        );
+        assertCleanRecorder(rec, `reducedStimulus-t=${t}`);
+        expect(rec.paints.length).toBeGreaterThan(35);
+        expect(rec.paints.length).toBeLessThanOrEqual(70);
+        stimulusAllEightPaintCount = rec.paints.length;
+
+        if (baseline === null) {
+          baseline = rec.opLog;
+        } else {
+          expect(rec.opLog, `reducedStimulus frame drift at animTimeSec=${t}`).toEqual(baseline);
+        }
+      }
+
+      // Every individual animated status is also 100% static under reducedStimulus=true, reducedMotion=false
+      const singleCases: ReadonlyArray<Partial<UnitStatusAuraInput>> = [
+        { shield: 30 },
+        { weakness: 4 },
+        { clanTelemetry: { ...ZERO_TELEMETRY, corrodeStacks: 3 } },
+        { clanTelemetry: { ...ZERO_TELEMETRY, emberStacks: 3, emberBonusPct: 18 } },
+        { clanTelemetry: { ...ZERO_TELEMETRY, sealStacks: 4, sealSlow: 2 } },
+        { clanTelemetry: { ...ZERO_TELEMETRY, echoStacks: 2, pendingEcho: 8 } },
+        { statuses: [makeStatus('vulnerable', 2)] },
+        { statuses: [makeStatus('charge_lock', 1)] },
+      ];
+      for (const ov of singleCases) {
+        const rec0 = createCanvasRecorder();
+        const rec1 = createCanvasRecorder();
+        drawUnitStatusAuras(
+          rec0.ctx,
+          makeBaseInput({ ...ov, animTimeSec: 0.1, reducedMotion: false, reducedStimulus: true }),
+        );
+        drawUnitStatusAuras(
+          rec1.ctx,
+          makeBaseInput({ ...ov, animTimeSec: 6.7, reducedMotion: false, reducedStimulus: true }),
+        );
+        assertCleanRecorder(rec0, 'single-stimulus-0');
+        assertCleanRecorder(rec1, 'single-stimulus-1');
+        expect(rec0.paints.length).toBeGreaterThan(0);
+        expect(rec0.opLog).toEqual(rec1.opLog);
+      }
+
+      // Heavy multi-status stack with reducedMotion=true trims ambient debris vs reducedStimulus-only
+      const rmRec = createCanvasRecorder();
+      drawUnitStatusAuras(rmRec.ctx, makeAllEightInput({ animTimeSec: 0.5, reducedMotion: true }));
+      assertCleanRecorder(rmRec, 'all-8-reducedMotion-declutter');
+      expect(rmRec.paints.length).toBeLessThan(stimulusAllEightPaintCount);
+      expect(rmRec.paints.length).toBeGreaterThan(35);
+    });
+
+    it('applies R1 P2 polish: miter join on pendingEcho diamonds, non-duplicate closed ellipse fallback, and Array.isArray statuses guard', () => {
+      // pendingEcho diamond nodes stroke with lineJoin === 'miter'
+      const echoRec = createCanvasRecorder();
+      drawUnitStatusAuras(
+        echoRec.ctx,
+        makeBaseInput({ clanTelemetry: { ...ZERO_TELEMETRY, echoStacks: 2, pendingEcho: 10 }, reducedMotion: true }),
+      );
+      const diamondStrokes = echoRec.paints.filter(
+        (p) => p.kind === 'stroke' && p.path.closed && p.path.points.length === 4,
+      );
+      expect(diamondStrokes.length).toBe(4);
+      for (const ds of diamondStrokes) {
+        expect(ds.lineJoin).toBe('miter');
+      }
+
+      // Closed ellipse fallback (omitEllipse) emits 18 distinct vertices without duplicating the start vertex
+      const fallbackRec = createCanvasRecorder({ omitEllipse: true });
+      drawUnitStatusAuras(
+        fallbackRec.ctx,
+        makeBaseInput({ clanTelemetry: { ...ZERO_TELEMETRY, sealSlow: 2 }, reducedMotion: true }),
+      );
+      const closedFallbacks = fallbackRec.paints.filter((p) => p.path.closed && p.path.points.length > 10);
+      expect(closedFallbacks.length).toBe(2);
+      for (const fb of closedFallbacks) {
+        expect(fb.path.points).toHaveLength(18);
+      }
+
+      // Non-array string statuses passed at runtime are safely rejected by Array.isArray guard
+      const badStatuses = 'corrode' as unknown as readonly StatusEffectView[];
+      expect(hasVisibleStatusAura({ shield: 0, weakness: 0, statuses: badStatuses })).toBe(false);
+      const badRec = createCanvasRecorder();
+      drawUnitStatusAuras(badRec.ctx, makeBaseInput({ statuses: badStatuses }));
+      expect(badRec.paints).toHaveLength(0);
     });
   });
 });
