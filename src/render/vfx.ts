@@ -2039,6 +2039,8 @@ export class BattleVfxDirector {
         ? Math.max(0, Math.floor(ctx.aoeTargetCount))
         : 0;
     const safeAoeSpanPos = isFinitePoint(ctx?.aoeSpanPos) ? ctx.aoeSpanPos : undefined;
+    const isCalmMultiHitFollowUp =
+      safeMultiHitIndex > 0 && (this.reducedMotion || this.isReducedStimulus());
     const dir = normalizeDirection(sourcePos.x, sourcePos.y, targetPos.x, targetPos.y);
 
     switch (kind) {
@@ -2070,6 +2072,7 @@ export class BattleVfxDirector {
           safeDelay,
           safeShieldAbsorbed,
           piercesShield,
+          isCalmMultiHitFollowUp,
         );
         break;
       case 'crit':
@@ -2099,6 +2102,7 @@ export class BattleVfxDirector {
           safeDelay,
           safeShieldAbsorbed,
           piercesShield,
+          isCalmMultiHitFollowUp,
         );
         break;
       case 'miss':
@@ -3366,6 +3370,29 @@ export class BattleVfxDirector {
    * deflection ripple + rebounding glancing sparks (`shield_absorb`) when an unbroken
    * shield absorbs part/all of an attack.
    */
+  private hasSameBeatShieldOverlay(
+    kind: 'shield_absorb' | 'shield_pierce',
+    targetId: string | null,
+    x: number,
+    y: number,
+    startAge: number,
+  ): boolean {
+    for (let i = this.stageEffects.length - 1; i >= 0; i -= 1) {
+      const existing = this.stageEffects[i];
+      if (existing === undefined || existing.kind !== kind) {
+        continue;
+      }
+      const sameTarget =
+        targetId !== null && existing.targetId !== null
+          ? existing.targetId === targetId
+          : Math.abs(existing.x - x) <= 24 && Math.abs(existing.y - y) <= 24;
+      if (sameTarget && Math.abs(existing.ageMs - startAge) <= 30) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   private triggerShieldImpactOverlay(
     event: BattleEventView,
     sourcePos: Point2D,
@@ -3376,6 +3403,7 @@ export class BattleVfxDirector {
     delayMs: number,
     shieldAbsorbed: number,
     piercesShield: boolean,
+    suppressFollowUpParticles = false,
   ): void {
     if (!piercesShield && shieldAbsorbed <= 0) {
       return;
@@ -3385,6 +3413,13 @@ export class BattleVfxDirector {
     const targetBackRow = isBackRowX(targetPos.x);
 
     if (piercesShield) {
+      const coalesced = this.hasSameBeatShieldOverlay(
+        'shield_pierce',
+        event.targetId,
+        targetPos.x,
+        targetPos.y,
+        startAge,
+      );
       const strikeAngle = Math.atan2(dir.y, dir.x);
       const lanceScale = targetBackRow ? 0.84 : 1.0;
       const elemColor = isValidElementId(element) ? ELEMENT_COLORS[element] : PALETTE.amberBright;
@@ -3413,30 +3448,32 @@ export class BattleVfxDirector {
         suppressCoreFlare: true,
       });
 
-      const sparkCount = this.resolveParticleBurstCount(4);
-      for (let i = 0; i < sparkCount; i += 1) {
-        const slot = this.acquireParticleSlot();
-        if (!slot) break;
-        const spread = (i % 2 === 0 ? 1 : -1) * (0.14 + rng() * 0.28);
-        const a = strikeAngle + spread;
-        const speed = (160 + rng() * 140) * lanceScale;
-        slot.kind = 'metal_gleam';
-        slot.ageMs = startAge;
-        slot.durationMs = 210 + Math.floor(rng() * 110);
-        slot.x = targetPos.x + dir.x * (16 * lanceScale);
-        slot.y = targetPos.y + dir.y * (16 * lanceScale);
-        slot.vx = Math.cos(a) * speed;
-        slot.vy = Math.sin(a) * speed;
-        slot.ay = 40;
-        slot.drag = 4.6;
-        slot.size = (3.0 + rng() * 2.0) * lanceScale;
-        slot.angle = a;
-        slot.spin = 0;
-        slot.color = i % 2 === 0 ? PALETTE.amberBright : elemColor;
-        slot.accentColor = PALETTE.inkDeep;
-        slot.alpha = 0.9;
-        slot.freezeDuringHitstop = true;
-        slot.suppressCoreFlare = true;
+      if (!(suppressFollowUpParticles && coalesced)) {
+        const sparkCount = this.resolveParticleBurstCount(4);
+        for (let i = 0; i < sparkCount; i += 1) {
+          const slot = this.acquireParticleSlot();
+          if (!slot) break;
+          const spread = (i % 2 === 0 ? 1 : -1) * (0.14 + rng() * 0.28);
+          const a = strikeAngle + spread;
+          const speed = (160 + rng() * 140) * lanceScale;
+          slot.kind = 'metal_gleam';
+          slot.ageMs = startAge;
+          slot.durationMs = 210 + Math.floor(rng() * 110);
+          slot.x = targetPos.x + dir.x * (16 * lanceScale);
+          slot.y = targetPos.y + dir.y * (16 * lanceScale);
+          slot.vx = Math.cos(a) * speed;
+          slot.vy = Math.sin(a) * speed;
+          slot.ay = 40;
+          slot.drag = 4.6;
+          slot.size = (3.0 + rng() * 2.0) * lanceScale;
+          slot.angle = a;
+          slot.spin = 0;
+          slot.color = i % 2 === 0 ? PALETTE.amberBright : elemColor;
+          slot.accentColor = PALETTE.inkDeep;
+          slot.alpha = 0.9;
+          slot.freezeDuringHitstop = true;
+          slot.suppressCoreFlare = true;
+        }
       }
       return;
     }
@@ -3449,6 +3486,13 @@ export class BattleVfxDirector {
         : Math.atan2(-dir.y, -dir.x);
     const absorbScale =
       (targetBackRow ? 0.82 : 1.0) * clamp(0.88 + shieldAbsorbed * 0.012, 0.88, 1.18);
+    const absorbCoalesced = this.hasSameBeatShieldOverlay(
+      'shield_absorb',
+      event.targetId,
+      targetPos.x,
+      targetPos.y,
+      startAge,
+    );
     this.pushStageEffect({
       kind: 'shield_absorb',
       ageMs: startAge,
@@ -3474,33 +3518,35 @@ export class BattleVfxDirector {
       suppressCoreFlare: true,
     });
 
-    const reboundCount = this.resolveParticleBurstCount(4);
-    const faceR = (targetBackRow ? 22 : 30) * absorbScale;
-    const faceCos = Math.cos(deflectAngle);
-    const faceSin = Math.sin(deflectAngle);
-    for (let i = 0; i < reboundCount; i += 1) {
-      const slot = this.acquireParticleSlot();
-      if (!slot) break;
-      const side = i % 2 === 0 ? 1 : -1;
-      const bounceAngle = deflectAngle + side * (0.48 + rng() * 0.52);
-      const speed = (135 + rng() * 115) * absorbScale;
-      slot.kind = 'shard';
-      slot.ageMs = startAge;
-      slot.durationMs = 190 + Math.floor(rng() * 100);
-      slot.x = targetPos.x + faceCos * faceR;
-      slot.y = targetPos.y + faceSin * faceR;
-      slot.vx = Math.cos(bounceAngle) * speed;
-      slot.vy = Math.sin(bounceAngle) * speed;
-      slot.ay = 60;
-      slot.drag = 5.0;
-      slot.size = (2.8 + rng() * 1.8) * absorbScale;
-      slot.angle = bounceAngle;
-      slot.spin = 0;
-      slot.color = i % 2 === 0 ? PALETTE.elWater : PALETTE.jadeBright;
-      slot.accentColor = PALETTE.inkDeep;
-      slot.alpha = 0.88;
-      slot.freezeDuringHitstop = true;
-      slot.suppressCoreFlare = true;
+    if (!(suppressFollowUpParticles && absorbCoalesced)) {
+      const reboundCount = this.resolveParticleBurstCount(4);
+      const faceR = (targetBackRow ? 22 : 30) * absorbScale;
+      const faceCos = Math.cos(deflectAngle);
+      const faceSin = Math.sin(deflectAngle);
+      for (let i = 0; i < reboundCount; i += 1) {
+        const slot = this.acquireParticleSlot();
+        if (!slot) break;
+        const side = i % 2 === 0 ? 1 : -1;
+        const bounceAngle = deflectAngle + side * (0.48 + rng() * 0.52);
+        const speed = (135 + rng() * 115) * absorbScale;
+        slot.kind = 'shard';
+        slot.ageMs = startAge;
+        slot.durationMs = 190 + Math.floor(rng() * 100);
+        slot.x = targetPos.x + faceCos * faceR;
+        slot.y = targetPos.y + faceSin * faceR;
+        slot.vx = Math.cos(bounceAngle) * speed;
+        slot.vy = Math.sin(bounceAngle) * speed;
+        slot.ay = 60;
+        slot.drag = 5.0;
+        slot.size = (2.8 + rng() * 1.8) * absorbScale;
+        slot.angle = bounceAngle;
+        slot.spin = 0;
+        slot.color = i % 2 === 0 ? PALETTE.elWater : PALETTE.jadeBright;
+        slot.accentColor = PALETTE.inkDeep;
+        slot.alpha = 0.88;
+        slot.freezeDuringHitstop = true;
+        slot.suppressCoreFlare = true;
+      }
     }
   }
 
@@ -3762,38 +3808,40 @@ export class BattleVfxDirector {
       });
     }
 
-    // Crisp elemental particles escalating by tier (default neutral=8, heavy=11, ultimate=15, AoE 0.65x, multi-hit follow-up 0.55x min 3)
-    let particleCount =
-      effectiveTier === 'ultimate'
-        ? isAdvantage
-          ? 18
-          : 15
-        : effectiveTier === 'heavy'
+    // Crisp elemental particles escalating by tier (default neutral=8, heavy=11, ultimate=15, AoE 0.65x, multi-hit follow-up 0.55x min 3; skipped on calm-mode follow-ups to match 1 coalesced silhouette)
+    if (!(isMultiHitFollowUp && isCalmMultiHit)) {
+      let particleCount =
+        effectiveTier === 'ultimate'
           ? isAdvantage
-            ? 15
-            : 11
-          : isAdvantage
-            ? 10
-            : 8;
-    if (isAoe) {
-      particleCount = Math.max(4, Math.round(particleCount * 0.65));
+            ? 18
+            : 15
+          : effectiveTier === 'heavy'
+            ? isAdvantage
+              ? 15
+              : 11
+            : isAdvantage
+              ? 10
+              : 8;
+      if (isAoe) {
+        particleCount = Math.max(4, Math.round(particleCount * 0.65));
+      }
+      if (isMultiHitFollowUp && particleCount > 0) {
+        particleCount = Math.max(3, Math.round(particleCount * MULTI_HIT_FOLLOWUP_PARTICLE_SCALE));
+      }
+      this.spawnElementalImpactParticles(
+        targetPos,
+        dir,
+        safeElement,
+        particleCount,
+        startAge,
+        primaryColor,
+        secondaryColor,
+        false,
+        rng,
+        suppressCoreFlare,
+        isAoe,
+      );
     }
-    if (isMultiHitFollowUp && particleCount > 0) {
-      particleCount = Math.max(3, Math.round(particleCount * MULTI_HIT_FOLLOWUP_PARTICLE_SCALE));
-    }
-    this.spawnElementalImpactParticles(
-      targetPos,
-      dir,
-      safeElement,
-      particleCount,
-      startAge,
-      primaryColor,
-      secondaryColor,
-      false,
-      rng,
-      suppressCoreFlare,
-      isAoe,
-    );
 
     const positiveHitVal = extractPositiveInt(event.value);
     const valStr = this.calloutClarity
@@ -4093,34 +4141,36 @@ export class BattleVfxDirector {
       });
     }
 
-    // 20 heavy elemental crit particles by default (18 light / 21 heavy / 24 ultimate, AoE 0.65x, multi-hit follow-up 0.55x min 3)
-    let critParticles =
-      effectiveTier === 'ultimate'
-        ? 24
-        : effectiveTier === 'heavy'
-          ? 21
-          : effectiveTier === 'light'
-            ? 18
-            : 20;
-    if (isAoe) {
-      critParticles = Math.max(6, Math.round(critParticles * 0.65));
+    // 20 heavy elemental crit particles by default (18 light / 21 heavy / 24 ultimate, AoE 0.65x, multi-hit follow-up 0.55x min 3; skipped on calm-mode follow-ups to match 1 coalesced silhouette)
+    if (!(isMultiHitFollowUp && isCalmMultiHit)) {
+      let critParticles =
+        effectiveTier === 'ultimate'
+          ? 24
+          : effectiveTier === 'heavy'
+            ? 21
+            : effectiveTier === 'light'
+              ? 18
+              : 20;
+      if (isAoe) {
+        critParticles = Math.max(6, Math.round(critParticles * 0.65));
+      }
+      if (isMultiHitFollowUp && critParticles > 0) {
+        critParticles = Math.max(3, Math.round(critParticles * MULTI_HIT_FOLLOWUP_PARTICLE_SCALE));
+      }
+      this.spawnElementalImpactParticles(
+        targetPos,
+        dir,
+        safeElement,
+        critParticles,
+        startAge,
+        PALETTE.amberBright,
+        accentColor,
+        true,
+        rng,
+        suppressCoreFlare,
+        isAoe,
+      );
     }
-    if (isMultiHitFollowUp && critParticles > 0) {
-      critParticles = Math.max(3, Math.round(critParticles * MULTI_HIT_FOLLOWUP_PARTICLE_SCALE));
-    }
-    this.spawnElementalImpactParticles(
-      targetPos,
-      dir,
-      safeElement,
-      critParticles,
-      startAge,
-      PALETTE.amberBright,
-      accentColor,
-      true,
-      rng,
-      suppressCoreFlare,
-      isAoe,
-    );
 
     const positiveCritVal = extractPositiveInt(event.value);
     const valStr = this.calloutClarity
