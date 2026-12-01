@@ -4705,6 +4705,7 @@ function isValidRunStateShape(
         readonly visible: boolean;
       }[]
     | undefined;
+  let retainedTrapFreeReachable: Uint8Array | undefined;
   if (traps !== undefined) {
     if (trapMode !== true || !Array.isArray(traps) || traps.length > MAX_TRAPS) {
       return false;
@@ -4827,6 +4828,7 @@ function isValidRunStateShape(
         playerPos,
         activeTrapMask,
       );
+      retainedTrapFreeReachable = trapFreeReachable;
       if (trapFreeReachable[stairsPos.y * width + stairsPos.x] !== 1) {
         return false;
       }
@@ -5029,7 +5031,8 @@ function isValidRunStateShape(
           return false;
         }
         if (
-          !parsed.revealed &&
+          (!parsed.revealed ||
+            (ct.x === parsed.pos.x && ct.y === parsed.pos.y && !parsed.claimed)) &&
           encounters.some((enc) => !enc.resolved && enc.pos.x === ct.x && enc.pos.y === ct.y)
         ) {
           return false;
@@ -5092,6 +5095,43 @@ function isValidRunStateShape(
             return false;
           }
           if (tiles[nIdx] !== 'wall') {
+            return false;
+          }
+        }
+      }
+    }
+
+    if (retainedTrapFreeReachable !== undefined) {
+      for (let si = 0; si < checked.length; si += 1) {
+        const secretEntry: ValidatedSecretRoomShape = checked[si]!;
+        if (secretEntry.claimed) {
+          continue;
+        }
+        if (secretEntry.revealed) {
+          const posIdx: number = secretEntry.pos.y * width + secretEntry.pos.x;
+          if (reachable[posIdx] === 1 && retainedTrapFreeReachable[posIdx] !== 1) {
+            return false;
+          }
+        } else {
+          let hasTrapFreeMainNeighbor = false;
+          for (let d = 0; d < 4; d += 1) {
+            const adjX: number = secretEntry.crackedWallPos.x + (srCardinalDx[d] ?? 0);
+            const adjY: number = secretEntry.crackedWallPos.y + (srCardinalDy[d] ?? 0);
+            if (adjX < 0 || adjX >= width || adjY < 0 || adjY >= height) {
+              continue;
+            }
+            const nIdx: number = adjY * width + adjX;
+            if (
+              (secretChamberOwner[nIdx] ?? -1) === -1 &&
+              (secretCrackedWallOwner[nIdx] ?? -1) === -1 &&
+              reachable[nIdx] === 1 &&
+              retainedTrapFreeReachable[nIdx] === 1
+            ) {
+              hasTrapFreeMainNeighbor = true;
+              break;
+            }
+          }
+          if (!hasTrapFreeMainNeighbor) {
             return false;
           }
         }
@@ -5769,11 +5809,20 @@ function isValidRunStateShape(
     }
     if (evType === 'secret_room_revealed') {
       secretRoomRevealedCount += 1;
+      const hasPendingExploreOffer =
+        (pendingShrineOffer !== undefined && pendingShrineOffer !== null) ||
+        pendingSanctuaryId !== undefined ||
+        pendingVaultId !== undefined ||
+        pendingAltarId !== undefined ||
+        pendingEliteTrialId !== undefined ||
+        pendingBattleReward !== undefined;
       if (
         secretRoomRevealedCount > 1 ||
         secretRoomClaimedCount > 0 ||
         secretRoomMode !== true ||
-        validSecretRooms === undefined
+        validSecretRooms === undefined ||
+        hasPendingExploreOffer ||
+        (phase === 'battle' && (!isPlainRecord(battle) || battle['turn'] !== 1))
       ) {
         return false;
       }
@@ -5785,6 +5834,8 @@ function isValidRunStateShape(
       if (
         matchedSecret === undefined ||
         !matchedSecret.revealed ||
+        matchedSecret.claimed ||
+        matchedSecret.chamberIndices.has(playerTileIdx) ||
         ev['kind'] !== matchedSecret.kind ||
         !isPointInBounds(ev['crackedWallPos'], width, height) ||
         !isPointInBounds(ev['pos'], width, height)
@@ -5808,11 +5859,20 @@ function isValidRunStateShape(
     }
     if (evType === 'secret_room_claimed') {
       secretRoomClaimedCount += 1;
+      const hasPendingExploreOffer =
+        (pendingShrineOffer !== undefined && pendingShrineOffer !== null) ||
+        pendingSanctuaryId !== undefined ||
+        pendingVaultId !== undefined ||
+        pendingAltarId !== undefined ||
+        pendingEliteTrialId !== undefined ||
+        pendingBattleReward !== undefined;
       if (
         secretRoomClaimedCount > 1 ||
         secretRoomRevealedCount > 0 ||
         secretRoomMode !== true ||
-        validSecretRooms === undefined
+        validSecretRooms === undefined ||
+        hasPendingExploreOffer ||
+        (phase === 'battle' && (!isPlainRecord(battle) || battle['turn'] !== 1))
       ) {
         return false;
       }

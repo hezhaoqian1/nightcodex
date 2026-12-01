@@ -1479,4 +1479,564 @@ describe('secretRoomMode save/load round-trips & anti-tamper validation', () => 
       expect(stateHash(loadedAllTen.data.state)).toBe(stateHash(allTenModes));
     }
   });
+
+  it('[P1 #1] rejects unresolved encounter overlapping a revealed, unclaimed secretRoom.pos while allowing non-pos chamber tiles and claimed pos', () => {
+    const storage = createMemoryStorage();
+    const revealedUnclaimed = buildSecretRunState({
+      seed: 20261240,
+      kind: 'relic_cache',
+      content: CONTENT_PACK,
+      revealed: true,
+      claimed: false,
+      playerPos: { x: 3, y: 2 },
+    });
+    assertRejectedBySaveAndLoad(
+      {
+        ...revealedUnclaimed,
+        dungeon: {
+          ...revealedUnclaimed.dungeon,
+          encounters: [
+            {
+              id: 'enc_on_secret_pos',
+              speciesId: 'corrode_moss',
+              pos: { x: 6, y: 2 },
+              tier: 'common',
+              aiState: 'chasing',
+              aggroRadius: 5,
+              resolved: false,
+            },
+          ],
+        },
+      },
+      'P1#1: unresolved encounter on revealed unclaimed secretRoom.pos',
+    );
+
+    // Control: chasing encounter on a non-pos tile inside revealed chamber (5, 2) is valid
+    const validChasingInChamber: RunState = {
+      ...revealedUnclaimed,
+      dungeon: {
+        ...revealedUnclaimed.dungeon,
+        encounters: [
+          {
+            id: 'enc_in_revealed_chamber',
+            speciesId: 'corrode_moss',
+            pos: { x: 5, y: 2 },
+            tier: 'common',
+            aiState: 'chasing',
+            aggroRadius: 5,
+            resolved: false,
+          },
+        ],
+      },
+    };
+    expect(saveRunState(validChasingInChamber, storage, () => 1733000000000)).toEqual({ ok: true });
+    expect(loadRunSave(storage).status).toBe('ok');
+
+    // Control: unresolved encounter on already-claimed secretRoom.pos is valid
+    const revealedClaimed = buildSecretRunState({
+      seed: 20261240,
+      kind: 'relic_cache',
+      content: CONTENT_PACK,
+      revealed: true,
+      claimed: true,
+      playerPos: { x: 3, y: 2 },
+    });
+    const validEncOnClaimedPos: RunState = {
+      ...revealedClaimed,
+      dungeon: {
+        ...revealedClaimed.dungeon,
+        encounters: [
+          {
+            id: 'enc_on_claimed_secret_pos',
+            speciesId: 'corrode_moss',
+            pos: { x: 6, y: 2 },
+            tier: 'common',
+            aiState: 'chasing',
+            aggroRadius: 5,
+            resolved: false,
+          },
+        ],
+      },
+    };
+    expect(saveRunState(validEncOnClaimedPos, storage, () => 1733000000000)).toEqual({ ok: true });
+    expect(loadRunSave(storage).status).toBe('ok');
+  });
+
+  it('[P1 #2] enforces trap-free bypass for unclaimed unrevealed & revealed secretRooms under trapMode: true', () => {
+    const storage = createMemoryStorage();
+    const makeTrapCorridorSecretRun = (opts: {
+      readonly revealed: boolean;
+      readonly claimed: boolean;
+      readonly withBypassCorridor: boolean;
+    }): RunState => {
+      const rows = [
+        '###########',
+        opts.withBypassCorridor ? '#...,,#..##' : '#...###..##',
+        opts.revealed ? '#...,,...##' : '#...,,#..##',
+        '#...###..##',
+        '##,########',
+        '#...#######',
+        '#...#######',
+        '#..>#######',
+        '###########',
+      ];
+      const height = rows.length;
+      const width = rows[0]!.length;
+      const tiles: TileKind[] = [];
+      for (let y = 0; y < height; y += 1) {
+        for (let x = 0; x < width; x += 1) {
+          const ch = rows[y]![x];
+          if (ch === '#') tiles.push('wall');
+          else if (ch === ',') tiles.push('corridor');
+          else if (ch === '>') tiles.push('stairs_down');
+          else tiles.push('floor');
+        }
+      }
+      const rooms: readonly Room[] = [
+        { id: 0, x: 1, y: 1, width: 3, height: 3, center: { x: 2, y: 2 }, kind: 'spawn' },
+        { id: 1, x: 1, y: 5, width: 3, height: 3, center: { x: 2, y: 6 }, kind: 'stairs' },
+      ];
+      const srNode: SecretRoomNode = {
+        id: 'sr_trapped_branch',
+        crackedWallPos: { x: 6, y: 2 },
+        pos: { x: 8, y: 2 },
+        chamberTiles: [
+          { x: 7, y: 1 },
+          { x: 8, y: 1 },
+          { x: 7, y: 2 },
+          { x: 8, y: 2 },
+          { x: 7, y: 3 },
+          { x: 8, y: 3 },
+        ],
+        kind: 'relic_cache',
+        revealed: opts.revealed,
+        claimed: opts.claimed,
+      };
+      const total = width * height;
+      const floor = updateFloorVisibility({
+        width,
+        height,
+        floorIndex: 1,
+        isBossFloor: false,
+        stairsUnlocked: true,
+        tiles,
+        rooms,
+        playerPos: { x: 2, y: 2 },
+        stairsPos: { x: 3, y: 7 },
+        encounters: [],
+        shrines: [],
+        traps: [
+          {
+            id: 'trap_choke',
+            pos: { x: 4, y: 2 },
+            kind: 'spike_plate',
+            triggered: false,
+            disarmed: false,
+            visible: true,
+          },
+        ],
+        secretRooms: [srNode],
+        visionRadius: 7,
+        visible: new Array<boolean>(total).fill(false),
+        explored: new Array<boolean>(total).fill(false),
+      });
+      const base = createRun(20261241, {
+        starterParty: [{ speciesId: 'echo_eave' }],
+        content: CONTENT_PACK,
+        trapMode: true,
+        secretRoomMode: true,
+      });
+      return {
+        ...base,
+        dungeon: floor,
+      };
+    };
+
+    const trappedUnrevealed = makeTrapCorridorSecretRun({
+      revealed: false,
+      claimed: false,
+      withBypassCorridor: false,
+    });
+    expect(validateDungeonFloor(trappedUnrevealed.dungeon).ok).toBe(false);
+    assertRejectedBySaveAndLoad(
+      trappedUnrevealed,
+      'P1#2: active trap blocks sole approach to unrevealed secretRoom crackedWallPos',
+    );
+
+    const trappedRevealedUnclaimed = makeTrapCorridorSecretRun({
+      revealed: true,
+      claimed: false,
+      withBypassCorridor: false,
+    });
+    expect(validateDungeonFloor(trappedRevealedUnclaimed.dungeon).ok).toBe(false);
+    assertRejectedBySaveAndLoad(
+      trappedRevealedUnclaimed,
+      'P1#2: active trap blocks sole approach to revealed unclaimed secretRoom.pos',
+    );
+
+    const bypassedUnrevealed = makeTrapCorridorSecretRun({
+      revealed: false,
+      claimed: false,
+      withBypassCorridor: true,
+    });
+    expect(validateDungeonFloor(bypassedUnrevealed.dungeon).ok).toBe(true);
+    expect(saveRunState(bypassedUnrevealed, storage, () => 1733000000000)).toEqual({ ok: true });
+    expect(loadRunSave(storage).status).toBe('ok');
+
+    const bypassedRevealed = makeTrapCorridorSecretRun({
+      revealed: true,
+      claimed: false,
+      withBypassCorridor: true,
+    });
+    expect(validateDungeonFloor(bypassedRevealed.dungeon).ok).toBe(true);
+    expect(saveRunState(bypassedRevealed, storage, () => 1733000000000)).toEqual({ ok: true });
+    expect(loadRunSave(storage).status).toBe('ok');
+
+    const trappedClaimed = makeTrapCorridorSecretRun({
+      revealed: true,
+      claimed: true,
+      withBypassCorridor: false,
+    });
+    expect(validateDungeonFloor(trappedClaimed.dungeon).ok).toBe(true);
+    expect(saveRunState(trappedClaimed, storage, () => 1733000000000)).toEqual({ ok: true });
+    expect(loadRunSave(storage).status).toBe('ok');
+  });
+
+  it('[P2 #3] enforces strict lastEvents cross-validation on secret_room_revealed & secret_room_claimed (claimed flag, chamber interior pos, pending offers, battle.turn === 1)', () => {
+    const storage = createMemoryStorage();
+    const freshUnrevealed = buildSecretRunState({
+      seed: 20261242,
+      kind: 'relic_cache',
+      content: CONTENT_PACK,
+      playerPos: { x: 3, y: 2 },
+    });
+    const justRevealed = step(freshUnrevealed, { type: 'move', dir: 'right' }, CONTENT_PACK);
+    const inChamber = step(
+      step(justRevealed, { type: 'move', dir: 'right' }, CONTENT_PACK),
+      { type: 'move', dir: 'right' },
+      CONTENT_PACK,
+    );
+    const justClaimed = step(inChamber, { type: 'move', dir: 'right' }, CONTENT_PACK);
+
+    // 3a. secret_room_revealed when matchedSecret.claimed === true
+    assertRejectedBySaveAndLoad(
+      {
+        ...justRevealed,
+        dungeon: {
+          ...justRevealed.dungeon,
+          secretRooms: justRevealed.dungeon.secretRooms!.map((s) => ({ ...s, claimed: true })),
+        },
+      },
+      'P2#3a: secret_room_revealed when matchedSecret.claimed === true',
+    );
+
+    // 3b. secret_room_revealed when playerPos is inside chamberIndices (5, 2) even though distToWall === 1
+    assertRejectedBySaveAndLoad(
+      {
+        ...justRevealed,
+        dungeon: updateFloorVisibility({
+          ...justRevealed.dungeon,
+          playerPos: { x: 5, y: 2 },
+        }),
+      },
+      'P2#3b: secret_room_revealed with playerPos inside chamberIndices',
+    );
+
+    // 3c. All 6 pending explore offers rejected alongside secret_room_revealed and secret_room_claimed
+    const firstRelicId = CONTENT_PACK.relics[0]!.id;
+    const claimedRelicId = justClaimed.relics[0]!.id;
+    const altRelicId = CONTENT_PACK.relics.find((r) => r.id !== claimedRelicId)!.id;
+
+    // pendingShrineOffer (on reveal & claim)
+    assertRejectedBySaveAndLoad(
+      {
+        ...justRevealed,
+        shrineChoiceMode: true,
+        dungeon: {
+          ...justRevealed.dungeon,
+          shrines: [{ id: 'shrine_p2', pos: { x: 2, y: 2 }, claimed: true }],
+        },
+        pendingShrineOffer: { shrineId: 'shrine_p2', relicIds: [firstRelicId] },
+      },
+      'P2#3c: secret_room_revealed with pendingShrineOffer',
+    );
+    assertRejectedBySaveAndLoad(
+      {
+        ...justClaimed,
+        shrineChoiceMode: true,
+        dungeon: {
+          ...justClaimed.dungeon,
+          shrines: [{ id: 'shrine_p2c', pos: { x: 2, y: 2 }, claimed: true }],
+        },
+        pendingShrineOffer: { shrineId: 'shrine_p2c', relicIds: [altRelicId] },
+      },
+      'P2#3c: secret_room_claimed with pendingShrineOffer',
+    );
+
+    // pendingSanctuaryId (on reveal)
+    assertRejectedBySaveAndLoad(
+      {
+        ...justRevealed,
+        sanctuaryMode: true,
+        dungeon: {
+          ...justRevealed.dungeon,
+          sanctuaries: [{ id: 'sanc_p2', pos: { x: 3, y: 2 }, used: false }],
+        },
+        pendingSanctuaryId: 'sanc_p2',
+      },
+      'P2#3c: secret_room_revealed with pendingSanctuaryId',
+    );
+
+    // pendingVaultId / pendingAltarId / pendingEliteTrialId (on reveal, with matching valid room + node at playerPos)
+    const makePoiRevealBase = (poiRoomKind: 'vault' | 'altar' | 'elite'): RunState => {
+      const baseFloor = justRevealed.dungeon;
+      // Add a dedicated POI room overlapping playerPos (3,2) would collide with spawn, so place player at (3,2) in a 3-room layout:
+      // 11x11 floor: spawn (1..3,1..3), stairs (1..3,5..7), poiRoom (5..7,5..7), secret chamber (9..9,5..7) behind crackedWallPos (8,6)
+      const rows = [
+        '###########',
+        '#...#######',
+        '#...#######',
+        '#...#######',
+        '##,########',
+        '#...#...#.#',
+        '#...,.....#',
+        '#..>#...#.#',
+        '###########',
+      ];
+      const h = rows.length;
+      const w = rows[0]!.length;
+      const t: TileKind[] = [];
+      for (let y = 0; y < h; y += 1) {
+        for (let x = 0; x < w; x += 1) {
+          const ch = rows[y]![x];
+          if (ch === '#') t.push('wall');
+          else if (ch === ',') t.push('corridor');
+          else if (ch === '>') t.push('stairs_down');
+          else t.push('floor');
+        }
+      }
+      const srNode: SecretRoomNode = {
+        id: 'sr_poi_p2',
+        crackedWallPos: { x: 8, y: 6 },
+        pos: { x: 9, y: 6 },
+        chamberTiles: [
+          { x: 9, y: 5 },
+          { x: 9, y: 6 },
+          { x: 9, y: 7 },
+        ],
+        kind: 'relic_cache',
+        revealed: true,
+        claimed: false,
+      };
+      const floor = updateFloorVisibility({
+        width: w,
+        height: h,
+        floorIndex: 1,
+        isBossFloor: false,
+        stairsUnlocked: true,
+        tiles: t,
+        rooms: [
+          { id: 0, x: 1, y: 1, width: 3, height: 3, center: { x: 2, y: 2 }, kind: 'spawn' },
+          { id: 1, x: 1, y: 5, width: 3, height: 3, center: { x: 2, y: 6 }, kind: 'stairs' },
+          { id: 2, x: 5, y: 5, width: 3, height: 3, center: { x: 6, y: 6 }, kind: poiRoomKind },
+        ],
+        playerPos: { x: 7, y: 6 },
+        stairsPos: { x: 3, y: 7 },
+        encounters: [],
+        shrines: [],
+        secretRooms: [srNode],
+        visionRadius: baseFloor.visionRadius,
+        visible: new Array<boolean>(w * h).fill(false),
+        explored: new Array<boolean>(w * h).fill(false),
+      });
+      return {
+        ...justRevealed,
+        dungeon: floor,
+        lastEvents: [
+          {
+            type: 'secret_room_revealed',
+            secretRoomId: 'sr_poi_p2',
+            kind: 'relic_cache',
+            crackedWallPos: { x: 8, y: 6 },
+            pos: { x: 9, y: 6 },
+          },
+        ],
+      };
+    };
+
+    const vaultRevealBase = makePoiRevealBase('vault');
+    assertRejectedBySaveAndLoad(
+      {
+        ...vaultRevealBase,
+        vaultMode: true,
+        dungeon: {
+          ...vaultRevealBase.dungeon,
+          vaults: [{ id: 'vault_p2', pos: { x: 7, y: 6 }, opened: false, alertRadius: 5 }],
+        },
+        pendingVaultId: 'vault_p2',
+      },
+      'P2#3c: secret_room_revealed with pendingVaultId',
+    );
+
+    const altarRevealBase = makePoiRevealBase('altar');
+    assertRejectedBySaveAndLoad(
+      {
+        ...altarRevealBase,
+        altarMode: true,
+        dungeon: {
+          ...altarRevealBase.dungeon,
+          altars: [{ id: 'altar_p2', pos: { x: 7, y: 6 }, kind: 'vitality_pact', used: false, hpCostPct: 20 }],
+        },
+        pendingAltarId: 'altar_p2',
+      },
+      'P2#3c: secret_room_revealed with pendingAltarId',
+    );
+
+    const trialRevealBase = makePoiRevealBase('elite');
+    assertRejectedBySaveAndLoad(
+      {
+        ...trialRevealBase,
+        eliteTrialMode: true,
+        dungeon: {
+          ...trialRevealBase.dungeon,
+          eliteTrials: [
+            {
+              id: 'trial_p2',
+              pos: { x: 7, y: 6 },
+              kind: 'iron_gauntlet',
+              rewardKind: 'rare_relic',
+              resolved: false,
+            },
+          ],
+        },
+        pendingEliteTrialId: 'trial_p2',
+      },
+      'P2#3c: secret_room_revealed with pendingEliteTrialId',
+    );
+
+    // pendingBattleReward (on reveal & claim): use a real elite victory to get exact valid pendingBattleReward relicIds
+    const battleRewardBase = createRun(20261242, {
+      starterParty: [{ speciesId: 'echo_eave' }],
+      content: CONTENT_PACK,
+      battleRewardMode: true,
+      secretRoomMode: true,
+    });
+    const resolvedEliteEncounter = {
+      id: 'enc_elite_p2',
+      speciesId: 'corrode_moss',
+      pos: { x: 2, y: 6 },
+      tier: 'elite' as const,
+      aiState: 'idle' as const,
+      aggroRadius: 5,
+      resolved: true,
+    };
+    // Build a valid pendingBattleReward by winning a 1-HP elite battle in-engine
+    const probeEliteRun = createRun(20261242, {
+      starterParty: [{ speciesId: 'echo_eave' }],
+      content: CONTENT_PACK,
+      battleRewardMode: true,
+    });
+    const probeAdjacent: RunState = {
+      ...probeEliteRun,
+      dungeon: updateFloorVisibility({
+        ...justRevealed.dungeon,
+        playerPos: { x: 2, y: 5 },
+        encounters: [{ ...resolvedEliteEncounter, resolved: false }],
+      }),
+    };
+    const probeInBattle = step(probeAdjacent, { type: 'move', dir: 'down' }, CONTENT_PACK);
+    const oneHpBattle: RunState = {
+      ...probeInBattle,
+      battle: {
+        ...probeInBattle.battle!,
+        enemies: probeInBattle.battle!.enemies.map((e, idx) =>
+          idx === 0 ? { ...e, hp: 1, shield: 0 } : { ...e, hp: 0, shield: 0 },
+        ),
+      },
+    };
+    const probeWon = step(oneHpBattle, { type: 'use_skill', skillIndex: 0 }, CONTENT_PACK);
+    expect(probeWon.pendingBattleReward).toBeDefined();
+    void battleRewardBase;
+
+    const withPendingBattleRewardOnReveal: RunState = {
+      ...justRevealed,
+      battleRewardMode: true,
+      stats: { ...justRevealed.stats, battlesWon: 1 },
+      dungeon: {
+        ...justRevealed.dungeon,
+        encounters: [resolvedEliteEncounter],
+      },
+      pendingBattleReward: probeWon.pendingBattleReward!,
+    };
+    assertRejectedBySaveAndLoad(
+      withPendingBattleRewardOnReveal,
+      'P2#3c: secret_room_revealed with pendingBattleReward',
+    );
+
+    // 3d. phase === 'battle' with battle.turn > 1 alongside secret_room_revealed or secret_room_claimed -> MUST reject
+    const ambushOnReveal = step(
+      {
+        ...freshUnrevealed,
+        dungeon: {
+          ...freshUnrevealed.dungeon,
+          encounters: [
+            {
+              id: 'enc_p2_reveal',
+              speciesId: 'corrode_moss',
+              pos: { x: 2, y: 2 },
+              tier: 'common',
+              aiState: 'chasing',
+              aggroRadius: 5,
+              resolved: false,
+            },
+          ],
+        },
+      },
+      { type: 'move', dir: 'right' },
+      CONTENT_PACK,
+    );
+    expect(ambushOnReveal.phase).toBe('battle');
+    expect(ambushOnReveal.battle?.turn).toBe(1);
+    expect(saveRunState(ambushOnReveal, storage, () => 1733000000000)).toEqual({ ok: true });
+    assertRejectedBySaveAndLoad(
+      {
+        ...ambushOnReveal,
+        battle: { ...ambushOnReveal.battle!, turn: 2 },
+      },
+      'P2#3d: secret_room_revealed with battle.turn === 2',
+    );
+
+    const ambushOnClaimDirect = step(
+      {
+        ...inChamber,
+        dungeon: {
+          ...inChamber.dungeon,
+          encounters: [
+            {
+              id: 'enc_p2_claim_direct',
+              speciesId: 'corrode_moss',
+              pos: { x: 6, y: 1 },
+              tier: 'common',
+              aiState: 'chasing',
+              aggroRadius: 5,
+              resolved: false,
+            },
+          ],
+        },
+      },
+      { type: 'move', dir: 'right' },
+      CONTENT_PACK,
+    );
+    expect(ambushOnClaimDirect.phase).toBe('battle');
+    expect(ambushOnClaimDirect.battle?.turn).toBe(1);
+    expect(ambushOnClaimDirect.lastEvents.some((e) => e.type === 'secret_room_claimed')).toBe(true);
+    expect(saveRunState(ambushOnClaimDirect, storage, () => 1733000000000)).toEqual({ ok: true });
+    assertRejectedBySaveAndLoad(
+      {
+        ...ambushOnClaimDirect,
+        battle: { ...ambushOnClaimDirect.battle!, turn: 2 },
+      },
+      'P2#3d: secret_room_claimed with battle.turn === 2',
+    );
+  });
 });
