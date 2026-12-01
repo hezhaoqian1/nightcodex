@@ -1167,6 +1167,7 @@ function placeRuinedPillars(
   protectedPositions: readonly Point[],
   rng: DungeonRng,
   skipRoomId: number | null = null,
+  allowVerticalColonnade = false,
 ): void {
   const isProtected = (x: number, y: number): boolean => {
     for (const p of protectedPositions) {
@@ -1179,7 +1180,11 @@ function placeRuinedPillars(
     if (skipRoomId !== null && room.id === skipRoomId) {
       continue;
     }
-    if (room.width < 6 || room.height < 5) {
+    const qualifies = allowVerticalColonnade
+      ? Math.max(room.width, room.height) >= 6 &&
+        Math.min(room.width, room.height) >= 5
+      : room.width >= 6 && room.height >= 5;
+    if (!qualifies) {
       continue;
     }
     if (rng.nextFloat() >= 0.7) {
@@ -1187,7 +1192,7 @@ function placeRuinedPillars(
     }
 
     // Inner colonnade 1 tile inset from room walls: guaranteed 1-tile perimeter
-    // walkway, >=2-tile horizontal and >=1-tile vertical gap between columns,
+    // walkway, >=2-tile major-axis and >=1-tile minor-axis gap between columns,
     // and clear cardinal sightlines from the room center.
     const candidates: Point[] = [
       { x: room.x + 1, y: room.y + 1 },
@@ -2184,6 +2189,7 @@ export function generateDungeonFloor(
   // 5. Place optional ruined stone pillars inside large rooms for FOV cover
   // (with guaranteed symmetric colonnade inside dedicated 3F/5F Boss Halls).
   const protectedPoints: Point[] = [playerPos, stairsPos, ...rooms.map((r) => r.center)];
+  const allowVerticalColonnade = profile?.preferElongatedRooms === true;
   if (
     lockedBossHallRoom !== undefined &&
     profile !== null &&
@@ -2206,9 +2212,19 @@ export function generateDungeonFloor(
       protectedPoints,
       rng,
       lockedBossHallRoom.id,
+      allowVerticalColonnade,
     );
   } else {
-    placeRuinedPillars(tiles, width, height, rooms, protectedPoints, rng);
+    placeRuinedPillars(
+      tiles,
+      width,
+      height,
+      rooms,
+      protectedPoints,
+      rng,
+      null,
+      allowVerticalColonnade,
+    );
   }
 
   // Recompute distances after pillar placement for entity placement checks.
@@ -3197,11 +3213,18 @@ export function generateDungeonFloor(
         readonly dest: Point;
       }
 
+      type CorridorDoorwayFallback =
+        | 'none'
+        | 'stairs_only'
+        | 'stairs_or_sanctuary'
+        | 'non_spawn';
+
       // Read-only probe: deterministically finds 1 existing non-boss 'common'
       // encounter that can be repositioned as an external vault patrol sentinel
       // without mutating `occupied` or `encounters` (zero extra RNG).
       const findVaultSentinelRelocation = (
         candidate: VaultCandidate,
+        doorwayFallback: CorridorDoorwayFallback = 'none',
       ): VaultSentinelRelocation | null => {
         const distFromVault = computeGridDistances(
           tiles,
@@ -3331,11 +3354,23 @@ export function generateDungeonFloor(
                   continue;
                 }
                 const spawnDist = distFromSpawn[tIdx] ?? 0;
+                const isBlockedCorridorDoorway =
+                  tile === 'corridor' &&
+                  (isOrthogonallyAdjacentToRoom(p, spawnRoom) ||
+                    (doorwayFallback !== 'non_spawn' &&
+                      isOrthogonallyAdjacentToRoom(p, candidate.room)) ||
+                    ((doorwayFallback === 'none' ||
+                      doorwayFallback === 'stairs_only') &&
+                      sanctuaryRooms.some((r) =>
+                        isOrthogonallyAdjacentToRoom(p, r),
+                      )) ||
+                    (doorwayFallback === 'none' &&
+                      isOrthogonallyAdjacentToRoom(p, stairsRoom)));
                 if (
                   visible[tIdx] === true ||
                   manhattan(p, playerPos) <= movingEnc.aggroRadius ||
                   spawnDist < 5 ||
-                  (tile === 'corridor' && isOrthogonallyAdjacentToRoom(p, spawnRoom))
+                  isBlockedCorridorDoorway
                 ) {
                   continue;
                 }
@@ -3395,6 +3430,7 @@ export function generateDungeonFloor(
       // `candidates[0]` if none is guardable to preserve 100% vault placement.
       let chosen: VaultCandidate = firstCandidate;
       let chosenRelocation: VaultSentinelRelocation | null = null;
+      let foundGuardable = false;
       for (const candidate of candidates) {
         if (
           (candidate.hasSanctuary && !firstCandidate.hasSanctuary) ||
@@ -3406,13 +3442,51 @@ export function generateDungeonFloor(
         if (candidate.hasExternalNearbyGuard) {
           chosen = candidate;
           chosenRelocation = null;
+          foundGuardable = true;
           break;
         }
-        const relocation = findVaultSentinelRelocation(candidate);
+        const relocation = findVaultSentinelRelocation(candidate, 'none');
         if (relocation !== null) {
           chosen = candidate;
           chosenRelocation = relocation;
+          foundGuardable = true;
           break;
+        }
+      }
+      // Compact-map last-resort tiered fallback (width <= 24 && height <= 18): when
+      // 1-2 tile corridors leave zero non-doorway external sentinel tiles across all
+      // top-tier candidates, relax doorway protection in strict severity order
+      // (stairs -> sanctuary -> vault, never spawn) so compact vaults stay guarded
+      // without placing sentinels on Vault/Sanctuary doorways when cleaner options exist.
+      if (!foundGuardable && width <= 24 && height <= 18) {
+        const compactFallbacks: readonly CorridorDoorwayFallback[] = [
+          'stairs_only',
+          'stairs_or_sanctuary',
+          'non_spawn',
+        ];
+        for (const fallbackMode of compactFallbacks) {
+          if (foundGuardable) {
+            break;
+          }
+          for (const candidate of candidates) {
+            if (
+              (candidate.hasSanctuary && !firstCandidate.hasSanctuary) ||
+              (!candidate.safeFromEnc && firstCandidate.safeFromEnc) ||
+              (!candidate.nonDoorway && firstCandidate.nonDoorway)
+            ) {
+              break;
+            }
+            const relocation = findVaultSentinelRelocation(
+              candidate,
+              fallbackMode,
+            );
+            if (relocation !== null) {
+              chosen = candidate;
+              chosenRelocation = relocation;
+              foundGuardable = true;
+              break;
+            }
+          }
         }
       }
 
@@ -4332,10 +4406,11 @@ export function generateDungeonFloor(
     }
 
     // Protected rooms whose doorways must stay trap-free:
-    // spawnRoom, stairsRoom (incl. 3F/5F Boss Hall), vault rooms, sanctuary rooms,
-    // altar rooms, and elite trial chambers.
+    // spawnRoom, stairsRoom (incl. 3F/5F Boss Hall), shrine rooms, vault rooms,
+    // sanctuary rooms, altar rooms, and elite trial chambers.
     const protectedRooms: Room[] = [];
     for (const room of outputRooms) {
+      const hasShrine = shrines.some((s) => pointInRoom(s.pos, room));
       const hasVault =
         vaults !== undefined && vaults.some((v) => pointInRoom(v.pos, room));
       const hasSanctuary =
@@ -4349,7 +4424,9 @@ export function generateDungeonFloor(
       if (
         room.id === spawnRoom.id ||
         room.id === stairsRoom.id ||
+        room.kind === 'shrine' ||
         room.kind === 'elite' ||
+        hasShrine ||
         hasVault ||
         hasSanctuary ||
         hasAltar ||

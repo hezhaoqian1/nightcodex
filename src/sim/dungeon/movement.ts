@@ -214,9 +214,17 @@ export function movePlayer(floor: DungeonFloor, dir: Direction): MoveResult {
     };
   }
 
-  const encounter = floor.encounters.find(
-    (e) => !e.resolved && e.pos.x === targetX && e.pos.y === targetY,
-  );
+  const encounter = Array.isArray(floor.encounters)
+    ? floor.encounters.find(
+        (e) =>
+          isPlainObject(e) &&
+          typeof e.id === 'string' &&
+          e.resolved === false &&
+          isPlainObject(e.pos) &&
+          e.pos.x === targetX &&
+          e.pos.y === targetY,
+      )
+    : undefined;
   if (encounter !== undefined) {
     return {
       floor,
@@ -231,9 +239,17 @@ export function movePlayer(floor: DungeonFloor, dir: Direction): MoveResult {
     playerPos: { x: targetX, y: targetY },
   });
 
-  const shrine = movedFloor.shrines.find(
-    (s) => !s.claimed && s.pos.x === targetX && s.pos.y === targetY,
-  );
+  const shrine = Array.isArray(movedFloor.shrines)
+    ? movedFloor.shrines.find(
+        (s) =>
+          isPlainObject(s) &&
+          typeof s.id === 'string' &&
+          s.claimed === false &&
+          isPlainObject(s.pos) &&
+          s.pos.x === targetX &&
+          s.pos.y === targetY,
+      )
+    : undefined;
   if (shrine !== undefined) {
     return {
       floor: movedFloor,
@@ -243,9 +259,17 @@ export function movePlayer(floor: DungeonFloor, dir: Direction): MoveResult {
     };
   }
 
-  const sanctuary = movedFloor.sanctuaries?.find(
-    (s) => !s.used && s.pos.x === targetX && s.pos.y === targetY,
-  );
+  const sanctuary = Array.isArray(movedFloor.sanctuaries)
+    ? movedFloor.sanctuaries.find(
+        (s) =>
+          isPlainObject(s) &&
+          typeof s.id === 'string' &&
+          s.used === false &&
+          isPlainObject(s.pos) &&
+          s.pos.x === targetX &&
+          s.pos.y === targetY,
+      )
+    : undefined;
   if (sanctuary !== undefined) {
     return {
       floor: movedFloor,
@@ -255,9 +279,17 @@ export function movePlayer(floor: DungeonFloor, dir: Direction): MoveResult {
     };
   }
 
-  const vault = movedFloor.vaults?.find(
-    (v) => !v.opened && v.pos.x === targetX && v.pos.y === targetY,
-  );
+  const vault = Array.isArray(movedFloor.vaults)
+    ? movedFloor.vaults.find(
+        (v) =>
+          isPlainObject(v) &&
+          typeof v.id === 'string' &&
+          v.opened === false &&
+          isPlainObject(v.pos) &&
+          v.pos.x === targetX &&
+          v.pos.y === targetY,
+      )
+    : undefined;
   if (vault !== undefined) {
     return {
       floor: movedFloor,
@@ -270,11 +302,10 @@ export function movePlayer(floor: DungeonFloor, dir: Direction): MoveResult {
   const altar = Array.isArray(movedFloor.altars)
     ? movedFloor.altars.find(
         (a) =>
-          a !== undefined &&
-          a !== null &&
-          !a.used &&
-          a.pos !== undefined &&
-          a.pos !== null &&
+          isPlainObject(a) &&
+          typeof a.id === 'string' &&
+          a.used === false &&
+          isPlainObject(a.pos) &&
           a.pos.x === targetX &&
           a.pos.y === targetY,
       )
@@ -291,16 +322,10 @@ export function movePlayer(floor: DungeonFloor, dir: Direction): MoveResult {
   const eliteTrial = Array.isArray(movedFloor.eliteTrials)
     ? movedFloor.eliteTrials.find(
         (t) =>
-          t !== undefined &&
-          t !== null &&
-          typeof t === 'object' &&
-          !Array.isArray(t) &&
+          isPlainObject(t) &&
           typeof t.id === 'string' &&
           t.resolved === false &&
-          t.pos !== undefined &&
-          t.pos !== null &&
-          typeof t.pos === 'object' &&
-          !Array.isArray(t.pos) &&
+          isPlainObject(t.pos) &&
           t.pos.x === targetX &&
           t.pos.y === targetY,
       )
@@ -322,13 +347,18 @@ export function movePlayer(floor: DungeonFloor, dir: Direction): MoveResult {
     };
   }
 
-  const activeTrap = movedFloor.traps?.find(
-    (t) =>
-      !t.triggered &&
-      !t.disarmed &&
-      t.pos.x === targetX &&
-      t.pos.y === targetY,
-  );
+  const activeTrap = Array.isArray(movedFloor.traps)
+    ? movedFloor.traps.find(
+        (t) =>
+          isPlainObject(t) &&
+          typeof t.id === 'string' &&
+          t.triggered === false &&
+          t.disarmed === false &&
+          isPlainObject(t.pos) &&
+          t.pos.x === targetX &&
+          t.pos.y === targetY,
+      )
+    : undefined;
   if (activeTrap !== undefined) {
     return {
       floor: movedFloor,
@@ -354,20 +384,36 @@ export function markEncounterResolved(
   floor: DungeonFloor,
   encounterId: string,
 ): DungeonFloor {
-  const idx = floor.encounters.findIndex((e) => e.id === encounterId);
+  if (!isPlainObject(floor) || typeof encounterId !== 'string') {
+    return floor;
+  }
+  const existingList = floor.encounters;
+  if (!Array.isArray(existingList)) {
+    return floor;
+  }
+  const idx = existingList.findIndex(
+    (e) =>
+      isPlainObject(e) &&
+      typeof e.id === 'string' &&
+      e.id === encounterId &&
+      e.resolved === false,
+  );
   if (idx === -1) {
     return floor;
   }
-  const existing = floor.encounters[idx];
-  if (existing === undefined || existing.resolved) {
-    return floor;
-  }
-  const encounters = floor.encounters.map((e, i) =>
+  const encounters = existingList.map((e, i) =>
     i === idx ? { ...e, resolved: true } : e,
   );
-  const stairsUnlocked = floor.stairsUnlocked
-    ? true
-    : !encounters.some((e) => e.tier === 'boss' && !e.resolved);
+  const stairsUnlocked =
+    floor.stairsUnlocked === true
+      ? true
+      : !encounters.some(
+          (e) =>
+            isPlainObject(e) &&
+            typeof e.id === 'string' &&
+            e.tier === 'boss' &&
+            e.resolved === false,
+        );
   return {
     ...floor,
     encounters,
@@ -383,15 +429,24 @@ export function markShrineClaimed(
   floor: DungeonFloor,
   shrineId: string,
 ): DungeonFloor {
-  const idx = floor.shrines.findIndex((s) => s.id === shrineId);
+  if (!isPlainObject(floor) || typeof shrineId !== 'string') {
+    return floor;
+  }
+  const existingList = floor.shrines;
+  if (!Array.isArray(existingList)) {
+    return floor;
+  }
+  const idx = existingList.findIndex(
+    (s) =>
+      isPlainObject(s) &&
+      typeof s.id === 'string' &&
+      s.id === shrineId &&
+      s.claimed === false,
+  );
   if (idx === -1) {
     return floor;
   }
-  const existing = floor.shrines[idx];
-  if (existing === undefined || existing.claimed) {
-    return floor;
-  }
-  const shrines = floor.shrines.map((s, i) =>
+  const shrines = existingList.map((s, i) =>
     i === idx ? { ...s, claimed: true } : s,
   );
   return {
@@ -408,16 +463,21 @@ export function markSanctuaryUsed(
   floor: DungeonFloor,
   sanctuaryId: string,
 ): DungeonFloor {
+  if (!isPlainObject(floor) || typeof sanctuaryId !== 'string') {
+    return floor;
+  }
   const existingList = floor.sanctuaries;
-  if (existingList === undefined) {
+  if (!Array.isArray(existingList)) {
     return floor;
   }
-  const idx = existingList.findIndex((s) => s.id === sanctuaryId);
+  const idx = existingList.findIndex(
+    (s) =>
+      isPlainObject(s) &&
+      typeof s.id === 'string' &&
+      s.id === sanctuaryId &&
+      s.used === false,
+  );
   if (idx === -1) {
-    return floor;
-  }
-  const existing = existingList[idx];
-  if (existing === undefined || existing.used) {
     return floor;
   }
   const sanctuaries = existingList.map((s, i) =>
@@ -437,16 +497,21 @@ export function markVaultOpened(
   floor: DungeonFloor,
   vaultId: string,
 ): DungeonFloor {
+  if (!isPlainObject(floor) || typeof vaultId !== 'string') {
+    return floor;
+  }
   const existingList = floor.vaults;
-  if (existingList === undefined) {
+  if (!Array.isArray(existingList)) {
     return floor;
   }
-  const idx = existingList.findIndex((v) => v.id === vaultId);
+  const idx = existingList.findIndex(
+    (v) =>
+      isPlainObject(v) &&
+      typeof v.id === 'string' &&
+      v.id === vaultId &&
+      v.opened === false,
+  );
   if (idx === -1) {
-    return floor;
-  }
-  const existing = existingList[idx];
-  if (existing === undefined || existing.opened) {
     return floor;
   }
   const vaults = existingList.map((v, i) =>
@@ -466,18 +531,21 @@ export function markAltarUsed(
   floor: DungeonFloor,
   altarId: string,
 ): DungeonFloor {
+  if (!isPlainObject(floor) || typeof altarId !== 'string') {
+    return floor;
+  }
   const existingList = floor.altars;
   if (!Array.isArray(existingList)) {
     return floor;
   }
   const idx = existingList.findIndex(
-    (a) => a !== undefined && a !== null && a.id === altarId,
+    (a) =>
+      isPlainObject(a) &&
+      typeof a.id === 'string' &&
+      a.id === altarId &&
+      a.used === false,
   );
   if (idx === -1) {
-    return floor;
-  }
-  const existing = existingList[idx];
-  if (existing === undefined || existing === null || existing.used) {
     return floor;
   }
   const altars = existingList.map((a, i) =>
@@ -497,7 +565,7 @@ export function markEliteTrialResolved(
   floor: DungeonFloor,
   eliteTrialId: string,
 ): DungeonFloor {
-  if (typeof eliteTrialId !== 'string') {
+  if (!isPlainObject(floor) || typeof eliteTrialId !== 'string') {
     return floor;
   }
   const existingList = floor.eliteTrials;
@@ -506,10 +574,7 @@ export function markEliteTrialResolved(
   }
   const idx = existingList.findIndex(
     (t) =>
-      t !== undefined &&
-      t !== null &&
-      typeof t === 'object' &&
-      !Array.isArray(t) &&
+      isPlainObject(t) &&
       typeof t.id === 'string' &&
       t.id === eliteTrialId &&
       t.resolved === false,
@@ -545,23 +610,26 @@ export function markTrapTriggered(
   if (!Array.isArray(existingList)) {
     return floor;
   }
-  const idx = existingList.findIndex(
+  let idx = existingList.findIndex(
     (t) =>
       isPlainObject(t) &&
       typeof t.id === 'string' &&
-      t.id === trapId,
+      t.id === trapId &&
+      t.triggered === false &&
+      t.disarmed === false,
   );
   if (idx === -1) {
-    return floor;
+    idx = existingList.findIndex(
+      (t) =>
+        isPlainObject(t) &&
+        typeof t.id === 'string' &&
+        t.id === trapId &&
+        t.triggered === true &&
+        t.disarmed === false &&
+        t.visible !== true,
+    );
   }
-  const existing = existingList[idx];
-  if (
-    existing === undefined ||
-    !isPlainObject(existing) ||
-    existing.disarmed !== false ||
-    typeof existing.triggered !== 'boolean' ||
-    (existing.triggered === true && existing.visible === true)
-  ) {
+  if (idx === -1) {
     return floor;
   }
   const traps = existingList.map((t, i) =>
@@ -592,23 +660,26 @@ export function markTrapDisarmed(
   if (!Array.isArray(existingList)) {
     return floor;
   }
-  const idx = existingList.findIndex(
+  let idx = existingList.findIndex(
     (t) =>
       isPlainObject(t) &&
       typeof t.id === 'string' &&
-      t.id === trapId,
+      t.id === trapId &&
+      t.triggered === false &&
+      t.disarmed === false,
   );
   if (idx === -1) {
-    return floor;
+    idx = existingList.findIndex(
+      (t) =>
+        isPlainObject(t) &&
+        typeof t.id === 'string' &&
+        t.id === trapId &&
+        t.triggered === false &&
+        t.disarmed === true &&
+        t.visible !== true,
+    );
   }
-  const existing = existingList[idx];
-  if (
-    existing === undefined ||
-    !isPlainObject(existing) ||
-    existing.triggered !== false ||
-    typeof existing.disarmed !== 'boolean' ||
-    (existing.disarmed === true && existing.visible === true)
-  ) {
+  if (idx === -1) {
     return floor;
   }
   const traps = existingList.map((t, i) =>
@@ -701,13 +772,19 @@ export function alertEncountersNear(
   radius: number,
   options?: AlertEncountersOptions,
 ): AlertEncountersResult {
-  const rawMaxWalk = options?.maxWalkDistance;
+  const safeOptions = isPlainObject(options) ? options : undefined;
+  const rawMaxWalk = safeOptions?.maxWalkDistance;
   if (
     !isValidGrid(floor) ||
+    !Array.isArray(floor.encounters) ||
     !isIntegerPointInBounds(origin, floor.width, floor.height) ||
+    typeof radius !== 'number' ||
     Number.isNaN(radius) ||
     radius < 0 ||
-    (rawMaxWalk !== undefined && (Number.isNaN(rawMaxWalk) || rawMaxWalk < 0))
+    (rawMaxWalk !== undefined &&
+      (typeof rawMaxWalk !== 'number' ||
+        Number.isNaN(rawMaxWalk) ||
+        rawMaxWalk < 0))
   ) {
     return {
       floor,
@@ -715,7 +792,7 @@ export function alertEncountersNear(
     };
   }
 
-  const includeBoss = options?.includeBoss === true;
+  const includeBoss = safeOptions?.includeBoss === true;
   const maxWalkDistance = rawMaxWalk !== undefined ? rawMaxWalk : radius + 4;
   const useBfsGate = Number.isFinite(maxWalkDistance);
 
@@ -725,7 +802,13 @@ export function alertEncountersNear(
 
   for (let i = 0; i < floor.encounters.length; i++) {
     const enc = floor.encounters[i];
-    if (enc === undefined || enc.resolved || enc.aiState !== 'idle') {
+    if (
+      enc === undefined ||
+      !isPlainObject(enc) ||
+      typeof enc.id !== 'string' ||
+      enc.resolved !== false ||
+      enc.aiState !== 'idle'
+    ) {
       continue;
     }
     if (!includeBoss && enc.tier === 'boss') {
@@ -987,6 +1070,7 @@ export function advanceEncounters(floor: DungeonFloor): AdvanceEncountersResult 
   let triggeredEncounterId: string | undefined;
   let playerLos: readonly boolean[] | null = null;
 
+  const floorVisible = Array.isArray(floor.visible) ? floor.visible : null;
   const floorTraps = floor.traps;
   let activeTrapMask: Uint8Array | null = null;
   let activeTrapsChecked =
@@ -1000,7 +1084,8 @@ export function advanceEncounters(floor: DungeonFloor): AdvanceEncountersResult 
     if (
       enc === undefined ||
       !isPlainObject(enc) ||
-      enc.resolved ||
+      typeof enc.id !== 'string' ||
+      enc.resolved !== false ||
       !isIntegerPointInBounds(enc.pos, floor.width, floor.height)
     ) {
       continue;
@@ -1011,8 +1096,13 @@ export function advanceEncounters(floor: DungeonFloor): AdvanceEncountersResult 
 
     if (aiState === 'idle') {
       const encIdx = enc.pos.y * floor.width + enc.pos.x;
-      const isVisible = floor.visible[encIdx] === true;
-      if (isVisible && dist <= enc.aggroRadius) {
+      const isVisible = floorVisible !== null && floorVisible[encIdx] === true;
+      if (
+        isVisible &&
+        typeof enc.aggroRadius === 'number' &&
+        !Number.isNaN(enc.aggroRadius) &&
+        dist <= enc.aggroRadius
+      ) {
         if (playerLos === null) {
           playerLos = computeVisible(
             floor.width,
