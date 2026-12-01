@@ -34,6 +34,7 @@ export interface BaseCampOverlayHandlers {
   readonly onSelectDifficulty?: (difficultyId: string) => void;
   readonly onStartRun?: (selectedStarterIds: readonly string[]) => void;
   readonly onOpenCodex?: () => void;
+  readonly onOpenChronicle?: () => void;
   readonly onCardReveal?: (index: number, speciesId: string) => void;
   readonly onUnlockHighlight?: (unlockCount: number) => void;
 }
@@ -51,6 +52,7 @@ export interface BaseCampOverlayController {
 
 type AvailabilityFilter = 'all' | 'unlocked' | 'locked';
 type ClanFilter = 'all' | ClanId;
+type DifficultyMasteryItem = NonNullable<BaseCampView['chronicle']>['difficulties'][number];
 
 const HARVEST_CARD_STAGGER_MS = 260;
 const UNLOCK_DING_POST_FLIP_MS = 220;
@@ -236,6 +238,32 @@ function formatBonusPct(value: number): string {
   return Number.isInteger(rounded)
     ? String(rounded)
     : rounded.toFixed(1).replace(/\.0$/, '');
+}
+
+function formatDifficultyMasteryHint(item: DifficultyMasteryItem | undefined): string | null {
+  if (!item) {
+    return null;
+  }
+  const runs = safeInt(item.runs, 0);
+  if (runs <= 0) {
+    return null;
+  }
+  if (item.cleared || safeInt(item.victories, 0) > 0) {
+    const winRatePct = clampPct(
+      Math.round((Number.isFinite(item.winRateBp) ? item.winRateBp : 0) / 100),
+    );
+    const bestStreak = safeInt(item.bestStreak, 0);
+    if (
+      typeof item.fastestVictoryTurns === 'number' &&
+      Number.isFinite(item.fastestVictoryTurns) &&
+      item.fastestVictoryTurns >= 0
+    ) {
+      return `已通关 · 胜率 ${winRatePct}% · 最佳连胜 ${bestStreak} · 最快 ${safeInt(item.fastestVictoryTurns, 0)} 回合`;
+    }
+    return `已通关 · 胜率 ${winRatePct}% · 最佳连胜 ${bestStreak}`;
+  }
+  const bestFloor = safeInt(item.bestFloor, 1);
+  return `已尝试 ${runs} 局 · 最高第 ${bestFloor} 层`;
 }
 
 function getHiDpiRatio(): number {
@@ -734,10 +762,21 @@ export function mountBaseCampOverlay(
   resonanceWrap.appendChild(resonanceTextEl);
   resonanceWrap.appendChild(resonanceTrack);
 
+  const chronicleBtn = createEl('button', 'nc-btn nc-basecamp-chronicle-btn', '[H] 夜行志');
+  chronicleBtn.type = 'button';
+  chronicleBtn.title = '查看近 10 局夜行志、各难度专精与跨设备备份码 [H]';
+  chronicleBtn.setAttribute(
+    'aria-label',
+    '夜行志：查看近 10 局夜行志、各难度专精与跨设备备份码 [H]',
+  );
+  chronicleBtn.hidden = true;
+  chronicleBtn.disabled = true;
+
   const codexBtn = createEl('button', 'nc-btn nc-btn--amber nc-basecamp-codex-btn', '[C] 翻阅兽谱');
   codexBtn.type = 'button';
 
   headerRight.appendChild(resonanceWrap);
+  headerRight.appendChild(chronicleBtn);
   headerRight.appendChild(codexBtn);
   header.appendChild(titleGroup);
   header.appendChild(headerRight);
@@ -998,6 +1037,12 @@ export function mountBaseCampOverlay(
   // =========================================================================
   // Static Button Handlers
   // =========================================================================
+  const onChronicleClick = (): void => {
+    if (destroyed) return;
+    chronicleBtn.blur?.();
+    handlers?.onOpenChronicle?.();
+  };
+
   const onCodexClick = (): void => {
     if (destroyed) return;
     codexBtn.blur?.();
@@ -1017,6 +1062,7 @@ export function mountBaseCampOverlay(
     handlers?.onResetDefaultSquad?.();
   };
 
+  chronicleBtn.addEventListener('click', onChronicleClick);
   codexBtn.addEventListener('click', onCodexClick);
   startBtn.addEventListener('click', onStartClick);
   resetBtn.addEventListener('click', onResetClick);
@@ -1477,6 +1523,12 @@ export function mountBaseCampOverlay(
   function renderLoadout(view: BaseCampView, isPreview: boolean): void {
     const relics = view.startingRelicOptions ?? [];
     const diffs = view.difficultyOptions ?? [];
+    const masteryByDiff = new Map<string, DifficultyMasteryItem>();
+    const diffSummaries = view.chronicle?.difficulties ?? [];
+    for (let i = 0; i < diffSummaries.length; i += 1) {
+      const item = diffSummaries[i]!;
+      masteryByDiff.set(item.difficulty, item);
+    }
     let sig = `${isPreview ? '1' : '0'}${SIG_FIELD}${view.selectedStartingRelicId ?? ''}${SIG_FIELD}${view.selectedDifficultyId ?? 'standard'}${SIG_GROUP}${relics.length}`;
     for (let i = 0; i < relics.length; i += 1) {
       const r = relics[i]!;
@@ -1485,7 +1537,11 @@ export function mountBaseCampOverlay(
     sig += `${SIG_GROUP}${diffs.length}`;
     for (let i = 0; i < diffs.length; i += 1) {
       const d = diffs[i]!;
-      sig += `${SIG_RECORD}${d.id}${SIG_FIELD}${d.unlocked ? '1' : '0'}${SIG_FIELD}${d.selected ? '1' : '0'}${SIG_FIELD}${d.progressLabel ?? ''}`;
+      const m = masteryByDiff.get(d.id);
+      const masterySig = m
+        ? `${m.cleared ? '1' : '0'}:${m.runs}:${m.victories}:${m.winRateBp}:${m.bestStreak}:${m.bestFloor}:${m.fastestVictoryTurns ?? ''}`
+        : '';
+      sig += `${SIG_RECORD}${d.id}${SIG_FIELD}${d.unlocked ? '1' : '0'}${SIG_FIELD}${d.selected ? '1' : '0'}${SIG_FIELD}${d.progressLabel ?? ''}${SIG_FIELD}${masterySig}`;
     }
     if (sig === lastLoadoutSignature) {
       return;
@@ -1591,12 +1647,21 @@ export function mountBaseCampOverlay(
         btn.type = 'button';
         btn.dataset.difficultyId = diff.id;
         btn.setAttribute('aria-pressed', String(diff.selected));
-        const infoText = diff.unlocked
+        const baseInfoText = diff.unlocked
           ? `${diff.name}：${diff.description}`
           : `未解锁 · ${diff.name}：${diff.conditionLabel}${diff.progressLabel ? `（${diff.progressLabel}）` : ''}`;
-        const infoDetail = makeDetailContent([
-          { text: infoText, tone: diff.unlocked ? 'summary' : undefined },
-        ]);
+        const masteryHint = diff.unlocked
+          ? formatDifficultyMasteryHint(masteryByDiff.get(diff.id))
+          : null;
+        const infoText = masteryHint !== null ? `${baseInfoText}｜${masteryHint}` : baseInfoText;
+        const infoDetail = makeDetailContent(
+          masteryHint !== null
+            ? [
+                { text: baseInfoText, tone: 'summary' },
+                { text: `夜行专精：${masteryHint}`, tone: 'upside' },
+              ]
+            : [{ text: baseInfoText, tone: diff.unlocked ? 'summary' : undefined }],
+        );
         btn.title = infoText;
         const canSelect = diff.unlocked && !isPreview && handlers?.onSelectDifficulty !== undefined;
         if (!diff.unlocked) {
@@ -2217,6 +2282,7 @@ export function mountBaseCampOverlay(
     }
     // Fallback for minimal DOM stubs without querySelectorAll
     const fallback: HTMLElement[] = [];
+    if (!chronicleBtn.hidden && !chronicleBtn.disabled) fallback.push(chronicleBtn);
     if (!codexBtn.hidden && !codexBtn.disabled) fallback.push(codexBtn);
     if (!startBtn.hidden && !startBtn.disabled) fallback.push(startBtn);
     if (!resetBtn.hidden && !resetBtn.disabled) fallback.push(resetBtn);
@@ -2288,6 +2354,18 @@ export function mountBaseCampOverlay(
         event.stopImmediatePropagation?.();
         if (!event.repeat) {
           handlers.onOpenCodex();
+        }
+      }
+      return;
+    }
+
+    if (event.code === 'KeyH' || event.key === 'h' || event.key === 'H') {
+      if (handlers?.onOpenChronicle !== undefined) {
+        event.preventDefault?.();
+        event.stopPropagation?.();
+        event.stopImmediatePropagation?.();
+        if (!event.repeat) {
+          handlers.onOpenChronicle();
         }
       }
       return;
@@ -2385,6 +2463,9 @@ export function mountBaseCampOverlay(
       resonanceFill.style.transform = `scaleX(${completionRatio})`;
     }
 
+    const hasChronicle = handlers?.onOpenChronicle !== undefined;
+    chronicleBtn.hidden = !hasChronicle;
+    chronicleBtn.disabled = !hasChronicle;
     codexBtn.hidden = handlers?.onOpenCodex === undefined;
 
     // Embark & reset CTA states
@@ -2499,6 +2580,7 @@ export function mountBaseCampOverlay(
     cancelRosterScrollRaf();
     setRosterHasMoreBelow(false);
     detachRosterScrollListener();
+    chronicleBtn.removeEventListener('click', onChronicleClick);
     codexBtn.removeEventListener('click', onCodexClick);
     startBtn.removeEventListener('click', onStartClick);
     resetBtn.removeEventListener('click', onResetClick);
