@@ -14138,12 +14138,16 @@ describe('Round 5.5C: 4F 蚀渊暗渠 room anchor upgrade (riveted grates + slui
                 }
               }
 
-              // Corner rivet clearances across 16..64px against mortar, slab bevel, strokeRect & lower-right lip.
+              // [Audit f6a74e0a P2 #2] Corner rivets LOD-skip at sz < 24 (16px collar between
+              // 4F tide warning L-bracket & grate frame is only 0.34px wide) and at 24..64px
+              // must clear mortar, slab bevel, 4F tide calm/warning corner L-brackets (> 0.1px),
+              // inner strokeRect frame, and lower-right damp lip.
               const scaleSz = sz / 48;
               const mortarWSz = Math.max(1, 1.5 * scaleSz);
               const bevelInsetSz = mortarWSz * 0.9;
               const bevelLWSz = Math.max(0.75, 0.85 * scaleSz);
               const bevelEdge = bevelInsetSz + bevelLWSz * 0.5;
+              const tideWarnInner = sz * 0.08 + Math.max(1.3, 1.6 * scaleSz) * 0.5;
               const fxOutMin = frameRect.x - frameRect.lineWidth * 0.5;
               const fxOutMax = frameRect.x + frameRect.w + frameRect.lineWidth * 0.5;
               const fyOutMin = frameRect.y - frameRect.lineWidth * 0.5;
@@ -14152,18 +14156,29 @@ describe('Round 5.5C: 4F 蚀渊暗渠 room anchor upgrade (riveted grates + slui
               const lipOuterX = frameRect.x + frameRect.w + scaleSz * 0.5 + lipLWSz * 0.5;
               const lipOuterY = frameRect.y + frameRect.h + scaleSz * 0.5 + lipLWSz * 0.5;
               const rivetSockets = parseArcs(recA.ops).filter((a) => a.mode === 'fill' && a.style === rivetSocketStyle);
-              expect(rivetSockets.length, `4F grate @${sz}px 4 corner rivets`).toBe(4);
-              for (const rv of rivetSockets) {
-                expect(rv.cx - rv.r - bevelEdge, `4F grate @${sz}px rivet clears left bevel`).toBeGreaterThan(0.05);
-                expect(rv.cy - rv.r - bevelEdge, `4F grate @${sz}px rivet clears top bevel`).toBeGreaterThan(0.05);
-                expect(sz - bevelEdge - (rv.cx + rv.r), `4F grate @${sz}px rivet clears right bevel`).toBeGreaterThan(0.05);
-                expect(sz - bevelEdge - (rv.cy + rv.r), `4F grate @${sz}px rivet clears bottom bevel`).toBeGreaterThan(0.05);
-                const outsideX = rv.cx + rv.r < fxOutMin || rv.cx - rv.r > fxOutMax;
-                const outsideY = rv.cy + rv.r < fyOutMin || rv.cy - rv.r > fyOutMax;
-                expect(outsideX && outsideY, `4F grate @${sz}px rivet clears strokeRect`).toBe(true);
-                if (rv.cx > sz * 0.5 && rv.cy > sz * 0.5) {
-                  expect(rv.cx - rv.r, `4F grate @${sz}px BR rivet clears lower-right lip X`).toBeGreaterThan(lipOuterX);
-                  expect(rv.cy - rv.r, `4F grate @${sz}px BR rivet clears lower-right lip Y`).toBeGreaterThan(lipOuterY);
+              const rivetCaps = parseArcs(recA.ops).filter((a) => a.mode === 'fill' && a.style === rivetCapStyle);
+              if (sz < 24) {
+                expect(rivetSockets.length, `4F grate @${sz}px omits corner rivets (<24px LOD)`).toBe(0);
+                expect(rivetCaps.length, `4F grate @${sz}px omits corner rivet caps (<24px LOD)`).toBe(0);
+              } else {
+                expect(rivetSockets.length, `4F grate @${sz}px 4 corner rivets`).toBe(4);
+                expect(rivetCaps.length, `4F grate @${sz}px 4 corner rivet caps`).toBe(4);
+                for (const rv of rivetSockets) {
+                  expect(rv.cx - rv.r - bevelEdge, `4F grate @${sz}px rivet clears left bevel`).toBeGreaterThan(0.05);
+                  expect(rv.cy - rv.r - bevelEdge, `4F grate @${sz}px rivet clears top bevel`).toBeGreaterThan(0.05);
+                  expect(sz - bevelEdge - (rv.cx + rv.r), `4F grate @${sz}px rivet clears right bevel`).toBeGreaterThan(0.05);
+                  expect(sz - bevelEdge - (rv.cy + rv.r), `4F grate @${sz}px rivet clears bottom bevel`).toBeGreaterThan(0.05);
+                  expect(rv.cx - rv.r - tideWarnInner, `4F grate @${sz}px rivet clears left tide warning bracket`).toBeGreaterThan(0.05);
+                  expect(rv.cy - rv.r - tideWarnInner, `4F grate @${sz}px rivet clears top tide warning bracket`).toBeGreaterThan(0.05);
+                  expect(sz - tideWarnInner - (rv.cx + rv.r), `4F grate @${sz}px rivet clears right tide warning bracket`).toBeGreaterThan(0.05);
+                  expect(sz - tideWarnInner - (rv.cy + rv.r), `4F grate @${sz}px rivet clears bottom tide warning bracket`).toBeGreaterThan(0.05);
+                  const outsideX = rv.cx + rv.r < fxOutMin || rv.cx - rv.r > fxOutMax;
+                  const outsideY = rv.cy + rv.r < fyOutMin || rv.cy - rv.r > fyOutMax;
+                  expect(outsideX && outsideY, `4F grate @${sz}px rivet clears strokeRect`).toBe(true);
+                  if (rv.cx > sz * 0.5 && rv.cy > sz * 0.5) {
+                    expect(rv.cx - rv.r, `4F grate @${sz}px BR rivet clears lower-right lip X`).toBeGreaterThan(lipOuterX);
+                    expect(rv.cy - rv.r, `4F grate @${sz}px BR rivet clears lower-right lip Y`).toBeGreaterThan(lipOuterY);
+                  }
                 }
               }
             }
@@ -14683,6 +14698,146 @@ describe('Round 5.5C: 4F 蚀渊暗渠 room anchor upgrade (riveted grates + slui
     }
     expect(sawV0, '4F real walls must exercise variant=0 relief').toBeGreaterThanOrEqual(2);
     expect(sawV1, '4F real walls must exercise variant=1 sluice-arch relief').toBeGreaterThanOrEqual(2);
+  });
+
+  it('[Audit f6a74e0a P2 #2] keeps 4F grate corner rivets strictly clear of 4F corrodeTide calm/warning corner L-brackets, grate frame & lower-right lip with unrounded IEEE-754 precision across 16..64px', () => {
+    const theme4 = FLOOR_THEMES[4];
+    const p4 = theme4.palette;
+    const rivetSocketStyle = withAlpha(p4.crackInk, 0.72);
+    const rivetCapStyle = withAlpha(p4.wallTrimStrong, 0.2);
+
+    let grateCoord: readonly [number, number] | null = null;
+    for (let gy = 0; gy < 16 && grateCoord === null; gy += 1) {
+      for (let gx = 0; gx < 16 && grateCoord === null; gx += 1) {
+        if (((gx + gy) & 1) !== 0) continue;
+        const rec = createRecordingCtx();
+        drawThemedFloorSurface(rec.ctx, theme4, gx, gy, 0, 0, 48);
+        if (rec.ops.some((o) => o.op === 'strokeRect')) {
+          grateCoord = [gx, gy];
+        }
+      }
+    }
+    const [gx, gy] = requireValue(grateCoord, '4F grate coordinate for tide rivet clearance');
+
+    interface ExactArc {
+      readonly cx: number;
+      readonly cy: number;
+      readonly r: number;
+      readonly style: string;
+    }
+    interface ExactRect {
+      readonly x: number;
+      readonly y: number;
+      readonly w: number;
+      readonly h: number;
+      readonly lw: number;
+    }
+
+    const recordExactGrate = (
+      sz: number,
+    ): { readonly arcs: ExactArc[]; readonly strokeRects: ExactRect[] } => {
+      const arcs: ExactArc[] = [];
+      const strokeRects: ExactRect[] = [];
+      let pendingArcs: Array<{ cx: number; cy: number; r: number }> = [];
+      const state = { fillStyle: '', strokeStyle: '', lineWidth: 1 };
+      const ctx = {
+        get fillStyle() {
+          return state.fillStyle;
+        },
+        set fillStyle(v: string) {
+          state.fillStyle = v;
+        },
+        get strokeStyle() {
+          return state.strokeStyle;
+        },
+        set strokeStyle(v: string) {
+          state.strokeStyle = v;
+        },
+        get lineWidth() {
+          return state.lineWidth;
+        },
+        set lineWidth(v: number) {
+          state.lineWidth = v;
+        },
+        lineCap: 'butt',
+        lineJoin: 'miter',
+        globalAlpha: 1,
+        save() {},
+        restore() {},
+        translate() {},
+        scale() {},
+        beginPath() {
+          pendingArcs = [];
+        },
+        closePath() {},
+        moveTo() {},
+        lineTo() {},
+        rect() {},
+        fillRect() {},
+        strokeRect(x: number, y: number, w: number, h: number) {
+          strokeRects.push({ x, y, w, h, lw: state.lineWidth });
+        },
+        arc(cx: number, cy: number, r: number) {
+          pendingArcs.push({ cx, cy, r });
+        },
+        ellipse() {},
+        fill() {
+          for (const a of pendingArcs) {
+            arcs.push({ ...a, style: state.fillStyle });
+          }
+        },
+        stroke() {},
+        setLineDash() {},
+        createLinearGradient() {
+          return { addColorStop() {} };
+        },
+      } as unknown as CanvasRenderingContext2D;
+      drawThemedFloorSurface(ctx, theme4, gx, gy, 0, 0, sz);
+      return { arcs, strokeRects };
+    };
+
+    for (const sz of [16, 24, 32, 40, 48, 64] as const) {
+      const { arcs, strokeRects } = recordExactGrate(sz);
+      const sockets = arcs.filter((a) => a.style === rivetSocketStyle);
+      const caps = arcs.filter((a) => a.style === rivetCapStyle);
+
+      if (sz < 24) {
+        expect(sockets.length, `4F grate @${sz}px omits corner rivets`).toBe(0);
+        expect(caps.length, `4F grate @${sz}px omits corner caps`).toBe(0);
+        continue;
+      }
+
+      expect(sockets.length, `4F grate @${sz}px emits 4 corner rivet sockets`).toBe(4);
+      expect(caps.length, `4F grate @${sz}px emits 4 corner rivet caps`).toBe(4);
+      const fr = requireValue(strokeRects[0], `4F grate @${sz}px strokeRect`);
+      const scale = sz / 48;
+      // Mirrors drawCorrodeTideOverlay() in src/render/tiles.ts (calm lw=max(1.1,1.35*scale), warning lw=max(1.3,1.6*scale)).
+      const calmInner = sz * 0.08 + Math.max(1.1, 1.35 * scale) * 0.5;
+      const warnInner = sz * 0.08 + Math.max(1.3, 1.6 * scale) * 0.5;
+      const fxOutMin = fr.x - fr.lw * 0.5;
+      const fxOutMax = fr.x + fr.w + fr.lw * 0.5;
+      const fyOutMin = fr.y - fr.lw * 0.5;
+      const fyOutMax = fr.y + fr.h + fr.lw * 0.5;
+      const lipLW = Math.max(0.8, 0.95 * scale);
+      const lipOutX = fr.x + fr.w + scale * 0.5 + lipLW * 0.5;
+      const lipOutY = fr.y + fr.h + scale * 0.5 + lipLW * 0.5;
+
+      for (const rv of sockets) {
+        expect(rv.cx - rv.r - warnInner, `@${sz}px rivet clears left warning bracket by >0.1px`).toBeGreaterThan(0.1);
+        expect(rv.cy - rv.r - warnInner, `@${sz}px rivet clears top warning bracket by >0.1px`).toBeGreaterThan(0.1);
+        expect(sz - warnInner - (rv.cx + rv.r), `@${sz}px rivet clears right warning bracket by >0.1px`).toBeGreaterThan(0.1);
+        expect(sz - warnInner - (rv.cy + rv.r), `@${sz}px rivet clears bottom warning bracket by >0.1px`).toBeGreaterThan(0.1);
+        expect(rv.cx - rv.r - calmInner, `@${sz}px rivet clears left calm bracket`).toBeGreaterThan(0.1);
+        expect(sz - calmInner - (rv.cx + rv.r), `@${sz}px rivet clears right calm bracket`).toBeGreaterThan(0.1);
+        const clearFrameX = rv.cx + rv.r < fxOutMin - 0.1 || rv.cx - rv.r > fxOutMax + 0.1;
+        const clearFrameY = rv.cy + rv.r < fyOutMin - 0.1 || rv.cy - rv.r > fyOutMax + 0.1;
+        expect(clearFrameX && clearFrameY, `@${sz}px rivet clears grate frame by >0.1px`).toBe(true);
+        if (rv.cx > sz * 0.5 && rv.cy > sz * 0.5) {
+          expect(rv.cx - rv.r - lipOutX, `@${sz}px BR rivet clears lower-right lip X by >0.1px`).toBeGreaterThan(0.1);
+          expect(rv.cy - rv.r - lipOutY, `@${sz}px BR rivet clears lower-right lip Y by >0.1px`).toBeGreaterThan(0.1);
+        }
+      }
+    }
   });
 });
 

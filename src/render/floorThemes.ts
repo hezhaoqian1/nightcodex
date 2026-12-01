@@ -2953,14 +2953,19 @@ function drawAqueductFloor(
     ctx.lineWidth = mortarW;
     ctx.strokeRect(fx, fy, fw, fh);
 
-    // Four subtle corner collar anchor rivets outside the recessed basin frame (size >= 16).
-    if (size >= 16) {
-      const rx0 = x + size * 0.111;
-      const rx1 = x + size * 0.889;
-      const ry0 = y + size * 0.125;
-      const ry1 = y + size * 0.875;
-      const socketR = size * 0.02;
-      const capR = size * 0.012;
+    // Four subtle corner collar anchor rivets centered in the clear collar band between
+    // 4F corrodeTide warning corner L-brackets (0.08*size) and the recessed grate frame + lip (size >= 24).
+    if (size >= 24) {
+      const tideWarnInner = size * 0.08 + Math.max(1.3, 1.6 * scale) * 0.5;
+      const lipOuterOffset = padX - scale * 0.5 - Math.max(0.8, 0.95 * scale) * 0.5;
+      const rxOff = (tideWarnInner + lipOuterOffset) * 0.5;
+      const halfBandX = (lipOuterOffset - tideWarnInner) * 0.5;
+      const rx0 = x + rxOff;
+      const rx1 = x + size - rxOff;
+      const ry0 = y + size * 0.142;
+      const ry1 = y + size * 0.858;
+      const socketR = Math.min(size * 0.018, halfBandX - 0.12);
+      const capR = socketR * 0.6;
 
       ctx.fillStyle = withAlpha(p.crackInk, 0.72);
       ctx.beginPath();
