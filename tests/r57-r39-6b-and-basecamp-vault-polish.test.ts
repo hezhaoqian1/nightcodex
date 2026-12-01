@@ -94,8 +94,8 @@ class FakeElement {
   public width = 0;
   public height = 0;
   public scrollTop = 0;
-  public scrollHeight = 200;
-  public clientHeight = 200;
+  public scrollHeight = 0;
+  public clientHeight = 0;
   public isContentEditable = false;
   public parentNode: FakeElement | null = null;
   public readonly style: Record<string, string> = {};

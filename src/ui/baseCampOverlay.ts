@@ -944,6 +944,38 @@ export function mountBaseCampOverlay(
   let rosterScrollRafId: number | null = null;
   let lastRosterHasMoreBelow = false;
   let rosterScrollListenerAttached = false;
+  let loadoutRelicLabelEl: HTMLElement | null = null;
+  let loadoutRelicChipsEl: HTMLElement | null = null;
+  let loadoutRelicUnlockedCount = 0;
+  let loadoutRelicTotalCount = 0;
+
+  function syncLoadoutRelicScrollHint(): void {
+    if (
+      destroyed ||
+      !openState ||
+      loadoutRelicLabelEl === null ||
+      loadoutRelicChipsEl === null ||
+      loadoutRelicTotalCount <= 0
+    ) {
+      return;
+    }
+    const sh = loadoutRelicChipsEl.scrollHeight;
+    const ch = loadoutRelicChipsEl.clientHeight;
+    const hasMeasuredLayout = Number.isFinite(sh) && Number.isFinite(ch) && (sh > 0 || ch > 0);
+    const hasScrollHint = hasMeasuredLayout ? sh > ch + 2 : loadoutRelicTotalCount > 6;
+    const nextText = hasScrollHint
+      ? `开局遗物（已解锁 ${loadoutRelicUnlockedCount}/${loadoutRelicTotalCount} · 可选 1 件 · 可下滑）`
+      : `开局遗物（已解锁 ${loadoutRelicUnlockedCount}/${loadoutRelicTotalCount} · 可选 1 件）`;
+    if (loadoutRelicLabelEl.textContent !== nextText) {
+      loadoutRelicLabelEl.textContent = nextText;
+    }
+    const nextTitle = hasScrollHint
+      ? `开局遗物：已解锁 ${loadoutRelicUnlockedCount}/${loadoutRelicTotalCount} 件，每局可选 1 件携行；下方列表可上下滑动查看全部遗物。`
+      : `开局遗物：已解锁 ${loadoutRelicUnlockedCount}/${loadoutRelicTotalCount} 件，每局可选 1 件携行。`;
+    if (loadoutRelicLabelEl.title !== nextTitle) {
+      loadoutRelicLabelEl.title = nextTitle;
+    }
+  }
 
   function cancelRosterScrollRaf(): void {
     if (rosterScrollRafId !== null) {
@@ -980,6 +1012,7 @@ export function mountBaseCampOverlay(
     if (hasMoreBelow !== lastRosterHasMoreBelow || rosterScrollCueEl.hidden === hasMoreBelow) {
       setRosterHasMoreBelow(hasMoreBelow);
     }
+    syncLoadoutRelicScrollHint();
   }
 
   function queueRosterScrollCue(): void {
@@ -1711,6 +1744,10 @@ export function mountBaseCampOverlay(
       loadoutSectionEl.appendChild(group);
     }
 
+    loadoutRelicLabelEl = null;
+    loadoutRelicChipsEl = null;
+    loadoutRelicUnlockedCount = 0;
+    loadoutRelicTotalCount = 0;
     if (relics.length > 0) {
       const totalRelicCount = relics.length;
       let unlockedRelicCount = 0;
@@ -1732,6 +1769,10 @@ export function mountBaseCampOverlay(
       const chips = createEl('div', 'nc-basecamp-loadout-chips');
       chips.setAttribute('role', 'group');
       chips.setAttribute('aria-label', '开局遗物选择');
+      loadoutRelicLabelEl = relicLabelEl;
+      loadoutRelicChipsEl = chips;
+      loadoutRelicUnlockedCount = unlockedRelicCount;
+      loadoutRelicTotalCount = totalRelicCount;
 
       const noneSelected = (view.selectedStartingRelicId ?? null) === null;
       const noneBtn = createEl(
@@ -2595,6 +2636,10 @@ export function mountBaseCampOverlay(
     cancelRosterScrollRaf();
     setRosterHasMoreBelow(false);
     detachRosterScrollListener();
+    loadoutRelicLabelEl = null;
+    loadoutRelicChipsEl = null;
+    loadoutRelicUnlockedCount = 0;
+    loadoutRelicTotalCount = 0;
     chronicleBtn.removeEventListener('click', onChronicleClick);
     codexBtn.removeEventListener('click', onCodexClick);
     startBtn.removeEventListener('click', onStartClick);

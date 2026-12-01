@@ -202,6 +202,7 @@ import {
 } from '../ui/eliteTrialModal';
 import {
   createLiveViewModelSource,
+  formatSecretRoomWhisperFromEvents,
   projectSimBattleEvents,
   resolveVisualClanForSpecies,
 } from '../ui/liveAdapter';
@@ -867,72 +868,11 @@ export function formatSecretRoomWhisper(
   events: readonly SimEvent[] | undefined,
   tick?: number,
 ): string | null {
-  if (!Array.isArray(events) || events.length === 0) {
-    return null;
-  }
-  const prefix =
-    typeof tick === 'number' && Number.isFinite(tick) && tick > 0 ? `#${Math.floor(tick)} ` : '';
-
-  let claimedEv: Extract<SimEvent, { readonly type: 'secret_room_claimed' }> | null = null;
-  let revealedEv: Extract<SimEvent, { readonly type: 'secret_room_revealed' }> | null = null;
-  for (let i = events.length - 1; i >= 0; i -= 1) {
-    const ev = events[i];
-    if (!ev || typeof ev !== 'object') {
-      continue;
-    }
-    if (ev.type === 'secret_room_claimed' && claimedEv === null) {
-      claimedEv = ev;
-      break;
-    }
-    if (ev.type === 'secret_room_revealed' && revealedEv === null) {
-      revealedEv = ev;
-    }
-  }
-
-  if (claimedEv !== null) {
-    const header =
-      claimedEv.kind === 'relic_cache'
-        ? '暗室密匣'
-        : claimedEv.kind === 'shrine_alcove'
-          ? '暗龛圣泉'
-          : claimedEv.kind === 'lore_vault'
-            ? '秘典暗阁'
-            : '隐秘暗室';
-    const parts: string[] = [];
-    const rawRelicId = typeof claimedEv.relicId === 'string' ? claimedEv.relicId.trim() : '';
-    if (rawRelicId.length > 0) {
-      const relicName = RELIC_DEF_BY_ID.get(rawRelicId)?.name ?? rawRelicId;
-      parts.push(`拾得遗物「${relicName}」`);
-    }
-    const healAmount =
-      typeof claimedEv.healAmount === 'number' && Number.isFinite(claimedEv.healAmount)
-        ? Math.floor(claimedEv.healAmount)
-        : null;
-    if (healAmount !== null && healAmount > 0) {
-      parts.push(`全队恢复 ${healAmount} HP`);
-    } else if (healAmount === 0 && rawRelicId.length === 0) {
-      parts.push('全队气血已满 · 充能 +1');
-    }
-    const hostilityDelta =
-      typeof claimedEv.hostilityDelta === 'number' && Number.isFinite(claimedEv.hostilityDelta)
-        ? Math.trunc(claimedEv.hostilityDelta)
-        : 0;
-    if (hostilityDelta < 0) {
-      parts.push(`本层敌意 ${hostilityDelta}`);
-    } else if (hostilityDelta > 0) {
-      parts.push(`本层敌意 +${hostilityDelta}`);
-    }
-    if (parts.length === 0) {
-      parts.push('收获暗室秘藏');
-    }
-    return `${prefix}${header} · ${parts.join(' · ')}`;
-  }
-
-  if (revealedEv !== null) {
-    return `${prefix}石壁裂隙坍开 · 发现隐秘暗室！`;
-  }
-
-  return null;
+  return formatSecretRoomWhisperFromEvents(
+    events,
+    tick,
+    (relicId) => RELIC_DEF_BY_ID.get(relicId)?.name ?? relicId,
+  );
 }
 
 function detectReducedMotion(): boolean {
@@ -4502,27 +4442,14 @@ export class ExploreScene extends Phaser.Scene {
     }
 
     const onboarding = this.resolveOnboardingHint(snapshot);
-    const secretRoomWhisper =
-      this.runState !== null &&
-      this.runState.secretRoomMode === true &&
-      this.runState.phase === 'explore' &&
-      !this.hasPendingRewardOffer() &&
-      this.runState.pendingSanctuaryId == null &&
-      this.runState.pendingVaultId == null &&
-      !this.hasPendingAltarOffer() &&
-      !this.hasPendingEliteTrialOffer()
-        ? formatSecretRoomWhisper(this.runState.lastEvents, this.runState.tick)
-        : null;
     const latestEventLine =
       this.exploreLeadSwapWhisper !== null
         ? this.exploreLeadSwapWhisper
-        : secretRoomWhisper !== null
-          ? secretRoomWhisper
-          : this.pactReplacedMemberName !== null &&
-              typeof snapshot.latestEventLine === 'string' &&
-              snapshot.latestEventLine.includes('结契成功')
-            ? `${snapshot.latestEventLine}（已替换「${this.pactReplacedMemberName}」）`
-            : snapshot.latestEventLine;
+        : this.pactReplacedMemberName !== null &&
+            typeof snapshot.latestEventLine === 'string' &&
+            snapshot.latestEventLine.includes('结契成功')
+          ? `${snapshot.latestEventLine}（已替换「${this.pactReplacedMemberName}」）`
+          : snapshot.latestEventLine;
 
     let settlement = snapshot.settlement;
     if (settlement !== null && this.lastRunPrevCodexCount !== null) {

@@ -6910,8 +6910,8 @@
   }
 }
 
-/* R56-B Polish #3: desktop 720p blocked skill popover width breathing room (preserves <= 1220px & 1024x640 bay) */
-@media (min-width: 1221px) and (max-height: 780px) {
+/* R56-B Polish #3 + R57 Audit [P2-3]: desktop 720p blocked skill popover width breathing room (preserves <= 1220px, 1024x640 & <= 680px short-wide viewports) */
+@media (min-width: 1221px) and (min-height: 681px) and (max-height: 780px) {
   .nc-skill-popover.nc-skill-popover--has-impact.nc-skill-popover--blocked {
     left: calc(100% + 8px);
     width: min(464px, calc(100vw - 814px));
@@ -7830,7 +7830,7 @@
   }
 
   .nc-hud--explore-coach-open .nc-whisper-bar {
-    max-width: min(500px, calc(50% - 410px));
+    max-width: min(500px, calc(50% - var(--nc-safe-pad) - 394px));
   }
 }
 
@@ -8858,6 +8858,24 @@
   padding: 1px 2px 1px 0;
   scrollbar-width: thin;
   scrollbar-color: var(--nc-border-strong) var(--nc-ink-deep);
+}
+
+.nc-basecamp-loadout-chips::-webkit-scrollbar {
+  width: 5px;
+}
+
+.nc-basecamp-loadout-chips::-webkit-scrollbar-track {
+  background: var(--nc-ink-deep);
+  border-radius: 3px;
+}
+
+.nc-basecamp-loadout-chips::-webkit-scrollbar-thumb {
+  background: var(--nc-border-strong);
+  border-radius: 3px;
+}
+
+.nc-basecamp-loadout-chips::-webkit-scrollbar-thumb:hover {
+  background: var(--nc-amber-muted);
 }
 
 .nc-basecamp-loadout-chip {

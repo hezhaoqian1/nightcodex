@@ -691,7 +691,7 @@ export function mountPactReplaceModal(
         'aria-label',
         isLivingActive
           ? `席位 ${slotIndex + 1} ${unit.name}，当前主战不可替换`
-          : `替换席位 ${slotIndex + 1} ${unit.name}，气血 ${hp}/${maxHp}${isRecommended ? '，推荐替换' : ''}`,
+          : `替换席位 ${slotIndex + 1} ${unit.name}，${isFainted ? '已力竭，' : ''}气血 ${hp}/${maxHp}${isRecommended ? '，推荐替换' : ''}`,
       );
 
       renderedSlotButtons.push({

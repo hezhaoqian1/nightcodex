@@ -2071,7 +2071,7 @@ export function mountHud(
           `暗室 ${safeSecretRooms}`,
         );
         secretRoomChip.dataset.telemetryKind = 'secret_room';
-        secretRoomChip.title = `已探明 ${safeSecretRooms} 处未启隐藏暗室 · 踏入可收取秘藏`;
+        secretRoomChip.title = `已探明 ${safeSecretRooms} 处未启隐藏暗室 · 撞破或 [E] 启裂墙后踏入可收取秘藏`;
         chips.push(secretRoomChip);
         summaryParts.push(`未启暗室 ${safeSecretRooms} 处`);
       }
