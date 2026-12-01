@@ -1059,7 +1059,6 @@ describe('R51-B Task 3: Boss tactical coach real bondCondition alignment & HUD c
       ...run.dungeon.encounters[0]!,
       resolved: false,
       pos: { x: stairs.x, y: stairs.y },
-      tier: 'normal' as const,
     };
     const stateOverlap: RunState = {
       ...run,
