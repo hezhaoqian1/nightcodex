@@ -1726,3 +1726,149 @@ describe('Audit Defect #2: strict boolean & string-id blocking parity in markAct
     }
   });
 });
+
+describe('Audit #4 [P1]: advanceEncounters blind-corner idle wake telegraph (no same-turn enemy ambush)', () => {
+  it('alerts a newly-exposed adjacent idle encounter to chasing without triggering same-turn combat, then engages on the next turn if player stays adjacent', () => {
+    // 5x5 L-corridor:
+    //   01234
+    // 0 #####
+    // 1 ##.##  <- player starts at (2, 1), wall at (3, 1)
+    // 2 ##,,#  <- corridor at (2, 2), idle encounter 'enc-blind' at (3, 2)
+    // 3 #####
+    // 4 #####
+    // With visionRadius 1, visible computed from (2, 1) hides (3, 2) initially (dx^2 + dy^2 = 2 > 1).
+    const floor = deepFreeze(
+      makeSyntheticFloor(
+        [
+          '#####',
+          '##.##',
+          '##,,#',
+          '#####',
+          '#####',
+        ],
+        { x: 2, y: 1 },
+        {
+          visionRadius: 1,
+          encounters: [
+            makeEncounter({
+              id: 'enc-blind',
+              pos: { x: 3, y: 2 },
+              aiState: 'idle',
+              aggroRadius: 5,
+            }),
+          ],
+        },
+      ),
+    );
+
+    // Precondition: enc-blind at (3, 2) is initially hidden from player at (2, 1)
+    expect(floor.visible[2 * floor.width + 3]).toBe(false);
+
+    // Turn 1: player steps down around the blind corner onto (2, 2), exposing enc-blind at dist === 1
+    const m = movePlayer(floor, 'down');
+    expect(m.moved).toBe(true);
+    expect(m.outcome).toBe('moved');
+    expect(m.floor.playerPos).toEqual({ x: 2, y: 2 });
+    expect(m.floor.visible[2 * m.floor.width + 3]).toBe(true);
+
+    const adv1 = advanceEncounters(deepFreeze(m.floor));
+    // Must alert/telegraph to 'chasing' without instant same-turn enemy-initiated combat or stepping onto player
+    expect(adv1.triggeredEncounterId).toBeUndefined();
+    expect(adv1.floor.encounters[0]?.aiState).toBe('chasing');
+    expect(adv1.floor.encounters[0]?.pos).toEqual({ x: 3, y: 2 });
+    expect(adv1.movedEncounters).toEqual([]);
+
+    // Turn 2: player stays/waits adjacent while enc-blind is now ALREADY 'chasing' -> engages promptly
+    const adv2 = advanceEncounters(deepFreeze(adv1.floor));
+    expect(adv2.triggeredEncounterId).toBe('enc-blind');
+    expect(adv2.floor.encounters[0]?.pos).toEqual({ x: 3, y: 2 });
+    expect(adv2.movedEncounters).toEqual([]);
+  });
+
+  it('still triggers immediately for an already-chasing adjacent encounter and wakes & steps an idle encounter at dist === 3 cleanly', () => {
+    const base = makeSyntheticFloor(
+      [
+        '#######',
+        '#.....#',
+        '#######',
+      ],
+      { x: 1, y: 1 },
+      { visionRadius: 6 },
+    );
+
+    // Already-'chasing' encounter at dist === 1 triggers immediately on the same turn
+    const alreadyChasingFloor = deepFreeze({
+      ...base,
+      encounters: [
+        makeEncounter({
+          id: 'enc-ready',
+          pos: { x: 2, y: 1 },
+          aiState: 'chasing',
+          aggroRadius: 5,
+        }),
+      ],
+    });
+    const chaseRes = advanceEncounters(alreadyChasingFloor);
+    expect(chaseRes.triggeredEncounterId).toBe('enc-ready');
+    expect(chaseRes.movedEncounters).toEqual([]);
+    expect(chaseRes.floor.encounters[0]?.pos).toEqual({ x: 2, y: 1 });
+
+    // 'idle' encounter waking at dist === 3 transitions to 'chasing' and steps 1 tile closer without triggering
+    const idleDist3Floor = deepFreeze({
+      ...base,
+      encounters: [
+        makeEncounter({
+          id: 'enc-dist3',
+          pos: { x: 4, y: 1 },
+          aiState: 'idle',
+          aggroRadius: 5,
+        }),
+      ],
+    });
+    const dist3Res = advanceEncounters(idleDist3Floor);
+    expect(dist3Res.triggeredEncounterId).toBeUndefined();
+    expect(dist3Res.floor.encounters[0]?.aiState).toBe('chasing');
+    expect(dist3Res.floor.encounters[0]?.pos).toEqual({ x: 3, y: 1 });
+    expect(dist3Res.movedEncounters).toEqual([
+      {
+        encounterId: 'enc-dist3',
+        from: { x: 4, y: 1 },
+        to: { x: 3, y: 1 },
+        aiState: 'chasing',
+      },
+    ]);
+
+    // Multi-encounter ordering: an idle encounter waking at dist === 1 does NOT block subsequent encounters from advancing
+    const multiFloor = deepFreeze({
+      ...base,
+      encounters: [
+        makeEncounter({
+          id: 'enc-wake-adj',
+          pos: { x: 2, y: 1 },
+          aiState: 'idle',
+          aggroRadius: 5,
+        }),
+        makeEncounter({
+          id: 'enc-far-follower',
+          pos: { x: 5, y: 1 },
+          aiState: 'idle',
+          aggroRadius: 5,
+        }),
+      ],
+    });
+    const multiRes = advanceEncounters(multiFloor);
+    expect(multiRes.triggeredEncounterId).toBeUndefined();
+    expect(multiRes.floor.encounters[0]?.aiState).toBe('chasing');
+    expect(multiRes.floor.encounters[0]?.pos).toEqual({ x: 2, y: 1 });
+    expect(multiRes.floor.encounters[1]?.aiState).toBe('chasing');
+    expect(multiRes.floor.encounters[1]?.pos).toEqual({ x: 4, y: 1 });
+    expect(multiRes.movedEncounters).toEqual([
+      {
+        encounterId: 'enc-far-follower',
+        from: { x: 5, y: 1 },
+        to: { x: 4, y: 1 },
+        aiState: 'chasing',
+      },
+    ]);
+  });
+});

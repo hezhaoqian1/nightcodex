@@ -305,6 +305,7 @@ const SEED_PREFIX_FLOOR_5 = hashVisualSeed('floor:f5:');
 const SEED_PREFIX_COURTYARD_PLINTH = hashVisualSeed('floor:f1:plinth:');
 const SEED_PREFIX_STELE_PLAQUE = hashVisualSeed('floor:f2:plaque:');
 const SEED_PREFIX_AQUEDUCT_CORRIDOR = hashVisualSeed('floor:f4:corridor:');
+const SEED_PREFIX_AQUEDUCT_VALVE = hashVisualSeed('floor:f4:valve:');
 const SEED_PREFIX_BELL_RING = hashVisualSeed('bell_ring:');
 
 /** Module-level synchronous Mulberry32 state for zero-allocation tile visual RNG. */
@@ -2709,10 +2710,115 @@ function drawAqueductCorridor(
 }
 
 /**
+ * Sparse recessed circular sluice-valve catch-basin (`锁水涵盘`) room anchor for 4F rooms:
+ * centered sunken circular culvert well (`rOuter = 0.27*size`), inner verdigris-patina ring,
+ * 4 orthogonal wheel-valve iron ribs with drop shadow, center hub boss (`rHub = 0.085*size`),
+ * and carved wet-stone coping ring with subtle lower-right damp catchlight.
+ * Never calls `strokeRect`, keeping 4F iron-grate detection 100% disjoint.
+ */
+function drawAqueductValveCatchBasin(
+  ctx: CanvasRenderingContext2D,
+  p: FloorThemePalette,
+  x: number,
+  y: number,
+  size: number,
+  scale: number,
+): void {
+  const cx = x + size * 0.5;
+  const cy = y + size * 0.5;
+  const rOuter = size * 0.27;
+  const rPatina = size * 0.205;
+  const rHub = size * 0.085;
+  const grooveLW = Math.max(0.85, 1.15 * scale);
+  const catchLW = Math.max(0.7, 0.85 * scale);
+  const patinaLW = Math.max(0.9, 1.45 * scale);
+  const ribShadowLW = Math.max(0.9, 1.15 * scale);
+  const ribLW = Math.max(0.95, 1.25 * scale);
+  const ribOff = Math.min(0.75 * scale, size * 0.018);
+  const hubRimLW = Math.max(0.7, 0.9 * scale);
+  const rRibEnd = rOuter - grooveLW * 0.45;
+  const rCatchlight = rOuter + Math.max(1.15 * scale, (grooveLW + catchLW) * 0.5 + 0.14);
+
+  ctx.lineCap = 'butt';
+  ctx.lineJoin = 'miter';
+
+  // 1. Opaque recessed culvert well base (masks underlying flagstone split seam) + dark sunken well bed.
+  ctx.fillStyle = p.floorBase;
+  ctx.beginPath();
+  ctx.arc(cx, cy, rOuter, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.fillStyle = withAlpha(p.crackInk, 0.56);
+  ctx.beginPath();
+  ctx.arc(cx, cy, rOuter, 0, Math.PI * 2);
+  ctx.fill();
+
+  // 2. Subtle concentric inner verdigris-patina ring (strictly deltaL <= 0.022 & < L(wallCap)).
+  ctx.strokeStyle = withAlpha(p.accentDark, 0.22);
+  ctx.lineWidth = patinaLW;
+  ctx.beginPath();
+  ctx.arc(cx, cy, rPatina, 0, Math.PI * 2);
+  ctx.stroke();
+
+  // 3. Four orthogonal N/S/E/W radial sluice-valve iron ribs with offset recessed drop shadow.
+  ctx.strokeStyle = withAlpha(p.abyssBg, 0.68);
+  ctx.lineWidth = ribShadowLW;
+  ctx.beginPath();
+  ctx.moveTo(cx + ribOff, cy - rRibEnd);
+  ctx.lineTo(cx + ribOff, cy - rHub);
+  ctx.moveTo(cx + ribOff, cy + rHub);
+  ctx.lineTo(cx + ribOff, cy + rRibEnd);
+  ctx.moveTo(cx - rRibEnd, cy + ribOff);
+  ctx.lineTo(cx - rHub, cy + ribOff);
+  ctx.moveTo(cx + rHub, cy + ribOff);
+  ctx.lineTo(cx + rRibEnd, cy + ribOff);
+  ctx.stroke();
+
+  ctx.strokeStyle = withAlpha(p.wallTrimSubtle, 0.38);
+  ctx.lineWidth = ribLW;
+  ctx.beginPath();
+  ctx.moveTo(cx, cy - rRibEnd);
+  ctx.lineTo(cx, cy - rHub);
+  ctx.moveTo(cx, cy + rHub);
+  ctx.lineTo(cx, cy + rRibEnd);
+  ctx.moveTo(cx - rRibEnd, cy);
+  ctx.lineTo(cx - rHub, cy);
+  ctx.moveTo(cx + rHub, cy);
+  ctx.lineTo(cx + rRibEnd, cy);
+  ctx.stroke();
+
+  // 4. Center valve hub boss (floorBase cap + incised collar groove).
+  ctx.fillStyle = p.floorBase;
+  ctx.beginPath();
+  ctx.arc(cx, cy, rHub, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.strokeStyle = withAlpha(p.crackInk, 0.76);
+  ctx.lineWidth = hubRimLW;
+  ctx.beginPath();
+  ctx.arc(cx, cy, rHub, 0, Math.PI * 2);
+  ctx.stroke();
+
+  // 5. Carved wet-stone outer coping ring: lower-right damp catchlight arc + incised perimeter groove.
+  ctx.strokeStyle = withAlpha(p.wallTrimSubtle, 0.32);
+  ctx.lineWidth = catchLW;
+  ctx.beginPath();
+  ctx.arc(cx, cy, rCatchlight, 0, Math.PI * 0.5);
+  ctx.stroke();
+
+  ctx.strokeStyle = withAlpha(p.crackInk, 0.76);
+  ctx.lineWidth = grooveLW;
+  ctx.beginPath();
+  ctx.arc(cx, cy, rOuter, 0, Math.PI * 2);
+  ctx.stroke();
+}
+
+/**
  * 4F · 蚀渊暗渠 (Corroding Abyss Aqueduct):
  * - Rooms (`corridorAxis === 'none'`): Broad damp deep-teal slate flagstones with crisp mortar seams
- *   and subtle top-left wet glint, punctuated sparsely (~34%, strictly non-adjacent orthogonally)
- *   by recessed 3-bar iron drainage grate frames with verdigris mineral seepage.
+ *   and subtle top-left wet glint, punctuated on even parity (zero cardinal adjacency) by recessed
+ *   3-bar iron drainage grate frames (~34%, with corner collar rivets, basin water sheen & restrained
+ *   verdigris seepage) and sparse recessed circular sluice-valve catch-basins (~11%).
  * - Corridors (`horizontal` | `vertical`): Calm wet-slate flanking catwalks bordering a continuous
  *   recessed central subterranean aqueduct sluice trough with 3-variant center channel features,
  *   staggered curb stonework & drainage weep-slots, and restrained mineral weathering.
@@ -2742,8 +2848,9 @@ function drawAqueductFloor(
   }
 
   // Sparse checkerboard-gated deterministic roll (~34% coverage, zero orthogonal clumping).
+  const isEvenParity = ((gridX + gridY) & 1) === 0;
   const grateRoll = nextTileRng();
-  const hasGrate = ((gridX + gridY) & 1) === 0 && grateRoll < 0.68;
+  const hasGrate = isEvenParity && grateRoll < 0.68;
 
   // Damp slate tonal wash across broad stone slabs.
   const baseWash = pickWashAlpha();
@@ -2782,6 +2889,29 @@ function drawAqueductFloor(
     // Recessed dark drainage basin bed.
     ctx.fillStyle = withAlpha(p.crackInk, 0.62);
     ctx.fillRect(fx, fy, fw, fh);
+
+    // Crisp restrained recessed water specular streaks strictly inside inter-bar Bays 1 & 2 (size >= 16),
+    // keeping positive X-clearance from strokeRect, all 3 iron bars, and all 3 bar drop shadows.
+    if (size >= 16 && fw > 2 && fh > scale * 2) {
+      const barStep = fw * 0.25;
+      const barHalf = Math.max(1.1, 1.35 * scale) * 0.5;
+      const shadowRight = 0.8 * scale + Math.max(1.0, 1.2 * scale) * 0.5;
+      const gap = Math.max(0.25, 0.4 * scale);
+      const bay1Start = fx + barStep + shadowRight + gap;
+      const bay1End = fx + barStep * 2 - barHalf - gap;
+      const bay2Start = fx + barStep * 2 + shadowRight + gap;
+      const bay2End = fx + barStep * 3 - barHalf - gap;
+      if (bay1End > bay1Start && bay2End > bay2Start) {
+        ctx.strokeStyle = withAlpha(p.accentMid, 0.18);
+        ctx.lineWidth = Math.max(0.65, 0.75 * scale);
+        ctx.beginPath();
+        ctx.moveTo(bay1Start, fy + fh * 0.36);
+        ctx.lineTo(bay1End, fy + fh * 0.36);
+        ctx.moveTo(bay2Start, fy + fh * 0.66);
+        ctx.lineTo(bay2End, fy + fh * 0.66);
+        ctx.stroke();
+      }
+    }
 
     // Subtle damp stone inner lip along the lower-right rim of the recessed drainage frame.
     ctx.strokeStyle = withAlpha(p.wallTrimSubtle, 0.34);
@@ -2822,15 +2952,61 @@ function drawAqueductFloor(
     ctx.lineWidth = mortarW;
     ctx.strokeRect(fx, fy, fw, fh);
 
-    // Subtle verdigris mineral seepage along the wet frame edge.
+    // Four subtle corner collar anchor rivets outside the recessed basin frame (size >= 16).
+    if (size >= 16) {
+      const rx0 = x + size * 0.111;
+      const rx1 = x + size * 0.889;
+      const ry0 = y + size * 0.125;
+      const ry1 = y + size * 0.875;
+      const socketR = size * 0.02;
+      const capR = size * 0.012;
+
+      ctx.fillStyle = withAlpha(p.crackInk, 0.72);
+      ctx.beginPath();
+      ctx.moveTo(rx0 + socketR, ry0);
+      ctx.arc(rx0, ry0, socketR, 0, Math.PI * 2);
+      ctx.moveTo(rx1 + socketR, ry0);
+      ctx.arc(rx1, ry0, socketR, 0, Math.PI * 2);
+      ctx.moveTo(rx0 + socketR, ry1);
+      ctx.arc(rx0, ry1, socketR, 0, Math.PI * 2);
+      ctx.moveTo(rx1 + socketR, ry1);
+      ctx.arc(rx1, ry1, socketR, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.fillStyle = withAlpha(p.wallTrimStrong, 0.2);
+      ctx.beginPath();
+      ctx.moveTo(rx0 + capR, ry0);
+      ctx.arc(rx0, ry0, capR, 0, Math.PI * 2);
+      ctx.moveTo(rx1 + capR, ry0);
+      ctx.arc(rx1, ry0, capR, 0, Math.PI * 2);
+      ctx.moveTo(rx0 + capR, ry1);
+      ctx.arc(rx0, ry1, capR, 0, Math.PI * 2);
+      ctx.moveTo(rx1 + capR, ry1);
+      ctx.arc(rx1, ry1, capR, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Subtle verdigris mineral seepage along the wet frame edge (stacked deltaL <= 0.022 & < L(wallCap)).
     const seepOnTop = nextTileRng() < 0.5;
     const sx = fx + fw * (0.2 + nextTileRng() * 0.6);
     const sy = seepOnTop ? fy : fy + fh;
-    ctx.fillStyle = withAlpha(p.accentDark, 0.48);
+    ctx.fillStyle = withAlpha(p.accentDark, 0.22);
     fillLocalEllipse(ctx, sx, sy, Math.max(1.4, size * 0.068), Math.max(0.8, size * 0.026));
-    ctx.fillStyle = withAlpha(p.accentBright, 0.22);
+    ctx.fillStyle = withAlpha(p.accentBright, 0.05);
     fillLocalEllipse(ctx, sx + scale * 0.8, sy, Math.max(0.85, size * 0.03), Math.max(0.55, size * 0.015));
     return;
+  }
+
+  // Independent zero-alloc hash for sparse even-parity sluice-valve catch-basins (~11% of room grid,
+  // zero cardinal adjacency with any grate or other valve ring, zero nextTileRng() drift on plain slabs).
+  let hasValve = false;
+  if (isEvenParity) {
+    let valveHash =
+      (hashGridSeed(SEED_PREFIX_AQUEDUCT_VALVE, 'floor:f4:valve:', gridX, gridY) + 0x6d2b79f5) >>> 0;
+    valveHash = Math.imul(valveHash ^ (valveHash >>> 15), 1 | valveHash);
+    valveHash = (valveHash + Math.imul(valveHash ^ (valveHash >>> 7), 61 | valveHash)) ^ valveHash;
+    valveHash = (valveHash ^ (valveHash >>> 14)) >>> 0;
+    hasValve = (valveHash & 0xff) < 176;
   }
 
   // Calm broad wet-slate flagstone paver with balanced horizontal/vertical cross-joints & top-left water sheen.
@@ -2896,7 +3072,7 @@ function drawAqueductFloor(
   }
 
   // Occasional quiet verdigris dampness tucked cleanly along the active interior slate mortar seam (~24%).
-  if (nextTileRng() < 0.24) {
+  if (!hasValve && nextTileRng() < 0.24) {
     const seamPos = 0.2 + nextTileRng() * 0.6;
     const mx = horizontalSplit ? x + size * seamPos : x + size * splitRatio;
     const my = horizontalSplit ? y + size * splitRatio : y + size * seamPos;
@@ -2904,9 +3080,9 @@ function drawAqueductFloor(
     const minorR = Math.max(0.75, size * 0.022);
     const hiMajorR = Math.max(0.75, size * 0.022);
     const hiMinorR = Math.max(0.55, size * 0.014);
-    ctx.fillStyle = withAlpha(p.accentDark, 0.4);
+    ctx.fillStyle = withAlpha(p.accentDark, 0.22);
     fillLocalEllipse(ctx, mx, my, horizontalSplit ? majorR : minorR, horizontalSplit ? minorR : majorR);
-    ctx.fillStyle = withAlpha(p.accentMid, 0.22);
+    ctx.fillStyle = withAlpha(p.accentMid, 0.08);
     fillLocalEllipse(
       ctx,
       horizontalSplit ? mx + scale * 0.7 : mx,
@@ -2914,6 +3090,11 @@ function drawAqueductFloor(
       horizontalSplit ? hiMajorR : hiMinorR,
       horizontalSplit ? hiMinorR : hiMajorR,
     );
+  }
+
+  // Sparse recessed sluice-valve catch-basin (锁水涵盘) room anchor, gated cleanly at size >= 16.
+  if (hasValve && size >= 16) {
+    drawAqueductValveCatchBasin(ctx, p, x, y, size, scale);
   }
 }
 
@@ -4680,13 +4861,32 @@ function traceThemedWallCapReliefPath(
     }
 
     case 'aqueduct_grate': {
-      // Parallel vertical drip-fluted drainage channels.
-      const cols = variant === 0 ? 4 : 3;
-      const step = rw / (cols - 1);
-      for (let i = 0; i < cols; i += 1) {
-        const cx = rx + step * i + dx;
-        ctx.moveTo(cx, ry + dy);
-        ctx.lineTo(cx, ry + rh + dy);
+      if (variant === 0) {
+        // 4 parallel vertical drip-fluted drainage channels (bit-identical baseline).
+        const cols = 4;
+        const step = rw / (cols - 1);
+        for (let i = 0; i < cols; i += 1) {
+          const cx = rx + step * i + dx;
+          ctx.moveTo(cx, ry + dy);
+          ctx.lineTo(cx, ry + rh + dy);
+        }
+      } else {
+        // Carved arched sluice-culvert gate + horizontal weir crossbar + twin outer vertical sluice-guide flutes.
+        const cx = rx + rw * 0.5 + dx;
+        const archBaseY = ry + rh * 0.78 + dy;
+        const archR = Math.min(rw * 0.24, rh * 0.52);
+
+        // Twin outer vertical sluice-guide flutes.
+        ctx.moveTo(rx + dx, ry + dy);
+        ctx.lineTo(rx + dx, ry + rh + dy);
+        ctx.moveTo(rx + rw + dx, ry + dy);
+        ctx.lineTo(rx + rw + dx, ry + rh + dy);
+
+        // Centered vaulted sluice-gate arch + horizontal weir crossbar spanning the sluice opening.
+        ctx.moveTo(cx - archR, archBaseY);
+        ctx.arc(cx, archBaseY, archR, Math.PI, 0, false);
+        ctx.moveTo(cx - archR, archBaseY);
+        ctx.lineTo(cx + archR, archBaseY);
       }
       break;
     }

@@ -1245,11 +1245,14 @@ export function findPath(
  *   line-of-sight (`computeVisible` from `floor.playerPos` within
  *   `floor.visionRadius`) so external light sources (e.g. 3F patrol lanterns
  *   illuminating across a solid wall) never cause telepathic aggro. If spotted,
- *   they transition to `'chasing'`.
- * - `'chasing'` encounters engage immediately (`triggeredEncounterId`) when
- *   Manhattan distance to `floor.playerPos` is 1, stopping further encounter
- *   advancement for this turn. Otherwise they step 1 tile along the shortest
- *   4-directional BFS path toward `floor.playerPos`, treating other unresolved
+ *   they transition to `'chasing'`. When an `'idle'` encounter is exposed for
+ *   the first time at Manhattan distance `<= 1` (e.g. around a blind corner or
+ *   doorway chokepoint), it transitions to `'chasing'` to telegraph alert state
+ *   without triggering same-turn enemy-initiated combat.
+ * - `'chasing'` encounters that were already `'chasing'` engage immediately
+ *   (`triggeredEncounterId`) when Manhattan distance to `floor.playerPos` is
+ *   `<= 1`, stopping further encounter advancement for this turn. Otherwise
+ *   they step 1 tile along the shortest 4-directional BFS path toward `floor.playerPos`, treating other unresolved
  *   encounters, active traps (`triggered === false && disarmed === false`), and
  *   active static POIs (`stairsPos`, unclaimed shrines, unused sanctuaries,
  *   unopened vaults, unused altars, unresolved elite trials, and revealed
@@ -1301,6 +1304,7 @@ export function advanceEncounters(floor: DungeonFloor): AdvanceEncountersResult 
 
     const dist = manhattan(enc.pos, floor.playerPos);
     let aiState = enc.aiState;
+    const wasIdle = aiState === 'idle';
 
     if (aiState === 'idle') {
       const encIdx = enc.pos.y * floor.width + enc.pos.x;
@@ -1330,6 +1334,9 @@ export function advanceEncounters(floor: DungeonFloor): AdvanceEncountersResult 
 
     if (aiState === 'chasing') {
       if (dist <= 1) {
+        if (wasIdle) {
+          continue;
+        }
         triggeredEncounterId = enc.id;
         break;
       }
