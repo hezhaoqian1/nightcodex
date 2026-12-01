@@ -854,6 +854,7 @@ const VALID_BATTLE_KEYS: ReadonlySet<string> = new Set([
   'eliteTrialId',
   'eliteTrialKind',
   'eliteTrialRewardKind',
+  'allowEvade',
 ]);
 const VALID_ENEMY_INTENT_KEYS: ReadonlySet<string> = new Set([
   'actorUid',
@@ -3745,7 +3746,8 @@ function isValidRunStateShape(
       (battle['pactTargetUid'] !== null && !isValidNonEmptyId(battle['pactTargetUid'])) ||
       !isValidPactFactors(battle['pactFactors']) ||
       battle['awaitingAction'] !== 'player' ||
-      typeof battle['isBoss'] !== 'boolean'
+      typeof battle['isBoss'] !== 'boolean' ||
+      (battle['allowEvade'] !== undefined && battle['allowEvade'] !== false)
     ) {
       return false;
     }
@@ -3805,6 +3807,7 @@ function isValidRunStateShape(
       if (
         value['eliteTrialMode'] !== true ||
         battle['isBoss'] !== false ||
+        battle['allowEvade'] !== undefined ||
         !isValidNonEmptyId(rawBattleEliteTrialId) ||
         battle['encounterId'] !== rawBattleEliteTrialId ||
         typeof rawBattleEliteTrialKind !== 'string' ||
