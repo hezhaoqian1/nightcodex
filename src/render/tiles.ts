@@ -1099,16 +1099,17 @@ function drawWallRoomSeal(
     }
   }
 
-  // Unrevealed cracked secret wall: radial masonry fracture fissures etched cleanly into the raised wall cap.
+  // Unrevealed cracked secret wall: widened dark masonry fracture cleft + luminous jade bevel glint
+  // etched cleanly into the raised wall cap (strictly inside y <= 0.50*size, clearing sconce & cliff).
   if (tile.marker === 'secret') {
-    const bevelOff = 0.6 * scale;
-    ctx.strokeStyle = withAlpha(theme.palette.wallTrimStrong, 0.36);
-    ctx.lineWidth = Math.max(0.6, 0.9 * scale);
-    traceWallSecretFissures(ctx, x, y, size, 0, bevelOff);
-
-    ctx.strokeStyle = withAlpha(theme.palette.crackInk, 0.86);
-    ctx.lineWidth = Math.max(0.75, 1.15 * scale);
+    ctx.strokeStyle = withAlpha(theme.palette.crackInk, 0.94);
+    ctx.lineWidth = Math.max(1.1, 1.65 * scale);
     traceWallSecretFissures(ctx, x, y, size, 0, 0);
+
+    const glintOffY = -0.45 * scale;
+    ctx.strokeStyle = withAlpha(PALETTE.jadeBright, isVisible ? 0.78 : 0.62);
+    ctx.lineWidth = Math.max(0.7, 0.95 * scale);
+    traceWallSecretFissures(ctx, x, y, size, 0, glintOffY);
   }
 
   // Deep recessed circular dark socket set into the raised stone cap for >= AA emblem contrast across 1F–5F.
@@ -1198,9 +1199,16 @@ function drawWallRoomSeal(
     }
   }
 
-  // Centered shared room emblem fitted cleanly inside the wall coping bezel.
-  SCRATCH_ROOM_MARKER_OPTS.lineWidth = Math.max(1.0, 1.4 * scale);
-  drawRoomMarker(ctx, tile.marker, cx, cy, r * 1.48, SCRATCH_ROOM_MARKER_OPTS);
+  // Centered shared room emblem fitted strictly inside the circular bezel inlay ring.
+  // When rawEmblemSize < 12, emblems.ts enables compact expanded coordinates (~1.01*r); tighten
+  // diameter & stroke so every marker (including square 'vault' & 'secret') clears inlayR at 20..38px.
+  const rawEmblemSize = r * 1.48;
+  const isCompactWallEmblem = rawEmblemSize < 12;
+  const emblemSize = isCompactWallEmblem ? r * 1.1 : rawEmblemSize;
+  SCRATCH_ROOM_MARKER_OPTS.lineWidth = isCompactWallEmblem
+    ? Math.max(0.85, 1.4 * scale)
+    : Math.max(1.0, 1.4 * scale);
+  drawRoomMarker(ctx, tile.marker, cx, cy, emblemSize, SCRATCH_ROOM_MARKER_OPTS);
   ctx.restore();
 }
 
@@ -2513,7 +2521,10 @@ function renderStaticTilesToContext(
   tileSize: number,
   floor: FloorNumber,
 ): void {
-  // Pass 1: Render static terrain & explored seals (hidden tiles already backed by floor abyssBg).
+  // Pass 1: Render static terrain & explored floor seals (hidden tiles already backed by floor abyssBg).
+  // All non-walkable wall seals are deferred past Pass 2 (static wall seals in Pass 2a below, dynamic
+  // wall seals in viewport Pass 2b) so Pass 2 mistFeather/rims never paint over bezels or secret fissures.
+  let hasStaticWallSeal = false;
   for (let i = 0; i < cellsToDraw.length; i += 1) {
     const cell = cellsToDraw[i];
     if (cell === undefined || cell.fog === 'hidden') {
@@ -2521,7 +2532,10 @@ function renderStaticTilesToContext(
     }
     const tx = drawOriginX + cell.x * tileSize;
     const ty = drawOriginY + cell.y * tileSize;
-    const deferWallSeal = isDynamicWallSealCell(cell);
+    const hasWallSeal = !cell.walkable && hasKnownRoomMarkerStyle(cell.marker);
+    if (hasWallSeal && !isDynamicWallSealCell(cell)) {
+      hasStaticWallSeal = true;
+    }
     const deferFloorSeal =
       cell.walkable &&
       cell.fog === 'visible' &&
@@ -2531,12 +2545,12 @@ function renderStaticTilesToContext(
     SCRATCH_TILE_INPUT.gridY = cell.y;
     SCRATCH_TILE_INPUT.walkable = cell.walkable;
     SCRATCH_TILE_INPUT.fog = cell.fog;
-    SCRATCH_TILE_INPUT.marker = deferFloorSeal || deferWallSeal ? 'none' : cell.marker;
+    SCRATCH_TILE_INPUT.marker = deferFloorSeal || hasWallSeal ? 'none' : cell.marker;
     SCRATCH_TILE_INPUT.hasLantern = cell.fog === 'visible' ? false : cell.hasLantern;
     SCRATCH_TILE_INPUT.corridorAxis = cell.walkable
       ? resolveTileCorridorAxis(cell, gridCells, gridWidth, gridHeight, cellLookup)
       : 'none';
-    drawDungeonTileInternal(targetCtx, SCRATCH_TILE_INPUT, tx, ty, tileSize, 0, deferWallSeal);
+    drawDungeonTileInternal(targetCtx, SCRATCH_TILE_INPUT, tx, ty, tileSize, 0, hasWallSeal);
   }
   SCRATCH_TILE_INPUT.corridorAxis = 'none';
 
@@ -2553,6 +2567,46 @@ function renderStaticTilesToContext(
     tileSize,
     floor,
   );
+
+  // Pass 2a: Static non-deferred wall-mounted seals (e.g. lanternless visible & explored secret walls)
+  // rendered cleanly ABOVE Pass 2 mistFeather/depth veils with zero per-frame allocations.
+  if (hasStaticWallSeal) {
+    for (let i = 0; i < cellsToDraw.length; i += 1) {
+      const cell = cellsToDraw[i];
+      if (
+        cell === undefined ||
+        cell.walkable ||
+        cell.fog === 'hidden' ||
+        !hasKnownRoomMarkerStyle(cell.marker) ||
+        isDynamicWallSealCell(cell)
+      ) {
+        continue;
+      }
+      const tx = drawOriginX + cell.x * tileSize;
+      const ty = drawOriginY + cell.y * tileSize;
+      targetCtx.save();
+      targetCtx.beginPath();
+      targetCtx.rect(tx, ty, tileSize, tileSize);
+      targetCtx.clip();
+      if (cell.fog === 'explored') {
+        const baseAlpha =
+          typeof targetCtx.globalAlpha === 'number' && Number.isFinite(targetCtx.globalAlpha)
+            ? targetCtx.globalAlpha
+            : 1;
+        targetCtx.globalAlpha = baseAlpha * 0.78;
+      }
+      SCRATCH_TILE_INPUT.floor = floor;
+      SCRATCH_TILE_INPUT.gridX = cell.x;
+      SCRATCH_TILE_INPUT.gridY = cell.y;
+      SCRATCH_TILE_INPUT.walkable = false;
+      SCRATCH_TILE_INPUT.fog = cell.fog;
+      SCRATCH_TILE_INPUT.marker = cell.marker;
+      SCRATCH_TILE_INPUT.hasLantern = cell.fog === 'visible' ? false : cell.hasLantern;
+      SCRATCH_TILE_INPUT.corridorAxis = 'none';
+      drawWallRoomSeal(targetCtx, SCRATCH_TILE_INPUT, tx, ty, tileSize, 0);
+      targetCtx.restore();
+    }
+  }
 }
 
 /**

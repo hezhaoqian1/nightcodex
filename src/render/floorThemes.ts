@@ -302,6 +302,7 @@ const SEED_PREFIX_FLOOR_2 = hashVisualSeed('floor:f2:');
 const SEED_PREFIX_FLOOR_3 = hashVisualSeed('floor:f3:');
 const SEED_PREFIX_FLOOR_4 = hashVisualSeed('floor:f4:');
 const SEED_PREFIX_FLOOR_5 = hashVisualSeed('floor:f5:');
+const SEED_PREFIX_COURTYARD_PLINTH = hashVisualSeed('floor:f1:plinth:');
 const SEED_PREFIX_STELE_PLAQUE = hashVisualSeed('floor:f2:plaque:');
 const SEED_PREFIX_BELL_RING = hashVisualSeed('bell_ring:');
 
@@ -2752,9 +2753,258 @@ function drawCourtyardCorridor(
 }
 
 /**
+ * Draws a sparse recessed courtyard floor anchor inside a 1F room flagstone (`corridorAxis === 'none'`).
+ * Strictly zero-allocation, locked to `PALETTE` tokens via `FLOOR_THEMES[1].palette`, gated at
+ * `size >= 12` (fine interior details at `size >= 16`), with positive painted clearances at all sizes:
+ * - Variant 0 (`灯座石盘`): Recessed octagonal lantern-plinth socket with lower-right moonlit rim bevel,
+ *   4 restrained cardinal tie notches (`inkDeep`/`borderSubtle`), and a faint dark-amber bronze ring.
+ * - Variant 1 (`庭心矩砖`): Recessed octagonal mortise framing a sunken chamfered square compass-stone
+ *   plaque (`inkDeep@0.42`), top-left moonlit bevel (`borderStrong@0.24`), central cross, and 4 corner pins.
+ */
+function drawCourtyardPlinthAnchor(
+  ctx: CanvasRenderingContext2D,
+  p: FloorThemePalette,
+  x: number,
+  y: number,
+  size: number,
+  scale: number,
+  mortarW: number,
+  variant: 0 | 1,
+): void {
+  const cx = x + size * 0.5;
+  const cy = y + size * 0.5;
+  const rimLW = Math.max(0.45, 0.9 * scale);
+  const bevelLW = Math.max(0.45, 0.85 * scale);
+
+  ctx.lineCap = 'butt';
+  ctx.lineJoin = 'miter';
+
+  if (variant === 0) {
+    // Variant A: Recessed octagonal lantern-plinth socket (灯座石盘).
+    const sockPad = size * 0.2;
+    const sockCh = size * 0.375;
+    const stepInset = Math.max(size * 0.048, (rimLW + bevelLW) * 0.5 + 0.35);
+    const stepPad = sockPad + stepInset;
+    const stepCh = sockCh + stepInset * 0.41421356;
+
+    // 1. Sunken octagonal socket pit bed (grounded floorBase + inkDeep@0.72 -> L = 0.0080).
+    traceCourtyardOctagon(ctx, x, y, size, sockPad, sockCh);
+    ctx.fillStyle = p.floorBase;
+    ctx.fill();
+    ctx.fillStyle = withAlpha(p.wallShadowInk, 0.72);
+    ctx.fill();
+
+    // 2. Crisp incised outer octagonal socket rim groove.
+    ctx.strokeStyle = withAlpha(p.wallShadowInk, 0.86);
+    ctx.lineWidth = rimLW;
+    ctx.stroke();
+
+    // 3. Recessed inner octagonal plinth seat terrace (grounded floorBase + inkDeep@0.52 -> L = 0.0086).
+    traceCourtyardOctagon(ctx, x, y, size, stepPad, stepCh);
+    ctx.fillStyle = p.floorBase;
+    ctx.fill();
+    ctx.fillStyle = withAlpha(p.wallShadowInk, 0.52);
+    ctx.fill();
+
+    // 4. Lower-right recessed socket moonlit bevel catchlight strictly inside the outer rim.
+    ctx.strokeStyle = withAlpha(p.wallTrimSubtle, 0.52);
+    ctx.lineWidth = bevelLW;
+    ctx.beginPath();
+    ctx.moveTo(x + size - stepPad, y + stepCh);
+    ctx.lineTo(x + size - stepPad, y + size - stepCh);
+    ctx.lineTo(x + size - stepCh, y + size - stepPad);
+    ctx.lineTo(x + stepCh, y + size - stepPad);
+    ctx.stroke();
+
+    // 5. Fine interior detail gated strictly at size >= 16: 4 cardinal tie notches + weathered bronze ring.
+    if (size >= 16) {
+      const bIn = Math.min(mortarW * 0.9, size * 0.12);
+      const outerBevelHalf = Math.max(0.8, 0.95 * scale) * 0.5;
+      const rSock = size * 0.5 - sockPad;
+      const rStart = rSock + rimLW * 0.5 + Math.max(0.35, 0.6 * scale);
+      const rEnd = Math.min(rSock + size * 0.09, size * 0.5 - bIn - outerBevelHalf - 0.35);
+
+      if (rEnd > rStart + 0.3) {
+        const notchDarkLW = Math.max(0.45, 0.9 * scale);
+        const notchLightLW = Math.max(0.45, 0.8 * scale);
+        const notchLip = Math.max((notchDarkLW + notchLightLW) * 0.5 + 0.28, 0.95 * scale);
+
+        // Subtle lower/right catchlight lip alongside the 4 cardinal masonry tie notches.
+        ctx.strokeStyle = withAlpha(p.wallTrimSubtle, 0.44);
+        ctx.lineWidth = notchLightLW;
+        ctx.beginPath();
+        ctx.moveTo(cx + notchLip, cy - rEnd);
+        ctx.lineTo(cx + notchLip, cy - rStart);
+        ctx.moveTo(cx + notchLip, cy + rStart);
+        ctx.lineTo(cx + notchLip, cy + rEnd);
+        ctx.moveTo(cx - rEnd, cy + notchLip);
+        ctx.lineTo(cx - rStart, cy + notchLip);
+        ctx.moveTo(cx + rStart, cy + notchLip);
+        ctx.lineTo(cx + rEnd, cy + notchLip);
+        ctx.stroke();
+
+        // Carved dark cardinal tie notches anchoring the octagonal lantern-plinth into the flagstone.
+        ctx.strokeStyle = withAlpha(p.wallShadowInk, 0.84);
+        ctx.lineWidth = notchDarkLW;
+        ctx.beginPath();
+        ctx.moveTo(cx, cy - rEnd);
+        ctx.lineTo(cx, cy - rStart);
+        ctx.moveTo(cx, cy + rStart);
+        ctx.lineTo(cx, cy + rEnd);
+        ctx.moveTo(cx - rEnd, cy);
+        ctx.lineTo(cx - rStart, cy);
+        ctx.moveTo(cx + rStart, cy);
+        ctx.lineTo(cx + rEnd, cy);
+        ctx.stroke();
+      }
+
+      // Faint weathered dark-amber bronze lantern-seat ring (withAlpha(PALETTE.amberMuted, 0.24)).
+      const ringLW = Math.max(0.5, 1.0 * scale);
+      const rRing = size * 0.165;
+      ctx.strokeStyle = withAlpha(p.lanternCoreMuted, 0.24);
+      ctx.lineWidth = ringLW;
+      ctx.beginPath();
+      ctx.arc(cx, cy, rRing, 0, Math.PI * 2);
+      ctx.stroke();
+
+      // Recessed central lantern-post dowel well strictly clear of the bronze ring.
+      const rWell = size * 0.055;
+      ctx.fillStyle = withAlpha(p.wallShadowInk, 0.88);
+      ctx.beginPath();
+      ctx.arc(cx, cy, rWell, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    return;
+  }
+
+  // Variant B: Chiseled courtyard compass-stone (庭心矩砖) — sunken chamfered square-in-octagon plaque.
+  const mortPad = size * 0.19;
+  const mortCh = size * 0.345;
+  const plaqueLW = Math.max(0.45, 0.9 * scale);
+  const sqPad = size * 0.285;
+  const sqCh = sqPad + size * 0.048;
+  const bevInset = Math.max(size * 0.028, (plaqueLW + bevelLW) * 0.5 + 0.28);
+  const bevPad = sqPad + bevInset;
+  const bevCh = sqCh + bevInset * 0.41421356;
+
+  // 1. Sunken outer octagonal mortise bed (grounded floorBase + inkDeep@0.72 -> L = 0.0080).
+  traceCourtyardOctagon(ctx, x, y, size, mortPad, mortCh);
+  ctx.fillStyle = p.floorBase;
+  ctx.fill();
+  ctx.fillStyle = withAlpha(p.wallShadowInk, 0.72);
+  ctx.fill();
+
+  // 2. Crisp incised outer octagonal mortise rim groove.
+  ctx.strokeStyle = withAlpha(p.wallShadowInk, 0.86);
+  ctx.lineWidth = rimLW;
+  ctx.stroke();
+
+  // 3. Sunken chamfered square compass-stone plaque face (grounded floorBase + inkDeep@0.42 -> L = 0.0088).
+  traceCourtyardOctagon(ctx, x, y, size, sqPad, sqCh);
+  ctx.fillStyle = p.floorBase;
+  ctx.fill();
+  ctx.fillStyle = withAlpha(p.wallShadowInk, 0.42);
+  ctx.fill();
+
+  // 4. Crisp incised chamfered square plaque perimeter groove.
+  ctx.strokeStyle = withAlpha(p.crackInk, 0.78);
+  ctx.lineWidth = plaqueLW;
+  ctx.stroke();
+
+  // 5. Top-left moonlit bevel catchlight strictly inside the chamfered square plaque (borderStrong@0.24).
+  ctx.strokeStyle = withAlpha(p.wallTrimStrong, 0.24);
+  ctx.lineWidth = bevelLW;
+  ctx.beginPath();
+  ctx.moveTo(x + bevPad, y + size - bevCh);
+  ctx.lineTo(x + bevPad, y + bevCh);
+  ctx.lineTo(x + bevCh, y + bevPad);
+  ctx.lineTo(x + size - bevCh, y + bevPad);
+  ctx.stroke();
+
+  // 6. Fine interior detail gated strictly at size >= 16: incised center compass cross + 4 subtle corner pins.
+  if (size >= 16) {
+    const crossArm = size * 0.095;
+    const crossLW = Math.max(0.45, 0.85 * scale);
+    ctx.strokeStyle = withAlpha(p.wallShadowInk, 0.82);
+    ctx.lineWidth = crossLW;
+    ctx.beginPath();
+    ctx.moveTo(cx - crossArm, cy);
+    ctx.lineTo(cx + crossArm, cy);
+    ctx.moveTo(cx, cy - crossArm);
+    ctx.lineTo(cx, cy + crossArm);
+    ctx.stroke();
+
+    const pinOff = size * 0.1;
+    const pinR = Math.max(0.5, size * 0.021);
+    const pinHeadR = pinR * 0.58;
+    const px0 = cx - pinOff;
+    const px1 = cx + pinOff;
+    const py0 = cy - pinOff;
+    const py1 = cy + pinOff;
+
+    // Batched 4 recessed corner pin collars (zero-allocation scalar diamond paths).
+    ctx.fillStyle = withAlpha(p.wallShadowInk, 0.84);
+    ctx.beginPath();
+    ctx.moveTo(px0, py0 - pinR);
+    ctx.lineTo(px0 + pinR, py0);
+    ctx.lineTo(px0, py0 + pinR);
+    ctx.lineTo(px0 - pinR, py0);
+    ctx.closePath();
+
+    ctx.moveTo(px1, py0 - pinR);
+    ctx.lineTo(px1 + pinR, py0);
+    ctx.lineTo(px1, py0 + pinR);
+    ctx.lineTo(px1 - pinR, py0);
+    ctx.closePath();
+
+    ctx.moveTo(px0, py1 - pinR);
+    ctx.lineTo(px0 + pinR, py1);
+    ctx.lineTo(px0, py1 + pinR);
+    ctx.lineTo(px0 - pinR, py1);
+    ctx.closePath();
+
+    ctx.moveTo(px1, py1 - pinR);
+    ctx.lineTo(px1 + pinR, py1);
+    ctx.lineTo(px1, py1 + pinR);
+    ctx.lineTo(px1 - pinR, py1);
+    ctx.closePath();
+    ctx.fill();
+
+    // Batched 4 subtle moonlit corner pin stud heads.
+    ctx.fillStyle = withAlpha(p.wallTrimSubtle, 0.56);
+    ctx.beginPath();
+    ctx.moveTo(px0, py0 - pinHeadR);
+    ctx.lineTo(px0 + pinHeadR, py0);
+    ctx.lineTo(px0, py0 + pinHeadR);
+    ctx.lineTo(px0 - pinHeadR, py0);
+    ctx.closePath();
+
+    ctx.moveTo(px1, py0 - pinHeadR);
+    ctx.lineTo(px1 + pinHeadR, py0);
+    ctx.lineTo(px1, py0 + pinHeadR);
+    ctx.lineTo(px1 - pinHeadR, py0);
+    ctx.closePath();
+
+    ctx.moveTo(px0, py1 - pinHeadR);
+    ctx.lineTo(px0 + pinHeadR, py1);
+    ctx.lineTo(px0, py1 + pinHeadR);
+    ctx.lineTo(px0 - pinHeadR, py1);
+    ctx.closePath();
+
+    ctx.moveTo(px1, py1 - pinHeadR);
+    ctx.lineTo(px1 + pinHeadR, py1);
+    ctx.lineTo(px1, py1 + pinHeadR);
+    ctx.lineTo(px1 - pinHeadR, py1);
+    ctx.closePath();
+    ctx.fill();
+  }
+}
+
+/**
  * 1F · 残灯外庭 (Outer Lantern Courtyard — `flagstone`):
  * - Rooms (`corridorAxis === 'none'`): Octagonal / chamfered moonlit courtyard stone paving slabs
- *   with recessed corner lozenge inlays (`±0.42` tile inset corners) and subtle deterministic
+ *   with recessed corner lozenge inlays (`±0.42` tile inset corners), sparse (~27%, parity-gated)
+ *   recessed octagonal lantern-plinth & compass-stone room anchors, and subtle deterministic
  *   courtyard moss/slate variation, driven strictly by locked `PALETTE` tokens.
  * - Corridors (`horizontal` | `vertical`): Flanking stone-curb gutter seams along corridor walls
  *   paired with spaced chamfered stepping-stone joint ribs ("stone garden walk / outer causeway").
@@ -2790,6 +3040,20 @@ function drawCourtyardFloor(
   const innerFrameRoll = nextTileRng();
   const crackRoll = nextTileRng();
   const mossRoll = nextTileRng();
+
+  // Sparse parity-gated recessed courtyard anchor (~27%, zero cardinal adjacency),
+  // derived from an independent zero-allocation hash so plain-flagstone nextTileRng() streams stay untouched.
+  let plinthVariant: -1 | 0 | 1 = -1;
+  if (parity === 0) {
+    let plinthHash =
+      (hashGridSeed(SEED_PREFIX_COURTYARD_PLINTH, 'floor:f1:plinth:', gridX, gridY) + 0x6d2b79f5) >>> 0;
+    plinthHash = Math.imul(plinthHash ^ (plinthHash >>> 15), 1 | plinthHash);
+    plinthHash = (plinthHash + Math.imul(plinthHash ^ (plinthHash >>> 7), 61 | plinthHash)) ^ plinthHash;
+    plinthHash = (plinthHash ^ (plinthHash >>> 14)) >>> 0;
+    if ((plinthHash & 0xff) < 136) {
+      plinthVariant = ((plinthHash >>> 8) & 1) === 0 ? 0 : 1;
+    }
+  }
 
   const pad = size >= 6 ? Math.min(halfMortar, size * 0.1) : 0;
   const ch = Math.max(pad + 0.01, size * 0.235);
@@ -2856,8 +3120,8 @@ function drawCourtyardFloor(
     ctx.stroke();
   }
 
-  // 4. Quiet secondary inner octagonal courtyard framing hairline (~44% of room slabs).
-  if (size >= 16 && innerFrameRoll < 0.44) {
+  // 4. Quiet secondary inner octagonal courtyard framing hairline (~44% of plain room slabs).
+  if (plinthVariant === -1 && size >= 16 && innerFrameRoll < 0.44) {
     const inPad = size * 0.2;
     const inCh = size * 0.32;
     traceCourtyardOctagon(ctx, x, y, size, inPad, inCh);
@@ -2948,6 +3212,14 @@ function drawCourtyardFloor(
     ctx.lineTo(lx1, ly1 + lozR);
     ctx.lineTo(lx1 + lozR, ly1);
     ctx.stroke();
+  }
+
+  // Sparse recessed courtyard room anchor (skips anchor below 12px; returns to avoid crack/moss collisions).
+  if (plinthVariant !== -1) {
+    if (size >= 12) {
+      drawCourtyardPlinthAnchor(ctx, p, x, y, size, scale, mortarW, plinthVariant);
+    }
+    return;
   }
 
   // 7. Subtle weathered stone hairline crack (~22%, zero-allocation scalar path).
