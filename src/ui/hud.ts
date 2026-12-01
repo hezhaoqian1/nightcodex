@@ -653,6 +653,8 @@ function renderMinimap(canvas: HTMLCanvasElement, dungeon: DungeonView): void {
           drawVaultMarker(ctx, cx, cy, markerSize);
         } else if ((cell.marker as string) === 'elite_trial') {
           drawRoomMarker(ctx, 'elite', cx, cy, markerSize);
+        } else if ((cell.marker as string) === 'secret' || (cell.marker as string) === 'secret_room') {
+          drawRoomMarker(ctx, 'secret', cx, cy, markerSize);
         } else {
           drawRoomMarker(ctx, cell.marker, cx, cy, markerSize);
         }
@@ -1427,6 +1429,7 @@ interface LegendEntry {
   readonly conditionalTrap?: boolean;
   readonly conditionalAltar?: boolean;
   readonly conditionalElite?: boolean;
+  readonly conditionalSecret?: boolean;
 }
 
 export function encodeMinimapMarkerCode(marker: string | undefined): number {
@@ -1551,6 +1554,20 @@ function dungeonHasElite(dungeon: DungeonView): boolean {
   return false;
 }
 
+function dungeonHasSecret(dungeon: DungeonView): boolean {
+  for (let i = 0; i < dungeon.cells.length; i += 1) {
+    const cell = dungeon.cells[i];
+    if (
+      cell !== undefined &&
+      (cell.fog === 'explored' || cell.fog === 'visible') &&
+      ((cell.marker as string) === 'secret' || (cell.marker as string) === 'secret_room')
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
 const MINIMAP_LEGEND_ENTRIES: readonly LegendEntry[] = [
   { label: '我方', marker: 'player' },
   { label: '遭遇', marker: 'encounter' },
@@ -1562,6 +1579,7 @@ const MINIMAP_LEGEND_ENTRIES: readonly LegendEntry[] = [
   { label: '机关', marker: 'trap', conditionalTrap: true },
   { label: '血契', marker: 'altar', conditionalAltar: true },
   { label: '试炼', marker: 'elite', conditionalElite: true },
+  { label: '暗室', marker: 'secret', conditionalSecret: true },
 ];
 
 function releaseCanvas(canvas: HTMLCanvasElement): void {
@@ -1576,6 +1594,7 @@ function buildMinimapLegend(): {
   readonly trapItem: HTMLSpanElement | null;
   readonly altarItem: HTMLSpanElement | null;
   readonly eliteItem: HTMLSpanElement | null;
+  readonly secretItem: HTMLSpanElement | null;
   readonly redrawIcons: () => void;
 } {
   const legend = createEl('div', 'nc-minimap-legend');
@@ -1588,6 +1607,7 @@ function buildMinimapLegend(): {
   let trapItem: HTMLSpanElement | null = null;
   let altarItem: HTMLSpanElement | null = null;
   let eliteItem: HTMLSpanElement | null = null;
+  let secretItem: HTMLSpanElement | null = null;
 
   for (const entry of MINIMAP_LEGEND_ENTRIES) {
     const item = createEl('span', 'nc-legend-item');
@@ -1604,6 +1624,9 @@ function buildMinimapLegend(): {
     } else if (entry.conditionalElite) {
       item.hidden = true;
       eliteItem = item;
+    } else if (entry.conditionalSecret) {
+      item.hidden = true;
+      secretItem = item;
     }
     const iconCanvas = createEl('canvas', 'nc-legend-canvas');
     canvases.push(iconCanvas);
@@ -1632,7 +1655,16 @@ function buildMinimapLegend(): {
   };
   redrawIcons();
 
-  return { element: legend, canvases, vaultItem, trapItem, altarItem, eliteItem, redrawIcons };
+  return {
+    element: legend,
+    canvases,
+    vaultItem,
+    trapItem,
+    altarItem,
+    eliteItem,
+    secretItem,
+    redrawIcons,
+  };
 }
 
 /**
@@ -1663,6 +1695,7 @@ export function mountHud(
   let lastTrapLegendVisible = false;
   let lastAltarLegendVisible = false;
   let lastEliteLegendVisible = false;
+  let lastSecretLegendVisible = false;
   let lastLegendDense = false;
   let pendingResizeRafId: number | null = null;
   let lastDungeonView: DungeonView | null = null;
@@ -1793,6 +1826,7 @@ export function mountHud(
     trapItem: trapLegendItem,
     altarItem: altarLegendItem,
     eliteItem: eliteLegendItem,
+    secretItem: secretLegendItem,
     redrawIcons: redrawMinimapLegendIcons,
   } = buildMinimapLegend();
   const floorTelemetryEl = createEl('div', 'nc-floor-telemetry');
@@ -1892,6 +1926,11 @@ export function mountHud(
       telemetry?.eliteTrialUnresolved !== undefined
         ? safeInt(telemetry.eliteTrialUnresolved, 0)
         : 0;
+    const rawSecretRooms = (
+      telemetry as (FloorTelemetryView & { readonly secretRoomUnclaimed?: number }) | undefined
+    )?.secretRoomUnclaimed;
+    const safeSecretRooms =
+      rawSecretRooms !== undefined ? safeInt(rawSecretRooms, 0) : 0;
     const stairsStatus: FloorStairsStatus =
       telemetry?.stairsStatus === 'locked_boss' || telemetry?.stairsStatus === 'unlocked'
         ? telemetry.stairsStatus
@@ -1906,7 +1945,7 @@ export function mountHud(
     const safeStairsLabel = rawLabel.length > 0 ? rawLabel : fallbackStairsLabel;
 
     const telemetrySig = telemetry
-      ? `${safeExploredPct}|${safeRoamers}|${safeRelics}|${safeSanctuaries}|${safeVaults}|${safeTraps}|${safeAltars}|${safeEliteTrials}|${stairsStatus}|${safeStairsLabel}`
+      ? `${safeExploredPct}|${safeRoamers}|${safeRelics}|${safeSanctuaries}|${safeVaults}|${safeTraps}|${safeAltars}|${safeEliteTrials}|${safeSecretRooms}|${stairsStatus}|${safeStairsLabel}`
       : 'no_telemetry';
     const nextSig = `${telemetrySig}||${themeSig}`;
     lastFloorTelemetryRef = telemetry;
@@ -2019,6 +2058,18 @@ export function mountHud(
         eliteTrialChip.title = `已探明 ${safeEliteTrials} 座未决精锐试炼 · 踏入可迎战双精锐赢取重赏`;
         chips.push(eliteTrialChip);
         summaryParts.push(`未决试炼 ${safeEliteTrials} 座`);
+      }
+
+      if (safeSecretRooms > 0) {
+        const secretRoomChip = createEl(
+          'span',
+          'nc-floor-chip nc-floor-chip--secret-room nc-num',
+          `暗室 ${safeSecretRooms}`,
+        );
+        secretRoomChip.dataset.telemetryKind = 'secret_room';
+        secretRoomChip.title = `已探明 ${safeSecretRooms} 处未启隐藏暗室 · 踏入可收取秘藏`;
+        chips.push(secretRoomChip);
+        summaryParts.push(`未启暗室 ${safeSecretRooms} 处`);
       }
 
       const stairsClass =
@@ -4093,8 +4144,20 @@ export function mountHud(
             eliteLegendItem.hidden = !hasElite;
           }
         }
+        const hasSecret = dungeonHasSecret(vm.dungeon);
+        if (hasSecret !== lastSecretLegendVisible) {
+          lastSecretLegendVisible = hasSecret;
+          if (secretLegendItem !== null) {
+            secretLegendItem.hidden = !hasSecret;
+          }
+        }
         const visibleLegendCount =
-          6 + (hasVault ? 1 : 0) + (hasTrap ? 1 : 0) + (hasAltar ? 1 : 0) + (hasElite ? 1 : 0);
+          6 +
+          (hasVault ? 1 : 0) +
+          (hasTrap ? 1 : 0) +
+          (hasAltar ? 1 : 0) +
+          (hasElite ? 1 : 0) +
+          (hasSecret ? 1 : 0);
         const isDenseLegend = visibleLegendCount > 6;
         if (isDenseLegend !== lastLegendDense) {
           lastLegendDense = isDenseLegend;
@@ -4250,6 +4313,7 @@ export function mountHud(
     lastTrapLegendVisible = false;
     lastAltarLegendVisible = false;
     lastEliteLegendVisible = false;
+    lastSecretLegendVisible = false;
     lastLegendDense = false;
     lastPartySlotSigs.fill('');
     currentRelics = [];
