@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { CONTENT_PACK } from '../src/data/content-pack';
 import {
@@ -1970,8 +1972,8 @@ describe('CodexDataset static validation', () => {
   });
 
   it('prevents R15 5-category audit regressions (P1-7 zero modern slang 拉满/面板, P2-1 unlocks detonate exemption & no SPD abbr, P2-3 integer-percent relic modifiers)', () => {
-    // 1. P1-7: Zero modern slang ('拉满' / '面板') across all player-facing copy
-    const slangRe = /拉满|面板/;
+    // 1. P1-7 / R32 P0-3: Zero modern slang ('拉满' / '面板' / '破防' / '真伤') across all player-facing copy
+    const slangRe = /拉满|面板|破防|真伤/;
     const slangHits: string[] = [];
     for (const r of CODEX_DATASET.relics) {
       if (slangRe.test(`${r.benefitText} ${r.drawbackText} ${r.lore}`)) {
@@ -1988,7 +1990,7 @@ describe('CodexDataset static validation', () => {
         slangHits.push(`skill:${sk.id}`);
       }
     }
-    expect(slangHits, 'Player-facing content must not contain modern slang 拉满/面板').toEqual([]);
+    expect(slangHits, 'Player-facing content must not contain modern slang 拉满/面板/破防/真伤').toEqual([]);
 
     // 2. P2-1: Sanctuary starting relic unlock details must state detonate exemption and avoid English SPD abbreviation
     const cordRule = SANCTUARY_UNLOCK_RULES.find((u) => u.id === 'relic_start_vermilion_cord')!;
@@ -2399,7 +2401,7 @@ describe('CodexDataset static validation', () => {
     expect(fullSkillClones, 'Zero same-element skill clones across full skill pool').toEqual([]);
 
     // 4. Batch 6A copy hygiene: zero forbidden terms, zero modern slang (incl. 破防), zero English stat abbreviations
-    const slangRe = /(拉满|面板|[0-9一二三四五]费|大招|开大|收编|刮痧|奶起全队|暴毙|脆皮|平砍|秒杀|人权卡|逃课|破防)/;
+    const slangRe = /(拉满|面板|[0-9一二三四五]费|大招|开大|收编|刮痧|奶起全队|暴毙|脆皮|平砍|秒杀|人权卡|逃课|破防|真伤)/;
     const enStatRe = /\b(HP|ATK|DEF|SPD)\b/;
     for (const sp of batch6aSpecies) {
       const txt = `${sp.name}|${sp.weaknessNote}|${sp.lore}|${sp.playstyleTip ?? ''}`;
@@ -2741,7 +2743,7 @@ describe('CodexDataset static validation', () => {
     expect(batch7aClones, 'Zero Batch 7A skill template clones across all 156 skills').toEqual([]);
 
     // 4. Copy hygiene: zero forbidden terms, zero modern slang, zero English HP/ATK/DEF/SPD
-    const slangRe = /(拉满|面板|[0-9一二三四五]费|大招|开大|收编|刮痧|奶起全队|暴毙|脆皮|平砍|秒杀|人权卡|逃课|破防)/;
+    const slangRe = /(拉满|面板|[0-9一二三四五]费|大招|开大|收编|刮痧|奶起全队|暴毙|脆皮|平砍|秒杀|人权卡|逃课|破防|真伤)/;
     const enStatRe = /\b(HP|ATK|DEF|SPD)\b/;
     for (const sp of batch7aSpecies) {
       const txt = `${sp.name}|${sp.weaknessNote}|${sp.lore}|${sp.playstyleTip ?? ''}`;
@@ -2820,7 +2822,7 @@ describe('CodexDataset static validation', () => {
       '5..5': [0.54, 0.46],
     };
     const fourCharRe = /^[\u4e00-\u9fff]{4}$/;
-    const slangRe = /(拉满|面板|[0-9一二三四五]费|大招|开大|收编|刮痧|奶起全队|暴毙|脆皮|平砍|秒杀|人权卡|逃课|破防)/;
+    const slangRe = /(拉满|面板|[0-9一二三四五]费|大招|开大|收编|刮痧|奶起全队|暴毙|脆皮|平砍|秒杀|人权卡|逃课|破防|真伤)/;
 
     for (const enc of batch6c) {
       expect(enc.name, `${enc.id} (${enc.name}) must be a poetic 4-char Chinese name`).toMatch(fourCharRe);
@@ -3066,5 +3068,117 @@ describe('CodexDataset static validation', () => {
         expect(count, `Batch 7A ${sp.rarity} species ${sp.id} must appear in >= 3 encounters`).toBeGreaterThanOrEqual(3);
       }
     }
+  });
+
+  // =========================================================================
+  // R32 [P0-3] / [P2-3] / [P2-4] Zero-Drift Copy & Doc-Contract Guardrails
+  // =========================================================================
+  it('enforces R32 P0-3 zero false max-charge claims, zero 真伤 slang, and zero fake 减速 in seal_gouge across CODEX_DATASET & SANCTUARY_UNLOCK_RULES', () => {
+    const falseMaxChargeRe = /蓄满\s*[123]?\s*点?充能|攒满\s*[123]?\s*点?充能|充能满\s*[123]?\s*点?|满\s*[123]\s*点?充能|满能/;
+    const modernSlangRe = /(拉满|面板|破防|真伤|[0-9一二三四五]费|大招|开大|收编|刮痧|奶起全队|暴毙|脆皮|平砍|秒杀|人权卡|逃课)/;
+
+    // 1. Recursive scan over ALL string fields in CODEX_DATASET + SANCTUARY_UNLOCK_RULES + SANCTUARY_DIFFICULTIES
+    const maxChargeHits: string[] = [];
+    const slangHits: string[] = [];
+    const scanAllStrings = (val: unknown, pathStr: string): void => {
+      if (typeof val === 'string') {
+        const mc = val.match(falseMaxChargeRe);
+        if (mc !== null) maxChargeHits.push(`${pathStr} -> "${mc[0]}"`);
+        const sl = val.match(modernSlangRe);
+        if (sl !== null) slangHits.push(`${pathStr} -> "${sl[0]}"`);
+        return;
+      }
+      if (Array.isArray(val)) {
+        val.forEach((item, idx) => scanAllStrings(item, `${pathStr}[${String(idx)}]`));
+        return;
+      }
+      if (val !== null && typeof val === 'object') {
+        for (const [key, entry] of Object.entries(val as Record<string, unknown>)) {
+          scanAllStrings(entry, `${pathStr}.${key}`);
+        }
+      }
+    };
+    scanAllStrings(CODEX_DATASET.species, 'CODEX_DATASET.species');
+    scanAllStrings(CODEX_DATASET.skills, 'CODEX_DATASET.skills');
+    scanAllStrings(CODEX_DATASET.relics, 'CODEX_DATASET.relics');
+    scanAllStrings(CODEX_DATASET.affixes, 'CODEX_DATASET.affixes');
+    scanAllStrings(CODEX_DATASET.encounters, 'CODEX_DATASET.encounters');
+    scanAllStrings(SANCTUARY_UNLOCK_RULES, 'SANCTUARY_UNLOCK_RULES');
+    scanAllStrings(SANCTUARY_DIFFICULTIES, 'SANCTUARY_DIFFICULTIES');
+
+    expect(
+      maxChargeHits,
+      'R32 P0-3: Zero false max-charge claims (DEFAULT_MAX_CHARGE = 4) across CODEX_DATASET & SANCTUARY_UNLOCK_RULES',
+    ).toEqual([]);
+    expect(
+      slangHits,
+      'R32 P0-3: Zero modern RPG slang (incl. 真伤/拉满/面板/破防) across CODEX_DATASET & SANCTUARY_UNLOCK_RULES',
+    ).toEqual([]);
+
+    // 2. Reject fake 减速 status wording in seal_gouge lore
+    const sealGouge = CODEX_DATASET.species.find((s) => s.id === 'seal_gouge');
+    expect(sealGouge, 'seal_gouge must exist in CODEX_DATASET.species').toBeDefined();
+    expect(sealGouge!.lore, 'R32 P0-3: seal_gouge.lore must not cite nonexistent 减速 status').not.toContain('减速');
+  });
+
+  it('enforces R32 P2-3/P2-4 doc-sync & Chinese stat-name contracts across docs/{BALANCE,PARITY,CODEX,UNLOCKS}.md and src/data/unlocks.ts', () => {
+    const falseMaxChargeRe = /蓄满\s*[123]?\s*点?充能|攒满\s*[123]?\s*点?充能|充能满\s*[123]?\s*点?|满\s*[123]\s*点?充能|满能/;
+    const unlockCount = SANCTUARY_UNLOCK_RULES.length;
+    const encCount = CODEX_DATASET.encounters.length;
+    const rareCount = CODEX_DATASET.species.filter((s) => s.rarity === 'rare').length;
+
+    const balanceDoc = readFileSync(resolve(process.cwd(), 'docs/BALANCE.md'), 'utf8');
+    expect(balanceDoc, 'docs/BALANCE.md must not retain stale 20 条归灯亭据点解锁规则').not.toContain('20 条归灯亭据点解锁规则');
+    expect(
+      balanceDoc,
+      `docs/BALANCE.md must cite current ${String(unlockCount)} 条归灯亭据点解锁规则`,
+    ).toContain(`${String(unlockCount)} 条归灯亭据点解锁规则`);
+    expect(balanceDoc, 'docs/BALANCE.md §0.3 must not retain stale 20 只稀有/首领兽').not.toContain('20 只稀有/首领兽');
+    expect(balanceDoc, `docs/BALANCE.md §0.3 must cite ${String(rareCount)} 只稀有夜兽`).toContain(`${String(rareCount)} 只稀有夜兽`);
+    expect(balanceDoc, 'docs/BALANCE.md §0.4 must not retain stale 60 兽在场贡献').not.toContain('60 兽在场贡献');
+    expect(
+      balanceDoc,
+      `docs/BALANCE.md §0.4 must cite ${String(CODEX_DATASET.species.length)} 兽在场贡献`,
+    ).toContain(`${String(CODEX_DATASET.species.length)} 兽在场贡献`);
+    expect(balanceDoc, 'docs/BALANCE.md §0.2 must not retain English SPD 19').not.toMatch(/全谱最快\s*`?SPD\s*19`?/);
+    const balanceSec2Idx = balanceDoc.indexOf('## 二、');
+    const balanceSec01 = balanceSec2Idx > 0 ? balanceDoc.slice(0, balanceSec2Idx) : balanceDoc;
+    expect(balanceSec01, 'docs/BALANCE.md §0/§1 must contain zero 逃课/面板 slang').not.toMatch(/逃课|面板/);
+
+    const parityDoc = readFileSync(resolve(process.cwd(), 'docs/PARITY.md'), 'utf8');
+    expect(parityDoc, 'docs/PARITY.md must not retain stale 20 据点解锁').not.toContain('20 据点解锁');
+    expect(
+      parityDoc,
+      `docs/PARITY.md must cite current ${String(unlockCount)} 据点解锁`,
+    ).toContain(`${String(unlockCount)} 据点解锁`);
+
+    const unlocksDoc = readFileSync(resolve(process.cwd(), 'docs/UNLOCKS.md'), 'utf8');
+    expect(unlocksDoc, 'docs/UNLOCKS.md current-state rows must not retain stale 72 兽 / 108 遭遇').not.toContain('72 兽 / 108 遭遇');
+    expect(
+      unlocksDoc,
+      `docs/UNLOCKS.md current-state rows must cite 72 兽 / ${String(encCount)} 遭遇`,
+    ).toContain(`72 兽 / ${String(encCount)} 遭遇`);
+    const unlocksSrc = readFileSync(resolve(process.cwd(), 'src/data/unlocks.ts'), 'utf8');
+    expect(unlocksSrc, 'src/data/unlocks.ts header must not retain stale 108-encounter Codex').not.toContain('108-encounter Codex');
+    expect(unlocksSrc, `src/data/unlocks.ts header must cite ${String(encCount)}-encounter Codex`).toContain(
+      `${String(encCount)}-encounter Codex`,
+    );
+
+    const codexDoc = readFileSync(resolve(process.cwd(), 'docs/CODEX.md'), 'utf8');
+    const codexLines = codexDoc.split(/\r?\n/);
+    const codexMaxChargeLines: string[] = [];
+    const codexTrueDmgLines: string[] = [];
+    const codexEnStatLines: string[] = [];
+    codexLines.forEach((line, idx) => {
+      if (falseMaxChargeRe.test(line)) codexMaxChargeLines.push(`L${String(idx + 1)}: ${line.trim().slice(0, 80)}`);
+      if (/真伤/.test(line)) codexTrueDmgLines.push(`L${String(idx + 1)}: ${line.trim().slice(0, 80)}`);
+      if (/\b(HP|ATK|DEF|SPD)\b/.test(line)) codexEnStatLines.push(`L${String(idx + 1)}: ${line.trim().slice(0, 80)}`);
+    });
+    expect(codexMaxChargeLines, 'docs/CODEX.md must contain zero false max-charge claims').toEqual([]);
+    expect(codexTrueDmgLines, 'docs/CODEX.md must contain zero 真伤 wording').toEqual([]);
+    expect(
+      codexEnStatLines,
+      'docs/CODEX.md must contain zero English HP/ATK/DEF/SPD abbreviations in Chinese prose/tables',
+    ).toEqual([]);
   });
 });
