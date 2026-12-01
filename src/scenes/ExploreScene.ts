@@ -590,6 +590,21 @@ const SPECIES_RARITY_BY_ID: ReadonlyMap<string, Rarity> = new Map(
   CONTENT_PACK.species.map((sp) => [sp.id, sp.rarity]),
 );
 const SKILL_VFX_CATALOG = buildSkillVfxCatalog(CONTENT_PACK.skills);
+const SHIELD_GRANTING_SKILL_IDS: ReadonlySet<string> = new Set(
+  CONTENT_PACK.skills
+    .filter(
+      (sk) =>
+        Array.isArray(sk.effects) &&
+        sk.effects.some(
+          (eff) =>
+            eff !== undefined &&
+            eff !== null &&
+            (eff.kind === 'shield' ||
+              (eff.kind === 'detonate_status' && eff.detonate?.bonusEffect === 'shield')),
+        ),
+    )
+    .map((sk) => sk.id),
+);
 const RELIC_DEF_BY_ID = new Map(CONTENT_PACK.relics.map((relic) => [relic.id, relic] as const));
 const MAX_TRAIL_POINTS = 6;
 const STAGE_FRAME_INTERVAL_SEC = 1 / 24;
@@ -1877,6 +1892,7 @@ export class ExploreScene extends Phaser.Scene {
   private readonly scratchBossUltDelayByUid = new Map<string, number>();
   private readonly scratchBossUltSkillIds = new Set<string>();
   private readonly scratchWeaknessCueKeys = new Set<string>();
+  private readonly scratchSeenDetonateCastKeys = new Set<string>();
   private pactReplacedMemberName: string | null = null;
   private exploreLeadSwapWhisper: string | null = null;
   private readonly foeTrailHpByUid = new Map<string, number>();
@@ -4694,6 +4710,10 @@ export class ExploreScene extends Phaser.Scene {
     }
     this.clearHeldMovement();
     this.clearBattleStageHover();
+    this.clearPendingBossCeremonies();
+    this.bossStageDirector.reset();
+    this.clearBattleOutroState();
+    this.vfx.clear();
     this.stageSwitchLockUntilMs = 0;
     this.hud?.clearSkillInspect?.();
     this.ensureBaseCampMeta();
@@ -6734,6 +6754,7 @@ export class ExploreScene extends Phaser.Scene {
     this.scratchBossUltDelayByUid.clear();
     this.scratchBossUltSkillIds.clear();
     this.scratchWeaknessCueKeys.clear();
+    this.scratchSeenDetonateCastKeys.clear();
   }
 
   private populateBattleUnitScratch(
@@ -6792,6 +6813,7 @@ export class ExploreScene extends Phaser.Scene {
       let hasBossStageEvents = false;
       let hadPactSuccess = false;
       let bossUltPiercedShield = false;
+      let bossUltShieldAbsorbed = false;
       for (let i = 0; i < state.lastEvents.length; i += 1) {
         const ev = state.lastEvents[i];
         if (ev === undefined) continue;
@@ -7041,12 +7063,40 @@ export class ExploreScene extends Phaser.Scene {
             const shieldAbsorbed =
               rawBlockedByShield > 0 && !brokeOnThisEvent ? rawBlockedByShield : 0;
 
+            let isDetonateFollowupHit = false;
+            if (
+              (battleEv.kind === 'hit' || battleEv.kind === 'crit') &&
+              skillProfile?.isDetonate === true &&
+              !skillProfile.isMultiHit &&
+              skillProfile.piercesShield === true &&
+              battleEv.sourceId !== null &&
+              battleEv.targetId !== null
+            ) {
+              const detKey = `${battleEv.sourceId}|${battleEv.targetId}|${skillProfile.skillId}`;
+              if (this.scratchSeenDetonateCastKeys.has(detKey)) {
+                isDetonateFollowupHit = true;
+              } else {
+                this.scratchSeenDetonateCastKeys.add(detKey);
+              }
+            }
+
             let brokeBeforeThisEvent = false;
             let gainedShieldBeforeThisEvent = false;
+            let hasPriorNonSelfRecoilEvent = false;
+            let targetActedNonShieldBefore = false;
             if (battleEv.targetId !== null && simIdx > 0) {
               for (let j = 0; j < simIdx; j += 1) {
                 const priorEv = state.lastEvents[j];
                 if (priorEv === undefined) continue;
+                if (
+                  !(
+                    priorEv.type === 'status_damage' &&
+                    battleEv.sourceId !== null &&
+                    priorEv.targetUid === battleEv.sourceId
+                  )
+                ) {
+                  hasPriorNonSelfRecoilEvent = true;
+                }
                 if (priorEv.type === 'shield_broken' && priorEv.targetUid === battleEv.targetId) {
                   brokeBeforeThisEvent = true;
                   gainedShieldBeforeThisEvent = false;
@@ -7058,6 +7108,31 @@ export class ExploreScene extends Phaser.Scene {
                 ) {
                   brokeBeforeThisEvent = false;
                   gainedShieldBeforeThisEvent = true;
+                } else if (
+                  priorEv.type === 'attack_resolved' &&
+                  priorEv.actorUid === battleEv.targetId
+                ) {
+                  if (SHIELD_GRANTING_SKILL_IDS.has(priorEv.skillId)) {
+                    brokeBeforeThisEvent = false;
+                    gainedShieldBeforeThisEvent = true;
+                  } else {
+                    targetActedNonShieldBefore = true;
+                  }
+                }
+              }
+            }
+            let bossShieldGainedAfterThisEvent = 0;
+            if (battleEv.targetId !== null && simIdx >= 0) {
+              for (let j = simIdx + 1; j < state.lastEvents.length; j += 1) {
+                const laterEv = state.lastEvents[j];
+                if (
+                  laterEv !== undefined &&
+                  (laterEv.type === 'boss_phase_changed' ||
+                    laterEv.type === 'boss_charge_started') &&
+                  laterEv.bossUid === battleEv.targetId &&
+                  laterEv.shieldGained > 0
+                ) {
+                  bossShieldGainedAfterThisEvent += laterEv.shieldGained;
                 }
               }
             }
@@ -7067,15 +7142,17 @@ export class ExploreScene extends Phaser.Scene {
               battleEv.targetId !== null ? (this.scratchPrevShield.get(battleEv.targetId) ?? 0) : 0;
             const nextShield =
               battleEv.targetId !== null ? (this.scratchNextShield.get(battleEv.targetId) ?? 0) : 0;
+            const effectivePostShield = Math.max(0, nextShield - bossShieldGainedAfterThisEvent);
             const hadPrevUnbroken = prevShield > 0 && !brokeBeforeThisEvent;
             const hasActivePostShield =
-              nextShield > 0 &&
+              effectivePostShield > 0 &&
+              !brokeBeforeThisEvent &&
+              !targetActedNonShieldBefore &&
               (!hasPrevShieldEntry ||
-                brokeBeforeThisEvent ||
                 isBossUltChildAudio ||
-                exchangeBeat > 0 ||
                 passedSwap ||
-                simIdx > 0);
+                exchangeBeat > 0 ||
+                hasPriorNonSelfRecoilEvent);
             const targetHadShield =
               battleEv.targetId !== null &&
               (hadPrevUnbroken || gainedShieldBeforeThisEvent || hasActivePostShield);
@@ -7083,11 +7160,15 @@ export class ExploreScene extends Phaser.Scene {
               isBossUltChildAudio && prevBattleView?.bossStage?.charge?.pierceShield === true;
             const piercesActiveShield =
               (battleEv.kind === 'hit' || battleEv.kind === 'crit') &&
+              !isDetonateFollowupHit &&
               (skillProfile?.piercesShield === true || isBossUltPierce) &&
               targetHadShield &&
               rawBlockedByShield === 0;
             if (isBossUltPierce && piercesActiveShield) {
               bossUltPiercedShield = true;
+            }
+            if (isBossUltChildAudio && shieldAbsorbed > 0) {
+              bossUltShieldAbsorbed = true;
             }
 
             this.triggerBattleEventFeedback(
@@ -7112,6 +7193,12 @@ export class ExploreScene extends Phaser.Scene {
             }
             if (battleEv.kind === 'bind_attempt') {
               sawBindAttemptInStep = true;
+            } else if (battleEv.kind === 'bind_success' && motionDelayMs > 0) {
+              postBindDelayFloorMs = Math.min(
+                620,
+                motionDelayMs + (this.reducedMotion ? 80 : 120),
+              );
+              hitLightBatchIdx = 0;
             } else if (battleEv.kind === 'bind_fail_rage' && motionDelayMs > 0) {
               postBindDelayFloorMs = Math.min(
                 620,
@@ -7332,7 +7419,11 @@ export class ExploreScene extends Phaser.Scene {
               this.audio.playElementalCombatSfx({
                 element: ev.element,
                 tier: 'ultimate',
-                ...(bossUltPiercedShield ? { piercesShield: true } : {}),
+                ...(bossUltPiercedShield
+                  ? { piercesShield: true }
+                  : bossUltShieldAbsorbed
+                    ? { shieldAbsorbed: true }
+                    : {}),
                 ...(rawUltDelayMs > 0 ? { delaySec: Math.min(0.85, rawUltDelayMs / 1000) } : {}),
               });
               break;

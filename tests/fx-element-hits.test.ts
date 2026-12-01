@@ -4878,4 +4878,87 @@ describe('RedTeam Audit Fixes (9b97589c + 7a0e268b Photosensitivity, Calm Mode &
     expect(Math.abs(lvBanner.x - 780)).toBeLessThanOrEqual(4);
     expect(Math.abs(lvBanner.y - 400)).toBeLessThanOrEqual(4);
   });
+
+  it('[Audit R4 P2-5] excludes wide [J]/[K] 越排满伤 back-foe pills in Phases 1-3 and allyFront clan telemetry ribbon in Phase 3', () => {
+    const assertCalloutsClearRects = (
+      dir: BattleVfxDirector,
+      rects: ReadonlyArray<{ readonly name: string; readonly minX: number; readonly maxX: number; readonly minY: number; readonly maxY: number }>,
+    ): void => {
+      const internal = dir as unknown as {
+        callouts: Array<{ text: string; x: number; y: number; fontSize: number; durationMs: number }>;
+        computeCalloutOffsetY: (ageMs: number, durationMs: number) => number;
+      };
+      expect(internal.callouts.length).toBeGreaterThan(0);
+      for (const c of internal.callouts) {
+        let units = 0;
+        for (let idx = 0; idx < c.text.length; idx += 1) {
+          units += c.text.charCodeAt(idx) > 0x2e7f ? 1.0 : 0.62;
+        }
+        const halfW = Math.max(20, Math.ceil(units * c.fontSize * 0.5) + 4);
+        const halfH = Math.ceil(c.fontSize * 0.62);
+        const topY = c.y + internal.computeCalloutOffsetY(c.durationMs, c.durationMs) - halfH;
+        const botY = c.y + halfH;
+        for (const rect of rects) {
+          const overlaps =
+            c.x + halfW > rect.minX &&
+            c.x - halfW < rect.maxX &&
+            botY > rect.minY &&
+            topY < rect.maxY;
+          expect(
+            overlaps,
+            `Callout "${c.text}" at (${c.x.toFixed(1)}, ${topY.toFixed(1)}..${botY.toFixed(1)}) must NOT overlap ${rect.name}`,
+          ).toBe(false);
+        }
+      }
+    };
+
+    const rects = [
+      { name: 'foeBack[0] [J]/[K] pill', minX: 896, maxX: 1036, minY: 262, maxY: 282 },
+      { name: 'foeBack[1] [J]/[K] pill', minX: 1086, maxX: 1226, minY: 262, maxY: 282 },
+      { name: 'allyFront telemetry ribbon', minX: 270, maxX: 590, minY: 390, maxY: 424 },
+    ] as const;
+
+    // 1. Direct outer wings of [J]/[K] 越排满伤 pills (896..916 / 1016..1036, y=262..282)
+    const wingDir = new BattleVfxDirector({ calloutClarity: false, reducedStimulus: true });
+    const directTargets: readonly { readonly pos: Point2D; readonly label: string }[] = [
+      { pos: { x: 890, y: 380 }, label: '印' },
+      { pos: { x: 1042, y: 380 }, label: '印' },
+      { pos: { x: 1080, y: 380 }, label: '印' },
+      { pos: { x: 1232, y: 380 }, label: '印' },
+    ];
+    for (let i = 0; i < directTargets.length; i += 1) {
+      wingDir.trigger(
+        makeEvent({
+          id: `r4_p25_wing_${i}`,
+          kind: 'weakness_add',
+          sourceId: 'ally_1',
+          targetId: `foe_wing_${i}`,
+          value: 1,
+          label: directTargets[i]!.label,
+        }),
+        { sourcePos: BATTLE_STAGE_SLOTS.allyFront, targetPos: directTargets[i]!.pos },
+      );
+    }
+    assertCalloutsClearRects(wingDir, rects);
+
+    // 2. Crowded Phase-3 fallback on allyFront (saturating upper sky so Phase 3 must still reject allyFront telemetry ribbon)
+    const allyDir = new BattleVfxDirector({ calloutClarity: false, reducedStimulus: true });
+    for (let i = 0; i < 12; i += 1) {
+      allyDir.trigger(
+        makeEvent({
+          id: `r4_p25_ally_${i}`,
+          kind: i < 8 ? 'crit' : 'hit',
+          sourceId: 'foe_1',
+          targetId: `ally_f_${i}`,
+          value: 20 + i * 3,
+          label: i < 8 ? '绝杀暴击' : `${18 + i}`,
+        }),
+        {
+          sourcePos: BATTLE_STAGE_SLOTS.foeFront,
+          targetPos: i >= 8 ? { x: 430, y: 496 } : BATTLE_STAGE_SLOTS.allyFront,
+        },
+      );
+    }
+    assertCalloutsClearRects(allyDir, rects);
+  });
 });
