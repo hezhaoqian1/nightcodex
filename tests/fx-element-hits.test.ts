@@ -10,7 +10,11 @@ import {
 } from '../src/render/fxSkillCatalog';
 import { PALETTE, withAlpha, type ElementId } from '../src/render/palette';
 import { drawUnitStatusAuras } from '../src/render/statusAura';
-import { BattleVfxDirector, type VfxTriggerContext } from '../src/render/vfx';
+import {
+  BattleVfxDirector,
+  type MutableUnitVfxTransform,
+  type VfxTriggerContext,
+} from '../src/render/vfx';
 import {
   WARM_IVORY_GLOW,
   drawCastSigil,
@@ -4287,5 +4291,360 @@ describe('RedTeam Audit Fixes (9b97589c + 7a0e268b Photosensitivity, Calm Mode &
     ).toBeLessThanOrEqual(0.56);
     const centerPaint = bindRec.paints.find((p) => p.op === 'fillRect' && p.style === centerSquare!.fillStyle);
     expect(centerPaint?.effectiveAlpha ?? 1).toBeLessThanOrEqual(0.56);
+  });
+
+  it('[df3d5bb6 P1-1.2] excludes Boss HUD Bar rect [234..946] x [96..192] for allyFront crit & foeFront callouts across full 0..720ms rise when setBossHudActive(true)', () => {
+    const sampleOverlayBoxes = (dir: BattleVfxDirector) => {
+      const boxes: Array<{ text: string; cx: number; cy: number; halfW: number; halfH: number }> = [];
+      let tx = 0;
+      let ty = 0;
+      let sx = 1;
+      let sy = 1;
+      let curFont = '700 20px sans-serif';
+      const stack: Array<{ tx: number; ty: number; sx: number; sy: number; font: string }> = [];
+      const measureUnits = (txt: string, fs: number): number => {
+        let u = 0;
+        for (let i = 0; i < txt.length; i += 1) u += txt.charCodeAt(i) > 0x2e7f ? 1.0 : 0.62;
+        return u * fs;
+      };
+      const ctx = {
+        get font() { return curFont; },
+        set font(v: string) { curFont = v; },
+        fillStyle: PALETTE.inkDeep,
+        strokeStyle: PALETTE.inkDeep,
+        lineWidth: 1,
+        globalAlpha: 1,
+        textAlign: 'center',
+        textBaseline: 'middle',
+        lineJoin: 'round',
+        lineCap: 'round',
+        miterLimit: 2,
+        save() { stack.push({ tx, ty, sx, sy, font: curFont }); },
+        restore() {
+          const prev = stack.pop();
+          if (prev) { tx = prev.tx; ty = prev.ty; sx = prev.sx; sy = prev.sy; curFont = prev.font; }
+        },
+        translate(x: number, y: number) { tx += x * sx; ty += y * sy; },
+        scale(x: number, y: number) { sx *= x; sy *= y; },
+        rotate() {}, beginPath() {}, closePath() {}, moveTo() {}, lineTo() {},
+        quadraticCurveTo() {}, bezierCurveTo() {}, arc() {}, ellipse() {}, rect() {}, clip() {},
+        fill() {}, stroke() {}, fillRect() {}, strokeRect() {}, setLineDash() {}, strokeText() {},
+        measureText(txt: string) {
+          const m = /(\d+(?:\.\d+)?)px/.exec(curFont);
+          return { width: measureUnits(txt, m ? Number.parseFloat(m[1]!) : 16) };
+        },
+        fillText(txt: string, localX: number) {
+          const m = /(\d+(?:\.\d+)?)px/.exec(curFont);
+          const fs = m ? Number.parseFloat(m[1]!) : 16;
+          const hasEmblem = localX > 0;
+          const emblemSize = hasEmblem ? Math.max(16, Math.round(fs * 0.78)) : 0;
+          const gap = hasEmblem ? 6 : 0;
+          const strokeW = Math.max(3.5, fs * 0.2);
+          const contentW = (hasEmblem ? emblemSize + gap : 0) + measureUnits(txt, fs) + strokeW;
+          const contentH = Math.max(fs, emblemSize) + strokeW;
+          boxes.push({ text: txt, cx: tx, cy: ty, halfW: contentW * 0.5 * sx, halfH: contentH * 0.5 * sy });
+        },
+      } as unknown as CanvasRenderingContext2D;
+      dir.draw(ctx, VIEWPORT.width, VIEWPORT.height, 'overlay');
+      return boxes;
+    };
+
+    const scenarios: ReadonlyArray<{
+      readonly label: string;
+      readonly event: BattleEventView;
+      readonly ctx: VfxTriggerContext;
+    }> = [
+      {
+        label: 'allyFront crit',
+        event: makeEvent({ id: 'boss_hud_ally_crit', kind: 'crit', sourceId: 'boss_1', targetId: 'ally_1', value: 94, effectiveness: 'advantage' }),
+        ctx: { sourcePos: BATTLE_STAGE_SLOTS.foeFront, targetPos: BATTLE_STAGE_SLOTS.allyFront, element: 'fire' },
+      },
+      {
+        label: 'foeFront hit',
+        event: makeEvent({ id: 'boss_hud_foe_hit', kind: 'hit', sourceId: 'ally_1', targetId: 'boss_1', value: 36, effectiveness: 'neutral' }),
+        ctx: { sourcePos: BATTLE_STAGE_SLOTS.allyFront, targetPos: BATTLE_STAGE_SLOTS.foeFront, element: 'metal' },
+      },
+      {
+        label: 'foeFront crit',
+        event: makeEvent({ id: 'boss_hud_foe_crit', kind: 'crit', sourceId: 'ally_1', targetId: 'boss_1', value: 118, effectiveness: 'advantage' }),
+        ctx: { sourcePos: BATTLE_STAGE_SLOTS.allyFront, targetPos: BATTLE_STAGE_SLOTS.foeFront, element: 'water' },
+      },
+    ];
+
+    for (const calloutClarity of [false, true]) {
+      for (const sc of scenarios) {
+        const dir = new BattleVfxDirector({ calloutClarity });
+        dir.setBossHudActive(true);
+        // beginTurnStep() must NOT reset bossHudActive during the boss fight
+        dir.beginTurnStep();
+        dir.trigger(sc.event, sc.ctx);
+
+        let sawBox = false;
+        const sampleTimesMs = [0, 25, 55, 100, 200, 360, 520, 680];
+        let prevT = 0;
+        for (const tMs of sampleTimesMs) {
+          if (tMs > prevT) {
+            dir.update((tMs - prevT) / 1000);
+            prevT = tMs;
+          }
+          const boxes = sampleOverlayBoxes(dir);
+          for (const b of boxes) {
+            sawBox = true;
+            const hitsBossHud =
+              b.cx + b.halfW > 234 &&
+              b.cx - b.halfW < 946 &&
+              b.cy + b.halfH > 96 &&
+              b.cy - b.halfH < 192;
+            expect(
+              hitsBossHud,
+              `clarity=${calloutClarity} ${sc.label} "${b.text}" at t=${tMs}ms (${b.cx.toFixed(1)},${b.cy.toFixed(1)} hw=${b.halfW.toFixed(1)} hh=${b.halfH.toFixed(1)}) overlapped Boss HUD Bar [234..946]x[96..192]`,
+            ).toBe(false);
+          }
+        }
+        expect(sawBox, `${sc.label} must draw callout`).toBe(true);
+
+        // clear() resets bossHudActive back to false when leaving battle
+        dir.clear();
+        expect((dir as unknown as { bossHudActive: boolean }).bossHudActive).toBe(false);
+      }
+    }
+  });
+
+  it('[df3d5bb6 P2-1.3] keeps single neutral hit callout on foeFront (780, 312) clearly on enemy side (x >= 630, closer to foeFront than allyFront)', () => {
+    for (const calloutClarity of [false, true]) {
+      for (const reducedStimulus of [false, true]) {
+        const dir = new BattleVfxDirector({ calloutClarity, reducedStimulus });
+        dir.trigger(
+          makeEvent({ id: `p213_neu_${calloutClarity}_${reducedStimulus}`, kind: 'hit', targetId: 'foe_1', value: 18, effectiveness: 'neutral' }),
+          { sourcePos: BATTLE_STAGE_SLOTS.allyFront, targetPos: BATTLE_STAGE_SLOTS.foeFront },
+        );
+        const callouts = (dir as unknown as { callouts: Array<{ text: string; x: number; y: number }> }).callouts;
+        expect(callouts).toHaveLength(1);
+        const c = callouts[0]!;
+        expect(c.text).toBe('18');
+        expect(
+          c.x,
+          `clarity=${calloutClarity} reducedStimulus=${reducedStimulus} foeFront neutral hit '18' drifted to x=${c.x} (< 630)`,
+        ).toBeGreaterThanOrEqual(630);
+        const distFoe = Math.abs(c.x - BATTLE_STAGE_SLOTS.foeFront.x);
+        const distAlly = Math.abs(c.x - BATTLE_STAGE_SLOTS.allyFront.x);
+        expect(
+          distFoe,
+          `foeFront hit at x=${c.x} must be closer to foeFront (780, dist=${distFoe}) than allyFront (430, dist=${distAlly})`,
+        ).toBeLessThan(distAlly);
+      }
+    }
+  });
+
+  it('[df3d5bb6 P1-2.1] closes <3Hz flash bypass in drawStrikeArc heavy 4-point star & WARM_IVORY_GLOW impact/shield_break particles', () => {
+    // 1. Beat 0 (t=0) advantage hit -> Beat 1 (t=200ms) advantage hit:
+    //    Beat 1 strike_arc emits 0 heavy star fills & stroke <= 0.45, and Beat 1 spawned particles have 0 #FFF6DF & alpha <= 0.65
+    for (const element of [undefined, 'fire', 'water', 'metal'] as const) {
+      const dir = new BattleVfxDirector();
+      dir.trigger(
+        makeEvent({ id: `p121_b0_${element ?? 'none'}`, kind: 'hit', targetId: 'foe_1', value: 42, effectiveness: 'advantage' }),
+        {
+          sourcePos: BATTLE_STAGE_SLOTS.allyFront,
+          targetPos: BATTLE_STAGE_SLOTS.foeFront,
+          ...(element !== undefined ? { element } : {}),
+        },
+      );
+      dir.update(0.2); // t = 200ms (< 334ms refractory)
+      // Expire Beat 0 particles/effects to isolate Beat 1 cleanly while keeping global flash clock intact
+      const internal = dir as unknown as {
+        stageEffects: Array<{ kind: string; targetId: string | null; suppressCoreFlare?: boolean }>;
+        particles: Array<{ active: boolean; color: string; alpha: number; ageMs: number }>;
+        activeParticleCount: number;
+      };
+      internal.stageEffects.length = 0;
+      for (const p of internal.particles) {
+        p.active = false;
+      }
+      internal.activeParticleCount = 0;
+
+      dir.trigger(
+        makeEvent({ id: `p121_b1_${element ?? 'none'}`, kind: 'hit', targetId: 'foe_2', value: 46, effectiveness: 'advantage' }),
+        {
+          sourcePos: BATTLE_STAGE_SLOTS.allyFront,
+          targetPos: BATTLE_STAGE_SLOTS.foeBack,
+          ...(element !== undefined ? { element } : {}),
+        },
+      );
+
+      // Particle count preserved (10 for advantage hit), 0 WARM_IVORY_GLOW, every slot alpha <= 0.65
+      expect(dir.getActiveParticleCount()).toBe(10);
+      const beat1Particles = internal.particles.filter((p) => p.active);
+      expect(beat1Particles).toHaveLength(10);
+      for (const p of beat1Particles) {
+        expect(p.color, `${element ?? 'untyped'} Beat 1 particle must never use WARM_IVORY_GLOW`).not.toBe(WARM_IVORY_GLOW);
+        expect(p.alpha, `${element ?? 'untyped'} Beat 1 particle alpha must be <= 0.65`).toBeLessThanOrEqual(0.65);
+      }
+
+      // Isolate Beat 1 particles draw -> 0 #FFF6DF paints (no ivory cinder/gleam streaks either!)
+      const savedEffects = [...internal.stageEffects];
+      internal.stageEffects.length = 0;
+      const partRec = createRecorder();
+      dir.draw(partRec.ctx, VIEWPORT.width, VIEWPORT.height, 'world');
+      assertCleanCanvas(partRec);
+      expect(
+        partRec.paints.filter((p) => isWarmIvoryStyle(p.style)),
+        `${element ?? 'untyped'} Beat 1 drawn particles must emit 0 #FFF6DF paints`,
+      ).toHaveLength(0);
+
+      // Isolate Beat 1 untyped strike_arc -> 0 heavy star fills & heavy star stroke <= 0.45
+      if (element === undefined) {
+        internal.stageEffects = savedEffects.filter((e) => e.kind === 'strike_arc');
+        internal.activeParticleCount = 0;
+        const strikeRec = createRecorder();
+        dir.draw(strikeRec.ctx, VIEWPORT.width, VIEWPORT.height, 'world');
+        assertCleanCanvas(strikeRec);
+        expect(strikeRec.fills.length, 'Suppressed Beat 1 heavy strike_arc must emit 0 heavy 4-point star fills').toBe(0);
+        const lastStroke = strikeRec.paints.filter((p) => p.op === 'stroke').at(-1);
+        expect(lastStroke).toBeDefined();
+        expect(
+          lastStroke!.effectiveAlpha,
+          'Suppressed Beat 1 heavy 4-point star stroke alpha must be <= 0.45',
+        ).toBeLessThanOrEqual(0.451);
+      }
+    }
+
+    // 2. Beat 0 (t=0) advantage hit -> Beat 1 (t=200ms) shield_break:
+    //    All 24 Beat 1 hex_shard particles have 0 WARM_IVORY_GLOW and alpha <= 0.65
+    const brkDir = new BattleVfxDirector();
+    brkDir.trigger(
+      makeEvent({ id: 'p121_brk_b0', kind: 'hit', targetId: 'foe_1', value: 44, effectiveness: 'advantage' }),
+      { sourcePos: BATTLE_STAGE_SLOTS.allyFront, targetPos: BATTLE_STAGE_SLOTS.foeFront, element: 'fire' },
+    );
+    brkDir.update(0.2);
+    const brkInternal = brkDir as unknown as {
+      particles: Array<{ active: boolean; color: string; alpha: number }>;
+      activeParticleCount: number;
+    };
+    for (const p of brkInternal.particles) p.active = false;
+    brkInternal.activeParticleCount = 0;
+
+    brkDir.trigger(
+      makeEvent({ id: 'p121_brk_b1', kind: 'shield_break', targetId: 'foe_2', label: '破盾' }),
+      { targetPos: BATTLE_STAGE_SLOTS.foeBack },
+    );
+    expect(brkDir.getActiveParticleCount()).toBe(24);
+    const brkParticles = brkInternal.particles.filter((p) => p.active);
+    expect(brkParticles).toHaveLength(24);
+    for (const p of brkParticles) {
+      expect(p.color, 'Suppressed Beat 1 shield_break particle must never use WARM_IVORY_GLOW').not.toBe(WARM_IVORY_GLOW);
+      expect(p.alpha, 'Suppressed Beat 1 shield_break particle alpha must be <= 0.65').toBeLessThanOrEqual(0.65);
+    }
+  });
+
+  it('[df3d5bb6 P0-3.1] attenuates untyped drawStrikeArc strokes <= 0.72x under reducedStimulus and keeps miss_ghost/seal_stamp/bind_success reducedMotion fills <= 0.22 (stroke-only)', () => {
+    // 1. Untyped drawStrikeArc under reducedStimulus attenuates strokes <= 0.72x normal
+    const normDir = new BattleVfxDirector({ reducedMotion: false, reducedStimulus: false, maxParticles: 0 });
+    const rsDir = new BattleVfxDirector({ reducedMotion: false, reducedStimulus: true, maxParticles: 0 });
+    const hitEv = makeEvent({ id: 'p031_untyped', kind: 'hit', value: 26, effectiveness: 'neutral' });
+    const hitCtx = { sourcePos: BATTLE_STAGE_SLOTS.allyFront, targetPos: BATTLE_STAGE_SLOTS.foeFront };
+    normDir.trigger(hitEv, hitCtx);
+    rsDir.trigger(hitEv, hitCtx);
+    // Isolate strike_arc only
+    (normDir as unknown as { stageEffects: Array<{ kind: string }> }).stageEffects = (
+      normDir as unknown as { stageEffects: Array<{ kind: string }> }
+    ).stageEffects.filter((e) => e.kind === 'strike_arc');
+    (rsDir as unknown as { stageEffects: Array<{ kind: string }> }).stageEffects = (
+      rsDir as unknown as { stageEffects: Array<{ kind: string }> }
+    ).stageEffects.filter((e) => e.kind === 'strike_arc');
+
+    const normRec = createRecorder();
+    const rsRec = createRecorder();
+    normDir.draw(normRec.ctx, VIEWPORT.width, VIEWPORT.height, 'world');
+    rsDir.draw(rsRec.ctx, VIEWPORT.width, VIEWPORT.height, 'world');
+    assertCleanCanvas(normRec);
+    assertCleanCanvas(rsRec);
+
+    const normStrokes = normRec.paints.filter((p) => p.op === 'stroke');
+    const rsStrokes = rsRec.paints.filter((p) => p.op === 'stroke');
+    expect(normStrokes.length).toBeGreaterThanOrEqual(3);
+    expect(rsStrokes.length).toBe(normStrokes.length);
+    for (let i = 0; i < normStrokes.length; i += 1) {
+      expect(
+        rsStrokes[i]!.effectiveAlpha,
+        `untyped drawStrikeArc stroke[${i}] under reducedStimulus must be <= 0.72x normal`,
+      ).toBeLessThanOrEqual(normStrokes[i]!.effectiveAlpha * 0.72 + 1e-4);
+    }
+
+    // 2. reducedMotion: miss_ghost, seal_stamp, and bind_success emit raw & effective fill alphas <= 0.22 (stroke-only)
+    const rmCases: ReadonlyArray<{ readonly name: string; readonly event: BattleEventView }> = [
+      { name: 'miss_ghost', event: makeEvent({ id: 'p031_rm_miss', kind: 'miss', targetId: 'foe_1', value: null }) },
+      { name: 'seal_stamp', event: makeEvent({ id: 'p031_rm_seal', kind: 'weakness_add', targetId: 'foe_1', value: 1, label: '印+1' }) },
+      { name: 'bind_success', event: makeEvent({ id: 'p031_rm_bind', kind: 'bind_success', targetId: 'foe_1', value: 85 }) },
+    ];
+    for (const c of rmCases) {
+      const rmDir = new BattleVfxDirector({ reducedMotion: true });
+      rmDir.trigger(c.event, { sourcePos: BATTLE_STAGE_SLOTS.allyFront, targetPos: BATTLE_STAGE_SLOTS.foeFront });
+      const rec = createRecorder();
+      rmDir.draw(rec.ctx, VIEWPORT.width, VIEWPORT.height, 'world');
+      assertCleanCanvas(rec);
+      expect(rec.strokes, `reducedMotion ${c.name} must still draw calm stroke geometry`).toBeGreaterThan(0);
+      for (const p of rec.paints) {
+        if (p.op === 'fill' || p.op === 'fillRect') {
+          expect(parseColorAlpha(p.style), `reducedMotion ${c.name} raw fill alpha must be <= 0.22`).toBeLessThanOrEqual(0.22 + 1e-4);
+          expect(p.effectiveAlpha, `reducedMotion ${c.name} effective fill alpha must be <= 0.22`).toBeLessThanOrEqual(0.22 + 1e-4);
+        }
+      }
+    }
+  });
+
+  it('[df3d5bb6 P1-5.1] provides zero-GC getCameraOffsetInto & getUnitTransformInto matching getters bit-for-bit and eliminates sweep allocations in spawnCallout', () => {
+    const dir = new BattleVfxDirector();
+    const camOut = { x: 99, y: -99 };
+    const xfOut: MutableUnitVfxTransform = {
+      offsetX: 99,
+      offsetY: 99,
+      scaleX: 2,
+      scaleY: 2,
+      hitFlash: 1,
+      alpha: 0,
+      isFainting: true,
+    };
+
+    // 1. Idle state resets out cleanly and returns exact same reference
+    const idleCamRef = dir.getCameraOffsetInto(camOut);
+    expect(idleCamRef).toBe(camOut);
+    expect(camOut).toEqual(dir.getCameraOffset());
+    expect(camOut).toEqual({ x: 0, y: 0 });
+
+    const idleXfRef = dir.getUnitTransformInto('ally_1', xfOut);
+    expect(idleXfRef).toBe(xfOut);
+    expect(xfOut).toStrictEqual(dir.getUnitTransform('ally_1'));
+
+    // 2. Active crit shake + lunge + recoil + hitFlash + defeat fainting match bit-for-bit across frames
+    dir.trigger(
+      makeEvent({ id: 'p151_crit', kind: 'crit', sourceId: 'ally_1', targetId: 'foe_1', value: 92 }),
+      { sourcePos: BATTLE_STAGE_SLOTS.allyFront, targetPos: BATTLE_STAGE_SLOTS.foeFront, element: 'fire' },
+    );
+    dir.triggerUnitDefeat('foe_2', BATTLE_STAGE_SLOTS.foeBack, 0);
+
+    for (const dt of [0, 0.016, 0.04, 0.09, 0.18]) {
+      if (dt > 0) dir.update(dt);
+      expect(dir.getCameraOffsetInto(camOut)).toBe(camOut);
+      const camGetter = dir.getCameraOffset();
+      expect(camOut).toStrictEqual(camGetter);
+      expect(camGetter).not.toBe(camOut);
+
+      for (const uid of ['ally_1', 'foe_1', 'foe_2', 'idle_unit', '']) {
+        expect(dir.getUnitTransformInto(uid, xfOut)).toBe(xfOut);
+        const xfGetter = dir.getUnitTransform(uid);
+        expect(xfOut).toStrictEqual(xfGetter);
+        expect(xfGetter).not.toBe(xfOut);
+      }
+    }
+
+    // 3. Static zero-GC check: considerSweepRow allocates zero `{ x: cx, y: cy }` objects and callout offset tables are hoisted constants
+    const vfxSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/render/vfx.ts'), 'utf8');
+    const sweepMatch = /const\s+considerSweepRow\s*=[\s\S]*?^\s*\};/m.exec(vfxSrc);
+    expect(sweepMatch, 'considerSweepRow helper should exist in vfx.ts').not.toBeNull();
+    expect(sweepMatch![0], 'considerSweepRow must not allocate { x: cx, y: cy } objects in sweep loop').not.toMatch(/\{\s*x\s*:\s*cx\s*,\s*y\s*:\s*cy\s*\}/);
+    expect(vfxSrc).toMatch(/const\s+CALLOUT_SAMPLE_OFFSETS\b/);
+    expect(vfxSrc).toMatch(/const\s+CALLOUT_FALLBACK_DY_ORDER\b/);
+    expect(vfxSrc).toMatch(/const\s+CALLOUT_FALLBACK_DX_ORDER\b/);
+    expect(vfxSrc).toMatch(/const\s+CALLOUT_FOE_FRONT_DX_ORDER\b/);
   });
 });

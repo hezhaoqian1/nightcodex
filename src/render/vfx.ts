@@ -59,6 +59,16 @@ export interface UnitVfxTransform {
   readonly isFainting?: boolean;
 }
 
+export interface MutableUnitVfxTransform {
+  offsetX: number;
+  offsetY: number;
+  scaleX: number;
+  scaleY: number;
+  hitFlash: number;
+  alpha: number;
+  isFainting?: boolean;
+}
+
 export interface VfxTriggerContext {
   readonly sourcePos?: Point2D;
   readonly targetPos?: Point2D;
@@ -251,6 +261,7 @@ interface ParticleSlot {
   accentColor: string;
   alpha: number;
   freezeDuringHitstop: boolean;
+  suppressCoreFlare: boolean;
 }
 
 type StageEffectKind =
@@ -493,6 +504,7 @@ function createEmptyParticleSlot(): ParticleSlot {
     accentColor: PALETTE.inkDeep,
     alpha: 1,
     freezeDuringHitstop: false,
+    suppressCoreFlare: false,
   };
 }
 
@@ -702,6 +714,25 @@ const DASH_DEFEAT_SEAL: number[] = [7, 5];
 const DASH_BIND_SEAL: number[] = [8, 5];
 const RAGE_FANG_OFFSETS = [-22, 0, 22] as const;
 const SIGN_PAIR = [-1, 1] as const;
+const CALLOUT_SAMPLE_OFFSETS = [0, 25, 55, 80, 120, 200, 320, 480, 600, 720] as const;
+const CALLOUT_PREFER_RIGHT_DX_ORDER = [0, 74, 148, -74, 222, 296, -128, 370] as const;
+const CALLOUT_FOE_FRONT_DX_ORDER = [
+  148, -132, 180, 204, -168, 256, -204, 284, -228, 308, 326, 0, -94, 94,
+] as const;
+const CALLOUT_FAR_RIGHT_DX_ORDER = [0, 112, 212, -112, -212, -310, -400] as const;
+const CALLOUT_DEFAULT_DX_ORDER = [0, 94, -94, 188, -188, 282, -282] as const;
+const CALLOUT_LEVELUP_DEFAULT_DX_ORDER = [0, -72, 72, -144, 144, -216, 216, -288, 288] as const;
+const CALLOUT_LEVELUP_RIGHT_DX_ORDER = [0, -72, -144, -216, -288, -360, 72, 144] as const;
+const CALLOUT_DY_PHASES: readonly (readonly number[])[] = [
+  [0, -14, -28, -42, -68, -106, -136],
+  [36, 72, 108, 144],
+];
+const CALLOUT_FALLBACK_DY_ORDER = [
+  0, -14, 28, -28, 56, 84, -42, 112, 140, -70, 168, -94, 196, 224,
+] as const;
+const CALLOUT_FALLBACK_DX_ORDER = [
+  0, 72, -72, 144, -144, 216, -216, 288, -288, 360, -360, 432, -432, 504, -504, 576, -576,
+] as const;
 const CALLOUT_ELEMENT_EMBLEM_OPTS: Readonly<Record<ElementId, EmblemOptions>> = {
   metal: { color: ELEMENT_COLORS.metal },
   wood: { color: ELEMENT_COLORS.wood },
@@ -848,6 +879,7 @@ function getSkillTierRank(tier: SkillVisualTier | undefined, isDetonate: boolean
 export class BattleVfxDirector {
   private reducedMotion: boolean;
   private reducedStimulusExplicit: boolean;
+  private bossHudActive = false;
   private readonly calloutClarity: boolean;
   private readonly maxVisibleCallouts: number;
   private nextCalloutSeq = 0;
@@ -858,9 +890,18 @@ export class BattleVfxDirector {
 
   private hitstopRemainingMs = 0;
   private readonly pendingHitstops: PendingHitstop[] = [];
-  // Reusable scratch buffers for merged hitstop intervals within a single update() step (zero per-frame GC).
+  // Reusable scratch buffers (zero per-frame GC).
   private readonly frameFreezeStarts: number[] = [];
   private readonly frameFreezeEnds: number[] = [];
+  private readonly transformScratch: MutableUnitVfxTransform = {
+    offsetX: 0,
+    offsetY: 0,
+    scaleX: 1,
+    scaleY: 1,
+    hitFlash: 0,
+    alpha: 1,
+  };
+  private readonly calloutPosScratch: { x: number; y: number } = { x: 0, y: 0 };
   private readonly pendingBindClearTimers: PendingBindClear[] = [];
 
   private readonly stageEffects: StageEffect[] = [];
@@ -1442,6 +1483,10 @@ export class BattleVfxDirector {
     return this.reducedStimulusExplicit || this.reducedMotion;
   }
 
+  public setBossHudActive(active: boolean): void {
+    this.bossHudActive = active === true;
+  }
+
   public trigger(event: BattleEventView, ctx?: VfxTriggerContext): void {
     const rng = createVisualRng(hashVisualSeed(event.id));
     const kind: BattleEventKind = event.kind;
@@ -1660,6 +1705,7 @@ export class BattleVfxDirector {
   }
 
   public clear(releaseCaches = false): void {
+    this.bossHudActive = false;
     this.elapsedClockMs = 0;
     this.lastShownGlobalFlashClockMs = Number.NEGATIVE_INFINITY;
     this.globalFlashBeatAnchorMs = Number.NEGATIVE_INFINITY;
@@ -1688,6 +1734,7 @@ export class BattleVfxDirector {
       if (slot !== undefined) {
         slot.active = false;
         slot.ageMs = 0;
+        slot.suppressCoreFlare = false;
       }
     }
     this.activeParticleCount = 0;
@@ -1698,9 +1745,11 @@ export class BattleVfxDirector {
     return this.hitstopRemainingMs;
   }
 
-  public getCameraOffset(): Point2D {
+  public getCameraOffsetInto(out: { x: number; y: number }): { x: number; y: number } {
     if (this.shakes.length === 0 || this.reducedMotion) {
-      return ZERO_POINT;
+      out.x = 0;
+      out.y = 0;
+      return out;
     }
 
     const calmRecoilOnly = this.isReducedStimulus();
@@ -1732,15 +1781,30 @@ export class BattleVfxDirector {
     const softX = MAX_CAMERA_OFFSET_PX * Math.tanh(rawX / MAX_CAMERA_OFFSET_PX);
     const softY = MAX_CAMERA_OFFSET_PX * Math.tanh(rawY / MAX_CAMERA_OFFSET_PX);
 
-    return {
-      x: softX === 0 ? 0 : softX,
-      y: softY === 0 ? 0 : softY,
-    };
+    out.x = softX === 0 ? 0 : softX;
+    out.y = softY === 0 ? 0 : softY;
+    return out;
   }
 
-  public getUnitTransform(unitId: string): UnitVfxTransform {
+  public getCameraOffset(): Point2D {
+    if (this.shakes.length === 0 || this.reducedMotion) {
+      return ZERO_POINT;
+    }
+    return this.getCameraOffsetInto({ x: 0, y: 0 });
+  }
+
+  private computeUnitTransform(unitId: string, out: MutableUnitVfxTransform): boolean {
     if (!unitId) {
-      return IDENTITY_TRANSFORM;
+      out.offsetX = 0;
+      out.offsetY = 0;
+      out.scaleX = 1;
+      out.scaleY = 1;
+      out.hitFlash = 0;
+      out.alpha = 1;
+      if (out.isFainting !== undefined) {
+        delete out.isFainting;
+      }
+      return false;
     }
 
     let offsetX = 0;
@@ -1936,17 +2000,56 @@ export class BattleVfxDirector {
     }
 
     if (!touched) {
-      return IDENTITY_TRANSFORM;
+      out.offsetX = 0;
+      out.offsetY = 0;
+      out.scaleX = 1;
+      out.scaleY = 1;
+      out.hitFlash = 0;
+      out.alpha = 1;
+      if (out.isFainting !== undefined) {
+        delete out.isFainting;
+      }
+      return false;
     }
 
+    out.offsetX = offsetX;
+    out.offsetY = offsetY;
+    out.scaleX = scaleX;
+    out.scaleY = scaleY;
+    out.hitFlash = clamp(hitFlash, 0, 1);
+    out.alpha = clamp(alpha, 0, 1);
+    if (isFainting) {
+      out.isFainting = true;
+    } else if (out.isFainting !== undefined) {
+      delete out.isFainting;
+    }
+    return true;
+  }
+
+  public getUnitTransformInto(
+    unitId: string,
+    out: MutableUnitVfxTransform,
+  ): UnitVfxTransform {
+    this.computeUnitTransform(unitId, out);
+    return out;
+  }
+
+  public getUnitTransform(unitId: string): UnitVfxTransform {
+    if (!unitId) {
+      return IDENTITY_TRANSFORM;
+    }
+    const scratch = this.transformScratch;
+    if (!this.computeUnitTransform(unitId, scratch)) {
+      return IDENTITY_TRANSFORM;
+    }
     return {
-      offsetX,
-      offsetY,
-      scaleX,
-      scaleY,
-      hitFlash: clamp(hitFlash, 0, 1),
-      alpha: clamp(alpha, 0, 1),
-      ...(isFainting ? { isFainting: true } : {}),
+      offsetX: scratch.offsetX,
+      offsetY: scratch.offsetY,
+      scaleX: scratch.scaleX,
+      scaleY: scratch.scaleY,
+      hitFlash: scratch.hitFlash,
+      alpha: scratch.alpha,
+      ...(scratch.isFainting === true ? { isFainting: true } : {}),
     };
   }
 
@@ -2753,6 +2856,7 @@ export class BattleVfxDirector {
       secondaryColor,
       false,
       rng,
+      suppressCoreFlare,
     );
 
     const positiveHitVal = extractPositiveInt(event.value);
@@ -3023,6 +3127,7 @@ export class BattleVfxDirector {
       accentColor,
       true,
       rng,
+      suppressCoreFlare,
     );
 
     const positiveCritVal = extractPositiveInt(event.value);
@@ -3071,6 +3176,7 @@ export class BattleVfxDirector {
     secondaryColor: string,
     isCrit: boolean,
     rng: () => number,
+    suppressCoreFlare = false,
   ): void {
     const effectiveCount = this.resolveParticleBurstCount(count);
     if (effectiveCount <= 0) {
@@ -3079,6 +3185,8 @@ export class BattleVfxDirector {
     const baseAngle = Math.atan2(dir.y, dir.x);
     const durationMs = isCrit ? 400 : 300;
     const denom = Math.max(1, effectiveCount - 1);
+    const ivoryFallback =
+      secondaryColor !== WARM_IVORY_GLOW ? secondaryColor : PALETTE.amberPrimary;
 
     for (let i = 0; i < effectiveCount; i++) {
       const slot = this.acquireParticleSlot();
@@ -3090,8 +3198,9 @@ export class BattleVfxDirector {
       slot.durationMs = durationMs;
       slot.x = targetPos.x + (rng() - 0.5) * (isCrit ? 20 : 14);
       slot.y = targetPos.y + (rng() - 0.5) * (isCrit ? 20 : 14);
-      slot.alpha = 1;
+      slot.alpha = suppressCoreFlare ? 0.65 : 1;
       slot.freezeDuringHitstop = true;
+      slot.suppressCoreFlare = suppressCoreFlare;
 
       if (element === 'fire') {
         const horiz = (rng() - 0.5) * (isCrit ? 190 : 120) + Math.cos(baseAngle) * (isCrit ? 75 : 42);
@@ -3106,7 +3215,13 @@ export class BattleVfxDirector {
         slot.angle = -Math.PI * 0.5 + (rng() - 0.5) * 0.6;
         slot.spin = (rng() - 0.5) * 7;
         slot.color =
-          i % 3 === 0 ? WARM_IVORY_GLOW : i % 3 === 1 ? PALETTE.amberBright : PALETTE.elFire;
+          i % 3 === 0
+            ? suppressCoreFlare
+              ? PALETTE.amberPrimary
+              : WARM_IVORY_GLOW
+            : i % 3 === 1
+              ? PALETTE.amberBright
+              : PALETTE.elFire;
         slot.accentColor =
           slot.color === WARM_IVORY_GLOW ? PALETTE.amberBright : PALETTE.inkDeep;
       } else if (element === 'water') {
@@ -3120,7 +3235,13 @@ export class BattleVfxDirector {
         slot.angle = angle;
         slot.spin = 0;
         slot.color =
-          i % 3 === 0 ? WARM_IVORY_GLOW : i % 2 === 0 ? PALETTE.elWater : PALETTE.jadeBright;
+          i % 3 === 0
+            ? suppressCoreFlare
+              ? ivoryFallback
+              : WARM_IVORY_GLOW
+            : i % 2 === 0
+              ? PALETTE.elWater
+              : PALETTE.jadeBright;
         slot.accentColor =
           slot.color === WARM_IVORY_GLOW ? PALETTE.elWater : PALETTE.inkDeep;
       } else if (element === 'wood') {
@@ -3148,7 +3269,13 @@ export class BattleVfxDirector {
         slot.angle = angle;
         slot.spin = 0;
         slot.color =
-          i % 3 === 0 ? WARM_IVORY_GLOW : i % 3 === 1 ? PALETTE.elMetal : PALETTE.amberBright;
+          i % 3 === 0
+            ? suppressCoreFlare
+              ? PALETTE.amberPrimary
+              : WARM_IVORY_GLOW
+            : i % 3 === 1
+              ? PALETTE.elMetal
+              : PALETTE.amberBright;
         slot.accentColor =
           slot.color === WARM_IVORY_GLOW ? PALETTE.elMetal : PALETTE.inkDeep;
       } else if (element === 'earth') {
@@ -3183,6 +3310,16 @@ export class BattleVfxDirector {
             : secondaryColor;
         slot.accentColor =
           slot.color === WARM_IVORY_GLOW ? PALETTE.amberBright : PALETTE.inkDeep;
+      }
+
+      if (suppressCoreFlare) {
+        if (slot.color === WARM_IVORY_GLOW) {
+          slot.color = ivoryFallback;
+        }
+        if (slot.accentColor === WARM_IVORY_GLOW) {
+          slot.accentColor = PALETTE.amberPrimary;
+        }
+        slot.alpha = Math.min(slot.alpha, 0.65);
       }
     }
   }
@@ -3296,6 +3433,7 @@ export class BattleVfxDirector {
       event.targetId,
       startAge,
     );
+    const suppressCoreFlare = !flashAllowed;
 
     this.pushStageEffect({
       kind: 'frost_ring',
@@ -3318,7 +3456,7 @@ export class BattleVfxDirector {
       label: '',
       isHeavy: true,
       isBackRow: backRow,
-      suppressCoreFlare: !flashAllowed,
+      suppressCoreFlare,
     });
 
     // Target-localized shatter core flash across hitstop + initial recoil
@@ -3368,10 +3506,17 @@ export class BattleVfxDirector {
       slot.angle = rng() * Math.PI * 2;
       slot.spin = (rng() - 0.5) * 11;
       slot.color =
-        i % 4 === 0 ? WARM_IVORY_GLOW : isWater ? PALETTE.elWater : PALETTE.jadeBright;
+        i % 4 === 0
+          ? suppressCoreFlare
+            ? PALETTE.amberPrimary
+            : WARM_IVORY_GLOW
+          : isWater
+            ? PALETTE.elWater
+            : PALETTE.jadeBright;
       slot.accentColor = isWater ? PALETTE.jadeBright : PALETTE.textPrimary;
-      slot.alpha = 1;
+      slot.alpha = suppressCoreFlare ? 0.65 : 1;
       slot.freezeDuringHitstop = true;
+      slot.suppressCoreFlare = suppressCoreFlare;
     }
 
     this.spawnCallout(
@@ -4918,7 +5063,7 @@ export class BattleVfxDirector {
             ? CLARITY_MINOR_DURATION_MS
             : MINOR_CALLOUT_DURATION_MS
           : VFX_TIMING_MS.calloutTotal;
-    const sampleOffsets = [0, 25, 55, 80, 120, 200, 320, 480, 600, 720] as const;
+    const isLevelUp = meta?.isLevelUp === true;
     const plate = BATTLE_FIXED_ANCHORS.foePrimaryPlate;
     const plateLeft = plate.cx - plate.width * 0.5;
     const plateRight = plate.cx + plate.width * 0.5;
@@ -4933,27 +5078,50 @@ export class BattleVfxDirector {
       baseHalfH = halfH,
       popScale = 1,
     ): boolean => {
-      for (const dt of sampleOffsets) {
+      for (let sIdx = 0; sIdx < CALLOUT_SAMPLE_OFFSETS.length; sIdx += 1) {
+        const dt = CALLOUT_SAMPLE_OFFSETS[sIdx]!;
         const clampedDt = Math.min(dt, totalMs);
         const drawY = candY + this.computeCalloutOffsetY(clampedDt, totalMs);
         const curScale = resolveScaleAtAge(clampedDt, popScale);
         const effHalfW = curScale > 1.12 ? halfW : baseHalfW;
         const effHalfH = curScale > 1.12 ? halfH : baseHalfH;
+        const topY = drawY - effHalfH;
+        const botY = drawY + effHalfH;
+        if (topY < 56 || botY > VIEWPORT.height - 148) {
+          return true;
+        }
         // Never overlap top-left .nc-whisper-bar (x: 16..426, y: 58..84 + safety margin)
-        if (candX - effHalfW < 436 && drawY - effHalfH < 90) {
+        if (candX - effHalfW < 436 && topY < 90) {
+          return true;
+        }
+        if (isLevelUp) {
+          // Explore-stage level-up banners exclude ONLY explore HUD zones (top bar, whisper bar, top-right minimap, bottom party dock)
+          if (candX + effHalfW > 1050 && topY < 316) {
+            return true;
+          }
+          continue;
+        }
+        // Never overlap Boss HUD Bar + Charge Strip (x: 234..946, y: 96..192) during boss battles
+        if (
+          this.bossHudActive &&
+          candX + effHalfW > 234 &&
+          candX - effHalfW < 946 &&
+          botY > 96 &&
+          topY < 192
+        ) {
           return true;
         }
         // Never overlap foePrimaryPlate, its sub-ribbon (y=199..219), or wide 4-unit turnOrderRail
         if (
           candX + effHalfW > plateLeft - 6 &&
           candX - effHalfW < plateRight + 6 &&
-          drawY + effHalfH > plate.y - 6 &&
-          drawY - effHalfH < plate.y + plate.height + 28
+          botY > plate.y - 6 &&
+          topY < plate.y + plate.height + 28
         ) {
           return true;
         }
         if (
-          drawY - effHalfH < rail.y + 22 &&
+          topY < rail.y + 22 &&
           candX + effHalfW > rail.x - 270 &&
           candX - effHalfW < rail.x + 270
         ) {
@@ -4963,8 +5131,8 @@ export class BattleVfxDirector {
         if (
           candX + effHalfW > 712 &&
           candX - effHalfW < 848 &&
-          drawY + effHalfH > 244 &&
-          drawY - effHalfH < 382
+          botY > 244 &&
+          topY < 382
         ) {
           return true;
         }
@@ -4972,29 +5140,29 @@ export class BattleVfxDirector {
         if (
           candX + effHalfW > 368 &&
           candX - effHalfW < 492 &&
-          drawY + effHalfH > 248 &&
-          drawY - effHalfH < 376
+          botY > 248 &&
+          topY < 376
         ) {
           return true;
         }
         if (
           candX + effHalfW > 270 &&
           candX - effHalfW < 590 &&
-          drawY + effHalfH > 390 &&
-          drawY - effHalfH < 424
+          botY > 390 &&
+          topY < 424
         ) {
           return true;
         }
         // Never overlap .nc-binding-bar (12..790, y >= 424)
-        if (candX - effHalfW < 790 && drawY + effHalfH > 424) {
+        if (candX - effHalfW < 790 && botY > 424) {
           return true;
         }
         // Never overlap foeBackSlots[0] (966, 334) `[J] 越排目标` pill (916..1016, 262..282), creature crown & shatter ring (256..382)
         if (
           candX + effHalfW > 916 &&
           candX - effHalfW < 1016 &&
-          drawY + effHalfH > 256 &&
-          drawY - effHalfH < 382
+          botY > 256 &&
+          topY < 382
         ) {
           return true;
         }
@@ -5002,8 +5170,8 @@ export class BattleVfxDirector {
         if (
           candX + effHalfW > 1106 &&
           candX - effHalfW < 1206 &&
-          drawY + effHalfH > 256 &&
-          drawY - effHalfH < 382
+          botY > 256 &&
+          topY < 382
         ) {
           return true;
         }
@@ -5011,24 +5179,21 @@ export class BattleVfxDirector {
         if (
           candX + effHalfW > 148 &&
           candX - effHalfW < 244 &&
-          drawY + effHalfH > 174 &&
-          drawY - effHalfH < 274
+          botY > 174 &&
+          topY < 274
         ) {
           return true;
         }
         if (
           candX + effHalfW > 218 &&
           candX - effHalfW < 298 &&
-          drawY + effHalfH > 270 &&
-          drawY - effHalfH < 366
+          botY > 270 &&
+          topY < 366
         ) {
           return true;
         }
         // Never overlap foeBack mini-plate below back-row foe slot (minX = foeFront.x + 80 = 860)
-        if (candX + effHalfW > 860 && drawY + effHalfH > 382) {
-          return true;
-        }
-        if (drawY - effHalfH < 56 || drawY + effHalfH > VIEWPORT.height - 148) {
+        if (candX + effHalfW > 860 && botY > 382) {
           return true;
         }
       }
@@ -5089,8 +5254,8 @@ export class BattleVfxDirector {
           continue;
         }
         const minGapY = Math.max(34, existingHalfH + halfH + 4);
-        for (const offset of sampleOffsets) {
-          const dt = overlapStart + offset;
+        for (let sIdx = 0; sIdx < CALLOUT_SAMPLE_OFFSETS.length; sIdx += 1) {
+          const dt = overlapStart + CALLOUT_SAMPLE_OFFSETS[sIdx]!;
           if (dt > overlapEnd) {
             break;
           }
@@ -5105,6 +5270,12 @@ export class BattleVfxDirector {
         }
       }
       return false;
+    };
+
+    const setScratchPos = (rx: number, ry: number): { x: number; y: number } => {
+      this.calloutPosScratch.x = rx;
+      this.calloutPosScratch.y = ry;
+      return this.calloutPosScratch;
     };
 
     const findClearPosition = (
@@ -5125,17 +5296,30 @@ export class BattleVfxDirector {
       const boundMaxX = Math.min(VIEWPORT.width - 64, VIEWPORT.width - halfW - VIEWPORT.safePadding);
       const clampedX = clamp(startX, boundMinX, boundMaxX);
 
-      // Target-side midline anchoring: foe callouts (>= 640) stay on foe side (>= 550, left edge >= 500),
+      // Target-side midline anchoring (battle only; skipped for explore-stage isLevelUp banners):
+      // foe callouts (>= 640) stay on foe side (>= 550, left edge >= 500),
       // ally callouts (< 640) stay on ally side (<= 730, right edge <= 780).
-      const isFoeAnchor = sideAnchorX >= 640;
-      const sideMinX = isFoeAnchor ? Math.max(boundMinX, 550) : boundMinX;
-      const sideMaxX = isFoeAnchor ? boundMaxX : Math.min(boundMaxX, 730);
-      const strictSideMinX = isFoeAnchor
-        ? Math.min(sideMaxX, Math.max(sideMinX, 500 + halfW))
-        : boundMinX;
-      const strictSideMaxX = isFoeAnchor
-        ? sideMaxX
-        : Math.max(sideMinX, Math.min(sideMaxX, 780 - halfW));
+      const isFoeAnchor = !isLevelUp && sideAnchorX >= 640;
+      const sideMinX = isLevelUp
+        ? boundMinX
+        : isFoeAnchor
+          ? Math.max(boundMinX, 550)
+          : boundMinX;
+      const sideMaxX = isLevelUp
+        ? boundMaxX
+        : isFoeAnchor
+          ? boundMaxX
+          : Math.min(boundMaxX, 730);
+      const strictSideMinX = isLevelUp
+        ? boundMinX
+        : isFoeAnchor
+          ? Math.min(sideMaxX, Math.max(sideMinX, 500 + halfW))
+          : boundMinX;
+      const strictSideMaxX = isLevelUp
+        ? boundMaxX
+        : isFoeAnchor
+          ? sideMaxX
+          : Math.max(sideMinX, Math.min(sideMaxX, 780 - halfW));
 
       const baseHalfW = estimateHalfW(candText, candFs, candHasElement, candBanner, 1);
       const baseHalfH = estimateHalfH(candFs, candBanner, 1);
@@ -5148,50 +5332,51 @@ export class BattleVfxDirector {
         clampedX <= strictSideMaxX &&
         isClear(clampedX, startY)
       ) {
-        return { x: clampedX, y: startY };
+        return setScratchPos(clampedX, startY);
       }
-      // Phase 1: stay at or above crown (dy <= 0); route front-foe callouts cleanly into center/right flank sky
+      // Phase 1: stay at or above crown (dy <= 0); route front-foe callouts cleanly into enemy-side right/tight flank sky
       // Phase 2: only fall back below crown (dy > 0) in non-crown lanes if all above-crown lanes are occupied
       const preferRight = clampedX < 280;
-      const isFoeFrontZone = clampedX >= 640 && clampedX <= 900;
-      const dxOrder = preferRight
-        ? [0, 74, 148, -74, 222, 296, -128, 370]
-        : isFoeFrontZone
-          ? [-204, 204, -228, 228, -168, 248, 284, 308, 326, 0, -94, 94]
-          : clampedX > 900
-            ? [0, 112, 212, -112, -212, -310, -400]
-            : [0, 94, -94, 188, -188, 282, -282];
-      const dyPhases: readonly (readonly number[])[] = [
-        [0, -14, -28, -42, -68, -106, -136],
-        [36, 72, 108, 144],
-      ];
-      for (const dyOrder of dyPhases) {
-        for (const dx of dxOrder) {
-          const cx = clampedX + dx;
+      const isFoeFrontZone = !isLevelUp && clampedX >= 640 && clampedX <= 900;
+      const dxOrder: readonly number[] = isLevelUp
+        ? clampedX + halfW > 1050
+          ? CALLOUT_LEVELUP_RIGHT_DX_ORDER
+          : CALLOUT_LEVELUP_DEFAULT_DX_ORDER
+        : preferRight
+          ? CALLOUT_PREFER_RIGHT_DX_ORDER
+          : isFoeFrontZone
+            ? CALLOUT_FOE_FRONT_DX_ORDER
+            : clampedX > 900
+              ? CALLOUT_FAR_RIGHT_DX_ORDER
+              : CALLOUT_DEFAULT_DX_ORDER;
+      for (let pIdx = 0; pIdx < CALLOUT_DY_PHASES.length; pIdx += 1) {
+        const dyOrder = CALLOUT_DY_PHASES[pIdx]!;
+        for (let xIdx = 0; xIdx < dxOrder.length; xIdx += 1) {
+          const cx = clampedX + dxOrder[xIdx]!;
           if (cx < strictSideMinX || cx > strictSideMaxX) {
             continue;
           }
-          for (const dy of dyOrder) {
-            const cy = startY + dy;
+          for (let yIdx = 0; yIdx < dyOrder.length; yIdx += 1) {
+            const cy = startY + dyOrder[yIdx]!;
             if (isClear(cx, cy)) {
-              return { x: cx, y: cy };
+              return setScratchPos(cx, cy);
             }
           }
         }
         // Wide crit/advantage callouts near the stage edge may have boundMaxX/boundMinX between dx steps
         const edgeX = isFoeAnchor ? strictSideMaxX : strictSideMinX;
         if (edgeX >= strictSideMinX && edgeX <= strictSideMaxX) {
-          for (const dy of dyOrder) {
-            const cy = startY + dy;
+          for (let yIdx = 0; yIdx < dyOrder.length; yIdx += 1) {
+            const cy = startY + dyOrder[yIdx]!;
             if (isClear(edgeX, cy)) {
-              return { x: edgeX, y: cy };
+              return setScratchPos(edgeX, cy);
             }
           }
         }
       }
       // Phase 3: crowded AoE fallback — never stack two callouts pixel-on-pixel; keep strictly clear of
-      // top-HUD / whisper-bar / bottom-dock / .nc-binding-bar / foePrimaryPlate / turnOrderRail AND
-      // preserve creature-crown boxes & back-foe mini-plates (relaxed tight padding).
+      // top-HUD / whisper-bar / bottom-dock / (explore minimap OR battle binding-bar/bossHud/foePrimaryPlate/turnOrderRail)
+      // AND preserve creature-crown boxes & back-foe mini-plates in battle (relaxed tight padding).
       const intersectsPhase3CoreHud = (
         cx: number,
         topY: number,
@@ -5202,6 +5387,18 @@ export class BattleVfxDirector {
           return true;
         }
         if (cx - checkHalfW < 436 && topY < 90) {
+          return true;
+        }
+        if (isLevelUp) {
+          return cx + checkHalfW > 1050 && topY < 316;
+        }
+        if (
+          this.bossHudActive &&
+          cx + checkHalfW > 234 &&
+          cx - checkHalfW < 946 &&
+          botY > 96 &&
+          topY < 192
+        ) {
           return true;
         }
         if (cx - checkHalfW < 790 && botY > 424) {
@@ -5248,6 +5445,9 @@ export class BattleVfxDirector {
         if (intersectsPhase3CoreHud(cx, topY, botY, checkHalfW)) {
           return true;
         }
+        if (isLevelUp) {
+          return false;
+        }
         // Keep back-foe mini-plates clear (x > 860, y > 384)
         if (cx + baseCrownHalfW > 860 && botY > 384) {
           return true;
@@ -5279,17 +5479,15 @@ export class BattleVfxDirector {
         }
         return false;
       };
-      const fallbackDyOrder = [0, -14, 28, -28, 56, 84, -42, 112, 140, -70, 168, -94, 196, 224];
-      const fallbackDxOrder = [0, 72, -72, 144, -144, 216, -216, 288, -288, 360, -360, 432, -432, 504, -504, 576, -576];
-      for (const dy of fallbackDyOrder) {
-        const cy = startY + dy;
+      for (let dyIdx = 0; dyIdx < CALLOUT_FALLBACK_DY_ORDER.length; dyIdx += 1) {
+        const cy = startY + CALLOUT_FALLBACK_DY_ORDER[dyIdx]!;
         const topY = cy + this.computeCalloutOffsetY(totalMs, totalMs) - baseHalfH;
         const botY = cy + baseHalfH;
         if (topY < 56 || botY > VIEWPORT.height - 148) {
           continue;
         }
-        for (const dx of fallbackDxOrder) {
-          const cx = clampedX + dx;
+        for (let dxIdx = 0; dxIdx < CALLOUT_FALLBACK_DX_ORDER.length; dxIdx += 1) {
+          const cx = clampedX + CALLOUT_FALLBACK_DX_ORDER[dxIdx]!;
           if (cx < sideMinX || cx > sideMaxX) {
             continue;
           }
@@ -5297,23 +5495,31 @@ export class BattleVfxDirector {
             continue;
           }
           if (!collidesWithExisting(cx, cy, halfW, halfH, skipIdx, candStartAge)) {
-            return { x: cx, y: cy };
+            return setScratchPos(cx, cy);
           }
         }
       }
-      // Single-pass deterministic fallback sweep (preserving creature crowns & mini-plates):
+      // Single-pass deterministic fallback sweep (preserving creature crowns & mini-plates, zero heap allocations):
       // strictly prefers target-side strict -> target-side relaxed -> full-stage (only for legacy !calloutClarity bursts).
       const minCy = Math.ceil(56 + baseHalfH - this.computeCalloutOffsetY(totalMs, totalMs));
       const maxCy = Math.floor(VIEWPORT.height - 148 - baseHalfH);
       const sweepMinX = this.calloutClarity ? sideMinX : boundMinX;
       const sweepMaxX = this.calloutClarity ? sideMaxX : boundMaxX;
-      let bestStrictPos: { x: number; y: number } | null = null;
+      let hasBestStrict = false;
+      let bestStrictX = 0;
+      let bestStrictY = 0;
       let bestStrictDistSq = Number.POSITIVE_INFINITY;
-      let bestSidePos: { x: number; y: number } | null = null;
+      let hasBestSide = false;
+      let bestSideX = 0;
+      let bestSideY = 0;
       let bestSideDistSq = Number.POSITIVE_INFINITY;
-      let bestAnyPos: { x: number; y: number } | null = null;
+      let hasBestAny = false;
+      let bestAnyX = 0;
+      let bestAnyY = 0;
       let bestAnyDistSq = Number.POSITIVE_INFINITY;
-      let bestCoreHudPos: { x: number; y: number } | null = null;
+      let hasBestCoreHud = false;
+      let bestCoreHudX = 0;
+      let bestCoreHudY = 0;
       let bestCoreHudDistSq = Number.POSITIVE_INFINITY;
       const considerSweepRow = (
         cy: number,
@@ -5342,34 +5548,42 @@ export class BattleVfxDirector {
             if (cx >= strictSideMinX && cx <= strictSideMaxX) {
               if (distSq < bestStrictDistSq) {
                 bestStrictDistSq = distSq;
-                bestStrictPos = { x: cx, y: cy };
+                bestStrictX = cx;
+                bestStrictY = cy;
+                hasBestStrict = true;
               }
             } else if (cx >= sideMinX && cx <= sideMaxX) {
               if (distSq < bestSideDistSq) {
                 bestSideDistSq = distSq;
-                bestSidePos = { x: cx, y: cy };
+                bestSideX = cx;
+                bestSideY = cy;
+                hasBestSide = true;
               }
             } else if (distSq < bestAnyDistSq) {
               bestAnyDistSq = distSq;
-              bestAnyPos = { x: cx, y: cy };
+              bestAnyX = cx;
+              bestAnyY = cy;
+              hasBestAny = true;
             }
           } else if (distSq < bestCoreHudDistSq) {
             bestCoreHudDistSq = distSq;
-            bestCoreHudPos = { x: cx, y: cy };
+            bestCoreHudX = cx;
+            bestCoreHudY = cy;
+            hasBestCoreHud = true;
           }
         }
       };
       for (let cy = minCy; cy <= maxCy; cy += 16) {
         considerSweepRow(cy, sweepMinX, sweepMaxX, true, halfW, halfH);
       }
-      if (bestStrictPos !== null) {
-        return bestStrictPos;
+      if (hasBestStrict) {
+        return setScratchPos(bestStrictX, bestStrictY);
       }
-      if (bestSidePos !== null) {
-        return bestSidePos;
+      if (hasBestSide) {
+        return setScratchPos(bestSideX, bestSideY);
       }
-      if (bestAnyPos !== null) {
-        return bestAnyPos;
+      if (hasBestAny) {
+        return setScratchPos(bestAnyX, bestAnyY);
       }
       // Emergency single-row check immediately below the top-left whisper bar (y = 90) so tight 16-event bursts never skip the open alley above allyBack[0]
       considerSweepRow(
@@ -5380,14 +5594,14 @@ export class BattleVfxDirector {
         halfW,
         halfH,
       );
-      if (bestStrictPos !== null) {
-        return bestStrictPos;
+      if (hasBestStrict) {
+        return setScratchPos(bestStrictX, bestStrictY);
       }
-      if (bestSidePos !== null) {
-        return bestSidePos;
+      if (hasBestSide) {
+        return setScratchPos(bestSideX, bestSideY);
       }
-      if (bestAnyPos !== null) {
-        return bestAnyPos;
+      if (hasBestAny) {
+        return setScratchPos(bestAnyX, bestAnyY);
       }
       // Extreme legacy (!calloutClarity) crowded burst fallback: relax transient pop margin to base box
       // BEFORE ever sacrificing creature-crown or back-foe mini-plate clearance.
@@ -5405,20 +5619,20 @@ export class BattleVfxDirector {
           baseHalfW,
           baseHalfH,
         );
-        if (bestStrictPos !== null) {
-          return bestStrictPos;
+        if (hasBestStrict) {
+          return setScratchPos(bestStrictX, bestStrictY);
         }
-        if (bestSidePos !== null) {
-          return bestSidePos;
+        if (hasBestSide) {
+          return setScratchPos(bestSideX, bestSideY);
         }
-        if (bestAnyPos !== null) {
-          return bestAnyPos;
+        if (hasBestAny) {
+          return setScratchPos(bestAnyX, bestAnyY);
         }
       }
-      if (bestCoreHudPos !== null) {
-        return bestCoreHudPos;
+      if (hasBestCoreHud) {
+        return setScratchPos(bestCoreHudX, bestCoreHudY);
       }
-      return { x: clamp(clampedX, sideMinX, sideMaxX), y: startY };
+      return setScratchPos(clamp(clampedX, sideMinX, sideMaxX), startY);
     };
 
     const isSameClarityTarget = (existing: FloatingCallout): boolean => {
@@ -6021,10 +6235,10 @@ export class BattleVfxDirector {
     const candHalfH = estimateHalfH(safeFs, banner, candPopScale);
     const minX = Math.max(64, candHalfW + VIEWPORT.safePadding);
     const maxX = Math.min(VIEWPORT.width - 64, VIEWPORT.width - candHalfW - VIEWPORT.safePadding);
-    const jitterX = (rng() * 2 - 1) * 10;
+    const jitterX = isLevelUp ? 0 : (rng() * 2 - 1) * 10;
     const baseX = clamp(x + jitterX, minX, maxX);
     // Keep back-row foe burst callouts elevated clear of `[J] 越排目标` pill (y=262..282) & crown (y <= 236)
-    const baseY = baseX > 880 ? Math.min(y, 236) : y;
+    const baseY = !isLevelUp && baseX > 880 ? Math.min(y, 236) : y;
     const resolved = findClearPosition(baseX, baseY, candHalfW, candHalfH, -1, startAge);
 
     incomingPreview.x = resolved.x;
@@ -6072,6 +6286,7 @@ export class BattleVfxDirector {
       if (slot !== undefined && !slot.active) {
         slot.active = true;
         slot.ageMs = 0;
+        slot.suppressCoreFlare = false;
         this.activeParticleCount++;
         this.particleCursor = (idx + 1) % this.particleCapacity;
         return slot;
@@ -6099,6 +6314,7 @@ export class BattleVfxDirector {
     }
     recycled.active = true;
     recycled.ageMs = 0;
+    recycled.suppressCoreFlare = false;
     this.particleCursor = (oldestIdx + 1) % this.particleCapacity;
     return recycled;
   }
@@ -6491,8 +6707,8 @@ export class BattleVfxDirector {
           ctx.strokeStyle = p.accentColor;
           ctx.lineWidth = 0.9;
           ctx.stroke();
-          // Hot inner cinder streak (suppressed under reducedStimulus)
-          if (!reducedStimulus) {
+          // Hot inner cinder streak (suppressed under reducedStimulus or <3Hz governor flare suppression)
+          if (!reducedStimulus && !p.suppressCoreFlare) {
             ctx.beginPath();
             ctx.moveTo(-p.size * 0.4 * sc, 0);
             ctx.lineTo(p.size * 0.95 * sc, 0);
@@ -6569,8 +6785,8 @@ export class BattleVfxDirector {
           const halfW = Math.max(0.8, p.size * 0.34 * sc);
           ctx.translate(p.x, p.y);
           ctx.rotate(velAngle);
-          // Metallic streak wake (suppressed under reducedStimulus)
-          if (!reducedStimulus) {
+          // Metallic streak wake (suppressed under reducedStimulus or <3Hz governor flare suppression)
+          if (!reducedStimulus && !p.suppressCoreFlare) {
             ctx.beginPath();
             ctx.moveTo(-len * 1.35, 0);
             ctx.lineTo(len * 0.4, 0);
@@ -6723,11 +6939,14 @@ export class BattleVfxDirector {
     const alpha = t < 0.24 ? 1 : 1 - easeOutQuad((t - 0.24) / 0.76);
     if (alpha <= 0.01) return;
 
-    const e = this.reducedMotion ? 0.45 : easeOutCubic(t);
+    const rm = this.reducedMotion;
+    const rs = !rm && this.isReducedStimulus();
+    const e = rm ? 0.45 : easeOutCubic(t);
     const isCrit = effect.isCrit === true;
     const isUltimate = effect.skillTier === 'ultimate' || effect.isDetonate === true;
     const backRow = effect.isBackRow ?? isBackRowX(effect.x);
-    const elemOpts = getElementalDrawOptions(this.reducedMotion, this.isReducedStimulus());
+    const elemOpts = getElementalDrawOptions(rm, this.isReducedStimulus());
+    const untypedAlphaScale = rs ? 0.68 : 1;
 
     ctx.save();
     // Keep dashed ground telegraph ONLY for untyped fallback hits; elemental strikes use full 4-phase projectile
@@ -6737,7 +6956,7 @@ export class BattleVfxDirector {
       Number.isFinite(effect.sourceX) &&
       Number.isFinite(effect.sourceY)
     ) {
-      const lineAlpha = (1 - t / 0.55) * (this.reducedMotion ? 0.28 : 0.44);
+      const lineAlpha = (1 - t / 0.55) * (rm ? 0.28 : 0.44 * untypedAlphaScale);
       ctx.strokeStyle = withAlpha(effect.color, lineAlpha);
       ctx.lineWidth = effect.isHeavy ? 2.2 : 1.3;
       setLineDashSafe(ctx, DASH_TELEGRAPH);
@@ -6771,16 +6990,16 @@ export class BattleVfxDirector {
         ctx.save();
         ctx.rotate((Number.isFinite(effect.angle) ? effect.angle : 0) - 0.45);
         const radius = Math.min(backRow ? 60 : 84, (36 + 20 * e) * effect.scale);
-        const sweep = Math.PI * (this.reducedMotion ? 0.72 : 0.72 + 0.14 * t);
+        const sweep = Math.PI * (rm ? 0.72 : 0.72 + 0.14 * t);
 
         ctx.lineCap = 'round';
-        ctx.strokeStyle = withAlpha(PALETTE.inkDeep, alpha * (this.reducedMotion ? 0.45 : 0.88));
+        ctx.strokeStyle = withAlpha(PALETTE.inkDeep, alpha * (rm ? 0.45 : 0.88 * untypedAlphaScale));
         ctx.lineWidth = Math.max(1.2, (effect.isHeavy ? 8.5 : 5.8) * (1 - t * 0.42));
         ctx.beginPath();
         ctx.arc(0, 0, radius, -sweep * 0.5, sweep * 0.5);
         ctx.stroke();
 
-        ctx.strokeStyle = withAlpha(effect.color, alpha * (this.reducedMotion ? 0.5 : 1));
+        ctx.strokeStyle = withAlpha(effect.color, alpha * (rm ? 0.5 : untypedAlphaScale));
         ctx.lineWidth = Math.max(0.9, (effect.isHeavy ? 4.4 : 2.9) * (1 - t * 0.42));
         ctx.beginPath();
         ctx.arc(0, 0, radius, -sweep * 0.46, sweep * 0.46);
@@ -6797,20 +7016,23 @@ export class BattleVfxDirector {
     if (isCrit) {
       this.drawCritImpactOverlay(ctx, effect, t, e, alpha, elemOpts);
     } else if (effect.isHeavy) {
-      // Crisp 4-point star-diamond impact spark on advantage/ultimate hits (stroke-only in reducedMotion, attenuated in reducedStimulus)
+      // Crisp 4-point star-diamond impact spark on advantage/ultimate hits
+      // (stroke-only in reducedMotion or governor-suppressed flare, attenuated in reducedStimulus)
+      const suppressFlare = effect.suppressCoreFlare === true;
       const starR = Math.min(backRow ? 32 : 44, (20 + 14 * e) * effect.scale);
       ctx.beginPath();
       traceFourPointStar(ctx, 0, 0, starR, starR * 0.22);
-      if (!this.reducedMotion) {
+      if (!rm && !suppressFlare) {
         ctx.fillStyle = withAlpha(
           effect.secondaryColor,
           alpha * (this.isReducedStimulus() ? 0.24 : 0.62),
         );
         ctx.fill();
       }
+      const rawStrokeAlpha = alpha * (rm ? 0.4 : this.isReducedStimulus() ? 0.68 : 1);
       ctx.strokeStyle = withAlpha(
         effect.color,
-        alpha * (this.reducedMotion ? 0.4 : this.isReducedStimulus() ? 0.68 : 1),
+        suppressFlare ? Math.min(0.45, rawStrokeAlpha) : rawStrokeAlpha,
       );
       ctx.lineWidth = 1.4;
       ctx.stroke();
@@ -7179,7 +7401,8 @@ export class BattleVfxDirector {
     const rm = this.reducedMotion;
     const rs = !rm && this.isReducedStimulus();
     const elemOpts = getElementalDrawOptions(rm, rs);
-    const e = easeOutCubic(t);
+    const e = rs ? 0.55 : easeOutCubic(t);
+    const midE = rs ? 0.55 : easeOutQuad(t);
     const rawAlpha =
       t < 0.14
         ? 0.35 + 0.65 * (t / 0.14)
@@ -7210,9 +7433,9 @@ export class BattleVfxDirector {
 
     const alpha = rawAlpha * (rs ? 0.58 : 1);
 
-    // 1. Concentric expanding plinth seal ellipses
+    // 1. Concentric plinth seal ellipses (static calm radii under reducedStimulus)
     const outerRx = 28 + 56 * e;
-    const midRx = 20 + 40 * easeOutQuad(t);
+    const midRx = 20 + 40 * midE;
     const innerRx = 14 + 26 * e;
 
     ctx.beginPath();
@@ -7271,16 +7494,16 @@ export class BattleVfxDirector {
       ctx.stroke();
     }
 
-    // 3. Three ascending geometric crown chevrons with flanking jade diamond accents
+    // 3. Three geometric crown chevrons with flanking jade diamond accents (static mid-height under reducedStimulus)
     for (let ring = 0; ring < 3; ring++) {
-      const localT = clamp((t - ring * 0.14) / 0.72, 0, 1);
-      if (localT <= 0.01 || localT >= 0.99) {
+      const localT = rs ? 0.5 : clamp((t - ring * 0.14) / 0.72, 0, 1);
+      if (!rs && (localT <= 0.01 || localT >= 0.99)) {
         continue;
       }
-      const sinEnv = Math.sin(localT * Math.PI);
+      const sinEnv = rs ? 1 : Math.sin(localT * Math.PI);
       const ringAlpha = alpha * sinEnv;
-      const liftY = -(48 + 92 * easeOutCubic(localT));
-      const span = 22 + (1 - localT) * 14;
+      const liftY = rs ? -(74 + ring * 22) : -(48 + 92 * easeOutCubic(localT));
+      const span = rs ? 28 - ring * 2 : 22 + (1 - localT) * 14;
 
       ctx.beginPath();
       ctx.moveTo(-span, liftY + 8);
@@ -7318,11 +7541,13 @@ export class BattleVfxDirector {
 
     ctx.save();
     ctx.translate(effect.x, effect.y);
-    // Layered abstract ink-and-jade echo afterimage silhouette at 0.30 peak alpha
+    // Layered abstract ink-and-jade echo afterimage silhouette (stroke-only in reducedMotion)
     ctx.beginPath();
     traceDiamond(ctx, 0, -2, 30, 40);
-    ctx.fillStyle = withAlpha(effect.color, ghostAlpha);
-    ctx.fill();
+    if (!rm) {
+      ctx.fillStyle = withAlpha(effect.color, ghostAlpha);
+      ctx.fill();
+    }
     ctx.strokeStyle = withAlpha(effect.secondaryColor, ghostAlpha * 1.15);
     ctx.lineWidth = 1.5;
     setLineDashSafe(ctx, DASH_MISS_GHOST);
@@ -7598,10 +7823,12 @@ export class BattleVfxDirector {
     ctx.translate(effect.x, curY);
     ctx.globalAlpha = alpha;
 
-    // Chamfered square stone seal stamp frame (hoisted module helper, zero per-frame closure allocation)
+    // Chamfered square stone seal stamp frame (hoisted module helper, stroke-only in reducedMotion)
     traceChamferedSquare(ctx, half, cham);
-    ctx.fillStyle = withAlpha(PALETTE.inkDeep, rm ? 0.32 : 0.72);
-    ctx.fill();
+    if (!rm) {
+      ctx.fillStyle = withAlpha(PALETTE.inkDeep, 0.72);
+      ctx.fill();
+    }
     ctx.strokeStyle = effect.color;
     ctx.lineWidth = 2.4;
     ctx.stroke();
@@ -7993,18 +8220,18 @@ export class BattleVfxDirector {
       ctx.stroke();
     }
 
-    // Carved square seal outer jade-trimmed border + inner amberBright emblem (calm <=0.22 fill / stroke-only in reducedMotion)
+    // Carved square seal outer jade-trimmed border + inner amberBright emblem (stroke-only in reducedMotion)
     const half = 22;
-    ctx.fillStyle = withAlpha(PALETTE.inkDeep, rm ? 0.34 : 0.88);
-    ctx.fillRect(-half - 4, -half - 4, (half + 4) * 2, (half + 4) * 2);
+    if (!rm) {
+      ctx.fillStyle = withAlpha(PALETTE.inkDeep, 0.88);
+      ctx.fillRect(-half - 4, -half - 4, (half + 4) * 2, (half + 4) * 2);
+    }
 
     ctx.strokeStyle = PALETTE.jadeBright;
     ctx.lineWidth = 1.6;
     ctx.strokeRect(-half - 4, -half - 4, (half + 4) * 2, (half + 4) * 2);
 
     if (rm) {
-      ctx.fillStyle = withAlpha(effect.color, 0.3);
-      ctx.fillRect(-half, -half, half * 2, half * 2);
       ctx.strokeStyle = effect.color;
       ctx.lineWidth = 1.6;
       ctx.strokeRect(-half, -half, half * 2, half * 2);
