@@ -1450,6 +1450,116 @@ export function resolveBossBattleTacticalHint(
     boss !== undefined ? resolveUnitDisplayName(boss, bossView, content, '镇庭首领') : '镇庭首领';
   const bindingView = snapshot.battle?.binding ?? null;
 
+  // Priority 0.5: Boss actively charging ultimate — interrupt takes highest tactical priority
+  const bossCharge = state.battle.bossState?.charge ?? null;
+  if (bossAlive && bossCharge !== null) {
+    const activeView = findPartyUnitView(snapshot, activeMember, state.party.activeIndex);
+    const skillById = buildSkillLookup(content);
+    const targetingOtherFoe =
+      bindingView !== null && bindingView.targetInstanceId !== boss.uid;
+    const wantsShieldBreak = bossCharge.interruptKinds.includes('shield_break');
+    const wantsCounterElement = bossCharge.interruptKinds.includes('counter_element');
+    if (wantsShieldBreak && bossShield > 0) {
+      const activeStripSkills = resolveActiveStripShieldSkillsForUnit(
+        activeMember,
+        activeView,
+        state.battle,
+        boss,
+        skillById,
+        false,
+        state.relics,
+        content,
+      );
+      const activeCastableStrip =
+        (targetingOtherFoe
+          ? activeStripSkills.find((sk) => sk.castable && sk.isAoe)
+          : undefined) ?? activeStripSkills.find((sk) => sk.castable);
+      if (activeCastableStrip !== undefined) {
+        if (targetingOtherFoe && !activeCastableStrip.isAoe) {
+          return {
+            mode: 'battle_attack',
+            stepTag: '蓄力打断',
+            text: `「${bossName}」正蓄力大招（余盾 ${bossShield}）！先按 [Tab] 切回镇守，再按 [${activeCastableStrip.keyHint}] 施放「${activeCastableStrip.skillName}」优先破盾打断触发反噬与虚弱！`,
+            highlightAction: null,
+          };
+        }
+        return {
+          mode: 'battle_attack',
+          stepTag: '蓄力打断',
+          text: `「${bossName}」正蓄力大招（余盾 ${bossShield}）！按 [${activeCastableStrip.keyHint}] 施放「${activeCastableStrip.skillName}」优先破盾打断触发反噬与虚弱！`,
+          highlightAction: keyHintToHighlightAction(activeCastableStrip.keyHint),
+        };
+      }
+    }
+
+    if (wantsCounterElement || (wantsShieldBreak && bossShield > 0)) {
+      const activeSlots = Array.isArray(activeView?.skills)
+        ? activeView.skills.slice(0, ACTIVE_SKILL_KEY_HINTS.length)
+        : [];
+      const counterSlot = activeSlots.find((slot) => {
+        if (slot.castable === false) return false;
+        const def = skillById?.get(slot.id);
+        if (def !== undefined) {
+          if (
+            def.trigger !== 'active' ||
+            def.target === 'self' ||
+            def.target === 'ally_all' ||
+            def.effect === 'heal' ||
+            def.effect === 'shield'
+          ) {
+            return false;
+          }
+          return getWuXingAdvantageTarget(def.element) === boss.element;
+        }
+        return getWuXingAdvantageTarget(activeMember.element) === boss.element;
+      });
+      if (counterSlot !== undefined) {
+        const def = skillById?.get(counterSlot.id);
+        const isAoe = def?.target === 'enemy_all';
+        const shieldClause = bossShield > 0 ? `（余盾 ${bossShield}）` : '';
+        const actionPhrase = wantsCounterElement
+          ? `以克制技「${counterSlot.name}」优先打断触发反噬与虚弱`
+          : `施放克制技「${counterSlot.name}」优先压盾破防`;
+        if (targetingOtherFoe && !isAoe) {
+          return {
+            mode: 'battle_attack',
+            stepTag: '蓄力打断',
+            text: `「${bossName}」正蓄力大招${shieldClause}！先按 [Tab] 切回镇守，再按 [${counterSlot.keyHint}] ${actionPhrase}！`,
+            highlightAction: null,
+          };
+        }
+        return {
+          mode: 'battle_attack',
+          stepTag: '蓄力打断',
+          text: `「${bossName}」正蓄力大招${shieldClause}！按 [${counterSlot.keyHint}] ${actionPhrase}！`,
+          highlightAction: keyHintToHighlightAction(counterSlot.keyHint),
+        };
+      }
+    }
+
+    if (wantsShieldBreak && bossShield > 0 && bossCharge.remainingTurns >= 2) {
+      const benchStrip = findStripShieldBenchAllyWithRisk(state, snapshot, boss, true, content);
+      if (benchStrip !== null) {
+        return {
+          mode: 'battle_attack',
+          stepTag: '蓄力打断',
+          text: `「${bossName}」正蓄力大招（余盾 ${bossShield}）！可按 [${benchStrip.slotNumber}] 切出「${benchStrip.name}」施放「${benchStrip.skillName}」优先破盾打断触发反噬与虚弱！`,
+          highlightAction: null,
+        };
+      }
+    }
+
+    return {
+      mode: 'battle_attack',
+      stepTag: '蓄力打断',
+      text:
+        wantsShieldBreak && bossShield > 0
+          ? `「${bossName}」正蓄力大招（余盾 ${bossShield}）！优先集中火力击破护盾打断，避免吃满全阵重击！`
+          : `「${bossName}」正蓄力大招！优先按蓄力条提示打断触发反噬与虚弱！`,
+      highlightAction: null,
+    };
+  }
+
   const targetingBoss =
     bindingView !== null && boss !== undefined && bindingView.targetInstanceId === boss.uid;
   const rawBindingBondLabel =
@@ -1585,6 +1695,8 @@ export function resolveBossBattleTacticalHint(
   if (
     bossAlive &&
     bossShieldBroken &&
+    bossShield === 0 &&
+    bossCharge === null &&
     bindingView !== null &&
     bindingView.targetInstanceId === boss.uid &&
     bindingView.conditionMet === true &&

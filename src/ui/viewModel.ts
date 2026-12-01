@@ -10,6 +10,11 @@
  *   adapter (`src/ui/previewAdapter.ts`) implement `UiViewModelSource`.
  */
 
+import type {
+  BossStageChargeView,
+  BossStageHudView,
+  BossStageStatusView,
+} from '../render/bossStage';
 import type { FogState, RoomMarker } from '../render/coords';
 import type { ClanId, ElementId } from '../render/palette';
 import type {
@@ -20,7 +25,13 @@ import type {
   WuXingRelation,
 } from '../sim/index';
 
-export type { FogState, RoomMarker };
+export type {
+  BossStageChargeView,
+  BossStageHudView,
+  BossStageStatusView,
+  FogState,
+  RoomMarker,
+};
 
 export type ScreenPhase = 'base_camp' | RunPhase;
 export type RowPosition = BattleRow;
@@ -402,6 +413,7 @@ export interface BattleView {
   readonly selectedTargetName?: string | null;
   readonly selectedTargetRow?: RowPosition | null;
   readonly livingFoeCount?: number;
+  readonly bossStage?: BossStageHudView;
 }
 
 export interface NewlyBoundBeastView {

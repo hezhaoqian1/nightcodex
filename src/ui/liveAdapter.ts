@@ -10,11 +10,19 @@
  */
 
 import { SPECIES_BY_ID } from '../data/index';
+import {
+  formatChargeTargetSummary,
+  formatInterruptInstruction,
+  getBossPresentationMeta,
+  type BossStageChargeView,
+  type BossStageHudView,
+} from '../render/bossStage';
 import { CLAN_LABELS, ELEMENT_LABELS } from '../render/palette';
 import type {
   AffixDef,
   BattleRow,
   BattleState,
+  BossBattleState,
   Clan,
   ContentPack,
   CreatureInstance,
@@ -3072,6 +3080,11 @@ function simulateUnitSwitchIncoming(
 
     const fasterIntents: QualifiedEnemyIntent[] = [];
     const afterSwitchIntents: QualifiedEnemyIntent[] = [];
+    const releaseBossCharge =
+      battle.bossState?.charge != null && battle.bossState.charge.remainingTurns === 1
+        ? { bossUid: battle.bossState.bossUid, charge: battle.bossState.charge }
+        : null;
+    let deferredBossUltimateEntry: QualifiedEnemyIntent | null = null;
 
     for (const intent of battle.enemyIntents ?? []) {
       if (!intent) {
@@ -3086,12 +3099,16 @@ function simulateUnitSwitchIncoming(
       const hasDirectDamage =
         isPlayerTargeted && Number.isFinite(intent.estimatedDamage) && intent.estimatedDamage > 0;
       const skillDef = index.skillsById.get(intent.skillId);
+      const isReleaseBossUlt =
+        releaseBossCharge !== null &&
+        intent.actorUid === releaseBossCharge.bossUid &&
+        intent.skillId === releaseBossCharge.charge.ultimateId;
       const hasHostileEffect = isPlayerTargeted && skillDefHasHostileCorrodeOrVuln(skillDef);
       const isLiveOwned = simEnemy?.isLiveOwnedIntent === true;
-      if (!hasDirectDamage && !hasHostileEffect && !isLiveOwned) {
+      if (!hasDirectDamage && !hasHostileEffect && !isLiveOwned && !isReleaseBossUlt) {
         continue;
       }
-      if (hasDirectDamage) {
+      if (hasDirectDamage || isReleaseBossUlt) {
         hasAnyEnemyDirectDamage = true;
       }
       const rawDamage = hasDirectDamage ? Math.max(1, Math.round(intent.estimatedDamage)) : 0;
@@ -3104,7 +3121,9 @@ function simulateUnitSwitchIncoming(
         rawDamage,
         skillDef,
       };
-      if (actorEffSpd > activeEffSpd) {
+      if (isReleaseBossUlt) {
+        deferredBossUltimateEntry = qualified;
+      } else if (actorEffSpd > activeEffSpd) {
         fasterIntents.push(qualified);
       } else {
         afterSwitchIntents.push(qualified);
@@ -5927,6 +5946,47 @@ function simulateUnitSwitchIncoming(
       }
     }
 
+    // 2.5. Deferred Boss Charged Ultimate (combat.ts:3405): always resolves AFTER switch_active & normal actions,
+    // using the exact charge fields (basePower, element, targetRow, pierceShield, corrode/weakness/vulnerable/seal).
+    if (deferredBossUltimateEntry !== null && releaseBossCharge !== null) {
+      const bossSim = simEnemyByUid.get(releaseBossCharge.bossUid);
+      if (bossSim !== undefined && bossSim.hp > 0 && partyMembers.some((_, idx) => (simMemberHp[idx] ?? 0) > 0)) {
+        const ch = releaseBossCharge.charge;
+        const synthEffects: Array<NonNullable<SkillDef['effects']>[number]> = [
+          { kind: 'damage', power: ch.basePower, ...(ch.pierceShield ? { pierceShield: true } : {}) },
+        ];
+        if ((ch.applyCorrode ?? 0) > 0) synthEffects.push({ kind: 'apply_status', statusId: 'corrode', stacks: ch.applyCorrode!, target: 'target' });
+        if ((ch.applySeal ?? 0) > 0) synthEffects.push({ kind: 'apply_status', statusId: 'seal', stacks: ch.applySeal!, target: 'target' });
+        if ((ch.applyWeakness ?? 0) > 0) synthEffects.push({ kind: 'apply_status', statusId: 'weakness', stacks: ch.applyWeakness!, target: 'target' });
+        if ((ch.applyVulnerable ?? 0) > 0) synthEffects.push({ kind: 'apply_status', statusId: 'vulnerable', stacks: ch.applyVulnerable!, target: 'target' });
+        const synthBossUltSkill: SkillDef = {
+          id: ch.ultimateId,
+          name: ch.ultimateId,
+          clan: bossSim.unit.clan,
+          element: ch.element,
+          trigger: 'active',
+          target: ch.targetRow === 'all' ? 'enemy_all' : 'enemy_active',
+          effect: 'damage',
+          power: 100,
+          basePower: ch.basePower,
+          cost: { type: 'none', amount: 0 },
+          effects: synthEffects,
+          description: '',
+        };
+        const targetIndices: number[] =
+          ch.targetRow === 'all'
+            ? resolveSimPartyTargetIndices('enemy_all', undefined, undefined, true)
+            : ch.targetRow === 'back'
+              ? resolveSimPartyTargetIndices('enemy_active', 'back', undefined, true)
+              : resolveSimPartyTargetIndices('enemy_active', 'front', undefined, true);
+        executeEnemyStructuredSkillOnSim(bossSim, synthBossUltSkill, targetIndices, 0, {
+          skipHpPctRecoil: true,
+          allowImmediatePromote: true,
+        });
+        promoteFrontIfFainted();
+      }
+    }
+
     // 3. End-of-Turn phase: mirror combat.ts:3406-3700 exact EOT order —
     // (a) front active corrode -> player on_turn_end -> player pending_echo -> decay transient statuses,
     // (b) remaining living bench allies corrode -> decay transient statuses (skip promoted front),
@@ -7752,6 +7812,77 @@ function formatWhisperForEvent(
       const name = resolveNameWithIndex(ev.speciesId, index);
       return `${prefix}第 ${ev.floor} 层镇守现身 · ${name}`;
     }
+    case 'boss_phase_changed': {
+      const meta = getBossPresentationMeta(ev.archetypeId, ev.toPhase);
+      const parts: string[] = [];
+      if (ev.shieldGained > 0) parts.push(`护盾 +${ev.shieldGained}`);
+      if (ev.spdDelta > 0) parts.push(`速度 +${ev.spdDelta}`);
+      const suffix = parts.length > 0 ? `（${parts.join(' · ')}）` : '';
+      return `${prefix}镇守转入第 ${ev.toPhase} 阶「${meta.phaseTitle}」${suffix}`;
+    }
+    case 'boss_charge_started': {
+      const bossState = state.battle?.bossState;
+      const meta = getBossPresentationMeta(
+        bossState?.archetypeId ?? 'f3_abyss',
+        bossState?.phase ?? 1,
+        ev.ultimateId,
+        ev.element,
+      );
+      const shieldPart = ev.shieldGained > 0 ? ` · 凝盾 +${ev.shieldGained}` : '';
+      const interruptHint = formatInterruptInstruction(ev.interruptKinds, ev.element);
+      return `${prefix}首领开始蓄力「${meta.ultimateName}」（剩余 ${ev.remainingTurns} 回合${shieldPart}）· ${interruptHint}`;
+    }
+    case 'boss_charge_interrupted': {
+      const bossState = state.battle?.bossState;
+      const meta = getBossPresentationMeta(
+        bossState?.archetypeId ?? 'f3_abyss',
+        bossState?.phase ?? 1,
+        ev.ultimateId,
+      );
+      const dmgPart = ev.selfDamage > 0 ? ` · 反噬 -${ev.selfDamage}` : '';
+      const weakPart = ev.weaknessApplied > 0 ? ` · 虚弱 +${ev.weaknessApplied}` : '';
+      const vulnPart = ev.vulnerableApplied > 0 ? ` · 易伤 +${ev.vulnerableApplied}` : '';
+      return `${prefix}打断成功！「${meta.ultimateName}」蓄力溃散${dmgPart}${weakPart}${vulnPart}`;
+    }
+    case 'boss_ultimate_unleashed': {
+      const bossState = state.battle?.bossState;
+      const meta = getBossPresentationMeta(
+        bossState?.archetypeId ?? 'f3_abyss',
+        bossState?.phase ?? 1,
+        ev.ultimateId,
+        ev.element,
+      );
+      return `${prefix}首领倾泻大招「${meta.ultimateName}」· 命中 ${ev.targetsHit} 兽 · 承伤 ${ev.totalDamage}`;
+    }
+    case 'boss_summoned': {
+      const name = resolveNameWithIndex(ev.speciesId, index);
+      return `${prefix}镇守唤出增援「${name}」落位后排`;
+    }
+    case 'boss_element_shifted': {
+      const fromLabel = ELEMENT_LABELS[ev.fromElement] ?? ev.fromElement;
+      const toLabel = ELEMENT_LABELS[ev.toElement] ?? ev.toElement;
+      return `${prefix}镇守转行 · 由${fromLabel}化${toLabel}`;
+    }
+    case 'boss_defeated': {
+      const meta = getBossPresentationMeta(ev.archetypeId, ev.finalPhase);
+      const outcomeText = ev.outcome === 'pacted' ? '结契归降' : '伏诛退散';
+      const rewards: string[] = [];
+      if (ev.partyHealAmount > 0) rewards.push(`全队回血 +${ev.partyHealAmount}`);
+      if (ev.relicRewardGranted) {
+        const latestRelic =
+          Array.isArray(state.relics) && state.relics.length > 0
+            ? state.relics[state.relics.length - 1]
+            : undefined;
+        const resolvedRelicId =
+          (typeof ev.relicId === 'string' && ev.relicId.length > 0 ? ev.relicId : undefined) ??
+          (isRecord(latestRelic) && typeof latestRelic.id === 'string' ? latestRelic.id : undefined);
+        const relicDef =
+          resolvedRelicId !== undefined ? index.relicsById.get(resolvedRelicId) : undefined;
+        rewards.push(relicDef !== undefined ? `获赠「${relicDef.name}」` : '获赠遗物');
+      }
+      const rewardSuffix = rewards.length > 0 ? ` · ${rewards.join(' · ')}` : '';
+      return `${prefix}第 ${ev.floor} 层镇守「${meta.bossTitle}」${outcomeText} · 石阶解封${rewardSuffix}`;
+    }
     case 'shield_broken': {
       const safeMembers =
         isRecord(state.party) && Array.isArray(state.party.members) ? state.party.members : [];
@@ -8000,6 +8131,13 @@ function formatWhisperForEvent(
 const HEADLINE_EVENT_TYPES: ReadonlySet<SimEvent['type']> = new Set([
   'pact_resolved',
   'boss_appeared',
+  'boss_phase_changed',
+  'boss_charge_started',
+  'boss_charge_interrupted',
+  'boss_ultimate_unleashed',
+  'boss_summoned',
+  'boss_element_shifted',
+  'boss_defeated',
   'encounter_triggered',
   'floor_descended',
   'shrine_claimed',
@@ -8075,6 +8213,28 @@ function formatLatestWhisper(
   const lastEvents = Array.isArray(state.lastEvents) ? state.lastEvents : [];
   const tick = typeof state.tick === 'number' && Number.isFinite(state.tick) ? state.tick : 0;
   const prefix = tick > 0 ? `#${tick} ` : '';
+  if (!lastEvents.some((ev) => isRecord(ev) && ev.type === 'boss_defeated')) {
+    const phaseEv = lastEvents.find(
+      (ev): ev is Extract<SimEvent, { readonly type: 'boss_phase_changed' }> =>
+        isRecord(ev) && ev.type === 'boss_phase_changed',
+    );
+    const summonEvs = lastEvents.filter(
+      (ev): ev is Extract<SimEvent, { readonly type: 'boss_summoned' }> =>
+        isRecord(ev) && ev.type === 'boss_summoned',
+    );
+    if (phaseEv !== undefined && summonEvs.length > 0) {
+      const meta = getBossPresentationMeta(phaseEv.archetypeId, phaseEv.toPhase);
+      const phaseNum = phaseEv.toPhase === 3 ? '三' : '二';
+      const parts: string[] = [];
+      if (phaseEv.shieldGained > 0) parts.push(`护盾 +${phaseEv.shieldGained}`);
+      if (phaseEv.spdDelta > 0) parts.push(`速度 +${phaseEv.spdDelta}`);
+      const suffix = parts.length > 0 ? `（${parts.join(' · ')}）` : '';
+      const summonNames = summonEvs
+        .map((s) => `「${resolveNameWithIndex(s.speciesId, index)}」`)
+        .join('、');
+      return `${prefix}${meta.bossTitle}转入${phaseNum}阶段「${meta.phaseTitle}」${suffix}并召唤${summonNames}入阵！`;
+    }
+  }
   for (let i = lastEvents.length - 1; i >= 0; i--) {
     const ev = lastEvents[i];
     if (
@@ -9594,6 +9754,20 @@ function projectBattle(
   });
 
   const livingFoeCount = foes.filter((f) => f.hp > 0).length;
+  const bossStage =
+    battle.bossState !== undefined
+      ? projectBossStageView(
+          battle.bossState,
+          rawEnemies,
+          foes,
+          state.floorHostility,
+          battle.enemyEnrageStacks,
+          Array.isArray(rawIntents) ? rawIntents : [],
+          enemyIntents,
+          rawPactTarget?.uid ?? null,
+          index,
+        )
+      : undefined;
 
   return {
     turn: battle.turn,
@@ -9613,6 +9787,101 @@ function projectBattle(
     turnOrder,
     livingFoeCount,
     activeSkills: activeAlly?.skills ?? [],
+    ...(bossStage !== undefined ? { bossStage } : {}),
+  };
+}
+
+function projectBossStageView(
+  bossState: BossBattleState,
+  enemies: readonly CreatureInstance[],
+  foes: readonly UnitView[],
+  floorHostility: number,
+  enrageStacks: number,
+  rawIntents: readonly EnemyIntent[],
+  enemyIntents: readonly EnemyIntentView[],
+  selectedTargetUid: string | null,
+  index: ContentIndex,
+): BossStageHudView | undefined {
+  const bossEnemy = enemies.find((e) => e.uid === bossState.bossUid) ?? enemies[0];
+  if (!bossEnemy) {
+    return undefined;
+  }
+  const bossFoeView = foes.find((f) => f.instanceId === bossEnemy.uid);
+  const meta = getBossPresentationMeta(
+    bossState.archetypeId,
+    bossState.phase,
+    bossState.charge?.ultimateId,
+    bossEnemy.element,
+  );
+  const rawCharge = bossState.charge;
+  const matchingUltimateIntent =
+    rawCharge !== null
+      ? rawIntents.find(
+          (it) => isRecord(it) && it.actorUid === bossEnemy.uid && it.skillId === rawCharge.ultimateId,
+        )
+      : undefined;
+  const charge: BossStageChargeView | null =
+    rawCharge !== null
+      ? {
+          ultimateId: rawCharge.ultimateId,
+          ultimateName: getBossPresentationMeta(
+            bossState.archetypeId,
+            bossState.phase,
+            rawCharge.ultimateId,
+            bossEnemy.element,
+          ).ultimateName,
+          element: rawCharge.element,
+          remainingTurns: safeNonNegInt(rawCharge.remainingTurns, 0),
+          interruptLabel: formatInterruptInstruction(
+            rawCharge.interruptKinds,
+            bossEnemy.element,
+            rawCharge.interruptMinWeakness,
+          ),
+          targetSummary: formatChargeTargetSummary(rawCharge.targetRow),
+          estimatedPower:
+            matchingUltimateIntent !== undefined &&
+            Number.isFinite(matchingUltimateIntent.estimatedDamage) &&
+            matchingUltimateIntent.estimatedDamage > 0
+              ? safeNonNegInt(matchingUltimateIntent.estimatedDamage, 0)
+              : safeNonNegInt(rawCharge.basePower, 0),
+        }
+      : null;
+  const rawStatuses = bossFoeView?.statuses ?? projectStatuses(bossEnemy.statuses);
+  const statusPriority = (id: string): number =>
+    id === 'vulnerable' ? 0 : id === 'charge_lock' ? 1 : id === 'corrode' ? 2 : id === 'seal' ? 3 : 4;
+  const statuses = [...rawStatuses]
+    .sort((a, b) => statusPriority(a.id) - statusPriority(b.id))
+    .map((st) => ({
+      id: st.id,
+      label: st.shortLabel,
+      stacks: st.stacks,
+    }));
+  const bossIntent = enemyIntents.find((it) => it.actorUid === bossEnemy.uid);
+  const intentSummary =
+    charge === null ? (bossIntent?.shortLabel ?? bossIntent?.label ?? null) : null;
+  return {
+    archetypeId: bossState.archetypeId,
+    bossName: resolveNameWithIndex(bossEnemy.speciesId, index),
+    bossTitle: meta.bossTitle,
+    clan: bossEnemy.clan,
+    element: bossEnemy.element,
+    hp: safeNonNegInt(bossEnemy.hp, 0),
+    maxHp: Math.max(1, safeNonNegInt(bossEnemy.maxHp, 1)),
+    shield: safeNonNegInt(bossEnemy.shield, 0),
+    phase: bossState.phase,
+    maxPhases: bossState.maxPhases,
+    phaseTitle: meta.phaseTitle,
+    phaseThresholdsBp: bossState.phaseThresholdsBp,
+    weakness: safeNonNegInt(bossEnemy.weakness, 0),
+    enrageStacks: safeNonNegInt(enrageStacks, 0),
+    effectiveHostility: Math.max(
+      0,
+      safeNonNegInt(floorHostility, 0) + safeNonNegInt(bossEnemy.hostility, 0),
+    ),
+    ...(statuses.length > 0 ? { statuses } : {}),
+    isSelectedTarget: bossEnemy.hp > 0 && selectedTargetUid !== null && bossEnemy.uid === selectedTargetUid,
+    charge,
+    intentSummary,
   };
 }
 

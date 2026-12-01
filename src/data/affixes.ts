@@ -336,21 +336,21 @@ export const AFFIXES: readonly AffixDef[] = [
     id: 'affix_dark_stillness',
     name: '玄寂',
     rarity: 'rare',
-    statMods: { spd: 6, def: 4, hp: 6, atk: -2 },
+    statMods: { spd: 5, def: 4, hp: 5, atk: -2 },
     statPctMods: { def: 0.1, atk: -0.06 },
     bonusStatus: 'charge_lock',
     bonusTag: 'bond',
-    description: '万籁俱寂先手截脉，最大气血 +6、防御 +4 且 +10%、速度 +6，攻击 -2 且 -6%；在场尝试结契时成功率额外 +5%，每战首次施加「封能」额外 +1 层。',
+    description: '万籁俱寂先手截脉，最大气血 +5、防御 +4 且 +10%、速度 +5，攻击 -2 且 -6%；在场尝试结契时成功率额外 +5%，每战首次施加「封能」额外 +1 层。',
   },
   {
     id: 'affix_ember_bastion',
     name: '烬壁',
     rarity: 'rare',
-    statMods: { hp: 16, atk: 3, def: 2, spd: -5 },
-    statPctMods: { hp: 0.12 },
+    statMods: { hp: 14, atk: 3, def: 1, spd: -5 },
+    statPctMods: { hp: 0.1 },
     bonusStatus: 'ember',
     bonusTag: 'guard',
-    description: '腹藏窑火以盾承劫，开场附带 6 点护盾，气血 +16 且 +12%、攻击 +3、防御 +2，速度 -5；每战首次叠加「薪火」额外 +1 层。',
+    description: '腹藏窑火以盾承劫，开场附带 6 点护盾，气血 +14 且 +10%、攻击 +3、防御 +1，速度 -5；每战首次叠加「薪火」额外 +1 层。',
   },
   {
     id: 'affix_shatter_plate',
@@ -366,11 +366,11 @@ export const AFFIXES: readonly AffixDef[] = [
     id: 'affix_frost_haunt',
     name: '寒魇',
     rarity: 'rare',
-    statMods: { hp: 14, spd: 5, atk: -2, def: -1 },
+    statMods: { hp: 12, spd: 4, atk: -2, def: -1 },
     statPctMods: { hp: 0.1, atk: -0.06 },
     bonusStatus: 'weakness',
     bonusTag: 'haunt',
-    description: '寒气如魇疾掠摄魄，气血 +14 且 +10%、速度 +5，攻击 -2 且 -6%、防御 -1；每战首次施加「虚弱」额外 +1 层。',
+    description: '寒气如魇疾掠摄魄，气血 +12 且 +10%、速度 +4，攻击 -2 且 -6%、防御 -1；每战首次施加「虚弱」额外 +1 层。',
   },
 
   // ==================== Batch 4 新增普通词条 (common +4 -> 20) ====================
@@ -686,23 +686,23 @@ export const AFFIXES: readonly AffixDef[] = [
     id: 'affix_chime_gale',
     name: '磬风',
     rarity: 'rare',
-    statMods: { atk: 4, spd: 4, def: 1, hp: -6 },
+    statMods: { atk: 5, spd: 4, def: 2, hp: -6 },
     statPctMods: { atk: 0.1, hp: -0.04 },
     bonusStatus: 'echo',
     bonusTag: 'echo',
     description:
-      '石磬乘风急振连响，攻击 +4 且 +10%、速度 +4、防御 +1，最大气血 -6 且 -4%；每战首次施加「回声」额外 +1 层。',
+      '石磬乘风急振连响，攻击 +5 且 +10%、速度 +4、防御 +2，最大气血 -6 且 -4%；每战首次施加「回声」额外 +1 层。',
   },
   {
     id: 'affix_kiln_core',
     name: '窑魄',
     rarity: 'rare',
-    statMods: { hp: 12, atk: 4, spd: 2, def: -3 },
-    statPctMods: { hp: 0.08, atk: 0.1, def: -0.08 },
+    statMods: { hp: 10, atk: 4, spd: 2, def: -3 },
+    statPctMods: { hp: 0.06, atk: 0.1, def: -0.08 },
     bonusStatus: 'ember',
     bonusTag: 'ember',
     description:
-      '窑心炽魄烈势逼人，最大气血 +12 且 +8%、攻击 +4 且 +10%、速度 +2，防御 -3 且 -8%；每战首次叠加「薪火」额外 +1 层。',
+      '窑心炽魄烈势逼人，最大气血 +10 且 +6%、攻击 +4 且 +10%、速度 +2，防御 -3 且 -8%；每战首次叠加「薪火」额外 +1 层。',
   },
 
   // ==================== Batch 5D-1 新增普通词条 (common +4 -> 31) ====================
@@ -735,9 +735,9 @@ export const AFFIXES: readonly AffixDef[] = [
     id: 'affix_iron_horn',
     name: '铁角',
     rarity: 'common',
-    statMods: { hp: 5, atk: 5, def: -3, spd: -1 },
+    statMods: { hp: 7, atk: 5, def: -3, spd: -1 },
     bonusTag: 'bruiser',
-    description: '角质如铁硬锋猛击，最大气血 +5、攻击 +5，防御 -3、速度 -1。',
+    description: '角质如铁硬锋猛击，最大气血 +7、攻击 +5，防御 -3、速度 -1。',
   },
 
   // ==================== Batch 5D-1 新增精良词条 (uncommon +4 -> 29) ====================
@@ -745,12 +745,12 @@ export const AFFIXES: readonly AffixDef[] = [
     id: 'affix_verdigris',
     name: '绿锈',
     rarity: 'uncommon',
-    statMods: { hp: 6, def: 2, atk: 1, spd: -2 },
+    statMods: { hp: 7, def: 2, atk: 1, spd: -2 },
     statPctMods: { hp: 0.06, def: 0.06 },
     bonusStatus: 'corrode',
     bonusTag: 'corrode',
     description:
-      '青锈凝壳久蚀不散，最大气血 +6 且 +6%、防御 +2 且 +6%、攻击 +1，速度 -2；每战首次施加「腐蚀」额外 +1 层。',
+      '青锈凝壳久蚀不散，最大气血 +7 且 +6%、防御 +2 且 +6%、攻击 +1，速度 -2；每战首次施加「腐蚀」额外 +1 层。',
   },
   {
     id: 'affix_stone_glyph',
@@ -862,9 +862,9 @@ export const AFFIXES: readonly AffixDef[] = [
     id: 'affix_heavy_bone',
     name: '沉骨',
     rarity: 'common',
-    statMods: { hp: 8, atk: 1, def: 5, spd: -3 },
+    statMods: { hp: 6, atk: 1, def: 5, spd: -3 },
     bonusTag: 'bruiser',
-    description: '筋骨沉厚重甲固阵，最大气血 +8、攻击 +1、防御 +5，速度 -3。',
+    description: '筋骨沉厚悍击固阵，最大气血 +6、攻击 +1、防御 +5，速度 -3。',
   },
 
   // ==================== Batch 6B 新增精良词条 (uncommon +4 -> 33) ====================
@@ -893,12 +893,12 @@ export const AFFIXES: readonly AffixDef[] = [
     id: 'affix_cold_thorn',
     name: '寒棘',
     rarity: 'uncommon',
-    statMods: { hp: 10, atk: 5, def: -3, spd: -1 },
+    statMods: { hp: 8, atk: 4, def: -3, spd: -1 },
     statPctMods: { hp: 0.06, atk: 0.08, def: -0.04 },
     bonusStatus: 'vulnerable',
     bonusTag: 'breaker',
     description:
-      '寒棘穿隙锐锋破壁，最大气血 +10 且 +6%、攻击 +5 且 +8%，防御 -3 且 -4%、速度 -1；每战首次施加「易伤」额外 +1 层。',
+      '寒棘穿隙锐锋破壁，最大气血 +8 且 +6%、攻击 +4 且 +8%，防御 -3 且 -4%、速度 -1；每战首次施加「易伤」额外 +1 层。',
   },
   {
     id: 'affix_halt_pulse',
@@ -939,12 +939,12 @@ export const AFFIXES: readonly AffixDef[] = [
     id: 'affix_frost_bell',
     name: '霜铎',
     rarity: 'rare',
-    statMods: { hp: 4, atk: 3, def: -3, spd: 4 },
+    statMods: { hp: 6, atk: 3, def: -3, spd: 4 },
     statPctMods: { hp: 0.06, atk: 0.08, def: -0.06 },
     bonusStatus: 'echo',
     bonusTag: 'echo',
     description:
-      '霜铎急振疾影连鸣，最大气血 +4 且 +6%、攻击 +3 且 +8%、速度 +4，防御 -3 且 -6%；每战首次施加「回声」额外 +1 层。',
+      '霜铎急振疾影连鸣，最大气血 +6 且 +6%、攻击 +3 且 +8%、速度 +4，防御 -3 且 -6%；每战首次施加「回声」额外 +1 层。',
   },
   {
     id: 'affix_dying_flame',

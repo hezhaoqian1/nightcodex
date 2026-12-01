@@ -33,6 +33,11 @@ import {
 } from './statuses';
 import { FRONT_ROW_DAMAGE_BP, rowDamageWeightBp } from './wuxing';
 
+export interface BossHpFloor {
+  readonly uid: string;
+  readonly minHp: number;
+}
+
 export interface ImmediateCascadeSnapshot {
   readonly partyMembers: readonly CreatureInstance[];
   readonly activeIndex?: number;
@@ -89,6 +94,7 @@ export interface StructuredSkillParams {
   readonly enemyAdvantageHitsByUid?: Map<string, number>;
   readonly breakWeaknessEnemyStacks?: number;
   readonly breakWeaknessSelfStacks?: number;
+  readonly bossHpFloor?: BossHpFloor;
   readonly onImmediateBreakOrHit?: (input: ImmediateCascadeInput) => ImmediateCascadeSnapshot;
 }
 
@@ -130,6 +136,7 @@ export interface EchoDischargeParams {
   readonly brokenEnemyUids?: Set<string>;
   readonly breakWeaknessEnemyStacks?: number;
   readonly breakWeaknessSelfStacks?: number;
+  readonly bossHpFloor?: BossHpFloor;
 }
 
 export interface EchoDischargeResult {
@@ -221,6 +228,7 @@ function applyRawDamageToUnit(
   target: CreatureInstance,
   totalDamage: number,
   pierceShield: boolean,
+  bossHpFloor?: BossHpFloor,
 ): {
   readonly updatedTarget: CreatureInstance;
   readonly blockedByShield: number;
@@ -231,7 +239,12 @@ function applyRawDamageToUnit(
   const safeDmg = clampInt(totalDamage, 0, MAX_SAFE_EFFECT_VALUE);
   const blockedByShield = pierceShield ? 0 : Math.min(target.shield, safeDmg);
   const nextShield = target.shield - blockedByShield;
-  const hpDamage = Math.min(target.hp, safeDmg - blockedByShield);
+  const minHp =
+    bossHpFloor !== undefined && target.uid === bossHpFloor.uid && target.hp > 0
+      ? Math.min(target.hp, clampInt(bossHpFloor.minHp, 0, MAX_SAFE_EFFECT_VALUE))
+      : 0;
+  const maxHpDamage = Math.max(0, target.hp - minHp);
+  const hpDamage = Math.min(maxHpDamage, safeDmg - blockedByShield);
   const nextHp = target.hp - hpDamage;
   return {
     updatedTarget: {
@@ -516,7 +529,7 @@ export function executeStructuredSkillEffects(
     });
 
     recordHitTargetUid(target.uid);
-    const dmg = applyRawDamageToUnit(target, calc.totalDamage, pierceShield);
+    const dmg = applyRawDamageToUnit(target, calc.totalDamage, pierceShield, params.bossHpFloor);
     let updatedTarget = dmg.updatedTarget;
 
     if (params.casterSide === 'player') {
@@ -1147,7 +1160,7 @@ export function dischargePendingEcho(params: EchoDischargeParams): EchoDischarge
     const safeDefBp = clampInt(params.defenseBp, 2500, 30000, BP_UNIT);
     effectivePending = Math.max(1, Math.floor((effectivePending * safeDefBp + 5000) / BP_UNIT));
   }
-  const dmg = applyRawDamageToUnit(target, effectivePending, false);
+  const dmg = applyRawDamageToUnit(target, effectivePending, false, params.bossHpFloor);
   let updatedTarget = dmg.updatedTarget;
 
   let enemyShieldBroken = params.enemyShieldBroken;

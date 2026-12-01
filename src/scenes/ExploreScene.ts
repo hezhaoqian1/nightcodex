@@ -41,6 +41,12 @@ import {
   BattleEntranceDirector,
   type BattleEntranceSnapshot,
 } from '../render/battleEntrance';
+import {
+  BossStageDirector,
+  drawBossEntranceWarning,
+  drawBossHudBar,
+  getBossPresentationMeta,
+} from '../render/bossStage';
 import { BattleVfxDirector } from '../render/vfx';
 import {
   buildBackFoeMiniTokens,
@@ -1600,6 +1606,7 @@ export class ExploreScene extends Phaser.Scene {
   private reducedMotionMql: MediaQueryList | null = null;
   private audio: NightcodexAudio;
   private readonly vfx: BattleVfxDirector;
+  private readonly bossStageDirector: BossStageDirector;
   private readonly battleEntrance = new BattleEntranceDirector();
   private battleEntranceExploreVm: UiViewModel | null = null;
   private battleEntranceExploreDungeonView: DungeonRenderView | null = null;
@@ -2077,6 +2084,8 @@ export class ExploreScene extends Phaser.Scene {
     this.reducedStimulus = resolveReducedStimulus(this.storedMotionChoice, this.osReducedMotion);
     this.vfx.setReducedMotion(this.reducedMotion);
     this.vfx.setReducedStimulus(this.reducedStimulus);
+    this.bossStageDirector.setReducedMotion(this.reducedMotion);
+    this.bossStageDirector.setReducedStimulus(this.reducedStimulus);
     this.syncContainerMotionClasses();
     if (this.reducedMotion) {
       this.playerWallBump = null;
@@ -2120,6 +2129,10 @@ export class ExploreScene extends Phaser.Scene {
     this.reducedStimulus = resolveReducedStimulus(this.storedMotionChoice, this.osReducedMotion);
     this.audio = new NightcodexAudio();
     this.vfx = new BattleVfxDirector({
+      reducedMotion: this.reducedMotion,
+      reducedStimulus: this.reducedStimulus,
+    });
+    this.bossStageDirector = new BossStageDirector({
       reducedMotion: this.reducedMotion,
       reducedStimulus: this.reducedStimulus,
     });
@@ -2796,6 +2809,8 @@ export class ExploreScene extends Phaser.Scene {
       this.reducedStimulus = resolveReducedStimulus(this.storedMotionChoice, this.osReducedMotion);
       this.vfx.setReducedMotion(this.reducedMotion);
       this.vfx.setReducedStimulus(this.reducedStimulus);
+      this.bossStageDirector.setReducedMotion(this.reducedMotion);
+      this.bossStageDirector.setReducedStimulus(this.reducedStimulus);
       if (typeof mql.addEventListener === 'function') {
         try {
           mql.addEventListener('change', this.handleReducedMotionChange);
@@ -3120,6 +3135,87 @@ export class ExploreScene extends Phaser.Scene {
 
           const warmEntrance = new BattleEntranceDirector();
           warmEntrance.prewarm(wCtx, VIEWPORT.width, VIEWPORT.height);
+
+          // 4e. Warm Boss HUD bar, entrance warning, and BossStageDirector CJK glyphs/paths on Frame 0
+          drawBossHudBar(
+            wCtx,
+            {
+              archetypeId: 'f3_abyss',
+              bossName: '渊蚀兽',
+              bossTitle: '渊蚀守坛',
+              clan: 'corrode',
+              element: 'water',
+              hp: 96,
+              maxHp: 140,
+              shield: 25,
+              phase: 1,
+              maxPhases: 2,
+              phaseTitle: '渊潮凝盾',
+              phaseThresholdsBp: [5000],
+              weakness: 2,
+              enrageStacks: 1,
+              effectiveHostility: 15,
+              statuses: [
+                { id: 'vulnerable', label: '易伤', stacks: 1 },
+                { id: 'charge_lock', label: '封能', stacks: 1 },
+              ],
+              isSelectedTarget: true,
+              charge: {
+                ultimateId: 'abyss_deluge',
+                ultimateName: '渊潮覆坛',
+                element: 'water',
+                remainingTurns: 1,
+                interruptLabel: '打断：击破护盾',
+                targetSummary: '全阵',
+                estimatedPower: 26,
+              },
+              intentSummary: null,
+            },
+            0,
+            false,
+            VIEWPORT.width,
+          );
+          drawBossEntranceWarning(wCtx, 'f3_abyss', 0, false, VIEWPORT.width, VIEWPORT.height, 1);
+          const warmBossDir = new BossStageDirector({ reducedMotion: false });
+          warmBossDir.triggerPhaseChange({
+            fromPhase: 1,
+            toPhase: 2,
+            phaseTitle: '浊渊唤潮',
+            detailTag: '护盾 +18 · 速度 +1',
+            bossPos: BATTLE_STAGE_SLOTS.foeFront,
+            viewportWidth: VIEWPORT.width,
+            viewportHeight: VIEWPORT.height,
+            seed: 1,
+          });
+          warmBossDir.triggerSummonArrival({
+            speciesName: '淤蚀兽',
+            slotPos: BATTLE_STAGE_SLOTS.foeBackSlots[0],
+          });
+          warmBossDir.triggerChargeInterrupt({
+            ultimateName: '渊潮覆坛',
+            selfDamage: 12,
+            vulnerableApplied: 1,
+            bossPos: BATTLE_STAGE_SLOTS.foeFront,
+            seed: 2,
+          });
+          warmBossDir.triggerUltimateUnleashed({
+            archetypeId: 'f3_abyss',
+            ultimateId: 'abyss_deluge',
+            element: 'water',
+            totalDamage: 26,
+            targetsHit: 2,
+          });
+          warmBossDir.triggerBossDefeated({
+            isFinalBoss: false,
+            outcome: 'slain',
+            bossName: '渊蚀守坛 · 渊蚀兽',
+            rewardSummary: '全队回血 +24 · 获赠遗物',
+            viewportWidth: VIEWPORT.width,
+            viewportHeight: VIEWPORT.height,
+          });
+          warmBossDir.update(60);
+          warmBossDir.drawOverlay(wCtx, VIEWPORT.width, VIEWPORT.height);
+          warmBossDir.reset();
         } finally {
           wCtx.restore();
           // Release any text/layout cache references to detached warmup wCtx so warmCanvas can be GC'd cleanly
@@ -3381,6 +3477,12 @@ export class ExploreScene extends Phaser.Scene {
     }
 
     this.vfx.update(dtSec);
+    const bossStageWasActive = this.bossStageDirector.isActive();
+    this.bossStageDirector.update(dtSec * 1000);
+    const bossStageActive = this.bossStageDirector.isActive();
+    if (bossStageWasActive && !bossStageActive) {
+      this.stageDirty = true;
+    }
 
     const isStepGliding =
       (this.playerGlideFrom !== null && this.playerGlideTo !== null) ||
@@ -3394,10 +3496,15 @@ export class ExploreScene extends Phaser.Scene {
       hasActiveTrailEase ||
       this.battleEntrance.isActive() ||
       this.battleOutroRemainingSec > 0 ||
+      bossStageActive ||
       this.vfx.getActiveEffectCount() > 0 ||
       this.vfx.getActiveParticleCount() > 0;
     const isStaticPhase =
       this.currentVm.phase === 'victory' || this.currentVm.phase === 'gameover';
+    const settlementOpen =
+      isStaticPhase ||
+      this.settlementOverlay?.isOpen() === true ||
+      this.isBaseCampBlocking();
     this.frameAccumSec += dtSec;
 
     if (
@@ -3405,10 +3512,7 @@ export class ExploreScene extends Phaser.Scene {
         stageDirty: this.stageDirty,
         hasActiveVfx,
         codexOpen: this.codexModal?.isOpen() === true,
-        settlementOpen:
-          isStaticPhase ||
-          this.settlementOverlay?.isOpen() === true ||
-          this.isBaseCampBlocking(),
+        settlementOpen: settlementOpen && !bossStageActive,
         shrineOfferOpen: this.shrineOfferModal?.isOpen() === true,
         pactReplaceOpen: this.pactReplaceModal?.isOpen() === true,
         sanctuaryOpen:
@@ -4348,6 +4452,7 @@ export class ExploreScene extends Phaser.Scene {
     }
     this.railSpriteCache.clear();
     this.vfx.clear();
+    this.bossStageDirector?.reset();
     this.battleEntrance.reset();
     this.battleEntranceExploreVm = null;
     this.battleEntranceExploreDungeonView = null;
@@ -5436,6 +5541,7 @@ export class ExploreScene extends Phaser.Scene {
         this.openBaseCampOnCreate = false;
       }
       this.battleEntrance.reset();
+      this.bossStageDirector.reset();
       this.battleEntranceExploreVm = null;
       this.battleEntranceExploreDungeonView = null;
       this.battleEntranceExploreSprites = [];
@@ -5542,16 +5648,26 @@ export class ExploreScene extends Phaser.Scene {
         (ev) =>
           ev.type === 'shrine_claimed' ||
           ev.type === 'vault_resolved' ||
-          ev.type === 'battle_reward_claimed',
+          ev.type === 'battle_reward_claimed' ||
+          (ev.type === 'boss_defeated' && ev.relicRewardGranted),
       ) &&
       nextState.relics.length > prevState.relics.length
     ) {
-      const gained = nextState.relics[nextState.relics.length - 1];
-      if (gained !== undefined) {
-        const def = CONTENT_PACK.relics.find((r) => r.id === gained.id);
+      const bossDefeatEv = nextState.lastEvents.find(
+        (ev) =>
+          ev.type === 'boss_defeated' &&
+          ev.relicRewardGranted &&
+          typeof ev.relicId === 'string' &&
+          ev.relicId.length > 0,
+      );
+      const gainedId =
+        (bossDefeatEv?.type === 'boss_defeated' ? bossDefeatEv.relicId : undefined) ??
+        nextState.relics[nextState.relics.length - 1]?.id;
+      if (gainedId !== undefined) {
+        const def = CONTENT_PACK.relics.find((r) => r.id === gainedId);
         this.relicToast = {
-          id: gained.id,
-          name: def?.name ?? gained.id,
+          id: gainedId,
+          name: def?.name ?? gainedId,
           category: def?.category ?? 'combat',
           upside: def?.upsideSummary ?? '遗物增益生效中',
           downside: def?.downsideSummary ?? '无额外代价',
@@ -5704,6 +5820,7 @@ export class ExploreScene extends Phaser.Scene {
       this.pendingBattleStartFeedback = null;
       this.clearBattleStageHover(false);
       this.stageSwitchLockUntilMs = 0;
+      this.bossStageDirector.reset();
       this.battleEntrance.start({
         isBoss: nextState.battle.isBoss,
         reducedMotion: this.reducedMotion,
@@ -5717,6 +5834,14 @@ export class ExploreScene extends Phaser.Scene {
     if (nextState.phase !== 'battle') {
       this.bossCoachDismissed = false;
       this.battleEntrance.reset();
+      if (
+        prevState.phase === 'battle' &&
+        !nextState.lastEvents.some(
+          (ev) => ev.type === 'boss_defeated' || ev.type === 'boss_ultimate_unleashed',
+        )
+      ) {
+        this.bossStageDirector.reset();
+      }
       this.battleEntranceExploreVm = null;
       this.battleEntranceExploreDungeonView = null;
       this.battleEntranceExploreSprites = [];
@@ -5767,11 +5892,17 @@ export class ExploreScene extends Phaser.Scene {
             this.foeTrailToneByUid.clear();
             this.hasActiveFoeTrail = false;
           }
+          const bossFoeUid = prevBattleView.foes.find((u) => u.isBoss)?.instanceId ?? prevBattleView.foes[0]?.instanceId ?? '';
+          const outroBossStage =
+            prevBattleView.bossStage !== undefined && faintedUids.has(bossFoeUid)
+              ? { ...prevBattleView.bossStage, hp: 0, shield: 0, charge: null }
+              : prevBattleView.bossStage;
           this.battleOutroView = {
             ...prevBattleView,
             allies: outroAllies,
             foes: outroFoes,
             recentEvents: closingEvents,
+            ...(outroBossStage !== undefined ? { bossStage: outroBossStage } : {}),
           };
           this.battleOutroRemainingSec = pactSucceeded ? 0.82 : 0.74;
           this.battleOutroHideFoePlate = pactSucceeded;
@@ -5830,8 +5961,18 @@ export class ExploreScene extends Phaser.Scene {
     isDeferredBattleStartFlush = false,
   ): void {
     let playedBattleAudio = false;
+    let playedBossGong = false;
     const feedbackBattle = vm.battle ?? this.battleOutroView;
     const hasBattleFainted = state.lastEvents.some((ev) => ev.type === 'unit_fainted');
+    const hasBossStageEvents = state.lastEvents.some(
+      (ev) =>
+        ev.type === 'boss_phase_changed' ||
+        ev.type === 'boss_charge_started' ||
+        ev.type === 'boss_charge_interrupted' ||
+        ev.type === 'boss_ultimate_unleashed' ||
+        ev.type === 'boss_summoned' ||
+        ev.type === 'boss_defeated',
+    );
     const deferBattleStartEvents =
       !isDeferredBattleStartFlush &&
       this.battleEntrance.isActive() &&
@@ -5873,6 +6014,7 @@ export class ExploreScene extends Phaser.Scene {
               audioDelaySec,
             );
             playedBattleAudio = true;
+            playedBossGong = true;
           } else {
             hasDeferredEvents = true;
           }
@@ -5955,6 +6097,7 @@ export class ExploreScene extends Phaser.Scene {
           if (battleEv.kind === 'boss_intro' && this.battleEntrance.isActive()) {
             if (!skipAudio) {
               this.audio.playBattleEvent(battleEv, mergedElem.get(battleEv.sourceId ?? '') ?? undefined, audioDelaySec);
+              playedBossGong = true;
             }
             playedBattleAudio = true;
             continue;
@@ -5971,6 +6114,9 @@ export class ExploreScene extends Phaser.Scene {
             audioDelaySec,
             motionDelayMs,
           );
+          if (mappedCue === 'boss-gong' && !skipAudio) {
+            playedBossGong = true;
+          }
           playedBattleAudio = true;
 
           if (battleEv.kind === 'swap') {
@@ -6032,6 +6178,124 @@ export class ExploreScene extends Phaser.Scene {
               delayMs > 0 ? { delaySec: delayMs / 1000 } : undefined,
             );
           }
+        }
+      }
+    }
+
+    if (deferBattleStartEvents) {
+      if (hasBossStageEvents && this.pendingBattleStartFeedback === null) {
+        this.pendingBattleStartFeedback = { state, vm, prevBattleView };
+      }
+    } else if (hasBossStageEvents) {
+      for (const ev of state.lastEvents) {
+        switch (ev.type) {
+          case 'boss_phase_changed': {
+            const meta = getBossPresentationMeta(ev.archetypeId, ev.toPhase);
+            const details: string[] = [];
+            if (ev.shieldGained > 0) details.push(`护盾 +${ev.shieldGained}`);
+            if (ev.spdDelta > 0) details.push(`速度 +${ev.spdDelta}`);
+            this.bossStageDirector.triggerPhaseChange({
+              fromPhase: ev.fromPhase,
+              toPhase: ev.toPhase,
+              phaseTitle: meta.phaseTitle,
+              detailTag: details.join(' · '),
+              bossPos: BATTLE_STAGE_SLOTS.foeFront,
+              viewportWidth: VIEWPORT.width,
+              viewportHeight: VIEWPORT.height,
+              seed: (state.seed ^ state.tick) >>> 0,
+            });
+            if (!playedBossGong) {
+              this.audio.playCue('boss-gong');
+              playedBossGong = true;
+            }
+            break;
+          }
+          case 'boss_charge_started':
+            if (!playedBossGong) {
+              this.audio.playCue('boss-gong');
+              playedBossGong = true;
+            }
+            break;
+          case 'boss_charge_interrupted': {
+            const archId =
+              state.battle?.bossState?.archetypeId ??
+              prevBattleView?.bossStage?.archetypeId ??
+              'f3_abyss';
+            const phase = state.battle?.bossState?.phase ?? prevBattleView?.bossStage?.phase ?? 1;
+            const meta = getBossPresentationMeta(archId, phase, ev.ultimateId);
+            this.bossStageDirector.triggerChargeInterrupt({
+              ultimateName: meta.ultimateName,
+              selfDamage: ev.selfDamage,
+              vulnerableApplied: ev.vulnerableApplied,
+              bossPos: BATTLE_STAGE_SLOTS.foeFront,
+              seed: (state.seed ^ state.tick) >>> 0,
+            });
+            this.audio.playCue('shield-break');
+            break;
+          }
+          case 'boss_ultimate_unleashed': {
+            const archId =
+              state.battle?.bossState?.archetypeId ??
+              prevBattleView?.bossStage?.archetypeId ??
+              'f3_abyss';
+            const phase = state.battle?.bossState?.phase ?? prevBattleView?.bossStage?.phase ?? 1;
+            const meta = getBossPresentationMeta(archId, phase, ev.ultimateId, ev.element);
+            this.bossStageDirector.triggerUltimateUnleashed({
+              ultimateName: meta.ultimateName,
+              ultimateId: ev.ultimateId,
+              archetypeId: archId,
+              element: ev.element,
+              totalDamage: ev.totalDamage,
+              targetsHit: ev.targetsHit,
+            });
+            this.audio.playCue('hit-heavy', { element: ev.element });
+            break;
+          }
+          case 'boss_summoned': {
+            const sp = CONTENT_PACK.species.find((s) => s.id === ev.speciesId);
+            const resolvedFoes = vm.battle !== null ? resolveBattleUnits(vm.battle).foes : [];
+            const summonedEntry = resolvedFoes.find((f) => f.unit.instanceId === ev.summonedUid);
+            const slot0Occupied = resolvedFoes.some(
+              (f) =>
+                !f.isFront &&
+                f.pos.x === BATTLE_STAGE_SLOTS.foeBackSlots[0].x &&
+                f.pos.y === BATTLE_STAGE_SLOTS.foeBackSlots[0].y,
+            );
+            const slotPos =
+              summonedEntry?.pos ??
+              (slot0Occupied ? BATTLE_STAGE_SLOTS.foeBackSlots[1] : BATTLE_STAGE_SLOTS.foeBackSlots[0]);
+            this.bossStageDirector.triggerSummonArrival({
+              speciesName: sp?.name ?? ev.speciesId,
+              slotPos,
+            });
+            this.audio.playCue('unit-swap');
+            break;
+          }
+          case 'boss_defeated': {
+            const meta = getBossPresentationMeta(ev.archetypeId, ev.finalPhase);
+            const rewards: string[] = [];
+            if (ev.partyHealAmount > 0) rewards.push(`全队回血 +${ev.partyHealAmount}`);
+            if (ev.relicRewardGranted) {
+              const relicId =
+                (typeof ev.relicId === 'string' && ev.relicId.length > 0 ? ev.relicId : undefined) ??
+                state.relics[state.relics.length - 1]?.id;
+              const relicDef =
+                relicId !== undefined ? CONTENT_PACK.relics.find((r) => r.id === relicId) : undefined;
+              rewards.push(relicDef !== undefined ? `获赠「${relicDef.name}」` : '获赠遗物');
+            }
+            this.bossStageDirector.triggerBossDefeated({
+              isFinalBoss: ev.floor >= state.maxFloors,
+              outcome: ev.outcome,
+              bossName: `${meta.bossTitle} · ${meta.bossName}`,
+              rewardSummary: rewards.join(' · '),
+              viewportWidth: VIEWPORT.width,
+              viewportHeight: VIEWPORT.height,
+            });
+            this.audio.playCue('unlock-chime');
+            break;
+          }
+          default:
+            break;
         }
       }
     }
@@ -6316,13 +6580,30 @@ export class ExploreScene extends Phaser.Scene {
         } else {
           this.battleEntrance.drawOverlay(ctx, w, h);
         }
+        if (vm.battle.bossStage !== undefined && entSnap.bannerAlpha > 0.01) {
+          drawBossEntranceWarning(
+            ctx,
+            vm.battle.bossStage.archetypeId,
+            this.elapsedSec,
+            this.reducedMotion,
+            w,
+            h,
+            entSnap.bannerAlpha,
+          );
+        }
       }
     } else if (this.battleOutroView !== null && this.battleOutroRemainingSec > 0) {
       this.renderBattleStage(ctx, this.battleOutroView, w, h, this.battleOutroHideFoePlate);
     } else if (vm.phase === 'victory' || vm.phase === 'gameover') {
       this.renderSettlementStage(ctx, vm, w, h);
+      if (this.bossStageDirector.isActive()) {
+        this.bossStageDirector.drawOverlay(ctx, w, h);
+      }
     } else {
       this.renderExploreStage(ctx, vm, w, h);
+      if (this.bossStageDirector.isActive()) {
+        this.bossStageDirector.drawOverlay(ctx, w, h);
+      }
     }
 
     ctx.restore();
@@ -8049,10 +8330,11 @@ export class ExploreScene extends Phaser.Scene {
       }
     }
     const cam = this.vfx.getCameraOffset();
+    const bossShake = this.bossStageDirector.getShakeOffset();
 
     // 2. Combat stage world (subject to damped camera shake)
     ctx.save();
-    ctx.translate(cam.x, cam.y);
+    ctx.translate(cam.x + bossShake.x, cam.y + bossShake.y);
 
     // Subtle carved stage arena ring linking front positions
     ctx.save();
@@ -8246,7 +8528,11 @@ export class ExploreScene extends Phaser.Scene {
 
       // Fixed Anchor #2: Enemy status plate + telegraphed intent at BATTLE_FIXED_ANCHORS.foePrimaryPlate
       // Dissolves cleanly on pact success outro so the golden seal banner has unobstructed sky.
-      if (primaryFoe !== null && !hidePrimaryFoePlate) {
+      // Skipped only while dedicated bossStage HUD bar is active; promoted living adds get full status plate.
+      const showBossHudBar =
+        battle.bossStage !== undefined &&
+        (battle.bossStage.hp > 0 || primaryFoe === null || primaryFoe.isBoss);
+      if (primaryFoe !== null && !hidePrimaryFoePlate && !showBossHudBar) {
         let primaryFoeSlotIdx = -1;
         for (let i = 0; i < foes.length; i += 1) {
           const entry = foes[i];
@@ -8308,7 +8594,17 @@ export class ExploreScene extends Phaser.Scene {
         ctx.globalAlpha *= entrance.plateAlpha;
       }
       this.drawFixedTurnOrderRail(ctx, battle, primaryFoe);
+      const showBossHudBar =
+        battle.bossStage !== undefined &&
+        (battle.bossStage.hp > 0 || primaryFoe === null || primaryFoe.isBoss);
+      if (showBossHudBar && !hidePrimaryFoePlate && battle.bossStage !== undefined) {
+        drawBossHudBar(ctx, battle.bossStage, this.elapsedSec, this.reducedMotion, width);
+      }
       ctx.restore();
+    }
+
+    if (this.bossStageDirector.isActive()) {
+      this.bossStageDirector.drawOverlay(ctx, width, height);
     }
   }
 
@@ -10258,6 +10554,7 @@ export class ExploreScene extends Phaser.Scene {
 
     this.codexModal?.destroy();
     this.codexModal = null;
+    this.bossStageDirector.reset();
     this.battleEntrance.reset();
     this.battleEntranceExploreVm = null;
     this.battleEntranceExploreDungeonView = null;

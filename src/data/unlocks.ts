@@ -208,7 +208,7 @@ export const SANCTUARY_UNLOCK_RULES: readonly UnlockRuleDef[] = [
     condition: { kind: 'clan_bound_count', clan: 'corrode', count: 6 },
     title: '渊蚀兽',
     conditionLabel: '蚀渊族入谱 6 种夜兽',
-    detail: '蚀渊族·水·稀有：回合末自动续蚀保层，专精全阵铺蚀压弱并托起队友引爆。',
+    detail: '蚀渊族·水·稀有：开场 8 点护盾，回合末自动续蚀保层，专精全阵铺蚀压弱并托起队友引爆。',
   },
   {
     id: 'starter_seal_script',
@@ -243,7 +243,7 @@ export const SANCTUARY_UNLOCK_RULES: readonly UnlockRuleDef[] = [
     reward: { kind: 'starting_relic', relicId: 'relic_obsidian_jade' },
     condition: { kind: 'codex_bound_count', count: 24 },
     title: '墨玉剑珌',
-    conditionLabel: '兽谱累计入谱 24 种夜兽（半谱里程碑）',
+    conditionLabel: '兽谱累计入谱 24 种夜兽（四成入谱里程碑）',
     detail: '开局遗物（稀有·战斗）：全队技能与引爆伤害提高 21%，最大气血上限降低 12%。',
   },
 ];

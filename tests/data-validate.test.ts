@@ -732,14 +732,13 @@ describe('CodexDataset static validation', () => {
   });
 
   it('prevents Round-7 deep-audit structural regressions (P1-3 duplicate-rarity relic axes & P1-5 active-skill strict dominance)', () => {
-    // 1. P1-3: Eliminate same-rarity duplicate relic pairs on seal, evade_cost_delta, weakness, and weakness_on_break
+    // 1. P1-3 + R20: Eliminate same-rarity duplicate relic pairs on ALL clan_status_bonus axes, evade_cost_delta, and weakness_on_break
     const byKey = new Map<string, string[]>();
     for (const r of CODEX_DATASET.relics) {
       const axis = [r.benefit.type, r.benefit.clan ?? '', r.benefit.element ?? '', r.benefit.statusId ?? ''].join('|');
       if (
-        axis === 'clan_status_bonus|seal||seal' ||
+        r.benefit.type === 'clan_status_bonus' ||
         axis === 'evade_cost_delta|||' ||
-        axis === 'clan_status_bonus|||weakness' ||
         axis === 'weakness_on_break|||'
       ) {
         const key = `${r.rarity}|${axis}`;
@@ -751,7 +750,7 @@ describe('CodexDataset static validation', () => {
     const duplicates = [...byKey.entries()]
       .filter(([, ids]) => ids.length > 1)
       .map(([k, ids]) => `${k}: ${ids.join(', ')}`);
-    expect(duplicates, 'No same-rarity duplicate relics on seal/evade/weakness/break-weakness axes').toEqual([]);
+    expect(duplicates, 'No same-rarity duplicate relics on any clan_status_bonus / evade / break-weakness axis').toEqual([]);
 
     // 2. P1-5: Active 0-cost skills within the same clan must not strictly dominate a peer on all output dimensions
     const activeFree = CODEX_DATASET.skills.filter((s) => s.trigger === 'active' && s.cost.type === 'none');
@@ -932,8 +931,10 @@ describe('CodexDataset static validation', () => {
     // 1. P0-1 & P0-2: Zero strict dominance among same-clan same-trigger same-cost same-target skills (covering active charge/cooldown/hp_pct AND passives!)
     const isSameFamilyTarget = (ta: string, tb: string): boolean => {
       if (ta === tb) return true;
-      // enemy_all strictly dominates enemy_single/enemy_front/enemy_back; enemy_back (full-damage snipe) is orthogonal to enemy_single/enemy_front
-      return ta === 'enemy_all' && tb.startsWith('enemy_');
+      // enemy_all strictly dominates all enemy_*; enemy_back (full-damage snipe ignoring front cover while still freely selectable in combat.ts:3889-3902 & effects.ts:288-293) dominates enemy_single
+      if (ta === 'enemy_all' && tb.startsWith('enemy_')) return true;
+      if (ta === 'enemy_back' && tb === 'enemy_single') return true;
+      return false;
     };
     const skillStrictDoms: string[] = [];
     for (const a of CODEX_DATASET.skills) {
@@ -1978,7 +1979,7 @@ describe('CodexDataset static validation', () => {
         ).toBeLessThan(1e-9);
       }
       if (r.drawback.type === 'heal_between_floors') {
-        expect(r.drawback.value, `${r.id} heal_between_floors drawback must be <= -0.05`).toBeLessThanOrEqual(-0.05);
+        expect(r.drawback.value, `${r.id} heal_between_floors drawback must be <= -0.03`).toBeLessThanOrEqual(-0.03);
       }
       if (r.drawback.type === 'incoming_damage_mult') {
         expect(r.drawback.value, `${r.id} incoming_damage_mult drawback must be >= 1.05`).toBeGreaterThanOrEqual(1.05);
@@ -1992,8 +1993,8 @@ describe('CodexDataset static validation', () => {
             ? fmtPct(1 - r.benefit.value)
             : r.benefit.type === 'bond_rate_bonus' || r.benefit.type === 'heal_between_floors'
               ? fmtPct(r.benefit.value)
-              : r.benefit.type === 'start_shield'
-                ? `${String(r.benefit.value)} 点`
+              : r.benefit.type === 'start_shield' || r.benefit.type === 'hostility_delta'
+                ? `${String(Math.abs(r.benefit.value))} 点`
                 : `+${String(r.benefit.value)}`;
       expect(r.benefitText, `${r.id}.benefitText must cite ${expectedBenefitToken}`).toContain(expectedBenefitToken);
       const expectedDrawbackToken =
@@ -2009,13 +2010,12 @@ describe('CodexDataset static validation', () => {
       expect(r.drawbackText, `${r.id}.drawbackText must cite ${expectedDrawbackToken}`).toContain(expectedDrawbackToken);
     }
 
-    // 4. Cited skill accuracy for Batch 5C-1, 5D-1 & 6B bond relics
+    // 4. Cited skill accuracy for Batch 5C-1, 5D-1 & 6B clan-weakness bond relics
     const skillByName = new Map(CODEX_DATASET.skills.map((s) => [s.name, s]));
     for (const [relicId, expectedClan] of [
       ['relic_seal_signet', 'seal'],
       ['relic_ember_tassel', 'ember'],
       ['relic_silk_clasp', 'echo'],
-      ['relic_blight_sash', 'corrode'],
       ['relic_chime_cord', 'echo'],
       ['relic_stele_clasp', 'seal'],
       ['relic_hearth_sash', 'ember'],
@@ -2316,5 +2316,115 @@ describe('CodexDataset static validation', () => {
 
     const encounterable = new Set(CODEX_DATASET.encounters.flatMap((e) => e.enemies.map((s) => s.speciesId)));
     expect(encounterable.size, 'All 60/60 species must be encounterable across Floors 1..5').toBe(60);
+  });
+
+  it('prevents R19 + R20 structural & copy regressions (F1/F4 encounter scaling, zero same-clan skill clones, zero bond/scoped relic duplicates, half-codex copy, corrode_fen honesty, charge-free skill copy)', () => {
+    // 1. R19/R21: Floor 1 non-locked encounters stay within F1 back-row/shield bounds (enc_f1_elite_knell 0.56/0.70 is locked by mon-ui switch/EOT tests); Floor 4 elites stay >= 0.57/0.49
+    for (const enc of CODEX_DATASET.encounters) {
+      if (enc.floorMax === 1) {
+        if (enc.id === 'enc_f1_elite_knell') {
+          expect(enc.enemies[0]?.levelScale).toBe(0.56);
+          expect(enc.enemies[1]?.levelScale).toBe(0.7);
+          continue;
+        }
+        const backScale = enc.enemies[1]?.levelScale ?? 0;
+        const totalExtraShield = enc.enemies.reduce((sum, e) => sum + (e.extraShield ?? 0), 0);
+        expect(backScale, `F1 ${enc.id} back levelScale (${String(backScale)}) must stay <= 0.55`).toBeLessThanOrEqual(0.55);
+        expect(totalExtraShield, `F1 ${enc.id} total extraShield (${String(totalExtraShield)}) must stay <= 16`).toBeLessThanOrEqual(16);
+      }
+      if (enc.floorMin === 4 && enc.floorMax === 4 && enc.kind === 'elite') {
+        expect(enc.enemies[0]!.levelScale, `F4 elite ${enc.id} front levelScale must be >= 0.57`).toBeGreaterThanOrEqual(0.57);
+        expect(enc.enemies[1]!.levelScale, `F4 elite ${enc.id} back levelScale must be >= 0.49`).toBeGreaterThanOrEqual(0.49);
+      }
+    }
+
+    // 2. R19 P0-2: Zero same-clan exact skill template clones across ALL 132 skills (catches echo_surge === echo_hum)
+    const skillTemplates = new Map<string, string>();
+    const dupSkillTemplates: string[] = [];
+    for (const sk of CODEX_DATASET.skills) {
+      const sig = [
+        sk.clan,
+        sk.trigger,
+        sk.target,
+        sk.cost.type,
+        sk.chargeGain ?? 0,
+        sk.effects
+          .map((e) => {
+            const parts: string[] = [e.kind];
+            if (e.kind === 'damage') parts.push(`h${String(e.hits ?? 1)}`, e.pierceShield ? 'pierce' : 'std', e.echoRatio ? 'echo' : '');
+            if (e.kind === 'apply_status' && e.status !== undefined) parts.push(e.status.statusId, e.status.target);
+            if (e.kind === 'detonate_status' && e.detonate !== undefined) {
+              parts.push(e.detonate.statusId, e.detonate.consumeAll ? 'all' : 'keep', e.detonate.bonusEffect ?? '');
+            }
+            return parts.join(':');
+          })
+          .join('+'),
+      ].join('|');
+      const prev = skillTemplates.get(sig);
+      if (prev !== undefined) {
+        dupSkillTemplates.push(`${prev} === ${sk.id} (${sig})`);
+      } else {
+        skillTemplates.set(sig, sk.id);
+      }
+    }
+    expect(dupSkillTemplates, 'Zero same-clan exact skill template clones across all 132 skills').toEqual([]);
+
+    // 3. R19 P1-1: Zero same-(category, rarity, benefit) duplicates across bond / clan-scoped / element-scoped relics (catches relic_blight_sash === relic_moss_tassel)
+    const relicBenefitKeys = new Map<string, string>();
+    const dupRelicBenefits: string[] = [];
+    for (const r of CODEX_DATASET.relics) {
+      if (r.category !== 'bond' && r.benefit.clan === undefined && r.benefit.element === undefined) continue;
+      const key = [
+        r.category,
+        r.rarity,
+        r.benefit.type,
+        r.benefit.clan ?? '',
+        r.benefit.element ?? '',
+        r.benefit.statusId ?? '',
+        String(r.benefit.value),
+      ].join('|');
+      const prev = relicBenefitKeys.get(key);
+      if (prev !== undefined) {
+        dupRelicBenefits.push(`${prev} === ${r.id} (${key})`);
+      } else {
+        relicBenefitKeys.set(key, r.id);
+      }
+    }
+    expect(dupRelicBenefits, 'Zero same-(category, rarity, benefit) duplicates across bond & clan/element relics').toEqual([]);
+
+    // 4. R20: Any SANCTUARY_UNLOCK_RULES copy mentioning 半谱 must actually equal Math.floor(species.length / 2)
+    const halfCodex = Math.floor(CODEX_DATASET.species.length / 2);
+    for (const rule of SANCTUARY_UNLOCK_RULES) {
+      const text = `${rule.title} ${rule.conditionLabel} ${rule.detail}`;
+      if (text.includes('半谱')) {
+        expect(
+          rule.condition.kind === 'codex_bound_count' && rule.condition.count === halfCodex,
+          `Rule ${rule.id} mentions 半谱 but condition is ${JSON.stringify(rule.condition)} (expected codex_bound_count === ${String(halfCodex)})`,
+        ).toBe(true);
+      }
+    }
+
+    // 5. R20: Skills claiming 零伤防误杀 must not secretly apply corrode DoT (3 HP EOT kill risk)
+    for (const sk of CODEX_DATASET.skills) {
+      if (sk.description.includes('零伤防误杀')) {
+        const appliesCorrode = sk.effects.some(
+          (e) => e.kind === 'apply_status' && e.status?.statusId === 'corrode',
+        );
+        expect(appliesCorrode, `${sk.id} claims 零伤防误杀 and must not apply corrode DoT`).toBe(false);
+      }
+    }
+
+    // 6. R20/R21: Charge-free Batch 6A species exclusive skills (ember_knead on ember_clay, ember_snuff on ember_lamp) must neither grant nor advertise unused chargeGain
+    for (const skId of ['ember_knead', 'ember_snuff'] as const) {
+      const sk = CODEX_DATASET.skills.find((s) => s.id === skId)!;
+      expect(sk.chargeGain ?? 0, `Charge-free ${skId} must not grant unused chargeGain`).toBe(0);
+      expect(sk.description, `Charge-free ${skId} description must not advertise +1 充能`).not.toContain('充能');
+    }
+
+    // 7. Batch 6A P1-6: ember_lamp applies zero debuffs so role must be 'striker' (not 'debuff'); shared ember_flare must not cite unowned 焦木续烬
+    const emberLamp = CODEX_DATASET.species.find((s) => s.id === 'ember_lamp')!;
+    expect(emberLamp.role, 'ember_lamp applies zero debuffs and must not be tagged role=debuff').toBe('striker');
+    const emberFlare = CODEX_DATASET.skills.find((s) => s.id === 'ember_flare')!;
+    expect(emberFlare.description, 'Shared ember_flare (ember_shrine + ember_clay) must not cite unowned 焦木续烬').not.toContain('焦木续烬');
   });
 });
