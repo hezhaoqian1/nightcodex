@@ -424,7 +424,7 @@ const REGISTERED_BOSS_SAVE_SPECS: Readonly<Partial<Record<BossArchetypeId, Regis
           targetRow: 'all',
           basePower: 44,
           pierceShield: false,
-          chargeTurns: 1,
+          chargeTurns: 2,
           interruptKinds: ['shield_break'],
           backlashDamageBp: 800,
           backlashWeakness: 2,
@@ -438,7 +438,7 @@ const REGISTERED_BOSS_SAVE_SPECS: Readonly<Partial<Record<BossArchetypeId, Regis
           targetRow: 'all',
           basePower: 48,
           pierceShield: false,
-          chargeTurns: 1,
+          chargeTurns: 2,
           interruptKinds: ['shield_break'],
           backlashDamageBp: 800,
           backlashWeakness: 2,
@@ -1449,6 +1449,7 @@ function isValidEnemyIntent(
     readonly bossUid: string;
     readonly ultimateId: string;
     readonly targetRow: 'front' | 'back' | 'all';
+    readonly remainingTurns: number;
   },
 ): boolean {
   if (!isPlainRecord(value) || !hasOnlyAllowedKeys(value, VALID_ENEMY_INTENT_KEYS)) {
@@ -1459,11 +1460,15 @@ function isValidEnemyIntent(
   const targetSide = value['targetSide'];
   const targetRow = value['targetRow'];
   if (allowedBossUltimate !== undefined && actorUid === allowedBossUltimate.bossUid) {
+    const validEst =
+      allowedBossUltimate.remainingTurns === 1
+        ? isBoundedPositiveInt(value['estimatedDamage'])
+        : value['estimatedDamage'] === 0;
     return (
       skillId === allowedBossUltimate.ultimateId &&
       targetSide === 'player' &&
       targetRow === allowedBossUltimate.targetRow &&
-      isBoundedPositiveInt(value['estimatedDamage'])
+      validEst
     );
   }
   return (
@@ -3387,13 +3392,12 @@ function isValidRunStateShape(value: unknown): value is RunState {
     }
     validatedBattleEnemyUids = enemyUidSet;
     const allowedBossUltimate =
-      validatedBossState !== undefined &&
-      validatedBossState.charge !== null &&
-      validatedBossState.charge.remainingTurns === 1
+      validatedBossState !== undefined && validatedBossState.charge !== null
         ? {
             bossUid: validatedBossState.bossUid,
             ultimateId: validatedBossState.charge.ultimateId,
             targetRow: validatedBossState.charge.targetRow,
+            remainingTurns: validatedBossState.charge.remainingTurns,
           }
         : undefined;
     if (

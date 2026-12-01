@@ -2024,7 +2024,7 @@ function resolveSpeedOrderedBattleTurn(
   let bossUltPending = false; let bossPacted = false;
   let bossInterruptVulnProtected = 0;
   let nextRelics: readonly RelicInstance[] = state.relics;
-  const bossReleasingAtStart = isBossReleasingUltimateThisTurn(bossState, enemies);
+  const bossChargingAtStart = battle.bossState !== undefined && battle.bossState.charge !== null && enemies.some((e) => e.uid === battle.bossState?.bossUid && e.hp > 0);
   const runBossPostAction = (snap: BossActionSnapshot | null): void => {
     const res = resolveBossPostAction({ bossState, snap, enemies, rngState, codex, damageDealt, events, enemyAdvantageHitsByUid, floor: state.floor, content });
     bossState = res.bossState; enemies = res.enemies; rngState = res.rngState; codex = res.codex; damageDealt = res.damageDealt; bossInterruptVulnProtected += res.interruptVulnerableApplied;
@@ -2894,7 +2894,7 @@ function resolveSpeedOrderedBattleTurn(
     if (enemy === undefined || enemy.hp <= 0) {
       continue;
     }
-    if (bossState !== undefined && queueActor.uid === bossState.bossUid && bossReleasingAtStart) {
+    if (bossState !== undefined && queueActor.uid === bossState.bossUid && bossChargingAtStart) {
       if (isBossReleasingUltimateThisTurn(bossState, enemies)) bossUltPending = true;
       continue;
     }
@@ -4343,7 +4343,7 @@ interface BossActionSnapshot {
 
 function buildBossUltimateIntent(
   enemy: CreatureInstance,
-  enemies: readonly CreatureInstance[],
+  _enemies: readonly CreatureInstance[],
   activePlayer: CreatureInstance | undefined,
   partyMembers: readonly CreatureInstance[] | undefined,
   defenseBp: number,
@@ -4352,12 +4352,21 @@ function buildBossUltimateIntent(
   if (
     bossState === undefined ||
     enemy.uid !== bossState.bossUid ||
-    !isBossReleasingUltimateThisTurn(bossState, enemies) ||
+    enemy.hp <= 0 ||
     bossState.charge === null
   ) {
     return null;
   }
   const charge = bossState.charge;
+  if (charge.remainingTurns > 1) {
+    return {
+      actorUid: enemy.uid,
+      skillId: charge.ultimateId,
+      targetSide: 'player',
+      targetRow: charge.targetRow,
+      estimatedDamage: 0,
+    };
+  }
   let previewTarget: CreatureInstance | undefined;
   if (charge.targetRow === 'back') {
     previewTarget =

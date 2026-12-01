@@ -191,7 +191,7 @@ describe('Floor 3 boss f3_abyss E2E combat loop & save validation', () => {
     expect('bossState' in synthBattle.battle!).toBe(false);
   });
 
-  it('2. telegraphs abyss_deluge at Turn 1 end with boss_charge_started (refresh to 24 shield, remainingTurns: 1)', () => {
+  it('2. telegraphs abyss_deluge at Turn 1 end with boss_charge_started (refresh to 24 shield, remainingTurns: 2)', () => {
     // Active seal_stele casts seal_bulwark (index 1, self-shield, zero boss damage -> boss stays at 11 shield).
     const turn2 = step(
       abyssSeedBundle.state,
@@ -209,8 +209,8 @@ describe('Floor 3 boss f3_abyss E2E combat loop & save validation', () => {
       targetRow: 'all',
       basePower: 44,
       pierceShield: false,
-      remainingTurns: 1,
-      totalTurns: 1,
+      remainingTurns: 2,
+      totalTurns: 2,
       interruptKinds: ['shield_break'],
       backlashDamageBp: 800,
       backlashWeakness: 2,
@@ -223,38 +223,41 @@ describe('Floor 3 boss f3_abyss E2E combat loop & save validation', () => {
       bossUid: boss.uid,
       ultimateId: 'abyss_deluge',
       element: 'water',
-      remainingTurns: 1,
+      remainingTurns: 2,
       shieldGained: 13,
       interruptKinds: ['shield_break'],
     });
   });
 
-  it('3. interrupts abyss_deluge on Turn 2 shield_break with 800 bp backlash, +2 weakness, +1 vulnerable and prevents ultimate', () => {
-    // Turn 1: seal_stele uses seal_etch on partner (targetIndex: 1) so boss keeps 11 shield -> refreshes to 24 at Turn 1 end.
+  it('3. interrupts abyss_deluge on release-turn shield_break with 800 bp backlash, +2 weakness, +1 vulnerable and prevents ultimate', () => {
+    // Turn 1: seal_etch on partner -> Turn 1 EOT starts 2-turn charge (remainingTurns: 2, shield 24).
     const turn2 = step(
       abyssSeedBundle.state,
       { type: 'use_skill', skillIndex: 0, targetIndex: 1 },
       CONTENT_PACK,
     );
-    const bossBefore = turn2.battle!.enemies[0]!;
+    // Turn 2: seal_bulwark -> Turn 2 EOT ticks remainingTurns 2 -> 1 (release turn!).
+    const releaseTurn = step(turn2, { type: 'use_skill', skillIndex: 1 }, CONTENT_PACK);
+    const bossBefore = releaseTurn.battle!.enemies[0]!;
     expect(bossBefore.shield).toBe(24);
+    expect(releaseTurn.battle?.bossState?.charge?.remainingTurns).toBe(1);
 
-    // Unmodified Floor 3 seal_stele (Earth advantage vs Water) breaks the 24 charge shield cleanly in 1 turn!
-    const turn3 = step(
-      turn2,
+    // Turn 3 (release turn): unmodified Floor 3 seal_stele breaks the 24 charge shield cleanly and prevents ultimate + boss turn!
+    const turn4 = step(
+      releaseTurn,
       { type: 'use_skill', skillIndex: 0, targetIndex: 0 },
       CONTENT_PACK,
     );
-    expect(turn3.phase).toBe('battle');
-    expect(turn3.battle?.bossState?.charge).toBeNull();
-    expect(turn3.battle?.bossState?.phase).toBe(1);
+    expect(turn4.phase).toBe('battle');
+    expect(turn4.battle?.bossState?.charge).toBeNull();
+    expect(turn4.battle?.bossState?.phase).toBe(1);
 
-    const bossAfter = turn3.battle!.enemies[0]!;
+    const bossAfter = turn4.battle!.enemies[0]!;
     expect(bossAfter.shield).toBe(0);
     expect(bossAfter.weakness).toBe(2);
     expect(getStatusStacks(bossAfter, 'vulnerable')).toBe(1);
 
-    expect(turn3.lastEvents).toContainEqual({
+    expect(turn4.lastEvents).toContainEqual({
       type: 'boss_charge_interrupted',
       bossUid: bossBefore.uid,
       ultimateId: 'abyss_deluge',
@@ -263,10 +266,10 @@ describe('Floor 3 boss f3_abyss E2E combat loop & save validation', () => {
       weaknessApplied: 2,
       vulnerableApplied: 1,
     });
-    expect(turn3.lastEvents.some((ev) => ev.type === 'boss_ultimate_unleashed')).toBe(false);
+    expect(turn4.lastEvents.some((ev) => ev.type === 'boss_ultimate_unleashed')).toBe(false);
     // Boss must not execute an active skill or ultimate on its interrupted release turn (only on_turn_end passive corrode_seep may tick).
     expect(
-      turn3.lastEvents.some(
+      turn4.lastEvents.some(
         (ev) =>
           ev.type === 'attack_resolved' &&
           ev.actorUid === bossBefore.uid &&
@@ -281,27 +284,42 @@ describe('Floor 3 boss f3_abyss E2E combat loop & save validation', () => {
       { type: 'use_skill', skillIndex: 1 },
       CONTENT_PACK,
     );
-    const active = turn2.party.members[turn2.party.activeIndex]!;
-    const boss = turn2.battle!.enemies[0]!;
-    expect(active.spd).toBeLessThan(boss.spd); // seal_stele spd 8 < boss spd 15
-
-    // Cast seal_etch on back-row partner (targetIndex: 1) so boss's 37 shield remains unbroken!
-    const turn3 = step(
+    // Turn 2: seal_etch on back add -> Turn 2 EOT ticks remainingTurns 2 -> 1 (release turn).
+    const releaseTurn = step(
       turn2,
       { type: 'use_skill', skillIndex: 0, targetIndex: 1 },
       CONTENT_PACK,
     );
-    expect(turn3.phase).toBe('battle');
-    expect(turn3.battle?.bossState?.charge).toBeNull();
+    const active = releaseTurn.party.members[releaseTurn.party.activeIndex]!;
+    const boss = releaseTurn.battle!.enemies[0]!;
+    expect(active.spd).toBeLessThan(boss.spd); // seal_stele spd 8 < boss spd 15
+    expect(releaseTurn.battle?.bossState?.charge?.remainingTurns).toBe(1);
 
-    const playerActIdx = turn3.lastEvents.findIndex(
+    // Turn 3: cast seal_etch on back-row partner (targetIndex: 1) so boss's 24 shield remains unbroken and slow seal_stele acts before abyss_deluge!
+    const afterRelease = step(
+      releaseTurn,
+      { type: 'use_skill', skillIndex: 0, targetIndex: 1 },
+      CONTENT_PACK,
+    );
+    expect(afterRelease.phase).toBe('battle');
+    expect(afterRelease.battle?.bossState?.charge).toBeNull();
+
+    const playerActIdx = afterRelease.lastEvents.findIndex(
       (ev) => ev.type === 'attack_resolved' && ev.actorUid === active.uid,
     );
-    const ultIdx = turn3.lastEvents.findIndex((ev) => ev.type === 'boss_ultimate_unleashed');
+    const ultIdx = afterRelease.lastEvents.findIndex((ev) => ev.type === 'boss_ultimate_unleashed');
     expect(playerActIdx).toBeGreaterThanOrEqual(0);
     expect(ultIdx).toBeGreaterThan(playerActIdx);
 
-    const ultEv = turn3.lastEvents[ultIdx];
+    const delugeHits = afterRelease.lastEvents.filter(
+      (ev) =>
+        ev.type === 'attack_resolved' &&
+        ev.actorUid === boss.uid &&
+        ev.skillId === 'abyss_deluge',
+    );
+    expect(delugeHits).toHaveLength(3);
+
+    const ultEv = afterRelease.lastEvents[ultIdx];
     expect(ultEv).toMatchObject({
       type: 'boss_ultimate_unleashed',
       bossUid: boss.uid,
@@ -310,16 +328,8 @@ describe('Floor 3 boss f3_abyss E2E combat loop & save validation', () => {
       targetsHit: 3,
     });
 
-    const delugeHits = turn3.lastEvents.filter(
-      (ev) =>
-        ev.type === 'attack_resolved' &&
-        ev.actorUid === boss.uid &&
-        ev.skillId === 'abyss_deluge',
-    );
-    expect(delugeHits).toHaveLength(3);
-
     // Surviving party members received corrode (2 -> decayed to 1 at EOT) and weakness (>= 1).
-    for (const member of turn3.party.members) {
+    for (const member of afterRelease.party.members) {
       if (member.hp > 0) {
         expect(member.weakness).toBeGreaterThanOrEqual(1);
         expect(getStatusStacks(member, 'corrode')).toBeGreaterThanOrEqual(1);
@@ -450,7 +460,7 @@ describe('Floor 3 boss f3_abyss E2E combat loop & save validation', () => {
           members: start.party.members.map((m) => ({
             ...m,
             atk: 140,
-            hp: Math.max(1, m.maxHp - 35),
+            hp: Math.max(1, m.maxHp - 15),
           })),
         },
       };
@@ -466,7 +476,7 @@ describe('Floor 3 boss f3_abyss E2E combat loop & save validation', () => {
       hashes.push(stateHash(s));
       const phase2Summoned = s;
 
-      // Clear all remaining enemies in Phase 2 cleanly.
+      // Clear all remaining enemies in Phase 2 cleanly (switch if active fainted).
       let preVictoryHostility = s.floorHostility;
       let preVictoryRelicIds = s.relics.map((r) => r.id);
       let guard = 0;
@@ -474,6 +484,14 @@ describe('Floor 3 boss f3_abyss E2E combat loop & save validation', () => {
         guard += 1;
         preVictoryHostility = s.floorHostility;
         preVictoryRelicIds = s.relics.map((r) => r.id);
+        const activeMem = s.party.members[s.party.activeIndex];
+        if (activeMem === undefined || activeMem.hp <= 0) {
+          const nextAlive = s.party.members.findIndex((m) => m.hp > 0);
+          if (nextAlive < 0) break;
+          s = step(s, { type: 'switch_active', memberIndex: nextAlive }, CONTENT_PACK);
+          hashes.push(stateHash(s));
+          continue;
+        }
         const livingIdx = s.battle!.enemies.findIndex((e) => e.hp > 0);
         const action: Input = { type: 'use_skill', skillIndex: 0, targetIndex: livingIdx };
         s = step(s, action, CONTENT_PACK);
@@ -739,18 +757,22 @@ describe('Floor 3 boss f3_abyss E2E combat loop & save validation', () => {
       { type: 'use_skill', skillIndex: 1 },
       CONTENT_PACK,
     );
-    const boss = turn2.battle!.enemies[0]!;
-    const add = turn2.battle!.enemies[1]!;
-    const bossIntent = turn2.battle!.enemyIntents.find((i) => i.actorUid === boss.uid);
+    const turn3 = step(turn2, { type: 'use_skill', skillIndex: 0, targetIndex: 1 }, CONTENT_PACK);
+    const boss = turn3.battle!.enemies[0]!;
+    const add = turn3.battle!.enemies[1]!;
+    const bossIntent = turn3.battle!.enemyIntents.find((i) => i.actorUid === boss.uid);
     expect(bossIntent).toBeDefined();
     expect(bossIntent?.skillId).toBe('abyss_deluge');
     expect(bossIntent?.targetSide).toBe('player');
     expect(bossIntent?.targetRow).toBe('all');
     expect(bossIntent?.estimatedDamage).toBeGreaterThanOrEqual(20);
 
-    // Legitimate charging-turn save/load passes.
+    // Legitimate charging-turn save/load passes (both remainingTurns: 2 and release turn remainingTurns: 1).
+    const validStorage2 = new MemoryStorage();
+    expect(saveRunState(turn2, validStorage2, () => 1796100390000)).toEqual({ ok: true });
+    expect(loadRunSave(validStorage2).status).toBe('ok');
     const validStorage = new MemoryStorage();
-    expect(saveRunState(turn2, validStorage, () => 1796100400000)).toEqual({ ok: true });
+    expect(saveRunState(turn3, validStorage, () => 1796100400000)).toEqual({ ok: true });
     expect(loadRunSave(validStorage).status).toBe('ok');
 
     // Forged abyss_deluge intent on a non-charging turn (Turn 1) is rejected.
@@ -772,10 +794,10 @@ describe('Floor 3 boss f3_abyss E2E combat loop & save validation', () => {
 
     // Forged abyss_deluge intent on a non-boss add during boss ultimate turn is rejected.
     const forgedAddIntent: RunState = {
-      ...turn2,
+      ...turn3,
       battle: {
-        ...turn2.battle!,
-        enemyIntents: turn2.battle!.enemyIntents.map((intent) =>
+        ...turn3.battle!,
+        enemyIntents: turn3.battle!.enemyIntents.map((intent) =>
           intent.actorUid === add.uid ? { ...intent, skillId: 'abyss_deluge' } : intent,
         ),
       },
@@ -1030,8 +1052,9 @@ describe('Floor 3 boss f3_abyss E2E combat loop & save validation', () => {
     );
     expect(p2Interrupt.battle!.enemies[0]!.shield).toBe(0);
 
-    // Branch B: Skip Turn 2 break (hit back add instead) -> shield must NEVER snowball past 25 on next Phase 1 charge!
-    let skipState = step(t2, { type: 'use_skill', skillIndex: 0, targetIndex: 1 }, CONTENT_PACK);
+    // Branch B: Skip Turn 2 & Turn 3 break (hit back add instead) -> shield must NEVER snowball past 24 on next Phase 1 charge!
+    const t3Skip = step(t2, { type: 'use_skill', skillIndex: 0, targetIndex: 1 }, CONTENT_PACK);
+    let skipState = step(t3Skip, { type: 'use_skill', skillIndex: 0, targetIndex: 1 }, CONTENT_PACK);
     expect(skipState.lastEvents.some((ev) => ev.type === 'boss_ultimate_unleashed')).toBe(true);
     let maxObservedP1Shield = skipState.battle!.enemies[0]!.shield;
     for (let i = 0; i < 4 && skipState.phase === 'battle' && skipState.battle!.bossState?.phase === 1; i += 1) {
@@ -1119,16 +1142,18 @@ describe('Floor 3 boss f3_abyss E2E combat loop & save validation', () => {
       (e) => e.tier === 'boss' && !e.resolved && e.speciesId === 'corrode_abyss',
     )!;
     const t1 = stepIntoEncounter(counterF3, bossNode);
-    // Turn 1: seal_bulwark so boss starts charging at Turn 1 end.
+    // Turn 1: seal_bulwark so boss starts 2-turn charge at Turn 1 end (remainingTurns: 2); Turn 2 hits back add -> ticks 2 -> 1 (release turn).
     const t2 = step(t1, { type: 'use_skill', skillIndex: 1 }, CONTENT_PACK);
-    expect(t2.battle!.bossState?.charge?.ultimateId).toBe('abyss_deluge');
+    const t2Release = step(t2, { type: 'use_skill', skillIndex: 0, targetIndex: 1 }, CONTENT_PACK);
+    expect(t2Release.battle!.bossState?.charge?.ultimateId).toBe('abyss_deluge');
+    expect(t2Release.battle!.bossState?.charge?.remainingTurns).toBe(1);
 
     // Clear bench shields/statuses so only abyss_deluge (AoE) deals HP damage to bench ember_shrine & corrode_salt.
     const t2NoShield: RunState = {
-      ...t2,
+      ...t2Release,
       party: {
-        ...t2.party,
-        members: t2.party.members.map((m, idx) => ({
+        ...t2Release.party,
+        members: t2Release.party.members.map((m, idx) => ({
           ...m,
           hp: m.maxHp,
           shield: idx === 0 ? 22 : 0,
@@ -1136,8 +1161,8 @@ describe('Floor 3 boss f3_abyss E2E combat loop & save validation', () => {
         })),
       },
       battle: {
-        ...t2.battle!,
-        enemies: t2.battle!.enemies.map((e, idx) =>
+        ...t2Release.battle!,
+        enemies: t2Release.battle!.enemies.map((e, idx) =>
           idx === 0 ? { ...e, weakness: 0 } : e,
         ),
       },
@@ -1458,8 +1483,29 @@ describe('Floor 3 boss f3_abyss E2E combat loop & save validation', () => {
       reason: 'invalid_run_fields',
     });
 
-    // [P1-2] Reject forged boss intent when charge.remainingTurns === 1 (wrong side/row/0 damage or downgraded to basic_strike).
-    const charging = step(abyssSeedBundle.state, { type: 'use_skill', skillIndex: 1 }, CONTENT_PACK);
+    // [P1-2] Reject forged boss intent when charge.remainingTurns === 1 (wrong side/row/0 damage or downgraded to basic_strike)
+    // and [P2-3] reject forged estimatedDamage > 0 on remainingTurns === 2 channeling turn!
+    const chargingTurn2 = step(abyssSeedBundle.state, { type: 'use_skill', skillIndex: 1 }, CONTENT_PACK);
+    const chargingTurn2BossUid = chargingTurn2.battle!.enemies[0]!.uid;
+    expect(chargingTurn2.battle!.bossState?.charge?.remainingTurns).toBe(2);
+    const forgedChannelDmgRun: RunState = {
+      ...chargingTurn2,
+      battle: {
+        ...chargingTurn2.battle!,
+        enemyIntents: chargingTurn2.battle!.enemyIntents.map((intent) =>
+          intent.actorUid === chargingTurn2BossUid ? { ...intent, estimatedDamage: 25 } : intent,
+        ),
+      },
+    };
+    const forgedChannelDmgStore = new MemoryStorage();
+    writeHashValidSave(forgedChannelDmgStore, forgedChannelDmgRun);
+    expect(loadRunSave(forgedChannelDmgStore)).toEqual({
+      status: 'corrupted',
+      reason: 'invalid_run_fields',
+    });
+
+    const charging = step(chargingTurn2, { type: 'use_skill', skillIndex: 0, targetIndex: 1 }, CONTENT_PACK);
+    expect(charging.battle!.bossState?.charge?.remainingTurns).toBe(1);
     const chargingBossUid = charging.battle!.enemies[0]!.uid;
     for (const tamperedIntent of [
       { actorUid: chargingBossUid, skillId: 'abyss_deluge', targetSide: 'enemy' as const, targetRow: 'front' as const, estimatedDamage: 0 },
@@ -1547,5 +1593,128 @@ describe('Floor 3 boss f3_abyss E2E combat loop & save validation', () => {
         reason: 'invalid_run_fields',
       });
     }
+  });
+
+  it('[SpotCheck Repro F1] pierceShield crossing 50% HP while charging does NOT silently cancel abyss_deluge or skip the boss turn', () => {
+    const start = abyssSeedBundle.state;
+    const boss0 = start.battle!.enemies[0]!;
+    const add0 = start.battle!.enemies[1]!;
+    // Put ember_kiln (with pierceShield skill ember_furnace at slot 1) in active slot while f3_abyss is releasing abyss_deluge (remainingTurns: 1, shield: 24, hp: 35 -> threshold 29).
+    const pierceChargeSetup: RunState = {
+      ...start,
+      party: {
+        ...start.party,
+        members: start.party.members.map((m, idx) =>
+          idx === 0
+            ? {
+                ...m,
+                speciesId: 'ember_kiln',
+                element: 'earth' as const,
+                clan: 'ember' as const,
+                skillIds: ['ember_kindle', 'ember_furnace', 'ember_pyre'],
+                charge: 4,
+                hp: m.maxHp,
+                atk: 45,
+                spd: 11,
+              }
+            : { ...m, hp: m.maxHp },
+        ),
+      },
+      battle: {
+        ...start.battle!,
+        turn: 2,
+        bossState: {
+          ...start.battle!.bossState!,
+          phase: 1,
+          charge: {
+            ultimateId: 'abyss_deluge',
+            element: 'water',
+            targetRow: 'all',
+            basePower: 44,
+            pierceShield: false,
+            remainingTurns: 1,
+            totalTurns: 2,
+            interruptKinds: ['shield_break'],
+            backlashDamageBp: 800,
+            backlashWeakness: 2,
+            backlashVulnerable: 1,
+            applyCorrode: 2,
+            applyWeakness: 1,
+          },
+        },
+        enemies: [
+          { ...boss0, hp: 35, shield: 24, spd: 15 },
+          { ...add0, hp: 0, shield: 0 },
+        ],
+      },
+    };
+    const afterPierce = step(
+      pierceChargeSetup,
+      { type: 'use_skill', skillIndex: 1, targetIndex: 0 },
+      CONTENT_PACK,
+    );
+    // Shield was NOT broken (pierceShield bypassed it) -> Phase 2 triggers, charge is NOT silently skipped, and abyss_deluge STILL unleashes!
+    expect(afterPierce.lastEvents.some((ev) => ev.type === 'boss_phase_changed' && ev.toPhase === 2)).toBe(true);
+    expect(afterPierce.lastEvents.some((ev) => ev.type === 'boss_charge_interrupted')).toBe(false);
+    expect(
+      afterPierce.lastEvents.some(
+        (ev) => ev.type === 'boss_ultimate_unleashed' && ev.ultimateId === 'abyss_deluge',
+      ),
+    ).toBe(true);
+  });
+
+  it('[SpotCheck Repro F6] f3_abyss 2-turn charge cadence lets a benched shield-breaker swap in reactively on Turn 2 and interrupt on Turn 3', () => {
+    let run = createRun(abyssSeedBundle.seed, {
+      starterParty: [
+        { speciesId: 'corrode_moss' },
+        { speciesId: 'corrode_rust' },
+        { speciesId: 'echo_eave' },
+      ],
+      content: CONTENT_PACK,
+      maxFloors: 5,
+    });
+    for (let floor = 1; floor < 3; floor += 1) {
+      run = step(
+        {
+          ...run,
+          dungeon: {
+            ...run.dungeon,
+            playerPos: run.dungeon.stairsPos,
+            stairsUnlocked: true,
+            encounters: run.dungeon.encounters.map((enc) =>
+              enc.tier === 'boss' ? { ...enc, resolved: true } : enc,
+            ),
+          },
+        },
+        { type: 'interact' },
+        CONTENT_PACK,
+      );
+    }
+    const bossNode = run.dungeon.encounters.find(
+      (e) => e.tier === 'boss' && !e.resolved && e.speciesId === 'corrode_abyss',
+    )!;
+    const entered = stepIntoEncounter(run, bossNode);
+    // Turn 1: corrode_moss acts -> Turn 1 EOT starts 2-turn charge (remainingTurns: 2).
+    const turn2 = step(entered, { type: 'use_skill', skillIndex: 0, targetIndex: 0 }, CONTENT_PACK);
+    expect(turn2.battle!.bossState?.charge?.remainingTurns).toBe(2);
+    expect(turn2.battle!.bossState?.charge?.totalTurns).toBe(2);
+
+    // Turn 2: reactively swap in drafted shield-breaker corrode_rust from bench [1] -> abyss_deluge does NOT unleash yet (remainingTurns ticks 2 -> 1)!
+    const turn3 = step(turn2, { type: 'switch_active', memberIndex: 1 }, CONTENT_PACK);
+    expect(turn3.lastEvents.some((ev) => ev.type === 'boss_ultimate_unleashed')).toBe(false);
+    expect(turn3.battle!.bossState?.charge?.remainingTurns).toBe(1);
+
+    // Turn 3: corrode_rust (now active!) breaks shield with corrode_rend / corrode_dissolve and interrupts abyss_deluge cleanly!
+    const afterBreak = step(
+      turn3,
+      { type: 'use_skill', skillIndex: 1, targetIndex: 0 },
+      CONTENT_PACK,
+    );
+    expect(
+      afterBreak.lastEvents.some(
+        (ev) => ev.type === 'boss_charge_interrupted' && ev.reason === 'shield_break',
+      ),
+    ).toBe(true);
+    expect(afterBreak.lastEvents.some((ev) => ev.type === 'boss_ultimate_unleashed')).toBe(false);
   });
 });
