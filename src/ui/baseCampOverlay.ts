@@ -250,7 +250,7 @@ function formatDifficultyMasteryHint(item: DifficultyMasteryItem | undefined): s
   }
   if (item.cleared || safeInt(item.victories, 0) > 0) {
     const winRatePct = clampPct(
-      Math.round((Number.isFinite(item.winRateBp) ? item.winRateBp : 0) / 100),
+      Math.floor((Number.isFinite(item.winRateBp) ? item.winRateBp : 0) / 100),
     );
     const bestStreak = safeInt(item.bestStreak, 0);
     if (

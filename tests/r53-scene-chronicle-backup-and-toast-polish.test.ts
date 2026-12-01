@@ -240,6 +240,24 @@ class FakeElement extends FakeNode {
     if (idx >= 0) this.listeners.splice(idx, 1);
   }
 
+  public click(): void {
+    const ev = {
+      type: 'click',
+      target: this,
+      currentTarget: this,
+      defaultPrevented: false,
+      preventDefault() {
+        this.defaultPrevented = true;
+      },
+      stopPropagation() {},
+    };
+    for (const entry of [...this.listeners]) {
+      if (entry.type === 'click') {
+        entry.listener(ev);
+      }
+    }
+  }
+
   public closest(selector: string): FakeElement | null {
     let cur: FakeElement | null = this;
     while (cur !== null) {
@@ -1231,7 +1249,113 @@ describe('R53-C Task 2: Remove redundant explore relicToast after battle_reward_
     }
   });
 
-  it('leaves clean Chronicle modal integration hook comments in create() and handleSceneShutdown/teardownResources', () => {
+  it('mounts ChronicleModal end-to-end from Base Camp [H] button, refreshes live on NC1 import, blocks KeyC while open, and cleans up on shutdown', () => {
+    const baseMeta = createDefaultMetaProgress(CONTENT_PACK);
+    const richMeta = buildRichMeta(5399, [REAL_SPECIES_A], [REAL_RELIC_A]);
+    const exported = exportMetaBackupCode(richMeta, { content: CONTENT_PACK });
+    expect(exported.ok).toBe(true);
+    const backupCode = exported.ok ? exported.code : '';
+
+    const storage = new MemoryStorage();
+    expect(saveMetaProgress(baseMeta, storage, undefined, { content: CONTENT_PACK }).ok).toBe(true);
+
+    activeEnv = installEnv({ search: '', storage });
+    const scene = new ExploreScene({
+      uiContainer: activeEnv.host as unknown as HTMLElement,
+    }) as unknown as SceneTestBridge & {
+      chronicleModal: { isOpen(): boolean; close(): void } | null;
+      codexModal: { isOpen(): boolean } | null;
+      openBaseCampFromSettlement: () => void;
+      handleKeyDown: (ev: {
+        code: string;
+        key: string;
+        repeat: boolean;
+        defaultPrevented: boolean;
+        ctrlKey: boolean;
+        metaKey: boolean;
+        altKey: boolean;
+        target: unknown;
+        preventDefault: () => void;
+      }) => void;
+    };
+    scene.create();
+    try {
+      expect(scene.chronicleModal).not.toBeNull();
+      expect(scene.chronicleModal?.isOpen()).toBe(false);
+
+      // Open Base Camp so [H] 夜行志 button becomes visible & interactive
+      scene.openBaseCampFromSettlement();
+      const chronicleBtn = activeEnv.host.findByClass('nc-basecamp-chronicle-btn');
+      expect(chronicleBtn).not.toBeNull();
+      expect(chronicleBtn?.hidden).toBe(false);
+      expect(chronicleBtn?.disabled).toBe(false);
+      chronicleBtn?.click();
+      expect(scene.chronicleModal?.isOpen()).toBe(true);
+
+      const modalRoot = activeEnv.host.findByClass('nc-chronicle-backdrop');
+      expect(modalRoot).not.toBeNull();
+      expect(modalRoot?.hidden).toBe(false);
+      expect(modalRoot?.textContent).toContain('夜行志与跨设备备份');
+
+      // While Chronicle modal is open, pressing KeyC must not open Codex on top
+      let prevented = false;
+      scene.handleKeyDown({
+        code: 'KeyC',
+        key: 'c',
+        repeat: false,
+        defaultPrevented: false,
+        ctrlKey: false,
+        metaKey: false,
+        altKey: false,
+        target: activeEnv.host,
+        preventDefault: () => {
+          prevented = true;
+        },
+      });
+      expect(prevented).toBe(true);
+      expect(scene.codexModal?.isOpen()).toBe(false);
+
+      // Importing a real NC1 backup while Chronicle modal is open refreshes the open modal immediately
+      const importRes = scene.handleImportMetaBackup(backupCode, 'merge');
+      expect(importRes.ok).toBe(true);
+      expect(scene.chronicleModal?.isOpen()).toBe(true);
+      expect(modalRoot?.textContent).toContain('近 1 / 10 局');
+      expect(modalRoot?.textContent).toContain('凯旋');
+      expect(modalRoot?.textContent).toContain('檐鸣兽 · 苔蚀兽 · 烛烬兽');
+      const livePreviewNotice = activeEnv.host.findByClass('nc-chronicle-preview-notice');
+      expect(livePreviewNotice?.hidden).toBe(true);
+    } finally {
+      scene.dispose();
+    }
+    expect(scene.chronicleModal).toBeNull();
+    activeEnv.restore();
+
+    // Preview ?preview=base_camp opens Chronicle modal with sample runs and preview lockout
+    activeEnv = installEnv({ search: '?preview=base_camp' });
+    const previewScene = new ExploreScene({
+      uiContainer: activeEnv.host as unknown as HTMLElement,
+    }) as unknown as SceneTestBridge & {
+      chronicleModal: { isOpen(): boolean } | null;
+    };
+    previewScene.create();
+    try {
+      const previewChronicleBtn = activeEnv.host.findByClass('nc-basecamp-chronicle-btn');
+      expect(previewChronicleBtn?.hidden).toBe(false);
+      previewChronicleBtn?.click();
+      expect(previewScene.chronicleModal?.isOpen()).toBe(true);
+      const previewModal = activeEnv.host.findByClass('nc-chronicle-backdrop');
+      expect(previewModal?.hidden).toBe(false);
+      expect(previewModal?.textContent).toContain('近 2 / 10 局');
+      expect(previewModal?.textContent).toContain('凯旋');
+      const previewNotice = activeEnv.host.findByClass('nc-chronicle-preview-notice');
+      expect(previewNotice?.hidden).toBe(false);
+    } finally {
+      previewScene.dispose();
+    }
+    expect(previewScene.chronicleModal).toBeNull();
+  });
+
+  it('wires Chronicle modal mount and destroy cleanly in ExploreScene.ts', () => {
     const src = fs.readFileSync(
       path.resolve(__dirname, '../src/scenes/ExploreScene.ts'),
       'utf8',

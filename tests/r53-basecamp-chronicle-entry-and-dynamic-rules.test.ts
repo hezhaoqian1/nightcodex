@@ -853,9 +853,9 @@ describe('R53-B Item 3: Difficulty mastery tooltips without chip width bloat', (
     expect(ashenBtn.textContent).toBe('灰烬深夜');
     expect(abyssalBtn.textContent).toBe('渊夜试炼');
 
-    // Cleared difficulty tooltip: 已通关 · 胜率 67% · 最佳连胜 2 · 最快 36 回合
+    // Cleared difficulty tooltip: 已通关 · 胜率 66% · 最佳连胜 2 · 最快 36 回合 (consistent Math.floor truncation with Chronicle Modal)
     expect(stdBtn.title).toContain('常规夜行');
-    expect(stdBtn.title).toContain('已通关 · 胜率 67% · 最佳连胜 2 · 最快 36 回合');
+    expect(stdBtn.title).toContain('已通关 · 胜率 66% · 最佳连胜 2 · 最快 36 回合');
     expect(findForbiddenTerm(stdBtn.title)).toBeNull();
 
     // Attempted but not cleared tooltip: 已尝试 2 局 · 最高第 4 层
@@ -872,7 +872,7 @@ describe('R53-B Item 3: Difficulty mastery tooltips without chip width bloat', (
     // Hovering cleared / attempted difficulty chip surfaces mastery stats in inline detail strip too
     const detailEl = activeEnv.host.findByClass('nc-basecamp-loadout-detail')!;
     stdBtn.dispatch('mouseenter');
-    expect(detailEl.textContent).toContain('已通关 · 胜率 67% · 最佳连胜 2 · 最快 36 回合');
+    expect(detailEl.textContent).toContain('已通关 · 胜率 66% · 最佳连胜 2 · 最快 36 回合');
     ashenBtn.dispatch('mouseenter');
     expect(detailEl.textContent).toContain('已尝试 2 局 · 最高第 4 层');
 
