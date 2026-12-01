@@ -2010,6 +2010,9 @@ export class ExploreScene extends Phaser.Scene {
   private readonly scratchPierceHitsSeenByCastKey = new Map<string, number>();
   private readonly scratchMultiHitCountByKey = new Map<string, number>();
   private readonly scratchMultiHitSeenByKey = new Map<string, number>();
+  private readonly scratchPreMultiHitSeenByKey = new Map<string, number>();
+  private readonly scratchAoeWaveBestIdxByKey = new Map<string, number>();
+  private readonly scratchAoeWaveBestRankByKey = new Map<string, number>();
   private readonly scratchAoeTargetCountByKey = new Map<string, number>();
   private readonly scratchAoeTargetIdxByKey = new Map<string, number>();
   private readonly scratchAoeFarthestPosByKey = new Map<string, Point2D>();
@@ -4775,8 +4778,8 @@ export class ExploreScene extends Phaser.Scene {
         !this.isPreview &&
         !modalSuppressed &&
         this.runState?.relicSynergyMode === true &&
-        Array.isArray(this.currentVm.relicSynergies) &&
-        this.currentVm.relicSynergies.some((entry) => entry.activeTier !== null);
+        this.currentVm.relicSynergies !== undefined &&
+        this.currentVm.relicSynergies.some((entry) => entry.tier > 0);
       this.synergyHudCompatEl.setAttribute(
         'data-relic-synergy-hud',
         hasActiveSynergy ? 'active' : 'empty',
@@ -6938,6 +6941,9 @@ export class ExploreScene extends Phaser.Scene {
     this.scratchPierceHitsSeenByCastKey.clear();
     this.scratchMultiHitCountByKey.clear();
     this.scratchMultiHitSeenByKey.clear();
+    this.scratchPreMultiHitSeenByKey.clear();
+    this.scratchAoeWaveBestIdxByKey.clear();
+    this.scratchAoeWaveBestRankByKey.clear();
     this.scratchAoeTargetCountByKey.clear();
     this.scratchAoeTargetIdxByKey.clear();
     this.scratchAoeFarthestPosByKey.clear();
@@ -7023,8 +7029,13 @@ export class ExploreScene extends Phaser.Scene {
           resolveBattleUnits(feedbackBattle).primaryFoe === null ||
           resolveBattleUnits(feedbackBattle).primaryFoe?.isBoss === true);
       this.vfx.setBossHudActive(bossHudActiveForFeedback);
+      const resolvedSynergyHudRect = this.resolveBattleRelicSynergyHudBounds();
       this.vfx.setRelicSynergyHudBounds(
-        feedbackBattle !== null ? this.resolveBattleRelicSynergyHudBounds() : null,
+        feedbackBattle !== null
+          ? resolvedSynergyHudRect
+          : resolvedSynergyHudRect !== null && resolvedSynergyHudRect.y >= 400
+            ? resolvedSynergyHudRect
+            : null,
       );
       let hasBattleFainted = false;
       let foeFaintedInStep = false;
@@ -7134,7 +7145,9 @@ export class ExploreScene extends Phaser.Scene {
           let prePassedSwap = false;
           let preLastAttackActorId: string | null = null;
           let preExchangeBeat = 0;
-          for (const battleEv of feedbackBattle.recentEvents) {
+          for (let preIdx = 0; preIdx < feedbackBattle.recentEvents.length; preIdx += 1) {
+            const battleEv = feedbackBattle.recentEvents[preIdx];
+            if (battleEv === undefined) continue;
             if (isDeferredBattleStartFlush && battleEv.kind === 'boss_intro') {
               continue;
             }
@@ -7161,11 +7174,12 @@ export class ExploreScene extends Phaser.Scene {
                 preSkillId !== null ? SKILL_VFX_CATALOG.get(preSkillId) : undefined;
               const preIsBossUltChildAudio =
                 preSkillId !== null && this.scratchBossUltSkillIds.has(preSkillId);
+              let preMhKey: string | null = null;
               if (preSkillProfile?.isMultiHit === true && !preIsBossUltChildAudio) {
-                const mhKey = `${preExchangeBeat}|${battleEv.sourceId}|${battleEv.targetId}|${preSkillProfile.skillId}`;
+                preMhKey = `${preExchangeBeat}|${battleEv.sourceId}|${battleEv.targetId}|${preSkillProfile.skillId}`;
                 this.scratchMultiHitCountByKey.set(
-                  mhKey,
-                  (this.scratchMultiHitCountByKey.get(mhKey) ?? 0) + 1,
+                  preMhKey,
+                  (this.scratchMultiHitCountByKey.get(preMhKey) ?? 0) + 1,
                 );
               }
               if (preSkillProfile?.isAoe === true && !preIsBossUltChildAudio) {
@@ -7175,6 +7189,23 @@ export class ExploreScene extends Phaser.Scene {
                   const nextIdx = this.scratchAoeTargetCountByKey.get(aoeKey) ?? 0;
                   this.scratchAoeTargetIdxByKey.set(aoeTargetKey, nextIdx);
                   this.scratchAoeTargetCountByKey.set(aoeKey, nextIdx + 1);
+                }
+                if (preSkillProfile.isMultiHit === true && preMhKey !== null) {
+                  const preHitWaveIdx = this.scratchPreMultiHitSeenByKey.get(preMhKey) ?? 0;
+                  this.scratchPreMultiHitSeenByKey.set(preMhKey, preHitWaveIdx + 1);
+                  const waveKey = `${aoeKey}|${preHitWaveIdx}`;
+                  const waveRank =
+                    (battleEv.kind === 'crit' ? 4 : 0) +
+                    (battleEv.effectiveness === 'advantage'
+                      ? 3
+                      : battleEv.effectiveness === 'disadvantage'
+                        ? 1
+                        : 2);
+                  const prevBestRank = this.scratchAoeWaveBestRankByKey.get(waveKey);
+                  if (prevBestRank === undefined || waveRank > prevBestRank) {
+                    this.scratchAoeWaveBestRankByKey.set(waveKey, waveRank);
+                    this.scratchAoeWaveBestIdxByKey.set(waveKey, preIdx);
+                  }
                 }
                 const preUsePrevForSource = this.shouldUsePrevPosForUnit(
                   battleEv.sourceId,
@@ -7237,7 +7268,10 @@ export class ExploreScene extends Phaser.Scene {
           let lastAttackActorId: string | null = null;
           let exchangeBeat = 0;
           let bossUltExactUid: string | null = null;
-          for (const battleEv of feedbackBattle.recentEvents) {
+          const calmMultiHitStagger = this.reducedMotion || this.reducedStimulus;
+          for (let eventIdx = 0; eventIdx < feedbackBattle.recentEvents.length; eventIdx += 1) {
+            const battleEv = feedbackBattle.recentEvents[eventIdx];
+            if (battleEv === undefined) continue;
             if (isDeferredBattleStartFlush && battleEv.kind === 'boss_intro') {
               continue;
             }
@@ -7279,7 +7313,7 @@ export class ExploreScene extends Phaser.Scene {
             // Stagger counter-attack beats so ally lunge and foe counter-attack recoil visibly read one after another
             if (isAttackEvent && battleEv.sourceId !== null) {
               if (lastAttackActorId !== null && battleEv.sourceId !== lastAttackActorId) {
-                if (!this.reducedMotion && currentBeatHadMultiHitStagger) {
+                if (!calmMultiHitStagger && currentBeatHadMultiHitStagger) {
                   beatDelayFloorMs = Math.min(
                     800,
                     Math.max(beatDelayFloorMs, currentBeatMaxDelayMs + 45),
@@ -7314,7 +7348,7 @@ export class ExploreScene extends Phaser.Scene {
               );
             }
             if (
-              !this.reducedMotion &&
+              !calmMultiHitStagger &&
               currentBeatHadMultiHitStagger &&
               currentBeatLastMultiHitSkillId !== null &&
               skillId !== currentBeatLastMultiHitSkillId &&
@@ -7342,7 +7376,7 @@ export class ExploreScene extends Phaser.Scene {
                 this.scratchMultiHitSeenByKey.set(mhKey, seenIdx + 1);
                 multiHitIndex = seenIdx;
                 multiHitTotal = totalHits;
-                const hitStaggerMs = this.reducedMotion ? 0 : seenIdx * 45;
+                const hitStaggerMs = calmMultiHitStagger ? 0 : seenIdx * 45;
                 motionDelayMs = Math.min(800, motionDelayMs + hitStaggerMs);
                 if (hitStaggerMs > 0) {
                   currentBeatHadMultiHitStagger = true;
@@ -7359,6 +7393,9 @@ export class ExploreScene extends Phaser.Scene {
             let aoeTargetCount: number | undefined;
             let aoeSpanPos: Point2D | undefined;
             let emitAudioAoe = false;
+            let suppressAoeWaveAudio = false;
+            let audioMultiHitIndex: number | undefined = multiHitIndex;
+            let audioMultiHitTotal: number | undefined = multiHitTotal;
             if (
               (battleEv.kind === 'hit' || battleEv.kind === 'crit') &&
               skillProfile?.isAoe === true &&
@@ -7370,7 +7407,30 @@ export class ExploreScene extends Phaser.Scene {
               const aoeTargetKey = `${aoeKey}|${battleEv.targetId}`;
               const resolvedAoeIdx = this.scratchAoeTargetIdxByKey.get(aoeTargetKey);
               const resolvedAoeCount = this.scratchAoeTargetCountByKey.get(aoeKey) ?? 0;
-              if (resolvedAoeIdx === 0 && !this.scratchAoeAudioEmittedKeys.has(aoeKey)) {
+              if (skillProfile.isMultiHit === true) {
+                const hitWaveIdx = multiHitIndex ?? 0;
+                const waveKey = `${aoeKey}|${hitWaveIdx}`;
+                const waveWinnerIdx = this.scratchAoeWaveBestIdxByKey.get(waveKey);
+                suppressAoeWaveAudio = waveWinnerIdx !== undefined && waveWinnerIdx !== eventIdx;
+                if (
+                  hitWaveIdx === 0 &&
+                  !suppressAoeWaveAudio &&
+                  !this.scratchAoeAudioEmittedKeys.has(aoeKey)
+                ) {
+                  this.scratchAoeAudioEmittedKeys.add(aoeKey);
+                  emitAudioAoe = true;
+                }
+                if (!suppressAoeWaveAudio && audioMultiHitTotal === undefined) {
+                  let castWaveTotal = 0;
+                  while (this.scratchAoeWaveBestIdxByKey.has(`${aoeKey}|${castWaveTotal}`)) {
+                    castWaveTotal += 1;
+                  }
+                  if (castWaveTotal > 1) {
+                    audioMultiHitIndex = hitWaveIdx;
+                    audioMultiHitTotal = castWaveTotal;
+                  }
+                }
+              } else if (resolvedAoeIdx === 0 && !this.scratchAoeAudioEmittedKeys.has(aoeKey)) {
                 this.scratchAoeAudioEmittedKeys.add(aoeKey);
                 emitAudioAoe = true;
               }
@@ -7523,18 +7583,26 @@ export class ExploreScene extends Phaser.Scene {
             let brokeBeforeThisEvent = false;
             let gainedShieldBeforeThisEvent = false;
             let hasPriorNonSelfRecoilEvent = false;
+            let sawSameCastStart = false;
             let targetActedNonShieldBefore = false;
             if (battleEv.targetId !== null && simIdx > 0) {
               for (let j = 0; j < simIdx; j += 1) {
                 const priorEv = state.lastEvents[j];
                 if (priorEv === undefined) continue;
-                if (
-                  !(
-                    priorEv.type === 'status_damage' &&
-                    battleEv.sourceId !== null &&
-                    priorEv.targetUid === battleEv.sourceId
-                  )
-                ) {
+                const isSelfRecoilPriorEv =
+                  priorEv.type === 'status_damage' &&
+                  battleEv.sourceId !== null &&
+                  priorEv.targetUid === battleEv.sourceId;
+                const isSameCastPriorEv =
+                  battleEv.sourceId !== null &&
+                  skillId !== null &&
+                  (priorEv.type === 'attack_resolved' || priorEv.type === 'attack_missed') &&
+                  priorEv.actorUid === battleEv.sourceId &&
+                  priorEv.skillId === skillId;
+                if (isSameCastPriorEv) {
+                  sawSameCastStart = true;
+                }
+                if (!sawSameCastStart && !isSelfRecoilPriorEv && !isSameCastPriorEv) {
                   hasPriorNonSelfRecoilEvent = true;
                 }
                 if (priorEv.type === 'shield_broken' && priorEv.targetUid === battleEv.targetId) {
@@ -7562,17 +7630,24 @@ export class ExploreScene extends Phaser.Scene {
               }
             }
             let bossShieldGainedAfterThisEvent = 0;
+            let targetGainedShieldAfterThisEvent = false;
             if (battleEv.targetId !== null && simIdx >= 0) {
               for (let j = simIdx + 1; j < state.lastEvents.length; j += 1) {
                 const laterEv = state.lastEvents[j];
+                if (laterEv === undefined) continue;
                 if (
-                  laterEv !== undefined &&
                   (laterEv.type === 'boss_phase_changed' ||
                     laterEv.type === 'boss_charge_started') &&
                   laterEv.bossUid === battleEv.targetId &&
                   laterEv.shieldGained > 0
                 ) {
                   bossShieldGainedAfterThisEvent += laterEv.shieldGained;
+                } else if (
+                  laterEv.type === 'attack_resolved' &&
+                  laterEv.actorUid === battleEv.targetId &&
+                  SHIELD_GRANTING_SKILL_IDS.has(laterEv.skillId)
+                ) {
+                  targetGainedShieldAfterThisEvent = true;
                 }
               }
             }
@@ -7588,8 +7663,8 @@ export class ExploreScene extends Phaser.Scene {
               effectivePostShield > 0 &&
               !brokeBeforeThisEvent &&
               !targetActedNonShieldBefore &&
+              !targetGainedShieldAfterThisEvent &&
               (!hasPrevShieldEntry ||
-                isBossUltChildAudio ||
                 passedSwap ||
                 exchangeBeat > 0 ||
                 hasPriorNonSelfRecoilEvent);
@@ -7632,6 +7707,9 @@ export class ExploreScene extends Phaser.Scene {
               emitAudioAoe,
               sourcePosMap,
               sourceFallbackPosMap,
+              suppressAoeWaveAudio,
+              audioMultiHitIndex,
+              audioMultiHitTotal,
             );
             if (mappedCue === 'boss-gong' && !skipAudio) {
               playedBossGong = true;
@@ -8068,7 +8146,14 @@ export class ExploreScene extends Phaser.Scene {
               ((typeof ev.relicId === 'string' && ev.relicId.length > 0) ||
                 ev.rewardKind === 'high_bond_sigil')
             ) {
-              this.audio.playCue('unlock-chime');
+              const trialCueDelayMs = Math.max(maxDefeatDelayMs, bindSuccessDelayMs);
+              if (trialCueDelayMs > 0) {
+                this.audio.playCue('unlock-chime', {
+                  delaySec: Math.min(0.85, trialCueDelayMs / 1000),
+                });
+              } else {
+                this.audio.playCue('unlock-chime');
+              }
             }
             break;
           case 'secret_room_revealed':
@@ -8231,6 +8316,9 @@ export class ExploreScene extends Phaser.Scene {
     emitAudioAoe = false,
     sourcePosById?: ReadonlyMap<string, Point2D>,
     sourceFallbackPosById?: ReadonlyMap<string, Point2D>,
+    suppressAoeWaveAudio = false,
+    audioMultiHitIndex?: number,
+    audioMultiHitTotal?: number,
   ): void {
     const resolvedSourcePosMap = sourcePosById ?? posById;
     const resolvedSourceFallbackMap = sourceFallbackPosById ?? fallbackPosById;
@@ -8261,6 +8349,12 @@ export class ExploreScene extends Phaser.Scene {
       battleEv.kind === 'bind_success' ? this.resolveCodexButtonCanvasPos() : undefined;
     const hasMultiHit =
       multiHitTotal !== undefined && multiHitTotal > 1 && multiHitIndex !== undefined;
+    const resolvedAudioMultiHitIndex = audioMultiHitIndex ?? multiHitIndex;
+    const resolvedAudioMultiHitTotal = audioMultiHitTotal ?? multiHitTotal;
+    const hasAudioMultiHit =
+      resolvedAudioMultiHitTotal !== undefined &&
+      resolvedAudioMultiHitTotal > 1 &&
+      resolvedAudioMultiHitIndex !== undefined;
     const hasMultiTargetAoe =
       aoeTargetCount !== undefined && aoeTargetCount > 1 && aoeTargetIndex !== undefined;
 
@@ -8294,25 +8388,32 @@ export class ExploreScene extends Phaser.Scene {
         (battleEv.kind === 'hit' || battleEv.kind === 'crit') &&
         isValidElementId(resolvedElement)
       ) {
-        this.audio.playElementalCombatSfx({
-          element: resolvedElement,
-          tier: skillProfile?.tier ?? (battleEv.kind === 'crit' ? 'heavy' : 'light'),
-          relation:
-            battleEv.effectiveness === 'advantage'
-              ? 'advantage'
-              : battleEv.effectiveness === 'disadvantage'
-                ? 'disadvantage'
-                : 'neutral',
-          isCrit: battleEv.kind === 'crit',
-          ...(piercesActiveShield
-            ? { piercesShield: true }
-            : shieldAbsorbed > 0
-              ? { shieldAbsorbed: true }
+        if (!suppressAoeWaveAudio) {
+          this.audio.playElementalCombatSfx({
+            element: resolvedElement,
+            tier: skillProfile?.tier ?? (battleEv.kind === 'crit' ? 'heavy' : 'light'),
+            relation:
+              battleEv.effectiveness === 'advantage'
+                ? 'advantage'
+                : battleEv.effectiveness === 'disadvantage'
+                  ? 'disadvantage'
+                  : 'neutral',
+            isCrit: battleEv.kind === 'crit',
+            ...(piercesActiveShield
+              ? { piercesShield: true }
+              : shieldAbsorbed > 0
+                ? { shieldAbsorbed: true }
+                : {}),
+            ...(hasAudioMultiHit
+              ? {
+                  multiHitIndex: resolvedAudioMultiHitIndex,
+                  multiHitTotal: resolvedAudioMultiHitTotal,
+                }
               : {}),
-          ...(hasMultiHit ? { multiHitIndex, multiHitTotal } : {}),
-          ...(emitAudioAoe ? { isAoe: true } : {}),
-          ...(audioDelaySec !== undefined ? { delaySec: audioDelaySec } : {}),
-        });
+            ...(emitAudioAoe ? { isAoe: true } : {}),
+            ...(audioDelaySec !== undefined ? { delaySec: audioDelaySec } : {}),
+          });
+        }
       } else {
         this.audio.playBattleEvent(battleEv, resolvedElement, audioDelaySec);
       }
@@ -11077,42 +11178,81 @@ export class ExploreScene extends Phaser.Scene {
   }
 
   private resolveBattleRelicSynergyHudBounds(): StageHudRect | null {
-    const hudEl =
-      typeof this.uiContainer?.querySelector === 'function'
-        ? this.uiContainer.querySelector('.nc-relic-synergy-hud')
-        : null;
-    if (hudEl === null || hudEl.getAttribute('data-relic-synergy-hud') !== 'active') {
+    if (typeof this.uiContainer?.querySelector !== 'function') {
       return null;
     }
-    const hudRect =
-      typeof hudEl.getBoundingClientRect === 'function' ? hudEl.getBoundingClientRect() : undefined;
-    const canvasRect =
-      typeof this.game?.canvas?.getBoundingClientRect === 'function'
-        ? this.game.canvas.getBoundingClientRect()
+    let canvasRect: DOMRect | undefined;
+    const hudEl = this.uiContainer.querySelector('.nc-relic-synergy-hud');
+    if (hudEl !== null && hudEl.getAttribute('data-relic-synergy-hud') === 'active') {
+      const hudRect =
+        typeof hudEl.getBoundingClientRect === 'function'
+          ? hudEl.getBoundingClientRect()
+          : undefined;
+      if (hudRect !== undefined && hudRect.width > 4 && hudRect.height > 4) {
+        canvasRect =
+          typeof this.game?.canvas?.getBoundingClientRect === 'function'
+            ? this.game.canvas.getBoundingClientRect()
+            : undefined;
+        if (canvasRect !== undefined && canvasRect.width > 0 && canvasRect.height > 0) {
+          const scaleX = VIEWPORT.width / canvasRect.width;
+          const scaleY = VIEWPORT.height / canvasRect.height;
+          const x = (hudRect.left - canvasRect.left) * scaleX;
+          const y = (hudRect.top - canvasRect.top) * scaleY;
+          const width = hudRect.width * scaleX;
+          const height = hudRect.height * scaleY;
+          if (
+            Number.isFinite(x) &&
+            Number.isFinite(y) &&
+            Number.isFinite(width) &&
+            Number.isFinite(height) &&
+            width > 4 &&
+            height > 4
+          ) {
+            this.scratchSynergyHudRect.x = x;
+            this.scratchSynergyHudRect.y = y;
+            this.scratchSynergyHudRect.width = width;
+            this.scratchSynergyHudRect.height = height;
+            return this.scratchSynergyHudRect;
+          }
+        }
+      }
+    }
+
+    const panelEl = this.uiContainer.querySelector('.nc-relic-panel');
+    if (panelEl === null || (panelEl as { readonly hidden?: boolean }).hidden === true) {
+      return null;
+    }
+    const panelRect =
+      typeof panelEl.getBoundingClientRect === 'function'
+        ? panelEl.getBoundingClientRect()
         : undefined;
-    if (
-      hudRect === undefined ||
-      canvasRect === undefined ||
-      hudRect.width <= 4 ||
-      hudRect.height <= 4 ||
-      canvasRect.width <= 0 ||
-      canvasRect.height <= 0
-    ) {
+    if (panelRect === undefined || panelRect.width <= 4 || panelRect.height <= 4) {
+      return null;
+    }
+    if (canvasRect === undefined) {
+      canvasRect =
+        typeof this.game?.canvas?.getBoundingClientRect === 'function'
+          ? this.game.canvas.getBoundingClientRect()
+          : undefined;
+    }
+    if (canvasRect === undefined || canvasRect.width <= 0 || canvasRect.height <= 0) {
       return null;
     }
     const scaleX = VIEWPORT.width / canvasRect.width;
     const scaleY = VIEWPORT.height / canvasRect.height;
-    const x = (hudRect.left - canvasRect.left) * scaleX;
-    const y = (hudRect.top - canvasRect.top) * scaleY;
-    const width = hudRect.width * scaleX;
-    const height = hudRect.height * scaleY;
+    const x = (panelRect.left - canvasRect.left) * scaleX;
+    const y = (panelRect.top - canvasRect.top) * scaleY;
+    const width = panelRect.width * scaleX;
+    const height = panelRect.height * scaleY;
     if (
       !Number.isFinite(x) ||
       !Number.isFinite(y) ||
       !Number.isFinite(width) ||
       !Number.isFinite(height) ||
       width <= 4 ||
-      height <= 4
+      height <= 4 ||
+      y < 400 ||
+      y >= VIEWPORT.height - 148
     ) {
       return null;
     }

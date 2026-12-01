@@ -137,6 +137,9 @@ interface SceneInternals {
   relicToastRemainingSec: number;
   scratchMultiHitCountByKey: Map<string, number>;
   scratchMultiHitSeenByKey: Map<string, number>;
+  scratchPreMultiHitSeenByKey: Map<string, number>;
+  scratchAoeWaveBestIdxByKey: Map<string, number>;
+  scratchAoeWaveBestRankByKey: Map<string, number>;
   scratchAoeTargetCountByKey: Map<string, number>;
   scratchAoeTargetIdxByKey: Map<string, number>;
   scratchAoeFarthestPosByKey: Map<string, Point2D>;
@@ -855,7 +858,7 @@ describe('R6 Track C: ExploreScene Multi-Hit Stagger, AoE Cross-Row Sweep Anchor
   // ---------------------------------------------------------------------------
   // 4. Combined AoE + 2-hit skill (echo_toll) across 3 enemies & pure AoE (corrode_miasma)
   // ---------------------------------------------------------------------------
-  it('dedups echo_toll AoE targets (aoeTargetCount=3, aoeTargetIndex=0..2), sets aoeSpanPos to farthest enemy, keeps 0ms inter-target stagger & 45ms hit #1 stagger, and passes audio isAoe ONLY for aoeTargetIndex===0', () => {
+  it('dedups echo_toll AoE targets (aoeTargetCount=3, aoeTargetIndex=0..2), sets aoeSpanPos to farthest enemy, keeps 0ms inter-target stagger & 45ms hit #1 stagger, and coalesces multi-hit AoE audio to 1 voice per wave (2 calls total)', () => {
     const scene = createBootedScene();
     scene.reducedMotion = false;
     try {
@@ -900,7 +903,22 @@ describe('R6 Track C: ExploreScene Multi-Hit Stagger, AoE Cross-Row Sweep Anchor
       );
 
       expect(vfxSpy).toHaveBeenCalledTimes(6);
-      expect(elemSfxSpy).toHaveBeenCalledTimes(6);
+      // [R7-3] Coalesced multi-hit AoE audio: EXACTLY 2 calls (1 per wave: 0s with isAoe:true + 45ms without isAoe)
+      expect(elemSfxSpy).toHaveBeenCalledTimes(2);
+      expect(elemSfxSpy.mock.calls[0]?.[0]).toMatchObject({
+        element: 'earth',
+        isAoe: true,
+        multiHitIndex: 0,
+        multiHitTotal: 2,
+      });
+      expect(elemSfxSpy.mock.calls[0]?.[0]?.delaySec).toBeUndefined();
+      expect(elemSfxSpy.mock.calls[1]?.[0]).toMatchObject({
+        element: 'earth',
+        multiHitIndex: 1,
+        multiHitTotal: 2,
+      });
+      expect(elemSfxSpy.mock.calls[1]?.[0]?.isAoe).toBeUndefined();
+      expect(elemSfxSpy.mock.calls[1]?.[0]?.delaySec).toBeCloseTo(0.045, 5);
 
       const farthestPos = BATTLE_STAGE_SLOTS.foeBackSlots[1]; // f2 is farthest from allyFront
       for (let tIdx = 0; tIdx < targets.length; tIdx += 1) {
@@ -928,21 +946,6 @@ describe('R6 Track C: ExploreScene Multi-Hit Stagger, AoE Cross-Row Sweep Anchor
           multiHitIndex: 1,
           multiHitTotal: 2,
         });
-
-        // Audio isAoe: true ONLY ONCE per cast (aoeTargetIndex === 0, hit #0 — never stacked on hit #1 or f1/f2!)
-        const sfxHit0 = elemSfxSpy.mock.calls[tIdx * 2]?.[0];
-        const sfxHit1 = elemSfxSpy.mock.calls[tIdx * 2 + 1]?.[0];
-        expect(sfxHit0?.delaySec).toBeUndefined();
-        expect(sfxHit1?.delaySec).toBeCloseTo(0.045, 5);
-        expect(sfxHit0).toMatchObject({ multiHitIndex: 0, multiHitTotal: 2 });
-        expect(sfxHit1).toMatchObject({ multiHitIndex: 1, multiHitTotal: 2 });
-        if (tIdx === 0) {
-          expect(sfxHit0?.isAoe).toBe(true);
-          expect(sfxHit1?.isAoe).toBeUndefined();
-        } else {
-          expect(sfxHit0?.isAoe).toBeUndefined();
-          expect(sfxHit1?.isAoe).toBeUndefined();
-        }
       }
 
       // Pure single-hit AoE (corrode_miasma) across 3 enemies: 0ms stagger on all 3, audio isAoe ONLY once on target 0
@@ -1053,6 +1056,22 @@ describe('R6 Track C: ExploreScene Multi-Hit Stagger, AoE Cross-Row Sweep Anchor
       expect(swapHitCalls[2]?.[1]).toMatchObject({ delayMs: 45, multiHitIndex: 1, multiHitTotal: 2 });
       expect(swapHitCalls[3]?.[1]).toMatchObject({ multiHitIndex: 0, multiHitTotal: 2 });
       expect(swapHitCalls[4]?.[1]).toMatchObject({ delayMs: 45, multiHitIndex: 1, multiHitTotal: 2 });
+      // [R7-3] Even when f0 faints on Hit #0, echo_toll emits EXACTLY 2 wave-coalesced audio calls (0s + 45ms)
+      expect(elemSfxSpy).toHaveBeenCalledTimes(2);
+      expect(elemSfxSpy.mock.calls[0]?.[0]).toMatchObject({
+        element: 'earth',
+        isAoe: true,
+        multiHitIndex: 0,
+        multiHitTotal: 2,
+      });
+      expect(elemSfxSpy.mock.calls[0]?.[0]?.delaySec).toBeUndefined();
+      expect(elemSfxSpy.mock.calls[1]?.[0]).toMatchObject({
+        element: 'earth',
+        multiHitIndex: 1,
+        multiHitTotal: 2,
+      });
+      expect(elemSfxSpy.mock.calls[1]?.[0]?.isAoe).toBeUndefined();
+      expect(elemSfxSpy.mock.calls[1]?.[0]?.delaySec).toBeCloseTo(0.045, 5);
     } finally {
       scene.dispose();
     }
@@ -1317,6 +1336,9 @@ describe('R6 Track C: ExploreScene Multi-Hit Stagger, AoE Cross-Row Sweep Anchor
     try {
       expect(scene.scratchMultiHitCountByKey).toBeInstanceOf(Map);
       expect(scene.scratchMultiHitSeenByKey).toBeInstanceOf(Map);
+      expect(scene.scratchPreMultiHitSeenByKey).toBeInstanceOf(Map);
+      expect(scene.scratchAoeWaveBestIdxByKey).toBeInstanceOf(Map);
+      expect(scene.scratchAoeWaveBestRankByKey).toBeInstanceOf(Map);
       expect(scene.scratchAoeTargetCountByKey).toBeInstanceOf(Map);
       expect(scene.scratchAoeTargetIdxByKey).toBeInstanceOf(Map);
       expect(scene.scratchAoeFarthestPosByKey).toBeInstanceOf(Map);
@@ -1327,6 +1349,9 @@ describe('R6 Track C: ExploreScene Multi-Hit Stagger, AoE Cross-Row Sweep Anchor
       const seedAllScratch = (): void => {
         scene.scratchMultiHitCountByKey.set('k', 3);
         scene.scratchMultiHitSeenByKey.set('k', 2);
+        scene.scratchPreMultiHitSeenByKey.set('k', 2);
+        scene.scratchAoeWaveBestIdxByKey.set('0|a0|echo_toll|0', 1);
+        scene.scratchAoeWaveBestRankByKey.set('0|a0|echo_toll|0', 6);
         scene.scratchAoeTargetCountByKey.set('k', 3);
         scene.scratchAoeTargetIdxByKey.set('k|f0', 0);
         scene.scratchAoeFarthestPosByKey.set('k', BATTLE_STAGE_SLOTS.foeBackSlots[1]);
@@ -1338,6 +1363,9 @@ describe('R6 Track C: ExploreScene Multi-Hit Stagger, AoE Cross-Row Sweep Anchor
       const assertAllScratchEmpty = (): void => {
         expect(scene.scratchMultiHitCountByKey.size).toBe(0);
         expect(scene.scratchMultiHitSeenByKey.size).toBe(0);
+        expect(scene.scratchPreMultiHitSeenByKey.size).toBe(0);
+        expect(scene.scratchAoeWaveBestIdxByKey.size).toBe(0);
+        expect(scene.scratchAoeWaveBestRankByKey.size).toBe(0);
         expect(scene.scratchAoeTargetCountByKey.size).toBe(0);
         expect(scene.scratchAoeTargetIdxByKey.size).toBe(0);
         expect(scene.scratchAoeFarthestPosByKey.size).toBe(0);
@@ -1753,9 +1781,9 @@ describe('R6 Track C: ExploreScene Multi-Hit Stagger, AoE Cross-Row Sweep Anchor
   });
 
   // ---------------------------------------------------------------------------
-  // 11. [P2] OS reducedStimulus synchronized 45ms stagger & secret_room_claimed unknown relicId fallback + muted no-op
+  // 11. [R7-1][P1] OS reducedStimulus collapses 45ms (22Hz) multi-hit stagger to 0ms & secret_room_claimed unknown relicId fallback + muted no-op
   // ---------------------------------------------------------------------------
-  it('[P2] preserves synchronized 45ms stagger under OS reducedStimulus and handles unknown secret_room_claimed relicId fallback + muted audio no-op', () => {
+  it('[R7-1][P1] collapses 45ms (22Hz) multi-hit stagger to 0ms under OS reducedStimulus and handles unknown secret_room_claimed relicId fallback + muted audio no-op', () => {
     const scene = createBootedScene({ osReducedMotion: true });
     try {
       // OS prefers-reduced-motion defaults to reducedMotion: false + reducedStimulus: true
@@ -1766,7 +1794,7 @@ describe('R6 Track C: ExploreScene Multi-Hit Stagger, AoE Cross-Row Sweep Anchor
       const elemSfxSpy = vi.spyOn(scene.audio, 'playElementalCombatSfx');
       const runBase = makeRunBase(710);
 
-      // (a) OS reducedStimulus preserves synchronized 0 / 45 / 90ms stagger (VFX + audio aligned)
+      // (a) OS reducedStimulus collapses ALL 3 echo_flute hits to delayMs === 0 and audioDelaySec === 0 (zero 22Hz stagger leak!)
       const battle = makeThreeFoeBattleView({
         recentEvents: [
           { id: 'sim_110_0', kind: 'hit', sourceId: 'a0', targetId: 'f0', value: 9, effectiveness: 'neutral', label: '9' },
@@ -1792,12 +1820,62 @@ describe('R6 Track C: ExploreScene Multi-Hit Stagger, AoE Cross-Row Sweep Anchor
 
       expect(vfxSpy).toHaveBeenCalledTimes(3);
       expect(elemSfxSpy).toHaveBeenCalledTimes(3);
-      expect(vfxSpy.mock.calls[0]?.[1]?.delayMs).toBeUndefined();
-      expect(vfxSpy.mock.calls[1]?.[1]?.delayMs).toBe(45);
-      expect(vfxSpy.mock.calls[2]?.[1]?.delayMs).toBe(90);
-      expect(elemSfxSpy.mock.calls[0]?.[0]?.delaySec).toBeUndefined();
-      expect(elemSfxSpy.mock.calls[1]?.[0]?.delaySec).toBeCloseTo(0.045, 5);
-      expect(elemSfxSpy.mock.calls[2]?.[0]?.delaySec).toBeCloseTo(0.09, 5);
+      for (let i = 0; i < 3; i += 1) {
+        expect(vfxSpy.mock.calls[i]?.[1]?.delayMs ?? 0).toBe(0);
+        expect(vfxSpy.mock.calls[i]?.[1]).toMatchObject({
+          multiHitIndex: i,
+          multiHitTotal: 3,
+        });
+        expect(elemSfxSpy.mock.calls[i]?.[0]?.delaySec ?? 0).toBe(0);
+        expect(elemSfxSpy.mock.calls[i]?.[0]).toMatchObject({
+          element: 'wood',
+          multiHitIndex: i,
+          multiHitTotal: 3,
+        });
+      }
+
+      // Beat-0 6-hit echo_flute -> Beat-1 foe counter under OS reducedStimulus: all 6 hits collapse to 0ms and Beat-1 stays at 200ms
+      vfxSpy.mockClear();
+      elemSfxSpy.mockClear();
+      const beat0SixCalmBattle = makeThreeFoeBattleView({
+        recentEvents: [
+          ...Array.from({ length: 6 }, (_, i) => ({
+            id: `sim_110b_${i}`,
+            kind: 'hit' as const,
+            sourceId: 'a0',
+            targetId: 'f0',
+            value: 5,
+            effectiveness: 'neutral' as const,
+            label: '5',
+          })),
+          { id: 'sim_110b_6', kind: 'hit', sourceId: 'f0', targetId: 'a0', value: 10, effectiveness: 'neutral', label: '10' },
+        ],
+      });
+      const beat0SixCalmSim: SimEvent[] = [
+        ...Array.from({ length: 6 }, () => ({
+          type: 'attack_resolved' as const,
+          actorUid: 'a0',
+          targetUid: 'f0',
+          skillId: 'echo_flute',
+          damage: 5,
+          relation: 'neutral' as const,
+          isCrit: false,
+          blockedByShield: 0,
+        })),
+        { type: 'attack_resolved', actorUid: 'f0', targetUid: 'a0', skillId: 'uni_stone_step', damage: 10, relation: 'neutral', isCrit: false, blockedByShield: 0 },
+      ];
+      scene.triggerFeedbackForStep(
+        { ...runBase, tick: 110, phase: 'battle', lastEvents: beat0SixCalmSim },
+        { ...scene.currentVm, phase: 'battle', battle: beat0SixCalmBattle },
+        beat0SixCalmBattle,
+      );
+      expect(vfxSpy).toHaveBeenCalledTimes(7);
+      for (let i = 0; i < 6; i += 1) {
+        expect(vfxSpy.mock.calls[i]?.[1]?.delayMs ?? 0).toBe(0);
+        expect(elemSfxSpy.mock.calls[i]?.[0]?.delaySec ?? 0).toBe(0);
+      }
+      expect(vfxSpy.mock.calls[6]?.[1]?.delayMs).toBe(200);
+      expect(elemSfxSpy.mock.calls[6]?.[0]?.delaySec).toBeCloseTo(0.2, 5);
 
       // (b) secret_room_claimed with unknown relicId falls back safely without crashing & plays unlock-chime
       const cueSpy = vi.spyOn(scene.audio, 'playCue');
@@ -1875,6 +1953,136 @@ describe('R6 Track C: ExploreScene Multi-Hit Stagger, AoE Cross-Row Sweep Anchor
       expect(revealSpy.mock.results[0]?.value).toBe(false);
       expect(cueSpy).toHaveBeenCalledWith('unlock-chime');
       expect(cueSpy.mock.results[0]?.value).toBe(false);
+    } finally {
+      scene.dispose();
+    }
+  });
+
+  // ---------------------------------------------------------------------------
+  // 12. [R7-3][P1] Multi-hit AoE (echo_toll) wave-coalesced audio + crit/advantage promotion
+  // ---------------------------------------------------------------------------
+  it('[R7-3][P1] coalesces echo_toll audio to 1 voice per wave (2 total), promotes target-1 crit with isAoe:true onto Hit #0, and preserves Hit #1 when f0 faints on Hit #0', () => {
+    const scene = createBootedScene();
+    scene.reducedMotion = false;
+    try {
+      const vfxSpy = vi.spyOn(scene.vfx, 'trigger');
+      const elemSfxSpy = vi.spyOn(scene.audio, 'playElementalCombatSfx');
+      const runBase = makeRunBase(720);
+
+      // (a) 3-survivor echo_toll where target-1 (f1) crits on Hit #0:
+      //     VFX fires all 6 hits; audio fires EXACTLY 2 voices total, promoting f1's crit + isAoe:true onto Hit #0!
+      const critBattle = makeThreeFoeBattleView({
+        recentEvents: [
+          { id: 'sim_120_0', kind: 'hit', sourceId: 'a0', targetId: 'f0', value: 6, effectiveness: 'neutral', label: '6' },
+          { id: 'sim_120_1', kind: 'hit', sourceId: 'a0', targetId: 'f0', value: 6, effectiveness: 'neutral', label: '6' },
+          { id: 'sim_120_2', kind: 'crit', sourceId: 'a0', targetId: 'f1', value: 11, effectiveness: 'neutral', label: '11!' },
+          { id: 'sim_120_3', kind: 'hit', sourceId: 'a0', targetId: 'f1', value: 6, effectiveness: 'neutral', label: '6' },
+          { id: 'sim_120_4', kind: 'hit', sourceId: 'a0', targetId: 'f2', value: 6, effectiveness: 'neutral', label: '6' },
+          { id: 'sim_120_5', kind: 'hit', sourceId: 'a0', targetId: 'f2', value: 6, effectiveness: 'neutral', label: '6' },
+        ],
+      });
+      const critSim: SimEvent[] = [
+        { type: 'attack_resolved', actorUid: 'a0', targetUid: 'f0', skillId: 'echo_toll', damage: 6, relation: 'neutral', isCrit: false, blockedByShield: 0 },
+        { type: 'attack_resolved', actorUid: 'a0', targetUid: 'f0', skillId: 'echo_toll', damage: 6, relation: 'neutral', isCrit: false, blockedByShield: 0 },
+        { type: 'attack_resolved', actorUid: 'a0', targetUid: 'f1', skillId: 'echo_toll', damage: 11, relation: 'neutral', isCrit: true, blockedByShield: 0 },
+        { type: 'attack_resolved', actorUid: 'a0', targetUid: 'f1', skillId: 'echo_toll', damage: 6, relation: 'neutral', isCrit: false, blockedByShield: 0 },
+        { type: 'attack_resolved', actorUid: 'a0', targetUid: 'f2', skillId: 'echo_toll', damage: 6, relation: 'neutral', isCrit: false, blockedByShield: 0 },
+        { type: 'attack_resolved', actorUid: 'a0', targetUid: 'f2', skillId: 'echo_toll', damage: 6, relation: 'neutral', isCrit: false, blockedByShield: 0 },
+      ];
+      scene.triggerFeedbackForStep(
+        { ...runBase, tick: 120, phase: 'battle', lastEvents: critSim },
+        { ...scene.currentVm, phase: 'battle', battle: critBattle },
+        critBattle,
+      );
+
+      expect(vfxSpy).toHaveBeenCalledTimes(6);
+      expect(elemSfxSpy).toHaveBeenCalledTimes(2);
+      const critWave0 = elemSfxSpy.mock.calls.find(([p]) => p.multiHitIndex === 0)?.[0];
+      const critWave1 = elemSfxSpy.mock.calls.find(([p]) => p.multiHitIndex === 1)?.[0];
+      expect(critWave0).toMatchObject({
+        element: 'earth',
+        isCrit: true,
+        isAoe: true,
+        multiHitIndex: 0,
+        multiHitTotal: 2,
+      });
+      expect(critWave0?.delaySec).toBeUndefined();
+      expect(critWave1).toMatchObject({
+        element: 'earth',
+        isCrit: false,
+        multiHitIndex: 1,
+        multiHitTotal: 2,
+      });
+      expect(critWave1?.isAoe).toBeUndefined();
+      expect(critWave1?.delaySec).toBeCloseTo(0.045, 5);
+
+      // (b) f0 faints on Hit #0 (neutral) while f1 crits Hit #0 and f2 has advantage on Hit #1:
+      //     VFX fires all 5 hits (f0 keeps multiHitTotal undefined); audio fires EXACTLY 2 voices total,
+      //     promoting f1's crit + isAoe:true onto Hit #0 and f2's advantage onto Hit #1!
+      vfxSpy.mockClear();
+      elemSfxSpy.mockClear();
+      const faintPromoPrev = makeThreeFoeBattleView({
+        foes: [
+          makeUnit({ instanceId: 'f0', side: 'foe', row: 'front', hp: 5, isActive: true }),
+          makeUnit({ instanceId: 'f1', side: 'foe', row: 'back', hp: 60, isActive: false }),
+          makeUnit({ instanceId: 'f2', side: 'foe', row: 'back', hp: 80, isActive: false }),
+        ],
+      });
+      const faintPromoNext = makeThreeFoeBattleView({
+        foes: [
+          makeUnit({ instanceId: 'f0', side: 'foe', row: 'front', hp: 0, isActive: false }),
+          makeUnit({ instanceId: 'f1', side: 'foe', row: 'front', hp: 43, isActive: true }),
+          makeUnit({ instanceId: 'f2', side: 'foe', row: 'back', hp: 66, isActive: false }),
+        ],
+        recentEvents: [
+          { id: 'sim_121_0', kind: 'hit', sourceId: 'a0', targetId: 'f0', value: 6, effectiveness: 'neutral', label: '6' },
+          { id: 'sim_121_2', kind: 'crit', sourceId: 'a0', targetId: 'f1', value: 11, effectiveness: 'neutral', label: '11!' },
+          { id: 'sim_121_3', kind: 'hit', sourceId: 'a0', targetId: 'f1', value: 6, effectiveness: 'neutral', label: '6' },
+          { id: 'sim_121_4', kind: 'hit', sourceId: 'a0', targetId: 'f2', value: 6, effectiveness: 'neutral', label: '6' },
+          { id: 'sim_121_5', kind: 'hit', sourceId: 'a0', targetId: 'f2', value: 8, effectiveness: 'advantage', label: '8' },
+        ],
+      });
+      const faintPromoSim: SimEvent[] = [
+        { type: 'attack_resolved', actorUid: 'a0', targetUid: 'f0', skillId: 'echo_toll', damage: 6, relation: 'neutral', isCrit: false, blockedByShield: 0 },
+        { type: 'unit_fainted', uid: 'f0', side: 'enemy' },
+        { type: 'attack_resolved', actorUid: 'a0', targetUid: 'f1', skillId: 'echo_toll', damage: 11, relation: 'neutral', isCrit: true, blockedByShield: 0 },
+        { type: 'attack_resolved', actorUid: 'a0', targetUid: 'f1', skillId: 'echo_toll', damage: 6, relation: 'neutral', isCrit: false, blockedByShield: 0 },
+        { type: 'attack_resolved', actorUid: 'a0', targetUid: 'f2', skillId: 'echo_toll', damage: 6, relation: 'neutral', isCrit: false, blockedByShield: 0 },
+        { type: 'attack_resolved', actorUid: 'a0', targetUid: 'f2', skillId: 'echo_toll', damage: 8, relation: 'advantage', isCrit: false, blockedByShield: 0 },
+      ];
+      scene.triggerFeedbackForStep(
+        { ...runBase, tick: 121, phase: 'battle', lastEvents: faintPromoSim },
+        { ...scene.currentVm, phase: 'battle', battle: faintPromoNext },
+        faintPromoPrev,
+      );
+
+      expect(vfxSpy).toHaveBeenCalledTimes(5);
+      expect(vfxSpy.mock.calls[0]?.[1]?.multiHitTotal).toBeUndefined();
+      expect(elemSfxSpy).toHaveBeenCalledTimes(2);
+      const faintWave0 = elemSfxSpy.mock.calls.find(([p]) => p.multiHitIndex === 0)?.[0];
+      const faintWave1 = elemSfxSpy.mock.calls.find(([p]) => p.multiHitIndex === 1)?.[0];
+      expect(faintWave0).toMatchObject({
+        element: 'earth',
+        isCrit: true,
+        isAoe: true,
+        multiHitIndex: 0,
+        multiHitTotal: 2,
+      });
+      expect(faintWave0?.delaySec).toBeUndefined();
+      expect(faintWave1).toMatchObject({
+        element: 'earth',
+        relation: 'advantage',
+        isCrit: false,
+        multiHitIndex: 1,
+        multiHitTotal: 2,
+      });
+      expect(faintWave1?.isAoe).toBeUndefined();
+      expect(faintWave1?.delaySec).toBeCloseTo(0.045, 5);
+
+      // All 3 new scratch maps cleared cleanly after step
+      expect(scene.scratchPreMultiHitSeenByKey.size).toBe(0);
+      expect(scene.scratchAoeWaveBestIdxByKey.size).toBe(0);
+      expect(scene.scratchAoeWaveBestRankByKey.size).toBe(0);
     } finally {
       scene.dispose();
     }
