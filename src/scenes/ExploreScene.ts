@@ -2810,8 +2810,8 @@ export class ExploreScene extends Phaser.Scene {
       this.battleRewardModeEnabled = this.browserRunModes.battleRewardMode;
       this.relicSynergyModeEnabled = this.browserRunModes.relicSynergyMode;
       this.eliteTrialModeEnabled = this.browserRunModes.eliteTrialMode;
-      this.altarModeEnabled = parseAltarModeQuery(search);
-      this.secretRoomModeEnabled = parseSecretRoomModeQuery(search);
+      this.altarModeEnabled = this.browserRunModes.altarMode;
+      this.secretRoomModeEnabled = this.browserRunModes.secretRoomMode;
       const bootQuery = parseBootQuery(search);
       const isIsolatedBoot =
         !bootQuery.forceResume && (bootQuery.explicitSeed !== null || bootQuery.freshMeta);
@@ -2907,8 +2907,6 @@ export class ExploreScene extends Phaser.Scene {
             maxFloors: bootPlan.maxFloors,
             rollStarterAffixes: true,
             ...initialModePatch,
-            ...(this.altarModeEnabled ? { altarMode: true } : {}),
-            ...(this.secretRoomModeEnabled ? { secretRoomMode: true } : {}),
           });
           this.preRunUnboundStarterIds = hubLoadout.starterParty
             .map((spec) => spec.speciesId)
@@ -2924,8 +2922,6 @@ export class ExploreScene extends Phaser.Scene {
             content: CONTENT_PACK,
             rollStarterAffixes: true,
             ...initialModePatch,
-            ...(this.altarModeEnabled ? { altarMode: true } : {}),
-            ...(this.secretRoomModeEnabled ? { secretRoomMode: true } : {}),
             ...(bootPlan.initialCodex !== undefined ? { codex: bootPlan.initialCodex } : {}),
             ...(bootPlan.initialUnlockedRelicIds !== undefined
               ? { unlockedRelicIds: bootPlan.initialUnlockedRelicIds }
@@ -5427,10 +5423,6 @@ export class ExploreScene extends Phaser.Scene {
       maxFloors,
       rollStarterAffixes: true,
       ...restartModePatch,
-      ...(this.altarModeEnabled || prevState?.altarMode === true ? { altarMode: true } : {}),
-      ...(this.secretRoomModeEnabled || prevState?.secretRoomMode === true
-        ? { secretRoomMode: true }
-        : {}),
     });
     const loadout =
       meta === null && prevState !== null ? { ...baseLoadout, codex: prevState.codex } : baseLoadout;

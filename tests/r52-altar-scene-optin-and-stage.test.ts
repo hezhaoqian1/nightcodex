@@ -792,8 +792,8 @@ describe('R52-C Task 1: parseAltarModeQuery & ?altar=1 Opt-In Run Lifecycle', ()
     expect(parseAltarModeQuery!('altar=true#hash')).toBe(true);
   });
 
-  it('keeps 0 hash drift on default & legacy URLs, disables in preview mode, enables on ?altar=1 (direct + hub loadout), and preserves across restarts', () => {
-    // 1. Default URL -> altarMode strictly omitted (0 hash drift vs default baseline)
+  it('enables altarMode on default 11-mode URL, omits on ?legacy=1 & ?altar=0 (incl. restarts), disables in preview mode, and works on ?altar=1 (direct + hub loadout)', () => {
+    // 1. Default URL -> enables all 11 mature modes including altarMode: true & secretRoomMode: true
     activeEnv = installFakeEnv({ search: '?new=1&seed=3' });
     const defaultScene = new ExploreScene({
       uiContainer: activeEnv.host as unknown as HTMLElement,
@@ -805,8 +805,9 @@ describe('R52-C Task 1: parseAltarModeQuery & ?altar=1 Opt-In Run Lifecycle', ()
     };
     defaultScene.create();
     try {
-      expect('altarMode' in defaultScene.runState!).toBe(false);
-      expect('altars' in defaultScene.runState!.dungeon).toBe(false);
+      expect(defaultScene.runState?.altarMode).toBe(true);
+      expect(defaultScene.runState?.secretRoomMode).toBe(true);
+      expect(Array.isArray(defaultScene.runState?.dungeon.altars)).toBe(true);
       const expectedDefault = createRun(3, {
         starterParty: [
           { speciesId: 'echo_eave' },
@@ -825,21 +826,71 @@ describe('R52-C Task 1: parseAltarModeQuery & ?altar=1 Opt-In Run Lifecycle', ()
         battleRewardMode: true,
         relicSynergyMode: true,
         eliteTrialMode: true,
+        altarMode: true,
+        secretRoomMode: true,
       });
       expect(stateHash(defaultScene.runState!)).toBe(stateHash(expectedDefault));
 
-      // Restart from default run without altarMode keeps altarMode omitted
+      // Restart from default URL keeps altarMode: true & secretRoomMode: true
       defaultScene.launchHubRun({ ensureMeta: false, seedOverride: 99 });
-      expect('altarMode' in defaultScene.runState!).toBe(false);
-      expect('altars' in defaultScene.runState!.dungeon).toBe(false);
-
-      // Resumed run that had altarMode: true preserves altarMode: true on launchHubRun restart!
-      defaultScene.runState = { ...defaultScene.runState!, altarMode: true };
-      defaultScene.launchHubRun({ ensureMeta: false, seedOverride: 101 });
-      expect(defaultScene.runState!.altarMode).toBe(true);
-      expect(Array.isArray(defaultScene.runState!.dungeon.altars)).toBe(true);
+      expect(defaultScene.runState?.altarMode).toBe(true);
+      expect(defaultScene.runState?.secretRoomMode).toBe(true);
+      expect(Array.isArray(defaultScene.runState?.dungeon.altars)).toBe(true);
     } finally {
       defaultScene.dispose();
+    }
+    activeEnv.restore();
+
+    // 1b. ?legacy=1 -> altarMode strictly omitted on boot & restart, but preserves resumed altarMode: true
+    activeEnv = installFakeEnv({ search: '?legacy=1&new=1&seed=3' });
+    const legacyScene = new ExploreScene({
+      uiContainer: activeEnv.host as unknown as HTMLElement,
+    }) as unknown as {
+      create(): void;
+      dispose(): void;
+      runState: RunState | null;
+      launchHubRun(options?: { ensureMeta?: boolean; seedOverride?: number }): void;
+    };
+    legacyScene.create();
+    try {
+      expect('altarMode' in legacyScene.runState!).toBe(false);
+      expect('altars' in legacyScene.runState!.dungeon).toBe(false);
+
+      legacyScene.launchHubRun({ ensureMeta: false, seedOverride: 99 });
+      expect('altarMode' in legacyScene.runState!).toBe(false);
+      expect('altars' in legacyScene.runState!.dungeon).toBe(false);
+
+      // Resumed run that had altarMode: true preserves altarMode: true on launchHubRun restart under ?legacy=1
+      legacyScene.runState = { ...legacyScene.runState!, altarMode: true };
+      legacyScene.launchHubRun({ ensureMeta: false, seedOverride: 101 });
+      expect(legacyScene.runState!.altarMode).toBe(true);
+      expect(Array.isArray(legacyScene.runState!.dungeon.altars)).toBe(true);
+    } finally {
+      legacyScene.dispose();
+    }
+    activeEnv.restore();
+
+    // 1c. Explicit ?altar=0 disables altarMode on boot AND even on restart from a resumed run that had it ON
+    activeEnv = installFakeEnv({ search: '?new=1&seed=3&altar=0' });
+    const optOutScene = new ExploreScene({
+      uiContainer: activeEnv.host as unknown as HTMLElement,
+    }) as unknown as {
+      create(): void;
+      dispose(): void;
+      runState: RunState | null;
+      launchHubRun(options?: { ensureMeta?: boolean; seedOverride?: number }): void;
+    };
+    optOutScene.create();
+    try {
+      expect('altarMode' in optOutScene.runState!).toBe(false);
+      expect('altars' in optOutScene.runState!.dungeon).toBe(false);
+
+      optOutScene.runState = { ...optOutScene.runState!, altarMode: true };
+      optOutScene.launchHubRun({ ensureMeta: false, seedOverride: 102 });
+      expect('altarMode' in optOutScene.runState!).toBe(false);
+      expect('altars' in optOutScene.runState!.dungeon).toBe(false);
+    } finally {
+      optOutScene.dispose();
     }
     activeEnv.restore();
 

@@ -313,7 +313,7 @@ afterEach(() => {
   activeEnv = null;
 });
 
-describe('Browser default 9-mode launch + ?legacy=1 escape hatch', () => {
+describe('Browser default 11-mode launch + ?legacy=1 escape hatch', () => {
   it('keeps pure sim createRun() default OFF (zero drift on sim layer)', () => {
     const simRun = createRun(42, {
       starterParty: [{ speciesId: 'echo_eave' }, { speciesId: 'corrode_moss' }, { speciesId: 'ember_candle' }],
@@ -329,14 +329,18 @@ describe('Browser default 9-mode launch + ?legacy=1 escape hatch', () => {
     expect('battleRewardMode' in simRun).toBe(false);
     expect('relicSynergyMode' in simRun).toBe(false);
     expect('eliteTrialMode' in simRun).toBe(false);
+    expect('altarMode' in simRun).toBe(false);
+    expect('secretRoomMode' in simRun).toBe(false);
   });
 
-  it('resolves all 9 mature modes ON by default, turns all 9 OFF on ?legacy=1, and honors per-flag overrides & hash stripping', () => {
+  it('resolves all 11 mature modes ON by default, turns all 11 OFF on ?legacy=1, and honors per-flag overrides & hash stripping', () => {
     const defaultFlags = resolveBrowserRunModeFlags('');
     expect(defaultFlags.legacy).toBe(false);
     expect(defaultFlags.battleRewardMode).toBe(true);
     expect(defaultFlags.relicSynergyMode).toBe(true);
     expect(defaultFlags.eliteTrialMode).toBe(true);
+    expect(defaultFlags.altarMode).toBe(true);
+    expect(defaultFlags.secretRoomMode).toBe(true);
     expect(buildBrowserRunModeLoadoutPatch(defaultFlags)).toEqual({
       shrineChoiceMode: true,
       sanctuaryMode: true,
@@ -347,40 +351,48 @@ describe('Browser default 9-mode launch + ?legacy=1 escape hatch', () => {
       battleRewardMode: true,
       relicSynergyMode: true,
       eliteTrialMode: true,
+      altarMode: true,
+      secretRoomMode: true,
     });
 
     // Hash fragments & invalid boolean tokens never accidentally trigger legacy or opt-outs
     const hashIgnored = resolveBrowserRunModeFlags(
-      '?seed=42&legacy=yes#legacy=1&trap=0&battleReward=0&relicSynergy=0&eliteTrial=0',
+      '?seed=42&legacy=yes#legacy=1&trap=0&battleReward=0&relicSynergy=0&eliteTrial=0&altar=0&secretRoom=0',
     );
     expect(hashIgnored.legacy).toBe(false);
     expect(hashIgnored.trapMode).toBe(true);
     expect(hashIgnored.battleRewardMode).toBe(true);
     expect(hashIgnored.relicSynergyMode).toBe(true);
     expect(hashIgnored.eliteTrialMode).toBe(true);
+    expect(hashIgnored.altarMode).toBe(true);
+    expect(hashIgnored.secretRoomMode).toBe(true);
 
-    // ?legacy=1 / ?LEGACY=true disables all 9 mature modes cleanly (zero false keys emitted)
+    // ?legacy=1 / ?LEGACY=true disables all 11 mature modes cleanly (zero false keys emitted)
     const legacyFlags = resolveBrowserRunModeFlags('?LEGACY=1&seed=42');
     expect(legacyFlags.legacy).toBe(true);
     expect(legacyFlags.battleRewardMode).toBe(false);
     expect(legacyFlags.relicSynergyMode).toBe(false);
     expect(legacyFlags.eliteTrialMode).toBe(false);
+    expect(legacyFlags.altarMode).toBe(false);
+    expect(legacyFlags.secretRoomMode).toBe(false);
     expect(buildBrowserRunModeLoadoutPatch(legacyFlags)).toEqual({});
 
-    // Individual opt-out on default URL (?trap=0&vault=false&dedupe=0&battleReward=0&relicSynergy=0&eliteTrial=0)
+    // Individual opt-out on default URL (?trap=0&vault=false&dedupe=0&battleReward=0&relicSynergy=0&eliteTrial=0&altar=0&secretRoom=0)
     const partialOut = resolveBrowserRunModeFlags(
-      '?trap=0&vault=false&dedupe=0&battleReward=0&relicSynergy=0&eliteTrial=0',
+      '?trap=0&vault=false&dedupe=0&battleReward=0&relicSynergy=0&eliteTrial=0&altar=0&secretRoom=0',
     );
     expect(partialOut.battleRewardMode).toBe(false);
     expect(partialOut.relicSynergyMode).toBe(false);
     expect(partialOut.eliteTrialMode).toBe(false);
+    expect(partialOut.altarMode).toBe(false);
+    expect(partialOut.secretRoomMode).toBe(false);
     expect(buildBrowserRunModeLoadoutPatch(partialOut)).toEqual({
       shrineChoiceMode: true,
       sanctuaryMode: true,
       floorThemeMode: true,
     });
 
-    // Explicit ?battleReward=false / ?relicSynergy=false / ?eliteTrial=0 aliases disable individually
+    // Explicit ?battleReward=false / ?relicSynergy=false / ?eliteTrial=0 / ?altar=0 / ?secretRoom=0 aliases disable individually
     const battleRewardFalse = resolveBrowserRunModeFlags('?battleReward=false');
     expect(battleRewardFalse.battleRewardMode).toBe(false);
     expect('battleRewardMode' in buildBrowserRunModeLoadoutPatch(battleRewardFalse)).toBe(false);
@@ -393,9 +405,28 @@ describe('Browser default 9-mode launch + ?legacy=1 escape hatch', () => {
     expect('relicSynergyMode' in buildBrowserRunModeLoadoutPatch(synergyOff)).toBe(false);
     expect('eliteTrialMode' in buildBrowserRunModeLoadoutPatch(synergyOff)).toBe(false);
 
+    for (const q of ['?altar=0', '?altar=false', '?altarMode=0', '?ALTARMODE=false']) {
+      const altarOff = resolveBrowserRunModeFlags(q);
+      expect(altarOff.altarMode).toBe(false);
+      expect(altarOff.secretRoomMode).toBe(true);
+      expect('altarMode' in buildBrowserRunModeLoadoutPatch(altarOff)).toBe(false);
+    }
+    for (const q of [
+      '?secretRoom=0',
+      '?secretroom=false',
+      '?secretRoomMode=0',
+      '?secret=0',
+      '?SECRET=false',
+    ]) {
+      const secretOff = resolveBrowserRunModeFlags(q);
+      expect(secretOff.secretRoomMode).toBe(false);
+      expect(secretOff.altarMode).toBe(true);
+      expect('secretRoomMode' in buildBrowserRunModeLoadoutPatch(secretOff)).toBe(false);
+    }
+
     // Individual opt-in on top of ?legacy=1
     const legacyOptIn = resolveBrowserRunModeFlags(
-      '?legacy=1&vault=1&floorTheme=true&battleReward=1&relicSynergy=1&eliteTrial=true',
+      '?legacy=1&vault=1&floorTheme=true&battleReward=1&relicSynergy=1&eliteTrial=true&altar=1&secretRoom=true',
     );
     expect(legacyOptIn.legacy).toBe(true);
     expect(buildBrowserRunModeLoadoutPatch(legacyOptIn)).toEqual({
@@ -404,6 +435,17 @@ describe('Browser default 9-mode launch + ?legacy=1 escape hatch', () => {
       battleRewardMode: true,
       relicSynergyMode: true,
       eliteTrialMode: true,
+      altarMode: true,
+      secretRoomMode: true,
+    });
+
+    const legacyAltarAndSecretOnly = resolveBrowserRunModeFlags('?legacy=1&altar=1&secretRoom=1');
+    expect(legacyAltarAndSecretOnly.legacy).toBe(true);
+    expect(legacyAltarAndSecretOnly.altarMode).toBe(true);
+    expect(legacyAltarAndSecretOnly.secretRoomMode).toBe(true);
+    expect(buildBrowserRunModeLoadoutPatch(legacyAltarAndSecretOnly)).toEqual({
+      altarMode: true,
+      secretRoomMode: true,
     });
 
     const legacyBattleRewardOnly = resolveBrowserRunModeFlags('?legacy=1&battleReward=1');
@@ -420,6 +462,8 @@ describe('Browser default 9-mode launch + ?legacy=1 escape hatch', () => {
       battleRewardMode: true,
       relicSynergyMode: true,
       eliteTrialMode: true,
+      altarMode: true,
+      secretRoomMode: true,
     });
     expect(restartFromLegacyResumed).toEqual({
       trapMode: true,
@@ -427,6 +471,8 @@ describe('Browser default 9-mode launch + ?legacy=1 escape hatch', () => {
       battleRewardMode: true,
       relicSynergyMode: true,
       eliteTrialMode: true,
+      altarMode: true,
+      secretRoomMode: true,
     });
 
     const restartWithExplicitDisable = buildBrowserRunModeLoadoutPatch(partialOut, {
@@ -436,6 +482,8 @@ describe('Browser default 9-mode launch + ?legacy=1 escape hatch', () => {
       battleRewardMode: true,
       relicSynergyMode: true,
       eliteTrialMode: true,
+      altarMode: true,
+      secretRoomMode: true,
     });
     expect(restartWithExplicitDisable).toEqual({
       shrineChoiceMode: true,
@@ -459,16 +507,20 @@ describe('Browser default 9-mode launch + ?legacy=1 escape hatch', () => {
       battleRewardMode: true,
       relicSynergyMode: true,
       eliteTrialMode: true,
+      altarMode: true,
+      secretRoomMode: true,
     });
 
     expect(BROWSER_PREVIEW_RUN_MODE_FLAGS.legacy).toBe(true);
     expect(BROWSER_PREVIEW_RUN_MODE_FLAGS.battleRewardMode).toBe(false);
     expect(BROWSER_PREVIEW_RUN_MODE_FLAGS.relicSynergyMode).toBe(false);
     expect(BROWSER_PREVIEW_RUN_MODE_FLAGS.eliteTrialMode).toBe(false);
+    expect(BROWSER_PREVIEW_RUN_MODE_FLAGS.altarMode).toBe(false);
+    expect(BROWSER_PREVIEW_RUN_MODE_FLAGS.secretRoomMode).toBe(false);
     expect(buildBrowserRunModeLoadoutPatch(BROWSER_PREVIEW_RUN_MODE_FLAGS)).toEqual({});
   });
 
-  it('boots ExploreScene on default URL with all 9 mature modes active (including relicSynergyMode & eliteTrialMode) and persists cleanly to storage', () => {
+  it('boots ExploreScene on default URL with all 11 mature modes active (including altarMode & secretRoomMode) and persists cleanly to storage', () => {
     const storage = createMemoryStorage();
     activeEnv = installBrowserEnv('', storage);
 
@@ -495,11 +547,14 @@ describe('Browser default 9-mode launch + ?legacy=1 escape hatch', () => {
       expect(state.battleRewardMode).toBe(true);
       expect(state.relicSynergyMode).toBe(true);
       expect(state.eliteTrialMode).toBe(true);
-      // Real floor features generated including Elite Trial Chamber
+      expect(state.altarMode).toBe(true);
+      expect(state.secretRoomMode).toBe(true);
+      // Real floor features generated including Elite Trial Chamber & Blood-Pact Altar
       expect(Array.isArray(state.dungeon.vaults)).toBe(true);
       expect(Array.isArray(state.dungeon.traps)).toBe(true);
       expect(Array.isArray(state.dungeon.eliteTrials)).toBe(true);
       expect(state.dungeon.eliteTrials!.length).toBeGreaterThanOrEqual(1);
+      expect(Array.isArray(state.dungeon.altars)).toBe(true);
       expect(state.floorTheme).toBeDefined();
 
       // Save & reload round-trip passes strict anti-tamper storage validation
@@ -511,7 +566,7 @@ describe('Browser default 9-mode launch + ?legacy=1 escape hatch', () => {
         expect(stateHash(loadRes.data.state)).toBe(stateHash(state));
       }
 
-      // Base-camp / hub launch keeps all 9 modes ON
+      // Base-camp / hub launch keeps all 11 modes ON
       scene.launchHubRun({ ensureMeta: false, seedOverride: 99 });
       expect(scene.runState?.shrineChoiceMode).toBe(true);
       expect(scene.runState?.sanctuaryMode).toBe(true);
@@ -522,12 +577,14 @@ describe('Browser default 9-mode launch + ?legacy=1 escape hatch', () => {
       expect(scene.runState?.battleRewardMode).toBe(true);
       expect(scene.runState?.relicSynergyMode).toBe(true);
       expect(scene.runState?.eliteTrialMode).toBe(true);
+      expect(scene.runState?.altarMode).toBe(true);
+      expect(scene.runState?.secretRoomMode).toBe(true);
     } finally {
       scene.dispose();
     }
   });
 
-  it('boots ExploreScene on default URL with existing MetaProgress (hub loadout path) with all 9 modes active', () => {
+  it('boots ExploreScene on default URL with existing MetaProgress (hub loadout path) with all 11 modes active', () => {
     const storage = createMemoryStorage();
     const meta = createDefaultMetaProgress(CONTENT_PACK);
     saveMetaProgress(meta, storage, undefined, { content: CONTENT_PACK });
@@ -552,6 +609,8 @@ describe('Browser default 9-mode launch + ?legacy=1 escape hatch', () => {
       expect(state.battleRewardMode).toBe(true);
       expect(state.relicSynergyMode).toBe(true);
       expect(state.eliteTrialMode).toBe(true);
+      expect(state.altarMode).toBe(true);
+      expect(state.secretRoomMode).toBe(true);
     } finally {
       scene.dispose();
     }
@@ -578,6 +637,8 @@ describe('Browser default 9-mode launch + ?legacy=1 escape hatch', () => {
       expect('battleRewardMode' in state).toBe(false);
       expect('relicSynergyMode' in state).toBe(false);
       expect('eliteTrialMode' in state).toBe(false);
+      expect('altarMode' in state).toBe(false);
+      expect('secretRoomMode' in state).toBe(false);
 
       const pureBaseline = createRun(42, {
         starterParty: [
@@ -595,9 +656,11 @@ describe('Browser default 9-mode launch + ?legacy=1 escape hatch', () => {
     }
   });
 
-  it('honors ?battleReward=0 / ?relicSynergy=0 / ?eliteTrial=0 opt-outs across restarts and ?legacy=1 selective opt-ins', () => {
+  it('honors ?battleReward=0 / ?relicSynergy=0 / ?eliteTrial=0 / ?altar=0 / ?secretRoom=0 opt-outs across restarts and ?legacy=1 selective opt-ins', () => {
     // 1. Explicit opt-outs turn each OFF on boot AND across restart from a saved run that had them ON
-    activeEnv = installBrowserEnv('?new=1&seed=42&battleReward=0&relicSynergy=0&eliteTrial=0');
+    activeEnv = installBrowserEnv(
+      '?new=1&seed=42&battleReward=0&relicSynergy=0&eliteTrial=0&altar=0&secretRoom=0',
+    );
     const optOutScene = new ExploreScene({
       uiContainer: activeEnv.host as unknown as HTMLElement,
     }) as unknown as {
@@ -612,6 +675,8 @@ describe('Browser default 9-mode launch + ?legacy=1 escape hatch', () => {
       expect('battleRewardMode' in state).toBe(false);
       expect('relicSynergyMode' in state).toBe(false);
       expect('eliteTrialMode' in state).toBe(false);
+      expect('altarMode' in state).toBe(false);
+      expect('secretRoomMode' in state).toBe(false);
       expect(state.shrineChoiceMode).toBe(true);
       expect(state.sanctuaryMode).toBe(true);
       expect(state.vaultMode).toBe(true);
@@ -624,19 +689,23 @@ describe('Browser default 9-mode launch + ?legacy=1 escape hatch', () => {
         battleRewardMode: true,
         relicSynergyMode: true,
         eliteTrialMode: true,
+        altarMode: true,
+        secretRoomMode: true,
       };
       optOutScene.launchHubRun({ ensureMeta: false, seedOverride: 43 });
       expect('battleRewardMode' in optOutScene.runState!).toBe(false);
       expect('relicSynergyMode' in optOutScene.runState!).toBe(false);
       expect('eliteTrialMode' in optOutScene.runState!).toBe(false);
+      expect('altarMode' in optOutScene.runState!).toBe(false);
+      expect('secretRoomMode' in optOutScene.runState!).toBe(false);
       expect(optOutScene.runState!.trapMode).toBe(true);
     } finally {
       optOutScene.dispose();
     }
     activeEnv.restore();
 
-    // 2. ?legacy=1&relicSynergy=1&eliteTrial=1 enables ONLY those two modes and preserves across restart
-    activeEnv = installBrowserEnv('?legacy=1&new=1&seed=42&relicSynergy=1&eliteTrial=1');
+    // 2. ?legacy=1&altar=1&secretRoom=1 enables ONLY altarMode & secretRoomMode and preserves across restart
+    activeEnv = installBrowserEnv('?legacy=1&new=1&seed=42&altar=1&secretRoom=1');
     const optInScene = new ExploreScene({
       uiContainer: activeEnv.host as unknown as HTMLElement,
     }) as unknown as {
@@ -648,8 +717,10 @@ describe('Browser default 9-mode launch + ?legacy=1 escape hatch', () => {
     optInScene.create();
     try {
       const state = optInScene.runState!;
-      expect(state.relicSynergyMode).toBe(true);
-      expect(state.eliteTrialMode).toBe(true);
+      expect(state.altarMode).toBe(true);
+      expect(state.secretRoomMode).toBe(true);
+      expect('relicSynergyMode' in state).toBe(false);
+      expect('eliteTrialMode' in state).toBe(false);
       expect('battleRewardMode' in state).toBe(false);
       expect('shrineChoiceMode' in state).toBe(false);
       expect('sanctuaryMode' in state).toBe(false);
@@ -659,8 +730,8 @@ describe('Browser default 9-mode launch + ?legacy=1 escape hatch', () => {
       expect('dedupeFloorEncounters' in state).toBe(false);
 
       optInScene.launchHubRun({ ensureMeta: false, seedOverride: 44 });
-      expect(optInScene.runState!.relicSynergyMode).toBe(true);
-      expect(optInScene.runState!.eliteTrialMode).toBe(true);
+      expect(optInScene.runState!.altarMode).toBe(true);
+      expect(optInScene.runState!.secretRoomMode).toBe(true);
       expect('trapMode' in optInScene.runState!).toBe(false);
     } finally {
       optInScene.dispose();

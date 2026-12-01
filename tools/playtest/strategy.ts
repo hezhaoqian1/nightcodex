@@ -97,6 +97,7 @@ export interface ShadowRunModeOptions {
   readonly relicSynergyMode?: boolean;
   readonly eliteTrialMode?: boolean;
   readonly altarMode?: boolean;
+  readonly secretRoomMode?: boolean;
 }
 
 const MODE_QUERY_KEYS: ReadonlyArray<readonly [BrowserMatureModeKey, string]> = [
@@ -109,12 +110,14 @@ const MODE_QUERY_KEYS: ReadonlyArray<readonly [BrowserMatureModeKey, string]> = 
   ['battleRewardMode', 'battleReward'],
   ['relicSynergyMode', 'relicSynergy'],
   ['eliteTrialMode', 'eliteTrial'],
+  ['altarMode', 'altar'],
+  ['secretRoomMode', 'secretRoom'],
 ];
 
 /**
  * Serializes `BrowserRunModeFlags` into minimal URL query params (without leading `?`/`&`)
  * that round-trip 1:1 through `resolveBrowserRunModeFlags` in `ExploreScene.ts`.
- * Returns `""` for default 9-mode browser entry so `/` stays query-free.
+ * Returns `""` for default 11-mode browser entry so `/` stays query-free.
  */
 export function serializeBrowserRunModeQuery(
   flags: BrowserRunModeFlags,
@@ -131,7 +134,7 @@ export function serializeBrowserRunModeQuery(
       parts.push(`${queryKey}=${val ? '1' : '0'}`);
     }
   }
-  if (extra?.altarMode === true) {
+  if (extra?.altarMode === true && !parts.includes('altar=1')) {
     parts.push('altar=1');
   }
   return parts.join('&');
@@ -164,6 +167,8 @@ function resolveEffectiveShadowModes(options?: ShadowRunModeOptions): BrowserRun
     battleRewardMode: overrides.battleRewardMode ?? base.battleRewardMode,
     relicSynergyMode: overrides.relicSynergyMode ?? base.relicSynergyMode,
     eliteTrialMode: overrides.eliteTrialMode ?? base.eliteTrialMode,
+    altarMode: overrides.altarMode ?? base.altarMode,
+    secretRoomMode: overrides.secretRoomMode ?? base.secretRoomMode,
     explicitOverrides: overrides as BrowserRunModeOverrides,
   };
 }
@@ -181,7 +186,6 @@ export function createShadowRun(
     content: CONTENT_PACK,
     rollStarterAffixes: true,
     ...modePatch,
-    ...(options?.altarMode === true ? { altarMode: true } : {}),
   });
 }
 
@@ -200,7 +204,6 @@ export function createShadowRunFromMeta(
     maxFloors,
     rollStarterAffixes: true,
     ...modePatch,
-    ...(options?.altarMode === true ? { altarMode: true } : {}),
   });
   return createRun(seed, loadout);
 }
