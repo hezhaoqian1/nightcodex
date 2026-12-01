@@ -1266,6 +1266,9 @@ function findStripShieldBenchAllyWithRisk(
       continue;
     }
     const memberView = findPartyUnitView(snapshot, member, idx);
+    if (turnAdvance && memberView?.switchForecast?.lethalRisk === true) {
+      continue;
+    }
     const benchStripSkills = resolveActiveStripShieldSkillsForUnit(
       member,
       memberView,
@@ -1450,6 +1453,44 @@ export function resolveBossBattleTacticalHint(
     }
 
     if (wantsCounterElement || (wantsShieldBreak && bossShield > 0)) {
+      const requireShieldDamage = !wantsCounterElement && wantsShieldBreak && bossShield > 0;
+      const getUnitStatusStacks = (unit: CreatureInstance, statusId: string): number => {
+        if (!Array.isArray(unit.statuses)) return 0;
+        let total = 0;
+        for (const st of unit.statuses) {
+          if (st.id === statusId && st.stacks > 0) total += st.stacks;
+        }
+        return total;
+      };
+      const skillCanPressBoss = (def: SkillDef): boolean => {
+        if (
+          def.trigger !== 'active' ||
+          def.target === 'self' ||
+          def.target === 'ally_all' ||
+          def.effect === 'heal' ||
+          def.effect === 'shield'
+        ) {
+          return false;
+        }
+        if (Array.isArray(def.effects) && def.effects.length > 0) {
+          for (const ef of def.effects) {
+            if (ef.kind === 'strip_shield') return true;
+            if (ef.kind === 'damage' && ef.power > 0) {
+              if (!requireShieldDamage || ef.pierceShield !== true) return true;
+            }
+            if (
+              ef.kind === 'detonate_status' &&
+              (ef.bonusEffect === undefined || ef.bonusEffect === 'damage') &&
+              ef.powerPerStack > 0
+            ) {
+              const stackSource = ef.from === 'self' ? activeMember : boss;
+              if (getUnitStatusStacks(stackSource, ef.statusId) > 0) return true;
+            }
+          }
+          return false;
+        }
+        return def.effect === 'damage' && def.power > 0;
+      };
       const activeSlots = Array.isArray(activeView?.skills)
         ? activeView.skills.slice(0, ACTIVE_SKILL_KEY_HINTS.length)
         : [];
@@ -1457,13 +1498,7 @@ export function resolveBossBattleTacticalHint(
         if (slot.castable === false) return false;
         const def = skillById?.get(slot.id);
         if (def !== undefined) {
-          if (
-            def.trigger !== 'active' ||
-            def.target === 'self' ||
-            def.target === 'ally_all' ||
-            def.effect === 'heal' ||
-            def.effect === 'shield'
-          ) {
+          if (!skillCanPressBoss(def)) {
             return false;
           }
           return getWuXingAdvantageTarget(def.element) === boss.element;
@@ -1494,15 +1529,48 @@ export function resolveBossBattleTacticalHint(
       }
     }
 
-    if (wantsShieldBreak && bossShield > 0 && bossCharge.remainingTurns >= 2) {
-      const benchStrip = findStripShieldBenchAllyWithRisk(state, snapshot, boss, true, content);
-      if (benchStrip !== null) {
-        return {
-          mode: 'battle_attack',
-          stepTag: '蓄力打断',
-          text: `「${bossName}」正蓄力大招（余盾 ${bossShield}）！可按 [${benchStrip.slotNumber}] 切出「${benchStrip.name}」施放「${benchStrip.skillName}」优先破盾打断触发反噬与虚弱！`,
-          highlightAction: null,
-        };
+    if (bossCharge.remainingTurns >= 2) {
+      if (wantsShieldBreak && bossShield > 0) {
+        const benchStrip = findStripShieldBenchAllyWithRisk(state, snapshot, boss, true, content);
+        if (benchStrip !== null) {
+          return {
+            mode: 'battle_attack',
+            stepTag: '蓄力打断',
+            text: `「${bossName}」正蓄力大招（余盾 ${bossShield}）！可按 [${benchStrip.slotNumber}] 切出「${benchStrip.name}」下回合施放「${benchStrip.skillName}」优先破盾打断触发反噬与虚弱！`,
+            highlightAction: null,
+          };
+        }
+      }
+      if (wantsCounterElement) {
+        const benchCounterIdx = state.party.members.findIndex((member, idx) => {
+          if (idx === state.party.activeIndex || member.hp <= 0) return false;
+          const unitView = snapshot.party[idx];
+          if (unitView?.switchForecast?.lethalRisk === true) return false;
+          return member.skillIds.some((sid) => {
+            const def = skillById?.get(sid);
+            return (
+              def !== undefined &&
+              def.trigger === 'active' &&
+              def.effect === 'damage' &&
+              def.power > 0 &&
+              getWuXingAdvantageTarget(def.element) === boss.element
+            );
+          });
+        });
+        if (benchCounterIdx >= 0) {
+          const benchCounter = state.party.members[benchCounterIdx]!;
+          const benchName = resolveUnitDisplayName(
+            benchCounter,
+            snapshot.party[benchCounterIdx],
+            content,
+          );
+          return {
+            mode: 'battle_attack',
+            stepTag: '蓄力打断',
+            text: `「${bossName}」正蓄力大招！可按 [${benchCounterIdx + 1}] 切出「${benchName}」下回合以五行克制技打断触发反噬与虚弱！`,
+            highlightAction: null,
+          };
+        }
       }
     }
 

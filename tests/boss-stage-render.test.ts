@@ -125,6 +125,7 @@ function makeBossRunFixture(overrides?: {
   const baseUnit = base.party.members[0]!;
   const boss = {
     ...baseUnit, uid: 'foe_boss', speciesId: 'corrode_abyss', clan: 'corrode' as const, element: 'water' as const,
+    skillIds: ['corrode_spore', 'corrode_miasma', 'corrode_seep'],
     row: 'front' as const, hp: overrides?.bossHp ?? 96, maxHp: 140, shield: overrides?.bossShield ?? 25,
     weakness: overrides?.bossWeakness ?? 2, statuses: [...(overrides?.bossStatuses ?? [])],
   };
@@ -507,5 +508,239 @@ describe('Boss Stage Presentation (`f3_abyss` trimmed scope)', () => {
     expect(benchSwitch).toBeDefined();
     expect(benchSwitch!.estimatedNetDamage).toBeGreaterThanOrEqual(26);
     expect(benchSwitch!.lethalRisk).toBe(true);
+  });
+
+  it('[SpotCheck Repro F2/F3/F4/F5] deferred turnOrder, 0-shield-dmg coach guard, on_enter interrupt switch forecast, Chinese ultimate name & synced unleash ceremony', () => {
+    const base = makeBossRunFixture({
+      bossHp: 59,
+      bossShield: 24,
+      intentEstDmg: 27,
+      charging: true,
+    });
+    // [F2] On remainingTurns === 1, slower ally (SPD 11) appears BEFORE deferred boss (SPD 15) in turnOrder!
+    const turnOrderState: RunState = {
+      ...base,
+      party: {
+        ...base.party,
+        members: base.party.members.map((m, idx) =>
+          idx === 0 ? { ...m, speciesId: 'corrode_rust', spd: 11, hp: 90, maxHp: 106 } : m,
+        ),
+      },
+      battle: {
+        ...base.battle!,
+        enemies: base.battle!.enemies.map((e, idx) =>
+          idx === 0 ? { ...e, spd: 15, hp: 59, maxHp: 59, shield: 24 } : { ...e, spd: 12, hp: 40 },
+        ),
+      },
+    };
+    const turnOrderVm = projectRunStateToViewModel(turnOrderState, { content: CONTENT_PACK });
+    const turnOrderList = turnOrderVm.battle!.turnOrder ?? [];
+    const orderIds = turnOrderList.map((s) => s.instanceId);
+    expect(orderIds[orderIds.length - 1]).toBe('foe_boss');
+    expect(turnOrderList[orderIds.length - 1]?.isBossUltimateDeferred).toBe(true);
+
+    // [F5a] EnemyIntentView.skillName resolves boss ultimate to Chinese '渊潮覆坛', NEVER raw 'abyss_deluge'
+    const bossIntentView = (turnOrderVm.battle!.enemyIntents ?? []).find((i) => i.actorUid === 'foe_boss');
+    expect(bossIntentView?.skillName).toBe('渊潮覆坛');
+
+    // [F3a] Coach MUST NOT recommend echo_shatter when boss has 0 echo stacks
+    const echoZeroState: RunState = {
+      ...base,
+      party: {
+        ...base.party,
+        members: [
+          {
+            ...base.party.members[0]!,
+            speciesId: 'echo_eave',
+            element: 'metal',
+            clan: 'echo',
+            skillIds: ['echo_bell', 'echo_shatter', 'echo_wind'],
+            charge: 2,
+            hp: 84,
+            maxHp: 84,
+          },
+        ],
+      },
+      battle: {
+        ...base.battle!,
+        enemies: [{ ...base.battle!.enemies[0]!, shield: 24, statuses: [] }],
+      },
+    };
+    const echoZeroVm = projectRunStateToViewModel(echoZeroState, { content: CONTENT_PACK });
+    const echoZeroHint = resolveBossBattleTacticalHint(echoZeroState, echoZeroVm, CONTENT_PACK);
+    expect(echoZeroHint?.text).not.toContain('余音震律');
+
+    // [F3b] Coach MUST NOT recommend pierceShield ember_furnace to "压盾破防"
+    const furnaceState: RunState = {
+      ...base,
+      party: {
+        ...base.party,
+        members: [
+          {
+            ...base.party.members[0]!,
+            speciesId: 'ember_kiln',
+            element: 'earth',
+            clan: 'ember',
+            skillIds: ['ember_kindle', 'ember_furnace', 'ember_pyre'],
+            charge: 4,
+            hp: 90,
+            maxHp: 90,
+          },
+        ],
+      },
+      battle: {
+        ...base.battle!,
+        enemies: [{ ...base.battle!.enemies[0]!, shield: 24, statuses: [] }],
+      },
+    };
+    const furnaceVm = projectRunStateToViewModel(furnaceState, { content: CONTENT_PACK });
+    const furnaceHint = resolveBossBattleTacticalHint(furnaceState, furnaceVm, CONTENT_PACK);
+    expect(furnaceHint?.text).not.toContain('开窑焚夜');
+
+    // [F4] Switching in ember_forge (on_enter ember_quench strips 10 shield) breaks boss's 10 shield -> interrupts abyss_deluge -> 0 boss damage & lethalRisk: false!
+    const forgeInterruptState: RunState = {
+      ...base,
+      party: {
+        ...base.party,
+        members: [
+          { ...base.party.members[0]!, speciesId: 'seal_stele', element: 'earth', spd: 12, hp: 90, maxHp: 110 },
+          {
+            ...base.party.members[1]!,
+            speciesId: 'ember_forge',
+            element: 'fire',
+            clan: 'ember',
+            skillIds: ['ember_kindle', 'ember_quench', 'ember_flare'],
+            spd: 13,
+            hp: 25,
+            maxHp: 95,
+            def: 8,
+            shield: 0,
+          },
+        ],
+      },
+      battle: {
+        ...base.battle!,
+        enemies: [
+          { ...base.battle!.enemies[0]!, spd: 15, atk: 11, powerScaleBp: 5900, hp: 59, maxHp: 59, shield: 10, weakness: 0, statuses: [] },
+        ],
+        enemyIntents: [
+          { actorUid: 'foe_boss', skillId: 'abyss_deluge', targetSide: 'player', targetRow: 'all', estimatedDamage: 27 },
+        ],
+      },
+    };
+    const forgeVm = projectRunStateToViewModel(forgeInterruptState, { content: CONTENT_PACK });
+    const forgeForecast = forgeVm.party[1]?.switchForecast;
+    expect(forgeForecast).toBeDefined();
+    // Interrupt cancels abyss_deluge (0 ult dmg) + applies +2 backlash weakness, while real corrode_seep EOT STILL ticks (~3-5 Water dmg vs Fire)!
+    expect(forgeForecast!.estimatedNetDamage).toBeGreaterThan(0);
+    expect(forgeForecast!.estimatedNetDamage).toBeLessThanOrEqual(8);
+    expect(forgeForecast!.lethalRisk).toBe(false);
+
+    // [P1-1b] Turn 2 channeling (remainingTurns: 2, estimatedDamage: 0) still includes real corrode_seep EOT lethal risk on low-HP Fire bench!
+    const t2ChannelLethal: RunState = {
+      ...forgeInterruptState,
+      party: {
+        ...forgeInterruptState.party,
+        members: forgeInterruptState.party.members.map((m, idx) =>
+          idx === 1 ? { ...m, hp: 5, shield: 0 } : m,
+        ),
+      },
+      battle: {
+        ...forgeInterruptState.battle!,
+        enemies: [{ ...forgeInterruptState.battle!.enemies[0]!, shield: 24 }],
+        enemyIntents: [
+          { actorUid: 'foe_boss', skillId: 'abyss_deluge', targetSide: 'player', targetRow: 'all', estimatedDamage: 0 },
+        ],
+        bossState: {
+          ...forgeInterruptState.battle!.bossState!,
+          charge: { ...forgeInterruptState.battle!.bossState!.charge!, remainingTurns: 2, totalTurns: 2 },
+        },
+      },
+    };
+    const t2ChannelVm = projectRunStateToViewModel(t2ChannelLethal, { content: CONTENT_PACK });
+    expect(t2ChannelVm.party[1]?.switchForecast?.estimatedNetDamage).toBeGreaterThanOrEqual(5);
+    expect(t2ChannelVm.party[1]?.switchForecast?.lethalRisk).toBe(true);
+
+    // [P1-2] Turn 2 channeling estimatedPower computes exact WuXing/DEF-adjusted damage (higher vs Fire ember_candle than Earth seal_stele)!
+    const t2FireActive: RunState = {
+      ...t2ChannelLethal,
+      party: {
+        ...t2ChannelLethal.party,
+        members: [
+          { ...t2ChannelLethal.party.members[0]!, speciesId: 'ember_candle', element: 'fire', def: 9, hp: 60, maxHp: 84 },
+          t2ChannelLethal.party.members[1]!,
+        ],
+      },
+    };
+    const t2EarthActive: RunState = {
+      ...t2ChannelLethal,
+      party: {
+        ...t2ChannelLethal.party,
+        members: [
+          { ...t2ChannelLethal.party.members[0]!, speciesId: 'seal_stele', element: 'earth', def: 15, hp: 90, maxHp: 110 },
+          t2ChannelLethal.party.members[1]!,
+        ],
+      },
+    };
+    const t2FirePower = projectRunStateToViewModel(t2FireActive, { content: CONTENT_PACK }).battle!.bossStage!.charge!.estimatedPower;
+    const t2EarthPower = projectRunStateToViewModel(t2EarthActive, { content: CONTENT_PACK }).battle!.bossStage!.charge!.estimatedPower;
+    expect(t2FirePower).toBeGreaterThan(30);
+    expect(t2EarthPower).toBeLessThan(22);
+
+    // Turn 2 estimatedPower also honors top-level boss.weakness (5 stacks -> -35% vs 0 stacks)!
+    const t2WeakFireActive: RunState = {
+      ...t2FireActive,
+      battle: {
+        ...t2FireActive.battle!,
+        enemies: t2FireActive.battle!.enemies.map((e, idx) =>
+          idx === 0 ? { ...e, weakness: 5 } : e,
+        ),
+      },
+    };
+    const t2WeakFirePower = projectRunStateToViewModel(t2WeakFireActive, { content: CONTENT_PACK }).battle!.bossStage!.charge!.estimatedPower!;
+    expect(t2WeakFirePower).toBeLessThan((t2FirePower ?? 0) - 8);
+    expect(t2WeakFirePower).toBeGreaterThanOrEqual(20);
+    expect(t2WeakFirePower).toBeLessThanOrEqual(26);
+
+    // [P1-3] Turn 2 bench-breaker coach skips lethalRisk: true bench ally instead of walking player into lethal swap!
+    const t2LethalBenchCoach: RunState = {
+      ...t2ChannelLethal,
+      party: {
+        ...t2ChannelLethal.party,
+        members: [
+          { ...t2ChannelLethal.party.members[0]!, speciesId: 'echo_eave', element: 'metal', clan: 'echo', skillIds: ['echo_bell', 'echo_shatter', 'echo_wind'], charge: 0, hp: 80, maxHp: 84 },
+          { ...t2ChannelLethal.party.members[1]!, speciesId: 'corrode_rust', element: 'metal', clan: 'corrode', skillIds: ['corrode_rend', 'corrode_dissolve', 'uni_iron_break'], hp: 2, maxHp: 106, shield: 0 },
+        ],
+      },
+    };
+    const t2CoachVm = projectRunStateToViewModel(t2LethalBenchCoach, { content: CONTENT_PACK });
+    expect(t2CoachVm.party[1]?.switchForecast?.lethalRisk).toBe(true);
+    const t2CoachHint = resolveBossBattleTacticalHint(t2LethalBenchCoach, t2CoachVm, CONTENT_PACK);
+    expect(t2CoachHint?.text).not.toContain('切出');
+
+    // [F5b] Delayed unleash ceremony waits for delayMs (400ms) before rendering/shaking, and stays readable for >= 700ms!
+    const dir = new BossStageDirector();
+    dir.triggerUltimateUnleashed({
+      archetypeId: 'f3_abyss',
+      ultimateId: 'abyss_deluge',
+      element: 'water',
+      totalDamage: 42,
+      targetsHit: 3,
+      delayMs: 400,
+    });
+    dir.update(200);
+    const earlyRec = createMockCanvas();
+    dir.drawOverlay(earlyRec.ctx, 1280, 720);
+    expect(earlyRec.texts.some((t) => t.text.includes('大招倾泻'))).toBe(false);
+    expect(dir.getShakeOffset()).toEqual({ x: 0, y: 0 });
+
+    dir.update(350); // total 550ms -> 150ms into the 760ms ceremony
+    const liveRec = createMockCanvas();
+    dir.drawOverlay(liveRec.ctx, 1280, 720);
+    expect(liveRec.texts.some((t) => t.text.includes('大招倾泻'))).toBe(true);
+    expect(Math.hypot(dir.getShakeOffset().x, dir.getShakeOffset().y)).toBeGreaterThan(0);
+
+    dir.update(400); // total 950ms -> 550ms into ceremony (still readable!)
+    expect(dir.isActive()).toBe(true);
   });
 });

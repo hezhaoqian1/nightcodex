@@ -5737,6 +5737,7 @@ export class ExploreScene extends Phaser.Scene {
   ): void {
     let playedBattleAudio = false;
     let playedBossGong = false;
+    const bossUltDelayByUid = new Map<string, number>();
     const feedbackBattle = vm.battle ?? this.battleOutroView;
     const hasBattleFainted = state.lastEvents.some((ev) => ev.type === 'unit_fainted');
     const hasBossStageEvents = state.lastEvents.some(
@@ -5846,6 +5847,9 @@ export class ExploreScene extends Phaser.Scene {
               hitLightBatchIdx = 0;
             }
             lastAttackActorId = battleEv.sourceId;
+            if (!bossUltDelayByUid.has(battleEv.sourceId)) {
+              bossUltDelayByUid.set(battleEv.sourceId, Math.min(420, exchangeBeat * 200));
+            }
           }
           if (battleEv.targetId !== null) {
             lastHitBeatByUid.set(battleEv.targetId, exchangeBeat);
@@ -6015,6 +6019,7 @@ export class ExploreScene extends Phaser.Scene {
               'f3_abyss';
             const phase = state.battle?.bossState?.phase ?? prevBattleView?.bossStage?.phase ?? 1;
             const meta = getBossPresentationMeta(archId, phase, ev.ultimateId, ev.element);
+            const ultDelayMs = this.reducedMotion ? 0 : bossUltDelayByUid.get(ev.bossUid) ?? 0;
             this.bossStageDirector.triggerUltimateUnleashed({
               ultimateName: meta.ultimateName,
               ultimateId: ev.ultimateId,
@@ -6022,8 +6027,12 @@ export class ExploreScene extends Phaser.Scene {
               element: ev.element,
               totalDamage: ev.totalDamage,
               targetsHit: ev.targetsHit,
+              ...(ultDelayMs > 0 ? { delayMs: ultDelayMs } : {}),
             });
-            this.audio.playCue('hit-heavy', { element: ev.element });
+            this.audio.playCue('hit-heavy', {
+              element: ev.element,
+              ...(ultDelayMs > 0 ? { delaySec: ultDelayMs / 1000 } : {}),
+            });
             break;
           }
           case 'boss_summoned': {
@@ -9601,12 +9610,14 @@ export class ExploreScene extends Phaser.Scene {
       }
       ctx.fillStyle = PALETTE.bgIndigo;
       ctx.fill();
-      ctx.strokeStyle = slot.isCurrent
-        ? PALETTE.amberBright
-        : slot.side === 'ally'
-          ? PALETTE.allyTeal
-          : PALETTE.foeOchre;
-      ctx.lineWidth = slot.isCurrent ? 2 : 1.25;
+      ctx.strokeStyle = slot.isBossUltimateDeferred
+        ? PALETTE.dangerCoral
+        : slot.isCurrent
+          ? PALETTE.amberBright
+          : slot.side === 'ally'
+            ? PALETTE.allyTeal
+            : PALETTE.foeOchre;
+      ctx.lineWidth = slot.isCurrent || slot.isBossUltimateDeferred ? 2 : 1.25;
       ctx.stroke();
 
       const railFacing = slot.side === 'ally' ? 'right' : 'left';
@@ -9665,21 +9676,30 @@ export class ExploreScene extends Phaser.Scene {
 
       if (showSpd && slot.spd !== undefined) {
         const isSealSlowed = slot.sealSlow !== undefined && slot.sealSlow > 0;
+        const isDeferredUlt = slot.isBossUltimateDeferred === true;
         ctx.font = FONT_MONO_12;
         ctx.textAlign = 'left';
         ctx.textBaseline = 'middle';
         drawHaloText(
           ctx,
-          isSealSlowed ? `速${safeInt(slot.spd, 0)}↓` : `速${safeInt(slot.spd, 0)}`,
+          isDeferredUlt
+            ? (battle.bossStage?.charge?.remainingTurns ?? 1) > 1
+              ? '蓄力'
+              : '大招'
+            : isSealSlowed
+              ? `速${safeInt(slot.spd, 0)}↓`
+              : `速${safeInt(slot.spd, 0)}`,
           sx + 16,
           anchor.y + 0.5,
-          isSealSlowed
-            ? PALETTE.amberBright
-            : slot.isCurrent
+          isDeferredUlt
+            ? PALETTE.dangerCoral
+            : isSealSlowed
               ? PALETTE.amberBright
-              : slot.side === 'ally'
-                ? PALETTE.allyTeal
-                : PALETTE.textSecondary,
+              : slot.isCurrent
+                ? PALETTE.amberBright
+                : slot.side === 'ally'
+                  ? PALETTE.allyTeal
+                  : PALETTE.textSecondary,
           2,
           slotStride - 40,
         );
