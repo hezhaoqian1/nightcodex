@@ -1,0 +1,715 @@
+/**
+ * Procedural Canvas2D Boss Stage Presentation for Nightcodex (夜谱).
+ * Scoped strictly to Floor 3 boss `f3_abyss` (渊蚀守坛 · 渊蚀兽).
+ * `docs/ART.md` compliant: locked PALETTE tokens (zero `#000000`/`#FFFFFF`),
+ * fonts >= 12px, zero animated `withAlpha()`, bounded `measureText` cache (`<= 128`),
+ * `reducedMotion` & `reducedStimulus` safe, responsive at `1280×720` & `1024×640`.
+ */
+
+import type { BattleRow, BossArchetypeId, BossInterruptKind, Element } from '../sim/index';
+import { BATTLE_STAGE_SLOTS, HUD_BANDS, VIEWPORT, createVisualRng, hashVisualSeed, type Point2D } from './coords';
+import { drawClanEmblem, drawElementEmblem } from './emblems';
+import { ELEMENT_COLORS, ELEMENT_LABELS, PALETTE, withAlpha, type ClanId, type ElementId } from './palette';
+
+export type { BossArchetypeId, BossInterruptKind };
+
+// --- 1. Presentation Contracts ---
+
+export interface BossStageStatusView {
+  readonly id: string; readonly label: string; readonly stacks: number;
+}
+export interface BossStageChargeView {
+  readonly ultimateId: string; readonly ultimateName: string; readonly element: ElementId;
+  readonly remainingTurns: number; readonly interruptLabel: string; readonly targetSummary: string;
+  readonly estimatedPower?: number;
+}
+export interface BossStageHudView {
+  readonly archetypeId: BossArchetypeId; readonly bossName: string; readonly bossTitle: string;
+  readonly clan: ClanId; readonly element: ElementId;
+  readonly hp: number; readonly maxHp: number; readonly shield: number;
+  readonly phase: 1 | 2 | 3; readonly maxPhases: 2 | 3; readonly phaseTitle: string;
+  readonly phaseThresholdsBp: readonly number[];
+  readonly weakness: number; readonly enrageStacks: number; readonly effectiveHostility: number;
+  readonly statuses?: readonly BossStageStatusView[];
+  readonly isSelectedTarget?: boolean;
+  readonly charge: BossStageChargeView | null; readonly intentSummary: string | null;
+}
+export interface BossPresentationMeta {
+  readonly archetypeId: BossArchetypeId; readonly floor: 3 | 5;
+  readonly bossName: string; readonly bossTitle: string;
+  readonly warningSummary: string; readonly entranceSubtitleTag: string;
+  readonly phase: 1 | 2 | 3; readonly maxPhases: 2 | 3; readonly phaseTitle: string;
+  readonly phaseThresholdsBp: readonly number[];
+  readonly ultimateName: string; readonly elementCounterLabel: string | null;
+}
+export interface BossHudLayout {
+  readonly x: number; readonly y: number; readonly width: number;
+  readonly barHeight: number; readonly chargeHeight: number;
+  readonly chargeStripY: number; readonly totalHeightWithCharge: number;
+}
+export interface BossStageDirectorOptions { readonly reducedMotion?: boolean; readonly reducedStimulus?: boolean }
+
+// --- 2. Responsive Layout (`1280×720` & `1024×640`) & `f3_abyss` Catalog ---
+
+const PHASE_SEAL_SIZE = 38;
+const clamp = (v: number, min: number, max: number): number => (v < min ? min : v > max ? max : v);
+const trimStr = (v: unknown): string => (typeof v === 'string' ? v.trim() : '');
+const nonNegInt = (v: number, fb: number): number => (typeof v === 'number' && Number.isFinite(v) ? Math.max(0, Math.floor(v)) : fb);
+const isFinitePt = (p: Point2D | undefined): p is Point2D => p !== undefined && Number.isFinite(p.x) && Number.isFinite(p.y);
+
+export function resolveBossHudLayout(viewportWidth: number = VIEWPORT.width): BossHudLayout {
+  const vw = typeof viewportWidth === 'number' && Number.isFinite(viewportWidth) && viewportWidth > 0 ? Math.floor(viewportWidth) : VIEWPORT.width;
+  const desktop = vw > 1100;
+  const maxRight = desktop ? Math.max(540, vw - 236) : Math.max(320, vw - 204);
+  const baseX = desktop ? 240 : 220;
+  const width = desktop ? Math.min(700, Math.max(360, maxRight - baseX)) : clamp(maxRight - baseX, 280, 600);
+  const x = Math.max(VIEWPORT.safePadding, Math.min(baseX, maxRight - width));
+  return { x, y: 102, width, barHeight: 54, chargeHeight: 28, chargeStripY: 158, totalHeightWithCharge: 84 };
+}
+
+const COUNTER_BY_DEFENDER: Readonly<Record<ElementId, ElementId>> = { metal: 'fire', wood: 'metal', water: 'earth', fire: 'water', earth: 'wood' };
+const COUNTER_LABEL: Readonly<Record<ElementId, string>> = { metal: '惧火', wood: '惧金', water: '惧土', fire: '惧水', earth: '惧木' };
+const PHASE_NUMERALS: readonly ['Ⅰ', 'Ⅱ', 'Ⅲ'] = ['Ⅰ', 'Ⅱ', 'Ⅲ'];
+
+export const BOSS_PRESENTATION_CATALOG = {
+  f3_abyss: {
+    archetypeId: 'f3_abyss' as BossArchetypeId, floor: 3 as const, bossName: '渊蚀兽', bossTitle: '渊蚀守坛',
+    warningSummary: '蓄力凝盾 · 击破护盾打断「渊潮覆坛」，半血唤淤蚀兽双线施压',
+    entranceSubtitleTag: '第 3 层 · 渊蚀守坛', maxPhases: 2 as const, phaseThresholdsBp: [5000] as readonly number[],
+    phaseTitles: { 1: '渊潮凝盾', 2: '浊渊唤潮' } as Readonly<Record<1 | 2, string>>,
+    ultimates: { abyss_deluge: '渊潮覆坛' } as Readonly<Record<string, string>>, defaultUltimate: '渊潮覆坛',
+  },
+} as const;
+
+const FALLBACK_ENTRY = {
+  archetypeId: 'f3_abyss' as BossArchetypeId, floor: 3 as const, bossName: '夜墟镇守', bossTitle: '古庭镇守',
+  warningSummary: '蓄力蓄势 · 留心机制打断镇守大招', entranceSubtitleTag: '镇守首领',
+  maxPhases: 2 as const, phaseThresholdsBp: [5000] as readonly number[],
+  phaseTitles: { 1: '一阶守坛', 2: '二阶狂潮' } as Readonly<Record<1 | 2, string>>,
+  ultimates: {} as Readonly<Record<string, string>>, defaultUltimate: '镇守大招',
+};
+
+export const getCounterElement = (el: ElementId): ElementId => COUNTER_BY_DEFENDER[el] ?? 'water';
+export const getElementCounterLabel = (el: ElementId): string => COUNTER_LABEL[el] ?? '惧水';
+export const formatChargeTargetSummary = (row: BattleRow | 'all'): string => (row === 'all' ? '全阵' : row === 'back' ? '后排' : '前排');
+
+export function formatInterruptInstruction(kinds: readonly BossInterruptKind[], currentElement: ElementId, minWeakness?: number): string {
+  if (kinds.length === 0) return '打断：按机制反制';
+  const weak = minWeakness !== undefined && Number.isFinite(minWeakness) ? Math.max(1, Math.floor(minWeakness)) : 2;
+  const labels: Readonly<Record<BossInterruptKind, string>> = {
+    shield_break: '击破护盾', counter_element: `${ELEMENT_LABELS[getCounterElement(currentElement)] ?? '水'}行命中`,
+    min_weakness: `虚弱≥${weak}`, charge_lock: '封能', clear_adds: '清空从兽',
+  };
+  const clauses: string[] = [];
+  for (let i = 0; i < kinds.length; i += 1) {
+    const k = kinds[i];
+    const t = k !== undefined ? labels[k] : undefined;
+    if (t !== undefined && !clauses.includes(t)) clauses.push(t);
+  }
+  return clauses.length === 0 ? '打断：按机制反制' : clauses.length === 1 ? `打断：${clauses[0]}` : `任一打断：${clauses.join(' 或 ')}`;
+}
+
+export function getBossPresentationMeta(
+  archetypeId: BossArchetypeId | string, phase: 1 | 2 | 3, ultimateId?: string, currentElement?: ElementId,
+): BossPresentationMeta {
+  const e = archetypeId === 'f3_abyss' ? BOSS_PRESENTATION_CATALOG.f3_abyss : FALLBACK_ENTRY;
+  const raw = Number.isFinite(phase) ? Math.floor(phase) : 1;
+  const p: 1 | 2 | 3 = raw <= 1 ? 1 : raw >= e.maxPhases ? e.maxPhases : 2;
+  const uId = trimStr(ultimateId);
+  const ultimateName = uId.length > 0 && Object.prototype.hasOwnProperty.call(e.ultimates, uId) ? (e.ultimates[uId] ?? e.defaultUltimate) : e.defaultUltimate;
+  return {
+    archetypeId: e.archetypeId, floor: e.floor, bossName: e.bossName, bossTitle: e.bossTitle,
+    warningSummary: e.warningSummary, entranceSubtitleTag: e.entranceSubtitleTag, phase: p, maxPhases: e.maxPhases,
+    phaseTitle: p === 1 ? e.phaseTitles[1] : e.phaseTitles[2], phaseThresholdsBp: e.phaseThresholdsBp,
+    ultimateName, elementCounterLabel: currentElement !== undefined ? getElementCounterLabel(currentElement) : null,
+  };
+}
+
+// --- 3. Static Tokens, Bounded Measure Cache & Draw Primitives ---
+
+const SERIF = '"Noto Serif SC", "Source Han Serif SC", "Songti SC", "Microsoft YaHei", serif';
+const SANS = '"Noto Sans SC", "PingFang SC", "Microsoft YaHei", sans-serif';
+const MONO = '"JetBrains Mono", "Cascadia Mono", "Consolas", ui-monospace, monospace';
+const FONT_SERIF_12 = `700 12px ${SERIF}`; const FONT_SERIF_14 = `700 14px ${SERIF}`; const FONT_SERIF_22 = `700 22px ${SERIF}`; const FONT_SERIF_24 = `700 24px ${SERIF}`;
+const FONT_SANS_12_B = `700 12px ${SANS}`; const FONT_SANS_12_M = `500 12px ${SANS}`;
+const FONT_SANS_13_B = `700 13px ${SANS}`; const FONT_SANS_14_B = `700 14px ${SANS}`; const FONT_MONO_12 = `600 12px ${MONO}`;
+const ALLY_UNLEASH_SLOTS: readonly Point2D[] = [BATTLE_STAGE_SLOTS.allyFront, BATTLE_STAGE_SLOTS.allyBackSlots[0], BATTLE_STAGE_SLOTS.allyBackSlots[1]];
+
+const PANEL_BG = withAlpha(PALETTE.bgPanel, 0.94); const CHIP_BG = withAlpha(PALETTE.bgIndigo, 0.94);
+const BANNER_BG = withAlpha(PALETTE.bgAbyss, 0.90); const SHADOW_BG = withAlpha(PALETTE.bgAbyss, 0.72);
+const INK_HATCH = withAlpha(PALETTE.inkDeep, 0.22); const SHIELD_HATCH = withAlpha(PALETTE.inkDeep, 0.42);
+const SEAL_INSET = withAlpha(PALETTE.inkDeep, 0.55); const AMBER_INNER = withAlpha(PALETTE.amberPrimary, 0.60);
+const CORAL_INNER = withAlpha(PALETTE.dangerCoral, 0.68); const CHARGE_TINT = withAlpha(PALETTE.dangerCoral, 0.10);
+const SUMMON_FILL = withAlpha(PALETTE.foeOchre, 0.18); const JADE_GLOW = withAlpha(PALETTE.jadeBright, 0.16);
+const WAVE_FILLS: Readonly<Record<ElementId, string>> = {
+  metal: withAlpha(ELEMENT_COLORS.metal, 0.24), wood: withAlpha(ELEMENT_COLORS.wood, 0.24),
+  water: withAlpha(ELEMENT_COLORS.water, 0.24), fire: withAlpha(ELEMENT_COLORS.fire, 0.24), earth: withAlpha(ELEMENT_COLORS.earth, 0.24),
+};
+const DASH_EMPTY: number[] = []; const DASH_SUMMON: number[] = [5, 4];
+const PHASE_SEAL_BG: readonly [string, string, string] = [PALETTE.amberPrimary, PALETTE.foeOchre, PALETTE.dangerCoral];
+const WIDTH_CACHE = new WeakMap<CanvasRenderingContext2D, Map<string, number>>();
+
+const easeOutCubic = (t: number): number => 1 - (1 - clamp(t, 0, 1)) ** 3;
+const envelopeAlpha = (age: number, dur: number, inMs: number, outStart: number): number => {
+  if (age < inMs && inMs > 0) return clamp(easeOutCubic(age / inMs), 0, 1);
+  if (age <= outStart) return 1;
+  const t = clamp((age - outStart) / Math.max(1, dur - outStart), 0, 1);
+  return clamp(1 - (t < 0.5 ? 2 * t * t : 1 - (-2 * t + 2) ** 2 * 0.5), 0, 1);
+};
+const setDash = (ctx: CanvasRenderingContext2D, segs: number[]): void => { if (typeof ctx.setLineDash === 'function') ctx.setLineDash(segs); };
+const paint = (ctx: CanvasRenderingContext2D, fill: string | null, stroke?: string | null, lw = 1): void => {
+  if (fill !== null) { ctx.fillStyle = fill; ctx.fill(); }
+  if (stroke !== undefined && stroke !== null) { ctx.strokeStyle = stroke; ctx.lineWidth = lw; ctx.stroke(); }
+};
+const clampCenter = (pos: number, half: number, limit: number): number =>
+  clamp(pos, VIEWPORT.safePadding + half, Math.max(VIEWPORT.safePadding + half, limit - VIEWPORT.safePadding - half));
+
+function measurePx(ctx: CanvasRenderingContext2D, font: string, text: string, fontPx: number): number {
+  ctx.font = font;
+  if (text.length === 0) return 0;
+  let cache = WIDTH_CACHE.get(ctx);
+  if (cache === undefined) { cache = new Map(); WIDTH_CACHE.set(ctx, cache); }
+  const key = `${font}\0${text}`;
+  const hit = cache.get(key);
+  if (hit !== undefined) return hit;
+  let width = -1;
+  if (typeof ctx.measureText === 'function') { const m = ctx.measureText(text); if (m && Number.isFinite(m.width) && m.width >= 0) width = m.width; }
+  if (width < 0) {
+    let u = 0; for (let i = 0; i < text.length; i += 1) u += text.charCodeAt(i) > 0x2e7f ? 1 : 0.62;
+    width = u * Math.max(VIEWPORT.minFontPx, fontPx);
+  }
+  if (cache.size >= 128) { const oldest = cache.keys().next().value; if (oldest !== undefined) cache.delete(oldest); }
+  const ceiled = Math.ceil(width); cache.set(key, ceiled); return ceiled;
+}
+
+function traceChamfer(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, r: number): void {
+  const c = clamp(r, 0, Math.min(w * 0.25, h * 0.45));
+  ctx.beginPath();
+  ctx.moveTo(x + c, y); ctx.lineTo(x + w - c, y); ctx.lineTo(x + w, y + c); ctx.lineTo(x + w, y + h - c);
+  ctx.lineTo(x + w - c, y + h); ctx.lineTo(x + c, y + h); ctx.lineTo(x, y + h - c); ctx.lineTo(x, y + c);
+  ctx.closePath();
+}
+function traceDiamond(ctx: CanvasRenderingContext2D, cx: number, cy: number, hw: number, hh: number): void {
+  ctx.beginPath(); ctx.moveTo(cx, cy - hh); ctx.lineTo(cx + hw, cy); ctx.lineTo(cx, cy + hh); ctx.lineTo(cx - hw, cy); ctx.closePath();
+}
+function drawText(ctx: CanvasRenderingContext2D, font: string, text: string, x: number, y: number, fill: string, align: CanvasTextAlign, sw: number, maxW?: number): void {
+  if (text.length === 0) return;
+  ctx.font = font; ctx.textAlign = align; ctx.textBaseline = 'middle';
+  const bounded = maxW !== undefined && Number.isFinite(maxW) && maxW > 0;
+  if (sw > 0 && typeof ctx.strokeText === 'function') {
+    ctx.strokeStyle = PALETTE.inkDeep; ctx.lineWidth = sw; ctx.lineJoin = 'round'; ctx.lineCap = 'round'; ctx.miterLimit = 2;
+    if (bounded) ctx.strokeText(text, x, y, maxW); else ctx.strokeText(text, x, y);
+  }
+  if (typeof ctx.fillText === 'function') { ctx.fillStyle = fill; if (bounded) ctx.fillText(text, x, y, maxW); else ctx.fillText(text, x, y); }
+}
+function drawPill(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, bg: string, border: string | null, text: string, fg: string, font: string, halo: boolean): void {
+  traceChamfer(ctx, x, y, w, h, 2); paint(ctx, bg, border, 1);
+  drawText(ctx, font, text, x + w * 0.5, y + h * 0.5 + 0.5, fg, 'center', halo ? 1.8 : 0, Math.max(8, w - 6));
+}
+function drawHatchedBar(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, fill: string, hatch: string, step: number, lw: number, divider: boolean): void {
+  if (w <= 0) return;
+  ctx.save();
+  try {
+    if (typeof ctx.rect === 'function' && typeof ctx.clip === 'function') { ctx.beginPath(); ctx.rect(x, y, w, h); ctx.clip(); }
+    ctx.fillStyle = fill; ctx.fillRect(x, y, w, h);
+    ctx.strokeStyle = hatch; ctx.lineWidth = lw; ctx.beginPath();
+    for (let d = -h; d < w + h; d += step) { ctx.moveTo(x + d, y + h); ctx.lineTo(x + d + h, y); }
+    ctx.stroke();
+    if (divider) { ctx.fillStyle = PALETTE.inkDeep; ctx.fillRect(x, y, 1, h); }
+  } finally { ctx.restore(); }
+}
+
+const strCache = {
+  hp: -1, maxHp: -1, shield: -1, weak: -1, host: -1, enrage: -1, title: '', name: '', sel: false,
+  rawPh: null as string | null, rawIn: null as string | null, hpT: '', shT: '', wkT: '', hsT: '', enT: '', nmL: '', phT: '', inT: '',
+  ultName: '', rem: -1, pow: -1, chgL: '', rawTgt: null as string | null, tgtT: '',
+  rawInt: null as string | null, intShield: -1, intT: '打断：按机制反制',
+  entArch: '', entTag: '', entWarn: '',
+};
+
+// --- 4. Boss HUD Bar & Charge Strip (`drawBossHudBar`) ---
+
+export function drawBossHudBar(
+  ctx: CanvasRenderingContext2D, view: BossStageHudView, timeSec: number, reducedMotion: boolean, viewportWidth: number = VIEWPORT.width,
+): void {
+  const safeTime = Number.isFinite(timeSec) ? timeSec : 0;
+  const layout = resolveBossHudLayout(viewportWidth);
+  const maxHp = Math.max(1, nonNegInt(view.maxHp, 1)); const hp = clamp(nonNegInt(view.hp, 0), 0, maxHp);
+  const shield = nonNegInt(view.shield, 0); const weak = nonNegInt(view.weakness, 0);
+  const enrage = nonNegInt(view.enrageStacks, 0); const host = nonNegInt(view.effectiveHostility, 0);
+  const maxPh: 2 | 3 = view.maxPhases === 3 ? 3 : 2; const rawPh = Number.isFinite(view.phase) ? Math.floor(view.phase) : 1;
+  const phase: 1 | 2 | 3 = rawPh <= 1 ? 1 : rawPh >= maxPh ? maxPh : 2;
+  const sel = view.isSelectedTarget === true;
+  const hasCharge = view.charge !== null; const alert = hasCharge || enrage > 0 || phase === 3;
+  const { x, y, width: w, barHeight: h } = layout;
+
+  if (strCache.hp !== hp || strCache.maxHp !== maxHp) { strCache.hp = hp; strCache.maxHp = maxHp; strCache.hpT = `气血 ${hp}/${maxHp}`; }
+  if (strCache.shield !== shield) { strCache.shield = shield; strCache.shT = shield > 0 ? `盾 +${shield}` : ''; }
+  if (strCache.weak !== weak) { strCache.weak = weak; strCache.wkT = weak > 0 ? `虚弱 ${weak}/5` : ''; }
+  if (strCache.host !== host) { strCache.host = host; strCache.hsT = `敌意 ${host}`; }
+  if (strCache.enrage !== enrage) { strCache.enrage = enrage; strCache.enT = enrage > 0 ? `激怒×${enrage}` : ''; }
+  if (strCache.title !== view.bossTitle || strCache.name !== view.bossName || strCache.sel !== sel) {
+    strCache.title = view.bossTitle; strCache.name = view.bossName; strCache.sel = sel;
+    const t = trimStr(view.bossTitle); const n = trimStr(view.bossName);
+    const baseName = t.length > 0 && n.length > 0 && t !== n ? `${t} · ${n}` : t || n;
+    strCache.nmL = sel && baseName.length > 0 ? `◎ ${baseName}` : baseName;
+  }
+  if (strCache.rawPh !== view.phaseTitle) { strCache.rawPh = view.phaseTitle; strCache.phT = trimStr(view.phaseTitle); }
+  if (strCache.rawIn !== view.intentSummary) { strCache.rawIn = view.intentSummary; strCache.inT = trimStr(view.intentSummary); }
+
+  ctx.save();
+  try {
+    setDash(ctx, DASH_EMPTY);
+    traceChamfer(ctx, x, y, w, h, 4); ctx.lineJoin = 'miter';
+    paint(ctx, PANEL_BG, alert ? PALETTE.amberPrimary : PALETTE.borderStrong, 1.5);
+    ctx.strokeStyle = alert ? CORAL_INNER : AMBER_INNER; ctx.lineWidth = 1; ctx.strokeRect(x + 2.5, y + 2.5, w - 5, h - 5);
+    ctx.fillStyle = alert ? PALETTE.dangerCoral : PALETTE.amberPrimary; ctx.fillRect(x + 1, y + 1, 3, h - 2);
+
+    const sealX = x + 9; const sealY = y + Math.round((h - PHASE_SEAL_SIZE) * 0.5);
+    traceChamfer(ctx, sealX, sealY, PHASE_SEAL_SIZE, PHASE_SEAL_SIZE, 4); paint(ctx, PHASE_SEAL_BG[phase - 1] ?? PALETTE.amberPrimary);
+    ctx.strokeStyle = SEAL_INSET; ctx.lineWidth = 1; ctx.strokeRect(sealX + 3, sealY + 3, PHASE_SEAL_SIZE - 6, PHASE_SEAL_SIZE - 6);
+    const phaseSealText = `${PHASE_NUMERALS[phase - 1] ?? 'Ⅰ'}/${PHASE_NUMERALS[maxPh - 1] ?? 'Ⅱ'}`;
+    drawText(ctx, FONT_SERIF_12, phaseSealText, sealX + PHASE_SEAL_SIZE * 0.5, sealY + PHASE_SEAL_SIZE * 0.5 + 0.5, PALETTE.textOnAmber, 'center', 0, PHASE_SEAL_SIZE - 4);
+
+    const row1Y = y + 16; const leftBase = x + 56; const contentRight = x + w - 12;
+    drawClanEmblem(ctx, view.clan, leftBase + 8, row1Y, 16); drawElementEmblem(ctx, view.element, leftBase + 30, row1Y, 18);
+    drawText(ctx, FONT_SANS_12_B, ELEMENT_LABELS[view.element] ?? '水', leftBase + 43, row1Y + 0.5, ELEMENT_COLORS[view.element] ?? PALETTE.textPrimary, 'left', 2.0, 18);
+
+    let leftX = leftBase + 62; let rightX = contentRight;
+    const counterTag = getElementCounterLabel(view.element); const counterW = measurePx(ctx, FONT_SANS_12_B, counterTag, 12) + 12;
+    if (enrage > 0) {
+      const cw = Math.min(72, measurePx(ctx, FONT_SANS_12_B, strCache.enT, 12) + 12);
+      drawPill(ctx, rightX - cw, row1Y - 9, cw, 18, PALETTE.dangerCoral, null, strCache.enT, PALETTE.textOnAmber, FONT_SANS_12_B, false); rightX -= cw + 6;
+    }
+    if (Array.isArray(view.statuses) && view.statuses.length > 0) {
+      let drawn = 0;
+      for (let i = 0; i < view.statuses.length && drawn < 3; i += 1) {
+        const st = view.statuses[i];
+        if (!st || !Number.isFinite(st.stacks) || st.stacks <= 0) continue;
+        const stLabel = trimStr(st.label) || (st.id === 'vulnerable' ? '易伤' : st.id === 'charge_lock' ? '封能' : st.id);
+        const text = `${stLabel}×${Math.floor(st.stacks)}`;
+        const cw = Math.min(74, measurePx(ctx, FONT_SANS_12_B, text, 12) + 12);
+        if (rightX - cw < leftX + counterW + 96) break;
+        const tone = st.id === 'vulnerable' ? PALETTE.dangerCoral : st.id === 'charge_lock' ? PALETTE.weaknessViolet : PALETTE.amberBright;
+        drawPill(ctx, rightX - cw, row1Y - 9, cw, 18, CHIP_BG, tone, text, tone, FONT_SANS_12_B, true);
+        rightX -= cw + 5; drawn += 1;
+      }
+    }
+    if (!hasCharge && strCache.inT.length > 0) {
+      const cw = Math.min(168, Math.max(52, measurePx(ctx, FONT_SANS_12_M, strCache.inT, 12) + 14));
+      if (rightX - cw >= leftX + counterW + 170) { drawPill(ctx, rightX - cw, row1Y - 9, cw, 18, CHIP_BG, PALETTE.borderStrong, strCache.inT, PALETTE.textSecondary, FONT_SANS_12_M, true); rightX -= cw + 6; }
+    }
+    const maxLeftEnd = rightX - counterW - 6; const availLeft = maxLeftEnd - leftX;
+    if (strCache.nmL.length > 0 && availLeft > 20) {
+      const nmW = measurePx(ctx, FONT_SERIF_14, strCache.nmL, 14);
+      const drawW = Math.min(strCache.phT.length > 0 && availLeft > 110 ? Math.min(nmW, Math.floor(availLeft * 0.62)) : nmW, availLeft);
+      if (drawW > 16) { drawText(ctx, FONT_SERIF_14, strCache.nmL, leftX, row1Y + 0.5, sel ? PALETTE.amberBright : PALETTE.textPrimary, 'left', 2.4, drawW); leftX += drawW + 6; }
+    }
+    if (strCache.phT.length > 0 && maxLeftEnd - leftX >= 36) {
+      const pw = Math.min(measurePx(ctx, FONT_SANS_12_M, strCache.phT, 12), maxLeftEnd - leftX);
+      drawText(ctx, FONT_SANS_12_M, strCache.phT, leftX, row1Y + 0.5, PALETTE.textSecondary, 'left', 2.0, pw); leftX += pw + 6;
+    }
+    if (leftX + counterW <= rightX + 1) drawPill(ctx, leftX, row1Y - 9, counterW, 18, CHIP_BG, PALETTE.borderStrong, counterTag, PALETTE.amberBright, FONT_SANS_12_B, true);
+
+    const barX = leftBase; const barY = y + 33; const barH = 14; const gap = w <= 620 ? 6 : 8;
+    const hpTW = measurePx(ctx, FONT_MONO_12, strCache.hpT, 12);
+    const shTW = shield > 0 ? measurePx(ctx, FONT_MONO_12, strCache.shT, 12) : 0;
+    const wkTW = weak > 0 ? measurePx(ctx, FONT_MONO_12, strCache.wkT, 12) : 0;
+    const hsTW = measurePx(ctx, FONT_MONO_12, strCache.hsT, 12);
+    const barW = clamp(contentRight - barX - (hpTW + (shield > 0 ? shTW + gap : 0) + (weak > 0 ? wkTW + gap : 0) + hsTW + gap) - 10, Math.min(180, Math.floor((contentRight - barX) * 0.34)), 372);
+    ctx.fillStyle = PALETTE.inkDeep; ctx.fillRect(barX, barY, barW, barH);
+
+    const hpPx = hp > 0 ? Math.max(1, Math.round(barW * clamp(hp / maxHp, 0, 1))) : 0;
+    drawHatchedBar(ctx, barX, barY, hpPx, barH, PALETTE.foeOchre, INK_HATCH, 8, 1.5, false);
+    if (shield > 0) {
+      const natW = Math.max(2, Math.round(barW * clamp(shield / maxHp, 0, 1)));
+      const fits = hpPx + natW <= barW; const shPx = fits ? natW : clamp(natW, 6, Math.max(6, Math.floor(barW * 0.35)));
+      drawHatchedBar(ctx, fits ? barX + hpPx : barX + barW - shPx, barY, shPx, barH, PALETTE.jadeBright, SHIELD_HATCH, 6, 2, hpPx > 0);
+    }
+    ctx.strokeStyle = PALETTE.borderStrong; ctx.lineWidth = 1; ctx.strokeRect(barX + 0.5, barY + 0.5, barW - 1, barH - 1);
+
+    if (Array.isArray(view.phaseThresholdsBp)) {
+      let lastPctRight = barX;
+      for (let i = 0; i < view.phaseThresholdsBp.length; i += 1) {
+        const bp = view.phaseThresholdsBp[i];
+        if (bp === undefined || !Number.isFinite(bp) || bp <= 0 || bp >= 10000) continue;
+        const nx = clamp(Math.round(barX + barW * (bp / 10000)) - 1, barX + 2, barX + barW - 4);
+        const crossed = phase >= i + 2 || hp * 10000 <= maxHp * bp;
+        if (!crossed) { ctx.fillStyle = PALETTE.inkDeep; ctx.fillRect(nx - 1, barY - 1, 4, barH + 2); }
+        ctx.fillStyle = crossed ? PALETTE.borderSubtle : PALETTE.amberBright; ctx.fillRect(nx, barY - 1, 2, barH + 2);
+        if (!crossed && barW >= 140) {
+          const pctText = `${Math.round(bp / 100)}%`;
+          const pctW = measurePx(ctx, FONT_MONO_12, pctText, 12);
+          const lx = nx + 5;
+          if (lx >= lastPctRight + 4 && lx + pctW <= barX + barW - 4) {
+            drawText(ctx, FONT_MONO_12, pctText, lx, barY + barH * 0.5 + 0.5, PALETTE.amberBright, 'left', 2.6, pctW);
+            lastPctRight = lx + pctW;
+          }
+        }
+      }
+    }
+
+    // Strict stat priority: 气血 -> 盾 +N -> 虚弱 N/5 -> 敌意 (drop 敌意 first if narrow, NEVER drop 盾 +N)
+    const statY = barY + barH * 0.5 + 0.5; const minStatX = barX + barW + 8; const availStatW = Math.max(48, contentRight - minStatX);
+    const showSh = shield > 0 && hpTW + gap + shTW <= availStatW;
+    const usedAfterSh = hpTW + (showSh ? gap + shTW : 0);
+    const showWk = weak > 0 && usedAfterSh + gap + wkTW <= availStatW;
+    const usedAfterWk = usedAfterSh + (showWk ? gap + wkTW : 0);
+    const showHs = usedAfterWk + gap + hsTW <= availStatW;
+    let statR = contentRight;
+    if (showHs) { drawText(ctx, FONT_MONO_12, strCache.hsT, statR, statY, PALETTE.textMuted, 'right', 2.0, hsTW); statR -= hsTW + gap; }
+    if (showWk) { drawText(ctx, FONT_MONO_12, strCache.wkT, statR, statY, PALETTE.weaknessViolet, 'right', 2.0, wkTW); statR -= wkTW + gap; }
+    if (showSh) { drawText(ctx, FONT_MONO_12, strCache.shT, statR, statY, PALETTE.jadeBright, 'right', 2.0, shTW); statR -= shTW + gap; }
+    drawText(ctx, FONT_MONO_12, strCache.hpT, statR, statY, PALETTE.textPrimary, 'right', 2.2, Math.min(hpTW, Math.max(48, statR - minStatX)));
+
+    if (view.charge !== null) drawBossChargeStrip(ctx, view.charge, layout, safeTime, reducedMotion === true, shield);
+  } finally { ctx.restore(); }
+}
+
+function drawBossChargeStrip(ctx: CanvasRenderingContext2D, charge: BossStageChargeView, layout: BossHudLayout, safeTime: number, reducedMotion: boolean, bossShield: number): void {
+  const { x: sx, chargeStripY: sy, width: sw, chargeHeight: sh } = layout; const cy = sy + sh * 0.5;
+  const rawRem = Number.isFinite(charge.remainingTurns) ? Math.floor(charge.remainingTurns) : 1;
+  const remKey = rawRem <= 0 ? 0 : Math.max(1, rawRem);
+  const power = charge.estimatedPower !== undefined ? nonNegInt(charge.estimatedPower, 0) : 0;
+  if (strCache.ultName !== charge.ultimateName || strCache.rem !== remKey || strCache.pow !== power) {
+    strCache.ultName = charge.ultimateName; strCache.rem = remKey; strCache.pow = power;
+    const cleanUlt = trimStr(charge.ultimateName);
+    const turnPart = remKey <= 1 ? '本回合释放' : `剩余 ${remKey} 回合`;
+    strCache.chgL = `⚠ 蓄力中（${turnPart}）${cleanUlt.length > 0 ? `·「${cleanUlt}」` : ''}${power > 0 ? `· 预计 ${power} 伤` : ''}`;
+  }
+  if (strCache.rawTgt !== charge.targetSummary) { strCache.rawTgt = charge.targetSummary; strCache.tgtT = trimStr(charge.targetSummary); }
+  if (strCache.rawInt !== charge.interruptLabel || strCache.intShield !== bossShield) {
+    strCache.rawInt = charge.interruptLabel; strCache.intShield = bossShield;
+    const baseInt = trimStr(charge.interruptLabel) || '打断：按机制反制';
+    strCache.intT = bossShield > 0 && baseInt.includes('击破护盾') && !baseInt.includes('（余 ')
+      ? baseInt.replace('击破护盾', `击破护盾（余 ${bossShield}）`)
+      : baseInt;
+  }
+
+  const pulse = reducedMotion ? 0.92 : clamp(0.70 + 0.30 * (0.5 + 0.5 * Math.sin(safeTime * 4.5)), 0, 1);
+  ctx.save();
+  try {
+    setDash(ctx, DASH_EMPTY);
+    traceChamfer(ctx, sx, sy, sw, sh, 3); paint(ctx, PANEL_BG);
+    ctx.globalAlpha = pulse; traceChamfer(ctx, sx, sy, sw, sh, 3); paint(ctx, CHARGE_TINT, PALETTE.dangerCoral, 1.5); ctx.globalAlpha = 1;
+    ctx.beginPath(); ctx.moveTo(sx + 1, sy + 1); ctx.lineTo(sx + 6, sy + 1); ctx.lineTo(sx + 10, cy); ctx.lineTo(sx + 6, sy + sh - 1); ctx.lineTo(sx + 1, sy + sh - 1); ctx.closePath();
+    paint(ctx, PALETTE.dangerCoral);
+
+    const pillW = clamp(measurePx(ctx, FONT_SANS_12_B, strCache.intT, 12) + 18, 88, Math.max(88, Math.min(280, Math.floor(sw * 0.44))));
+    const pillX = sx + sw - 8 - pillW;
+    drawPill(ctx, pillX, sy + Math.round((sh - 20) * 0.5), pillW, 20, PALETTE.amberBright, PALETTE.inkDeep, strCache.intT, PALETTE.textOnAmber, FONT_SANS_12_B, false);
+
+    const leftLimit = pillX - 8; let cx = sx + 14;
+    if (cx + 18 <= leftLimit) { drawElementEmblem(ctx, charge.element, cx + 8, cy, 16); cx += 22; }
+    const tW = strCache.tgtT.length > 0 ? measurePx(ctx, FONT_SANS_12_B, strCache.tgtT, 12) + 12 : 0;
+    const cW = measurePx(ctx, FONT_SANS_13_B, strCache.chgL, 13);
+    const showT = tW > 0 && cx + cW + 8 + tW <= leftLimit;
+    const drawW = Math.min(cW, Math.max(60, leftLimit - cx - (showT ? tW + 8 : 0)));
+    drawText(ctx, FONT_SANS_13_B, strCache.chgL, cx, cy + 0.5, PALETTE.dangerCoral, 'left', 2.2, drawW);
+    if (showT) drawPill(ctx, cx + drawW + 8, cy - 9, tW, 18, CHIP_BG, PALETTE.borderStrong, strCache.tgtT, PALETTE.textPrimary, FONT_SANS_12_B, true);
+  } finally { ctx.restore(); }
+}
+
+// --- 5. Entrance Warning Banner (`drawBossEntranceWarning`) ---
+
+export function drawBossEntranceWarning(
+  ctx: CanvasRenderingContext2D, archetypeId: BossArchetypeId | string, timeSec: number,
+  reducedMotion: boolean, width: number = VIEWPORT.width, height: number = VIEWPORT.height, alpha = 1,
+): void {
+  if (!Number.isFinite(alpha) || alpha <= 0.005 || !Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) return;
+  const safeTime = Number.isFinite(timeSec) ? timeSec : 0;
+  if (strCache.entArch !== archetypeId) {
+    const meta = getBossPresentationMeta(archetypeId, 1);
+    strCache.entArch = archetypeId; strCache.entTag = meta.entranceSubtitleTag;
+    strCache.entWarn = meta.warningSummary.startsWith('⚠') ? meta.warningSummary : `⚠ ${meta.warningSummary}`;
+  }
+  const pulse = reducedMotion ? 1 : 0.90 + 0.10 * (0.5 + 0.5 * Math.sin(safeTime * 4.2));
+  ctx.save();
+  try {
+    ctx.globalAlpha = clamp(alpha * pulse, 0, 1); setDash(ctx, DASH_EMPTY);
+    const pad = VIEWPORT.safePadding; const maxW = Math.max(160, width - pad * 2);
+    const stripW = clamp(Math.max(measurePx(ctx, FONT_SANS_13_B, strCache.entTag, 13), measurePx(ctx, FONT_SANS_14_B, strCache.entWarn, 14)) + 64, Math.min(340, maxW), maxW);
+    const stripH = 50; const stripX = Math.round((width - stripW) * 0.5);
+    const stripY = height <= 650
+      ? clamp(Math.min(Math.round(height * 0.42) + 46, height - 256 - stripH), pad, Math.max(pad, height - 256 - stripH))
+      : clamp(Math.round(height * 0.42) + 52, pad, Math.max(pad, height - 294 - stripH));
+    traceChamfer(ctx, stripX, stripY, stripW, stripH, 5); paint(ctx, BANNER_BG);
+    ctx.fillStyle = PALETTE.amberPrimary; ctx.fillRect(stripX + 4, stripY, stripW - 8, 1); ctx.fillRect(stripX + 4, stripY + stripH - 1, stripW - 8, 1);
+    traceDiamond(ctx, stripX + 12, stripY + stripH * 0.5, 4, 4); paint(ctx, PALETTE.dangerCoral);
+    traceDiamond(ctx, stripX + stripW - 12, stripY + stripH * 0.5, 4, 4); paint(ctx, PALETTE.dangerCoral);
+    const maxTW = Math.max(60, stripW - 44);
+    drawText(ctx, FONT_SANS_13_B, strCache.entTag, width * 0.5, stripY + 15, PALETTE.dangerCoral, 'center', 2.4, maxTW);
+    drawText(ctx, FONT_SANS_14_B, strCache.entWarn, width * 0.5, stripY + 35, PALETTE.amberBright, 'center', 2.6, maxTW);
+  } finally { ctx.restore(); }
+}
+
+// --- 6. Ceremonial Director (`BossStageDirector`, 5 Live Ceremonies) ---
+
+const SHARD_POOL_CAP = 24;
+const PHASE_MS = 900; const SUMMON_MS = 480; const INTERRUPT_MS = 680; const UNLEASH_MS = 220; const DEFEAT_MS = 1250;
+interface Shard { active: boolean; ageMs: number; durMs: number; x: number; y: number; vx: number; vy: number; size: number; angle: number; spin: number; color: string }
+interface Slot { active: boolean; ageMs: number; durMs: number }
+
+export class BossStageDirector {
+  private reducedMotion: boolean;
+  private reducedStimulus: boolean;
+  private readonly shards: Shard[];
+  private shardCursor = 0;
+  private activeShards = 0;
+  private readonly shakeSt = { active: false, ageMs: 0, durMs: 1, amp: 0, px: 0, py: 0 };
+  private readonly shakeOut = { x: 0, y: 0 };
+
+  private readonly phase = { active: false, ageMs: 0, durMs: PHASE_MS, numeral: 'Ⅱ' as 'Ⅰ' | 'Ⅱ' | 'Ⅲ', sealBg: PALETTE.foeOchre as string, title: '', detail: '' };
+  private readonly summon = { active: false, ageMs: 0, durMs: SUMMON_MS, badge: '', x: BATTLE_STAGE_SLOTS.foeBackSlots[1].x, y: BATTLE_STAGE_SLOTS.foeBackSlots[1].y };
+  private readonly interrupt = { active: false, ageMs: 0, durMs: INTERRUPT_MS, head: '', sub: '', x: BATTLE_STAGE_SLOTS.foeFront.x, y: BATTLE_STAGE_SLOTS.foeFront.y };
+  private readonly unleash = { active: false, ageMs: 0, durMs: UNLEASH_MS, element: 'water' as ElementId, head: '', sub: '' };
+  private readonly defeat = { active: false, ageMs: 0, durMs: DEFEAT_MS, outcome: 'slain' as 'slain' | 'pacted', head: '', name: '', reward: '' };
+  private readonly slots: readonly Slot[];
+
+  constructor(options?: BossStageDirectorOptions) {
+    this.reducedMotion = options?.reducedMotion === true;
+    this.reducedStimulus = options?.reducedStimulus === true;
+    this.shards = Array.from({ length: SHARD_POOL_CAP }, () => ({ active: false, ageMs: 0, durMs: 1, x: 0, y: 0, vx: 0, vy: 0, size: 5, angle: 0, spin: 0, color: PALETTE.amberBright }));
+    this.slots = [this.phase, this.summon, this.interrupt, this.unleash, this.defeat];
+  }
+
+  public setReducedMotion(reduced: boolean): void {
+    this.reducedMotion = reduced === true;
+    if (this.reducedMotion) { this.shakeSt.active = false; this.shakeOut.x = 0; this.shakeOut.y = 0; for (const s of this.shards) s.active = false; this.activeShards = 0; }
+  }
+
+  public setReducedStimulus(enabled: boolean): void {
+    this.reducedStimulus = enabled === true;
+    if (this.reducedStimulus) {
+      this.shakeSt.amp = Math.min(this.shakeSt.amp, 1); this.shakeOut.x = clamp(this.shakeOut.x, -1, 1); this.shakeOut.y = clamp(this.shakeOut.y, -1, 1);
+      this.trimShards(this.shardCap());
+    }
+  }
+
+  public reset(): void {
+    for (const s of this.shards) s.active = false;
+    this.activeShards = 0; Object.assign(this.shakeSt, { active: false, ageMs: 0, durMs: 1, amp: 0 }); this.shakeOut.x = 0; this.shakeOut.y = 0;
+    for (const sl of this.slots) { sl.active = false; sl.ageMs = 0; }
+  }
+
+  public getActiveShardCount(): number { return this.activeShards; }
+  public getShakeOffset(): Point2D { if (this.reducedMotion || !this.shakeSt.active) { this.shakeOut.x = 0; this.shakeOut.y = 0; } return this.shakeOut; }
+  public isActive(): boolean { return this.shakeSt.active || this.activeShards > 0 || this.slots.some((s) => s.active); }
+
+  public triggerPhaseChange(p: { readonly fromPhase: 1 | 2; readonly toPhase: 2 | 3; readonly phaseTitle: string; readonly detailTag: string; readonly bossPos?: Point2D; readonly viewportWidth?: number; readonly viewportHeight?: number; readonly seed?: number }): void {
+    const to: 2 | 3 = p.toPhase === 3 ? 3 : 2; const num = PHASE_NUMERALS[to - 1] ?? 'Ⅱ'; const raw = trimStr(p.phaseTitle);
+    const hasNum = raw.startsWith('Ⅰ') || raw.startsWith('Ⅱ') || raw.startsWith('Ⅲ');
+    this.phase.active = true; this.phase.ageMs = 0; this.phase.durMs = PHASE_MS; this.phase.numeral = num;
+    this.phase.sealBg = PHASE_SEAL_BG[to - 1] ?? PALETTE.foeOchre;
+    this.phase.title = raw.length === 0 ? `${num} · 镇守转阶` : hasNum ? raw : `${num} · ${raw}`; this.phase.detail = trimStr(p.detailTag);
+    if (!this.reducedMotion) {
+      const vw = p.viewportWidth !== undefined && Number.isFinite(p.viewportWidth) && p.viewportWidth > 0 ? p.viewportWidth : VIEWPORT.width;
+      const vh = p.viewportHeight !== undefined && Number.isFinite(p.viewportHeight) && p.viewportHeight > 0 ? p.viewportHeight : VIEWPORT.height;
+      const pos = isFinitePt(p.bossPos) ? p.bossPos : { x: BATTLE_STAGE_SLOTS.foeFront.x * (vw / VIEWPORT.width), y: BATTLE_STAGE_SLOTS.foeFront.y * (vh / VIEWPORT.height) };
+      const seed = p.seed !== undefined && Number.isFinite(p.seed) ? p.seed >>> 0 : hashVisualSeed(`ph:${to}:${this.phase.title}`);
+      const hud = resolveBossHudLayout(vw);
+      this.burst(hud.x + 9 + PHASE_SEAL_SIZE * 0.5, hud.y + hud.barHeight * 0.5, 6, PALETTE.amberBright, PALETTE.dangerCoral, seed, 95, 215, 520);
+      this.burst(pos.x, pos.y, 8, PALETTE.dangerCoral, PALETTE.amberPrimary, (seed ^ 0x9e3779b9) >>> 0, 115, 245, 620);
+      this.shake(5, 180, seed);
+    }
+  }
+
+  public triggerSummonArrival(p: { readonly speciesName: string; readonly slotPos: Point2D }): void {
+    const pos = isFinitePt(p.slotPos) ? p.slotPos : BATTLE_STAGE_SLOTS.foeBackSlots[1]; const sp = trimStr(p.speciesName);
+    this.summon.active = true; this.summon.ageMs = 0; this.summon.durMs = SUMMON_MS;
+    this.summon.badge = sp.length > 0 ? `增援入阵 · ${sp}` : '增援入阵'; this.summon.x = pos.x; this.summon.y = pos.y;
+  }
+
+  public triggerChargeInterrupt(p: { readonly ultimateName: string; readonly selfDamage: number; readonly vulnerableApplied?: number; readonly bossPos: Point2D; readonly seed?: number }): void {
+    const dmg = nonNegInt(p.selfDamage, 0); const vuln = p.vulnerableApplied !== undefined ? nonNegInt(p.vulnerableApplied, 0) : 0;
+    const pos = isFinitePt(p.bossPos) ? p.bossPos : BATTLE_STAGE_SLOTS.foeFront; const ult = trimStr(p.ultimateName);
+    this.interrupt.active = true; this.interrupt.ageMs = 0; this.interrupt.durMs = INTERRUPT_MS;
+    this.interrupt.head = `打断成功${dmg > 0 ? ` · 反噬 -${dmg}` : ''}${vuln > 0 ? ` · 易伤 +${vuln}` : ''}`;
+    this.interrupt.sub = ult.length > 0 ? `「${ult}」蓄力已破` : '首领蓄力已破';
+    this.interrupt.x = pos.x; this.interrupt.y = pos.y;
+    if (!this.reducedMotion) {
+      const seed = p.seed !== undefined && Number.isFinite(p.seed) ? p.seed >>> 0 : hashVisualSeed(`int:${ult}:${dmg}`);
+      this.burst(pos.x, pos.y, 12, PALETTE.jadeBright, PALETTE.amberBright, seed, 110, 240, 540); this.shake(4, 160, seed);
+    }
+  }
+
+  public triggerUltimateUnleashed(p: { readonly ultimateName?: string; readonly ultimateId?: string; readonly archetypeId: BossArchetypeId; readonly element: Element; readonly totalDamage: number; readonly targetsHit: number }): void {
+    const dmg = nonNegInt(p.totalDamage, 0); const hits = nonNegInt(p.targetsHit, 0);
+    const name = trimStr(p.ultimateName) || getBossPresentationMeta(p.archetypeId, 1, p.ultimateId, p.element).ultimateName;
+    this.unleash.active = true; this.unleash.ageMs = 0; this.unleash.durMs = UNLEASH_MS;
+    this.unleash.element = p.element; this.unleash.head = `大招倾泻 · 承伤 ${dmg}`;
+    this.unleash.sub = hits > 0 ? `「${name}」· 命中 ${hits} 兽` : `「${name}」`;
+    if (!this.reducedMotion) this.shake(6, UNLEASH_MS, hashVisualSeed(`ult:${p.archetypeId}:${name}:${dmg}`));
+  }
+
+  public triggerBossDefeated(p: { readonly isFinalBoss?: boolean; readonly outcome: 'slain' | 'pacted'; readonly bossName: string; readonly rewardSummary: string; readonly viewportWidth?: number; readonly viewportHeight?: number }): void {
+    const outcome: 'slain' | 'pacted' = p.outcome === 'pacted' ? 'pacted' : 'slain'; const name = trimStr(p.bossName);
+    this.defeat.active = true; this.defeat.ageMs = 0; this.defeat.durMs = DEFEAT_MS; this.defeat.outcome = outcome;
+    this.defeat.head = p.isFinalBoss === true ? (outcome === 'pacted' ? '终夜归契 · 破晓归亭' : '终夜伏诛 · 破晓归亭') : (outcome === 'pacted' ? '镇守归契 · 古庭解封' : '镇守伏诛 · 古庭解封');
+    this.defeat.name = name; this.defeat.reward = trimStr(p.rewardSummary);
+    if (!this.reducedMotion) {
+      const vw = p.viewportWidth !== undefined && Number.isFinite(p.viewportWidth) && p.viewportWidth > 0 ? p.viewportWidth : VIEWPORT.width;
+      const vh = p.viewportHeight !== undefined && Number.isFinite(p.viewportHeight) && p.viewportHeight > 0 ? p.viewportHeight : VIEWPORT.height;
+      this.burst(vw * 0.5, vh * 0.44, 16, PALETTE.amberBright, PALETTE.jadeBright, hashVisualSeed(`def:${outcome}:${name}`), 90, 260, 780);
+    }
+  }
+
+  public update(dtMs: number): void {
+    if (!Number.isFinite(dtMs) || dtMs <= 0) return;
+    const dtSec = dtMs * 0.001;
+    for (const s of this.slots) if (s.active && (s.ageMs += dtMs) >= s.durMs) s.active = false;
+    const sk = this.shakeSt;
+    if (sk.active) {
+      if (this.reducedMotion || (sk.ageMs += dtMs) >= sk.durMs) { sk.active = false; this.shakeOut.x = 0; this.shakeOut.y = 0; }
+      else {
+        const decay = (1 - clamp(sk.ageMs / sk.durMs, 0, 1)) ** 2; const maxA = this.reducedStimulus ? 1 : 6; const amp = Math.min(sk.amp, maxA);
+        this.shakeOut.x = clamp(Math.sin(sk.ageMs * 0.058 + sk.px) * amp * decay, -maxA, maxA);
+        this.shakeOut.y = clamp(Math.cos(sk.ageMs * 0.071 + sk.py) * amp * 0.72 * decay, -maxA, maxA);
+      }
+    } else { this.shakeOut.x = 0; this.shakeOut.y = 0; }
+    if (this.activeShards > 0) {
+      let alive = 0; const damp = Math.pow(0.24, dtSec);
+      for (const sh of this.shards) {
+        if (!sh.active) continue;
+        if ((sh.ageMs += dtMs) >= sh.durMs) { sh.active = false; continue; }
+        sh.x += sh.vx * dtSec; sh.y += sh.vy * dtSec; sh.vx *= damp; sh.vy *= damp; sh.angle += sh.spin * dtSec; alive += 1;
+      }
+      this.activeShards = alive;
+    }
+  }
+
+  public drawOverlay(ctx: CanvasRenderingContext2D, width: number = VIEWPORT.width, height: number = VIEWPORT.height): void {
+    if (!this.isActive() || !Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) return;
+    ctx.save();
+    try {
+      setDash(ctx, DASH_EMPTY);
+      if (this.summon.active) this.drawSummon(ctx, width, height);
+      if (!this.reducedMotion && this.activeShards > 0) this.drawShards(ctx);
+      if (this.unleash.active) this.drawUnleash(ctx, width, height);
+      if (this.interrupt.active) {
+        const s = this.interrupt; const t = clamp(s.ageMs / Math.max(1, s.durMs), 0, 1);
+        const a = envelopeAlpha(s.ageMs, s.durMs, s.durMs * 0.16, s.durMs * 0.74);
+        let cy = clampCenter(s.y - 118, 33, height);
+        if (this.phase.active && Math.abs(cy - height * 0.48) < 92) cy = clampCenter(height * 0.48 - 96, 33, height);
+        if (a > 0.02) this.drawCard(ctx, width, s.x, cy, this.reducedMotion ? 1 : t < 0.18 ? 1.12 - 0.12 * easeOutCubic(t / 0.18) : 1, a, 280, s.head, FONT_SERIF_22, 22, s.sub, PALETTE.jadeBright, PALETTE.jadeBright, AMBER_INNER, JADE_GLOW);
+      }
+      if (this.phase.active) {
+        const s = this.phase; const a = envelopeAlpha(s.ageMs, s.durMs, 180, 680);
+        const sc = this.reducedMotion ? 1 : s.ageMs < 180 ? 1.10 - 0.10 * easeOutCubic(clamp(s.ageMs / 180, 0, 1)) : 1;
+        if (a > 0.02) this.drawCard(ctx, width, width * 0.5, clampCenter(this.interrupt.active ? height * 0.48 : height * 0.43, 39, height), sc, a, 340, s.title, FONT_SERIF_24, 24, s.detail, PALETTE.textPrimary, PALETTE.amberPrimary, AMBER_INNER, undefined, undefined, { numeral: s.numeral, bg: s.sealBg }, undefined, true);
+      }
+      if (this.defeat.active) {
+        const s = this.defeat; const a = envelopeAlpha(s.ageMs, s.durMs, 220, 960);
+        const acc = s.outcome === 'pacted' ? PALETTE.jadeBright : PALETTE.amberPrimary;
+        if (a > 0.02) this.drawCard(ctx, width, width * 0.5, clampCenter(height * 0.44, 51, height), 1, a, 380, s.head, FONT_SERIF_24, 24, s.name, PALETTE.textSecondary, acc, AMBER_INNER, undefined, s.outcome === 'pacted' ? PALETTE.jadeBright : PALETTE.amberBright, undefined, s.reward.length > 0 ? { text: s.reward, color: PALETTE.jadeBright } : undefined);
+      }
+    } finally { ctx.restore(); }
+  }
+
+  private shardCap(): number { return this.reducedMotion ? 0 : this.reducedStimulus ? 6 : 16; }
+  private trimShards(cap: number): void { for (let i = 0; i < SHARD_POOL_CAP && this.activeShards > cap; i += 1) { const s = this.shards[i]; if (s !== undefined && s.active) { s.active = false; this.activeShards -= 1; } } }
+  private shake(amp: number, durMs: number, seed: number): void {
+    if (this.reducedMotion) return;
+    const rng = createVisualRng(seed ^ 0x51a7c0de);
+    Object.assign(this.shakeSt, { active: true, ageMs: 0, durMs: Math.max(1, durMs), amp: clamp(amp, 0, this.reducedStimulus ? 1 : 6), px: rng() * Math.PI * 2, py: rng() * Math.PI * 2 });
+  }
+  private burst(ox: number, oy: number, count: number, c1: string, c2: string, seed: number, vMin: number, vMax: number, durMs: number): void {
+    const cap = this.shardCap(); if (cap <= 0 || count <= 0) return;
+    const rng = createVisualRng(seed); const n = Math.min(count, cap);
+    for (let i = 0; i < n; i += 1) {
+      const idx = this.shardCursor % cap; this.shardCursor = (idx + 1) % cap;
+      const sh = this.shards[idx]; if (sh === undefined) continue;
+      if (!sh.active) this.activeShards += 1;
+      const a = (Math.PI * 2 * i) / n + (rng() - 0.5) * 0.42; const v = vMin + rng() * Math.max(1, vMax - vMin);
+      Object.assign(sh, { active: true, ageMs: 0, durMs: durMs * (0.82 + rng() * 0.36), x: ox + (rng() - 0.5) * 8, y: oy + (rng() - 0.5) * 8, vx: Math.cos(a) * v, vy: Math.sin(a) * v, size: 4.2 + rng() * 3.8, angle: rng() * Math.PI * 2, spin: (rng() - 0.5) * 9, color: i % 2 === 0 ? c1 : c2 });
+    }
+    this.trimShards(cap);
+  }
+  private drawShards(ctx: CanvasRenderingContext2D): void {
+    for (const sh of this.shards) {
+      if (!sh.active) continue;
+      const t = clamp(sh.ageMs / Math.max(1, sh.durMs), 0, 1); const alpha = clamp((1 - t) * (1 - t * 0.35), 0, 1); const s = sh.size * (1 - t * 0.35);
+      if (alpha <= 0.02 || s <= 0.5) continue;
+      ctx.save();
+      try { ctx.globalAlpha = alpha; ctx.translate(sh.x, sh.y); ctx.rotate(sh.angle); traceDiamond(ctx, 0, 0, s * 1.25, s * 0.65); paint(ctx, sh.color, PALETTE.inkDeep, 1); }
+      finally { ctx.restore(); }
+    }
+  }
+
+  private drawCard(
+    ctx: CanvasRenderingContext2D, w: number, ax: number, cy: number, scale: number, alpha: number, minW: number,
+    head: string, headFont: string, headPx: number, sub: string, subColor: string,
+    outer: string, inner: string, glow?: string, stud?: string,
+    seal?: { readonly numeral: string; readonly bg: string }, third?: { readonly text: string; readonly color: string }, flank = false,
+  ): void {
+    const hasSub = sub.length > 0; const has3 = third !== undefined && third.text.length > 0;
+    const maxW = Math.max(220, w - VIEWPORT.safePadding * 2 - 24);
+    const contentW = Math.max(measurePx(ctx, headFont, head, headPx), hasSub ? measurePx(ctx, FONT_SANS_13_B, sub, 13) : 0, has3 ? measurePx(ctx, FONT_SANS_14_B, third.text, 14) : 0);
+    const boxW = clamp(contentW + (seal ? 108 : has3 ? 92 : 64), Math.min(minW, maxW), maxW);
+    const boxH = hasSub && has3 ? 102 : hasSub || has3 ? (seal ? 78 : 66) : 52;
+    const hw = boxW * 0.5; const hh = boxH * 0.5; const ch = seal || stud ? 9 : 7;
+    ctx.save();
+    try {
+      ctx.globalAlpha = alpha; ctx.translate(clampCenter(ax, hw, w), cy); if (scale !== 1) ctx.scale(scale, scale);
+      if (flank) {
+        const fLen = Math.min(Math.max(0, (w * 0.5 - VIEWPORT.safePadding) / scale - hw - 14), clamp(w * 0.10, 24, 110));
+        if (fLen > 8) { ctx.beginPath(); ctx.moveTo(-hw - 10, 0); ctx.lineTo(-hw - 10 - fLen, 0); ctx.moveTo(hw + 10, 0); ctx.lineTo(hw + 10 + fLen, 0); paint(ctx, null, PALETTE.amberPrimary, 2); }
+      }
+      traceChamfer(ctx, -hw - 3, -hh + 2, boxW + 6, boxH + 4, ch + 1); paint(ctx, SHADOW_BG);
+      traceChamfer(ctx, -hw, -hh, boxW, boxH, ch); paint(ctx, BANNER_BG, outer, 2.2);
+      if (glow !== undefined) paint(ctx, glow);
+      traceChamfer(ctx, -hw + 4, -hh + 4, boxW - 8, boxH - 8, Math.max(3, ch - 3)); paint(ctx, null, inner, 1);
+      if (stud !== undefined) { traceDiamond(ctx, -hw + 14, 0, 5, 5); paint(ctx, stud); traceDiamond(ctx, hw - 14, 0, 5, 5); paint(ctx, stud); }
+      if (seal) { traceDiamond(ctx, -hw + 30, 0, 16, 16); paint(ctx, seal.bg, PALETTE.inkDeep, 1.2); drawText(ctx, FONT_SERIF_14, seal.numeral, -hw + 30, 0.5, PALETTE.textOnAmber, 'center', 0, 24); }
+      const tx = seal ? 12 : 0; const maxTW = Math.max(90, boxW - (seal ? 76 : 40));
+      drawText(ctx, headFont, head, tx, hasSub && has3 ? -22 : hasSub || has3 ? (seal ? -13 : -10) : 0.5, PALETTE.amberBright, 'center', 3.6, maxTW);
+      if (hasSub) {
+        if (seal) { ctx.fillStyle = PALETTE.amberPrimary; ctx.fillRect(tx - Math.min(maxTW * 0.42, 110), 4, Math.min(maxTW * 0.84, 220), 1); }
+        drawText(ctx, seal ? FONT_SANS_14_B : FONT_SANS_13_B, sub, tx, has3 ? 5 : (seal ? 20 : 15.5), subColor, 'center', 2.4, maxTW);
+      }
+      if (has3) { const rh = Math.min(maxTW * 0.45, 160); ctx.fillStyle = PALETTE.amberPrimary; ctx.fillRect(-rh, hasSub ? 17 : 6, rh * 2, 1); drawText(ctx, FONT_SANS_14_B, third.text, 0, hasSub ? 31 : 22, third.color, 'center', 2.6, maxTW); }
+    } finally { ctx.restore(); }
+  }
+
+  private drawSummon(ctx: CanvasRenderingContext2D, w: number, h: number): void {
+    const s = this.summon; const t = clamp(s.ageMs / Math.max(1, s.durMs), 0, 1);
+    const alpha = envelopeAlpha(s.ageMs, s.durMs, s.durMs * 0.22, s.durMs * 0.75); if (alpha <= 0.02) return;
+    const cx = clamp(s.x, 40, Math.max(40, w - 40)); const cy = clamp(s.y, 40, Math.max(40, h - 40));
+    const grow = this.reducedMotion ? 1 : 0.65 + 0.35 * easeOutCubic(clamp(t / 0.55, 0, 1));
+    ctx.save();
+    try {
+      ctx.globalAlpha = alpha;
+      traceDiamond(ctx, cx, cy + 24, 44 * grow, 20 * grow); paint(ctx, SUMMON_FILL, PALETTE.foeOchre, 2);
+      setDash(ctx, DASH_SUMMON); traceDiamond(ctx, cx, cy + 24, 32 * grow, 14 * grow); paint(ctx, null, PALETTE.amberPrimary, 1.25); setDash(ctx, DASH_EMPTY);
+      const bw = clamp(measurePx(ctx, FONT_SANS_14_B, s.badge, 14) + 24, 104, Math.max(104, w - VIEWPORT.safePadding * 2));
+      const bx = clamp(Math.round(cx - bw * 0.5), VIEWPORT.safePadding, Math.max(VIEWPORT.safePadding, w - VIEWPORT.safePadding - bw));
+      const by = clamp(Math.round(cy - 54 + (this.reducedMotion ? 0 : -8 * easeOutCubic(t))), VIEWPORT.safePadding, Math.max(VIEWPORT.safePadding, h - VIEWPORT.safePadding - 26));
+      traceChamfer(ctx, bx, by, bw, 26, 3); paint(ctx, BANNER_BG, PALETTE.amberPrimary, 1.4);
+      drawText(ctx, FONT_SANS_14_B, s.badge, bx + bw * 0.5, by + 13.5, PALETTE.amberBright, 'center', 2.4, bw - 12);
+    } finally { ctx.restore(); }
+  }
+
+  private drawUnleash(ctx: CanvasRenderingContext2D, w: number, h: number): void {
+    const s = this.unleash; const t = clamp(s.ageMs / Math.max(1, s.durMs), 0, 1);
+    const alpha = envelopeAlpha(s.ageMs, s.durMs, 35, 165); if (alpha <= 0.02) return;
+    const elColor = ELEMENT_COLORS[s.element] ?? PALETTE.dangerCoral; const sx = w / VIEWPORT.width; const sy = h / VIEWPORT.height;
+    ctx.save();
+    try {
+      if (this.reducedMotion) {
+        ctx.globalAlpha = alpha; ctx.strokeStyle = PALETTE.foeOchre; ctx.lineWidth = 3;
+        ctx.strokeRect(VIEWPORT.safePadding + 2, HUD_BANDS.topBarHeight + 8, Math.max(40, w - (VIEWPORT.safePadding + 2) * 2), Math.max(40, h - HUD_BANDS.topBarHeight - HUD_BANDS.bottomDockHeight - 16));
+      } else if (this.reducedStimulus) {
+        ctx.globalAlpha = clamp(alpha * 0.45, 0, 1);
+        ctx.beginPath(); ctx.arc(BATTLE_STAGE_SLOTS.allyFront.x * sx, BATTLE_STAGE_SLOTS.allyFront.y * sy, 34 + 38 * easeOutCubic(t), 0, Math.PI * 2); paint(ctx, null, elColor, 2);
+      } else {
+        const waveX = w * (0.58 - 0.46 * easeOutCubic(t)); const topY = Math.max(HUD_BANDS.topBarHeight + 48, h * 0.22); const botY = Math.min(h - HUD_BANDS.bottomDockHeight - 12, h * 0.64); const bw = clamp(w * 0.09, 64, 118);
+        ctx.globalAlpha = clamp(alpha * 0.88, 0, 1);
+        ctx.beginPath(); ctx.moveTo(waveX + bw, topY); ctx.lineTo(waveX, (topY + botY) * 0.5); ctx.lineTo(waveX + bw, botY); ctx.lineTo(waveX + bw * 0.48, botY); ctx.lineTo(waveX - bw * 0.42, (topY + botY) * 0.5); ctx.lineTo(waveX + bw * 0.48, topY); ctx.closePath();
+        paint(ctx, WAVE_FILLS[s.element] ?? CHARGE_TINT, elColor, 2.4);
+        const r = 0.7 + 0.55 * easeOutCubic(t);
+        for (const p of ALLY_UNLEASH_SLOTS) { traceDiamond(ctx, p.x * sx, p.y * sy + 18, 36 * r, 16 * r); paint(ctx, null, PALETTE.dangerCoral, 1.6); }
+      }
+    } finally { ctx.restore(); }
+    this.drawCard(ctx, w, w * 0.5, clampCenter(h * 0.34, 33, h - HUD_BANDS.bottomDockHeight), 1, alpha, 260, s.head, FONT_SERIF_22, 22, s.sub, PALETTE.dangerCoral, this.reducedMotion ? PALETTE.foeOchre : elColor, CORAL_INNER, CHARGE_TINT);
+  }
+}

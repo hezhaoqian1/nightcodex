@@ -10,6 +10,7 @@ import {
   countDetonatedStacksForCost,
   executeStructuredSkillEffects,
   resolveRowTargetIndices,
+  type BossHpFloor,
 } from './effects';
 import {
   computeRelicCombatProfile,
@@ -43,6 +44,7 @@ export interface PassiveExecutionState {
   readonly triggeredOnceKeys?: Set<string>;
   readonly brokenEnemyUids?: Set<string>;
   readonly enemyAdvantageHitsByUid?: Map<string, number>;
+  readonly bossHpFloor?: BossHpFloor;
 }
 
 export interface TriggerPassiveParams {
@@ -295,6 +297,7 @@ export function triggerUnitPassives(params: TriggerPassiveParams): PassiveExecut
       ...(cur.enemyAdvantageHitsByUid !== undefined
         ? { enemyAdvantageHitsByUid: cur.enemyAdvantageHitsByUid }
         : {}),
+      ...(cur.bossHpFloor !== undefined ? { bossHpFloor: cur.bossHpFloor } : {}),
       ...(passiveAttackerMod !== undefined
         ? {
             offenseBp: passiveAttackerMod.offenseBp,
@@ -343,6 +346,7 @@ export function triggerUnitPassives(params: TriggerPassiveParams): PassiveExecut
             ...(cur.enemyAdvantageHitsByUid !== undefined
               ? { enemyAdvantageHitsByUid: cur.enemyAdvantageHitsByUid }
               : {}),
+            ...(cur.bossHpFloor !== undefined ? { bossHpFloor: cur.bossHpFloor } : {}),
           },
           attackerSide: params.ownerSide,
           attackerIndex: params.ownerIndex,
