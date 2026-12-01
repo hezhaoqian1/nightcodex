@@ -224,17 +224,30 @@ describe('R58 Audit 857adec9 & 16781 Minimap Single-Row Regression Fixes (RED ->
 
     const tel780Rules = extractAllRuleBlocks(block780, '.nc-floor-telemetry');
     const lastTel780 = tel780Rules[tel780Rules.length - 1] ?? '';
+    const gap780 = Number.parseInt(/gap:\s*(\d+)px/.exec(lastTel780)?.[1] ?? '99', 10);
     const marginTop780 = Number.parseInt(/margin-top:\s*(\d+)px/.exec(lastTel780)?.[1] ?? '99', 10);
+    expect(gap780).toBeLessThanOrEqual(2);
     expect(marginTop780).toBeLessThanOrEqual(2);
 
     const chip780Rules = extractAllRuleBlocks(block780, '.nc-floor-telemetry > .nc-floor-chip');
     const lastChip780 = chip780Rules[chip780Rules.length - 1] ?? '';
-    const padMatch780 = /padding:\s*(\d+)px\s+(\d+)px/.exec(lastChip780);
+    const padMatch780 = /padding:\s*(\d+)(?:px)?\s+(\d+)px/.exec(lastChip780);
     expect(padMatch780).not.toBeNull();
     const padV780 = Number.parseInt(padMatch780![1]!, 10);
     const padH780 = Number.parseInt(padMatch780![2]!, 10);
-    expect(padV780).toBeLessThanOrEqual(1);
-    expect(padH780).toBeLessThanOrEqual(3);
+    expect(padV780).toBe(0);
+    expect(padH780).toBeLessThanOrEqual(2);
+    expect(lastChip780).toMatch(/letter-spacing:\s*-0\.03em/);
+
+    // Geometry proof at 1280x720 (inner width 190px): 探索11% + 异兽4 + 石阶·未寻 + 夜灯 <= 190px on 1 single row!
+    const chrome720 = padH780 * 2 + 2;
+    const row720 =
+      (2 * 12 + 3 * 7.5 + chrome720) +
+      (2 * 12 + 1 * 7.5 + chrome720) +
+      (4 * 12 + 10 + chrome720) +
+      (2 * 12 + chrome720) +
+      3 * gap780;
+    expect(row720).toBeLessThanOrEqual(190);
 
     const popRules780 = extractAllRuleBlocks(
       block780,

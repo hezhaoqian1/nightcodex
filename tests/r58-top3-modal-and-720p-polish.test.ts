@@ -745,16 +745,17 @@ describe('R58-B Top-3 #3: Single-row-safe minimap floor telemetry spacing & chip
     expect(baseChip).toMatch(/padding:\s*1px\s+4px/);
     expect(baseChip).toMatch(/font-size:\s*(?:12px|var\(--nc-fs-xs\))/);
 
-    // 2. Final cascading 720p (@media max-height: 780px) rules
+    // 2. Final cascading 720p (@media max-height: 780px) rules (compact enough for all 4 Floor-1 chips on 1 single row inside 190px)
     const block780 = extractMediaBlock(css, /@media\s*\(\s*max-height:\s*780px\s*\)/);
     const tel780Rules = extractAllRuleBlocks(block780, '.nc-floor-telemetry');
     expect(tel780Rules.length).toBeGreaterThanOrEqual(2);
-    expect(tel780Rules[tel780Rules.length - 1]).toMatch(/gap:\s*3px/);
+    expect(tel780Rules[tel780Rules.length - 1]).toMatch(/gap:\s*2px/);
     expect(tel780Rules[tel780Rules.length - 1]).toMatch(/margin-top:\s*2px/);
 
     const chip780Rules = extractAllRuleBlocks(block780, '.nc-floor-telemetry > .nc-floor-chip');
     expect(chip780Rules.length).toBeGreaterThanOrEqual(2);
-    expect(chip780Rules[chip780Rules.length - 1]).toMatch(/padding:\s*1px\s+3px/);
+    expect(chip780Rules[chip780Rules.length - 1]).toMatch(/padding:\s*0\s+2px/);
+    expect(chip780Rules[chip780Rules.length - 1]).toMatch(/letter-spacing:\s*-0\.03em/);
 
     // 3. Final cascading 1080p (@media min-width: 1680px and min-height: 940px) rules
     const block1080 = extractMediaBlock(

@@ -6994,16 +6994,16 @@
     gap: 1px;
   }
 
-  /* R58-B Top-3 #3 + AuditFix [P2-3]: single-row 4-chip 720p telemetry & open explore relic popover clearance while preserving R26/R27/R51 baseline rules above */
+  /* R58-B Top-3 #3 + AuditFix-R2 [P2-3]: single-row 4-chip 720p telemetry (fits <= 190px) & open explore relic popover clearance while preserving R26/R27/R51 baseline rules above */
   .nc-floor-telemetry {
-    gap: 3px;
+    gap: 2px;
     margin-top: 2px;
-    padding-top: 4px;
+    padding-top: 3px;
   }
 
   .nc-floor-telemetry > .nc-floor-chip {
-    padding: 1px 3px;
-    letter-spacing: -0.02em;
+    padding: 0 2px;
+    letter-spacing: -0.03em;
   }
 
   .nc-binding-bar[hidden] + .nc-bottom-dock .nc-relic-popover {
