@@ -742,8 +742,19 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
         .sort();
     expect(elitesOnFloor(1)).toEqual(['corrode_rust', 'echo_knell', 'seal_inscribe']);
     expect(elitesOnFloor(2)).toEqual(['echo_sheng', 'seal_rime', 'seal_script']);
-    expect(elitesOnFloor(3)).toEqual(['corrode_fume', 'echo_chime', 'echo_tide', 'echo_torch', 'ember_kiln', 'seal_brand', 'seal_rime', 'seal_script']);
-    expect(elitesOnFloor(4)).toEqual(['corrode_ruin', 'ember_locust', 'seal_brand', 'seal_edict']);
+    expect(elitesOnFloor(3)).toEqual([
+      'corrode_fume',
+      'echo_chime',
+      'echo_tide',
+      'echo_torch',
+      'ember_kettle',
+      'ember_kiln',
+      'seal_brand',
+      'seal_cypress',
+      'seal_rime',
+      'seal_script',
+    ]);
+    expect(elitesOnFloor(4)).toEqual(['corrode_gnarl', 'corrode_ruin', 'ember_locust', 'seal_brand', 'seal_edict']);
     expect(elitesOnFloor(5)).toEqual(['corrode_abyss', 'corrode_fume', 'ember_brazier', 'seal_edict']);
 
     // 2. Controlled synthetic encounter deduplication & tier mapping
@@ -2997,13 +3008,22 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     expect(parityDoc, 'docs/PARITY.md must not retain stale 6949ae01839b5cfd Part 1 hash').not.toContain('6949ae01839b5cfd');
     expect(parityDoc, 'docs/PARITY.md must not retain stale 817/817 Part 1 frame counts').not.toContain('817/817');
     expect(parityDoc, 'docs/PARITY.md must not retain stale defeec164aa77831 Part 1 hash').not.toContain('defeec164aa77831');
+    expect(parityDoc, 'docs/PARITY.md must not retain stale 102 遭遇 references').not.toContain('102 遭遇');
     expect(parityDoc, 'docs/PARITY.md must not retain stale 666/666 Part 1 frame counts').not.toContain('666/666');
     expect(parityDoc, 'docs/PARITY.md must not retain stale ebeb78578be3e2e1 Part 1 hash').not.toContain('ebeb78578be3e2e1');
     expect(parityDoc, 'docs/PARITY.md must not retain stale 35d6a546e72c7ac2 Part 1 hash').not.toContain('35d6a546e72c7ac2');
-    expect(parityDoc, 'docs/PARITY.md must not retain stale 662/662 Part 1 frame count').not.toContain('662/662');
+    expect(parityDoc, 'docs/PARITY.md must not retain stale 662/662 Part 1 frame counts').not.toContain('662/662');
     expect(parityDoc, 'docs/PARITY.md must not retain stale 765b8323b55ceb4f Part 1 hash').not.toContain('765b8323b55ceb4f');
-    expect(parityDoc, 'docs/PARITY.md must cite current 694/694 Part 1 frame count').toContain('694/694');
-    expect(parityDoc, 'docs/PARITY.md must cite current 3b6f468cc591c6d8 Part 1 hash').toContain('3b6f468cc591c6d8');
+    expect(parityDoc, 'docs/PARITY.md must not retain stale 677/677 Part 1 frame counts').not.toContain('677/677');
+    expect(parityDoc, 'docs/PARITY.md must not retain stale e4fe0f3c317ae44a Part 1 hash').not.toContain('e4fe0f3c317ae44a');
+    expect(parityDoc, 'docs/PARITY.md must not retain stale 678/678 Part 1 frame counts').not.toContain('678/678');
+    expect(parityDoc, 'docs/PARITY.md must not retain stale 6a6218163be48382 Part 1 hash').not.toContain('6a6218163be48382');
+    expect(parityDoc, 'docs/PARITY.md must not retain stale 694/694 Part 1 frame count').not.toContain('694/694');
+    expect(parityDoc, 'docs/PARITY.md must not retain stale 3b6f468cc591c6d8 Part 1 hash').not.toContain('3b6f468cc591c6d8');
+    expect(parityDoc, 'docs/PARITY.md must not retain stale 699/699 Part 1 frame count').not.toContain('699/699');
+    expect(parityDoc, 'docs/PARITY.md must not retain stale 12db55e6e0adba60 Part 1 hash').not.toContain('12db55e6e0adba60');
+    expect(parityDoc, 'docs/PARITY.md must cite current 947/947 Part 1 frame count').toContain('947/947');
+    expect(parityDoc, 'docs/PARITY.md must cite current db8bf8c83057b3e2 Part 1 hash').toContain('db8bf8c83057b3e2');
 
     const unlocksDoc = readFileSync(resolve(process.cwd(), 'docs/UNLOCKS.md'), 'utf8');
     expect(
@@ -3167,7 +3187,9 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     expect(codexDoc, 'docs/CODEX.md must reflect current skill count').toContain(`${String(CODEX_DATASET.skills.length)} 技`);
     expect(codexDoc, 'docs/CODEX.md must reflect 96 遗物').toContain('96 遗物');
     expect(codexDoc, 'docs/CODEX.md must reflect 96 词条').toContain('96 词条');
-    expect(codexDoc, 'docs/CODEX.md must reflect current encounter count').toContain(`${String(CODEX_DATASET.encounters.length)} 遭遇`);
+    expect(codexDoc, `docs/CODEX.md must reflect ${String(CODEX_DATASET.encounters.length)} 遭遇`).toContain(
+      `${String(CODEX_DATASET.encounters.length)} 遭遇`,
+    );
     for (const sp of CODEX_DATASET.species.slice(48, 60)) {
       expect(codexDoc, `docs/CODEX.md must document Batch 6A species ${sp.id}`).toContain(`\`${sp.id}\``);
     }
@@ -3386,15 +3408,71 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
       codexDoc,
       `R24 F6 CODEX.md §14 header must sync live relic rarity counts (${String(cCount)} 普通 / ${String(uCount)} 罕见 / ${String(rCount)} 稀有)`,
     ).toContain(`${String(cCount)} 普通 / ${String(uCount)} 罕见 / ${String(rCount)} 稀有`);
+    expect(
+      codexDoc,
+      'R24 non-blocking CODEX.md:514 must sync relic_copper_gong incoming damage +7%',
+    ).toContain('| `relic_copper_gong` | 暗廊铜锣 | 地牢 | 普通 | 每战开场充能 `+1` | 承受伤害 `+7%` |');
   });
 
   // =========================================================================
-  // Batch 7A Expansion (72 species / 156 skills / 108 encounters) ContentPack & Doc Sync Guards
+  // Batch 6C Expansion (108 -> 126 encounters, +18 F2-F5) Live ContentPack, Bench & Doc Guards
+  // =========================================================================
+  it('projects all 18 Batch 6C encounters into live CONTENT_PACK (126/126 reachable), hits >= 69/72 species & 96/96 relics in live-sim-bench N=200, and keeps docs synced', () => {
+    expect(CODEX_DATASET.encounters).toHaveLength(126);
+    const batch6c = CODEX_DATASET.encounters.slice(108, 126);
+    expect(batch6c).toHaveLength(18);
+
+    // 1. 126/126 live reachability and <= 50 Batch 6C slot weights
+    const liveIds = new Set(CONTENT_PACK.encounters.map((e) => e.encounterId));
+    expect(liveIds.size, 'All 126 authored encounters must be live-reachable in CONTENT_PACK.encounters').toBe(126);
+    for (const enc of batch6c) {
+      const slots = CONTENT_PACK.encounters.filter((e) => e.encounterId === enc.id);
+      expect(slots.length, `Batch 6C encounter ${enc.id} must claim >= 1 live slot`).toBeGreaterThanOrEqual(1);
+      for (const s of slots) {
+        expect(s.weight, `Batch 6C ${enc.id} slot weight must stay <= 50`).toBeLessThanOrEqual(50);
+      }
+    }
+
+    // 2. Live engine benchmark N=200 (default seed 10001) reaches >= 69/72 encountered species, 96/96 relics, and 0 timeouts
+    const bench200 = runLiveEngineBench(createLiveBenchSeeds(10001, 200));
+    expect(bench200.timeoutCount, 'live-sim-bench N=200 must have 0 timeouts').toBe(0);
+    expect(bench200.distinctSpeciesEncounteredCount, 'live-sim-bench N=200 must encounter >= 69/72 species').toBeGreaterThanOrEqual(69);
+    expect(bench200.distinctRelicsCollectedCount, 'live-sim-bench N=200 must collect all 96/96 relics').toBe(96);
+
+    // 3. docs/CODEX.md, docs/BALANCE.md, docs/PARITY.md document all 18 Batch 6C encounters & verbatim hashes with zero file:/// links
+    const codexDoc = readFileSync(resolve(process.cwd(), 'docs/CODEX.md'), 'utf8');
+    const balanceDoc = readFileSync(resolve(process.cwd(), 'docs/BALANCE.md'), 'utf8');
+    const parityDoc = readFileSync(resolve(process.cwd(), 'docs/PARITY.md'), 'utf8');
+    for (const enc of batch6c) {
+      expect(codexDoc, `docs/CODEX.md §16 must document ${enc.id}`).toContain(`\`${enc.id}\``);
+      expect(codexDoc, `docs/CODEX.md §16 must document ${enc.name}`).toContain(enc.name);
+      const row = codexDoc.split('\n').find((l) => l.includes(`\`${enc.id}\``));
+      expect(row, `Missing CODEX.md §16.2 row for ${enc.id}`).toBeDefined();
+      const cells = row!.split('|').map((c) => c.trim());
+      expect(
+        Number(cells[5]),
+        `CODEX.md §16.2 weight for ${enc.id} must match src/data/encounters.ts (${String(enc.weight)})`,
+      ).toBe(enc.weight);
+      expect(balanceDoc, `docs/BALANCE.md §11.36 must document ${enc.id}`).toContain(`\`${enc.id}\``);
+    }
+    expect(balanceDoc).toContain('d5f6fc4770b93325');
+    expect(balanceDoc).toContain('d57ebdef687c05df');
+    expect(balanceDoc).toContain('e6bd121c3dedac6c');
+    expect(balanceDoc).toContain(bench200.reportHash);
+    expect(parityDoc).toContain(bench200.reportHash);
+    expect(parityDoc).toContain('126 遭遇');
+    for (const docText of [codexDoc, balanceDoc, parityDoc]) {
+      expect(docText).not.toContain('file:///');
+    }
+  });
+
+  // =========================================================================
+  // Batch 7A Expansion (72 species / 156 skills / 126 total encounters) ContentPack & Doc Sync Guards
   // =========================================================================
   it('projects all 12 Batch 7A species, 24 active skills, and 6 F2-F5 showcase encounters cleanly into live CONTENT_PACK, liveAdapter Codex, and docs/{CODEX,PARITY,BALANCE,UNLOCKS}.md', () => {
     expect(CONTENT_PACK.species).toHaveLength(72);
     expect(CONTENT_PACK.skills).toHaveLength(156);
-    expect(CODEX_DATASET.encounters).toHaveLength(108);
+    expect(CODEX_DATASET.encounters).toHaveLength(126);
 
     const batch7aSpecies = CODEX_DATASET.species.slice(60, 72);
     const batch7aSkills = CODEX_DATASET.skills.slice(132, 156);
@@ -3405,7 +3483,7 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
 
     // 1. All 6 Batch 7A encounters live-reachable in CONTENT_PACK.encounters with independent lead slots & <= 50 slot weights
     const liveIds = new Set(CONTENT_PACK.encounters.map((e) => e.encounterId));
-    expect(liveIds.size).toBe(108);
+    expect(liveIds.size).toBe(126);
     for (const enc of batch7aEncs) {
       expect(liveIds.has(enc.id), `Batch 7A encounter ${enc.id} must be live-reachable`).toBe(true);
       const slots = CONTENT_PACK.encounters.filter((e) => e.encounterId === enc.id);
@@ -3436,7 +3514,7 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     const codexDoc = readFileSync(resolve(process.cwd(), 'docs/CODEX.md'), 'utf8');
     expect(codexDoc).toContain('72 兽');
     expect(codexDoc).toContain('156 技');
-    expect(codexDoc).toContain('108 遭遇');
+    expect(codexDoc).toContain('126 遭遇');
     for (const sp of batch7aSpecies) {
       expect(codexDoc, `docs/CODEX.md must document Batch 7A species ${sp.id}`).toContain(`\`${sp.id}\``);
     }
@@ -3455,12 +3533,12 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
       }
     }
 
-    // 4. Synced verbatim Batch 7A hashes in PARITY.md & BALANCE.md and zero file:/// links
+    // 4. Synced verbatim 72-species/126-encounter hashes in PARITY.md & BALANCE.md and zero file:/// links
     const parityDoc = readFileSync(resolve(process.cwd(), 'docs/PARITY.md'), 'utf8');
     const balanceDoc = readFileSync(resolve(process.cwd(), 'docs/BALANCE.md'), 'utf8');
-    for (const hash of ['3b6f468cc591c6d8', '253a4a01b3122e4e', '99512da5', 'cfb01ccc245b63d6', 'a0657f393002b77f', 'e3c37e6917dd8f7d'] as const) {
-      expect(parityDoc, `docs/PARITY.md must cite verbatim Batch 7A hash ${hash}`).toContain(hash);
-      expect(balanceDoc, `docs/BALANCE.md must cite verbatim Batch 7A hash ${hash}`).toContain(hash);
+    for (const hash of ['db8bf8c83057b3e2', '253a4a01b3122e4e', '2305d91a', 'eb8c49ce', 'd5f6fc4770b93325', 'd57ebdef687c05df', 'e6bd121c3dedac6c'] as const) {
+      expect(parityDoc, `docs/PARITY.md must cite verbatim stacked hash ${hash}`).toContain(hash);
+      expect(balanceDoc, `docs/BALANCE.md must cite verbatim stacked hash ${hash}`).toContain(hash);
     }
     for (const docRel of ['docs/CODEX.md', 'docs/BALANCE.md', 'docs/PARITY.md', 'docs/UNLOCKS.md'] as const) {
       const text = readFileSync(resolve(process.cwd(), docRel), 'utf8');
