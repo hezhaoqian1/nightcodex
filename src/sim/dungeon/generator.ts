@@ -1505,6 +1505,17 @@ const SECRET_CHAMBER_SHAPE_TABLES: readonly (readonly SecretChamberShape[])[] = 
   buildSecretChamberShapeList(2, true),
 ];
 
+/** Murmur3 uint32 avalanche finalizer for unbiased spatial & tie-break hashing. */
+function mixUint32(value: number): number {
+  let h = value >>> 0;
+  h ^= h >>> 16;
+  h = Math.imul(h, 0x85ebca6b) >>> 0;
+  h ^= h >>> 13;
+  h = Math.imul(h, 0xc2b2ae35) >>> 0;
+  h ^= h >>> 16;
+  return h >>> 0;
+}
+
 function computeSecretRoomLayoutHash(
   floorIndex: number,
   roomCount: number,
@@ -5541,6 +5552,8 @@ export function generateDungeonFloor(
         maxWalkDist = d;
       }
     }
+    const minIdealWalk = Math.max(5, Math.floor(maxWalkDist * 0.3));
+    const maxIdealWalk = Math.max(minIdealWalk, Math.ceil(maxWalkDist * 0.85));
 
     interface SecretRoomCandidate {
       readonly crackedWallPos: Point;
@@ -5549,13 +5562,14 @@ export function generateDungeonFloor(
       readonly ry0: number;
       readonly ry1: number;
       readonly dirIdx: number;
-      readonly outsideSpawnAndStairs: 0 | 1 | 2;
-      readonly sizeGroup: 0 | 1 | 2;
+      readonly outsideSpawnAndStairs: 0 | 1;
       readonly entryUnoccupied: 0 | 1;
+      readonly safeFromEnc: 0 | 1;
       readonly hiddenAtTurn0: 0 | 1;
+      readonly depthTier: 0 | 1;
+      readonly sizeGroup: 0 | 1 | 2;
       readonly entryKindRank: 0 | 1;
       readonly shapeRank: number;
-      readonly targetDistBucket: number;
       readonly spatialHash: number;
     }
 
@@ -5568,23 +5582,26 @@ export function generateDungeonFloor(
       if (cand.outsideSpawnAndStairs !== best.outsideSpawnAndStairs) {
         return cand.outsideSpawnAndStairs < best.outsideSpawnAndStairs;
       }
-      if (cand.sizeGroup !== best.sizeGroup) {
-        return cand.sizeGroup < best.sizeGroup;
-      }
       if (cand.entryUnoccupied !== best.entryUnoccupied) {
         return cand.entryUnoccupied < best.entryUnoccupied;
       }
+      if (cand.safeFromEnc !== best.safeFromEnc) {
+        return cand.safeFromEnc < best.safeFromEnc;
+      }
       if (cand.hiddenAtTurn0 !== best.hiddenAtTurn0) {
         return cand.hiddenAtTurn0 < best.hiddenAtTurn0;
+      }
+      if (cand.depthTier !== best.depthTier) {
+        return cand.depthTier < best.depthTier;
+      }
+      if (cand.sizeGroup !== best.sizeGroup) {
+        return cand.sizeGroup < best.sizeGroup;
       }
       if (cand.entryKindRank !== best.entryKindRank) {
         return cand.entryKindRank < best.entryKindRank;
       }
       if (cand.shapeRank !== best.shapeRank) {
         return cand.shapeRank < best.shapeRank;
-      }
-      if (cand.targetDistBucket !== best.targetDistBucket) {
-        return cand.targetDistBucket < best.targetDistBucket;
       }
       if (cand.spatialHash !== best.spatialHash) {
         return cand.spatialHash < best.spatialHash;
@@ -5598,15 +5615,16 @@ export function generateDungeonFloor(
       return cand.dirIdx < best.dirIdx;
     };
 
-    const floorShapeStyle =
-      computeSecretRoomLayoutHash(
-        floorIndex,
-        outputRooms.length,
-        playerPos,
-        stairsPos,
-        { x: width, y: height },
-        0,
-      ) % 3;
+    const floorShapeHash = computeSecretRoomLayoutHash(
+      floorIndex,
+      outputRooms.length,
+      playerPos,
+      stairsPos,
+      { x: width, y: height },
+      0,
+    );
+    const floorShapeStyle = floorShapeHash % 3;
+    const preferCorridorEntry = ((floorShapeHash >>> 3) % 10) < 4;
     const shapeTableEven =
       SECRET_CHAMBER_SHAPE_TABLES[floorShapeStyle * 2] ??
       SECRET_CHAMBER_SHAPE_TABLES[0] ??
@@ -5638,6 +5656,16 @@ export function generateDungeonFloor(
           if (
             (mainTile !== 'floor' && mainTile !== 'corridor') ||
             safeReachable[mainIdx] !== 1
+          ) {
+            continue;
+          }
+          const mainRoomIdx = roomIdxByTile[mainIdx] ?? -1;
+          const mainRoom =
+            mainRoomIdx >= 0 ? outputRooms[mainRoomIdx] : undefined;
+          if (
+            outputRooms.length >= 2 &&
+            mainRoom !== undefined &&
+            mainRoom.id === spawnRoom.id
           ) {
             continue;
           }
@@ -5753,32 +5781,39 @@ export function generateDungeonFloor(
             continue;
           }
 
-          const mainRoomIdx = roomIdxByTile[mainIdx] ?? -1;
-          const mainRoom = mainRoomIdx >= 0 ? outputRooms[mainRoomIdx] : undefined;
-          let outsideSpawnAndStairs: 0 | 1 | 2 = 0;
-          if (mainRoom !== undefined) {
-            if (mainRoom.id === spawnRoom.id) {
-              outsideSpawnAndStairs = 2;
-            } else if (mainRoom.id === stairsRoom.id) {
-              outsideSpawnAndStairs = 1;
-            }
-          }
-          const entryKindRank: 0 | 1 =
-            mainRoom !== undefined && mainTile === 'floor' ? 0 : 1;
-          const entryUnoccupied: 0 | 1 = occupied[mainIdx] === 0 ? 0 : 1;
-          const hiddenAtTurn0: 0 | 1 = visible[cwIdx] === true ? 1 : 0;
+          const mainPos: Point = { x: mainX, y: mainY };
           const walkDist = distFromSpawn[mainIdx] ?? 0;
-          const targetDistBucket = Math.floor(
-            Math.abs(walkDist * 2 - maxWalkDist) / 4,
-          );
-          const spatialHash =
-            (Math.imul(wx, 73856093) ^
+          const isSpawnOrStairsRoom =
+            mainRoom !== undefined &&
+            (mainRoom.id === spawnRoom.id || mainRoom.id === stairsRoom.id);
+          const isSpawnAdjacentCorridor =
+            mainRoom === undefined &&
+            isOrthogonallyAdjacentToRoom(mainPos, spawnRoom);
+          const outsideSpawnAndStairs: 0 | 1 =
+            isSpawnOrStairsRoom || isSpawnAdjacentCorridor || walkDist < 5
+              ? 1
+              : 0;
+          const isRoomEntry = mainRoom !== undefined && mainTile === 'floor';
+          const entryKindRank: 0 | 1 = preferCorridorEntry
+            ? isRoomEntry
+              ? 1
+              : 0
+            : isRoomEntry
+              ? 0
+              : 1;
+          const entryUnoccupied: 0 | 1 = occupied[mainIdx] === 0 ? 0 : 1;
+          const safeFromEnc: 0 | 1 = minEncounterManhattan(mainPos) >= 2 ? 0 : 1;
+          const hiddenAtTurn0: 0 | 1 = visible[cwIdx] === true ? 1 : 0;
+          const depthTier: 0 | 1 =
+            walkDist >= minIdealWalk && walkDist <= maxIdealWalk ? 0 : 1;
+          const spatialHash = mixUint32(
+            Math.imul(wx, 73856093) ^
               Math.imul(wy, 19349663) ^
               Math.imul(dirIdx + 1, 83492791) ^
               Math.imul(floorIndex, 2971215073) ^
               Math.imul((playerPos.x << 8) ^ playerPos.y, 16777619) ^
-              Math.imul((stairsPos.x << 8) ^ stairsPos.y, 2654435761)) >>>
-            0;
+              Math.imul((stairsPos.x << 8) ^ stairsPos.y, 2654435761),
+          );
 
           const cand: SecretRoomCandidate = {
             crackedWallPos: { x: wx, y: wy },
@@ -5788,12 +5823,13 @@ export function generateDungeonFloor(
             ry1: matchedRy1,
             dirIdx,
             outsideSpawnAndStairs,
-            sizeGroup: matchedShape.sizeGroup,
             entryUnoccupied,
+            safeFromEnc,
             hiddenAtTurn0,
+            depthTier,
+            sizeGroup: matchedShape.sizeGroup,
             entryKindRank,
             shapeRank: matchedShape.shapeRank,
-            targetDistBucket,
             spatialHash,
           };
 
@@ -5808,6 +5844,7 @@ export function generateDungeonFloor(
       const chamberTiles: Point[] = [];
       let rewardPos: Point | undefined;
       let maxRewardDist = -1;
+      let bestRewardHash = 0xffffffff;
       for (let cy = bestCandidate.ry0; cy <= bestCandidate.ry1; cy++) {
         const cRowOff = cy * width;
         for (let cx = bestCandidate.rx0; cx <= bestCandidate.rx1; cx++) {
@@ -5817,13 +5854,18 @@ export function generateDungeonFloor(
           const ct: Point = { x: cx, y: cy };
           chamberTiles.push(ct);
           const d = manhattan(ct, bestCandidate.crackedWallPos);
+          const rewardHash = mixUint32(
+            Math.imul(cx, 73856093) ^
+              Math.imul(cy, 19349663) ^
+              bestCandidate.spatialHash,
+          );
           if (
             rewardPos === undefined ||
             d > maxRewardDist ||
-            (d === maxRewardDist &&
-              (cy < rewardPos.y || (cy === rewardPos.y && cx < rewardPos.x)))
+            (d === maxRewardDist && rewardHash < bestRewardHash)
           ) {
             maxRewardDist = d;
+            bestRewardHash = rewardHash;
             rewardPos = ct;
           }
         }
