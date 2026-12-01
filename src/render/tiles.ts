@@ -3141,11 +3141,18 @@ function resolveTileCorridorAxis(
   }
 
   // Legacy callers (isCorridor === undefined): exclude true 1x1 interior room/colonnade pillars
-  // (either a known wall flanked on both perpendicular sides by known walkable floor whose far
-  // cardinal side is present and not a known wall, OR a known wall with one known walkable flank,
-  // a present non-wall opposite flank such as FOV shadow, and a known walkable far cardinal tile)
-  // so 1-tile bridges across padding=1 dividing walls keep corridor paving while pillared-room
-  // front & side peeks avoid shadow misclassification with zero hidden-tile leakage.
+  // across three zero-fog-leakage clauses:
+  // 1) Front peek: both perpendicular flanks of the wall are known walkable and its far cardinal tile
+  //    is present and not a known wall.
+  // 2) Side peek: one flank is known walkable, the opposite flank is a present non-wall (e.g. FOV
+  //    shadow), and its far cardinal tile is known walkable — guarded against padding=1 corridor
+  //    doorways where the opposite corridor wall visibly opens into the same room while continuing
+  //    as a solid wall on the corridor side.
+  // 3) Flush-entry ruined-pillar peek: the opposite side is a continuous solid outer wall, both
+  //    walkway neighbors along the wall are known walkable, one pillar flank opens into room floor
+  //    while its opposite flank & far cardinal tile are shadowed non-walls, and an entry corridor
+  //    mouth sits 2 tiles back along the outer wall bounded by the room's entry wall whose outer
+  //    side away from the corridor (x±2, y±2) is not known walkable room floor.
   if (cell.isCorridor !== true) {
     let nw: DungeonRenderCell | undefined;
     let ne: DungeonRenderCell | undefined;
@@ -3184,27 +3191,278 @@ function resolveTileCorridorAxis(
     const neWalk = isKnownWalkableCell(ne);
     const swWalk = isKnownWalkableCell(sw);
     const seWalk = isKnownWalkableCell(se);
-    const northIsPillar =
-      (nwWalk && neWalk && isPresentNonWallCell(north2)) ||
-      (((nwWalk && isPresentNonWallCell(ne)) || (neWalk && isPresentNonWallCell(nw))) &&
-        isKnownWalkableCell(north2));
-    const southIsPillar =
-      (swWalk && seWalk && isPresentNonWallCell(south2)) ||
-      (((swWalk && isPresentNonWallCell(se)) || (seWalk && isPresentNonWallCell(sw))) &&
-        isKnownWalkableCell(south2));
-    if (hasNS && (northIsPillar || southIsPillar)) {
-      hasNS = false;
-    }
-    const westIsPillar =
-      (nwWalk && swWalk && isPresentNonWallCell(west2)) ||
-      (((nwWalk && isPresentNonWallCell(sw)) || (swWalk && isPresentNonWallCell(nw))) &&
-        isKnownWalkableCell(west2));
-    const eastIsPillar =
-      (neWalk && seWalk && isPresentNonWallCell(east2)) ||
-      (((neWalk && isPresentNonWallCell(se)) || (seWalk && isPresentNonWallCell(ne))) &&
-        isKnownWalkableCell(east2));
-    if (hasWE && (westIsPillar || eastIsPillar)) {
-      hasWE = false;
+    const nwWall = isKnownWallCell(nw);
+    const neWall = isKnownWallCell(ne);
+    const swWall = isKnownWallCell(sw);
+    const seWall = isKnownWallCell(se);
+    if (hasNS) {
+      let northIsPillar =
+        (nwWalk && neWalk && isPresentNonWallCell(north2)) ||
+        (((nwWalk && isPresentNonWallCell(ne) && !(swWalk && seWall)) ||
+          (neWalk && isPresentNonWallCell(nw) && !(seWalk && swWall))) &&
+          isKnownWalkableCell(north2));
+      let southIsPillar =
+        (swWalk && seWalk && isPresentNonWallCell(south2)) ||
+        (((swWalk && isPresentNonWallCell(se) && !(nwWalk && neWall)) ||
+          (seWalk && isPresentNonWallCell(sw) && !(neWalk && nwWall))) &&
+          isKnownWalkableCell(south2));
+      if (!northIsPillar && !southIsPillar && isKnownWalkableCell(west) && isKnownWalkableCell(east)) {
+        if (swWall && seWall && isPresentNonWallCell(north2)) {
+          if (
+            nwWalk &&
+            isPresentNonWallCell(ne) &&
+            isKnownWalkableCell(
+              lookupNeighborCell(gridCells, gridWidth, gridHeight, cellLookup, cell.x - 2, cell.y),
+            ) &&
+            isKnownWallCell(
+              lookupNeighborCell(
+                gridCells,
+                gridWidth,
+                gridHeight,
+                cellLookup,
+                cell.x - 2,
+                cell.y - 1,
+              ),
+            ) &&
+            !isKnownWalkableCell(
+              lookupNeighborCell(
+                gridCells,
+                gridWidth,
+                gridHeight,
+                cellLookup,
+                cell.x - 2,
+                cell.y - 2,
+              ),
+            )
+          ) {
+            northIsPillar = true;
+          } else if (
+            neWalk &&
+            isPresentNonWallCell(nw) &&
+            isKnownWalkableCell(
+              lookupNeighborCell(gridCells, gridWidth, gridHeight, cellLookup, cell.x + 2, cell.y),
+            ) &&
+            isKnownWallCell(
+              lookupNeighborCell(
+                gridCells,
+                gridWidth,
+                gridHeight,
+                cellLookup,
+                cell.x + 2,
+                cell.y - 1,
+              ),
+            ) &&
+            !isKnownWalkableCell(
+              lookupNeighborCell(
+                gridCells,
+                gridWidth,
+                gridHeight,
+                cellLookup,
+                cell.x + 2,
+                cell.y - 2,
+              ),
+            )
+          ) {
+            northIsPillar = true;
+          }
+        }
+        if (!northIsPillar && nwWall && neWall && isPresentNonWallCell(south2)) {
+          if (
+            swWalk &&
+            isPresentNonWallCell(se) &&
+            isKnownWalkableCell(
+              lookupNeighborCell(gridCells, gridWidth, gridHeight, cellLookup, cell.x - 2, cell.y),
+            ) &&
+            isKnownWallCell(
+              lookupNeighborCell(
+                gridCells,
+                gridWidth,
+                gridHeight,
+                cellLookup,
+                cell.x - 2,
+                cell.y + 1,
+              ),
+            ) &&
+            !isKnownWalkableCell(
+              lookupNeighborCell(
+                gridCells,
+                gridWidth,
+                gridHeight,
+                cellLookup,
+                cell.x - 2,
+                cell.y + 2,
+              ),
+            )
+          ) {
+            southIsPillar = true;
+          } else if (
+            seWalk &&
+            isPresentNonWallCell(sw) &&
+            isKnownWalkableCell(
+              lookupNeighborCell(gridCells, gridWidth, gridHeight, cellLookup, cell.x + 2, cell.y),
+            ) &&
+            isKnownWallCell(
+              lookupNeighborCell(
+                gridCells,
+                gridWidth,
+                gridHeight,
+                cellLookup,
+                cell.x + 2,
+                cell.y + 1,
+              ),
+            ) &&
+            !isKnownWalkableCell(
+              lookupNeighborCell(
+                gridCells,
+                gridWidth,
+                gridHeight,
+                cellLookup,
+                cell.x + 2,
+                cell.y + 2,
+              ),
+            )
+          ) {
+            southIsPillar = true;
+          }
+        }
+      }
+      if (northIsPillar || southIsPillar) {
+        hasNS = false;
+      }
+    } else if (hasWE) {
+      let westIsPillar =
+        (nwWalk && swWalk && isPresentNonWallCell(west2)) ||
+        (((nwWalk && isPresentNonWallCell(sw) && !(neWalk && seWall)) ||
+          (swWalk && isPresentNonWallCell(nw) && !(seWalk && neWall))) &&
+          isKnownWalkableCell(west2));
+      let eastIsPillar =
+        (neWalk && seWalk && isPresentNonWallCell(east2)) ||
+        (((neWalk && isPresentNonWallCell(se) && !(nwWalk && swWall)) ||
+          (seWalk && isPresentNonWallCell(ne) && !(swWalk && nwWall))) &&
+          isKnownWalkableCell(east2));
+      if (!westIsPillar && !eastIsPillar && isKnownWalkableCell(north) && isKnownWalkableCell(south)) {
+        if (neWall && seWall && isPresentNonWallCell(west2)) {
+          if (
+            nwWalk &&
+            isPresentNonWallCell(sw) &&
+            isKnownWalkableCell(
+              lookupNeighborCell(gridCells, gridWidth, gridHeight, cellLookup, cell.x, cell.y - 2),
+            ) &&
+            isKnownWallCell(
+              lookupNeighborCell(
+                gridCells,
+                gridWidth,
+                gridHeight,
+                cellLookup,
+                cell.x - 1,
+                cell.y - 2,
+              ),
+            ) &&
+            !isKnownWalkableCell(
+              lookupNeighborCell(
+                gridCells,
+                gridWidth,
+                gridHeight,
+                cellLookup,
+                cell.x - 2,
+                cell.y - 2,
+              ),
+            )
+          ) {
+            westIsPillar = true;
+          } else if (
+            swWalk &&
+            isPresentNonWallCell(nw) &&
+            isKnownWalkableCell(
+              lookupNeighborCell(gridCells, gridWidth, gridHeight, cellLookup, cell.x, cell.y + 2),
+            ) &&
+            isKnownWallCell(
+              lookupNeighborCell(
+                gridCells,
+                gridWidth,
+                gridHeight,
+                cellLookup,
+                cell.x - 1,
+                cell.y + 2,
+              ),
+            ) &&
+            !isKnownWalkableCell(
+              lookupNeighborCell(
+                gridCells,
+                gridWidth,
+                gridHeight,
+                cellLookup,
+                cell.x - 2,
+                cell.y + 2,
+              ),
+            )
+          ) {
+            westIsPillar = true;
+          }
+        }
+        if (!westIsPillar && nwWall && swWall && isPresentNonWallCell(east2)) {
+          if (
+            neWalk &&
+            isPresentNonWallCell(se) &&
+            isKnownWalkableCell(
+              lookupNeighborCell(gridCells, gridWidth, gridHeight, cellLookup, cell.x, cell.y - 2),
+            ) &&
+            isKnownWallCell(
+              lookupNeighborCell(
+                gridCells,
+                gridWidth,
+                gridHeight,
+                cellLookup,
+                cell.x + 1,
+                cell.y - 2,
+              ),
+            ) &&
+            !isKnownWalkableCell(
+              lookupNeighborCell(
+                gridCells,
+                gridWidth,
+                gridHeight,
+                cellLookup,
+                cell.x + 2,
+                cell.y - 2,
+              ),
+            )
+          ) {
+            eastIsPillar = true;
+          } else if (
+            seWalk &&
+            isPresentNonWallCell(ne) &&
+            isKnownWalkableCell(
+              lookupNeighborCell(gridCells, gridWidth, gridHeight, cellLookup, cell.x, cell.y + 2),
+            ) &&
+            isKnownWallCell(
+              lookupNeighborCell(
+                gridCells,
+                gridWidth,
+                gridHeight,
+                cellLookup,
+                cell.x + 1,
+                cell.y + 2,
+              ),
+            ) &&
+            !isKnownWalkableCell(
+              lookupNeighborCell(
+                gridCells,
+                gridWidth,
+                gridHeight,
+                cellLookup,
+                cell.x + 2,
+                cell.y + 2,
+              ),
+            )
+          ) {
+            eastIsPillar = true;
+          }
+        }
+      }
+      if (westIsPillar || eastIsPillar) {
+        hasWE = false;
+      }
     }
   }
 
@@ -3455,17 +3713,21 @@ function tryIncrementalStaticPatch(
         changedCellCount += 1;
         dirtyFlags[idx] = 1;
         if ((diff & CELL_STATE_NEIGHBOR_MASK) !== 0) {
-          // Exact Pass 1 (resolveTileCorridorAxis cardinal walls + diagonal & distance-2 cardinal isolated-pillar exclusion)
+          // Exact Pass 1 (resolveTileCorridorAxis cardinal walls + Clause 1/2/3 isolated-pillar exclusion)
           // & Pass 2 (drawCorridorDepthPass cardinal neighbors + legacy 2x2 room-quadrant mouthFwd/flankFwd) dependency ring:
-          // - Always dirty the 4 cardinal neighbors on any present/fog/walkable change.
-          // - When `isKnownWalkableState` flips:
-          //   - Dirty diagonal corridor-eligible neighbors behind a known wall (pillar exclusion & legacy doorway flanks).
-          //   - Dirty distance-2 cardinal corridor-eligible neighbors across an implicit walkable mouth (legacy `mouthFwd`).
-          //   - Dirty Knight's-move (±2,±1)/(±1,±2) corridor-eligible neighbors across a diagonal implicit walkable mouth (legacy `flankAFwd`/`flankBFwd`).
-          // - When `isPresentNonWallState` flips (without `isKnownWalkableState` flipping):
-          //   - Dirty diagonal implicit walkable neighbors behind a known wall (side-peek isolated-pillar exclusion).
-          // - When EITHER `isKnownWalkableState` OR `isPresentNonWallState` flips:
-          //   - Dirty distance-2 cardinal implicit walkable neighbors behind a known wall (front & side-peek isolated-pillar exclusion).
+          // - Always dirty the 4 cardinal neighbors (±1,0)/(0,±1) on any present/fog/walkable change.
+          // - When `diagWalkChanged` (`isKnownWalkableState` flips):
+          //   - Dirty distance-2 cardinal neighbors (±2,0)/(0,±2) across an implicit walkable mouth (legacy `mouthFwd`)
+          //     OR across a known walkable neighbor (Clause 3 flush-entry mouth).
+          //   - Dirty diagonal corridor-eligible neighbors (±1,±1) behind a known cardinal wall (pillar exclusion & legacy doorway flanks).
+          //   - Dirty Knight's-move corridor-eligible neighbors (±2,±1)/(±1,±2) across a diagonal implicit walkable mouth (legacy `flankAFwd`/`flankBFwd`).
+          //   - Dirty diagonal-distance-2 implicit walkable neighbors (±2,±2) across a known cardinal wall (Clause 3 outer-entry-wall room-floor guard).
+          // - When `dist2NonWallChanged || diagWallChanged` (without `diagWalkChanged`):
+          //   - Dirty diagonal implicit walkable neighbors (±1,±1) behind a known cardinal wall (Clause 2 side-peek & opposite-wall guard, Clause 3 outer-wall check).
+          // - When `diagWallChanged` (`isKnownWallState` flips):
+          //   - Dirty Knight's-move implicit walkable neighbors (±2,±1)/(±1,±2) across an adjacent pair of known walkable neighbors (Clause 3 entry-wall check).
+          // - When `diagWalkChanged || dist2NonWallChanged`:
+          //   - Dirty distance-2 cardinal implicit walkable neighbors (±2,0)/(0,±2) behind a known cardinal wall (Clause 1/2/3 far-cardinal pillar checks).
           const cy = Math.trunc(idx / gridWidth);
           const cx = idx - cy * gridWidth;
           const hasNorth = cy > 0;
@@ -3483,7 +3745,8 @@ function tryIncrementalStaticPatch(
 
           const diagWalkChanged = isKnownWalkableState(prev) !== isKnownWalkableState(next);
           const dist2NonWallChanged = isPresentNonWallState(prev) !== isPresentNonWallState(next);
-          if (diagWalkChanged || dist2NonWallChanged) {
+          const diagWallChanged = isKnownWallState(prev) !== isKnownWallState(next);
+          if (diagWalkChanged || dist2NonWallChanged || diagWallChanged) {
             const nState = hasNorth ? (nextStates[nIdx] ?? 0) : 0;
             const sState = hasSouth ? (nextStates[sIdx] ?? 0) : 0;
             const wState = hasWest ? (nextStates[wIdx] ?? 0) : 0;
@@ -3497,33 +3760,41 @@ function tryIncrementalStaticPatch(
             const hasWest2 = cx >= 2;
             const hasEast2 = cx + 2 < gridWidth;
             if (diagWalkChanged) {
-              if (
-                hasNorth2 &&
-                isImplicitWalkableState(nState) &&
-                isCorridorEligibleWalkableState(nextStates[nIdx - gridWidth] ?? 0)
-              ) {
-                dirtyFlags[nIdx - gridWidth] = 1;
+              if (hasNorth2) {
+                const n2State = nextStates[nIdx - gridWidth] ?? 0;
+                if (
+                  (isImplicitWalkableState(nState) && isCorridorEligibleWalkableState(n2State)) ||
+                  (isKnownWalkableState(nState) && isImplicitWalkableState(n2State))
+                ) {
+                  dirtyFlags[nIdx - gridWidth] = 1;
+                }
               }
-              if (
-                hasSouth2 &&
-                isImplicitWalkableState(sState) &&
-                isCorridorEligibleWalkableState(nextStates[sIdx + gridWidth] ?? 0)
-              ) {
-                dirtyFlags[sIdx + gridWidth] = 1;
+              if (hasSouth2) {
+                const s2State = nextStates[sIdx + gridWidth] ?? 0;
+                if (
+                  (isImplicitWalkableState(sState) && isCorridorEligibleWalkableState(s2State)) ||
+                  (isKnownWalkableState(sState) && isImplicitWalkableState(s2State))
+                ) {
+                  dirtyFlags[sIdx + gridWidth] = 1;
+                }
               }
-              if (
-                hasWest2 &&
-                isImplicitWalkableState(wState) &&
-                isCorridorEligibleWalkableState(nextStates[wIdx - 1] ?? 0)
-              ) {
-                dirtyFlags[wIdx - 1] = 1;
+              if (hasWest2) {
+                const w2State = nextStates[wIdx - 1] ?? 0;
+                if (
+                  (isImplicitWalkableState(wState) && isCorridorEligibleWalkableState(w2State)) ||
+                  (isKnownWalkableState(wState) && isImplicitWalkableState(w2State))
+                ) {
+                  dirtyFlags[wIdx - 1] = 1;
+                }
               }
-              if (
-                hasEast2 &&
-                isImplicitWalkableState(eState) &&
-                isCorridorEligibleWalkableState(nextStates[eIdx + 1] ?? 0)
-              ) {
-                dirtyFlags[eIdx + 1] = 1;
+              if (hasEast2) {
+                const e2State = nextStates[eIdx + 1] ?? 0;
+                if (
+                  (isImplicitWalkableState(eState) && isCorridorEligibleWalkableState(e2State)) ||
+                  (isKnownWalkableState(eState) && isImplicitWalkableState(e2State))
+                ) {
+                  dirtyFlags[eIdx + 1] = 1;
+                }
               }
 
               if (hasNorth) {
@@ -3598,7 +3869,39 @@ function tryIncrementalStaticPatch(
                   }
                 }
               }
-            } else if (dist2NonWallChanged) {
+              if (
+                hasNorth2 &&
+                hasWest2 &&
+                (nWall || wWall) &&
+                isImplicitWalkableState(nextStates[nIdx - gridWidth - 2] ?? 0)
+              ) {
+                dirtyFlags[nIdx - gridWidth - 2] = 1;
+              }
+              if (
+                hasNorth2 &&
+                hasEast2 &&
+                (nWall || eWall) &&
+                isImplicitWalkableState(nextStates[nIdx - gridWidth + 2] ?? 0)
+              ) {
+                dirtyFlags[nIdx - gridWidth + 2] = 1;
+              }
+              if (
+                hasSouth2 &&
+                hasWest2 &&
+                (sWall || wWall) &&
+                isImplicitWalkableState(nextStates[sIdx + gridWidth - 2] ?? 0)
+              ) {
+                dirtyFlags[sIdx + gridWidth - 2] = 1;
+              }
+              if (
+                hasSouth2 &&
+                hasEast2 &&
+                (sWall || eWall) &&
+                isImplicitWalkableState(nextStates[sIdx + gridWidth + 2] ?? 0)
+              ) {
+                dirtyFlags[sIdx + gridWidth + 2] = 1;
+              }
+            } else if (dist2NonWallChanged || diagWallChanged) {
               if (hasNorth) {
                 if (hasWest && (nWall || wWall) && isImplicitWalkableState(nextStates[nIdx - 1] ?? 0)) {
                   dirtyFlags[nIdx - 1] = 1;
@@ -3616,17 +3919,61 @@ function tryIncrementalStaticPatch(
                 }
               }
             }
-            if (hasNorth2 && nWall && isImplicitWalkableState(nextStates[nIdx - gridWidth] ?? 0)) {
-              dirtyFlags[nIdx - gridWidth] = 1;
+            if (diagWallChanged) {
+              const nWalk = hasNorth && isKnownWalkableState(nState);
+              const sWalk = hasSouth && isKnownWalkableState(sState);
+              const wWalk = hasWest && isKnownWalkableState(wState);
+              const eWalk = hasEast && isKnownWalkableState(eState);
+              if (nWalk) {
+                if (wWalk) {
+                  if (hasNorth2 && isImplicitWalkableState(nextStates[nIdx - gridWidth - 1] ?? 0)) {
+                    dirtyFlags[nIdx - gridWidth - 1] = 1;
+                  }
+                  if (hasWest2 && isImplicitWalkableState(nextStates[nIdx - 2] ?? 0)) {
+                    dirtyFlags[nIdx - 2] = 1;
+                  }
+                }
+                if (eWalk) {
+                  if (hasNorth2 && isImplicitWalkableState(nextStates[nIdx - gridWidth + 1] ?? 0)) {
+                    dirtyFlags[nIdx - gridWidth + 1] = 1;
+                  }
+                  if (hasEast2 && isImplicitWalkableState(nextStates[nIdx + 2] ?? 0)) {
+                    dirtyFlags[nIdx + 2] = 1;
+                  }
+                }
+              }
+              if (sWalk) {
+                if (wWalk) {
+                  if (hasSouth2 && isImplicitWalkableState(nextStates[sIdx + gridWidth - 1] ?? 0)) {
+                    dirtyFlags[sIdx + gridWidth - 1] = 1;
+                  }
+                  if (hasWest2 && isImplicitWalkableState(nextStates[sIdx - 2] ?? 0)) {
+                    dirtyFlags[sIdx - 2] = 1;
+                  }
+                }
+                if (eWalk) {
+                  if (hasSouth2 && isImplicitWalkableState(nextStates[sIdx + gridWidth + 1] ?? 0)) {
+                    dirtyFlags[sIdx + gridWidth + 1] = 1;
+                  }
+                  if (hasEast2 && isImplicitWalkableState(nextStates[sIdx + 2] ?? 0)) {
+                    dirtyFlags[sIdx + 2] = 1;
+                  }
+                }
+              }
             }
-            if (hasSouth2 && sWall && isImplicitWalkableState(nextStates[sIdx + gridWidth] ?? 0)) {
-              dirtyFlags[sIdx + gridWidth] = 1;
-            }
-            if (hasWest2 && wWall && isImplicitWalkableState(nextStates[wIdx - 1] ?? 0)) {
-              dirtyFlags[wIdx - 1] = 1;
-            }
-            if (hasEast2 && eWall && isImplicitWalkableState(nextStates[eIdx + 1] ?? 0)) {
-              dirtyFlags[eIdx + 1] = 1;
+            if (diagWalkChanged || dist2NonWallChanged) {
+              if (hasNorth2 && nWall && isImplicitWalkableState(nextStates[nIdx - gridWidth] ?? 0)) {
+                dirtyFlags[nIdx - gridWidth] = 1;
+              }
+              if (hasSouth2 && sWall && isImplicitWalkableState(nextStates[sIdx + gridWidth] ?? 0)) {
+                dirtyFlags[sIdx + gridWidth] = 1;
+              }
+              if (hasWest2 && wWall && isImplicitWalkableState(nextStates[wIdx - 1] ?? 0)) {
+                dirtyFlags[wIdx - 1] = 1;
+              }
+              if (hasEast2 && eWall && isImplicitWalkableState(nextStates[eIdx + 1] ?? 0)) {
+                dirtyFlags[eIdx + 1] = 1;
+              }
             }
           }
         } else if ((diff & CELL_STATE_CORRIDOR_MASK) !== 0 && isKnownWalkableState(next)) {
