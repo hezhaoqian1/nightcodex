@@ -2974,6 +2974,8 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     expect(parityDoc, 'docs/PARITY.md must not retain stale 60 词条 references').not.toContain('60 词条');
     expect(parityDoc, 'docs/PARITY.md must not retain stale 72 遗物 references').not.toContain('72 遗物');
     expect(parityDoc, 'docs/PARITY.md must not retain stale 72 词条 references').not.toContain('72 词条');
+    expect(parityDoc, 'docs/PARITY.md must not retain stale 84 遗物 references').not.toContain('84 遗物');
+    expect(parityDoc, 'docs/PARITY.md must not retain stale 84 词条 references').not.toContain('84 词条');
     expect(parityDoc, 'docs/PARITY.md must not retain stale 651/651 Part 1 frame counts').not.toContain('651/651');
     expect(parityDoc, 'docs/PARITY.md must not retain stale 0c07f0e2b3ccd328 Part 1 hash').not.toContain('0c07f0e2b3ccd328');
     expect(parityDoc, 'docs/PARITY.md must not retain stale 997/997 Part 1 frame counts').not.toContain('997/997');
@@ -2989,8 +2991,10 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     expect(parityDoc, 'docs/PARITY.md must not retain stale 6528dd90f5011ac6 Part 1 hash').not.toContain('6528dd90f5011ac6');
     expect(parityDoc, 'docs/PARITY.md must not retain stale 676/676 Part 1 frame counts').not.toContain('676/676');
     expect(parityDoc, 'docs/PARITY.md must not retain stale 4c4f7f350979e15b Part 1 hash').not.toContain('4c4f7f350979e15b');
-    expect(parityDoc, 'docs/PARITY.md must cite current 545/545 Part 1 frame count').toContain('545/545');
-    expect(parityDoc, 'docs/PARITY.md must cite current 7cc59bfc0ce4f1ae Part 1 hash').toContain('7cc59bfc0ce4f1ae');
+    expect(parityDoc, 'docs/PARITY.md must not retain stale 545/545 Part 1 frame counts').not.toContain('545/545');
+    expect(parityDoc, 'docs/PARITY.md must not retain stale 7cc59bfc0ce4f1ae Part 1 hash').not.toContain('7cc59bfc0ce4f1ae');
+    expect(parityDoc, 'docs/PARITY.md must cite current 785/785 Part 1 frame count').toContain('785/785');
+    expect(parityDoc, 'docs/PARITY.md must cite current 6949ae01839b5cfd Part 1 hash').toContain('6949ae01839b5cfd');
 
     const unlocksDoc = readFileSync(resolve(process.cwd(), 'docs/UNLOCKS.md'), 'utf8');
     expect(
@@ -3108,13 +3112,13 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
   });
 
   // =========================================================================
-  // Batch 6A Expansion (60 species / 132 skills / 102 encounters) ContentPack & Doc Guards
+  // Batch 6A & 6B Expansion (60 species / 132 skills / 96 relics / 96 affixes / 102 encounters) ContentPack & Doc Guards
   // =========================================================================
-  it('projects all 12 Batch 6A species, 24 skills, and 6 F2-F5 encounters cleanly into live CONTENT_PACK and keeps docs synced with zero file:/// links', () => {
+  it('projects all 12 Batch 6A species, 24 skills, 6 F2-F5 encounters, and 12 Batch 6B relics/affixes cleanly into live CONTENT_PACK and keeps docs synced with zero file:/// links', () => {
     expect(CONTENT_PACK.species).toHaveLength(60);
     expect(CONTENT_PACK.skills).toHaveLength(132);
-    expect(CONTENT_PACK.relics).toHaveLength(84);
-    expect(CONTENT_PACK.affixes).toHaveLength(84);
+    expect(CONTENT_PACK.relics).toHaveLength(96);
+    expect(CONTENT_PACK.affixes).toHaveLength(96);
     expect(CODEX_DATASET.encounters).toHaveLength(102);
 
     // 1. All 6 Batch 6A encounters are 100% live-reachable in CONTENT_PACK.encounters with independent lead slots & <= 50 slot weights
@@ -3152,12 +3156,20 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     const codexDoc = readFileSync(resolve(process.cwd(), 'docs/CODEX.md'), 'utf8');
     expect(codexDoc, 'docs/CODEX.md must reflect 60 兽').toContain('60 兽');
     expect(codexDoc, 'docs/CODEX.md must reflect 132 技').toContain('132 技');
+    expect(codexDoc, 'docs/CODEX.md must reflect 96 遗物').toContain('96 遗物');
+    expect(codexDoc, 'docs/CODEX.md must reflect 96 词条').toContain('96 词条');
     expect(codexDoc, 'docs/CODEX.md must reflect 102 遭遇').toContain('102 遭遇');
     for (const sp of CODEX_DATASET.species.slice(48)) {
       expect(codexDoc, `docs/CODEX.md must document Batch 6A species ${sp.id}`).toContain(`\`${sp.id}\``);
     }
     for (const sk of CODEX_DATASET.skills.slice(108)) {
       expect(codexDoc, `docs/CODEX.md must document Batch 6A skill ${sk.id}`).toContain(`\`${sk.id}\``);
+    }
+    for (const r of CODEX_DATASET.relics.slice(84)) {
+      expect(codexDoc, `docs/CODEX.md must document Batch 6B relic ${r.id}`).toContain(`\`${r.id}\``);
+    }
+    for (const af of CODEX_DATASET.affixes.slice(84)) {
+      expect(codexDoc, `docs/CODEX.md must document Batch 6B affix ${af.id}`).toContain(`\`${af.id}\``);
     }
     for (const enc of batch6aEncs) {
       expect(codexDoc, `docs/CODEX.md must document Batch 6A encounter ${enc.id}`).toContain(`\`${enc.id}\``);
