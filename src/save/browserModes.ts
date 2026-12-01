@@ -1,0 +1,172 @@
+import type { Loadout, RunState } from '../sim/types';
+
+/**
+ * The 6 mature opt-in gameplay modes enabled by default on browser entry.
+ *
+ * Pure simulation `createRun()` intentionally keeps every opt-in flag OFF by default
+ * to preserve zero-drift determinism across historical unit tests and `parity --strict`.
+ * Browser entry enables all 6 modes below unless `?legacy=1` or explicit `=0`/`=false`
+ * query overrides are supplied. (`battleRewardMode` remains off until the post-battle
+ * reward modal lands in UI.)
+ */
+export type BrowserMatureModeKey =
+  | 'shrineChoiceMode'
+  | 'sanctuaryMode'
+  | 'vaultMode'
+  | 'trapMode'
+  | 'floorThemeMode'
+  | 'dedupeFloorEncounters';
+
+export type BrowserRunModePatch = Pick<Loadout, BrowserMatureModeKey>;
+
+export interface BrowserRunModeOverrides {
+  readonly shrineChoiceMode?: boolean;
+  readonly sanctuaryMode?: boolean;
+  readonly vaultMode?: boolean;
+  readonly trapMode?: boolean;
+  readonly floorThemeMode?: boolean;
+  readonly dedupeFloorEncounters?: boolean;
+}
+
+export interface BrowserRunModeFlags {
+  readonly legacy: boolean;
+  readonly shrineChoiceMode: boolean;
+  readonly sanctuaryMode: boolean;
+  readonly vaultMode: boolean;
+  readonly trapMode: boolean;
+  readonly floorThemeMode: boolean;
+  readonly dedupeFloorEncounters: boolean;
+  readonly explicitOverrides: BrowserRunModeOverrides;
+}
+
+export const BROWSER_PREVIEW_RUN_MODE_FLAGS: BrowserRunModeFlags = {
+  legacy: true,
+  shrineChoiceMode: false,
+  sanctuaryMode: false,
+  vaultMode: false,
+  trapMode: false,
+  floorThemeMode: false,
+  dedupeFloorEncounters: false,
+  explicitOverrides: {},
+};
+
+const FLAG_ALIASES: Readonly<Record<string, BrowserMatureModeKey>> = {
+  shrine: 'shrineChoiceMode',
+  shrinechoice: 'shrineChoiceMode',
+  shrinechoicemode: 'shrineChoiceMode',
+  sanctuary: 'sanctuaryMode',
+  sanctuarymode: 'sanctuaryMode',
+  vault: 'vaultMode',
+  vaultmode: 'vaultMode',
+  trap: 'trapMode',
+  traps: 'trapMode',
+  trapmode: 'trapMode',
+  floortheme: 'floorThemeMode',
+  floorthememode: 'floorThemeMode',
+  dedupe: 'dedupeFloorEncounters',
+  dedupeencounters: 'dedupeFloorEncounters',
+  dedupefloorencounters: 'dedupeFloorEncounters',
+};
+
+function parseStrictBooleanToken(rawValue: string): boolean | undefined {
+  const normalized = rawValue.trim().toLowerCase();
+  if (normalized === '1' || normalized === 'true') {
+    return true;
+  }
+  if (normalized === '0' || normalized === 'false') {
+    return false;
+  }
+  return undefined;
+}
+
+function extractQueryString(search: string): string {
+  const withoutHash = search.split('#', 1)[0] ?? '';
+  const queryIndex = withoutHash.indexOf('?');
+  return queryIndex >= 0 ? withoutHash.slice(queryIndex + 1) : withoutHash;
+}
+
+/**
+ * Resolves browser run-mode flags from `window.location.search` (or any query string).
+ *
+ * - Default (no `?legacy=1`): enables all 6 mature modes (`shrineChoiceMode`,
+ *   `sanctuaryMode`, `vaultMode`, `trapMode`, `floorThemeMode`, `dedupeFloorEncounters`).
+ * - `?legacy=1` / `?legacy=true`: disables all 6 modes by default, returning to the
+ *   pure baseline run configuration.
+ * - Individual query parameters (`?trap=0`, `?vault=false`, `?floorTheme=0`, `?shrine=0`,
+ *   `?sanctuary=0`, `?dedupe=0`, or `=1`/`=true` on top of `?legacy=1`) always take
+ *   precedence for their respective mode.
+ */
+export function resolveBrowserRunModeFlags(search: string): BrowserRunModeFlags {
+  const params = new URLSearchParams(extractQueryString(search));
+  let legacy = false;
+  const overrides: Partial<Record<BrowserMatureModeKey, boolean>> = {};
+
+  for (const [rawKey, rawValue] of params.entries()) {
+    const key = rawKey.trim().toLowerCase();
+    const parsed = parseStrictBooleanToken(rawValue);
+    if (parsed === undefined) {
+      continue;
+    }
+    if (key === 'legacy') {
+      legacy = parsed;
+      continue;
+    }
+    const modeKey = FLAG_ALIASES[key];
+    if (modeKey !== undefined) {
+      overrides[modeKey] = parsed;
+    }
+  }
+
+  const baseDefault = !legacy;
+  return {
+    legacy,
+    shrineChoiceMode: overrides.shrineChoiceMode ?? baseDefault,
+    sanctuaryMode: overrides.sanctuaryMode ?? baseDefault,
+    vaultMode: overrides.vaultMode ?? baseDefault,
+    trapMode: overrides.trapMode ?? baseDefault,
+    floorThemeMode: overrides.floorThemeMode ?? baseDefault,
+    dedupeFloorEncounters: overrides.dedupeFloorEncounters ?? baseDefault,
+    explicitOverrides: overrides,
+  };
+}
+
+/**
+ * Projects resolved browser flags into a `RunLoadout` mode patch where ONLY enabled
+ * (`true`) flags are emitted (omitting disabled flags to preserve save anti-tamper
+ * canonical shape and zero-drift `RunState` hashing).
+ *
+ * When `prevState` is provided (e.g. restarting from Base Camp or after resuming a
+ * saved run), any mode that was active on `prevState` is preserved unless explicitly
+ * turned off via query override (`=0` / `=false`).
+ */
+export function buildBrowserRunModeLoadoutPatch(
+  flags: BrowserRunModeFlags,
+  prevState?: Pick<
+    RunState,
+    | 'shrineChoiceMode'
+    | 'sanctuaryMode'
+    | 'vaultMode'
+    | 'trapMode'
+    | 'floorThemeMode'
+    | 'dedupeFloorEncounters'
+  > | null,
+): BrowserRunModePatch {
+  const resolveFlag = (key: BrowserMatureModeKey): boolean => {
+    if (flags[key]) {
+      return true;
+    }
+    if (flags.explicitOverrides[key] === false) {
+      return false;
+    }
+    return prevState?.[key] === true;
+  };
+
+  return {
+    ...(resolveFlag('shrineChoiceMode') ? { shrineChoiceMode: true } : {}),
+    ...(resolveFlag('sanctuaryMode') ? { sanctuaryMode: true } : {}),
+    ...(resolveFlag('vaultMode') ? { vaultMode: true } : {}),
+    ...(resolveFlag('trapMode') ? { trapMode: true } : {}),
+    ...(resolveFlag('floorThemeMode') ? { floorThemeMode: true } : {}),
+    ...(resolveFlag('dedupeFloorEncounters') ? { dedupeFloorEncounters: true } : {}),
+  };
+}

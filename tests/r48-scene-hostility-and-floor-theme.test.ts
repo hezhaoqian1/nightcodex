@@ -747,8 +747,11 @@ describe('R48-B Task 2.1: parseFloorThemeModeQuery & ?floorTheme=1 opt-in with z
     expect(parseFloorThemeModeQuery('floorTheme=true#hash')).toBe(true);
   });
 
-  it('keeps floorThemeMode strictly omitted on default URL (0 hash drift), opts in on ?floorTheme=1 / ?floorTheme=true, and preserves across restart', () => {
-    // 1) Default URL ?new=1&seed=3 -> 0 hash drift vs baseline
+  it('enables floorThemeMode by default on browser entry, disables on ?legacy=1 / ?floorTheme=0 (0 hash drift), opts in on ?legacy=1&floorTheme=1, and preserves across restart', () => {
+    // Director sign-off (2026-12-01): Browser default URL now enables all 6 mature modes
+    // (shrineChoiceMode, sanctuaryMode, vaultMode, trapMode, floorThemeMode, dedupeFloorEncounters),
+    // while ?legacy=1 restores the zero-drift original baseline and ?floorTheme=0 opts out.
+    // 1a) Default URL ?new=1&seed=3 enables floorThemeMode + all 6 mature modes deterministically
     activeEnv = installFakeEnv({ search: '?new=1&seed=3' });
     const defaultScene = new ExploreScene({
       uiContainer: activeEnv.host as unknown as HTMLElement,
@@ -760,12 +763,10 @@ describe('R48-B Task 2.1: parseFloorThemeModeQuery & ?floorTheme=1 opt-in with z
     };
     defaultScene.create();
     try {
-      expect('floorThemeMode' in defaultScene.runState!).toBe(false);
-      expect('floorTheme' in defaultScene.runState!).toBe(false);
-      expect('patrolLanterns' in defaultScene.stageDungeonView).toBe(false);
-      expect('corrodeTide' in defaultScene.stageDungeonView).toBe(false);
+      expect(defaultScene.runState?.floorThemeMode).toBe(true);
+      expect(defaultScene.runState?.floorTheme).toBeDefined();
 
-      const expectedBaseline = createRun(3, {
+      const expectedDefault = createRun(3, {
         starterParty: [
           { speciesId: 'echo_eave' },
           { speciesId: 'corrode_moss' },
@@ -776,15 +777,73 @@ describe('R48-B Task 2.1: parseFloorThemeModeQuery & ?floorTheme=1 opt-in with z
         rollStarterAffixes: true,
         shrineChoiceMode: true,
         sanctuaryMode: true,
+        vaultMode: true,
+        trapMode: true,
+        floorThemeMode: true,
+        dedupeFloorEncounters: true,
       });
-      expect(stateHash(defaultScene.runState!)).toBe(stateHash(expectedBaseline));
+      expect(stateHash(defaultScene.runState!)).toBe(stateHash(expectedDefault));
     } finally {
       defaultScene.dispose();
     }
     activeEnv.restore();
 
-    // 2) ?floorTheme=1 opts in & restart preserves floorThemeMode: true
-    activeEnv = installFakeEnv({ search: '?new=1&seed=20261201&floorTheme=1' });
+    // 1b) ?legacy=1&new=1&seed=3 keeps floorThemeMode strictly omitted (0 hash drift vs pure baseline)
+    activeEnv = installFakeEnv({ search: '?legacy=1&new=1&seed=3' });
+    const legacyScene = new ExploreScene({
+      uiContainer: activeEnv.host as unknown as HTMLElement,
+    }) as unknown as {
+      create(): void;
+      dispose(): void;
+      runState: RunState | null;
+      stageDungeonView: DungeonRenderView;
+    };
+    legacyScene.create();
+    try {
+      expect('floorThemeMode' in legacyScene.runState!).toBe(false);
+      expect('floorTheme' in legacyScene.runState!).toBe(false);
+      expect('patrolLanterns' in legacyScene.stageDungeonView).toBe(false);
+      expect('corrodeTide' in legacyScene.stageDungeonView).toBe(false);
+
+      const expectedLegacy = createRun(3, {
+        starterParty: [
+          { speciesId: 'echo_eave' },
+          { speciesId: 'corrode_moss' },
+          { speciesId: 'ember_candle' },
+        ],
+        maxFloors: legacyScene.runState!.maxFloors,
+        content: CONTENT_PACK,
+        rollStarterAffixes: true,
+      });
+      expect(stateHash(legacyScene.runState!)).toBe(stateHash(expectedLegacy));
+    } finally {
+      legacyScene.dispose();
+    }
+    activeEnv.restore();
+
+    // 1c) ?floorTheme=0 opts out individually while leaving other default modes untouched
+    activeEnv = installFakeEnv({ search: '?new=1&seed=3&floorTheme=0' });
+    const optOutScene = new ExploreScene({
+      uiContainer: activeEnv.host as unknown as HTMLElement,
+    }) as unknown as {
+      create(): void;
+      dispose(): void;
+      runState: RunState | null;
+      stageDungeonView: DungeonRenderView;
+    };
+    optOutScene.create();
+    try {
+      expect('floorThemeMode' in optOutScene.runState!).toBe(false);
+      expect('floorTheme' in optOutScene.runState!).toBe(false);
+      expect('patrolLanterns' in optOutScene.stageDungeonView).toBe(false);
+      expect('corrodeTide' in optOutScene.stageDungeonView).toBe(false);
+    } finally {
+      optOutScene.dispose();
+    }
+    activeEnv.restore();
+
+    // 2) ?legacy=1&floorTheme=1 opts in & restart preserves floorThemeMode: true
+    activeEnv = installFakeEnv({ search: '?legacy=1&new=1&seed=20261201&floorTheme=1' });
     const themedScene = new ExploreScene({
       uiContainer: activeEnv.host as unknown as HTMLElement,
     }) as unknown as {
@@ -806,8 +865,8 @@ describe('R48-B Task 2.1: parseFloorThemeModeQuery & ?floorTheme=1 opt-in with z
     }
     activeEnv.restore();
 
-    // 3) ?floortheme=true (case-insensitive) also opts in
-    activeEnv = installFakeEnv({ search: '?new=1&seed=20261203&floortheme=true' });
+    // 3) ?legacy=1&floortheme=true (case-insensitive) also opts in
+    activeEnv = installFakeEnv({ search: '?legacy=1&new=1&seed=20261203&floortheme=true' });
     const trueScene = new ExploreScene({
       uiContainer: activeEnv.host as unknown as HTMLElement,
     }) as unknown as {
@@ -824,8 +883,8 @@ describe('R48-B Task 2.1: parseFloorThemeModeQuery & ?floorTheme=1 opt-in with z
     }
     activeEnv.restore();
 
-    // 4) Resumed floorThemeMode run (without ?floorTheme=1 in URL) still preserves floorThemeMode across restart
-    activeEnv = installFakeEnv({ search: '?new=1&seed=3' });
+    // 4) Resumed floorThemeMode run (on ?legacy=1 URL without ?floorTheme=1) still preserves floorThemeMode across restart
+    activeEnv = installFakeEnv({ search: '?legacy=1&new=1&seed=3' });
     const resumedScene = new ExploreScene({
       uiContainer: activeEnv.host as unknown as HTMLElement,
     }) as unknown as {
