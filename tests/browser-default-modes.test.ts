@@ -36,9 +36,12 @@ vi.mock('phaser', () => ({
 import { CONTENT_PACK } from '../src/data/content-pack';
 import {
   BROWSER_PREVIEW_RUN_MODE_FLAGS,
+  DEFAULT_BROWSER_RUN_MODE_FLAGS,
   buildBrowserRunModeLoadoutPatch,
   resolveBrowserRunModeFlags,
 } from '../src/save/browserModes';
+import { parseCliArgs, resolveModeSummary } from '../tools/playtest/run';
+import { serializeBrowserRunModeQuery } from '../tools/playtest/strategy';
 import {
   createDefaultMetaProgress,
   loadRunSave,
@@ -1054,5 +1057,68 @@ describe('Browser default 11-mode launch + ?legacy=1 escape hatch', () => {
     for (const term of forbidden) {
       expect(src.includes(term), `unexpected forbidden term "${term}"`).toBe(false);
     }
+  });
+
+  it('serializes minimal 11-mode playtest query params and routes --altar/--no-altar/--secret-room/--no-secret-room through CLI & summary cleanly', () => {
+    // [P1-1] & [P2-1]: serializeBrowserRunModeQuery never emits contradictory altar=0&altar=1 or redundant altar=1
+    expect(
+      serializeBrowserRunModeQuery(resolveBrowserRunModeFlags('?altar=0'), { altarMode: true }),
+    ).toBe('');
+    expect(
+      serializeBrowserRunModeQuery(DEFAULT_BROWSER_RUN_MODE_FLAGS, { altarMode: true }),
+    ).toBe('');
+    expect(
+      serializeBrowserRunModeQuery(resolveBrowserRunModeFlags('?legacy=1'), { altarMode: true }),
+    ).toBe('legacy=1&altar=1');
+
+    // [P1-2]: --altar / --no-altar & --secret-room / --no-secret-room route through browserModes
+    const defaultOpts = parseCliArgs([]);
+    expect(defaultOpts.browserModes.altarMode).toBe(true);
+    expect(defaultOpts.browserModes.secretRoomMode).toBe(true);
+    expect(defaultOpts.altarMode).toBe(true);
+    expect(serializeBrowserRunModeQuery(defaultOpts.browserModes)).toBe('');
+    const defaultSummary = resolveModeSummary(defaultOpts.browserModes);
+    expect(defaultSummary).toContain('default-11');
+    expect(defaultSummary).toContain('altar');
+    expect(defaultSummary).toContain('secretRoom');
+
+    const noAltarOpts = parseCliArgs(['--no-altar']);
+    expect(noAltarOpts.browserModes.altarMode).toBe(false);
+    expect(noAltarOpts.altarMode).toBe(false);
+    expect(serializeBrowserRunModeQuery(noAltarOpts.browserModes)).toBe('altar=0');
+    const noAltarSummary = resolveModeSummary(noAltarOpts.browserModes);
+    expect(noAltarSummary).toContain('custom-10');
+    expect(noAltarSummary).not.toContain('altar');
+    expect(noAltarSummary).toContain('secretRoom');
+
+    const noSecretRoomOpts = parseCliArgs(['--no-secret-room']);
+    expect(noSecretRoomOpts.browserModes.secretRoomMode).toBe(false);
+    expect(serializeBrowserRunModeQuery(noSecretRoomOpts.browserModes)).toBe('secretRoom=0');
+    const noSecretRoomSummary = resolveModeSummary(noSecretRoomOpts.browserModes);
+    expect(noSecretRoomSummary).toContain('custom-10');
+    expect(noSecretRoomSummary).toContain('altar');
+    expect(noSecretRoomSummary).not.toContain('secretRoom');
+
+    const bothOffOpts = parseCliArgs(['--no-altar', '--no-secret-room']);
+    expect(bothOffOpts.browserModes.altarMode).toBe(false);
+    expect(bothOffOpts.browserModes.secretRoomMode).toBe(false);
+    expect(serializeBrowserRunModeQuery(bothOffOpts.browserModes)).toBe('altar=0&secretRoom=0');
+
+    const legacySecretOpts = parseCliArgs(['--legacy', '--secret-room']);
+    expect(legacySecretOpts.browserModes.legacy).toBe(true);
+    expect(legacySecretOpts.browserModes.secretRoomMode).toBe(true);
+    expect(legacySecretOpts.browserModes.altarMode).toBe(false);
+    expect(legacySecretOpts.altarMode).toBe(false);
+    expect(serializeBrowserRunModeQuery(legacySecretOpts.browserModes)).toBe(
+      'legacy=1&secretRoom=1',
+    );
+    expect(resolveModeSummary(legacySecretOpts.browserModes)).toBe('legacy [secretRoom]');
+
+    const legacyAltarOpts = parseCliArgs(['--legacy', '--altar']);
+    expect(legacyAltarOpts.browserModes.legacy).toBe(true);
+    expect(legacyAltarOpts.browserModes.altarMode).toBe(true);
+    expect(legacyAltarOpts.altarMode).toBe(true);
+    expect(serializeBrowserRunModeQuery(legacyAltarOpts.browserModes)).toBe('legacy=1&altar=1');
+    expect(resolveModeSummary(legacyAltarOpts.browserModes)).toBe('legacy [altar]');
   });
 });

@@ -129,13 +129,11 @@ export function serializeBrowserRunModeQuery(
   }
   const baseDefault = !flags.legacy;
   for (const [modeKey, queryKey] of MODE_QUERY_KEYS) {
-    const val = flags[modeKey];
+    const val =
+      modeKey === 'altarMode' && extra?.altarMode === true ? true : flags[modeKey];
     if (val !== baseDefault) {
       parts.push(`${queryKey}=${val ? '1' : '0'}`);
     }
-  }
-  if (extra?.altarMode === true && !parts.includes('altar=1')) {
-    parts.push('altar=1');
   }
   return parts.join('&');
 }

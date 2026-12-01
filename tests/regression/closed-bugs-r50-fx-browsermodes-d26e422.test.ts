@@ -2057,7 +2057,7 @@ describe('Guard #1 (4dd5ab7 + d26e422 + cc02159 + 11-mode default): Browser defa
     expect(buildBrowserRunModeLoadoutPatch(BROWSER_PREVIEW_RUN_MODE_FLAGS)).toEqual({});
   });
 
-  it('keeps pure createRun() opt-in modes disabled while browser-default patch activates all 7 and roundtrips saveRunState -> loadRunSave', () => {
+  it('keeps pure createRun() opt-in modes disabled while browser-default patch activates all 11 and roundtrips saveRunState -> loadRunSave', () => {
     const pureRun = createRun(42, {
       starterParty: DEFAULT_STARTERS,
       maxFloors: 5,
@@ -2070,6 +2070,10 @@ describe('Guard #1 (4dd5ab7 + d26e422 + cc02159 + 11-mode default): Browser defa
     expect(pureRun.floorThemeMode).toBeUndefined();
     expect(pureRun.dedupeFloorEncounters).toBeUndefined();
     expect('battleRewardMode' in pureRun).toBe(false);
+    expect('relicSynergyMode' in pureRun).toBe(false);
+    expect('eliteTrialMode' in pureRun).toBe(false);
+    expect('altarMode' in pureRun).toBe(false);
+    expect('secretRoomMode' in pureRun).toBe(false);
 
     const browserPatch = buildBrowserRunModeLoadoutPatch(resolveBrowserRunModeFlags(''));
     const browserRun = createRun(42, {
@@ -2085,6 +2089,10 @@ describe('Guard #1 (4dd5ab7 + d26e422 + cc02159 + 11-mode default): Browser defa
     expect(browserRun.floorThemeMode).toBe(true);
     expect(browserRun.dedupeFloorEncounters).toBe(true);
     expect(browserRun.battleRewardMode).toBe(true);
+    expect(browserRun.relicSynergyMode).toBe(true);
+    expect(browserRun.eliteTrialMode).toBe(true);
+    expect(browserRun.altarMode).toBe(true);
+    expect(browserRun.secretRoomMode).toBe(true);
     expect(Array.isArray(browserRun.dungeon.vaults)).toBe(true);
     expect(Array.isArray(browserRun.dungeon.traps)).toBe(true);
     expect(browserRun.floorTheme).toBeDefined();
@@ -2100,6 +2108,10 @@ describe('Guard #1 (4dd5ab7 + d26e422 + cc02159 + 11-mode default): Browser defa
     expect(loaded.data.state.floorThemeMode).toBe(true);
     expect(loaded.data.state.dedupeFloorEncounters).toBe(true);
     expect(loaded.data.state.battleRewardMode).toBe(true);
+    expect(loaded.data.state.relicSynergyMode).toBe(true);
+    expect(loaded.data.state.eliteTrialMode).toBe(true);
+    expect(loaded.data.state.altarMode).toBe(true);
+    expect(loaded.data.state.secretRoomMode).toBe(true);
   });
 });
 

@@ -205,6 +205,7 @@ interface FullPlaytestReport {
   readonly relicSynergyMode?: boolean;
   readonly eliteTrialMode?: boolean;
   readonly altarMode?: boolean;
+  readonly secretRoomMode?: boolean;
   readonly motionOption: MotionCliOption;
   readonly verifyDeterminism: boolean;
   readonly walkBursts: readonly WalkBurstReport[];
@@ -232,7 +233,6 @@ export function parseCliArgs(argv: readonly string[]): CliOptions {
   let verifyDeterminism = false;
   let campaign = false;
   const modeQueryParts: string[] = [];
-  let altarMode = false;
   let gpu = false;
   let screenshotsDir: string | null = null;
   let port = DEFAULT_VITE_PORT;
@@ -288,9 +288,13 @@ export function parseCliArgs(argv: readonly string[]): CliOptions {
     } else if (arg === '--no-sanctuary') {
       modeQueryParts.push('sanctuary=0');
     } else if (arg === '--altar') {
-      altarMode = true;
+      modeQueryParts.push('altar=1');
     } else if (arg === '--no-altar') {
-      altarMode = false;
+      modeQueryParts.push('altar=0');
+    } else if (arg === '--secret-room' || arg === '--secretRoom') {
+      modeQueryParts.push('secretRoom=1');
+    } else if (arg === '--no-secret-room' || arg === '--no-secretRoom') {
+      modeQueryParts.push('secretRoom=0');
     } else if (arg === '--gpu') {
       gpu = true;
     } else if (arg === '--json') {
@@ -356,7 +360,7 @@ export function parseCliArgs(argv: readonly string[]): CliOptions {
     verifyDeterminism,
     campaign,
     browserModes,
-    altarMode,
+    altarMode: browserModes.altarMode,
     gpu,
     screenshotsDir,
     port,
@@ -381,7 +385,7 @@ Options:
   --motion=<mode>              normal | os-reduced | ui-reduced | both (default: normal)
   --verify-determinism         Run each seed twice in fresh pages & verify identical finalStateHash
   --campaign                   Run full-night persistent 2-run Base Camp + F5 reload campaign
-  --legacy / --no-legacy       Toggle ?legacy=1 fallback (default: all 9 mature browser modes ON)
+  --legacy / --no-legacy       Toggle ?legacy=1 fallback (default: all 11 mature browser modes ON)
   --vault / --no-vault         Override Treasure Vault mode (?vault=1 / ?vault=0)
   --trap / --no-trap           Override Corridor Trap mode (?trap=1 / ?trap=0)
   --floor-theme / --no-floor-theme  Override Floor Theme mode (?floorTheme=1 / ?floorTheme=0)
@@ -391,7 +395,8 @@ Options:
   --battle-reward / --no-battle-reward  Override Elite/Boss Battle Reward mode (?battleReward=1 / ?battleReward=0)
   --relic-synergy / --no-relic-synergy  Override Relic Synergy mode (?relicSynergy=1 / ?relicSynergy=0)
   --elite-trial / --no-elite-trial      Override Elite Trial mode (?eliteTrial=1 / ?eliteTrial=0)
-  --altar / --no-altar         Enable/disable opt-in Blood-Pact Altar mode (?altar=1)
+  --altar / --no-altar         Override Blood-Pact Altar mode (?altar=1 / ?altar=0)
+  --secret-room / --no-secret-room      Override Secret Room mode (?secretRoom=1 / ?secretRoom=0)
   --gpu                        Enable hardware GPU compositor (default: --disable-gpu for canonical 60Hz)
   --screenshots=<dir>          Capture PNG screenshots at key moments
   --port=<int>                 Fixed Vite dev port (default: 16788)
@@ -408,13 +413,12 @@ async function openFreshGamePage(
   floors: number,
   preset: MotionPreset,
   browserModes: BrowserRunModeFlags = DEFAULT_BROWSER_RUN_MODE_FLAGS,
-  altarMode = false,
 ): Promise<{ readonly page: CdpPage; readonly motionVerification: MotionVerification; readonly bootUrl: string }> {
   const page = await browser.createIsolatedPage({ width: 1280, height: 720 });
   try {
     await installPassiveProbe(page);
     await page.setReducedMotionMedia(preset === 'os-reduced');
-    const modeQuery = serializeBrowserRunModeQuery(browserModes, { altarMode });
+    const modeQuery = serializeBrowserRunModeQuery(browserModes);
     const url = `${baseUrl}/?seed=${seed}&floors=${floors}${modeQuery.length > 0 ? `&${modeQuery}` : ''}`;
     await page.navigate(url);
     await waitForAppReady(page);
@@ -446,14 +450,12 @@ async function runWalkBurst(
   floors: number,
   preset: MotionPreset,
   browserModes: BrowserRunModeFlags = DEFAULT_BROWSER_RUN_MODE_FLAGS,
-  altarMode = false,
   requireCanonical60Hz = false,
 ): Promise<WalkBurstReport> {
   const modeQuery = serializeBrowserRunModeQuery(browserModes);
   const resolvedModes = resolveBrowserRunModeFlags(modeQuery.length > 0 ? `?${modeQuery}` : '');
   const initialShadow = createShadowRun(seed, floors, {
     browserModes: resolvedModes,
-    ...(altarMode ? { altarMode: true } : {}),
   });
   const plan = findFloor1WalkCorridor(initialShadow);
   if (plan === null) {
@@ -479,7 +481,6 @@ async function runWalkBurst(
     floors,
     preset,
     resolvedModes,
-    altarMode,
   );
   const desyncErrors: string[] = [];
   if (!motionVerification.passed) {
@@ -731,10 +732,8 @@ async function runPlaythrough(options: {
   readonly maxSteps: number;
   readonly screenshotsDir: string | null;
   readonly browserModes?: BrowserRunModeFlags;
-  readonly altarMode?: boolean;
 }): Promise<PlaythroughSummary> {
   const requestedModes = options.browserModes ?? DEFAULT_BROWSER_RUN_MODE_FLAGS;
-  const altarMode = options.altarMode === true;
   const { page, motionVerification, bootUrl } = await openFreshGamePage(
     options.browser,
     options.baseUrl,
@@ -742,13 +741,11 @@ async function runPlaythrough(options: {
     options.floors,
     options.preset,
     requestedModes,
-    altarMode,
   );
   try {
     const resolvedModes = resolveBrowserRunModeFlags(bootUrl);
     const initialShadow = createShadowRun(options.seed, options.floors, {
       browserModes: resolvedModes,
-      ...(altarMode ? { altarMode: true } : {}),
     });
     return await playRunOnPage({
       page,
@@ -1175,10 +1172,11 @@ export function resolveModeSummary(
     | 'relicSynergyMode'
     | 'eliteTrialMode'
     | 'altarMode'
+    | 'secretRoomMode'
   > & { readonly legacy?: boolean },
 ): string {
   const isLegacy = report.legacyMode === true || report.legacy === true;
-  const matureFlags = [
+  const modeFlags = [
     report.shrineChoiceMode === true ? 'shrine' : null,
     report.sanctuaryMode === true ? 'sanctuary' : null,
     report.vaultMode === true ? 'vault' : null,
@@ -1188,17 +1186,13 @@ export function resolveModeSummary(
     report.battleRewardMode === true ? 'battleReward' : null,
     report.relicSynergyMode === true ? 'relicSynergy' : null,
     report.eliteTrialMode === true ? 'eliteTrial' : null,
+    report.altarMode === true ? 'altar' : null,
+    report.secretRoomMode === true ? 'secretRoom' : null,
   ].filter((x): x is string => x !== null);
-  const modeFlags = [
-    ...matureFlags,
-    ...(report.altarMode === true ? ['altar'] : []),
-  ];
   const modeLabel = isLegacy
     ? 'legacy'
-    : matureFlags.length === 9
-      ? report.altarMode === true
-        ? 'default-9+altar'
-        : 'default-9'
+    : modeFlags.length === 11
+      ? 'default-11'
       : `custom-${modeFlags.length}`;
   return modeFlags.length > 0 ? `${modeLabel} [${modeFlags.join('+')}]` : modeLabel;
 }
@@ -1399,7 +1393,6 @@ async function main(): Promise<void> {
           maxSteps: opts.maxSteps,
           screenshotsDir: opts.screenshotsDir,
           browserModes: opts.browserModes,
-          altarMode: opts.altarMode,
           label,
         });
         campaigns.push(campReport);
@@ -1510,7 +1503,6 @@ async function main(): Promise<void> {
           opts.floors,
           preset,
           opts.browserModes,
-          opts.altarMode,
           requireCanonical60Hz,
         );
         walkBursts.push(wb);
@@ -1538,7 +1530,6 @@ async function main(): Promise<void> {
           maxSteps: opts.maxSteps,
           screenshotsDir: opts.screenshotsDir,
           browserModes: opts.browserModes,
-          altarMode: opts.altarMode,
         });
         runs.push(run1);
         seedRuns.push(run1);
@@ -1558,7 +1549,6 @@ async function main(): Promise<void> {
             maxSteps: opts.maxSteps,
             screenshotsDir: null,
             browserModes: opts.browserModes,
-            altarMode: opts.altarMode,
           });
           runs.push(run2);
           seedRuns.push(run2);
@@ -1631,7 +1621,8 @@ async function main(): Promise<void> {
       ...(opts.browserModes.battleRewardMode ? { battleRewardMode: true } : {}),
       ...(opts.browserModes.relicSynergyMode ? { relicSynergyMode: true } : {}),
       ...(opts.browserModes.eliteTrialMode ? { eliteTrialMode: true } : {}),
-      ...(opts.altarMode ? { altarMode: true } : {}),
+      ...(opts.browserModes.altarMode ? { altarMode: true } : {}),
+      ...(opts.browserModes.secretRoomMode ? { secretRoomMode: true } : {}),
       motionOption: opts.motion,
       verifyDeterminism: opts.verifyDeterminism,
       walkBursts,
