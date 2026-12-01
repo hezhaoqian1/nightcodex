@@ -1,4 +1,11 @@
 import { CONTENT_PACK } from '../../src/data/content-pack';
+import {
+  DEFAULT_BROWSER_RUN_MODE_FLAGS,
+  buildBrowserRunModeLoadoutPatch,
+  type BrowserMatureModeKey,
+  type BrowserRunModeFlags,
+  type BrowserRunModeOverrides,
+} from '../../src/save/browserModes';
 import { buildHubRunLoadout, type MetaProgress } from '../../src/save/progression';
 import {
   createRun,
@@ -72,25 +79,87 @@ const SPECIES_NAME_BY_ID: ReadonlyMap<string, string> = new Map(
   CONTENT_PACK.species.map((sp) => [sp.id, sp.name]),
 );
 
+export interface ShadowRunModeOptions {
+  readonly browserModes?: BrowserRunModeFlags;
+  readonly prevState?: Parameters<typeof buildBrowserRunModeLoadoutPatch>[1];
+  readonly shrineChoiceMode?: boolean;
+  readonly sanctuaryMode?: boolean;
+  readonly vaultMode?: boolean;
+  readonly trapMode?: boolean;
+  readonly floorThemeMode?: boolean;
+  readonly dedupeFloorEncounters?: boolean;
+}
+
+const MODE_QUERY_KEYS: ReadonlyArray<readonly [BrowserMatureModeKey, string]> = [
+  ['shrineChoiceMode', 'shrine'],
+  ['sanctuaryMode', 'sanctuary'],
+  ['vaultMode', 'vault'],
+  ['trapMode', 'trap'],
+  ['floorThemeMode', 'floorTheme'],
+  ['dedupeFloorEncounters', 'dedupe'],
+];
+
+/**
+ * Serializes `BrowserRunModeFlags` into minimal URL query params (without leading `?`/`&`)
+ * that round-trip 1:1 through `resolveBrowserRunModeFlags` in `ExploreScene.ts`.
+ * Returns `""` for default 6-mode browser entry so `/` stays query-free.
+ */
+export function serializeBrowserRunModeQuery(flags: BrowserRunModeFlags): string {
+  const parts: string[] = [];
+  if (flags.legacy) {
+    parts.push('legacy=1');
+  }
+  const baseDefault = !flags.legacy;
+  for (const [modeKey, queryKey] of MODE_QUERY_KEYS) {
+    const val = flags[modeKey];
+    if (val !== baseDefault) {
+      parts.push(`${queryKey}=${val ? '1' : '0'}`);
+    }
+  }
+  return parts.join('&');
+}
+
+function resolveEffectiveShadowModes(options?: ShadowRunModeOptions): BrowserRunModeFlags {
+  const base = options?.browserModes ?? DEFAULT_BROWSER_RUN_MODE_FLAGS;
+  const overrides: Partial<Record<BrowserMatureModeKey, boolean>> = {
+    ...base.explicitOverrides,
+  };
+  let mutated = false;
+  for (const [modeKey] of MODE_QUERY_KEYS) {
+    const explicit = options?.[modeKey];
+    if (explicit !== undefined) {
+      overrides[modeKey] = explicit;
+      mutated = true;
+    }
+  }
+  if (!mutated) {
+    return base;
+  }
+  return {
+    legacy: base.legacy,
+    shrineChoiceMode: overrides.shrineChoiceMode ?? base.shrineChoiceMode,
+    sanctuaryMode: overrides.sanctuaryMode ?? base.sanctuaryMode,
+    vaultMode: overrides.vaultMode ?? base.vaultMode,
+    trapMode: overrides.trapMode ?? base.trapMode,
+    floorThemeMode: overrides.floorThemeMode ?? base.floorThemeMode,
+    dedupeFloorEncounters: overrides.dedupeFloorEncounters ?? base.dedupeFloorEncounters,
+    explicitOverrides: overrides as BrowserRunModeOverrides,
+  };
+}
+
 export function createShadowRun(
   seed: number,
   maxFloors: number,
-  options?: {
-    readonly vaultMode?: boolean;
-    readonly trapMode?: boolean;
-    readonly floorThemeMode?: boolean;
-  },
+  options?: ShadowRunModeOptions,
 ): RunState {
+  const effectiveModes = resolveEffectiveShadowModes(options);
+  const modePatch = buildBrowserRunModeLoadoutPatch(effectiveModes, options?.prevState);
   return createRun(seed, {
     starterParty: DEFAULT_STARTER_PARTY,
     maxFloors,
     content: CONTENT_PACK,
     rollStarterAffixes: true,
-    shrineChoiceMode: true,
-    sanctuaryMode: true,
-    ...(options?.vaultMode === true ? { vaultMode: true } : {}),
-    ...(options?.trapMode === true ? { trapMode: true } : {}),
-    ...(options?.floorThemeMode === true ? { floorThemeMode: true } : {}),
+    ...modePatch,
   });
 }
 
@@ -98,23 +167,17 @@ export function createShadowRunFromMeta(
   seed: number,
   maxFloors: number,
   meta: MetaProgress | null,
-  options?: {
-    readonly vaultMode?: boolean;
-    readonly trapMode?: boolean;
-    readonly floorThemeMode?: boolean;
-  },
+  options?: ShadowRunModeOptions,
 ): RunState {
   if (meta === null) {
     return createShadowRun(seed, maxFloors, options);
   }
+  const effectiveModes = resolveEffectiveShadowModes(options);
+  const modePatch = buildBrowserRunModeLoadoutPatch(effectiveModes, options?.prevState);
   const loadout = buildHubRunLoadout(meta, CONTENT_PACK, {
     maxFloors,
     rollStarterAffixes: true,
-    shrineChoiceMode: true,
-    sanctuaryMode: true,
-    ...(options?.vaultMode === true ? { vaultMode: true } : {}),
-    ...(options?.trapMode === true ? { trapMode: true } : {}),
-    ...(options?.floorThemeMode === true ? { floorThemeMode: true } : {}),
+    ...modePatch,
   });
   return createRun(seed, loadout);
 }
@@ -717,13 +780,17 @@ function findBenchPactSetupMember(
     if (switchPreview.lastEvents.some((ev) => ev.type === 'action_ignored')) {
       continue;
     }
-    // Real-sim lookahead: reject setup switches that leave the switched-in ally dead or critically chunked
+    // Real-sim lookahead: reject setup switches that leave the switched-in ally dead/critically chunked
+    // OR accidentally KO the unbound pact target via on_enter damage passives (e.g., echo_chime).
     const switchedMember = switchPreview.party.members[i];
+    const previewPactTarget = switchPreview.battle?.enemies.find((e) => e.uid === target.uid);
     if (
       switchPreview.phase !== 'battle' ||
       switchedMember === undefined ||
       switchedMember.hp <= 0 ||
-      switchedMember.hp / Math.max(1, switchedMember.maxHp) < 0.55
+      switchedMember.hp / Math.max(1, switchedMember.maxHp) < 0.55 ||
+      previewPactTarget === undefined ||
+      previewPactTarget.hp <= 0
     ) {
       continue;
     }
@@ -739,10 +806,41 @@ function findBenchPactSetupMember(
   return bestIdx;
 }
 
+function scoreBenchCandidate(
+  member: CreatureInstance,
+  targetElement: Element | undefined,
+  livingEnemies: readonly CreatureInstance[],
+  targetUid?: string,
+): number {
+  const hpRatio = member.hp / Math.max(1, member.maxHp);
+  let matchupScore = 0;
+  const activeFoes = livingEnemies.filter((f) => f.hp > 0);
+  if (activeFoes.length > 0) {
+    // Score each living enemy EXACTLY once (never double-count targetElement):
+    // being countered by ANY living enemy carries a dominant -75 penalty so countered
+    // bench allies strictly rank below healthy uncountered alternatives.
+    for (const foe of activeFoes) {
+      const isPrimary =
+        targetUid !== undefined ? foe.uid === targetUid : foe.element === targetElement;
+      if (getWuXingMatchup(foe.element, member.element) === 'advantage') {
+        matchupScore -= 75;
+      } else if (getWuXingMatchup(member.element, foe.element) === 'advantage') {
+        matchupScore += isPrimary ? 28 : 14;
+      }
+    }
+  } else if (targetElement !== undefined) {
+    const rel = getWuXingMatchup(member.element, targetElement);
+    matchupScore = rel === 'advantage' ? 28 : rel === 'disadvantage' ? -75 : 0;
+  }
+  return hpRatio * 100 + matchupScore + (member.shield > 0 ? 10 : 0);
+}
+
 function chooseBestBenchMember(
   members: readonly CreatureInstance[],
   activeIndex: number,
   targetElement: Element | undefined,
+  livingEnemies: readonly CreatureInstance[] = [],
+  targetUid?: string,
 ): number {
   let bestIdx = -1;
   let bestScore = -Infinity;
@@ -754,13 +852,7 @@ function chooseBestBenchMember(
     if (m === undefined || m.hp <= 0) {
       continue;
     }
-    const hpRatio = m.hp / Math.max(1, m.maxHp);
-    let matchupScore = 0;
-    if (targetElement !== undefined) {
-      const rel = getWuXingMatchup(m.element, targetElement);
-      matchupScore = rel === 'advantage' ? 45 : rel === 'disadvantage' ? -30 : 0;
-    }
-    const score = hpRatio * 100 + matchupScore + (m.shield > 0 ? 10 : 0);
+    const score = scoreBenchCandidate(m, targetElement, livingEnemies, targetUid);
     if (score > bestScore) {
       bestScore = score;
       bestIdx = i;
@@ -800,12 +892,15 @@ export function decideBattleAction(state: RunState, mirror: BattleUiMirror): Bot
   const active = state.party.members[state.party.activeIndex];
 
   // 1. Active member fainted -> must switch to best living bench ally.
+  const livingEnemies = battle.enemies.filter((e) => e.hp > 0);
   if (active === undefined || active.hp <= 0) {
     const initialTarget = battle.enemies[selectedTargetIndex];
     const switchIdx = chooseBestBenchMember(
       state.party.members,
       state.party.activeIndex,
       initialTarget?.element,
+      livingEnemies,
+      initialTarget?.uid,
     );
     const chosen = switchIdx >= 0 ? switchIdx : 0;
     mirror.lastActionWasSwitch = true;
@@ -934,13 +1029,20 @@ export function decideBattleAction(state: RunState, mirror: BattleUiMirror): Bot
     const hitsSelectedTarget =
       !usesBackAuto || backLivingIdx === selectedTargetIndex || slot.def?.target === 'enemy_all';
     if (hitsSelectedTarget) {
-      const info = getSkillPactSetupInfo(slot.def, active, target);
-      const boostsWeakness = info.weaknessStacks > 0 && (target?.weakness ?? 0) < 4;
-      const boostsCalm = info.calmDelta > 0 && Math.max(0, target?.hostility ?? 0) > 0;
-      if (boostsWeakness || boostsCalm) {
-        activeHasCastablePactSetup = true;
-        if (info.isZeroResourceCost) {
-          activeHasZeroCostSetup = true;
+      const previewTarget =
+        target !== undefined ? preview.battle?.enemies.find((e) => e.uid === target.uid) : undefined;
+      const killsTarget =
+        target !== undefined &&
+        (preview.phase !== 'battle' || previewTarget === undefined || previewTarget.hp <= 0);
+      if (!killsTarget) {
+        const info = getSkillPactSetupInfo(slot.def, active, target);
+        const boostsWeakness = info.weaknessStacks > 0 && (target?.weakness ?? 0) < 4;
+        const boostsCalm = info.calmDelta > 0 && Math.max(0, target?.hostility ?? 0) > 0;
+        if (boostsWeakness || boostsCalm) {
+          activeHasCastablePactSetup = true;
+          if (info.isZeroResourceCost) {
+            activeHasZeroCostSetup = true;
+          }
         }
       }
     }
@@ -1027,29 +1129,52 @@ export function decideBattleAction(state: RunState, mirror: BattleUiMirror): Bot
     };
   }
 
-  // 4. Tactical switch if active HP is low and a healthier/advantaged bench ally is available.
+  // 4. Tactical switch if active HP is low and a healthier/advantaged bench ally is available
+  // (rank ALL eligible uncountered bench candidates and pick the highest-scoring survivor via real-sim lookahead).
   if (!mirror.lastActionWasSwitch && activeHpRatio <= 0.32 && target !== undefined) {
-    const benchIdx = chooseBestBenchMember(
-      state.party.members,
-      state.party.activeIndex,
-      target.element,
-    );
-    const bench = benchIdx >= 0 ? state.party.members[benchIdx] : undefined;
-    if (bench !== undefined) {
+    const activeRel = getWuXingMatchup(active.element, target.element);
+    const rankedCandidates: Array<{ readonly idx: number; readonly score: number }> = [];
+    for (let i = 0; i < state.party.members.length; i += 1) {
+      if (i === state.party.activeIndex) continue;
+      const bench = state.party.members[i];
+      if (bench === undefined || bench.hp <= 0) continue;
       const benchHpRatio = bench.hp / Math.max(1, bench.maxHp);
       const benchRel = getWuXingMatchup(bench.element, target.element);
-      const activeRel = getWuXingMatchup(active.element, target.element);
+      const benchCounteredByAnyFoe = livingEnemies.some(
+        (foe) => getWuXingMatchup(foe.element, bench.element) === 'advantage',
+      );
       const clearlyBetter =
         benchHpRatio >= 0.55 &&
+        !benchCounteredByAnyFoe &&
         (benchRel === 'advantage' ||
           (benchRel !== 'disadvantage' && benchHpRatio >= activeHpRatio + 0.3) ||
           (activeRel === 'disadvantage' && benchRel !== 'disadvantage'));
-      if (clearlyBetter) {
+      if (!clearlyBetter) continue;
+      rankedCandidates.push({
+        idx: i,
+        score: scoreBenchCandidate(bench, target.element, livingEnemies, target.uid),
+      });
+    }
+    rankedCandidates.sort((a, b) => b.score - a.score);
+    for (const candidate of rankedCandidates) {
+      const switchPreview = step(
+        state,
+        { type: 'switch_active', memberIndex: candidate.idx },
+        CONTENT_PACK,
+      );
+      const switchedMember = switchPreview.party.members[candidate.idx];
+      const switchSurvives =
+        !switchPreview.lastEvents.some((ev) => ev.type === 'action_ignored') &&
+        switchPreview.phase === 'battle' &&
+        switchedMember !== undefined &&
+        switchedMember.hp > 0 &&
+        switchedMember.hp / Math.max(1, switchedMember.maxHp) >= 0.4;
+      if (switchSurvives) {
         mirror.lastActionWasSwitch = true;
         return {
-          keys: [...prefixKeys, `Digit${benchIdx + 1}`],
-          simInput: { type: 'switch_active', memberIndex: benchIdx },
-          reason: `switch_low_hp_to_slot_${benchIdx + 1}`,
+          keys: [...prefixKeys, `Digit${candidate.idx + 1}`],
+          simInput: { type: 'switch_active', memberIndex: candidate.idx },
+          reason: `switch_low_hp_to_slot_${candidate.idx + 1}`,
         };
       }
     }
@@ -1075,10 +1200,22 @@ export function decideBattleAction(state: RunState, mirror: BattleUiMirror): Bot
       if (benchHpRatio < 0.55) continue;
       const benchRel = getWuXingMatchup(bench.element, target.element);
       if (benchRel === 'disadvantage') continue;
+      if (livingEnemies.some((foe) => getWuXingMatchup(foe.element, bench.element) === 'advantage')) {
+        continue;
+      }
       const benchEff = effectiveOffense(bench);
       if (benchEff < bestBreakerEff) continue;
       const switchPreview = step(state, { type: 'switch_active', memberIndex: i }, CONTENT_PACK);
       if (switchPreview.lastEvents.some((ev) => ev.type === 'action_ignored')) continue;
+      const switchedMember = switchPreview.party.members[i];
+      if (
+        switchPreview.phase !== 'battle' ||
+        switchedMember === undefined ||
+        switchedMember.hp <= 0 ||
+        switchedMember.hp / Math.max(1, switchedMember.maxHp) < 0.4
+      ) {
+        continue;
+      }
       if (benchEff > bestBreakerEff || bestBreakerIdx === -1) {
         bestBreakerEff = benchEff;
         bestBreakerIdx = i;
@@ -1198,11 +1335,12 @@ export function decideBattleAction(state: RunState, mirror: BattleUiMirror): Bot
         if (!effFactors.conditionMet && cond !== null) {
           if (cond.kind === 'min_weakness' && setup.weaknessStacks > 0 && !killsEffTarget) {
             score += 70;
-          } else if (cond.kind === 'shield_broken' && effTarget.shield > 0 && hasStrip) {
+          } else if (cond.kind === 'shield_broken' && effTarget.shield > 0 && hasStrip && !killsEffTarget) {
             score += 75;
           } else if (
             cond.kind === 'advantage_hits' &&
             rel === 'advantage' &&
+            !killsEffTarget &&
             skillDealsDirectHit(def, {
               isAlreadyActive: true,
               targetRow: effTarget.row,
@@ -1724,24 +1862,22 @@ export function decideExploreAction(
     };
   }
 
-  const moveStepFromPath = (pathDirs: readonly Direction[], reason: string): BotActionPlan => {
-    const dir = pathDirs[0]!;
-    return {
-      keys: [DIR_TO_KEY[dir]],
-      simInput: { type: 'move', dir },
-      reason,
-    };
-  };
-
   // On 4F corrode_tide warning turns (next step triggers 'surge'), avoid stepping onto flooded tiles
-  // when a dry first-step route exists within detour budget.
+  // when a dry first-step route exists within detour budget; if standing on a dry tile and the only
+  // path forward enters a flooded chokepoint (with no adjacent enemy), wait ('Space') to let surge pass.
   const surgeAvoidFirstSteps = new Set<string>();
+  let standingOnDryBeforeSurge = false;
+  let adjacentEnemyThreat = false;
   if (
     state.floorThemeMode === true &&
     state.floorTheme?.ruleId === 'corrode_tide' &&
     state.floorTheme.corrodeTide?.phase === 'warning'
   ) {
     const mask = state.floorTheme.corrodeTide.floodedMask;
+    standingOnDryBeforeSurge = mask[pos.y * dungeon.width + pos.x] !== true;
+    adjacentEnemyThreat = unresolvedEncounters.some(
+      (e) => Math.abs(e.pos.x - pos.x) + Math.abs(e.pos.y - pos.y) <= 2,
+    );
     for (const dir of DIRECTIONS) {
       const vec = DIR_VEC[dir];
       const nx = pos.x + vec.dx;
@@ -1752,6 +1888,30 @@ export function decideExploreAction(
     }
   }
   const tideFirstStepGuard = surgeAvoidFirstSteps.size > 0 ? surgeAvoidFirstSteps : undefined;
+
+  const moveStepFromPath = (pathDirs: readonly Direction[], reason: string): BotActionPlan => {
+    const dir = pathDirs[0]!;
+    if (
+      options.stepsOnFloor < 120 &&
+      standingOnDryBeforeSurge &&
+      !adjacentEnemyThreat &&
+      tideFirstStepGuard !== undefined
+    ) {
+      const vec = DIR_VEC[dir];
+      if (tideFirstStepGuard.has(`${pos.x + vec.dx},${pos.y + vec.dy}`)) {
+        return {
+          keys: ['Space'],
+          simInput: { type: 'wait' },
+          reason: 'wait_4f_tide_surge',
+        };
+      }
+    }
+    return {
+      keys: [DIR_TO_KEY[dir]],
+      simInput: { type: 'move', dir },
+      reason,
+    };
+  };
 
   const smartPath = (targets: ReadonlySet<string>): readonly Direction[] | null => {
     const direct = bfsPath(dungeon, pos, targets, false);
@@ -1842,6 +2002,14 @@ export function decideExploreAction(
   }
 
   // 6. Unclaimed shrines (high value relics)
+  const cautiousOnFloor1 =
+    state.floor === 1 &&
+    unresolvedEncounters.some((e) => e.tier === 'elite') &&
+    (health.faintedCount > 0 ||
+      health.avgHpRatio < 0.72 ||
+      (state.floorHostility ?? 0) >= 5 ||
+      state.stats.encountersAvoided > 0 ||
+      state.relics.some((r) => r.id === 'relic_night_lantern'));
   const unclaimedShrines = dungeon.shrines.filter((s) => !s.claimed);
   if (unclaimedShrines.length > 0) {
     const onShrine = unclaimedShrines.some((s) => s.pos.x === pos.x && s.pos.y === pos.y);
@@ -1853,15 +2021,7 @@ export function decideExploreAction(
       };
     }
     const shrineTargets = new Set(unclaimedShrines.map((s) => pointKey(s.pos)));
-    const cautiousShrineOnFloor1 =
-      state.floor === 1 &&
-      unresolvedEncounters.some((e) => e.tier === 'elite') &&
-      (health.faintedCount > 0 ||
-        health.avgHpRatio < 0.72 ||
-        (state.floorHostility ?? 0) >= 5 ||
-        state.stats.encountersAvoided > 0 ||
-        state.relics.some((r) => r.id === 'relic_night_lantern'));
-    const path = cautiousShrineOnFloor1
+    const path = cautiousOnFloor1
       ? bfsPath(dungeon, pos, shrineTargets, true)
       : smartPath(shrineTargets);
     if (path !== null && path.length > 0 && path.length <= 28) {
@@ -1869,7 +2029,7 @@ export function decideExploreAction(
     }
   }
 
-  // 6b. Unopened treasure vaults when vaultMode is active (`?vault=1`)
+  // 6b. Unopened treasure vaults when vaultMode is active (respecting F1 elite caution)
   if (state.vaultMode === true) {
     const unopenedVaults = (dungeon.vaults ?? []).filter((v) => !v.opened);
     if (unopenedVaults.length > 0) {
@@ -1882,7 +2042,9 @@ export function decideExploreAction(
         };
       }
       const vaultTargets = new Set(unopenedVaults.map((v) => pointKey(v.pos)));
-      const path = smartPath(vaultTargets);
+      const path = cautiousOnFloor1
+        ? bfsPath(dungeon, pos, vaultTargets, true)
+        : smartPath(vaultTargets);
       if (path !== null && path.length > 0 && path.length <= 28) {
         return moveStepFromPath(path, 'seek_vault');
       }
@@ -1914,7 +2076,7 @@ export function decideExploreAction(
   }
 
   // 9. Optional nearby encounter when party is healthy (enriches battles & pact collection),
-  // but never divert into optional fights once final-floor stairs are unlocked!
+  // respecting 4F corrode_tide surge avoidance and trap safety — never divert once F5 stairs unlock!
   if (
     !(dungeon.stairsUnlocked && state.floor === state.maxFloors) &&
     health.faintedCount === 0 &&
@@ -1924,7 +2086,12 @@ export function decideExploreAction(
   ) {
     const commons = unresolvedEncounters.filter((e) => e.tier === 'common');
     const encTargets = new Set(commons.map((e) => pointKey(e.pos)));
-    const path = bfsPath(dungeon, pos, encTargets, false);
+    const avoidTrapsForOptional = state.trapMode === true;
+    const path =
+      bfsPath(dungeon, pos, encTargets, false, avoidTrapsForOptional, tideFirstStepGuard) ??
+      (tideFirstStepGuard !== undefined
+        ? null
+        : bfsPath(dungeon, pos, encTargets, false, false, undefined));
     if (path !== null && path.length > 0 && path.length <= 7) {
       return moveStepFromPath(path, 'seek_nearby_encounter');
     }
@@ -2288,6 +2455,22 @@ export function verifyDomMatchesShadow(
             errors.push(
               `${prefix}binding chance mismatch: DOM=${String(dom.bindingChancePct)}% vs shadow=${expectedPct}%`,
             );
+          }
+          // R50 5th pact chip lockstep (`▲ 契修 +N%` / `▼ 契修 -N%`, omitted when 0; symmetric negative rounding)
+          if (dom.bindingBonusPct !== undefined) {
+            const rawBonusBp = effectiveFactors.breakdown.bonusBp ?? 0;
+            const expectedSignedPct =
+              rawBonusBp > 0
+                ? Math.round(rawBonusBp / 100)
+                : rawBonusBp < 0
+                  ? -Math.round(-rawBonusBp / 100)
+                  : 0;
+            const expectedBonusPct = expectedSignedPct !== 0 ? expectedSignedPct : null;
+            if (dom.bindingBonusPct !== expectedBonusPct) {
+              errors.push(
+                `${prefix}binding bonusBp chip mismatch: DOM=${String(dom.bindingBonusPct)} vs shadow=${String(expectedBonusPct)}`,
+              );
+            }
           }
         }
       }

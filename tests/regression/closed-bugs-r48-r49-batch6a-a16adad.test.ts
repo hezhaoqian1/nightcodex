@@ -41,15 +41,13 @@ import {
   drawUnitStatusAuras,
   type UnitStatusAuraInput,
 } from '../../src/render/statusAura';
+import { resolveBrowserRunModeFlags } from '../../src/save/browserModes';
 import {
   loadRunSave,
   saveRunState,
   type StorageLike,
 } from '../../src/save/storage';
-import {
-  buildStageDungeonView,
-  parseFloorThemeModeQuery,
-} from '../../src/scenes/ExploreScene';
+import { buildStageDungeonView } from '../../src/scenes/ExploreScene';
 import {
   buildCorrodeTideMask,
   computeVisible,
@@ -381,6 +379,44 @@ function installMinimalHudDom(): { readonly host: StubElement; restore(): void }
 
 function stripCssComments(css: string): string {
   return css.replace(/\/\*[\s\S]*?\*\//g, '');
+}
+
+function extractMediaBlocks(css: string): Array<{ readonly query: string; readonly body: string }> {
+  const blocks: Array<{ readonly query: string; readonly body: string }> = [];
+  const mediaRe = /@media\b/g;
+  let match: RegExpExecArray | null;
+  while ((match = mediaRe.exec(css)) !== null) {
+    const openBrace = css.indexOf('{', match.index + match[0].length);
+    if (openBrace === -1) break;
+    const query = css.slice(match.index + match[0].length, openBrace).trim();
+    let depth = 1;
+    let i = openBrace + 1;
+    let quote: string | null = null;
+    while (i < css.length && depth > 0) {
+      const ch = css[i]!;
+      if (quote !== null) {
+        if (ch === '\\') {
+          i += 2;
+          continue;
+        }
+        if (ch === quote) {
+          quote = null;
+        }
+      } else if (ch === '"' || ch === "'") {
+        quote = ch;
+      } else if (ch === '{') {
+        depth += 1;
+      } else if (ch === '}') {
+        depth -= 1;
+      }
+      i += 1;
+    }
+    if (depth === 0) {
+      blocks.push({ query, body: css.slice(openBrace + 1, i - 1) });
+      mediaRe.lastIndex = i;
+    }
+  }
+  return blocks;
 }
 
 describe('Round 6 Regression Guards — Batch 6A+6B, Codex Pact -1, battleRewardMode, includeEliteTrial, R48/R49, FX R2 & FOV/Altar (main @ ec43429)', () => {
@@ -826,18 +862,23 @@ describe('Round 6 Regression Guards — Batch 6A+6B, Codex Pact -1, battleReward
             floor4TideChecked += 1;
           }
 
-          // Pure markEliteTrialResolved lifecycle & post-resolve ASCII removal (Audit 2.6)
+          // Pure markEliteTrialResolved lifecycle & unconditional post-resolve ASCII removal (Audit 2.6)
           if (!lifecycleChecked) {
-            const target = trials[0]!;
-            expect(target.resolved).toBe(false);
-            const afterResolve = markEliteTrialResolved(trialFloor, target.id);
-            expect(trialFloor.eliteTrials![0]!.resolved).toBe(false);
-            expect(afterResolve.eliteTrials![0]!.resolved).toBe(true);
-            if (trials.length === 1) {
-              expect(renderDungeonAscii(afterResolve, 'full')).not.toContain('*');
+            let afterResolve = trialFloor;
+            for (const trial of trials) {
+              expect(trial.resolved).toBe(false);
+              const prev = afterResolve;
+              afterResolve = markEliteTrialResolved(afterResolve, trial.id);
+              expect(
+                trialFloor.eliteTrials!.find((t) => t.id === trial.id)!.resolved,
+              ).toBe(false);
+              expect(
+                afterResolve.eliteTrials!.find((t) => t.id === trial.id)!.resolved,
+              ).toBe(true);
+              expect(afterResolve).not.toBe(prev);
+              expect(markEliteTrialResolved(afterResolve, trial.id)).toBe(afterResolve);
             }
-            const afterSecond = markEliteTrialResolved(afterResolve, target.id);
-            expect(afterSecond).toBe(afterResolve);
+            expect(renderDungeonAscii(afterResolve, 'full')).not.toContain('*');
             lifecycleChecked = true;
           }
         }
@@ -850,11 +891,12 @@ describe('Round 6 Regression Guards — Batch 6A+6B, Codex Pact -1, battleReward
   });
 
   it('Guard #5 (UI e4cd9f2 R48+R49): ?floorTheme=1 + live 4F non-lethal corrode_tide, pactSetupHint +/- controls, 720p --structured CSS & behavioral mountHud whisper hiding', () => {
-    // 1. parseFloorThemeModeQuery handles case-insensitivity, 1/true, hash stripping, and defaults false
-    expect(parseFloorThemeModeQuery('?seed=42&floorTheme=1')).toBe(true);
-    expect(parseFloorThemeModeQuery('?FLOORTHEME=true#top')).toBe(true);
-    expect(parseFloorThemeModeQuery('?seed=42&vault=1&trap=1')).toBe(false);
-    expect(parseFloorThemeModeQuery('?floorTheme=0')).toBe(false);
+    // 1. Live resolveBrowserRunModeFlags governs browser floorThemeMode default & query overrides (Audit 2.6)
+    expect(resolveBrowserRunModeFlags('').floorThemeMode).toBe(true);
+    expect(resolveBrowserRunModeFlags('?legacy=1').floorThemeMode).toBe(false);
+    expect(resolveBrowserRunModeFlags('?floorTheme=0').floorThemeMode).toBe(false);
+    expect(resolveBrowserRunModeFlags('?legacy=1&floorTheme=1').floorThemeMode).toBe(true);
+    expect(resolveBrowserRunModeFlags('?legacy=1&FLOORTHEME=true#top').floorThemeMode).toBe(true);
 
     // 2. ViewModel exposes dungeon.floorTheme ONLY when floorThemeMode=true
     const offRun = createRun(42, { starterParty: DEFAULT_STARTERS, maxFloors: 5, content: CONTENT_PACK });
@@ -1031,17 +1073,38 @@ describe('Round 6 Regression Guards — Batch 6A+6B, Codex Pact -1, battleReward
     );
     expect(baseCampSrc).toContain('nc-basecamp-loadout-detail--structured');
     expect(baseCampSrc).toContain('nc-basecamp-loadout-detail-line');
-    // Match responsive `--structured` override blocks (720p & 1024x640 explicitly unset line-clamping; <=660px adds scroll)
-    const structuredBlocks = [
-      ...stylesClean.matchAll(
-        /\.nc-basecamp-loadout-detail\.nc-basecamp-loadout-detail--structured\s*\{([^}]*)\}/g,
+    // Audit 2.6: Scope responsive `--structured` overrides to the actual 720p & 1024x640 @media blocks (not global match)
+    const mediaBlocks = extractMediaBlocks(stylesClean);
+    const structuredRuleRe =
+      /\.nc-basecamp-loadout-detail\.nc-basecamp-loadout-detail--structured\s*\{([^}]*)\}/g;
+    const hasUnclampedStructuredRule = (mediaBody: string): boolean =>
+      [...mediaBody.matchAll(structuredRuleRe)].some((m) => {
+        const body = m[1]!;
+        return (
+          /-webkit-line-clamp\s*:\s*unset/.test(body) &&
+          /line-clamp\s*:\s*none/.test(body) &&
+          /overflow\s*:\s*visible/.test(body)
+        );
+      });
+
+    const media720pBlocks = mediaBlocks.filter((b) =>
+      /max-height\s*:\s*(?:780|760)px/.test(b.query),
+    );
+    expect(media720pBlocks.some((b) => hasUnclampedStructuredRule(b.body))).toBe(true);
+
+    const media1024x640Blocks = mediaBlocks.filter(
+      (b) => /max-width\s*:\s*1120px/.test(b.query) && /max-height\s*:\s*680px/.test(b.query),
+    );
+    expect(media1024x640Blocks.some((b) => hasUnclampedStructuredRule(b.body))).toBe(true);
+
+    const mediaCompactScrollBlocks = mediaBlocks.filter((b) =>
+      /max-height\s*:\s*660px/.test(b.query),
+    );
+    expect(
+      mediaCompactScrollBlocks.some((b) =>
+        [...b.body.matchAll(structuredRuleRe)].some((m) => /overflow-y\s*:\s*auto/.test(m[1]!)),
       ),
-    ];
-    const unclampedBlocks = structuredBlocks.filter((m) => {
-      const body = m[1]!;
-      return /-webkit-line-clamp\s*:\s*unset/.test(body) && /line-clamp\s*:\s*none/.test(body);
-    });
-    expect(unclampedBlocks.length).toBeGreaterThanOrEqual(2);
+    ).toBe(true);
 
     // Behavioral mountHud check for R49-B P2 #2: .nc-whisper-bar hides on shrine/sanctuary/vault modals & restores when cleared
     const dom = installMinimalHudDom();

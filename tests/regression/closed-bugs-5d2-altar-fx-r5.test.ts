@@ -330,30 +330,68 @@ function makeTrackedDungeonRng(seed: number): { readonly rng: DungeonRng; readon
 
 describe('Round 5 Regression Guards — Batch 5D-2 96 encounters, includeAltar & mon-fx (main @ 78f1950)', () => {
   it('Guard #1 (5D-2 + Core): 96-encounter pack has all 16 new IDs, 0 same-floor dedupe duplicates, 0 RNG drift, and roundtrips save/load', () => {
-    const packById = new Map(
-      CONTENT_PACK.encounters
-        .filter((e): e is typeof e & { readonly encounterId: string } => typeof e.encounterId === 'string' && e.encounterId.length > 0)
-        .map((e) => [e.encounterId, e]),
-    );
-    expect(packById.size).toBeGreaterThanOrEqual(96);
+    type ContentEncounterEntry = (typeof CONTENT_PACK.encounters)[number];
+    const packEntriesById = new Map<string, ContentEncounterEntry[]>();
+    for (const entry of CONTENT_PACK.encounters) {
+      if (typeof entry.encounterId !== 'string' || entry.encounterId.length === 0) continue;
+      const list = packEntriesById.get(entry.encounterId);
+      if (list !== undefined) list.push(entry);
+      else packEntriesById.set(entry.encounterId, [entry]);
+    }
+    expect(packEntriesById.size).toBeGreaterThanOrEqual(96);
 
-    // Every authored encounter has a unique unordered enemy-species pair; index all 16 Batch 5D-2 pairs
-    const batch5D2PairToAuthored = new Map<
-      string,
-      { readonly id: string; readonly expectedOrderedSpecies: readonly string[] }
-    >();
+    const alignOrderedSpecies = (entry: ContentEncounterEntry): readonly string[] => {
+      if (entry.enemySlots !== undefined && entry.enemySlots.length > 0) {
+        const raw = entry.enemySlots.map((s) => s.speciesId.trim());
+        const leadIdx = raw.indexOf(entry.speciesId.trim());
+        if (leadIdx <= 0) return raw;
+        const aligned = [raw[leadIdx]!];
+        for (let i = 0; i < raw.length; i += 1) {
+          if (i !== leadIdx) aligned.push(raw[i]!);
+        }
+        return aligned;
+      }
+      return entry.partnerSpeciesId !== undefined
+        ? [entry.speciesId.trim(), entry.partnerSpeciesId.trim()]
+        : [entry.speciesId.trim()];
+    };
+
+    // Index all 16 Batch 5D-2 encounters by exact encounterId and resolve live RunState battles via unique (tier, orderedSpecies)
+    interface Authored5D2Lookup {
+      readonly id: string;
+      readonly tier: EncounterNode['tier'];
+      readonly floorMin: number;
+      readonly floorMax: number;
+      readonly expectedOrderedSpecies: readonly string[];
+    }
+    const batch5D2ByTierAndOrder = new Map<string, Authored5D2Lookup[]>();
     for (const id of BATCH_5D2_ENCOUNTER_IDS) {
-      const authored = packById.get(id);
-      expect(authored).toBeDefined();
-      const speciesList =
-        authored!.enemySlots !== undefined && authored!.enemySlots.length > 0
-          ? authored!.enemySlots.map((s) => s.speciesId)
-          : authored!.partnerSpeciesId !== undefined
-            ? [authored!.speciesId, authored!.partnerSpeciesId]
-            : [authored!.speciesId];
-      const pairKey = [...speciesList].sort().join('+');
-      expect(batch5D2PairToAuthored.has(pairKey)).toBe(false);
-      batch5D2PairToAuthored.set(pairKey, { id, expectedOrderedSpecies: speciesList });
+      const entries = packEntriesById.get(id);
+      expect(entries, `missing Batch 5D-2 encounterId ${id}`).toBeDefined();
+      expect(entries!.length).toBeGreaterThan(0);
+      for (const authored of entries!) {
+        expect(authored.encounterId).toBe(id);
+        const orderedSpecies = alignOrderedSpecies(authored);
+        const lookupKey = `${authored.tier}:${orderedSpecies.join('->')}`;
+        const existing = batch5D2ByTierAndOrder.get(lookupKey) ?? [];
+        const overlapsExisting = existing.some(
+          (e) =>
+            e.id !== id &&
+            e.floorMin <= authored.floorMax &&
+            authored.floorMin <= e.floorMax,
+        );
+        expect(overlapsExisting, `overlapping (floor,tier,orderedSpecies) key ${lookupKey}`).toBe(
+          false,
+        );
+        existing.push({
+          id,
+          tier: authored.tier,
+          floorMin: authored.floorMin,
+          floorMax: authored.floorMax,
+          expectedOrderedSpecies: orderedSpecies,
+        });
+        batch5D2ByTierAndOrder.set(lookupKey, existing);
+      }
     }
 
     const baseLoadout = {
@@ -401,17 +439,24 @@ describe('Round 5 Regression Guards — Batch 5D-2 96 encounters, includeAltar &
           const b = stepIntoEncounter(dedupeState, node);
           expect(b).not.toBeNull();
           expect(b!.battle).not.toBeNull();
-          const pairKey = [...b!.battle!.enemies.map((e) => e.speciesId)].sort().join('+');
-          const matched5D2 = batch5D2PairToAuthored.get(pairKey);
+          const orderedSpecies = b!.battle!.enemies.map((e) => e.speciesId);
+          const lookupKey = `${node.tier}:${orderedSpecies.join('->')}`;
+          const matchedCandidates = (batch5D2ByTierAndOrder.get(lookupKey) ?? []).filter(
+            (c) => floorNum >= c.floorMin && floorNum <= c.floorMax,
+          );
+          expect(matchedCandidates.length).toBeLessThanOrEqual(1);
+          const matched5D2 = matchedCandidates[0];
           if (matched5D2 !== undefined) {
             seen5D2Ids.add(matched5D2.id);
             // Live sim aligns enemies[0] to overworld node.speciesId (`alignEncounterSlotsToLead`),
-            // preserving exact enemy count & boss flag!
+            // preserving exact ordered species, tier & boss flag!
+            expect(orderedSpecies).toEqual(matched5D2.expectedOrderedSpecies);
             expect(b!.battle!.enemies[0]?.speciesId).toBe(node.speciesId);
-            expect(b!.battle!.enemies.length).toBe(matched5D2.expectedOrderedSpecies.length);
+            expect(node.tier).toBe(matched5D2.tier);
             expect(b!.battle!.isBoss).toBe(node.tier === 'boss');
           }
           if (node.tier === 'common') {
+            const pairKey = [...orderedSpecies].sort().join('+');
             expect(dedupePairs.has(pairKey)).toBe(false);
             dedupePairs.add(pairKey);
           }
@@ -607,14 +652,32 @@ describe('Round 5 Regression Guards — Batch 5D-2 96 encounters, includeAltar &
     });
     const firstEnc = run.dungeon.encounters.find((e) => !e.resolved);
     expect(firstEnc).toBeDefined();
-    const battleRun = stepIntoEncounter(run, firstEnc!);
-    expect(battleRun).not.toBeNull();
-    expect(battleRun!.battle).not.toBeNull();
-    const vm = projectRunStateToViewModel(battleRun!, { content: CONTENT_PACK });
+    let liveBattle = stepIntoEncounter(run, firstEnc!);
+    expect(liveBattle).not.toBeNull();
+    expect(liveBattle!.battle).not.toBeNull();
+    let vm = projectRunStateToViewModel(liveBattle!, { content: CONTENT_PACK });
     expect(vm.battle).not.toBeNull();
 
-    const liveUnits = [...vm.battle!.allies, ...vm.battle!.foes];
+    const hasUnitAura = (unit: NonNullable<typeof vm.battle>['allies'][number]): boolean =>
+      hasVisibleStatusAura({
+        shield: unit.shield,
+        weakness: unit.weakness,
+        statuses: unit.statuses,
+        ...(unit.clanTelemetry !== undefined ? { clanTelemetry: unit.clanTelemetry } : {}),
+      });
+
+    let liveUnits = [...vm.battle!.allies, ...vm.battle!.foes];
+    // Deterministically ensure at least one live unit carries a visible status/shield via real sim action
+    for (let skillIndex = 0; skillIndex < 3 && !liveUnits.some(hasUnitAura); skillIndex += 1) {
+      const next = step(liveBattle!, { type: 'use_skill', skillIndex }, CONTENT_PACK);
+      if (next.phase === 'battle' && next.battle !== null) {
+        liveBattle = next;
+        vm = projectRunStateToViewModel(liveBattle, { content: CONTENT_PACK });
+        liveUnits = [...vm.battle!.allies, ...vm.battle!.foes];
+      }
+    }
     expect(liveUnits.length).toBeGreaterThanOrEqual(2);
+    expect(liveUnits.some(hasUnitAura)).toBe(true);
     const liveSpy = createAuraCanvasSpy();
     for (const unit of liveUnits) {
       const auraInput: UnitStatusAuraInput = {

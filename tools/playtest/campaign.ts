@@ -1,5 +1,10 @@
 import { CONTENT_PACK } from '../../src/data/content-pack';
 import {
+  DEFAULT_BROWSER_RUN_MODE_FLAGS,
+  resolveBrowserRunModeFlags,
+  type BrowserRunModeFlags,
+} from '../../src/save/browserModes';
+import {
   META_STORAGE_KEY,
   RUN_STORAGE_KEY,
   evaluateMetaProgress,
@@ -14,6 +19,7 @@ import {
 } from '../../src/save/storage';
 import {
   attachMeasuredHzToEnvironment,
+  effectiveHzFromMedianMs,
   sleep,
   type BrowserErrorEvent,
   type CdpBrowserClient,
@@ -37,6 +43,8 @@ import {
   playRunOnPage,
   validateBattleEntries,
   validateCrossRunHzComparability,
+  validateCrossRunPerfComparability,
+  validateRunPerfBudget,
   verifyMotionPreset,
   waitForAppReady,
   waitForBaseCampOpen,
@@ -46,7 +54,12 @@ import {
   type MotionPreset,
   type PlaythroughSummary,
 } from './playthrough';
-import { createShadowRun, createShadowRunFromMeta, hashShadow } from './strategy';
+import {
+  createShadowRun,
+  createShadowRunFromMeta,
+  hashShadow,
+  serializeBrowserRunModeQuery,
+} from './strategy';
 
 export const DEFAULT_CAMPAIGN_SEED = 20261128;
 
@@ -156,6 +169,7 @@ export interface CampaignReport {
   readonly totalDesyncErrors: number;
   readonly extraErrors: readonly BrowserErrorEvent[];
   readonly screenshots: readonly string[];
+  readonly perfComparabilityNotes?: readonly string[];
   readonly failureReasons: readonly string[];
 }
 
@@ -167,6 +181,7 @@ export interface RunBaseCampCampaignOptions {
   readonly preset: MotionPreset;
   readonly maxSteps: number;
   readonly screenshotsDir: string | null;
+  readonly browserModes?: BrowserRunModeFlags;
   readonly label?: string;
 }
 
@@ -721,23 +736,29 @@ async function verifySettlementAndStorage(
  */
 export function resolveCampaignMeasuredHz(
   ...runs: ReadonlyArray<
-    | Pick<PlaythroughSummary, 'framePacing' | 'reloadSegments'>
+    | (Pick<PlaythroughSummary, 'framePacing' | 'reloadSegments'> &
+        Partial<Pick<PlaythroughSummary, 'battleEntries'>>)
     | null
     | undefined
   >
 ): number | null {
   const positiveHz: number[] = [];
+  const pushPositive = (hz: number | undefined): void => {
+    if (typeof hz === 'number' && Number.isFinite(hz) && hz > 0) {
+      positiveHz.push(hz);
+    }
+  };
   for (const run of runs) {
     if (run == null) continue;
-    const candidates = [
-      run.framePacing.effectiveHz,
-      run.reloadSegments?.preReload.effectiveHz,
-      run.reloadSegments?.postReload.effectiveHz,
-    ];
-    for (const hz of candidates) {
-      if (typeof hz === 'number' && Number.isFinite(hz) && hz > 0) {
-        positiveHz.push(hz);
+    pushPositive(run.framePacing.effectiveHz);
+    pushPositive(run.reloadSegments?.preReload.effectiveHz);
+    pushPositive(run.reloadSegments?.postReload.effectiveHz);
+    for (const entry of run.battleEntries ?? []) {
+      pushPositive(entry.segmentEffectiveHz);
+      if (entry.segmentMedianMs !== undefined) {
+        pushPositive(effectiveHzFromMedianMs(entry.segmentMedianMs));
       }
+      pushPositive(effectiveHzFromMedianMs(entry.medianMs));
     }
   }
   return positiveHz.length > 0 ? Math.min(...positiveHz) : null;
@@ -748,9 +769,19 @@ export async function runBaseCampCampaign(
 ): Promise<CampaignReport> {
   const wallStart = Date.now();
   const label = options.label ?? 'campaign';
-  // Keep URL query-free on default 5-floor runs so ExploreScene enables persistRun=true & persistMeta=true.
+  const requestedModes = options.browserModes ?? DEFAULT_BROWSER_RUN_MODE_FLAGS;
+  const queryParts: string[] = [];
+  if (options.floors !== 5) {
+    queryParts.push(`floors=${options.floors}`);
+  }
+  const modeQuery = serializeBrowserRunModeQuery(requestedModes);
+  if (modeQuery.length > 0) {
+    queryParts.push(modeQuery);
+  }
+  // Keep URL query-free on default 5-floor 6-mode runs (never add seed= or fresh=1 so persistence stays active).
   const bootUrl =
-    options.floors === 5 ? `${options.baseUrl}/` : `${options.baseUrl}/?floors=${options.floors}`;
+    queryParts.length > 0 ? `${options.baseUrl}/?${queryParts.join('&')}` : `${options.baseUrl}/`;
+  const resolvedBrowserModes = resolveBrowserRunModeFlags(bootUrl);
 
   const failureReasons: string[] = [];
   const screenshots: string[] = [];
@@ -820,7 +851,9 @@ export async function runBaseCampCampaign(
     await sleep(60);
     await markGameplayReady(page);
 
-    const shadowRun1 = createShadowRun(DEFAULT_CAMPAIGN_SEED, options.floors);
+    const shadowRun1 = createShadowRun(DEFAULT_CAMPAIGN_SEED, options.floors, {
+      browserModes: resolvedBrowserModes,
+    });
     run1 = await playRunOnPage({
       page,
       initialShadow: shadowRun1,
@@ -854,6 +887,7 @@ export async function runBaseCampCampaign(
     if (!run1.motionVerification.passed) {
       failureReasons.push(`${run1.runLabel}: motion verification failed`);
     }
+    failureReasons.push(...validateRunPerfBudget(run1));
     failureReasons.push(...validateBattleEntries([run1], options.preset));
     if (run1.outcome !== 'victory' && run1.outcome !== 'gameover') {
       failureReasons.push(
@@ -1284,7 +1318,10 @@ export async function runBaseCampCampaign(
       DEFAULT_CAMPAIGN_SEED,
       metaBeforeRun2.runsAttempted,
     );
-    const shadowRun2 = createShadowRunFromMeta(expectedRun2Seed, options.floors, metaBeforeRun2);
+    const shadowRun2 = createShadowRunFromMeta(expectedRun2Seed, options.floors, metaBeforeRun2, {
+      browserModes: resolvedBrowserModes,
+      prevState: shadowRun1,
+    });
     const expectedRun2Hash = hashShadow(shadowRun2);
     const expectedPreRunBaseline = buildExpectedPreRunBaseline(
       metaBeforeRun2,
@@ -1591,9 +1628,7 @@ export async function runBaseCampCampaign(
     if (!run2.motionVerification.passed) {
       failureReasons.push(`${run2.runLabel}: motion verification failed after Base Camp F5`);
     }
-    if (run2.segmentHzDriftWarning !== undefined) {
-      failureReasons.push(`${run2.runLabel}: ${run2.segmentHzDriftWarning}`);
-    }
+    failureReasons.push(...validateRunPerfBudget(run2));
     const campaignHzSamples: MeasuredHzSample[] = [];
     if (run1 !== null) {
       campaignHzSamples.push({ label: run1.runLabel, effectiveHz: run1.framePacing.effectiveHz });
@@ -1655,6 +1690,8 @@ export async function runBaseCampCampaign(
     }
     const measuredHz = resolveCampaignMeasuredHz(run1, run2);
     const environment = attachMeasuredHzToEnvironment(options.environment, measuredHz);
+    const completedRuns = [run1, run2].filter((r): r is PlaythroughSummary => r !== null);
+    const perfComparabilityNotes = validateCrossRunPerfComparability(completedRuns, label);
     return {
       ok: failureReasons.length === 0 && totalBrowserErrors === 0 && totalDesyncErrors === 0,
       environment,
@@ -1675,6 +1712,7 @@ export async function runBaseCampCampaign(
       totalDesyncErrors,
       extraErrors,
       screenshots,
+      ...(perfComparabilityNotes.length > 0 ? { perfComparabilityNotes } : {}),
       failureReasons,
     };
   }

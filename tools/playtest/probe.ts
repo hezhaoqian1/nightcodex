@@ -124,6 +124,7 @@ export interface DomSnapshot {
   readonly bindingBarVisible: boolean;
   readonly bindingTargetName: string;
   readonly bindingChancePct: number | null;
+  readonly bindingBonusPct?: number | null;
   readonly conditionPillState: 'hidden' | 'met' | 'unmet';
   readonly pactHintVisible?: boolean;
   readonly pactHintText?: string;
@@ -409,7 +410,7 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
   const gameplayFrameDeltas = [];
   const perfPauseWindows = [];
   let activePerfPauseStart = null;
-  let skipNextGameplayRaf = false;
+  let skipGameplayRafRemaining = 0;
   let prevRafTs = null;
 
   const isInPerfPauseWindow = (startMs, durationMs) => {
@@ -424,6 +425,28 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
       }
     }
     return false;
+  };
+
+  const elapsedUnpausedMs = (startTs, endTs) => {
+    if (!(endTs > startTs)) {
+      return 0;
+    }
+    let paused = 0;
+    for (let i = 0; i < perfPauseWindows.length; i += 1) {
+      const w = perfPauseWindows[i];
+      const ovStart = Math.max(startTs, w.startTs);
+      const ovEnd = Math.min(endTs, w.endTs);
+      if (ovEnd > ovStart) {
+        paused += ovEnd - ovStart;
+      }
+    }
+    if (activePerfPauseStart !== null && endTs > activePerfPauseStart) {
+      const ovStart = Math.max(startTs, activePerfPauseStart);
+      if (endTs > ovStart) {
+        paused += endTs - ovStart;
+      }
+    }
+    return Math.max(0, endTs - startTs - paused);
   };
 
   let activeWalkSession = null;
@@ -482,12 +505,18 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
     if (activeBattleEntry.entranceActualStartTs === null) {
       activeBattleEntry.entranceActualStartTs = now;
     }
-    const hudMs = Math.max(0, now - activeBattleEntry.entranceActualStartTs);
+    const hudMs = elapsedUnpausedMs(activeBattleEntry.entranceActualStartTs, now);
     activeBattleEntry.hudVisibleAtMs = hudMs;
     const preHudFrames = activeBattleEntry.preHudFrames;
-    const preHudAvgDt =
-      preHudFrames > 0 ? activeBattleEntry.preHudWallSum / preHudFrames : 16.67;
-    const isLowHz = preHudFrames >= 4 && preHudAvgDt > 0 && Math.round(1000 / preHudAvgDt) < 50;
+    const preHudDeltas = activeBattleEntry.preHudFrameDeltas;
+    const preHudSorted = preHudDeltas.length > 0 ? preHudDeltas.slice().sort((a, b) => a - b) : [];
+    const preHudMedianDt =
+      preHudSorted.length > 0
+        ? percentile(preHudSorted, 0.5)
+        : preHudFrames > 0
+          ? activeBattleEntry.preHudWallSum / preHudFrames
+          : 16.67;
+    const isLowHz = preHudFrames >= 4 && preHudMedianDt > 0 && Math.round(1000 / preHudMedianDt) < 50;
     activeBattleEntry.postHudPerFrameCap = isLowHz
       ? Math.min(50, Math.max(12, activeBattleEntry.exactHudThresholdMs / preHudFrames))
       : 50;
@@ -544,10 +573,10 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
     if (prevRafTs !== null) {
       const dt = Math.max(0, ts - prevRafTs);
       const isPerfPaused = activePerfPauseStart !== null;
-      const isSkippedPostPauseRaf = !isPerfPaused && skipNextGameplayRaf;
+      const isSkippedPostPauseRaf = !isPerfPaused && skipGameplayRafRemaining > 0;
       if (!isPerfPaused) {
-        if (skipNextGameplayRaf) {
-          skipNextGameplayRaf = false;
+        if (skipGameplayRafRemaining > 0) {
+          skipGameplayRafRemaining -= 1;
         } else if (gameplayReadyTs !== null && prevRafTs >= gameplayReadyTs) {
           gameplayFrameDeltas.push(dt);
         } else {
@@ -626,6 +655,7 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
           } else if (activeBattleEntry.hudVisibleAtMs === null) {
             activeBattleEntry.preHudFrames += 1;
             activeBattleEntry.preHudWallSum += effectiveDt;
+            activeBattleEntry.preHudFrameDeltas.push(effectiveDt);
             activeBattleEntry.clampedElapsedBeforeHudMs += Math.min(effectiveDt, 50);
           }
         }
@@ -642,9 +672,9 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
               activeBattleEntry.clampedElapsedSinceHudMs >= activeBattleEntry.effectiveRemainingAfterHudMs
             ) {
               const now = performance.now();
-              activeBattleEntry.entranceFinishedAtMs = Math.max(
-                0,
-                now - activeBattleEntry.entranceActualStartTs,
+              activeBattleEntry.entranceFinishedAtMs = elapsedUnpausedMs(
+                activeBattleEntry.entranceActualStartTs,
+                now,
               );
               activeBattleEntry.entranceFinishedTs = now;
             }
@@ -834,6 +864,22 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
     const bindingChanceText = chanceEl ? String(chanceEl.textContent || '').trim() : '';
     const chanceMatch = /(\\d+)\\s*%/.exec(bindingChanceText);
     const bindingChancePct = chanceMatch ? Number.parseInt(chanceMatch[1], 10) : null;
+    let bindingBonusPct = null;
+    if (bindingBarVisible) {
+      const factorChips = Array.from(document.querySelectorAll('.nc-binding-factors .nc-factor-chip'));
+      for (let i = 0; i < factorChips.length; i += 1) {
+        const chip = factorChips[i];
+        if (!chip || chip.hidden) continue;
+        const m = /^[▲▼]\\s*契修\\s*([+-]?\\d+)\\s*%$/.exec(String(chip.textContent || '').trim());
+        if (m) {
+          const parsed = Number.parseInt(m[1], 10);
+          if (Number.isFinite(parsed)) {
+            bindingBonusPct = parsed;
+          }
+          break;
+        }
+      }
+    }
     const conditionPillEl = document.querySelector('.nc-condition-pill');
     const conditionPillState =
       !bindingBarVisible || !conditionPillEl || conditionPillEl.hidden
@@ -930,6 +976,7 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
       bindingBarVisible,
       bindingTargetName,
       bindingChancePct,
+      bindingBonusPct,
       conditionPillState,
       pactHintVisible,
       pactHintText,
@@ -967,7 +1014,7 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
         const endTs = performance.now();
         perfPauseWindows.push({ startTs: activePerfPauseStart, endTs });
         activePerfPauseStart = null;
-        skipNextGameplayRaf = true;
+        skipGameplayRafRemaining = 2;
         return endTs;
       }
       return performance.now();
@@ -1104,6 +1151,7 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
         frameDeltas: [],
         preHudFrames: 0,
         preHudWallSum: 0,
+        preHudFrameDeltas: [],
         clampedElapsedBeforeHudMs: 0,
         clampedElapsedSinceHudMs: 0,
         hudVisibleAtMs: null,
@@ -1201,9 +1249,15 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
         speciesId: entry.speciesId,
         expectedTotalMs: entry.expectedTotalMs,
         expectedInputUnlockMs: entry.expectedInputUnlockMs,
-        hudVisibleMs: round2(entry.hudVisibleAtMs !== null ? entry.hudVisibleAtMs : endTs - windowStartTs),
+        hudVisibleMs: round2(
+          entry.hudVisibleAtMs !== null
+            ? entry.hudVisibleAtMs
+            : elapsedUnpausedMs(windowStartTs, endTs),
+        ),
         entranceDurationMs: round2(
-          entry.entranceFinishedAtMs !== null ? entry.entranceFinishedAtMs : endTs - windowStartTs,
+          entry.entranceFinishedAtMs !== null
+            ? entry.entranceFinishedAtMs
+            : elapsedUnpausedMs(windowStartTs, endTs),
         ),
         frameCount: deltas.length,
         medianMs: round2(medianMs),
@@ -1229,7 +1283,7 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
       completedBattleEntries.length = 0;
       perfPauseWindows.length = 0;
       activePerfPauseStart = null;
-      skipNextGameplayRaf = false;
+      skipGameplayRafRemaining = 0;
       gameplayReadyTs = null;
       battleEntryCounter = 0;
       activeBattleEntry = null;

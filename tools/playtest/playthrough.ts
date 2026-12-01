@@ -213,6 +213,7 @@ export interface PlaythroughSummary {
   readonly wallDurationMs: number;
   readonly gameplayWallDurationMs: number;
   readonly screenshotPausedMs: number;
+  readonly canvasCheckPausedMs?: number;
   readonly reloadPausedMs: number;
   readonly motionVerification: MotionVerification;
   readonly framePacing: FramePacingSummary;
@@ -446,17 +447,24 @@ export interface MeasuredHzSample {
 
 /**
  * Validates that a set of measured Hz samples (runs, reload segments, walk bursts) are
- * mutually comparable (no >=20% effectiveHz drift and never mixing <50Hz low-Hz with >=50Hz 60Hz).
+ * mutually comparable (no 0Hz/unmeasured sample, no >=20% effectiveHz drift, and never
+ * mixing <50Hz low-Hz with >=50Hz canonical 60Hz).
  */
 export function validateCrossRunHzComparability(
   samples: readonly MeasuredHzSample[],
   scopeLabel: string,
 ): readonly string[] {
-  const valid = samples.filter((s) => Number.isFinite(s.effectiveHz) && s.effectiveHz > 0);
-  if (valid.length < 2) {
+  const invalid = samples.filter((s) => !Number.isFinite(s.effectiveHz) || s.effectiveHz <= 0);
+  if (invalid.length > 0) {
+    const detail = invalid.map((s) => `${s.label}=${String(s.effectiveHz)}Hz`).join(', ');
+    return [
+      `${scopeLabel}: non-comparable effectiveHz — invalid/unmeasured 0Hz sample(s) [${detail}]`,
+    ];
+  }
+  if (samples.length < 2) {
     return [];
   }
-  const hzVals = valid.map((s) => Math.round(s.effectiveHz));
+  const hzVals = samples.map((s) => Math.round(s.effectiveHz));
   const minHz = Math.min(...hzVals);
   const maxHz = Math.max(...hzVals);
   if (maxHz <= 0) {
@@ -465,12 +473,71 @@ export function validateCrossRunHzComparability(
   const driftPct = Math.round(((maxHz - minHz) / maxHz) * 10000) / 100;
   const crossesCanonical50Hz = minHz < CANONICAL_MIN_60HZ && maxHz >= CANONICAL_MIN_60HZ;
   if (driftPct >= 20 || crossesCanonical50Hz) {
-    const detail = valid.map((s) => `${s.label}=${Math.round(s.effectiveHz)}Hz`).join(', ');
+    const detail = samples.map((s) => `${s.label}=${Math.round(s.effectiveHz)}Hz`).join(', ');
     return [
       `${scopeLabel}: non-comparable effectiveHz across runs/segments (${minHz}Hz..${maxHz}Hz, drift=${driftPct}% [${detail}])`,
     ];
   }
   return [];
+}
+
+/**
+ * Flags mixed `screenshotsEnabled=true` vs `false` across a set of runs compared side-by-side
+ * for performance metrics (Chromium PNG capture readback adds compositor/GC overhead).
+ */
+export function validateCrossRunPerfComparability(
+  runs: ReadonlyArray<{ readonly runLabel: string; readonly screenshotsEnabled: boolean }>,
+  scopeLabel: string,
+): readonly string[] {
+  if (runs.length < 2) {
+    return [];
+  }
+  const withShots = runs.filter((r) => r.screenshotsEnabled);
+  const withoutShots = runs.filter((r) => !r.screenshotsEnabled);
+  if (withShots.length > 0 && withoutShots.length > 0) {
+    return [
+      `${scopeLabel}: mixed screenshotsEnabled runs ([ON: ${withShots.map((r) => r.runLabel).join(', ')}] vs [OFF: ${withoutShots.map((r) => r.runLabel).join(', ')}]) — separate clean perf benchmarks from screenshot capture runs`,
+    ];
+  }
+  return [];
+}
+
+/**
+ * Validates non-battle frame pacing & main-thread LongTask budgets for a completed run.
+ * - Any main-thread gameplay LongTask (>50ms) fails at ALL refresh rates.
+ * - At canonical >=50Hz, any gameplay frame >50ms fails.
+ * - At low-Hz (<50Hz), any gameplay frame > max(50, medianMs * 2.5) fails.
+ * - Propagates any cross-reload `segmentHzDriftWarning`.
+ */
+export function validateRunPerfBudget(
+  run: Pick<PlaythroughSummary, 'runLabel' | 'framePacing' | 'longTasks' | 'segmentHzDriftWarning'>,
+): readonly string[] {
+  const errors: string[] = [];
+  if (run.segmentHzDriftWarning !== undefined) {
+    errors.push(`${run.runLabel}: ${run.segmentHzDriftWarning}`);
+  }
+  if (run.longTasks.gameplayCount > 0) {
+    errors.push(
+      `${run.runLabel}: had ${run.longTasks.gameplayCount} gameplay LongTask(s) (max=${run.longTasks.gameplayMaxMs}ms, total=${run.longTasks.gameplayTotalMs}ms)`,
+    );
+  }
+  const fp = run.framePacing;
+  if (fp.totalFrames > 0) {
+    const lowHz = isLowHzMedianMs(fp.medianMs);
+    if (lowHz) {
+      const stallThresholdMs = Math.round(Math.max(50, fp.medianMs * 2.5) * 100) / 100;
+      if (fp.maxFrameMs > stallThresholdMs) {
+        errors.push(
+          `${run.runLabel}: gameplay maxFrameMs=${fp.maxFrameMs}ms exceeded low-Hz stall threshold ${stallThresholdMs}ms (median=${fp.medianMs}ms)`,
+        );
+      }
+    } else if (fp.over50ms > 0) {
+      errors.push(
+        `${run.runLabel}: had ${fp.over50ms} gameplay frame(s) > 50ms at ${fp.effectiveHz}Hz (max=${fp.maxFrameMs}ms)`,
+      );
+    }
+  }
+  return errors;
 }
 
 export function validateBattleEntries(
@@ -542,7 +609,10 @@ export function validateBattleEntries(
       if (Number.isFinite(entryMedianMs) && entryMedianMs > 0) {
         presetMedianSamples[run.motion].push(entryMedianMs);
       }
-      if (hasOwnEntryMedian && hasSegmentMedian && entry.frameCount >= 8) {
+      if (hasOwnEntryMedian && entry.frameCount >= 4) {
+        presetMedianSamples[run.motion].push(entry.medianMs);
+      }
+      if (hasOwnEntryMedian && hasSegmentMedian && entry.frameCount >= 4) {
         const ownHz = effectiveHzFromMedianMs(entry.medianMs);
         const segHz = effectiveHzFromMedianMs(entry.segmentMedianMs!);
         if (ownHz > 0 && segHz > 0) {
@@ -674,18 +744,21 @@ export function validateBattleEntries(
         );
       }
     }
-    const useBossPool = nonBossDurations.normal.length === 0 && bossDurations.normal.length > 0;
-    const pool = useBossPool ? bossDurations : nonBossDurations;
-    const poolLabel = useBossPool ? 'boss' : 'normal';
     const isCooldownOnlyMode = (preset: MotionPreset): boolean =>
       rawEntryCounts[preset] > 0 &&
       lowHzFilteredCounts[preset] === rawEntryCounts[preset] &&
       nonBossDurations[preset].length === 0 &&
       bossDurations[preset].length === 0;
+    const mean = (vals: readonly number[]): number =>
+      vals.reduce((acc, v) => acc + v, 0) / vals.length;
 
-    if (pool.normal.length > 0) {
-      const mean = (vals: readonly number[]): number =>
-        vals.reduce((acc, v) => acc + v, 0) / vals.length;
+    const validatePool = (
+      pool: Record<MotionPreset, number[]>,
+      poolLabel: 'normal' | 'boss',
+    ): void => {
+      if (pool.normal.length === 0) {
+        return;
+      }
       const normalMean = mean(pool.normal);
 
       if (presentModes.has('ui-reduced') && !isCooldownOnlyMode('ui-reduced')) {
@@ -717,6 +790,14 @@ export function validateBattleEntries(
           }
         }
       }
+    };
+
+    const hasNormalEntries = nonBossDurations.normal.length > 0 || bossDurations.normal.length > 0;
+    if (hasNormalEntries) {
+      // Validate BOTH non-boss and boss pools independently whenever present so a regressed
+      // ui-reduced boss entrance can never hide behind passing non-boss battles!
+      validatePool(nonBossDurations, 'normal');
+      validatePool(bossDurations, 'boss');
     } else if (
       presentModes.has('normal') &&
       !isCooldownOnlyMode('normal') &&
@@ -882,6 +963,7 @@ export async function playRunOnPage(options: PlayRunOnPageOptions): Promise<Play
   const { page } = options;
   const wallStart = Date.now();
   let screenshotPausedMs = 0;
+  let canvasCheckPausedMs = 0;
   let reloadPausedMs = 0;
   const desyncErrors: string[] = [];
   const screenshots: string[] = [];
@@ -924,7 +1006,7 @@ export async function playRunOnPage(options: PlayRunOnPageOptions): Promise<Play
       } catch {
         // Ignore closed target.
       }
-      screenshotPausedMs += Math.max(0, Date.now() - start);
+      canvasCheckPausedMs += Math.max(0, Date.now() - start);
     }
   };
 
@@ -1465,7 +1547,10 @@ export async function playRunOnPage(options: PlayRunOnPageOptions): Promise<Play
   }
 
   const wallDurationMs = Date.now() - wallStart;
-  const gameplayWallDurationMs = Math.max(0, wallDurationMs - screenshotPausedMs - reloadPausedMs);
+  const gameplayWallDurationMs = Math.max(
+    0,
+    wallDurationMs - screenshotPausedMs - canvasCheckPausedMs - reloadPausedMs,
+  );
 
   return {
     seed: options.seed,
@@ -1495,6 +1580,7 @@ export async function playRunOnPage(options: PlayRunOnPageOptions): Promise<Play
     wallDurationMs,
     gameplayWallDurationMs,
     screenshotPausedMs,
+    canvasCheckPausedMs,
     reloadPausedMs,
     motionVerification: options.motionVerification,
     framePacing: telemetry.framePacing,
