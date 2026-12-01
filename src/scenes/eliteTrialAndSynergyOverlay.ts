@@ -47,20 +47,20 @@ interface TrialKindCopy {
 const TRIAL_KIND_COPY: Readonly<Record<EliteTrialKind, TrialKindCopy>> = {
   iron_gauntlet: {
     title: '铁壁试炼',
-    subtitle: '精锐试炼坛 · 厚盾压制',
-    modifierLine: '试炼双敌开场获得额外 +6 护盾与厚防压制，迎战后不可撤退。',
+    subtitle: '精锐试炼坛 · 重盾压阵',
+    modifierLine: '试炼双敌开场全员额外获得护盾 +6，迎战后不可撤退。',
     accentColor: '#e5b869',
   },
   ember_crucible: {
-    title: '赤窑熔试',
-    subtitle: '精锐试炼坛 · 炽焰高压',
-    modifierLine: '试炼双敌攻势增强 +10% 并高频施加余烬压制，迎战后不可撤退。',
+    title: '烬火熔炉',
+    subtitle: '精锐试炼坛 · 烈攻增伤',
+    modifierLine: '试炼双敌全员攻击与技能威力 +10%，迎战后不可撤退。',
     accentColor: '#f08a5d',
   },
   echo_duel: {
-    title: '回响决斗',
-    subtitle: '精锐试炼坛 · 疾速先手',
-    modifierLine: '试炼双敌先手速度 +2 并携额外充能入战，迎战后不可撤退。',
+    title: '回声对决',
+    subtitle: '精锐试炼坛 · 疾速蓄能',
+    modifierLine: '试炼双敌全员速度 +2 且开场起始充能 +2，迎战后不可撤退。',
     accentColor: '#7bc6d8',
   },
 };
@@ -96,13 +96,13 @@ const SYNERGY_TAG_COPY: Readonly<Record<RelicSynergyTag, SynergyTagCopy>> = {
     color: '#6ad1b8',
   },
   ember: {
-    label: '余烬',
+    label: '残薪',
     tier1Effect: '攻+6% 燃血-15%',
     tier2Effect: '攻+12% 燃血-25%',
     color: '#f08a5d',
   },
   echo: {
-    label: '鸣响',
+    label: '幽鸣',
     tier1Effect: '回响+8% 始能+1',
     tier2Effect: '回响+15% 余震+15% 始能+1',
     color: '#7bc6d8',
@@ -114,7 +114,7 @@ const SYNERGY_TAG_COPY: Readonly<Record<RelicSynergyTag, SynergyTagCopy>> = {
     color: '#e5b869',
   },
   bond: {
-    label: '结契',
+    label: '灵契',
     tier1Effect: '结契+7%',
     tier2Effect: '结契+14% 始敌意-8',
     color: '#d9a4ff',
@@ -126,13 +126,13 @@ const SYNERGY_TAG_COPY: Readonly<Record<RelicSynergyTag, SynergyTagCopy>> = {
     color: '#f2c97d',
   },
   sustain: {
-    label: '续航',
+    label: '续命',
     tier1Effect: '层愈+8% 吸+2%',
     tier2Effect: '层愈+15% 吸+4%',
     color: '#88d88a',
   },
   burst: {
-    label: '爆发',
+    label: '迸发',
     tier1Effect: '攻+7% 始能+1',
     tier2Effect: '攻+13% 引爆+5% 始能+1',
     color: '#f59595',

@@ -113,6 +113,7 @@ export interface DomSnapshot {
   readonly floorTelemetryVaultCount?: number;
   readonly floorTelemetryTrapCount?: number;
   readonly floorTelemetryAltarCount?: number;
+  readonly floorTelemetryEliteTrialCount?: number;
   readonly floorThemeChipText?: string | null;
   readonly floorThemeRuleId?: string | null;
   readonly floorThemeTidePhase?: string | null;
@@ -139,6 +140,7 @@ export interface DomSnapshot {
   readonly altarOpen?: boolean;
   readonly altarOptionCount?: number;
   readonly eliteTrialOpen?: boolean;
+  readonly eliteTrialOptionCount?: number;
   readonly relicSynergyActiveCount?: number;
   readonly pactReplaceOpen: boolean;
   readonly settlementOpen: boolean;
@@ -840,6 +842,15 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
     const altarChipEl = floorTelemetryVisible ? floorTelemetryEl.querySelector('.nc-floor-chip--altar') : null;
     const altarChipMatch = altarChipEl ? /血契\\s*(\\d+)/.exec(String(altarChipEl.textContent || '')) : null;
     const floorTelemetryAltarCount = altarChipMatch ? Number.parseInt(altarChipMatch[1], 10) : 0;
+    const eliteTrialChipEl = floorTelemetryVisible
+      ? floorTelemetryEl.querySelector('.nc-floor-chip--elite-trial')
+      : null;
+    const eliteTrialChipMatch = eliteTrialChipEl
+      ? /试炼\\s*(\\d+)/.exec(String(eliteTrialChipEl.textContent || ''))
+      : null;
+    const floorTelemetryEliteTrialCount = eliteTrialChipMatch
+      ? Number.parseInt(eliteTrialChipMatch[1], 10)
+      : 0;
     const rawThemeChipEl = floorTelemetryVisible
       ? floorTelemetryEl.querySelector('.nc-floor-chip--theme')
       : null;
@@ -944,20 +955,35 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
       ? document.querySelectorAll('.nc-altar-options button').length
       : 0;
     const eliteTrialOpen = isBackdropOpen('.nc-elite-trial-backdrop');
+    const eliteTrialOptionCount = eliteTrialOpen
+      ? document.querySelectorAll('.nc-elite-trial-options button').length
+      : 0;
+    const synergyStripEl = document.querySelector('.nc-synergy-strip');
     const synergyHostEl = document.querySelector('.nc-relic-synergy-hud');
-    const synergyActive = Boolean(
-      synergyHostEl &&
-        synergyHostEl.getAttribute &&
-        synergyHostEl.getAttribute('data-relic-synergy-hud') === 'active',
-    );
-    const synergyCountMatch = synergyActive
-      ? /遗物共鸣\\s*\\(\\s*(\\d+)\\s*\\)/.exec(String(synergyHostEl.textContent || ''))
-      : null;
-    const relicSynergyActiveCount = synergyCountMatch
-      ? Number.parseInt(synergyCountMatch[1], 10)
-      : synergyActive
-        ? document.querySelectorAll('.nc-relic-synergy-hud .nc-relic-synergy-chip').length
+    let relicSynergyActiveCount = 0;
+    if (synergyStripEl) {
+      const stripHidden = Boolean(
+        synergyStripEl.hidden ||
+          (typeof synergyStripEl.closest === 'function' && synergyStripEl.closest('[hidden]')),
+      );
+      relicSynergyActiveCount = !stripHidden
+        ? synergyStripEl.querySelectorAll('.nc-synergy-pill').length
         : 0;
+    } else {
+      const synergyActive = Boolean(
+        synergyHostEl &&
+          synergyHostEl.getAttribute &&
+          synergyHostEl.getAttribute('data-relic-synergy-hud') === 'active',
+      );
+      const synergyCountMatch = synergyActive
+        ? /遗物共鸣\\s*\\(\\s*(\\d+)\\s*\\)/.exec(String(synergyHostEl.textContent || ''))
+        : null;
+      relicSynergyActiveCount = synergyCountMatch
+        ? Number.parseInt(synergyCountMatch[1], 10)
+        : synergyActive
+          ? document.querySelectorAll('.nc-relic-synergy-hud .nc-relic-synergy-chip').length
+          : 0;
+    }
     const pactReplaceOpen = isBackdropOpen('.nc-pact-replace-backdrop');
     const settlementOpen = isBackdropOpen('.nc-settlement-backdrop');
     const settlementCard = document.querySelector('.nc-settlement-card');
@@ -1004,6 +1030,7 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
       floorTelemetryVaultCount,
       floorTelemetryTrapCount,
       floorTelemetryAltarCount,
+      floorTelemetryEliteTrialCount,
       floorThemeChipText,
       floorThemeRuleId,
       floorThemeTidePhase,
@@ -1030,6 +1057,7 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
       altarOpen,
       altarOptionCount,
       eliteTrialOpen,
+      eliteTrialOptionCount,
       relicSynergyActiveCount,
       pactReplaceOpen,
       settlementOpen,

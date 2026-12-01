@@ -7305,8 +7305,10 @@ describe('Playtest Bot Integrity — QA Audit R2 Regression Guards', () => {
           battleRewardMode: true,
           relicSynergyMode: true,
           eliteTrialMode: true,
+          altarMode: true,
+          secretRoomMode: true,
         }),
-      ).toContain('default-9');
+      ).toContain('default-11');
 
       // Repro #10 (WalkBurst perf budget catches LongTasks & >50ms stalls):
       const cleanBurstErrs = validateWalkBurstPerf({
@@ -7929,13 +7931,23 @@ describe('Playtest Bot Integrity — QA Audit R2 Regression Guards', () => {
       });
       expect(nextAfterLeave.simInput.type).not.toBe('interact');
 
-      // CLI `--altar`, query serialization, mode summary, `shouldAcceptBloodPactAltar`,
-      // `verifyDomMatchesShadow` altar modal/whisper/telemetry & probe `readDom()` extraction
+      // CLI `--altar`/`--no-altar`/`--secret-room`/`--no-secret-room`, query serialization, mode summary,
+      // `shouldAcceptBloodPactAltar`, `verifyDomMatchesShadow` altar modal/whisper/telemetry & probe `readDom()` extraction
       expect(parseCliArgs(['--altar']).altarMode).toBe(true);
       expect(parseCliArgs(['--altar', '--no-altar']).altarMode).toBe(false);
+      expect(parseCliArgs(['--no-altar']).browserModes.altarMode).toBe(false);
+      expect(serializeBrowserRunModeQuery(parseCliArgs(['--no-altar']).browserModes)).toBe(
+        'altar=0',
+      );
       expect(
         serializeBrowserRunModeQuery(DEFAULT_BROWSER_RUN_MODE_FLAGS, { altarMode: true }),
-      ).toBe('altar=1');
+      ).toBe('');
+      expect(
+        serializeBrowserRunModeQuery(resolveBrowserRunModeFlags('?altar=0'), { altarMode: true }),
+      ).toBe('');
+      expect(
+        serializeBrowserRunModeQuery(resolveBrowserRunModeFlags('?legacy=1'), { altarMode: true }),
+      ).toBe('legacy=1&altar=1');
       expect(
         resolveModeSummary({
           legacy: false,
@@ -7949,8 +7961,9 @@ describe('Playtest Bot Integrity — QA Audit R2 Regression Guards', () => {
           relicSynergyMode: true,
           eliteTrialMode: true,
           altarMode: true,
+          secretRoomMode: true,
         }),
-      ).toContain('default-9+altar');
+      ).toContain('default-11');
       expect(shouldAcceptBloodPactAltar(pendingAltarState, firstAltar)).toBe(true);
       expect(shouldAcceptBloodPactAltar(hurtPendingAltarState, firstAltar)).toBe(false);
       expect(
@@ -8301,94 +8314,633 @@ describe('Playtest Bot Integrity — QA Audit R2 Regression Guards', () => {
       expect(afterAcceptTrial.battle?.eliteTrialId).toBe(firstTrial.id);
       expect(afterAcceptTrial.lastEvents.some((ev) => ev.type === 'action_ignored')).toBe(false);
 
-      // 4. Probe `readDom()` extracts `.nc-elite-trial-backdrop` & `.nc-relic-synergy-hud` active count,
-      //    and `verifyDomMatchesShadow` catches eliteTrialOpen mismatches!
-      const trialWin: Record<string, unknown> = {
-        requestAnimationFrame: () => 1,
-        performance: { now: () => 100 },
-        addEventListener: () => {},
-        matchMedia: () => ({ matches: false }),
+      // 4. Probe `readDom()` extracts `.nc-elite-trial-backdrop` & `.nc-relic-synergy-hud` active count
+      //    (empty, header `(N)`, and chip-count fallback), and `verifyDomMatchesShadow` strictly enforces
+      //    BOTH `relicSynergyActiveCount` AND `eliteTrialOpen` (incl. `undefined` and battle-phase leaks)!
+      const makeTrialDomHarness = (opts: {
+        readonly state: RunState;
+        readonly eliteTrialOpen: boolean;
+        readonly synergyAttr: 'active' | 'empty';
+        readonly synergyText: string;
+        readonly synergyChipsCount: number;
+      }): DomSnapshot => {
+        const trialWin: Record<string, unknown> = {
+          requestAnimationFrame: () => 1,
+          performance: { now: () => 100 },
+          addEventListener: () => {},
+          matchMedia: () => ({ matches: false }),
+        };
+        const trialDoc = {
+          querySelector: (sel: string) => {
+            if (sel === '.nc-floor-badge') return { textContent: `第 ${opts.state.floor} / ${opts.state.maxFloors} 层` };
+            if (sel === '.nc-relic-count') return { textContent: `${opts.state.relics.length} 件` };
+            if (sel === '.nc-relic-list') return { hidden: false, querySelectorAll: () => opts.state.relics.map((r) => ({ dataset: { relicId: r.id } })) };
+            if (sel === '.nc-codex-btn') {
+              return { textContent: `兽谱 (${opts.state.codex.pactedSpeciesCount}/60)` };
+            }
+            if (sel === '.nc-minimap-panel') return { hidden: opts.state.phase === 'battle' };
+            if (sel === '.nc-floor-telemetry') {
+              const knownTrials =
+                opts.state.eliteTrialMode === true
+                  ? (opts.state.dungeon.eliteTrials ?? []).filter((t) => {
+                      if (t.resolved) return false;
+                      const idx = t.pos.y * opts.state.dungeon.width + t.pos.x;
+                      return (
+                        opts.state.dungeon.explored[idx] === true ||
+                        opts.state.dungeon.visible[idx] === true
+                      );
+                    }).length
+                  : 0;
+              return {
+                hidden: opts.state.phase === 'battle',
+                closest: () => null,
+                querySelector: (childSel: string) =>
+                  childSel === '.nc-floor-chip--elite-trial' && knownTrials > 0
+                    ? { textContent: `试炼${knownTrials}` }
+                    : null,
+              };
+            }
+            if (sel === '.nc-minimap-coord') {
+              return { textContent: `(${opts.state.dungeon.playerPos.x},${opts.state.dungeon.playerPos.y})` };
+            }
+            if (sel === '.nc-elite-trial-backdrop') return { hidden: !opts.eliteTrialOpen };
+            if (sel === '.nc-relic-synergy-hud') {
+              return {
+                getAttribute: (k: string) => (k === 'data-relic-synergy-hud' ? opts.synergyAttr : null),
+                textContent: opts.synergyText,
+              };
+            }
+            return null;
+          },
+          querySelectorAll: (sel: string) => {
+            if (sel === '.nc-elite-trial-options button') {
+              return opts.eliteTrialOpen ? [{}, {}] : [];
+            }
+            if (sel === '.nc-relic-synergy-hud .nc-relic-synergy-chip') {
+              return Array.from({ length: opts.synergyChipsCount }, () => ({}));
+            }
+            if (sel === '.nc-topbar-left .nc-meta-pill') {
+              return [
+                {
+                  querySelector: (s: string) =>
+                    s === 'span'
+                      ? { textContent: '步数' }
+                      : s === 'strong'
+                        ? { textContent: String(opts.state.stats.stepsTaken) }
+                        : null,
+                },
+              ];
+            }
+            if (sel === '.nc-party-slot') {
+              return opts.state.party.members.map((m, idx) => ({
+                classList: {
+                  contains: (c: string) =>
+                    c === 'nc-party-slot--active' && idx === opts.state.party.activeIndex,
+                },
+                querySelector: (s: string) => {
+                  if (s === '.nc-slot-name') {
+                    return { textContent: SPECIES_BY_ID.get(m.speciesId)?.name ?? m.speciesId };
+                  }
+                  if (s === '.nc-hp-text') {
+                    return { textContent: `${m.hp}/${m.maxHp}` };
+                  }
+                  return null;
+                },
+              }));
+            }
+            return [];
+          },
+        };
+        new Function(
+          'window',
+          'document',
+          'performance',
+          'MutationObserver',
+          'PerformanceObserver',
+          'CanvasRenderingContext2D',
+          PASSIVE_PROBE_SCRIPT,
+        )(trialWin, trialDoc, trialWin.performance, undefined, undefined, undefined);
+        return (trialWin.__ncPlaytestProbe as { readonly readDom: () => DomSnapshot }).readDom();
       };
-      const trialDoc = {
-        querySelector: (sel: string) => {
-          if (sel === '.nc-floor-badge') return { textContent: '第 1 / 5 层' };
-          if (sel === '.nc-relic-count') return { textContent: '0 件' };
-          if (sel === '.nc-codex-btn') {
-            return { textContent: `兽谱 (${pendingTrialF1NoRelic.codex.pactedSpeciesCount}/60)` };
-          }
-          if (sel === '.nc-minimap-panel') return { hidden: false };
-          if (sel === '.nc-floor-telemetry') {
-            return { hidden: false, closest: () => null, querySelector: () => null };
-          }
-          if (sel === '.nc-minimap-coord') {
-            return { textContent: `(${firstTrial.pos.x},${firstTrial.pos.y})` };
-          }
-          if (sel === '.nc-elite-trial-backdrop') return { hidden: false };
-          if (sel === '.nc-relic-synergy-hud') {
-            return {
-              getAttribute: (k: string) => (k === 'data-relic-synergy-hud' ? 'active' : null),
-              textContent: '❖ 遗物共鸣 (2) 蚀渊共鸣×2 余烬共鸣×2',
-            };
-          }
-          return null;
-        },
-        querySelectorAll: (sel: string) => {
-          if (sel === '.nc-topbar-left .nc-meta-pill') {
-            return [
-              {
-                querySelector: (s: string) =>
-                  s === 'span'
-                    ? { textContent: '步数' }
-                    : s === 'strong'
-                      ? { textContent: String(pendingTrialF1NoRelic.stats.stepsTaken) }
-                      : null,
-              },
-            ];
-          }
-          if (sel === '.nc-party-slot') {
-            return pendingTrialF1NoRelic.party.members.map((m, idx) => ({
-              classList: {
-                contains: (c: string) =>
-                  c === 'nc-party-slot--active' && idx === pendingTrialF1NoRelic.party.activeIndex,
-              },
-              querySelector: (s: string) => {
-                if (s === '.nc-slot-name') {
-                  return { textContent: SPECIES_BY_ID.get(m.speciesId)?.name ?? m.speciesId };
-                }
-                if (s === '.nc-hp-text') {
-                  return { textContent: `${m.hp}/${m.maxHp}` };
-                }
-                return null;
-              },
-            }));
-          }
-          return [];
-        },
-      };
-      new Function(
-        'window',
-        'document',
-        'performance',
-        'MutationObserver',
-        'PerformanceObserver',
-        'CanvasRenderingContext2D',
-        PASSIVE_PROBE_SCRIPT,
-      )(trialWin, trialDoc, trialWin.performance, undefined, undefined, undefined);
-      const trialDom = (trialWin.__ncPlaytestProbe as { readonly readDom: () => DomSnapshot }).readDom();
-      expect(trialDom.eliteTrialOpen).toBe(true);
-      expect(trialDom.relicSynergyActiveCount).toBe(2);
-      const syncedTrialDom: DomSnapshot = {
-        ...trialDom,
+
+      // (4a) Synced 0-relic state (`data-relic-synergy-hud="empty"` -> 0) passes cleanly
+      const emptyTrialDom = makeTrialDomHarness({
+        state: pendingTrialF1NoRelic,
+        eliteTrialOpen: true,
+        synergyAttr: 'empty',
+        synergyText: '',
+        synergyChipsCount: 0,
+      });
+      expect(emptyTrialDom.eliteTrialOpen).toBe(true);
+      expect(emptyTrialDom.relicSynergyActiveCount).toBe(0);
+      const syncedEmptyTrialDom: DomSnapshot = {
+        ...emptyTrialDom,
         floorThemeRuleId: pendingTrialF1NoRelic.floorTheme?.ruleId ?? null,
         floorThemeChipText: pendingTrialF1NoRelic.floorTheme ? '霜雾' : null,
         floorThemeTidePhase: null,
       };
-      expect(verifyDomMatchesShadow(syncedTrialDom, pendingTrialF1NoRelic)).toEqual([]);
-      const badTrialErrs = verifyDomMatchesShadow(
-        { ...syncedTrialDom, eliteTrialOpen: false },
-        pendingTrialF1NoRelic,
+      expect(verifyDomMatchesShadow(syncedEmptyTrialDom, pendingTrialF1NoRelic)).toEqual([]);
+
+      // (4b) Negative controls on 0-relic state: bogus `relicSynergyActiveCount: 2` OR `eliteTrialOpen: false`
+      //      OR `eliteTrialOpen: undefined` MUST ALL FAIL!
+      expect(
+        verifyDomMatchesShadow(
+          { ...syncedEmptyTrialDom, relicSynergyActiveCount: 2 },
+          pendingTrialF1NoRelic,
+        ).some((e) => e.includes('relic synergy HUD count')),
+      ).toBe(true);
+      expect(
+        verifyDomMatchesShadow(
+          { ...syncedEmptyTrialDom, eliteTrialOpen: false },
+          pendingTrialF1NoRelic,
+        ).some((e) => e.includes('elite trial modal mismatch')),
+      ).toBe(true);
+      const { eliteTrialOpen: _omittedEt, ...domWithoutEliteTrialField } = syncedEmptyTrialDom;
+      expect(
+        verifyDomMatchesShadow(domWithoutEliteTrialField, pendingTrialF1NoRelic).some((e) =>
+          e.includes('elite trial modal mismatch'),
+        ),
+      ).toBe(true);
+
+      // (4c) Synced 2-synergy shadow state (2 `corrode` + 2 `ember` active relics -> exactly 2 active synergies)
+      //      passes when DOM reports 2 (both header `(2)` and chip-count fallback), fails on 0,
+      //      and fails if `relicSynergyMode: false` still shows count > 0!
+      const twoSynergyShadow: RunState = {
+        ...pendingTrialF1NoRelic,
+        relics: [
+          { id: 'relic_corrode_censer', active: true, charges: 0, maxCharges: null, triggeredCount: 0 },
+          { id: 'relic_shatter_net', active: true, charges: 0, maxCharges: null, triggeredCount: 0 },
+          { id: 'relic_blood_wick_bowl', active: true, charges: 0, maxCharges: null, triggeredCount: 0 },
+          { id: 'relic_moss_gourd', active: true, charges: 0, maxCharges: null, triggeredCount: 0 },
+        ],
+      };
+      const headerSynDom = makeTrialDomHarness({
+        state: twoSynergyShadow,
+        eliteTrialOpen: true,
+        synergyAttr: 'active',
+        synergyText: '❖ 遗物共鸣 (2) 蚀渊共鸣×2 余烬共鸣×2',
+        synergyChipsCount: 2,
+      });
+      expect(headerSynDom.relicSynergyActiveCount).toBe(2);
+      const fallbackChipDom = makeTrialDomHarness({
+        state: twoSynergyShadow,
+        eliteTrialOpen: true,
+        synergyAttr: 'active',
+        synergyText: '蚀渊共鸣×2 余烬共鸣×2',
+        synergyChipsCount: 2,
+      });
+      expect(fallbackChipDom.relicSynergyActiveCount).toBe(2);
+      const syncedTwoSynDom: DomSnapshot = {
+        ...headerSynDom,
+        floorThemeRuleId: twoSynergyShadow.floorTheme?.ruleId ?? null,
+        floorThemeChipText: twoSynergyShadow.floorTheme ? '霜雾' : null,
+        floorThemeTidePhase: null,
+      };
+      expect(verifyDomMatchesShadow(syncedTwoSynDom, twoSynergyShadow)).toEqual([]);
+      expect(
+        verifyDomMatchesShadow(
+          { ...syncedTwoSynDom, relicSynergyActiveCount: 0 },
+          twoSynergyShadow,
+        ).some((e) => e.includes('relic synergy HUD count')),
+      ).toBe(true);
+      expect(
+        verifyDomMatchesShadow(
+          { ...syncedTwoSynDom, relicSynergyActiveCount: 1 },
+          { ...twoSynergyShadow, relicSynergyMode: false },
+        ).some((e) => e.includes('relic synergy HUD count')),
+      ).toBe(true);
+
+      // (4d) Battle phase with leaked `eliteTrialOpen: true` MUST FAIL!
+      const battleTrialLeakErrs = verifyDomMatchesShadow(
+        {
+          ...syncedEmptyTrialDom,
+          minimapHidden: true,
+          floorTelemetryVisible: false,
+          bindingBarVisible: true,
+          eliteTrialOpen: true,
+        },
+        afterAcceptTrial,
       );
-      expect(badTrialErrs.some((e) => e.includes('elite trial modal mismatch'))).toBe(true);
+      expect(
+        battleTrialLeakErrs.some((e) => e.includes('unexpected elite trial modal open during battle')),
+      ).toBe(true);
+
+      // (4e) Default 9-mode `rare_relic` Elite Trial victory -> `pendingBattleReward` -> `choose_reward`!
+      const rareTrialPending: RunState = {
+        ...pendingTrialHealthyF2,
+        dungeon: {
+          ...pendingTrialHealthyF2.dungeon,
+          eliteTrials: (pendingTrialHealthyF2.dungeon.eliteTrials ?? []).map((t) =>
+            t.id === firstTrial.id ? { ...t, rewardKind: 'rare_relic' as const } : t,
+          ),
+        },
+      };
+      const rareTrialBattle = stepShadow(rareTrialPending, {
+        type: 'choose_elite_trial',
+        choice: 'accept',
+      });
+      expect(rareTrialBattle.phase).toBe('battle');
+      expect(rareTrialBattle.battle?.eliteTrialRewardKind).toBe('rare_relic');
+      // Finish the trial battle in 1 strike by setting both foes to 1 HP / 0 shield
+      const nearWinRareTrial: RunState = {
+        ...rareTrialBattle,
+        party: {
+          ...rareTrialBattle.party,
+          members: rareTrialBattle.party.members.map((m, idx) =>
+            idx === rareTrialBattle.party.activeIndex
+              ? { ...m, atk: 120, charge: 2, skillIds: ['ember_furnace'] }
+              : m,
+          ),
+        },
+        battle: {
+          ...rareTrialBattle.battle!,
+          enemies: rareTrialBattle.battle!.enemies.map((e, idx) => ({
+            ...e,
+            hp: idx === 0 ? 1 : 0,
+            shield: 0,
+          })),
+        },
+      };
+      const afterRareWin = stepShadow(nearWinRareTrial, {
+        type: 'use_skill',
+        skillIndex: 0,
+        targetIndex: 0,
+      });
+      expect(afterRareWin.phase).toBe('explore');
+      expect(afterRareWin.pendingBattleReward).not.toBeNull();
+      expect(afterRareWin.pendingBattleReward).not.toBeUndefined();
+      const rewardPlan = decideExploreAction(afterRareWin, {
+        stepsOnFloor: 10,
+        battlesOnFloor: 1,
+      });
+      expect(rewardPlan.simInput.type).toBe('choose_reward');
+      const afterRewardPick = stepShadow(afterRareWin, rewardPlan.simInput);
+      expect(afterRewardPick.pendingBattleReward).toBeUndefined();
+      expect(afterRewardPick.lastEvents.some((ev) => ev.type === 'action_ignored')).toBe(false);
+    });
+
+    it('#31 (Audit R6 Findings #1, #2, #4 + CdpPage.pressKey pipeline: Tab pact bond/high_bond_sigil bonuses, digest synergy/altar, shrine synergy scoring & pipelined pressKey)', async () => {
+      // Finding #1a [P1]: 2-enemy `high_bond_sigil` Elite Trial — front enemy bound, back enemy unbound
+      // `corrode_mire` (`basePactBp: 3500`, `hostility: 0`, `bondCondition: null`). True sim pact chance
+      // on enemy #1 is `3500 + 1500 = 5000 >= 4500`, whereas buggy Tab helper got `3500 < 3800` and attacked!
+      const boundFrontFoe = makeEnemy('seal_stele', 'foe-bound-front', 'front', {
+        hp: 90,
+        maxHp: 90,
+        hostility: 0,
+      });
+      const unboundBackMire = makeEnemy('corrode_mire', 'foe-unbound-back-mire', 'back', {
+        hp: 80,
+        maxHp: 80,
+        hostility: 0,
+        weakness: 0,
+      });
+      const fireAttackerNoSetup = makeEnemy('ember_candle', 'ally-fire-no-setup', 'front', {
+        hp: 85,
+        maxHp: 90,
+        shield: 8,
+        atk: 18,
+        charge: 1,
+        skillIds: ['ember_kindle'],
+      });
+      const duoBase = makeBattleRunState({
+        enemies: [boundFrontFoe, unboundBackMire],
+        activeIndex: 0,
+        turn: 1,
+        pactedSpeciesIds: ['seal_stele'],
+      });
+      const highBondTrialState: RunState = {
+        ...duoBase,
+        floorHostility: 0,
+        party: { ...duoBase.party, activeIndex: 0, members: [fireAttackerNoSetup] },
+        battle: {
+          ...duoBase.battle!,
+          pactTargetUid: boundFrontFoe.uid,
+          eliteTrialId: 'elite_trial_f2_0',
+          eliteTrialKind: 'echo_duel',
+          eliteTrialRewardKind: 'high_bond_sigil',
+        },
+      };
+      // Control (non-trial, 3500bp < 3800): Tab-targets back foe and attacks (`use_skill`)
+      const nonTrialControl: RunState = {
+        ...duoBase,
+        floorHostility: 0,
+        party: { ...duoBase.party, activeIndex: 0, members: [fireAttackerNoSetup] },
+        battle: { ...duoBase.battle!, pactTargetUid: boundFrontFoe.uid },
+      };
+      expect(decideBattleAction(nonTrialControl, new BattleUiMirror()).simInput.type).toBe(
+        'use_skill',
+      );
+      // Empty-string `eliteTrialId: ''` MUST NOT grant `high_bond_sigil` (+1500bp)
+      const emptyTrialIdControl: RunState = {
+        ...highBondTrialState,
+        battle: { ...highBondTrialState.battle!, eliteTrialId: '' },
+      };
+      expect(decideBattleAction(emptyTrialIdControl, new BattleUiMirror()).simInput.type).toBe(
+        'use_skill',
+      );
+      const trialPactPlan = decideBattleAction(highBondTrialState, new BattleUiMirror());
+      expect(trialPactPlan.keys).toEqual(['Tab', 'KeyP']);
+      expect(trialPactPlan.simInput).toMatchObject({ type: 'attempt_pact', targetIndex: 1 });
+
+      // Double-clamp parity (Red-Team R1 P2): stacked negative-pact relics (`-3000 + -2600 = -5600`)
+      // clamp to `-5000` FIRST before `high_bond_sigil` adds `+1500` -> `-3500` (`7500 - 3500 = 4000 >= 3800`),
+      // whereas a single clamp computes `clamp(-5600 + 1500) = -4100` (`7500 - 4100 = 3400 < 3800`).
+      const stackedNegPactRelics = [
+        { id: 'relic_breach_lock', active: true, charges: 0, maxCharges: null, triggeredCount: 0 },
+        { id: 'relic_moss_gourd', active: true, charges: 0, maxCharges: null, triggeredCount: 0 },
+      ];
+      const weakenedBackMire = makeEnemy('corrode_mire', 'foe-unbound-back-mire-w5', 'back', {
+        hp: 80,
+        maxHp: 80,
+        hostility: 0,
+        weakness: 5,
+      });
+      const doubleClampBase = makeBattleRunState({
+        enemies: [boundFrontFoe, weakenedBackMire],
+        activeIndex: 0,
+        turn: 1,
+        pactedSpeciesIds: ['seal_stele'],
+      });
+      const doubleClampTrialState: RunState = {
+        ...doubleClampBase,
+        floorHostility: 0,
+        relics: stackedNegPactRelics,
+        party: { ...doubleClampBase.party, activeIndex: 0, members: [fireAttackerNoSetup] },
+        battle: {
+          ...doubleClampBase.battle!,
+          pactTargetUid: boundFrontFoe.uid,
+          eliteTrialId: 'elite_trial_f2_0',
+          eliteTrialKind: 'echo_duel',
+          eliteTrialRewardKind: 'high_bond_sigil',
+        },
+      };
+      const doubleClampPlan = decideBattleAction(doubleClampTrialState, new BattleUiMirror());
+      expect(doubleClampPlan.keys).toEqual(['Tab', 'KeyP']);
+      expect(doubleClampPlan.simInput).toMatchObject({ type: 'attempt_pact', targetIndex: 1 });
+
+      // Finding #1b [P1]: 2-enemy fight with 2-piece `bond` relic synergy (`relic_seal_tablet` +
+      // `relic_well_chime`, 0 direct `on_pact_calc` hooks -> `+700bp` ONLY when `relicSynergyMode: true`):
+      // Control (`relicSynergyMode: false`, 3500bp) attacks; `relicSynergyMode: true` (4200bp >= 3800) pacts!
+      const bondRelics = [
+        { id: 'relic_seal_tablet', active: true, charges: 0, maxCharges: null, triggeredCount: 0 },
+        { id: 'relic_well_chime', active: true, charges: 0, maxCharges: null, triggeredCount: 0 },
+      ];
+      const bondOffControl: RunState = {
+        ...nonTrialControl,
+        relicSynergyMode: false,
+        relics: bondRelics,
+      };
+      expect(decideBattleAction(bondOffControl, new BattleUiMirror()).simInput.type).toBe(
+        'use_skill',
+      );
+      const bondOnState: RunState = {
+        ...bondOffControl,
+        relicSynergyMode: true,
+      };
+      const bondPactPlan = decideBattleAction(bondOnState, new BattleUiMirror());
+      expect(bondPactPlan.keys).toEqual(['Tab', 'KeyP']);
+      expect(bondPactPlan.simInput).toMatchObject({ type: 'attempt_pact', targetIndex: 1 });
+
+      // Finding #2 [P1]: `serializeDomCheckpoint` encodes `floorTelemetryAltarCount` & `relicSynergyActiveCount`
+      // only when > 0 (preserving baseline digests while detecting altar/synergy DOM drift)
+      const baseDomForDigest: DomSnapshot = {
+        ready: true,
+        floorBadgeText: '第 1 / 5 层',
+        floor: 1,
+        maxFloors: 5,
+        stepCount: 5,
+        relicCount: 2,
+        relicIds: ['relic_seal_tablet', 'relic_well_chime'],
+        codexPactedCount: 3,
+        minimapHidden: false,
+        floorTelemetryVisible: true,
+        floorTelemetryVaultCount: 1,
+        floorTelemetryTrapCount: 0,
+        floorTelemetryAltarCount: 0,
+        playerX: 5,
+        playerY: 5,
+        motionBtnText: '动画: 完整',
+        motionBtnTitle: '',
+        motionAttr: 'full',
+        osReducedMedia: false,
+        bindingBarVisible: false,
+        bindingTargetName: '',
+        bindingChancePct: null,
+        conditionPillState: 'hidden',
+        battleChasePillVisible: false,
+        baseCampOpen: false,
+        shrineOpen: false,
+        sanctuaryOpen: false,
+        vaultOpen: false,
+        altarOpen: false,
+        eliteTrialOpen: false,
+        relicSynergyActiveCount: 0,
+        pactReplaceOpen: false,
+        settlementOpen: false,
+        settlementOutcome: null,
+        partySlots: [],
+      };
+      const plainDigest = serializeDomCheckpoint('cp', baseDomForDigest);
+      const richDigest = serializeDomCheckpoint('cp', {
+        ...baseDomForDigest,
+        floorTelemetryAltarCount: 1,
+        relicSynergyActiveCount: 2,
+      });
+      expect(plainDigest).not.toContain('syn=');
+      expect(richDigest).toContain('syn=2');
+      expect(richDigest).toContain('a=1');
+
+      // Finding #4 [P2]: `chooseBestShrineOptionIndex` synthetic control + flip for `relicSynergyMode`
+      const mkSynRelic = (id: string, synergyTags: readonly string[]): RelicDef => ({
+        id,
+        name: id,
+        description: id,
+        category: 'combat',
+        rarity: 'common',
+        synergyTags,
+        upsideSummary: '',
+        downsideSummary: '',
+        effects: [],
+      });
+      const synLookup = new Map<string, RelicDef>([
+        ['owned_ember', mkSynRelic('owned_ember', ['ember'])],
+        ['offer_plain', mkSynRelic('offer_plain', [])],
+        ['offer_ember_2pc', mkSynRelic('offer_ember_2pc', ['ember'])],
+      ]);
+      const ownedEmber = [
+        { id: 'owned_ember', active: true, charges: 0, maxCharges: null, triggeredCount: 0 },
+      ];
+      // Control (`relicSynergyMode: false`): equal base score -> picks index 0
+      expect(
+        chooseBestShrineOptionIndex(['offer_plain', 'offer_ember_2pc'], undefined, synLookup, {
+          ownedRelics: ownedEmber,
+          relicSynergyMode: false,
+        }),
+      ).toBe(0);
+      // With `relicSynergyMode: true`: completing 2pc `ember` flips pick to index 1!
+      expect(
+        chooseBestShrineOptionIndex(['offer_plain', 'offer_ember_2pc'], undefined, synLookup, {
+          ownedRelics: ownedEmber,
+          relicSynergyMode: true,
+        }),
+      ).toBe(1);
+      // Non-resonance metadata tags (`detonate`/`control`/`weakness`, Red-Team R1 P1) MUST add 0 score
+      // and NEVER beat a real resonance tag (`seal`) or flip a tie against a plain relic!
+      const nonResLookup = new Map<string, RelicDef>([
+        ['owned_mixed', mkSynRelic('owned_mixed', ['seal', 'detonate', 'control', 'weakness'])],
+        ['offer_plain', mkSynRelic('offer_plain', [])],
+        ['offer_non_res', mkSynRelic('offer_non_res', ['detonate', 'control', 'weakness'])],
+        ['offer_seal_2pc', mkSynRelic('offer_seal_2pc', ['seal'])],
+      ]);
+      const ownedMixed = [
+        { id: 'owned_mixed', active: true, charges: 0, maxCharges: null, triggeredCount: 0 },
+      ];
+      expect(
+        chooseBestShrineOptionIndex(['offer_plain', 'offer_non_res'], undefined, nonResLookup, {
+          ownedRelics: ownedMixed,
+          relicSynergyMode: true,
+        }),
+      ).toBe(0);
+      expect(
+        chooseBestShrineOptionIndex(['offer_non_res', 'offer_seal_2pc'], undefined, nonResLookup, {
+          ownedRelics: ownedMixed,
+          relicSynergyMode: true,
+        }),
+      ).toBe(1);
+
+      // Live V1/V2 flake fix: `CdpPage.pressKey` MUST pipeline `keyDown` & `keyUp` back-to-back
+      // without waiting for `keyDown` ACK so screenshot/CPU stalls never trigger 140ms double-steps!
+      const dispatchedTypes: string[] = [];
+      const pendingResolvers: Array<() => void> = [];
+      const fakeClient = {
+        send: (_method: string, params?: Record<string, unknown>) => {
+          dispatchedTypes.push(String(params?.type ?? ''));
+          return new Promise<Record<string, unknown>>((resolve) => {
+            pendingResolvers.push(() => resolve({}));
+          });
+        },
+        on: () => () => {},
+      } as unknown as CdpBrowserClient;
+      const fakePage = new CdpPage(fakeClient, 'ctx-pipe', 'tgt-pipe', 'sess-pipe');
+      const pressPromise = fakePage.pressKey('ArrowLeft');
+      // Both `keyDown` and `keyUp` MUST ALREADY be dispatched BEFORE `keyDown`'s ACK resolves!
+      expect(dispatchedTypes).toEqual(['keyDown', 'keyUp']);
+      for (const resolve of pendingResolvers) {
+        resolve();
+      }
+      await pressPromise;
+    });
+
+    it('#32 (R54 efbd033 DOM parity: PASSIVE_PROBE_SCRIPT reads official .nc-synergy-strip pills while compat .nc-relic-synergy-hud is empty)', () => {
+      const runSynergyProbe = (opts: {
+        readonly hasStrip: boolean;
+        readonly stripHidden: boolean;
+        readonly stripAncestorHidden: boolean;
+        readonly stripPillCount: number;
+        readonly compatAttr: 'active' | 'empty';
+        readonly compatText: string;
+        readonly compatChipsCount: number;
+      }): DomSnapshot => {
+        const fakeWin: Record<string, unknown> = {
+          addEventListener: () => {},
+          removeEventListener: () => {},
+          requestAnimationFrame: () => 1,
+          cancelAnimationFrame: () => {},
+          matchMedia: () => ({ matches: false }),
+          performance: { now: () => 100 },
+        };
+        const fakeStripEl = opts.hasStrip
+          ? {
+              hidden: opts.stripHidden,
+              closest: (sel: string) => (sel === '[hidden]' && opts.stripAncestorHidden ? {} : null),
+              querySelectorAll: (sel: string) =>
+                sel === '.nc-synergy-pill'
+                  ? Array.from({ length: opts.stripPillCount }, () => ({}))
+                  : [],
+            }
+          : null;
+        const fakeCompatEl = {
+          hidden: true,
+          getAttribute: (k: string) => (k === 'data-relic-synergy-hud' ? opts.compatAttr : null),
+          textContent: opts.compatText,
+        };
+        const fakeDoc = {
+          addEventListener: () => {},
+          removeEventListener: () => {},
+          querySelector: (sel: string) => {
+            if (sel === '.nc-synergy-strip') return fakeStripEl;
+            if (sel === '.nc-relic-synergy-hud') return fakeCompatEl;
+            return null;
+          },
+          querySelectorAll: (sel: string) => {
+            if (sel === '.nc-relic-synergy-hud .nc-relic-synergy-chip') {
+              return Array.from({ length: opts.compatChipsCount }, () => ({}));
+            }
+            return [];
+          },
+        };
+        new Function(
+          'window',
+          'document',
+          'performance',
+          'MutationObserver',
+          'PerformanceObserver',
+          'CanvasRenderingContext2D',
+          PASSIVE_PROBE_SCRIPT,
+        )(fakeWin, fakeDoc, fakeWin.performance, undefined, undefined, undefined);
+        return (fakeWin.__ncPlaytestProbe as { readonly readDom: () => DomSnapshot }).readDom();
+      };
+
+      // R54 official DOM: `.nc-synergy-strip` visible with 3 `.nc-synergy-pill` children,
+      // while zero-pixel compat `.nc-relic-synergy-hud` has `data-relic-synergy-hud="active"` & empty text.
+      expect(
+        runSynergyProbe({
+          hasStrip: true,
+          stripHidden: false,
+          stripAncestorHidden: false,
+          stripPillCount: 3,
+          compatAttr: 'active',
+          compatText: '',
+          compatChipsCount: 0,
+        }).relicSynergyActiveCount,
+      ).toBe(3);
+
+      // Hidden `.nc-synergy-strip` or `[hidden]` ancestor MUST report 0 even if stale pills remain
+      expect(
+        runSynergyProbe({
+          hasStrip: true,
+          stripHidden: true,
+          stripAncestorHidden: false,
+          stripPillCount: 3,
+          compatAttr: 'active',
+          compatText: '',
+          compatChipsCount: 0,
+        }).relicSynergyActiveCount,
+      ).toBe(0);
+      expect(
+        runSynergyProbe({
+          hasStrip: true,
+          stripHidden: false,
+          stripAncestorHidden: true,
+          stripPillCount: 3,
+          compatAttr: 'active',
+          compatText: '',
+          compatChipsCount: 0,
+        }).relicSynergyActiveCount,
+      ).toBe(0);
+
+      // Legacy pre-R54 fallback (no `.nc-synergy-strip` mounted): reads `.nc-relic-synergy-hud`
+      expect(
+        runSynergyProbe({
+          hasStrip: false,
+          stripHidden: true,
+          stripAncestorHidden: false,
+          stripPillCount: 0,
+          compatAttr: 'active',
+          compatText: '遗物共鸣 (2)',
+          compatChipsCount: 2,
+        }).relicSynergyActiveCount,
+      ).toBe(2);
     });
   });
 });

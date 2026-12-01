@@ -1015,8 +1015,8 @@ describe('SecretRoom Scene Wiring: parseSecretRoomModeQuery & Lifecycle', () => 
     expect(parseSecretRoomModeQuery!('secretRoomMode=true#hash')).toBe(true);
   });
 
-  it('keeps 0 hash drift on default URL, disables in preview mode, enables on ?secretRoom=1 (direct + hub loadout), and preserves across restarts/resume', () => {
-    // 1. Default bare URL -> secretRoomMode strictly omitted (0 hash drift vs 9-mode baseline)
+  it('enables secretRoomMode on default 11-mode URL, omits on ?legacy=1 & ?secretRoom=0 (incl. restarts), disables in preview mode, and works on ?secretRoom=1 (direct + hub loadout)', () => {
+    // 1. Default bare URL -> enables all 11 mature modes including secretRoomMode: true
     activeEnv = installFakeEnv({ search: '?new=1&seed=3' });
     const defaultScene = new ExploreScene({
       uiContainer: activeEnv.host as unknown as HTMLElement,
@@ -1029,9 +1029,8 @@ describe('SecretRoom Scene Wiring: parseSecretRoomModeQuery & Lifecycle', () => 
     };
     defaultScene.create();
     try {
-      expect(defaultScene.secretRoomModeEnabled).toBe(false);
-      expect('secretRoomMode' in defaultScene.runState!).toBe(false);
-      expect('secretRooms' in defaultScene.runState!.dungeon).toBe(false);
+      expect(defaultScene.secretRoomModeEnabled).toBe(true);
+      expect(defaultScene.runState?.secretRoomMode).toBe(true);
 
       const expectedDefault = createRun(3, {
         starterParty: [
@@ -1051,20 +1050,72 @@ describe('SecretRoom Scene Wiring: parseSecretRoomModeQuery & Lifecycle', () => 
         battleRewardMode: true,
         relicSynergyMode: true,
         eliteTrialMode: true,
+        altarMode: true,
+        secretRoomMode: true,
       });
       expect(stateHash(defaultScene.runState!)).toBe(stateHash(expectedDefault));
 
-      // Restart without secretRoomMode keeps secretRoomMode omitted (never emits false!)
+      // Restart from default URL keeps secretRoomMode: true
       defaultScene.launchHubRun({ ensureMeta: false, seedOverride: 99 });
-      expect('secretRoomMode' in defaultScene.runState!).toBe(false);
-      expect('secretRooms' in defaultScene.runState!.dungeon).toBe(false);
-
-      // Resumed run that had secretRoomMode: true preserves it across launchHubRun restart!
-      defaultScene.runState = { ...defaultScene.runState!, secretRoomMode: true };
-      defaultScene.launchHubRun({ ensureMeta: false, seedOverride: 101 });
-      expect(defaultScene.runState!.secretRoomMode).toBe(true);
+      expect(defaultScene.runState?.secretRoomMode).toBe(true);
     } finally {
       defaultScene.dispose();
+    }
+    activeEnv.restore();
+
+    // 1b. ?legacy=1 -> secretRoomMode strictly omitted on boot & restart, but preserves resumed secretRoomMode: true
+    activeEnv = installFakeEnv({ search: '?legacy=1&new=1&seed=3' });
+    const legacyScene = new ExploreScene({
+      uiContainer: activeEnv.host as unknown as HTMLElement,
+    }) as unknown as {
+      create(): void;
+      dispose(): void;
+      runState: RunState | null;
+      secretRoomModeEnabled?: boolean;
+      launchHubRun(options?: { ensureMeta?: boolean; seedOverride?: number }): void;
+    };
+    legacyScene.create();
+    try {
+      expect(legacyScene.secretRoomModeEnabled).toBe(false);
+      expect('secretRoomMode' in legacyScene.runState!).toBe(false);
+      expect('secretRooms' in legacyScene.runState!.dungeon).toBe(false);
+
+      legacyScene.launchHubRun({ ensureMeta: false, seedOverride: 99 });
+      expect('secretRoomMode' in legacyScene.runState!).toBe(false);
+      expect('secretRooms' in legacyScene.runState!.dungeon).toBe(false);
+
+      // Resumed run that had secretRoomMode: true preserves it across launchHubRun restart under ?legacy=1
+      legacyScene.runState = { ...legacyScene.runState!, secretRoomMode: true };
+      legacyScene.launchHubRun({ ensureMeta: false, seedOverride: 101 });
+      expect(legacyScene.runState!.secretRoomMode).toBe(true);
+    } finally {
+      legacyScene.dispose();
+    }
+    activeEnv.restore();
+
+    // 1c. Explicit ?secretRoom=0 disables secretRoomMode on boot AND even on restart from a resumed run that had it ON
+    activeEnv = installFakeEnv({ search: '?new=1&seed=3&secretRoom=0' });
+    const optOutScene = new ExploreScene({
+      uiContainer: activeEnv.host as unknown as HTMLElement,
+    }) as unknown as {
+      create(): void;
+      dispose(): void;
+      runState: RunState | null;
+      secretRoomModeEnabled?: boolean;
+      launchHubRun(options?: { ensureMeta?: boolean; seedOverride?: number }): void;
+    };
+    optOutScene.create();
+    try {
+      expect(optOutScene.secretRoomModeEnabled).toBe(false);
+      expect('secretRoomMode' in optOutScene.runState!).toBe(false);
+      expect('secretRooms' in optOutScene.runState!.dungeon).toBe(false);
+
+      optOutScene.runState = { ...optOutScene.runState!, secretRoomMode: true };
+      optOutScene.launchHubRun({ ensureMeta: false, seedOverride: 102 });
+      expect('secretRoomMode' in optOutScene.runState!).toBe(false);
+      expect('secretRooms' in optOutScene.runState!.dungeon).toBe(false);
+    } finally {
+      optOutScene.dispose();
     }
     activeEnv.restore();
 
@@ -2611,10 +2662,10 @@ describe('SecretRoom Scene Wiring: Listener/Cache Leak Safety & Originality Hygi
     expect(mockInputListeners.length).toBe(0);
     expect(mockCanvasStyle.cursor).toBe('');
 
-    // [P1-3] Constructor path & source parity: bare boot (secretRoomMode === undefined) leaves lastSecretRoomsSource undefined,
+    // [P1-3] Constructor path & source parity: opt-out boot (?secretRoom=0 -> secretRoomMode === undefined) leaves lastSecretRoomsSource undefined,
     // and ExploreScene.ts uses strict `secretRoomMode === true` opt-in everywhere (no loose `=== false` fallthrough)
     activeEnv.restore();
-    activeEnv = installFakeEnv({ search: '?new=1&seed=20261201' });
+    activeEnv = installFakeEnv({ search: '?new=1&seed=20261201&secretRoom=0' });
     phaserTexturesState.nextCtx = createGeometrySpyCtx().ctx;
     const bootScene = new ExploreScene({
       uiContainer: activeEnv.host as unknown as HTMLElement,

@@ -771,16 +771,26 @@ export async function runBaseCampCampaign(
   const wallStart = Date.now();
   const label = options.label ?? 'campaign';
   const requestedModes = options.browserModes ?? DEFAULT_BROWSER_RUN_MODE_FLAGS;
-  const altarMode = options.altarMode === true;
+  const effectiveRequestedModes: BrowserRunModeFlags =
+    options.altarMode !== undefined && options.altarMode !== requestedModes.altarMode
+      ? {
+          ...requestedModes,
+          altarMode: options.altarMode,
+          explicitOverrides: {
+            ...requestedModes.explicitOverrides,
+            altarMode: options.altarMode,
+          },
+        }
+      : requestedModes;
   const queryParts: string[] = [];
   if (options.floors !== 5) {
     queryParts.push(`floors=${options.floors}`);
   }
-  const modeQuery = serializeBrowserRunModeQuery(requestedModes, { altarMode });
+  const modeQuery = serializeBrowserRunModeQuery(effectiveRequestedModes);
   if (modeQuery.length > 0) {
     queryParts.push(modeQuery);
   }
-  // Keep URL query-free on default 5-floor 7-mode runs (never add seed= or fresh=1 so persistence stays active).
+  // Keep URL query-free on default 5-floor 11-mode runs (never add seed= or fresh=1 so persistence stays active).
   const bootUrl =
     queryParts.length > 0 ? `${options.baseUrl}/?${queryParts.join('&')}` : `${options.baseUrl}/`;
   const resolvedBrowserModes = resolveBrowserRunModeFlags(bootUrl);
@@ -855,7 +865,6 @@ export async function runBaseCampCampaign(
 
     const shadowRun1 = createShadowRun(DEFAULT_CAMPAIGN_SEED, options.floors, {
       browserModes: resolvedBrowserModes,
-      ...(altarMode ? { altarMode: true } : {}),
     });
     run1 = await playRunOnPage({
       page,
@@ -890,8 +899,13 @@ export async function runBaseCampCampaign(
     if (!run1.motionVerification.passed) {
       failureReasons.push(`${run1.runLabel}: motion verification failed`);
     }
-    failureReasons.push(...validateRunPerfBudget(run1, run1.reloadSegments));
-    failureReasons.push(...validateBattleEntries([run1], options.preset));
+    const requireCanonical60Hz = options.environment.gpuDisabled === true;
+    failureReasons.push(
+      ...validateRunPerfBudget(run1, run1.reloadSegments, { requireCanonical60Hz }),
+    );
+    failureReasons.push(
+      ...validateBattleEntries([run1], options.preset, { requireCanonical60Hz }),
+    );
     if (run1.outcome !== 'victory' && run1.outcome !== 'gameover') {
       failureReasons.push(
         `${run1.runLabel}: ended with outcome="${run1.outcome}" instead of victory/gameover`,
@@ -1324,7 +1338,6 @@ export async function runBaseCampCampaign(
     const shadowRun2 = createShadowRunFromMeta(expectedRun2Seed, options.floors, metaBeforeRun2, {
       browserModes: resolvedBrowserModes,
       prevState: shadowRun1,
-      ...(altarMode ? { altarMode: true } : {}),
     });
     const expectedRun2Hash = hashShadow(shadowRun2);
     const expectedPreRunBaseline = buildExpectedPreRunBaseline(
@@ -1632,7 +1645,9 @@ export async function runBaseCampCampaign(
     if (!run2.motionVerification.passed) {
       failureReasons.push(`${run2.runLabel}: motion verification failed after Base Camp F5`);
     }
-    failureReasons.push(...validateRunPerfBudget(run2, run2.reloadSegments));
+    failureReasons.push(
+      ...validateRunPerfBudget(run2, run2.reloadSegments, { requireCanonical60Hz }),
+    );
     const campaignHzSamples: MeasuredHzSample[] = [];
     const pushBattleEntryHzSamples = (run: PlaythroughSummary): void => {
       for (const entry of run.battleEntries) {
@@ -1683,8 +1698,14 @@ export async function runBaseCampCampaign(
       campaignHzSamples.push({ label: run2.runLabel, effectiveHz: run2.framePacing.effectiveHz });
     }
     pushBattleEntryHzSamples(run2);
-    failureReasons.push(...validateCrossRunHzComparability(campaignHzSamples, `${label} (run1 vs run2)`));
-    failureReasons.push(...validateBattleEntries([run2], options.preset));
+    failureReasons.push(
+      ...validateCrossRunHzComparability(campaignHzSamples, `${label} (run1 vs run2)`, {
+        requireCanonical60Hz,
+      }),
+    );
+    failureReasons.push(
+      ...validateBattleEntries([run2], options.preset, { requireCanonical60Hz }),
+    );
     if (run2.outcome !== 'victory' && run2.outcome !== 'gameover') {
       failureReasons.push(
         `${run2.runLabel}: ended with outcome="${run2.outcome}" instead of victory/gameover`,
