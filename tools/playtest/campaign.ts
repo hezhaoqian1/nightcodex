@@ -183,6 +183,7 @@ export interface RunBaseCampCampaignOptions {
   readonly screenshotsDir: string | null;
   readonly browserModes?: BrowserRunModeFlags;
   readonly altarMode?: boolean;
+  readonly secretRoomMode?: boolean;
   readonly label?: string;
 }
 
@@ -771,14 +772,25 @@ export async function runBaseCampCampaign(
   const wallStart = Date.now();
   const label = options.label ?? 'campaign';
   const requestedModes = options.browserModes ?? DEFAULT_BROWSER_RUN_MODE_FLAGS;
-  const effectiveRequestedModes: BrowserRunModeFlags =
+  const altarOverride =
     options.altarMode !== undefined && options.altarMode !== requestedModes.altarMode
+      ? options.altarMode
+      : undefined;
+  const secretRoomOverride =
+    options.secretRoomMode !== undefined &&
+    options.secretRoomMode !== requestedModes.secretRoomMode
+      ? options.secretRoomMode
+      : undefined;
+  const effectiveRequestedModes: BrowserRunModeFlags =
+    altarOverride !== undefined || secretRoomOverride !== undefined
       ? {
           ...requestedModes,
-          altarMode: options.altarMode,
+          ...(altarOverride !== undefined ? { altarMode: altarOverride } : {}),
+          ...(secretRoomOverride !== undefined ? { secretRoomMode: secretRoomOverride } : {}),
           explicitOverrides: {
             ...requestedModes.explicitOverrides,
-            altarMode: options.altarMode,
+            ...(altarOverride !== undefined ? { altarMode: altarOverride } : {}),
+            ...(secretRoomOverride !== undefined ? { secretRoomMode: secretRoomOverride } : {}),
           },
         }
       : requestedModes;
