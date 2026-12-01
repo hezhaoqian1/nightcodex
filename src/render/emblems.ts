@@ -595,8 +595,8 @@ export function drawRoomMarker(
         ctx.lineCap = 'square';
         ctx.lineJoin = 'miter';
 
-        const topY = -0.66 * r;
-        const lintelY = -0.34 * r;
+        const topY = size < 12 ? -0.78 * r : -0.66 * r;
+        const lintelY = size < 12 ? -0.24 * r : -0.34 * r;
         const pillarX = 0.56 * r;
         const baseY = 0.82 * r;
 
@@ -647,7 +647,7 @@ export function drawRoomMarker(
         traceDiamond(ctx, 0, 0, 0.90 * r, 0.90 * r);
         ctx.stroke();
 
-        const dotR = Math.max(1.4, 0.21 * r);
+        const dotR = size < 12 ? Math.max(0.72, 0.21 * r) : Math.max(1.4, 0.21 * r);
         if (!monochrome) {
           ctx.fillStyle = withAlpha(primary, 0.28);
           ctx.beginPath();

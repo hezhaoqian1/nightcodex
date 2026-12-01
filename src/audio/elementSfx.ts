@@ -35,6 +35,7 @@ export interface CombatBurstLimiterConfig {
 export interface CombatBurstAcquisition {
   readonly allowed: boolean;
   readonly gainScale: number;
+  readonly pitchDetuneRatio: number;
 }
 
 export interface ProceduralVoiceResources {
@@ -51,6 +52,7 @@ export interface ProceduralVoiceResources {
 export interface ElementalCombatVoiceInput extends ProceduralVoiceResources {
   readonly params: ElementalCombatSfxParams;
   readonly gainScale?: number;
+  readonly pitchDetuneRatio?: number;
 }
 
 export const DEFAULT_COMBAT_BURST_LIMITER_CONFIG: CombatBurstLimiterConfig = Object.freeze({
@@ -71,6 +73,21 @@ const WINDOW_EPSILON_SEC = 1e-6;
 /** Smooth concurrent gain-ducking clamp bounds. */
 const MIN_BURST_GAIN_SCALE = 0.45;
 const MAX_BURST_GAIN_SCALE = 1.0;
+
+/**
+ * Deterministic alternating micro-detune ratios for overlapping burst voices.
+ * Index 0 is exact unity (1.0) so uncontended single hits preserve 100% pure canonical pitch,
+ * while overlapping voices alternate gentle ±1.4% / ±2.1% detune to break phase-locking.
+ */
+const BURST_PITCH_DETUNE_RATIOS: readonly number[] = Object.freeze([
+  1.0,
+  1.014,
+  0.986,
+  1.021,
+  0.979,
+]);
+const MIN_PITCH_DETUNE_RATIO = 0.95;
+const MAX_PITCH_DETUNE_RATIO = 1.05;
 
 /** Local D-minor pentatonic frequencies (equal-temperament A4 = 440Hz). */
 const PENTA_D_HZ = Object.freeze({
@@ -267,20 +284,25 @@ export class CombatBurstLimiter {
     }
 
     if (priority === 'high') {
-      if (concurrentTotal >= this.maxTotalCombatInWindow + 1) {
-        return { allowed: false, gainScale: 0 };
+      if (
+        concurrentSameElement >= this.maxSameElementInWindow + 1 ||
+        concurrentTotal >= this.maxTotalCombatInWindow + 1
+      ) {
+        return { allowed: false, gainScale: 0, pitchDetuneRatio: 1.0 };
       }
     } else {
       if (
         concurrentSameElement >= this.maxSameElementInWindow ||
         concurrentTotal >= this.maxTotalCombatInWindow
       ) {
-        return { allowed: false, gainScale: 0 };
+        return { allowed: false, gainScale: 0, pitchDetuneRatio: 1.0 };
       }
     }
 
-    const rawScale = 1 / Math.sqrt(1 + concurrentTotal * 0.75);
+    const effectiveOverlap = concurrentTotal + Math.max(0, concurrentSameElement - 1) * 0.5;
+    const rawScale = 1 / Math.sqrt(1 + effectiveOverlap * 0.75);
     const gainScale = Math.max(MIN_BURST_GAIN_SCALE, Math.min(MAX_BURST_GAIN_SCALE, rawScale));
+    const pitchDetuneRatio = resolveBurstPitchDetune(concurrentTotal);
 
     this.entries.push({ element, scheduledSec: safeSec });
 
@@ -290,7 +312,7 @@ export class CombatBurstLimiter {
       this.entries.splice(0, this.entries.length - maxRetained);
     }
 
-    return { allowed: true, gainScale };
+    return { allowed: true, gainScale, pitchDetuneRatio };
   }
 
   /**
@@ -356,6 +378,26 @@ function sanitizeGainScale(gainScale: number | undefined): number {
     return 1.0;
   }
   return Math.max(0.05, Math.min(1.0, gainScale));
+}
+
+function resolveBurstPitchDetune(concurrentTotal: number): number {
+  if (concurrentTotal <= 0) {
+    return 1.0;
+  }
+  const nonUnityCount = BURST_PITCH_DETUNE_RATIOS.length - 1;
+  const idx = 1 + ((concurrentTotal - 1) % nonUnityCount);
+  return BURST_PITCH_DETUNE_RATIOS[idx] ?? 1.014;
+}
+
+function sanitizePitchDetuneRatio(ratio: number | undefined): number {
+  if (ratio === undefined || !Number.isFinite(ratio)) {
+    return 1.0;
+  }
+  return Math.max(MIN_PITCH_DETUNE_RATIO, Math.min(MAX_PITCH_DETUNE_RATIO, ratio));
+}
+
+function detuneFreq(hz: number, pitchDetuneRatio: number, sampleRate: number): number {
+  return pitchDetuneRatio === 1.0 ? hz : sanitizeFrequency(hz * pitchDetuneRatio, sampleRate);
 }
 
 function safeUnitRandom(rng: () => number): number {
@@ -497,6 +539,7 @@ interface ElementBuildContext {
   readonly cutoffMul: number;
   readonly decayMul: number;
   readonly tierDecayMul: number;
+  readonly pitchDetuneRatio: number;
   readonly whiteNoiseBuffer: AudioBuffer | null;
   readonly pinkNoiseBuffer: AudioBuffer | null;
   readonly rng: () => number;
@@ -559,7 +602,7 @@ function buildMetalVoice(b: ElementBuildContext): void {
 
   // Primary steel blade fundamental (D5 587.33Hz)
   const bladeFund = createTrackedOscillator(ctx, sources, 'sine');
-  setParamValue(bladeFund.frequency, PENTA_D_HZ.D5, t);
+  setParamValue(bladeFund.frequency, detuneFreq(PENTA_D_HZ.D5, b.pitchDetuneRatio, ctx.sampleRate), t);
   const { gainNode: fundGain, endTime: fundEnd } = createTrackedEnvelopeGain(
     ctx,
     nodes,
@@ -575,7 +618,11 @@ function buildMetalVoice(b: ElementBuildContext): void {
 
   // Inharmonic 2.42x steel overtone (~1421.3Hz)
   const bladeOver = createTrackedOscillator(ctx, sources, 'sine');
-  setParamValue(bladeOver.frequency, PENTA_D_HZ.D5 * 2.42, t);
+  setParamValue(
+    bladeOver.frequency,
+    detuneFreq(PENTA_D_HZ.D5 * 2.42, b.pitchDetuneRatio, ctx.sampleRate),
+    t,
+  );
   const { gainNode: overGain, endTime: overEnd } = createTrackedEnvelopeGain(
     ctx,
     nodes,
@@ -592,7 +639,11 @@ function buildMetalVoice(b: ElementBuildContext): void {
   // `ultimate` or `isCrit` adds crystalline 3.71x (~2179Hz) blade shimmer
   if (hasShimmer) {
     const shimmer = createTrackedOscillator(ctx, sources, 'sine');
-    setParamValue(shimmer.frequency, PENTA_D_HZ.D5 * 3.71, t);
+    setParamValue(
+      shimmer.frequency,
+      detuneFreq(PENTA_D_HZ.D5 * 3.71, b.pitchDetuneRatio, ctx.sampleRate),
+      t,
+    );
     const { gainNode: shimmerGain, endTime: shimmerEnd } = createTrackedEnvelopeGain(
       ctx,
       nodes,
@@ -660,8 +711,16 @@ function buildWoodVoice(b: ElementBuildContext): void {
   // Primary hollow bamboo/wood body knock (triangle G3 196Hz → D3 146.83Hz)
   const bodyKnock = createTrackedOscillator(ctx, sources, 'triangle');
   const bodyDecay = 0.085 * tierDecayMul * decayMul;
-  setParamValue(bodyKnock.frequency, PENTA_D_HZ.G3, t);
-  expRampParam(bodyKnock.frequency, PENTA_D_HZ.D3, t + bodyDecay * 0.85);
+  setParamValue(
+    bodyKnock.frequency,
+    detuneFreq(PENTA_D_HZ.G3, b.pitchDetuneRatio, ctx.sampleRate),
+    t,
+  );
+  expRampParam(
+    bodyKnock.frequency,
+    detuneFreq(PENTA_D_HZ.D3, b.pitchDetuneRatio, ctx.sampleRate),
+    t + bodyDecay * 0.85,
+  );
 
   const { gainNode: bodyGain, endTime: bodyEnd } = createTrackedEnvelopeGain(
     ctx,
@@ -679,7 +738,11 @@ function buildWoodVoice(b: ElementBuildContext): void {
   // Secondary resonant marimba-wood knock (sine D4 293.66Hz, crisp 55ms core)
   const tRes = t + 0.008;
   const resKnock = createTrackedOscillator(ctx, sources, 'sine');
-  setParamValue(resKnock.frequency, PENTA_D_HZ.D4, tRes);
+  setParamValue(
+    resKnock.frequency,
+    detuneFreq(PENTA_D_HZ.D4, b.pitchDetuneRatio, ctx.sampleRate),
+    tRes,
+  );
 
   const { gainNode: resGain, endTime: resEnd } = createTrackedEnvelopeGain(
     ctx,
@@ -707,9 +770,17 @@ function buildWaterVoice(b: ElementBuildContext): void {
   // Resonant liquid droplet pitch arch (sine 290 → 640 → 360Hz)
   const bubbleDur = 0.12 * tierDecayMul * decayMul;
   const bubbleOsc = createTrackedOscillator(ctx, sources, 'sine');
-  setParamValue(bubbleOsc.frequency, 290, t);
-  expRampParam(bubbleOsc.frequency, 640, t + bubbleDur * 0.45);
-  expRampParam(bubbleOsc.frequency, 360, t + bubbleDur);
+  setParamValue(bubbleOsc.frequency, detuneFreq(290, b.pitchDetuneRatio, ctx.sampleRate), t);
+  expRampParam(
+    bubbleOsc.frequency,
+    detuneFreq(640, b.pitchDetuneRatio, ctx.sampleRate),
+    t + bubbleDur * 0.45,
+  );
+  expRampParam(
+    bubbleOsc.frequency,
+    detuneFreq(360, b.pitchDetuneRatio, ctx.sampleRate),
+    t + bubbleDur,
+  );
 
   const { gainNode: bubbleGain, endTime: bubbleEnd } = createTrackedEnvelopeGain(
     ctx,
@@ -851,8 +922,12 @@ function buildFireVoice(b: ElementBuildContext): void {
   // Low hearth triangle rumble (145Hz → 62Hz)
   const hearthDur = 0.155 * tierDecayMul * decayMul;
   const hearthOsc = createTrackedOscillator(ctx, sources, 'triangle');
-  setParamValue(hearthOsc.frequency, 145, t);
-  expRampParam(hearthOsc.frequency, 62, t + hearthDur * 0.92);
+  setParamValue(hearthOsc.frequency, detuneFreq(145, b.pitchDetuneRatio, ctx.sampleRate), t);
+  expRampParam(
+    hearthOsc.frequency,
+    detuneFreq(62, b.pitchDetuneRatio, ctx.sampleRate),
+    t + hearthDur * 0.92,
+  );
 
   const hearthLp = createTrackedFilter(ctx, nodes, 'lowpass', 520 * cutoffMul, 0.9, t);
   const { gainNode: hearthGain, endTime: hearthEnd } = createTrackedEnvelopeGain(
@@ -923,8 +998,12 @@ function buildEarthVoice(b: ElementBuildContext): void {
   // Heavy sub-bass seismic drop (sine 135Hz → 38Hz over 190ms)
   const subDur = 0.19 * tierDecayMul * decayMul;
   const subOsc = createTrackedOscillator(ctx, sources, 'sine');
-  setParamValue(subOsc.frequency, 135, t);
-  expRampParam(subOsc.frequency, 38, t + subDur * 0.92);
+  setParamValue(subOsc.frequency, detuneFreq(135, b.pitchDetuneRatio, ctx.sampleRate), t);
+  expRampParam(
+    subOsc.frequency,
+    detuneFreq(38, b.pitchDetuneRatio, ctx.sampleRate),
+    t + subDur * 0.92,
+  );
 
   const { gainNode: subGain, endTime: subEnd } = createTrackedEnvelopeGain(
     ctx,
@@ -942,8 +1021,12 @@ function buildEarthVoice(b: ElementBuildContext): void {
   // Heavy stone impact body (triangle 92Hz → 44Hz through 360Hz LP)
   const stoneDur = 0.15 * tierDecayMul * decayMul;
   const stoneOsc = createTrackedOscillator(ctx, sources, 'triangle');
-  setParamValue(stoneOsc.frequency, 92, t);
-  expRampParam(stoneOsc.frequency, 44, t + stoneDur * 0.9);
+  setParamValue(stoneOsc.frequency, detuneFreq(92, b.pitchDetuneRatio, ctx.sampleRate), t);
+  expRampParam(
+    stoneOsc.frequency,
+    detuneFreq(44, b.pitchDetuneRatio, ctx.sampleRate),
+    t + stoneDur * 0.9,
+  );
 
   const stoneLp = createTrackedFilter(ctx, nodes, 'lowpass', 360 * cutoffMul, 1.0, t);
   const { gainNode: stoneGain, endTime: stoneEnd } = createTrackedEnvelopeGain(
@@ -1031,7 +1114,7 @@ function appendPentatonicBloomLayer(b: ElementBuildContext, element: ElementId):
   bloomLp.connect(dest);
 
   const bloomOsc = createTrackedOscillator(ctx, sources, 'sine');
-  setParamValue(bloomOsc.frequency, bloomHz, tBloom);
+  setParamValue(bloomOsc.frequency, detuneFreq(bloomHz, b.pitchDetuneRatio, ctx.sampleRate), tBloom);
   const bloomDec = (hasOctave ? 0.32 : 0.25) * decayMul;
   const { gainNode: bloomGain, endTime: bloomEnd } = createTrackedEnvelopeGain(
     ctx,
@@ -1049,7 +1132,11 @@ function appendPentatonicBloomLayer(b: ElementBuildContext, element: ElementId):
   // Ultimate adds a subtle warm octave bloom shimmer for extra ceremonial weight
   if (hasOctave) {
     const octOsc = createTrackedOscillator(ctx, sources, 'sine');
-    setParamValue(octOsc.frequency, bloomHz * 2, tBloom);
+    setParamValue(
+      octOsc.frequency,
+      detuneFreq(bloomHz * 2, b.pitchDetuneRatio, ctx.sampleRate),
+      tBloom,
+    );
     const { gainNode: octGain, endTime: octEnd } = createTrackedEnvelopeGain(
       ctx,
       nodes,
@@ -1083,8 +1170,8 @@ function appendCritAccentLayer(b: ElementBuildContext): void {
 
   // Extra percussive impact snap (crisp triangle pitch drop)
   const snapOsc = createTrackedOscillator(ctx, sources, 'triangle');
-  setParamValue(snapOsc.frequency, 340, t);
-  expRampParam(snapOsc.frequency, 110, t + 0.032);
+  setParamValue(snapOsc.frequency, detuneFreq(340, b.pitchDetuneRatio, ctx.sampleRate), t);
+  expRampParam(snapOsc.frequency, detuneFreq(110, b.pitchDetuneRatio, ctx.sampleRate), t + 0.032);
   const { gainNode: snapGain, endTime: snapEnd } = createTrackedEnvelopeGain(
     ctx,
     nodes,
@@ -1100,7 +1187,11 @@ function appendCritAccentLayer(b: ElementBuildContext): void {
 
   // Crystalline bronze fundamental (A4 440Hz)
   const bronzeFund = createTrackedOscillator(ctx, sources, 'sine');
-  setParamValue(bronzeFund.frequency, PENTA_D_HZ.A4, t);
+  setParamValue(
+    bronzeFund.frequency,
+    detuneFreq(PENTA_D_HZ.A4, b.pitchDetuneRatio, ctx.sampleRate),
+    t,
+  );
   const { gainNode: fundGain, endTime: fundEnd } = createTrackedEnvelopeGain(
     ctx,
     nodes,
@@ -1116,7 +1207,11 @@ function appendCritAccentLayer(b: ElementBuildContext): void {
 
   // Crystalline bronze 2.76x overtone (1214.40Hz)
   const bronzeOver = createTrackedOscillator(ctx, sources, 'sine');
-  setParamValue(bronzeOver.frequency, PENTA_D_HZ.A4 * CRIT_BRONZE_OVERTONE_RATIO, t);
+  setParamValue(
+    bronzeOver.frequency,
+    detuneFreq(PENTA_D_HZ.A4 * CRIT_BRONZE_OVERTONE_RATIO, b.pitchDetuneRatio, ctx.sampleRate),
+    t,
+  );
   const { gainNode: overGain, endTime: overEnd } = createTrackedEnvelopeGain(
     ctx,
     nodes,
@@ -1140,6 +1235,7 @@ export function buildElementalCombatVoice(input: ElementalCombatVoiceInput): voi
   const relation = sanitizeRelation(input.params.relation);
   const isCrit = input.params.isCrit === true;
   const gainScale = sanitizeGainScale(input.gainScale);
+  const pitchDetuneRatio = sanitizePitchDetuneRatio(input.pitchDetuneRatio);
 
   const basePeak = isCrit
     ? CRIT_BASE_PEAK_TABLE[relation][tier]
@@ -1167,6 +1263,7 @@ export function buildElementalCombatVoice(input: ElementalCombatVoiceInput): voi
     cutoffMul,
     decayMul,
     tierDecayMul,
+    pitchDetuneRatio,
     whiteNoiseBuffer: input.whiteNoiseBuffer,
     pinkNoiseBuffer: input.pinkNoiseBuffer,
     rng: input.rng,

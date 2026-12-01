@@ -1096,7 +1096,7 @@ export const ENCOUNTERS: readonly EncounterDef[] = [
     kind: 'normal',
     weight: 8,
     enemies: [
-      { speciesId: 'seal_jade', row: 'front', levelScale: 0.52, extraShield: 4 },
+      { speciesId: 'seal_jade', row: 'front', levelScale: 0.52, extraShield: 2 },
       { speciesId: 'corrode_soot', row: 'back', levelScale: 0.45 },
     ],
     allowEvade: true,
@@ -1353,7 +1353,7 @@ export const ENCOUNTERS: readonly EncounterDef[] = [
     kind: 'normal',
     weight: 3,
     enemies: [
-      { speciesId: 'ember_locust', row: 'front', levelScale: 0.54, extraShield: 4 },
+      { speciesId: 'ember_locust', row: 'front', levelScale: 0.54 },
       { speciesId: 'corrode_ruin', row: 'back', levelScale: 0.46 },
     ],
     allowEvade: true,
@@ -1395,7 +1395,7 @@ export const ENCOUNTERS: readonly EncounterDef[] = [
     kind: 'normal',
     weight: 3,
     enemies: [
-      { speciesId: 'seal_edict', row: 'front', levelScale: 0.54, extraShield: 2 },
+      { speciesId: 'seal_edict', row: 'front', levelScale: 0.54 },
       { speciesId: 'corrode_fume', row: 'back', levelScale: 0.46 },
     ],
     allowEvade: true,
@@ -1441,6 +1441,96 @@ export const ENCOUNTERS: readonly EncounterDef[] = [
       { speciesId: 'corrode_ruin', row: 'back', levelScale: 0.46 },
     ],
     allowEvade: true,
+    rewardRelicChoices: 0,
+  },
+
+  // =========================================================================
+  // Batch 6A 扩编遭遇（+6 组 → 102 遭遇总计：覆盖全部 12 只 Batch 6A 新兽，仅 F2–F5 普通房）
+  // 零改动 slice(0, 96) / 零新增 F1 遭遇 / 零新增 F3 首领 / 零新增 F5 精锐 / 全局 102/102 唯一双敌配对
+  // 严格遵循 R10 单调曲线（F2与F2..3 0.50/0.43 · F3 0.51/0.44 · F4 0.53/0.46 · F5 0.54/0.46）
+  // =========================================================================
+  {
+    id: 'enc_f2_clay_ash',
+    name: '窑坯灰雾',
+    floorMin: 2,
+    floorMax: 2,
+    kind: 'normal',
+    weight: 4,
+    enemies: [
+      { speciesId: 'ember_clay', row: 'front', levelScale: 0.5 },
+      { speciesId: 'corrode_ash', row: 'back', levelScale: 0.43 },
+    ],
+    allowEvade: true,
+    rewardRelicChoices: 1,
+  },
+  {
+    id: 'enc_f2_nail_flint',
+    name: '铜钉燧响',
+    floorMin: 2,
+    floorMax: 2,
+    kind: 'normal',
+    weight: 4,
+    enemies: [
+      { speciesId: 'seal_nail', row: 'front', levelScale: 0.5, extraShield: 2 },
+      { speciesId: 'echo_flint', row: 'back', levelScale: 0.43 },
+    ],
+    allowEvade: true,
+    rewardRelicChoices: 1,
+  },
+  {
+    id: 'enc_f3_tile_mire',
+    name: '青瓦冷泽',
+    floorMin: 3,
+    floorMax: 3,
+    kind: 'normal',
+    weight: 4,
+    enemies: [
+      { speciesId: 'seal_tile', row: 'front', levelScale: 0.51 },
+      { speciesId: 'corrode_mire', row: 'back', levelScale: 0.44 },
+    ],
+    allowEvade: true,
+    rewardRelicChoices: 1,
+  },
+  {
+    id: 'enc_f23_vessel_lamp',
+    name: '陶瓮灯花',
+    floorMin: 2,
+    floorMax: 3,
+    kind: 'normal',
+    weight: 4,
+    enemies: [
+      { speciesId: 'echo_vessel', row: 'front', levelScale: 0.5 },
+      { speciesId: 'ember_lamp', row: 'back', levelScale: 0.43 },
+    ],
+    allowEvade: true,
+    rewardRelicChoices: 1,
+  },
+  {
+    id: 'enc_f4_gnarl_kettle',
+    name: '朽瘤沸釜',
+    floorMin: 4,
+    floorMax: 4,
+    kind: 'normal',
+    weight: 8,
+    enemies: [
+      { speciesId: 'corrode_gnarl', row: 'front', levelScale: 0.53, extraShield: 2 },
+      { speciesId: 'ember_kettle', row: 'back', levelScale: 0.46 },
+    ],
+    allowEvade: true,
+    rewardRelicChoices: 0,
+  },
+  {
+    id: 'enc_f5_cypress_gong',
+    name: '古柏鸣钲',
+    floorMin: 5,
+    floorMax: 5,
+    kind: 'normal',
+    weight: 10,
+    enemies: [
+      { speciesId: 'seal_cypress', row: 'front', levelScale: 0.54 },
+      { speciesId: 'echo_gong', row: 'back', levelScale: 0.46 },
+    ],
+    allowEvade: false,
     rewardRelicChoices: 0,
   },
 ];

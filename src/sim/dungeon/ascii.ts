@@ -10,6 +10,7 @@
  * - `$` unopened treasure vault
  * - `>` stairs descending to the next floor
  * - `&` unused blood-pact altar
+ * - `*` unresolved elite trial chamber
  * - `^` active visible corridor trap
  * - `#` visible wall
  * - `.` visible room floor
@@ -22,6 +23,7 @@
 import type {
   AltarNode,
   DungeonFloor,
+  EliteTrialNode,
   EncounterNode,
   ShrineNode,
   TrapNode,
@@ -106,6 +108,33 @@ export function renderDungeonAscii(
     }
   }
 
+  let eliteTrialAt: Array<EliteTrialNode | undefined> | null = null;
+  if (Array.isArray(floor.eliteTrials) && floor.eliteTrials.length > 0) {
+    eliteTrialAt = new Array<EliteTrialNode | undefined>(width * height);
+    for (const trial of floor.eliteTrials) {
+      if (
+        trial !== undefined &&
+        trial !== null &&
+        typeof trial === 'object' &&
+        !Array.isArray(trial) &&
+        typeof trial.id === 'string' &&
+        trial.resolved === false &&
+        trial.pos !== undefined &&
+        trial.pos !== null &&
+        typeof trial.pos === 'object' &&
+        !Array.isArray(trial.pos) &&
+        Number.isInteger(trial.pos.x) &&
+        Number.isInteger(trial.pos.y) &&
+        trial.pos.x >= 0 &&
+        trial.pos.x < width &&
+        trial.pos.y >= 0 &&
+        trial.pos.y < height
+      ) {
+        eliteTrialAt[trial.pos.y * width + trial.pos.x] = trial;
+      }
+    }
+  }
+
   let trapAt: Array<TrapNode | undefined> | null = null;
   if (floor.traps !== undefined && floor.traps.length > 0) {
     trapAt = new Array<TrapNode | undefined>(width * height);
@@ -169,6 +198,10 @@ export function renderDungeonAscii(
           row += '&';
           continue;
         }
+        if (eliteTrialAt !== null && eliteTrialAt[idx] !== undefined) {
+          row += '*';
+          continue;
+        }
         if (trapAt !== null && trapAt[idx] !== undefined) {
           row += '^';
           continue;
@@ -191,6 +224,8 @@ export function renderDungeonAscii(
           row += '>';
         } else if (altarAt !== null && altarAt[idx] !== undefined) {
           row += '&';
+        } else if (eliteTrialAt !== null && eliteTrialAt[idx] !== undefined) {
+          row += '*';
         } else if (trapAt !== null && trapAt[idx] !== undefined) {
           row += '^';
         } else if (tile === 'wall') {

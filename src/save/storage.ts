@@ -296,6 +296,8 @@ const VALID_RUN_STATE_KEYS: ReadonlySet<string> = new Set([
   'floorThemeMode',
   'floorTheme',
   'dedupeFloorEncounters',
+  'battleRewardMode',
+  'pendingBattleReward',
   'difficultyId',
   'startingRelicIds',
 ]);
@@ -317,6 +319,29 @@ const VALID_DUNGEON_KEYS: ReadonlySet<string> = new Set([
   'visionRadius',
   'visible',
   'explored',
+]);
+const VALID_BATTLE_REWARD_SOURCES: ReadonlySet<string> = new Set(['elite', 'boss']);
+const VALID_BATTLE_REWARD_OFFER_KEYS: ReadonlySet<string> = new Set([
+  'encounterId',
+  'source',
+  'relicIds',
+]);
+const VALID_BATTLE_REWARD_OFFERED_EVENT_KEYS: ReadonlySet<string> = new Set([
+  'type',
+  'encounterId',
+  'source',
+  'relicIds',
+]);
+const VALID_BATTLE_REWARD_CLAIMED_EVENT_KEYS: ReadonlySet<string> = new Set([
+  'type',
+  'encounterId',
+  'source',
+  'relicId',
+]);
+const VALID_BATTLE_REWARD_SKIPPED_EVENT_KEYS: ReadonlySet<string> = new Set([
+  'type',
+  'encounterId',
+  'source',
 ]);
 
 function hasOnlyAllowedKeys(
@@ -1896,6 +1921,213 @@ function isValidPendingShrineOffer(
   return true;
 }
 
+function hashBattleRewardSelectionUint32(
+  seed: number,
+  floor: number,
+  encounterId: string,
+  tag: string,
+): number {
+  let h = 0x811c9dc5;
+  const mixUint32 = (value: number): void => {
+    const u = value >>> 0;
+    h = Math.imul(h ^ (u & 0xff), 0x01000193) >>> 0;
+    h = Math.imul(h ^ ((u >>> 8) & 0xff), 0x01000193) >>> 0;
+    h = Math.imul(h ^ ((u >>> 16) & 0xff), 0x01000193) >>> 0;
+    h = Math.imul(h ^ ((u >>> 24) & 0xff), 0x01000193) >>> 0;
+  };
+  const mixString = (text: string): void => {
+    mixUint32(text.length);
+    for (let i = 0; i < text.length; i += 1) {
+      const code = text.charCodeAt(i);
+      h = Math.imul(h ^ (code & 0xff), 0x01000193) >>> 0;
+      h = Math.imul(h ^ ((code >>> 8) & 0xff), 0x01000193) >>> 0;
+    }
+  };
+  mixUint32(Number.isFinite(seed) ? (seed | 0) >>> 0 : 0);
+  mixUint32(Number.isFinite(floor) ? (floor | 0) >>> 0 : 0);
+  mixString(encounterId);
+  mixString(tag);
+  h ^= h >>> 16;
+  h = Math.imul(h, 0x85ebca6b) >>> 0;
+  h ^= h >>> 13;
+  h = Math.imul(h, 0xc2b2ae35) >>> 0;
+  h ^= h >>> 16;
+  return h >>> 0;
+}
+
+function battleRewardRarityRankSave(rarity: RelicDef['rarity']): number {
+  switch (rarity) {
+    case 'boss':
+      return 3;
+    case 'rare':
+      return 2;
+    case 'uncommon':
+      return 1;
+    case 'common':
+    default:
+      return 0;
+  }
+}
+
+function deriveExpectedBattleRewardRelicIds(
+  seed: number,
+  floor: number,
+  encounterId: string,
+  source: 'elite' | 'boss',
+  heldRelicIds: ReadonlySet<string>,
+): readonly string[] {
+  const rawEntries: { readonly id: string; readonly rarity: RelicDef['rarity'] }[] = [];
+  for (const relic of CONTENT_PACK.relics) {
+    const trimmed = relic.id.trim();
+    if (trimmed.length === 0 || isUnsafeKey(trimmed) || heldRelicIds.has(trimmed)) {
+      continue;
+    }
+    rawEntries.push({ id: trimmed, rarity: relic.rarity });
+  }
+  if (rawEntries.length === 0) {
+    return [];
+  }
+  rawEntries.sort((a, b) => {
+    const idCmp = compareCodeUnits(a.id, b.id);
+    if (idCmp !== 0) {
+      return idCmp;
+    }
+    return battleRewardRarityRankSave(b.rarity) - battleRewardRarityRankSave(a.rarity);
+  });
+  const uniqueUnowned: { readonly id: string; readonly rarity: RelicDef['rarity'] }[] = [];
+  let lastId = '';
+  for (const entry of rawEntries) {
+    if (entry.id !== lastId) {
+      lastId = entry.id;
+      uniqueUnowned.push(entry);
+    }
+  }
+  const targetCount = source === 'boss' ? 3 : 2;
+  const buckets: readonly (readonly string[])[] =
+    source === 'boss'
+      ? [
+          uniqueUnowned
+            .filter((r) => r.rarity === 'rare' || r.rarity === 'boss')
+            .map((r) => r.id),
+          uniqueUnowned.filter((r) => r.rarity === 'uncommon').map((r) => r.id),
+          uniqueUnowned.filter((r) => r.rarity === 'common').map((r) => r.id),
+        ]
+      : [
+          uniqueUnowned
+            .filter((r) => r.rarity === 'uncommon' || r.rarity === 'rare' || r.rarity === 'boss')
+            .map((r) => r.id),
+          uniqueUnowned.filter((r) => r.rarity === 'common').map((r) => r.id),
+        ];
+
+  const selected: string[] = [];
+  for (const bucket of buckets) {
+    const needed = targetCount - selected.length;
+    if (needed <= 0) {
+      break;
+    }
+    if (bucket.length === 0) {
+      continue;
+    }
+    const pool = [...bucket];
+    const take = Math.min(needed, pool.length);
+    for (let i = 0; i < take; i += 1) {
+      const h = hashBattleRewardSelectionUint32(
+        seed,
+        floor,
+        `${encounterId}:battle_reward:${String(selected.length)}`,
+        'battle_reward',
+      );
+      const remaining = pool.length - i;
+      const pickIdx = i + (h % remaining);
+      const chosen = pool[pickIdx];
+      const atI = pool[i];
+      if (chosen !== undefined && atI !== undefined) {
+        pool[pickIdx] = atI;
+        pool[i] = chosen;
+        selected.push(chosen);
+      }
+    }
+  }
+  return selected;
+}
+
+function isValidPendingBattleReward(
+  value: unknown,
+  seed: number,
+  floor: number,
+  maxFloors: number,
+  encounters: readonly {
+    readonly id: string;
+    readonly tier: string;
+    readonly resolved: boolean;
+  }[],
+  heldRelicIds: ReadonlySet<string>,
+): value is {
+  readonly encounterId: string;
+  readonly source: 'elite' | 'boss';
+  readonly relicIds: readonly string[];
+} {
+  if (!isPlainRecord(value)) {
+    return false;
+  }
+  const keys = Object.keys(value);
+  if (
+    keys.length !== VALID_BATTLE_REWARD_OFFER_KEYS.size ||
+    !keys.every((k) => VALID_BATTLE_REWARD_OFFER_KEYS.has(k))
+  ) {
+    return false;
+  }
+  const encounterId = value['encounterId'];
+  const source = value['source'];
+  const relicIds = value['relicIds'];
+  if (
+    !isValidNonEmptyId(encounterId) ||
+    typeof source !== 'string' ||
+    !VALID_BATTLE_REWARD_SOURCES.has(source)
+  ) {
+    return false;
+  }
+  const typedSource = source as 'elite' | 'boss';
+  const matchedEnc = encounters.find((e) => e.id === encounterId);
+  if (
+    matchedEnc === undefined ||
+    !matchedEnc.resolved ||
+    matchedEnc.tier !== typedSource ||
+    (typedSource === 'boss' && floor >= maxFloors)
+  ) {
+    return false;
+  }
+  const maxChoices = typedSource === 'boss' ? 3 : 2;
+  if (
+    !isValidSafeIdArray(relicIds, true) ||
+    relicIds.length < 1 ||
+    relicIds.length > maxChoices
+  ) {
+    return false;
+  }
+  for (const id of relicIds) {
+    if (heldRelicIds.has(id) || !KNOWN_RELICS_BY_ID.has(id)) {
+      return false;
+    }
+  }
+  const expected = deriveExpectedBattleRewardRelicIds(
+    seed,
+    floor,
+    encounterId,
+    typedSource,
+    heldRelicIds,
+  );
+  if (expected.length !== relicIds.length) {
+    return false;
+  }
+  for (let i = 0; i < expected.length; i += 1) {
+    if (expected[i] !== relicIds[i]) {
+      return false;
+    }
+  }
+  return true;
+}
+
 function isValidBrokenEnemyUids(
   value: unknown,
   validEnemyUids: ReadonlySet<string>,
@@ -3112,6 +3344,41 @@ function isValidRunStateShape(value: unknown): value is RunState {
     return false;
   }
 
+  const battleRewardMode = value['battleRewardMode'];
+  if (battleRewardMode !== undefined && battleRewardMode !== true) {
+    return false;
+  }
+
+  const pendingBattleReward = value['pendingBattleReward'];
+  let validatedPendingBattleReward:
+    | {
+        readonly encounterId: string;
+        readonly source: 'elite' | 'boss';
+        readonly relicIds: readonly string[];
+      }
+    | undefined;
+  if (pendingBattleReward !== undefined) {
+    if (
+      battleRewardMode !== true ||
+      phase !== 'explore' ||
+      (stats['battlesWon'] as number) < 1 ||
+      (pendingShrineOffer !== undefined && pendingShrineOffer !== null) ||
+      pendingSanctuaryId !== undefined ||
+      pendingVaultId !== undefined ||
+      !isValidPendingBattleReward(
+        pendingBattleReward,
+        value['seed'] as number,
+        value['floor'] as number,
+        value['maxFloors'] as number,
+        encounters,
+        seenRelicIds,
+      )
+    ) {
+      return false;
+    }
+    validatedPendingBattleReward = pendingBattleReward;
+  }
+
   const rawFloorTheme = value['floorTheme'];
   let validatedFloorTheme: FloorThemeRuntimeState | undefined;
   if (floorThemeMode === true) {
@@ -3307,6 +3574,7 @@ function isValidRunStateShape(value: unknown): value is RunState {
 
   let trapTriggeredCount = 0;
   let corrodeTideSurgeCount = 0;
+  let battleRewardEventCount = 0;
   let turnHazardDamage = 0;
   for (const ev of value['lastEvents'] as readonly Record<string, unknown>[]) {
     const evType = ev['type'];
@@ -3421,6 +3689,78 @@ function isValidRunStateShape(value: unknown): value is RunState {
       const maxSurgeDamage = clampSaveInt(2 + currentFloor, 1, MAX_CORRODE_TIDE_SURGE_DAMAGE);
       turnHazardDamage += evDamage;
       if (evDamage > maxSurgeDamage || turnHazardDamage > (stats['damageTaken'] as number)) {
+        return false;
+      }
+    }
+    if (
+      evType === 'battle_reward_offered' ||
+      evType === 'battle_reward_claimed' ||
+      evType === 'battle_reward_skipped'
+    ) {
+      battleRewardEventCount += 1;
+      if (
+        battleRewardEventCount > 1 ||
+        battleRewardMode !== true ||
+        phase !== 'explore' ||
+        (stats['battlesWon'] as number) < 1
+      ) {
+        return false;
+      }
+      const evEncounterId = ev['encounterId'];
+      const evSource = ev['source'];
+      if (
+        typeof evEncounterId !== 'string' ||
+        (evSource !== 'elite' && evSource !== 'boss')
+      ) {
+        return false;
+      }
+      const matchedEnc = encounters.find((e) => e.id === evEncounterId);
+      if (
+        matchedEnc === undefined ||
+        !matchedEnc.resolved ||
+        matchedEnc.tier !== evSource ||
+        (evSource === 'boss' && (value['floor'] as number) >= (value['maxFloors'] as number))
+      ) {
+        return false;
+      }
+      if (evType === 'battle_reward_offered') {
+        const evRelicIds = ev['relicIds'];
+        if (
+          validatedPendingBattleReward === undefined ||
+          validatedPendingBattleReward.encounterId !== evEncounterId ||
+          validatedPendingBattleReward.source !== evSource ||
+          !Array.isArray(evRelicIds) ||
+          evRelicIds.length !== validatedPendingBattleReward.relicIds.length ||
+          !evRelicIds.every((id, idx) => id === validatedPendingBattleReward.relicIds[idx])
+        ) {
+          return false;
+        }
+      } else if (evType === 'battle_reward_claimed') {
+        const evRelicId = ev['relicId'];
+        if (
+          validatedPendingBattleReward !== undefined ||
+          typeof evRelicId !== 'string' ||
+          !seenRelicIds.has(evRelicId)
+        ) {
+          return false;
+        }
+        const priorHeldRelicIds = new Set<string>();
+        for (const id of seenRelicIds) {
+          if (id !== evRelicId) {
+            priorHeldRelicIds.add(id);
+          }
+        }
+        const expectedBeforeClaim = deriveExpectedBattleRewardRelicIds(
+          value['seed'] as number,
+          value['floor'] as number,
+          evEncounterId,
+          evSource,
+          priorHeldRelicIds,
+        );
+        if (!expectedBeforeClaim.includes(evRelicId)) {
+          return false;
+        }
+      } else if (validatedPendingBattleReward !== undefined) {
         return false;
       }
     }
@@ -3722,6 +4062,52 @@ function isValidSimEvent(value: unknown): boolean {
       );
     case 'fled':
       return typeof value['succeeded'] === 'boolean' && isNonNegSafeInt(value['hostilityDelta']);
+    case 'battle_reward_offered': {
+      const keys = Object.keys(value);
+      const source = value['source'];
+      const relicIds = value['relicIds'];
+      if (
+        keys.length !== VALID_BATTLE_REWARD_OFFERED_EVENT_KEYS.size ||
+        !keys.every((k) => VALID_BATTLE_REWARD_OFFERED_EVENT_KEYS.has(k)) ||
+        !isValidNonEmptyId(value['encounterId']) ||
+        typeof source !== 'string' ||
+        !VALID_BATTLE_REWARD_SOURCES.has(source)
+      ) {
+        return false;
+      }
+      const maxChoices = source === 'boss' ? 3 : 2;
+      return (
+        isValidSafeIdArray(relicIds, true) &&
+        relicIds.length >= 1 &&
+        relicIds.length <= maxChoices &&
+        relicIds.every((id) => KNOWN_RELICS_BY_ID.has(id))
+      );
+    }
+    case 'battle_reward_claimed': {
+      const keys = Object.keys(value);
+      const source = value['source'];
+      const relicId = value['relicId'];
+      return (
+        keys.length === VALID_BATTLE_REWARD_CLAIMED_EVENT_KEYS.size &&
+        keys.every((k) => VALID_BATTLE_REWARD_CLAIMED_EVENT_KEYS.has(k)) &&
+        isValidNonEmptyId(value['encounterId']) &&
+        typeof source === 'string' &&
+        VALID_BATTLE_REWARD_SOURCES.has(source) &&
+        isValidNonEmptyId(relicId) &&
+        KNOWN_RELICS_BY_ID.has(relicId)
+      );
+    }
+    case 'battle_reward_skipped': {
+      const keys = Object.keys(value);
+      const source = value['source'];
+      return (
+        keys.length === VALID_BATTLE_REWARD_SKIPPED_EVENT_KEYS.size &&
+        keys.every((k) => VALID_BATTLE_REWARD_SKIPPED_EVENT_KEYS.has(k)) &&
+        isValidNonEmptyId(value['encounterId']) &&
+        typeof source === 'string' &&
+        VALID_BATTLE_REWARD_SOURCES.has(source)
+      );
+    }
     case 'reward_chosen':
       return value['optionIndex'] === -1 || isNonNegSafeInt(value['optionIndex']);
     case 'action_ignored':

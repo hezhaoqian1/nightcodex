@@ -4375,3 +4375,1355 @@ describe('1F Courtyard & 2F Broken-Stele Cloister architectural paving, corridor
     expect(themesSrc).not.toMatch(/:\s*any\b|\bas\s+any\b/);
   });
 });
+
+// =============================================================================
+// 8. All-5-Floor Directional Corridors (3F Causeway, 4F Aqueduct Sluice, 5F Bell Gallery)
+// =============================================================================
+
+describe('All-5-floor directional corridors: 3F bronze causeway, 4F aqueduct sluice, 5F acoustic standing waves, fog safety & contrast', () => {
+  interface StrokedSegment {
+    readonly x0: number;
+    readonly y0: number;
+    readonly x1: number;
+    readonly y1: number;
+    readonly style: string;
+    readonly lineWidth: number;
+  }
+
+  interface ParsedFillRect {
+    readonly x: number;
+    readonly y: number;
+    readonly w: number;
+    readonly h: number;
+    readonly style: string;
+  }
+
+  interface ParsedStrokedArc {
+    readonly cx: number;
+    readonly cy: number;
+    readonly r: number;
+    readonly start: number;
+    readonly end: number;
+    readonly style: string;
+    readonly lineWidth: number;
+    readonly prevMoveTo: readonly [number, number] | null;
+  }
+
+  function extractStrokedSegments(ops: readonly RecordedOp[]): StrokedSegment[] {
+    const segs: StrokedSegment[] = [];
+    let pending: Array<readonly [number, number, number, number]> = [];
+    let cur: readonly [number, number] | null = null;
+    for (const op of ops) {
+      if (op.op === 'beginPath') {
+        pending = [];
+        cur = null;
+      } else if (op.op === 'moveTo') {
+        const m = /^moveTo\((-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?)\)$/.exec(op.geometry);
+        cur = m !== null ? [Number(m[1]), Number(m[2])] : null;
+      } else if (op.op === 'lineTo' && cur !== null) {
+        const m = /^lineTo\((-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?)\)$/.exec(op.geometry);
+        if (m !== null) {
+          const nx = Number(m[1]);
+          const ny = Number(m[2]);
+          pending.push([cur[0], cur[1], nx, ny]);
+          cur = [nx, ny];
+        }
+      } else if (op.op === 'stroke' && op.style !== undefined) {
+        const lw = op.lineWidth ?? 1;
+        for (const [x0, y0, x1, y1] of pending) {
+          segs.push({ x0, y0, x1, y1, style: op.style, lineWidth: lw });
+        }
+      }
+    }
+    return segs;
+  }
+
+  function extractFillRects(ops: readonly RecordedOp[]): ParsedFillRect[] {
+    const rects: ParsedFillRect[] = [];
+    for (const op of ops) {
+      if (op.op === 'fillRect' && op.style !== undefined) {
+        const m = /^fillRect\((-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?)\)$/.exec(
+          op.geometry,
+        );
+        if (m !== null) {
+          rects.push({
+            x: Number(m[1]),
+            y: Number(m[2]),
+            w: Number(m[3]),
+            h: Number(m[4]),
+            style: op.style,
+          });
+        }
+      }
+    }
+    return rects;
+  }
+
+  function extractStrokedArcs(ops: readonly RecordedOp[]): ParsedStrokedArc[] {
+    const arcs: ParsedStrokedArc[] = [];
+    let pending: Array<{
+      cx: number;
+      cy: number;
+      r: number;
+      start: number;
+      end: number;
+      prevMoveTo: readonly [number, number] | null;
+    }> = [];
+    let lastMoveTo: readonly [number, number] | null = null;
+    for (const op of ops) {
+      if (op.op === 'beginPath') {
+        pending = [];
+        lastMoveTo = null;
+      } else if (op.op === 'moveTo') {
+        const m = /^moveTo\((-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?)\)$/.exec(op.geometry);
+        lastMoveTo = m !== null ? [Number(m[1]), Number(m[2])] : null;
+      } else if (op.op === 'arc') {
+        const m = /^arc\((-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?)\)$/.exec(
+          op.geometry,
+        );
+        if (m !== null) {
+          pending.push({
+            cx: Number(m[1]),
+            cy: Number(m[2]),
+            r: Number(m[3]),
+            start: Number(m[4]),
+            end: Number(m[5]),
+            prevMoveTo: lastMoveTo,
+          });
+        }
+        lastMoveTo = null;
+      } else if (op.op === 'stroke' && op.style !== undefined) {
+        const lw = op.lineWidth ?? 1;
+        for (const a of pending) {
+          arcs.push({ ...a, style: op.style, lineWidth: lw });
+        }
+      }
+    }
+    return arcs;
+  }
+
+  function buildCorridorTestDungeon(
+    floor: FloorNumber,
+    opts?: {
+      readonly hideCorridorFlanks?: boolean | 'south_east_only';
+      readonly exploredCorridors?: boolean;
+      readonly corrodeTide?: CorrodeTideRenderState;
+      readonly patrolLanterns?: readonly PatrolLanternRenderItem[];
+    },
+  ): DungeonRenderView {
+    const width = 15;
+    const height = 11;
+    const cells: DungeonRenderCell[] = [];
+    for (let y = 0; y < height; y += 1) {
+      for (let x = 0; x < width; x += 1) {
+        const inRoomA = x >= 1 && x <= 5 && y >= 1 && y <= 5;
+        const inHorizCorridor = y === 3 && x >= 6 && x <= 9;
+        const inRoomB = x >= 10 && x <= 13 && y >= 1 && y <= 5;
+        const inVertCorridor = x === 3 && y >= 6 && y <= 8;
+        const inRoomC = x >= 1 && x <= 5 && y === 9;
+        const walkable = inRoomA || inHorizCorridor || inRoomB || inVertCorridor || inRoomC;
+
+        let fog: FogState = 'visible';
+        if (
+          opts?.hideCorridorFlanks === true &&
+          ((x >= 6 && x <= 9 && (y === 2 || y === 4)) || ((x === 2 || x === 4) && y >= 6 && y <= 8))
+        ) {
+          fog = 'hidden';
+        } else if (
+          opts?.hideCorridorFlanks === 'south_east_only' &&
+          ((x >= 6 && x <= 9 && y === 4) || (x === 4 && y >= 6 && y <= 8))
+        ) {
+          fog = 'hidden';
+        } else if (
+          opts?.exploredCorridors === true &&
+          ((x >= 6 && x <= 9 && y >= 2 && y <= 4) || (x >= 2 && x <= 4 && y >= 6 && y <= 8))
+        ) {
+          fog = 'explored';
+        }
+        cells.push({
+          x,
+          y,
+          walkable,
+          fog,
+          marker: x === 3 && y === 3 ? 'relic' : x === 11 && y === 3 ? 'vault' : 'none',
+          hasLantern: !walkable && x === 7 && y === 2,
+        });
+      }
+    }
+    return {
+      floor,
+      width,
+      height,
+      playerX: Number.NaN,
+      playerY: Number.NaN,
+      cells,
+      ...(opts?.corrodeTide !== undefined ? { corrodeTide: opts.corrodeTide } : {}),
+      ...(opts?.patrolLanterns !== undefined ? { patrolLanterns: opts.patrolLanterns } : {}),
+    };
+  }
+
+  function extractClippedTileOps(
+    ops: readonly RecordedOp[],
+    tilePxX: number,
+    tilePxY: number,
+    tileSize: number,
+  ): RecordedOp[] {
+    const targetRect = `rect(${tilePxX.toFixed(1)},${tilePxY.toFixed(1)},${tileSize.toFixed(1)},${tileSize.toFixed(1)})`;
+    let lastBlock: RecordedOp[] = [];
+    for (let i = 0; i < ops.length; i += 1) {
+      if (ops[i]?.op !== 'save') continue;
+      let k = i + 1;
+      if (ops[k]?.op === 'setLineDash') k += 1;
+      if (
+        ops[k]?.op === 'beginPath' &&
+        ops[k + 1]?.op === 'rect' &&
+        ops[k + 1]?.geometry === targetRect &&
+        ops[k + 2]?.op === 'clip' &&
+        ops[k + 3]?.op !== 'clearRect'
+      ) {
+        const block: RecordedOp[] = [];
+        let depth = 1;
+        block.push(ops[i]!);
+        let j = i + 1;
+        while (j < ops.length && depth > 0) {
+          const cur = ops[j]!;
+          if (cur.op === 'save') depth += 1;
+          else if (cur.op === 'restore') depth -= 1;
+          block.push(cur);
+          j += 1;
+        }
+        lastBlock = block;
+      }
+    }
+    return lastBlock;
+  }
+
+  function extractUniqueRgbaStrings(styles: readonly string[]): string[] {
+    const rgbaSet = new Set<string>();
+    const re = /rgba\([^)]+\)/g;
+    for (const s of styles) {
+      const matches = s.match(re);
+      if (matches !== null) {
+        for (const m of matches) {
+          rgbaSet.add(m);
+        }
+      }
+    }
+    return Array.from(rgbaSet).sort();
+  }
+
+  it('distinguishes room vs horizontal vs vertical on ALL 5 floors AND yields 5/5 unique corridor color & pure-geometry signatures across Floors 1-5', () => {
+    const size = 48;
+    const horizColorSigs = new Set<string>();
+    const horizGeomSigs = new Set<string>();
+    const vertColorSigs = new Set<string>();
+    const vertGeomSigs = new Set<string>();
+
+    // 1. Direct single-tile same-origin (0,0) comparison across all 5 floors on identical grid coords (7,3) & (8,3).
+    //    Drawing all 3 axes at identical pixel origin (0,0) ensures pure geometric distinction (not pixel-offset noise).
+    for (const floor of [1, 2, 3, 4, 5] as const) {
+      const horizPairStyles = new Set<string>();
+      const vertPairStyles = new Set<string>();
+      const horizPairGeoms: string[] = [];
+      const vertPairGeoms: string[] = [];
+
+      for (const [gx, gy] of [
+        [7, 3],
+        [8, 3],
+      ] as const) {
+        const roomRec = createRecordingCtx();
+        const horizRec = createRecordingCtx();
+        const vertRec = createRecordingCtx();
+
+        drawThemedFloorSurface(roomRec.ctx, FLOOR_THEMES[floor], gx, gy, 0, 0, size, 'none');
+        drawThemedFloorSurface(horizRec.ctx, FLOOR_THEMES[floor], gx, gy, 0, 0, size, 'horizontal');
+        drawThemedFloorSurface(vertRec.ctx, FLOOR_THEMES[floor], gx, gy, 0, 0, size, 'vertical');
+
+        expect(roomRec.getSaveDepth()).toBe(0);
+        expect(horizRec.getSaveDepth()).toBe(0);
+        expect(vertRec.getSaveDepth()).toBe(0);
+
+        const roomGeom = roomRec.ops.map((o) => o.geometry).join('|');
+        const horizGeom = horizRec.ops.map((o) => o.geometry).join('|');
+        const vertGeom = vertRec.ops.map((o) => o.geometry).join('|');
+
+        expect(horizGeom, `${floor}F (${gx},${gy}) horizontal corridor must differ from room at identical origin`).not.toBe(roomGeom);
+        expect(vertGeom, `${floor}F (${gx},${gy}) vertical corridor must differ from room at identical origin`).not.toBe(roomGeom);
+        expect(horizGeom, `${floor}F (${gx},${gy}) horizontal corridor must differ from vertical at identical origin`).not.toBe(vertGeom);
+
+        for (const s of horizRec.styles) horizPairStyles.add(s);
+        for (const s of vertRec.styles) vertPairStyles.add(s);
+        horizPairGeoms.push(horizGeom);
+        vertPairGeoms.push(vertGeom);
+      }
+
+      horizColorSigs.add(Array.from(horizPairStyles).sort().join(','));
+      horizGeomSigs.add(horizPairGeoms.join('||'));
+      vertColorSigs.add(Array.from(vertPairStyles).sort().join(','));
+      vertGeomSigs.add(vertPairGeoms.join('||'));
+    }
+
+    expect(horizColorSigs.size).toBe(5);
+    expect(horizGeomSigs.size).toBe(5);
+    expect(vertColorSigs.size).toBe(5);
+    expect(vertGeomSigs.size).toBe(5);
+
+    // Confirm single-tile 1-bit grayscale (pure geometry) uniqueness across all 5 floors on a single tile (7,3) at (0,0).
+    const singleTileHorizGeoms = new Set<string>();
+    const singleTileVertGeoms = new Set<string>();
+    for (const floor of [1, 2, 3, 4, 5] as const) {
+      const hSingle = createRecordingCtx();
+      const vSingle = createRecordingCtx();
+      drawThemedFloorSurface(hSingle.ctx, FLOOR_THEMES[floor], 7, 3, 0, 0, size, 'horizontal');
+      drawThemedFloorSurface(vSingle.ctx, FLOOR_THEMES[floor], 7, 3, 0, 0, size, 'vertical');
+      singleTileHorizGeoms.add(hSingle.ops.map((o) => o.geometry).join('|'));
+      singleTileVertGeoms.add(vSingle.ops.map((o) => o.geometry).join('|'));
+    }
+    expect(singleTileHorizGeoms.size).toBe(5);
+    expect(singleTileVertGeoms.size).toBe(5);
+
+    // 2. Full static-viewport comparison across ALL 5 floors: room (2,2), horizontal corridor (7,3),
+    //    and vertical corridor (3,7) are mutually distinct on EVERY floor 1..5!
+    const dungeonW = 15;
+    const dungeonH = 11;
+    const tileSize = Math.max(
+      48,
+      Math.min(64, Math.floor(Math.min((VIEWPORT.width * 0.72) / dungeonW, (VIEWPORT.height * 0.76) / dungeonH))),
+    );
+    const pad = tileSize * 2;
+    const drawOriginX = Math.round(VIEWPORT.width * 0.5 - ((dungeonW - 1) * 0.5 + 0.5) * tileSize) + pad;
+    const drawOriginY = Math.round(VIEWPORT.height * 0.5 - ((dungeonH - 1) * 0.5 + 0.5) * tileSize) + pad;
+
+    const vpHorizGeomByFloor = new Set<string>();
+    const vpVertGeomByFloor = new Set<string>();
+
+    for (const floor of [1, 2, 3, 4, 5] as const) {
+      disposeTileCaches();
+      if (activeDom !== null) {
+        activeDom.restore();
+      }
+      activeDom = installSpyDom();
+      const main = createRecordingCtx();
+      drawDungeonViewport(main.ctx, buildCorridorTestDungeon(floor), VIEWPORT.width, VIEWPORT.height, 0, {
+        skipPlayerToken: true,
+      });
+      const sc = activeDom.findStaticDungeonCanvas()!;
+      expect(sc).toBeDefined();
+      expect(sc.ctxHandle.getSaveDepth()).toBe(0);
+
+      // Normalize tile coordinates by rendering standalone room references at (7,3) and (3,7) so
+      // differences reflect pure corridor-vs-room geometry rather than pixel origin offsets.
+      const horizOps = extractClippedTileOps(sc.ctxHandle.ops, drawOriginX + 7 * tileSize, drawOriginY + 3 * tileSize, tileSize);
+      const vertOps = extractClippedTileOps(sc.ctxHandle.ops, drawOriginX + 3 * tileSize, drawOriginY + 7 * tileSize, tileSize);
+
+      const roomAtHorizRef = createRecordingCtx();
+      drawDungeonTile(
+        roomAtHorizRef.ctx,
+        { floor, gridX: 7, gridY: 3, walkable: true, fog: 'visible', marker: 'none', hasLantern: false, corridorAxis: 'none' },
+        drawOriginX + 7 * tileSize,
+        drawOriginY + 3 * tileSize,
+        tileSize,
+        0,
+      );
+      const roomAtVertRef = createRecordingCtx();
+      drawDungeonTile(
+        roomAtVertRef.ctx,
+        { floor, gridX: 3, gridY: 7, walkable: true, fog: 'visible', marker: 'none', hasLantern: false, corridorAxis: 'none' },
+        drawOriginX + 3 * tileSize,
+        drawOriginY + 7 * tileSize,
+        tileSize,
+        0,
+      );
+
+      expect(horizOps.map((o) => o.geometry).join('|'), `${floor}F viewport horiz corridor must differ from room`).not.toBe(
+        roomAtHorizRef.ops.map((o) => o.geometry).join('|'),
+      );
+      expect(vertOps.map((o) => o.geometry).join('|'), `${floor}F viewport vert corridor must differ from room`).not.toBe(
+        roomAtVertRef.ops.map((o) => o.geometry).join('|'),
+      );
+
+      vpHorizGeomByFloor.add(horizOps.map((o) => o.geometry).join('|'));
+      vpVertGeomByFloor.add(vertOps.map((o) => o.geometry).join('|'));
+    }
+
+    expect(vpHorizGeomByFloor.size).toBe(5);
+    expect(vpVertGeomByFloor.size).toBe(5);
+  });
+
+  it('verifies actual rendered geometry of 3F bronze causeway, 4F aqueduct sluice & iron grates, and 5F acoustic standing-wave bell arcs with zero room regression', () => {
+    const size = 48;
+
+    // -------------------------------------------------------------------------
+    // 0. Zero regression on 3F, 4F, 5F room paving: omitted corridorAxis === 'none' bit-for-bit
+    // -------------------------------------------------------------------------
+    for (const floor of [3, 4, 5] as const) {
+      for (let gy = 0; gy < 4; gy += 1) {
+        for (let gx = 0; gx < 4; gx += 1) {
+          const omitted = createRecordingCtx();
+          const explicitNone = createRecordingCtx();
+          drawThemedFloorSurface(omitted.ctx, FLOOR_THEMES[floor], gx, gy, 0, 0, size);
+          drawThemedFloorSurface(explicitNone.ctx, FLOOR_THEMES[floor], gx, gy, 0, 0, size, 'none');
+          expect(omitted.ops, `${floor}F room (${gx},${gy}) explicit 'none' must match omitted`).toEqual(explicitNone.ops);
+
+          const tileOmitted = createRecordingCtx();
+          const tileExplicit = createRecordingCtx();
+          drawDungeonTile(
+            tileOmitted.ctx,
+            { floor, gridX: gx, gridY: gy, walkable: true, fog: 'visible', marker: 'none', hasLantern: false },
+            0,
+            0,
+            size,
+            0,
+          );
+          drawDungeonTile(
+            tileExplicit.ctx,
+            { floor, gridX: gx, gridY: gy, walkable: true, fog: 'visible', marker: 'none', hasLantern: false, corridorAxis: 'none' },
+            0,
+            0,
+            size,
+            0,
+          );
+          expect(tileOmitted.ops).toEqual(tileExplicit.ops);
+        }
+      }
+    }
+
+    // -------------------------------------------------------------------------
+    // 1. 3F · 镇碑古庭 Ceremonial Bronze Processional Causeway (real rendered ops)
+    // -------------------------------------------------------------------------
+    const p3 = FLOOR_THEMES[3].palette;
+    const f3ChannelStyle = withAlpha(p3.crackInk, 0.48);
+    const f3TrackBedStyle = withAlpha(p3.crackInk, 0.38);
+    const f3MortarStyle = withAlpha(p3.crackInk, 0.74);
+    const f3BronzeHiStyle = withAlpha(p3.wallTrimStrong, 0.28);
+    const f3BronzeSubStyle = withAlpha(p3.wallTrimSubtle, 0.42);
+    const f3BracketStyle = withAlpha(p3.wallTrimStrong, 0.26);
+    const f3PinStyle = withAlpha(p3.accentMid, 0.32);
+
+    for (const axis of ['horizontal', 'vertical'] as const) {
+      const horiz = axis === 'horizontal';
+      let sawBrackets = false;
+      let sawCenterPin = false;
+
+      for (const [gx, gy] of [
+        [6, 3], // odd parity -> center seal pin
+        [7, 3], // even parity -> antique-bronze corner brackets
+      ] as const) {
+        const rec = createRecordingCtx();
+        drawThemedFloorSurface(rec.ctx, FLOOR_THEMES[3], gx, gy, 0, 0, size, axis);
+        expect(rec.getSaveDepth()).toBe(0);
+        expect(rec.ctx.lineCap).toBe('butt');
+        expect(rec.ctx.lineJoin).toBe('miter');
+
+        const segs = extractStrokedSegments(rec.ops);
+        const rects = extractFillRects(rec.ops);
+
+        // Zero stray diagonal X segments: every single stroked segment must be strictly orthogonal.
+        expect(segs.length).toBeGreaterThan(10);
+        for (const s of segs) {
+          const isAxisAligned = Math.abs(s.x1 - s.x0) < 0.05 || Math.abs(s.y1 - s.y0) < 0.05;
+          expect(isAxisAligned, `3F ${axis} (${gx},${gy}) stray diagonal (${s.x0},${s.y0})->(${s.x1},${s.y1})`).toBe(true);
+        }
+
+        // Flanking recessed side channels (0..0.14 & 0.86..1.0), elevated runner (0.16..0.84),
+        // and recessed central ritual track bed (0.42..0.58) with verified rendered rect bounds.
+        const channelRects = rects.filter((r) => r.style === f3ChannelStyle);
+        expect(channelRects.length).toBe(2);
+        const expectedSideW = size * 0.14;
+        if (horiz) {
+          expect(channelRects.every((r) => r.x === 0 && r.w === size && Math.abs(r.h - expectedSideW) <= 0.15)).toBe(true);
+          expect(channelRects.some((r) => r.y === 0)).toBe(true);
+          expect(channelRects.some((r) => Math.abs(r.y - (size - expectedSideW)) <= 0.15)).toBe(true);
+        } else {
+          expect(channelRects.every((r) => r.y === 0 && r.h === size && Math.abs(r.w - expectedSideW) <= 0.15)).toBe(true);
+          expect(channelRects.some((r) => r.x === 0)).toBe(true);
+          expect(channelRects.some((r) => Math.abs(r.x - (size - expectedSideW)) <= 0.15)).toBe(true);
+        }
+
+        const f3RunnerWashStyles = new Set([withAlpha(p3.floorWash, 0.32), withAlpha(p3.floorWash, 0.54)]);
+        const runnerRects = rects.filter((r) => f3RunnerWashStyles.has(r.style));
+        expect(runnerRects.length).toBe(2);
+        for (const rr of runnerRects) {
+          if (horiz) {
+            expect(rr.y).toBeCloseTo(size * 0.16, 0);
+            expect(rr.h).toBeCloseTo(size * 0.68, 0);
+          } else {
+            expect(rr.x).toBeCloseTo(size * 0.16, 0);
+            expect(rr.w).toBeCloseTo(size * 0.68, 0);
+          }
+        }
+
+        const trackBedRect = rects.find((r) => r.style === f3TrackBedStyle);
+        expect(trackBedRect).toBeDefined();
+        if (horiz) {
+          expect(trackBedRect!.x).toBe(0);
+          expect(trackBedRect!.w).toBe(size);
+          expect(trackBedRect!.y).toBeCloseTo(size * 0.42, 0);
+          expect(trackBedRect!.h).toBeCloseTo(size * 0.16, 0);
+        } else {
+          expect(trackBedRect!.y).toBe(0);
+          expect(trackBedRect!.h).toBe(size);
+          expect(trackBedRect!.x).toBeCloseTo(size * 0.42, 0);
+          expect(trackBedRect!.w).toBeCloseTo(size * 0.16, 0);
+        }
+
+        // Continuous full-tile 0.0 -> 48.0 border mortar seams (0.15=7.2 & 0.85=40.8) and central track grooves (0.42=20.2 & 0.58=27.8).
+        const hasFullSpanSeg = (style: string, crossCoord: number): boolean =>
+          segs.some((s) =>
+            horiz
+              ? s.style === style && s.x0 === 0 && s.x1 === size && Math.abs(s.y0 - crossCoord) <= 0.15 && Math.abs(s.y1 - crossCoord) <= 0.15
+              : s.style === style && s.y0 === 0 && s.y1 === size && Math.abs(s.x0 - crossCoord) <= 0.15 && Math.abs(s.x1 - crossCoord) <= 0.15,
+          );
+        expect(hasFullSpanSeg(f3MortarStyle, size * 0.15), `3F ${axis} 0.15 rail seam`).toBe(true);
+        expect(hasFullSpanSeg(f3MortarStyle, size * 0.85), `3F ${axis} 0.85 rail seam`).toBe(true);
+        expect(hasFullSpanSeg(f3MortarStyle, size * 0.42), `3F ${axis} 0.42 ritual track`).toBe(true);
+        expect(hasFullSpanSeg(f3MortarStyle, size * 0.58), `3F ${axis} 0.58 ritual track`).toBe(true);
+        expect(hasFullSpanSeg(f3BronzeHiStyle, size * 0.15 + 0.9), `3F ${axis} bronze highlight bevel`).toBe(true);
+        expect(hasFullSpanSeg(f3BronzeSubStyle, size * 0.85 - 0.9), `3F ${axis} bronze subtle bevel`).toBe(true);
+
+        // Transverse basalt slab joint spanning 0.15..0.85 (7.2..40.8) at mid-tile (24.0).
+        const hasMidSlabJoint = segs.some((s) =>
+          horiz
+            ? s.style === f3MortarStyle && Math.abs(s.x0 - 24) <= 0.1 && Math.abs(s.x1 - 24) <= 0.1 && Math.abs(s.y0 - 7.2) <= 0.1 && Math.abs(s.y1 - 40.8) <= 0.1
+            : s.style === f3MortarStyle && Math.abs(s.y0 - 24) <= 0.1 && Math.abs(s.y1 - 24) <= 0.1 && Math.abs(s.x0 - 7.2) <= 0.1 && Math.abs(s.x1 - 40.8) <= 0.1,
+        );
+        expect(hasMidSlabJoint, `3F ${axis} transverse basalt joint`).toBe(true);
+
+        // Verify warm metallic accent focal budget (wallTrimStrong strokes + accentMid pin) stays strictly <= 10% of tile area.
+        let warmPxArea = 0;
+        for (const s of segs) {
+          if (s.style === f3BronzeHiStyle || s.style === f3BracketStyle) {
+            warmPxArea += Math.hypot(s.x1 - s.x0, s.y1 - s.y0) * s.lineWidth;
+          }
+        }
+        for (const r of rects) {
+          if (r.style === f3PinStyle) {
+            warmPxArea += r.w * r.h;
+          }
+        }
+        expect(warmPxArea / (size * size), `3F ${axis} (${gx},${gy}) warm metallic focal area <= 10%`).toBeLessThanOrEqual(0.1);
+
+        const parity = (gx + gy) & 1;
+        if (parity === 0) {
+          const bracketSegs = segs.filter((s) => s.style === f3BracketStyle);
+          expect(bracketSegs.length).toBe(8); // 4 L-brackets x 2 segments
+          expect(rects.some((r) => r.style === f3PinStyle)).toBe(false);
+          sawBrackets = true;
+
+          // Verify corner brackets stay strictly clear of outer bronze bevel & track bevel even at compact sizes [10, 12, 16, 48].
+          for (const checkSz of [10, 12, 16, 48] as const) {
+            const cRec = checkSz === size ? rec : createRecordingCtx();
+            if (checkSz !== size) {
+              drawThemedFloorSurface(cRec.ctx, FLOOR_THEMES[3], gx, gy, 0, 0, checkSz, axis);
+            }
+            const cSegs = extractStrokedSegments(cRec.ops);
+            const cBrackets = cSegs.filter((s) => s.style === f3BracketStyle);
+            const outerBevel = cSegs.find((s) => s.style === f3BronzeHiStyle && (horiz ? s.y0 < checkSz * 0.5 : s.x0 < checkSz * 0.5));
+            const trackBevel = cSegs.find((s) => s.style === f3BronzeSubStyle && (horiz ? s.y0 < checkSz * 0.5 : s.x0 < checkSz * 0.5));
+            expect(outerBevel).toBeDefined();
+            expect(trackBevel).toBeDefined();
+            const bevelClearMin = (horiz ? outerBevel!.y0 : outerBevel!.x0) + outerBevel!.lineWidth * 0.5;
+            const trackClearMax = (horiz ? trackBevel!.y0 : trackBevel!.x0) - trackBevel!.lineWidth * 0.5;
+            if (checkSz >= 16) {
+              expect(cBrackets.length, `3F ${axis} @${checkSz}px brackets present`).toBe(8);
+            }
+            for (const b of cBrackets) {
+              const c0 = horiz ? b.y0 : b.x0;
+              const c1 = horiz ? b.y1 : b.x1;
+              const halfW = b.lineWidth * 0.5;
+              if (c0 < checkSz * 0.5) {
+                expect(Math.min(c0, c1) - halfW, `3F ${axis} @${checkSz}px bracket clears outer bevel`).toBeGreaterThanOrEqual(bevelClearMin - 0.1);
+                expect(Math.max(c0, c1) + halfW, `3F ${axis} @${checkSz}px bracket clears track bevel`).toBeLessThanOrEqual(trackClearMax + 0.1);
+              }
+            }
+          }
+        } else {
+          const pinRect = rects.find((r) => r.style === f3PinStyle);
+          expect(pinRect).toBeDefined();
+          // Center bronze seal pin strictly inside the [0.42..0.58] central ritual track.
+          expect(pinRect!.x).toBeGreaterThanOrEqual(size * 0.42);
+          expect(pinRect!.x + pinRect!.w).toBeLessThanOrEqual(size * 0.58);
+          expect(pinRect!.y).toBeGreaterThanOrEqual(size * 0.42);
+          expect(pinRect!.y + pinRect!.h).toBeLessThanOrEqual(size * 0.58);
+          expect(segs.some((s) => s.style === f3BracketStyle)).toBe(false);
+          sawCenterPin = true;
+        }
+      }
+      expect(sawBrackets).toBe(true);
+      expect(sawCenterPin).toBe(true);
+    }
+
+    // -------------------------------------------------------------------------
+    // 2. 4F · 蚀渊暗渠 Sunken Central Aqueduct Sluice + Bridging Iron Grates (real rendered ops)
+    // -------------------------------------------------------------------------
+    const p4 = FLOOR_THEMES[4].palette;
+    const f4TroughStyle = withAlpha(p4.crackInk, 0.62);
+    const f4IronBarStyle = withAlpha(p4.wallTrimSubtle, 0.56);
+    const f4IronShadowStyle = withAlpha(p4.abyssBg, 0.72);
+    const f4CurbSubStyle = withAlpha(p4.wallTrimSubtle, 0.38);
+    const f4CurbHiStyle = withAlpha(p4.wallTrimStrong, 0.18);
+    const f4SeepDarkStyle = withAlpha(p4.accentDark, 0.46);
+    const f4SeepBrightStyle = withAlpha(p4.accentBright, 0.22);
+
+    for (const axis of ['horizontal', 'vertical'] as const) {
+      const horiz = axis === 'horizontal';
+      const seenBarCounts = new Set<number>();
+      let verifiedSeepCount = 0;
+
+      for (let i = 0; i < 12; i += 1) {
+        const gx = horiz ? 6 + i : 3;
+        const gy = horiz ? 3 : 6 + i;
+        const rec = createRecordingCtx();
+        drawThemedFloorSurface(rec.ctx, FLOOR_THEMES[4], gx, gy, 0, 0, size, axis);
+        expect(rec.getSaveDepth()).toBe(0);
+        expect(rec.ctx.lineCap).toBe('butt');
+        expect(rec.ctx.lineJoin).toBe('miter');
+
+        const rects = extractFillRects(rec.ops);
+        const segs = extractStrokedSegments(rec.ops);
+
+        // Continuous full-tile 0.0 -> 48.0 recessed central sluice trough strictly inside [0.28*size..0.72*size].
+        const troughRect = rects.find((r) => r.style === f4TroughStyle);
+        expect(troughRect, `4F ${axis} (${gx},${gy}) sluice trough fillRect`).toBeDefined();
+        if (horiz) {
+          expect(troughRect!.x).toBe(0);
+          expect(troughRect!.w).toBe(size);
+          expect(Math.abs(troughRect!.y - size * 0.28)).toBeLessThanOrEqual(0.15);
+          expect(Math.abs(troughRect!.y + troughRect!.h - size * 0.72)).toBeLessThanOrEqual(0.15);
+        } else {
+          expect(troughRect!.y).toBe(0);
+          expect(troughRect!.h).toBe(size);
+          expect(Math.abs(troughRect!.x - size * 0.28)).toBeLessThanOrEqual(0.15);
+          expect(Math.abs(troughRect!.x + troughRect!.w - size * 0.72)).toBeLessThanOrEqual(0.15);
+        }
+
+        // Wet-slate flanking catwalk washes stay strictly inside outer catwalks [0..0.28] & [0.72..1.0].
+        const f4WashStyles = new Set([withAlpha(p4.floorWash, 0.28), withAlpha(p4.floorWash, 0.56)]);
+        for (const wr of rects.filter((r) => f4WashStyles.has(r.style))) {
+          const cStart = horiz ? wr.y : wr.x;
+          const cEnd = horiz ? wr.y + wr.h : wr.x + wr.w;
+          const inOuterCatwalk =
+            (cStart >= -0.1 && cEnd <= size * 0.28 + 0.15) || (cStart >= size * 0.72 - 0.15 && cEnd <= size + 0.1);
+          expect(inOuterCatwalk, `4F ${axis} catwalk wash [${cStart}..${cEnd}] must not bleed into trough`).toBe(true);
+        }
+
+        // Raised damp-stone curb lips span full tile 0.0 -> 48.0 AND stay clear of outer calm tide margins
+        // ([0.08..0.22] & [0.78..0.92]) including stroke half-width across compact & standard sizes [8, 16, 48, 64].
+        const f4MortarStyle = withAlpha(p4.crackInk, 0.78);
+        expect(
+          segs.some((s) =>
+            horiz ? s.style === f4CurbSubStyle && s.x0 === 0 && s.x1 === size : s.style === f4CurbSubStyle && s.y0 === 0 && s.y1 === size,
+          ),
+        ).toBe(true);
+        expect(
+          segs.some((s) =>
+            horiz ? s.style === f4CurbHiStyle && s.x0 === 0 && s.x1 === size : s.style === f4CurbHiStyle && s.y0 === 0 && s.y1 === size,
+          ),
+        ).toBe(true);
+
+        // ZERO mortar seams may cut transversely across the recessed central trough (0.28..0.72),
+        // keeping the subterranean canal uninterrupted across adjacent tiles.
+        for (const ms of segs.filter((s) => s.style === f4MortarStyle)) {
+          const isTransverse = horiz ? Math.abs(ms.x0 - ms.x1) < 0.05 : Math.abs(ms.y0 - ms.y1) < 0.05;
+          if (isTransverse) {
+            const cMin = horiz ? Math.min(ms.y0, ms.y1) : Math.min(ms.x0, ms.x1);
+            const cMax = horiz ? Math.max(ms.y0, ms.y1) : Math.max(ms.x0, ms.x1);
+            const outsideTrough = cMax <= size * 0.28 + 0.15 || cMin >= size * 0.72 - 0.15;
+            expect(outsideTrough, `4F ${axis} mortar seam [${cMin}..${cMax}] must not cross trough`).toBe(true);
+          }
+        }
+
+        if (i === 0) {
+          for (const checkSz of [8, 16, 48, 64] as const) {
+            const cRec = checkSz === size ? rec : createRecordingCtx();
+            if (checkSz !== size) {
+              drawThemedFloorSurface(cRec.ctx, FLOOR_THEMES[4], gx, gy, 0, 0, checkSz, axis);
+            }
+            const curbSegs = extractStrokedSegments(cRec.ops).filter(
+              (s) => s.style === f4CurbSubStyle || s.style === f4CurbHiStyle,
+            );
+            expect(curbSegs.length).toBe(3);
+            for (const cs of curbSegs) {
+              const cross = horiz ? cs.y0 : cs.x0;
+              const halfW = cs.lineWidth * 0.5;
+              expect(cross - halfW, `4F ${axis} @${checkSz}px curb lip clears 0.22 calm margin`).toBeGreaterThanOrEqual(
+                checkSz * 0.22 - 0.06,
+              );
+              expect(cross + halfW, `4F ${axis} @${checkSz}px curb lip clears 0.78 calm margin`).toBeLessThanOrEqual(
+                checkSz * 0.78 + 0.06,
+              );
+            }
+          }
+        }
+
+        // Bridging transverse iron drainage grate rungs: perpendicular to corridor axis, strictly inside [0.28..0.72].
+        const barSegs = segs.filter((s) => s.style === f4IronBarStyle);
+        const shadowSegs = segs.filter((s) => s.style === f4IronShadowStyle);
+        expect(barSegs.length === 3 || barSegs.length === 4, `4F ${axis} barCount=${barSegs.length}`).toBe(true);
+        expect(shadowSegs.length).toBe(barSegs.length);
+        seenBarCounts.add(barSegs.length);
+
+        for (const bar of [...barSegs, ...shadowSegs]) {
+          if (horiz) {
+            // Perpendicular to horizontal corridor -> vertical rung spanning strictly inside y ∈ [0.28*48..0.72*48].
+            expect(Math.abs(bar.x0 - bar.x1)).toBeLessThan(0.05);
+            expect(bar.x0).toBeGreaterThan(size * 0.18);
+            expect(bar.x0).toBeLessThan(size * 0.86);
+            expect(bar.y0).toBeGreaterThan(size * 0.28);
+            expect(bar.y1).toBeLessThan(size * 0.72);
+          } else {
+            // Perpendicular to vertical corridor -> horizontal rung spanning strictly inside x ∈ [0.28*48..0.72*48].
+            expect(Math.abs(bar.y0 - bar.y1)).toBeLessThan(0.05);
+            expect(bar.y0).toBeGreaterThan(size * 0.18);
+            expect(bar.y0).toBeLessThan(size * 0.86);
+            expect(bar.x0).toBeGreaterThan(size * 0.28);
+            expect(bar.x1).toBeLessThan(size * 0.72);
+          }
+        }
+
+        // Verdigris mineral seepage anchored directly along trough curbs (0.28*size or 0.72*size).
+        for (let idx = 0; idx < rec.ops.length; idx += 1) {
+          const op = rec.ops[idx]!;
+          if (op.op === 'fill' && op.style === f4SeepDarkStyle) {
+            let lastTranslate: readonly [number, number] | null = null;
+            for (let j = idx - 1; j >= 0; j -= 1) {
+              if (rec.ops[j]!.op === 'translate') {
+                const tm = /^translate\((-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?)\)$/.exec(rec.ops[j]!.geometry);
+                if (tm !== null) {
+                  lastTranslate = [Number(tm[1]), Number(tm[2])];
+                }
+                break;
+              }
+            }
+            expect(lastTranslate).not.toBeNull();
+            const crossVal = horiz ? lastTranslate![1] : lastTranslate![0];
+            const axisVal = horiz ? lastTranslate![0] : lastTranslate![1];
+            const onCurb =
+              Math.abs(crossVal - size * 0.28) <= 0.15 || Math.abs(crossVal - size * 0.72) <= 0.15;
+            expect(onCurb, `4F ${axis} seepage cross=${crossVal} must anchor on 0.28 or 0.72 curb`).toBe(true);
+            expect(axisVal).toBeGreaterThanOrEqual(size * 0.24 - 0.1);
+            expect(axisVal).toBeLessThanOrEqual(size * 0.76 + 0.1);
+            expect(rec.styles.includes(f4SeepBrightStyle)).toBe(true);
+            verifiedSeepCount += 1;
+          }
+        }
+      }
+
+      // Deterministic 3-bar AND 4-bar bridge sections and curb seepage both appear across the 12-tile stretch.
+      expect(seenBarCounts.has(3), `4F ${axis} must exercise 3-bar grate`).toBe(true);
+      expect(seenBarCounts.has(4), `4F ${axis} must exercise 4-bar grate`).toBe(true);
+      expect(verifiedSeepCount, `4F ${axis} must emit curb verdigris seepage`).toBeGreaterThan(0);
+    }
+
+    // -------------------------------------------------------------------------
+    // 3. 5F · 幽鸣钟廊 Acoustic Resonance Rails + Directional Standing-Wave Bell Arcs
+    // -------------------------------------------------------------------------
+    const p5 = FLOOR_THEMES[5].palette;
+    const f5ChamberStyle = withAlpha(p5.crackInk, 0.48);
+    const f5RailGrooveStyle = withAlpha(p5.crackInk, 0.72);
+    const f5GuideRailStyle = withAlpha(p5.wallTrimSubtle, 0.44);
+    const f5OuterArcStyle = withAlpha(p5.crackInk, 0.6);
+    const f5ValidResonantStyles = new Set<string>([
+      withAlpha(p5.wallTrimSubtle, 0.36),
+      withAlpha(p5.accentBright, 0.2),
+      withAlpha(PALETTE.clanEmber, 0.2),
+    ]);
+
+    for (const axis of ['horizontal', 'vertical'] as const) {
+      const horiz = axis === 'horizontal';
+      const observedResonantStyles = new Set<string>();
+      const prevTileTrailingStyle: Array<string | null> = [];
+
+      for (let i = 0; i < 16; i += 1) {
+        const gx = horiz ? 6 + i : 3;
+        const gy = horiz ? 3 : 6 + i;
+        const rec = createRecordingCtx();
+        drawThemedFloorSurface(rec.ctx, FLOOR_THEMES[5], gx, gy, 0, 0, size, axis);
+        expect(rec.getSaveDepth()).toBe(0);
+        expect(rec.ctx.lineCap).toBe('butt');
+        expect(rec.ctx.lineJoin).toBe('miter');
+
+        const rects = extractFillRects(rec.ops);
+        const segs = extractStrokedSegments(rec.ops);
+        const arcs = extractStrokedArcs(rec.ops);
+
+        // Flanking recessed sound-chambers (0..0.15 & 0.85..1.0), continuous mortar grooves (0.15/0.85),
+        // and continuous parallel bronze-amethyst acoustic guide rails (0.16/0.84) across 0.0 -> 48.0.
+        const chamberRects = rects.filter((r) => r.style === f5ChamberStyle);
+        expect(chamberRects.length).toBe(2);
+        const expectedChamberW = size * 0.15;
+        if (horiz) {
+          expect(chamberRects.every((r) => r.x === 0 && r.w === size && Math.abs(r.h - expectedChamberW) <= 0.15)).toBe(true);
+          expect(chamberRects.some((r) => r.y === 0)).toBe(true);
+          expect(chamberRects.some((r) => Math.abs(r.y - (size - expectedChamberW)) <= 0.15)).toBe(true);
+        } else {
+          expect(chamberRects.every((r) => r.y === 0 && r.h === size && Math.abs(r.w - expectedChamberW) <= 0.15)).toBe(true);
+          expect(chamberRects.some((r) => r.x === 0)).toBe(true);
+          expect(chamberRects.some((r) => Math.abs(r.x - (size - expectedChamberW)) <= 0.15)).toBe(true);
+        }
+        const hasFullRail = (style: string, crossCoord: number): boolean =>
+          segs.some((s) =>
+            horiz
+              ? s.style === style && s.x0 === 0 && s.x1 === size && Math.abs(s.y0 - crossCoord) <= 0.15 && Math.abs(s.y1 - crossCoord) <= 0.15
+              : s.style === style && s.y0 === 0 && s.y1 === size && Math.abs(s.x0 - crossCoord) <= 0.15 && Math.abs(s.x1 - crossCoord) <= 0.15,
+          );
+        expect(hasFullRail(f5RailGrooveStyle, size * 0.15), `5F ${axis} 0.15 mortar rail`).toBe(true);
+        expect(hasFullRail(f5RailGrooveStyle, size * 0.85), `5F ${axis} 0.85 mortar rail`).toBe(true);
+        expect(hasFullRail(f5GuideRailStyle, size * 0.16), `5F ${axis} 0.16 guide rail`).toBe(true);
+        expect(hasFullRail(f5GuideRailStyle, size * 0.84), `5F ${axis} 0.84 guide rail`).toBe(true);
+
+        // Directional standing-wave bell arcs: 4 outer/center crackInk@0.60 arcs + 2 inner harmonic filament arcs.
+        const outerArcs = arcs.filter((a) => a.style === f5OuterArcStyle);
+        const innerArcs = arcs.filter((a) => f5ValidResonantStyles.has(a.style));
+        expect(outerArcs.length).toBe(4);
+        expect(innerArcs.length).toBe(2);
+
+        // Sample 25 points along EVERY rendered arc across sizes [8, 10, 12, 16, 48, 64] and verify:
+        // (a) moveTo precedes every arc at its exact start point (zero accidental Canvas2D chord lines), and
+        // (b) actual painted stroke extent (centerline +/- lineWidth*0.5) has ZERO bleed outside [0..sz] AND nave [0.18*sz..0.82*sz]!
+        for (const checkSz of [8, 10, 12, 16, 48, 64] as const) {
+          const checkRec = checkSz === size ? rec : createRecordingCtx();
+          if (checkSz !== size) {
+            drawThemedFloorSurface(checkRec.ctx, FLOOR_THEMES[5], gx, gy, 0, 0, checkSz, axis);
+            expect(checkRec.getSaveDepth()).toBe(0);
+          }
+          const szArcs = extractStrokedArcs(checkRec.ops);
+          expect(szArcs.length, `5F ${axis} @${checkSz}px must emit standing-wave arcs`).toBeGreaterThanOrEqual(4);
+          const naveMin = checkSz * 0.18;
+          const naveMax = checkSz * 0.82;
+          const quantTol = 0.08;
+          for (const a of szArcs) {
+            expect(a.end).toBeGreaterThan(a.start);
+            expect(a.prevMoveTo, `5F ${axis} @${checkSz}px arc must have matching moveTo`).not.toBeNull();
+            const startX = a.cx + a.r * Math.cos(a.start);
+            const startY = a.cy + a.r * Math.sin(a.start);
+            expect(Math.abs(a.prevMoveTo![0] - startX), `5F ${axis} @${checkSz}px arc moveTo X matches start`).toBeLessThanOrEqual(0.15);
+            expect(Math.abs(a.prevMoveTo![1] - startY), `5F ${axis} @${checkSz}px arc moveTo Y matches start`).toBeLessThanOrEqual(0.15);
+
+            const halfStroke = a.lineWidth * 0.5;
+            for (let s = 0; s <= 24; s += 1) {
+              const theta = a.start + ((a.end - a.start) * s) / 24;
+              const cosT = Math.cos(theta);
+              const sinT = Math.sin(theta);
+              const px = a.cx + a.r * cosT;
+              const py = a.cy + a.r * sinT;
+              const radDx = halfStroke * Math.abs(cosT);
+              const radDy = halfStroke * Math.abs(sinT);
+              expect(px - radDx, `5F ${axis} @${checkSz}px painted arc xMin inside [0..${checkSz}]`).toBeGreaterThanOrEqual(-quantTol);
+              expect(px + radDx, `5F ${axis} @${checkSz}px painted arc xMax inside [0..${checkSz}]`).toBeLessThanOrEqual(checkSz + quantTol);
+              expect(py - radDy, `5F ${axis} @${checkSz}px painted arc yMin inside [0..${checkSz}]`).toBeGreaterThanOrEqual(-quantTol);
+              expect(py + radDy, `5F ${axis} @${checkSz}px painted arc yMax inside [0..${checkSz}]`).toBeLessThanOrEqual(checkSz + quantTol);
+              const crossPt = horiz ? py : px;
+              const crossHalf = horiz ? radDy : radDx;
+              expect(
+                crossPt - crossHalf,
+                `5F ${axis} @${checkSz}px painted arc crossMin=${(crossPt - crossHalf).toFixed(2)} inside nave [${naveMin.toFixed(2)}..${naveMax.toFixed(2)}]`,
+              ).toBeGreaterThanOrEqual(naveMin - quantTol);
+              expect(
+                crossPt + crossHalf,
+                `5F ${axis} @${checkSz}px painted arc crossMax=${(crossPt + crossHalf).toFixed(2)} inside nave [${naveMin.toFixed(2)}..${naveMax.toFixed(2)}]`,
+              ).toBeLessThanOrEqual(naveMax + quantTol);
+            }
+          }
+        }
+
+        // Verify shared-seam harmonic filament continuity between adjacent corridor tiles!
+        const leadingArc = innerArcs.find((a) => (horiz ? a.cx === 0 : a.cy === 0));
+        const trailingArc = innerArcs.find((a) => (horiz ? a.cx === size : a.cy === size));
+        expect(leadingArc).toBeDefined();
+        expect(trailingArc).toBeDefined();
+        observedResonantStyles.add(leadingArc!.style);
+        observedResonantStyles.add(trailingArc!.style);
+        if (i > 0) {
+          expect(
+            leadingArc!.style,
+            `5F ${axis} seam continuity between tile ${i - 1} and ${i}`,
+          ).toBe(prevTileTrailingStyle[i - 1]);
+        }
+        prevTileTrailingStyle.push(trailingArc!.style);
+      }
+
+      // All 3 deterministic harmonic vein styles (amethyst, echo blue, ember brass) exercise across corridor runs.
+      expect(observedResonantStyles.has(withAlpha(p5.wallTrimSubtle, 0.36))).toBe(true);
+      expect(observedResonantStyles.has(withAlpha(p5.accentBright, 0.2))).toBe(true);
+      expect(observedResonantStyles.has(withAlpha(PALETTE.clanEmber, 0.2))).toBe(true);
+    }
+  });
+
+  it('enforces fog-of-war security & bit-for-bit tryIncrementalStaticPatch parity on 3F, 4F, and 5F corridor flank reveals (both H and V)', () => {
+    const dungeonW = 15;
+    const dungeonH = 11;
+    const tileSize = Math.max(
+      48,
+      Math.min(64, Math.floor(Math.min((VIEWPORT.width * 0.72) / dungeonW, (VIEWPORT.height * 0.76) / dungeonH))),
+    );
+    const pad = tileSize * 2;
+    const drawOriginX = Math.round(VIEWPORT.width * 0.5 - ((dungeonW - 1) * 0.5 + 0.5) * tileSize) + pad;
+    const drawOriginY = Math.round(VIEWPORT.height * 0.5 - ((dungeonH - 1) * 0.5 + 0.5) * tileSize) + pad;
+    const targets: readonly (readonly [string, number, number])[] = [
+      ['horizontal', 7, 3],
+      ['vertical', 3, 7],
+    ];
+
+    for (const floor of [3, 4, 5] as const) {
+      disposeTileCaches();
+      if (activeDom !== null) {
+        activeDom.restore();
+      }
+      activeDom = installSpyDom();
+      const main = createRecordingCtx();
+
+      // Frame 0: flanking walls hidden -> corridor tiles MUST render identically to room paving ('none'), zero leak!
+      const hiddenFlanksView = buildCorridorTestDungeon(floor, { hideCorridorFlanks: true });
+      drawDungeonViewport(main.ctx, hiddenFlanksView, VIEWPORT.width, VIEWPORT.height, 0.1, { skipPlayerToken: true });
+      const sc = activeDom.findStaticDungeonCanvas()!;
+      expect(sc).toBeDefined();
+      expect(sc.ctxHandle.getSaveDepth()).toBe(0);
+
+      const hiddenOpsByTarget: RecordedOp[][] = [];
+      for (const [axisLabel, gx, gy] of targets) {
+        const pxX = drawOriginX + gx * tileSize;
+        const pxY = drawOriginY + gy * tileSize;
+        const hiddenTileOps = extractClippedTileOps(sc.ctxHandle.ops, pxX, pxY, tileSize);
+        hiddenOpsByTarget.push(hiddenTileOps);
+
+        const roomRef = createRecordingCtx();
+        drawDungeonTile(
+          roomRef.ctx,
+          { floor, gridX: gx, gridY: gy, walkable: true, fog: 'visible', marker: 'none', hasLantern: false, corridorAxis: 'none' },
+          pxX,
+          pxY,
+          tileSize,
+          0,
+        );
+        expect(hiddenTileOps, `${floor}F ${axisLabel} (${gx},${gy}) hidden flanks must match room paving`).toEqual(roomRef.ops);
+      }
+
+      // Frame 1: PARTIAL flank reveal (only north wall for H / west wall for V revealed; south/east remain 'hidden') ->
+      //          incremental patch runs, yet corridor tiles MUST STILL render identically to room paving ('none') with ZERO leak!
+      sc.ctxHandle.reset();
+      const partialFlankView = buildCorridorTestDungeon(floor, { hideCorridorFlanks: 'south_east_only' });
+      drawDungeonViewport(main.ctx, partialFlankView, VIEWPORT.width, VIEWPORT.height, 0.15, { skipPlayerToken: true });
+      expect(sc.ctxHandle.getSaveDepth()).toBe(0);
+      expect(sc.ctxHandle.counts.clearRect, `${floor}F partial flank reveal must use incremental static patch`).toBe(1);
+      for (let tIdx = 0; tIdx < targets.length; tIdx += 1) {
+        const [axisLabel, gx, gy] = targets[tIdx]!;
+        const partialOps = extractClippedTileOps(
+          sc.ctxHandle.ops,
+          drawOriginX + gx * tileSize,
+          drawOriginY + gy * tileSize,
+          tileSize,
+        );
+        expect(
+          partialOps,
+          `${floor}F ${axisLabel} (${gx},${gy}) with only 1 of 2 flanks visible must still render as room ('none')`,
+        ).toEqual(hiddenOpsByTarget[tIdx]);
+      }
+
+      // Frame 2: reveal remaining flanking walls ('hidden' -> 'visible') -> incremental patch MUST dirty & repaint both H and V
+      // corridor tiles via tryIncrementalStaticPatch (clearRect === 1, saveDepth === 0) matching cold redraw bit-for-bit!
+      sc.ctxHandle.reset();
+      const revealedView = buildCorridorTestDungeon(floor, { hideCorridorFlanks: false });
+      drawDungeonViewport(main.ctx, revealedView, VIEWPORT.width, VIEWPORT.height, 0.2, { skipPlayerToken: true });
+      expect(sc.ctxHandle.getSaveDepth()).toBe(0);
+      expect(sc.ctxHandle.counts.clearRect, `${floor}F corridor flank reveal must use incremental static patch`).toBe(1);
+
+      const patchedOpsByTarget: RecordedOp[][] = targets.map(([, gx, gy]) =>
+        extractClippedTileOps(sc.ctxHandle.ops, drawOriginX + gx * tileSize, drawOriginY + gy * tileSize, tileSize),
+      );
+
+      // Fresh cold redraw of revealedView must match incrementally patched corridor tiles bit-for-bit!
+      disposeTileCaches();
+      activeDom.restore();
+      activeDom = installSpyDom();
+      const coldMain = createRecordingCtx();
+      drawDungeonViewport(coldMain.ctx, revealedView, VIEWPORT.width, VIEWPORT.height, 0.2, { skipPlayerToken: true });
+      const coldSc = activeDom.findStaticDungeonCanvas()!;
+
+      for (let tIdx = 0; tIdx < targets.length; tIdx += 1) {
+        const [axisLabel, gx, gy] = targets[tIdx]!;
+        const patchedOps = patchedOpsByTarget[tIdx]!;
+        const coldOps = extractClippedTileOps(
+          coldSc.ctxHandle.ops,
+          drawOriginX + gx * tileSize,
+          drawOriginY + gy * tileSize,
+          tileSize,
+        );
+        expect(patchedOps.length, `${floor}F ${axisLabel} patched ops`).toBeGreaterThan(15);
+        expect(patchedOps, `${floor}F ${axisLabel} must switch away from hidden-flank room paving`).not.toEqual(
+          hiddenOpsByTarget[tIdx],
+        );
+        expect(patchedOps, `${floor}F ${axisLabel} incremental patch must equal cold redraw bit-for-bit`).toEqual(coldOps);
+      }
+
+      // Explored-fog corridor tiles with explored flanking walls keep directional corridor paving under the 50% abyssBg veil!
+      disposeTileCaches();
+      activeDom.restore();
+      activeDom = installSpyDom();
+      const expMain = createRecordingCtx();
+      const exploredView = buildCorridorTestDungeon(floor, { exploredCorridors: true });
+      drawDungeonViewport(expMain.ctx, exploredView, VIEWPORT.width, VIEWPORT.height, 0.25, { skipPlayerToken: true });
+      const expSc = activeDom.findStaticDungeonCanvas()!;
+      for (const [axisLabel, gx, gy] of targets) {
+        const pxX = drawOriginX + gx * tileSize;
+        const pxY = drawOriginY + gy * tileSize;
+        const expOps = extractClippedTileOps(expSc.ctxHandle.ops, pxX, pxY, tileSize);
+        const expRef = createRecordingCtx();
+        drawDungeonTile(
+          expRef.ctx,
+          {
+            floor,
+            gridX: gx,
+            gridY: gy,
+            walkable: true,
+            fog: 'explored',
+            marker: 'none',
+            hasLantern: false,
+            corridorAxis: axisLabel as CorridorAxis,
+          },
+          pxX,
+          pxY,
+          tileSize,
+          0,
+        );
+        expect(expOps, `${floor}F explored ${axisLabel} corridor must match explored drawDungeonTile`).toEqual(expRef.ops);
+      }
+
+      // Combined scroll shift (hasShift: camera moves 3 tiles -> exceeds pad = 2 tiles) + corridor flank reveal
+      // on the same frame must achieve bit-for-bit parity with a cold redraw via tryIncrementalStaticPatch!
+      disposeTileCaches();
+      activeDom.restore();
+      activeDom = installSpyDom();
+      const shiftMain = createRecordingCtx();
+      drawDungeonViewport(shiftMain.ctx, hiddenFlanksView, VIEWPORT.width, VIEWPORT.height, 0.3, {
+        skipPlayerToken: true,
+        cameraX: 5,
+        cameraY: 5,
+      });
+      const shiftSc = activeDom.findStaticDungeonCanvas()!;
+      shiftSc.ctxHandle.reset();
+      drawDungeonViewport(shiftMain.ctx, revealedView, VIEWPORT.width, VIEWPORT.height, 0.35, {
+        skipPlayerToken: true,
+        cameraX: 8,
+        cameraY: 5,
+      });
+      expect(shiftSc.ctxHandle.getSaveDepth()).toBe(0);
+      expect(shiftSc.ctxHandle.counts.drawImage, `${floor}F scroll shift must self-blit static cache`).toBe(1);
+      expect(shiftSc.ctxHandle.counts.clearRect, `${floor}F scroll shift + flank reveal must use incremental patch`).toBe(1);
+      const shiftedDrawOriginX = Math.round(VIEWPORT.width * 0.5 - (8 + 0.5) * tileSize) + pad;
+      const shiftedDrawOriginY = Math.round(VIEWPORT.height * 0.5 - (5 + 0.5) * tileSize) + pad;
+      const shiftedPatchedHoriz = extractClippedTileOps(
+        shiftSc.ctxHandle.ops,
+        shiftedDrawOriginX + 7 * tileSize,
+        shiftedDrawOriginY + 3 * tileSize,
+        tileSize,
+      );
+
+      disposeTileCaches();
+      activeDom.restore();
+      activeDom = installSpyDom();
+      const coldShiftMain = createRecordingCtx();
+      drawDungeonViewport(coldShiftMain.ctx, revealedView, VIEWPORT.width, VIEWPORT.height, 0.35, {
+        skipPlayerToken: true,
+        cameraX: 8,
+        cameraY: 5,
+      });
+      const coldShiftSc = activeDom.findStaticDungeonCanvas()!;
+      const coldShiftedHoriz = extractClippedTileOps(
+        coldShiftSc.ctxHandle.ops,
+        shiftedDrawOriginX + 7 * tileSize,
+        shiftedDrawOriginY + 3 * tileSize,
+        tileSize,
+      );
+      expect(shiftedPatchedHoriz.length).toBeGreaterThan(15);
+      expect(shiftedPatchedHoriz, `${floor}F shifted + revealed corridor must match cold redraw bit-for-bit`).toEqual(coldShiftedHoriz);
+    }
+  });
+
+  it('meets WCAG 2.1 AA (>= 4.5:1) & Machado P/D/T CVD (>= 4.5:1) on worst-case 3F/4F/5F corridor surfaces, keeps 4F corrodeTide crisp, sustains 0 steady-state redraws & 0 WITH_ALPHA_CACHE churn, and passes edge-case resilience', () => {
+    const cvdModes = [
+      ['Protanopia', MACHADO_PROTAN],
+      ['Deuteranopia', MACHADO_DEUTAN],
+      ['Tritanopia', MACHADO_TRITAN],
+    ] as const;
+
+    const allElevenRoomMarkerColors: Readonly<Record<Exclude<RoomMarker, 'none'>, string>> = {
+      entrance: PALETTE.textPrimary,
+      encounter: PALETTE.foeOchre,
+      relic: PALETTE.jadeBright,
+      sanctuary: PALETTE.allyTeal,
+      exit: PALETTE.amberBright,
+      boss: PALETTE.dangerCoral,
+      vault: PALETTE.amberBright,
+      trap: PALETTE.dangerCoral,
+      altar: PALETTE.weaknessViolet,
+      elite: PALETTE.foeOchre,
+      secret: PALETTE.jadeBright,
+    };
+
+    const allForegroundAndMarkerTokens: readonly (readonly [string, string])[] = [
+      ['textPrimary', PALETTE.textPrimary],
+      ['textSecondary', PALETTE.textSecondary],
+      ['textMuted', PALETTE.textMuted],
+      ['amberPrimary', PALETTE.amberPrimary],
+      ['amberBright', PALETTE.amberBright],
+      ['allyTeal', PALETTE.allyTeal],
+      ['foeOchre', PALETTE.foeOchre],
+      ['dangerCoral', PALETTE.dangerCoral],
+      ['jadeBright', PALETTE.jadeBright],
+      ['weaknessViolet', PALETTE.weaknessViolet],
+      ...Object.entries(allElevenRoomMarkerColors).map(([k, v]) => [`marker:${k}`, v] as const),
+    ];
+
+    // 1. Worst-case composited 3F, 4F, and 5F corridor surfaces stay strictly dark (L <= 0.022) and
+    //    clear >= 4.5:1 in Normal vision AND Machado P/D/T CVD against ALL foreground tokens & ALL 11 room markers.
+    const p3 = FLOOR_THEMES[3].palette;
+    const p4 = FLOOR_THEMES[4].palette;
+    const p5 = FLOOR_THEMES[5].palette;
+
+    const worstCorridorSurfaces = [
+      ['3F corridor worst bronze causeway (floorWash@0.54)', blendHex(p3.floorWash, p3.floorBase, 0.54)],
+      ['4F corridor worst wet-slate catwalk (floorWash@0.56)', blendHex(p4.floorWash, p4.floorBase, 0.56)],
+      ['4F corridor worst recessed trough (crackInk@0.62)', blendHex(p4.crackInk, p4.floorBase, 0.62)],
+      ['5F corridor worst obsidian nave (floorWash@0.56)', blendHex(p5.floorWash, p5.floorBase, 0.56)],
+    ] as const;
+
+    for (const [surfaceLabel, bgRgb] of worstCorridorSurfaces) {
+      const bgLum = rgbLuminance(bgRgb.r, bgRgb.g, bgRgb.b);
+      expect(bgLum, `${surfaceLabel} luminance must stay dark (<= 0.022)`).toBeLessThanOrEqual(0.022);
+
+      for (const [fgLabel, fgHex] of allForegroundAndMarkerTokens) {
+        const fgRgb = hexToRgb(fgHex);
+        const normalCr = lumContrastRatio(rgbLuminance(fgRgb.r, fgRgb.g, fgRgb.b), bgLum);
+        expect(
+          normalCr,
+          `${surfaceLabel} vs ${fgLabel} [Normal] = ${normalCr.toFixed(2)}:1`,
+        ).toBeGreaterThanOrEqual(4.5);
+
+        for (const [modeName, matrix] of cvdModes) {
+          const cvdCr = lumContrastRatio(
+            simulatedLuminanceRgb(fgRgb.r, fgRgb.g, fgRgb.b, matrix),
+            simulatedLuminanceRgb(bgRgb.r, bgRgb.g, bgRgb.b, matrix),
+          );
+          expect(
+            cvdCr,
+            `${surfaceLabel} vs ${fgLabel} [${modeName}] = ${cvdCr.toFixed(2)}:1`,
+          ).toBeGreaterThanOrEqual(4.5);
+        }
+      }
+    }
+
+    // 2. Steady-state StaticDungeonCache reuse (0 static redraws) & 0 WITH_ALPHA_CACHE churn across 3F, 4F, and 5F
+    //    room+corridor dungeons (including flooded 4F corridor tiles across calm/warning/surge tide phases!).
+    for (const floor of [3, 4, 5] as const) {
+      disposeTileCaches();
+      if (activeDom !== null) {
+        activeDom.restore();
+      }
+      activeDom = installSpyDom();
+      const main = createRecordingCtx();
+      const floodedMask = Array<boolean>(15 * 11).fill(false);
+      floodedMask[3 * 15 + 7] = true; // horizontal 4F corridor tile
+      floodedMask[7 * 15 + 3] = true; // vertical 4F corridor tile
+      const baseView = buildCorridorTestDungeon(
+        floor,
+        floor === 3
+          ? { patrolLanterns: [{ x: 7, y: 3, lightRadius: 3 }] }
+          : floor === 4
+            ? { corrodeTide: { phase: 'warning', floodedMask } }
+            : undefined,
+      );
+
+      // Cold frame 0
+      drawDungeonViewport(main.ctx, baseView, VIEWPORT.width, VIEWPORT.height, 0, { skipPlayerToken: true });
+      const sc = activeDom.findStaticDungeonCanvas()!;
+      expect(sc).toBeDefined();
+      expect(sc.ctxHandle.counts.stroke).toBeGreaterThan(120);
+
+      // Steady frames across multiple timestamps & cloned refs: 0 static redraws & 0 WITH_ALPHA_CACHE churn!
+      let refRgba: string[] | null = null;
+      for (const sampleT of [0.19, 0.47, 1.23, 2.61] as const) {
+        sc.ctxHandle.reset();
+        main.reset();
+        const cloned: DungeonRenderView = {
+          ...baseView,
+          cells: baseView.cells.map((c) => ({ ...c })),
+        };
+        drawDungeonViewport(main.ctx, cloned, VIEWPORT.width, VIEWPORT.height, sampleT, { skipPlayerToken: true });
+        expect(main.getSaveDepth()).toBe(0);
+        expect(sc.ctxHandle.counts.stroke, `${floor}F steady frame t=${sampleT}: 0 static strokes`).toBe(0);
+        expect(sc.ctxHandle.counts.fill, `${floor}F steady frame t=${sampleT}: 0 static fills`).toBe(0);
+        expect(sc.ctxHandle.counts.fillRect, `${floor}F steady frame t=${sampleT}: 0 static fillRects`).toBe(0);
+        expect(sc.ctxHandle.counts.clearRect, `${floor}F steady frame t=${sampleT}: 0 static clearRects`).toBe(0);
+
+        const rgbaSet = extractUniqueRgbaStrings(main.styles);
+        if (refRgba === null) refRgba = rgbaSet;
+        else expect(rgbaSet, `${floor}F steady frame t=${sampleT}: 0 WITH_ALPHA_CACHE churn`).toEqual(refRgba);
+      }
+
+      // On 4F, cycling calm -> warning -> surge corrodeTide across flooded corridor tiles triggers 0 static redraws
+      // and emits distinct tide overlay ops above the static aqueduct sluice buffer.
+      if (floor === 4) {
+        const tidePhaseGeoms = new Set<string>();
+        for (const phase of ['calm', 'warning', 'surge'] as const) {
+          sc.ctxHandle.reset();
+          main.reset();
+          drawDungeonViewport(
+            main.ctx,
+            buildCorridorTestDungeon(4, { corrodeTide: { phase, floodedMask } }),
+            VIEWPORT.width,
+            VIEWPORT.height,
+            0.5,
+            { skipPlayerToken: true },
+          );
+          expect(main.getSaveDepth()).toBe(0);
+          expect(sc.ctxHandle.counts.stroke, `4F corridor tide phase=${phase}: 0 static strokes`).toBe(0);
+          expect(sc.ctxHandle.counts.fillRect, `4F corridor tide phase=${phase}: 0 static fillRects`).toBe(0);
+          tidePhaseGeoms.add(main.ops.map((o) => o.geometry).join('|'));
+        }
+        expect(tidePhaseGeoms.size).toBe(3);
+      }
+    }
+
+    // 2b. Direct fallback viewport path (no DOM document) also renders 3F/4F/5F corridors identically to static cache!
+    disposeTileCaches();
+    if (activeDom !== null) {
+      activeDom.restore();
+      activeDom = null;
+    }
+    const dungeonW = 15;
+    const dungeonH = 11;
+    const directTileSize = Math.max(
+      48,
+      Math.min(64, Math.floor(Math.min((VIEWPORT.width * 0.72) / dungeonW, (VIEWPORT.height * 0.76) / dungeonH))),
+    );
+    const directOriginX = Math.round(VIEWPORT.width * 0.5 - ((dungeonW - 1) * 0.5 + 0.5) * directTileSize);
+    const directOriginY = Math.round(VIEWPORT.height * 0.5 - ((dungeonH - 1) * 0.5 + 0.5) * directTileSize);
+    for (const floor of [3, 4, 5] as const) {
+      const directRec = createRecordingCtx();
+      drawDungeonViewport(directRec.ctx, buildCorridorTestDungeon(floor), VIEWPORT.width, VIEWPORT.height, 0, {
+        skipPlayerToken: true,
+      });
+      expect(directRec.getSaveDepth()).toBe(0);
+      const directHoriz = extractClippedTileOps(
+        directRec.ops,
+        directOriginX + 7 * directTileSize,
+        directOriginY + 3 * directTileSize,
+        directTileSize,
+      );
+      const refHoriz = createRecordingCtx();
+      drawDungeonTile(
+        refHoriz.ctx,
+        { floor, gridX: 7, gridY: 3, walkable: true, fog: 'visible', marker: 'none', hasLantern: false, corridorAxis: 'horizontal' },
+        directOriginX + 7 * directTileSize,
+        directOriginY + 3 * directTileSize,
+        directTileSize,
+        0,
+      );
+      expect(directHoriz, `${floor}F direct fallback horizontal corridor must match drawDungeonTile`).toEqual(refHoriz.ops);
+    }
+
+    // 3. Edge-case resilience across 3F, 4F, and 5F: negative grid & canvas coords, tiny-to-large sizes [1, 4, 8, 16, 48, 64],
+    //    degenerate/non-finite inputs, polluted lineCap/lineJoin restoration ('butt' / 'miter'), saveDepth === 0, and invalid corridorAxis fallback.
+    const axes: readonly CorridorAxis[] = ['none', 'horizontal', 'vertical'];
+    for (const floor of [3, 4, 5] as const) {
+      for (const axis of axes) {
+        for (const sz of [1, 4, 8, 16, 48, 64] as const) {
+          for (const [ox, oy] of [
+            [0, 0],
+            [-96, -144],
+          ] as const) {
+            const recA = createRecordingCtx();
+            const recB = createRecordingCtx();
+            recA.ctx.lineCap = 'round';
+            recA.ctx.lineJoin = 'bevel';
+            recB.ctx.lineCap = 'square';
+            recB.ctx.lineJoin = 'round';
+            drawThemedFloorSurface(recA.ctx, FLOOR_THEMES[floor], -3, -5, ox, oy, sz, axis);
+            drawThemedFloorSurface(recB.ctx, FLOOR_THEMES[floor], -3, -5, ox, oy, sz, axis);
+            expect(recA.getSaveDepth()).toBe(0);
+            expect(recB.getSaveDepth()).toBe(0);
+            expect(recA.ctx.lineCap, `${floor}F ${axis} @${sz}px (${ox},${oy}) lineCap`).toBe('butt');
+            expect(recA.ctx.lineJoin, `${floor}F ${axis} @${sz}px (${ox},${oy}) lineJoin`).toBe('miter');
+            expect(recB.ctx.lineCap, `${floor}F ${axis} @${sz}px (${ox},${oy}) lineCap`).toBe('butt');
+            expect(recB.ctx.lineJoin, `${floor}F ${axis} @${sz}px (${ox},${oy}) lineJoin`).toBe('miter');
+            expect(recA.ops).toEqual(recB.ops);
+          }
+        }
+
+        // Degenerate / non-finite size & coordinate inputs must safely no-op with 0 ops & saveDepth === 0.
+        for (const [gx, gy, ox, oy, badSz] of [
+          [2, 3, 0, 0, 0],
+          [2, 3, 0, 0, -16],
+          [2, 3, 0, 0, Number.NaN],
+          [2, 3, 0, 0, Number.POSITIVE_INFINITY],
+          [Number.NaN, 3, 0, 0, 48],
+          [2, 3, Number.NEGATIVE_INFINITY, 0, 48],
+        ] as const) {
+          const badRec = createRecordingCtx();
+          drawThemedFloorSurface(badRec.ctx, FLOOR_THEMES[floor], gx, gy, ox, oy, badSz, axis);
+          expect(badRec.getSaveDepth()).toBe(0);
+          expect(badRec.ops.length).toBe(0);
+        }
+      }
+
+      // Invalid runtime corridorAxis ('diagonal' cast via unknown) degrades cleanly to room paving ('none').
+      const bogusRec = createRecordingCtx();
+      const noneRec = createRecordingCtx();
+      drawDungeonTile(
+        bogusRec.ctx,
+        {
+          floor,
+          gridX: 2,
+          gridY: 3,
+          walkable: true,
+          fog: 'visible',
+          marker: 'none',
+          hasLantern: false,
+          corridorAxis: 'diagonal' as unknown as CorridorAxis,
+        },
+        0,
+        0,
+        48,
+        0,
+      );
+      drawDungeonTile(
+        noneRec.ctx,
+        {
+          floor,
+          gridX: 2,
+          gridY: 3,
+          walkable: true,
+          fog: 'visible',
+          marker: 'none',
+          hasLantern: false,
+          corridorAxis: 'none',
+        },
+        0,
+        0,
+        48,
+        0,
+      );
+      expect(bogusRec.getSaveDepth()).toBe(0);
+      expect(bogusRec.ops).toEqual(noneRec.ops);
+    }
+
+    // 4. Static source hygiene for 3F/4F/5F corridor helpers (zero heap-allocating RNG / template strings / any).
+    const themesSrc = fs.readFileSync(path.resolve('src/render/floorThemes.ts'), 'utf8');
+    for (const fnName of [
+      'drawSealCourtCorridor',
+      'drawAqueductCorridor',
+      'traceBellCorridorStandingArc',
+      'drawBellGalleryCorridor',
+    ] as const) {
+      const start = themesSrc.indexOf(`function ${fnName}(`);
+      expect(start, `${fnName} must exist`).toBeGreaterThan(-1);
+      const end = themesSrc.indexOf('\n}\n', start + 1);
+      expect(end, `${fnName} closing brace`).toBeGreaterThan(start);
+      const body = themesSrc.slice(start, end + 2);
+      expect(body, `${fnName} must not allocate template strings`).not.toContain('`');
+      expect(body, `${fnName} must not allocate arrow closures`).not.toContain('=>');
+      expect(body, `${fnName} must not call createVisualRng`).not.toContain('createVisualRng(');
+    }
+  });
+});
