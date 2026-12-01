@@ -211,6 +211,7 @@ export interface FloorTelemetryView {
   readonly discoveredActiveTraps?: number;
   readonly altarUnspent?: number;
   readonly eliteTrialUnresolved?: number;
+  readonly secretRoomUnclaimed?: number;
   readonly stairsStatus: FloorStairsStatus;
   readonly stairsLabel: string;
 }
