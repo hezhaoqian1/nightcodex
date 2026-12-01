@@ -868,7 +868,9 @@ describe('Round 5 Regression Guards — Batch 5D-2 96 encounters, includeAltar &
     const a3HighSame = limiter.tryAcquire('fire', 1.02, 'high');
     const a4HighSameCap = limiter.tryAcquire('fire', 1.02, 'high');
     expect(a3HighSame.allowed).toBe(true);
-    expect(a3HighSame.gainScale).toBeGreaterThanOrEqual(0.45);
+    // Audio R6 (6631c33) tightened MIN_HIGH_BURST_GAIN_SCALE from 0.36 -> 0.28 under concurrent high/same-element bursts
+    expect(a3HighSame.gainScale).toBeGreaterThanOrEqual(0.28);
+    expect(a3HighSame.gainScale).toBeLessThan(1);
     expect(a3HighSame.pitchDetuneRatio).not.toBe(1);
     expect(a4HighSameCap).toEqual({ allowed: false, gainScale: 0, pitchDetuneRatio: 1 });
 
@@ -881,7 +883,8 @@ describe('Round 5 Regression Guards — Batch 5D-2 96 encounters, includeAltar &
     const a6High = limiter.tryAcquire('wood', 1.04, 'high');
     const a7HighCap = limiter.tryAcquire('earth', 1.04, 'high');
     expect(a6High.allowed).toBe(true);
-    expect(a6High.gainScale).toBeGreaterThanOrEqual(0.45);
+    expect(a6High.gainScale).toBeGreaterThanOrEqual(0.28);
+    expect(a6High.gainScale).toBeLessThan(1);
     expect(a7HighCap).toEqual({ allowed: false, gainScale: 0, pitchDetuneRatio: 1 });
 
     // Window expiration (+0.09s > 0.085s) restores full gainScale = 1 and pure pitchDetuneRatio = 1

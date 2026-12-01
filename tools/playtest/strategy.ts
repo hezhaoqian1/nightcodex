@@ -1425,6 +1425,8 @@ export function decideBattleAction(state: RunState, mirror: BattleUiMirror): Bot
       state.party.members,
       state.party.activeIndex,
       target?.element,
+      livingEnemies,
+      target?.uid,
     );
     if (benchIdx >= 0) {
       const switchPreview = step(state, { type: 'switch_active', memberIndex: benchIdx }, CONTENT_PACK);
