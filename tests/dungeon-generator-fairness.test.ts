@@ -906,8 +906,13 @@ describe('dungeon generator fairness & safety regressions (audit 143d2654)', () 
     it('places 0 sanctuaries in encounter-occupied normal rooms or within manhattan < 3 of encounters whenever a safe normal room exists across 1000 floors', () => {
       let totalSanctuaryFloors = 0;
       let floorsWithTier1Option = 0;
+      let floorsWithTier2Option = 0;
+      let floorsWithTier3Option = 0;
+      let floorsWithTier4Option = 0;
       let tier1Violations = 0;
       let tier2Violations = 0;
+      let tier3Violations = 0;
+      let tier4Violations = 0;
       let finalFloorRegressions = 0;
       const violationSamples: string[] = [];
 
@@ -946,56 +951,106 @@ describe('dungeon generator fairness & safety regressions (audit 143d2654)', () 
         expect(sanctuary.pos).toEqual(sOnly.pos);
 
         const normalRoomsStep8 = sanctuaryOnlyFloor.rooms.filter((r) => r.kind === 'normal');
-        const tier1Rooms = normalRoomsStep8.filter(
-          (r) =>
-            sanctuaryOnlyFloor.encounters.every((e) => e.resolved || !pointInRoom(e.pos, r)) &&
-            sanctuaryOnlyFloor.encounters.every(
-              (e) => e.resolved || manhattan(r.center, e.pos) >= 3,
-            ),
-        );
-        const tier2Rooms = normalRoomsStep8.filter((r) =>
+        const isRoomFreeStep8 = (r: Room): boolean =>
+          sanctuaryOnlyFloor.encounters.every((e) => e.resolved || !pointInRoom(e.pos, r));
+        const isCenterSpacedStep8 = (r: Room, minDist: number): boolean =>
           sanctuaryOnlyFloor.encounters.every(
-            (e) => e.resolved || manhattan(r.center, e.pos) >= 3,
-          ),
+            (e) => e.resolved || manhattan(r.center, e.pos) >= minDist,
+          );
+        // Matches Step 8's 4-tier selectPreferredRoomCenters priority:
+        // Tier 1: encounter-free & manhattan(center, enc) >= 3
+        // Tier 2: encounter-free & manhattan(center, enc) >= 2
+        // Tier 3: encounter-occupied allowed & manhattan(center, enc) >= 3
+        // Tier 4: encounter-occupied allowed & manhattan(center, enc) >= 2
+        const tier1Rooms = normalRoomsStep8.filter(
+          (r) => isRoomFreeStep8(r) && isCenterSpacedStep8(r, 3),
         );
+        const tier2Rooms = normalRoomsStep8.filter(
+          (r) => isRoomFreeStep8(r) && isCenterSpacedStep8(r, 2),
+        );
+        const tier3Rooms = normalRoomsStep8.filter((r) => isCenterSpacedStep8(r, 3));
+        const tier4Rooms = normalRoomsStep8.filter((r) => isCenterSpacedStep8(r, 2));
 
         const sRoomStep8 = sanctuaryOnlyFloor.rooms.find((r) => pointInRoom(sOnly.pos, r));
+        const sInNormalRoomStep8 = sRoomStep8 !== undefined && sRoomStep8.kind === 'normal';
         const sOccupiedStep8 =
           sRoomStep8 !== undefined &&
           sanctuaryOnlyFloor.encounters.some(
             (e) => !e.resolved && pointInRoom(e.pos, sRoomStep8),
           );
-        const sCloseStep8 = sanctuaryOnlyFloor.encounters.some(
-          (e) => !e.resolved && manhattan(sOnly.pos, e.pos) < 3,
+        const sMinDistStep8 = sanctuaryOnlyFloor.encounters.reduce(
+          (min, e) => (e.resolved ? min : Math.min(min, manhattan(sOnly.pos, e.pos))),
+          Number.MAX_SAFE_INTEGER,
+        );
+        const sCloseStep8 = sMinDistStep8 < 3;
+        const finalMinDist = floor.encounters.reduce(
+          (min, e) => (e.resolved ? min : Math.min(min, manhattan(sanctuary.pos, e.pos))),
+          Number.MAX_SAFE_INTEGER,
         );
 
         if (tier1Rooms.length > 0) {
           floorsWithTier1Option++;
-          if (sOccupiedStep8 || sCloseStep8) {
+          if (!sInNormalRoomStep8 || sOccupiedStep8 || sCloseStep8) {
             tier1Violations++;
             if (violationSamples.length < 10) {
               violationSamples.push(
-                `seed=${seed} F${floorIndex} profile=${String(useFloorProfile)} occupied=${String(sOccupiedStep8)} close=${String(sCloseStep8)} tier1Count=${tier1Rooms.length}`,
+                `seed=${seed} F${floorIndex} profile=${String(useFloorProfile)} normal=${String(sInNormalRoomStep8)} occupied=${String(sOccupiedStep8)} close=${String(sCloseStep8)} tier1Count=${tier1Rooms.length}`,
               );
             }
           } else {
             // Also verify Step 9/10 never regressed a safe Step 8 sanctuary room
             const finalSRoom = floor.rooms.find((r) => pointInRoom(sanctuary.pos, r));
             if (
-              finalSRoom !== undefined &&
-              (!isRoomFreeOfEncounters(finalSRoom) || !isCenterSafeDist(finalSRoom))
+              finalSRoom === undefined ||
+              !isRoomFreeOfEncounters(finalSRoom) ||
+              !isCenterSafeDist(finalSRoom) ||
+              finalMinDist < 3
             ) {
               finalFloorRegressions++;
             }
           }
         } else if (tier2Rooms.length > 0) {
-          if (sCloseStep8) {
+          floorsWithTier2Option++;
+          if (!sInNormalRoomStep8 || sOccupiedStep8 || sMinDistStep8 < 2) {
             tier2Violations++;
             if (violationSamples.length < 10) {
               violationSamples.push(
-                `seed=${seed} F${floorIndex} profile=${String(useFloorProfile)} tier2Close=true`,
+                `seed=${seed} F${floorIndex} profile=${String(useFloorProfile)} tier2Normal=${String(sInNormalRoomStep8)} occupied=${String(sOccupiedStep8)} minDist=${sMinDistStep8}`,
               );
             }
+          } else {
+            const finalSRoom = floor.rooms.find((r) => pointInRoom(sanctuary.pos, r));
+            if (
+              finalSRoom === undefined ||
+              !isRoomFreeOfEncounters(finalSRoom) ||
+              finalMinDist < 2
+            ) {
+              finalFloorRegressions++;
+            }
+          }
+        } else if (tier3Rooms.length > 0) {
+          floorsWithTier3Option++;
+          if (!sInNormalRoomStep8 || sCloseStep8) {
+            tier3Violations++;
+            if (violationSamples.length < 10) {
+              violationSamples.push(
+                `seed=${seed} F${floorIndex} profile=${String(useFloorProfile)} tier3Normal=${String(sInNormalRoomStep8)} close=${String(sCloseStep8)}`,
+              );
+            }
+          } else if (finalMinDist < 3) {
+            finalFloorRegressions++;
+          }
+        } else if (tier4Rooms.length > 0) {
+          floorsWithTier4Option++;
+          if (!sInNormalRoomStep8 || sMinDistStep8 < 2) {
+            tier4Violations++;
+            if (violationSamples.length < 10) {
+              violationSamples.push(
+                `seed=${seed} F${floorIndex} profile=${String(useFloorProfile)} tier4Normal=${String(sInNormalRoomStep8)} minDist=${sMinDistStep8}`,
+              );
+            }
+          } else if (finalMinDist < 2) {
+            finalFloorRegressions++;
           }
         }
       };
@@ -1011,12 +1066,28 @@ describe('dungeon generator fairness & safety regressions (audit 143d2654)', () 
 
       expect(totalSanctuaryFloors).toBe(1000);
       expect(floorsWithTier1Option).toBeGreaterThan(500);
+
+      // Explicitly exercise the Tier 2 (encounter-free, dist=2) vs Tier 3 (occupied, dist>=3)
+      // priority contract so all 4 tiers are non-vacuously verified by this oracle.
+      inspectSanctuary(35532570, 4, true);
+      expect(floorsWithTier2Option).toBeGreaterThanOrEqual(1);
+      expect(floorsWithTier3Option).toBeGreaterThanOrEqual(1);
+      expect(floorsWithTier4Option).toBeGreaterThanOrEqual(1);
+
       expect(
-        { tier1Violations, tier2Violations, finalFloorRegressions },
+        {
+          tier1Violations,
+          tier2Violations,
+          tier3Violations,
+          tier4Violations,
+          finalFloorRegressions,
+        },
         `Sanctuary safety violations: ${violationSamples.join('; ')}`,
       ).toEqual({
         tier1Violations: 0,
         tier2Violations: 0,
+        tier3Violations: 0,
+        tier4Violations: 0,
         finalFloorRegressions: 0,
       });
     });

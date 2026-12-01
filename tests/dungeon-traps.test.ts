@@ -2586,3 +2586,606 @@ describe('audit #4 & #5 regressions: real shortcut step-savings, key-doorway & e
     }
   });
 });
+
+describe('[R33-3] hidden trap visibility, mutual exclusion, defensive guards & validator parity', () => {
+  function makeTwoCorridorTrapFloor(
+    traps: readonly TrapNode[],
+    playerPos: Point = { x: 3, y: 1 },
+  ): DungeonFloor {
+    return makeSyntheticFloor(
+      [
+        '###########',
+        '#...,,,...#',
+        '#...###.>.#',
+        '#...,,,...#',
+        '###########',
+      ],
+      playerPos,
+      {
+        rooms: [
+          { id: 0, x: 1, y: 1, width: 3, height: 3, center: { x: 2, y: 2 }, kind: 'spawn' },
+          { id: 1, x: 7, y: 1, width: 3, height: 3, center: { x: 8, y: 2 }, kind: 'stairs' },
+        ],
+        traps,
+      },
+    );
+  }
+
+  it('reveals hidden traps (visible: true) when triggered via markTrapTriggered or disarmed via markTrapDisarmed without mutating frozen inputs or sibling traps, and passes validation', () => {
+    const base = makeTwoCorridorTrapFloor([
+      makeTrap({ id: 'trap_hidden_a', pos: { x: 4, y: 1 }, kind: 'spike_plate', visible: false }),
+      makeTrap({ id: 'trap_hidden_b', pos: { x: 6, y: 1 }, kind: 'ember_vent', visible: false }),
+    ]);
+    const frozenBase = deepFreeze(base);
+    expect(validateDungeonFloor(frozenBase).ok).toBe(true);
+
+    // Step player onto hidden trap_hidden_a
+    const stepped = movePlayer(frozenBase, 'right');
+    expect(stepped.moved).toBe(true);
+    expect(stepped.outcome).toBe('trap');
+    expect(stepped.trapId).toBe('trap_hidden_a');
+    expect(stepped.floor.playerPos).toEqual({ x: 4, y: 1 });
+
+    // markTrapTriggered flips BOTH triggered: true AND visible: true without mutating input or sibling
+    const frozenStepped = deepFreeze(stepped.floor);
+    const afterTrigger = markTrapTriggered(frozenStepped, 'trap_hidden_a');
+    expect(afterTrigger).not.toBe(frozenStepped);
+    expect(afterTrigger.traps?.[0]).toEqual({
+      id: 'trap_hidden_a',
+      pos: { x: 4, y: 1 },
+      kind: 'spike_plate',
+      triggered: true,
+      disarmed: false,
+      visible: true,
+    });
+    expect(afterTrigger.traps?.[1]).toBe(frozenStepped.traps?.[1]);
+    expect(afterTrigger.traps?.[1]?.visible).toBe(false);
+    expect(afterTrigger.traps?.[1]?.triggered).toBe(false);
+    expect(frozenStepped.traps?.[0]?.triggered).toBe(false);
+    expect(frozenStepped.traps?.[0]?.visible).toBe(false);
+
+    const triggeredVal = validateDungeonFloor(afterTrigger, {
+      allowPlayerOutsideSpawn: true,
+    });
+    expect(triggeredVal.errors).toEqual([]);
+    expect(triggeredVal.ok).toBe(true);
+
+    // markTrapDisarmed flips BOTH disarmed: true AND visible: true without mutating input or sibling
+    const frozenAfterTrigger = deepFreeze(afterTrigger);
+    const afterDisarm = markTrapDisarmed(frozenAfterTrigger, 'trap_hidden_b');
+    expect(afterDisarm).not.toBe(frozenAfterTrigger);
+    expect(afterDisarm.traps?.[1]).toEqual({
+      id: 'trap_hidden_b',
+      pos: { x: 6, y: 1 },
+      kind: 'ember_vent',
+      triggered: false,
+      disarmed: true,
+      visible: true,
+    });
+    expect(afterDisarm.traps?.[0]).toBe(frozenAfterTrigger.traps?.[0]);
+    expect(frozenAfterTrigger.traps?.[1]?.disarmed).toBe(false);
+    expect(frozenAfterTrigger.traps?.[1]?.visible).toBe(false);
+
+    const disarmedVal = validateDungeonFloor(afterDisarm, {
+      allowPlayerOutsideSpawn: true,
+    });
+    expect(disarmedVal.errors).toEqual([]);
+    expect(disarmedVal.ok).toBe(true);
+  });
+
+  it('enforces mutual exclusion between triggered and disarmed as reference-identical no-ops', () => {
+    const base = deepFreeze(
+      makeTwoCorridorTrapFloor([
+        makeTrap({ id: 'trap_active', pos: { x: 4, y: 1 }, visible: false }),
+      ]),
+    );
+
+    // Triggering then attempting to disarm must return the exact same floor reference
+    const triggered = deepFreeze(markTrapTriggered(base, 'trap_active'));
+    expect(triggered.traps?.[0]?.triggered).toBe(true);
+    expect(triggered.traps?.[0]?.disarmed).toBe(false);
+    expect(triggered.traps?.[0]?.visible).toBe(true);
+    expect(markTrapDisarmed(triggered, 'trap_active')).toBe(triggered);
+
+    // Disarming then attempting to trigger must return the exact same floor reference
+    const disarmed = deepFreeze(markTrapDisarmed(base, 'trap_active'));
+    expect(disarmed.traps?.[0]?.triggered).toBe(false);
+    expect(disarmed.traps?.[0]?.disarmed).toBe(true);
+    expect(disarmed.traps?.[0]?.visible).toBe(true);
+    expect(markTrapTriggered(disarmed, 'trap_active')).toBe(disarmed);
+
+    // Hidden legacy/corrupted states also respect mutual exclusion
+    const mixedStates = deepFreeze(
+      makeTwoCorridorTrapFloor([
+        makeTrap({ id: 't_trig_hidden', pos: { x: 4, y: 1 }, triggered: true, disarmed: false, visible: false }),
+        makeTrap({ id: 't_dis_hidden', pos: { x: 5, y: 1 }, triggered: false, disarmed: true, visible: false }),
+        makeTrap({ id: 't_both', pos: { x: 6, y: 1 }, triggered: true, disarmed: true, visible: false }),
+      ]),
+    );
+    expect(markTrapDisarmed(mixedStates, 't_trig_hidden')).toBe(mixedStates);
+    expect(markTrapTriggered(mixedStates, 't_dis_hidden')).toBe(mixedStates);
+    expect(markTrapTriggered(mixedStates, 't_both')).toBe(mixedStates);
+    expect(markTrapDisarmed(mixedStates, 't_both')).toBe(mixedStates);
+  });
+
+  it('heals corrupted/legacy hidden triggered or disarmed traps to visible: true and becomes strictly idempotent afterwards', () => {
+    const legacyTrigFloor = deepFreeze(
+      makeTwoCorridorTrapFloor([
+        makeTrap({ id: 'trap_legacy_trig', pos: { x: 4, y: 1 }, triggered: true, disarmed: false, visible: false }),
+        makeTrap({ id: 'trap_sibling', pos: { x: 6, y: 1 }, triggered: false, disarmed: false, visible: false }),
+      ]),
+    );
+    expect(validateDungeonFloor(legacyTrigFloor).ok).toBe(false);
+
+    const healedTrig = markTrapTriggered(legacyTrigFloor, 'trap_legacy_trig');
+    expect(healedTrig).not.toBe(legacyTrigFloor);
+    expect(healedTrig.traps?.[0]).toEqual({
+      id: 'trap_legacy_trig',
+      pos: { x: 4, y: 1 },
+      kind: 'spike_plate',
+      triggered: true,
+      disarmed: false,
+      visible: true,
+    });
+    expect(healedTrig.traps?.[1]).toBe(legacyTrigFloor.traps?.[1]);
+    expect(validateDungeonFloor(healedTrig).ok).toBe(true);
+
+    const healedTrigFrozen = deepFreeze(healedTrig);
+    expect(markTrapTriggered(healedTrigFrozen, 'trap_legacy_trig')).toBe(healedTrigFrozen);
+
+    const legacyDisFloor = deepFreeze(
+      makeTwoCorridorTrapFloor([
+        makeTrap({ id: 'trap_legacy_dis', pos: { x: 4, y: 1 }, triggered: false, disarmed: true, visible: false }),
+        makeTrap({ id: 'trap_sibling', pos: { x: 6, y: 1 }, triggered: false, disarmed: false, visible: false }),
+      ]),
+    );
+    expect(validateDungeonFloor(legacyDisFloor).ok).toBe(false);
+
+    const healedDis = markTrapDisarmed(legacyDisFloor, 'trap_legacy_dis');
+    expect(healedDis).not.toBe(legacyDisFloor);
+    expect(healedDis.traps?.[0]).toEqual({
+      id: 'trap_legacy_dis',
+      pos: { x: 4, y: 1 },
+      kind: 'spike_plate',
+      triggered: false,
+      disarmed: true,
+      visible: true,
+    });
+    expect(healedDis.traps?.[1]).toBe(legacyDisFloor.traps?.[1]);
+    expect(validateDungeonFloor(healedDis).ok).toBe(true);
+
+    const healedDisFrozen = deepFreeze(healedDis);
+    expect(markTrapDisarmed(healedDisFrozen, 'trap_legacy_dis')).toBe(healedDisFrozen);
+  });
+
+  it('safely handles malformed inputs (non-array floor.traps, sparse/null/non-object entries, non-string trapId) without throwing', () => {
+    const base = makeTwoCorridorTrapFloor([
+      makeTrap({ id: 'trap_0', pos: { x: 4, y: 1 }, visible: false }),
+    ]);
+
+    // 1. Non-array floor.traps
+    for (const badTraps of [undefined, null, {}, 'traps', 42]) {
+      const malformed: DungeonFloor = deepFreeze({
+        ...base,
+        traps: badTraps as unknown as readonly TrapNode[],
+      });
+      expect(markTrapTriggered(malformed, 'trap_0')).toBe(malformed);
+      expect(markTrapDisarmed(malformed, 'trap_0')).toBe(malformed);
+    }
+
+    // 2. Non-string trapId (even when a corrupted trap entry has non-string id)
+    const floorWithBadIdTrap: DungeonFloor = deepFreeze({
+      ...base,
+      traps: [
+        { ...makeTrap({ id: 'trap_0', pos: { x: 4, y: 1 } }), id: undefined as unknown as string },
+        makeTrap({ id: 'trap_real', pos: { x: 6, y: 1 }, visible: false }),
+      ],
+    });
+    for (const badId of [undefined, null, 123, {}, []]) {
+      expect(markTrapTriggered(floorWithBadIdTrap, badId as unknown as string)).toBe(
+        floorWithBadIdTrap,
+      );
+      expect(markTrapDisarmed(floorWithBadIdTrap, badId as unknown as string)).toBe(
+        floorWithBadIdTrap,
+      );
+    }
+
+    // 3. Sparse / null / undefined / primitive / array entries in floor.traps
+    const sparseTraps = new Array<TrapNode>(7);
+    // Index 0 left as a sparse hole
+    sparseTraps[1] = null as unknown as TrapNode;
+    sparseTraps[2] = undefined as unknown as TrapNode;
+    sparseTraps[3] = 42 as unknown as TrapNode;
+    sparseTraps[4] = 'bad_entry' as unknown as TrapNode;
+    sparseTraps[5] = [] as unknown as TrapNode;
+    sparseTraps[6] = makeTrap({ id: 'trap_sparse_valid', pos: { x: 4, y: 1 }, visible: false });
+
+    const sparseFloor: DungeonFloor = deepFreeze({
+      ...base,
+      traps: sparseTraps,
+    });
+    expect(markTrapTriggered(sparseFloor, 'trap_missing')).toBe(sparseFloor);
+    expect(markTrapDisarmed(sparseFloor, 'trap_missing')).toBe(sparseFloor);
+
+    const sparseTriggered = markTrapTriggered(sparseFloor, 'trap_sparse_valid');
+    expect(sparseTriggered).not.toBe(sparseFloor);
+    expect(sparseTriggered.traps?.[6]).toEqual({
+      id: 'trap_sparse_valid',
+      pos: { x: 4, y: 1 },
+      kind: 'spike_plate',
+      triggered: true,
+      disarmed: false,
+      visible: true,
+    });
+
+    const sparseDisarmed = markTrapDisarmed(sparseFloor, 'trap_sparse_valid');
+    expect(sparseDisarmed).not.toBe(sparseFloor);
+    expect(sparseDisarmed.traps?.[6]).toEqual({
+      id: 'trap_sparse_valid',
+      pos: { x: 4, y: 1 },
+      kind: 'spike_plate',
+      triggered: false,
+      disarmed: true,
+      visible: true,
+    });
+
+    // 4. Non-object floor fails closed without throwing
+    expect(markTrapTriggered(null as unknown as DungeonFloor, 'trap_0')).toBeNull();
+    expect(markTrapDisarmed(undefined as unknown as DungeonFloor, 'trap_0')).toBeUndefined();
+    const arrayFloor = [] as unknown as DungeonFloor;
+    expect(markTrapTriggered(arrayFloor, 'trap_0')).toBe(arrayFloor);
+    expect(markTrapDisarmed(arrayFloor, 'trap_0')).toBe(arrayFloor);
+    for (const primitiveFloor of [42, 'floor', true]) {
+      expect(
+        markTrapTriggered(primitiveFloor as unknown as DungeonFloor, 'trap_0'),
+      ).toBe(primitiveFloor);
+      expect(
+        markTrapDisarmed(primitiveFloor as unknown as DungeonFloor, 'trap_0'),
+      ).toBe(primitiveFloor);
+    }
+
+    // 5. All-sparse floor.traps safely returns floor
+    const allSparseFloor: DungeonFloor = deepFreeze({
+      ...base,
+      traps: new Array<TrapNode>(3),
+    });
+    expect(markTrapTriggered(allSparseFloor, 'trap_0')).toBe(allSparseFloor);
+    expect(markTrapDisarmed(allSparseFloor, 'trap_0')).toBe(allSparseFloor);
+
+    // 6. Corrupted non-boolean triggered/disarmed flags fail closed (never produce
+    //    truthy triggered && disarmed or silently coerce non-boolean status flags)
+    for (const badFlag of ['yes', 1, 0, undefined, null, {}]) {
+      const badDisarmedFloor: DungeonFloor = deepFreeze(
+        makeTwoCorridorTrapFloor([
+          {
+            ...makeTrap({ id: 'trap_bad_dis', pos: { x: 4, y: 1 }, visible: false }),
+            disarmed: badFlag as unknown as boolean,
+          },
+        ]),
+      );
+      expect(
+        markTrapTriggered(badDisarmedFloor, 'trap_bad_dis'),
+        `markTrapTriggered should fail closed when disarmed=${String(badFlag)}`,
+      ).toBe(badDisarmedFloor);
+      expect(
+        markTrapDisarmed(badDisarmedFloor, 'trap_bad_dis'),
+        `markTrapDisarmed should fail closed when disarmed=${String(badFlag)}`,
+      ).toBe(badDisarmedFloor);
+
+      const badTriggeredFloor: DungeonFloor = deepFreeze(
+        makeTwoCorridorTrapFloor([
+          {
+            ...makeTrap({ id: 'trap_bad_trig', pos: { x: 4, y: 1 }, visible: false }),
+            triggered: badFlag as unknown as boolean,
+          },
+        ]),
+      );
+      expect(
+        markTrapDisarmed(badTriggeredFloor, 'trap_bad_trig'),
+        `markTrapDisarmed should fail closed when triggered=${String(badFlag)}`,
+      ).toBe(badTriggeredFloor);
+      expect(
+        markTrapTriggered(badTriggeredFloor, 'trap_bad_trig'),
+        `markTrapTriggered should fail closed when triggered=${String(badFlag)}`,
+      ).toBe(badTriggeredFloor);
+    }
+
+    // 7. Legacy trap missing visible (undefined) with valid boolean triggered/disarmed still heals cleanly
+    const legacyMissingVisTrig: DungeonFloor = deepFreeze(
+      makeTwoCorridorTrapFloor([
+        {
+          ...makeTrap({ id: 'trap_undef_vis_trig', pos: { x: 4, y: 1 }, triggered: true, disarmed: false }),
+          visible: undefined as unknown as boolean,
+        },
+      ]),
+    );
+    const healedUndefVisTrig = markTrapTriggered(legacyMissingVisTrig, 'trap_undef_vis_trig');
+    expect(healedUndefVisTrig).not.toBe(legacyMissingVisTrig);
+    expect(healedUndefVisTrig.traps?.[0]?.visible).toBe(true);
+    expect(validateDungeonFloor(healedUndefVisTrig).ok).toBe(true);
+    expect(markTrapTriggered(deepFreeze(healedUndefVisTrig), 'trap_undef_vis_trig')).toBe(
+      healedUndefVisTrig,
+    );
+
+    const legacyMissingVisDis: DungeonFloor = deepFreeze(
+      makeTwoCorridorTrapFloor([
+        {
+          ...makeTrap({ id: 'trap_undef_vis_dis', pos: { x: 4, y: 1 }, triggered: false, disarmed: true }),
+          visible: undefined as unknown as boolean,
+        },
+      ]),
+    );
+    const healedUndefVisDis = markTrapDisarmed(legacyMissingVisDis, 'trap_undef_vis_dis');
+    expect(healedUndefVisDis).not.toBe(legacyMissingVisDis);
+    expect(healedUndefVisDis.traps?.[0]?.visible).toBe(true);
+    expect(validateDungeonFloor(healedUndefVisDis).ok).toBe(true);
+    expect(markTrapDisarmed(deepFreeze(healedUndefVisDis), 'trap_undef_vis_dis')).toBe(
+      healedUndefVisDis,
+    );
+  });
+
+  it('validateDungeonFloor rejects triggered && disarmed and (triggered || disarmed) && !visible in both fresh and mid-run modes while accepting all valid trap states', () => {
+    const validStates: ReadonlyArray<{
+      readonly label: string;
+      readonly triggered: boolean;
+      readonly disarmed: boolean;
+      readonly visible: boolean;
+    }> = [
+      { label: 'active visible', triggered: false, disarmed: false, visible: true },
+      { label: 'active hidden', triggered: false, disarmed: false, visible: false },
+      { label: 'triggered visible', triggered: true, disarmed: false, visible: true },
+      { label: 'disarmed visible', triggered: false, disarmed: true, visible: true },
+    ];
+
+    for (const s of validStates) {
+      const freshFloor = deepFreeze(
+        makeTwoCorridorTrapFloor([
+          makeTrap({
+            id: 'trap_valid',
+            pos: { x: 4, y: 1 },
+            triggered: s.triggered,
+            disarmed: s.disarmed,
+            visible: s.visible,
+          }),
+        ]),
+      );
+      const midRunFloor = deepFreeze(
+        makeTwoCorridorTrapFloor(
+          [
+            makeTrap({
+              id: 'trap_valid',
+              pos: { x: 4, y: 1 },
+              triggered: s.triggered,
+              disarmed: s.disarmed,
+              visible: s.visible,
+            }),
+          ],
+          { x: 4, y: 1 },
+        ),
+      );
+      expect(validateDungeonFloor(freshFloor).errors, `fresh ${s.label}`).toEqual([]);
+      expect(
+        validateDungeonFloor(midRunFloor, { allowPlayerOutsideSpawn: true }).errors,
+        `mid-run ${s.label}`,
+      ).toEqual([]);
+    }
+
+    const invalidCases: ReadonlyArray<{
+      readonly label: string;
+      readonly triggered: boolean;
+      readonly disarmed: boolean;
+      readonly visible: boolean;
+      readonly expectedSubstrings: readonly string[];
+    }> = [
+      {
+        label: 'triggered && disarmed && visible',
+        triggered: true,
+        disarmed: true,
+        visible: true,
+        expectedSubstrings: ['cannot be both triggered and disarmed'],
+      },
+      {
+        label: 'triggered && !disarmed && !visible',
+        triggered: true,
+        disarmed: false,
+        visible: false,
+        expectedSubstrings: ['must be visible once triggered or disarmed'],
+      },
+      {
+        label: '!triggered && disarmed && !visible',
+        triggered: false,
+        disarmed: true,
+        visible: false,
+        expectedSubstrings: ['must be visible once triggered or disarmed'],
+      },
+      {
+        label: 'triggered && disarmed && !visible',
+        triggered: true,
+        disarmed: true,
+        visible: false,
+        expectedSubstrings: [
+          'cannot be both triggered and disarmed',
+          'must be visible once triggered or disarmed',
+        ],
+      },
+    ];
+
+    for (const c of invalidCases) {
+      const freshFloor = deepFreeze(
+        makeTwoCorridorTrapFloor([
+          makeTrap({
+            id: 'trap_bad_state',
+            pos: { x: 4, y: 1 },
+            triggered: c.triggered,
+            disarmed: c.disarmed,
+            visible: c.visible,
+          }),
+        ]),
+      );
+      const midRunFloor = deepFreeze(
+        makeTwoCorridorTrapFloor(
+          [
+            makeTrap({
+              id: 'trap_bad_state',
+              pos: { x: 4, y: 1 },
+              triggered: c.triggered,
+              disarmed: c.disarmed,
+              visible: c.visible,
+            }),
+          ],
+          { x: 4, y: 1 },
+        ),
+      );
+
+      for (const [mode, res] of [
+        ['fresh', validateDungeonFloor(freshFloor)],
+        ['mid-run', validateDungeonFloor(midRunFloor, { allowPlayerOutsideSpawn: true })],
+        [
+          'allowTrapOnCriticalPath',
+          validateDungeonFloor(midRunFloor, {
+            allowPlayerOutsideSpawn: true,
+            allowTrapOnCriticalPath: true,
+          }),
+        ],
+      ] as const) {
+        expect(res.ok, `${mode} ${c.label} should fail`).toBe(false);
+        for (const substr of c.expectedSubstrings) {
+          expect(
+            res.errors.some((e) => e.includes('"trap_bad_state"') && e.includes(substr)),
+            `${mode} ${c.label} errors missing "${substr}": ${res.errors.join(' | ')}`,
+          ).toBe(true);
+        }
+      }
+    }
+
+    // Non-boolean flags must not trigger spurious state-consistency errors
+    const nonBoolDisarmed = validateDungeonFloor(
+      deepFreeze(
+        makeTwoCorridorTrapFloor([
+          {
+            ...makeTrap({ id: 'trap_nonbool_dis', pos: { x: 4, y: 1 }, triggered: true, visible: true }),
+            disarmed: 'bogus' as unknown as boolean,
+          },
+        ]),
+      ),
+    );
+    expect(nonBoolDisarmed.ok).toBe(false);
+    expect(nonBoolDisarmed.errors.some((e) => e.includes('non-boolean disarmed'))).toBe(true);
+    expect(
+      nonBoolDisarmed.errors.some((e) => e.includes('cannot be both triggered and disarmed')),
+    ).toBe(false);
+
+    const nonBoolTriggered = validateDungeonFloor(
+      deepFreeze(
+        makeTwoCorridorTrapFloor([
+          {
+            ...makeTrap({ id: 'trap_nonbool_trig', pos: { x: 4, y: 1 }, disarmed: true, visible: true }),
+            triggered: 'bogus' as unknown as boolean,
+          },
+        ]),
+      ),
+    );
+    expect(nonBoolTriggered.ok).toBe(false);
+    expect(nonBoolTriggered.errors.some((e) => e.includes('non-boolean triggered'))).toBe(true);
+    expect(
+      nonBoolTriggered.errors.some((e) => e.includes('cannot be both triggered and disarmed')),
+    ).toBe(false);
+
+    for (const badVis of [0, null, undefined, '']) {
+      const nonBoolVisible = validateDungeonFloor(
+        deepFreeze(
+          makeTwoCorridorTrapFloor([
+            {
+              ...makeTrap({ id: 'trap_nonbool_vis', pos: { x: 4, y: 1 }, triggered: true, disarmed: false }),
+              visible: badVis as unknown as boolean,
+            },
+          ]),
+        ),
+      );
+      expect(nonBoolVisible.ok).toBe(false);
+      expect(nonBoolVisible.errors.some((e) => e.includes('non-boolean visible'))).toBe(true);
+      expect(
+        nonBoolVisible.errors.some((e) => e.includes('must be visible once triggered or disarmed')),
+      ).toBe(false);
+    }
+  });
+
+  it('maintains exact storage.ts isValidTrapNode key & state parity on hidden procedural traps across floors 1..5', () => {
+    const validTrapNodeKeys = new Set(['id', 'pos', 'kind', 'triggered', 'disarmed', 'visible']);
+    const matchesStorageTrapState = (trap: TrapNode): boolean => {
+      const keys = Object.keys(trap);
+      if (keys.length !== validTrapNodeKeys.size || !keys.every((k) => validTrapNodeKeys.has(k))) {
+        return false;
+      }
+      if (
+        typeof trap.triggered !== 'boolean' ||
+        typeof trap.disarmed !== 'boolean' ||
+        typeof trap.visible !== 'boolean'
+      ) {
+        return false;
+      }
+      if (trap.triggered && trap.disarmed) {
+        return false;
+      }
+      if ((trap.triggered || trap.disarmed) && !trap.visible) {
+        return false;
+      }
+      return true;
+    };
+
+    for (let floorIndex = 1; floorIndex <= 5; floorIndex++) {
+      let generated: DungeonFloor | undefined;
+      for (let seed = 700 + floorIndex * 31; seed < 760 + floorIndex * 31; seed++) {
+        const cand = generateDungeonFloor(createTestRng(seed), {
+          floorIndex,
+          useFloorProfile: true,
+          includeTraps: true,
+        });
+        if ((cand.traps?.length ?? 0) > 0) {
+          generated = cand;
+          break;
+        }
+      }
+      expect(generated, `floor ${floorIndex} should produce at least one trap`).toBeDefined();
+      if (generated === undefined || generated.traps === undefined) {
+        continue;
+      }
+      const targetTrap = generated.traps[0];
+      expect(targetTrap).toBeDefined();
+      if (targetTrap === undefined) {
+        continue;
+      }
+
+      // Hide trap 0 (simulating a hidden/unrevealed corridor trap)
+      const hiddenFloor: DungeonFloor = deepFreeze({
+        ...generated,
+        traps: generated.traps.map((t, i) => (i === 0 ? { ...t, visible: false } : t)),
+      });
+      expect(validateDungeonFloor(hiddenFloor).ok).toBe(true);
+
+      const triggeredFloor = markTrapTriggered(hiddenFloor, targetTrap.id);
+      const triggeredTrap = triggeredFloor.traps?.[0];
+      expect(triggeredTrap).toBeDefined();
+      if (triggeredTrap !== undefined) {
+        expect(triggeredTrap.triggered).toBe(true);
+        expect(triggeredTrap.disarmed).toBe(false);
+        expect(triggeredTrap.visible).toBe(true);
+        expect(matchesStorageTrapState(triggeredTrap)).toBe(true);
+      }
+      expect(validateDungeonFloor(triggeredFloor).errors).toEqual([]);
+      expect(markTrapDisarmed(deepFreeze(triggeredFloor), targetTrap.id)).toBe(triggeredFloor);
+
+      const disarmedFloor = markTrapDisarmed(hiddenFloor, targetTrap.id);
+      const disarmedTrap = disarmedFloor.traps?.[0];
+      expect(disarmedTrap).toBeDefined();
+      if (disarmedTrap !== undefined) {
+        expect(disarmedTrap.triggered).toBe(false);
+        expect(disarmedTrap.disarmed).toBe(true);
+        expect(disarmedTrap.visible).toBe(true);
+        expect(matchesStorageTrapState(disarmedTrap)).toBe(true);
+      }
+      expect(validateDungeonFloor(disarmedFloor).errors).toEqual([]);
+      expect(markTrapTriggered(deepFreeze(disarmedFloor), targetTrap.id)).toBe(disarmedFloor);
+    }
+  });
+});

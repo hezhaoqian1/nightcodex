@@ -789,29 +789,52 @@ describe('Portable Anti-Tamper Meta Backup Code (Export / Import / Replace / Mer
   });
 
   it('rejects oversized exports cleanly when payload exceeds MAX_BACKUP_CODE_CHARS', () => {
-    const largeRules: UnlockRuleDef[] = Array.from({ length: 80 }, (_, i) => ({
-      id: `custom_rule_${String(i).padStart(3, '0')}`,
-      order: i + 1,
-      reward: { kind: 'starter_species' as const, speciesId: 'echo_eave' },
-      condition: { kind: 'default' as const },
-      title: `自定义规则${i}`,
-      conditionLabel: '初始解锁',
-      detail: '甲'.repeat(160),
-    }));
+    const customAffixIds = Array.from(
+      { length: 200 },
+      (_, i) => `custom_long_affix_identifier_${String(i).padStart(3, '0')}_padding`,
+    );
+    const customAffixes = [
+      ...CONTENT_PACK.affixes,
+      ...customAffixIds.map((id) => ({
+        ...CONTENT_PACK.affixes[0]!,
+        id,
+      })),
+    ];
+    const customSpecies = [
+      ...CONTENT_PACK.species,
+      ...Array.from({ length: 60 }, (_, i) => ({
+        ...CONTENT_PACK.species[0]!,
+        id: `custom_species_${String(i).padStart(3, '0')}`,
+      })),
+    ];
     const customPack: ContentPack = {
       ...CONTENT_PACK,
-      unlockRules: largeRules,
+      species: customSpecies,
+      affixes: customAffixes,
     };
     const meta = createDefaultMetaProgress(customPack);
+    const entries: Record<string, {
+      readonly speciesId: string;
+      readonly seenCount: number;
+      readonly pactedCount: number;
+      readonly discoveredAffixes: readonly string[];
+    }> = {};
+    for (const sp of customSpecies) {
+      entries[sp.id] = {
+        speciesId: sp.id,
+        seenCount: 2,
+        pactedCount: 1,
+        discoveredAffixes: customAffixIds,
+      };
+    }
     const bigMeta: MetaProgress = {
       ...meta,
-      lastRunUnlocks: largeRules.map((rule) => ({
-        id: rule.id,
-        kind: 'starter_species' as const,
-        title: rule.title,
-        detail: rule.detail!,
-        speciesId: 'echo_eave',
-      })),
+      codex: {
+        totalSpeciesCount: customSpecies.length,
+        pactedSpeciesCount: customSpecies.length,
+        globalBonusBp: 1000,
+        entries,
+      },
     };
     expect(isValidMetaProgress(bigMeta, { content: customPack })).toBe(true);
     const exportRes = exportMetaBackupCode(bigMeta, { content: customPack });
