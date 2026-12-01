@@ -474,7 +474,6 @@ export function mountEliteTrialAndSynergyOverlay(
     }
     if (
       event.defaultPrevented ||
-      event.repeat ||
       event.ctrlKey ||
       event.metaKey ||
       event.altKey ||
@@ -493,25 +492,31 @@ export function mountEliteTrialAndSynergyOverlay(
 
     if (code === 'Tab' || key === 'tab') {
       consumeEvent();
-      const activeEl = doc.activeElement;
-      if (event.shiftKey) {
-        tryFocus(activeEl === acceptBtn ? leaveBtn : acceptBtn);
-      } else {
-        tryFocus(activeEl === leaveBtn ? acceptBtn : leaveBtn);
+      if (!event.repeat) {
+        const activeEl = doc.activeElement;
+        if (event.shiftKey) {
+          tryFocus(activeEl === acceptBtn ? leaveBtn : acceptBtn);
+        } else {
+          tryFocus(activeEl === leaveBtn ? acceptBtn : leaveBtn);
+        }
       }
       return;
     }
 
     if (code === 'Enter' || code === 'NumpadEnter' || key === 'enter') {
       consumeEvent();
-      const onLeave = doc.activeElement === leaveBtn || event.target === leaveBtn;
-      choose(onLeave ? 'leave' : 'accept');
+      if (!event.repeat) {
+        const onLeave = doc.activeElement === leaveBtn || event.target === leaveBtn;
+        choose(onLeave ? 'leave' : 'accept');
+      }
       return;
     }
 
     if (code === 'Digit1' || code === 'Numpad1' || key === '1') {
       consumeEvent();
-      choose('accept');
+      if (!event.repeat) {
+        choose('accept');
+      }
       return;
     }
     if (
@@ -527,7 +532,9 @@ export function mountEliteTrialAndSynergyOverlay(
       key === 'escape'
     ) {
       consumeEvent();
-      choose('leave');
+      if (!event.repeat) {
+        choose('leave');
+      }
     }
   };
 
