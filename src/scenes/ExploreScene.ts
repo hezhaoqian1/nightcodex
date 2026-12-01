@@ -52,6 +52,7 @@ import {
   drawBossEntranceWarning,
   drawBossHudBar,
   getBossPresentationMeta,
+  resolveBossHudLayout,
 } from '../render/bossStage';
 import { BattleVfxDirector, type MutableUnitVfxTransform } from '../render/vfx';
 import {
@@ -557,6 +558,7 @@ const MAX_DELTA_SEC = 0.05;
 const BATTLE_BACK_SPRITE_SIZE = 84;
 const ENCOUNTER_FLOOR_RING_INK_BACKING = withAlpha(PALETTE.inkDeep, 0.82);
 const BATTLE_ARRIVE_BANNER_SCALE = 0.88;
+const BATTLE_BOSS_ARRIVE_BANNER_SCALE = 0.86;
 const BATTLE_ARRIVE_BANNER_PEAK_SCALE = 1.18;
 const BATTLE_ARRIVE_BANNER_HALF_HEIGHT = 42;
 const RELIC_TOAST_DURATION_SEC = 5.0;
@@ -1037,6 +1039,93 @@ export function computeBattleArriveBannerLayout(
   return buildBattleArriveBannerLayout(viewportWidth, viewportHeight);
 }
 
+function buildBossArriveBannerLayout(
+  viewportWidth: number,
+  viewportHeight: number,
+): BattleArriveBannerLayout {
+  const safeW =
+    Number.isFinite(viewportWidth) && viewportWidth > 0 ? viewportWidth : VIEWPORT.width;
+  const safeH =
+    Number.isFinite(viewportHeight) && viewportHeight > 0 ? viewportHeight : VIEWPORT.height;
+  const safePad = VIEWPORT.safePadding;
+  const bossHud = resolveBossHudLayout(safeW);
+  const bossHudBottom = bossHud.y + bossHud.totalHeightWithCharge;
+  const warningStripH = 50;
+  const warningTop =
+    safeH <= 650
+      ? clamp(
+          Math.min(Math.round(safeH * 0.42) + 46, safeH - 256 - warningStripH),
+          safePad,
+          Math.max(safePad, safeH - 256 - warningStripH),
+        )
+      : clamp(
+          Math.round(safeH * 0.42) + 52,
+          safePad,
+          Math.max(safePad, safeH - 294 - warningStripH),
+        );
+
+  const scale = BATTLE_BOSS_ARRIVE_BANNER_SCALE;
+  const settledHalfH = BATTLE_ARRIVE_BANNER_HALF_HEIGHT * scale;
+  const peakHalfH =
+    BATTLE_ARRIVE_BANNER_HALF_HEIGHT * BATTLE_ARRIVE_BANNER_PEAK_SCALE * scale;
+  // Centered compact boss tablet strictly below drawBossHudBar (+charge strip) and lifted above
+  // front-row sprite midline & drawBossEntranceWarning across both 1280x720 and 1024x640.
+  const minCenterY = Math.ceil(bossHudBottom + 41 + settledHalfH);
+  const maxCenterY = Math.min(
+    Math.floor(warningTop - peakHalfH - 4),
+    safeH - safePad - settledHalfH,
+  );
+  const centerY =
+    minCenterY <= maxCenterY
+      ? minCenterY
+      : clamp(
+          Math.round((bossHudBottom + warningTop) * 0.5),
+          safePad + settledHalfH,
+          Math.max(safePad + settledHalfH, safeH - safePad - settledHalfH),
+        );
+
+  const centerX = safeW * 0.5;
+  // Compact box trims lateral flanking bars so allyFront, allyBack & foeBack stay 100% clear even at 1.18x peak.
+  const maxAvailBoxW = Math.max(160, safeW - safePad * 2);
+  const boxWidth = Math.min(maxAvailBoxW, 344 * scale);
+  const directorWidth = boxWidth / scale;
+  const boxLeft = centerX - boxWidth * 0.5;
+
+  const rawDirectorCy = clamp(
+    safeH * 0.42,
+    safePad + BATTLE_ARRIVE_BANNER_HALF_HEIGHT,
+    Math.max(
+      safePad + BATTLE_ARRIVE_BANNER_HALF_HEIGHT,
+      safeH - safePad - BATTLE_ARRIVE_BANNER_HALF_HEIGHT,
+    ),
+  );
+
+  return {
+    boxLeft,
+    boxWidth,
+    directorWidth,
+    scale,
+    centerX,
+    centerY,
+    translateX: boxLeft,
+    translateY: centerY - rawDirectorCy * scale,
+  };
+}
+
+const DEFAULT_BOSS_ARRIVE_BANNER_LAYOUT: BattleArriveBannerLayout = Object.freeze(
+  buildBossArriveBannerLayout(VIEWPORT.width, VIEWPORT.height),
+);
+
+export function computeBossArriveBannerLayout(
+  viewportWidth: number,
+  viewportHeight: number,
+): BattleArriveBannerLayout {
+  if (viewportWidth === VIEWPORT.width && viewportHeight === VIEWPORT.height) {
+    return DEFAULT_BOSS_ARRIVE_BANNER_LAYOUT;
+  }
+  return buildBossArriveBannerLayout(viewportWidth, viewportHeight);
+}
+
 export function projectFallbackBattleRewardOffer(state: RunState | null): ShrineOfferView | null {
   if (state === null || state.phase !== 'explore') {
     return null;
@@ -1191,6 +1280,7 @@ interface BackFoeMiniFastCacheEntry {
   maxHp: number;
   shield: number;
   weakness: number;
+  hostility: number | null;
   name: string;
   row: UnitView['row'];
   statuses: readonly StatusEffectView[] | undefined;
@@ -2225,6 +2315,7 @@ export class ExploreScene extends Phaser.Scene {
     const calm = this.reducedMotion || this.reducedStimulus;
     if (calm) {
       this.playerWallBump = null;
+      this.altarBurst = null;
       this.foeTrailHpByUid.clear();
       this.foeTrailToneByUid.clear();
       this.hasActiveFoeTrail = false;
@@ -3544,7 +3635,7 @@ export class ExploreScene extends Phaser.Scene {
     }
 
     if (this.altarBurst !== null) {
-      if (this.reducedMotion) {
+      if (calmStimulus) {
         this.altarBurst = null;
         this.stageDirty = true;
       } else {
@@ -7140,6 +7231,7 @@ export class ExploreScene extends Phaser.Scene {
               const burstPos = altarNode?.pos ?? state.dungeon.playerPos;
               if (
                 !this.reducedMotion &&
+                !this.reducedStimulus &&
                 state.phase === 'explore' &&
                 Number.isFinite(burstPos?.x) &&
                 Number.isFinite(burstPos?.y)
@@ -7434,8 +7526,11 @@ export class ExploreScene extends Phaser.Scene {
     } else if (vm.phase === 'battle' && vm.battle !== null) {
       this.renderBattleStage(ctx, vm.battle, w, h, false, entSnap.active ? entSnap : null);
       if (entSnap.active) {
-        if (entSnap.phase === 'arrive' && vm.battle.bossStage === undefined) {
-          const bannerLayout = computeBattleArriveBannerLayout(w, h);
+        if (entSnap.phase === 'arrive') {
+          const bannerLayout =
+            vm.battle.bossStage !== undefined
+              ? computeBossArriveBannerLayout(w, h)
+              : computeBattleArriveBannerLayout(w, h);
           ctx.save();
           try {
             ctx.translate(bannerLayout.translateX, bannerLayout.translateY);
@@ -7929,48 +8024,50 @@ export class ExploreScene extends Phaser.Scene {
       }
     }
 
-    // Pass C5: Ceremonial violet-amber halo celebration when a blood-pact altar offering resolves (suppressed in reducedMotion)
-    if (!this.reducedMotion && this.altarBurst !== null) {
-      const ax = originX + (this.altarBurst.x + 0.5) * tileSize;
-      const ay = originY + (this.altarBurst.y + 0.5) * tileSize;
-      if (Number.isFinite(ax) && Number.isFinite(ay)) {
-        const p = clamp(
-          this.altarBurst.elapsedSec / Math.max(0.01, this.altarBurst.durationSec),
-          0,
-          1,
-        );
-        const easeOut = 1 - (1 - p) * (1 - p);
-        const alpha = (1 - p) * 0.9;
-        if (alpha > 0.02) {
-          const outerR = tileSize * (0.28 + easeOut * 0.8);
-          const innerR = tileSize * (0.18 + easeOut * 0.54);
-          ctx.save();
-          try {
-            ctx.setLineDash(DASH_EMPTY);
-            ctx.strokeStyle = withAlpha(PALETTE.inkDeep, Math.min(0.92, alpha * 1.05));
-            ctx.lineWidth = 4.2;
-            ctx.beginPath();
-            ctx.arc(ax, ay, outerR, 0, Math.PI * 2);
-            ctx.stroke();
-            ctx.strokeStyle = withAlpha(PALETTE.weaknessViolet, alpha);
-            ctx.lineWidth = 2.2;
-            ctx.beginPath();
-            ctx.arc(ax, ay, outerR, 0, Math.PI * 2);
-            ctx.stroke();
+    // Pass C5: Ceremonial violet-amber halo celebration when a blood-pact altar offering resolves (suppressed in calmStimulus)
+    if (!this.reducedStimulus) {
+      if (!this.reducedMotion && this.altarBurst !== null) {
+        const ax = originX + (this.altarBurst.x + 0.5) * tileSize;
+        const ay = originY + (this.altarBurst.y + 0.5) * tileSize;
+        if (Number.isFinite(ax) && Number.isFinite(ay)) {
+          const p = clamp(
+            this.altarBurst.elapsedSec / Math.max(0.01, this.altarBurst.durationSec),
+            0,
+            1,
+          );
+          const easeOut = 1 - (1 - p) * (1 - p);
+          const alpha = (1 - p) * 0.9;
+          if (alpha > 0.02) {
+            const outerR = tileSize * (0.28 + easeOut * 0.8);
+            const innerR = tileSize * (0.18 + easeOut * 0.54);
+            ctx.save();
+            try {
+              ctx.setLineDash(DASH_EMPTY);
+              ctx.strokeStyle = withAlpha(PALETTE.inkDeep, Math.min(0.92, alpha * 1.05));
+              ctx.lineWidth = 4.2;
+              ctx.beginPath();
+              ctx.arc(ax, ay, outerR, 0, Math.PI * 2);
+              ctx.stroke();
+              ctx.strokeStyle = withAlpha(PALETTE.weaknessViolet, alpha);
+              ctx.lineWidth = 2.2;
+              ctx.beginPath();
+              ctx.arc(ax, ay, outerR, 0, Math.PI * 2);
+              ctx.stroke();
 
-            ctx.strokeStyle = withAlpha(PALETTE.inkDeep, Math.min(0.92, alpha * 0.95));
-            ctx.lineWidth = 3.5;
-            ctx.beginPath();
-            ctx.arc(ax, ay, innerR, 0, Math.PI * 2);
-            ctx.stroke();
-            ctx.strokeStyle = withAlpha(PALETTE.amberBright, alpha * 0.88);
-            ctx.lineWidth = 1.6;
-            ctx.beginPath();
-            ctx.arc(ax, ay, innerR, 0, Math.PI * 2);
-            ctx.stroke();
-          } finally {
-            ctx.setLineDash(DASH_EMPTY);
-            ctx.restore();
+              ctx.strokeStyle = withAlpha(PALETTE.inkDeep, Math.min(0.92, alpha * 0.95));
+              ctx.lineWidth = 3.5;
+              ctx.beginPath();
+              ctx.arc(ax, ay, innerR, 0, Math.PI * 2);
+              ctx.stroke();
+              ctx.strokeStyle = withAlpha(PALETTE.amberBright, alpha * 0.88);
+              ctx.lineWidth = 1.6;
+              ctx.beginPath();
+              ctx.arc(ax, ay, innerR, 0, Math.PI * 2);
+              ctx.stroke();
+            } finally {
+              ctx.setLineDash(DASH_EMPTY);
+              ctx.restore();
+            }
           }
         }
       }
@@ -9697,6 +9794,13 @@ export class ExploreScene extends Phaser.Scene {
             }
           }
         }
+        const backHostility =
+          isTargeted &&
+          battle.binding?.targetInstanceId === entry.unit.instanceId &&
+          battle.binding.effectiveHostility !== undefined &&
+          Number.isFinite(battle.binding.effectiveHostility)
+            ? safeInt(battle.binding.effectiveHostility, 0)
+            : null;
         this.drawBackFoeMiniPlate(
           ctx,
           entry.unit,
@@ -9705,6 +9809,7 @@ export class ExploreScene extends Phaser.Scene {
           isTargeted,
           isFrontCleared,
           backSnipeKeys,
+          backHostility,
         );
       }
 
@@ -10497,10 +10602,16 @@ export class ExploreScene extends Phaser.Scene {
     isSelectedTarget: boolean,
     isFrontCleared = false,
     backSnipe: boolean | readonly string[] = false,
+    hostility: number | null = null,
   ): void {
     const safeHp = safeInt(foe.hp, 0);
     const safeMaxHp = safeInt(foe.maxHp, 1);
     const safeShield = safeInt(foe.shield, 0);
+    const safeWeak = safeInt(foe.weakness, 0);
+    const safeHostility =
+      isSelectedTarget && hostility !== null && Number.isFinite(hostility)
+        ? safeInt(hostility, 0)
+        : null;
     const pillY = Math.round(pos.y + BATTLE_BACK_SPRITE_SIZE * 0.5 + 8);
 
     ctx.save();
@@ -10579,7 +10690,8 @@ export class ExploreScene extends Phaser.Scene {
       fast.hp === safeHp &&
       fast.maxHp === safeMaxHp &&
       fast.shield === safeShield &&
-      fast.weakness === foe.weakness &&
+      fast.weakness === safeWeak &&
+      fast.hostility === safeHostility &&
       fast.name === foe.name &&
       fast.row === foe.row &&
       fast.statuses === foe.statuses &&
@@ -10614,7 +10726,8 @@ export class ExploreScene extends Phaser.Scene {
         : '';
       const snipeSig = isBackSnipeActive ? (isPrimaryOnlyBackSnipe ? 'J' : backSnipeKeyPrefix) : '0';
       const intentMiniText = intentVisual !== null ? intentVisual.miniText : '';
-      const layoutKey = `${isSelectedTarget ? 1 : 0}|${isFrontCleared ? 1 : 0}|${snipeSig}|${foe.name}|${foe.row}|${safeHp}/${safeMaxHp}+${safeShield}|${intentMiniText}|${foe.weakness}|${bondSig}|${statusSig}`;
+      const hostSig = isSelectedTarget && safeHostility !== null ? String(safeHostility) : '';
+      const layoutKey = `${isSelectedTarget ? 1 : 0}|${isFrontCleared ? 1 : 0}|${snipeSig}|${foe.name}|${foe.row}|${safeHp}/${safeMaxHp}+${safeShield}|${intentMiniText}|${safeWeak}|${hostSig}|${bondSig}|${statusSig}`;
 
       layout = this.backFoeMiniLayoutCache.get(layoutKey);
       if (layout === undefined) {
@@ -10642,7 +10755,35 @@ export class ExploreScene extends Phaser.Scene {
           headerText = `${isSelectedTarget ? '◎ ' : ''}${foe.name} ${compactRowTag} ${safeHp}/${safeMaxHp}${shieldSuffix}`;
           headerW = this.measureMono12CeilWidth(ctx, headerText);
         }
-        const rawTokens = buildBackFoeMiniTokens(foe);
+        const baseTokens = buildBackFoeMiniTokens(foe);
+        const showWeakTelemetry = isSelectedTarget || safeWeak > 0;
+        const showHostTelemetry = isSelectedTarget && safeHostility !== null;
+        let rawTokens: readonly BackFoeMiniToken[];
+        if (showWeakTelemetry || showHostTelemetry) {
+          const built: BackFoeMiniToken[] = [];
+          const hasBondWeakToken =
+            !isSelectedTarget &&
+            bondBadge !== undefined &&
+            bondBadge.label.trim().startsWith('弱');
+          if (showWeakTelemetry && !hasBondWeakToken) {
+            built.push({ text: `虚弱 ${safeWeak}/5`, color: PALETTE.weaknessViolet });
+          }
+          if (showHostTelemetry) {
+            built.push({ text: `敌意 ${safeHostility}`, color: PALETTE.foeOchre });
+          }
+          const redundantWeakText = safeWeak > 0 ? `弱${safeWeak}` : '';
+          for (let i = 0; i < baseTokens.length; i += 1) {
+            const tok = baseTokens[i];
+            if (!tok) continue;
+            if (showWeakTelemetry && !hasBondWeakToken && tok.text === redundantWeakText) {
+              continue;
+            }
+            built.push(tok);
+          }
+          rawTokens = built;
+        } else {
+          rawTokens = baseTokens;
+        }
         const rawWidths: number[] = [];
         let rawTotalW = 0;
         for (let i = 0; i < rawTokens.length; i += 1) {
@@ -10723,7 +10864,8 @@ export class ExploreScene extends Phaser.Scene {
           hp: safeHp,
           maxHp: safeMaxHp,
           shield: safeShield,
-          weakness: foe.weakness,
+          weakness: safeWeak,
+          hostility: safeHostility,
           name: foe.name,
           row: foe.row,
           statuses: foe.statuses,
@@ -10742,7 +10884,8 @@ export class ExploreScene extends Phaser.Scene {
         fast.hp = safeHp;
         fast.maxHp = safeMaxHp;
         fast.shield = safeShield;
-        fast.weakness = foe.weakness;
+        fast.weakness = safeWeak;
+        fast.hostility = safeHostility;
         fast.name = foe.name;
         fast.row = foe.row;
         fast.statuses = foe.statuses;
