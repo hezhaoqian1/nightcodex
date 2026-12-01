@@ -3738,7 +3738,12 @@ export class ExploreScene extends Phaser.Scene {
       if (this.bossCoachDismissed) {
         return null;
       }
-      const bossHint = resolveBossBattleTacticalHint(this.runState, snapshot, CONTENT_PACK);
+      const bossHint = resolveBossBattleTacticalHint(
+        this.runState,
+        snapshot,
+        CONTENT_PACK,
+        this.hasManualTargetSelection,
+      );
       if (bossHint !== null) {
         return bossHint;
       }
@@ -6579,7 +6584,13 @@ export class ExploreScene extends Phaser.Scene {
                 state.battle?.bossState?.archetypeId ??
                 prevBattleView?.bossStage?.archetypeId ??
                 'f3_abyss';
-              const phase = state.battle?.bossState?.phase ?? prevBattleView?.bossStage?.phase ?? 1;
+              const phaseChangedEv = state.lastEvents.find((e) => e.type === 'boss_phase_changed');
+              const phase =
+                prevBattleView?.bossStage?.phase ??
+                (phaseChangedEv?.type === 'boss_phase_changed'
+                  ? phaseChangedEv.fromPhase
+                  : state.battle?.bossState?.phase) ??
+                1;
               const meta = getBossPresentationMeta(archId, phase, ev.ultimateId);
               this.bossStageDirector.triggerChargeInterrupt({
                 ultimateName: meta.ultimateName,
@@ -6602,11 +6613,32 @@ export class ExploreScene extends Phaser.Scene {
               break;
             }
             case 'boss_ultimate_unleashed': {
+              const phaseChangedEv = state.lastEvents.find((e) => e.type === 'boss_phase_changed');
               const archId =
                 state.battle?.bossState?.archetypeId ??
+                (phaseChangedEv?.type === 'boss_phase_changed'
+                  ? phaseChangedEv.archetypeId
+                  : undefined) ??
                 prevBattleView?.bossStage?.archetypeId ??
-                'f3_abyss';
-              const phase = state.battle?.bossState?.phase ?? prevBattleView?.bossStage?.phase ?? 1;
+                (ev.ultimateId === 'fume_blight'
+                  ? 'f3_fume'
+                  : ev.ultimateId === 'kiln_inferno'
+                    ? 'f3_kiln'
+                    : 'f3_abyss');
+              const phase =
+                state.battle?.bossState?.phase ??
+                (phaseChangedEv?.type === 'boss_phase_changed'
+                  ? phaseChangedEv.toPhase
+                  : undefined) ??
+                prevBattleView?.bossStage?.phase ??
+                1;
+              const ultTargetRow =
+                phaseChangedEv?.type === 'boss_phase_changed' &&
+                phaseChangedEv.toPhase === 2 &&
+                archId === 'f3_fume'
+                  ? ('all' as const)
+                  : (prevBattleView?.bossStage?.charge?.targetRow ??
+                    (archId === 'f3_fume' && phase === 1 ? ('back' as const) : ('all' as const)));
               const meta = getBossPresentationMeta(archId, phase, ev.ultimateId, ev.element);
               const rawUltDelayMs = this.scratchBossUltDelayByUid.get(ev.bossUid) ?? 0;
               const ultVisualDelayMs = this.reducedMotion ? 0 : rawUltDelayMs;
@@ -6617,6 +6649,7 @@ export class ExploreScene extends Phaser.Scene {
                 element: ev.element,
                 totalDamage: ev.totalDamage,
                 targetsHit: ev.targetsHit,
+                targetRow: ultTargetRow,
                 ...(ultVisualDelayMs > 0 ? { delayMs: ultVisualDelayMs } : {}),
               });
               this.audio.playElementalCombatSfx({

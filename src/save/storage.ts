@@ -509,6 +509,8 @@ interface RegisteredBossSaveSpec {
   readonly maxPhases: 2 | 3;
   readonly phaseThresholdsBp: readonly number[];
   readonly maxSummonsByPhase: Readonly<Partial<Record<1 | 2 | 3, number>>>;
+  readonly summonSpeciesId?: string;
+  readonly summonScaleBp?: number;
   readonly phaseElements?: Readonly<Partial<Record<1 | 2 | 3, Element>>>;
   readonly phaseCharges: Readonly<Partial<Record<1 | 2 | 3, RegisteredBossPhaseChargeSaveSpec>>>;
 }
@@ -521,6 +523,8 @@ const REGISTERED_BOSS_SAVE_SPECS: Readonly<Partial<Record<BossArchetypeId, Regis
       maxPhases: 2,
       phaseThresholdsBp: [5000],
       maxSummonsByPhase: { 1: 0, 2: 1 },
+      summonSpeciesId: 'corrode_silt',
+      summonScaleBp: 7200,
       phaseCharges: {
         1: {
           ultimateId: 'abyss_deluge',
@@ -589,6 +593,47 @@ const REGISTERED_BOSS_SAVE_SPECS: Readonly<Partial<Record<BossArchetypeId, Regis
           backlashVulnerable: 1,
           applyVulnerable: 2,
           applySelfEmber: 2,
+        },
+      },
+    },
+    f3_fume: {
+      floor: 3,
+      leadSpeciesIds: ['corrode_fume'],
+      maxPhases: 2,
+      phaseThresholdsBp: [5000],
+      maxSummonsByPhase: { 1: 0, 2: 1 },
+      summonSpeciesId: 'corrode_moss',
+      summonScaleBp: 7200,
+      phaseCharges: {
+        1: {
+          ultimateId: 'fume_blight',
+          element: 'fire',
+          targetRow: 'back',
+          basePower: 46,
+          pierceShield: false,
+          chargeTurns: 2,
+          interruptKinds: ['clear_adds', 'min_weakness', 'charge_lock'],
+          interruptMinWeakness: 2,
+          backlashDamageBp: 800,
+          backlashWeakness: 2,
+          backlashVulnerable: 1,
+          applyCorrode: 2,
+          applyVulnerable: 2,
+        },
+        2: {
+          ultimateId: 'fume_blight',
+          element: 'fire',
+          targetRow: 'all',
+          basePower: 44,
+          pierceShield: false,
+          chargeTurns: 2,
+          interruptKinds: ['clear_adds', 'min_weakness', 'charge_lock'],
+          interruptMinWeakness: 2,
+          backlashDamageBp: 800,
+          backlashWeakness: 2,
+          backlashVulnerable: 1,
+          applyCorrode: 2,
+          applyVulnerable: 2,
         },
       },
     },
@@ -1168,6 +1213,7 @@ interface ValidatedCreatureShape {
   readonly hostility: number;
   readonly skillIds: readonly string[];
   readonly affixes: readonly string[];
+  readonly powerScaleBp?: number;
 }
 
 function isValidCreatureInstance(
@@ -1509,6 +1555,38 @@ function bossSpecHasUltimateId(spec: RegisteredBossSaveSpec, ultimateId: string)
   return false;
 }
 
+function bossSpecHasInterruptReason(spec: RegisteredBossSaveSpec, reason: unknown): boolean {
+  if (typeof reason !== 'string' || !VALID_BOSS_INTERRUPT_KINDS.has(reason)) {
+    return false;
+  }
+  for (const phaseCharge of Object.values(spec.phaseCharges)) {
+    if (
+      phaseCharge !== undefined &&
+      phaseCharge.interruptKinds.includes(reason as BossInterruptKind)
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function computeExpectedBossSummonScaleBp(
+  bossPowerScaleBp: number | undefined,
+  summonScaleBp: number,
+): number {
+  const safeBossScaleBp =
+    bossPowerScaleBp !== undefined && bossPowerScaleBp > 0
+      ? Math.min(MAX_BOSS_POWER_SCALE_BP_SAVE, bossPowerScaleBp)
+      : 10000;
+  return Math.max(
+    2500,
+    Math.min(
+      MAX_BOSS_POWER_SCALE_BP_SAVE,
+      Math.floor((safeBossScaleBp * summonScaleBp + 5000) / 10000),
+    ),
+  );
+}
+
 function bossSpecCanSummon(spec: RegisteredBossSaveSpec, maxPhase: number): boolean {
   for (let p = 1; p <= maxPhase && p <= 3; p += 1) {
     if ((spec.maxSummonsByPhase[p as 1 | 2 | 3] ?? 0) > 0) {
@@ -1594,10 +1672,20 @@ function isValidBossBattleStateForSave(
   }
 
   const maxAllowedSummons = spec.maxSummonsByPhase[phase as 1 | 2 | 3] ?? 0;
+  const expectedSummonScaleBp =
+    spec.summonScaleBp !== undefined
+      ? computeExpectedBossSummonScaleBp(bossEnemy.powerScaleBp, spec.summonScaleBp)
+      : undefined;
   let actualSummonCount = 0;
   for (const enemy of enemies) {
     if (enemy.uid !== bossUid && enemy.uid.startsWith('enemy_summon_')) {
       actualSummonCount += 1;
+      if (spec.summonSpeciesId !== undefined && enemy.speciesId !== spec.summonSpeciesId) {
+        return false;
+      }
+      if (expectedSummonScaleBp !== undefined && enemy.powerScaleBp !== expectedSummonScaleBp) {
+        return false;
+      }
     }
   }
   if (summonCount > maxAllowedSummons || summonCount !== actualSummonCount) {
@@ -1621,7 +1709,11 @@ function isValidBossBattleStateForSave(
       return false;
     }
     // Only enforce Phase 2 HP <= thresholdHp for bosses with no self/ally healing (f3_kiln heals via ember_kindle).
-    if (archetypeId === 'f3_abyss' && phase === 2 && bossEnemy.hp > thresholdHp) {
+    if (
+      (archetypeId === 'f3_abyss' || archetypeId === 'f3_fume') &&
+      phase === 2 &&
+      bossEnemy.hp > thresholdHp
+    ) {
       return false;
     }
   }
@@ -3238,6 +3330,7 @@ function isValidRunStateShape(
   let validatedBossState: BossBattleState | undefined;
   let validatedBossSpeciesId: string | undefined;
   let validatedBattleEnemyUids: ReadonlySet<string> | undefined;
+  let validatedBattleEnemies: readonly ValidatedCreatureShape[] | undefined;
   if (phase === 'battle') {
     const allowFallbackBattleEnemies =
       allowFallbackEncounters && hasFallbackEncounterSpecies && !hasKnownEncounterSpecies;
@@ -3380,6 +3473,7 @@ function isValidRunStateShape(
       validatedBossSpeciesId = validatedEnemies[0]?.speciesId;
     }
     validatedBattleEnemyUids = enemyUidSet;
+    validatedBattleEnemies = validatedEnemies;
     const allowedBossUltimate =
       validatedBossState !== undefined && validatedBossState.charge !== null
         ? {
@@ -4589,7 +4683,7 @@ function isValidRunStateShape(
         (ev['finalPhase'] as number) > evSpec.maxPhases ||
         (ev['outcome'] === 'pacted' &&
           ((stats['pactsSucceeded'] as number) < 1 || (stats['pactsAttempted'] as number) < 1)) ||
-        (ev['archetypeId'] === 'f3_abyss' &&
+        ((ev['archetypeId'] === 'f3_abyss' || ev['archetypeId'] === 'f3_fume') &&
           ev['outcome'] === 'slain' &&
           ev['finalPhase'] === 1) ||
         (ev['archetypeId'] === 'f3_kiln' && ev['finalPhase'] === 1) ||
@@ -4646,14 +4740,33 @@ function isValidRunStateShape(
         if (evType === 'boss_phase_changed' && ev['archetypeId'] !== validatedBossState.archetypeId) {
           return false;
         }
-        if (
-          evType === 'boss_summoned' &&
-          (typeof ev['summonedUid'] !== 'string' ||
+        if (evType === 'boss_summoned') {
+          const summonedUid = ev['summonedUid'];
+          const summonedEnemy =
+            typeof summonedUid === 'string'
+              ? validatedBattleEnemies?.find((enemy) => enemy.uid === summonedUid)
+              : undefined;
+          const expectedSummonScaleBp =
+            activeBossSpec.summonScaleBp !== undefined
+              ? computeExpectedBossSummonScaleBp(
+                  validatedBattleEnemies?.[0]?.powerScaleBp,
+                  activeBossSpec.summonScaleBp,
+                )
+              : undefined;
+          if (
+            typeof summonedUid !== 'string' ||
             validatedBattleEnemyUids === undefined ||
-            !validatedBattleEnemyUids.has(ev['summonedUid']) ||
-            !bossSpecCanSummon(activeBossSpec, validatedBossState.phase))
-        ) {
-          return false;
+            !validatedBattleEnemyUids.has(summonedUid) ||
+            summonedEnemy === undefined ||
+            !summonedEnemy.uid.startsWith('enemy_summon_') ||
+            !bossSpecCanSummon(activeBossSpec, validatedBossState.phase) ||
+            (activeBossSpec.summonSpeciesId !== undefined &&
+              ev['speciesId'] !== activeBossSpec.summonSpeciesId) ||
+            summonedEnemy.speciesId !== ev['speciesId'] ||
+            (expectedSummonScaleBp !== undefined && ev['scaleBp'] !== expectedSummonScaleBp)
+          ) {
+            return false;
+          }
         }
       } else if (phase === 'explore' || phase === 'victory') {
         const defeatedInfo =
@@ -4668,7 +4781,23 @@ function isValidRunStateShape(
         if (evType === 'boss_phase_changed' && ev['archetypeId'] !== defeatedInfo.archetypeId) {
           return false;
         }
-        if (evType === 'boss_summoned' && !bossSpecCanSummon(defeatedSpec, defeatedInfo.finalPhase)) {
+        if (
+          evType === 'boss_summoned' &&
+          (!bossSpecCanSummon(defeatedSpec, defeatedInfo.finalPhase) ||
+            (defeatedSpec.summonSpeciesId !== undefined &&
+              ev['speciesId'] !== defeatedSpec.summonSpeciesId))
+        ) {
+          return false;
+        }
+      }
+      if (evType === 'boss_summoned' && pinnedBossSpec === undefined) {
+        if (
+          !floorBossSpecs.some(
+            (spec) =>
+              bossSpecCanSummon(spec, spec.maxPhases) &&
+              (spec.summonSpeciesId === undefined || spec.summonSpeciesId === ev['speciesId']),
+          )
+        ) {
           return false;
         }
       }
@@ -4705,6 +4834,14 @@ function isValidRunStateShape(
           (pinnedBossSpec !== undefined
             ? !bossSpecHasUltimateId(pinnedBossSpec, ev['ultimateId'])
             : !floorBossUltimateIds.has(ev['ultimateId'])))
+      ) {
+        return false;
+      }
+      if (
+        evType === 'boss_charge_interrupted' &&
+        (pinnedBossSpec !== undefined
+          ? !bossSpecHasInterruptReason(pinnedBossSpec, ev['reason'])
+          : !floorBossSpecs.some((spec) => bossSpecHasInterruptReason(spec, ev['reason'])))
       ) {
         return false;
       }
