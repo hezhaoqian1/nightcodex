@@ -97,6 +97,8 @@ interface InternalStageEffect {
   readonly y: number;
   readonly sourceX: number;
   readonly sourceY: number;
+  readonly color: string;
+  readonly secondaryColor: string;
   readonly scale: number;
   readonly element?: ElementId | null;
   readonly suppressCoreFlare?: boolean;
@@ -640,7 +642,7 @@ describe('R6 Track A — Multi-Hit Staggered Trajectories', () => {
   it('enforces metal strictly 0 bezierCurveTo & 0 quadraticCurveTo on curved ricochet projectiles while non-metal uses smooth curved arcs & minimal-mock fallback', () => {
     const normalOpts = getElementalDrawOptions(false, false);
 
-    // 1. Metal curved ricochet projectile: strictly 0 bezierCurveTo & 0 quadraticCurveTo, bends through midpoint + normal * arcCurvature
+    // 1. Metal curved ricochet projectile: strictly 0 bezierCurveTo & 0 quadraticCurveTo, bends through midpoint + normal * (arcCurvature * 0.5)
     for (const curvature of [18, -34, 38]) {
       const metalEffect: ElementalEffectView = {
         ageMs: 55,
@@ -667,9 +669,9 @@ describe('R6 Track A — Multi-Hit Staggered Trajectories', () => {
       expect(metalRec.lineTos).toBeGreaterThanOrEqual(4);
 
       const midX = (BATTLE_STAGE_SLOTS.allyFront.x + BATTLE_STAGE_SLOTS.foeFront.x) * 0.5;
-      const expectedBendY = BATTLE_STAGE_SLOTS.allyFront.y + curvature;
+      const expectedBendY = BATTLE_STAGE_SLOTS.allyFront.y + curvature * 0.5;
       const nearBend = metalRec.worldPts.some(
-        (p) => Math.abs(p.x - midX) <= 14 && Math.abs(p.y - expectedBendY) <= 14,
+        (p) => Math.abs(p.x - midX) <= 4 && Math.abs(p.y - expectedBendY) <= 4,
       );
       expect(
         nearBend,
@@ -1665,5 +1667,349 @@ describe('R6 Track A — Calm Modes, Backwards Compatibility & Zero-Leak Lifecyc
     assertCleanCanvas(recMotion);
     expect(recMotion.beziers).toBe(0);
     expect(recMotion.quadratics).toBe(0);
+  });
+});
+
+describe('R7 Audit Regression Fixes (26b3d6e7)', () => {
+  it('[R7-2][P1] coalesces 0ms-stagger calm-mode multi-hit (reducedMotion & reducedStimulus) into exact 1 element_projectile and 1 strike_arc without pixel-on-pixel stacking', () => {
+    for (const mode of [
+      { label: 'reducedMotion', opts: { reducedMotion: true, reducedStimulus: false } },
+      { label: 'reducedStimulus', opts: { reducedMotion: false, reducedStimulus: true } },
+    ] as const) {
+      const dir = new BattleVfxDirector(mode.opts);
+      for (let i = 0; i < 3; i += 1) {
+        dir.trigger(
+          makeEvent({
+            id: `r7_2_echo_flute_${mode.label}_${i}`,
+            kind: 'hit',
+            sourceId: 'ally_1',
+            targetId: 'foe_1',
+            value: 14,
+          }),
+          {
+            sourcePos: BATTLE_STAGE_SLOTS.allyFront,
+            targetPos: BATTLE_STAGE_SLOTS.foeFront,
+            element: 'water',
+            skillTier: 'light',
+            delayMs: 0,
+            multiHitIndex: i,
+            multiHitTotal: 3,
+          },
+        );
+      }
+
+      const internals = getInternals(dir);
+      const projectiles = internals.stageEffects.filter((e) => e.kind === 'element_projectile');
+      const strikes = internals.stageEffects.filter((e) => e.kind === 'strike_arc');
+
+      expect(
+        projectiles.length,
+        `${mode.label}: 0ms-stagger 3-hit echo_flute must coalesce into exact 1 element_projectile`,
+      ).toBe(1);
+      expect(
+        strikes.length,
+        `${mode.label}: 0ms-stagger 3-hit echo_flute must coalesce into exact 1 strike_arc`,
+      ).toBe(1);
+      expect(projectiles[0]!.arcCurvature ?? 0).toBe(0);
+      expect(strikes[0]!.strikeTiltOffsetRad ?? 0).toBe(0);
+
+      const rec = createRecorder(false);
+      dir.draw(rec.ctx, VIEWPORT.width, VIEWPORT.height, 'world');
+      assertCleanCanvas(rec);
+    }
+
+    // Regression guard: non-calm staggered 3-hit multi-hit (0/45/90ms) stays strictly NON-coalesced
+    const nonCalmDir = new BattleVfxDirector({ reducedMotion: false, reducedStimulus: false });
+    for (let i = 0; i < 3; i += 1) {
+      nonCalmDir.trigger(
+        makeEvent({
+          id: `r7_2_normal_flute_${i}`,
+          kind: 'hit',
+          sourceId: 'ally_1',
+          targetId: 'foe_1',
+          value: 14,
+        }),
+        {
+          sourcePos: BATTLE_STAGE_SLOTS.allyFront,
+          targetPos: BATTLE_STAGE_SLOTS.foeFront,
+          element: 'water',
+          skillTier: 'light',
+          delayMs: i * 45,
+          multiHitIndex: i,
+          multiHitTotal: 3,
+        },
+      );
+    }
+    const nonCalmInternals = getInternals(nonCalmDir);
+    expect(nonCalmInternals.stageEffects.filter((e) => e.kind === 'element_projectile').length).toBe(3);
+    expect(nonCalmInternals.stageEffects.filter((e) => e.kind === 'strike_arc').length).toBe(3);
+  });
+
+  it('[R7-4][P2] aligns curved Metal ricochet bend to 0.5x arcCurvature so foePrimaryPlate, [J]/[K] snipe pill, and foeFront target-lock pill stay 100% clear with visible bend (>6px) and 0 curve ops', () => {
+    const opts = getElementalDrawOptions(false, false);
+    const corridors: readonly {
+      readonly label: string;
+      readonly source: Point2D;
+      readonly target: Point2D;
+    }[] = [
+      {
+        label: 'foeBack[1]->allyBack[0]',
+        source: BATTLE_STAGE_SLOTS.foeBackSlots[1],
+        target: BATTLE_STAGE_SLOTS.allyBackSlots[0],
+      },
+      {
+        label: 'foeBack[1]->allyFront',
+        source: BATTLE_STAGE_SLOTS.foeBackSlots[1],
+        target: BATTLE_STAGE_SLOTS.allyFront,
+      },
+      {
+        label: 'allyFront->foeBack[1]',
+        source: BATTLE_STAGE_SLOTS.allyFront,
+        target: BATTLE_STAGE_SLOTS.foeBackSlots[1],
+      },
+    ];
+    const curvatures = [18, -34, 38, -42, 46, -46] as const;
+    const sampleAgesMs = [10, 35, 55, 80, 110, 145] as const;
+
+    const hudZones = [
+      { name: 'foePrimaryPlate', xMin: 646, xMax: 914, yMin: Number.NEGATIVE_INFINITY, yMax: 219 },
+      { name: 'snipePill0', xMin: 892, xMax: 1040, yMin: 256, yMax: 288 },
+      { name: 'foeFrontLockPill', xMin: 712, xMax: 848, yMin: 382, yMax: 422 },
+    ] as const;
+
+    for (const corridor of corridors) {
+      const dx = corridor.target.x - corridor.source.x;
+      const dy = corridor.target.y - corridor.source.y;
+      const dist = Math.hypot(dx, dy);
+      const nx = -dy / dist;
+      const ny = dx / dist;
+
+      for (const curv of curvatures) {
+        let maxPerpDevAtMidFlight = 0;
+
+        for (const ageMs of sampleAgesMs) {
+          const rec = createRecorder(false);
+          drawElementProjectile(
+            rec.ctx,
+            {
+              ageMs,
+              durationMs: 185,
+              x: corridor.target.x,
+              y: corridor.target.y,
+              sourceX: corridor.source.x,
+              sourceY: corridor.source.y,
+              color: PALETTE.elMetal,
+              secondaryColor: PALETTE.amberBright,
+              angle: Math.atan2(dy, dx),
+              scale: 1.28,
+              seedPhase: 0.5,
+              isHeavy: true,
+              element: 'metal',
+              skillTier: 'ultimate',
+              arcCurvature: curv,
+            },
+            opts,
+          );
+          assertCleanCanvas(rec);
+          expect(rec.beziers, `${corridor.label} curv=${curv}: Metal must emit 0 bezierCurveTo`).toBe(0);
+          expect(
+            rec.quadratics,
+            `${corridor.label} curv=${curv}: Metal must emit 0 quadraticCurveTo`,
+          ).toBe(0);
+
+          // Sample both recorded worldPts and interpolated moveTo->lineTo polyline segments
+          const checkPts: Point2D[] = [...rec.worldPts];
+          let ptIdx = 0;
+          let prevPt: Point2D | null = null;
+          for (const op of rec.opNames) {
+            if (op === 'moveTo') {
+              prevPt = rec.worldPts[ptIdx] ?? null;
+              ptIdx += 1;
+            } else if (op === 'lineTo') {
+              const nextPt = rec.worldPts[ptIdx] ?? null;
+              ptIdx += 1;
+              if (prevPt !== null && nextPt !== null) {
+                for (let step = 1; step < 12; step += 1) {
+                  const u = step / 12;
+                  checkPts.push({
+                    x: prevPt.x + (nextPt.x - prevPt.x) * u,
+                    y: prevPt.y + (nextPt.y - prevPt.y) * u,
+                  });
+                }
+              }
+              prevPt = nextPt;
+            } else if (op === 'beginPath' || op === 'closePath') {
+              prevPt = null;
+            }
+          }
+
+          const ctxTag = `${corridor.label} curv=${curv} age=${ageMs}`;
+          for (const p of checkPts) {
+            for (const z of hudZones) {
+              const inside = p.x >= z.xMin && p.x <= z.xMax && p.y >= z.yMin && p.y <= z.yMax;
+              expect(
+                inside,
+                `${ctxTag}: Metal ricochet point (${p.x.toFixed(1)}, ${p.y.toFixed(1)}) clipped ${z.name}`,
+              ).toBe(false);
+            }
+          }
+
+          if (ageMs === 55) {
+            for (const p of rec.worldPts) {
+              const perp = Math.abs((p.x - corridor.source.x) * nx + (p.y - corridor.source.y) * ny);
+              if (perp > maxPerpDevAtMidFlight) {
+                maxPerpDevAtMidFlight = perp;
+              }
+            }
+          }
+        }
+
+        expect(
+          maxPerpDevAtMidFlight,
+          `${corridor.label} curv=${curv}: Metal ricochet must still visibly bend (> 6px)`,
+        ).toBeGreaterThan(6);
+      }
+    }
+  });
+
+  it('[R7-5][P2] prevents Hit #1 (45ms) shield_break from hijacking Hit #0 (0ms) fire crit impact_flash while keeping strictly 1 <3Hz-safe impact_flash', () => {
+    // 1. Multi-hit Hit #0 (0ms heavy fire crit) + Hit #1 (45ms shield_break)
+    const mhDir = new BattleVfxDirector();
+    mhDir.trigger(
+      makeEvent({
+        id: 'r7_5_mh_hit0',
+        kind: 'crit',
+        sourceId: 'ally_1',
+        targetId: 'foe_1',
+        value: 56,
+        effectiveness: 'advantage',
+      }),
+      {
+        sourcePos: BATTLE_STAGE_SLOTS.allyFront,
+        targetPos: BATTLE_STAGE_SLOTS.foeFront,
+        element: 'fire',
+        skillTier: 'heavy',
+        delayMs: 0,
+        multiHitIndex: 0,
+        multiHitTotal: 2,
+      },
+    );
+    const beforeFlash = getInternals(mhDir).stageEffects.find((e) => e.kind === 'impact_flash')!;
+    expect(beforeFlash).toBeDefined();
+    const origColor = beforeFlash.color;
+    const origSecondary = beforeFlash.secondaryColor;
+    const origElement = beforeFlash.element;
+    const origScale = beforeFlash.scale;
+    const origDuration = beforeFlash.durationMs;
+
+    mhDir.trigger(
+      makeEvent({
+        id: 'r7_5_mh_break1',
+        kind: 'shield_break',
+        sourceId: 'ally_1',
+        targetId: 'foe_1',
+        value: 0,
+        label: '破盾',
+      }),
+      {
+        sourcePos: BATTLE_STAGE_SLOTS.allyFront,
+        targetPos: BATTLE_STAGE_SLOTS.foeFront,
+        delayMs: 45,
+      },
+    );
+
+    const afterInternals = getInternals(mhDir);
+    const afterFlashes = afterInternals.stageEffects.filter((e) => e.kind === 'impact_flash');
+    expect(afterFlashes.length, 'must emit strictly 1 <3Hz-safe impact_flash').toBe(1);
+    expect(afterFlashes[0]!.color, 'Hit #0 impact_flash color must NOT be mutated to PALETTE.elWater').toBe(
+      origColor,
+    );
+    expect(afterFlashes[0]!.color).not.toBe(PALETTE.elWater);
+    expect(afterFlashes[0]!.secondaryColor).toBe(origSecondary);
+    expect(afterFlashes[0]!.element).toBe(origElement);
+    expect(afterFlashes[0]!.scale, 'Hit #0 impact_flash scale must NOT be mutated to 1.65').toBeCloseTo(
+      origScale,
+      4,
+    );
+    expect(afterFlashes[0]!.durationMs).toBe(origDuration);
+    expect(afterFlashes[0]!.ageMs).toBe(0);
+    const breakFrost = afterInternals.stageEffects.find((e) => e.kind === 'frost_ring')!;
+    expect(breakFrost).toBeDefined();
+    expect(breakFrost.ageMs).toBe(-45);
+    expect(breakFrost.suppressCoreFlare).toBe(true);
+
+    // 2. Standalone (no multiHitIndex) 0ms fire crit + 45ms shield_break also leaves 0ms flash untouched
+    const standaloneDir = new BattleVfxDirector();
+    standaloneDir.trigger(
+      makeEvent({ id: 'r7_5_sa_hit0', kind: 'crit', sourceId: 'ally_1', targetId: 'foe_1', value: 52 }),
+      {
+        sourcePos: BATTLE_STAGE_SLOTS.allyFront,
+        targetPos: BATTLE_STAGE_SLOTS.foeFront,
+        element: 'fire',
+        skillTier: 'heavy',
+        delayMs: 0,
+      },
+    );
+    const saBefore = getInternals(standaloneDir).stageEffects.find((e) => e.kind === 'impact_flash')!;
+    const saOrigColor = saBefore.color;
+    const saOrigScale = saBefore.scale;
+
+    standaloneDir.trigger(
+      makeEvent({ id: 'r7_5_sa_break1', kind: 'shield_break', sourceId: 'ally_1', targetId: 'foe_1', value: 0 }),
+      { targetPos: BATTLE_STAGE_SLOTS.foeFront, delayMs: 45 },
+    );
+    const saFlashes = getInternals(standaloneDir).stageEffects.filter((e) => e.kind === 'impact_flash');
+    expect(saFlashes.length).toBe(1);
+    expect(saFlashes[0]!.color).toBe(saOrigColor);
+    expect(saFlashes[0]!.scale).toBeCloseTo(saOrigScale, 4);
+
+    // 3. Delayed Beat-1 multi-hit Hit #0 (200ms) + Hit #1 shield_break (245ms) leaves -200ms flash untouched
+    const beat1Dir = new BattleVfxDirector();
+    beat1Dir.trigger(
+      makeEvent({ id: 'r7_5_b1_hit0', kind: 'crit', sourceId: 'foe_1', targetId: 'ally_1', value: 44 }),
+      {
+        sourcePos: BATTLE_STAGE_SLOTS.foeFront,
+        targetPos: BATTLE_STAGE_SLOTS.allyFront,
+        element: 'fire',
+        skillTier: 'heavy',
+        delayMs: 200,
+        multiHitIndex: 0,
+        multiHitTotal: 2,
+      },
+    );
+    const b1Before = getInternals(beat1Dir).stageEffects.find((e) => e.kind === 'impact_flash')!;
+    const b1OrigColor = b1Before.color;
+    const b1OrigScale = b1Before.scale;
+
+    beat1Dir.trigger(
+      makeEvent({ id: 'r7_5_b1_break1', kind: 'shield_break', sourceId: 'foe_1', targetId: 'ally_1', value: 0 }),
+      { targetPos: BATTLE_STAGE_SLOTS.allyFront, delayMs: 245 },
+    );
+    const b1Flashes = getInternals(beat1Dir).stageEffects.filter((e) => e.kind === 'impact_flash');
+    expect(b1Flashes.length).toBe(1);
+    expect(b1Flashes[0]!.ageMs).toBe(-200);
+    expect(b1Flashes[0]!.color).toBe(b1OrigColor);
+    expect(b1Flashes[0]!.scale).toBeCloseTo(b1OrigScale, 4);
+
+    // 4. Regression guard: same-beat (<= 30ms) crit + shield_break STILL coalesces cleanly into 1 shield_break flash
+    const sameBeatDir = new BattleVfxDirector();
+    sameBeatDir.trigger(
+      makeEvent({ id: 'r7_5_sb_crit', kind: 'crit', sourceId: 'ally_1', targetId: 'foe_1', value: 52 }),
+      {
+        sourcePos: BATTLE_STAGE_SLOTS.allyFront,
+        targetPos: BATTLE_STAGE_SLOTS.foeFront,
+        element: 'fire',
+        skillTier: 'heavy',
+        delayMs: 0,
+      },
+    );
+    sameBeatDir.trigger(
+      makeEvent({ id: 'r7_5_sb_break', kind: 'shield_break', sourceId: 'ally_1', targetId: 'foe_1', value: 0 }),
+      { targetPos: BATTLE_STAGE_SLOTS.foeFront, delayMs: 0 },
+    );
+    const sbFlashes = getInternals(sameBeatDir).stageEffects.filter((e) => e.kind === 'impact_flash');
+    expect(sbFlashes.length).toBe(1);
+    expect(sbFlashes[0]!.color).toBe(PALETTE.elWater);
+    expect(sbFlashes[0]!.scale).toBeCloseTo(1.65, 4);
   });
 });

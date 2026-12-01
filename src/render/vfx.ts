@@ -338,6 +338,7 @@ interface StageEffect {
   isBackRow?: boolean;
   isBoss?: boolean;
   isCrit?: boolean;
+  isShieldBreak?: boolean;
   suppressCoreFlare?: boolean;
   multiHitIndex?: number;
   readonly arcCurvature?: number;
@@ -1047,9 +1048,9 @@ export class BattleVfxDirector {
     const sinceLastGlobal = effectiveClockMs - this.lastShownGlobalFlashClockMs;
     const sinceBeatAnchor = effectiveClockMs - this.globalFlashBeatAnchorMs;
     const withinSameBeat =
-      sinceLastGlobal >= 0 &&
+      sinceLastGlobal >= -TIME_EPSILON_MS &&
       sinceLastGlobal <= UNIT_HIT_FLASH_SAME_BEAT_MS &&
-      sinceBeatAnchor >= 0 &&
+      sinceBeatAnchor >= -TIME_EPSILON_MS &&
       sinceBeatAnchor <= UNIT_HIT_FLASH_SAME_BEAT_MS;
     return withinSameBeat || sinceLastGlobal >= IMPACT_FLASH_MIN_INTERVAL_MS;
   }
@@ -1253,7 +1254,9 @@ export class BattleVfxDirector {
         }
       }
     } else if (effect.kind === 'impact_flash') {
-      // 1a. Coalesce same-beat (<=80ms) same-target/near-target flashes (e.g. crit + shield_break)
+      // 1a. Coalesce same-beat (<=30ms) flashes, earlier pull-forwards (<=80ms), and non-shield-break
+      //     non-multi-hit rapid-hit upgrades (<=80ms); NEVER let a delayed (>30ms) shield_break or
+      //     follow-up cross-beat event hijack an earlier beat's impact_flash before its own beat lands.
       for (let i = this.stageEffects.length - 1; i >= 0; i--) {
         const existing = this.stageEffects[i];
         if (existing === undefined || existing.kind !== 'impact_flash') {
@@ -1266,10 +1269,41 @@ export class BattleVfxDirector {
         const dx = existing.x - effect.x;
         const dy = existing.y - effect.y;
         const withinRadius = dx * dx + dy * dy <= 24 * 24;
-        if ((sameUnit || withinRadius) && Math.abs(existing.ageMs - effect.ageMs) <= 80) {
+        const ageDiffMs = Math.abs(existing.ageMs - effect.ageMs);
+        const isSameBeat = ageDiffMs <= UNIT_HIT_FLASH_SAME_BEAT_MS;
+        const isEarlierPullForward =
+          existing.ageMs < 0 && effect.ageMs > existing.ageMs && ageDiffMs <= 80;
+        const isDelayedCrossBeatHijack =
+          !isSameBeat &&
+          effect.ageMs < existing.ageMs &&
+          (effect.isShieldBreak === true || existing.multiHitIndex !== undefined);
+        if (
+          (sameUnit || withinRadius) &&
+          (isSameBeat || isEarlierPullForward || (ageDiffMs <= 80 && !isDelayedCrossBeatHijack))
+        ) {
           // If already visible & decaying (ageMs > 0), NEVER rewind ageMs or extend duration (prevents ~14Hz self-strobing).
           if (existing.ageMs > 0) {
             return;
+          }
+          const prevAgeMs = existing.ageMs;
+          const candidateAgeMs =
+            existing.ageMs < 0 && effect.ageMs < 0
+              ? Math.max(existing.ageMs, effect.ageMs)
+              : 0;
+          const trackedId = existing.targetId ?? effect.targetId;
+          const trackedSourceId = existing.sourceId ?? effect.sourceId ?? null;
+          let canPullForward = false;
+          if (candidateAgeMs > prevAgeMs) {
+            const candidateClockMs = this.elapsedClockMs + Math.max(0, -candidateAgeMs);
+            canPullForward = this.canScheduleImpactFlashAt(
+              candidateClockMs,
+              trackedId,
+              i,
+              prevAgeMs,
+            );
+            if (!canPullForward && !isSameBeat) {
+              return;
+            }
           }
           const incomingStronger =
             effect.scale > existing.scale ||
@@ -1287,22 +1321,19 @@ export class BattleVfxDirector {
           existing.scale = Math.max(existing.scale, effect.scale);
           existing.durationMs = Math.max(existing.durationMs, effect.durationMs);
           existing.isHeavy = existing.isHeavy || effect.isHeavy;
-          const prevAgeMs = existing.ageMs;
-          const candidateAgeMs =
-            existing.ageMs < 0 && effect.ageMs < 0
-              ? Math.max(existing.ageMs, effect.ageMs)
-              : 0;
-          const trackedId = existing.targetId ?? effect.targetId;
+          existing.isShieldBreak =
+            existing.isShieldBreak === true || effect.isShieldBreak === true;
           if (existing.targetId === null && trackedId !== null) {
             existing.targetId = trackedId;
           }
-          const trackedSourceId = existing.sourceId ?? effect.sourceId ?? null;
-          if ((existing.sourceId === undefined || existing.sourceId === null) && trackedSourceId !== null) {
+          if (
+            (existing.sourceId === undefined || existing.sourceId === null) &&
+            trackedSourceId !== null
+          ) {
             existing.sourceId = trackedSourceId;
           }
           if (candidateAgeMs > prevAgeMs) {
-            const candidateClockMs = this.elapsedClockMs + Math.max(0, -candidateAgeMs);
-            if (this.canScheduleImpactFlashAt(candidateClockMs, trackedId, i, prevAgeMs)) {
+            if (canPullForward) {
               existing.ageMs = candidateAgeMs;
               // If pulling a delayed impact_flash forward by >30ms, suppress core flares on any
               // already-queued same-target choreography/frost effects left behind at the superseded beat,
@@ -1397,7 +1428,12 @@ export class BattleVfxDirector {
         if (
           effect.multiHitIndex !== undefined &&
           existing.multiHitIndex !== undefined &&
-          effect.multiHitIndex !== existing.multiHitIndex
+          effect.multiHitIndex !== existing.multiHitIndex &&
+          !(
+            this.reducedMotion ||
+            this.isReducedStimulus() ||
+            ((existing.arcCurvature ?? 0) === 0 && (effect.arcCurvature ?? 0) === 0)
+          )
         ) {
           continue;
         }
@@ -1574,7 +1610,12 @@ export class BattleVfxDirector {
         if (
           effect.multiHitIndex !== undefined &&
           existing.multiHitIndex !== undefined &&
-          effect.multiHitIndex !== existing.multiHitIndex
+          effect.multiHitIndex !== existing.multiHitIndex &&
+          !(
+            this.reducedMotion ||
+            this.isReducedStimulus() ||
+            ((existing.strikeTiltOffsetRad ?? 0) === 0 && (effect.strikeTiltOffsetRad ?? 0) === 0)
+          )
         ) {
           continue;
         }
@@ -1796,18 +1837,57 @@ export class BattleVfxDirector {
 
   /**
    * Queries whether scheduling an external high-luminance flash (e.g. BossStageDirector unleash)
-   * at `delayMs` from now would exceed the unified <3Hz (>=334ms) global flash budget.
+   * at `delayMs` from now would exceed the unified <3Hz (>=334ms) global flash budget,
+   * permitting same-beat (<=30ms) pairing while rejecting the (30ms, 334ms) refractory band.
    */
   public wouldExceedFlashRateAt(delayMs = 0): boolean {
     const safeDelay = Number.isFinite(delayMs) ? clamp(delayMs, 0, 800) : 0;
     const effectiveClockMs = this.elapsedClockMs + safeDelay;
-    return !this.canScheduleImpactFlashAt(effectiveClockMs, null, -1);
+    if (!this.isAllowedByGlobalFlashClock(effectiveClockMs)) {
+      return true;
+    }
+    if (this.lastShownImpactFlashClockMs !== Number.NEGATIVE_INFINITY) {
+      const diffMs = Math.abs(effectiveClockMs - this.lastShownImpactFlashClockMs);
+      if (diffMs > UNIT_HIT_FLASH_SAME_BEAT_MS && diffMs < IMPACT_FLASH_MIN_INTERVAL_MS) {
+        return true;
+      }
+    }
+    for (let j = 0; j < this.stageEffects.length; j++) {
+      const other = this.stageEffects[j];
+      if (other === undefined || other.kind !== 'impact_flash') {
+        continue;
+      }
+      const otherClockMs = this.elapsedClockMs - other.ageMs;
+      const diffMs = Math.abs(effectiveClockMs - otherClockMs);
+      if (diffMs > UNIT_HIT_FLASH_SAME_BEAT_MS && diffMs < IMPACT_FLASH_MIN_INTERVAL_MS) {
+        return true;
+      }
+    }
+    for (let j = 0; j < this.hitFlashes.length; j++) {
+      const other = this.hitFlashes[j];
+      if (other === undefined) {
+        continue;
+      }
+      const otherClockMs = this.elapsedClockMs - other.ageMs;
+      const diffMs = Math.abs(effectiveClockMs - otherClockMs);
+      if (diffMs > UNIT_HIT_FLASH_SAME_BEAT_MS && diffMs < IMPACT_FLASH_MIN_INTERVAL_MS) {
+        return true;
+      }
+    }
+    for (let j = 0; j < this.pendingExternalFlashClocksMs.length; j++) {
+      const extClock = this.pendingExternalFlashClocksMs[j]!;
+      const diffMs = Math.abs(effectiveClockMs - extClock);
+      if (diffMs > UNIT_HIT_FLASH_SAME_BEAT_MS && diffMs < IMPACT_FLASH_MIN_INTERVAL_MS) {
+        return true;
+      }
+    }
+    return false;
   }
 
   /**
    * Registers an external high-luminance flash (e.g. BossStageDirector unleash) on the unified
    * <3Hz (>=334ms) global flash clock and suppresses any already-queued unshown BattleVfxDirector
-   * flashes falling strictly inside the (30ms, 334ms) refractory band around it.
+   * flashes, core flares, and particle hot tips falling strictly inside the (30ms, 334ms) refractory band around it.
    */
   public recordExternalFlash(delayMs = 0): void {
     const safeDelay = Number.isFinite(delayMs) ? clamp(delayMs, 0, 800) : 0;
@@ -1868,6 +1948,32 @@ export class BattleVfxDirector {
       flashWrite += 1;
     }
     this.hitFlashes.length = flashWrite;
+
+    if (this.activeParticleCount > 0) {
+      for (let i = 0; i < this.particleCapacity; i++) {
+        const p = this.particles[i];
+        if (p === undefined || !p.active || p.ageMs >= 0) {
+          continue;
+        }
+        const pClockMs = this.elapsedClockMs - p.ageMs;
+        const diffMs = Math.abs(pClockMs - flashClockMs);
+        if (diffMs > UNIT_HIT_FLASH_SAME_BEAT_MS && diffMs < IMPACT_FLASH_MIN_INTERVAL_MS) {
+          p.suppressCoreFlare = true;
+          if (p.color === WARM_IVORY_GLOW) {
+            p.color =
+              p.accentColor !== PALETTE.inkDeep && p.accentColor !== WARM_IVORY_GLOW
+                ? p.accentColor
+                : PALETTE.amberPrimary;
+          }
+          if (p.accentColor === WARM_IVORY_GLOW) {
+            p.accentColor = PALETTE.amberPrimary;
+          }
+          if (p.alpha > 0.65) {
+            p.alpha = 0.65;
+          }
+        }
+      }
+    }
   }
 
   public trigger(event: BattleEventView, ctx?: VfxTriggerContext): void {
@@ -2801,7 +2907,17 @@ export class BattleVfxDirector {
   public beginTurnStep(): void {
     this.pendingHitstops.length = 0;
     this.pendingBindClearTimers.length = 0;
-    this.pendingExternalFlashClocksMs.length = 0;
+    if (this.pendingExternalFlashClocksMs.length > 0) {
+      let extWrite = 0;
+      for (let i = 0; i < this.pendingExternalFlashClocksMs.length; i++) {
+        const extClock = this.pendingExternalFlashClocksMs[i]!;
+        if (extClock > this.elapsedClockMs + TIME_EPSILON_MS) {
+          this.pendingExternalFlashClocksMs[extWrite] = extClock;
+          extWrite += 1;
+        }
+      }
+      this.pendingExternalFlashClocksMs.length = extWrite;
+    }
     compactInPlace(this.stageEffects, isStartedTimedItem);
     compactInPlace(this.shakes, isStartedTimedItem);
     compactInPlace(this.hitFlashes, isStartedTimedItem);
@@ -2812,6 +2928,7 @@ export class BattleVfxDirector {
         if (slot !== undefined && slot.active && slot.ageMs < 0) {
           slot.active = false;
           slot.ageMs = 0;
+          slot.suppressCoreFlare = false;
           this.activeParticleCount--;
         }
       }
@@ -3611,6 +3728,7 @@ export class BattleVfxDirector {
         isHeavy: isAdvantage,
         element: safeElement,
         isBackRow: targetBackRow,
+        multiHitIndex: isMultiHit ? multiHitIndex : undefined,
       });
     }
 
@@ -3940,6 +4058,7 @@ export class BattleVfxDirector {
         isHeavy: true,
         element: safeElement,
         isBackRow: isBackRowX(targetPos.x),
+        multiHitIndex: isMultiHit ? multiHitIndex : undefined,
       });
     }
 
@@ -4323,6 +4442,7 @@ export class BattleVfxDirector {
       label: '',
       isHeavy: true,
       isBackRow: backRow,
+      isShieldBreak: true,
     });
 
     // 24 big bright hexagonal elWater & jadeBright ice-jade barrier shatter shards (460ms)
@@ -5948,8 +6068,20 @@ export class BattleVfxDirector {
         if (candX - effHalfW < 436 && topY < 90) {
           return true;
         }
+        // Never overlap active .nc-relic-synergy-hud chips (battle-only when y < 400) or expanded
+        // bottom-right .nc-relic-panel / .nc-synergy-strip (y >= 400, protected on both battle & explore isLevelUp)
+        if (
+          this.hasRelicSynergyHudBounds &&
+          (!isLevelUp || this.relicSynergyHudMinY >= 400) &&
+          candX + effHalfW > this.relicSynergyHudMinX - 4 &&
+          candX - effHalfW < this.relicSynergyHudMaxX + 4 &&
+          botY > this.relicSynergyHudMinY - 4 &&
+          topY < this.relicSynergyHudMaxY + 4
+        ) {
+          return true;
+        }
         if (isLevelUp) {
-          // Explore-stage level-up banners exclude ONLY explore HUD zones (top bar, whisper bar, top-right minimap, bottom party dock)
+          // Explore-stage level-up banners exclude ONLY explore HUD zones (top bar, whisper bar, top-right minimap, bottom party dock, expanded bottom-right relic panel)
           if (candX + effHalfW > 1050 && topY < 316) {
             return true;
           }
@@ -5962,16 +6094,6 @@ export class BattleVfxDirector {
           candX - effHalfW < 946 &&
           botY > 96 &&
           topY < 192
-        ) {
-          return true;
-        }
-        // Never overlap active battle-mode .nc-relic-synergy-hud chips (top-right)
-        if (
-          this.hasRelicSynergyHudBounds &&
-          candX + effHalfW > this.relicSynergyHudMinX - 4 &&
-          candX - effHalfW < this.relicSynergyHudMaxX + 4 &&
-          botY > this.relicSynergyHudMinY - 4 &&
-          topY < this.relicSynergyHudMaxY + 4
         ) {
           return true;
         }
@@ -6338,6 +6460,16 @@ export class BattleVfxDirector {
         if (cx - checkHalfW < 436 && topY < 90) {
           return true;
         }
+        if (
+          this.hasRelicSynergyHudBounds &&
+          (!isLevelUp || this.relicSynergyHudMinY >= 400) &&
+          cx + checkHalfW > this.relicSynergyHudMinX - 4 &&
+          cx - checkHalfW < this.relicSynergyHudMaxX + 4 &&
+          botY > this.relicSynergyHudMinY - 4 &&
+          topY < this.relicSynergyHudMaxY + 4
+        ) {
+          return true;
+        }
         if (isLevelUp) {
           return cx + checkHalfW > 1050 && topY < 316;
         }
@@ -6347,15 +6479,6 @@ export class BattleVfxDirector {
           cx - checkHalfW < 946 &&
           botY > 96 &&
           topY < 192
-        ) {
-          return true;
-        }
-        if (
-          this.hasRelicSynergyHudBounds &&
-          cx + checkHalfW > this.relicSynergyHudMinX - 4 &&
-          cx - checkHalfW < this.relicSynergyHudMaxX + 4 &&
-          botY > this.relicSynergyHudMinY - 4 &&
-          topY < this.relicSynergyHudMaxY + 4
         ) {
           return true;
         }
@@ -7577,8 +7700,8 @@ export class BattleVfxDirector {
       const fadeOut = t > 0.65 ? 1 - (t - 0.65) / 0.35 : 1;
       const isIvoryParticle = p.color === WARM_IVORY_GLOW;
       const drawColor =
-        reducedStimulus && isIvoryParticle
-          ? p.accentColor !== PALETTE.inkDeep
+        (reducedStimulus || p.suppressCoreFlare) && isIvoryParticle
+          ? p.accentColor !== PALETTE.inkDeep && p.accentColor !== WARM_IVORY_GLOW
             ? p.accentColor
             : PALETTE.amberBright
           : p.color;

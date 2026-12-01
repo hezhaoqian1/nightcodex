@@ -879,25 +879,27 @@ export function drawElementProjectile(
       const offsets = isUlt ? METAL_PROJ_OFFSETS_ULT : METAL_PROJ_OFFSETS_LIGHT;
       const fanAngles = isUlt ? METAL_PROJ_FAN_ULT : METAL_PROJ_FAN_LIGHT;
       if (hasCurvature) {
-        // Crisp 2-segment angular ricochet polyline bending at (midX + nx * arcCurvature, midY + ny * arcCurvature)
+        // Crisp 2-segment angular ricochet polyline bending at 0.5 * rawCurv (matching quadratic Bezier peak <= 23px)
         const bendX = dist * 0.5;
-        const bendY = rawCurv;
-        const tailPy = tailFrac <= 0.5 ? rawCurv * (tailFrac * 2) : rawCurv * ((1 - tailFrac) * 2);
-        const headPy = headFrac <= 0.5 ? rawCurv * (headFrac * 2) : rawCurv * ((1 - headFrac) * 2);
+        const bendY = rawCurv * 0.5;
+        const tailRailMul = tailFrac <= 0.5 ? tailFrac * 2 : (1 - tailFrac) * 2;
+        const headRailMul = headFrac <= 0.5 ? headFrac * 2 : (1 - headFrac) * 2;
+        const tailPy = bendY * tailRailMul;
+        const headPy = bendY * headRailMul;
         const crossesBend = tailFrac < 0.5 && headFrac > 0.5;
         const needleIvoryAlpha = resolveIvoryAlpha(alpha * 0.94 * coreFlareMul, opts);
 
         ctx.lineCap = 'butt';
         ctx.lineJoin = 'miter';
         for (let i = 0; i < offsets.length; i++) {
-          const oy = (offsets[i] ?? 0) * s * 0.62;
+          const oy = (offsets[i] ?? 0) * s * 0.28;
           const baseW = (i === 1 && isUlt ? 4.4 : isHeavyTier ? 3.4 : 2.8) * s * (1 - t * 0.32);
           ctx.beginPath();
-          ctx.moveTo(tailX, tailPy + oy);
+          ctx.moveTo(tailX, tailPy + oy * tailRailMul);
           if (crossesBend) {
             ctx.lineTo(bendX, bendY + oy);
           }
-          ctx.lineTo(headX, headPy + oy);
+          ctx.lineTo(headX, headPy + oy * headRailMul);
           ctx.strokeStyle = withAlpha(PALETTE.inkDeep, alpha * 0.88 * strokeMul);
           ctx.lineWidth = Math.max(1.8, baseW + 2.2);
           ctx.stroke();
