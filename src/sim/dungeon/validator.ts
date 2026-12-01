@@ -826,33 +826,99 @@ export function validateDungeonFloor(
   }
 
   // 6. Zero entity overlap, unique IDs, walkability, and reachability.
-  // Non-player occupancy is tracked independently of `playerPos` so static-POI
-  // collisions on `playerPos` are never masked by `'player'`, while mid-run
-  // validation (`allowPlayerOutsideSpawn: true`) permits stepping onto stairs,
-  // shrines, sanctuaries, vaults, altars, and traps but still rejects unresolved encounters.
-  const occupiedBy = gridUsable
+  // Static POIs (stairs, shrines, sanctuaries, vaults, altars, elite trials,
+  // and traps) and unresolved encounters are tracked in separate slots
+  // independently of `playerPos` so:
+  // - Static-vs-static collisions (active OR spent) are never masked in either
+  //   fresh or mid-run mode.
+  // - Fresh-floor validation (`allowPlayerOutsideSpawn: false`) rejects any
+  //   overlap among player, unresolved encounters, and static POIs/traps
+  //   (active OR spent).
+  // - Mid-run validation (`allowPlayerOutsideSpawn: true`) permits stepping
+  //   onto static POIs/traps by the player and permits unresolved encounters to
+  //   cross spent traps (`triggered === true || disarmed === true`) and spent
+  //   static POIs (`claimed`/`used`/`opened`/`resolved === true`), while still
+  //   rejecting unresolved encounters overlapping `playerPos`, another
+  //   unresolved encounter, `stairsPos`, any active static POI, or any active trap.
+  const staticOccupiedBy = gridUsable
+    ? new Array<string | undefined>(expectedTiles)
+    : null;
+  const activeStaticOccupiedBy = gridUsable
+    ? new Array<string | undefined>(expectedTiles)
+    : null;
+  const encounterOccupiedBy = gridUsable
     ? new Array<string | undefined>(expectedTiles)
     : null;
   const playerIdx = playerInBounds
     ? floor.playerPos.y * width + floor.playerPos.x
     : -1;
 
-  const recordEntityOccupancy = (
+  const recordStaticOccupancy = (
     label: string,
     pos: Point,
     idx: number,
-    allowPlayerOverlap: boolean,
+    isActive: boolean,
   ): void => {
-    if (occupiedBy === null) return;
-    const prev = occupiedBy[idx];
-    if (prev !== undefined) {
+    if (
+      staticOccupiedBy === null ||
+      activeStaticOccupiedBy === null ||
+      encounterOccupiedBy === null
+    ) {
+      return;
+    }
+    const prevStatic = staticOccupiedBy[idx];
+    if (prevStatic !== undefined) {
       errors.push(
-        `Entity overlap at (${pos.x}, ${pos.y}): ${label} collides with ${prev}`,
+        `Entity overlap at (${pos.x}, ${pos.y}): ${label} collides with ${prevStatic}`,
       );
     } else {
-      occupiedBy[idx] = label;
+      staticOccupiedBy[idx] = label;
     }
-    if (!allowPlayerOverlap && idx === playerIdx) {
+    if (isActive && activeStaticOccupiedBy[idx] === undefined) {
+      activeStaticOccupiedBy[idx] = label;
+    }
+    const prevEnc = encounterOccupiedBy[idx];
+    if (prevEnc !== undefined && (!allowPlayerOutsideSpawn || isActive)) {
+      errors.push(
+        `Entity overlap at (${pos.x}, ${pos.y}): ${label} collides with ${prevEnc}`,
+      );
+    }
+    if (!allowPlayerOutsideSpawn && idx === playerIdx) {
+      errors.push(
+        `Entity overlap at (${pos.x}, ${pos.y}): ${label} collides with player`,
+      );
+    }
+  };
+
+  const recordEncounterOccupancy = (
+    label: string,
+    pos: Point,
+    idx: number,
+  ): void => {
+    if (
+      staticOccupiedBy === null ||
+      activeStaticOccupiedBy === null ||
+      encounterOccupiedBy === null
+    ) {
+      return;
+    }
+    const prevEnc = encounterOccupiedBy[idx];
+    if (prevEnc !== undefined) {
+      errors.push(
+        `Entity overlap at (${pos.x}, ${pos.y}): ${label} collides with ${prevEnc}`,
+      );
+    } else {
+      encounterOccupiedBy[idx] = label;
+    }
+    const conflictingStatic = allowPlayerOutsideSpawn
+      ? activeStaticOccupiedBy[idx]
+      : staticOccupiedBy[idx];
+    if (conflictingStatic !== undefined) {
+      errors.push(
+        `Entity overlap at (${pos.x}, ${pos.y}): ${label} collides with ${conflictingStatic}`,
+      );
+    }
+    if (idx === playerIdx) {
       errors.push(
         `Entity overlap at (${pos.x}, ${pos.y}): ${label} collides with player`,
       );
@@ -860,11 +926,11 @@ export function validateDungeonFloor(
   };
 
   if (gridUsable && stairsInBounds) {
-    recordEntityOccupancy(
+    recordStaticOccupancy(
       'stairs',
       floor.stairsPos,
       floor.stairsPos.y * width + floor.stairsPos.x,
-      allowPlayerOutsideSpawn,
+      true,
     );
   }
 
@@ -872,7 +938,8 @@ export function validateDungeonFloor(
     label: string,
     pos: Point,
     enforceOverlap: boolean,
-    allowPlayerOverlap: boolean,
+    kind: 'static' | 'encounter',
+    isActive: boolean,
   ): void => {
     if (!gridUsable) return;
     if (!isPointInBounds(pos, width, height)) {
@@ -886,7 +953,11 @@ export function validateDungeonFloor(
       errors.push(`${label} at (${pos.x}, ${pos.y}) is unreachable from playerPos`);
     }
     if (enforceOverlap) {
-      recordEntityOccupancy(label, pos, idx, allowPlayerOverlap);
+      if (kind === 'encounter') {
+        recordEncounterOccupancy(label, pos, idx);
+      } else {
+        recordStaticOccupancy(label, pos, idx, isActive);
+      }
     }
   };
 
@@ -904,7 +975,8 @@ export function validateDungeonFloor(
       `shrine "${shrine.id}"`,
       shrine.pos,
       true,
-      allowPlayerOutsideSpawn,
+      'static',
+      shrine.claimed !== true,
     );
   }
 
@@ -936,7 +1008,8 @@ export function validateDungeonFloor(
       `sanctuary "${sanctuary.id}"`,
       sanctuary.pos,
       true,
-      allowPlayerOutsideSpawn,
+      'static',
+      sanctuary.used !== true,
     );
   }
 
@@ -960,7 +1033,8 @@ export function validateDungeonFloor(
       `vault "${vault.id}"`,
       vault.pos,
       true,
-      allowPlayerOutsideSpawn,
+      'static',
+      vault.opened !== true,
     );
   }
 
@@ -1082,11 +1156,11 @@ export function validateDungeonFloor(
             }
           }
 
-          recordEntityOccupancy(
+          recordStaticOccupancy(
             `altar ${altarIdLabel}`,
             pos,
             idx,
-            allowPlayerOutsideSpawn,
+            altar.used !== true,
           );
         }
       }
@@ -1207,11 +1281,11 @@ export function validateDungeonFloor(
             }
           }
 
-          recordEntityOccupancy(
+          recordStaticOccupancy(
             `elite trial ${trialIdLabel}`,
             pos,
             idx,
-            allowPlayerOutsideSpawn,
+            trial.resolved !== true,
           );
         }
       }
@@ -1286,7 +1360,7 @@ export function validateDungeonFloor(
       enc.tier === 'boss' && !enc.resolved
         ? `unresolved boss encounter "${enc.id}"`
         : `encounter "${enc.id}"`;
-    checkEntityPosition(label, enc.pos, !enc.resolved, false);
+    checkEntityPosition(label, enc.pos, !enc.resolved, 'encounter', true);
   }
 
   // Traps (optional)
@@ -1343,6 +1417,19 @@ export function validateDungeonFloor(
         if (typeof trap.visible !== 'boolean') {
           errors.push(
             `Trap ${trapIdLabel} has non-boolean visible: ${String(trap.visible)}`,
+          );
+        }
+        if (trap.triggered === true && trap.disarmed === true) {
+          errors.push(
+            `Trap ${trapIdLabel} cannot be both triggered and disarmed`,
+          );
+        }
+        if (
+          (trap.triggered === true || trap.disarmed === true) &&
+          trap.visible === false
+        ) {
+          errors.push(
+            `Trap ${trapIdLabel} must be visible once triggered or disarmed`,
           );
         }
 
@@ -1402,7 +1489,12 @@ export function validateDungeonFloor(
           }
 
           const trapLabel = `trap ${trapIdLabel}`;
-          recordEntityOccupancy(trapLabel, pos, idx, allowPlayerOutsideSpawn);
+          recordStaticOccupancy(
+            trapLabel,
+            pos,
+            idx,
+            trap.triggered !== true && trap.disarmed !== true,
+          );
 
           if (
             trap.triggered === false &&
@@ -1949,6 +2041,7 @@ export function validateDungeonFloor(
           readonly label: string;
           readonly tileIdx: number;
           readonly roomRef: Room | null;
+          readonly isMidRunMobileBoss?: boolean;
         }
 
         const bypassTargets: BypassTarget[] = [];
@@ -2025,6 +2118,8 @@ export function validateDungeonFloor(
             });
           }
         }
+        const isMidRunMobileBoss =
+          allowBossOutsideStairs && allowPlayerOutsideSpawn;
         for (let ei = 0; ei < floor.encounters.length; ei++) {
           const enc = floor.encounters[ei];
           if (
@@ -2042,6 +2137,7 @@ export function validateDungeonFloor(
               label: `unresolved boss encounter "${enc.id}" at (${enc.pos.x}, ${enc.pos.y})`,
               tileIdx: idx,
               roomRef: null,
+              isMidRunMobileBoss,
             });
           }
         }
@@ -2115,6 +2211,13 @@ export function validateDungeonFloor(
             if (target.roomRef === eliteRoom) {
               continue;
             }
+            if (
+              target.isMidRunMobileBoss === true &&
+              target.tileIdx >= 0 &&
+              eliteMask[target.tileIdx] === 1
+            ) {
+              continue;
+            }
             if (!isTargetReachableIn(target, bypassEliteDist, null)) {
               individuallyBlockedByElite.add(target.key);
               blockedByElite.add(target.key);
@@ -2148,6 +2251,13 @@ export function validateDungeonFloor(
               : null;
           for (const target of bypassTargets) {
             if (target.roomRef !== null && validEliteRoomSet.has(target.roomRef)) {
+              continue;
+            }
+            if (
+              target.isMidRunMobileBoss === true &&
+              target.tileIdx >= 0 &&
+              eliteMask[target.tileIdx] === 1
+            ) {
               continue;
             }
             if (!isTargetReachableIn(target, jointDist, null)) {
@@ -2217,6 +2327,13 @@ export function validateDungeonFloor(
 
           for (const target of bypassTargets) {
             if (target.roomRef !== null && validEliteRoomSet.has(target.roomRef)) {
+              continue;
+            }
+            if (
+              target.isMidRunMobileBoss === true &&
+              target.tileIdx >= 0 &&
+              eliteMask[target.tileIdx] === 1
+            ) {
               continue;
             }
             if (
