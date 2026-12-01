@@ -5,7 +5,7 @@ import { describe, expect, it } from 'vitest';
 import * as dungeonBarrel from '../src/sim/dungeon';
 import { updateFloorVisibility } from '../src/sim/dungeon/fov';
 import { generateDungeonFloor } from '../src/sim/dungeon/generator';
-import { advanceEncounters, movePlayer } from '../src/sim/dungeon/movement';
+import { advanceEncounters, movePlayer, revealSecretRoom } from '../src/sim/dungeon/movement';
 import {
   BASE_BOSS_AGGRO_RADIUS,
   BASE_NORMAL_AGGRO_RADIUS,
@@ -26,6 +26,7 @@ import {
   isTileUnderCorrodeTide,
   normalizeCampaignFloor,
   type CampaignFloorNumber,
+  type CorrodeTideTileState,
   type PatrolLanternNode,
 } from '../src/sim/dungeon/themes';
 import type {
@@ -37,11 +38,13 @@ import type {
   Point,
   Room,
   SanctuaryNode,
+  SecretRoomNode,
   ShrineNode,
   TileKind,
   TrapNode,
   VaultNode,
 } from '../src/sim/dungeon/types';
+import { validateDungeonFloor } from '../src/sim/dungeon/validator';
 
 // =============================================================================
 // Test Helpers
@@ -93,7 +96,9 @@ interface GridBuilder {
     readonly shrines?: readonly ShrineNode[];
     readonly sanctuaries?: readonly SanctuaryNode[];
     readonly vaults?: readonly VaultNode[];
+    readonly eliteTrials?: readonly EliteTrialNode[];
     readonly traps?: readonly TrapNode[];
+    readonly secretRooms?: readonly SecretRoomNode[];
     readonly visionRadius?: number;
     readonly visible?: readonly boolean[];
     readonly explored?: readonly boolean[];
@@ -179,7 +184,9 @@ function createGridBuilder(width: number, height: number): GridBuilder {
         shrines: opts.shrines ?? [],
         sanctuaries: opts.sanctuaries ?? [],
         vaults: opts.vaults ?? [],
+        ...(opts.eliteTrials !== undefined ? { eliteTrials: opts.eliteTrials } : {}),
         ...(opts.traps !== undefined ? { traps: opts.traps } : {}),
+        ...(opts.secretRooms !== undefined ? { secretRooms: opts.secretRooms } : {}),
         visionRadius: opts.visionRadius ?? profile.baseVisionRadius,
         visible: opts.visible ?? new Array<boolean>(total).fill(false),
         explored: opts.explored ?? new Array<boolean>(total).fill(false),
@@ -4306,6 +4313,1183 @@ describe('[P2] Defensive grid & malformed-input hardening in themes.ts (parity w
     const rejectedStrayTide = evaluateCorrodeTide(cleanTwo4F, 3, strayExisting);
     expect(rejectedStrayTide.floodedMask).not.toBe(strayExisting);
     expect(rejectedStrayTide.floodedMask).toEqual(cleanTwoMask);
+  });
+});
+
+// =============================================================================
+// 3b. Secret Room Interop with 4F Corrode Tide & 3F Patrol Lanterns (P1-dbf87c1f)
+// =============================================================================
+
+function isDryReachableUnderTide(
+  floor: DungeonFloor,
+  tide: CorrodeTideTileState,
+  from: Point,
+  to: Point,
+): boolean {
+  const { width, height, tiles } = floor;
+  const isPassableDry = (x: number, y: number): boolean => {
+    if (x < 0 || x >= width || y < 0 || y >= height) {
+      return false;
+    }
+    const tile = tiles[y * width + x];
+    if (tile === undefined || tile === 'wall') {
+      return false;
+    }
+    return !isTileUnderCorrodeTide(tide, x, y, width);
+  };
+
+  if (!isPassableDry(from.x, from.y) || !isPassableDry(to.x, to.y)) {
+    return false;
+  }
+
+  const startIdx = from.y * width + from.x;
+  const goalIdx = to.y * width + to.x;
+  if (startIdx === goalIdx) {
+    return true;
+  }
+
+  const visited = new Uint8Array(width * height);
+  visited[startIdx] = 1;
+  const queue: number[] = [startIdx];
+  let head = 0;
+  const dirs = [
+    [0, -1],
+    [1, 0],
+    [0, 1],
+    [-1, 0],
+  ] as const;
+
+  while (head < queue.length) {
+    const cur = queue[head++];
+    if (cur === undefined) {
+      break;
+    }
+    const cx = cur % width;
+    const cy = (cur - cx) / width;
+    for (const [dx, dy] of dirs) {
+      const nx = cx + dx;
+      const ny = cy + dy;
+      if (!isPassableDry(nx, ny)) {
+        continue;
+      }
+      const nxt = ny * width + nx;
+      if (visited[nxt] === 1) {
+        continue;
+      }
+      if (nxt === goalIdx) {
+        return true;
+      }
+      visited[nxt] = 1;
+      queue.push(nxt);
+    }
+  }
+
+  return false;
+}
+
+describe('Secret Room interop with 4F Corrode Tide and 3F Patrol Lanterns (P1-dbf87c1f)', () => {
+  const isReachableAvoiding = (
+    floor: DungeonFloor,
+    floodMask: readonly boolean[] | null,
+    from: Point,
+    to: Point,
+    blockedIndices: ReadonlySet<number> | null,
+  ): boolean => {
+    const { width, height, tiles } = floor;
+    const startIdx = from.y * width + from.x;
+    const goalIdx = to.y * width + to.x;
+    if (tiles[startIdx] === 'wall' || tiles[goalIdx] === 'wall') {
+      return false;
+    }
+    if (floodMask !== null && (floodMask[startIdx] === true || floodMask[goalIdx] === true)) {
+      return false;
+    }
+    if (blockedIndices !== null && (blockedIndices.has(startIdx) || blockedIndices.has(goalIdx))) {
+      return false;
+    }
+    if (startIdx === goalIdx) {
+      return true;
+    }
+    const visited = new Uint8Array(width * height);
+    visited[startIdx] = 1;
+    const queue: number[] = [startIdx];
+    let head = 0;
+    const dirs = [
+      [0, -1],
+      [1, 0],
+      [0, 1],
+      [-1, 0],
+    ] as const;
+    while (head < queue.length) {
+      const cur = queue[head++];
+      if (cur === undefined) {
+        break;
+      }
+      const cx = cur % width;
+      const cy = (cur - cx) / width;
+      for (const [dx, dy] of dirs) {
+        const nx = cx + dx;
+        const ny = cy + dy;
+        if (nx < 0 || nx >= width || ny < 0 || ny >= height) {
+          continue;
+        }
+        const nxt = ny * width + nx;
+        if (visited[nxt] === 1 || tiles[nxt] === 'wall') {
+          continue;
+        }
+        if (floodMask !== null && floodMask[nxt] === true) {
+          continue;
+        }
+        if (blockedIndices !== null && blockedIndices.has(nxt)) {
+          continue;
+        }
+        if (nxt === goalIdx) {
+          return true;
+        }
+        visited[nxt] = 1;
+        queue.push(nxt);
+      }
+    }
+    return false;
+  };
+
+  it('[P1-dbf87c1f] protects 4F secretRooms (pos, crackedWallPos, chamberTiles) on the 11x7 repro before and after revealSecretRoom across calm/warning/surge', () => {
+    // Exact 11x7 4F repro:
+    // Room #0 spawn: x=1..3, y=1..5 (center (2,3))
+    // Room #1 stairs: x=7..9, y=1..3 (stairs (8,2))
+    // Corridor: (4..6, 2)
+    // Unrevealed secret room: crackedWallPos=(4,5), chamberTiles=[(5,5),(6,5),(7,5)], pos=(7,5)
+    const g = createGridBuilder(11, 7);
+    const rSpawn = g.carveRoom(0, 1, 1, 3, 5, 'spawn');
+    const rStairs = g.carveRoom(1, 7, 1, 3, 3, 'stairs');
+    g.carveCorridorH(4, 6, 2);
+    g.setTile(5, 5, 'floor');
+    g.setTile(6, 5, 'floor');
+    g.setTile(7, 5, 'floor');
+
+    const secretRoom: SecretRoomNode = {
+      id: 'secret_aqueduct_1',
+      crackedWallPos: { x: 4, y: 5 },
+      pos: { x: 7, y: 5 },
+      chamberTiles: [
+        { x: 5, y: 5 },
+        { x: 6, y: 5 },
+        { x: 7, y: 5 },
+      ],
+      kind: 'relic_cache',
+      revealed: false,
+      claimed: false,
+    };
+
+    const unrevealedFloor = deepFreeze(
+      updateFloorVisibility(
+        g.buildFloor({
+          floorIndex: 4,
+          playerPos: rSpawn.center,
+          stairsPos: rStairs.center,
+          secretRooms: [secretRoom],
+        }),
+      ),
+    );
+
+    const valBefore = validateDungeonFloor(unrevealedFloor);
+    expect(valBefore.ok, valBefore.errors.join('; ')).toBe(true);
+
+    // 1. Before reveal (Turn 0): neither crackedWallPos, pos, nor any chamberTile may flood.
+    const turn0Mask = buildCorrodeTideMask(unrevealedFloor);
+    expect(turn0Mask.length).toBe(11 * 7);
+    expect({
+      crackedWall_4_5: turn0Mask[5 * 11 + 4],
+      chamber_5_5: turn0Mask[5 * 11 + 5],
+      chamber_6_5: turn0Mask[5 * 11 + 6],
+      pos_7_5: turn0Mask[5 * 11 + 7],
+    }).toEqual({
+      crackedWall_4_5: false,
+      chamber_5_5: false,
+      chamber_6_5: false,
+      pos_7_5: false,
+    });
+
+    // 2. Reveal mid-run via revealSecretRoom and validate the revealed floor.
+    const revealRes = revealSecretRoom(unrevealedFloor, 'secret_aqueduct_1');
+    expect(revealRes.revealed).toBe(true);
+    const revealedFloor = deepFreeze(revealRes.floor);
+    const valAfter = validateDungeonFloor(revealedFloor);
+    expect(valAfter.ok, valAfter.errors.join('; ')).toBe(true);
+
+    // 3. Reusing the Turn-0 immutable mask across calm -> warning -> surge turns:
+    //    secret doorway & chamber stay dry and playerPos has a dry path to sr.pos in all phases.
+    let tide = evaluateCorrodeTide(revealedFloor, 0, turn0Mask);
+    expect(tide.floodedMask).toBe(turn0Mask);
+    const seenPhases = new Set<string>();
+    for (let turn = 0; turn < 8; turn += 1) {
+      tide = advanceCorrodeTide(tide, turn);
+      seenPhases.add(tide.phase);
+
+      expect(isTileUnderCorrodeTide(tide, 4, 5, 11)).toBe(false);
+      for (const ct of secretRoom.chamberTiles) {
+        expect(
+          isTileUnderCorrodeTide(tide, ct.x, ct.y, 11),
+          `turn ${turn} (${tide.phase}) chamber (${ct.x},${ct.y}) must not flood`,
+        ).toBe(false);
+      }
+      expect(
+        isDryReachableUnderTide(revealedFloor, tide, revealedFloor.playerPos, secretRoom.pos),
+        `turn ${turn} (${tide.phase}) must retain dry path from playerPos to sr.pos`,
+      ).toBe(true);
+    }
+    expect(seenPhases).toEqual(new Set(['calm', 'warning', 'surge']));
+    assertDryWalkableConnectivity(revealedFloor, turn0Mask);
+
+    // 4. Freshly computing buildCorrodeTideMask on the already-revealed floor also protects
+    //    crackedWallPos, pos, and every chamberTile with full dry reachability on surge.
+    const postRevealMask = buildCorrodeTideMask(revealedFloor);
+    expect(postRevealMask[5 * 11 + 4]).toBe(false);
+    expect(postRevealMask[5 * 11 + 5]).toBe(false);
+    expect(postRevealMask[5 * 11 + 6]).toBe(false);
+    expect(postRevealMask[5 * 11 + 7]).toBe(false);
+    assertDryWalkableConnectivity(revealedFloor, postRevealMask);
+    for (const turn of [0, 2, 3]) {
+      const postTide = evaluateCorrodeTide(revealedFloor, turn, postRevealMask);
+      expect(
+        isDryReachableUnderTide(revealedFloor, postTide, revealedFloor.playerPos, secretRoom.pos),
+        `post-reveal turn ${turn} (${postTide.phase}) must retain dry path to sr.pos`,
+      ).toBe(true);
+    }
+  });
+
+  it('[P1-dbf87c1f] keeps dry threshold access open for unrevealed 4F secretRooms off loop corridors and dead-end corridor spurs, invariant to secretRooms order', () => {
+    // 11x11 4F aqueduct fixture:
+    // Room #0 spawn (1..3, 3..5), Room #1 stairs (7..9, 3..5)
+    // Top loop corridor (4..6, 3) -> Segment 0 (even) -> srA crackedWallPos=(5,2), chamber=(5..7,1), pos=(7,1)
+    // Bottom loop corridor (4..6, 5) -> Segment 1 (odd)
+    // Dead-end corridor stub (2,6)-(2,7) -> Segment 2 (even) -> srB crackedWallPos=(2,8), chamber=(2..4,9), pos=(4,9)
+    const g = createGridBuilder(11, 11);
+    const rSpawn = g.carveRoom(0, 1, 3, 3, 3, 'spawn');
+    const rStairs = g.carveRoom(1, 7, 3, 3, 3, 'stairs');
+    g.carveCorridorH(4, 6, 3);
+    g.carveCorridorH(4, 6, 5);
+    g.carveCorridorV(2, 6, 7);
+
+    // Secret Room A (off top loop corridor tile (5,3))
+    g.setTile(5, 1, 'floor');
+    g.setTile(6, 1, 'floor');
+    g.setTile(7, 1, 'floor');
+    // Secret Room B (off dead-end corridor stub tip (2,7))
+    g.setTile(2, 9, 'floor');
+    g.setTile(3, 9, 'floor');
+    g.setTile(4, 9, 'floor');
+
+    const srA: SecretRoomNode = {
+      id: 'sr_loop',
+      crackedWallPos: { x: 5, y: 2 },
+      pos: { x: 7, y: 1 },
+      chamberTiles: [
+        { x: 5, y: 1 },
+        { x: 6, y: 1 },
+        { x: 7, y: 1 },
+      ],
+      kind: 'shrine_alcove',
+      revealed: false,
+      claimed: false,
+    };
+    const srB: SecretRoomNode = {
+      id: 'sr_stub',
+      crackedWallPos: { x: 2, y: 8 },
+      pos: { x: 4, y: 9 },
+      chamberTiles: [
+        { x: 2, y: 9 },
+        { x: 3, y: 9 },
+        { x: 4, y: 9 },
+      ],
+      kind: 'lore_vault',
+      revealed: false,
+      claimed: false,
+    };
+
+    const floorAB = deepFreeze(
+      updateFloorVisibility(
+        g.buildFloor({
+          floorIndex: 4,
+          playerPos: rSpawn.center,
+          stairsPos: rStairs.center,
+          secretRooms: [srA, srB],
+        }),
+      ),
+    );
+    const floorBA = deepFreeze({
+      ...floorAB,
+      secretRooms: [srB, srA],
+    });
+
+    const valUnrev = validateDungeonFloor(floorAB);
+    expect(valUnrev.ok, valUnrev.errors.join('; ')).toBe(true);
+
+    const turn0MaskAB = buildCorrodeTideMask(floorAB);
+    const turn0MaskBA = buildCorrodeTideMask(floorBA);
+    expect(turn0MaskBA).toEqual(turn0MaskAB);
+
+    // Threshold tiles (5,3) and (2,7) plus all secret tiles must stay dry at Turn 0.
+    expect({
+      loopThreshold_5_3: turn0MaskAB[3 * 11 + 5],
+      stubThreshold_2_7: turn0MaskAB[7 * 11 + 2],
+    }).toEqual({
+      loopThreshold_5_3: false,
+      stubThreshold_2_7: false,
+    });
+    for (const sr of [srA, srB]) {
+      expect(turn0MaskAB[sr.crackedWallPos.y * 11 + sr.crackedWallPos.x]).toBe(false);
+      expect(turn0MaskAB[sr.pos.y * 11 + sr.pos.x]).toBe(false);
+      for (const ct of sr.chamberTiles) {
+        expect(turn0MaskAB[ct.y * 11 + ct.x]).toBe(false);
+      }
+    }
+
+    // Reveal both secret rooms mid-run and confirm dry reachability on surge using Turn-0 mask.
+    const rev1 = revealSecretRoom(floorAB, 'sr_loop');
+    expect(rev1.revealed).toBe(true);
+    const rev2 = revealSecretRoom(rev1.floor, 'sr_stub');
+    expect(rev2.revealed).toBe(true);
+    const revealedBoth = deepFreeze(rev2.floor);
+    const valRevBoth = validateDungeonFloor(revealedBoth);
+    expect(valRevBoth.ok, valRevBoth.errors.join('; ')).toBe(true);
+
+    assertDryWalkableConnectivity(revealedBoth, turn0MaskAB);
+    for (const turn of [0, 2, 3]) {
+      const tide = evaluateCorrodeTide(revealedBoth, turn, turn0MaskAB);
+      expect(
+        isDryReachableUnderTide(revealedBoth, tide, revealedBoth.playerPos, srA.pos),
+        `turn ${turn} (${tide.phase}) srA must remain dry-reachable`,
+      ).toBe(true);
+      expect(
+        isDryReachableUnderTide(revealedBoth, tide, revealedBoth.playerPos, srB.pos),
+        `turn ${turn} (${tide.phase}) srB must remain dry-reachable`,
+      ).toBe(true);
+    }
+  });
+
+  it('[P1-dbf87c1f] avoids anchoring 3F patrol lanterns on secretRooms.pos (collectStaticPoiIndices / createPatrolLanterns)', () => {
+    // 1. Direct static-POI anchor avoidance when a revealed secret room's pos occupies room.center.
+    const gTwo = createGridBuilder(19, 9);
+    const pLeft = gTwo.carveRoom(0, 1, 2, 5, 5, 'normal'); // center (3, 4)
+    const pRight = gTwo.carveRoom(1, 13, 2, 5, 5, 'normal'); // center (15, 4)
+    gTwo.carveCorridorH(6, 12, 4);
+
+    const floorWithSecretPoi = deepFreeze(
+      gTwo.buildFloor({
+        floorIndex: 3,
+        playerPos: { x: 1, y: 2 },
+        stairsPos: { x: 17, y: 6 },
+        secretRooms: [
+          {
+            id: 'secret_left_center',
+            crackedWallPos: { x: 0, y: 4 },
+            pos: pLeft.center,
+            chamberTiles: [pLeft.center],
+            kind: 'relic_cache',
+            revealed: true,
+            claimed: false,
+          },
+          {
+            id: 'secret_right_center',
+            crackedWallPos: { x: 18, y: 4 },
+            pos: pRight.center,
+            chamberTiles: [pRight.center],
+            kind: 'lore_vault',
+            revealed: true,
+            claimed: false,
+          },
+        ],
+      }),
+    );
+
+    const poiLanterns = createPatrolLanterns(floorWithSecretPoi);
+    expect(poiLanterns.length).toBe(1);
+    const pl = poiLanterns[0];
+    expect(pl).toBeDefined();
+    if (pl !== undefined) {
+      const startPos = getPatrolLanternPosition(pl);
+      const oppositePos = pl.route[Math.floor(pl.route.length / 2)];
+      expect(startPos).toEqual({ x: pLeft.center.x, y: pLeft.center.y - 1 });
+      expect(oppositePos).toEqual({ x: pRight.center.x, y: pRight.center.y - 1 });
+      expect(startPos).not.toEqual(pLeft.center);
+      expect(oppositePos).not.toEqual(pRight.center);
+    }
+
+    // 2. Valid 3F floor with an external secret chamber: both before and after revealSecretRoom,
+    //    patrol lanterns never anchor on sr.pos and visibility preserves visible subset explored.
+    const gValid3F = createGridBuilder(11, 7);
+    const rSpawn3 = gValid3F.carveRoom(0, 1, 1, 3, 5, 'spawn');
+    const rStairs3 = gValid3F.carveRoom(1, 7, 1, 3, 3, 'stairs');
+    gValid3F.carveCorridorH(4, 6, 2);
+    gValid3F.setTile(5, 5, 'floor');
+    gValid3F.setTile(6, 5, 'floor');
+    gValid3F.setTile(7, 5, 'floor');
+
+    const sr3F: SecretRoomNode = {
+      id: 'secret_3f_1',
+      crackedWallPos: { x: 4, y: 5 },
+      pos: { x: 7, y: 5 },
+      chamberTiles: [
+        { x: 5, y: 5 },
+        { x: 6, y: 5 },
+        { x: 7, y: 5 },
+      ],
+      kind: 'relic_cache',
+      revealed: false,
+      claimed: false,
+    };
+
+    const floor3FUnrev = deepFreeze(
+      updateFloorVisibility(
+        gValid3F.buildFloor({
+          floorIndex: 3,
+          playerPos: rSpawn3.center,
+          stairsPos: rStairs3.center,
+          encounters: [
+            {
+              id: 'boss_3f_1',
+              speciesId: 'seal_warden',
+              pos: { x: 9, y: 2 },
+              tier: 'boss',
+              aiState: 'idle',
+              aggroRadius: 7,
+              resolved: false,
+            },
+          ],
+          secretRooms: [sr3F],
+        }),
+      ),
+    );
+    const val3FUnrev = validateDungeonFloor(floor3FUnrev);
+    expect(val3FUnrev.ok, val3FUnrev.errors.join('; ')).toBe(true);
+    const rev3F = revealSecretRoom(floor3FUnrev, 'secret_3f_1');
+    expect(rev3F.revealed).toBe(true);
+    const floor3FRev = deepFreeze(rev3F.floor);
+    const val3FRev = validateDungeonFloor(floor3FRev);
+    expect(val3FRev.ok, val3FRev.errors.join('; ')).toBe(true);
+
+    for (const f of [floor3FUnrev, floor3FRev]) {
+      const lanterns = createPatrolLanterns(f);
+      expect(lanterns.length).toBeGreaterThanOrEqual(1);
+      for (const lantern of lanterns) {
+        const pos0 = getPatrolLanternPosition(lantern);
+        expect(pos0).not.toEqual(sr3F.pos);
+        const routeStart = lantern.route[0];
+        const opposite = lantern.route[Math.floor(lantern.route.length / 2)];
+        expect(routeStart).toBeDefined();
+        expect(routeStart).not.toEqual(sr3F.pos);
+        expect(opposite).toBeDefined();
+        expect(opposite).not.toEqual(sr3F.pos);
+      }
+      const lit = applyPatrolLanternVisibility(f, lanterns);
+      for (let i = 0; i < lit.visible.length; i += 1) {
+        if (lit.visible[i] === true) {
+          expect(lit.explored[i]).toBe(true);
+        }
+      }
+    }
+  });
+
+  it('[P1-dbf87c1f] preserves zero drift when secretRooms is undefined vs [] and handles malformed secretRooms defensively without throwing', () => {
+    // 1. Zero drift on 4F fixture and 10 procedural 4F seeds (secretRooms: undefined vs []).
+    const multi4F = buildMultiRoomFloor(4).floor;
+    const multi4FUndef = deepFreeze({ ...multi4F, secretRooms: undefined });
+    const multi4FEmpty = deepFreeze({ ...multi4F, secretRooms: [] });
+    expect(buildCorrodeTideMask(multi4FEmpty)).toEqual(buildCorrodeTideMask(multi4FUndef));
+
+    for (let seed = 401; seed <= 410; seed += 1) {
+      const gen4F = generateDungeonFloor(createDeterministicTestRng(seed), {
+        floorIndex: 4,
+        includeSanctuary: true,
+        includeVault: true,
+        includeAltar: true,
+        includeEliteTrial: true,
+        includeTraps: true,
+      });
+      const asUndef = deepFreeze({ ...gen4F, secretRooms: undefined });
+      const asEmpty = deepFreeze({ ...gen4F, secretRooms: [] });
+      expect(
+        buildCorrodeTideMask(asEmpty),
+        `seed ${seed} 4F mask drift between undefined and []`,
+      ).toEqual(buildCorrodeTideMask(asUndef));
+    }
+
+    // 2. Zero drift on 3F patrol lanterns (secretRooms: undefined vs []).
+    const multi3F = buildMultiRoomFloor(3).floor;
+    expect(createPatrolLanterns(deepFreeze({ ...multi3F, secretRooms: [] }))).toEqual(
+      createPatrolLanterns(deepFreeze({ ...multi3F, secretRooms: undefined })),
+    );
+
+    // 3. Malformed secretRooms containers, entries, coordinates, and sparse arrays never throw
+    //    and do not perturb the baseline tide mask when no valid in-bounds secret tiles exist.
+    const gBase = createGridBuilder(9, 5);
+    gBase.carveRoom(0, 1, 1, 3, 3, 'spawn');
+    gBase.carveRoom(1, 5, 1, 3, 3, 'stairs');
+    gBase.carveCorridorH(4, 4, 2);
+    const clean4F = deepFreeze(
+      gBase.buildFloor({
+        floorIndex: 4,
+        playerPos: { x: 2, y: 2 },
+        stairsPos: { x: 6, y: 2 },
+      }),
+    );
+    const cleanMask = buildCorrodeTideMask(clean4F);
+
+    const sparseChamber = new Array<Point>(3);
+    sparseChamber[1] = { x: Number.NaN, y: 2 };
+    const sparseSecretRooms = new Array<SecretRoomNode>(3);
+    sparseSecretRooms[1] = {
+      id: 'sparse_bad',
+      crackedWallPos: { x: 1.5, y: 2 },
+      pos: { x: -1, y: 99 },
+      chamberTiles: sparseChamber,
+      kind: 'relic_cache',
+      revealed: false,
+      claimed: false,
+    };
+
+    const malformedPayloads: readonly unknown[] = [
+      null,
+      'not-an-array',
+      42,
+      {},
+      sparseSecretRooms,
+      [
+        null,
+        undefined,
+        42,
+        [],
+        {
+          id: 'null_fields',
+          crackedWallPos: null,
+          pos: undefined,
+          chamberTiles: 'bad',
+          kind: 'relic_cache',
+          revealed: false,
+          claimed: false,
+        },
+        {
+          id: 'bad_coords',
+          crackedWallPos: { x: Number.POSITIVE_INFINITY, y: 2 },
+          pos: { x: 1.5, y: 2 },
+          chamberTiles: [null, undefined, [], { x: -5, y: 0 }, { x: 99, y: 99 }, { x: 2.5, y: 2 }],
+          kind: 'lore_vault',
+          revealed: false,
+          claimed: false,
+        },
+      ],
+    ];
+
+    for (const payload of malformedPayloads) {
+      const bad4F = deepFreeze({
+        ...clean4F,
+        secretRooms: payload as DungeonFloor['secretRooms'],
+      });
+      expect(() => buildCorrodeTideMask(bad4F)).not.toThrow();
+      expect(buildCorrodeTideMask(bad4F)).toEqual(cleanMask);
+
+      const bad3F = deepFreeze({
+        ...clean4F,
+        floorIndex: 3,
+        secretRooms: payload as DungeonFloor['secretRooms'],
+      });
+      expect(() => createPatrolLanterns(bad3F)).not.toThrow();
+    }
+  });
+
+  it('[P1-dbf87c1f] preserves per-component doorway thresholds across trap-split, elite-split, disconnected-pocket, 2x2 room, and multi-elite+trap 4F layouts', () => {
+    // 1. Trap-split 2-neighbor doorway: M1=(4,4) lies behind an active trap at (3,5) (separate `dry` component),
+    //    while M2=(6,4) is clean (connected to playerPos in `dry`). M2 must NOT be flooded.
+    {
+      const g = createGridBuilder(11, 7);
+      const rSpawn = g.carveRoom(0, 1, 1, 3, 3, 'spawn');
+      const rStairs = g.carveRoom(1, 7, 1, 3, 3, 'stairs');
+      g.carveCorridorH(4, 6, 1); // Segment 0 (even)
+      g.setTile(5, 3, 'floor'); // Secret chamber C=(5,3), crackedWallPos W=(5,4)
+      g.carveCorridorV(2, 4, 5);
+      g.carveCorridorH(3, 4, 5);
+      g.setTile(4, 4, 'corridor'); // M1=(4,4), Segment 1 (odd), behind active trap at (3,5)
+      g.carveCorridorV(8, 4, 5);
+      g.carveCorridorH(6, 7, 5);
+      g.setTile(6, 4, 'corridor'); // M2=(6,4), Segment 2 (even), clean path from spawn
+
+      const trapSplitFloor = deepFreeze(
+        updateFloorVisibility(
+          g.buildFloor({
+            floorIndex: 4,
+            playerPos: rSpawn.center,
+            stairsPos: rStairs.center,
+            traps: [
+              {
+                id: 'trap_split_1',
+                pos: { x: 3, y: 5 },
+                kind: 'spike_plate',
+                triggered: false,
+                disarmed: false,
+                visible: false,
+              },
+            ],
+            secretRooms: [
+              {
+                id: 'sr_trap_split',
+                crackedWallPos: { x: 5, y: 4 },
+                pos: { x: 5, y: 3 },
+                chamberTiles: [{ x: 5, y: 3 }],
+                kind: 'relic_cache',
+                revealed: false,
+                claimed: false,
+              },
+            ],
+          }),
+        ),
+      );
+
+      const mask = buildCorrodeTideMask(trapSplitFloor);
+      expect(mask[4 * 11 + 6]).toBe(false);
+      const rev = revealSecretRoom(trapSplitFloor, 'sr_trap_split');
+      expect(rev.revealed).toBe(true);
+      const trapBlocked = new Set<number>([5 * 11 + 3]);
+      expect(isReachableAvoiding(rev.floor, null, rev.floor.playerPos, { x: 5, y: 3 }, trapBlocked)).toBe(true);
+      expect(isReachableAvoiding(rev.floor, mask, rev.floor.playerPos, { x: 5, y: 3 }, trapBlocked)).toBe(true);
+    }
+
+    // 2. Elite-split 2-neighbor doorway: M1=(5,6) is a non-elite corridor behind an `'elite'` room
+    //    (separate `nonEliteDry` component), while M2=(7,6) is reachable without entering the elite room.
+    //    M2 must NOT be flooded so non-elite bypass access survives surge after reveal.
+    {
+      const g = createGridBuilder(11, 9);
+      const rSpawn = g.carveRoom(0, 1, 1, 3, 3, 'spawn');
+      const rStairs = g.carveRoom(1, 7, 1, 3, 3, 'stairs');
+      g.carveRoom(2, 1, 5, 3, 3, 'elite');
+      g.carveCorridorH(4, 6, 1); // Segment 0
+      g.setTile(2, 4, 'corridor'); // Segment 1
+      g.carveCorridorV(8, 4, 6);
+      g.setTile(7, 6, 'corridor'); // Segment 2 (even): clean non-elite M2=(7,6)
+      g.carveCorridorH(4, 5, 6); // Segment 3: behind elite room, M1=(5,6)
+      g.setTile(6, 5, 'floor'); // Secret chamber C=(6,5), crackedWallPos W=(6,6)
+
+      const eliteSplitFloor = deepFreeze(
+        updateFloorVisibility(
+          g.buildFloor({
+            floorIndex: 4,
+            playerPos: rSpawn.center,
+            stairsPos: rStairs.center,
+            secretRooms: [
+              {
+                id: 'sr_elite_split',
+                crackedWallPos: { x: 6, y: 6 },
+                pos: { x: 6, y: 5 },
+                chamberTiles: [{ x: 6, y: 5 }],
+                kind: 'lore_vault',
+                revealed: false,
+                claimed: false,
+              },
+            ],
+          }),
+        ),
+      );
+
+      const mask = buildCorrodeTideMask(eliteSplitFloor);
+      expect(mask[6 * 11 + 7]).toBe(false);
+      const rev = revealSecretRoom(eliteSplitFloor, 'sr_elite_split');
+      expect(rev.revealed).toBe(true);
+      const eliteBlocked = new Set<number>();
+      for (let y = 5; y <= 7; y += 1) {
+        for (let x = 1; x <= 3; x += 1) {
+          eliteBlocked.add(y * 11 + x);
+        }
+      }
+      expect(isReachableAvoiding(rev.floor, null, rev.floor.playerPos, { x: 6, y: 5 }, eliteBlocked)).toBe(true);
+      expect(isReachableAvoiding(rev.floor, mask, rev.floor.playerPos, { x: 6, y: 5 }, eliteBlocked)).toBe(true);
+    }
+
+    // 3. Disconnected-pocket 2-neighbor doorway: isolated walkable pocket M1=(4,4) must NOT trick
+    //    `buildCorrodeTideMask` into flooding playable threshold M2=(6,4).
+    {
+      const g = createGridBuilder(11, 7);
+      const rSpawn = g.carveRoom(0, 1, 1, 3, 3, 'spawn');
+      const rStairs = g.carveRoom(1, 7, 1, 3, 3, 'stairs');
+      g.carveCorridorH(4, 6, 1); // Segment 0
+      g.setTile(2, 4, 'corridor'); // Segment 1
+      g.setTile(4, 4, 'floor'); // Isolated unreachable pocket M1=(4,4)
+      g.carveCorridorV(8, 4, 5);
+      g.carveCorridorH(6, 7, 5);
+      g.setTile(6, 4, 'corridor'); // Segment 2 (even): playable M2=(6,4)
+      g.setTile(5, 3, 'floor'); // Secret chamber C=(5,3), crackedWallPos W=(5,4)
+
+      const discFloor = deepFreeze(
+        updateFloorVisibility(
+          g.buildFloor({
+            floorIndex: 4,
+            playerPos: rSpawn.center,
+            stairsPos: rStairs.center,
+            secretRooms: [
+              {
+                id: 'sr_disc_pocket',
+                crackedWallPos: { x: 5, y: 4 },
+                pos: { x: 5, y: 3 },
+                chamberTiles: [{ x: 5, y: 3 }],
+                kind: 'shrine_alcove',
+                revealed: false,
+                claimed: false,
+              },
+            ],
+          }),
+        ),
+      );
+
+      const mask = buildCorrodeTideMask(discFloor);
+      expect(mask[4 * 11 + 6]).toBe(false);
+      const rev = revealSecretRoom(discFloor, 'sr_disc_pocket');
+      expect(rev.revealed).toBe(true);
+      expect(isReachableAvoiding(rev.floor, mask, rev.floor.playerPos, { x: 5, y: 3 }, null)).toBe(true);
+    }
+
+    // 4. 2x2 room checkerboard Pass-2 threshold: (2,1) is an odd checkerboard tile of a 2x2 room
+    //    AND the sole main-side neighbor of unrevealed crackedWallPos=(3,1). (2,1) must stay dry.
+    {
+      const g = createGridBuilder(11, 7);
+      const rSpawn = g.carveRoom(0, 1, 1, 2, 2, 'spawn'); // x=1..2, y=1..2; center (2,2)
+      const rStairs = g.carveRoom(1, 7, 3, 3, 3, 'stairs'); // x=7..9, y=3..5; center (8,4)
+      g.carveCorridorV(2, 3, 4);
+      g.carveCorridorH(3, 6, 4);
+      g.setTile(4, 1, 'floor');
+      g.setTile(5, 1, 'floor'); // Secret chamber [(4,1),(5,1)], crackedWallPos=(3,1)
+
+      const smallRoomFloor = deepFreeze(
+        updateFloorVisibility(
+          g.buildFloor({
+            floorIndex: 4,
+            playerPos: rSpawn.center,
+            stairsPos: rStairs.center,
+            secretRooms: [
+              {
+                id: 'sr_2x2_room',
+                crackedWallPos: { x: 3, y: 1 },
+                pos: { x: 5, y: 1 },
+                chamberTiles: [
+                  { x: 4, y: 1 },
+                  { x: 5, y: 1 },
+                ],
+                kind: 'relic_cache',
+                revealed: false,
+                claimed: false,
+              },
+            ],
+          }),
+        ),
+      );
+
+      const valBefore = validateDungeonFloor(smallRoomFloor);
+      expect(valBefore.ok, valBefore.errors.join('; ')).toBe(true);
+      const mask = buildCorrodeTideMask(smallRoomFloor);
+      expect(mask[1 * 11 + 2]).toBe(false);
+      expect(mask[1 * 11 + 3]).toBe(false);
+      expect(mask[1 * 11 + 4]).toBe(false);
+      expect(mask[1 * 11 + 5]).toBe(false);
+
+      const rev = revealSecretRoom(smallRoomFloor, 'sr_2x2_room');
+      expect(rev.revealed).toBe(true);
+      expect(validateDungeonFloor(rev.floor).ok).toBe(true);
+      const surgeTide = evaluateCorrodeTide(rev.floor, 3, mask);
+      expect(isDryReachableUnderTide(rev.floor, surgeTide, rev.floor.playerPos, { x: 5, y: 1 })).toBe(true);
+    }
+
+    // 5. Combined 2-elite-room + active-trap + unrevealed secret room off a non-elite loop corridor:
+    //    both Turn-0 and post-reveal masks must retain dry+non-elite+trap-free reachability to sr.pos.
+    {
+      const g = createGridBuilder(15, 11);
+      const rSpawn = g.carveRoom(0, 1, 1, 3, 3, 'spawn');
+      const rElite1 = g.carveRoom(1, 6, 1, 3, 3, 'elite');
+      const rStairs = g.carveRoom(2, 11, 1, 3, 3, 'stairs');
+      const rElite2 = g.carveRoom(3, 1, 7, 3, 3, 'elite');
+      // Top path through Elite #1: (4..5,2) and (9..10,2)
+      g.carveCorridorH(4, 5, 2);
+      g.carveCorridorH(9, 10, 2);
+      // Clean non-elite bypass loop: (2,4)-(2,5)-(3..12,5)-(12,4)
+      g.carveCorridorV(2, 4, 5);
+      g.carveCorridorH(3, 12, 5);
+      g.setTile(12, 4, 'corridor');
+      // Active trap on a separate spur connecting Elite #2: (2,6)
+      g.setTile(2, 6, 'corridor');
+      // Secondary lower path through Elite #2 to (7,5): (4..7,8)-(7,6..7)
+      g.carveCorridorH(4, 7, 8);
+      g.carveCorridorV(7, 6, 7);
+      // Unrevealed secret room off clean non-elite loop corridor tile (10,5):
+      // crackedWallPos=(10,6), chamber=[(10,7),(11,7),(12,7)], pos=(12,7)
+      g.setTile(10, 7, 'floor');
+      g.setTile(11, 7, 'floor');
+      g.setTile(12, 7, 'floor');
+
+      const combinedFloor = deepFreeze(
+        updateFloorVisibility(
+          g.buildFloor({
+            floorIndex: 4,
+            playerPos: rSpawn.center,
+            stairsPos: rStairs.center,
+            eliteTrials: [
+              {
+                id: 'elite_trial_combo_1',
+                pos: rElite1.center,
+                kind: 'iron_gauntlet',
+                rewardKind: 'rare_relic',
+                resolved: false,
+              },
+              {
+                id: 'elite_trial_combo_2',
+                pos: rElite2.center,
+                kind: 'ember_crucible',
+                rewardKind: 'high_bond_sigil',
+                resolved: false,
+              },
+            ],
+            traps: [
+              {
+                id: 'trap_combo_1',
+                pos: { x: 4, y: 8 },
+                kind: 'corrode_snare',
+                triggered: false,
+                disarmed: false,
+                visible: false,
+              },
+            ],
+            secretRooms: [
+              {
+                id: 'sr_combo_elite_trap',
+                crackedWallPos: { x: 10, y: 6 },
+                pos: { x: 12, y: 7 },
+                chamberTiles: [
+                  { x: 10, y: 7 },
+                  { x: 11, y: 7 },
+                  { x: 12, y: 7 },
+                ],
+                kind: 'relic_cache',
+                revealed: false,
+                claimed: false,
+              },
+            ],
+          }),
+        ),
+      );
+
+      const valCombo = validateDungeonFloor(combinedFloor);
+      expect(valCombo.ok, valCombo.errors.join('; ')).toBe(true);
+      const turn0Mask = buildCorrodeTideMask(combinedFloor);
+      expect(turn0Mask[5 * 15 + 10]).toBe(false);
+      expect(turn0Mask[6 * 15 + 10]).toBe(false);
+      expect(turn0Mask[7 * 15 + 10]).toBe(false);
+      expect(turn0Mask[7 * 15 + 12]).toBe(false);
+
+      const rev = revealSecretRoom(combinedFloor, 'sr_combo_elite_trap');
+      expect(rev.revealed).toBe(true);
+      expect(validateDungeonFloor(rev.floor).ok).toBe(true);
+
+      const eliteAndTrapBlocked = new Set<number>([8 * 15 + 4]);
+      for (const room of [rElite1, rElite2]) {
+        for (let y = room.y; y < room.y + room.height; y += 1) {
+          for (let x = room.x; x < room.x + room.width; x += 1) {
+            eliteAndTrapBlocked.add(y * 15 + x);
+          }
+        }
+      }
+      const postMask = buildCorrodeTideMask(rev.floor);
+      expect(
+        isReachableAvoiding(rev.floor, turn0Mask, rev.floor.playerPos, { x: 12, y: 7 }, eliteAndTrapBlocked),
+      ).toBe(true);
+      expect(
+        isReachableAvoiding(rev.floor, postMask, rev.floor.playerPos, { x: 12, y: 7 }, eliteAndTrapBlocked),
+      ).toBe(true);
+    }
+
+    // 6. Same-component 2-neighbor doorway: M1=(5,4) and M2=(7,4) are the ONLY two main-side neighbors
+    //    of W=(6,4) ((6,5) is wall) and sit on EVEN corridor Segment 2 in the SAME connected component of `dry`.
+    //    Pass 1 actively floods one via `hasOtherActiveTile === true`, then `doorwayNeighborGroups` strictly
+    //    vetoes flooding the second (`hasOtherActiveTile === false`), proving non-vacuous execution (`m1Flooded !== m2Flooded`).
+    {
+      const g = createGridBuilder(12, 8);
+      const rSpawn = g.carveRoom(0, 1, 1, 3, 3, 'spawn');
+      const rStairs = g.carveRoom(1, 8, 1, 3, 3, 'stairs');
+      g.carveCorridorH(4, 7, 1); // Segment 0 (even)
+      g.setTile(1, 4, 'corridor'); // Segment 1 (odd stub)
+      // Lower loop + two vertical branches (5,4..5) & (7,4..5) forming Segment 2 (even); (6,5) stays 'wall'.
+      g.carveCorridorV(3, 4, 6);
+      g.carveCorridorH(4, 9, 6);
+      g.carveCorridorV(9, 4, 5);
+      g.carveCorridorV(5, 4, 5); // M1=(5,4)
+      g.carveCorridorV(7, 4, 5); // M2=(7,4)
+      g.setTile(6, 3, 'floor'); // Secret chamber C=(6,3), crackedWallPos W=(6,4)
+
+      const sameCompFloor = deepFreeze(
+        updateFloorVisibility(
+          g.buildFloor({
+            floorIndex: 4,
+            playerPos: rSpawn.center,
+            stairsPos: rStairs.center,
+            secretRooms: [
+              {
+                id: 'sr_same_comp',
+                crackedWallPos: { x: 6, y: 4 },
+                pos: { x: 6, y: 3 },
+                chamberTiles: [{ x: 6, y: 3 }],
+                kind: 'relic_cache',
+                revealed: false,
+                claimed: false,
+              },
+            ],
+          }),
+        ),
+      );
+
+      const mask = buildCorrodeTideMask(sameCompFloor);
+      const m1Flooded = mask[4 * 12 + 5] === true;
+      const m2Flooded = mask[4 * 12 + 7] === true;
+      // Exactly one floods while doorwayNeighborGroups actively vetoes flooding the second!
+      expect(m1Flooded !== m2Flooded, `expected exactly one of M1(${String(m1Flooded)})/M2(${String(m2Flooded)}) to flood`).toBe(true);
+      const rev = revealSecretRoom(sameCompFloor, 'sr_same_comp');
+      expect(rev.revealed).toBe(true);
+      expect(isReachableAvoiding(rev.floor, mask, rev.floor.playerPos, { x: 6, y: 3 }, null)).toBe(true);
+    }
+  });
+
+  it('[P1-dbf87c1f] passes 100-seed procedural 4F corridor-secret-room stress and 30-seed 3F patrol-lantern secret-room stress', () => {
+    const injectValidSecretRooms = (
+      floor: DungeonFloor,
+      maxCount: number,
+      corridorOnly: boolean,
+    ): DungeonFloor | null => {
+      const { width, height } = floor;
+      const tiles = [...floor.tiles];
+      const secretRooms: SecretRoomNode[] = [];
+      const used = new Set<number>();
+      const isWall = (x: number, y: number): boolean =>
+        x >= 0 && x < width && y >= 0 && y < height && tiles[y * width + x] === 'wall';
+      const dirs = [
+        [0, -1],
+        [1, 0],
+        [0, 1],
+        [-1, 0],
+      ] as const;
+
+      for (let y = 1; y < height - 1 && secretRooms.length < maxCount; y += 1) {
+        for (let x = 1; x < width - 1 && secretRooms.length < maxCount; x += 1) {
+          const cwIdx = y * width + x;
+          if (!isWall(x, y) || used.has(cwIdx)) {
+            continue;
+          }
+          for (const [dx, dy] of dirs) {
+            const mx = x - dx;
+            const my = y - dy;
+            const cx = x + dx;
+            const cy = y + dy;
+            if (mx < 0 || mx >= width || my < 0 || my >= height) {
+              continue;
+            }
+            const mainTile = tiles[my * width + mx];
+            if (corridorOnly ? mainTile !== 'corridor' : mainTile === 'wall' || mainTile === undefined) {
+              continue;
+            }
+            if (cx <= 0 || cx >= width - 1 || cy <= 0 || cy >= height - 1) {
+              continue;
+            }
+            if (!isWall(cx, cy)) {
+              continue;
+            }
+            let sealed = true;
+            for (let oy = -1; oy <= 1 && sealed; oy += 1) {
+              for (let ox = -1; ox <= 1; ox += 1) {
+                if (ox === 0 && oy === 0) {
+                  continue;
+                }
+                const nx = cx + ox;
+                const ny = cy + oy;
+                if (nx === x && ny === y) {
+                  continue;
+                }
+                if (!isWall(nx, ny) || used.has(ny * width + nx)) {
+                  sealed = false;
+                  break;
+                }
+              }
+            }
+            if (!sealed) {
+              continue;
+            }
+            const candTiles = [...tiles];
+            candTiles[cy * width + cx] = 'floor';
+            const candSr: SecretRoomNode = {
+              id: `proc_sr_${secretRooms.length}`,
+              crackedWallPos: { x, y },
+              pos: { x: cx, y: cy },
+              chamberTiles: [{ x: cx, y: cy }],
+              kind: 'relic_cache',
+              revealed: false,
+              claimed: false,
+            };
+            const candidateFloor = updateFloorVisibility({
+              ...floor,
+              tiles: candTiles,
+              secretRooms: [...secretRooms, candSr],
+            });
+            if (!validateDungeonFloor(candidateFloor).ok) {
+              continue;
+            }
+            tiles[cy * width + cx] = 'floor';
+            used.add(cy * width + cx);
+            used.add(cwIdx);
+            secretRooms.push(candSr);
+            break;
+          }
+        }
+      }
+      if (secretRooms.length === 0) {
+        return null;
+      }
+      return updateFloorVisibility({
+        ...floor,
+        tiles,
+        secretRooms,
+      });
+    };
+
+    // 100 procedural 4F seeds with corridor-adjacent valid secret rooms
+    let tested4FSeeds = 0;
+    for (let seed = 1001; seed <= 1100; seed += 1) {
+      const base4F = generateDungeonFloor(createDeterministicTestRng(seed), {
+        floorIndex: 4,
+        includeSanctuary: true,
+        includeVault: true,
+        includeAltar: true,
+        includeEliteTrial: true,
+        includeTraps: true,
+      });
+      const unrev4F = injectValidSecretRooms(base4F, 2, true);
+      if (unrev4F === null || unrev4F.secretRooms === undefined) {
+        continue;
+      }
+      tested4FSeeds += 1;
+
+      const turn0Mask = buildCorrodeTideMask(unrev4F);
+      if (unrev4F.secretRooms.length >= 2) {
+        const revOrderMask = buildCorrodeTideMask({
+          ...unrev4F,
+          secretRooms: [...unrev4F.secretRooms].reverse(),
+        });
+        expect(revOrderMask, `seed ${seed} order invariance`).toEqual(turn0Mask);
+      }
+
+      const activeTraps = new Set<number>(
+        (unrev4F.traps ?? [])
+          .filter((t) => !t.triggered && !t.disarmed)
+          .map((t) => t.pos.y * unrev4F.width + t.pos.x),
+      );
+      const eliteTiles = new Set<number>();
+      for (const room of unrev4F.rooms) {
+        if (room.kind === 'elite') {
+          for (let y = room.y; y < room.y + room.height; y += 1) {
+            for (let x = room.x; x < room.x + room.width; x += 1) {
+              eliteTiles.add(y * unrev4F.width + x);
+            }
+          }
+        }
+      }
+      const trapAndElite = new Set<number>([...activeTraps, ...eliteTiles]);
+
+      let rev4F = unrev4F;
+      for (const sr of unrev4F.secretRooms) {
+        expect(turn0Mask[sr.crackedWallPos.y * unrev4F.width + sr.crackedWallPos.x]).toBe(false);
+        for (const ct of sr.chamberTiles) {
+          expect(turn0Mask[ct.y * unrev4F.width + ct.x]).toBe(false);
+        }
+        const revealRes = revealSecretRoom(rev4F, sr.id);
+        expect(revealRes.revealed).toBe(true);
+        rev4F = revealRes.floor;
+      }
+      const postMask = buildCorrodeTideMask(rev4F);
+
+      for (const sr of unrev4F.secretRooms) {
+        for (const mask of [turn0Mask, postMask]) {
+          expect(
+            isReachableAvoiding(rev4F, mask, rev4F.playerPos, sr.pos, null),
+            `seed ${seed} ${sr.id} dry reachability`,
+          ).toBe(true);
+          if (isReachableAvoiding(rev4F, null, rev4F.playerPos, sr.pos, activeTraps)) {
+            expect(
+              isReachableAvoiding(rev4F, mask, rev4F.playerPos, sr.pos, activeTraps),
+              `seed ${seed} ${sr.id} dry+trap-free reachability`,
+            ).toBe(true);
+          }
+          if (isReachableAvoiding(rev4F, null, rev4F.playerPos, sr.pos, eliteTiles)) {
+            expect(
+              isReachableAvoiding(rev4F, mask, rev4F.playerPos, sr.pos, eliteTiles),
+              `seed ${seed} ${sr.id} dry+non-elite reachability`,
+            ).toBe(true);
+          }
+          if (isReachableAvoiding(rev4F, null, rev4F.playerPos, sr.pos, trapAndElite)) {
+            expect(
+              isReachableAvoiding(rev4F, mask, rev4F.playerPos, sr.pos, trapAndElite),
+              `seed ${seed} ${sr.id} dry+non-elite+trap-free reachability`,
+            ).toBe(true);
+          }
+        }
+      }
+    }
+    expect(tested4FSeeds).toBeGreaterThanOrEqual(80);
+
+    // 30 procedural 3F seeds with valid secret rooms: unrevealed chambers stay dark under patrol lanterns
+    // and revealed secret room reward tiles never serve as patrol lantern anchors.
+    let tested3FSeeds = 0;
+    for (let seed = 2001; seed <= 2030; seed += 1) {
+      const base3F = generateDungeonFloor(createDeterministicTestRng(seed), {
+        floorIndex: 3,
+        isBossFloor: true,
+        includeSanctuary: true,
+        includeVault: true,
+        includeAltar: true,
+        includeEliteTrial: true,
+        includeTraps: true,
+      });
+      const unrev3F = injectValidSecretRooms(base3F, 2, false);
+      if (unrev3F === null || unrev3F.secretRooms === undefined) {
+        continue;
+      }
+      tested3FSeeds += 1;
+
+      let curLanterns = createPatrolLanterns(unrev3F);
+      for (let step = 0; step < 12; step += 1) {
+        const lit = applyPatrolLanternVisibility(unrev3F, curLanterns);
+        for (const sr of unrev3F.secretRooms) {
+          for (const ct of sr.chamberTiles) {
+            expect(
+              lit.visible[ct.y * unrev3F.width + ct.x],
+              `3F seed ${seed} step ${step} unrevealed chamber must stay dark`,
+            ).toBe(false);
+          }
+        }
+        curLanterns = advancePatrolLanterns(curLanterns, 1);
+      }
+
+      let rev3F = unrev3F;
+      for (const sr of unrev3F.secretRooms) {
+        const res = revealSecretRoom(rev3F, sr.id);
+        expect(res.revealed).toBe(true);
+        rev3F = res.floor;
+      }
+      const revLanterns = createPatrolLanterns(rev3F);
+      for (const lantern of revLanterns) {
+        const p0 = getPatrolLanternPosition(lantern);
+        const pStart = lantern.route[0];
+        const pMid = lantern.route[Math.floor(lantern.route.length / 2)];
+        for (const sr of unrev3F.secretRooms) {
+          expect(p0).not.toEqual(sr.pos);
+          expect(pStart).toBeDefined();
+          expect(pStart).not.toEqual(sr.pos);
+          expect(pMid).toBeDefined();
+          expect(pMid).not.toEqual(sr.pos);
+        }
+      }
+    }
+    expect(tested3FSeeds).toBeGreaterThanOrEqual(25);
   });
 });
 

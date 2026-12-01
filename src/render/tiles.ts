@@ -483,6 +483,7 @@ function drawCarvedRuinWall(
   x: number,
   y: number,
   size: number,
+  suppressCapRelief = false,
 ): void {
   const scale = size / TILE_METRICS.size;
   const bevelH = TILE_METRICS.bevelHeight * scale;
@@ -598,7 +599,8 @@ function drawCarvedRuinWall(
   // Deterministic double-bevel courtyard lantern-niche pilasters on wall coping blocks (~62%).
   const reliefRoll = nextWallRng();
   const reliefVariant = nextWallRng() < 0.58 ? 0 : 1;
-  const hasPilaster = reliefRoll < 0.62;
+  const hasPilaster =
+    !suppressCapRelief && !hasKnownRoomMarkerStyle(tile.marker) && reliefRoll < 0.62;
   if (hasPilaster) {
     drawWallCapRelief(ctx, x, y, size, capH, scale, reliefVariant);
     // Subtle vertical pilaster drop-flutes tying the parapet piers down onto the south wall face.
@@ -695,6 +697,7 @@ function drawThemedRuinWall(
   x: number,
   y: number,
   size: number,
+  suppressCapRelief = false,
 ): void {
   const p = theme.palette;
   const themedFloor: ThemedWallFloor = theme.floor === 1 ? 2 : theme.floor;
@@ -799,7 +802,7 @@ function drawThemedRuinWall(
   // Floor-specific carved architectural relief on coping caps (distinct from 1F's cartouche).
   const reliefRoll = nextWallRng();
   const reliefVariant = nextWallRng() < 0.55 ? 0 : 1;
-  if (reliefRoll < 0.58) {
+  if (!suppressCapRelief && !hasKnownRoomMarkerStyle(tile.marker) && reliefRoll < 0.58) {
     drawThemedWallCapRelief(ctx, theme, x, y, size, capH, scale, reliefVariant);
   }
 
@@ -996,6 +999,211 @@ function drawFloorRoomSeal(
   ctx.restore();
 }
 
+function traceWallSecretFissures(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  size: number,
+  offX: number,
+  offY: number,
+): void {
+  // Four radial masonry fracture forks radiating from the compact wall-cap bezel (0.50, 0.30, r=0.21)
+  // strictly inside x in [0.12, 0.88] * size and y in [0.10, 0.50] * size (clear of the ~0.538..0.551
+  // stroked sconce eaves miter peak — unstroked apex 0.5614 — and the 0.68 cliff face).
+  ctx.beginPath();
+  // Upper-left fracture + short mortar spur
+  ctx.moveTo(x + size * 0.33 + offX, y + size * 0.19 + offY);
+  ctx.lineTo(x + size * 0.21 + offX, y + size * 0.15 + offY);
+  ctx.lineTo(x + size * 0.13 + offX, y + size * 0.1 + offY);
+  ctx.moveTo(x + size * 0.21 + offX, y + size * 0.15 + offY);
+  ctx.lineTo(x + size * 0.16 + offX, y + size * 0.23 + offY);
+
+  // Upper-right fracture + short mortar spur
+  ctx.moveTo(x + size * 0.68 + offX, y + size * 0.21 + offY);
+  ctx.lineTo(x + size * 0.8 + offX, y + size * 0.14 + offY);
+  ctx.lineTo(x + size * 0.88 + offX, y + size * 0.11 + offY);
+  ctx.moveTo(x + size * 0.8 + offX, y + size * 0.14 + offY);
+  ctx.lineTo(x + size * 0.85 + offX, y + size * 0.22 + offY);
+
+  // Lower-left fracture (clamped strictly <= 0.50 * size)
+  ctx.moveTo(x + size * 0.32 + offX, y + size * 0.39 + offY);
+  ctx.lineTo(x + size * 0.21 + offX, y + size * 0.46 + offY);
+  ctx.lineTo(x + size * 0.12 + offX, y + size * 0.5 + offY);
+
+  // Lower-right fracture (clamped strictly <= 0.50 * size)
+  ctx.moveTo(x + size * 0.67 + offX, y + size * 0.4 + offY);
+  ctx.lineTo(x + size * 0.78 + offX, y + size * 0.45 + offY);
+  ctx.lineTo(x + size * 0.87 + offX, y + size * 0.5 + offY);
+  ctx.stroke();
+}
+
+function drawWallRoomSeal(
+  ctx: CanvasRenderingContext2D,
+  tile: TileRenderInput,
+  x: number,
+  y: number,
+  size: number,
+  timeSec: number,
+): void {
+  if (!hasKnownRoomMarkerStyle(tile.marker)) {
+    return;
+  }
+
+  const style = MARKER_SEAL_STYLES[tile.marker];
+  if (style === undefined) {
+    return;
+  }
+
+  const scale = size / TILE_METRICS.size;
+  const cx = x + size * 0.5;
+  const cy = y + size * 0.3;
+  const r = size * 0.21;
+  const isVisible = tile.fog === 'visible';
+  const pulses = style.glowColor !== undefined;
+  const phase = getVisualPhase('marker', tile.gridX, tile.gridY);
+  const pulse = pulses && isVisible ? 0.5 + 0.5 * Math.sin(timeSec * 2.2 + phase) : 0;
+  const theme = getFloorTheme(tile.floor);
+
+  ctx.save();
+  ctx.lineCap = 'butt';
+  ctx.lineJoin = 'miter';
+  if (typeof ctx.setLineDash === 'function') {
+    ctx.setLineDash(EMPTY_LINE_DASH);
+  }
+  const baseAlpha =
+    typeof ctx.globalAlpha === 'number' && Number.isFinite(ctx.globalAlpha) ? ctx.globalAlpha : 1;
+
+  // Soft compact pulsing aura strictly inside the raised wall cap for pulsing markers (`exit`, `boss`).
+  // Modulates globalAlpha with constant color stops so continuous pulse floats never churn WITH_ALPHA_CACHE.
+  if (style.glowColor !== undefined && isVisible) {
+    const auraR = size * (0.21 + 0.02 * pulse);
+    if (auraR > 0.5) {
+      const cachedGlow =
+        style.glowColor === PALETTE.amberPrimary ? getLanternGlowSprite() : null;
+      if (cachedGlow !== null && typeof ctx.drawImage === 'function') {
+        ctx.globalAlpha = baseAlpha * (0.42 + 0.34 * pulse);
+        ctx.drawImage(cachedGlow, cx - auraR, cy - auraR, auraR * 2, auraR * 2);
+        ctx.globalAlpha = baseAlpha;
+      } else {
+        const aura = ctx.createRadialGradient(cx, cy, r * 0.25, cx, cy, auraR);
+        aura.addColorStop(0, withAlpha(style.glowColor, 0.3));
+        aura.addColorStop(0.65, withAlpha(style.glowColor, 0.12));
+        aura.addColorStop(1, withAlpha(style.glowColor, 0));
+        ctx.globalAlpha = baseAlpha * (0.52 + 0.48 * pulse);
+        ctx.fillStyle = aura;
+        ctx.beginPath();
+        ctx.arc(cx, cy, auraR, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.globalAlpha = baseAlpha;
+      }
+    }
+  }
+
+  // Unrevealed cracked secret wall: radial masonry fracture fissures etched cleanly into the raised wall cap.
+  if (tile.marker === 'secret') {
+    const bevelOff = 0.6 * scale;
+    ctx.strokeStyle = withAlpha(theme.palette.wallTrimStrong, 0.36);
+    ctx.lineWidth = Math.max(0.6, 0.9 * scale);
+    traceWallSecretFissures(ctx, x, y, size, 0, bevelOff);
+
+    ctx.strokeStyle = withAlpha(theme.palette.crackInk, 0.86);
+    ctx.lineWidth = Math.max(0.75, 1.15 * scale);
+    traceWallSecretFissures(ctx, x, y, size, 0, 0);
+  }
+
+  // Deep recessed circular dark socket set into the raised stone cap for >= AA emblem contrast across 1F–5F.
+  ctx.fillStyle = withAlpha(theme.palette.abyssBg, 0.56);
+  ctx.beginPath();
+  ctx.arc(cx, cy, r, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Engraved outer stone bezel groove + inner moonlit bevel lip.
+  ctx.strokeStyle = withAlpha(theme.palette.abyssBg, 0.78);
+  ctx.lineWidth = Math.max(0.7, 1.6 * scale);
+  ctx.beginPath();
+  ctx.arc(cx, cy, r, 0, Math.PI * 2);
+  ctx.stroke();
+
+  const innerBevelR = r - 0.85 * scale;
+  if (innerBevelR > 0.5) {
+    ctx.strokeStyle = withAlpha(theme.palette.wallTrimSubtle, 0.48);
+    ctx.lineWidth = Math.max(0.65, 0.9 * scale);
+    ctx.beginPath();
+    ctx.arc(cx, cy, innerBevelR, 0, Math.PI * 2);
+    ctx.stroke();
+  }
+
+  // Semantic inlaid ring inside the compact wall bezel (pulsing markers modulate globalAlpha for zero cache churn).
+  const inlayR = r * 0.9;
+  if (inlayR > 0.5) {
+    ctx.lineWidth = Math.max(0.7, 1.05 * scale);
+    if (pulses && isVisible) {
+      ctx.strokeStyle = style.ringAccent;
+      ctx.globalAlpha = baseAlpha * (0.44 + 0.38 * pulse);
+    } else {
+      ctx.strokeStyle = withAlpha(style.ringAccent, pulses ? 0.44 : 0.56);
+    }
+    ctx.beginPath();
+    ctx.arc(cx, cy, inlayR, 0, Math.PI * 2);
+    ctx.stroke();
+    if (pulses && isVisible) {
+      ctx.globalAlpha = baseAlpha;
+    }
+  }
+
+  if (tile.marker !== 'secret') {
+    // Four compact cardinal ticks for non-secret wall markers (strictly within cy +/- r*1.04 <= 0.52*size).
+    const tickInner = r * 0.88;
+    const tickOuter = r * 1.04;
+    ctx.lineWidth = Math.max(0.7, 1.0 * scale);
+    if (pulses && isVisible) {
+      ctx.strokeStyle = style.ringAccent;
+      ctx.globalAlpha = baseAlpha * (0.56 + 0.32 * pulse);
+    } else {
+      ctx.strokeStyle = withAlpha(style.ringAccent, pulses ? 0.56 : 0.44);
+    }
+    ctx.beginPath();
+    ctx.moveTo(cx, cy - tickOuter);
+    ctx.lineTo(cx, cy - tickInner);
+    ctx.moveTo(cx, cy + tickInner);
+    ctx.lineTo(cx, cy + tickOuter);
+    ctx.moveTo(cx - tickOuter, cy);
+    ctx.lineTo(cx - tickInner, cy);
+    ctx.moveTo(cx + tickInner, cy);
+    ctx.lineTo(cx + tickOuter, cy);
+    ctx.stroke();
+    if (pulses && isVisible) {
+      ctx.globalAlpha = baseAlpha;
+    }
+  }
+
+  if (tile.marker === 'boss') {
+    const outerR = Math.min(size * 0.228, r * (1.06 + 0.02 * pulse));
+    ctx.lineWidth = Math.max(0.65, 1.05 * scale);
+    if (isVisible) {
+      ctx.strokeStyle = PALETTE.amberBright;
+      ctx.globalAlpha = baseAlpha * (0.35 + 0.35 * pulse);
+    } else {
+      ctx.strokeStyle = withAlpha(PALETTE.amberBright, 0.35);
+    }
+    const segmentSpan = Math.PI * 0.28;
+    for (let i = 0; i < 4; i += 1) {
+      const start = i * (Math.PI * 0.5) + Math.PI * 0.11;
+      ctx.beginPath();
+      ctx.arc(cx, cy, outerR, start, start + segmentSpan);
+      ctx.stroke();
+    }
+    if (isVisible) {
+      ctx.globalAlpha = baseAlpha;
+    }
+  }
+
+  // Centered shared room emblem fitted cleanly inside the wall coping bezel.
+  SCRATCH_ROOM_MARKER_OPTS.lineWidth = Math.max(1.0, 1.4 * scale);
+  drawRoomMarker(ctx, tile.marker, cx, cy, r * 1.48, SCRATCH_ROOM_MARKER_OPTS);
+  ctx.restore();
+}
+
 function drawLanternSconce(
   ctx: CanvasRenderingContext2D,
   tile: TileRenderInput,
@@ -1070,13 +1278,14 @@ function drawLanternSconce(
   ctx.fill();
 }
 
-export function drawDungeonTile(
+function drawDungeonTileInternal(
   ctx: CanvasRenderingContext2D,
   tile: TileRenderInput,
   x: number,
   y: number,
   size: number,
-  timeSec?: number,
+  timeSec: number | undefined,
+  suppressWallCapReliefOverride: boolean,
 ): void {
   if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(size) || size <= 0) {
     return;
@@ -1085,6 +1294,8 @@ export function drawDungeonTile(
   const t = normalizeTime(timeSec);
   const floor = resolveFloorNumber(tile.floor);
   const theme = getFloorTheme(floor);
+  const hasMarker = hasKnownRoomMarkerStyle(tile.marker);
+  const suppressWallCapRelief = suppressWallCapReliefOverride || hasMarker;
 
   ctx.save();
   ctx.lineCap = 'butt';
@@ -1114,12 +1325,32 @@ export function drawDungeonTile(
       tile.corridorAxis ?? 'none',
     );
   } else if (floor === 1) {
-    drawCarvedRuinWall(ctx, tile, x, y, size);
+    drawCarvedRuinWall(ctx, tile, x, y, size, suppressWallCapRelief);
   } else {
-    drawThemedRuinWall(ctx, tile, theme, x, y, size);
+    drawThemedRuinWall(ctx, tile, theme, x, y, size, suppressWallCapRelief);
   }
 
-  if (tile.fog === 'explored') {
+  if (!tile.walkable) {
+    // Non-walkable wall tiles keep a consistent Z-order across both `visible` and `explored`:
+    // wall terrain (with cap relief suppressed if marked) -> sconce (if any) -> fog veil (if explored) -> wall-mounted seal.
+    if (tile.hasLantern) {
+      drawLanternSconce(ctx, tile, x, y, size, t);
+    }
+    if (tile.fog === 'explored') {
+      ctx.fillStyle = withAlpha(theme.palette.abyssBg, 0.5);
+      ctx.fillRect(x, y, size, size);
+      if (hasMarker) {
+        ctx.save();
+        const baseAlpha =
+          typeof ctx.globalAlpha === 'number' && Number.isFinite(ctx.globalAlpha) ? ctx.globalAlpha : 1;
+        ctx.globalAlpha = baseAlpha * 0.78;
+        drawWallRoomSeal(ctx, tile, x, y, size, t);
+        ctx.restore();
+      }
+    } else if (hasMarker) {
+      drawWallRoomSeal(ctx, tile, x, y, size, t);
+    }
+  } else if (tile.fog === 'explored') {
     if (tile.hasLantern) {
       drawLanternSconce(ctx, tile, x, y, size, t);
     }
@@ -1144,6 +1375,17 @@ export function drawDungeonTile(
   }
 
   ctx.restore();
+}
+
+export function drawDungeonTile(
+  ctx: CanvasRenderingContext2D,
+  tile: TileRenderInput,
+  x: number,
+  y: number,
+  size: number,
+  timeSec?: number,
+): void {
+  drawDungeonTileInternal(ctx, tile, x, y, size, timeSec, false);
 }
 
 export function drawPlayerToken(
@@ -2241,6 +2483,15 @@ function resolveTileCorridorAxis(
   return 'none';
 }
 
+function isDynamicWallSealCell(cell: DungeonRenderCell): boolean {
+  return (
+    !cell.walkable &&
+    cell.fog === 'visible' &&
+    hasKnownRoomMarkerStyle(cell.marker) &&
+    (cell.hasLantern || cell.marker === 'exit' || cell.marker === 'boss')
+  );
+}
+
 function renderStaticTilesToContext(
   targetCtx: CanvasRenderingContext2D,
   cellsToDraw: readonly DungeonRenderCell[],
@@ -2255,26 +2506,28 @@ function renderStaticTilesToContext(
 ): void {
   // Pass 1: Render static terrain & explored seals (hidden tiles already backed by floor abyssBg).
   for (let i = 0; i < cellsToDraw.length; i += 1) {
-    const cell = cellsToDraw[i]!;
-    if (cell.fog === 'hidden') {
+    const cell = cellsToDraw[i];
+    if (cell === undefined || cell.fog === 'hidden') {
       continue;
     }
     const tx = drawOriginX + cell.x * tileSize;
     const ty = drawOriginY + cell.y * tileSize;
+    const deferWallSeal = isDynamicWallSealCell(cell);
+    const deferFloorSeal =
+      cell.walkable &&
+      cell.fog === 'visible' &&
+      (cell.marker === 'exit' || cell.marker === 'boss');
     SCRATCH_TILE_INPUT.floor = floor;
     SCRATCH_TILE_INPUT.gridX = cell.x;
     SCRATCH_TILE_INPUT.gridY = cell.y;
     SCRATCH_TILE_INPUT.walkable = cell.walkable;
     SCRATCH_TILE_INPUT.fog = cell.fog;
-    SCRATCH_TILE_INPUT.marker =
-      cell.fog === 'visible' && (cell.marker === 'exit' || cell.marker === 'boss')
-        ? 'none'
-        : cell.marker;
+    SCRATCH_TILE_INPUT.marker = deferFloorSeal || deferWallSeal ? 'none' : cell.marker;
     SCRATCH_TILE_INPUT.hasLantern = cell.fog === 'visible' ? false : cell.hasLantern;
     SCRATCH_TILE_INPUT.corridorAxis = cell.walkable
       ? resolveTileCorridorAxis(cell, gridCells, gridWidth, gridHeight, cellLookup)
       : 'none';
-    drawDungeonTile(targetCtx, SCRATCH_TILE_INPUT, tx, ty, tileSize, 0);
+    drawDungeonTileInternal(targetCtx, SCRATCH_TILE_INPUT, tx, ty, tileSize, 0, deferWallSeal);
   }
   SCRATCH_TILE_INPUT.corridorAxis = 'none';
 
@@ -2375,11 +2628,14 @@ function tryIncrementalStaticPatch(
       if (cell.fog === 'visible') {
         if (cell.walkable) {
           visWalk.push(cell);
+          if (cell.marker === 'exit' || cell.marker === 'boss') {
+            animSeals.push(cell);
+          }
         } else {
           visWall.push(cell);
-        }
-        if (cell.marker === 'exit' || cell.marker === 'boss') {
-          animSeals.push(cell);
+          if (isDynamicWallSealCell(cell)) {
+            animSeals.push(cell);
+          }
         }
         if (cell.hasLantern) {
           animSconces.push(cell);
@@ -3564,11 +3820,14 @@ export function drawDungeonViewport(
           if (cell.fog === 'visible') {
             if (cell.walkable) {
               visWalk.push(cell);
+              if (cell.marker === 'exit' || cell.marker === 'boss') {
+                animSeals.push(cell);
+              }
             } else {
               visWall.push(cell);
-            }
-            if (cell.marker === 'exit' || cell.marker === 'boss') {
-              animSeals.push(cell);
+              if (isDynamicWallSealCell(cell)) {
+                animSeals.push(cell);
+              }
             }
             if (cell.hasLantern) {
               animSconces.push(cell);
@@ -3717,8 +3976,12 @@ export function drawDungeonViewport(
     }
   }
 
-  // Dynamic Pass 2b: Animated room floor seals & wall sconces on currently visible tiles only
-  for (const cell of animatedSealCells) {
+  // Dynamic Pass 2b: Animated room floor seals, wall sconces, and dynamic wall-mounted seals on currently visible tiles only
+  for (let i = 0; i < animatedSealCells.length; i += 1) {
+    const cell = animatedSealCells[i];
+    if (cell === undefined || !cell.walkable) {
+      continue;
+    }
     const tx = originX + cell.x * tileSize;
     const ty = originY + cell.y * tileSize;
     SCRATCH_TILE_INPUT.floor = resolvedFloor;
@@ -3730,7 +3993,11 @@ export function drawDungeonViewport(
     SCRATCH_TILE_INPUT.hasLantern = cell.hasLantern;
     drawFloorRoomSeal(ctx, SCRATCH_TILE_INPUT, tx, ty, tileSize, t);
   }
-  for (const cell of animatedLanternSconceCells) {
+  for (let i = 0; i < animatedLanternSconceCells.length; i += 1) {
+    const cell = animatedLanternSconceCells[i];
+    if (cell === undefined) {
+      continue;
+    }
     const tx = originX + cell.x * tileSize;
     const ty = originY + cell.y * tileSize;
     ctx.save();
@@ -3745,6 +4012,27 @@ export function drawDungeonViewport(
     SCRATCH_TILE_INPUT.marker = cell.marker;
     SCRATCH_TILE_INPUT.hasLantern = cell.hasLantern;
     drawLanternSconce(ctx, SCRATCH_TILE_INPUT, tx, ty, tileSize, t);
+    ctx.restore();
+  }
+  for (let i = 0; i < animatedSealCells.length; i += 1) {
+    const cell = animatedSealCells[i];
+    if (cell === undefined || cell.walkable) {
+      continue;
+    }
+    const tx = originX + cell.x * tileSize;
+    const ty = originY + cell.y * tileSize;
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(tx, ty, tileSize, tileSize);
+    ctx.clip();
+    SCRATCH_TILE_INPUT.floor = resolvedFloor;
+    SCRATCH_TILE_INPUT.gridX = cell.x;
+    SCRATCH_TILE_INPUT.gridY = cell.y;
+    SCRATCH_TILE_INPUT.walkable = cell.walkable;
+    SCRATCH_TILE_INPUT.fog = cell.fog;
+    SCRATCH_TILE_INPUT.marker = cell.marker;
+    SCRATCH_TILE_INPUT.hasLantern = cell.hasLantern;
+    drawWallRoomSeal(ctx, SCRATCH_TILE_INPUT, tx, ty, tileSize, t);
     ctx.restore();
   }
 
