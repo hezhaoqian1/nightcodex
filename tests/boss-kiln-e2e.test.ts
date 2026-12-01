@@ -214,12 +214,12 @@ describe('Floor 3 boss f3_kiln (ember_kiln) E2E combat loop & R30 save validatio
 
     const boss = turn2.battle!.enemies[0]!;
     expect(boss.element).toBe('earth');
-    expect(boss.shield).toBe(16); // refresh-capped 11 -> 16 (shieldGained: 5)
+    expect(boss.shield).toBe(41); // refresh-capped 11 -> 41 (shieldGained: 30)
     expect(turn2.battle?.bossState?.charge).toEqual({
       ultimateId: 'kiln_inferno',
       element: 'earth',
       targetRow: 'all',
-      basePower: 108,
+      basePower: 76,
       pierceShield: true,
       remainingTurns: 2,
       totalTurns: 2,
@@ -237,7 +237,7 @@ describe('Floor 3 boss f3_kiln (ember_kiln) E2E combat loop & R30 save validatio
       ultimateId: 'kiln_inferno',
       element: 'earth',
       remainingTurns: 2,
-      shieldGained: 5,
+      shieldGained: 30,
       interruptKinds: ['counter_element', 'min_weakness', 'charge_lock'],
     });
     // Channeling turn (remainingTurns: 2) reports kiln_inferno with estimatedDamage: 0.
@@ -432,7 +432,7 @@ describe('Floor 3 boss f3_kiln (ember_kiln) E2E combat loop & R30 save validatio
     expect(turn2.battle!.bossState?.charge).toMatchObject({
       ultimateId: 'kiln_inferno',
       element: 'earth',
-      basePower: 108,
+      basePower: 76,
       remainingTurns: 2,
     });
 
@@ -507,12 +507,12 @@ describe('Floor 3 boss f3_kiln (ember_kiln) E2E combat loop & R30 save validatio
       false,
     );
 
-    // Carried charge upgraded seamlessly to Phase 2 Fire kiln_inferno (basePower 236) and ticked remainingTurns 2 -> 1 at Turn 2 EOT!
+    // Carried charge upgraded seamlessly to Phase 2 Fire kiln_inferno (basePower 340) and ticked remainingTurns 2 -> 1 at Turn 2 EOT!
     expect(p2State.battle!.bossState?.charge).toEqual({
       ultimateId: 'kiln_inferno',
       element: 'fire',
       targetRow: 'all',
-      basePower: 236,
+      basePower: 340,
       pierceShield: true,
       remainingTurns: 1,
       totalTurns: 2,

@@ -2081,11 +2081,9 @@ function isRoomOpeningMouth(
   if (mouth.isCorridor === false) {
     return true;
   }
-  return (
-    isKnownWalkableCell(mouthFwd) &&
-    ((isKnownWalkableCell(flankA) && isKnownWalkableCell(flankAFwd)) ||
-      (isKnownWalkableCell(flankB) && isKnownWalkableCell(flankBFwd)))
-  );
+  const aQuad = isKnownWalkableCell(flankA) && isKnownWalkableCell(flankAFwd);
+  const bQuad = isKnownWalkableCell(flankB) && isKnownWalkableCell(flankBFwd);
+  return (isKnownWalkableCell(mouthFwd) && (aQuad || bQuad)) || (aQuad && bQuad);
 }
 
 const CORRIDOR_GRAD_PREFIXES: Readonly<Record<FloorNumber, string>> = Object.freeze({

@@ -641,7 +641,7 @@ const REGISTERED_BOSS_SAVE_SPECS: Readonly<Partial<Record<BossArchetypeId, Regis
           ultimateId: 'kiln_inferno',
           element: 'earth',
           targetRow: 'all',
-          basePower: 108,
+          basePower: 76,
           pierceShield: true,
           chargeTurns: 2,
           interruptKinds: ['counter_element', 'min_weakness', 'charge_lock'],
@@ -656,7 +656,7 @@ const REGISTERED_BOSS_SAVE_SPECS: Readonly<Partial<Record<BossArchetypeId, Regis
           ultimateId: 'kiln_inferno',
           element: 'fire',
           targetRow: 'all',
-          basePower: 236,
+          basePower: 340,
           pierceShield: true,
           chargeTurns: 2,
           interruptKinds: ['counter_element', 'min_weakness', 'charge_lock'],
@@ -5597,10 +5597,7 @@ function isValidRunStateShape(
         (ev['finalPhase'] as number) > evSpec.maxPhases ||
         (ev['outcome'] === 'pacted' &&
           ((stats['pactsSucceeded'] as number) < 1 || (stats['pactsAttempted'] as number) < 1)) ||
-        ((ev['archetypeId'] === 'f3_abyss' || ev['archetypeId'] === 'f3_fume') &&
-          ev['outcome'] === 'slain' &&
-          ev['finalPhase'] === 1) ||
-        (ev['archetypeId'] === 'f3_kiln' && ev['finalPhase'] === 1) ||
+        (evSpec.maxPhases > 1 && (ev['finalPhase'] as number) < evSpec.maxPhases) ||
         dungeon['stairsUnlocked'] !== true ||
         !encounters.some(
           (enc) =>
@@ -5796,13 +5793,40 @@ function isValidRunStateShape(
           }
         }
       }
-      if (
-        evType === 'boss_charge_interrupted' &&
-        (pinnedBossSpec !== undefined
-          ? !bossSpecHasInterruptReason(pinnedBossSpec, ev['reason'])
-          : !floorBossSpecs.some((spec) => bossSpecHasInterruptReason(spec, ev['reason'])))
-      ) {
-        return false;
+      if (evType === 'boss_charge_interrupted') {
+        if (
+          pinnedBossSpec !== undefined
+            ? !bossSpecHasInterruptReason(pinnedBossSpec, ev['reason'])
+            : !floorBossSpecs.some((spec) => bossSpecHasInterruptReason(spec, ev['reason']))
+        ) {
+          return false;
+        }
+        const evPhase = ev['phase'];
+        if (evPhase !== undefined) {
+          if (
+            (evPhase !== 1 && evPhase !== 2 && evPhase !== 3) ||
+            (pinnedMaxPhase !== undefined && evPhase > pinnedMaxPhase)
+          ) {
+            return false;
+          }
+          const matchedCharge =
+            pinnedBossSpec !== undefined
+              ? pinnedBossSpec.phaseCharges[evPhase]
+              : floorBossSpecs.find(
+                  (spec) =>
+                    spec.phaseCharges[evPhase]?.ultimateId === ev['ultimateId'] &&
+                    spec.phaseCharges[evPhase]?.interruptKinds.includes(
+                      ev['reason'] as BossInterruptKind,
+                    ),
+                )?.phaseCharges[evPhase];
+          if (
+            matchedCharge === undefined ||
+            matchedCharge.ultimateId !== ev['ultimateId'] ||
+            !matchedCharge.interruptKinds.includes(ev['reason'] as BossInterruptKind)
+          ) {
+            return false;
+          }
+        }
       }
     }
     if (evType === 'vault_entered' || evType === 'vault_resolved') {

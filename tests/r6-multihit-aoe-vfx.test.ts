@@ -123,12 +123,19 @@ interface InternalCameraShake {
   readonly amplitude: number;
 }
 
+interface InternalParticle {
+  readonly active: boolean;
+  readonly kind: string;
+  readonly ageMs: number;
+}
+
 interface DirectorInternals {
   readonly stageEffects: InternalStageEffect[];
   readonly unitMotions: InternalUnitMotion[];
   readonly hitFlashes: Array<{ readonly unitId: string; readonly ageMs: number; readonly durationMs: number }>;
   readonly shakes: InternalCameraShake[];
   readonly pendingHitstops: Array<{ readonly delayRemainingMs: number; readonly durationMs: number }>;
+  readonly particles: InternalParticle[];
 }
 
 const ALL_ELEMENTS: readonly ElementId[] = ['metal', 'wood', 'water', 'fire', 'earth'];
@@ -2011,5 +2018,461 @@ describe('R7 Audit Regression Fixes (26b3d6e7)', () => {
     expect(sbFlashes.length).toBe(1);
     expect(sbFlashes[0]!.color).toBe(PALETTE.elWater);
     expect(sbFlashes[0]!.scale).toBeCloseTo(1.65, 4);
+  });
+});
+
+describe('R8 Audit Regression Fixes (e1424aec)', () => {
+  it('[R8-Cat3-1][P1] suppresses duplicate follow-up impact & shield-overlay particles on calm-mode (reducedStimulus) multi-hit while preserving full-motion staggered bursts', () => {
+    const calmOpts = { reducedMotion: false, reducedStimulus: true } as const;
+    const fullOpts = { reducedMotion: false, reducedStimulus: false } as const;
+
+    // 1. Single-hit neutral baseline vs 3-hit echo_flute neutral (delayMs: 0) under reducedStimulus
+    const singleHitDir = new BattleVfxDirector(calmOpts);
+    singleHitDir.trigger(
+      makeEvent({
+        id: 'r8_single_neutral',
+        kind: 'hit',
+        sourceId: 'ally_1',
+        targetId: 'foe_1',
+        value: 14,
+        effectiveness: 'neutral',
+      }),
+      {
+        sourcePos: BATTLE_STAGE_SLOTS.allyFront,
+        targetPos: BATTLE_STAGE_SLOTS.foeFront,
+        element: 'water',
+        skillTier: 'light',
+        delayMs: 0,
+      },
+    );
+    const singleHitCount = singleHitDir.getActiveParticleCount();
+    expect(singleHitCount).toBe(8);
+
+    const calmFluteNeutralDir = new BattleVfxDirector(calmOpts);
+    for (let i = 0; i < 3; i += 1) {
+      calmFluteNeutralDir.trigger(
+        makeEvent({
+          id: `r8_calm_flute_hit_${i}`,
+          kind: 'hit',
+          sourceId: 'ally_1',
+          targetId: 'foe_1',
+          value: 14,
+          effectiveness: 'neutral',
+        }),
+        {
+          sourcePos: BATTLE_STAGE_SLOTS.allyFront,
+          targetPos: BATTLE_STAGE_SLOTS.foeFront,
+          element: 'water',
+          skillTier: 'light',
+          delayMs: 0,
+          multiHitIndex: i,
+          multiHitTotal: 3,
+        },
+      );
+    }
+    expect(
+      calmFluteNeutralDir.getActiveParticleCount(),
+      'reducedStimulus 3-hit echo_flute neutral at delayMs=0 must spawn exact single-hit particle count (8, not 16)',
+    ).toBe(singleHitCount);
+    expect(
+      getInternals(calmFluteNeutralDir).stageEffects.filter((e) => e.kind === 'strike_arc').length,
+    ).toBe(1);
+
+    // 1b. echo_toll 3-foe x 2-hit AoE neutral under reducedStimulus (delayMs: 0): 15, not 24
+    const foeTargets: readonly Point2D[] = [
+      BATTLE_STAGE_SLOTS.foeFront,
+      BATTLE_STAGE_SLOTS.foeBackSlots[0],
+      BATTLE_STAGE_SLOTS.foeBackSlots[1],
+    ];
+    const calmTollNeutralDir = new BattleVfxDirector(calmOpts);
+    for (let hitIdx = 0; hitIdx < 2; hitIdx += 1) {
+      for (let t = 0; t < foeTargets.length; t += 1) {
+        calmTollNeutralDir.trigger(
+          makeEvent({
+            id: `r8_calm_toll_hit_${hitIdx}_${t}`,
+            kind: 'hit',
+            sourceId: 'ally_1',
+            targetId: `foe_${t + 1}`,
+            value: 6,
+            effectiveness: 'neutral',
+          }),
+          {
+            sourcePos: BATTLE_STAGE_SLOTS.allyFront,
+            targetPos: foeTargets[t],
+            element: 'earth',
+            skillTier: 'light',
+            isAoe: true,
+            delayMs: 0,
+            multiHitIndex: hitIdx,
+            multiHitTotal: 2,
+            aoeTargetIndex: t,
+            aoeTargetCount: 3,
+            aoeSpanPos: BATTLE_STAGE_SLOTS.foeBackSlots[1],
+          },
+        );
+      }
+    }
+    expect(
+      calmTollNeutralDir.getActiveParticleCount(),
+      'reducedStimulus echo_toll 3-foe x 2-hit neutral must spawn exact single-wave count (15, not 24)',
+    ).toBe(15);
+
+    // 2. Single-crit baseline vs 3-hit echo_flute crit (delayMs: 0) under reducedStimulus
+    const singleCritDir = new BattleVfxDirector(calmOpts);
+    singleCritDir.trigger(
+      makeEvent({
+        id: 'r8_single_crit',
+        kind: 'crit',
+        sourceId: 'ally_1',
+        targetId: 'foe_1',
+        value: 28,
+        effectiveness: 'neutral',
+      }),
+      {
+        sourcePos: BATTLE_STAGE_SLOTS.allyFront,
+        targetPos: BATTLE_STAGE_SLOTS.foeFront,
+        element: 'water',
+        skillTier: 'light',
+        delayMs: 0,
+      },
+    );
+    const singleCritCount = singleCritDir.getActiveParticleCount();
+    expect(singleCritCount).toBe(18);
+
+    const calmFluteCritDir = new BattleVfxDirector(calmOpts);
+    for (let i = 0; i < 3; i += 1) {
+      calmFluteCritDir.trigger(
+        makeEvent({
+          id: `r8_calm_flute_crit_${i}`,
+          kind: 'crit',
+          sourceId: 'ally_1',
+          targetId: 'foe_1',
+          value: 28,
+          effectiveness: 'neutral',
+        }),
+        {
+          sourcePos: BATTLE_STAGE_SLOTS.allyFront,
+          targetPos: BATTLE_STAGE_SLOTS.foeFront,
+          element: 'water',
+          skillTier: 'light',
+          delayMs: 0,
+          multiHitIndex: i,
+          multiHitTotal: 3,
+        },
+      );
+    }
+    expect(
+      calmFluteCritDir.getActiveParticleCount(),
+      'reducedStimulus 3-hit echo_flute crit at delayMs=0 must spawn exact single-crit particle count (18, not 38)',
+    ).toBe(singleCritCount);
+
+    // 2b. echo_toll 3-foe x 2-hit AoE crit under reducedStimulus (delayMs: 0): 36, not 57
+    const calmTollCritDir = new BattleVfxDirector(calmOpts);
+    for (let hitIdx = 0; hitIdx < 2; hitIdx += 1) {
+      for (let t = 0; t < foeTargets.length; t += 1) {
+        calmTollCritDir.trigger(
+          makeEvent({
+            id: `r8_calm_toll_crit_${hitIdx}_${t}`,
+            kind: 'crit',
+            sourceId: 'ally_1',
+            targetId: `foe_${t + 1}`,
+            value: 14,
+            effectiveness: 'neutral',
+          }),
+          {
+            sourcePos: BATTLE_STAGE_SLOTS.allyFront,
+            targetPos: foeTargets[t],
+            element: 'earth',
+            skillTier: 'light',
+            isAoe: true,
+            delayMs: 0,
+            multiHitIndex: hitIdx,
+            multiHitTotal: 2,
+            aoeTargetIndex: t,
+            aoeTargetCount: 3,
+            aoeSpanPos: BATTLE_STAGE_SLOTS.foeBackSlots[1],
+          },
+        );
+      }
+    }
+    expect(
+      calmTollCritDir.getActiveParticleCount(),
+      'reducedStimulus echo_toll 3-foe x 2-hit crit must spawn exact single-wave count (36, not 57)',
+    ).toBe(36);
+
+    // 3. 2-hit echo_seven_chords pierce (piercesShield: true, delayMs: 0) under reducedStimulus
+    const singlePierceDir = new BattleVfxDirector(calmOpts);
+    singlePierceDir.trigger(
+      makeEvent({
+        id: 'r8_single_pierce',
+        kind: 'hit',
+        sourceId: 'ally_1',
+        targetId: 'foe_1',
+        value: 18,
+        effectiveness: 'neutral',
+      }),
+      {
+        sourcePos: BATTLE_STAGE_SLOTS.allyFront,
+        targetPos: BATTLE_STAGE_SLOTS.foeFront,
+        element: 'water',
+        skillTier: 'light',
+        delayMs: 0,
+        piercesShield: true,
+      },
+    );
+    const singlePierceTotal = singlePierceDir.getActiveParticleCount();
+    const singlePierceSparks = getInternals(singlePierceDir).particles.filter(
+      (p) => p.active && p.kind === 'metal_gleam',
+    ).length;
+    expect(singlePierceSparks).toBe(4);
+    expect(singlePierceTotal).toBe(12);
+
+    const calmChordsPierceDir = new BattleVfxDirector(calmOpts);
+    for (let i = 0; i < 2; i += 1) {
+      calmChordsPierceDir.trigger(
+        makeEvent({
+          id: `r8_calm_chords_pierce_${i}`,
+          kind: 'hit',
+          sourceId: 'ally_1',
+          targetId: 'foe_1',
+          value: 18,
+          effectiveness: 'neutral',
+        }),
+        {
+          sourcePos: BATTLE_STAGE_SLOTS.allyFront,
+          targetPos: BATTLE_STAGE_SLOTS.foeFront,
+          element: 'water',
+          skillTier: 'light',
+          delayMs: 0,
+          multiHitIndex: i,
+          multiHitTotal: 2,
+          piercesShield: true,
+        },
+      );
+    }
+    const calmPierceSparks = getInternals(calmChordsPierceDir).particles.filter(
+      (p) => p.active && p.kind === 'metal_gleam',
+    ).length;
+    expect(
+      calmPierceSparks,
+      'reducedStimulus 2-hit echo_seven_chords pierce must spawn exact 4 metal_gleam pierce sparks (not 8)',
+    ).toBe(4);
+    expect(
+      calmChordsPierceDir.getActiveParticleCount(),
+      'reducedStimulus 2-hit echo_seven_chords pierce total must match single-hit total (12)',
+    ).toBe(singlePierceTotal);
+    expect(
+      getInternals(calmChordsPierceDir).stageEffects.filter((e) => e.kind === 'shield_pierce').length,
+    ).toBe(1);
+
+    // 3b. 2-hit crit pierce & 2-hit shield-absorb rebound under reducedStimulus
+    const calmChordsCritPierceDir = new BattleVfxDirector(calmOpts);
+    for (let i = 0; i < 2; i += 1) {
+      calmChordsCritPierceDir.trigger(
+        makeEvent({
+          id: `r8_calm_chords_crit_pierce_${i}`,
+          kind: 'crit',
+          sourceId: 'ally_1',
+          targetId: 'foe_1',
+          value: 32,
+          effectiveness: 'neutral',
+        }),
+        {
+          sourcePos: BATTLE_STAGE_SLOTS.allyFront,
+          targetPos: BATTLE_STAGE_SLOTS.foeFront,
+          element: 'water',
+          skillTier: 'light',
+          delayMs: 0,
+          multiHitIndex: i,
+          multiHitTotal: 2,
+          piercesShield: true,
+        },
+      );
+    }
+    expect(
+      getInternals(calmChordsCritPierceDir).particles.filter(
+        (p) => p.active && p.kind === 'metal_gleam',
+      ).length,
+    ).toBe(4);
+    expect(calmChordsCritPierceDir.getActiveParticleCount()).toBe(22);
+
+    const calmAbsorbMultiDir = new BattleVfxDirector(calmOpts);
+    for (let i = 0; i < 2; i += 1) {
+      calmAbsorbMultiDir.trigger(
+        makeEvent({
+          id: `r8_calm_absorb_${i}`,
+          kind: 'hit',
+          sourceId: 'ally_1',
+          targetId: 'foe_1',
+          value: 12,
+          effectiveness: 'neutral',
+        }),
+        {
+          sourcePos: BATTLE_STAGE_SLOTS.allyFront,
+          targetPos: BATTLE_STAGE_SLOTS.foeFront,
+          element: 'water',
+          skillTier: 'light',
+          delayMs: 0,
+          multiHitIndex: i,
+          multiHitTotal: 2,
+          shieldAbsorbed: 12,
+        },
+      );
+    }
+    expect(
+      getInternals(calmAbsorbMultiDir).particles.filter((p) => p.active && p.kind === 'shard').length,
+      'reducedStimulus 2-hit shield absorb must spawn exact 4 rebound shard sparks (not 8)',
+    ).toBe(4);
+    expect(calmAbsorbMultiDir.getActiveParticleCount()).toBe(12);
+    expect(
+      getInternals(calmAbsorbMultiDir).stageEffects.filter((e) => e.kind === 'shield_absorb').length,
+    ).toBe(1);
+
+    // 3b. [R8-Cat3-1-Edge][P2] Real-combat uni_rubble_ward: Hit #0 unshielded -> Hit #1 & Hit #2 shielded under reducedStimulus
+    // Hit #1 pushes the FIRST shield_absorb overlay (must emit its 4 rebound shard sparks), while Hit #2 coalesces (0 duplicate sparks).
+    const rubbleWardDir = new BattleVfxDirector(calmOpts);
+    for (let i = 0; i < 3; i += 1) {
+      rubbleWardDir.trigger(
+        makeEvent({
+          id: `r8_rubble_ward_hit_${i}`,
+          kind: 'hit',
+          sourceId: 'ally_1',
+          targetId: 'foe_1',
+          value: i === 0 ? 14 : 6,
+          effectiveness: 'neutral',
+        }),
+        {
+          sourcePos: BATTLE_STAGE_SLOTS.allyFront,
+          targetPos: BATTLE_STAGE_SLOTS.foeFront,
+          element: 'water',
+          skillTier: 'light',
+          delayMs: 0,
+          multiHitIndex: i,
+          multiHitTotal: 3,
+          shieldAbsorbed: i === 0 ? 0 : 7,
+        },
+      );
+    }
+    expect(
+      getInternals(rubbleWardDir).stageEffects.filter((e) => e.kind === 'shield_absorb').length,
+    ).toBe(1);
+    expect(
+      getInternals(rubbleWardDir).particles.filter((p) => p.active && p.kind === 'shard').length,
+      'uni_rubble_ward Hit #1 first shield_absorb overlay must emit 4 shard sparks while Hit #2 coalesced follow-up emits 0',
+    ).toBe(4);
+    expect(rubbleWardDir.getActiveParticleCount()).toBe(12);
+
+    // 3c. reducedMotion: true emits strictly 0 particles across multi-hit + shield overlay
+    const rmDir = new BattleVfxDirector({ reducedMotion: true, reducedStimulus: false });
+    for (let i = 0; i < 3; i += 1) {
+      rmDir.trigger(
+        makeEvent({
+          id: `r8_rm_hit_${i}`,
+          kind: 'crit',
+          sourceId: 'ally_1',
+          targetId: 'foe_1',
+          value: 28,
+          effectiveness: 'neutral',
+        }),
+        {
+          sourcePos: BATTLE_STAGE_SLOTS.allyFront,
+          targetPos: BATTLE_STAGE_SLOTS.foeFront,
+          element: 'water',
+          skillTier: 'light',
+          delayMs: 0,
+          multiHitIndex: i,
+          multiHitTotal: 3,
+          shieldAbsorbed: i === 0 ? 0 : 7,
+        },
+      );
+    }
+    expect(rmDir.getActiveParticleCount()).toBe(0);
+
+    // 4. Full motion (reducedMotion: false, reducedStimulus: false) 3-hit staggered (0/45/90ms) stays 100% unchanged
+    const fullFluteNeutralDir = new BattleVfxDirector(fullOpts);
+    for (let i = 0; i < 3; i += 1) {
+      fullFluteNeutralDir.trigger(
+        makeEvent({
+          id: `r8_full_flute_hit_${i}`,
+          kind: 'hit',
+          sourceId: 'ally_1',
+          targetId: 'foe_1',
+          value: 14,
+          effectiveness: 'neutral',
+        }),
+        {
+          sourcePos: BATTLE_STAGE_SLOTS.allyFront,
+          targetPos: BATTLE_STAGE_SLOTS.foeFront,
+          element: 'water',
+          skillTier: 'light',
+          delayMs: i * 45,
+          multiHitIndex: i,
+          multiHitTotal: 3,
+        },
+      );
+    }
+    expect(fullFluteNeutralDir.getActiveParticleCount()).toBe(16);
+    expect(fullFluteNeutralDir.getActiveParticleCount()).toBeGreaterThan(singleHitCount);
+
+    const fullFluteCritDir = new BattleVfxDirector(fullOpts);
+    for (let i = 0; i < 3; i += 1) {
+      fullFluteCritDir.trigger(
+        makeEvent({
+          id: `r8_full_flute_crit_${i}`,
+          kind: 'crit',
+          sourceId: 'ally_1',
+          targetId: 'foe_1',
+          value: 28,
+          effectiveness: 'neutral',
+        }),
+        {
+          sourcePos: BATTLE_STAGE_SLOTS.allyFront,
+          targetPos: BATTLE_STAGE_SLOTS.foeFront,
+          element: 'water',
+          skillTier: 'light',
+          delayMs: i * 45,
+          multiHitIndex: i,
+          multiHitTotal: 3,
+        },
+      );
+    }
+    expect(fullFluteCritDir.getActiveParticleCount()).toBe(38);
+    expect(fullFluteCritDir.getActiveParticleCount()).toBeGreaterThan(singleCritCount);
+
+    const fullChordsPierceDir = new BattleVfxDirector(fullOpts);
+    for (let i = 0; i < 2; i += 1) {
+      fullChordsPierceDir.trigger(
+        makeEvent({
+          id: `r8_full_chords_pierce_${i}`,
+          kind: 'hit',
+          sourceId: 'ally_1',
+          targetId: 'foe_1',
+          value: 18,
+          effectiveness: 'neutral',
+        }),
+        {
+          sourcePos: BATTLE_STAGE_SLOTS.allyFront,
+          targetPos: BATTLE_STAGE_SLOTS.foeFront,
+          element: 'water',
+          skillTier: 'light',
+          delayMs: i * 45,
+          multiHitIndex: i,
+          multiHitTotal: 2,
+          piercesShield: true,
+        },
+      );
+    }
+    expect(
+      getInternals(fullChordsPierceDir).particles.filter(
+        (p) => p.active && p.kind === 'metal_gleam',
+      ).length,
+    ).toBe(8);
+    expect(fullChordsPierceDir.getActiveParticleCount()).toBe(20);
+    expect(fullChordsPierceDir.getActiveParticleCount()).toBeGreaterThan(singlePierceTotal);
+
+    // Clean render check on calm pierce director
+    const rec = createRecorder(false);
+    calmChordsPierceDir.draw(rec.ctx, VIEWPORT.width, VIEWPORT.height, 'world');
+    assertCleanCanvas(rec);
   });
 });

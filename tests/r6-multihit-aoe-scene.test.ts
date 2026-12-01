@@ -31,7 +31,7 @@ vi.mock('phaser', () => ({
   },
 }));
 
-import type { NightcodexAudio } from '../src/audio/synth';
+import { NightcodexAudio, type ElementalCombatSfxParams } from '../src/audio/synth';
 import { CONTENT_PACK } from '../src/data/content-pack';
 import { BATTLE_STAGE_SLOTS, VIEWPORT, type Point2D } from '../src/render/coords';
 import type { BattleVfxDirector } from '../src/render/vfx';
@@ -138,8 +138,31 @@ interface SceneInternals {
   scratchMultiHitCountByKey: Map<string, number>;
   scratchMultiHitSeenByKey: Map<string, number>;
   scratchPreMultiHitSeenByKey: Map<string, number>;
+  scratchCalmMultiHitBestIdxByKey: Map<string, number>;
+  scratchCalmMultiHitBestRankByKey: Map<string, number>;
   scratchAoeWaveBestIdxByKey: Map<string, number>;
   scratchAoeWaveBestRankByKey: Map<string, number>;
+  scratchDeferredAudioBeats: Set<number>;
+  scratchDeferredAoeWaveSfx: Array<
+    | {
+        readonly kind: 'elemental';
+        readonly beat: number;
+        readonly delaySec: number;
+        readonly kindPriority: number;
+        readonly eventIdx: number;
+        readonly params: ElementalCombatSfxParams;
+      }
+    | {
+        readonly kind: 'battle_event';
+        readonly beat: number;
+        readonly delaySec: number;
+        readonly kindPriority: number;
+        readonly eventIdx: number;
+        readonly battleEv: BattleEventView;
+        readonly element: 'metal' | 'wood' | 'water' | 'fire' | 'earth' | undefined;
+        readonly audioDelaySec: number | undefined;
+      }
+  >;
   scratchAoeTargetCountByKey: Map<string, number>;
   scratchAoeTargetIdxByKey: Map<string, number>;
   scratchAoeFarthestPosByKey: Map<string, Point2D>;
@@ -337,6 +360,190 @@ function makeRunBase(seed = 601): RunState {
     starterParty: [{ speciesId: 'echo_eave' }],
     content: CONTENT_PACK,
   });
+}
+
+class MockRecordingAudioParam {
+  public value: number;
+  public firstSetValue: number | null = null;
+  public firstSetTime: number | null = null;
+  public maxLinearTarget = 0;
+
+  constructor(defaultValue: number) {
+    this.value = defaultValue;
+  }
+
+  public setValueAtTime(v: number, t: number): this {
+    this.value = v;
+    if (this.firstSetValue === null) {
+      this.firstSetValue = v;
+      this.firstSetTime = t;
+    }
+    return this;
+  }
+
+  public linearRampToValueAtTime(v: number, _t: number): this {
+    this.value = v;
+    if (v > this.maxLinearTarget) {
+      this.maxLinearTarget = v;
+    }
+    return this;
+  }
+
+  public exponentialRampToValueAtTime(v: number, _t: number): this {
+    this.value = v;
+    return this;
+  }
+
+  public cancelAndHoldAtTime(_t: number): this {
+    return this;
+  }
+
+  public cancelScheduledValues(_t: number): this {
+    return this;
+  }
+}
+
+class MockRecordingAudioNode {
+  public readonly connectedTargets: unknown[] = [];
+
+  public connect<T>(dest: T): T {
+    this.connectedTargets.push(dest);
+    return dest;
+  }
+
+  public disconnect(): void {}
+}
+
+class MockRecordingGainNode extends MockRecordingAudioNode {
+  public readonly gain = new MockRecordingAudioParam(1);
+}
+
+class MockRecordingOscillatorNode extends MockRecordingAudioNode {
+  public type: OscillatorType = 'sine';
+  public readonly frequency = new MockRecordingAudioParam(440);
+  public startTime: number | null = null;
+  public stopTime: number | null = null;
+  public onended: ((this: AudioScheduledSourceNode, ev: Event) => unknown) | null = null;
+
+  public start(when = 0): void {
+    this.startTime = when;
+  }
+
+  public stop(when = 0): void {
+    this.stopTime = when;
+  }
+}
+
+class MockRecordingBufferSourceNode extends MockRecordingAudioNode {
+  public buffer: AudioBuffer | null = null;
+  public loop = false;
+  public startTime: number | null = null;
+  public onended: ((this: AudioScheduledSourceNode, ev: Event) => unknown) | null = null;
+
+  public start(when = 0): void {
+    this.startTime = when;
+  }
+
+  public stop(): void {}
+}
+
+class MockRecordingAudioContext {
+  public state: AudioContextState = 'running';
+  public currentTime: number;
+  public readonly sampleRate = 44100;
+  public readonly destination = new MockRecordingAudioNode();
+  public readonly oscillators: MockRecordingOscillatorNode[] = [];
+  public readonly bufferSources: MockRecordingBufferSourceNode[] = [];
+  public readonly gains: MockRecordingGainNode[] = [];
+
+  constructor(initialTimeSec = 2.0) {
+    this.currentTime = initialTimeSec;
+  }
+
+  public asAudioContext(): AudioContext {
+    return this as unknown as AudioContext;
+  }
+
+  public resume(): Promise<void> {
+    this.state = 'running';
+    return Promise.resolve();
+  }
+
+  public close(): Promise<void> {
+    this.state = 'closed';
+    return Promise.resolve();
+  }
+
+  public createGain(): MockRecordingGainNode {
+    const node = new MockRecordingGainNode();
+    this.gains.push(node);
+    return node;
+  }
+
+  public createDynamicsCompressor(): MockRecordingAudioNode & {
+    readonly threshold: MockRecordingAudioParam;
+    readonly knee: MockRecordingAudioParam;
+    readonly ratio: MockRecordingAudioParam;
+    readonly attack: MockRecordingAudioParam;
+    readonly release: MockRecordingAudioParam;
+  } {
+    return Object.assign(new MockRecordingAudioNode(), {
+      threshold: new MockRecordingAudioParam(-24),
+      knee: new MockRecordingAudioParam(30),
+      ratio: new MockRecordingAudioParam(12),
+      attack: new MockRecordingAudioParam(0.003),
+      release: new MockRecordingAudioParam(0.25),
+    });
+  }
+
+  public createBiquadFilter(): MockRecordingAudioNode & {
+    type: BiquadFilterType;
+    readonly frequency: MockRecordingAudioParam;
+    readonly Q: MockRecordingAudioParam;
+  } {
+    return Object.assign(new MockRecordingAudioNode(), {
+      type: 'lowpass' as BiquadFilterType,
+      frequency: new MockRecordingAudioParam(350),
+      Q: new MockRecordingAudioParam(1),
+    });
+  }
+
+  public createOscillator(): MockRecordingOscillatorNode {
+    const node = new MockRecordingOscillatorNode();
+    this.oscillators.push(node);
+    return node;
+  }
+
+  public createBuffer(channels: number, length: number, sampleRate: number): AudioBuffer {
+    const buffers = Array.from({ length: channels }, () => new Float32Array(length));
+    return {
+      numberOfChannels: channels,
+      length,
+      sampleRate,
+      duration: length / sampleRate,
+      getChannelData: (idx: number) => buffers[idx] ?? new Float32Array(length),
+    } as unknown as AudioBuffer;
+  }
+
+  public createBufferSource(): MockRecordingBufferSourceNode {
+    const node = new MockRecordingBufferSourceNode();
+    this.bufferSources.push(node);
+    return node;
+  }
+}
+
+function attachRecordingAudio(
+  scene: SceneInternals,
+  initialTimeSec = 2.0,
+): { readonly mockCtx: MockRecordingAudioContext; readonly audio: NightcodexAudio } {
+  scene.audio.dispose();
+  const mockCtx = new MockRecordingAudioContext(initialTimeSec);
+  const audio = new NightcodexAudio({
+    createContext: () => mockCtx.asAudioContext(),
+  });
+  expect(audio.unlock()).toBe(true);
+  scene.audio = audio;
+  return { mockCtx, audio };
 }
 
 afterEach(() => {
@@ -668,9 +875,9 @@ describe('R6 Track C: ExploreScene Multi-Hit Stagger, AoE Cross-Row Sweep Anchor
   });
 
   // ---------------------------------------------------------------------------
-  // 2. Multi-hit under reducedMotion collapses stagger to 0ms while forwarding metadata
+  // 2. Multi-hit under reducedMotion collapses stagger to 0ms & emits 1 calm voice
   // ---------------------------------------------------------------------------
-  it('collapses echo_flute stagger to 0ms under reducedMotion while still forwarding multiHitIndex and multiHitTotal', () => {
+  it('collapses echo_flute stagger to 0ms under reducedMotion while forwarding VFX multiHitIndex/Total and emitting 1 calm non-flamming audio voice', () => {
     const scene = createBootedScene({ osReducedMotion: true });
     scene.reducedMotion = true;
     try {
@@ -727,20 +934,23 @@ describe('R6 Track C: ExploreScene Multi-Hit Stagger, AoE Cross-Row Sweep Anchor
       );
 
       expect(vfxSpy).toHaveBeenCalledTimes(3);
-      expect(elemSfxSpy).toHaveBeenCalledTimes(3);
       for (let i = 0; i < 3; i += 1) {
         expect(vfxSpy.mock.calls[i]?.[1]?.delayMs).toBeUndefined();
         expect(vfxSpy.mock.calls[i]?.[1]).toMatchObject({
           multiHitIndex: i,
           multiHitTotal: 3,
         });
-        expect(elemSfxSpy.mock.calls[i]?.[0]?.delaySec).toBeUndefined();
-        expect(elemSfxSpy.mock.calls[i]?.[0]).toMatchObject({
-          element: 'wood',
-          multiHitIndex: i,
-          multiHitTotal: 3,
-        });
       }
+      // [R8-Cat4-1] Calm mode emits EXACTLY 1 clean wood voice at 0s (no 22ms/44ms flam, base 1.0x pitch/body)
+      expect(elemSfxSpy).toHaveBeenCalledTimes(1);
+      expect(elemSfxSpy.mock.calls[0]?.[0]).toMatchObject({
+        element: 'wood',
+        relation: 'neutral',
+        isCrit: false,
+      });
+      expect(elemSfxSpy.mock.calls[0]?.[0]?.delaySec).toBeUndefined();
+      expect(elemSfxSpy.mock.calls[0]?.[0]?.multiHitIndex).toBeUndefined();
+      expect(elemSfxSpy.mock.calls[0]?.[0]?.multiHitTotal).toBeUndefined();
     } finally {
       scene.dispose();
     }
@@ -1355,8 +1565,12 @@ describe('R6 Track C: ExploreScene Multi-Hit Stagger, AoE Cross-Row Sweep Anchor
       expect(scene.scratchMultiHitCountByKey).toBeInstanceOf(Map);
       expect(scene.scratchMultiHitSeenByKey).toBeInstanceOf(Map);
       expect(scene.scratchPreMultiHitSeenByKey).toBeInstanceOf(Map);
+      expect(scene.scratchCalmMultiHitBestIdxByKey).toBeInstanceOf(Map);
+      expect(scene.scratchCalmMultiHitBestRankByKey).toBeInstanceOf(Map);
       expect(scene.scratchAoeWaveBestIdxByKey).toBeInstanceOf(Map);
       expect(scene.scratchAoeWaveBestRankByKey).toBeInstanceOf(Map);
+      expect(scene.scratchDeferredAudioBeats).toBeInstanceOf(Set);
+      expect(Array.isArray(scene.scratchDeferredAoeWaveSfx)).toBe(true);
       expect(scene.scratchAoeTargetCountByKey).toBeInstanceOf(Map);
       expect(scene.scratchAoeTargetIdxByKey).toBeInstanceOf(Map);
       expect(scene.scratchAoeFarthestPosByKey).toBeInstanceOf(Map);
@@ -1368,8 +1582,19 @@ describe('R6 Track C: ExploreScene Multi-Hit Stagger, AoE Cross-Row Sweep Anchor
         scene.scratchMultiHitCountByKey.set('k', 3);
         scene.scratchMultiHitSeenByKey.set('k', 2);
         scene.scratchPreMultiHitSeenByKey.set('k', 2);
+        scene.scratchCalmMultiHitBestIdxByKey.set('0|a0|f0|echo_flute', 2);
+        scene.scratchCalmMultiHitBestRankByKey.set('0|a0|f0|echo_flute', 6);
         scene.scratchAoeWaveBestIdxByKey.set('0|a0|echo_toll|0', 1);
         scene.scratchAoeWaveBestRankByKey.set('0|a0|echo_toll|0', 6);
+        scene.scratchDeferredAudioBeats.add(0);
+        scene.scratchDeferredAoeWaveSfx.push({
+          kind: 'elemental',
+          beat: 0,
+          delaySec: 0.045,
+          kindPriority: 0,
+          eventIdx: 1,
+          params: { element: 'earth', tier: 'light', relation: 'neutral', isCrit: false },
+        });
         scene.scratchAoeTargetCountByKey.set('k', 3);
         scene.scratchAoeTargetIdxByKey.set('k|f0', 0);
         scene.scratchAoeFarthestPosByKey.set('k', BATTLE_STAGE_SLOTS.foeBackSlots[1]);
@@ -1382,8 +1607,12 @@ describe('R6 Track C: ExploreScene Multi-Hit Stagger, AoE Cross-Row Sweep Anchor
         expect(scene.scratchMultiHitCountByKey.size).toBe(0);
         expect(scene.scratchMultiHitSeenByKey.size).toBe(0);
         expect(scene.scratchPreMultiHitSeenByKey.size).toBe(0);
+        expect(scene.scratchCalmMultiHitBestIdxByKey.size).toBe(0);
+        expect(scene.scratchCalmMultiHitBestRankByKey.size).toBe(0);
         expect(scene.scratchAoeWaveBestIdxByKey.size).toBe(0);
         expect(scene.scratchAoeWaveBestRankByKey.size).toBe(0);
+        expect(scene.scratchDeferredAudioBeats.size).toBe(0);
+        expect(scene.scratchDeferredAoeWaveSfx.length).toBe(0);
         expect(scene.scratchAoeTargetCountByKey.size).toBe(0);
         expect(scene.scratchAoeTargetIdxByKey.size).toBe(0);
         expect(scene.scratchAoeFarthestPosByKey.size).toBe(0);
@@ -1812,7 +2041,7 @@ describe('R6 Track C: ExploreScene Multi-Hit Stagger, AoE Cross-Row Sweep Anchor
       const elemSfxSpy = vi.spyOn(scene.audio, 'playElementalCombatSfx');
       const runBase = makeRunBase(710);
 
-      // (a) OS reducedStimulus collapses ALL 3 echo_flute hits to delayMs === 0 and audioDelaySec === 0 (zero 22Hz stagger leak!)
+      // (a) OS reducedStimulus collapses ALL 3 echo_flute hits to delayMs === 0 and emits EXACTLY 1 calm non-flamming audio voice at 0s
       const battle = makeThreeFoeBattleView({
         recentEvents: [
           { id: 'sim_110_0', kind: 'hit', sourceId: 'a0', targetId: 'f0', value: 9, effectiveness: 'neutral', label: '9' },
@@ -1837,28 +2066,31 @@ describe('R6 Track C: ExploreScene Multi-Hit Stagger, AoE Cross-Row Sweep Anchor
       );
 
       expect(vfxSpy).toHaveBeenCalledTimes(3);
-      expect(elemSfxSpy).toHaveBeenCalledTimes(3);
       for (let i = 0; i < 3; i += 1) {
         expect(vfxSpy.mock.calls[i]?.[1]?.delayMs ?? 0).toBe(0);
         expect(vfxSpy.mock.calls[i]?.[1]).toMatchObject({
           multiHitIndex: i,
           multiHitTotal: 3,
         });
-        expect(elemSfxSpy.mock.calls[i]?.[0]?.delaySec ?? 0).toBe(0);
-        expect(elemSfxSpy.mock.calls[i]?.[0]).toMatchObject({
-          element: 'wood',
-          multiHitIndex: i,
-          multiHitTotal: 3,
-        });
       }
+      expect(elemSfxSpy).toHaveBeenCalledTimes(1);
+      expect(elemSfxSpy.mock.calls[0]?.[0]?.delaySec ?? 0).toBe(0);
+      expect(elemSfxSpy.mock.calls[0]?.[0]).toMatchObject({
+        element: 'wood',
+        relation: 'neutral',
+        isCrit: false,
+      });
+      expect(elemSfxSpy.mock.calls[0]?.[0]?.multiHitIndex).toBeUndefined();
+      expect(elemSfxSpy.mock.calls[0]?.[0]?.multiHitTotal).toBeUndefined();
 
-      // Beat-0 6-hit echo_flute -> Beat-1 foe counter under OS reducedStimulus: all 6 hits collapse to 0ms and Beat-1 stays at 200ms
+      // Beat-0 6-hit echo_flute -> Beat-1 foe counter under OS reducedStimulus:
+      // all 6 VFX hits collapse to 0ms, audio emits 1 calm voice at 0s + 1 Beat-1 counter at 0.2s
       vfxSpy.mockClear();
       elemSfxSpy.mockClear();
       const beat0SixCalmBattle = makeThreeFoeBattleView({
         recentEvents: [
           ...Array.from({ length: 6 }, (_, i) => ({
-            id: `sim_110b_${i}`,
+            id: `sim_1100_${i}`,
             kind: 'hit' as const,
             sourceId: 'a0',
             targetId: 'f0',
@@ -1866,7 +2098,7 @@ describe('R6 Track C: ExploreScene Multi-Hit Stagger, AoE Cross-Row Sweep Anchor
             effectiveness: 'neutral' as const,
             label: '5',
           })),
-          { id: 'sim_110b_6', kind: 'hit', sourceId: 'f0', targetId: 'a0', value: 10, effectiveness: 'neutral', label: '10' },
+          { id: 'sim_1100_6', kind: 'hit', sourceId: 'f0', targetId: 'a0', value: 10, effectiveness: 'neutral', label: '10' },
         ],
       });
       const beat0SixCalmSim: SimEvent[] = [
@@ -1883,17 +2115,24 @@ describe('R6 Track C: ExploreScene Multi-Hit Stagger, AoE Cross-Row Sweep Anchor
         { type: 'attack_resolved', actorUid: 'f0', targetUid: 'a0', skillId: 'uni_stone_step', damage: 10, relation: 'neutral', isCrit: false, blockedByShield: 0 },
       ];
       scene.triggerFeedbackForStep(
-        { ...runBase, tick: 110, phase: 'battle', lastEvents: beat0SixCalmSim },
+        { ...runBase, tick: 1100, phase: 'battle', lastEvents: beat0SixCalmSim },
         { ...scene.currentVm, phase: 'battle', battle: beat0SixCalmBattle },
         beat0SixCalmBattle,
       );
       expect(vfxSpy).toHaveBeenCalledTimes(7);
       for (let i = 0; i < 6; i += 1) {
         expect(vfxSpy.mock.calls[i]?.[1]?.delayMs ?? 0).toBe(0);
-        expect(elemSfxSpy.mock.calls[i]?.[0]?.delaySec ?? 0).toBe(0);
+        expect(vfxSpy.mock.calls[i]?.[1]).toMatchObject({
+          multiHitIndex: i,
+          multiHitTotal: 6,
+        });
       }
       expect(vfxSpy.mock.calls[6]?.[1]?.delayMs).toBe(200);
-      expect(elemSfxSpy.mock.calls[6]?.[0]?.delaySec).toBeCloseTo(0.2, 5);
+      expect(elemSfxSpy).toHaveBeenCalledTimes(2);
+      expect(elemSfxSpy.mock.calls[0]?.[0]?.delaySec ?? 0).toBe(0);
+      expect(elemSfxSpy.mock.calls[0]?.[0]?.multiHitIndex).toBeUndefined();
+      expect(elemSfxSpy.mock.calls[0]?.[0]?.multiHitTotal).toBeUndefined();
+      expect(elemSfxSpy.mock.calls[1]?.[0]?.delaySec).toBeCloseTo(0.2, 5);
 
       // (b) secret_room_claimed with unknown relicId falls back safely without crashing & plays unlock-chime
       const cueSpy = vi.spyOn(scene.audio, 'playCue');
@@ -2093,12 +2332,786 @@ describe('R6 Track C: ExploreScene Multi-Hit Stagger, AoE Cross-Row Sweep Anchor
       expect(faintWave1?.isAoe).toBeUndefined();
       expect(faintWave1?.delaySec).toBeCloseTo(0.045, 5);
 
-      // All 3 new scratch maps cleared cleanly after step
+      // All scratch maps cleared cleanly after step
       expect(scene.scratchPreMultiHitSeenByKey.size).toBe(0);
+      expect(scene.scratchCalmMultiHitBestIdxByKey.size).toBe(0);
+      expect(scene.scratchCalmMultiHitBestRankByKey.size).toBe(0);
       expect(scene.scratchAoeWaveBestIdxByKey.size).toBe(0);
       expect(scene.scratchAoeWaveBestRankByKey.size).toBe(0);
+      expect(scene.scratchDeferredAoeWaveSfx.length).toBe(0);
     } finally {
       scene.dispose();
+    }
+  });
+
+  // ---------------------------------------------------------------------------
+  // 13. [R8-Cat4-1][P1] Case A1 — Calm (reducedMotion & OS reducedStimulus) single-target multi-hit
+  // ---------------------------------------------------------------------------
+  it('[R8-Cat4-1][P1] Case A1: collapses echo_flute 3-hit under reducedMotion & OS reducedStimulus to 1 calm voice at 0s (promoting Hit-2 crit, zero 22ms/44ms flams, zero dropped hits)', () => {
+    const calmModes = [
+      { label: 'reducedMotion', osReducedMotion: true, setReducedMotion: true },
+      { label: 'osReducedStimulus', osReducedMotion: true, setReducedMotion: false },
+    ] as const;
+
+    for (const mode of calmModes) {
+      const scene = createBootedScene({ osReducedMotion: mode.osReducedMotion });
+      scene.reducedMotion = mode.setReducedMotion;
+      try {
+        expect(scene.reducedMotion || scene.reducedStimulus, `${mode.label} calm active`).toBe(true);
+        const { mockCtx } = attachRecordingAudio(scene, 2.0);
+        const vfxSpy = vi.spyOn(scene.vfx, 'trigger');
+        const elemSfxSpy = vi.spyOn(scene.audio, 'playElementalCombatSfx');
+        const runBase = makeRunBase(730);
+
+        // (a) 3-hit echo_flute where Hit #2 crits -> promotes Hit #2 crit into the single calm voice at 0s
+        const hit2CritBattle = makeThreeFoeBattleView({
+          recentEvents: [
+            { id: 'sim_130_0', kind: 'hit', sourceId: 'a0', targetId: 'f0', value: 9, effectiveness: 'neutral', label: '9' },
+            { id: 'sim_130_1', kind: 'hit', sourceId: 'a0', targetId: 'f0', value: 9, effectiveness: 'neutral', label: '9' },
+            { id: 'sim_130_2', kind: 'crit', sourceId: 'a0', targetId: 'f0', value: 16, effectiveness: 'neutral', label: '16!' },
+          ],
+        });
+        const hit2CritSim: SimEvent[] = [
+          { type: 'attack_resolved', actorUid: 'a0', targetUid: 'f0', skillId: 'echo_flute', damage: 9, relation: 'neutral', isCrit: false, blockedByShield: 0 },
+          { type: 'attack_resolved', actorUid: 'a0', targetUid: 'f0', skillId: 'echo_flute', damage: 9, relation: 'neutral', isCrit: false, blockedByShield: 0 },
+          { type: 'attack_resolved', actorUid: 'a0', targetUid: 'f0', skillId: 'echo_flute', damage: 16, relation: 'neutral', isCrit: true, blockedByShield: 0 },
+        ];
+
+        scene.triggerFeedbackForStep(
+          { ...runBase, tick: 130, phase: 'battle', lastEvents: hit2CritSim },
+          { ...scene.currentVm, phase: 'battle', battle: hit2CritBattle },
+          hit2CritBattle,
+        );
+
+        // VFX still receives all 3 hits at 0ms with multiHitIndex/multiHitTotal so vfx.ts coalesces cleanly
+        expect(vfxSpy, `${mode.label} vfx count`).toHaveBeenCalledTimes(3);
+        for (let i = 0; i < 3; i += 1) {
+          expect(vfxSpy.mock.calls[i]?.[1]?.delayMs ?? 0, `${mode.label} vfx delayMs`).toBe(0);
+          expect(vfxSpy.mock.calls[i]?.[1], `${mode.label} vfx meta`).toMatchObject({
+            multiHitIndex: i,
+            multiHitTotal: 3,
+          });
+        }
+
+        // Audio emits EXACTLY 1 calm voice at 0s with Hit #2's crit promoted & base 1.0x pitch/body
+        expect(elemSfxSpy, `${mode.label} single calm voice`).toHaveBeenCalledTimes(1);
+        expect(elemSfxSpy.mock.results[0]?.value, `${mode.label} not dropped by limiter`).toBe(true);
+        expect(elemSfxSpy.mock.calls[0]?.[0], `${mode.label} promoted crit params`).toMatchObject({
+          element: 'wood',
+          relation: 'neutral',
+          isCrit: true,
+        });
+        expect(elemSfxSpy.mock.calls[0]?.[0]?.delaySec).toBeUndefined();
+        expect(elemSfxSpy.mock.calls[0]?.[0]?.multiHitIndex).toBeUndefined();
+        expect(elemSfxSpy.mock.calls[0]?.[0]?.multiHitTotal).toBeUndefined();
+
+        // Real NightcodexAudio schedule check: 1 primary wood body knock at exact t = 2.000s (196Hz 1.0x pitch),
+        // ZERO secondary 22ms/44ms micro-stagger comb-filter flams!
+        const woodBodyOscs = mockCtx.oscillators.filter(
+          (osc) => osc.type === 'triangle' && osc.frequency.firstSetValue !== null && osc.frequency.firstSetValue >= 180 && osc.frequency.firstSetValue <= 220,
+        );
+        expect(woodBodyOscs, `${mode.label} exact 1 wood body voice (no 22ms/44ms flam)`).toHaveLength(1);
+        expect(woodBodyOscs[0]?.startTime, `${mode.label} onset at 0ms`).toBeCloseTo(2.0, 5);
+        expect(woodBodyOscs[0]?.frequency.firstSetValue, `${mode.label} base 1.0x pitch (196Hz)`).toBeCloseTo(196.0, 3);
+
+        // (b) Neutral 3-hit echo_flute at t = 3.0s -> still EXACTLY 1 played voice, 0 dropped, strict tie-break to Hit #0
+        mockCtx.currentTime = 3.0;
+        const oscOffsetBeforeNeutral = mockCtx.oscillators.length;
+        vfxSpy.mockClear();
+        elemSfxSpy.mockClear();
+        const neutralBattle = makeThreeFoeBattleView({
+          recentEvents: [
+            { id: 'sim_131_0', kind: 'hit', sourceId: 'a0', targetId: 'f0', value: 8, effectiveness: 'neutral', label: '8' },
+            { id: 'sim_131_1', kind: 'hit', sourceId: 'a0', targetId: 'f0', value: 8, effectiveness: 'neutral', label: '8' },
+            { id: 'sim_131_2', kind: 'hit', sourceId: 'a0', targetId: 'f0', value: 8, effectiveness: 'neutral', label: '8' },
+          ],
+        });
+        const neutralSim: SimEvent[] = [
+          { type: 'attack_resolved', actorUid: 'a0', targetUid: 'f0', skillId: 'echo_flute', damage: 8, relation: 'neutral', isCrit: false, blockedByShield: 0 },
+          { type: 'attack_resolved', actorUid: 'a0', targetUid: 'f0', skillId: 'echo_flute', damage: 8, relation: 'neutral', isCrit: false, blockedByShield: 3 },
+          { type: 'attack_resolved', actorUid: 'a0', targetUid: 'f0', skillId: 'echo_flute', damage: 8, relation: 'neutral', isCrit: false, blockedByShield: 3 },
+        ];
+        scene.triggerFeedbackForStep(
+          { ...runBase, tick: 131, phase: 'battle', lastEvents: neutralSim },
+          { ...scene.currentVm, phase: 'battle', battle: neutralBattle },
+          neutralBattle,
+        );
+        expect(elemSfxSpy, `${mode.label} neutral single voice`).toHaveBeenCalledTimes(1);
+        expect(elemSfxSpy.mock.results[0]?.value, `${mode.label} neutral not dropped`).toBe(true);
+        // Hit #0 wins equal-rank tie-break over Hit #1/#2 (shieldAbsorbed stays undefined from Hit #0!)
+        expect(elemSfxSpy.mock.calls[0]?.[0]?.shieldAbsorbed).toBeUndefined();
+        const neutralWoodOscs = mockCtx.oscillators
+          .slice(oscOffsetBeforeNeutral)
+          .filter(
+            (osc) => osc.type === 'triangle' && osc.frequency.firstSetValue !== null && osc.frequency.firstSetValue >= 180 && osc.frequency.firstSetValue <= 220,
+          );
+        expect(neutralWoodOscs, `${mode.label} neutral exact 1 voice`).toHaveLength(1);
+        expect(neutralWoodOscs[0]?.startTime).toBeCloseTo(3.0, 5);
+
+        expect(scene.scratchCalmMultiHitBestIdxByKey.size).toBe(0);
+        expect(scene.scratchCalmMultiHitBestRankByKey.size).toBe(0);
+      } finally {
+        scene.dispose();
+      }
+    }
+  });
+
+  // ---------------------------------------------------------------------------
+  // 14. [R8-Cat4-1][P1] Case A2 — Calm (reducedMotion & OS reducedStimulus) multi-hit AoE (echo_toll)
+  // ---------------------------------------------------------------------------
+  it('[R8-Cat4-1][P1] Case A2: collapses echo_toll 3-foe x 2-hit under reducedMotion & OS reducedStimulus to 1 calm isAoe voice at 0s (promoting Wave-1 Target-2 crit, zero 22ms double-tap flam)', () => {
+    const calmModes = [
+      { label: 'reducedMotion', osReducedMotion: true, setReducedMotion: true },
+      { label: 'osReducedStimulus', osReducedMotion: true, setReducedMotion: false },
+    ] as const;
+
+    for (const mode of calmModes) {
+      const scene = createBootedScene({ osReducedMotion: mode.osReducedMotion });
+      scene.reducedMotion = mode.setReducedMotion;
+      try {
+        expect(scene.reducedMotion || scene.reducedStimulus, `${mode.label} calm active`).toBe(true);
+        const { mockCtx } = attachRecordingAudio(scene, 2.0);
+        const vfxSpy = vi.spyOn(scene.vfx, 'trigger');
+        const elemSfxSpy = vi.spyOn(scene.audio, 'playElementalCombatSfx');
+        const runBase = makeRunBase(740);
+
+        // (a) 3-foe x 2-hit echo_toll where Wave-1 Target-2 (f2, idx 5) crits ->
+        //     EXACTLY 1 calm audio voice at 0s with isAoe: true, isCrit: true, base 1.0x pitch (no 22ms double-tap!)
+        const wave1CritBattle = makeThreeFoeBattleView({
+          recentEvents: [
+            { id: 'sim_140_0', kind: 'hit', sourceId: 'a0', targetId: 'f0', value: 6, effectiveness: 'neutral', label: '6' },
+            { id: 'sim_140_1', kind: 'hit', sourceId: 'a0', targetId: 'f0', value: 6, effectiveness: 'neutral', label: '6' },
+            { id: 'sim_140_2', kind: 'hit', sourceId: 'a0', targetId: 'f1', value: 6, effectiveness: 'neutral', label: '6' },
+            { id: 'sim_140_3', kind: 'hit', sourceId: 'a0', targetId: 'f1', value: 6, effectiveness: 'neutral', label: '6' },
+            { id: 'sim_140_4', kind: 'hit', sourceId: 'a0', targetId: 'f2', value: 6, effectiveness: 'neutral', label: '6' },
+            { id: 'sim_140_5', kind: 'crit', sourceId: 'a0', targetId: 'f2', value: 12, effectiveness: 'neutral', label: '12!' },
+          ],
+        });
+        const wave1CritSim: SimEvent[] = [
+          { type: 'attack_resolved', actorUid: 'a0', targetUid: 'f0', skillId: 'echo_toll', damage: 6, relation: 'neutral', isCrit: false, blockedByShield: 0 },
+          { type: 'attack_resolved', actorUid: 'a0', targetUid: 'f0', skillId: 'echo_toll', damage: 6, relation: 'neutral', isCrit: false, blockedByShield: 0 },
+          { type: 'attack_resolved', actorUid: 'a0', targetUid: 'f1', skillId: 'echo_toll', damage: 6, relation: 'neutral', isCrit: false, blockedByShield: 0 },
+          { type: 'attack_resolved', actorUid: 'a0', targetUid: 'f1', skillId: 'echo_toll', damage: 6, relation: 'neutral', isCrit: false, blockedByShield: 0 },
+          { type: 'attack_resolved', actorUid: 'a0', targetUid: 'f2', skillId: 'echo_toll', damage: 6, relation: 'neutral', isCrit: false, blockedByShield: 0 },
+          { type: 'attack_resolved', actorUid: 'a0', targetUid: 'f2', skillId: 'echo_toll', damage: 12, relation: 'neutral', isCrit: true, blockedByShield: 0 },
+        ];
+
+        scene.triggerFeedbackForStep(
+          { ...runBase, tick: 140, phase: 'battle', lastEvents: wave1CritSim },
+          { ...scene.currentVm, phase: 'battle', battle: wave1CritBattle },
+          wave1CritBattle,
+        );
+
+        expect(vfxSpy, `${mode.label} vfx all 6 hits`).toHaveBeenCalledTimes(6);
+        for (let i = 0; i < 6; i += 1) {
+          expect(vfxSpy.mock.calls[i]?.[1]?.delayMs ?? 0, `${mode.label} vfx 0ms`).toBe(0);
+        }
+
+        expect(elemSfxSpy, `${mode.label} echo_toll exact 1 calm AoE voice`).toHaveBeenCalledTimes(1);
+        expect(elemSfxSpy.mock.results[0]?.value).toBe(true);
+        expect(elemSfxSpy.mock.calls[0]?.[0], `${mode.label} promoted Wave-1 Target-2 crit + isAoe`).toMatchObject({
+          element: 'earth',
+          isAoe: true,
+          isCrit: true,
+          relation: 'neutral',
+        });
+        expect(elemSfxSpy.mock.calls[0]?.[0]?.delaySec).toBeUndefined();
+        expect(elemSfxSpy.mock.calls[0]?.[0]?.multiHitIndex).toBeUndefined();
+        expect(elemSfxSpy.mock.calls[0]?.[0]?.multiHitTotal).toBeUndefined();
+
+        // Real NightcodexAudio verification: EXACTLY 1 earth sub-bass voice at t = 2.000s, 135Hz (1.0x pitch), ZERO +22ms double-tap!
+        const earthSubOscs = mockCtx.oscillators.filter(
+          (osc) => osc.type === 'sine' && osc.frequency.firstSetValue !== null && osc.frequency.firstSetValue >= 120 && osc.frequency.firstSetValue <= 155,
+        );
+        expect(earthSubOscs, `${mode.label} exact 1 earth voice (no 22ms double-tap)`).toHaveLength(1);
+        expect(earthSubOscs[0]?.startTime).toBeCloseTo(2.0, 5);
+        expect(earthSubOscs[0]?.frequency.firstSetValue).toBeCloseTo(135.0, 3);
+
+        // (b) Tie-break check: Target-0 Wave-1 crit (shieldAbsorbed=3) vs Target-1 Wave-0 crit (shieldAbsorbed=0) ->
+        //     Wave 0 strictly beats Wave 1 on equal rank!
+        mockCtx.currentTime = 3.0;
+        vfxSpy.mockClear();
+        elemSfxSpy.mockClear();
+        const tieBreakBattle = makeThreeFoeBattleView({
+          recentEvents: [
+            { id: 'sim_141_0', kind: 'hit', sourceId: 'a0', targetId: 'f0', value: 6, effectiveness: 'neutral', label: '6' },
+            { id: 'sim_141_1', kind: 'crit', sourceId: 'a0', targetId: 'f0', value: 9, effectiveness: 'neutral', label: '9!' },
+            { id: 'sim_141_2', kind: 'crit', sourceId: 'a0', targetId: 'f1', value: 12, effectiveness: 'neutral', label: '12!' },
+            { id: 'sim_141_3', kind: 'hit', sourceId: 'a0', targetId: 'f1', value: 6, effectiveness: 'neutral', label: '6' },
+          ],
+        });
+        const tieBreakSim: SimEvent[] = [
+          { type: 'attack_resolved', actorUid: 'a0', targetUid: 'f0', skillId: 'echo_toll', damage: 6, relation: 'neutral', isCrit: false, blockedByShield: 0 },
+          { type: 'attack_resolved', actorUid: 'a0', targetUid: 'f0', skillId: 'echo_toll', damage: 9, relation: 'neutral', isCrit: true, blockedByShield: 3 },
+          { type: 'attack_resolved', actorUid: 'a0', targetUid: 'f1', skillId: 'echo_toll', damage: 12, relation: 'neutral', isCrit: true, blockedByShield: 0 },
+          { type: 'attack_resolved', actorUid: 'a0', targetUid: 'f1', skillId: 'echo_toll', damage: 6, relation: 'neutral', isCrit: false, blockedByShield: 0 },
+        ];
+        scene.triggerFeedbackForStep(
+          { ...runBase, tick: 141, phase: 'battle', lastEvents: tieBreakSim },
+          { ...scene.currentVm, phase: 'battle', battle: tieBreakBattle },
+          tieBreakBattle,
+        );
+        expect(elemSfxSpy).toHaveBeenCalledTimes(1);
+        expect(elemSfxSpy.mock.calls[0]?.[0]).toMatchObject({
+          element: 'earth',
+          isAoe: true,
+          isCrit: true,
+        });
+        // Target-1 Wave-0 (shieldAbsorbed: undefined) beat Target-0 Wave-1 (shieldAbsorbed: true)
+        expect(elemSfxSpy.mock.calls[0]?.[0]?.shieldAbsorbed).toBeUndefined();
+
+        expect(scene.scratchCalmMultiHitBestIdxByKey.size).toBe(0);
+        expect(scene.scratchCalmMultiHitBestRankByKey.size).toBe(0);
+        expect(scene.scratchDeferredAoeWaveSfx.length).toBe(0);
+      } finally {
+        scene.dispose();
+      }
+    }
+  });
+
+  // ---------------------------------------------------------------------------
+  // 15. [R8-Cat4-1][P1] Case B — Full-motion echo_toll target-major Wave-0 / Wave-1 ordering, headroom & pitch
+  // ---------------------------------------------------------------------------
+  it('[R8-Cat4-1][P1] Case B: flushes full-motion echo_toll Wave 0 (0s, isAoe, advantage) strictly before Wave 1 (45ms, crit) even under target-major inversion, preserving 1.0x headroom & ascending 1.000x->1.022x pitch', () => {
+    const scene = createBootedScene();
+    scene.reducedMotion = false;
+    scene.reducedStimulus = false;
+    try {
+      const { mockCtx } = attachRecordingAudio(scene, 4.0);
+      const vfxSpy = vi.spyOn(scene.vfx, 'trigger');
+      const callOrder: string[] = [];
+      const origElem = scene.audio.playElementalCombatSfx.bind(scene.audio);
+      const origCue = scene.audio.playCue.bind(scene.audio);
+      const elemSfxSpy = vi.spyOn(scene.audio, 'playElementalCombatSfx').mockImplementation((params) => {
+        callOrder.push(`elem:w${params.multiHitIndex ?? 'x'}`);
+        return origElem(params);
+      });
+      const cueSpy = vi.spyOn(scene.audio, 'playCue').mockImplementation((cue, opts) => {
+        callOrder.push(`cue:${cue}`);
+        return origCue(cue, opts);
+      });
+
+      const runBase = makeRunBase(750);
+      // Target-major order:
+      // idx 0: T0 (f0) Hit 0 (neutral, rank 2)
+      // idx 1: T0 (f0) Hit 1 (crit!, rank 6 -> wins Wave 1)
+      // idx 2: T1 (f1) Hit 0 (advantage!, rank 3 -> wins Wave 0, faints on Hit 0)
+      const prevBattle = makeThreeFoeBattleView({
+        foes: [
+          makeUnit({ instanceId: 'f0', side: 'foe', row: 'front', hp: 60, isActive: true }),
+          makeUnit({ instanceId: 'f1', side: 'foe', row: 'back', hp: 8, isActive: false }),
+        ],
+      });
+      const nextBattle = makeThreeFoeBattleView({
+        foes: [
+          makeUnit({ instanceId: 'f0', side: 'foe', row: 'front', hp: 42, isActive: true }),
+          makeUnit({ instanceId: 'f1', side: 'foe', row: 'back', hp: 0, isActive: false }),
+        ],
+        recentEvents: [
+          { id: 'sim_150_0', kind: 'hit', sourceId: 'a0', targetId: 'f0', value: 6, effectiveness: 'neutral', label: '6' },
+          { id: 'sim_150_1', kind: 'crit', sourceId: 'a0', targetId: 'f0', value: 12, effectiveness: 'neutral', label: '12!' },
+          { id: 'sim_150_2', kind: 'hit', sourceId: 'a0', targetId: 'f1', value: 9, effectiveness: 'advantage', label: '9' },
+        ],
+      });
+      const simEvents: SimEvent[] = [
+        { type: 'attack_resolved', actorUid: 'a0', targetUid: 'f0', skillId: 'echo_toll', damage: 6, relation: 'neutral', isCrit: false, blockedByShield: 0 },
+        { type: 'attack_resolved', actorUid: 'a0', targetUid: 'f0', skillId: 'echo_toll', damage: 12, relation: 'neutral', isCrit: true, blockedByShield: 0 },
+        { type: 'attack_resolved', actorUid: 'a0', targetUid: 'f1', skillId: 'echo_toll', damage: 9, relation: 'advantage', isCrit: false, blockedByShield: 0 },
+        { type: 'unit_fainted', uid: 'f1', side: 'enemy' },
+      ];
+
+      scene.triggerFeedbackForStep(
+        { ...runBase, tick: 150, phase: 'battle', lastEvents: simEvents },
+        { ...scene.currentVm, phase: 'battle', battle: nextBattle },
+        prevBattle,
+      );
+
+      // 1. VFX fires all 3 hits immediately in event order (T0 h0 @ 0ms, T0 h1 @ 45ms, T1 h0 @ 0ms)
+      expect(vfxSpy).toHaveBeenCalledTimes(3);
+      expect(vfxSpy.mock.calls[0]?.[1]?.delayMs).toBeUndefined();
+      expect(vfxSpy.mock.calls[1]?.[1]?.delayMs).toBe(45);
+      expect(vfxSpy.mock.calls[2]?.[1]?.delayMs).toBeUndefined();
+
+      // 2. Audio fires STRICTLY Wave 0 BEFORE Wave 1, and BOTH strictly BEFORE unit-defeat cue!
+      expect(elemSfxSpy).toHaveBeenCalledTimes(2);
+      expect(elemSfxSpy.mock.results[0]?.value).toBe(true);
+      expect(elemSfxSpy.mock.results[1]?.value).toBe(true);
+      expect(cueSpy).toHaveBeenCalledWith('unit-defeat', { delaySec: 0.035 });
+      expect(callOrder).toEqual(['elem:w0', 'elem:w1', 'cue:unit-defeat']);
+
+      const call0 = elemSfxSpy.mock.calls[0]?.[0];
+      const call1 = elemSfxSpy.mock.calls[1]?.[0];
+      expect(call0).toMatchObject({
+        element: 'earth',
+        relation: 'advantage',
+        isCrit: false,
+        isAoe: true,
+        multiHitIndex: 0,
+        multiHitTotal: 2,
+      });
+      expect(call0?.delaySec).toBeUndefined();
+      expect(call1).toMatchObject({
+        element: 'earth',
+        relation: 'neutral',
+        isCrit: true,
+        multiHitIndex: 1,
+        multiHitTotal: 2,
+      });
+      expect(call1?.isAoe).toBeUndefined();
+      expect(call1?.delaySec).toBeCloseTo(0.045, 5);
+
+      // 3. Real NightcodexAudio verification:
+      //    - Earth sub-bass oscillators created in strict Wave 0 (4.000s) -> Wave 1 (4.045s) order
+      //    - Exact canonical ascending pitch: 135.0Hz (1.000x) -> 137.97Hz (1.022x)
+      //    - Wave 0 sub-bass peak at full 1.0x unattenuated limiter headroom (0.182 * 0.48 = 0.08736) >= Wave 1 peak!
+      const earthSubOscs = mockCtx.oscillators.filter(
+        (osc) => osc.type === 'sine' && osc.frequency.firstSetValue !== null && osc.frequency.firstSetValue >= 120 && osc.frequency.firstSetValue <= 155,
+      );
+      expect(earthSubOscs).toHaveLength(2);
+      const wave0Osc = earthSubOscs[0]!;
+      const wave1Osc = earthSubOscs[1]!;
+
+      expect(wave0Osc.startTime).toBeCloseTo(4.0, 5);
+      expect(wave1Osc.startTime).toBeCloseTo(4.045, 5);
+
+      const freq0 = wave0Osc.frequency.firstSetValue!;
+      const freq1 = wave1Osc.frequency.firstSetValue!;
+      expect(freq0).toBeCloseTo(135.0, 3);
+      expect(freq1 / freq0).toBeCloseTo(1.022, 4);
+
+      const wave0Gain = wave0Osc.connectedTargets[0] as MockRecordingGainNode | undefined;
+      const wave1Gain = wave1Osc.connectedTargets[0] as MockRecordingGainNode | undefined;
+      expect(wave0Gain).toBeInstanceOf(MockRecordingGainNode);
+      expect(wave1Gain).toBeInstanceOf(MockRecordingGainNode);
+      // Advantage light earth sub-bass peak at full gainScale = 1.0: 0.182 * 0.48 = 0.08736
+      expect(wave0Gain!.gain.maxLinearTarget).toBeCloseTo(0.182 * 0.48, 5);
+      expect(wave0Gain!.gain.maxLinearTarget).toBeGreaterThanOrEqual(wave1Gain!.gain.maxLinearTarget);
+
+      // 4. Scratch queue cleanly emptied after step
+      expect(scene.scratchDeferredAoeWaveSfx.length).toBe(0);
+    } finally {
+      scene.dispose();
+    }
+  });
+
+  // ---------------------------------------------------------------------------
+  // 16. [R8-P1] Unified beat audio deferral: echo_toll + weakness_add / shield_break / on_break passive / calm promoted crit
+  // ---------------------------------------------------------------------------
+  it('[R8-P1] (a) defers echo_toll trailing weakness_add behind Wave 0 so Wave 0 fires at 4.000s (1.0x headroom), weakness-add micro-staggers to 4.022s, and Wave 1 keeps exact 45ms cadence at 4.045s', () => {
+    const scene = createBootedScene();
+    scene.reducedMotion = false;
+    scene.reducedStimulus = false;
+    try {
+      const { mockCtx } = attachRecordingAudio(scene, 4.0);
+      const callOrder: string[] = [];
+      const origElem = scene.audio.playElementalCombatSfx.bind(scene.audio);
+      const origCue = scene.audio.playCue.bind(scene.audio);
+      const elemSfxSpy = vi.spyOn(scene.audio, 'playElementalCombatSfx').mockImplementation((params) => {
+        callOrder.push(`elem:w${params.multiHitIndex ?? 'x'}`);
+        return origElem(params);
+      });
+      const cueSpy = vi.spyOn(scene.audio, 'playCue').mockImplementation((cue, opts) => {
+        callOrder.push(`cue:${cue}`);
+        return origCue(cue, opts);
+      });
+
+      const runBase = makeRunBase(760);
+      const battle = makeThreeFoeBattleView({
+        recentEvents: [
+          { id: 'sim_160_0', kind: 'hit', sourceId: 'a0', targetId: 'f0', value: 6, effectiveness: 'neutral', label: '6' },
+          { id: 'sim_160_1', kind: 'hit', sourceId: 'a0', targetId: 'f0', value: 6, effectiveness: 'neutral', label: '6' },
+          { id: 'sim_160_2', kind: 'hit', sourceId: 'a0', targetId: 'f1', value: 6, effectiveness: 'neutral', label: '6' },
+          { id: 'sim_160_3', kind: 'hit', sourceId: 'a0', targetId: 'f1', value: 6, effectiveness: 'neutral', label: '6' },
+          // echo_toll ALWAYS applies status_applied('echo') -> weakness_add at 0ms right after its 2-hit loop!
+          { id: 'sim_160_4', kind: 'weakness_add', sourceId: 'a0', targetId: 'f0', value: 1, effectiveness: null, label: '回声 +1' },
+          { id: 'sim_160_5', kind: 'weakness_add', sourceId: 'a0', targetId: 'f1', value: 1, effectiveness: null, label: '回声 +1' },
+        ],
+      });
+      const simEvents: SimEvent[] = [
+        { type: 'attack_resolved', actorUid: 'a0', targetUid: 'f0', skillId: 'echo_toll', damage: 6, relation: 'neutral', isCrit: false, blockedByShield: 0 },
+        { type: 'attack_resolved', actorUid: 'a0', targetUid: 'f0', skillId: 'echo_toll', damage: 6, relation: 'neutral', isCrit: false, blockedByShield: 0 },
+        { type: 'attack_resolved', actorUid: 'a0', targetUid: 'f1', skillId: 'echo_toll', damage: 6, relation: 'neutral', isCrit: false, blockedByShield: 0 },
+        { type: 'attack_resolved', actorUid: 'a0', targetUid: 'f1', skillId: 'echo_toll', damage: 6, relation: 'neutral', isCrit: false, blockedByShield: 0 },
+        { type: 'status_applied', targetUid: 'f0', statusId: 'echo', stacks: 1 },
+        { type: 'status_applied', targetUid: 'f1', statusId: 'echo', stacks: 1 },
+      ];
+
+      scene.triggerFeedbackForStep(
+        { ...runBase, tick: 160, phase: 'battle', lastEvents: simEvents },
+        { ...scene.currentVm, phase: 'battle', battle },
+        battle,
+      );
+
+      expect(elemSfxSpy).toHaveBeenCalledTimes(2);
+      expect(cueSpy).toHaveBeenCalledTimes(1);
+      // Wave 0 (0ms, prio 0) -> weakness-add (0ms, prio 2) -> Wave 1 (45ms, prio 0)
+      expect(callOrder).toEqual(['elem:w0', 'cue:weakness-add', 'elem:w1']);
+
+      // Real NightcodexAudio timing & headroom checks:
+      const earthSubOscs = mockCtx.oscillators.filter(
+        (osc) => osc.type === 'sine' && osc.frequency.firstSetValue !== null && osc.frequency.firstSetValue >= 120 && osc.frequency.firstSetValue <= 155,
+      );
+      expect(earthSubOscs).toHaveLength(2);
+      const wave0Osc = earthSubOscs[0]!;
+      const wave1Osc = earthSubOscs[1]!;
+      // Wave 0 stays pinned at 4.000s (NEVER displaced +22ms) & Wave 1 keeps exact 45ms cadence at 4.045s!
+      expect(wave0Osc.startTime).toBeCloseTo(4.0, 5);
+      expect(wave1Osc.startTime).toBeCloseTo(4.045, 5);
+      expect(wave1Osc.startTime! - wave0Osc.startTime!).toBeCloseTo(0.045, 5);
+
+      // Wave 0 preserves full 1.0x unattenuated neutral-light headroom: 0.118 * 0.48 = 0.05664
+      const wave0Gain = wave0Osc.connectedTargets[0] as MockRecordingGainNode | undefined;
+      expect(wave0Gain).toBeInstanceOf(MockRecordingGainNode);
+      expect(wave0Gain!.gain.maxLinearTarget).toBeCloseTo(0.118 * 0.48, 5);
+
+      // weakness-add G3 (196Hz) triangle tap micro-staggers cleanly AFTER Wave 0 to 4.022s
+      const weaknessG3Oscs = mockCtx.oscillators.filter(
+        (osc) => osc.type === 'triangle' && osc.frequency.firstSetValue !== null && Math.abs(osc.frequency.firstSetValue - 196.0) < 5,
+      );
+      expect(weaknessG3Oscs).toHaveLength(1);
+      expect(weaknessG3Oscs[0]?.startTime).toBeCloseTo(4.022, 5);
+
+      expect(scene.scratchDeferredAudioBeats.size).toBe(0);
+      expect(scene.scratchDeferredAoeWaveSfx.length).toBe(0);
+    } finally {
+      scene.dispose();
+    }
+  });
+
+  it('[R8-P1] (b) defers Wave-0 (0ms) and Wave-1 (45ms) shield_break behind echo_toll waves so Wave 0 keeps 4.000s + 1.0x headroom and Wave 1 stays cleanly at 4.045s (never +67ms)', () => {
+    const scene = createBootedScene();
+    scene.reducedMotion = false;
+    scene.reducedStimulus = false;
+    try {
+      const { mockCtx } = attachRecordingAudio(scene, 4.0);
+      const callOrder: string[] = [];
+      const origElem = scene.audio.playElementalCombatSfx.bind(scene.audio);
+      const origCue = scene.audio.playCue.bind(scene.audio);
+      const elemSfxSpy = vi.spyOn(scene.audio, 'playElementalCombatSfx').mockImplementation((params) => {
+        callOrder.push(`elem:w${params.multiHitIndex ?? 'x'}`);
+        return origElem(params);
+      });
+      const cueSpy = vi.spyOn(scene.audio, 'playCue').mockImplementation((cue, opts) => {
+        callOrder.push(`cue:${cue}`);
+        return origCue(cue, opts);
+      });
+
+      const runBase = makeRunBase(761);
+      const prevBattle = makeThreeFoeBattleView({
+        foes: [
+          makeUnit({ instanceId: 'f0', side: 'foe', row: 'front', hp: 80, shield: 5, isActive: true }),
+          makeUnit({ instanceId: 'f1', side: 'foe', row: 'back', hp: 80, shield: 10, isActive: false }),
+        ],
+      });
+      const nextBattle = makeThreeFoeBattleView({
+        foes: [
+          makeUnit({ instanceId: 'f0', side: 'foe', row: 'front', hp: 73, shield: 0, isActive: true }),
+          makeUnit({ instanceId: 'f1', side: 'foe', row: 'back', hp: 78, shield: 0, isActive: false }),
+        ],
+        recentEvents: [
+          // f0 breaks shield on Wave 0 (0ms)
+          { id: 'sim_161_0', kind: 'hit', sourceId: 'a0', targetId: 'f0', value: 1, effectiveness: 'neutral', label: '1' },
+          { id: 'sim_161_1', kind: 'shield_break', sourceId: 'a0', targetId: 'f0', value: null, effectiveness: null, label: '破盾' },
+          { id: 'sim_161_2', kind: 'hit', sourceId: 'a0', targetId: 'f0', value: 6, effectiveness: 'neutral', label: '6' },
+          // f1 breaks shield on Wave 1 (45ms)
+          { id: 'sim_161_3', kind: 'hit', sourceId: 'a0', targetId: 'f1', value: 0, effectiveness: 'advantage', label: '0' },
+          { id: 'sim_161_4', kind: 'hit', sourceId: 'a0', targetId: 'f1', value: 2, effectiveness: 'neutral', label: '2' },
+          { id: 'sim_161_5', kind: 'shield_break', sourceId: 'a0', targetId: 'f1', value: null, effectiveness: null, label: '破盾' },
+        ],
+      });
+      const simEvents: SimEvent[] = [
+        { type: 'attack_resolved', actorUid: 'a0', targetUid: 'f0', skillId: 'echo_toll', damage: 1, relation: 'neutral', isCrit: false, blockedByShield: 5 },
+        { type: 'shield_broken', targetUid: 'f0' },
+        { type: 'attack_resolved', actorUid: 'a0', targetUid: 'f0', skillId: 'echo_toll', damage: 6, relation: 'neutral', isCrit: false, blockedByShield: 0 },
+        { type: 'attack_resolved', actorUid: 'a0', targetUid: 'f1', skillId: 'echo_toll', damage: 0, relation: 'advantage', isCrit: false, blockedByShield: 6 },
+        { type: 'attack_resolved', actorUid: 'a0', targetUid: 'f1', skillId: 'echo_toll', damage: 2, relation: 'neutral', isCrit: false, blockedByShield: 4 },
+        { type: 'shield_broken', targetUid: 'f1' },
+      ];
+
+      scene.triggerFeedbackForStep(
+        { ...runBase, tick: 161, phase: 'battle', lastEvents: simEvents },
+        { ...scene.currentVm, phase: 'battle', battle: nextBattle },
+        prevBattle,
+      );
+
+      expect(elemSfxSpy).toHaveBeenCalledTimes(2);
+      expect(cueSpy).toHaveBeenCalledTimes(2);
+      // Wave 0 (0ms, prio 0) -> Wave-0 shield_break (0ms, prio 1) -> Wave 1 (45ms, prio 0) -> Wave-1 shield_break (45ms, prio 1)
+      expect(callOrder).toEqual(['elem:w0', 'cue:shield-break', 'elem:w1', 'cue:shield-break']);
+
+      const earthSubOscs = mockCtx.oscillators.filter(
+        (osc) => osc.type === 'sine' && osc.frequency.firstSetValue !== null && osc.frequency.firstSetValue >= 120 && osc.frequency.firstSetValue <= 155,
+      );
+      expect(earthSubOscs).toHaveLength(2);
+      const wave0Osc = earthSubOscs[0]!;
+      const wave1Osc = earthSubOscs[1]!;
+      // Wave 0 fires at exact 4.000s & Wave 1 fires at exact 4.045s (NEVER pushed to 4.067s!)
+      expect(wave0Osc.startTime).toBeCloseTo(4.0, 5);
+      expect(wave1Osc.startTime).toBeCloseTo(4.045, 5);
+
+      // Wave 0 (f1 advantage light, shieldAbsorbed bodyScale=0.86) keeps unattenuated 1.0x limiter headroom
+      // (0.182 * 0.86 * 0.48 = 0.0751296, NOT cut to 0.6388x = 0.0480 by eager shield-break recordAccent!)
+      const wave0Gain = wave0Osc.connectedTargets[0] as MockRecordingGainNode | undefined;
+      expect(wave0Gain).toBeInstanceOf(MockRecordingGainNode);
+      expect(wave0Gain!.gain.maxLinearTarget).toBeCloseTo(0.182 * 0.86 * 0.48, 5);
+
+      // Both shield-break jade chime onsets (D5 ~587.33Hz sine, 1st chime of each shield-break) land strictly AFTER their waves!
+      const shieldBreakD5Oscs = mockCtx.oscillators.filter(
+        (osc) => osc.type === 'sine' && osc.frequency.firstSetValue !== null && osc.frequency.firstSetValue >= 575 && osc.frequency.firstSetValue <= 605,
+      );
+      expect(shieldBreakD5Oscs).toHaveLength(2);
+      expect(shieldBreakD5Oscs[0]?.startTime).toBeCloseTo(4.022, 5);
+      expect(shieldBreakD5Oscs[1]!.startTime!).toBeGreaterThan(wave1Osc.startTime! + 0.02);
+
+      expect(scene.scratchDeferredAudioBeats.size).toBe(0);
+      expect(scene.scratchDeferredAoeWaveSfx.length).toBe(0);
+    } finally {
+      scene.dispose();
+    }
+  });
+
+  it('[R8-P1] (c) orders full-motion echo_toll + Wave-1 shield_break + same-actor on_break passive (echo_knell_ring) strictly as Wave 0 (0ms) -> Wave 1 (45ms) -> shield-break (45ms) -> on_break passive (45ms)', () => {
+    const scene = createBootedScene();
+    scene.reducedMotion = false;
+    scene.reducedStimulus = false;
+    try {
+      const { mockCtx } = attachRecordingAudio(scene, 4.0);
+      const callOrder: string[] = [];
+      const origElem = scene.audio.playElementalCombatSfx.bind(scene.audio);
+      const origCue = scene.audio.playCue.bind(scene.audio);
+      const elemSfxSpy = vi.spyOn(scene.audio, 'playElementalCombatSfx').mockImplementation((params) => {
+        callOrder.push(`elem:${params.element}:w${params.multiHitIndex ?? 'p'}`);
+        return origElem(params);
+      });
+      const cueSpy = vi.spyOn(scene.audio, 'playCue').mockImplementation((cue, opts) => {
+        callOrder.push(`cue:${cue}`);
+        return origCue(cue, opts);
+      });
+
+      const runBase = makeRunBase(762);
+      const prevBattle = makeThreeFoeBattleView({
+        foes: [
+          makeUnit({ instanceId: 'f0', side: 'foe', row: 'front', hp: 80, shield: 10, isActive: true }),
+          makeUnit({ instanceId: 'f1', side: 'foe', row: 'back', hp: 80, shield: 0, isActive: false }),
+        ],
+      });
+      const nextBattle = makeThreeFoeBattleView({
+        foes: [
+          makeUnit({ instanceId: 'f0', side: 'foe', row: 'front', hp: 68, shield: 0, isActive: true }),
+          makeUnit({ instanceId: 'f1', side: 'foe', row: 'back', hp: 60, shield: 0, isActive: false }),
+        ],
+        recentEvents: [
+          // Target-major: f0 Hit 0 (0ms), f0 Hit 1 (45ms -> breaks shield!), shield_break (45ms),
+          // same-actor on_break passive echo_knell_ring (metal AoE @ 45ms) BEFORE f1 Hit 0 (0ms, advantage -> wins Wave 0!)
+          { id: 'sim_162_0', kind: 'hit', sourceId: 'a0', targetId: 'f0', value: 0, effectiveness: 'neutral', label: '0' },
+          { id: 'sim_162_1', kind: 'hit', sourceId: 'a0', targetId: 'f0', value: 2, effectiveness: 'neutral', label: '2' },
+          { id: 'sim_162_2', kind: 'shield_break', sourceId: 'a0', targetId: 'f0', value: null, effectiveness: null, label: '破盾' },
+          { id: 'sim_162_3', kind: 'hit', sourceId: 'a0', targetId: 'f0', value: 8, effectiveness: 'neutral', label: '8' },
+          { id: 'sim_162_4', kind: 'hit', sourceId: 'a0', targetId: 'f1', value: 8, effectiveness: 'neutral', label: '8' },
+          { id: 'sim_162_5', kind: 'hit', sourceId: 'a0', targetId: 'f1', value: 9, effectiveness: 'advantage', label: '9' },
+          { id: 'sim_162_6', kind: 'hit', sourceId: 'a0', targetId: 'f1', value: 6, effectiveness: 'neutral', label: '6' },
+        ],
+      });
+      const simEvents: SimEvent[] = [
+        { type: 'attack_resolved', actorUid: 'a0', targetUid: 'f0', skillId: 'echo_toll', damage: 0, relation: 'neutral', isCrit: false, blockedByShield: 6 },
+        { type: 'attack_resolved', actorUid: 'a0', targetUid: 'f0', skillId: 'echo_toll', damage: 2, relation: 'neutral', isCrit: false, blockedByShield: 4 },
+        { type: 'shield_broken', targetUid: 'f0' },
+        { type: 'attack_resolved', actorUid: 'a0', targetUid: 'f0', skillId: 'echo_knell_ring', damage: 8, relation: 'neutral', isCrit: false, blockedByShield: 0 },
+        { type: 'attack_resolved', actorUid: 'a0', targetUid: 'f1', skillId: 'echo_knell_ring', damage: 8, relation: 'neutral', isCrit: false, blockedByShield: 0 },
+        { type: 'attack_resolved', actorUid: 'a0', targetUid: 'f1', skillId: 'echo_toll', damage: 9, relation: 'advantage', isCrit: false, blockedByShield: 0 },
+        { type: 'attack_resolved', actorUid: 'a0', targetUid: 'f1', skillId: 'echo_toll', damage: 6, relation: 'neutral', isCrit: false, blockedByShield: 0 },
+      ];
+
+      scene.triggerFeedbackForStep(
+        { ...runBase, tick: 162, phase: 'battle', lastEvents: simEvents },
+        { ...scene.currentVm, phase: 'battle', battle: nextBattle },
+        prevBattle,
+      );
+
+      expect(elemSfxSpy).toHaveBeenCalledTimes(4);
+      expect(cueSpy).toHaveBeenCalledTimes(1);
+      // Exact causal order: Wave 0 (0ms, prio 0) -> Wave 1 (45ms, prio 0) -> shield-break (45ms, prio 1) -> echo_knell_ring (45ms, prio 2)
+      expect(callOrder).toEqual([
+        'elem:earth:w0',
+        'elem:earth:w1',
+        'cue:shield-break',
+        'elem:metal:wp',
+        'elem:metal:wp',
+      ]);
+
+      // Real NightcodexAudio timestamps: Wave 0 @ 4.000s (1.0x), Wave 1 @ 4.045s, shield-break @ 4.067s, echo_knell_ring @ 4.089s
+      const earthSubOscs = mockCtx.oscillators.filter(
+        (osc) => osc.type === 'sine' && osc.frequency.firstSetValue !== null && osc.frequency.firstSetValue >= 120 && osc.frequency.firstSetValue <= 155,
+      );
+      expect(earthSubOscs).toHaveLength(2);
+      expect(earthSubOscs[0]?.startTime).toBeCloseTo(4.0, 5);
+      expect(earthSubOscs[1]?.startTime).toBeCloseTo(4.045, 5);
+      const wave0Gain = earthSubOscs[0]?.connectedTargets[0] as MockRecordingGainNode | undefined;
+      expect(wave0Gain).toBeInstanceOf(MockRecordingGainNode);
+      expect(wave0Gain!.gain.maxLinearTarget).toBeCloseTo(0.182 * 0.48, 5);
+
+      const metalOvertoneOscs = mockCtx.oscillators.filter(
+        (osc) => osc.type === 'sine' && osc.frequency.firstSetValue !== null && osc.frequency.firstSetValue >= 1350 && osc.frequency.firstSetValue <= 1500,
+      );
+      expect(metalOvertoneOscs.length).toBeGreaterThanOrEqual(1);
+      expect(metalOvertoneOscs[0]?.startTime).toBeCloseTo(4.089, 5);
+
+      expect(scene.scratchDeferredAudioBeats.size).toBe(0);
+      expect(scene.scratchDeferredAoeWaveSfx.length).toBe(0);
+    } finally {
+      scene.dispose();
+    }
+  });
+
+  it('[R8-P1] (d) defers calm-mode (reducedMotion & osReducedStimulus) Hit-0 shield_break behind Hit-1/Target-1 promoted crit so promoted crit fires first at 4.000s (1.0x headroom)', () => {
+    const calmModes = [
+      { label: 'reducedMotion', osReducedMotion: true, setReducedMotion: true },
+      { label: 'osReducedStimulus', osReducedMotion: true, setReducedMotion: false },
+    ] as const;
+
+    for (const mode of calmModes) {
+      const scene = createBootedScene({ osReducedMotion: mode.osReducedMotion });
+      scene.reducedMotion = mode.setReducedMotion;
+      try {
+        expect(scene.reducedMotion || scene.reducedStimulus, `${mode.label} calm active`).toBe(true);
+        const { mockCtx } = attachRecordingAudio(scene, 4.0);
+        const callOrder: string[] = [];
+        const origElem = scene.audio.playElementalCombatSfx.bind(scene.audio);
+        const origCue = scene.audio.playCue.bind(scene.audio);
+        const elemSfxSpy = vi.spyOn(scene.audio, 'playElementalCombatSfx').mockImplementation((params) => {
+          callOrder.push(`elem:${params.element}:${params.isCrit ? 'crit' : 'hit'}`);
+          return origElem(params);
+        });
+        const cueSpy = vi.spyOn(scene.audio, 'playCue').mockImplementation((cue, opts) => {
+          callOrder.push(`cue:${cue}`);
+          return origCue(cue, opts);
+        });
+
+        const runBase = makeRunBase(763);
+
+        // Case A1: Single-target echo_flute where Hit 0 breaks shield at 0ms and Hit 1 crits at 0ms
+        const prevSingleShield = makeThreeFoeBattleView({
+          foes: [
+            makeUnit({ instanceId: 'f0', side: 'foe', row: 'front', hp: 80, shield: 6, isActive: true }),
+          ],
+        });
+        const nextSingleShield = makeThreeFoeBattleView({
+          foes: [
+            makeUnit({ instanceId: 'f0', side: 'foe', row: 'front', hp: 55, shield: 0, isActive: true }),
+          ],
+          recentEvents: [
+            { id: 'sim_163_0', kind: 'hit', sourceId: 'a0', targetId: 'f0', value: 0, effectiveness: 'neutral', label: '0' },
+            { id: 'sim_163_1', kind: 'shield_break', sourceId: 'a0', targetId: 'f0', value: null, effectiveness: null, label: '破盾' },
+            { id: 'sim_163_2', kind: 'crit', sourceId: 'a0', targetId: 'f0', value: 16, effectiveness: 'neutral', label: '16!' },
+            { id: 'sim_163_3', kind: 'hit', sourceId: 'a0', targetId: 'f0', value: 9, effectiveness: 'neutral', label: '9' },
+          ],
+        });
+        const singleSim: SimEvent[] = [
+          { type: 'attack_resolved', actorUid: 'a0', targetUid: 'f0', skillId: 'echo_flute', damage: 0, relation: 'neutral', isCrit: false, blockedByShield: 6 },
+          { type: 'shield_broken', targetUid: 'f0' },
+          { type: 'attack_resolved', actorUid: 'a0', targetUid: 'f0', skillId: 'echo_flute', damage: 16, relation: 'neutral', isCrit: true, blockedByShield: 0 },
+          { type: 'attack_resolved', actorUid: 'a0', targetUid: 'f0', skillId: 'echo_flute', damage: 9, relation: 'neutral', isCrit: false, blockedByShield: 0 },
+        ];
+
+        scene.triggerFeedbackForStep(
+          { ...runBase, tick: 163, phase: 'battle', lastEvents: singleSim },
+          { ...scene.currentVm, phase: 'battle', battle: nextSingleShield },
+          prevSingleShield,
+        );
+
+        expect(elemSfxSpy, `${mode.label} A1 1 calm crit voice`).toHaveBeenCalledTimes(1);
+        expect(cueSpy, `${mode.label} A1 1 shield-break`).toHaveBeenCalledTimes(1);
+        expect(callOrder, `${mode.label} A1 promoted crit before shield-break`).toEqual([
+          'elem:wood:crit',
+          'cue:shield-break',
+        ]);
+
+        const woodBodyOscs = mockCtx.oscillators.filter(
+          (osc) => osc.type === 'triangle' && osc.frequency.firstSetValue !== null && osc.frequency.firstSetValue >= 180 && osc.frequency.firstSetValue <= 220,
+        );
+        expect(woodBodyOscs, `${mode.label} A1 1 wood body`).toHaveLength(1);
+        expect(woodBodyOscs[0]?.startTime, `${mode.label} A1 crit at 4.000s`).toBeCloseTo(4.0, 5);
+        const woodGain = woodBodyOscs[0]?.connectedTargets[0] as MockRecordingGainNode | undefined;
+        expect(woodGain).toBeInstanceOf(MockRecordingGainNode);
+        // Unattenuated neutral-light crit wood body peak: 0.194 * 0.48 = 0.09312
+        expect(woodGain!.gain.maxLinearTarget, `${mode.label} A1 unattenuated 1.0x headroom`).toBeCloseTo(0.194 * 0.48, 5);
+
+        const a1BreakD5 = mockCtx.oscillators.filter(
+          (osc) => osc.type === 'sine' && osc.frequency.firstSetValue !== null && osc.frequency.firstSetValue >= 575 && osc.frequency.firstSetValue <= 605,
+        );
+        expect(a1BreakD5, `${mode.label} A1 shield-break staggered after crit`).toHaveLength(1);
+        expect(a1BreakD5[0]?.startTime).toBeCloseTo(4.022, 5);
+
+        // Case A2: Multi-hit AoE echo_toll where Target-0 Hit-0 breaks shield at 0ms and Target-1 Hit-0 crits at 0ms
+        mockCtx.currentTime = 5.0;
+        const oscOffsetBeforeA2 = mockCtx.oscillators.length;
+        callOrder.length = 0;
+        elemSfxSpy.mockClear();
+        cueSpy.mockClear();
+        const prevAoeShield = makeThreeFoeBattleView({
+          foes: [
+            makeUnit({ instanceId: 'f0', side: 'foe', row: 'front', hp: 80, shield: 5, isActive: true }),
+            makeUnit({ instanceId: 'f1', side: 'foe', row: 'back', hp: 80, shield: 0, isActive: false }),
+          ],
+        });
+        const nextAoeShield = makeThreeFoeBattleView({
+          foes: [
+            makeUnit({ instanceId: 'f0', side: 'foe', row: 'front', hp: 73, shield: 0, isActive: true }),
+            makeUnit({ instanceId: 'f1', side: 'foe', row: 'back', hp: 62, shield: 0, isActive: false }),
+          ],
+          recentEvents: [
+            { id: 'sim_164_0', kind: 'hit', sourceId: 'a0', targetId: 'f0', value: 1, effectiveness: 'neutral', label: '1' },
+            { id: 'sim_164_1', kind: 'shield_break', sourceId: 'a0', targetId: 'f0', value: null, effectiveness: null, label: '破盾' },
+            { id: 'sim_164_2', kind: 'hit', sourceId: 'a0', targetId: 'f0', value: 6, effectiveness: 'neutral', label: '6' },
+            { id: 'sim_164_3', kind: 'crit', sourceId: 'a0', targetId: 'f1', value: 12, effectiveness: 'neutral', label: '12!' },
+            { id: 'sim_164_4', kind: 'hit', sourceId: 'a0', targetId: 'f1', value: 6, effectiveness: 'neutral', label: '6' },
+          ],
+        });
+        const aoeSim: SimEvent[] = [
+          { type: 'attack_resolved', actorUid: 'a0', targetUid: 'f0', skillId: 'echo_toll', damage: 1, relation: 'neutral', isCrit: false, blockedByShield: 5 },
+          { type: 'shield_broken', targetUid: 'f0' },
+          { type: 'attack_resolved', actorUid: 'a0', targetUid: 'f0', skillId: 'echo_toll', damage: 6, relation: 'neutral', isCrit: false, blockedByShield: 0 },
+          { type: 'attack_resolved', actorUid: 'a0', targetUid: 'f1', skillId: 'echo_toll', damage: 12, relation: 'neutral', isCrit: true, blockedByShield: 0 },
+          { type: 'attack_resolved', actorUid: 'a0', targetUid: 'f1', skillId: 'echo_toll', damage: 6, relation: 'neutral', isCrit: false, blockedByShield: 0 },
+        ];
+
+        scene.triggerFeedbackForStep(
+          { ...runBase, tick: 164, phase: 'battle', lastEvents: aoeSim },
+          { ...scene.currentVm, phase: 'battle', battle: nextAoeShield },
+          prevAoeShield,
+        );
+
+        expect(elemSfxSpy, `${mode.label} A2 1 calm AoE crit voice`).toHaveBeenCalledTimes(1);
+        expect(cueSpy, `${mode.label} A2 1 shield-break`).toHaveBeenCalledTimes(1);
+        expect(callOrder, `${mode.label} A2 promoted AoE crit before shield-break`).toEqual([
+          'elem:earth:crit',
+          'cue:shield-break',
+        ]);
+
+        const a2EarthSubOscs = mockCtx.oscillators
+          .slice(oscOffsetBeforeA2)
+          .filter(
+            (osc) => osc.type === 'sine' && osc.frequency.firstSetValue !== null && osc.frequency.firstSetValue >= 120 && osc.frequency.firstSetValue <= 155,
+          );
+        expect(a2EarthSubOscs, `${mode.label} A2 1 earth sub`).toHaveLength(1);
+        expect(a2EarthSubOscs[0]?.startTime, `${mode.label} A2 crit at 5.000s`).toBeCloseTo(5.0, 5);
+        const a2EarthGain = a2EarthSubOscs[0]?.connectedTargets[0] as MockRecordingGainNode | undefined;
+        expect(a2EarthGain).toBeInstanceOf(MockRecordingGainNode);
+        expect(a2EarthGain!.gain.maxLinearTarget, `${mode.label} A2 unattenuated 1.0x headroom`).toBeCloseTo(0.194 * 0.48, 5);
+
+        const a2BreakD5 = mockCtx.oscillators
+          .slice(oscOffsetBeforeA2)
+          .filter(
+            (osc) => osc.type === 'sine' && osc.frequency.firstSetValue !== null && osc.frequency.firstSetValue >= 575 && osc.frequency.firstSetValue <= 605,
+          );
+        expect(a2BreakD5, `${mode.label} A2 shield-break staggered after crit`).toHaveLength(1);
+        expect(a2BreakD5[0]?.startTime).toBeCloseTo(5.022, 5);
+
+        expect(scene.scratchDeferredAudioBeats.size).toBe(0);
+        expect(scene.scratchDeferredAoeWaveSfx.length).toBe(0);
+      } finally {
+        scene.dispose();
+      }
     }
   });
 });
