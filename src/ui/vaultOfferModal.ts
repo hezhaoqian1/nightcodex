@@ -420,6 +420,10 @@ export function mountVaultOfferModal(
         ? '▲ 增益：常品遗物已全拥，改取未持遗物（全拥则主战回血 +15%）。'
         : `▲ 增益：遗物已尽收，主战回血 +15%（${skimHealNote}）。`;
 
+    const skimDownside = prompt.hasUnownedCommonRelic
+      ? '▼ 权衡：零敌意增幅、不惊动周边异兽，仅取偏匣常品而不启主匣稀珍；启封后宝匣即空。'
+      : '▼ 权衡：零敌意增幅、不惊动周边异兽；启封后宝匣即空。';
+
     const skimBtn = buildOptionButton({
       choice: 'skim',
       modifierClass: 'nc-vault-option--skim',
@@ -427,7 +431,7 @@ export function mountVaultOfferModal(
       tag: '稳健取用',
       name: '慎启偏匣',
       upsideText: skimUpside,
-      downsideText: '▼ 权衡：零敌意增幅、不惊动周边异兽；启封后宝匣即空。',
+      downsideText: skimDownside,
       cta: '按 [2] 或点击慎启偏匣',
     });
 
