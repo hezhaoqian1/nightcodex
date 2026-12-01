@@ -988,6 +988,24 @@ describe('Floor 3 boss f3_kiln (ember_kiln) E2E combat loop & R30 save validatio
           },
         },
       },
+      {
+        label: 'forged f3_kiln boss_phase_changed toPhase=3 exceeding maxPhases=2',
+        state: {
+          ...p1Charging,
+          lastEvents: [
+            ...p1Charging.lastEvents,
+            {
+              type: 'boss_phase_changed',
+              bossUid: p1Charging.battle!.enemies[0]!.uid,
+              archetypeId: 'f3_kiln',
+              fromPhase: 2,
+              toPhase: 3,
+              shieldGained: 22,
+              spdDelta: 1,
+            },
+          ],
+        },
+      },
     ];
 
     for (const tc of tamperCases) {
@@ -1533,5 +1551,321 @@ describe('Floor 3 boss f3_kiln (ember_kiln) E2E combat loop & R30 save validatio
     const allyAllHint = resolveBossBattleTacticalHint(allyAllWeakState, allyAllVm, CONTENT_PACK);
     expect(allyAllHint?.highlightAction).toBe('skill1');
     expect(allyAllHint?.text ?? '').not.toContain('[Tab]');
+  });
+
+  it('11. [Audit P1-1 / P1-2 / P2-2] prevents cross-unit on_break leakage on switch, handles forced-switch break relic at 5/5 weakness, syncs mid-switch P1->P2 forecast parity, and prefers active control over bench switch', () => {
+    const turn2 = step(kilnBundle.state, { type: 'use_skill', skillIndex: 1 }, CONTENT_PACK);
+    const turn3 = step(turn2, { type: 'switch_active', memberIndex: 2 }, CONTENT_PACK);
+    expect(turn3.battle?.bossState?.charge?.remainingTurns).toBe(1);
+
+    // [P1-1a] Outgoing echo_eave (pending_echo=10, no on_break passive) switches into corrode_rust (uni_iron_break)
+    // vs f3_kiln (shield=5, weakness=5): corrode_rust's on_break NEVER fired -> MUST NOT interrupt!
+    const leakOutgoingBreakState: RunState = {
+      ...turn2,
+      relics: [],
+      party: {
+        ...turn2.party,
+        activeIndex: 0,
+        members: [
+          {
+            ...turn2.party.members[0]!,
+            speciesId: 'echo_eave',
+            element: 'metal',
+            clan: 'echo',
+            row: 'front',
+            spd: 20,
+            hp: 80,
+            maxHp: 80,
+            skillIds: ['echo_bell', 'echo_shatter', 'echo_wind'],
+            statuses: [{ id: 'pending_echo', stacks: 10, duration: 1 }],
+          },
+          {
+            ...turn2.party.members[1]!,
+            speciesId: 'corrode_rust',
+            element: 'metal',
+            clan: 'corrode',
+            row: 'back',
+            spd: 14,
+            hp: 80,
+            maxHp: 80,
+            skillIds: ['corrode_rend', 'corrode_dissolve', 'uni_iron_break'],
+            statuses: [],
+          },
+          { ...turn2.party.members[2]!, hp: 0, row: 'back' },
+        ],
+      },
+      battle: {
+        ...turn2.battle!,
+        enemies: turn2.battle!.enemies.map((e, idx) =>
+          idx === 0 ? { ...e, weakness: 5, shield: 5, statuses: [] } : { ...e, hp: 0, shield: 0 },
+        ),
+      },
+    };
+    const afterLeakOut = step(
+      leakOutgoingBreakState,
+      { type: 'switch_active', memberIndex: 1 },
+      CONTENT_PACK,
+    );
+    expect(afterLeakOut.lastEvents.some((ev) => ev.type === 'boss_charge_interrupted')).toBe(false);
+    expect(afterLeakOut.battle?.bossState?.charge).not.toBeNull();
+
+    // [P1-1b] Reverse: outgoing corrode_rust (pending_echo=0) switches into ember_forge (on_enter strip_shield=10)
+    // vs f3_kiln (shield=5, weakness=5): corrode_rust was benched before break -> MUST NOT interrupt!
+    const leakReverseBreakState: RunState = {
+      ...turn2,
+      relics: [],
+      party: {
+        ...turn2.party,
+        activeIndex: 0,
+        members: [
+          {
+            ...turn2.party.members[0]!,
+            speciesId: 'corrode_rust',
+            element: 'metal',
+            clan: 'corrode',
+            row: 'front',
+            spd: 20,
+            hp: 80,
+            maxHp: 80,
+            skillIds: ['corrode_rend', 'corrode_dissolve', 'uni_iron_break'],
+            statuses: [],
+          },
+          {
+            ...turn2.party.members[1]!,
+            speciesId: 'ember_forge',
+            element: 'metal',
+            clan: 'ember',
+            row: 'back',
+            spd: 14,
+            hp: 80,
+            maxHp: 80,
+            skillIds: ['ember_forge_strike', 'ember_quench'],
+            statuses: [],
+          },
+          { ...turn2.party.members[2]!, hp: 0, row: 'back' },
+        ],
+      },
+      battle: {
+        ...turn2.battle!,
+        enemies: turn2.battle!.enemies.map((e, idx) =>
+          idx === 0 ? { ...e, weakness: 5, shield: 5, statuses: [] } : { ...e, hp: 0, shield: 0 },
+        ),
+      },
+    };
+    const afterLeakRev = step(
+      leakReverseBreakState,
+      { type: 'switch_active', memberIndex: 1 },
+      CONTENT_PACK,
+    );
+    expect(afterLeakRev.lastEvents.some((ev) => ev.type === 'boss_charge_interrupted')).toBe(false);
+    expect(afterLeakRev.battle?.bossState?.charge).not.toBeNull();
+
+    // [P1-1c] Forced switch (active fainted hp=0) into ember_forge with relic_shatter_net at weakness=5 MUST interrupt!
+    const forcedSwitchRelicState: RunState = {
+      ...leakReverseBreakState,
+      relics: [
+        {
+          id: 'relic_shatter_net',
+          active: true,
+          charges: 0,
+          maxCharges: null,
+          triggeredCount: 0,
+        },
+      ],
+      party: {
+        ...leakReverseBreakState.party,
+        members: leakReverseBreakState.party.members.map((m, idx) =>
+          idx === 0 ? { ...m, hp: 0 } : m,
+        ),
+      },
+    };
+    const afterForced = step(
+      forcedSwitchRelicState,
+      { type: 'switch_active', memberIndex: 1 },
+      CONTENT_PACK,
+    );
+    expect(afterForced.lastEvents).toContainEqual(
+      expect.objectContaining({
+        type: 'boss_charge_interrupted',
+        ultimateId: 'kiln_inferno',
+        reason: 'min_weakness',
+      }),
+    );
+
+    // [P1-2a] Non-ultimate turn: f3_kiln (hp=38/71, ember=3, authentic ember_pyre intent) + outgoing echo_eave
+    // (pending_echo=6) crossing 50% HP mid-switch -> P2 adds +2 ember (5 stacks!) and kills 40 HP corrode_moss.
+    const nonUltCrossState: RunState = {
+      ...kilnBundle.state,
+      relics: [],
+      party: {
+        ...kilnBundle.state.party,
+        activeIndex: 0,
+        members: [
+          {
+            ...kilnBundle.state.party.members[0]!,
+            speciesId: 'echo_eave',
+            element: 'metal',
+            clan: 'echo',
+            row: 'front',
+            spd: 16,
+            hp: 80,
+            maxHp: 80,
+            shield: 0,
+            statuses: [{ id: 'pending_echo', stacks: 6, duration: 1 }],
+          },
+          {
+            ...kilnBundle.state.party.members[1]!,
+            speciesId: 'corrode_moss',
+            element: 'wood',
+            clan: 'corrode',
+            row: 'back',
+            spd: 14,
+            hp: 40,
+            maxHp: 80,
+            def: 10,
+            shield: 0,
+            statuses: [],
+          },
+          { ...kilnBundle.state.party.members[2]!, hp: 0, row: 'back' },
+        ],
+      },
+      battle: {
+        ...kilnBundle.state.battle!,
+        enemies: kilnBundle.state.battle!.enemies.map((e, idx) =>
+          idx === 0
+            ? {
+                ...e,
+                hp: 38,
+                shield: 0,
+                charge: 3,
+                weakness: 0,
+                statuses: [{ id: 'ember', stacks: 3, duration: 99 }],
+              }
+            : { ...e, hp: 0, shield: 0 },
+        ),
+        enemyIntents: kilnBundle.state.battle!.enemyIntents
+          .filter((intent) => intent.actorUid === kilnBundle.state.battle!.enemies[0]!.uid)
+          .map((intent) => ({
+            ...intent,
+            skillId: 'ember_pyre',
+            targetSide: 'player' as const,
+            targetRow: 'all' as const,
+            estimatedDamage: 52,
+          })),
+      },
+    };
+    const nonUltVm = projectRunStateToViewModel(nonUltCrossState, { content: CONTENT_PACK });
+    const actualNonUlt = step(
+      nonUltCrossState,
+      { type: 'switch_active', memberIndex: 1 },
+      CONTENT_PACK,
+    );
+    expect(actualNonUlt.party.members[1]?.hp).toBe(0);
+    expect(nonUltVm.party[1]?.switchForecast?.lethalRisk).toBe(true);
+    expect(nonUltVm.party[1]?.switchForecast?.estimatedIncomingDamage).toBeGreaterThanOrEqual(40);
+
+    // [P1-2b] 5/5 weakness switch interrupt via corrode_rust pending_echo + uni_iron_break:
+    // forecast MUST predict interrupt (0 dmg, lethalRisk: false), matching actual step().
+    const capSwitchInterruptState: RunState = {
+      ...turn3,
+      relics: [],
+      party: {
+        ...turn3.party,
+        activeIndex: 0,
+        members: [
+          {
+            ...turn3.party.members[0]!,
+            speciesId: 'corrode_rust',
+            element: 'metal',
+            clan: 'corrode',
+            row: 'front',
+            spd: 18,
+            hp: 80,
+            maxHp: 80,
+            skillIds: ['corrode_rend', 'corrode_dissolve', 'uni_iron_break'],
+            statuses: [{ id: 'pending_echo', stacks: 10, duration: 1 }],
+          },
+          {
+            ...turn3.party.members[1]!,
+            speciesId: 'seal_stele',
+            element: 'earth',
+            clan: 'seal',
+            row: 'back',
+            spd: 10,
+            hp: 20,
+            maxHp: 90,
+            shield: 0,
+            statuses: [],
+          },
+          { ...turn3.party.members[2]!, hp: 0, row: 'back' },
+        ],
+      },
+      battle: {
+        ...turn3.battle!,
+        enemies: turn3.battle!.enemies.map((e, idx) =>
+          idx === 0 ? { ...e, weakness: 5, shield: 5, statuses: [] } : { ...e, hp: 0, shield: 0 },
+        ),
+      },
+    };
+    const capSwitchVm = projectRunStateToViewModel(capSwitchInterruptState, {
+      content: CONTENT_PACK,
+    });
+    const actualCapSwitch = step(
+      capSwitchInterruptState,
+      { type: 'switch_active', memberIndex: 1 },
+      CONTENT_PACK,
+    );
+    expect(actualCapSwitch.party.members[1]?.hp).toBe(20);
+    expect(capSwitchVm.party[1]?.switchForecast?.lethalRisk).toBe(false);
+    expect(capSwitchVm.party[1]?.switchForecast?.estimatedIncomingDamage).toBe(0);
+
+    // [P2-2a] Coach prefers immediate castable active control interrupt (uni_moss_dew) over bench switch at rem=2!
+    const activeControlOverSwitchState: RunState = {
+      ...turn2,
+      party: {
+        ...turn2.party,
+        activeIndex: 0,
+        members: [
+          {
+            ...turn2.party.members[0]!,
+            speciesId: 'echo_eave',
+            element: 'metal',
+            clan: 'echo',
+            row: 'front',
+            hp: 80,
+            maxHp: 80,
+            charge: 4,
+            skillIds: ['echo_bell', 'echo_shatter', 'uni_moss_dew'],
+          },
+          {
+            ...turn2.party.members[1]!,
+            speciesId: 'corrode_moss',
+            element: 'wood',
+            clan: 'corrode',
+            row: 'back',
+            hp: 80,
+            maxHp: 80,
+            charge: 2,
+            skillIds: ['corrode_spore', 'corrode_bloom', 'uni_moss_dew'],
+          },
+          { ...turn2.party.members[2]!, hp: 0, row: 'back' },
+        ],
+      },
+      battle: {
+        ...turn2.battle!,
+        enemies: turn2.battle!.enemies.map((e, idx) =>
+          idx === 0 ? { ...e, weakness: 0, statuses: [] } : e,
+        ),
+      },
+    };
+    const activeControlVm = projectRunStateToViewModel(activeControlOverSwitchState, {
+      content: CONTENT_PACK,
+    });
+    const activeControlHint = resolveBossBattleTacticalHint(
+      activeControlOverSwitchState,
+      activeControlVm,
+      CONTENT_PACK,
+    );
+    expect(activeControlHint?.highlightAction).toBe('skill2');
   });
 });

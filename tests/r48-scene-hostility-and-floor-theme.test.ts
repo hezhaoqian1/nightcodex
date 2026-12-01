@@ -782,6 +782,8 @@ describe('R48-B Task 2.1: parseFloorThemeModeQuery & ?floorTheme=1 opt-in with z
         floorThemeMode: true,
         dedupeFloorEncounters: true,
         battleRewardMode: true,
+        relicSynergyMode: true,
+        eliteTrialMode: true,
       });
       expect(stateHash(defaultScene.runState!)).toBe(stateHash(expectedDefault));
     } finally {

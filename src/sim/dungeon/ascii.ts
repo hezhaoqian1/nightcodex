@@ -12,6 +12,7 @@
  * - `>` stairs descending to the next floor
  * - `&` unused blood-pact altar
  * - `*` unresolved elite trial chamber
+ * - `?` unrevealed secret cracked wall or revealed unclaimed secret room
  * - `^` active visible corridor trap
  * - `#` visible wall
  * - `.` visible room floor
@@ -28,6 +29,7 @@ import type {
   EncounterNode,
   Point,
   SanctuaryNode,
+  SecretRoomNode,
   ShrineNode,
   TrapNode,
   VaultNode,
@@ -187,6 +189,33 @@ export function renderDungeonAscii(
     }
   }
 
+  let secretRoomAt: Array<SecretRoomNode | undefined> | null = null;
+  if (Array.isArray(floor.secretRooms) && floor.secretRooms.length > 0) {
+    secretRoomAt = new Array<SecretRoomNode | undefined>(total);
+    for (const secretRoom of floor.secretRooms) {
+      if (
+        !isPlainObject(secretRoom) ||
+        typeof secretRoom.id !== 'string' ||
+        secretRoom.claimed !== false
+      ) {
+        continue;
+      }
+      if (
+        secretRoom.revealed === false &&
+        isIntegerPointInBounds(secretRoom.crackedWallPos, width, height)
+      ) {
+        secretRoomAt[
+          secretRoom.crackedWallPos.y * width + secretRoom.crackedWallPos.x
+        ] = secretRoom;
+      } else if (
+        secretRoom.revealed === true &&
+        isIntegerPointInBounds(secretRoom.pos, width, height)
+      ) {
+        secretRoomAt[secretRoom.pos.y * width + secretRoom.pos.x] = secretRoom;
+      }
+    }
+  }
+
   let trapAt: Array<TrapNode | undefined> | null = null;
   if (Array.isArray(floor.traps) && floor.traps.length > 0) {
     trapAt = new Array<TrapNode | undefined>(total);
@@ -255,6 +284,10 @@ export function renderDungeonAscii(
           row += '*';
           continue;
         }
+        if (secretRoomAt !== null && secretRoomAt[idx] !== undefined) {
+          row += '?';
+          continue;
+        }
         if (trapAt !== null && trapAt[idx] !== undefined) {
           row += '^';
           continue;
@@ -281,6 +314,8 @@ export function renderDungeonAscii(
           row += '&';
         } else if (eliteTrialAt !== null && eliteTrialAt[idx] !== undefined) {
           row += '*';
+        } else if (secretRoomAt !== null && secretRoomAt[idx] !== undefined) {
+          row += '?';
         } else if (trapAt !== null && trapAt[idx] !== undefined) {
           row += '^';
         } else if (tile === 'floor' || tile === 'corridor') {

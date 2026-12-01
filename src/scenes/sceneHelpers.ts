@@ -1628,50 +1628,6 @@ export function resolveBossBattleTacticalHint(
       }
     }
 
-    if (bossCharge.remainingTurns >= 2) {
-      if (wantsShieldBreak && bossShield > 0) {
-        const benchStrip = findStripShieldBenchAllyWithRisk(state, snapshot, boss, true, content);
-        if (benchStrip !== null) {
-          return {
-            mode: 'battle_attack',
-            stepTag: '蓄力打断',
-            text: `「${bossName}」正蓄力大招（余盾 ${bossShield}）！可按 [${benchStrip.slotNumber}] 切出「${benchStrip.name}」下回合施放「${benchStrip.skillName}」优先破盾打断触发反噬与虚弱！`,
-            highlightAction: null,
-          };
-        }
-      }
-      if (wantsCounterElement) {
-        const benchCounterIdx = state.party.members.findIndex((member, idx) => {
-          if (idx === state.party.activeIndex || member.hp <= 0) return false;
-          const unitView = snapshot.party[idx];
-          if (unitView?.switchForecast?.lethalRisk === true) return false;
-          return member.skillIds.some((sid) => {
-            const def = skillById?.get(sid);
-            return (
-              def !== undefined &&
-              skillCanPressBoss(def, member, false, true) &&
-              isBenchSkillReadyNextTurn(def, member) &&
-              getWuXingAdvantageTarget(def.element) === boss.element
-            );
-          });
-        });
-        if (benchCounterIdx >= 0) {
-          const benchCounter = state.party.members[benchCounterIdx]!;
-          const benchName = resolveUnitDisplayName(
-            benchCounter,
-            snapshot.party[benchCounterIdx],
-            content,
-          );
-          return {
-            mode: 'battle_attack',
-            stepTag: '蓄力打断',
-            text: `「${bossName}」正蓄力大招！可按 [${benchCounterIdx + 1}] 切出「${benchName}」下回合以五行克制技打断触发反噬与虚弱！`,
-            highlightAction: null,
-          };
-        }
-      }
-    }
-
     if (wantsChargeLock || wantsMinWeakness) {
       const bossWeakness = Number.isFinite(boss.weakness) ? Math.max(0, Math.floor(boss.weakness)) : 0;
       const requiredWeakness = Math.max(
@@ -1772,6 +1728,50 @@ export function resolveBossBattleTacticalHint(
           text: `「${bossName}」正蓄力${modeTag}！按 [${controlSlot.keyHint}] 施放「${controlSlot.name}」施加压制打断触发反噬！`,
           highlightAction: keyHintToHighlightAction(controlSlot.keyHint),
         };
+      }
+    }
+
+    if (bossCharge.remainingTurns >= 2) {
+      if (wantsShieldBreak && bossShield > 0) {
+        const benchStrip = findStripShieldBenchAllyWithRisk(state, snapshot, boss, true, content);
+        if (benchStrip !== null) {
+          return {
+            mode: 'battle_attack',
+            stepTag: '蓄力打断',
+            text: `「${bossName}」正蓄力大招（余盾 ${bossShield}）！可按 [${benchStrip.slotNumber}] 切出「${benchStrip.name}」下回合施放「${benchStrip.skillName}」优先破盾打断触发反噬与虚弱！`,
+            highlightAction: null,
+          };
+        }
+      }
+      if (wantsCounterElement) {
+        const benchCounterIdx = state.party.members.findIndex((member, idx) => {
+          if (idx === state.party.activeIndex || member.hp <= 0) return false;
+          const unitView = snapshot.party[idx];
+          if (unitView?.switchForecast?.lethalRisk === true) return false;
+          return member.skillIds.some((sid) => {
+            const def = skillById?.get(sid);
+            return (
+              def !== undefined &&
+              skillCanPressBoss(def, member, false, true) &&
+              isBenchSkillReadyNextTurn(def, member) &&
+              getWuXingAdvantageTarget(def.element) === boss.element
+            );
+          });
+        });
+        if (benchCounterIdx >= 0) {
+          const benchCounter = state.party.members[benchCounterIdx]!;
+          const benchName = resolveUnitDisplayName(
+            benchCounter,
+            snapshot.party[benchCounterIdx],
+            content,
+          );
+          return {
+            mode: 'battle_attack',
+            stepTag: '蓄力打断',
+            text: `「${bossName}」正蓄力大招！可按 [${benchCounterIdx + 1}] 切出「${benchName}」下回合以五行克制技打断触发反噬与虚弱！`,
+            highlightAction: null,
+          };
+        }
       }
     }
 

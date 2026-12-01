@@ -22,7 +22,11 @@ vi.mock('phaser', () => ({
 }));
 
 import { CONTENT_PACK } from '../src/data/content-pack';
-import { findForbiddenTerm } from '../src/data/index';
+import {
+  SANCTUARY_DEFAULT_STARTER_SPECIES_IDS,
+  SANCTUARY_UNLOCK_RULES,
+  findForbiddenTerm,
+} from '../src/data/index';
 import { createDefaultMetaProgress, type MetaProgress } from '../src/save/storage';
 import { ExploreScene } from '../src/scenes/ExploreScene';
 import { mountBaseCampOverlay } from '../src/ui/baseCampOverlay';
@@ -624,11 +628,19 @@ describe('R39 Strict 5-Pillar Quality Audit Fixes', () => {
     ctrl.destroy();
   });
 
-  it('Live 16781 Catches: preview BaseCamp matches real M3 12-starter pool & Settlement omits [B] hint without onReturnToBaseCamp', () => {
-    // Preview Base Camp matches authoritative 12-starter M3 pool
+  it('Live 16781 Catches: preview BaseCamp matches real M3 dynamic starter pool & Settlement omits [B] hint without onReturnToBaseCamp', () => {
+    const expectedStarterPoolIds = new Set<string>([
+      ...SANCTUARY_DEFAULT_STARTER_SPECIES_IDS,
+      ...SANCTUARY_UNLOCK_RULES.flatMap((rule) =>
+        rule.reward.kind === 'starter_species' ? [rule.reward.speciesId] : [],
+      ),
+    ]);
+    // Preview Base Camp matches authoritative Sanctuary starter pool dynamically
     const preview = createPreviewBaseCampView();
-    expect(preview.starters.length).toBe(12);
-    expect(preview.starters.some((s) => s.speciesId === 'echo_knell')).toBe(false);
+    expect(preview.starters.length).toBe(expectedStarterPoolIds.size);
+    const nonStarterSpecies = CONTENT_PACK.species.find((s) => !expectedStarterPoolIds.has(s.id));
+    expect(nonStarterSpecies).toBeDefined();
+    expect(preview.starters.some((s) => s.speciesId === nonStarterSpecies!.id)).toBe(false);
     expect(preview.starters.some((s) => s.speciesId === 'seal_stele')).toBe(true);
 
     // Settlement omits （按 [B] 返回据点整备） when onReturnToBaseCamp is not wired

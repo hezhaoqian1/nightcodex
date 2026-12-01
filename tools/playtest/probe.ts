@@ -138,6 +138,8 @@ export interface DomSnapshot {
   readonly vaultOptionCount?: number;
   readonly altarOpen?: boolean;
   readonly altarOptionCount?: number;
+  readonly eliteTrialOpen?: boolean;
+  readonly relicSynergyActiveCount?: number;
   readonly pactReplaceOpen: boolean;
   readonly settlementOpen: boolean;
   readonly settlementOutcome: 'victory' | 'gameover' | null;
@@ -941,6 +943,21 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
     const altarOptionCount = altarOpen
       ? document.querySelectorAll('.nc-altar-options button').length
       : 0;
+    const eliteTrialOpen = isBackdropOpen('.nc-elite-trial-backdrop');
+    const synergyHostEl = document.querySelector('.nc-relic-synergy-hud');
+    const synergyActive = Boolean(
+      synergyHostEl &&
+        synergyHostEl.getAttribute &&
+        synergyHostEl.getAttribute('data-relic-synergy-hud') === 'active',
+    );
+    const synergyCountMatch = synergyActive
+      ? /遗物共鸣\\s*\\(\\s*(\\d+)\\s*\\)/.exec(String(synergyHostEl.textContent || ''))
+      : null;
+    const relicSynergyActiveCount = synergyCountMatch
+      ? Number.parseInt(synergyCountMatch[1], 10)
+      : synergyActive
+        ? document.querySelectorAll('.nc-relic-synergy-hud .nc-relic-synergy-chip').length
+        : 0;
     const pactReplaceOpen = isBackdropOpen('.nc-pact-replace-backdrop');
     const settlementOpen = isBackdropOpen('.nc-settlement-backdrop');
     const settlementCard = document.querySelector('.nc-settlement-card');
@@ -1012,6 +1029,8 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
       vaultOptionCount,
       altarOpen,
       altarOptionCount,
+      eliteTrialOpen,
+      relicSynergyActiveCount,
       pactReplaceOpen,
       settlementOpen,
       settlementOutcome,

@@ -226,6 +226,8 @@ export interface PlaythroughSummary {
   readonly battleEntryFramesOver50ms: number;
   readonly vaultsResolved: number;
   readonly altarsResolved?: number;
+  readonly eliteTrialsResolved?: number;
+  readonly maxRelicSynergiesActive?: number;
   readonly trapsTriggered: number;
   readonly floorThemeRulesSeen: readonly string[];
   readonly corrodeTideSurges: number;
@@ -1017,6 +1019,7 @@ export function serializeDomCheckpoint(tag: string, dom: DomSnapshot): string {
     `sa=${dom.sanctuaryOpen ? 1 : 0}`,
     `va=${dom.vaultOpen ? 1 : 0}`,
     ...(dom.altarOpen === true ? ['al=1'] : []),
+    ...(dom.eliteTrialOpen === true ? ['et=1'] : []),
     `pr=${dom.pactReplaceOpen ? 1 : 0}`,
     `set=${dom.settlementOpen ? String(dom.settlementOutcome) : '0'}`,
     `p=[${slots}]`,
@@ -1146,10 +1149,13 @@ export async function playRunOnPage(options: PlayRunOnPageOptions): Promise<Play
   let capturedBattleRewardShot = false;
   let capturedVaultShot = false;
   let capturedAltarShot = false;
+  let capturedEliteTrialShot = false;
   let capturedTrapShot = false;
   let capturedTideSurgeShot = false;
   let vaultsResolved = 0;
   let altarsResolved = 0;
+  let eliteTrialsResolved = 0;
+  let maxRelicSynergiesActive = bootSync.dom.relicSynergyActiveCount ?? 0;
   let trapsTriggered = 0;
   let corrodeTideSurges = 0;
   let corrodeTideDamage = 0;
@@ -1360,7 +1366,12 @@ export async function playRunOnPage(options: PlayRunOnPageOptions): Promise<Play
       const encounterId = nextShadow.battle?.encounterId ?? '';
       const encNode = prevShadow.dungeon.encounters.find((e) => e.id === encounterId);
       const tier: 'common' | 'elite' | 'boss' =
-        encNode?.tier ?? (nextShadow.battle?.isBoss ? 'boss' : 'common');
+        encNode?.tier ??
+        (nextShadow.battle?.isBoss
+          ? 'boss'
+          : nextShadow.battle?.eliteTrialId != null
+            ? 'elite'
+            : 'common');
       activeBattleTracker = {
         index: battlesEntered,
         floor: nextShadow.floor,
@@ -1429,6 +1440,9 @@ export async function playRunOnPage(options: PlayRunOnPageOptions): Promise<Play
       if (battleSync.dom.pactHintVisible === true) {
         pactHintSeenCount += 1;
       }
+      if ((battleSync.dom.relicSynergyActiveCount ?? 0) > maxRelicSynergiesActive) {
+        maxRelicSynergiesActive = battleSync.dom.relicSynergyActiveCount ?? 0;
+      }
       desyncErrors.push(...battleSync.errors);
       domCheckpoints.push(serializeDomCheckpoint(`battle-enter#${battlesEntered}`, battleSync.dom));
     } else if (leavingBattle) {
@@ -1480,6 +1494,12 @@ export async function playRunOnPage(options: PlayRunOnPageOptions): Promise<Play
         checkCoords: true,
         context: `${options.runLabel}/act#${actionsTaken}/battleExit`,
       });
+      if (shadow.lastEvents.some((ev) => ev.type === 'elite_trial_resolved' && ev.choice === 'accept')) {
+        eliteTrialsResolved += 1;
+      }
+      if ((postBattleSync.dom.relicSynergyActiveCount ?? 0) > maxRelicSynergiesActive) {
+        maxRelicSynergiesActive = postBattleSync.dom.relicSynergyActiveCount ?? 0;
+      }
       desyncErrors.push(...postBattleSync.errors);
       domCheckpoints.push(serializeDomCheckpoint(`battle-exit#${battlesEntered}`, postBattleSync.dom));
       if (
@@ -1564,6 +1584,12 @@ export async function playRunOnPage(options: PlayRunOnPageOptions): Promise<Play
       if (shadow.lastEvents.some((ev) => ev.type === 'altar_resolved' && ev.choice === 'offer')) {
         altarsResolved += 1;
       }
+      if (shadow.lastEvents.some((ev) => ev.type === 'elite_trial_resolved' && ev.choice === 'accept')) {
+        eliteTrialsResolved += 1;
+      }
+      if ((stepSync.dom.relicSynergyActiveCount ?? 0) > maxRelicSynergiesActive) {
+        maxRelicSynergiesActive = stepSync.dom.relicSynergyActiveCount ?? 0;
+      }
       if (descendingFloor) {
         domCheckpoints.push(serializeDomCheckpoint(`floor-transition#${shadow.floor}`, stepSync.dom));
         if (!capturedFloors.has(shadow.floor)) {
@@ -1594,6 +1620,14 @@ export async function playRunOnPage(options: PlayRunOnPageOptions): Promise<Play
       ) {
         capturedAltarShot = true;
         await maybeShot('altar');
+      } else if (
+        !capturedEliteTrialShot &&
+        shadow.eliteTrialMode === true &&
+        shadow.pendingEliteTrialId != null &&
+        stepSync.dom.eliteTrialOpen === true
+      ) {
+        capturedEliteTrialShot = true;
+        await maybeShot('elite-trial');
       } else if (!capturedTrapShot && triggeredTrapThisStep && shadow.phase === 'explore') {
         capturedTrapShot = true;
         await maybeShot('trap-triggered', 60);
@@ -1726,6 +1760,8 @@ export async function playRunOnPage(options: PlayRunOnPageOptions): Promise<Play
     battleEntryFramesOver50ms,
     vaultsResolved,
     ...(altarsResolved > 0 ? { altarsResolved } : {}),
+    ...(eliteTrialsResolved > 0 ? { eliteTrialsResolved } : {}),
+    ...(maxRelicSynergiesActive > 0 ? { maxRelicSynergiesActive } : {}),
     trapsTriggered,
     floorThemeRulesSeen,
     corrodeTideSurges,

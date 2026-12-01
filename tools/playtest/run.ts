@@ -193,6 +193,8 @@ interface FullPlaytestReport {
   readonly floorThemeMode?: boolean;
   readonly dedupeFloorEncounters?: boolean;
   readonly battleRewardMode?: boolean;
+  readonly relicSynergyMode?: boolean;
+  readonly eliteTrialMode?: boolean;
   readonly altarMode?: boolean;
   readonly motionOption: MotionCliOption;
   readonly verifyDeterminism: boolean;
@@ -260,6 +262,14 @@ export function parseCliArgs(argv: readonly string[]): CliOptions {
       modeQueryParts.push('battleReward=1');
     } else if (arg === '--no-battle-reward' || arg === '--no-battleReward') {
       modeQueryParts.push('battleReward=0');
+    } else if (arg === '--relic-synergy' || arg === '--relicSynergy') {
+      modeQueryParts.push('relicSynergy=1');
+    } else if (arg === '--no-relic-synergy' || arg === '--no-relicSynergy') {
+      modeQueryParts.push('relicSynergy=0');
+    } else if (arg === '--elite-trial' || arg === '--eliteTrial') {
+      modeQueryParts.push('eliteTrial=1');
+    } else if (arg === '--no-elite-trial' || arg === '--no-eliteTrial') {
+      modeQueryParts.push('eliteTrial=0');
     } else if (arg === '--shrine') {
       modeQueryParts.push('shrine=1');
     } else if (arg === '--no-shrine') {
@@ -362,7 +372,7 @@ Options:
   --motion=<mode>              normal | os-reduced | ui-reduced | both (default: normal)
   --verify-determinism         Run each seed twice in fresh pages & verify identical finalStateHash
   --campaign                   Run full-night persistent 2-run Base Camp + F5 reload campaign
-  --legacy / --no-legacy       Toggle ?legacy=1 fallback (default: all 7 mature browser modes ON)
+  --legacy / --no-legacy       Toggle ?legacy=1 fallback (default: all 9 mature browser modes ON)
   --vault / --no-vault         Override Treasure Vault mode (?vault=1 / ?vault=0)
   --trap / --no-trap           Override Corridor Trap mode (?trap=1 / ?trap=0)
   --floor-theme / --no-floor-theme  Override Floor Theme mode (?floorTheme=1 / ?floorTheme=0)
@@ -370,6 +380,8 @@ Options:
   --shrine / --no-shrine       Override Shrine Choice mode (?shrine=1 / ?shrine=0)
   --sanctuary / --no-sanctuary Override Sanctuary mode (?sanctuary=1 / ?sanctuary=0)
   --battle-reward / --no-battle-reward  Override Elite/Boss Battle Reward mode (?battleReward=1 / ?battleReward=0)
+  --relic-synergy / --no-relic-synergy  Override Relic Synergy mode (?relicSynergy=1 / ?relicSynergy=0)
+  --elite-trial / --no-elite-trial      Override Elite Trial mode (?eliteTrial=1 / ?eliteTrial=0)
   --altar / --no-altar         Enable/disable opt-in Blood-Pact Altar mode (?altar=1)
   --gpu                        Enable hardware GPU compositor (default: --disable-gpu for canonical 60Hz)
   --screenshots=<dir>          Capture PNG screenshots at key moments
@@ -578,6 +590,7 @@ async function runWalkBurst(
           domNow.sanctuaryOpen ||
           domNow.vaultOpen === true ||
           domNow.altarOpen === true ||
+          domNow.eliteTrialOpen === true ||
           domNow.settlementOpen
         ) {
           break;
@@ -993,7 +1006,7 @@ function printPlaythroughSummary(r: PlaythroughSummary): void {
     `[${r.runLabel}] seed=${r.seed} motion=${r.motion} (HUD="${r.motionVerification.motionBtnText}", osReduced=${r.motionVerification.osReducedMedia}, attr=${String(r.motionVerification.motionAttr)})`,
   );
   console.log(
-    `  outcome=${r.outcome} phase=${r.finalPhase} floor=${r.finalFloor}/${r.floors} (maxReached=${r.floorReached})${r.deathCause !== null ? ` death=${r.deathCause}@F${String(r.deathFloor)}` : ''} steps=${r.stepsTaken} battles=${r.battlesWon}/${r.battlesEntered} pacts=${r.pactsSucceeded}/${r.pactsAttempted} relics=${r.relicsCollected}${r.vaultsResolved > 0 ? ` vaults=${r.vaultsResolved}` : ''}${(r.altarsResolved ?? 0) > 0 ? ` altars=${r.altarsResolved}` : ''}${r.trapsTriggered > 0 ? ` traps=${r.trapsTriggered}` : ''}${r.floorThemeRulesSeen.length > 0 ? ` themes=[${r.floorThemeRulesSeen.join(',')}]` : ''}${r.corrodeTideSurges > 0 ? ` tideSurges=${r.corrodeTideSurges}(-${r.corrodeTideDamage}hp)` : ''}${r.pactHintSeenCount > 0 ? ` pactHints=${r.pactHintSeenCount}` : ''} hash=${r.finalStateHash} domDigest=${r.browserDomDigest} wall=${r.wallDurationMs}ms gameplayWall=${r.gameplayWallDurationMs}ms${r.screenshotPausedMs > 0 ? ` shotPause=${r.screenshotPausedMs}ms` : ''}${(r.canvasCheckPausedMs ?? 0) > 0 ? ` canvasPause=${r.canvasCheckPausedMs}ms` : ''}${r.reloadPausedMs > 0 ? ` reloadPause=${r.reloadPausedMs}ms` : ''}`,
+    `  outcome=${r.outcome} phase=${r.finalPhase} floor=${r.finalFloor}/${r.floors} (maxReached=${r.floorReached})${r.deathCause !== null ? ` death=${r.deathCause}@F${String(r.deathFloor)}` : ''} steps=${r.stepsTaken} battles=${r.battlesWon}/${r.battlesEntered} pacts=${r.pactsSucceeded}/${r.pactsAttempted} relics=${r.relicsCollected}${r.vaultsResolved > 0 ? ` vaults=${r.vaultsResolved}` : ''}${(r.altarsResolved ?? 0) > 0 ? ` altars=${r.altarsResolved}` : ''}${(r.eliteTrialsResolved ?? 0) > 0 ? ` trials=${r.eliteTrialsResolved}` : ''}${(r.maxRelicSynergiesActive ?? 0) > 0 ? ` synergies=${r.maxRelicSynergiesActive}` : ''}${r.trapsTriggered > 0 ? ` traps=${r.trapsTriggered}` : ''}${r.floorThemeRulesSeen.length > 0 ? ` themes=[${r.floorThemeRulesSeen.join(',')}]` : ''}${r.corrodeTideSurges > 0 ? ` tideSurges=${r.corrodeTideSurges}(-${r.corrodeTideDamage}hp)` : ''}${r.pactHintSeenCount > 0 ? ` pactHints=${r.pactHintSeenCount}` : ''} hash=${r.finalStateHash} domDigest=${r.browserDomDigest} wall=${r.wallDurationMs}ms gameplayWall=${r.gameplayWallDurationMs}ms${r.screenshotPausedMs > 0 ? ` shotPause=${r.screenshotPausedMs}ms` : ''}${(r.canvasCheckPausedMs ?? 0) > 0 ? ` canvasPause=${r.canvasCheckPausedMs}ms` : ''}${r.reloadPausedMs > 0 ? ` reloadPause=${r.reloadPausedMs}ms` : ''}`,
   );
   console.log(formatFramePacingLine(r.framePacing, constituentLowHz));
   console.log(formatBattleEntryLine(r));
@@ -1145,6 +1158,8 @@ export function resolveModeSummary(
     | 'floorThemeMode'
     | 'dedupeFloorEncounters'
     | 'battleRewardMode'
+    | 'relicSynergyMode'
+    | 'eliteTrialMode'
     | 'altarMode'
   > & { readonly legacy?: boolean },
 ): string {
@@ -1157,6 +1172,8 @@ export function resolveModeSummary(
     report.floorThemeMode === true ? 'floorTheme' : null,
     report.dedupeFloorEncounters === true ? 'dedupe' : null,
     report.battleRewardMode === true ? 'battleReward' : null,
+    report.relicSynergyMode === true ? 'relicSynergy' : null,
+    report.eliteTrialMode === true ? 'eliteTrial' : null,
   ].filter((x): x is string => x !== null);
   const modeFlags = [
     ...matureFlags,
@@ -1164,10 +1181,10 @@ export function resolveModeSummary(
   ];
   const modeLabel = isLegacy
     ? 'legacy'
-    : matureFlags.length === 7
+    : matureFlags.length === 9
       ? report.altarMode === true
-        ? 'default-7+altar'
-        : 'default-7'
+        ? 'default-9+altar'
+        : 'default-9'
       : `custom-${modeFlags.length}`;
   return modeFlags.length > 0 ? `${modeLabel} [${modeFlags.join('+')}]` : modeLabel;
 }
@@ -1586,6 +1603,8 @@ async function main(): Promise<void> {
       ...(opts.browserModes.floorThemeMode ? { floorThemeMode: true } : {}),
       ...(opts.browserModes.dedupeFloorEncounters ? { dedupeFloorEncounters: true } : {}),
       ...(opts.browserModes.battleRewardMode ? { battleRewardMode: true } : {}),
+      ...(opts.browserModes.relicSynergyMode ? { relicSynergyMode: true } : {}),
+      ...(opts.browserModes.eliteTrialMode ? { eliteTrialMode: true } : {}),
       ...(opts.altarMode ? { altarMode: true } : {}),
       motionOption: opts.motion,
       verifyDeterminism: opts.verifyDeterminism,

@@ -100,6 +100,7 @@ import {
   resolveRecommendedPactReplaceSlot,
   serializeBrowserRunModeQuery,
   shouldAcceptBloodPactAltar,
+  shouldAcceptEliteTrial,
   stepShadow,
   verifyDomMatchesShadow,
 } from '../../tools/playtest/strategy';
@@ -7302,8 +7303,10 @@ describe('Playtest Bot Integrity — QA Audit R2 Regression Guards', () => {
           floorThemeMode: true,
           dedupeFloorEncounters: true,
           battleRewardMode: true,
+          relicSynergyMode: true,
+          eliteTrialMode: true,
         }),
-      ).toContain('default-7');
+      ).toContain('default-9');
 
       // Repro #10 (WalkBurst perf budget catches LongTasks & >50ms stalls):
       const cleanBurstErrs = validateWalkBurstPerf({
@@ -7943,9 +7946,11 @@ describe('Playtest Bot Integrity — QA Audit R2 Regression Guards', () => {
           floorThemeMode: true,
           dedupeFloorEncounters: true,
           battleRewardMode: true,
+          relicSynergyMode: true,
+          eliteTrialMode: true,
           altarMode: true,
         }),
-      ).toContain('default-7+altar');
+      ).toContain('default-9+altar');
       expect(shouldAcceptBloodPactAltar(pendingAltarState, firstAltar)).toBe(true);
       expect(shouldAcceptBloodPactAltar(hurtPendingAltarState, firstAltar)).toBe(false);
       expect(
@@ -8225,6 +8230,165 @@ describe('Playtest Bot Integrity — QA Audit R2 Regression Guards', () => {
         'both',
       );
       expect(crossRunMedianDriftErrs.some((e) => e.startsWith('motion=both:'))).toBe(true);
+    });
+
+    it('#30 (Default 9-mode browser launch 0404b5f: eliteTrialMode accept/leave zero-loop, relicSynergyMode CLI/probe/DOM sync)', () => {
+      // 1. Default CLI & shadow run enable all 9 mature modes (`relicSynergyMode` + `eliteTrialMode`)
+      const defaultOpts = parseCliArgs([]);
+      expect(defaultOpts.browserModes.relicSynergyMode).toBe(true);
+      expect(defaultOpts.browserModes.eliteTrialMode).toBe(true);
+      expect(serializeBrowserRunModeQuery(defaultOpts.browserModes)).toBe('');
+      const optOutOpts = parseCliArgs(['--no-relic-synergy', '--no-elite-trial']);
+      expect(optOutOpts.browserModes.relicSynergyMode).toBe(false);
+      expect(optOutOpts.browserModes.eliteTrialMode).toBe(false);
+      expect(serializeBrowserRunModeQuery(optOutOpts.browserModes)).toBe(
+        'relicSynergy=0&eliteTrial=0',
+      );
+
+      // Find a deterministic default-9 seed with an Floor 1 eliteTrial node
+      let trialSeedState: RunState | null = null;
+      for (let s = 1; s <= 40; s += 1) {
+        const cand = createShadowRun(s, 5);
+        if ((cand.dungeon.eliteTrials?.length ?? 0) > 0) {
+          trialSeedState = cand;
+          break;
+        }
+      }
+      expect(trialSeedState).not.toBeNull();
+      expect(trialSeedState!.relicSynergyMode).toBe(true);
+      expect(trialSeedState!.eliteTrialMode).toBe(true);
+      const firstTrial = trialSeedState!.dungeon.eliteTrials![0]!;
+
+      // 2. Floor 1 with 0 relics -> `shouldAcceptEliteTrial` returns false -> chooses `'leave'` (`Digit2`),
+      //    clears `pendingEliteTrialId`, and next step on same tile MUST NOT emit `interact` (ZERO loop)!
+      const pendingTrialF1NoRelic: RunState = {
+        ...trialSeedState!,
+        dungeon: { ...trialSeedState!.dungeon, playerPos: firstTrial.pos },
+        pendingEliteTrialId: firstTrial.id,
+      };
+      expect(shouldAcceptEliteTrial(pendingTrialF1NoRelic, firstTrial)).toBe(false);
+      expect(canTriggerMidRunReload(pendingTrialF1NoRelic)).toBe(false);
+      const leaveTrialPlan = decideExploreAction(pendingTrialF1NoRelic, {
+        stepsOnFloor: 5,
+        battlesOnFloor: 0,
+      });
+      expect(leaveTrialPlan.keys).toEqual(['Digit2']);
+      expect(leaveTrialPlan.simInput).toEqual({ type: 'choose_elite_trial', choice: 'leave' });
+      const afterLeaveTrial = stepShadow(pendingTrialF1NoRelic, leaveTrialPlan.simInput);
+      expect(afterLeaveTrial.pendingEliteTrialId).toBeUndefined();
+      expect(afterLeaveTrial.lastEvents.some((ev) => ev.type === 'action_ignored')).toBe(false);
+      const nextStepAfterTrialLeave = decideExploreAction(afterLeaveTrial, {
+        stepsOnFloor: 6,
+        battlesOnFloor: 0,
+      });
+      expect(nextStepAfterTrialLeave.simInput.type).not.toBe('interact');
+
+      // 3. Floor 2+ with healthy 3-member squad -> `shouldAcceptEliteTrial` returns true -> chooses `'accept'` (`Digit1`)
+      //    and enters themed non-fleeable elite trial battle (`phase === 'battle'`, `battle.eliteTrialId === firstTrial.id`)!
+      const pendingTrialHealthyF2: RunState = {
+        ...pendingTrialF1NoRelic,
+        floor: 2,
+      };
+      expect(shouldAcceptEliteTrial(pendingTrialHealthyF2, firstTrial)).toBe(true);
+      const acceptTrialPlan = decideExploreAction(pendingTrialHealthyF2, {
+        stepsOnFloor: 5,
+        battlesOnFloor: 0,
+      });
+      expect(acceptTrialPlan.keys).toEqual(['Digit1']);
+      expect(acceptTrialPlan.simInput).toEqual({ type: 'choose_elite_trial', choice: 'accept' });
+      const afterAcceptTrial = stepShadow(pendingTrialHealthyF2, acceptTrialPlan.simInput);
+      expect(afterAcceptTrial.phase).toBe('battle');
+      expect(afterAcceptTrial.battle?.eliteTrialId).toBe(firstTrial.id);
+      expect(afterAcceptTrial.lastEvents.some((ev) => ev.type === 'action_ignored')).toBe(false);
+
+      // 4. Probe `readDom()` extracts `.nc-elite-trial-backdrop` & `.nc-relic-synergy-hud` active count,
+      //    and `verifyDomMatchesShadow` catches eliteTrialOpen mismatches!
+      const trialWin: Record<string, unknown> = {
+        requestAnimationFrame: () => 1,
+        performance: { now: () => 100 },
+        addEventListener: () => {},
+        matchMedia: () => ({ matches: false }),
+      };
+      const trialDoc = {
+        querySelector: (sel: string) => {
+          if (sel === '.nc-floor-badge') return { textContent: '第 1 / 5 层' };
+          if (sel === '.nc-relic-count') return { textContent: '0 件' };
+          if (sel === '.nc-codex-btn') {
+            return { textContent: `兽谱 (${pendingTrialF1NoRelic.codex.pactedSpeciesCount}/60)` };
+          }
+          if (sel === '.nc-minimap-panel') return { hidden: false };
+          if (sel === '.nc-floor-telemetry') {
+            return { hidden: false, closest: () => null, querySelector: () => null };
+          }
+          if (sel === '.nc-minimap-coord') {
+            return { textContent: `(${firstTrial.pos.x},${firstTrial.pos.y})` };
+          }
+          if (sel === '.nc-elite-trial-backdrop') return { hidden: false };
+          if (sel === '.nc-relic-synergy-hud') {
+            return {
+              getAttribute: (k: string) => (k === 'data-relic-synergy-hud' ? 'active' : null),
+              textContent: '❖ 遗物共鸣 (2) 蚀渊共鸣×2 余烬共鸣×2',
+            };
+          }
+          return null;
+        },
+        querySelectorAll: (sel: string) => {
+          if (sel === '.nc-topbar-left .nc-meta-pill') {
+            return [
+              {
+                querySelector: (s: string) =>
+                  s === 'span'
+                    ? { textContent: '步数' }
+                    : s === 'strong'
+                      ? { textContent: String(pendingTrialF1NoRelic.stats.stepsTaken) }
+                      : null,
+              },
+            ];
+          }
+          if (sel === '.nc-party-slot') {
+            return pendingTrialF1NoRelic.party.members.map((m, idx) => ({
+              classList: {
+                contains: (c: string) =>
+                  c === 'nc-party-slot--active' && idx === pendingTrialF1NoRelic.party.activeIndex,
+              },
+              querySelector: (s: string) => {
+                if (s === '.nc-slot-name') {
+                  return { textContent: SPECIES_BY_ID.get(m.speciesId)?.name ?? m.speciesId };
+                }
+                if (s === '.nc-hp-text') {
+                  return { textContent: `${m.hp}/${m.maxHp}` };
+                }
+                return null;
+              },
+            }));
+          }
+          return [];
+        },
+      };
+      new Function(
+        'window',
+        'document',
+        'performance',
+        'MutationObserver',
+        'PerformanceObserver',
+        'CanvasRenderingContext2D',
+        PASSIVE_PROBE_SCRIPT,
+      )(trialWin, trialDoc, trialWin.performance, undefined, undefined, undefined);
+      const trialDom = (trialWin.__ncPlaytestProbe as { readonly readDom: () => DomSnapshot }).readDom();
+      expect(trialDom.eliteTrialOpen).toBe(true);
+      expect(trialDom.relicSynergyActiveCount).toBe(2);
+      const syncedTrialDom: DomSnapshot = {
+        ...trialDom,
+        floorThemeRuleId: pendingTrialF1NoRelic.floorTheme?.ruleId ?? null,
+        floorThemeChipText: pendingTrialF1NoRelic.floorTheme ? '霜雾' : null,
+        floorThemeTidePhase: null,
+      };
+      expect(verifyDomMatchesShadow(syncedTrialDom, pendingTrialF1NoRelic)).toEqual([]);
+      const badTrialErrs = verifyDomMatchesShadow(
+        { ...syncedTrialDom, eliteTrialOpen: false },
+        pendingTrialF1NoRelic,
+      );
+      expect(badTrialErrs.some((e) => e.includes('elite trial modal mismatch'))).toBe(true);
     });
   });
 });

@@ -18,6 +18,7 @@ import {
   type Direction,
   type DungeonFloor,
   type Element,
+  type EliteTrialNode,
   type Input as SimInput,
   type PactConditionDef,
   type PactFactors,
@@ -90,6 +91,8 @@ export interface ShadowRunModeOptions {
   readonly floorThemeMode?: boolean;
   readonly dedupeFloorEncounters?: boolean;
   readonly battleRewardMode?: boolean;
+  readonly relicSynergyMode?: boolean;
+  readonly eliteTrialMode?: boolean;
   readonly altarMode?: boolean;
 }
 
@@ -101,12 +104,14 @@ const MODE_QUERY_KEYS: ReadonlyArray<readonly [BrowserMatureModeKey, string]> = 
   ['floorThemeMode', 'floorTheme'],
   ['dedupeFloorEncounters', 'dedupe'],
   ['battleRewardMode', 'battleReward'],
+  ['relicSynergyMode', 'relicSynergy'],
+  ['eliteTrialMode', 'eliteTrial'],
 ];
 
 /**
  * Serializes `BrowserRunModeFlags` into minimal URL query params (without leading `?`/`&`)
  * that round-trip 1:1 through `resolveBrowserRunModeFlags` in `ExploreScene.ts`.
- * Returns `""` for default 7-mode browser entry so `/` stays query-free.
+ * Returns `""` for default 9-mode browser entry so `/` stays query-free.
  */
 export function serializeBrowserRunModeQuery(
   flags: BrowserRunModeFlags,
@@ -154,6 +159,8 @@ function resolveEffectiveShadowModes(options?: ShadowRunModeOptions): BrowserRun
     floorThemeMode: overrides.floorThemeMode ?? base.floorThemeMode,
     dedupeFloorEncounters: overrides.dedupeFloorEncounters ?? base.dedupeFloorEncounters,
     battleRewardMode: overrides.battleRewardMode ?? base.battleRewardMode,
+    relicSynergyMode: overrides.relicSynergyMode ?? base.relicSynergyMode,
+    eliteTrialMode: overrides.eliteTrialMode ?? base.eliteTrialMode,
     explicitOverrides: overrides as BrowserRunModeOverrides,
   };
 }
@@ -2319,6 +2326,36 @@ export function shouldAcceptBloodPactAltar(
   return avgPostRatio >= minAvgPostRatio;
 }
 
+/**
+ * Pure deterministic Elite Trial evaluation shared between modal resolution (`pendingEliteTrialId`)
+ * and explore-phase seeking/interacting, guaranteeing ZERO leave<->re-open loops.
+ * Elite trials are non-fleeable 2-foe boosted elite fights (`rare_relic` or `high_bond_sigil`).
+ */
+export function shouldAcceptEliteTrial(
+  state: RunState,
+  trial: Pick<EliteTrialNode, 'kind' | 'rewardKind' | 'resolved'>,
+): boolean {
+  if (state.eliteTrialMode !== true || trial.resolved) {
+    return false;
+  }
+  if (state.dungeon.stairsUnlocked && state.floor === state.maxFloors) {
+    return false;
+  }
+  const health = getPartyHealthSummary(state);
+  if (health.faintedCount > 0 || state.party.members.length < 3) {
+    return false;
+  }
+  if (health.avgHpRatio < 0.8) {
+    return false;
+  }
+  // Avoid diving into a boosted non-fleeable 2-foe trial on Floor 1 with 0 relics;
+  // accept once the party has at least 1 relic or reached Floor 2+ at strong HP!
+  if (state.floor <= 1 && state.relics.length === 0) {
+    return false;
+  }
+  return true;
+}
+
 export function decideExploreAction(
   state: RunState,
   options: {
@@ -2412,6 +2449,25 @@ export function decideExploreAction(
       keys: ['Digit2'],
       simInput: { type: 'choose_altar', choice: 'leave' },
       reason: `altar_leave_${pendingAltar?.kind ?? 'unknown'}`,
+    };
+  }
+
+  // 2d. Pending elite trial modal (default 9-mode `eliteTrialMode: true`)
+  if (state.pendingEliteTrialId != null) {
+    const pendingTrial = (state.dungeon.eliteTrials ?? []).find(
+      (t) => t.id === state.pendingEliteTrialId && !t.resolved,
+    );
+    if (pendingTrial !== undefined && shouldAcceptEliteTrial(state, pendingTrial)) {
+      return {
+        keys: ['Digit1'],
+        simInput: { type: 'choose_elite_trial', choice: 'accept' },
+        reason: `elite_trial_accept_${pendingTrial.kind}`,
+      };
+    }
+    return {
+      keys: ['Digit2'],
+      simInput: { type: 'choose_elite_trial', choice: 'leave' },
+      reason: `elite_trial_leave_${pendingTrial?.kind ?? 'unknown'}`,
     };
   }
 
@@ -2660,6 +2716,30 @@ export function decideExploreAction(
         : smartPath(altarTargets);
       if (path !== null && path.length > 0 && path.length <= 24) {
         return moveStepFromPath(path, 'seek_altar');
+      }
+    }
+  }
+
+  // 6d. Unresolved Elite Trials when eliteTrialMode is active (seek/interact ONLY when acceptable -> ZERO leave loop)
+  if (state.eliteTrialMode === true) {
+    const acceptableTrials = (dungeon.eliteTrials ?? []).filter(
+      (t) => !t.resolved && shouldAcceptEliteTrial(state, t),
+    );
+    if (acceptableTrials.length > 0) {
+      const onTrial = acceptableTrials.some((t) => t.pos.x === pos.x && t.pos.y === pos.y);
+      if (onTrial) {
+        return {
+          keys: ['Enter'],
+          simInput: { type: 'interact' },
+          reason: 'interact_elite_trial',
+        };
+      }
+      const trialTargets = new Set(acceptableTrials.map((t) => pointKey(t.pos)));
+      const path = cautiousOnFloor1
+        ? bfsPath(dungeon, pos, trialTargets, true)
+        : smartPath(trialTargets);
+      if (path !== null && path.length > 0 && path.length <= 20) {
+        return moveStepFromPath(path, 'seek_elite_trial');
       }
     }
   }
@@ -3006,6 +3086,9 @@ export function verifyDomMatchesShadow(
     if (dom.altarOpen === true) {
       errors.push(`${prefix}unexpected altar modal open during battle`);
     }
+    if (dom.eliteTrialOpen === true) {
+      errors.push(`${prefix}unexpected elite trial modal open during battle`);
+    }
     if (dom.pactReplaceOpen) {
       errors.push(`${prefix}unexpected pactReplaceModal open during battle`);
     }
@@ -3133,6 +3216,17 @@ export function verifyDomMatchesShadow(
     } else if (expectAltar && dom.altarOptionCount !== undefined && dom.altarOptionCount !== 2) {
       errors.push(
         `${prefix}altar option count mismatch: DOM=${String(dom.altarOptionCount)} vs expected 2`,
+      );
+    }
+    const expectEliteTrial =
+      shadow.eliteTrialMode === true &&
+      shadow.pendingEliteTrialId != null &&
+      (shadow.dungeon.eliteTrials ?? []).some(
+        (t) => t.id === shadow.pendingEliteTrialId && !t.resolved,
+      );
+    if (dom.eliteTrialOpen !== undefined && Boolean(dom.eliteTrialOpen) !== expectEliteTrial) {
+      errors.push(
+        `${prefix}elite trial modal mismatch: DOM=${String(Boolean(dom.eliteTrialOpen))} vs shadow=${String(expectEliteTrial)}`,
       );
     }
     if (

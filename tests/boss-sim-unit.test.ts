@@ -194,9 +194,9 @@ describe('sim/boss: charge cadence, refresh-capped shields, interrupts & ultimat
     const partner = enemies[1]!;
     const init = deepFreeze(createInitialBossBattleState(3, 'enc_f3_boss_abyss', boss)!);
 
-    // Turn 1 end refreshes 11 -> 32 (shieldGained: 21) with 2-turn telegraph (remainingTurns: 2 -> ticks to 1 at Turn 2 end).
+    // Turn 1 end refreshes 11 -> 36 (shieldGained: 25) with 2-turn telegraph (remainingTurns: 2 -> ticks to 1 at Turn 2 end).
     const t1 = advanceBossTurnEnd({ bossState: init, enemies, battleTurn: 1 });
-    expect(t1.enemies[0]!.shield).toBe(32);
+    expect(t1.enemies[0]!.shield).toBe(36);
     expect(isBossReleasingUltimateThisTurn(t1.bossState, t1.enemies)).toBe(false);
     expect(t1.bossState.charge).toEqual({
       ultimateId: 'abyss_deluge',
@@ -220,7 +220,7 @@ describe('sim/boss: charge cadence, refresh-capped shields, interrupts & ultimat
         ultimateId: 'abyss_deluge',
         element: 'water',
         remainingTurns: 2,
-        shieldGained: 21,
+        shieldGained: 25,
         interruptKinds: ['shield_break'],
       },
     ]);
@@ -233,11 +233,11 @@ describe('sim/boss: charge cadence, refresh-capped shields, interrupts & ultimat
       enemies: [{ ...boss, shield: 0 }, partner],
       battleTurn: 1,
     });
-    expect(t1FromZero.enemies[0]!.shield).toBe(32);
+    expect(t1FromZero.enemies[0]!.shield).toBe(36);
     expect(t1FromZero.enemies[0]!.shield - 30).toBeGreaterThan(0);
-    expect(t1FromZero.enemies[0]!.shield - 32).toBeLessThanOrEqual(0);
+    expect(t1FromZero.enemies[0]!.shield - 36).toBeLessThanOrEqual(0);
 
-    // Every-3-turn cadence: even if previous 32 shield remained unbroken, Turn 4 refresh stays capped at 32 (shieldGained: 0)!
+    // Every-3-turn cadence: even if previous 36 shield remained unbroken, Turn 4 refresh stays capped at 36 (shieldGained: 0)!
     const cleared: BossBattleState = { ...t1.bossState, charge: null, turnsSinceCharge: 0 };
     const t2End = advanceBossTurnEnd({ bossState: cleared, enemies: t1.enemies, battleTurn: 2 });
     const t3End = advanceBossTurnEnd({ bossState: t2End.bossState, enemies: t2End.enemies, battleTurn: 3 });
@@ -245,7 +245,7 @@ describe('sim/boss: charge cadence, refresh-capped shields, interrupts & ultimat
     expect(t3End.bossState.turnsSinceCharge).toBe(2);
     const t4End = advanceBossTurnEnd({ bossState: t3End.bossState, enemies: t3End.enemies, battleTurn: 4 });
     expect(t4End.bossState.charge?.ultimateId).toBe('abyss_deluge');
-    expect(t4End.enemies[0]!.shield).toBe(32);
+    expect(t4End.enemies[0]!.shield).toBe(36);
     expect(t4End.events[0]).toMatchObject({ type: 'boss_charge_started', shieldGained: 0 });
 
     // Multi-turn & fractional remainingTurns normalize to safe integers; remainingTurns === 1 expires instead of wedging.
@@ -255,7 +255,7 @@ describe('sim/boss: charge cadence, refresh-capped shields, interrupts & ultimat
       battleTurn: 5,
     });
     expect(fracTwo.bossState.charge?.remainingTurns).toBe(1);
-    expect(fracTwo.enemies[0]!.shield).toBe(32);
+    expect(fracTwo.enemies[0]!.shield).toBe(36);
     assertAllNumbersAreSafeIntegers(fracTwo.bossState, 'fracTwo.bossState');
 
     const expired = advanceBossTurnEnd({ bossState: t1Ticked.bossState, enemies: t1Ticked.enemies, battleTurn: 3 });
@@ -631,7 +631,7 @@ describe('sim/boss: threshold clamp, getBossHpFloor, Phase 2 transition, cleanse
     expect(transitioned.summonedSpeciesId).toBe('corrode_silt');
 
     const p2Boss = transitioned.enemies[0]!;
-    expect(p2Boss.shield).toBe(22); // refresh-capped max(4, 22) = 22
+    expect(p2Boss.shield).toBe(18); // refresh-capped max(4, 18) = 18
     expect(p2Boss.spd).toBe(16);
     expect(p2Boss.weakness).toBe(3);
     expect(getStatusStacks(p2Boss, STATUS_VULNERABLE)).toBe(1);
@@ -658,7 +658,7 @@ describe('sim/boss: threshold clamp, getBossHpFloor, Phase 2 transition, cleanse
       type: 'boss_phase_changed',
       fromPhase: 1,
       toPhase: 2,
-      shieldGained: 18,
+      shieldGained: 14,
       spdDelta: 1,
     });
 
@@ -674,12 +674,12 @@ describe('sim/boss: threshold clamp, getBossHpFloor, Phase 2 transition, cleanse
     expect(highShieldP2.enemies[0]!.shield).toBe(25);
     expect(getStatusStacks(highShieldP2.enemies[0]!, STATUS_VULNERABLE)).toBe(0);
 
-    // Phase 2 charge tightens to every 2 turns and refreshes shield to 36 (NOT additive 58!).
+    // Phase 2 charge tightens to every 2 turns and refreshes shield to 40 (NOT additive 58!).
     const p2t1 = advanceBossTurnEnd({ bossState: transitioned.bossState, enemies: transitioned.enemies, battleTurn: 2 });
     const p2t2 = advanceBossTurnEnd({ bossState: p2t1.bossState, enemies: p2t1.enemies, battleTurn: 3 });
     expect(p2t2.bossState.charge).toMatchObject({ ultimateId: 'abyss_deluge', basePower: 48, remainingTurns: 2, totalTurns: 2 });
-    expect(p2t2.enemies[0]!.shield).toBe(36);
-    expect(p2t2.events[0]).toMatchObject({ type: 'boss_charge_started', shieldGained: 14 });
+    expect(p2t2.enemies[0]!.shield).toBe(40);
+    expect(p2t2.events[0]).toMatchObject({ type: 'boss_charge_started', shieldGained: 22 });
 
     // Repeat transition in Phase 2 is a no-op.
     expect(
@@ -714,7 +714,7 @@ describe('sim/boss: threshold clamp, getBossHpFloor, Phase 2 transition, cleanse
     });
     expect(seedCalls).toBe(0);
     expect(fullBoard.summonedSpeciesId).toBeNull();
-    expect(fullBoard.enemies[0]!.shield).toBe(32);
+    expect(fullBoard.enemies[0]!.shield).toBe(28);
     expect(fullBoard.enemies[1]!.shield).toBe(add1!.shield + 10);
     expect(fullBoard.enemies[3]!.shield).toBe(0);
 

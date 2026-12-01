@@ -15,11 +15,15 @@ import {
   evaluateMetaProgress,
   resolveDefaultStarterSpeciesIds,
   resolvePackDifficulties,
+  summarizeMetaChronicle,
   type EvaluatedUnlockRule,
+  type MetaChronicleSummary,
   type MetaProgress,
 } from '../save/storage';
 import type { ContentPack, Rarity, SpeciesDef } from '../sim/index';
 import type { NewlyBoundBeastView } from './viewModel';
+
+export type { MetaChronicleSummary };
 
 export type BaseCampStarterState = 'selected' | 'unlocked' | 'locked';
 
@@ -117,6 +121,7 @@ export interface BaseCampView {
   readonly selectedStartingRelicId?: string | null;
   readonly difficultyOptions?: readonly BaseCampDifficultyOptionView[];
   readonly selectedDifficultyId?: string;
+  readonly chronicle?: MetaChronicleSummary | null;
 }
 
 export type BaseCampMetaInput = MetaProgress & {
@@ -136,6 +141,7 @@ export interface BuildBaseCampViewInput {
   readonly difficultyOptions?: readonly BaseCampDifficultyOptionView[];
   readonly selectedDifficultyId?: string;
   readonly lastRun?: BaseCampLastRunView | null;
+  readonly chronicle?: MetaChronicleSummary | null;
 }
 
 export const DEFAULT_BASE_CAMP_STARTERS = ['echo_eave', 'corrode_moss', 'ember_candle'] as const;
@@ -732,6 +738,7 @@ export function buildBaseCampView(input: BuildBaseCampViewInput): BaseCampView {
           selectedDifficultyId: input.selectedDifficultyId ?? 'standard',
         }
       : {}),
+    ...(input.chronicle !== undefined ? { chronicle: input.chronicle } : {}),
   };
 }
 
@@ -947,6 +954,8 @@ export function buildLiveBaseCampView(input: BuildLiveBaseCampViewInput): BaseCa
     };
   }
 
+  const chronicle = summarizeMetaChronicle(meta, content);
+
   return buildBaseCampView({
     content,
     meta,
@@ -959,6 +968,7 @@ export function buildLiveBaseCampView(input: BuildLiveBaseCampViewInput): BaseCa
     difficultyOptions,
     selectedDifficultyId,
     lastRun,
+    chronicle,
   });
 }
 
@@ -966,11 +976,11 @@ let cachedPreviewBaseCampView: BaseCampView | null = null;
 
 /**
  * Frozen static showcase for `?preview=base_camp`:
- * - Projects through authoritative M3 `buildLiveBaseCampView` (12-starter / 5-relic / 3-difficulty table)
+ * - Projects dynamically through authoritative M3 `buildLiveBaseCampView` (`CONTENT_PACK.unlockRules`)
  * - Post-run harvest from floor 3/5 (7 battles won, 3 relics)
  * - 2 newly-bound beasts (`corrode_rust` 锈蚀兽 + `seal_stele` 碑印兽) for card reveal
  * - 2 real M3 golden lacquer `"叮"` unlock notices (`碑印兽` starter + `夜巡竹灯` starting relic)
- * - 5 unlocked starters (3 selected in squad) and 7 locked starters with exact missing conditions
+ * - Realistic Run Chronicle (`chronicle` + `difficultyRecords`) for `[H] 夜行志` & difficulty mastery tooltips
  */
 export function createPreviewBaseCampView(): BaseCampView {
   if (cachedPreviewBaseCampView !== null) {
@@ -1060,6 +1070,45 @@ export function createPreviewBaseCampView(): BaseCampView {
         relicId: 'relic_night_lantern',
       },
     ],
+    chronicle: [
+      {
+        runNumber: 4,
+        seed: 20260404,
+        difficulty: 'standard',
+        outcome: 'defeat',
+        maxFloor: 3,
+        turns: 29,
+        defeatedCount: 7,
+        bondedCount: 2,
+        partySpeciesIds: ['echo_eave', 'corrode_moss', 'ember_candle'],
+        relicIds: ['relic_night_lantern', 'relic_moon_lantern', 'relic_jade_bell'],
+        finalFoeSpeciesId: 'seal_vermilion',
+        recordedOrder: 4,
+      },
+      {
+        runNumber: 3,
+        seed: 20260403,
+        difficulty: 'standard',
+        outcome: 'victory',
+        maxFloor: 3,
+        turns: 38,
+        defeatedCount: 11,
+        bondedCount: 1,
+        partySpeciesIds: ['echo_eave', 'corrode_moss', 'ember_candle'],
+        relicIds: ['relic_night_lantern', 'relic_moon_lantern'],
+        recordedOrder: 3,
+      },
+    ],
+    difficultyRecords: {
+      standard: {
+        runs: 4,
+        victories: 1,
+        currentStreak: 0,
+        bestStreak: 1,
+        bestFloor: 3,
+        fastestVictoryTurns: 38,
+      },
+    },
   };
 
   const built = buildLiveBaseCampView({

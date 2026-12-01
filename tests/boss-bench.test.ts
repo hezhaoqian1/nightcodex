@@ -41,12 +41,15 @@ describe('Headless boss benchmark (tools/balance/boss-bench.ts)', { timeout: 20_
     expect(aBlind && aTyp && aCnt && kBlind && kTyp && kCnt).toBeTruthy();
     if (!aBlind || !aTyp || !aCnt || !kBlind || !kTyp || !kCnt) return;
 
-    // f3_abyss: Phase 2 + telegraph/interrupt telemetry fire cleanly & counter decisively outperforms blind/typical.
+    // f3_abyss: Phase 2 + genuine shield-break counterplay (blind Slot-0 must NOT 100%-interrupt) & counter 0 faint.
     expect(aCnt.phase2Rate).toBe(1);
     expect(aTyp.phase2Rate).toBe(1);
     expect(aCnt.ultimatesTelegraphed).toBeGreaterThan(0);
     expect(aCnt.ultimatesInterrupted).toBeGreaterThan(0);
+    expect(aBlind.interruptRate).toBeLessThan(1);
     expect(aCnt.winRate).toBe(1);
+    expect(aCnt.interruptRate).toBe(1);
+    expect(aCnt.avgPartyFainted).toBe(0);
     expect(aCnt.winRate).toBeGreaterThan(aTyp.winRate);
     expect(aCnt.avgPartyFainted).toBeLessThan(aBlind.avgPartyFainted);
     expect(aCnt.avgPartyDamage).toBeLessThan(aBlind.avgPartyDamage);

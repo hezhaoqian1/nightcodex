@@ -54,7 +54,7 @@ export const MAX_BATTLE_TURNS = 60;
 export const BENCH_PROFILES: readonly BenchProfileId[] = ['blind', 'typical', 'counter'];
 
 export const BOSS_CASES: readonly BossCaseDef[] = [
-  { id: 'f3_abyss', floor: 3, leadSpeciesId: 'corrode_abyss', counterParty: ['seal_stele', 'corrode_rust', 'echo_well'], counterRelics: ['relic_ruin_pestle', 'relic_watch_buckler', 'relic_night_oil_lamp'] },
+  { id: 'f3_abyss', floor: 3, leadSpeciesId: 'corrode_abyss', counterParty: ['corrode_salt', 'corrode_rust', 'echo_well'], counterRelics: ['relic_ruin_pestle', 'relic_watch_buckler', 'relic_night_oil_lamp'] },
   { id: 'f3_kiln', floor: 3, leadSpeciesId: 'ember_kiln', counterParty: ['corrode_thorn', 'seal_jade', 'echo_well'], counterRelics: ['relic_wither_staff', 'relic_watch_buckler', 'relic_night_oil_lamp'] },
   { id: 'f3_fume', floor: 3, leadSpeciesId: 'corrode_fume', counterParty: ['ember_phosphor', 'corrode_rust', 'echo_well'], counterRelics: ['relic_abyss_inkstone', 'relic_watch_buckler', 'relic_night_oil_lamp'] },
   { id: 'f5_brazier', floor: 5, leadSpeciesId: 'ember_brazier', counterParty: ['seal_vermilion', 'corrode_thorn', 'ember_beacon'], counterRelics: ['relic_cinder_flint', 'relic_watch_buckler', 'relic_night_oil_lamp'] },

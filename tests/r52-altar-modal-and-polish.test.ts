@@ -1082,7 +1082,7 @@ describe('R52-A Task 3: 720p/1080p Visual Polish Items #1, #2, and #3', () => {
     modal.destroy();
   });
 
-  it('Polish #2: keeps 1080p .nc-floor-telemetry gap: 4px 6px untouched and tightens .nc-floor-telemetry > .nc-floor-chip to padding: 1px 2px; letter-spacing: -0.02em for 1-row 4-chip fit', () => {
+  it('Polish #2: keeps 1080p .nc-floor-telemetry gap: 4px 6px untouched and sets .nc-floor-telemetry > .nc-floor-chip to padding: 1px 2px (no negative letter-spacing) for crisp 1-row 4-chip fit', () => {
     const css = stripComments(readWorkspaceFile('src/ui/styles.css'));
 
     const block1080 = extractMediaBlock(
@@ -1095,16 +1095,16 @@ describe('R52-A Task 3: 720p/1080p Visual Polish Items #1, #2, and #3', () => {
     const telemetry1080 = /\.nc-floor-telemetry\s*\{([^}]*)\}/.exec(block1080)?.[1] ?? '';
     expect(telemetry1080).toMatch(/gap:\s*4px\s+6px/);
 
-    // Tightened chip padding + letter-spacing fits all 4 default chips on 1 row at 1920x1080
+    // Tightened chip padding fits all 4 default chips cleanly on 1 row at 1920x1080 without squishing letter-spacing
     const chip1080 = /\.nc-floor-telemetry\s*>\s*\.nc-floor-chip\s*\{([^}]*)\}/.exec(block1080)?.[1] ?? '';
     expect(chip1080).toMatch(/padding:\s*1px\s+2px/);
-    expect(chip1080).toMatch(/letter-spacing:\s*-0\.02em/);
+    expect(chip1080).not.toMatch(/letter-spacing:\s*-0\.02em/);
 
     // Also tightened in @media (min-width: 1440px) for 1440p monitors
     const block1440 = extractMediaBlock(css, /@media\s*\(\s*min-width:\s*1440px\s*\)/);
     const chip1440 = /\.nc-floor-telemetry\s*>\s*\.nc-floor-chip\s*\{([^}]*)\}/.exec(block1440)?.[1] ?? '';
     expect(chip1440).toMatch(/padding:\s*1px\s+2px/);
-    expect(chip1440).toMatch(/letter-spacing:\s*-0\.02em/);
+    expect(chip1440).not.toMatch(/letter-spacing:\s*-0\.02em/);
 
     // Exact 1920x1080 4-chip single-row geometry proof inside 236px minimap (inner = 236 - 20 - 2 = 214px):
     // [探索11%] [异兽4] [石阶·未寻] [夜灯] + 3 * 6px gaps <= 214px

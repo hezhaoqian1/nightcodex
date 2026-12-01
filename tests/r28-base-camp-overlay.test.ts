@@ -3,7 +3,11 @@ import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { CONTENT_PACK } from '../src/data/content-pack';
-import { findForbiddenTerm } from '../src/data/index';
+import {
+  SANCTUARY_DEFAULT_STARTER_SPECIES_IDS,
+  SANCTUARY_UNLOCK_RULES,
+  findForbiddenTerm,
+} from '../src/data/index';
 import type { MetaProgress } from '../src/save/storage';
 import {
   DEFAULT_BASE_CAMP_STARTERS,
@@ -707,18 +711,30 @@ describe('buildBaseCampView', () => {
 // 2. createPreviewBaseCampView Tests
 // =============================================================================
 
+const EXPECTED_SANCTUARY_STARTER_POOL_IDS = new Set<string>([
+  ...SANCTUARY_DEFAULT_STARTER_SPECIES_IDS,
+  ...SANCTUARY_UNLOCK_RULES.flatMap((rule) =>
+    rule.reward.kind === 'starter_species' ? [rule.reward.speciesId] : [],
+  ),
+]);
+
 describe('createPreviewBaseCampView', () => {
-  it('returns a frozen realistic M3 12-starter showcase snapshot with harvest, unlock notices, 5 unlocked, 7 locked, and zero forbidden terms', () => {
+  it('returns a frozen realistic M3 dynamic starter-pool showcase snapshot with harvest, unlock notices, unlocked/locked split, and zero forbidden terms', () => {
     const preview = createPreviewBaseCampView();
     expect(Object.isFrozen(preview)).toBe(true);
     expect(createPreviewBaseCampView()).toBe(preview);
 
     const expectedPreviewBp = Math.floor((6 * 1000) / Math.max(1, CONTENT_PACK.species.length));
     const expectedPreviewPct = Math.round(Math.min(1000, expectedPreviewBp) / 10) / 10;
+    const expectedUnlockedCount = preview.starters.filter((s) => s.state !== 'locked').length;
     expect(preview.selectedStarterIds).toEqual(['echo_eave', 'corrode_moss', 'ember_candle']);
-    expect(preview.starters.length).toBe(12);
-    expect(preview.unlockedCount).toBe(5);
-    expect(preview.lockedCount).toBe(7);
+    expect(preview.starters.length).toBe(EXPECTED_SANCTUARY_STARTER_POOL_IDS.size);
+    expect(preview.unlockedCount).toBe(expectedUnlockedCount);
+    expect(preview.unlockedCount).toBeGreaterThanOrEqual(5);
+    expect(preview.lockedCount).toBe(
+      EXPECTED_SANCTUARY_STARTER_POOL_IDS.size - preview.unlockedCount,
+    );
+    expect(preview.lockedCount).toBeGreaterThan(0);
     expect(preview.globalBonusPct).toBe(expectedPreviewPct);
 
     expect(preview.lastRun).not.toBeNull();
@@ -793,7 +809,7 @@ describe('mountBaseCampOverlay', () => {
     )[0];
     expect(synergy?.textContent).toContain('金 / 木 / 火');
 
-    // Roster cards: 3 selected, 3 unlocked, 42 locked
+    // Roster cards match dynamic Sanctuary starter pool split
     const selectedCards = walkElements(env.container, (el) =>
       el.classList.contains('nc-starter-card--selected'),
     );
@@ -803,9 +819,12 @@ describe('mountBaseCampOverlay', () => {
     const lockedCards = walkElements(env.container, (el) =>
       el.classList.contains('nc-starter-card--locked'),
     );
-    expect(selectedCards.length).toBe(3);
-    expect(unlockedCards.length).toBe(2);
-    expect(lockedCards.length).toBe(7);
+    expect(selectedCards.length).toBe(view.selectedStarterIds.length);
+    expect(unlockedCards.length).toBe(view.unlockedCount - view.selectedStarterIds.length);
+    expect(lockedCards.length).toBe(view.lockedCount);
+    expect(selectedCards.length + unlockedCards.length + lockedCards.length).toBe(
+      EXPECTED_SANCTUARY_STARTER_POOL_IDS.size,
+    );
 
     // Every locked card displays ◇ 未解锁 (monochrome Eastern ink-seal) and explicit .nc-starter-lock-reason on card face
     for (const card of lockedCards) {
@@ -849,29 +868,37 @@ describe('mountBaseCampOverlay', () => {
         (el) => el.dataset.filterKind === kind && el.dataset.filterValue === value,
       )[0]!;
 
-    // Initially all 12 M3 starters
-    expect(getRosterCards().length).toBe(12);
+    // Initially all Sanctuary starter-pool entries
+    const expectedTotal = EXPECTED_SANCTUARY_STARTER_POOL_IDS.size;
+    const expectedUnlocked = view.unlockedCount;
+    const expectedLocked = view.lockedCount;
+    expect(getRosterCards().length).toBe(expectedTotal);
 
-    // Switch to 可选 (5)
+    // Switch to 可选 (unlockedCount)
     const unlockedTab = findFilterBtn('availability', 'unlocked');
-    expect(unlockedTab.textContent).toBe('可选 (5)');
+    expect(unlockedTab.textContent).toBe(`可选 (${expectedUnlocked})`);
     unlockedTab.click();
-    expect(getRosterCards().length).toBe(5);
+    expect(getRosterCards().length).toBe(expectedUnlocked);
     expect(unlockedTab.getAttribute('aria-pressed')).toBe('true');
 
-    // Combine with clan filter 蚀渊 (`corrode_moss` + `corrode_rust` = 2)
+    // Combine with clan filter 蚀渊
     const corrodeBtn = findFilterBtn('clan', 'corrode');
     corrodeBtn.click();
     const corrodeUnlocked = getRosterCards();
-    expect(corrodeUnlocked.length).toBe(2);
-    expect(corrodeUnlocked.map((c) => c.dataset.speciesId).sort()).toEqual([
-      'corrode_moss',
-      'corrode_rust',
-    ]);
+    const expectedCorrodeUnlockedIds = view.starters
+      .filter((s) => s.clan === 'corrode' && s.state !== 'locked')
+      .map((s) => s.speciesId)
+      .sort();
+    expect(corrodeUnlocked.length).toBe(expectedCorrodeUnlockedIds.length);
+    expect(corrodeUnlocked.map((c) => c.dataset.speciesId).sort()).toEqual(
+      expectedCorrodeUnlockedIds,
+    );
+    expect(expectedCorrodeUnlockedIds).toContain('corrode_moss');
+    expect(expectedCorrodeUnlockedIds).toContain('corrode_rust');
 
     // Switch availability to 未解锁 while keeping 蚀渊
     const lockedTab = findFilterBtn('availability', 'locked');
-    expect(lockedTab.textContent).toBe('未解锁 (7)');
+    expect(lockedTab.textContent).toBe(`未解锁 (${expectedLocked})`);
     lockedTab.click();
     const corrodeLocked = getRosterCards();
     const expectedCorrodeLocked = view.starters.filter(
@@ -880,9 +907,9 @@ describe('mountBaseCampOverlay', () => {
     expect(corrodeLocked.length).toBe(expectedCorrodeLocked);
     expect(corrodeLocked.every((c) => c.dataset.starterState === 'locked')).toBe(true);
 
-    // Reset clan to 全部族系 -> all 7 locked
+    // Reset clan to 全部族系 -> all locked
     findFilterBtn('clan', 'all').click();
-    expect(getRosterCards().length).toBe(7);
+    expect(getRosterCards().length).toBe(expectedLocked);
 
     controller.destroy();
   });
