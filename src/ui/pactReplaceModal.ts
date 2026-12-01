@@ -640,12 +640,22 @@ export function mountPactReplaceModal(
       const shield = safeInt(unit.shield, 0);
       const hpPct = clampPct((hp / maxHp) * 100);
       const hpWrap = createEl('div', 'nc-pact-replace-hp-wrap');
-      const hpLabel = isFainted
-        ? `已力竭 0/${maxHp}`
-        : shield > 0
-          ? `气血 ${hp}/${maxHp} · 盾 ${shield}`
-          : `气血 ${hp}/${maxHp}`;
-      hpWrap.appendChild(createEl('div', 'nc-pact-replace-hp-text nc-num', hpLabel));
+      const hpTextEl = createEl(
+        'div',
+        isFainted
+          ? 'nc-pact-replace-hp-text nc-pact-replace-hp-text--fainted nc-num'
+          : 'nc-pact-replace-hp-text nc-num',
+      );
+      if (isFainted) {
+        hpTextEl.appendChild(createEl('span', 'nc-pact-replace-fainted-pill', '已力竭'));
+        hpTextEl.appendChild(createEl('span', 'nc-pact-replace-hp-zero', ` 0/${maxHp}`));
+      } else {
+        hpTextEl.textContent =
+          shield > 0
+            ? `气血 ${hp}/${maxHp} · 盾 ${shield}`
+            : `气血 ${hp}/${maxHp}`;
+      }
+      hpWrap.appendChild(hpTextEl);
       const barTrack = createEl('div', 'nc-pact-replace-bar-track');
       const barFill = createEl(
         'div',
