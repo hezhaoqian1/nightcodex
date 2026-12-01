@@ -401,16 +401,40 @@ describe('R21 P1: Multi-floor encounter reachability & weighted selection parity
           }
         }
 
-        // Exact F5 boss historical pin for seed=42 (single-match elite fallback parity)
+        // Director sign-off (2026-12-01): Relaxed from a hardcoded `seal_edict`/`ember_brazier` F5 pin
+        // so `mon-content` and `mon-boss` can add explicit Floor 5 `tier: 'boss'` (kind: 'boss')
+        // encounters. Retains strict F5 Boss pool membership, frontline/backline alignment, and scaling
+        // invariants, while preserving the exact `seal_edict` shield pin when running elite-fallback data.
         if (seed === 42 && floor === 5) {
           const bossNode = floorState.dungeon.encounters.find((e) => e.tier === 'boss');
-          expect(bossNode?.speciesId).toBe('seal_edict');
+          expect(bossNode).toBeDefined();
+          const explicitF5Bosses = CONTENT_PACK.encounters.filter(
+            (e) => e.floorMin <= 5 && e.floorMax >= 5 && e.tier === 'boss' && e.weight > 0,
+          );
+          const f5Pool =
+            explicitF5Bosses.length > 0
+              ? explicitF5Bosses
+              : CONTENT_PACK.encounters.filter(
+                  (e) => e.floorMin <= 5 && e.floorMax >= 5 && e.tier === 'elite' && e.weight > 0,
+                );
+          expect(f5Pool.some((e) => e.speciesId === bossNode!.speciesId)).toBe(true);
+
           const bossBattle = stepIntoEncounter(floorState, bossNode!, CONTENT_PACK);
-          expect(bossBattle.battle?.enemies[0]?.speciesId).toBe('seal_edict');
-          expect(bossBattle.battle?.enemies[0]?.powerScaleBp).toBe(6100);
-          expect(bossBattle.battle?.enemies[0]?.shield).toBe(27);
-          expect(bossBattle.battle?.enemies[1]?.speciesId).toBe('ember_brazier');
-          expect(bossBattle.battle?.enemies[1]?.powerScaleBp).toBe(5200);
+          expect(bossBattle.battle?.enemies[0]?.speciesId).toBe(bossNode!.speciesId);
+          expect(bossBattle.battle?.enemies[0]?.row).toBe('front');
+          expect(bossBattle.battle?.enemies[0]?.powerScaleBp).toBeGreaterThanOrEqual(5900);
+          if ((bossBattle.battle?.enemies.length ?? 0) >= 2) {
+            expect(bossBattle.battle?.enemies[1]?.row).toBe('back');
+            expect(bossBattle.battle?.enemies[1]?.powerScaleBp).toBeGreaterThanOrEqual(5000);
+          }
+          if (explicitF5Bosses.length === 0) {
+            // Historical elite-fallback pin remains exact until explicit F5 `tier: 'boss'` entries land
+            expect(bossNode?.speciesId).toBe('seal_edict');
+            expect(bossBattle.battle?.enemies[0]?.powerScaleBp).toBe(6100);
+            expect(bossBattle.battle?.enemies[0]?.shield).toBe(27);
+            expect(bossBattle.battle?.enemies[1]?.speciesId).toBe('ember_brazier');
+            expect(bossBattle.battle?.enemies[1]?.powerScaleBp).toBe(5200);
+          }
         }
 
         if (floor < 5) {

@@ -1944,6 +1944,12 @@ describe('5. Fault rollback, lifecycle guards, OfflineAudioContext, and dispose(
     };
     expect(audio.playElementalCombatSfx({ element: 'earth', tier: 'ultimate' })).toBe(true);
     expect(audio.playLevelUpCue()).toBe(true);
+    expect(audio.playCue('shield-break')).toBe(true);
+    expect(audio.playCue('unit-defeat')).toBe(true);
+    // Subsequent identical shield-break must still be micro-staggered (proving anti-stack committed despite duck fault)
+    const sbFollow = captureVoice(mockCtx, () => audio.playCue('shield-break'));
+    expect(sbFollow.played).toBe(true);
+    expect(requireDefined(sbFollow.snapshot.oscs[0]?.startTime, 'sbFollow start')).toBeCloseTo(11.05, 6);
     ambienceGain.gain.cancelAndHoldAtTime = origCancelAndHold;
 
     audio.dispose();
@@ -2390,5 +2396,389 @@ describe('6. High-priority same-element burst protection, out-of-order ducking, 
     expect(audio.playCue('hit-light', { delaySec: 0.4 })).toBe(false);
 
     audio.dispose();
+  });
+});
+
+describe('7. RedTeam 8d9efd84 audio anti-stacking, delay parity, and combat headroom fixes', () => {
+  it('raises playCue delaySec clamp from 0.45s to 0.85s so late Beat-2 staggered hits never collide at t+0.45s', () => {
+    const mockCtx = new MockAudioContext({ initialState: 'running', initialTimeSec: 5.0 });
+    const audio = new NightcodexAudio({ createContext: () => mockCtx.asAudioContext() });
+    expect(audio.unlock()).toBe(true);
+
+    const hitA = captureVoice(mockCtx, () => audio.playCue('hit-heavy', { delaySec: 0.475 }));
+    const hitB = captureVoice(mockCtx, () => audio.playCue('hit-heavy', { delaySec: 0.585 }));
+    const hitC = captureVoice(mockCtx, () => audio.playCue('hit-crit', { delaySec: 0.85 }));
+    const clamped = captureVoice(mockCtx, () => audio.playCue('heal', { delaySec: 2.5 }));
+
+    expect(hitA.played).toBe(true);
+    expect(hitB.played).toBe(true);
+    expect(hitC.played).toBe(true);
+    expect(clamped.played).toBe(true);
+
+    expect(hitA.snapshot.oscs[0]?.startTime).toBeCloseTo(5.475, 6);
+    expect(hitB.snapshot.oscs[0]?.startTime).toBeCloseTo(5.585, 6);
+    expect(hitC.snapshot.oscs[0]?.startTime).toBeCloseTo(5.85, 6);
+    expect(clamped.snapshot.oscs[0]?.startTime).toBeCloseTo(5.85, 6);
+
+    audio.dispose();
+  });
+
+  it('micro-staggers overlapping unit-defeat cues (+65ms, capped at 3 in 220ms), avoids redundant duckAmbience ramps, and keeps summed peak < 0.72', () => {
+    const mockCtx = new MockAudioContext({ initialState: 'running', initialTimeSec: 3.0 });
+    const audio = new NightcodexAudio({ createContext: () => mockCtx.asAudioContext() });
+    expect(audio.unlock()).toBe(true);
+    const { ambienceGain } = mockCtx.getBusNodes();
+
+    const snaps: VoiceSnapshot[] = [];
+    const results: boolean[] = [];
+    for (let i = 0; i < 5; i++) {
+      const nodesBefore = mockCtx.allNodes.length;
+      const res = captureVoice(mockCtx, () => audio.playCue('unit-defeat'));
+      results.push(res.played);
+      if (res.played) {
+        snaps.push(res.snapshot);
+      } else {
+        expect(mockCtx.allNodes.length).toBe(nodesBefore);
+      }
+    }
+
+    // Capped at 3 within 220ms (4th & 5th suppressed with 0 nodes)
+    expect(results).toEqual([true, true, true, false, false]);
+    expect(snaps).toHaveLength(3);
+
+    // Deterministic +65ms micro-stagger breaks phase-locked same-sample stacking
+    const starts = snaps.map((s, idx) => requireDefined(s.oscs[0]?.startTime, `defeat start ${idx}`));
+    expect(starts[0]).toBeCloseTo(3.0, 6);
+    expect(starts[1]).toBeCloseTo(3.065, 6);
+    expect(starts[2]).toBeCloseTo(3.13, 6);
+
+    // First voice retains canonical G3 pitch; 2nd & 3rd get deterministic non-unity micro-detune
+    const freqs = snaps.map((s, idx) => {
+      const o = requireDefined(s.oscs[0], `defeat osc ${idx}`);
+      return o.frequency.evaluateAt(requireDefined(o.startTime, `defeat osc start ${idx}`));
+    });
+    expect(freqs[0]).toBeCloseTo(PENTATONIC_D_HZ.G3, 4);
+    expect(requireDefined(freqs[1], 'f1') / requireDefined(freqs[0], 'f0')).not.toBeCloseTo(1.0, 4);
+    expect(requireDefined(freqs[2], 'f2') / requireDefined(freqs[0], 'f0')).not.toBeCloseTo(1.0, 4);
+
+    // Summed linear peak entering sfxGain stays strictly < 0.72 (previously ~1.02 clipping!)
+    const defeatSummedPeak = measureSummedPeakIntoBus(mockCtx, snaps);
+    expect(defeatSummedPeak).toBeLessThan(0.72);
+
+    // Only ONE ambience duck envelope scheduled (zero redundant ramp stacking!)
+    expect(ambienceGain.gain.events).toHaveLength(4);
+
+    // After the staggered burst clears its 220ms window (3.13 + 0.22 = 3.35), unit-defeat reopens at canonical pitch & full gain
+    mockCtx.advanceTime(0.4);
+    const fresh = captureVoice(mockCtx, () => audio.playCue('unit-defeat'));
+    expect(fresh.played).toBe(true);
+    expect(fresh.snapshot.oscs[0]?.startTime).toBeCloseTo(3.4, 6);
+    expect(fresh.snapshot.oscs[0]?.frequency.evaluateAt(3.4)).toBeCloseTo(PENTATONIC_D_HZ.G3, 4);
+
+    audio.dispose();
+  });
+
+  it('micro-staggers overlapping hit-crit, hit-heavy, shield-break, and heal cues (+50ms, capped at 3 in 180ms) with peak < 0.85 and non-unity detune', () => {
+    const cues = ['hit-crit', 'hit-heavy', 'shield-break', 'heal'] as const;
+
+    for (const cue of cues) {
+      const mockCtx = new MockAudioContext({ initialState: 'running', initialTimeSec: 4.0 });
+      const audio = new NightcodexAudio({ createContext: () => mockCtx.asAudioContext() });
+      expect(audio.unlock()).toBe(true);
+      const { ambienceGain } = mockCtx.getBusNodes();
+
+      const snaps: VoiceSnapshot[] = [];
+      const results: boolean[] = [];
+      for (let i = 0; i < 4; i++) {
+        const nodesBefore = mockCtx.allNodes.length;
+        const res = captureVoice(mockCtx, () => audio.playCue(cue));
+        results.push(res.played);
+        if (res.played) {
+          snaps.push(res.snapshot);
+        } else {
+          expect(mockCtx.allNodes.length).toBe(nodesBefore);
+        }
+      }
+
+      // 4th duplicate within 180ms is suppressed with 0 spawned nodes
+      expect(results, `${cue} cap`).toEqual([true, true, true, false]);
+      expect(snaps).toHaveLength(3);
+
+      // Deterministic +50ms micro-stagger
+      const starts = snaps.map((s, idx) => requireDefined(s.oscs[0]?.startTime, `${cue} start ${idx}`));
+      expect(starts[0]).toBeCloseTo(4.0, 6);
+      expect(starts[1]).toBeCloseTo(4.05, 6);
+      expect(starts[2]).toBeCloseTo(4.1, 6);
+
+      // Non-unity detune on overlapping voices 2 & 3
+      const freqs = snaps.map((s, idx) => {
+        const o = requireDefined(s.oscs[0], `${cue} osc ${idx}`);
+        return o.frequency.evaluateAt(requireDefined(o.startTime, `${cue} osc start ${idx}`));
+      });
+      const f0 = requireDefined(freqs[0], `${cue} f0`);
+      expect(requireDefined(freqs[1], `${cue} f1`) / f0).not.toBeCloseTo(1.0, 4);
+      expect(requireDefined(freqs[2], `${cue} f2`) / f0).not.toBeCloseTo(1.0, 4);
+
+      // Summed peak stays strictly < 0.85
+      expect(measureSummedPeakIntoBus(mockCtx, snaps)).toBeLessThan(0.85);
+
+      // shield-break must not stack redundant ambience duck ramps
+      if (cue === 'shield-break') {
+        expect(ambienceGain.gain.events).toHaveLength(4);
+      }
+
+      // Near-simultaneous (< 45ms apart) staggered calls also separate cleanly by >= 45ms
+      mockCtx.advanceTime(0.3); // t = 4.3
+      const nearA = captureVoice(mockCtx, () => audio.playCue(cue, { delaySec: 0 }));
+      const nearB = captureVoice(mockCtx, () => audio.playCue(cue, { delaySec: 0.02 }));
+      expect(nearA.played).toBe(true);
+      expect(nearB.played).toBe(true);
+      const startA = requireDefined(nearA.snapshot.oscs[0]?.startTime, `${cue} nearA`);
+      const startB = requireDefined(nearB.snapshot.oscs[0]?.startTime, `${cue} nearB`);
+      expect(startB - startA).toBeGreaterThanOrEqual(0.045 - 1e-6);
+
+      audio.dispose();
+    }
+  });
+
+  it('normalizes transient sub-layer weights in all 5 element builders so core layer peaks never overshoot 1.00 * basePeak', () => {
+    // Non-crit neutral light (basePeak = 0.118) and heavy (basePeak = 0.158) have zero bloom and zero crit layer,
+    // so summing peak gains of concurrent core layers directly verifies <= 1.00 * basePeak (no 1.20x..1.26x overshoot).
+    const cases: readonly { readonly tier: CombatAudioTier; readonly basePeak: number }[] = [
+      { tier: 'light', basePeak: 0.118 },
+      { tier: 'heavy', basePeak: 0.158 },
+    ];
+
+    for (const element of ALL_ELEMENTS) {
+      for (const { tier, basePeak } of cases) {
+        const mockCtx = new MockAudioContext({ initialState: 'running', initialTimeSec: 2.0 });
+        const audio = new NightcodexAudio({ createContext: () => mockCtx.asAudioContext() });
+        expect(audio.unlock()).toBe(true);
+
+        const { played, snapshot } = captureVoice(mockCtx, () =>
+          audio.playElementalCombatSfx({ element, tier, relation: 'neutral', isCrit: false }),
+        );
+        expect(played).toBe(true);
+
+        // 1. Time-domain summed peak strictly <= 1.00 * basePeak
+        const summedPeak = measureSummedPeakIntoBus(mockCtx, snapshot);
+        expect(summedPeak, `${element}/${tier} summedPeak`).toBeLessThanOrEqual(basePeak + 1e-6);
+
+        // 2. Sum of simultaneous core layer envelope peaks (excluding staggered fire crackles #2/#3 which are non-overlapping)
+        const layerPeaks = snapshot.gains.map((g) =>
+          Math.max(0, ...g.gain.events.map((e) => e.value ?? 0)),
+        );
+        const coreLayerSum =
+          element === 'fire'
+            ? layerPeaks.slice(0, 3).reduce((acc, v) => acc + v, 0)
+            : layerPeaks.reduce((acc, v) => acc + v, 0);
+        expect(coreLayerSum, `${element}/${tier} core layer peak sum`).toBeLessThanOrEqual(
+          basePeak * 1.005,
+        );
+
+        audio.dispose();
+      }
+    }
+  });
+
+  it('coordinates playCue combat accents with CombatBurstLimiter so 3 same-element ultimates + shield-break + unit-defeat (either order) and 5 mixed ultimates + accents stay strictly < 0.92 linear peak', () => {
+    // Baseline solo peaks for coordination check
+    const baseCtx = new MockAudioContext({ initialState: 'running', initialTimeSec: 1.0 });
+    const baseAudio = new NightcodexAudio({ createContext: () => baseCtx.asAudioContext() });
+    expect(baseAudio.unlock()).toBe(true);
+    const soloDefeat = captureVoice(baseCtx, () => baseAudio.playCue('unit-defeat'));
+    const soloDefeatPeak = measureSummedPeakIntoBus(baseCtx, soloDefeat.snapshot);
+    baseCtx.advanceTime(1.0);
+    const soloUlt = captureVoice(baseCtx, () =>
+      baseAudio.playElementalCombatSfx({
+        element: 'metal',
+        tier: 'ultimate',
+        relation: 'advantage',
+        isCrit: true,
+      }),
+    );
+    const soloUltPeak = measureSummedPeakIntoBus(baseCtx, soloUlt.snapshot);
+    baseAudio.dispose();
+
+    for (const element of ALL_ELEMENTS) {
+      for (const order of ['ultimates-first', 'accents-first'] as const) {
+        const mockCtx = new MockAudioContext({ initialState: 'running', initialTimeSec: 3.0 });
+        const audio = new NightcodexAudio({ createContext: () => mockCtx.asAudioContext() });
+        expect(audio.unlock()).toBe(true);
+
+        const ultSnaps: VoiceSnapshot[] = [];
+        const accentSnaps: VoiceSnapshot[] = [];
+        const fireUltimates = (): void => {
+          for (let i = 0; i < 3; i++) {
+            const res = captureVoice(mockCtx, () =>
+              audio.playElementalCombatSfx({
+                element,
+                tier: 'ultimate',
+                relation: 'advantage',
+                isCrit: true,
+                delaySec: 0,
+              }),
+            );
+            expect(res.played).toBe(true);
+            ultSnaps.push(res.snapshot);
+          }
+        };
+        const fireAccents = (): { readonly shieldSnap: VoiceSnapshot; readonly defeatSnap: VoiceSnapshot } => {
+          const sb = captureVoice(mockCtx, () => audio.playCue('shield-break', { element }));
+          const ko = captureVoice(mockCtx, () => audio.playCue('unit-defeat'));
+          expect(sb.played).toBe(true);
+          expect(ko.played).toBe(true);
+          accentSnaps.push(sb.snapshot, ko.snapshot);
+          return { shieldSnap: sb.snapshot, defeatSnap: ko.snapshot };
+        };
+
+        if (order === 'ultimates-first') {
+          fireUltimates();
+          const { defeatSnap } = fireAccents();
+          // unit-defeat scheduled onto 3 active ultimates must be attenuated by shared combat burst budget
+          expect(measureSummedPeakIntoBus(mockCtx, defeatSnap)).toBeLessThan(soloDefeatPeak * 0.75);
+        } else {
+          fireAccents();
+          fireUltimates();
+          // First ultimate scheduled onto active shield-break + unit-defeat must be attenuated by shared burst budget
+          if (element === 'metal') {
+            expect(
+              measureSummedPeakIntoBus(mockCtx, requireDefined(ultSnaps[0], 'ult0')),
+            ).toBeLessThan(soloUltPeak * 0.8);
+          }
+        }
+
+        const allSnaps: VoiceSnapshot[] = [...ultSnaps, ...accentSnaps];
+        const combinedPeak = measureSummedPeakIntoBus(mockCtx, allSnaps);
+        expect(combinedPeak, `${element} (${order}) combined peak`).toBeLessThan(0.8);
+
+        audio.dispose();
+      }
+    }
+
+    // 5 mixed-element high-priority ultimates + shield-break + unit-defeat on the exact same beat stay strictly < 0.92 (both orders)
+    for (const order of ['ultimates-first', 'accents-first'] as const) {
+      const mixedCtx = new MockAudioContext({ initialState: 'running', initialTimeSec: 4.0 });
+      const mixedAudio = new NightcodexAudio({ createContext: () => mixedCtx.asAudioContext() });
+      expect(mixedAudio.unlock()).toBe(true);
+
+      const mixedSnaps: VoiceSnapshot[] = [];
+      const fireMixedUltimates = (): void => {
+        for (const element of ALL_ELEMENTS) {
+          const res = captureVoice(mixedCtx, () =>
+            mixedAudio.playElementalCombatSfx({
+              element,
+              tier: 'ultimate',
+              relation: 'advantage',
+              isCrit: true,
+            }),
+          );
+          expect(res.played).toBe(true);
+          mixedSnaps.push(res.snapshot);
+        }
+      };
+      const fireMixedAccents = (): void => {
+        const mixedSb = captureVoice(mixedCtx, () => mixedAudio.playCue('shield-break'));
+        const mixedKo = captureVoice(mixedCtx, () => mixedAudio.playCue('unit-defeat'));
+        expect(mixedSb.played).toBe(true);
+        expect(mixedKo.played).toBe(true);
+        mixedSnaps.push(mixedSb.snapshot, mixedKo.snapshot);
+      };
+
+      if (order === 'ultimates-first') {
+        fireMixedUltimates();
+        fireMixedAccents();
+      } else {
+        fireMixedAccents();
+        fireMixedUltimates();
+      }
+
+      expect(measureSummedPeakIntoBus(mixedCtx, mixedSnaps), `5 mixed (${order})`).toBeLessThan(0.92);
+      mixedAudio.dispose();
+    }
+  });
+
+  it('strictly caps hit-heavy after 5 distinct-element same-beat calls with 0 extra nodes and zero same-sample stagger fallthrough', () => {
+    const mockCtx = new MockAudioContext({ initialState: 'running', initialTimeSec: 5.0 });
+    const audio = new NightcodexAudio({ createContext: () => mockCtx.asAudioContext() });
+    expect(audio.unlock()).toBe(true);
+
+    const startTimes: number[] = [];
+    for (const element of ALL_ELEMENTS) {
+      const res = captureVoice(mockCtx, () => audio.playCue('hit-heavy', { element, delaySec: 0 }));
+      expect(res.played, `initial hit-heavy ${element}`).toBe(true);
+      const start = requireDefined(res.snapshot.oscs[0]?.startTime, `hit-heavy ${element} start`);
+      startTimes.push(start);
+    }
+
+    // All 5 initial distinct-element voices must stay separated by >= 45ms (zero same-sample collision)
+    const sortedStarts = [...startTimes].sort((a, b) => a - b);
+    for (let i = 1; i < sortedStarts.length; i++) {
+      expect(sortedStarts[i]! - sortedStarts[i - 1]!).toBeGreaterThanOrEqual(0.045 - 1e-6);
+    }
+
+    // Calls #6..#11 (both same and distinct elements at delaySec: 0) MUST all be rejected with 0 spawned nodes
+    const followUpElements: readonly (ElementId | undefined)[] = [
+      'metal',
+      'wood',
+      'water',
+      'fire',
+      'earth',
+      undefined,
+    ];
+    for (let i = 0; i < followUpElements.length; i++) {
+      const nodesBefore = mockCtx.allNodes.length;
+      const el = followUpElements[i];
+      const played = audio.playCue(
+        'hit-heavy',
+        el !== undefined ? { element: el, delaySec: 0 } : { delaySec: 0 },
+      );
+      expect(played, `excess hit-heavy #${i + 6}`).toBe(false);
+      expect(mockCtx.allNodes.length).toBe(nodesBefore);
+    }
+
+    // Advance 0.20s to t=5.20: Entry #5 (requestedSec=5.0, scheduledSec=5.20) MUST be retained by
+    // pruneCueStackEntries via Math.max(requestedSec, scheduledSec), staggering the next hit-heavy to 5.25 (not 5.20).
+    mockCtx.advanceTime(0.2); // t = 5.20
+    const afterPruneRes = captureVoice(mockCtx, () =>
+      audio.playCue('hit-heavy', { element: 'metal', delaySec: 0 }),
+    );
+    expect(afterPruneRes.played).toBe(true);
+    const afterPruneStart = requireDefined(
+      afterPruneRes.snapshot.oscs[0]?.startTime,
+      'afterPrune hit-heavy start',
+    );
+    expect(afterPruneStart).toBeCloseTo(5.25, 6);
+
+    // Dense staggered wave occupying t..t+0.45s (10 slots spaced 50ms apart):
+    // Firing a colliding follow-up at delaySec=0 (totalInWindow=4<5, sameElementInWindow=0<3 for 'earth')
+    // passes the window cap, collides across all 8 stagger steps (10.00..10.35), and MUST be rejected by `if (!resolved)` with 0 nodes.
+    const waveCtx = new MockAudioContext({ initialState: 'running', initialTimeSec: 10.0 });
+    const waveAudio = new NightcodexAudio({ createContext: () => waveCtx.asAudioContext() });
+    expect(waveAudio.unlock()).toBe(true);
+    const waveStarts: number[] = [];
+    for (let k = 0; k < 10; k++) {
+      const res = captureVoice(waveCtx, () =>
+        waveAudio.playCue('hit-heavy', {
+          element: ALL_ELEMENTS[k % ALL_ELEMENTS.length]!,
+          delaySec: k * 0.05,
+        }),
+      );
+      expect(res.played, `wave slot ${k}`).toBe(true);
+      waveStarts.push(requireDefined(res.snapshot.oscs[0]?.startTime, `wave ${k}`));
+    }
+    const nodesBeforeOverflow = waveCtx.allNodes.length;
+    const overflowPlayed = waveAudio.playCue('hit-heavy', { element: 'earth', delaySec: 0 });
+    expect(overflowPlayed, '8-step stagger exhaustion must reject rather than collide').toBe(false);
+    expect(waveCtx.allNodes.length).toBe(nodesBeforeOverflow);
+
+    // Verify zero pairs of accepted voices collide within < 45ms
+    waveStarts.sort((a, b) => a - b);
+    for (let i = 1; i < waveStarts.length; i++) {
+      expect(waveStarts[i]! - waveStarts[i - 1]!).toBeGreaterThanOrEqual(0.045 - 1e-6);
+    }
+
+    audio.dispose();
+    waveAudio.dispose();
   });
 });

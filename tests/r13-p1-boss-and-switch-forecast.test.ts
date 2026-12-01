@@ -5,6 +5,7 @@ import * as simIndex from '../src/sim/index';
 import {
   createRun,
   step,
+  type ContentPack,
   type CreatureInstance,
   type Direction,
   type EncounterNode,
@@ -45,7 +46,11 @@ function reachFloor(seed: number, targetFloor: number, maxFloors = 5): RunState 
   return state;
 }
 
-function stepIntoEncounterNode(state: RunState, encounter: EncounterNode): RunState {
+function stepIntoEncounterNode(
+  state: RunState,
+  encounter: EncounterNode,
+  content: ContentPack = CONTENT_PACK,
+): RunState {
   const { width, height, tiles } = state.dungeon;
   for (const d of DIRS) {
     const px = encounter.pos.x - d.dx;
@@ -65,7 +70,7 @@ function stepIntoEncounterNode(state: RunState, encounter: EncounterNode): RunSt
         ],
       },
     };
-    const next = step(pre, { type: 'move', dir: d.dir }, CONTENT_PACK);
+    const next = step(pre, { type: 'move', dir: d.dir }, content);
     if (next.phase === 'battle' && next.battle !== null) {
       return next;
     }
@@ -157,29 +162,105 @@ describe('R13 P1-1: Encounter-to-Battle Lead Alignment & Floor-5 Boss Assignment
     expect(Object.keys(simIndex).sort()).toEqual(['createRun', 'stateHash', 'step']);
   });
 
-  it('Floor 5 (seed = 42) Boss node enc-5-0 (seal_edict) spawns seal_edict as front Boss enemies[0] and ember_brazier as back partner enemies[1]', () => {
+  it('Floor 5 (seed = 42) Boss node enc-5-0 aligns front Boss enemies[0], boss_appeared event, and ViewModel isBoss projection across both elite-fallback and explicit kind:"boss" pools', () => {
+    // Director sign-off (2026-12-01): Relaxed hardcoded `seal_edict`/`ember_brazier` species pin
+    // so `mon-content` and `mon-boss` can add explicit Floor 5 `tier: 'boss'` (kind: 'boss')
+    // encounters. Every lead-alignment, row-placement, event, and ViewModel isBoss invariant stays strict.
     const floor5 = reachFloor(42, 5, 5);
     const bossNode = floor5.dungeon.encounters.find((e) => e.id === 'enc-5-0');
     expect(bossNode).toBeDefined();
     expect(bossNode?.tier).toBe('boss');
-    expect(bossNode?.speciesId).toBe('seal_edict');
+
+    const explicitF5Bosses = CONTENT_PACK.encounters.filter(
+      (e) => e.floorMin <= 5 && e.floorMax >= 5 && e.tier === 'boss' && e.weight > 0,
+    );
+    const f5Pool =
+      explicitF5Bosses.length > 0
+        ? explicitF5Bosses
+        : CONTENT_PACK.encounters.filter(
+            (e) => e.floorMin <= 5 && e.floorMax >= 5 && e.tier === 'elite' && e.weight > 0,
+          );
+    expect(f5Pool.some((e) => e.speciesId === bossNode!.speciesId)).toBe(true);
 
     const inBoss = stepIntoEncounterNode(floor5, bossNode!);
     const bossAppeared = inBoss.lastEvents.find((ev) => ev.type === 'boss_appeared');
     expect(bossAppeared).toBeDefined();
-    expect(bossAppeared?.type === 'boss_appeared' && bossAppeared.speciesId).toBe('seal_edict');
+    expect(bossAppeared?.type === 'boss_appeared' && bossAppeared.speciesId).toBe(
+      bossNode!.speciesId,
+    );
 
-    expect(inBoss.battle!.enemies.length).toBeGreaterThanOrEqual(2);
-    expect(inBoss.battle!.enemies[0]?.speciesId).toBe('seal_edict');
+    expect(inBoss.battle!.enemies.length).toBeGreaterThanOrEqual(1);
+    expect(inBoss.battle!.enemies[0]?.speciesId).toBe(bossNode!.speciesId);
     expect(inBoss.battle!.enemies[0]?.row).toBe('front');
-    expect(inBoss.battle!.enemies[1]?.speciesId).toBe('ember_brazier');
-    expect(inBoss.battle!.enemies[1]?.row).toBe('back');
+    for (let idx = 1; idx < inBoss.battle!.enemies.length; idx += 1) {
+      expect(inBoss.battle!.enemies[idx]?.row).toBe('back');
+    }
 
     const vm = projectRunStateToViewModel(inBoss, { content: CONTENT_PACK });
     expect(vm.battle?.foes[0]?.isBoss).toBe(true);
-    expect(vm.battle?.foes[0]?.speciesId).toBe('seal_edict');
-    expect(vm.battle?.foes[1]?.isBoss).toBe(false);
-    expect(vm.battle?.foes[1]?.speciesId).toBe('ember_brazier');
+    expect(vm.battle?.foes[0]?.speciesId).toBe(bossNode!.speciesId);
+    for (let idx = 1; idx < inBoss.battle!.enemies.length; idx += 1) {
+      expect(vm.battle?.foes[idx]?.isBoss).toBe(false);
+      expect(vm.battle?.foes[idx]?.speciesId).toBe(inBoss.battle!.enemies[idx]?.speciesId);
+    }
+
+    // Explicit Floor 5 `tier: 'boss'` synthetic pack verification: guarantees identical front/back
+    // lead alignment, `boss_appeared` event, and ViewModel `isBoss` projection when explicit 5F bosses exist.
+    const explicitF5Pack: ContentPack = {
+      ...CONTENT_PACK,
+      encounters: [
+        ...CONTENT_PACK.encounters.filter((e) => !(e.tier === 'boss' && e.floorMin <= 5 && e.floorMax >= 5)),
+        {
+          encounterId: 'enc_f5_explicit_boss_kiln',
+          floorMin: 5,
+          floorMax: 5,
+          speciesId: 'ember_kiln',
+          partnerSpeciesId: 'seal_edict',
+          tier: 'boss',
+          weight: 1,
+          enemySlots: [
+            { speciesId: 'ember_kiln', row: 'front', levelScaleBp: 6100, extraShield: 6 },
+            { speciesId: 'seal_edict', row: 'back', levelScaleBp: 5200, extraShield: 3 },
+          ],
+        },
+      ],
+    };
+    let explicitF5State = createRun(42, {
+      starterParty: [{ speciesId: 'echo_eave' }, { speciesId: 'corrode_moss' }],
+      maxFloors: 5,
+      content: explicitF5Pack,
+    });
+    for (let f = 2; f <= 5; f += 1) {
+      explicitF5State = step(
+        {
+          ...explicitF5State,
+          dungeon: {
+            ...explicitF5State.dungeon,
+            playerPos: explicitF5State.dungeon.stairsPos,
+            stairsUnlocked: true,
+          },
+        },
+        { type: 'descend' },
+        explicitF5Pack,
+      );
+    }
+    const explicitBossNode = explicitF5State.dungeon.encounters.find((e) => e.id === 'enc-5-0');
+    expect(explicitBossNode?.tier).toBe('boss');
+    expect(explicitBossNode?.speciesId).toBe('ember_kiln');
+    const inExplicitBoss = stepIntoEncounterNode(explicitF5State, explicitBossNode!, explicitF5Pack);
+    const explicitAppeared = inExplicitBoss.lastEvents.find((ev) => ev.type === 'boss_appeared');
+    expect(explicitAppeared?.type === 'boss_appeared' && explicitAppeared.speciesId).toBe(
+      'ember_kiln',
+    );
+    expect(inExplicitBoss.battle!.enemies[0]?.speciesId).toBe('ember_kiln');
+    expect(inExplicitBoss.battle!.enemies[0]?.row).toBe('front');
+    expect(inExplicitBoss.battle!.enemies[1]?.speciesId).toBe('seal_edict');
+    expect(inExplicitBoss.battle!.enemies[1]?.row).toBe('back');
+    const explicitVm = projectRunStateToViewModel(inExplicitBoss, { content: explicitF5Pack });
+    expect(explicitVm.battle?.foes[0]?.isBoss).toBe(true);
+    expect(explicitVm.battle?.foes[0]?.speciesId).toBe('ember_kiln');
+    expect(explicitVm.battle?.foes[1]?.isBoss).toBe(false);
+    expect(explicitVm.battle?.foes[1]?.speciesId).toBe('seal_edict');
   });
 
   it('aligns enemies[0].speciesId === encounter.speciesId (front) and remaining slots to back across ALL CONTENT_PACK.encounters', () => {

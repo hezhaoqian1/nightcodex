@@ -308,7 +308,7 @@ function drawEmberPlinthHalo(
   traceEllipseArc(ctx, plinthX, plinthY, size * 0.5, size * 0.17 * ryScale, 0, TWO_PI);
   ctx.fill();
 
-  // Inner hearth core glow (omitted in 4+ multi-status stacks to keep plinth crisp)
+  // Inner hearth core glow (omitted in 3+ multi-status stacks to keep plinth crisp)
   if (!dense) {
     ctx.fillStyle = withAlpha(PALETTE.elFire, 0.14 + 0.08 * pulse);
     traceEllipseArc(ctx, plinthX, plinthY, size * 0.34, size * 0.11 * ryScale, 0, TWO_PI);
@@ -425,7 +425,7 @@ function drawEchoAura(
     ctx.arc(cx, cy, ringR, Math.PI - arcSpan, Math.PI + arcSpan);
     ctx.stroke();
 
-    // Inner jade shimmer pair on the primary soundwave (trimmed in dense 4+ stacks)
+    // Inner jade shimmer pair on the primary soundwave (trimmed in dense 3+ stacks)
     if (i === 0 && !dense) {
       const innerR = safeRadius(ringR - (isFront ? 2.8 : 2.0) * sizeFactor);
       const innerSpan = arcSpan * 0.78;
@@ -544,7 +544,7 @@ function drawShieldBarrier(
     );
     ctx.stroke();
 
-    // Compact colorblind-safe 135° diagonal shimmer hatch ticks (2 batched lines in dense 4+ stacks)
+    // Compact colorblind-safe 135° diagonal shimmer hatch ticks (2 batched lines in dense 3+ stacks)
     ctx.strokeStyle = withAlpha(PALETTE.jadeBright, 0.58 + strength * 0.24 + shimmer * 0.08);
     ctx.lineWidth = Math.max(0.65, (isFront ? 1.45 : 1.05) * sizeFactor);
     ctx.beginPath();
@@ -626,12 +626,14 @@ function drawCorrodeMiasmaAndDrops(
   animTime: number,
   calmMotion: boolean,
   dense: boolean,
-  trimAmbientDebris: boolean,
+  veryDense: boolean,
+  calmTrim: boolean,
+  heavyCalmTrim: boolean,
 ): void {
   const rawDrops = stackCount(corrodeStacks, 5);
   const dropCount = dense ? Math.min(2, rawDrops) : rawDrops;
   const rawBubbles = stackCount(corrodeStacks, 3);
-  const bubbleCount = trimAmbientDebris ? 0 : dense ? Math.min(1, rawBubbles) : rawBubbles;
+  const bubbleCount = heavyCalmTrim ? 0 : veryDense ? Math.min(1, rawBubbles) : rawBubbles;
   const sway = calmMotion ? 0 : Math.sin(animTime * 2.5) * 0.06;
 
   // 1. Twin broken C-crescent verdigris miasma arcs hugging lower-mid silhouette
@@ -644,7 +646,7 @@ function drawCorrodeMiasmaAndDrops(
   const mainMiasmaW = Math.max(0.8, (isFront ? 2.4 : 1.7) * sizeFactor);
 
   if (dense) {
-    // Compact dashed fractured C-crescent pair in 4+ multi-status stacks
+    // Compact dashed fractured C-crescent pair in 3+ multi-status stacks
     const leftStart = Math.PI * 0.64 + sway;
     const leftEnd = Math.PI * 1.16 + sway;
     const rightStart = -Math.PI * 0.16 - sway;
@@ -727,7 +729,7 @@ function drawCorrodeMiasmaAndDrops(
     const lane = i === 4 ? 0.48 : 0.66 + (i >> 1) * 0.19;
     const dx = cx + side * r * lane;
     const dy = cy - r * 0.34 + phase * (r * 1.12);
-    const dropAlpha = calmMotion ? 0.88 : 0.08 + 0.86 * Math.sin(phase * Math.PI);
+    const dropAlpha = calmMotion ? 0.48 : 0.08 + 0.86 * Math.sin(phase * Math.PI);
 
     ctx.fillStyle = withAlpha(PALETTE.clanCorrode, dropAlpha);
     ctx.strokeStyle = withAlpha(PALETTE.inkDeep, dropAlpha * 0.95);
@@ -736,8 +738,8 @@ function drawCorrodeMiasmaAndDrops(
     ctx.fill();
     ctx.stroke();
 
-    // Bright jade specular pinpoint on upper-left of teardrop belly (omitted in dense 4+ stacks)
-    if (!dense) {
+    // Bright jade specular pinpoint on upper-left of teardrop belly (omitted in dense 3+ or calm multi-status stacks)
+    if (!dense && !calmTrim) {
       ctx.fillStyle = withAlpha(PALETTE.jadeBright, dropAlpha * 0.95);
       ctx.beginPath();
       ctx.arc(dx - dropR * 0.28, dy + dropR * 0.14, specR, 0, TWO_PI);
@@ -756,7 +758,7 @@ function drawCorrodeMiasmaAndDrops(
     const bx = cx + side * r * (0.46 + i * 0.14) + wobble;
     const by = bodyBaseY - r * 0.12 - phase * (r * 0.94);
     const br = safeRadius((isFront ? 2.6 + (i % 2) * 0.85 : 1.9 + (i % 2) * 0.55) * sizeFactor, 0.9);
-    const bAlpha = calmMotion ? 0.82 : 0.08 + 0.78 * Math.sin(phase * Math.PI);
+    const bAlpha = calmMotion ? 0.45 : 0.08 + 0.78 * Math.sin(phase * Math.PI);
 
     ctx.strokeStyle = withAlpha(PALETTE.clanCorrode, bAlpha);
     ctx.lineWidth = bubbleStrokeW;
@@ -764,8 +766,8 @@ function drawCorrodeMiasmaAndDrops(
     ctx.arc(bx, by, br, 0, TWO_PI);
     ctx.stroke();
 
-    // Tiny rim highlight glint on upper-left of hollow bubble (omitted in dense 4+ stacks)
-    if (!dense) {
+    // Tiny rim highlight glint on upper-left of hollow bubble (omitted in dense 3+ or calm multi-status stacks)
+    if (!dense && !calmTrim) {
       ctx.fillStyle = withAlpha(PALETTE.jadeBright, bAlpha * 0.85);
       ctx.beginPath();
       ctx.arc(bx - br * 0.35, by - br * 0.35, Math.max(0.5, br * 0.24), 0, TWO_PI);
@@ -783,24 +785,25 @@ function drawFlameTongue(
   lean: number,
   sway: number,
   outlineWidth: number,
+  calmMotion: boolean,
 ): void {
   const tipX = ax + lean * fw * 0.48 + sway;
   const tipY = ay - fh;
 
-  // Outer curling flame tongue (PALETTE.elFire + inkDeep outline)
+  // Outer curling flame tongue (PALETTE.elFire + inkDeep outline; attenuated in calmMotion)
   ctx.beginPath();
   ctx.moveTo(ax - fw * 0.75, ay);
   safeQuadTo(ctx, ax - fw * 1.18, ay - fh * 0.44, tipX, tipY);
   safeQuadTo(ctx, ax + fw * 1.18 + sway * 0.45, ay - fh * 0.36, ax + fw * 0.75, ay);
   safeQuadTo(ctx, ax, ay + fw * 0.42, ax - fw * 0.75, ay);
   ctx.closePath();
-  ctx.fillStyle = withAlpha(PALETTE.elFire, 0.92);
+  ctx.fillStyle = withAlpha(PALETTE.elFire, calmMotion ? 0.52 : 0.92);
   ctx.fill();
-  ctx.strokeStyle = withAlpha(PALETTE.inkDeep, 0.92);
+  ctx.strokeStyle = withAlpha(PALETTE.inkDeep, calmMotion ? 0.62 : 0.92);
   ctx.lineWidth = outlineWidth;
   ctx.stroke();
 
-  // Hot luminous inner flame core (PALETTE.amberBright)
+  // Hot luminous inner flame core (PALETTE.amberBright; attenuated in calmMotion)
   ctx.beginPath();
   ctx.moveTo(ax - fw * 0.38, ay - fh * 0.04);
   safeQuadTo(
@@ -812,7 +815,7 @@ function drawFlameTongue(
   );
   safeQuadTo(ctx, ax + fw * 0.54 + sway * 0.28, ay - fh * 0.28, ax + fw * 0.38, ay - fh * 0.04);
   ctx.closePath();
-  ctx.fillStyle = withAlpha(PALETTE.amberBright, 0.95);
+  ctx.fillStyle = withAlpha(PALETTE.amberBright, calmMotion ? 0.55 : 0.95);
   ctx.fill();
 }
 
@@ -828,10 +831,15 @@ function drawEmberFlamesAndCinders(
   animTime: number,
   calmMotion: boolean,
   dense: boolean,
-  trimAmbientDebris: boolean,
+  veryDense: boolean,
+  calmTrim: boolean,
 ): void {
-  // 1. min(4, max(2, emberStacks)) bold upward-curling flame tongues (capped to 2 in dense 4+ stacks)
-  const tongueCount = dense ? 2 : Math.min(4, Math.max(2, stackCount(emberStacks, 4)));
+  // 1. Bold upward-curling flame tongues (capped to 3 in 3-status dense stacks, 2 in 4+ stacks)
+  const tongueCount = veryDense
+    ? 2
+    : dense
+      ? Math.min(3, Math.max(2, stackCount(emberStacks, 3)))
+      : Math.min(4, Math.max(2, stackCount(emberStacks, 4)));
   const outlineW = Math.max(0.75, (isFront ? 1.55 : 1.15) * sizeFactor);
   ctx.lineCap = 'round';
   ctx.lineJoin = 'round';
@@ -845,12 +853,22 @@ function drawEmberFlamesAndCinders(
     const baseH = r * (isOuter ? 0.56 : 0.46);
     const hScale = calmMotion ? 1 : 0.92 + 0.14 * Math.sin(animTime * 5.4 + i * 2.1);
     const sway = calmMotion ? 0 : Math.sin(animTime * 6.2 + i * 1.7) * (r * 0.07);
-    drawFlameTongue(ctx, ax, ay, fw, safeRadius(baseH * hScale, 0.8), side, sway, outlineW);
+    drawFlameTongue(
+      ctx,
+      ax,
+      ay,
+      fw,
+      safeRadius(baseH * hScale, 0.8),
+      side,
+      sway,
+      outlineW,
+      calmMotion,
+    );
   }
 
-  // 2. Rising angular diamond cinders drifting skyward (trimmed in dense reducedMotion stacks)
+  // 2. Rising angular diamond cinders drifting skyward (trimmed under calmMotion && activeCount >= 2)
   const rawCinders = Math.max(stackCount(emberStacks, 5), Math.ceil(emberBonusPct / 12));
-  const cinderCount = trimAmbientDebris ? 0 : dense ? 2 : Math.min(5, Math.max(2, rawCinders));
+  const cinderCount = calmTrim ? 0 : dense ? 2 : Math.min(5, Math.max(2, rawCinders));
   if (cinderCount <= 0) {
     return;
   }
@@ -868,7 +886,7 @@ function drawEmberFlamesAndCinders(
     const ey = bodyBaseY - r * 0.16 - phase * (r * 1.46);
     const fadeIn = phase < 0.14 ? phase / 0.14 : 1;
     const alpha = calmMotion
-      ? 0.86
+      ? 0.48
       : clamp(0.08 + 0.86 * fadeIn * (1 - phase * 0.9), 0.08, 0.94);
 
     ctx.fillStyle = withAlpha(i % 2 === 0 ? PALETTE.amberBright : PALETTE.clanEmber, alpha);
@@ -934,7 +952,7 @@ function drawSealTablets(
     ctx.lineTo(px, py + halfPip * 0.46);
     ctx.stroke();
 
-    // Top-left carved jade specular tick (omitted in dense 4+ multi-status stacks)
+    // Top-left carved jade specular tick (omitted in dense 3+ multi-status stacks)
     if (!dense) {
       ctx.strokeStyle = PALETTE.jadeBright;
       ctx.lineWidth = Math.max(0.55, glyphW * 0.85);
@@ -969,8 +987,8 @@ function drawChargeLockSeal(
   ctx.lineCap = 'square';
   ctx.lineJoin = 'miter';
 
-  // Crossed horizontal restraint bar segments (ink backing -> coral bronze -> amber core)
-  ctx.strokeStyle = withAlpha(PALETTE.inkDeep, 0.92);
+  // Crossed horizontal restraint bar segments (softened in dense 3+ stacks to keep silhouette clear)
+  ctx.strokeStyle = withAlpha(PALETTE.inkDeep, dense ? 0.68 : 0.92);
   ctx.lineWidth = inkBarW;
   ctx.beginPath();
   ctx.moveTo(cx - halfSpan, barY - crossDy);
@@ -979,7 +997,7 @@ function drawChargeLockSeal(
   ctx.lineTo(cx + halfSpan, barY - crossDy);
   ctx.stroke();
 
-  ctx.strokeStyle = withAlpha(PALETTE.dangerCoral, 0.9);
+  ctx.strokeStyle = withAlpha(PALETTE.dangerCoral, dense ? 0.72 : 0.9);
   ctx.lineWidth = coralBarW;
   ctx.beginPath();
   ctx.moveTo(cx - halfSpan, barY - crossDy);
@@ -988,7 +1006,10 @@ function drawChargeLockSeal(
   ctx.lineTo(cx + halfSpan, barY - crossDy);
   ctx.stroke();
 
-  ctx.strokeStyle = withAlpha(PALETTE.amberPrimary, 0.74 + 0.18 * pulse);
+  ctx.strokeStyle = withAlpha(
+    PALETTE.amberPrimary,
+    dense ? 0.56 + 0.14 * pulse : 0.74 + 0.18 * pulse,
+  );
   ctx.lineWidth = amberCoreW;
   ctx.beginPath();
   ctx.moveTo(cx - halfSpan * 0.92, barY - crossDy * 0.92);
@@ -1022,13 +1043,13 @@ function drawChargeLockSeal(
     ctx.lineTo(cx + midHalf, barY + midHalf);
     ctx.lineTo(cx - midHalf, barY + midHalf);
     ctx.closePath();
-    ctx.fillStyle = withAlpha(PALETTE.inkDeep, 0.94);
+    ctx.fillStyle = withAlpha(PALETTE.inkDeep, 0.74);
     ctx.fill();
-    ctx.strokeStyle = PALETTE.dangerCoral;
+    ctx.strokeStyle = withAlpha(PALETTE.dangerCoral, 0.78);
     ctx.lineWidth = claspStrokeW;
     ctx.stroke();
 
-    ctx.fillStyle = PALETTE.amberPrimary;
+    ctx.fillStyle = withAlpha(PALETTE.amberPrimary, 0.82);
     for (let side = -1; side <= 1; side += 2) {
       ctx.beginPath();
       ctx.arc(cx + side * halfSpan, barY, rivetR, 0, TWO_PI);
@@ -1129,7 +1150,7 @@ function drawVulnerableBreachMarks(
     ctx.lineWidth = coralW;
     ctx.stroke();
 
-    // Secondary crisp outer breach chevron reinforcing split-armor silhouette (trimmed in dense 4+ stacks)
+    // Secondary crisp outer breach chevron reinforcing split-armor silhouette (trimmed in dense 3+ stacks)
     if (!dense) {
       const outerTipX = tipX - dir * (r * 0.17);
       const owx = wx * 0.65;
@@ -1202,7 +1223,7 @@ function drawWeaknessCrown(
   traceEllipseArc(ctx, cx, arcCenterY, crownRx, crownRy, rightStart, rightEnd);
   ctx.stroke();
 
-  // At >= 3 stacks, reinforce fracture severity with an inner dashed amethyst arc (trimmed in dense 4+ stacks)
+  // At >= 3 stacks, reinforce fracture severity with an inner dashed amethyst arc (trimmed in dense 3+ stacks)
   if (stacks >= 3 && !dense) {
     ctx.strokeStyle = withAlpha(PALETTE.weaknessViolet, 0.56 + intensity * 0.22);
     ctx.lineWidth = Math.max(0.7, (isFront ? 1.35 : 1.0) * sizeFactor);
@@ -1423,8 +1444,10 @@ export function drawUnitStatusAuras(
   const isFront = Boolean(input.isFront);
   const reducedMotion = Boolean(input.reducedMotion);
   const calmMotion = reducedMotion || Boolean(input.reducedStimulus);
-  const dense = activeCount >= 4;
-  const trimAmbientDebris = reducedMotion && dense;
+  const dense = activeCount >= 3;
+  const veryDense = activeCount >= 4;
+  const calmTrim = calmMotion && activeCount >= 2;
+  const heavyCalmTrim = reducedMotion && veryDense;
   const rawAnim = Number.isFinite(input.animTimeSec) ? input.animTimeSec : 0;
   const animTime = Math.abs(rawAnim) > 1e6 ? rawAnim % 1e6 : rawAnim;
   const r = size * 0.46;
@@ -1527,7 +1550,9 @@ export function drawUnitStatusAuras(
           animTime,
           calmMotion,
           dense,
-          trimAmbientDebris,
+          veryDense,
+          calmTrim,
+          heavyCalmTrim,
         );
       }
       if (hasEmber) {
@@ -1543,7 +1568,8 @@ export function drawUnitStatusAuras(
           animTime,
           calmMotion,
           dense,
-          trimAmbientDebris,
+          veryDense,
+          calmTrim,
         );
       }
 

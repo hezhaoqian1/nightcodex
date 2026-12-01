@@ -105,6 +105,12 @@ import {
   type RunPreRunBaseline,
 } from '../save/storage';
 import {
+  BROWSER_PREVIEW_RUN_MODE_FLAGS,
+  buildBrowserRunModeLoadoutPatch,
+  resolveBrowserRunModeFlags,
+  type BrowserRunModeFlags,
+} from '../save/browserModes';
+import {
   createRun,
   step,
   type CodexSnapshot,
@@ -608,22 +614,6 @@ function resolvePreviewScenario(): PreviewScenario | null {
     return null;
   }
   return parsePreviewScenario(window.location.search);
-}
-
-function parseVaultModeQuery(search: string): boolean {
-  const withoutHash = search.split('#', 1)[0] ?? '';
-  const queryIndex = withoutHash.indexOf('?');
-  const rawQuery = queryIndex >= 0 ? withoutHash.slice(queryIndex + 1) : withoutHash;
-  const rawVault = new URLSearchParams(rawQuery).get('vault')?.trim().toLowerCase();
-  return rawVault === '1' || rawVault === 'true';
-}
-
-function parseTrapModeQuery(search: string): boolean {
-  const withoutHash = search.split('#', 1)[0] ?? '';
-  const queryIndex = withoutHash.indexOf('?');
-  const rawQuery = queryIndex >= 0 ? withoutHash.slice(queryIndex + 1) : withoutHash;
-  const rawTrap = new URLSearchParams(rawQuery).get('trap')?.trim().toLowerCase();
-  return rawTrap === '1' || rawTrap === 'true';
 }
 
 export function parseFloorThemeModeQuery(search: string): boolean {
@@ -1674,6 +1664,7 @@ export class ExploreScene extends Phaser.Scene {
   private readonly persistMeta: boolean;
   private readonly metaProtected: boolean;
   private readonly runProtected: boolean;
+  private readonly browserRunModes: BrowserRunModeFlags;
   private readonly vaultModeEnabled: boolean;
   private readonly trapModeEnabled: boolean;
   private readonly floorThemeModeEnabled: boolean;
@@ -2096,6 +2087,7 @@ export class ExploreScene extends Phaser.Scene {
       this.persistMeta = false;
       this.metaProtected = false;
       this.runProtected = false;
+      this.browserRunModes = BROWSER_PREVIEW_RUN_MODE_FLAGS;
       this.vaultModeEnabled = false;
       this.trapModeEnabled = false;
       this.floorThemeModeEnabled = false;
@@ -2105,9 +2097,10 @@ export class ExploreScene extends Phaser.Scene {
       this.vmSource = createPreviewViewModelSource(this.previewScenario);
     } else {
       const search = typeof window !== 'undefined' ? window.location.search : '';
-      this.vaultModeEnabled = parseVaultModeQuery(search);
-      this.trapModeEnabled = parseTrapModeQuery(search);
-      this.floorThemeModeEnabled = parseFloorThemeModeQuery(search);
+      this.browserRunModes = resolveBrowserRunModeFlags(search);
+      this.vaultModeEnabled = this.browserRunModes.vaultMode;
+      this.trapModeEnabled = this.browserRunModes.trapMode;
+      this.floorThemeModeEnabled = this.browserRunModes.floorThemeMode;
       this.battleRewardModeEnabled = parseBattleRewardModeQuery(search);
       const bootQuery = parseBootQuery(search);
       const isIsolatedBoot =
@@ -2198,15 +2191,12 @@ export class ExploreScene extends Phaser.Scene {
           preRunMeta.lastRunSummary != null &&
           !runDegraded;
 
+        const initialModePatch = buildBrowserRunModeLoadoutPatch(this.browserRunModes);
         if (useHubLoadout && hubMetaForBoot !== null) {
           const hubLoadout = buildHubRunLoadout(hubMetaForBoot, CONTENT_PACK, {
             maxFloors: bootPlan.maxFloors,
             rollStarterAffixes: true,
-            shrineChoiceMode: true,
-            sanctuaryMode: true,
-            ...(this.vaultModeEnabled ? { vaultMode: true } : {}),
-            ...(this.trapModeEnabled ? { trapMode: true } : {}),
-            ...(this.floorThemeModeEnabled ? { floorThemeMode: true } : {}),
+            ...initialModePatch,
             ...(this.battleRewardModeEnabled ? { battleRewardMode: true } : {}),
           });
           this.preRunUnboundStarterIds = hubLoadout.starterParty
@@ -2222,11 +2212,7 @@ export class ExploreScene extends Phaser.Scene {
             maxFloors: bootPlan.maxFloors,
             content: CONTENT_PACK,
             rollStarterAffixes: true,
-            shrineChoiceMode: true,
-            sanctuaryMode: true,
-            ...(this.vaultModeEnabled ? { vaultMode: true } : {}),
-            ...(this.trapModeEnabled ? { trapMode: true } : {}),
-            ...(this.floorThemeModeEnabled ? { floorThemeMode: true } : {}),
+            ...initialModePatch,
             ...(this.battleRewardModeEnabled ? { battleRewardMode: true } : {}),
             ...(bootPlan.initialCodex !== undefined ? { codex: bootPlan.initialCodex } : {}),
             ...(bootPlan.initialUnlockedRelicIds !== undefined
@@ -4251,16 +4237,11 @@ export class ExploreScene extends Phaser.Scene {
       nextSeed = ((prevSeed + 1) >>> 0) || 1;
     }
 
+    const restartModePatch = buildBrowserRunModeLoadoutPatch(this.browserRunModes, prevState);
     const baseLoadout = buildHubRunLoadout(meta, CONTENT_PACK, {
       maxFloors,
       rollStarterAffixes: true,
-      shrineChoiceMode: true,
-      sanctuaryMode: true,
-      ...(this.vaultModeEnabled || prevState?.vaultMode === true ? { vaultMode: true } : {}),
-      ...(this.trapModeEnabled || prevState?.trapMode === true ? { trapMode: true } : {}),
-      ...(this.floorThemeModeEnabled || prevState?.floorThemeMode === true
-        ? { floorThemeMode: true }
-        : {}),
+      ...restartModePatch,
       ...(this.battleRewardModeEnabled || prevState?.battleRewardMode === true
         ? { battleRewardMode: true }
         : {}),
