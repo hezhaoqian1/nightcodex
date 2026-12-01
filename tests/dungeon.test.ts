@@ -1732,6 +1732,99 @@ describe('ASCII renderer', () => {
   });
 });
 
+interface CandidateVaultTile {
+  readonly pos: Point;
+  readonly safeFromEnc: boolean;
+  readonly nonDoorway: boolean;
+}
+
+function pickCandidateVaultTileForRoom(
+  floor: DungeonFloor,
+  room: Room,
+): CandidateVaultTile | undefined {
+  const spawnRoom = floor.rooms.find((r) => r.kind === 'spawn');
+  const occupied = new Set<string>([
+    pointKey(floor.playerPos),
+    pointKey(floor.stairsPos),
+    ...floor.shrines.map((s) => pointKey(s.pos)),
+    ...(floor.sanctuaries ?? []).map((s) => pointKey(s.pos)),
+    ...floor.encounters.map((e) => pointKey(e.pos)),
+  ]);
+  const isFree = (p: Point): boolean => {
+    if (spawnRoom !== undefined && isPointInRoom(p, spawnRoom)) return false;
+    const t = tileAt(floor, p.x, p.y);
+    if (t === 'wall' || t === 'stairs_down') return false;
+    return !occupied.has(pointKey(p));
+  };
+  const minEncDist = (p: Point): number => {
+    let minDist = Number.MAX_SAFE_INTEGER;
+    for (const enc of floor.encounters) {
+      if (enc.resolved) continue;
+      const d = Math.abs(p.x - enc.pos.x) + Math.abs(p.y - enc.pos.y);
+      if (d < minDist) {
+        minDist = d;
+      }
+    }
+    return minDist;
+  };
+  const isDoorway = (p: Point): boolean =>
+    tileAt(floor, p.x, p.y - 1) === 'corridor' ||
+    tileAt(floor, p.x + 1, p.y) === 'corridor' ||
+    tileAt(floor, p.x, p.y + 1) === 'corridor' ||
+    tileAt(floor, p.x - 1, p.y) === 'corridor';
+
+  if (
+    isFree(room.center) &&
+    minEncDist(room.center) >= 2 &&
+    !isDoorway(room.center)
+  ) {
+    return {
+      pos: { x: room.center.x, y: room.center.y },
+      safeFromEnc: true,
+      nonDoorway: true,
+    };
+  }
+
+  let bestPos: Point | undefined;
+  let bestSafe = false;
+  let bestNonDoorway = false;
+  let bestCenterDist = Number.MAX_SAFE_INTEGER;
+  let bestEncDist = -1;
+  for (let y = room.y; y < room.y + room.height; y++) {
+    for (let x = room.x; x < room.x + room.width; x++) {
+      const p: Point = { x, y };
+      if (!isFree(p)) continue;
+      const encDist = minEncDist(p);
+      const safeFromEnc = encDist >= 2;
+      const nonDoorway = !isDoorway(p);
+      const centerDist = Math.abs(p.x - room.center.x) + Math.abs(p.y - room.center.y);
+      if (
+        bestPos === undefined ||
+        (safeFromEnc && !bestSafe) ||
+        (safeFromEnc === bestSafe &&
+          ((nonDoorway && !bestNonDoorway) ||
+            (nonDoorway === bestNonDoorway &&
+              (centerDist < bestCenterDist ||
+                (centerDist === bestCenterDist && encDist > bestEncDist)))))
+      ) {
+        bestSafe = safeFromEnc;
+        bestNonDoorway = nonDoorway;
+        bestCenterDist = centerDist;
+        bestEncDist = encDist;
+        bestPos = p;
+      }
+    }
+  }
+  if (bestPos === undefined) {
+    return undefined;
+  }
+  return {
+    pos: bestPos,
+    safeFromEnc: bestSafe,
+    nonDoorway: bestNonDoorway,
+  };
+}
+
 describe('Step 9 Vault sentinel-aware candidate selection (Defect #5)', () => {
   function alertExternalGuardsForVault(floor: DungeonFloor): readonly string[] {
     const vault = floor.vaults?.[0];
@@ -1754,39 +1847,8 @@ describe('Step 9 Vault sentinel-aware candidate selection (Defect #5)', () => {
     room: Room,
     alertRadius: number,
   ): boolean {
-    const spawnRoom = floor.rooms.find((r) => r.kind === 'spawn');
-    const occupied = new Set<string>([
-      pointKey(floor.playerPos),
-      pointKey(floor.stairsPos),
-      ...floor.shrines.map((s) => pointKey(s.pos)),
-      ...(floor.sanctuaries ?? []).map((s) => pointKey(s.pos)),
-      ...floor.encounters.map((e) => pointKey(e.pos)),
-    ]);
-    const isFree = (p: Point): boolean => {
-      if (spawnRoom !== undefined && isPointInRoom(p, spawnRoom)) return false;
-      const t = tileAt(floor, p.x, p.y);
-      if (t === 'wall' || t === 'stairs_down') return false;
-      return !occupied.has(pointKey(p));
-    };
-
-    let bestPos: Point | undefined;
-    if (isFree(room.center)) {
-      bestPos = room.center;
-    } else {
-      let bestDist = Number.MAX_SAFE_INTEGER;
-      for (let y = room.y; y < room.y + room.height; y++) {
-        for (let x = room.x; x < room.x + room.width; x++) {
-          const p: Point = { x, y };
-          if (!isFree(p)) continue;
-          const d = Math.abs(p.x - room.center.x) + Math.abs(p.y - room.center.y);
-          if (d < bestDist) {
-            bestDist = d;
-            bestPos = p;
-          }
-        }
-      }
-    }
-    if (bestPos === undefined) {
+    const candidate = pickCandidateVaultTileForRoom(floor, room);
+    if (candidate === undefined) {
       return false;
     }
     const clearedEncounters = floor.encounters.map((enc) =>
@@ -1795,7 +1857,7 @@ describe('Step 9 Vault sentinel-aware candidate selection (Defect #5)', () => {
     return (
       alertEncountersNear(
         { ...floor, encounters: clearedEncounters },
-        bestPos,
+        candidate.pos,
         alertRadius,
       ).alertedIds.length > 0
     );
@@ -1806,42 +1868,11 @@ describe('Step 9 Vault sentinel-aware candidate selection (Defect #5)', () => {
     room: Room,
     alertRadius: number,
   ): readonly string[] {
-    const spawnRoom = floor.rooms.find((r) => r.kind === 'spawn');
-    const occupied = new Set<string>([
-      pointKey(floor.playerPos),
-      pointKey(floor.stairsPos),
-      ...floor.shrines.map((s) => pointKey(s.pos)),
-      ...(floor.sanctuaries ?? []).map((s) => pointKey(s.pos)),
-      ...floor.encounters.map((e) => pointKey(e.pos)),
-    ]);
-    const isFree = (p: Point): boolean => {
-      if (spawnRoom !== undefined && isPointInRoom(p, spawnRoom)) return false;
-      const t = tileAt(floor, p.x, p.y);
-      if (t === 'wall' || t === 'stairs_down') return false;
-      return !occupied.has(pointKey(p));
-    };
-
-    let bestPos: Point | undefined;
-    if (isFree(room.center)) {
-      bestPos = room.center;
-    } else {
-      let bestDist = Number.MAX_SAFE_INTEGER;
-      for (let y = room.y; y < room.y + room.height; y++) {
-        for (let x = room.x; x < room.x + room.width; x++) {
-          const p: Point = { x, y };
-          if (!isFree(p)) continue;
-          const d = Math.abs(p.x - room.center.x) + Math.abs(p.y - room.center.y);
-          if (d < bestDist) {
-            bestDist = d;
-            bestPos = p;
-          }
-        }
-      }
-    }
-    if (bestPos === undefined) {
+    const candidate = pickCandidateVaultTileForRoom(floor, room);
+    if (candidate === undefined) {
       return [];
     }
-    return alertEncountersNear(floor, bestPos, alertRadius).alertedIds;
+    return alertEncountersNear(floor, candidate.pos, alertRadius).alertedIds;
   }
 
   function assertSafeRelocatedSentinel(
@@ -2208,6 +2239,7 @@ describe('Step 9 Vault sentinel-aware candidate selection (Defect #5)', () => {
     let compactBossPulls = 0;
     let compactAvoidableSanctuaryOverlaps = 0;
     let compactMissedSameTierExternalGuard = 0;
+    let compactMissedBetterSafetyTier = 0;
     for (let i = 0; i < 300; i++) {
       const seed = (i + 1) * 5381 + 19;
       const floorIndex = (i % 5) + 1;
@@ -2261,14 +2293,50 @@ describe('Step 9 Vault sentinel-aware candidate selection (Defect #5)', () => {
           ...opts,
           includeVault: false,
         });
-        for (const r of base.rooms) {
-          if (r.kind !== 'normal' || r.id === vaultRoom.id) continue;
-          const rHasSanctuary = (base.sanctuaries ?? []).some((s) =>
-            isPointInRoom(s.pos, r),
-          );
-          if (rHasSanctuary !== vaultHasSanctuary) continue;
-          if (hasExternalGuardNearRoom(base, r, vault.alertRadius)) {
-            compactMissedSameTierExternalGuard++;
+        const baseVaultRoom = base.rooms.find((r) => r.id === vaultRoom.id);
+        expect(baseVaultRoom).toBeDefined();
+        const vaultCandidate =
+          baseVaultRoom !== undefined
+            ? pickCandidateVaultTileForRoom(base, baseVaultRoom)
+            : undefined;
+        expect(vaultCandidate).toBeDefined();
+        expect(vaultCandidate?.pos).toEqual(vault.pos);
+        if (vaultCandidate !== undefined) {
+          for (const r of base.rooms) {
+            if (r.kind !== 'normal' || r.id === vaultRoom.id) continue;
+            const rHasSanctuary = (base.sanctuaries ?? []).some((s) =>
+              isPointInRoom(s.pos, r),
+            );
+            if (rHasSanctuary !== vaultHasSanctuary) continue;
+            const rCandidate = pickCandidateVaultTileForRoom(base, r);
+            if (rCandidate === undefined) continue;
+            const rHasStrictlyBetterSafety =
+              (rCandidate.safeFromEnc && !vaultCandidate.safeFromEnc) ||
+              (rCandidate.safeFromEnc === vaultCandidate.safeFromEnc &&
+                rCandidate.nonDoorway &&
+                !vaultCandidate.nonDoorway);
+            if (rHasStrictlyBetterSafety) {
+              compactMissedBetterSafetyTier++;
+              continue;
+            }
+            if (
+              rCandidate.safeFromEnc !== vaultCandidate.safeFromEnc ||
+              rCandidate.nonDoorway !== vaultCandidate.nonDoorway
+            ) {
+              continue;
+            }
+            const cleared = base.encounters.map((enc) =>
+              isPointInRoom(enc.pos, r) ? { ...enc, resolved: true } : enc,
+            );
+            if (
+              alertEncountersNear(
+                { ...base, encounters: cleared },
+                rCandidate.pos,
+                vault.alertRadius,
+              ).alertedIds.length > 0
+            ) {
+              compactMissedSameTierExternalGuard++;
+            }
           }
         }
       }
@@ -2280,14 +2348,18 @@ describe('Step 9 Vault sentinel-aware candidate selection (Defect #5)', () => {
       compactBossPulls,
       compactAvoidableSanctuaryOverlaps,
       compactMissedSameTierExternalGuard,
+      compactMissedBetterSafetyTier,
     }).toEqual({
       compactRawZeroAlerts: 0,
       compactBossPulls: 0,
       compactAvoidableSanctuaryOverlaps: 0,
       compactMissedSameTierExternalGuard: 0,
+      compactMissedBetterSafetyTier: 0,
     });
 
-    // Edge case: when NO candidate is guardable (sole normal room #2 on compact seed 6430245),
+    // Edge case: when NO candidate is guardable (sole normal room #4 on compact seed 96877;
+    // previously seed 6430245 before Defect #1's encDist tiebreak moved its vault 2 tiles
+    // farther from the boss to (3,10) and unlocked a valid external sentinel at (6,9)),
     // fallback to candidates[0] must preserve 100% vault placement rate, zero extra RNG,
     // zero encounter mutations, and floor validity.
     const soleFallbackOpts = {
@@ -2298,8 +2370,8 @@ describe('Step 9 Vault sentinel-aware candidate selection (Defect #5)', () => {
       includeSanctuary: true,
       includeVault: true,
     } as const;
-    const rngFallbackBase = createTestRng(6430245);
-    const rngFallbackVault = createTestRng(6430245);
+    const rngFallbackBase = createTestRng(96877);
+    const rngFallbackVault = createTestRng(96877);
     const soleFallbackBase = generateDungeonFloor(rngFallbackBase, {
       ...soleFallbackOpts,
       includeVault: false,
@@ -2307,10 +2379,1083 @@ describe('Step 9 Vault sentinel-aware candidate selection (Defect #5)', () => {
     const soleFallbackFloor = generateDungeonFloor(rngFallbackVault, soleFallbackOpts);
     expect(rngFallbackVault.nextInt(0, 1_000_000)).toBe(rngFallbackBase.nextInt(0, 1_000_000));
     expect(validateDungeonFloor(soleFallbackFloor, { requireBossHall: true }).ok).toBe(true);
-    expect(soleFallbackBase.rooms.filter((r) => r.kind === 'normal').map((r) => r.id)).toEqual([2]);
+    expect(soleFallbackBase.rooms.filter((r) => r.kind === 'normal').map((r) => r.id)).toEqual([4]);
     expect(soleFallbackFloor.vaults?.length).toBe(1);
-    expect(soleFallbackFloor.rooms.find((r) => r.kind === 'vault')?.id).toBe(2);
+    expect(soleFallbackFloor.rooms.find((r) => r.kind === 'vault')?.id).toBe(4);
     expect(alertExternalGuardsForVault(soleFallbackFloor)).toEqual([]);
     expect(soleFallbackFloor.encounters).toEqual(soleFallbackBase.encounters);
+
+    // Seed 6430245 now gets a safer off-center vault tile farther from the boss AND a valid external sentinel
+    const rng643Base = createTestRng(6430245);
+    const rng643Vault = createTestRng(6430245);
+    const base643 = generateDungeonFloor(rng643Base, {
+      ...soleFallbackOpts,
+      includeVault: false,
+    });
+    const floor643 = generateDungeonFloor(rng643Vault, soleFallbackOpts);
+    expect(rng643Vault.nextInt(0, 1_000_000)).toBe(rng643Base.nextInt(0, 1_000_000));
+    expect(validateDungeonFloor(floor643, { requireBossHall: true }).ok).toBe(true);
+    const vaultRoom643 = floor643.rooms.find((r) => r.kind === 'vault');
+    expect(vaultRoom643?.id).toBe(2);
+    const extAlert643 = alertExternalGuardsForVault(floor643);
+    expect(extAlert643.length).toBeGreaterThanOrEqual(1);
+    const moved643 = floor643.encounters.filter((enc, idx) => {
+      const prev = base643.encounters[idx];
+      return prev !== undefined && (enc.pos.x !== prev.pos.x || enc.pos.y !== prev.pos.y);
+    });
+    expect(moved643.length).toBe(1);
+    if (vaultRoom643 !== undefined && moved643[0] !== undefined) {
+      assertSafeRelocatedSentinel(floor643, vaultRoom643, moved643[0], extAlert643, 'seed 6430245');
+    }
+  });
+});
+
+describe('Audit 48e3f3f2 Defect #1 (Step 9 Vault spacing & doorway avoidance) & Defect #3 (Step 8 Sanctuary priority & doorway avoidance)', () => {
+  const CARDINAL_OFFSETS: readonly Point[] = [
+    { x: 0, y: -1 },
+    { x: 1, y: 0 },
+    { x: 0, y: 1 },
+    { x: -1, y: 0 },
+  ];
+
+  function manhattanDist(a: Point, b: Point): number {
+    return Math.abs(a.x - b.x) + Math.abs(a.y - b.y);
+  }
+
+  function minUnresolvedEncounterManhattan(floor: DungeonFloor, p: Point): number {
+    let minDist = Number.MAX_SAFE_INTEGER;
+    for (const enc of floor.encounters) {
+      if (enc.resolved) continue;
+      const d = manhattanDist(p, enc.pos);
+      if (d < minDist) {
+        minDist = d;
+      }
+    }
+    return minDist;
+  }
+
+  function isAdjacentToCorridorTile(floor: DungeonFloor, p: Point): boolean {
+    for (const d of CARDINAL_OFFSETS) {
+      if (tileAt(floor, p.x + d.x, p.y + d.y) === 'corridor') {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  function isFreeRoomTileIgnoring(
+    floor: DungeonFloor,
+    p: Point,
+    ignorePos: Point,
+  ): boolean {
+    const t = tileAt(floor, p.x, p.y);
+    if (t === 'wall' || t === 'stairs_down') return false;
+    if (p.x === floor.playerPos.x && p.y === floor.playerPos.y) return false;
+    if (p.x === floor.stairsPos.x && p.y === floor.stairsPos.y) return false;
+    if (floor.shrines.some((s) => s.pos.x === p.x && s.pos.y === p.y)) return false;
+    if (
+      (floor.sanctuaries ?? []).some(
+        (s) =>
+          !(s.pos.x === ignorePos.x && s.pos.y === ignorePos.y) &&
+          s.pos.x === p.x &&
+          s.pos.y === p.y,
+      )
+    ) {
+      return false;
+    }
+    if (
+      (floor.vaults ?? []).some(
+        (v) =>
+          !(v.pos.x === ignorePos.x && v.pos.y === ignorePos.y) &&
+          v.pos.x === p.x &&
+          v.pos.y === p.y,
+      )
+    ) {
+      return false;
+    }
+    if (floor.encounters.some((e) => !e.resolved && e.pos.x === p.x && e.pos.y === p.y)) {
+      return false;
+    }
+    return true;
+  }
+
+  it('Defect #1 repro: places Step 9 vaults at manhattan >= 2 from unresolved encounters and off doorway thresholds with zero extra RNG', () => {
+    const vaultRepros = [
+      {
+        label: 'seed 15855 std F2 legacy (encounter manhattan=1 from room.center)',
+        seed: 15855,
+        opts: { floorIndex: 2, includeSanctuary: true, includeVault: true },
+        requireBossHall: false,
+        expectedVaultRoomId: undefined,
+      },
+      {
+        label: 'seed 190073 std F4 legacy (encounter sitting on room.center of Room #2)',
+        seed: 190073,
+        opts: { floorIndex: 4, isBossFloor: false, includeSanctuary: true, includeVault: true },
+        requireBossHall: false,
+        expectedVaultRoomId: 2,
+      },
+      {
+        label: 'seed 15855 std F2 profile (encounter manhattan=1 from room.center)',
+        seed: 15855,
+        opts: {
+          floorIndex: 2,
+          useFloorProfile: true,
+          includeSanctuary: true,
+          includeVault: true,
+        },
+        requireBossHall: true,
+        expectedVaultRoomId: undefined,
+      },
+      {
+        label: 'seed 609780 compact 18x14 F2 profile (previously BOTH manhattan=1 AND doorway)',
+        seed: 609780,
+        opts: {
+          width: 18,
+          height: 14,
+          floorIndex: 2,
+          useFloorProfile: true,
+          includeSanctuary: true,
+          includeVault: true,
+        },
+        requireBossHall: true,
+        expectedVaultRoomId: undefined,
+      },
+      {
+        label: 'seed 1045325 compact 18x14 F2 profile (previously pinned on doorway threshold)',
+        seed: 1045325,
+        opts: {
+          width: 18,
+          height: 14,
+          floorIndex: 2,
+          useFloorProfile: true,
+          includeSanctuary: true,
+          includeVault: true,
+        },
+        requireBossHall: true,
+        expectedVaultRoomId: undefined,
+      },
+    ] as const;
+
+    for (const c of vaultRepros) {
+      const rngBase = createTestRng(c.seed);
+      const rngVault = createTestRng(c.seed);
+      generateDungeonFloor(rngBase, { ...c.opts, includeVault: false });
+      const floor = generateDungeonFloor(rngVault, c.opts);
+      const rerun = generateDungeonFloor(createTestRng(c.seed), c.opts);
+
+      expect(rngVault.nextInt(0, 1_000_000), c.label).toBe(rngBase.nextInt(0, 1_000_000));
+      expect(rngVault.nextFloat(), c.label).toBe(rngBase.nextFloat());
+      expect(JSON.stringify(rerun), c.label).toBe(JSON.stringify(floor));
+      expect(
+        validateDungeonFloor(
+          floor,
+          c.requireBossHall ? { requireBossHall: true } : undefined,
+        ).ok,
+        c.label,
+      ).toBe(true);
+
+      const vault = floor.vaults?.[0];
+      const vaultRoom = floor.rooms.find((r) => r.kind === 'vault');
+      expect(vault, c.label).toBeDefined();
+      expect(vaultRoom, c.label).toBeDefined();
+      if (vault !== undefined && vaultRoom !== undefined) {
+        if (c.expectedVaultRoomId !== undefined) {
+          expect(vaultRoom.id, c.label).toBe(c.expectedVaultRoomId);
+        }
+        // Non-vacuous proof: vaultRoom.center is NOT an ideal safe interior tile on these repro seeds
+        const centerIdeal =
+          isFreeRoomTileIgnoring(floor, vaultRoom.center, vault.pos) &&
+          minUnresolvedEncounterManhattan(floor, vaultRoom.center) >= 2 &&
+          !isAdjacentToCorridorTile(floor, vaultRoom.center);
+        expect(centerIdeal, c.label).toBe(false);
+
+        expect(isPointInRoom(vault.pos, vaultRoom), c.label).toBe(true);
+        expect(minUnresolvedEncounterManhattan(floor, vault.pos), c.label).toBeGreaterThanOrEqual(2);
+        expect(isAdjacentToCorridorTile(floor, vault.pos), c.label).toBe(false);
+
+        // Behavioral verification: opening the vault and alerting nearby encounters must NEVER
+        // trigger immediate same-turn point-blank combat on the opening turn.
+        const atVault: DungeonFloor = { ...floor, playerPos: vault.pos };
+        const alerted = alertEncountersNear(atVault, vault.pos, vault.alertRadius).floor;
+        const nextTurn = advanceEncounters(alerted);
+        expect(nextTurn.triggeredEncounterId, c.label).toBeUndefined();
+      }
+    }
+  });
+
+  it('Defect #1 200-seed sweep: maintains 0 preventable manhattan=1 vaults, 0 preventable doorway vaults (in-room & cross-room), 0 same-turn point-blank combats, and optimal in-room tile selection across standard, compact, tight5, and all-features maps', () => {
+    let stdChecked = 0;
+    let stdDist1Vaults = 0;
+    let stdDoorwayVaults = 0;
+    let stdSameTurnCombats = 0;
+    let stdSubOptimalVaultTiles = 0;
+
+    for (const useFloorProfile of [false, true]) {
+      for (let i = 0; i < 200; i++) {
+        const seed = (i + 1) * 7919 + 17;
+        const floorIndex = (i % 5) + 1;
+        const opts = {
+          floorIndex,
+          useFloorProfile,
+          includeSanctuary: true,
+          includeVault: true,
+        } as const;
+        const base = generateDungeonFloor(createTestRng(seed), {
+          ...opts,
+          includeVault: false,
+        });
+        const floor = generateDungeonFloor(createTestRng(seed), opts);
+        expect(
+          validateDungeonFloor(
+            floor,
+            useFloorProfile ? { requireBossHall: true } : undefined,
+          ).ok,
+        ).toBe(true);
+
+        const vault = floor.vaults?.[0];
+        const vaultRoom = floor.rooms.find((r) => r.kind === 'vault');
+        expect(vault).toBeDefined();
+        expect(vaultRoom).toBeDefined();
+        if (vault === undefined || vaultRoom === undefined) continue;
+        stdChecked++;
+
+        if (minUnresolvedEncounterManhattan(floor, vault.pos) < 2) {
+          stdDist1Vaults++;
+        }
+        if (isAdjacentToCorridorTile(floor, vault.pos)) {
+          stdDoorwayVaults++;
+        }
+
+        const atVault: DungeonFloor = { ...floor, playerPos: vault.pos };
+        const alerted = alertEncountersNear(atVault, vault.pos, vault.alertRadius).floor;
+        if (advanceEncounters(alerted).triggeredEncounterId !== undefined) {
+          stdSameTurnCombats++;
+        }
+
+        // Verify Step 9 chose the optimal tile inside vaultRoom against pre-relocation `base`
+        const vEncBase = minUnresolvedEncounterManhattan(base, vault.pos);
+        const vSafeBase = vEncBase >= 2;
+        const vNonDoorBase = !isAdjacentToCorridorTile(base, vault.pos);
+        const vCenterDist = manhattanDist(vault.pos, vaultRoom.center);
+        let hasStrictlyBetterTile = false;
+        for (let y = vaultRoom.y; y < vaultRoom.y + vaultRoom.height && !hasStrictlyBetterTile; y++) {
+          for (let x = vaultRoom.x; x < vaultRoom.x + vaultRoom.width && !hasStrictlyBetterTile; x++) {
+            const p: Point = { x, y };
+            if (!isFreeRoomTileIgnoring(base, p, { x: -1, y: -1 })) continue;
+            const pEnc = minUnresolvedEncounterManhattan(base, p);
+            const pSafe = pEnc >= 2;
+            const pNonDoor = !isAdjacentToCorridorTile(base, p);
+            const pCenterDist = manhattanDist(p, vaultRoom.center);
+            if (
+              (pSafe && !vSafeBase) ||
+              (pSafe === vSafeBase &&
+                ((pNonDoor && !vNonDoorBase) ||
+                  (pNonDoor === vNonDoorBase &&
+                    (pCenterDist < vCenterDist ||
+                      (pCenterDist === vCenterDist && pEnc > vEncBase)))))
+            ) {
+              hasStrictlyBetterTile = true;
+            }
+          }
+        }
+        if (hasStrictlyBetterTile) {
+          stdSubOptimalVaultTiles++;
+        }
+      }
+    }
+
+    expect(stdChecked).toBe(400);
+    expect({
+      stdDist1Vaults,
+      stdDoorwayVaults,
+      stdSameTurnCombats,
+      stdSubOptimalVaultTiles,
+    }).toEqual({
+      stdDist1Vaults: 0,
+      stdDoorwayVaults: 0,
+      stdSameTurnCombats: 0,
+      stdSubOptimalVaultTiles: 0,
+    });
+
+    // Compact 18x14 sweep (200 legacy + 200 profile): check BOTH in-room AND cross-room
+    // across all normal rooms in the same or better sanctuary-avoidance tier!
+    let compactChecked = 0;
+    let compactPreventableDist1 = 0;
+    let compactPreventableDoorway = 0;
+    let compactCrossRoomPreventableDist1 = 0;
+    let compactCrossRoomPreventableDoorway = 0;
+    for (const useFloorProfile of [false, true]) {
+      for (let i = 0; i < 200; i++) {
+        const seed = (i + 1) * 7919 + 17;
+        const floorIndex = (i % 5) + 1;
+        const opts = {
+          width: 18,
+          height: 14,
+          floorIndex,
+          useFloorProfile,
+          includeSanctuary: true,
+          includeVault: true,
+        } as const;
+        const base = generateDungeonFloor(createTestRng(seed), {
+          ...opts,
+          includeVault: false,
+        });
+        const floor = generateDungeonFloor(createTestRng(seed), opts);
+        expect(
+          validateDungeonFloor(
+            floor,
+            useFloorProfile ? { requireBossHall: true } : undefined,
+          ).ok,
+        ).toBe(true);
+
+        const vault = floor.vaults?.[0];
+        const vaultRoom = floor.rooms.find((r) => r.kind === 'vault');
+        if (vault === undefined || vaultRoom === undefined) continue;
+        compactChecked++;
+
+        const vaultSafe = minUnresolvedEncounterManhattan(floor, vault.pos) >= 2;
+        const vaultDoorway = isAdjacentToCorridorTile(floor, vault.pos);
+        const vaultHasSanctuary = (base.sanctuaries ?? []).some((s) =>
+          isPointInRoom(s.pos, vaultRoom),
+        );
+
+        let roomHasSafeTile = false;
+        let roomHasNonDoorAtSameSafety = false;
+        for (let y = vaultRoom.y; y < vaultRoom.y + vaultRoom.height; y++) {
+          for (let x = vaultRoom.x; x < vaultRoom.x + vaultRoom.width; x++) {
+            const p: Point = { x, y };
+            if (!isFreeRoomTileIgnoring(floor, p, vault.pos)) continue;
+            const pSafe = minUnresolvedEncounterManhattan(floor, p) >= 2;
+            const pNonDoor = !isAdjacentToCorridorTile(floor, p);
+            if (pSafe) roomHasSafeTile = true;
+            if (pNonDoor && (!vaultSafe || pSafe)) {
+              roomHasNonDoorAtSameSafety = true;
+            }
+          }
+        }
+        if (!vaultSafe && roomHasSafeTile) {
+          compactPreventableDist1++;
+        }
+        if (vaultDoorway && roomHasNonDoorAtSameSafety) {
+          compactPreventableDoorway++;
+        }
+
+        // Cross-room check on pre-Step-9 `base`: no normal room in the same or better
+        // sanctuary-avoidance tier may offer strictly better (safeFromEnc, nonDoorway).
+        const vaultSafeBase = minUnresolvedEncounterManhattan(base, vault.pos) >= 2;
+        let floorHasSafeTile = false;
+        let floorHasNonDoorAtSameSafety = false;
+        for (const r of base.rooms) {
+          if (r.kind !== 'normal') continue;
+          const rHasSanctuary = (base.sanctuaries ?? []).some((s) => isPointInRoom(s.pos, r));
+          if (!vaultHasSanctuary && rHasSanctuary) continue;
+          for (let y = r.y; y < r.y + r.height; y++) {
+            for (let x = r.x; x < r.x + r.width; x++) {
+              const p: Point = { x, y };
+              if (!isFreeRoomTileIgnoring(base, p, { x: -1, y: -1 })) continue;
+              const pSafe = minUnresolvedEncounterManhattan(base, p) >= 2;
+              const pNonDoor = !isAdjacentToCorridorTile(base, p);
+              if (pSafe) floorHasSafeTile = true;
+              if (pNonDoor && (!vaultSafeBase || pSafe)) {
+                floorHasNonDoorAtSameSafety = true;
+              }
+            }
+          }
+        }
+        if (!vaultSafeBase && floorHasSafeTile) {
+          compactCrossRoomPreventableDist1++;
+        }
+        if (vaultDoorway && floorHasNonDoorAtSameSafety) {
+          compactCrossRoomPreventableDoorway++;
+        }
+      }
+    }
+
+    expect(compactChecked).toBe(400);
+    expect({
+      compactPreventableDist1,
+      compactPreventableDoorway,
+      compactCrossRoomPreventableDist1,
+      compactCrossRoomPreventableDoorway,
+    }).toEqual({
+      compactPreventableDist1: 0,
+      compactPreventableDoorway: 0,
+      compactCrossRoomPreventableDist1: 0,
+      compactCrossRoomPreventableDoorway: 0,
+    });
+
+    // Tight5 (targetRooms: 5) 200-seed sweep (200 legacy + 200 profile): check in-room,
+    // cross-room, optimal tile selection, and same-turn point-blank combat freedom.
+    let tight5Checked = 0;
+    let tight5Dist1Vaults = 0;
+    let tight5DoorwayVaults = 0;
+    let tight5SameTurnCombats = 0;
+    let tight5SubOptimalVaultTiles = 0;
+    let tight5CrossRoomPreventableDist1 = 0;
+    let tight5CrossRoomPreventableDoorway = 0;
+    for (const useFloorProfile of [false, true]) {
+      for (let i = 0; i < 200; i++) {
+        const seed = (i + 1) * 7919 + 17;
+        const floorIndex = (i % 5) + 1;
+        const opts = {
+          targetRooms: 5,
+          floorIndex,
+          useFloorProfile,
+          includeSanctuary: true,
+          includeVault: true,
+        } as const;
+        const base = generateDungeonFloor(createTestRng(seed), {
+          ...opts,
+          includeVault: false,
+        });
+        const floor = generateDungeonFloor(createTestRng(seed), opts);
+        expect(
+          validateDungeonFloor(
+            floor,
+            useFloorProfile ? { requireBossHall: true } : undefined,
+          ).ok,
+        ).toBe(true);
+        expect(floor.rooms.length).toBe(5);
+
+        const vault = floor.vaults?.[0];
+        const vaultRoom = floor.rooms.find((r) => r.kind === 'vault');
+        expect(vault).toBeDefined();
+        expect(vaultRoom).toBeDefined();
+        if (vault === undefined || vaultRoom === undefined) continue;
+        tight5Checked++;
+
+        if (minUnresolvedEncounterManhattan(floor, vault.pos) < 2) {
+          tight5Dist1Vaults++;
+        }
+        if (isAdjacentToCorridorTile(floor, vault.pos)) {
+          tight5DoorwayVaults++;
+        }
+
+        const atVault: DungeonFloor = { ...floor, playerPos: vault.pos };
+        const alerted = alertEncountersNear(atVault, vault.pos, vault.alertRadius).floor;
+        if (advanceEncounters(alerted).triggeredEncounterId !== undefined) {
+          tight5SameTurnCombats++;
+        }
+
+        const vEncBase = minUnresolvedEncounterManhattan(base, vault.pos);
+        const vSafeBase = vEncBase >= 2;
+        const vNonDoorBase = !isAdjacentToCorridorTile(base, vault.pos);
+        const vCenterDist = manhattanDist(vault.pos, vaultRoom.center);
+        let hasStrictlyBetterTile = false;
+        for (
+          let y = vaultRoom.y;
+          y < vaultRoom.y + vaultRoom.height && !hasStrictlyBetterTile;
+          y++
+        ) {
+          for (
+            let x = vaultRoom.x;
+            x < vaultRoom.x + vaultRoom.width && !hasStrictlyBetterTile;
+            x++
+          ) {
+            const p: Point = { x, y };
+            if (!isFreeRoomTileIgnoring(base, p, { x: -1, y: -1 })) continue;
+            const pEnc = minUnresolvedEncounterManhattan(base, p);
+            const pSafe = pEnc >= 2;
+            const pNonDoor = !isAdjacentToCorridorTile(base, p);
+            const pCenterDist = manhattanDist(p, vaultRoom.center);
+            if (
+              (pSafe && !vSafeBase) ||
+              (pSafe === vSafeBase &&
+                ((pNonDoor && !vNonDoorBase) ||
+                  (pNonDoor === vNonDoorBase &&
+                    (pCenterDist < vCenterDist ||
+                      (pCenterDist === vCenterDist && pEnc > vEncBase)))))
+            ) {
+              hasStrictlyBetterTile = true;
+            }
+          }
+        }
+        if (hasStrictlyBetterTile) {
+          tight5SubOptimalVaultTiles++;
+        }
+
+        const vaultHasSanctuary = (base.sanctuaries ?? []).some((s) =>
+          isPointInRoom(s.pos, vaultRoom),
+        );
+        let floorHasSafeTile = false;
+        let floorHasNonDoorAtSameSafety = false;
+        for (const r of base.rooms) {
+          if (r.kind !== 'normal') continue;
+          const rHasSanctuary = (base.sanctuaries ?? []).some((s) => isPointInRoom(s.pos, r));
+          if (!vaultHasSanctuary && rHasSanctuary) continue;
+          for (let y = r.y; y < r.y + r.height; y++) {
+            for (let x = r.x; x < r.x + r.width; x++) {
+              const p: Point = { x, y };
+              if (!isFreeRoomTileIgnoring(base, p, { x: -1, y: -1 })) continue;
+              const pSafe = minUnresolvedEncounterManhattan(base, p) >= 2;
+              const pNonDoor = !isAdjacentToCorridorTile(base, p);
+              if (pSafe) floorHasSafeTile = true;
+              if (pNonDoor && (!vSafeBase || pSafe)) {
+                floorHasNonDoorAtSameSafety = true;
+              }
+            }
+          }
+        }
+        if (!vSafeBase && floorHasSafeTile) {
+          tight5CrossRoomPreventableDist1++;
+        }
+        if (!vNonDoorBase && floorHasNonDoorAtSameSafety) {
+          tight5CrossRoomPreventableDoorway++;
+        }
+      }
+    }
+
+    expect(tight5Checked).toBe(400);
+    expect({
+      tight5Dist1Vaults,
+      tight5DoorwayVaults,
+      tight5SameTurnCombats,
+      tight5SubOptimalVaultTiles,
+      tight5CrossRoomPreventableDist1,
+      tight5CrossRoomPreventableDoorway,
+    }).toEqual({
+      tight5Dist1Vaults: 0,
+      tight5DoorwayVaults: 0,
+      tight5SameTurnCombats: 0,
+      tight5SubOptimalVaultTiles: 0,
+      tight5CrossRoomPreventableDist1: 0,
+      tight5CrossRoomPreventableDoorway: 0,
+    });
+
+    // Combined all-features (Sanctuary + Vault + Altar + EliteTrial + Traps) + tight5 + constant-RNG check
+    const zeroRng: DungeonRng = { nextFloat: () => 0, nextInt: (min) => min };
+    const maxRng: DungeonRng = {
+      nextFloat: () => 0.9999999,
+      nextInt: (min, max) => Math.max(min, max),
+    };
+    for (const [label, rngFactory] of [
+      ['zeroRng', () => zeroRng],
+      ['maxRng', () => maxRng],
+    ] as const) {
+      for (const [width, height, targetRooms] of [
+        [44, 28, undefined],
+        [18, 14, undefined],
+        [44, 28, 5],
+      ] as const) {
+        for (const useFloorProfile of [false, true]) {
+          for (const floorIndex of [2, 3, 5]) {
+            const floor = generateDungeonFloor(rngFactory(), {
+              width,
+              height,
+              ...(targetRooms !== undefined ? { targetRooms } : {}),
+              floorIndex,
+              useFloorProfile,
+              includeSanctuary: true,
+              includeVault: true,
+              includeAltar: true,
+              includeEliteTrial: true,
+              includeTraps: true,
+            });
+            expect(
+              validateDungeonFloor(
+                floor,
+                useFloorProfile ? { requireBossHall: true } : undefined,
+              ).ok,
+              `${label} ${width}x${height} t=${String(targetRooms ?? 'auto')} F${floorIndex} prof=${String(useFloorProfile)}`,
+            ).toBe(true);
+            if (targetRooms !== undefined) {
+              expect(
+                floor.rooms.length,
+                `${label} ${width}x${height} t=${targetRooms} F${floorIndex} prof=${String(useFloorProfile)}`,
+              ).toBe(targetRooms);
+            }
+            const vault = floor.vaults?.[0];
+            if (vault !== undefined) {
+              expect(
+                minUnresolvedEncounterManhattan(floor, vault.pos),
+                `${label} vault dist`,
+              ).toBeGreaterThanOrEqual(2);
+              expect(
+                isAdjacentToCorridorTile(floor, vault.pos),
+                `${label} vault doorway`,
+              ).toBe(false);
+            }
+          }
+        }
+      }
+    }
+  });
+
+  it('Defect #1 Step 9 break-clause regression: unguardable (safeFromEnc=true, nonDoorway=true) firstCandidate is never overridden by a guardable doorway-only candidate in the same sanctuary tier', () => {
+    // Deterministic compact 26x14 (targetRooms=5) fixture: places 4 rooms at y=1/6/5/5
+    // after relaxThreshold (padding=1) so placeRooms' deterministic fallback carves a 3x3
+    // Room #4 at (9,1) sandwiched between corridors, while Room #3 at (17,5) sits beyond
+    // alert/sentinel reach. At width=26, height=14, minRoomH===maxRoomH===4 consumes 0 draws.
+    const roomSpecs = [
+      { x: 1, y: 1, w: 7 },
+      { x: 1, y: 6, w: 7 },
+      { x: 9, y: 5, w: 6 },
+      { x: 17, y: 5, w: 7 },
+    ] as const;
+
+    const makeCompactBreakFixtureRng = (tailSeed: number): DungeonRng => {
+      const tailRng = createTestRng(tailSeed);
+      const maxAttempts = 5 * 36;
+      const relaxThreshold = Math.floor(maxAttempts / 2);
+      const queue: number[] = [];
+      for (let i = 0; i < maxAttempts; i++) {
+        const spec =
+          i === 0
+            ? roomSpecs[0]
+            : i >= relaxThreshold && i - relaxThreshold < roomSpecs.length - 1
+              ? (roomSpecs[i - relaxThreshold + 1] ?? roomSpecs[0])
+              : roomSpecs[0];
+        queue.push(spec.w, spec.x, spec.y);
+      }
+      let qIdx = 0;
+      return {
+        nextFloat: () => tailRng.nextFloat(),
+        nextInt: (min: number, max: number) => {
+          if (qIdx < queue.length) {
+            const scripted = queue[qIdx];
+            qIdx++;
+            if (scripted !== undefined) {
+              return Math.max(min, Math.min(max, scripted));
+            }
+          }
+          return tailRng.nextInt(min, max);
+        },
+      };
+    };
+
+    const externalAlertsForRoomPos = (
+      floor: DungeonFloor,
+      room: Room,
+      pos: Point,
+      alertRadius: number,
+    ): readonly string[] => {
+      const clearedEncounters = floor.encounters.map((enc) =>
+        isPointInRoom(enc.pos, room) ? { ...enc, resolved: true } : enc,
+      );
+      return alertEncountersNear(
+        { ...floor, encounters: clearedEncounters },
+        pos,
+        alertRadius,
+      ).alertedIds;
+    };
+
+    for (const tailSeed of [9140, 29223] as const) {
+      const label = `compact 26x14 break-clause fixture tailSeed=${tailSeed}`;
+      const opts = {
+        width: 26,
+        height: 14,
+        targetRooms: 5,
+        floorIndex: 3,
+        isBossFloor: false,
+        includeSanctuary: false,
+        includeVault: true,
+      } as const;
+
+      const rngBase = makeCompactBreakFixtureRng(tailSeed);
+      const rngVault = makeCompactBreakFixtureRng(tailSeed);
+      const base = generateDungeonFloor(rngBase, { ...opts, includeVault: false });
+      const floor = generateDungeonFloor(rngVault, opts);
+      const rerun = generateDungeonFloor(makeCompactBreakFixtureRng(tailSeed), opts);
+
+      expect(rngVault.nextInt(0, 1_000_000), label).toBe(rngBase.nextInt(0, 1_000_000));
+      expect(rngVault.nextFloat(), label).toBe(rngBase.nextFloat());
+      expect(JSON.stringify(rerun), label).toBe(JSON.stringify(floor));
+      expect(validateDungeonFloor(floor).ok, label).toBe(true);
+
+      const vault = floor.vaults?.[0];
+      const vaultRoom = floor.rooms.find((r) => r.kind === 'vault');
+      expect(vault, label).toBeDefined();
+      expect(vaultRoom, label).toBeDefined();
+      if (vault === undefined || vaultRoom === undefined) continue;
+
+      // Non-vacuous proof of Step 9 candidate ordering & break-clause trigger on `base`:
+      // Room #3 (firstCandidate) and Room #4 share hasSanctuary=false. Room #3 has an ideal
+      // (safeFromEnc=true, nonDoorway=true) tile with 0 external guards and 0 relocatable
+      // sentinels, whereas Room #4 is doorway-only (nonDoorway=false) yet HAS >=1 external guard.
+      const normalRoomsBase = base.rooms.filter((r) => r.kind === 'normal');
+      expect(normalRoomsBase.map((r) => r.id), label).toEqual([3, 4]);
+      expect(base.sanctuaries, label).toBeUndefined();
+
+      const baseRoom3 = normalRoomsBase.find((r) => r.id === 3);
+      const baseRoom4 = normalRoomsBase.find((r) => r.id === 4);
+      expect(baseRoom3, label).toBeDefined();
+      expect(baseRoom4, label).toBeDefined();
+      if (baseRoom3 === undefined || baseRoom4 === undefined) continue;
+
+      const cand3 = pickCandidateVaultTileForRoom(base, baseRoom3);
+      const cand4 = pickCandidateVaultTileForRoom(base, baseRoom4);
+      expect(cand3, label).toBeDefined();
+      expect(cand4, label).toBeDefined();
+      if (cand3 === undefined || cand4 === undefined) continue;
+
+      expect(cand3.safeFromEnc, label).toBe(true);
+      expect(cand3.nonDoorway, label).toBe(true);
+      expect(externalAlertsForRoomPos(base, baseRoom3, cand3.pos, vault.alertRadius), label).toEqual(
+        [],
+      );
+
+      expect(cand4.safeFromEnc, label).toBe(true);
+      expect(cand4.nonDoorway, label).toBe(false);
+      expect(
+        externalAlertsForRoomPos(base, baseRoom4, cand4.pos, vault.alertRadius).length,
+        label,
+      ).toBeGreaterThanOrEqual(1);
+
+      // Step 9's break clause must preserve unguardable top-tier Room #3 instead of
+      // downgrading to guardable doorway-only Room #4, with zero encounter mutations.
+      expect(vaultRoom.id, label).toBe(3);
+      expect(vault.pos, label).toEqual(cand3.pos);
+      expect(minUnresolvedEncounterManhattan(floor, vault.pos), label).toBeGreaterThanOrEqual(2);
+      expect(isAdjacentToCorridorTile(floor, vault.pos), label).toBe(false);
+      expect(externalAlertsForRoomPos(floor, vaultRoom, vault.pos, vault.alertRadius), label).toEqual(
+        [],
+      );
+      expect(floor.encounters, label).toEqual(base.encounters);
+    }
+  });
+
+  it('Defect #3 repro: Step 8 ranks encounter-free (dist >= 2) rooms above encounter-occupied (dist >= 3) rooms and avoids doorway thresholds in fallback scans with zero extra RNG', () => {
+    // Part A: selectPreferredRoomCenters prefers encounter-free dist>=2 over encounter-occupied dist>=3
+    const tierSwapRepros = [
+      {
+        label: 'seed 35532570 std 44x28 F4 profile (Room #6 free dist=2 vs Room #7 occupied dist=3)',
+        seed: 35532570,
+        opts: { floorIndex: 4, useFloorProfile: true, includeSanctuary: true },
+        expectedRoomId: 6,
+        previouslyChosenOccupiedRoomId: 7,
+      },
+      {
+        label: 'seed 6620301 compact 18x14 F5 profile (Room #2 free dist=2 vs Room #1 occupied dist=3)',
+        seed: 6620301,
+        opts: {
+          width: 18,
+          height: 14,
+          floorIndex: 5,
+          useFloorProfile: true,
+          includeSanctuary: true,
+        },
+        expectedRoomId: 2,
+        previouslyChosenOccupiedRoomId: 1,
+      },
+      {
+        label: 'seed 981973 tight5 44x28 F5 profile (Room #4 free dist=2 vs Room #1 occupied dist=5)',
+        seed: 981973,
+        opts: {
+          targetRooms: 5,
+          floorIndex: 5,
+          useFloorProfile: true,
+          includeSanctuary: true,
+        },
+        expectedRoomId: 4,
+        previouslyChosenOccupiedRoomId: 1,
+      },
+    ] as const;
+
+    for (const c of tierSwapRepros) {
+      const rngBase = createTestRng(c.seed);
+      const rngSanc = createTestRng(c.seed);
+      generateDungeonFloor(rngBase, { ...c.opts, includeSanctuary: false });
+      const floor = generateDungeonFloor(rngSanc, c.opts);
+      const rerun = generateDungeonFloor(createTestRng(c.seed), c.opts);
+
+      expect(rngSanc.nextInt(0, 1_000_000), c.label).toBe(rngBase.nextInt(0, 1_000_000));
+      expect(rngSanc.nextFloat(), c.label).toBe(rngBase.nextFloat());
+      expect(JSON.stringify(rerun), c.label).toBe(JSON.stringify(floor));
+      expect(validateDungeonFloor(floor, { requireBossHall: true }).ok, c.label).toBe(true);
+
+      const sanctuary = floor.sanctuaries?.[0];
+      expect(sanctuary, c.label).toBeDefined();
+      if (sanctuary === undefined) continue;
+
+      const sRoom = floor.rooms.find((r) => isPointInRoom(sanctuary.pos, r));
+      const oldRoom = floor.rooms.find((r) => r.id === c.previouslyChosenOccupiedRoomId);
+      expect(oldRoom?.kind, c.label).toBe('normal');
+      if (oldRoom !== undefined) {
+        // Non-vacuous proof: the previously chosen room IS encounter-occupied with center dist >= 3
+        expect(
+          floor.encounters.some((e) => !e.resolved && isPointInRoom(e.pos, oldRoom)),
+          c.label,
+        ).toBe(true);
+        expect(minUnresolvedEncounterManhattan(floor, oldRoom.center), c.label).toBeGreaterThanOrEqual(3);
+      }
+
+      expect(sRoom?.id, c.label).toBe(c.expectedRoomId);
+      if (sRoom !== undefined) {
+        expect(
+          floor.encounters.some((e) => !e.resolved && isPointInRoom(e.pos, sRoom)),
+          c.label,
+        ).toBe(false);
+      }
+      expect(minUnresolvedEncounterManhattan(floor, sanctuary.pos), c.label).toBeGreaterThanOrEqual(2);
+      expect(isAdjacentToCorridorTile(floor, sanctuary.pos), c.label).toBe(false);
+    }
+
+    // Part B: scanRoomsForSanctuaryTile avoids doorway thresholds and prefers interior tiles close to center
+    const doorwayFallbackRepros = [
+      {
+        label: 'seed 158397 tight5 44x28 F5 legacy (previously top-left doorway (32,5))',
+        seed: 158397,
+        opts: { targetRooms: 5, floorIndex: 5, includeSanctuary: true },
+        requireBossHall: false,
+      },
+      {
+        label: 'seed 815674 compact 18x14 F3 legacy (previously top-left doorway (6,7))',
+        seed: 815674,
+        opts: { width: 18, height: 14, floorIndex: 3, includeSanctuary: true },
+        requireBossHall: false,
+      },
+      {
+        label: 'seed 261344 compact 18x14 F3 profile (previously doorway (12,5))',
+        seed: 261344,
+        opts: {
+          width: 18,
+          height: 14,
+          floorIndex: 3,
+          useFloorProfile: true,
+          includeSanctuary: true,
+        },
+        requireBossHall: true,
+      },
+      {
+        label: 'seed 942378 compact 18x14 F4 profile (cross-room doorway avoidance: Room #4 beats doorway-only Room #3)',
+        seed: 942378,
+        opts: {
+          width: 18,
+          height: 14,
+          floorIndex: 4,
+          useFloorProfile: true,
+          includeSanctuary: true,
+        },
+        requireBossHall: true,
+      },
+    ] as const;
+
+    for (const c of doorwayFallbackRepros) {
+      const rngBase = createTestRng(c.seed);
+      const rngSanc = createTestRng(c.seed);
+      generateDungeonFloor(rngBase, { ...c.opts, includeSanctuary: false });
+      const floor = generateDungeonFloor(rngSanc, c.opts);
+      const rerun = generateDungeonFloor(createTestRng(c.seed), c.opts);
+
+      expect(rngSanc.nextInt(0, 1_000_000), c.label).toBe(rngBase.nextInt(0, 1_000_000));
+      expect(JSON.stringify(rerun), c.label).toBe(JSON.stringify(floor));
+      expect(
+        validateDungeonFloor(
+          floor,
+          c.requireBossHall ? { requireBossHall: true } : undefined,
+        ).ok,
+        c.label,
+      ).toBe(true);
+
+      const sanctuary = floor.sanctuaries?.[0];
+      expect(sanctuary, c.label).toBeDefined();
+      if (sanctuary === undefined) continue;
+
+      // Non-vacuous proof: all normal room centers were unusable (so Step 8 genuinely entered
+      // scanRoomsForSanctuaryTile) AND the legacy top-left scanline first dist>=3 tile IS a doorway.
+      const normalRooms = floor.rooms.filter((r) => r.kind === 'normal');
+      const hasUsableNormalCenter = normalRooms.some(
+        (r) =>
+          isFreeRoomTileIgnoring(floor, r.center, sanctuary.pos) &&
+          minUnresolvedEncounterManhattan(floor, r.center) >= 2,
+      );
+      expect(hasUsableNormalCenter, c.label).toBe(false);
+
+      const prioritizedRooms = [
+        ...normalRooms.filter((r) =>
+          floor.encounters.every((e) => e.resolved || !isPointInRoom(e.pos, r)),
+        ),
+        ...normalRooms.filter((r) =>
+          floor.encounters.some((e) => !e.resolved && isPointInRoom(e.pos, r)),
+        ),
+      ];
+      let legacyFirstDist3: Point | undefined;
+      for (const r of prioritizedRooms) {
+        for (let y = r.y; y < r.y + r.height && legacyFirstDist3 === undefined; y++) {
+          for (let x = r.x; x < r.x + r.width && legacyFirstDist3 === undefined; x++) {
+            const p: Point = { x, y };
+            if (
+              isFreeRoomTileIgnoring(floor, p, sanctuary.pos) &&
+              minUnresolvedEncounterManhattan(floor, p) >= 3
+            ) {
+              legacyFirstDist3 = p;
+            }
+          }
+        }
+      }
+      expect(legacyFirstDist3, c.label).toBeDefined();
+      if (legacyFirstDist3 !== undefined) {
+        expect(isAdjacentToCorridorTile(floor, legacyFirstDist3), c.label).toBe(true);
+      }
+
+      expect(minUnresolvedEncounterManhattan(floor, sanctuary.pos), c.label).toBeGreaterThanOrEqual(3);
+      expect(isAdjacentToCorridorTile(floor, sanctuary.pos), c.label).toBe(false);
+    }
+  });
+
+  it('Defect #3 200-seed sweep: 0 occupied-room sanctuaries when encounter-free dist>=2 normal room exists, 0 avoidable doorway sanctuaries (in-room & cross-room), and optimal centerDist/encDist tile selection', () => {
+    let checked = 0;
+    let occupiedWhenFreeNormalCenterExists = 0;
+    let occupiedWhenFreeNormalTileDist2Exists = 0;
+    let avoidableDoorwayInSameRoom = 0;
+    let avoidableDoorwayCrossRoom = 0;
+    let subOptimalCenterDistInSameRoom = 0;
+    let subOptimalEncDistTieBreakInSameRoom = 0;
+
+    const suites = [
+      (i: number) => ({ floorIndex: (i % 4) + 2, useFloorProfile: i % 2 === 1, includeSanctuary: true }),
+      (i: number) => ({
+        width: 18,
+        height: 14,
+        floorIndex: (i % 4) + 2,
+        useFloorProfile: i % 2 === 1,
+        includeSanctuary: true,
+      }),
+      (i: number) => ({
+        targetRooms: 5,
+        floorIndex: (i % 4) + 2,
+        useFloorProfile: i % 2 === 1,
+        includeSanctuary: true,
+      }),
+    ] as const;
+
+    for (const makeOpts of suites) {
+      for (let i = 0; i < 200; i++) {
+        const seed = (i + 1) * 7919 + 17;
+        const opts = makeOpts(i);
+        const floor = generateDungeonFloor(createTestRng(seed), opts);
+        expect(
+          validateDungeonFloor(
+            floor,
+            opts.useFloorProfile ? { requireBossHall: true } : undefined,
+          ).ok,
+        ).toBe(true);
+
+        const sanctuary = floor.sanctuaries?.[0];
+        expect(sanctuary).toBeDefined();
+        if (sanctuary === undefined) continue;
+        checked++;
+
+        const sRoom = floor.rooms.find((r) => isPointInRoom(sanctuary.pos, r));
+        expect(sRoom).toBeDefined();
+        if (sRoom === undefined) continue;
+
+        const sRoomOccupied = floor.encounters.some(
+          (e) => !e.resolved && isPointInRoom(e.pos, sRoom),
+        );
+        if (sRoomOccupied) {
+          const hasFreeNormalCenterDist2 = floor.rooms.some(
+            (r) =>
+              r.kind === 'normal' &&
+              isFreeRoomTileIgnoring(floor, r.center, sanctuary.pos) &&
+              floor.encounters.every((e) => e.resolved || !isPointInRoom(e.pos, r)) &&
+              minUnresolvedEncounterManhattan(floor, r.center) >= 2,
+          );
+          if (hasFreeNormalCenterDist2) {
+            occupiedWhenFreeNormalCenterExists++;
+          }
+          const hasFreeNormalTileDist2 = floor.rooms.some((r) => {
+            if (r.kind !== 'normal') return false;
+            if (!floor.encounters.every((e) => e.resolved || !isPointInRoom(e.pos, r))) {
+              return false;
+            }
+            for (let y = r.y; y < r.y + r.height; y++) {
+              for (let x = r.x; x < r.x + r.width; x++) {
+                const p: Point = { x, y };
+                if (
+                  isFreeRoomTileIgnoring(floor, p, sanctuary.pos) &&
+                  minUnresolvedEncounterManhattan(floor, p) >= 2
+                ) {
+                  return true;
+                }
+              }
+            }
+            return false;
+          });
+          if (hasFreeNormalTileDist2) {
+            occupiedWhenFreeNormalTileDist2Exists++;
+          }
+        }
+
+        const sancMinDist = minUnresolvedEncounterManhattan(floor, sanctuary.pos);
+        const tierMinDist = sancMinDist >= 3 ? 3 : sancMinDist >= 2 ? 2 : 0;
+        const sancIsDoorway = isAdjacentToCorridorTile(floor, sanctuary.pos);
+        const sancCenterDist = manhattanDist(sanctuary.pos, sRoom.center);
+
+        let hasInteriorSameTier = false;
+        let hasCloserInteriorSameTier = false;
+        let hasEqualCenterFartherEncSameTier = false;
+        for (let y = sRoom.y; y < sRoom.y + sRoom.height; y++) {
+          for (let x = sRoom.x; x < sRoom.x + sRoom.width; x++) {
+            const p: Point = { x, y };
+            if (!isFreeRoomTileIgnoring(floor, p, sanctuary.pos)) continue;
+            const pEncDist = minUnresolvedEncounterManhattan(floor, p);
+            if (pEncDist < tierMinDist) continue;
+            const pDoorway = isAdjacentToCorridorTile(floor, p);
+            const pCenterDist = manhattanDist(p, sRoom.center);
+            if (!pDoorway) {
+              hasInteriorSameTier = true;
+              if (pCenterDist < sancCenterDist) {
+                hasCloserInteriorSameTier = true;
+              } else if (pCenterDist === sancCenterDist && pEncDist > sancMinDist) {
+                hasEqualCenterFartherEncSameTier = true;
+              }
+            }
+          }
+        }
+        if (sancIsDoorway && hasInteriorSameTier) {
+          avoidableDoorwayInSameRoom++;
+        }
+        if (!sancIsDoorway && hasCloserInteriorSameTier) {
+          subOptimalCenterDistInSameRoom++;
+        }
+        if (!sancIsDoorway && hasEqualCenterFartherEncSameTier) {
+          subOptimalEncDistTieBreakInSameRoom++;
+        }
+
+        // Cross-room doorway check within the same (encounterFree, tierMinDist) group
+        if (sancIsDoorway && sRoom.kind === 'normal') {
+          let crossRoomInteriorExists = false;
+          for (const r of floor.rooms) {
+            if (r.kind !== 'normal') continue;
+            const rOccupied = floor.encounters.some((e) => !e.resolved && isPointInRoom(e.pos, r));
+            if (rOccupied !== sRoomOccupied) continue;
+            for (let y = r.y; y < r.y + r.height && !crossRoomInteriorExists; y++) {
+              for (let x = r.x; x < r.x + r.width && !crossRoomInteriorExists; x++) {
+                const p: Point = { x, y };
+                if (
+                  isFreeRoomTileIgnoring(floor, p, sanctuary.pos) &&
+                  minUnresolvedEncounterManhattan(floor, p) >= tierMinDist &&
+                  !isAdjacentToCorridorTile(floor, p)
+                ) {
+                  crossRoomInteriorExists = true;
+                }
+              }
+            }
+          }
+          if (crossRoomInteriorExists) {
+            avoidableDoorwayCrossRoom++;
+          }
+        }
+      }
+    }
+
+    expect(checked).toBe(600);
+    expect({
+      occupiedWhenFreeNormalCenterExists,
+      occupiedWhenFreeNormalTileDist2Exists,
+      avoidableDoorwayInSameRoom,
+      avoidableDoorwayCrossRoom,
+      subOptimalCenterDistInSameRoom,
+      subOptimalEncDistTieBreakInSameRoom,
+    }).toEqual({
+      occupiedWhenFreeNormalCenterExists: 0,
+      occupiedWhenFreeNormalTileDist2Exists: 0,
+      avoidableDoorwayInSameRoom: 0,
+      avoidableDoorwayCrossRoom: 0,
+      subOptimalCenterDistInSameRoom: 0,
+      subOptimalEncDistTieBreakInSameRoom: 0,
+    });
   });
 });

@@ -2205,7 +2205,7 @@ export class ExploreScene extends Phaser.Scene {
       this.vaultModeEnabled = this.browserRunModes.vaultMode;
       this.trapModeEnabled = this.browserRunModes.trapMode;
       this.floorThemeModeEnabled = this.browserRunModes.floorThemeMode;
-      this.battleRewardModeEnabled = parseBattleRewardModeQuery(search);
+      this.battleRewardModeEnabled = this.browserRunModes.battleRewardMode;
       this.altarModeEnabled = parseAltarModeQuery(search);
       const bootQuery = parseBootQuery(search);
       const isIsolatedBoot =
@@ -2302,7 +2302,6 @@ export class ExploreScene extends Phaser.Scene {
             maxFloors: bootPlan.maxFloors,
             rollStarterAffixes: true,
             ...initialModePatch,
-            ...(this.battleRewardModeEnabled ? { battleRewardMode: true } : {}),
             ...(this.altarModeEnabled ? { altarMode: true } : {}),
           });
           this.preRunUnboundStarterIds = hubLoadout.starterParty
@@ -2319,7 +2318,6 @@ export class ExploreScene extends Phaser.Scene {
             content: CONTENT_PACK,
             rollStarterAffixes: true,
             ...initialModePatch,
-            ...(this.battleRewardModeEnabled ? { battleRewardMode: true } : {}),
             ...(this.altarModeEnabled ? { altarMode: true } : {}),
             ...(bootPlan.initialCodex !== undefined ? { codex: bootPlan.initialCodex } : {}),
             ...(bootPlan.initialUnlockedRelicIds !== undefined
@@ -4482,9 +4480,6 @@ export class ExploreScene extends Phaser.Scene {
       maxFloors,
       rollStarterAffixes: true,
       ...restartModePatch,
-      ...(this.battleRewardModeEnabled || prevState?.battleRewardMode === true
-        ? { battleRewardMode: true }
-        : {}),
       ...(this.altarModeEnabled || prevState?.altarMode === true ? { altarMode: true } : {}),
     });
     const loadout =

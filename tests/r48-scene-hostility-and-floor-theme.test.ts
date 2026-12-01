@@ -748,10 +748,10 @@ describe('R48-B Task 2.1: parseFloorThemeModeQuery & ?floorTheme=1 opt-in with z
   });
 
   it('enables floorThemeMode by default on browser entry, disables on ?legacy=1 / ?floorTheme=0 (0 hash drift), opts in on ?legacy=1&floorTheme=1, and preserves across restart', () => {
-    // Director sign-off (2026-12-01): Browser default URL now enables all 6 mature modes
-    // (shrineChoiceMode, sanctuaryMode, vaultMode, trapMode, floorThemeMode, dedupeFloorEncounters),
+    // Director sign-off (2026-12-01): Browser default URL now enables all 7 mature modes
+    // (shrineChoiceMode, sanctuaryMode, vaultMode, trapMode, floorThemeMode, dedupeFloorEncounters, battleRewardMode),
     // while ?legacy=1 restores the zero-drift original baseline and ?floorTheme=0 opts out.
-    // 1a) Default URL ?new=1&seed=3 enables floorThemeMode + all 6 mature modes deterministically
+    // 1a) Default URL ?new=1&seed=3 enables floorThemeMode + all 7 mature modes deterministically
     activeEnv = installFakeEnv({ search: '?new=1&seed=3' });
     const defaultScene = new ExploreScene({
       uiContainer: activeEnv.host as unknown as HTMLElement,
@@ -781,6 +781,7 @@ describe('R48-B Task 2.1: parseFloorThemeModeQuery & ?floorTheme=1 opt-in with z
         trapMode: true,
         floorThemeMode: true,
         dedupeFloorEncounters: true,
+        battleRewardMode: true,
       });
       expect(stateHash(defaultScene.runState!)).toBe(stateHash(expectedDefault));
     } finally {

@@ -21,6 +21,32 @@ import type {
   SpeciesDef,
   UnlockRuleDef,
 } from '../sim/index';
+import {
+  DIFFICULTY_IDS,
+  MAX_BEST_FLOOR,
+  MAX_BOUNDED_RUN_INT,
+  MAX_CODEX_ENTRIES,
+  MAX_DEATH_CAUSE_LEN,
+  MAX_ID_ARRAY_LEN,
+  MAX_ID_LENGTH,
+  MAX_META_UNLOCK_NOTICES,
+  MAX_RELICS,
+  buildChronicleEntryFromRunState,
+  compareCodeUnits,
+  isNonNegSafeInt,
+  isPositiveSafeInt,
+  isUnsafeKey,
+  isValidBoundedId,
+  isValidDifficultyId,
+  recordRunChronicleEntry,
+  safeNonNegInt,
+  sanitizeChronicleForMeta,
+  sanitizeDifficultyRecordsForMeta,
+  updateDifficultyRecords,
+  type DifficultyId,
+  type DifficultyRecordsMap,
+  type RunChronicleEntry,
+} from './chronicleCore';
 
 export const DEFAULT_STARTER_SPECIES_IDS = ['echo_eave', 'corrode_moss', 'ember_candle'] as const;
 
@@ -249,6 +275,8 @@ export interface MetaProgress {
   readonly selectedDifficultyId?: string;
   readonly lastRunSummary?: HubLastRunSummary | null;
   readonly lastRunUnlocks?: readonly MetaUnlockNotice[];
+  readonly chronicle?: readonly RunChronicleEntry[];
+  readonly difficultyRecords?: DifficultyRecordsMap;
 }
 
 export interface EvaluatedUnlockRule {
@@ -278,18 +306,6 @@ export type HubSelectionResult =
   | { readonly ok: true; readonly meta: MetaProgress }
   | { readonly ok: false; readonly reason: string };
 
-const MAX_BEST_FLOOR = 1000;
-const MAX_BOUNDED_RUN_INT = 1_000_000_000;
-
-function compareCodeUnits(a: string, b: string): number {
-  if (a === b) return 0;
-  return a < b ? -1 : 1;
-}
-
-function isUnsafeKey(key: string): boolean {
-  return key === '__proto__' || key === 'constructor' || key === 'prototype';
-}
-
 function isValidTrimmedId(value: unknown): value is string {
   return (
     typeof value === 'string' &&
@@ -297,25 +313,6 @@ function isValidTrimmedId(value: unknown): value is string {
     value === value.trim() &&
     !isUnsafeKey(value)
   );
-}
-
-function safeNonNegInt(value: number | undefined): number {
-  return typeof value === 'number' && Number.isFinite(value) && value > 0
-    ? Math.min(Number.MAX_SAFE_INTEGER, Math.floor(value))
-    : 0;
-}
-
-function isNonNegSafeInt(value: unknown): value is number {
-  return (
-    typeof value === 'number' &&
-    Number.isSafeInteger(value) &&
-    !Object.is(value, -0) &&
-    value >= 0
-  );
-}
-
-function isPositiveSafeInt(value: unknown): value is number {
-  return isNonNegSafeInt(value) && value >= 1;
 }
 
 function isRecordObject(value: unknown): value is Record<string, unknown> {
@@ -925,7 +922,7 @@ export function createDefaultMetaProgress(content?: ContentPack): MetaProgress {
   };
 }
 
-function resolveValidSelectedStarterIds(
+export function resolveValidSelectedStarterIds(
   candidate: readonly string[] | undefined,
   unlockedStarterSet: ReadonlySet<string>,
   fallbackStarters: readonly string[],
@@ -945,7 +942,7 @@ function resolveValidSelectedStarterIds(
   return picked.length > 0 ? picked : [...fallbackStarters];
 }
 
-function resolveValidSelectedStartingRelicId(
+export function resolveValidSelectedStartingRelicId(
   candidate: string | null | undefined,
   unlockedRelicSet: ReadonlySet<string>,
 ): string | null {
@@ -958,7 +955,7 @@ function resolveValidSelectedStartingRelicId(
   return candidate;
 }
 
-function resolveValidSelectedDifficultyId(
+export function resolveValidSelectedDifficultyId(
   candidate: string | undefined,
   unlockedDifficultySet: ReadonlySet<string>,
 ): string {
@@ -966,6 +963,50 @@ function resolveValidSelectedDifficultyId(
     return 'standard';
   }
   return candidate;
+}
+
+export function buildUnlockedRuleMap(
+  evaluated: MetaEvaluationResult,
+): ReadonlyMap<string, UnlockRuleDef> {
+  const unlockedIds = new Set(evaluated.unlockedRuleIds);
+  const map = new Map<string, UnlockRuleDef>();
+  for (let i = 0; i < evaluated.rules.length; i += 1) {
+    const item = evaluated.rules[i]!;
+    if (item.unlocked && unlockedIds.has(item.rule.id)) {
+      map.set(item.rule.id, item.rule);
+    }
+  }
+  return map;
+}
+
+export function cloneHubLastRunSummary(summary: HubLastRunSummary): HubLastRunSummary {
+  return {
+    outcome: summary.outcome,
+    floorReached: summary.floorReached,
+    maxFloors: summary.maxFloors,
+    newlyPactedSpeciesIds: [...summary.newlyPactedSpeciesIds],
+    battlesWon: summary.battlesWon,
+    difficultyId: summary.difficultyId,
+    deathCause: summary.deathCause,
+    ...(summary.relicsCollected !== undefined ? { relicsCollected: summary.relicsCollected } : {}),
+    ...(summary.codexBoundBefore !== undefined
+      ? { codexBoundBefore: summary.codexBoundBefore }
+      : {}),
+  };
+}
+
+export function cloneMetaUnlockNotices(
+  notices: readonly MetaUnlockNotice[],
+): readonly MetaUnlockNotice[] {
+  return notices.map((notice) => ({
+    id: notice.id,
+    kind: notice.kind,
+    title: notice.title,
+    detail: notice.detail,
+    ...(notice.speciesId !== undefined ? { speciesId: notice.speciesId } : {}),
+    ...(notice.relicId !== undefined ? { relicId: notice.relicId } : {}),
+    ...(notice.difficultyId !== undefined ? { difficultyId: notice.difficultyId } : {}),
+  }));
 }
 
 export function updateHubSelection(
@@ -1189,7 +1230,11 @@ function normalizePrevMetaForNonTerminal(
         continue;
       }
       const trimmed = raw.trim();
-      if (trimmed.length > 0 && !isUnsafeKey(trimmed) && !unlockedRelicIds.includes(trimmed)) {
+      if (
+        isValidBoundedId(trimmed, MAX_ID_LENGTH) &&
+        !unlockedRelicIds.includes(trimmed) &&
+        unlockedRelicIds.length < MAX_ID_ARRAY_LEN
+      ) {
         unlockedRelicIds.push(trimmed);
       }
     }
@@ -1221,6 +1266,20 @@ function normalizePrevMetaForNonTerminal(
   const unlockedRelicSet = new Set(evaluated.unlockedStartingRelicIds);
   const unlockedDifficultySet = new Set(evaluated.unlockedDifficultyIds);
   const fallbackStarters = resolveDefaultStarterSpeciesIds(pack);
+  const preservedChronicle = sanitizeChronicleForMeta(
+    prevMeta.chronicle,
+    bestFloor,
+    runsCompleted,
+    runsAttempted,
+    unlockedDifficultySet,
+  );
+  const preservedDifficultyRecords = sanitizeDifficultyRecordsForMeta(
+    prevMeta.difficultyRecords,
+    bestFloor,
+    runsCompleted,
+    runsAttempted,
+    unlockedDifficultySet,
+  );
 
   return {
     ...base,
@@ -1243,6 +1302,10 @@ function normalizePrevMetaForNonTerminal(
     ),
     lastRunSummary: prevMeta.lastRunSummary ?? null,
     lastRunUnlocks: Array.isArray(prevMeta.lastRunUnlocks) ? [...prevMeta.lastRunUnlocks] : [],
+    ...(preservedChronicle !== undefined ? { chronicle: preservedChronicle } : {}),
+    ...(preservedDifficultyRecords !== undefined
+      ? { difficultyRecords: preservedDifficultyRecords }
+      : {}),
   };
 }
 
@@ -1250,7 +1313,7 @@ export function settleRunToMeta(
   prevMeta: MetaProgress | null,
   terminalState: RunState,
   content?: ContentPack,
-  options?: { readonly alreadyCountedAttempt?: boolean },
+  options?: { readonly alreadyCountedAttempt?: boolean; readonly recordedOrder?: number },
 ): MetaProgress {
   const pack = content ?? CONTENT_PACK;
   if (
@@ -1272,7 +1335,11 @@ export function settleRunToMeta(
         continue;
       }
       const trimmed = raw.trim();
-      if (trimmed.length > 0 && !isUnsafeKey(trimmed) && !unlockedRelicIds.includes(trimmed)) {
+      if (
+        isValidBoundedId(trimmed, MAX_ID_LENGTH) &&
+        !unlockedRelicIds.includes(trimmed) &&
+        unlockedRelicIds.length < MAX_ID_ARRAY_LEN
+      ) {
         unlockedRelicIds.push(trimmed);
       }
     }
@@ -1280,7 +1347,11 @@ export function settleRunToMeta(
   if (Array.isArray(terminalState.relics)) {
     for (const relic of terminalState.relics) {
       const trimmed = typeof relic?.id === 'string' ? relic.id.trim() : '';
-      if (trimmed.length > 0 && !isUnsafeKey(trimmed) && !unlockedRelicIds.includes(trimmed)) {
+      if (
+        isValidBoundedId(trimmed, MAX_ID_LENGTH) &&
+        !unlockedRelicIds.includes(trimmed) &&
+        unlockedRelicIds.length < MAX_ID_ARRAY_LEN
+      ) {
         unlockedRelicIds.push(trimmed);
       }
     }
@@ -1302,10 +1373,16 @@ export function settleRunToMeta(
     MAX_BEST_FLOOR,
     Math.max(1, safeNonNegInt(terminalState.maxFloors), floorReached),
   );
-  const bestFloor = Math.min(MAX_BEST_FLOOR, Math.max(safeNonNegInt(prevMeta?.bestFloor), floorReached));
+  const bestFloor = Math.min(
+    MAX_BEST_FLOOR,
+    Math.max(safeNonNegInt(prevMeta?.bestFloor), floorReached),
+  );
 
   const prevCompleted = Math.min(MAX_BOUNDED_RUN_INT, safeNonNegInt(prevMeta?.runsCompleted));
-  const prevAttempted = Math.min(MAX_BOUNDED_RUN_INT, safeNonNegInt(prevMeta?.runsAttempted));
+  const prevAttempted = Math.min(
+    MAX_BOUNDED_RUN_INT,
+    Math.max(prevCompleted, safeNonNegInt(prevMeta?.runsAttempted)),
+  );
   const runsCompleted = Math.min(MAX_BOUNDED_RUN_INT, prevCompleted + (isVictory ? 1 : 0));
   const runsAttempted = Math.min(
     MAX_BOUNDED_RUN_INT,
@@ -1327,6 +1404,7 @@ export function settleRunToMeta(
   const lastRunUnlocks: MetaUnlockNotice[] = [];
   for (const evaluatedRule of after.rules) {
     if (
+      lastRunUnlocks.length < MAX_META_UNLOCK_NOTICES &&
       evaluatedRule.unlocked &&
       afterRuleSet.has(evaluatedRule.rule.id) &&
       !beforeRuleSet.has(evaluatedRule.rule.id)
@@ -1340,13 +1418,12 @@ export function settleRunToMeta(
     ? rawStats.newlyPactedSpeciesIds
     : [];
   for (const rawId of rawNewlyPacted) {
-    if (typeof rawId !== 'string') {
+    if (typeof rawId !== 'string' || newlyPactedSpeciesIds.length >= MAX_ID_ARRAY_LEN) {
       continue;
     }
     const trimmed = rawId.trim();
     const codexEntry =
-      trimmed.length > 0 &&
-      !isUnsafeKey(trimmed) &&
+      isValidBoundedId(trimmed, MAX_ID_LENGTH) &&
       Object.prototype.hasOwnProperty.call(mergedCodex.entries, trimmed)
         ? mergedCodex.entries[trimmed]
         : undefined;
@@ -1372,7 +1449,7 @@ export function settleRunToMeta(
       : 'standard';
 
   const relicsCollected = Array.isArray(terminalState.relics)
-    ? Math.min(256, terminalState.relics.length)
+    ? Math.min(MAX_RELICS, terminalState.relics.length)
     : 0;
   const maxPossibleBefore = Math.max(
     0,
@@ -1381,7 +1458,14 @@ export function settleRunToMeta(
   const rawPrevCodexBound = !isRecordObject(prevMeta)
     ? 0
     : safeNonNegInt(isRecordObject(prevMeta.codex) ? prevMeta.codex.pactedSpeciesCount : 0);
-  const codexBoundBefore = Math.min(maxPossibleBefore, rawPrevCodexBound);
+  const codexBoundBefore = Math.min(MAX_CODEX_ENTRIES, maxPossibleBefore, rawPrevCodexBound);
+
+  const trimmedDeathCause =
+    !isVictory && typeof rawStats?.deathCause === 'string'
+      ? rawStats.deathCause.trim().slice(0, MAX_DEATH_CAUSE_LEN).trim()
+      : '';
+  const sanitizedDeathCause =
+    trimmedDeathCause.length > 0 && !isUnsafeKey(trimmedDeathCause) ? trimmedDeathCause : null;
 
   const lastRunSummary: HubLastRunSummary = {
     outcome: isVictory ? 'victory' : 'gameover',
@@ -1390,16 +1474,98 @@ export function settleRunToMeta(
     newlyPactedSpeciesIds,
     battlesWon: Math.min(MAX_BOUNDED_RUN_INT, safeNonNegInt(rawStats?.battlesWon)),
     difficultyId,
-    deathCause:
-      !isVictory && typeof rawStats?.deathCause === 'string'
-        ? rawStats.deathCause.slice(0, 256)
-        : null,
+    deathCause: sanitizedDeathCause,
     relicsCollected,
     codexBoundBefore,
   };
 
+  // Update bounded Run Chronicle (newest-first, <= 10) & Per-Difficulty Mastery Records
+  // via shared `chronicleCore` helpers with strict `MAX_BOUNDED_RUN_INT` aggregate sum caps.
+  const chronicleDifficulty: DifficultyId = isValidDifficultyId(difficultyId)
+    ? difficultyId
+    : 'standard';
+  const runTurns = Math.min(
+    MAX_BOUNDED_RUN_INT,
+    Math.max(safeNonNegInt(terminalState.tick), safeNonNegInt(rawStats?.stepsTaken)),
+  );
+
+  const prevChronicle =
+    sanitizeChronicleForMeta(
+      prevMeta?.chronicle,
+      bestFloor,
+      runsCompleted,
+      runsAttempted,
+      unlockedDifficultySet,
+    ) ?? [];
+  let maxPrevRunNumber = 0;
+  for (let i = 0; i < prevChronicle.length; i += 1) {
+    if (prevChronicle[i]!.runNumber > maxPrevRunNumber) {
+      maxPrevRunNumber = prevChronicle[i]!.runNumber;
+    }
+  }
+
+  const prevDiffRecords =
+    sanitizeDifficultyRecordsForMeta(
+      prevMeta?.difficultyRecords,
+      bestFloor,
+      prevCompleted,
+      prevAttempted,
+      unlockedDifficultySet,
+    ) ?? {};
+  const difficultyRecords = updateDifficultyRecords(
+    prevDiffRecords,
+    {
+      difficulty: chronicleDifficulty,
+      outcome: isVictory ? 'victory' : 'defeat',
+      maxFloor: floorReached,
+      turns: runTurns,
+    },
+    {
+      maxTotalRuns: MAX_BOUNDED_RUN_INT,
+      maxTotalVictories: runsCompleted,
+    },
+  );
+
+  let sumDiffRuns = 0;
+  let sumDiffVictories = 0;
+  for (const diff of DIFFICULTY_IDS) {
+    const rec = Object.prototype.hasOwnProperty.call(difficultyRecords, diff)
+      ? difficultyRecords[diff]
+      : undefined;
+    if (rec !== undefined) {
+      sumDiffRuns += rec.runs;
+      sumDiffVictories += rec.victories;
+    }
+  }
+
+  const finalRunsCompleted = Math.min(MAX_BOUNDED_RUN_INT, Math.max(runsCompleted, sumDiffVictories));
+  const finalRunsAttempted = Math.min(
+    MAX_BOUNDED_RUN_INT,
+    Math.max(runsAttempted, finalRunsCompleted, sumDiffRuns),
+  );
+  const runNumber = Math.min(
+    MAX_BOUNDED_RUN_INT,
+    Math.max(finalRunsAttempted, maxPrevRunNumber + 1),
+  );
+  const recordedOrder =
+    options?.recordedOrder !== undefined && isNonNegSafeInt(options.recordedOrder)
+      ? options.recordedOrder
+      : undefined;
+
+  const knownSpeciesIds = new Set(pack.species.map((sp) => sp.id));
+  const newChronicleEntry = buildChronicleEntryFromRunState(terminalState, {
+    runNumber,
+    difficulty: chronicleDifficulty,
+    floorReached,
+    knownSpeciesIds,
+    ...(recordedOrder !== undefined ? { recordedOrder } : {}),
+  });
+  const chronicle = recordRunChronicleEntry(prevChronicle, newChronicleEntry);
+
   return {
     ...mergedBase,
+    runsCompleted: finalRunsCompleted,
+    runsAttempted: finalRunsAttempted,
     unlockedStarterIds: after.unlockedStarterIds,
     unlockedStartingRelicIds: after.unlockedStartingRelicIds,
     unlockedDifficultyIds: after.unlockedDifficultyIds,
@@ -1419,5 +1585,7 @@ export function settleRunToMeta(
     ),
     lastRunSummary,
     lastRunUnlocks,
+    chronicle,
+    difficultyRecords,
   };
 }
