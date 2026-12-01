@@ -7697,6 +7697,10 @@
 }
 
 @media (max-width: 1120px), (max-height: 680px) {
+  .nc-codex-search-input {
+    width: 148px;
+  }
+
   .nc-whisper-bar {
     white-space: normal;
     line-height: 1.3;
@@ -7705,10 +7709,6 @@
     line-clamp: 2;
     -webkit-box-orient: vertical;
     overflow: hidden;
-  }
-
-  .nc-codex-search-input {
-    width: 148px;
   }
 
   .nc-minimap-panel {
