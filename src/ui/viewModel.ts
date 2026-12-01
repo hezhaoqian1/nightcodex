@@ -501,6 +501,7 @@ export interface BattleView {
   readonly canFlee?: boolean;
   readonly fleeHostilityDelta?: number;
   readonly isBoss?: boolean;
+  readonly isEliteTrial?: boolean;
   readonly enemyEnrageStacks?: number;
   readonly enemyIntents?: readonly EnemyIntentView[];
   readonly turnOrder?: readonly TurnOrderSlotView[];
