@@ -11,6 +11,7 @@ import {
   computeRelicCombatProfile,
   resolveAttackerRelicModifiers,
 } from '../src/sim/battle/relics';
+import { triggerUnitPassives } from '../src/sim/battle/passives';
 import {
   EMPTY_RELIC_SYNERGY_BONUSES,
   EMPTY_RELIC_SYNERGY_EVALUATION,
@@ -1201,5 +1202,131 @@ describe('Save/Load Roundtrip & Anti-Tamper Validation (`relicSynergyMode`)', ()
       status: 'corrupted',
       reason: 'invalid_run_fields',
     });
+  });
+
+  it('[R35-P1] propagates relicSynergyMode through passive skills (breaker on_enter break, burst on_enter damage, and seal defense vs enemy passive)', () => {
+    // 1. breaker 3pc (+2 breakWeaknessEnemyStacks) on ember_forge on_enter shield break
+    const breakerRelics = [
+      makeRelicInstance('relic_cold_iron_awl'),
+      makeRelicInstance('relic_splinter_halberd'),
+      makeRelicInstance('relic_ruin_pestle'),
+    ];
+    const breakerOff = enterBattleWithRelics(3, {
+      starterSpeciesIds: ['ember_forge', 'corrode_rust', 'seal_stele'],
+      relics: breakerRelics,
+      relicSynergyMode: false,
+      content: CONTENT_PACK,
+    });
+    const breakerOn = enterBattleWithRelics(3, {
+      starterSpeciesIds: ['ember_forge', 'corrode_rust', 'seal_stele'],
+      relics: breakerRelics,
+      relicSynergyMode: true,
+      content: CONTENT_PACK,
+    });
+    const brokenOff = breakerOff.battle!.enemies.find((e) => e.speciesId === 'seal_lacquer');
+    const brokenOn = breakerOn.battle!.enemies.find((e) => e.speciesId === 'seal_lacquer');
+    expect(brokenOff).toBeDefined();
+    expect(brokenOn).toBeDefined();
+    expect(brokenOn!.weakness).toBeGreaterThanOrEqual((brokenOff!.weakness ?? 0) + 2);
+
+    // 2. burst 3pc (+1300 offenseBp) on echo_chime on_enter echo_toll damage
+    const burstRelics = [
+      makeRelicInstance('relic_ember_wick'),
+      makeRelicInstance('relic_scorched_tallies'),
+      makeRelicInstance('relic_blood_wick_bowl'),
+    ];
+    const burstOff = enterBattleWithRelics(77, {
+      starterSpeciesIds: ['echo_chime', 'corrode_rust', 'seal_stele'],
+      relics: burstRelics,
+      relicSynergyMode: false,
+      content: CONTENT_PACK,
+    });
+    const burstOn = enterBattleWithRelics(77, {
+      starterSpeciesIds: ['echo_chime', 'corrode_rust', 'seal_stele'],
+      relics: burstRelics,
+      relicSynergyMode: true,
+      content: CONTENT_PACK,
+    });
+    const sumPassiveDmg = (run: RunState): number =>
+      run.lastEvents
+        .filter((ev) => ev.type === 'attack_resolved' && ev.skillId === 'echo_toll')
+        .reduce((acc, ev) => acc + (ev.type === 'attack_resolved' ? ev.damage : 0), 0);
+    expect(sumPassiveDmg(burstOn)).toBeGreaterThan(sumPassiveDmg(burstOff));
+
+    // 3. seal 3pc (defenseBp = 9000) reduces enemy passive attack damage
+    const sealRelics = [
+      makeRelicInstance('relic_seal_tablet'),
+      makeRelicInstance('relic_vermilion_cord'),
+      makeRelicInstance('relic_fracture_mirror'),
+    ];
+    const defender: CreatureInstance = {
+      uid: 'p-def',
+      speciesId: 'seal_stele',
+      element: 'earth',
+      clan: 'seal',
+      row: 'front',
+      level: 1,
+      hp: 100,
+      maxHp: 100,
+      atk: 20,
+      def: 10,
+      spd: 10,
+      shield: 0,
+      charge: 0,
+      maxCharge: 4,
+      weakness: 0,
+      hostility: 0,
+      skillIds: ['seal_ward'],
+      statuses: [],
+      affixes: [],
+    };
+    const enemyChime: CreatureInstance = {
+      uid: 'e-chime',
+      speciesId: 'echo_chime',
+      element: 'metal',
+      clan: 'echo',
+      row: 'front',
+      level: 1,
+      hp: 80,
+      maxHp: 80,
+      atk: 50,
+      def: 10,
+      spd: 12,
+      shield: 0,
+      charge: 0,
+      maxCharge: 4,
+      weakness: 0,
+      hostility: 30,
+      skillIds: ['echo_toll'],
+      statuses: [],
+      affixes: [],
+    };
+    const runEnemyPassive = (synergyOn: boolean): number => {
+      const res = triggerUnitPassives({
+        state: {
+          partyMembers: [defender],
+          activeIndex: 0,
+          enemies: [enemyChime],
+          enemyShieldBroken: false,
+          enemyAdvantageHits: 0,
+          damageDealt: 0,
+          damageTaken: 0,
+          creaturesLost: 0,
+          activeFainted: false,
+          events: [],
+          onHitTriggeredUids: new Set<string>(),
+          relics: sealRelics,
+          battleTurn: 1,
+          ...(synergyOn ? { relicSynergyMode: true } : {}),
+        },
+        ownerSide: 'enemy',
+        ownerIndex: 0,
+        trigger: 'on_enter',
+        depth: 0,
+        content: CONTENT_PACK,
+      });
+      return res.damageTaken;
+    };
+    expect(runEnemyPassive(true)).toBeLessThan(runEnemyPassive(false));
   });
 });

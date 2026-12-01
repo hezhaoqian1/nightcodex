@@ -3675,6 +3675,7 @@ function enterBattle(
       brokenEnemyUids: enterBrokenEnemyUids,
       enemyAdvantageHitsByUid: enterAdvantageHitsByUid,
       ...(enterBossHpFloor !== undefined ? { bossHpFloor: enterBossHpFloor } : {}),
+      ...(state.relicSynergyMode === true ? { relicSynergyMode: true } : {}),
     };
 
     const promoteEnterReplacement = (): void => {

@@ -2037,7 +2037,7 @@ function resolveSpeedOrderedBattleTurn(
       damageDealt, damageTaken, creaturesLost, activeFainted: false, events,
       onHitTriggeredUids, relics: state.relics, battleTurn: battle.turn,
       triggeredOnceKeys, brokenEnemyUids, enemyAdvantageHitsByUid,
-      ...(bossHpFloor !== undefined ? { bossHpFloor } : {}),
+      ...(bossHpFloor !== undefined ? { bossHpFloor } : {}), ...(state.relicSynergyMode === true ? { relicSynergyMode: true } : {}),
     };
   };
 
@@ -2349,7 +2349,7 @@ function resolveSpeedOrderedBattleTurn(
                         triggeredOnceKeys,
                         brokenEnemyUids,
                         enemyAdvantageHitsByUid,
-                        ...(cascadeFloor !== undefined ? { bossHpFloor: cascadeFloor } : {}),
+                        ...(cascadeFloor !== undefined ? { bossHpFloor: cascadeFloor } : {}), ...(state.relicSynergyMode === true ? { relicSynergyMode: true } : {}),
                       },
                       attackerSide: 'player',
                       attackerIndex: activeIndex,
@@ -4115,7 +4115,7 @@ export function handleBattleSwitch(
             triggeredOnceKeys: switchTriggeredOnceKeys,
             brokenEnemyUids: switchBrokenEnemyUids,
             enemyAdvantageHitsByUid: switchAdvantageHitsByUid,
-            ...(switchFloor !== undefined ? { bossHpFloor: switchFloor } : {}),
+            ...(switchFloor !== undefined ? { bossHpFloor: switchFloor } : {}), ...(state.relicSynergyMode === true ? { relicSynergyMode: true } : {}),
           },
           ownerSide: 'player',
           ownerIndex: activeIndex,
