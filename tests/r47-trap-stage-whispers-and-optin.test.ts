@@ -899,10 +899,10 @@ describe('R47-B Item 1: LiveAdapter Trap Projection & Canonical trap_triggered W
 
 describe('R47-B Item 2: ExploreScene ?trap=1 Opt-In, Restart, Stage Stripping, SFX & trapBurst', () => {
   it('enables trapMode by default on browser entry, disables on ?legacy=1 / ?trap=0 (zero hash drift), and preserves trapMode across restart', () => {
-    // Director sign-off (2026-12-01): Browser default URL now enables all 6 mature modes
-    // (shrineChoiceMode, sanctuaryMode, vaultMode, trapMode, floorThemeMode, dedupeFloorEncounters),
-    // while ?legacy=1 restores the zero-drift original baseline (all 6 omitted) and ?trap=0 opts out.
-    // 1a. Default ?new=1&seed=3 enables all 6 mature modes including trapMode
+    // Director sign-off (2026-12-01): Browser default URL now enables all 7 mature modes
+    // (shrineChoiceMode, sanctuaryMode, vaultMode, trapMode, floorThemeMode, dedupeFloorEncounters, battleRewardMode),
+    // while ?legacy=1 restores the zero-drift original baseline (all 7 omitted) and ?trap=0 opts out.
+    // 1a. Default ?new=1&seed=3 enables all 7 mature modes including trapMode
     activeEnv = installFakeEnv({ search: '?new=1&seed=3' });
     const defaultScene = new ExploreScene({
       uiContainer: activeEnv.host as unknown as HTMLElement,
@@ -930,6 +930,7 @@ describe('R47-B Item 2: ExploreScene ?trap=1 Opt-In, Restart, Stage Stripping, S
         trapMode: true,
         floorThemeMode: true,
         dedupeFloorEncounters: true,
+        battleRewardMode: true,
       });
       expect(stateHash(defaultScene.runState!)).toBe(stateHash(expectedDefaultBaseline));
     } finally {
