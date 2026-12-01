@@ -1856,7 +1856,7 @@ export function createInitialBattleState(
   party: PartyState,
   floorHostility: number,
   content?: ContentPack,
-  relics?: readonly RelicInstance[],
+  relics?: readonly RelicInstance[], relicSynergyMode?: boolean,
 ): BattleState {
   const isBoss = encounter.tier === 'boss';
   const rawEnemies: readonly CreatureInstance[] = Array.isArray(enemyOrEnemies)
@@ -1867,7 +1867,7 @@ export function createInitialBattleState(
   const primaryEnemy = livingEnemies[0] ?? null;
   const activePlayer = party.members[party.activeIndex];
   const livingPartyCount = party.members.filter((member) => member.hp > 0).length;
-  const relicProfile = computeRelicCombatProfile(relics, party, content);
+  const relicProfile = computeRelicCombatProfile(relics, party, content, relicSynergyMode);
   return {
     turn: 1,
     encounterId: encounter.id,
@@ -2017,7 +2017,7 @@ function resolveSpeedOrderedBattleTurn(
   const brokenEnemyUids = initBrokenEnemyUids(battle.brokenEnemyUids);
   const enemyAdvantageHitsByUid = initEnemyAdvantageHitsByUid(battle.enemyAdvantageHitsByUid);
   const events: SimEvent[] = [];
-  const relicProfile = computeRelicCombatProfile(state.relics, state.party, content);
+  const relicProfile = computeRelicCombatProfile(state.relics, state.party, content, state.relicSynergyMode);
   const cadenceTargetRow = resolveEnemyTargetRow(battle.turn);
   const turnQueue = buildSpeedTurnQueue(partyMembers, activeIndex, enemies);
   let bossState: BossBattleState | undefined = battle.bossState;
@@ -2037,7 +2037,7 @@ function resolveSpeedOrderedBattleTurn(
       damageDealt, damageTaken, creaturesLost, activeFainted: false, events,
       onHitTriggeredUids, relics: state.relics, battleTurn: battle.turn,
       triggeredOnceKeys, brokenEnemyUids, enemyAdvantageHitsByUid,
-      ...(bossHpFloor !== undefined ? { bossHpFloor } : {}),
+      ...(bossHpFloor !== undefined ? { bossHpFloor } : {}), ...(state.relicSynergyMode === true ? { relicSynergyMode: true } : {}),
     };
   };
 
@@ -2125,7 +2125,7 @@ function resolveSpeedOrderedBattleTurn(
           continue;
         }
         // Outgoing unit discharges any stored pending_echo before switching out
-        const switchEchoMod = resolveAttackerRelicModifiers(state.relics, currentActive, currentActive.element, content, triggeredOnceKeys);
+        const switchEchoMod = resolveAttackerRelicModifiers(state.relics, currentActive, currentActive.element, content, triggeredOnceKeys, state.relicSynergyMode);
         const switchEchoFloor = getBossHpFloor(bossState, enemies);
         const echoOut = dischargePendingEcho({
           sourceSide: 'player', sourceIndex: activeIndex, partyMembers, activeIndex, enemies,
@@ -2220,7 +2220,7 @@ function resolveSpeedOrderedBattleTurn(
           currentActive,
           skillSpec.element,
           content,
-          triggeredOnceKeys,
+          triggeredOnceKeys, state.relicSynergyMode,
         );
         const isRealStack = usesRealStackCost(skillSpec.cost);
         const chargeCost =
@@ -2349,7 +2349,7 @@ function resolveSpeedOrderedBattleTurn(
                         triggeredOnceKeys,
                         brokenEnemyUids,
                         enemyAdvantageHitsByUid,
-                        ...(cascadeFloor !== undefined ? { bossHpFloor: cascadeFloor } : {}),
+                        ...(cascadeFloor !== undefined ? { bossHpFloor: cascadeFloor } : {}), ...(state.relicSynergyMode === true ? { relicSynergyMode: true } : {}),
                       },
                       attackerSide: 'player',
                       attackerIndex: activeIndex,
@@ -2749,7 +2749,7 @@ function resolveSpeedOrderedBattleTurn(
       const livePactBonusBp = computeRelicCombatProfile(
         state.relics,
         livePartyState,
-        content,
+        content, state.relicSynergyMode,
       ).pactBonusBp;
       const factors = computePactFactors(
         target,
@@ -3495,7 +3495,7 @@ function resolveSpeedOrderedBattleTurn(
             eotActor,
             eotActor?.element,
             content,
-            triggeredOnceKeys,
+            triggeredOnceKeys, state.relicSynergyMode,
           );
           const eotEchoFloor = getBossHpFloor(bossState, enemies);
           const echoRes = dischargePendingEcho({
@@ -3798,7 +3798,7 @@ function resolveSpeedOrderedBattleTurn(
   const activePlayer = nextParty.members[nextParty.activeIndex];
   const nextLivingPartyCount = nextParty.members.filter((member) => member.hp > 0).length;
   const nextTurn = battle.turn + 1;
-  const nextRelicProfile = computeRelicCombatProfile(state.relics, nextParty, content);
+  const nextRelicProfile = computeRelicCombatProfile(state.relics, nextParty, content, state.relicSynergyMode);
 
   const {
     triggeredOnceKeys: _prevBattleOnceKeys,
@@ -3930,7 +3930,7 @@ export function handleUseSkill(
     actor,
     skillSpec.element,
     content,
-    new Set<string>(battle.triggeredOnceKeys ?? []),
+    new Set<string>(battle.triggeredOnceKeys ?? []), state.relicSynergyMode,
   );
   const hpCost = computeSkillHpCost(actor, skillSpec.cost, useAttackerMod.selfHpCostDeltaBp);
   if (hpCost > 0 && actor.hp <= hpCost) {
@@ -3997,7 +3997,7 @@ export function handleAttemptPact(
   }
 
   const livingCount = battle.enemies.filter((enemy) => enemy.hp > 0).length;
-  const pactRelicProfile = computeRelicCombatProfile(state.relics, state.party, content);
+  const pactRelicProfile = computeRelicCombatProfile(state.relics, state.party, content, state.relicSynergyMode);
   const factors = computePactFactors(
     target,
     state.party,
@@ -4115,7 +4115,7 @@ export function handleBattleSwitch(
             triggeredOnceKeys: switchTriggeredOnceKeys,
             brokenEnemyUids: switchBrokenEnemyUids,
             enemyAdvantageHitsByUid: switchAdvantageHitsByUid,
-            ...(switchFloor !== undefined ? { bossHpFloor: switchFloor } : {}),
+            ...(switchFloor !== undefined ? { bossHpFloor: switchFloor } : {}), ...(state.relicSynergyMode === true ? { relicSynergyMode: true } : {}),
           },
           ownerSide: 'player',
           ownerIndex: activeIndex,
@@ -4243,7 +4243,7 @@ export function handleBattleSwitch(
     const livingEnemies = enemies.filter((e) => e.hp > 0);
     const primaryEnemy = livingEnemies[0] ?? null;
     const livingPartyCount = partyMembers.filter((m) => m.hp > 0).length;
-    const switchRelicProfile = computeRelicCombatProfile(state.relics, nextParty, content);
+    const switchRelicProfile = computeRelicCombatProfile(state.relics, nextParty, content, state.relicSynergyMode);
     const {
       triggeredOnceKeys: _prevSwitchOnceKeys,
       brokenEnemyUids: _prevSwitchBrokenEnemyUids,

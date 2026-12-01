@@ -589,6 +589,7 @@ const VALID_RUN_STATE_KEYS: ReadonlySet<string> = new Set([
   'dedupeFloorEncounters',
   'battleRewardMode',
   'pendingBattleReward',
+  'relicSynergyMode',
   'difficultyId',
   'startingRelicIds',
 ]);
@@ -1605,9 +1606,13 @@ function clampSaveInt(value: number, min: number, max: number): number {
   return clamped === 0 ? 0 : clamped;
 }
 
+const BOND_SYNERGY_2PC_PACT_BP_SAVE = 700;
+const BOND_SYNERGY_3PC_PACT_BP_SAVE = 1400;
+
 function computeExpectedPactBonusBp(
   relics: readonly { readonly id: string; readonly active: boolean }[],
   activeMember: ValidatedCreatureShape | undefined,
+  relicSynergyMode = false,
 ): number {
   let pactBonusBp = 0;
   if (activeMember !== undefined && activeMember.hp > 0) {
@@ -1618,6 +1623,8 @@ function computeExpectedPactBonusBp(
       }
     }
   }
+  const seenActiveRelicIds = new Set<string>();
+  let bondTagCount = 0;
   for (const relic of relics) {
     if (!relic.active) {
       continue;
@@ -1626,11 +1633,24 @@ function computeExpectedPactBonusBp(
     if (def === undefined) {
       continue;
     }
+    if (!seenActiveRelicIds.has(relic.id)) {
+      seenActiveRelicIds.add(relic.id);
+      if (def.synergyTags.includes('bond')) {
+        bondTagCount += 1;
+      }
+    }
     const triggers = def.downside !== undefined ? [...def.effects, def.downside] : def.effects;
     for (const trig of triggers) {
       if (trig.hook === 'on_pact_calc' && trig.op.op === 'modify_pact_bp') {
         pactBonusBp += clampSaveInt(trig.op.value, -MAX_PACT_BONUS_BP_SAVE, MAX_PACT_BONUS_BP_SAVE);
       }
+    }
+  }
+  if (relicSynergyMode) {
+    if (bondTagCount >= 3) {
+      pactBonusBp += BOND_SYNERGY_3PC_PACT_BP_SAVE;
+    } else if (bondTagCount >= 2) {
+      pactBonusBp += BOND_SYNERGY_2PC_PACT_BP_SAVE;
     }
   }
   return clampSaveInt(pactBonusBp, -MAX_PACT_BONUS_BP_SAVE, MAX_PACT_BONUS_BP_SAVE);
@@ -3419,7 +3439,11 @@ function isValidRunStateShape(
       return false;
     }
     const validatedRelics = relics as readonly { readonly id: string; readonly active: boolean }[];
-    const expectedPactBonusBp = computeExpectedPactBonusBp(validatedRelics, activeBattleMember);
+    const expectedPactBonusBp = computeExpectedPactBonusBp(
+      validatedRelics,
+      activeBattleMember,
+      value['relicSynergyMode'] === true,
+    );
     if (pactFactors.breakdown.bonusBp !== undefined) {
       if (pactFactors.breakdown.bonusBp !== expectedPactBonusBp) {
         return false;
@@ -4165,6 +4189,11 @@ function isValidRunStateShape(
 
   const battleRewardMode = value['battleRewardMode'];
   if (battleRewardMode !== undefined && battleRewardMode !== true) {
+    return false;
+  }
+
+  const relicSynergyMode = value['relicSynergyMode'];
+  if (relicSynergyMode !== undefined && relicSynergyMode !== true) {
     return false;
   }
 

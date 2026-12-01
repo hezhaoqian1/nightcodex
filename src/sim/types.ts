@@ -531,6 +531,7 @@ export interface Loadout {
   readonly floorThemeMode?: boolean;
   readonly dedupeFloorEncounters?: boolean;
   readonly battleRewardMode?: boolean;
+  readonly relicSynergyMode?: boolean;
 }
 
 export type Input =
@@ -767,6 +768,7 @@ export interface RunState {
   readonly dedupeFloorEncounters?: boolean;
   readonly battleRewardMode?: boolean;
   readonly pendingBattleReward?: BattleRewardOffer;
+  readonly relicSynergyMode?: boolean;
   /** Optional non-standard difficulty ID (omitted when 'standard' for zero hash drift). */
   readonly difficultyId?: string;
   /** Optional validated starting relic IDs granted at run start (omitted when empty). */
