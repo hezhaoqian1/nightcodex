@@ -243,7 +243,7 @@ export const SANCTUARY_UNLOCK_RULES: readonly UnlockRuleDef[] = [
     reward: { kind: 'starting_relic', relicId: 'relic_obsidian_jade' },
     condition: { kind: 'codex_bound_count', count: 24 },
     title: '墨玉剑珌',
-    conditionLabel: '兽谱累计入谱 24 种夜兽（四成入谱里程碑）',
+    conditionLabel: '兽谱累计入谱 24 种夜兽（三分之一入谱里程碑）',
     detail: '开局遗物（稀有·战斗）：全队技能与引爆伤害提高 21%，最大气血上限降低 12%。',
   },
 ];
