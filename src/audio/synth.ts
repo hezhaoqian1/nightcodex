@@ -274,6 +274,18 @@ const CUE_ANTI_STACK_POLICIES: Readonly<Partial<Record<AntiStackCueKey, CueAntiS
       suppressesDuplicateDuck: false,
       participatesInCrossCueStagger: true,
     }),
+    'unit-swap': Object.freeze({
+      collisionWindowSec: 0.04,
+      capWindowSec: 0.22,
+      staggerStepSec: 0.045,
+      maxVoicesInWindow: 3,
+      maxDistinctElementVoicesInWindow: 3,
+      overlapGainScales: Object.freeze([1.0, 0.72, 0.56]),
+      detuneRatios: Object.freeze([1.0, 1.014, 0.986]),
+      registersCombatAccent: false,
+      suppressesDuplicateDuck: false,
+      participatesInCrossCueStagger: true,
+    }),
     'bind-success': Object.freeze({
       collisionWindowSec: 0.045,
       capWindowSec: 0.22,
@@ -964,7 +976,13 @@ export class NightcodexAudio {
           );
           break;
         case 'unit-swap':
-          this.playUnitSwap(this.ctx, this.sfxGain, effectiveSec);
+          this.playUnitSwap(
+            this.ctx,
+            this.sfxGain,
+            effectiveSec,
+            stackPlan.gainScale,
+            stackPlan.detuneRatio,
+          );
           break;
         case 'unit-defeat':
           this.playUnitDefeat(
@@ -1237,17 +1255,21 @@ export class NightcodexAudio {
       filter = ctx.createBiquadFilter();
       filter.type = 'bandpass';
       filter.Q.value = 1.4;
+      filter.frequency.value = 300;
       setParamValue(filter.frequency, 300, now);
 
       // 14-second slow sine LFO sweeping bandpass cleanly across 180–420Hz (300 ± 120Hz)
       lfo = ctx.createOscillator();
       lfo.type = 'sine';
+      lfo.frequency.value = 1 / 14;
       setParamValue(lfo.frequency, 1 / 14, now);
 
       lfoGain = ctx.createGain();
+      lfoGain.gain.value = 120;
       setParamValue(lfoGain.gain, 120, now);
 
       bedGain = ctx.createGain();
+      bedGain.gain.value = MIN_EXP_GAIN;
       setParamValue(bedGain.gain, MIN_EXP_GAIN, now);
       linearRampParam(bedGain.gain, 0.035, now + 0.6);
 
@@ -1616,6 +1638,7 @@ export class NightcodexAudio {
       }
 
       const overlapTroughCutoffSec = atSec + 1.2 + eps;
+      let prevVal = gain;
       for (let i = nextIdx; i < knots.length; i++) {
         const knot = knots[i];
         if (knot === undefined) {
@@ -1624,28 +1647,29 @@ export class NightcodexAudio {
         if (knot.time > overlapTroughCutoffSec) {
           break;
         }
-        if (knot.value < base - 1e-4 && knot.value <= gain + eps) {
+        if (knot.value < base - 1e-4 && knot.kind === 'linear' && knot.value <= prevVal + eps) {
           if (knot.value < activeFloor) {
             activeFloor = knot.value;
           }
           if (knot.time > preservedHoldUntilSec) {
             preservedHoldUntilSec = knot.time;
           }
-          let prevVal = knot.value;
+          let recPrevVal = knot.value;
           for (let j = i + 1; j < knots.length; j++) {
             const rec = knots[j];
-            if (rec === undefined || rec.kind !== 'linear' || rec.value < prevVal - 1e-9) {
+            if (rec === undefined || rec.kind !== 'linear' || rec.value < recPrevVal - 1e-9) {
               break;
             }
             if (rec.time > preservedEndSec) {
               preservedEndSec = rec.time;
             }
-            prevVal = rec.value;
+            recPrevVal = rec.value;
             if (rec.value >= base - eps) {
               break;
             }
           }
         }
+        prevVal = knot.value;
       }
     }
 
@@ -2910,7 +2934,13 @@ export class NightcodexAudio {
   }
 
   /** 9. `unit-swap`: whisper-light silk sweep (BP 320→920Hz) + subtle bamboo chime (G4 392Hz), peak ~0.07 */
-  private playUnitSwap(ctx: AudioContext, dest: GainNode, t: number): void {
+  private playUnitSwap(
+    ctx: AudioContext,
+    dest: GainNode,
+    t: number,
+    gainScale = 1.0,
+    detuneRatio = 1.0,
+  ): void {
     this.runTrackedVoice((sources, nodes) => {
       if (this.pinkNoiseBuffer !== null) {
         const { source, offset } = this.createNoiseSource(ctx, this.pinkNoiseBuffer, 0.15);
@@ -2927,7 +2957,7 @@ export class NightcodexAudio {
         nodes.push(sweepGain);
         sweepGain.gain.value = MIN_EXP_GAIN;
         setParamValue(sweepGain.gain, MIN_EXP_GAIN, t);
-        linearRampParam(sweepGain.gain, 0.036, t + 0.035);
+        linearRampParam(sweepGain.gain, 0.036 * gainScale, t + 0.035);
         expRampParam(sweepGain.gain, MIN_EXP_GAIN, t + 0.142);
 
         source.connect(bp);
@@ -2940,13 +2970,15 @@ export class NightcodexAudio {
       const chime = ctx.createOscillator();
       sources.push(chime);
       chime.type = 'sine';
-      setParamValue(chime.frequency, PENTATONIC_D_HZ.G4, tChime);
+      const chimeFreq = PENTATONIC_D_HZ.G4 * detuneRatio;
+      chime.frequency.value = chimeFreq;
+      setParamValue(chime.frequency, chimeFreq, tChime);
 
       const chimeGain = ctx.createGain();
       nodes.push(chimeGain);
       chimeGain.gain.value = MIN_EXP_GAIN;
       setParamValue(chimeGain.gain, MIN_EXP_GAIN, tChime);
-      linearRampParam(chimeGain.gain, 0.042, tChime + 0.004);
+      linearRampParam(chimeGain.gain, 0.042 * gainScale, tChime + 0.004);
       expRampParam(chimeGain.gain, MIN_EXP_GAIN, tChime + 0.124);
 
       chime.connect(chimeGain);
@@ -3278,6 +3310,7 @@ export class NightcodexAudio {
 
         const partialGain = ctx.createGain();
         nodes.push(partialGain);
+        partialGain.gain.value = partial.weight;
         setParamValue(partialGain.gain, partial.weight, t);
         expRampParam(
           partialGain.gain,
@@ -3518,6 +3551,7 @@ export class NightcodexAudio {
       const lp = ctx.createBiquadFilter();
       nodes.push(lp);
       lp.type = 'lowpass';
+      lp.frequency.value = 1800;
       setParamValue(lp.frequency, 1800, t);
       lp.Q.value = 0.7;
       lp.connect(dest);
@@ -3525,10 +3559,12 @@ export class NightcodexAudio {
       const fund = ctx.createOscillator();
       sources.push(fund);
       fund.type = 'sine';
+      fund.frequency.value = freq;
       setParamValue(fund.frequency, freq, t);
 
       const fundGain = ctx.createGain();
       nodes.push(fundGain);
+      fundGain.gain.value = MIN_EXP_GAIN;
       setParamValue(fundGain.gain, MIN_EXP_GAIN, t);
       linearRampParam(fundGain.gain, 0.043, t + 0.03);
       expRampParam(fundGain.gain, MIN_EXP_GAIN, t + 1.43);
@@ -3542,10 +3578,12 @@ export class NightcodexAudio {
       const harm = ctx.createOscillator();
       sources.push(harm);
       harm.type = 'sine';
+      harm.frequency.value = freq * 2;
       setParamValue(harm.frequency, freq * 2, t);
 
       const harmGain = ctx.createGain();
       nodes.push(harmGain);
+      harmGain.gain.value = MIN_EXP_GAIN;
       setParamValue(harmGain.gain, MIN_EXP_GAIN, t);
       linearRampParam(harmGain.gain, 0.007, t + 0.03);
       expRampParam(harmGain.gain, MIN_EXP_GAIN, t + 0.85);
