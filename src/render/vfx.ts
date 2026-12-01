@@ -1566,7 +1566,7 @@ export class BattleVfxDirector {
         this.triggerHeal(event, targetPos, rng, safeDelay);
         break;
       case 'swap':
-        this.triggerSwap(event, sourcePos, targetPos, rng);
+        this.triggerSwap(event, sourcePos, targetPos, rng, safeDelay);
         break;
       case 'bind_attempt':
         this.triggerBindAttempt(event, targetPos, ctx?.bindChancePct, rng);
@@ -2148,9 +2148,12 @@ export class BattleVfxDirector {
     newLevel: number,
     anchorPos: Point2D = BATTLE_STAGE_SLOTS.allyFront,
     statsNote = '气血+3 · 攻+1 · 防+1',
+    delayMs = 0,
   ): void {
     const safeLevel = Number.isFinite(newLevel) ? Math.max(1, Math.round(newLevel)) : 1;
     const safeAnchor = isFinitePoint(anchorPos) ? anchorPos : BATTLE_STAGE_SLOTS.allyFront;
+    const safeDelay = Number.isFinite(delayMs) ? clamp(delayMs, 0, 800) : 0;
+    const startAge = safeDelay > 0 ? -safeDelay : 0;
     const rng = createVisualRng(
       hashVisualSeed(`level_up:${safeLevel}:${Math.round(safeAnchor.x)}:${Math.round(safeAnchor.y)}`),
     );
@@ -2161,7 +2164,7 @@ export class BattleVfxDirector {
 
     this.pushStageEffect({
       kind: 'level_up',
-      ageMs: 0,
+      ageMs: startAge,
       durationMs: 1150,
       freezeDuringHitstop: false,
       x: safeAnchor.x,
@@ -2190,7 +2193,7 @@ export class BattleVfxDirector {
       const spreadX = ((i / moteDenom) - 0.5) * 84 + (rng() - 0.5) * 10;
       const isIvory = i % 3 === 2;
       slot.kind = 'diamond';
-      slot.ageMs = 0;
+      slot.ageMs = startAge;
       slot.durationMs = 820 + Math.floor(rng() * 260);
       slot.x = safeAnchor.x + spreadX;
       slot.y = safeAnchor.y + 36 - rng() * 24;
@@ -2220,7 +2223,7 @@ export class BattleVfxDirector {
       null,
       'major',
       1150,
-      0,
+      safeDelay,
       {
         category: 'other',
         priority: 5,
@@ -2245,7 +2248,7 @@ export class BattleVfxDirector {
         null,
         'minor',
         1050,
-        0,
+        safeDelay,
         {
           category: 'other',
           priority: 4,
@@ -2381,6 +2384,10 @@ export class BattleVfxDirector {
       this.pendingHitstops.length +
       this.pendingBindClearTimers.length
     );
+  }
+
+  public isActive(): boolean {
+    return this.getActiveEffectCount() > 0 || this.activeParticleCount > 0;
   }
 
   public draw(
@@ -4156,7 +4163,10 @@ export class BattleVfxDirector {
     sourcePos: Point2D,
     targetPos: Point2D,
     rng: () => number,
+    delayMs = 0,
   ): void {
+    const safeDelay = Number.isFinite(delayMs) ? clamp(delayMs, 0, 800) : 0;
+    const startAge = safeDelay > 0 ? -safeDelay : 0;
     const dx = targetPos.x - sourcePos.x;
     const dy = targetPos.y - sourcePos.y;
     const rawDist = Math.hypot(dx, dy);
@@ -4172,7 +4182,7 @@ export class BattleVfxDirector {
         kind: 'swap_retreat',
         ageMs: 0,
         durationMs: SWAP_RETREAT_MS,
-        delayMs: 0,
+        delayMs: safeDelay,
         dirX: retreatDir.x,
         dirY: retreatDir.y,
         distance: swapDist,
@@ -4188,7 +4198,7 @@ export class BattleVfxDirector {
         kind: 'swap_enter',
         ageMs: 0,
         durationMs: SWAP_ENTER_MS,
-        delayMs: 0,
+        delayMs: safeDelay,
         dirX: retreatDir.x,
         dirY: retreatDir.y,
         distance: swapDist,
@@ -4203,7 +4213,7 @@ export class BattleVfxDirector {
     const pedestalY = sourcePos.y + 38;
     this.pushStageEffect({
       kind: 'swap_pedestal',
-      ageMs: 0,
+      ageMs: startAge,
       durationMs: SWAP_SEAL_MS,
       freezeDuringHitstop: false,
       x: pedestalX,
@@ -4229,7 +4239,7 @@ export class BattleVfxDirector {
       if (!slot) break;
       const angle = (i / swapParticleCount) * Math.PI * 2 + rng() * 0.4;
       slot.kind = 'diamond';
-      slot.ageMs = 0;
+      slot.ageMs = startAge;
       slot.durationMs = 280;
       slot.x = pedestalX + Math.cos(angle) * 28;
       slot.y = pedestalY + Math.sin(angle) * 11;
@@ -4258,7 +4268,7 @@ export class BattleVfxDirector {
       event.targetId,
       'major',
       undefined,
-      0,
+      safeDelay,
       {
         category: 'other',
         priority: 2,
@@ -5136,6 +5146,15 @@ export class BattleVfxDirector {
         ) {
           return true;
         }
+        // Never overlap foeFront target-lock pill below front-foe plinth (712..848, 382..422)
+        if (
+          candX + effHalfW > 712 &&
+          candX - effHalfW < 848 &&
+          botY > 382 &&
+          topY < 422
+        ) {
+          return true;
+        }
         // Never overlap allyFront creature crown (368..492, 248..376) or its below-plinth clan telemetry ribbon (270..590, 390..424)
         if (
           candX + effHalfW > 368 &&
@@ -5175,12 +5194,12 @@ export class BattleVfxDirector {
         ) {
           return true;
         }
-        // Never overlap upper allyBack[0] sprite/plinth (148..244, 174..274) or lower allyBack[1] crown (218..298, 270..366)
+        // Never overlap upper allyBack[0] sprite/plinth/[2] key badge (148..244, 174..296) or lower allyBack[1] crown/[3] key badge (218..298, 270..392)
         if (
           candX + effHalfW > 148 &&
           candX - effHalfW < 244 &&
           botY > 174 &&
-          topY < 274
+          topY < 296
         ) {
           return true;
         }
@@ -5188,7 +5207,7 @@ export class BattleVfxDirector {
           candX + effHalfW > 218 &&
           candX - effHalfW < 298 &&
           botY > 270 &&
-          topY < 366
+          topY < 392
         ) {
           return true;
         }
@@ -5452,6 +5471,17 @@ export class BattleVfxDirector {
         if (cx + baseCrownHalfW > 860 && botY > 384) {
           return true;
         }
+        // Keep foeFront target-lock pill clear (712..848, 382..422)
+        if (cx + checkHalfW > 712 && cx - checkHalfW < 848 && botY > 382 && topY < 422) {
+          return true;
+        }
+        // Keep back-ally [2]/[3] switch key badges clear across full trajectory
+        if (cx + baseCrownHalfW > 158 && cx - baseCrownHalfW < 234 && botY > 184 && topY < 296) {
+          return true;
+        }
+        if (cx + baseCrownHalfW > 224 && cx - baseCrownHalfW < 292 && botY > 274 && topY < 392) {
+          return true;
+        }
         // Keep core creature crowns clear across spawn (cy) and settled rise (cy + settleOffset)
         const settleY = cy + this.computeCalloutOffsetY(140, totalMs);
         for (let pass = 0; pass < 2; pass += 1) {
@@ -5468,12 +5498,6 @@ export class BattleVfxDirector {
             return true;
           }
           if (cx + baseCrownHalfW > 1114 && cx - baseCrownHalfW < 1198 && pBot > 268 && pTop < 374) {
-            return true;
-          }
-          if (cx + baseCrownHalfW > 158 && cx - baseCrownHalfW < 234 && pBot > 184 && pTop < 264) {
-            return true;
-          }
-          if (cx + baseCrownHalfW > 224 && cx - baseCrownHalfW < 292 && pBot > 274 && pTop < 362) {
             return true;
           }
         }
@@ -5627,6 +5651,33 @@ export class BattleVfxDirector {
         }
         if (hasBestAny) {
           return setScratchPos(bestAnyX, bestAnyY);
+        }
+        if (baseCrownHalfW < baseHalfW) {
+          const tightMinX = Math.max(64, baseCrownHalfW + VIEWPORT.safePadding);
+          const tightMaxX = Math.min(
+            VIEWPORT.width - 64,
+            VIEWPORT.width - baseCrownHalfW - VIEWPORT.safePadding,
+          );
+          for (let cy = minCy; cy <= maxCy; cy += 16) {
+            considerSweepRow(cy, tightMinX, tightMaxX, false, baseCrownHalfW, baseHalfH);
+          }
+          considerSweepRow(
+            Math.ceil(90 + baseHalfH - this.computeCalloutOffsetY(totalMs, totalMs)),
+            tightMinX,
+            tightMaxX,
+            false,
+            baseCrownHalfW,
+            baseHalfH,
+          );
+          if (hasBestStrict) {
+            return setScratchPos(bestStrictX, bestStrictY);
+          }
+          if (hasBestSide) {
+            return setScratchPos(bestSideX, bestSideY);
+          }
+          if (hasBestAny) {
+            return setScratchPos(bestAnyX, bestAnyY);
+          }
         }
       }
       if (hasBestCoreHud) {

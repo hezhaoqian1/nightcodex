@@ -633,7 +633,11 @@ function drawCorrodeMiasmaAndDrops(
   const rawDrops = stackCount(corrodeStacks, 5);
   const dropCount = dense ? Math.min(2, rawDrops) : rawDrops;
   const rawBubbles = stackCount(corrodeStacks, 3);
-  const bubbleCount = heavyCalmTrim ? 0 : veryDense ? Math.min(1, rawBubbles) : rawBubbles;
+  const bubbleCount = heavyCalmTrim
+    ? 0
+    : veryDense
+      ? Math.min(calmTrim ? 1 : 2, rawBubbles)
+      : rawBubbles;
   const sway = calmMotion ? 0 : Math.sin(animTime * 2.5) * 0.06;
 
   // 1. Twin broken C-crescent verdigris miasma arcs hugging lower-mid silhouette
@@ -822,6 +826,7 @@ function drawFlameTongue(
 function drawEmberFlamesAndCinders(
   ctx: CanvasRenderingContext2D,
   cx: number,
+  cy: number,
   bodyBaseY: number,
   r: number,
   sizeFactor: number,
@@ -866,9 +871,9 @@ function drawEmberFlamesAndCinders(
     );
   }
 
-  // 2. Rising angular diamond cinders drifting skyward (trimmed under calmMotion && activeCount >= 2)
+  // 2. Rising angular diamond cinders drifting skyward (trimmed under calmMotion && activeCount >= 2 or veryDense 4+ stacks)
   const rawCinders = Math.max(stackCount(emberStacks, 5), Math.ceil(emberBonusPct / 12));
-  const cinderCount = calmTrim ? 0 : dense ? 2 : Math.min(5, Math.max(2, rawCinders));
+  const cinderCount = calmTrim || veryDense ? 0 : dense ? 2 : Math.min(5, Math.max(2, rawCinders));
   if (cinderCount <= 0) {
     return;
   }
@@ -876,6 +881,7 @@ function drawEmberFlamesAndCinders(
   const cinderStrokeW = Math.max(0.55, (isFront ? 0.95 : 0.75) * sizeFactor);
   ctx.lineJoin = 'miter';
 
+  const maxCinderY = cy - r * 0.4;
   for (let i = 0; i < cinderCount; i += 1) {
     const phase = calmMotion
       ? 0.18 + ((i + 0.4) / (cinderCount + 0.4)) * 0.66
@@ -883,7 +889,7 @@ function drawEmberFlamesAndCinders(
     const spread = ((i - (cinderCount - 1) * 0.5) / ((cinderCount - 1) * 0.5)) * (r * 0.62);
     const drift = calmMotion ? 0 : Math.sin(animTime * 4.8 + i * 1.9) * (r * 0.065);
     const ex = cx + spread + drift;
-    const ey = bodyBaseY - r * 0.16 - phase * (r * 1.46);
+    const ey = Math.max(maxCinderY, bodyBaseY - r * 0.16 - phase * (r * 0.92));
     const fadeIn = phase < 0.14 ? phase / 0.14 : 1;
     const alpha = calmMotion
       ? 0.48
@@ -1559,6 +1565,7 @@ export function drawUnitStatusAuras(
         drawEmberFlamesAndCinders(
           ctx,
           cx,
+          cy,
           bodyBaseY,
           r,
           sizeFactor,

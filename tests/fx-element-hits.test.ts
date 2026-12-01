@@ -4647,4 +4647,235 @@ describe('RedTeam Audit Fixes (9b97589c + 7a0e268b Photosensitivity, Calm Mode &
     expect(vfxSrc).toMatch(/const\s+CALLOUT_FALLBACK_DX_ORDER\b/);
     expect(vfxSrc).toMatch(/const\s+CALLOUT_FOE_FRONT_DX_ORDER\b/);
   });
+
+  it('[P1-1] excludes front-foe target-lock pill (712..848, 382..422) and back-ally [2]/[3] switch key badges across Phase 1/2 and Phase 3 fallback without blocking explore isLevelUp', () => {
+    const sampleOverlayBoxes = (dir: BattleVfxDirector) => {
+      const boxes: Array<{ text: string; cx: number; cy: number; halfW: number; halfH: number }> = [];
+      let tx = 0;
+      let ty = 0;
+      let sx = 1;
+      let sy = 1;
+      let curFont = '700 20px sans-serif';
+      const stack: Array<{ tx: number; ty: number; sx: number; sy: number; font: string }> = [];
+      const measureUnits = (txt: string, fs: number): number => {
+        let u = 0;
+        for (let i = 0; i < txt.length; i += 1) u += txt.charCodeAt(i) > 0x2e7f ? 1.0 : 0.62;
+        return u * fs;
+      };
+      const ctx = {
+        get font() { return curFont; },
+        set font(v: string) { curFont = v; },
+        fillStyle: PALETTE.inkDeep,
+        strokeStyle: PALETTE.inkDeep,
+        lineWidth: 1,
+        globalAlpha: 1,
+        textAlign: 'center',
+        textBaseline: 'middle',
+        lineJoin: 'round',
+        lineCap: 'round',
+        miterLimit: 2,
+        save() { stack.push({ tx, ty, sx, sy, font: curFont }); },
+        restore() {
+          const prev = stack.pop();
+          if (prev) { tx = prev.tx; ty = prev.ty; sx = prev.sx; sy = prev.sy; curFont = prev.font; }
+        },
+        translate(x: number, y: number) { tx += x * sx; ty += y * sy; },
+        scale(x: number, y: number) { sx *= x; sy *= y; },
+        rotate() {}, beginPath() {}, closePath() {}, moveTo() {}, lineTo() {},
+        quadraticCurveTo() {}, bezierCurveTo() {}, arc() {}, ellipse() {}, rect() {}, clip() {},
+        fill() {}, stroke() {}, fillRect() {}, strokeRect() {}, setLineDash() {}, strokeText() {},
+        measureText(txt: string) {
+          const m = /(\d+(?:\.\d+)?)px/.exec(curFont);
+          return { width: measureUnits(txt, m ? Number.parseFloat(m[1]!) : 16) };
+        },
+        fillText(txt: string, localX: number) {
+          const m = /(\d+(?:\.\d+)?)px/.exec(curFont);
+          const fs = m ? Number.parseFloat(m[1]!) : 16;
+          const hasEmblem = localX > 0;
+          const emblemSize = hasEmblem ? Math.max(16, Math.round(fs * 0.78)) : 0;
+          const gap = hasEmblem ? 6 : 0;
+          const strokeW = Math.max(3.5, fs * 0.2);
+          const contentW = (hasEmblem ? emblemSize + gap : 0) + measureUnits(txt, fs) + strokeW;
+          const contentH = Math.max(fs, emblemSize) + strokeW;
+          boxes.push({ text: txt, cx: tx, cy: ty, halfW: contentW * 0.5 * sx, halfH: contentH * 0.5 * sy });
+        },
+      } as unknown as CanvasRenderingContext2D;
+      dir.draw(ctx, VIEWPORT.width, VIEWPORT.height, 'overlay');
+      return boxes;
+    };
+
+    const assertNoPillOrBadgeCollision = (
+      dir: BattleVfxDirector,
+      label: string,
+      checkPill: boolean,
+      checkBackAllyBadges: boolean,
+    ): void => {
+      const sampleTimesMs = [0, 55, 140, 320, 560];
+      let prevT = 0;
+      let sawAny = false;
+      for (const tMs of sampleTimesMs) {
+        if (tMs > prevT) {
+          dir.update((tMs - prevT) / 1000);
+          prevT = tMs;
+        }
+        const boxes = sampleOverlayBoxes(dir);
+        for (const b of boxes) {
+          sawAny = true;
+          const left = b.cx - b.halfW;
+          const right = b.cx + b.halfW;
+          const top = b.cy - b.halfH;
+          const bottom = b.cy + b.halfH;
+          if (checkPill) {
+            // Front-foe target lock pill sits at (712..848, 397..417) inside exclusion (712..848, 382..422)
+            const hitsTargetLockPill = right > 712 && left < 848 && bottom > 397 && top < 417;
+            expect(
+              hitsTargetLockPill,
+              `${label} "${b.text}" at t=${tMs}ms (${b.cx.toFixed(1)},${b.cy.toFixed(1)} hw=${b.halfW.toFixed(1)} hh=${b.halfH.toFixed(1)}) overlapped Front-Foe Target Lock Pill [712..848]x[397..417]`,
+            ).toBe(false);
+          }
+          if (checkBackAllyBadges) {
+            // allyBack[0] [2] badge sits at (180..212, 275..293); allyBack[1] [3] badge sits at (240..272, 371..389)
+            const hitsBadge2 = right > 180 && left < 212 && bottom > 275 && top < 293;
+            const hitsBadge3 = right > 240 && left < 272 && bottom > 371 && top < 389;
+            expect(
+              hitsBadge2,
+              `${label} "${b.text}" at t=${tMs}ms (${b.cx.toFixed(1)},${b.cy.toFixed(1)} hw=${b.halfW.toFixed(1)} hh=${b.halfH.toFixed(1)}) overlapped allyBack[0] [2] badge [180..212]x[275..293]`,
+            ).toBe(false);
+            expect(
+              hitsBadge3,
+              `${label} "${b.text}" at t=${tMs}ms (${b.cx.toFixed(1)},${b.cy.toFixed(1)} hw=${b.halfW.toFixed(1)} hh=${b.halfH.toFixed(1)}) overlapped allyBack[1] [3] badge [240..272]x[371..389]`,
+            ).toBe(false);
+          }
+        }
+      }
+      expect(sawAny, `${label}: expected visible callouts`).toBe(true);
+    };
+
+    // 1. Direct & crowded foe-side bursts (Phase 1/2 & Phase 3 fallback) must stay clear of Front-Foe Target Lock Pill (712..848, 382..422)
+    for (const calloutClarity of [false, true]) {
+      for (const reducedStimulus of [false, true]) {
+        // Direct anchor over target lock pill zone (exercises intersectsHudExclusion immediately)
+        const directPillDir = new BattleVfxDirector({ calloutClarity, reducedStimulus });
+        directPillDir.trigger(
+          makeEvent({ id: `p11_pill_direct_${calloutClarity}_${reducedStimulus}`, kind: 'hit', targetId: 'foe_1', value: 27 }),
+          { sourcePos: BATTLE_STAGE_SLOTS.allyFront, targetPos: { x: 780, y: 454 } },
+        );
+        assertNoPillOrBadgeCollision(
+          directPillDir,
+          `direct-pill clarity=${calloutClarity} rs=${reducedStimulus}`,
+          true,
+          false,
+        );
+
+        // Crowded boss-mode foe-side burst (forces Phase 2 below-crown & Phase 3 sweep lanes)
+        const crowdedFoeDir = new BattleVfxDirector({ calloutClarity, reducedStimulus });
+        crowdedFoeDir.setBossHudActive(true);
+        const foeBurstTargets: readonly Point2D[] = [
+          BATTLE_STAGE_SLOTS.foeFront,
+          BATTLE_STAGE_SLOTS.foeFront,
+          BATTLE_STAGE_SLOTS.foeFront,
+          BATTLE_STAGE_SLOTS.foeFront,
+          BATTLE_STAGE_SLOTS.foeBackSlots[0],
+          BATTLE_STAGE_SLOTS.foeBackSlots[0],
+          BATTLE_STAGE_SLOTS.foeBackSlots[1],
+          BATTLE_STAGE_SLOTS.foeBackSlots[1],
+          { x: 780, y: 454 },
+          { x: 790, y: 448 },
+        ];
+        for (let i = 0; i < foeBurstTargets.length; i += 1) {
+          crowdedFoeDir.trigger(
+            makeEvent({
+              id: `p11_foe_burst_${i}_${calloutClarity}_${reducedStimulus}`,
+              kind: i % 3 === 0 ? 'crit' : i % 3 === 1 ? 'weakness_add' : 'hit',
+              targetId: `foe_burst_${i}`,
+              value: 20 + i * 7,
+              label: i % 3 === 1 ? `印+${i + 1}` : '',
+            }),
+            { sourcePos: BATTLE_STAGE_SLOTS.allyFront, targetPos: foeBurstTargets[i]! },
+          );
+        }
+        assertNoPillOrBadgeCollision(
+          crowdedFoeDir,
+          `crowded-foe clarity=${calloutClarity} rs=${reducedStimulus}`,
+          true,
+          false,
+        );
+      }
+    }
+
+    // 2. Direct & crowded ally-side bursts must stay clear of allyBack[0] [2] badge (148..244, y < 296) and allyBack[1] [3] badge (218..298, y < 392)
+    for (const calloutClarity of [false, true]) {
+      for (const reducedStimulus of [false, true]) {
+        // Direct anchor over [2] badge (y=284 -> targetPos.y = 336) and [3] badge (y=380 -> targetPos.y = 432)
+        const badge2Dir = new BattleVfxDirector({ calloutClarity, reducedStimulus });
+        badge2Dir.trigger(
+          makeEvent({ id: `p11_b2_${calloutClarity}_${reducedStimulus}`, kind: 'hit', sourceId: 'foe_1', targetId: 'ally_2', value: 19 }),
+          { sourcePos: BATTLE_STAGE_SLOTS.foeFront, targetPos: { x: 196, y: 336 } },
+        );
+        assertNoPillOrBadgeCollision(
+          badge2Dir,
+          `direct-badge2 clarity=${calloutClarity} rs=${reducedStimulus}`,
+          false,
+          true,
+        );
+
+        const badge3Dir = new BattleVfxDirector({ calloutClarity, reducedStimulus });
+        badge3Dir.trigger(
+          makeEvent({ id: `p11_b3_${calloutClarity}_${reducedStimulus}`, kind: 'hit', sourceId: 'foe_1', targetId: 'ally_3', value: 23 }),
+          { sourcePos: BATTLE_STAGE_SLOTS.foeFront, targetPos: { x: 256, y: 432 } },
+        );
+        assertNoPillOrBadgeCollision(
+          badge3Dir,
+          `direct-badge3 clarity=${calloutClarity} rs=${reducedStimulus}`,
+          false,
+          true,
+        );
+
+        // Crowded ally-side burst forcing Phase 2 & Phase 3 fallback across allyBack[0] and allyBack[1]
+        const crowdedAllyDir = new BattleVfxDirector({ calloutClarity, reducedStimulus });
+        const allyTargets: readonly Point2D[] = [
+          BATTLE_STAGE_SLOTS.allyBackSlots[0],
+          BATTLE_STAGE_SLOTS.allyBackSlots[0],
+          BATTLE_STAGE_SLOTS.allyBackSlots[0],
+          BATTLE_STAGE_SLOTS.allyBackSlots[1],
+          BATTLE_STAGE_SLOTS.allyBackSlots[1],
+          BATTLE_STAGE_SLOTS.allyBackSlots[1],
+          BATTLE_STAGE_SLOTS.allyFront,
+          BATTLE_STAGE_SLOTS.allyFront,
+          { x: 196, y: 336 },
+          { x: 256, y: 432 },
+        ];
+        for (let i = 0; i < allyTargets.length; i += 1) {
+          crowdedAllyDir.trigger(
+            makeEvent({
+              id: `p11_ally_burst_${i}_${calloutClarity}_${reducedStimulus}`,
+              kind: i % 2 === 0 ? 'hit' : 'weakness_add',
+              sourceId: 'foe_1',
+              targetId: `ally_burst_${i}`,
+              value: 14 + i * 3,
+              label: i % 2 === 1 ? `蚀+${i + 1}` : '',
+            }),
+            { sourcePos: BATTLE_STAGE_SLOTS.foeFront, targetPos: allyTargets[i]! },
+          );
+        }
+        assertNoPillOrBadgeCollision(
+          crowdedAllyDir,
+          `crowded-ally clarity=${calloutClarity} rs=${reducedStimulus}`,
+          false,
+          true,
+        );
+      }
+    }
+
+    // 3. Explore-stage isLevelUp banner at (780, 520) (banner startY = 400 right inside battle target-lock-pill rect) must NOT be shoved by battle-only exclusions
+    const exploreLevelDir = new BattleVfxDirector({ reducedStimulus: true });
+    exploreLevelDir.triggerLevelUp(3, { x: 780, y: 520 }, '气血+3');
+    const levelCallouts = (
+      exploreLevelDir as unknown as { callouts: Array<{ text: string; x: number; y: number }> }
+    ).callouts;
+    const lvBanner = levelCallouts.find((c) => c.text === '全队晋阶 · Lv.3')!;
+    expect(lvBanner).toBeDefined();
+    expect(Math.abs(lvBanner.x - 780)).toBeLessThanOrEqual(4);
+    expect(Math.abs(lvBanner.y - 400)).toBeLessThanOrEqual(4);
+  });
 });
