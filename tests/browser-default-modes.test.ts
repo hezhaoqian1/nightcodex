@@ -267,7 +267,7 @@ afterEach(() => {
   activeEnv = null;
 });
 
-describe('Browser default 6-mode launch + ?legacy=1 escape hatch', () => {
+describe('Browser default 7-mode launch + ?legacy=1 escape hatch', () => {
   it('keeps pure sim createRun() default OFF (zero drift on sim layer)', () => {
     const simRun = createRun(42, {
       starterParty: [{ speciesId: 'echo_eave' }, { speciesId: 'corrode_moss' }, { speciesId: 'ember_candle' }],
@@ -283,9 +283,10 @@ describe('Browser default 6-mode launch + ?legacy=1 escape hatch', () => {
     expect('battleRewardMode' in simRun).toBe(false);
   });
 
-  it('resolves all 6 mature modes ON by default, turns all 6 OFF on ?legacy=1, and honors per-flag overrides & hash stripping', () => {
+  it('resolves all 7 mature modes ON by default, turns all 7 OFF on ?legacy=1, and honors per-flag overrides & hash stripping', () => {
     const defaultFlags = resolveBrowserRunModeFlags('');
     expect(defaultFlags.legacy).toBe(false);
+    expect(defaultFlags.battleRewardMode).toBe(true);
     expect(buildBrowserRunModeLoadoutPatch(defaultFlags)).toEqual({
       shrineChoiceMode: true,
       sanctuaryMode: true,
@@ -293,48 +294,71 @@ describe('Browser default 6-mode launch + ?legacy=1 escape hatch', () => {
       trapMode: true,
       floorThemeMode: true,
       dedupeFloorEncounters: true,
+      battleRewardMode: true,
     });
 
-    // Hash fragments & invalid boolean tokens never accidentally trigger legacy
-    const hashIgnored = resolveBrowserRunModeFlags('?seed=42&legacy=yes#legacy=1&trap=0');
+    // Hash fragments & invalid boolean tokens never accidentally trigger legacy or opt-outs
+    const hashIgnored = resolveBrowserRunModeFlags('?seed=42&legacy=yes#legacy=1&trap=0&battleReward=0');
     expect(hashIgnored.legacy).toBe(false);
     expect(hashIgnored.trapMode).toBe(true);
+    expect(hashIgnored.battleRewardMode).toBe(true);
 
-    // ?legacy=1 / ?LEGACY=true disables all 6 mature modes cleanly (zero false keys emitted)
+    // ?legacy=1 / ?LEGACY=true disables all 7 mature modes cleanly (zero false keys emitted)
     const legacyFlags = resolveBrowserRunModeFlags('?LEGACY=1&seed=42');
     expect(legacyFlags.legacy).toBe(true);
+    expect(legacyFlags.battleRewardMode).toBe(false);
     expect(buildBrowserRunModeLoadoutPatch(legacyFlags)).toEqual({});
 
-    // Individual opt-out on default URL (?trap=0&vault=false&dedupe=0)
-    const partialOut = resolveBrowserRunModeFlags('?trap=0&vault=false&dedupe=0');
+    // Individual opt-out on default URL (?trap=0&vault=false&dedupe=0&battleReward=0)
+    const partialOut = resolveBrowserRunModeFlags('?trap=0&vault=false&dedupe=0&battleReward=0');
+    expect(partialOut.battleRewardMode).toBe(false);
     expect(buildBrowserRunModeLoadoutPatch(partialOut)).toEqual({
       shrineChoiceMode: true,
       sanctuaryMode: true,
       floorThemeMode: true,
     });
 
-    // Individual opt-in on top of ?legacy=1 (?legacy=1&vault=1&floorTheme=true)
-    const legacyOptIn = resolveBrowserRunModeFlags('?legacy=1&vault=1&floorTheme=true');
+    // Explicit ?battleReward=false / ?battleRewardMode=0 aliases also disable battleRewardMode
+    const battleRewardFalse = resolveBrowserRunModeFlags('?battleReward=false');
+    expect(battleRewardFalse.battleRewardMode).toBe(false);
+    expect('battleRewardMode' in buildBrowserRunModeLoadoutPatch(battleRewardFalse)).toBe(false);
+    const battleRewardModeZero = resolveBrowserRunModeFlags('?battleRewardMode=0');
+    expect(battleRewardModeZero.battleRewardMode).toBe(false);
+    expect('battleRewardMode' in buildBrowserRunModeLoadoutPatch(battleRewardModeZero)).toBe(false);
+
+    // Individual opt-in on top of ?legacy=1 (?legacy=1&vault=1&floorTheme=true&battleReward=1)
+    const legacyOptIn = resolveBrowserRunModeFlags('?legacy=1&vault=1&floorTheme=true&battleReward=1');
     expect(legacyOptIn.legacy).toBe(true);
     expect(buildBrowserRunModeLoadoutPatch(legacyOptIn)).toEqual({
       vaultMode: true,
       floorThemeMode: true,
+      battleRewardMode: true,
+    });
+
+    const legacyBattleRewardOnly = resolveBrowserRunModeFlags('?legacy=1&battleReward=1');
+    expect(legacyBattleRewardOnly.legacy).toBe(true);
+    expect(legacyBattleRewardOnly.battleRewardMode).toBe(true);
+    expect(buildBrowserRunModeLoadoutPatch(legacyBattleRewardOnly)).toEqual({
+      battleRewardMode: true,
     });
 
     // Restart preserves prevState active flags unless explicitly opted out via =0/=false
     const restartFromLegacyResumed = buildBrowserRunModeLoadoutPatch(legacyFlags, {
       trapMode: true,
       floorThemeMode: true,
+      battleRewardMode: true,
     });
     expect(restartFromLegacyResumed).toEqual({
       trapMode: true,
       floorThemeMode: true,
+      battleRewardMode: true,
     });
 
     const restartWithExplicitDisable = buildBrowserRunModeLoadoutPatch(partialOut, {
       trapMode: true,
       vaultMode: true,
       dedupeFloorEncounters: true,
+      battleRewardMode: true,
     });
     expect(restartWithExplicitDisable).toEqual({
       shrineChoiceMode: true,
@@ -355,13 +379,15 @@ describe('Browser default 6-mode launch + ?legacy=1 escape hatch', () => {
       trapMode: true,
       floorThemeMode: true,
       dedupeFloorEncounters: true,
+      battleRewardMode: true,
     });
 
     expect(BROWSER_PREVIEW_RUN_MODE_FLAGS.legacy).toBe(true);
+    expect(BROWSER_PREVIEW_RUN_MODE_FLAGS.battleRewardMode).toBe(false);
     expect(buildBrowserRunModeLoadoutPatch(BROWSER_PREVIEW_RUN_MODE_FLAGS)).toEqual({});
   });
 
-  it('boots ExploreScene on default URL with all 6 mature modes active (battleRewardMode still omitted) and persists cleanly to storage', () => {
+  it('boots ExploreScene on default URL with all 7 mature modes active (including battleRewardMode) and persists cleanly to storage', () => {
     const storage = createMemoryStorage();
     activeEnv = installBrowserEnv('', storage);
 
@@ -383,8 +409,7 @@ describe('Browser default 6-mode launch + ?legacy=1 escape hatch', () => {
       expect(state.trapMode).toBe(true);
       expect(state.floorThemeMode).toBe(true);
       expect(state.dedupeFloorEncounters).toBe(true);
-      // battleRewardMode stays off until UI post-battle reward modal lands
-      expect('battleRewardMode' in state).toBe(false);
+      expect(state.battleRewardMode).toBe(true);
       // Real floor features generated
       expect(Array.isArray(state.dungeon.vaults)).toBe(true);
       expect(Array.isArray(state.dungeon.traps)).toBe(true);
@@ -399,7 +424,7 @@ describe('Browser default 6-mode launch + ?legacy=1 escape hatch', () => {
         expect(stateHash(loadRes.data.state)).toBe(stateHash(state));
       }
 
-      // Base-camp / hub launch keeps all 6 modes ON
+      // Base-camp / hub launch keeps all 7 modes ON
       scene.launchHubRun({ ensureMeta: false, seedOverride: 99 });
       expect(scene.runState?.shrineChoiceMode).toBe(true);
       expect(scene.runState?.sanctuaryMode).toBe(true);
@@ -407,13 +432,13 @@ describe('Browser default 6-mode launch + ?legacy=1 escape hatch', () => {
       expect(scene.runState?.trapMode).toBe(true);
       expect(scene.runState?.floorThemeMode).toBe(true);
       expect(scene.runState?.dedupeFloorEncounters).toBe(true);
-      expect('battleRewardMode' in scene.runState!).toBe(false);
+      expect(scene.runState?.battleRewardMode).toBe(true);
     } finally {
       scene.dispose();
     }
   });
 
-  it('boots ExploreScene on default URL with existing MetaProgress (hub loadout path) with all 6 modes active', () => {
+  it('boots ExploreScene on default URL with existing MetaProgress (hub loadout path) with all 7 modes active', () => {
     const storage = createMemoryStorage();
     const meta = createDefaultMetaProgress(CONTENT_PACK);
     saveMetaProgress(meta, storage, undefined, { content: CONTENT_PACK });
@@ -435,7 +460,7 @@ describe('Browser default 6-mode launch + ?legacy=1 escape hatch', () => {
       expect(state.trapMode).toBe(true);
       expect(state.floorThemeMode).toBe(true);
       expect(state.dedupeFloorEncounters).toBe(true);
-      expect('battleRewardMode' in state).toBe(false);
+      expect(state.battleRewardMode).toBe(true);
     } finally {
       scene.dispose();
     }
@@ -474,6 +499,67 @@ describe('Browser default 6-mode launch + ?legacy=1 escape hatch', () => {
       expect(stateHash(state)).toBe(stateHash(pureBaseline));
     } finally {
       scene.dispose();
+    }
+  });
+
+  it('honors ?battleReward=0 opt-out even across restarts from prevState.battleRewardMode=true, and ?legacy=1&battleReward=1 opt-in', () => {
+    // 1. Explicit ?battleReward=0 turns battleRewardMode OFF on boot AND on restart from a saved run that had it ON
+    activeEnv = installBrowserEnv('?new=1&seed=42&battleReward=0');
+    const optOutScene = new ExploreScene({
+      uiContainer: activeEnv.host as unknown as HTMLElement,
+    }) as unknown as {
+      create(): void;
+      dispose(): void;
+      runState: RunState | null;
+      launchHubRun(options?: { ensureMeta?: boolean; seedOverride?: number }): void;
+    };
+    optOutScene.create();
+    try {
+      const state = optOutScene.runState!;
+      expect('battleRewardMode' in state).toBe(false);
+      expect(state.shrineChoiceMode).toBe(true);
+      expect(state.sanctuaryMode).toBe(true);
+      expect(state.vaultMode).toBe(true);
+      expect(state.trapMode).toBe(true);
+      expect(state.floorThemeMode).toBe(true);
+      expect(state.dedupeFloorEncounters).toBe(true);
+
+      // Simulate resuming a run that had battleRewardMode: true, then restarting under ?battleReward=0
+      optOutScene.runState = { ...state, battleRewardMode: true };
+      optOutScene.launchHubRun({ ensureMeta: false, seedOverride: 43 });
+      expect('battleRewardMode' in optOutScene.runState!).toBe(false);
+      expect(optOutScene.runState!.trapMode).toBe(true);
+    } finally {
+      optOutScene.dispose();
+    }
+    activeEnv.restore();
+
+    // 2. ?legacy=1&battleReward=1 enables ONLY battleRewardMode and preserves it across restart
+    activeEnv = installBrowserEnv('?legacy=1&new=1&seed=42&battleReward=1');
+    const optInScene = new ExploreScene({
+      uiContainer: activeEnv.host as unknown as HTMLElement,
+    }) as unknown as {
+      create(): void;
+      dispose(): void;
+      runState: RunState | null;
+      launchHubRun(options?: { ensureMeta?: boolean; seedOverride?: number }): void;
+    };
+    optInScene.create();
+    try {
+      const state = optInScene.runState!;
+      expect(state.battleRewardMode).toBe(true);
+      expect('shrineChoiceMode' in state).toBe(false);
+      expect('sanctuaryMode' in state).toBe(false);
+      expect('vaultMode' in state).toBe(false);
+      expect('trapMode' in state).toBe(false);
+      expect('floorThemeMode' in state).toBe(false);
+      expect('dedupeFloorEncounters' in state).toBe(false);
+
+      optInScene.launchHubRun({ ensureMeta: false, seedOverride: 44 });
+      expect(optInScene.runState!.battleRewardMode).toBe(true);
+      expect('trapMode' in optInScene.runState!).toBe(false);
+    } finally {
+      optInScene.dispose();
     }
   });
 });

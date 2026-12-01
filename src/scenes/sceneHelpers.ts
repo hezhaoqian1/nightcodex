@@ -11,6 +11,7 @@ import type {
   ContentPack,
   CreatureInstance,
   EncounterTier,
+  PactConditionDef,
   Rarity,
   RunState,
   SkillDef,
@@ -1303,16 +1304,58 @@ function findStripShieldBenchAllyWithRisk(
   return firstCounteredFallback;
 }
 
+function formatFallbackBossBondConditionLabel(condition: PactConditionDef): string | null {
+  switch (condition.kind) {
+    case 'none':
+    case 'shield_broken':
+      return null;
+    case 'min_weakness':
+      return `目标需叠满 ${condition.value ?? 1} 层虚弱`;
+    case 'clear_adds':
+      return '需先清除场上随从';
+    case 'advantage_hits':
+      return `需以五行克制命中 ${condition.value ?? 1} 次`;
+    case 'hp_below_pct':
+      return `需将目标生命压至 ${condition.value ?? 50}% 以下`;
+  }
+}
+
+function formatNonShieldBossBondGuidance(
+  condition: PactConditionDef,
+  bondConditionLabel: string,
+): string {
+  if (condition.kind === 'min_weakness' || bondConditionLabel.includes('虚弱')) {
+    return `先叠「虚弱」满足结契条件（${bondConditionLabel}）`;
+  }
+  if (condition.kind === 'clear_adds' || bondConditionLabel.includes('随从')) {
+    return `先清除随从满足结契条件（${bondConditionLabel}）`;
+  }
+  if (condition.kind === 'advantage_hits' || bondConditionLabel.includes('克制')) {
+    return `先以五行克制命中满足结契条件（${bondConditionLabel}）`;
+  }
+  if (
+    condition.kind === 'hp_below_pct' ||
+    bondConditionLabel.includes('生命') ||
+    bondConditionLabel.includes('气血')
+  ) {
+    return `先将气血压线满足结契条件（${bondConditionLabel}）`;
+  }
+  return `先满足结契条件（${bondConditionLabel}）`;
+}
+
 /**
  * Pure read-only tactical coach for Guardian Boss battles (Floors 3 & 5):
  * - Priority 0: Empty-party safety (`null`) & forced-switch guidance when active ally is fainted.
  * - Priority 1: Boss shield still intact (`!bossShieldBroken && boss.shield > 0`) — recommends
  *   active ally's castable `strip_shield` skill (highlighting `[J]/[K]/[L]`), else living bench
- *   ally with castable `strip_shield` (`[1/2/3]`), else focused WuXing shield break.
+ *   ally with castable `strip_shield` (`[1/2/3]`), else focused WuXing shield break. When the
+ *   Boss's actual bond condition is NOT `shield_broken`, guides the Boss's real `bondConditionLabel`
+ *   instead of falsely claiming shield-break unlocks pacting.
  * - Priority 2: Heavy `corrode` warning on living active ally (`corrode >= 3`, or `corrode >= 2`
  *   when `hp <= maxHp * 0.35`).
  * - Priority 3: Post-shield-break pact opening (`bossShieldBroken && bossAlive && bindingView`
- *   targeting boss with `conditionMet`), highlighting `[P]` once `chancePct >= 40`.
+ *   targeting boss with `conditionMet`), highlighting `[P]` once `chancePct >= 40`; otherwise
+ *   guides the Boss's unmet non-shield `bondConditionLabel` when applicable.
  */
 export function resolveBossBattleTacticalHint(
   state: RunState,
@@ -1585,6 +1628,42 @@ export function resolveBossBattleTacticalHint(
     };
   }
 
+  const targetingBoss =
+    bindingView !== null && boss !== undefined && bindingView.targetInstanceId === boss.uid;
+  const rawBindingBondLabel =
+    bindingView !== null &&
+    targetingBoss &&
+    typeof bindingView.bondConditionLabel === 'string'
+      ? bindingView.bondConditionLabel.trim()
+      : '';
+  const hasRealNonShieldBondLabel =
+    !bossPactRequiresShieldBreak &&
+    rawBindingBondLabel.length > 0 &&
+    rawBindingBondLabel !== '需先击破其护盾';
+  const stateBossBondCondition =
+    boss !== undefined && state.battle.pactTargetUid === boss.uid
+      ? state.battle.pactFactors.bondCondition
+      : null;
+  const offTargetRealNonShieldLabel =
+    !targetingBoss &&
+    !bossPactRequiresShieldBreak &&
+    stateBossBondCondition !== null &&
+    stateBossBondCondition.kind !== 'none' &&
+    stateBossBondCondition.kind !== 'shield_broken' &&
+    state.battle.pactFactors.conditionMet === false
+      ? formatFallbackBossBondConditionLabel(stateBossBondCondition)
+      : null;
+  const unmetNonShieldBondLabel =
+    bindingView !== null && hasRealNonShieldBondLabel && bindingView.conditionMet === false
+      ? rawBindingBondLabel
+      : offTargetRealNonShieldLabel;
+  const unmetNonShieldGuidance =
+    unmetNonShieldBondLabel !== null
+      ? formatNonShieldBossBondGuidance(bossBondCondition, unmetNonShieldBondLabel)
+      : null;
+  const metRealNonShieldBond =
+    bindingView !== null && hasRealNonShieldBondLabel && bindingView.conditionMet === true;
+
   // Priority 1: Boss shield still intact & boss shield not yet broken
   if (bossAlive && !bossShieldBroken && bossShield > 0) {
     const activeView = findPartyUnitView(snapshot, activeMember, state.party.activeIndex);
@@ -1612,7 +1691,9 @@ export function resolveBossBattleTacticalHint(
           stepTag: '镇守破盾',
           text: bossPactRequiresShieldBreak
             ? `镇守「${bossName}」尚余 ${bossShield} 盾：先按 [Tab] 切回镇守，再按 [${activeCastable.keyHint}] 施放「${activeCastable.skillName}」剥盾破防，击碎护盾后解锁 [P] 结契！`
-            : `镇守「${bossName}」尚余 ${bossShield} 盾：先按 [Tab] 切回镇守，再按 [${activeCastable.keyHint}] 施放「${activeCastable.skillName}」剥盾破防，击碎护盾后再推进结契或集火击溃！`,
+            : unmetNonShieldGuidance !== null
+              ? `镇守「${bossName}」尚余 ${bossShield} 盾：先按 [Tab] 切回镇守，再按 [${activeCastable.keyHint}] 施放「${activeCastable.skillName}」剥盾破防增伤；若欲结契，请${unmetNonShieldGuidance}！`
+              : `镇守「${bossName}」尚余 ${bossShield} 盾：先按 [Tab] 切回镇守，再按 [${activeCastable.keyHint}] 施放「${activeCastable.skillName}」剥盾破防，击碎护盾后再推进结契或集火击溃！`,
           highlightAction: null,
         };
       }
@@ -1621,7 +1702,11 @@ export function resolveBossBattleTacticalHint(
         stepTag: '镇守破盾',
         text: bossPactRequiresShieldBreak
           ? `镇守「${bossName}」尚余 ${bossShield} 盾：先按 [${activeCastable.keyHint}] 施放「${activeCastable.skillName}」剥盾破防，击碎护盾后解锁 [P] 结契！`
-          : `镇守「${bossName}」尚余 ${bossShield} 盾：先按 [${activeCastable.keyHint}] 施放「${activeCastable.skillName}」剥盾破防，击碎护盾后再推进结契或集火击溃！`,
+          : unmetNonShieldGuidance !== null
+            ? `镇守「${bossName}」尚余 ${bossShield} 盾：先按 [${activeCastable.keyHint}] 施放「${activeCastable.skillName}」剥盾破防增伤；若欲结契，请${unmetNonShieldGuidance}！`
+            : metRealNonShieldBond
+              ? `镇守「${bossName}」尚余 ${bossShield} 盾：结契条件已达成，可直接按 [P] 尝试结契，或按 [${activeCastable.keyHint}] 施放「${activeCastable.skillName}」剥盾增伤！`
+              : `镇守「${bossName}」尚余 ${bossShield} 盾：先按 [${activeCastable.keyHint}] 施放「${activeCastable.skillName}」剥盾破防，击碎护盾后再推进结契或集火击溃！`,
         highlightAction: keyHintToHighlightAction(activeCastable.keyHint),
       };
     }
@@ -1633,7 +1718,11 @@ export function resolveBossBattleTacticalHint(
         stepTag: '镇守破盾',
         text: bossPactRequiresShieldBreak
           ? `镇守「${bossName}」尚余 ${bossShield} 盾：可按 [${benchStrip.slotNumber}] 切出「${benchStrip.name}」施放「${benchStrip.skillName}」破盾，击碎护盾后解锁 [P] 结契！`
-          : `镇守「${bossName}」尚余 ${bossShield} 盾：可按 [${benchStrip.slotNumber}] 切出「${benchStrip.name}」施放「${benchStrip.skillName}」破盾，击碎护盾破防后再推进结契或集火击溃！`,
+          : unmetNonShieldGuidance !== null
+            ? `镇守「${bossName}」尚余 ${bossShield} 盾：可按 [${benchStrip.slotNumber}] 切出「${benchStrip.name}」施放「${benchStrip.skillName}」破盾增伤；若欲结契，请${unmetNonShieldGuidance}！`
+            : metRealNonShieldBond
+              ? `镇守「${bossName}」尚余 ${bossShield} 盾：结契条件已达成，可直接按 [P] 尝试结契，或按 [${benchStrip.slotNumber}] 切出「${benchStrip.name}」施放「${benchStrip.skillName}」破盾增伤！`
+              : `镇守「${bossName}」尚余 ${bossShield} 盾：可按 [${benchStrip.slotNumber}] 切出「${benchStrip.name}」施放「${benchStrip.skillName}」破盾，击碎护盾破防后再推进结契或集火击溃！`,
         highlightAction: null,
       };
     }
@@ -1643,7 +1732,11 @@ export function resolveBossBattleTacticalHint(
       stepTag: '镇守破盾',
       text: bossPactRequiresShieldBreak
         ? `镇守「${bossName}」尚余 ${bossShield} 盾：集中攻击或用五行克制击碎护盾，破盾后方可按 [P] 结契！`
-        : `镇守「${bossName}」尚余 ${bossShield} 盾：集中攻击或用五行克制击碎护盾破防！`,
+        : unmetNonShieldGuidance !== null
+          ? `镇守「${bossName}」尚余 ${bossShield} 盾：集中攻击或用五行克制破盾增伤；若欲结契，请${unmetNonShieldGuidance}！`
+          : metRealNonShieldBond
+            ? `镇守「${bossName}」尚余 ${bossShield} 盾：结契条件已达成，可直接按 [P] 尝试结契，或集中破盾击溃！`
+            : `镇守「${bossName}」尚余 ${bossShield} 盾：集中攻击或用五行克制击碎护盾破防！`,
       highlightAction: null,
     };
   }
@@ -1684,6 +1777,26 @@ export function resolveBossBattleTacticalHint(
         ? `「${bossName}」护盾已破、结契口已开！叠高「虚弱」后按 [P] 尝试结契，或趁破防击溃解锁石阶！`
         : `「${bossName}」护盾已破且结契条件已达成！叠高「虚弱」后按 [P] 尝试结契，或趁破防击溃解锁石阶！`,
       highlightAction: bindingView.chancePct >= 40 ? 'pact' : null,
+    };
+  }
+
+  // Priority 3B: Boss shield down/broken, real non-shield bond condition still unmet -> guide actual condition
+  if (
+    bossAlive &&
+    bindingView !== null &&
+    targetingBoss &&
+    hasRealNonShieldBondLabel &&
+    bindingView.conditionMet === false &&
+    unmetNonShieldGuidance !== null &&
+    (bindingView.attemptsRemaining === undefined || bindingView.attemptsRemaining > 0)
+  ) {
+    return {
+      mode: 'battle_pact',
+      stepTag: '镇守结契',
+      text: bossShieldBroken
+        ? `「${bossName}」护盾已破，尚未满足结契条件：请${unmetNonShieldGuidance}，达成后即可按 [P] 结契或直接击溃！`
+        : `镇守「${bossName}」尚未满足结契条件：请${unmetNonShieldGuidance}，达成后即可按 [P] 结契或直接击溃！`,
+      highlightAction: null,
     };
   }
 

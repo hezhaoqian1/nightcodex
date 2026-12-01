@@ -24,11 +24,22 @@ function manhattan(a: Point, b: Point): number {
 
 function isValidGrid(floor: DungeonFloor): boolean {
   return (
+    isPlainObject(floor) &&
     Number.isInteger(floor.width) &&
     Number.isInteger(floor.height) &&
     floor.width > 0 &&
     floor.height > 0 &&
+    Array.isArray(floor.tiles) &&
     floor.tiles.length === floor.width * floor.height
+  );
+}
+
+function isPlainObject(value: unknown): boolean {
+  return (
+    value !== undefined &&
+    value !== null &&
+    typeof value === 'object' &&
+    !Array.isArray(value)
   );
 }
 
@@ -38,6 +49,7 @@ function isIntegerPointInBounds(
   height: number,
 ): boolean {
   return (
+    isPlainObject(p) &&
     Number.isInteger(p.x) &&
     Number.isInteger(p.y) &&
     p.x >= 0 &&
@@ -45,6 +57,76 @@ function isIntegerPointInBounds(
     p.y >= 0 &&
     p.y < height
   );
+}
+
+function markActiveStaticPois(
+  floor: DungeonFloor,
+  existingMask: Uint8Array | null,
+  skipStartIdx: number,
+  skipGoalIdx: number,
+): Uint8Array | null {
+  const width = floor.width;
+  const height = floor.height;
+  const total = width * height;
+  let mask = existingMask;
+
+  const markPoint = (pos: Point): void => {
+    if (!isIntegerPointInBounds(pos, width, height)) {
+      return;
+    }
+    const idx = pos.y * width + pos.x;
+    if (idx === skipStartIdx || idx === skipGoalIdx) {
+      return;
+    }
+    if (mask === null) {
+      mask = new Uint8Array(total);
+    }
+    mask[idx] = 1;
+  };
+
+  markPoint(floor.stairsPos);
+
+  if (Array.isArray(floor.shrines)) {
+    for (const shrine of floor.shrines) {
+      if (isPlainObject(shrine) && shrine.claimed !== true) {
+        markPoint(shrine.pos);
+      }
+    }
+  }
+
+  if (Array.isArray(floor.sanctuaries)) {
+    for (const sanctuary of floor.sanctuaries) {
+      if (isPlainObject(sanctuary) && sanctuary.used !== true) {
+        markPoint(sanctuary.pos);
+      }
+    }
+  }
+
+  if (Array.isArray(floor.vaults)) {
+    for (const vault of floor.vaults) {
+      if (isPlainObject(vault) && vault.opened !== true) {
+        markPoint(vault.pos);
+      }
+    }
+  }
+
+  if (Array.isArray(floor.altars)) {
+    for (const altar of floor.altars) {
+      if (isPlainObject(altar) && altar.used !== true) {
+        markPoint(altar.pos);
+      }
+    }
+  }
+
+  if (Array.isArray(floor.eliteTrials)) {
+    for (const trial of floor.eliteTrials) {
+      if (isPlainObject(trial) && trial.resolved !== true) {
+        markPoint(trial.pos);
+      }
+    }
+  }
+
+  return mask;
 }
 
 const DIRECTION_DELTAS: Readonly<Record<Direction, Point>> = {
@@ -66,7 +148,8 @@ const BFS_NEIGHBORS: readonly Point[] = [
  * Purely moves the player one step in `dir`.
  *
  * Conventions:
- * - Out-of-bounds or `'wall'` tile -> `moved: false`, `outcome: 'blocked'`.
+ * - Invalid direction, invalid grid/player position, out-of-bounds, or `'wall'`
+ *   tile -> `moved: false`, `outcome: 'blocked'`.
  * - Unresolved encounter on target tile -> **bump-to-engage**: player stays on
  *   their previous tile (`moved: false`, `outcome: 'encounter'`) so fleeing or
  *   probing pact conditions leaves the player on a valid open tile. Resolved
@@ -97,6 +180,17 @@ export function movePlayer(floor: DungeonFloor, dir: Direction): MoveResult {
   if (
     !isValidGrid(floor) ||
     !isIntegerPointInBounds(floor.playerPos, floor.width, floor.height)
+  ) {
+    return {
+      floor,
+      moved: false,
+      outcome: 'blocked',
+    };
+  }
+
+  if (
+    typeof dir !== 'string' ||
+    !Object.prototype.hasOwnProperty.call(DIRECTION_DELTAS, dir)
   ) {
     return {
       floor,
@@ -433,27 +527,45 @@ export function markEliteTrialResolved(
 }
 
 /**
- * Pure helper to mark a corridor trap triggered.
- * Idempotent and never mutates the input floor.
+ * Pure helper to mark a corridor trap triggered and reveal it (`visible: true`).
+ * Enforces mutual exclusion against already-disarmed traps, fails closed on
+ * corrupted non-boolean `triggered`/`disarmed` flags, heals legacy
+ * `{ triggered: true, disarmed: false, visible: false }` entries, and is
+ * idempotent once triggered and visible. Safely returns `floor` on malformed
+ * inputs and never mutates input.
  */
 export function markTrapTriggered(
   floor: DungeonFloor,
   trapId: string,
 ): DungeonFloor {
-  const existingList = floor.traps;
-  if (existingList === undefined) {
+  if (!isPlainObject(floor) || typeof trapId !== 'string') {
     return floor;
   }
-  const idx = existingList.findIndex((t) => t.id === trapId);
+  const existingList = floor.traps;
+  if (!Array.isArray(existingList)) {
+    return floor;
+  }
+  const idx = existingList.findIndex(
+    (t) =>
+      isPlainObject(t) &&
+      typeof t.id === 'string' &&
+      t.id === trapId,
+  );
   if (idx === -1) {
     return floor;
   }
   const existing = existingList[idx];
-  if (existing === undefined || existing.triggered) {
+  if (
+    existing === undefined ||
+    !isPlainObject(existing) ||
+    existing.disarmed !== false ||
+    typeof existing.triggered !== 'boolean' ||
+    (existing.triggered === true && existing.visible === true)
+  ) {
     return floor;
   }
   const traps = existingList.map((t, i) =>
-    i === idx ? { ...t, triggered: true } : t,
+    i === idx ? { ...t, triggered: true, visible: true } : t,
   );
   return {
     ...floor,
@@ -462,27 +574,45 @@ export function markTrapTriggered(
 }
 
 /**
- * Pure helper to mark a corridor trap disarmed.
- * Idempotent and never mutates the input floor.
+ * Pure helper to mark a corridor trap disarmed and reveal it (`visible: true`).
+ * Enforces mutual exclusion against already-triggered traps, fails closed on
+ * corrupted non-boolean `triggered`/`disarmed` flags, heals legacy
+ * `{ triggered: false, disarmed: true, visible: false }` entries, and is
+ * idempotent once disarmed and visible. Safely returns `floor` on malformed
+ * inputs and never mutates input.
  */
 export function markTrapDisarmed(
   floor: DungeonFloor,
   trapId: string,
 ): DungeonFloor {
-  const existingList = floor.traps;
-  if (existingList === undefined) {
+  if (!isPlainObject(floor) || typeof trapId !== 'string') {
     return floor;
   }
-  const idx = existingList.findIndex((t) => t.id === trapId);
+  const existingList = floor.traps;
+  if (!Array.isArray(existingList)) {
+    return floor;
+  }
+  const idx = existingList.findIndex(
+    (t) =>
+      isPlainObject(t) &&
+      typeof t.id === 'string' &&
+      t.id === trapId,
+  );
   if (idx === -1) {
     return floor;
   }
   const existing = existingList[idx];
-  if (existing === undefined || existing.disarmed) {
+  if (
+    existing === undefined ||
+    !isPlainObject(existing) ||
+    existing.triggered !== false ||
+    typeof existing.disarmed !== 'boolean' ||
+    (existing.disarmed === true && existing.visible === true)
+  ) {
     return floor;
   }
   const traps = existingList.map((t, i) =>
-    i === idx ? { ...t, disarmed: true } : t,
+    i === idx ? { ...t, disarmed: true, visible: true } : t,
   );
   return {
     ...floor,
@@ -646,9 +776,16 @@ export function alertEncountersNear(
  * Deterministic 4-directional shortest-path BFS with fixed neighbor order
  * (`up`, `right`, `down`, `left`).
  *
- * When `options?.avoidTraps === true`, active traps (`!triggered && !disarmed`)
+ * When `options?.avoidTraps === true`, active traps
+ * (`triggered !== true && disarmed !== true`) on intermediate tiles are treated
+ * as impassable while leaving `from` and `to` passable so chasing encounters
+ * can still approach a player standing on a trap.
+ *
+ * When `options?.avoidStaticPois === true`, `stairsPos` and all active static
+ * POIs (unclaimed shrines, unused sanctuaries, unopened vaults, unused altars,
+ * and unresolved elite trials where `claimed`/`used`/`opened`/`resolved !== true`)
  * on intermediate tiles are treated as impassable while leaving `from` and `to`
- * passable so chasing encounters can still approach a player standing on a trap.
+ * passable.
  *
  * Returns the inclusive path `[from, ..., to]` or `null` if either endpoint is
  * unwalkable/out-of-bounds or no path exists.
@@ -679,10 +816,11 @@ export function findPath(
   const goalIdx = to.y * width + to.x + 0;
 
   if (startIdx === goalIdx) {
-    if (options?.avoidEncounters === true) {
+    if (options?.avoidEncounters === true && Array.isArray(floor.encounters)) {
       const ignoreId = options.ignoreEncounterId;
       for (const enc of floor.encounters) {
         if (
+          isPlainObject(enc) &&
           !enc.resolved &&
           enc.id !== ignoreId &&
           isIntegerPointInBounds(enc.pos, width, height) &&
@@ -697,11 +835,12 @@ export function findPath(
   }
 
   let blocked: Uint8Array | null = null;
-  if (options?.avoidEncounters === true) {
+  if (options?.avoidEncounters === true && Array.isArray(floor.encounters)) {
     const ignoreId = options.ignoreEncounterId;
     blocked = new Uint8Array(total);
     for (const enc of floor.encounters) {
       if (
+        isPlainObject(enc) &&
         !enc.resolved &&
         enc.id !== ignoreId &&
         isIntegerPointInBounds(enc.pos, width, height)
@@ -716,11 +855,12 @@ export function findPath(
   }
 
   const traps = floor.traps;
-  if (options?.avoidTraps === true && traps !== undefined && traps.length > 0) {
+  if (options?.avoidTraps === true && Array.isArray(traps) && traps.length > 0) {
     for (const trap of traps) {
       if (
-        !trap.triggered &&
-        !trap.disarmed &&
+        isPlainObject(trap) &&
+        trap.triggered !== true &&
+        trap.disarmed !== true &&
         isIntegerPointInBounds(trap.pos, width, height)
       ) {
         const tIdx = trap.pos.y * width + trap.pos.x;
@@ -732,6 +872,10 @@ export function findPath(
         }
       }
     }
+  }
+
+  if (options?.avoidStaticPois === true) {
+    blocked = markActiveStaticPois(floor, blocked, startIdx, goalIdx);
   }
 
   const parent = new Int32Array(total);
@@ -815,16 +959,21 @@ export function findPath(
  *   Manhattan distance to `floor.playerPos` is 1, stopping further encounter
  *   advancement for this turn. Otherwise they step 1 tile along the shortest
  *   4-directional BFS path toward `floor.playerPos`, treating other unresolved
- *   encounters and active traps (`!triggered && !disarmed`) as impassable so
- *   two beasts never occupy the same tile and chasing beasts never step onto
- *   armed corridor traps.
+ *   encounters, active traps (`triggered !== true && disarmed !== true`), and
+ *   active static POIs (`stairsPos`, unclaimed shrines, unused sanctuaries,
+ *   unopened vaults, unused altars, and unresolved elite trials where
+ *   `claimed`/`used`/`opened`/`resolved !== true`) as impassable so two beasts
+ *   never occupy the same tile and chasing beasts never step onto armed traps
+ *   or active interactive POIs. Spent traps and used/claimed/opened/resolved
+ *   POIs remain freely traversable.
  *
  * Pure function: never mutates the input floor.
  */
 export function advanceEncounters(floor: DungeonFloor): AdvanceEncountersResult {
   if (
     !isValidGrid(floor) ||
-    !isIntegerPointInBounds(floor.playerPos, floor.width, floor.height)
+    !isIntegerPointInBounds(floor.playerPos, floor.width, floor.height) ||
+    !Array.isArray(floor.encounters)
   ) {
     return {
       floor,
@@ -841,12 +990,16 @@ export function advanceEncounters(floor: DungeonFloor): AdvanceEncountersResult 
   const floorTraps = floor.traps;
   let activeTrapMask: Uint8Array | null = null;
   let activeTrapsChecked =
-    floorTraps === undefined || floorTraps.length === 0;
+    !Array.isArray(floorTraps) || floorTraps.length === 0;
+
+  let activeStaticPoiMask: Uint8Array | null = null;
+  let activeStaticPoisChecked = false;
 
   for (let i = 0; i < nextEncounters.length; i++) {
     const enc = nextEncounters[i];
     if (
       enc === undefined ||
+      !isPlainObject(enc) ||
       enc.resolved ||
       !isIntegerPointInBounds(enc.pos, floor.width, floor.height)
     ) {
@@ -883,12 +1036,13 @@ export function advanceEncounters(floor: DungeonFloor): AdvanceEncountersResult 
         break;
       }
 
-      if (!activeTrapsChecked && floorTraps !== undefined) {
+      if (!activeTrapsChecked && Array.isArray(floorTraps)) {
         activeTrapsChecked = true;
         for (const trap of floorTraps) {
           if (
-            !trap.triggered &&
-            !trap.disarmed &&
+            isPlainObject(trap) &&
+            trap.triggered !== true &&
+            trap.disarmed !== true &&
             isIntegerPointInBounds(trap.pos, floor.width, floor.height)
           ) {
             if (activeTrapMask === null) {
@@ -899,24 +1053,33 @@ export function advanceEncounters(floor: DungeonFloor): AdvanceEncountersResult 
         }
       }
 
+      if (!activeStaticPoisChecked) {
+        activeStaticPoisChecked = true;
+        activeStaticPoiMask = markActiveStaticPois(floor, null, -1, -1);
+      }
+
       const workingFloor: DungeonFloor = {
         ...floor,
         encounters: nextEncounters,
       };
+      const avoidTraps = activeTrapMask !== null;
+      const avoidStaticPois = activeStaticPoiMask !== null;
+      const primaryOptions: FindPathOptions = {
+        avoidEncounters: true,
+        ignoreEncounterId: enc.id,
+        ...(avoidTraps ? { avoidTraps: true } : {}),
+        ...(avoidStaticPois ? { avoidStaticPois: true } : {}),
+      };
+      const fallbackOptions: FindPathOptions | undefined =
+        avoidTraps || avoidStaticPois
+          ? {
+              ...(avoidTraps ? { avoidTraps: true } : {}),
+              ...(avoidStaticPois ? { avoidStaticPois: true } : {}),
+            }
+          : undefined;
       const path =
-        activeTrapMask !== null
-          ? (findPath(workingFloor, enc.pos, floor.playerPos, {
-              avoidEncounters: true,
-              avoidTraps: true,
-              ignoreEncounterId: enc.id,
-            }) ??
-            findPath(workingFloor, enc.pos, floor.playerPos, {
-              avoidTraps: true,
-            }))
-          : (findPath(workingFloor, enc.pos, floor.playerPos, {
-              avoidEncounters: true,
-              ignoreEncounterId: enc.id,
-            }) ?? findPath(workingFloor, enc.pos, floor.playerPos));
+        findPath(workingFloor, enc.pos, floor.playerPos, primaryOptions) ??
+        findPath(workingFloor, enc.pos, floor.playerPos, fallbackOptions);
 
       const nextStep = path !== null && path.length >= 2 ? path[1] : undefined;
       if (
@@ -925,16 +1088,34 @@ export function advanceEncounters(floor: DungeonFloor): AdvanceEncountersResult 
       ) {
         const occupiedByOther = nextEncounters.some(
           (other) =>
+            isPlainObject(other) &&
             !other.resolved &&
             other.id !== enc.id &&
+            isIntegerPointInBounds(other.pos, floor.width, floor.height) &&
             other.pos.x === nextStep.x &&
             other.pos.y === nextStep.y,
         );
+        const nextStepInBounds = isIntegerPointInBounds(
+          nextStep,
+          floor.width,
+          floor.height,
+        );
+        const nextStepIdx = nextStepInBounds
+          ? nextStep.y * floor.width + nextStep.x
+          : -1;
         const occupiedByActiveTrap =
           activeTrapMask !== null &&
-          isIntegerPointInBounds(nextStep, floor.width, floor.height) &&
-          activeTrapMask[nextStep.y * floor.width + nextStep.x] === 1;
-        if (!occupiedByOther && !occupiedByActiveTrap) {
+          nextStepIdx >= 0 &&
+          activeTrapMask[nextStepIdx] === 1;
+        const occupiedByActiveStaticPoi =
+          activeStaticPoiMask !== null &&
+          nextStepIdx >= 0 &&
+          activeStaticPoiMask[nextStepIdx] === 1;
+        if (
+          !occupiedByOther &&
+          !occupiedByActiveTrap &&
+          !occupiedByActiveStaticPoi
+        ) {
           const from: Point = { x: enc.pos.x + 0, y: enc.pos.y + 0 };
           const to: Point = { x: nextStep.x, y: nextStep.y };
           nextEncounters[i] = {

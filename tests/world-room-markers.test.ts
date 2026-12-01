@@ -1176,6 +1176,13 @@ afterEach(() => {
   }
 });
 
+function requireDefined<T>(value: T | undefined, label: string): T {
+  if (value === undefined) {
+    throw new Error(`Expected ${label} to be defined`);
+  }
+  return value;
+}
+
 // =============================================================================
 // 1. Exhaustive Geometry, Bounds, Colorblind-Safe 1-Bit Uniqueness & Purity
 // =============================================================================
@@ -2419,12 +2426,39 @@ describe('RoomMarker 1-bit emblem renderer (all 11 active markers across 11/16/2
       ];
     };
 
+    const segmentsIntersect = (a0: PathPoint, a1: PathPoint, b0: PathPoint, b1: PathPoint): boolean => {
+      const orient = (p: PathPoint, q: PathPoint, r: PathPoint): number =>
+        (q.x - p.x) * (r.y - p.y) - (q.y - p.y) * (r.x - p.x);
+      const onSeg = (p: PathPoint, q: PathPoint, r: PathPoint): boolean =>
+        q.x >= Math.min(p.x, r.x) - 1e-9 &&
+        q.x <= Math.max(p.x, r.x) + 1e-9 &&
+        q.y >= Math.min(p.y, r.y) - 1e-9 &&
+        q.y <= Math.max(p.y, r.y) + 1e-9;
+      const o1 = orient(a0, a1, b0);
+      const o2 = orient(a0, a1, b1);
+      const o3 = orient(b0, b1, a0);
+      const o4 = orient(b0, b1, a1);
+      if (o1 * o2 < 0 && o3 * o4 < 0) return true;
+      if (Math.abs(o1) <= 1e-9 && onSeg(a0, b0, a1)) return true;
+      if (Math.abs(o2) <= 1e-9 && onSeg(a0, b1, a1)) return true;
+      if (Math.abs(o3) <= 1e-9 && onSeg(b0, a0, b1)) return true;
+      if (Math.abs(o4) <= 1e-9 && onSeg(b0, a1, b1)) return true;
+      return false;
+    };
+
     const convexPolygonGap = (a: readonly PathPoint[], b: readonly PathPoint[]): number => {
       for (const p of a) {
         if (pointInPolygon(p.x, p.y, b)) return -1;
       }
       for (const p of b) {
         if (pointInPolygon(p.x, p.y, a)) return -1;
+      }
+      for (const [i, a0] of a.entries()) {
+        const a1 = requireDefined(a[(i + 1) % a.length], `convexPolygonGap a[${(i + 1) % a.length}]`);
+        for (const [j, b0] of b.entries()) {
+          const b1 = requireDefined(b[(j + 1) % b.length], `convexPolygonGap b[${(j + 1) % b.length}]`);
+          if (segmentsIntersect(a0, a1, b0, b1)) return -1;
+        }
       }
       let minDist = Number.POSITIVE_INFINITY;
       for (const p of a) {
@@ -2961,9 +2995,745 @@ describe('RoomMarker 1-bit emblem renderer (all 11 active markers across 11/16/2
     }
   });
 
+  it('keeps boss compact inner diamond >= 0.90px vertically & horizontally clear of hexagonal frame, monotonic bounds across 7..12px (zero cliff), mirror symmetry, crisp open horn valley, and crisp 1-bit moat pixels at 7..11px', () => {
+    const cx = 32;
+    const cy = 32;
+    const compactSizes = [7, 7.5, 7.99, 8, 8.69, 8.7, 9, 9.6, 10, 10.24, 11, 11.2, 11.99, 11.999] as const;
+
+    const pointToSegDist = (
+      px: number,
+      py: number,
+      x0: number,
+      y0: number,
+      x1: number,
+      y1: number,
+    ): number => {
+      const dx = x1 - x0;
+      const dy = y1 - y0;
+      const lenSq = dx * dx + dy * dy;
+      if (lenSq <= 1e-12) return Math.hypot(px - x0, py - y0);
+      const t = Math.max(0, Math.min(1, ((px - x0) * dx + (py - y0) * dy) / lenSq));
+      return Math.hypot(px - (x0 + t * dx), py - (y0 + t * dy));
+    };
+
+    let prevExtentMono = 0;
+    let prevExtentColor = 0;
+
+    // Even below the 7px minimap floor (6px), compact boss must remain strictly contained within [-size/2, +size/2]
+    for (const monochrome of [true, false] as const) {
+      const rec6 = createMarkerRecordingCtx();
+      drawRoomMarker(rec6.ctx, 'boss', cx, cy, 6, monochrome ? { monochrome: true } : undefined);
+      expect(rec6.saveDepth(), `boss ${monochrome ? 'mono' : 'color'} @6px saveDepth`).toBe(0);
+      const ext6 = rec6.maxStrokeExpandedExtent(cx, cy);
+      expect(ext6, `boss ${monochrome ? 'mono' : 'color'} @6px exact stroke-expanded extent <= 3.0`).toBeLessThanOrEqual(
+        3.0,
+      );
+      if (monochrome) prevExtentMono = ext6;
+      else prevExtentColor = ext6;
+    }
+
+    for (const size of compactSizes) {
+      const half = size * 0.5;
+      const expectedLw = Math.max(1.0, size * 0.115);
+
+      for (const monochrome of [true, false] as const) {
+        const mode = monochrome ? 'mono' : 'color';
+        const rec = createMarkerRecordingCtx();
+        rec.ctx.lineCap = 'butt';
+        rec.ctx.lineJoin = 'bevel';
+        drawRoomMarker(rec.ctx, 'boss', cx, cy, size, monochrome ? { monochrome: true } : undefined);
+        expect(rec.saveDepth(), `boss ${mode} @${size}px saveDepth`).toBe(0);
+        expect(rec.ctx.lineCap, `boss ${mode} @${size}px restores caller lineCap`).toBe('butt');
+        expect(rec.ctx.lineJoin, `boss ${mode} @${size}px restores caller lineJoin`).toBe('bevel');
+        expect(rec.strokeLineWidths, `boss ${mode} @${size}px 2 stroke calls (hexagon + horns)`).toHaveLength(2);
+        expect(rec.strokeLineWidths[0], `boss ${mode} @${size}px hexagon lw`).toBeCloseTo(expectedLw, 6);
+        expect(rec.strokeLineWidths[1], `boss ${mode} @${size}px horns lw`).toBeCloseTo(expectedLw, 6);
+        expect(
+          rec.strokeLineCaps,
+          `boss ${mode} @${size}px hexagon keeps square cap, compact horns use round cap`,
+        ).toEqual(['square', 'round']);
+        expect(
+          new Set(rec.paintColors),
+          `boss ${mode} @${size}px locked palette`,
+        ).toEqual(new Set(monochrome ? [PALETTE.textPrimary] : [PALETTE.dangerCoral, PALETTE.amberPrimary]));
+
+        const hexSegs = rec.recordedStrokeSegments.filter((s) => s.strokeIndex === 0);
+        const hornSegs = rec.recordedStrokeSegments.filter((s) => s.strokeIndex === 1);
+        expect(hexSegs, `boss ${mode} @${size}px 6 hexagonal frame edges`).toHaveLength(6);
+        expect(hornSegs, `boss ${mode} @${size}px 2 twin ritual horns`).toHaveLength(2);
+        expect(rec.recordedFillPolygons, `boss ${mode} @${size}px 1 filled inner diamond`).toHaveLength(1);
+        const diamondPts = requireDefined(
+          rec.recordedFillPolygons[0],
+          `boss ${mode} @${size}px inner diamond polygon`,
+        );
+        expect(diamondPts, `boss ${mode} @${size}px 4-vertex inner diamond`).toHaveLength(4);
+
+        const lw = requireDefined(rec.strokeLineWidths[0], `boss ${mode} @${size}px hexagon lineWidth`);
+        const halfLw = lw * 0.5;
+
+        // Parse top & bottom horizontal bars and side mid-vertices directly from recorded hexagon segments
+        const hexHoriz = hexSegs
+          .filter((s) => Math.abs(s.y0 - s.y1) < 1e-6 && Math.abs(s.x0 - s.x1) > 1e-6)
+          .sort((a, b) => a.y0 - b.y0);
+        expect(hexHoriz, `boss ${mode} @${size}px top & bottom horizontal hex bars`).toHaveLength(2);
+        const topBar = requireDefined(hexHoriz[0], `boss ${mode} @${size}px top horizontal hex bar`);
+        const botBar = requireDefined(hexHoriz[1], `boss ${mode} @${size}px bottom horizontal hex bar`);
+        const topBarY = topBar.y0;
+        const botBarY = botBar.y0;
+        const expectedMidY = (topBarY + botBarY) * 0.5;
+
+        const topLeftX = Math.min(topBar.x0, topBar.x1);
+        const topRightX = Math.max(topBar.x0, topBar.x1);
+        expect(topLeftX - cx, `boss ${mode} @${size}px top bar horizontally symmetric`).toBeCloseTo(-(topRightX - cx), 6);
+        expect(Math.min(botBar.x0, botBar.x1), `boss ${mode} @${size}px bottom bar matches top bar left X`).toBeCloseTo(
+          topLeftX,
+          6,
+        );
+        expect(Math.max(botBar.x0, botBar.x1), `boss ${mode} @${size}px bottom bar matches top bar right X`).toBeCloseTo(
+          topRightX,
+          6,
+        );
+
+        const hexXs = hexSegs.flatMap((s) => [s.x0, s.x1]);
+        const hexLeftMidX = Math.min(...hexXs);
+        const hexRightMidX = Math.max(...hexXs);
+        expect(hexLeftMidX - cx, `boss ${mode} @${size}px hex side vertices mirror-symmetric`).toBeCloseTo(
+          -(hexRightMidX - cx),
+          6,
+        );
+
+        // Verify twin horns attach seamlessly to upper hex corners and flare upward & outward symmetrically
+        const leftHorn = requireDefined(
+          hornSegs.find((s) => Math.min(s.x0, s.x1) < cx),
+          `boss ${mode} @${size}px left horn`,
+        );
+        const rightHorn = requireDefined(
+          hornSegs.find((s) => Math.max(s.x0, s.x1) > cx),
+          `boss ${mode} @${size}px right horn`,
+        );
+        expect(leftHorn.x0, `boss ${mode} @${size}px left horn root X matches upper-left hex corner`).toBeCloseTo(
+          topLeftX,
+          6,
+        );
+        expect(leftHorn.y0, `boss ${mode} @${size}px left horn root Y matches top hex bar`).toBeCloseTo(topBarY, 6);
+        expect(rightHorn.x0, `boss ${mode} @${size}px right horn root X matches upper-right hex corner`).toBeCloseTo(
+          topRightX,
+          6,
+        );
+        expect(rightHorn.y0, `boss ${mode} @${size}px right horn root Y matches top hex bar`).toBeCloseTo(topBarY, 6);
+        expect(leftHorn.x1 - cx, `boss ${mode} @${size}px horn tips horizontally symmetric`).toBeCloseTo(
+          -(rightHorn.x1 - cx),
+          6,
+        );
+        expect(leftHorn.y1, `boss ${mode} @${size}px horn tips equal Y`).toBeCloseTo(rightHorn.y1, 6);
+        expect(leftHorn.y1, `boss ${mode} @${size}px horns rise above top hex bar`).toBeLessThan(topBarY - lw * 0.5);
+        expect(Math.abs(leftHorn.x1 - cx), `boss ${mode} @${size}px horns flare outward beyond upper corners`).toBeGreaterThan(
+          Math.abs(topLeftX - cx),
+        );
+
+        // Parse inner diamond vertices and verify symmetry & centering between top & bottom inner stroke edges
+        const diaMinX = Math.min(...diamondPts.map((p) => p.x));
+        const diaMaxX = Math.max(...diamondPts.map((p) => p.x));
+        const diaMinY = Math.min(...diamondPts.map((p) => p.y));
+        const diaMaxY = Math.max(...diamondPts.map((p) => p.y));
+        const diaCx = (diaMinX + diaMaxX) * 0.5;
+        const diaCy = (diaMinY + diaMaxY) * 0.5;
+        const diaRx = (diaMaxX - diaMinX) * 0.5;
+        const diaRy = (diaMaxY - diaMinY) * 0.5;
+        expect(diaCx, `boss ${mode} @${size}px inner diamond centered X`).toBeCloseTo(cx, 6);
+        expect(diaCy, `boss ${mode} @${size}px inner diamond centered cleanly between top & bottom bars`).toBeCloseTo(
+          expectedMidY,
+          6,
+        );
+        expect(diaRx, `boss ${mode} @${size}px inner eye-diamond retains wider-than-tall aspect`).toBeGreaterThan(diaRy);
+        expect(diaRy, `boss ${mode} @${size}px inner diamond remains visibly non-degenerate`).toBeGreaterThan(0.5);
+
+        // 1) Vertical clearance >= 0.90px from BOTH top and bottom hexagon inner stroke edges to inner diamond tips
+        const topInnerEdge = topBarY + halfLw;
+        const botInnerEdge = botBarY - halfLw;
+        const topClearance = diaMinY - topInnerEdge;
+        const botClearance = botInnerEdge - diaMaxY;
+        expect(
+          topClearance,
+          `boss ${mode} @${size}px top vertical clearance (${topClearance.toFixed(4)}px) must be >= 0.90px`,
+        ).toBeGreaterThanOrEqual(0.9);
+        expect(
+          botClearance,
+          `boss ${mode} @${size}px bottom vertical clearance (${botClearance.toFixed(4)}px) must be >= 0.90px`,
+        ).toBeGreaterThanOrEqual(0.9);
+
+        // 2) Horizontal clearance >= 0.90px from hexagon inner side edges (miter-adjusted) to inner diamond side tips
+        const sideDx = hexRightMidX - topRightX;
+        const sideDy = (botBarY - topBarY) * 0.5;
+        const sinHalfSide = sideDy / Math.hypot(sideDx, sideDy);
+        const leftInnerVertexX = hexLeftMidX + halfLw / sinHalfSide;
+        const rightInnerVertexX = hexRightMidX - halfLw / sinHalfSide;
+        const leftHorizClearance = diaMinX - leftInnerVertexX;
+        const rightHorizClearance = rightInnerVertexX - diaMaxX;
+        expect(
+          leftHorizClearance,
+          `boss ${mode} @${size}px left horizontal vertex clearance (${leftHorizClearance.toFixed(4)}px) must be >= 0.90px`,
+        ).toBeGreaterThanOrEqual(0.9);
+        expect(
+          rightHorizClearance,
+          `boss ${mode} @${size}px right horizontal vertex clearance (${rightHorizClearance.toFixed(4)}px) must be >= 0.90px`,
+        ).toBeGreaterThanOrEqual(0.9);
+
+        // 3) Exact perpendicular ink-to-ink clearance >= 0.90px from EVERY diamond vertex to EVERY hexagon & horn segment
+        for (const [vi, vp] of diamondPts.entries()) {
+          for (const [si, seg] of hexSegs.entries()) {
+            const perpClearance = pointToSegDist(vp.x, vp.y, seg.x0, seg.y0, seg.x1, seg.y1) - halfLw;
+            expect(
+              perpClearance,
+              `boss ${mode} @${size}px diamond[${vi}] -> hexSeg[${si}] perpendicular clearance (${perpClearance.toFixed(4)}px) must be >= 0.90px`,
+            ).toBeGreaterThanOrEqual(0.9);
+          }
+          for (const [hi, hseg] of hornSegs.entries()) {
+            const hornClearance = pointToSegDist(vp.x, vp.y, hseg.x0, hseg.y0, hseg.x1, hseg.y1) - halfLw;
+            expect(
+              hornClearance,
+              `boss ${mode} @${size}px diamond[${vi}] -> horn[${hi}] clearance (${hornClearance.toFixed(4)}px) must be >= 0.90px`,
+            ).toBeGreaterThanOrEqual(0.9);
+          }
+        }
+
+        // 4) Strict containment <= size/2 & strictly monotonic extent growth across 6..11.999px
+        const extent = rec.maxStrokeExpandedExtent(cx, cy);
+        expect(extent, `boss ${mode} @${size}px exact stroke-expanded extent <= ${half}`).toBeLessThanOrEqual(half);
+        if (monochrome) {
+          expect(
+            extent,
+            `boss mono @${size}px extent (${extent.toFixed(4)}px) must exceed prior (${prevExtentMono.toFixed(4)}px)`,
+          ).toBeGreaterThan(prevExtentMono);
+          prevExtentMono = extent;
+        } else {
+          expect(
+            extent,
+            `boss color @${size}px extent (${extent.toFixed(4)}px) must exceed prior (${prevExtentColor.toFixed(4)}px)`,
+          ).toBeGreaterThan(prevExtentColor);
+          prevExtentColor = extent;
+        }
+      }
+    }
+
+    // Custom color override at compact 7px suppresses secondary amberPrimary cleanly
+    const tintedBoss7 = createMarkerRecordingCtx();
+    drawRoomMarker(tintedBoss7.ctx, 'boss', cx, cy, 7, { color: PALETTE.jadeBright });
+    expect(tintedBoss7.saveDepth()).toBe(0);
+    expect(new Set(tintedBoss7.paintColors)).toEqual(new Set([PALETTE.jadeBright]));
+
+    // Zero bounding-box cliff across 11.999 -> 12px boundary
+    for (const monochrome of [true, false] as const) {
+      const rec12 = createMarkerRecordingCtx();
+      drawRoomMarker(rec12.ctx, 'boss', cx, cy, 12, monochrome ? { monochrome: true } : undefined);
+      const ext12 = rec12.maxStrokeExpandedExtent(cx, cy);
+      const prev = monochrome ? prevExtentMono : prevExtentColor;
+      expect(
+        ext12,
+        `boss ${monochrome ? 'mono' : 'color'} @12px extent (${ext12.toFixed(4)}px) must exceed @11.999px (${prev.toFixed(4)}px)`,
+      ).toBeGreaterThan(prev);
+    }
+
+    // Exact horizontal mirror symmetry across compact sizes
+    for (const size of [7, 8, 9, 9.6, 10, 11, 11.2] as const) {
+      const dim = Math.round(size);
+      const c = dim * 0.5;
+      const rec = createMarkerRecordingCtx();
+      drawRoomMarker(rec.ctx, 'boss', c, c, size, { monochrome: true });
+      const grid = rec.rasterize1Bit(c, c, size);
+      for (let y = 0; y < dim; y += 1) {
+        for (let x = 0; x < dim; x += 1) {
+          const mirrorCov = requireDefined(
+            grid[y * dim + (dim - 1 - x)],
+            `boss @${size}px mirror pixel (${dim - 1 - x},${y})`,
+          );
+          expect(
+            grid[y * dim + x],
+            `boss @${size}px horizontal mirror symmetry at (${x},${y})`,
+          ).toBeCloseTo(mirrorCov, 5);
+        }
+      }
+    }
+
+    // 4x4 supersampled 1-bit open moat & open horn-valley verification at 7..11px:
+    // lit twin horns separated by an open horn valley (< 0.30), top & bottom bars, lit inner diamond,
+    // and crisp open moat (< 0.30) on all 4 sides
+    const bossMoatChecks: readonly {
+      readonly size: number;
+      readonly litHorns: readonly (readonly [number, number])[];
+      readonly openHornValley: readonly (readonly [number, number])[];
+      readonly litBars: readonly (readonly [number, number])[];
+      readonly litCore: readonly (readonly [number, number])[];
+      readonly openMoat: readonly (readonly [number, number])[];
+      readonly maxMoatCoverage: number;
+    }[] = [
+      {
+        size: 7,
+        litHorns: [
+          [1, 0],
+          [5, 0],
+        ],
+        openHornValley: [
+          [2, 0],
+          [3, 0],
+          [4, 0],
+        ],
+        litBars: [
+          [2, 1],
+          [3, 1],
+          [4, 1],
+          [2, 6],
+          [3, 6],
+          [4, 6],
+        ],
+        litCore: [
+          [3, 3],
+          [3, 4],
+        ],
+        openMoat: [
+          [2, 2],
+          [3, 2],
+          [4, 2],
+          [2, 3],
+          [4, 3],
+          [2, 4],
+          [4, 4],
+          [2, 5],
+          [3, 5],
+          [4, 5],
+        ],
+        maxMoatCoverage: 0.3,
+      },
+      {
+        size: 8,
+        litHorns: [
+          [1, 0],
+          [6, 0],
+        ],
+        openHornValley: [
+          [2, 0],
+          [3, 0],
+          [4, 0],
+          [5, 0],
+        ],
+        litBars: [
+          [3, 1],
+          [4, 1],
+          [3, 7],
+          [4, 7],
+        ],
+        litCore: [
+          [3, 4],
+          [4, 4],
+        ],
+        openMoat: [
+          [2, 3],
+          [3, 3],
+          [4, 3],
+          [5, 3],
+          [2, 4],
+          [5, 4],
+          [2, 5],
+          [3, 5],
+          [4, 5],
+          [5, 5],
+        ],
+        maxMoatCoverage: 0.2,
+      },
+      {
+        size: 9,
+        litHorns: [
+          [1, 0],
+          [7, 0],
+          [1, 1],
+          [7, 1],
+        ],
+        openHornValley: [
+          [3, 0],
+          [4, 0],
+          [5, 0],
+          [3, 1],
+          [4, 1],
+          [5, 1],
+        ],
+        litBars: [
+          [4, 2],
+          [4, 8],
+        ],
+        litCore: [
+          [4, 4],
+          [4, 5],
+        ],
+        openMoat: [
+          [3, 3],
+          [4, 3],
+          [5, 3],
+          [2, 4],
+          [3, 4],
+          [5, 4],
+          [6, 4],
+          [2, 5],
+          [6, 5],
+          [3, 6],
+          [4, 6],
+          [5, 6],
+        ],
+        maxMoatCoverage: 0.2,
+      },
+      {
+        size: 10,
+        litHorns: [
+          [1, 0],
+          [8, 0],
+          [1, 1],
+          [8, 1],
+        ],
+        openHornValley: [
+          [3, 0],
+          [4, 0],
+          [5, 0],
+          [6, 0],
+          [3, 1],
+          [4, 1],
+          [5, 1],
+          [6, 1],
+        ],
+        litBars: [
+          [4, 2],
+          [5, 2],
+          [4, 9],
+          [5, 9],
+        ],
+        litCore: [
+          [4, 5],
+          [5, 5],
+        ],
+        openMoat: [
+          [3, 3],
+          [4, 3],
+          [5, 3],
+          [6, 3],
+          [2, 5],
+          [3, 5],
+          [6, 5],
+          [7, 5],
+          [3, 7],
+          [4, 7],
+          [5, 7],
+          [6, 7],
+        ],
+        maxMoatCoverage: 0.2,
+      },
+      {
+        size: 11,
+        litHorns: [
+          [1, 0],
+          [9, 0],
+          [1, 1],
+          [9, 1],
+        ],
+        openHornValley: [
+          [4, 0],
+          [5, 0],
+          [6, 0],
+          [4, 1],
+          [5, 1],
+          [6, 1],
+        ],
+        litBars: [
+          [5, 2],
+          [5, 10],
+        ],
+        litCore: [
+          [5, 5],
+          [4, 6],
+          [5, 6],
+          [6, 6],
+        ],
+        openMoat: [
+          [3, 4],
+          [4, 4],
+          [5, 4],
+          [6, 4],
+          [7, 4],
+          [3, 5],
+          [7, 5],
+          [2, 6],
+          [3, 6],
+          [7, 6],
+          [8, 6],
+          [4, 8],
+          [5, 8],
+          [6, 8],
+        ],
+        maxMoatCoverage: 0.2,
+      },
+    ];
+    for (const chk of bossMoatChecks) {
+      const rec = createMarkerRecordingCtx();
+      const c = chk.size * 0.5;
+      drawRoomMarker(rec.ctx, 'boss', c, c, chk.size, { monochrome: true });
+      const grid = rec.rasterize1Bit(c, c, chk.size);
+      // Analytical continuous-coverage guard at @9px: top bar upper edge must sit >= 1.75px so row-1 valley bleed stays <= 0.25 even under fine MSAA
+      if (chk.size === 9) {
+        const topBarY9 = Math.min(
+          ...rec.recordedStrokeSegments
+            .filter((s) => s.strokeIndex === 0 && Math.abs(s.y0 - s.y1) < 1e-6)
+            .map((s) => s.y0),
+        );
+        const halfLw9 = requireDefined(rec.strokeLineWidths[0], 'boss @9px hexagon lineWidth') * 0.5;
+        expect(
+          2.0 - (topBarY9 - halfLw9),
+          'boss @9px analytical continuous top-bar bleed into valley row 1 must stay <= 0.25',
+        ).toBeLessThanOrEqual(0.25);
+      }
+      for (const [hx, hy] of chk.litHorns) {
+        expect(grid[hy * chk.size + hx], `boss @${chk.size}px lit horn (${hx},${hy})`).toBeGreaterThanOrEqual(0.35);
+      }
+      for (const [vx, vy] of chk.openHornValley) {
+        expect(
+          grid[vy * chk.size + vx],
+          `boss @${chk.size}px open horn valley (${vx},${vy}) must stay < 0.30 between twin horns`,
+        ).toBeLessThan(0.3);
+      }
+      for (const [bx, by] of chk.litBars) {
+        expect(grid[by * chk.size + bx], `boss @${chk.size}px lit hex bar (${bx},${by})`).toBeGreaterThanOrEqual(0.35);
+      }
+      for (const [dx, dy] of chk.litCore) {
+        expect(grid[dy * chk.size + dx], `boss @${chk.size}px lit inner diamond (${dx},${dy})`).toBeGreaterThanOrEqual(
+          0.35,
+        );
+      }
+      for (const [mx, my] of chk.openMoat) {
+        expect(grid[my * chk.size + mx], `boss @${chk.size}px open moat (${mx},${my})`).toBeLessThan(
+          chk.maxMoatCoverage,
+        );
+      }
+    }
+
+    // Live 1x DPR integer-centered minimap cell alignment at 7px (4, 4) on 8x8 grid:
+    // crisp twin horns separated by an open horn valley (< 0.30), single-row crisp top bar,
+    // crisp open moat (< 0.15 cardinal, < 0.30 diagonal) separating inner diamond from frame, and mirror symmetry
+    const boss7Int = createMarkerRecordingCtx();
+    drawRoomMarker(boss7Int.ctx, 'boss', 4, 4, 7, { monochrome: true });
+    const boss7IntGrid = boss7Int.rasterize1Bit(4, 4, 8);
+    for (let y = 0; y < 8; y += 1) {
+      for (let x = 0; x < 8; x += 1) {
+        const mirrorCov = requireDefined(
+          boss7IntGrid[y * 8 + (7 - x)],
+          `boss @7px int-center mirror pixel (${7 - x},${y})`,
+        );
+        expect(
+          boss7IntGrid[y * 8 + x],
+          `boss @7px int-center horizontal mirror symmetry at (${x},${y})`,
+        ).toBeCloseTo(mirrorCov, 5);
+      }
+    }
+    for (const [hx, hy] of [
+      [1, 0],
+      [6, 0],
+    ] as const) {
+      expect(boss7IntGrid[hy * 8 + hx], `boss @7px int-center lit horn tip (${hx},${hy})`).toBeGreaterThanOrEqual(0.35);
+    }
+    for (const [hx, hy] of [
+      [1, 1],
+      [6, 1],
+    ] as const) {
+      expect(boss7IntGrid[hy * 8 + hx], `boss @7px int-center lit horn (${hx},${hy})`).toBeGreaterThanOrEqual(0.5);
+    }
+    for (const [vx, vy] of [
+      [3, 1],
+      [4, 1],
+    ] as const) {
+      expect(
+        boss7IntGrid[vy * 8 + vx],
+        `boss @7px int-center open horn valley (${vx},${vy}) must stay < 0.30 so twin horns do not fuse into a flat bar`,
+      ).toBeLessThan(0.3);
+    }
+    for (const [bx, by] of [
+      [3, 2],
+      [4, 2],
+    ] as const) {
+      expect(boss7IntGrid[by * 8 + bx], `boss @7px int-center crisp top hex bar (${bx},${by})`).toBeGreaterThanOrEqual(
+        0.5,
+      );
+    }
+    for (const [bx, by] of [
+      [3, 6],
+      [4, 6],
+    ] as const) {
+      expect(
+        boss7IntGrid[by * 8 + bx],
+        `boss @7px int-center lit bottom hex bar (${bx},${by})`,
+      ).toBeGreaterThanOrEqual(0.35);
+    }
+    for (const [dx, dy] of [
+      [3, 4],
+      [4, 4],
+    ] as const) {
+      expect(boss7IntGrid[dy * 8 + dx], `boss @7px int-center lit inner diamond (${dx},${dy})`).toBeGreaterThanOrEqual(
+        0.5,
+      );
+    }
+    for (const [mx, my] of [
+      [3, 3],
+      [4, 3],
+      [2, 4],
+      [5, 4],
+      [3, 5],
+      [4, 5],
+    ] as const) {
+      expect(
+        boss7IntGrid[my * 8 + mx],
+        `boss @7px int-center open cardinal moat (${mx},${my}) separating diamond from frame`,
+      ).toBeLessThan(0.15);
+    }
+    for (const [mx, my] of [
+      [2, 3],
+      [5, 3],
+      [2, 5],
+      [5, 5],
+    ] as const) {
+      expect(
+        boss7IntGrid[my * 8 + mx],
+        `boss @7px int-center open inner corner moat (${mx},${my})`,
+      ).toBeLessThan(0.3);
+    }
+
+    // Live HUD legend alignment at 11px integer center (6, 6) on 12x12 grid (hud.ts drawRoomMarker(ctx, marker, 6, 6, 11))
+    const boss11Legend = createMarkerRecordingCtx();
+    drawRoomMarker(boss11Legend.ctx, 'boss', 6, 6, 11, { monochrome: true });
+    const boss11LegendGrid = boss11Legend.rasterize1Bit(6, 6, 12);
+    for (const [hx, hy] of [
+      [2, 1],
+      [9, 1],
+    ] as const) {
+      expect(boss11LegendGrid[hy * 12 + hx], `boss @11px legend lit horn (${hx},${hy})`).toBeGreaterThanOrEqual(0.5);
+    }
+    for (const [vx, vy] of [
+      [4, 1],
+      [5, 1],
+      [6, 1],
+      [7, 1],
+    ] as const) {
+      expect(boss11LegendGrid[vy * 12 + vx], `boss @11px legend open horn valley (${vx},${vy})`).toBeLessThan(0.15);
+    }
+    for (const [vx, vy] of [
+      [4, 2],
+      [5, 2],
+      [6, 2],
+      [7, 2],
+    ] as const) {
+      expect(boss11LegendGrid[vy * 12 + vx], `boss @11px legend open upper valley notch (${vx},${vy})`).toBeLessThan(
+        0.3,
+      );
+    }
+    for (const [bx, by] of [
+      [4, 3],
+      [5, 3],
+      [6, 3],
+      [7, 3],
+    ] as const) {
+      expect(boss11LegendGrid[by * 12 + bx], `boss @11px legend crisp single-row top bar (${bx},${by})`).toBeGreaterThanOrEqual(
+        0.75,
+      );
+    }
+    for (const [dx, dy] of [
+      [5, 6],
+      [6, 6],
+      [5, 7],
+      [6, 7],
+    ] as const) {
+      expect(boss11LegendGrid[dy * 12 + dx], `boss @11px legend lit core (${dx},${dy})`).toBeGreaterThanOrEqual(0.5);
+    }
+    for (const [mx, my] of [
+      [4, 4],
+      [5, 4],
+      [6, 4],
+      [7, 4],
+      [4, 6],
+      [7, 6],
+      [4, 8],
+      [5, 8],
+      [6, 8],
+      [7, 8],
+    ] as const) {
+      expect(boss11LegendGrid[my * 12 + mx], `boss @11px legend open moat (${mx},${my})`).toBeLessThan(0.2);
+    }
+
+    // 2D 16-phase subpixel resilience at 7px across (cx, cy) in {3.5, 3.75, 4.0, 4.25}^2:
+    // both vertical (top bar -> top moat -> core -> bot moat -> bot bar) and horizontal (left wall -> moat -> core -> moat -> right wall)
+    for (const subCx of [3.5, 3.75, 4.0, 4.25] as const) {
+      for (const subCy of [3.5, 3.75, 4.0, 4.25] as const) {
+        const subRec = createMarkerRecordingCtx();
+        drawRoomMarker(subRec.ctx, 'boss', subCx, subCy, 7, { monochrome: true });
+        const subGrid = subRec.rasterize1Bit(4, 4, 8);
+        const subCell = (gx: number, gy: number): number =>
+          requireDefined(subGrid[gy * 8 + gx], `boss @7px subpixel (${subCx},${subCy}) cell (${gx},${gy})`);
+        const col = Math.floor(subCx);
+        let stageV = 0; // 0=top bar, 1=top moat, 2=core, 3=bot moat, 4=bot bar, 5=done
+        for (let gy = 0; gy < 8; gy += 1) {
+          const cov = subCell(col, gy);
+          if (stageV === 0 && cov >= 0.35) stageV = 1;
+          else if (stageV === 1 && cov < 0.3) stageV = 2;
+          else if (stageV === 2 && cov >= 0.35) stageV = 3;
+          else if (stageV === 3 && cov < 0.3) stageV = 4;
+          else if (stageV === 4 && cov >= 0.35) stageV = 5;
+        }
+        expect(
+          stageV,
+          `boss @7px subpixel phase (${subCx},${subCy}) must render top bar -> top moat -> core -> bottom moat -> bottom bar`,
+        ).toBe(5);
+
+        const subDiaPts = requireDefined(
+          subRec.recordedFillPolygons[0],
+          `boss @7px subpixel (${subCx},${subCy}) inner diamond polygon`,
+        );
+        const subDiaCy =
+          (Math.min(...subDiaPts.map((p) => p.y)) + Math.max(...subDiaPts.map((p) => p.y))) * 0.5;
+        const row = Math.floor(subDiaCy);
+        let stageH = 0; // 0=left wall, 1=left moat, 2=core, 3=right moat, 4=right wall, 5=done
+        for (let gx = 0; gx < 8; gx += 1) {
+          const cov = subCell(gx, row);
+          if (stageH === 0 && cov >= 0.35) stageH = 1;
+          else if (stageH === 1 && cov < 0.3) stageH = 2;
+          else if (stageH === 2 && cov >= 0.35) stageH = 3;
+          else if (stageH === 3 && cov < 0.3) stageH = 4;
+          else if (stageH === 4 && cov >= 0.35) stageH = 5;
+        }
+        expect(
+          stageH,
+          `boss @7px subpixel phase (${subCx},${subCy}) must render left wall -> left moat -> core -> right moat -> right wall`,
+        ).toBe(5);
+
+        // Twin horns separated by an open horn valley (< 0.30) must survive all 16/16 2D subpixel phases
+        let bestSubHorn = 0;
+        for (const hornRow of [0, 1] as const) {
+          const valleyMax = Math.max(subCell(3, hornRow), subCell(4, hornRow));
+          if (valleyMax < 0.3) {
+            const leftHornMax = Math.max(subCell(0, hornRow), subCell(1, hornRow), subCell(2, hornRow));
+            const rightHornMax = Math.max(subCell(5, hornRow), subCell(6, hornRow), subCell(7, hornRow));
+            bestSubHorn = Math.max(bestSubHorn, Math.min(leftHornMax, rightHornMax));
+          }
+        }
+        expect(
+          bestSubHorn,
+          `boss @7px subpixel phase (${subCx},${subCy}) must preserve both twin horns (>= 0.35) across an open valley (< 0.30)`,
+        ).toBeGreaterThanOrEqual(0.35);
+      }
+    }
+  });
+
   it('maintains 11/11 distinct 1-bit rasterized silhouettes and pairwise IoU/Hamming separation at 7px, 8px, and fractional live minimap sizes (9.6px, 11.2px)', () => {
     const newSet = new Set<string>(NEW_SPECIAL_MARKERS);
-    const symCheckedSet = new Set<string>(['entrance', 'encounter', 'relic', 'sanctuary', ...NEW_SPECIAL_MARKERS]);
+    const symCheckedSet = new Set<string>([
+      'entrance',
+      'encounter',
+      'relic',
+      'sanctuary',
+      'boss',
+      ...NEW_SPECIAL_MARKERS,
+    ]);
 
     for (const size of [7, 8, 9.6, 11.2] as const) {
       const dim = Math.round(size);
@@ -2997,7 +3767,7 @@ describe('RoomMarker 1-bit emblem renderer (all 11 active markers across 11/16/2
         }
         expect(litCount, `${marker} @${size}px visible 1-bit foreground pixels`).toBeGreaterThan(8);
 
-        // Preserve horizontal mirror symmetry on entrance, relic, and all 5 new markers at compact minimap sizes
+        // Preserve horizontal mirror symmetry on all 10 horizontally symmetric active markers (all except exit) at compact minimap sizes
         if (symCheckedSet.has(marker)) {
           for (let y = 0; y < dim; y += 1) {
             for (let x = 0; x < dim; x += 1) {
@@ -3026,7 +3796,7 @@ describe('RoomMarker 1-bit emblem renderer (all 11 active markers across 11/16/2
       expect(exactSignatures.size, `@${size}px 11 distinct exact silhouettes`).toBe(11);
       expect(bitmapSignatures.size, `@${size}px 11 distinct 1-bit bitmaps`).toBe(11);
 
-      const maxAllIou = size === 7 ? 0.66 : size === 8 ? 0.62 : 0.62;
+      const maxAllIou = size === 7 ? 0.66 : 0.62;
       const minAllHamming = size === 7 ? 11 : size === 8 ? 12 : size === 9.6 ? 16 : 24;
       const maxNewIou = size === 7 ? 0.55 : 0.52;
       const minNewHamming = size === 7 ? 12 : size === 8 ? 14 : 22;
@@ -3261,6 +4031,40 @@ describe('RoomMarker 1-bit emblem renderer (all 11 active markers across 11/16/2
       ...sanc12.recordedFillPolygons[0]!.map((p) => Math.hypot(p.x - 48, p.y - 48)),
     );
     expect(sanc12MaxR, 'sanctuary @12px keeps legacy 0.58*r outerStar tip').toBeCloseTo(0.58 * r12, 9);
+
+    // Explicit size=12 boundary lock for boss: compact round cap & compact hex/diamond must NOT leak to size=12
+    const boss12 = createMarkerRecordingCtx();
+    drawRoomMarker(boss12.ctx, 'boss', 48, 48, 12);
+    expect(boss12.strokeLineCaps, 'boss @12px keeps legacy square caps on both strokes').toEqual([
+      'square',
+      'square',
+    ]);
+    const boss12Hex = boss12.recordedStrokeSegments.filter((s) => s.strokeIndex === 0);
+    const boss12Horns = boss12.recordedStrokeSegments.filter((s) => s.strokeIndex === 1);
+    expect(boss12Hex).toHaveLength(6);
+    expect(boss12Horns).toHaveLength(2);
+    const boss12HexYs = boss12Hex.flatMap((s) => [s.y0 - 48, s.y1 - 48]);
+    const boss12HexXs = boss12Hex.flatMap((s) => [s.x0 - 48, s.x1 - 48]);
+    expect(Math.min(...boss12HexYs), 'boss @12px keeps legacy -0.50*r topY').toBeCloseTo(-0.50 * r12, 9);
+    expect(Math.max(...boss12HexYs), 'boss @12px keeps legacy 0.78*r botY').toBeCloseTo(0.78 * r12, 9);
+    expect(Math.max(...boss12HexXs), 'boss @12px keeps legacy 0.82*r hexMidX').toBeCloseTo(0.82 * r12, 9);
+    const boss12FirstHorn = requireDefined(boss12Horns[0], 'boss @12px first horn segment');
+    expect(boss12FirstHorn.y1 - 48, 'boss @12px keeps legacy -0.94*r hornY').toBeCloseTo(-0.94 * r12, 9);
+    expect(boss12.recordedFillPolygons).toHaveLength(1);
+    const boss12Dia = requireDefined(boss12.recordedFillPolygons[0], 'boss @12px inner diamond polygon');
+    expect(boss12Dia).toHaveLength(4);
+    expect(
+      (Math.max(...boss12Dia.map((p) => p.x)) - Math.min(...boss12Dia.map((p) => p.x))) * 0.5,
+      'boss @12px keeps legacy 0.36*r inner diamond rx',
+    ).toBeCloseTo(0.36 * r12, 9);
+    expect(
+      (Math.max(...boss12Dia.map((p) => p.y)) - Math.min(...boss12Dia.map((p) => p.y))) * 0.5,
+      'boss @12px keeps legacy 0.26*r inner diamond ry',
+    ).toBeCloseTo(0.26 * r12, 9);
+    expect(
+      (Math.max(...boss12Dia.map((p) => p.y)) + Math.min(...boss12Dia.map((p) => p.y))) * 0.5 - 48,
+      'boss @12px keeps legacy 0.14*r inner diamond cy',
+    ).toBeCloseTo(0.14 * r12, 9);
   });
 
   it('enforces explicit multi-segment geometry for secret (zero setLineDash) and exact locked PALETTE colors for all 11 markers', () => {

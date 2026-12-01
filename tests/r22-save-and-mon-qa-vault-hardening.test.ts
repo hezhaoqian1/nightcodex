@@ -1024,8 +1024,26 @@ describe('R22 Findings 1 & 4 + mon-qa [18:11] & R23 [P1-1] Vault Hardening + mon
           ),
         },
       };
-      // Wait 1: chasing encounter steps 1 tile from fleeEncStartPos onto vault0.pos
-      const chaserOnVault = step(stagedChaser, { type: 'wait' }, CONTENT_PACK);
+      // dev-world @ 24303a7 active-POI avoidance: advanceEncounters MUST NOT push a chasing
+      // encounter onto an active unopened vault tile — it detours around vault0.pos instead.
+      const chaserAvoidedUnopened = step(stagedChaser, { type: 'wait' }, CONTENT_PACK);
+      expect(chaserAvoidedUnopened.phase).toBe('explore');
+      expect(chaserAvoidedUnopened.dungeon.encounters[0]!.pos).not.toEqual(vault0.pos);
+      expect(chaserAvoidedUnopened.dungeon.encounters[0]!.aiState).toBe('chasing');
+
+      // Once vault0 is already opened (inactive POI per dev-world @ 24303a7), a real step()
+      // chasing non-boss encounter can still traverse vault0.pos -> battle -> flee -> idle on vault0.pos.
+      const stagedChaserOnOpenedVault: RunState = {
+        ...stagedChaser,
+        dungeon: {
+          ...stagedChaser.dungeon,
+          vaults: stagedChaser.dungeon.vaults!.map((v) =>
+            v.id === vault0.id ? { ...v, opened: true } : v,
+          ),
+        },
+      };
+      // Wait 1: chasing encounter steps 1 tile from fleeEncStartPos onto the opened vault0.pos
+      const chaserOnVault = step(stagedChaserOnOpenedVault, { type: 'wait' }, CONTENT_PACK);
       expect(chaserOnVault.phase).toBe('explore');
       expect(chaserOnVault.dungeon.encounters[0]!.pos).toEqual(vault0.pos);
       expect(chaserOnVault.dungeon.encounters[0]!.aiState).toBe('chasing');

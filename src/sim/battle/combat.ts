@@ -2072,7 +2072,7 @@ function resolveSpeedOrderedBattleTurn(
         damageTaken,
         creaturesLost,
         deathFloor: state.floor,
-        deathCause,
+        deathCause: resolveBossBattleDeathCause(battle.isBoss, enemies, deathCause, bossState?.bossUid),
       },
       lastEvents: events,
     };
@@ -4144,7 +4144,7 @@ export function handleBattleSwitch(
               damageTaken,
               creaturesLost,
               deathFloor: state.floor,
-              deathCause: 'passive_counter',
+              deathCause: resolveBossBattleDeathCause(state.battle.isBoss, enemies, 'passive_counter', bossState?.bossUid),
             },
             lastEvents: events,
           };
@@ -4908,4 +4908,21 @@ function pruneTriggeredOnceKeysToParticipants(
     }
   }
   return pruned;
+}
+
+function resolveBossBattleDeathCause(
+  isBoss: boolean,
+  enemies: readonly CreatureInstance[],
+  fallbackCause: string,
+  bossUid?: string,
+): string {
+  if (!isBoss) {
+    return fallbackCause;
+  }
+  const bossLead =
+    bossUid !== undefined ? enemies.find((enemy) => enemy.uid === bossUid) ?? enemies[0] : enemies[0];
+  const bossSpeciesId = bossLead?.speciesId;
+  return typeof bossSpeciesId === 'string' && bossSpeciesId.trim().length > 0
+    ? bossSpeciesId
+    : fallbackCause;
 }

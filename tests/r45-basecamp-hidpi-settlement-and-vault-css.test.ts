@@ -1036,8 +1036,8 @@ describe('R45-C Item 4: Non-wrapping Tab stopImmediatePropagation in codexModal 
 
     const card = activeEnv.host.findByClass('nc-pact-replace-card')!;
     const focusables = card.querySelectorAll('button:not([disabled])');
-    // slot 1, slot 2, cancelBtn -> 3 focusables
-    expect(focusables).toHaveLength(3);
+    // slot 1, slot 2, codexOnlyBtn ([0]), cancelBtn -> 4 focusables
+    expect(focusables).toHaveLength(4);
 
     const middleBtn = focusables[1]!;
     middleBtn.focus();
