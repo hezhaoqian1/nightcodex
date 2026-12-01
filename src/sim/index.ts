@@ -3601,14 +3601,49 @@ function buildDungeonConfig(
       bossEntries.push(entry);
     } else if (entry.tier === 'elite') {
       eliteEntries.push(entry);
-      for (let w = 0; w < weight; w += 1) {
-        eliteSpeciesPool.push(speciesId);
-      }
     } else {
       commonEntries.push(entry);
       for (let w = 0; w < weight; w += 1) {
         commonSpeciesPool.push(speciesId);
       }
+    }
+  }
+
+  // Canonicalize non-boss overworld elite pool leads to each authored encounter's front slot when
+  // that frontline species uniquely identifies the same elite encounter on this floor, while keeping
+  // `eliteEntries` intact so Floor 5 boss promotion still rotates across all rare guardians.
+  const eliteIdentityFor = (entry: FloorEncounterEntry): string => {
+    const encId = entry.encounterId?.trim() ?? '';
+    return encId.length > 0 ? `id:${encId}` : `slots:${encounterSlotsCanonicalKey(entry.enemySlots)}`;
+  };
+  const eliteIdentitiesBySpecies = new Map<string, Set<string>>();
+  for (const entry of eliteEntries) {
+    const sp = entry.speciesId.trim();
+    const idKey = eliteIdentityFor(entry);
+    let ids = eliteIdentitiesBySpecies.get(sp);
+    if (ids === undefined) {
+      ids = new Set<string>();
+      eliteIdentitiesBySpecies.set(sp, ids);
+    }
+    ids.add(idKey);
+  }
+  for (const entry of eliteEntries) {
+    const speciesId = entry.speciesId.trim();
+    const weight = Math.max(1, Math.min(MAX_ENCOUNTER_ENTRY_WEIGHT, Math.floor(entry.weight)));
+    const firstSlot =
+      entry.enemySlots !== undefined && entry.enemySlots.length > 0 ? entry.enemySlots[0] : undefined;
+    const frontSpeciesId = firstSlot !== undefined && firstSlot.row === 'front' ? firstSlot.speciesId.trim() : '';
+    const frontIds = frontSpeciesId.length > 0 ? eliteIdentitiesBySpecies.get(frontSpeciesId) : undefined;
+    const poolSpeciesId =
+      frontSpeciesId.length > 0 &&
+      frontSpeciesId !== speciesId &&
+      frontIds !== undefined &&
+      frontIds.size === 1 &&
+      frontIds.has(eliteIdentityFor(entry))
+        ? frontSpeciesId
+        : speciesId;
+    for (let w = 0; w < weight; w += 1) {
+      eliteSpeciesPool.push(poolSpeciesId);
     }
   }
 
@@ -4057,16 +4092,21 @@ function hashEncounterSelectionUint32(
   return h >>> 0;
 }
 
+function encounterSlotsCanonicalKey(
+  slots: readonly FloorEncounterEnemySlot[] | undefined,
+): string {
+  return slots !== undefined && slots.length > 0
+    ? slots
+        .map(
+          (slot) =>
+            `${slot.speciesId.trim()}:${slot.row}:${String(Math.floor(slot.levelScaleBp ?? 0))}:${String(Math.floor(slot.extraShield ?? 0))}`,
+        )
+        .join(',')
+    : '';
+}
+
 function encounterEntryCanonicalKey(entry: FloorEncounterEntry): string {
-  const slotsKey =
-    entry.enemySlots !== undefined && entry.enemySlots.length > 0
-      ? entry.enemySlots
-          .map(
-            (slot) =>
-              `${slot.speciesId.trim()}:${slot.row}:${String(Math.floor(slot.levelScaleBp ?? 0))}:${String(Math.floor(slot.extraShield ?? 0))}`,
-          )
-          .join(',')
-      : '';
+  const slotsKey = encounterSlotsCanonicalKey(entry.enemySlots);
   const floorMinKey = String(Math.max(0, Math.floor(entry.floorMin))).padStart(6, '0');
   const floorMaxKey = String(Math.max(0, Math.floor(entry.floorMax))).padStart(6, '0');
   const weightKey = String(clampEncounterEntryWeight(entry.weight)).padStart(6, '0');
@@ -4145,9 +4185,17 @@ function resolveEncounterEnemySlots(
   ): readonly FloorEncounterEnemySlot[] | undefined => {
     const tierEntries = activeWithSlots.filter((entry) => entry.tier === tier);
     const chosen = pickWeightedEncounterEntry(tierEntries, seed, floor, encounter.id, tier);
-    return chosen?.enemySlots !== undefined
-      ? alignEncounterSlotsToLead(chosen.enemySlots, leadSpeciesId)
-      : undefined;
+    if (chosen?.enemySlots === undefined) {
+      return undefined;
+    }
+    // Preserve authored [front, back] slots on non-boss elite encounters (e.g. double-rare elites)
+    // so secondary co-guardian entries never demote the primary frontline attacker into the back row.
+    // Boss encounters (including Floor 5 elite-fallback bosses) and malformed non-front slot[0] entries
+    // still align the announced lead species to enemies[0] (front).
+    if (encounter.tier === 'elite' && chosen.enemySlots[0]?.row === 'front') {
+      return chosen.enemySlots;
+    }
+    return alignEncounterSlotsToLead(chosen.enemySlots, leadSpeciesId);
   };
   const exact = pickAlignedForTier(encounter.tier);
   if (exact !== undefined) {
