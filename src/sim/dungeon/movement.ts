@@ -82,6 +82,9 @@ const BFS_NEIGHBORS: readonly Point[] = [
  * - Unused blood-pact altar on target tile -> player steps onto the tile
  *   (`moved: true`, `outcome: 'altar'`, `altarId`, FOV updated). Used altars
  *   are walked over freely as `'moved'`.
+ * - Unresolved elite trial chamber on target tile -> player steps onto the tile
+ *   (`moved: true`, `outcome: 'elite_trial'`, `eliteTrialId`, FOV updated).
+ *   Resolved elite trials are walked over freely as `'moved'`.
  * - `'stairs_down'` on target tile -> player steps onto the tile (`moved: true`,
  *   `outcome: 'stairs'`, FOV updated).
  * - Active corridor trap (`!triggered && !disarmed`) on target tile -> player
@@ -188,6 +191,32 @@ export function movePlayer(floor: DungeonFloor, dir: Direction): MoveResult {
       moved: true,
       outcome: 'altar',
       altarId: altar.id,
+    };
+  }
+
+  const eliteTrial = Array.isArray(movedFloor.eliteTrials)
+    ? movedFloor.eliteTrials.find(
+        (t) =>
+          t !== undefined &&
+          t !== null &&
+          typeof t === 'object' &&
+          !Array.isArray(t) &&
+          typeof t.id === 'string' &&
+          t.resolved === false &&
+          t.pos !== undefined &&
+          t.pos !== null &&
+          typeof t.pos === 'object' &&
+          !Array.isArray(t.pos) &&
+          t.pos.x === targetX &&
+          t.pos.y === targetY,
+      )
+    : undefined;
+  if (eliteTrial !== undefined) {
+    return {
+      floor: movedFloor,
+      moved: true,
+      outcome: 'elite_trial',
+      eliteTrialId: eliteTrial.id,
     };
   }
 
@@ -363,6 +392,43 @@ export function markAltarUsed(
   return {
     ...floor,
     altars,
+  };
+}
+
+/**
+ * Pure helper to mark an elite trial chamber resolved.
+ * Idempotent and never mutates the input floor.
+ */
+export function markEliteTrialResolved(
+  floor: DungeonFloor,
+  eliteTrialId: string,
+): DungeonFloor {
+  if (typeof eliteTrialId !== 'string') {
+    return floor;
+  }
+  const existingList = floor.eliteTrials;
+  if (!Array.isArray(existingList)) {
+    return floor;
+  }
+  const idx = existingList.findIndex(
+    (t) =>
+      t !== undefined &&
+      t !== null &&
+      typeof t === 'object' &&
+      !Array.isArray(t) &&
+      typeof t.id === 'string' &&
+      t.id === eliteTrialId &&
+      t.resolved === false,
+  );
+  if (idx === -1) {
+    return floor;
+  }
+  const eliteTrials = existingList.map((t, i) =>
+    i === idx ? { ...t, resolved: true } : t,
+  );
+  return {
+    ...floor,
+    eliteTrials,
   };
 }
 
