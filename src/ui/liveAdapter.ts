@@ -651,6 +651,7 @@ function computeSelfHpCostDeltaBp(
   triggeredOnceKeys: ReadonlySet<string> | readonly string[] | undefined,
   relics: RunState['relics'] | undefined,
   index: ContentIndex,
+  relicSynergyMode?: boolean,
 ): number {
   if (!Array.isArray(relics) || relics.length === 0) {
     return 0;
@@ -678,6 +679,9 @@ function computeSelfHpCostDeltaBp(
       const val = Number.isFinite(trig.op.value) ? Math.floor(trig.op.value) : 0;
       deltaBp += Math.max(-7500, Math.min(10000, val));
     }
+  }
+  if (relicSynergyMode === true) {
+    deltaBp += resolveActiveRelicSynergyBonuses(relics, index, true).selfHpCostDeltaBp;
   }
   return Math.max(-7500, Math.min(10000, deltaBp));
 }
@@ -719,6 +723,7 @@ function projectUnitSkills(
   relics?: RunState['relics'],
   triggeredOnceKeys?: readonly string[],
   livingEnemies?: readonly CreatureInstance[],
+  relicSynergyMode?: boolean,
 ): readonly SkillSlotView[] {
   const keyHints = ['J', 'K', 'L'] as const;
   const candidateEntries: readonly { readonly skillId: string; readonly rawIndex: number }[] =
@@ -771,6 +776,7 @@ function projectUnitSkills(
           triggeredOnceKeys,
           relics,
           index,
+          relicSynergyMode,
         );
         const scaledBp =
           selfHpCostDeltaBp === 0
@@ -845,6 +851,7 @@ function projectUnitSkills(
             index,
             relics,
             triggeredOnceKeys,
+            relicSynergyMode,
           )
         : undefined;
 
@@ -1304,6 +1311,7 @@ function resolvePreviewAttackerMods(
   relics: RunState['relics'] | undefined,
   triggeredOnceKeys: ReadonlySet<string> | readonly string[] | undefined,
   index: ContentIndex,
+  relicSynergyMode?: boolean,
 ): PreviewAttackerMods {
   let offenseDeltaBp = 0;
   let permOffenseDeltaBp = 0;
@@ -1404,6 +1412,17 @@ function resolvePreviewAttackerMods(
           recordPreviewStatusBonus(trig, statusBonusEntries, onceKey);
         }
       }
+    }
+    if (relicSynergyMode === true) {
+      const synergy = resolveActiveRelicSynergyBonuses(relics, index, true);
+      offenseDeltaBp += synergy.offenseBp;
+      permOffenseDeltaBp += synergy.offenseBp;
+      detonateOffenseDeltaBp += synergy.detonateOffenseBp;
+      permDetonateOffenseDeltaBp += synergy.detonateOffenseBp;
+      echoRatioDeltaBp += synergy.echoRatioDeltaBp;
+      echoDamageDeltaBp += synergy.echoDamageBp;
+      selfHpCostDeltaBp += synergy.selfHpCostDeltaBp;
+      breakWeaknessEnemyStacks += synergy.breakWeaknessEnemyStacks;
     }
   }
 
@@ -1561,6 +1580,7 @@ function simulateSkillImpact(
   index: ContentIndex,
   relics: RunState['relics'] | undefined,
   triggeredOnceKeys: ReadonlySet<string> | readonly string[] | undefined,
+  relicSynergyMode?: boolean,
 ): SimulatedSkillImpact | undefined {
   if (livingEnemies.length === 0 || !Number.isFinite(unit.hp) || unit.hp <= 0) {
     return undefined;
@@ -1627,6 +1647,7 @@ function simulateSkillImpact(
     relics,
     triggeredOnceKeys,
     index,
+    relicSynergyMode,
   );
 
   // Mirror combat.ts:2235 hp_pct recoil applied BEFORE executing damage (affects Ember missing-HP bonus).
@@ -1785,6 +1806,7 @@ function simulateSkillImpact(
         relics,
         simConsumedOnce,
         index,
+        relicSynergyMode,
       );
       executeSimStructuredEffects(
         passiveElement,
@@ -2254,6 +2276,7 @@ function computeSkillImpactPreview(
   index: ContentIndex,
   relics: RunState['relics'] | undefined,
   triggeredOnceKeys: readonly string[] | undefined,
+  relicSynergyMode?: boolean,
 ): SkillImpactPreviewView | undefined {
   const sim = simulateSkillImpact(
     unit,
@@ -2266,6 +2289,7 @@ function computeSkillImpactPreview(
     index,
     relics,
     triggeredOnceKeys,
+    relicSynergyMode,
   );
   if (sim === undefined) {
     return undefined;
@@ -2538,6 +2562,7 @@ function getElementLabelSafe(element: unknown): string | null {
 function computePlayerDefenseBpView(
   relics: RunState['relics'] | undefined,
   index: ContentIndex,
+  relicSynergyMode?: boolean,
 ): number {
   if (!Array.isArray(relics) || relics.length === 0) {
     return BP_UNIT_VIEW;
@@ -2559,6 +2584,9 @@ function computePlayerDefenseBpView(
       }
       defenseReduceBp += clampIntView(trig.op.value, -20000, 7500, 0);
     }
+  }
+  if (relicSynergyMode === true) {
+    defenseReduceBp -= resolveActiveRelicSynergyBonuses(relics, index, true).defenseBp;
   }
   return clampIntView(
     BP_UNIT_VIEW - defenseReduceBp,
@@ -2786,9 +2814,10 @@ function computeEnemyPendingEchoDamageView(
   index: ContentIndex,
   addedPendingByUid?: ReadonlyMap<string, number>,
   enemyOverridesByUid?: ReadonlyMap<string, EnemyEotSimOverride>,
+  relicSynergyMode?: boolean,
 ): number {
   let echoDamage = 0;
-  const defenseBp = computePlayerDefenseBpView(relics, index);
+  const defenseBp = computePlayerDefenseBpView(relics, index, relicSynergyMode);
   for (const enemy of livingEnemies) {
     const ov = enemyOverridesByUid?.get(enemy.uid);
     const enemyCorrodeStacks =
@@ -2859,7 +2888,14 @@ function computeUnitEotWarning(
     corrodeStacks > 0 ? Math.max(1, Math.floor((corrodeStacks * 9 + 2) / 4)) : 0;
 
   const echoDamage = isActive
-    ? computeEnemyPendingEchoDamageView(livingEnemies, state.relics, index)
+    ? computeEnemyPendingEchoDamageView(
+        livingEnemies,
+        state.relics,
+        index,
+        undefined,
+        undefined,
+        state.relicSynergyMode,
+      )
     : 0;
 
   const totalDamage = corrodeDamage + echoDamage;
@@ -3012,7 +3048,7 @@ function simulateUnitSwitchIncoming(
     );
 
     const activeEffSpd = Math.max(1, resolveEffectiveSpd(activeMember));
-    const defenseBp = computePlayerDefenseBpView(state.relics, index);
+    const defenseBp = computePlayerDefenseBpView(state.relics, index, state.relicSynergyMode);
 
     interface QualifiedEnemyIntent {
       readonly intent: EnemyIntent;
@@ -4032,6 +4068,7 @@ function simulateUnitSwitchIncoming(
         state.relics,
         simConsumedOnce,
         index,
+        state.relicSynergyMode,
       );
       let claimedDirectOffenseBp: number | null = null;
       let claimedDetonateOffenseBp: number | null = null;
@@ -4469,6 +4506,7 @@ function simulateUnitSwitchIncoming(
         state.relics,
         simConsumedOnce,
         index,
+        state.relicSynergyMode,
       );
       for (const k of echoMods.echoDamageOnceKeys) {
         simConsumedOnce.add(k);
@@ -6388,6 +6426,7 @@ function simulateUnitSwitchIncoming(
               index,
               undefined,
               echoOverrides,
+              state.relicSynergyMode,
             );
             simEnemy.pendingEcho = 0;
             if (singleEcho <= 0) {
@@ -6778,6 +6817,7 @@ function projectUnit(
   livingEnemies?: readonly CreatureInstance[],
   selectedEnemyForSwitch?: CreatureInstance | null,
   switchIncomingSimCache?: Map<CreatureInstance, SwitchIncomingSimResult>,
+  relicSynergyMode?: boolean,
 ): UnitView {
   const skills =
     side === 'ally'
@@ -6791,6 +6831,7 @@ function projectUnit(
           relics,
           triggeredOnceKeys,
           livingEnemies,
+          relicSynergyMode ?? battleForecastState?.relicSynergyMode,
         )
       : [];
   const statuses = Number.isFinite(unit.hp) && unit.hp > 0 ? projectStatuses(unit.statuses) : [];
@@ -7508,6 +7549,17 @@ export function evaluateRelicSynergiesReadOnly(
       battleStartHostilityDelta: clampSynergyInt(battleStartHostilityDelta, -1000, 1000),
     },
   };
+}
+
+function resolveActiveRelicSynergyBonuses(
+  relics: RunState['relics'] | undefined,
+  index: ContentIndex,
+  relicSynergyMode?: boolean,
+): RelicSynergyAggregatedBonus {
+  if (relicSynergyMode !== true || !Array.isArray(relics) || relics.length === 0) {
+    return EMPTY_SYNERGY_BONUSES_VIEW;
+  }
+  return evaluateRelicSynergiesReadOnly(relics, index.content).bonuses;
 }
 
 /**
@@ -8377,7 +8429,7 @@ const ELITE_TRIAL_KIND_META: Readonly<Record<EliteTrialKind, EliteTrialKindPrese
       tag: '重盾守阵',
       modifierHeadline: '双精锐阵 · 全敌开场护盾 +6',
       modifierDetail:
-        '迎战前后排双精锐异兽；敌方全员开场护盾 +6（前锋另享 +4 基础护盾），宜先破盾压弱。',
+        '迎战前后排双精锐异兽；敌方全员开场护盾 +6（前锋另享随层递进基础护盾 +4~+10），宜先破盾压弱。',
     },
     ember_crucible: {
       title: '残薪试炼',
@@ -8492,15 +8544,22 @@ function projectEliteTrialOffer(
     rewardDetail = `试炼战中结契成功率额外 +15%；胜后存活全队额外回复 20% 气血，本层敌意降低 15 点（${floorHostility}→${hostilityAfter}）。`;
   }
 
+  const floor = Math.max(1, safeNonNegInt(state.floor, 1));
+  const frontBaseExtraShield = 4 + Math.min(6, Math.max(0, floor - 1));
+  const modifierDetail =
+    kind === 'iron_gauntlet'
+      ? `迎战前后排双精锐异兽；敌方全员开场护盾 +6（本层前锋另享 +${frontBaseExtraShield} 基础护盾），宜先破盾压弱。`
+      : kindMeta.modifierDetail;
+
   return {
     eliteTrialId,
-    floor: Math.max(1, safeNonNegInt(state.floor, 1)),
+    floor,
     kind,
     rewardKind,
     title: kindMeta.title,
     tag: kindMeta.tag,
     modifierHeadline: kindMeta.modifierHeadline,
-    modifierDetail: kindMeta.modifierDetail,
+    modifierDetail,
     rewardBadge,
     rewardHeadline,
     rewardDetail,
@@ -9491,6 +9550,8 @@ function formatWhisperForEvent(
           return `${prefix}先择血契古坛 · [1]献血立契 / [2]暂离保留`;
         case 'pending_elite_trial_choice':
           return `${prefix}先择精锐试炼 · [1]迎战试炼 / [2]暂离保留`;
+        case 'cannot_flee_elite_trial':
+          return `${prefix}精锐试炼不可撤退`;
         case 'battle_reward_pending':
           return `${prefix}先择战利遗物 · [1]/[2]/[3]取用或[0]跳过`;
         case 'stacks_lost_mid_turn':
@@ -9860,9 +9921,23 @@ function computeMemberAffixPactBonusBpSumView(
   return bonusBp;
 }
 
+const ELITE_TRIAL_HIGH_BOND_PACT_BONUS_BP_VIEW = 1500;
+
+function computeEliteTrialPactBonusBpView(
+  battle: Pick<BattleState, 'eliteTrialId' | 'eliteTrialRewardKind'> | null | undefined,
+): number {
+  return isRecord(battle) &&
+    typeof battle.eliteTrialId === 'string' &&
+    battle.eliteTrialId.length > 0 &&
+    battle.eliteTrialRewardKind === 'high_bond_sigil'
+    ? ELITE_TRIAL_HIGH_BOND_PACT_BONUS_BP_VIEW
+    : 0;
+}
+
 function computeRelicAndAffixPactBonusBpView(
   state: RunState,
   index: ContentIndex,
+  battle?: BattleState | null,
 ): number {
   const safeMembers =
     isRecord(state.party) && Array.isArray(state.party.members) ? state.party.members : [];
@@ -9871,10 +9946,26 @@ function computeRelicAndAffixPactBonusBpView(
       ? state.party.activeIndex
       : -1;
   const activeMember = safeMembers[activeIdx];
-  const bonusBp =
+  const synergyPactBonusBp = resolveActiveRelicSynergyBonuses(
+    state.relics,
+    index,
+    state.relicSynergyMode,
+  ).pactBonusBp;
+  const profileBonusBp = clampIntView(
     computeRelicOnlyPactBonusBpSumView(state.relics, index) +
-    computeMemberAffixPactBonusBpSumView(activeMember, index);
-  return Math.max(-MAX_PACT_BONUS_BP_VIEW, Math.min(MAX_PACT_BONUS_BP_VIEW, bonusBp));
+      synergyPactBonusBp +
+      computeMemberAffixPactBonusBpSumView(activeMember, index),
+    -MAX_PACT_BONUS_BP_VIEW,
+    MAX_PACT_BONUS_BP_VIEW,
+    0,
+  );
+  const eliteTrialBonusBp = computeEliteTrialPactBonusBpView(battle ?? state.battle);
+  return clampIntView(
+    profileBonusBp + eliteTrialBonusBp,
+    -MAX_PACT_BONUS_BP_VIEW,
+    MAX_PACT_BONUS_BP_VIEW,
+    0,
+  );
 }
 
 function cloneUnitWithPostSwitchState(
@@ -10044,6 +10135,7 @@ function isPassiveSimAffordable(
   relics: RunState['relics'] | undefined,
   onceKeys: ReadonlySet<string>,
   index: ContentIndex,
+  relicSynergyMode?: boolean,
 ): boolean {
   const cost = def.cost;
   if (cost.type === 'none') {
@@ -10065,6 +10157,7 @@ function isPassiveSimAffordable(
       onceKeys,
       relics,
       index,
+      relicSynergyMode,
     );
     const hpCost =
       selfHpCostDeltaBp === 0
@@ -10105,6 +10198,7 @@ function simulateUnitPassivesForTrigger(
   relics: RunState['relics'] | undefined,
   triggeredOnceKeys: ReadonlySet<string>,
   index: ContentIndex,
+  relicSynergyMode?: boolean,
 ): PassiveTriggerSimResult {
   let curCaster = caster;
   let curEnemies: CreatureInstance[] = [...livingEnemies];
@@ -10128,7 +10222,7 @@ function simulateUnitPassivesForTrigger(
     const defaultPrimary = curEnemies.find((e) => e.row === 'front') ?? curEnemies[0];
     const defaultBack = curEnemies.find((e) => e.row === 'back') ?? defaultPrimary;
     const costTarget = def.rowTarget === 'back' ? defaultBack : defaultPrimary;
-    if (!isPassiveSimAffordable(curCaster, def, costTarget, relics, curOnceKeys, index)) {
+    if (!isPassiveSimAffordable(curCaster, def, costTarget, relics, curOnceKeys, index, relicSynergyMode)) {
       continue;
     }
     const sim = simulateSkillImpact(
@@ -10142,6 +10236,7 @@ function simulateUnitPassivesForTrigger(
       index,
       relics,
       curOnceKeys,
+      relicSynergyMode,
     );
     if (sim === undefined) {
       continue;
@@ -10174,6 +10269,7 @@ function simulatePlayerPendingEchoDischarge(
   relics: RunState['relics'] | undefined,
   triggeredOnceKeys: ReadonlySet<string>,
   index: ContentIndex,
+  relicSynergyMode?: boolean,
 ): {
   readonly caster: CreatureInstance;
   readonly livingEnemies: CreatureInstance[];
@@ -10193,6 +10289,7 @@ function simulatePlayerPendingEchoDischarge(
     relics,
     curOnceKeys,
     index,
+    relicSynergyMode,
   );
   for (const k of echoMods.echoDamageOnceKeys) {
     curOnceKeys.add(k);
@@ -10260,7 +10357,7 @@ function simulatePlayerPendingEchoDischarge(
           : pDef.rowTarget === 'back'
             ? fallbackBack
             : fallbackPrimary;
-      if (!isPassiveSimAffordable(curCaster, pDef, costTarget, relics, curOnceKeys, index)) {
+      if (!isPassiveSimAffordable(curCaster, pDef, costTarget, relics, curOnceKeys, index, relicSynergyMode)) {
         continue;
       }
       const breakSim = simulateSkillImpact(
@@ -10274,6 +10371,7 @@ function simulatePlayerPendingEchoDischarge(
         index,
         relics,
         curOnceKeys,
+        relicSynergyMode,
       );
       if (breakSim === undefined) continue;
       curEnemies = materializeSimEnemies(breakSim.allEnemySims);
@@ -10297,6 +10395,7 @@ function simulateEndOfTurnOnEnemies(
   relics: RunState['relics'] | undefined,
   triggeredOnceKeys: ReadonlySet<string>,
   index: ContentIndex,
+  relicSynergyMode?: boolean,
 ): {
   readonly caster: CreatureInstance;
   readonly livingEnemies: CreatureInstance[];
@@ -10339,6 +10438,7 @@ function simulateEndOfTurnOnEnemies(
       relics,
       curOnceKeys,
       index,
+      relicSynergyMode,
     );
     curCaster = eotPassives.caster;
     curEnemies = eotPassives.livingEnemies;
@@ -10355,6 +10455,7 @@ function simulateEndOfTurnOnEnemies(
       relics,
       curOnceKeys,
       index,
+      relicSynergyMode,
     );
     curCaster = echoRes.caster;
     curEnemies = echoRes.livingEnemies;
@@ -10418,6 +10519,7 @@ function isSkillImmediatelyCastable(
   triggeredOnceKeys: ReadonlySet<string> | readonly string[] | undefined,
   index: ContentIndex,
   turnAdvance = false,
+  relicSynergyMode?: boolean,
 ): boolean {
   if (def !== undefined && def.trigger !== 'active') {
     return false;
@@ -10452,6 +10554,7 @@ function isSkillImmediatelyCastable(
       triggeredOnceKeys,
       relics,
       index,
+      relicSynergyMode,
     );
     const hpCost =
       selfHpCostDeltaBp === 0
@@ -10559,12 +10662,25 @@ function computePactSetupHint(
 
   const safeRelics = Array.isArray(state.relics) ? state.relics : [];
   const relicPactBonusBpSum = computeRelicOnlyPactBonusBpSumView(safeRelics, index);
-  const currentPactBonusBp = Math.max(
+  const synergyPactBonusBp = resolveActiveRelicSynergyBonuses(
+    safeRelics,
+    index,
+    state.relicSynergyMode,
+  ).pactBonusBp;
+  const eliteTrialPactBonusBp = computeEliteTrialPactBonusBpView(battle);
+  const currentProfilePactBonusBp = clampIntView(
+    relicPactBonusBpSum +
+      synergyPactBonusBp +
+      computeMemberAffixPactBonusBpSumView(activeMember, index),
     -MAX_PACT_BONUS_BP_VIEW,
-    Math.min(
-      MAX_PACT_BONUS_BP_VIEW,
-      relicPactBonusBpSum + computeMemberAffixPactBonusBpSumView(activeMember, index),
-    ),
+    MAX_PACT_BONUS_BP_VIEW,
+    0,
+  );
+  const currentPactBonusBp = clampIntView(
+    currentProfilePactBonusBp + eliteTrialPactBonusBp,
+    -MAX_PACT_BONUS_BP_VIEW,
+    MAX_PACT_BONUS_BP_VIEW,
+    0,
   );
   const breakdown = effectivePactFactors.breakdown;
   const rawBreakdownSum =
@@ -10603,6 +10719,7 @@ function computePactSetupHint(
         safeRelics,
         afterOutgoingSwitchOnceKeys,
         index,
+        state.relicSynergyMode,
       );
       afterOutgoingSwitchEchoEnemies = switchOutEchoRes.livingEnemies;
       afterOutgoingSwitchOnceKeys = switchOutEchoRes.triggeredOnceKeys;
@@ -10660,12 +10777,19 @@ function computePactSetupHint(
 
     let candidateUnclampedBaseBp = unclampedBaseBp;
     if (isBench) {
-      const candidatePactBonusBp = Math.max(
+      const candidateProfilePactBonusBp = clampIntView(
+        relicPactBonusBpSum +
+          synergyPactBonusBp +
+          computeMemberAffixPactBonusBpSumView(effectiveMember, index),
         -MAX_PACT_BONUS_BP_VIEW,
-        Math.min(
-          MAX_PACT_BONUS_BP_VIEW,
-          relicPactBonusBpSum + computeMemberAffixPactBonusBpSumView(effectiveMember, index),
-        ),
+        MAX_PACT_BONUS_BP_VIEW,
+        0,
+      );
+      const candidatePactBonusBp = clampIntView(
+        candidateProfilePactBonusBp + eliteTrialPactBonusBp,
+        -MAX_PACT_BONUS_BP_VIEW,
+        MAX_PACT_BONUS_BP_VIEW,
+        0,
       );
       candidateUnclampedBaseBp = unclampedBaseBp + (candidatePactBonusBp - currentPactBonusBp);
     }
@@ -10694,6 +10818,7 @@ function computePactSetupHint(
         safeRelics,
         simTriggeredOnceKeys,
         index,
+        state.relicSynergyMode,
       );
       simCaster = enterRes.caster;
       simLivingEnemies = enterRes.livingEnemies;
@@ -10715,6 +10840,7 @@ function computePactSetupHint(
           safeRelics,
           simTriggeredOnceKeys,
           index,
+          state.relicSynergyMode,
         );
         simCaster = switchEotRes.caster;
         simLivingEnemies = switchEotRes.livingEnemies;
@@ -10771,6 +10897,7 @@ function computePactSetupHint(
           simTriggeredOnceKeys,
           index,
           turnAdvance,
+          state.relicSynergyMode,
         )
       ) {
         continue;
@@ -10787,6 +10914,7 @@ function computePactSetupHint(
         index,
         safeRelics,
         simTriggeredOnceKeys,
+        state.relicSynergyMode,
       );
       if (sim === undefined) {
         continue;
@@ -10833,6 +10961,7 @@ function computePactSetupHint(
         safeRelics,
         sim.consumedOnceKeys,
         index,
+        state.relicSynergyMode,
       );
       const postEotTarget = castEotRes.livingEnemies.find((e) => e.uid === rawPactTarget.uid);
       if (postEotTarget === undefined || postEotTarget.hp <= 0) {
@@ -11010,7 +11139,7 @@ function projectBattle(
     const weaknessBp = weakness * 800;
     const sameClanBp = sameClanCount * 800;
     const hostilityPenaltyBp = hostility * 50;
-    const pactBonusBp = computeRelicAndAffixPactBonusBpView(state, index);
+    const pactBonusBp = computeRelicAndAffixPactBonusBpView(state, index, battle);
     const chanceBp = Math.max(
       500,
       Math.min(9500, baseBp + weaknessBp + sameClanBp - hostilityPenaltyBp + pactBonusBp),
@@ -11221,6 +11350,7 @@ function projectBattle(
           safePartyMembersForBattle,
           state.party.activeIndex,
           state.relics,
+          state.relicSynergyMode,
         )
       : undefined;
 
@@ -11234,7 +11364,7 @@ function projectBattle(
       state.tick,
       safePartyMembersForBattle,
     ),
-    canFlee: !battle.isBoss,
+    canFlee: !battle.isBoss && battle.eliteTrialId === undefined,
     fleeHostilityDelta: computeFleeHostilityDeltaView(state.relics, index),
     isBoss: battle.isBoss,
     enemyEnrageStacks: battle.enemyEnrageStacks,
@@ -11259,6 +11389,7 @@ function projectBossStageView(
   partyMembers?: readonly CreatureInstance[],
   activeIndex?: number,
   relics?: readonly RunState['relics'][number][],
+  relicSynergyMode?: boolean,
 ): BossStageHudView | undefined {
   const bossEnemy = enemies.find((e) => e.uid === bossState.bossUid) ?? enemies[0];
   if (!bossEnemy) {
@@ -11306,7 +11437,7 @@ function projectBossStageView(
             ? activeAllyUnit
             : safeMembers.find((m) => m && m.hp > 0);
       if (previewTarget !== undefined) {
-        const defenseBp = computePlayerDefenseBpView(relics ?? [], index);
+        const defenseBp = computePlayerDefenseBpView(relics ?? [], index, relicSynergyMode);
         computedChargePower = computePreviewSkillDamage({
           attackerAtk: bossEnemy.atk,
           skillPower: 100,
@@ -11848,6 +11979,7 @@ function projectWithIndex(
         livingBattleEnemies,
         selectedEnemyForSwitch,
         switchIncomingSimCache,
+        state.relicSynergyMode,
       ),
     );
   }
@@ -11945,6 +12077,7 @@ export function createLiveViewModelSource(
   let lastSwitchSimPartyMembersRef: RunState['party']['members'] | null = null;
   let lastSwitchSimActiveIndex = -1;
   let lastSwitchSimRelicsRef: RunState['relics'] | null = null;
+  let lastSwitchSimRelicSynergyMode: boolean | undefined = undefined;
   let lastSwitchSimContentRef: ContentPack | undefined = undefined;
   const cachedSwitchSimByBenchUnit = new Map<CreatureInstance, SwitchIncomingSimResult>();
 
@@ -12080,6 +12213,7 @@ export function createLiveViewModelSource(
         partyMembers !== lastSwitchSimPartyMembersRef ||
         !Object.is(activePartyIndex, lastSwitchSimActiveIndex) ||
         state.relics !== lastSwitchSimRelicsRef ||
+        state.relicSynergyMode !== lastSwitchSimRelicSynergyMode ||
         currentContent !== lastSwitchSimContentRef
       ) {
         lastSwitchSimBattleRef = activeBattle;
@@ -12087,6 +12221,7 @@ export function createLiveViewModelSource(
         lastSwitchSimPartyMembersRef = activeBattle !== null ? partyMembers : null;
         lastSwitchSimActiveIndex = activeBattle !== null ? activePartyIndex : -1;
         lastSwitchSimRelicsRef = activeBattle !== null && Array.isArray(state.relics) ? state.relics : null;
+        lastSwitchSimRelicSynergyMode = activeBattle !== null ? state.relicSynergyMode : undefined;
         lastSwitchSimContentRef = currentContent;
         cachedSwitchSimByBenchUnit.clear();
       }
