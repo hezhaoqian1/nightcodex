@@ -298,7 +298,9 @@ function resolveRoleLabel(species: SpeciesDef): string {
   const underscoreIdx = silhouette.indexOf('_');
   if (underscoreIdx >= 0) {
     const suffix = silhouette.slice(underscoreIdx + 1).trim().toLowerCase();
-    const mapped = ROLE_SUFFIX_LABELS[suffix];
+    const mapped = Object.prototype.hasOwnProperty.call(ROLE_SUFFIX_LABELS, suffix)
+      ? ROLE_SUFFIX_LABELS[suffix]
+      : undefined;
     if (mapped) {
       return mapped;
     }

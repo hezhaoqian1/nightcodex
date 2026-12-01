@@ -436,9 +436,14 @@ export function mountShrineOfferModal(
         continue;
       }
       const optionIndex = i;
-      const categoryLabel = RELIC_CATEGORY_LABELS[relic.category] ?? '战斗遗物';
+      const isKnownCategory = Object.prototype.hasOwnProperty.call(
+        RELIC_CATEGORY_LABELS,
+        relic.category,
+      );
+      const safeCategory = isKnownCategory ? relic.category : 'combat';
+      const categoryLabel = RELIC_CATEGORY_LABELS[safeCategory];
 
-      const card = createEl('button', `nc-shrine-card nc-shrine-card--${relic.category}`);
+      const card = createEl('button', `nc-shrine-card nc-shrine-card--${safeCategory}`);
       card.type = 'button';
       card.dataset.optionIndex = String(optionIndex);
       card.dataset.relicId = relic.id;
@@ -447,7 +452,7 @@ export function mountShrineOfferModal(
       const cardHead = createEl('div', 'nc-shrine-card-head');
       cardHead.appendChild(createEl('span', 'nc-shrine-key nc-num', `[${optionIndex + 1}]`));
       cardHead.appendChild(
-        createEl('span', `nc-shrine-cat nc-shrine-cat--${relic.category}`, categoryLabel),
+        createEl('span', `nc-shrine-cat nc-shrine-cat--${safeCategory}`, categoryLabel),
       );
       card.appendChild(cardHead);
 

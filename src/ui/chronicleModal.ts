@@ -204,8 +204,9 @@ function resolveDifficultyItem(
   summary: MetaChronicleSummary,
   difficulty: DifficultyId,
 ): DifficultySummaryItem {
-  for (let i = 0; i < summary.difficulties.length; i += 1) {
-    const item = summary.difficulties[i];
+  const difficulties = Array.isArray(summary.difficulties) ? summary.difficulties : [];
+  for (let i = 0; i < difficulties.length; i += 1) {
+    const item = difficulties[i];
     if (!item) {
       continue;
     }
@@ -259,15 +260,19 @@ function buildChronicleSignature(
     );
   }
 
-  parts.push(`${SIG_GROUP}${summary.recentRuns.length}`);
-  for (let i = 0; i < summary.recentRuns.length; i += 1) {
-    const run = summary.recentRuns[i];
+  const recentRuns = Array.isArray(summary.recentRuns) ? summary.recentRuns : [];
+  parts.push(`${SIG_GROUP}${recentRuns.length}`);
+  for (let i = 0; i < recentRuns.length; i += 1) {
+    const run = recentRuns[i];
     if (!run) {
       continue;
     }
     const safeFloor = Math.max(1, safeNonNegInt(run.maxFloor));
     const maxFloors = resolveEntryMaxFloors(run, safeFloor);
-    const partyNames = run.partySpeciesIds
+    const partySpeciesIds: readonly string[] = Array.isArray(run.partySpeciesIds)
+      ? run.partySpeciesIds
+      : [];
+    const partyNames = partySpeciesIds
       .map((id) => resolveSpeciesName(id, speciesNameById))
       .join(',');
     const defeatCause = resolveDefeatCauseLabel(run, speciesNameById) ?? '';
@@ -659,9 +664,12 @@ export function mountChronicleModal(
     row.appendChild(top);
 
     const detail = createEl('div', 'nc-chronicle-run-detail');
+    const partySpeciesIds: readonly string[] = Array.isArray(entry.partySpeciesIds)
+      ? entry.partySpeciesIds
+      : [];
     const partyNames =
-      entry.partySpeciesIds.length > 0
-        ? entry.partySpeciesIds.map((id) => resolveSpeciesName(id, speciesNameById)).join(' · ')
+      partySpeciesIds.length > 0
+        ? partySpeciesIds.map((id) => resolveSpeciesName(id, speciesNameById)).join(' · ')
         : '未记录';
     detail.appendChild(createEl('span', 'nc-chronicle-run-party', `阵容：${partyNames}`));
 
@@ -708,15 +716,16 @@ export function mountChronicleModal(
       diffGridEl.appendChild(buildDifficultyCard(item));
     }
 
-    ledgerCountEl.textContent = `近 ${summary.recentRuns.length} / 10 局`;
+    const recentRuns = Array.isArray(summary.recentRuns) ? summary.recentRuns : [];
+    ledgerCountEl.textContent = `近 ${recentRuns.length} / 10 局`;
     ledgerEl.replaceChildren();
-    if (summary.recentRuns.length === 0) {
+    if (recentRuns.length === 0) {
       ledgerEl.appendChild(
         createEl('p', 'nc-chronicle-empty', '尚无归档夜行记录，完成一局后将自动刻录。'),
       );
     } else {
-      for (let i = 0; i < summary.recentRuns.length; i += 1) {
-        const entry = summary.recentRuns[i];
+      for (let i = 0; i < recentRuns.length; i += 1) {
+        const entry = recentRuns[i];
         if (entry) {
           ledgerEl.appendChild(buildRunRow(entry, speciesNameById));
         }
@@ -926,11 +935,18 @@ export function mountChronicleModal(
       return;
     }
     currentSummary = summary;
+    const prevIsPreview = currentIsPreview;
     if (options?.isPreview !== undefined) {
       currentIsPreview = Boolean(options.isPreview);
     }
     if (options?.speciesNameById !== undefined) {
       currentSpeciesNameById = options.speciesNameById;
+    }
+    if (prevIsPreview !== currentIsPreview && currentBackupStatusTone === 'idle') {
+      setBackupStatus(
+        '可生成 NC1 备份码迁移跨设备进度，或粘贴备份码进行合并 / 覆盖导入。',
+        'idle',
+      );
     }
     if (!openState) {
       return;
