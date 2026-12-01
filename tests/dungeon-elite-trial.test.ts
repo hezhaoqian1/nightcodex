@@ -14,6 +14,11 @@ import {
   validateDungeonBatch,
   validateDungeonFloor,
 } from '../src/sim/dungeon';
+import {
+  countRoomDoorways,
+  isBetterUnguardedVaultFallback,
+  isBetterVaultSentinelDest,
+} from '../src/sim/dungeon/generator';
 import type {
   AltarNode,
   DungeonFloor,
@@ -5367,5 +5372,252 @@ describe('Audit 5e7c7b42 #5 [P2]: Step 9 secondary non-boss elite sentinel fallb
       eliteStarvationFailures,
       `Non-starved Boss-floor Elite Trial failures (${eliteStarvationFailures.length})`,
     ).toEqual([]);
+  }, 20_000);
+
+  it('[Audit 3dea46a9 #1/#5] exhaustively enforces bestUnguarded optional-chamber preservation priority and elite sentinel room-floor-over-corridor destination ranking', () => {
+    // 1. Exhaustive 64-pair truth table for isBetterUnguardedVaultFallback:
+    //    Strict total-preorder ranking: (score > 0) > hasEncounter > score (3 > 2 > 1).
+    const scores = [0, 1, 2, 3] as const;
+    const bools = [false, true] as const;
+    const rankTuple = (score: 0 | 1 | 2 | 3, hasEnc: boolean): number =>
+      (score > 0 ? 100 : 0) + (hasEnc ? 10 : 0) + score;
+
+    for (const cs of scores) {
+      for (const ce of bools) {
+        for (const bs of scores) {
+          for (const be of bools) {
+            const expected = rankTuple(cs, ce) > rankTuple(bs, be);
+            expect(
+              isBetterUnguardedVaultFallback(cs, ce, bs, be),
+              `cand=(score=${cs},hasEnc=${String(ce)}) vs best=(score=${bs},hasEnc=${String(be)})`,
+            ).toBe(expected);
+          }
+        }
+      }
+    }
+    // Critical #1 case: empty room preserving O (score=1|2|3, hasEnc=false) MUST beat guarded O (score=0, hasEnc=true)
+    expect(isBetterUnguardedVaultFallback(1, false, 0, true)).toBe(true);
+    expect(isBetterUnguardedVaultFallback(0, true, 2, false)).toBe(false);
+    // Within same preservesOpt tier, in-room guard beats unguarded even if score is slightly lower (1 vs 3)
+    expect(isBetterUnguardedVaultFallback(1, true, 3, false)).toBe(true);
+    expect(isBetterUnguardedVaultFallback(3, false, 1, true)).toBe(false);
+
+    // 2. Direct comparator verification for isBetterVaultSentinelDest (Audit #5):
+    //    - Elite non-chokepoint (preferRoomBeforeDist=true): room 'floor' (tileRank=0, distFromIdeal=3)
+    //      strictly beats 1-wide 'corridor' (tileRank=1, distFromIdeal=0) within same (optScore, avoidsSoleOpt).
+    expect(
+      isBetterVaultSentinelDest(
+        3, 0, /* distFromIdeal */ 3, /* tileRank floor */ 0, /* spawnDist */ 6, /* hash */ 999,
+        3, 0, /* bestPrimaryRank corridor */ 1, /* bestSecondaryRank dist */ 0, /* spawnDist */ 10, /* hash */ 1,
+        true,
+      ),
+    ).toBe(true);
+    //    - Corridor at ideal walkDist=6 MUST NOT beat an open room floor at walkDist=9 for elite sentinels
+    expect(
+      isBetterVaultSentinelDest(
+        3, 0, /* distFromIdeal */ 0, /* tileRank corridor */ 1, /* spawnDist */ 20, /* hash */ 1,
+        3, 0, /* bestPrimaryRank floor */ 0, /* bestSecondaryRank dist */ 3, /* spawnDist */ 6, /* hash */ 999,
+        true,
+      ),
+    ).toBe(false);
+    //    - Within same tileRank (both floor), smaller distFromIdeal still wins for elite sentinels
+    expect(
+      isBetterVaultSentinelDest(
+        3, 0, /* distFromIdeal */ 1, /* tileRank floor */ 0, 8, 50,
+        3, 0, /* bestPrimaryRank floor */ 0, /* bestSecondaryRank dist */ 2, 12, 10,
+        true,
+      ),
+    ).toBe(true);
+    //    - Common / requireCorridorDest (preferRoomBeforeDist=false): distFromIdeal=0 corridor still beats
+    //      distFromIdeal=1 floor (100% bit-identical to pre-fix common behavior), farther floor loses to
+    //      closer corridor, and tied distFromIdeal breaks in favor of room floor (tileRank=0 < corridor=1).
+    expect(
+      isBetterVaultSentinelDest(
+        3, 0, /* distFromIdeal */ 0, /* tileRank corridor */ 1, 6, 999,
+        3, 0, /* bestPrimaryRank dist */ 1, /* bestSecondaryRank floor */ 0, 12, 1,
+        false,
+      ),
+    ).toBe(true);
+    expect(
+      isBetterVaultSentinelDest(
+        3, 0, /* distFromIdeal */ 1, /* tileRank floor */ 0, 12, 1,
+        3, 0, /* bestPrimaryRank dist */ 0, /* bestSecondaryRank corridor */ 1, 6, 999,
+        false,
+      ),
+    ).toBe(false);
+    expect(
+      isBetterVaultSentinelDest(
+        3, 0, /* distFromIdeal */ 1, /* tileRank floor */ 0, 6, 999,
+        3, 0, /* bestPrimaryRank dist */ 1, /* bestSecondaryRank corridor */ 1, 12, 1,
+        false,
+      ),
+    ).toBe(true);
+    //    - Higher optScore and avoidsSoleOptRoom ALWAYS outrank preferRoomBeforeDist
+    expect(
+      isBetterVaultSentinelDest(
+        2, 0, 0, 0, 20, 1,
+        3, 0, 1, 3, 5, 999,
+        true,
+      ),
+    ).toBe(false);
+    expect(
+      isBetterVaultSentinelDest(
+        3, 1, 0, 0, 20, 1,
+        3, 0, 1, 3, 5, 999,
+        true,
+      ),
+    ).toBe(false);
+  });
+
+  it('[Audit 3dea46a9 #1/#2] verifies compact 24x18 Boss floors across 400 seeds: 100% vault placement & guarding, non-vacuous relocation & bestUnguarded coverage, hard doorway exclusions, and full includeAltar + includeEliteTrial toggle parity', () => {
+    const failures: string[] = [];
+    let totalVaults = 0;
+    let compactRelocatedSentinels = 0;
+    let bestUnguardedHits = 0;
+
+    for (const useFloorProfile of [true, false] as const) {
+      const valOpts = useFloorProfile ? { requireBossHall: true } : undefined;
+      for (const floorIndex of [3, 5] as const) {
+        for (let seed = 1; seed <= 100; seed++) {
+          const baseCfg = {
+            floorIndex,
+            width: 24,
+            height: 18,
+            useFloorProfile,
+            includeSanctuary: true,
+            includeTraps: true,
+          } as const;
+          const rngNoVault = createTestRng(seed);
+          const rngBaseVault = createTestRng(seed);
+          const rngWithAltar = createTestRng(seed);
+          const rngWithAll = createTestRng(seed);
+
+          const noVault = generateDungeonFloor(rngNoVault, { ...baseCfg, includeVault: false });
+          const baseVault = generateDungeonFloor(rngBaseVault, { ...baseCfg, includeVault: true });
+          const withAltar = generateDungeonFloor(rngWithAltar, {
+            ...baseCfg,
+            includeVault: true,
+            includeAltar: true,
+          });
+          const withAll = generateDungeonFloor(rngWithAll, {
+            ...baseCfg,
+            includeVault: true,
+            includeAltar: true,
+            includeEliteTrial: true,
+          });
+
+          // Verify 0 RNG drift & exact vault/encounter parity across BOTH includeAltar and includeEliteTrial toggles
+          const rBase = rngBaseVault.nextInt(0, 1_000_000);
+          if (
+            rngWithAltar.nextInt(0, 1_000_000) !== rBase ||
+            rngWithAll.nextInt(0, 1_000_000) !== rBase
+          ) {
+            failures.push(`24x18 prof=${String(useFloorProfile)} F${floorIndex} seed=${seed} RNG drift across Altar/Elite toggles`);
+          }
+          if (
+            JSON.stringify(withAltar.vaults) !== JSON.stringify(baseVault.vaults) ||
+            JSON.stringify(withAltar.encounters) !== JSON.stringify(baseVault.encounters) ||
+            JSON.stringify(withAll.vaults) !== JSON.stringify(baseVault.vaults) ||
+            JSON.stringify(withAll.encounters) !== JSON.stringify(baseVault.encounters)
+          ) {
+            failures.push(`24x18 prof=${String(useFloorProfile)} F${floorIndex} seed=${seed} Altar/Elite toggle parity drift`);
+          }
+
+          const val = validateDungeonFloor(withAll, valOpts);
+          const vault = withAll.vaults?.[0];
+          const vaultRoom = withAll.rooms.find((r) => r.kind === 'vault');
+          if (!val.ok || vault === undefined || vaultRoom === undefined) {
+            failures.push(`24x18 prof=${String(useFloorProfile)} F${floorIndex} seed=${seed} invalid or missing vault: ${val.errors.join('|')}`);
+            continue;
+          }
+          totalVaults++;
+
+          // Verify vault is guarded (either in-room guard or alert-radius sentinel)
+          const hasInRoomGuard = withAll.encounters.some(
+            (e) => !e.resolved && pointInRoom(e.pos, vaultRoom),
+          );
+          const alerted = alertEncountersNear(withAll, vault.pos, vault.alertRadius).alertedIds;
+          const hasExtAlert = alerted.some((id) => {
+            const e = withAll.encounters.find((x) => x.id === id);
+            return e !== undefined && !pointInRoom(e.pos, vaultRoom);
+          });
+          if (!hasInRoomGuard && !hasExtAlert) {
+            failures.push(`24x18 prof=${String(useFloorProfile)} F${floorIndex} seed=${seed} UNGUARDED compact Boss vault`);
+          }
+
+          // Track relocated sentinels and verify ALL 3 unconditional hard doorway exclusions
+          // (never spawn doorway, never single-doorway vault, never single-doorway sanctuary).
+          const spawnRoom = withAll.rooms.find((r) => r.kind === 'spawn');
+          const stairsRoom = withAll.rooms.find((r) => r.kind === 'stairs');
+          const singleDoorSancRooms = withAll.rooms.filter(
+            (r) =>
+              (withAll.sanctuaries ?? []).some((s) => pointInRoom(s.pos, r)) &&
+              countRoomDoorways(withAll.tiles, withAll.width, withAll.height, r) <= 1,
+          );
+          const vaultIsSingleDoor =
+            countRoomDoorways(withAll.tiles, withAll.width, withAll.height, vaultRoom) <= 1;
+
+          let relocatedHere = false;
+          for (let ei = 0; ei < withAll.encounters.length; ei++) {
+            const pre = noVault.encounters[ei];
+            const post = withAll.encounters[ei];
+            if (post === undefined) continue;
+            if (post.tier === 'boss' && (stairsRoom === undefined || !pointInRoom(post.pos, stairsRoom))) {
+              failures.push(`24x18 prof=${String(useFloorProfile)} F${floorIndex} seed=${seed} boss left stairs room`);
+            }
+            if (pre !== undefined && (pre.pos.x !== post.pos.x || pre.pos.y !== post.pos.y)) {
+              relocatedHere = true;
+              compactRelocatedSentinels++;
+              if (withAll.tiles[post.pos.y * withAll.width + post.pos.x] === 'corridor') {
+                if (spawnRoom !== undefined && isCardinallyAdjacentToRoom(post.pos, spawnRoom)) {
+                  failures.push(`24x18 prof=${String(useFloorProfile)} F${floorIndex} seed=${seed} relocated sentinel on spawn doorway`);
+                }
+                if (vaultIsSingleDoor && isCardinallyAdjacentToRoom(post.pos, vaultRoom)) {
+                  failures.push(`24x18 prof=${String(useFloorProfile)} F${floorIndex} seed=${seed} relocated sentinel on single-doorway vault`);
+                }
+                if (singleDoorSancRooms.some((sr) => isCardinallyAdjacentToRoom(post.pos, sr))) {
+                  failures.push(`24x18 prof=${String(useFloorProfile)} F${floorIndex} seed=${seed} relocated sentinel on single-doorway sanctuary`);
+                }
+              }
+            }
+          }
+
+          if (!relocatedHere && !hasExtAlert) {
+            bestUnguardedHits++;
+            // Verify bestUnguarded never steals sole optional chamber O when Altar is off
+            const withVaultNoAltarElite = generateDungeonFloor(createTestRng(seed), {
+              ...baseCfg,
+              includeVault: true,
+              includeAltar: false,
+              includeEliteTrial: true,
+            });
+            if ((withVaultNoAltarElite.eliteTrials?.length ?? 0) === 0) {
+              const noVaultElite = generateDungeonFloor(createTestRng(seed), {
+                ...baseCfg,
+                includeVault: false,
+                includeAltar: false,
+                includeEliteTrial: true,
+              });
+              const eligNormals = noVaultElite.rooms.filter(
+                (r) =>
+                  r.kind === 'normal' &&
+                  !noVaultElite.shrines.some((s) => pointInRoom(s.pos, r)) &&
+                  !(noVaultElite.sanctuaries ?? []).some((s) => pointInRoom(s.pos, r)),
+              );
+              if ((noVaultElite.eliteTrials?.length ?? 0) === 1 && eligNormals.length >= 2) {
+                failures.push(
+                  `24x18 prof=${String(useFloorProfile)} F${floorIndex} seed=${seed} bestUnguarded stole sole optional room O`,
+                );
+              }
+            }
+          }
+        }
+      }
+    }
+
+    expect(totalVaults).toBe(400);
+    expect(compactRelocatedSentinels).toBeGreaterThan(0);
+    expect(bestUnguardedHits).toBeGreaterThan(0);
+    expect(failures).toEqual([]);
   }, 20_000);
 });
