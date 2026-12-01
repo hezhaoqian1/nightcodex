@@ -19,6 +19,8 @@ import type {
   Point,
   Room,
   RoomKind,
+  SecretRoomKind,
+  SecretRoomNode,
   TileKind,
   TrapKind,
   TrapNode,
@@ -51,6 +53,7 @@ export interface DungeonFloorMetrics {
   readonly altarCount: number;
   readonly eliteTrialCount: number;
   readonly trapCount: number;
+  readonly secretRoomCount: number;
   readonly hasDetourLoop: boolean;
   readonly stairsRoomWidth: number;
   readonly stairsRoomHeight: number;
@@ -86,6 +89,7 @@ export interface DungeonBatchReport {
   readonly altarCount: DungeonMetricRange;
   readonly eliteTrialCount: DungeonMetricRange;
   readonly trapCount: DungeonMetricRange;
+  readonly secretRoomCount: DungeonMetricRange;
   readonly floorsWithDetourLoop: number;
   readonly detourLoopRatePct: number;
 }
@@ -150,6 +154,12 @@ const VALID_TRAP_KINDS: Readonly<Record<TrapKind, true>> = {
   corrode_snare: true,
 };
 
+const VALID_SECRET_ROOM_KINDS: Readonly<Record<SecretRoomKind, true>> = {
+  relic_cache: true,
+  shrine_alcove: true,
+  lore_vault: true,
+};
+
 function isValidTileKind(value: unknown): value is TileKind {
   return (
     typeof value === 'string' &&
@@ -212,6 +222,22 @@ function isValidTrapKind(value: unknown): value is TrapKind {
   );
 }
 
+function isValidSecretRoomKind(value: unknown): value is SecretRoomKind {
+  return (
+    typeof value === 'string' &&
+    Object.prototype.hasOwnProperty.call(VALID_SECRET_ROOM_KINDS, value)
+  );
+}
+
+function isPlainObject(value: unknown): boolean {
+  return (
+    value !== undefined &&
+    value !== null &&
+    typeof value === 'object' &&
+    !Array.isArray(value)
+  );
+}
+
 function isPointInBounds(p: Point, width: number, height: number): boolean {
   return (
     Number.isInteger(p.x) &&
@@ -220,6 +246,21 @@ function isPointInBounds(p: Point, width: number, height: number): boolean {
     p.x < width &&
     p.y >= 0 &&
     p.y < height
+  );
+}
+
+function isInteriorPointInBounds(
+  p: Point,
+  width: number,
+  height: number,
+): boolean {
+  return (
+    Number.isInteger(p.x) &&
+    Number.isInteger(p.y) &&
+    p.x >= 1 &&
+    p.x <= width - 2 &&
+    p.y >= 1 &&
+    p.y <= height - 2
   );
 }
 
@@ -463,8 +504,8 @@ function detectDetourLoop(
 
 /**
  * Validates every structural, reachability, placement, FOV, boss-contract,
- * shrine-integrity, vault-integrity, altar-integrity, and elite-trial-integrity
- * invariant on a single `DungeonFloor`.
+ * shrine-integrity, vault-integrity, altar-integrity, elite-trial-integrity,
+ * and secret-room-integrity invariant on a single `DungeonFloor`.
  */
 export function validateDungeonFloor(
   floor: DungeonFloor,
@@ -791,20 +832,69 @@ export function validateDungeonFloor(
   }
 
   if (gridUsable) {
-    let reachableWalkableTiles = 0;
+    // Exempt interior `'floor'` tiles belonging to unrevealed secret rooms from
+    // the generic unreachable-walkable-pocket error; Step 6 enforces full
+    // isolation, connectivity, room non-overlap, and cracked-wall invariants.
+    let unrevealedSecretChamberMask: Uint8Array | null = null;
+    if (Array.isArray(floor.secretRooms) && floor.secretRooms.length > 0) {
+      for (const sr of floor.secretRooms) {
+        if (
+          !isPlainObject(sr) ||
+          sr.revealed !== false ||
+          !Array.isArray(sr.chamberTiles)
+        ) {
+          continue;
+        }
+        for (const ct of sr.chamberTiles) {
+          if (
+            !isPlainObject(ct) ||
+            !isInteriorPointInBounds(ct, width, height)
+          ) {
+            continue;
+          }
+          const tIdx = ct.y * width + ct.x;
+          if (tiles[tIdx] !== 'floor' || (dist[tIdx] ?? -1) >= 0) {
+            continue;
+          }
+          let overlapsRoom = false;
+          for (const room of rooms) {
+            if (isRoomGeometryValid(room) && isPointInRoom(ct, room)) {
+              overlapsRoom = true;
+              break;
+            }
+          }
+          if (overlapsRoom) {
+            continue;
+          }
+          if (unrevealedSecretChamberMask === null) {
+            unrevealedSecretChamberMask = new Uint8Array(expectedTiles);
+          }
+          unrevealedSecretChamberMask[tIdx] = 1;
+        }
+      }
+    }
+
+    let unreachableCount = 0;
     let firstUnreachableIdx = -1;
     for (let i = 0; i < expectedTiles; i++) {
       if (!isWalkableTile(tiles[i])) {
         continue;
       }
       if ((dist[i] ?? -1) >= 0) {
-        reachableWalkableTiles++;
-      } else if (firstUnreachableIdx === -1) {
+        continue;
+      }
+      if (
+        unrevealedSecretChamberMask !== null &&
+        unrevealedSecretChamberMask[i] === 1
+      ) {
+        continue;
+      }
+      unreachableCount++;
+      if (firstUnreachableIdx === -1) {
         firstUnreachableIdx = i;
       }
     }
-    if (reachableWalkableTiles !== walkableTiles) {
-      const unreachableCount = walkableTiles - reachableWalkableTiles;
+    if (unreachableCount > 0) {
       const fx = firstUnreachableIdx >= 0 ? firstUnreachableIdx % width : -1;
       const fy = firstUnreachableIdx >= 0 ? Math.trunc(firstUnreachableIdx / width) : -1;
       errors.push(
@@ -1292,6 +1382,511 @@ export function validateDungeonFloor(
     }
   }
 
+  // Secret Rooms (optional)
+  let validSecretRoomCount = 0;
+  let secretChamberOwnerIdx: Int32Array | null = null;
+  let secretCrackedWallOwnerIdx: Int32Array | null = null;
+  let secretOwnerLabels: Array<string | undefined> = [];
+  const parsedSecretRooms: Array<{
+    readonly si: number;
+    readonly idLabel: string;
+    readonly ownerLabel: string;
+    readonly revealed: boolean | null;
+    readonly claimed: boolean | null;
+    readonly cwPos: Point | null;
+    readonly cwIdx: number;
+    readonly pos: Point | null;
+    readonly posIdx: number;
+    readonly chamberIndices: ReadonlySet<number>;
+  }> = [];
+  if (floor.secretRooms !== undefined) {
+    if (!Array.isArray(floor.secretRooms)) {
+      errors.push('floor.secretRooms must be an array when defined');
+    } else {
+      const seenSecretRoomIds = new Set<string>();
+      secretChamberOwnerIdx = gridUsable ? new Int32Array(expectedTiles) : null;
+      if (secretChamberOwnerIdx !== null) {
+        secretChamberOwnerIdx.fill(-1);
+      }
+      secretCrackedWallOwnerIdx = gridUsable ? new Int32Array(expectedTiles) : null;
+      if (secretCrackedWallOwnerIdx !== null) {
+        secretCrackedWallOwnerIdx.fill(-1);
+      }
+      secretOwnerLabels = new Array<string | undefined>(
+        floor.secretRooms.length,
+      );
+
+      for (let si = 0; si < floor.secretRooms.length; si++) {
+        const sr: SecretRoomNode | undefined = floor.secretRooms[si];
+        if (sr === undefined || !isPlainObject(sr)) {
+          errors.push(`Secret room at index ${si} is not a valid object`);
+          continue;
+        }
+        validSecretRoomCount++;
+        const srIdLabel: string =
+          typeof sr.id === 'string' && sr.id.trim().length > 0
+            ? `"${sr.id}"`
+            : `#${si}`;
+        const srOwnerLabel: string = `secret room ${srIdLabel}`;
+        secretOwnerLabels[si] = srOwnerLabel;
+
+        if (
+          typeof sr.id !== 'string' ||
+          sr.id.trim().length === 0 ||
+          sr.id !== sr.id.trim()
+        ) {
+          errors.push(`Secret room ${srIdLabel} has empty or untrimmed id`);
+        } else if (seenSecretRoomIds.has(sr.id)) {
+          errors.push(`Duplicate secret room id: "${sr.id}"`);
+        } else {
+          seenSecretRoomIds.add(sr.id);
+        }
+
+        if (!isValidSecretRoomKind(sr.kind)) {
+          errors.push(
+            `Secret room ${srIdLabel} has invalid kind "${String(sr.kind)}"`,
+          );
+        }
+        if (typeof sr.revealed !== 'boolean') {
+          errors.push(
+            `Secret room ${srIdLabel} has non-boolean revealed: ${String(sr.revealed)}`,
+          );
+        }
+        if (typeof sr.claimed !== 'boolean') {
+          errors.push(
+            `Secret room ${srIdLabel} has non-boolean claimed: ${String(sr.claimed)}`,
+          );
+        }
+        if (sr.claimed === true && sr.revealed === false) {
+          errors.push(
+            `Secret room ${srIdLabel} cannot be claimed while unrevealed`,
+          );
+        }
+
+        let cwIdx: number = -1;
+        let validCwPos: Point | null = null;
+        const cwPos: Point = sr.crackedWallPos;
+        if (!isPlainObject(cwPos)) {
+          errors.push(`Secret room ${srIdLabel} has invalid crackedWallPos`);
+        } else if (gridUsable) {
+          if (!isPointInBounds(cwPos, width, height)) {
+            errors.push(
+              `Secret room ${srIdLabel} crackedWallPos (${cwPos.x}, ${cwPos.y}) is out of bounds`,
+            );
+          } else if (!isInteriorPointInBounds(cwPos, width, height)) {
+            errors.push(
+              `Secret room ${srIdLabel} crackedWallPos (${cwPos.x}, ${cwPos.y}) violates outer wall border`,
+            );
+          } else {
+            cwIdx = cwPos.y * width + cwPos.x;
+            validCwPos = cwPos;
+            const cwTile: TileKind | undefined = tiles[cwIdx];
+            if (sr.revealed === false) {
+              if (cwTile !== 'wall') {
+                errors.push(
+                  `Secret room ${srIdLabel} crackedWallPos (${cwPos.x}, ${cwPos.y}) must be "wall" while unrevealed (found "${String(cwTile)}")`,
+                );
+              }
+            } else if (sr.revealed === true) {
+              if (cwTile !== 'floor' && cwTile !== 'corridor') {
+                errors.push(
+                  `Secret room ${srIdLabel} crackedWallPos (${cwPos.x}, ${cwPos.y}) must be walkable "floor" or "corridor" while revealed (found "${String(cwTile)}")`,
+                );
+              } else if ((dist[cwIdx] ?? -1) < 0) {
+                errors.push(
+                  `Secret room ${srIdLabel} crackedWallPos (${cwPos.x}, ${cwPos.y}) is unreachable from playerPos`,
+                );
+              }
+            }
+            recordStaticOccupancy(
+              `${srOwnerLabel} cracked wall`,
+              cwPos,
+              cwIdx,
+              sr.revealed !== true,
+            );
+            if (
+              secretCrackedWallOwnerIdx !== null &&
+              secretCrackedWallOwnerIdx[cwIdx] === -1
+            ) {
+              secretCrackedWallOwnerIdx[cwIdx] = si;
+            }
+          }
+        }
+
+        let posIdx: number = -1;
+        let validPos: Point | null = null;
+        const pos: Point = sr.pos;
+        const posIsPlainObj: boolean = isPlainObject(pos);
+        if (!posIsPlainObj) {
+          errors.push(`Secret room ${srIdLabel} has invalid pos`);
+        } else if (gridUsable) {
+          if (!isPointInBounds(pos, width, height)) {
+            errors.push(
+              `Secret room ${srIdLabel} pos (${pos.x}, ${pos.y}) is out of bounds`,
+            );
+          } else if (!isInteriorPointInBounds(pos, width, height)) {
+            errors.push(
+              `Secret room ${srIdLabel} pos (${pos.x}, ${pos.y}) violates outer wall border`,
+            );
+          } else {
+            posIdx = pos.y * width + pos.x;
+            validPos = pos;
+            const posTile: TileKind | undefined = tiles[posIdx];
+            if (posTile !== 'floor') {
+              errors.push(
+                `Secret room ${srIdLabel} pos (${pos.x}, ${pos.y}) must be on a "floor" tile (found "${String(posTile)}")`,
+              );
+            } else if (sr.revealed === true && (dist[posIdx] ?? -1) < 0) {
+              errors.push(
+                `Secret room ${srIdLabel} pos (${pos.x}, ${pos.y}) is unreachable from playerPos`,
+              );
+            }
+            recordStaticOccupancy(
+              srOwnerLabel,
+              pos,
+              posIdx,
+              sr.claimed !== true,
+            );
+          }
+        }
+
+        const chamberIdxSet = new Set<number>();
+        if (!Array.isArray(sr.chamberTiles) || sr.chamberTiles.length === 0) {
+          errors.push(
+            `Secret room ${srIdLabel} chamberTiles must be a non-empty array`,
+          );
+        } else {
+          let posFoundInChamber = false;
+          let leakedCount = 0;
+          let firstLeaked: Point | null = null;
+          let unreachableChamberCount = 0;
+          let firstUnreachableChamber: Point | null = null;
+
+          for (let ci = 0; ci < sr.chamberTiles.length; ci++) {
+            const ct: Point | undefined = sr.chamberTiles[ci];
+            if (ct === undefined || !isPlainObject(ct)) {
+              errors.push(
+                `Secret room ${srIdLabel} chamberTiles[${ci}] is not a valid point`,
+              );
+              continue;
+            }
+            if (gridUsable) {
+              if (!isPointInBounds(ct, width, height)) {
+                errors.push(
+                  `Secret room ${srIdLabel} chamber tile (${ct.x}, ${ct.y}) is out of bounds`,
+                );
+                continue;
+              }
+              if (!isInteriorPointInBounds(ct, width, height)) {
+                errors.push(
+                  `Secret room ${srIdLabel} chamber tile (${ct.x}, ${ct.y}) violates outer wall border`,
+                );
+                continue;
+              }
+              const tIdx: number = ct.y * width + ct.x;
+              if (chamberIdxSet.has(tIdx)) {
+                errors.push(
+                  `Secret room ${srIdLabel} chamberTiles contains duplicate tile (${ct.x}, ${ct.y})`,
+                );
+                continue;
+              }
+              chamberIdxSet.add(tIdx);
+
+              if (posIdx >= 0 && tIdx === posIdx) {
+                posFoundInChamber = true;
+              }
+              if (cwIdx >= 0 && tIdx === cwIdx) {
+                errors.push(
+                  `Secret room ${srIdLabel} chamberTiles cannot overlap crackedWallPos (${ct.x}, ${ct.y})`,
+                );
+              }
+              const tile: TileKind | undefined = tiles[tIdx];
+              if (tile !== 'floor') {
+                errors.push(
+                  `Secret room ${srIdLabel} chamber tile (${ct.x}, ${ct.y}) is "${String(tile)}", expected "floor"`,
+                );
+              }
+
+              for (const room of rooms) {
+                if (isRoomGeometryValid(room) && isPointInRoom(ct, room)) {
+                  errors.push(
+                    `Secret room ${srIdLabel} chamber tile (${ct.x}, ${ct.y}) overlaps room #${room.id}`,
+                  );
+                }
+              }
+
+              let prevOwnerSi: number = -1;
+              let prevOwnerLabel: string | undefined;
+              if (secretChamberOwnerIdx !== null) {
+                prevOwnerSi = secretChamberOwnerIdx[tIdx] ?? -1;
+                if (prevOwnerSi !== -1) {
+                  prevOwnerLabel =
+                    secretOwnerLabels[prevOwnerSi] ?? `secret room #${prevOwnerSi}`;
+                  errors.push(
+                    `Secret room ${srIdLabel} chamber tile (${ct.x}, ${ct.y}) overlaps ${prevOwnerLabel}`,
+                  );
+                } else {
+                  secretChamberOwnerIdx[tIdx] = si;
+                }
+              }
+
+              if (tIdx !== posIdx && tIdx !== cwIdx) {
+                if (staticOccupiedBy !== null) {
+                  const existingStatic = staticOccupiedBy[tIdx];
+                  if (
+                    existingStatic !== undefined &&
+                    (prevOwnerSi === -1 || existingStatic !== prevOwnerLabel)
+                  ) {
+                    errors.push(
+                      `Secret room ${srIdLabel} chamber tile (${ct.x}, ${ct.y}) overlaps ${existingStatic}`,
+                    );
+                  }
+                }
+                if (!allowPlayerOutsideSpawn && tIdx === playerIdx) {
+                  errors.push(
+                    `Entity overlap at (${ct.x}, ${ct.y}): ${srOwnerLabel} chamber tile collides with player`,
+                  );
+                }
+              }
+
+              if (sr.revealed === false) {
+                if ((dist[tIdx] ?? -1) >= 0) {
+                  leakedCount++;
+                  if (firstLeaked === null) {
+                    firstLeaked = ct;
+                  }
+                }
+              } else if (sr.revealed === true) {
+                if (tile === 'floor' && (dist[tIdx] ?? -1) < 0) {
+                  unreachableChamberCount++;
+                  if (firstUnreachableChamber === null) {
+                    firstUnreachableChamber = ct;
+                  }
+                }
+              }
+            } else if (
+              posIsPlainObj &&
+              Number.isInteger(ct.x) &&
+              Number.isInteger(ct.y) &&
+              ct.x === pos.x &&
+              ct.y === pos.y
+            ) {
+              posFoundInChamber = true;
+            }
+          }
+
+          if (posIsPlainObj && !posFoundInChamber) {
+            errors.push(
+              `Secret room ${srIdLabel} pos (${pos.x}, ${pos.y}) is not contained in chamberTiles`,
+            );
+          }
+          if (leakedCount > 0 && firstLeaked !== null) {
+            errors.push(
+              `Secret room ${srIdLabel} is not isolated while unrevealed: ${leakedCount} chamber tile(s) reachable from playerPos (first at (${firstLeaked.x}, ${firstLeaked.y}))`,
+            );
+          }
+          if (unreachableChamberCount > 0 && firstUnreachableChamber !== null) {
+            errors.push(
+              `Secret room ${srIdLabel} has ${unreachableChamberCount} unreachable chamber tile(s) while revealed (first at (${firstUnreachableChamber.x}, ${firstUnreachableChamber.y}))`,
+            );
+          }
+        }
+
+        if (gridUsable && cwIdx >= 0 && validCwPos !== null && chamberIdxSet.size > 0) {
+          const chamberSeedIndices: number[] = [];
+          for (let dir = 0; dir < 4; dir++) {
+            const nx: number = validCwPos.x + (CARDINAL_DX[dir] ?? 0);
+            const ny: number = validCwPos.y + (CARDINAL_DY[dir] ?? 0);
+            if (nx < 0 || nx >= width || ny < 0 || ny >= height) {
+              continue;
+            }
+            const nIdx: number = ny * width + nx;
+            if (chamberIdxSet.has(nIdx)) {
+              chamberSeedIndices.push(nIdx);
+            }
+          }
+
+          if (chamberSeedIndices.length === 0) {
+            errors.push(
+              `Secret room ${srIdLabel} crackedWallPos (${validCwPos.x}, ${validCwPos.y}) is not adjacent to any tile in chamberTiles`,
+            );
+          } else {
+            const chamberVisited = new Set<number>();
+            const chamberQueue: number[] = [];
+            for (const seedIdx of chamberSeedIndices) {
+              if (tiles[seedIdx] === 'floor' && !chamberVisited.has(seedIdx)) {
+                chamberVisited.add(seedIdx);
+                chamberQueue.push(seedIdx);
+              }
+            }
+            let cHead = 0;
+            while (cHead < chamberQueue.length) {
+              const cur: number | undefined = chamberQueue[cHead++];
+              if (cur === undefined) break;
+              const cx: number = cur % width;
+              const cy: number = Math.trunc(cur / width);
+              for (let dir = 0; dir < 4; dir++) {
+                const nx: number = cx + (CARDINAL_DX[dir] ?? 0);
+                const ny: number = cy + (CARDINAL_DY[dir] ?? 0);
+                if (nx < 0 || nx >= width || ny < 0 || ny >= height) continue;
+                const nIdx: number = ny * width + nx;
+                if (
+                  chamberIdxSet.has(nIdx) &&
+                  tiles[nIdx] === 'floor' &&
+                  !chamberVisited.has(nIdx)
+                ) {
+                  chamberVisited.add(nIdx);
+                  chamberQueue.push(nIdx);
+                }
+              }
+            }
+
+            let disconnectedCount = 0;
+            let firstDisconnected = -1;
+            for (const tIdx of chamberIdxSet) {
+              if (tiles[tIdx] === 'floor' && !chamberVisited.has(tIdx)) {
+                disconnectedCount++;
+                if (firstDisconnected === -1) {
+                  firstDisconnected = tIdx;
+                }
+              }
+            }
+            if (disconnectedCount > 0) {
+              const dx: number =
+                firstDisconnected >= 0 ? firstDisconnected % width : -1;
+              const dy: number =
+                firstDisconnected >= 0
+                  ? Math.trunc(firstDisconnected / width)
+                  : -1;
+              errors.push(
+                `Secret room ${srIdLabel} has ${disconnectedCount} chamber tile(s) disconnected from crackedWallPos (first at (${dx}, ${dy}))`,
+              );
+            }
+          }
+        }
+
+        if (gridUsable) {
+          parsedSecretRooms.push({
+            si,
+            idLabel: srIdLabel,
+            ownerLabel: srOwnerLabel,
+            revealed: typeof sr.revealed === 'boolean' ? sr.revealed : null,
+            claimed: typeof sr.claimed === 'boolean' ? sr.claimed : null,
+            cwPos: validCwPos,
+            cwIdx,
+            pos: validPos,
+            posIdx,
+            chamberIndices: chamberIdxSet,
+          });
+        }
+      }
+
+      // Cross-secret-room, perimeter-seal & main-graph post-pass:
+      // 1. crackedWallPos cannot overlap another secret room's chamberTiles (checked by entry index so duplicate IDs never mask overlaps).
+      // 2. crackedWallPos must border at least one true main-graph reachable walkable tile (outside ALL secret chambers and cracked walls), preventing chained secret rooms from passing once the outer room is revealed.
+      // 3. Distinct secret chambers must never touch orthogonally without a separating wall, no crackedWallPos may border a different secret room's chamberTiles, and every chamber tile's 4-neighbors outside chamberTiles and crackedWallPos must remain sealed wall (guaranteeing closure under revealSecretRoom and rejecting back-doors, truncated chamberTiles, and bridge-tile chains).
+      if (
+        gridUsable &&
+        secretChamberOwnerIdx !== null &&
+        secretCrackedWallOwnerIdx !== null
+      ) {
+        const reportedTouchingPairs = new Set<string>();
+
+        for (const entry of parsedSecretRooms) {
+          if (entry.cwIdx >= 0 && entry.cwPos !== null) {
+            const chamberOwnerSi: number = secretChamberOwnerIdx[entry.cwIdx] ?? -1;
+            if (chamberOwnerSi !== -1 && chamberOwnerSi !== entry.si) {
+              const chamberOwnerLabel =
+                secretOwnerLabels[chamberOwnerSi] ?? `secret room #${chamberOwnerSi}`;
+              errors.push(
+                `Secret room ${entry.idLabel} crackedWallPos (${entry.cwPos.x}, ${entry.cwPos.y}) overlaps ${chamberOwnerLabel} chamberTiles`,
+              );
+            }
+
+            let hasMainReachableNeighbor = false;
+            const reportedAdjOwners = new Set<number>();
+            for (let dir = 0; dir < 4; dir++) {
+              const nx: number = entry.cwPos.x + (CARDINAL_DX[dir] ?? 0);
+              const ny: number = entry.cwPos.y + (CARDINAL_DY[dir] ?? 0);
+              if (nx < 0 || nx >= width || ny < 0 || ny >= height) {
+                continue;
+              }
+              const nIdx: number = ny * width + nx;
+              const adjChamberSi: number = secretChamberOwnerIdx[nIdx] ?? -1;
+              if (adjChamberSi !== -1 && adjChamberSi !== entry.si) {
+                if (!reportedAdjOwners.has(adjChamberSi)) {
+                  reportedAdjOwners.add(adjChamberSi);
+                  const adjOwnerLabel =
+                    secretOwnerLabels[adjChamberSi] ?? `secret room #${adjChamberSi}`;
+                  errors.push(
+                    `Secret room ${entry.idLabel} crackedWallPos (${entry.cwPos.x}, ${entry.cwPos.y}) is adjacent to ${adjOwnerLabel} chamberTiles`,
+                  );
+                }
+              } else if (
+                adjChamberSi === -1 &&
+                (secretCrackedWallOwnerIdx[nIdx] ?? -1) === -1 &&
+                isWalkableTile(tiles[nIdx]) &&
+                (dist[nIdx] ?? -1) >= 0
+              ) {
+                hasMainReachableNeighbor = true;
+              }
+            }
+
+            if (!hasMainReachableNeighbor) {
+              errors.push(
+                `Secret room ${entry.idLabel} crackedWallPos (${entry.cwPos.x}, ${entry.cwPos.y}) is not adjacent to any reachable main-graph walkable tile`,
+              );
+            }
+          }
+
+          let reportedPerimeterLeak = false;
+          for (const tIdx of entry.chamberIndices) {
+            if ((secretChamberOwnerIdx[tIdx] ?? -1) !== entry.si) {
+              continue;
+            }
+            const tx: number = tIdx % width;
+            const ty: number = Math.trunc(tIdx / width);
+            for (let dir = 0; dir < 4; dir++) {
+              const nx: number = tx + (CARDINAL_DX[dir] ?? 0);
+              const ny: number = ty + (CARDINAL_DY[dir] ?? 0);
+              if (nx < 0 || nx >= width || ny < 0 || ny >= height) {
+                continue;
+              }
+              const nIdx: number = ny * width + nx;
+              if (entry.chamberIndices.has(nIdx) || nIdx === entry.cwIdx) {
+                continue;
+              }
+              const otherOwnerSi: number = secretChamberOwnerIdx[nIdx] ?? -1;
+              if (otherOwnerSi !== -1) {
+                if (otherOwnerSi > entry.si) {
+                  const pairKey = `${entry.si}:${otherOwnerSi}`;
+                  if (!reportedTouchingPairs.has(pairKey)) {
+                    reportedTouchingPairs.add(pairKey);
+                    const otherOwnerLabel =
+                      secretOwnerLabels[otherOwnerSi] ?? `secret room #${otherOwnerSi}`;
+                    errors.push(
+                      `Secret room ${entry.idLabel} chamber tile (${tx}, ${ty}) is adjacent to ${otherOwnerLabel} chamberTiles without a separating wall`,
+                    );
+                  }
+                }
+                continue;
+              }
+              if ((secretCrackedWallOwnerIdx[nIdx] ?? -1) !== -1) {
+                continue;
+              }
+              if (!reportedPerimeterLeak && isWalkableTile(tiles[nIdx])) {
+                reportedPerimeterLeak = true;
+                errors.push(
+                  `Secret room ${entry.idLabel} chamber tile (${tx}, ${ty}) is adjacent to walkable tile (${nx}, ${ny}) outside chamberTiles and crackedWallPos`,
+                );
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+
   // Encounters
   const seenEncounterIds = new Set<string>();
   let bossCount = 0;
@@ -1360,6 +1955,25 @@ export function validateDungeonFloor(
       enc.tier === 'boss' && !enc.resolved
         ? `unresolved boss encounter "${enc.id}"`
         : `encounter "${enc.id}"`;
+    if (
+      !enc.resolved &&
+      !allowPlayerOutsideSpawn &&
+      gridUsable &&
+      secretChamberOwnerIdx !== null &&
+      isPointInBounds(enc.pos, width, height)
+    ) {
+      const eIdx = enc.pos.y * width + enc.pos.x;
+      const chamberOwnerSi = secretChamberOwnerIdx[eIdx] ?? -1;
+      if (chamberOwnerSi !== -1) {
+        const chamberOwnerLabel =
+          secretOwnerLabels[chamberOwnerSi] ?? `secret room #${chamberOwnerSi}`;
+        if (staticOccupiedBy === null || staticOccupiedBy[eIdx] !== chamberOwnerLabel) {
+          errors.push(
+            `Entity overlap at (${enc.pos.x}, ${enc.pos.y}): ${label} collides with ${chamberOwnerLabel} chamber tile`,
+          );
+        }
+      }
+    }
     checkEntityPosition(label, enc.pos, !enc.resolved, 'encounter', true);
   }
 
@@ -1489,12 +2103,26 @@ export function validateDungeonFloor(
           }
 
           const trapLabel = `trap ${trapIdLabel}`;
+          const prevStaticBeforeTrap =
+            staticOccupiedBy !== null ? staticOccupiedBy[idx] : undefined;
           recordStaticOccupancy(
             trapLabel,
             pos,
             idx,
             trap.triggered !== true && trap.disarmed !== true,
           );
+          if (secretChamberOwnerIdx !== null) {
+            const chamberOwnerSi = secretChamberOwnerIdx[idx] ?? -1;
+            if (chamberOwnerSi !== -1) {
+              const chamberOwnerLabel =
+                secretOwnerLabels[chamberOwnerSi] ?? `secret room #${chamberOwnerSi}`;
+              if (prevStaticBeforeTrap !== chamberOwnerLabel) {
+                errors.push(
+                  `Entity overlap at (${pos.x}, ${pos.y}): ${trapLabel} collides with ${chamberOwnerLabel} chamber tile`,
+                );
+              }
+            }
+          }
 
           if (
             trap.triggered === false &&
@@ -1509,7 +2137,8 @@ export function validateDungeonFloor(
   }
 
   // Trap-free bypass path invariant: active traps must never seal off stairs,
-  // shrines, sanctuaries, vaults, unused altars, unresolved bosses, or any room when bypass is required.
+  // shrines, sanctuaries, vaults, unused altars, unresolved elite trials,
+  // unclaimed secret rooms, unresolved bosses, or any room when bypass is required.
   let activeTrapMask: Uint8Array | null = null;
   let trapFreeDist: Int32Array | null = null;
   const trapBlockedTargets = new Set<string>();
@@ -1703,6 +2332,54 @@ export function validateDungeonFloor(
         errors.push(
           `Trap-free bypass violation: unresolved elite trial ${idLabel} at (${trial.pos.x}, ${trial.pos.y}) is unreachable without stepping on an active trap`,
         );
+      }
+    }
+
+    for (const entry of parsedSecretRooms) {
+      if (entry.claimed !== false) continue;
+      if (entry.revealed === true) {
+        if (
+          entry.pos !== null &&
+          entry.posIdx >= 0 &&
+          isWalkableTile(tiles[entry.posIdx]) &&
+          (dist[entry.posIdx] ?? -1) >= 0 &&
+          (trapFreeDist[entry.posIdx] ?? -1) < 0
+        ) {
+          errors.push(
+            `Trap-free bypass violation: secret room ${entry.idLabel} at (${entry.pos.x}, ${entry.pos.y}) is unreachable without stepping on an active trap`,
+          );
+        }
+      } else if (
+        entry.revealed === false &&
+        entry.cwPos !== null &&
+        secretChamberOwnerIdx !== null &&
+        secretCrackedWallOwnerIdx !== null
+      ) {
+        let hasReachableMainNeighbor = false;
+        let hasTrapFreeMainNeighbor = false;
+        for (let dir = 0; dir < 4; dir++) {
+          const nx: number = entry.cwPos.x + (CARDINAL_DX[dir] ?? 0);
+          const ny: number = entry.cwPos.y + (CARDINAL_DY[dir] ?? 0);
+          if (nx < 0 || nx >= width || ny < 0 || ny >= height) continue;
+          const nIdx: number = ny * width + nx;
+          if (
+            (secretChamberOwnerIdx[nIdx] ?? -1) === -1 &&
+            (secretCrackedWallOwnerIdx[nIdx] ?? -1) === -1 &&
+            isWalkableTile(tiles[nIdx]) &&
+            (dist[nIdx] ?? -1) >= 0
+          ) {
+            hasReachableMainNeighbor = true;
+            if ((trapFreeDist[nIdx] ?? -1) >= 0) {
+              hasTrapFreeMainNeighbor = true;
+              break;
+            }
+          }
+        }
+        if (hasReachableMainNeighbor && !hasTrapFreeMainNeighbor) {
+          errors.push(
+            `Trap-free bypass violation: secret room ${entry.idLabel} crackedWallPos (${entry.cwPos.x}, ${entry.cwPos.y}) is unreachable without stepping on an active trap`,
+          );
+        }
       }
     }
 
@@ -2469,6 +3146,7 @@ export function validateDungeonFloor(
     altarCount: validAltarCount,
     eliteTrialCount: validEliteTrialCount,
     trapCount: traps.length,
+    secretRoomCount: validSecretRoomCount,
     hasDetourLoop,
     stairsRoomWidth,
     stairsRoomHeight,
@@ -2541,6 +3219,7 @@ export function validateDungeonBatch(
   const altarCountAcc = createAccumulator();
   const eliteTrialCountAcc = createAccumulator();
   const trapCountAcc = createAccumulator();
+  const secretRoomCountAcc = createAccumulator();
 
   const roomKindTotals: Record<RoomKind, number> = {
     spawn: 0,
@@ -2583,6 +3262,7 @@ export function validateDungeonBatch(
     pushMetric(altarCountAcc, m.altarCount);
     pushMetric(eliteTrialCountAcc, m.eliteTrialCount);
     pushMetric(trapCountAcc, m.trapCount);
+    pushMetric(secretRoomCountAcc, m.secretRoomCount);
 
     roomKindTotals.spawn += m.roomKindCounts.spawn;
     roomKindTotals.normal += m.roomKindCounts.normal;
@@ -2617,6 +3297,7 @@ export function validateDungeonBatch(
     altarCount: finalizeRange(altarCountAcc),
     eliteTrialCount: finalizeRange(eliteTrialCountAcc),
     trapCount: finalizeRange(trapCountAcc),
+    secretRoomCount: finalizeRange(secretRoomCountAcc),
     floorsWithDetourLoop,
     detourLoopRatePct,
   };
