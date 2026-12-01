@@ -2243,6 +2243,7 @@ describe('audit #4 & #5 regressions: real shortcut step-savings, key-doorway & e
 
         const protectedRooms: Room[] = [];
         for (const room of floor.rooms) {
+          const hasShrine = floor.shrines.some((s) => pointInRoom(s.pos, room));
           const hasVault = (floor.vaults ?? []).some((v) => pointInRoom(v.pos, room));
           const hasSanctuary = (floor.sanctuaries ?? []).some((s) =>
             pointInRoom(s.pos, room),
@@ -2250,7 +2251,9 @@ describe('audit #4 & #5 regressions: real shortcut step-savings, key-doorway & e
           if (
             room.kind === 'spawn' ||
             room.kind === 'stairs' ||
+            room.kind === 'shrine' ||
             room.kind === 'vault' ||
+            hasShrine ||
             hasVault ||
             hasSanctuary
           ) {
@@ -2336,6 +2339,7 @@ describe('audit #4 & #5 regressions: real shortcut step-savings, key-doorway & e
     let disconnectedTraps = 0;
     let proceduralFloors = 0;
     let proceduralFloorsWithTraps = 0;
+    let missedEligibleCompactFloors = 0;
 
     for (const useFloorProfile of [false, true]) {
       for (let fIdx = 0; fIdx < rngFactories.length; fIdx++) {
@@ -2357,21 +2361,59 @@ describe('audit #4 & #5 regressions: real shortcut step-savings, key-doorway & e
           );
           expect(res.ok).toBe(true);
 
-          if (isProcedural) {
-            proceduralFloors++;
-            if ((floor.traps?.length ?? 0) > 0) {
-              proceduralFloorsWithTraps++;
-            }
-          }
-
           const protectedRooms = floor.rooms.filter(
             (room) =>
               room.kind === 'spawn' ||
               room.kind === 'stairs' ||
+              room.kind === 'shrine' ||
               room.kind === 'vault' ||
+              floor.shrines.some((s) => pointInRoom(s.pos, room)) ||
               (floor.vaults ?? []).some((v) => pointInRoom(v.pos, room)) ||
               (floor.sanctuaries ?? []).some((s) => pointInRoom(s.pos, room)),
           );
+
+          if (isProcedural) {
+            proceduralFloors++;
+            if ((floor.traps?.length ?? 0) > 0) {
+              proceduralFloorsWithTraps++;
+            } else {
+              // Independent oracle: verify 0 mathematically eligible compact floors were skipped.
+              const occupied = new Uint8Array(floor.width * floor.height);
+              occupied[floor.playerPos.y * floor.width + floor.playerPos.x] = 1;
+              occupied[floor.stairsPos.y * floor.width + floor.stairsPos.x] = 1;
+              for (const s of floor.shrines) occupied[s.pos.y * floor.width + s.pos.x] = 1;
+              for (const s of floor.sanctuaries ?? []) occupied[s.pos.y * floor.width + s.pos.x] = 1;
+              for (const v of floor.vaults ?? []) occupied[v.pos.y * floor.width + v.pos.x] = 1;
+              for (const e of floor.encounters) occupied[e.pos.y * floor.width + e.pos.x] = 1;
+
+              let hasEligibleTile = false;
+              for (let y = 1; y < floor.height - 1 && !hasEligibleTile; y++) {
+                for (let x = 1; x < floor.width - 1 && !hasEligibleTile; x++) {
+                  const idx = y * floor.width + x;
+                  if (floor.tiles[idx] !== 'corridor' || occupied[idx] !== 0) continue;
+                  const p: Point = { x, y };
+                  if (protectedRooms.some((r) => isCardinallyAdjacentToRoom(p, r))) continue;
+                  if ((floor.sanctuaries ?? []).some((s) => manhattan(p, s.pos) < 2)) continue;
+                  if (
+                    floor.encounters.some(
+                      (enc) => !enc.resolved && manhattan(p, enc.pos) < 2,
+                    )
+                  ) {
+                    continue;
+                  }
+                  const span = computeIndependentTrapDetourSpan(floor, p);
+                  if (span.maxDist < 4 || (span.maxDist <= 4 && span.minDist <= 2)) continue;
+                  const pathFromSpawn = findPath(floor, floor.playerPos, p);
+                  if (pathFromSpawn !== null && pathFromSpawn.length - 1 >= 3) {
+                    hasEligibleTile = true;
+                  }
+                }
+              }
+              if (hasEligibleTile) {
+                missedEligibleCompactFloors++;
+              }
+            }
+          }
 
           for (const trap of floor.traps ?? []) {
             if (protectedRooms.some((r) => isCardinallyAdjacentToRoom(trap.pos, r))) {
@@ -2406,7 +2448,13 @@ describe('audit #4 & #5 regressions: real shortcut step-savings, key-doorway & e
     expect(disconnectedTraps).toBe(0);
     expect(grazingCornerTraps).toBe(0);
     expect(sideLaneGrazerTraps).toBe(0);
-    expect(proceduralFloorsWithTraps / proceduralFloors).toBeGreaterThan(0.75);
+    expect(missedEligibleCompactFloors).toBe(0);
+    // With Relic Shrine rooms now also protected on 5-room compact 18x14 maps
+    // (550a4c11 Defect #5b), 99/430 floors have zero non-protected corridor tiles,
+    // 4/430 have only articulation/grazing tiles, and 17/430 have only occupied or
+    // encounter-adjacent ones (exact mathematical ceiling 310/430 = 72.09%);
+    // generator achieves 310/310 (100.0% of mathematically eligible compact floors).
+    expect(proceduralFloorsWithTraps / proceduralFloors).toBeGreaterThan(0.71);
   });
 
   it('delivers genuine per-seed TrapKind variety & thematic floor dominance on EVERY floor 1..5 while remaining 100% deterministic and zero-RNG-drift', () => {
@@ -2539,7 +2587,9 @@ describe('audit #4 & #5 regressions: real shortcut step-savings, key-doorway & e
           (room) =>
             room.kind === 'spawn' ||
             room.kind === 'stairs' ||
+            room.kind === 'shrine' ||
             room.kind === 'vault' ||
+            floor.shrines.some((s) => pointInRoom(s.pos, room)) ||
             (floor.vaults ?? []).some((v) => pointInRoom(v.pos, room)) ||
             (floor.sanctuaries ?? []).some((s) => pointInRoom(s.pos, room)),
         );
@@ -3187,5 +3237,255 @@ describe('[R33-3] hidden trap visibility, mutual exclusion, defensive guards & v
       expect(validateDungeonFloor(disarmedFloor).errors).toEqual([]);
       expect(markTrapTriggered(deepFreeze(disarmedFloor), targetTrap.id)).toBe(disarmedFloor);
     }
+  });
+});
+
+describe('550a4c11 Defect #5b: Step 10 protectedRooms includes Relic Shrine rooms', () => {
+  it('places 0 corridor traps on Relic Shrine room doorways across concrete repro seeds and 1200 standard/compact floors with zero RNG drift and healthy trap rates', () => {
+    const concreteRepros: readonly {
+      readonly label: string;
+      readonly seed: number;
+      readonly config: DungeonConfig;
+    }[] = [
+      {
+        label: '44x28 F5 legacy seed=514766',
+        seed: 514766,
+        config: {
+          floorIndex: 5,
+          useFloorProfile: false,
+          includeSanctuary: true,
+          includeVault: true,
+          includeAltar: true,
+          includeEliteTrial: true,
+          includeTraps: true,
+        },
+      },
+      {
+        label: '44x28 F2 legacy seed=1718454',
+        seed: 1718454,
+        config: {
+          floorIndex: 2,
+          useFloorProfile: false,
+          includeSanctuary: true,
+          includeVault: true,
+          includeAltar: true,
+          includeEliteTrial: true,
+          includeTraps: true,
+        },
+      },
+      {
+        label: '44x28 F3 profile seed=4102073',
+        seed: 4102073,
+        config: {
+          floorIndex: 3,
+          useFloorProfile: true,
+          includeSanctuary: true,
+          includeVault: true,
+          includeAltar: true,
+          includeEliteTrial: true,
+          includeTraps: true,
+        },
+      },
+      {
+        label: '44x28 F2 profile seed=4212939',
+        seed: 4212939,
+        config: {
+          floorIndex: 2,
+          useFloorProfile: true,
+          includeSanctuary: true,
+          includeVault: true,
+          includeAltar: true,
+          includeEliteTrial: true,
+          includeTraps: true,
+        },
+      },
+      {
+        label: '18x14 F4 legacy seed=48448',
+        seed: 48448,
+        config: {
+          width: 18,
+          height: 14,
+          floorIndex: 4,
+          useFloorProfile: false,
+          includeSanctuary: true,
+          includeVault: true,
+          includeAltar: true,
+          includeEliteTrial: true,
+          includeTraps: true,
+        },
+      },
+      {
+        label: '18x14 F1 legacy seed=59210',
+        seed: 59210,
+        config: {
+          width: 18,
+          height: 14,
+          floorIndex: 1,
+          useFloorProfile: false,
+          includeSanctuary: true,
+          includeVault: true,
+          includeAltar: true,
+          includeEliteTrial: true,
+          includeTraps: true,
+        },
+      },
+      {
+        label: '18x14 F2 legacy seed=91496',
+        seed: 91496,
+        config: {
+          width: 18,
+          height: 14,
+          floorIndex: 2,
+          useFloorProfile: false,
+          includeSanctuary: true,
+          includeVault: true,
+          includeAltar: true,
+          includeEliteTrial: true,
+          includeTraps: true,
+        },
+      },
+    ];
+
+    let shrineDoorwayTrapHits = 0;
+    let shrineAdjacentTrapHits = 0;
+    let stdFloorsWithTraps = 0;
+    let stdTotalTraps = 0;
+    let compactFloorsWithTraps = 0;
+    const hitSamples: string[] = [];
+
+    const checkFloor = (
+      label: string,
+      seed: number,
+      cfg: DungeonConfig,
+      checkZeroRngDrift: boolean,
+    ): number => {
+      const rngWith = createTestRng(seed);
+      const floor = generateDungeonFloor(rngWith, cfg);
+      if (checkZeroRngDrift) {
+        const rngWithout = createTestRng(seed);
+        const withoutTraps = generateDungeonFloor(rngWithout, { ...cfg, includeTraps: false });
+        expect(rngWith.nextInt(0, 1_000_000), label).toBe(rngWithout.nextInt(0, 1_000_000));
+        const { traps: _traps, ...rest } = floor;
+        expect(JSON.stringify(rest), label).toBe(JSON.stringify(withoutTraps));
+      }
+
+      const val = validateDungeonFloor(
+        floor,
+        cfg.useFloorProfile === true ? { requireBossHall: true } : undefined,
+      );
+      expect(val.errors, label).toEqual([]);
+
+      const shrineRooms = floor.rooms.filter(
+        (r) => r.kind === 'shrine' || floor.shrines.some((s) => pointInRoom(s.pos, r)),
+      );
+      const traps = floor.traps ?? [];
+      for (const trap of traps) {
+        if (shrineRooms.some((r) => isCardinallyAdjacentToRoom(trap.pos, r))) {
+          shrineDoorwayTrapHits++;
+          if (hitSamples.length < 10) {
+            hitSamples.push(`${label} trap=(${trap.pos.x},${trap.pos.y})`);
+          }
+        }
+        if (floor.shrines.some((s) => manhattan(trap.pos, s.pos) < 2)) {
+          shrineAdjacentTrapHits++;
+        }
+      }
+      return traps.length;
+    };
+
+    for (const tc of concreteRepros) {
+      checkFloor(tc.label, tc.seed, tc.config, true);
+    }
+
+    // 1000 standard 44x28 floors (500 legacy + 500 five-floor profiles, all features enabled)
+    for (let i = 0; i < 1000; i++) {
+      const seed = (i + 1) * 7919 + 31;
+      const floorIndex = (i % 5) + 1;
+      const useFloorProfile = i >= 500;
+      const count = checkFloor(
+        `std seed=${seed} F${floorIndex} profile=${String(useFloorProfile)}`,
+        seed,
+        {
+          floorIndex,
+          useFloorProfile,
+          includeSanctuary: true,
+          includeVault: true,
+          includeAltar: true,
+          includeEliteTrial: true,
+          includeTraps: true,
+        },
+        i < 20,
+      );
+      if (count > 0) {
+        stdFloorsWithTraps++;
+        stdTotalTraps += count;
+      }
+    }
+
+    // 200 compact 18x14 floors (100 legacy + 100 five-floor profiles, all features enabled)
+    for (let i = 0; i < 200; i++) {
+      const seed = (i + 1) * 5381 + 19;
+      const floorIndex = (i % 5) + 1;
+      const useFloorProfile = i >= 100;
+      const count = checkFloor(
+        `compact seed=${seed} F${floorIndex} profile=${String(useFloorProfile)}`,
+        seed,
+        {
+          width: 18,
+          height: 14,
+          floorIndex,
+          useFloorProfile,
+          includeSanctuary: true,
+          includeVault: true,
+          includeAltar: true,
+          includeEliteTrial: true,
+          includeTraps: true,
+        },
+        i < 10,
+      );
+      if (count > 0) {
+        compactFloorsWithTraps++;
+      }
+    }
+
+    // 200 traps-only floors (100 standard + 100 compact, without vault/sanctuary/altar/elite)
+    for (let i = 0; i < 100; i++) {
+      const seed = (i + 1) * 6133 + 7;
+      const floorIndex = (i % 5) + 1;
+      const useFloorProfile = i >= 50;
+      checkFloor(
+        `std-trapsOnly seed=${seed} F${floorIndex} profile=${String(useFloorProfile)}`,
+        seed,
+        {
+          floorIndex,
+          useFloorProfile,
+          includeTraps: true,
+        },
+        i < 5,
+      );
+      checkFloor(
+        `compact-trapsOnly seed=${seed} F${floorIndex} profile=${String(useFloorProfile)}`,
+        seed,
+        {
+          width: 18,
+          height: 14,
+          floorIndex,
+          useFloorProfile,
+          includeTraps: true,
+        },
+        i < 5,
+      );
+    }
+
+    expect(
+      { shrineDoorwayTrapHits, shrineAdjacentTrapHits },
+      `Shrine doorway traps found: ${hitSamples.join('; ')}`,
+    ).toEqual({
+      shrineDoorwayTrapHits: 0,
+      shrineAdjacentTrapHits: 0,
+    });
+    expect(stdFloorsWithTraps).toBeGreaterThanOrEqual(980);
+    expect(stdTotalTraps).toBeGreaterThanOrEqual(1800);
+    expect(compactFloorsWithTraps).toBeGreaterThanOrEqual(50);
   });
 });

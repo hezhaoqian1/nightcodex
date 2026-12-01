@@ -2914,8 +2914,8 @@ describe('Nightcodex headless balance simulator', { timeout: 15_000 }, () => {
       jadeEmber,
       `Rare relic_jade_bi (${String(jadeEmber)}) must >= Uncommon relic_garrison_plate (${String(garrEmber)}) on Ember`,
     ).toBeGreaterThanOrEqual(garrEmber);
-    const jadeSquishy = countRuns(squishySquad, 90001, 4000, 'relic_jade_bi');
-    const garrSquishy = countRuns(squishySquad, 90001, 4000, 'relic_garrison_plate');
+    const jadeSquishy = countRuns(squishySquad, 90001, 8000, 'relic_jade_bi');
+    const garrSquishy = countRuns(squishySquad, 90001, 8000, 'relic_garrison_plate');
     expect(
       jadeSquishy,
       `Rare relic_jade_bi (${String(jadeSquishy)}) must >= Uncommon relic_garrison_plate (${String(garrSquishy)}) on Squishy`,
@@ -4802,5 +4802,83 @@ describe('Nightcodex headless balance simulator', { timeout: 15_000 }, () => {
     const postRand21 = cw(270001, 2000, { startingRelicIds: ['relic_post_lantern'] });
     const talliesRand21 = cw(270001, 2000, { startingRelicIds: ['relic_scorched_tallies'] });
     expect(talliesRand21, `R21 P1-3 Rare relic_scorched_tallies (${String(talliesRand21)}) must >= Uncommon relic_post_lantern (${String(postRand21)}) on unseen random`).toBeGreaterThanOrEqual(postRand21);
-  }, 150000);
+
+    // 7. R23 + R24 strict audit regressions (P0-2/P1-R1 must-pick OOS caps & Rare affix caps, P1-1/R24-F4 sustain/DR/bond/affix rarity ladders, P1-2 F2 elite rime lethality, R24-F3 gong/clapper non-trap, P1-R5 ember_brazier cap, P2-2 amber_chime & sharp_fang)
+    for (const ss of [440001, 450001] as const) {
+      const b = cw(ss, 2000);
+      const bellW = cw(ss, 2000, { startingRelicIds: ['relic_dark_iron_bell'] });
+      const breachW = cw(ss, 2000, { startingRelicIds: ['relic_breach_lock'] });
+      const jadeW = cw(ss, 2000, { startingRelicIds: ['relic_jade_bi'] });
+      expect(bellW - b, `R23 P0-2 dark_iron_bell on ${String(ss)} (+${((bellW - b) / 20).toFixed(2)}pp) <= +9.0pp`).toBeLessThanOrEqual(180);
+      expect(breachW - b, `R23 P0-2 breach_lock on ${String(ss)} (+${((breachW - b) / 20).toFixed(2)}pp) <= +9.0pp`).toBeLessThanOrEqual(180);
+      expect(jadeW - b, `R23 P1-R1 relic_jade_bi on ${String(ss)} (+${((jadeW - b) / 20).toFixed(2)}pp) <= +9.0pp`).toBeLessThanOrEqual(180);
+    }
+    const evalAfAt = (id: string, ss: number, runs: number, sq?: readonly [string, string, string]): number => {
+      const af = CODEX_DATASET.affixes.find((a) => a.id === id)!;
+      const ds = { ...CODEX_DATASET, affixes: [af] };
+      let w = 0;
+      for (let i = 0; i < runs; i += 1) {
+        if (simulateRun(ds, ss + i, { maxFloor: 5, startingSpeciesIds: sq ? [...sq] : undefined }).cleared) w += 1;
+      }
+      return w;
+    };
+    expect(evalAfAt('affix_abyss_blight', 430001, 2000), 'R23 P0-2 abyss_blight isolated <= 32.0% on 430001').toBeLessThanOrEqual(640);
+    expect(evalAfAt('affix_spirit_calm', 430001, 2000), 'R23 P0-2 spirit_calm isolated <= 32.0% on 430001').toBeLessThanOrEqual(640);
+
+    const susEmber23: readonly [string, string, string] = ['ember_candle', 'ember_kiln', 'ember_shrine'];
+    const susGourd23 = cw(440001, 4000, { startingSpeciesIds: susEmber23, startingRelicIds: ['relic_moss_gourd'] });
+    const susPilg23 = cw(440001, 4000, { startingSpeciesIds: susEmber23, startingRelicIds: ['relic_pilgrim_bowl'] });
+    const susFlask23 = cw(440001, 4000, { startingSpeciesIds: susEmber23, startingRelicIds: ['relic_dew_flask'] });
+    const susDrum23 = cw(440001, 4000, { startingSpeciesIds: susEmber23, startingRelicIds: ['relic_war_drum'] });
+    expect(susPilg23, `R23 P1-1 Uncommon pilgrim_bowl (${String(susPilg23)}) >= Common moss_gourd (${String(susGourd23)})`).toBeGreaterThanOrEqual(susGourd23);
+    expect(susFlask23, `R24 F4 Uncommon dew_flask (${String(susFlask23)}) >= Common moss_gourd (${String(susGourd23)})`).toBeGreaterThanOrEqual(susGourd23);
+    expect(susDrum23, `R23 P1-1 Rare war_drum (${String(susDrum23)}) >= Uncommon dew_flask (${String(susFlask23)})`).toBeGreaterThanOrEqual(susFlask23);
+
+    const pbRand6k = cw(510001, 2000, { startingRelicIds: ['relic_pilgrim_bowl'] }) + cw(520001, 2000, { startingRelicIds: ['relic_pilgrim_bowl'] }) + cw(530001, 2000, { startingRelicIds: ['relic_pilgrim_bowl'] });
+    const wdRand6k = cw(510001, 2000, { startingRelicIds: ['relic_war_drum'] }) + cw(520001, 2000, { startingRelicIds: ['relic_war_drum'] }) + cw(530001, 2000, { startingRelicIds: ['relic_war_drum'] });
+    expect(wdRand6k, `R23 P1-R2 / R24 F4 Rare war_drum (${String(wdRand6k)}) >= Uncommon pilgrim_bowl (${String(pbRand6k)}) on pooled N=6000 OOS`).toBeGreaterThanOrEqual(pbRand6k);
+
+    const base51 = cw(510001, 2000);
+    const gong51 = cw(510001, 2000, { startingRelicIds: ['relic_copper_gong'] });
+    const clap51 = cw(510001, 2000, { startingRelicIds: ['relic_watch_clapper'] });
+    expect(gong51 - base51, `R24 F3 relic_copper_gong random OOS (${((gong51 - base51) / 20).toFixed(2)}pp) must be >= -3.5pp`).toBeGreaterThanOrEqual(-70);
+    expect(clap51 - base51, `R24 F3 relic_watch_clapper random OOS (${((clap51 - base51) / 20).toFixed(2)}pp) must stay >= -4.5pp under locked night_oil_lamp ceiling`).toBeGreaterThanOrEqual(-90);
+    const chargeTank24: readonly [string, string, string] = ['seal_edict', 'echo_tide', 'ember_kiln'];
+    expect(
+      cw(540001, 2000, { startingSpeciesIds: chargeTank24, startingRelicIds: ['relic_copper_gong'] }),
+      'R24 F3 relic_copper_gong must strictly beat baseline on 2-charge tank squad',
+    ).toBeGreaterThan(cw(540001, 2000, { startingSpeciesIds: chargeTank24 }));
+
+    const mirror43 = cw(430001, 2000, { startingRelicIds: ['relic_stone_mirror'] });
+    const gauze43 = cw(430001, 2000, { startingRelicIds: ['relic_gauze_cloak'] });
+    expect(gauze43, `R23 P1-1 Uncommon gauze_cloak (${String(gauze43)}) >= Common stone_mirror (${String(mirror43)}) on random 430001`).toBeGreaterThanOrEqual(mirror43);
+
+    const bondSq23: readonly [string, string, string] = ['corrode_moss', 'echo_well', 'seal_ink'];
+    const cord23 = cw(430001, 2000, { startingSpeciesIds: bondSq23, startingRelicIds: ['relic_vermilion_cord'] });
+    const ring23 = cw(430001, 2000, { startingSpeciesIds: bondSq23, startingRelicIds: ['relic_spirit_ring'] });
+    expect(ring23, `R23 P1-1 Uncommon spirit_ring (${String(ring23)}) > Common vermilion_cord (${String(cord23)}) on bond squad`).toBeGreaterThan(cord23);
+
+    const lockSq23: readonly [string, string, string] = ['seal_script', 'echo_well', 'ember_beacon'];
+    expect(evalAfAt('affix_sealed_pulse', 430001, 2000, lockSq23), 'R23 P1-1 Rare sealed_pulse > Uncommon mute_seal').toBeGreaterThan(
+      evalAfAt('affix_mute_seal', 430001, 2000, lockSq23),
+    );
+    const vulnSq23: readonly [string, string, string] = ['corrode_rust', 'ember_kiln', 'ember_chain'];
+    const barb23 = evalAfAt('affix_rust_barb', 430001, 2000, vulnSq23);
+    expect(evalAfAt('affix_bane_bone', 430001, 2000, vulnSq23), 'R23 P1-1 Rare bane_bone > Uncommon rust_barb').toBeGreaterThan(barb23);
+
+    expect(rimeStat.l / rimeStat.f, 'R23 P1-2 F2 elite enc_f2_elite_rime must not be a <2% freebie elite').toBeGreaterThanOrEqual(0.02);
+
+    const echoClassic23: readonly [string, string, string] = ['echo_eave', 'echo_chime', 'echo_string'];
+    const amber23 = cw(430001, 2000, { startingSpeciesIds: echoClassic23, startingRelicIds: ['relic_amber_chime'] });
+    const echoBase23 = cw(430001, 2000, { startingSpeciesIds: echoClassic23 });
+    expect(amber23, `R23 P2-2 Common relic_amber_chime (${String(amber23)}) > classic Echo base (${String(echoBase23)})`).toBeGreaterThan(echoBase23);
+
+    // R23 P1-R5: ember_brazier must not become a >+18pp dominant-species outlier on unseen 510001 N=4000
+    const brazierRep = runBatchSimulation(CODEX_DATASET, createSeedRange(510001, 4000), { maxFloor: 5 });
+    const brazierStat = brazierRep.speciesStats.find((s) => s.id === 'ember_brazier')!;
+    expect(
+      brazierStat.winRateDelta,
+      `R23 P1-R5 ember_brazier winRateDelta (+${(brazierStat.winRateDelta * 100).toFixed(2)}pp) must stay <= +18.0pp on 510001 N=4000`,
+    ).toBeLessThanOrEqual(0.18);
+  }, 240000);
 });

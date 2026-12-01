@@ -433,7 +433,9 @@ function mapSkill(skill: DataSkillDef): SimSkillDef {
     ...(flatAttackPower !== undefined ? { basePower: flatAttackPower } : {}),
     ...(skill.chargeGain !== undefined && skill.chargeGain > 0
       ? { chargeGain: toInt(skill.chargeGain) }
-      : {}),
+      : skill.trigger === 'active' && skill.cost.type === 'none'
+        ? { chargeGain: 0 }
+        : {}),
     cost: mapSkillCost(skill.cost),
     ...(weaknessStacks > 0 ? { weaknessStacks } : {}),
     ...(primaryStatusId !== undefined && primaryStatusStacks > 0

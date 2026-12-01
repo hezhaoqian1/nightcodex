@@ -9,7 +9,12 @@ import {
   resolveSimEventSkillId,
 } from '../src/render/fxSkillCatalog';
 import { PALETTE, withAlpha, type ElementId } from '../src/render/palette';
-import { BattleVfxDirector, type VfxTriggerContext } from '../src/render/vfx';
+import { drawUnitStatusAuras } from '../src/render/statusAura';
+import {
+  BattleVfxDirector,
+  type MutableUnitVfxTransform,
+  type VfxTriggerContext,
+} from '../src/render/vfx';
 import {
   WARM_IVORY_GLOW,
   drawCastSigil,
@@ -3060,19 +3065,127 @@ describe('RedTeam Audit Fixes (9b97589c + 7a0e268b Photosensitivity, Calm Mode &
     expect(refDir.getUnitTransform('ally_1').hitFlash).toBeGreaterThan(0);
   });
 
-  it('[9b97589c P0-2] gates ExploreScene drawUnitClanPresenceAura periodic pulses & spark/droplet alpha on reducedMotion || reducedStimulus', () => {
+  it('[9b97589c P0-2] gates ExploreScene unit aura periodic pulses & spark/droplet alpha on reducedMotion || reducedStimulus', () => {
     const exploreSrc = fs.readFileSync(
       path.resolve(process.cwd(), 'src/scenes/ExploreScene.ts'),
       'utf8',
     );
-    const auraStart = exploreSrc.indexOf('private drawUnitClanPresenceAura(');
-    const auraEnd = exploreSrc.indexOf('private drawUnitClanTelemetryRibbon(', auraStart);
-    expect(auraStart).toBeGreaterThan(0);
-    expect(auraEnd).toBeGreaterThan(auraStart);
-    const auraBody = exploreSrc.slice(auraStart, auraEnd);
-    expect(auraBody).toMatch(/const\s+calmAura\s*=\s*this\.reducedMotion\s*\|\|\s*this\.reducedStimulus\s*;/);
-    expect(auraBody).not.toMatch(/this\.reducedMotion\s*\?/);
-    expect(auraBody).toMatch(/0\.58/);
+    const legacyStart = exploreSrc.indexOf('private drawUnitClanPresenceAura(');
+    if (legacyStart > 0) {
+      const auraEnd = exploreSrc.indexOf('private drawUnitClanTelemetryRibbon(', legacyStart);
+      expect(auraEnd).toBeGreaterThan(legacyStart);
+      const auraBody = exploreSrc.slice(legacyStart, auraEnd);
+      expect(auraBody).toMatch(/const\s+calmAura\s*=\s*this\.reducedMotion\s*\|\|\s*this\.reducedStimulus\s*;/);
+      expect(auraBody).not.toMatch(/this\.reducedMotion\s*\?/);
+      expect(auraBody).toMatch(/0\.58/);
+    } else {
+      // ExploreScene migrated to dual-pass drawUnitStatusAuras (underlay + overlay):
+      // 1. Verify BOTH underlay and overlay passes inside drawBattleUnitWithPedestal assign live
+      //    this.reducedMotion and this.reducedStimulus (never literal false).
+      const pedStart = exploreSrc.indexOf('private drawBattleUnitWithPedestal(');
+      const pedEnd = exploreSrc.indexOf('private resolveBackAllyPartySlotIndex(', pedStart);
+      expect(pedStart).toBeGreaterThan(0);
+      expect(pedEnd).toBeGreaterThan(pedStart);
+      const pedBody = exploreSrc.slice(pedStart, pedEnd);
+      expect(pedBody).toContain('SCRATCH_STATUS_AURA_UNDERLAY.reducedMotion = this.reducedMotion;');
+      expect(pedBody).toContain('SCRATCH_STATUS_AURA_UNDERLAY.reducedStimulus = this.reducedStimulus;');
+      expect(pedBody).toContain('SCRATCH_STATUS_AURA_OVERLAY.reducedMotion = this.reducedMotion;');
+      expect(pedBody).toContain('SCRATCH_STATUS_AURA_OVERLAY.reducedStimulus = this.reducedStimulus;');
+      expect(pedBody).toContain('drawUnitStatusAuras(ctx, SCRATCH_STATUS_AURA_UNDERLAY);');
+      expect(pedBody).toContain('drawUnitStatusAuras(ctx, SCRATCH_STATUS_AURA_OVERLAY);');
+
+      // 2. Verify drawUnitStatusAuras itself freezes periodic pulses and attenuates droplet/flame/cinder
+      //    fill alpha under reducedMotion: false, reducedStimulus: true.
+      const baseAuraInput = {
+        x: BATTLE_STAGE_SLOTS.foeFront.x,
+        y: BATTLE_STAGE_SLOTS.foeFront.y,
+        plinthX: BATTLE_STAGE_SLOTS.foeFront.x,
+        plinthY: BATTLE_STAGE_SLOTS.foeFront.y + 48,
+        size: 128,
+        isFront: true,
+        shield: 18,
+        maxHp: 80,
+        weakness: 2,
+        statuses: [
+          { id: 'corrode', shortLabel: '蚀', stacks: 4, duration: 2, tone: 'corrode' as const },
+          { id: 'ember', shortLabel: '烬', stacks: 3, duration: 2, tone: 'ember' as const },
+          { id: 'seal', shortLabel: '印', stacks: 3, duration: 2, tone: 'seal' as const },
+          { id: 'echo', shortLabel: '鸣', stacks: 2, duration: 2, tone: 'echo' as const },
+          { id: 'vulnerable', shortLabel: '易', stacks: 2, duration: 2, tone: 'debuff' as const },
+          { id: 'charge_lock', shortLabel: '封', stacks: 1, duration: 1, tone: 'debuff' as const },
+        ],
+        clanTelemetry: {
+          corrodeStacks: 4,
+          corrodeDefShred: 6,
+          corrodeEotDamage: 8,
+          sealStacks: 3,
+          sealSlow: 1,
+          echoStacks: 2,
+          pendingEcho: 12,
+          emberStacks: 3,
+          emberBonusPct: 24,
+        },
+        reducedMotion: false,
+      };
+      const rsT1 = createRecorder();
+      const rsT2 = createRecorder();
+      drawUnitStatusAuras(rsT1.ctx, { ...baseAuraInput, animTimeSec: 0.1, reducedStimulus: true });
+      drawUnitStatusAuras(rsT2.ctx, { ...baseAuraInput, animTimeSec: 1.7, reducedStimulus: true });
+      expect(rsT1.paints.length).toBeGreaterThan(0);
+      expect(rsT1.paints, 'reducedStimulus drawUnitStatusAuras must freeze periodic pulses').toEqual(
+        rsT2.paints,
+      );
+      expect(rsT1.worldPts, 'reducedStimulus drawUnitStatusAuras geometry must stay static').toEqual(
+        rsT2.worldPts,
+      );
+
+      const kineticInput = {
+        x: BATTLE_STAGE_SLOTS.foeFront.x,
+        y: BATTLE_STAGE_SLOTS.foeFront.y,
+        plinthX: BATTLE_STAGE_SLOTS.foeFront.x,
+        plinthY: BATTLE_STAGE_SLOTS.foeFront.y + 48,
+        size: 128,
+        isFront: true,
+        shield: 0,
+        maxHp: 80,
+        weakness: 0,
+        statuses: [
+          { id: 'corrode', shortLabel: '蚀', stacks: 4, duration: 2, tone: 'corrode' as const },
+          { id: 'ember', shortLabel: '烬', stacks: 3, duration: 2, tone: 'ember' as const },
+        ],
+        clanTelemetry: {
+          corrodeStacks: 4,
+          corrodeDefShred: 6,
+          corrodeEotDamage: 8,
+          sealStacks: 0,
+          sealSlow: 0,
+          echoStacks: 0,
+          pendingEcho: 0,
+          emberStacks: 3,
+          emberBonusPct: 24,
+        },
+        reducedMotion: false,
+      };
+      const normRec = createRecorder();
+      const rsKineticRec = createRecorder();
+      drawUnitStatusAuras(normRec.ctx, { ...kineticInput, animTimeSec: 0.35, reducedStimulus: false });
+      drawUnitStatusAuras(rsKineticRec.ctx, { ...kineticInput, animTimeSec: 0.35, reducedStimulus: true });
+      const maxFillNorm = Math.max(
+        0,
+        ...normRec.paints.filter((p) => p.op === 'fill').map((p) => p.effectiveAlpha),
+      );
+      const maxFillRs = Math.max(
+        0,
+        ...rsKineticRec.paints.filter((p) => p.op === 'fill').map((p) => p.effectiveAlpha),
+      );
+      expect(maxFillNorm).toBeGreaterThan(0.8);
+      expect(maxFillRs).toBeGreaterThan(0);
+      expect(
+        maxFillRs,
+        'reducedStimulus drawUnitStatusAuras droplet/flame/cinder fill alpha must stay strictly attenuated <= 0.58',
+      ).toBeLessThanOrEqual(0.58);
+      expect(maxFillRs).toBeLessThan(maxFillNorm);
+    }
   });
 
   it('[9b97589c P1-2] sets impact_flash freezeDuringHitstop=false and links suppressCoreFlare on strike_arc to <3Hz governor & light/disadvantage metal strikes', () => {
@@ -3528,5 +3641,1010 @@ describe('RedTeam Audit Fixes (9b97589c + 7a0e268b Photosensitivity, Calm Mode &
       rewDir.getUnitTransform('foe_1').hitFlash,
       'refreshed active+near-delay hitFlash must advance clock so t=340ms (<354ms) is rate-limited',
     ).toBe(0);
+  });
+
+  it('[289ff54a P1-2.1] unifies UnitHitFlash and impact_flash onto a shared <3Hz (334ms) global flash clock while preserving same-beat pairing', () => {
+    // 1. Beat 0 (t=0ms) disadvantage hit emits UnitHitFlash only -> Beat 1 (t=200ms) crit MUST suppress BOTH UnitHitFlash AND impact_flash (zero 5Hz alternation!)
+    const disCritDir = new BattleVfxDirector();
+    disCritDir.trigger(
+      makeEvent({ id: 'u21_dis0', kind: 'hit', targetId: 'foe_1', value: 12, effectiveness: 'disadvantage' }),
+      { sourcePos: BATTLE_STAGE_SLOTS.allyFront, targetPos: BATTLE_STAGE_SLOTS.foeFront, element: 'water' },
+    );
+    expect(disCritDir.getUnitTransform('foe_1').hitFlash).toBeGreaterThan(0);
+    disCritDir.update(0.2); // t = 200ms (< 334ms)
+    disCritDir.trigger(
+      makeEvent({ id: 'u21_crit1', kind: 'crit', targetId: 'foe_2', value: 88 }),
+      { sourcePos: BATTLE_STAGE_SLOTS.allyFront, targetPos: BATTLE_STAGE_SLOTS.foeBack, element: 'fire' },
+    );
+    expect(disCritDir.getUnitTransform('foe_2').hitFlash, 'Beat 1 UnitHitFlash at t=200ms must be blocked').toBe(0);
+    const disCritEffects = (
+      disCritDir as unknown as {
+        stageEffects: Array<{ kind: string; targetId: string | null; suppressCoreFlare?: boolean }>;
+      }
+    ).stageEffects;
+    expect(
+      disCritEffects.some((e) => e.kind === 'impact_flash'),
+      'Beat 1 impact_flash at t=200ms after Beat 0 UnitHitFlash must be blocked by unified <3Hz clock',
+    ).toBe(false);
+    const beat1FireStrike = disCritEffects.find((e) => e.kind === 'strike_arc' && e.targetId === 'foe_2')!;
+    expect(beat1FireStrike.suppressCoreFlare, 'Beat 1 strike_arc must suppress core flare').toBe(true);
+
+    // 2. Beat 0 (t=0ms) corrode_tick emits UnitHitFlash only -> Beat 1 (t=200ms) shield_break MUST suppress BOTH UnitHitFlash & impact_flash & set frost_ring.suppressCoreFlare=true
+    const corBrkDir = new BattleVfxDirector();
+    corBrkDir.trigger(
+      makeEvent({ id: 'u21_cor0', kind: 'corrode_tick', sourceId: null, targetId: 'foe_1', value: 8 }),
+      { targetPos: BATTLE_STAGE_SLOTS.foeFront },
+    );
+    expect(corBrkDir.getUnitTransform('foe_1').hitFlash).toBeGreaterThan(0);
+    corBrkDir.update(0.2); // t = 200ms (< 334ms)
+    corBrkDir.trigger(
+      makeEvent({ id: 'u21_brk1', kind: 'shield_break', targetId: 'foe_2', label: '破盾' }),
+      { targetPos: BATTLE_STAGE_SLOTS.foeBack },
+    );
+    expect(corBrkDir.getUnitTransform('foe_2').hitFlash).toBe(0);
+    const corBrkEffects = (
+      corBrkDir as unknown as {
+        stageEffects: Array<{ kind: string; suppressCoreFlare?: boolean }>;
+      }
+    ).stageEffects;
+    expect(
+      corBrkEffects.some((e) => e.kind === 'impact_flash'),
+      'Beat 1 shield_break impact_flash at t=200ms after Beat 0 corrode UnitHitFlash must be blocked',
+    ).toBe(false);
+    const brkFrost = corBrkEffects.find((e) => e.kind === 'frost_ring')!;
+    expect(brkFrost.suppressCoreFlare, 'Beat 1 frost_ring must suppress core flare').toBe(true);
+
+    // 3. Reverse direction: Beat 0 untargeted crit (impact_flash only, targetId=null) -> Beat 1 (t=200ms) hit UnitHitFlash MUST be blocked!
+    const revDir = new BattleVfxDirector();
+    revDir.trigger(
+      makeEvent({ id: 'u21_rev0', kind: 'crit', targetId: null, value: 80 }),
+      { sourcePos: BATTLE_STAGE_SLOTS.allyFront, targetPos: BATTLE_STAGE_SLOTS.foeFront, element: 'metal' },
+    );
+    revDir.update(0.2); // t = 200ms (< 334ms)
+    revDir.trigger(
+      makeEvent({ id: 'u21_rev1', kind: 'hit', targetId: 'foe_1', value: 24 }),
+      { sourcePos: BATTLE_STAGE_SLOTS.allyFront, targetPos: BATTLE_STAGE_SLOTS.foeFront, element: 'earth' },
+    );
+    expect(
+      revDir.getUnitTransform('foe_1').hitFlash,
+      'Beat 1 UnitHitFlash at t=200ms after Beat 0 untargeted impact_flash must be blocked',
+    ).toBe(0);
+
+    // 4. Delayed cross-type scheduling: Beat 0 disadvantage (delayMs=100) + Beat 1 crit (delayMs=300, 200ms apart) blocks Beat 1 impact_flash
+    const delDir = new BattleVfxDirector();
+    delDir.trigger(
+      makeEvent({ id: 'u21_del0', kind: 'hit', targetId: 'foe_1', value: 10, effectiveness: 'disadvantage' }),
+      { sourcePos: BATTLE_STAGE_SLOTS.allyFront, targetPos: BATTLE_STAGE_SLOTS.foeFront, element: 'water', delayMs: 100 },
+    );
+    delDir.trigger(
+      makeEvent({ id: 'u21_del1', kind: 'crit', targetId: 'foe_2', value: 86 }),
+      { sourcePos: BATTLE_STAGE_SLOTS.allyFront, targetPos: BATTLE_STAGE_SLOTS.foeBack, element: 'fire', delayMs: 300 },
+    );
+    const delEffects = (
+      delDir as unknown as {
+        stageEffects: Array<{ kind: string; targetId: string | null; suppressCoreFlare?: boolean }>;
+      }
+    ).stageEffects;
+    expect(
+      delEffects.some((e) => e.kind === 'impact_flash'),
+      'Delayed Beat 1 crit at 300ms (<334ms after delayed Beat 0 UnitHitFlash at 100ms) must not emit impact_flash',
+    ).toBe(false);
+    expect(delEffects.find((e) => e.kind === 'strike_arc' && e.targetId === 'foe_2')?.suppressCoreFlare).toBe(true);
+
+    // 5. Same-beat pairing preserved: fresh Beat 0 crit emits BOTH UnitHitFlash AND impact_flash, and recovers cleanly at t=350ms (>=334ms)
+    const freshDir = new BattleVfxDirector();
+    freshDir.trigger(
+      makeEvent({ id: 'u21_fr0', kind: 'crit', targetId: 'foe_1', value: 90 }),
+      { sourcePos: BATTLE_STAGE_SLOTS.allyFront, targetPos: BATTLE_STAGE_SLOTS.foeFront, element: 'fire' },
+    );
+    expect(freshDir.getUnitTransform('foe_1').hitFlash).toBeGreaterThan(0);
+    const freshEffects = (
+      freshDir as unknown as { stageEffects: Array<{ kind: string; suppressCoreFlare?: boolean }> }
+    ).stageEffects;
+    expect(freshEffects.filter((e) => e.kind === 'impact_flash')).toHaveLength(1);
+    expect(freshEffects.find((e) => e.kind === 'strike_arc')?.suppressCoreFlare).toBe(false);
+
+    freshDir.update(0.35); // t = 350ms (>= 334ms)
+    freshDir.trigger(
+      makeEvent({ id: 'u21_fr1', kind: 'crit', targetId: 'foe_2', value: 92 }),
+      { sourcePos: BATTLE_STAGE_SLOTS.allyFront, targetPos: BATTLE_STAGE_SLOTS.foeBack, element: 'water' },
+    );
+    expect(freshDir.getUnitTransform('foe_2').hitFlash).toBeGreaterThan(0);
+    expect(freshEffects.filter((e) => e.kind === 'impact_flash')).toHaveLength(1);
+  });
+
+  it('[289ff54a P1-2.2] propagates and honors suppressCoreFlare across frost_ring, cast_sigil, element_projectile, drawFireStrike, and drawWaterStrike', () => {
+    // 1. Beat 0 crit (t=0) -> Beat 1 shield_break (t=200): frost_ring has suppressCoreFlare=true, 0 #FFF6DF fills, all #FFF6DF strokes <= 0.25
+    const brkDir = new BattleVfxDirector();
+    brkDir.trigger(
+      makeEvent({ id: 'u22_c0', kind: 'crit', targetId: 'foe_1', value: 84 }),
+      { sourcePos: BATTLE_STAGE_SLOTS.allyFront, targetPos: BATTLE_STAGE_SLOTS.foeFront, element: 'fire' },
+    );
+    brkDir.update(0.2); // t = 200ms (< 334ms)
+    brkDir.trigger(
+      makeEvent({ id: 'u22_sb1', kind: 'shield_break', targetId: 'foe_2', label: '破盾' }),
+      { targetPos: BATTLE_STAGE_SLOTS.foeBack },
+    );
+    const brkInt = brkDir as unknown as {
+      stageEffects: Array<{ kind: string; suppressCoreFlare?: boolean }>;
+      activeParticleCount: number;
+    };
+    const frost = brkInt.stageEffects.find((e) => e.kind === 'frost_ring')!;
+    expect(frost).toBeDefined();
+    expect(frost.suppressCoreFlare, 'Governor-blocked Beat 1 frost_ring must set suppressCoreFlare=true').toBe(true);
+    brkInt.stageEffects = [frost];
+    brkInt.activeParticleCount = 0;
+    const frostRec = createRecorder();
+    brkDir.draw(frostRec.ctx, VIEWPORT.width, VIEWPORT.height, 'world');
+    assertCleanCanvas(frostRec);
+    expect(frostRec.paints.filter((p) => p.op === 'fill' && isWarmIvoryStyle(p.style))).toHaveLength(0);
+    for (const p of frostRec.paints) {
+      if (isWarmIvoryStyle(p.style)) {
+        expect(p.effectiveAlpha, 'Suppressed frost_ring #FFF6DF strokes must stay <= 0.25').toBeLessThanOrEqual(0.25);
+      }
+    }
+
+    // 2. Beat 0 crit (t=0) -> Beat 1 crit (t=200) across fire, water, metal:
+    //    cast_sigil, element_projectile, and strike_arc ALL set suppressCoreFlare=true, emit 0 #FFF6DF fills, and keep #FFF6DF strokes <= 0.25!
+    for (const element of ['fire', 'water', 'metal'] as const) {
+      const dir = new BattleVfxDirector();
+      dir.trigger(
+        makeEvent({ id: `u22_${element}_0`, kind: 'crit', targetId: 'foe_1', value: 82 }),
+        { sourcePos: BATTLE_STAGE_SLOTS.allyFront, targetPos: BATTLE_STAGE_SLOTS.foeFront, element, skillTier: 'ultimate' },
+      );
+      dir.update(0.2); // t = 200ms (< 334ms)
+      dir.trigger(
+        makeEvent({ id: `u22_${element}_1`, kind: 'crit', targetId: 'foe_2', value: 88 }),
+        { sourcePos: BATTLE_STAGE_SLOTS.allyFront, targetPos: BATTLE_STAGE_SLOTS.foeBack, element, skillTier: 'ultimate' },
+      );
+      const internal = dir as unknown as {
+        stageEffects: Array<{ kind: string; targetId: string | null; suppressCoreFlare?: boolean }>;
+        activeParticleCount: number;
+      };
+      const beat1Effects = internal.stageEffects.filter(
+        (e) =>
+          e.targetId === 'foe_2' &&
+          (e.kind === 'cast_sigil' || e.kind === 'element_projectile' || e.kind === 'strike_arc'),
+      );
+      expect(beat1Effects.length, `${element} Beat 1 must spawn cast_sigil, element_projectile, strike_arc`).toBe(3);
+      for (const eff of beat1Effects) {
+        expect(eff.suppressCoreFlare, `${element} Beat 1 ${eff.kind} must set suppressCoreFlare=true`).toBe(true);
+      }
+      internal.stageEffects = beat1Effects;
+      internal.activeParticleCount = 0;
+      const rec = createRecorder();
+      dir.draw(rec.ctx, VIEWPORT.width, VIEWPORT.height, 'world');
+      assertCleanCanvas(rec);
+      const ivoryFills = rec.paints.filter((p) => (p.op === 'fill' || p.op === 'fillRect') && isWarmIvoryStyle(p.style));
+      expect(ivoryFills.length, `${element} suppressed Beat 1 must emit 0 #FFF6DF fills`).toBe(0);
+      for (const p of rec.paints) {
+        if (isWarmIvoryStyle(p.style)) {
+          expect(
+            p.effectiveAlpha,
+            `${element} suppressed Beat 1 #FFF6DF stroke alpha must stay <= 0.25`,
+          ).toBeLessThanOrEqual(0.25);
+        }
+      }
+    }
+
+    // 3. Out-of-order delayed pull-forward (delayMs=400 then delayMs=350) suppresses left-behind cast_sigil & element_projectile too,
+    //    and delayed Beat 1 frost_ring (delayMs=200 after delayMs=0) gets suppressCoreFlare=true.
+    const oooDir = new BattleVfxDirector();
+    oooDir.trigger(
+      makeEvent({ id: 'u22_ooo0', kind: 'crit', targetId: 'foe_1', value: 78 }),
+      { sourcePos: BATTLE_STAGE_SLOTS.allyFront, targetPos: BATTLE_STAGE_SLOTS.foeFront, element: 'water', delayMs: 400 },
+    );
+    oooDir.trigger(
+      makeEvent({ id: 'u22_ooo1', kind: 'crit', targetId: 'foe_1', value: 84 }),
+      { sourcePos: BATTLE_STAGE_SLOTS.allyFront, targetPos: BATTLE_STAGE_SLOTS.foeFront, element: 'water', delayMs: 350 },
+    );
+    const oooEffects = (
+      oooDir as unknown as {
+        stageEffects: Array<{ kind: string; ageMs: number; suppressCoreFlare?: boolean }>;
+      }
+    ).stageEffects;
+    for (const kind of ['cast_sigil', 'element_projectile', 'strike_arc'] as const) {
+      const leftBehind = oooEffects.find((e) => e.kind === kind && Math.abs(e.ageMs + 400) < 1);
+      expect(leftBehind?.suppressCoreFlare, `left-behind -400ms ${kind} must become suppressCoreFlare=true`).toBe(true);
+    }
+
+    const delBrkDir = new BattleVfxDirector();
+    delBrkDir.trigger(
+      makeEvent({ id: 'u22_db0', kind: 'crit', targetId: 'foe_1', value: 80 }),
+      { sourcePos: BATTLE_STAGE_SLOTS.allyFront, targetPos: BATTLE_STAGE_SLOTS.foeFront, element: 'fire', delayMs: 0 },
+    );
+    delBrkDir.trigger(
+      makeEvent({ id: 'u22_db1', kind: 'shield_break', targetId: 'foe_2', label: '破盾' }),
+      { targetPos: BATTLE_STAGE_SLOTS.foeBack, delayMs: 200 },
+    );
+    const delFrost = (
+      delBrkDir as unknown as { stageEffects: Array<{ kind: string; suppressCoreFlare?: boolean }> }
+    ).stageEffects.find((e) => e.kind === 'frost_ring')!;
+    expect(delFrost.suppressCoreFlare, 'Delayed frost_ring scheduled inside <3Hz blocked window must set suppressCoreFlare=true').toBe(true);
+  });
+
+  it('[289ff54a P1-3.2] prevents reducedStimulus #0E1422 ivory particle blotches, freezes drawEarthStrike slam, and attenuates vfxElements primary strokes <= 0.74x', () => {
+    // 1. Fire/Water/Metal impact particles under reducedStimulus emit 0 #0E1422 fills and 0 #FFF6DF fills while preserving comfortFills === fullFills
+    const isInkDeepStyle = (style: PaintStyle): boolean => {
+      if (typeof style !== 'string') return false;
+      const low = style.trim().toLowerCase().replace(/\s+/g, '');
+      return low === PALETTE.inkDeep.toLowerCase() || low.startsWith('rgba(14,20,34,') || low === 'rgb(14,20,34)';
+    };
+    for (const element of ['fire', 'water', 'metal'] as const) {
+      const fullDir = new BattleVfxDirector({ reducedMotion: false, reducedStimulus: false });
+      const rsDir = new BattleVfxDirector({ reducedMotion: false, reducedStimulus: true });
+      const ev = makeEvent({ id: `u32_p_${element}`, kind: 'crit', value: 90 });
+      const ctxArg = {
+        sourcePos: BATTLE_STAGE_SLOTS.allyFront,
+        targetPos: BATTLE_STAGE_SLOTS.foeFront,
+        element,
+        skillTier: 'ultimate' as const,
+      };
+      fullDir.trigger(ev, ctxArg);
+      rsDir.trigger(ev, ctxArg);
+
+      // Verify full-world fill count parity (comfortFills === fullFills)
+      const fullWorldRec = createRecorder();
+      const rsWorldRec = createRecorder();
+      fullDir.draw(fullWorldRec.ctx, VIEWPORT.width, VIEWPORT.height, 'world');
+      rsDir.draw(rsWorldRec.ctx, VIEWPORT.width, VIEWPORT.height, 'world');
+      expect(rsWorldRec.fills.length, `${element} reducedStimulus must preserve exact comfortFills === fullFills`).toBe(
+        fullWorldRec.fills.length,
+      );
+
+      // Isolate pooled particles and verify 0 #0E1422 black blotches and 0 #FFF6DF ivory fills
+      (rsDir as unknown as { stageEffects: unknown[] }).stageEffects.length = 0;
+      const pRec = createRecorder();
+      rsDir.draw(pRec.ctx, VIEWPORT.width, VIEWPORT.height, 'world');
+      assertCleanCanvas(pRec);
+      expect(pRec.fills.length).toBeGreaterThan(0);
+      const inkDeepFills = pRec.paints.filter((p) => p.op === 'fill' && isInkDeepStyle(p.style));
+      const ivoryFills = pRec.paints.filter((p) => p.op === 'fill' && isWarmIvoryStyle(p.style));
+      expect(inkDeepFills.length, `${element} reducedStimulus particles must emit 0 #0E1422 black blotch fills`).toBe(0);
+      expect(ivoryFills.length, `${element} reducedStimulus particles must emit 0 #FFF6DF fills`).toBe(0);
+    }
+
+    // 2. drawEarthStrike under reducedStimulus freezes slamY === 0 (identical monolith Y at t=0.05 and t=0.40)
+    const optsNorm = getElementalDrawOptions(false, false);
+    const optsStim = getElementalDrawOptions(false, true);
+    const earthEff: ElementalEffectView = {
+      ageMs: 40,
+      durationMs: 320,
+      x: BATTLE_STAGE_SLOTS.foeFront.x,
+      y: BATTLE_STAGE_SLOTS.foeFront.y,
+      sourceX: BATTLE_STAGE_SLOTS.allyFront.x,
+      sourceY: BATTLE_STAGE_SLOTS.allyFront.y,
+      color: PALETTE.elEarth,
+      secondaryColor: PALETTE.amberBright,
+      angle: 0,
+      scale: 1,
+      seedPhase: 0.4,
+      isHeavy: true,
+      element: 'earth',
+      skillTier: 'ultimate',
+      isDetonate: true,
+    };
+    const eNormEarly = createRecorder();
+    const eNormLate = createRecorder();
+    drawEarthStrike(eNormEarly.ctx, earthEff, 0.05, 0.5, 1, optsNorm);
+    drawEarthStrike(eNormLate.ctx, earthEff, 0.4, 0.5, 1, optsNorm);
+    expect(eNormEarly.worldPts[0]!.y, 'Normal drawEarthStrike slams downward from t=0.05 to t=0.40').toBeLessThan(
+      eNormLate.worldPts[0]!.y - 2,
+    );
+
+    const eStimEarly = createRecorder();
+    const eStimLate = createRecorder();
+    drawEarthStrike(eStimEarly.ctx, earthEff, 0.05, 0.5, 1, optsStim);
+    drawEarthStrike(eStimLate.ctx, earthEff, 0.4, 0.5, 1, optsStim);
+    expect(
+      eStimEarly.worldPts.slice(0, 5).map((pt) => pt.y),
+      'reducedStimulus drawEarthStrike monolith Y must be frozen (slamY === 0) between t=0.05 and t=0.40',
+    ).toEqual(eStimLate.worldPts.slice(0, 5).map((pt) => pt.y));
+
+    // 3. vfxElements primary strokes across all 4 phases are attenuated <= 0.74x under reducedStimulus
+    const maxNonIvoryStroke = (rec: ElementFxRecorder): number =>
+      Math.max(
+        0,
+        ...rec.paints.filter((p) => p.op === 'stroke' && !isWarmIvoryStyle(p.style)).map((p) => p.effectiveAlpha),
+      );
+    const strikeMap = {
+      fire: drawFireStrike,
+      water: drawWaterStrike,
+      wood: drawWoodStrike,
+      metal: drawMetalStrike,
+      earth: drawEarthStrike,
+    } as const;
+    for (const element of ALL_ELEMENTS) {
+      const baseEff: ElementalEffectView = {
+        ...earthEff,
+        element,
+        color: PALETTE.amberBright,
+        secondaryColor: PALETTE.elWater,
+      };
+      // Phase 1: drawCastSigil
+      const cNorm = createRecorder();
+      const cStim = createRecorder();
+      drawCastSigil(cNorm.ctx, { ...baseEff, ageMs: 40, durationMs: 250 }, optsNorm);
+      drawCastSigil(cStim.ctx, { ...baseEff, ageMs: 40, durationMs: 250 }, optsStim);
+      expect(maxNonIvoryStroke(cStim)).toBeGreaterThan(0);
+      expect(
+        maxNonIvoryStroke(cStim),
+        `reducedStimulus drawCastSigil(${element}) strokes must be <= 0.74x normal`,
+      ).toBeLessThanOrEqual(maxNonIvoryStroke(cNorm) * 0.74 + 1e-4);
+
+      // Phase 2: drawElementProjectile
+      const pNorm = createRecorder();
+      const pStim = createRecorder();
+      drawElementProjectile(pNorm.ctx, { ...baseEff, ageMs: 40, durationMs: 185 }, optsNorm);
+      drawElementProjectile(pStim.ctx, { ...baseEff, ageMs: 40, durationMs: 185 }, optsStim);
+      expect(maxNonIvoryStroke(pStim)).toBeGreaterThan(0);
+      expect(
+        maxNonIvoryStroke(pStim),
+        `reducedStimulus drawElementProjectile(${element}) strokes must be <= 0.74x normal`,
+      ).toBeLessThanOrEqual(maxNonIvoryStroke(pNorm) * 0.74 + 1e-4);
+
+      // Phase 3: draw*Strike
+      const sNorm = createRecorder();
+      const sStim = createRecorder();
+      strikeMap[element](sNorm.ctx, baseEff, 0.2, 0.5, 1, optsNorm);
+      strikeMap[element](sStim.ctx, baseEff, 0.2, 0.5, 1, optsStim);
+      expect(maxNonIvoryStroke(sStim)).toBeGreaterThan(0);
+      expect(
+        maxNonIvoryStroke(sStim),
+        `reducedStimulus drawStrike(${element}) strokes must be <= 0.74x normal`,
+      ).toBeLessThanOrEqual(maxNonIvoryStroke(sNorm) * 0.74 + 1e-4);
+
+      // Phase 3b: drawUltimateSealRing
+      const uNorm = createRecorder();
+      const uStim = createRecorder();
+      drawUltimateSealRing(uNorm.ctx, baseEff, 0.2, 0.5, 1, optsNorm);
+      drawUltimateSealRing(uStim.ctx, baseEff, 0.2, 0.5, 1, optsStim);
+      expect(maxNonIvoryStroke(uStim)).toBeGreaterThan(0);
+      expect(
+        maxNonIvoryStroke(uStim),
+        `reducedStimulus drawUltimateSealRing(${element}) strokes must be <= 0.74x normal`,
+      ).toBeLessThanOrEqual(maxNonIvoryStroke(uNorm) * 0.74 + 1e-4);
+
+      // Phase 4: drawElementResidue (t = 0.5 > 0.35 so all 5 elements draw primary non-ivory strokes)
+      const rNorm = createRecorder();
+      const rStim = createRecorder();
+      drawElementResidue(rNorm.ctx, { ...baseEff, ageMs: 220, durationMs: 440 }, optsNorm);
+      drawElementResidue(rStim.ctx, { ...baseEff, ageMs: 220, durationMs: 440 }, optsStim);
+      expect(maxNonIvoryStroke(rStim)).toBeGreaterThan(0);
+      expect(
+        maxNonIvoryStroke(rStim),
+        `reducedStimulus drawElementResidue(${element}) strokes must be <= 0.74x normal`,
+      ).toBeLessThanOrEqual(maxNonIvoryStroke(rNorm) * 0.74 + 1e-4);
+    }
+  });
+
+  it('[289ff54a P2-1.1 & P2-3.3] prevents simultaneous crit+破盾 peak-pop overlap/HUD-intrusion at t=55ms, freezes drawSealStamp slam, and attenuates drawBindSuccess center fill under reducedStimulus', () => {
+    // 1. [P2-1.1] Simultaneous crit (94 暴击 克▲) + shield_break (破盾) at peak pop t=55ms has zero bounding-box overlap and clears foePrimaryPlate & creature crowns across foeFront, foeBack, and allyFront
+    const clashCases: ReadonlyArray<{
+      readonly label: string;
+      readonly sourcePos: Point2D;
+      readonly targetPos: Point2D;
+      readonly targetId: string;
+    }> = [
+      { label: 'foeFront', sourcePos: BATTLE_STAGE_SLOTS.allyFront, targetPos: BATTLE_STAGE_SLOTS.foeFront, targetId: 'foe_1' },
+      { label: 'foeBack', sourcePos: BATTLE_STAGE_SLOTS.allyFront, targetPos: BATTLE_STAGE_SLOTS.foeBack, targetId: 'foe_2' },
+      { label: 'allyFront', sourcePos: BATTLE_STAGE_SLOTS.foeFront, targetPos: BATTLE_STAGE_SLOTS.allyFront, targetId: 'ally_1' },
+    ];
+    for (const slot of clashCases) {
+      for (const calloutClarity of [false, true]) {
+        const dir = new BattleVfxDirector({ calloutClarity });
+        dir.trigger(
+          makeEvent({ id: `p21_crit_${slot.label}`, kind: 'crit', targetId: slot.targetId, value: 94, effectiveness: 'advantage' }),
+          { sourcePos: slot.sourcePos, targetPos: slot.targetPos, element: 'fire' },
+        );
+        dir.trigger(
+          makeEvent({ id: `p21_brk_${slot.label}`, kind: 'shield_break', targetId: slot.targetId, value: null, label: '破盾' }),
+          { targetPos: slot.targetPos },
+        );
+        dir.update(0.055); // exact peak climax pop frame (scale = 1.48x)
+
+        interface OverlayTextBox {
+          readonly text: string;
+          readonly cx: number;
+          readonly cy: number;
+          readonly scale: number;
+          readonly halfW: number;
+          readonly halfH: number;
+        }
+        const boxes: OverlayTextBox[] = [];
+        let tx = 0;
+        let ty = 0;
+        let sx = 1;
+        let sy = 1;
+        let curFont = '800 20px sans-serif';
+        const stack: Array<{ tx: number; ty: number; sx: number; sy: number; font: string }> = [];
+        const measureUnits = (txt: string, fs: number): number => {
+          let u = 0;
+          for (let i = 0; i < txt.length; i += 1) {
+            u += txt.charCodeAt(i) > 0x2e7f ? 1.0 : 0.62;
+          }
+          return u * fs;
+        };
+        const overlayCtx = {
+          get font() {
+            return curFont;
+          },
+          set font(v: string) {
+            curFont = v;
+          },
+          fillStyle: PALETTE.inkDeep,
+          strokeStyle: PALETTE.inkDeep,
+          lineWidth: 1,
+          globalAlpha: 1,
+          textAlign: 'center',
+          textBaseline: 'middle',
+          lineJoin: 'round',
+          lineCap: 'round',
+          miterLimit: 2,
+          save() {
+            stack.push({ tx, ty, sx, sy, font: curFont });
+          },
+          restore() {
+            const prev = stack.pop();
+            if (prev) {
+              tx = prev.tx;
+              ty = prev.ty;
+              sx = prev.sx;
+              sy = prev.sy;
+              curFont = prev.font;
+            }
+          },
+          translate(x: number, y: number) {
+            tx += x * sx;
+            ty += y * sy;
+          },
+          scale(x: number, y: number) {
+            sx *= x;
+            sy *= y;
+          },
+          rotate() {},
+          beginPath() {},
+          closePath() {},
+          moveTo() {},
+          lineTo() {},
+          quadraticCurveTo() {},
+          bezierCurveTo() {},
+          arc() {},
+          ellipse() {},
+          rect() {},
+          clip() {},
+          fill() {},
+          stroke() {},
+          fillRect() {},
+          strokeRect() {},
+          setLineDash() {},
+          measureText(txt: string) {
+            const m = /(\d+(?:\.\d+)?)px/.exec(curFont);
+            const fs = m ? Number.parseFloat(m[1]!) : 16;
+            return { width: measureUnits(txt, fs) };
+          },
+          strokeText() {},
+          fillText(txt: string, localX: number) {
+            const m = /(\d+(?:\.\d+)?)px/.exec(curFont);
+            const fs = m ? Number.parseFloat(m[1]!) : 16;
+            const hasEmblem = localX > 0;
+            const emblemSize = hasEmblem ? Math.max(16, Math.round(fs * 0.78)) : 0;
+            const gap = hasEmblem ? 6 : 0;
+            const strokeW = Math.max(3.5, fs * 0.2);
+            const textW = measureUnits(txt, fs);
+            const contentW = hasEmblem ? emblemSize + gap + textW + strokeW : textW + strokeW;
+            const contentH = Math.max(fs, emblemSize) + strokeW;
+            boxes.push({
+              text: txt,
+              cx: tx,
+              cy: ty,
+              scale: sx,
+              halfW: contentW * 0.5 * sx,
+              halfH: contentH * 0.5 * sy,
+            });
+          },
+        } as unknown as CanvasRenderingContext2D;
+
+        dir.draw(overlayCtx, VIEWPORT.width, VIEWPORT.height, 'overlay');
+        expect(boxes, `${slot.label} clarity=${calloutClarity} must draw both crit and 破盾 at t=55ms`).toHaveLength(2);
+        const [a, b] = [boxes[0]!, boxes[1]!];
+        expect(a.scale).toBeGreaterThan(1.4);
+        expect(b.scale).toBeGreaterThan(1.4);
+
+        // Zero bounding-box overlap between crit & 破盾 at peak 1.48x pop
+        const overlapX = Math.abs(a.cx - b.cx) < a.halfW + b.halfW;
+        const overlapY = Math.abs(a.cy - b.cy) < a.halfH + b.halfH;
+        expect(
+          overlapX && overlapY,
+          `${slot.label} clarity=${calloutClarity}: "${a.text}" (${a.cx.toFixed(1)},${a.cy.toFixed(1)} hw=${a.halfW.toFixed(1)} hh=${a.halfH.toFixed(1)}) overlaps "${b.text}" (${b.cx.toFixed(1)},${b.cy.toFixed(1)} hw=${b.halfW.toFixed(1)} hh=${b.halfH.toFixed(1)}) at peak 55ms pop`,
+        ).toBe(false);
+
+        // Neither box protrudes into foePrimaryPlate (646..914, 104..219) or foeFront/allyFront/foeBack creature crowns
+        for (const box of boxes) {
+          const left = box.cx - box.halfW;
+          const right = box.cx + box.halfW;
+          const top = box.cy - box.halfH;
+          const bottom = box.cy + box.halfH;
+          const hitsPlate = right > 646 && left < 914 && bottom > 104 && top < 219;
+          const hitsFoeCrown = right > 712 && left < 848 && bottom > 244 && top < 382;
+          const hitsAllyCrown = right > 368 && left < 492 && bottom > 248 && top < 376;
+          expect(hitsPlate, `${slot.label} clarity=${calloutClarity} "${box.text}" must not protrude into foePrimaryPlate at peak pop`).toBe(false);
+          expect(hitsFoeCrown, `${slot.label} clarity=${calloutClarity} "${box.text}" must not protrude into foeFront crown at peak pop`).toBe(false);
+          expect(hitsAllyCrown, `${slot.label} clarity=${calloutClarity} "${box.text}" must not protrude into allyFront crown at peak pop`).toBe(false);
+        }
+      }
+    }
+
+    // Also test 3-callout climax burst (foeFront 3-digit crit + 破盾 + foeBack crit) at peak 55ms pop: zero pairwise overlap & zero plate intrusion
+    {
+      const burstDir = new BattleVfxDirector({ calloutClarity: true });
+      burstDir.trigger(
+        makeEvent({ id: 'p21_b1', kind: 'crit', targetId: 'foe_1', value: 128, effectiveness: 'advantage' }),
+        { sourcePos: BATTLE_STAGE_SLOTS.allyFront, targetPos: BATTLE_STAGE_SLOTS.foeFront, element: 'fire' },
+      );
+      burstDir.trigger(
+        makeEvent({ id: 'p21_b2', kind: 'shield_break', targetId: 'foe_1', value: null, label: '破盾' }),
+        { targetPos: BATTLE_STAGE_SLOTS.foeFront },
+      );
+      burstDir.trigger(
+        makeEvent({ id: 'p21_b3', kind: 'crit', targetId: 'foe_2', value: 112, effectiveness: 'advantage' }),
+        { sourcePos: BATTLE_STAGE_SLOTS.allyFront, targetPos: BATTLE_STAGE_SLOTS.foeBack, element: 'metal' },
+      );
+      burstDir.update(0.055);
+      const bBoxes: Array<{ text: string; cx: number; cy: number; halfW: number; halfH: number }> = [];
+      let tx = 0;
+      let ty = 0;
+      let sx = 1;
+      let sy = 1;
+      let curFont = '800 20px sans-serif';
+      const stack: Array<{ tx: number; ty: number; sx: number; sy: number; font: string }> = [];
+      const measureUnits = (txt: string, fs: number): number => {
+        let u = 0;
+        for (let i = 0; i < txt.length; i += 1) u += txt.charCodeAt(i) > 0x2e7f ? 1.0 : 0.62;
+        return u * fs;
+      };
+      const bCtx = {
+        get font() { return curFont; },
+        set font(v: string) { curFont = v; },
+        fillStyle: PALETTE.inkDeep,
+        strokeStyle: PALETTE.inkDeep,
+        lineWidth: 1,
+        globalAlpha: 1,
+        textAlign: 'center',
+        textBaseline: 'middle',
+        lineJoin: 'round',
+        lineCap: 'round',
+        miterLimit: 2,
+        save() { stack.push({ tx, ty, sx, sy, font: curFont }); },
+        restore() {
+          const prev = stack.pop();
+          if (prev) { tx = prev.tx; ty = prev.ty; sx = prev.sx; sy = prev.sy; curFont = prev.font; }
+        },
+        translate(x: number, y: number) { tx += x * sx; ty += y * sy; },
+        scale(x: number, y: number) { sx *= x; sy *= y; },
+        rotate() {}, beginPath() {}, closePath() {}, moveTo() {}, lineTo() {},
+        quadraticCurveTo() {}, bezierCurveTo() {}, arc() {}, ellipse() {}, rect() {}, clip() {},
+        fill() {}, stroke() {}, fillRect() {}, strokeRect() {}, setLineDash() {}, strokeText() {},
+        measureText(txt: string) {
+          const m = /(\d+(?:\.\d+)?)px/.exec(curFont);
+          return { width: measureUnits(txt, m ? Number.parseFloat(m[1]!) : 16) };
+        },
+        fillText(txt: string, localX: number) {
+          const m = /(\d+(?:\.\d+)?)px/.exec(curFont);
+          const fs = m ? Number.parseFloat(m[1]!) : 16;
+          const hasEmblem = localX > 0;
+          const emblemSize = hasEmblem ? Math.max(16, Math.round(fs * 0.78)) : 0;
+          const gap = hasEmblem ? 6 : 0;
+          const strokeW = Math.max(3.5, fs * 0.2);
+          const contentW = (hasEmblem ? emblemSize + gap : 0) + measureUnits(txt, fs) + strokeW;
+          const contentH = Math.max(fs, emblemSize) + strokeW;
+          bBoxes.push({ text: txt, cx: tx, cy: ty, halfW: contentW * 0.5 * sx, halfH: contentH * 0.5 * sy });
+        },
+      } as unknown as CanvasRenderingContext2D;
+      burstDir.draw(bCtx, VIEWPORT.width, VIEWPORT.height, 'overlay');
+      expect(bBoxes).toHaveLength(3);
+      for (let i = 0; i < bBoxes.length; i += 1) {
+        const bi = bBoxes[i]!;
+        const hitsPlate = bi.cx + bi.halfW > 646 && bi.cx - bi.halfW < 914 && bi.cy + bi.halfH > 104 && bi.cy - bi.halfH < 219;
+        expect(hitsPlate, `3-callout burst "${bi.text}" must not protrude into foePrimaryPlate at t=55ms`).toBe(false);
+        for (let j = i + 1; j < bBoxes.length; j += 1) {
+          const bj = bBoxes[j]!;
+          const ox = Math.abs(bi.cx - bj.cx) < bi.halfW + bj.halfW;
+          const oy = Math.abs(bi.cy - bj.cy) < bi.halfH + bj.halfH;
+          expect(ox && oy, `3-callout burst "${bi.text}" overlaps "${bj.text}" at peak 55ms pop`).toBe(false);
+        }
+      }
+    }
+
+    // 2. [P2-3.3] drawSealStamp freezes drop-slam (both Y and half-size) under reducedStimulus
+    const rsSeal = new BattleVfxDirector({ reducedMotion: false, reducedStimulus: true });
+    rsSeal.trigger(
+      makeEvent({ id: 'p23_seal', kind: 'weakness_add', targetId: 'foe_1', value: 1, label: '印+1' }),
+      { targetPos: BATTLE_STAGE_SLOTS.foeFront },
+    );
+    (rsSeal as unknown as { activeParticleCount: number }).activeParticleCount = 0;
+    const sealEarly = createRecorder();
+    rsSeal.draw(sealEarly.ctx, VIEWPORT.width, VIEWPORT.height, 'world');
+    rsSeal.update(0.18); // t = 180ms (dropT = 1)
+    const sealLate = createRecorder();
+    rsSeal.draw(sealLate.ctx, VIEWPORT.width, VIEWPORT.height, 'world');
+    expect(sealEarly.worldPts.length).toBeGreaterThan(0);
+    expect(
+      sealEarly.worldPts,
+      'reducedStimulus drawSealStamp must have zero drop-slam between t=0ms and t=180ms',
+    ).toEqual(sealLate.worldPts);
+
+    // 3. [P2-3.3] drawBindSuccess attenuates solid amberBright center square fill (alpha <= 0.56) under reducedStimulus
+    const rsBind = new BattleVfxDirector({ reducedMotion: false, reducedStimulus: true });
+    rsBind.trigger(
+      makeEvent({ id: 'p23_bind', kind: 'bind_success', targetId: 'foe_1', value: 85 }),
+      { targetPos: BATTLE_STAGE_SLOTS.foeFront },
+    );
+    const bindRec = createRecorder();
+    rsBind.draw(bindRec.ctx, VIEWPORT.width, VIEWPORT.height, 'world');
+    assertCleanCanvas(bindRec);
+    const centerSquare = bindRec.fillRects.find((r) => Math.abs(r.w - 44) < 0.5 && Math.abs(r.h - 44) < 0.5);
+    expect(centerSquare, 'bind_success must draw 44x44 center square').toBeDefined();
+    expect(
+      parseColorAlpha(centerSquare!.fillStyle),
+      'reducedStimulus bind_success center square fillStyle alpha must be <= 0.56',
+    ).toBeLessThanOrEqual(0.56);
+    const centerPaint = bindRec.paints.find((p) => p.op === 'fillRect' && p.style === centerSquare!.fillStyle);
+    expect(centerPaint?.effectiveAlpha ?? 1).toBeLessThanOrEqual(0.56);
+  });
+
+  it('[df3d5bb6 P1-1.2] excludes Boss HUD Bar rect [234..946] x [96..192] for allyFront crit & foeFront callouts across full 0..720ms rise when setBossHudActive(true)', () => {
+    const sampleOverlayBoxes = (dir: BattleVfxDirector) => {
+      const boxes: Array<{ text: string; cx: number; cy: number; halfW: number; halfH: number }> = [];
+      let tx = 0;
+      let ty = 0;
+      let sx = 1;
+      let sy = 1;
+      let curFont = '700 20px sans-serif';
+      const stack: Array<{ tx: number; ty: number; sx: number; sy: number; font: string }> = [];
+      const measureUnits = (txt: string, fs: number): number => {
+        let u = 0;
+        for (let i = 0; i < txt.length; i += 1) u += txt.charCodeAt(i) > 0x2e7f ? 1.0 : 0.62;
+        return u * fs;
+      };
+      const ctx = {
+        get font() { return curFont; },
+        set font(v: string) { curFont = v; },
+        fillStyle: PALETTE.inkDeep,
+        strokeStyle: PALETTE.inkDeep,
+        lineWidth: 1,
+        globalAlpha: 1,
+        textAlign: 'center',
+        textBaseline: 'middle',
+        lineJoin: 'round',
+        lineCap: 'round',
+        miterLimit: 2,
+        save() { stack.push({ tx, ty, sx, sy, font: curFont }); },
+        restore() {
+          const prev = stack.pop();
+          if (prev) { tx = prev.tx; ty = prev.ty; sx = prev.sx; sy = prev.sy; curFont = prev.font; }
+        },
+        translate(x: number, y: number) { tx += x * sx; ty += y * sy; },
+        scale(x: number, y: number) { sx *= x; sy *= y; },
+        rotate() {}, beginPath() {}, closePath() {}, moveTo() {}, lineTo() {},
+        quadraticCurveTo() {}, bezierCurveTo() {}, arc() {}, ellipse() {}, rect() {}, clip() {},
+        fill() {}, stroke() {}, fillRect() {}, strokeRect() {}, setLineDash() {}, strokeText() {},
+        measureText(txt: string) {
+          const m = /(\d+(?:\.\d+)?)px/.exec(curFont);
+          return { width: measureUnits(txt, m ? Number.parseFloat(m[1]!) : 16) };
+        },
+        fillText(txt: string, localX: number) {
+          const m = /(\d+(?:\.\d+)?)px/.exec(curFont);
+          const fs = m ? Number.parseFloat(m[1]!) : 16;
+          const hasEmblem = localX > 0;
+          const emblemSize = hasEmblem ? Math.max(16, Math.round(fs * 0.78)) : 0;
+          const gap = hasEmblem ? 6 : 0;
+          const strokeW = Math.max(3.5, fs * 0.2);
+          const contentW = (hasEmblem ? emblemSize + gap : 0) + measureUnits(txt, fs) + strokeW;
+          const contentH = Math.max(fs, emblemSize) + strokeW;
+          boxes.push({ text: txt, cx: tx, cy: ty, halfW: contentW * 0.5 * sx, halfH: contentH * 0.5 * sy });
+        },
+      } as unknown as CanvasRenderingContext2D;
+      dir.draw(ctx, VIEWPORT.width, VIEWPORT.height, 'overlay');
+      return boxes;
+    };
+
+    const scenarios: ReadonlyArray<{
+      readonly label: string;
+      readonly event: BattleEventView;
+      readonly ctx: VfxTriggerContext;
+    }> = [
+      {
+        label: 'allyFront crit',
+        event: makeEvent({ id: 'boss_hud_ally_crit', kind: 'crit', sourceId: 'boss_1', targetId: 'ally_1', value: 94, effectiveness: 'advantage' }),
+        ctx: { sourcePos: BATTLE_STAGE_SLOTS.foeFront, targetPos: BATTLE_STAGE_SLOTS.allyFront, element: 'fire' },
+      },
+      {
+        label: 'foeFront hit',
+        event: makeEvent({ id: 'boss_hud_foe_hit', kind: 'hit', sourceId: 'ally_1', targetId: 'boss_1', value: 36, effectiveness: 'neutral' }),
+        ctx: { sourcePos: BATTLE_STAGE_SLOTS.allyFront, targetPos: BATTLE_STAGE_SLOTS.foeFront, element: 'metal' },
+      },
+      {
+        label: 'foeFront crit',
+        event: makeEvent({ id: 'boss_hud_foe_crit', kind: 'crit', sourceId: 'ally_1', targetId: 'boss_1', value: 118, effectiveness: 'advantage' }),
+        ctx: { sourcePos: BATTLE_STAGE_SLOTS.allyFront, targetPos: BATTLE_STAGE_SLOTS.foeFront, element: 'water' },
+      },
+    ];
+
+    for (const calloutClarity of [false, true]) {
+      for (const sc of scenarios) {
+        const dir = new BattleVfxDirector({ calloutClarity });
+        dir.setBossHudActive(true);
+        // beginTurnStep() must NOT reset bossHudActive during the boss fight
+        dir.beginTurnStep();
+        dir.trigger(sc.event, sc.ctx);
+
+        let sawBox = false;
+        const sampleTimesMs = [0, 25, 55, 100, 200, 360, 520, 680];
+        let prevT = 0;
+        for (const tMs of sampleTimesMs) {
+          if (tMs > prevT) {
+            dir.update((tMs - prevT) / 1000);
+            prevT = tMs;
+          }
+          const boxes = sampleOverlayBoxes(dir);
+          for (const b of boxes) {
+            sawBox = true;
+            const hitsBossHud =
+              b.cx + b.halfW > 234 &&
+              b.cx - b.halfW < 946 &&
+              b.cy + b.halfH > 96 &&
+              b.cy - b.halfH < 192;
+            expect(
+              hitsBossHud,
+              `clarity=${calloutClarity} ${sc.label} "${b.text}" at t=${tMs}ms (${b.cx.toFixed(1)},${b.cy.toFixed(1)} hw=${b.halfW.toFixed(1)} hh=${b.halfH.toFixed(1)}) overlapped Boss HUD Bar [234..946]x[96..192]`,
+            ).toBe(false);
+          }
+        }
+        expect(sawBox, `${sc.label} must draw callout`).toBe(true);
+
+        // clear() resets bossHudActive back to false when leaving battle
+        dir.clear();
+        expect((dir as unknown as { bossHudActive: boolean }).bossHudActive).toBe(false);
+      }
+    }
+  });
+
+  it('[df3d5bb6 P2-1.3] keeps single neutral hit callout on foeFront (780, 312) clearly on enemy side (x >= 630, closer to foeFront than allyFront)', () => {
+    for (const calloutClarity of [false, true]) {
+      for (const reducedStimulus of [false, true]) {
+        const dir = new BattleVfxDirector({ calloutClarity, reducedStimulus });
+        dir.trigger(
+          makeEvent({ id: `p213_neu_${calloutClarity}_${reducedStimulus}`, kind: 'hit', targetId: 'foe_1', value: 18, effectiveness: 'neutral' }),
+          { sourcePos: BATTLE_STAGE_SLOTS.allyFront, targetPos: BATTLE_STAGE_SLOTS.foeFront },
+        );
+        const callouts = (dir as unknown as { callouts: Array<{ text: string; x: number; y: number }> }).callouts;
+        expect(callouts).toHaveLength(1);
+        const c = callouts[0]!;
+        expect(c.text).toBe('18');
+        expect(
+          c.x,
+          `clarity=${calloutClarity} reducedStimulus=${reducedStimulus} foeFront neutral hit '18' drifted to x=${c.x} (< 630)`,
+        ).toBeGreaterThanOrEqual(630);
+        const distFoe = Math.abs(c.x - BATTLE_STAGE_SLOTS.foeFront.x);
+        const distAlly = Math.abs(c.x - BATTLE_STAGE_SLOTS.allyFront.x);
+        expect(
+          distFoe,
+          `foeFront hit at x=${c.x} must be closer to foeFront (780, dist=${distFoe}) than allyFront (430, dist=${distAlly})`,
+        ).toBeLessThan(distAlly);
+      }
+    }
+  });
+
+  it('[df3d5bb6 P1-2.1] closes <3Hz flash bypass in drawStrikeArc heavy 4-point star & WARM_IVORY_GLOW impact/shield_break particles', () => {
+    // 1. Beat 0 (t=0) advantage hit -> Beat 1 (t=200ms) advantage hit:
+    //    Beat 1 strike_arc emits 0 heavy star fills & stroke <= 0.45, and Beat 1 spawned particles have 0 #FFF6DF & alpha <= 0.65
+    for (const element of [undefined, 'fire', 'water', 'metal'] as const) {
+      const dir = new BattleVfxDirector();
+      dir.trigger(
+        makeEvent({ id: `p121_b0_${element ?? 'none'}`, kind: 'hit', targetId: 'foe_1', value: 42, effectiveness: 'advantage' }),
+        {
+          sourcePos: BATTLE_STAGE_SLOTS.allyFront,
+          targetPos: BATTLE_STAGE_SLOTS.foeFront,
+          ...(element !== undefined ? { element } : {}),
+        },
+      );
+      dir.update(0.2); // t = 200ms (< 334ms refractory)
+      // Expire Beat 0 particles/effects to isolate Beat 1 cleanly while keeping global flash clock intact
+      const internal = dir as unknown as {
+        stageEffects: Array<{ kind: string; targetId: string | null; suppressCoreFlare?: boolean }>;
+        particles: Array<{ active: boolean; color: string; alpha: number; ageMs: number }>;
+        activeParticleCount: number;
+      };
+      internal.stageEffects.length = 0;
+      for (const p of internal.particles) {
+        p.active = false;
+      }
+      internal.activeParticleCount = 0;
+
+      dir.trigger(
+        makeEvent({ id: `p121_b1_${element ?? 'none'}`, kind: 'hit', targetId: 'foe_2', value: 46, effectiveness: 'advantage' }),
+        {
+          sourcePos: BATTLE_STAGE_SLOTS.allyFront,
+          targetPos: BATTLE_STAGE_SLOTS.foeBack,
+          ...(element !== undefined ? { element } : {}),
+        },
+      );
+
+      // Particle count preserved (10 for advantage hit), 0 WARM_IVORY_GLOW, every slot alpha <= 0.65
+      expect(dir.getActiveParticleCount()).toBe(10);
+      const beat1Particles = internal.particles.filter((p) => p.active);
+      expect(beat1Particles).toHaveLength(10);
+      for (const p of beat1Particles) {
+        expect(p.color, `${element ?? 'untyped'} Beat 1 particle must never use WARM_IVORY_GLOW`).not.toBe(WARM_IVORY_GLOW);
+        expect(p.alpha, `${element ?? 'untyped'} Beat 1 particle alpha must be <= 0.65`).toBeLessThanOrEqual(0.65);
+      }
+
+      // Isolate Beat 1 particles draw -> 0 #FFF6DF paints (no ivory cinder/gleam streaks either!)
+      const savedEffects = [...internal.stageEffects];
+      internal.stageEffects.length = 0;
+      const partRec = createRecorder();
+      dir.draw(partRec.ctx, VIEWPORT.width, VIEWPORT.height, 'world');
+      assertCleanCanvas(partRec);
+      expect(
+        partRec.paints.filter((p) => isWarmIvoryStyle(p.style)),
+        `${element ?? 'untyped'} Beat 1 drawn particles must emit 0 #FFF6DF paints`,
+      ).toHaveLength(0);
+
+      // Isolate Beat 1 untyped strike_arc -> 0 heavy star fills & heavy star stroke <= 0.45
+      if (element === undefined) {
+        internal.stageEffects = savedEffects.filter((e) => e.kind === 'strike_arc');
+        internal.activeParticleCount = 0;
+        const strikeRec = createRecorder();
+        dir.draw(strikeRec.ctx, VIEWPORT.width, VIEWPORT.height, 'world');
+        assertCleanCanvas(strikeRec);
+        expect(strikeRec.fills.length, 'Suppressed Beat 1 heavy strike_arc must emit 0 heavy 4-point star fills').toBe(0);
+        const lastStroke = strikeRec.paints.filter((p) => p.op === 'stroke').at(-1);
+        expect(lastStroke).toBeDefined();
+        expect(
+          lastStroke!.effectiveAlpha,
+          'Suppressed Beat 1 heavy 4-point star stroke alpha must be <= 0.45',
+        ).toBeLessThanOrEqual(0.451);
+      }
+    }
+
+    // 2. Beat 0 (t=0) advantage hit -> Beat 1 (t=200ms) shield_break:
+    //    All 24 Beat 1 hex_shard particles have 0 WARM_IVORY_GLOW and alpha <= 0.65
+    const brkDir = new BattleVfxDirector();
+    brkDir.trigger(
+      makeEvent({ id: 'p121_brk_b0', kind: 'hit', targetId: 'foe_1', value: 44, effectiveness: 'advantage' }),
+      { sourcePos: BATTLE_STAGE_SLOTS.allyFront, targetPos: BATTLE_STAGE_SLOTS.foeFront, element: 'fire' },
+    );
+    brkDir.update(0.2);
+    const brkInternal = brkDir as unknown as {
+      particles: Array<{ active: boolean; color: string; alpha: number }>;
+      activeParticleCount: number;
+    };
+    for (const p of brkInternal.particles) p.active = false;
+    brkInternal.activeParticleCount = 0;
+
+    brkDir.trigger(
+      makeEvent({ id: 'p121_brk_b1', kind: 'shield_break', targetId: 'foe_2', label: '破盾' }),
+      { targetPos: BATTLE_STAGE_SLOTS.foeBack },
+    );
+    expect(brkDir.getActiveParticleCount()).toBe(24);
+    const brkParticles = brkInternal.particles.filter((p) => p.active);
+    expect(brkParticles).toHaveLength(24);
+    for (const p of brkParticles) {
+      expect(p.color, 'Suppressed Beat 1 shield_break particle must never use WARM_IVORY_GLOW').not.toBe(WARM_IVORY_GLOW);
+      expect(p.alpha, 'Suppressed Beat 1 shield_break particle alpha must be <= 0.65').toBeLessThanOrEqual(0.65);
+    }
+  });
+
+  it('[df3d5bb6 P0-3.1] attenuates untyped drawStrikeArc strokes <= 0.72x under reducedStimulus and keeps miss_ghost/seal_stamp/bind_success reducedMotion fills <= 0.22 (stroke-only)', () => {
+    // 1. Untyped drawStrikeArc under reducedStimulus attenuates strokes <= 0.72x normal
+    const normDir = new BattleVfxDirector({ reducedMotion: false, reducedStimulus: false, maxParticles: 0 });
+    const rsDir = new BattleVfxDirector({ reducedMotion: false, reducedStimulus: true, maxParticles: 0 });
+    const hitEv = makeEvent({ id: 'p031_untyped', kind: 'hit', value: 26, effectiveness: 'neutral' });
+    const hitCtx = { sourcePos: BATTLE_STAGE_SLOTS.allyFront, targetPos: BATTLE_STAGE_SLOTS.foeFront };
+    normDir.trigger(hitEv, hitCtx);
+    rsDir.trigger(hitEv, hitCtx);
+    // Isolate strike_arc only
+    (normDir as unknown as { stageEffects: Array<{ kind: string }> }).stageEffects = (
+      normDir as unknown as { stageEffects: Array<{ kind: string }> }
+    ).stageEffects.filter((e) => e.kind === 'strike_arc');
+    (rsDir as unknown as { stageEffects: Array<{ kind: string }> }).stageEffects = (
+      rsDir as unknown as { stageEffects: Array<{ kind: string }> }
+    ).stageEffects.filter((e) => e.kind === 'strike_arc');
+
+    const normRec = createRecorder();
+    const rsRec = createRecorder();
+    normDir.draw(normRec.ctx, VIEWPORT.width, VIEWPORT.height, 'world');
+    rsDir.draw(rsRec.ctx, VIEWPORT.width, VIEWPORT.height, 'world');
+    assertCleanCanvas(normRec);
+    assertCleanCanvas(rsRec);
+
+    const normStrokes = normRec.paints.filter((p) => p.op === 'stroke');
+    const rsStrokes = rsRec.paints.filter((p) => p.op === 'stroke');
+    expect(normStrokes.length).toBeGreaterThanOrEqual(3);
+    expect(rsStrokes.length).toBe(normStrokes.length);
+    for (let i = 0; i < normStrokes.length; i += 1) {
+      expect(
+        rsStrokes[i]!.effectiveAlpha,
+        `untyped drawStrikeArc stroke[${i}] under reducedStimulus must be <= 0.72x normal`,
+      ).toBeLessThanOrEqual(normStrokes[i]!.effectiveAlpha * 0.72 + 1e-4);
+    }
+
+    // 2. reducedMotion: miss_ghost, seal_stamp, and bind_success emit raw & effective fill alphas <= 0.22 (stroke-only)
+    const rmCases: ReadonlyArray<{ readonly name: string; readonly event: BattleEventView }> = [
+      { name: 'miss_ghost', event: makeEvent({ id: 'p031_rm_miss', kind: 'miss', targetId: 'foe_1', value: null }) },
+      { name: 'seal_stamp', event: makeEvent({ id: 'p031_rm_seal', kind: 'weakness_add', targetId: 'foe_1', value: 1, label: '印+1' }) },
+      { name: 'bind_success', event: makeEvent({ id: 'p031_rm_bind', kind: 'bind_success', targetId: 'foe_1', value: 85 }) },
+    ];
+    for (const c of rmCases) {
+      const rmDir = new BattleVfxDirector({ reducedMotion: true });
+      rmDir.trigger(c.event, { sourcePos: BATTLE_STAGE_SLOTS.allyFront, targetPos: BATTLE_STAGE_SLOTS.foeFront });
+      const rec = createRecorder();
+      rmDir.draw(rec.ctx, VIEWPORT.width, VIEWPORT.height, 'world');
+      assertCleanCanvas(rec);
+      expect(rec.strokes, `reducedMotion ${c.name} must still draw calm stroke geometry`).toBeGreaterThan(0);
+      for (const p of rec.paints) {
+        if (p.op === 'fill' || p.op === 'fillRect') {
+          expect(parseColorAlpha(p.style), `reducedMotion ${c.name} raw fill alpha must be <= 0.22`).toBeLessThanOrEqual(0.22 + 1e-4);
+          expect(p.effectiveAlpha, `reducedMotion ${c.name} effective fill alpha must be <= 0.22`).toBeLessThanOrEqual(0.22 + 1e-4);
+        }
+      }
+    }
+  });
+
+  it('[df3d5bb6 P1-5.1] provides zero-GC getCameraOffsetInto & getUnitTransformInto matching getters bit-for-bit and eliminates sweep allocations in spawnCallout', () => {
+    const dir = new BattleVfxDirector();
+    const camOut = { x: 99, y: -99 };
+    const xfOut: MutableUnitVfxTransform = {
+      offsetX: 99,
+      offsetY: 99,
+      scaleX: 2,
+      scaleY: 2,
+      hitFlash: 1,
+      alpha: 0,
+      isFainting: true,
+    };
+
+    // 1. Idle state resets out cleanly and returns exact same reference
+    const idleCamRef = dir.getCameraOffsetInto(camOut);
+    expect(idleCamRef).toBe(camOut);
+    expect(camOut).toEqual(dir.getCameraOffset());
+    expect(camOut).toEqual({ x: 0, y: 0 });
+
+    const idleXfRef = dir.getUnitTransformInto('ally_1', xfOut);
+    expect(idleXfRef).toBe(xfOut);
+    expect(xfOut).toStrictEqual(dir.getUnitTransform('ally_1'));
+
+    // 2. Active crit shake + lunge + recoil + hitFlash + defeat fainting match bit-for-bit across frames
+    dir.trigger(
+      makeEvent({ id: 'p151_crit', kind: 'crit', sourceId: 'ally_1', targetId: 'foe_1', value: 92 }),
+      { sourcePos: BATTLE_STAGE_SLOTS.allyFront, targetPos: BATTLE_STAGE_SLOTS.foeFront, element: 'fire' },
+    );
+    dir.triggerUnitDefeat('foe_2', BATTLE_STAGE_SLOTS.foeBack, 0);
+
+    for (const dt of [0, 0.016, 0.04, 0.09, 0.18]) {
+      if (dt > 0) dir.update(dt);
+      expect(dir.getCameraOffsetInto(camOut)).toBe(camOut);
+      const camGetter = dir.getCameraOffset();
+      expect(camOut).toStrictEqual(camGetter);
+      expect(camGetter).not.toBe(camOut);
+
+      for (const uid of ['ally_1', 'foe_1', 'foe_2', 'idle_unit', '']) {
+        expect(dir.getUnitTransformInto(uid, xfOut)).toBe(xfOut);
+        const xfGetter = dir.getUnitTransform(uid);
+        expect(xfOut).toStrictEqual(xfGetter);
+        expect(xfGetter).not.toBe(xfOut);
+      }
+    }
+
+    // 3. Static zero-GC check: considerSweepRow allocates zero `{ x: cx, y: cy }` objects and callout offset tables are hoisted constants
+    const vfxSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/render/vfx.ts'), 'utf8');
+    const sweepMatch = /const\s+considerSweepRow\s*=[\s\S]*?^\s*\};/m.exec(vfxSrc);
+    expect(sweepMatch, 'considerSweepRow helper should exist in vfx.ts').not.toBeNull();
+    expect(sweepMatch![0], 'considerSweepRow must not allocate { x: cx, y: cy } objects in sweep loop').not.toMatch(/\{\s*x\s*:\s*cx\s*,\s*y\s*:\s*cy\s*\}/);
+    expect(vfxSrc).toMatch(/const\s+CALLOUT_SAMPLE_OFFSETS\b/);
+    expect(vfxSrc).toMatch(/const\s+CALLOUT_FALLBACK_DY_ORDER\b/);
+    expect(vfxSrc).toMatch(/const\s+CALLOUT_FALLBACK_DX_ORDER\b/);
+    expect(vfxSrc).toMatch(/const\s+CALLOUT_FOE_FRONT_DX_ORDER\b/);
   });
 });

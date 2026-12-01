@@ -21,7 +21,28 @@ export function resolveTmpRoot(): string {
 
 export const DEFAULT_TMP_ROOT = resolveTmpRoot();
 
+export const CANONICAL_MIN_60HZ = 50;
 export const LOW_HZ_NON_COMPARABLE_TAG = '[LOW-HZ / NON-COMPARABLE WITH 60Hz]';
+
+export function effectiveHzFromMedianMs(medianMs: number): number {
+  if (!Number.isFinite(medianMs) || medianMs <= 0) {
+    return 0;
+  }
+  return Math.round(1000 / medianMs);
+}
+
+export function isLowHzMedianMs(medianMs: number): boolean {
+  const hz = effectiveHzFromMedianMs(medianMs);
+  return hz > 0 && hz < CANONICAL_MIN_60HZ;
+}
+
+export function formatGitShaWithDirty(sha: string, porcelainOutput: string): string {
+  const cleanSha = sha.trim().length > 0 ? sha.trim() : 'unknown';
+  if (cleanSha === 'unknown') {
+    return cleanSha;
+  }
+  return porcelainOutput.trim().length > 0 ? `${cleanSha}-dirty` : cleanSha;
+}
 
 export interface PlaytestEnvironmentInfo {
   readonly gitSha: string;
@@ -56,10 +77,10 @@ export function attachMeasuredHzToEnvironment(
     devicePixelRatio: env.devicePixelRatio,
     measuredHz: roundedHz,
   };
-  if (roundedHz < 50) {
+  if (roundedHz < CANONICAL_MIN_60HZ) {
     return {
       ...base,
-      lowHzWarning: `gpuDisabled=${String(env.gpuDisabled)} (${env.rendererMode}) measured ${roundedHz}Hz < 50Hz ${LOW_HZ_NON_COMPARABLE_TAG}`,
+      lowHzWarning: `gpuDisabled=${String(env.gpuDisabled)} (${env.rendererMode}) measured ${roundedHz}Hz < ${CANONICAL_MIN_60HZ}Hz ${LOW_HZ_NON_COMPARABLE_TAG}`,
     };
   }
   return base;
@@ -81,7 +102,18 @@ export function resolvePlaytestEnvironment(options: {
       windowsHide: true,
     }).trim();
     if (out.length > 0) {
-      gitSha = out;
+      let porcelain = '';
+      try {
+        porcelain = execFileSync('git', ['status', '--porcelain'], {
+          cwd: options.repoRoot,
+          encoding: 'utf8',
+          stdio: ['ignore', 'pipe', 'ignore'],
+          windowsHide: true,
+        });
+      } catch {
+        porcelain = '';
+      }
+      gitSha = formatGitShaWithDirty(out, porcelain);
     }
   } catch {
     gitSha = 'unknown';
