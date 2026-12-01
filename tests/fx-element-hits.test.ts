@@ -23,6 +23,7 @@ import {
   drawWoodStrike,
   getElementalDrawOptions,
   isBackRowX,
+  resolveIvoryAlpha,
   targetRowScale,
   type ElementalEffectView,
 } from '../src/render/vfxElements';
@@ -1985,9 +1986,8 @@ describe('Split 1 RedTeam Audit Fixes (4b845d1d + 8d9efd84)', () => {
         skillTier: 'ultimate',
       },
     );
-    // Advance past 75ms crit hitstop + 70ms active flash decay (wait: impact_flash freezes during hitstop, so 75 + 70 = 145ms? No, duration is 145ms!)
-    // Advance 75ms (hitstop) + 70ms = 145ms real time -> impact_flash ageMs === 70ms!
-    strobeDir.update(0.145);
+    // Advance 70ms real time (impact_flash has freezeDuringHitstop=false so ageMs === 70ms immediately!)
+    strobeDir.update(0.07);
     const flashBeforeFollowup = (
       strobeDir as unknown as { stageEffects: Array<{ kind: string; ageMs: number; durationMs: number }> }
     ).stageEffects.find((e) => e.kind === 'impact_flash')!;
@@ -2670,6 +2670,7 @@ describe('Split 1 RedTeam Audit Fixes (4b845d1d + 8d9efd84)', () => {
     const pStimRec = createRecorder();
     pNorm.draw(pNormRec.ctx, VIEWPORT.width, VIEWPORT.height, 'world');
     pStim.draw(pStimRec.ctx, VIEWPORT.width, VIEWPORT.height, 'world');
+    expect(pStimRec.fills.length).toBeGreaterThan(0);
     expect(pStimRec.fills.length).toBe(pNormRec.fills.length);
     const maxNormPAlpha = Math.max(0, ...pNormRec.paints.map((p) => p.effectiveAlpha));
     const maxStimPAlpha = Math.max(0, ...pStimRec.paints.map((p) => p.effectiveAlpha));
@@ -2963,5 +2964,568 @@ describe('Split 1 RedTeam Audit Fixes (4b845d1d + 8d9efd84)', () => {
     expect(hfDir.getUnitTransform('foe_1').hitFlash, 'must stay dark at t=306ms (<334ms)').toBe(0);
     hfDir.update(0.03); // t = 336ms (>= 334ms)
     expect(hfDir.getUnitTransform('foe_1').hitFlash, 'governor-approved flash fires cleanly at t=334ms').toBeGreaterThan(0);
+  });
+});
+
+describe('RedTeam Audit Fixes (9b97589c + 7a0e268b Photosensitivity, Calm Mode & Governor)', () => {
+  it('[9b97589c P0-1] enforces global <3Hz (>=334ms) UnitHitFlash governor across distinct units, allows same-beat <=30ms AoE hits, and advances clock on <30ms refresh', () => {
+    // 1. Staggered beats across DIFFERENT units (t=0 foe_1, t=200 ally_1, t=400 foe_2) must NOT strobe >3Hz!
+    const stagDir = new BattleVfxDirector();
+    stagDir.trigger(
+      makeEvent({ id: 'gl_hf_0', kind: 'hit', targetId: 'foe_1', value: 24 }),
+      { sourcePos: BATTLE_STAGE_SLOTS.allyFront, targetPos: BATTLE_STAGE_SLOTS.foeFront, delayMs: 0 },
+    );
+    expect(stagDir.getUnitTransform('foe_1').hitFlash).toBeGreaterThan(0);
+
+    stagDir.update(0.2); // t = 200ms (< 334ms)
+    stagDir.trigger(
+      makeEvent({ id: 'gl_hf_1', kind: 'hit', sourceId: 'foe_1', targetId: 'ally_1', value: 22 }),
+      { sourcePos: BATTLE_STAGE_SLOTS.foeFront, targetPos: BATTLE_STAGE_SLOTS.allyFront, delayMs: 0 },
+    );
+    expect(
+      stagDir.getUnitTransform('ally_1').hitFlash,
+      'Beat 1 at t=200ms on ally_1 (<334ms after foe_1 at t=0ms) must be globally governed to 0',
+    ).toBe(0);
+
+    stagDir.update(0.2); // t = 400ms (>= 334ms after t=0ms)
+    stagDir.trigger(
+      makeEvent({ id: 'gl_hf_2', kind: 'hit', targetId: 'foe_2', value: 26 }),
+      { sourcePos: BATTLE_STAGE_SLOTS.allyFront, targetPos: BATTLE_STAGE_SLOTS.foeBack, delayMs: 0 },
+    );
+    expect(
+      stagDir.getUnitTransform('foe_2').hitFlash,
+      'Beat 2 at t=400ms (>=334ms) flashes cleanly again',
+    ).toBeGreaterThan(0);
+
+    // 2. Simultaneous same-beat AoE hits on 2 distinct units within <=30ms flash together cleanly,
+    //    while delayed Beat 1 (200ms) and chain-creep at t=45ms are blocked!
+    const aoeDir = new BattleVfxDirector();
+    aoeDir.trigger(
+      makeEvent({ id: 'gl_aoe_0', kind: 'hit', targetId: 'foe_1', value: 20 }),
+      { sourcePos: BATTLE_STAGE_SLOTS.allyFront, targetPos: BATTLE_STAGE_SLOTS.foeFront, delayMs: 0 },
+    );
+    aoeDir.trigger(
+      makeEvent({ id: 'gl_aoe_1', kind: 'hit', targetId: 'foe_2', value: 20 }),
+      { sourcePos: BATTLE_STAGE_SLOTS.allyFront, targetPos: BATTLE_STAGE_SLOTS.foeBack, delayMs: 0 },
+    );
+    expect(aoeDir.getUnitTransform('foe_1').hitFlash).toBeGreaterThan(0);
+    expect(aoeDir.getUnitTransform('foe_2').hitFlash).toBeGreaterThan(0);
+
+    aoeDir.update(0.02); // t=20ms: within <=30ms same-beat window
+    aoeDir.trigger(
+      makeEvent({ id: 'gl_aoe_2', kind: 'hit', targetId: 'foe_3', value: 20 }),
+      { sourcePos: BATTLE_STAGE_SLOTS.allyFront, targetPos: BATTLE_STAGE_SLOTS.foeBackSlots[1], delayMs: 0 },
+    );
+    expect(aoeDir.getUnitTransform('foe_3').hitFlash).toBeGreaterThan(0);
+
+    aoeDir.update(0.025); // t=45ms (> 30ms past beat anchor t=0ms): chain-creep blocked!
+    aoeDir.trigger(
+      makeEvent({ id: 'gl_aoe_creep', kind: 'hit', targetId: 'ally_1', value: 20 }),
+      { sourcePos: BATTLE_STAGE_SLOTS.foeFront, targetPos: BATTLE_STAGE_SLOTS.allyFront, delayMs: 0 },
+    );
+    expect(aoeDir.getUnitTransform('ally_1').hitFlash, 'Chain-creep at t=45ms (>30ms from beat anchor) must be blocked').toBe(0);
+
+    // 3. Refreshing an already-lit hitFlash at t=20ms (<30ms) advances both per-unit & global flash clocks to 20ms,
+    //    so dark->bright flash at t=340ms (320ms < 334ms after refresh peak) is blocked and succeeds at t=354ms!
+    const refDir = new BattleVfxDirector();
+    refDir.trigger(
+      makeEvent({ id: 'gl_ref_0', kind: 'hit', targetId: 'foe_1', value: 20 }),
+      { sourcePos: BATTLE_STAGE_SLOTS.allyFront, targetPos: BATTLE_STAGE_SLOTS.foeFront },
+    );
+    refDir.update(0.02); // t = 20ms (< 30ms)
+    refDir.trigger(
+      makeEvent({ id: 'gl_ref_1', kind: 'hit', targetId: 'foe_1', value: 20 }),
+      { sourcePos: BATTLE_STAGE_SLOTS.allyFront, targetPos: BATTLE_STAGE_SLOTS.foeFront },
+    );
+    expect(refDir.getUnitTransform('foe_1').hitFlash).toBeGreaterThan(0);
+
+    refDir.update(0.32); // t = 340ms (320ms after refresh peak at 20ms < 334ms!)
+    expect(refDir.getUnitTransform('foe_1').hitFlash).toBe(0);
+    refDir.trigger(
+      makeEvent({ id: 'gl_ref_early_same', kind: 'hit', targetId: 'foe_1', value: 20 }),
+      { sourcePos: BATTLE_STAGE_SLOTS.allyFront, targetPos: BATTLE_STAGE_SLOTS.foeFront },
+    );
+    refDir.trigger(
+      makeEvent({ id: 'gl_ref_early_other', kind: 'hit', targetId: 'ally_1', value: 20 }),
+      { sourcePos: BATTLE_STAGE_SLOTS.foeFront, targetPos: BATTLE_STAGE_SLOTS.allyFront },
+    );
+    expect(refDir.getUnitTransform('foe_1').hitFlash, 'Per-unit flash at 320ms after refresh peak must be blocked').toBe(0);
+    expect(refDir.getUnitTransform('ally_1').hitFlash, 'Global flash at 320ms after refresh peak must be blocked').toBe(0);
+
+    refDir.update(0.014); // t = 354ms (334ms after refresh peak at 20ms)
+    refDir.trigger(
+      makeEvent({ id: 'gl_ref_ok', kind: 'hit', targetId: 'ally_1', value: 20 }),
+      { sourcePos: BATTLE_STAGE_SLOTS.foeFront, targetPos: BATTLE_STAGE_SLOTS.allyFront },
+    );
+    expect(refDir.getUnitTransform('ally_1').hitFlash).toBeGreaterThan(0);
+  });
+
+  it('[9b97589c P0-2] gates ExploreScene drawUnitClanPresenceAura periodic pulses & spark/droplet alpha on reducedMotion || reducedStimulus', () => {
+    const exploreSrc = fs.readFileSync(
+      path.resolve(process.cwd(), 'src/scenes/ExploreScene.ts'),
+      'utf8',
+    );
+    const auraStart = exploreSrc.indexOf('private drawUnitClanPresenceAura(');
+    const auraEnd = exploreSrc.indexOf('private drawUnitClanTelemetryRibbon(', auraStart);
+    expect(auraStart).toBeGreaterThan(0);
+    expect(auraEnd).toBeGreaterThan(auraStart);
+    const auraBody = exploreSrc.slice(auraStart, auraEnd);
+    expect(auraBody).toMatch(/const\s+calmAura\s*=\s*this\.reducedMotion\s*\|\|\s*this\.reducedStimulus\s*;/);
+    expect(auraBody).not.toMatch(/this\.reducedMotion\s*\?/);
+    expect(auraBody).toMatch(/0\.58/);
+  });
+
+  it('[9b97589c P1-2] sets impact_flash freezeDuringHitstop=false and links suppressCoreFlare on strike_arc to <3Hz governor & light/disadvantage metal strikes', () => {
+    // 1. impact_flash has freezeDuringHitstop === false and advances on real time during hitstop
+    const flDir = new BattleVfxDirector();
+    flDir.trigger(
+      makeEvent({ id: 'p12_crit', kind: 'crit', targetId: 'foe_1', value: 88 }),
+      { sourcePos: BATTLE_STAGE_SLOTS.allyFront, targetPos: BATTLE_STAGE_SLOTS.foeFront, element: 'fire' },
+    );
+    const flEffects = (
+      flDir as unknown as {
+        stageEffects: Array<{ kind: string; freezeDuringHitstop: boolean; ageMs: number; durationMs: number; suppressCoreFlare?: boolean }>;
+      }
+    ).stageEffects;
+    const critFlash = flEffects.find((e) => e.kind === 'impact_flash')!;
+    expect(critFlash).toBeDefined();
+    expect(critFlash.freezeDuringHitstop).toBe(false);
+
+    flDir.update(0.04); // 40ms inside 75ms crit hitstop
+    expect(flDir.getHitstopRemainingMs()).toBeCloseTo(35, 3);
+    expect(critFlash.ageMs, 'impact_flash must advance in real time during hitstop').toBeCloseTo(40, 3);
+    // Expires strictly at 145ms real time (NOT 145 + 75 = 220ms!)
+    flDir.update(0.11); // total 150ms real time
+    expect(flEffects.some((e) => e.kind === 'impact_flash')).toBe(false);
+
+    // 2. Second rapid crit at t=100ms (<334ms refractory) sets suppressCoreFlare=true on strike_arc and omits #FFF6DF core fills
+    const govDir = new BattleVfxDirector();
+    govDir.trigger(
+      makeEvent({ id: 'p12_g0', kind: 'crit', targetId: 'foe_1', value: 84 }),
+      { sourcePos: BATTLE_STAGE_SLOTS.allyFront, targetPos: BATTLE_STAGE_SLOTS.foeFront, element: 'metal' },
+    );
+    govDir.update(0.1); // t = 100ms (< 334ms)
+    govDir.trigger(
+      makeEvent({ id: 'p12_g1', kind: 'crit', targetId: 'foe_2', value: 84 }),
+      { sourcePos: BATTLE_STAGE_SLOTS.allyFront, targetPos: BATTLE_STAGE_SLOTS.foeBack, element: 'metal' },
+    );
+    const govStrikes = (
+      govDir as unknown as {
+        stageEffects: Array<{ kind: string; targetId: string | null; suppressCoreFlare?: boolean }>;
+      }
+    ).stageEffects.filter((e) => e.kind === 'strike_arc');
+    const firstStrike = govStrikes.find((e) => e.targetId === 'foe_1')!;
+    const secondStrike = govStrikes.find((e) => e.targetId === 'foe_2')!;
+    expect(firstStrike.suppressCoreFlare).not.toBe(true);
+    expect(secondStrike.suppressCoreFlare).toBe(true);
+
+    // Render ONLY the suppressed strike_arc (isolate from pooled particles) and verify zero #FFF6DF fills and heavily attenuated #FFF6DF strokes (<= 0.25)
+    const govInternal = govDir as unknown as { stageEffects: unknown[]; activeParticleCount: number };
+    govInternal.stageEffects = [secondStrike];
+    govInternal.activeParticleCount = 0;
+    const supRec = createRecorder();
+    govDir.draw(supRec.ctx, VIEWPORT.width, VIEWPORT.height, 'world');
+    assertCleanCanvas(supRec);
+    const supIvoryFills = supRec.paints.filter((p) => p.op === 'fill' && isWarmIvoryStyle(p.style));
+    expect(supIvoryFills.length, 'Governor-suppressed strike_arc must emit 0 #FFF6DF core fills').toBe(0);
+    for (const p of supRec.paints) {
+      if (isWarmIvoryStyle(p.style)) {
+        expect(p.effectiveAlpha, 'Governor-suppressed strike_arc #FFF6DF strokes must stay <= 0.25').toBeLessThanOrEqual(0.25);
+      }
+    }
+
+    // 3. Explicit light neutral metal strike also sets suppressCoreFlare=true
+    const lightMetal = new BattleVfxDirector();
+    lightMetal.trigger(
+      makeEvent({ id: 'p12_lm', kind: 'hit', targetId: 'foe_1', value: 20, effectiveness: 'neutral' }),
+      { sourcePos: BATTLE_STAGE_SLOTS.allyFront, targetPos: BATTLE_STAGE_SLOTS.foeFront, element: 'metal', skillTier: 'light' },
+    );
+    const lmStrike = (
+      lightMetal as unknown as { stageEffects: Array<{ kind: string; suppressCoreFlare?: boolean }> }
+    ).stageEffects.find((e) => e.kind === 'strike_arc')!;
+    expect(lmStrike.suppressCoreFlare).toBe(true);
+  });
+
+  it('[9b97589c P1-3 + P1-4] enforces full reducedStimulus restraint (monotonic damped recoil with 0 jitter, 0 spin, 0 ivory particles, 0 boss/bind slam, 0 element flicker, <2Hz settle) and reducedMotion 0 ivory & <=0.22 bind fills', () => {
+    // 1. reducedStimulus: monotonic zero-oscillation damped camera recoil (<0.5x full, zero sign reversals), while reducedMotion is exact {0,0}
+    const fullShake = new BattleVfxDirector({ reducedMotion: false, reducedStimulus: false });
+    const rsShake = new BattleVfxDirector({ reducedMotion: false, reducedStimulus: true });
+    const rmShake = new BattleVfxDirector({ reducedMotion: true, reducedStimulus: true });
+    const critEv = makeEvent({ id: 'rs_sh_crit', kind: 'crit', value: 90 });
+    const critCtx = {
+      sourcePos: BATTLE_STAGE_SLOTS.allyFront,
+      targetPos: BATTLE_STAGE_SLOTS.foeFront,
+      element: 'fire' as const,
+    };
+    fullShake.trigger(critEv, critCtx);
+    rsShake.trigger(critEv, critCtx);
+    rmShake.trigger(critEv, critCtx);
+    expect(rmShake.getCameraOffset()).toEqual({ x: 0, y: 0 });
+    const fullMag0 = Math.hypot(fullShake.getCameraOffset().x, fullShake.getCameraOffset().y);
+    const rsSamplesX: number[] = [rsShake.getCameraOffset().x];
+    const rsSamplesY: number[] = [rsShake.getCameraOffset().y];
+    const rsMag0 = Math.hypot(rsSamplesX[0]!, rsSamplesY[0]!);
+    expect(rsMag0).toBeGreaterThan(0);
+    expect(rsMag0).toBeLessThan(fullMag0 * 0.5);
+    let prevMag = rsMag0;
+    for (let step = 0; step < 12; step += 1) {
+      rsShake.update(0.016);
+      const off = rsShake.getCameraOffset();
+      rsSamplesX.push(off.x);
+      rsSamplesY.push(off.y);
+      const mag = Math.hypot(off.x, off.y);
+      expect(mag, 'reducedStimulus camera recoil must decay monotonically').toBeLessThanOrEqual(prevMag + 1e-6);
+      prevMag = mag;
+    }
+    const countReversals = (arr: readonly number[]): number => {
+      let flips = 0;
+      let prevSign = 0;
+      for (const v of arr) {
+        const s = Math.abs(v) < 1e-4 ? 0 : Math.sign(v);
+        if (s !== 0) {
+          if (prevSign !== 0 && s !== prevSign) flips += 1;
+          prevSign = s;
+        }
+      }
+      return flips;
+    };
+    expect(countReversals(rsSamplesX), 'reducedStimulus camera X must have 0 high-freq sign reversals').toBe(0);
+    expect(countReversals(rsSamplesY), 'reducedStimulus camera Y must have 0 high-freq sign reversals').toBe(0);
+
+    // 2. reducedStimulus: preserves particle count contract while freezing spin & replacing #FFF6DF fills with attenuated accent color
+    const rsPart = new BattleVfxDirector({ reducedMotion: false, reducedStimulus: true });
+    rsPart.trigger(makeEvent({ id: 'rs_p_crit', kind: 'crit', value: 88 }), {
+      sourcePos: BATTLE_STAGE_SLOTS.allyFront,
+      targetPos: BATTLE_STAGE_SLOTS.foeFront,
+      element: 'wood',
+      skillTier: 'ultimate',
+    });
+    expect(rsPart.getActiveParticleCount()).toBeGreaterThan(0);
+    const pSlots = (
+      rsPart as unknown as { particles: Array<{ active: boolean; angle: number; spin: number; color: string }> }
+    ).particles.filter((p) => p.active);
+    const anglesBefore = pSlots.map((p) => p.angle);
+    rsPart.update(0.14); // past 75ms hitstop + 65ms flight
+    const anglesAfter = pSlots.map((p) => p.angle);
+    expect(anglesAfter, 'reducedStimulus must freeze particle spin').toEqual(anglesBefore);
+
+    // Metal crit particles under reducedStimulus emit 0 #FFF6DF particle fills
+    const rsIvoryPart = new BattleVfxDirector({ reducedMotion: false, reducedStimulus: true });
+    rsIvoryPart.trigger(makeEvent({ id: 'rs_p_metal', kind: 'crit', value: 88 }), {
+      sourcePos: BATTLE_STAGE_SLOTS.allyFront,
+      targetPos: BATTLE_STAGE_SLOTS.foeFront,
+      element: 'metal',
+    });
+    (rsIvoryPart as unknown as { stageEffects: unknown[] }).stageEffects.length = 0;
+    const rsPartRec = createRecorder();
+    rsIvoryPart.draw(rsPartRec.ctx, VIEWPORT.width, VIEWPORT.height, 'world');
+    assertCleanCanvas(rsPartRec);
+    expect(
+      rsPartRec.paints.filter((p) => isWarmIvoryStyle(p.style)).length,
+      'reducedStimulus must drop #FFF6DF particle fills/streaks',
+    ).toBe(0);
+
+    // 3. reducedStimulus: drawBossIntro has no band wipe unfold & no rotating astrolabe
+    const rsBoss = new BattleVfxDirector({ reducedMotion: false, reducedStimulus: true });
+    rsBoss.trigger(makeEvent({ id: 'rs_boss', kind: 'boss_intro', sourceId: null, targetId: null, label: '镇庭巨像' }));
+    rsBoss.update(0.38); // 30ms into band unfold
+    const bRec1 = createRecorder();
+    rsBoss.draw(bRec1.ctx, VIEWPORT.width, VIEWPORT.height, 'overlay');
+    const band1 = bRec1.fillRects.find((r) => r.h >= 96 && r.h <= 116);
+    expect(band1?.w).toBe(VIEWPORT.width);
+    rsBoss.update(0.3);
+    const bRec2 = createRecorder();
+    rsBoss.draw(bRec2.ctx, VIEWPORT.width, VIEWPORT.height, 'overlay');
+    expect(bRec2.rotations, 'reducedStimulus boss_intro astrolabe must not rotate').toEqual(bRec1.rotations);
+
+    // 4. reducedStimulus: drawBindSuccess has zero 1.38x slam scale
+    const rsBind = new BattleVfxDirector({ reducedMotion: false, reducedStimulus: true });
+    rsBind.trigger(makeEvent({ id: 'rs_bs_slam', kind: 'bind_success', targetId: 'foe_1', value: 80 }), {
+      targetPos: BATTLE_STAGE_SLOTS.foeFront,
+    });
+    const bsEarly = createRecorder();
+    rsBind.draw(bsEarly.ctx, VIEWPORT.width, VIEWPORT.height, 'world');
+    // Outer ring at t=0 without 1.38x slam has radius === 38 (with 1.38x slam it was 38*1.38 = 52.44!)
+    const maxBsR = Math.max(0, ...bsEarly.arcs.map((a) => a.worldRadius));
+    expect(maxBsR, 'reducedStimulus bind_success must not slam at 1.38x').toBeLessThanOrEqual(38.5);
+
+    // 5. reducedStimulus: bind_tremor / rage_surge / defeat_fade have zero sign-reversal high-freq oscillation
+    const countSignReversals = (
+      setup: (d: BattleVfxDirector) => void,
+      unitId: string,
+      startSec: number,
+      steps: number,
+      dtSec: number,
+    ): number => {
+      const dir = new BattleVfxDirector({ reducedMotion: false, reducedStimulus: true });
+      setup(dir);
+      if (startSec > 0) dir.update(startSec);
+      let prevSign = 0;
+      let reversals = 0;
+      for (let i = 0; i < steps; i += 1) {
+        const ox = dir.getUnitTransform(unitId).offsetX;
+        const sign = Math.abs(ox) > 0.01 ? Math.sign(ox) : 0;
+        if (sign !== 0 && prevSign !== 0 && sign !== prevSign) {
+          reversals += 1;
+        }
+        if (sign !== 0) prevSign = sign;
+        dir.update(dtSec);
+      }
+      return reversals;
+    };
+    expect(
+      countSignReversals(
+        (d) =>
+          d.trigger(makeEvent({ id: 'rs_osc_bind', kind: 'bind_attempt', targetId: 'foe_1', value: 65 }), {
+            targetPos: BATTLE_STAGE_SLOTS.foeFront,
+          }),
+        'foe_1',
+        0.43,
+        25,
+        0.01,
+      ),
+      'reducedStimulus bind_tremor must not oscillate across zero',
+    ).toBe(0);
+    expect(
+      countSignReversals(
+        (d) =>
+          d.trigger(makeEvent({ id: 'rs_osc_rage', kind: 'bind_fail_rage', targetId: 'foe_1', value: 40 }), {
+            targetPos: BATTLE_STAGE_SLOTS.foeFront,
+          }),
+        'foe_1',
+        0.01,
+        24,
+        0.01,
+      ),
+      'reducedStimulus rage_surge must not oscillate across zero',
+    ).toBe(0);
+    expect(
+      countSignReversals((d) => d.triggerUnitDefeat('foe_1', BATTLE_STAGE_SLOTS.foeFront, 0), 'foe_1', 0.005, 12, 0.005),
+      'reducedStimulus defeat_fade must not shudder back-and-forth',
+    ).toBe(0);
+
+    // 6. vfxElements.ts under reducedStimulus: zero time-varying rotation/flicker (REDUCED_STIMULUS_MOTION_SPEED === 0)
+    const optsStim = getElementalDrawOptions(false, true);
+    const woodEff: ElementalEffectView = {
+      ageMs: 60,
+      durationMs: 280,
+      x: BATTLE_STAGE_SLOTS.foeFront.x,
+      y: BATTLE_STAGE_SLOTS.foeFront.y,
+      sourceX: BATTLE_STAGE_SLOTS.allyFront.x,
+      sourceY: BATTLE_STAGE_SLOTS.allyFront.y,
+      color: PALETTE.elWood,
+      secondaryColor: PALETTE.jadeBright,
+      angle: 0,
+      scale: 1,
+      seedPhase: 0.7,
+      isHeavy: true,
+      element: 'wood',
+      skillTier: 'ultimate',
+    };
+    const res1 = createRecorder();
+    const res2 = createRecorder();
+    drawElementResidue(res1.ctx, { ...woodEff, ageMs: 90, durationMs: 440 }, optsStim);
+    drawElementResidue(res2.ctx, { ...woodEff, ageMs: 260, durationMs: 440 }, optsStim);
+    expect(res2.rotations, 'reducedStimulus wood residue leaf rotations must be strictly 0 drift').toEqual(res1.rotations);
+
+    // 7. reducedMotion: resolveIvoryAlpha === 0, zero #FFF6DF paints across crits/frost/bind_success,
+    //    and bind_success / bind_fail_rage fills stay <= 0.22 effectiveAlpha!
+    expect(resolveIvoryAlpha(0.95, getElementalDrawOptions(true, false))).toBe(0);
+    expect(resolveIvoryAlpha(0.95, getElementalDrawOptions(true, true))).toBe(0);
+
+    for (const element of ALL_ELEMENTS) {
+      const rmCrit = new BattleVfxDirector({ reducedMotion: true });
+      rmCrit.trigger(makeEvent({ id: `rm_zero_iv_${element}`, kind: 'crit', value: 92 }), {
+        sourcePos: BATTLE_STAGE_SLOTS.allyFront,
+        targetPos: BATTLE_STAGE_SLOTS.foeFront,
+        element,
+        skillTier: 'ultimate',
+      });
+      const rec = createRecorder();
+      rmCrit.draw(rec.ctx, VIEWPORT.width, VIEWPORT.height, 'world');
+      assertCleanCanvas(rec);
+      expect(
+        rec.paints.filter((p) => isWarmIvoryStyle(p.style)).length,
+        `reducedMotion ${element} crit must emit 0 #FFF6DF paints`,
+      ).toBe(0);
+    }
+
+    for (const kind of ['bind_attempt', 'bind_success', 'bind_fail_rage', 'shield_break'] as const) {
+      const rmRit = new BattleVfxDirector({ reducedMotion: true });
+      rmRit.trigger(makeEvent({ id: `rm_rit_${kind}`, kind, targetId: 'foe_1', value: 75 }), {
+        targetPos: BATTLE_STAGE_SLOTS.foeFront,
+      });
+      rmRit.update(0.05);
+      const rec = createRecorder();
+      rmRit.draw(rec.ctx, VIEWPORT.width, VIEWPORT.height, 'world');
+      assertCleanCanvas(rec);
+      expect(
+        rec.paints.filter((p) => isWarmIvoryStyle(p.style)).length,
+        `reducedMotion ${kind} must emit 0 #FFF6DF paints`,
+      ).toBe(0);
+      for (const p of rec.paints) {
+        if (p.op === 'fill' || p.op === 'fillRect') {
+          expect(
+            p.effectiveAlpha,
+            `reducedMotion ${kind} ${p.op} effectiveAlpha must stay <= 0.22`,
+          ).toBeLessThanOrEqual(0.22 + 1e-4);
+        }
+      }
+    }
+  });
+
+  it('[9b97589c P2] preserves targeted targetId on untargeted impact_flash coalescing and guards lag-spike skipped flashes from poisoning refractory cooldown', () => {
+    // 1. Coalescing targeted impact_flash into untargeted existing assigns existing.targetId
+    const coalDir = new BattleVfxDirector();
+    coalDir.trigger(
+      makeEvent({ id: 'p2_untargeted', kind: 'crit', targetId: null, value: 60 }),
+      { sourcePos: BATTLE_STAGE_SLOTS.allyFront, targetPos: BATTLE_STAGE_SLOTS.foeFront, element: 'fire', delayMs: 200 },
+    );
+    coalDir.trigger(
+      makeEvent({ id: 'p2_targeted', kind: 'crit', targetId: 'foe_1', value: 85 }),
+      { sourcePos: BATTLE_STAGE_SLOTS.allyFront, targetPos: BATTLE_STAGE_SLOTS.foeFront, element: 'fire', delayMs: 200 },
+    );
+    const coalFlash = (
+      coalDir as unknown as { stageEffects: Array<{ kind: string; targetId: string | null }> }
+    ).stageEffects.find((e) => e.kind === 'impact_flash')!;
+    expect(coalFlash.targetId).toBe('foe_1');
+
+    // 2. Lag-spike step skipping delayed hitFlash & impact_flash past durationMs does NOT burn refractory cooldown
+    const lagDir = new BattleVfxDirector();
+    lagDir.trigger(
+      makeEvent({ id: 'p2_lag_delayed', kind: 'crit', targetId: 'foe_1', value: 70 }),
+      { sourcePos: BATTLE_STAGE_SLOTS.allyFront, targetPos: BATTLE_STAGE_SLOTS.foeFront, element: 'fire', delayMs: 100 },
+    );
+    // Single 350ms lag-spike skips delayed hitFlash (100..133ms) AND impact_flash (100..245ms) completely unseen!
+    lagDir.update(0.35); // clock = 350ms (only 250ms after 100ms, < 334ms if wrongly recorded!)
+    expect(lagDir.getUnitTransform('foe_1').hitFlash).toBe(0);
+
+    // Immediate fresh crit at t=350ms MUST flash both unit hitFlash and impact_flash cleanly!
+    lagDir.trigger(
+      makeEvent({ id: 'p2_lag_after', kind: 'crit', targetId: 'foe_1', value: 80 }),
+      { sourcePos: BATTLE_STAGE_SLOTS.allyFront, targetPos: BATTLE_STAGE_SLOTS.foeFront, element: 'metal' },
+    );
+    expect(
+      lagDir.getUnitTransform('foe_1').hitFlash,
+      'Lag-spike skipped delayed hitFlash must not poison refractory cooldown',
+    ).toBeGreaterThan(0);
+    const lagFlashes = (
+      lagDir as unknown as { stageEffects: Array<{ kind: string; ageMs: number }> }
+    ).stageEffects.filter((e) => e.kind === 'impact_flash' && e.ageMs === 0);
+    expect(
+      lagFlashes.length,
+      'Lag-spike skipped delayed impact_flash must not poison refractory cooldown',
+    ).toBe(1);
+  });
+
+  it('[dc9ccf1c P1-1 & P2-1] suppresses core flares on staggered 31..80ms, governor-rejected pull-forward & out-of-order delayed strikes, and advances unit hitFlash clock on active+near-delay rewind', () => {
+    // 1. Staggered 31..80ms follow-up on same target (0ms then 70ms -> strike_arc #2 at -70ms must suppress core flare)
+    const stagDir = new BattleVfxDirector();
+    stagDir.trigger(makeEvent({ id: 'dc_st_1', kind: 'crit', targetId: 'foe_1', value: 70 }), {
+      sourcePos: BATTLE_STAGE_SLOTS.allyFront,
+      targetPos: BATTLE_STAGE_SLOTS.foeFront,
+      element: 'metal',
+      delayMs: 0,
+    });
+    stagDir.trigger(makeEvent({ id: 'dc_st_2', kind: 'crit', targetId: 'foe_1', value: 75 }), {
+      sourcePos: BATTLE_STAGE_SLOTS.allyFront,
+      targetPos: BATTLE_STAGE_SLOTS.foeFront,
+      element: 'metal',
+      delayMs: 70,
+    });
+    const stagStrikes = (
+      stagDir as unknown as {
+        stageEffects: Array<{ kind: string; ageMs: number; suppressCoreFlare?: boolean }>;
+      }
+    ).stageEffects.filter((e) => e.kind === 'strike_arc');
+    expect(stagStrikes).toHaveLength(2);
+    expect(stagStrikes[0]!.suppressCoreFlare).toBe(false);
+    expect(
+      stagStrikes[1]!.suppressCoreFlare,
+      '70ms staggered strike must suppress core flare (no 14.3Hz double flare)',
+    ).toBe(true);
+
+    // 2. Governor-rejected pull-forward sequence (t=0 -> t=255 delay=80 + delay=0 -> delay=0 strike must suppress core flare)
+    const rejDir = new BattleVfxDirector();
+    rejDir.trigger(makeEvent({ id: 'dc_rj_0', kind: 'crit', targetId: 'foe_1', value: 65 }), {
+      sourcePos: BATTLE_STAGE_SLOTS.allyFront,
+      targetPos: BATTLE_STAGE_SLOTS.foeFront,
+      element: 'fire',
+      delayMs: 0,
+    });
+    rejDir.update(0.255);
+    rejDir.trigger(makeEvent({ id: 'dc_rj_1', kind: 'crit', targetId: 'foe_1', value: 70 }), {
+      sourcePos: BATTLE_STAGE_SLOTS.allyFront,
+      targetPos: BATTLE_STAGE_SLOTS.foeFront,
+      element: 'fire',
+      delayMs: 80,
+    });
+    rejDir.trigger(makeEvent({ id: 'dc_rj_2', kind: 'crit', targetId: 'foe_1', value: 80 }), {
+      sourcePos: BATTLE_STAGE_SLOTS.allyFront,
+      targetPos: BATTLE_STAGE_SLOTS.foeFront,
+      element: 'metal',
+      delayMs: 0,
+    });
+    const rejStrikes = (
+      rejDir as unknown as {
+        stageEffects: Array<{ kind: string; ageMs: number; suppressCoreFlare?: boolean }>;
+      }
+    ).stageEffects.filter((e) => e.kind === 'strike_arc');
+    const rejImmediate = rejStrikes.find((e) => Math.abs(e.ageMs) < 1);
+    expect(rejImmediate).toBeDefined();
+    expect(
+      rejImmediate!.suppressCoreFlare,
+      'governor-rejected pull-forward strike at t=255ms must suppress core flare',
+    ).toBe(true);
+
+    // 3. Out-of-order delayed pull-forward (delayMs=400 then delayMs=350 -> 50ms apart; old -400 strike must become suppressed)
+    const oooDir = new BattleVfxDirector();
+    oooDir.trigger(makeEvent({ id: 'dc_oo_0', kind: 'crit', targetId: 'foe_1', value: 70 }), {
+      sourcePos: BATTLE_STAGE_SLOTS.allyFront,
+      targetPos: BATTLE_STAGE_SLOTS.foeFront,
+      element: 'metal',
+      delayMs: 400,
+    });
+    oooDir.trigger(makeEvent({ id: 'dc_oo_1', kind: 'crit', targetId: 'foe_1', value: 75 }), {
+      sourcePos: BATTLE_STAGE_SLOTS.allyFront,
+      targetPos: BATTLE_STAGE_SLOTS.foeFront,
+      element: 'metal',
+      delayMs: 350,
+    });
+    const oooStrikes = (
+      oooDir as unknown as {
+        stageEffects: Array<{ kind: string; ageMs: number; suppressCoreFlare?: boolean }>;
+      }
+    ).stageEffects.filter((e) => e.kind === 'strike_arc');
+    const oldStrike = oooStrikes.find((e) => Math.abs(e.ageMs + 400) < 1);
+    const pulledStrike = oooStrikes.find((e) => Math.abs(e.ageMs + 350) < 1);
+    expect(oldStrike?.suppressCoreFlare, 'left-behind -400ms strike must suppress core flare').toBe(true);
+    expect(pulledStrike?.suppressCoreFlare, 'pulled-forward -350ms strike keeps core flare').toBe(false);
+
+    // 4. [P2-1] Active unit hitFlash (ageMs=20ms) coalesced with near-delay (delayMs=5ms) advances flash clock
+    const rewDir = new BattleVfxDirector();
+    rewDir.trigger(makeEvent({ id: 'dc_rw_0', kind: 'hit', targetId: 'foe_1', value: 20 }), {
+      sourcePos: BATTLE_STAGE_SLOTS.allyFront,
+      targetPos: BATTLE_STAGE_SLOTS.foeFront,
+      element: 'earth',
+    });
+    rewDir.update(0.02); // t=20ms, active hitFlash ageMs=20ms
+    rewDir.trigger(makeEvent({ id: 'dc_rw_1', kind: 'hit', targetId: 'foe_1', value: 22 }), {
+      sourcePos: BATTLE_STAGE_SLOTS.allyFront,
+      targetPos: BATTLE_STAGE_SLOTS.foeFront,
+      element: 'earth',
+      delayMs: 5, // startAge=-5, |20 - (-5)|=25 < 30 -> rewinds ageMs 20 -> 0 at t=20ms
+    });
+    rewDir.update(0.32); // t=340ms (only 320ms after refreshed t=20ms peak, < 334ms!)
+    expect(rewDir.getUnitTransform('foe_1').hitFlash).toBe(0);
+    rewDir.trigger(makeEvent({ id: 'dc_rw_2', kind: 'hit', targetId: 'foe_1', value: 24 }), {
+      sourcePos: BATTLE_STAGE_SLOTS.allyFront,
+      targetPos: BATTLE_STAGE_SLOTS.foeFront,
+      element: 'earth',
+    });
+    expect(
+      rewDir.getUnitTransform('foe_1').hitFlash,
+      'refreshed active+near-delay hitFlash must advance clock so t=340ms (<354ms) is rate-limited',
+    ).toBe(0);
   });
 });
