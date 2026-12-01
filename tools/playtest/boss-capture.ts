@@ -24,8 +24,8 @@ interface CaptureBossProfile {
 const CAPTURE_BOSS_PROFILES: Readonly<Record<CaptureBossId, CaptureBossProfile>> = {
   f3_abyss: {
     id: 'f3_abyss', leadSpeciesId: 'corrode_abyss',
-    party: [{ speciesId: 'seal_stele' }, { speciesId: 'corrode_rust' }, { speciesId: 'echo_eave' }],
-    openerSpeciesId: 'seal_stele', exploreLeadSpeciesId: 'corrode_rust',
+    party: [{ speciesId: 'echo_eave' }, { speciesId: 'corrode_rust' }, { speciesId: 'seal_jade' }],
+    openerSpeciesId: 'corrode_rust', exploreLeadSpeciesId: 'echo_eave',
     requireSummon: true, expectedSummonSpeciesId: 'corrode_silt', requireElementShift: false, shotPrefix: 'boss-f3-abyss',
   },
   f3_kiln: {
@@ -135,10 +135,18 @@ export function decideBossBattleAction(state: RunState, mirror: BattleUiMirror):
     if (benchIdx < 0) throw new Error('decideBossBattleAction: no living bench member available');
     return makeSwitch(benchIdx, 'switch_fainted');
   }
-  if (!mirror.lastActionWasSwitch && active.hp / Math.max(1, active.maxHp) <= 0.42 && !(charging !== null && charging.remainingTurns <= 1 && active.speciesId === 'corrode_rust')) {
+  if (!mirror.lastActionWasSwitch && active.hp / Math.max(1, active.maxHp) <= 0.42 && !(charging !== null && charging.interruptKinds.includes('shield_break') && active.speciesId === 'corrode_rust' && active.hp > 18)) {
     const idx = pickBench();
     const bench = idx >= 0 ? state.party.members[idx] : undefined;
     if (bench !== undefined && bench.hp / Math.max(1, bench.maxHp) >= 0.55) return makeSwitch(idx, 'switch_low_hp');
+  }
+  if (!mirror.lastActionWasSwitch && charging !== null && charging.remainingTurns >= 2 && boss !== undefined && boss.hp > 0 && boss.shield > 0 && charging.interruptKinds.includes('shield_break')) {
+    const hasStrip = (u: typeof active): boolean =>
+      getActiveSkillSlots(u).some((slot) => slot.def?.effects?.some((eff) => eff.kind === 'strip_shield'));
+    if (!hasStrip(active)) {
+      const benchStripIdx = state.party.members.findIndex((m, idx) => idx !== state.party.activeIndex && m.hp / Math.max(1, m.maxHp) >= 0.45 && hasStrip(m));
+      if (benchStripIdx >= 0) return makeSwitch(benchStripIdx, 'switch_shield_break');
+    }
   }
   if (!mirror.lastActionWasSwitch && charging !== null && charging.remainingTurns >= 2 && boss !== undefined && boss.hp > 0 && charging.interruptKinds.includes('counter_element')) {
     const activeCounters = getWuXingMatchup(active.element, boss.element) === 'advantage';
@@ -177,9 +185,12 @@ export function decideBossBattleAction(state: RunState, mirror: BattleUiMirror):
     let score = preview.phase === 'gameover' ? -10000 : 0;
     for (const ev of preview.lastEvents) {
       if (ev.type === 'boss_charge_interrupted') score += 2000;
+      else if (ev.type === 'boss_ultimate_unleashed') score -= 1200;
       else if (ev.type === 'boss_defeated') score += 1500;
       else if (ev.type === 'boss_phase_changed') score += 600;
       else if (ev.type === 'shield_broken') score += 220;
+      else if (ev.type === 'unit_fainted' && ev.side === 'enemy') score += 450;
+      else if (ev.type === 'heal_resolved') score += ev.amount * 3;
     }
     if (boss !== undefined && boss.hp > 0) {
       const nb = preview.battle?.enemies[0];

@@ -114,6 +114,7 @@ export interface DomSnapshot {
   readonly floorTelemetryTrapCount?: number;
   readonly floorTelemetryAltarCount?: number;
   readonly floorTelemetryEliteTrialCount?: number;
+  readonly floorTelemetrySecretRoomCount?: number;
   readonly floorThemeChipText?: string | null;
   readonly floorThemeRuleId?: string | null;
   readonly floorThemeTidePhase?: string | null;
@@ -851,6 +852,15 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
     const floorTelemetryEliteTrialCount = eliteTrialChipMatch
       ? Number.parseInt(eliteTrialChipMatch[1], 10)
       : 0;
+    const secretRoomChipEl = floorTelemetryVisible
+      ? floorTelemetryEl.querySelector('.nc-floor-chip--secret-room')
+      : null;
+    const secretRoomChipMatch = secretRoomChipEl
+      ? /暗室\\s*(\\d+)/.exec(String(secretRoomChipEl.textContent || ''))
+      : null;
+    const floorTelemetrySecretRoomCount = secretRoomChipMatch
+      ? Number.parseInt(secretRoomChipMatch[1], 10)
+      : 0;
     const rawThemeChipEl = floorTelemetryVisible
       ? floorTelemetryEl.querySelector('.nc-floor-chip--theme')
       : null;
@@ -1031,6 +1041,7 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
       floorTelemetryTrapCount,
       floorTelemetryAltarCount,
       floorTelemetryEliteTrialCount,
+      floorTelemetrySecretRoomCount,
       floorThemeChipText,
       floorThemeRuleId,
       floorThemeTidePhase,
@@ -1093,6 +1104,65 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
         }
       }
       return performance.now();
+    },
+
+    getPerfPauseState() {
+      return {
+        pauseDepth,
+        skipGameplayRafRemaining,
+        pauseActive: activePerfPauseStart !== null,
+        pauseWindowCount: perfPauseWindows.length,
+      };
+    },
+
+    waitResumeSettled(maxWaitMs) {
+      const limitMs =
+        Number.isFinite(Number(maxWaitMs)) && Number(maxWaitMs) > 0 ? Number(maxWaitMs) : 600;
+      if (pauseDepth > 0 || (skipGameplayRafRemaining <= 0 && activePerfPauseStart === null)) {
+        return Promise.resolve(true);
+      }
+      return new Promise((resolve) => {
+        let settled = false;
+        let timerId = null;
+        const finish = (drainedByRaf) => {
+          if (settled) return;
+          settled = true;
+          if (timerId !== null) {
+            clearTimeout(timerId);
+            timerId = null;
+          }
+          if (!drainedByRaf && pauseDepth === 0) {
+            skipGameplayRafRemaining = 0;
+            prevRafTs = null;
+            if (activePerfPauseStart !== null) {
+              const now = performance.now();
+              perfPauseWindows.push({
+                startTs: activePerfPauseStart,
+                endTs: Math.max(activePerfPauseStart, now),
+              });
+              activePerfPauseStart = null;
+            }
+          }
+          resolve(drainedByRaf);
+        };
+        if (typeof setTimeout === 'function') {
+          timerId = setTimeout(() => finish(false), limitMs);
+        }
+        const deadline = performance.now() + limitMs;
+        const poll = () => {
+          if (settled) return;
+          if (pauseDepth > 0 || (skipGameplayRafRemaining <= 0 && activePerfPauseStart === null)) {
+            finish(true);
+            return;
+          }
+          if (performance.now() >= deadline) {
+            finish(false);
+            return;
+          }
+          requestAnimationFrame(poll);
+        };
+        requestAnimationFrame(poll);
+      });
     },
 
     getBlitStatus() {
@@ -1360,6 +1430,7 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
       pauseDepth = 0;
       activePerfPauseStart = null;
       skipGameplayRafRemaining = 0;
+      prevRafTs = null;
       gameplayReadyTs = null;
       battleEntryCounter = 0;
       activeBattleEntry = null;
@@ -1418,8 +1489,12 @@ export async function pausePerfRecording(page: CdpPage): Promise<void> {
   await page.evaluate<number>('window.__ncPlaytestProbe.pausePerfRecording()');
 }
 
-export async function resumePerfRecording(page: CdpPage): Promise<void> {
-  await page.evaluate<number>('window.__ncPlaytestProbe.resumePerfRecording()');
+export async function resumePerfRecording(page: CdpPage, maxDrainMs = 600): Promise<void> {
+  const safeDrainMs = Number.isFinite(maxDrainMs) && maxDrainMs > 0 ? Math.floor(maxDrainMs) : 600;
+  await page.evaluate<boolean>(
+    `window.__ncPlaytestProbe ? (window.__ncPlaytestProbe.resumePerfRecording(), typeof window.__ncPlaytestProbe.waitResumeSettled === 'function' ? window.__ncPlaytestProbe.waitResumeSettled(${safeDrainMs}) : true) : true`,
+    true,
+  );
 }
 
 export async function readDomSnapshot(page: CdpPage): Promise<DomSnapshot> {
