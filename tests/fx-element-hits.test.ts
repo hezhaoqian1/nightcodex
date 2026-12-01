@@ -4961,4 +4961,92 @@ describe('RedTeam Audit Fixes (9b97589c + 7a0e268b Photosensitivity, Calm Mode &
     }
     assertCalloutsClearRects(allyDir, rects);
   });
+
+  it('[Audit R5 #1 & #5] excludes active battle relic-synergy HUD bounds from callouts and enforces <3Hz across external Boss unleash flashes', () => {
+    // (#1) Active .nc-relic-synergy-hud rect at top-right (924..1264, 62..232) must not occlude back-row foe callouts
+    const synDir = new BattleVfxDirector({ calloutClarity: true, reducedStimulus: false });
+    synDir.setBossHudActive(true);
+    const synergyRect = { x: 924, y: 62, width: 340, height: 170 } as const;
+    synDir.setRelicSynergyHudBounds(synergyRect);
+
+    const backEvents: readonly { readonly id: string; readonly kind: BattleEventView['kind']; readonly pos: Point2D; readonly label: string; readonly value: number | null }[] = [
+      { id: 'r5_syn_0', kind: 'shield_break', pos: BATTLE_STAGE_SLOTS.foeBackSlots[0], label: '破盾', value: null },
+      { id: 'r5_syn_1', kind: 'weakness_add', pos: BATTLE_STAGE_SLOTS.foeBackSlots[0], label: '弱+2', value: 2 },
+      { id: 'r5_syn_2', kind: 'hit', pos: BATTLE_STAGE_SLOTS.foeBackSlots[1], label: '31', value: 31 },
+      { id: 'r5_syn_3', kind: 'crit', pos: BATTLE_STAGE_SLOTS.foeBackSlots[1], label: '48', value: 48 },
+    ];
+    for (const item of backEvents) {
+      synDir.trigger(
+        makeEvent({
+          id: item.id,
+          kind: item.kind,
+          sourceId: 'ally_1',
+          targetId: item.id,
+          value: item.value,
+          label: item.label,
+        }),
+        { sourcePos: BATTLE_STAGE_SLOTS.allyFront, targetPos: item.pos },
+      );
+    }
+    const synInternal = synDir as unknown as {
+      callouts: Array<{ text: string; x: number; y: number; fontSize: number; durationMs: number }>;
+      computeCalloutOffsetY: (ageMs: number, durationMs: number) => number;
+    };
+    expect(synInternal.callouts.length).toBeGreaterThanOrEqual(3);
+    for (const c of synInternal.callouts) {
+      let units = 0;
+      for (let idx = 0; idx < c.text.length; idx += 1) {
+        units += c.text.charCodeAt(idx) > 0x2e7f ? 1.0 : 0.62;
+      }
+      const halfW = Math.max(20, Math.ceil(units * c.fontSize * 0.5) + 4);
+      const halfH = Math.ceil(c.fontSize * 0.62);
+      const topY = c.y + synInternal.computeCalloutOffsetY(c.durationMs, c.durationMs) - halfH;
+      const botY = c.y + halfH;
+      const overlaps =
+        c.x + halfW > synergyRect.x &&
+        c.x - halfW < synergyRect.x + synergyRect.width &&
+        botY > synergyRect.y &&
+        topY < synergyRect.y + synergyRect.height;
+      expect(
+        overlaps,
+        `Callout "${c.text}" at (${c.x.toFixed(1)}, ${topY.toFixed(1)}..${botY.toFixed(1)}) must clear active synergy HUD`,
+      ).toBe(false);
+    }
+    synDir.setRelicSynergyHudBounds(null);
+
+    // (#5) External Boss unleash flash at t=0ms must block Beat-1 (200ms) impact_flash & UnitHitFlash (both post-queued and pre-queued!)
+    const flashDir = new BattleVfxDirector();
+    // Simulate ExploreScene Loop 1 queueing Beat-1 crit at delayMs=200 BEFORE Loop 2 invokes recordExternalFlash(0)
+    flashDir.trigger(
+      makeEvent({ id: 'r5_ext_b1_crit', kind: 'crit', sourceId: 'ally_1', targetId: 'boss_1', value: 42 }),
+      {
+        sourcePos: BATTLE_STAGE_SLOTS.allyFront,
+        targetPos: BATTLE_STAGE_SLOTS.foeFront,
+        element: 'fire',
+        delayMs: 200,
+      },
+    );
+    flashDir.recordExternalFlash(0);
+    expect(flashDir.wouldExceedFlashRateAt(200)).toBe(true);
+    expect(flashDir.wouldExceedFlashRateAt(350)).toBe(false);
+    // Advance to 210ms: Beat-1 crit must have ZERO impact_flash and ZERO UnitHitFlash
+    flashDir.update(0.21);
+    const flashInternal = flashDir as unknown as {
+      stageEffects: Array<{ kind: string; ageMs: number; suppressCoreFlare?: boolean }>;
+      hitFlashes: Array<{ unitId: string; ageMs: number }>;
+    };
+    expect(flashInternal.stageEffects.some((e) => e.kind === 'impact_flash')).toBe(false);
+    expect(flashInternal.hitFlashes.length).toBe(0);
+    // Subsequent hit triggered at 210ms (still < 334ms after external flash) must also be blocked
+    flashDir.trigger(
+      makeEvent({ id: 'r5_ext_late_crit', kind: 'crit', sourceId: 'ally_1', targetId: 'boss_1', value: 36 }),
+      {
+        sourcePos: BATTLE_STAGE_SLOTS.allyFront,
+        targetPos: BATTLE_STAGE_SLOTS.foeFront,
+        element: 'metal',
+      },
+    );
+    expect(flashInternal.stageEffects.some((e) => e.kind === 'impact_flash')).toBe(false);
+    expect(flashInternal.hitFlashes.length).toBe(0);
+  });
 });
