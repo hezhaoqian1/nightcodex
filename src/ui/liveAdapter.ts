@@ -2987,7 +2987,7 @@ const BOSS_PHASE2_CARRIED_CHARGE_PREVIEWS: Readonly<
   f3_kiln: {
     element: 'fire',
     targetRow: 'all',
-    basePower: 236,
+    basePower: 340,
     pierceShield: true,
     applyVulnerable: 2,
   },
@@ -9122,10 +9122,13 @@ function formatWhisperForEvent(
     }
     case 'boss_charge_started': {
       const bossState = state.battle?.bossState;
-      const bossEnemy = state.battle?.enemies.find((e) => e.uid === ev.bossUid);
+      const safeEnemies = Array.isArray(state.battle?.enemies) ? state.battle.enemies : [];
+      const bossEnemy = safeEnemies.find((e) => isRecord(e) && e.uid === ev.bossUid);
       const bossElement = bossEnemy?.element ?? ev.element;
       const hasLivingAdds =
-        state.battle?.enemies.some((e) => e.uid !== ev.bossUid && e.hp > 0) ?? true;
+        safeEnemies.length > 0
+          ? safeEnemies.some((e) => isRecord(e) && e.uid !== ev.bossUid && typeof e.hp === 'number' && e.hp > 0)
+          : true;
       const meta = getBossPresentationMeta(
         bossState?.archetypeId ?? 'f3_abyss',
         bossState?.phase ?? 1,
@@ -9143,8 +9146,9 @@ function formatWhisperForEvent(
     }
     case 'boss_charge_interrupted': {
       const bossState = state.battle?.bossState;
-      const phaseChangedEv = state.lastEvents.find((e) => e.type === 'boss_phase_changed');
-      const bossDefeatedEv = state.lastEvents.find((e) => e.type === 'boss_defeated');
+      const safeLastEvents = Array.isArray(state.lastEvents) ? state.lastEvents : [];
+      const phaseChangedEv = safeLastEvents.find((e) => isRecord(e) && e.type === 'boss_phase_changed');
+      const bossDefeatedEv = safeLastEvents.find((e) => isRecord(e) && e.type === 'boss_defeated');
       const archId =
         bossState?.archetypeId ??
         (phaseChangedEv?.type === 'boss_phase_changed' ? phaseChangedEv.archetypeId : undefined) ??
@@ -9168,7 +9172,8 @@ function formatWhisperForEvent(
     }
     case 'boss_ultimate_unleashed': {
       const bossState = state.battle?.bossState;
-      const phaseChangedEv = state.lastEvents.find((e) => e.type === 'boss_phase_changed');
+      const safeLastEvents = Array.isArray(state.lastEvents) ? state.lastEvents : [];
+      const phaseChangedEv = safeLastEvents.find((e) => isRecord(e) && e.type === 'boss_phase_changed');
       const archId =
         bossState?.archetypeId ??
         (phaseChangedEv?.type === 'boss_phase_changed' ? phaseChangedEv.archetypeId : undefined) ??

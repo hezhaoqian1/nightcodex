@@ -364,7 +364,7 @@ describe('Red Team 5-Class Audit R3 (154ad7f1) Regression Suite', () => {
     expect(abyssCp.dryRunTurns).toBeGreaterThan(0);
 
     const kilnCp = prepareFloor3BossCheckpoint(null, 'f3_kiln');
-    expect(kilnCp.seed).toBe(32);
+    expect(kilnCp.seed).toBe(67);
     expect(kilnCp.dryRunInterrupted).toBe(true);
     expect(kilnCp.dryRunTurns).toBeGreaterThan(0);
 

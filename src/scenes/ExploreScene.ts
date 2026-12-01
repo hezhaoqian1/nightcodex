@@ -7625,7 +7625,11 @@ export class ExploreScene extends Phaser.Scene {
                     (archId === 'f3_fume' && phase === 1 ? ('back' as const) : ('all' as const))));
               const meta = getBossPresentationMeta(archId, phase, ev.ultimateId, ev.element);
               const rawUltDelayMs = this.scratchBossUltDelayByUid.get(ev.bossUid) ?? 0;
-              const ultVisualDelayMs = this.reducedMotion ? 0 : rawUltDelayMs;
+              const ultVisualDelayMs = this.reducedMotion ? 0 : Math.max(0, Math.min(800, Math.round(rawUltDelayMs)));
+              const suppressBossUltFlash =
+                this.reducedMotion ||
+                this.reducedStimulus ||
+                this.vfx.wouldExceedFlashRateAt(ultVisualDelayMs);
               if (!this.reducedMotion && !this.reducedStimulus) {
                 this.vfx.recordExternalFlash(ultVisualDelayMs);
               }
@@ -7638,6 +7642,7 @@ export class ExploreScene extends Phaser.Scene {
                 targetsHit: ev.targetsHit,
                 targetRow: ultTargetRow,
                 ...(ultVisualDelayMs > 0 ? { delayMs: ultVisualDelayMs } : {}),
+                ...(suppressBossUltFlash ? { suppressFlash: true } : {}),
               });
               this.audio.playElementalCombatSfx({
                 element: ev.element,
