@@ -338,6 +338,8 @@ interface StageEffect {
   isBackRow?: boolean;
   isBoss?: boolean;
   isCrit?: boolean;
+  isDisadvantage?: boolean;
+  hasShieldOverlay?: boolean;
   isShieldBreak?: boolean;
   suppressCoreFlare?: boolean;
   multiHitIndex?: number;
@@ -748,6 +750,7 @@ const DASH_MISS_GHOST: number[] = [5, 4];
 const DASH_DEFEAT_SEAL: number[] = [7, 5];
 const DASH_BIND_SEAL: number[] = [8, 5];
 const RAGE_FANG_OFFSETS = [-22, 0, 22] as const;
+const PLAIN_HIT_SPARK_OFFSETS = [0, 0.34, -0.34] as const;
 const SIGN_PAIR = [-1, 1] as const;
 const CALLOUT_SAMPLE_OFFSETS = [0, 25, 55, 80, 120, 200, 320, 480, 600, 720] as const;
 const CALLOUT_PREFER_RIGHT_DX_ORDER = [0, 74, 148, -74, 222, 296, -128, 370] as const;
@@ -936,6 +939,7 @@ export class BattleVfxDirector {
   private readonly calloutClarity: boolean;
   private readonly maxVisibleCallouts: number;
   private nextCalloutSeq = 0;
+  private calloutBudgetDirty = false;
   private readonly particleCapacity: number;
   private readonly particles: ParticleSlot[];
   private activeParticleCount = 0;
@@ -1646,6 +1650,17 @@ export class BattleVfxDirector {
             existing.angle = effect.angle;
           }
           existing.isCrit = existingCrit || incomingCrit;
+          existing.isDisadvantage =
+            existing.isDisadvantage === true && effect.isDisadvantage === true;
+          if (effect.hasShieldOverlay === true) {
+            existing.hasShieldOverlay = true;
+          }
+          if (
+            existing.multiHitIndex !== undefined &&
+            (effect.multiHitIndex === undefined || effect.multiHitIndex < existing.multiHitIndex)
+          ) {
+            existing.multiHitIndex = effect.multiHitIndex;
+          }
           existing.scale = Math.max(existing.scale, effect.scale);
           existing.durationMs = Math.max(existing.durationMs, effect.durationMs);
           existing.isHeavy = existing.isHeavy || effect.isHeavy;
@@ -2043,6 +2058,7 @@ export class BattleVfxDirector {
           safeMultiHitTotal,
           safeAoeTargetCount,
           safeAoeSpanPos,
+          safeShieldAbsorbed > 0 || piercesShield,
         );
         this.triggerShieldImpactOverlay(
           event,
@@ -2221,8 +2237,10 @@ export class BattleVfxDirector {
 
     this.advanceHitFlashes(realDtMs, frameStartClockMs);
     this.advanceTimedList(this.shakes, realDtMs);
-    this.advanceTimedList(this.callouts, realDtMs);
-    this.enforceVisibleCalloutBudget();
+    this.advanceCallouts(realDtMs);
+    if (this.calloutBudgetDirty) {
+      this.enforceVisibleCalloutBudget();
+    }
     this.updatePendingBindClears(realDtMs);
     this.updateUnitMotions(realDtMs, simDtMs);
     this.updateStageEffects(realDtMs, simDtMs, frameStartClockMs);
@@ -2298,6 +2316,7 @@ export class BattleVfxDirector {
     this.stageEffects.length = 0;
     this.callouts.length = 0;
     this.nextCalloutSeq = 0;
+    this.calloutBudgetDirty = false;
     this.shakes.length = 0;
     this.unitMotions.length = 0;
     this.hitFlashes.length = 0;
@@ -2738,7 +2757,11 @@ export class BattleVfxDirector {
 
     // Replace any prior active level_up effect & callouts so repeated calls never double-stack beams or stale banners
     compactInPlace(this.stageEffects, isNotLevelUp);
+    const prevCalloutCount = this.callouts.length;
     compactInPlace(this.callouts, isNotLevelUpCallout);
+    if (this.callouts.length !== prevCalloutCount) {
+      this.calloutBudgetDirty = true;
+    }
 
     this.pushStageEffect({
       kind: 'level_up',
@@ -2936,6 +2959,7 @@ export class BattleVfxDirector {
         this.activeParticleCount = 0;
       }
     }
+    const prevCalloutCount = this.callouts.length;
     compactInPlace(this.callouts, isStartedTimedItem);
     for (let i = 0; i < this.callouts.length; i++) {
       const callout = this.callouts[i];
@@ -2946,6 +2970,9 @@ export class BattleVfxDirector {
         }
         callout.priority = 0;
       }
+    }
+    if (prevCalloutCount > 0) {
+      this.calloutBudgetDirty = true;
     }
   }
 
@@ -3010,7 +3037,7 @@ export class BattleVfxDirector {
 
       if (layer === 'all' || layer === 'overlay') {
         // 3. Floating numeric / status callouts (clamped inside viewport safe padding)
-        if (this.calloutClarity) {
+        if (this.calloutClarity && this.calloutBudgetDirty) {
           this.enforceVisibleCalloutBudget();
         }
         for (let i = 0; i < this.callouts.length; i++) {
@@ -3492,6 +3519,7 @@ export class BattleVfxDirector {
     multiHitTotal = 0,
     aoeTargetCount = 0,
     aoeSpanPos?: Point2D,
+    hasShieldOverlay = false,
   ): void {
     const isAdvantage = event.effectiveness === 'advantage';
     const isDisadvantage = event.effectiveness === 'disadvantage';
@@ -3693,6 +3721,8 @@ export class BattleVfxDirector {
       targetId: event.targetId,
       label: '',
       isHeavy: isAdvantage || isUltimate,
+      isDisadvantage,
+      hasShieldOverlay: hasShieldOverlay || undefined,
       element: safeElement,
       skillTier: effectiveTier,
       isDetonate,
@@ -3762,6 +3792,7 @@ export class BattleVfxDirector {
       false,
       rng,
       suppressCoreFlare,
+      isAoe,
     );
 
     const positiveHitVal = extractPositiveInt(event.value);
@@ -4088,6 +4119,7 @@ export class BattleVfxDirector {
       true,
       rng,
       suppressCoreFlare,
+      isAoe,
     );
 
     const positiveCritVal = extractPositiveInt(event.value);
@@ -4137,6 +4169,7 @@ export class BattleVfxDirector {
     isCrit: boolean,
     rng: () => number,
     suppressCoreFlare = false,
+    isAoe = false,
   ): void {
     const effectiveCount = this.resolveParticleBurstCount(count);
     if (effectiveCount <= 0) {
@@ -4147,17 +4180,24 @@ export class BattleVfxDirector {
     const denom = Math.max(1, effectiveCount - 1);
     const ivoryFallback =
       secondaryColor !== WARM_IVORY_GLOW ? secondaryColor : PALETTE.amberPrimary;
+    const isTightSingleHit = !isCrit && !isAoe;
+    const spreadArc = isCrit ? Math.PI * 1.65 : isAoe ? Math.PI * 1.15 : Math.PI * 0.78;
+    const maxHalfCone = spreadArc * 0.5;
+    const spawnJitter = isCrit ? 20 : isAoe ? 14 : 8;
 
     for (let i = 0; i < effectiveCount; i++) {
       const slot = this.acquireParticleSlot();
       if (!slot) break;
 
-      const spreadArc = isCrit ? Math.PI * 1.65 : Math.PI * 1.15;
-      const angle = baseAngle + ((i / denom) - 0.5) * spreadArc + (rng() - 0.5) * 0.28;
+      const rawOffset =
+        ((i / denom) - 0.5) * spreadArc + (rng() - 0.5) * (isTightSingleHit ? 0.14 : 0.28);
+      const angle =
+        baseAngle +
+        (isTightSingleHit ? clamp(rawOffset, -maxHalfCone, maxHalfCone) : rawOffset);
       slot.ageMs = startAge;
       slot.durationMs = durationMs;
-      slot.x = targetPos.x + (rng() - 0.5) * (isCrit ? 20 : 14);
-      slot.y = targetPos.y + (rng() - 0.5) * (isCrit ? 20 : 14);
+      slot.x = targetPos.x + (rng() - 0.5) * spawnJitter;
+      slot.y = targetPos.y + (rng() - 0.5) * spawnJitter;
       slot.alpha = suppressCoreFlare ? 0.65 : 1;
       slot.freezeDuringHitstop = true;
       slot.suppressCoreFlare = suppressCoreFlare;
@@ -5862,6 +5902,7 @@ export class BattleVfxDirector {
   }
 
   private enforceVisibleCalloutBudget(): void {
+    this.calloutBudgetDirty = false;
     if (!this.calloutClarity) {
       return;
     }
@@ -6844,6 +6885,7 @@ export class BattleVfxDirector {
           );
           existing.x = resolved.x;
           existing.y = resolved.y;
+          this.calloutBudgetDirty = true;
           this.enforceVisibleCalloutBudget();
           return;
         }
@@ -6990,6 +7032,7 @@ export class BattleVfxDirector {
           );
           existing.x = resolved.x;
           existing.y = resolved.y;
+          this.calloutBudgetDirty = true;
           this.enforceVisibleCalloutBudget();
           return;
         }
@@ -7038,6 +7081,7 @@ export class BattleVfxDirector {
           );
           existing.x = resolved.x;
           existing.y = resolved.y;
+          this.calloutBudgetDirty = true;
           this.enforceVisibleCalloutBudget();
           return;
         }
@@ -7181,6 +7225,7 @@ export class BattleVfxDirector {
           );
           existing.x = resolved.x;
           existing.y = resolved.y;
+          this.calloutBudgetDirty = true;
           this.enforceVisibleCalloutBudget();
           return;
         }
@@ -7368,6 +7413,7 @@ export class BattleVfxDirector {
     incomingPreview.x = resolved.x;
     incomingPreview.y = resolved.y;
     this.callouts.push(incomingPreview);
+    this.calloutBudgetDirty = true;
     this.enforceVisibleCalloutBudget();
   }
 
@@ -7480,6 +7526,30 @@ export class BattleVfxDirector {
       }
     }
     compactInPlace(items, isTimedItemActive);
+  }
+
+  private advanceCallouts(dtMs: number): void {
+    if (this.callouts.length === 0) {
+      return;
+    }
+    let anyExpired = false;
+    for (let i = 0; i < this.callouts.length; i++) {
+      const c = this.callouts[i];
+      if (c === undefined) {
+        continue;
+      }
+      const prevAgeMs = c.ageMs;
+      c.ageMs += dtMs;
+      if (c.ageMs + TIME_EPSILON_MS >= c.durationMs) {
+        anyExpired = true;
+        this.calloutBudgetDirty = true;
+      } else if (prevAgeMs < 0 && c.ageMs >= 0) {
+        this.calloutBudgetDirty = true;
+      }
+    }
+    if (anyExpired) {
+      compactInPlace(this.callouts, isTimedItemActive);
+    }
   }
 
   private normalizeFrameFreezeIntervals(): void {
@@ -8173,6 +8243,89 @@ export class BattleVfxDirector {
       );
       ctx.lineWidth = 1.4;
       ctx.stroke();
+    } else if (
+      !rm &&
+      effect.isDisadvantage !== true &&
+      effect.hasShieldOverlay !== true &&
+      (effect.multiHitIndex === undefined || effect.multiHitIndex === 0)
+    ) {
+      // Unresisted plain single-hit directional contact focal accent (0 fills, 0 #FFF6DF, 0 curves on metal)
+      const dirAngle = Number.isFinite(effect.angle) ? effect.angle : 0;
+      const accentColor =
+        effect.color === WARM_IVORY_GLOW ? PALETTE.amberPrimary : effect.color;
+      const s = effect.scale;
+      const isElemental = isValidElementId(effect.element);
+
+      // 1. Three crisp forward exit spark ticks along angle + [0, 0.34, -0.34] (t in [0, 0.52], skipped in reducedStimulus)
+      if (!rs && isElemental && t <= 0.52) {
+        const sparkFade = 1 - easeOutQuad(clamp(t / 0.52, 0, 1));
+        const sparkAlpha = alpha * sparkFade;
+        if (sparkAlpha > 0.01) {
+          const r0 = 10 * s;
+          const r1 = (18 + 14 * e) * s;
+          ctx.lineCap = effect.element === 'metal' ? 'butt' : 'round';
+          ctx.beginPath();
+          for (let i = 0; i < PLAIN_HIT_SPARK_OFFSETS.length; i++) {
+            const ang = dirAngle + PLAIN_HIT_SPARK_OFFSETS[i]!;
+            const ca = Math.cos(ang);
+            const sa = Math.sin(ang);
+            ctx.moveTo(ca * r0, sa * r0);
+            ctx.lineTo(ca * r1, sa * r1);
+          }
+          ctx.strokeStyle = withAlpha(PALETTE.inkDeep, sparkAlpha * 0.86);
+          ctx.lineWidth = Math.max(1.8, 3.2 * (1 - t * 0.55));
+          ctx.stroke();
+
+          ctx.beginPath();
+          for (let i = 0; i < PLAIN_HIT_SPARK_OFFSETS.length; i++) {
+            const ang = dirAngle + PLAIN_HIT_SPARK_OFFSETS[i]!;
+            const ca = Math.cos(ang);
+            const sa = Math.sin(ang);
+            ctx.moveTo(ca * r0, sa * r0);
+            ctx.lineTo(ca * r1, sa * r1);
+          }
+          ctx.strokeStyle = withAlpha(accentColor, sparkAlpha * 0.94);
+          ctx.lineWidth = Math.max(1.0, 1.6 * (1 - t * 0.55));
+          ctx.stroke();
+        }
+      }
+
+      // 2. Tight single-stroke contact follow-through arc (0.62 rad sweep, t in [0, 0.58];
+      //    metal renders a crisp 2-segment angular chevron polyline with 0 curves & 0 arc bloat;
+      //    reducedStimulus renders only an attenuated static contact mark <= 0.40)
+      if (t <= 0.58) {
+        const arcFade = 1 - easeOutQuad(clamp(t / 0.58, 0, 1));
+        const arcAlpha = rs
+          ? Math.min(0.36, alpha * arcFade * 0.36)
+          : alpha * arcFade * 0.78;
+        if (arcAlpha > 0.01) {
+          const arcEase = rs ? 0.45 : e;
+          const arcR = (16 + 14 * arcEase) * s;
+          const halfSweep = 0.31;
+          if (effect.element === 'metal') {
+            const wingR = arcR * 0.92;
+            const tipR = arcR * 1.12;
+            const aLeft = dirAngle - halfSweep;
+            const aRight = dirAngle + halfSweep;
+            ctx.lineCap = 'butt';
+            ctx.lineJoin = 'miter';
+            ctx.beginPath();
+            ctx.moveTo(Math.cos(aLeft) * wingR, Math.sin(aLeft) * wingR);
+            ctx.lineTo(Math.cos(dirAngle) * tipR, Math.sin(dirAngle) * tipR);
+            ctx.lineTo(Math.cos(aRight) * wingR, Math.sin(aRight) * wingR);
+            ctx.strokeStyle = withAlpha(accentColor, arcAlpha);
+            ctx.lineWidth = Math.max(1.1, (rs ? 1.4 : 2.0) * (1 - t * 0.45));
+            ctx.stroke();
+          } else {
+            ctx.lineCap = 'round';
+            ctx.beginPath();
+            ctx.arc(0, 0, arcR, dirAngle - halfSweep, dirAngle + halfSweep);
+            ctx.strokeStyle = withAlpha(accentColor, arcAlpha);
+            ctx.lineWidth = Math.max(1.1, (rs ? 1.4 : 2.1) * (1 - t * 0.45));
+            ctx.stroke();
+          }
+        }
+      }
     }
 
     ctx.restore();
