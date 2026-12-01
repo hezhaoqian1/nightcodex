@@ -233,7 +233,7 @@ export const ENCOUNTERS: readonly EncounterDef[] = [
     kind: 'boss',
     weight: 34,
     enemies: [
-      { speciesId: 'ember_kiln', row: 'front', levelScale: 0.59, extraShield: 6 },
+      { speciesId: 'ember_kiln', row: 'front', levelScale: 0.59, extraShield: 4 },
       { speciesId: 'seal_vermilion', row: 'back', levelScale: 0.51 },
     ],
     allowEvade: false,
@@ -536,7 +536,7 @@ export const ENCOUNTERS: readonly EncounterDef[] = [
     weight: 20,
     enemies: [
       { speciesId: 'seal_brand', row: 'front', levelScale: 0.58, extraShield: 10 },
-      { speciesId: 'corrode_fume', row: 'back', levelScale: 0.52, extraShield: 5 },
+      { speciesId: 'corrode_fume', row: 'back', levelScale: 0.5, extraShield: 5 },
     ],
     allowEvade: true,
     rewardRelicChoices: 2,
@@ -702,7 +702,7 @@ export const ENCOUNTERS: readonly EncounterDef[] = [
     weight: 26,
     enemies: [
       { speciesId: 'seal_rime', row: 'front', levelScale: 0.57, extraShield: 2 },
-      { speciesId: 'echo_drum', row: 'back', levelScale: 0.49 },
+      { speciesId: 'echo_string', row: 'back', levelScale: 0.47 },
     ],
     allowEvade: true,
     rewardRelicChoices: 2,
@@ -789,8 +789,8 @@ export const ENCOUNTERS: readonly EncounterDef[] = [
     kind: 'elite',
     weight: 26,
     enemies: [
-      { speciesId: 'corrode_ruin', row: 'front', levelScale: 0.6, extraShield: 28 },
-      { speciesId: 'echo_drum', row: 'back', levelScale: 0.53, extraShield: 14 },
+      { speciesId: 'corrode_ruin', row: 'front', levelScale: 0.6, extraShield: 52 },
+      { speciesId: 'echo_drum', row: 'back', levelScale: 0.52, extraShield: 24 },
     ],
     allowEvade: true,
     rewardRelicChoices: 2,
@@ -1096,7 +1096,7 @@ export const ENCOUNTERS: readonly EncounterDef[] = [
     kind: 'normal',
     weight: 8,
     enemies: [
-      { speciesId: 'seal_jade', row: 'front', levelScale: 0.52, extraShield: 2 },
+      { speciesId: 'seal_jade', row: 'front', levelScale: 0.52 },
       { speciesId: 'corrode_soot', row: 'back', levelScale: 0.45 },
     ],
     allowEvade: true,
@@ -1182,8 +1182,8 @@ export const ENCOUNTERS: readonly EncounterDef[] = [
     kind: 'elite',
     weight: 26,
     enemies: [
-      { speciesId: 'ember_locust', row: 'front', levelScale: 0.57, extraShield: 2 },
-      { speciesId: 'echo_knell', row: 'back', levelScale: 0.49 },
+      { speciesId: 'ember_locust', row: 'front', levelScale: 0.58, extraShield: 4 },
+      { speciesId: 'echo_knell', row: 'back', levelScale: 0.51, extraShield: 2 },
     ],
     allowEvade: true,
     rewardRelicChoices: 2,
@@ -1275,7 +1275,7 @@ export const ENCOUNTERS: readonly EncounterDef[] = [
     floorMin: 2,
     floorMax: 3,
     kind: 'normal',
-    weight: 4,
+    weight: 8,
     enemies: [
       { speciesId: 'seal_jade', row: 'front', levelScale: 0.5, extraShield: 4 },
       { speciesId: 'corrode_rust', row: 'back', levelScale: 0.43 },
@@ -1351,7 +1351,7 @@ export const ENCOUNTERS: readonly EncounterDef[] = [
     floorMin: 4,
     floorMax: 5,
     kind: 'normal',
-    weight: 3,
+    weight: 6,
     enemies: [
       { speciesId: 'ember_locust', row: 'front', levelScale: 0.54 },
       { speciesId: 'corrode_ruin', row: 'back', levelScale: 0.46 },
@@ -1365,9 +1365,9 @@ export const ENCOUNTERS: readonly EncounterDef[] = [
     floorMin: 4,
     floorMax: 5,
     kind: 'normal',
-    weight: 3,
+    weight: 6,
     enemies: [
-      { speciesId: 'corrode_fume', row: 'front', levelScale: 0.54, extraShield: 2 },
+      { speciesId: 'corrode_fume', row: 'front', levelScale: 0.54 },
       { speciesId: 'corrode_mercury', row: 'back', levelScale: 0.46 },
     ],
     allowEvade: true,
@@ -1455,7 +1455,7 @@ export const ENCOUNTERS: readonly EncounterDef[] = [
     floorMin: 2,
     floorMax: 2,
     kind: 'normal',
-    weight: 4,
+    weight: 12,
     enemies: [
       { speciesId: 'ember_clay', row: 'front', levelScale: 0.5 },
       { speciesId: 'corrode_ash', row: 'back', levelScale: 0.43 },
@@ -1469,7 +1469,7 @@ export const ENCOUNTERS: readonly EncounterDef[] = [
     floorMin: 2,
     floorMax: 2,
     kind: 'normal',
-    weight: 4,
+    weight: 12,
     enemies: [
       { speciesId: 'seal_nail', row: 'front', levelScale: 0.5, extraShield: 2 },
       { speciesId: 'echo_flint', row: 'back', levelScale: 0.43 },
@@ -1483,7 +1483,7 @@ export const ENCOUNTERS: readonly EncounterDef[] = [
     floorMin: 3,
     floorMax: 3,
     kind: 'normal',
-    weight: 4,
+    weight: 12,
     enemies: [
       { speciesId: 'seal_tile', row: 'front', levelScale: 0.51 },
       { speciesId: 'corrode_mire', row: 'back', levelScale: 0.44 },
@@ -1497,7 +1497,7 @@ export const ENCOUNTERS: readonly EncounterDef[] = [
     floorMin: 2,
     floorMax: 3,
     kind: 'normal',
-    weight: 4,
+    weight: 12,
     enemies: [
       { speciesId: 'echo_vessel', row: 'front', levelScale: 0.5 },
       { speciesId: 'ember_lamp', row: 'back', levelScale: 0.43 },
@@ -1511,7 +1511,7 @@ export const ENCOUNTERS: readonly EncounterDef[] = [
     floorMin: 4,
     floorMax: 4,
     kind: 'normal',
-    weight: 8,
+    weight: 16,
     enemies: [
       { speciesId: 'corrode_gnarl', row: 'front', levelScale: 0.53, extraShield: 2 },
       { speciesId: 'ember_kettle', row: 'back', levelScale: 0.46 },
@@ -1525,7 +1525,7 @@ export const ENCOUNTERS: readonly EncounterDef[] = [
     floorMin: 5,
     floorMax: 5,
     kind: 'normal',
-    weight: 10,
+    weight: 20,
     enemies: [
       { speciesId: 'seal_cypress', row: 'front', levelScale: 0.54 },
       { speciesId: 'echo_gong', row: 'back', levelScale: 0.46 },

@@ -473,7 +473,7 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     expect(relicById.get('relic_cinnabar_casket')).toMatchObject({
       category: 'pact',
       effects: [{ hook: 'on_pact_calc', op: { op: 'modify_pact_bp', value: 2100 } }],
-      downside: { hook: 'on_floor_enter', op: { op: 'drain_hp_bp', value: 1800, target: 'self' } },
+      downside: { hook: 'on_floor_enter', op: { op: 'drain_hp_bp', value: 1500, target: 'self' } },
     });
     expect(relicById.get('relic_night_lantern')).toMatchObject({
       category: 'dungeon',
@@ -500,7 +500,7 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     expect(relicById.get('relic_shatter_net')).toMatchObject({
       category: 'pact',
       effects: [{ hook: 'on_break', op: { op: 'apply_weakness', stacks: 2, target: 'enemy' } }],
-      downside: { hook: 'on_damaged', op: { op: 'reduce_damage_taken_bp', value: -1200 } },
+      downside: { hook: 'on_damaged', op: { op: 'reduce_damage_taken_bp', value: -1300 } },
     });
     expect(relicById.get('relic_echo_bell')).toMatchObject({
       category: 'combat',
@@ -528,7 +528,7 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     });
     expect(affixById.get('affix_spirit_calm')).toMatchObject({
       statMod: {
-        hpFlat: 12,
+        hpFlat: 10,
         atkFlat: -2,
         defFlat: 2,
         maxHpBp: 800,
@@ -986,10 +986,10 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     expect(m1?.spd).toBe((steleDef?.baseStats.spd ?? 0) - 3);
     expect(m1?.skillIds).toEqual(steleDef?.skillIds);
 
-    // affix_sharp_fang applies lossless v1.3 atkFlat: +3, defFlat: -2
+    // affix_sharp_fang applies lossless v1.3 atkFlat: +3, defFlat: -1
     expect(m2?.speciesId).toBe('echo_eave');
     expect(m2?.atk).toBe((eaveDef?.baseStats.atk ?? 0) + 3);
-    expect(m2?.def).toBe((eaveDef?.baseStats.def ?? 0) - 2);
+    expect(m2?.def).toBe((eaveDef?.baseStats.def ?? 0) - 1);
     expect(m2?.skillIds).toEqual(eaveDef?.skillIds);
 
     // Floor 1 spawned encounters all come from CONTENT_PACK Floor 1 pool
@@ -2995,8 +2995,12 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     expect(parityDoc, 'docs/PARITY.md must not retain stale 7cc59bfc0ce4f1ae Part 1 hash').not.toContain('7cc59bfc0ce4f1ae');
     expect(parityDoc, 'docs/PARITY.md must not retain stale 785/785 Part 1 frame counts').not.toContain('785/785');
     expect(parityDoc, 'docs/PARITY.md must not retain stale 6949ae01839b5cfd Part 1 hash').not.toContain('6949ae01839b5cfd');
-    expect(parityDoc, 'docs/PARITY.md must cite current 817/817 Part 1 frame count').toContain('817/817');
-    expect(parityDoc, 'docs/PARITY.md must cite current defeec164aa77831 Part 1 hash').toContain('defeec164aa77831');
+    expect(parityDoc, 'docs/PARITY.md must not retain stale 817/817 Part 1 frame counts').not.toContain('817/817');
+    expect(parityDoc, 'docs/PARITY.md must not retain stale defeec164aa77831 Part 1 hash').not.toContain('defeec164aa77831');
+    expect(parityDoc, 'docs/PARITY.md must not retain stale 666/666 Part 1 frame counts').not.toContain('666/666');
+    expect(parityDoc, 'docs/PARITY.md must not retain stale ebeb78578be3e2e1 Part 1 hash').not.toContain('ebeb78578be3e2e1');
+    expect(parityDoc, 'docs/PARITY.md must cite current 662/662 Part 1 frame count').toContain('662/662');
+    expect(parityDoc, 'docs/PARITY.md must cite current 35d6a546e72c7ac2 Part 1 hash').toContain('35d6a546e72c7ac2');
 
     const unlocksDoc = readFileSync(resolve(process.cwd(), 'docs/UNLOCKS.md'), 'utf8');
     expect(
@@ -3206,6 +3210,22 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
 
     const encountersSrc = readFileSync(resolve(process.cwd(), 'src/data/encounters.ts'), 'utf8');
     expect(encountersSrc, 'src/data/encounters.ts must not keep misleading 零改动 slice(0, 96) comment').not.toContain('零改动 slice(0, 96)');
+
+    // R23 P1-4: docs/PARITY.md top table (L17-19) and §5 (L120+) must cite the exact same live-sim-bench and sim.ts hashes
+    const sec5Idx = parityDoc.indexOf('## 五、');
+    expect(sec5Idx).toBeGreaterThan(0);
+    const parityTop = parityDoc.slice(0, sec5Idx);
+    const paritySec5 = parityDoc.slice(sec5Idx);
+    const topLiveHash = parityTop.match(/live-sim-bench\.ts --runs=200[^\n]*?`([0-9a-f]{8})`/)?.[1];
+    expect(topLiveHash, 'PARITY.md top table must contain 8-hex live-sim-bench hash').toBeDefined();
+    expect(paritySec5, `PARITY.md §5 must match top table live-sim-bench hash ${String(topLiveHash)}`).toContain(`\`${String(topLiveHash)}\``);
+    const topSimHashes = [...parityTop.matchAll(/`([0-9a-f]{16})`/g)]
+      .map((m) => m[1]!)
+      .filter((h) => h !== '361c52cbedaed1b6' && !parityTop.includes(`hash=${h}`) && !parityTop.includes(`\`666/666\` \`${h}\``));
+    expect(topSimHashes.length, 'PARITY.md top table must cite all 3 sim.ts 16-hex hashes').toBeGreaterThanOrEqual(3);
+    for (const h of topSimHashes) {
+      expect(paritySec5, `PARITY.md §5 must match top table sim.ts hash ${h}`).toContain(`\`${h}\``);
+    }
   });
 
   it('prevents mon-core [06:23] Floor 2 enc_f2_hearth_soot endless shield+heal stall against low-ATK starters (seal_stele) in live src/sim engine', () => {
