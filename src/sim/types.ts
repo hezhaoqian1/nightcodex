@@ -1,5 +1,7 @@
 import type {
   AlertEncountersResult,
+  AltarKind,
+  AltarNode,
   CorrodeTidePhase,
   CorrodeTideTileState,
   Direction,
@@ -38,6 +40,8 @@ export type {
 
 export type {
   AlertEncountersResult,
+  AltarKind,
+  AltarNode,
   CorrodeTidePhase,
   CorrodeTideTileState,
   Direction,
@@ -501,6 +505,15 @@ export type SanctuaryChoice = 'kindle' | 'meditate' | 'leave';
 
 export type VaultChoice = 'plunder' | 'skim' | 'leave';
 
+export type AltarChoice = 'offer' | 'leave';
+
+export type AltarEffectKind =
+  | 'left'
+  | 'vitality_boost'
+  | 'charge_and_relic'
+  | 'charge_and_atk'
+  | 'sight_reveal';
+
 export interface Loadout {
   readonly starterParty: readonly StarterCreatureSpec[];
   readonly content?: ContentPack;
@@ -513,6 +526,7 @@ export interface Loadout {
   readonly shrineChoiceMode?: boolean;
   readonly sanctuaryMode?: boolean;
   readonly vaultMode?: boolean;
+  readonly altarMode?: boolean;
   readonly trapMode?: boolean;
   readonly floorThemeMode?: boolean;
   readonly dedupeFloorEncounters?: boolean;
@@ -536,6 +550,7 @@ export type Input =
   | { readonly type: 'choose_reward'; readonly optionIndex: number }
   | { readonly type: 'choose_sanctuary'; readonly choice: SanctuaryChoice }
   | { readonly type: 'choose_vault'; readonly choice: VaultChoice }
+  | { readonly type: 'choose_altar'; readonly choice: AltarChoice }
   | { readonly type: 'descend' }
   | { readonly type: 'restart'; readonly seed?: number };
 
@@ -591,6 +606,27 @@ export type SimEvent =
       readonly healed?: number;
       readonly hostilityDelta?: number;
       readonly alertedEncounterIds?: readonly string[];
+    }
+  | {
+      readonly type: 'altar_entered';
+      readonly altarId: string;
+      readonly kind: AltarKind;
+      readonly pos: Point;
+      readonly hpCostPct: number;
+    }
+  | {
+      readonly type: 'altar_resolved';
+      readonly altarId: string;
+      readonly kind: AltarKind;
+      readonly choice: AltarChoice;
+      readonly hpSacrificed: number;
+      readonly effect: AltarEffectKind;
+      readonly relicId?: string;
+      readonly maxHpBonus?: number;
+      readonly atkBonus?: number;
+      readonly visionRadius?: number;
+      readonly revealedTraps?: number;
+      readonly revealedNodes?: number;
     }
   | {
       readonly type: 'trap_triggered';
@@ -723,6 +759,8 @@ export interface RunState {
   readonly pendingSanctuaryId?: string;
   readonly vaultMode?: boolean;
   readonly pendingVaultId?: string;
+  readonly altarMode?: boolean;
+  readonly pendingAltarId?: string;
   readonly trapMode?: boolean;
   readonly floorThemeMode?: boolean;
   readonly floorTheme?: FloorThemeRuntimeState;

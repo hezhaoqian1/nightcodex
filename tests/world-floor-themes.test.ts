@@ -6867,3 +6867,1359 @@ describe('Audit fixes: pillar/colonnade non-misfire, 8-neighbor incremental pari
     }
   });
 });
+
+// =============================================================================
+// 10. 3F 镇碑古庭 (seal_court) Elevated Stonework Richness & Corridor Variety
+// =============================================================================
+
+describe('3F 镇碑古庭 (seal_court): room stonework richness, corridor ABAB break, bounds, contrast & edge-case resilience', () => {
+  interface ParsedSegment {
+    readonly x0: number;
+    readonly y0: number;
+    readonly x1: number;
+    readonly y1: number;
+    readonly style: string;
+    readonly lineWidth: number;
+  }
+
+  interface ParsedRect {
+    readonly x: number;
+    readonly y: number;
+    readonly w: number;
+    readonly h: number;
+    readonly style: string;
+  }
+
+  interface ParsedEllipse {
+    readonly cx: number;
+    readonly cy: number;
+    readonly rx: number;
+    readonly ry: number;
+    readonly style: string;
+  }
+
+  function extractSegmentsIncludingClose(ops: readonly RecordedOp[]): ParsedSegment[] {
+    const segs: ParsedSegment[] = [];
+    let pending: Array<readonly [number, number, number, number]> = [];
+    let cur: readonly [number, number] | null = null;
+    let subpathStart: readonly [number, number] | null = null;
+    for (const op of ops) {
+      if (op.op === 'beginPath') {
+        pending = [];
+        cur = null;
+        subpathStart = null;
+      } else if (op.op === 'moveTo') {
+        const m = /^moveTo\((-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?)\)$/.exec(op.geometry);
+        cur = m !== null ? [Number(m[1]), Number(m[2])] : null;
+        subpathStart = cur;
+      } else if (op.op === 'lineTo' && cur !== null) {
+        const m = /^lineTo\((-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?)\)$/.exec(op.geometry);
+        if (m !== null) {
+          const nx = Number(m[1]);
+          const ny = Number(m[2]);
+          pending.push([cur[0], cur[1], nx, ny]);
+          cur = [nx, ny];
+        }
+      } else if (op.op === 'closePath' && cur !== null && subpathStart !== null) {
+        if (Math.abs(cur[0] - subpathStart[0]) > 1e-4 || Math.abs(cur[1] - subpathStart[1]) > 1e-4) {
+          pending.push([cur[0], cur[1], subpathStart[0], subpathStart[1]]);
+        }
+        cur = subpathStart;
+      } else if (op.op === 'stroke' && op.style !== undefined) {
+        const lw = op.lineWidth ?? 1;
+        for (const [x0, y0, x1, y1] of pending) {
+          segs.push({ x0, y0, x1, y1, style: op.style, lineWidth: lw });
+        }
+      }
+    }
+    return segs;
+  }
+
+  function extractRects(ops: readonly RecordedOp[]): ParsedRect[] {
+    const rects: ParsedRect[] = [];
+    for (const op of ops) {
+      if (op.op === 'fillRect' && op.style !== undefined) {
+        const m = /^fillRect\((-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?)\)$/.exec(
+          op.geometry,
+        );
+        if (m !== null) {
+          rects.push({
+            x: Number(m[1]),
+            y: Number(m[2]),
+            w: Number(m[3]),
+            h: Number(m[4]),
+            style: op.style,
+          });
+        }
+      }
+    }
+    return rects;
+  }
+
+  function extractFilledEllipses(ops: readonly RecordedOp[]): ParsedEllipse[] {
+    const ellipses: ParsedEllipse[] = [];
+    const transformStack: Array<readonly [number, number]> = [];
+    let sx = 1;
+    let sy = 1;
+    let arcCenter: readonly [number, number] | null = null;
+    let arcR: number | null = null;
+    for (const op of ops) {
+      if (op.op === 'save') {
+        transformStack.push([sx, sy]);
+      } else if (op.op === 'restore') {
+        const prev = transformStack.pop();
+        sx = prev !== undefined ? prev[0] : 1;
+        sy = prev !== undefined ? prev[1] : 1;
+      } else if (op.op === 'scale') {
+        const m = /^scale\((-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?)\)$/.exec(op.geometry);
+        if (m !== null) {
+          sx *= Number(m[1]);
+          sy *= Number(m[2]);
+        }
+      } else if (op.op === 'beginPath') {
+        arcCenter = null;
+        arcR = null;
+      } else if (op.op === 'arc') {
+        const m = /^arc\((-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?),/.exec(op.geometry);
+        if (m !== null) {
+          arcCenter = [Number(m[1]), Number(m[2])];
+          arcR = Number(m[3]);
+        }
+      } else if (op.op === 'fill' && op.style !== undefined && arcCenter !== null && arcR !== null) {
+        ellipses.push({
+          cx: arcCenter[0],
+          cy: arcCenter[1],
+          rx: Math.abs(arcR * sx),
+          ry: Math.abs(arcR * sy),
+          style: op.style,
+        });
+      }
+    }
+    return ellipses;
+  }
+
+  function extractUniqueRgba(styles: readonly string[]): string[] {
+    const set = new Set<string>();
+    const re = /rgba\([^)]+\)/g;
+    for (const s of styles) {
+      const m = s.match(re);
+      if (m !== null) {
+        for (const token of m) set.add(token);
+      }
+    }
+    return Array.from(set).sort();
+  }
+
+  function expectAllTileGeometryInBounds(
+    ops: readonly RecordedOp[],
+    ox: number,
+    oy: number,
+    sz: number,
+    label: string,
+  ): void {
+    const eps = 1e-6;
+    const transformStack: Array<readonly [number, number]> = [];
+    let sx = 1;
+    let sy = 1;
+    let parsedFillRects = 0;
+
+    for (const op of ops) {
+      expect(
+        /NaN|Infinity/i.test(op.geometry),
+        `${label} op ${op.op} emitted non-finite geometry: ${op.geometry}`,
+      ).toBe(false);
+
+      if (op.op === 'save') {
+        transformStack.push([sx, sy]);
+      } else if (op.op === 'restore') {
+        const prev = transformStack.pop();
+        sx = prev !== undefined ? prev[0] : 1;
+        sy = prev !== undefined ? prev[1] : 1;
+      } else if (op.op === 'translate') {
+        expect(
+          /^translate\((-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?)\)$/.test(op.geometry),
+          `${label} unparseable translate: ${op.geometry}`,
+        ).toBe(true);
+      } else if (op.op === 'scale') {
+        const m = /^scale\((-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?)\)$/.exec(op.geometry);
+        expect(m, `${label} unparseable scale: ${op.geometry}`).not.toBeNull();
+        sx *= Number(m![1]);
+        sy *= Number(m![2]);
+      } else if (op.op === 'moveTo') {
+        const m = /^moveTo\((-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?)\)$/.exec(op.geometry);
+        expect(m, `${label} unparseable moveTo: ${op.geometry}`).not.toBeNull();
+        const mx = Number(m![1]);
+        const my = Number(m![2]);
+        expect(mx, `${label} moveTo x >= ox`).toBeGreaterThanOrEqual(ox - eps);
+        expect(mx, `${label} moveTo x <= ox+sz`).toBeLessThanOrEqual(ox + sz + eps);
+        expect(my, `${label} moveTo y >= oy`).toBeGreaterThanOrEqual(oy - eps);
+        expect(my, `${label} moveTo y <= oy+sz`).toBeLessThanOrEqual(oy + sz + eps);
+      } else if (op.op === 'lineTo') {
+        const m = /^lineTo\((-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?)\)$/.exec(op.geometry);
+        expect(m, `${label} unparseable lineTo: ${op.geometry}`).not.toBeNull();
+        const lx = Number(m![1]);
+        const ly = Number(m![2]);
+        expect(lx, `${label} lineTo x >= ox`).toBeGreaterThanOrEqual(ox - eps);
+        expect(lx, `${label} lineTo x <= ox+sz`).toBeLessThanOrEqual(ox + sz + eps);
+        expect(ly, `${label} lineTo y >= oy`).toBeGreaterThanOrEqual(oy - eps);
+        expect(ly, `${label} lineTo y <= oy+sz`).toBeLessThanOrEqual(oy + sz + eps);
+      } else if (op.op === 'qCurve') {
+        const m = /^qCurve\((-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?)\)$/.exec(op.geometry);
+        expect(m, `${label} unparseable qCurve: ${op.geometry}`).not.toBeNull();
+        for (const [cx, cy] of [
+          [Number(m![1]), Number(m![2])],
+          [Number(m![3]), Number(m![4])],
+        ] as const) {
+          expect(cx, `${label} qCurve x >= ox`).toBeGreaterThanOrEqual(ox - eps);
+          expect(cx, `${label} qCurve x <= ox+sz`).toBeLessThanOrEqual(ox + sz + eps);
+          expect(cy, `${label} qCurve y >= oy`).toBeGreaterThanOrEqual(oy - eps);
+          expect(cy, `${label} qCurve y <= oy+sz`).toBeLessThanOrEqual(oy + sz + eps);
+        }
+      } else if (op.op === 'bezier') {
+        expect.fail(`${label} emitted unexpected bezierCurveTo op whose bounds cannot be verified`);
+      } else if (op.op === 'rect' || op.op === 'fillRect' || op.op === 'strokeRect') {
+        const m = new RegExp(`^${op.op}\\((-?\\d+(?:\\.\\d+)?),(-?\\d+(?:\\.\\d+)?),(-?\\d+(?:\\.\\d+)?),(-?\\d+(?:\\.\\d+)?)\\)$`).exec(
+          op.geometry,
+        );
+        expect(m, `${label} unparseable ${op.op}: ${op.geometry}`).not.toBeNull();
+        const rx = Number(m![1]);
+        const ry = Number(m![2]);
+        const rw = Number(m![3]);
+        const rh = Number(m![4]);
+        expect(rw, `${label} ${op.op} w >= 0`).toBeGreaterThanOrEqual(0);
+        expect(rh, `${label} ${op.op} h >= 0`).toBeGreaterThanOrEqual(0);
+        expect(rx, `${label} ${op.op} x >= ox`).toBeGreaterThanOrEqual(ox - eps);
+        expect(rx + rw, `${label} ${op.op} x+w <= ox+sz`).toBeLessThanOrEqual(ox + sz + eps);
+        expect(ry, `${label} ${op.op} y >= oy`).toBeGreaterThanOrEqual(oy - eps);
+        expect(ry + rh, `${label} ${op.op} y+h <= oy+sz`).toBeLessThanOrEqual(oy + sz + eps);
+        if (op.op === 'fillRect') parsedFillRects += 1;
+      } else if (op.op === 'arc') {
+        const m = /^arc\((-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?),/.exec(op.geometry);
+        expect(m, `${label} unparseable arc: ${op.geometry}`).not.toBeNull();
+        const acx = Number(m![1]);
+        const acy = Number(m![2]);
+        const ar = Number(m![3]);
+        const arx = Math.abs(ar * sx);
+        const ary = Math.abs(ar * sy);
+        expect(ar, `${label} arc r >= 0`).toBeGreaterThanOrEqual(0);
+        expect(acx - arx, `${label} arc xMin >= ox`).toBeGreaterThanOrEqual(ox - eps);
+        expect(acx + arx, `${label} arc xMax <= ox+sz`).toBeLessThanOrEqual(ox + sz + eps);
+        expect(acy - ary, `${label} arc yMin >= oy`).toBeGreaterThanOrEqual(oy - eps);
+        expect(acy + ary, `${label} arc yMax <= oy+sz`).toBeLessThanOrEqual(oy + sz + eps);
+      }
+    }
+
+    for (const s of extractSegmentsIncludingClose(ops)) {
+      expect(Math.min(s.x0, s.x1), `${label} seg xMin >= ox`).toBeGreaterThanOrEqual(ox - eps);
+      expect(Math.max(s.x0, s.x1), `${label} seg xMax <= ox+sz`).toBeLessThanOrEqual(ox + sz + eps);
+      expect(Math.min(s.y0, s.y1), `${label} seg yMin >= oy`).toBeGreaterThanOrEqual(oy - eps);
+      expect(Math.max(s.y0, s.y1), `${label} seg yMax <= oy+sz`).toBeLessThanOrEqual(oy + sz + eps);
+    }
+    const parsedRects = extractRects(ops);
+    expect(parsedRects.length, `${label} every fillRect op must be parsed`).toBe(parsedFillRects);
+    for (const e of extractFilledEllipses(ops)) {
+      expect(e.cx - e.rx, `${label} ellipse xMin >= ox`).toBeGreaterThanOrEqual(ox - eps);
+      expect(e.cx + e.rx, `${label} ellipse xMax <= ox+sz`).toBeLessThanOrEqual(ox + sz + eps);
+      expect(e.cy - e.ry, `${label} ellipse yMin >= oy`).toBeGreaterThanOrEqual(oy - eps);
+      expect(e.cy + e.ry, `${label} ellipse yMax <= oy+sz`).toBeLessThanOrEqual(oy + sz + eps);
+    }
+  }
+
+  it('produces rich deterministic 3F room stonework variety across a 6x6 grid with strict geometry bounds, <=10% warm focal budget, L<=0.022 & WCAG AA + CVD >=4.5:1', () => {
+    const p3 = FLOOR_THEMES[3].palette;
+    const size = 48;
+    const inset = size * 0.16;
+    const innerS = size - inset * 2;
+
+    const bracketStyle = withAlpha(p3.wallTrimStrong, 0.26);
+    const cartoucheBevelStyle = withAlpha(p3.wallTrimSubtle, 0.32);
+    const cartoucheInkStyle = withAlpha(p3.crackInk, 0.54);
+    const glyphInkStyle = withAlpha(p3.crackInk, 0.56);
+    const glyphBevelStyle = withAlpha(p3.wallTrimSubtle, 0.3);
+    const collarStyle = withAlpha(p3.crackInk, 0.52);
+    const pinStyle = withAlpha(p3.accentMid, 0.32);
+    const crackLipStyle = withAlpha(p3.wallTrimSubtle, 0.22);
+    const patinaDarkStyle = withAlpha(p3.accentDark, 0.42);
+    const patinaMidStyle = withAlpha(p3.accentMid, 0.24);
+    const amberRgb = hexToRgb(PALETTE.amberPrimary);
+    const forbiddenAmberPrefix = `rgba(${amberRgb.r}, ${amberRgb.g}, ${amberRgb.b},`;
+    const washRgb = hexToRgb(p3.floorWash);
+    const floorWashRgbaRe = new RegExp(`^rgba\\(${washRgb.r},\\s*${washRgb.g},\\s*${washRgb.b},\\s*([0-9]+(?:\\.[0-9]+)?)\\)$`);
+    const parseFloorWashAlpha = (style: string): number | null => {
+      if (style === p3.floorWash) return 1;
+      const m = floorWashRgbaRe.exec(style);
+      return m !== null ? Number(m[1]) : null;
+    };
+
+    const geomSigs = new Set<string>();
+    const cartoucheShapeSigs = new Set<string>();
+    const glyphShapeSigs = new Set<string>();
+    let cartoucheTiles = 0;
+    let glyphTiles = 0;
+    let collaredPinTiles = 0;
+    let unadornedCenterTiles = 0;
+    let crackTiles = 0;
+    let bothCartoucheAndCrackTiles = 0;
+    let patinaTiles = 0;
+    let maxOuterWashAlpha = 0;
+    let maxInnerWashAlpha = 0;
+
+    for (let gy = 0; gy < 6; gy += 1) {
+      for (let gx = 0; gx < 6; gx += 1) {
+        const rec = createRecordingCtx();
+        const recRepeat = createRecordingCtx();
+        drawThemedFloorSurface(rec.ctx, FLOOR_THEMES[3], gx, gy, 0, 0, size, 'none');
+        drawThemedFloorSurface(recRepeat.ctx, FLOOR_THEMES[3], gx, gy, 0, 0, size, 'none');
+        expect(rec.getSaveDepth()).toBe(0);
+        expect(rec.ctx.lineCap).toBe('butt');
+        expect(rec.ctx.lineJoin).toBe('miter');
+        expect(rec.ops, `3F room (${gx},${gy}) must be bit-exact deterministic`).toEqual(recRepeat.ops);
+        expectAllTileGeometryInBounds(rec.ops, 0, 0, size, `3F room @48px (${gx},${gy})`);
+
+        geomSigs.add(rec.ops.map((o) => o.geometry).join('|'));
+
+        // Zero diagonal X segments from (0,0) and zero accentBright/amberPrimary overload.
+        expect(rec.ops.some((o) => o.geometry === 'moveTo(0.0,0.0)'), `3F room (${gx},${gy}) stray (0,0) diagonal`).toBe(false);
+        expect(
+          rec.styles.some((s) => s === p3.accentBright || s === PALETTE.amberPrimary || s.startsWith(forbiddenAmberPrefix)),
+          `3F room (${gx},${gy}) must never emit accentBright/amberPrimary`,
+        ).toBe(false);
+
+        const segs = extractSegmentsIncludingClose(rec.ops);
+        const rects = extractRects(rec.ops);
+        const ellipses = extractFilledEllipses(rec.ops);
+
+        // Parse actual rendered fillRect floorWash alphas and forbid any unexpected brighter background fillRect or path fill.
+        for (const op of rec.ops) {
+          if (op.op === 'fillRect' || op.op === 'fill' || op.op === 'stroke' || op.op === 'strokeRect') {
+            expect(op.alpha, `3F room (${gx},${gy}) ${op.op} globalAlpha must be 1`).toBe(1);
+            expect(op.compositeOp, `3F room (${gx},${gy}) ${op.op} compositeOp must be source-over`).toBe('source-over');
+          }
+        }
+        expect(rec.counts.fillRect, `3F room (${gx},${gy}) every fillRect must be accounted for`).toBe(rects.length);
+        expect(rec.counts.strokeRect, `3F room (${gx},${gy}) must emit 0 unexpected strokeRects`).toBe(0);
+        let baseFillCount = 0;
+        let outerWashCount = 0;
+        let innerWashCount = 0;
+        let collarFillCount = 0;
+        let pinFillCount = 0;
+        for (const r of rects) {
+          const isFullTile =
+            Math.abs(r.x) <= 0.05 &&
+            Math.abs(r.y) <= 0.05 &&
+            Math.abs(r.w - size) <= 0.1 &&
+            Math.abs(r.h - size) <= 0.1;
+          const isInnerSquare =
+            Math.abs(r.x - inset) <= 0.1 &&
+            Math.abs(r.y - inset) <= 0.1 &&
+            Math.abs(r.w - innerS) <= 0.15 &&
+            Math.abs(r.h - innerS) <= 0.15;
+          const washAlpha = parseFloorWashAlpha(r.style);
+          if (washAlpha !== null) {
+            expect(washAlpha, `3F room (${gx},${gy}) parsed floorWash alpha must be in [0..1]`).toBeGreaterThanOrEqual(0);
+            expect(washAlpha, `3F room (${gx},${gy}) parsed floorWash alpha must be in [0..1]`).toBeLessThanOrEqual(1);
+          }
+          if (r.style === p3.floorBase && isFullTile) {
+            baseFillCount += 1;
+          } else if (washAlpha !== null && isFullTile) {
+            outerWashCount += 1;
+            maxOuterWashAlpha = Math.max(maxOuterWashAlpha, washAlpha);
+          } else if (washAlpha !== null && isInnerSquare) {
+            innerWashCount += 1;
+            maxInnerWashAlpha = Math.max(maxInnerWashAlpha, washAlpha);
+          } else if (r.style === collarStyle) {
+            collarFillCount += 1;
+          } else if (r.style === pinStyle) {
+            pinFillCount += 1;
+          } else {
+            expect.fail(
+              `3F room (${gx},${gy}) emitted unexpected background fillRect style=${r.style} rect=(${r.x},${r.y},${r.w},${r.h})`,
+            );
+          }
+        }
+        expect(baseFillCount, `3F room (${gx},${gy}) must emit exactly 1 full-tile floorBase fillRect`).toBe(1);
+        expect(outerWashCount, `3F room (${gx},${gy}) must emit at most 1 full-tile floorWash fillRect`).toBeLessThanOrEqual(1);
+        expect(innerWashCount, `3F room (${gx},${gy}) must emit exactly 1 inner-square floorWash fillRect`).toBe(1);
+        expect(collarFillCount).toBeLessThanOrEqual(1);
+        expect(pinFillCount).toBeLessThanOrEqual(1);
+
+        // Even-only antique-bronze corner brackets (wallTrimStrong@0.26).
+        const parity = (gx + gy) & 1;
+        const bracketSegs = segs.filter((s) => s.style === bracketStyle);
+        if (parity === 0) {
+          expect(bracketSegs.length, `3F even room (${gx},${gy}) must draw 4 corner L-brackets`).toBe(8);
+        } else {
+          expect(bracketSegs.length, `3F odd room (${gx},${gy}) must omit wallTrimStrong@0.26 brackets`).toBe(0);
+          expect(rec.styles.includes(bracketStyle)).toBe(false);
+        }
+
+        // 1. Stepped Eastern seal-stamp cartouche frame (strictly axis-aligned & inside innerS).
+        const cartoucheBevels = segs.filter((s) => s.style === cartoucheBevelStyle);
+        if (cartoucheBevels.length > 0) {
+          cartoucheTiles += 1;
+          cartoucheShapeSigs.add(
+            cartoucheBevels.map((s) => `${s.x0.toFixed(1)},${s.y0.toFixed(1)}->${s.x1.toFixed(1)},${s.y1.toFixed(1)}`).join(';'),
+          );
+          expect(segs.some((s) => s.style === cartoucheInkStyle)).toBe(true);
+          for (const cs of cartoucheBevels) {
+            const isOrtho = Math.abs(cs.x1 - cs.x0) < 0.05 || Math.abs(cs.y1 - cs.y0) < 0.05;
+            expect(isOrtho, `3F room (${gx},${gy}) cartouche must be axis-aligned`).toBe(true);
+            expect(Math.min(cs.x0, cs.x1)).toBeGreaterThanOrEqual(inset - 0.1);
+            expect(Math.max(cs.x0, cs.x1)).toBeLessThanOrEqual(size - inset + 0.1);
+            expect(Math.min(cs.y0, cs.y1)).toBeGreaterThanOrEqual(inset - 0.1);
+            expect(Math.max(cs.y0, cs.y1)).toBeLessThanOrEqual(size - inset + 0.1);
+          }
+        }
+
+        // 2. Center motif: ancient incised seal-glyph vs collared antique-bronze boss stud vs calm unadorned stone.
+        const glyphSegs = segs.filter((s) => s.style === glyphInkStyle);
+        const glyphBevelSegs = segs.filter((s) => s.style === glyphBevelStyle);
+        const pinRect = rects.find((r) => r.style === pinStyle);
+        const collarRect = rects.find((r) => r.style === collarStyle);
+        const collarSegs = segs.filter((s) => s.style === collarStyle);
+
+        if (glyphSegs.length > 0) {
+          glyphTiles += 1;
+          expect(pinRect, `3F room (${gx},${gy}) glyph and pin are mutually exclusive`).toBeUndefined();
+          expect(collarRect, `3F room (${gx},${gy}) glyph and collar are mutually exclusive`).toBeUndefined();
+          expect(collarSegs.length).toBe(0);
+          expect(glyphBevelSegs.length, `3F room (${gx},${gy}) glyph bevel count must match glyph ink`).toBe(glyphSegs.length);
+          glyphShapeSigs.add(
+            glyphSegs.map((s) => `${s.x0.toFixed(1)},${s.y0.toFixed(1)}->${s.x1.toFixed(1)},${s.y1.toFixed(1)}`).join(';'),
+          );
+          for (const gs of [...glyphSegs, ...glyphBevelSegs]) {
+            const isOrtho = Math.abs(gs.x1 - gs.x0) < 0.05 || Math.abs(gs.y1 - gs.y0) < 0.05;
+            const halfW = gs.lineWidth * 0.5;
+            expect(isOrtho, `3F room (${gx},${gy}) center glyph ink/bevel must be axis-aligned`).toBe(true);
+            expect(Math.min(gs.x0, gs.x1) - halfW).toBeGreaterThanOrEqual(size * 0.34 - 0.05);
+            expect(Math.max(gs.x0, gs.x1) + halfW).toBeLessThanOrEqual(size * 0.66 + 0.05);
+            expect(Math.min(gs.y0, gs.y1) - halfW).toBeGreaterThanOrEqual(size * 0.34 - 0.05);
+            expect(Math.max(gs.y0, gs.y1) + halfW).toBeLessThanOrEqual(size * 0.66 + 0.05);
+          }
+        } else if (pinRect !== undefined) {
+          collaredPinTiles += 1;
+          expect(collarRect, `3F room (${gx},${gy}) bronze boss pin must sit in a recessed crackInk@0.52 collar`).toBeDefined();
+          expect(collarSegs.length).toBe(4);
+          expect(glyphBevelSegs.length, `3F room (${gx},${gy}) collared boss stud must emit 2-segment lower-right bevel`).toBe(2);
+          // Defect #1 guard: exact 4-step paint order:
+          // collar fill -> 4-segment crackInk@0.52 collar border -> 2-segment wallTrimSubtle@0.30 bevel -> inner boss pin fill.
+          const collarFillOps = rec.ops.filter((o) => o.op === 'fillRect' && o.style === collarStyle);
+          const collarStrokeOps = rec.ops.filter((o) => o.op === 'stroke' && o.style === collarStyle);
+          const collarBevelStrokeOps = rec.ops.filter((o) => o.op === 'stroke' && o.style === glyphBevelStyle);
+          const pinFillOps = rec.ops.filter((o) => o.op === 'fillRect' && o.style === pinStyle);
+          expect(collarFillOps.length).toBe(1);
+          expect(collarStrokeOps.length).toBe(1);
+          expect(collarBevelStrokeOps.length).toBe(1);
+          expect(pinFillOps.length).toBe(1);
+          const collarFillIdx = rec.ops.findIndex((o) => o.op === 'fillRect' && o.style === collarStyle);
+          const collarStrokeIdx = rec.ops.findIndex((o) => o.op === 'stroke' && o.style === collarStyle);
+          const collarBevelStrokeIdx = rec.ops.findIndex((o) => o.op === 'stroke' && o.style === glyphBevelStyle);
+          const pinFillIdx = rec.ops.findIndex((o) => o.op === 'fillRect' && o.style === pinStyle);
+          expect(collarStrokeIdx, `3F room (${gx},${gy}) collar border must follow collar fill`).toBeGreaterThan(collarFillIdx);
+          expect(
+            collarBevelStrokeIdx,
+            `3F room (${gx},${gy}) collar catchlight bevel must be stroked AFTER recessed collar border`,
+          ).toBeGreaterThan(collarStrokeIdx);
+          expect(pinFillIdx, `3F room (${gx},${gy}) inner boss pin must be filled AFTER collar bevel`).toBeGreaterThan(collarBevelStrokeIdx);
+
+          for (const cs of [...collarSegs, ...glyphBevelSegs]) {
+            const isOrtho = Math.abs(cs.x1 - cs.x0) < 0.05 || Math.abs(cs.y1 - cs.y0) < 0.05;
+            const halfW = cs.lineWidth * 0.5;
+            expect(isOrtho, `3F room (${gx},${gy}) collar border/bevel must be axis-aligned`).toBe(true);
+            expect(Math.min(cs.x0, cs.x1) - halfW).toBeGreaterThanOrEqual(size * 0.34 - 0.05);
+            expect(Math.max(cs.x0, cs.x1) + halfW).toBeLessThanOrEqual(size * 0.66 + 0.05);
+            expect(Math.min(cs.y0, cs.y1) - halfW).toBeGreaterThanOrEqual(size * 0.34 - 0.05);
+            expect(Math.max(cs.y0, cs.y1) + halfW).toBeLessThanOrEqual(size * 0.66 + 0.05);
+          }
+          // Verify the 2-segment collar bevel spans the full bottom (y = collarRect.y + h) & right (x = collarRect.x + w) edges.
+          const hasBottomBevel = glyphBevelSegs.some(
+            (s) =>
+              Math.abs(s.y0 - s.y1) < 0.05 &&
+              Math.abs(s.y0 - (collarRect!.y + collarRect!.h)) <= 0.15 &&
+              Math.abs(Math.min(s.x0, s.x1) - collarRect!.x) <= 0.15 &&
+              Math.abs(Math.max(s.x0, s.x1) - (collarRect!.x + collarRect!.w)) <= 0.15,
+          );
+          const hasRightBevel = glyphBevelSegs.some(
+            (s) =>
+              Math.abs(s.x0 - s.x1) < 0.05 &&
+              Math.abs(s.x0 - (collarRect!.x + collarRect!.w)) <= 0.15 &&
+              Math.abs(Math.min(s.y0, s.y1) - collarRect!.y) <= 0.15 &&
+              Math.abs(Math.max(s.y0, s.y1) - (collarRect!.y + collarRect!.h)) <= 0.15,
+          );
+          expect(hasBottomBevel && hasRightBevel, `3F room (${gx},${gy}) collar bevel must span full bottom & right lip`).toBe(true);
+
+          expect(collarRect!.w).toBeGreaterThan(pinRect.w);
+          expect(collarRect!.h).toBeGreaterThan(pinRect.h);
+          expect(collarRect!.x).toBeGreaterThanOrEqual(size * 0.34 - 0.05);
+          expect(collarRect!.x + collarRect!.w).toBeLessThanOrEqual(size * 0.66 + 0.05);
+          expect(collarRect!.y).toBeGreaterThanOrEqual(size * 0.34 - 0.05);
+          expect(collarRect!.y + collarRect!.h).toBeLessThanOrEqual(size * 0.66 + 0.05);
+        } else {
+          unadornedCenterTiles += 1;
+          expect(collarRect).toBeUndefined();
+          expect(collarSegs.length).toBe(0);
+          expect(glyphBevelSegs.length).toBe(0);
+        }
+
+        // 3a. Combined cartouche ink & weathered outer-margin basalt hairline fracture
+        //     (unconditionally partition crackInk@0.54 into [0, cartoucheBevels.length) and [cartoucheBevels.length, end)).
+        const crackLips = segs.filter((s) => s.style === crackLipStyle);
+        const ink054Segs = segs.filter((s) => s.style === cartoucheInkStyle);
+        expect(
+          ink054Segs.length,
+          `3F room (${gx},${gy}) crackInk@0.54 segs must equal cartoucheBevels + crackLips`,
+        ).toBe(cartoucheBevels.length + crackLips.length);
+
+        const cartoucheInkSlice = ink054Segs.slice(0, cartoucheBevels.length);
+        for (const ci of cartoucheInkSlice) {
+          const isOrtho = Math.abs(ci.x1 - ci.x0) < 0.05 || Math.abs(ci.y1 - ci.y0) < 0.05;
+          expect(isOrtho, `3F room (${gx},${gy}) cartouche ink must be axis-aligned`).toBe(true);
+          expect(Math.min(ci.x0, ci.x1)).toBeGreaterThanOrEqual(inset - 0.1);
+          expect(Math.max(ci.x0, ci.x1)).toBeLessThanOrEqual(size - inset + 0.1);
+          expect(Math.min(ci.y0, ci.y1)).toBeGreaterThanOrEqual(inset - 0.1);
+          expect(Math.max(ci.y0, ci.y1)).toBeLessThanOrEqual(size - inset + 0.1);
+        }
+
+        const crackInkSlice = ink054Segs.slice(cartoucheBevels.length);
+        expect(crackInkSlice.length).toBe(crackLips.length);
+        if (crackLips.length > 0) {
+          crackTiles += 1;
+          if (cartoucheBevels.length > 0) {
+            bothCartoucheAndCrackTiles += 1;
+          }
+          for (const cl of [...crackLips, ...crackInkSlice]) {
+            const inTopOrBotMargin =
+              (Math.min(cl.y0, cl.y1) >= -0.05 &&
+                Math.max(cl.y0, cl.y1) <= inset + 0.1 &&
+                Math.min(cl.x0, cl.x1) >= size * 0.22 &&
+                Math.max(cl.x0, cl.x1) <= size * 0.78) ||
+              (Math.min(cl.y0, cl.y1) >= size - inset - 0.1 &&
+                Math.max(cl.y0, cl.y1) <= size + 0.05 &&
+                Math.min(cl.x0, cl.x1) >= size * 0.22 &&
+                Math.max(cl.x0, cl.x1) <= size * 0.78);
+            const inLeftOrRightMargin =
+              (Math.min(cl.x0, cl.x1) >= -0.05 &&
+                Math.max(cl.x0, cl.x1) <= inset + 0.1 &&
+                Math.min(cl.y0, cl.y1) >= size * 0.22 &&
+                Math.max(cl.y0, cl.y1) <= size * 0.78) ||
+              (Math.min(cl.x0, cl.x1) >= size - inset - 0.1 &&
+                Math.max(cl.x0, cl.x1) <= size + 0.05 &&
+                Math.min(cl.y0, cl.y1) >= size * 0.22 &&
+                Math.max(cl.y0, cl.y1) <= size * 0.78);
+            expect(inTopOrBotMargin || inLeftOrRightMargin, `3F room (${gx},${gy}) crack must stay in outer margin away from corners`).toBe(true);
+          }
+        }
+
+        // 3b. Quiet antique-patina flecks tucked along the concentric mortar groove & strictly inside [0..size].
+        const patinaEllipses = ellipses.filter((e) => e.style === patinaDarkStyle || e.style === patinaMidStyle);
+        // Every path fill() on a 3F room tile must be a verified patina ellipse (forbids hidden rect+fill background washes).
+        expect(rec.counts.fill, `3F room (${gx},${gy}) must emit no non-patina path fill() ops`).toBe(patinaEllipses.length);
+        if (patinaEllipses.length > 0) {
+          patinaTiles += 1;
+          expect(patinaEllipses.length).toBeGreaterThanOrEqual(2);
+          expect(patinaEllipses.length).toBeLessThanOrEqual(3);
+          expect(patinaEllipses.some((e) => e.style === patinaDarkStyle)).toBe(true);
+          expect(patinaEllipses.some((e) => e.style === patinaMidStyle)).toBe(true);
+          for (const pe of patinaEllipses) {
+            expect(pe.cx - pe.rx, `3F room (${gx},${gy}) patina fleck xMin >= 0`).toBeGreaterThanOrEqual(0);
+            expect(pe.cx + pe.rx, `3F room (${gx},${gy}) patina fleck xMax <= size`).toBeLessThanOrEqual(size);
+            expect(pe.cy - pe.ry, `3F room (${gx},${gy}) patina fleck yMin >= 0`).toBeGreaterThanOrEqual(0);
+            expect(pe.cy + pe.ry, `3F room (${gx},${gy}) patina fleck yMax <= size`).toBeLessThanOrEqual(size);
+            const distToInnerEdge = Math.min(
+              Math.abs(pe.cx - inset),
+              Math.abs(pe.cx - (size - inset)),
+              Math.abs(pe.cy - inset),
+              Math.abs(pe.cy - (size - inset)),
+            );
+            expect(distToInnerEdge, `3F room (${gx},${gy}) patina fleck must hug concentric mortar groove`).toBeLessThanOrEqual(size * 0.04);
+          }
+        }
+
+        // Warm metallic focal budget (brackets + boss pin + patina flecks) <= 10% of tile area.
+        let warmPxArea = 0;
+        for (const bs of bracketSegs) {
+          warmPxArea += Math.hypot(bs.x1 - bs.x0, bs.y1 - bs.y0) * bs.lineWidth;
+        }
+        if (pinRect !== undefined) {
+          warmPxArea += pinRect.w * pinRect.h;
+        }
+        for (const pe of patinaEllipses) {
+          warmPxArea += Math.PI * pe.rx * pe.ry;
+        }
+        expect(warmPxArea / (size * size), `3F room (${gx},${gy}) warm focal area <= 10%`).toBeLessThanOrEqual(0.1);
+      }
+    }
+
+    // Rich room variety across 36 stones: >= 6 distinct pure-geometry signatures & all ceremonial features exercised.
+    expect(geomSigs.size, `3F 6x6 room grid must produce >= 6 distinct pure-geometry signatures (got ${geomSigs.size})`).toBeGreaterThanOrEqual(6);
+    expect(cartoucheTiles, '3F room grid must exercise stepped seal-tablet cartouche frames').toBeGreaterThanOrEqual(6);
+    expect(cartoucheShapeSigs.size, '3F room grid must exercise multiple cartouche variants').toBeGreaterThanOrEqual(2);
+    expect(glyphTiles, '3F room grid must exercise incised center seal-stamp glyphs').toBeGreaterThanOrEqual(3);
+    expect(glyphShapeSigs.size, '3F room grid must exercise multiple seal-glyph variants').toBeGreaterThanOrEqual(2);
+    expect(collaredPinTiles, '3F room grid must exercise collared antique-bronze boss pins').toBeGreaterThanOrEqual(4);
+    expect(unadornedCenterTiles, '3F room grid must preserve calm unadorned center stones').toBeGreaterThanOrEqual(8);
+    expect(crackTiles, '3F room grid must exercise weathered outer-margin hairline fractures').toBeGreaterThanOrEqual(2);
+    expect(bothCartoucheAndCrackTiles, '3F room grid must exercise simultaneous cartouche + hairline crack tiles').toBeGreaterThanOrEqual(1);
+    expect(patinaTiles, '3F room grid must exercise quiet mortar-groove patina flecks').toBeGreaterThanOrEqual(3);
+
+    // Worst-case composited 3F room luminance derived from ACTUAL rendered fillRect floorWash alphas
+    // stays strictly <= 0.015 (<= 0.022) and passes WCAG 2.1 AA + Machado P/D/T CVD >= 4.5:1 against ALL foregrounds & 11 markers.
+    expect(maxOuterWashAlpha, '3F 6x6 room grid must render positive outer full-tile floorWash alpha').toBeGreaterThan(0);
+    expect(maxInnerWashAlpha, '3F 6x6 room grid must render positive inner-square floorWash alpha').toBeGreaterThan(0);
+    const step1 = blendHex(p3.floorWash, p3.floorBase, maxOuterWashAlpha);
+    const doubleWashed = {
+      r: washRgb.r * maxInnerWashAlpha + step1.r * (1 - maxInnerWashAlpha),
+      g: washRgb.g * maxInnerWashAlpha + step1.g * (1 - maxInnerWashAlpha),
+      b: washRgb.b * maxInnerWashAlpha + step1.b * (1 - maxInnerWashAlpha),
+    };
+    const roomSurfaces = [
+      ['3F room floorBase', hexToRgb(p3.floorBase)],
+      [
+        `3F room observed worst-case double-washed seal inner square (${maxOuterWashAlpha.toFixed(3)} + ${maxInnerWashAlpha.toFixed(3)})`,
+        doubleWashed,
+      ],
+      ['3F room ceiling pure floorWash', washRgb],
+    ] as const;
+
+    const cvdModes = [
+      ['Protanopia', MACHADO_PROTAN],
+      ['Deuteranopia', MACHADO_DEUTAN],
+      ['Tritanopia', MACHADO_TRITAN],
+    ] as const;
+
+    const allElevenRoomMarkers: Readonly<Record<Exclude<RoomMarker, 'none'>, string>> = {
+      entrance: PALETTE.textPrimary,
+      encounter: PALETTE.foeOchre,
+      relic: PALETTE.jadeBright,
+      sanctuary: PALETTE.allyTeal,
+      exit: PALETTE.amberBright,
+      boss: PALETTE.dangerCoral,
+      vault: PALETTE.amberBright,
+      trap: PALETTE.dangerCoral,
+      altar: PALETTE.weaknessViolet,
+      elite: PALETTE.foeOchre,
+      secret: PALETTE.jadeBright,
+    };
+
+    const allTokens: readonly (readonly [string, string])[] = [
+      ['textPrimary', PALETTE.textPrimary],
+      ['textSecondary', PALETTE.textSecondary],
+      ['textMuted', PALETTE.textMuted],
+      ['amberPrimary', PALETTE.amberPrimary],
+      ['amberBright', PALETTE.amberBright],
+      ['allyTeal', PALETTE.allyTeal],
+      ['foeOchre', PALETTE.foeOchre],
+      ['dangerCoral', PALETTE.dangerCoral],
+      ['jadeBright', PALETTE.jadeBright],
+      ['weaknessViolet', PALETTE.weaknessViolet],
+      ...Object.entries(allElevenRoomMarkers).map(([k, v]) => [`marker:${k}`, v] as const),
+    ];
+
+    for (const [label, bgRgb] of roomSurfaces) {
+      const bgLum = rgbLuminance(bgRgb.r, bgRgb.g, bgRgb.b);
+      expect(bgLum, `${label} luminance must stay <= 0.015`).toBeLessThanOrEqual(0.015);
+      expect(bgLum, `${label} luminance must stay <= 0.022`).toBeLessThanOrEqual(0.022);
+      for (const [fgLabel, fgHex] of allTokens) {
+        const fgRgb = hexToRgb(fgHex);
+        const normalCr = lumContrastRatio(rgbLuminance(fgRgb.r, fgRgb.g, fgRgb.b), bgLum);
+        expect(normalCr, `${label} vs ${fgLabel} [Normal]`).toBeGreaterThanOrEqual(4.5);
+        for (const [modeName, matrix] of cvdModes) {
+          const cvdCr = lumContrastRatio(
+            simulatedLuminanceRgb(fgRgb.r, fgRgb.g, fgRgb.b, matrix),
+            simulatedLuminanceRgb(bgRgb.r, bgRgb.g, bgRgb.b, matrix),
+          );
+          expect(cvdCr, `${label} vs ${fgLabel} [${modeName}]`).toBeGreaterThanOrEqual(4.5);
+        }
+      }
+    }
+  });
+
+  it('breaks strict ABAB repetition on 3F corridors (>=4 distinct signatures per 8-tile H/V run), bounds side-channel stonework to [0..0.14]/[0.86..1.0], and closes dead seedTileRng', () => {
+    const p3 = FLOOR_THEMES[3].palette;
+    const size = 48;
+    const sideChannelJointStyle = withAlpha(p3.crackInk, 0.6);
+    const patinaDarkStyle = withAlpha(p3.accentDark, 0.4);
+    const patinaMidStyle = withAlpha(p3.accentMid, 0.22);
+    const bronzeHiStyle = withAlpha(p3.wallTrimStrong, 0.28);
+    const bracketStyle = withAlpha(p3.wallTrimStrong, 0.26);
+    const pinStyle = withAlpha(p3.accentMid, 0.32);
+    const amberRgb = hexToRgb(PALETTE.amberPrimary);
+    const forbiddenAmberPrefix = `rgba(${amberRgb.r}, ${amberRgb.g}, ${amberRgb.b},`;
+
+    for (const axis of ['horizontal', 'vertical'] as const) {
+      const horiz = axis === 'horizontal';
+      const geomSigs = new Set<string>();
+      const channelAPositions = new Set<string>();
+      const channelBPositions = new Set<string>();
+      let sawCurbLedgeSeam = false;
+      let patinaTileCount = 0;
+
+      for (let i = 0; i < 8; i += 1) {
+        const gx = horiz ? 6 + i : 3;
+        const gy = horiz ? 3 : 6 + i;
+        const rec = createRecordingCtx();
+        drawThemedFloorSurface(rec.ctx, FLOOR_THEMES[3], gx, gy, 0, 0, size, axis);
+        expect(rec.getSaveDepth()).toBe(0);
+        expect(rec.ctx.lineCap).toBe('butt');
+        expect(rec.ctx.lineJoin).toBe('miter');
+        expectAllTileGeometryInBounds(rec.ops, 0, 0, size, `3F ${axis} corridor @48px (${gx},${gy})`);
+
+        expect(
+          rec.styles.some((s) => s === p3.accentBright || s === PALETTE.amberPrimary || s.startsWith(forbiddenAmberPrefix)),
+          `3F ${axis} corridor (${gx},${gy}) must never emit accentBright/amberPrimary`,
+        ).toBe(false);
+
+        geomSigs.add(rec.ops.map((o) => o.geometry).join('|'));
+
+        const segs = extractSegmentsIncludingClose(rec.ops);
+        const rects = extractRects(rec.ops);
+        const ellipses = extractFilledEllipses(rec.ops);
+        expect(rec.counts.fillRect, `3F ${axis} (${gx},${gy}) every fillRect must be parsed`).toBe(rects.length);
+        expect(rec.counts.strokeRect, `3F ${axis} (${gx},${gy}) must emit 0 unexpected strokeRects`).toBe(0);
+
+        // Every single stroked segment in 3F corridors must remain strictly axis-aligned.
+        for (const s of segs) {
+          const isOrtho = Math.abs(s.x1 - s.x0) < 0.05 || Math.abs(s.y1 - s.y0) < 0.05;
+          expect(isOrtho, `3F ${axis} (${gx},${gy}) segment (${s.x0},${s.y0})->(${s.x1},${s.y1}) must be axis-aligned`).toBe(true);
+        }
+
+        // Flanking side-channel staggered cross-joints & optional curb ledge seam (crackInk@0.60)
+        // must stay strictly bounded within [0..0.14*size] or [0.86*size..size] cross-axis AND [0..size] along-axis.
+        const curbSegs = segs.filter((s) => s.style === sideChannelJointStyle);
+        expect(curbSegs.length, `3F ${axis} (${gx},${gy}) must emit >=2 outer curbstone cross-joints`).toBeGreaterThanOrEqual(2);
+        for (const cs of curbSegs) {
+          const cMin = horiz ? Math.min(cs.y0, cs.y1) : Math.min(cs.x0, cs.x1);
+          const cMax = horiz ? Math.max(cs.y0, cs.y1) : Math.max(cs.x0, cs.x1);
+          const aMin = horiz ? Math.min(cs.x0, cs.x1) : Math.min(cs.y0, cs.y1);
+          const aMax = horiz ? Math.max(cs.x0, cs.x1) : Math.max(cs.y0, cs.y1);
+          const inChannelA = cMin >= -0.05 && cMax <= size * 0.14 + 0.1;
+          const inChannelB = cMin >= size * 0.86 - 0.1 && cMax <= size + 0.05;
+          expect(inChannelA || inChannelB, `3F ${axis} (${gx},${gy}) curbstone seg [${cMin}..${cMax}] escaped side channel`).toBe(true);
+          expect(aMin, `3F ${axis} (${gx},${gy}) curbstone seg along-axis min >= 0`).toBeGreaterThanOrEqual(0);
+          expect(aMax, `3F ${axis} (${gx},${gy}) curbstone seg along-axis max <= size`).toBeLessThanOrEqual(size);
+
+          const isTransverse = horiz ? Math.abs(cs.x0 - cs.x1) < 0.05 : Math.abs(cs.y0 - cs.y1) < 0.05;
+          if (isTransverse) {
+            const axisCoord = (horiz ? cs.x0 : cs.y0).toFixed(1);
+            if (inChannelA) channelAPositions.add(axisCoord);
+            else channelBPositions.add(axisCoord);
+          } else {
+            sawCurbLedgeSeam = true;
+          }
+        }
+
+        // Quiet outer-channel aged-bronze patina flecks strictly tucked inside <=0.13 or >=0.87 & full [0..size].
+        const patinaEllipses = ellipses.filter((e) => e.style === patinaDarkStyle || e.style === patinaMidStyle);
+        expect(rec.counts.fill, `3F ${axis} (${gx},${gy}) must emit no non-patina path fill() ops`).toBe(patinaEllipses.length);
+        if (patinaEllipses.length > 0) {
+          patinaTileCount += 1;
+          expect(patinaEllipses.some((e) => e.style === patinaDarkStyle)).toBe(true);
+          expect(patinaEllipses.some((e) => e.style === patinaMidStyle)).toBe(true);
+          for (const pe of patinaEllipses) {
+            expect(pe.cx - pe.rx, `3F ${axis} (${gx},${gy}) patina fleck xMin >= 0`).toBeGreaterThanOrEqual(0);
+            expect(pe.cx + pe.rx, `3F ${axis} (${gx},${gy}) patina fleck xMax <= size`).toBeLessThanOrEqual(size);
+            expect(pe.cy - pe.ry, `3F ${axis} (${gx},${gy}) patina fleck yMin >= 0`).toBeGreaterThanOrEqual(0);
+            expect(pe.cy + pe.ry, `3F ${axis} (${gx},${gy}) patina fleck yMax <= size`).toBeLessThanOrEqual(size);
+            const crossCenter = horiz ? pe.cy : pe.cx;
+            const crossR = horiz ? pe.ry : pe.rx;
+            const inOuterA = crossCenter - crossR >= -0.1 && crossCenter + crossR <= size * 0.13 + 0.1;
+            const inOuterB = crossCenter - crossR >= size * 0.87 - 0.1 && crossCenter + crossR <= size + 0.1;
+            expect(inOuterA || inOuterB, `3F ${axis} (${gx},${gy}) patina fleck cross=${crossCenter}±${crossR} escaped outer channel`).toBe(true);
+          }
+        }
+
+        // Total warm focal area (rails + brackets + pin + outer-channel patina) strictly <= 10%.
+        let warmPxArea = 0;
+        for (const s of segs) {
+          if (s.style === bronzeHiStyle || s.style === bracketStyle) {
+            warmPxArea += Math.hypot(s.x1 - s.x0, s.y1 - s.y0) * s.lineWidth;
+          }
+        }
+        for (const r of rects) {
+          if (r.style === pinStyle) warmPxArea += r.w * r.h;
+        }
+        for (const pe of patinaEllipses) {
+          warmPxArea += Math.PI * pe.rx * pe.ry;
+        }
+        expect(warmPxArea / (size * size), `3F ${axis} (${gx},${gy}) total warm focal area <= 10%`).toBeLessThanOrEqual(0.1);
+      }
+
+      // Breaks pure 2-tile ABAB repetition decisively across 8 consecutive tiles!
+      expect(geomSigs.size, `3F ${axis} 8-tile corridor must yield >= 4 distinct geometry signatures (got ${geomSigs.size})`).toBeGreaterThanOrEqual(4);
+      expect(channelAPositions.size, `3F ${axis} channel A cross-joints must stagger across tiles`).toBeGreaterThanOrEqual(4);
+      expect(channelBPositions.size, `3F ${axis} channel B cross-joints must stagger across tiles`).toBeGreaterThanOrEqual(4);
+      expect(sawCurbLedgeSeam || patinaTileCount > 0, `3F ${axis} 8-tile corridor must exercise secondary channel detail`).toBe(true);
+
+      // Verify curbstone cross-joints, ledge seams & patina flecks over a 16-tile stretch (~32% patina rate) stay strictly bounded.
+      let extendedPatinaTiles = 0;
+      let sawExtendedCurbLedgeSeam = false;
+      for (let i = 0; i < 16; i += 1) {
+        const gx = horiz ? 6 + i : 3;
+        const gy = horiz ? 3 : 6 + i;
+        const rec = createRecordingCtx();
+        drawThemedFloorSurface(rec.ctx, FLOOR_THEMES[3], gx, gy, 0, 0, size, axis);
+        expectAllTileGeometryInBounds(rec.ops, 0, 0, size, `3F ${axis} extended @48px (${gx},${gy})`);
+        const segs = extractSegmentsIncludingClose(rec.ops);
+        const curbSegs = segs.filter((s) => s.style === sideChannelJointStyle);
+        expect(curbSegs.length, `3F ${axis} extended (${gx},${gy}) must emit >=2 curbstone joints`).toBeGreaterThanOrEqual(2);
+        for (const cs of curbSegs) {
+          const cMin = horiz ? Math.min(cs.y0, cs.y1) : Math.min(cs.x0, cs.x1);
+          const cMax = horiz ? Math.max(cs.y0, cs.y1) : Math.max(cs.x0, cs.x1);
+          const aMin = horiz ? Math.min(cs.x0, cs.x1) : Math.min(cs.y0, cs.y1);
+          const aMax = horiz ? Math.max(cs.x0, cs.x1) : Math.max(cs.y0, cs.y1);
+          const inChannelA = cMin >= -0.05 && cMax <= size * 0.14 + 0.1;
+          const inChannelB = cMin >= size * 0.86 - 0.1 && cMax <= size + 0.05;
+          expect(inChannelA || inChannelB, `3F ${axis} extended (${gx},${gy}) curbstone seg escaped side channel`).toBe(true);
+          expect(aMin, `3F ${axis} extended (${gx},${gy}) curbstone seg along-axis min >= 0`).toBeGreaterThanOrEqual(0);
+          expect(aMax, `3F ${axis} extended (${gx},${gy}) curbstone seg along-axis max <= size`).toBeLessThanOrEqual(size);
+          const isTransverse = horiz ? Math.abs(cs.x0 - cs.x1) < 0.05 : Math.abs(cs.y0 - cs.y1) < 0.05;
+          if (!isTransverse) sawExtendedCurbLedgeSeam = true;
+        }
+        const patinaEllipses = extractFilledEllipses(rec.ops).filter((e) => e.style === patinaDarkStyle || e.style === patinaMidStyle);
+        expect(rec.counts.fill, `3F ${axis} extended (${gx},${gy}) must emit no non-patina path fill() ops`).toBe(patinaEllipses.length);
+        if (patinaEllipses.length > 0) {
+          extendedPatinaTiles += 1;
+          expect(patinaEllipses.some((e) => e.style === patinaDarkStyle)).toBe(true);
+          expect(patinaEllipses.some((e) => e.style === patinaMidStyle)).toBe(true);
+          for (const pe of patinaEllipses) {
+            expect(pe.cx - pe.rx, `3F ${axis} extended (${gx},${gy}) patina fleck xMin >= 0`).toBeGreaterThanOrEqual(0);
+            expect(pe.cx + pe.rx, `3F ${axis} extended (${gx},${gy}) patina fleck xMax <= size`).toBeLessThanOrEqual(size);
+            expect(pe.cy - pe.ry, `3F ${axis} extended (${gx},${gy}) patina fleck yMin >= 0`).toBeGreaterThanOrEqual(0);
+            expect(pe.cy + pe.ry, `3F ${axis} extended (${gx},${gy}) patina fleck yMax <= size`).toBeLessThanOrEqual(size);
+            const crossCenter = horiz ? pe.cy : pe.cx;
+            const crossR = horiz ? pe.ry : pe.rx;
+            const inOuterA = crossCenter - crossR >= -0.1 && crossCenter + crossR <= size * 0.13 + 0.1;
+            const inOuterB = crossCenter - crossR >= size * 0.87 - 0.1 && crossCenter + crossR <= size + 0.1;
+            expect(inOuterA || inOuterB, `3F ${axis} extended (${gx},${gy}) patina fleck escaped outer channel`).toBe(true);
+          }
+        }
+      }
+      expect(sawExtendedCurbLedgeSeam, `3F ${axis} 16-tile corridor must exercise curb ledge seam`).toBe(true);
+      expect(extendedPatinaTiles, `3F ${axis} 16-tile corridor must exercise outer-channel patina flecks`).toBeGreaterThanOrEqual(2);
+    }
+
+    // Static source hygiene & dead-RNG closure check: drawSealCourtCorridor actively consumes nextTileRng().
+    const themesSrc = fs.readFileSync(path.resolve('src/render/floorThemes.ts'), 'utf8');
+    for (const fnName of ['drawSealCourtCorridor', 'drawSealCourtFloor'] as const) {
+      const start = themesSrc.indexOf(`function ${fnName}(`);
+      expect(start, `${fnName} must exist`).toBeGreaterThan(-1);
+      const end = themesSrc.indexOf('\n}\n', start + 1);
+      expect(end, `${fnName} closing brace`).toBeGreaterThan(start);
+      const body = themesSrc.slice(start, end + 2);
+      expect(body, `${fnName} must consume nextTileRng()`).toContain('nextTileRng(');
+      expect(body, `${fnName} must not allocate template strings`).not.toContain('`');
+      expect(body, `${fnName} must not allocate arrow closures`).not.toContain('=>');
+      expect(body, `${fnName} must not call createVisualRng`).not.toContain('createVisualRng(');
+      expect(body, `${fnName} must not call Math.random`).not.toContain('Math.random');
+      expect(body, `${fnName} must not call Date.now`).not.toContain('Date.now');
+      expect(body, `${fnName} must not use accentBright`).not.toContain('accentBright');
+      expect(body, `${fnName} must not use amberPrimary`).not.toContain('amberPrimary');
+    }
+  });
+
+  it('passes compact-to-large sizes [1,4,8,10,12,16,48,64], negative coords, polluted lineCap/lineJoin, zero WITH_ALPHA_CACHE churn & zero steady-state redraws on 3F', () => {
+    const p3 = FLOOR_THEMES[3].palette;
+    const cartoucheBevelStyle = withAlpha(p3.wallTrimSubtle, 0.32);
+    const cartoucheInkStyle = withAlpha(p3.crackInk, 0.54);
+    const glyphInkStyle = withAlpha(p3.crackInk, 0.56);
+    const glyphBevelStyle = withAlpha(p3.wallTrimSubtle, 0.3);
+    const pinStyle = withAlpha(p3.accentMid, 0.32);
+    const collarStyle = withAlpha(p3.crackInk, 0.52);
+    const crackLipStyle = withAlpha(p3.wallTrimSubtle, 0.22);
+    const patinaDarkRoomStyle = withAlpha(p3.accentDark, 0.42);
+    const patinaMidRoomStyle = withAlpha(p3.accentMid, 0.24);
+    const sideChannelJointStyle = withAlpha(p3.crackInk, 0.6);
+    const patinaDarkCorrStyle = withAlpha(p3.accentDark, 0.4);
+    const patinaMidCorrStyle = withAlpha(p3.accentMid, 0.22);
+
+    const sizes = [1, 4, 8, 10, 12, 16, 48, 64] as const;
+    const axes: readonly CorridorAxis[] = ['none', 'horizontal', 'vertical'];
+    const coords: readonly (readonly [number, number, number, number])[] = [
+      [2, 3, 0, 0],
+      [-7, -11, -96, -144],
+    ];
+
+    for (const axis of axes) {
+      for (const sz of sizes) {
+        for (const [gx, gy, ox, oy] of coords) {
+          const recA = createRecordingCtx();
+          const recB = createRecordingCtx();
+          recA.ctx.lineCap = 'round';
+          recA.ctx.lineJoin = 'bevel';
+          recB.ctx.lineCap = 'square';
+          recB.ctx.lineJoin = 'round';
+
+          drawThemedFloorSurface(recA.ctx, FLOOR_THEMES[3], gx, gy, ox, oy, sz, axis);
+          drawThemedFloorSurface(recB.ctx, FLOOR_THEMES[3], gx, gy, ox, oy, sz, axis);
+
+          expect(recA.getSaveDepth()).toBe(0);
+          expect(recB.getSaveDepth()).toBe(0);
+          expect(recA.ctx.lineCap, `3F ${axis} @${sz}px (${gx},${gy}) lineCap`).toBe('butt');
+          expect(recA.ctx.lineJoin, `3F ${axis} @${sz}px (${gx},${gy}) lineJoin`).toBe('miter');
+          expect(recB.ctx.lineCap).toBe('butt');
+          expect(recB.ctx.lineJoin).toBe('miter');
+          expect(recA.ops, `3F ${axis} @${sz}px (${gx},${gy}) polluted parity`).toEqual(recB.ops);
+          expectAllTileGeometryInBounds(recA.ops, ox, oy, sz, `3F ${axis} @${sz}px (${gx},${gy})@(${ox},${oy})`);
+        }
+      }
+    }
+
+    // Non-vacuous multi-tile size-gating proof:
+    // Step A: Prove at 48px that the 6x6 room grid & 16-tile H/V corridor stretches trigger EVERY feature.
+    let ref48Cartouche = 0;
+    let ref48Crack = 0;
+    let ref48RoomPatina = 0;
+    let ref48Glyph = 0;
+    let ref48CollaredPin = 0;
+    for (let gy = 0; gy < 6; gy += 1) {
+      for (let gx = 0; gx < 6; gx += 1) {
+        const rec = createRecordingCtx();
+        drawThemedFloorSurface(rec.ctx, FLOOR_THEMES[3], gx, gy, 0, 0, 48, 'none');
+        if (rec.styles.includes(cartoucheBevelStyle)) ref48Cartouche += 1;
+        if (rec.styles.includes(crackLipStyle)) ref48Crack += 1;
+        if (rec.styles.includes(patinaDarkRoomStyle) && rec.styles.includes(patinaMidRoomStyle)) ref48RoomPatina += 1;
+        if (rec.styles.includes(glyphInkStyle)) ref48Glyph += 1;
+        if (rec.styles.includes(pinStyle) && rec.styles.includes(collarStyle)) ref48CollaredPin += 1;
+      }
+    }
+    expect(ref48Cartouche, '48px 6x6 room baseline must trigger cartouche').toBeGreaterThan(0);
+    expect(ref48Crack, '48px 6x6 room baseline must trigger hairline crack').toBeGreaterThan(0);
+    expect(ref48RoomPatina, '48px 6x6 room baseline must trigger room patina').toBeGreaterThan(0);
+    expect(ref48Glyph, '48px 6x6 room baseline must trigger center glyph').toBeGreaterThan(0);
+    expect(ref48CollaredPin, '48px 6x6 room baseline must trigger collared boss pin').toBeGreaterThan(0);
+
+    for (const axis of ['horizontal', 'vertical'] as const) {
+      const horiz = axis === 'horizontal';
+      let ref48CurbJoints = 0;
+      let ref48CorrPatina = 0;
+      for (let i = 0; i < 16; i += 1) {
+        const gx = horiz ? 6 + i : 3;
+        const gy = horiz ? 3 : 6 + i;
+        const rec = createRecordingCtx();
+        drawThemedFloorSurface(rec.ctx, FLOOR_THEMES[3], gx, gy, 0, 0, 48, axis);
+        if (rec.styles.includes(sideChannelJointStyle)) ref48CurbJoints += 1;
+        if (rec.styles.includes(patinaDarkCorrStyle) && rec.styles.includes(patinaMidCorrStyle)) ref48CorrPatina += 1;
+      }
+      expect(ref48CurbJoints, `48px 16-tile ${axis} corridor baseline must trigger curbstone joints`).toBe(16);
+      expect(ref48CorrPatina, `48px 16-tile ${axis} corridor baseline must trigger corridor patina`).toBeGreaterThanOrEqual(2);
+    }
+
+    // Step B: Verify strict size-gating absence & full tile containment across those exact proven multi-tile windows
+    // (including immediate off-by-one pre-threshold sizes 7, 9, 11, 15):
+    // - Corridor sz < 8 (1, 4, 7): Step 5b sideChannelJointStyle absent;
+    // - Corridor sz < 10 (1, 4, 7, 8, 9): Step 5c corridor patina absent;
+    for (const axis of ['horizontal', 'vertical'] as const) {
+      const horiz = axis === 'horizontal';
+      for (const sz of [1, 4, 7, 8, 9] as const) {
+        for (let i = 0; i < 16; i += 1) {
+          const gx = horiz ? 6 + i : 3;
+          const gy = horiz ? 3 : 6 + i;
+          const rec = createRecordingCtx();
+          drawThemedFloorSurface(rec.ctx, FLOOR_THEMES[3], gx, gy, 0, 0, sz, axis);
+          expectAllTileGeometryInBounds(rec.ops, 0, 0, sz, `3F ${axis} gate @${sz}px (${gx},${gy})`);
+          if (sz < 8) {
+            expect(rec.styles.includes(sideChannelJointStyle), `3F ${axis} @${sz}px (${gx},${gy}) must omit curbstone joints`).toBe(false);
+          }
+          expect(rec.styles.includes(patinaDarkCorrStyle), `3F ${axis} @${sz}px (${gx},${gy}) must omit dark corridor patina`).toBe(false);
+          expect(rec.styles.includes(patinaMidCorrStyle), `3F ${axis} @${sz}px (${gx},${gy}) must omit mid corridor patina`).toBe(false);
+          expect(rec.counts.fill, `3F ${axis} @${sz}px (${gx},${gy}) must emit 0 path fills`).toBe(0);
+          expect(extractFilledEllipses(rec.ops).length, `3F ${axis} @${sz}px (${gx},${gy}) must emit 0 patina ellipses`).toBe(0);
+        }
+      }
+    }
+
+    // - Room sz < 12 (1, 4, 8, 10, 11): cartouche, crack, room-patina absent;
+    // - Room sz < 16 (1, 4, 8, 10, 11, 12, 15): glyph, pin, collar absent.
+    for (const sz of [1, 4, 8, 10, 11, 12, 15] as const) {
+      for (let gy = 0; gy < 6; gy += 1) {
+        for (let gx = 0; gx < 6; gx += 1) {
+          const rec = createRecordingCtx();
+          drawThemedFloorSurface(rec.ctx, FLOOR_THEMES[3], gx, gy, 0, 0, sz, 'none');
+          expectAllTileGeometryInBounds(rec.ops, 0, 0, sz, `3F room gate @${sz}px (${gx},${gy})`);
+          if (sz < 12) {
+            expect(rec.styles.includes(cartoucheBevelStyle), `3F room @${sz}px (${gx},${gy}) must omit cartouche bevel`).toBe(false);
+            expect(rec.styles.includes(cartoucheInkStyle), `3F room @${sz}px (${gx},${gy}) must omit cartouche/crack ink`).toBe(false);
+            expect(rec.styles.includes(crackLipStyle), `3F room @${sz}px (${gx},${gy}) must omit crack lip`).toBe(false);
+            expect(rec.styles.includes(patinaDarkRoomStyle), `3F room @${sz}px (${gx},${gy}) must omit dark room patina`).toBe(false);
+            expect(rec.styles.includes(patinaMidRoomStyle), `3F room @${sz}px (${gx},${gy}) must omit mid room patina`).toBe(false);
+            expect(rec.counts.fill, `3F room @${sz}px (${gx},${gy}) must emit 0 path fills`).toBe(0);
+            expect(extractFilledEllipses(rec.ops).length, `3F room @${sz}px (${gx},${gy}) must emit 0 patina ellipses`).toBe(0);
+          }
+          expect(rec.styles.includes(glyphInkStyle), `3F room @${sz}px (${gx},${gy}) must omit center glyph ink`).toBe(false);
+          expect(rec.styles.includes(glyphBevelStyle), `3F room @${sz}px (${gx},${gy}) must omit center glyph/collar bevel`).toBe(false);
+          expect(rec.styles.includes(pinStyle), `3F room @${sz}px (${gx},${gy}) must omit boss pin`).toBe(false);
+          expect(rec.styles.includes(collarStyle), `3F room @${sz}px (${gx},${gy}) must omit recessed collar`).toBe(false);
+        }
+      }
+    }
+
+    // Step C: Activation-threshold geometry containment strictly inside [ox..ox+sz, oy..oy+sz]
+    // at BOTH (0, 0) AND negative canvas origins (-96, -144):
+    const testOrigins: readonly (readonly [number, number])[] = [
+      [0, 0],
+      [-96, -144],
+    ];
+
+    for (const [ox, oy] of testOrigins) {
+      // - @8px: corridor curbstone joints (H & V across 16-tile stretches).
+      for (const axis of ['horizontal', 'vertical'] as const) {
+        const horiz = axis === 'horizontal';
+        let checked8CurbTiles = 0;
+        for (let i = 0; i < 16; i += 1) {
+          const gx = horiz ? 6 + i : 3;
+          const gy = horiz ? 3 : 6 + i;
+          const rec = createRecordingCtx();
+          drawThemedFloorSurface(rec.ctx, FLOOR_THEMES[3], gx, gy, ox, oy, 8, axis);
+          expectAllTileGeometryInBounds(rec.ops, ox, oy, 8, `3F ${axis} @8px (${gx},${gy})@(${ox},${oy})`);
+          const curbSegs = extractSegmentsIncludingClose(rec.ops).filter((s) => s.style === sideChannelJointStyle);
+          expect(curbSegs.length, `3F ${axis} @8px (${gx},${gy}) must activate >=2 curbstone joints`).toBeGreaterThanOrEqual(2);
+          checked8CurbTiles += 1;
+          const cOrig = horiz ? oy : ox;
+          const aOrig = horiz ? ox : oy;
+          for (const cs of curbSegs) {
+            const isOrtho = Math.abs(cs.x1 - cs.x0) < 0.05 || Math.abs(cs.y1 - cs.y0) < 0.05;
+            expect(isOrtho, `3F ${axis} @8px (${gx},${gy}) curbstone seg must be orthogonal`).toBe(true);
+            const cMin = horiz ? Math.min(cs.y0, cs.y1) : Math.min(cs.x0, cs.x1);
+            const cMax = horiz ? Math.max(cs.y0, cs.y1) : Math.max(cs.x0, cs.x1);
+            const aMin = horiz ? Math.min(cs.x0, cs.x1) : Math.min(cs.y0, cs.y1);
+            const aMax = horiz ? Math.max(cs.x0, cs.x1) : Math.max(cs.y0, cs.y1);
+            const inA = cMin >= cOrig - 0.05 && cMax <= cOrig + 8 * 0.14 + 0.1;
+            const inB = cMin >= cOrig + 8 * 0.86 - 0.1 && cMax <= cOrig + 8 + 0.05;
+            expect(inA || inB, `3F ${axis} @8px (${gx},${gy})@(${ox},${oy}) curbstone seg escaped side channel`).toBe(true);
+            expect(aMin).toBeGreaterThanOrEqual(aOrig);
+            expect(aMax).toBeLessThanOrEqual(aOrig + 8);
+          }
+        }
+        expect(checked8CurbTiles).toBe(16);
+      }
+
+      // - @10px: corridor outer-channel patina flecks (BOTH H & V across 16-tile stretches).
+      for (const axis of ['horizontal', 'vertical'] as const) {
+        const horiz = axis === 'horizontal';
+        let checked10PatinaTiles = 0;
+        for (let i = 0; i < 16; i += 1) {
+          const gx = horiz ? 6 + i : 3;
+          const gy = horiz ? 3 : 6 + i;
+          const rec = createRecordingCtx();
+          drawThemedFloorSurface(rec.ctx, FLOOR_THEMES[3], gx, gy, ox, oy, 10, axis);
+          expectAllTileGeometryInBounds(rec.ops, ox, oy, 10, `3F ${axis} @10px (${gx},${gy})@(${ox},${oy})`);
+          const patinaEllipses = extractFilledEllipses(rec.ops).filter(
+            (e) => e.style === patinaDarkCorrStyle || e.style === patinaMidCorrStyle,
+          );
+          expect(rec.counts.fill, `3F ${axis} @10px (${gx},${gy})@(${ox},${oy}) path fills must equal patina ellipses`).toBe(
+            patinaEllipses.length,
+          );
+          if (patinaEllipses.length > 0) {
+            checked10PatinaTiles += 1;
+            expect(patinaEllipses.some((e) => e.style === patinaDarkCorrStyle)).toBe(true);
+            expect(patinaEllipses.some((e) => e.style === patinaMidCorrStyle)).toBe(true);
+            const cOrig = horiz ? oy : ox;
+            for (const pe of patinaEllipses) {
+              expect(pe.cx - pe.rx).toBeGreaterThanOrEqual(ox);
+              expect(pe.cx + pe.rx).toBeLessThanOrEqual(ox + 10);
+              expect(pe.cy - pe.ry).toBeGreaterThanOrEqual(oy);
+              expect(pe.cy + pe.ry).toBeLessThanOrEqual(oy + 10);
+              const crossCenter = horiz ? pe.cy : pe.cx;
+              const crossR = horiz ? pe.ry : pe.rx;
+              const inA = crossCenter - crossR >= cOrig - 0.1 && crossCenter + crossR <= cOrig + 10 * 0.13 + 0.1;
+              const inB = crossCenter - crossR >= cOrig + 10 * 0.87 - 0.1 && crossCenter + crossR <= cOrig + 10 + 0.1;
+              expect(
+                inA || inB,
+                `3F ${axis} @10px (${gx},${gy})@(${ox},${oy}) corridor patina fleck cross=${crossCenter}±${crossR} escaped outer channel`,
+              ).toBe(true);
+            }
+          }
+        }
+        expect(checked10PatinaTiles, `3F ${axis} @10px @(${ox},${oy}) must activate corridor patina`).toBeGreaterThanOrEqual(2);
+      }
+
+      // - @12px: room cartouche, hairline crack & patina flecks across the 6x6 room grid.
+      const inset12 = 12 * 0.16;
+      let checked12Cartouche = 0;
+      let checked12Crack = 0;
+      let checked12BothCartoucheAndCrack = 0;
+      let checked12Patina = 0;
+      for (let gy = 0; gy < 6; gy += 1) {
+        for (let gx = 0; gx < 6; gx += 1) {
+          const rec = createRecordingCtx();
+          drawThemedFloorSurface(rec.ctx, FLOOR_THEMES[3], gx, gy, ox, oy, 12, 'none');
+          expectAllTileGeometryInBounds(rec.ops, ox, oy, 12, `3F room @12px (${gx},${gy})@(${ox},${oy})`);
+          const segs = extractSegmentsIncludingClose(rec.ops);
+          const cartoucheBevels = segs.filter((s) => s.style === cartoucheBevelStyle);
+          const crackLips = segs.filter((s) => s.style === crackLipStyle);
+          const ink054Segs = segs.filter((s) => s.style === cartoucheInkStyle);
+          expect(ink054Segs.length).toBe(cartoucheBevels.length + crackLips.length);
+
+          if (cartoucheBevels.length > 0) {
+            checked12Cartouche += 1;
+            const cartoucheInkSlice = ink054Segs.slice(0, cartoucheBevels.length);
+            for (const cs of [...cartoucheBevels, ...cartoucheInkSlice]) {
+              const isOrtho = Math.abs(cs.x1 - cs.x0) < 0.05 || Math.abs(cs.y1 - cs.y0) < 0.05;
+              expect(isOrtho, `3F room @12px (${gx},${gy}) cartouche must be axis-aligned`).toBe(true);
+              expect(Math.min(cs.x0, cs.x1)).toBeGreaterThanOrEqual(ox + inset12 - 0.1);
+              expect(Math.max(cs.x0, cs.x1)).toBeLessThanOrEqual(ox + 12 - inset12 + 0.1);
+              expect(Math.min(cs.y0, cs.y1)).toBeGreaterThanOrEqual(oy + inset12 - 0.1);
+              expect(Math.max(cs.y0, cs.y1)).toBeLessThanOrEqual(oy + 12 - inset12 + 0.1);
+            }
+          }
+
+          if (crackLips.length > 0) {
+            checked12Crack += 1;
+            if (cartoucheBevels.length > 0) {
+              checked12BothCartoucheAndCrack += 1;
+            }
+            const crackInkSlice = ink054Segs.slice(cartoucheBevels.length);
+            for (const cl of [...crackLips, ...crackInkSlice]) {
+              const inTopOrBotMargin =
+                (Math.min(cl.y0, cl.y1) >= oy - 0.05 &&
+                  Math.max(cl.y0, cl.y1) <= oy + inset12 + 0.1 &&
+                  Math.min(cl.x0, cl.x1) >= ox + 12 * 0.22 - 0.05 &&
+                  Math.max(cl.x0, cl.x1) <= ox + 12 * 0.78 + 0.05) ||
+                (Math.min(cl.y0, cl.y1) >= oy + 12 - inset12 - 0.1 &&
+                  Math.max(cl.y0, cl.y1) <= oy + 12 + 0.05 &&
+                  Math.min(cl.x0, cl.x1) >= ox + 12 * 0.22 - 0.05 &&
+                  Math.max(cl.x0, cl.x1) <= ox + 12 * 0.78 + 0.05);
+              const inLeftOrRightMargin =
+                (Math.min(cl.x0, cl.x1) >= ox - 0.05 &&
+                  Math.max(cl.x0, cl.x1) <= ox + inset12 + 0.1 &&
+                  Math.min(cl.y0, cl.y1) >= oy + 12 * 0.22 - 0.05 &&
+                  Math.max(cl.y0, cl.y1) <= oy + 12 * 0.78 + 0.05) ||
+                (Math.min(cl.x0, cl.x1) >= ox + 12 - inset12 - 0.1 &&
+                  Math.max(cl.x0, cl.x1) <= ox + 12 + 0.05 &&
+                  Math.min(cl.y0, cl.y1) >= oy + 12 * 0.22 - 0.05 &&
+                  Math.max(cl.y0, cl.y1) <= oy + 12 * 0.78 + 0.05);
+              expect(
+                inTopOrBotMargin || inLeftOrRightMargin,
+                `3F room @12px (${gx},${gy})@(${ox},${oy}) crack escaped outer margin`,
+              ).toBe(true);
+            }
+          }
+
+          const patinaEllipses = extractFilledEllipses(rec.ops).filter(
+            (e) => e.style === patinaDarkRoomStyle || e.style === patinaMidRoomStyle,
+          );
+          expect(rec.counts.fill, `3F room @12px (${gx},${gy})@(${ox},${oy}) path fills must equal patina ellipses`).toBe(
+            patinaEllipses.length,
+          );
+          if (patinaEllipses.length > 0) {
+            checked12Patina += 1;
+            expect(patinaEllipses.some((e) => e.style === patinaDarkRoomStyle)).toBe(true);
+            expect(patinaEllipses.some((e) => e.style === patinaMidRoomStyle)).toBe(true);
+            for (const pe of patinaEllipses) {
+              expect(pe.cx - pe.rx).toBeGreaterThanOrEqual(ox);
+              expect(pe.cx + pe.rx).toBeLessThanOrEqual(ox + 12);
+              expect(pe.cy - pe.ry).toBeGreaterThanOrEqual(oy);
+              expect(pe.cy + pe.ry).toBeLessThanOrEqual(oy + 12);
+              const distToInnerEdge = Math.min(
+                Math.abs(pe.cx - (ox + inset12)),
+                Math.abs(pe.cx - (ox + 12 - inset12)),
+                Math.abs(pe.cy - (oy + inset12)),
+                Math.abs(pe.cy - (oy + 12 - inset12)),
+              );
+              expect(distToInnerEdge, `3F room @12px (${gx},${gy})@(${ox},${oy}) patina must hug concentric groove`).toBeLessThanOrEqual(
+                12 * 0.04,
+              );
+            }
+          }
+        }
+      }
+      expect(checked12Cartouche, `3F room @12px @(${ox},${oy}) must activate cartouche`).toBeGreaterThanOrEqual(6);
+      expect(checked12Crack, `3F room @12px @(${ox},${oy}) must activate hairline crack`).toBeGreaterThanOrEqual(2);
+      expect(checked12BothCartoucheAndCrack, `3F room @12px @(${ox},${oy}) must exercise simultaneous cartouche + crack`).toBeGreaterThanOrEqual(1);
+      expect(checked12Patina, `3F room @12px @(${ox},${oy}) must activate room patina`).toBeGreaterThanOrEqual(3);
+
+      // - @16px: room center glyphs (ink + bevel) & collared bronze boss studs (border + bevel order + bounds)
+      //   stay strictly inside [ox+0.34*16..ox+0.66*16] & [oy+0.34*16..oy+0.66*16] including half-stroke width.
+      let checked16Glyph = 0;
+      let checked16Pin = 0;
+      for (let gy = 0; gy < 6; gy += 1) {
+        for (let gx = 0; gx < 6; gx += 1) {
+          const rec = createRecordingCtx();
+          drawThemedFloorSurface(rec.ctx, FLOOR_THEMES[3], gx, gy, ox, oy, 16, 'none');
+          expectAllTileGeometryInBounds(rec.ops, ox, oy, 16, `3F room @16px (${gx},${gy})@(${ox},${oy})`);
+          const segs = extractSegmentsIncludingClose(rec.ops);
+          const rects = extractRects(rec.ops);
+          const glyphSegs = segs.filter((s) => s.style === glyphInkStyle);
+          const glyphBevelSegs = segs.filter((s) => s.style === glyphBevelStyle);
+          const collarRect = rects.find((r) => r.style === collarStyle);
+          const pinRect = rects.find((r) => r.style === pinStyle);
+          const collarSegs = segs.filter((s) => s.style === collarStyle);
+
+          if (glyphSegs.length > 0) {
+            checked16Glyph += 1;
+            expect(pinRect).toBeUndefined();
+            expect(collarRect).toBeUndefined();
+            expect(collarSegs.length).toBe(0);
+            expect(glyphBevelSegs.length, `3F room @16px (${gx},${gy}) glyph bevel count must match glyph ink`).toBe(glyphSegs.length);
+            for (const gs of [...glyphSegs, ...glyphBevelSegs]) {
+              const isOrtho = Math.abs(gs.x1 - gs.x0) < 0.05 || Math.abs(gs.y1 - gs.y0) < 0.05;
+              const halfW = gs.lineWidth * 0.5;
+              expect(isOrtho, `3F room @16px (${gx},${gy}) glyph ink/bevel must be orthogonal`).toBe(true);
+              expect(Math.min(gs.x0, gs.x1) - halfW).toBeGreaterThanOrEqual(ox + 16 * 0.34 - 0.05);
+              expect(Math.max(gs.x0, gs.x1) + halfW).toBeLessThanOrEqual(ox + 16 * 0.66 + 0.05);
+              expect(Math.min(gs.y0, gs.y1) - halfW).toBeGreaterThanOrEqual(oy + 16 * 0.34 - 0.05);
+              expect(Math.max(gs.y0, gs.y1) + halfW).toBeLessThanOrEqual(oy + 16 * 0.66 + 0.05);
+            }
+          } else if (collarRect !== undefined) {
+            checked16Pin += 1;
+            expect(pinRect).toBeDefined();
+            expect(collarSegs.length).toBe(4);
+            expect(glyphBevelSegs.length).toBe(2);
+            expect(rec.ops.filter((o) => o.op === 'fillRect' && o.style === collarStyle).length).toBe(1);
+            expect(rec.ops.filter((o) => o.op === 'stroke' && o.style === collarStyle).length).toBe(1);
+            expect(rec.ops.filter((o) => o.op === 'stroke' && o.style === glyphBevelStyle).length).toBe(1);
+            expect(rec.ops.filter((o) => o.op === 'fillRect' && o.style === pinStyle).length).toBe(1);
+            const collarFillIdx = rec.ops.findIndex((o) => o.op === 'fillRect' && o.style === collarStyle);
+            const collarStrokeIdx = rec.ops.findIndex((o) => o.op === 'stroke' && o.style === collarStyle);
+            const collarBevelStrokeIdx = rec.ops.findIndex((o) => o.op === 'stroke' && o.style === glyphBevelStyle);
+            const pinFillIdx = rec.ops.findIndex((o) => o.op === 'fillRect' && o.style === pinStyle);
+            expect(collarFillIdx).toBeGreaterThan(-1);
+            expect(collarStrokeIdx, `3F room @16px (${gx},${gy})@(${ox},${oy}) collar border must follow collar fill`).toBeGreaterThan(
+              collarFillIdx,
+            );
+            expect(
+              collarBevelStrokeIdx,
+              `3F room @16px (${gx},${gy})@(${ox},${oy}) collar catchlight bevel must follow collar border`,
+            ).toBeGreaterThan(collarStrokeIdx);
+            expect(pinFillIdx, `3F room @16px (${gx},${gy})@(${ox},${oy}) inner boss pin must follow collar bevel`).toBeGreaterThan(
+              collarBevelStrokeIdx,
+            );
+
+            for (const cs of [...collarSegs, ...glyphBevelSegs]) {
+              const isOrtho = Math.abs(cs.x1 - cs.x0) < 0.05 || Math.abs(cs.y1 - cs.y0) < 0.05;
+              const halfW = cs.lineWidth * 0.5;
+              expect(isOrtho, `3F room @16px (${gx},${gy}) collar border/bevel must be orthogonal`).toBe(true);
+              expect(Math.min(cs.x0, cs.x1) - halfW).toBeGreaterThanOrEqual(ox + 16 * 0.34 - 0.05);
+              expect(Math.max(cs.x0, cs.x1) + halfW).toBeLessThanOrEqual(ox + 16 * 0.66 + 0.05);
+              expect(Math.min(cs.y0, cs.y1) - halfW).toBeGreaterThanOrEqual(oy + 16 * 0.34 - 0.05);
+              expect(Math.max(cs.y0, cs.y1) + halfW).toBeLessThanOrEqual(oy + 16 * 0.66 + 0.05);
+            }
+            const hasBottomBevel = glyphBevelSegs.some(
+              (s) =>
+                Math.abs(s.y0 - s.y1) < 0.05 &&
+                Math.abs(s.y0 - (collarRect.y + collarRect.h)) <= 0.15 &&
+                Math.abs(Math.min(s.x0, s.x1) - collarRect.x) <= 0.15 &&
+                Math.abs(Math.max(s.x0, s.x1) - (collarRect.x + collarRect.w)) <= 0.15,
+            );
+            const hasRightBevel = glyphBevelSegs.some(
+              (s) =>
+                Math.abs(s.x0 - s.x1) < 0.05 &&
+                Math.abs(s.x0 - (collarRect.x + collarRect.w)) <= 0.15 &&
+                Math.abs(Math.min(s.y0, s.y1) - collarRect.y) <= 0.15 &&
+                Math.abs(Math.max(s.y0, s.y1) - (collarRect.y + collarRect.h)) <= 0.15,
+            );
+            expect(hasBottomBevel && hasRightBevel, `3F room @16px (${gx},${gy}) collar bevel must span full bottom & right lip`).toBe(true);
+
+            expect(collarRect.w).toBeGreaterThan(pinRect!.w);
+            expect(collarRect.h).toBeGreaterThan(pinRect!.h);
+            expect(collarRect.x).toBeGreaterThanOrEqual(ox + 16 * 0.34 - 0.05);
+            expect(collarRect.x + collarRect.w).toBeLessThanOrEqual(ox + 16 * 0.66 + 0.05);
+            expect(collarRect.y).toBeGreaterThanOrEqual(oy + 16 * 0.34 - 0.05);
+            expect(collarRect.y + collarRect.h).toBeLessThanOrEqual(oy + 16 * 0.66 + 0.05);
+          } else {
+            expect(pinRect).toBeUndefined();
+            expect(collarSegs.length).toBe(0);
+            expect(glyphBevelSegs.length).toBe(0);
+          }
+        }
+      }
+      expect(checked16Glyph, `3F room @16px @(${ox},${oy}) must activate center glyphs`).toBeGreaterThanOrEqual(3);
+      expect(checked16Pin, `3F room @16px @(${ox},${oy}) must activate collared boss pins`).toBeGreaterThanOrEqual(4);
+    }
+
+    // Verify zero WITH_ALPHA_CACHE float churn across 600 distinct 3F room + H/V corridor tiles:
+    // every withAlpha() call in drawSealCourtFloor & drawSealCourtCorridor must use constant literal alphas
+    // (a completely different coordinate window adds 0 new rgba strings).
+    const firstWindowRgba = new Set<string>();
+    for (let gy = 0; gy < 10; gy += 1) {
+      for (let gx = 0; gx < 10; gx += 1) {
+        for (const axis of axes) {
+          const rec = createRecordingCtx();
+          drawThemedFloorSurface(rec.ctx, FLOOR_THEMES[3], gx, gy, 0, 0, 48, axis);
+          for (const token of extractUniqueRgba(rec.styles)) {
+            firstWindowRgba.add(token);
+          }
+        }
+      }
+    }
+    const combinedWindowRgba = new Set<string>(firstWindowRgba);
+    for (let gy = 100; gy < 110; gy += 1) {
+      for (let gx = 100; gx < 110; gx += 1) {
+        for (const axis of axes) {
+          const rec = createRecordingCtx();
+          drawThemedFloorSurface(rec.ctx, FLOOR_THEMES[3], gx, gy, 0, 0, 48, axis);
+          for (const token of extractUniqueRgba(rec.styles)) {
+            combinedWindowRgba.add(token);
+          }
+        }
+      }
+    }
+    expect(firstWindowRgba.size, `3F room+corridor finite constant rgba set (got ${firstWindowRgba.size})`).toBeLessThanOrEqual(27);
+    expect(combinedWindowRgba.size, 'second 300-tile 3F coordinate window must add 0 new WITH_ALPHA_CACHE keys').toBe(firstWindowRgba.size);
+
+    // Full 3F viewport steady-state check: 0 static redraws & 0 WITH_ALPHA_CACHE churn across frames.
+    disposeTileCaches();
+    if (activeDom !== null) {
+      activeDom.restore();
+    }
+    activeDom = installSpyDom();
+
+    const width = 13;
+    const height = 9;
+    const cells: DungeonRenderCell[] = [];
+    for (let y = 0; y < height; y += 1) {
+      for (let x = 0; x < width; x += 1) {
+        const inRoomL = x >= 1 && x <= 4 && y >= 1 && y <= 7;
+        const inCorrH = y === 4 && x >= 5 && x <= 8;
+        const inRoomR = x >= 9 && x <= 11 && y >= 1 && y <= 7;
+        cells.push({
+          x,
+          y,
+          walkable: inRoomL || inCorrH || inRoomR,
+          fog: 'visible',
+          marker: x === 2 && y === 4 ? 'relic' : x === 10 && y === 4 ? 'vault' : 'none',
+          hasLantern: x === 6 && y === 3,
+        });
+      }
+    }
+    const view3F: DungeonRenderView = {
+      floor: 3,
+      width,
+      height,
+      playerX: Number.NaN,
+      playerY: Number.NaN,
+      cells,
+      patrolLanterns: [{ x: 3, y: 3, lightRadius: 3 }],
+    };
+
+    const main = createRecordingCtx();
+    drawDungeonViewport(main.ctx, view3F, VIEWPORT.width, VIEWPORT.height, 0, { skipPlayerToken: true });
+    const sc = activeDom.findStaticDungeonCanvas()!;
+    expect(sc).toBeDefined();
+    expect(sc.ctxHandle.getSaveDepth()).toBe(0);
+    expect(sc.ctxHandle.counts.stroke).toBeGreaterThan(150);
+
+    let refRgba: string[] | null = null;
+    for (const t of [0.13, 0.51, 1.37, 2.89] as const) {
+      sc.ctxHandle.reset();
+      main.reset();
+      drawDungeonViewport(
+        main.ctx,
+        { ...view3F, cells: view3F.cells.map((c) => ({ ...c })) },
+        VIEWPORT.width,
+        VIEWPORT.height,
+        t,
+        { skipPlayerToken: true },
+      );
+      expect(main.getSaveDepth()).toBe(0);
+      expect(sc.ctxHandle.counts.stroke, `3F steady frame t=${t}: 0 static strokes`).toBe(0);
+      expect(sc.ctxHandle.counts.fill, `3F steady frame t=${t}: 0 static fills`).toBe(0);
+      expect(sc.ctxHandle.counts.fillRect, `3F steady frame t=${t}: 0 static fillRects`).toBe(0);
+      expect(sc.ctxHandle.counts.clearRect, `3F steady frame t=${t}: 0 static clearRects`).toBe(0);
+
+      const rgbaSet = extractUniqueRgba(main.styles);
+      if (refRgba === null) refRgba = rgbaSet;
+      else expect(rgbaSet, `3F steady frame t=${t}: 0 WITH_ALPHA_CACHE churn`).toEqual(refRgba);
+    }
+  });
+});

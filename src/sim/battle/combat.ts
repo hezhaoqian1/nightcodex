@@ -2087,7 +2087,7 @@ function resolveSpeedOrderedBattleTurn(
       const fromIndex = activeIndex;
       activeIndex = nextAliveIdx;
       partyMembers = syncPartyRows(partyMembers, activeIndex);
-      events.push({ type: 'active_switched', fromIndex, toIndex: activeIndex });
+      if (Number.isInteger(fromIndex) && fromIndex >= 0 && fromIndex < partyMembers.length) events.push({ type: 'active_switched', fromIndex, toIndex: activeIndex });
       if (enemies.some((enemy) => enemy.hp > 0)) {
         const enterState = triggerUnitPassives({
           state: buildPassiveState(),
@@ -2177,7 +2177,7 @@ function resolveSpeedOrderedBattleTurn(
         const fromIndex = activeIndex;
         activeIndex = playerAction.toIndex;
         partyMembers = syncPartyRows(partyMembers, activeIndex);
-        events.push({ type: 'active_switched', fromIndex, toIndex: activeIndex });
+        if (Number.isInteger(fromIndex) && fromIndex >= 0 && fromIndex < partyMembers.length) events.push({ type: 'active_switched', fromIndex, toIndex: activeIndex });
         if (enemies.some((enemy) => enemy.hp > 0)) {
           const enterState = triggerUnitPassives({
             state: buildPassiveState(),
@@ -3760,7 +3760,7 @@ function resolveSpeedOrderedBattleTurn(
         bossPacted: bossPacted || bossState.bossPacted === true,
         standardHealAmount: sumHealEventsSince(events, recEvIdx),
         events, content, dungeon: resolvedDungeon,
-        floorThemeMode: state.floorThemeMode === true, floorTheme: state.floorTheme, battleRewardMode: state.battleRewardMode === true,
+        floorThemeMode: state.floorThemeMode === true, floorTheme: state.floorTheme, battleRewardMode: state.battleRewardMode === true, altarMode: state.altarMode === true,
       });
       recoveredParty = bossWin.party; nextRelics = bossWin.relics;
       rngState = bossWin.rngState; floorHostility = bossWin.floorHostility; resolvedDungeon = bossWin.dungeon;
@@ -3791,7 +3791,7 @@ function resolveSpeedOrderedBattleTurn(
     };
   }
 
-  const nextSkillCooldowns = advanceSkillCooldownsBatch(battle.skillCooldowns, newlyAppliedCooldowns);
+  const nextSkillCooldowns = pruneSkillCooldownsToParticipants(advanceSkillCooldownsBatch(battle.skillCooldowns, newlyAppliedCooldowns), nextParty.members, enemies);
   enemies = syncEnemyRows(enemies);
   const livingEnemies = enemies.filter((enemy) => enemy.hp > 0);
   const primaryEnemy = livingEnemies[0] ?? null;
@@ -3808,7 +3808,7 @@ function resolveSpeedOrderedBattleTurn(
     ...battleBase
   } = battle;
   void _prevBattleOnceKeys; void _prevBrokenEnemyUids; void _prevAdvantageHitsByUid; void _prevBossState;
-  const serializedOnceKeys = serializeTriggeredOnceKeys(triggeredOnceKeys);
+  const serializedOnceKeys = serializeTriggeredOnceKeys(pruneTriggeredOnceKeysToParticipants(triggeredOnceKeys, nextParty.members, enemies));
   const serializedBrokenEnemyUids = preserveLegacyShieldFallback ? undefined : serializeBrokenEnemyUids(brokenEnemyUids);
   const serializedAdvantageHitsByUid = preserveLegacyAdvantageFallback ? undefined : serializeEnemyAdvantageHitsByUid(enemyAdvantageHitsByUid);
   const nextBattle: BattleState = {
@@ -4045,7 +4045,7 @@ export function handleBattleSwitch(
       ...state,
       tick: nextTick,
       party: switchedParty,
-      lastEvents: [{ type: 'active_switched', fromIndex, toIndex }],
+      lastEvents: Number.isInteger(fromIndex) && fromIndex >= 0 && fromIndex < state.party.members.length ? [{ type: 'active_switched', fromIndex, toIndex }] : [],
     };
   }
 
@@ -4060,7 +4060,7 @@ export function handleBattleSwitch(
     if (targetMember === undefined || targetMember.hp <= 0) {
       return ignoreAction(state, nextTick, { type: 'switch_active', memberIndex: toIndex }, 'no_active_creature');
     }
-    const events: SimEvent[] = [{ type: 'active_switched', fromIndex, toIndex }];
+    const events: SimEvent[] = Number.isInteger(fromIndex) && fromIndex >= 0 && fromIndex < state.party.members.length ? [{ type: 'active_switched', fromIndex, toIndex }] : [];
     const switchTriggeredOnceKeys = new Set<string>(state.battle.triggeredOnceKeys ?? []);
     const preserveLegacySwitchShieldFallback =
       state.battle.enemyShieldBroken && state.battle.brokenEnemyUids === undefined;
@@ -4159,7 +4159,7 @@ export function handleBattleSwitch(
         const prevIdx = activeIndex;
         activeIndex = nextAlive;
         partyMembers = syncPartyRows(partyMembers, activeIndex);
-        events.push({ type: 'active_switched', fromIndex: prevIdx, toIndex: activeIndex });
+        if (Number.isInteger(prevIdx) && prevIdx >= 0 && prevIdx < partyMembers.length) events.push({ type: 'active_switched', fromIndex: prevIdx, toIndex: activeIndex });
       }
     }
 
@@ -4209,6 +4209,7 @@ export function handleBattleSwitch(
           floorThemeMode: state.floorThemeMode === true,
           floorTheme: state.floorTheme,
           battleRewardMode: state.battleRewardMode === true,
+          altarMode: state.altarMode === true,
         });
         recoveredParty = bossWin.party;
         nextRelics = bossWin.relics;
@@ -4721,6 +4722,7 @@ interface ResolveBossVictoryRewardsParams {
   readonly floorThemeMode: boolean;
   readonly floorTheme?: FloorThemeRuntimeState;
   readonly battleRewardMode?: boolean;
+  readonly altarMode?: boolean;
 }
 
 interface ResolveBossVictoryRewardsResult {
@@ -4770,10 +4772,16 @@ function resolveBossVictoryRewards(
           relicRewardGranted = true;
           awardedRelicId = chosenId;
           const nextRelicProfile = computeRelicCombatProfile(relics, party, params.content);
+          const usedSightAltars =
+            params.altarMode === true && Array.isArray(dungeon.altars)
+              ? dungeon.altars.filter((a) => a.used && a.kind === 'sight_pact').length
+              : 0;
+          const totalVisionDelta =
+            nextRelicProfile.visionRadiusDelta + usedSightAltars * 2;
           const desiredVisionRadius = params.floorThemeMode
-            ? computeFloorVisionRadius(dungeon.floorIndex, nextRelicProfile.visionRadiusDelta)
+            ? computeFloorVisionRadius(dungeon.floorIndex, totalVisionDelta)
             : clampInt(
-                BOSS_BASE_VISION_RADIUS + nextRelicProfile.visionRadiusDelta,
+                BOSS_BASE_VISION_RADIUS + totalVisionDelta,
                 BOSS_MIN_VISION_RADIUS,
                 BOSS_MAX_VISION_RADIUS,
                 BOSS_BASE_VISION_RADIUS,
@@ -4813,4 +4821,91 @@ function resolveBossVictoryRewards(
   });
 
   return { party, relics, rngState, floorHostility, dungeon };
+}
+
+function pruneSkillCooldownsToParticipants(
+  cooldowns: Readonly<Record<string, number>>,
+  partyMembers: readonly CreatureInstance[],
+  enemies: readonly CreatureInstance[],
+): Readonly<Record<string, number>> {
+  const keys = Object.keys(cooldowns);
+  if (keys.length === 0) {
+    return cooldowns;
+  }
+  const participantUids = new Set<string>();
+  for (const member of partyMembers) {
+    participantUids.add(member.uid);
+  }
+  for (const enemy of enemies) {
+    participantUids.add(enemy.uid);
+  }
+  let hasOrphan = false;
+  for (const key of keys) {
+    const sepIdx = key.indexOf(':');
+    const actorUid = sepIdx > 0 ? key.slice(0, sepIdx) : '';
+    if (!participantUids.has(actorUid)) {
+      hasOrphan = true;
+      break;
+    }
+  }
+  if (!hasOrphan) {
+    return cooldowns;
+  }
+  const pruned: Record<string, number> = {};
+  for (const key of keys) {
+    const sepIdx = key.indexOf(':');
+    const actorUid = sepIdx > 0 ? key.slice(0, sepIdx) : '';
+    if (participantUids.has(actorUid)) {
+      const value = cooldowns[key];
+      if (value !== undefined) {
+        pruned[key] = value;
+      }
+    }
+  }
+  return pruned;
+}
+
+function pruneTriggeredOnceKeysToParticipants(
+  keys: ReadonlySet<string>,
+  partyMembers: readonly CreatureInstance[],
+  enemies: readonly CreatureInstance[],
+): ReadonlySet<string> {
+  if (keys.size === 0) {
+    return keys;
+  }
+  const participantUids = new Set<string>();
+  for (const member of partyMembers) {
+    participantUids.add(member.uid);
+  }
+  for (const enemy of enemies) {
+    participantUids.add(enemy.uid);
+  }
+  let hasOrphan = false;
+  for (const key of keys) {
+    if (key.startsWith('relic:')) {
+      continue;
+    }
+    const sepIdx = key.indexOf(':');
+    const actorUid = sepIdx > 0 ? key.slice(0, sepIdx) : '';
+    if (!participantUids.has(actorUid)) {
+      hasOrphan = true;
+      break;
+    }
+  }
+  if (!hasOrphan) {
+    return keys;
+  }
+  const pruned = new Set<string>();
+  for (const key of keys) {
+    if (key.startsWith('relic:')) {
+      pruned.add(key);
+      continue;
+    }
+    const sepIdx = key.indexOf(':');
+    const actorUid = sepIdx > 0 ? key.slice(0, sepIdx) : '';
+    if (participantUids.has(actorUid)) {
+      pruned.add(key);
+    }
+  }
+  return pruned;
 }
