@@ -204,10 +204,19 @@ export interface FindPathOptions {
   /** Optional encounter ID to ignore when avoidEncounters is true (e.g. the moving beast itself). */
   readonly ignoreEncounterId?: string;
   /**
-   * When true, active traps (`!triggered && !disarmed`) are treated as
-   * impassable (except the `from`/`to` endpoints so chasing encounters can
-   * still approach a player standing on a trap to adjacent range without
-   * stepping onto the trap itself).
+   * When true, active traps (`triggered !== true && disarmed !== true`) are
+   * treated as impassable (except the `from`/`to` endpoints so chasing
+   * encounters can still approach a player standing on a trap to adjacent
+   * range without stepping onto the trap itself).
    */
   readonly avoidTraps?: boolean;
+  /**
+   * When true, `stairsPos` and all active static POIs (unclaimed `shrines`,
+   * unused `sanctuaries`, unopened `vaults`, unused `altars`, and unresolved
+   * `eliteTrials` where `claimed`/`used`/`opened`/`resolved !== true`) on
+   * intermediate tiles are treated as impassable while leaving `from` and `to`
+   * passable (mirroring `avoidTraps` so chasing encounters can still approach
+   * a player standing on stairs or an active POI without stepping onto it).
+   */
+  readonly avoidStaticPois?: boolean;
 }
