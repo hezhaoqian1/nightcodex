@@ -35,6 +35,8 @@ import type {
   Room,
   RoomKind,
   SanctuaryNode,
+  SecretRoomKind,
+  SecretRoomNode,
   ShrineNode,
   TileKind,
   TrapKind,
@@ -1424,6 +1426,123 @@ function selectEliteTrialRewardKind(layoutHash: number): EliteTrialRewardKind {
   mixed = Math.imul(mixed, 0x7feb352d) >>> 0;
   mixed ^= mixed >>> 15;
   return (mixed & 1) === 0 ? 'rare_relic' : 'high_bond_sigil';
+}
+
+const SECRET_ROOM_KIND_POOLS: Readonly<
+  Record<1 | 2 | 3 | 4 | 5, readonly SecretRoomKind[]>
+> = {
+  1: ['relic_cache', 'shrine_alcove', 'lore_vault'],
+  2: ['shrine_alcove', 'lore_vault', 'relic_cache'],
+  3: ['lore_vault', 'relic_cache', 'shrine_alcove'],
+  4: ['relic_cache', 'lore_vault', 'shrine_alcove'],
+  5: ['lore_vault', 'shrine_alcove', 'relic_cache'],
+};
+
+interface SecretChamberShape {
+  readonly depth: number;
+  readonly span: number;
+  readonly lateralOffset: number;
+  readonly sizeGroup: 0 | 1 | 2;
+  readonly shapeRank: number;
+}
+
+function buildSecretChamberShapeList(
+  style: 0 | 1 | 2,
+  flipLateral: boolean,
+): readonly SecretChamberShape[] {
+  const o2a = flipLateral ? -1 : 0;
+  const o2b = flipLateral ? 0 : -1;
+  const o3a = flipLateral ? -2 : 0;
+  const o3b = flipLateral ? 0 : -2;
+  const fallbacks: readonly SecretChamberShape[] = [
+    { depth: 2, span: 1, lateralOffset: 0, sizeGroup: 1, shapeRank: 4 },
+    { depth: 1, span: 2, lateralOffset: o2a, sizeGroup: 1, shapeRank: 5 },
+    { depth: 1, span: 2, lateralOffset: o2b, sizeGroup: 1, shapeRank: 5 },
+    { depth: 1, span: 1, lateralOffset: 0, sizeGroup: 2, shapeRank: 6 },
+  ];
+  if (style === 1) {
+    return [
+      { depth: 3, span: 2, lateralOffset: o2a, sizeGroup: 0, shapeRank: 0 },
+      { depth: 3, span: 2, lateralOffset: o2b, sizeGroup: 0, shapeRank: 0 },
+      { depth: 2, span: 3, lateralOffset: -1, sizeGroup: 0, shapeRank: 1 },
+      { depth: 2, span: 2, lateralOffset: o2a, sizeGroup: 0, shapeRank: 2 },
+      { depth: 2, span: 2, lateralOffset: o2b, sizeGroup: 0, shapeRank: 2 },
+      { depth: 2, span: 3, lateralOffset: o3a, sizeGroup: 0, shapeRank: 3 },
+      { depth: 2, span: 3, lateralOffset: o3b, sizeGroup: 0, shapeRank: 3 },
+      ...fallbacks,
+    ];
+  }
+  if (style === 2) {
+    return [
+      { depth: 2, span: 2, lateralOffset: o2a, sizeGroup: 0, shapeRank: 0 },
+      { depth: 2, span: 2, lateralOffset: o2b, sizeGroup: 0, shapeRank: 0 },
+      { depth: 2, span: 3, lateralOffset: -1, sizeGroup: 0, shapeRank: 1 },
+      { depth: 3, span: 2, lateralOffset: o2a, sizeGroup: 0, shapeRank: 2 },
+      { depth: 3, span: 2, lateralOffset: o2b, sizeGroup: 0, shapeRank: 2 },
+      { depth: 2, span: 3, lateralOffset: o3a, sizeGroup: 0, shapeRank: 3 },
+      { depth: 2, span: 3, lateralOffset: o3b, sizeGroup: 0, shapeRank: 3 },
+      ...fallbacks,
+    ];
+  }
+  return [
+    { depth: 2, span: 3, lateralOffset: -1, sizeGroup: 0, shapeRank: 0 },
+    { depth: 3, span: 2, lateralOffset: o2a, sizeGroup: 0, shapeRank: 1 },
+    { depth: 3, span: 2, lateralOffset: o2b, sizeGroup: 0, shapeRank: 1 },
+    { depth: 2, span: 3, lateralOffset: o3a, sizeGroup: 0, shapeRank: 2 },
+    { depth: 2, span: 3, lateralOffset: o3b, sizeGroup: 0, shapeRank: 2 },
+    { depth: 2, span: 2, lateralOffset: o2a, sizeGroup: 0, shapeRank: 3 },
+    { depth: 2, span: 2, lateralOffset: o2b, sizeGroup: 0, shapeRank: 3 },
+    ...fallbacks,
+  ];
+}
+
+const SECRET_CHAMBER_SHAPE_TABLES: readonly (readonly SecretChamberShape[])[] = [
+  buildSecretChamberShapeList(0, false),
+  buildSecretChamberShapeList(0, true),
+  buildSecretChamberShapeList(1, false),
+  buildSecretChamberShapeList(1, true),
+  buildSecretChamberShapeList(2, false),
+  buildSecretChamberShapeList(2, true),
+];
+
+function computeSecretRoomLayoutHash(
+  floorIndex: number,
+  roomCount: number,
+  playerPos: Point,
+  stairsPos: Point,
+  crackedWallPos: Point,
+  chamberSize: number,
+): number {
+  let h = 2166136261;
+  const mix = (v: number): void => {
+    h ^= v | 0;
+    h = Math.imul(h, 16777619);
+  };
+  mix(floorIndex);
+  mix(roomCount);
+  mix(playerPos.x);
+  mix(playerPos.y);
+  mix(stairsPos.x);
+  mix(stairsPos.y);
+  mix(crackedWallPos.x);
+  mix(crackedWallPos.y);
+  mix(chamberSize);
+  mix(0x53454352);
+  h ^= h >>> 16;
+  h = Math.imul(h, 0x85ebca6b);
+  h ^= h >>> 13;
+  h = Math.imul(h, 0xc2b2ae35);
+  h ^= h >>> 16;
+  return h >>> 0;
+}
+
+function selectSecretRoomKind(
+  floorIndex: number,
+  layoutHash: number,
+): SecretRoomKind {
+  const pool = SECRET_ROOM_KIND_POOLS[normalizeCampaignFloor(floorIndex)];
+  const idx = (layoutHash >>> 0) % pool.length;
+  return pool[idx] ?? 'relic_cache';
 }
 
 /**
@@ -3394,6 +3513,9 @@ export function generateDungeonFloor(
               sanctuaryList.some((s) => pointInRoom(s.pos, r)),
             )
           : [];
+      const singleDoorwaySanctuaryRooms = sanctuaryRooms.filter(
+        (r) => countRoomDoorways(tiles, width, height, r) <= 1,
+      );
       const protectedShrineRooms = finalizedRooms.filter(
         (r) =>
           r.kind === 'shrine' || shrines.some((s) => pointInRoom(s.pos, r)),
@@ -3416,6 +3538,7 @@ export function generateDungeonFloor(
       type CorridorDoorwayFallback =
         | 'none'
         | 'stairs_only'
+        | 'stairs_or_shrine'
         | 'stairs_or_sanctuary'
         | 'non_spawn';
 
@@ -3787,16 +3910,23 @@ export function generateDungeonFloor(
                 const isBlockedCorridorDoorway =
                   tile === 'corridor' &&
                   (isOrthogonallyAdjacentToRoom(p, spawnRoom) ||
-                    (doorwayFallback !== 'non_spawn' &&
+                    ((doorwayFallback !== 'non_spawn' ||
+                      candidate.realDegree <= 1) &&
                       isOrthogonallyAdjacentToRoom(p, candidate.room)) ||
+                    singleDoorwaySanctuaryRooms.some((r) =>
+                      isOrthogonallyAdjacentToRoom(p, r),
+                    ) ||
+                    ((doorwayFallback === 'none' ||
+                      doorwayFallback === 'stairs_only' ||
+                      doorwayFallback === 'stairs_or_shrine') &&
+                      sanctuaryRooms.some((r) =>
+                        isOrthogonallyAdjacentToRoom(p, r),
+                      )) ||
                     ((doorwayFallback === 'none' ||
                       doorwayFallback === 'stairs_only') &&
-                      (sanctuaryRooms.some((r) =>
+                      protectedShrineRooms.some((r) =>
                         isOrthogonallyAdjacentToRoom(p, r),
-                      ) ||
-                        protectedShrineRooms.some((r) =>
-                          isOrthogonallyAdjacentToRoom(p, r),
-                        ))) ||
+                      )) ||
                     (doorwayFallback === 'none' &&
                       isOrthogonallyAdjacentToRoom(p, stairsRoom)));
                 if (
@@ -3985,11 +4115,13 @@ export function generateDungeonFloor(
       // Compact-map last-resort tiered fallback (width <= 24 && height <= 18): when
       // 1-2 tile corridors leave zero non-doorway external sentinel tiles across all
       // top-tier candidates, relax doorway protection in strict severity order
-      // (stairs -> sanctuary/shrine -> vault, never spawn) so compact vaults stay guarded
-      // without placing sentinels on Vault/Sanctuary/Shrine doorways when cleaner options exist.
+      // (stairs -> shrine -> multi-door sanctuary -> multi-door vault, never spawn,
+      // single-door sanctuary, or single-door vault) so compact vaults stay guarded
+      // without sealing single-doorway rooms or blocking sanctuaries over shrines.
       if (!foundGuardable && width <= 24 && height <= 18) {
         const compactFallbacks: readonly CorridorDoorwayFallback[] = [
           'stairs_only',
+          'stairs_or_shrine',
           'stairs_or_sanctuary',
           'non_spawn',
         ];
@@ -5290,6 +5422,417 @@ export function generateDungeonFloor(
     traps = placedTraps;
   }
 
+  // 9.7 (post-trap). Optional deterministic breakable-wall secret room generation
+  // (zero extra RNG; omitted unless opted in). Runs after Step 10 so traps retain
+  // 100% toggle parity and crackedWallPos is verified jointly trap-free & non-elite.
+  let secretRooms: readonly SecretRoomNode[] | undefined;
+  if (config?.includeSecretRoom === true) {
+    const totalTiles = width * height;
+    const inAnyRoom = new Uint8Array(totalTiles);
+    const roomIdxByTile = new Int32Array(totalTiles);
+    roomIdxByTile.fill(-1);
+    const safeBlocked = new Uint8Array(totalTiles);
+
+    for (let ri = 0; ri < outputRooms.length; ri++) {
+      const room = outputRooms[ri];
+      if (room === undefined) continue;
+      const rx0 = Math.max(0, room.x);
+      const ry0 = Math.max(0, room.y);
+      const rx1 = Math.min(width, room.x + room.width);
+      const ry1 = Math.min(height, room.y + room.height);
+      const isEliteRoom = room.kind === 'elite';
+      for (let ry = ry0; ry < ry1; ry++) {
+        const rowOff = ry * width;
+        for (let rx = rx0; rx < rx1; rx++) {
+          const idx = rowOff + rx;
+          inAnyRoom[idx] = 1;
+          roomIdxByTile[idx] = ri;
+          if (isEliteRoom) {
+            safeBlocked[idx] = 1;
+          }
+        }
+      }
+    }
+
+    if (traps !== undefined) {
+      for (const trap of traps) {
+        if (!trap.triggered && !trap.disarmed) {
+          const tIdx = trap.pos.y * width + trap.pos.x;
+          if (tIdx >= 0 && tIdx < totalTiles) {
+            safeBlocked[tIdx] = 1;
+          }
+        }
+      }
+    }
+
+    // Joint trap-free + non-elite reachability from playerPos guarantees
+    // trap-free bypass, elite-room bypass, and joint trap+elite bypass.
+    const safeReachable = new Uint8Array(totalTiles);
+    const startIdx = playerPos.y * width + playerPos.x;
+    const startTile = tiles[startIdx];
+    if (
+      startIdx >= 0 &&
+      startIdx < totalTiles &&
+      startTile !== undefined &&
+      startTile !== 'wall' &&
+      safeBlocked[startIdx] === 0
+    ) {
+      const bfsQueue = new Int32Array(totalTiles);
+      let head = 0;
+      let tail = 0;
+      safeReachable[startIdx] = 1;
+      bfsQueue[tail++] = startIdx;
+
+      while (head < tail) {
+        const cur = bfsQueue[head++];
+        if (cur === undefined) break;
+        const cx = cur % width;
+        const cy = Math.trunc(cur / width);
+
+        for (const d of CARDINAL_DIRS) {
+          const nx = cx + d.x;
+          const ny = cy + d.y;
+          if (nx < 0 || nx >= width || ny < 0 || ny >= height) {
+            continue;
+          }
+          const nIdx = ny * width + nx;
+          if (safeReachable[nIdx] === 1 || safeBlocked[nIdx] === 1) {
+            continue;
+          }
+          const nt = tiles[nIdx];
+          if (nt === undefined || nt === 'wall') {
+            continue;
+          }
+          safeReachable[nIdx] = 1;
+          bfsQueue[tail++] = nIdx;
+        }
+      }
+    }
+
+    let maxWalkDist = 0;
+    for (let i = 0; i < distFromSpawn.length; i++) {
+      const d = distFromSpawn[i] ?? -1;
+      if (d > maxWalkDist) {
+        maxWalkDist = d;
+      }
+    }
+
+    interface SecretRoomCandidate {
+      readonly crackedWallPos: Point;
+      readonly rx0: number;
+      readonly rx1: number;
+      readonly ry0: number;
+      readonly ry1: number;
+      readonly dirIdx: number;
+      readonly outsideSpawnAndStairs: 0 | 1 | 2;
+      readonly sizeGroup: 0 | 1 | 2;
+      readonly entryUnoccupied: 0 | 1;
+      readonly hiddenAtTurn0: 0 | 1;
+      readonly entryKindRank: 0 | 1;
+      readonly shapeRank: number;
+      readonly targetDistBucket: number;
+      readonly spatialHash: number;
+    }
+
+    let bestCandidate: SecretRoomCandidate | undefined;
+    const isBetterCandidate = (
+      cand: SecretRoomCandidate,
+      best: SecretRoomCandidate | undefined,
+    ): boolean => {
+      if (best === undefined) return true;
+      if (cand.outsideSpawnAndStairs !== best.outsideSpawnAndStairs) {
+        return cand.outsideSpawnAndStairs < best.outsideSpawnAndStairs;
+      }
+      if (cand.sizeGroup !== best.sizeGroup) {
+        return cand.sizeGroup < best.sizeGroup;
+      }
+      if (cand.entryUnoccupied !== best.entryUnoccupied) {
+        return cand.entryUnoccupied < best.entryUnoccupied;
+      }
+      if (cand.hiddenAtTurn0 !== best.hiddenAtTurn0) {
+        return cand.hiddenAtTurn0 < best.hiddenAtTurn0;
+      }
+      if (cand.entryKindRank !== best.entryKindRank) {
+        return cand.entryKindRank < best.entryKindRank;
+      }
+      if (cand.shapeRank !== best.shapeRank) {
+        return cand.shapeRank < best.shapeRank;
+      }
+      if (cand.targetDistBucket !== best.targetDistBucket) {
+        return cand.targetDistBucket < best.targetDistBucket;
+      }
+      if (cand.spatialHash !== best.spatialHash) {
+        return cand.spatialHash < best.spatialHash;
+      }
+      if (cand.crackedWallPos.y !== best.crackedWallPos.y) {
+        return cand.crackedWallPos.y < best.crackedWallPos.y;
+      }
+      if (cand.crackedWallPos.x !== best.crackedWallPos.x) {
+        return cand.crackedWallPos.x < best.crackedWallPos.x;
+      }
+      return cand.dirIdx < best.dirIdx;
+    };
+
+    const floorShapeStyle =
+      computeSecretRoomLayoutHash(
+        floorIndex,
+        outputRooms.length,
+        playerPos,
+        stairsPos,
+        { x: width, y: height },
+        0,
+      ) % 3;
+    const shapeTableEven =
+      SECRET_CHAMBER_SHAPE_TABLES[floorShapeStyle * 2] ??
+      SECRET_CHAMBER_SHAPE_TABLES[0] ??
+      [];
+    const shapeTableOdd =
+      SECRET_CHAMBER_SHAPE_TABLES[floorShapeStyle * 2 + 1] ?? shapeTableEven;
+
+    for (let wy = 1; wy <= height - 2; wy++) {
+      const rowOff = wy * width;
+      for (let wx = 1; wx <= width - 2; wx++) {
+        const cwIdx = rowOff + wx;
+        if (
+          tiles[cwIdx] !== 'wall' ||
+          inAnyRoom[cwIdx] !== 0 ||
+          occupied[cwIdx] !== 0
+        ) {
+          continue;
+        }
+
+        for (let dirIdx = 0; dirIdx < CARDINAL_DIRS.length; dirIdx++) {
+          const dir = CARDINAL_DIRS[dirIdx];
+          if (dir === undefined) continue;
+          const dx = dir.x;
+          const dy = dir.y;
+          const mainX = wx - dx;
+          const mainY = wy - dy;
+          const mainIdx = mainY * width + mainX;
+          const mainTile = tiles[mainIdx];
+          if (
+            (mainTile !== 'floor' && mainTile !== 'corridor') ||
+            safeReachable[mainIdx] !== 1
+          ) {
+            continue;
+          }
+
+          // Perpendicular flanks must both be solid walls outside any room.
+          const perpX = -dy;
+          const perpY = dx;
+          const flankAIdx = (wy + perpY) * width + (wx + perpX);
+          const flankBIdx = (wy - perpY) * width + (wx - perpX);
+          if (
+            tiles[flankAIdx] !== 'wall' ||
+            inAnyRoom[flankAIdx] !== 0 ||
+            tiles[flankBIdx] !== 'wall' ||
+            inAnyRoom[flankBIdx] !== 0
+          ) {
+            continue;
+          }
+
+          // Forward tile into chamber must be strictly interior solid rock outside all rooms.
+          const entryX = wx + dx;
+          const entryY = wy + dy;
+          if (
+            entryX < 1 ||
+            entryX > width - 2 ||
+            entryY < 1 ||
+            entryY > height - 2
+          ) {
+            continue;
+          }
+          const entryIdx = entryY * width + entryX;
+          if (
+            tiles[entryIdx] !== 'wall' ||
+            inAnyRoom[entryIdx] !== 0 ||
+            occupied[entryIdx] !== 0 ||
+            visible[entryIdx] === true
+          ) {
+            continue;
+          }
+
+          // Pick the highest-ranked rectangular chamber shape for this floor's
+          // deterministic cozy silhouette style (2x3 wide, 3x2 deep, or 2x2 square)
+          // that satisfies the strict 8-way perimeter seal behind crackedWallPos.
+          let matchedShape: SecretChamberShape | undefined;
+          let matchedRx0 = 0;
+          let matchedRx1 = 0;
+          let matchedRy0 = 0;
+          let matchedRy1 = 0;
+          const shapesForCandidate =
+            ((wx ^ wy ^ dirIdx ^ floorIndex) & 1) === 0
+              ? shapeTableEven
+              : shapeTableOdd;
+
+          for (const shape of shapesForCandidate) {
+            const ax = wx + dx + perpX * shape.lateralOffset;
+            const ay = wy + dy + perpY * shape.lateralOffset;
+            const bx =
+              wx +
+              dx * shape.depth +
+              perpX * (shape.lateralOffset + shape.span - 1);
+            const by =
+              wy +
+              dy * shape.depth +
+              perpY * (shape.lateralOffset + shape.span - 1);
+            const rx0 = ax < bx ? ax : bx;
+            const rx1 = ax > bx ? ax : bx;
+            const ry0 = ay < by ? ay : by;
+            const ry1 = ay > by ? ay : by;
+
+            if (rx0 < 1 || rx1 > width - 2 || ry0 < 1 || ry1 > height - 2) {
+              continue;
+            }
+
+            let valid = true;
+            for (let py = ry0 - 1; py <= ry1 + 1 && valid; py++) {
+              const pRowOff = py * width;
+              const insideY = py >= ry0 && py <= ry1;
+              for (let px = rx0 - 1; px <= rx1 + 1; px++) {
+                const pIdx = pRowOff + px;
+                const insideX = px >= rx0 && px <= rx1;
+                if (insideX && insideY) {
+                  if (
+                    tiles[pIdx] !== 'wall' ||
+                    inAnyRoom[pIdx] !== 0 ||
+                    occupied[pIdx] !== 0 ||
+                    visible[pIdx] === true
+                  ) {
+                    valid = false;
+                    break;
+                  }
+                } else {
+                  if (pIdx === cwIdx) {
+                    continue;
+                  }
+                  if (tiles[pIdx] !== 'wall' || inAnyRoom[pIdx] !== 0) {
+                    valid = false;
+                    break;
+                  }
+                }
+              }
+            }
+
+            if (valid) {
+              matchedShape = shape;
+              matchedRx0 = rx0;
+              matchedRx1 = rx1;
+              matchedRy0 = ry0;
+              matchedRy1 = ry1;
+              break;
+            }
+          }
+
+          if (matchedShape === undefined) {
+            continue;
+          }
+
+          const mainRoomIdx = roomIdxByTile[mainIdx] ?? -1;
+          const mainRoom = mainRoomIdx >= 0 ? outputRooms[mainRoomIdx] : undefined;
+          let outsideSpawnAndStairs: 0 | 1 | 2 = 0;
+          if (mainRoom !== undefined) {
+            if (mainRoom.id === spawnRoom.id) {
+              outsideSpawnAndStairs = 2;
+            } else if (mainRoom.id === stairsRoom.id) {
+              outsideSpawnAndStairs = 1;
+            }
+          }
+          const entryKindRank: 0 | 1 =
+            mainRoom !== undefined && mainTile === 'floor' ? 0 : 1;
+          const entryUnoccupied: 0 | 1 = occupied[mainIdx] === 0 ? 0 : 1;
+          const hiddenAtTurn0: 0 | 1 = visible[cwIdx] === true ? 1 : 0;
+          const walkDist = distFromSpawn[mainIdx] ?? 0;
+          const targetDistBucket = Math.floor(
+            Math.abs(walkDist * 2 - maxWalkDist) / 4,
+          );
+          const spatialHash =
+            (Math.imul(wx, 73856093) ^
+              Math.imul(wy, 19349663) ^
+              Math.imul(dirIdx + 1, 83492791) ^
+              Math.imul(floorIndex, 2971215073) ^
+              Math.imul((playerPos.x << 8) ^ playerPos.y, 16777619) ^
+              Math.imul((stairsPos.x << 8) ^ stairsPos.y, 2654435761)) >>>
+            0;
+
+          const cand: SecretRoomCandidate = {
+            crackedWallPos: { x: wx, y: wy },
+            rx0: matchedRx0,
+            rx1: matchedRx1,
+            ry0: matchedRy0,
+            ry1: matchedRy1,
+            dirIdx,
+            outsideSpawnAndStairs,
+            sizeGroup: matchedShape.sizeGroup,
+            entryUnoccupied,
+            hiddenAtTurn0,
+            entryKindRank,
+            shapeRank: matchedShape.shapeRank,
+            targetDistBucket,
+            spatialHash,
+          };
+
+          if (isBetterCandidate(cand, bestCandidate)) {
+            bestCandidate = cand;
+          }
+        }
+      }
+    }
+
+    if (bestCandidate !== undefined) {
+      const chamberTiles: Point[] = [];
+      let rewardPos: Point | undefined;
+      let maxRewardDist = -1;
+      for (let cy = bestCandidate.ry0; cy <= bestCandidate.ry1; cy++) {
+        const cRowOff = cy * width;
+        for (let cx = bestCandidate.rx0; cx <= bestCandidate.rx1; cx++) {
+          const cIdx = cRowOff + cx;
+          tiles[cIdx] = 'floor';
+          occupied[cIdx] = 1;
+          const ct: Point = { x: cx, y: cy };
+          chamberTiles.push(ct);
+          const d = manhattan(ct, bestCandidate.crackedWallPos);
+          if (
+            rewardPos === undefined ||
+            d > maxRewardDist ||
+            (d === maxRewardDist &&
+              (cy < rewardPos.y || (cy === rewardPos.y && cx < rewardPos.x)))
+          ) {
+            maxRewardDist = d;
+            rewardPos = ct;
+          }
+        }
+      }
+
+      if (rewardPos !== undefined) {
+        const layoutHash = computeSecretRoomLayoutHash(
+          floorIndex,
+          outputRooms.length,
+          playerPos,
+          stairsPos,
+          bestCandidate.crackedWallPos,
+          chamberTiles.length,
+        );
+        const kind = selectSecretRoomKind(floorIndex, layoutHash);
+        secretRooms = [
+          {
+            id: `secret-${floorIndex}-0`,
+            crackedWallPos: bestCandidate.crackedWallPos,
+            pos: rewardPos,
+            chamberTiles,
+            kind,
+            revealed: false,
+            claimed: false,
+          },
+        ];
+      } else {
+        secretRooms = [];
+      }
+    } else {
+      secretRooms = [];
+    }
+  }
+
   return {
     width,
     height,
@@ -5307,6 +5850,7 @@ export function generateDungeonFloor(
     ...(altars !== undefined ? { altars } : {}),
     ...(eliteTrials !== undefined ? { eliteTrials } : {}),
     ...(traps !== undefined ? { traps } : {}),
+    ...(secretRooms !== undefined ? { secretRooms } : {}),
     visionRadius,
     visible,
     explored,

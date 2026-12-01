@@ -217,11 +217,24 @@ class FakeEl {
   public getContext(): CanvasRenderingContext2D {
     const noop = () => {};
     let alpha = 1;
+    const alphaStack: number[] = [];
     return new Proxy(
       {},
       {
         get(_t, prop) {
           if (prop === 'globalAlpha') return alpha;
+          if (prop === 'save') {
+            return () => {
+              alphaStack.push(alpha);
+            };
+          }
+          if (prop === 'restore') {
+            return () => {
+              if (alphaStack.length > 0) {
+                alpha = alphaStack.pop()!;
+              }
+            };
+          }
           if (prop === 'createLinearGradient' || prop === 'createRadialGradient') {
             return () => ({ addColorStop: noop });
           }

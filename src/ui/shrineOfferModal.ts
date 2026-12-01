@@ -388,6 +388,15 @@ export function mountShrineOfferModal(
         continue;
       }
       signature += `${SIG_RECORD}${opt.id}${SIG_FIELD}${opt.name}${SIG_FIELD}${opt.category}${SIG_FIELD}${opt.upside}${SIG_FIELD}${opt.downside}`;
+      const previews = Array.isArray(opt.synergyPreviews) ? opt.synergyPreviews : [];
+      signature += `${SIG_FIELD}${previews.length}`;
+      for (let j = 0; j < previews.length; j += 1) {
+        const preview = previews[j];
+        if (preview === undefined) {
+          continue;
+        }
+        signature += `${SIG_FIELD}${preview.tag}:${preview.willActivateTier ?? 0}:${preview.currentCount}:${preview.nextCount}:${preview.threshold}:${preview.chipLabel}:${preview.bonusSummary}`;
+      }
     }
 
     if (!wasOpen && typeof document !== 'undefined') {
@@ -427,9 +436,14 @@ export function mountShrineOfferModal(
         continue;
       }
       const optionIndex = i;
-      const categoryLabel = RELIC_CATEGORY_LABELS[relic.category] ?? '战斗遗物';
+      const isKnownCategory = Object.prototype.hasOwnProperty.call(
+        RELIC_CATEGORY_LABELS,
+        relic.category,
+      );
+      const safeCategory = isKnownCategory ? relic.category : 'combat';
+      const categoryLabel = RELIC_CATEGORY_LABELS[safeCategory];
 
-      const card = createEl('button', `nc-shrine-card nc-shrine-card--${relic.category}`);
+      const card = createEl('button', `nc-shrine-card nc-shrine-card--${safeCategory}`);
       card.type = 'button';
       card.dataset.optionIndex = String(optionIndex);
       card.dataset.relicId = relic.id;
@@ -438,11 +452,56 @@ export function mountShrineOfferModal(
       const cardHead = createEl('div', 'nc-shrine-card-head');
       cardHead.appendChild(createEl('span', 'nc-shrine-key nc-num', `[${optionIndex + 1}]`));
       cardHead.appendChild(
-        createEl('span', `nc-shrine-cat nc-shrine-cat--${relic.category}`, categoryLabel),
+        createEl('span', `nc-shrine-cat nc-shrine-cat--${safeCategory}`, categoryLabel),
       );
       card.appendChild(cardHead);
 
       card.appendChild(createEl('div', 'nc-shrine-name', relic.name));
+
+      const previews = Array.isArray(relic.synergyPreviews) ? relic.synergyPreviews : [];
+      if (previews.length > 0) {
+        const synergyRow = createEl('div', 'nc-shrine-synergy-row');
+        for (let j = 0; j < previews.length; j += 1) {
+          const preview = previews[j];
+          if (preview === undefined) {
+            continue;
+          }
+          const modifierClass =
+            preview.willActivateTier === 2
+              ? ' nc-shrine-synergy-chip--max'
+              : preview.willActivateTier === 1
+                ? ' nc-shrine-synergy-chip--activate'
+                : '';
+          const fallbackLabel =
+            preview.willActivateTier === 2
+              ? `${preview.tagLabel} ${preview.currentCount}→${preview.nextCount} · 升格极鸣`
+              : preview.willActivateTier === 1
+                ? `${preview.tagLabel} ${preview.currentCount}→${preview.nextCount} · 激活共鸣`
+                : `${preview.tagLabel} ${preview.currentCount}→${preview.nextCount}（差1共鸣）`;
+          const chipText =
+            typeof preview.chipLabel === 'string' && preview.chipLabel.trim().length > 0
+              ? preview.chipLabel.trim()
+              : fallbackLabel;
+          const chip = createEl(
+            'span',
+            `nc-shrine-synergy-chip${modifierClass} nc-num`,
+            chipText,
+          );
+          chip.dataset.synergyTag = preview.tag;
+          if (preview.willActivateTier !== null) {
+            chip.dataset.activateTier = String(preview.willActivateTier);
+          }
+          const bonusText =
+            typeof preview.bonusSummary === 'string' && preview.bonusSummary.trim().length > 0
+              ? preview.bonusSummary.trim()
+              : '';
+          chip.title = bonusText.length > 0 ? `${chipText}：${bonusText}` : chipText;
+          synergyRow.appendChild(chip);
+        }
+        if (synergyRow.children.length > 0) {
+          card.appendChild(synergyRow);
+        }
+      }
 
       const effectsBox = createEl('div', 'nc-shrine-effects');
 

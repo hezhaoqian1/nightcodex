@@ -98,10 +98,11 @@ function safeInt(value: number, min = 0): number {
 }
 
 function buildOfferSignature(offer: AltarOfferModalView): string {
+  const previews = Array.isArray(offer.memberPreviews) ? offer.memberPreviews : [];
   const parts: string[] = [
     offer.altarId,
     String(offer.floor),
-    offer.kind,
+    String(offer.kind ?? ''),
     String(offer.hpCostPct),
     String(offer.livingCount),
     String(offer.totalHpSacrificed),
@@ -109,10 +110,10 @@ function buildOfferSignature(offer: AltarOfferModalView): string {
     offer.blessingHeadline,
     offer.blessingDetail,
     offer.fallbackNote ?? '',
-    String(offer.memberPreviews.length),
+    String(previews.length),
   ];
-  for (let i = 0; i < offer.memberPreviews.length; i += 1) {
-    const m = offer.memberPreviews[i];
+  for (let i = 0; i < previews.length; i += 1) {
+    const m = previews[i];
     if (!m) {
       continue;
     }
@@ -437,11 +438,12 @@ export function mountAltarOfferModal(
       ),
     );
 
-    if (offer.memberPreviews.length > 0) {
+    const previews = Array.isArray(offer.memberPreviews) ? offer.memberPreviews : [];
+    if (previews.length > 0) {
       const stripParts: string[] = [];
       const tooltipParts: string[] = [];
-      for (let i = 0; i < offer.memberPreviews.length; i += 1) {
-        const member = offer.memberPreviews[i];
+      for (let i = 0; i < previews.length; i += 1) {
+        const member = previews[i];
         if (!member) {
           continue;
         }
@@ -552,7 +554,9 @@ export function mountAltarOfferModal(
     const prevFocusedIdx = currentOptionButtons.indexOf(activeBeforeRender as HTMLButtonElement);
     const hadFocusOnLeave = activeBeforeRender === leaveBtn;
 
-    const kindMeta = ALTAR_KIND_META[offer.kind] ?? ALTAR_KIND_META.vitality_pact;
+    const kindMeta = Object.prototype.hasOwnProperty.call(ALTAR_KIND_META, offer.kind)
+      ? ALTAR_KIND_META[offer.kind]!
+      : ALTAR_KIND_META.vitality_pact;
     const safeFloor = safeInt(offer.floor, 1);
     const safePct = safeInt(offer.hpCostPct, 0);
     const safeLiving = safeInt(offer.livingCount, 0);

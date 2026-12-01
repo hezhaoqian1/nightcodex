@@ -21,6 +21,7 @@ import {
 } from '../render/bossStage';
 import { CLAN_LABELS, ELEMENT_LABELS } from '../render/palette';
 import type {
+  ActiveRelicSynergy,
   AffixDef,
   BattleRow,
   BattleState,
@@ -31,10 +32,19 @@ import type {
   CreatureInstance,
   Direction,
   Element,
+  EliteTrialKind,
+  EliteTrialRewardKind,
   EnemyIntent,
   PactConditionDef,
   PactFactors,
   RelicDef,
+  RelicInstance,
+  RelicSynergyAggregatedBonus,
+  RelicSynergyEvaluation,
+  RelicSynergyTag,
+  RelicSynergyTier,
+  RelicSynergyTierBonus,
+  RelicSynergyTierRule,
   RunState,
   SimEvent,
   SimSkillEffect,
@@ -59,16 +69,21 @@ import type {
   CodexSkillSummaryView,
   CodexView,
   DungeonView,
+  EliteTrialOfferView,
   EnemyIntentView,
   FloorTelemetryView,
   FloorThemeView,
   FogState,
   MinimapCellView,
   NewlyBoundBeastView,
+  RelicOfferSynergyPreview,
+  RelicSynergyBadgeView,
+  RelicSynergyTagView,
   RelicView,
   RoomMarker,
   SanctuaryPromptView,
   SettlementView,
+  ShrineOfferOptionView,
   ShrineOfferView,
   SkillImpactPreviewView,
   SkillMatchupTone,
@@ -7051,6 +7066,22 @@ function projectDungeon(state: RunState): DungeonView {
       altarUnspent += 1;
     }
   }
+  const eliteTrials =
+    state.eliteTrialMode === true &&
+    rawDungeon !== null &&
+    Array.isArray(rawDungeon.eliteTrials)
+      ? rawDungeon.eliteTrials
+      : [];
+  let eliteTrialUnresolved = 0;
+  for (let i = 0; i < eliteTrials.length; i += 1) {
+    const trial = eliteTrials[i];
+    if (!isRecord(trial) || trial.resolved === true || !isRecord(trial.pos)) continue;
+    const trialIdx = toCellIdx(trial.pos.x, trial.pos.y);
+    if (trialIdx >= 0 && (explored[trialIdx] === true || visible[trialIdx] === true)) {
+      markerGrid[trialIdx] = 'elite';
+      eliteTrialUnresolved += 1;
+    }
+  }
   const encounters =
     rawDungeon !== null && Array.isArray(rawDungeon.encounters) ? rawDungeon.encounters : [];
 
@@ -7112,7 +7143,13 @@ function projectDungeon(state: RunState): DungeonView {
 
   const baseFloorTelemetry = computeFloorTelemetry(rawDungeon as RunState['dungeon'] | null);
   const floorTelemetry: FloorTelemetryView =
-    altarUnspent > 0 ? { ...baseFloorTelemetry, altarUnspent } : baseFloorTelemetry;
+    altarUnspent > 0 || eliteTrialUnresolved > 0
+      ? {
+          ...baseFloorTelemetry,
+          ...(altarUnspent > 0 ? { altarUnspent } : {}),
+          ...(eliteTrialUnresolved > 0 ? { eliteTrialUnresolved } : {}),
+        }
+      : baseFloorTelemetry;
   const safeFloor =
     typeof state.floor === 'number' && Number.isFinite(state.floor)
       ? Math.max(1, Math.floor(state.floor))
@@ -7167,6 +7204,7 @@ function projectRelics(state: RunState, index: ContentIndex): readonly RelicView
   if (!Array.isArray(state.relics)) {
     return [];
   }
+  const synergyEnabled = state.relicSynergyMode === true;
   const out: RelicView[] = [];
   for (let i = 0; i < state.relics.length; i += 1) {
     const inst = state.relics[i];
@@ -7176,6 +7214,7 @@ function projectRelics(state: RunState, index: ContentIndex): readonly RelicView
       typeof inst.charges === 'number' && Number.isFinite(inst.charges) ? inst.charges : 0;
     const hasMaxCharges =
       typeof inst.maxCharges === 'number' && Number.isFinite(inst.maxCharges);
+    const synergyTags = synergyEnabled ? extractCanonicalRelicSynergyTags(def) : [];
     out.push({
       id: inst.id,
       name: def?.name ?? inst.id,
@@ -7184,16 +7223,531 @@ function projectRelics(state: RunState, index: ContentIndex): readonly RelicView
       downside: def?.downsideSummary ?? '无额外代价',
       charges: hasMaxCharges ? chargesNum : chargesNum > 0 ? chargesNum : null,
       active: Boolean(inst.active),
+      ...(synergyTags.length > 0 ? { synergyTags } : {}),
     });
   }
   return out;
 }
 
+function clampSynergyInt(value: number, min: number, max: number, fallback = 0): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) {
+    const safeFallback = fallback < min ? min : fallback > max ? max : fallback;
+    return safeFallback === 0 ? 0 : safeFallback;
+  }
+  const floored = Math.floor(value);
+  const clamped = floored < min ? min : floored > max ? max : floored;
+  return clamped === 0 ? 0 : clamped;
+}
+
+const RELIC_SYNERGY_TAG_ORDER: readonly RelicSynergyTag[] = Object.freeze([
+  'corrode',
+  'ember',
+  'echo',
+  'seal',
+  'bond',
+  'breaker',
+  'sustain',
+  'burst',
+]);
+
+export const RELIC_SYNERGY_TAG_LABELS: Readonly<Record<RelicSynergyTag, string>> = Object.freeze({
+  corrode: '蚀渊',
+  ember: '残薪',
+  echo: '幽鸣',
+  seal: '刻印',
+  bond: '灵契',
+  breaker: '破盾',
+  sustain: '续命',
+  burst: '迸发',
+});
+
+const RELIC_SYNERGY_TAG_ORDER_INDEX: Readonly<Record<RelicSynergyTag, number>> = Object.freeze({
+  corrode: 0,
+  ember: 1,
+  echo: 2,
+  seal: 3,
+  bond: 4,
+  breaker: 5,
+  sustain: 6,
+  burst: 7,
+});
+
+const RELIC_SYNERGY_TAG_SET: ReadonlySet<string> = new Set<string>(RELIC_SYNERGY_TAG_ORDER);
+
+/**
+ * Pure read-only mirror of `RELIC_SYNERGY_TIER_RULES` (`src/sim/battle/relicSynergy.ts`)
+ * respecting the strict `src/sim/index` import boundary. Parity is locked by tests.
+ */
+const RELIC_SYNERGY_TIER_RULES_VIEW: readonly RelicSynergyTierRule[] = Object.freeze([
+  Object.freeze({ tag: 'corrode', tier: 1, threshold: 2, bonus: Object.freeze({ detonateOffenseBp: 800 }) }),
+  Object.freeze({ tag: 'corrode', tier: 2, threshold: 3, bonus: Object.freeze({ detonateOffenseBp: 1500, offenseBp: 400 }) }),
+  Object.freeze({ tag: 'ember', tier: 1, threshold: 2, bonus: Object.freeze({ offenseBp: 600, selfHpCostDeltaBp: -1500 }) }),
+  Object.freeze({ tag: 'ember', tier: 2, threshold: 3, bonus: Object.freeze({ offenseBp: 1200, selfHpCostDeltaBp: -2500 }) }),
+  Object.freeze({ tag: 'echo', tier: 1, threshold: 2, bonus: Object.freeze({ echoDamageBp: 800, battleStartChargeParty: 1 }) }),
+  Object.freeze({ tag: 'echo', tier: 2, threshold: 3, bonus: Object.freeze({ echoDamageBp: 1500, echoRatioDeltaBp: 1500, battleStartChargeParty: 1 }) }),
+  Object.freeze({ tag: 'seal', tier: 1, threshold: 2, bonus: Object.freeze({ battleStartShieldActive: 5, defenseBp: -500 }) }),
+  Object.freeze({ tag: 'seal', tier: 2, threshold: 3, bonus: Object.freeze({ battleStartShieldActive: 10, defenseBp: -1000 }) }),
+  Object.freeze({ tag: 'bond', tier: 1, threshold: 2, bonus: Object.freeze({ pactBonusBp: 700 }) }),
+  Object.freeze({ tag: 'bond', tier: 2, threshold: 3, bonus: Object.freeze({ pactBonusBp: 1400, battleStartHostilityDelta: -8 }) }),
+  Object.freeze({ tag: 'breaker', tier: 1, threshold: 2, bonus: Object.freeze({ breakWeaknessEnemyStacks: 1, offenseBp: 400 }) }),
+  Object.freeze({ tag: 'breaker', tier: 2, threshold: 3, bonus: Object.freeze({ breakWeaknessEnemyStacks: 2, offenseBp: 900 }) }),
+  Object.freeze({ tag: 'sustain', tier: 1, threshold: 2, bonus: Object.freeze({ floorHealDeltaBp: 800, onHitHealBp: 200 }) }),
+  Object.freeze({ tag: 'sustain', tier: 2, threshold: 3, bonus: Object.freeze({ floorHealDeltaBp: 1500, onHitHealBp: 400 }) }),
+  Object.freeze({ tag: 'burst', tier: 1, threshold: 2, bonus: Object.freeze({ offenseBp: 700, battleStartChargeParty: 1 }) }),
+  Object.freeze({ tag: 'burst', tier: 2, threshold: 3, bonus: Object.freeze({ offenseBp: 1300, battleStartChargeParty: 1, detonateOffenseBp: 500 }) }),
+]);
+
+const RELIC_SYNERGY_RULE_BY_KEY: ReadonlyMap<string, RelicSynergyTierRule> = new Map(
+  RELIC_SYNERGY_TIER_RULES_VIEW.map((rule) => [`${rule.tag}:${String(rule.tier)}`, rule]),
+);
+
+const EMPTY_SYNERGY_COUNTS_VIEW: Readonly<Record<RelicSynergyTag, number>> = Object.freeze({
+  corrode: 0,
+  ember: 0,
+  echo: 0,
+  seal: 0,
+  bond: 0,
+  breaker: 0,
+  sustain: 0,
+  burst: 0,
+});
+
+const EMPTY_SYNERGY_BONUSES_VIEW: RelicSynergyAggregatedBonus = Object.freeze({
+  offenseBp: 0,
+  detonateOffenseBp: 0,
+  defenseBp: 0,
+  echoDamageBp: 0,
+  echoRatioDeltaBp: 0,
+  selfHpCostDeltaBp: 0,
+  pactBonusBp: 0,
+  breakWeaknessEnemyStacks: 0,
+  onHitHealBp: 0,
+  floorHealDeltaBp: 0,
+  battleStartShieldActive: 0,
+  battleStartChargeParty: 0,
+  battleStartHostilityDelta: 0,
+});
+
+const EMPTY_SYNERGY_EVALUATION_VIEW: RelicSynergyEvaluation = Object.freeze({
+  counts: EMPTY_SYNERGY_COUNTS_VIEW,
+  activeTiers: Object.freeze([]),
+  bonuses: EMPTY_SYNERGY_BONUSES_VIEW,
+});
+
+function isCanonicalRelicSynergyTag(tag: string): tag is RelicSynergyTag {
+  return RELIC_SYNERGY_TAG_SET.has(tag);
+}
+
+function resolveRelicSynergyTagLabel(tag: RelicSynergyTag): string {
+  return Object.prototype.hasOwnProperty.call(RELIC_SYNERGY_TAG_LABELS, tag)
+    ? RELIC_SYNERGY_TAG_LABELS[tag]
+    : tag;
+}
+
+/**
+ * Pure read-only mirror of `evaluateRelicSynergies` (`src/sim/battle/relicSynergy.ts`).
+ * Deduplicates by unique active `relic.id` and resolves canonical tags strictly from `content.relics`.
+ */
+export function evaluateRelicSynergiesReadOnly(
+  relics: readonly RelicInstance[] | undefined,
+  content?: ContentPack,
+): RelicSynergyEvaluation {
+  if (
+    !Array.isArray(relics) ||
+    relics.length === 0 ||
+    content === undefined ||
+    !Array.isArray(content.relics) ||
+    content.relics.length === 0
+  ) {
+    return EMPTY_SYNERGY_EVALUATION_VIEW;
+  }
+
+  const defsById = new Map<string, RelicDef>();
+  for (let i = 0; i < content.relics.length; i += 1) {
+    const def = content.relics[i];
+    if (
+      isRecord(def) &&
+      typeof def.id === 'string' &&
+      def.id.length > 0 &&
+      !defsById.has(def.id)
+    ) {
+      defsById.set(def.id, def);
+    }
+  }
+  if (defsById.size === 0) {
+    return EMPTY_SYNERGY_EVALUATION_VIEW;
+  }
+
+  const counts: Record<RelicSynergyTag, number> = {
+    corrode: 0,
+    ember: 0,
+    echo: 0,
+    seal: 0,
+    bond: 0,
+    breaker: 0,
+    sustain: 0,
+    burst: 0,
+  };
+
+  const seenRelicIds = new Set<string>();
+  for (let i = 0; i < relics.length; i += 1) {
+    const relic = relics[i];
+    if (
+      !isRecord(relic) ||
+      relic.active !== true ||
+      typeof relic.id !== 'string' ||
+      relic.id.length === 0
+    ) {
+      continue;
+    }
+    if (seenRelicIds.has(relic.id)) {
+      continue;
+    }
+    seenRelicIds.add(relic.id);
+
+    const def = defsById.get(relic.id);
+    if (def === undefined || !Array.isArray(def.synergyTags) || def.synergyTags.length === 0) {
+      continue;
+    }
+
+    const seenTagsOnRelic = new Set<RelicSynergyTag>();
+    for (let j = 0; j < def.synergyTags.length; j += 1) {
+      const rawTag = def.synergyTags[j];
+      if (
+        typeof rawTag !== 'string' ||
+        !isCanonicalRelicSynergyTag(rawTag) ||
+        seenTagsOnRelic.has(rawTag)
+      ) {
+        continue;
+      }
+      seenTagsOnRelic.add(rawTag);
+      counts[rawTag] += 1;
+    }
+  }
+
+  const activeTiers: ActiveRelicSynergy[] = [];
+  let offenseBp = 0;
+  let detonateOffenseBp = 0;
+  let defenseBp = 0;
+  let echoDamageBp = 0;
+  let echoRatioDeltaBp = 0;
+  let selfHpCostDeltaBp = 0;
+  let pactBonusBp = 0;
+  let breakWeaknessEnemyStacks = 0;
+  let onHitHealBp = 0;
+  let floorHealDeltaBp = 0;
+  let battleStartShieldActive = 0;
+  let battleStartChargeParty = 0;
+  let battleStartHostilityDelta = 0;
+
+  for (let i = 0; i < RELIC_SYNERGY_TAG_ORDER.length; i += 1) {
+    const tag = RELIC_SYNERGY_TAG_ORDER[i]!;
+    const count = counts[tag];
+    if (count < 2) {
+      continue;
+    }
+    const activeTier: RelicSynergyTier = count >= 3 ? 2 : 1;
+    activeTiers.push({
+      tag,
+      count,
+      activeTier,
+      nextThreshold: activeTier === 1 ? 3 : null,
+    });
+    const rule = RELIC_SYNERGY_RULE_BY_KEY.get(`${tag}:${String(activeTier)}`);
+    if (rule === undefined) {
+      continue;
+    }
+    const b = rule.bonus;
+    if (b.offenseBp !== undefined) offenseBp += b.offenseBp;
+    if (b.detonateOffenseBp !== undefined) detonateOffenseBp += b.detonateOffenseBp;
+    if (b.defenseBp !== undefined) defenseBp += b.defenseBp;
+    if (b.echoDamageBp !== undefined) echoDamageBp += b.echoDamageBp;
+    if (b.echoRatioDeltaBp !== undefined) echoRatioDeltaBp += b.echoRatioDeltaBp;
+    if (b.selfHpCostDeltaBp !== undefined) selfHpCostDeltaBp += b.selfHpCostDeltaBp;
+    if (b.pactBonusBp !== undefined) pactBonusBp += b.pactBonusBp;
+    if (b.breakWeaknessEnemyStacks !== undefined) {
+      breakWeaknessEnemyStacks += b.breakWeaknessEnemyStacks;
+    }
+    if (b.onHitHealBp !== undefined) onHitHealBp += b.onHitHealBp;
+    if (b.floorHealDeltaBp !== undefined) floorHealDeltaBp += b.floorHealDeltaBp;
+    if (b.battleStartShieldActive !== undefined) {
+      battleStartShieldActive += b.battleStartShieldActive;
+    }
+    if (b.battleStartChargeParty !== undefined) {
+      battleStartChargeParty += b.battleStartChargeParty;
+    }
+    if (b.battleStartHostilityDelta !== undefined) {
+      battleStartHostilityDelta += b.battleStartHostilityDelta;
+    }
+  }
+
+  if (activeTiers.length === 0) {
+    return {
+      counts,
+      activeTiers: [],
+      bonuses: EMPTY_SYNERGY_BONUSES_VIEW,
+    };
+  }
+
+  return {
+    counts,
+    activeTiers,
+    bonuses: {
+      offenseBp: clampSynergyInt(offenseBp, -7500, 20000),
+      detonateOffenseBp: clampSynergyInt(detonateOffenseBp, -7500, 20000),
+      defenseBp: clampSynergyInt(defenseBp, -7500, 20000),
+      echoDamageBp: clampSynergyInt(echoDamageBp, -7500, 20000),
+      echoRatioDeltaBp: clampSynergyInt(echoRatioDeltaBp, -10000, 20000),
+      selfHpCostDeltaBp: clampSynergyInt(selfHpCostDeltaBp, -7500, 10000),
+      pactBonusBp: clampSynergyInt(pactBonusBp, -5000, 5000),
+      breakWeaknessEnemyStacks: clampSynergyInt(breakWeaknessEnemyStacks, 0, 10),
+      onHitHealBp: clampSynergyInt(onHitHealBp, 0, 5000),
+      floorHealDeltaBp: clampSynergyInt(floorHealDeltaBp, -5000, 5000),
+      battleStartShieldActive: clampSynergyInt(battleStartShieldActive, 0, 10000),
+      battleStartChargeParty: clampSynergyInt(battleStartChargeParty, 0, 10),
+      battleStartHostilityDelta: clampSynergyInt(battleStartHostilityDelta, -1000, 1000),
+    },
+  };
+}
+
+/**
+ * Formats a `RelicSynergyTierBonus` (or aggregated bonus) into a concise Chinese summary
+ * derived strictly from integer basis-point & flat fields (zero hardcoded tag copy).
+ */
+export function formatRelicSynergyBonusSummary(bonus: RelicSynergyTierBonus | undefined): string {
+  if (!isRecord(bonus)) {
+    return '';
+  }
+  const parts: string[] = [];
+  const pushSignedPct = (label: string, rawBp: number | undefined): void => {
+    if (typeof rawBp !== 'number' || !Number.isFinite(rawBp)) return;
+    const pct = bpToDisplayPct(rawBp);
+    if (pct > 0) parts.push(`${label} +${pct}%`);
+    else if (pct < 0) parts.push(`${label} -${Math.abs(pct)}%`);
+  };
+
+  pushSignedPct('全伤', bonus.offenseBp);
+  pushSignedPct('引爆伤', bonus.detonateOffenseBp);
+
+  if (typeof bonus.defenseBp === 'number' && Number.isFinite(bonus.defenseBp)) {
+    const defPct = bpToDisplayPct(bonus.defenseBp);
+    if (defPct < 0) parts.push(`受击减伤 ${Math.abs(defPct)}%`);
+    else if (defPct > 0) parts.push(`承伤 +${defPct}%`);
+  }
+
+  pushSignedPct('回声伤', bonus.echoDamageBp);
+  pushSignedPct('余响倍率', bonus.echoRatioDeltaBp);
+  pushSignedPct('血耗', bonus.selfHpCostDeltaBp);
+  pushSignedPct('结契率', bonus.pactBonusBp);
+
+  if (
+    typeof bonus.breakWeaknessEnemyStacks === 'number' &&
+    Number.isFinite(bonus.breakWeaknessEnemyStacks) &&
+    Math.floor(bonus.breakWeaknessEnemyStacks) > 0
+  ) {
+    parts.push(`破盾附虚弱 +${Math.floor(bonus.breakWeaknessEnemyStacks)}层`);
+  }
+
+  pushSignedPct('命中回血', bonus.onHitHealBp);
+  pushSignedPct('过层休整', bonus.floorHealDeltaBp);
+
+  if (
+    typeof bonus.battleStartShieldActive === 'number' &&
+    Number.isFinite(bonus.battleStartShieldActive) &&
+    Math.floor(bonus.battleStartShieldActive) > 0
+  ) {
+    parts.push(`首发开场护盾 +${Math.floor(bonus.battleStartShieldActive)}`);
+  }
+
+  if (
+    typeof bonus.battleStartChargeParty === 'number' &&
+    Number.isFinite(bonus.battleStartChargeParty) &&
+    Math.floor(bonus.battleStartChargeParty) > 0
+  ) {
+    parts.push(`全队开场充能 +${Math.floor(bonus.battleStartChargeParty)}`);
+  }
+
+  if (
+    typeof bonus.battleStartHostilityDelta === 'number' &&
+    Number.isFinite(bonus.battleStartHostilityDelta)
+  ) {
+    const delta = Math.trunc(bonus.battleStartHostilityDelta);
+    if (delta < 0) parts.push(`敌方初始敌意 -${Math.abs(delta)}`);
+    else if (delta > 0) parts.push(`敌方初始敌意 +${delta}`);
+  }
+
+  return parts.join(' · ');
+}
+
+function getTierRuleBonusSummary(tag: RelicSynergyTag, tier: RelicSynergyTier): string {
+  const rule = RELIC_SYNERGY_RULE_BY_KEY.get(`${tag}:${String(tier)}`);
+  return rule !== undefined ? formatRelicSynergyBonusSummary(rule.bonus) : '';
+}
+
+function extractCanonicalRelicSynergyTags(def: RelicDef | undefined): readonly RelicSynergyTagView[] {
+  if (!isRecord(def) || !Array.isArray(def.synergyTags) || def.synergyTags.length === 0) {
+    return [];
+  }
+  const seen = new Set<RelicSynergyTag>();
+  const out: RelicSynergyTagView[] = [];
+  for (let i = 0; i < def.synergyTags.length; i += 1) {
+    const raw = def.synergyTags[i];
+    if (typeof raw !== 'string' || !isCanonicalRelicSynergyTag(raw) || seen.has(raw)) {
+      continue;
+    }
+    seen.add(raw);
+    out.push({ tag: raw, label: resolveRelicSynergyTagLabel(raw) });
+  }
+  return out;
+}
+
+function projectRelicSynergies(
+  state: RunState,
+  index: ContentIndex,
+): readonly RelicSynergyBadgeView[] | undefined {
+  if (state.relicSynergyMode !== true) {
+    return undefined;
+  }
+  const evaluation = evaluateRelicSynergiesReadOnly(state.relics, index.content);
+  const badges: RelicSynergyBadgeView[] = [];
+  for (let i = 0; i < RELIC_SYNERGY_TAG_ORDER.length; i += 1) {
+    const tag = RELIC_SYNERGY_TAG_ORDER[i]!;
+    const count = Object.prototype.hasOwnProperty.call(evaluation.counts, tag)
+      ? safeNonNegInt(evaluation.counts[tag], 0)
+      : 0;
+    if (count <= 0) {
+      continue;
+    }
+    const label = resolveRelicSynergyTagLabel(tag);
+    const tier: 0 | RelicSynergyTier = count >= 3 ? 2 : count >= 2 ? 1 : 0;
+    const nextThreshold: 2 | 3 | null = tier === 0 ? 2 : tier === 1 ? 3 : null;
+    const activeBonusSummary =
+      tier === 1 || tier === 2 ? getTierRuleBonusSummary(tag, tier) : '';
+    const nextBonusSummary =
+      tier === 0
+        ? getTierRuleBonusSummary(tag, 1)
+        : tier === 1
+          ? getTierRuleBonusSummary(tag, 2)
+          : null;
+    const pillLabel =
+      tier === 2
+        ? `❖ ${label} ${count}件·极鸣`
+        : tier === 1
+          ? `✦ ${label} ${count}件`
+          : `${label} ${count}/2`;
+    const tooltip =
+      tier === 2
+        ? `${label}共鸣（${count}件 · 极鸣已满）：${activeBonusSummary}`
+        : tier === 1
+          ? `${label}共鸣（${count}件）：${activeBonusSummary}｜满3件极鸣：${nextBonusSummary ?? ''}`
+          : `${label}（${count}/2，差1件激活共鸣）：${nextBonusSummary ?? ''}`;
+    badges.push({
+      tag,
+      label,
+      count,
+      tier,
+      nextThreshold,
+      pillLabel,
+      activeBonusSummary,
+      nextBonusSummary,
+      tooltip,
+    });
+  }
+
+  badges.sort((a, b) => {
+    if (b.tier !== a.tier) return b.tier - a.tier;
+    if (b.count !== a.count) return b.count - a.count;
+    return RELIC_SYNERGY_TAG_ORDER_INDEX[a.tag] - RELIC_SYNERGY_TAG_ORDER_INDEX[b.tag];
+  });
+  return badges;
+}
+
+function buildOfferSynergyPreviews(
+  candidateRelicId: string,
+  def: RelicDef | undefined,
+  currentRelics: readonly RelicInstance[],
+  currentEval: RelicSynergyEvaluation,
+  index: ContentIndex,
+): readonly RelicOfferSynergyPreview[] {
+  const canonicalTags = extractCanonicalRelicSynergyTags(def);
+  if (canonicalTags.length === 0) {
+    return [];
+  }
+  const syntheticRelic: RelicInstance = {
+    id: candidateRelicId,
+    active: true,
+    charges: 0,
+    maxCharges: null,
+    triggeredCount: 0,
+  };
+  const nextEval = evaluateRelicSynergiesReadOnly([...currentRelics, syntheticRelic], index.content);
+  const previews: RelicOfferSynergyPreview[] = [];
+
+  for (let i = 0; i < canonicalTags.length; i += 1) {
+    const { tag, label: tagLabel } = canonicalTags[i]!;
+    const currentCount = Object.prototype.hasOwnProperty.call(currentEval.counts, tag)
+      ? safeNonNegInt(currentEval.counts[tag], 0)
+      : 0;
+    const nextCount = Object.prototype.hasOwnProperty.call(nextEval.counts, tag)
+      ? safeNonNegInt(nextEval.counts[tag], 0)
+      : currentCount;
+    const currentTier: 0 | RelicSynergyTier = currentCount >= 3 ? 2 : currentCount >= 2 ? 1 : 0;
+    const nextTier: 0 | RelicSynergyTier = nextCount >= 3 ? 2 : nextCount >= 2 ? 1 : 0;
+    const willActivateTier: RelicSynergyTier | null =
+      nextTier > currentTier ? (nextTier as RelicSynergyTier) : null;
+    const threshold: 2 | 3 = nextCount >= 3 || currentCount >= 2 ? 3 : 2;
+    const bonusSummary =
+      willActivateTier === 2 || nextTier === 2
+        ? getTierRuleBonusSummary(tag, 2)
+        : getTierRuleBonusSummary(tag, 1);
+
+    let chipLabel: string;
+    if (nextCount === currentCount) {
+      chipLabel = `${tagLabel} ${currentCount}件（同件不叠）`;
+    } else if (willActivateTier === 2) {
+      chipLabel = `${tagLabel} ${currentCount}→${nextCount} · 升格极鸣`;
+    } else if (willActivateTier === 1) {
+      chipLabel = `${tagLabel} ${currentCount}→${nextCount} · 激活共鸣`;
+    } else if (currentTier === 2) {
+      chipLabel = `${tagLabel} ${currentCount}→${nextCount}（极鸣已满）`;
+    } else {
+      chipLabel = `${tagLabel} ${currentCount}→${nextCount}（差1共鸣）`;
+    }
+
+    previews.push({
+      tag,
+      tagLabel,
+      currentCount,
+      nextCount,
+      currentTier,
+      nextTier,
+      willActivateTier,
+      threshold,
+      chipLabel,
+      bonusSummary,
+    });
+  }
+
+  previews.sort((a, b) => {
+    const rankA = a.willActivateTier === 2 ? 2 : a.willActivateTier === 1 ? 1 : 0;
+    const rankB = b.willActivateTier === 2 ? 2 : b.willActivateTier === 1 ? 1 : 0;
+    if (rankB !== rankA) return rankB - rankA;
+    if (b.nextCount !== a.nextCount) return b.nextCount - a.nextCount;
+    return RELIC_SYNERGY_TAG_ORDER_INDEX[a.tag] - RELIC_SYNERGY_TAG_ORDER_INDEX[b.tag];
+  });
+
+  return previews;
+}
+
 function projectOfferRelicOptions(
   relicIds: readonly unknown[],
   index: ContentIndex,
-): readonly RelicView[] {
-  const options: RelicView[] = [];
+  synergyContext?: {
+    readonly relics: readonly RelicInstance[];
+    readonly currentEval: RelicSynergyEvaluation;
+  },
+): readonly ShrineOfferOptionView[] {
+  const options: ShrineOfferOptionView[] = [];
   const seen = new Set<string>();
   for (const rawId of relicIds) {
     if (typeof rawId !== 'string') {
@@ -7205,6 +7759,18 @@ function projectOfferRelicOptions(
     }
     seen.add(id);
     const def = index.relicsById.get(id);
+    const synergyTags =
+      synergyContext !== undefined ? extractCanonicalRelicSynergyTags(def) : [];
+    const synergyPreviews =
+      synergyContext !== undefined
+        ? buildOfferSynergyPreviews(
+            id,
+            def,
+            synergyContext.relics,
+            synergyContext.currentEval,
+            index,
+          )
+        : [];
     options.push({
       id,
       name: def?.name ?? id,
@@ -7213,6 +7779,8 @@ function projectOfferRelicOptions(
       downside: def?.downsideSummary ?? '无额外代价',
       charges: null,
       active: true,
+      ...(synergyTags.length > 0 ? { synergyTags } : {}),
+      ...(synergyPreviews.length > 0 ? { synergyPreviews } : {}),
     });
   }
   return options;
@@ -7222,11 +7790,19 @@ function projectShrineOffer(state: RunState, index: ContentIndex): ShrineOfferVi
   if (state.phase !== 'explore') {
     return null;
   }
+  const safeRelics = Array.isArray(state.relics) ? state.relics : [];
+  const synergyContext =
+    state.relicSynergyMode === true
+      ? {
+          relics: safeRelics,
+          currentEval: evaluateRelicSynergiesReadOnly(safeRelics, index.content),
+        }
+      : undefined;
   const offer = state.pendingShrineOffer;
   if (isRecord(offer)) {
     const shrineId = typeof offer.shrineId === 'string' ? offer.shrineId.trim() : '';
     if (shrineId.length > 0 && Array.isArray(offer.relicIds)) {
-      const options = projectOfferRelicOptions(offer.relicIds, index);
+      const options = projectOfferRelicOptions(offer.relicIds, index, synergyContext);
       if (options.length > 0) {
         return {
           shrineId,
@@ -7244,7 +7820,7 @@ function projectShrineOffer(state: RunState, index: ContentIndex): ShrineOfferVi
         ? battleReward.source
         : null;
     if (encounterId.length > 0 && source !== null && Array.isArray(battleReward.relicIds)) {
-      const options = projectOfferRelicOptions(battleReward.relicIds, index);
+      const options = projectOfferRelicOptions(battleReward.relicIds, index, synergyContext);
       if (options.length > 0) {
         return {
           shrineId: `battle_reward:${encounterId}`,
@@ -7784,6 +8360,158 @@ function projectAltarOffer(state: RunState, index: ContentIndex): AltarOfferView
     blessingHeadline,
     blessingDetail,
     fallbackNote,
+  };
+}
+
+interface EliteTrialKindPresentationMeta {
+  readonly title: string;
+  readonly tag: string;
+  readonly modifierHeadline: string;
+  readonly modifierDetail: string;
+}
+
+const ELITE_TRIAL_KIND_META: Readonly<Record<EliteTrialKind, EliteTrialKindPresentationMeta>> =
+  Object.freeze({
+    iron_gauntlet: {
+      title: '铁壁试炼',
+      tag: '重盾守阵',
+      modifierHeadline: '双精锐阵 · 全敌开场护盾 +6',
+      modifierDetail:
+        '迎战前后排双精锐异兽；敌方全员开场护盾 +6（前锋另享 +4 基础护盾），宜先破盾压弱。',
+    },
+    ember_crucible: {
+      title: '残薪试炼',
+      tag: '烈焰狂攻',
+      modifierHeadline: '双精锐阵 · 全敌攻势 +10%',
+      modifierDetail:
+        '迎战前后排双精锐异兽；敌方全员攻击与威力 +10%，火力凌厉，宜以护盾或虚弱卸锋。',
+    },
+    echo_duel: {
+      title: '幽鸣试炼',
+      tag: '疾速先手',
+      modifierHeadline: '双精锐阵 · 全敌速度 +2 · 开场充能 +2',
+      modifierDetail:
+        '迎战前后排双精锐异兽；敌方全员速度 +2 且开场充能 +2，极易抢先施放秘技。',
+    },
+  });
+
+function projectEliteTrialOffer(
+  state: RunState,
+  index: ContentIndex,
+): EliteTrialOfferView | null {
+  if (
+    state.phase !== 'explore' ||
+    state.eliteTrialMode !== true ||
+    typeof state.pendingEliteTrialId !== 'string'
+  ) {
+    return null;
+  }
+  const eliteTrialId = state.pendingEliteTrialId.trim();
+  if (eliteTrialId.length === 0) {
+    return null;
+  }
+  const rawDungeon = isRecord(state.dungeon) ? state.dungeon : null;
+  const trials =
+    rawDungeon !== null && Array.isArray(rawDungeon.eliteTrials) ? rawDungeon.eliteTrials : [];
+  const trial = trials.find(
+    (t) => isRecord(t) && t.id === eliteTrialId && t.resolved !== true,
+  );
+  if (
+    trial === undefined ||
+    (trial.kind !== 'iron_gauntlet' &&
+      trial.kind !== 'ember_crucible' &&
+      trial.kind !== 'echo_duel') ||
+    (trial.rewardKind !== 'rare_relic' && trial.rewardKind !== 'high_bond_sigil')
+  ) {
+    return null;
+  }
+
+  const kind: EliteTrialKind = trial.kind;
+  const rewardKind: EliteTrialRewardKind = trial.rewardKind;
+  const kindMeta = ELITE_TRIAL_KIND_META[kind];
+
+  const members =
+    isRecord(state.party) && Array.isArray(state.party.members) ? state.party.members : [];
+  let livingCount = 0;
+  let partyCount = 0;
+  for (let i = 0; i < members.length; i += 1) {
+    const member = members[i];
+    if (!isRecord(member)) continue;
+    partyCount += 1;
+    if (safeNonNegInt(member.hp, 0) > 0) {
+      livingCount += 1;
+    }
+  }
+
+  const floorHostility = safeNonNegInt(state.floorHostility, 0);
+  const heldRelicIds = new Set<string>();
+  if (Array.isArray(state.relics)) {
+    for (let i = 0; i < state.relics.length; i += 1) {
+      const r = state.relics[i];
+      if (isRecord(r) && typeof r.id === 'string') {
+        heldRelicIds.add(r.id.trim());
+      }
+    }
+  }
+  let hasUnownedRelic = false;
+  for (const relic of index.relicsById.values()) {
+    const trimmed = relic.id.trim();
+    if (
+      trimmed.length === 0 ||
+      trimmed === '__proto__' ||
+      trimmed === 'constructor' ||
+      trimmed === 'prototype' ||
+      heldRelicIds.has(trimmed)
+    ) {
+      continue;
+    }
+    hasUnownedRelic = true;
+    break;
+  }
+
+  const isRareRelicOfferChoice = rewardKind === 'rare_relic' && state.battleRewardMode === true;
+  let rewardBadge: string;
+  let rewardHeadline: string;
+  let rewardDetail: string;
+  if (rewardKind === 'rare_relic') {
+    rewardBadge = '秘藏珍遗';
+    if (!hasUnownedRelic) {
+      rewardHeadline = '秘藏珍遗（遗物池已满）';
+      rewardDetail = '所有遗物皆已纳入行囊，克敌取胜后仅享常规战后休整。';
+    } else if (isRareRelicOfferChoice) {
+      rewardHeadline = '胜后启封稀珍战利（2选1）';
+      rewardDetail = '克敌取胜后可于 2 件稀珍优先遗物中择一留用（亦可跳过）。';
+    } else {
+      rewardHeadline = '胜后直获 1 件稀珍优先遗物';
+      rewardDetail = '克敌取胜后按稀珍优先直获 1 件未持遗物纳入行囊。';
+    }
+  } else {
+    rewardBadge = '高契灵印';
+    const hostilityAfter = Math.max(0, floorHostility - 15);
+    rewardHeadline = '本战结契率 +15% · 胜后回血 20% · 敌意 -15';
+    rewardDetail = `试炼战中结契成功率额外 +15%；胜后存活全队额外回复 20% 气血，本层敌意降低 15 点（${floorHostility}→${hostilityAfter}）。`;
+  }
+
+  return {
+    eliteTrialId,
+    floor: Math.max(1, safeNonNegInt(state.floor, 1)),
+    kind,
+    rewardKind,
+    title: kindMeta.title,
+    tag: kindMeta.tag,
+    modifierHeadline: kindMeta.modifierHeadline,
+    modifierDetail: kindMeta.modifierDetail,
+    rewardBadge,
+    rewardHeadline,
+    rewardDetail,
+    floorHostility,
+    livingCount,
+    partyCount,
+    isRareRelicOfferChoice,
+    hasUnownedRelic,
+    pactBonusPct: rewardKind === 'high_bond_sigil' ? 15 : 0,
+    victoryHealPct: rewardKind === 'high_bond_sigil' ? 20 : 0,
+    hostilityRelief: rewardKind === 'high_bond_sigil' ? 15 : 0,
   };
 }
 
@@ -8596,6 +9324,58 @@ function formatWhisperForEvent(
       const revealSuffix = revealParts.length > 0 ? ` · ${revealParts.join(' · ')}` : ' · 全层显形';
       return `${prefix}夜瞳血契已成 · ${sacPart} · ${visionPart}${revealSuffix}`;
     }
+    case 'elite_trial_entered': {
+      const kindLabel =
+        ev.kind === 'iron_gauntlet'
+          ? '铁壁试炼'
+          : ev.kind === 'ember_crucible'
+            ? '残薪试炼'
+            : ev.kind === 'echo_duel'
+              ? '幽鸣试炼'
+              : '精锐试炼';
+      const rewardLabel =
+        ev.rewardKind === 'rare_relic'
+          ? '秘藏珍遗'
+          : ev.rewardKind === 'high_bond_sigil'
+            ? '高契灵印'
+            : '';
+      const rewardSuffix = rewardLabel.length > 0 ? `（赏：${rewardLabel}）` : '';
+      return isFinitePoint(ev.pos)
+        ? `${prefix}步入精锐试炼(${ev.pos.x},${ev.pos.y}) · ${kindLabel}${rewardSuffix}`
+        : `${prefix}步入精锐试炼 · ${kindLabel}${rewardSuffix}`;
+    }
+    case 'elite_trial_resolved': {
+      if (ev.choice === 'leave') {
+        return `${prefix}暂离精锐试炼 · 旁按 [E] 可再启`;
+      }
+      const kindLabel =
+        ev.kind === 'iron_gauntlet'
+          ? '铁壁试炼'
+          : ev.kind === 'ember_crucible'
+            ? '残薪试炼'
+            : ev.kind === 'echo_duel'
+              ? '幽鸣试炼'
+              : '精锐试炼';
+      if (ev.rewardKind === 'high_bond_sigil') {
+        const healed = safeNonNegInt(ev.healed ?? 0, 0);
+        const rawHostDelta =
+          typeof ev.hostilityDelta === 'number' && Number.isFinite(ev.hostilityDelta)
+            ? Math.trunc(ev.hostilityDelta)
+            : 0;
+        const parts: string[] = [];
+        if (healed > 0) parts.push(`全队回血 +${healed}`);
+        if (rawHostDelta < 0) parts.push(`本层敌意 ${rawHostDelta}`);
+        const suffix = parts.length > 0 ? ` · ${parts.join(' · ')}` : ' · 高契灵印落成';
+        return `${prefix}${kindLabel}告捷${suffix}`;
+      }
+      const relicId = typeof ev.relicId === 'string' ? ev.relicId.trim() : '';
+      if (relicId.length > 0) {
+        const relicDef = index.relicsById.get(relicId);
+        const relicLabel = relicDef?.name ?? relicId;
+        return `${prefix}${kindLabel}告捷 · 获稀珍遗物「${relicLabel}」`;
+      }
+      return `${prefix}${kindLabel}告捷 · 秘藏试炼已破`;
+    }
     case 'trap_triggered': {
       const trapLabel =
         ev.kind === 'spike_plate'
@@ -8709,6 +9489,8 @@ function formatWhisperForEvent(
           return `${prefix}先择宝库·[1]夺珍/[2]慎启偏匣/[0]暂离`;
         case 'altar_choice_pending':
           return `${prefix}先择血契古坛 · [1]献血立契 / [2]暂离保留`;
+        case 'pending_elite_trial_choice':
+          return `${prefix}先择精锐试炼 · [1]迎战试炼 / [2]暂离保留`;
         case 'battle_reward_pending':
           return `${prefix}先择战利遗物 · [1]/[2]/[3]取用或[0]跳过`;
         case 'stacks_lost_mid_turn':
@@ -8745,6 +9527,8 @@ const HEADLINE_EVENT_TYPES: ReadonlySet<SimEvent['type']> = new Set([
   'vault_resolved',
   'altar_entered',
   'altar_resolved',
+  'elite_trial_entered',
+  'elite_trial_resolved',
   'trap_triggered',
   'corrode_tide_surge',
   'fled',
@@ -8819,6 +9603,22 @@ function formatLatestWhisper(
     safeAltars.some((a) => isRecord(a) && a.id === trimmedPendingAltarId && a.used !== true) === true
   ) {
     return '血契古坛 · [1]献血立契 / [2]暂离保留';
+  }
+  const safeEliteTrials =
+    isRecord(state.dungeon) && Array.isArray(state.dungeon.eliteTrials)
+      ? state.dungeon.eliteTrials
+      : [];
+  const trimmedPendingEliteTrialId =
+    typeof state.pendingEliteTrialId === 'string' ? state.pendingEliteTrialId.trim() : '';
+  if (
+    state.phase === 'explore' &&
+    state.eliteTrialMode === true &&
+    trimmedPendingEliteTrialId.length > 0 &&
+    safeEliteTrials.some(
+      (t) => isRecord(t) && t.id === trimmedPendingEliteTrialId && t.resolved !== true,
+    ) === true
+  ) {
+    return '精锐试炼 · [1]迎战试炼 / [2]暂离保留';
   }
   const lastEvents = Array.isArray(state.lastEvents) ? state.lastEvents : [];
   const tick = typeof state.tick === 'number' && Number.isFinite(state.tick) ? state.tick : 0;
@@ -11056,6 +11856,8 @@ function projectWithIndex(
   const sanctuaryPrompt = projectSanctuaryPrompt(state);
   const pendingVault = projectVaultPrompt(state, index);
   const altarOffer = projectAltarOffer(state, index);
+  const eliteTrialOffer = projectEliteTrialOffer(state, index);
+  const relicSynergies = projectRelicSynergies(state, index);
 
   return {
     phase: state.phase,
@@ -11063,6 +11865,7 @@ function projectWithIndex(
     dungeon: precomputedDungeon ?? projectDungeon(state),
     party,
     relics: projectRelics(state, index),
+    ...(relicSynergies !== undefined ? { relicSynergies } : {}),
     codex,
     battle: projectBattle(state, party, index, selectedTargetIndex),
     settlement: projectSettlement(state, codex, index, meta, lastBattleEnemies),
@@ -11072,6 +11875,7 @@ function projectWithIndex(
     ...(sanctuaryPrompt !== null ? { sanctuaryPrompt } : {}),
     ...(pendingVault !== null ? { pendingVault } : {}),
     ...(altarOffer !== null ? { altarOffer } : {}),
+    ...(eliteTrialOffer !== null ? { eliteTrialOffer } : {}),
   };
 }
 
@@ -11111,6 +11915,7 @@ export function createLiveViewModelSource(
   let lastSteps = -1;
   let lastFloorThemeMode: boolean | undefined;
   let lastFloorThemeRef: RunState['floorTheme'];
+  let lastEliteTrialMode: boolean | undefined;
   let cachedDungeonView: DungeonView | null = null;
 
   let lastCodexRef: RunState['codex'] | null = null;
@@ -11208,7 +12013,8 @@ export function createLiveViewModelSource(
         state.floorHostility !== lastHostility ||
         stepsTaken !== lastSteps ||
         state.floorThemeMode !== lastFloorThemeMode ||
-        state.floorTheme !== lastFloorThemeRef
+        state.floorTheme !== lastFloorThemeRef ||
+        state.eliteTrialMode !== lastEliteTrialMode
       ) {
         lastDungeonRef = state.dungeon;
         lastFloor = state.floor;
@@ -11217,6 +12023,7 @@ export function createLiveViewModelSource(
         lastSteps = stepsTaken;
         lastFloorThemeMode = state.floorThemeMode;
         lastFloorThemeRef = state.floorTheme;
+        lastEliteTrialMode = state.eliteTrialMode;
         cachedDungeonView = projectDungeon(state);
       }
 
