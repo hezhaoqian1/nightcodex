@@ -448,40 +448,64 @@ export interface MeasuredHzSample {
   readonly effectiveHz: number;
 }
 
+export interface PerfValidationOptions {
+  /**
+   * When true (canonical `software-60hz` / `gpuDisabled === true` without `--gpu`),
+   * any refresh rate degradation below `CANONICAL_MIN_60HZ` (50Hz) fails hard and MUST NOT
+   * auto-relax the strict `>50ms` stall threshold or low-Hz battle-entry scale.
+   */
+  readonly requireCanonical60Hz?: boolean;
+}
+
 /**
  * Validates that a set of measured Hz samples (runs, reload segments, walk bursts) are
- * mutually comparable (no 0Hz/unmeasured sample, no >=20% effectiveHz drift, and never
- * mixing <50Hz low-Hz with >=50Hz canonical 60Hz).
+ * mutually comparable (no 0Hz/unmeasured sample, no >=20% effectiveHz drift, never
+ * mixing <50Hz low-Hz with >=50Hz canonical 60Hz, and when `requireCanonical60Hz` is true,
+ * no sample below `CANONICAL_MIN_60HZ`).
  */
 export function validateCrossRunHzComparability(
   samples: readonly MeasuredHzSample[],
   scopeLabel: string,
+  options?: PerfValidationOptions,
 ): readonly string[] {
+  const errors: string[] = [];
   const invalid = samples.filter((s) => !Number.isFinite(s.effectiveHz) || s.effectiveHz <= 0);
   if (invalid.length > 0) {
     const detail = invalid.map((s) => `${s.label}=${String(s.effectiveHz)}Hz`).join(', ');
-    return [
+    errors.push(
       `${scopeLabel}: non-comparable effectiveHz — invalid/unmeasured 0Hz sample(s) [${detail}]`,
-    ];
+    );
+    return errors;
+  }
+  if (options?.requireCanonical60Hz === true) {
+    const belowCanonical = samples.filter((s) => Math.round(s.effectiveHz) < CANONICAL_MIN_60HZ);
+    if (belowCanonical.length > 0) {
+      const detail = belowCanonical
+        .map((s) => `${s.label}=${Math.round(s.effectiveHz)}Hz`)
+        .join(', ');
+      errors.push(
+        `${scopeLabel}: canonical 60Hz requirement violated (< ${CANONICAL_MIN_60HZ}Hz) [${detail}]`,
+      );
+    }
   }
   if (samples.length < 2) {
-    return [];
+    return errors;
   }
   const hzVals = samples.map((s) => Math.round(s.effectiveHz));
   const minHz = Math.min(...hzVals);
   const maxHz = Math.max(...hzVals);
   if (maxHz <= 0) {
-    return [];
+    return errors;
   }
   const driftPct = Math.round(((maxHz - minHz) / maxHz) * 10000) / 100;
   const crossesCanonical50Hz = minHz < CANONICAL_MIN_60HZ && maxHz >= CANONICAL_MIN_60HZ;
   if (driftPct >= 20 || crossesCanonical50Hz) {
     const detail = samples.map((s) => `${s.label}=${Math.round(s.effectiveHz)}Hz`).join(', ');
-    return [
+    errors.push(
       `${scopeLabel}: non-comparable effectiveHz across runs/segments (${minHz}Hz..${maxHz}Hz, drift=${driftPct}% [${detail}])`,
-    ];
+    );
   }
-  return [];
+  return errors;
 }
 
 /**
@@ -551,7 +575,9 @@ export function validateRunPerfBudget(
     readonly preReload: ReloadSegmentMetrics;
     readonly postReload: ReloadSegmentMetrics;
   },
+  options?: PerfValidationOptions,
 ): readonly string[] {
+  const requireCanonical60Hz = options?.requireCanonical60Hz === true;
   const errors: string[] = [];
   if (run.segmentHzDriftWarning !== undefined) {
     errors.push(`${run.runLabel}: ${run.segmentHzDriftWarning}`);
@@ -573,8 +599,14 @@ export function validateRunPerfBudget(
       `${run.runLabel}: unmeasured frame pacing (frames=${fp.totalFrames}, medianMs=${fp.medianMs}ms, effectiveHz=${fp.effectiveHz}Hz)`,
     );
   } else {
-    const lowHz = isLowHzMedianMs(fp.medianMs);
-    if (lowHz) {
+    const measuredLowHz = isLowHzMedianMs(fp.medianMs) || fp.effectiveHz < CANONICAL_MIN_60HZ;
+    if (requireCanonical60Hz && measuredLowHz) {
+      errors.push(
+        `${run.runLabel}: canonical 60Hz run degraded to ${fp.effectiveHz}Hz (< ${CANONICAL_MIN_60HZ}Hz, median=${fp.medianMs}ms)`,
+      );
+    }
+    const allowLowHzRelaxation = !requireCanonical60Hz && isLowHzMedianMs(fp.medianMs);
+    if (allowLowHzRelaxation) {
       const stallThresholdMs = Math.round(Math.max(50, fp.medianMs * 2.5) * 100) / 100;
       if (fp.maxFrameMs > stallThresholdMs) {
         errors.push(
@@ -606,7 +638,13 @@ export function validateRunPerfBudget(
         errors.push(`${segLabel}: had ${seg.gameplayLongTasks} gameplay LongTask(s)`);
       }
       if (!unmeasured) {
-        if (seg.effectiveHz >= CANONICAL_MIN_60HZ) {
+        const segBelowCanonical = seg.effectiveHz < CANONICAL_MIN_60HZ;
+        if (requireCanonical60Hz && segBelowCanonical) {
+          errors.push(
+            `${segLabel}: canonical 60Hz reload segment degraded to ${seg.effectiveHz}Hz (< ${CANONICAL_MIN_60HZ}Hz, median=${seg.medianMs}ms)`,
+          );
+        }
+        if (!segBelowCanonical || requireCanonical60Hz) {
           if (seg.over50ms > 0) {
             errors.push(
               `${segLabel}: had ${seg.over50ms} gameplay frame(s) > 50ms at ${seg.effectiveHz}Hz (max=${seg.maxFrameMs}ms)`,
@@ -634,7 +672,9 @@ export function validateRunPerfBudget(
 export function validateBattleEntries(
   runs: readonly BattleEntryValidationTarget[],
   motionOption: MotionCliOption,
+  options?: PerfValidationOptions,
 ): readonly string[] {
+  const requireCanonical60Hz = options?.requireCanonical60Hz === true;
   const errors: string[] = [];
   const round2 = (v: number): number => Math.round(v * 100) / 100;
   const presentModes = new Set<MotionPreset>();
@@ -700,8 +740,18 @@ export function validateBattleEntries(
           : hasOwnEntryMedian
             ? entry.medianMs
             : entryMedianMs;
-      const isLowHz = isLowHzMedianMs(entryMedianMs);
-      const isLowHzForStall = isLowHzMedianMs(stallMedianMs);
+      const measuredLowHz = isLowHzMedianMs(entryMedianMs);
+      const measuredLowHzForStall = isLowHzMedianMs(stallMedianMs);
+      if (requireCanonical60Hz) {
+        const checkMedian = hasOwnEntryMedian ? Math.max(entry.medianMs, entryMedianMs) : entryMedianMs;
+        if (Number.isFinite(checkMedian) && checkMedian > 0 && isLowHzMedianMs(checkMedian)) {
+          errors.push(
+            `${run.runLabel}: battle #${entry.battleIndex} (${entry.speciesId}) canonical 60Hz degraded to ${effectiveHzFromMedianMs(checkMedian)}Hz (< ${CANONICAL_MIN_60HZ}Hz, median=${round2(checkMedian)}ms)`,
+          );
+        }
+      }
+      const isLowHz = !requireCanonical60Hz && measuredLowHz;
+      const isLowHzForStall = !requireCanonical60Hz && measuredLowHzForStall;
       if (Number.isFinite(entryMedianMs) && entryMedianMs > 0) {
         presetMedianSamples[run.motion].push(entryMedianMs);
       }
@@ -1004,14 +1054,25 @@ export function serializeDomCheckpoint(tag: string, dom: DomSnapshot): string {
   const themePart = dom.floorThemeRuleId
     ? `:${dom.floorThemeRuleId}${dom.floorThemeTidePhase ? `/${dom.floorThemeTidePhase}` : ''}`
     : '';
+  const altarTelemetryPart =
+    dom.floorTelemetryAltarCount !== undefined && dom.floorTelemetryAltarCount > 0
+      ? `:a=${String(dom.floorTelemetryAltarCount)}`
+      : '';
+  const eliteTrialTelemetryPart =
+    dom.floorTelemetryEliteTrialCount !== undefined && dom.floorTelemetryEliteTrialCount > 0
+      ? `:et=${String(dom.floorTelemetryEliteTrialCount)}`
+      : '';
   return [
     tag,
     `f=${String(dom.floor)}/${String(dom.maxFloors)}`,
     `st=${String(dom.stepCount)}`,
     `rel=${String(dom.relicCount)}[${dom.relicIds.join(',')}]`,
+    ...(dom.relicSynergyActiveCount !== undefined && dom.relicSynergyActiveCount > 0
+      ? [`syn=${String(dom.relicSynergyActiveCount)}`]
+      : []),
     `cdx=${String(dom.codexPactedCount)}`,
     `mm=${dom.minimapHidden ? 'H' : `${String(dom.playerX)},${String(dom.playerY)}`}`,
-    `ft=${dom.floorTelemetryVisible === true ? `${String(dom.floorTelemetryVaultCount ?? 0)}:${String(dom.floorTelemetryTrapCount ?? 0)}${themePart}` : 'H'}`,
+    `ft=${dom.floorTelemetryVisible === true ? `${String(dom.floorTelemetryVaultCount ?? 0)}:${String(dom.floorTelemetryTrapCount ?? 0)}${altarTelemetryPart}${eliteTrialTelemetryPart}${themePart}` : 'H'}`,
     `bb=${dom.bindingBarVisible ? `${dom.bindingTargetName}:${String(dom.bindingChancePct)}:${dom.conditionPillState}` : 'H'}`,
     `cp=${dom.battleChasePillVisible ? 1 : 0}`,
     `bc=${dom.baseCampOpen ? 1 : 0}`,

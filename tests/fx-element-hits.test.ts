@@ -5049,4 +5049,207 @@ describe('RedTeam Audit Fixes (9b97589c + 7a0e268b Photosensitivity, Calm Mode &
     expect(flashInternal.stageEffects.some((e) => e.kind === 'impact_flash')).toBe(false);
     expect(flashInternal.hitFlashes.length).toBe(0);
   });
+
+  it('[Audit R6 2.1] wouldExceedFlashRateAt permits same-beat (<=30ms) pairing while rejecting (30ms, 334ms) refractory band', () => {
+    // 1. Beat-0 impact_flash at t=0ms: same-beat (0ms, 20ms, 30ms) must return false; (30, 334) must return true; >=334ms returns false
+    const dir = new BattleVfxDirector();
+    dir.trigger(
+      makeEvent({ id: 'r6_21_b0_crit', kind: 'crit', sourceId: 'ally_1', targetId: 'boss_1', value: 48 }),
+      {
+        sourcePos: BATTLE_STAGE_SLOTS.allyFront,
+        targetPos: BATTLE_STAGE_SLOTS.foeFront,
+        element: 'fire',
+      },
+    );
+    const internal = dir as unknown as {
+      stageEffects: Array<{ kind: string; ageMs: number }>;
+    };
+    expect(internal.stageEffects.some((e) => e.kind === 'impact_flash' && e.ageMs === 0)).toBe(true);
+    expect(dir.wouldExceedFlashRateAt(0), 'same-beat 0ms pairing must be allowed').toBe(false);
+    expect(dir.wouldExceedFlashRateAt(20), 'same-beat 20ms pairing must be allowed').toBe(false);
+    expect(dir.wouldExceedFlashRateAt(30), 'same-beat 30ms boundary must be allowed').toBe(false);
+    expect(dir.wouldExceedFlashRateAt(200), '200ms refractory interval must be rejected').toBe(true);
+    expect(dir.wouldExceedFlashRateAt(350), '>=334ms safe interval must be allowed').toBe(false);
+
+    // 2. Queued Beat-1 impact_flash at delayMs=200: same-beat around 200ms (200ms, 220ms) allowed; t=0ms rejected
+    const queuedDir = new BattleVfxDirector();
+    queuedDir.trigger(
+      makeEvent({ id: 'r6_21_b1_crit', kind: 'crit', sourceId: 'ally_1', targetId: 'boss_1', value: 44 }),
+      {
+        sourcePos: BATTLE_STAGE_SLOTS.allyFront,
+        targetPos: BATTLE_STAGE_SLOTS.foeFront,
+        element: 'metal',
+        delayMs: 200,
+      },
+    );
+    expect(queuedDir.wouldExceedFlashRateAt(0), '0ms is 200ms before queued Beat-1 flash and must be rejected').toBe(true);
+    expect(queuedDir.wouldExceedFlashRateAt(200), '200ms same-beat with queued Beat-1 flash must be allowed').toBe(false);
+    expect(queuedDir.wouldExceedFlashRateAt(220), '220ms within <=30ms of queued Beat-1 flash must be allowed').toBe(false);
+    expect(queuedDir.wouldExceedFlashRateAt(550), '550ms >=334ms after queued Beat-1 flash must be allowed').toBe(false);
+
+    // 3. Pending external flash at delayMs=200: same-beat around 200ms allowed; t=0ms rejected
+    const extDir = new BattleVfxDirector();
+    extDir.recordExternalFlash(200);
+    expect(extDir.wouldExceedFlashRateAt(0)).toBe(true);
+    expect(extDir.wouldExceedFlashRateAt(180)).toBe(false);
+    expect(extDir.wouldExceedFlashRateAt(200)).toBe(false);
+    expect(extDir.wouldExceedFlashRateAt(220)).toBe(false);
+    expect(extDir.wouldExceedFlashRateAt(550)).toBe(false);
+  });
+
+  it('[Audit R6 2.2] preserves future pendingExternalFlashClocksMs across beginTurnStep() and propagates suppressCoreFlare to queued particles in recordExternalFlash()', () => {
+    // 1. Future pending external flash at t=200ms survives beginTurnStep() at t=100ms and throttles Beat-0 hit at t=100ms
+    const turnDir = new BattleVfxDirector();
+    turnDir.recordExternalFlash(200);
+    turnDir.update(0.1); // t = 100ms; pending external flash at 200ms is strictly in the future
+    turnDir.beginTurnStep();
+
+    const turnInternal = turnDir as unknown as {
+      pendingExternalFlashClocksMs: number[];
+      stageEffects: Array<{ kind: string; ageMs: number; suppressCoreFlare?: boolean }>;
+      hitFlashes: Array<{ unitId: string; ageMs: number }>;
+    };
+    expect(
+      turnInternal.pendingExternalFlashClocksMs.length,
+      'beginTurnStep must preserve strictly-future pendingExternalFlashClocksMs entries',
+    ).toBe(1);
+    expect(turnInternal.pendingExternalFlashClocksMs[0]).toBeCloseTo(200, 3);
+
+    turnDir.trigger(
+      makeEvent({ id: 'r6_22_b0_hit_100ms', kind: 'crit', sourceId: 'ally_1', targetId: 'boss_1', value: 40 }),
+      {
+        sourcePos: BATTLE_STAGE_SLOTS.allyFront,
+        targetPos: BATTLE_STAGE_SLOTS.foeFront,
+        element: 'fire',
+      },
+    );
+    expect(
+      turnInternal.stageEffects.some((e) => e.kind === 'impact_flash'),
+      'Beat-0 impact_flash 100ms before pending Boss unleash must be throttled across beginTurnStep()',
+    ).toBe(false);
+    expect(
+      turnInternal.hitFlashes.length,
+      'Beat-0 UnitHitFlash 100ms before pending Boss unleash must be throttled across beginTurnStep()',
+    ).toBe(0);
+
+    // Expired pending external flash entries (<= elapsedClockMs) must be pruned by beginTurnStep()
+    turnInternal.pendingExternalFlashClocksMs.push(50, 100);
+    turnDir.beginTurnStep();
+    expect(turnInternal.pendingExternalFlashClocksMs).toEqual([200]);
+
+    // clear() must still empty pendingExternalFlashClocksMs completely
+    turnDir.clear();
+    expect(turnInternal.pendingExternalFlashClocksMs.length).toBe(0);
+
+    // 2. recordExternalFlash(0) retroactively sets suppressCoreFlare=true on queued Beat-1 (delayMs=200) ember_spark & metal_gleam particles
+    const partDir = new BattleVfxDirector();
+    partDir.trigger(
+      makeEvent({ id: 'r6_22_fire_b1', kind: 'crit', sourceId: 'ally_1', targetId: 'boss_1', value: 45 }),
+      {
+        sourcePos: BATTLE_STAGE_SLOTS.allyFront,
+        targetPos: BATTLE_STAGE_SLOTS.foeFront,
+        element: 'fire',
+        delayMs: 200,
+      },
+    );
+    partDir.trigger(
+      makeEvent({ id: 'r6_22_metal_b1', kind: 'crit', sourceId: 'ally_2', targetId: 'boss_1', value: 38 }),
+      {
+        sourcePos: BATTLE_STAGE_SLOTS.allyFront,
+        targetPos: BATTLE_STAGE_SLOTS.foeFront,
+        element: 'metal',
+        delayMs: 200,
+      },
+    );
+    // Also queue a safe Beat-2 hit at delayMs=550 (>=334ms from both t=0 and Beat-1 at 200ms) that must NOT be suppressed
+    partDir.trigger(
+      makeEvent({ id: 'r6_22_fire_b2', kind: 'crit', sourceId: 'ally_1', targetId: 'boss_1', value: 46 }),
+      {
+        sourcePos: BATTLE_STAGE_SLOTS.allyFront,
+        targetPos: BATTLE_STAGE_SLOTS.foeFront,
+        element: 'fire',
+        delayMs: 550,
+      },
+    );
+
+    partDir.recordExternalFlash(0);
+
+    const partInternal = partDir as unknown as {
+      particles: Array<{
+        active: boolean;
+        kind: string;
+        ageMs: number;
+        color: string;
+        suppressCoreFlare: boolean;
+      }>;
+    };
+    const beat1Embers = partInternal.particles.filter(
+      (p) => p.active && p.kind === 'ember_spark' && Math.abs(p.ageMs + 200) < 1,
+    );
+    const beat1Gleams = partInternal.particles.filter(
+      (p) => p.active && p.kind === 'metal_gleam' && Math.abs(p.ageMs + 200) < 1,
+    );
+    const beat2Embers = partInternal.particles.filter(
+      (p) => p.active && p.kind === 'ember_spark' && Math.abs(p.ageMs + 550) < 1,
+    );
+    expect(beat1Embers.length).toBeGreaterThan(0);
+    expect(beat1Gleams.length).toBeGreaterThan(0);
+    expect(beat2Embers.length).toBeGreaterThan(0);
+    for (const p of beat1Embers) {
+      expect(p.suppressCoreFlare, 'queued Beat-1 ember_spark must have suppressCoreFlare=true').toBe(true);
+    }
+    for (const p of beat1Gleams) {
+      expect(p.suppressCoreFlare, 'queued Beat-1 metal_gleam must have suppressCoreFlare=true').toBe(true);
+    }
+    for (const p of beat2Embers) {
+      expect(p.suppressCoreFlare, 'safe >=334ms Beat-2 ember_spark must stay unsuppressed').toBe(false);
+    }
+  });
+
+  it('[Audit R6 1.1] excludes expanded bottom-right relic+synergy panel (y >= 400) even on explore-stage isLevelUp callouts without shifting top-stage isLevelUp for legacy top-right chips', () => {
+    // 1. Expanded bottom-right panel (x: 740..1260, y: 530..708) must be excluded on explore-stage isLevelUp callouts
+    const panelRect = { x: 740, y: 530, width: 520, height: 178 } as const;
+    const lvDir = new BattleVfxDirector({ calloutClarity: true, reducedStimulus: false });
+    lvDir.setRelicSynergyHudBounds(panelRect);
+    // Anchor at (960, 635) places banner startY=515 (botY ~541 > 530) and stats note startY=555 (botY ~568 inside 530..572)
+    lvDir.triggerLevelUp(4, { x: 960, y: 635 }, '气血+3 · 攻+1 · 防+1');
+
+    const lvInternal = lvDir as unknown as {
+      callouts: Array<{ text: string; x: number; y: number; fontSize: number; durationMs: number; banner: boolean }>;
+      computeCalloutOffsetY: (ageMs: number, durationMs: number) => number;
+    };
+    expect(lvInternal.callouts.length).toBe(2);
+    for (const c of lvInternal.callouts) {
+      let units = 0;
+      for (let idx = 0; idx < c.text.length; idx += 1) {
+        units += c.text.charCodeAt(idx) > 0x2e7f ? 1.0 : 0.62;
+      }
+      const halfW = Math.max(20, Math.ceil(units * c.fontSize * 0.5) + 4) + (c.banner ? 18 : 0);
+      const halfH = Math.ceil(c.fontSize * 0.6) + 4;
+      const topY = c.y + lvInternal.computeCalloutOffsetY(c.durationMs, c.durationMs) - halfH;
+      const botY = c.y + halfH;
+      const overlaps =
+        c.x + halfW > panelRect.x &&
+        c.x - halfW < panelRect.x + panelRect.width &&
+        botY > panelRect.y &&
+        topY < panelRect.y + panelRect.height;
+      expect(
+        overlaps,
+        `Explore isLevelUp callout "${c.text}" at (${c.x.toFixed(1)}, ${topY.toFixed(1)}..${botY.toFixed(1)}) must clear expanded bottom-right relic panel`,
+      ).toBe(false);
+    }
+
+    // 2. Legacy top-right battle chips (y = 62 < 400) must NOT shove top-stage explore isLevelUp banner
+    const topDir = new BattleVfxDirector({ calloutClarity: true, reducedStimulus: false });
+    topDir.setRelicSynergyHudBounds({ x: 860, y: 62, width: 340, height: 170 });
+    // Anchor at (880, 320) -> banner startY=200 overlaps y=62..232, but top-right battle chip rect (y < 400) must be ignored for isLevelUp
+    topDir.triggerLevelUp(5, { x: 880, y: 320 }, '气血+3');
+    const topCallouts = (
+      topDir as unknown as { callouts: Array<{ text: string; x: number; y: number }> }
+    ).callouts;
+    const topBanner = topCallouts.find((c) => c.text === '全队晋阶 · Lv.5')!;
+    expect(topBanner).toBeDefined();
+    expect(Math.abs(topBanner.x - 880)).toBeLessThanOrEqual(4);
+    expect(Math.abs(topBanner.y - 200)).toBeLessThanOrEqual(4);
+  });
 });

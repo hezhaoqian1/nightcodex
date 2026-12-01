@@ -5062,4 +5062,583 @@ describe('ExploreScene FX/Audio/StatusAura Wiring & Audit Fixes (P1-3.1, P2-1.2,
       scene.dispose();
     }
   });
+
+  // ---------------------------------------------------------------------------
+  // 31. [Audit R6 1.1, 1.2, 4.1] syncEliteTrialOverlay tier>0 + .nc-relic-panel
+  //     bounds fallback, post-hit shield gain false-pierce guard, and
+  //     elite_trial_resolved unlock-chime audio delay synchronization
+  // ---------------------------------------------------------------------------
+  it('[Audit R6 1.1] syncEliteTrialOverlay checks tier > 0 and resolveBattleRelicSynergyHudBounds falls back to expanded .nc-relic-panel', () => {
+    const scene = createBootedScene();
+    try {
+      const access = scene as unknown as {
+        syncEliteTrialOverlay(): void;
+        resolveBattleRelicSynergyHudBounds(): { x: number; y: number; width: number; height: number } | null;
+        synergyHudCompatEl: FakeDomElement | null;
+        uiContainer: FakeDomElement | null;
+        game: { canvas: { getBoundingClientRect: () => DOMRect } | null };
+      };
+      const baseRun = createRun(161, {
+        starterParty: [{ speciesId: 'echo_eave' }],
+        content: CONTENT_PACK,
+        relicSynergyMode: true,
+      });
+      scene.runState = baseRun;
+
+      // (1.1a) Approaching 1-piece badge (tier: 0) MUST keep compat attr 'empty'; active tier >= 1 sets 'active'
+      scene.currentVm = {
+        ...scene.currentVm,
+        relicSynergies: [
+          {
+            tag: 'corrode',
+            label: '蚀印',
+            count: 1,
+            tier: 0,
+            nextThreshold: 2,
+            pillLabel: '蚀印 1/2',
+            activeBonusSummary: '',
+            nextBonusSummary: '2件：腐蚀+1',
+            tooltip: '蚀印 1/2',
+          },
+        ],
+      };
+      access.syncEliteTrialOverlay();
+      expect(access.synergyHudCompatEl?.getAttribute('data-relic-synergy-hud')).toBe('empty');
+
+      scene.currentVm = {
+        ...scene.currentVm,
+        relicSynergies: [
+          {
+            tag: 'corrode',
+            label: '蚀印',
+            count: 2,
+            tier: 1,
+            nextThreshold: 3,
+            pillLabel: '蚀印 2/3',
+            activeBonusSummary: '2件：腐蚀+1',
+            nextBonusSummary: '3件：腐蚀+2',
+            tooltip: '蚀印 2/3',
+          },
+        ],
+      };
+      access.syncEliteTrialOverlay();
+      expect(access.synergyHudCompatEl?.getAttribute('data-relic-synergy-hud')).toBe('active');
+
+      // (1.1b) When hidden 0x0 .nc-relic-synergy-hud stub returns 0x0, fall back to expanded .nc-relic-panel (y < 572)
+      const makeRect = (left: number, top: number, width: number, height: number): DOMRect =>
+        ({
+          x: left,
+          y: top,
+          left,
+          top,
+          right: left + width,
+          bottom: top + height,
+          width,
+          height,
+          toJSON: () => ({}),
+        }) as DOMRect;
+
+      let hudRect = makeRect(0, 0, 0, 0);
+      let panelRect = makeRect(740, 530, 528, 178);
+      const fakeHudEl = new FakeDomElement('div');
+      fakeHudEl.setAttribute('data-relic-synergy-hud', 'active');
+      (fakeHudEl as unknown as { getBoundingClientRect: () => DOMRect }).getBoundingClientRect = () => hudRect;
+      const fakePanelEl = new FakeDomElement('section');
+      (fakePanelEl as unknown as { getBoundingClientRect: () => DOMRect }).getBoundingClientRect = () => panelRect;
+      const fakeContainer = new FakeDomElement('div');
+      fakeContainer.querySelector = ((sel: string) => {
+        if (sel === '.nc-relic-synergy-hud') return fakeHudEl;
+        if (sel === '.nc-relic-panel') return fakePanelEl;
+        return null;
+      }) as unknown as () => FakeDomElement | null;
+      access.uiContainer = fakeContainer;
+      access.game.canvas = { getBoundingClientRect: () => makeRect(0, 0, 1280, 720) };
+
+      const expandedRect = access.resolveBattleRelicSynergyHudBounds();
+      expect(expandedRect).toEqual({ x: 740, y: 530, width: 528, height: 178 });
+
+      // Explore-stage triggerFeedbackForStep forwards bottom-dock expanded .nc-relic-panel rect (y >= 400)
+      const setBoundsSpy = vi.spyOn(scene.vfx, 'setRelicSynergyHudBounds');
+      scene.triggerFeedbackForStep(
+        { ...baseRun, phase: 'explore', lastEvents: [] },
+        { ...scene.currentVm, phase: 'explore', battle: null },
+        null,
+      );
+      expect(setBoundsSpy).toHaveBeenLastCalledWith({ x: 740, y: 530, width: 528, height: 178 });
+
+      // Compact .nc-relic-panel staying below 572px floor (y = 598) returns null
+      panelRect = makeRect(960, 598, 308, 110);
+      expect(access.resolveBattleRelicSynergyHudBounds()).toBeNull();
+
+      // Legacy non-zero top-right .nc-relic-synergy-hud still takes priority in battle, but stays null in explore
+      hudRect = makeRect(924, 62, 340, 170);
+      panelRect = makeRect(740, 530, 528, 178);
+      expect(access.resolveBattleRelicSynergyHudBounds()).toEqual({ x: 924, y: 62, width: 340, height: 170 });
+
+      setBoundsSpy.mockClear();
+      scene.triggerFeedbackForStep(
+        { ...baseRun, phase: 'explore', lastEvents: [] },
+        { ...scene.currentVm, phase: 'explore', battle: null },
+        null,
+      );
+      expect(setBoundsSpy).toHaveBeenLastCalledWith(null);
+
+      setBoundsSpy.mockClear();
+      const sampleBattle = makeBattleView({});
+      scene.triggerFeedbackForStep(
+        { ...baseRun, phase: 'battle', lastEvents: [] },
+        { ...scene.currentVm, phase: 'battle', battle: sampleBattle },
+        sampleBattle,
+      );
+      expect(setBoundsSpy).toHaveBeenLastCalledWith({ x: 924, y: 62, width: 340, height: 170 });
+      setBoundsSpy.mockRestore();
+    } finally {
+      scene.dispose();
+    }
+  });
+
+  it('[Audit R6 1.2] suppresses false shield_pierce VFX and SFX when unshielded target gains shield later in the same turn', () => {
+    const scene = createBootedScene();
+    try {
+      const vfxSpy = vi.spyOn(scene.vfx, 'trigger');
+      const sfxSpy = vi.spyOn(scene.audio, 'playElementalCombatSfx');
+      const runBase = createRun(162, {
+        starterParty: [{ speciesId: 'echo_eave' }, { speciesId: 'corrode_moss' }],
+        content: CONTENT_PACK,
+      });
+
+      const makeKilnPrev = (ally0Shield: number, ally1Shield = 0): BattleView =>
+        makeBattleView({
+          isBoss: true,
+          allies: [
+            makeUnit({ instanceId: 'a0', side: 'ally', row: 'front', hp: 80, shield: ally0Shield }),
+            makeUnit({ instanceId: 'a1', side: 'ally', row: 'back', hp: 70, shield: ally1Shield }),
+          ],
+          foes: [
+            makeUnit({
+              instanceId: 'f0',
+              side: 'foe',
+              row: 'front',
+              isBoss: true,
+              hp: 160,
+              shield: 16,
+              element: 'fire',
+            }),
+          ],
+          bossStage: {
+            archetypeId: 'f3_kiln',
+            bossName: '灰炉烬主',
+            bossTitle: '焚炉古灵',
+            clan: 'ember',
+            element: 'fire',
+            hp: 160,
+            maxHp: 220,
+            shield: 16,
+            phase: 2,
+            maxPhases: 2,
+            phaseTitle: '炽窑怒燃',
+            phaseThresholdsBp: [5000],
+            weakness: 0,
+            enrageStacks: 0,
+            effectiveHostility: 40,
+            statuses: [],
+            charge: {
+              ultimateId: 'kiln_inferno',
+              ultimateName: '焚窑天火',
+              element: 'fire',
+              remainingTurns: 1,
+              interruptLabel: '水克/虚弱>=2',
+              targetSummary: '我方全体',
+              pierceShield: true,
+            },
+            intentSummary: '焚窑天火',
+          },
+        });
+
+      // Case 1A: f3_kiln Beat-0 kiln_inferno hits unshielded a0 (prevShield=0) -> Beat-1 a0 casts uni_frost_quill (nextShield=6)
+      const kilnFrostNext = makeBattleView({
+        isBoss: true,
+        allies: [
+          makeUnit({ instanceId: 'a0', side: 'ally', row: 'front', hp: 46, shield: 6 }),
+          makeUnit({ instanceId: 'a1', side: 'ally', row: 'back', hp: 70, shield: 0 }),
+        ],
+        foes: [
+          makeUnit({ instanceId: 'f0', side: 'foe', row: 'front', isBoss: true, hp: 148, shield: 16, element: 'fire' }),
+        ],
+        recentEvents: [
+          { id: 'sim_200_0', kind: 'hit', sourceId: 'f0', targetId: 'a0', value: 34, effectiveness: 'neutral', label: '34' },
+          { id: 'sim_200_2', kind: 'hit', sourceId: 'a0', targetId: 'f0', value: 12, effectiveness: 'neutral', label: '12' },
+        ],
+      });
+      scene.triggerFeedbackForStep(
+        {
+          ...runBase,
+          tick: 200,
+          phase: 'battle',
+          lastEvents: [
+            { type: 'attack_resolved', actorUid: 'f0', targetUid: 'a0', skillId: 'kiln_inferno', damage: 34, relation: 'neutral', isCrit: false, blockedByShield: 0 },
+            { type: 'boss_ultimate_unleashed', bossUid: 'f0', ultimateId: 'kiln_inferno', element: 'fire', totalDamage: 34, targetsHit: 1 },
+            { type: 'attack_resolved', actorUid: 'a0', targetUid: 'f0', skillId: 'uni_frost_quill', damage: 12, relation: 'neutral', isCrit: false, blockedByShield: 0 },
+            { type: 'status_applied', targetUid: 'f0', statusId: 'seal', stacks: 1 },
+          ],
+        },
+        { ...scene.currentVm, phase: 'battle', battle: kilnFrostNext },
+        makeKilnPrev(0, 0),
+      );
+      expect(vfxSpy.mock.calls.find(([ev]) => ev.id === 'sim_200_0')?.[1]?.piercesShield).toBeUndefined();
+      expect(sfxSpy.mock.calls.find(([p]) => p.tier === 'ultimate')?.[0]?.piercesShield).toBeUndefined();
+
+      // Case 1B: f3_kiln Beat-0 AOE kiln_inferno hits unshielded a0 & a1 with real intra-cast
+      // status_applied(a0, vulnerable, 2) between a0 and a1 -> Beat-1 a0 casts seal_scroll (nextShield=11 on both)
+      vfxSpy.mockClear();
+      sfxSpy.mockClear();
+      const kilnScrollNext = makeBattleView({
+        isBoss: true,
+        allies: [
+          makeUnit({ instanceId: 'a0', side: 'ally', row: 'front', hp: 55, shield: 11 }),
+          makeUnit({ instanceId: 'a1', side: 'ally', row: 'back', hp: 45, shield: 11 }),
+        ],
+        foes: [
+          makeUnit({ instanceId: 'f0', side: 'foe', row: 'front', isBoss: true, hp: 160, shield: 16, element: 'fire' }),
+        ],
+        recentEvents: [
+          { id: 'sim_201_0', kind: 'hit', sourceId: 'f0', targetId: 'a0', value: 34, effectiveness: 'neutral', label: '34' },
+          { id: 'sim_201_2', kind: 'hit', sourceId: 'f0', targetId: 'a1', value: 34, effectiveness: 'neutral', label: '34' },
+        ],
+      });
+      scene.triggerFeedbackForStep(
+        {
+          ...runBase,
+          tick: 201,
+          phase: 'battle',
+          lastEvents: [
+            { type: 'attack_resolved', actorUid: 'f0', targetUid: 'a0', skillId: 'kiln_inferno', damage: 34, relation: 'neutral', isCrit: false, blockedByShield: 0 },
+            { type: 'status_applied', targetUid: 'a0', statusId: 'vulnerable', stacks: 2 },
+            { type: 'attack_resolved', actorUid: 'f0', targetUid: 'a1', skillId: 'kiln_inferno', damage: 34, relation: 'neutral', isCrit: false, blockedByShield: 0 },
+            { type: 'status_applied', targetUid: 'a1', statusId: 'vulnerable', stacks: 2 },
+            { type: 'boss_ultimate_unleashed', bossUid: 'f0', ultimateId: 'kiln_inferno', element: 'fire', totalDamage: 68, targetsHit: 2 },
+            { type: 'heal_resolved', actorUid: 'a0', targetUid: 'a0', amount: 9, resultingHp: 55 },
+            { type: 'heal_resolved', actorUid: 'a0', targetUid: 'a1', amount: 9, resultingHp: 45 },
+            { type: 'status_applied', targetUid: 'f0', statusId: 'seal', stacks: 1 },
+          ],
+        },
+        { ...scene.currentVm, phase: 'battle', battle: kilnScrollNext },
+        makeKilnPrev(0, 0),
+      );
+      expect(vfxSpy.mock.calls.find(([ev]) => ev.id === 'sim_201_0')?.[1]?.piercesShield).toBeUndefined();
+      expect(vfxSpy.mock.calls.find(([ev]) => ev.id === 'sim_201_2')?.[1]?.piercesShield).toBeUndefined();
+      expect(sfxSpy.mock.calls.find(([p]) => p.tier === 'ultimate')?.[0]?.piercesShield).toBeUndefined();
+
+      // Case 1C [R6-1.2-R2]: Beat-0 AoE pierce corrode_pin_rain with intra-cast unit_fainted(f0) between f0 and f1
+      // + Beat-1 f1 casts seal_bulwark (nextShield=22 > 0) -> f1 VFX & SFX MUST omit piercesShield: true
+      vfxSpy.mockClear();
+      sfxSpy.mockClear();
+      const pinRainPrev = makeBattleView({
+        foes: [
+          makeUnit({ instanceId: 'f0', side: 'foe', row: 'front', hp: 10, shield: 0, isActive: true }),
+          makeUnit({ instanceId: 'f1', side: 'foe', row: 'back', hp: 60, shield: 0, isActive: false }),
+        ],
+      });
+      const pinRainNext = makeBattleView({
+        foes: [
+          makeUnit({ instanceId: 'f0', side: 'foe', row: 'front', hp: 0, shield: 0, isActive: false }),
+          makeUnit({ instanceId: 'f1', side: 'foe', row: 'front', hp: 47, shield: 22, isActive: true }),
+        ],
+        recentEvents: [
+          { id: 'sim_205_0', kind: 'hit', sourceId: 'a0', targetId: 'f0', value: 13, effectiveness: 'neutral', label: '13' },
+          { id: 'sim_205_2', kind: 'hit', sourceId: 'a0', targetId: 'f1', value: 13, effectiveness: 'neutral', label: '13' },
+        ],
+      });
+      scene.triggerFeedbackForStep(
+        {
+          ...runBase,
+          tick: 205,
+          phase: 'battle',
+          lastEvents: [
+            { type: 'attack_resolved', actorUid: 'a0', targetUid: 'f0', skillId: 'corrode_pin_rain', damage: 13, relation: 'neutral', isCrit: false, blockedByShield: 0 },
+            { type: 'unit_fainted', uid: 'f0', side: 'enemy' },
+            { type: 'attack_resolved', actorUid: 'a0', targetUid: 'f1', skillId: 'corrode_pin_rain', damage: 13, relation: 'neutral', isCrit: false, blockedByShield: 0 },
+            { type: 'status_applied', targetUid: 'f1', statusId: 'corrode', stacks: 2 },
+            { type: 'status_applied', targetUid: 'a0', statusId: 'seal', stacks: 2 },
+          ],
+        },
+        { ...scene.currentVm, phase: 'battle', battle: pinRainNext },
+        pinRainPrev,
+      );
+      expect(vfxSpy.mock.calls.find(([ev]) => ev.id === 'sim_205_0')?.[1]?.piercesShield).toBeUndefined();
+      expect(vfxSpy.mock.calls.find(([ev]) => ev.id === 'sim_205_2')?.[1]?.piercesShield).toBeUndefined();
+      expect(sfxSpy.mock.calls[0]?.[0]?.piercesShield).toBeUndefined();
+      expect(sfxSpy.mock.calls[1]?.[0]?.piercesShield).toBeUndefined();
+
+      // Guard against false negatives for Case 1C: if f1 cast seal_bulwark BEFORE Beat-0/1 corrode_pin_rain
+      // (status_applied prior to same-cast start), f1 STILL pierces active shield!
+      vfxSpy.mockClear();
+      sfxSpy.mockClear();
+      const pinRainAfterBulwarkNext = makeBattleView({
+        foes: [
+          makeUnit({ instanceId: 'f0', side: 'foe', row: 'front', hp: 0, shield: 0, isActive: false }),
+          makeUnit({ instanceId: 'f1', side: 'foe', row: 'front', hp: 47, shield: 22, isActive: true }),
+        ],
+        recentEvents: [
+          { id: 'sim_206_1', kind: 'hit', sourceId: 'a0', targetId: 'f0', value: 13, effectiveness: 'neutral', label: '13' },
+          { id: 'sim_206_3', kind: 'hit', sourceId: 'a0', targetId: 'f1', value: 13, effectiveness: 'neutral', label: '13' },
+        ],
+      });
+      scene.triggerFeedbackForStep(
+        {
+          ...runBase,
+          tick: 206,
+          phase: 'battle',
+          lastEvents: [
+            { type: 'status_applied', targetUid: 'a0', statusId: 'seal', stacks: 2 },
+            { type: 'attack_resolved', actorUid: 'a0', targetUid: 'f0', skillId: 'corrode_pin_rain', damage: 13, relation: 'neutral', isCrit: false, blockedByShield: 0 },
+            { type: 'unit_fainted', uid: 'f0', side: 'enemy' },
+            { type: 'attack_resolved', actorUid: 'a0', targetUid: 'f1', skillId: 'corrode_pin_rain', damage: 13, relation: 'neutral', isCrit: false, blockedByShield: 0 },
+          ],
+        },
+        { ...scene.currentVm, phase: 'battle', battle: pinRainAfterBulwarkNext },
+        pinRainPrev,
+      );
+      expect(vfxSpy.mock.calls.find(([ev]) => ev.id === 'sim_206_3')?.[1]?.piercesShield).toBe(true);
+      expect(sfxSpy.mock.calls[1]?.[0]?.piercesShield).toBe(true);
+
+      // Case 2: Multi-hit pierce (corrode_smudge Hits 1 & 2) vs unshielded f0 (prevShield=0) -> Beat-1 f0 casts uni_frost_quill (nextShield=6)
+      vfxSpy.mockClear();
+      sfxSpy.mockClear();
+      const unshieldedFoePrev = makeBattleView({
+        foes: [makeUnit({ instanceId: 'f0', side: 'foe', row: 'front', hp: 60, shield: 0 })],
+      });
+      const smudgeLaterShieldNext = makeBattleView({
+        foes: [makeUnit({ instanceId: 'f0', side: 'foe', row: 'front', hp: 50, shield: 6 })],
+        recentEvents: [
+          { id: 'sim_202_0', kind: 'hit', sourceId: 'a0', targetId: 'f0', value: 5, effectiveness: 'neutral', label: '5' },
+          { id: 'sim_202_1', kind: 'hit', sourceId: 'a0', targetId: 'f0', value: 5, effectiveness: 'neutral', label: '5' },
+          { id: 'sim_202_2', kind: 'hit', sourceId: 'f0', targetId: 'a0', value: 12, effectiveness: 'neutral', label: '12' },
+        ],
+      });
+      scene.triggerFeedbackForStep(
+        {
+          ...runBase,
+          tick: 202,
+          phase: 'battle',
+          lastEvents: [
+            { type: 'attack_resolved', actorUid: 'a0', targetUid: 'f0', skillId: 'corrode_smudge', damage: 5, relation: 'neutral', isCrit: false, blockedByShield: 0 },
+            { type: 'attack_resolved', actorUid: 'a0', targetUid: 'f0', skillId: 'corrode_smudge', damage: 5, relation: 'neutral', isCrit: false, blockedByShield: 0 },
+            { type: 'attack_resolved', actorUid: 'f0', targetUid: 'a0', skillId: 'uni_frost_quill', damage: 12, relation: 'neutral', isCrit: false, blockedByShield: 0 },
+          ],
+        },
+        { ...scene.currentVm, phase: 'battle', battle: smudgeLaterShieldNext },
+        unshieldedFoePrev,
+      );
+      expect(vfxSpy.mock.calls.find(([ev]) => ev.id === 'sim_202_0')?.[1]?.piercesShield).toBeUndefined();
+      expect(vfxSpy.mock.calls.find(([ev]) => ev.id === 'sim_202_1')?.[1]?.piercesShield).toBeUndefined();
+      expect(sfxSpy.mock.calls[0]?.[0]?.piercesShield).toBeUndefined();
+      expect(sfxSpy.mock.calls[1]?.[0]?.piercesShield).toBeUndefined();
+
+      // Case 2B: Multi-foe Beat-0 f1 attack + Beat-1 a0 pierce vs unshielded f0 + Beat-2 f0 casts uni_frost_quill -> NO false pierce
+      vfxSpy.mockClear();
+      sfxSpy.mockClear();
+      const twoFoePrev = makeBattleView({
+        foes: [
+          makeUnit({ instanceId: 'f0', side: 'foe', row: 'front', hp: 60, shield: 0 }),
+          makeUnit({ instanceId: 'f1', side: 'foe', row: 'back', hp: 50, shield: 0 }),
+        ],
+      });
+      const twoFoeNext = makeBattleView({
+        foes: [
+          makeUnit({ instanceId: 'f0', side: 'foe', row: 'front', hp: 46, shield: 6 }),
+          makeUnit({ instanceId: 'f1', side: 'foe', row: 'back', hp: 50, shield: 0 }),
+        ],
+        recentEvents: [
+          { id: 'sim_203_0', kind: 'hit', sourceId: 'f1', targetId: 'a0', value: 8, effectiveness: 'neutral', label: '8' },
+          { id: 'sim_203_1', kind: 'hit', sourceId: 'a0', targetId: 'f0', value: 14, effectiveness: 'neutral', label: '14' },
+          { id: 'sim_203_2', kind: 'hit', sourceId: 'f0', targetId: 'a0', value: 12, effectiveness: 'neutral', label: '12' },
+        ],
+      });
+      scene.triggerFeedbackForStep(
+        {
+          ...runBase,
+          tick: 203,
+          phase: 'battle',
+          lastEvents: [
+            { type: 'attack_resolved', actorUid: 'f1', targetUid: 'a0', skillId: 'echo_bell', damage: 8, relation: 'neutral', isCrit: false, blockedByShield: 0 },
+            { type: 'attack_resolved', actorUid: 'a0', targetUid: 'f0', skillId: 'corrode_prick', damage: 14, relation: 'neutral', isCrit: false, blockedByShield: 0 },
+            { type: 'attack_resolved', actorUid: 'f0', targetUid: 'a0', skillId: 'uni_frost_quill', damage: 12, relation: 'neutral', isCrit: false, blockedByShield: 0 },
+          ],
+        },
+        { ...scene.currentVm, phase: 'battle', battle: twoFoeNext },
+        twoFoePrev,
+      );
+      expect(vfxSpy.mock.calls.find(([ev]) => ev.id === 'sim_203_1')?.[1]?.piercesShield).toBeUndefined();
+      expect(sfxSpy.mock.calls[1]?.[0]?.piercesShield).toBeUndefined();
+
+      // Guard against false negatives: target WITH pre-existing shield (prevShield=12) + Beat-1 uni_frost_quill STILL pierces
+      vfxSpy.mockClear();
+      sfxSpy.mockClear();
+      const shieldedFoePrev = makeBattleView({
+        foes: [makeUnit({ instanceId: 'f0', side: 'foe', row: 'front', hp: 60, shield: 12 })],
+      });
+      const shieldedFoeNext = makeBattleView({
+        foes: [makeUnit({ instanceId: 'f0', side: 'foe', row: 'front', hp: 46, shield: 18 })],
+        recentEvents: [
+          { id: 'sim_204_0', kind: 'hit', sourceId: 'a0', targetId: 'f0', value: 14, effectiveness: 'neutral', label: '14' },
+          { id: 'sim_204_1', kind: 'hit', sourceId: 'f0', targetId: 'a0', value: 12, effectiveness: 'neutral', label: '12' },
+        ],
+      });
+      scene.triggerFeedbackForStep(
+        {
+          ...runBase,
+          tick: 204,
+          phase: 'battle',
+          lastEvents: [
+            { type: 'attack_resolved', actorUid: 'a0', targetUid: 'f0', skillId: 'corrode_prick', damage: 14, relation: 'neutral', isCrit: false, blockedByShield: 0 },
+            { type: 'attack_resolved', actorUid: 'f0', targetUid: 'a0', skillId: 'uni_frost_quill', damage: 12, relation: 'neutral', isCrit: false, blockedByShield: 0 },
+          ],
+        },
+        { ...scene.currentVm, phase: 'battle', battle: shieldedFoeNext },
+        shieldedFoePrev,
+      );
+      expect(vfxSpy.mock.calls.find(([ev]) => ev.id === 'sim_204_0')?.[1]?.piercesShield).toBe(true);
+      expect(sfxSpy.mock.calls[0]?.[0]?.piercesShield).toBe(true);
+    } finally {
+      scene.dispose();
+    }
+  });
+
+  it('[Audit R6 4.1] delays elite_trial_resolved unlock-chime to align with pact bind-success (440ms/160ms) or Beat-1 unit-defeat (235ms) while preserving 0ms explore calls', () => {
+    const scene = createBootedScene();
+    try {
+      const cueSpy = vi.spyOn(scene.audio, 'playCue');
+      const runBase = createRun(163, {
+        starterParty: [{ speciesId: 'echo_eave' }],
+        content: CONTENT_PACK,
+        eliteTrialMode: true,
+      });
+      const firstRelic = CONTENT_PACK.relics[0]!;
+      const prevBattle = makeBattleView({
+        foes: [makeUnit({ instanceId: 'f0', side: 'foe', row: 'front', hp: 22, shield: 0 })],
+      });
+
+      // (4.1a) Pact victory (high_bond_sigil) — full motion: bind_attempt + bind_success (440ms) -> unlock-chime at delaySec: 0.44
+      scene.reducedMotion = false;
+      scene.battleOutroView = makeBattleView({
+        foes: [makeUnit({ instanceId: 'f0', side: 'foe', row: 'front', hp: 22, shield: 0 })],
+        recentEvents: [
+          { id: 'sim_210_0', kind: 'bind_attempt', sourceId: 'a0', targetId: 'f0', value: null, effectiveness: null, label: '试契' },
+          { id: 'sim_210_1', kind: 'bind_success', sourceId: 'a0', targetId: 'f0', value: null, effectiveness: null, label: '结契成功' },
+        ],
+      });
+      cueSpy.mockClear();
+      scene.triggerFeedbackForStep(
+        {
+          ...runBase,
+          tick: 210,
+          phase: 'explore',
+          lastEvents: [
+            { type: 'pact_attempted', speciesId: 'corrode_moss', targetUid: 'f0', chanceBp: 8000 },
+            { type: 'pact_resolved', speciesId: 'corrode_moss', succeeded: true, chanceBp: 8000, enraged: false },
+            {
+              type: 'elite_trial_resolved',
+              eliteTrialId: 'et_bond_1',
+              kind: 'echo_duel',
+              rewardKind: 'high_bond_sigil',
+              choice: 'accept',
+              hostilityDelta: -15,
+            },
+          ],
+        },
+        { ...scene.currentVm, phase: 'explore', battle: null },
+        prevBattle,
+      );
+      expect(cueSpy).toHaveBeenCalledWith('unlock-chime', { delaySec: 0.44 });
+
+      // (4.1b) Pact victory (high_bond_sigil) — reduced motion: bind_success (160ms) -> unlock-chime at delaySec: 0.16
+      scene.reducedMotion = true;
+      cueSpy.mockClear();
+      scene.triggerFeedbackForStep(
+        {
+          ...runBase,
+          tick: 211,
+          phase: 'explore',
+          lastEvents: [
+            { type: 'pact_attempted', speciesId: 'corrode_moss', targetUid: 'f0', chanceBp: 8000 },
+            { type: 'pact_resolved', speciesId: 'corrode_moss', succeeded: true, chanceBp: 8000, enraged: false },
+            {
+              type: 'elite_trial_resolved',
+              eliteTrialId: 'et_bond_2',
+              kind: 'echo_duel',
+              rewardKind: 'high_bond_sigil',
+              choice: 'accept',
+              hostilityDelta: -15,
+            },
+          ],
+        },
+        { ...scene.currentVm, phase: 'explore', battle: null },
+        prevBattle,
+      );
+      expect(cueSpy).toHaveBeenCalledWith('unlock-chime', { delaySec: 0.16 });
+
+      // (4.1c) Beat-1 slay victory (direct relicId): enemy Beat-0 strike + player Beat-1 kill + unit_fainted (235ms) -> unlock-chime at delaySec: 0.235
+      scene.reducedMotion = false;
+      scene.battleOutroView = makeBattleView({
+        foes: [makeUnit({ instanceId: 'f0', side: 'foe', row: 'front', hp: 0, shield: 0 })],
+        recentEvents: [
+          { id: 'sim_212_0', kind: 'hit', sourceId: 'f0', targetId: 'a0', value: 10, effectiveness: 'neutral', label: '10' },
+          { id: 'sim_212_1', kind: 'hit', sourceId: 'a0', targetId: 'f0', value: 28, effectiveness: 'advantage', label: '28' },
+        ],
+      });
+      cueSpy.mockClear();
+      scene.triggerFeedbackForStep(
+        {
+          ...runBase,
+          tick: 212,
+          phase: 'explore',
+          lastEvents: [
+            { type: 'attack_resolved', actorUid: 'f0', targetUid: 'a0', skillId: 'echo_bell', damage: 10, relation: 'neutral', isCrit: false, blockedByShield: 0 },
+            { type: 'attack_resolved', actorUid: 'a0', targetUid: 'f0', skillId: 'echo_bell', damage: 28, relation: 'advantage', isCrit: false, blockedByShield: 0 },
+            { type: 'unit_fainted', uid: 'f0', side: 'enemy' },
+            {
+              type: 'elite_trial_resolved',
+              eliteTrialId: 'et_slay_1',
+              kind: 'iron_gauntlet',
+              rewardKind: 'rare_relic',
+              choice: 'accept',
+              relicId: firstRelic.id,
+            },
+          ],
+        },
+        { ...scene.currentVm, phase: 'explore', battle: null },
+        prevBattle,
+      );
+      expect(cueSpy).toHaveBeenCalledWith('unlock-chime', { delaySec: 0.235 });
+
+      // (4.1d) Immediate 0ms explore resolution preserves bare playCue('unlock-chime') call
+      scene.battleOutroView = null;
+      cueSpy.mockClear();
+      scene.triggerFeedbackForStep(
+        {
+          ...runBase,
+          tick: 213,
+          phase: 'explore',
+          lastEvents: [
+            {
+              type: 'elite_trial_resolved',
+              eliteTrialId: 'et_instant_1',
+              kind: 'echo_duel',
+              rewardKind: 'rare_relic',
+              choice: 'accept',
+              relicId: firstRelic.id,
+            },
+          ],
+        },
+        { ...scene.currentVm, phase: 'explore', battle: null },
+        null,
+      );
+      expect(cueSpy).toHaveBeenCalledWith('unlock-chime');
+      const instantCall = cueSpy.mock.calls.find(([c]) => c === 'unlock-chime');
+      expect(instantCall).toHaveLength(1);
+    } finally {
+      scene.dispose();
+    }
+  });
 });

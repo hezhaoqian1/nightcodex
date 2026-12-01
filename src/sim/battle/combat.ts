@@ -58,7 +58,7 @@ import {
   STATUS_VULNERABLE,
   STATUS_WEAKNESS,
   applyCorrodeEndOfTurn,
-  clearBattleStatuses,
+  clearBattleStatuses, compactSparseParty,
   decayTransientStatuses,
   effectiveUnitSpd,
   getStatusStacks,
@@ -209,7 +209,7 @@ export function syncPartyRows(
 ): readonly CreatureInstance[] {
   return members.map((member, index) => {
     const nextRow: BattleRow = index === activeIndex ? 'front' : 'back';
-    return member.row === nextRow ? member : { ...member, row: nextRow };
+    return member == null || member.row === nextRow ? member : { ...member, row: nextRow };
   });
 }
 
@@ -450,7 +450,7 @@ function resolveSkillSpec(
   if (!Number.isInteger(skillIndex) || skillIndex < 0) {
     return null;
   }
-  if (actor.skillIds.length === 0) {
+  if (!Array.isArray(actor.skillIds) || actor.skillIds.length === 0) {
     if (skillIndex === 0) {
       return {
         skillId: DEFAULT_SKILL_ID,
@@ -817,7 +817,7 @@ export function selectEnemySkill(
   partyMembers?: readonly CreatureInstance[],
   defenseBp = BP_UNIT,
 ): SkillSpec {
-  if (enemy.skillIds.length === 0) {
+  if (!Array.isArray(enemy.skillIds) || enemy.skillIds.length === 0) {
     return createFallbackEnemyStrike(enemy);
   }
 
@@ -868,7 +868,7 @@ export function applyPostBattleRecovery(party: PartyState, events: SimEvent[]): 
     if (cleaned !== member) {
       changed = true;
     }
-    if (cleaned.hp <= 0 || cleaned.hp >= cleaned.maxHp) {
+    if (cleaned == null || !Number.isFinite(cleaned.hp) || !Number.isFinite(cleaned.maxHp) || !(cleaned.hp > 0) || cleaned.hp >= cleaned.maxHp) {
       return cleaned;
     }
     const healAmount = Math.min(
@@ -1736,7 +1736,7 @@ export function computePactFactors(
   let sameClanCount = 0;
   if (targetEnemy !== null) {
     for (const member of party.members) {
-      if (member.hp > 0 && member.clan === targetEnemy.clan) {
+      if (member != null && member.hp > 0 && member.clan === targetEnemy.clan) {
         sameClanCount += 1;
       }
     }
@@ -1866,8 +1866,8 @@ export function createInitialBattleState(
   const livingEnemies = enemies.filter((enemy) => enemy.hp > 0);
   const primaryEnemy = livingEnemies[0] ?? null;
   const activePlayer = party.members[party.activeIndex];
-  const livingPartyCount = party.members.filter((member) => member.hp > 0).length;
-  const relicProfile = computeRelicCombatProfile(relics, party, content, relicSynergyMode);
+  const livingPartyCount = party.members.filter((member) => member != null && member.hp > 0).length;
+  const relicProfile = computeRelicCombatProfile(relics, activePlayer == null ? undefined : party, content, relicSynergyMode);
   return {
     turn: 1,
     encounterId: encounter.id,
@@ -1992,8 +1992,8 @@ function resolveSpeedOrderedBattleTurn(
   nextTick: number,
   content?: ContentPack,
 ): RunState {
-  let partyMembers: readonly CreatureInstance[] = state.party.members;
-  let activeIndex = state.party.activeIndex;
+  const compactedTurn = compactSparseParty(state.party.members, state.party.activeIndex, playerAction.kind === 'switch_active' ? playerAction.toIndex : undefined);
+  let partyMembers: readonly CreatureInstance[] = compactedTurn.members, activeIndex = compactedTurn.activeIndex;
   let enemies: readonly CreatureInstance[] = battle.enemies;
   let rngState: RngState = state.rngState;
   let floorHostility = state.floorHostility;
@@ -2017,7 +2017,7 @@ function resolveSpeedOrderedBattleTurn(
   const brokenEnemyUids = initBrokenEnemyUids(battle.brokenEnemyUids);
   const enemyAdvantageHitsByUid = initEnemyAdvantageHitsByUid(battle.enemyAdvantageHitsByUid);
   const events: SimEvent[] = [];
-  const relicProfile = computeRelicCombatProfile(state.relics, state.party, content, state.relicSynergyMode);
+  const relicProfile = computeRelicCombatProfile(state.relics, partyMembers === state.party.members ? state.party : { ...state.party, members: partyMembers, activeIndex }, content, state.relicSynergyMode);
   const cadenceTargetRow = resolveEnemyTargetRow(battle.turn);
   const turnQueue = buildSpeedTurnQueue(partyMembers, activeIndex, enemies);
   let bossState: BossBattleState | undefined = battle.bossState;
@@ -2115,13 +2115,13 @@ function resolveSpeedOrderedBattleTurn(
     if (queueActor.side === 'player') {
       const currentActive = partyMembers[activeIndex];
       // If a faster enemy already KO'd the active beast before its speed slot, skip the KO'd beast's action.
-      if (currentActive === undefined || currentActive.hp <= 0 || currentActive.uid !== queueActor.uid) {
+      if (currentActive == null || currentActive.hp <= 0 || currentActive.uid !== queueActor.uid) {
         continue;
       }
       const bossSnap = captureBossActionSnap(bossState, enemies, events.length, enemyAdvantageHitsByUid);
       if (playerAction.kind === 'switch_active') {
-        const incoming = partyMembers[playerAction.toIndex];
-        if (incoming === undefined || incoming.hp <= 0 || playerAction.toIndex === activeIndex) {
+        const incoming = partyMembers[compactedTurn.targetIndex];
+        if (incoming == null || incoming.hp <= 0 || compactedTurn.targetIndex === activeIndex) {
           continue;
         }
         // Outgoing unit discharges any stored pending_echo before switching out
@@ -2159,7 +2159,7 @@ function resolveSpeedOrderedBattleTurn(
           if (!partyMembers.some((member) => member.hp > 0)) {
             return makeGameoverState('passive_counter');
           }
-          if ((partyMembers[playerAction.toIndex]?.hp ?? 0) <= 0) {
+          if ((partyMembers[compactedTurn.targetIndex]?.hp ?? 0) <= 0) {
             const prePromEvLen = events.length; if (echoFainted) {
               const over = promoteReplacementOrGameover('passive_counter');
               if (over !== null) {
@@ -2175,7 +2175,7 @@ function resolveSpeedOrderedBattleTurn(
         }
 
         const fromIndex = activeIndex; const preEnterEvLen = events.length;
-        activeIndex = playerAction.toIndex; const enteredUnit = partyMembers[activeIndex];
+        activeIndex = compactedTurn.targetIndex; const enteredUnit = partyMembers[activeIndex];
         partyMembers = syncPartyRows(partyMembers, activeIndex);
         if (Number.isInteger(fromIndex) && fromIndex >= 0 && fromIndex < partyMembers.length) events.push({ type: 'active_switched', fromIndex, toIndex: activeIndex });
         if (enemies.some((enemy) => enemy.hp > 0)) {
@@ -2891,7 +2891,7 @@ function resolveSpeedOrderedBattleTurn(
 
     // Enemy turn execution in its exact speed slot
     const enemy = enemies[queueActor.slotIndex];
-    if (enemy === undefined || enemy.hp <= 0) {
+    if (enemy == null || enemy.hp <= 0) {
       continue;
     }
     if (bossState !== undefined && queueActor.uid === bossState.bossUid && bossChargingAtStart) {
@@ -2899,12 +2899,12 @@ function resolveSpeedOrderedBattleTurn(
       continue;
     }
     const activeMember = partyMembers[activeIndex];
-    if (activeMember === undefined || activeMember.hp <= 0) {
+    if (activeMember == null || activeMember.hp <= 0) {
       break;
     }
     const enemyBossSnap = captureBossActionSnap(bossState, enemies, events.length, enemyAdvantageHitsByUid);
 
-    const livingPartyCount = partyMembers.filter((member) => member.hp > 0).length;
+    const livingPartyCount = partyMembers.filter((member) => member != null && member.hp > 0).length;
     const effectiveCooldowns = mergeActiveCooldowns(battle.skillCooldowns, newlyAppliedCooldowns);
     // R16 1.1: During `switch_active`, honor each enemy's turn-start telegraphed intent whenever
     // that skill is still owned and legal for the enemy against the current target; fall back to
@@ -2916,7 +2916,7 @@ function resolveSpeedOrderedBattleTurn(
       );
       if (telegraphedIntent !== undefined) {
         const ownsTelegraphedSkill =
-          enemy.skillIds.length > 0
+          Array.isArray(enemy.skillIds) && enemy.skillIds.length > 0
             ? enemy.skillIds.includes(telegraphedIntent.skillId)
             : telegraphedIntent.skillId === DEFAULT_SKILL_ID;
         if (ownsTelegraphedSkill) {
@@ -3561,7 +3561,7 @@ function resolveSpeedOrderedBattleTurn(
         }
         const benchMember = partyMembers[idx];
         if (
-          benchMember === undefined ||
+          benchMember == null ||
           benchMember.hp <= 0 ||
           processedEotUids.has(benchMember.uid)
         ) {
@@ -3856,14 +3856,14 @@ export function handleUseSkill(
     return ignoreAction(state, nextTick, input, 'not_in_battle_phase');
   }
 
-  if (!Array.isArray(state.party?.members) || !state.party.members.some((member) => member != null && member.hp > 0)) {
+  if (!Array.isArray(state.party?.members) || !state.party.members.some((member) => member != null && Number.isFinite(member.hp) && member.hp > 0)) {
     return transitionBattleToPartyDefeated(state, nextTick);
   }
 
   const battle = state.battle;
   const activeIdx = state.party.activeIndex;
   const actor = state.party.members[activeIdx];
-  if (actor === undefined || actor.hp <= 0) {
+  if (actor == null || !Number.isFinite(actor.hp) || !(actor.hp > 0)) {
     return ignoreAction(state, nextTick, input, 'no_active_creature');
   }
 
@@ -3895,7 +3895,7 @@ export function handleUseSkill(
       return ignoreAction(state, nextTick, input, 'target_index_out_of_bounds');
     }
     const chosen = battle.enemies[input.targetIndex];
-    if (chosen === undefined || chosen.hp <= 0) {
+    if (chosen === undefined || !Number.isFinite(chosen.hp) || !(chosen.hp > 0)) {
       return ignoreAction(state, nextTick, input, 'target_fainted');
     }
     targetIdx = input.targetIndex;
@@ -3956,12 +3956,12 @@ export function handleAttemptPact(
     return ignoreAction(state, nextTick, input, 'not_in_battle_phase');
   }
 
-  if (!Array.isArray(state.party?.members) || !state.party.members.some((member) => member != null && member.hp > 0)) {
+  if (!Array.isArray(state.party?.members) || !state.party.members.some((member) => member != null && Number.isFinite(member.hp) && member.hp > 0)) {
     return transitionBattleToPartyDefeated(state, nextTick);
   }
 
   const activeActor = state.party.members[state.party.activeIndex];
-  if (activeActor === undefined || activeActor.hp <= 0) {
+  if (activeActor == null || !Number.isFinite(activeActor.hp) || !(activeActor.hp > 0)) {
     return ignoreAction(state, nextTick, input, 'no_active_creature');
   }
 
@@ -3985,14 +3985,14 @@ export function handleAttemptPact(
       return ignoreAction(state, nextTick, input, 'target_index_out_of_bounds');
     }
     const chosen = battle.enemies[input.targetIndex];
-    if (chosen === undefined || chosen.hp <= 0) {
+    if (chosen === undefined || !Number.isFinite(chosen.hp) || !(chosen.hp > 0)) {
       return ignoreAction(state, nextTick, input, 'target_fainted');
     }
     targetIdx = input.targetIndex;
   }
 
   const target = battle.enemies[targetIdx];
-  if (target === undefined || target.hp <= 0) {
+  if (target === undefined || !Number.isFinite(target.hp) || !(target.hp > 0)) {
     return ignoreAction(state, nextTick, input, 'no_living_enemy');
   }
 
@@ -4049,29 +4049,29 @@ export function handleBattleSwitch(
     };
   }
 
-  if (!Array.isArray(state.party?.members) || !state.party.members.some((member) => member != null && member.hp > 0)) {
+  if (!Array.isArray(state.party?.members) || !state.party.members.some((member) => member != null && Number.isFinite(member.hp) && member.hp > 0)) {
     return transitionBattleToPartyDefeated(state, nextTick);
   }
 
   const currentActive = state.party.members[state.party.activeIndex];
-  if (currentActive === undefined || currentActive.hp <= 0) {
-    const fromIndex = state.party.activeIndex;
+  if (currentActive == null || !Number.isFinite(currentActive.hp) || !(currentActive.hp > 0)) {
+    const rawFromIndex = state.party.activeIndex;
     const targetMember = state.party.members[toIndex];
-    if (targetMember === undefined || targetMember.hp <= 0) {
+    if (targetMember == null || !Number.isFinite(targetMember.hp) || !(targetMember.hp > 0)) {
       return ignoreAction(state, nextTick, { type: 'switch_active', memberIndex: toIndex }, 'no_active_creature');
     }
-    const events: SimEvent[] = Number.isInteger(fromIndex) && fromIndex >= 0 && fromIndex < state.party.members.length ? [{ type: 'active_switched', fromIndex, toIndex }] : [];
+    const compactedSwitch = compactSparseParty(state.party.members, toIndex, rawFromIndex);
+    let partyMembers = syncPartyRows(compactedSwitch.members, compactedSwitch.activeIndex);
+    let activeIndex = compactedSwitch.activeIndex;
+    const fromIndex = Number.isInteger(compactedSwitch.targetIndex) && compactedSwitch.targetIndex >= 0 && compactedSwitch.targetIndex < partyMembers.length ? compactedSwitch.targetIndex : (Number.isInteger(rawFromIndex) && rawFromIndex >= 0 && rawFromIndex < state.party.members.length ? Math.min(rawFromIndex, Math.max(0, partyMembers.length - 1)) : -1);
+    const events: SimEvent[] = Number.isInteger(fromIndex) && fromIndex >= 0 && fromIndex < partyMembers.length && activeIndex >= 0 && activeIndex < partyMembers.length ? [{ type: 'active_switched', fromIndex, toIndex: activeIndex }] : [];
     const switchTriggeredOnceKeys = new Set<string>(state.battle.triggeredOnceKeys ?? []);
-    const preserveLegacySwitchShieldFallback =
-      state.battle.enemyShieldBroken && state.battle.brokenEnemyUids === undefined;
-    const preserveLegacySwitchAdvantageFallback =
-      state.battle.enemyAdvantageHits > 0 && state.battle.enemyAdvantageHitsByUid === undefined;
+    const preserveLegacySwitchShieldFallback = state.battle.enemyShieldBroken && state.battle.brokenEnemyUids === undefined;
+    const preserveLegacySwitchAdvantageFallback = state.battle.enemyAdvantageHits > 0 && state.battle.enemyAdvantageHitsByUid === undefined;
     const switchBrokenEnemyUids = initBrokenEnemyUids(state.battle.brokenEnemyUids);
     const switchAdvantageHitsByUid = initEnemyAdvantageHitsByUid(
       state.battle.enemyAdvantageHitsByUid,
     );
-    let partyMembers = syncPartyRows(state.party.members, toIndex);
-    let activeIndex = toIndex;
     let enemies = state.battle.enemies;
     let enemyShieldBroken = state.battle.enemyShieldBroken;
     let enemyAdvantageHits = state.battle.enemyAdvantageHits;
@@ -4144,7 +4144,7 @@ export function handleBattleSwitch(
         ) {
           forcedBreakUnits.push(stepEnteredUnit);
         }
-        if (!partyMembers.some((m) => m.hp > 0)) {
+        if (!partyMembers.some((m) => m != null && m.hp > 0)) {
           events.push({ type: 'phase_changed', from: 'battle', to: 'gameover' });
           return {
             ...state,
@@ -4166,7 +4166,7 @@ export function handleBattleSwitch(
         if ((partyMembers[activeIndex]?.hp ?? 0) > 0) {
           break;
         }
-        const nextAlive = partyMembers.findIndex((m) => m.hp > 0);
+        const nextAlive = partyMembers.findIndex((m) => m != null && m.hp > 0);
         if (nextAlive < 0) {
           break;
         }
@@ -4272,7 +4272,7 @@ export function handleBattleSwitch(
 
     const livingEnemies = enemies.filter((e) => e.hp > 0);
     const primaryEnemy = livingEnemies[0] ?? null;
-    const livingPartyCount = partyMembers.filter((m) => m.hp > 0).length;
+    const livingPartyCount = partyMembers.filter((m) => m != null && m.hp > 0).length;
     const switchRelicProfile = computeRelicCombatProfile(state.relics, nextParty, content, state.relicSynergyMode);
     const {
       triggeredOnceKeys: _prevSwitchOnceKeys,
@@ -4695,12 +4695,12 @@ function didSkillAttemptWeaknessOnBoss(
     trigger: 'on_break' | 'on_enter',
     checkBossRow: boolean,
   ): boolean => {
-    if (unit === undefined || content === undefined) {
+    if (unit == null || content === undefined) {
       return false;
     }
     const hasLivingFrontEnemy = enemies.some((e) => e.hp > 0 && e.row === 'front');
     const hasLivingBackEnemy = enemies.some((e) => e.hp > 0 && e.row === 'back');
-    for (const skillId of unit.skillIds) {
+    for (const skillId of Array.isArray(unit.skillIds) ? unit.skillIds : []) {
       const pDef = content.skills.find((sk) => sk.id === skillId);
       if (
         pDef === undefined ||
@@ -4994,7 +4994,7 @@ function healLivingPartyByBp(
   let healed = 0;
   let changed = false;
   const members = party.members.map((member) => {
-    if (member.hp <= 0 || member.hp >= member.maxHp) {
+    if (member == null || !Number.isFinite(member.hp) || !Number.isFinite(member.maxHp) || !(member.hp > 0) || member.hp >= member.maxHp) {
       return member;
     }
     const rawHeal = Math.max(1, Math.floor((member.maxHp * healBp) / BP_UNIT));
@@ -5179,10 +5179,10 @@ function pruneSkillCooldownsToParticipants(
   }
   const participantUids = new Set<string>();
   for (const member of partyMembers) {
-    participantUids.add(member.uid);
+    if (member != null) participantUids.add(member.uid);
   }
   for (const enemy of enemies) {
-    participantUids.add(enemy.uid);
+    if (enemy != null) participantUids.add(enemy.uid);
   }
   let hasOrphan = false;
   for (const key of keys) {
@@ -5220,10 +5220,10 @@ function pruneTriggeredOnceKeysToParticipants(
   }
   const participantUids = new Set<string>();
   for (const member of partyMembers) {
-    participantUids.add(member.uid);
+    if (member != null) participantUids.add(member.uid);
   }
   for (const enemy of enemies) {
-    participantUids.add(enemy.uid);
+    if (enemy != null) participantUids.add(enemy.uid);
   }
   let hasOrphan = false;
   for (const key of keys) {

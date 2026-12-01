@@ -52,13 +52,19 @@ function maxStacksForStatus(statusId: string): number {
 }
 
 export function getStatusStacks(unit: CreatureInstance, statusId: string): number {
+  if (unit == null) {
+    return 0;
+  }
   if (statusId === STATUS_WEAKNESS) {
     return clampInt(unit.weakness, 0, MAX_WEAKNESS_STACKS_LOCAL);
+  }
+  if (!Array.isArray(unit.statuses)) {
+    return 0;
   }
   const cap = maxStacksForStatus(statusId);
   let total = 0;
   for (const st of unit.statuses) {
-    if (st.id === statusId) {
+    if (st != null && st.id === statusId) {
       total = Math.min(cap, total + clampInt(st.stacks, 0, cap));
     }
   }
@@ -71,6 +77,9 @@ export function setStatusStacks(
   nextStacks: number,
   duration = 0,
 ): CreatureInstance {
+  if (unit == null) {
+    return unit;
+  }
   const maxStacks = maxStacksForStatus(statusId);
   const clamped = clampInt(nextStacks, 0, maxStacks);
   if (statusId === STATUS_WEAKNESS) {
@@ -79,8 +88,9 @@ export function setStatusStacks(
 
   const safeDuration = clampInt(duration, 0, MAX_STATUS_STACKS);
   const filtered: StatusEffectState[] = [];
-  for (const st of unit.statuses) {
-    if (st.id !== statusId && Number.isFinite(st.stacks) && Math.floor(st.stacks) > 0) {
+  const existingStatuses = Array.isArray(unit.statuses) ? unit.statuses : [];
+  for (const st of existingStatuses) {
+    if (st != null && st.id !== statusId && Number.isFinite(st.stacks) && Math.floor(st.stacks) > 0) {
       filtered.push(st);
     }
   }
@@ -101,6 +111,9 @@ export function addStatusStacks(
   delta: number,
   duration = 0,
 ): StatusMutationResult {
+  if (unit == null) {
+    return { updatedUnit: unit, addedStacks: 0, totalStacks: 0 };
+  }
   const safeDelta = clampInt(delta, 0, maxStacksForStatus(statusId));
   const current = getStatusStacks(unit, statusId);
   if (safeDelta <= 0) {
@@ -124,6 +137,9 @@ export function addStatusStacks(
  * `seal >= 3` reduces SPD by `min(4, seal - 2)`, floored at `1`.
  */
 export function effectiveUnitSpd(unit: CreatureInstance): number {
+  if (unit == null) {
+    return 1;
+  }
   const baseSpd = clampInt(unit.spd, 1, 1000000);
   const sealStacks = getStatusStacks(unit, STATUS_SEAL);
   const slow = sealStacks >= SEAL_SLOW_THRESHOLD ? Math.min(MAX_SEAL_SLOW, sealStacks - 2) : 0;
@@ -173,8 +189,19 @@ export function applyCorrodeEndOfTurn(
   unit: CreatureInstance,
   side: 'player' | 'enemy',
 ): CorrodeTickResult {
+  if (unit == null) {
+    return {
+      updatedUnit: unit,
+      damageTotal: 0,
+      blockedByShield: 0,
+      hpDamage: 0,
+      shieldBroken: false,
+      fainted: false,
+      remainingCorrode: 0,
+    };
+  }
   const stacks = getStatusStacks(unit, STATUS_CORRODE);
-  if (unit.hp <= 0 || stacks <= 0) {
+  if (!Number.isFinite(unit.hp) || unit.hp <= 0 || stacks <= 0) {
     return {
       updatedUnit: unit,
       damageTotal: 0,
@@ -186,11 +213,12 @@ export function applyCorrodeEndOfTurn(
     };
   }
   const dot = computeCorrodeDot(stacks, side);
-  const blockedByShield = Math.min(unit.shield, dot);
-  const nextShield = unit.shield - blockedByShield;
+  const safeShield = Number.isFinite(unit.shield) && unit.shield > 0 ? unit.shield : 0;
+  const blockedByShield = Math.min(safeShield, dot);
+  const nextShield = safeShield - blockedByShield;
   const hpDamage = Math.min(unit.hp, dot - blockedByShield);
   const nextHp = unit.hp - hpDamage;
-  const shieldBroken = unit.shield > 0 && nextShield === 0;
+  const shieldBroken = safeShield > 0 && nextShield === 0;
   const fainted = unit.hp > 0 && nextHp === 0;
   const remainingCorrode = Math.max(0, stacks - 1);
 
@@ -216,7 +244,13 @@ export function applyCorrodeEndOfTurn(
  * Decays transient end-of-turn debuffs (`vulnerable` and `charge_lock`) by 1 stack.
  */
 export function decayTransientStatuses(unit: CreatureInstance): CreatureInstance {
-  if (unit.hp <= 0 || unit.statuses.length === 0) {
+  if (
+    unit == null ||
+    !Number.isFinite(unit.hp) ||
+    unit.hp <= 0 ||
+    !Array.isArray(unit.statuses) ||
+    unit.statuses.length === 0
+  ) {
     return unit;
   }
   let next = unit;
@@ -235,8 +269,132 @@ export function decayTransientStatuses(unit: CreatureInstance): CreatureInstance
  * Clears all transient in-battle statuses (including `weakness`) and shields when returning to exploration.
  */
 export function clearBattleStatuses(unit: CreatureInstance): CreatureInstance {
-  if (unit.statuses.length === 0 && unit.weakness === 0 && unit.shield === 0) {
+  if (unit == null) {
+    return unit;
+  }
+  if (
+    Array.isArray(unit.statuses) &&
+    unit.statuses.length === 0 &&
+    unit.weakness === 0 &&
+    unit.shield === 0
+  ) {
     return unit;
   }
   return { ...unit, statuses: [], weakness: 0, shield: 0 };
+}
+
+function isWellFormedPartyMember(
+  m: CreatureInstance | null | undefined,
+): boolean {
+  return (
+    m != null &&
+    typeof m.hp === 'number' &&
+    Number.isFinite(m.hp) &&
+    typeof m.maxHp === 'number' &&
+    Number.isFinite(m.maxHp) &&
+    m.maxHp > 0 &&
+    typeof m.atk === 'number' &&
+    Number.isFinite(m.atk) &&
+    typeof m.def === 'number' &&
+    Number.isFinite(m.def) &&
+    typeof m.spd === 'number' &&
+    Number.isFinite(m.spd) &&
+    typeof m.shield === 'number' &&
+    Number.isFinite(m.shield) &&
+    typeof m.charge === 'number' &&
+    Number.isFinite(m.charge) &&
+    typeof m.maxCharge === 'number' &&
+    Number.isFinite(m.maxCharge) &&
+    m.maxCharge > 0 &&
+    typeof m.weakness === 'number' &&
+    Number.isFinite(m.weakness) &&
+    Array.isArray(m.skillIds) &&
+    Array.isArray(m.statuses) &&
+    Array.isArray(m.affixes)
+  );
+}
+
+/**
+ * Compacts sparse/null-containing party arrays and repairs non-array creature lists
+ * or non-finite numeric stats without allocating or altering indices when the party
+ * is already well-formed.
+ */
+export function compactSparseParty(
+  members: readonly CreatureInstance[],
+  activeIndex: number,
+  targetIndex?: number,
+): {
+  readonly members: readonly CreatureInstance[];
+  readonly activeIndex: number;
+  readonly targetIndex: number;
+} {
+  let needsRepair = false;
+  for (let i = 0; i < members.length; i += 1) {
+    if (!isWellFormedPartyMember(members[i])) {
+      needsRepair = true;
+      break;
+    }
+  }
+  if (!needsRepair) {
+    return {
+      members,
+      activeIndex,
+      targetIndex: targetIndex ?? -1,
+    };
+  }
+  const compacted: CreatureInstance[] = [];
+  let nextActive = -1;
+  let nextTarget = -1;
+  for (let i = 0; i < members.length; i += 1) {
+    const m = members[i];
+    if (m != null) {
+      if (i === activeIndex) {
+        nextActive = compacted.length;
+      }
+      if (targetIndex !== undefined && i === targetIndex) {
+        nextTarget = compacted.length;
+      }
+      let repaired: CreatureInstance;
+      if (isWellFormedPartyMember(m)) {
+        repaired = m;
+      } else {
+        const safeMaxHp =
+          typeof m.maxHp === 'number' && Number.isFinite(m.maxHp) && m.maxHp > 0 ? m.maxHp : 1;
+        const safeHp =
+          typeof m.hp === 'number' && Number.isFinite(m.hp)
+            ? Math.min(safeMaxHp, Math.max(0, m.hp))
+            : 0;
+        const safeMaxCharge =
+          typeof m.maxCharge === 'number' && Number.isFinite(m.maxCharge) && m.maxCharge > 0
+            ? m.maxCharge
+            : 3;
+        repaired = {
+          ...m,
+          uid: typeof m.uid === 'string' ? m.uid : '',
+          hp: safeHp === 0 ? 0 : safeHp,
+          maxHp: safeMaxHp,
+          atk: typeof m.atk === 'number' && Number.isFinite(m.atk) ? m.atk : 1,
+          def: typeof m.def === 'number' && Number.isFinite(m.def) ? m.def : 0,
+          spd: typeof m.spd === 'number' && Number.isFinite(m.spd) ? m.spd : 1,
+          shield: typeof m.shield === 'number' && Number.isFinite(m.shield) ? m.shield : 0,
+          charge: typeof m.charge === 'number' && Number.isFinite(m.charge) ? m.charge : 0,
+          maxCharge: safeMaxCharge,
+          weakness: typeof m.weakness === 'number' && Number.isFinite(m.weakness) ? m.weakness : 0,
+          skillIds: Array.isArray(m.skillIds) ? m.skillIds : [],
+          statuses: Array.isArray(m.statuses) ? m.statuses : [],
+          affixes: Array.isArray(m.affixes) ? m.affixes : [],
+        };
+      }
+      compacted.push(repaired);
+    }
+  }
+  if (nextActive === -1 && compacted.length > 0) {
+    const firstLiving = compacted.findIndex((m) => Number.isFinite(m.hp) && m.hp > 0);
+    nextActive = firstLiving >= 0 ? firstLiving : 0;
+  }
+  return {
+    members: compacted,
+    activeIndex: nextActive >= 0 ? nextActive : 0,
+    targetIndex: nextTarget,
+  };
 }

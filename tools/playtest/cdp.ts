@@ -1066,8 +1066,10 @@ export class CdpPage {
   }
 
   public async pressKey(code: string): Promise<void> {
-    await this.keyDown(code, false);
-    await this.keyUp(code);
+    // Pipeline keyDown + keyUp back-to-back on the ordered CDP WebSocket without waiting
+    // for keyDown's round-trip ACK so transient screenshot/CPU latency can never let
+    // ExploreScene's 140ms heldMoveCooldownSec timer fire a phantom second step.
+    await Promise.all([this.keyDown(code, false), this.keyUp(code)]);
   }
 
   /**

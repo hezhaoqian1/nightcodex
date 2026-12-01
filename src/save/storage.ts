@@ -5038,12 +5038,18 @@ function isValidRunStateShape(
       if (seenSecretCrackedWallPos.has(cwIdx) || staticOccupiedIndices.has(cwIdx)) {
         return false;
       }
+      if (dungeonRooms.some((room) => isPointInValidatedRoom(parsed.crackedWallPos, room))) {
+        return false;
+      }
       for (const ct of parsed.chamberTiles) {
         const ctIdx = ct.y * width + ct.x;
         if (staticOccupiedIndices.has(ctIdx)) {
           return false;
         }
         if (dungeonRooms.some((room) => isPointInValidatedRoom(ct, room))) {
+          return false;
+        }
+        if (!parsed.revealed && (visible[ctIdx] === true || explored[ctIdx] === true)) {
           return false;
         }
         if (
@@ -5066,6 +5072,8 @@ function isValidRunStateShape(
 
     const srCardinalDx: readonly number[] = [0, 1, 0, -1];
     const srCardinalDy: readonly number[] = [-1, 0, 1, 0];
+    const srOctileDx: readonly number[] = [0, 1, 1, 1, 0, -1, -1, -1];
+    const srOctileDy: readonly number[] = [-1, -1, 0, 1, 1, 1, 0, -1];
     for (let si = 0; si < checked.length; si += 1) {
       const secretEntry: ValidatedSecretRoomShape = checked[si]!;
       const cwIdx: number = secretEntry.crackedWallPos.y * width + secretEntry.crackedWallPos.x;
@@ -5073,9 +5081,11 @@ function isValidRunStateShape(
         return false;
       }
       let hasMainReachableNeighbor = false;
-      for (let d = 0; d < 4; d += 1) {
-        const adjX: number = secretEntry.crackedWallPos.x + (srCardinalDx[d] ?? 0);
-        const adjY: number = secretEntry.crackedWallPos.y + (srCardinalDy[d] ?? 0);
+      for (let d = 0; d < 8; d += 1) {
+        const dx: number = srOctileDx[d] ?? 0;
+        const dy: number = srOctileDy[d] ?? 0;
+        const adjX: number = secretEntry.crackedWallPos.x + dx;
+        const adjY: number = secretEntry.crackedWallPos.y + dy;
         if (adjX < 0 || adjX >= width || adjY < 0 || adjY >= height) {
           continue;
         }
@@ -5085,6 +5095,7 @@ function isValidRunStateShape(
           return false;
         }
         if (
+          (dx === 0 || dy === 0) &&
           adjChamberOwner === -1 &&
           (secretCrackedWallOwner[nIdx] ?? -1) === -1 &&
           reachable[nIdx] === 1
@@ -5097,9 +5108,9 @@ function isValidRunStateShape(
       }
 
       for (const secretTile of secretEntry.chamberTiles) {
-        for (let d = 0; d < 4; d += 1) {
-          const adjX: number = secretTile.x + (srCardinalDx[d] ?? 0);
-          const adjY: number = secretTile.y + (srCardinalDy[d] ?? 0);
+        for (let d = 0; d < 8; d += 1) {
+          const adjX: number = secretTile.x + (srOctileDx[d] ?? 0);
+          const adjY: number = secretTile.y + (srOctileDy[d] ?? 0);
           if (adjX < 0 || adjX >= width || adjY < 0 || adjY >= height) {
             continue;
           }
@@ -5273,6 +5284,17 @@ function isValidRunStateShape(
       ) {
         return false;
       }
+      if (
+        validSecretRooms !== undefined &&
+        validSecretRooms.some(
+          (sr) =>
+            floodBlockMask[sr.pos.y * width + sr.pos.x] === 1 ||
+            floodBlockMask[sr.crackedWallPos.y * width + sr.crackedWallPos.x] === 1 ||
+            sr.chamberTiles.some((ct) => floodBlockMask[ct.y * width + ct.x] === 1),
+        )
+      ) {
+        return false;
+      }
       let activeTrapCountForTide = 0;
       if (validTraps !== undefined) {
         for (const t of validTraps) {
@@ -5287,6 +5309,7 @@ function isValidRunStateShape(
       const verifyDryConnectivity = (
         blockMask: Uint8Array,
         dryMask: Uint8Array,
+        ignoreClaimedSecrets = false,
       ): boolean => {
         if (shrines.some((sh) => {
           const idx = sh.pos.y * width + sh.pos.x;
@@ -5326,6 +5349,44 @@ function isValidRunStateShape(
           validEliteTrials.some((t) => {
             const idx = t.pos.y * width + t.pos.x;
             return reachable[idx] === 1 && dryMask[idx] !== 1;
+          })
+        ) {
+          return false;
+        }
+        if (
+          validSecretRooms !== undefined &&
+          validSecretRooms.some((sr) => {
+            if (ignoreClaimedSecrets && sr.claimed) {
+              return false;
+            }
+            if (sr.revealed) {
+              const idx = sr.pos.y * width + sr.pos.x;
+              return reachable[idx] === 1 && dryMask[idx] !== 1;
+            }
+            const cwX = sr.crackedWallPos.x;
+            const cwY = sr.crackedWallPos.y;
+            let hasDryMainNeighbor = false;
+            for (let d = 0; d < 4; d += 1) {
+              const adjX = cwX + (d === 1 ? 1 : d === 3 ? -1 : 0);
+              const adjY = cwY + (d === 0 ? -1 : d === 2 ? 1 : 0);
+              if (adjX < 0 || adjX >= width || adjY < 0 || adjY >= height) {
+                continue;
+              }
+              const nIdx = adjY * width + adjX;
+              if (
+                !validSecretRooms.some(
+                  (other) =>
+                    other.chamberIndices.has(nIdx) ||
+                    other.crackedWallPos.y * width + other.crackedWallPos.x === nIdx,
+                ) &&
+                reachable[nIdx] === 1 &&
+                dryMask[nIdx] === 1
+              ) {
+                hasDryMainNeighbor = true;
+                break;
+              }
+            }
+            return !hasDryMainNeighbor;
           })
         ) {
           return false;
@@ -5425,7 +5486,7 @@ function isValidRunStateShape(
           stairsPos,
           dryTrapBlockMask,
         );
-        if (!verifyDryConnectivity(dryTrapBlockMask, dryTrapReachable)) {
+        if (!verifyDryConnectivity(dryTrapBlockMask, dryTrapReachable, true)) {
           return false;
         }
       }
@@ -5457,7 +5518,13 @@ function isValidRunStateShape(
     string,
     { readonly archetypeId: BossArchetypeId; readonly finalPhase: number }
   >();
-  for (const ev of value['lastEvents'] as readonly Record<string, unknown>[]) {
+  const rawLastEvents = value['lastEvents'] as readonly Record<string, unknown>[];
+  let sameTurnAmbushRewardTriggerIdx = -1;
+  let sameTurnAmbushEnterBattleIdx = -1;
+  let sameTurnAmbushExitBattleIdx = -1;
+  let sameTurnAmbushRewardOfferedIdx = -1;
+  for (let evIdx = 0; evIdx < rawLastEvents.length; evIdx += 1) {
+    const ev = rawLastEvents[evIdx]!;
     if (
       ev['type'] === 'boss_defeated' &&
       typeof ev['bossUid'] === 'string' &&
@@ -5470,12 +5537,48 @@ function isValidRunStateShape(
         finalPhase: ev['finalPhase'],
       });
     }
+    if (validatedPendingBattleReward !== undefined) {
+      if (
+        sameTurnAmbushRewardTriggerIdx === -1 &&
+        ev['type'] === 'encounter_triggered' &&
+        ev['encounterId'] === validatedPendingBattleReward.encounterId &&
+        ev['tier'] === validatedPendingBattleReward.source &&
+        ev['initiatedBy'] === 'enemy'
+      ) {
+        sameTurnAmbushRewardTriggerIdx = evIdx;
+      } else if (
+        sameTurnAmbushRewardTriggerIdx !== -1 &&
+        sameTurnAmbushEnterBattleIdx === -1 &&
+        ev['type'] === 'phase_changed' &&
+        ev['from'] === 'explore' &&
+        ev['to'] === 'battle'
+      ) {
+        sameTurnAmbushEnterBattleIdx = evIdx;
+      } else if (
+        sameTurnAmbushEnterBattleIdx !== -1 &&
+        sameTurnAmbushExitBattleIdx === -1 &&
+        ev['type'] === 'phase_changed' &&
+        ev['from'] === 'battle' &&
+        ev['to'] === 'explore'
+      ) {
+        sameTurnAmbushExitBattleIdx = evIdx;
+      } else if (
+        sameTurnAmbushExitBattleIdx !== -1 &&
+        sameTurnAmbushRewardOfferedIdx === -1 &&
+        ev['type'] === 'battle_reward_offered' &&
+        ev['encounterId'] === validatedPendingBattleReward.encounterId &&
+        ev['source'] === validatedPendingBattleReward.source
+      ) {
+        sameTurnAmbushRewardOfferedIdx = evIdx;
+      }
+    }
   }
   const activeBossSpec =
     validatedBossState !== undefined
       ? getRegisteredBossSaveSpec(validatedBossState.archetypeId)
       : undefined;
-  for (const ev of value['lastEvents'] as readonly Record<string, unknown>[]) {
+  for (let evIdx = 0; evIdx < rawLastEvents.length; evIdx += 1) {
+    const ev = rawLastEvents[evIdx]!;
     const evType = ev['type'];
     if (evType === 'boss_defeated') {
       bossDefeatedCount += 1;
@@ -5894,13 +5997,20 @@ function isValidRunStateShape(
     }
     if (evType === 'secret_room_revealed') {
       secretRoomRevealedCount += 1;
+      const allowSameTurnPendingBattleReward =
+        pendingBattleReward !== undefined &&
+        battleRewardMode === true &&
+        phase === 'explore' &&
+        validatedPendingBattleReward !== undefined &&
+        sameTurnAmbushRewardTriggerIdx > evIdx &&
+        sameTurnAmbushRewardOfferedIdx > sameTurnAmbushExitBattleIdx;
       const hasPendingExploreOffer =
         (pendingShrineOffer !== undefined && pendingShrineOffer !== null) ||
         pendingSanctuaryId !== undefined ||
         pendingVaultId !== undefined ||
         pendingAltarId !== undefined ||
         pendingEliteTrialId !== undefined ||
-        pendingBattleReward !== undefined;
+        (pendingBattleReward !== undefined && !allowSameTurnPendingBattleReward);
       if (
         secretRoomRevealedCount > 1 ||
         secretRoomClaimedCount > 0 ||
@@ -5944,13 +6054,20 @@ function isValidRunStateShape(
     }
     if (evType === 'secret_room_claimed') {
       secretRoomClaimedCount += 1;
+      const allowSameTurnPendingBattleReward =
+        pendingBattleReward !== undefined &&
+        battleRewardMode === true &&
+        phase === 'explore' &&
+        validatedPendingBattleReward !== undefined &&
+        sameTurnAmbushRewardTriggerIdx > evIdx &&
+        sameTurnAmbushRewardOfferedIdx > sameTurnAmbushExitBattleIdx;
       const hasPendingExploreOffer =
         (pendingShrineOffer !== undefined && pendingShrineOffer !== null) ||
         pendingSanctuaryId !== undefined ||
         pendingVaultId !== undefined ||
         pendingAltarId !== undefined ||
         pendingEliteTrialId !== undefined ||
-        pendingBattleReward !== undefined;
+        (pendingBattleReward !== undefined && !allowSameTurnPendingBattleReward);
       if (
         secretRoomClaimedCount > 1 ||
         secretRoomRevealedCount > 0 ||

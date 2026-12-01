@@ -28,6 +28,12 @@ export interface ElementalCombatSfxParams {
   readonly shieldAbsorbed?: boolean;
   /** True when a shield-piercing skill bypassed an active defender shield. */
   readonly piercesShield?: boolean;
+  /** 0-based hit index in a multi-hit skill cast. */
+  readonly multiHitIndex?: number;
+  /** Total hits in this cast; multi-hit cadence activates when `> 1`. */
+  readonly multiHitTotal?: number;
+  /** True when part of a multi-target AoE sweep. */
+  readonly isAoe?: boolean;
 }
 
 export interface CombatBurstLimiterConfig {
@@ -1428,6 +1434,170 @@ function appendShieldPierceLayer(c: ElementBuildContext, gainScale: number): voi
   pierceOsc.stop(pierceEnd + 0.006);
 }
 
+interface AoeSweepProfile {
+  readonly useWhiteNoise: boolean;
+  readonly startHz: number;
+  readonly apexHz: number;
+  readonly endHz: number;
+  readonly q: number;
+  readonly attackSec: number;
+  readonly decaySec: number;
+  readonly peak: number;
+  readonly fallbackToneHz: number;
+}
+
+/** Element-tailored subtle AoE wide-sweep bandpass air/whoosh profiles (140–180ms, peak <= 0.04). */
+const ELEMENT_AOE_SWEEP_PROFILES: Readonly<Record<ElementId, AoeSweepProfile>> = Object.freeze({
+  metal: Object.freeze({
+    useWhiteNoise: true,
+    startHz: 1400,
+    apexHz: 3400,
+    endHz: 1700,
+    q: 2.2,
+    attackSec: 0.024,
+    decaySec: 0.136,
+    peak: 0.036,
+    fallbackToneHz: PENTA_D_HZ.D5,
+  }),
+  wood: Object.freeze({
+    useWhiteNoise: false,
+    startHz: 420,
+    apexHz: 1450,
+    endHz: 560,
+    q: 2.0,
+    attackSec: 0.026,
+    decaySec: 0.134,
+    peak: 0.038,
+    fallbackToneHz: PENTA_D_HZ.A4,
+  }),
+  water: Object.freeze({
+    useWhiteNoise: false,
+    startHz: 520,
+    apexHz: 1850,
+    endHz: 680,
+    q: 2.6,
+    attackSec: 0.026,
+    decaySec: 0.144,
+    peak: 0.038,
+    fallbackToneHz: PENTA_D_HZ.C5,
+  }),
+  fire: Object.freeze({
+    useWhiteNoise: false,
+    startHz: 340,
+    apexHz: 1300,
+    endHz: 420,
+    q: 1.7,
+    attackSec: 0.024,
+    decaySec: 0.146,
+    peak: 0.04,
+    fallbackToneHz: PENTA_D_HZ.G4,
+  }),
+  earth: Object.freeze({
+    useWhiteNoise: false,
+    startHz: 260,
+    apexHz: 780,
+    endHz: 310,
+    q: 1.6,
+    attackSec: 0.026,
+    decaySec: 0.144,
+    peak: 0.038,
+    fallbackToneHz: PENTA_D_HZ.D4,
+  }),
+});
+
+/**
+ * Subtle wide-sweep air/whoosh shimmer micro-layer for `isAoe === true`
+ * (applied only on single hits or hit 0 of a multi-hit cast so rapid cascades stay clean).
+ */
+function appendAoeSweepLayer(
+  b: ElementBuildContext,
+  element: ElementId,
+  gainScale: number,
+): void {
+  const { ctx, dest, t, cutoffMul, pitchDetuneRatio, sources, nodes } = b;
+  const profile = ELEMENT_AOE_SWEEP_PROFILES[element];
+  const sweepDecay = profile.decaySec * (b.relation === 'disadvantage' ? 0.85 : 1.0);
+  const totalSweepSec = profile.attackSec + sweepDecay;
+
+  const sweepBp = createTrackedFilter(
+    ctx,
+    nodes,
+    'bandpass',
+    profile.startHz * cutoffMul,
+    profile.q,
+    t,
+  );
+  expRampParam(
+    sweepBp.frequency,
+    sanitizeFrequency(profile.apexHz * cutoffMul, ctx.sampleRate),
+    t + totalSweepSec * 0.42,
+  );
+  expRampParam(
+    sweepBp.frequency,
+    sanitizeFrequency(profile.endHz * cutoffMul, ctx.sampleRate),
+    t + totalSweepSec,
+  );
+
+  const noiseBuffer = profile.useWhiteNoise
+    ? hasUsableBuffer(b.whiteNoiseBuffer)
+      ? b.whiteNoiseBuffer
+      : hasUsableBuffer(b.pinkNoiseBuffer)
+        ? b.pinkNoiseBuffer
+        : null
+    : hasUsableBuffer(b.pinkNoiseBuffer)
+      ? b.pinkNoiseBuffer
+      : hasUsableBuffer(b.whiteNoiseBuffer)
+        ? b.whiteNoiseBuffer
+        : null;
+
+  if (noiseBuffer !== null) {
+    const { source, offset, duration } = createBoundedNoiseSource(
+      ctx,
+      sources,
+      noiseBuffer,
+      totalSweepSec + 0.01,
+      b.rng,
+    );
+    const { gainNode: sweepGain } = createTrackedEnvelopeGain(
+      ctx,
+      nodes,
+      t,
+      profile.attackSec,
+      sweepDecay,
+      profile.peak * gainScale,
+    );
+    source.connect(sweepBp);
+    sweepBp.connect(sweepGain);
+    sweepGain.connect(dest);
+    source.start(t, offset, duration);
+    return;
+  }
+
+  // Graceful null-buffer fallback: soft sweeping sine resonance through the same bandpass
+  const fallbackOsc = createTrackedOscillator(ctx, sources, 'sine');
+  const startTone = detuneFreq(profile.fallbackToneHz * 0.85, pitchDetuneRatio, ctx.sampleRate);
+  const apexTone = detuneFreq(profile.fallbackToneHz * 1.15, pitchDetuneRatio, ctx.sampleRate);
+  const endTone = detuneFreq(profile.fallbackToneHz * 0.95, pitchDetuneRatio, ctx.sampleRate);
+  fallbackOsc.frequency.value = startTone;
+  setParamValue(fallbackOsc.frequency, startTone, t);
+  expRampParam(fallbackOsc.frequency, apexTone, t + totalSweepSec * 0.42);
+  expRampParam(fallbackOsc.frequency, endTone, t + totalSweepSec);
+
+  const { gainNode: sweepGain, endTime } = createTrackedEnvelopeGain(
+    ctx,
+    nodes,
+    t,
+    profile.attackSec,
+    sweepDecay,
+    profile.peak * 0.65 * gainScale,
+  );
+  fallbackOsc.connect(sweepBp);
+  sweepBp.connect(sweepGain);
+  sweepGain.connect(dest);
+  fallbackOsc.start(t);
+  fallbackOsc.stop(endTime + 0.006);
+}
+
 /**
  * Synthesizes an unmistakable 5-element procedural combat impact voice into `input.dest` (`sfxGain`).
  * Every node is pushed immediately into `input.sources`/`input.nodes` for atomic tracking & rollback.
@@ -1439,7 +1609,35 @@ export function buildElementalCombatVoice(input: ElementalCombatVoiceInput): voi
   const piercesShield = input.params.piercesShield === true;
   const shieldAbsorbed = !piercesShield && input.params.shieldAbsorbed === true;
   const gainScale = sanitizeGainScale(input.gainScale);
-  const pitchDetuneRatio = sanitizePitchDetuneRatio(input.pitchDetuneRatio);
+  const basePitchDetuneRatio = sanitizePitchDetuneRatio(input.pitchDetuneRatio);
+
+  const rawMultiHitTotal = input.params.multiHitTotal;
+  const multiHitTotal =
+    rawMultiHitTotal !== undefined && Number.isFinite(rawMultiHitTotal)
+      ? Math.floor(rawMultiHitTotal)
+      : 1;
+  const isMultiHit = multiHitTotal > 1;
+  const rawMultiHitIndex = input.params.multiHitIndex;
+  const rawFloorIdx =
+    rawMultiHitIndex !== undefined && Number.isFinite(rawMultiHitIndex)
+      ? Math.floor(rawMultiHitIndex)
+      : 0;
+  const clampedIdx = Math.max(0, Math.min(3, rawFloorIdx));
+  const multiHitPitchMult = isMultiHit ? 1 + clampedIdx * 0.022 : 1.0;
+
+  const normalizedHitIdx = Math.max(0, rawFloorIdx);
+  let multiHitBodyScale = 1.0;
+  if (isMultiHit && normalizedHitIdx > 0) {
+    multiHitBodyScale = normalizedHitIdx >= multiHitTotal - 1 ? 0.94 : 0.88;
+  }
+
+  // Apply clean musical pitch step on multi-hit follow-ups (> 1.021 max burst detune so cadence
+  // stays strictly ascending across rapid 45ms/90ms staggers), preserving exact burst detune elsewhere.
+  const pitchDetuneRatio =
+    isMultiHit && clampedIdx > 0 ? multiHitPitchMult : basePitchDetuneRatio;
+
+  const isFirstOrSingleHit = !isMultiHit || rawFloorIdx <= 0;
+  const shouldAddAoeSweep = input.params.isAoe === true && isFirstOrSingleHit;
 
   const basePeak = isCrit
     ? CRIT_BASE_PEAK_TABLE[relation][tier]
@@ -1447,7 +1645,7 @@ export function buildElementalCombatVoice(input: ElementalCombatVoiceInput): voi
   const bloomPeak = resolveBloomPeakBudget(tier, relation);
   const critPeak = resolveCritPeakBudget(relation, isCrit);
 
-  const bodyScale = shieldAbsorbed ? 0.86 : piercesShield ? 0.93 : 1.0;
+  const bodyScale = (shieldAbsorbed ? 0.86 : piercesShield ? 0.93 : 1.0) * multiHitBodyScale;
   const effectiveBasePeak = basePeak * gainScale * bodyScale;
   const effectiveBloomPeak = bloomPeak * gainScale * (shieldAbsorbed ? 0.85 : 1.0);
   const effectiveCritPeak = critPeak * gainScale;
@@ -1512,6 +1710,10 @@ export function buildElementalCombatVoice(input: ElementalCombatVoiceInput): voi
     appendShieldPierceLayer(buildCtx, gainScale);
   } else if (shieldAbsorbed) {
     appendShieldAbsorbLayer(buildCtx, gainScale);
+  }
+
+  if (shouldAddAoeSweep) {
+    appendAoeSweepLayer(buildCtx, element, gainScale);
   }
 }
 
