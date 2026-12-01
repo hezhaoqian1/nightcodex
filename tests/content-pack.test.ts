@@ -2799,7 +2799,7 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
       'ember_candle',
     ]);
     expect(CONTENT_PACK.difficulties?.map((d) => d.id)).toEqual(['standard', 'ashen', 'abyssal']);
-    expect(CONTENT_PACK.unlockRules).toHaveLength(20);
+    expect(CONTENT_PACK.unlockRules).toHaveLength(36);
 
     // Fresh save starts with exactly 3 default starters, 0 starting relics, and standard difficulty only
     const fresh = createDefaultMetaProgress(CONTENT_PACK);
@@ -2808,54 +2808,81 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     expect(freshEval.unlockedStartingRelicIds).toEqual([]);
     expect(freshEval.unlockedDifficultyIds).toEqual(['standard']);
 
-    // Progressing to 24 bound species (6 per clan) + 1 victory unlocks all 12 starters, all 5 starting relics, and all 3 difficulties
+    const makeMetaForSpecies = (speciesIds: readonly string[], runsCompleted: number) => {
+      const entries: Record<
+        string,
+        { speciesId: string; seen: boolean; pacted: boolean; seenCount: number; pactedCount: number; discoveredAffixes: string[] }
+      > = {};
+      for (const id of speciesIds) {
+        entries[id] = {
+          speciesId: id,
+          seen: true,
+          pacted: true,
+          seenCount: 1,
+          pactedCount: 1,
+          discoveredAffixes: [],
+        };
+      }
+      return {
+        ...fresh,
+        codex: {
+          entries,
+          pactedSpeciesCount: speciesIds.length,
+          totalSpeciesCount: CONTENT_PACK.species.length,
+          globalBonusBp: Math.floor((speciesIds.length * 1000) / CONTENT_PACK.species.length),
+        },
+        bestFloor: 5,
+        runsCompleted,
+        runsAttempted: 20,
+      };
+    };
+
+    // 1. Mid-career checkpoint: 24 bound species (6 per clan) + 1 victory unlocks the core 12 starters, 5 relics, and 3 difficulties
     const sixPerClan: string[] = [];
     for (const clan of ['corrode', 'seal', 'echo', 'ember'] as const) {
       sixPerClan.push(...CONTENT_PACK.species.filter((s) => s.clan === clan).slice(0, 6).map((s) => s.id));
     }
-    const entries: Record<
-      string,
-      { speciesId: string; seen: boolean; pacted: boolean; seenCount: number; pactedCount: number; discoveredAffixes: string[] }
-    > = {};
-    for (const id of sixPerClan) {
-      entries[id] = {
-        speciesId: id,
-        seen: true,
-        pacted: true,
-        seenCount: 1,
-        pactedCount: 1,
-        discoveredAffixes: [],
-      };
-    }
-    const richMeta = {
-      ...fresh,
-      codex: {
-        entries,
-        pactedSpeciesCount: sixPerClan.length,
-        totalSpeciesCount: CONTENT_PACK.species.length,
-        globalBonusBp: 500,
-      },
-      bestFloor: 5,
-      runsCompleted: 1,
-      runsAttempted: 20,
-    };
-    const fullEval = evaluateMetaProgress(richMeta, CONTENT_PACK);
-    expect(fullEval.unlockedStarterIds).toHaveLength(12);
-    expect(fullEval.unlockedStartingRelicIds).toEqual([
+    const midMeta = makeMetaForSpecies(sixPerClan, 1);
+    const midEval = evaluateMetaProgress(midMeta, CONTENT_PACK);
+    expect(midEval.unlockedStarterIds).toHaveLength(12);
+    expect(midEval.unlockedStartingRelicIds).toEqual([
       'relic_night_lantern',
       'relic_vermilion_cord',
       'relic_bronze_ruler',
       'relic_echo_bell',
       'relic_obsidian_jade',
     ]);
+    expect(midEval.unlockedDifficultyIds).toEqual(['standard', 'ashen', 'abyssal']);
+
+    // 2. Full 36-rule checkpoint: 48 bound species (12 per clan of 18, two-thirds of 72-species Codex) + 1 victory unlocks ALL 36 rules
+    const twelvePerClan: string[] = [];
+    for (const clan of ['corrode', 'seal', 'echo', 'ember'] as const) {
+      twelvePerClan.push(...CONTENT_PACK.species.filter((s) => s.clan === clan).slice(0, 12).map((s) => s.id));
+    }
+    const richMeta = makeMetaForSpecies(twelvePerClan, 1);
+    const fullEval = evaluateMetaProgress(richMeta, CONTENT_PACK);
+    expect(fullEval.unlockedRuleIds).toHaveLength(36);
+    expect(fullEval.rules.every((r) => r.unlocked)).toBe(true);
+    expect(fullEval.unlockedStarterIds).toHaveLength(24);
+    expect(fullEval.unlockedStartingRelicIds).toEqual([
+      'relic_night_lantern',
+      'relic_vermilion_cord',
+      'relic_bronze_ruler',
+      'relic_echo_bell',
+      'relic_obsidian_jade',
+      'relic_night_oil_lamp',
+      'relic_hush_talisman',
+      'relic_incense_censer',
+      'relic_bastion_mail',
+    ]);
     expect(fullEval.unlockedDifficultyIds).toEqual(['standard', 'ashen', 'abyssal']);
 
-    // Hub selection & createRun with unlocked rare starter + unlocked half-codex relic + abyssal difficulty
+    // 3. Hub selection & createRun with unlocked core + expanded rare starters and starting relics
     const picked = updateHubSelection(
       richMeta,
       {
-        starterIds: ['seal_script', 'corrode_abyss', 'ember_kiln'],
-        startingRelicId: 'relic_obsidian_jade',
+        starterIds: ['seal_cypress', 'corrode_ruin', 'ember_kettle'],
+        startingRelicId: 'relic_bastion_mail',
         difficultyId: 'abyssal',
       },
       CONTENT_PACK,
@@ -2865,14 +2892,38 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
       const loadout = buildHubRunLoadout(picked.meta, CONTENT_PACK);
       const run = createRun(20261130, loadout);
       expect(run.difficultyId).toBe('abyssal');
-      expect(run.startingRelicIds).toEqual(['relic_obsidian_jade']);
+      expect(run.startingRelicIds).toEqual(['relic_bastion_mail']);
       expect(run.party.members.map((m) => m.speciesId)).toEqual([
-        'seal_script',
-        'corrode_abyss',
-        'ember_kiln',
+        'seal_cypress',
+        'corrode_ruin',
+        'ember_kettle',
       ]);
-      expect(run.relics.map((r) => r.id)).toContain('relic_obsidian_jade');
+      expect(run.relics.map((r) => r.id)).toContain('relic_bastion_mail');
     }
+
+    // 4. docs/UNLOCKS.md sync check for all 36 rules, 72-species dataset counts, zero forbidden terms / slang / English stat abbrs / file:/// / 满能
+    const unlocksDoc = readFileSync(resolve(process.cwd(), 'docs/UNLOCKS.md'), 'utf8');
+    const slangRegex = /([0-9一二三四五]费|大招|开大|收编|刮痧|奶起全队|暴毙|脆皮|平砍|秒杀|人权卡|逃课|拉满|面板|破防|真伤)/;
+    expect(unlocksDoc, 'docs/UNLOCKS.md must document 36 条规则').toContain('36 条规则');
+    expect(unlocksDoc, 'docs/UNLOCKS.md must sync 72 兽 count').toContain('72 兽');
+    expect(unlocksDoc, 'docs/UNLOCKS.md must sync 156 技 count').toContain('156 技');
+    expect(unlocksDoc, 'docs/UNLOCKS.md must sync 96 遗物 count').toContain('96 遗物');
+    expect(unlocksDoc, 'docs/UNLOCKS.md must sync 96 词条 count').toContain('96 词条');
+    expect(unlocksDoc, 'docs/UNLOCKS.md must sync 108 遭遇 count').toContain('108 遭遇');
+    expect(unlocksDoc, 'docs/UNLOCKS.md must cite exact +30 hostility for relic_incense_censer').toContain('敌方入战初始敌意 +30');
+    expect(unlocksDoc, 'docs/UNLOCKS.md must not retain stale +28 hostility for relic_incense_censer').not.toContain('初始敌意 +28');
+    expect(unlocksDoc, 'docs/UNLOCKS.md must include full-36 pacing validation row').toContain('全 36 条现行实测');
+    for (const stale of ['60 兽', '132 技', '102 遭遇', '每族 15 兽', '48/60', '12/15', '四成入谱', '六成入谱', '七成入谱', '八成入谱'] as const) {
+      expect(unlocksDoc, `docs/UNLOCKS.md must not retain stale 60-species phrase: ${stale}`).not.toContain(stale);
+    }
+    for (const rule of CONTENT_PACK.unlockRules ?? []) {
+      expect(unlocksDoc, `docs/UNLOCKS.md must document rule ${rule.id}`).toContain(`\`${rule.id}\``);
+    }
+    expect(findForbiddenTerm(unlocksDoc), 'docs/UNLOCKS.md must contain zero forbidden terms').toBeNull();
+    expect(slangRegex.test(unlocksDoc), 'docs/UNLOCKS.md must contain zero modern gaming slang').toBe(false);
+    expect(/\b(HP|ATK|DEF|SPD)\b/.test(unlocksDoc), 'docs/UNLOCKS.md must not contain English stat abbrs').toBe(false);
+    expect(unlocksDoc.includes('file:///'), 'docs/UNLOCKS.md must not contain file:/// links').toBe(false);
+    expect(unlocksDoc.includes('满能'), 'docs/UNLOCKS.md must not contain false 满能 wording').toBe(false);
 
     // Partial custom dataset filters out infeasible unlock conditions (codex_bound_count > species count, clan_bound_count > clan count)
     const partialSpecies = CODEX_DATASET.species.filter((s) =>
