@@ -560,7 +560,7 @@ function renderMinimap(canvas: HTMLCanvasElement, dungeon: DungeonView): void {
         ctx.fillRect(px, py, cellSize, cellSize);
       }
 
-      if (cell.marker !== 'none') {
+      if (cell.marker !== undefined && cell.marker !== 'none') {
         minimapMarkedCellsScratch.push(cell);
       }
     }
@@ -1429,21 +1429,23 @@ interface LegendEntry {
   readonly conditionalElite?: boolean;
 }
 
-function encodeMinimapMarkerCode(marker: string): number {
+export function encodeMinimapMarkerCode(marker: string | undefined): number {
   switch (marker) {
+    case undefined:
+    case '':
     case 'none':
       return 0;
-    case 'encounter':
+    case 'player':
       return 1;
-    case 'relic':
+    case 'stairs':
       return 2;
-    case 'sanctuary':
+    case 'shrine':
       return 3;
-    case 'exit':
+    case 'sanctuary':
       return 4;
     case 'boss':
       return 5;
-    case 'entrance':
+    case 'encounter':
       return 6;
     case 'vault':
       return 7;
@@ -1452,38 +1454,40 @@ function encodeMinimapMarkerCode(marker: string): number {
     case 'altar':
       return 9;
     case 'elite':
-    case 'elite_trial':
       return 10;
     case 'secret':
       return 11;
-    case 'start':
+    case 'relic':
       return 12;
-    case 'shrine':
+    case 'exit':
       return 13;
-    case 'stairs':
+    case 'entrance':
       return 14;
-    default:
+    case 'start':
       return 15;
+    case 'elite_trial':
+      return 16;
+    default:
+      return 31;
   }
 }
 
-function hashMinimapCells(cells: readonly DungeonView['cells'][number][]): number {
+export function hashMinimapCells(cells: readonly DungeonView['cells'][number][]): number {
   let h = 0x811c9dc5;
   for (let i = 0; i < cells.length; i += 1) {
     const c = cells[i];
     if (!c) continue;
     const fogCode = c.fog === 'visible' ? 2 : c.fog === 'explored' ? 1 : 0;
-    const marker: string = c.marker;
-    const markerCode = encodeMinimapMarkerCode(marker);
-    // 25-bit non-overlapping packing:
-    // bit 0: chasing, bit 1: walkable, bits 2..5: marker (4-bit), bits 6..7: fog (2-bit),
-    // bit 8: hasLantern, bits 9..16: y, bits 17..24: x
+    const markerCode = encodeMinimapMarkerCode(c.marker);
+    // 26-bit non-overlapping packing (zero allocation, fits positive 31-bit Smi):
+    // bit 0: chasing, bit 1: walkable, bits 2..6: marker (5-bit, 0..31),
+    // bits 7..8: fog (2-bit), bit 9: hasLantern, bits 10..17: y, bits 18..25: x
     const packed =
-      ((c.x & 255) << 17) |
-      ((c.y & 255) << 9) |
-      (c.hasLantern ? 256 : 0) |
-      (fogCode << 6) |
-      (markerCode << 2) |
+      ((c.x & 255) << 18) |
+      ((c.y & 255) << 10) |
+      (c.hasLantern ? 512 : 0) |
+      (fogCode << 7) |
+      ((markerCode & 31) << 2) |
       (c.walkable ? 2 : 0) |
       (c.chasing ? 1 : 0);
     h ^= packed;

@@ -392,10 +392,12 @@ export function mountShrineOfferModal(
       signature += `${SIG_FIELD}${previews.length}`;
       for (let j = 0; j < previews.length; j += 1) {
         const preview = previews[j];
-        if (preview === undefined) {
+        if (preview === undefined || preview === null) {
           continue;
         }
-        signature += `${SIG_FIELD}${preview.tag}:${preview.willActivateTier ?? 0}:${preview.currentCount}:${preview.nextCount}:${preview.threshold}:${preview.chipLabel}:${preview.bonusSummary}`;
+        const sigChip = typeof preview.chipLabel === 'string' ? preview.chipLabel.trim() : '';
+        const sigBonus = typeof preview.bonusSummary === 'string' ? preview.bonusSummary.trim() : '';
+        signature += `${SIG_FIELD}${preview.tag}:${preview.willActivateTier ?? 0}:${preview.currentCount}:${preview.nextCount}:${preview.threshold}:${sigChip}:${sigBonus}`;
       }
     }
 
@@ -463,9 +465,10 @@ export function mountShrineOfferModal(
         const synergyRow = createEl('div', 'nc-shrine-synergy-row');
         for (let j = 0; j < previews.length; j += 1) {
           const preview = previews[j];
-          if (preview === undefined) {
+          if (preview === undefined || preview === null) {
             continue;
           }
+          const isActivating = preview.willActivateTier === 1 || preview.willActivateTier === 2;
           const modifierClass =
             preview.willActivateTier === 2
               ? ' nc-shrine-synergy-chip--max'
@@ -488,7 +491,7 @@ export function mountShrineOfferModal(
             chipText,
           );
           chip.dataset.synergyTag = preview.tag;
-          if (preview.willActivateTier !== null) {
+          if (isActivating) {
             chip.dataset.activateTier = String(preview.willActivateTier);
           }
           const bonusText =
@@ -497,6 +500,29 @@ export function mountShrineOfferModal(
               : '';
           chip.title = bonusText.length > 0 ? `${chipText}：${bonusText}` : chipText;
           synergyRow.appendChild(chip);
+
+          // Keyboard-visible inline bonus cue ONLY when picking this relic activates/upgrades a synergy tier.
+          if (isActivating && bonusText.length > 0) {
+            const bonusEl = createEl(
+              'span',
+              preview.willActivateTier === 2
+                ? 'nc-shrine-synergy-bonus nc-shrine-synergy-bonus--max nc-num'
+                : 'nc-shrine-synergy-bonus nc-shrine-synergy-bonus--activate nc-num',
+              `▸ ${bonusText}`,
+            );
+            bonusEl.dataset.synergyTag = preview.tag;
+            bonusEl.dataset.activateTier = String(preview.willActivateTier);
+            if (bonusEl.style !== undefined) {
+              bonusEl.style.fontSize = 'var(--nc-fs-xs)';
+              bonusEl.style.lineHeight = '1.3';
+              bonusEl.style.fontWeight = '600';
+              bonusEl.style.color =
+                preview.willActivateTier === 2
+                  ? 'var(--nc-amber-bright)'
+                  : 'var(--nc-jade-bright)';
+            }
+            synergyRow.appendChild(bonusEl);
+          }
         }
         if (synergyRow.children.length > 0) {
           card.appendChild(synergyRow);
