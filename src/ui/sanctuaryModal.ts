@@ -440,7 +440,7 @@ export function mountSanctuaryModal(
       tag: '镇魂与蓄能',
       name: '敛息镇魂',
       upsideTag: '▲ 稳健增益',
-      upsideText: `${meditateHostilityNote}；存活全队回复 ${prompt.meditateLivingHealPct}% 气血（${meditateHealNote}），并全员充能 +${prompt.meditateChargeGain}。`,
+      upsideText: `${meditateHostilityNote}；存活全队回复 ${prompt.meditateLivingHealPct}% 气血（${meditateHealNote}），并存活成员充能 +${prompt.meditateChargeGain}。`,
       downsideTag: '▼ 方案权衡',
       downsideText:
         prompt.faintedCount > 0
