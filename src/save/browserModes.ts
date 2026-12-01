@@ -94,6 +94,9 @@ function parseStrictBooleanToken(rawValue: string): boolean | undefined {
 }
 
 function extractQueryString(search: string): string {
+  if (typeof search !== 'string') {
+    return '';
+  }
   const withoutHash = search.split('#', 1)[0] ?? '';
   const queryIndex = withoutHash.indexOf('?');
   return queryIndex >= 0 ? withoutHash.slice(queryIndex + 1) : withoutHash;

@@ -2131,6 +2131,7 @@ export class ExploreScene extends Phaser.Scene {
     this.vfx = new BattleVfxDirector({
       reducedMotion: this.reducedMotion,
       reducedStimulus: this.reducedStimulus,
+      calloutClarity: true,
     });
     this.bossStageDirector = new BossStageDirector({
       reducedMotion: this.reducedMotion,
@@ -5962,6 +5963,7 @@ export class ExploreScene extends Phaser.Scene {
   ): void {
     let playedBattleAudio = false;
     let playedBossGong = false;
+    const bossUltDelayByUid = new Map<string, number>();
     const feedbackBattle = vm.battle ?? this.battleOutroView;
     const hasBattleFainted = state.lastEvents.some((ev) => ev.type === 'unit_fainted');
     const hasBossStageEvents = state.lastEvents.some(
@@ -6071,6 +6073,9 @@ export class ExploreScene extends Phaser.Scene {
               hitLightBatchIdx = 0;
             }
             lastAttackActorId = battleEv.sourceId;
+            if (!bossUltDelayByUid.has(battleEv.sourceId)) {
+              bossUltDelayByUid.set(battleEv.sourceId, Math.min(420, exchangeBeat * 200));
+            }
           }
           if (battleEv.targetId !== null) {
             lastHitBeatByUid.set(battleEv.targetId, exchangeBeat);
@@ -6240,6 +6245,7 @@ export class ExploreScene extends Phaser.Scene {
               'f3_abyss';
             const phase = state.battle?.bossState?.phase ?? prevBattleView?.bossStage?.phase ?? 1;
             const meta = getBossPresentationMeta(archId, phase, ev.ultimateId, ev.element);
+            const ultDelayMs = this.reducedMotion ? 0 : bossUltDelayByUid.get(ev.bossUid) ?? 0;
             this.bossStageDirector.triggerUltimateUnleashed({
               ultimateName: meta.ultimateName,
               ultimateId: ev.ultimateId,
@@ -6247,8 +6253,12 @@ export class ExploreScene extends Phaser.Scene {
               element: ev.element,
               totalDamage: ev.totalDamage,
               targetsHit: ev.targetsHit,
+              ...(ultDelayMs > 0 ? { delayMs: ultDelayMs } : {}),
             });
-            this.audio.playCue('hit-heavy', { element: ev.element });
+            this.audio.playCue('hit-heavy', {
+              element: ev.element,
+              ...(ultDelayMs > 0 ? { delaySec: ultDelayMs / 1000 } : {}),
+            });
             break;
           }
           case 'boss_summoned': {
@@ -9069,6 +9079,8 @@ export class ExploreScene extends Phaser.Scene {
       return;
     }
     const { pos, size, isFront } = entry;
+    const calmAura = this.reducedMotion || this.reducedStimulus;
+    const auraAlphaMul = calmAura ? 0.58 : 1;
     const animTime = this.getAnimTimeSec();
     const cx = pos.x + offsetX;
     const cy = pos.y + offsetY;
@@ -9089,11 +9101,11 @@ export class ExploreScene extends Phaser.Scene {
       ctx.setLineDash(DASH_EMPTY);
 
       for (let i = 0; i < count; i += 1) {
-        const phase = this.reducedMotion ? (i + 0.5) / count : (animTime * 0.55 + i / count) % 1;
+        const phase = calmAura ? (i + 0.5) / count : (animTime * 0.55 + i / count) % 1;
         const spread = ((i - (count - 1) * 0.5) / Math.max(1, count - 1 || 1)) * (r * 1.15);
         const dx = cx + spread;
         const dy = cy - r * 0.35 + phase * (r * 1.25);
-        const dropAlpha = 0.9 * (1 - Math.abs(phase - 0.5) * 1.6);
+        const dropAlpha = 0.9 * (1 - Math.abs(phase - 0.5) * 1.6) * auraAlphaMul;
         if (dropAlpha > 0.08) {
           ctx.fillStyle = withAlpha(PALETTE.clanCorrode, dropAlpha);
           ctx.strokeStyle = withAlpha(PALETTE.inkDeep, dropAlpha * 0.9);
@@ -9109,7 +9121,7 @@ export class ExploreScene extends Phaser.Scene {
     // 2. 刻印族 (seal): carved amber square seal pips + dashed slow-shackle ring at >= 3 stacks
     if (t.sealStacks > 0) {
       if (t.sealSlow > 0) {
-        const pulse = this.reducedMotion ? 0.5 : 0.5 + 0.5 * Math.sin(animTime * 3.8);
+        const pulse = calmAura ? 0.5 : 0.5 + 0.5 * Math.sin(animTime * 3.8);
         ctx.strokeStyle = withAlpha(PALETTE.amberBright, 0.65 + 0.28 * pulse);
         ctx.lineWidth = isFront ? 1.8 : 1.3;
         ctx.setLineDash(DASH_SEAL_SLOW);
@@ -9139,7 +9151,7 @@ export class ExploreScene extends Phaser.Scene {
     // 3. 幽鸣族 (echo): flanking concentric moonlit-sapphire lunar chime arcs
     if (t.echoStacks > 0 || t.pendingEcho > 0) {
       const rings = Math.min(3, Math.max(t.echoStacks, t.pendingEcho > 0 ? 1 : 0));
-      const pulse = this.reducedMotion ? 0 : Math.sin(animTime * 3.4) * 2.5;
+      const pulse = calmAura ? 0 : Math.sin(animTime * 3.4) * 2.5;
       ctx.lineCap = 'round';
       for (let i = 0; i < rings; i += 1) {
         const ringR = r * (0.94 + i * 0.14) + pulse;
@@ -9161,20 +9173,20 @@ export class ExploreScene extends Phaser.Scene {
         5,
         Math.max(t.emberStacks, Math.ceil(t.emberBonusPct / 12)),
       );
-      const glowPulse = this.reducedMotion ? 0.5 : 0.5 + 0.5 * Math.sin(animTime * 4.5);
+      const glowPulse = calmAura ? 0.5 : 0.5 + 0.5 * Math.sin(animTime * 4.5);
       ctx.fillStyle = withAlpha(PALETTE.clanEmber, 0.1 + 0.08 * glowPulse);
       ctx.beginPath();
       ctx.ellipse(pos.x, plinthY, size * 0.46, size * 0.15, 0, 0, Math.PI * 2);
       ctx.fill();
 
       for (let i = 0; i < sparkCount; i += 1) {
-        const phase = this.reducedMotion
+        const phase = calmAura
           ? (i + 0.35) / sparkCount
           : (animTime * 0.75 + i / sparkCount) % 1;
         const spread = ((i - (sparkCount - 1) * 0.5) / Math.max(1, sparkCount - 1 || 1)) * (r * 0.9);
-        const sx = cx + spread + (this.reducedMotion ? 0 : Math.sin(animTime * 5 + i) * 3);
+        const sx = cx + spread + (calmAura ? 0 : Math.sin(animTime * 5 + i) * 3);
         const sy = plinthY - 4 - phase * (r * 1.45);
-        const sparkAlpha = 0.92 * (1 - phase * 0.75);
+        const sparkAlpha = 0.92 * (1 - phase * 0.75) * auraAlphaMul;
         const sz = isFront ? 3.2 : 2.3;
         ctx.fillStyle = withAlpha(i % 2 === 0 ? PALETTE.amberBright : PALETTE.clanEmber, sparkAlpha);
         ctx.beginPath();
@@ -9851,12 +9863,14 @@ export class ExploreScene extends Phaser.Scene {
       }
       ctx.fillStyle = PALETTE.bgIndigo;
       ctx.fill();
-      ctx.strokeStyle = slot.isCurrent
-        ? PALETTE.amberBright
-        : slot.side === 'ally'
-          ? PALETTE.allyTeal
-          : PALETTE.foeOchre;
-      ctx.lineWidth = slot.isCurrent ? 2 : 1.25;
+      ctx.strokeStyle = slot.isBossUltimateDeferred
+        ? PALETTE.dangerCoral
+        : slot.isCurrent
+          ? PALETTE.amberBright
+          : slot.side === 'ally'
+            ? PALETTE.allyTeal
+            : PALETTE.foeOchre;
+      ctx.lineWidth = slot.isCurrent || slot.isBossUltimateDeferred ? 2 : 1.25;
       ctx.stroke();
 
       const railFacing = slot.side === 'ally' ? 'right' : 'left';
@@ -9915,21 +9929,30 @@ export class ExploreScene extends Phaser.Scene {
 
       if (showSpd && slot.spd !== undefined) {
         const isSealSlowed = slot.sealSlow !== undefined && slot.sealSlow > 0;
+        const isDeferredUlt = slot.isBossUltimateDeferred === true;
         ctx.font = FONT_MONO_12;
         ctx.textAlign = 'left';
         ctx.textBaseline = 'middle';
         drawHaloText(
           ctx,
-          isSealSlowed ? `速${safeInt(slot.spd, 0)}↓` : `速${safeInt(slot.spd, 0)}`,
+          isDeferredUlt
+            ? (battle.bossStage?.charge?.remainingTurns ?? 1) > 1
+              ? '蓄力'
+              : '大招'
+            : isSealSlowed
+              ? `速${safeInt(slot.spd, 0)}↓`
+              : `速${safeInt(slot.spd, 0)}`,
           sx + 16,
           anchor.y + 0.5,
-          isSealSlowed
-            ? PALETTE.amberBright
-            : slot.isCurrent
+          isDeferredUlt
+            ? PALETTE.dangerCoral
+            : isSealSlowed
               ? PALETTE.amberBright
-              : slot.side === 'ally'
-                ? PALETTE.allyTeal
-                : PALETTE.textSecondary,
+              : slot.isCurrent
+                ? PALETTE.amberBright
+                : slot.side === 'ally'
+                  ? PALETTE.allyTeal
+                  : PALETTE.textSecondary,
           2,
           slotStride - 40,
         );

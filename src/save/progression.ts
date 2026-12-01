@@ -590,7 +590,8 @@ export function resolveDefaultStarterSpeciesIds(content?: ContentPack): readonly
   }
 
   if (hasSpeciesCatalog) {
-    const fromSpecies = pickFrom(pack.species.map((s) => s.id));
+    const sortedSpeciesIds = pack.species.map((s) => s.id).sort(compareCodeUnits);
+    const fromSpecies = pickFrom(sortedSpeciesIds);
     if (fromSpecies.length > 0) {
       return fromSpecies;
     }
@@ -1068,6 +1069,7 @@ export interface HubRunLoadoutOptions {
   readonly shrineChoiceMode?: boolean;
   readonly sanctuaryMode?: boolean;
   readonly vaultMode?: boolean;
+  readonly altarMode?: boolean;
   readonly trapMode?: boolean;
   readonly floorThemeMode?: boolean;
   readonly dedupeFloorEncounters?: boolean;
@@ -1128,6 +1130,7 @@ export function buildHubRunLoadout(
       : {}),
     ...(options?.sanctuaryMode !== undefined ? { sanctuaryMode: options.sanctuaryMode } : {}),
     ...(options?.vaultMode !== undefined ? { vaultMode: options.vaultMode } : {}),
+    ...(options?.altarMode === true ? { altarMode: true } : {}),
     ...(options?.trapMode === true ? { trapMode: true } : {}),
     ...(options?.floorThemeMode === true ? { floorThemeMode: true } : {}),
     ...(options?.dedupeFloorEncounters === true ? { dedupeFloorEncounters: true } : {}),
@@ -1250,7 +1253,12 @@ export function settleRunToMeta(
   options?: { readonly alreadyCountedAttempt?: boolean },
 ): MetaProgress {
   const pack = content ?? CONTENT_PACK;
-  if (terminalState.phase !== 'victory' && terminalState.phase !== 'gameover') {
+  if (
+    terminalState === null ||
+    terminalState === undefined ||
+    typeof terminalState !== 'object' ||
+    (terminalState.phase !== 'victory' && terminalState.phase !== 'gameover')
+  ) {
     return normalizePrevMetaForNonTerminal(prevMeta, pack);
   }
 

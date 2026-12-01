@@ -395,6 +395,7 @@ export interface TurnOrderSlotView {
   readonly isCurrent: boolean;
   readonly spd?: number;
   readonly sealSlow?: number;
+  readonly isBossUltimateDeferred?: boolean;
 }
 
 export interface BattleView {

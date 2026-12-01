@@ -2242,7 +2242,12 @@ describe('Full-Stack Quality Audit Fixes (P0 / P1 / P2)', () => {
 
     expect(restarted.party.members).toHaveLength(1);
     const fallbackSpeciesId = restarted.party.members[0]!.speciesId;
-    expect(fallbackSpeciesId).toBe(CONTENT_PACK.species[0]!.id);
+    // R31-3: empty-party restart uses canonical order-invariant fallback
+    // (`defaultStarterSpeciesIds[0]`, else lexicographically first valid species) instead of raw `species[0]`.
+    const expectedFallbackId =
+      CONTENT_PACK.defaultStarterSpeciesIds?.[0] ??
+      [...CONTENT_PACK.species.map((s) => s.id)].sort()[0];
+    expect(fallbackSpeciesId).toBe(expectedFallbackId);
     expect(CONTENT_PACK.species.some((s) => s.id === fallbackSpeciesId)).toBe(true);
     expect(restarted.codex.entries['starter_echo']).toBeUndefined();
     expect(meta.codex.entries['starter_echo']).toBeUndefined();

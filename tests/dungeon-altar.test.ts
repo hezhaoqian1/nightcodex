@@ -125,6 +125,7 @@ function inspectEligibleAltarTiles(floor: DungeonFloor): {
   readonly hasSafeTile: boolean;
   readonly hasSafeNonDoorwayTile: boolean;
   readonly hasNonDoorwayTile: boolean;
+  readonly hasCleanSafeRoom: boolean;
 } {
   const { width, height, tiles, playerPos } = floor;
   const total = width * height;
@@ -175,6 +176,7 @@ function inspectEligibleAltarTiles(floor: DungeonFloor): {
   let hasSafeTile = false;
   let hasSafeNonDoorwayTile = false;
   let hasNonDoorwayTile = false;
+  let hasCleanSafeRoom = false;
 
   for (const room of floor.rooms) {
     // Step 9.5 runs before Step 9.6 (Elite Trial), so 'elite' rooms were 'normal' during Step 9.5.
@@ -192,6 +194,9 @@ function inspectEligibleAltarTiles(floor: DungeonFloor): {
     ) {
       continue;
     }
+    const roomHasEncounter = floor.encounters.some(
+      (e) => !e.resolved && pointInRoom(e.pos, room),
+    );
 
     for (let y = room.y; y < room.y + room.height; y++) {
       for (let x = room.x; x < room.x + room.width; x++) {
@@ -211,16 +216,23 @@ function inspectEligibleAltarTiles(floor: DungeonFloor): {
         }
         if (minUnresolvedEncounterManhattan(floor, p) >= 2) {
           hasSafeTile = true;
+          if (!roomHasEncounter) {
+            hasCleanSafeRoom = true;
+          }
           if (nonDoorway) {
             hasSafeNonDoorwayTile = true;
-            return { hasSafeTile, hasSafeNonDoorwayTile, hasNonDoorwayTile };
           }
         }
       }
     }
   }
 
-  return { hasSafeTile, hasSafeNonDoorwayTile, hasNonDoorwayTile };
+  return {
+    hasSafeTile,
+    hasSafeNonDoorwayTile,
+    hasNonDoorwayTile,
+    hasCleanSafeRoom,
+  };
 }
 
 function computeIndependentTrapFreeReachable(floor: DungeonFloor): Uint8Array {
@@ -785,6 +797,146 @@ describe('default-mode backward compatibility & zero RNG drift for Blood-Pact Al
       expect(isAdjacentToCorridorTile(crossRoomNonDoorFloor, altar155.pos)).toBe(false);
     }
   });
+
+  it('prefers encounter-free normal rooms over enemy-occupied rooms whenever an encounter-free eligible room exists (Defect #2)', () => {
+    // Concrete procedural seeds across both legacy and five-floor profiles where
+    // an enemy-occupied normal room previously outranked an encounter-free normal
+    // room on tier/targetDistDiff/spatialHash before Step 9.5 checked hasEncounter:
+    // - seed 7936   F1 legacy:  occupied room #7 (enc dist 3) beat encounter-free room #3
+    // - seed 63369  F3 legacy:  occupied room #6 (enc dist 2) beat an encounter-free room
+    // - seed 3975369 F2 profile: occupied room #3 (enc dist 4) beat an encounter-free room
+    // - seed 4046640 F1 profile: occupied room #1 (enc dist 2) beat an encounter-free room
+    const reproCases: ReadonlyArray<{
+      readonly seed: number;
+      readonly floorIndex: number;
+      readonly useFloorProfile: boolean;
+      readonly previouslyOccupiedRoomId: number;
+    }> = [
+      { seed: 7936, floorIndex: 1, useFloorProfile: false, previouslyOccupiedRoomId: 7 },
+      { seed: 63369, floorIndex: 3, useFloorProfile: false, previouslyOccupiedRoomId: 6 },
+      { seed: 3975369, floorIndex: 2, useFloorProfile: true, previouslyOccupiedRoomId: 3 },
+      { seed: 4046640, floorIndex: 1, useFloorProfile: true, previouslyOccupiedRoomId: 1 },
+    ];
+
+    for (const c of reproCases) {
+      const opts = {
+        floorIndex: c.floorIndex,
+        useFloorProfile: c.useFloorProfile,
+        includeSanctuary: true,
+        includeVault: true,
+        includeAltar: true,
+        includeTraps: true,
+      } as const;
+      const rngWithout = createTestRng(c.seed);
+      const rngWith = createTestRng(c.seed);
+      const base = generateDungeonFloor(rngWithout, { ...opts, includeAltar: false });
+      const floor = generateDungeonFloor(rngWith, opts);
+      const rerun = generateDungeonFloor(createTestRng(c.seed), opts);
+
+      // Zero extra RNG consumed + strict determinism + zero entity/tile drift
+      expect(rngWith.nextInt(0, 1_000_000)).toBe(rngWithout.nextInt(0, 1_000_000));
+      expect(rngWith.nextFloat()).toBe(rngWithout.nextFloat());
+      expect(JSON.stringify(rerun)).toBe(JSON.stringify(floor));
+      expect(floor.tiles).toEqual(base.tiles);
+      expect(floor.encounters).toEqual(base.encounters);
+      expect(floor.shrines).toEqual(base.shrines);
+      expect(floor.sanctuaries).toEqual(base.sanctuaries);
+      expect(floor.vaults).toEqual(base.vaults);
+      expect(
+        validateDungeonFloor(
+          floor,
+          c.useFloorProfile ? { requireBossHall: true } : undefined,
+        ).ok,
+      ).toBe(true);
+
+      const altar = floor.altars?.[0];
+      const altarRoom = floor.rooms.find((r) => r.kind === 'altar');
+      expect(altar).toBeDefined();
+      expect(altarRoom).toBeDefined();
+
+      // Non-vacuous proof: the previously chosen enemy-occupied room STILL contains
+      // an unresolved encounter AND an encounter-free safe normal room exists.
+      const prevRoom = floor.rooms.find((r) => r.id === c.previouslyOccupiedRoomId);
+      expect(prevRoom).toBeDefined();
+      if (prevRoom !== undefined) {
+        expect(
+          floor.encounters.some((e) => !e.resolved && pointInRoom(e.pos, prevRoom)),
+        ).toBe(true);
+      }
+      expect(inspectEligibleAltarTiles(floor).hasCleanSafeRoom).toBe(true);
+
+      if (altar !== undefined && altarRoom !== undefined) {
+        expect(altarRoom.id).not.toBe(c.previouslyOccupiedRoomId);
+        expect(
+          floor.encounters.some((e) => !e.resolved && pointInRoom(e.pos, altarRoom)),
+        ).toBe(false);
+        expect(minUnresolvedEncounterManhattan(floor, altar.pos)).toBeGreaterThanOrEqual(2);
+        expect(isAdjacentToCorridorTile(floor, altar.pos)).toBe(false);
+      }
+    }
+
+    // All-rooms-occupied fallback: when EVERY eligible normal room contains an unresolved
+    // encounter (`hasCleanSafeRoom === false`), Step 9.5 must STILL place 1 valid altar
+    // on an encounter-safe (`manhattan >= 2`) non-doorway tile rather than dropping it.
+    const allOccupiedFallbacks = [
+      {
+        label: 'compact 18x14 seed 155221 F1 profile',
+        seed: 155221,
+        opts: {
+          width: 18,
+          height: 14,
+          targetRooms: 5,
+          floorIndex: 1,
+          useFloorProfile: true,
+          includeAltar: true,
+        },
+        requireBossHall: true,
+      },
+      {
+        label: 'standard 44x28 seed 1900577 F5 boss',
+        seed: 1900577,
+        opts: {
+          floorIndex: 5,
+          isBossFloor: true,
+          includeSanctuary: true,
+          includeVault: true,
+          includeAltar: true,
+          includeTraps: true,
+        },
+        requireBossHall: false,
+      },
+    ] as const;
+
+    for (const c of allOccupiedFallbacks) {
+      const floor = generateDungeonFloor(createTestRng(c.seed), c.opts);
+      expect(
+        validateDungeonFloor(
+          floor,
+          c.requireBossHall ? { requireBossHall: true } : undefined,
+        ).ok,
+        c.label,
+      ).toBe(true);
+      const tileInfo = inspectEligibleAltarTiles(floor);
+      expect(tileInfo.hasCleanSafeRoom, c.label).toBe(false);
+      expect(tileInfo.hasSafeNonDoorwayTile, c.label).toBe(true);
+
+      const altar = floor.altars?.[0];
+      const altarRoom = floor.rooms.find((r) => r.kind === 'altar');
+      expect(altar, c.label).toBeDefined();
+      expect(altarRoom, c.label).toBeDefined();
+      if (altar !== undefined && altarRoom !== undefined) {
+        expect(
+          floor.encounters.some((e) => !e.resolved && pointInRoom(e.pos, altarRoom)),
+          c.label,
+        ).toBe(true);
+        expect(
+          minUnresolvedEncounterManhattan(floor, altar.pos),
+          c.label,
+        ).toBeGreaterThanOrEqual(2);
+        expect(isAdjacentToCorridorTile(floor, altar.pos), c.label).toBe(false);
+      }
+    }
+  });
 });
 
 describe('1000-seed Blood-Pact Altar sweep (500 legacy + 500 five-floor profiles, all features combined)', () => {
@@ -797,12 +949,13 @@ describe('1000-seed Blood-Pact Altar sweep (500 legacy + 500 five-floor profiles
     (_, i) => (i + 501) * 7919 + 31,
   );
 
-  it('passes 1000/1000 floors with >=950/1000 placing an altar, 0 overlaps, 0 spawn/stairs violations, 0 altar-doorway traps, 0 encounter-adjacent or doorway-threshold altars when safe tiles exist, 100% trap-free bypass, determinism, and >=2 AltarKinds per floor 1..5', () => {
+  it('passes 1000/1000 floors with >=950/1000 placing an altar, 0 overlaps, 0 spawn/stairs violations, 0 altar-doorway traps, 0 encounter-adjacent, encounter-occupied, or doorway-threshold altars when clean safe tiles exist, 100% trap-free bypass, determinism, and >=2 AltarKinds per floor 1..5', () => {
     let totalFloorsChecked = 0;
     let floorsWithAltar = 0;
     let altarDoorwayTraps = 0;
     let encounterAdjacentAltars = 0;
     let doorwayThresholdAltars = 0;
+    let encounterOccupiedAltarRoomsWhenCleanExists = 0;
     const altarSignatures = new Set<string>();
     const kindsByFloor: Record<number, Set<AltarKind>> = {
       1: new Set<AltarKind>(),
@@ -869,8 +1022,12 @@ describe('1000-seed Blood-Pact Altar sweep (500 legacy + 500 five-floor profiles
         for (const t of floor.traps ?? []) occupiedKeys.add(`${t.pos.x},${t.pos.y}`);
 
         const trapFreeReachable = computeIndependentTrapFreeReachable(floor);
-        const { hasSafeTile, hasSafeNonDoorwayTile, hasNonDoorwayTile } =
-          inspectEligibleAltarTiles(floor);
+        const {
+          hasSafeTile,
+          hasSafeNonDoorwayTile,
+          hasNonDoorwayTile,
+          hasCleanSafeRoom,
+        } = inspectEligibleAltarTiles(floor);
 
         for (const altar of altars) {
           floorsWithAltar++;
@@ -895,6 +1052,12 @@ describe('1000-seed Blood-Pact Altar sweep (500 legacy + 500 five-floor profiles
           const enclosingRoom = altarRooms.find((r) => pointInRoom(altar.pos, r));
           expect(enclosingRoom).toBeDefined();
           if (enclosingRoom !== undefined) {
+            if (
+              hasCleanSafeRoom &&
+              floor.encounters.some((e) => !e.resolved && pointInRoom(e.pos, enclosingRoom))
+            ) {
+              encounterOccupiedAltarRoomsWhenCleanExists++;
+            }
             expect(
               (floor.sanctuaries ?? []).some((s) => pointInRoom(s.pos, enclosingRoom)),
             ).toBe(false);
@@ -929,10 +1092,12 @@ describe('1000-seed Blood-Pact Altar sweep (500 legacy + 500 five-floor profiles
       altarDoorwayTraps,
       encounterAdjacentAltars,
       doorwayThresholdAltars,
+      encounterOccupiedAltarRoomsWhenCleanExists,
     }).toEqual({
       altarDoorwayTraps: 0,
       encounterAdjacentAltars: 0,
       doorwayThresholdAltars: 0,
+      encounterOccupiedAltarRoomsWhenCleanExists: 0,
     });
     expect(altarSignatures.size).toBeGreaterThanOrEqual(500);
 
@@ -948,10 +1113,15 @@ describe('compact 18x14, out-of-range floors, and pathological constant-RNG resi
     const maxRng: DungeonRng = { nextFloat: () => 0.999999, nextInt: (_min, max) => max };
     let compactEncounterAdjacent = 0;
     let compactDoorwayThreshold = 0;
+    let compactEncounterOccupiedWhenCleanExists = 0;
 
     const checkCompactSpacing = (floor: DungeonFloor): void => {
-      const { hasSafeTile, hasSafeNonDoorwayTile, hasNonDoorwayTile } =
-        inspectEligibleAltarTiles(floor);
+      const {
+        hasSafeTile,
+        hasSafeNonDoorwayTile,
+        hasNonDoorwayTile,
+        hasCleanSafeRoom,
+      } = inspectEligibleAltarTiles(floor);
       for (const altar of floor.altars ?? []) {
         if (hasSafeTile && minUnresolvedEncounterManhattan(floor, altar.pos) < 2) {
           compactEncounterAdjacent++;
@@ -961,6 +1131,16 @@ describe('compact 18x14, out-of-range floors, and pathological constant-RNG resi
           isAdjacentToCorridorTile(floor, altar.pos)
         ) {
           compactDoorwayThreshold++;
+        }
+        const enclosingRoom = floor.rooms.find(
+          (r) => r.kind === 'altar' && pointInRoom(altar.pos, r),
+        );
+        if (
+          hasCleanSafeRoom &&
+          enclosingRoom !== undefined &&
+          floor.encounters.some((e) => !e.resolved && pointInRoom(e.pos, enclosingRoom))
+        ) {
+          compactEncounterOccupiedWhenCleanExists++;
         }
       }
     };
@@ -1078,9 +1258,11 @@ describe('compact 18x14, out-of-range floors, and pathological constant-RNG resi
     expect({
       compactEncounterAdjacent,
       compactDoorwayThreshold,
+      compactEncounterOccupiedWhenCleanExists,
     }).toEqual({
       compactEncounterAdjacent: 0,
       compactDoorwayThreshold: 0,
+      compactEncounterOccupiedWhenCleanExists: 0,
     });
 
     // Out-of-range / non-finite floorIndex values safely clamp AltarKind pools and remain valid

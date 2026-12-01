@@ -3066,50 +3066,52 @@ export function generateDungeonFloor(
       return a.room.id - b.room.id;
     });
 
-    const chosen = candidates[0];
-    if (chosen !== undefined) {
-      occupied[chosen.pos.y * width + chosen.pos.x] = 1;
-      outputRooms = finalizedRooms.map((r) =>
-        r.id === chosen.room.id ? { ...r, kind: 'vault' } : r,
-      );
-      vaults = [
-        {
-          id: `vault_f${floorIndex}_0`,
-          pos: chosen.pos,
-          opened: false,
-          alertRadius: VAULT_ALERT_RADIUS,
-        },
-      ];
+    const firstCandidate = candidates[0];
+    if (firstCandidate !== undefined) {
+      let corridorUnresolvedCount = 0;
+      for (const enc of encounters) {
+        if (!enc.resolved && tiles[enc.pos.y * width + enc.pos.x] === 'corridor') {
+          corridorUnresolvedCount++;
+        }
+      }
+      const preserveAqueductChokepoint =
+        profile !== null && profile.corridorChokepointChancePct >= 35;
+      const sanctuaryList = sanctuaries ?? [];
+      const sanctuaryRooms =
+        sanctuaryList.length > 0
+          ? rooms.filter((r) =>
+              sanctuaryList.some((s) => pointInRoom(s.pos, r)),
+            )
+          : [];
 
-      // Deterministically position 1 existing non-boss 'common' encounter as an
-      // external vault patrol sentinel when no external guard is within alert range
-      // (zero extra RNG, never adds/removes encounters, never touches bosses/elites).
-      if (!chosen.hasExternalNearbyGuard) {
+      interface GuardCandidate {
+        readonly encIndex: number;
+        readonly isSoleAqueductChokepoint: boolean;
+        readonly isNormalOrCorridor: boolean;
+        readonly hasRoommate: boolean;
+        readonly isSpawnAdj: boolean;
+        readonly distToVault: number;
+      }
+
+      interface VaultSentinelRelocation {
+        readonly encIndex: number;
+        readonly dest: Point;
+      }
+
+      // Read-only probe: deterministically finds 1 existing non-boss 'common'
+      // encounter that can be repositioned as an external vault patrol sentinel
+      // without mutating `occupied` or `encounters` (zero extra RNG).
+      const findVaultSentinelRelocation = (
+        candidate: VaultCandidate,
+      ): VaultSentinelRelocation | null => {
         const distFromVault = computeGridDistances(
           tiles,
           width,
           height,
-          chosen.pos,
+          candidate.pos,
           maxVaultAlertWalkDist,
         );
-
-        interface GuardCandidate {
-          readonly encIndex: number;
-          readonly isSoleAqueductChokepoint: boolean;
-          readonly isNormalOrCorridor: boolean;
-          readonly hasRoommate: boolean;
-          readonly isSpawnAdj: boolean;
-          readonly distToVault: number;
-        }
-
-        let corridorUnresolvedCount = 0;
-        for (const enc of encounters) {
-          if (!enc.resolved && tiles[enc.pos.y * width + enc.pos.x] === 'corridor') {
-            corridorUnresolvedCount++;
-          }
-        }
-        const preserveAqueductChokepoint =
-          profile !== null && profile.corridorChokepointChancePct >= 35;
+        const candidatePosIdx = candidate.pos.y * width + candidate.pos.x;
 
         const guardCandidates: GuardCandidate[] = [];
         for (let idx = 0; idx < encounters.length; idx++) {
@@ -3118,7 +3120,7 @@ export function generateDungeonFloor(
             continue;
           }
           if (
-            pointInRoom(enc.pos, chosen.room) ||
+            pointInRoom(enc.pos, candidate.room) ||
             pointInRoom(enc.pos, spawnRoom) ||
             pointInRoom(enc.pos, stairsRoom)
           ) {
@@ -3156,7 +3158,7 @@ export function generateDungeonFloor(
             isNormalOrCorridor,
             hasRoommate,
             isSpawnAdj,
-            distToVault: manhattan(enc.pos, chosen.pos),
+            distToVault: manhattan(enc.pos, candidate.pos),
           });
         }
 
@@ -3177,122 +3179,161 @@ export function generateDungeonFloor(
           return a.encIndex - b.encIndex;
         });
 
-        if (guardCandidates.length > 0) {
-          const sanctuaryList = sanctuaries ?? [];
-          const sanctuaryRooms =
-            sanctuaryList.length > 0
-              ? rooms.filter((r) =>
-                  sanctuaryList.some((s) => pointInRoom(s.pos, r)),
-                )
-              : [];
+        for (const selectedGuard of guardCandidates) {
+          const movingEnc = encounters[selectedGuard.encIndex];
+          if (movingEnc === undefined) {
+            continue;
+          }
+          const requireCorridorDest = selectedGuard.isSoleAqueductChokepoint;
+          const findSentinelDest = (minWalkDist: number): Point | undefined => {
+            let bestDest: Point | undefined;
+            let bestDistFromIdeal = Number.MAX_SAFE_INTEGER;
+            let bestTileRank = Number.MAX_SAFE_INTEGER;
+            let bestSpawnDist = -1;
+            let bestSpatialHash = Number.MAX_SAFE_INTEGER;
 
-          for (const selectedGuard of guardCandidates) {
-            const movingEnc = encounters[selectedGuard.encIndex];
-            if (movingEnc === undefined) {
-              continue;
-            }
-            const requireCorridorDest = selectedGuard.isSoleAqueductChokepoint;
-            const findSentinelDest = (minWalkDist: number): Point | undefined => {
-              let bestDest: Point | undefined;
-              let bestDistFromIdeal = Number.MAX_SAFE_INTEGER;
-              let bestTileRank = Number.MAX_SAFE_INTEGER;
-              let bestSpawnDist = -1;
-              let bestSpatialHash = Number.MAX_SAFE_INTEGER;
+            for (let y = 1; y < height - 1; y++) {
+              const rowOffset = y * width;
+              for (let x = 1; x < width - 1; x++) {
+                const tIdx = rowOffset + x;
+                if (tIdx === candidatePosIdx) {
+                  continue;
+                }
+                const walkDist = distFromVault[tIdx] ?? -1;
+                if (walkDist < minWalkDist || walkDist > maxVaultAlertWalkDist) {
+                  continue;
+                }
+                const p: Point = { x, y };
+                if (manhattan(p, candidate.pos) > VAULT_ALERT_RADIUS) {
+                  continue;
+                }
+                const tile = tiles[tIdx];
+                if (
+                  requireCorridorDest
+                    ? tile !== 'corridor'
+                    : tile !== 'floor' && tile !== 'corridor'
+                ) {
+                  continue;
+                }
+                if (occupied[tIdx] !== 0 || (distFromSpawn[tIdx] ?? -1) < 0) {
+                  continue;
+                }
+                if (
+                  pointInRoom(p, candidate.room) ||
+                  pointInRoom(p, spawnRoom) ||
+                  pointInRoom(p, stairsRoom)
+                ) {
+                  continue;
+                }
+                if (
+                  sanctuaryList.some((s) => manhattan(p, s.pos) < 3) ||
+                  sanctuaryRooms.some((r) => pointInRoom(p, r))
+                ) {
+                  continue;
+                }
+                const spawnDist = distFromSpawn[tIdx] ?? 0;
+                if (
+                  visible[tIdx] === true ||
+                  manhattan(p, playerPos) <= movingEnc.aggroRadius ||
+                  spawnDist < 5 ||
+                  (tile === 'corridor' && isOrthogonallyAdjacentToRoom(p, spawnRoom))
+                ) {
+                  continue;
+                }
 
-              for (let y = 1; y < height - 1; y++) {
-                const rowOffset = y * width;
-                for (let x = 1; x < width - 1; x++) {
-                  const tIdx = rowOffset + x;
-                  const walkDist = distFromVault[tIdx] ?? -1;
-                  if (walkDist < minWalkDist || walkDist > maxVaultAlertWalkDist) {
-                    continue;
-                  }
-                  const p: Point = { x, y };
-                  if (manhattan(p, chosen.pos) > VAULT_ALERT_RADIUS) {
-                    continue;
-                  }
-                  const tile = tiles[tIdx];
-                  if (
-                    requireCorridorDest
-                      ? tile !== 'corridor'
-                      : tile !== 'floor' && tile !== 'corridor'
-                  ) {
-                    continue;
-                  }
-                  if (occupied[tIdx] !== 0 || (distFromSpawn[tIdx] ?? -1) < 0) {
-                    continue;
-                  }
-                  if (
-                    pointInRoom(p, chosen.room) ||
-                    pointInRoom(p, spawnRoom) ||
-                    pointInRoom(p, stairsRoom)
-                  ) {
-                    continue;
-                  }
-                  if (
-                    sanctuaryList.some((s) => manhattan(p, s.pos) < 3) ||
-                    sanctuaryRooms.some((r) => pointInRoom(p, r))
-                  ) {
-                    continue;
-                  }
-                  const spawnDist = distFromSpawn[tIdx] ?? 0;
-                  if (
-                    visible[tIdx] === true ||
-                    manhattan(p, playerPos) <= movingEnc.aggroRadius ||
-                    spawnDist < 5 ||
-                    (tile === 'corridor' && isOrthogonallyAdjacentToRoom(p, spawnRoom))
-                  ) {
-                    continue;
-                  }
-
-                  let spaced = true;
-                  for (let j = 0; j < encounters.length; j++) {
-                    if (j === selectedGuard.encIndex) continue;
-                    const other = encounters[j];
-                    if (other !== undefined && manhattan(p, other.pos) < 3) {
-                      spaced = false;
-                      break;
-                    }
-                  }
-                  if (!spaced) {
-                    continue;
-                  }
-
-                  const distFromIdeal = Math.abs(walkDist - 6);
-                  const tileRank = tile === 'floor' ? 0 : 1;
-                  const spatialHash = ((p.x * 73856093) ^ (p.y * 19349663)) >>> 0;
-                  if (
-                    distFromIdeal < bestDistFromIdeal ||
-                    (distFromIdeal === bestDistFromIdeal &&
-                      (tileRank < bestTileRank ||
-                        (tileRank === bestTileRank &&
-                          (spawnDist > bestSpawnDist ||
-                            (spawnDist === bestSpawnDist &&
-                              spatialHash < bestSpatialHash)))))
-                  ) {
-                    bestDistFromIdeal = distFromIdeal;
-                    bestTileRank = tileRank;
-                    bestSpawnDist = spawnDist;
-                    bestSpatialHash = spatialHash;
-                    bestDest = p;
+                let spaced = true;
+                for (let j = 0; j < encounters.length; j++) {
+                  if (j === selectedGuard.encIndex) continue;
+                  const other = encounters[j];
+                  if (other !== undefined && manhattan(p, other.pos) < 3) {
+                    spaced = false;
+                    break;
                   }
                 }
+                if (!spaced) {
+                  continue;
+                }
+
+                const distFromIdeal = Math.abs(walkDist - 6);
+                const tileRank = tile === 'floor' ? 0 : 1;
+                const spatialHash = ((p.x * 73856093) ^ (p.y * 19349663)) >>> 0;
+                if (
+                  distFromIdeal < bestDistFromIdeal ||
+                  (distFromIdeal === bestDistFromIdeal &&
+                    (tileRank < bestTileRank ||
+                      (tileRank === bestTileRank &&
+                        (spawnDist > bestSpawnDist ||
+                          (spawnDist === bestSpawnDist &&
+                            spatialHash < bestSpatialHash)))))
+                ) {
+                  bestDistFromIdeal = distFromIdeal;
+                  bestTileRank = tileRank;
+                  bestSpawnDist = spawnDist;
+                  bestSpatialHash = spatialHash;
+                  bestDest = p;
+                }
               }
-
-              return bestDest;
-            };
-
-            const dest = findSentinelDest(4) ?? findSentinelDest(3);
-            if (dest !== undefined) {
-              occupied[movingEnc.pos.y * width + movingEnc.pos.x] = 0;
-              occupied[dest.y * width + dest.x] = 1;
-              encounters[selectedGuard.encIndex] = {
-                ...movingEnc,
-                pos: dest,
-              };
-              break;
             }
+
+            return bestDest;
+          };
+
+          const dest = findSentinelDest(4) ?? findSentinelDest(3);
+          if (dest !== undefined) {
+            return {
+              encIndex: selectedGuard.encIndex,
+              dest,
+            };
           }
+        }
+
+        return null;
+      };
+
+      // Select the highest-priority candidate (within the top sanctuary-avoidance tier)
+      // that either already has an external nearby guard or can relocate a patrol sentinel;
+      // fall back to `candidates[0]` if none is guardable to preserve 100% vault placement.
+      let chosen: VaultCandidate = firstCandidate;
+      let chosenRelocation: VaultSentinelRelocation | null = null;
+      for (const candidate of candidates) {
+        if (candidate.hasSanctuary && !firstCandidate.hasSanctuary) {
+          break;
+        }
+        if (candidate.hasExternalNearbyGuard) {
+          chosen = candidate;
+          chosenRelocation = null;
+          break;
+        }
+        const relocation = findVaultSentinelRelocation(candidate);
+        if (relocation !== null) {
+          chosen = candidate;
+          chosenRelocation = relocation;
+          break;
+        }
+      }
+
+      occupied[chosen.pos.y * width + chosen.pos.x] = 1;
+      outputRooms = finalizedRooms.map((r) =>
+        r.id === chosen.room.id ? { ...r, kind: 'vault' } : r,
+      );
+      vaults = [
+        {
+          id: `vault_f${floorIndex}_0`,
+          pos: chosen.pos,
+          opened: false,
+          alertRadius: VAULT_ALERT_RADIUS,
+        },
+      ];
+
+      if (chosenRelocation !== null) {
+        const movingEnc = encounters[chosenRelocation.encIndex];
+        if (movingEnc !== undefined) {
+          occupied[movingEnc.pos.y * width + movingEnc.pos.x] = 0;
+          occupied[chosenRelocation.dest.y * width + chosenRelocation.dest.x] = 1;
+          encounters[chosenRelocation.encIndex] = {
+            ...movingEnc,
+            pos: chosenRelocation.dest,
+          };
         }
       }
     } else {
@@ -3355,6 +3396,7 @@ export function generateDungeonFloor(
       readonly room: Room;
       readonly pos: Point;
       readonly safeFromEnc: boolean;
+      readonly hasEncounter: boolean;
       readonly nonDoorway: boolean;
       readonly tier: number;
       readonly targetDistDiff: number;
@@ -3430,6 +3472,9 @@ export function generateDungeonFloor(
         continue;
       }
 
+      const hasEncounter = encounters.some(
+        (e) => !e.resolved && pointInRoom(e.pos, room),
+      );
       const flankable = countRoomDoorways(tiles, width, height, room) >= 2;
       const tier = centerIdeal ? (flankable ? 0 : 1) : flankable ? 2 : 3;
       const walkDist = distFromSpawn[candidatePos.y * width + candidatePos.x] ?? 0;
@@ -3445,6 +3490,7 @@ export function generateDungeonFloor(
         room,
         pos: candidatePos,
         safeFromEnc: candidateSafeFromEnc,
+        hasEncounter,
         nonDoorway: candidateNonDoorway,
         tier,
         targetDistDiff,
@@ -3455,6 +3501,9 @@ export function generateDungeonFloor(
     altarCandidates.sort((a, b) => {
       if (a.safeFromEnc !== b.safeFromEnc) {
         return a.safeFromEnc ? -1 : 1;
+      }
+      if (a.hasEncounter !== b.hasEncounter) {
+        return (a.hasEncounter ? 1 : 0) - (b.hasEncounter ? 1 : 0);
       }
       if (a.nonDoorway !== b.nonDoorway) {
         return a.nonDoorway ? -1 : 1;

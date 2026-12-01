@@ -15,6 +15,7 @@ import { CONTENT_PACK } from '../data/content-pack';
 import {
   stateHash,
   type AffixDef,
+  type AltarKind,
   type BossArchetypeId,
   type BossBattleState,
   type BossChargeState,
@@ -181,7 +182,14 @@ const VALID_ELEMENTS: ReadonlySet<string> = new Set(['metal', 'wood', 'water', '
 const VALID_CLANS: ReadonlySet<string> = new Set(['corrode', 'seal', 'echo', 'ember']);
 const VALID_ROWS: ReadonlySet<string> = new Set(['front', 'back']);
 const VALID_TILE_KINDS: ReadonlySet<string> = new Set(['wall', 'floor', 'corridor', 'stairs_down']);
-const VALID_ROOM_KINDS: ReadonlySet<string> = new Set(['spawn', 'normal', 'shrine', 'stairs', 'vault']);
+const VALID_ROOM_KINDS: ReadonlySet<string> = new Set([
+  'spawn',
+  'normal',
+  'shrine',
+  'stairs',
+  'vault',
+  'altar',
+]);
 const VALID_ENCOUNTER_TIERS: ReadonlySet<string> = new Set(['common', 'elite', 'boss']);
 const VALID_AI_STATES: ReadonlySet<string> = new Set(['idle', 'chasing']);
 const VALID_BOND_CONDITION_KINDS: ReadonlySet<string> = new Set([
@@ -206,11 +214,53 @@ const VALID_INPUT_TYPES: ReadonlySet<string> = new Set([
   'choose_reward',
   'choose_sanctuary',
   'choose_vault',
+  'choose_altar',
   'descend',
   'restart',
 ]);
 const VALID_SANCTUARY_CHOICES: ReadonlySet<string> = new Set(['kindle', 'meditate', 'leave']);
 const VALID_VAULT_CHOICES: ReadonlySet<string> = new Set(['plunder', 'skim', 'leave']);
+const VALID_ALTAR_CHOICES: ReadonlySet<string> = new Set(['offer', 'leave']);
+const VALID_ALTAR_KINDS: ReadonlySet<string> = new Set([
+  'vitality_pact',
+  'charge_pact',
+  'sight_pact',
+]);
+const VALID_ALTAR_EFFECTS: ReadonlySet<string> = new Set([
+  'left',
+  'vitality_boost',
+  'charge_and_relic',
+  'charge_and_atk',
+  'sight_reveal',
+]);
+const VALID_ALTAR_NODE_KEYS: ReadonlySet<string> = new Set([
+  'id',
+  'pos',
+  'kind',
+  'used',
+  'hpCostPct',
+]);
+const VALID_ALTAR_ENTERED_EVENT_KEYS: ReadonlySet<string> = new Set([
+  'type',
+  'altarId',
+  'kind',
+  'pos',
+  'hpCostPct',
+]);
+const VALID_ALTAR_RESOLVED_EVENT_KEYS: ReadonlySet<string> = new Set([
+  'type',
+  'altarId',
+  'kind',
+  'choice',
+  'hpSacrificed',
+  'effect',
+  'relicId',
+  'maxHpBonus',
+  'atkBonus',
+  'visionRadius',
+  'revealedTraps',
+  'revealedNodes',
+]);
 const VALID_TRAP_KINDS: ReadonlySet<string> = new Set([
   'spike_plate',
   'ember_vent',
@@ -424,7 +474,7 @@ const REGISTERED_BOSS_SAVE_SPECS: Readonly<Partial<Record<BossArchetypeId, Regis
           targetRow: 'all',
           basePower: 44,
           pierceShield: false,
-          chargeTurns: 1,
+          chargeTurns: 2,
           interruptKinds: ['shield_break'],
           backlashDamageBp: 800,
           backlashWeakness: 2,
@@ -438,7 +488,7 @@ const REGISTERED_BOSS_SAVE_SPECS: Readonly<Partial<Record<BossArchetypeId, Regis
           targetRow: 'all',
           basePower: 48,
           pierceShield: false,
-          chargeTurns: 1,
+          chargeTurns: 2,
           interruptKinds: ['shield_break'],
           backlashDamageBp: 800,
           backlashWeakness: 2,
@@ -479,6 +529,8 @@ const VALID_RUN_STATE_KEYS: ReadonlySet<string> = new Set([
   'pendingSanctuaryId',
   'vaultMode',
   'pendingVaultId',
+  'altarMode',
+  'pendingAltarId',
   'trapMode',
   'floorThemeMode',
   'floorTheme',
@@ -502,6 +554,7 @@ const VALID_DUNGEON_KEYS: ReadonlySet<string> = new Set([
   'shrines',
   'sanctuaries',
   'vaults',
+  'altars',
   'traps',
   'visionRadius',
   'visible',
@@ -672,6 +725,8 @@ const VALID_SIM_EVENT_KEYS_BY_TYPE: Readonly<Record<string, ReadonlySet<string>>
     'hostilityDelta',
     'alertedEncounterIds',
   ]),
+  altar_entered: VALID_ALTAR_ENTERED_EVENT_KEYS,
+  altar_resolved: VALID_ALTAR_RESOLVED_EVENT_KEYS,
   trap_triggered: VALID_TRAP_TRIGGERED_EVENT_KEYS,
   corrode_tide_surge: VALID_CORRODE_TIDE_SURGE_EVENT_KEYS,
   waited: new Set(['type', 'tick']),
@@ -859,6 +914,10 @@ const MAX_SANCTUARIES = 64;
 const MAX_VAULTS = 4;
 const MAX_VAULT_ALERT_RADIUS = 64;
 const MAX_VAULT_PLUNDER_HOSTILITY_DELTA = 8;
+const MAX_ALTARS = 4;
+const MIN_ALTAR_HP_COST_PCT = 10;
+const MAX_ALTAR_HP_COST_PCT = 40;
+const MAX_ALTAR_VISION_RADIUS_SAVE = 10;
 const MAX_TRAPS = 16;
 const MAX_TRAP_DAMAGE = 20;
 const MAX_TRAP_CHARGE_GAINED = 1;
@@ -1449,6 +1508,7 @@ function isValidEnemyIntent(
     readonly bossUid: string;
     readonly ultimateId: string;
     readonly targetRow: 'front' | 'back' | 'all';
+    readonly remainingTurns: number;
   },
 ): boolean {
   if (!isPlainRecord(value) || !hasOnlyAllowedKeys(value, VALID_ENEMY_INTENT_KEYS)) {
@@ -1459,11 +1519,15 @@ function isValidEnemyIntent(
   const targetSide = value['targetSide'];
   const targetRow = value['targetRow'];
   if (allowedBossUltimate !== undefined && actorUid === allowedBossUltimate.bossUid) {
+    const validEst =
+      allowedBossUltimate.remainingTurns === 1
+        ? isBoundedPositiveInt(value['estimatedDamage'])
+        : value['estimatedDamage'] === 0;
     return (
       skillId === allowedBossUltimate.ultimateId &&
       targetSide === 'player' &&
       targetRow === allowedBossUltimate.targetRow &&
-      isBoundedPositiveInt(value['estimatedDamage'])
+      validEst
     );
   }
   return (
@@ -1661,6 +1725,7 @@ function isValidBossBattleStateForSave(
   enemyUidSet: ReadonlySet<string>,
   enemies: readonly ValidatedCreatureShape[],
   floor: number,
+  battleTurn: number,
 ): value is BossBattleState {
   if (!isPlainRecord(value) || !hasOnlyAllowedRecordKeys(value, VALID_BOSS_STATE_KEYS)) {
     return false;
@@ -1680,6 +1745,7 @@ function isValidBossBattleStateForSave(
     !VALID_BOSS_ARCHETYPE_IDS.has(archetypeId) ||
     !isValidNonEmptyId(bossUid) ||
     bossUid.length > MAX_BOSS_ID_LEN_SAVE ||
+    bossUid.startsWith('enemy_summon_') ||
     !enemyUidSet.has(bossUid) ||
     enemies[0]?.uid !== bossUid ||
     (maxPhases !== 2 && maxPhases !== 3) ||
@@ -1687,6 +1753,7 @@ function isValidBossBattleStateForSave(
     !Array.isArray(phaseThresholdsBp) ||
     phaseThresholdsBp.length !== maxPhases - 1 ||
     !isBoundedNonNegInt(turnsSinceCharge, MAX_BOSS_COUNTER_SAVE) ||
+    turnsSinceCharge >= battleTurn ||
     !isBoundedNonNegInt(summonCount, MAX_BOSS_SUMMON_COUNT_SAVE)
   ) {
     return false;
@@ -1724,7 +1791,13 @@ function isValidBossBattleStateForSave(
   }
 
   const maxAllowedSummons = spec.maxSummonsByPhase[phase as 1 | 2 | 3] ?? 0;
-  if (summonCount > maxAllowedSummons) {
+  let actualSummonCount = 0;
+  for (const enemy of enemies) {
+    if (enemy.uid !== bossUid && enemy.uid.startsWith('enemy_summon_')) {
+      actualSummonCount += 1;
+    }
+  }
+  if (summonCount > maxAllowedSummons || summonCount !== actualSummonCount) {
     return false;
   }
 
@@ -1747,7 +1820,7 @@ function isValidBossBattleStateForSave(
   }
 
   if (charge !== null) {
-    if (bossEnemy.hp <= 0) {
+    if (battleTurn < 2 || turnsSinceCharge !== 0 || bossEnemy.hp <= 0) {
       return false;
     }
     const expectedChargeSpec = spec.phaseCharges[phase as 1 | 2 | 3];
@@ -2229,6 +2302,50 @@ function isValidVaultNode(
   return tiles[pos.y * width + pos.x] !== 'wall';
 }
 
+function isValidAltarNode(
+  value: unknown,
+  width: number,
+  height: number,
+  tiles: readonly unknown[],
+): value is {
+  readonly id: string;
+  readonly pos: { readonly x: number; readonly y: number };
+  readonly kind: AltarKind;
+  readonly used: boolean;
+  readonly hpCostPct: number;
+} {
+  if (!isPlainRecord(value)) {
+    return false;
+  }
+  const keys = Object.keys(value);
+  if (
+    keys.length !== VALID_ALTAR_NODE_KEYS.size ||
+    !keys.every((k) => VALID_ALTAR_NODE_KEYS.has(k))
+  ) {
+    return false;
+  }
+  const pos = value['pos'];
+  const kind = value['kind'];
+  const hpCostPct = value['hpCostPct'];
+  if (
+    !isValidNonEmptyId(value['id']) ||
+    !isPointInBounds(pos, width, height) ||
+    !isPlainRecord(pos) ||
+    Object.keys(pos).length !== 2 ||
+    typeof kind !== 'string' ||
+    !VALID_ALTAR_KINDS.has(kind) ||
+    typeof value['used'] !== 'boolean' ||
+    !isSafeInt(hpCostPct) ||
+    hpCostPct < MIN_ALTAR_HP_COST_PCT ||
+    hpCostPct > MAX_ALTAR_HP_COST_PCT
+  ) {
+    return false;
+  }
+  const typedPos = pos as { readonly x: number; readonly y: number };
+  const tile = tiles[typedPos.y * width + typedPos.x];
+  return tile !== 'wall' && tile !== 'stairs_down';
+}
+
 function isValidTrapNode(
   value: unknown,
   width: number,
@@ -2566,14 +2683,83 @@ function isValidRngState(value: unknown): boolean {
   return combined !== 0;
 }
 
-function isValidCanonicalOnceKeys(value: unknown): boolean {
+const MAX_VISION_RADIUS_SAVE = 10;
+const MAX_SKILL_COOLDOWN_TURNS = 20;
+const CANONICAL_ONCE_EFFECT_INDEX_RE = /^(0|[1-9]\d?)$/;
+
+function isValidCanonicalOnceKeyEntry(
+  key: string,
+  heldRelicIds: ReadonlySet<string>,
+  participantAffixesByUid: ReadonlyMap<string, ReadonlySet<string>>,
+): boolean {
+  const parts = key.split(':');
+  if (parts.length === 3) {
+    const relicId = parts[1]!;
+    const idxStr = parts[2]!;
+    if (
+      parts[0] !== 'relic' ||
+      !isValidNonEmptyId(relicId) ||
+      !CANONICAL_ONCE_EFFECT_INDEX_RE.test(idxStr) ||
+      !heldRelicIds.has(relicId)
+    ) {
+      return false;
+    }
+    const relicDef = KNOWN_RELICS_BY_ID.get(relicId);
+    if (relicDef === undefined) {
+      return false;
+    }
+    const effectIdx = Number(idxStr);
+    const totalEffects = relicDef.effects.length + (relicDef.downside !== undefined ? 1 : 0);
+    if (effectIdx < 0 || effectIdx >= totalEffects) {
+      return false;
+    }
+    const trig = effectIdx < relicDef.effects.length ? relicDef.effects[effectIdx] : relicDef.downside;
+    return trig?.oncePerBattle === true;
+  }
+  if (parts.length === 4) {
+    const actorUid = parts[0]!;
+    const affixId = parts[2]!;
+    const idxStr = parts[3]!;
+    if (
+      !isValidNonEmptyId(actorUid) ||
+      parts[1] !== 'affix' ||
+      !isValidNonEmptyId(affixId) ||
+      !CANONICAL_ONCE_EFFECT_INDEX_RE.test(idxStr)
+    ) {
+      return false;
+    }
+    const ownedAffixes = participantAffixesByUid.get(actorUid);
+    if (ownedAffixes === undefined || !ownedAffixes.has(affixId)) {
+      return false;
+    }
+    const affixDef = KNOWN_AFFIXES_BY_ID.get(affixId);
+    if (affixDef?.effects === undefined) {
+      return false;
+    }
+    const effectIdx = Number(idxStr);
+    if (effectIdx < 0 || effectIdx >= affixDef.effects.length) {
+      return false;
+    }
+    return affixDef.effects[effectIdx]?.oncePerBattle === true;
+  }
+  return false;
+}
+
+function isValidCanonicalOnceKeys(
+  value: unknown,
+  heldRelicIds: ReadonlySet<string>,
+  participantAffixesByUid: ReadonlyMap<string, ReadonlySet<string>>,
+): boolean {
   if (!Array.isArray(value) || value.length === 0 || value.length > MAX_ONCE_KEYS) {
     return false;
   }
   let prev = '';
   for (let i = 0; i < value.length; i += 1) {
     const key = value[i];
-    if (!isValidNonEmptyId(key)) {
+    if (
+      !isValidNonEmptyId(key) ||
+      !isValidCanonicalOnceKeyEntry(key, heldRelicIds, participantAffixesByUid)
+    ) {
       return false;
     }
     if (i > 0 && !(prev < key)) {
@@ -2582,6 +2768,37 @@ function isValidCanonicalOnceKeys(value: unknown): boolean {
     prev = key;
   }
   return true;
+}
+
+function computeExpectedMaxVisionRadiusForSave(
+  floor: number,
+  floorThemeMode: boolean,
+  altarMode: boolean,
+  relics: readonly { readonly id: string; readonly active: boolean }[],
+  altars: unknown,
+): number {
+  const baseVision = floorThemeMode && floor === 2 ? 5 : 7;
+  let relicVisionDelta = 0;
+  for (const relic of relics) {
+    if (!relic.active) {
+      continue;
+    }
+    const delta = KNOWN_RELICS_BY_ID.get(relic.id)?.dungeonMod?.visionRadiusDelta;
+    if (delta !== undefined && Number.isFinite(delta)) {
+      const clampedSingle = Math.max(-3, Math.min(3, Math.floor(delta)));
+      relicVisionDelta += clampedSingle;
+    }
+  }
+  relicVisionDelta = Math.max(-2, Math.min(3, relicVisionDelta));
+  let usedSightAltars = 0;
+  if (altarMode && Array.isArray(altars)) {
+    for (const altar of altars as readonly { readonly used?: unknown; readonly kind?: unknown }[]) {
+      if (altar.used === true && altar.kind === 'sight_pact') {
+        usedSightAltars += 1;
+      }
+    }
+  }
+  return Math.max(3, Math.min(MAX_VISION_RADIUS_SAVE, baseVision + relicVisionDelta + usedSightAltars * 2));
 }
 
 function isValidPendingShrineOffer(
@@ -2976,7 +3193,13 @@ function computeReachableTileMask(
   return visited;
 }
 
-function isValidRunStateShape(value: unknown): value is RunState {
+function isValidRunStateShape(
+  value: unknown,
+  options?: {
+    readonly requireExplicitPactBonusBp?: boolean;
+    readonly allowAllFaintedMembers?: boolean;
+  },
+): value is RunState {
   if (!isPlainRecord(value) || !hasOnlyAllowedKeys(value, VALID_RUN_STATE_KEYS)) {
     return false;
   }
@@ -3067,6 +3290,7 @@ function isValidRunStateShape(value: unknown): value is RunState {
     typeof dungeon['isBossFloor'] !== 'boolean' ||
     typeof dungeon['stairsUnlocked'] !== 'boolean' ||
     !isPositiveSafeInt(dungeon['visionRadius']) ||
+    (dungeon['visionRadius'] as number) > MAX_VISION_RADIUS_SAVE ||
     !Array.isArray(tiles) ||
     !Array.isArray(visible) ||
     !Array.isArray(explored) ||
@@ -3190,6 +3414,7 @@ function isValidRunStateShape(value: unknown): value is RunState {
   if (!isPlainRecord(party) || !hasOnlyAllowedKeys(party, VALID_PARTY_KEYS)) {
     return false;
   }
+  const allowAllFaintedMembers = options?.allowAllFaintedMembers === true;
   const members = party['members'];
   const activeIndex = party['activeIndex'];
   if (
@@ -3213,7 +3438,13 @@ function isValidRunStateShape(value: unknown): value is RunState {
     }
     seenPartyUids.add(member.uid);
   }
-  if (isResumablePhase(phase as RunPhase)) {
+  const hasAnyLivingPartyMember = (members as readonly { readonly hp: number }[]).some(
+    (member) => member.hp > 0,
+  );
+  if (
+    isResumablePhase(phase as RunPhase) &&
+    (!allowAllFaintedMembers || hasAnyLivingPartyMember)
+  ) {
     const activeMember = members[activeIndex] as { readonly hp: number; readonly row: string } | undefined;
     if (activeMember === undefined || activeMember.hp <= 0 || activeMember.row !== 'front') {
       return false;
@@ -3283,11 +3514,21 @@ function isValidRunStateShape(value: unknown): value is RunState {
     return false;
   }
   const seenRelicIds = new Set<string>();
-  for (const relic of relics as readonly { readonly id: string }[]) {
+  for (const relic of relics as readonly { readonly id: string; readonly active: boolean }[]) {
     if (seenRelicIds.has(relic.id)) {
       return false;
     }
     seenRelicIds.add(relic.id);
+  }
+  const expectedMaxVisionRadius = computeExpectedMaxVisionRadiusForSave(
+    value['floor'] as number,
+    value['floorThemeMode'] === true,
+    value['altarMode'] === true,
+    relics as readonly { readonly id: string; readonly active: boolean }[],
+    dungeon['altars'],
+  );
+  if ((dungeon['visionRadius'] as number) > expectedMaxVisionRadius) {
+    return false;
   }
 
   const battle = value['battle'];
@@ -3321,9 +3562,7 @@ function isValidRunStateShape(value: unknown): value is RunState {
       (battle['pactTargetUid'] !== null && !isValidNonEmptyId(battle['pactTargetUid'])) ||
       !isValidPactFactors(battle['pactFactors']) ||
       battle['awaitingAction'] !== 'player' ||
-      typeof battle['isBoss'] !== 'boolean' ||
-      (battle['triggeredOnceKeys'] !== undefined &&
-        !isValidCanonicalOnceKeys(battle['triggeredOnceKeys']))
+      typeof battle['isBoss'] !== 'boolean'
     ) {
       return false;
     }
@@ -3353,6 +3592,24 @@ function isValidRunStateShape(value: unknown): value is RunState {
     if (livingFrontEnemyCount !== 1) {
       return false;
     }
+    if (battle['triggeredOnceKeys'] !== undefined) {
+      const participantAffixesByUid = new Map<string, ReadonlySet<string>>();
+      for (const member of members as readonly ValidatedCreatureShape[]) {
+        participantAffixesByUid.set(member.uid, new Set(member.affixes));
+      }
+      for (const enemy of validatedEnemies) {
+        participantAffixesByUid.set(enemy.uid, new Set(enemy.affixes));
+      }
+      if (
+        !isValidCanonicalOnceKeys(
+          battle['triggeredOnceKeys'],
+          seenRelicIds,
+          participantAffixesByUid,
+        )
+      ) {
+        return false;
+      }
+    }
     const encList = dungeon['encounters'] as readonly {
       readonly id: string;
       readonly resolved: boolean;
@@ -3378,7 +3635,13 @@ function isValidRunStateShape(value: unknown): value is RunState {
       }
     } else {
       if (
-        !isValidBossBattleStateForSave(rawBossState, enemyUidSet, validatedEnemies, battleFloor)
+        !isValidBossBattleStateForSave(
+          rawBossState,
+          enemyUidSet,
+          validatedEnemies,
+          battleFloor,
+          battle['turn'] as number,
+        )
       ) {
         return false;
       }
@@ -3387,13 +3650,12 @@ function isValidRunStateShape(value: unknown): value is RunState {
     }
     validatedBattleEnemyUids = enemyUidSet;
     const allowedBossUltimate =
-      validatedBossState !== undefined &&
-      validatedBossState.charge !== null &&
-      validatedBossState.charge.remainingTurns === 1
+      validatedBossState !== undefined && validatedBossState.charge !== null
         ? {
             bossUid: validatedBossState.bossUid,
             ultimateId: validatedBossState.charge.ultimateId,
             targetRow: validatedBossState.charge.targetRow,
+            remainingTurns: validatedBossState.charge.remainingTurns,
           }
         : undefined;
     if (
@@ -3552,10 +3814,11 @@ function isValidRunStateShape(value: unknown): value is RunState {
     }
     const validatedRelics = relics as readonly { readonly id: string; readonly active: boolean }[];
     const expectedPactBonusBp = computeExpectedPactBonusBp(validatedRelics, activeBattleMember);
-    if (
-      pactFactors.breakdown.bonusBp !== undefined &&
-      pactFactors.breakdown.bonusBp !== expectedPactBonusBp
-    ) {
+    if (pactFactors.breakdown.bonusBp !== undefined) {
+      if (pactFactors.breakdown.bonusBp !== expectedPactBonusBp) {
+        return false;
+      }
+    } else if (options?.requireExplicitPactBonusBp === true && expectedPactBonusBp !== 0) {
       return false;
     }
     const rawExpectedChanceBp =
@@ -3585,8 +3848,30 @@ function isValidRunStateShape(value: unknown): value is RunState {
     if (cooldownKeys.length > MAX_SKILL_COOLDOWNS) {
       return false;
     }
+    const participantUids = new Set<string>();
+    for (const member of validatedPartyMembers) {
+      participantUids.add(member.uid);
+    }
+    for (const enemy of validatedEnemies) {
+      participantUids.add(enemy.uid);
+    }
     for (const key of cooldownKeys) {
-      if (!isValidNonEmptyId(key) || !isBoundedNonNegInt(cooldowns[key])) {
+      if (!isValidNonEmptyId(key)) {
+        return false;
+      }
+      const sepIdx = key.indexOf(':');
+      if (sepIdx <= 0 || sepIdx !== key.lastIndexOf(':')) {
+        return false;
+      }
+      const actorUid = key.slice(0, sepIdx);
+      const skillId = key.slice(sepIdx + 1);
+      const cdVal = cooldowns[key];
+      if (
+        !participantUids.has(actorUid) ||
+        !(skillId === 'basic_strike' || KNOWN_SKILLS_BY_ID.has(skillId)) ||
+        !isPositiveSafeInt(cdVal) ||
+        cdVal > MAX_SKILL_COOLDOWN_TURNS
+      ) {
         return false;
       }
     }
@@ -3862,6 +4147,156 @@ function isValidRunStateShape(value: unknown): value is RunState {
     }
   }
 
+  const altarMode = value['altarMode'];
+  if (altarMode !== undefined && altarMode !== true) {
+    return false;
+  }
+
+  const altars = dungeon['altars'];
+  if (altarMode === true && altars === undefined) {
+    return false;
+  }
+  let validAltars:
+    | readonly {
+        readonly id: string;
+        readonly kind: AltarKind;
+        readonly used: boolean;
+        readonly pos: { readonly x: number; readonly y: number };
+        readonly hpCostPct: number;
+      }[]
+    | undefined;
+  if (altars !== undefined) {
+    if (altarMode !== true || !Array.isArray(altars) || altars.length > MAX_ALTARS) {
+      return false;
+    }
+    const seenAltarIds = new Set<string>();
+    const seenAltarPos = new Set<number>();
+    const checked: {
+      readonly id: string;
+      readonly kind: AltarKind;
+      readonly used: boolean;
+      readonly pos: { readonly x: number; readonly y: number };
+      readonly hpCostPct: number;
+    }[] = [];
+    for (const node of altars) {
+      if (!isValidAltarNode(node, width, height, tiles)) {
+        return false;
+      }
+      if (seenAltarIds.has(node.id)) {
+        return false;
+      }
+      const aIdx = node.pos.y * width + node.pos.x;
+      if (seenAltarPos.has(aIdx) || reachable[aIdx] !== 1) {
+        return false;
+      }
+      if (
+        (node.pos.x === stairsPos.x && node.pos.y === stairsPos.y) ||
+        tiles[aIdx] === 'stairs_down'
+      ) {
+        return false;
+      }
+      if (shrines.some((sh) => sh.pos.x === node.pos.x && sh.pos.y === node.pos.y)) {
+        return false;
+      }
+      if (
+        validSanctuaries !== undefined &&
+        validSanctuaries.some((s) => s.pos.x === node.pos.x && s.pos.y === node.pos.y)
+      ) {
+        return false;
+      }
+      if (
+        validVaults !== undefined &&
+        validVaults.some((v) => v.pos.x === node.pos.x && v.pos.y === node.pos.y)
+      ) {
+        return false;
+      }
+      if (
+        encounters.some(
+          (enc) =>
+            !enc.resolved &&
+            enc.aiState === 'idle' &&
+            ((stats['encountersAvoided'] as number) === 0 || enc.tier === 'boss') &&
+            enc.pos.x === node.pos.x &&
+            enc.pos.y === node.pos.y,
+        )
+      ) {
+        return false;
+      }
+      seenAltarIds.add(node.id);
+      seenAltarPos.add(aIdx);
+      checked.push({
+        id: node.id,
+        kind: node.kind,
+        used: node.used,
+        pos: node.pos,
+        hpCostPct: node.hpCostPct,
+      });
+    }
+    validAltars = checked;
+  }
+
+  if (altarMode !== true) {
+    if (dungeonRooms.some((r) => r.kind === 'altar')) {
+      return false;
+    }
+  } else {
+    const altarRooms = dungeonRooms.filter((r) => r.kind === 'altar');
+    const spawnRoomsForAltar = dungeonRooms.filter((r) => r.kind === 'spawn');
+    const stairsRoomsForAltar = dungeonRooms.filter((r) => r.kind === 'stairs');
+    const checkedAltars = validAltars ?? [];
+    for (const altarRoom of altarRooms) {
+      if (!checkedAltars.some((a) => isPointInValidatedRoom(a.pos, altarRoom))) {
+        return false;
+      }
+    }
+    for (const altarNode of checkedAltars) {
+      if (
+        dungeonRooms.length >= 2 &&
+        (spawnRoomsForAltar.some((sr) => isPointInValidatedRoom(altarNode.pos, sr)) ||
+          stairsRoomsForAltar.some((sr) => isPointInValidatedRoom(altarNode.pos, sr)))
+      ) {
+        return false;
+      }
+      if (!altarRooms.some((ar) => isPointInValidatedRoom(altarNode.pos, ar))) {
+        return false;
+      }
+    }
+  }
+
+  const pendingAltarId = value['pendingAltarId'];
+  let validatedPendingAltar:
+    | {
+        readonly id: string;
+        readonly kind: AltarKind;
+        readonly used: boolean;
+        readonly pos: { readonly x: number; readonly y: number };
+        readonly hpCostPct: number;
+      }
+    | undefined;
+  if (pendingAltarId !== undefined) {
+    if (
+      altarMode !== true ||
+      phase !== 'explore' ||
+      (pendingShrineOffer !== undefined && pendingShrineOffer !== null) ||
+      pendingSanctuaryId !== undefined ||
+      pendingVaultId !== undefined ||
+      !isValidNonEmptyId(pendingAltarId) ||
+      validAltars === undefined
+    ) {
+      return false;
+    }
+    const matchedAltar = validAltars.find((a) => a.id === pendingAltarId);
+    if (
+      matchedAltar === undefined ||
+      matchedAltar.used ||
+      matchedAltar.pos.x !== playerPos.x ||
+      matchedAltar.pos.y !== playerPos.y
+    ) {
+      return false;
+    }
+    validatedPendingAltar = matchedAltar;
+  }
+
   const trapMode = value['trapMode'];
   if (trapMode !== undefined && trapMode !== true) {
     return false;
@@ -3929,6 +4364,12 @@ function isValidRunStateShape(value: unknown): value is RunState {
       if (
         validVaults !== undefined &&
         validVaults.some((v) => v.pos.x === node.pos.x && v.pos.y === node.pos.y)
+      ) {
+        return false;
+      }
+      if (
+        validAltars !== undefined &&
+        validAltars.some((a) => a.pos.x === node.pos.x && a.pos.y === node.pos.y)
       ) {
         return false;
       }
@@ -4015,6 +4456,18 @@ function isValidRunStateShape(value: unknown): value is RunState {
         validVaults !== undefined &&
         validVaults.some((v) => {
           const idx = v.pos.y * width + v.pos.x;
+          return reachable[idx] === 1 && trapFreeReachable[idx] !== 1;
+        })
+      ) {
+        return false;
+      }
+      if (
+        validAltars !== undefined &&
+        validAltars.some((a) => {
+          if (a.used) {
+            return false;
+          }
+          const idx = a.pos.y * width + a.pos.x;
           return reachable[idx] === 1 && trapFreeReachable[idx] !== 1;
         })
       ) {
@@ -4125,6 +4578,7 @@ function isValidRunStateShape(value: unknown): value is RunState {
       (pendingShrineOffer !== undefined && pendingShrineOffer !== null) ||
       pendingSanctuaryId !== undefined ||
       pendingVaultId !== undefined ||
+      pendingAltarId !== undefined ||
       !isValidPendingBattleReward(
         pendingBattleReward,
         value['seed'] as number,
@@ -4189,6 +4643,12 @@ function isValidRunStateShape(value: unknown): value is RunState {
       ) {
         return false;
       }
+      if (
+        validAltars !== undefined &&
+        validAltars.some((a) => floodBlockMask[a.pos.y * width + a.pos.x] === 1)
+      ) {
+        return false;
+      }
       let activeTrapCountForTide = 0;
       if (validTraps !== undefined) {
         for (const t of validTraps) {
@@ -4223,6 +4683,15 @@ function isValidRunStateShape(value: unknown): value is RunState {
           validVaults !== undefined &&
           validVaults.some((v) => {
             const idx = v.pos.y * width + v.pos.x;
+            return reachable[idx] === 1 && dryMask[idx] !== 1;
+          })
+        ) {
+          return false;
+        }
+        if (
+          validAltars !== undefined &&
+          validAltars.some((a) => {
+            const idx = a.pos.y * width + a.pos.x;
             return reachable[idx] === 1 && dryMask[idx] !== 1;
           })
         ) {
@@ -4332,6 +4801,7 @@ function isValidRunStateShape(value: unknown): value is RunState {
     return false;
   }
 
+  let altarEventCount = 0;
   let trapTriggeredCount = 0;
   let corrodeTideSurgeCount = 0;
   let battleRewardEventCount = 0;
@@ -4467,6 +4937,68 @@ function isValidRunStateShape(value: unknown): value is RunState {
           !alertedIds.every((id) => typeof id === 'string' && seenEncounterIds.has(id))
         ) {
           return false;
+        }
+      }
+    }
+    if (evType === 'altar_entered' || evType === 'altar_resolved') {
+      altarEventCount += 1;
+      if (altarEventCount > 1 || altarMode !== true || validAltars === undefined) {
+        return false;
+      }
+      const evAltarId = ev['altarId'];
+      const matchedAltar =
+        typeof evAltarId === 'string'
+          ? validAltars.find((a) => a.id === evAltarId)
+          : undefined;
+      if (matchedAltar === undefined || ev['kind'] !== matchedAltar.kind) {
+        return false;
+      }
+      if (evType === 'altar_entered') {
+        if (
+          phase !== 'explore' ||
+          matchedAltar.used ||
+          validatedPendingAltar === undefined ||
+          validatedPendingAltar.id !== matchedAltar.id ||
+          ev['hpCostPct'] !== matchedAltar.hpCostPct ||
+          !isPointInBounds(ev['pos'], width, height) ||
+          (ev['pos'] as { readonly x: number; readonly y: number }).x !== matchedAltar.pos.x ||
+          (ev['pos'] as { readonly x: number; readonly y: number }).y !== matchedAltar.pos.y ||
+          playerPos.x !== matchedAltar.pos.x ||
+          playerPos.y !== matchedAltar.pos.y
+        ) {
+          return false;
+        }
+      } else {
+        if (
+          phase !== 'explore' ||
+          validatedPendingAltar !== undefined ||
+          playerPos.x !== matchedAltar.pos.x ||
+          playerPos.y !== matchedAltar.pos.y
+        ) {
+          return false;
+        }
+        const evChoice = ev['choice'];
+        const evHpSacrificed = ev['hpSacrificed'] as number;
+        if (evChoice === 'leave') {
+          if (matchedAltar.used || evHpSacrificed !== 0) {
+            return false;
+          }
+        } else {
+          if (!matchedAltar.used || evHpSacrificed > (stats['damageTaken'] as number)) {
+            return false;
+          }
+          if (ev['effect'] === 'charge_and_relic') {
+            const evRelicId = ev['relicId'];
+            if (typeof evRelicId !== 'string' || !seenRelicIds.has(evRelicId)) {
+              return false;
+            }
+          }
+          if (
+            ev['effect'] === 'sight_reveal' &&
+            ev['visionRadius'] !== dungeon['visionRadius']
+          ) {
+            return false;
+          }
         }
       }
     }
@@ -4801,6 +5333,105 @@ function isValidSimEvent(value: unknown): boolean {
         return false;
       }
       return true;
+    }
+    case 'altar_entered': {
+      const keys = Object.keys(value);
+      const pos = value['pos'];
+      const kind = value['kind'];
+      const hpCostPct = value['hpCostPct'];
+      return (
+        keys.length === VALID_ALTAR_ENTERED_EVENT_KEYS.size &&
+        keys.every((k) => VALID_ALTAR_ENTERED_EVENT_KEYS.has(k)) &&
+        isValidNonEmptyId(value['altarId']) &&
+        typeof kind === 'string' &&
+        VALID_ALTAR_KINDS.has(kind) &&
+        isValidPoint(pos) &&
+        Object.keys(pos).length === 2 &&
+        isSafeInt(hpCostPct) &&
+        hpCostPct >= MIN_ALTAR_HP_COST_PCT &&
+        hpCostPct <= MAX_ALTAR_HP_COST_PCT
+      );
+    }
+    case 'altar_resolved': {
+      const kind = value['kind'];
+      const choice = value['choice'];
+      const hpSacrificed = value['hpSacrificed'];
+      const effect = value['effect'];
+      if (
+        !isValidNonEmptyId(value['altarId']) ||
+        typeof kind !== 'string' ||
+        !VALID_ALTAR_KINDS.has(kind) ||
+        typeof choice !== 'string' ||
+        !VALID_ALTAR_CHOICES.has(choice) ||
+        !isBoundedNonNegInt(hpSacrificed, MAX_BOUNDED_UNIT_STAT) ||
+        typeof effect !== 'string' ||
+        !VALID_ALTAR_EFFECTS.has(effect)
+      ) {
+        return false;
+      }
+      const relicId = value['relicId'];
+      const maxHpBonus = value['maxHpBonus'];
+      const atkBonus = value['atkBonus'];
+      const visionRadius = value['visionRadius'];
+      const revealedTraps = value['revealedTraps'];
+      const revealedNodes = value['revealedNodes'];
+
+      if (choice === 'leave') {
+        return (
+          effect === 'left' &&
+          hpSacrificed === 0 &&
+          relicId === undefined &&
+          maxHpBonus === undefined &&
+          atkBonus === undefined &&
+          visionRadius === undefined &&
+          revealedTraps === undefined &&
+          revealedNodes === undefined
+        );
+      }
+      if (kind === 'vitality_pact') {
+        return (
+          effect === 'vitality_boost' &&
+          relicId === undefined &&
+          isBoundedNonNegInt(maxHpBonus, MAX_BOUNDED_UNIT_STAT) &&
+          isBoundedNonNegInt(atkBonus, 3) &&
+          visionRadius === undefined &&
+          revealedTraps === undefined &&
+          revealedNodes === undefined
+        );
+      }
+      if (kind === 'charge_pact') {
+        if (effect === 'charge_and_relic') {
+          return (
+            isValidNonEmptyId(relicId) &&
+            KNOWN_RELICS_BY_ID.has(relicId) &&
+            maxHpBonus === undefined &&
+            atkBonus === undefined &&
+            visionRadius === undefined &&
+            revealedTraps === undefined &&
+            revealedNodes === undefined
+          );
+        }
+        if (effect === 'charge_and_atk') {
+          return (
+            relicId === undefined &&
+            maxHpBonus === undefined &&
+            isBoundedNonNegInt(atkBonus, 6) &&
+            visionRadius === undefined &&
+            revealedTraps === undefined &&
+            revealedNodes === undefined
+          );
+        }
+        return false;
+      }
+      return (
+        effect === 'sight_reveal' &&
+        relicId === undefined &&
+        maxHpBonus === undefined &&
+        atkBonus === undefined &&
+        isBoundedPositiveInt(visionRadius, MAX_ALTAR_VISION_RADIUS_SAVE) &&
+        isBoundedNonNegInt(revealedTraps, MAX_TRAPS) &&
+        isBoundedNonNegInt(revealedNodes, MAX_DUNGEON_DIM * MAX_DUNGEON_DIM)
+      );
     }
     case 'trap_triggered': {
       const keys = Object.keys(value);
@@ -5710,7 +6341,10 @@ export function commitSettledRunToStorage(
   now?: () => number,
   options?: { readonly alreadyCountedAttempt?: boolean },
 ): CommitSettledRunResult {
-  if (terminalState.phase !== 'victory' && terminalState.phase !== 'gameover') {
+  if (
+    !isPlainRecord(terminalState) ||
+    (terminalState.phase !== 'victory' && terminalState.phase !== 'gameover')
+  ) {
     const normalizedPrevMeta = settleRunToMeta(prevMeta, terminalState, content, options);
     return {
       meta: normalizedPrevMeta,
@@ -5850,8 +6484,42 @@ export function saveRunState(
   options?: { readonly preRunBaseline?: RunPreRunBaseline },
 ): SaveWriteResult {
   const target = getStorage(storage);
+  if (
+    !isPlainRecord(state) ||
+    !hasOnlyAllowedKeys(state, VALID_RUN_STATE_KEYS) ||
+    state['version'] !== 1 ||
+    typeof state['phase'] !== 'string' ||
+    !VALID_RUN_PHASES.has(state['phase']) ||
+    !isPlainRecord(state['party']) ||
+    !Array.isArray(state['party']['members']) ||
+    !isPlainRecord(state['dungeon']) ||
+    !isPlainRecord(state['codex']) ||
+    !isPlainRecord(state['stats']) ||
+    !Array.isArray(state['rngState'])
+  ) {
+    return { ok: false, reason: 'invalid_run_fields' };
+  }
+  const rawMembers = state['party']['members'];
+  for (let i = 0; i < rawMembers.length; i += 1) {
+    const member = rawMembers[i];
+    if (
+      !Object.prototype.hasOwnProperty.call(rawMembers, i) ||
+      !isPlainRecord(member) ||
+      typeof member['hp'] !== 'number' ||
+      !Number.isFinite(member['hp'])
+    ) {
+      return { ok: false, reason: 'invalid_run_fields' };
+    }
+  }
+  if (
+    !isValidRunStateShape(state, {
+      requireExplicitPactBonusBp: true,
+      allowAllFaintedMembers: true,
+    })
+  ) {
+    return { ok: false, reason: 'invalid_run_fields' };
+  }
   const hasLivingMember =
-    Array.isArray(state.party?.members) &&
     state.party.members.length >= 1 &&
     state.party.members.some((member) => member.hp > 0);
   if (!isResumablePhase(state.phase) || !hasLivingMember) {
@@ -5862,9 +6530,6 @@ export function saveRunState(
   }
   if (target === null) {
     return { ok: false, reason: 'unavailable' };
-  }
-  if (!isValidRunStateShape(state)) {
-    return { ok: false, reason: 'invalid_run_fields' };
   }
   try {
     const hash = stateHash(state);
@@ -6091,9 +6756,11 @@ export function mergeMetaFromRun(
       }
     }
   }
-  if (Array.isArray(state.relics)) {
-    for (const relic of state.relics) {
-      const trimmed = typeof relic?.id === 'string' ? relic.id.trim() : '';
+  const safeState = isPlainRecord(state) ? state : null;
+  if (safeState !== null && Array.isArray(safeState['relics'])) {
+    for (const relic of safeState['relics']) {
+      const trimmed =
+        isPlainRecord(relic) && typeof relic['id'] === 'string' ? relic['id'].trim() : '';
       if (trimmed.length > 0 && !isUnsafeKey(trimmed) && !unlockedRelicIds.includes(trimmed)) {
         unlockedRelicIds.push(trimmed);
       }
@@ -6107,13 +6774,24 @@ export function mergeMetaFromRun(
       ? options.authoritativeTotalSpecies
       : null;
 
-  const mergedCodex = mergeCodexMonotonic(prev?.codex, state.codex, authoritativeTotal);
+  const stateCodex: CodexSnapshot =
+    safeState !== null && isPlainRecord(safeState['codex'])
+      ? (safeState['codex'] as unknown as CodexSnapshot)
+      : {
+          entries: {},
+          pactedSpeciesCount: 0,
+          totalSpeciesCount: authoritativeTotal ?? 0,
+          globalBonusBp: 0,
+        };
+  const stateStats =
+    safeState !== null && isPlainRecord(safeState['stats']) ? safeState['stats'] : null;
+  const mergedCodex = mergeCodexMonotonic(prev?.codex, stateCodex, authoritativeTotal);
   const nextBestFloor = Math.min(
     1000,
     Math.max(
       safeNonNegInt(prev?.bestFloor ?? 0),
-      safeNonNegInt(state.stats.maxFloorReached),
-      safeNonNegInt(state.floor),
+      safeNonNegInt(stateStats !== null ? stateStats['maxFloorReached'] : 0),
+      safeNonNegInt(safeState !== null ? safeState['floor'] : 0),
     ),
   );
   const prevCompleted = Math.min(MAX_BOUNDED_RUN_INT, safeNonNegInt(prev?.runsCompleted ?? 0));
@@ -6167,7 +6845,8 @@ export function mergeMetaFromRun(
 }
 
 export function parseBootQuery(search: string): BootQueryOptions {
-  const withoutHash = search.split('#', 1)[0] ?? '';
+  const safeSearch = typeof search === 'string' ? search : '';
+  const withoutHash = safeSearch.split('#', 1)[0] ?? '';
   const queryIndex = withoutHash.indexOf('?');
   const rawQuery = queryIndex >= 0 ? withoutHash.slice(queryIndex + 1) : withoutHash;
   const params = new URLSearchParams(rawQuery);
