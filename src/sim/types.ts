@@ -380,6 +380,8 @@ export interface PactBreakdown {
   readonly weaknessBp: number;
   readonly sameClanBp: number;
   readonly hostilityPenaltyBp: number;
+  /** Net integer basis-point pact modifier from active relics (`on_pact_calc` `modify_pact_bp`) and active ally affixes (`pactBonusBp`), clamped to `-5000..5000`; omitted when `0` to keep zero-bonus `stateHash` identical. */
+  readonly bonusBp?: number;
 }
 
 export interface PactFactors {
@@ -436,6 +438,14 @@ export interface ShrineOffer {
   readonly relicIds: readonly string[];
 }
 
+export type BattleRewardSource = 'elite' | 'boss';
+
+export interface BattleRewardOffer {
+  readonly encounterId: string;
+  readonly source: BattleRewardSource;
+  readonly relicIds: readonly string[];
+}
+
 export interface CodexEntry {
   readonly speciesId: string;
   readonly seenCount: number;
@@ -489,6 +499,7 @@ export interface Loadout {
   readonly trapMode?: boolean;
   readonly floorThemeMode?: boolean;
   readonly dedupeFloorEncounters?: boolean;
+  readonly battleRewardMode?: boolean;
 }
 
 export type Input =
@@ -497,6 +508,12 @@ export type Input =
   | { readonly type: 'interact' }
   | { readonly type: 'use_skill'; readonly skillIndex: number; readonly targetIndex?: number }
   | { readonly type: 'switch_active'; readonly memberIndex: number }
+  /**
+   * Attempts a pact with a living enemy in battle.
+   * When the party is full (3/3), `replaceSlotIndex` selects bench/fainted slot `0..2` to replace,
+   * `-1` explicitly performs a Codex-only bind keeping all 3 squad members untouched, and `undefined`
+   * uses the default auto-replace priority rule.
+   */
   | { readonly type: 'attempt_pact'; readonly targetIndex?: number; readonly replaceSlotIndex?: number }
   | { readonly type: 'flee' }
   | { readonly type: 'choose_reward'; readonly optionIndex: number }
@@ -645,6 +662,23 @@ export type SimEvent =
     }
   | { readonly type: 'unit_fainted'; readonly uid: string; readonly side: 'player' | 'enemy' }
   | { readonly type: 'fled'; readonly succeeded: boolean; readonly hostilityDelta: number }
+  | {
+      readonly type: 'battle_reward_offered';
+      readonly encounterId: string;
+      readonly source: BattleRewardSource;
+      readonly relicIds: readonly string[];
+    }
+  | {
+      readonly type: 'battle_reward_claimed';
+      readonly encounterId: string;
+      readonly source: BattleRewardSource;
+      readonly relicId: string;
+    }
+  | {
+      readonly type: 'battle_reward_skipped';
+      readonly encounterId: string;
+      readonly source: BattleRewardSource;
+    }
   | { readonly type: 'reward_chosen'; readonly optionIndex: number }
   | { readonly type: 'action_ignored'; readonly inputType: Input['type']; readonly reason: string };
 
@@ -675,6 +709,8 @@ export interface RunState {
   readonly floorThemeMode?: boolean;
   readonly floorTheme?: FloorThemeRuntimeState;
   readonly dedupeFloorEncounters?: boolean;
+  readonly battleRewardMode?: boolean;
+  readonly pendingBattleReward?: BattleRewardOffer;
   /** Optional non-standard difficulty ID (omitted when 'standard' for zero hash drift). */
   readonly difficultyId?: string;
   /** Optional validated starting relic IDs granted at run start (omitted when empty). */

@@ -65,7 +65,7 @@ export interface TileRenderInput {
   readonly fog: FogState;
   readonly marker: RoomMarker;
   readonly hasLantern: boolean;
-  /** Optional cardinal corridor orientation used by 1F/2F static viewport rendering (defaults to `'none'`). */
+  /** Optional cardinal corridor orientation used by static viewport rendering across Floors 1–5 (defaults to `'none'`). */
   readonly corridorAxis?: CorridorAxis;
 }
 
@@ -2058,7 +2058,6 @@ function renderStaticTilesToContext(
   tileSize: number,
   floor: FloorNumber,
 ): void {
-  const trackCorridorAxis = floor === 1 || floor === 2;
   // Pass 1: Render static terrain & explored seals (hidden tiles already backed by floor abyssBg).
   for (let i = 0; i < cellsToDraw.length; i += 1) {
     const cell = cellsToDraw[i]!;
@@ -2077,10 +2076,9 @@ function renderStaticTilesToContext(
         ? 'none'
         : cell.marker;
     SCRATCH_TILE_INPUT.hasLantern = cell.fog === 'visible' ? false : cell.hasLantern;
-    SCRATCH_TILE_INPUT.corridorAxis =
-      trackCorridorAxis && cell.walkable
-        ? resolveTileCorridorAxis(cell, gridCells, gridWidth, gridHeight, cellLookup)
-        : 'none';
+    SCRATCH_TILE_INPUT.corridorAxis = cell.walkable
+      ? resolveTileCorridorAxis(cell, gridCells, gridWidth, gridHeight, cellLookup)
+      : 'none';
     drawDungeonTile(targetCtx, SCRATCH_TILE_INPUT, tx, ty, tileSize, 0);
   }
   SCRATCH_TILE_INPUT.corridorAxis = 'none';
@@ -2226,7 +2224,7 @@ function tryIncrementalStaticPatch(
         changedCellCount += 1;
         dirtyFlags[idx] = 1;
         if ((diff & CELL_STATE_NEIGHBOR_MASK) !== 0) {
-          // Exact Pass 1 (resolveTileCorridorAxis on 1F/2F) & Pass 2 (drawCorridorDepthPass)
+          // Exact Pass 1 (resolveTileCorridorAxis across 1F–5F) & Pass 2 (drawCorridorDepthPass)
           // dependency radius R = 1 (4 cardinal neighbors).
           const cy = Math.trunc(idx / gridWidth);
           const cx = idx - cy * gridWidth;

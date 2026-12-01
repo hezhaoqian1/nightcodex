@@ -10,12 +10,14 @@
  * - Zero per-frame allocations (reused module-level dash & trig tables, no closures).
  * - Fully guarded against NaN/Infinity/non-positive dimensions and minimal Canvas2D mocks
  *   missing `ellipse`, `setLineDash`, or `quadraticCurveTo`.
- * - `reducedMotion: true` renders 100% static, deterministic, fully readable indicators
- *   independent of `animTimeSec`.
+ * - `reducedMotion: true` or `reducedStimulus: true` renders 100% static, deterministic,
+ *   fully readable indicators independent of `animTimeSec`.
  */
 
 import { PALETTE, withAlpha } from './palette';
 import type { StatusEffectView, UnitClanTelemetryView } from '../ui/viewModel';
+
+export type StatusAuraLayer = 'all' | 'underlay' | 'overlay';
 
 export interface UnitStatusAuraInput {
   readonly x: number; // creature center X (pos.x + vfxOffsetX)
@@ -31,6 +33,8 @@ export interface UnitStatusAuraInput {
   readonly clanTelemetry?: UnitClanTelemetryView;
   readonly animTimeSec: number;
   readonly reducedMotion: boolean;
+  readonly reducedStimulus?: boolean;
+  readonly layer?: StatusAuraLayer;
 }
 
 const TWO_PI = Math.PI * 2;
@@ -127,7 +131,9 @@ function traceEllipseArc(
   }
   const steps = 18;
   const span = endAngle - startAngle;
-  for (let i = 0; i <= steps; i += 1) {
+  const isClosed = Math.abs(span) >= TWO_PI - 1e-4;
+  const count = isClosed ? steps : steps + 1;
+  for (let i = 0; i < count; i += 1) {
     const angle = startAngle + (span * i) / steps;
     const px = cx + Math.cos(angle) * safeRx;
     const py = cy + Math.sin(angle) * safeRy;
@@ -137,9 +143,23 @@ function traceEllipseArc(
       ctx.lineTo(px, py);
     }
   }
-  if (Math.abs(span) >= TWO_PI - 1e-4) {
+  if (isClosed) {
     ctx.closePath();
   }
+}
+
+function addDiamondSubpath(
+  ctx: CanvasRenderingContext2D,
+  cx: number,
+  cy: number,
+  halfW: number,
+  halfH: number,
+): void {
+  ctx.moveTo(cx, cy - halfH);
+  ctx.lineTo(cx + halfW, cy);
+  ctx.lineTo(cx, cy + halfH);
+  ctx.lineTo(cx - halfW, cy);
+  ctx.closePath();
 }
 
 function traceDiamond(
@@ -150,11 +170,7 @@ function traceDiamond(
   halfH: number,
 ): void {
   ctx.beginPath();
-  ctx.moveTo(cx, cy - halfH);
-  ctx.lineTo(cx + halfW, cy);
-  ctx.lineTo(cx, cy + halfH);
-  ctx.lineTo(cx - halfW, cy);
-  ctx.closePath();
+  addDiamondSubpath(ctx, cx, cy, halfW, halfH);
 }
 
 function traceHexagon(
@@ -245,7 +261,7 @@ export function hasVisibleStatusAura(
     }
   }
   const statuses = input.statuses;
-  if (statuses != null && typeof statuses.length === 'number') {
+  if (Array.isArray(statuses)) {
     for (let i = 0; i < statuses.length; i += 1) {
       const st = statuses[i];
       if (st == null || safeNonNeg(st.stacks) <= 0) {
@@ -281,24 +297,28 @@ function drawEmberPlinthHalo(
   sizeFactor: number,
   isFront: boolean,
   animTime: number,
-  reducedMotion: boolean,
+  calmMotion: boolean,
+  dense: boolean,
 ): void {
-  const pulse = reducedMotion ? 0.5 : 0.5 + 0.5 * Math.sin(animTime * 4.4);
+  const pulse = calmMotion ? 0.5 : 0.5 + 0.5 * Math.sin(animTime * 4.4);
+  const ryScale = isFront ? 1 : 0.72;
 
   // Outer warm brazier glow
   ctx.fillStyle = withAlpha(PALETTE.clanEmber, 0.15 + 0.09 * pulse);
-  traceEllipseArc(ctx, plinthX, plinthY, size * 0.5, size * 0.17, 0, TWO_PI);
+  traceEllipseArc(ctx, plinthX, plinthY, size * 0.5, size * 0.17 * ryScale, 0, TWO_PI);
   ctx.fill();
 
-  // Inner hearth core glow
-  ctx.fillStyle = withAlpha(PALETTE.elFire, 0.14 + 0.08 * pulse);
-  traceEllipseArc(ctx, plinthX, plinthY, size * 0.34, size * 0.11, 0, TWO_PI);
-  ctx.fill();
+  // Inner hearth core glow (omitted in 4+ multi-status stacks to keep plinth crisp)
+  if (!dense) {
+    ctx.fillStyle = withAlpha(PALETTE.elFire, 0.14 + 0.08 * pulse);
+    traceEllipseArc(ctx, plinthX, plinthY, size * 0.34, size * 0.11 * ryScale, 0, TWO_PI);
+    ctx.fill();
+  }
 
   // Warm front ember rim accent
   ctx.strokeStyle = withAlpha(PALETTE.amberPrimary, 0.44 + 0.18 * pulse);
   ctx.lineWidth = Math.max(0.6, (isFront ? 1.4 : 1.0) * sizeFactor);
-  traceEllipseArc(ctx, plinthX, plinthY, size * 0.46, size * 0.15, 0.18, Math.PI - 0.18);
+  traceEllipseArc(ctx, plinthX, plinthY, size * 0.46, size * 0.15 * ryScale, 0.18, Math.PI - 0.18);
   ctx.stroke();
 }
 
@@ -310,11 +330,12 @@ function drawCorrodePlinthArc(
   sizeFactor: number,
   isFront: boolean,
 ): void {
+  const ryScale = isFront ? 1 : 0.72;
   ctx.lineCap = 'round';
   ctx.strokeStyle = withAlpha(PALETTE.clanCorrode, 0.78);
   ctx.lineWidth = Math.max(0.7, (isFront ? 2.2 : 1.5) * sizeFactor);
   safeSetLineDash(ctx, DASH_CORRODE_RING);
-  traceEllipseArc(ctx, plinthX, plinthY, size * 0.52, size * 0.18, 0.22, Math.PI * 1.18);
+  traceEllipseArc(ctx, plinthX, plinthY, size * 0.52, size * 0.18 * ryScale, 0.22, Math.PI * 1.18);
   ctx.stroke();
   safeSetLineDash(ctx, DASH_EMPTY);
 }
@@ -327,11 +348,12 @@ function drawSealSlowShackle(
   sizeFactor: number,
   isFront: boolean,
   animTime: number,
-  reducedMotion: boolean,
+  calmMotion: boolean,
 ): void {
-  const pulse = reducedMotion ? 0.5 : 0.5 + 0.5 * Math.sin(animTime * 3.8);
+  const pulse = calmMotion ? 0.5 : 0.5 + 0.5 * Math.sin(animTime * 3.8);
   const rx = size * 0.58;
-  const ry = size * 0.21;
+  // Back-row tightens vertical radius so shackle clears drawBackFoeMiniPlate (pillY=384) by >= 4.5px
+  const ry = size * (isFront ? 0.21 : 0.15);
 
   // Dark ink backing for crisp contrast over any stage floor
   ctx.strokeStyle = withAlpha(PALETTE.inkDeep, 0.55);
@@ -362,13 +384,15 @@ function drawEchoAura(
   echoStacks: number,
   pendingEcho: number,
   animTime: number,
-  reducedMotion: boolean,
+  calmMotion: boolean,
+  dense: boolean,
 ): void {
-  const rings = Math.min(3, Math.max(stackCount(echoStacks, 3), pendingEcho > 0 ? 1 : 0));
+  const maxRings = dense ? 2 : 3;
+  const rings = Math.min(maxRings, Math.max(stackCount(echoStacks, maxRings), pendingEcho > 0 ? 1 : 0));
   if (rings <= 0) {
     return;
   }
-  const pulse = reducedMotion ? 0 : Math.sin(animTime * 3.4) * (2.6 * sizeFactor);
+  const pulse = calmMotion ? 0 : Math.sin(animTime * 3.4) * (2.6 * sizeFactor);
   ctx.lineCap = 'round';
 
   for (let i = 0; i < rings; i += 1) {
@@ -401,8 +425,8 @@ function drawEchoAura(
     ctx.arc(cx, cy, ringR, Math.PI - arcSpan, Math.PI + arcSpan);
     ctx.stroke();
 
-    // Inner jade shimmer pair on the primary soundwave
-    if (i === 0) {
+    // Inner jade shimmer pair on the primary soundwave (trimmed in dense 4+ stacks)
+    if (i === 0 && !dense) {
       const innerR = safeRadius(ringR - (isFront ? 2.8 : 2.0) * sizeFactor);
       const innerSpan = arcSpan * 0.78;
       ctx.strokeStyle = withAlpha(PALETTE.jadeBright, 0.56);
@@ -422,20 +446,38 @@ function drawEchoAura(
     const arcSpan = Math.PI * 0.25;
     const cosA = Math.cos(arcSpan);
     const sinA = Math.sin(arcSpan);
-    const nodePulse = reducedMotion ? 1 : 0.9 + 0.18 * Math.sin(animTime * 5.2);
+    const nodePulse = calmMotion ? 1 : 0.9 + 0.18 * Math.sin(animTime * 5.2);
     const nodeR = safeRadius((isFront ? 3.6 : 2.6) * sizeFactor * nodePulse);
 
+    ctx.lineJoin = 'miter';
     ctx.fillStyle = withAlpha(PALETTE.jadeBright, 0.95);
     ctx.strokeStyle = withAlpha(PALETTE.inkDeep, 0.88);
     ctx.lineWidth = Math.max(0.6, (isFront ? 1.2 : 0.95) * sizeFactor);
 
-    for (let sx = -1; sx <= 1; sx += 2) {
-      for (let sy = -1; sy <= 1; sy += 2) {
-        const nx = cx + sx * cosA * primaryR;
-        const ny = cy + sy * sinA * primaryR;
-        traceDiamond(ctx, nx, ny, nodeR, nodeR * 1.15);
-        ctx.fill();
-        ctx.stroke();
+    if (dense) {
+      ctx.beginPath();
+      for (let sx = -1; sx <= 1; sx += 2) {
+        for (let sy = -1; sy <= 1; sy += 2) {
+          addDiamondSubpath(
+            ctx,
+            cx + sx * cosA * primaryR,
+            cy + sy * sinA * primaryR,
+            nodeR,
+            nodeR * 1.15,
+          );
+        }
+      }
+      ctx.fill();
+      ctx.stroke();
+    } else {
+      for (let sx = -1; sx <= 1; sx += 2) {
+        for (let sy = -1; sy <= 1; sy += 2) {
+          const nx = cx + sx * cosA * primaryR;
+          const ny = cy + sy * sinA * primaryR;
+          traceDiamond(ctx, nx, ny, nodeR, nodeR * 1.15);
+          ctx.fill();
+          ctx.stroke();
+        }
       }
     }
   }
@@ -451,12 +493,13 @@ function drawShieldBarrier(
   shield: number,
   maxHp: number,
   animTime: number,
-  reducedMotion: boolean,
+  calmMotion: boolean,
+  dense: boolean,
 ): void {
   const denom = Math.max(1, safeNonNeg(maxHp) * 0.45);
   const strength = clamp(shield / denom, 0.2, 1);
-  const shimmer = reducedMotion ? 0.5 : 0.5 + 0.5 * Math.sin(animTime * 2.6);
-  const breathScale = reducedMotion ? 1 : 1 + Math.sin(animTime * 2.2) * 0.015;
+  const shimmer = calmMotion ? 0.5 : 0.5 + 0.5 * Math.sin(animTime * 2.6);
+  const breathScale = calmMotion ? 1 : 1 + Math.sin(animTime * 2.2) * 0.015;
   const hexR = safeRadius(r * 1.14 * breathScale);
   const innerR = safeRadius(hexR * 0.89);
 
@@ -484,6 +527,38 @@ function drawShieldBarrier(
   // 4. Solid faceted highlight bevels on top-left (3->4->5) and bottom-right (0->1->2) edges
   ctx.strokeStyle = withAlpha(PALETTE.jadeBright, 0.72 + strength * 0.2 + shimmer * 0.08);
   ctx.lineWidth = Math.max(0.75, (isFront ? 1.7 : 1.2) * sizeFactor);
+
+  if (dense) {
+    ctx.beginPath();
+    ctx.moveTo(cx + (HEX_COS[3] ?? -1) * innerR, cy + (HEX_SIN[3] ?? 0) * innerR);
+    ctx.lineTo(cx + (HEX_COS[4] ?? -0.5) * innerR, cy + (HEX_SIN[4] ?? -0.866) * innerR);
+    ctx.lineTo(
+      cx + ((HEX_COS[4] ?? -0.5) * 0.45 + (HEX_COS[5] ?? 0.5) * 0.55) * innerR,
+      cy + (HEX_SIN[4] ?? -0.866) * innerR,
+    );
+    ctx.moveTo(cx + (HEX_COS[0] ?? 1) * innerR, cy + (HEX_SIN[0] ?? 0) * innerR);
+    ctx.lineTo(cx + (HEX_COS[1] ?? 0.5) * innerR, cy + (HEX_SIN[1] ?? 0.866) * innerR);
+    ctx.lineTo(
+      cx + ((HEX_COS[1] ?? 0.5) * 0.45 + (HEX_COS[2] ?? -0.5) * 0.55) * innerR,
+      cy + (HEX_SIN[1] ?? 0.866) * innerR,
+    );
+    ctx.stroke();
+
+    // Compact colorblind-safe 135° diagonal shimmer hatch ticks (2 batched lines in dense 4+ stacks)
+    ctx.strokeStyle = withAlpha(PALETTE.jadeBright, 0.58 + strength * 0.24 + shimmer * 0.08);
+    ctx.lineWidth = Math.max(0.65, (isFront ? 1.45 : 1.05) * sizeFactor);
+    ctx.beginPath();
+    for (let k = 0; k < 2; k += 1) {
+      const step = k * (innerR * 0.068);
+      const hx = cx - innerR * 0.54 + step;
+      const hy = cy - innerR * 0.62 + step;
+      const hl = innerR * (0.115 - k * 0.01);
+      ctx.moveTo(hx - hl, hy + hl);
+      ctx.lineTo(hx + hl, hy - hl);
+    }
+    ctx.stroke();
+    return;
+  }
 
   // Top-left bevel facet (left -> top-left -> top-right partial)
   ctx.beginPath();
@@ -549,11 +624,15 @@ function drawCorrodeMiasmaAndDrops(
   isFront: boolean,
   corrodeStacks: number,
   animTime: number,
-  reducedMotion: boolean,
+  calmMotion: boolean,
+  dense: boolean,
+  trimAmbientDebris: boolean,
 ): void {
-  const dropCount = stackCount(corrodeStacks, 5);
-  const bubbleCount = stackCount(corrodeStacks, 3);
-  const sway = reducedMotion ? 0 : Math.sin(animTime * 2.5) * 0.06;
+  const rawDrops = stackCount(corrodeStacks, 5);
+  const dropCount = dense ? Math.min(2, rawDrops) : rawDrops;
+  const rawBubbles = stackCount(corrodeStacks, 3);
+  const bubbleCount = trimAmbientDebris ? 0 : dense ? Math.min(1, rawBubbles) : rawBubbles;
+  const sway = calmMotion ? 0 : Math.sin(animTime * 2.5) * 0.06;
 
   // 1. Twin broken C-crescent verdigris miasma arcs hugging lower-mid silhouette
   const arcCenterY = cy + r * 0.1;
@@ -561,48 +640,79 @@ function drawCorrodeMiasmaAndDrops(
   ctx.lineCap = 'round';
   ctx.lineJoin = 'round';
 
-  // Left broken C-crescent (two fractured segments)
-  const leftStartA = Math.PI * 0.62 + sway;
-  const leftEndA = Math.PI * 0.94 + sway;
-  const leftStartB = Math.PI * 1.02 + sway;
-  const leftEndB = Math.PI * 1.18 + sway;
-  // Right broken C-crescent (two fractured segments)
-  const rightStartA = -Math.PI * 0.18 - sway;
-  const rightEndA = Math.PI * 0.02 - sway;
-  const rightStartB = Math.PI * 0.09 - sway;
-  const rightEndB = Math.PI * 0.38 - sway;
+  const inkMiasmaW = Math.max(1.2, (isFront ? 4.0 : 2.9) * sizeFactor);
+  const mainMiasmaW = Math.max(0.8, (isFront ? 2.4 : 1.7) * sizeFactor);
 
-  // Dark ink backing for readability over any creature silhouette
-  ctx.strokeStyle = withAlpha(PALETTE.inkDeep, 0.58);
-  ctx.lineWidth = Math.max(1.2, (isFront ? 4.0 : 2.9) * sizeFactor);
-  ctx.beginPath();
-  ctx.arc(cx, arcCenterY, arcR, leftStartA, leftEndA);
-  ctx.stroke();
-  ctx.beginPath();
-  ctx.arc(cx, arcCenterY, arcR, leftStartB, leftEndB);
-  ctx.stroke();
-  ctx.beginPath();
-  ctx.arc(cx, arcCenterY, arcR, rightStartA, rightEndA);
-  ctx.stroke();
-  ctx.beginPath();
-  ctx.arc(cx, arcCenterY, arcR, rightStartB, rightEndB);
-  ctx.stroke();
+  if (dense) {
+    // Compact dashed fractured C-crescent pair in 4+ multi-status stacks
+    const leftStart = Math.PI * 0.64 + sway;
+    const leftEnd = Math.PI * 1.16 + sway;
+    const rightStart = -Math.PI * 0.16 - sway;
+    const rightEnd = Math.PI * 0.36 - sway;
 
-  // Main verdigris miasma stroke
-  ctx.strokeStyle = withAlpha(PALETTE.clanCorrode, 0.78);
-  ctx.lineWidth = Math.max(0.8, (isFront ? 2.4 : 1.7) * sizeFactor);
-  ctx.beginPath();
-  ctx.arc(cx, arcCenterY, arcR, leftStartA, leftEndA);
-  ctx.stroke();
-  ctx.beginPath();
-  ctx.arc(cx, arcCenterY, arcR, leftStartB, leftEndB);
-  ctx.stroke();
-  ctx.beginPath();
-  ctx.arc(cx, arcCenterY, arcR, rightStartA, rightEndA);
-  ctx.stroke();
-  ctx.beginPath();
-  ctx.arc(cx, arcCenterY, arcR, rightStartB, rightEndB);
-  ctx.stroke();
+    safeSetLineDash(ctx, DASH_CORRODE_RING);
+    ctx.strokeStyle = withAlpha(PALETTE.inkDeep, 0.58);
+    ctx.lineWidth = inkMiasmaW;
+    ctx.beginPath();
+    ctx.arc(cx, arcCenterY, arcR, leftStart, leftEnd);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(cx, arcCenterY, arcR, rightStart, rightEnd);
+    ctx.stroke();
+
+    ctx.strokeStyle = withAlpha(PALETTE.clanCorrode, 0.78);
+    ctx.lineWidth = mainMiasmaW;
+    ctx.beginPath();
+    ctx.arc(cx, arcCenterY, arcR, leftStart, leftEnd);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(cx, arcCenterY, arcR, rightStart, rightEnd);
+    ctx.stroke();
+    safeSetLineDash(ctx, DASH_EMPTY);
+  } else {
+    // Left broken C-crescent (two fractured segments)
+    const leftStartA = Math.PI * 0.62 + sway;
+    const leftEndA = Math.PI * 0.94 + sway;
+    const leftStartB = Math.PI * 1.02 + sway;
+    const leftEndB = Math.PI * 1.18 + sway;
+    // Right broken C-crescent (two fractured segments)
+    const rightStartA = -Math.PI * 0.18 - sway;
+    const rightEndA = Math.PI * 0.02 - sway;
+    const rightStartB = Math.PI * 0.09 - sway;
+    const rightEndB = Math.PI * 0.38 - sway;
+
+    // Dark ink backing for readability over any creature silhouette
+    ctx.strokeStyle = withAlpha(PALETTE.inkDeep, 0.58);
+    ctx.lineWidth = inkMiasmaW;
+    ctx.beginPath();
+    ctx.arc(cx, arcCenterY, arcR, leftStartA, leftEndA);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(cx, arcCenterY, arcR, leftStartB, leftEndB);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(cx, arcCenterY, arcR, rightStartA, rightEndA);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(cx, arcCenterY, arcR, rightStartB, rightEndB);
+    ctx.stroke();
+
+    // Main verdigris miasma stroke
+    ctx.strokeStyle = withAlpha(PALETTE.clanCorrode, 0.78);
+    ctx.lineWidth = mainMiasmaW;
+    ctx.beginPath();
+    ctx.arc(cx, arcCenterY, arcR, leftStartA, leftEndA);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(cx, arcCenterY, arcR, leftStartB, leftEndB);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(cx, arcCenterY, arcR, rightStartA, rightEndA);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(cx, arcCenterY, arcR, rightStartB, rightEndB);
+    ctx.stroke();
+  }
 
   // 2. Bold teardrop acid droplets dripping down flanks
   const dropR = Math.max(1.2, (isFront ? 4.4 : 3.0) * sizeFactor);
@@ -610,14 +720,14 @@ function drawCorrodeMiasmaAndDrops(
   const dropOutlineW = Math.max(0.7, (isFront ? 1.35 : 1.0) * sizeFactor);
 
   for (let i = 0; i < dropCount; i += 1) {
-    const phase = reducedMotion
+    const phase = calmMotion
       ? 0.22 + ((i + 0.5) / (dropCount + 0.5)) * 0.56
       : wrap01(animTime * 0.52 + i / dropCount);
     const side = i % 2 === 0 ? -1 : 1;
     const lane = i === 4 ? 0.48 : 0.66 + (i >> 1) * 0.19;
     const dx = cx + side * r * lane;
     const dy = cy - r * 0.34 + phase * (r * 1.12);
-    const dropAlpha = reducedMotion ? 0.88 : 0.08 + 0.86 * Math.sin(phase * Math.PI);
+    const dropAlpha = calmMotion ? 0.88 : 0.08 + 0.86 * Math.sin(phase * Math.PI);
 
     ctx.fillStyle = withAlpha(PALETTE.clanCorrode, dropAlpha);
     ctx.strokeStyle = withAlpha(PALETTE.inkDeep, dropAlpha * 0.95);
@@ -626,25 +736,27 @@ function drawCorrodeMiasmaAndDrops(
     ctx.fill();
     ctx.stroke();
 
-    // Bright jade specular pinpoint on upper-left of teardrop belly
-    ctx.fillStyle = withAlpha(PALETTE.jadeBright, dropAlpha * 0.95);
-    ctx.beginPath();
-    ctx.arc(dx - dropR * 0.28, dy + dropR * 0.14, specR, 0, TWO_PI);
-    ctx.fill();
+    // Bright jade specular pinpoint on upper-left of teardrop belly (omitted in dense 4+ stacks)
+    if (!dense) {
+      ctx.fillStyle = withAlpha(PALETTE.jadeBright, dropAlpha * 0.95);
+      ctx.beginPath();
+      ctx.arc(dx - dropR * 0.28, dy + dropR * 0.14, specR, 0, TWO_PI);
+      ctx.fill();
+    }
   }
 
   // 3. Small hollow rising venom bubbles
   const bubbleStrokeW = Math.max(0.65, (isFront ? 1.35 : 1.0) * sizeFactor);
   for (let i = 0; i < bubbleCount; i += 1) {
-    const phase = reducedMotion
+    const phase = calmMotion
       ? 0.2 + ((i + 0.45) / (bubbleCount + 0.3)) * 0.62
       : wrap01(animTime * 0.42 + i * 0.37 + 0.18);
     const side = i % 2 === 0 ? 1 : -1;
-    const wobble = reducedMotion ? 0 : Math.sin(animTime * 3.8 + i * 2.1) * (r * 0.055);
+    const wobble = calmMotion ? 0 : Math.sin(animTime * 3.8 + i * 2.1) * (r * 0.055);
     const bx = cx + side * r * (0.46 + i * 0.14) + wobble;
     const by = bodyBaseY - r * 0.12 - phase * (r * 0.94);
     const br = safeRadius((isFront ? 2.6 + (i % 2) * 0.85 : 1.9 + (i % 2) * 0.55) * sizeFactor, 0.9);
-    const bAlpha = reducedMotion ? 0.82 : 0.08 + 0.78 * Math.sin(phase * Math.PI);
+    const bAlpha = calmMotion ? 0.82 : 0.08 + 0.78 * Math.sin(phase * Math.PI);
 
     ctx.strokeStyle = withAlpha(PALETTE.clanCorrode, bAlpha);
     ctx.lineWidth = bubbleStrokeW;
@@ -652,11 +764,13 @@ function drawCorrodeMiasmaAndDrops(
     ctx.arc(bx, by, br, 0, TWO_PI);
     ctx.stroke();
 
-    // Tiny rim highlight glint on upper-left of hollow bubble
-    ctx.fillStyle = withAlpha(PALETTE.jadeBright, bAlpha * 0.85);
-    ctx.beginPath();
-    ctx.arc(bx - br * 0.35, by - br * 0.35, Math.max(0.5, br * 0.24), 0, TWO_PI);
-    ctx.fill();
+    // Tiny rim highlight glint on upper-left of hollow bubble (omitted in dense 4+ stacks)
+    if (!dense) {
+      ctx.fillStyle = withAlpha(PALETTE.jadeBright, bAlpha * 0.85);
+      ctx.beginPath();
+      ctx.arc(bx - br * 0.35, by - br * 0.35, Math.max(0.5, br * 0.24), 0, TWO_PI);
+      ctx.fill();
+    }
   }
 }
 
@@ -712,10 +826,12 @@ function drawEmberFlamesAndCinders(
   emberStacks: number,
   emberBonusPct: number,
   animTime: number,
-  reducedMotion: boolean,
+  calmMotion: boolean,
+  dense: boolean,
+  trimAmbientDebris: boolean,
 ): void {
-  // 1. min(4, max(2, emberStacks)) bold upward-curling flame tongues licking lower flanks
-  const tongueCount = Math.min(4, Math.max(2, stackCount(emberStacks, 4)));
+  // 1. min(4, max(2, emberStacks)) bold upward-curling flame tongues (capped to 2 in dense 4+ stacks)
+  const tongueCount = dense ? 2 : Math.min(4, Math.max(2, stackCount(emberStacks, 4)));
   const outlineW = Math.max(0.75, (isFront ? 1.55 : 1.15) * sizeFactor);
   ctx.lineCap = 'round';
   ctx.lineJoin = 'round';
@@ -727,31 +843,31 @@ function drawEmberFlamesAndCinders(
     const ay = bodyBaseY + (isOuter ? -r * 0.05 : r * 0.02);
     const fw = safeRadius(r * (isOuter ? 0.175 : 0.145));
     const baseH = r * (isOuter ? 0.56 : 0.46);
-    const hScale = reducedMotion ? 1 : 0.92 + 0.14 * Math.sin(animTime * 5.4 + i * 2.1);
-    const sway = reducedMotion ? 0 : Math.sin(animTime * 6.2 + i * 1.7) * (r * 0.07);
+    const hScale = calmMotion ? 1 : 0.92 + 0.14 * Math.sin(animTime * 5.4 + i * 2.1);
+    const sway = calmMotion ? 0 : Math.sin(animTime * 6.2 + i * 1.7) * (r * 0.07);
     drawFlameTongue(ctx, ax, ay, fw, safeRadius(baseH * hScale, 0.8), side, sway, outlineW);
   }
 
-  // 2. Rising angular diamond cinders drifting skyward
+  // 2. Rising angular diamond cinders drifting skyward (trimmed in dense reducedMotion stacks)
   const rawCinders = Math.max(stackCount(emberStacks, 5), Math.ceil(emberBonusPct / 12));
-  const cinderCount = Math.min(5, Math.max(2, rawCinders));
+  const cinderCount = trimAmbientDebris ? 0 : dense ? 2 : Math.min(5, Math.max(2, rawCinders));
+  if (cinderCount <= 0) {
+    return;
+  }
   const sz = safeRadius((isFront ? 4.0 : 2.8) * sizeFactor);
   const cinderStrokeW = Math.max(0.55, (isFront ? 0.95 : 0.75) * sizeFactor);
   ctx.lineJoin = 'miter';
 
   for (let i = 0; i < cinderCount; i += 1) {
-    const phase = reducedMotion
+    const phase = calmMotion
       ? 0.18 + ((i + 0.4) / (cinderCount + 0.4)) * 0.66
       : wrap01(animTime * 0.72 + i / cinderCount);
-    const spread =
-      cinderCount === 1
-        ? 0
-        : ((i - (cinderCount - 1) * 0.5) / ((cinderCount - 1) * 0.5)) * (r * 0.62);
-    const drift = reducedMotion ? 0 : Math.sin(animTime * 4.8 + i * 1.9) * (r * 0.065);
+    const spread = ((i - (cinderCount - 1) * 0.5) / ((cinderCount - 1) * 0.5)) * (r * 0.62);
+    const drift = calmMotion ? 0 : Math.sin(animTime * 4.8 + i * 1.9) * (r * 0.065);
     const ex = cx + spread + drift;
     const ey = bodyBaseY - r * 0.16 - phase * (r * 1.46);
     const fadeIn = phase < 0.14 ? phase / 0.14 : 1;
-    const alpha = reducedMotion
+    const alpha = calmMotion
       ? 0.86
       : clamp(0.08 + 0.86 * fadeIn * (1 - phase * 0.9), 0.08, 0.94);
 
@@ -777,8 +893,9 @@ function drawSealTablets(
   isFront: boolean,
   sealStacks: number,
   sealSlow: number,
+  dense: boolean,
 ): void {
-  const pips = stackCount(sealStacks, 5);
+  const pips = stackCount(sealStacks, dense ? 3 : 5);
   if (pips <= 0) {
     return;
   }
@@ -787,7 +904,7 @@ function drawSealTablets(
   const chamfer = pipSize * 0.22;
   const stepX = pipSize * 1.56;
   const arcSpanRx = Math.max(1, size * 0.48);
-  const arcDipRy = size * 0.1;
+  const arcDipRy = size * (isFront ? 0.1 : 0.072);
   const baseY = plinthY - (isFront ? 4.5 : 3.2) * sizeFactor;
   const fillColor = sealSlow > 0 ? PALETTE.amberBright : PALETTE.clanSeal;
   const frameW = Math.max(0.75, (isFront ? 1.5 : 1.15) * sizeFactor);
@@ -810,21 +927,22 @@ function drawSealTablets(
     ctx.lineWidth = frameW;
     ctx.stroke();
 
-    // Inner carved vertical seal glyph bar
-    ctx.strokeStyle = PALETTE.inkDeep;
+    // Inner carved vertical seal glyph bar (inherits PALETTE.inkDeep from frame stroke)
     ctx.lineWidth = glyphW;
     ctx.beginPath();
     ctx.moveTo(px, py - halfPip * 0.46);
     ctx.lineTo(px, py + halfPip * 0.46);
     ctx.stroke();
 
-    // Top-left carved jade specular tick
-    ctx.strokeStyle = PALETTE.jadeBright;
-    ctx.lineWidth = Math.max(0.55, glyphW * 0.85);
-    ctx.beginPath();
-    ctx.moveTo(px - halfPip * 0.52, py - halfPip * 0.22);
-    ctx.lineTo(px - halfPip * 0.22, py - halfPip * 0.52);
-    ctx.stroke();
+    // Top-left carved jade specular tick (omitted in dense 4+ multi-status stacks)
+    if (!dense) {
+      ctx.strokeStyle = PALETTE.jadeBright;
+      ctx.lineWidth = Math.max(0.55, glyphW * 0.85);
+      ctx.beginPath();
+      ctx.moveTo(px - halfPip * 0.52, py - halfPip * 0.22);
+      ctx.lineTo(px - halfPip * 0.22, py - halfPip * 0.52);
+      ctx.stroke();
+    }
   }
 }
 
@@ -836,12 +954,13 @@ function drawChargeLockSeal(
   sizeFactor: number,
   isFront: boolean,
   animTime: number,
-  reducedMotion: boolean,
+  calmMotion: boolean,
+  dense: boolean,
 ): void {
   const barY = cy + r * 0.26;
   const halfSpan = r * 0.86;
   const crossDy = r * 0.068;
-  const pulse = reducedMotion ? 0.5 : 0.5 + 0.5 * Math.sin(animTime * 3.2);
+  const pulse = calmMotion ? 0.5 : 0.5 + 0.5 * Math.sin(animTime * 3.2);
 
   const inkBarW = Math.max(1.4, (isFront ? 5.0 : 3.6) * sizeFactor);
   const coralBarW = Math.max(0.9, (isFront ? 2.4 : 1.7) * sizeFactor);
@@ -878,7 +997,7 @@ function drawChargeLockSeal(
   ctx.lineTo(cx + halfSpan * 0.92, barY - crossDy * 0.92);
   ctx.stroke();
 
-  // Square lock clasps at both ends with bronze amberPrimary rivets
+  // Square lock clasps at both ends + center junction with bronze amberPrimary rivets
   const claspHalfW = Math.max(2.0, (isFront ? 4.4 : 3.2) * sizeFactor);
   const claspHalfH = Math.max(
     crossDy + (isFront ? 2.6 : 1.9) * sizeFactor,
@@ -886,6 +1005,40 @@ function drawChargeLockSeal(
   );
   const rivetR = Math.max(0.75, (isFront ? 1.45 : 1.05) * sizeFactor);
   const claspStrokeW = Math.max(0.75, (isFront ? 1.6 : 1.2) * sizeFactor);
+  const midHalf = Math.max(2.0, (isFront ? 4.0 : 3.0) * sizeFactor);
+
+  if (dense) {
+    ctx.beginPath();
+    for (let side = -1; side <= 1; side += 2) {
+      const lx = cx + side * halfSpan;
+      ctx.moveTo(lx - claspHalfW, barY - claspHalfH);
+      ctx.lineTo(lx + claspHalfW, barY - claspHalfH);
+      ctx.lineTo(lx + claspHalfW, barY + claspHalfH);
+      ctx.lineTo(lx - claspHalfW, barY + claspHalfH);
+      ctx.closePath();
+    }
+    ctx.moveTo(cx - midHalf, barY - midHalf);
+    ctx.lineTo(cx + midHalf, barY - midHalf);
+    ctx.lineTo(cx + midHalf, barY + midHalf);
+    ctx.lineTo(cx - midHalf, barY + midHalf);
+    ctx.closePath();
+    ctx.fillStyle = withAlpha(PALETTE.inkDeep, 0.94);
+    ctx.fill();
+    ctx.strokeStyle = PALETTE.dangerCoral;
+    ctx.lineWidth = claspStrokeW;
+    ctx.stroke();
+
+    ctx.fillStyle = PALETTE.amberPrimary;
+    for (let side = -1; side <= 1; side += 2) {
+      ctx.beginPath();
+      ctx.arc(cx + side * halfSpan, barY, rivetR, 0, TWO_PI);
+      ctx.fill();
+    }
+    ctx.beginPath();
+    ctx.arc(cx, barY, rivetR * 1.1, 0, TWO_PI);
+    ctx.fill();
+    return;
+  }
 
   for (let side = -1; side <= 1; side += 2) {
     const lx = cx + side * halfSpan;
@@ -912,7 +1065,6 @@ function drawChargeLockSeal(
   }
 
   // Center lock junction seal square + central amber rivet
-  const midHalf = Math.max(2.0, (isFront ? 4.0 : 3.0) * sizeFactor);
   ctx.beginPath();
   ctx.moveTo(cx - midHalf, barY - midHalf);
   ctx.lineTo(cx + midHalf, barY - midHalf);
@@ -940,9 +1092,10 @@ function drawVulnerableBreachMarks(
   isFront: boolean,
   vulnerableStacks: number,
   animTime: number,
-  reducedMotion: boolean,
+  calmMotion: boolean,
+  dense: boolean,
 ): void {
-  const pinch = reducedMotion ? 0 : Math.sin(animTime * 4.0) * (r * 0.045);
+  const pinch = calmMotion ? 0 : Math.sin(animTime * 4.0) * (r * 0.045);
   const centerY = cy - r * 0.04;
   const wx = r * 0.24;
   const wy = r * 0.27;
@@ -976,22 +1129,24 @@ function drawVulnerableBreachMarks(
     ctx.lineWidth = coralW;
     ctx.stroke();
 
-    // Secondary crisp outer breach chevron reinforcing the split-armor silhouette
-    const outerTipX = tipX - dir * (r * 0.17);
-    const owx = wx * 0.65;
-    const owy = wy * 0.62;
-    ctx.beginPath();
-    ctx.moveTo(outerTipX - dir * owx, centerY - owy);
-    ctx.lineTo(outerTipX, centerY);
-    ctx.lineTo(outerTipX - dir * owx, centerY + owy);
+    // Secondary crisp outer breach chevron reinforcing split-armor silhouette (trimmed in dense 4+ stacks)
+    if (!dense) {
+      const outerTipX = tipX - dir * (r * 0.17);
+      const owx = wx * 0.65;
+      const owy = wy * 0.62;
+      ctx.beginPath();
+      ctx.moveTo(outerTipX - dir * owx, centerY - owy);
+      ctx.lineTo(outerTipX, centerY);
+      ctx.lineTo(outerTipX - dir * owx, centerY + owy);
 
-    ctx.strokeStyle = withAlpha(PALETTE.inkDeep, 0.85);
-    ctx.lineWidth = echoBackW;
-    ctx.stroke();
+      ctx.strokeStyle = withAlpha(PALETTE.inkDeep, 0.85);
+      ctx.lineWidth = echoBackW;
+      ctx.stroke();
 
-    ctx.strokeStyle = withAlpha(PALETTE.dangerCoral, vulnerableStacks >= 2 ? 0.92 : 0.72);
-    ctx.lineWidth = echoCoralW;
-    ctx.stroke();
+      ctx.strokeStyle = withAlpha(PALETTE.dangerCoral, vulnerableStacks >= 2 ? 0.92 : 0.72);
+      ctx.lineWidth = echoCoralW;
+      ctx.stroke();
+    }
   }
 }
 
@@ -1004,17 +1159,19 @@ function drawWeaknessCrown(
   isFront: boolean,
   weakness: number,
   animTime: number,
-  reducedMotion: boolean,
+  calmMotion: boolean,
+  dense: boolean,
 ): void {
   const stacks = stackCount(weakness, 5);
   if (stacks <= 0) {
     return;
   }
   const intensity = clamp(stacks / 5, 0.2, 1);
-  const bob = reducedMotion ? 0 : Math.sin(animTime * 2.8) * (r * 0.04);
-  const crownBaseY = cy - r * 0.72 + bob;
+  const bob = calmMotion ? 0 : Math.sin(animTime * 2.8) * (r * (isFront ? 0.04 : 0.025));
+  // Back-row sits tighter above head silhouette so slot-0 [2] badge stays clear of slot-1 crown
+  const crownBaseY = cy - r * (isFront ? 0.72 : 0.6) + bob;
   const crownRx = safeRadius(r * (0.62 + intensity * 0.13));
-  const crownRy = safeRadius(r * 0.21);
+  const crownRy = safeRadius(r * (isFront ? 0.21 : 0.16));
   const arcCenterY = crownBaseY + crownRy * 0.55;
 
   const haloW = Math.max(1.4, (isFront ? 4.4 : 3.1) * sizeFactor);
@@ -1045,8 +1202,8 @@ function drawWeaknessCrown(
   traceEllipseArc(ctx, cx, arcCenterY, crownRx, crownRy, rightStart, rightEnd);
   ctx.stroke();
 
-  // At >= 3 stacks, reinforce fracture severity with an inner dashed amethyst arc
-  if (stacks >= 3) {
+  // At >= 3 stacks, reinforce fracture severity with an inner dashed amethyst arc (trimmed in dense 4+ stacks)
+  if (stacks >= 3 && !dense) {
     ctx.strokeStyle = withAlpha(PALETTE.weaknessViolet, 0.56 + intensity * 0.22);
     ctx.lineWidth = Math.max(0.7, (isFront ? 1.35 : 1.0) * sizeFactor);
     safeSetLineDash(ctx, DASH_WEAKNESS_CROWN);
@@ -1067,20 +1224,38 @@ function drawWeaknessCrown(
   const cw = Math.max(2.0, (isFront ? 4.5 : 3.3) * sizeFactor * (0.9 + intensity * 0.2));
   const ch = Math.max(2.4, (isFront ? 5.4 : 3.9) * sizeFactor * (0.9 + intensity * 0.2));
   const chevStrokeW = Math.max(0.8, (isFront ? 1.7 : 1.25) * sizeFactor);
-  const spanHalf = 0.26 + stacks * 0.1;
+  const chevLift = (isFront ? 3.2 : 1.6) * sizeFactor;
+  const chevCount = dense ? Math.min(3, stacks) : stacks;
+  const spanHalf = 0.26 + chevCount * 0.1;
 
   ctx.fillStyle = withAlpha(PALETTE.weaknessViolet, 0.92 + intensity * 0.08);
   ctx.strokeStyle = withAlpha(PALETTE.inkDeep, 0.95);
   ctx.lineWidth = chevStrokeW;
 
-  for (let k = 0; k < stacks; k += 1) {
-    const t = stacks === 1 ? 0 : (k / (stacks - 1)) * 2 - 1;
+  if (dense) {
+    ctx.beginPath();
+    for (let k = 0; k < chevCount; k += 1) {
+      const t = chevCount === 1 ? 0 : (k / (chevCount - 1)) * 2 - 1;
+      const angle = Math.PI * 1.5 + t * spanHalf;
+      const vx = cx + Math.cos(angle) * (crownRx * 0.9);
+      const vy = arcCenterY + Math.sin(angle) * (crownRy * 1.18) - chevLift;
+
+      ctx.moveTo(vx - cw, vy - ch * 0.52);
+      ctx.lineTo(vx, vy - ch * 0.1);
+      ctx.lineTo(vx + cw, vy - ch * 0.52);
+      ctx.lineTo(vx, vy + ch * 0.72);
+      ctx.closePath();
+    }
+    ctx.fill();
+    ctx.stroke();
+    return;
+  }
+
+  for (let k = 0; k < chevCount; k += 1) {
+    const t = chevCount === 1 ? 0 : (k / (chevCount - 1)) * 2 - 1;
     const angle = Math.PI * 1.5 + t * spanHalf;
     const vx = cx + Math.cos(angle) * (crownRx * 0.9);
-    const vy =
-      arcCenterY +
-      Math.sin(angle) * (crownRy * 1.18) -
-      (isFront ? 3.2 : 2.2) * sizeFactor;
+    const vy = arcCenterY + Math.sin(angle) * (crownRy * 1.18) - chevLift;
 
     ctx.beginPath();
     ctx.moveTo(vx - cw, vy - ch * 0.52);
@@ -1136,7 +1311,7 @@ export function drawUnitStatusAuras(
   let chargeLockStacks = 0;
 
   const statuses = input.statuses;
-  if (statuses != null && typeof statuses.length === 'number') {
+  if (Array.isArray(statuses)) {
     let stCorrode = 0;
     let stSeal = 0;
     let stEcho = 0;
@@ -1198,16 +1373,35 @@ export function drawUnitStatusAuras(
   const hasVulnerable = vulnerableStacks > 0;
   const hasChargeLock = chargeLockStacks > 0;
 
-  if (
-    !hasShield &&
-    !hasCorrode &&
-    !hasEmber &&
-    !hasWeakness &&
-    !hasVulnerable &&
-    !hasChargeLock &&
-    !hasSeal &&
-    !hasEcho
-  ) {
+  const activeCount =
+    (hasShield ? 1 : 0) +
+    (hasCorrode ? 1 : 0) +
+    (hasEmber ? 1 : 0) +
+    (hasWeakness ? 1 : 0) +
+    (hasVulnerable ? 1 : 0) +
+    (hasChargeLock ? 1 : 0) +
+    (hasSeal ? 1 : 0) +
+    (hasEcho ? 1 : 0);
+
+  if (activeCount === 0) {
+    return;
+  }
+
+  const layer: StatusAuraLayer = input.layer ?? 'all';
+  const drawUnderlay = layer !== 'overlay';
+  const drawOverlay = layer !== 'underlay';
+  const hasUnderlayVisual = hasEmber || hasCorrode || sealSlow > 0;
+  const hasOverlayVisual =
+    hasShield ||
+    hasEcho ||
+    hasCorrode ||
+    hasEmber ||
+    sealStacks > 0 ||
+    hasChargeLock ||
+    hasVulnerable ||
+    hasWeakness;
+
+  if (!(drawUnderlay && hasUnderlayVisual) && !(drawOverlay && hasOverlayVisual)) {
     return;
   }
 
@@ -1228,6 +1422,9 @@ export function drawUnitStatusAuras(
       : bodyBaseY;
   const isFront = Boolean(input.isFront);
   const reducedMotion = Boolean(input.reducedMotion);
+  const calmMotion = reducedMotion || Boolean(input.reducedStimulus);
+  const dense = activeCount >= 4;
+  const trimAmbientDebris = reducedMotion && dense;
   const rawAnim = Number.isFinite(input.animTimeSec) ? input.animTimeSec : 0;
   const animTime = Math.abs(rawAnim) > 1e6 ? rawAnim % 1e6 : rawAnim;
   const r = size * 0.46;
@@ -1251,109 +1448,150 @@ export function drawUnitStatusAuras(
     ctx.miterLimit = 3;
     // Back-to-front visual layering so stacked statuses remain crisp & distinct:
 
-    // Layer 1: Ground / plinth auras (anchored to stationary pedestal)
-    if (hasEmber) {
-      drawEmberPlinthHalo(ctx, plinthX, plinthY, size, sizeFactor, isFront, animTime, reducedMotion);
-    }
-    if (hasCorrode) {
-      drawCorrodePlinthArc(ctx, plinthX, plinthY, size, sizeFactor, isFront);
-    }
-    if (sealSlow > 0) {
-      drawSealSlowShackle(ctx, plinthX, plinthY, size, sizeFactor, isFront, animTime, reducedMotion);
-    }
-
-    // Layer 2: Translucent hexagonal shield barrier behind crisp outer echo resonance arcs
-    if (hasShield) {
-      drawShieldBarrier(
-        ctx,
-        cx,
-        cy,
-        r,
-        sizeFactor,
-        isFront,
-        shield,
-        input.maxHp,
-        animTime,
-        reducedMotion,
-      );
-    }
-    if (hasEcho) {
-      drawEchoAura(
-        ctx,
-        cx,
-        cy,
-        r,
-        sizeFactor,
-        isFront,
-        echoStacks,
-        pendingEcho,
-        animTime,
-        reducedMotion,
-      );
+    // Layer 1 (underlay): Ground / plinth auras (anchored to stationary pedestal, drawn behind creature)
+    if (drawUnderlay) {
+      if (hasEmber) {
+        drawEmberPlinthHalo(
+          ctx,
+          plinthX,
+          plinthY,
+          size,
+          sizeFactor,
+          isFront,
+          animTime,
+          calmMotion,
+          dense,
+        );
+      }
+      if (hasCorrode) {
+        drawCorrodePlinthArc(ctx, plinthX, plinthY, size, sizeFactor, isFront);
+      }
+      if (sealSlow > 0) {
+        drawSealSlowShackle(
+          ctx,
+          plinthX,
+          plinthY,
+          size,
+          sizeFactor,
+          isFront,
+          animTime,
+          calmMotion,
+        );
+      }
     }
 
-    // Layer 3: Silhouette environmental flank effects (anchored to creature body)
-    if (hasCorrode) {
-      drawCorrodeMiasmaAndDrops(
-        ctx,
-        cx,
-        cy,
-        bodyBaseY,
-        r,
-        sizeFactor,
-        isFront,
-        corrodeStacks,
-        animTime,
-        reducedMotion,
-      );
-    }
-    if (hasEmber) {
-      drawEmberFlamesAndCinders(
-        ctx,
-        cx,
-        bodyBaseY,
-        r,
-        sizeFactor,
-        isFront,
-        emberStacks,
-        emberBonusPct,
-        animTime,
-        reducedMotion,
-      );
-    }
+    if (drawOverlay) {
+      // Layer 2: Translucent hexagonal shield barrier behind crisp outer echo resonance arcs
+      if (hasShield) {
+        drawShieldBarrier(
+          ctx,
+          cx,
+          cy,
+          r,
+          sizeFactor,
+          isFront,
+          shield,
+          input.maxHp,
+          animTime,
+          calmMotion,
+          dense,
+        );
+      }
+      if (hasEcho) {
+        drawEchoAura(
+          ctx,
+          cx,
+          cy,
+          r,
+          sizeFactor,
+          isFront,
+          echoStacks,
+          pendingEcho,
+          animTime,
+          calmMotion,
+          dense,
+        );
+      }
 
-    // Layer 4: Foreground high-contrast tactical indicators
-    if (sealStacks > 0) {
-      drawSealTablets(ctx, plinthX, plinthY, size, sizeFactor, isFront, sealStacks, sealSlow);
-    }
-    if (hasChargeLock) {
-      drawChargeLockSeal(ctx, cx, cy, r, sizeFactor, isFront, animTime, reducedMotion);
-    }
-    if (hasVulnerable) {
-      drawVulnerableBreachMarks(
-        ctx,
-        cx,
-        cy,
-        r,
-        sizeFactor,
-        isFront,
-        vulnerableStacks,
-        animTime,
-        reducedMotion,
-      );
-    }
-    if (hasWeakness) {
-      drawWeaknessCrown(
-        ctx,
-        cx,
-        cy,
-        r,
-        sizeFactor,
-        isFront,
-        weakness,
-        animTime,
-        reducedMotion,
-      );
+      // Layer 3: Silhouette environmental flank effects (anchored to creature body)
+      if (hasCorrode) {
+        drawCorrodeMiasmaAndDrops(
+          ctx,
+          cx,
+          cy,
+          bodyBaseY,
+          r,
+          sizeFactor,
+          isFront,
+          corrodeStacks,
+          animTime,
+          calmMotion,
+          dense,
+          trimAmbientDebris,
+        );
+      }
+      if (hasEmber) {
+        drawEmberFlamesAndCinders(
+          ctx,
+          cx,
+          bodyBaseY,
+          r,
+          sizeFactor,
+          isFront,
+          emberStacks,
+          emberBonusPct,
+          animTime,
+          calmMotion,
+          dense,
+          trimAmbientDebris,
+        );
+      }
+
+      // Layer 4: Foreground high-contrast tactical indicators
+      if (sealStacks > 0) {
+        drawSealTablets(
+          ctx,
+          plinthX,
+          plinthY,
+          size,
+          sizeFactor,
+          isFront,
+          sealStacks,
+          sealSlow,
+          dense,
+        );
+      }
+      if (hasChargeLock) {
+        drawChargeLockSeal(ctx, cx, cy, r, sizeFactor, isFront, animTime, calmMotion, dense);
+      }
+      if (hasVulnerable) {
+        drawVulnerableBreachMarks(
+          ctx,
+          cx,
+          cy,
+          r,
+          sizeFactor,
+          isFront,
+          vulnerableStacks,
+          animTime,
+          calmMotion,
+          dense,
+        );
+      }
+      if (hasWeakness) {
+        drawWeaknessCrown(
+          ctx,
+          cx,
+          cy,
+          r,
+          sizeFactor,
+          isFront,
+          weakness,
+          animTime,
+          calmMotion,
+          dense,
+        );
+      }
     }
   } finally {
     // Ensure dash state is reset cleanly even on minimal mocks that don't snapshot lineDash.

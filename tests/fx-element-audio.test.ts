@@ -1449,22 +1449,26 @@ describe('4. CombatBurstLimiter & burst concurrency rate-limiting', () => {
     const r4High = limiter.tryAcquire('earth', 1.0, 'high');
     const r5High = limiter.tryAcquire('metal', 1.0, 'high');
 
-    expect(r0).toEqual({ allowed: true, gainScale: 1 });
+    expect(r0).toEqual({ allowed: true, gainScale: 1, pitchDetuneRatio: 1 });
     expect(r1.allowed).toBe(true);
     expect(r1.gainScale).toBeCloseTo(1 / Math.sqrt(1 + 0.75), 6);
+    expect(r1.pitchDetuneRatio).toBeCloseTo(1.014, 6);
     expect(r2.allowed).toBe(true);
     expect(r2.gainScale).toBeCloseTo(1 / Math.sqrt(1 + 1.5), 6);
+    expect(r2.pitchDetuneRatio).toBeCloseTo(0.986, 6);
     expect(r3.allowed).toBe(true);
     expect(r3.gainScale).toBeCloseTo(1 / Math.sqrt(1 + 2.25), 6);
-    expect(r4Normal).toEqual({ allowed: false, gainScale: 0 });
+    expect(r3.pitchDetuneRatio).toBeCloseTo(1.021, 6);
+    expect(r4Normal).toEqual({ allowed: false, gainScale: 0, pitchDetuneRatio: 1 });
     expect(r4High.allowed).toBe(true);
     expect(r4High.gainScale).toBeCloseTo(0.5, 6);
-    expect(r5High).toEqual({ allowed: false, gainScale: 0 });
+    expect(r4High.pitchDetuneRatio).toBeCloseTo(0.979, 6);
+    expect(r5High).toEqual({ allowed: false, gainScale: 0, pitchDetuneRatio: 1 });
 
     // Boundary check: still blocked at +84ms, reopened at exact +85ms
     expect(limiter.tryAcquire('metal', 1.084, 'normal').allowed).toBe(false);
     const reopened = limiter.tryAcquire('metal', 1.085, 'normal');
-    expect(reopened).toEqual({ allowed: true, gainScale: 1 });
+    expect(reopened).toEqual({ allowed: true, gainScale: 1, pitchDetuneRatio: 1 });
 
     // Minor backward delay within 0.5s does NOT reset clock; clock jump < lastSeenSec - 0.5 DOES reset
     limiter.reset();
@@ -1475,13 +1479,25 @@ describe('4. CombatBurstLimiter & burst concurrency rate-limiting', () => {
     expect(limiter.tryAcquire('fire', 9.8, 'normal').allowed).toBe(true);
     expect(limiter.tryAcquire('fire', 10.0, 'normal').allowed).toBe(false);
     // Real clock reset (< 10.0 - 0.5 = 9.5) clears history cleanly
-    expect(limiter.tryAcquire('fire', 2.0, 'normal')).toEqual({ allowed: true, gainScale: 1 });
+    expect(limiter.tryAcquire('fire', 2.0, 'normal')).toEqual({
+      allowed: true,
+      gainScale: 1,
+      pitchDetuneRatio: 1,
+    });
 
     // Rollback releases failed acquisition cleanly
     limiter.reset();
-    expect(limiter.tryAcquire('water', 5.0, 'normal')).toEqual({ allowed: true, gainScale: 1 });
+    expect(limiter.tryAcquire('water', 5.0, 'normal')).toEqual({
+      allowed: true,
+      gainScale: 1,
+      pitchDetuneRatio: 1,
+    });
     limiter.rollbackLast('water', 5.0);
-    expect(limiter.tryAcquire('water', 5.0, 'normal')).toEqual({ allowed: true, gainScale: 1 });
+    expect(limiter.tryAcquire('water', 5.0, 'normal')).toEqual({
+      allowed: true,
+      gainScale: 1,
+      pitchDetuneRatio: 1,
+    });
 
     // Large custom maxTotal still clamps gainScale cleanly to >= 0.45
     const wideLimiter = new CombatBurstLimiter({
@@ -2168,6 +2184,210 @@ describe('5. Fault rollback, lifecycle guards, OfflineAudioContext, and dispose(
     expect(ambienceGain.gain.evaluateAt(16.7)).toBeCloseTo(deepDuck, 6);
     expect(ambienceGain.gain.evaluateAt(17.5)).toBeCloseTo(base, 6);
     assertContinuousAcross(16.0, 17.6, [16.2, 16.5, 16.7, 17.5]);
+
+    audio.dispose();
+  });
+});
+
+describe('6. High-priority same-element burst protection, out-of-order ducking, and out-of-order cue throttling', () => {
+  it('caps 5 simultaneous same-element high-priority hits at <= 3 (0 nodes for 4th/5th), applies non-unity micro-detune to 2nd & 3rd voices, and keeps summed peak < 0.72 into sfxGain across all 5 elements', () => {
+    // Direct limiter check: high-priority enforces maxSameElementInWindow + 1 = 3 and returns deterministic detune ratios
+    const limiter = new CombatBurstLimiter();
+    const h0 = limiter.tryAcquire('metal', 2.0, 'high');
+    const h1 = limiter.tryAcquire('metal', 2.0, 'high');
+    const h2 = limiter.tryAcquire('metal', 2.0, 'high');
+    const h3 = limiter.tryAcquire('metal', 2.0, 'high');
+    const h4 = limiter.tryAcquire('metal', 2.0, 'high');
+    expect(h0).toEqual({ allowed: true, gainScale: 1, pitchDetuneRatio: 1 });
+    expect(h1.allowed).toBe(true);
+    expect(h1.pitchDetuneRatio).toBeCloseTo(1.014, 6);
+    expect(h2.allowed).toBe(true);
+    expect(h2.pitchDetuneRatio).toBeCloseTo(0.986, 6);
+    expect(h3).toEqual({ allowed: false, gainScale: 0, pitchDetuneRatio: 1 });
+    expect(h4).toEqual({ allowed: false, gainScale: 0, pitchDetuneRatio: 1 });
+
+    // End-to-end verification across all 5 elements (especially metal canonical D5 + worst-case ultimate advantage crit)
+    for (const element of ALL_ELEMENTS) {
+      const mockCtx = new MockAudioContext({ initialState: 'running', initialTimeSec: 4.0 });
+      const audio = new NightcodexAudio({ createContext: () => mockCtx.asAudioContext() });
+      expect(audio.unlock()).toBe(true);
+
+      const playedSnapshots: VoiceSnapshot[] = [];
+      const results: boolean[] = [];
+
+      for (let i = 0; i < 5; i++) {
+        const nodesBefore = mockCtx.allNodes.length;
+        const res = captureVoice(mockCtx, () =>
+          audio.playElementalCombatSfx({
+            element,
+            tier: 'ultimate',
+            relation: 'advantage',
+            isCrit: true,
+            delaySec: 0,
+          }),
+        );
+        results.push(res.played);
+        if (res.played) {
+          playedSnapshots.push(res.snapshot);
+        } else {
+          expect(mockCtx.allNodes.length).toBe(nodesBefore);
+        }
+      }
+
+      // 1. Capped at <= 3 (specifically 1st..3rd allowed, 4th & 5th blocked with 0 spawned nodes)
+      expect(results).toEqual([true, true, true, false, false]);
+      expect(playedSnapshots.length).toBeLessThanOrEqual(3);
+      expect(playedSnapshots).toHaveLength(3);
+
+      // 2. First voice retains exact canonical fundamental frequency;
+      // 2nd & 3rd overlapping voices receive deterministic non-unity micro-detune (eliminating phase-locking).
+      const primaryFreqs = playedSnapshots.map((snap, idx) => {
+        const primaryOsc = requireDefined(snap.oscs[0], `${element} voice ${idx} primary osc`);
+        const startTime = requireDefined(primaryOsc.startTime, `${element} voice ${idx} startTime`);
+        return primaryOsc.frequency.evaluateAt(startTime);
+      });
+      const baseFreq = requireDefined(primaryFreqs[0], `${element} freq0`);
+      if (element === 'metal') {
+        expect(baseFreq).toBeCloseTo(PENTATONIC_D_HZ.D5, 6);
+      }
+      const ratio1 = requireDefined(primaryFreqs[1], `${element} freq1`) / baseFreq;
+      const ratio2 = requireDefined(primaryFreqs[2], `${element} freq2`) / baseFreq;
+
+      expect(ratio1).not.toBeCloseTo(1.0, 4);
+      expect(ratio2).not.toBeCloseTo(1.0, 4);
+      expect(ratio1).not.toBeCloseTo(ratio2, 4);
+      expect(ratio1).toBeGreaterThanOrEqual(0.95);
+      expect(ratio1).toBeLessThanOrEqual(1.05);
+      expect(ratio2).toBeGreaterThanOrEqual(0.95);
+      expect(ratio2).toBeLessThanOrEqual(1.05);
+
+      // 3. Worst-case summed peak entering sfxGain across the simultaneous burst stays strictly < 0.72
+      const worstCaseSummedPeak = measureSummedPeakIntoBus(mockCtx, playedSnapshots);
+      expect(worstCaseSummedPeak).toBeLessThan(0.72);
+
+      audio.dispose();
+    }
+
+    // Direct builder check: out-of-range and non-finite pitchDetuneRatio values clamp cleanly into [0.95, 1.05] / 1.0
+    const clampCtx = new MockAudioContext({ initialState: 'running', initialTimeSec: 1.0 });
+    const dest = clampCtx.createGain();
+    dest.connect(clampCtx.destination);
+    const checkDirectDetune = (inputRatio: number | undefined, expectedRatio: number): void => {
+      const oscStart = clampCtx.oscillators.length;
+      buildElementalCombatVoice({
+        ctx: clampCtx.asAudioContext(),
+        dest: dest as unknown as GainNode,
+        startTimeSec: 1.0,
+        whiteNoiseBuffer: null,
+        pinkNoiseBuffer: null,
+        rng: () => 0.5,
+        sources: [],
+        nodes: [],
+        params: { element: 'metal', tier: 'light', relation: 'neutral' },
+        pitchDetuneRatio: inputRatio,
+      });
+      const firstOsc = requireDefined(clampCtx.oscillators[oscStart], 'direct detune osc');
+      expect(firstOsc.frequency.evaluateAt(1.0)).toBeCloseTo(PENTATONIC_D_HZ.D5 * expectedRatio, 4);
+    };
+    checkDirectDetune(undefined, 1.0);
+    checkDirectDetune(Number.NaN, 1.0);
+    checkDirectDetune(0.5, 0.95);
+    checkDirectDetune(2.0, 1.05);
+  });
+
+  it('preserves an upcoming deeper -6dB duck floor and recovery end time when an earlier lighter duck is triggered on the same frame (both standard and Safari fallback)', () => {
+    for (const omitCancelAndHold of [false, true]) {
+      const mockCtx = new MockAudioContext({
+        initialState: 'running',
+        initialTimeSec: 10.0,
+        omitCancelAndHold,
+      });
+      const audio = new NightcodexAudio({ createContext: () => mockCtx.asAudioContext() });
+      expect(audio.unlock()).toBe(true);
+      const { ambienceGain } = mockCtx.getBusNodes();
+      const base = AUDIO_GAIN_DEFAULTS.ambience; // 0.25
+      const deepDuck = base * 0.5; // 0.125 (-6dB)
+
+      // 1. Immediate lighter duck overlapping upcoming deeper -6dB duck (10.6..11.6)
+      expect(audio.playLevelUpCue(0.6)).toBe(true);
+      expect(
+        audio.playElementalCombatSfx({ element: 'fire', tier: 'heavy', isCrit: true }),
+      ).toBe(true);
+
+      // Must preserve the deeper -6dB (0.125) floor and NOT prematurely recover before 11.6
+      expect(ambienceGain.gain.evaluateAt(10.0)).toBeCloseTo(base, 6);
+      expect(ambienceGain.gain.evaluateAt(10.2)).toBeCloseTo(deepDuck, 6);
+      expect(ambienceGain.gain.evaluateAt(10.8)).toBeCloseTo(deepDuck, 6);
+      expect(ambienceGain.gain.evaluateAt(11.0)).toBeLessThan(base - 0.05);
+      expect(ambienceGain.gain.evaluateAt(11.4)).toBeLessThan(base - 0.01);
+      expect(ambienceGain.gain.evaluateAt(11.6)).toBeCloseTo(base, 6);
+
+      // Verify piecewise-linear continuity across the full 10.0..11.7 span (zero click)
+      const dt = 0.005;
+      let prev = ambienceGain.gain.evaluateAt(10.0);
+      for (let t = 10.0 + dt; t <= 11.7 + 1e-9; t += dt) {
+        const cur = ambienceGain.gain.evaluateAt(t);
+        expect(Math.abs(cur - prev)).toBeLessThanOrEqual(0.75 * dt + 1e-6);
+        prev = cur;
+      }
+
+      // 2. Earlier delayed lighter duck (delaySec: 0.2 -> 14.2..15.2) overlapping later deeper duck (delaySec: 0.6 -> 14.6..15.6)
+      mockCtx.advanceTime(4.0); // t = 14.0
+      expect(audio.playLevelUpCue(0.6)).toBe(true); // 14.6..15.6 (-6dB)
+      expect(
+        audio.playElementalCombatSfx({ element: 'water', isCrit: true, delaySec: 0.2 }),
+      ).toBe(true); // 14.2..15.2 (0.72)
+      expect(ambienceGain.gain.evaluateAt(14.2)).toBeCloseTo(base, 6);
+      expect(ambienceGain.gain.evaluateAt(14.4)).toBeCloseTo(deepDuck, 6);
+      expect(ambienceGain.gain.evaluateAt(14.8)).toBeCloseTo(deepDuck, 6);
+      expect(ambienceGain.gain.evaluateAt(15.2)).toBeLessThan(base - 0.05);
+      expect(ambienceGain.gain.evaluateAt(15.6)).toBeCloseTo(base, 6);
+
+      audio.dispose();
+    }
+  });
+
+  it('allows an immediate throttled cue after a far-delayed future cue instead of swallowing it via negative signed delta, while still throttling true duplicates (< 45ms) at either timestamp', () => {
+    const mockCtx = new MockAudioContext({ initialState: 'running', initialTimeSec: 10.0 });
+    const audio = new NightcodexAudio({ createContext: () => mockCtx.asAudioContext() });
+    expect(audio.unlock()).toBe(true);
+
+    // 1. Schedule delayed hit-light at t = 10.42
+    expect(audio.playCue('hit-light', { delaySec: 0.42 })).toBe(true);
+
+    // 2. Advance 100ms to t = 10.10 and trigger an immediate hit-light -> MUST succeed (320ms apart!)
+    mockCtx.advanceTime(0.1);
+    const nodesBeforeImmediate = mockCtx.allNodes.length;
+    expect(audio.playCue('hit-light')).toBe(true);
+    expect(mockCtx.allNodes.length).toBeGreaterThan(nodesBeforeImmediate);
+
+    // 3. True duplicate within < 45ms of the immediate 10.10 hit MUST still be throttled (0 nodes)
+    mockCtx.advanceTime(0.02); // t = 10.12 (20ms after 10.10)
+    const nodesBeforeDupImmediate = mockCtx.allNodes.length;
+    expect(audio.playCue('hit-light')).toBe(false);
+    expect(mockCtx.allNodes.length).toBe(nodesBeforeDupImmediate);
+
+    // 4. True duplicate targeting within < 45ms of the delayed 10.42 hit MUST also be throttled (0 nodes)
+    const nodesBeforeDupDelayed = mockCtx.allNodes.length;
+    expect(audio.playCue('hit-light', { delaySec: 0.29 })).toBe(false); // 10.12 + 0.29 = 10.41 (10ms before 10.42)
+    expect(mockCtx.allNodes.length).toBe(nodesBeforeDupDelayed);
+
+    // Advance to t = 10.40 (20ms before 10.42): immediate hit-light collides with 10.42 -> throttled!
+    mockCtx.advanceTime(0.28); // t = 10.40
+    const nodesBeforeNearDelayed = mockCtx.allNodes.length;
+    expect(audio.playCue('hit-light')).toBe(false);
+    expect(mockCtx.allNodes.length).toBe(nodesBeforeNearDelayed);
+
+    // 5. Advance past 10.42 + 0.045 -> t = 10.47: hit-light succeeds again cleanly!
+    mockCtx.advanceTime(0.07); // t = 10.47
+    expect(audio.playCue('hit-light')).toBe(true);
+
+    // 6. Same-frame out-of-order delayed + immediate hits (frozen clock) also work cleanly without false lockout
+    mockCtx.advanceTime(1.0); // t = 11.47
+    expect(audio.playCue('hit-light', { delaySec: 0.42 })).toBe(true);
+    expect(audio.playCue('hit-light')).toBe(true);
+    expect(audio.playCue('hit-light')).toBe(false);
+    expect(audio.playCue('hit-light', { delaySec: 0.4 })).toBe(false);
 
     audio.dispose();
   });
