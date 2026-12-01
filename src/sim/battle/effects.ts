@@ -161,11 +161,14 @@ export function resolveRowTargetIndices(
   rowTarget?: 'front' | 'back',
   explicitTargetIndex?: number,
 ): readonly number[] {
+  if (!Array.isArray(opponents)) {
+    return [];
+  }
   if (skillTarget === 'enemy_all') {
     const all: number[] = [];
     for (let i = 0; i < opponents.length; i += 1) {
       const opp = opponents[i];
-      if (opp !== undefined && opp.hp > 0) {
+      if (opp != null && Number.isFinite(opp.hp) && opp.hp > 0) {
         all.push(i);
       }
     }
@@ -173,22 +176,28 @@ export function resolveRowTargetIndices(
   }
   if (explicitTargetIndex !== undefined && Number.isInteger(explicitTargetIndex)) {
     const explicit = opponents[explicitTargetIndex];
-    if (explicit !== undefined && explicit.hp > 0) {
+    if (explicit != null && Number.isFinite(explicit.hp) && explicit.hp > 0) {
       return [explicitTargetIndex];
     }
   }
   if (rowTarget === 'back') {
-    const backIdx = opponents.findIndex((opp) => opp.hp > 0 && opp.row === 'back');
+    const backIdx = opponents.findIndex(
+      (opp) => opp != null && Number.isFinite(opp.hp) && opp.hp > 0 && opp.row === 'back',
+    );
     if (backIdx !== -1) {
       return [backIdx];
     }
   } else if (rowTarget === 'front') {
-    const frontIdx = opponents.findIndex((opp) => opp.hp > 0 && opp.row === 'front');
+    const frontIdx = opponents.findIndex(
+      (opp) => opp != null && Number.isFinite(opp.hp) && opp.hp > 0 && opp.row === 'front',
+    );
     if (frontIdx !== -1) {
       return [frontIdx];
     }
   }
-  const firstLiving = opponents.findIndex((opp) => opp.hp > 0);
+  const firstLiving = opponents.findIndex(
+    (opp) => opp != null && Number.isFinite(opp.hp) && opp.hp > 0,
+  );
   return firstLiving !== -1 ? [firstLiving] : [];
 }
 
@@ -307,7 +316,7 @@ function resolveRowWeightBp(
   const hasLivingFront =
     hasLivingFrontOverride !== undefined
       ? hasLivingFrontOverride
-      : defenders.some((u) => u.hp > 0 && u.row === 'front');
+      : defenders.some((u) => u != null && Number.isFinite(u.hp) && u.hp > 0 && u.row === 'front');
   if (!hasLivingFront) {
     return FRONT_ROW_DAMAGE_BP;
   }
@@ -623,7 +632,7 @@ export function executeStructuredSkillEffects(
         const pierceShield = eff.pierceShield === true;
         const livingTargetIndices = params.targetIndices.filter((idx) => {
           const u = opponents[idx];
-          return u !== undefined && u.hp > 0;
+          return u != null && Number.isFinite(u.hp) && u.hp > 0;
         });
         const targetDivisor = Math.max(1, livingTargetIndices.length);
         const baseEchoRatioBp =
@@ -634,7 +643,9 @@ export function executeStructuredSkillEffects(
             : 0;
         // Snapshot front-row presence & pre-wave rows once for the entire AoE wave so
         // mid-wave KO/promotion or target ordering cannot alter simultaneous back-row mitigation.
-        const waveHasLivingFront = opponents.some((u) => u.hp > 0 && u.row === 'front');
+        const waveHasLivingFront = opponents.some(
+          (u) => u != null && Number.isFinite(u.hp) && u.hp > 0 && u.row === 'front',
+        );
         const waveTargetRows = new Map<number, BattleRow>();
         for (const idx of livingTargetIndices) {
           const u = opponents[idx];
@@ -744,10 +755,13 @@ export function executeStructuredSkillEffects(
           eff.target === 'self'
             ? caster.hp > 0
             : eff.target === 'ally_all'
-              ? allies.some((a) => a.hp > 0)
+              ? allies.some((a) => a != null && Number.isFinite(a.hp) && a.hp > 0)
               : eff.target === 'enemy_all'
-                ? opponents.some((o) => o.hp > 0)
-                : params.targetIndices.some((oppIdx) => (opponents[oppIdx]?.hp ?? 0) > 0);
+                ? opponents.some((o) => o != null && Number.isFinite(o.hp) && o.hp > 0)
+                : params.targetIndices.some((oppIdx) => {
+                    const o = opponents[oppIdx];
+                    return o != null && Number.isFinite(o.hp) && o.hp > 0;
+                  });
         if (!hasLivingRecipient) {
           break;
         }
@@ -792,7 +806,9 @@ export function executeStructuredSkillEffects(
         const powerPerStack = clampInt(eff.powerPerStack, 1, 10000);
         const bonus = eff.bonusEffect ?? 'damage';
         // Snapshot front-line liveness & pre-wave rows once per wave so simultaneous AoE mitigation is order-independent.
-        const waveHasLivingFront = opponents.some((u) => u.hp > 0 && u.row === 'front');
+        const waveHasLivingFront = opponents.some(
+          (u) => u != null && Number.isFinite(u.hp) && u.hp > 0 && u.row === 'front',
+        );
         const waveTargetRows = new Map<number, BattleRow>();
         for (const idx of params.targetIndices) {
           const u = opponents[idx];
@@ -1133,10 +1149,10 @@ export function dischargePendingEcho(params: EchoDischargeParams): EchoDischarge
 
   const targetIdx =
     params.sourceSide === 'player'
-      ? opponents.findIndex((u) => u.hp > 0)
+      ? opponents.findIndex((u) => u != null && Number.isFinite(u.hp) && u.hp > 0)
       : params.activeIndex;
   const target = targetIdx >= 0 ? opponents[targetIdx] : undefined;
-  if (target === undefined || target.hp <= 0) {
+  if (target == null || !Number.isFinite(target.hp) || target.hp <= 0) {
     return {
       partyMembers: params.sourceSide === 'player' ? allies : opponents,
       enemies: params.sourceSide === 'player' ? opponents : allies,
