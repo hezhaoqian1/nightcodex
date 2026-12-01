@@ -25,6 +25,7 @@ import {
   type StorageLike,
 } from '../src/save/storage';
 import { ExploreScene } from '../src/scenes/ExploreScene';
+import { handleAttemptPact, isBossTargetEnemy } from '../src/sim/battle/combat';
 import { resolveRowTargetIndices } from '../src/sim/battle/effects';
 import {
   createRun,
@@ -35,6 +36,7 @@ import {
   type Direction,
   type EncounterNode,
   type Input,
+  type PactFactors,
   type RelicInstance,
   type RunState,
   type SimEvent,
@@ -872,6 +874,449 @@ describe('R44 Red-Team Audit Fixes (AUDIT-4, AUDIT-8, AUDIT-1)', () => {
       } finally {
         scene.dispose();
       }
+    });
+  });
+
+  describe('REAUDIT-1 [P1]: ExploreScene.persistProgressAfterStep sparse lastEvents guard', () => {
+    interface PersistSceneAccess {
+      persistRun: boolean;
+      persistMeta: boolean;
+      persistProgressAfterStep(prevState: RunState, nextState: RunState, input: Input): void;
+      dispose(): void;
+    }
+
+    it('handles sparse lastEvents ([null] and [{ type: moved }, null]) in persistProgressAfterStep without throwing', () => {
+      const baseRun = createRun(4431, {
+        starterParty: [{ speciesId: 'echo_eave' }],
+        content: CONTENT_PACK,
+        maxFloors: 5,
+      });
+      const movedEv: SimEvent = {
+        type: 'moved',
+        dir: 'right',
+        from: baseRun.dungeon.playerPos,
+        to: baseRun.dungeon.playerPos,
+        floor: baseRun.floor,
+      };
+      const pactEv: SimEvent = {
+        type: 'pact_resolved',
+        speciesId: 'corrode_moss',
+        succeeded: true,
+        chanceBp: 8000,
+        enraged: false,
+      };
+
+      const onlyNullState: RunState = {
+        ...baseRun,
+        tick: baseRun.tick + 1,
+        lastEvents: [null as unknown as SimEvent],
+      };
+      const movedThenNullState: RunState = {
+        ...baseRun,
+        tick: baseRun.tick + 2,
+        lastEvents: [movedEv, null as unknown as SimEvent],
+      };
+      const nullThenPactState: RunState = {
+        ...baseRun,
+        tick: baseRun.tick + 3,
+        lastEvents: [null as unknown as SimEvent, pactEv],
+      };
+
+      const scene = new ExploreScene() as unknown as PersistSceneAccess;
+      scene.persistRun = true;
+      scene.persistMeta = false;
+      try {
+        expect(() => {
+          scene.persistProgressAfterStep(baseRun, onlyNullState, { type: 'move', dir: 'right' });
+        }).not.toThrow();
+
+        expect(() => {
+          scene.persistProgressAfterStep(baseRun, movedThenNullState, { type: 'move', dir: 'right' });
+        }).not.toThrow();
+
+        expect(() => {
+          scene.persistProgressAfterStep(baseRun, nullThenPactState, { type: 'attempt_pact' });
+        }).not.toThrow();
+      } finally {
+        scene.dispose();
+      }
+    });
+  });
+
+  describe('REAUDIT-2 [P1]: ExploreScene prewarmFloorAssets, requestAttemptPact, and updatePresentationState sparse/null safety', () => {
+    interface Reaudit2SceneAccess {
+      isPreview: boolean;
+      runState: RunState | null;
+      currentVm: UiViewModel;
+      pactReplaceModal: {
+        open(opts: unknown): void;
+        isOpen(): boolean;
+        destroy(): void;
+      } | null;
+      foeTrailHpByUid: Map<string, number>;
+      pactReplacedMemberName: string | null;
+      prewarmFloorAssets(): void;
+      requestAttemptPact(): void;
+      dispatch(input: Input): void;
+      updatePresentationState(
+        input: Input,
+        prevState: RunState,
+        nextState: RunState,
+        prevBattleView: BattleView | null,
+        glideCarryoverSec?: number,
+      ): void;
+      dispose(): void;
+    }
+
+    it('guards sparse or non-array party.members in prewarmFloorAssets', () => {
+      const baseRun = createRun(4432, {
+        starterParty: [{ speciesId: 'echo_eave' }, { speciesId: 'corrode_moss' }],
+        content: CONTENT_PACK,
+        maxFloors: 5,
+      });
+      const hadDocument = Object.prototype.hasOwnProperty.call(globalThis, 'document');
+      const prevDocument = globalThis.document;
+      Object.defineProperty(globalThis, 'document', {
+        configurable: true,
+        writable: true,
+        value: {
+          addEventListener: () => {},
+          removeEventListener: () => {},
+          createElement: () => ({
+            width: 0,
+            height: 0,
+            getContext: () => null,
+          }),
+        },
+      });
+
+      const scene = new ExploreScene() as unknown as Reaudit2SceneAccess;
+      try {
+        scene.runState = {
+          ...baseRun,
+          party: {
+            ...baseRun.party,
+            members: [
+              null as unknown as CreatureInstance,
+              baseRun.party.members[1]!,
+            ],
+          },
+        };
+        expect(() => scene.prewarmFloorAssets()).not.toThrow();
+
+        scene.runState = {
+          ...baseRun,
+          party: {
+            ...baseRun.party,
+            members: null as unknown as readonly CreatureInstance[],
+          },
+        };
+        expect(() => scene.prewarmFloorAssets()).not.toThrow();
+      } finally {
+        try {
+          scene.dispose();
+        } finally {
+          if (hadDocument) {
+            Object.defineProperty(globalThis, 'document', {
+              configurable: true,
+              writable: true,
+              value: prevDocument,
+            });
+          } else {
+            Reflect.deleteProperty(globalThis, 'document');
+          }
+        }
+      }
+    });
+
+    it('guards sparse battle.enemies, null pactFactors, and null party members in requestAttemptPact (dispatch and picker paths)', () => {
+      const battleState = enterFloor1Battle(4433, ['echo_eave', 'corrode_moss', 'ember_candle']);
+      const validEnemy = battleState.battle!.enemies[0]!;
+      const vm = projectRunStateToViewModel(battleState, { content: CONTENT_PACK });
+
+      const scene = new ExploreScene() as unknown as Reaudit2SceneAccess;
+      const dispatchSpy = vi.spyOn(scene, 'dispatch').mockImplementation(() => {});
+      const openPickerSpy = vi.fn();
+      try {
+        scene.isPreview = false;
+        scene.pactReplaceModal = { open: openPickerSpy, isOpen: () => false, destroy: () => {} };
+
+        // 1. Dispatch path: sparse enemies [null, validEnemy], null pactFactors, null activeMember, no vm.battle
+        scene.currentVm = { ...vm, battle: null };
+        scene.runState = {
+          ...battleState,
+          party: {
+            ...battleState.party,
+            activeIndex: 0,
+            members: [
+              null as unknown as CreatureInstance,
+              battleState.party.members[1]!,
+              battleState.party.members[2]!,
+            ],
+          },
+          battle: {
+            ...battleState.battle!,
+            enemies: [null as unknown as CreatureInstance, validEnemy],
+            pactTargetUid: validEnemy.uid,
+            pactFactors: null as unknown as PactFactors,
+          },
+        };
+        expect(() => scene.requestAttemptPact()).not.toThrow();
+        expect(dispatchSpy).toHaveBeenCalledWith({ type: 'attempt_pact', targetIndex: 1 });
+
+        // 2. Fallback living enemy scan when pactTargetUid does not match any living foe
+        dispatchSpy.mockClear();
+        scene.runState = {
+          ...scene.runState,
+          battle: {
+            ...scene.runState.battle!,
+            pactTargetUid: 'nonexistent_uid',
+          },
+        };
+        expect(() => scene.requestAttemptPact()).not.toThrow();
+        expect(dispatchSpy).toHaveBeenCalledWith({ type: 'attempt_pact', targetIndex: 1 });
+
+        // 3. Picker open path: full party with null bench slot, sparse enemies, null pactFactors with undefined bindingView.chancePct
+        openPickerSpy.mockClear();
+        scene.currentVm = {
+          ...vm,
+          battle: vm.battle
+            ? {
+                ...vm.battle,
+                binding: vm.battle.binding
+                  ? {
+                      ...vm.battle.binding,
+                      conditionMet: true,
+                      chancePct: undefined as unknown as number,
+                    }
+                  : null,
+              }
+            : null,
+        };
+        scene.runState = {
+          ...battleState,
+          party: {
+            ...battleState.party,
+            activeIndex: 0,
+            maxSize: 3,
+            members: [
+              battleState.party.members[0]!,
+              null as unknown as CreatureInstance,
+              battleState.party.members[2]!,
+            ],
+          },
+          battle: {
+            ...battleState.battle!,
+            enemies: [null as unknown as CreatureInstance, validEnemy],
+            pactTargetUid: validEnemy.uid,
+            pactAttempts: 0,
+            maxPactAttempts: 2,
+            pactFactors: null as unknown as PactFactors,
+          },
+        };
+        expect(() => scene.requestAttemptPact()).not.toThrow();
+        expect(openPickerSpy).toHaveBeenCalledTimes(1);
+        expect(openPickerSpy).toHaveBeenCalledWith(
+          expect.objectContaining({
+            targetIndex: 1,
+            chancePct: 0,
+          }),
+        );
+      } finally {
+        scene.dispose();
+      }
+    });
+
+    it('guards sparse battle.enemies in updatePresentationState foe trail init and sparse party.members in pact_resolved', () => {
+      const battleState = enterFloor1Battle(4434, ['echo_eave', 'corrode_moss']);
+      const validEnemy = battleState.battle!.enemies[0]!;
+      const prevMember0 = battleState.party.members[0]!;
+      const prevMember1 = battleState.party.members[1]!;
+
+      const sparseBattleInitState: RunState = {
+        ...battleState,
+        battle: {
+          ...battleState.battle!,
+          enemies: [null as unknown as CreatureInstance, validEnemy],
+        },
+      };
+
+      const prevPactState: RunState = {
+        ...battleState,
+        party: {
+          ...battleState.party,
+          members: [null as unknown as CreatureInstance, prevMember0, prevMember1],
+        },
+      };
+      const newRecruit: CreatureInstance = {
+        ...validEnemy,
+        uid: 'ally_recruited_sparse',
+      };
+      const nextPactState: RunState = {
+        ...battleState,
+        tick: battleState.tick + 1,
+        phase: 'explore',
+        battle: null,
+        party: {
+          ...battleState.party,
+          members: [null as unknown as CreatureInstance, prevMember0, newRecruit],
+        },
+        lastEvents: [
+          {
+            type: 'pact_resolved',
+            speciesId: validEnemy.speciesId,
+            succeeded: true,
+            chanceBp: 9000,
+            enraged: false,
+          },
+        ],
+      };
+
+      const scene = new ExploreScene() as unknown as Reaudit2SceneAccess;
+      try {
+        // Foe trail init (prevBattleView = null, nextState.phase = 'battle', enemies = [null, validEnemy])
+        expect(() => {
+          scene.updatePresentationState(
+            { type: 'move', dir: 'right' },
+            { ...battleState, phase: 'explore', battle: null },
+            sparseBattleInitState,
+            null,
+            0,
+          );
+        }).not.toThrow();
+        expect(scene.foeTrailHpByUid.get(validEnemy.uid)).toBe(validEnemy.hp);
+
+        // pact_resolved with sparse prev/next party.members
+        expect(() => {
+          scene.updatePresentationState(
+            { type: 'attempt_pact' },
+            prevPactState,
+            nextPactState,
+            null,
+            0,
+          );
+        }).not.toThrow();
+        expect(scene.pactReplacedMemberName).not.toBeNull();
+      } finally {
+        scene.dispose();
+      }
+    });
+  });
+
+  describe('REAUDIT-3 [P2]: isBossTargetEnemy sparse boss slot & acquireExploreRelic sparse state.relics', () => {
+    it('recognizes boss target in sparse enemies:[null, bossEnemy] so handleAttemptPact enforces boss pact rules consistently with compacted state', () => {
+      const bossBattleState = enterFloor3Boss(4435, 'corrode_abyss', ['echo_eave', 'corrode_moss']);
+      expect(bossBattleState.battle?.isBoss).toBe(true);
+      const bossEnemy: CreatureInstance = {
+        ...bossBattleState.battle!.enemies[0]!,
+        shield: 12,
+      };
+
+      const sparseEnemies = [null as unknown as CreatureInstance, bossEnemy];
+      expect(isBossTargetEnemy(true, sparseEnemies, bossEnemy)).toBe(true);
+      expect(isBossTargetEnemy(true, [bossEnemy], bossEnemy)).toBe(true);
+      expect(isBossTargetEnemy(true, sparseEnemies, null)).toBe(false);
+
+      // Without explicit species bondCondition (content omitted), isBossTargetEnemy is the gate enforcing { kind: 'shield_broken' }.
+      // Sparse [null, bossEnemy] must match compacted [bossEnemy] and reject with pact_condition_not_met.
+      const sparseBossState: RunState = {
+        ...bossBattleState,
+        battle: {
+          ...bossBattleState.battle!,
+          isBoss: true,
+          enemies: sparseEnemies,
+          enemyShieldBroken: false,
+          brokenEnemyUids: [],
+          bossState: undefined,
+        },
+      };
+      const compactedBossState: RunState = {
+        ...sparseBossState,
+        battle: {
+          ...sparseBossState.battle!,
+          enemies: [bossEnemy],
+        },
+      };
+
+      const sparseRes = handleAttemptPact(
+        sparseBossState,
+        { type: 'attempt_pact' },
+        sparseBossState.tick + 1,
+      );
+      const compactedRes = handleAttemptPact(
+        compactedBossState,
+        { type: 'attempt_pact' },
+        compactedBossState.tick + 1,
+      );
+
+      expect(compactedRes.lastEvents).toEqual([
+        { type: 'action_ignored', inputType: 'attempt_pact', reason: 'pact_condition_not_met' },
+      ]);
+      expect(sparseRes.lastEvents).toEqual(compactedRes.lastEvents);
+    });
+
+    it('guards sparse relics:[null] and non-array relics:null when claiming a battle reward relic via choose_reward', () => {
+      const run = createRun(4436, {
+        starterParty: [{ speciesId: 'echo_eave' }],
+        content: CONTENT_PACK,
+        maxFloors: 5,
+        battleRewardMode: true,
+      });
+
+      const sparseRewardState: RunState = {
+        ...run,
+        battleRewardMode: true,
+        pendingBattleReward: {
+          encounterId: 'enc_reaudit3',
+          source: 'elite',
+          relicIds: ['ember_tinder'],
+        },
+        relics: [null as unknown as RelicInstance],
+      };
+
+      const claimed = step(
+        sparseRewardState,
+        { type: 'choose_reward', optionIndex: 0 },
+        CONTENT_PACK,
+      );
+      expect(claimed.pendingBattleReward).toBeUndefined();
+      expect(claimed.relics.some((r) => r != null && r.id === 'ember_tinder')).toBe(true);
+      expect(claimed.relics.every((r) => r != null)).toBe(true);
+      expect(claimed.lastEvents).toContainEqual({
+        type: 'battle_reward_claimed',
+        encounterId: 'enc_reaudit3',
+        source: 'elite',
+        relicId: 'ember_tinder',
+      });
+
+      // Already held after a null slot -> no throw, no duplicate
+      const alreadyHeldSparseState: RunState = {
+        ...sparseRewardState,
+        relics: [
+          null as unknown as RelicInstance,
+          { id: 'ember_tinder', active: true, charges: 0, maxCharges: null, triggeredCount: 0 },
+        ],
+      };
+      const claimedDuplicate = step(
+        alreadyHeldSparseState,
+        { type: 'choose_reward', optionIndex: 0 },
+        CONTENT_PACK,
+      );
+      expect(
+        claimedDuplicate.relics.filter((r) => r != null && r.id === 'ember_tinder'),
+      ).toHaveLength(1);
+
+      // Non-array relics -> no throw, cleanly grants relic
+      const nullRelicsState: RunState = {
+        ...sparseRewardState,
+        relics: null as unknown as readonly RelicInstance[],
+      };
+      const claimedFromNull = step(
+        nullRelicsState,
+        { type: 'choose_reward', optionIndex: 0 },
+        CONTENT_PACK,
+      );
+      expect(claimedFromNull.relics.map((r) => r.id)).toEqual(['ember_tinder']);
     });
   });
 });

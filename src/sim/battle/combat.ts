@@ -1717,7 +1717,7 @@ export function isBossTargetEnemy(
   enemies: readonly CreatureInstance[],
   targetEnemy: CreatureInstance | null,
 ): boolean {
-  return isBossBattle && targetEnemy !== null && enemies[0]?.uid === targetEnemy.uid;
+  return isBossBattle && targetEnemy != null && enemies.find((e) => e != null)?.uid === targetEnemy.uid;
 }
 
 export function computePactFactors(

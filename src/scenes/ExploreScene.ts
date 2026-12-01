@@ -3660,9 +3660,13 @@ export class ExploreScene extends Phaser.Scene {
     );
 
     // 3. Collect party + current floor encounter species (including dual-enemy partners & slots)
+    const partyMembersForPrewarm =
+      this.runState !== null && Array.isArray(this.runState.party?.members)
+        ? this.runState.party.members
+        : [];
     const floorTag =
       this.runState !== null
-        ? `${this.runState.seed}:${this.runState.floor}:${this.runState.party.members.map((m) => m.speciesId).join(',')}`
+        ? `${this.runState.seed}:${this.runState.floor}:${partyMembersForPrewarm.map((m) => m?.speciesId ?? '').join(',')}`
         : `preview:${this.previewScenario ?? 'none'}`;
     if (this.prewarmedFloorTag === floorTag) {
       return;
@@ -3688,7 +3692,10 @@ export class ExploreScene extends Phaser.Scene {
     };
 
     if (this.runState !== null) {
-      for (const member of this.runState.party.members) {
+      for (const member of partyMembersForPrewarm) {
+        if (member == null) {
+          continue;
+        }
         addSpeciesSpec(member.speciesId, 'right', false);
       }
       for (const enc of this.runState.dungeon.encounters) {
@@ -5712,15 +5719,15 @@ export class ExploreScene extends Phaser.Scene {
             }
             const byUid =
               battle.pactTargetUid !== null
-                ? battle.enemies.findIndex((e) => e.uid === battle.pactTargetUid && e.hp > 0)
+                ? battle.enemies.findIndex((e) => e != null && e.uid === battle.pactTargetUid && e.hp > 0)
                 : -1;
-            return byUid >= 0 ? byUid : battle.enemies.findIndex((e) => e.hp > 0);
+            return byUid >= 0 ? byUid : battle.enemies.findIndex((e) => e != null && e.hp > 0);
           })()
         : -1;
 
     const bindingView = this.currentVm.battle?.binding ?? null;
     const pactConditionMet =
-      bindingView !== null ? bindingView.conditionMet === true : battle?.pactFactors.conditionMet === true;
+      bindingView !== null ? bindingView.conditionMet === true : battle?.pactFactors?.conditionMet === true;
 
     const openPicker =
       battle !== null &&
@@ -5730,7 +5737,7 @@ export class ExploreScene extends Phaser.Scene {
         phase: state.phase,
         partySize: state.party.members.length,
         partyMaxSize: state.party.maxSize,
-        hasLivingActiveMember: activeMember !== undefined && activeMember.hp > 0,
+        hasLivingActiveMember: activeMember != null && activeMember.hp > 0,
         hasLivingEnemy: livingTargetIdx >= 0,
         pactConditionMet,
         pactAttempts: battle.pactAttempts,
@@ -5750,7 +5757,7 @@ export class ExploreScene extends Phaser.Scene {
     const partyViews = this.currentVm.party;
     const activeIdx = state.party.activeIndex;
     const recommendedSlotIndex = resolveRecommendedPactReplaceSlot(
-      state.party.members,
+      state.party.members.map((m) => m ?? { speciesId: '', hp: 0, maxHp: 1 }),
       activeIdx,
       SPECIES_RARITY_BY_ID,
     );
@@ -5758,7 +5765,7 @@ export class ExploreScene extends Phaser.Scene {
     const slots: PactReplaceSlotOption[] = partyViews.map((unit, idx) => {
       const simMember = state.party.members[idx];
       const isLivingActive =
-        idx === activeIdx && (simMember !== undefined ? simMember.hp > 0 : unit.hp > 0);
+        idx === activeIdx && (simMember != null ? simMember.hp > 0 : unit.hp > 0);
       return {
         slotIndex: idx,
         unit,
@@ -5774,7 +5781,7 @@ export class ExploreScene extends Phaser.Scene {
       '夜兽';
     const chancePct =
       bindingView?.chancePct ??
-      Math.max(0, Math.min(100, Math.round(battle.pactFactors.chanceBp / 100)));
+      Math.max(0, Math.min(100, Math.round((battle.pactFactors?.chanceBp ?? 0) / 100)));
 
     this.hud?.clearSkillInspect?.();
     this.clearHeldMovement();
@@ -6681,7 +6688,7 @@ export class ExploreScene extends Phaser.Scene {
       nextState.floor === prevState.floor &&
       nextState.lastEvents.length > 0 &&
       nextState.lastEvents.every(
-        (ev) => ev.type === 'move_blocked' || ev.type === 'action_ignored',
+        (ev) => ev != null && (ev.type === 'move_blocked' || ev.type === 'action_ignored'),
       );
 
     if (isNoOp) {
@@ -6713,22 +6720,23 @@ export class ExploreScene extends Phaser.Scene {
           nextState.phase === 'battle' ||
           nextState.lastEvents.some(
             (ev) =>
-              ev.type === 'shrine_claimed' ||
-              ev.type === 'sanctuary_entered' ||
-              ev.type === 'sanctuary_resolved' ||
-              ev.type === 'vault_entered' ||
-              ev.type === 'vault_resolved' ||
-              ev.type === 'altar_entered' ||
-              ev.type === 'altar_resolved' ||
-              ev.type === 'elite_trial_entered' ||
-              ev.type === 'elite_trial_resolved' ||
-              (nextState.secretRoomMode === true &&
-                (ev.type === 'secret_room_revealed' || ev.type === 'secret_room_claimed')) ||
-              ev.type === 'battle_reward_offered' ||
-              ev.type === 'battle_reward_claimed' ||
-              ev.type === 'battle_reward_skipped' ||
-              ev.type === 'floor_descended' ||
-              ev.type === 'pact_resolved',
+              ev != null &&
+              (ev.type === 'shrine_claimed' ||
+                ev.type === 'sanctuary_entered' ||
+                ev.type === 'sanctuary_resolved' ||
+                ev.type === 'vault_entered' ||
+                ev.type === 'vault_resolved' ||
+                ev.type === 'altar_entered' ||
+                ev.type === 'altar_resolved' ||
+                ev.type === 'elite_trial_entered' ||
+                ev.type === 'elite_trial_resolved' ||
+                (nextState.secretRoomMode === true &&
+                  (ev.type === 'secret_room_revealed' || ev.type === 'secret_room_claimed')) ||
+                ev.type === 'battle_reward_offered' ||
+                ev.type === 'battle_reward_claimed' ||
+                ev.type === 'battle_reward_skipped' ||
+                ev.type === 'floor_descended' ||
+                ev.type === 'pact_resolved'),
           );
         if (isCriticalRunTransition) {
           this.cancelPendingRunSave();
@@ -7015,6 +7023,9 @@ export class ExploreScene extends Phaser.Scene {
       this.foeTrailHpByUid.clear();
       this.foeTrailToneByUid.clear();
       for (const foe of nextState.battle.enemies) {
+        if (foe == null) {
+          continue;
+        }
         this.foeTrailHpByUid.set(foe.uid, safeInt(foe.hp, 0));
       }
       this.hasActiveFoeTrail = false;
@@ -7231,8 +7242,8 @@ export class ExploreScene extends Phaser.Scene {
         if (this.activeBattleEncounterId !== null) {
           this.pactedEncounterIds.add(this.activeBattleEncounterId);
         }
-        const nextUids = new Set(nextState.party.members.map((m) => m.uid));
-        const replaced = prevState.party.members.find((m) => !nextUids.has(m.uid));
+        const nextUids = new Set(nextState.party.members.filter((m) => m != null).map((m) => m.uid));
+        const replaced = prevState.party.members.find((m) => m != null && !nextUids.has(m.uid));
         if (replaced !== undefined) {
           const sp = CONTENT_PACK.species.find((s) => s.id === replaced.speciesId);
           this.pactReplacedMemberName = sp?.name ?? replaced.speciesId;

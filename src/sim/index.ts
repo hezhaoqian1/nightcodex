@@ -1135,16 +1135,17 @@ function acquireExploreRelic(
   readonly party: PartyState;
   readonly relics: readonly RelicInstance[];
 } {
-  const alreadyHeld = state.relics.some((r) => r.id === chosenId);
+  const existingRelics = Array.isArray(state.relics) ? state.relics : [];
+  const alreadyHeld = existingRelics.some((r) => r != null && r.id === chosenId);
   if (alreadyHeld) {
     return {
       dungeon: state.dungeon,
       party: state.party,
-      relics: state.relics,
+      relics: existingRelics,
     };
   }
   const nextRelics: readonly RelicInstance[] = [
-    ...state.relics,
+    ...existingRelics.filter((r): r is RelicInstance => r != null),
     {
       id: chosenId,
       active: true,
