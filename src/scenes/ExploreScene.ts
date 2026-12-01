@@ -68,7 +68,6 @@ import {
   fitBackFoeMiniTokens,
   formatExploreLeadSwapWhisper,
   hitTestBattleBackAllySlot,
-  interpolateStepGlide,
   isBattleOutroBlockedKey,
   loadStoredMotionMode,
   projectDomRectToCanvas,
@@ -427,6 +426,39 @@ const SCRATCH_DUNGEON_VIEWPORT_OPTS: {
   cameraX: 0,
   cameraY: 0,
 };
+
+const MAX_PENDING_BOSS_CEREMONIES = 8;
+
+interface ClanRibbonCueBuffer {
+  text0: string;
+  color0: string;
+  text1: string;
+  color1: string;
+  shownCount: number;
+  totalCues: number;
+}
+
+const SCRATCH_CLAN_RIBBON_CUES: ClanRibbonCueBuffer = {
+  text0: '',
+  color0: '',
+  text1: '',
+  color1: '',
+  shownCount: 0,
+  totalCues: 0,
+};
+
+function pushClanRibbonCue(buf: ClanRibbonCueBuffer, text: string, color: string): void {
+  buf.totalCues += 1;
+  if (buf.shownCount === 0) {
+    buf.text0 = text;
+    buf.color0 = color;
+    buf.shownCount = 1;
+  } else if (buf.shownCount === 1) {
+    buf.text1 = text;
+    buf.color1 = color;
+    buf.shownCount = 2;
+  }
+}
 
 const SCRATCH_BACK_SNIPE_TARGET_INPUT: {
   enemies: readonly UnitView[];
@@ -1691,6 +1723,7 @@ export class ExploreScene extends Phaser.Scene {
     readonly vm: UiViewModel;
     readonly prevBattleView: BattleView | null;
   } | null = null;
+  private readonly pendingBossCeremonies: Array<{ remainingSec: number; run: () => void }> = [];
   private readonly vmSource: UiViewModelSource;
 
   private runState: RunState | null;
@@ -1750,6 +1783,7 @@ export class ExploreScene extends Phaser.Scene {
       readonly linear: boolean;
     }
   >();
+  private readonly scratchPlayerVisualPos: { x: number; y: number } = { x: 0, y: 0 };
   private readonly scratchEncounterVisualPos: { x: number; y: number } = { x: 0, y: 0 };
   private readonly scratchPrevPos = new Map<string, Point2D>();
   private readonly scratchPrevElem = new Map<string, ElementId>();
@@ -3368,6 +3402,7 @@ export class ExploreScene extends Phaser.Scene {
     if (this.battleOutroRemainingSec > 0) {
       this.battleOutroRemainingSec = Math.max(0, this.battleOutroRemainingSec - dtSec);
       if (this.battleOutroRemainingSec <= 0) {
+        this.clearPendingBossCeremonies();
         this.clearBattleOutroState();
         this.vfx.clear();
         this.refreshViewModel();
@@ -3598,9 +3633,31 @@ export class ExploreScene extends Phaser.Scene {
     if (vfxWasActive && !vfxNowActive) {
       this.stageDirty = true;
     }
-    const bossStageWasActive = this.bossStageDirector.isActive();
+    const bossStageWasActive =
+      this.bossStageDirector.isActive() || this.pendingBossCeremonies.length > 0;
+    if (this.pendingBossCeremonies.length > 0) {
+      let firedPendingBossCeremony = false;
+      let writeIdx = 0;
+      const pendingCount = this.pendingBossCeremonies.length;
+      for (let i = 0; i < pendingCount; i += 1) {
+        const entry = this.pendingBossCeremonies[i]!;
+        entry.remainingSec -= dtSec;
+        if (entry.remainingSec <= 1e-6) {
+          firedPendingBossCeremony = true;
+          entry.run();
+        } else {
+          this.pendingBossCeremonies[writeIdx] = entry;
+          writeIdx += 1;
+        }
+      }
+      this.pendingBossCeremonies.length = writeIdx;
+      if (firedPendingBossCeremony) {
+        this.stageDirty = true;
+      }
+    }
     this.bossStageDirector.update(dtSec * 1000);
-    const bossStageActive = this.bossStageDirector.isActive();
+    const bossStageActive =
+      this.bossStageDirector.isActive() || this.pendingBossCeremonies.length > 0;
     if (bossStageWasActive && !bossStageActive) {
       this.stageDirty = true;
     }
@@ -3638,7 +3695,7 @@ export class ExploreScene extends Phaser.Scene {
         pactReplaceOpen: this.pactReplaceModal?.isOpen() === true,
         sanctuaryOpen:
           this.sanctuaryModal?.isOpen() === true || this.vaultOfferModal?.isOpen() === true,
-        reducedMotion: this.reducedMotion,
+        reducedMotion: this.reducedMotion || this.reducedStimulus,
         frameAccumSec: this.frameAccumSec,
         intervalSec: STAGE_FRAME_INTERVAL_SEC,
       })
@@ -4226,7 +4283,7 @@ export class ExploreScene extends Phaser.Scene {
   }
 
   private getAnimTimeSec(): number {
-    return this.reducedMotion ? 0 : this.elapsedSec;
+    return this.reducedMotion || this.reducedStimulus ? 0 : this.elapsedSec;
   }
 
   private unlockAudioIfNeeded(): void {
@@ -4565,6 +4622,7 @@ export class ExploreScene extends Phaser.Scene {
     this.railSpriteCache.clear();
     this.vfx.clear();
     this.bossStageDirector?.reset();
+    this.clearPendingBossCeremonies();
     this.battleEntrance.reset();
     this.battleEntranceExploreVm = null;
     this.battleEntranceExploreDungeonView = null;
@@ -4743,17 +4801,32 @@ export class ExploreScene extends Phaser.Scene {
   }
 
   private getCurrentPlayerVisualPos(fallback: Point): Point2D {
+    const out = this.scratchPlayerVisualPos;
     if (this.playerGlideFrom !== null && this.playerGlideTo !== null) {
-      return interpolateStepGlide(
-        this.playerGlideFrom,
-        this.playerGlideTo,
-        this.playerGlideElapsedSec,
-        this.playerGlideDurationSec,
-        false,
-        this.playerGlideLinear ? 'linear' : 'ease',
-      );
+      if (
+        !Number.isFinite(this.playerGlideElapsedSec) ||
+        !Number.isFinite(this.playerGlideDurationSec) ||
+        this.playerGlideDurationSec <= 0 ||
+        this.playerGlideElapsedSec >= this.playerGlideDurationSec
+      ) {
+        out.x = this.playerGlideTo.x;
+        out.y = this.playerGlideTo.y;
+        return out;
+      }
+      const t = clamp(this.playerGlideElapsedSec / this.playerGlideDurationSec, 0, 1);
+      let factor = t;
+      if (!this.playerGlideLinear) {
+        const inv = 1 - t;
+        const inv2 = inv * inv;
+        factor = 1 - inv2 * inv2 * inv;
+      }
+      out.x = this.playerGlideFrom.x + (this.playerGlideTo.x - this.playerGlideFrom.x) * factor;
+      out.y = this.playerGlideFrom.y + (this.playerGlideTo.y - this.playerGlideFrom.y) * factor;
+      return out;
     }
-    return { x: fallback.x, y: fallback.y };
+    out.x = fallback.x;
+    out.y = fallback.y;
+    return out;
   }
 
   private getEncounterVisualPos(encounterId: string, fallback: Point): Point2D {
@@ -5387,7 +5460,29 @@ export class ExploreScene extends Phaser.Scene {
     return null;
   }
 
+  private clearPendingBossCeremonies(): void {
+    if (Array.isArray(this.pendingBossCeremonies)) {
+      this.pendingBossCeremonies.length = 0;
+    }
+  }
+
+  private scheduleBossCeremony(delayMs: number, run: () => void): void {
+    if (!Number.isFinite(delayMs) || delayMs <= 0) {
+      run();
+      return;
+    }
+    const delaySec = Math.min(0.85, delayMs / 1000);
+    if (this.pendingBossCeremonies.length >= MAX_PENDING_BOSS_CEREMONIES) {
+      this.pendingBossCeremonies.shift();
+    }
+    this.pendingBossCeremonies.push({ remainingSec: delaySec, run });
+    this.stageDirty = true;
+  }
+
   private clearBattleOutroState(): void {
+    if (this.battleOutroView !== null || this.battleOutroRemainingSec > 0) {
+      this.clearPendingBossCeremonies();
+    }
     this.battleOutroView = null;
     this.battleOutroRemainingSec = 0;
     this.boundOutroConvergeRemainingSec = 0;
@@ -5671,6 +5766,7 @@ export class ExploreScene extends Phaser.Scene {
       }
       this.battleEntrance.reset();
       this.bossStageDirector.reset();
+      this.clearPendingBossCeremonies();
       this.battleEntranceExploreVm = null;
       this.battleEntranceExploreDungeonView = null;
       this.battleEntranceExploreSprites = [];
@@ -5696,7 +5792,7 @@ export class ExploreScene extends Phaser.Scene {
       const glideDurationSec =
         segDist > 1.001 ? PLAYER_STEP_GLIDE_SEC * segDist : PLAYER_STEP_GLIDE_SEC;
       this.playerWallBump = null;
-      this.playerGlideFrom = curVisual;
+      this.playerGlideFrom = { x: curVisual.x, y: curVisual.y };
       this.playerGlideTo = { ...nextState.dungeon.playerPos };
       this.playerGlideDurationSec = glideDurationSec;
       this.playerGlideElapsedSec = clamp(glideCarryoverSec, 0, glideDurationSec * 0.5);
@@ -5766,7 +5862,10 @@ export class ExploreScene extends Phaser.Scene {
       }
       this.hasActiveFoeTrail = false;
     } else {
-      this.foeTrailToneByUid.clear();
+      if (this.battleOutroView === null) {
+        this.foeTrailHpByUid.clear();
+        this.foeTrailToneByUid.clear();
+      }
       this.hasActiveFoeTrail = false;
     }
 
@@ -5914,6 +6013,7 @@ export class ExploreScene extends Phaser.Scene {
 
     if (prevState.phase !== 'battle' && nextState.phase === 'battle') {
       this.vfx.clear();
+      this.clearPendingBossCeremonies();
     }
 
     if (
@@ -5979,6 +6079,7 @@ export class ExploreScene extends Phaser.Scene {
         )
       ) {
         this.bossStageDirector.reset();
+        this.clearPendingBossCeremonies();
       }
       this.battleEntranceExploreVm = null;
       this.battleEntranceExploreDungeonView = null;
@@ -6495,9 +6596,17 @@ export class ExploreScene extends Phaser.Scene {
             ) {
               const fromPos = this.scratchPrevPos.get(nextPrimaryFoe.instanceId);
               const toPos = this.scratchNextPos.get(nextPrimaryFoe.instanceId);
+              const prevFoeHitDelayMs =
+                this.scratchLastHitDelayMsByUid.get(prevPrimaryFoe.instanceId) ?? 0;
+              const promoteDelayMs =
+                prevFoeHitDelayMs > 0
+                  ? (this.scratchDefeatDelayByUid.get(prevPrimaryFoe.instanceId) ??
+                    prevFoeHitDelayMs)
+                  : 0;
               this.vfx.triggerUnitSwap(nextPrimaryFoe.instanceId, 'in', {
                 ...(fromPos !== undefined ? { fromPos } : {}),
                 ...(toPos !== undefined ? { toPos } : {}),
+                ...(promoteDelayMs > 0 ? { delayMs: promoteDelayMs } : {}),
               });
             }
           }
@@ -6532,7 +6641,8 @@ export class ExploreScene extends Phaser.Scene {
               const details: string[] = [];
               if (ev.shieldGained > 0) details.push(`护盾 +${ev.shieldGained}`);
               if (ev.spdDelta > 0) details.push(`速度 +${ev.spdDelta}`);
-              this.bossStageDirector.triggerPhaseChange({
+              const bossPhaseDelayMs = this.scratchLastHitDelayMsByUid.get(ev.bossUid) ?? 0;
+              const phasePayload = {
                 fromPhase: ev.fromPhase,
                 toPhase: ev.toPhase,
                 phaseTitle: meta.phaseTitle,
@@ -6541,9 +6651,11 @@ export class ExploreScene extends Phaser.Scene {
                 viewportWidth: VIEWPORT.width,
                 viewportHeight: VIEWPORT.height,
                 seed: (state.seed ^ state.tick) >>> 0,
+              };
+              this.scheduleBossCeremony(bossPhaseDelayMs, () => {
+                this.bossStageDirector.triggerPhaseChange(phasePayload);
               });
               if (!playedBossGong) {
-                const bossPhaseDelayMs = this.scratchLastHitDelayMsByUid.get(ev.bossUid) ?? 0;
                 if (bossPhaseDelayMs > 0) {
                   this.audio.playCue('boss-gong', {
                     delaySec: Math.min(0.85, bossPhaseDelayMs / 1000),
@@ -6574,15 +6686,18 @@ export class ExploreScene extends Phaser.Scene {
                 'f3_abyss';
               const phase = state.battle?.bossState?.phase ?? prevBattleView?.bossStage?.phase ?? 1;
               const meta = getBossPresentationMeta(archId, phase, ev.ultimateId);
-              this.bossStageDirector.triggerChargeInterrupt({
+              const interruptDelayMs = this.scratchLastHitDelayMsByUid.get(ev.bossUid) ?? 0;
+              const interruptPayload = {
                 ultimateName: meta.ultimateName,
                 selfDamage: ev.selfDamage,
                 vulnerableApplied: ev.vulnerableApplied,
                 bossPos: BATTLE_STAGE_SLOTS.foeFront,
                 seed: (state.seed ^ state.tick) >>> 0,
+              };
+              this.scheduleBossCeremony(interruptDelayMs, () => {
+                this.bossStageDirector.triggerChargeInterrupt(interruptPayload);
               });
               if (!playedShieldBreakInStep) {
-                const interruptDelayMs = this.scratchLastHitDelayMsByUid.get(ev.bossUid) ?? 0;
                 if (interruptDelayMs > 0) {
                   this.audio.playCue('shield-break', {
                     delaySec: Math.min(0.85, interruptDelayMs / 1000),
@@ -6634,11 +6749,14 @@ export class ExploreScene extends Phaser.Scene {
                 (slot0Occupied
                   ? BATTLE_STAGE_SLOTS.foeBackSlots[1]
                   : BATTLE_STAGE_SLOTS.foeBackSlots[0]);
-              this.bossStageDirector.triggerSummonArrival({
-                speciesName: sp?.name ?? ev.speciesId,
-                slotPos,
-              });
               const summonDelayMs = this.scratchLastHitDelayMsByUid.get(ev.bossUid) ?? 0;
+              const summonPayload = {
+                speciesName: sp?.name ?? ev.speciesId,
+                slotPos: { x: slotPos.x, y: slotPos.y },
+              };
+              this.scheduleBossCeremony(summonDelayMs, () => {
+                this.bossStageDirector.triggerSummonArrival(summonPayload);
+              });
               if (summonDelayMs > 0) {
                 this.audio.playCue('unit-swap', {
                   delaySec: Math.min(0.85, summonDelayMs / 1000),
@@ -6663,18 +6781,21 @@ export class ExploreScene extends Phaser.Scene {
                     : undefined;
                 rewards.push(relicDef !== undefined ? `获赠「${relicDef.name}」` : '获赠遗物');
               }
-              this.bossStageDirector.triggerBossDefeated({
+              const bossDefeatCueDelayMs =
+                ev.outcome === 'pacted'
+                  ? Math.max(maxDefeatDelayMs, bindSuccessDelayMs)
+                  : maxDefeatDelayMs;
+              const defeatPayload = {
                 isFinalBoss: ev.floor >= state.maxFloors,
                 outcome: ev.outcome,
                 bossName: `${meta.bossTitle} · ${meta.bossName}`,
                 rewardSummary: rewards.join(' · '),
                 viewportWidth: VIEWPORT.width,
                 viewportHeight: VIEWPORT.height,
+              };
+              this.scheduleBossCeremony(bossDefeatCueDelayMs, () => {
+                this.bossStageDirector.triggerBossDefeated(defeatPayload);
               });
-              const bossDefeatCueDelayMs =
-                ev.outcome === 'pacted'
-                  ? Math.max(maxDefeatDelayMs, bindSuccessDelayMs)
-                  : maxDefeatDelayMs;
               if (bossDefeatCueDelayMs > 0) {
                 this.audio.playCue('unlock-chime', {
                   delaySec: Math.min(0.85, bossDefeatCueDelayMs / 1000),
@@ -6798,7 +6919,8 @@ export class ExploreScene extends Phaser.Scene {
                 anchorPos = { x: ax, y: ay };
               }
             }
-            this.vfx.triggerLevelUp(newLevel, anchorPos);
+            const levelUpDelayMs = ev.isBossFloor ? 420 : 0;
+            this.vfx.triggerLevelUp(newLevel, anchorPos, undefined, levelUpDelayMs);
             if (ev.isBossFloor) {
               this.audio.playCue('boss-gong');
             }
@@ -9611,24 +9733,13 @@ export class ExploreScene extends Phaser.Scene {
       return;
     }
 
-    let text0 = '';
-    let color0 = '';
-    let text1 = '';
-    let color1 = '';
-    let shownCount = 0;
-    let totalCues = 0;
-    const pushCue = (text: string, color: string): void => {
-      totalCues += 1;
-      if (shownCount === 0) {
-        text0 = text;
-        color0 = color;
-        shownCount = 1;
-      } else if (shownCount === 1) {
-        text1 = text;
-        color1 = color;
-        shownCount = 2;
-      }
-    };
+    const cues = SCRATCH_CLAN_RIBBON_CUES;
+    cues.text0 = '';
+    cues.color0 = '';
+    cues.text1 = '';
+    cues.color1 = '';
+    cues.shownCount = 0;
+    cues.totalCues = 0;
 
     // Priority order: active offense threat (Ember ATK boost) -> active corrode EOT -> active seal slow -> echo -> passive seal
     if (t.emberStacks > 0 || t.emberBonusPct > 0) {
@@ -9638,26 +9749,36 @@ export class ExploreScene extends Phaser.Scene {
             ? `烬×${t.emberStacks}·攻+${t.emberBonusPct}%`
             : `烬×${t.emberStacks}`
           : `燃势·攻+${t.emberBonusPct}%`;
-      pushCue(label, PALETTE.clanEmber);
+      pushClanRibbonCue(cues, label, PALETTE.clanEmber);
     }
     if (t.corrodeStacks > 0) {
       const shredTag = t.corrodeDefShred > 0 ? `·破甲-${t.corrodeDefShred}` : '';
-      pushCue(`蚀×${t.corrodeStacks}${shredTag}·末-${t.corrodeEotDamage}`, PALETTE.clanCorrode);
+      pushClanRibbonCue(
+        cues,
+        `蚀×${t.corrodeStacks}${shredTag}·末-${t.corrodeEotDamage}`,
+        PALETTE.clanCorrode,
+      );
     }
     if (t.sealStacks > 0 && t.sealSlow > 0) {
-      pushCue(`印×${t.sealStacks}·缓-${t.sealSlow}`, PALETTE.amberBright);
+      pushClanRibbonCue(cues, `印×${t.sealStacks}·缓-${t.sealSlow}`, PALETTE.amberBright);
     }
     if (t.pendingEcho > 0) {
-      pushCue(`◎余响 ${t.pendingEcho}`, PALETTE.clanEcho);
+      pushClanRibbonCue(cues, `◎余响 ${t.pendingEcho}`, PALETTE.clanEcho);
     } else if (t.echoStacks > 0) {
-      pushCue(`鸣×${t.echoStacks}·引爆`, PALETTE.clanEcho);
+      pushClanRibbonCue(cues, `鸣×${t.echoStacks}·引爆`, PALETTE.clanEcho);
     }
     if (t.sealStacks > 0 && t.sealSlow === 0) {
-      pushCue(`印×${t.sealStacks}(3层缓)`, PALETTE.clanSeal);
+      pushClanRibbonCue(cues, `印×${t.sealStacks}(3层缓)`, PALETTE.clanSeal);
     }
+    const shownCount = cues.shownCount;
     if (shownCount === 0) {
       return;
     }
+    const text0 = cues.text0;
+    const color0 = cues.color0;
+    const text1 = cues.text1;
+    const color1 = cues.color1;
+    const totalCues = cues.totalCues;
 
     // Place foe front-row ribbon directly beneath foePrimaryPlate (y=199..219, wide-open sky)
     // and ally front-row ribbon in a single horizontal row cleanly above .nc-binding-bar (y=396..416).
@@ -10978,6 +11099,7 @@ export class ExploreScene extends Phaser.Scene {
     this.codexModal?.destroy();
     this.codexModal = null;
     this.bossStageDirector.reset();
+    this.clearPendingBossCeremonies();
     this.battleEntrance.reset();
     this.battleEntranceExploreVm = null;
     this.battleEntranceExploreDungeonView = null;
@@ -11017,8 +11139,17 @@ export class ExploreScene extends Phaser.Scene {
     SCRATCH_STATUS_AURA_UNDERLAY.clanTelemetry = undefined;
     SCRATCH_STATUS_AURA_OVERLAY.statuses = undefined;
     SCRATCH_STATUS_AURA_OVERLAY.clanTelemetry = undefined;
+    SCRATCH_CLAN_RIBBON_CUES.text0 = '';
+    SCRATCH_CLAN_RIBBON_CUES.color0 = '';
+    SCRATCH_CLAN_RIBBON_CUES.text1 = '';
+    SCRATCH_CLAN_RIBBON_CUES.color1 = '';
+    SCRATCH_CLAN_RIBBON_CUES.shownCount = 0;
+    SCRATCH_CLAN_RIBBON_CUES.totalCues = 0;
     this.pendingBattleStartFeedback = null;
     this.clearBattleOutroState();
+    this.foeTrailHpByUid.clear();
+    this.foeTrailToneByUid.clear();
+    this.hasActiveFoeTrail = false;
     this.relicToast = null;
     this.relicToastRemainingSec = 0;
     this.chasingTrails.clear();

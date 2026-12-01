@@ -403,10 +403,21 @@ interface SceneInternals {
   bossStageDirector: BossStageDirector;
   audio: NightcodexAudio;
   elapsedSec: number;
+  frameAccumSec: number;
   stageDirty: boolean;
   reducedMotion: boolean;
   reducedStimulus: boolean;
+  playerGlideFrom: Point2D | null;
+  playerGlideTo: Point2D | null;
+  playerGlideElapsedSec: number;
+  playerGlideDurationSec: number;
+  playerGlideLinear: boolean;
   playerWallBump: { dx: number; dy: number; elapsedSec: number; durationSec: number } | null;
+  pendingBossCeremonies: Array<{ remainingSec: number; run: () => void }>;
+  scheduleBossCeremony(delayMs: number, run: () => void): void;
+  getAnimTimeSec(): number;
+  getCurrentPlayerVisualPos(fallback: { readonly x: number; readonly y: number }): Point2D;
+  teardownResources(disposeAudio: boolean): void;
   encounterGlides: Map<
     string,
     {
@@ -1324,6 +1335,7 @@ describe('ExploreScene FX/Audio/StatusAura Wiring & Audit Fixes (P1-3.1, P2-1.2,
       scene.triggerFeedbackForStep(leveledState, scene.currentVm, null);
       expect(levelUpVfxSpy).toHaveBeenCalledTimes(1);
       expect(levelUpVfxSpy.mock.calls[0]?.[0]).toBe(4);
+      expect(levelUpVfxSpy.mock.calls[0]?.[3]).toBe(0);
       const anchor = levelUpVfxSpy.mock.calls[0]?.[1];
       expect(anchor).toBeDefined();
       expect(Number.isFinite(anchor!.x)).toBe(true);
@@ -1350,7 +1362,7 @@ describe('ExploreScene FX/Audio/StatusAura Wiring & Audit Fixes (P1-3.1, P2-1.2,
       });
       expect(vfxDrawSpy).not.toHaveBeenCalled();
 
-      // 4) Boss floor descent plays boss-gong + delayed playLevelUpCue(0.42) [P1-4.3]
+      // 4) Boss floor descent plays boss-gong + delayed playLevelUpCue(0.42) [P1-4.3] & delayed triggerLevelUp(..., 420) [P2-3]
       levelUpVfxSpy.mockClear();
       levelUpAudioSpy.mockClear();
       cueSpy.mockClear();
@@ -1361,6 +1373,7 @@ describe('ExploreScene FX/Audio/StatusAura Wiring & Audit Fixes (P1-3.1, P2-1.2,
       };
       scene.triggerFeedbackForStep(bossFloorState, scene.currentVm, null);
       expect(levelUpVfxSpy).toHaveBeenCalledTimes(1);
+      expect(levelUpVfxSpy.mock.calls[0]?.[3]).toBe(420);
       expect(cueSpy).toHaveBeenCalledWith('boss-gong');
       expect(levelUpAudioSpy).toHaveBeenCalledWith(0.42);
 
@@ -3168,6 +3181,582 @@ describe('ExploreScene FX/Audio/StatusAura Wiring & Audit Fixes (P1-3.1, P2-1.2,
       const gongCall = cueSpy.mock.calls.find(([cue]) => cue === 'boss-gong');
       expect(gongCall).toBeDefined();
       expect((gongCall?.[1] as { delaySec?: number } | undefined)?.delaySec).toBeCloseTo(0.2, 5);
+    } finally {
+      scene.dispose();
+    }
+  });
+
+  // ---------------------------------------------------------------------------
+  // 22. [P1-2] OS prefers-reduced-motion: reduce (reducedMotion=false, reducedStimulus=true) freezes idle animTime & 24fps idle redraws
+  // ---------------------------------------------------------------------------
+  it('[P1-2] freezes getAnimTimeSec() at 0 and suppresses 24fps idle stage redraws under OS reducedStimulus while keeping spatial walk glides and normal battleEntrance active', () => {
+    // (a) Default full mode (reducedMotion=false, reducedStimulus=false): advances animTime & performs idle redraws
+    const fullScene = createBootedScene({ osReducedMotion: false });
+    try {
+      expect(fullScene.reducedMotion).toBe(false);
+      expect(fullScene.reducedStimulus).toBe(false);
+      fullScene.stageDirty = false;
+      fullScene.frameAccumSec = 0;
+      const fullRedrawSpy = vi.spyOn(fullScene, 'redrawStage');
+      for (let i = 1; i <= 10; i += 1) {
+        fullScene.update(i * 30, 30);
+      }
+      expect(fullScene.getAnimTimeSec()).toBeGreaterThan(0);
+      expect(fullRedrawSpy).toHaveBeenCalled();
+    } finally {
+      fullScene.dispose();
+    }
+
+    // (b) OS prefers-reduced-motion: reduce (reducedMotion=false, reducedStimulus=true)
+    const osScene = createBootedScene({ osReducedMotion: true });
+    try {
+      expect(osScene.reducedMotion).toBe(false);
+      expect(osScene.reducedStimulus).toBe(true);
+      osScene.stageDirty = false;
+      osScene.frameAccumSec = 0;
+      const osRedrawSpy = vi.spyOn(osScene, 'redrawStage');
+      for (let i = 1; i <= 10; i += 1) {
+        osScene.update(i * 30, 30);
+      }
+      // Sinusoidal idle time frozen at 0 and zero idle redraws when no active VFX or step glides
+      expect(osScene.elapsedSec).toBeGreaterThan(0);
+      expect(osScene.getAnimTimeSec()).toBe(0);
+      expect(osRedrawSpy).not.toHaveBeenCalled();
+
+      // Active spatial walk glide STILL redraws smoothly even under reducedStimulus
+      osScene.playerGlideFrom = { x: 2, y: 2 };
+      osScene.playerGlideTo = { x: 3, y: 2 };
+      osScene.playerGlideElapsedSec = 0;
+      osScene.playerGlideDurationSec = 0.14;
+      osScene.frameAccumSec = 0;
+      osScene.update(1000, 30);
+      expect(osRedrawSpy).toHaveBeenCalled();
+
+      // battleEntrance.start stays strictly on this.reducedMotion (NOT reducedStimulus)
+      const src = fs.readFileSync(
+        path.resolve(process.cwd(), 'src/scenes/ExploreScene.ts'),
+        'utf8',
+      );
+      const startIdx = src.indexOf('this.battleEntrance.start({');
+      expect(startIdx).toBeGreaterThan(-1);
+      const startSlice = src.slice(startIdx, startIdx + 240);
+      expect(startSlice).toContain('reducedMotion: this.reducedMotion,');
+      expect(startSlice).not.toContain('reducedStimulus');
+    } finally {
+      osScene.dispose();
+    }
+  });
+
+  // ---------------------------------------------------------------------------
+  // 23. [P1-3] Delayed Boss stage visual ceremonies align to combat/bind beats with bounded zero-leak lifecycle cleanup
+  // ---------------------------------------------------------------------------
+  it('[P1-3] delays boss_phase_changed, boss_charge_interrupted, boss_summoned, and boss_defeated visual ceremonies to match audio/bind beats, runs Beat-0 synchronously, enforces bounded cap, and cleans up on battle lifecycle transitions', () => {
+    const scene = createBootedScene();
+    try {
+      const runBase = createRun(131, {
+        starterParty: [{ speciesId: 'echo_eave' }],
+        content: CONTENT_PACK,
+      });
+
+      // (a) Beat-0 (delayMs === 0) fires synchronously immediately
+      const phaseSpy = vi.spyOn(scene.bossStageDirector, 'triggerPhaseChange');
+      const interruptSpy = vi.spyOn(scene.bossStageDirector, 'triggerChargeInterrupt');
+      const summonSpy = vi.spyOn(scene.bossStageDirector, 'triggerSummonArrival');
+      const defeatSpy = vi.spyOn(scene.bossStageDirector, 'triggerBossDefeated');
+
+      const beat0Battle = makeBattleView({ isBoss: true, recentEvents: [] });
+      scene.triggerFeedbackForStep(
+        {
+          ...runBase,
+          tick: 40,
+          phase: 'battle',
+          lastEvents: [
+            {
+              type: 'boss_phase_changed',
+              bossUid: 'f0',
+              archetypeId: 'f3_abyss',
+              fromPhase: 1,
+              toPhase: 2,
+              shieldGained: 18,
+              spdDelta: 1,
+            },
+          ],
+        },
+        { ...scene.currentVm, phase: 'battle', battle: beat0Battle },
+        beat0Battle,
+      );
+      expect(phaseSpy).toHaveBeenCalledTimes(1);
+      expect(scene.bossStageDirector.isActive()).toBe(true);
+      expect(scene.pendingBossCeremonies.length).toBe(0);
+
+      // (b) Beat-1 delayed hit on boss ('f0', 200ms) -> phase/interrupt/summon fire at 200ms, boss_defeated (slain) fires at 235ms
+      scene.bossStageDirector.reset();
+      phaseSpy.mockClear();
+      interruptSpy.mockClear();
+      summonSpy.mockClear();
+      defeatSpy.mockClear();
+
+      const delayedBossBattle = makeBattleView({
+        isBoss: true,
+        recentEvents: [
+          { id: 'd_b0', kind: 'hit', sourceId: 'f0', targetId: 'a0', value: 10, effectiveness: 'neutral', label: '10' },
+          { id: 'd_b1', kind: 'hit', sourceId: 'a0', targetId: 'f0', value: 28, effectiveness: 'advantage', label: '28' },
+        ],
+      });
+      const delayedBossEvents: SimEvent[] = [
+        {
+          type: 'boss_phase_changed',
+          bossUid: 'f0',
+          archetypeId: 'f3_abyss',
+          fromPhase: 1,
+          toPhase: 2,
+          shieldGained: 18,
+          spdDelta: 1,
+        },
+        {
+          type: 'boss_charge_interrupted',
+          bossUid: 'f0',
+          ultimateId: 'abyss_deluge',
+          reason: 'shield_break',
+          selfDamage: 12,
+          weaknessApplied: 1,
+          vulnerableApplied: 1,
+        },
+        {
+          type: 'boss_summoned',
+          bossUid: 'f0',
+          summonedUid: 'f1',
+          speciesId: 'corrode_moss',
+          row: 'back',
+          scaleBp: 7200,
+        },
+        { type: 'unit_fainted', uid: 'f0', side: 'enemy' },
+        {
+          type: 'boss_defeated',
+          bossUid: 'f0',
+          archetypeId: 'f3_abyss',
+          floor: 3,
+          finalPhase: 2,
+          outcome: 'slain',
+          partyHealAmount: 24,
+          relicRewardGranted: false,
+        },
+      ];
+      scene.triggerFeedbackForStep(
+        { ...runBase, tick: 41, phase: 'battle', lastEvents: delayedBossEvents },
+        { ...scene.currentVm, phase: 'battle', battle: delayedBossBattle },
+        delayedBossBattle,
+      );
+
+      // At t = 0ms: none of the 4 delayed ceremonies have fired yet
+      expect(phaseSpy).not.toHaveBeenCalled();
+      expect(interruptSpy).not.toHaveBeenCalled();
+      expect(summonSpy).not.toHaveBeenCalled();
+      expect(defeatSpy).not.toHaveBeenCalled();
+      expect(scene.bossStageDirector.isActive()).toBe(false);
+      expect(scene.pendingBossCeremonies.length).toBe(4);
+
+      // Advance 150ms (3x50ms): still queued; update() keeps redrawing on static victory phase too
+      scene.currentVm = { ...scene.currentVm, phase: 'victory', battle: null };
+      scene.stageDirty = false;
+      scene.frameAccumSec = 0;
+      const redrawSpy = vi.spyOn(scene, 'redrawStage');
+      scene.update(1050, 50);
+      scene.update(1100, 50);
+      scene.update(1150, 50);
+      expect(redrawSpy).toHaveBeenCalled();
+      expect(phaseSpy).not.toHaveBeenCalled();
+      expect(interruptSpy).not.toHaveBeenCalled();
+      expect(summonSpy).not.toHaveBeenCalled();
+      expect(defeatSpy).not.toHaveBeenCalled();
+
+      // Advance +50ms -> t = 200ms: phase, interrupt, summon fire; boss_defeated (235ms) waits 35ms more
+      scene.update(1200, 50);
+      expect(phaseSpy).toHaveBeenCalledTimes(1);
+      expect(interruptSpy).toHaveBeenCalledTimes(1);
+      expect(summonSpy).toHaveBeenCalledTimes(1);
+      expect(defeatSpy).not.toHaveBeenCalled();
+      expect(scene.pendingBossCeremonies.length).toBe(1);
+
+      // Advance +50ms -> t = 250ms: boss_defeated fires cleanly
+      scene.update(1250, 50);
+      expect(defeatSpy).toHaveBeenCalledTimes(1);
+      expect(scene.pendingBossCeremonies.length).toBe(0);
+      expect(scene.bossStageDirector.isActive()).toBe(true);
+      redrawSpy.mockRestore();
+
+      // (c) Pacted boss_defeated during 1.18s battle outro: fires at 440ms (NOT wiped prematurely before outro expires)
+      scene.bossStageDirector.reset();
+      defeatSpy.mockClear();
+      const pactBattle = makeBattleView({
+        isBoss: true,
+        recentEvents: [
+          { id: 'p_0', kind: 'bind_attempt', sourceId: null, targetId: 'f0', value: null, effectiveness: null, label: '结契' },
+          { id: 'p_1', kind: 'bind_success', sourceId: null, targetId: null, value: null, effectiveness: null, label: '结契成功' },
+        ],
+      });
+      const pactEvents: SimEvent[] = [
+        { type: 'pact_attempted', speciesId: 'corrode_abyss', targetUid: 'f0', chanceBp: 8000 },
+        { type: 'pact_resolved', speciesId: 'corrode_abyss', succeeded: true, chanceBp: 8000, enraged: false },
+        {
+          type: 'boss_defeated',
+          bossUid: 'f0',
+          archetypeId: 'f3_abyss',
+          floor: 3,
+          finalPhase: 2,
+          outcome: 'pacted',
+          partyHealAmount: 20,
+          relicRewardGranted: false,
+        },
+      ];
+      const prevBattleRun: RunState = { ...runBase, tick: 42, phase: 'battle', battle: null };
+      const postPactRun: RunState = { ...runBase, tick: 43, phase: 'explore', battle: null, lastEvents: pactEvents };
+      scene.updatePresentationState({ type: 'attempt_pact' }, prevBattleRun, postPactRun, pactBattle);
+      scene.triggerFeedbackForStep(
+        postPactRun,
+        { ...scene.currentVm, phase: 'explore', battle: null },
+        pactBattle,
+      );
+      expect(scene.battleOutroRemainingSec).toBeGreaterThan(0.8);
+      expect(defeatSpy).not.toHaveBeenCalled();
+      expect(scene.pendingBossCeremonies.length).toBe(1);
+
+      // Advance 400ms (8x50ms): still waiting for 440ms bind_success beat
+      for (let i = 1; i <= 8; i += 1) {
+        scene.update(2000 + i * 50, 50);
+      }
+      expect(defeatSpy).not.toHaveBeenCalled();
+      expect(scene.battleOutroRemainingSec).toBeGreaterThan(0);
+
+      // Advance +50ms -> t = 450ms: fires right on bind_success beat
+      scene.update(2450, 50);
+      expect(defeatSpy).toHaveBeenCalledTimes(1);
+      expect(scene.pendingBossCeremonies.length).toBe(0);
+
+      // (d) Bounded cap MAX_PENDING_BOSS_CEREMONIES = 8 (evicts oldest)
+      const firedTags: number[] = [];
+      for (let i = 0; i < 10; i += 1) {
+        const tag = i;
+        scene.scheduleBossCeremony(200, () => {
+          firedTags.push(tag);
+        });
+      }
+      expect(scene.pendingBossCeremonies.length).toBe(8);
+      for (let i = 1; i <= 5; i += 1) {
+        scene.update(3000 + i * 50, 50);
+      }
+      expect(firedTags).toEqual([2, 3, 4, 5, 6, 7, 8, 9]);
+
+      // (e) Lifecycle cleanup: flee, new battle start, explore->explore preservation, outro expiry, launchHubRun, dispose
+      // 1. explore->explore move WITHOUT active outro must NOT wipe pending boss_defeated
+      scene.clearBattleOutroState();
+      scene.scheduleBossCeremony(300, () => {});
+      scene.updatePresentationState(
+        { type: 'move', dir: 'right' },
+        { ...runBase, tick: 50, phase: 'explore', battle: null, lastEvents: [] },
+        { ...runBase, tick: 51, phase: 'explore', battle: null, lastEvents: [] },
+        null,
+      );
+      expect(scene.pendingBossCeremonies.length).toBe(1);
+
+      // 2. Fleeing battle (battle -> explore with fled) clears pending ceremonies
+      scene.updatePresentationState(
+        { type: 'flee' },
+        { ...runBase, tick: 52, phase: 'battle', battle: null, lastEvents: [] },
+        { ...runBase, tick: 53, phase: 'explore', battle: null, lastEvents: [{ type: 'fled', succeeded: true, hostilityDelta: 0 }] },
+        beat0Battle,
+      );
+      expect(scene.pendingBossCeremonies.length).toBe(0);
+
+      // 3. Entering a new battle (explore -> battle) clears pending ceremonies
+      scene.scheduleBossCeremony(300, () => {});
+      scene.updatePresentationState(
+        { type: 'move', dir: 'right' },
+        { ...runBase, tick: 54, phase: 'explore', battle: null, lastEvents: [] },
+        { ...runBase, tick: 55, phase: 'battle', battle: null, lastEvents: [] },
+        null,
+      );
+      expect(scene.pendingBossCeremonies.length).toBe(0);
+
+      // 4. Outro expiry in update() clears stale pending ceremonies
+      scene.battleOutroView = beat0Battle;
+      scene.battleOutroRemainingSec = 0.04;
+      scene.scheduleBossCeremony(500, () => {});
+      scene.update(4000, 50);
+      expect(scene.pendingBossCeremonies.length).toBe(0);
+
+      // 5. launchHubRun() clears pending ceremonies
+      scene.scheduleBossCeremony(300, () => {});
+      scene.launchHubRun({ ensureMeta: false, seedOverride: 20261209 });
+      expect(scene.pendingBossCeremonies.length).toBe(0);
+
+      // 6. teardownResources() / dispose() clears pending ceremonies
+      scene.scheduleBossCeremony(300, () => {});
+      scene.teardownResources(false);
+      expect(scene.pendingBossCeremonies.length).toBe(0);
+    } finally {
+      scene.dispose();
+    }
+  });
+
+  // ---------------------------------------------------------------------------
+  // 24. [P1-4a] Promoted back-foe swap glide carries front-foe defeat delayMs
+  // ---------------------------------------------------------------------------
+  it('[P1-4a] forwards defeated front-foe defeatDelayMs into promoted back-foe vfx.triggerUnitSwap while omitting delayMs when no front foe fainted', () => {
+    const scene = createBootedScene();
+    try {
+      const swapSpy = vi.spyOn(scene.vfx, 'triggerUnitSwap');
+      const runBase = createRun(132, {
+        starterParty: [{ speciesId: 'echo_eave' }],
+        content: CONTENT_PACK,
+      });
+
+      const prevFoeFront = makeUnit({ instanceId: 'f0', side: 'foe', row: 'front', hp: 18, isActive: true });
+      const prevFoeBack = makeUnit({ instanceId: 'f1', side: 'foe', row: 'back', hp: 60, isActive: false });
+      const prevBattle = makeBattleView({ foes: [prevFoeFront, prevFoeBack] });
+
+      // (a) Beat-1 lethal hit on f0 (motionDelayMs = 200 -> defeatDelayMs = 235): f1 promotes with delayMs: 235
+      const nextFoeDead = { ...prevFoeFront, hp: 0, row: 'back' as const, isActive: false };
+      const nextFoePromoted = { ...prevFoeBack, row: 'front' as const, isActive: true };
+      const nextBattleBeat1 = makeBattleView({
+        foes: [nextFoePromoted, nextFoeDead],
+        recentEvents: [
+          { id: 'p14_b0', kind: 'hit', sourceId: 'f0', targetId: 'a0', value: 8, effectiveness: 'neutral', label: '8' },
+          { id: 'p14_b1', kind: 'hit', sourceId: 'a0', targetId: 'f0', value: 24, effectiveness: 'advantage', label: '24' },
+        ],
+      });
+      scene.triggerFeedbackForStep(
+        {
+          ...runBase,
+          tick: 60,
+          phase: 'battle',
+          lastEvents: [{ type: 'unit_fainted', uid: 'f0', side: 'enemy' }],
+        },
+        { ...scene.currentVm, phase: 'battle', battle: nextBattleBeat1 },
+        prevBattle,
+      );
+      expect(swapSpy).toHaveBeenCalledWith(
+        'f1',
+        'in',
+        expect.objectContaining({
+          fromPos: expect.objectContaining({ x: expect.any(Number), y: expect.any(Number) }),
+          toPos: expect.objectContaining({ x: expect.any(Number), y: expect.any(Number) }),
+          delayMs: 235,
+        }),
+      );
+
+      // (b) Beat-0 lethal hit on f0 (motionDelayMs = 0): f1 promotes immediately (delayMs omitted, preserving locked [R6-Bug3])
+      swapSpy.mockClear();
+      const nextBattleBeat0 = makeBattleView({
+        foes: [nextFoePromoted, nextFoeDead],
+        recentEvents: [
+          { id: 'p14_0', kind: 'hit', sourceId: 'a0', targetId: 'f0', value: 24, effectiveness: 'advantage', label: '24' },
+        ],
+      });
+      scene.triggerFeedbackForStep(
+        {
+          ...runBase,
+          tick: 61,
+          phase: 'battle',
+          lastEvents: [{ type: 'unit_fainted', uid: 'f0', side: 'enemy' }],
+        },
+        { ...scene.currentVm, phase: 'battle', battle: nextBattleBeat0 },
+        prevBattle,
+      );
+      expect(swapSpy).toHaveBeenCalledTimes(1);
+      expect(swapSpy.mock.calls[0]?.[2]?.delayMs).toBeUndefined();
+
+      // (c) No unit_fainted (voluntary swap on a non-lethal step): delayMs is omitted
+      swapSpy.mockClear();
+      const nextBattleVoluntary = makeBattleView({
+        foes: [nextFoePromoted, { ...prevFoeFront, row: 'back', isActive: false }],
+        recentEvents: [
+          { id: 'p14_vol', kind: 'hit', sourceId: 'a0', targetId: 'f0', value: 5, effectiveness: 'neutral', label: '5' },
+        ],
+      });
+      scene.triggerFeedbackForStep(
+        { ...runBase, tick: 62, phase: 'battle', lastEvents: [] },
+        { ...scene.currentVm, phase: 'battle', battle: nextBattleVoluntary },
+        prevBattle,
+      );
+      expect(swapSpy).toHaveBeenCalledTimes(1);
+      expect(swapSpy.mock.calls[0]?.[2]?.delayMs).toBeUndefined();
+    } finally {
+      scene.dispose();
+    }
+  });
+
+  // ---------------------------------------------------------------------------
+  // 25. [P2-4] Zero per-frame allocations in getCurrentPlayerVisualPos & drawUnitClanTelemetryRibbon
+  // ---------------------------------------------------------------------------
+  it('[P2-4] reuses a single scratch Point2D in getCurrentPlayerVisualPos without aliasing playerGlideFrom, and eliminates per-frame pushCue closure in drawUnitClanTelemetryRibbon', () => {
+    const scene = createBootedScene();
+    try {
+      // 1) Stationary & gliding calls return the exact same scratch Point2D instance (0 per-frame allocations)
+      const fallback = { x: 4, y: 5 };
+      const pIdle = scene.getCurrentPlayerVisualPos(fallback);
+      expect(pIdle).toEqual({ x: 4, y: 5 });
+
+      scene.playerGlideFrom = { x: 4, y: 5 };
+      scene.playerGlideTo = { x: 5, y: 5 };
+      scene.playerGlideElapsedSec = 0.07;
+      scene.playerGlideDurationSec = 0.14;
+      scene.playerGlideLinear = true;
+      const pMid = scene.getCurrentPlayerVisualPos(fallback);
+      expect(pMid).toBe(pIdle);
+      expect(pMid.x).toBeCloseTo(4.5, 5);
+      expect(pMid.y).toBeCloseTo(5, 5);
+
+      // Eased mode matches quintic ease-out 1 - (1 - t)^5 at t = 0.5 -> 1 - 1/32 = 0.96875
+      scene.playerGlideLinear = false;
+      const pEased = scene.getCurrentPlayerVisualPos(fallback);
+      expect(pEased).toBe(pIdle);
+      expect(pEased.x).toBeCloseTo(4 + (1 - Math.pow(0.5, 5)), 5);
+
+      // 2) Step chaining in updatePresentationState MUST NOT alias playerGlideFrom to the scratch Point2D!
+      const runBase = createRun(133, {
+        starterParty: [{ speciesId: 'echo_eave' }],
+        content: CONTENT_PACK,
+      });
+      const prevStepState: RunState = {
+        ...runBase,
+        phase: 'explore',
+        dungeon: { ...runBase.dungeon, playerPos: { x: 5, y: 5 } },
+      };
+      const nextStepState: RunState = {
+        ...runBase,
+        tick: runBase.tick + 1,
+        phase: 'explore',
+        dungeon: { ...runBase.dungeon, playerPos: { x: 6, y: 5 } },
+      };
+      scene.playerGlideFrom = { x: 4, y: 5 };
+      scene.playerGlideTo = { x: 5, y: 5 };
+      scene.playerGlideElapsedSec = 0.07;
+      scene.playerGlideDurationSec = 0.14;
+      scene.playerGlideLinear = true;
+      scene.updatePresentationState({ type: 'move', dir: 'right' }, prevStepState, nextStepState, null);
+      expect(scene.playerGlideFrom).not.toBeNull();
+      const chainedFromX = scene.playerGlideFrom!.x;
+      expect(chainedFromX).toBeCloseTo(4.5, 5);
+
+      // Calling getCurrentPlayerVisualPos on a later frame MUST NOT mutate scene.playerGlideFrom!
+      scene.playerGlideElapsedSec = 0.1;
+      const afterFrame = scene.getCurrentPlayerVisualPos({ x: 6, y: 5 });
+      expect(afterFrame).not.toBe(scene.playerGlideFrom);
+      expect(scene.playerGlideFrom!.x).toBeCloseTo(chainedFromX, 5);
+
+      // 3) drawUnitClanTelemetryRibbon renders cues + overflow badge cleanly without allocating a per-frame pushCue closure
+      const rec = createCanvasRecorder();
+      scene.drawUnitClanTelemetryRibbon(rec.ctx, {
+        unit: makeUnit({ side: 'foe', row: 'front' }),
+        slotIndex: 0,
+        pos: BATTLE_STAGE_SLOTS.foeFront,
+        size: 136,
+        isFront: true,
+      });
+      expect(rec.saveDepth()).toBe(0);
+      expect(rec.nonFinite).toEqual([]);
+      expect(rec.ops.length).toBeGreaterThan(0);
+
+      const src = fs.readFileSync(
+        path.resolve(process.cwd(), 'src/scenes/ExploreScene.ts'),
+        'utf8',
+      );
+      const ribbonStart = src.indexOf('private drawUnitClanTelemetryRibbon(');
+      const ribbonEnd = src.indexOf('private releaseCachedTextMetricsForCtx(', ribbonStart);
+      expect(ribbonStart).toBeGreaterThan(-1);
+      expect(ribbonEnd).toBeGreaterThan(ribbonStart);
+      const ribbonSlice = src.slice(ribbonStart, ribbonEnd);
+      expect(ribbonSlice).not.toContain('const pushCue =');
+    } finally {
+      scene.dispose();
+    }
+  });
+
+  // ---------------------------------------------------------------------------
+  // 26. [P2-5] foeTrailHpByUid & foeTrailToneByUid cleanup symmetry
+  // ---------------------------------------------------------------------------
+  it('[P2-5] clears both foeTrailHpByUid and foeTrailToneByUid symmetrically in non-battle updatePresentationState (preserving active battleOutroView trails) and directly in teardownResources', () => {
+    const scene = createBootedScene();
+    try {
+      const runBase = createRun(134, {
+        starterParty: [{ speciesId: 'echo_eave' }],
+        content: CONTENT_PACK,
+      });
+
+      // (a) Non-battle explore -> explore with battleOutroView === null clears BOTH maps symmetrically
+      scene.battleOutroView = null;
+      scene.foeTrailHpByUid.set('stale_f0', 42);
+      scene.foeTrailToneByUid.set('stale_f0', 'corrode');
+      scene.hasActiveFoeTrail = true;
+
+      scene.updatePresentationState(
+        { type: 'move', dir: 'right' },
+        { ...runBase, tick: 70, phase: 'explore', battle: null, lastEvents: [] },
+        { ...runBase, tick: 71, phase: 'explore', battle: null, lastEvents: [] },
+        null,
+      );
+      expect(scene.foeTrailHpByUid.size).toBe(0);
+      expect(scene.foeTrailToneByUid.size).toBe(0);
+      expect(scene.hasActiveFoeTrail).toBe(false);
+
+      // (b) Entering battle outro on lethal strike: stale non-fainted foe trails are cleared while fainted foe trails are seeded cleanly
+      const foeDead = makeUnit({ instanceId: 'f_dead', side: 'foe', row: 'front', hp: 20 });
+      const foeAlive = makeUnit({ instanceId: 'f_other', side: 'foe', row: 'back', hp: 50 });
+      const outroPrevBattle = makeBattleView({ foes: [foeDead, foeAlive] });
+      scene.battleOutroView = null;
+      scene.foeTrailHpByUid.set('stale_old_uid', 99);
+      scene.foeTrailToneByUid.set('stale_old_uid', 'corrode');
+      scene.updatePresentationState(
+        { type: 'use_skill', skillIndex: 0 },
+        { ...runBase, tick: 72, phase: 'battle', battle: null, lastEvents: [] },
+        {
+          ...runBase,
+          tick: 73,
+          phase: 'explore',
+          battle: null,
+          lastEvents: [
+            {
+              type: 'attack_resolved',
+              actorUid: 'a0',
+              targetUid: 'f_dead',
+              skillId: 'echo_bell',
+              damage: 25,
+              relation: 'neutral',
+              isCrit: false,
+              blockedByShield: 0,
+            },
+            { type: 'unit_fainted', uid: 'f_dead', side: 'enemy' },
+          ],
+        },
+        outroPrevBattle,
+      );
+      expect(scene.battleOutroView).not.toBeNull();
+      expect(scene.foeTrailHpByUid.has('stale_old_uid')).toBe(false);
+      expect(scene.foeTrailHpByUid.get('f_dead')).toBe(20);
+      expect(scene.foeTrailToneByUid.get('f_dead')).toBe('hit');
+
+      // (c) Static & runtime symmetry in teardownResources (preserving mono12WidthCache.clear & dispatch boundOutroUnitIds.clear)
+      scene.foeTrailHpByUid.set('teardown_f0', 33);
+      scene.foeTrailToneByUid.set('teardown_f0', 'corrode');
+      scene.teardownResources(false);
+      expect(scene.foeTrailHpByUid.size).toBe(0);
+      expect(scene.foeTrailToneByUid.size).toBe(0);
+
+      const src = fs.readFileSync(
+        path.resolve(process.cwd(), 'src/scenes/ExploreScene.ts'),
+        'utf8',
+      );
+      const teardownStart = src.indexOf('private teardownResources(');
+      expect(teardownStart).toBeGreaterThan(-1);
+      const teardownSlice = src.slice(teardownStart);
+      expect(teardownSlice).toContain('this.foeTrailHpByUid.clear();');
+      expect(teardownSlice).toContain('this.foeTrailToneByUid.clear();');
+      expect(teardownSlice).toContain('this.mono12WidthCache.clear();');
+
+      const dispatchStart = src.indexOf('private dispatch(');
+      const dispatchSlice = src.slice(dispatchStart, dispatchStart + 600);
+      expect(dispatchSlice).toContain('this.boundOutroUnitIds.clear();');
     } finally {
       scene.dispose();
     }
