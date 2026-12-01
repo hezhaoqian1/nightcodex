@@ -1568,6 +1568,216 @@ describe('VFX Split 3 — Level-Up Ceremony (triggerLevelUp & drawLevelUp)', () 
       }
     }
   });
+
+  it('[P2-3] schedules triggerLevelUp stage effect, 14 ascension particles, and both callouts with optional clamped delayMs while keeping isActive() true and delayMs=0 bit-for-bit identical', () => {
+    // 1. Delayed level-up (delayMs = 420): stays active while delayed, emits 0 visible draws before 420ms, then renders cleanly after 420ms
+    const delayed = new BattleVfxDirector();
+    delayed.triggerLevelUp(5, BATTLE_STAGE_SLOTS.allyFront, '气血+3 · 攻+1 · 防+1', 420);
+
+    expect(delayed.isActive(), 'isActive() must be true while level-up is delayed (ageMs < 0)').toBe(true);
+    expect(delayed.getActiveEffectCount()).toBe(3);
+    expect(delayed.getActiveParticleCount()).toBe(14);
+    expect(delayed.getVisibleCalloutCount()).toBe(0);
+
+    // At t = 0ms and t = 200ms (< 420ms): zero world/overlay draws
+    for (const dt of [0, 0.2]) {
+      if (dt > 0) delayed.update(dt);
+      expect(delayed.isActive()).toBe(true);
+      expect(delayed.getVisibleCalloutCount()).toBe(0);
+      const wRec = createMomentsRecorder();
+      const oRec = createMomentsRecorder();
+      delayed.draw(wRec.ctx, VIEWPORT.width, VIEWPORT.height, 'world');
+      delayed.draw(oRec.ctx, VIEWPORT.width, VIEWPORT.height, 'overlay');
+      assertCleanRecorder(wRec);
+      assertCleanRecorder(oRec);
+      expect(wRec.strokes, `t=${dt * 1000}ms world strokes must be 0 before delayMs`).toBe(0);
+      expect(wRec.fills.length, `t=${dt * 1000}ms world fills must be 0 before delayMs`).toBe(0);
+      expect(oRec.fillTexts.length, `t=${dt * 1000}ms overlay callouts must be 0 before delayMs`).toBe(0);
+    }
+
+    // Advance +260ms -> t = 460ms (40ms into level-up): renders plinth ellipses, columns, particles, and both callouts
+    delayed.update(0.26);
+    expect(delayed.isActive()).toBe(true);
+    expect(delayed.getVisibleCalloutCount()).toBe(2);
+    const activeWorld = createMomentsRecorder();
+    const activeOverlay = createMomentsRecorder();
+    delayed.draw(activeWorld.ctx, VIEWPORT.width, VIEWPORT.height, 'world');
+    delayed.draw(activeOverlay.ctx, VIEWPORT.width, VIEWPORT.height, 'overlay');
+    assertCleanRecorder(activeWorld);
+    assertCleanRecorder(activeOverlay);
+    expect(activeWorld.ellipses.length).toBeGreaterThanOrEqual(3);
+    expect(activeWorld.fills.length).toBeGreaterThan(14);
+    expect(activeOverlay.fillTexts.map((t) => t.text)).toContain('全队晋阶 · Lv.5');
+    expect(activeOverlay.fillTexts.map((t) => t.text)).toContain('气血+3 · 攻+1 · 防+1');
+
+    // Expire cleanly after full 420 + 1150ms lifetime
+    delayed.update(1.2);
+    expect(delayed.isActive()).toBe(false);
+    expect(delayed.getActiveEffectCount()).toBe(0);
+    expect(delayed.getActiveParticleCount()).toBe(0);
+
+    // 2. delayMs = 0 (explicit) vs omitted 4th arg are 100% bit-for-bit identical
+    const omittedDir = new BattleVfxDirector();
+    const zeroDir = new BattleVfxDirector();
+    omittedDir.triggerLevelUp(4, BATTLE_STAGE_SLOTS.allyFront, '气血+3 · 攻+1 · 防+1');
+    zeroDir.triggerLevelUp(4, BATTLE_STAGE_SLOTS.allyFront, '气血+3 · 攻+1 · 防+1', 0);
+    omittedDir.update(0.22);
+    zeroDir.update(0.22);
+    const omW = createMomentsRecorder();
+    const zrW = createMomentsRecorder();
+    const omO = createMomentsRecorder();
+    const zrO = createMomentsRecorder();
+    omittedDir.draw(omW.ctx, VIEWPORT.width, VIEWPORT.height, 'world');
+    zeroDir.draw(zrW.ctx, VIEWPORT.width, VIEWPORT.height, 'world');
+    omittedDir.draw(omO.ctx, VIEWPORT.width, VIEWPORT.height, 'overlay');
+    zeroDir.draw(zrO.ctx, VIEWPORT.width, VIEWPORT.height, 'overlay');
+    expect(zrW.ellipses).toStrictEqual(omW.ellipses);
+    expect(zrW.pathVertices).toStrictEqual(omW.pathVertices);
+    expect(zrW.fills).toStrictEqual(omW.fills);
+    expect(zrO.fillTexts).toStrictEqual(omO.fillTexts);
+
+    // 3. Clamping: > 800ms clamps to 800ms; negative / NaN / Infinity clamp to 0ms
+    const clampedHi = new BattleVfxDirector();
+    clampedHi.triggerLevelUp(6, BATTLE_STAGE_SLOTS.allyFront, '攻+2', 1500);
+    clampedHi.update(0.75); // 750ms < 800ms
+    expect(clampedHi.isActive()).toBe(true);
+    expect(clampedHi.getVisibleCalloutCount()).toBe(0);
+    clampedHi.update(0.08); // 830ms > 800ms
+    expect(clampedHi.getVisibleCalloutCount()).toBe(2);
+
+    for (const badDelay of [-120, Number.NaN, Number.POSITIVE_INFINITY]) {
+      const badDir = new BattleVfxDirector();
+      badDir.triggerLevelUp(3, BATTLE_STAGE_SLOTS.allyFront, '防+1', badDelay);
+      expect(badDir.isActive()).toBe(true);
+      expect(badDir.getVisibleCalloutCount()).toBe(2);
+    }
+
+    // 4. reducedMotion: true keeps isActive() true while delayed and renders calm static effect after delay
+    const rmDelayed = new BattleVfxDirector({ reducedMotion: true });
+    rmDelayed.triggerLevelUp(3, BATTLE_STAGE_SLOTS.allyFront, '气血+3', 300);
+    expect(rmDelayed.isActive()).toBe(true);
+    expect(rmDelayed.getActiveParticleCount()).toBe(0);
+    expect(rmDelayed.getVisibleCalloutCount()).toBe(0);
+    rmDelayed.update(0.15);
+    const rmEarly = createMomentsRecorder();
+    rmDelayed.draw(rmEarly.ctx, VIEWPORT.width, VIEWPORT.height, 'all');
+    expect(rmEarly.strokes).toBe(0);
+    expect(rmEarly.fillTexts).toHaveLength(0);
+    rmDelayed.update(0.2); // 350ms
+    expect(rmDelayed.getVisibleCalloutCount()).toBe(2);
+    const rmActive = createMomentsRecorder();
+    rmDelayed.draw(rmActive.ctx, VIEWPORT.width, VIEWPORT.height, 'all');
+    assertCleanRecorder(rmActive);
+    expect(rmActive.ellipses.length).toBe(2);
+    expect(rmActive.fillTexts.map((t) => t.text)).toContain('全队晋阶 · Lv.3');
+  });
+
+  it('[P1-4b] forwards safeDelay into BattleVfxDirector.trigger("swap") for unit motions, swap_pedestal, particles, and callout with zero-delay bit-for-bit parity', () => {
+    const swapEv = makeEvent({
+      id: 'p14b_swap_delayed',
+      kind: 'swap',
+      sourceId: 'ally_1',
+      targetId: 'ally_2',
+    });
+    const swapCtx = {
+      sourcePos: BATTLE_STAGE_SLOTS.allyFront,
+      targetPos: BATTLE_STAGE_SLOTS.allyBack,
+    };
+
+    // 1. Delayed swap (delayMs = 240): silent & identity transforms before 240ms, then active after 240ms
+    const delayed = new BattleVfxDirector();
+    delayed.trigger(swapEv, { ...swapCtx, delayMs: 240 });
+    expect(delayed.isActive()).toBe(true);
+    expect(delayed.getVisibleCalloutCount()).toBe(0);
+
+    for (const dt of [0, 0.12]) {
+      if (dt > 0) delayed.update(dt);
+      expect(delayed.getUnitTransform('ally_1')).toEqual({
+        offsetX: 0,
+        offsetY: 0,
+        scaleX: 1,
+        scaleY: 1,
+        hitFlash: 0,
+        alpha: 1,
+      });
+      expect(delayed.getUnitTransform('ally_2')).toEqual({
+        offsetX: 0,
+        offsetY: 0,
+        scaleX: 1,
+        scaleY: 1,
+        hitFlash: 0,
+        alpha: 1,
+      });
+      expect(delayed.getVisibleCalloutCount()).toBe(0);
+      const wRec = createMomentsRecorder();
+      const oRec = createMomentsRecorder();
+      delayed.draw(wRec.ctx, VIEWPORT.width, VIEWPORT.height, 'world');
+      delayed.draw(oRec.ctx, VIEWPORT.width, VIEWPORT.height, 'overlay');
+      assertCleanRecorder(wRec);
+      assertCleanRecorder(oRec);
+      expect(wRec.strokes, `swap world strokes must be 0 at t=${dt * 1000}ms (< 240ms)`).toBe(0);
+      expect(wRec.fills.length, `swap particles must be 0 at t=${dt * 1000}ms (< 240ms)`).toBe(0);
+      expect(oRec.fillTexts.length, `swap callout must be 0 at t=${dt * 1000}ms (< 240ms)`).toBe(0);
+    }
+
+    // Advance +180ms -> t = 300ms (60ms into swap): matches immediate swap at t = 60ms!
+    delayed.update(0.18);
+    const immediate = new BattleVfxDirector();
+    immediate.trigger(swapEv, swapCtx);
+    immediate.update(0.06);
+
+    expect(delayed.getVisibleCalloutCount()).toBe(1);
+    const delRetreat = delayed.getUnitTransform('ally_1');
+    const immRetreat = immediate.getUnitTransform('ally_1');
+    const delEnter = delayed.getUnitTransform('ally_2');
+    const immEnter = immediate.getUnitTransform('ally_2');
+    expect(Math.hypot(delRetreat.offsetX, delRetreat.offsetY)).toBeGreaterThan(2);
+    expect(Math.hypot(delEnter.offsetX, delEnter.offsetY)).toBeGreaterThan(2);
+    expect(delRetreat.offsetX).toBeCloseTo(immRetreat.offsetX, 4);
+    expect(delRetreat.offsetY).toBeCloseTo(immRetreat.offsetY, 4);
+    expect(delEnter.offsetX).toBeCloseTo(immEnter.offsetX, 4);
+    expect(delEnter.offsetY).toBeCloseTo(immEnter.offsetY, 4);
+
+    const delW = createMomentsRecorder();
+    const delO = createMomentsRecorder();
+    delayed.draw(delW.ctx, VIEWPORT.width, VIEWPORT.height, 'world');
+    delayed.draw(delO.ctx, VIEWPORT.width, VIEWPORT.height, 'overlay');
+    assertCleanRecorder(delW);
+    assertCleanRecorder(delO);
+    expect(delW.ellipses.length).toBeGreaterThanOrEqual(2);
+    expect(delW.fills.length).toBeGreaterThanOrEqual(6);
+    expect(delO.fillTexts.map((t) => t.text)).toContain('换阵');
+
+    // Clean expiry
+    delayed.update(1.0);
+    expect(delayed.isActive()).toBe(false);
+    expect(delayed.getActiveEffectCount()).toBe(0);
+    expect(delayed.getActiveParticleCount()).toBe(0);
+
+    // 2. delayMs = 0 (explicit) vs omitted delayMs are bit-for-bit identical (no -0 artifacts)
+    const swapZero = new BattleVfxDirector();
+    const swapOmit = new BattleVfxDirector();
+    swapZero.trigger(swapEv, { ...swapCtx, delayMs: 0 });
+    swapOmit.trigger(swapEv, swapCtx);
+    swapZero.update(0.06);
+    swapOmit.update(0.06);
+    expect(swapZero.getUnitTransform('ally_1')).toStrictEqual(swapOmit.getUnitTransform('ally_1'));
+    expect(swapZero.getUnitTransform('ally_2')).toStrictEqual(swapOmit.getUnitTransform('ally_2'));
+    const zW = createMomentsRecorder();
+    const oW = createMomentsRecorder();
+    swapZero.draw(zW.ctx, VIEWPORT.width, VIEWPORT.height, 'world');
+    swapOmit.draw(oW.ctx, VIEWPORT.width, VIEWPORT.height, 'world');
+    expect(zW.ellipses).toStrictEqual(oW.ellipses);
+    expect(zW.fills).toStrictEqual(oW.fills);
+
+    // 3. beginTurnStep() discards unshown delayed swap before it starts
+    const cancelDir = new BattleVfxDirector();
+    cancelDir.trigger(swapEv, { ...swapCtx, delayMs: 300 });
+    cancelDir.update(0.05);
+    cancelDir.beginTurnStep();
+    expect(cancelDir.getActiveEffectCount()).toBe(0);
+    expect(cancelDir.getActiveParticleCount()).toBe(0);
+  });
 });
 
 // Keep WARM_IVORY_GLOW imported & verified against Tier-1 constant

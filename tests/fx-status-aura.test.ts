@@ -1853,5 +1853,100 @@ describe('On-Creature Status Aura Renderer (src/render/statusAura.ts)', () => {
       );
       expect(vulnOuterEchoes.length).toBe(0);
     });
+
+    it('[P2-1] keeps ember cinders below cy - 0.40*r (clear of drawWeaknessCrown on front & back units) and skips cinders when veryDense (4+ statuses)', () => {
+      const amberRgb = hexToRgb(PALETTE.amberBright);
+      const emberRgb = hexToRgb(PALETTE.clanEmber);
+      const isEmberCinderFill = (p: RecordedPaint): boolean => {
+        if (p.kind !== 'fill' || !p.path.closed || p.path.points.length !== 4) {
+          return false;
+        }
+        return (
+          p.style.includes(`${amberRgb.r}, ${amberRgb.g}, ${amberRgb.b}`) ||
+          p.style.includes(`${emberRgb.r}, ${emberRgb.g}, ${emberRgb.b}`) ||
+          p.style.toLowerCase() === PALETTE.amberBright.toLowerCase() ||
+          p.style.toLowerCase() === PALETTE.clanEmber.toLowerCase()
+        );
+      };
+
+      // 1. Sweep full animation cycle on front (128px) and back (86px) units with ember + weakness (2-status & 3-status)
+      for (const { label, size, isFront } of [
+        { label: 'front', size: 128, isFront: true },
+        { label: 'back', size: 86, isFront: false },
+      ]) {
+        const cy = 320;
+        const r = size * 0.46;
+        const maxAllowedCenterY = cy - r * 0.4;
+        const crownBaseY = cy - r * (isFront ? 0.72 : 0.6);
+        let sawAnyCinder = false;
+
+        for (let k = 0; k < 24; k += 1) {
+          const animTimeSec = k / 17;
+          const rec = createCanvasRecorder();
+          drawUnitStatusAuras(
+            rec.ctx,
+            makeBaseInput({
+              x: 420,
+              y: cy,
+              size,
+              isFront,
+              weakness: 4,
+              clanTelemetry: { ...ZERO_TELEMETRY, emberStacks: 5, emberBonusPct: 48 },
+              animTimeSec,
+              reducedMotion: false,
+              reducedStimulus: false,
+            }),
+          );
+          assertCleanRecorder(rec, `ember-weakness-${label}-k=${k}`);
+
+          const cinders = rec.paints.filter(isEmberCinderFill);
+          expect(cinders.length, `${label} k=${k}: 2-status ember must still emit cinders`).toBeGreaterThanOrEqual(2);
+          for (const c of cinders) {
+            sawAnyCinder = true;
+            const ys = c.path.points.map((pt) => pt.y);
+            const minY = Math.min(...ys);
+            const maxY = Math.max(...ys);
+            const centerY = (minY + maxY) * 0.5;
+            expect(
+              centerY,
+              `${label} k=${k}: cinder center ey=${centerY.toFixed(2)} crossed above cy - 0.40*r (${maxAllowedCenterY.toFixed(2)})`,
+            ).toBeGreaterThanOrEqual(maxAllowedCenterY - 1e-4);
+            expect(
+              minY,
+              `${label} k=${k}: cinder top vertex minY=${minY.toFixed(2)} rose too close to weakness crown (${crownBaseY.toFixed(2)})`,
+            ).toBeGreaterThan(crownBaseY + r * 0.15);
+          }
+        }
+        expect(sawAnyCinder).toBe(true);
+      }
+
+      // 2. veryDense (activeCount >= 4): skips ember cinders completely even in normal motion while keeping 2 flame tongues
+      for (const [label, input] of [
+        [
+          '4-status-normal',
+          makeBaseInput({
+            weakness: 3,
+            clanTelemetry: { ...ZERO_TELEMETRY, emberStacks: 4, emberBonusPct: 36, corrodeStacks: 3 },
+            statuses: [makeStatus('vulnerable', 2)],
+            reducedMotion: false,
+            reducedStimulus: false,
+          }),
+        ],
+        [
+          'all-8-normal',
+          makeAllEightInput({ reducedMotion: false, reducedStimulus: false }),
+        ],
+      ] as const) {
+        const rec = createCanvasRecorder();
+        drawUnitStatusAuras(rec.ctx, input);
+        assertCleanRecorder(rec, label);
+        const cinders = rec.paints.filter(isEmberCinderFill);
+        expect(cinders.length, `${label}: veryDense must skip ember cinders`).toBe(0);
+        const outerFlames = rec.paints.filter(
+          (p) => p.kind === 'fill' && p.path.quadratics.length === 3,
+        );
+        expect(outerFlames.length, `${label}: veryDense still keeps 2 ember flame tongues`).toBe(2);
+      }
+    });
   });
 });
