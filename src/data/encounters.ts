@@ -247,8 +247,8 @@ export const ENCOUNTERS: readonly EncounterDef[] = [
     kind: 'boss',
     weight: 34,
     enemies: [
-      { speciesId: 'corrode_fume', row: 'front', levelScale: 0.6, extraShield: 13 },
-      { speciesId: 'corrode_thorn', row: 'back', levelScale: 0.52, extraShield: 5 },
+      { speciesId: 'corrode_fume', row: 'front', levelScale: 0.6, extraShield: 18 },
+      { speciesId: 'corrode_thorn', row: 'back', levelScale: 0.52, extraShield: 7 },
     ],
     allowEvade: false,
     rewardRelicChoices: 3,
@@ -322,8 +322,8 @@ export const ENCOUNTERS: readonly EncounterDef[] = [
     kind: 'elite',
     weight: 26,
     enemies: [
-      { speciesId: 'seal_edict', row: 'front', levelScale: 0.59, extraShield: 5 },
-      { speciesId: 'seal_jade', row: 'back', levelScale: 0.51, extraShield: 3 },
+      { speciesId: 'seal_edict', row: 'front', levelScale: 0.59, extraShield: 8 },
+      { speciesId: 'seal_jade', row: 'back', levelScale: 0.51, extraShield: 4 },
     ],
     allowEvade: true,
     rewardRelicChoices: 2,
@@ -673,7 +673,7 @@ export const ENCOUNTERS: readonly EncounterDef[] = [
     kind: 'normal',
     weight: 25,
     enemies: [
-      { speciesId: 'ember_hearth', row: 'front', levelScale: 0.5, extraShield: 3 },
+      { speciesId: 'ember_hearth', row: 'front', levelScale: 0.5 },
       { speciesId: 'corrode_soot', row: 'back', levelScale: 0.43 },
     ],
     allowEvade: true,
@@ -789,8 +789,8 @@ export const ENCOUNTERS: readonly EncounterDef[] = [
     kind: 'elite',
     weight: 26,
     enemies: [
-      { speciesId: 'corrode_ruin', row: 'front', levelScale: 0.59, extraShield: 6 },
-      { speciesId: 'echo_drum', row: 'back', levelScale: 0.51, extraShield: 3 },
+      { speciesId: 'corrode_ruin', row: 'front', levelScale: 0.6, extraShield: 28 },
+      { speciesId: 'echo_drum', row: 'back', levelScale: 0.53, extraShield: 14 },
     ],
     allowEvade: true,
     rewardRelicChoices: 2,
@@ -1168,7 +1168,7 @@ export const ENCOUNTERS: readonly EncounterDef[] = [
     kind: 'normal',
     weight: 8,
     enemies: [
-      { speciesId: 'corrode_mercury', row: 'front', levelScale: 0.54, extraShield: 2 },
+      { speciesId: 'corrode_mercury', row: 'front', levelScale: 0.54 },
       { speciesId: 'corrode_thorn', row: 'back', levelScale: 0.46 },
     ],
     allowEvade: true,
@@ -1277,7 +1277,7 @@ export const ENCOUNTERS: readonly EncounterDef[] = [
     kind: 'normal',
     weight: 4,
     enemies: [
-      { speciesId: 'seal_jade', row: 'front', levelScale: 0.5 },
+      { speciesId: 'seal_jade', row: 'front', levelScale: 0.5, extraShield: 4 },
       { speciesId: 'corrode_rust', row: 'back', levelScale: 0.43 },
     ],
     allowEvade: true,
@@ -1321,8 +1321,8 @@ export const ENCOUNTERS: readonly EncounterDef[] = [
     kind: 'elite',
     weight: 14,
     enemies: [
-      { speciesId: 'ember_kiln', row: 'front', levelScale: 0.58, extraShield: 4 },
-      { speciesId: 'echo_tide', row: 'back', levelScale: 0.5 },
+      { speciesId: 'ember_kiln', row: 'front', levelScale: 0.58, extraShield: 5 },
+      { speciesId: 'echo_tide', row: 'back', levelScale: 0.5, extraShield: 2 },
     ],
     allowEvade: true,
     rewardRelicChoices: 2,
@@ -1367,7 +1367,7 @@ export const ENCOUNTERS: readonly EncounterDef[] = [
     kind: 'normal',
     weight: 3,
     enemies: [
-      { speciesId: 'corrode_fume', row: 'front', levelScale: 0.54, extraShield: 4 },
+      { speciesId: 'corrode_fume', row: 'front', levelScale: 0.54, extraShield: 2 },
       { speciesId: 'corrode_mercury', row: 'back', levelScale: 0.46 },
     ],
     allowEvade: true,
@@ -1446,7 +1446,7 @@ export const ENCOUNTERS: readonly EncounterDef[] = [
 
   // =========================================================================
   // Batch 6A 扩编遭遇（+6 组 → 102 遭遇总计：覆盖全部 12 只 Batch 6A 新兽，仅 F2–F5 普通房）
-  // 零改动 slice(0, 96) / 零新增 F1 遭遇 / 零新增 F3 首领 / 零新增 F5 精锐 / 全局 102/102 唯一双敌配对
+  // R19+R20 联动校准 F1–F5 曲线 / 零新增 F1 遭遇 / 零新增 F3 首领 / 零新增 F5 精锐 / 全局 102/102 唯一双敌配对
   // 严格遵循 R10 单调曲线（F2与F2..3 0.50/0.43 · F3 0.51/0.44 · F4 0.53/0.46 · F5 0.54/0.46）
   // =========================================================================
   {

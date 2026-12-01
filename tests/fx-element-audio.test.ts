@@ -2782,3 +2782,345 @@ describe('7. RedTeam 8d9efd84 audio anti-stacking, delay parity, and combat head
     waveAudio.dispose();
   });
 });
+
+describe('8. RedTeam 9b97589c cross-cue micro-stagger, tighter headroom, click-free ducking & non-fatal hero duck isolation', () => {
+  it('[P1-5] micro-staggers Beat-0 cross-cue combo (>= 18ms apart) with < 0.85 peak and guards weakness-add, bind-success, boss-gong, and unlock-chime against same-sample spam', () => {
+    // Capture solo heal peak for cross-cue headroom comparison
+    const soloCtx = new MockAudioContext({ initialState: 'running', initialTimeSec: 1.0 });
+    const soloAudio = new NightcodexAudio({ createContext: () => soloCtx.asAudioContext() });
+    expect(soloAudio.unlock()).toBe(true);
+    const soloHeal = captureVoice(soloCtx, () => soloAudio.playCue('heal'));
+    expect(soloHeal.played).toBe(true);
+    const soloHealPeak = measureSummedPeakIntoBus(soloCtx, soloHeal.snapshot);
+    soloAudio.dispose();
+
+    // Beat-0 multi-cue combo on exact same beat (delaySec: 0)
+    const mockCtx = new MockAudioContext({ initialState: 'running', initialTimeSec: 4.0 });
+    const audio = new NightcodexAudio({ createContext: () => mockCtx.asAudioContext() });
+    expect(audio.unlock()).toBe(true);
+
+    const comboCues = ['hit-crit', 'shield-break', 'hit-heavy', 'heal', 'weakness-add'] as const;
+    const comboSnaps: VoiceSnapshot[] = [];
+    const comboStarts: number[] = [];
+
+    for (const cue of comboCues) {
+      const res = captureVoice(mockCtx, () => audio.playCue(cue, { delaySec: 0 }));
+      expect(res.played, `Beat-0 ${cue}`).toBe(true);
+      comboSnaps.push(res.snapshot);
+      const earliestStart = Math.min(
+        ...res.snapshot.sources.map((s) => s.startTime ?? Number.POSITIVE_INFINITY),
+      );
+      comboStarts.push(earliestStart);
+    }
+
+    // All 5 cross-cue combat onsets must be separated by >= 18ms (zero sample-0 constructive pileup)
+    const sortedStarts = [...comboStarts].sort((a, b) => a - b);
+    expect(sortedStarts[0]).toBeCloseTo(4.0, 6);
+    for (let i = 1; i < sortedStarts.length; i++) {
+      expect(sortedStarts[i]! - sortedStarts[i - 1]!, `cross-cue gap ${i}`).toBeGreaterThanOrEqual(
+        0.018 - 1e-6,
+      );
+    }
+
+    // Combined Beat-0 combo peak strictly < 0.85, and heal attenuates under active combat headroom
+    expect(measureSummedPeakIntoBus(mockCtx, comboSnaps)).toBeLessThan(0.85);
+    const comboHealSnap = requireDefined(comboSnaps[3], 'combo heal snap');
+    expect(measureSummedPeakIntoBus(mockCtx, comboHealSnap)).toBeLessThan(soloHealPeak * 0.85);
+    audio.dispose();
+
+    // Same-sample spam protection for weakness-add, bind-success, boss-gong, and unlock-chime
+    const spamCases: readonly {
+      readonly cue: 'weakness-add' | 'bind-success' | 'boss-gong' | 'unlock-chime';
+      readonly cap: number;
+      readonly ducks: boolean;
+    }[] = [
+      { cue: 'weakness-add', cap: 3, ducks: false },
+      { cue: 'bind-success', cap: 2, ducks: true },
+      { cue: 'boss-gong', cap: 2, ducks: true },
+      { cue: 'unlock-chime', cap: 2, ducks: true },
+    ];
+
+    for (const { cue, cap, ducks } of spamCases) {
+      const spamCtx = new MockAudioContext({ initialState: 'running', initialTimeSec: 3.0 });
+      const spamAudio = new NightcodexAudio({ createContext: () => spamCtx.asAudioContext() });
+      expect(spamAudio.unlock()).toBe(true);
+      const { ambienceGain } = spamCtx.getBusNodes();
+
+      const acceptedSnaps: VoiceSnapshot[] = [];
+      const acceptedStarts: number[] = [];
+      for (let i = 0; i < cap + 2; i++) {
+        const nodesBefore = spamCtx.allNodes.length;
+        const res = captureVoice(spamCtx, () => spamAudio.playCue(cue));
+        if (i < cap) {
+          expect(res.played, `${cue} #${i}`).toBe(true);
+          acceptedSnaps.push(res.snapshot);
+          acceptedStarts.push(
+            Math.min(...res.snapshot.sources.map((s) => s.startTime ?? Number.POSITIVE_INFINITY)),
+          );
+        } else {
+          expect(res.played, `${cue} spam #${i} capped`).toBe(false);
+          expect(spamCtx.allNodes.length).toBe(nodesBefore);
+        }
+      }
+
+      expect(acceptedSnaps).toHaveLength(cap);
+      for (let i = 1; i < acceptedStarts.length; i++) {
+        expect(acceptedStarts[i]! - acceptedStarts[i - 1]!, `${cue} stagger ${i}`).toBeGreaterThanOrEqual(
+          0.045 - 1e-6,
+        );
+      }
+      expect(measureSummedPeakIntoBus(spamCtx, acceptedSnaps), `${cue} spam peak`).toBeLessThan(0.85);
+      if (ducks) {
+        expect(ambienceGain.gain.events, `${cue} suppresses duplicate duck`).toHaveLength(4);
+      }
+
+      spamAudio.dispose();
+    }
+  });
+
+  it('[P1-5] micro-staggers 5 simultaneous mixed-element ultimates, suppresses duplicate duckAmbience ramps, and keeps peak < 0.82 even combined with shield-break + unit-defeat + bind-success', () => {
+    // 1. Standalone 5 simultaneous mixed-element ultimates: micro-staggered onsets + single ambience duck
+    const ultCtx = new MockAudioContext({ initialState: 'running', initialTimeSec: 5.0 });
+    const ultAudio = new NightcodexAudio({ createContext: () => ultCtx.asAudioContext() });
+    expect(ultAudio.unlock()).toBe(true);
+    const { ambienceGain } = ultCtx.getBusNodes();
+
+    const ultStarts: number[] = [];
+    const ultSnaps: VoiceSnapshot[] = [];
+    for (const element of ALL_ELEMENTS) {
+      const res = captureVoice(ultCtx, () =>
+        ultAudio.playElementalCombatSfx({
+          element,
+          tier: 'ultimate',
+          relation: 'advantage',
+          isCrit: true,
+          delaySec: 0,
+        }),
+      );
+      expect(res.played, `ult ${element}`).toBe(true);
+      ultSnaps.push(res.snapshot);
+      ultStarts.push(
+        Math.min(...res.snapshot.sources.map((s) => s.startTime ?? Number.POSITIVE_INFINITY)),
+      );
+    }
+
+    // Voice #1 starts uncontended at exact 5.0; all 5 onsets separated by >= 18ms (no same-sample sub-bass stacking)
+    const sortedUltStarts = [...ultStarts].sort((a, b) => a - b);
+    expect(sortedUltStarts[0]).toBeCloseTo(5.0, 6);
+    for (let i = 1; i < sortedUltStarts.length; i++) {
+      expect(sortedUltStarts[i]! - sortedUltStarts[i - 1]!, `ult gap ${i}`).toBeGreaterThanOrEqual(
+        0.018 - 1e-6,
+      );
+    }
+    // Duplicate duckAmbience ramps suppressed: only ONE 4-event duck envelope across all 5 ultimates
+    expect(ambienceGain.gain.events).toHaveLength(4);
+    expect(measureSummedPeakIntoBus(ultCtx, ultSnaps)).toBeLessThan(0.75);
+
+    // Clock regression cleanly resets onset tracker so a fresh hit starts immediately at currentTime
+    ultCtx.currentTime = 1.0;
+    const afterReset = captureVoice(ultCtx, () =>
+      ultAudio.playElementalCombatSfx({ element: 'metal', tier: 'light' }),
+    );
+    expect(afterReset.played).toBe(true);
+    expect(afterReset.snapshot.oscs[0]?.startTime).toBeCloseTo(1.0, 6);
+    ultAudio.dispose();
+
+    // 2. Worst-case same-beat storm: 5 mixed-element ultimates + shield-break + unit-defeat + bind-success (both orders) < 0.82
+    for (const order of ['ultimates-first', 'accents-first'] as const) {
+      const stormCtx = new MockAudioContext({ initialState: 'running', initialTimeSec: 4.0 });
+      const stormAudio = new NightcodexAudio({ createContext: () => stormCtx.asAudioContext() });
+      expect(stormAudio.unlock()).toBe(true);
+
+      const stormSnaps: VoiceSnapshot[] = [];
+      const fireUltimates = (): void => {
+        for (const element of ALL_ELEMENTS) {
+          const res = captureVoice(stormCtx, () =>
+            stormAudio.playElementalCombatSfx({
+              element,
+              tier: 'ultimate',
+              relation: 'advantage',
+              isCrit: true,
+              delaySec: 0,
+            }),
+          );
+          expect(res.played, `${order} ult ${element}`).toBe(true);
+          stormSnaps.push(res.snapshot);
+        }
+      };
+      const fireAccents = (): void => {
+        const cues =
+          order === 'accents-first'
+            ? (['boss-gong', 'shield-break', 'unit-defeat', 'bind-success'] as const)
+            : (['shield-break', 'unit-defeat', 'bind-success', 'boss-gong'] as const);
+        for (const cue of cues) {
+          const res = captureVoice(stormCtx, () => stormAudio.playCue(cue));
+          expect(res.played, `${order} ${cue}`).toBe(true);
+          stormSnaps.push(res.snapshot);
+        }
+      };
+
+      if (order === 'ultimates-first') {
+        fireUltimates();
+        fireAccents();
+      } else {
+        fireAccents();
+        fireUltimates();
+      }
+
+      const stormPeak = measureSummedPeakIntoBus(stormCtx, stormSnaps);
+      expect(stormPeak, `5 mixed ultimates + 4 hero accents incl. boss-gong (${order})`).toBeLessThan(0.82);
+      stormAudio.dispose();
+    }
+  });
+
+  it('[P1-6] eliminates !isFuture re-duck vertical step click when AudioParam.value lags at 0.25 mid-ramp (both standard and Safari fallback)', () => {
+    for (const omitCancelAndHold of [false, true]) {
+      const mockCtx = new MockAudioContext({
+        initialState: 'running',
+        initialTimeSec: 2.0,
+        omitCancelAndHold,
+      });
+      const audio = new NightcodexAudio({ createContext: () => mockCtx.asAudioContext() });
+      expect(audio.unlock()).toBe(true);
+      const { ambienceGain } = mockCtx.getBusNodes();
+      const base = AUDIO_GAIN_DEFAULTS.ambience; // 0.25
+      const deepDuck = base * 0.5; // 0.125
+
+      // Simulate real-browser main-thread AudioParam.value lag stuck at 0.25 during active ramp
+      Object.defineProperty(ambienceGain.gain, 'value', {
+        get: () => base,
+        set: () => {
+          // Ignore intrinsic write during lag simulation
+        },
+        configurable: true,
+      });
+
+      // Start initial -6dB duck at t = 2.0 (2.0..2.2 descends 0.25 -> 0.125; at 2.1 analytic gain is 0.1875)
+      expect(audio.playCue('boss-gong')).toBe(true);
+      mockCtx.advanceTime(0.1); // t = 2.1
+      const analyticAt2_1 = ambienceGain.gain.evaluateAt(2.1);
+      expect(analyticAt2_1).toBeCloseTo(0.1875, 6);
+      expect(ambienceGain.gain.value).toBe(base); // Confirm mock param.value is lagging at 0.25
+
+      const eps = 1e-4;
+      const causalBefore = ambienceGain.gain.evaluateAt(2.1 - eps);
+
+      // Immediate (!isFuture) overlapping re-duck at t = 2.1 must anchor analytically at 0.1875 (zero +0.0625 step click!)
+      expect(audio.playCue('unit-defeat')).toBe(true);
+
+      const postBefore = ambienceGain.gain.evaluateAt(2.1 - eps);
+      const postAt = ambienceGain.gain.evaluateAt(2.1);
+      const postAfter = ambienceGain.gain.evaluateAt(2.1 + eps);
+
+      expect(Math.abs(postAt - analyticAt2_1), `omitCancelAndHold=${omitCancelAndHold} at`).toBeLessThan(0.005);
+      expect(
+        Math.abs(postAfter - causalBefore),
+        `omitCancelAndHold=${omitCancelAndHold} causal step`,
+      ).toBeLessThan(0.005);
+      expect(
+        Math.abs(postAfter - postBefore),
+        `omitCancelAndHold=${omitCancelAndHold} curve step`,
+      ).toBeLessThan(0.005);
+
+      // Continues smoothly down to -6dB at 2.3 and recovers cleanly to 0.25 at 3.1
+      expect(ambienceGain.gain.evaluateAt(2.3)).toBeCloseTo(deepDuck, 6);
+      expect(ambienceGain.gain.evaluateAt(3.1)).toBeCloseTo(base, 6);
+
+      audio.dispose();
+    }
+
+    // [0e99def6 P1] Exact-recovery-boundary (!isFuture) re-duck on Safari/OfflineAudioContext fallback:
+    // Re-ducking at exact t = 3.0 (when prior 2.0..3.0 linear recovery finishes) must bridge linearly
+    // rather than pruning the final knot and causing a +0.125 (+6dB) vertical step click.
+    const boundaryCtx = new MockAudioContext({
+      initialState: 'running',
+      initialTimeSec: 2.0,
+      omitCancelAndHold: true,
+    });
+    const boundaryAudio = new NightcodexAudio({ createContext: () => boundaryCtx.asAudioContext() });
+    expect(boundaryAudio.unlock()).toBe(true);
+    const { ambienceGain: bGain } = boundaryCtx.getBusNodes();
+    const baseGain = AUDIO_GAIN_DEFAULTS.ambience; // 0.25
+    expect(boundaryAudio.playCue('boss-gong')).toBe(true); // 2.0 -> 2.2 (0.125) -> 3.0 (0.25)
+    boundaryCtx.advanceTime(1.0); // Exact recovery boundary t = 3.0
+    expect(boundaryAudio.playCue('unit-defeat')).toBe(true); // Immediate !isFuture re-duck at t = 3.0
+    const bEps = 1e-4;
+    const bBefore = bGain.gain.evaluateAt(3.0 - bEps);
+    const bAt = bGain.gain.evaluateAt(3.0);
+    const bAfter = bGain.gain.evaluateAt(3.0 + bEps);
+    expect(Math.abs(bAt - bBefore), 'no +6dB vertical step click entering exact recovery boundary').toBeLessThan(0.005);
+    expect(Math.abs(bAfter - bAt), 'no vertical step click leaving exact recovery boundary').toBeLessThan(0.005);
+    expect(bAt).toBeCloseTo(baseGain, 5);
+    boundaryAudio.dispose();
+  });
+
+  it('[P1-6] preserves both -6dB depth and t+1.4s recovery tail when Beat-0 unit-defeat is scheduled after a Beat-2 delayed crit (standard & Safari fallback)', () => {
+    for (const omitCancelAndHold of [false, true]) {
+      const mockCtx = new MockAudioContext({
+        initialState: 'running',
+        initialTimeSec: 10.0,
+        omitCancelAndHold,
+      });
+      const audio = new NightcodexAudio({ createContext: () => mockCtx.asAudioContext() });
+      expect(audio.unlock()).toBe(true);
+      const { ambienceGain } = mockCtx.getBusNodes();
+      const base = AUDIO_GAIN_DEFAULTS.ambience; // 0.25
+      const deepDuck = base * 0.5; // 0.125
+
+      // Out-of-order scheduling on Beat 0: Beat-2 delayed crit (10.4..11.4, 0.72) first, then Beat-0 unit-defeat (10.0..11.0, -6dB)
+      expect(
+        audio.playElementalCombatSfx({ element: 'fire', isCrit: true, delaySec: 0.4 }),
+      ).toBe(true);
+      expect(audio.playCue('unit-defeat')).toBe(true);
+
+      // Preserves deep -6dB floor from Beat-0 unit-defeat across Beat-2 trough
+      expect(ambienceGain.gain.evaluateAt(10.0)).toBeCloseTo(base, 6);
+      expect(ambienceGain.gain.evaluateAt(10.2)).toBeCloseTo(deepDuck, 6);
+      expect(ambienceGain.gain.evaluateAt(10.6)).toBeCloseTo(deepDuck, 6);
+      // Must NOT erase Beat-2's duck and prematurely recover to 0.25 at t=11.0
+      expect(ambienceGain.gain.evaluateAt(11.0)).toBeLessThan(base - 0.04);
+      expect(ambienceGain.gain.evaluateAt(11.2)).toBeLessThan(base - 0.01);
+      // Clean recovery at Beat-2's t + 1.4s = 11.4s
+      expect(ambienceGain.gain.evaluateAt(11.4)).toBeCloseTo(base, 6);
+
+      // Piecewise-linear continuity across entire 10.0..11.5 window
+      const dt = 0.005;
+      let prev = ambienceGain.gain.evaluateAt(10.0);
+      for (let t = 10.0 + dt; t <= 11.5 + 1e-9; t += dt) {
+        const cur = ambienceGain.gain.evaluateAt(t);
+        expect(Math.abs(cur - prev)).toBeLessThanOrEqual(0.75 * dt + 1e-6);
+        prev = cur;
+      }
+
+      audio.dispose();
+    }
+  });
+
+  it('[P2-3] isolates ambience ducking faults in playBindSuccess, playBossGong, and playUnlockChime so playCue still returns true and commits anti-stack', () => {
+    const cues = ['bind-success', 'boss-gong', 'unlock-chime'] as const;
+
+    for (const cue of cues) {
+      const mockCtx = new MockAudioContext({ initialState: 'running', initialTimeSec: 6.0 });
+      const audio = new NightcodexAudio({ createContext: () => mockCtx.asAudioContext() });
+      expect(audio.unlock()).toBe(true);
+      const { ambienceGain } = mockCtx.getBusNodes();
+
+      ambienceGain.gain.cancelAndHoldAtTime = () => {
+        throw new Error(`Injected ambience duck fault for ${cue}`);
+      };
+
+      const first = captureVoice(mockCtx, () => audio.playCue(cue));
+      expect(first.played, `${cue} must return true despite duck fault`).toBe(true);
+      expect(first.snapshot.sources.length).toBeGreaterThan(0);
+
+      // Anti-stack must still have committed despite duck fault: 2nd call micro-staggers cleanly
+      const second = captureVoice(mockCtx, () => audio.playCue(cue));
+      expect(second.played, `${cue} 2nd call`).toBe(true);
+      const t0 = Math.min(...first.snapshot.sources.map((s) => s.startTime ?? Number.POSITIVE_INFINITY));
+      const t1 = Math.min(...second.snapshot.sources.map((s) => s.startTime ?? Number.POSITIVE_INFINITY));
+      expect(t1 - t0, `${cue} anti-stack stagger after fault`).toBeGreaterThanOrEqual(0.045 - 1e-6);
+
+      audio.dispose();
+    }
+  });
+});

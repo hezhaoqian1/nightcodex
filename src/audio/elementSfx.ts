@@ -72,7 +72,7 @@ const WINDOW_EPSILON_SEC = 1e-6;
 
 /** Smooth concurrent gain-ducking clamp bounds. */
 const MIN_BURST_GAIN_SCALE = 0.45;
-const MIN_HIGH_BURST_GAIN_SCALE = 0.36;
+const MIN_HIGH_BURST_GAIN_SCALE = 0.28;
 const MAX_BURST_GAIN_SCALE = 1.0;
 
 /** Coordination window for high-energy combat accents (shield-break / unit-defeat) overlapping elemental voices. */
@@ -342,8 +342,8 @@ export class CombatBurstLimiter {
 
     const effectiveOverlap = concurrentTotal + Math.max(0, concurrentSameElement - 1) * 0.5;
     const extraHighPressure =
-      priority === 'high' ? concurrentHigh * 0.9 + (concurrentSameElement > 0 ? 0.45 : 0) : 0;
-    const accentPressure = concurrentAccents * 1.15;
+      priority === 'high' ? concurrentHigh * 1.65 + (concurrentSameElement > 0 ? 0.55 : 0) : 0;
+    const accentPressure = concurrentAccents * 1.45;
     const totalPressure = effectiveOverlap * 0.75 + extraHighPressure + accentPressure;
     const minScale =
       extraHighPressure > 0 || accentPressure > 0
@@ -392,7 +392,7 @@ export class CombatBurstLimiter {
     if (activeCount <= 0) {
       return 1.0;
     }
-    const rawScale = 1 / Math.sqrt(1 + activeCount * 1.15);
+    const rawScale = 1 / Math.sqrt(1 + activeCount * 1.65);
     return Math.max(MIN_HIGH_BURST_GAIN_SCALE, Math.min(MAX_BURST_GAIN_SCALE, rawScale));
   }
 
