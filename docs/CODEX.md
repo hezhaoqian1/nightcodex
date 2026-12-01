@@ -1,6 +1,6 @@
 # 夜谱（Nightcodex）—— 兽谱内容设定集（CODEX）
 
-> 本文档为《夜谱》内容与机制设定总纲，与 [src/data/species.ts](../src/data/species.ts)、[src/data/skills.ts](../src/data/skills.ts)、[src/data/relics.ts](../src/data/relics.ts)、[src/data/affixes.ts](../src/data/affixes.ts) 及 [src/data/encounters.ts](../src/data/encounters.ts) 的 **Batch 5A+5B+5C+5D+6A+6B+7A+6C 72 兽 / 156 技能（每族 18 兽 = 6 普 / 6 罕 / 6 稀，五行 14~15 均齐；每族 36 技 + 12 通用技）/ 96 遗物 / 96 词条 / 126 遭遇**保持 100% 数值与 ID 同步。
+> 本文档为《夜谱》内容与机制设定总纲，与 [src/data/species.ts](../src/data/species.ts)、[src/data/skills.ts](../src/data/skills.ts)、[src/data/relics.ts](../src/data/relics.ts)、[src/data/affixes.ts](../src/data/affixes.ts) 及 [src/data/encounters.ts](../src/data/encounters.ts) 的 **Batch 5A+5B+5C+5D+6A+6B+7A+6C+7C 72 兽 / 156 技能（每族 18 兽 = 6 普 / 6 罕 / 6 稀，五行 14~15 均齐；每族 36 技 + 12 通用技）/ 96 遗物 / 96 词条 / 144 遭遇**保持 100% 数值与 ID 同步。
 
 ---
 
@@ -156,10 +156,10 @@ finalChance = clamp(rawChance, 5%, 95%)
 | **柏印兽** (`seal_cypress`) | `shield_broken` | 先击碎其古柏木盾（初始 12 盾 + 登场 8 盾）、震裂护身年轮印壁后，方可趁隙结契 | 第 3~5 层以 `锈蚀兽`（`化盾溶骨`）或 `钉印兽`（`铜铆镇印`）先剥碎护盾再结契 |
 | **钲鸣兽** (`echo_gong`) | `element_counter_hit` | 先以**火行克制技**正面炙中、令青铜古钲失音喑哑后，方可结契 | 第 3~5 层以 `烛烬兽`、`盏烬兽`（`剪蕊落焰`）或 `漆印兽`（`朱漆封纹`）火行命中后结契 |
 | **釜烬兽** (`ember_kettle`) | `hp_below_pct` | 令其气血严格低于 50%（不含半血），待铜釜沸汽回落后再结契 | 第 3~4 层先以土行克制技控血压至严格 `< 50%`，再辅以 `松烟安澜` / `空井安魂` 安抚结契 |
-| **潭蚀兽** (`corrode_tarn`) | `element_counter_hit` | 先以**土行克制技**正面镇击、平复寒潭涌浊后，方可趁隙结契 | 第 4 层以 `砖蚀兽`（`颓砖蚀浆`）、`碑印兽`（`落碑刻纹`）或 `坛烬兽`（`封坛蕴火`）土行命中后结契 |
-| **凿印兽** (`seal_gouge`) | `shield_broken` | 先击碎其青铜凿壁护盾（初始 18 盾）、震裂锋口印纹后，方可趁隙结契 | 第 4 层以 `锈蚀兽`（`化盾溶骨`）、`桑烬兽`（`燃桑崩枝`）或 `钹鸣兽`（`寒钹震甲`）剥碎护盾后结契 |
-| **琴鸣兽** (`echo_zither`) | `min_weakness` | 令其叠满至少 2 层「虚弱」、焦桐琴弦松弛失音后，方可结契 | 第 5 层以 `苔蚀兽`（`冷苔润契`）、`蜡印兽`（`炽漆蚀印`）或 `螺鸣兽`（`螺潮润韵`）叠满 2 层虚弱后结契 |
-| **坛烬兽** (`ember_altar`) | `hp_below_pct` | 令其气血严格低于 50%（不含半血），待古坛地火沉寂后再结契 | 第 5 层先以木行克制技控血压至严格 `< 50%`，再配合 `空井安魂` / `百桃护阵` 安抚结契 |
+| **潭蚀兽** (`corrode_tarn`) | `element_counter_hit` | 先以**土行克制技**正面镇击、平复寒潭涌浊后，方可趁隙结契 | 第 3~4 层以 `砖蚀兽`（`颓砖蚀浆`）、`碑印兽`（`落碑刻纹`）或 `坛烬兽`（`封坛蕴火`）土行命中后结契 |
+| **凿印兽** (`seal_gouge`) | `shield_broken` | 先击碎其青铜凿壁护盾（初始 18 盾）、震裂锋口印纹后，方可趁隙结契 | 第 3~4 层以 `锈蚀兽`（`化盾溶骨`）、`桑烬兽`（`燃桑崩枝`）或 `钹鸣兽`（`寒钹震甲`）剥碎护盾后结契 |
+| **琴鸣兽** (`echo_zither`) | `min_weakness` | 令其叠满至少 2 层「虚弱」、焦桐琴弦松弛失音后，方可结契 | 第 3~5 层以 `苔蚀兽`（`冷苔润契`）、`蜡印兽`（`炽漆蚀印`）或 `螺鸣兽`（`螺潮润韵`）叠满 2 层虚弱后结契 |
+| **坛烬兽** (`ember_altar`) | `hp_below_pct` | 令其气血严格低于 50%（不含半血），待古坛地火沉寂后再结契 | 第 3~5 层先以木行克制技控血压至严格 `< 50%`，再配合 `空井安魂` / `百桃护阵` 安抚结契 |
 
 ---
 
@@ -196,7 +196,7 @@ finalChance = clamp(rawChance, 5%, 95%)
 
 ## 六、全谱 72 兽名录总表（基础 24 兽 + Batch 4A 12 兽 + Batch 4B 12 兽 + Batch 6A 12 兽 + Batch 7A 12 兽，每族 18 兽）
 
-> 以下字段与 [src/data/species.ts](../src/data/species.ts) 逐项一致，共收录 72 兽（每族 18 兽 = 6 普 / 6 罕 / 6 稀，五行 14~15 均齐；全部 72/72 均可于第 1~5 层 126 组遭遇中实遇结契）。
+> 以下字段与 [src/data/species.ts](../src/data/species.ts) 逐项一致，共收录 72 兽（每族 18 兽 = 6 普 / 6 罕 / 6 稀，五行 14~15 均齐；全部 72/72 均可于第 1~5 层 144 组遭遇中实遇结契）。
 
 | ID | 名称 | 族系 | 五行（弱点） | 稀有度 | 定位 | 站位 | HP | ATK | DEF | SPD | 预算 | 初始盾 | 基础结契 | 初始敌意 | 技能组（ID） | 固有弱点与稀有结契条件 |
 |---|---|---|---|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---|---|
@@ -754,3 +754,49 @@ finalChance = clamp(rawChance, 5%, 95%)
 | `enc_f4_elite_gnarl_lamp` | 朽瘤孤盏 | F4 | 精锐 | 22 | `corrode_gnarl` (`0.58` / 0) | `ember_lamp` (`0.49` / 0) | 可撤退 / 2 |
 | `enc_f45_cypress_beacon` | 古柏残烽 | F4–5 | 普通 | 6 | `seal_cypress` (`0.54` / +2) | `ember_beacon` (`0.46` / 0) | 可撤退 / 0 |
 | `enc_f45_ruin_gong` | 颓墟鸣钲 | F4–5 | 普通 | 6 | `corrode_ruin` (`0.54` / +4) | `echo_gong` (`0.46` / 0) | 可撤退 / 0 |
+
+---
+
+## 十七、Batch 7C 遭遇扩编名录（`126 → 144` 遭遇，`slice(126, 144)`，+18 组 F2–F5 跨族实遇遭遇）
+
+> 以下 18 组新遭遇（F2 普通 +4 / F2–3 普通 +4 / F3 普通 +2 + 精锐 +1 / F3–4 普通 +4 / F4 精锐 +1 / F4–5 普通 +2；纯追加于 `slice(0, 126)` 之后零改动既有 126 遭遇；零新增 F1 遭遇、零新增 F3 首领、零新增 F5 精锐与首领，完整保留既有 3 尊 F3 首领与 2 组 F5 镇守精锐；全 48 只经典夜兽 100% 零跨层栖息漂移；全部 12 只 Batch 7A 新兽补齐 F2–F5 自然多层栖息并由每兽 1 场扩充至 2~4 场跨族遭遇，使实机 `live-sim-bench N=1000` 达成 `72/72` 全谱实遇）与 [src/data/encounters.ts](../src/data/encounters.ts) 100% 同步，全部通过 144/144 全局唯一双敌配对、144/144 实机 `CONTENT_PACK.encounters` 100% 可达（`r21-encounter-reachability` 5/5 全绿）以及 R10/R23/R24/R29/R30 单调缩放与 R14/R15 奖励撤退契约门禁。
+
+### 17.1 Batch 7A 12 只新兽多层栖息与遭遇覆盖总览（经典 48 兽零漂移）
+
+| 夜兽 ID | 中文名 | 族系 / 五行 / 稀缺 | 栖息层段 | 遭遇总组数 |
+|---|---|---|---|---:|
+| `corrode_needle` | 针蚀兽 | 蚀渊 · 金 · 普通 | F2–F3 | 2 |
+| `seal_wax` | 蜡印兽 | 刻印 · 火 · 普通 | F2–F3 | 2 |
+| `echo_conch` | 螺鸣兽 | 幽鸣 · 水 · 普通 | F2–F3 | 2 |
+| `ember_mulberry` | 桑烬兽 | 残薪 · 木 · 普通 | F2–F3 | 2 |
+| `corrode_brick` | 砖蚀兽 | 蚀渊 · 土 · 罕见 | F2–F4 | 3 |
+| `ember_incense` | 香烬兽 | 残薪 · 火 · 罕见 | F2–F4 | 3 |
+| `echo_cymbal` | 钹鸣兽 | 幽鸣 · 金 · 罕见 | F2–F4 | 3 |
+| `seal_peach` | 桃印兽 | 刻印 · 木 · 罕见 | F2–F3 | 3 |
+| `corrode_tarn` | 潭蚀兽 | 蚀渊 · 水 · 稀有 | F3–F4 | 3 |
+| `seal_gouge` | 凿印兽 | 刻印 · 金 · 稀有 | F3–F4 | 3 |
+| `echo_zither` | 琴鸣兽 | 幽鸣 · 木 · 稀有 | F3–F5 | 3 |
+| `ember_altar` | 坛烬兽 | 残薪 · 土 · 稀有 | F3–F5 | 4 |
+
+### 17.2 Batch 7C 新增 18 组遭遇总表（`slice(126, 144)`）
+
+| ID | 名称 | 层段 | 定位 | 权重 | 前排敌兽（缩放 / 额外盾） | 后排敌兽（缩放 / 额外盾） | 撤退 / 遗物选数 |
+|---|---|---|---|---:|---|---|---|
+| `enc_f2_brick_string` | 青砖断弦 | F2 | 普通 | 8 | `corrode_brick` (`0.50` / +2) | `echo_string` (`0.43` / 0) | 可撤退 / 1 |
+| `enc_f2_script_incense` | 古篆浮香 | F2 | 普通 | 8 | `seal_script` (`0.50` / 0) | `ember_incense` (`0.43` / 0) | 可撤退 / 1 |
+| `enc_f2_cymbal_phosphor` | 寒钹磷火 | F2 | 普通 | 8 | `echo_cymbal` (`0.50` / +4) | `ember_phosphor` (`0.43` / 0) | 可撤退 / 1 |
+| `enc_f2_loam_peach` | 腐冢桃符 | F2 | 普通 | 8 | `corrode_loam` (`0.50` / +2) | `seal_peach` (`0.43` / 0) | 可撤退 / 1 |
+| `enc_f23_soot_wax` | 暗烟朱蜡 | F2–3 | 普通 | 8 | `corrode_soot` (`0.50` / +4) | `seal_wax` (`0.43` / 0) | 可撤退 / 1 |
+| `enc_f23_forge_needle` | 古铸银针 | F2–3 | 普通 | 8 | `ember_forge` (`0.50` / +4) | `corrode_needle` (`0.43` / 0) | 可撤退 / 1 |
+| `enc_f23_mulberry_soot` | 枯桑焦烟 | F2–3 | 普通 | 8 | `ember_mulberry` (`0.50` / +2) | `corrode_soot` (`0.43` / 0) | 可撤退 / 1 |
+| `enc_f23_soot_conch` | 焦烟法螺 | F2–3 | 普通 | 8 | `corrode_soot` (`0.50` / +2) | `echo_conch` (`0.43` / 0) | 可撤退 / 1 |
+| `enc_f3_altar_peach` | 古坛桃符 | F3 | 普通 | 8 | `ember_altar` (`0.51` / +2) | `seal_peach` (`0.44` / 0) | 可撤退 / 1 |
+| `enc_f3_rust_zither` | 锈甲焦琴 | F3 | 普通 | 8 | `corrode_rust` (`0.51` / +2) | `echo_zither` (`0.44` / 0) | 可撤退 / 1 |
+| `enc_f3_elite_altar_tarn` | 焦坛墨潭 | F3 | 精锐 | 14 | `ember_altar` (`0.58` / +6) | `corrode_tarn` (`0.50` / 0) | 可撤退 / 2 |
+| `enc_f34_gouge_tide` | 铜凿暗汐 | F3–4 | 普通 | 8 | `seal_gouge` (`0.52` / +4) | `echo_tide` (`0.45` / 0) | 可撤退 / 1 |
+| `enc_f34_shrine_tarn` | 灰龛墨潭 | F3–4 | 普通 | 8 | `ember_shrine` (`0.52` / +2) | `corrode_tarn` (`0.45` / 0) | 可撤退 / 1 |
+| `enc_f34_brick_jade` | 青砖玉印 | F3–4 | 普通 | 8 | `corrode_brick` (`0.52` / +4) | `seal_jade` (`0.45` / 0) | 可撤退 / 1 |
+| `enc_f34_mirror_incense` | 水鉴焚香 | F3–4 | 普通 | 8 | `seal_mirror` (`0.52` / +2) | `ember_incense` (`0.45` / 0) | 可撤退 / 1 |
+| `enc_f4_elite_gouge_cymbal` | 铜凿寒钹 | F4 | 精锐 | 20 | `seal_gouge` (`0.58` / +2) | `echo_cymbal` (`0.50` / 0) | 可撤退 / 2 |
+| `enc_f45_altar_jade` | 古坛青圭 | F4–5 | 普通 | 8 | `ember_altar` (`0.54` / 0) | `seal_jade` (`0.46` / 0) | 可撤退 / 0 |
+| `enc_f45_edict_zither` | 玄敕焦桐 | F4–5 | 普通 | 8 | `seal_edict` (`0.54` / 0) | `echo_zither` (`0.46` / 0) | 可撤退 / 0 |
