@@ -146,6 +146,12 @@ const HEAVY_HIT_VALUE_THRESHOLD = 20;
 /** Maximum allowed delay horizon for scheduled SFX cues & elemental voices (seconds). */
 const MAX_SFX_DELAY_SEC = 0.85;
 
+/** Delay horizon, anti-spam minimum gap, and nominal voice span for `playSecretRevealSfx` (seconds). */
+const MAX_SECRET_REVEAL_DELAY_SEC = 1.5;
+const SECRET_REVEAL_MIN_GAP_SEC = 0.16;
+const SECRET_REVEAL_TOTAL_DURATION_SEC = 0.405;
+const MAX_ACTIVE_SECRET_REVEAL_ENTRIES = 8;
+
 /** Shared cross-cue & elemental combat onset collision window and deterministic micro-stagger step (seconds). */
 const COMBAT_ONSET_COLLISION_SEC = 0.02;
 const COMBAT_ONSET_STAGGER_STEP_SEC = 0.022;
@@ -415,6 +421,12 @@ interface TrackedVoice {
   readonly nodes: AudioNode[];
   remainingSources: number;
   disposed: boolean;
+}
+
+interface ActiveSecretRevealEntry {
+  readonly voice: TrackedVoice;
+  readonly startSec: number;
+  readonly endSec: number;
 }
 
 interface AmbienceBedNodes {
@@ -752,6 +764,10 @@ export class NightcodexAudio {
   private readonly combatLimiter = new CombatBurstLimiter();
   private readonly ambienceDuckKnots: AmbienceDuckKnot[] = [];
   private lastDuckCtxSec = 0;
+
+  private readonly recentSecretRevealTimesSec: number[] = [];
+  private lastSecretRevealCtxSec = 0;
+  private readonly activeSecretRevealEntries: ActiveSecretRevealEntry[] = [];
 
   private ambienceRunning = false;
   private ambienceMode: AmbienceMode = 'normal';
@@ -1214,6 +1230,99 @@ export class NightcodexAudio {
   }
 
   /**
+   * Plays the procedural secret-room crack-wall stone-crumble & hollow-chamber discovery reveal:
+   * 1. Crisp bandpass-filtered stone fracture noise crunch (~90ms, swept 1100Hz -> 380Hz);
+   * 2. Muted low stone-slab thump (155Hz -> 72Hz triangle, ~120ms);
+   * 3. Soft hollow-chamber D-minor pentatonic discovery shimmer (D5 587.33Hz -> A5 880Hz, ~280ms).
+   * Total summed peak entering `sfxGain` stays strictly < 0.30; spam-gated (`minGapSec = 0.16s`)
+   * with single-active-voice protection so repeated wall bumps never stack.
+   */
+  public playSecretRevealSfx(options?: { readonly delaySec?: number }): boolean {
+    if (!this.canScheduleSfxNow() || this.ctx === null || this.sfxGain === null) {
+      return false;
+    }
+
+    const ctx = this.ctx;
+    const sfxGain = this.sfxGain;
+    const nowCtx = this.getSafeCurrentTime(ctx);
+    const rawDelay = options?.delaySec;
+    const delaySec =
+      typeof rawDelay === 'number' && Number.isFinite(rawDelay)
+        ? Math.max(0, Math.min(MAX_SECRET_REVEAL_DELAY_SEC, rawDelay))
+        : 0;
+    const scheduledSec = nowCtx + delaySec;
+
+    if (nowCtx + 1e-6 < this.lastSecretRevealCtxSec) {
+      this.disposeAllSecretRevealVoices();
+      this.recentSecretRevealTimesSec.length = 0;
+    }
+    this.lastSecretRevealCtxSec = nowCtx;
+    this.pruneSecretRevealEntries(nowCtx);
+    pruneTimestampListInPlace(
+      this.recentSecretRevealTimesSec,
+      Math.min(nowCtx, scheduledSec),
+      SECRET_REVEAL_MIN_GAP_SEC + MAX_SECRET_REVEAL_DELAY_SEC,
+    );
+
+    if (
+      this.hasOnsetCollision(
+        this.recentSecretRevealTimesSec,
+        scheduledSec,
+        SECRET_REVEAL_MIN_GAP_SEC,
+      )
+    ) {
+      return false;
+    }
+
+    let nextVoice: TrackedVoice;
+    try {
+      nextVoice = this.synthesizeSecretRevealVoice(ctx, sfxGain, scheduledSec);
+    } catch {
+      return false;
+    }
+
+    const nextEndSec = scheduledSec + SECRET_REVEAL_TOTAL_DURATION_SEC;
+
+    // Single-active-voice protection: stop & disconnect every active prior reveal whose
+    // [startSec, endSec) interval overlaps [scheduledSec, nextEndSec), regardless of delaySec order.
+    for (let i = this.activeSecretRevealEntries.length - 1; i >= 0; i--) {
+      const entry = this.activeSecretRevealEntries[i];
+      if (entry === undefined) {
+        this.activeSecretRevealEntries.splice(i, 1);
+        continue;
+      }
+      if (entry.voice.disposed || entry.endSec <= nowCtx - 1e-6) {
+        this.activeSecretRevealEntries.splice(i, 1);
+        continue;
+      }
+      if (scheduledSec < entry.endSec - 1e-6 && entry.startSec < nextEndSec - 1e-6) {
+        this.activeSecretRevealEntries.splice(i, 1);
+        this.disposeVoice(entry.voice);
+      }
+    }
+
+    if (!nextVoice.disposed) {
+      while (this.activeSecretRevealEntries.length >= MAX_ACTIVE_SECRET_REVEAL_ENTRIES) {
+        const evicted = this.activeSecretRevealEntries.shift();
+        if (evicted !== undefined && !evicted.voice.disposed) {
+          this.disposeVoice(evicted.voice);
+        }
+      }
+      this.activeSecretRevealEntries.push({
+        voice: nextVoice,
+        startSec: scheduledSec,
+        endSec: nextEndSec,
+      });
+    }
+
+    this.recentSecretRevealTimesSec.push(scheduledSec);
+    if (this.recentSecretRevealTimesSec.length > 16) {
+      this.recentSecretRevealTimesSec.splice(0, this.recentSecretRevealTimesSec.length - 16);
+    }
+    return true;
+  }
+
+  /**
    * Starts (or smoothly switches scale mode of) the nocturnal courtyard ambience:
    * pink-noise LFO breeze (180–420Hz, 14s cycle) + sparse guqin pentatonic harmonics (6–14s).
    */
@@ -1376,6 +1485,9 @@ export class NightcodexAudio {
     this.combatLimiter.reset();
     this.ambienceDuckKnots.length = 0;
     this.lastDuckCtxSec = 0;
+    this.recentSecretRevealTimesSec.length = 0;
+    this.lastSecretRevealCtxSec = 0;
+    this.disposeAllSecretRevealVoices();
 
     this.teardownGraph();
 
@@ -2403,12 +2515,12 @@ export class NightcodexAudio {
   private runTrackedVoice(
     build: (sources: AudioScheduledSourceNode[], nodes: AudioNode[]) => void,
     isAmbience = false,
-  ): void {
+  ): TrackedVoice {
     const sources: AudioScheduledSourceNode[] = [];
     const nodes: AudioNode[] = [];
     try {
       build(sources, nodes);
-      this.trackVoice(sources, nodes, isAmbience);
+      return this.trackVoice(sources, nodes, isAmbience);
     } catch (error) {
       for (const source of sources) {
         source.onended = null;
@@ -2419,6 +2531,47 @@ export class NightcodexAudio {
         safeDisconnect(node);
       }
       throw error;
+    }
+  }
+
+  private pruneSecretRevealEntries(nowCtx: number): void {
+    const entries = this.activeSecretRevealEntries;
+    if (entries.length === 0) {
+      return;
+    }
+    let writeIdx = 0;
+    for (let i = 0; i < entries.length; i++) {
+      const entry = entries[i];
+      if (entry !== undefined && !entry.voice.disposed && entry.endSec > nowCtx - 1e-6) {
+        entries[writeIdx] = entry;
+        writeIdx += 1;
+      }
+    }
+    entries.length = writeIdx;
+  }
+
+  private removeSecretRevealEntry(voice: TrackedVoice): void {
+    const entries = this.activeSecretRevealEntries;
+    if (entries.length === 0) {
+      return;
+    }
+    let writeIdx = 0;
+    for (let i = 0; i < entries.length; i++) {
+      const entry = entries[i];
+      if (entry !== undefined && entry.voice !== voice && !entry.voice.disposed) {
+        entries[writeIdx] = entry;
+        writeIdx += 1;
+      }
+    }
+    entries.length = writeIdx;
+  }
+
+  private disposeAllSecretRevealVoices(): void {
+    while (this.activeSecretRevealEntries.length > 0) {
+      const entry = this.activeSecretRevealEntries.pop();
+      if (entry !== undefined && !entry.voice.disposed) {
+        this.disposeVoice(entry.voice);
+      }
     }
   }
 
@@ -2436,6 +2589,7 @@ export class NightcodexAudio {
     }
     this.activeVoices.delete(voice);
     this.ambienceVoices.delete(voice);
+    this.removeSecretRevealEntry(voice);
   }
 
   private disposeVoice(voice: TrackedVoice): void {
@@ -3477,6 +3631,116 @@ export class NightcodexAudio {
         // Non-fatal ambience ducking failure must not invalidate an already-started voice
       }
     }
+  }
+
+  /** Secret room crack-wall stone-crumble & hollow-chamber discovery shimmer (< 0.30 summed peak). */
+  private synthesizeSecretRevealVoice(
+    ctx: AudioContext,
+    dest: GainNode,
+    t: number,
+  ): TrackedVoice {
+    return this.runTrackedVoice((sources, nodes) => {
+      // 1. Crisp bandpass-filtered stone fracture noise crunch (~90ms, swept 1100Hz -> 380Hz)
+      const noiseBuf = this.pinkNoiseBuffer ?? this.whiteNoiseBuffer;
+      if (noiseBuf !== null) {
+        const bufDur =
+          Number.isFinite(noiseBuf.duration) && noiseBuf.duration > 0 ? noiseBuf.duration : 0.1;
+        const crunchDur = Math.min(0.1, bufDur);
+        const { source, offset } = this.createNoiseSource(ctx, noiseBuf, crunchDur);
+        sources.push(source);
+
+        const crunchBp = ctx.createBiquadFilter();
+        nodes.push(crunchBp);
+        crunchBp.type = 'bandpass';
+        crunchBp.Q.value = 1.8;
+        crunchBp.frequency.value = 1100;
+        setParamValue(crunchBp.frequency, 1100, t);
+        expRampParam(crunchBp.frequency, 380, t + 0.09);
+
+        const crunchGain = ctx.createGain();
+        nodes.push(crunchGain);
+        crunchGain.gain.value = MIN_EXP_GAIN;
+        setParamValue(crunchGain.gain, MIN_EXP_GAIN, t);
+        linearRampParam(crunchGain.gain, 0.072, t + 0.004);
+        expRampParam(crunchGain.gain, MIN_EXP_GAIN, t + 0.094);
+
+        source.connect(crunchBp);
+        crunchBp.connect(crunchGain);
+        crunchGain.connect(dest);
+        source.start(t, offset, crunchDur);
+      }
+
+      // 2. Muted low stone-slab thump (155Hz -> 72Hz triangle, ~120ms through warm 420Hz LP)
+      const slabLp = ctx.createBiquadFilter();
+      nodes.push(slabLp);
+      slabLp.type = 'lowpass';
+      slabLp.frequency.value = 420;
+      setParamValue(slabLp.frequency, 420, t);
+      slabLp.Q.value = 0.9;
+      slabLp.connect(dest);
+
+      const slabOsc = ctx.createOscillator();
+      sources.push(slabOsc);
+      slabOsc.type = 'triangle';
+      slabOsc.frequency.value = 155;
+      setParamValue(slabOsc.frequency, 155, t);
+      expRampParam(slabOsc.frequency, 72, t + 0.115);
+
+      const slabGain = ctx.createGain();
+      nodes.push(slabGain);
+      slabGain.gain.value = MIN_EXP_GAIN;
+      setParamValue(slabGain.gain, MIN_EXP_GAIN, t);
+      linearRampParam(slabGain.gain, 0.092, t + 0.005);
+      expRampParam(slabGain.gain, MIN_EXP_GAIN, t + 0.125);
+
+      slabOsc.connect(slabGain);
+      slabGain.connect(slabLp);
+      slabOsc.start(t);
+      slabOsc.stop(t + 0.132);
+
+      // 3. Soft hollow-chamber D-minor pentatonic discovery shimmer (D5 587.33Hz -> A5 880Hz, ~280ms)
+      const tShimmer1 = t + 0.045;
+      const tShimmer2 = t + 0.105;
+
+      const shimmerLp = ctx.createBiquadFilter();
+      nodes.push(shimmerLp);
+      shimmerLp.type = 'lowpass';
+      shimmerLp.frequency.value = 2600;
+      setParamValue(shimmerLp.frequency, 2600, tShimmer1);
+      expRampParam(shimmerLp.frequency, 1600, tShimmer2 + 0.285);
+      shimmerLp.Q.value = 0.85;
+      shimmerLp.connect(dest);
+
+      const shimmerNotes: readonly {
+        readonly freq: number;
+        readonly start: number;
+        readonly attack: number;
+        readonly peak: number;
+      }[] = [
+        { freq: PENTATONIC_D_HZ.D5, start: tShimmer1, attack: 0.01, peak: 0.062 },
+        { freq: UNLOCK_CHIME_A5_HZ, start: tShimmer2, attack: 0.012, peak: 0.05 },
+      ];
+
+      for (const note of shimmerNotes) {
+        const osc = ctx.createOscillator();
+        sources.push(osc);
+        osc.type = 'sine';
+        osc.frequency.value = note.freq;
+        setParamValue(osc.frequency, note.freq, note.start);
+
+        const gain = ctx.createGain();
+        nodes.push(gain);
+        gain.gain.value = MIN_EXP_GAIN;
+        setParamValue(gain.gain, MIN_EXP_GAIN, note.start);
+        linearRampParam(gain.gain, note.peak, note.start + note.attack);
+        expRampParam(gain.gain, MIN_EXP_GAIN, note.start + note.attack + 0.28);
+
+        osc.connect(gain);
+        gain.connect(shimmerLp);
+        osc.start(note.start);
+        osc.stop(note.start + note.attack + 0.286);
+      }
+    });
   }
 
   // =========================================================================

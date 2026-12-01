@@ -37,6 +37,9 @@ const REDUCED_STIMULUS_FILL_FACTOR = 0.72;
 const REDUCED_STIMULUS_STROKE_FACTOR = 0.72;
 const SUPPRESSED_CORE_FLARE_FACTOR = 0.22;
 const RESIDUE_ONSET_DELAY_MS = 55;
+const MAX_PROJECTILE_ARC_CURVATURE = 46;
+const MAX_AOE_SWEEP_HALF_BAND = 23;
+const MAX_AOE_SWEEP_DOWN_BAND = 32;
 
 export interface ElementalDrawOptions {
   readonly reducedMotion: boolean;
@@ -61,6 +64,10 @@ export interface ElementalEffectView {
   readonly isDetonate?: boolean;
   readonly isBackRow?: boolean;
   readonly suppressCoreFlare?: boolean;
+  readonly arcCurvature?: number;
+  readonly strikeTiltOffsetRad?: number;
+  readonly spanX?: number;
+  readonly spanY?: number;
 }
 
 const OPTS_NORMAL: ElementalDrawOptions = Object.freeze({
@@ -149,6 +156,16 @@ function computeStrikeElevationTilt(effect: ElementalEffectView): number {
   const cosA = Math.cos(safeAngle);
   const sinA = Math.sin(safeAngle);
   return Math.atan2(sinA, Math.max(0.001, Math.abs(cosA))) * 0.25;
+}
+
+function resolveStrikeTiltOffset(effect: ElementalEffectView): number {
+  if (
+    effect.strikeTiltOffsetRad === undefined ||
+    !Number.isFinite(effect.strikeTiltOffsetRad)
+  ) {
+    return 0;
+  }
+  return clamp(effect.strikeTiltOffsetRad, -Math.PI * 0.5, Math.PI * 0.5);
 }
 
 function easeOutCubic(t: number): number {
@@ -721,6 +738,14 @@ export function drawElementProjectile(
   const strokeMul = opts.reducedStimulus ? REDUCED_STIMULUS_STROKE_FACTOR : 1;
   const suppressFlare = effect.suppressCoreFlare === true;
   const coreFlareMul = suppressFlare ? SUPPRESSED_CORE_FLARE_FACTOR : 1;
+  const rawCurv =
+    !opts.reducedMotion &&
+    !opts.reducedStimulus &&
+    effect.arcCurvature !== undefined &&
+    Number.isFinite(effect.arcCurvature)
+      ? clamp(effect.arcCurvature, -MAX_PROJECTILE_ARC_CURVATURE, MAX_PROJECTILE_ARC_CURVATURE)
+      : 0;
+  const hasCurvature = Math.abs(rawCurv) > 0.5;
 
   // Calm, non-flashing directional beam in reducedMotion (safe padding for short distances)
   if (opts.reducedMotion) {
@@ -748,19 +773,48 @@ export function drawElementProjectile(
     const gyStart = isBackRowX(effect.sourceX) ? 22 : 28;
     const gyEnd = (effect.isBackRow ?? isBackRowX(effect.x)) ? 22 : 28;
     const dirSign = dx < 0 ? -1 : 1;
+    const nx = -dy / dist;
+    const ny = dx / dist;
 
     ctx.save();
     ctx.translate(effect.sourceX, effect.sourceY);
 
     ctx.beginPath();
-    ctx.moveTo(dx * startFrac, gyStart + (gyEnd - gyStart) * startFrac + dy * startFrac);
-    const crackSteps = 6;
-    for (let k = 1; k <= crackSteps; k++) {
-      const u = startFrac + (headFrac - startFrac) * (k / crackSteps);
-      const cx = dx * u;
-      const gyU = gyStart + (gyEnd - gyStart) * u;
-      const cy = gyU + dy * u + (k % 2 === 0 ? -4.5 : 4.5) * s * (1 - (k / crackSteps) * 0.3);
-      ctx.lineTo(cx, cy);
+    if (hasCurvature) {
+      const latStart = 2 * startFrac * (1 - startFrac) * rawCurv;
+      const latHead = 2 * headFrac * (1 - headFrac) * rawCurv;
+      const latCtrl = (startFrac + headFrac - 2 * startFrac * headFrac) * rawCurv;
+      const uMid = (startFrac + headFrac) * 0.5;
+      const latMid = 2 * uMid * (1 - uMid) * rawCurv;
+      const sx0 = dx * startFrac + nx * latStart;
+      const sy0 = gyStart + (gyEnd - gyStart) * startFrac + dy * startFrac + ny * latStart;
+      const sx2 = dx * headFrac + nx * latHead;
+      const sy2 = gyStart + (gyEnd - gyStart) * headFrac + dy * headFrac + ny * latHead;
+      ctx.moveTo(sx0, sy0);
+      if (hasQuad) {
+        ctx.quadraticCurveTo(
+          dx * uMid + nx * latCtrl,
+          gyStart + (gyEnd - gyStart) * uMid + dy * uMid + ny * latCtrl,
+          sx2,
+          sy2,
+        );
+      } else {
+        ctx.lineTo(
+          dx * uMid + nx * latMid,
+          gyStart + (gyEnd - gyStart) * uMid + dy * uMid + ny * latMid,
+        );
+        ctx.lineTo(sx2, sy2);
+      }
+    } else {
+      ctx.moveTo(dx * startFrac, gyStart + (gyEnd - gyStart) * startFrac + dy * startFrac);
+      const crackSteps = 6;
+      for (let k = 1; k <= crackSteps; k++) {
+        const u = startFrac + (headFrac - startFrac) * (k / crackSteps);
+        const cx = dx * u;
+        const gyU = gyStart + (gyEnd - gyStart) * u;
+        const cy = gyU + dy * u + (k % 2 === 0 ? -4.5 : 4.5) * s * (1 - (k / crackSteps) * 0.3);
+        ctx.lineTo(cx, cy);
+      }
     }
     ctx.strokeStyle = withAlpha(PALETTE.bgAbyss, alpha * 0.88 * strokeMul);
     ctx.lineWidth = Math.max(1.4, 3.6 * (1 - t * 0.35));
@@ -778,9 +832,10 @@ export function drawElementProjectile(
         continue;
       }
       const rise = clamp((headDist - curDist + 32) / 56, 0.2, 1);
-      const sx = dx * frac;
+      const latFrac = hasCurvature ? 2 * frac * (1 - frac) * rawCurv : 0;
+      const sx = dx * frac + nx * latFrac;
       const gyFrac = gyStart + (gyEnd - gyStart) * frac;
-      const sy = gyFrac + dy * frac;
+      const sy = gyFrac + dy * frac + ny * latFrac;
       const spikeH = (18 + frac * (isUlt ? 34 : 22)) * s * rise * (1 - t * 0.25);
       const spikeW = (6.5 + frac * (isUlt ? 5.5 : 3.2)) * s;
       ctx.beginPath();
@@ -804,17 +859,113 @@ export function drawElementProjectile(
   ctx.translate(effect.sourceX, effect.sourceY);
   ctx.rotate(Math.atan2(dy, dx));
 
-  const headX = dist * clamp(0.68 + 0.32 * e, 0.1, 1);
+  const headFrac = clamp(0.68 + 0.32 * e, 0.1, 1);
+  const headX = dist * headFrac;
   const tailX = Math.max(0, headX - dist * (0.56 + 0.2 * (1 - t)));
+  const tailFrac = clamp(tailX / dist, 0, 1);
   const segLen = Math.max(8, headX - tailX);
   // When shooting right-to-left (dx < 0), rotation by ~PI flips local Y; upY keeps arches skyward.
   const upY = dx < 0 ? 1 : -1;
+  const uMid = (tailFrac + headFrac) * 0.5;
+  const midArcX = (tailX + headX) * 0.5;
+  const arcY0 = hasCurvature ? 2 * tailFrac * (1 - tailFrac) * rawCurv : 0;
+  const arcY2 = hasCurvature ? 2 * headFrac * (1 - headFrac) * rawCurv : 0;
+  const arcCtrlY = hasCurvature ? (tailFrac + headFrac - 2 * tailFrac * headFrac) * rawCurv : 0;
+  const arcMidY = hasCurvature ? 2 * uMid * (1 - uMid) * rawCurv : 0;
 
   switch (element) {
     case 'metal': {
-      // High-velocity razor silver-ivory sword beams / needle streaks (0 bezier curves, 0 arcs!)
+      // High-velocity razor silver-ivory sword beams / needle streaks (strictly 0 bezier/quad curves!)
       const offsets = isUlt ? METAL_PROJ_OFFSETS_ULT : METAL_PROJ_OFFSETS_LIGHT;
       const fanAngles = isUlt ? METAL_PROJ_FAN_ULT : METAL_PROJ_FAN_LIGHT;
+      if (hasCurvature) {
+        // Crisp 2-segment angular ricochet polyline bending at 0.5 * rawCurv (matching quadratic Bezier peak <= 23px)
+        const bendX = dist * 0.5;
+        const bendY = rawCurv * 0.5;
+        const tailRailMul = tailFrac <= 0.5 ? tailFrac * 2 : (1 - tailFrac) * 2;
+        const headRailMul = headFrac <= 0.5 ? headFrac * 2 : (1 - headFrac) * 2;
+        const tailPy = bendY * tailRailMul;
+        const headPy = bendY * headRailMul;
+        const crossesBend = tailFrac < 0.5 && headFrac > 0.5;
+        const needleIvoryAlpha = resolveIvoryAlpha(alpha * 0.94 * coreFlareMul, opts);
+
+        ctx.lineCap = 'butt';
+        ctx.lineJoin = 'miter';
+        for (let i = 0; i < offsets.length; i++) {
+          const oy = (offsets[i] ?? 0) * s * 0.28;
+          const baseW = (i === 1 && isUlt ? 4.4 : isHeavyTier ? 3.4 : 2.8) * s * (1 - t * 0.32);
+          ctx.beginPath();
+          ctx.moveTo(tailX, tailPy + oy * tailRailMul);
+          if (crossesBend) {
+            ctx.lineTo(bendX, bendY + oy);
+          }
+          ctx.lineTo(headX, headPy + oy * headRailMul);
+          ctx.strokeStyle = withAlpha(PALETTE.inkDeep, alpha * 0.88 * strokeMul);
+          ctx.lineWidth = Math.max(1.8, baseW + 2.2);
+          ctx.stroke();
+
+          const useIvoryBeam = i % 2 !== 0 && !suppressFlare;
+          ctx.strokeStyle = withAlpha(
+            useIvoryBeam ? WARM_IVORY_GLOW : PALETTE.elMetal,
+            useIvoryBeam ? resolveIvoryAlpha(alpha * 0.86, opts) : alpha * 0.88 * strokeMul,
+          );
+          ctx.lineWidth = Math.max(1.1, baseW);
+          ctx.stroke();
+
+          if (needleIvoryAlpha > 0.005) {
+            ctx.strokeStyle = withAlpha(WARM_IVORY_GLOW, needleIvoryAlpha);
+            ctx.lineWidth = Math.max(0.9, baseW * 0.45);
+            ctx.stroke();
+          }
+        }
+
+        // Razor geometric spearhead tip aligned with post-ricochet segment
+        const headAng = crossesBend
+          ? Math.atan2(headPy - bendY, Math.max(1, headX - bendX))
+          : Math.atan2(headPy - tailPy, Math.max(1, headX - tailX));
+        const tipLen = (14 + (isUlt ? 6 : 2)) * s * (1 - t * 0.25);
+        const tipW = (4.6 + (isHeavyTier ? 1.2 : 0)) * s;
+        ctx.save();
+        ctx.translate(headX, headPy);
+        ctx.rotate(headAng);
+        ctx.beginPath();
+        ctx.moveTo(-tipLen, 0);
+        ctx.lineTo(-tipLen * 0.25, -tipW);
+        ctx.lineTo(tipLen * 0.45, 0);
+        ctx.lineTo(-tipLen * 0.25, tipW);
+        ctx.closePath();
+        ctx.fillStyle = withAlpha(PALETTE.elMetal, alpha * 0.9 * fillMul);
+        ctx.fill();
+        ctx.strokeStyle = withAlpha(PALETTE.inkDeep, alpha * 0.88 * strokeMul);
+        ctx.lineWidth = 1.2;
+        ctx.stroke();
+        ctx.restore();
+
+        // Crisp angular geometric ricochet glint node right at the bend
+        if (crossesBend) {
+          const glintR = (10 + (isUlt ? 5 : isHeavyTier ? 3 : 0)) * s * (1 - t * 0.35);
+          ctx.beginPath();
+          traceDiamond(ctx, bendX, bendY, glintR * 0.65, glintR * 0.65);
+          ctx.strokeStyle = withAlpha(PALETTE.amberBright, alpha * 0.86 * strokeMul);
+          ctx.lineWidth = 1.3;
+          ctx.stroke();
+
+          ctx.beginPath();
+          traceFourPointStar(ctx, bendX, bendY, glintR, glintR * 0.18);
+          if (!suppressFlare) {
+            const glintIvory = resolveIvoryAlpha(alpha * 0.82 * coreFlareMul, opts);
+            if (glintIvory > 0.005) {
+              ctx.fillStyle = withAlpha(WARM_IVORY_GLOW, glintIvory);
+              ctx.fill();
+            }
+          }
+          ctx.strokeStyle = withAlpha(PALETTE.elMetal, alpha * 0.92 * strokeMul);
+          ctx.lineWidth = 1.1;
+          ctx.stroke();
+        }
+        break;
+      }
+
       for (let i = 0; i < offsets.length; i++) {
         const oy = (offsets[i] ?? 0) * s;
         const fanA = fanAngles[i] ?? 0;
@@ -857,6 +1008,76 @@ export function drawElementProjectile(
       // Sinuous whipping thorn-vine ribbon with triangular barbs & trailing jade leaves
       const vineCount = isUlt ? 2 : 1;
       for (let v = 0; v < vineCount; v++) {
+        if (hasCurvature) {
+          const vShift = vineCount === 2 ? (v === 0 ? -5.5 : 5.5) * s : 0;
+          ctx.lineCap = 'round';
+          ctx.beginPath();
+          ctx.moveTo(tailX, arcY0 + vShift);
+          if (hasQuad) {
+            ctx.quadraticCurveTo(midArcX, arcCtrlY + vShift, headX, arcY2 + vShift);
+          } else {
+            ctx.lineTo(midArcX, arcMidY + vShift);
+            ctx.lineTo(headX, arcY2 + vShift);
+          }
+          ctx.strokeStyle = withAlpha(PALETTE.inkDeep, alpha * 0.86 * strokeMul);
+          ctx.lineWidth = Math.max(
+            1.6,
+            (isUlt ? 6.4 : isHeavyTier ? 5.4 : 4.6) * s * (1 - t * 0.35),
+          );
+          ctx.stroke();
+
+          ctx.strokeStyle = withAlpha(
+            v === 0 ? PALETTE.elWood : PALETTE.jadeBright,
+            alpha * 0.94 * strokeMul,
+          );
+          ctx.lineWidth = Math.max(
+            1,
+            (isUlt ? 3.2 : isHeavyTier ? 2.8 : 2.4) * s * (1 - t * 0.35),
+          );
+          ctx.stroke();
+
+          const barbCount = isUlt ? 5 : isHeavyTier ? 4 : 3;
+          for (let b = 0; b < barbCount; b++) {
+            const frac = (b + 0.5) / barbCount;
+            const u = tailFrac + (headFrac - tailFrac) * frac;
+            const bx = dist * u;
+            const by = 2 * u * (1 - u) * rawCurv + vShift;
+            const side = (b + v) % 2 === 0 ? -1 : 1;
+            ctx.beginPath();
+            ctx.moveTo(bx - 3.5 * s, by);
+            ctx.lineTo(bx + 2 * s, by + side * 8.0 * s);
+            ctx.lineTo(bx + 3.5 * s, by);
+            ctx.closePath();
+            ctx.fillStyle = withAlpha(PALETTE.amberBright, alpha * 0.88 * fillMul);
+            ctx.fill();
+          }
+
+          const leafCount = isUlt ? 4 : isHeavyTier ? 3 : 2;
+          for (let lf = 0; lf < leafCount; lf++) {
+            const frac = (lf + 0.35) / (leafCount + 0.2);
+            const u = tailFrac + (headFrac - tailFrac) * frac;
+            const lx = dist * u;
+            const side = (lf + v) % 2 === 0 ? 1 : -1;
+            const ly = 2 * u * (1 - u) * rawCurv + vShift + side * (6 + 3.5 * e) * s;
+            const lr = (5.0 + (lf % 2) * 1.4) * s * (1 - t * 0.25);
+            ctx.save();
+            ctx.translate(lx, ly);
+            ctx.rotate(side * (0.45 + 0.25 * t * motionMul));
+            ctx.beginPath();
+            traceLeafShape(ctx, lr, lr * 0.72, lr * 0.55, hasQuad);
+            ctx.fillStyle = withAlpha(
+              lf % 2 === 0 ? PALETTE.jadeBright : PALETTE.elWood,
+              alpha * 0.84 * fillMul,
+            );
+            ctx.fill();
+            ctx.strokeStyle = withAlpha(PALETTE.inkDeep, alpha * 0.75 * strokeMul);
+            ctx.lineWidth = 0.9;
+            ctx.stroke();
+            ctx.restore();
+          }
+          continue;
+        }
+
         const amp = (20 + 8 * s) * (v % 2 === 0 ? 1 : -1);
         const midX = tailX + segLen * 0.5;
         const c1x = tailX + segLen * 0.25;
@@ -927,6 +1148,56 @@ export function drawElementProjectile(
       // Sweeping curved surging wave-ribbon with foaming warm-ivory crest and spray arcs (always arching skyward!)
       const crestCount = isUlt ? 2 : 1;
       for (let c = 0; c < crestCount; c++) {
+        if (hasCurvature) {
+          const ribbonHalf = (8.5 + c * 4.5) * s * (1 - t * 0.25);
+          const baseShift = -upY * c * 5 * s;
+          ctx.beginPath();
+          ctx.moveTo(tailX, arcY0 + baseShift);
+          if (hasQuad) {
+            ctx.quadraticCurveTo(
+              midArcX,
+              arcCtrlY + baseShift + upY * ribbonHalf,
+              headX,
+              arcY2 + baseShift,
+            );
+            ctx.quadraticCurveTo(
+              midArcX,
+              arcCtrlY + baseShift - upY * ribbonHalf * 0.55,
+              tailX,
+              arcY0 + baseShift,
+            );
+          } else {
+            ctx.lineTo(midArcX, arcMidY + baseShift + upY * ribbonHalf);
+            ctx.lineTo(headX, arcY2 + baseShift);
+            ctx.lineTo(midArcX, arcMidY + baseShift - upY * ribbonHalf * 0.55);
+          }
+          ctx.closePath();
+          ctx.fillStyle = withAlpha(c === 0 ? PALETTE.elWater : PALETTE.jadeBright, alpha * 0.54 * fillMul);
+          ctx.fill();
+
+          const waveFoamAlpha = resolveIvoryAlpha(alpha * 0.88 * coreFlareMul, opts);
+          if (waveFoamAlpha > 0.005) {
+            ctx.beginPath();
+            ctx.moveTo(tailX, arcY0 + baseShift);
+            if (hasQuad) {
+              ctx.quadraticCurveTo(
+                midArcX,
+                arcCtrlY + baseShift + upY * (ribbonHalf - 1.5),
+                headX,
+                arcY2 + baseShift,
+              );
+            } else {
+              ctx.lineTo(midArcX, arcMidY + baseShift + upY * (ribbonHalf - 1.5));
+              ctx.lineTo(headX, arcY2 + baseShift);
+            }
+            ctx.strokeStyle = withAlpha(WARM_IVORY_GLOW, waveFoamAlpha);
+            ctx.lineWidth = Math.max(1.1, 2.2 * s * (1 - t * 0.35));
+            ctx.lineCap = 'round';
+            ctx.stroke();
+          }
+          continue;
+        }
+
         const archLift = 22 + 12 * s + c * 11 * s;
         const baseShift = -upY * c * 8 * s;
         ctx.beginPath();
@@ -977,7 +1248,9 @@ export function drawElementProjectile(
       const sprayCount = isUlt ? 4 : isHeavyTier ? 3 : 2;
       for (let k = 0; k < sprayCount; k++) {
         const sx = headX - (10 + k * 12) * s;
-        const sy = upY * (8 + k * 4.5) * s;
+        const uSpray = clamp(sx / dist, 0, 1);
+        const sy =
+          (hasCurvature ? 2 * uSpray * (1 - uSpray) * rawCurv : 0) + upY * (8 + k * 4.5) * s;
         ctx.beginPath();
         ctx.arc(
           sx,
@@ -996,6 +1269,67 @@ export function drawElementProjectile(
     case 'fire': {
       // Blazing sinuous flame lance with curling bezier flame licks (roaring dragon plume on ultimate)
       const plumeW = (isUlt ? 16 : isHeavyTier ? 12 : 9.5) * s * (1 - t * 0.3);
+      if (hasCurvature) {
+        const halfPlume = plumeW * 0.88;
+        ctx.beginPath();
+        ctx.moveTo(tailX, arcY0);
+        if (hasQuad) {
+          ctx.quadraticCurveTo(midArcX, arcCtrlY - halfPlume, headX, arcY2);
+          ctx.quadraticCurveTo(midArcX, arcCtrlY + halfPlume, tailX, arcY0);
+        } else {
+          ctx.lineTo(midArcX, arcMidY - halfPlume);
+          ctx.lineTo(headX, arcY2);
+          ctx.lineTo(midArcX, arcMidY + halfPlume);
+        }
+        ctx.closePath();
+        ctx.fillStyle = withAlpha(PALETTE.elFire, alpha * 0.72 * fillMul);
+        ctx.fill();
+        ctx.strokeStyle = withAlpha(PALETTE.inkDeep, alpha * 0.8 * strokeMul);
+        ctx.lineWidth = 1.4;
+        ctx.stroke();
+
+        const lickCount = isUlt ? 4 : isHeavyTier ? 3 : 2;
+        for (let k = 0; k < lickCount; k++) {
+          const side = k % 2 === 0 ? -1 : 1;
+          const frac = 0.26 + (k / Math.max(1, lickCount)) * 0.48;
+          const u = tailFrac + (headFrac - tailFrac) * frac;
+          const lx = dist * u;
+          const lyBase = 2 * u * (1 - u) * rawCurv;
+          const tipX = lx - (18 + (isUlt ? 10 : 4)) * s;
+          const tipY = lyBase + side * (halfPlume * 1.45);
+          ctx.beginPath();
+          ctx.moveTo(lx + 5 * s, lyBase + side * halfPlume * 0.35);
+          ctx.lineTo(tipX, tipY);
+          ctx.lineTo(lx - 7 * s, lyBase + side * halfPlume * 0.2);
+          ctx.closePath();
+          ctx.fillStyle = withAlpha(
+            k % 2 === 0 ? PALETTE.amberBright : PALETTE.elFire,
+            alpha * 0.78 * fillMul,
+          );
+          ctx.fill();
+        }
+
+        const fireCoreAlpha = resolveIvoryAlpha(alpha * 0.92 * coreFlareMul, opts);
+        if (fireCoreAlpha > 0.005) {
+          ctx.beginPath();
+          ctx.moveTo(tailX, arcY0);
+          if (hasQuad) {
+            ctx.quadraticCurveTo(midArcX, arcCtrlY, headX, arcY2);
+          } else {
+            ctx.lineTo(midArcX, arcMidY);
+            ctx.lineTo(headX, arcY2);
+          }
+          ctx.strokeStyle = withAlpha(WARM_IVORY_GLOW, fireCoreAlpha);
+          ctx.lineWidth = Math.max(
+            1.2,
+            (isUlt ? 4.0 : isHeavyTier ? 3.2 : 2.4) * s * (1 - t * 0.35),
+          );
+          ctx.lineCap = 'round';
+          ctx.stroke();
+        }
+        break;
+      }
+
       const sway = Math.sin(seedPhase + t * 8 * motionMul) * 10 * s;
       ctx.beginPath();
       ctx.moveTo(tailX, 0);
@@ -1169,6 +1503,11 @@ export function drawFireStrike(
   const tongueCount = isUltimate ? 5 : effect.isHeavy || effect.skillTier === 'heavy' ? 4 : 3;
   const hasBezier = typeof ctx.bezierCurveTo === 'function';
   const motionTime = rm ? 0 : safeT;
+  const tilt = resolveStrikeTiltOffset(effect);
+  if (Math.abs(tilt) > 0.0001) {
+    ctx.save();
+    ctx.rotate(tilt * 0.55);
+  }
   for (let i = 0; i < tongueCount; i++) {
     const norm = (i / (tongueCount - 1)) * 2 - 1;
     const baseX = norm * 22 * sClamp;
@@ -1246,6 +1585,9 @@ export function drawFireStrike(
       ctx.fill();
     }
   }
+  if (Math.abs(tilt) > 0.0001) {
+    ctx.restore();
+  }
 }
 
 export function drawWaterStrike(
@@ -1294,7 +1636,7 @@ export function drawWaterStrike(
 
   // 2. Sweeping crescent surging wave-crest wrapping across target (branch-cut-free elevation tilt)
   ctx.save();
-  ctx.rotate(computeStrikeElevationTilt(effect) - 0.18);
+  ctx.rotate(computeStrikeElevationTilt(effect) - 0.18 + resolveStrikeTiltOffset(effect));
   const span = Math.min(backRow ? 50 : 74, (40 + 18 * safeE) * s);
   const archH = Math.min(backRow ? 40 : 60, (30 + 12 * safeE) * s);
   const crestThick = (14 + 4 * (1 - (rm ? 0.45 : safeT))) * sClamp;
@@ -1413,7 +1755,7 @@ export function drawWoodStrike(
   const lashCount = effect.isHeavy || isUltimate ? 3 : 2;
 
   ctx.save();
-  ctx.rotate(computeStrikeElevationTilt(effect));
+  ctx.rotate(computeStrikeElevationTilt(effect) + resolveStrikeTiltOffset(effect));
 
   for (let v = 0; v < lashCount; v++) {
     const yShift = (v - (lashCount - 1) * 0.5) * 18 * sClamp;
@@ -1507,7 +1849,7 @@ export function drawMetalStrike(
   const s = effect.scale;
   const backRow = effect.isBackRow ?? isBackRowX(effect.x);
   const sClamp = Math.min(backRow ? 0.9 : 1.2, s);
-  const angle = Number.isFinite(effect.angle) ? effect.angle : 0;
+  const angle = (Number.isFinite(effect.angle) ? effect.angle : 0) + resolveStrikeTiltOffset(effect);
   const rm = opts.reducedMotion;
   const fillMul = !rm && opts.reducedStimulus ? REDUCED_STIMULUS_FILL_FACTOR : 1;
   const strokeMul = !rm && opts.reducedStimulus ? REDUCED_STIMULUS_STROKE_FACTOR : 1;
@@ -1623,6 +1965,13 @@ export function drawEarthStrike(
   const monoMul = isUltimate ? 1.12 : effect.skillTier === 'heavy' ? 1.06 : 1;
   const slamW = Math.min(backRow ? 28 : 38, (22 + 5 * (1 - (calm ? 0.45 : safeT))) * s * monoMul);
   const slamH = Math.min(backRow ? 52 : 72, (40 + 8 * (1 - (calm ? 0.45 : safeT))) * s * monoMul);
+  const tilt = resolveStrikeTiltOffset(effect);
+  if (Math.abs(tilt) > 0.0001) {
+    ctx.save();
+    ctx.translate(0, groundY);
+    ctx.rotate(tilt * 0.45);
+    ctx.translate(0, -groundY);
+  }
 
   ctx.beginPath();
   ctx.moveTo(0, groundY + slamY * 0.35);
@@ -1646,6 +1995,9 @@ export function drawEarthStrike(
     ctx.strokeStyle = withAlpha(PALETTE.amberBright, safeAlpha * (rm ? 0.35 : 0.72 * strokeMul));
     ctx.lineWidth = k === 0 ? 2.2 : 1.3;
     ctx.stroke();
+  }
+  if (Math.abs(tilt) > 0.0001) {
+    ctx.restore();
   }
 
   // 2. Fractured basalt ground shockwave ellipse
@@ -2087,6 +2439,604 @@ export function drawElementResidue(
 
     default:
       assertNever(element);
+  }
+
+  ctx.restore();
+}
+
+// =============================================================================
+// AoE Cross-Row Sweeping Wave (全排横扫波)
+// =============================================================================
+
+export function drawAoeSweepEffect(
+  ctx: CanvasRenderingContext2D,
+  effect: ElementalEffectView,
+  opts: ElementalDrawOptions,
+): void {
+  if (!isValidTimedEffect(effect)) {
+    return;
+  }
+
+  const t = clamp(effect.ageMs / effect.durationMs, 0, 1);
+  const rm = opts.reducedMotion;
+  const rs = opts.reducedStimulus;
+  const calm = rm || rs;
+
+  // Calm modes use a shorter, restrained static/fading silhouette (capped opacity <= 0.38, zero bright flare)
+  if (calm && t >= 0.75) {
+    return;
+  }
+
+  const s = Math.min(1.25, effect.scale);
+  const safeAngle = Number.isFinite(effect.angle) ? effect.angle : 0;
+  let startX = effect.x;
+  let startY = effect.y;
+  let endX: number;
+  let endY: number;
+
+  const hasExplicitSpan =
+    effect.spanX !== undefined &&
+    effect.spanY !== undefined &&
+    Number.isFinite(effect.spanX) &&
+    Number.isFinite(effect.spanY) &&
+    Math.hypot(effect.spanX - effect.x, effect.spanY - effect.y) >= 8;
+
+  if (hasExplicitSpan) {
+    endX = effect.spanX!;
+    endY = effect.spanY!;
+  } else {
+    let dirX = Math.cos(safeAngle);
+    let dirY = Math.sin(safeAngle);
+    if (Number.isFinite(effect.sourceX) && Number.isFinite(effect.sourceY)) {
+      const sdx = effect.x - effect.sourceX;
+      const sdy = effect.y - effect.sourceY;
+      const sDist = Math.hypot(sdx, sdy);
+      if (sDist >= 4) {
+        dirX = sdx / sDist;
+        dirY = sdy / sDist;
+      }
+    }
+    const halfFallback = Math.min(80, 66 * s);
+    startX = effect.x - dirX * halfFallback;
+    startY = effect.y - dirY * halfFallback;
+    endX = effect.x + dirX * halfFallback;
+    endY = effect.y + dirY * halfFallback;
+  }
+
+  const spanDx = endX - startX;
+  const spanDy = endY - startY;
+  const spanLen = Math.hypot(spanDx, spanDy);
+  if (!Number.isFinite(spanLen) || spanLen < 4) {
+    return;
+  }
+
+  const sweepAngle = Math.atan2(spanDy, spanDx);
+  const upY = spanDx < 0 ? 1 : -1;
+  const element: ElementId | null = isValidElementId(effect.element) ? effect.element : null;
+  const elemColor = element !== null ? ELEMENT_COLORS[element] : effect.color;
+  const isHeavyTier = effect.skillTier === 'heavy' || effect.isHeavy;
+  const isUlt = effect.skillTier === 'ultimate' || effect.isDetonate === true;
+  const hasBezier = typeof ctx.bezierCurveTo === 'function';
+  const hasQuad = typeof ctx.quadraticCurveTo === 'function';
+  const suppressFlare = effect.suppressCoreFlare === true;
+  const coreFlareMul = suppressFlare ? SUPPRESSED_CORE_FLARE_FACTOR : 1;
+
+  ctx.save();
+  ctx.translate(startX, startY);
+  ctx.rotate(sweepAngle);
+
+  // Calm modes (reducedMotion || reducedStimulus): low-alpha static/fading geometric silhouette (<= 0.38, 0 bright flares)
+  if (calm) {
+    const calmT = clamp(t / 0.75, 0, 1);
+    const calmAlpha = (rm ? 0.32 : 0.35) * (1 - easeOutQuad(calmT));
+    if (calmAlpha <= 0.01) {
+      ctx.restore();
+      return;
+    }
+    const calmBand = Math.min(MAX_AOE_SWEEP_HALF_BAND * 0.85, 18 * s);
+    const midX = spanLen * 0.5;
+
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    if (element === 'metal') {
+      // Strictly 0 bezierCurveTo & 0 quadraticCurveTo — pure angular twin chevron rails
+      ctx.lineCap = 'butt';
+      ctx.lineJoin = 'miter';
+      ctx.beginPath();
+      ctx.moveTo(0, -calmBand * 0.55);
+      ctx.lineTo(spanLen * 0.84, 0);
+      ctx.lineTo(0, calmBand * 0.55);
+      ctx.strokeStyle = withAlpha(PALETTE.elMetal, calmAlpha);
+      ctx.lineWidth = 2.0;
+      ctx.stroke();
+
+      ctx.beginPath();
+      ctx.moveTo(spanLen * 0.16, -calmBand * 0.34);
+      ctx.lineTo(spanLen, 0);
+      ctx.lineTo(spanLen * 0.16, calmBand * 0.34);
+      ctx.strokeStyle = withAlpha(PALETTE.amberBright, calmAlpha * 0.78);
+      ctx.lineWidth = 1.4;
+      ctx.stroke();
+    } else if (element === 'wood') {
+      ctx.beginPath();
+      ctx.moveTo(0, 0);
+      if (hasQuad) {
+        ctx.quadraticCurveTo(midX, upY * calmBand * 0.72, spanLen, 0);
+      } else {
+        ctx.lineTo(midX, upY * calmBand * 0.6);
+        ctx.lineTo(spanLen, 0);
+      }
+      ctx.strokeStyle = withAlpha(PALETTE.elWood, calmAlpha);
+      ctx.lineWidth = 2.2;
+      ctx.stroke();
+
+      ctx.beginPath();
+      ctx.moveTo(spanLen * 0.18, -upY * calmBand * 0.25);
+      ctx.lineTo(midX, upY * calmBand * 0.18);
+      ctx.lineTo(spanLen * 0.85, -upY * calmBand * 0.2);
+      ctx.strokeStyle = withAlpha(PALETTE.jadeBright, calmAlpha * 0.78);
+      ctx.lineWidth = 1.4;
+      ctx.stroke();
+    } else if (element === 'water') {
+      ctx.beginPath();
+      ctx.moveTo(0, 0);
+      if (hasQuad) {
+        ctx.quadraticCurveTo(midX, upY * calmBand * 0.85, spanLen, 0);
+      } else {
+        ctx.lineTo(midX, upY * calmBand * 0.7);
+        ctx.lineTo(spanLen, 0);
+      }
+      if (!rm) {
+        ctx.fillStyle = withAlpha(PALETTE.elWater, calmAlpha * 0.36);
+        ctx.fill();
+      }
+      ctx.strokeStyle = withAlpha(PALETTE.elWater, calmAlpha);
+      ctx.lineWidth = 2.0;
+      ctx.stroke();
+
+      ctx.beginPath();
+      traceEllipseSafe(
+        ctx,
+        midX,
+        -upY * calmBand * 0.28,
+        Math.min(spanLen * 0.38, 92),
+        Math.min(11, 9 * s),
+      );
+      ctx.strokeStyle = withAlpha(PALETTE.jadeBright, calmAlpha * 0.75);
+      ctx.lineWidth = 1.3;
+      ctx.stroke();
+    } else if (element === 'fire') {
+      ctx.beginPath();
+      ctx.moveTo(0, 0);
+      if (hasBezier) {
+        ctx.bezierCurveTo(
+          spanLen * 0.3,
+          upY * calmBand * 0.9,
+          spanLen * 0.7,
+          upY * calmBand * 0.65,
+          spanLen,
+          0,
+        );
+      } else {
+        ctx.lineTo(midX, upY * calmBand * 0.72);
+        ctx.lineTo(spanLen, 0);
+      }
+      if (!rm) {
+        ctx.fillStyle = withAlpha(PALETTE.elFire, calmAlpha * 0.34);
+        ctx.fill();
+      }
+      ctx.strokeStyle = withAlpha(PALETTE.elFire, calmAlpha);
+      ctx.lineWidth = 2.2;
+      ctx.stroke();
+    } else if (element === 'earth') {
+      ctx.beginPath();
+      ctx.moveTo(0, -upY * 14);
+      ctx.lineTo(spanLen * 0.32, -upY * 22);
+      ctx.lineTo(spanLen * 0.66, -upY * 12);
+      ctx.lineTo(spanLen, -upY * 18);
+      ctx.strokeStyle = withAlpha(PALETTE.elEarth, calmAlpha);
+      ctx.lineWidth = 2.4;
+      ctx.stroke();
+
+      ctx.beginPath();
+      ctx.moveTo(spanLen * 0.14, -upY * 16);
+      ctx.lineTo(midX, upY * calmBand * 0.52);
+      ctx.lineTo(spanLen * 0.86, -upY * 16);
+      ctx.strokeStyle = withAlpha(PALETTE.amberBright, calmAlpha * 0.72);
+      ctx.lineWidth = 1.4;
+      ctx.stroke();
+    } else {
+      ctx.beginPath();
+      ctx.moveTo(0, 0);
+      if (hasQuad) {
+        ctx.quadraticCurveTo(midX, upY * calmBand * 0.7, spanLen, 0);
+      } else {
+        ctx.lineTo(midX, upY * calmBand * 0.55);
+        ctx.lineTo(spanLen, 0);
+      }
+      ctx.strokeStyle = withAlpha(elemColor, calmAlpha);
+      ctx.lineWidth = 2.0;
+      ctx.stroke();
+    }
+
+    ctx.restore();
+    return;
+  }
+
+  // Full motion: sweeping wave racing cleanly from front target -> back target,
+  // strictly clearing back-row [J]/[K] snipe pills (y <= 288) above and mini-plates (y >= 384) below.
+  const e = easeOutCubic(t);
+  const alpha =
+    t < 0.16
+      ? 0.84 * (0.85 + 0.15 * (t / 0.16))
+      : 0.84 * (1 - easeOutCubic((t - 0.16) / 0.84));
+  if (alpha <= 0.01) {
+    ctx.restore();
+    return;
+  }
+
+  const headX = spanLen * clamp(0.36 + 0.64 * e, 0.18, 1);
+  const tailX = Math.max(0, headX - spanLen * (0.64 + 0.2 * (1 - t)));
+  const segLen = Math.max(12, headX - tailX);
+  const midX = tailX + segLen * 0.5;
+  const halfBand = Math.min(MAX_AOE_SWEEP_HALF_BAND, (16 + 5 * e) * s);
+  const minLocalY = upY < 0 ? -MAX_AOE_SWEEP_HALF_BAND : -MAX_AOE_SWEEP_DOWN_BAND;
+  const maxLocalY = upY < 0 ? MAX_AOE_SWEEP_DOWN_BAND : MAX_AOE_SWEEP_HALF_BAND;
+  const ivoryAlpha = resolveIvoryAlpha(alpha * 0.86 * coreFlareMul, opts);
+
+  switch (element) {
+    case 'metal': {
+      // Crisp twin geometric chevron / blade-fan polyline (strictly 0 bezierCurveTo & 0 quadraticCurveTo!)
+      ctx.lineCap = 'butt';
+      ctx.lineJoin = 'miter';
+      const chevrons = isUlt ? 3 : 2;
+      for (let c = 0; c < chevrons; c++) {
+        const tipX = Math.max(tailX + 10, headX - c * Math.min(34, segLen * 0.22));
+        const baseX = Math.max(0, tipX - Math.min(segLen * 0.65, (64 - c * 10) * s));
+        const wingY = Math.min(MAX_AOE_SWEEP_HALF_BAND, halfBand * (1 - c * 0.22));
+        const thick = Math.max(3.5, (8.5 - c * 1.6) * s * (1 - t * 0.3));
+        const innerTipX = Math.max(baseX, tipX - thick * 1.4);
+
+        ctx.beginPath();
+        ctx.moveTo(baseX, -wingY);
+        ctx.lineTo(tipX, 0);
+        ctx.lineTo(baseX, wingY);
+        ctx.lineTo(Math.max(0, baseX - thick), wingY * 0.78);
+        ctx.lineTo(innerTipX, 0);
+        ctx.lineTo(Math.max(0, baseX - thick), -wingY * 0.78);
+        ctx.closePath();
+        ctx.fillStyle = withAlpha(
+          c % 2 === 0 ? PALETTE.elMetal : PALETTE.amberBright,
+          alpha * (0.76 - c * 0.1),
+        );
+        ctx.fill();
+        ctx.strokeStyle = withAlpha(PALETTE.inkDeep, alpha * 0.88);
+        ctx.lineWidth = 1.5;
+        ctx.stroke();
+      }
+
+      // Twin parallel razor blade-fan slash rails spanning the sweep corridor
+      for (let side = -1; side <= 1; side += 2) {
+        const ry = side * Math.min(MAX_AOE_SWEEP_HALF_BAND * 0.72, halfBand * 0.62);
+        ctx.beginPath();
+        ctx.moveTo(tailX, ry * 0.65);
+        ctx.lineTo(midX, ry);
+        ctx.lineTo(headX, ry * 0.22);
+        ctx.strokeStyle = withAlpha(PALETTE.elMetal, alpha * 0.82);
+        ctx.lineWidth = Math.max(1.1, 2.0 * (1 - t * 0.35));
+        ctx.stroke();
+      }
+
+      // Crisp 4-point angular glint at leading spearhead
+      const glintR = Math.min(18, (11 + (isUlt ? 5 : 3)) * s * (1 - t * 0.35));
+      ctx.beginPath();
+      traceFourPointStar(ctx, headX, 0, glintR, glintR * 0.18);
+      if (!suppressFlare && ivoryAlpha > 0.005) {
+        ctx.fillStyle = withAlpha(WARM_IVORY_GLOW, ivoryAlpha);
+        ctx.fill();
+      }
+      ctx.strokeStyle = withAlpha(PALETTE.elMetal, alpha * 0.9);
+      ctx.lineWidth = 1.2;
+      ctx.stroke();
+      break;
+    }
+
+    case 'wood': {
+      // Sweeping tendril crest + twin angular leaf barbs
+      const amp = Math.min(MAX_AOE_SWEEP_HALF_BAND - 2, halfBand * 0.9);
+      const c1x = tailX + segLen * 0.25;
+      const c2x = tailX + segLen * 0.75;
+
+      ctx.lineCap = 'round';
+      traceWoodRibbon(ctx, tailX, headX, midX, c1x, c2x, upY * amp, hasQuad);
+      ctx.strokeStyle = withAlpha(PALETTE.inkDeep, alpha * 0.86);
+      ctx.lineWidth = Math.max(2.0, (isUlt ? 7.0 : 5.6) * s * (1 - t * 0.35));
+      ctx.stroke();
+
+      traceWoodRibbon(ctx, tailX, headX, midX, c1x, c2x, upY * amp, hasQuad);
+      ctx.strokeStyle = withAlpha(PALETTE.elWood, alpha * 0.94);
+      ctx.lineWidth = Math.max(1.2, (isUlt ? 3.8 : 3.0) * s * (1 - t * 0.35));
+      ctx.stroke();
+
+      // Secondary jade crest sweeping mirror-phase
+      traceWoodRibbon(ctx, tailX, headX, midX, c1x, c2x, -upY * amp * 0.65, hasQuad);
+      ctx.strokeStyle = withAlpha(PALETTE.jadeBright, alpha * 0.78);
+      ctx.lineWidth = Math.max(1.0, 2.0 * s * (1 - t * 0.35));
+      ctx.stroke();
+
+      // Twin angular leaf barbs & sweeping jade leaf blades along the wave
+      const barbPairs = isUlt ? 5 : isHeavyTier ? 4 : 3;
+      for (let b = 0; b < barbPairs; b++) {
+        const u = (b + 0.5) / barbPairs;
+        const bx = tailX + segLen * u;
+        const waveY = Math.sin(u * Math.PI * 2) * (-upY * amp * 0.45);
+        for (let side = -1; side <= 1; side += 2) {
+          const tipY = clamp(waveY + side * (11 + 3 * e) * s, minLocalY + 1, maxLocalY - 1);
+          ctx.beginPath();
+          ctx.moveTo(bx - 5 * s, waveY);
+          ctx.lineTo(bx + 4 * s, tipY);
+          ctx.lineTo(bx + 6 * s, waveY);
+          ctx.closePath();
+          ctx.fillStyle = withAlpha(
+            side < 0 ? PALETTE.amberBright : PALETTE.jadeBright,
+            alpha * 0.86,
+          );
+          ctx.fill();
+          ctx.strokeStyle = withAlpha(PALETTE.inkDeep, alpha * 0.78);
+          ctx.lineWidth = 1.0;
+          ctx.stroke();
+        }
+        const lr = Math.min(6.0, 5.0 * s * (1 - t * 0.25));
+        const leafPad = lr + 1;
+        const leafY = clamp(
+          waveY + (b % 2 === 0 ? 1 : -1) * (12 + 4 * e) * s,
+          minLocalY + leafPad,
+          maxLocalY - leafPad,
+        );
+        ctx.save();
+        ctx.translate(bx, leafY);
+        ctx.rotate((b % 2 === 0 ? 0.35 : -0.35));
+        ctx.beginPath();
+        traceLeafShape(ctx, lr, lr * 0.7, lr * 0.52, hasQuad);
+        ctx.fillStyle = withAlpha(b % 2 === 0 ? PALETTE.elWood : PALETTE.jadeBright, alpha * 0.82);
+        ctx.fill();
+        ctx.restore();
+      }
+      break;
+    }
+
+    case 'water': {
+      // Crescent tidal arc + concentric ripple crest
+      const archH = Math.min(MAX_AOE_SWEEP_HALF_BAND - 1, halfBand * 0.96);
+      const innerH = archH * 0.44;
+      ctx.beginPath();
+      ctx.moveTo(tailX, -upY * 5 * s);
+      if (hasQuad) {
+        ctx.quadraticCurveTo(tailX + segLen * 0.56, upY * archH, headX, upY * 3.5 * s);
+        ctx.quadraticCurveTo(tailX + segLen * 0.48, upY * innerH, tailX, -upY * 5 * s);
+      } else {
+        ctx.lineTo(tailX + segLen * 0.56, upY * archH);
+        ctx.lineTo(headX, upY * 3.5 * s);
+        ctx.lineTo(tailX + segLen * 0.48, upY * innerH);
+      }
+      ctx.closePath();
+      ctx.fillStyle = withAlpha(PALETTE.elWater, alpha * 0.54);
+      ctx.fill();
+      ctx.strokeStyle = withAlpha(PALETTE.inkDeep, alpha * 0.78);
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+
+      // Foaming crescent crest highlight
+      if (ivoryAlpha > 0.005) {
+        ctx.beginPath();
+        ctx.moveTo(tailX + segLen * 0.08, -upY * 2 * s);
+        if (hasQuad) {
+          ctx.quadraticCurveTo(tailX + segLen * 0.56, upY * (archH - 2.5), headX, upY * 3.5 * s);
+        } else {
+          ctx.lineTo(tailX + segLen * 0.56, upY * (archH - 2.5));
+          ctx.lineTo(headX, upY * 3.5 * s);
+        }
+        ctx.strokeStyle = withAlpha(WARM_IVORY_GLOW, ivoryAlpha);
+        ctx.lineWidth = Math.max(1.2, 2.6 * s * (1 - t * 0.35));
+        ctx.lineCap = 'round';
+        ctx.stroke();
+      }
+
+      // Concentric ripple crests along the sweeping wake
+      const rippleCount = isUlt ? 3 : 2;
+      const groundOffsetY = -upY * 13;
+      for (let r = 0; r < rippleCount; r++) {
+        const rx = Math.min(segLen * 0.45, (34 + 26 * e + r * 18) * s);
+        const ry = Math.min(13, rx * 0.22);
+        const rcx = tailX + segLen * (0.42 + r * 0.16);
+        ctx.beginPath();
+        traceEllipseSafe(ctx, rcx, groundOffsetY, rx, ry);
+        ctx.strokeStyle = withAlpha(
+          r % 2 === 0 ? PALETTE.jadeBright : PALETTE.elWater,
+          alpha * (0.82 - r * 0.16),
+        );
+        ctx.lineWidth = Math.max(1.0, (2.2 - r * 0.35) * (1 - t * 0.35));
+        ctx.stroke();
+      }
+
+      // Leading tidal spray arcs
+      for (let k = 0; k < 3; k++) {
+        const sx = Math.max(tailX, headX - (12 + k * 16) * s);
+        const sr = Math.max(1.8, (4.8 - k * 0.9) * s * (1 - t * 0.3));
+        const sy = upY * Math.min(MAX_AOE_SWEEP_HALF_BAND - sr - 1, (8 + k * 4.5) * s);
+        ctx.beginPath();
+        ctx.arc(
+          sx,
+          sy,
+          sr,
+          upY < 0 ? -Math.PI * 0.85 : -Math.PI * 0.2,
+          upY < 0 ? Math.PI * 0.2 : Math.PI * 0.85,
+        );
+        ctx.strokeStyle = withAlpha(PALETTE.jadeBright, alpha * 0.86);
+        ctx.lineWidth = 1.5;
+        ctx.stroke();
+      }
+      break;
+    }
+
+    case 'fire': {
+      // Sweeping flame fan + ember ridge
+      const fanH = Math.min(MAX_AOE_SWEEP_HALF_BAND - 2, halfBand * 0.92);
+      const baseOff = -upY * Math.min(10, 7 * s);
+
+      ctx.beginPath();
+      ctx.moveTo(tailX, baseOff);
+      if (hasBezier) {
+        ctx.bezierCurveTo(
+          tailX + segLen * 0.32,
+          upY * fanH,
+          tailX + segLen * 0.74,
+          upY * fanH * 0.88,
+          headX,
+          0,
+        );
+        ctx.bezierCurveTo(
+          tailX + segLen * 0.72,
+          upY * fanH * 0.28,
+          tailX + segLen * 0.34,
+          -upY * Math.min(15, 11 * s),
+          tailX,
+          baseOff,
+        );
+      } else {
+        ctx.lineTo(tailX + segLen * 0.55, upY * fanH);
+        ctx.lineTo(headX, 0);
+        ctx.lineTo(tailX + segLen * 0.45, -upY * Math.min(12, 9 * s));
+      }
+      ctx.closePath();
+      ctx.fillStyle = withAlpha(PALETTE.elFire, alpha * 0.62);
+      ctx.fill();
+      ctx.strokeStyle = withAlpha(PALETTE.inkDeep, alpha * 0.8);
+      ctx.lineWidth = 1.4;
+      ctx.stroke();
+
+      // Jagged ember ridge licks sweeping skyward along the corridor
+      const lickCount = isUlt ? 5 : isHeavyTier ? 4 : 3;
+      for (let k = 0; k < lickCount; k++) {
+        const u = 0.18 + (k / Math.max(1, lickCount)) * 0.68;
+        const bx = tailX + segLen * u;
+        const h = Math.min(
+          MAX_AOE_SWEEP_HALF_BAND - 1,
+          (14 + (k % 2 === 0 ? 5 : 2) + 4 * e) * s,
+        );
+        const hw = (7.5 - (k % 2) * 1.4) * s;
+        const tipX = Math.min(spanLen, bx + 10 * s);
+        const tipY = upY * h;
+        ctx.beginPath();
+        ctx.moveTo(bx - hw, 0);
+        if (hasBezier) {
+          ctx.bezierCurveTo(bx - hw * 0.8, tipY * 0.45, tipX - hw * 0.5, tipY * 0.82, tipX, tipY);
+          ctx.bezierCurveTo(tipX + hw * 0.4, tipY * 0.72, bx + hw * 0.9, tipY * 0.38, bx + hw, 0);
+        } else {
+          ctx.lineTo(tipX, tipY);
+          ctx.lineTo(bx + hw, 0);
+        }
+        ctx.closePath();
+        ctx.fillStyle = withAlpha(
+          k % 2 === 0 ? PALETTE.amberBright : PALETTE.elFire,
+          alpha * 0.78,
+        );
+        ctx.fill();
+      }
+
+      if (ivoryAlpha > 0.005) {
+        ctx.beginPath();
+        ctx.moveTo(tailX + segLen * 0.1, 0);
+        if (hasBezier) {
+          ctx.bezierCurveTo(
+            tailX + segLen * 0.38,
+            upY * fanH * 0.42,
+            tailX + segLen * 0.7,
+            upY * fanH * 0.34,
+            headX,
+            0,
+          );
+        } else {
+          ctx.lineTo(midX, upY * fanH * 0.36);
+          ctx.lineTo(headX, 0);
+        }
+        ctx.strokeStyle = withAlpha(WARM_IVORY_GLOW, ivoryAlpha);
+        ctx.lineWidth = Math.max(1.2, 3.0 * s * (1 - t * 0.35));
+        ctx.lineCap = 'round';
+        ctx.stroke();
+      }
+      break;
+    }
+
+    case 'earth': {
+      // Sweeping tectonic fissure ridge + monolithic slab shards
+      const groundY = -upY * 18;
+      ctx.beginPath();
+      ctx.moveTo(tailX, groundY);
+      const ridgeSteps = 6;
+      for (let k = 1; k <= ridgeSteps; k++) {
+        const u = k / ridgeSteps;
+        const rx = tailX + segLen * u;
+        const jag = (k % 2 === 0 ? -1 : 1) * 4.5 * s;
+        ctx.lineTo(rx, groundY + jag);
+      }
+      ctx.strokeStyle = withAlpha(PALETTE.bgAbyss, alpha * 0.9);
+      ctx.lineWidth = Math.max(1.8, 4.4 * (1 - t * 0.35));
+      ctx.stroke();
+      ctx.strokeStyle = withAlpha(PALETTE.elEarth, alpha * 0.94);
+      ctx.lineWidth = Math.max(1.1, 2.0 * (1 - t * 0.35));
+      ctx.stroke();
+
+      // Monolithic basalt slab shards erupting along the ridge (strictly bounded within snipe-pill safe band)
+      const slabCount = isUlt ? 5 : isHeavyTier ? 4 : 3;
+      for (let i = 0; i < slabCount; i++) {
+        const u = (i + 0.5) / slabCount;
+        const sx = tailX + segLen * u;
+        const slabH = Math.min(
+          18 + MAX_AOE_SWEEP_HALF_BAND - 1,
+          (20 + (i % 2 === 0 ? 10 : 4) + 6 * e) * s * (1 - t * 0.25),
+        );
+        const slabW = (8.5 + (i % 2) * 2.0) * s;
+        const peakY = groundY + upY * slabH;
+
+        ctx.beginPath();
+        ctx.moveTo(sx - slabW, groundY);
+        ctx.lineTo(sx - slabW * 0.52, groundY + upY * slabH * 0.78);
+        ctx.lineTo(sx + slabW * 0.22, peakY);
+        ctx.lineTo(sx + slabW, groundY);
+        ctx.closePath();
+        ctx.fillStyle = withAlpha(
+          i % 2 === 0 ? PALETTE.elEarth : PALETTE.inkMid,
+          alpha * 0.86,
+        );
+        ctx.fill();
+        ctx.strokeStyle = withAlpha(PALETTE.amberBright, alpha * 0.88);
+        ctx.lineWidth = 1.4;
+        ctx.stroke();
+      }
+      break;
+    }
+
+    default: {
+      // Untyped neutral sweeping calligraphic arc fallback
+      const archH = Math.min(MAX_AOE_SWEEP_HALF_BAND - 1, halfBand * 0.85);
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(tailX, 0);
+      if (hasQuad) {
+        ctx.quadraticCurveTo(midX, upY * archH, headX, 0);
+      } else {
+        ctx.lineTo(midX, upY * archH * 0.78);
+        ctx.lineTo(headX, 0);
+      }
+      ctx.strokeStyle = withAlpha(PALETTE.inkDeep, alpha * 0.84);
+      ctx.lineWidth = Math.max(2.0, 6.2 * (1 - t * 0.35));
+      ctx.stroke();
+      ctx.strokeStyle = withAlpha(elemColor, alpha * 0.92);
+      ctx.lineWidth = Math.max(1.2, 3.0 * (1 - t * 0.35));
+      ctx.stroke();
+      break;
+    }
   }
 
   ctx.restore();
