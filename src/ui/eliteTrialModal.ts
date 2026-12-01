@@ -1,0 +1,670 @@
+/**
+ * Standalone Accessible Elite Trial Altar Modal (精锐试炼坛) for Nightcodex (夜谱).
+ *
+ * Strictly presentation-only:
+ * - Consumes immutable `EliteTrialModalView | null` snapshots; zero game logic or state mutation.
+ * - Defines self-contained types matching `src/sim/types.ts` with zero cross-module UI coupling.
+ * - Renders Nightcodex's 5-slot equal-height two-card cadence (`[1] 迎战精锐试炼` vs `[2] 暂离保留`)
+ *   plus `[0] / [S] / [Esc]` bottom leave control with exact simulation combat modifiers & rewards.
+ * - Uses flat string render signatures (zero serialization overhead, zero RNG), guards all map
+ *   lookups with `Object.prototype.hasOwnProperty.call`, works headlessly without `HTMLElement`,
+ *   traps `Tab`/`Shift+Tab` and `Arrow*` in capture phase, swallows repeat shortcuts cleanly, and
+ *   cleans up every DOM node & listener with focus restoration in `destroy()`.
+ */
+
+export type EliteTrialKind = 'iron_gauntlet' | 'ember_crucible' | 'echo_duel';
+
+export type EliteTrialRewardKind = 'rare_relic' | 'high_bond_sigil';
+
+export type EliteTrialChoice = 'accept' | 'leave';
+
+export interface EliteTrialModalView {
+  readonly eliteTrialId: string;
+  readonly floor: number;
+  readonly kind: EliteTrialKind;
+  readonly rewardKind: EliteTrialRewardKind;
+  readonly floorHostility?: number;
+  readonly rewardHeadline?: string;
+  readonly rewardDetail?: string;
+  readonly modifierHeadline?: string;
+  readonly modifierDetail?: string;
+  readonly enemyPreviewNames?: readonly string[];
+}
+
+export interface EliteTrialModalCallbacks {
+  readonly onChoose: (choice: EliteTrialChoice) => void;
+}
+
+export interface EliteTrialModalController {
+  readonly root: HTMLElement;
+  update(trial: EliteTrialModalView | null): void;
+  isOpen(): boolean;
+  destroy(): void;
+}
+
+interface FocusableLike {
+  focus?: () => void;
+  readonly isConnected?: boolean;
+}
+
+interface EliteTrialKindMeta {
+  readonly title: string;
+  readonly tag: string;
+  readonly shortRule: string;
+  readonly modifierHeadline: string;
+  readonly modifierDetail: string;
+}
+
+interface EliteTrialRewardMeta {
+  readonly label: string;
+  readonly headline: string;
+  readonly detail: string;
+}
+
+const ELITE_TRIAL_KIND_META: Readonly<Record<EliteTrialKind, EliteTrialKindMeta>> = {
+  iron_gauntlet: {
+    title: '铁壁试炼',
+    tag: '重盾压阵',
+    shortRule: '双精锐敌全员额外护盾 +6',
+    modifierHeadline: '敌阵铁壁 · 全员护盾 +6',
+    modifierDetail:
+      '迎战前后排双精锐异兽（偏向刻印 / 金土脉），全体试炼敌开战额外获得护盾 +6，前排另具层数护盾加持。',
+  },
+  ember_crucible: {
+    title: '烬火熔炉',
+    tag: '烈攻增伤',
+    shortRule: '双精锐敌攻击与技能威力 +10%',
+    modifierHeadline: '炉火炽盛 · 敌攻与技威 +10%',
+    modifierDetail:
+      '迎战前后排双精锐异兽（偏向残薪 / 火脉），全体试炼敌攻击力与技能威力倍率提升 +10%，攻势极为凌厉。',
+  },
+  echo_duel: {
+    title: '回声对决',
+    tag: '疾速蓄能',
+    shortRule: '双精锐敌速度 +2 且起始充能 +2',
+    modifierHeadline: '疾鸣先机 · 速度 +2 且充能 +2',
+    modifierDetail:
+      '迎战前后排双精锐异兽（偏向幽鸣 / 金水脉），全体试炼敌速度 +2 且开战自带起始充能 +2，极易抢先施放强技。',
+  },
+};
+
+const ELITE_TRIAL_REWARD_META: Readonly<Record<EliteTrialRewardKind, EliteTrialRewardMeta>> = {
+  rare_relic: {
+    label: '稀珍遗物',
+    headline: '胜出必得稀珍遗物（优先未持稀珍品阶）',
+    detail: '击败双精锐试炼敌后直接启封或择取稀珍遗物，显著强化本局构筑上限。',
+  },
+  high_bond_sigil: {
+    label: '高契符印',
+    headline: '战中缔契率 +15% · 胜出全队回血 +20% 且本层敌意 -15',
+    detail: '高契符印加持整场试炼战（结契率 +15%），凯旋后存活全队额外回血 +20% 并令本层敌意 -15。',
+  },
+};
+
+const SIG_FIELD = '\u001f';
+const SIG_RECORD = '\u001e';
+
+function isFocusableLike(value: unknown): value is FocusableLike {
+  if (typeof value !== 'object' || value === null) {
+    return false;
+  }
+  if (typeof HTMLElement !== 'undefined') {
+    return value instanceof HTMLElement;
+  }
+  return typeof (value as { readonly focus?: unknown }).focus === 'function';
+}
+
+function createEl<K extends keyof HTMLElementTagNameMap>(
+  tag: K,
+  className?: string,
+  text?: string,
+): HTMLElementTagNameMap[K] {
+  const el = document.createElement(tag);
+  if (className) {
+    el.className = className;
+  }
+  if (text !== undefined) {
+    el.textContent = text;
+  }
+  return el;
+}
+
+function safeInt(value: number, min = 0): number {
+  if (!Number.isFinite(value)) {
+    return min;
+  }
+  return Math.max(min, Math.round(value));
+}
+
+function nonEmptyTrimmed(value: unknown): string {
+  return typeof value === 'string' ? value.trim() : '';
+}
+
+function resolveKindMeta(kind: EliteTrialKind): EliteTrialKindMeta {
+  return Object.prototype.hasOwnProperty.call(ELITE_TRIAL_KIND_META, kind)
+    ? ELITE_TRIAL_KIND_META[kind]!
+    : ELITE_TRIAL_KIND_META.iron_gauntlet;
+}
+
+function resolveRewardMeta(rewardKind: EliteTrialRewardKind): EliteTrialRewardMeta {
+  return Object.prototype.hasOwnProperty.call(ELITE_TRIAL_REWARD_META, rewardKind)
+    ? ELITE_TRIAL_REWARD_META[rewardKind]!
+    : ELITE_TRIAL_REWARD_META.rare_relic;
+}
+
+function buildTrialSignature(trial: EliteTrialModalView): string {
+  const names = Array.isArray(trial.enemyPreviewNames) ? trial.enemyPreviewNames : [];
+  const parts: string[] = [
+    String(trial.eliteTrialId ?? ''),
+    String(trial.floor),
+    String(trial.kind ?? ''),
+    String(trial.rewardKind ?? ''),
+    trial.floorHostility !== undefined && Number.isFinite(trial.floorHostility)
+      ? String(Math.round(trial.floorHostility))
+      : '',
+    nonEmptyTrimmed(trial.rewardHeadline),
+    nonEmptyTrimmed(trial.rewardDetail),
+    nonEmptyTrimmed(trial.modifierHeadline),
+    nonEmptyTrimmed(trial.modifierDetail),
+    String(names.length),
+  ];
+  for (let i = 0; i < names.length; i += 1) {
+    const name = names[i];
+    if (typeof name === 'string' && name.trim().length > 0) {
+      parts.push(`${SIG_RECORD}${name.trim()}`);
+    }
+  }
+  return parts.join(SIG_FIELD);
+}
+
+let nextEliteTrialModalTitleId = 1;
+
+export function mountEliteTrialModal(
+  container: HTMLElement,
+  callbacks: EliteTrialModalCallbacks,
+): EliteTrialModalController {
+  let destroyed = false;
+  let openState = false;
+  let lastRenderSignature: string | null = null;
+  let optionListenerCleanups: (() => void)[] = [];
+  let currentOptionButtons: HTMLButtonElement[] = [];
+  let previouslyFocused: FocusableLike | null = null;
+
+  const restoreFocus = (): void => {
+    const target = previouslyFocused;
+    previouslyFocused = null;
+    if (target !== null && (target.isConnected === undefined || target.isConnected)) {
+      target.focus?.();
+    }
+  };
+
+  const clearOptionListeners = (): void => {
+    for (const cleanup of optionListenerCleanups) {
+      cleanup();
+    }
+    optionListenerCleanups = [];
+    currentOptionButtons = [];
+  };
+
+  const getModalFocusables = (): readonly HTMLButtonElement[] => {
+    const out: HTMLButtonElement[] = [];
+    for (const btn of currentOptionButtons) {
+      if (!btn.disabled && !btn.hidden) {
+        out.push(btn);
+      }
+    }
+    if (!leaveBtn.disabled && !leaveBtn.hidden) {
+      out.push(leaveBtn);
+    }
+    return out;
+  };
+
+  const backdrop = createEl('div', 'nc-elite-trial-backdrop');
+  backdrop.hidden = true;
+
+  const titleId = `nc-elite-trial-title-${nextEliteTrialModalTitleId++}`;
+  const dialog = createEl('section', 'nc-elite-trial-card nc-panel-frame');
+  dialog.setAttribute('role', 'dialog');
+  dialog.setAttribute('aria-modal', 'true');
+  dialog.setAttribute('aria-labelledby', titleId);
+  dialog.tabIndex = -1;
+
+  const eyebrowEl = createEl('span', 'nc-elite-trial-eyebrow', '❖ 精锐试炼坛 · 强敌试炼');
+  const titleEl = createEl('h2', 'nc-elite-trial-title', '精锐试炼坛');
+  titleEl.id = titleId;
+  const subtitleEl = createEl(
+    'p',
+    'nc-elite-trial-subtitle',
+    '古坛试炼阵石犹炽，迎战双精锐强敌即可赢取厚赏，或暂离试炼坛整备后再行启战。',
+  );
+  const metaEl = createEl('p', 'nc-elite-trial-meta nc-num', '');
+
+  dialog.appendChild(eyebrowEl);
+  dialog.appendChild(titleEl);
+  dialog.appendChild(subtitleEl);
+  dialog.appendChild(metaEl);
+
+  const optionsWrap = createEl('div', 'nc-elite-trial-options');
+  dialog.appendChild(optionsWrap);
+
+  const leaveBtn = createEl(
+    'button',
+    'nc-btn nc-elite-trial-leave-btn',
+    '[0] / [S] / [Esc] 暂离试炼坛（保留未启，稍后可回）',
+  );
+  leaveBtn.type = 'button';
+  dialog.appendChild(leaveBtn);
+
+  backdrop.appendChild(dialog);
+
+  const invokeChoice = (choice: EliteTrialChoice): void => {
+    if (destroyed || !openState) {
+      return;
+    }
+    callbacks.onChoose(choice);
+  };
+
+  const onLeaveClick = (): void => {
+    if (destroyed || !openState) {
+      return;
+    }
+    leaveBtn.blur();
+    invokeChoice('leave');
+  };
+
+  function isEditableEventTarget(target: EventTarget | null): boolean {
+    if (target === null || typeof target !== 'object') {
+      return false;
+    }
+    const el = target as { tagName?: string; isContentEditable?: boolean };
+    if (el.isContentEditable === true) {
+      return true;
+    }
+    const tag = typeof el.tagName === 'string' ? el.tagName.toUpperCase() : '';
+    return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
+  }
+
+  function hasHigherOpenDialog(): boolean {
+    const active = typeof document !== 'undefined' ? (document.activeElement ?? null) : null;
+    if (active !== null && typeof (active as Element).closest === 'function') {
+      const activeDialog = (active as Element).closest('[role="dialog"]');
+      if (activeDialog !== null && activeDialog !== dialog) {
+        return true;
+      }
+    }
+    if (typeof container.querySelectorAll === 'function') {
+      const dialogs = container.querySelectorAll('[role="dialog"]');
+      let seenSelf = false;
+      for (let i = 0; i < dialogs.length; i += 1) {
+        const dlg = dialogs[i] as HTMLElement | undefined;
+        if (!dlg) {
+          continue;
+        }
+        if (dlg === dialog) {
+          seenSelf = true;
+          continue;
+        }
+        if (!seenSelf) {
+          continue;
+        }
+        const hiddenAncestor =
+          typeof dlg.closest === 'function' ? dlg.closest('[hidden]') : null;
+        if (!dlg.hidden && hiddenAncestor === null) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  const onWindowKeyDown = (event: KeyboardEvent): void => {
+    if (!openState || destroyed || event.defaultPrevented) {
+      return;
+    }
+    if (
+      event.ctrlKey ||
+      event.metaKey ||
+      event.altKey ||
+      event.isComposing === true ||
+      event.key === 'Process'
+    ) {
+      return;
+    }
+    if (isEditableEventTarget(event.target) || hasHigherOpenDialog()) {
+      return;
+    }
+
+    const code = event.code ?? '';
+    const key = event.key ?? '';
+
+    if (key === 'Tab' || code === 'Tab') {
+      // Stop propagation on BOTH wrapping and non-wrapping Tab so battle/stage listeners never intercept it.
+      event.stopPropagation?.();
+      event.stopImmediatePropagation?.();
+      const focusables = getModalFocusables();
+      if (focusables.length === 0) {
+        event.preventDefault();
+        dialog.focus?.();
+        return;
+      }
+      const first = focusables[0];
+      const last = focusables[focusables.length - 1];
+      if (!first || !last) {
+        return;
+      }
+      const active = typeof document !== 'undefined' ? document.activeElement : null;
+      const activeIndex = focusables.indexOf(active as HTMLButtonElement);
+      const insideModal = activeIndex >= 0 || active === dialog;
+      if (event.shiftKey) {
+        if (!insideModal || active === first || active === dialog) {
+          event.preventDefault();
+          last.focus?.();
+        }
+      } else if (!insideModal || active === last) {
+        event.preventDefault();
+        first.focus?.();
+      }
+      return;
+    }
+
+    if (
+      code === 'ArrowLeft' ||
+      code === 'ArrowUp' ||
+      code === 'ArrowRight' ||
+      code === 'ArrowDown' ||
+      key === 'ArrowLeft' ||
+      key === 'ArrowUp' ||
+      key === 'ArrowRight' ||
+      key === 'ArrowDown'
+    ) {
+      event.preventDefault();
+      event.stopPropagation?.();
+      event.stopImmediatePropagation?.();
+      const focusables = getModalFocusables();
+      if (focusables.length === 0) {
+        return;
+      }
+      const delta =
+        code === 'ArrowLeft' || code === 'ArrowUp' || key === 'ArrowLeft' || key === 'ArrowUp'
+          ? -1
+          : 1;
+      const active = typeof document !== 'undefined' ? document.activeElement : null;
+      const curIdx = focusables.indexOf(active as HTMLButtonElement);
+      const nextIdx =
+        curIdx === -1 ? 0 : (curIdx + delta + focusables.length) % focusables.length;
+      focusables[nextIdx]?.focus?.();
+      return;
+    }
+
+    if (code === 'Digit1' || code === 'Numpad1' || key === '1') {
+      event.preventDefault();
+      event.stopPropagation?.();
+      event.stopImmediatePropagation?.();
+      if (!event.repeat) {
+        invokeChoice('accept');
+      }
+      return;
+    }
+
+    if (
+      code === 'Digit2' ||
+      code === 'Numpad2' ||
+      key === '2' ||
+      code === 'Digit0' ||
+      code === 'Numpad0' ||
+      key === '0' ||
+      code === 'KeyS' ||
+      key === 's' ||
+      key === 'S' ||
+      code === 'Escape' ||
+      key === 'Escape'
+    ) {
+      event.preventDefault();
+      event.stopPropagation?.();
+      event.stopImmediatePropagation?.();
+      if (!event.repeat) {
+        invokeChoice('leave');
+      }
+    }
+  };
+
+  const hasWindowListeners =
+    typeof window !== 'undefined' && typeof window.addEventListener === 'function';
+  if (hasWindowListeners) {
+    window.addEventListener('keydown', onWindowKeyDown, true);
+  }
+
+  leaveBtn.addEventListener('click', onLeaveClick);
+  container.appendChild(backdrop);
+
+  function bindOptionClick(btn: HTMLButtonElement, choice: EliteTrialChoice): void {
+    const handleClick = (): void => {
+      if (destroyed || !openState) {
+        return;
+      }
+      btn.blur();
+      invokeChoice(choice);
+    };
+    btn.addEventListener('click', handleClick);
+    optionListenerCleanups.push(() => {
+      btn.removeEventListener('click', handleClick);
+    });
+  }
+
+  function buildAcceptCard(
+    trial: EliteTrialModalView,
+    kindMeta: EliteTrialKindMeta,
+    rewardMeta: EliteTrialRewardMeta,
+  ): HTMLButtonElement {
+    const btn = createEl('button', 'nc-elite-trial-option nc-elite-trial-option--accept');
+    btn.type = 'button';
+    btn.dataset.choice = 'accept';
+
+    const head = createEl('div', 'nc-elite-trial-option-head');
+    head.appendChild(createEl('span', 'nc-elite-trial-option-key nc-num', '[1]'));
+    head.appendChild(createEl('span', 'nc-elite-trial-option-tag', kindMeta.tag));
+    btn.appendChild(head);
+
+    btn.appendChild(createEl('div', 'nc-elite-trial-option-name', '迎战精锐试炼'));
+
+    const rewardHeadline = nonEmptyTrimmed(trial.rewardHeadline) || rewardMeta.headline;
+    const rewardDetail = nonEmptyTrimmed(trial.rewardDetail) || rewardMeta.detail;
+
+    const upsideBox = createEl('div', 'nc-elite-trial-upside');
+    upsideBox.appendChild(
+      createEl(
+        'span',
+        'nc-elite-trial-section-label nc-elite-trial-section-label--upside',
+        '▲ 试炼奖赏',
+      ),
+    );
+    upsideBox.appendChild(createEl('p', 'nc-elite-trial-reward-headline', rewardHeadline));
+    upsideBox.appendChild(createEl('p', 'nc-elite-trial-reward-detail', rewardDetail));
+    btn.appendChild(upsideBox);
+
+    const modifierHeadline = nonEmptyTrimmed(trial.modifierHeadline) || kindMeta.modifierHeadline;
+    const modifierDetail = nonEmptyTrimmed(trial.modifierDetail) || kindMeta.modifierDetail;
+
+    const downsideBox = createEl('div', 'nc-elite-trial-downside');
+    downsideBox.appendChild(
+      createEl(
+        'span',
+        'nc-elite-trial-section-label nc-elite-trial-section-label--downside',
+        '▼ 试炼凶险',
+      ),
+    );
+    downsideBox.appendChild(createEl('p', 'nc-elite-trial-modifier-headline', modifierHeadline));
+    downsideBox.appendChild(createEl('p', 'nc-elite-trial-modifier-detail', modifierDetail));
+
+    const previewNames = Array.isArray(trial.enemyPreviewNames)
+      ? trial.enemyPreviewNames
+          .filter((n): n is string => typeof n === 'string' && n.trim().length > 0)
+          .map((n) => n.trim())
+      : [];
+    if (previewNames.length > 0) {
+      const enemyStrip = createEl(
+        'p',
+        'nc-elite-trial-enemy-strip nc-num',
+        `守阵精锐：${previewNames.join(' · ')}`,
+      );
+      downsideBox.appendChild(enemyStrip);
+    }
+    btn.appendChild(downsideBox);
+
+    btn.appendChild(createEl('div', 'nc-elite-trial-cta nc-num', '按 [1] 或点击迎战试炼'));
+    bindOptionClick(btn, 'accept');
+    return btn;
+  }
+
+  function buildLeaveCard(): HTMLButtonElement {
+    const btn = createEl('button', 'nc-elite-trial-option nc-elite-trial-option--leave');
+    btn.type = 'button';
+    btn.dataset.choice = 'leave';
+
+    const head = createEl('div', 'nc-elite-trial-option-head');
+    head.appendChild(createEl('span', 'nc-elite-trial-option-key nc-num', '[2]'));
+    head.appendChild(createEl('span', 'nc-elite-trial-option-tag', '稳妥留存'));
+    btn.appendChild(head);
+
+    btn.appendChild(createEl('div', 'nc-elite-trial-option-name', '暂离保留'));
+
+    const upsideBox = createEl('div', 'nc-elite-trial-upside nc-elite-trial-upside--leave');
+    upsideBox.appendChild(
+      createEl(
+        'span',
+        'nc-elite-trial-section-label nc-elite-trial-section-label--upside',
+        '▲ 稳妥前行',
+      ),
+    );
+    upsideBox.appendChild(
+      createEl(
+        'p',
+        'nc-elite-trial-reward-detail',
+        '不触发精锐试炼战，保持当前队伍气血与状态继续探图。',
+      ),
+    );
+    btn.appendChild(upsideBox);
+
+    const downsideBox = createEl('div', 'nc-elite-trial-downside nc-elite-trial-downside--leave');
+    downsideBox.appendChild(
+      createEl(
+        'span',
+        'nc-elite-trial-section-label nc-elite-trial-section-label--tradeoff',
+        '▼ 权衡',
+      ),
+    );
+    downsideBox.appendChild(
+      createEl(
+        'p',
+        'nc-elite-trial-modifier-detail',
+        '暂不启战本座精锐试炼坛，稍后重返此格可按 [E] 再次迎战。',
+      ),
+    );
+    downsideBox.appendChild(
+      createEl(
+        'p',
+        'nc-elite-trial-leave-note',
+        '可先寻得灵泉、神龛或遗物整备全队战力，再折返夺取试炼厚赏。',
+      ),
+    );
+    btn.appendChild(downsideBox);
+
+    btn.appendChild(createEl('div', 'nc-elite-trial-cta nc-num', '按 [2] 或点击暂离保留'));
+    bindOptionClick(btn, 'leave');
+    return btn;
+  }
+
+  function update(trial: EliteTrialModalView | null): void {
+    if (destroyed) {
+      return;
+    }
+    const wasOpen = openState;
+    if (trial === null) {
+      if (openState || lastRenderSignature !== null) {
+        clearOptionListeners();
+        optionsWrap.replaceChildren();
+      }
+      openState = false;
+      backdrop.hidden = true;
+      lastRenderSignature = null;
+      if (wasOpen) {
+        restoreFocus();
+      }
+      return;
+    }
+
+    const signature = buildTrialSignature(trial);
+
+    if (!wasOpen && typeof document !== 'undefined') {
+      const active: unknown = document.activeElement;
+      previouslyFocused = isFocusableLike(active) ? active : null;
+    }
+
+    openState = true;
+    backdrop.hidden = false;
+
+    if (signature === lastRenderSignature) {
+      return;
+    }
+    lastRenderSignature = signature;
+
+    const activeBeforeRender = typeof document !== 'undefined' ? document.activeElement : null;
+    const prevFocusedIdx = currentOptionButtons.indexOf(activeBeforeRender as HTMLButtonElement);
+    const hadFocusOnLeave = activeBeforeRender === leaveBtn;
+
+    const kindMeta = resolveKindMeta(trial.kind);
+    const rewardMeta = resolveRewardMeta(trial.rewardKind);
+    const safeFloor = safeInt(trial.floor, 1);
+    const hostilitySuffix =
+      trial.floorHostility !== undefined && Number.isFinite(trial.floorHostility)
+        ? ` · 本层敌意 ${safeInt(trial.floorHostility, 0)}`
+        : '';
+
+    titleEl.textContent = `第 ${safeFloor} 层 · 精锐试炼坛（${kindMeta.title}）`;
+    metaEl.textContent = `第 ${safeFloor} 层 · 奖赏品阶：${rewardMeta.label} · 试炼法则：${kindMeta.shortRule}${hostilitySuffix}`;
+
+    clearOptionListeners();
+    optionsWrap.replaceChildren();
+
+    const acceptBtn = buildAcceptCard(trial, kindMeta, rewardMeta);
+    const leaveCardBtn = buildLeaveCard();
+    currentOptionButtons = [acceptBtn, leaveCardBtn];
+    optionsWrap.appendChild(acceptBtn);
+    optionsWrap.appendChild(leaveCardBtn);
+
+    if (!wasOpen) {
+      (currentOptionButtons[0] ?? leaveBtn).focus?.();
+    } else if (!hadFocusOnLeave) {
+      const clampedIdx =
+        prevFocusedIdx >= 0
+          ? Math.min(prevFocusedIdx, Math.max(0, currentOptionButtons.length - 1))
+          : 0;
+      (currentOptionButtons[clampedIdx] ?? leaveBtn).focus?.();
+    }
+  }
+
+  function isOpen(): boolean {
+    return openState && !destroyed;
+  }
+
+  function destroy(): void {
+    if (destroyed) {
+      return;
+    }
+    const wasOpen = openState;
+    destroyed = true;
+    openState = false;
+    lastRenderSignature = null;
+    clearOptionListeners();
+    leaveBtn.removeEventListener('click', onLeaveClick);
+    if (hasWindowListeners && typeof window !== 'undefined') {
+      window.removeEventListener('keydown', onWindowKeyDown, true);
+    }
+    backdrop.remove();
+    if (wasOpen) {
+      restoreFocus();
+    }
+  }
+
+  return { root: backdrop, update, isOpen, destroy };
+}

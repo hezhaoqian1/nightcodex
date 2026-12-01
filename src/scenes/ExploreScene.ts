@@ -54,6 +54,7 @@ import {
   drawBossEntranceWarning,
   drawBossHudBar,
   getBossPresentationMeta,
+  resolveBossHudLayout,
 } from '../render/bossStage';
 import { BattleVfxDirector, type MutableUnitVfxTransform } from '../render/vfx';
 import {
@@ -194,9 +195,9 @@ import {
   type AltarOfferModalController,
 } from '../ui/altarOfferModal';
 import {
-  mountEliteTrialAndSynergyOverlay,
-  type EliteTrialAndSynergyOverlayController,
-} from './eliteTrialAndSynergyOverlay';
+  mountEliteTrialModal,
+  type EliteTrialModalController,
+} from '../ui/eliteTrialModal';
 import {
   createLiveViewModelSource,
   projectSimBattleEvents,
@@ -612,6 +613,7 @@ const MAX_DELTA_SEC = 0.05;
 const BATTLE_BACK_SPRITE_SIZE = 84;
 const ENCOUNTER_FLOOR_RING_INK_BACKING = withAlpha(PALETTE.inkDeep, 0.82);
 const BATTLE_ARRIVE_BANNER_SCALE = 0.88;
+const BATTLE_BOSS_ARRIVE_BANNER_SCALE = 0.86;
 const BATTLE_ARRIVE_BANNER_PEAK_SCALE = 1.18;
 const BATTLE_ARRIVE_BANNER_HALF_HEIGHT = 42;
 const RELIC_TOAST_DURATION_SEC = 5.0;
@@ -1093,6 +1095,93 @@ export function computeBattleArriveBannerLayout(
   return buildBattleArriveBannerLayout(viewportWidth, viewportHeight);
 }
 
+function buildBossArriveBannerLayout(
+  viewportWidth: number,
+  viewportHeight: number,
+): BattleArriveBannerLayout {
+  const safeW =
+    Number.isFinite(viewportWidth) && viewportWidth > 0 ? viewportWidth : VIEWPORT.width;
+  const safeH =
+    Number.isFinite(viewportHeight) && viewportHeight > 0 ? viewportHeight : VIEWPORT.height;
+  const safePad = VIEWPORT.safePadding;
+  const bossHud = resolveBossHudLayout(safeW);
+  const bossHudBottom = bossHud.y + bossHud.totalHeightWithCharge;
+  const warningStripH = 50;
+  const warningTop =
+    safeH <= 650
+      ? clamp(
+          Math.min(Math.round(safeH * 0.42) + 46, safeH - 256 - warningStripH),
+          safePad,
+          Math.max(safePad, safeH - 256 - warningStripH),
+        )
+      : clamp(
+          Math.round(safeH * 0.42) + 52,
+          safePad,
+          Math.max(safePad, safeH - 294 - warningStripH),
+        );
+
+  const scale = BATTLE_BOSS_ARRIVE_BANNER_SCALE;
+  const settledHalfH = BATTLE_ARRIVE_BANNER_HALF_HEIGHT * scale;
+  const peakHalfH =
+    BATTLE_ARRIVE_BANNER_HALF_HEIGHT * BATTLE_ARRIVE_BANNER_PEAK_SCALE * scale;
+  // Centered compact boss tablet strictly below drawBossHudBar (+charge strip) and lifted above
+  // front-row sprite midline & drawBossEntranceWarning across both 1280x720 and 1024x640.
+  const minCenterY = Math.ceil(bossHudBottom + 41 + settledHalfH);
+  const maxCenterY = Math.min(
+    Math.floor(warningTop - peakHalfH - 4),
+    safeH - safePad - settledHalfH,
+  );
+  const centerY =
+    minCenterY <= maxCenterY
+      ? minCenterY
+      : clamp(
+          Math.round((bossHudBottom + warningTop) * 0.5),
+          safePad + settledHalfH,
+          Math.max(safePad + settledHalfH, safeH - safePad - settledHalfH),
+        );
+
+  const centerX = safeW * 0.5;
+  // Compact box trims lateral flanking bars so allyFront, allyBack & foeBack stay 100% clear even at 1.18x peak.
+  const maxAvailBoxW = Math.max(160, safeW - safePad * 2);
+  const boxWidth = Math.min(maxAvailBoxW, 344 * scale);
+  const directorWidth = boxWidth / scale;
+  const boxLeft = centerX - boxWidth * 0.5;
+
+  const rawDirectorCy = clamp(
+    safeH * 0.42,
+    safePad + BATTLE_ARRIVE_BANNER_HALF_HEIGHT,
+    Math.max(
+      safePad + BATTLE_ARRIVE_BANNER_HALF_HEIGHT,
+      safeH - safePad - BATTLE_ARRIVE_BANNER_HALF_HEIGHT,
+    ),
+  );
+
+  return {
+    boxLeft,
+    boxWidth,
+    directorWidth,
+    scale,
+    centerX,
+    centerY,
+    translateX: boxLeft,
+    translateY: centerY - rawDirectorCy * scale,
+  };
+}
+
+const DEFAULT_BOSS_ARRIVE_BANNER_LAYOUT: BattleArriveBannerLayout = Object.freeze(
+  buildBossArriveBannerLayout(VIEWPORT.width, VIEWPORT.height),
+);
+
+export function computeBossArriveBannerLayout(
+  viewportWidth: number,
+  viewportHeight: number,
+): BattleArriveBannerLayout {
+  if (viewportWidth === VIEWPORT.width && viewportHeight === VIEWPORT.height) {
+    return DEFAULT_BOSS_ARRIVE_BANNER_LAYOUT;
+  }
+  return buildBossArriveBannerLayout(viewportWidth, viewportHeight);
+}
+
 export function projectFallbackBattleRewardOffer(state: RunState | null): ShrineOfferView | null {
   if (state === null || state.phase !== 'explore') {
     return null;
@@ -1247,6 +1336,7 @@ interface BackFoeMiniFastCacheEntry {
   maxHp: number;
   shield: number;
   weakness: number;
+  hostility: number | null;
   name: string;
   row: UnitView['row'];
   statuses: readonly StatusEffectView[] | undefined;
@@ -1932,7 +2022,8 @@ export class ExploreScene extends Phaser.Scene {
   private sanctuaryModal: SanctuaryModalController | null = null;
   private vaultOfferModal: VaultOfferModalController | null = null;
   private altarOfferModal: AltarOfferModalController | null = null;
-  private eliteTrialOverlay: EliteTrialAndSynergyOverlayController | null = null;
+  private eliteTrialModal: EliteTrialModalController | null = null;
+  private synergyHudCompatEl: HTMLElement | null = null;
   private settlementOverlay: SettlementOverlayController | null = null;
   private baseCampOverlay: BaseCampOverlayController | null = null;
   private codexModal: CodexModalController | null = null;
@@ -2289,6 +2380,12 @@ export class ExploreScene extends Phaser.Scene {
     const calm = this.reducedMotion || this.reducedStimulus;
     if (calm) {
       this.playerWallBump = null;
+      if (this.altarBurst !== null) {
+        this.altarBurst.durationSec = Math.min(
+          this.altarBurst.durationSec,
+          ALTAR_BURST_REDUCED_DURATION_SEC,
+        );
+      }
       this.foeTrailHpByUid.clear();
       this.foeTrailToneByUid.clear();
       this.hasActiveFoeTrail = false;
@@ -2567,7 +2664,7 @@ export class ExploreScene extends Phaser.Scene {
       this.sanctuaryModal !== null ||
       this.vaultOfferModal !== null ||
       this.altarOfferModal !== null ||
-      this.eliteTrialOverlay !== null ||
+      this.eliteTrialModal !== null ||
       this.settlementOverlay !== null ||
       this.baseCampOverlay !== null ||
       this.pactReplaceModal !== null ||
@@ -2633,7 +2730,7 @@ export class ExploreScene extends Phaser.Scene {
                 this.sanctuaryModal?.isOpen() === true ||
                 this.vaultOfferModal?.isOpen() === true ||
                 this.altarOfferModal?.isOpen() === true ||
-                this.eliteTrialOverlay?.isEliteTrialOpen() === true,
+                this.eliteTrialModal?.isOpen() === true,
               pactReplaceOpen: this.pactReplaceModal?.isOpen() === true,
               settlementOpen:
                 this.settlementOverlay?.isOpen() === true || this.isBaseCampBlocking(),
@@ -2673,7 +2770,7 @@ export class ExploreScene extends Phaser.Scene {
             !this.vaultOfferModal?.isOpen() &&
             !this.altarOfferModal?.isOpen() &&
             !this.hasPendingAltarOffer() &&
-            !this.eliteTrialOverlay?.isEliteTrialOpen() &&
+            !this.eliteTrialModal?.isOpen() &&
             !this.hasPendingEliteTrialOffer() &&
             !this.pactReplaceModal?.isOpen()
           ) {
@@ -2829,7 +2926,7 @@ export class ExploreScene extends Phaser.Scene {
             !this.vaultOfferModal?.isOpen() &&
             !this.altarOfferModal?.isOpen() &&
             !this.hasPendingAltarOffer() &&
-            !this.eliteTrialOverlay?.isEliteTrialOpen() &&
+            !this.eliteTrialModal?.isOpen() &&
             !this.hasPendingEliteTrialOffer() &&
             !this.pactReplaceModal?.isOpen()
           ) {
@@ -2903,19 +3000,19 @@ export class ExploreScene extends Phaser.Scene {
         onChoose: (choice) => this.handleAltarOfferChoice(choice),
       });
 
-      this.eliteTrialOverlay = mountEliteTrialAndSynergyOverlay(this.uiContainer, {
-        onChooseEliteTrial: (choice) => this.handleEliteTrialChoice(choice),
-        isBlockedByOtherModal: () =>
-          this.isBaseCampBlocking() ||
-          this.codexModal?.isOpen() === true ||
-          this.chronicleModal?.isOpen() === true ||
-          this.settlementOverlay?.isOpen() === true ||
-          this.shrineOfferModal?.isOpen() === true ||
-          this.sanctuaryModal?.isOpen() === true ||
-          this.vaultOfferModal?.isOpen() === true ||
-          this.altarOfferModal?.isOpen() === true ||
-          this.pactReplaceModal?.isOpen() === true,
+      this.eliteTrialModal = mountEliteTrialModal(this.uiContainer, {
+        onChoose: (choice) => this.handleEliteTrialChoice(choice),
       });
+
+      if (typeof document !== 'undefined') {
+        const synCompat = document.createElement('div');
+        synCompat.className = 'nc-relic-synergy-hud';
+        synCompat.hidden = true;
+        synCompat.setAttribute('aria-hidden', 'true');
+        synCompat.setAttribute('data-relic-synergy-hud', 'empty');
+        this.uiContainer.appendChild(synCompat);
+        this.synergyHudCompatEl = synCompat;
+      }
 
       this.settlementOverlay = mountSettlementOverlay(this.uiContainer, {
         onRestartRun: () => {
@@ -3668,7 +3765,7 @@ export class ExploreScene extends Phaser.Scene {
     const altarActive =
       this.altarOfferModal?.isOpen() === true || this.hasPendingAltarOffer();
     const eliteTrialActive =
-      this.eliteTrialOverlay?.isEliteTrialOpen() === true || this.hasPendingEliteTrialOffer();
+      this.eliteTrialModal?.isOpen() === true || this.hasPendingEliteTrialOffer();
     const baseCampBlocking = this.isBaseCampBlocking();
     if (
       this.heldMoveDirs.length > 0 &&
@@ -3890,7 +3987,7 @@ export class ExploreScene extends Phaser.Scene {
           this.sanctuaryModal?.isOpen() === true ||
           this.vaultOfferModal?.isOpen() === true ||
           this.altarOfferModal?.isOpen() === true ||
-          this.eliteTrialOverlay?.isEliteTrialOpen() === true,
+          this.eliteTrialModal?.isOpen() === true,
         reducedMotion: this.reducedMotion || this.reducedStimulus,
         frameAccumSec: this.frameAccumSec,
         intervalSec: STAGE_FRAME_INTERVAL_SEC,
@@ -4458,7 +4555,8 @@ export class ExploreScene extends Phaser.Scene {
       this.clearHeldMovement();
     }
     this.altarOfferModal?.update(nextAltarOffer);
-    if (this.hasPendingEliteTrialOffer()) {
+    const nextEliteTrialOffer = this.currentVm.eliteTrialOffer ?? null;
+    if (nextEliteTrialOffer !== null || this.hasPendingEliteTrialOffer()) {
       this.clearHeldMovement();
     }
     this.syncEliteTrialOverlay();
@@ -4613,7 +4711,7 @@ export class ExploreScene extends Phaser.Scene {
       this.vaultOfferModal?.isOpen() ||
       this.altarOfferModal?.isOpen() ||
       this.hasPendingAltarOffer() ||
-      this.eliteTrialOverlay?.isEliteTrialOpen() ||
+      this.eliteTrialModal?.isOpen() ||
       this.hasPendingEliteTrialOffer() ||
       this.pactReplaceModal?.isOpen()
     ) {
@@ -4632,15 +4730,25 @@ export class ExploreScene extends Phaser.Scene {
   }
 
   private syncEliteTrialOverlay(): void {
-    this.eliteTrialOverlay?.update(
-      this.runState,
-      CONTENT_PACK,
-      this.isPreview ||
-        this.baseCampOpen ||
-        this.codexModal?.isOpen() === true ||
-        this.chronicleModal?.isOpen() === true ||
-        this.settlementOverlay?.isOpen() === true,
-    );
+    const modalSuppressed =
+      this.baseCampOpen ||
+      this.codexModal?.isOpen() === true ||
+      this.chronicleModal?.isOpen() === true ||
+      this.settlementOverlay?.isOpen() === true;
+    const nextEliteTrialOffer = this.currentVm.eliteTrialOffer ?? null;
+    this.eliteTrialModal?.update(modalSuppressed ? null : nextEliteTrialOffer);
+    if (this.synergyHudCompatEl !== null) {
+      const hasActiveSynergy =
+        !this.isPreview &&
+        !modalSuppressed &&
+        this.runState?.relicSynergyMode === true &&
+        Array.isArray(this.currentVm.relicSynergies) &&
+        this.currentVm.relicSynergies.some((entry) => entry.activeTier !== null);
+      this.synergyHudCompatEl.setAttribute(
+        'data-relic-synergy-hud',
+        hasActiveSynergy ? 'active' : 'empty',
+      );
+    }
   }
 
   public handleExportMetaBackup(): MetaBackupExportResult {
@@ -5035,7 +5143,7 @@ export class ExploreScene extends Phaser.Scene {
       this.vaultOfferModal?.isOpen() ||
       this.altarOfferModal?.isOpen() ||
       this.hasPendingAltarOffer() ||
-      this.eliteTrialOverlay?.isEliteTrialOpen() ||
+      this.eliteTrialModal?.isOpen() ||
       this.hasPendingEliteTrialOffer() ||
       this.pactReplaceModal?.isOpen()
     ) {
@@ -5329,7 +5437,7 @@ export class ExploreScene extends Phaser.Scene {
     const vaultOpen = this.vaultOfferModal?.isOpen() === true;
     const altarOpen = this.altarOfferModal?.isOpen() === true;
     const eliteTrialOpen =
-      this.eliteTrialOverlay?.isEliteTrialOpen() === true || this.hasPendingEliteTrialOffer();
+      this.eliteTrialModal?.isOpen() === true || this.hasPendingEliteTrialOffer();
     const pactReplaceOpen = this.pactReplaceModal?.isOpen() === true;
     const isInteractiveTarget =
       (typeof HTMLButtonElement !== 'undefined' &&
@@ -5789,7 +5897,7 @@ export class ExploreScene extends Phaser.Scene {
       this.sanctuaryModal?.isOpen() === true ||
       this.vaultOfferModal?.isOpen() === true ||
       this.altarOfferModal?.isOpen() === true ||
-      this.eliteTrialOverlay?.isEliteTrialOpen() === true ||
+      this.eliteTrialModal?.isOpen() === true ||
       this.settlementOverlay?.isOpen() === true ||
       this.isBaseCampBlocking() ||
       this.pactReplaceModal?.isOpen() === true ||
@@ -5884,7 +5992,7 @@ export class ExploreScene extends Phaser.Scene {
         this.sanctuaryModal?.isOpen() === true ||
         this.vaultOfferModal?.isOpen() === true ||
         this.altarOfferModal?.isOpen() === true ||
-        this.eliteTrialOverlay?.isEliteTrialOpen() === true,
+        this.eliteTrialModal?.isOpen() === true,
       pactReplaceOpen: this.pactReplaceModal?.isOpen() === true,
       settlementOpen,
       hasPendingShrineOffer: this.hasPendingRewardOffer(),
@@ -7886,8 +7994,11 @@ export class ExploreScene extends Phaser.Scene {
     } else if (vm.phase === 'battle' && vm.battle !== null) {
       this.renderBattleStage(ctx, vm.battle, w, h, false, entSnap.active ? entSnap : null);
       if (entSnap.active) {
-        if (entSnap.phase === 'arrive' && vm.battle.bossStage === undefined) {
-          const bannerLayout = computeBattleArriveBannerLayout(w, h);
+        if (entSnap.phase === 'arrive') {
+          const bannerLayout =
+            vm.battle.bossStage !== undefined
+              ? computeBossArriveBannerLayout(w, h)
+              : computeBattleArriveBannerLayout(w, h);
           ctx.save();
           try {
             ctx.translate(bannerLayout.translateX, bannerLayout.translateY);
@@ -10284,6 +10395,13 @@ export class ExploreScene extends Phaser.Scene {
             }
           }
         }
+        const backHostility =
+          isTargeted &&
+          battle.binding?.targetInstanceId === entry.unit.instanceId &&
+          battle.binding.effectiveHostility !== undefined &&
+          Number.isFinite(battle.binding.effectiveHostility)
+            ? safeInt(battle.binding.effectiveHostility, 0)
+            : null;
         this.drawBackFoeMiniPlate(
           ctx,
           entry.unit,
@@ -10292,6 +10410,7 @@ export class ExploreScene extends Phaser.Scene {
           isTargeted,
           isFrontCleared,
           backSnipeKeys,
+          backHostility,
         );
       }
 
@@ -11083,10 +11202,16 @@ export class ExploreScene extends Phaser.Scene {
     isSelectedTarget: boolean,
     isFrontCleared = false,
     backSnipe: boolean | readonly string[] = false,
+    hostility: number | null = null,
   ): void {
     const safeHp = safeInt(foe.hp, 0);
     const safeMaxHp = safeInt(foe.maxHp, 1);
     const safeShield = safeInt(foe.shield, 0);
+    const safeWeak = safeInt(foe.weakness, 0);
+    const safeHostility =
+      isSelectedTarget && hostility !== null && Number.isFinite(hostility)
+        ? safeInt(hostility, 0)
+        : null;
     const pillY = Math.round(pos.y + BATTLE_BACK_SPRITE_SIZE * 0.5 + 8);
 
     ctx.save();
@@ -11165,7 +11290,8 @@ export class ExploreScene extends Phaser.Scene {
       fast.hp === safeHp &&
       fast.maxHp === safeMaxHp &&
       fast.shield === safeShield &&
-      fast.weakness === foe.weakness &&
+      fast.weakness === safeWeak &&
+      fast.hostility === safeHostility &&
       fast.name === foe.name &&
       fast.row === foe.row &&
       fast.statuses === foe.statuses &&
@@ -11200,7 +11326,8 @@ export class ExploreScene extends Phaser.Scene {
         : '';
       const snipeSig = isBackSnipeActive ? (isPrimaryOnlyBackSnipe ? 'J' : backSnipeKeyPrefix) : '0';
       const intentMiniText = intentVisual !== null ? intentVisual.miniText : '';
-      const layoutKey = `${isSelectedTarget ? 1 : 0}|${isFrontCleared ? 1 : 0}|${snipeSig}|${foe.name}|${foe.row}|${safeHp}/${safeMaxHp}+${safeShield}|${intentMiniText}|${foe.weakness}|${bondSig}|${statusSig}`;
+      const hostSig = isSelectedTarget && safeHostility !== null ? String(safeHostility) : '';
+      const layoutKey = `${isSelectedTarget ? 1 : 0}|${isFrontCleared ? 1 : 0}|${snipeSig}|${foe.name}|${foe.row}|${safeHp}/${safeMaxHp}+${safeShield}|${intentMiniText}|${safeWeak}|${hostSig}|${bondSig}|${statusSig}`;
 
       layout = this.backFoeMiniLayoutCache.get(layoutKey);
       if (layout === undefined) {
@@ -11228,7 +11355,35 @@ export class ExploreScene extends Phaser.Scene {
           headerText = `${isSelectedTarget ? '◎ ' : ''}${foe.name} ${compactRowTag} ${safeHp}/${safeMaxHp}${shieldSuffix}`;
           headerW = this.measureMono12CeilWidth(ctx, headerText);
         }
-        const rawTokens = buildBackFoeMiniTokens(foe);
+        const baseTokens = buildBackFoeMiniTokens(foe);
+        const showWeakTelemetry = isSelectedTarget || safeWeak > 0;
+        const showHostTelemetry = isSelectedTarget && safeHostility !== null;
+        let rawTokens: readonly BackFoeMiniToken[];
+        if (showWeakTelemetry || showHostTelemetry) {
+          const built: BackFoeMiniToken[] = [];
+          const hasBondWeakToken =
+            !isSelectedTarget &&
+            bondBadge !== undefined &&
+            bondBadge.label.trim().startsWith('弱');
+          if (showWeakTelemetry && !hasBondWeakToken) {
+            built.push({ text: `虚弱 ${safeWeak}/5`, color: PALETTE.weaknessViolet });
+          }
+          if (showHostTelemetry) {
+            built.push({ text: `敌意 ${safeHostility}`, color: PALETTE.foeOchre });
+          }
+          const redundantWeakText = safeWeak > 0 ? `弱${safeWeak}` : '';
+          for (let i = 0; i < baseTokens.length; i += 1) {
+            const tok = baseTokens[i];
+            if (!tok) continue;
+            if (showWeakTelemetry && !hasBondWeakToken && tok.text === redundantWeakText) {
+              continue;
+            }
+            built.push(tok);
+          }
+          rawTokens = built;
+        } else {
+          rawTokens = baseTokens;
+        }
         const rawWidths: number[] = [];
         let rawTotalW = 0;
         for (let i = 0; i < rawTokens.length; i += 1) {
@@ -11309,7 +11464,8 @@ export class ExploreScene extends Phaser.Scene {
           hp: safeHp,
           maxHp: safeMaxHp,
           shield: safeShield,
-          weakness: foe.weakness,
+          weakness: safeWeak,
+          hostility: safeHostility,
           name: foe.name,
           row: foe.row,
           statuses: foe.statuses,
@@ -11328,7 +11484,8 @@ export class ExploreScene extends Phaser.Scene {
         fast.hp = safeHp;
         fast.maxHp = safeMaxHp;
         fast.shield = safeShield;
-        fast.weakness = foe.weakness;
+        fast.weakness = safeWeak;
+        fast.hostility = safeHostility;
         fast.name = foe.name;
         fast.row = foe.row;
         fast.statuses = foe.statuses;
@@ -12246,8 +12403,11 @@ export class ExploreScene extends Phaser.Scene {
     this.altarOfferModal?.destroy();
     this.altarOfferModal = null;
 
-    this.eliteTrialOverlay?.destroy();
-    this.eliteTrialOverlay = null;
+    this.eliteTrialModal?.destroy();
+    this.eliteTrialModal = null;
+
+    this.synergyHudCompatEl?.remove();
+    this.synergyHudCompatEl = null;
 
     this.settlementOverlay?.destroy();
     this.settlementOverlay = null;
