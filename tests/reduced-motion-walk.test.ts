@@ -346,7 +346,9 @@ describe('OS prefers-reduced-motion: reduce preserves continuous spatial walk/ro
 
     // 2. Simulate 5 consecutive 15-tile held walks under realistic 60Hz VSync jitter (15.0..17.8ms)
     //    measuring ACTUAL rendered position (only updated when redrawStage() executes!).
-    installReducedMotionWindow('?new=1&seed=11');
+    //    Uses ?legacy=1 so seed 11 retains the exact straight 15-tile corridor benchmark layout
+    //    after browser default launch enabled vaultMode/trapMode/floorThemeMode.
+    installReducedMotionWindow('?legacy=1&new=1&seed=11');
     const makeKeyEv = (code: string, repeat = false): KeyboardEvent =>
       ({
         code,

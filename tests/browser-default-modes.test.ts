@@ -342,6 +342,21 @@ describe('Browser default 6-mode launch + ?legacy=1 escape hatch', () => {
       floorThemeMode: true,
     });
 
+    // Prototype keys in query strings must never pollute explicitOverrides
+    const protoQuery = resolveBrowserRunModeFlags('?constructor=1&__proto__=0&toString=1&valueOf=0');
+    expect(protoQuery.legacy).toBe(false);
+    expect(Object.keys(protoQuery.explicitOverrides)).toEqual([]);
+
+    // Defensive null/undefined flags fallback for partial/prototype-stubbed scene harnesses
+    expect(buildBrowserRunModeLoadoutPatch(undefined)).toEqual({
+      shrineChoiceMode: true,
+      sanctuaryMode: true,
+      vaultMode: true,
+      trapMode: true,
+      floorThemeMode: true,
+      dedupeFloorEncounters: true,
+    });
+
     expect(BROWSER_PREVIEW_RUN_MODE_FLAGS.legacy).toBe(true);
     expect(buildBrowserRunModeLoadoutPatch(BROWSER_PREVIEW_RUN_MODE_FLAGS)).toEqual({});
   });

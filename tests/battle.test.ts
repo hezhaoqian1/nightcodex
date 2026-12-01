@@ -2734,11 +2734,14 @@ describe('M2-A: advantage_hits bond condition, final-floor guardian boss lock, a
       const explicitBosses = covering.filter((enc) => enc.tier === 'boss');
       const preferred =
         explicitBosses.length > 0 ? explicitBosses : covering.filter((enc) => enc.tier === 'elite');
-      const bossOrRare = preferred.filter((enc) => {
-        const rarity = rarityById.get(enc.speciesId.trim());
-        return rarity === 'boss' || rarity === 'rare';
-      });
-      const finalEntries = bossOrRare.length > 0 ? bossOrRare : preferred;
+      const bossRarity = preferred.filter(
+        (enc) => rarityById.get(enc.speciesId.trim()) === 'boss',
+      );
+      const rareRarity = preferred.filter(
+        (enc) => rarityById.get(enc.speciesId.trim()) === 'rare',
+      );
+      const finalEntries =
+        bossRarity.length > 0 ? bossRarity : rareRarity.length > 0 ? rareRarity : preferred;
       return new Set(finalEntries.map((enc) => enc.speciesId.trim()));
     };
 
@@ -2819,7 +2822,9 @@ describe('M2-A: advantage_hits bond condition, final-floor guardian boss lock, a
     const explicitF5BossPack: ContentPack = {
       ...CONTENT_PACK,
       encounters: [
-        ...CONTENT_PACK.encounters,
+        ...CONTENT_PACK.encounters.filter(
+          (e) => !(e.tier === 'boss' && e.floorMin <= 5 && e.floorMax >= 5),
+        ),
         {
           encounterId: 'enc_f5_explicit_boss_a',
           floorMin: 5,
@@ -2869,6 +2874,20 @@ describe('M2-A: advantage_hits bond condition, final-floor guardian boss lock, a
       expect(f5ExplicitBoss).toBeDefined();
       expect(['ember_kiln', 'corrode_abyss']).toContain(f5ExplicitBoss!.speciesId);
       expect(s.dungeon.stairsUnlocked).toBe(false);
+      if (i === 0) {
+        const blockedExplicitExit = step(
+          deepFreeze({
+            ...s,
+            dungeon: { ...s.dungeon, playerPos: s.dungeon.stairsPos },
+          }),
+          { type: 'descend' },
+          explicitF5BossPack,
+        );
+        expect(blockedExplicitExit.phase).toBe('explore');
+        expect(blockedExplicitExit.lastEvents).toEqual([
+          { type: 'action_ignored', inputType: 'descend', reason: 'boss_locks_stairs' },
+        ]);
+      }
       seenExplicitF5.add(f5ExplicitBoss!.speciesId);
     }
     expect(seenExplicitF5.size).toBe(2);

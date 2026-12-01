@@ -1,4 +1,4 @@
-import type { Loadout, RunState } from '../sim/types';
+import type { Loadout, RunState } from '../sim';
 
 /**
  * The 6 mature opt-in gameplay modes enabled by default on browser entry.
@@ -39,6 +39,17 @@ export interface BrowserRunModeFlags {
   readonly explicitOverrides: BrowserRunModeOverrides;
 }
 
+export const DEFAULT_BROWSER_RUN_MODE_FLAGS: BrowserRunModeFlags = {
+  legacy: false,
+  shrineChoiceMode: true,
+  sanctuaryMode: true,
+  vaultMode: true,
+  trapMode: true,
+  floorThemeMode: true,
+  dedupeFloorEncounters: true,
+  explicitOverrides: {},
+};
+
 export const BROWSER_PREVIEW_RUN_MODE_FLAGS: BrowserRunModeFlags = {
   legacy: true,
   shrineChoiceMode: false,
@@ -50,23 +61,26 @@ export const BROWSER_PREVIEW_RUN_MODE_FLAGS: BrowserRunModeFlags = {
   explicitOverrides: {},
 };
 
-const FLAG_ALIASES: Readonly<Record<string, BrowserMatureModeKey>> = {
-  shrine: 'shrineChoiceMode',
-  shrinechoice: 'shrineChoiceMode',
-  shrinechoicemode: 'shrineChoiceMode',
-  sanctuary: 'sanctuaryMode',
-  sanctuarymode: 'sanctuaryMode',
-  vault: 'vaultMode',
-  vaultmode: 'vaultMode',
-  trap: 'trapMode',
-  traps: 'trapMode',
-  trapmode: 'trapMode',
-  floortheme: 'floorThemeMode',
-  floorthememode: 'floorThemeMode',
-  dedupe: 'dedupeFloorEncounters',
-  dedupeencounters: 'dedupeFloorEncounters',
-  dedupefloorencounters: 'dedupeFloorEncounters',
-};
+const FLAG_ALIASES: ReadonlyMap<string, BrowserMatureModeKey> = new Map<
+  string,
+  BrowserMatureModeKey
+>([
+  ['shrine', 'shrineChoiceMode'],
+  ['shrinechoice', 'shrineChoiceMode'],
+  ['shrinechoicemode', 'shrineChoiceMode'],
+  ['sanctuary', 'sanctuaryMode'],
+  ['sanctuarymode', 'sanctuaryMode'],
+  ['vault', 'vaultMode'],
+  ['vaultmode', 'vaultMode'],
+  ['trap', 'trapMode'],
+  ['traps', 'trapMode'],
+  ['trapmode', 'trapMode'],
+  ['floortheme', 'floorThemeMode'],
+  ['floorthememode', 'floorThemeMode'],
+  ['dedupe', 'dedupeFloorEncounters'],
+  ['dedupeencounters', 'dedupeFloorEncounters'],
+  ['dedupefloorencounters', 'dedupeFloorEncounters'],
+]);
 
 function parseStrictBooleanToken(rawValue: string): boolean | undefined {
   const normalized = rawValue.trim().toLowerCase();
@@ -111,7 +125,7 @@ export function resolveBrowserRunModeFlags(search: string): BrowserRunModeFlags 
       legacy = parsed;
       continue;
     }
-    const modeKey = FLAG_ALIASES[key];
+    const modeKey = FLAG_ALIASES.get(key);
     if (modeKey !== undefined) {
       overrides[modeKey] = parsed;
     }
@@ -140,7 +154,7 @@ export function resolveBrowserRunModeFlags(search: string): BrowserRunModeFlags 
  * turned off via query override (`=0` / `=false`).
  */
 export function buildBrowserRunModeLoadoutPatch(
-  flags: BrowserRunModeFlags,
+  flags?: BrowserRunModeFlags | null,
   prevState?: Pick<
     RunState,
     | 'shrineChoiceMode'
@@ -151,11 +165,12 @@ export function buildBrowserRunModeLoadoutPatch(
     | 'dedupeFloorEncounters'
   > | null,
 ): BrowserRunModePatch {
+  const effectiveFlags = flags ?? DEFAULT_BROWSER_RUN_MODE_FLAGS;
   const resolveFlag = (key: BrowserMatureModeKey): boolean => {
-    if (flags[key]) {
+    if (effectiveFlags[key]) {
       return true;
     }
-    if (flags.explicitOverrides[key] === false) {
+    if (effectiveFlags.explicitOverrides[key] === false) {
       return false;
     }
     return prevState?.[key] === true;
