@@ -71,6 +71,9 @@ export interface EvaluateBossChargeInterruptParams {
   readonly enemies: readonly CreatureInstance[];
   readonly bossShieldBrokenThisAction: boolean;
   readonly counterElementHitThisAction: boolean;
+  readonly weaknessAppliedThisAction?: boolean;
+  readonly chargeLockAppliedThisAction?: boolean;
+  readonly addDefeatedThisAction?: boolean;
 }
 
 export interface EvaluateBossChargeInterruptResult {
@@ -434,12 +437,18 @@ export function evaluateBossChargeInterrupt(
           ? Math.floor(charge.interruptMinWeakness)
           : 2;
       const requiredWeakness = Math.max(1, Math.min(MAX_VALID_WEAKNESS_STACKS, rawMinWeakness));
-      if (getStatusStacks(boss, STATUS_WEAKNESS) >= requiredWeakness) {
+      if (
+        params.weaknessAppliedThisAction !== false &&
+        getStatusStacks(boss, STATUS_WEAKNESS) >= requiredWeakness
+      ) {
         triggeredReason = kind;
         break;
       }
     } else if (kind === 'charge_lock') {
-      if (getStatusStacks(boss, STATUS_CHARGE_LOCK) > 0) {
+      if (
+        params.chargeLockAppliedThisAction !== false &&
+        getStatusStacks(boss, STATUS_CHARGE_LOCK) > 0
+      ) {
         triggeredReason = kind;
         break;
       }
@@ -447,7 +456,7 @@ export function evaluateBossChargeInterrupt(
       const livingAdds = enemies.filter(
         (enemy) => enemy.uid !== bossState.bossUid && enemy.hp > 0,
       ).length;
-      if (livingAdds === 0) {
+      if (params.addDefeatedThisAction !== false && livingAdds === 0) {
         triggeredReason = kind;
         break;
       }
@@ -650,6 +659,32 @@ export function applyBossPhaseTransitionIfNeeded(
     spd: nextBossSpd,
   };
 
+  let elementShiftEvent: BossSimEvent | null = null;
+  if (
+    transition.shiftElementTo !== undefined &&
+    updatedBoss.element !== transition.shiftElementTo
+  ) {
+    const fromElement = updatedBoss.element;
+    updatedBoss = {
+      ...updatedBoss,
+      element: transition.shiftElementTo,
+    };
+    elementShiftEvent = {
+      type: 'boss_element_shifted',
+      bossUid: bossState.bossUid,
+      fromElement,
+      toElement: transition.shiftElementTo,
+      phase: toPhase,
+    };
+  }
+
+  if (transition.selfEmberGain !== undefined && transition.selfEmberGain > 0) {
+    const emberGain = clampNonNegInt(transition.selfEmberGain, MAX_VALID_STATUS_STACKS);
+    if (emberGain > 0) {
+      updatedBoss = addStatusStacks(updatedBoss, STATUS_EMBER, emberGain).updatedUnit;
+    }
+  }
+
   let nextEnemies = enemies.map((enemy, idx) => (idx === bossIdx ? updatedBoss : enemy));
   const currentSummonCount = clampNonNegInt(bossState.summonCount, MAX_VALID_SUMMON_COUNT);
   let nextSummonCount = currentSummonCount;
@@ -723,6 +758,9 @@ export function applyBossPhaseTransitionIfNeeded(
       spdDelta: actualSpdDelta,
     },
   ];
+  if (elementShiftEvent !== null) {
+    events.push(elementShiftEvent);
+  }
   if (summonEvent !== null) {
     events.push(summonEvent);
   }

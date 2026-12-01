@@ -3293,6 +3293,12 @@ export class ExploreScene extends Phaser.Scene {
             speciesName: '淤蚀兽',
             slotPos: BATTLE_STAGE_SLOTS.foeBackSlots[0],
           });
+          warmBossDir.triggerElementShift({
+            fromElement: 'earth',
+            toElement: 'fire',
+            bossPos: BATTLE_STAGE_SLOTS.foeFront,
+            seed: 3,
+          });
           warmBossDir.triggerChargeInterrupt({
             ultimateName: '渊潮覆坛',
             selfDamage: 12,
@@ -6201,6 +6207,7 @@ export class ExploreScene extends Phaser.Scene {
           ev.type === 'boss_charge_interrupted' ||
           ev.type === 'boss_ultimate_unleashed' ||
           ev.type === 'boss_summoned' ||
+          ev.type === 'boss_element_shifted' ||
           ev.type === 'boss_defeated'
         ) {
           hasBossStageEvents = true;
@@ -6645,6 +6652,26 @@ export class ExploreScene extends Phaser.Scene {
                 });
               } else {
                 this.audio.playCue('unit-swap');
+              }
+              break;
+            }
+            case 'boss_element_shifted': {
+              this.bossStageDirector.triggerElementShift({
+                fromElement: ev.fromElement,
+                toElement: ev.toElement,
+                bossPos: BATTLE_STAGE_SLOTS.foeFront,
+                seed: (state.seed ^ state.tick) >>> 0,
+              });
+              if (!playedBossGong) {
+                const shiftDelayMs = this.scratchLastHitDelayMsByUid.get(ev.bossUid) ?? 0;
+                if (shiftDelayMs > 0) {
+                  this.audio.playCue('boss-gong', {
+                    delaySec: Math.min(0.85, shiftDelayMs / 1000),
+                  });
+                } else {
+                  this.audio.playCue('boss-gong');
+                }
+                playedBossGong = true;
               }
               break;
             }
