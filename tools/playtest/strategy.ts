@@ -7,6 +7,7 @@ import {
   type BrowserRunModeOverrides,
 } from '../../src/save/browserModes';
 import { buildHubRunLoadout, type MetaProgress } from '../../src/save/progression';
+import { evaluateRelicSynergiesReadOnly } from '../../src/ui/liveAdapter';
 import {
   createRun,
   stateHash,
@@ -25,6 +26,8 @@ import {
   type Point,
   type Rarity,
   type RelicDef,
+  type RelicInstance,
+  type RelicSynergyTag,
   type RunState,
   type SkillDef,
   type SpeciesDef,
@@ -453,6 +456,7 @@ function previewSkillCast(
 
 function computeRelicAndAffixPactBonusBp(state: RunState): number {
   const MAX_PACT_BONUS_BP = 5000;
+  const ELITE_TRIAL_HIGH_BOND_PACT_BONUS_BP = 1500;
   let bonusBp = 0;
   for (const relic of state.relics) {
     if (!relic.active) {
@@ -480,7 +484,23 @@ function computeRelicAndAffixPactBonusBp(state: RunState): number {
       }
     }
   }
-  return Math.max(-MAX_PACT_BONUS_BP, Math.min(MAX_PACT_BONUS_BP, bonusBp));
+  if (state.relicSynergyMode === true) {
+    bonusBp += evaluateRelicSynergiesReadOnly(state.relics, CONTENT_PACK).bonuses.pactBonusBp;
+  }
+  // Mirror `src/sim/battle/relics.ts:737` (clamp profile pactBonusBp FIRST) then
+  // `src/sim/battle/combat.ts:5279-5289, 2749-2763` (add high_bond_sigil + clamp again).
+  bonusBp = Math.max(-MAX_PACT_BONUS_BP, Math.min(MAX_PACT_BONUS_BP, bonusBp));
+  if (
+    typeof state.battle?.eliteTrialId === 'string' &&
+    state.battle.eliteTrialId.length > 0 &&
+    state.battle.eliteTrialRewardKind === 'high_bond_sigil'
+  ) {
+    bonusBp = Math.max(
+      -MAX_PACT_BONUS_BP,
+      Math.min(MAX_PACT_BONUS_BP, bonusBp + ELITE_TRIAL_HIGH_BOND_PACT_BONUS_BP),
+    );
+  }
+  return bonusBp;
 }
 
 function evaluateBondConditionForEnemy(
@@ -952,9 +972,28 @@ export function decideBattleAction(state: RunState, mirror: BattleUiMirror): Bot
   }
 
   // 2. [Tab] target switching (mirrors ExploreScene.cycleBattleTarget 1:1):
+  const cancelsBossCharge = (preview: RunState, bossUid: string): boolean => {
+    if (preview.phase === 'gameover') {
+      return false;
+    }
+    if (preview.lastEvents.some((ev) => ev.type === 'boss_ultimate_unleashed')) {
+      return false;
+    }
+    if (preview.lastEvents.some((ev) => ev.type === 'boss_charge_interrupted')) {
+      return true;
+    }
+    if (preview.phase !== 'battle') {
+      return true;
+    }
+    const postBoss = preview.battle?.enemies.find((e) => e.uid === bossUid);
+    return postBoss === undefined || postBoss.hp <= 0;
+  };
+
+  // 2. Proactive target switching & boss-charge focus lock (including `clear_adds` add-kill routing).
   // Switch to an unbound capturable living enemy when current target is already bound in Codex
   // OR has an unachievable `advantage_hits` bond condition (no living party member has the counter element).
-  // While a boss is actively charging (`bossState.charge`), keep focus locked on the boss unless `clear_adds` is the sole interrupt kind.
+  // While a boss is actively charging (`bossState.charge`), route focus to the best interrupt target
+  // (boss directly, auto back-row snipe, or a killable add for `clear_adds` such as 3F-3 `f3_fume`).
   const bossCharge = battle.bossState?.charge ?? null;
   const resolvedBossIdx =
     battle.bossState?.bossUid !== undefined
@@ -966,12 +1005,6 @@ export function decideBattleAction(state: RunState, mirror: BattleUiMirror): Bot
     bossCharge !== null && bossUnit !== undefined && bossUnit.hp > 0
       ? { charge: bossCharge, boss: bossUnit, bossIndex: bossIdx }
       : null;
-  const lockTargetOnChargingBoss =
-    activeBossCharge !== null &&
-    !(
-      activeBossCharge.charge.interruptKinds.length === 1 &&
-      activeBossCharge.charge.interruptKinds[0] === 'clear_adds'
-    );
 
   const prefixKeys: string[] = [];
   const livingIndices: number[] = [];
@@ -980,92 +1013,220 @@ export function decideBattleAction(state: RunState, mirror: BattleUiMirror): Bot
       livingIndices.push(i);
     }
   }
-  if (lockTargetOnChargingBoss && activeBossCharge !== null) {
-    if (selectedTargetIndex !== activeBossCharge.bossIndex) {
-      const curPos = livingIndices.indexOf(selectedTargetIndex);
-      const bossPos = livingIndices.indexOf(activeBossCharge.bossIndex);
-      if (curPos >= 0 && bossPos >= 0 && bossPos !== curPos) {
-        const tabCount = (bossPos - curPos + livingIndices.length) % livingIndices.length;
-        for (let t = 0; t < tabCount; t += 1) {
-          prefixKeys.push('Tab');
-        }
-        mirror.selectedTargetIndex = activeBossCharge.bossIndex;
-        mirror.hasManualTargetSelection = true;
-        selectedTargetIndex = activeBossCharge.bossIndex;
+  const emitTabsToTarget = (desiredIdx: number): void => {
+    if (selectedTargetIndex === desiredIdx) return;
+    const curPos = livingIndices.indexOf(selectedTargetIndex);
+    const dstPos = livingIndices.indexOf(desiredIdx);
+    if (curPos >= 0 && dstPos >= 0 && dstPos !== curPos) {
+      const tabCount = (dstPos - curPos + livingIndices.length) % livingIndices.length;
+      for (let t = 0; t < tabCount; t += 1) {
+        prefixKeys.push('Tab');
       }
-    } else if (!mirror.hasManualTargetSelection && livingIndices.length >= 2) {
-      // When a front charging boss is already at index 0 alongside a living back add,
-      // `hasManualTargetSelection=false` lets `rowTarget: 'back'` skills (e.g. `ember_wisp`)
-      // auto-snipe the back add instead of hitting/interrupting the charging boss.
-      // Cycle Tab around all living foes (`livingIndices.length` presses) to engage manual lock on `bossIndex`.
-      const bossUid = activeBossCharge.boss.uid;
-      let needsManualBossLock = false;
-      for (const slot of getActiveSkillSlots(active)) {
-        if (slot.rowTarget !== 'back') continue;
-        const manualPreview = previewSkillCast(state, slot, activeBossCharge.bossIndex, true);
-        if (manualPreview === null || manualPreview.phase === 'gameover') continue;
-        const autoPreview = previewSkillCast(state, slot, activeBossCharge.bossIndex, false);
-        const manualInterrupts = manualPreview.lastEvents.some(
-          (ev) => ev.type === 'boss_charge_interrupted',
-        );
-        const autoInterrupts =
-          autoPreview !== null &&
-          autoPreview.phase !== 'gameover' &&
-          autoPreview.lastEvents.some((ev) => ev.type === 'boss_charge_interrupted');
-        const manualBoss = manualPreview.battle?.enemies.find((e) => e.uid === bossUid);
-        const autoBoss = autoPreview?.battle?.enemies.find((e) => e.uid === bossUid);
-        const manualKillsBoss =
-          manualPreview.phase !== 'battle' || manualBoss === undefined || manualBoss.hp <= 0;
-        const autoKillsBoss =
-          autoPreview !== null &&
-          autoPreview.phase !== 'gameover' &&
-          (autoPreview.phase !== 'battle' || autoBoss === undefined || autoBoss.hp <= 0);
-        const manualBossDmg = manualKillsBoss
-          ? activeBossCharge.boss.hp + activeBossCharge.boss.shield
-          : Math.max(0, activeBossCharge.boss.hp - (manualBoss?.hp ?? activeBossCharge.boss.hp)) +
-            Math.max(
-              0,
-              activeBossCharge.boss.shield - (manualBoss?.shield ?? activeBossCharge.boss.shield),
-            );
-        const autoBossDmg =
-          autoPreview === null || autoPreview.phase === 'gameover'
-            ? 0
-            : autoKillsBoss
-              ? activeBossCharge.boss.hp + activeBossCharge.boss.shield
-              : Math.max(0, activeBossCharge.boss.hp - (autoBoss?.hp ?? activeBossCharge.boss.hp)) +
-                Math.max(
-                  0,
-                  activeBossCharge.boss.shield - (autoBoss?.shield ?? activeBossCharge.boss.shield),
-                );
-        const manualWeakGain =
-          !manualKillsBoss && manualBoss !== undefined
-            ? Math.max(0, manualBoss.weakness - activeBossCharge.boss.weakness)
-            : 0;
-        const autoWeakGain =
-          autoPreview !== null &&
-          autoPreview.phase === 'battle' &&
-          autoBoss !== undefined &&
-          autoBoss.hp > 0
-            ? Math.max(0, autoBoss.weakness - activeBossCharge.boss.weakness)
-            : 0;
-        if (
-          (manualInterrupts && !autoInterrupts) ||
-          (manualKillsBoss && !autoKillsBoss) ||
-          manualBossDmg > autoBossDmg ||
-          (activeBossCharge.charge.interruptKinds.includes('min_weakness') &&
-            manualWeakGain > autoWeakGain)
-        ) {
-          needsManualBossLock = true;
-          break;
+      mirror.selectedTargetIndex = desiredIdx;
+      mirror.hasManualTargetSelection = true;
+      selectedTargetIndex = desiredIdx;
+    }
+  };
+
+  if (activeBossCharge !== null) {
+    const bossUid = activeBossCharge.boss.uid;
+    const livingAdds = livingIndices.filter((idx) => idx !== activeBossCharge.bossIndex);
+    const supportsClearAdds =
+      activeBossCharge.charge.interruptKinds.includes('clear_adds') && livingAdds.length > 0;
+    const lockTargetOnChargingBoss = !(
+      activeBossCharge.charge.interruptKinds.length === 1 &&
+      activeBossCharge.charge.interruptKinds[0] === 'clear_adds'
+    );
+    const activeSlots = getActiveSkillSlots(active);
+
+    // Check if any castable slot on `active` can directly cancel the boss charge when targeting the boss.
+    let activeInterruptsBossDirectly = false;
+    for (const slot of activeSlots) {
+      const directManual = slot.rowTarget === 'back' ? true : mirror.hasManualTargetSelection;
+      const bossPreview = previewSkillCast(state, slot, activeBossCharge.bossIndex, directManual);
+      if (bossPreview !== null && cancelsBossCharge(bossPreview, bossUid)) {
+        activeInterruptsBossDirectly = true;
+        break;
+      }
+    }
+
+    // For bosses supporting `clear_adds` (e.g. `f3_fume` with `['clear_adds','min_weakness','charge_lock']`),
+    // check whether auto back-snipe or manually targeting a living add interrupts via `clear_adds`.
+    let keepAutoBackClearAdds = false;
+    let clearAddsTargetIdx: number | null = null;
+    if (supportsClearAdds && !activeInterruptsBossDirectly) {
+      if (selectedTargetIndex === activeBossCharge.bossIndex && !mirror.hasManualTargetSelection) {
+        for (const slot of activeSlots) {
+          if (slot.rowTarget !== 'back') continue;
+          const autoPreview = previewSkillCast(state, slot, activeBossCharge.bossIndex, false);
+          if (autoPreview !== null && cancelsBossCharge(autoPreview, bossUid)) {
+            keepAutoBackClearAdds = true;
+            break;
+          }
         }
       }
-      if (needsManualBossLock) {
-        for (let t = 0; t < livingIndices.length; t += 1) {
-          prefixKeys.push('Tab');
+      if (!keepAutoBackClearAdds) {
+        // Prefer currently selected add first (0 Tabs) before cycling to another living add.
+        const orderedAdds = livingAdds.includes(selectedTargetIndex)
+          ? [selectedTargetIndex, ...livingAdds.filter((idx) => idx !== selectedTargetIndex)]
+          : livingAdds;
+        for (const addIdx of orderedAdds) {
+          let addInterrupts = false;
+          for (const slot of activeSlots) {
+            const addPreview = previewSkillCast(state, slot, addIdx, true);
+            if (addPreview !== null && cancelsBossCharge(addPreview, bossUid)) {
+              addInterrupts = true;
+              break;
+            }
+          }
+          if (addInterrupts) {
+            clearAddsTargetIdx = addIdx;
+            break;
+          }
         }
-        mirror.selectedTargetIndex = activeBossCharge.bossIndex;
-        mirror.hasManualTargetSelection = true;
-        selectedTargetIndex = activeBossCharge.bossIndex;
+      }
+      // At `remainingTurns >= 2` with a sole living add, chip the add if active has no direct
+      // `min_weakness` / `shield_break` / `charge_lock` progress on the boss.
+      if (
+        !keepAutoBackClearAdds &&
+        clearAddsTargetIdx === null &&
+        activeBossCharge.charge.remainingTurns >= 2 &&
+        livingAdds.length === 1
+      ) {
+        const soleAddIdx = livingAdds[0]!;
+        let hasDirectBossProgress = false;
+        for (const slot of activeSlots) {
+          const bossPreview = previewSkillCast(state, slot, activeBossCharge.bossIndex, true);
+          if (bossPreview === null || bossPreview.phase === 'gameover') continue;
+          const postBoss = bossPreview.battle?.enemies.find((e) => e.uid === bossUid);
+          if (
+            activeBossCharge.charge.interruptKinds.includes('min_weakness') &&
+            postBoss !== undefined &&
+            postBoss.weakness > activeBossCharge.boss.weakness
+          ) {
+            hasDirectBossProgress = true;
+            break;
+          }
+          if (
+            activeBossCharge.charge.interruptKinds.includes('shield_break') &&
+            activeBossCharge.boss.shield > 0 &&
+            (postBoss === undefined || postBoss.shield < activeBossCharge.boss.shield)
+          ) {
+            hasDirectBossProgress = true;
+            break;
+          }
+        }
+        if (!hasDirectBossProgress) {
+          const soleAdd = battle.enemies[soleAddIdx];
+          if (soleAdd !== undefined) {
+            for (const slot of activeSlots) {
+              const addPreview = previewSkillCast(state, slot, soleAddIdx, true);
+              if (addPreview === null || addPreview.phase === 'gameover') continue;
+              const postAdd = addPreview.battle?.enemies.find((e) => e.uid === soleAdd.uid);
+              const dealt =
+                postAdd === undefined || postAdd.hp < soleAdd.hp || postAdd.shield < soleAdd.shield;
+              if (dealt) {
+                clearAddsTargetIdx = soleAddIdx;
+                break;
+              }
+            }
+          }
+        }
+      }
+    }
+
+    if (keepAutoBackClearAdds) {
+      // Auto back-row skill already interrupts via `clear_adds` with 0 Tabs; do NOT wrap-Tab onto boss!
+    } else if (clearAddsTargetIdx !== null) {
+      emitTabsToTarget(clearAddsTargetIdx);
+    } else if (lockTargetOnChargingBoss) {
+      if (selectedTargetIndex !== activeBossCharge.bossIndex) {
+        emitTabsToTarget(activeBossCharge.bossIndex);
+      } else if (!mirror.hasManualTargetSelection && livingIndices.length >= 2) {
+        // When a front charging boss is already at index 0 alongside a living back add,
+        // `hasManualTargetSelection=false` lets `rowTarget: 'back'` skills (e.g. `ember_wisp`)
+        // auto-snipe the back add instead of hitting/interrupting the charging boss.
+        // Cycle Tab around all living foes (`livingIndices.length` presses) ONLY if doing so
+        // never sacrifices an auto back-snipe interrupt or boss KO.
+        let anyAutoInterruptWithoutManual = false;
+        let anyManualAdvantage = false;
+        for (const slot of activeSlots) {
+          if (slot.rowTarget !== 'back') continue;
+          const autoPreview = previewSkillCast(state, slot, activeBossCharge.bossIndex, false);
+          const manualPreview = previewSkillCast(state, slot, activeBossCharge.bossIndex, true);
+          const autoInterrupts =
+            autoPreview !== null && cancelsBossCharge(autoPreview, bossUid);
+          const manualInterrupts =
+            manualPreview !== null && cancelsBossCharge(manualPreview, bossUid);
+          if (autoInterrupts && !manualInterrupts) {
+            anyAutoInterruptWithoutManual = true;
+            continue;
+          }
+          const autoBoss = autoPreview?.battle?.enemies.find((e) => e.uid === bossUid);
+          const autoKillsBoss =
+            autoPreview !== null &&
+            autoPreview.phase !== 'gameover' &&
+            (autoPreview.phase !== 'battle' || autoBoss === undefined || autoBoss.hp <= 0);
+          if (manualPreview === null || manualPreview.phase === 'gameover') {
+            if (autoKillsBoss) {
+              anyAutoInterruptWithoutManual = true;
+            }
+            continue;
+          }
+          const manualBoss = manualPreview.battle?.enemies.find((e) => e.uid === bossUid);
+          const manualKillsBoss =
+            manualPreview.phase !== 'battle' || manualBoss === undefined || manualBoss.hp <= 0;
+          if (autoKillsBoss && !manualKillsBoss) {
+            anyAutoInterruptWithoutManual = true;
+            continue;
+          }
+          const manualBossDmg = manualKillsBoss
+            ? activeBossCharge.boss.hp + activeBossCharge.boss.shield
+            : Math.max(0, activeBossCharge.boss.hp - (manualBoss?.hp ?? activeBossCharge.boss.hp)) +
+              Math.max(
+                0,
+                activeBossCharge.boss.shield - (manualBoss?.shield ?? activeBossCharge.boss.shield),
+              );
+          const autoBossDmg =
+            autoPreview === null || autoPreview.phase === 'gameover'
+              ? 0
+              : autoKillsBoss
+                ? activeBossCharge.boss.hp + activeBossCharge.boss.shield
+                : Math.max(0, activeBossCharge.boss.hp - (autoBoss?.hp ?? activeBossCharge.boss.hp)) +
+                  Math.max(
+                    0,
+                    activeBossCharge.boss.shield -
+                      (autoBoss?.shield ?? activeBossCharge.boss.shield),
+                  );
+          const manualWeakGain =
+            !manualKillsBoss && manualBoss !== undefined
+              ? Math.max(0, manualBoss.weakness - activeBossCharge.boss.weakness)
+              : 0;
+          const autoWeakGain =
+            autoPreview !== null &&
+            autoPreview.phase === 'battle' &&
+            autoBoss !== undefined &&
+            autoBoss.hp > 0
+              ? Math.max(0, autoBoss.weakness - activeBossCharge.boss.weakness)
+              : 0;
+          if (
+            (manualInterrupts && !autoInterrupts) ||
+            (manualKillsBoss && !autoKillsBoss) ||
+            manualBossDmg > autoBossDmg ||
+            (activeBossCharge.charge.interruptKinds.includes('min_weakness') &&
+              manualWeakGain > autoWeakGain)
+          ) {
+            anyManualAdvantage = true;
+          }
+        }
+        if (anyManualAdvantage && !anyAutoInterruptWithoutManual) {
+          for (let t = 0; t < livingIndices.length; t += 1) {
+            prefixKeys.push('Tab');
+          }
+          mirror.selectedTargetIndex = activeBossCharge.bossIndex;
+          mirror.hasManualTargetSelection = true;
+          selectedTargetIndex = activeBossCharge.bossIndex;
+        }
       }
     }
   } else if (livingIndices.length >= 2 && battle.pactAttempts < battle.maxPactAttempts) {
@@ -1160,26 +1321,7 @@ export function decideBattleAction(state: RunState, mirror: BattleUiMirror): Bot
   }
 
   // Pre-evaluate active skills once so pact evaluation, bench setup switch, and skill selection stay aligned.
-  // In Nightcodex, winning ANY battle transitions `phase` to `'explore'` (never `'victory'`), and
-  // slaying a charging boss skips `boss_charge_interrupted`. Treat BOTH explicit interrupts AND
-  // boss defeat (without `gameover` or `boss_ultimate_unleashed`) as cancelling the boss charge!
-  const cancelsBossCharge = (preview: RunState, bossUid: string): boolean => {
-    if (preview.phase === 'gameover') {
-      return false;
-    }
-    if (preview.lastEvents.some((ev) => ev.type === 'boss_ultimate_unleashed')) {
-      return false;
-    }
-    if (preview.lastEvents.some((ev) => ev.type === 'boss_charge_interrupted')) {
-      return true;
-    }
-    if (preview.phase !== 'battle') {
-      return true;
-    }
-    const previewBoss = preview.battle?.enemies.find((e) => e.uid === bossUid);
-    return previewBoss === undefined || previewBoss.hp <= 0;
-  };
-
+  // Uses hoisted `cancelsBossCharge` (covering explicit `boss_charge_interrupted` and boss KO without ultimate).
   const activeSlots = getActiveSkillSlots(active);
   const castableSlots: Array<{ readonly slot: ActiveSkillSlot; readonly preview: RunState }> = [];
   let activeHasCastablePactSetup = false;
@@ -1362,28 +1504,45 @@ export function decideBattleAction(state: RunState, mirror: BattleUiMirror): Bot
           switchBossIdx,
           followManual,
         );
-        if (followPreview === null || followPreview.phase === 'gameover') continue;
-        if (cancelsBossCharge(followPreview, bossUid)) {
-          followInterrupt = true;
-        }
-        if (
-          activeBossCharge.charge.interruptKinds.includes('shield_break') &&
-          switchBoss.shield > 0
-        ) {
-          const followBoss = followPreview.battle?.enemies.find((e) => e.uid === bossUid);
-          const followShield =
-            followPreview.phase === 'battle' && followBoss !== undefined && followBoss.hp > 0
-              ? followBoss.shield
-              : 0;
-          const shieldDmg = Math.max(0, switchBoss.shield - followShield);
-          const slotHasStrip =
-            benchSlot.def?.effect === 'strip_shield' ||
-            benchSlot.def?.effects?.some((e) => e.kind === 'strip_shield') === true;
-          if (slotHasStrip && shieldDmg > 0) {
-            benchHasStrip = true;
+        if (followPreview !== null && followPreview.phase !== 'gameover') {
+          if (cancelsBossCharge(followPreview, bossUid)) {
+            followInterrupt = true;
           }
-          if (shieldDmg > benchMaxShieldDmg) {
-            benchMaxShieldDmg = shieldDmg;
+          if (
+            activeBossCharge.charge.interruptKinds.includes('shield_break') &&
+            switchBoss.shield > 0
+          ) {
+            const followBoss = followPreview.battle?.enemies.find((e) => e.uid === bossUid);
+            const followShield =
+              followPreview.phase === 'battle' && followBoss !== undefined && followBoss.hp > 0
+                ? followBoss.shield
+                : 0;
+            const shieldDmg = Math.max(0, switchBoss.shield - followShield);
+            const slotHasStrip =
+              benchSlot.def?.effect === 'strip_shield' ||
+              benchSlot.def?.effects?.some((e) => e.kind === 'strip_shield') === true;
+            if (slotHasStrip && shieldDmg > 0) {
+              benchHasStrip = true;
+            }
+            if (shieldDmg > benchMaxShieldDmg) {
+              benchMaxShieldDmg = shieldDmg;
+            }
+          }
+        }
+        // Also check follow-up `clear_adds` interrupts against living adds (e.g. `f3_fume`).
+        if (
+          !followInterrupt &&
+          activeBossCharge.charge.interruptKinds.includes('clear_adds') &&
+          switchPreview.battle !== null
+        ) {
+          for (let addIdx = 0; addIdx < switchPreview.battle.enemies.length; addIdx += 1) {
+            const addFoe = switchPreview.battle.enemies[addIdx];
+            if (addFoe === undefined || addFoe.hp <= 0 || addFoe.uid === bossUid) continue;
+            const addFollowPreview = previewSkillCast(switchPreview, benchSlot, addIdx, true);
+            if (addFollowPreview !== null && cancelsBossCharge(addFollowPreview, bossUid)) {
+              followInterrupt = true;
+              break;
+            }
           }
         }
       }
@@ -1428,11 +1587,12 @@ export function decideBattleAction(state: RunState, mirror: BattleUiMirror): Bot
   }
 
   // 3. Pact evaluation (aligned 1:1 with ExploreScene.requestAttemptPact targeting selectedTargetIndex).
-  // Suppress pact on an imminent boss charge ultimate (remainingTurns <= 1) whenever active or an on_enter switch can interrupt it.
+  // Suppress pact whenever active can immediately interrupt a charging boss OR on an imminent ultimate.
   const suppressPactForBossInterrupt =
     activeBossCharge !== null &&
-    activeBossCharge.charge.remainingTurns <= 1 &&
-    (activeCanInterruptBossCharge || urgentBossOnEnterSwitchIdx >= 0);
+    (activeInterruptsBossCharge ||
+      (activeBossCharge.charge.remainingTurns <= 1 &&
+        (activeCanInterruptBossCharge || urgentBossOnEnterSwitchIdx >= 0)));
   const canAttemptPact =
     !suppressPactForBossInterrupt &&
     target !== undefined &&
@@ -1629,16 +1789,17 @@ export function decideBattleAction(state: RunState, mirror: BattleUiMirror): Bot
   }
 
   // (b) On channeling turn (`remainingTurns >= 2`), generalized across ALL boss `interruptKinds`
-  // (`counter_element`, `min_weakness`, `charge_lock`, `shield_break`), switch in the best healthy
-  // uncountered bench interrupter (or faster `strip_shield` breaker for `shield_break`) verified via real-sim lookahead.
-  const canInterruptBossDirectly =
+  // (`counter_element`, `min_weakness`, `charge_lock`, `shield_break`, and `clear_adds` when adds exist),
+  // switch in the best healthy uncountered bench interrupter verified via real-sim lookahead.
+  const canSwitchForBossInterrupt =
     activeBossCharge !== null &&
-    activeBossCharge.charge.interruptKinds.some((k) => k !== 'clear_adds');
+    (activeBossCharge.charge.interruptKinds.some((k) => k !== 'clear_adds') ||
+      livingIndices.some((idx) => idx !== activeBossCharge.bossIndex));
   if (
     !mirror.lastActionWasSwitch &&
     activeBossCharge !== null &&
     activeBossCharge.charge.remainingTurns >= 2 &&
-    canInterruptBossDirectly &&
+    canSwitchForBossInterrupt &&
     !activeInterruptsBossCharge
   ) {
     const wantsShieldBreak =
@@ -2086,16 +2247,52 @@ export function bfsPath(
   return null;
 }
 
+/**
+ * Exact 8 resonance tags mirrored from `src/sim/battle/relicSynergy.ts` / `eliteTrialAndSynergyOverlay.ts`.
+ * `RelicDef.synergyTags` also carries descriptive metadata tags (`detonate`, `control`, `dungeon`, etc.)
+ * that do NOT trigger relic synergies and MUST be excluded from 2pc/3pc progression scoring.
+ */
+const VALID_RELIC_SYNERGY_TAGS: ReadonlySet<string> = new Set<RelicSynergyTag>([
+  'corrode',
+  'ember',
+  'echo',
+  'seal',
+  'bond',
+  'breaker',
+  'sustain',
+  'burst',
+]);
+
 export function chooseBestShrineOptionIndex(
   relicIds: readonly string[],
   partyMembers?: readonly CreatureInstance[],
   relicLookup?: ReadonlyMap<string, RelicDef>,
+  options?: {
+    readonly ownedRelics?: readonly RelicInstance[];
+    readonly relicSynergyMode?: boolean;
+  },
 ): number {
   if (relicIds.length === 0) {
     return -1;
   }
   const lookup = relicLookup ?? RELIC_BY_ID;
   const hasParty = partyMembers !== undefined && partyMembers.length > 0;
+  const ownedRelicIdSet = new Set<string>();
+  const ownedTagCounts = new Map<string, number>();
+  if (options?.relicSynergyMode === true && options.ownedRelics !== undefined) {
+    for (const r of options.ownedRelics) {
+      if (!r.active || ownedRelicIdSet.has(r.id)) continue;
+      ownedRelicIdSet.add(r.id);
+      const ownedDef = lookup.get(r.id);
+      if (ownedDef === undefined) continue;
+      const seenTags = new Set<string>();
+      for (const tag of ownedDef.synergyTags) {
+        if (!VALID_RELIC_SYNERGY_TAGS.has(tag) || seenTags.has(tag)) continue;
+        seenTags.add(tag);
+        ownedTagCounts.set(tag, (ownedTagCounts.get(tag) ?? 0) + 1);
+      }
+    }
+  }
   let bestIdx = 0;
   let bestScore = -Infinity;
   for (let i = 0; i < relicIds.length; i += 1) {
@@ -2187,6 +2384,28 @@ export function chooseBestShrineOptionIndex(
       const visionDelta = def.dungeonMod?.visionRadiusDelta ?? 0;
       if (visionDelta !== 0) {
         score += visionDelta * 12;
+      }
+
+      // Score 2pc/3pc relic synergy progression when `relicSynergyMode` is active
+      if (
+        options?.relicSynergyMode === true &&
+        id !== undefined &&
+        !ownedRelicIdSet.has(id) &&
+        def.synergyTags.length > 0
+      ) {
+        const seenOfferTags = new Set<string>();
+        for (const tag of def.synergyTags) {
+          if (!VALID_RELIC_SYNERGY_TAGS.has(tag) || seenOfferTags.has(tag)) continue;
+          seenOfferTags.add(tag);
+          const prevCount = ownedTagCounts.get(tag) ?? 0;
+          if (prevCount === 1) {
+            score += 18;
+          } else if (prevCount === 2) {
+            score += 24;
+          } else if (prevCount === 0) {
+            score += 4;
+          }
+        }
       }
 
       // Score ALL downside ops proportionally by severity.
@@ -2369,6 +2588,11 @@ export function decideExploreAction(
     const bestIdx = chooseBestShrineOptionIndex(
       state.pendingShrineOffer.relicIds,
       state.party.members,
+      undefined,
+      {
+        ownedRelics: state.relics,
+        ...(state.relicSynergyMode === true ? { relicSynergyMode: true } : {}),
+      },
     );
     if (bestIdx < 0 || bestIdx > 2) {
       return {
@@ -2389,6 +2613,11 @@ export function decideExploreAction(
     const rawIdx = chooseBestShrineOptionIndex(
       state.pendingBattleReward.relicIds,
       state.party.members,
+      undefined,
+      {
+        ownedRelics: state.relics,
+        ...(state.relicSynergyMode === true ? { relicSynergyMode: true } : {}),
+      },
     );
     const optionIndex = rawIdx >= 0 && rawIdx <= 2 ? rawIdx : -1;
     return {
@@ -3029,6 +3258,20 @@ export function verifyDomMatchesShadow(
     );
   }
 
+  // R54 `mountHud` renders `.nc-synergy-strip` inside `.nc-relic-panel` across explore, battle,
+  // AND settlement (`victory`/`gameover`, staying visible behind `.nc-settlement-backdrop` just like `.nc-relic-list`).
+  if (dom.relicSynergyActiveCount !== undefined && !dom.baseCampOpen) {
+    const expectSynergyCount =
+      shadow.relicSynergyMode === true
+        ? evaluateRelicSynergiesReadOnly(shadow.relics, CONTENT_PACK).activeTiers.length
+        : 0;
+    if (dom.relicSynergyActiveCount !== expectSynergyCount) {
+      errors.push(
+        `${prefix}relic synergy HUD count mismatch: DOM=${String(dom.relicSynergyActiveCount)} vs shadow=${expectSynergyCount}`,
+      );
+    }
+  }
+
   // Party slots: species name (against CONTENT_PACK.species), HP & active index
   for (let i = 0; i < shadow.party.members.length; i += 1) {
     const member = shadow.party.members[i]!;
@@ -3138,6 +3381,8 @@ export function verifyDomMatchesShadow(
           );
         }
 
+        // R55 (`9fe4af0` in `main @ 3c4ac63`) aligned `src/ui/liveAdapter.ts:computeRelicAndAffixPactBonusBpView`
+        // 1:1 with sim (`bond` relic synergy + `high_bond_sigil` trial bonus on `[Tab]` non-default targets).
         const effectiveFactors = computeEffectivePactFactorsForTarget(shadow, rawPactTargetIdx);
         const cond = effectiveFactors.bondCondition;
         const expectedConditionPillState: 'hidden' | 'met' | 'unmet' =
@@ -3224,17 +3469,25 @@ export function verifyDomMatchesShadow(
       (shadow.dungeon.eliteTrials ?? []).some(
         (t) => t.id === shadow.pendingEliteTrialId && !t.resolved,
       );
-    if (dom.eliteTrialOpen !== undefined && Boolean(dom.eliteTrialOpen) !== expectEliteTrial) {
+    if (Boolean(dom.eliteTrialOpen) !== expectEliteTrial) {
       errors.push(
         `${prefix}elite trial modal mismatch: DOM=${String(Boolean(dom.eliteTrialOpen))} vs shadow=${String(expectEliteTrial)}`,
       );
+    } else if (
+      expectEliteTrial &&
+      dom.eliteTrialOptionCount !== undefined &&
+      dom.eliteTrialOptionCount !== 2
+    ) {
+      errors.push(
+        `${prefix}elite trial option count mismatch: DOM=${String(dom.eliteTrialOptionCount)} vs expected 2`,
+      );
     }
     if (
-      (expectShrine || expectSanctuary || expectVault || expectAltar) &&
+      (expectShrine || expectSanctuary || expectVault || expectAltar || expectEliteTrial) &&
       dom.whisperBarVisible === true
     ) {
       errors.push(
-        `${prefix}expected .nc-whisper-bar hidden while explore blocking modal is open (R49-B)`,
+        `${prefix}expected .nc-whisper-bar hidden while explore blocking modal is open (R49-B/R54)`,
       );
     }
     if (dom.pactReplaceOpen) {
@@ -3317,6 +3570,31 @@ export function verifyDomMatchesShadow(
             if (dom.floorTelemetryAltarCount !== expectedAltars) {
               errors.push(
                 `${prefix}floor telemetry altar count mismatch: DOM=${String(dom.floorTelemetryAltarCount)} vs shadow=${expectedAltars}`,
+              );
+            }
+          }
+          if (dom.floorTelemetryEliteTrialCount !== undefined) {
+            let expectedEliteTrials = 0;
+            if (shadow.eliteTrialMode === true) {
+              const visible = shadow.dungeon.visible;
+              for (const t of shadow.dungeon.eliteTrials ?? []) {
+                const idx = t.pos.y * width + t.pos.x;
+                const known =
+                  Number.isInteger(t.pos.x) &&
+                  Number.isInteger(t.pos.y) &&
+                  t.pos.x >= 0 &&
+                  t.pos.y >= 0 &&
+                  t.pos.x < width &&
+                  t.pos.y < height &&
+                  (explored[idx] === true || visible[idx] === true);
+                if (!t.resolved && known) {
+                  expectedEliteTrials += 1;
+                }
+              }
+            }
+            if (dom.floorTelemetryEliteTrialCount !== expectedEliteTrials) {
+              errors.push(
+                `${prefix}floor telemetry elite trial count mismatch: DOM=${String(dom.floorTelemetryEliteTrialCount)} vs shadow=${expectedEliteTrials}`,
               );
             }
           }

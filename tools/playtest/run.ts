@@ -42,6 +42,7 @@ import {
   type MotionCliOption,
   type MotionPreset,
   type MotionVerification,
+  type PerfValidationOptions,
   type PlaythroughSummary,
 } from './playthrough';
 import {
@@ -71,6 +72,7 @@ export {
   type MotionCliOption,
   type MotionPreset,
   type MotionVerification,
+  type PerfValidationOptions,
   type PlaythroughSummary,
 };
 
@@ -131,7 +133,10 @@ const EMPTY_LONG_TASK_SUMMARY: LongTaskSummary = {
  * using the same canonical >=50Hz (>50ms) and low-Hz (>max(50, 2.5*median)) thresholds
  * as `validateRunPerfBudget`.
  */
-export function validateWalkBurstPerf(report: WalkBurstPerfTarget): string[] {
+export function validateWalkBurstPerf(
+  report: WalkBurstPerfTarget,
+  options?: PerfValidationOptions,
+): string[] {
   const runLabel =
     report.label ??
     (report.seed !== undefined && report.motion !== undefined
@@ -140,11 +145,15 @@ export function validateWalkBurstPerf(report: WalkBurstPerfTarget): string[] {
         ? `walkBurst/${report.motion}`
         : 'walkBurst');
   return [
-    ...validateRunPerfBudget({
-      runLabel,
-      framePacing: report.framePacing,
-      longTasks: report.longTasks ?? EMPTY_LONG_TASK_SUMMARY,
-    }),
+    ...validateRunPerfBudget(
+      {
+        runLabel,
+        framePacing: report.framePacing,
+        longTasks: report.longTasks ?? EMPTY_LONG_TASK_SUMMARY,
+      },
+      undefined,
+      options,
+    ),
   ];
 }
 
@@ -438,6 +447,7 @@ async function runWalkBurst(
   preset: MotionPreset,
   browserModes: BrowserRunModeFlags = DEFAULT_BROWSER_RUN_MODE_FLAGS,
   altarMode = false,
+  requireCanonical60Hz = false,
 ): Promise<WalkBurstReport> {
   const modeQuery = serializeBrowserRunModeQuery(browserModes);
   const resolvedModes = resolveBrowserRunModeFlags(modeQuery.length > 0 ? `?${modeQuery}` : '');
@@ -675,12 +685,15 @@ async function runWalkBurst(
         `[walkBurst/${preset}] single-step check failed: activeFrames=${singleStepMetrics.activeFrames}, meanPx=${singleStepMetrics.meanPxPerFrame}, snapFrames=${singleStepMetrics.snapFrames}`,
       );
     }
-    const perfErrors = validateWalkBurstPerf({
-      seed,
-      motion: preset,
-      framePacing: telemetry.framePacing,
-      longTasks: telemetry.longTasks,
-    });
+    const perfErrors = validateWalkBurstPerf(
+      {
+        seed,
+        motion: preset,
+        framePacing: telemetry.framePacing,
+        longTasks: telemetry.longTasks,
+      },
+      { requireCanonical60Hz },
+    );
     desyncErrors.push(...perfErrors);
 
     return {
@@ -783,6 +796,7 @@ export function validateCampaignCrossMotionBattleEntries(
     readonly run2: BattleEntryValidationTarget | null;
   }>,
   motionOption: MotionCliOption,
+  options?: PerfValidationOptions,
 ): readonly string[] {
   if (motionOption !== 'both') {
     return [];
@@ -797,14 +811,14 @@ export function validateCampaignCrossMotionBattleEntries(
   const errors: string[] = [];
   if (run1Group.length > 0) {
     errors.push(
-      ...validateBattleEntries(run1Group, 'both')
+      ...validateBattleEntries(run1Group, 'both', options)
         .filter((e) => e.startsWith('motion=both:'))
         .map((e) => e.replace(/^motion=both:/, 'motion=both (run1):')),
     );
   }
   if (run2Group.length > 0) {
     errors.push(
-      ...validateBattleEntries(run2Group, 'both')
+      ...validateBattleEntries(run2Group, 'both', options)
         .filter((e) => e.startsWith('motion=both:'))
         .map((e) => e.replace(/^motion=both:/, 'motion=both (run2):')),
     );
@@ -1396,12 +1410,16 @@ async function main(): Promise<void> {
         return;
       }
 
+      const requireCanonical60Hz = environment.gpuDisabled === true;
       const crossMotionErrors = [
-        ...validateCampaignCrossMotionBattleEntries(campaigns, opts.motion),
+        ...validateCampaignCrossMotionBattleEntries(campaigns, opts.motion, {
+          requireCanonical60Hz,
+        }),
         ...(campaigns.length > 1
           ? validateCrossRunHzComparability(
               collectCampaignHzSamples(campaigns),
               'campaign-suite (cross-motion)',
+              { requireCanonical60Hz },
             )
           : []),
       ];
@@ -1455,6 +1473,7 @@ async function main(): Promise<void> {
     const determinismChecks: DeterminismCheckReport[] = [];
     const failureReasons: string[] = [];
 
+    const requireCanonical60Hz = environment.gpuDisabled === true;
     const checkRunOutcome = (run: PlaythroughSummary): void => {
       if (run.errors.length > 0) {
         failureReasons.push(`${run.runLabel}: ${run.errors.length} browser error(s)`);
@@ -1465,7 +1484,9 @@ async function main(): Promise<void> {
       if (!run.motionVerification.passed) {
         failureReasons.push(`${run.runLabel}: motion verification failed`);
       }
-      failureReasons.push(...validateRunPerfBudget(run, run.reloadSegments));
+      failureReasons.push(
+        ...validateRunPerfBudget(run, run.reloadSegments, { requireCanonical60Hz }),
+      );
       if (run.outcome === 'max_steps') {
         failureReasons.push(
           `${run.runLabel}: hit max_steps (${opts.maxSteps}) without reaching victory, gameover, or target floor`,
@@ -1490,6 +1511,7 @@ async function main(): Promise<void> {
           preset,
           opts.browserModes,
           opts.altarMode,
+          requireCanonical60Hz,
         );
         walkBursts.push(wb);
         if (!wb.passed) {
@@ -1577,10 +1599,14 @@ async function main(): Promise<void> {
       return;
     }
 
-    failureReasons.push(...validateBattleEntries(runs, opts.motion));
+    failureReasons.push(...validateBattleEntries(runs, opts.motion, { requireCanonical60Hz }));
 
     const suiteHzSamples = collectSuiteHzSamples(runs, walkBursts);
-    failureReasons.push(...validateCrossRunHzComparability(suiteHzSamples, 'playtest-suite'));
+    failureReasons.push(
+      ...validateCrossRunHzComparability(suiteHzSamples, 'playtest-suite', {
+        requireCanonical60Hz,
+      }),
+    );
     const perfComparabilityNotes = validateCrossRunPerfComparability(runs, 'playtest-suite');
     const positiveHzValues = suiteHzSamples
       .map((s) => s.effectiveHz)
