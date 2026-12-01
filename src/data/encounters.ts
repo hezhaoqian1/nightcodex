@@ -1533,4 +1533,94 @@ export const ENCOUNTERS: readonly EncounterDef[] = [
     allowEvade: false,
     rewardRelicChoices: 0,
   },
+
+  // =========================================================================
+  // Batch 7A 扩编遭遇（+6 组 → 108 遭遇总计：覆盖全部 12 只 Batch 7A 新兽，仅 F2–F5 普通房）
+  // 零改动 slice(0, 102) / 零新增 F1 遭遇 / 零新增 F3 首领 / 零新增 F5 精锐 / 全局 108/108 唯一双敌配对
+  // 严格遵循 R10 单调曲线（F2与F2..3 0.50/0.43 · F3 0.51/0.44 · F4 0.53/0.46 · F5 0.54/0.46）
+  // =========================================================================
+  {
+    id: 'enc_f2_wax_needle',
+    name: '热蜡寒针',
+    floorMin: 2,
+    floorMax: 2,
+    kind: 'normal',
+    weight: 12,
+    enemies: [
+      { speciesId: 'seal_wax', row: 'front', levelScale: 0.5 },
+      { speciesId: 'corrode_needle', row: 'back', levelScale: 0.43 },
+    ],
+    allowEvade: true,
+    rewardRelicChoices: 1,
+  },
+  {
+    id: 'enc_f2_mulberry_conch',
+    name: '焦桑螺潮',
+    floorMin: 2,
+    floorMax: 2,
+    kind: 'normal',
+    weight: 12,
+    enemies: [
+      { speciesId: 'ember_mulberry', row: 'front', levelScale: 0.5 },
+      { speciesId: 'echo_conch', row: 'back', levelScale: 0.43 },
+    ],
+    allowEvade: true,
+    rewardRelicChoices: 1,
+  },
+  {
+    id: 'enc_f23_brick_incense',
+    name: '残砖焚香',
+    floorMin: 2,
+    floorMax: 3,
+    kind: 'normal',
+    weight: 12,
+    enemies: [
+      { speciesId: 'corrode_brick', row: 'front', levelScale: 0.5 },
+      { speciesId: 'ember_incense', row: 'back', levelScale: 0.43 },
+    ],
+    allowEvade: true,
+    rewardRelicChoices: 1,
+  },
+  {
+    id: 'enc_f3_cymbal_peach',
+    name: '寒钹桃符',
+    floorMin: 3,
+    floorMax: 3,
+    kind: 'normal',
+    weight: 12,
+    enemies: [
+      { speciesId: 'echo_cymbal', row: 'front', levelScale: 0.51 },
+      { speciesId: 'seal_peach', row: 'back', levelScale: 0.44 },
+    ],
+    allowEvade: true,
+    rewardRelicChoices: 1,
+  },
+  {
+    id: 'enc_f4_gouge_tarn',
+    name: '铜凿寒潭',
+    floorMin: 4,
+    floorMax: 4,
+    kind: 'normal',
+    weight: 12,
+    enemies: [
+      { speciesId: 'seal_gouge', row: 'front', levelScale: 0.53, extraShield: 2 },
+      { speciesId: 'corrode_tarn', row: 'back', levelScale: 0.46 },
+    ],
+    allowEvade: true,
+    rewardRelicChoices: 0,
+  },
+  {
+    id: 'enc_f5_altar_zither',
+    name: '古坛焦桐',
+    floorMin: 5,
+    floorMax: 5,
+    kind: 'normal',
+    weight: 20,
+    enemies: [
+      { speciesId: 'ember_altar', row: 'front', levelScale: 0.54 },
+      { speciesId: 'echo_zither', row: 'back', levelScale: 0.46 },
+    ],
+    allowEvade: false,
+    rewardRelicChoices: 0,
+  },
 ];
