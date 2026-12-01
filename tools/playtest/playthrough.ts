@@ -225,6 +225,7 @@ export interface PlaythroughSummary {
   readonly battleEntryFramesOver33ms: number;
   readonly battleEntryFramesOver50ms: number;
   readonly vaultsResolved: number;
+  readonly altarsResolved?: number;
   readonly trapsTriggered: number;
   readonly floorThemeRulesSeen: readonly string[];
   readonly corrodeTideSurges: number;
@@ -504,7 +505,7 @@ export function validateCrossRunPerfComparability(
 
 /**
  * Returns true iff the shadow run is in clean explore phase with no blocking modal
- * (shrine offer, elite/boss battle reward offer, sanctuary, or vault) open over `.nc-save-pill`.
+ * (shrine offer, elite/boss battle reward offer, sanctuary, vault, altar, or elite trial) open over `.nc-save-pill`.
  */
 export function canTriggerMidRunReload(
   state: Pick<
@@ -514,6 +515,8 @@ export function canTriggerMidRunReload(
     | 'pendingBattleReward'
     | 'pendingSanctuaryId'
     | 'pendingVaultId'
+    | 'pendingAltarId'
+    | 'pendingEliteTrialId'
   >,
 ): boolean {
   return (
@@ -521,7 +524,9 @@ export function canTriggerMidRunReload(
     state.pendingShrineOffer == null &&
     state.pendingBattleReward == null &&
     state.pendingSanctuaryId == null &&
-    state.pendingVaultId == null
+    state.pendingVaultId == null &&
+    state.pendingAltarId == null &&
+    state.pendingEliteTrialId == null
   );
 }
 
@@ -555,7 +560,17 @@ export function validateRunPerfBudget(
     );
   }
   const fp = run.framePacing;
-  if (fp.totalFrames > 0) {
+  const fpUnmeasured =
+    fp.totalFrames <= 0 ||
+    !Number.isFinite(fp.medianMs) ||
+    fp.medianMs <= 0 ||
+    !Number.isFinite(fp.effectiveHz) ||
+    fp.effectiveHz <= 0;
+  if (fpUnmeasured) {
+    errors.push(
+      `${run.runLabel}: unmeasured frame pacing (frames=${fp.totalFrames}, medianMs=${fp.medianMs}ms, effectiveHz=${fp.effectiveHz}Hz)`,
+    );
+  } else {
     const lowHz = isLowHzMedianMs(fp.medianMs);
     if (lowHz) {
       const stallThresholdMs = Math.round(Math.max(50, fp.medianMs * 2.5) * 100) / 100;
@@ -651,7 +666,7 @@ export function validateBattleEntries(
   for (const run of runs) {
     presentModes.add(run.motion);
     const runMedianMs = run.framePacing?.medianMs ?? 0;
-    if (Number.isFinite(runMedianMs) && runMedianMs > 0 && run.battleEntries.length === 0) {
+    if (Number.isFinite(runMedianMs) && runMedianMs > 0) {
       presetMedianSamples[run.motion].push(runMedianMs);
     }
 
@@ -670,6 +685,11 @@ export function validateBattleEntries(
           : hasOwnEntryMedian
             ? entry.medianMs
             : 0;
+      if (entry.frameCount > 0 && (!hasOwnEntryMedian || entryMedianMs <= 0)) {
+        errors.push(
+          `${run.runLabel}: battle #${entry.battleIndex} (${entry.speciesId}) had unmeasured 0Hz frame pacing (medianMs=${entry.medianMs}ms, baseline=${entryMedianMs}ms)`,
+        );
+      }
       // For stall thresholding, use the faster (stricter) of battle-entry median vs segment median
       // so a 60Hz battle stall (>50ms) can NEVER hide behind a later 24Hz segment degradation!
       const stallMedianMs =
@@ -683,20 +703,27 @@ export function validateBattleEntries(
       if (Number.isFinite(entryMedianMs) && entryMedianMs > 0) {
         presetMedianSamples[run.motion].push(entryMedianMs);
       }
-      if (hasOwnEntryMedian && entry.frameCount >= 4) {
+      if (hasOwnEntryMedian && entry.frameCount >= 1) {
         presetMedianSamples[run.motion].push(entry.medianMs);
       }
-      if (hasOwnEntryMedian && hasSegmentMedian && entry.frameCount >= 4) {
+      const baselineMedianMs = hasSegmentMedian ? entry.segmentMedianMs! : runMedianMs;
+      if (
+        hasOwnEntryMedian &&
+        Number.isFinite(baselineMedianMs) &&
+        baselineMedianMs > 0 &&
+        entry.frameCount >= 1
+      ) {
         const ownHz = effectiveHzFromMedianMs(entry.medianMs);
-        const segHz = effectiveHzFromMedianMs(entry.segmentMedianMs!);
-        if (ownHz > 0 && segHz > 0) {
-          const maxPair = Math.max(ownHz, segHz);
-          const minPair = Math.min(ownHz, segHz);
+        const baselineHz = effectiveHzFromMedianMs(baselineMedianMs);
+        if (ownHz > 0 && baselineHz > 0) {
+          const maxPair = Math.max(ownHz, baselineHz);
+          const minPair = Math.min(ownHz, baselineHz);
           const intraEntryDrift = round2(((maxPair - minPair) / maxPair) * 100);
           const crosses50 = minPair < CANONICAL_MIN_60HZ && maxPair >= CANONICAL_MIN_60HZ;
           if (intraEntryDrift >= 20 || crosses50) {
+            const baselineKind = hasSegmentMedian ? 'segment' : 'run';
             errors.push(
-              `${run.runLabel}: battle #${entry.battleIndex} (${entry.speciesId}) effectiveHz drifted vs segment (${ownHz}Hz vs segment ${segHz}Hz, drift=${intraEntryDrift}%)`,
+              `${run.runLabel}: battle #${entry.battleIndex} (${entry.speciesId}) effectiveHz drifted vs ${baselineKind} (${ownHz}Hz vs ${baselineKind} ${baselineHz}Hz, drift=${intraEntryDrift}%)`,
             );
           }
         }
@@ -989,6 +1016,7 @@ export function serializeDomCheckpoint(tag: string, dom: DomSnapshot): string {
     `sh=${dom.shrineOpen ? 1 : 0}`,
     `sa=${dom.sanctuaryOpen ? 1 : 0}`,
     `va=${dom.vaultOpen ? 1 : 0}`,
+    ...(dom.altarOpen === true ? ['al=1'] : []),
     `pr=${dom.pactReplaceOpen ? 1 : 0}`,
     `set=${dom.settlementOpen ? String(dom.settlementOutcome) : '0'}`,
     `p=[${slots}]`,
@@ -1117,9 +1145,11 @@ export async function playRunOnPage(options: PlayRunOnPageOptions): Promise<Play
   let capturedShrineShot = false;
   let capturedBattleRewardShot = false;
   let capturedVaultShot = false;
+  let capturedAltarShot = false;
   let capturedTrapShot = false;
   let capturedTideSurgeShot = false;
   let vaultsResolved = 0;
+  let altarsResolved = 0;
   let trapsTriggered = 0;
   let corrodeTideSurges = 0;
   let corrodeTideDamage = 0;
@@ -1531,6 +1561,9 @@ export async function playRunOnPage(options: PlayRunOnPageOptions): Promise<Play
       if (shadow.lastEvents.some((ev) => ev.type === 'vault_resolved' && ev.choice !== 'leave')) {
         vaultsResolved += 1;
       }
+      if (shadow.lastEvents.some((ev) => ev.type === 'altar_resolved' && ev.choice === 'offer')) {
+        altarsResolved += 1;
+      }
       if (descendingFloor) {
         domCheckpoints.push(serializeDomCheckpoint(`floor-transition#${shadow.floor}`, stepSync.dom));
         if (!capturedFloors.has(shadow.floor)) {
@@ -1553,6 +1586,14 @@ export async function playRunOnPage(options: PlayRunOnPageOptions): Promise<Play
       } else if (!capturedVaultShot && shadow.pendingVaultId != null && stepSync.dom.vaultOpen) {
         capturedVaultShot = true;
         await maybeShot('vault');
+      } else if (
+        !capturedAltarShot &&
+        shadow.altarMode === true &&
+        shadow.pendingAltarId != null &&
+        stepSync.dom.altarOpen === true
+      ) {
+        capturedAltarShot = true;
+        await maybeShot('altar');
       } else if (!capturedTrapShot && triggeredTrapThisStep && shadow.phase === 'explore') {
         capturedTrapShot = true;
         await maybeShot('trap-triggered', 60);
@@ -1684,6 +1725,7 @@ export async function playRunOnPage(options: PlayRunOnPageOptions): Promise<Play
     battleEntryFramesOver33ms,
     battleEntryFramesOver50ms,
     vaultsResolved,
+    ...(altarsResolved > 0 ? { altarsResolved } : {}),
     trapsTriggered,
     floorThemeRulesSeen,
     corrodeTideSurges,

@@ -112,6 +112,7 @@ export interface DomSnapshot {
   readonly floorTelemetryVisible?: boolean;
   readonly floorTelemetryVaultCount?: number;
   readonly floorTelemetryTrapCount?: number;
+  readonly floorTelemetryAltarCount?: number;
   readonly floorThemeChipText?: string | null;
   readonly floorThemeRuleId?: string | null;
   readonly floorThemeTidePhase?: string | null;
@@ -135,6 +136,8 @@ export interface DomSnapshot {
   readonly sanctuaryOpen: boolean;
   readonly vaultOpen?: boolean;
   readonly vaultOptionCount?: number;
+  readonly altarOpen?: boolean;
+  readonly altarOptionCount?: number;
   readonly pactReplaceOpen: boolean;
   readonly settlementOpen: boolean;
   readonly settlementOutcome: 'victory' | 'gameover' | null;
@@ -832,6 +835,9 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
     const trapChipEl = floorTelemetryVisible ? floorTelemetryEl.querySelector('.nc-floor-chip--trap') : null;
     const trapChipMatch = trapChipEl ? /机关\\s*(\\d+)/.exec(String(trapChipEl.textContent || '')) : null;
     const floorTelemetryTrapCount = trapChipMatch ? Number.parseInt(trapChipMatch[1], 10) : 0;
+    const altarChipEl = floorTelemetryVisible ? floorTelemetryEl.querySelector('.nc-floor-chip--altar') : null;
+    const altarChipMatch = altarChipEl ? /血契\\s*(\\d+)/.exec(String(altarChipEl.textContent || '')) : null;
+    const floorTelemetryAltarCount = altarChipMatch ? Number.parseInt(altarChipMatch[1], 10) : 0;
     const rawThemeChipEl = floorTelemetryVisible
       ? floorTelemetryEl.querySelector('.nc-floor-chip--theme')
       : null;
@@ -931,6 +937,10 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
     const vaultOptionCount = vaultOpen
       ? document.querySelectorAll('.nc-vault-options button').length
       : 0;
+    const altarOpen = isBackdropOpen('.nc-altar-backdrop');
+    const altarOptionCount = altarOpen
+      ? document.querySelectorAll('.nc-altar-options button').length
+      : 0;
     const pactReplaceOpen = isBackdropOpen('.nc-pact-replace-backdrop');
     const settlementOpen = isBackdropOpen('.nc-settlement-backdrop');
     const settlementCard = document.querySelector('.nc-settlement-card');
@@ -976,6 +986,7 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
       floorTelemetryVisible,
       floorTelemetryVaultCount,
       floorTelemetryTrapCount,
+      floorTelemetryAltarCount,
       floorThemeChipText,
       floorThemeRuleId,
       floorThemeTidePhase,
@@ -999,6 +1010,8 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
       sanctuaryOpen,
       vaultOpen,
       vaultOptionCount,
+      altarOpen,
+      altarOptionCount,
       pactReplaceOpen,
       settlementOpen,
       settlementOutcome,
@@ -1839,6 +1852,13 @@ export function aggregateProbeTelemetry(
       Number.isFinite(sole.framePacing.effectiveHz) && sole.framePacing.effectiveHz > 0
         ? sole.framePacing.effectiveHz
         : undefined;
+    const soleUnmeasured =
+      sole.framePacing.totalFrames <= 0 ||
+      segMedianMs === undefined ||
+      segEffectiveHz === undefined;
+    const soleWarning = soleUnmeasured
+      ? `Segment telemetry incomplete: 1/1 segment recorded ${sole.framePacing.totalFrames} frames / ${Number.isFinite(sole.framePacing.effectiveHz) ? `${sole.framePacing.effectiveHz}Hz` : 'NaNHz'} (medianMs=${sole.framePacing.medianMs}ms)`
+      : undefined;
     return {
       errors: sole.errors,
       warnings: sole.warnings,
@@ -1857,6 +1877,7 @@ export function aggregateProbeTelemetry(
             ? { segmentEffectiveHz: segEffectiveHz }
             : {}),
       })),
+      ...(soleWarning !== undefined ? { segmentHzDriftWarning: soleWarning } : {}),
     };
   }
 
