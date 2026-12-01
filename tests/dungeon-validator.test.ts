@@ -5513,7 +5513,7 @@ describe('audit f7c00a77 [P1] Defect #1: advanceEncounters active static POI avo
     ).toBe(true);
   });
 
-  it('(c2) aligns corrupted truthy/missing non-boolean POI & trap flags conservatively as active across findPath, advanceEncounters, and validateDungeonFloor', () => {
+  it('(c2) fails closed on corrupted non-boolean POI & trap flags in findPath/advanceEncounters (matching movePlayer) while validateDungeonFloor strictly rejects both non-boolean flags and conservative overlap', () => {
     const poiPos: Point = { x: 6, y: 2 };
     const start: Point = { x: 7, y: 2 };
     const goal: Point = { x: 3, y: 2 };
@@ -5696,23 +5696,28 @@ describe('audit f7c00a77 [P1] Defect #1: advanceEncounters active static POI avo
         avoidTraps: true,
         avoidStaticPois: true,
       });
-      expect(path, `${tc.name}: findPath must find detour`).not.toBeNull();
+      expect(path, `${tc.name}: findPath must traverse corrupted-flag POI/trap`).not.toBeNull();
       expect(
-        path!.some((p) => p.x === poiPos.x && p.y === poiPos.y),
-        `${tc.name}: findPath must detour around corrupted-flag POI/trap`,
-      ).toBe(false);
+        path !== null && path.some((p) => p.x === poiPos.x && p.y === poiPos.y),
+        `${tc.name}: findPath must fail closed (no ghost-wall detour) on corrupted-flag POI/trap`,
+      ).toBe(true);
 
       const adv = advanceEncounters(deepFreeze(tc.detourFloor));
+      const chaserAfter = adv.floor.encounters[0];
+      expect(chaserAfter, `${tc.name}: chaser encounter present`).toBeDefined();
       expect(
-        adv.floor.encounters[0]!.pos,
-        `${tc.name}: advanceEncounters must NOT step onto corrupted-flag POI/trap`,
-      ).not.toEqual(poiPos);
-      expect(adv.floor.encounters[0]!.pos).toEqual({ x: 7, y: 1 });
+        chaserAfter?.pos,
+        `${tc.name}: advanceEncounters must step straight through corrupted-flag POI/trap (matching movePlayer)`,
+      ).toEqual(poiPos);
 
       const val = validateDungeonFloor(deepFreeze(tc.overlapFloor), {
         allowPlayerOutsideSpawn: true,
       });
-      expect(val.ok, `${tc.name}: validator must reject overlap`).toBe(false);
+      expect(val.ok, `${tc.name}: validator must reject corrupted-flag overlap`).toBe(false);
+      expect(
+        val.errors.some((e) => e.includes('non-boolean')),
+        `${tc.name}: validator must explicitly reject non-boolean flag: ${val.errors.join(' | ')}`,
+      ).toBe(true);
       expect(
         val.errors.some(
           (e) => e.includes('Entity overlap') && e.includes(tc.expectedOverlapSubstr),
@@ -5722,8 +5727,9 @@ describe('audit f7c00a77 [P1] Defect #1: advanceEncounters active static POI avo
     }
 
     // Converse parity: trap with triggered === true and corrupted disarmed === 'bogus'
-    // has (triggered !== true && disarmed !== true) === false, so both advanceEncounters
-    // and validator occupancy treat it as spent (no encounter-vs-trap overlap error).
+    // is inactive in movement.ts (triggered === false && disarmed === false is false)
+    // and treated as spent in validator occupancy (no encounter-vs-trap overlap error),
+    // while validator still rejects the non-boolean disarmed flag itself.
     const triggeredCorruptDisarm = deepFreeze(
       buildPoiDetourFloor('normal', {
         traps: [
@@ -5736,10 +5742,12 @@ describe('audit f7c00a77 [P1] Defect #1: advanceEncounters active static POI avo
       }),
     );
     const advSpentTrap = advanceEncounters(triggeredCorruptDisarm);
-    expect(advSpentTrap.floor.encounters[0]!.pos).toEqual(poiPos);
+    expect(advSpentTrap.floor.encounters[0]?.pos).toEqual(poiPos);
     const valSpentTrap = validateDungeonFloor(advSpentTrap.floor, {
       allowPlayerOutsideSpawn: true,
     });
+    expect(valSpentTrap.ok).toBe(false);
+    expect(valSpentTrap.errors.some((e) => e.includes('non-boolean disarmed'))).toBe(true);
     expect(valSpentTrap.errors.some((e) => e.includes('Entity overlap'))).toBe(false);
   });
 
