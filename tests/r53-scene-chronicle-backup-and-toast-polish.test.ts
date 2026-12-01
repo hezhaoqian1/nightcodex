@@ -1355,6 +1355,99 @@ describe('R53-C Task 2: Remove redundant explore relicToast after battle_reward_
     expect(previewScene.chronicleModal).toBeNull();
   });
 
+  it('[R53-Audit P1-1] syncs live Codex modal & currentVm.codex immediately after NC1 merge and replace rollback in Base Camp', () => {
+    const baseMeta = createDefaultMetaProgress(CONTENT_PACK);
+    const richMeta = buildRichMeta(5388, [REAL_SPECIES_A, REAL_SPECIES_B], [REAL_RELIC_A]);
+    const richExport = exportMetaBackupCode(richMeta, { content: CONTENT_PACK });
+    const baseExport = exportMetaBackupCode(baseMeta, { content: CONTENT_PACK });
+    expect(richExport.ok).toBe(true);
+    expect(baseExport.ok).toBe(true);
+
+    const storage = new MemoryStorage();
+    expect(saveMetaProgress(baseMeta, storage, undefined, { content: CONTENT_PACK }).ok).toBe(true);
+
+    activeEnv = installEnv({ search: '', storage });
+    const scene = new ExploreScene({
+      uiContainer: activeEnv.host as unknown as HTMLElement,
+    }) as unknown as SceneTestBridge & {
+      openBaseCampFromSettlement: () => void;
+      toggleCodex: () => void;
+      codexModal: { isOpen(): boolean; close(): void } | null;
+      currentVm: {
+        codex: {
+          discovered: number;
+          entries: readonly { speciesId: string; boundCount: number; discovered: boolean }[];
+        };
+      };
+    };
+    scene.create();
+    try {
+      scene.openBaseCampFromSettlement();
+      const beforeBound = scene.currentVm.codex.entries.filter((e) => e.boundCount > 0).length;
+      expect(beforeBound).toBe(3);
+
+      // Merge-import rich backup with +2 bound species while idle in Base Camp
+      const mergeRes = scene.handleImportMetaBackup(richExport.ok ? richExport.code : '', 'merge');
+      expect(mergeRes.ok).toBe(true);
+      const afterMergeBound = scene.currentVm.codex.entries.filter((e) => e.boundCount > 0).length;
+      expect(afterMergeBound).toBe(richMeta.codex.pactedSpeciesCount);
+      expect(
+        scene.currentVm.codex.entries.find((e) => e.speciesId === REAL_SPECIES_A)?.boundCount,
+      ).toBeGreaterThan(0);
+      expect(
+        scene.currentVm.codex.entries.find((e) => e.speciesId === REAL_SPECIES_B)?.boundCount,
+      ).toBeGreaterThan(0);
+
+      // Opening Codex right after import must render updated bound count (not stale pre-import count)
+      scene.toggleCodex();
+      expect(scene.codexModal?.isOpen()).toBe(true);
+      const codexRoot = activeEnv.host.findByClass('nc-codex-backdrop');
+      expect(codexRoot?.textContent).toContain(`已结契 ${richMeta.codex.pactedSpeciesCount}/`);
+      scene.codexModal?.close();
+
+      // Replace-import rollback back to starter meta must also update currentVm.codex immediately
+      const replaceRes = scene.handleImportMetaBackup(baseExport.ok ? baseExport.code : '', 'replace');
+      expect(replaceRes.ok).toBe(true);
+      const afterReplaceBound = scene.currentVm.codex.entries.filter((e) => e.boundCount > 0).length;
+      expect(afterReplaceBound).toBe(baseMeta.codex.pactedSpeciesCount);
+      expect(
+        scene.currentVm.codex.entries.find((e) => e.speciesId === REAL_SPECIES_A)?.boundCount,
+      ).toBe(0);
+    } finally {
+      scene.dispose();
+    }
+  });
+
+  it('[R53-Audit P2-1] blocks NC1 import in isolated ?seed= / ?fresh=1 sandbox without mutating localStorage or flipping persistMeta', () => {
+    const richMeta = buildRichMeta(5377, [REAL_SPECIES_A], [REAL_RELIC_A]);
+    const richExport = exportMetaBackupCode(richMeta, { content: CONTENT_PACK });
+    expect(richExport.ok).toBe(true);
+
+    for (const search of ['?seed=42', '?fresh=1']) {
+      const storage = new MemoryStorage();
+      activeEnv = installEnv({ search, storage });
+      const scene = new ExploreScene({
+        uiContainer: activeEnv.host as unknown as HTMLElement,
+      }) as unknown as SceneTestBridge & {
+        persistMeta: boolean;
+        metaProtected: boolean;
+      };
+      scene.create();
+      try {
+        expect(scene.persistMeta).toBe(false);
+        expect(scene.metaProtected).toBe(false);
+
+        const res = scene.handleImportMetaBackup(richExport.ok ? richExport.code : '', 'replace');
+        expect(res).toEqual({ ok: false, reason: 'storage_unavailable' });
+        expect(scene.persistMeta).toBe(false);
+        expect(storage.map.size).toBe(0);
+      } finally {
+        scene.dispose();
+      }
+      activeEnv.restore();
+    }
+  });
+
   it('wires Chronicle modal mount and destroy cleanly in ExploreScene.ts', () => {
     const src = fs.readFileSync(
       path.resolve(__dirname, '../src/scenes/ExploreScene.ts'),

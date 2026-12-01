@@ -3111,6 +3111,7 @@
   :not([data-nc-motion="full"]):not(.nc-motion--full) > .nc-sanctuary-backdrop .nc-btn:active:not(:disabled),
   :not([data-nc-motion="full"]):not(.nc-motion--full) > .nc-vault-backdrop .nc-btn:active:not(:disabled),
   :not([data-nc-motion="full"]):not(.nc-motion--full) > .nc-altar-backdrop .nc-btn:active:not(:disabled),
+  :not([data-nc-motion="full"]):not(.nc-motion--full) > .nc-chronicle-backdrop .nc-btn:active:not(:disabled),
   :not([data-nc-motion="full"]):not(.nc-motion--full) > .nc-pact-replace-backdrop .nc-btn:active:not(:disabled),
   :not([data-nc-motion="full"]):not(.nc-motion--full) > .nc-codex-backdrop .nc-filter-chip:active,
   :not([data-nc-motion="full"]):not(.nc-motion--full) > .nc-hud .nc-relic-slot:active,
@@ -5301,9 +5302,21 @@
   color: var(--nc-jade-bright);
 }
 
+.nc-chronicle-import-merge-btn:hover:not(:disabled) {
+  background: rgba(35, 78, 82, 0.44);
+  border-color: var(--nc-jade-bright);
+  color: var(--nc-text-primary);
+}
+
 .nc-chronicle-import-replace-btn {
   border-color: var(--nc-danger-coral);
   color: var(--nc-danger-coral);
+}
+
+.nc-chronicle-import-replace-btn:hover:not(:disabled) {
+  background: rgba(42, 20, 28, 0.78);
+  border-color: var(--nc-danger-coral);
+  color: var(--nc-text-primary);
 }
 
 .nc-chronicle-backup-status {

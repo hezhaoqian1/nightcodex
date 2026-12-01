@@ -4515,6 +4515,10 @@ export class ExploreScene extends Phaser.Scene {
     if (this.isPreview) {
       return { ok: false, reason: 'storage_unavailable' };
     }
+    if (!this.persistMeta && !this.metaProtected) {
+      this.audio.playCue('ui-click', { variant: 'focus' });
+      return { ok: false, reason: 'storage_unavailable' };
+    }
     const result = importMetaBackupToStorage(code, resolveDefaultStorage(), {
       mode,
       content: CONTENT_PACK,
@@ -4530,6 +4534,18 @@ export class ExploreScene extends Phaser.Scene {
       this.lastRunRelicsCollected = null;
       if (wasMetaProtected && !this.runProtected) {
         this.saveNotice = null;
+      }
+      if (
+        this.runState !== null &&
+        (this.isBaseCampBlocking() ||
+          this.openBaseCampOnCreate ||
+          this.runState.phase === 'victory' ||
+          this.runState.phase === 'gameover')
+      ) {
+        this.runState = {
+          ...this.runState,
+          codex: result.meta.codex,
+        };
       }
       this.refreshViewModel();
       this.audio.playCue('unlock-chime');

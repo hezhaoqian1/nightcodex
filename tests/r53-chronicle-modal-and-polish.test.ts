@@ -1294,6 +1294,47 @@ describe('R53-A Task 3: Visual Polish #1 (Altar Leave Card) & #2 (1080p Telemetr
     expect(chip1080).not.toMatch(/letter-spacing:\s*-0\.02em/);
   });
 
+  it('[R53-Audit P1-2 & P2-2] keeps .nc-chronicle-import-replace-btn:hover WCAG AA >= 4.5:1 across Normal/Protanopia/Deuteranopia with coral border & covers .nc-chronicle-backdrop active btn in OS prefers-reduced-motion', () => {
+    const css = stripComments(readWorkspaceFile('src/ui/styles.css'));
+    const panelBg = resolveCssHexVar(css, '--nc-bg-panel');
+
+    // P1-2: Explicit hover rule for .nc-chronicle-import-replace-btn:hover:not(:disabled)
+    const replaceHoverMatch =
+      /\.nc-chronicle-import-replace-btn:hover:not\(:disabled\)\s*\{([^}]*)\}/.exec(css);
+    expect(
+      replaceHoverMatch,
+      'Must define .nc-chronicle-import-replace-btn:hover:not(:disabled) so coral button does not fall back to amber/slate hover with 3.84:1 Protanopia contrast',
+    ).not.toBeNull();
+    const replaceHoverBody = replaceHoverMatch![1] ?? '';
+    expect(replaceHoverBody).toMatch(/border-color:\s*var\(--nc-danger-coral\)/);
+
+    const bgMatch = /background:\s*([^;]+);/.exec(replaceHoverBody);
+    const colorMatch = /(?:^|[;\s])color:\s*([^;]+);/.exec(replaceHoverBody);
+    expect(bgMatch).not.toBeNull();
+    expect(colorMatch).not.toBeNull();
+
+    const hoverBg = resolveCssColorDecl(css, bgMatch![1]!, panelBg);
+    const hoverFg = resolveCssColorDecl(css, colorMatch![1]!, hoverBg);
+    const hoverBorder = resolveCssHexVar(css, '--nc-danger-coral');
+
+    expect(contrastRatio(hoverFg, hoverBg)).toBeGreaterThanOrEqual(4.5);
+    expect(contrastRatio(simulateProtanopia(hoverFg), simulateProtanopia(hoverBg))).toBeGreaterThanOrEqual(4.5);
+    expect(contrastRatio(simulateDeuteranopia(hoverFg), simulateDeuteranopia(hoverBg))).toBeGreaterThanOrEqual(4.5);
+
+    expect(contrastRatio(hoverBorder, hoverBg)).toBeGreaterThanOrEqual(3.0);
+    expect(contrastRatio(simulateProtanopia(hoverBorder), simulateProtanopia(hoverBg))).toBeGreaterThanOrEqual(3.0);
+    expect(contrastRatio(simulateDeuteranopia(hoverBorder), simulateDeuteranopia(hoverBg))).toBeGreaterThanOrEqual(3.0);
+
+    // P2-2: OS prefers-reduced-motion: reduce transform suppression block includes .nc-chronicle-backdrop
+    const reducedMedia = extractMediaBlock(
+      css,
+      /@media\s*\(\s*prefers-reduced-motion:\s*reduce\s*\)/,
+    );
+    expect(reducedMedia).toContain(
+      ':not([data-nc-motion="full"]):not(.nc-motion--full) > .nc-chronicle-backdrop .nc-btn:active:not(:disabled)',
+    );
+  });
+
   it('enforces zero JSON.stringify, zero Math.random, zero pure hex & zero forbidden terms across all R53-A owned files', () => {
     const chronicleSrc = readWorkspaceFile('src/ui/chronicleModal.ts');
     expect(chronicleSrc).not.toContain('JSON.stringify');
