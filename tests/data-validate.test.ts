@@ -63,11 +63,11 @@ describe('CodexDataset static validation', () => {
     expect(result.errors).toEqual([]);
     expect(result.warnings).toEqual([]);
     expect(result.ok).toBe(true);
-    expect(result.summary.speciesCount).toBe(48);
-    expect(result.summary.skillCount).toBe(108);
+    expect(result.summary.speciesCount).toBe(60);
+    expect(result.summary.skillCount).toBe(132);
     expect(result.summary.relicCount).toBe(84);
     expect(result.summary.affixCount).toBe(84);
-    expect(result.summary.encounterCount).toBe(96);
+    expect(result.summary.encounterCount).toBe(102);
     expect(result.summary.maxFloor).toBe(5);
   });
 
@@ -99,12 +99,21 @@ describe('CodexDataset static validation', () => {
 
   it('catches broken skill references and orphan skills', () => {
     const broken = cloneDataset(CODEX_DATASET);
-    const sp = broken.species[0];
+    const refCounts = new Map<string, number>();
+    for (const s of broken.species) {
+      for (const sid of s.skillIds) refCounts.set(sid, (refCounts.get(sid) ?? 0) + 1);
+    }
+    const targetIdx = broken.species.findIndex((s) => s.skillIds.some((sid) => refCounts.get(sid) === 1));
+    expect(targetIdx).toBeGreaterThanOrEqual(0);
+    const sp = broken.species[targetIdx];
     expect(sp).toBeDefined();
     if (sp === undefined) return;
-    broken.species[0] = {
+    const uniqueSlot = sp.skillIds.findIndex((sid) => refCounts.get(sid) === 1);
+    const nextSkills = [...sp.skillIds] as [string, string, string];
+    nextSkills[uniqueSlot] = 'nonexistent_skill_id';
+    broken.species[targetIdx] = {
       ...sp,
-      skillIds: [sp.skillIds[0], 'nonexistent_skill_id', sp.skillIds[2]],
+      skillIds: nextSkills,
     };
 
     const result = validateDataset(broken);
@@ -1350,9 +1359,9 @@ describe('CodexDataset static validation', () => {
   // Batch 5D-2 Encounters Expansion (80 -> 96) Guardrails
   // =========================================================================
   it('enforces Batch 5D-2 96-encounter monotonic curve, R14 contracts, unique global pairings, zero habitat drift, and poetic 4-char names', () => {
-    expect(CODEX_DATASET.encounters).toHaveLength(96);
+    expect(CODEX_DATASET.encounters.length).toBeGreaterThanOrEqual(96);
 
-    const batch5d2 = CODEX_DATASET.encounters.slice(80);
+    const batch5d2 = CODEX_DATASET.encounters.slice(80, 96);
     expect(batch5d2).toHaveLength(16);
 
     // 1. ZERO new Floor 1 encounters, ZERO new Floor 3 bosses, ZERO new Floor 5 elites, at most 1 new F2/F3 elite
@@ -1902,7 +1911,7 @@ describe('CodexDataset static validation', () => {
   // =========================================================================
   // Batch 5C-1 & 5D-1 Relics & Affixes Expansion (60 -> 72 -> 84) Guardrails
   // =========================================================================
-  it('enforces Batch 5C-1 & 5D-1 84-relic / 84-affix uniqueness, exact integer bp, drawback floors, copy-math, 84x84 affix non-dominance, and 4032/4032 rounding parity', () => {
+  it('enforces Batch 5C-1 & 5D-1 84-relic / 84-affix uniqueness, exact integer bp, drawback floors, copy-math, 84x84 affix non-dominance, and 5040/5040 rounding parity', () => {
     expect(CODEX_DATASET.relics).toHaveLength(84);
     expect(CODEX_DATASET.affixes).toHaveLength(84);
 
@@ -2023,7 +2032,7 @@ describe('CodexDataset static validation', () => {
       ).toBe(true);
     }
 
-    // 5. 72x72 zero strict affix dominance across all 48 species & 3456/3456 zero rounding diffs
+    // 5. 84x84 zero strict affix dominance across all 60 species & 5040/5040 zero rounding diffs
     const dominatedAffixes: string[] = [];
     for (const a of CODEX_DATASET.affixes) {
       for (const b of CODEX_DATASET.affixes) {
@@ -2080,7 +2089,7 @@ describe('CodexDataset static validation', () => {
         }
       }
     }
-    expect(roundDiffs, 'Zero 84x48 = 4032 affix stat rounding differences between sim.ts and src/sim').toEqual([]);
+    expect(roundDiffs, 'Zero 84x60 = 5040 affix stat rounding differences between sim.ts and src/sim').toEqual([]);
 
     // 6. Zero sign-cancellation conflicts and 84/84 unique affix names across all 84 affixes
     const seenAffixNames = new Set<string>();
@@ -2142,5 +2151,146 @@ describe('CodexDataset static validation', () => {
       }
     }
     expect(speciesAbbrHits, 'Species player-facing weaknessNote/playstyleTip must use Chinese stat names instead of HP/ATK/DEF/SPD').toEqual([]);
+  });
+
+  // =========================================================================
+  // Batch 6A Expansion (48 -> 60 species, 108 -> 132 skills, 96 -> 102 encounters)
+  // =========================================================================
+  it('enforces Batch 6A 60-species / 132-skill / 102-encounter full 4x5x3 matrix, zero dominance/clones/slang, and F2-F5 encounter invariants', () => {
+    expect(CODEX_DATASET.species).toHaveLength(60);
+    expect(CODEX_DATASET.skills).toHaveLength(132);
+    expect(CODEX_DATASET.relics).toHaveLength(84);
+    expect(CODEX_DATASET.affixes).toHaveLength(84);
+    expect(CODEX_DATASET.encounters).toHaveLength(102);
+
+    const batch6aSpecies = CODEX_DATASET.species.slice(48);
+    const batch6aSkills = CODEX_DATASET.skills.slice(108);
+    const batch6aEncounters = CODEX_DATASET.encounters.slice(96, 102);
+    expect(batch6aSpecies).toHaveLength(12);
+    expect(batch6aSkills).toHaveLength(24);
+    expect(batch6aEncounters).toHaveLength(6);
+
+    // 1. Exact 4 clans x 5 elements x 3 rarities = 60/60 full matrix (every cell === 1)
+    const matrix = new Map<string, number>();
+    for (const sp of CODEX_DATASET.species) {
+      const key = `${sp.clan}|${sp.element}|${sp.rarity}`;
+      matrix.set(key, (matrix.get(key) ?? 0) + 1);
+    }
+    expect(matrix.size, 'All 60 species must fill the exact 4x5x3 clan x element x rarity matrix').toBe(60);
+    for (const [cell, count] of matrix.entries()) {
+      expect(count, `Matrix cell ${cell} must have exact count 1`).toBe(1);
+    }
+
+    // 2. 60x60 zero 5-stat dominance (same rarity AND lower -> higher rarity)
+    const rarityRank: Readonly<Record<string, number>> = { common: 0, uncommon: 1, rare: 2, boss: 3 };
+    const statDoms: string[] = [];
+    for (const a of CODEX_DATASET.species) {
+      for (const b of CODEX_DATASET.species) {
+        if (a.id === b.id || (rarityRank[a.rarity] ?? 0) > (rarityRank[b.rarity] ?? 0)) continue;
+        const as = a.startingShield ?? 0;
+        const bs = b.startingShield ?? 0;
+        if (
+          a.stats.hp >= b.stats.hp &&
+          a.stats.atk >= b.stats.atk &&
+          a.stats.def >= b.stats.def &&
+          a.stats.spd >= b.stats.spd &&
+          as >= bs &&
+          (a.stats.hp > b.stats.hp ||
+            a.stats.atk > b.stats.atk ||
+            a.stats.def > b.stats.def ||
+            a.stats.spd > b.stats.spd ||
+            as > bs)
+        ) {
+          statDoms.push(`${a.id}(${a.rarity}) > ${b.id}(${b.rarity})`);
+        }
+      }
+    }
+    expect(statDoms, 'Zero 5-stat species dominance across all 60x60 pairs').toEqual([]);
+
+    // 3. All 132 skills are 4-char poetic Chinese names, <= 92 chars, zero Batch 6A template clones, zero full-pool element+stack clones, and zero orphans
+    const fourCharRe = /^[\u4e00-\u9fff]{4}$/;
+    const skillSigMap = new Map<string, string[]>();
+    const fullSigMap = new Map<string, string[]>();
+    const batch6aSkillIds = new Set(batch6aSkills.map((s) => s.id));
+    const referencedSkills = new Set(CODEX_DATASET.species.flatMap((s) => s.skillIds));
+    for (const sk of CODEX_DATASET.skills) {
+      expect(sk.name, `Skill ${sk.id} (${sk.name}) must be a 4-char poetic Chinese name`).toMatch(fourCharRe);
+      expect(sk.description.length, `Skill ${sk.id} description must fit <= 92 chars`).toBeLessThanOrEqual(92);
+      expect(referencedSkills.has(sk.id), `Skill ${sk.id} must not be orphaned`).toBe(true);
+      const kinds = sk.effects
+        .map((e) => {
+          if (e.kind === 'damage') return `dmg:h${String(e.hits ?? 1)}:p${e.pierceShield ? '1' : '0'}:e${e.echoRatio ? '1' : '0'}`;
+          if (e.kind === 'apply_status') return `st:${e.status?.statusId ?? ''}:${e.status?.target ?? ''}`;
+          if (e.kind === 'detonate_status') {
+            return `det:${e.detonate?.statusId ?? ''}:${e.detonate?.bonusEffect ?? ''}:${e.detonate?.consumeAll ? 'all' : 'one'}`;
+          }
+          return e.kind;
+        })
+        .sort()
+        .join('+');
+      const costVal = 'value' in sk.cost ? sk.cost.value : 0;
+      const sig = `${sk.clan}|${sk.trigger}|${sk.target}|${sk.cost.type}:${String(costVal)}|${kinds}`;
+      skillSigMap.set(sig, [...(skillSigMap.get(sig) ?? []), sk.id]);
+      const fullSig = `${sk.clan}|${sk.element}|${sk.trigger}|${sk.target}|${sk.cost.type}:${String(costVal)}|${kinds}`;
+      fullSigMap.set(fullSig, [...(fullSigMap.get(fullSig) ?? []), sk.id]);
+    }
+    const batch6aSkillClones = [...skillSigMap.entries()]
+      .filter(([, ids]) => ids.length > 1 && ids.some((id) => batch6aSkillIds.has(id)))
+      .map(([sig, ids]) => `${ids.join(' == ')} (${sig})`);
+    expect(batch6aSkillClones, 'Zero Batch 6A skill template clones across all 132 skills').toEqual([]);
+    const fullSkillClones = [...fullSigMap.entries()]
+      .filter(([, ids]) => ids.length > 1)
+      .map(([sig, ids]) => `${ids.join(' == ')} (${sig})`);
+    expect(fullSkillClones, 'Zero same-element skill clones across all 132 skills').toEqual([]);
+
+    // 4. Batch 6A copy hygiene: zero forbidden terms, zero modern slang (incl. 破防), zero English stat abbreviations
+    const slangRe = /(拉满|面板|[0-9一二三四五]费|大招|开大|收编|刮痧|奶起全队|暴毙|脆皮|平砍|秒杀|人权卡|逃课|破防)/;
+    const enStatRe = /\b(HP|ATK|DEF|SPD)\b/;
+    for (const sp of batch6aSpecies) {
+      const txt = `${sp.name}|${sp.weaknessNote}|${sp.lore}|${sp.playstyleTip ?? ''}`;
+      expect(findForbiddenTerm(txt), `${sp.id} forbidden term`).toBeNull();
+      expect(slangRe.test(txt), `${sp.id} modern slang`).toBe(false);
+      expect(enStatRe.test(txt), `${sp.id} English stat abbreviation`).toBe(false);
+    }
+    for (const sk of batch6aSkills) {
+      const txt = `${sk.name}|${sk.description}`;
+      expect(findForbiddenTerm(txt), `${sk.id} forbidden term`).toBeNull();
+      expect(slangRe.test(txt), `${sk.id} modern slang`).toBe(false);
+      expect(enStatRe.test(txt), `${sk.id} English stat abbreviation`).toBe(false);
+    }
+
+    // 5. Batch 6A 6 encounters: F2-F5 normal only, 4-char poetic names, R10 monotonic scale, 102/102 unique pairs, 60/60 species encounterable
+    const expectedNormalScale: Readonly<Record<string, readonly [number, number]>> = {
+      '2..2': [0.5, 0.43],
+      '2..3': [0.5, 0.43],
+      '3..3': [0.51, 0.44],
+      '3..4': [0.52, 0.45],
+      '4..4': [0.53, 0.46],
+      '4..5': [0.54, 0.46],
+      '5..5': [0.54, 0.46],
+    };
+    for (const enc of batch6aEncounters) {
+      expect(enc.kind, `${enc.id} must be normal tier`).toBe('normal');
+      expect(enc.floorMin, `${enc.id} must sit on Floors 2..5`).toBeGreaterThanOrEqual(2);
+      expect(enc.name, `${enc.id} (${enc.name}) must be a 4-char Chinese name`).toMatch(fourCharRe);
+      expect(findForbiddenTerm(enc.name), `${enc.id} forbidden term`).toBeNull();
+      const span = `${String(enc.floorMin)}..${String(enc.floorMax)}`;
+      const expected = expectedNormalScale[span];
+      expect(expected, `${enc.id} span ${span}`).toBeDefined();
+      if (expected !== undefined) {
+        expect(enc.enemies[0]?.levelScale, `${enc.id} front scale`).toBe(expected[0]);
+        expect(enc.enemies[1]?.levelScale, `${enc.id} back scale`).toBe(expected[1]);
+      }
+      if (enc.floorMin === 5) expect(enc.allowEvade, `${enc.id} pure F5 must disallow evade`).toBe(false);
+      if (enc.floorMax === 5) expect(enc.rewardRelicChoices, `${enc.id} covering F5 must drop 0 relics`).toBe(0);
+    }
+
+    const allPairs = new Set(
+      CODEX_DATASET.encounters.map((e) => e.enemies.map((s) => s.speciesId).slice().sort().join('+')),
+    );
+    expect(allPairs.size, 'All 102 encounters must have globally unique unordered enemy pairs').toBe(102);
+
+    const encounterable = new Set(CODEX_DATASET.encounters.flatMap((e) => e.enemies.map((s) => s.speciesId)));
+    expect(encounterable.size, 'All 60/60 species must be encounterable across Floors 1..5').toBe(60);
   });
 });
