@@ -170,10 +170,21 @@ export function mountPactReplaceModal(
   titleRow.appendChild(titleEl);
   titleRow.appendChild(targetMetaBadge);
 
-  const subtitleEl = createEl(
-    'p',
-    'nc-pact-replace-subtitle',
-    '结契成功后将替换所选席位（失败不替换）· 按 [1]/[2]/[3] 直选 · [0] 仅入谱不换阵（战中按 [Shift+P] 可跳过本窗直接仅入谱）· [Enter]/[P] 确认推荐位 · [Esc] 取消',
+  const subtitleEl = createEl('p', 'nc-pact-replace-subtitle');
+  subtitleEl.appendChild(
+    createEl(
+      'span',
+      undefined,
+      '结契成功后将替换所选席位（失败不替换）· 按 [1]/[2]/[3] 直选 · [Enter]/[P] 确认推荐位 · [Esc] 取消',
+    ),
+  );
+  subtitleEl.appendChild(document.createElement('br'));
+  subtitleEl.appendChild(
+    createEl(
+      'span',
+      undefined,
+      '[0] 仅入谱不换阵 · 本窗按 [Shift+P] 同效，战中按 [Shift+P] 可跳过本窗直接仅入谱',
+    ),
   );
   header.appendChild(titleRow);
   header.appendChild(subtitleEl);
@@ -399,8 +410,12 @@ export function mountPactReplaceModal(
       event.preventDefault();
       event.stopPropagation?.();
       event.stopImmediatePropagation?.();
-      if (!event.repeat && effectiveRecommendedSlot >= 0) {
-        confirmSlot(effectiveRecommendedSlot);
+      if (!event.repeat) {
+        if (event.shiftKey === true) {
+          confirmSlot(-1);
+        } else if (effectiveRecommendedSlot >= 0) {
+          confirmSlot(effectiveRecommendedSlot);
+        }
       }
       return;
     }

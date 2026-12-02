@@ -602,6 +602,34 @@ function buildRelicLookup(content?: ContentPack): ReadonlyMap<string, RelicDef> 
   return map;
 }
 
+function evalSelfHpCostRelicTrigger(
+  relicId: string,
+  trig: RelicDef['effects'][number] | RelicDef['downside'] | undefined,
+  trigIdx: number,
+  unitClan: CreatureInstance['clan'],
+  skillElement: SkillDef['element'] | undefined,
+  safeTriggeredOnceKeys: readonly string[] | undefined,
+): number {
+  if (
+    trig == null ||
+    trig.op == null ||
+    trig.hook !== 'on_hit' ||
+    trig.op.op !== 'modify_self_hp_cost_bp'
+  ) {
+    return 0;
+  }
+  if (trig.clanFilter !== undefined && trig.clanFilter !== unitClan) return 0;
+  if (trig.elementFilter !== undefined && trig.elementFilter !== skillElement) return 0;
+  if (
+    trig.oncePerBattle === true &&
+    safeTriggeredOnceKeys?.includes(`relic:${relicId}:${trigIdx}`)
+  ) {
+    return 0;
+  }
+  const val = Number.isFinite(trig.op.value) ? Math.floor(trig.op.value) : 0;
+  return Math.max(-7500, Math.min(10000, val));
+}
+
 function computeSelfHpCostDeltaBpForCoach(
   unit: CreatureInstance,
   skillElement: SkillDef['element'] | undefined,
@@ -622,28 +650,29 @@ function computeSelfHpCostDeltaBpForCoach(
     if (relic == null || !relic.active || typeof relic.id !== 'string') continue;
     const def = relicById.get(relic.id);
     if (!def) continue;
-    const effects = Array.isArray(def.effects) ? def.effects : [];
-    const trigs = def.downside !== undefined ? [...effects, def.downside] : effects;
-    for (let trigIdx = 0; trigIdx < trigs.length; trigIdx += 1) {
-      const trig = trigs[trigIdx];
-      if (
-        trig == null ||
-        trig.op == null ||
-        trig.hook !== 'on_hit' ||
-        trig.op.op !== 'modify_self_hp_cost_bp'
-      ) {
-        continue;
+    const effects = Array.isArray(def.effects) ? def.effects : null;
+    const effectCount = effects !== null ? effects.length : 0;
+    if (effects !== null) {
+      for (let trigIdx = 0; trigIdx < effectCount; trigIdx += 1) {
+        deltaBp += evalSelfHpCostRelicTrigger(
+          relic.id,
+          effects[trigIdx],
+          trigIdx,
+          unit.clan,
+          skillElement,
+          safeTriggeredOnceKeys,
+        );
       }
-      if (trig.clanFilter !== undefined && trig.clanFilter !== unit.clan) continue;
-      if (trig.elementFilter !== undefined && trig.elementFilter !== skillElement) continue;
-      if (
-        trig.oncePerBattle === true &&
-        safeTriggeredOnceKeys?.includes(`relic:${relic.id}:${trigIdx}`)
-      ) {
-        continue;
-      }
-      const val = Number.isFinite(trig.op.value) ? Math.floor(trig.op.value) : 0;
-      deltaBp += Math.max(-7500, Math.min(10000, val));
+    }
+    if (def.downside !== undefined) {
+      deltaBp += evalSelfHpCostRelicTrigger(
+        relic.id,
+        def.downside,
+        effectCount,
+        unit.clan,
+        skillElement,
+        safeTriggeredOnceKeys,
+      );
     }
   }
   return Math.max(-7500, Math.min(10000, deltaBp));

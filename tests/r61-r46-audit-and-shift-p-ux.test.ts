@@ -1126,7 +1126,7 @@ describe('R61-A Part 2: [Shift+P] Full-Party Discoverability, Hostility Disambig
     }
   });
 
-  it('hud.ts disambiguates binding hostility chip tooltip from topbar floor hostility and exposes full title + aria-label on long enriched rare/boss whispers', () => {
+  it('hud.ts explains combined binding hostility (floor + target) truthfully and exposes full title + aria-label on long enriched rare/boss whispers', () => {
     const host = installFakeDom();
     const baseBattleVm = createPreviewViewModelSource('battle').getSnapshot();
     const hud = mountHud(host as unknown as HTMLElement, {
@@ -1145,12 +1145,14 @@ describe('R61-A Part 2: [Shift+P] Full-Party Discoverability, Hostility Disambig
         { isPreview: false },
       );
 
-      // 1. Binding factor hostility chip disambiguates battle target hostility vs topbar floor hostility
+      // 1. Binding factor hostility chip truthfully explains combined hostility (floor + target)
       const bindingFactors = host.findByClass('nc-binding-factors')!;
       const factorHostChip = bindingFactors.children[3]!;
       expect(factorHostChip.title).toBe(
-        '目标当前敌意带来的结契减益（-12%；随回合与承伤上升，独立于顶栏本层敌意）',
+        '综合敌意（本层敌意 + 目标自身敌意）带来的结契减益（-12%；结契失败会推高敌意，可通过安抚技或火盆敛息降低）',
       );
+      expect(factorHostChip.title).not.toContain('独立于顶栏本层敌意');
+      expect(factorHostChip.title).not.toContain('随回合与承伤上升');
       expect(factorHostChip.getAttribute('aria-label')).toBe(factorHostChip.title);
       assertCleanPlayerCopy(factorHostChip.title, 'factorHostChip title');
 

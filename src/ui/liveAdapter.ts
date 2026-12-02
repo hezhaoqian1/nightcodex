@@ -6257,17 +6257,18 @@ function simulateUnitSwitchIncoming(
     }
 
     // 2. Post-switch phase: surviving enemies slower than or tied with activeMember act after switch_active.
+    // Mirror fasterIntents (L6233) & combat.ts:3185, 3402: check boss post-action after EACH enemy intent
+    // so mid-wave ally counters that break/phase-shift the boss update DEF/element/shield/ember before
+    // subsequent slower foes act.
     if (simEnemies.some((e) => e.hp > 0)) {
       for (const entry of afterSwitchIntents) {
         if (!simEnemies.some((e) => e.hp > 0)) {
           break;
         }
         applyEnemyIntent(entry);
+        resolveSimBossPostAction();
       }
     }
-
-    // 2.4. Re-check boss post-action (in case enemy actions triggered player counter/passive breaks or phase crossing).
-    resolveSimBossPostAction();
 
     // 2.5. Deferred Boss Charged Ultimate (combat.ts:3405): always resolves AFTER switch_active & normal actions,
     // using the exact charge fields (basePower, element, targetRow, pierceShield, corrode/weakness/vulnerable/seal).
