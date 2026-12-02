@@ -157,10 +157,10 @@ export const BOSS_PRESENTATION_CATALOG = {
 
 const FALLBACK_ENTRY: BossPresentationCatalogEntry = {
   archetypeId: 'f3_abyss' as BossStageArchetypeId, floor: 3 as const, bossName: '夜墟镇守', bossTitle: '古庭镇守',
-  warningSummary: '蓄力蓄势 · 留心机制打断镇守大招', entranceSubtitleTag: '镇守首领', defeatTitle: '镇守伏诛 · 古庭解封',
+  warningSummary: '蓄力蓄势 · 留心机制打断镇守绝技', entranceSubtitleTag: '镇守首领', defeatTitle: '镇守伏诛 · 古庭解封',
   maxPhases: 2 as const, phaseThresholdsBp: [5000] as readonly number[],
   phaseTitles: { 1: '一阶守坛', 2: '二阶狂潮', 3: '终阶狂潮' } as Readonly<Record<1 | 2, string> & Partial<Record<3, string>>>,
-  ultimates: {} as Readonly<Record<string, string>>, defaultUltimate: '镇守大招',
+  ultimates: {} as Readonly<Record<string, string>>, defaultUltimate: '镇守绝技',
 };
 
 export const getCounterElement = (el: ElementId): ElementId => COUNTER_BY_DEFENDER[el] ?? 'water';
@@ -788,7 +788,7 @@ export class BossStageDirector {
     const name = trimStr(p.ultimateName) || getBossPresentationMeta(p.archetypeId, 1, p.ultimateId, p.element).ultimateName;
     const seed = hashVisualSeed(`ult:${p.archetypeId}:${name}:${dmg}`);
     this.unleash.active = true; this.unleash.ageMs = 0; this.unleash.durMs = UNLEASH_MS; this.unleash.delayMs = delayMs; this.unleash.gen = this.stepGen;
-    this.unleash.element = p.element; this.unleash.head = `大招倾泻 · 承伤 ${dmg}`;
+    this.unleash.element = p.element; this.unleash.head = `绝技倾泻 · 承伤 ${dmg}`;
     this.unleash.sub = hits > 0 ? `「${name}」· 命中 ${hits} 兽` : `「${name}」`;
     this.unleash.shakeSeed = seed;
     this.unleash.targetRow =
@@ -827,7 +827,7 @@ export class BossStageDirector {
     if (this.isStaleBanner(this.elemShift)) this.elemShift.active = false;
     if (this.isStaleBanner(this.summon)) this.summon.active = false;
     const outcome: 'slain' | 'pacted' = p.outcome === 'pacted' ? 'pacted' : 'slain'; const name = trimStr(p.bossName);
-    const isClimax = p.isFinalBoss === true || p.maxPhases === 3 || p.archetypeId === 'f5_warden_brazier';
+    const isClimax = p.isFinalBoss ?? (p.maxPhases === 3 || p.archetypeId === 'f5_warden_brazier');
     this.defeat.active = true; this.defeat.ageMs = 0; this.defeat.durMs = DEFEAT_MS; this.defeat.gen = this.stepGen; this.defeat.outcome = outcome;
     this.defeat.head = isClimax ? (outcome === 'pacted' ? '终夜归契 · 破晓归亭' : '终夜伏诛 · 破晓归亭') : (outcome === 'pacted' ? '镇守归契 · 古庭解封' : '镇守伏诛 · 古庭解封');
     this.defeat.name = name; this.defeat.reward = trimStr(p.rewardSummary);

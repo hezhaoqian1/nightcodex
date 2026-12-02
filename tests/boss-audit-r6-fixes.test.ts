@@ -649,7 +649,7 @@ describe('Red Team 5-Class Audit R6 (ce36b8bf) Regression Suite', () => {
     dir.update(50);
     const rec = createMockCanvasRec();
     dir.drawOverlay(rec.ctx, 1280, 720);
-    expect(rec.texts.some((t) => t.includes('大招倾泻'))).toBe(true);
+    expect(rec.texts.some((t) => t.includes('绝技倾泻'))).toBe(true);
     expect(rec.texts.some((t) => t.includes('开窑焚火'))).toBe(false);
     expect(rec.texts.some((t) => t.includes('增援入阵'))).toBe(false);
 

@@ -455,7 +455,7 @@ describe('Red Team 5-Class Audit R4 (63bfd214) & Live-16792 Regression Suite', (
     dir.update(820);
     const recDelay = createMockCanvasRec();
     dir.drawOverlay(recDelay.ctx, 1280, 720);
-    expect(recDelay.texts.some((t) => t.includes('大招倾泻'))).toBe(true);
+    expect(recDelay.texts.some((t) => t.includes('绝技倾泻'))).toBe(true);
 
     // Explicit suppressFlash: true must suppress unleash flash even at t=0 in normal mode
     const dirSup = new BossStageDirector();
@@ -557,7 +557,7 @@ describe('Red Team 5-Class Audit R4 (63bfd214) & Live-16792 Regression Suite', (
     dirDefeat.drawOverlay(recDefeat.ctx, 1280, 720);
     const defeatText = recDefeat.texts.join(' | ');
     expect(defeatText).toContain('镇守伏诛');
-    expect(defeatText).not.toContain('大招倾泻');
+    expect(defeatText).not.toContain('绝技倾泻');
 
     // 6b. Prior-turn interrupt banner (ageMs > 0) MUST clear when a later turn triggers phase change
     const dirPhase = new BossStageDirector();

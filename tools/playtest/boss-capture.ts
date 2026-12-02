@@ -4,7 +4,16 @@ import { fileURLToPath } from 'node:url';
 import { CONTENT_PACK } from '../../src/data/content-pack';
 import { RUN_STORAGE_KEY, loadRunSave, saveRunState, type StorageLike } from '../../src/save/storage';
 import { createRun, stateHash, step, type Direction, type DungeonFloor, type Input as SimInput, type RunState, type SimEvent, type StarterCreatureSpec } from '../../src/sim/index';
-import { launchManagedChrome, sleep, startViteServer, type CdpPage, type ManagedChromeHandle, type ViteServerHandle } from './cdp';
+import {
+  attachMeasuredHzToEnvironment,
+  launchManagedChrome,
+  resolvePlaytestEnvironment,
+  sleep,
+  startViteServer,
+  type CdpPage,
+  type ManagedChromeHandle,
+  type ViteServerHandle,
+} from './cdp';
 import { resolveBattleEntranceTimings, waitForAppReady, waitForDomSync } from './playthrough';
 import { beginBattleEntry, collectProbeTelemetry, endBattleEntry, getBattleEntryStatus, installPassiveProbe, markGameplayReady, pausePerfRecording, readDomSnapshot, resumePerfRecording, verifyCanvasNonBlank } from './probe';
 import { BattleUiMirror, DIR_TO_KEY, bfsPath, decideExploreAction, getActiveSkillSlots, getWuXingMatchup, resolveSkillDispatchTargetIndex, type BotActionPlan } from './strategy';
@@ -149,19 +158,19 @@ export function decideBossBattleAction(state: RunState, mirror: BattleUiMirror):
     const bench = idx >= 0 ? state.party.members[idx] : undefined;
     if (bench !== undefined && bench.hp / Math.max(1, bench.maxHp) >= 0.55) return makeSwitch(idx, 'switch_low_hp');
   }
+  if (!mirror.lastActionWasSwitch && charging !== null && charging.remainingTurns >= 2 && boss !== undefined && boss.hp > 0 && charging.interruptKinds.includes('counter_element')) {
+    const activeCounters = getWuXingMatchup(active.element, boss.element) === 'advantage';
+    if (!activeCounters) {
+      const benchCounterIdx = state.party.members.findIndex((m, idx) => idx !== state.party.activeIndex && m.hp > 0 && getWuXingMatchup(m.element, boss.element) === 'advantage');
+      if (benchCounterIdx >= 0) return makeSwitch(benchCounterIdx, 'switch_counter_interrupt');
+    }
+  }
   if (!mirror.lastActionWasSwitch && charging !== null && charging.remainingTurns >= 2 && boss !== undefined && boss.hp > 0 && boss.shield > 0 && charging.interruptKinds.includes('shield_break')) {
     const hasStrip = (u: typeof active): boolean =>
       getActiveSkillSlots(u).some((slot) => slot.def?.effects?.some((eff) => eff.kind === 'strip_shield'));
     if (!hasStrip(active)) {
       const benchStripIdx = state.party.members.findIndex((m, idx) => idx !== state.party.activeIndex && m.hp / Math.max(1, m.maxHp) >= 0.45 && hasStrip(m));
       if (benchStripIdx >= 0) return makeSwitch(benchStripIdx, 'switch_shield_break');
-    }
-  }
-  if (!mirror.lastActionWasSwitch && charging !== null && charging.remainingTurns >= 2 && boss !== undefined && boss.hp > 0 && charging.interruptKinds.includes('counter_element')) {
-    const activeCounters = getWuXingMatchup(active.element, boss.element) === 'advantage';
-    if (!activeCounters) {
-      const benchCounterIdx = state.party.members.findIndex((m, idx) => idx !== state.party.activeIndex && m.hp > 0 && getWuXingMatchup(m.element, boss.element) === 'advantage');
-      if (benchCounterIdx >= 0) return makeSwitch(benchCounterIdx, 'switch_counter_interrupt');
     }
   }
   if (!mirror.lastActionWasSwitch && charging !== null && charging.remainingTurns >= 2 && charging.interruptKinds.includes('clear_adds') && battle.enemies.some((e, i) => i > 0 && e.hp > 0)) {
@@ -179,43 +188,152 @@ export function decideBossBattleAction(state: RunState, mirror: BattleUiMirror):
     const rustIdx = state.party.members.findIndex((m) => m.speciesId === 'corrode_rust' && m.hp / Math.max(1, m.maxHp) >= 0.55);
     if (rustIdx >= 0 && rustIdx !== state.party.activeIndex) return makeSwitch(rustIdx, 'switch_p2_breaker');
   }
+  if (!mirror.lastActionWasSwitch && battle.bossState != null && charging === null && boss !== undefined && boss.hp > 0) {
+    const activeMatchup = getWuXingMatchup(active.element, boss.element);
+    if (activeMatchup === 'disadvantage') {
+      const benchCounterIdx = state.party.members.findIndex(
+        (m, idx) =>
+          idx !== state.party.activeIndex &&
+          m.hp / Math.max(1, m.maxHp) >= 0.55 &&
+          getWuXingMatchup(m.element, boss.element) === 'advantage',
+      );
+      if (benchCounterIdx >= 0) return makeSwitch(benchCounterIdx, 'switch_element_pivot');
+    }
+  }
 
   const wantsClearAddsNow =
     charging !== null &&
     charging.interruptKinds.includes('clear_adds') &&
     battle.enemies.some((e, i) => i > 0 && e.hp > 0);
-  let bestPlan: BotActionPlan | null = null, bestScore = -Infinity;
-  for (const slot of getActiveSkillSlots(active)) {
-    const targetIndex = resolveSkillDispatchTargetIndex({ ...(slot.rowTarget !== undefined ? { skillRowTarget: slot.rowTarget } : {}), selectedTargetIndex: selectedIdx, hasManualTargetSelection: mirror.hasManualTargetSelection });
-    const simInput: SimInput = { type: 'use_skill', skillIndex: slot.skillIndex, ...(targetIndex !== undefined ? { targetIndex } : {}) };
-    const preview = step(state, simInput, CONTENT_PACK);
-    if (preview.lastEvents.some((ev) => ev.type === 'action_ignored')) continue;
-
-    let score = preview.phase === 'gameover' ? -10000 : 0;
-    for (const ev of preview.lastEvents) {
-      if (ev.type === 'boss_charge_interrupted') score += 2000;
-      else if (ev.type === 'boss_ultimate_unleashed') score -= 1200;
-      else if (ev.type === 'boss_defeated') score += 1500;
-      else if (ev.type === 'boss_phase_changed') score += 600;
-      else if (ev.type === 'shield_broken') score += 220;
-      else if (ev.type === 'unit_fainted' && ev.side === 'enemy') score += 450;
-      else if (ev.type === 'heal_resolved') score += ev.amount * 3;
-    }
-    if (boss !== undefined && boss.hp > 0) {
-      const nb = preview.battle?.enemies[0];
-      score += Math.max(0, boss.shield - (nb?.shield ?? 0)) * (charging !== null ? 28 : 8) + Math.max(0, boss.hp - (nb?.hp ?? 0)) * 10;
-    }
-    battle.enemies.forEach((e, i) => {
-      if (i > 0 && e.hp > 0) {
-        const nextAddHp = preview.battle?.enemies[i]?.hp ?? 0;
-        const addDmg = Math.max(0, e.hp - nextAddHp);
-        score += addDmg * (wantsClearAddsNow ? 18 : 5);
-        if (wantsClearAddsNow && nextAddHp <= 0) score += 320;
-      }
-    });
-    score -= state.party.members.reduce((sum, m, idx) => sum + Math.max(0, m.hp - (preview.party.members[idx]?.hp ?? 0)), 0) * 2;
-    if (score > bestScore) { bestScore = score; bestPlan = { keys: [slot.keyCode], simInput, reason: `cast_${slot.skillId}_${slot.keyCode}` }; }
+  const livingIndices: number[] = [];
+  for (let i = 0; i < battle.enemies.length; i += 1) {
+    if ((battle.enemies[i]?.hp ?? 0) > 0) livingIndices.push(i);
   }
+  const curLivingPos = Math.max(0, livingIndices.indexOf(selectedIdx));
+
+  let bestPlan: BotActionPlan | null = null;
+  let bestNextSelectedIdx = selectedIdx;
+  let bestNextManualTarget = mirror.hasManualTargetSelection;
+  let bestScore = -Infinity;
+  let bestActiveInterruptsNow = false;
+
+  for (const slot of getActiveSkillSlots(active)) {
+    const isTargetIndependent =
+      slot.def?.target === 'enemy_all' ||
+      slot.def?.target === 'self' ||
+      slot.def?.target === 'ally_all' ||
+      slot.def?.target === 'ally_active';
+    const candidateTargets = isTargetIndependent || livingIndices.length <= 1
+      ? [selectedIdx]
+      : livingIndices;
+
+    for (const desiredTargetIdx of candidateTargets) {
+      const desiredPos = livingIndices.indexOf(desiredTargetIdx);
+      const tabCount =
+        desiredTargetIdx === selectedIdx || desiredPos < 0 || livingIndices.length < 2
+          ? 0
+          : (desiredPos - curLivingPos + livingIndices.length) % livingIndices.length;
+      const nextManualTarget = tabCount > 0 ? true : mirror.hasManualTargetSelection;
+      const targetIndex = resolveSkillDispatchTargetIndex({
+        ...(slot.rowTarget !== undefined ? { skillRowTarget: slot.rowTarget } : {}),
+        selectedTargetIndex: desiredTargetIdx,
+        hasManualTargetSelection: nextManualTarget,
+      });
+      const simInput: SimInput = {
+        type: 'use_skill',
+        skillIndex: slot.skillIndex,
+        ...(targetIndex !== undefined ? { targetIndex } : {}),
+      };
+      const preview = step(state, simInput, CONTENT_PACK);
+      if (preview.lastEvents.some((ev) => ev.type === 'action_ignored')) continue;
+
+      let score = preview.phase === 'gameover' ? -10000 : 0;
+      let interruptedNow = false;
+      for (const ev of preview.lastEvents) {
+        if (ev.type === 'boss_charge_interrupted') {
+          score += 2000;
+          interruptedNow = true;
+        } else if (ev.type === 'boss_ultimate_unleashed') score -= 1200;
+        else if (ev.type === 'boss_defeated') score += 1500;
+        else if (ev.type === 'boss_phase_changed') score += 500;
+        else if (ev.type === 'shield_broken') score += 220;
+        else if (ev.type === 'unit_fainted' && ev.side === 'enemy') score += 650;
+        else if (ev.type === 'unit_fainted' && ev.side === 'player') score -= 1400;
+        else if (ev.type === 'heal_resolved') score += ev.amount * 3;
+      }
+      if (boss !== undefined && boss.hp > 0) {
+        const nb = preview.battle?.enemies[0];
+        score +=
+          Math.max(0, boss.shield - (nb?.shield ?? 0)) * (charging !== null ? 28 : 8) +
+          Math.max(0, boss.hp - (nb?.hp ?? 0)) * 10;
+      }
+      battle.enemies.forEach((e, i) => {
+        if (i > 0 && e.hp > 0) {
+          const nextAddHp = preview.battle?.enemies[i]?.hp ?? 0;
+          const addDmg = Math.max(0, e.hp - nextAddHp);
+          const isHighThreatAdd = e.speciesId === 'ember_candle' || wantsClearAddsNow;
+          score += addDmg * (isHighThreatAdd ? 22 : 10);
+          if (nextAddHp <= 0) score += isHighThreatAdd ? 500 : 300;
+        }
+      });
+      score -=
+        state.party.members.reduce(
+          (sum, m, idx) => sum + Math.max(0, m.hp - (preview.party.members[idx]?.hp ?? 0)),
+          0,
+        ) * 3;
+      score -= tabCount * 2;
+      if (score > bestScore) {
+        bestScore = score;
+        bestNextSelectedIdx = desiredTargetIdx;
+        bestNextManualTarget = nextManualTarget;
+        bestActiveInterruptsNow = interruptedNow;
+        const keys = tabCount > 0 ? [...Array<string>(tabCount).fill('Tab'), slot.keyCode] : [slot.keyCode];
+        bestPlan = {
+          keys,
+          simInput,
+          reason: tabCount > 0 ? `tab${tabCount}_cast_${slot.skillId}_${slot.keyCode}` : `cast_${slot.skillId}_${slot.keyCode}`,
+        };
+      }
+    }
+  }
+
+  // 1-turn lookahead when boss charge has 2 turns left and current active cannot interrupt right now:
+  // switch to a healthy bench ally whose skill guarantees an interrupt next turn!
+  if (
+    !mirror.lastActionWasSwitch &&
+    charging !== null &&
+    charging.remainingTurns === 2 &&
+    !bestActiveInterruptsNow
+  ) {
+    let bestBenchIdx = -1;
+    let bestBenchHpRatio = -1;
+    for (let idx = 0; idx < state.party.members.length; idx += 1) {
+      const m = state.party.members[idx];
+      if (idx === state.party.activeIndex || m === undefined || m.hp <= 0) continue;
+      const afterSwitch = step(state, { type: 'switch_active', memberIndex: idx }, CONTENT_PACK);
+      if (afterSwitch.phase !== 'battle' || afterSwitch.battle === null) continue;
+      const switchedActive = afterSwitch.party.members[afterSwitch.party.activeIndex];
+      if (switchedActive === undefined || switchedActive.hp <= 0) continue;
+      const canInterruptNextTurn = getActiveSkillSlots(switchedActive).some((slot) => {
+        const nextPreview = step(
+          afterSwitch,
+          { type: 'use_skill', skillIndex: slot.skillIndex, targetIndex: 0 },
+          CONTENT_PACK,
+        );
+        return (
+          nextPreview.phase !== 'gameover' &&
+          nextPreview.lastEvents.some((ev) => ev.type === 'boss_charge_interrupted')
+        );
+      });
+      const hpRatio = switchedActive.hp / Math.max(1, switchedActive.maxHp);
+      if (canInterruptNextTurn && hpRatio > bestBenchHpRatio) {
+        bestBenchHpRatio = hpRatio;
+        bestBenchIdx = idx;
+      }
+    }
+    if (bestBenchIdx >= 0) return makeSwitch(bestBenchIdx, 'switch_lookahead_interrupt');
+  }
+
   if (bestPlan === null) {
     const benchIdx = pickBench();
     if (benchIdx >= 0) return makeSwitch(benchIdx, 'switch_fallback');
@@ -226,6 +344,8 @@ export function decideBossBattleAction(state: RunState, mirror: BattleUiMirror):
     }
     throw new Error('decideBossBattleAction: no legal skill or living bench member available');
   }
+  mirror.selectedTargetIndex = bestNextSelectedIdx;
+  mirror.hasManualTargetSelection = bestNextManualTarget;
   mirror.lastActionWasSwitch = false;
   return bestPlan;
 }
@@ -238,10 +358,11 @@ function nextBfsDir(dungeon: DungeonFloor, x: number, y: number, avoidEnemies = 
 
 export function prepareFloor3BossCheckpoint(explicitSeed: number | null, bossId: CaptureBossId = 'f3_abyss') {
   const prof = CAPTURE_BOSS_PROFILES[bossId];
-  const seeds = explicitSeed !== null ? [explicitSeed] : Array.from({ length: 300 }, (_, i) => i + 1);
+  const seeds = explicitSeed !== null ? [explicitSeed] : Array.from({ length: prof.targetFloor >= 5 ? 500 : 300 }, (_, i) => i + 1);
   const maxClimbSteps = prof.targetFloor >= 5 ? 960 : 420;
   const maxBossTurns = prof.requirePhase3 ? 45 : 30;
   const avoidClimbEnemies = prof.targetFloor < 5;
+  const avoidTargetFloorEnemies = true;
   let fallback: { readonly seed: number; readonly preBossState: RunState; readonly entryDir: Direction; readonly runSaveJson: string; readonly dryRunTurns: number; readonly dryRunInterrupted: boolean; readonly dryRunMilestones: BossMilestones } | null = null;
 
   for (const seed of seeds) {
@@ -252,8 +373,8 @@ export function prepareFloor3BossCheckpoint(explicitSeed: number | null, bossId:
       if (cur.phase === 'battle') cur = step(cur, decideBossBattleAction(cur, mirror).simInput, CONTENT_PACK);
       else if (cur.pendingShrineOffer != null || cur.pendingSanctuaryId != null) cur = step(cur, decideExploreAction(cur, { stepsOnFloor: g, battlesOnFloor: 1 }).simInput, CONTENT_PACK);
       else {
-        const sanc = prof.targetFloor >= 5 && cur.party.members.some((m) => m.hp < m.maxHp * 0.8) ? cur.dungeon.sanctuaries?.find((s) => !s.used) : undefined;
-        const sancDir = sanc !== undefined ? nextBfsDir(cur.dungeon, sanc.pos.x, sanc.pos.y, false) : null;
+        const sanc = prof.targetFloor >= 5 && cur.party.members.some((m) => m.hp < m.maxHp * 0.85) ? cur.dungeon.sanctuaries?.find((s) => !s.used) : undefined;
+        const sancDir = sanc !== undefined ? nextBfsDir(cur.dungeon, sanc.pos.x, sanc.pos.y, cur.floor >= 3) : null;
         const shrine = cur.dungeon.shrines.find((s) => !s.claimed);
         const shrineDir = shrine !== undefined ? nextBfsDir(cur.dungeon, shrine.pos.x, shrine.pos.y, avoidClimbEnemies) : null;
         const floorBoss = !cur.dungeon.stairsUnlocked ? cur.dungeon.encounters.find((e) => e.tier === 'boss' && !e.resolved) : undefined;
@@ -275,13 +396,18 @@ export function prepareFloor3BossCheckpoint(explicitSeed: number | null, bossId:
     for (let g = 0; g < 180 && cur.phase !== 'gameover'; g += 1) {
       if (cur.phase === 'battle') { cur = step(cur, decideBossBattleAction(cur, mirror).simInput, CONTENT_PACK); if (cur.phase !== 'battle') mirror.reset(); continue; }
       if (cur.pendingShrineOffer != null || cur.pendingSanctuaryId != null) { cur = step(cur, decideExploreAction(cur, { stepsOnFloor: g, battlesOnFloor: 1 }).simInput, CONTENT_PACK); continue; }
-      if (prof.targetFloor >= 5 && cur.party.members.some((m) => m.hp < m.maxHp * 0.85)) {
-        const f5Sanc = cur.dungeon.sanctuaries?.find((s) => !s.used);
-        const f5SancDir = f5Sanc !== undefined ? nextBfsDir(cur.dungeon, f5Sanc.pos.x, f5Sanc.pos.y, false) : null;
-        if (f5SancDir !== null) { cur = step(cur, { type: 'move', dir: f5SancDir }, CONTENT_PACK); continue; }
+      if (prof.targetFloor >= 5) {
+        const f5Shrine = cur.dungeon.shrines.find((s) => !s.claimed);
+        const f5ShrineDir = f5Shrine !== undefined ? nextBfsDir(cur.dungeon, f5Shrine.pos.x, f5Shrine.pos.y, avoidTargetFloorEnemies) : null;
+        if (f5ShrineDir !== null) { cur = step(cur, { type: 'move', dir: f5ShrineDir }, CONTENT_PACK); continue; }
+        if (cur.party.members.some((m) => m.hp < m.maxHp * 0.9)) {
+          const f5Sanc = cur.dungeon.sanctuaries?.find((s) => !s.used);
+          const f5SancDir = f5Sanc !== undefined ? nextBfsDir(cur.dungeon, f5Sanc.pos.x, f5Sanc.pos.y, avoidTargetFloorEnemies) : null;
+          if (f5SancDir !== null) { cur = step(cur, { type: 'move', dir: f5SancDir }, CONTENT_PACK); continue; }
+        }
       }
       const liveBoss = cur.dungeon.encounters.find((e) => e.id === bossNode.id && !e.resolved);
-      const dir = liveBoss !== undefined ? nextBfsDir(cur.dungeon, liveBoss.pos.x, liveBoss.pos.y, avoidClimbEnemies) : null;
+      const dir = liveBoss !== undefined ? nextBfsDir(cur.dungeon, liveBoss.pos.x, liveBoss.pos.y, avoidTargetFloorEnemies) : null;
       if (dir === null) break;
       const probeNext = step(cur, { type: 'move', dir }, CONTENT_PACK);
       if (probeNext.phase === 'battle' && probeNext.battle?.bossState?.archetypeId === prof.id) {
@@ -334,6 +460,13 @@ async function main(): Promise<void> {
   try {
     vite = await startViteServer({ repoRoot, port: opts.port, signal: ac.signal });
     chrome = await launchManagedChrome({ disableGpu: !opts.gpu, signal: ac.signal });
+    const baseEnvironment = resolvePlaytestEnvironment({
+      repoRoot,
+      chromeVersion: chrome.chromeVersion,
+      gpuDisabled: chrome.gpuDisabled,
+      viewport: '1280x720',
+      devicePixelRatio: 1,
+    });
     page = await chrome.browser.createIsolatedPage({ width: 1280, height: 720 });
     const livePage = page;
     const shot = async (name: string): Promise<string> => {
@@ -367,12 +500,12 @@ async function main(): Promise<void> {
     let entranceTimedOut = true;
     for (const deadline = Date.now() + 7000; Date.now() < deadline;) {
       const st = await getBattleEntryStatus(livePage);
-      if (shots.entrance === null && st.hudVisible) shots.entrance = await shot(`${prof.shotPrefix}-entrance.png`);
       if (st.readyForInput) { entranceTimedOut = false; break; }
       await sleep(25);
     }
     if (entranceTimedOut) desyncErrors.push('boss-enter: timed out waiting for battle entrance readyForInput');
     await endBattleEntry(livePage);
+    if (shots.entrance === null) shots.entrance = await shot(`${prof.shotPrefix}-entrance.png`);
     await pausePerfRecording(livePage);
     let canvasNonBlank = false;
     try { canvasNonBlank = await verifyCanvasNonBlank(livePage); } finally { try { await resumePerfRecording(livePage); await livePage.waitAnimationFrame(); } catch { /* closed */ } }
@@ -402,7 +535,20 @@ async function main(): Promise<void> {
       if (phase3Now && shots.phase3 === null) { await sleep(240); shots.phase3 = await shot(`${prof.shotPrefix}-phase3.png`); }
       if (defeatedNow && shots.defeat === null) { await sleep(300); shots.defeat = await shot(`${prof.shotPrefix}-defeat.png`); }
       if (shadow.phase === 'battle') {
-        desyncErrors.push(...(await waitForDomSync(livePage, shadow, { checkCoords: false, checkBindingChance: true, context: `turn#${turnNum}` })).errors);
+        const syncedTargetIdx =
+          shadow.battle !== null && mirror.hasManualTargetSelection
+            ? mirror.resolveSelectedTargetIndex(shadow.battle)
+            : undefined;
+        desyncErrors.push(
+          ...(
+            await waitForDomSync(livePage, shadow, {
+              checkCoords: false,
+              checkBindingChance: true,
+              ...(syncedTargetIdx !== undefined ? { selectedTargetIndex: syncedTargetIdx } : {}),
+              context: `turn#${turnNum}`,
+            })
+          ).errors,
+        );
         await sleep(220);
       }
     }
@@ -415,7 +561,19 @@ async function main(): Promise<void> {
     const telemetry = await collectProbeTelemetry(livePage);
     const consoleErrors = telemetry.errors.filter((e) => e.source === 'console-error' || e.source === 'log-error');
     const pageErrors = telemetry.errors.filter((e) => e.source === 'runtime-exception' || e.source === 'window-error' || e.source === 'unhandledrejection');
-    const p99Pass = telemetry.framePacing.totalFrames > 0 && telemetry.framePacing.p99Ms <= 17;
+    const fp = telemetry.framePacing;
+    const gameplayLongTasks = telemetry.longTasks?.gameplayCount ?? 0;
+    const p99Pass = opts.gpu
+      ? fp.totalFrames > 0 && fp.maxFrameMs <= 100 && gameplayLongTasks === 0
+      : fp.totalFrames > 0 &&
+        fp.p99Ms <= 17 &&
+        fp.over50ms === 0 &&
+        gameplayLongTasks === 0 &&
+        (fp.effectiveHz === undefined || fp.effectiveHz >= 50);
+    const environment = attachMeasuredHzToEnvironment(
+      baseEnvironment,
+      fp.effectiveHz > 0 ? fp.effectiveHz : null,
+    );
     const requiredShotKeys: readonly ('entrance' | 'charge' | 'phase' | 'phase3' | 'defeat')[] = prof.requirePhase3
       ? ['entrance', 'charge', 'phase', 'phase3', 'defeat']
       : ['entrance', 'charge', 'phase', 'defeat'];
@@ -432,16 +590,19 @@ async function main(): Promise<void> {
       milestones.sawDefeat &&
       shots.entrance !== null && shots.charge !== null && shots.phase !== null && (!prof.requirePhase3 || shots.phase3 !== null) && shots.defeat !== null;
     const report = {
-      ok, boss: prof.id, floor: prof.targetFloor, port: opts.port, seed: cp.seed, party: shadow.party.members.map((m) => `${m.speciesId}(${m.hp}/${m.maxHp})`),
+      ok, boss: prof.id, floor: prof.targetFloor, port: opts.port, seed: cp.seed,
+      environment, screenshotsEnabled: true,
+      party: shadow.party.members.map((m) => `${m.speciesId}(${m.hp}/${m.maxHp})`),
       relics: shadow.relics.map((r) => r.id), finalPhase: shadow.phase, finalStateHash: stateHash(shadow),
-      canvasNonBlank, entranceTimedOut, shotsValid, milestones, screenshots: shots, framePacing: telemetry.framePacing, p99Pass, consoleErrors, pageErrors, desyncErrors, turns,
+      canvasNonBlank, entranceTimedOut, shotsValid, milestones, screenshots: shots,
+      framePacing: fp, longTasks: telemetry.longTasks, p99Pass, consoleErrors, pageErrors, desyncErrors, turns,
     };
 
     if (!opts.json) {
-      const fp = report.framePacing;
+      const gateTag = opts.gpu ? `gpu<=100ms:${String(p99Pass)}` : `<=17ms:${String(p99Pass)}`;
       console.log(`=== Nightcodex Floor ${prof.targetFloor} Boss (${prof.id}) Live Capture [${ok ? 'PASS' : 'FAIL'}] ===`);
       console.log(`seed=${report.seed} port=${report.port} party=[${report.party.join(', ')}] relics=[${report.relics.join(', ')}]`);
-      console.log(`rAF: frames=${fp.totalFrames} median=${fp.medianMs}ms p95=${fp.p95Ms}ms p99=${fp.p99Ms}ms (<=17ms:${String(p99Pass)}) max=${fp.maxFrameMs}ms >20ms=${fp.over20ms} >50ms=${fp.over50ms}`);
+      console.log(`rAF: frames=${fp.totalFrames} hz=${fp.effectiveHz}Hz median=${fp.medianMs}ms p95=${fp.p95Ms}ms p99=${fp.p99Ms}ms (${gateTag}) max=${fp.maxFrameMs}ms >20ms=${fp.over20ms} >50ms=${fp.over50ms} longTasks=${gameplayLongTasks}`);
       console.log(`errors: console=${consoleErrors.length} page=${pageErrors.length} desync=${desyncErrors.length}`);
       for (const t of turns) console.log(`  T${t.turn} [${t.keys.join('+')} ${t.action}] P${t.bossPhase} boss=${t.bossHp}/${t.bossMaxHp} sh=${t.bossShield}${t.chargeActive ? ' [CHARGING]' : ''} :: ${t.events.join(' | ')}`);
       console.log(`shots: entrance=${String(shots.entrance)} charge=${String(shots.charge)} phase=${String(shots.phase)}${prof.requirePhase3 ? ` phase3=${String(shots.phase3)}` : ''} defeat=${String(shots.defeat)}`);

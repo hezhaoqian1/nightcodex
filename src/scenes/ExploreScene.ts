@@ -1047,7 +1047,7 @@ const COMBAT_ONLY_WHISPER_EVENTS: ReadonlySet<SimEvent['type']> = new Set([
 ]);
 
 const STALE_COMBAT_WHISPER_RE =
-  /护盾碎裂|破绽大开|破绽叠加|削减护盾|蚀渊侵蚀发作|残薪燃血消耗|首领开始蓄力|首领倾泻大招|打断成功！|五行转相|唤出增援|镇守转入第|转入[二三]阶段|施加「/;
+  /护盾碎裂|破绽大开|破绽叠加|削减护盾|蚀渊侵蚀发作|残薪燃血消耗|首领开始蓄力|首领倾泻(?:绝技|大招)|打断成功！|五行转相|唤出增援|镇守转入第|转入[二三]阶段|施加「/;
 
 export function resolveExploreLatestEventLine(
   state: RunState | null,
@@ -6937,7 +6937,7 @@ export class ExploreScene extends Phaser.Scene {
       run();
       return;
     }
-    const delaySec = Math.min(0.85, delayMs / 1000);
+    const delaySec = Math.min(1.2, delayMs / 1000);
     if (this.pendingBossCeremonies.length >= MAX_PENDING_BOSS_CEREMONIES) {
       this.pendingBossCeremonies.shift();
     }
@@ -8645,8 +8645,33 @@ export class ExploreScene extends Phaser.Scene {
             const targetHadShield =
               battleEv.targetId !== null &&
               (hadPrevUnbroken || gainedShieldBeforeThisEvent || hasActivePostShield);
+            const matchingBossUltEv =
+              isBossUltChildAudio && skillId !== null
+                ? state.lastEvents.find(
+                    (e): e is Extract<SimEvent, { readonly type: 'boss_ultimate_unleashed' }> =>
+                      e != null && e.type === 'boss_ultimate_unleashed' && e.ultimateId === skillId,
+                  )
+                : undefined;
+            const bossUltPhaseFromEv =
+              matchingBossUltEv !== undefined
+                ? (matchingBossUltEv.phase ??
+                  (matchingBossUltEv.element === 'fire' || matchingBossUltEv.element === 'earth'
+                    ? 2
+                    : 1))
+                : 1;
+            const knownNonPierceBossUlt =
+              matchingBossUltEv !== undefined &&
+              (matchingBossUltEv.ultimateId === 'abyss_deluge' ||
+                matchingBossUltEv.ultimateId === 'fume_blight' ||
+                (matchingBossUltEv.ultimateId === 'brazier_cataclysm' && bossUltPhaseFromEv < 2));
             const isBossUltPierce =
-              isBossUltChildAudio && prevBattleView?.bossStage?.charge?.pierceShield === true;
+              isBossUltChildAudio &&
+              (prevBattleView?.bossStage?.charge?.pierceShield === true ||
+                (matchingBossUltEv !== undefined &&
+                  (matchingBossUltEv.ultimateId === 'kiln_inferno' ||
+                    (matchingBossUltEv.ultimateId === 'brazier_cataclysm' &&
+                      bossUltPhaseFromEv >= 2))) ||
+                (!knownNonPierceBossUlt && targetHadShield && rawBlockedByShield === 0));
             const piercesActiveShield =
               (battleEv.kind === 'hit' || battleEv.kind === 'crit') &&
               !isDetonateFollowupHit &&
@@ -8821,24 +8846,44 @@ export class ExploreScene extends Phaser.Scene {
           this.scratchLastHitDelayMsByUid.get(bossUid) ??
           (maxFoeHitDelayMs > 0 ? maxFoeHitDelayMs : maxStepMotionDelayMs);
         let lastBossInterruptDelayMs = 0;
-        let phaseChangedIdx = -1;
+        let firstPhaseChangedIdx = -1;
         let hasBossDefeatedEvent = false;
         let hasBossUltimateUnleashedEvent = false;
         for (let i = 0; i < state.lastEvents.length; i += 1) {
           const evType = state.lastEvents[i]?.type;
-          if (evType === 'boss_phase_changed' && phaseChangedIdx < 0) {
-            phaseChangedIdx = i;
+          if (evType === 'boss_phase_changed' && firstPhaseChangedIdx < 0) {
+            firstPhaseChangedIdx = i;
           } else if (evType === 'boss_defeated') {
             hasBossDefeatedEvent = true;
           } else if (evType === 'boss_ultimate_unleashed') {
             hasBossUltimateUnleashedEvent = true;
           }
         }
-        if (phaseChangedIdx >= 0 || hasBossDefeatedEvent || hasBossUltimateUnleashedEvent) {
+        if (firstPhaseChangedIdx >= 0 || hasBossDefeatedEvent || hasBossUltimateUnleashedEvent) {
           this.bossStageDirector.clearStalePriorTurnBanners();
         }
-        const phaseChangedEv =
-          phaseChangedIdx >= 0 ? state.lastEvents[phaseChangedIdx] : undefined;
+        const firstPhaseChangedEv =
+          firstPhaseChangedIdx >= 0 ? state.lastEvents[firstPhaseChangedIdx] : undefined;
+        const SEQUENTIAL_BOSS_CEREMONY_STAGGER_MS = 260;
+        const phaseDelayByEvIdx = new Map<number, number>();
+        let phaseCeremonyCount = 0;
+        let lastPhaseCeremonyDelayMs = -1;
+        let shiftCeremonyCount = 0;
+        let lastShiftCeremonyDelayMs = -1;
+        const findNearestPrecedingPhaseEntry = (
+          beforeIdx: number,
+        ): {
+          readonly index: number;
+          readonly ev: Extract<SimEvent, { readonly type: 'boss_phase_changed' }>;
+        } | null => {
+          for (let i = beforeIdx - 1; i >= 0; i -= 1) {
+            const candidate = state.lastEvents[i];
+            if (candidate != null && candidate.type === 'boss_phase_changed') {
+              return { index: i, ev: candidate };
+            }
+          }
+          return null;
+        };
 
         for (let evIdx = 0; evIdx < state.lastEvents.length; evIdx += 1) {
           const ev = state.lastEvents[evIdx];
@@ -8851,10 +8896,19 @@ export class ExploreScene extends Phaser.Scene {
               const details: string[] = [];
               if (ev.shieldGained > 0) details.push(`护盾 +${ev.shieldGained}`);
               if (ev.spdDelta > 0) details.push(`速度 +${ev.spdDelta}`);
-              const bossPhaseDelayMs = Math.max(
+              const basePhaseDelayMs = Math.max(
                 resolveBossCeremonyDelayMs(ev.bossUid),
                 lastBossInterruptDelayMs,
               );
+              const bossPhaseDelayMs =
+                lastPhaseCeremonyDelayMs >= 0
+                  ? Math.max(basePhaseDelayMs, lastPhaseCeremonyDelayMs + SEQUENTIAL_BOSS_CEREMONY_STAGGER_MS)
+                  : basePhaseDelayMs;
+              phaseDelayByEvIdx.set(evIdx, bossPhaseDelayMs);
+              lastPhaseCeremonyDelayMs = bossPhaseDelayMs;
+              const phaseSeedSalt =
+                phaseCeremonyCount > 0 ? Math.imul(phaseCeremonyCount, 0x9e3779b9) : 0;
+              phaseCeremonyCount += 1;
               const phasePayload = {
                 fromPhase: ev.fromPhase,
                 toPhase: ev.toPhase,
@@ -8863,7 +8917,7 @@ export class ExploreScene extends Phaser.Scene {
                 bossPos: BATTLE_STAGE_SLOTS.foeFront,
                 viewportWidth: VIEWPORT.width,
                 viewportHeight: VIEWPORT.height,
-                seed: (state.seed ^ state.tick) >>> 0,
+                seed: (state.seed ^ state.tick ^ phaseSeedSalt) >>> 0,
               };
               this.scheduleBossCeremony(bossPhaseDelayMs, () => {
                 this.bossStageDirector.triggerPhaseChange(phasePayload);
@@ -8895,10 +8949,12 @@ export class ExploreScene extends Phaser.Scene {
             case 'boss_charge_interrupted': {
               if (state.phase === 'gameover') break;
               const bossDefeatedEv = state.lastEvents.find((e) => e.type === 'boss_defeated');
+              const precedingPhase = findNearestPrecedingPhaseEntry(evIdx)?.ev;
               const archId =
                 state.battle?.bossState?.archetypeId ??
-                (phaseChangedEv?.type === 'boss_phase_changed'
-                  ? phaseChangedEv.archetypeId
+                precedingPhase?.archetypeId ??
+                (firstPhaseChangedEv?.type === 'boss_phase_changed'
+                  ? firstPhaseChangedEv.archetypeId
                   : undefined) ??
                 (bossDefeatedEv?.type === 'boss_defeated'
                   ? bossDefeatedEv.archetypeId
@@ -8913,9 +8969,10 @@ export class ExploreScene extends Phaser.Scene {
                       : 'f3_abyss');
               const phase =
                 ev.phase ??
+                precedingPhase?.toPhase ??
                 prevBattleView?.bossStage?.phase ??
-                (phaseChangedEv?.type === 'boss_phase_changed'
-                  ? phaseChangedEv.fromPhase
+                (firstPhaseChangedEv?.type === 'boss_phase_changed'
+                  ? firstPhaseChangedEv.fromPhase
                   : bossDefeatedEv?.type === 'boss_defeated'
                     ? bossDefeatedEv.finalPhase
                     : state.battle?.bossState?.phase) ??
@@ -8957,11 +9014,13 @@ export class ExploreScene extends Phaser.Scene {
               break;
             }
             case 'boss_ultimate_unleashed': {
-              const phaseChangedBeforeUlt = phaseChangedIdx >= 0 && phaseChangedIdx < evIdx;
+              const precedingPhaseEv = findNearestPrecedingPhaseEntry(evIdx)?.ev;
+              const phaseChangedBeforeUlt = precedingPhaseEv !== undefined;
               const archId =
                 state.battle?.bossState?.archetypeId ??
-                (phaseChangedEv?.type === 'boss_phase_changed'
-                  ? phaseChangedEv.archetypeId
+                precedingPhaseEv?.archetypeId ??
+                (firstPhaseChangedEv?.type === 'boss_phase_changed'
+                  ? firstPhaseChangedEv.archetypeId
                   : undefined) ??
                 prevBattleView?.bossStage?.archetypeId ??
                 (ev.ultimateId === 'brazier_cataclysm'
@@ -8973,24 +9032,23 @@ export class ExploreScene extends Phaser.Scene {
                       : 'f3_abyss');
               const phase =
                 ev.phase ??
-                (phaseChangedEv?.type === 'boss_phase_changed'
-                  ? phaseChangedBeforeUlt
-                    ? phaseChangedEv.toPhase
-                    : phaseChangedEv.fromPhase
-                  : (state.battle?.bossState?.phase ??
-                    prevBattleView?.bossStage?.phase ??
-                    (ev.ultimateId === 'brazier_cataclysm'
-                      ? ev.element === 'earth'
-                        ? 3
-                        : ev.element === 'fire'
-                          ? 2
-                          : 1
-                      : 1)));
+                (precedingPhaseEv !== undefined
+                  ? precedingPhaseEv.toPhase
+                  : firstPhaseChangedEv?.type === 'boss_phase_changed'
+                    ? firstPhaseChangedEv.fromPhase
+                    : (state.battle?.bossState?.phase ??
+                      prevBattleView?.bossStage?.phase ??
+                      (ev.ultimateId === 'brazier_cataclysm'
+                        ? ev.element === 'earth'
+                          ? 3
+                          : ev.element === 'fire'
+                            ? 2
+                            : 1
+                        : 1)));
               const ultTargetRow =
                 ev.targetRow ??
                 (phaseChangedBeforeUlt &&
-                phaseChangedEv?.type === 'boss_phase_changed' &&
-                phaseChangedEv.toPhase === 2 &&
+                precedingPhaseEv.toPhase === 2 &&
                 archId === 'f3_fume'
                   ? ('all' as const)
                   : (prevBattleView?.bossStage?.charge?.targetRow ??
@@ -9044,9 +9102,13 @@ export class ExploreScene extends Phaser.Scene {
                 (slot0Occupied
                   ? BATTLE_STAGE_SLOTS.foeBackSlots[1]
                   : BATTLE_STAGE_SLOTS.foeBackSlots[0]);
+              const nearestSummonPhase = findNearestPrecedingPhaseEntry(evIdx);
+              const nearestSummonPhaseDelayMs =
+                nearestSummonPhase !== null ? (phaseDelayByEvIdx.get(nearestSummonPhase.index) ?? 0) : 0;
               const summonDelayMs = Math.max(
                 resolveBossCeremonyDelayMs(ev.bossUid),
                 lastBossInterruptDelayMs,
+                nearestSummonPhaseDelayMs,
               );
               const summonPayload = {
                 speciesName: sp?.name ?? ev.speciesId,
@@ -9066,15 +9128,27 @@ export class ExploreScene extends Phaser.Scene {
             }
             case 'boss_element_shifted': {
               if (state.phase === 'gameover') break;
-              const shiftDelayMs = Math.max(
+              const nearestShiftPhase = findNearestPrecedingPhaseEntry(evIdx);
+              const matchedPhaseDelayMs =
+                nearestShiftPhase !== null ? (phaseDelayByEvIdx.get(nearestShiftPhase.index) ?? 0) : 0;
+              const baseShiftDelayMs = Math.max(
                 resolveBossCeremonyDelayMs(ev.bossUid),
                 lastBossInterruptDelayMs,
+                matchedPhaseDelayMs,
               );
+              const shiftDelayMs =
+                lastShiftCeremonyDelayMs >= 0 && baseShiftDelayMs <= lastShiftCeremonyDelayMs
+                  ? lastShiftCeremonyDelayMs + SEQUENTIAL_BOSS_CEREMONY_STAGGER_MS
+                  : baseShiftDelayMs;
+              lastShiftCeremonyDelayMs = shiftDelayMs;
+              const shiftSeedSalt =
+                shiftCeremonyCount > 0 ? Math.imul(shiftCeremonyCount, 0x9e3779b9) : 0;
+              shiftCeremonyCount += 1;
               const shiftPayload = {
                 fromElement: ev.fromElement,
                 toElement: ev.toElement,
                 bossPos: BATTLE_STAGE_SLOTS.foeFront,
-                seed: (state.seed ^ state.tick) >>> 0,
+                seed: (state.seed ^ state.tick ^ shiftSeedSalt) >>> 0,
               };
               this.scheduleBossCeremony(shiftDelayMs, () => {
                 this.bossStageDirector.triggerElementShift(shiftPayload);
@@ -9111,10 +9185,7 @@ export class ExploreScene extends Phaser.Scene {
                   ? Math.max(maxDefeatDelayMs, bindSuccessDelayMs)
                   : maxDefeatDelayMs;
               const defeatPayload = {
-                isFinalBoss:
-                  ev.floor >= state.maxFloors ||
-                  meta.maxPhases === 3 ||
-                  ev.archetypeId === 'f5_warden_brazier',
+                isFinalBoss: ev.floor >= state.maxFloors,
                 archetypeId: ev.archetypeId,
                 maxPhases: meta.maxPhases,
                 outcome: ev.outcome,

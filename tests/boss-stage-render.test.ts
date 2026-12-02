@@ -336,7 +336,7 @@ describe('Boss Stage Presentation (`f3_abyss`, `f3_kiln`, & `f3_fume` Floor 3 bo
     expect(allTexts).toContain('浊渊唤潮');
     expect(allTexts).toContain('淤蚀兽');
     expect(allTexts).toContain('打断成功 · 反噬 -12 · 易伤 +1');
-    expect(allTexts).toContain('大招倾泻');
+    expect(allTexts).toContain('绝技倾泻');
     expect(allTexts).toContain('镇守伏诛');
     assertArtCompliance(recN);
     normal.update(2000);
@@ -793,13 +793,13 @@ describe('Boss Stage Presentation (`f3_abyss`, `f3_kiln`, & `f3_fume` Floor 3 bo
     dir.update(200);
     const earlyRec = createMockCanvas();
     dir.drawOverlay(earlyRec.ctx, 1280, 720);
-    expect(earlyRec.texts.some((t) => t.text.includes('大招倾泻'))).toBe(false);
+    expect(earlyRec.texts.some((t) => t.text.includes('绝技倾泻'))).toBe(false);
     expect(dir.getShakeOffset()).toEqual({ x: 0, y: 0 });
 
     dir.update(350); // total 550ms -> 150ms into the 760ms ceremony
     const liveRec = createMockCanvas();
     dir.drawOverlay(liveRec.ctx, 1280, 720);
-    expect(liveRec.texts.some((t) => t.text.includes('大招倾泻'))).toBe(true);
+    expect(liveRec.texts.some((t) => t.text.includes('绝技倾泻'))).toBe(true);
     expect(Math.hypot(dir.getShakeOffset().x, dir.getShakeOffset().y)).toBeGreaterThan(0);
 
     dir.update(400); // total 950ms -> 550ms into ceremony (still readable!)
@@ -1177,7 +1177,7 @@ describe('Boss Stage Presentation (`f3_abyss`, `f3_kiln`, & `f3_fume` Floor 3 bo
       const recUnleashCombo = createMockCanvas();
       scene.bossStageDirector.drawOverlay(recUnleashCombo.ctx, 1280, 720);
       const uShift = recUnleashCombo.texts.find((t) => t.text === '五行转相 · 土→火（改惧水）');
-      const uUlt = recUnleashCombo.texts.find((t) => t.text.includes('大招倾泻'));
+      const uUlt = recUnleashCombo.texts.find((t) => t.text.includes('绝技倾泻'));
       const uPhase = recUnleashCombo.texts.find((t) => t.text.includes('开窑焚火'));
       expect(uShift && uUlt && uPhase).toBeTruthy();
       const uShiftTop = uShift!.y - 14;
@@ -2036,7 +2036,7 @@ describe('Boss Stage Presentation (`f3_abyss`, `f3_kiln`, & `f3_fume` Floor 3 bo
         dir.drawOverlay(rec.ctx, w, h);
         const shiftText = rec.texts.find((t) => t.text === expectedText);
         const phaseText = rec.texts.find((t) => t.text.includes(title));
-        const ultText = rec.texts.find((t) => t.text.includes('大招倾泻'));
+        const ultText = rec.texts.find((t) => t.text.includes('绝技倾泻'));
         expect(shiftText).toBeDefined();
         expect(phaseText).toBeDefined();
         expect(ultText).toBeDefined();
