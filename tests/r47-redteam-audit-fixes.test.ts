@@ -893,4 +893,172 @@ describe('[R47-5][P1] ExploreScene sparse party.members alignment in requestAtte
       scene.dispose();
     }
   });
+
+  it('end-to-end unmocked ExploreScene + real step() replaces exact selected slot (m2 at raw idx 2, m3 at raw idx 3) on [null, m1, m2, m3] and never turns raw null-hole idx 0 into codex-only', () => {
+    const findElement = (
+      root: FakeElement,
+      predicate: (el: FakeElement) => boolean,
+    ): FakeElement | null => {
+      if (predicate(root)) return root;
+      for (const child of root.children) {
+        const found = findElement(child, predicate);
+        if (found !== null) return found;
+      }
+      return null;
+    };
+
+    const buildGuaranteedSparseBattle = (): {
+      readonly state: RunState;
+      readonly m1Uid: string;
+      readonly m2Uid: string;
+      readonly m3Uid: string;
+    } => {
+      for (let seed = 47600; seed < 47680; seed += 1) {
+        const base = makeBattleWithSparseParty(
+          seed,
+          ['echo_eave', 'corrode_moss', 'ember_candle'],
+          ([m1, m2, m3]) => ({
+            members: [
+              null,
+              { ...m1!, row: 'front' },
+              { ...m2!, row: 'back', hp: 10 },
+              { ...m3!, row: 'back', hp: m3!.maxHp },
+            ],
+            activeIndex: 1,
+          }),
+        );
+        const boostedEnemy = {
+          ...base.battle!.enemies[0]!,
+          hp: 1,
+          weakness: 3,
+          hostility: 0,
+        };
+        const candidate: RunState = {
+          ...base,
+          floorHostility: 0,
+          battle: {
+            ...base.battle!,
+            enemies: [boostedEnemy],
+            pactTargetUid: boostedEnemy.uid,
+            pactFactors: {
+              ...base.battle!.pactFactors!,
+              weakness: 3,
+              hostility: 0,
+              chanceBp: 9500,
+              conditionMet: true,
+            },
+          },
+        };
+        const probe = step(
+          candidate,
+          { type: 'attempt_pact', targetIndex: 0, replaceSlotIndex: -1 },
+          CONTENT_PACK,
+        );
+        if (probe.lastEvents.some((ev) => ev.type === 'pact_resolved' && ev.succeeded)) {
+          return {
+            state: candidate,
+            m1Uid: candidate.party.members[1]!.uid,
+            m2Uid: candidate.party.members[2]!.uid,
+            m3Uid: candidate.party.members[3]!.uid,
+          };
+        }
+      }
+      throw new Error('Failed to find deterministic guaranteed-success pact seed');
+    };
+
+    const { state: sparseState, m1Uid, m2Uid, m3Uid } = buildGuaranteedSparseBattle();
+
+    // Case 1: Click m2 (raw slotIndex 2) in real pactReplaceModal -> real dispatch -> real step() replaces m2, keeping [m1, recruited, m3]
+    activeEnv = installTestEnv('?new=1&seed=47601');
+    const sceneForM2 = new ExploreScene({
+      uiContainer: activeEnv.host as unknown as HTMLElement,
+    }) as unknown as ExploreSceneInternals;
+    sceneForM2.create();
+    try {
+      sceneForM2.runState = sparseState;
+      sceneForM2.selectedTargetIndex = 0;
+      sceneForM2.hasManualTargetSelection = false;
+      sceneForM2.refreshViewModel();
+
+      sceneForM2.requestAttemptPact();
+      expect(sceneForM2.pactReplaceModal?.isOpen()).toBe(true);
+
+      const slotsGrid = findElement(activeEnv.host, (el) =>
+        el.className.includes('nc-pact-replace-slots'),
+      );
+      expect(slotsGrid).not.toBeNull();
+      const m2Btn = findElement(
+        slotsGrid!,
+        (el) => el.tagName === 'BUTTON' && el.dataset.slotIndex === '2',
+      );
+      expect(m2Btn).not.toBeNull();
+
+      const clickEntry = slotsGrid!.listeners.find((l) => l.type === 'click');
+      expect(clickEntry).toBeDefined();
+      clickEntry!.listener({ target: m2Btn });
+
+      const afterM2 = sceneForM2.runState!;
+      expect(afterM2.lastEvents.some((ev) => ev.type === 'pact_resolved' && ev.succeeded)).toBe(true);
+      expect(afterM2.party.members).toHaveLength(3);
+      expect(afterM2.party.members[0]!.uid).toBe(m1Uid);
+      expect(afterM2.party.members[1]!.speciesId).toBe('seal_stele');
+      expect(afterM2.party.members[2]!.uid).toBe(m3Uid);
+    } finally {
+      sceneForM2.dispose();
+      activeEnv.restore();
+      activeEnv = null;
+    }
+
+    // Case 2: Click m3 (raw slotIndex 3) in real pactReplaceModal -> real dispatch -> real step() replaces m3, keeping [m1, m2, recruited]
+    activeEnv = installTestEnv('?new=1&seed=47602');
+    const sceneForM3 = new ExploreScene({
+      uiContainer: activeEnv.host as unknown as HTMLElement,
+    }) as unknown as ExploreSceneInternals;
+    sceneForM3.create();
+    try {
+      sceneForM3.runState = sparseState;
+      sceneForM3.selectedTargetIndex = 0;
+      sceneForM3.hasManualTargetSelection = false;
+      sceneForM3.refreshViewModel();
+
+      sceneForM3.requestAttemptPact();
+      expect(sceneForM3.pactReplaceModal?.isOpen()).toBe(true);
+
+      const slotsGrid = findElement(activeEnv.host, (el) =>
+        el.className.includes('nc-pact-replace-slots'),
+      );
+      expect(slotsGrid).not.toBeNull();
+      const m3Btn = findElement(
+        slotsGrid!,
+        (el) => el.tagName === 'BUTTON' && el.dataset.slotIndex === '3',
+      );
+      expect(m3Btn).not.toBeNull();
+
+      const clickEntry = slotsGrid!.listeners.find((l) => l.type === 'click');
+      expect(clickEntry).toBeDefined();
+      clickEntry!.listener({ target: m3Btn });
+
+      const afterM3 = sceneForM3.runState!;
+      expect(afterM3.lastEvents.some((ev) => ev.type === 'pact_resolved' && ev.succeeded)).toBe(true);
+      expect(afterM3.party.members).toHaveLength(3);
+      expect(afterM3.party.members[0]!.uid).toBe(m1Uid);
+      expect(afterM3.party.members[1]!.uid).toBe(m2Uid);
+      expect(afterM3.party.members[2]!.speciesId).toBe('seal_stele');
+    } finally {
+      sceneForM3.dispose();
+    }
+
+    // Case 3: Raw null-hole index 0 passed directly to step() falls back to engine default slot (m2), NOT codex-only (-1)
+    const afterNullHoleIdx = step(
+      sparseState,
+      { type: 'attempt_pact', targetIndex: 0, replaceSlotIndex: 0 },
+      CONTENT_PACK,
+    );
+    expect(
+      afterNullHoleIdx.lastEvents.some((ev) => ev.type === 'pact_resolved' && ev.succeeded),
+    ).toBe(true);
+    expect(afterNullHoleIdx.party.members).toHaveLength(3);
+    expect(afterNullHoleIdx.party.members.some((m) => m.speciesId === 'seal_stele')).toBe(true);
+    expect(afterNullHoleIdx.party.members[0]!.uid).toBe(m1Uid);
+  });
 });
