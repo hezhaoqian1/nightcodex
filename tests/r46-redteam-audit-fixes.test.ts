@@ -33,6 +33,7 @@ import {
   dischargePendingEcho,
   executeStructuredSkillEffects,
 } from '../src/sim/battle/effects';
+import { BOSS_ARCHETYPE_REGISTRY } from '../src/sim/boss/registry';
 import {
   STATUS_EMBER,
   STATUS_PENDING_ECHO,
@@ -889,16 +890,19 @@ describe('R46 Red-Team Audit Fixes (R46-1, R46-3, R46-4, R46-5) & R45 Tamper Tig
         ],
       }));
 
+      const expectedShieldGain =
+        BOSS_ARCHETYPE_REGISTRY.f3_abyss?.phaseTransitions.find((t) => t.phase === 2)?.shieldGain ??
+        88;
       expect(entered.battle?.turn).toBe(1);
       expect(entered.battle?.bossState?.phase).toBe(2);
-      expect(entered.battle!.enemies[0]!.shield).toBeGreaterThanOrEqual(96);
+      expect(entered.battle!.enemies[0]!.shield).toBeGreaterThanOrEqual(expectedShieldGain);
 
       // Legitimate save still passes
       const memOk = new MemoryStorage();
       expect(saveRunState(entered, memOk).ok).toBe(true);
       expect(loadRunSave(memOk).status).toBe('ok');
 
-      // Forged shield below turn1Phase2Tr.shieldGain (96 for f3_abyss) MUST FAIL
+      // Forged shield below turn1Phase2Tr.shieldGain MUST FAIL
       const strippedShieldState: RunState = {
         ...entered,
         battle: {
@@ -910,21 +914,22 @@ describe('R46 Red-Team Audit Fixes (R46-1, R46-3, R46-4, R46-5) & R45 Tamper Tig
       };
       expect(
         saveRunState(strippedShieldState, new MemoryStorage()).ok,
-        'Turn-1 Phase-2 save with bossEnemy.shield < shieldGain (0 < 96) must be rejected',
+        `Turn-1 Phase-2 save with bossEnemy.shield < shieldGain (0 < ${expectedShieldGain}) must be rejected`,
       ).toBe(false);
 
+      const partialShield = Math.max(0, expectedShieldGain - 1);
       const partialShieldState: RunState = {
         ...entered,
         battle: {
           ...entered.battle!,
           enemies: entered.battle!.enemies.map((e, idx) =>
-            idx === 0 ? { ...e, shield: 95 } : e,
+            idx === 0 ? { ...e, shield: partialShield } : e,
           ),
         },
       };
       expect(
         saveRunState(partialShieldState, new MemoryStorage()).ok,
-        'Turn-1 Phase-2 save with bossEnemy.shield === 95 (< 96) must be rejected',
+        `Turn-1 Phase-2 save with bossEnemy.shield === ${partialShield} (< ${expectedShieldGain}) must be rejected`,
       ).toBe(false);
 
       // Forged fromPhase !== 1 (e.g. fromPhase: 2, toPhase: 2) MUST FAIL
