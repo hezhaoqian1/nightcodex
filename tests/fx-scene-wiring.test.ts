@@ -5010,6 +5010,7 @@ describe('ExploreScene FX/Audio/StatusAura Wiring & Audit Fixes (P1-3.1, P2-1.2,
       scene.triggerFeedbackForStep(
         {
           ...runBase,
+          eliteTrialMode: true,
           tick: 104,
           phase: 'explore',
           lastEvents: [
@@ -5025,6 +5026,7 @@ describe('ExploreScene FX/Audio/StatusAura Wiring & Audit Fixes (P1-3.1, P2-1.2,
       scene.triggerFeedbackForStep(
         {
           ...runBase,
+          eliteTrialMode: true,
           tick: 105,
           phase: 'explore',
           lastEvents: [
@@ -5040,6 +5042,7 @@ describe('ExploreScene FX/Audio/StatusAura Wiring & Audit Fixes (P1-3.1, P2-1.2,
       const prevNoRelic = { ...runBase, phase: 'explore' as const, relics: [] };
       const nextTrialRelic: RunState = {
         ...runBase,
+        eliteTrialMode: true,
         tick: 106,
         phase: 'explore',
         relics: [{ id: firstRelic.id, active: true, charges: 0, maxCharges: null, triggeredCount: 0 }],

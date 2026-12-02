@@ -33,6 +33,7 @@ export interface BossPhaseTransitionSpec {
   readonly phase: 2 | 3;
   readonly shieldGain: number;
   readonly spdDelta: number;
+  readonly defDelta?: number;
   readonly cleanseDebuffs: boolean;
   readonly shiftElementTo?: Element;
   readonly selfEmberGain?: number;
@@ -83,7 +84,7 @@ const F3_ABYSS_SPEC: BossArchetypeSpec = {
       basePower: 210,
       pierceShield: false,
       chargeTurns: 2,
-      chargeShieldGain: 36,
+      chargeShieldGain: 32,
       chargeCadenceTurns: 2,
       firstChargeTurn: 1,
       interruptKinds: ['shield_break'],
@@ -97,8 +98,9 @@ const F3_ABYSS_SPEC: BossArchetypeSpec = {
   phaseTransitions: [
     {
       phase: 2,
-      shieldGain: 96,
+      shieldGain: 88,
       spdDelta: 1,
+      defDelta: 8,
       cleanseDebuffs: true,
       summon: {
         speciesId: 'corrode_silt',
@@ -158,7 +160,8 @@ const F3_KILN_SPEC: BossArchetypeSpec = {
     {
       phase: 2,
       shieldGain: 22,
-      spdDelta: 6,
+      spdDelta: 9,
+      defDelta: 24,
       cleanseDebuffs: true,
       shiftElementTo: 'fire',
       selfEmberGain: 2,
@@ -178,7 +181,7 @@ const F3_FUME_SPEC: BossArchetypeSpec = {
       ultimateId: 'fume_blight',
       element: 'fire',
       targetRow: 'back',
-      basePower: 96,
+      basePower: 140,
       pierceShield: false,
       chargeTurns: 2,
       chargeShieldGain: 30,
@@ -196,7 +199,7 @@ const F3_FUME_SPEC: BossArchetypeSpec = {
       ultimateId: 'fume_blight',
       element: 'fire',
       targetRow: 'all',
-      basePower: 260,
+      basePower: 280,
       pierceShield: false,
       chargeTurns: 2,
       chargeShieldGain: 32,
@@ -216,6 +219,7 @@ const F3_FUME_SPEC: BossArchetypeSpec = {
       phase: 2,
       shieldGain: 58,
       spdDelta: 1,
+      defDelta: 8,
       cleanseDebuffs: true,
       summon: {
         speciesId: 'corrode_moss',

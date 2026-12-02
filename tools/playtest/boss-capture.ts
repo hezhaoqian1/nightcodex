@@ -30,7 +30,7 @@ const CAPTURE_BOSS_PROFILES: Readonly<Record<CaptureBossId, CaptureBossProfile>>
   },
   f3_kiln: {
     id: 'f3_kiln', leadSpeciesId: 'ember_kiln',
-    party: [{ speciesId: 'echo_eave' }, { speciesId: 'corrode_moss' }, { speciesId: 'seal_jade' }],
+    party: [{ speciesId: 'echo_eave' }, { speciesId: 'echo_well' }, { speciesId: 'seal_jade' }],
     openerSpeciesId: 'echo_eave', exploreLeadSpeciesId: 'seal_jade',
     requireSummon: false, expectedSummonSpeciesId: null, requireElementShift: true, shotPrefix: 'boss-f3-kiln',
   },

@@ -649,17 +649,20 @@ export function applyBossPhaseTransitionIfNeeded(
 
   const targetShield = clampNonNegInt(transition.shieldGain, MAX_SAFE_BOSS_STAT);
   const spdDelta = clampNonNegInt(transition.spdDelta, MAX_SAFE_BOSS_STAT);
+  const defDelta = clampNonNegInt(transition.defDelta ?? 0, MAX_SAFE_BOSS_STAT);
   const nextBossShield =
     existingCharge !== null && carriedCharge === null
       ? Math.min(MAX_SAFE_BOSS_STAT, targetShield)
       : Math.min(MAX_SAFE_BOSS_STAT, Math.max(updatedBoss.shield, targetShield));
   const nextBossSpd = Math.min(MAX_SAFE_BOSS_STAT, updatedBoss.spd + spdDelta);
+  const nextBossDef = Math.min(MAX_SAFE_BOSS_STAT, updatedBoss.def + defDelta);
   const actualSpdDelta = nextBossSpd - updatedBoss.spd;
 
   updatedBoss = {
     ...updatedBoss,
     shield: nextBossShield,
     spd: nextBossSpd,
+    def: nextBossDef,
   };
 
   let elementShiftEvent: BossSimEvent | null = null;

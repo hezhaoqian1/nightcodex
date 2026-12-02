@@ -694,14 +694,14 @@ describe('R58-B Top-3 #2: 720p vertical headroom reclaim in Codex right detail p
     expect(harvestRules720[harvestRules720.length - 1]).toMatch(/padding:\s*3px\s+14px/);
     expect(harvestRules720[harvestRules720.length - 1]).toMatch(/gap:\s*2px/);
 
-    // Final cascading .nc-basecamp-loadout-chips bumps cap from 68px to 82px (preserving R55 first-match 68px rule)
+    // Final cascading .nc-basecamp-loadout-chips bumps cap from 68px to 114px (R60-A Pain Point #3: 5 full rows / 10 starting relics unclipped, preserving R55 first-match 68px rule)
     const chipsRules720 = extractAllRuleBlocks(baseCamp720, '.nc-basecamp-loadout-chips');
     expect(chipsRules720.length).toBeGreaterThanOrEqual(2);
     const effectiveCap720 = Number.parseInt(
       /max-height:\s*(\d+)px/.exec(chipsRules720[chipsRules720.length - 1] ?? '')?.[1] ?? '0',
       10,
     );
-    expect(effectiveCap720).toBe(82);
+    expect(effectiveCap720).toBe(114);
 
     // <= 680px (1024x640 Base Camp block) AND <= 660px both keep strict 66px cap
     const blocks1120 = extractAllMediaBlocks(
@@ -716,15 +716,15 @@ describe('R58-B Top-3 #2: 720p vertical headroom reclaim in Codex right detail p
     const combined660 = blocks660.map((b) => b.body).join('\n');
     expect(combined660).toMatch(/\.nc-basecamp-loadout-chips\s*\{[^}]*max-height:\s*66px/);
 
-    // Exact 1280x720 3-row geometry proof:
-    // 3 full CJK relic chip rows (3 * 24px + 2 * 2px row-gap + 2px pad = 78px) fit completely inside 82px!
-    // Squad column total with 82px cap: 472 + (82 - 42) = 512px <= 515px < 552px available body height (+40px margin).
-    const threeFullRowsH = 3 * 24 + 2 * 2 + 2; // 78px
-    expect(threeFullRowsH).toBeLessThanOrEqual(effectiveCap720);
+    // Exact 1280x720 5-row geometry proof:
+    // 5 full 20px CJK relic chip rows (5 * 20px + 4 * 2px row-gap + 2px pad = 110px) fit completely inside 114px!
+    // Squad column total with 114px cap: 472 + (114 - 42) = 544px <= 552 - 8px available body height (+8px margin).
+    const fiveFullRowsH = 5 * 20 + 4 * 2 + 2; // 110px
+    expect(fiveFullRowsH).toBeLessThanOrEqual(effectiveCap720);
     const compactedBodyAvailableH = 548 + 4; // 552px after harvest 4px compaction
-    const expandedSquadH = 472 + (effectiveCap720 - 42); // 512px
-    expect(expandedSquadH).toBeLessThanOrEqual(515);
-    expect(compactedBodyAvailableH - expandedSquadH).toBeGreaterThanOrEqual(40);
+    const expandedSquadH = 472 + (effectiveCap720 - 42); // 544px
+    expect(expandedSquadH).toBeLessThanOrEqual(compactedBodyAvailableH - 8);
+    expect(compactedBodyAvailableH - expandedSquadH).toBeGreaterThanOrEqual(8);
   });
 });
 

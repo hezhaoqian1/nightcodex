@@ -399,10 +399,10 @@ describe('Floor 3 boss f3_abyss E2E combat loop & save validation', () => {
       charge: null,
     });
 
-    // Boss HP clamped at exactly 29 HP, no premature unit_fainted on boss, refresh-capped 96 shield, spd 15 -> 16.
+    // Boss HP clamped at exactly 29 HP, no premature unit_fainted on boss, refresh-capped 88 shield, spd 15 -> 16.
     const bossP2 = phase2State.battle!.enemies[0]!;
     expect(bossP2.hp).toBe(29);
-    expect(bossP2.shield).toBe(96);
+    expect(bossP2.shield).toBe(88);
     expect(bossP2.spd).toBe(16);
     expect(
       phase2State.lastEvents.some(
@@ -427,7 +427,7 @@ describe('Floor 3 boss f3_abyss E2E combat loop & save validation', () => {
       archetypeId: 'f3_abyss',
       fromPhase: 1,
       toPhase: 2,
-      shieldGained: 96,
+      shieldGained: 88,
       spdDelta: 1,
     });
 
@@ -626,6 +626,17 @@ describe('Floor 3 boss f3_abyss E2E combat loop & save validation', () => {
     expect(add0.hp).toBeGreaterThan(0);
 
     // Prepare Phase 2 state where corrode_abyss meets min_weakness (3) with 95% pact chance and living corrode_rust add.
+    const summonedSiltP2 = {
+      ...add0,
+      uid: 'enemy_summon_1_deadbeef',
+      speciesId: 'corrode_silt',
+      element: 'water' as const,
+      clan: 'corrode' as const,
+      row: 'back' as const,
+      hp: 0,
+      shield: 0,
+      powerScaleBp: Math.max(1000, Math.floor(((boss0.powerScaleBp ?? 10000) * 7200 + 5000) / 10000)),
+    };
     let afterPact: RunState | null = null;
     for (let lane = 1; lane <= 32; lane += 1) {
       const pactReady: RunState = {
@@ -634,10 +645,11 @@ describe('Floor 3 boss f3_abyss E2E combat loop & save validation', () => {
         floorHostility: 0,
         battle: {
           ...start.battle!,
-          bossState: { ...start.battle!.bossState!, phase: 2, charge: null },
+          bossState: { ...start.battle!.bossState!, phase: 2, summonCount: 1, charge: null },
           enemies: [
-            { ...boss0, hp: Math.floor(boss0.maxHp / 2), weakness: 5, hostility: 0, shield: 0 },
+            { ...boss0, hp: Math.floor(boss0.maxHp / 2), spd: boss0.spd + 1, def: boss0.def + 8, weakness: 5, hostility: 0, shield: 0 },
             { ...add0, hp: 10, shield: 0 },
+            summonedSiltP2,
           ],
         },
       };
@@ -1552,10 +1564,21 @@ describe('Floor 3 boss f3_abyss E2E combat loop & save validation', () => {
           floorHostility: 0,
           battle: {
             ...abyssSeedBundle.state.battle!,
-            bossState: { ...abyssSeedBundle.state.battle!.bossState!, phase: 2, charge: null },
+            bossState: { ...abyssSeedBundle.state.battle!.bossState!, phase: 2, summonCount: 1, charge: null },
             enemies: [
-              { ...startBoss, hp: Math.floor(startBoss.maxHp / 2), weakness: 5, hostility: 0, shield: 0 },
+              { ...startBoss, hp: Math.floor(startBoss.maxHp / 2), spd: startBoss.spd + 1, def: startBoss.def + 8, weakness: 5, hostility: 0, shield: 0 },
               { ...startAdd, hp: 10, shield: 0 },
+              {
+                ...startAdd,
+                uid: 'enemy_summon_1_cafe0001',
+                speciesId: 'corrode_silt',
+                element: 'water' as const,
+                clan: 'corrode' as const,
+                row: 'back' as const,
+                hp: 0,
+                shield: 0,
+                powerScaleBp: Math.max(1000, Math.floor(((startBoss.powerScaleBp ?? 10000) * 7200 + 5000) / 10000)),
+              },
             ],
           },
         },

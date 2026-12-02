@@ -596,6 +596,9 @@ export class BossStageDirector {
     if (this.isStaleBanner(this.unleash)) {
       this.unleash.active = false; this.unleash.flashPending = false; this.unleash.shakePending = false;
     }
+    if (this.isStaleBanner(this.phase)) this.phase.active = false;
+    if (this.isStaleBanner(this.elemShift)) this.elemShift.active = false;
+    if (this.isStaleBanner(this.summon)) this.summon.active = false;
   }
 
   private isStaleBanner(sl: Slot): boolean {

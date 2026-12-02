@@ -3450,6 +3450,7 @@ describe('Guard #5 (8a01bd4 + 1e7d5cf + 9498a1e): World isCorridor pillar exclus
       playerX: number,
       diagFog: FogState,
       explicitCorridorPinch?: boolean,
+      symmetricDiagonalProbe = false,
     ): DungeonRenderView => {
       const cells: DungeonRenderCell[] = [];
       for (let y = 0; y < height; y += 1) {
@@ -3459,7 +3460,15 @@ describe('Guard #5 (8a01bd4 + 1e7d5cf + 9498a1e): World isCorridor pillar exclus
           const isPillar = x === 9 && y === 2;
           // True solid-walled straight horizontal corridor at (4,1) between wall (4,0) and 3-wide solid wall (3..5,2)
           const isSolidCorrWall = y === 2 && x >= 3 && x <= 5;
-          const fog: FogState = x === 10 && y === 2 ? diagFog : 'visible';
+          const fog: FogState = symmetricDiagonalProbe
+            ? (x === 8 || x === 10) && y === 2
+              ? diagFog
+              : x === 9 && y === 3
+                ? 'hidden'
+                : 'visible'
+            : x === 10 && y === 2
+              ? diagFog
+              : 'visible';
           const isPinch = x === 9 && y === 1;
           cells.push({
             x,
@@ -3590,9 +3599,12 @@ describe('Guard #5 (8a01bd4 + 1e7d5cf + 9498a1e): World isCorridor pillar exclus
     expect(explicitTruePinchOps).not.toEqual(roomRef.ops);
 
     // 2. Full cold redraw vs incremental StaticDungeonCache parity on simultaneous hasShift scroll + diagonal reveal
-    const viewStart = buildPillarView(8, 'hidden');
-    const viewShiftReveal = buildPillarView(11, 'visible');
-    const viewShiftHidden = buildPillarView(11, 'hidden');
+    // Keep (9,3) hidden and toggle both diagonal neighbors (8,2) & (10,2) of (9,1) with `diagFog` so
+    // `diagFog='hidden'` is visually indistinguishable from a solid corridor wall (compatible with both
+    // pre- and post-`3028c47` side-peek heuristics) while strictly exercising diagonal-only cache invalidation.
+    const viewStart = buildPillarView(8, 'hidden', undefined, true);
+    const viewShiftReveal = buildPillarView(11, 'visible', undefined, true);
+    const viewShiftHidden = buildPillarView(11, 'hidden', undefined, true);
     const originX11 = Math.round(VIEWPORT.width * 0.5 - (11 + 0.5) * tileSize) + pad;
 
     disposeTileCaches();

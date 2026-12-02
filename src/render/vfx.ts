@@ -778,6 +778,15 @@ const CALLOUT_ELEMENT_EMBLEM_OPTS: Readonly<Record<ElementId, EmblemOptions>> = 
   fire: { color: ELEMENT_COLORS.fire },
   earth: { color: ELEMENT_COLORS.earth },
 };
+const STATUS_COLOR_MAP: readonly (readonly [string, string])[] = [
+  ['蚀', PALETTE.clanCorrode],
+  ['印', PALETTE.amberBright],
+  ['余响', PALETTE.clanEcho],
+  ['鸣', PALETTE.clanEcho],
+  ['烬', PALETTE.clanEmber],
+  ['易', PALETTE.dangerCoral],
+  ['封', PALETTE.dangerCoral],
+];
 
 function setLineDashSafe(ctx: CanvasRenderingContext2D, segments: number[]): void {
   if (typeof ctx.setLineDash === 'function') {
@@ -2337,16 +2346,33 @@ export class BattleVfxDirector {
 
   public setReducedMotion(enabled: boolean): void {
     this.reducedMotion = enabled === true;
-    if (this.reducedMotion && this.activeParticleCount > 0) {
-      for (let i = 0; i < this.particleCapacity; i++) {
-        const slot = this.particles[i];
-        if (slot !== undefined) {
-          slot.active = false;
-          slot.ageMs = 0;
+    if (this.reducedMotion) {
+      this.hitstopRemainingMs = 0;
+      this.pendingHitstops.length = 0;
+      this.hitFlashes.length = 0;
+      // Drop queued future shakes immediately while keeping already-started shakes
+      // non-destructively muted until the next reduced-motion frame tick (preserving
+      // same-frame setReducedMotion(true)->setReducedMotion(false) toggle parity).
+      let shakeWrite = 0;
+      for (let i = 0; i < this.shakes.length; i += 1) {
+        const s = this.shakes[i];
+        if (s !== undefined && s.ageMs >= 0) {
+          this.shakes[shakeWrite] = s;
+          shakeWrite += 1;
         }
       }
-      this.activeParticleCount = 0;
-      this.particleCursor = 0;
+      this.shakes.length = shakeWrite;
+      if (this.activeParticleCount > 0) {
+        for (let i = 0; i < this.particleCapacity; i++) {
+          const slot = this.particles[i];
+          if (slot !== undefined) {
+            slot.active = false;
+            slot.ageMs = 0;
+          }
+        }
+        this.activeParticleCount = 0;
+        this.particleCursor = 0;
+      }
     }
   }
 
@@ -2688,7 +2714,7 @@ export class BattleVfxDirector {
         this.triggerHeal(event, targetPos, rng, safeDelay);
         break;
       case 'swap':
-        this.triggerSwap(event, sourcePos, targetPos, rng, safeDelay);
+        this.triggerSwap(event, sourcePos, targetPos, rng, safeDelay, element);
         break;
       case 'bind_attempt':
         this.triggerBindAttempt(event, targetPos, ctx?.bindChancePct, rng);
@@ -2779,7 +2805,11 @@ export class BattleVfxDirector {
     const simDtMs = this.computeUnfrozenDurationMs(0, realDtMs);
 
     this.advanceHitFlashes(realDtMs, frameStartClockMs);
-    this.advanceTimedList(this.shakes, realDtMs);
+    if (this.reducedMotion) {
+      this.shakes.length = 0;
+    } else {
+      this.advanceTimedList(this.shakes, realDtMs);
+    }
     this.advanceCallouts(realDtMs);
     if (this.calloutBudgetDirty) {
       this.enforceVisibleCalloutBudget();
@@ -5147,19 +5177,17 @@ export class BattleVfxDirector {
         ? Math.max(1, Math.round(event.value))
         : 1;
     const customLabel = event.label?.trim() ?? '';
-    const statusColorMap: readonly [string, string][] = [
-      ['蚀', PALETTE.clanCorrode],
-      ['印', PALETTE.amberBright],
-      ['余响', PALETTE.clanEcho],
-      ['鸣', PALETTE.clanEcho],
-      ['烬', PALETTE.clanEmber],
-      ['易', PALETTE.dangerCoral],
-      ['封', PALETTE.dangerCoral],
-    ];
-    const matchedStatus = statusColorMap.find(([prefix]) => customLabel.startsWith(prefix));
-    const isWeakness = matchedStatus === undefined;
+    let matchedStatusColor: string | undefined;
+    for (let i = 0; i < STATUS_COLOR_MAP.length; i += 1) {
+      const entry = STATUS_COLOR_MAP[i]!;
+      if (customLabel.startsWith(entry[0])) {
+        matchedStatusColor = entry[1];
+        break;
+      }
+    }
+    const isWeakness = matchedStatusColor === undefined;
     const calloutText = isWeakness ? `弱+${stacks}` : customLabel;
-    const statusColor = matchedStatus ? matchedStatus[1] : PALETTE.weaknessViolet;
+    const statusColor = matchedStatusColor ?? PALETTE.weaknessViolet;
 
     if (isWeakness) {
       this.pushStageEffect({
@@ -5749,6 +5777,7 @@ export class BattleVfxDirector {
     targetPos: Point2D,
     rng: () => number,
     delayMs = 0,
+    element: ElementId | null = null,
   ): void {
     const safeDelay = Number.isFinite(delayMs) ? clamp(delayMs, 0, 800) : 0;
     const startAge = safeDelay > 0 ? -safeDelay : 0;
@@ -5796,6 +5825,7 @@ export class BattleVfxDirector {
     // Amber pedestal seal ring at the front landing pedestal (sourcePos)
     const pedestalX = sourcePos.x;
     const pedestalY = sourcePos.y + 38;
+    const safeElement: ElementId | null = isValidElementId(element) ? element : null;
     this.pushStageEffect({
       kind: 'swap_pedestal',
       ageMs: startAge,
@@ -5816,6 +5846,7 @@ export class BattleVfxDirector {
       targetId: event.targetId,
       label: '',
       isHeavy: false,
+      element: safeElement,
     });
 
     const swapParticleCount = this.resolveParticleBurstCount(6);
@@ -7232,13 +7263,22 @@ export class BattleVfxDirector {
           existing.ageMs = nextAge;
           existing.durationMs = Math.max(existing.durationMs, totalMs);
           existing.cachedTextWidth = undefined;
+          const nextPopScale = resolveCalloutPopScale(
+            reducedStimulusNow,
+            existing.tier,
+            existing.category,
+            existing.damageKind,
+            existing.effectiveness,
+            existing.fontSize,
+          );
           const nextHalfW = estimateCalloutHalfW(
             existing.text,
             existing.fontSize,
             existing.element !== null,
             existing.banner,
+            nextPopScale,
           );
-          const nextHalfH = Math.ceil(existing.fontSize * 0.6) + 4;
+          const nextHalfH = estimateCalloutHalfH(existing.fontSize, existing.banner, nextPopScale);
           const resolved = this.findClearPosition(
             existing.x,
             existing.y,
@@ -7251,9 +7291,9 @@ export class BattleVfxDirector {
             existing.element !== null,
             existing.banner,
             existing.anchorX,
-            candPopScale,
-            totalMs,
-            isLevelUp,
+            nextPopScale,
+            existing.durationMs,
+            existing.isLevelUp === true,
             reducedStimulusNow,
           );
           existing.x = resolved.x;
@@ -7403,8 +7443,8 @@ export class BattleVfxDirector {
             existing.banner,
             existing.anchorX,
             nextPopScale,
-            totalMs,
-            isLevelUp,
+            existing.durationMs,
+            existing.isLevelUp === true,
             reducedStimulusNow,
           );
           existing.x = resolved.x;
@@ -7436,13 +7476,22 @@ export class BattleVfxDirector {
           existing.ageMs = nextAge;
           existing.durationMs = Math.max(existing.durationMs, totalMs);
           existing.cachedTextWidth = undefined;
+          const nextPopScale = resolveCalloutPopScale(
+            reducedStimulusNow,
+            existing.tier,
+            existing.category,
+            existing.damageKind,
+            existing.effectiveness,
+            existing.fontSize,
+          );
           const nextHalfW = estimateCalloutHalfW(
             existing.text,
             existing.fontSize,
             existing.element !== null,
             existing.banner,
+            nextPopScale,
           );
-          const nextHalfH = Math.ceil(existing.fontSize * 0.6) + 4;
+          const nextHalfH = estimateCalloutHalfH(existing.fontSize, existing.banner, nextPopScale);
           const resolved = this.findClearPosition(
             existing.x,
             existing.y,
@@ -7455,9 +7504,9 @@ export class BattleVfxDirector {
             existing.element !== null,
             existing.banner,
             existing.anchorX,
-            candPopScale,
-            totalMs,
-            isLevelUp,
+            nextPopScale,
+            existing.durationMs,
+            existing.isLevelUp === true,
             reducedStimulusNow,
           );
           existing.x = resolved.x;
@@ -7518,18 +7567,32 @@ export class BattleVfxDirector {
             }
             const sep = existingMatch[2] ?? incomingSep;
             const nextText = `${prefix}${sep}+${existingDelta + incomingDelta}`;
-            const nextHalfW = estimateCalloutHalfW(
-              nextText,
-              existing.fontSize,
-              existing.element !== null,
-              existing.banner,
-            );
-            const nextHalfH = Math.ceil(existing.fontSize * 0.6) + 4;
             const nextAge = startAge < 0 ? Math.max(existing.ageMs, startAge) : 0;
             existing.baseText = nextText;
             existing.text = nextText;
             existing.ageMs = nextAge;
-            existing.durationMs = totalMs;
+            existing.durationMs = Math.max(existing.durationMs, totalMs);
+            existing.cachedTextWidth = undefined;
+            const nextPopScale = resolveCalloutPopScale(
+              reducedStimulusNow,
+              existing.tier,
+              existing.category,
+              existing.damageKind,
+              existing.effectiveness,
+              existing.fontSize,
+            );
+            const nextHalfW = estimateCalloutHalfW(
+              existing.text,
+              existing.fontSize,
+              existing.element !== null,
+              existing.banner,
+              nextPopScale,
+            );
+            const nextHalfH = estimateCalloutHalfH(
+              existing.fontSize,
+              existing.banner,
+              nextPopScale,
+            );
             const resolved = this.findClearPosition(
               existing.x,
               existing.y,
@@ -7542,9 +7605,9 @@ export class BattleVfxDirector {
               existing.element !== null,
               existing.banner,
               existing.anchorX,
-              candPopScale,
-              totalMs,
-              isLevelUp,
+              nextPopScale,
+              existing.durationMs,
+              existing.isLevelUp === true,
               reducedStimulusNow,
             );
             existing.x = resolved.x;
@@ -7608,8 +7671,8 @@ export class BattleVfxDirector {
             existing.banner,
             existing.anchorX,
             nextPopScale,
-            totalMs,
-            isLevelUp,
+            existing.durationMs,
+            existing.isLevelUp === true,
             reducedStimulusNow,
           );
           existing.x = resolved.x;
@@ -7642,6 +7705,8 @@ export class BattleVfxDirector {
           existing.text = `${existing.baseText} ×${existing.repeatCount}`;
           const nextAge = startAge < 0 ? Math.max(existing.ageMs, startAge) : 0;
           existing.ageMs = nextAge;
+          existing.durationMs = Math.max(existing.durationMs, totalMs);
+          existing.cachedTextWidth = undefined;
           const nextPopScale = resolveCalloutPopScale(
             reducedStimulusNow,
             existing.tier,
@@ -7671,8 +7736,8 @@ export class BattleVfxDirector {
             existing.banner,
             existing.anchorX,
             nextPopScale,
-            totalMs,
-            isLevelUp,
+            existing.durationMs,
+            existing.isLevelUp === true,
             reducedStimulusNow,
           );
           existing.x = resolved.x;
@@ -8652,91 +8717,285 @@ export class BattleVfxDirector {
       );
       ctx.lineWidth = 1.4;
       ctx.stroke();
-    } else if (
-      !rm &&
-      effect.isDisadvantage !== true &&
-      effect.hasShieldOverlay !== true &&
-      (effect.multiHitIndex === undefined || effect.multiHitIndex === 0)
-    ) {
-      // Unresisted plain single-hit directional contact focal accent (0 fills, 0 #FFF6DF, 0 curves on metal)
-      const dirAngle = Number.isFinite(effect.angle) ? effect.angle : 0;
-      const accentColor =
-        effect.color === WARM_IVORY_GLOW ? PALETTE.amberPrimary : effect.color;
-      const s = effect.scale;
-      const isElemental = isValidElementId(effect.element);
-
-      // 1. Three crisp forward exit spark ticks along angle + [0, 0.34, -0.34] (t in [0, 0.52], skipped in reducedStimulus)
-      if (!rs && isElemental && t <= 0.52) {
-        const sparkFade = 1 - easeOutQuad(clamp(t / 0.52, 0, 1));
-        const sparkAlpha = alpha * sparkFade;
-        if (sparkAlpha > 0.01) {
-          const r0 = 10 * s;
-          const r1 = (18 + 14 * e) * s;
-          ctx.lineCap = effect.element === 'metal' ? 'butt' : 'round';
-          ctx.beginPath();
-          for (let i = 0; i < PLAIN_HIT_SPARK_OFFSETS.length; i++) {
-            const ang = dirAngle + PLAIN_HIT_SPARK_OFFSETS[i]!;
-            const ca = Math.cos(ang);
-            const sa = Math.sin(ang);
-            ctx.moveTo(ca * r0, sa * r0);
-            ctx.lineTo(ca * r1, sa * r1);
-          }
-          ctx.strokeStyle = withAlpha(PALETTE.inkDeep, sparkAlpha * 0.86);
-          ctx.lineWidth = Math.max(1.8, 3.2 * (1 - t * 0.55));
-          ctx.stroke();
-
-          ctx.beginPath();
-          for (let i = 0; i < PLAIN_HIT_SPARK_OFFSETS.length; i++) {
-            const ang = dirAngle + PLAIN_HIT_SPARK_OFFSETS[i]!;
-            const ca = Math.cos(ang);
-            const sa = Math.sin(ang);
-            ctx.moveTo(ca * r0, sa * r0);
-            ctx.lineTo(ca * r1, sa * r1);
-          }
-          ctx.strokeStyle = withAlpha(accentColor, sparkAlpha * 0.94);
-          ctx.lineWidth = Math.max(1.0, 1.6 * (1 - t * 0.55));
-          ctx.stroke();
-        }
+    } else {
+      const safeElement: ElementId | null = isValidElementId(effect.element)
+        ? effect.element
+        : null;
+      const isElemental = safeElement !== null;
+      // Reduced-motion static elemental hit-tick during hit snap window (t <= 0.72),
+      // gated identically to Lever 1 so shielded/blocked/pierce, disadvantaged, and
+      // multi-hit follow-up strikes never stack or clutter shield overlays.
+      // (reducedStimulus && !rm already renders strictly 1 static Lever-1 contact mark
+      // below with alpha <= 0.36, avoiding double-stacked static marks.)
+      if (
+        rm &&
+        safeElement !== null &&
+        t <= 0.72 &&
+        effect.isDisadvantage !== true &&
+        effect.hasShieldOverlay !== true &&
+        (effect.multiHitIndex === undefined || effect.multiHitIndex === 0)
+      ) {
+        this.drawCalmElementalHitTick(
+          ctx,
+          safeElement,
+          effect.scale,
+          backRow,
+          t,
+          alpha,
+        );
       }
 
-      // 2. Tight single-stroke contact follow-through arc (0.62 rad sweep, t in [0, 0.58];
-      //    metal renders a crisp 2-segment angular chevron polyline with 0 curves & 0 arc bloat;
-      //    reducedStimulus renders only an attenuated static contact mark <= 0.40)
-      if (t <= 0.58) {
-        const arcFade = 1 - easeOutQuad(clamp(t / 0.58, 0, 1));
-        const arcAlpha = rs
-          ? Math.min(0.36, alpha * arcFade * 0.36)
-          : alpha * arcFade * 0.78;
-        if (arcAlpha > 0.01) {
-          const arcEase = rs ? 0.45 : e;
-          const arcR = (16 + 14 * arcEase) * s;
-          const halfSweep = 0.31;
-          if (effect.element === 'metal') {
-            const wingR = arcR * 0.92;
-            const tipR = arcR * 1.12;
-            const aLeft = dirAngle - halfSweep;
-            const aRight = dirAngle + halfSweep;
-            ctx.lineCap = 'butt';
-            ctx.lineJoin = 'miter';
+      if (
+        !rm &&
+        effect.isDisadvantage !== true &&
+        effect.hasShieldOverlay !== true &&
+        (effect.multiHitIndex === undefined || effect.multiHitIndex === 0)
+      ) {
+        // Unresisted plain single-hit directional contact focal accent (0 fills, 0 #FFF6DF, 0 curves on metal)
+        const dirAngle = Number.isFinite(effect.angle) ? effect.angle : 0;
+        const accentColor =
+          effect.color === WARM_IVORY_GLOW ? PALETTE.amberPrimary : effect.color;
+        const s = effect.scale;
+
+        // 1. Three crisp forward exit spark ticks along angle + [0, 0.34, -0.34] (t in [0, 0.52], skipped in reducedStimulus)
+        if (!rs && isElemental && t <= 0.52) {
+          const sparkFade = 1 - easeOutQuad(clamp(t / 0.52, 0, 1));
+          const sparkAlpha = alpha * sparkFade;
+          if (sparkAlpha > 0.01) {
+            const r0 = 10 * s;
+            const r1 = (18 + 14 * e) * s;
+            ctx.lineCap = effect.element === 'metal' ? 'butt' : 'round';
             ctx.beginPath();
-            ctx.moveTo(Math.cos(aLeft) * wingR, Math.sin(aLeft) * wingR);
-            ctx.lineTo(Math.cos(dirAngle) * tipR, Math.sin(dirAngle) * tipR);
-            ctx.lineTo(Math.cos(aRight) * wingR, Math.sin(aRight) * wingR);
-            ctx.strokeStyle = withAlpha(accentColor, arcAlpha);
-            ctx.lineWidth = Math.max(1.1, (rs ? 1.4 : 2.0) * (1 - t * 0.45));
+            for (let i = 0; i < PLAIN_HIT_SPARK_OFFSETS.length; i++) {
+              const ang = dirAngle + PLAIN_HIT_SPARK_OFFSETS[i]!;
+              const ca = Math.cos(ang);
+              const sa = Math.sin(ang);
+              ctx.moveTo(ca * r0, sa * r0);
+              ctx.lineTo(ca * r1, sa * r1);
+            }
+            ctx.strokeStyle = withAlpha(PALETTE.inkDeep, sparkAlpha * 0.86);
+            ctx.lineWidth = Math.max(1.8, 3.2 * (1 - t * 0.55));
             ctx.stroke();
-          } else {
-            ctx.lineCap = 'round';
+
             ctx.beginPath();
-            ctx.arc(0, 0, arcR, dirAngle - halfSweep, dirAngle + halfSweep);
-            ctx.strokeStyle = withAlpha(accentColor, arcAlpha);
-            ctx.lineWidth = Math.max(1.1, (rs ? 1.4 : 2.1) * (1 - t * 0.45));
+            for (let i = 0; i < PLAIN_HIT_SPARK_OFFSETS.length; i++) {
+              const ang = dirAngle + PLAIN_HIT_SPARK_OFFSETS[i]!;
+              const ca = Math.cos(ang);
+              const sa = Math.sin(ang);
+              ctx.moveTo(ca * r0, sa * r0);
+              ctx.lineTo(ca * r1, sa * r1);
+            }
+            ctx.strokeStyle = withAlpha(accentColor, sparkAlpha * 0.94);
+            ctx.lineWidth = Math.max(1.0, 1.6 * (1 - t * 0.55));
             ctx.stroke();
+          }
+        }
+
+        // 2. Tight contact follow-through arc (0.62 rad sweep, t in [0, 0.58];
+        //    metal renders a crisp 2-segment angular chevron polyline with 0 curves & 0 arc bloat;
+        //    reducedStimulus renders only an attenuated static contact mark <= 0.40)
+        if (t <= 0.58) {
+          const arcFade = 1 - easeOutQuad(clamp(t / 0.58, 0, 1));
+          const arcAlpha = rs
+            ? Math.min(0.36, alpha * arcFade * 0.36)
+            : alpha * arcFade * 0.78;
+          if (arcAlpha > 0.01) {
+            const arcEase = rs ? 0.45 : e;
+            const arcR = (16 + 14 * arcEase) * s;
+            const halfSweep = 0.31;
+            if (effect.element === 'metal') {
+              const wingR = arcR * 0.92;
+              const tipR = arcR * 1.12;
+              const aLeft = dirAngle - halfSweep;
+              const aRight = dirAngle + halfSweep;
+              const lx = Math.cos(aLeft) * wingR;
+              const ly = Math.sin(aLeft) * wingR;
+              const tx = Math.cos(dirAngle) * tipR;
+              const ty = Math.sin(dirAngle) * tipR;
+              const rx = Math.cos(aRight) * wingR;
+              const ry = Math.sin(aRight) * wingR;
+              ctx.lineCap = 'butt';
+              ctx.lineJoin = 'miter';
+              if (!rs) {
+                ctx.beginPath();
+                ctx.moveTo(lx, ly);
+                ctx.lineTo(tx, ty);
+                ctx.lineTo(rx, ry);
+                ctx.strokeStyle = withAlpha(PALETTE.inkDeep, arcAlpha * 0.82);
+                ctx.lineWidth = Math.max(2.0, 3.6 * (1 - t * 0.45));
+                ctx.stroke();
+              }
+              ctx.beginPath();
+              ctx.moveTo(lx, ly);
+              ctx.lineTo(tx, ty);
+              ctx.lineTo(rx, ry);
+              ctx.strokeStyle = withAlpha(accentColor, arcAlpha);
+              ctx.lineWidth = Math.max(1.1, (rs ? 1.4 : 2.0) * (1 - t * 0.45));
+              ctx.stroke();
+            } else {
+              ctx.lineCap = 'round';
+              if (!rs && isElemental) {
+                ctx.beginPath();
+                ctx.arc(0, 0, arcR, dirAngle - halfSweep, dirAngle + halfSweep);
+                ctx.strokeStyle = withAlpha(PALETTE.inkDeep, arcAlpha * 0.82);
+                ctx.lineWidth = Math.max(2.0, 3.7 * (1 - t * 0.45));
+                ctx.stroke();
+              }
+              ctx.beginPath();
+              ctx.arc(0, 0, arcR, dirAngle - halfSweep, dirAngle + halfSweep);
+              ctx.strokeStyle = withAlpha(accentColor, arcAlpha);
+              ctx.lineWidth = Math.max(1.1, (rs ? 1.4 : 2.1) * (1 - t * 0.45));
+              ctx.stroke();
+            }
           }
         }
       }
     }
 
+    ctx.restore();
+  }
+
+  private drawCalmElementalHitTick(
+    ctx: CanvasRenderingContext2D,
+    element: ElementId,
+    scale: number,
+    backRow: boolean,
+    t: number,
+    alpha: number,
+  ): void {
+    const tickFade = t <= 0.56 ? 1 : 1 - clamp((t - 0.56) / 0.16, 0, 1);
+    const tickAlpha = alpha * tickFade * 0.38;
+    if (tickAlpha <= 0.01) return;
+
+    const r = Math.min(backRow ? 24 : 32, 26 * scale);
+    if (!Number.isFinite(r) || r <= 1) return;
+
+    ctx.save();
+    ctx.strokeStyle = withAlpha(ELEMENT_COLORS[element], tickAlpha);
+    ctx.lineWidth = 1.6;
+    ctx.beginPath();
+
+    switch (element) {
+      case 'metal': {
+        // Crisp angled straight miter X-notch with bevel tips (0 curves, 0 arcs)
+        ctx.lineCap = 'butt';
+        ctx.lineJoin = 'miter';
+        const inner = r * 0.26;
+        const outer = r * 0.96;
+        const ix = inner * 0.78;
+        const iy = inner * 0.62;
+        const ox = outer * 0.78;
+        const oy = outer * 0.62;
+        const bevel = r * 0.2;
+        ctx.moveTo(-ox, -oy);
+        ctx.lineTo(-ix, -iy);
+        ctx.moveTo(ix, iy);
+        ctx.lineTo(ox, oy);
+        ctx.moveTo(-ox, oy);
+        ctx.lineTo(-ix, iy);
+        ctx.moveTo(ix, -iy);
+        ctx.lineTo(ox, -oy);
+        ctx.moveTo(ox - bevel, -oy);
+        ctx.lineTo(ox, -oy);
+        ctx.lineTo(ox, -oy + bevel);
+        ctx.moveTo(-ox + bevel, oy);
+        ctx.lineTo(-ox, oy);
+        ctx.lineTo(-ox, oy - bevel);
+        break;
+      }
+      case 'wood': {
+        // Twin opposing leaf-cut straight diagonal notches
+        ctx.lineCap = 'round';
+        ctx.lineJoin = 'miter';
+        ctx.moveTo(r * 0.18, -r * 0.76);
+        ctx.lineTo(r * 0.8, -r * 0.26);
+        ctx.lineTo(r * 0.24, -r * 0.14);
+        ctx.moveTo(-r * 0.18, r * 0.76);
+        ctx.lineTo(-r * 0.8, r * 0.26);
+        ctx.lineTo(-r * 0.24, r * 0.14);
+        ctx.moveTo(-r * 0.56, r * 0.34);
+        ctx.lineTo(-r * 0.14, r * 0.08);
+        ctx.moveTo(r * 0.14, -r * 0.08);
+        ctx.lineTo(r * 0.56, -r * 0.34);
+        break;
+      }
+      case 'water': {
+        // Centered crisp static concentric half-arc ripple ticks (with ctx.arc fallback)
+        ctx.lineCap = 'round';
+        const rOuter = r * 0.92;
+        const rInner = r * 0.56;
+        if (typeof ctx.arc === 'function') {
+          const aOut = Math.PI * 0.36;
+          const aIn = Math.PI * 0.28;
+          ctx.moveTo(Math.cos(-aOut) * rOuter, Math.sin(-aOut) * rOuter);
+          ctx.arc(0, 0, rOuter, -aOut, aOut);
+          ctx.moveTo(Math.cos(Math.PI - aOut) * rOuter, Math.sin(Math.PI - aOut) * rOuter);
+          ctx.arc(0, 0, rOuter, Math.PI - aOut, Math.PI + aOut);
+          ctx.moveTo(Math.cos(-aIn) * rInner, Math.sin(-aIn) * rInner);
+          ctx.arc(0, 0, rInner, -aIn, aIn);
+          ctx.moveTo(Math.cos(Math.PI - aIn) * rInner, Math.sin(Math.PI - aIn) * rInner);
+          ctx.arc(0, 0, rInner, Math.PI - aIn, Math.PI + aIn);
+        } else {
+          ctx.moveTo(rOuter * 0.45, -rOuter * 0.82);
+          ctx.lineTo(rOuter, 0);
+          ctx.lineTo(rOuter * 0.45, rOuter * 0.82);
+          ctx.moveTo(-rOuter * 0.45, -rOuter * 0.82);
+          ctx.lineTo(-rOuter, 0);
+          ctx.lineTo(-rOuter * 0.45, rOuter * 0.82);
+          ctx.moveTo(rInner * 0.5, -rInner * 0.72);
+          ctx.lineTo(rInner, 0);
+          ctx.lineTo(rInner * 0.5, rInner * 0.72);
+          ctx.moveTo(-rInner * 0.5, -rInner * 0.72);
+          ctx.lineTo(-rInner, 0);
+          ctx.lineTo(-rInner * 0.5, rInner * 0.72);
+        }
+        break;
+      }
+      case 'fire': {
+        // Sharp upward twin flame-spark V-notches
+        ctx.lineCap = 'round';
+        ctx.lineJoin = 'miter';
+        ctx.moveTo(-r * 0.48, r * 0.12);
+        ctx.lineTo(0, -r * 0.92);
+        ctx.lineTo(r * 0.48, r * 0.12);
+        ctx.moveTo(-r * 0.74, r * 0.36);
+        ctx.lineTo(-r * 0.36, -r * 0.34);
+        ctx.lineTo(-r * 0.08, r * 0.16);
+        ctx.moveTo(r * 0.08, r * 0.16);
+        ctx.lineTo(r * 0.36, -r * 0.34);
+        ctx.lineTo(r * 0.74, r * 0.36);
+        break;
+      }
+      case 'earth': {
+        // Squared 90-degree corner bracket fracture ticks
+        ctx.lineCap = 'butt';
+        ctx.lineJoin = 'miter';
+        const box = r * 0.68;
+        const arm = r * 0.34;
+        ctx.moveTo(-box, -box + arm);
+        ctx.lineTo(-box, -box);
+        ctx.lineTo(-box + arm, -box);
+        ctx.moveTo(box - arm, -box);
+        ctx.lineTo(box, -box);
+        ctx.lineTo(box, -box + arm);
+        ctx.moveTo(box, box - arm);
+        ctx.lineTo(box, box);
+        ctx.lineTo(box - arm, box);
+        ctx.moveTo(-box + arm, box);
+        ctx.lineTo(-box, box);
+        ctx.lineTo(-box, box - arm);
+        ctx.moveTo(-box * 1.12, 0);
+        ctx.lineTo(-box * 0.78, 0);
+        ctx.moveTo(box * 0.78, 0);
+        ctx.lineTo(box * 1.12, 0);
+        break;
+      }
+      default:
+        assertNever(element);
+        break;
+    }
+
+    ctx.stroke();
     ctx.restore();
   }
 
@@ -9857,6 +10116,7 @@ export class BattleVfxDirector {
     const fadeStart = WEAKNESS_DROP_MS;
     const rm = this.reducedMotion;
     const rs = !rm && this.isReducedStimulus();
+    const calm = rm || rs;
     const alphaScale = rm ? 0.68 : rs ? 0.78 : 1;
     const alpha =
       (effect.ageMs <= fadeStart
@@ -9865,8 +10125,8 @@ export class BattleVfxDirector {
       alphaScale;
     if (alpha <= 0.01) return;
 
-    const curY = rm ? effect.y : effect.sourceY + effect.auxY * easeOutCubic(dropT);
-    const crackSplit = rm ? 4 : 2.5 + 3.5 * easeOutQuad(dropT);
+    const curY = calm ? effect.y : effect.sourceY + effect.auxY * easeOutCubic(dropT);
+    const crackSplit = calm ? 4 : 2.5 + 3.5 * easeOutQuad(dropT);
     const r = 16;
 
     ctx.save();
@@ -9915,7 +10175,8 @@ export class BattleVfxDirector {
     const t = clamp(effect.ageMs / effect.durationMs, 0, 1);
     const rm = this.reducedMotion;
     const rs = !rm && this.isReducedStimulus();
-    const e = rm ? 0.45 : easeOutCubic(t);
+    const calm = rm || rs;
+    const e = calm ? 0.45 : easeOutCubic(t);
     const alphaScale = rm ? 0.6 : rs ? 0.74 : 1;
     const alpha = (1 - t) * (t < 0.14 ? t / 0.14 : 1) * alphaScale;
     if (alpha <= 0.01) return;
@@ -9939,17 +10200,19 @@ export class BattleVfxDirector {
     ctx.arc(0, 0, r * 0.72, effect.angle + Math.PI * 1.35, effect.angle + Math.PI * 2.05);
     ctx.stroke();
 
-    // Dissolving erosion beads orbiting rim (skipped in reducedMotion; frozen orbit in reducedStimulus)
+    // Dissolving erosion beads orbiting rim (skipped in reducedMotion; frozen in reducedStimulus)
     if (!rm) {
       const beadCount = effect.isHeavy ? 6 : 4;
       const orbitSpeed = rs ? 0 : 0.8;
+      const beadDrop = rs ? 0 : 10 * t;
+      const beadRadius = rs ? 2.2 : 2.8 * (1 - t * 0.45);
       ctx.fillStyle = effect.color;
       for (let i = 0; i < beadCount; i += 1) {
         const a = effect.angle + (i / beadCount) * Math.PI * 2 + t * orbitSpeed;
         const bx = Math.cos(a) * (r + 4 * e);
-        const by = Math.sin(a) * (r * 0.85) + 10 * t;
+        const by = Math.sin(a) * (r * 0.85) + beadDrop;
         ctx.beginPath();
-        ctx.arc(bx, by, 2.8 * (1 - t * 0.45), 0, Math.PI * 2);
+        ctx.arc(bx, by, beadRadius, 0, Math.PI * 2);
         ctx.fill();
       }
     }
@@ -10006,8 +10269,9 @@ export class BattleVfxDirector {
     const t = clamp(effect.ageMs / effect.durationMs, 0, 1);
     const rm = this.reducedMotion;
     const rs = !rm && this.isReducedStimulus();
-    const e = rm ? 0.45 : easeOutCubic(t);
-    const innerE = rm ? 0.45 : easeOutQuad(t);
+    const calm = rm || rs;
+    const e = calm ? 0.45 : easeOutCubic(t);
+    const innerE = calm ? 0.45 : easeOutQuad(t);
     const alphaScale = rm ? 0.6 : rs ? 0.74 : 1;
     // Keep impact discharge rings crisp on frame 0 (including while frozen during hitstop).
     const alpha = (1 - t) * (t < 0.12 ? 0.65 + 0.35 * (t / 0.12) : 1) * alphaScale;
@@ -10054,7 +10318,8 @@ export class BattleVfxDirector {
     const t = clamp(effect.ageMs / effect.durationMs, 0, 1);
     const rm = this.reducedMotion;
     const rs = !rm && this.isReducedStimulus();
-    const e = rm ? 0.45 : easeOutCubic(t);
+    const calm = rm || rs;
+    const e = calm ? 0.45 : easeOutCubic(t);
     const alphaScale = rm ? 0.6 : rs ? 0.74 : 1;
     const alpha = (1 - t) * (t < 0.14 ? t / 0.14 : 1) * alphaScale;
     if (alpha <= 0.01) return;
@@ -10096,7 +10361,8 @@ export class BattleVfxDirector {
     const t = clamp(effect.ageMs / effect.durationMs, 0, 1);
     const rm = this.reducedMotion;
     const rs = !rm && this.isReducedStimulus();
-    const e = rm ? 0.45 : easeOutCubic(t);
+    const calm = rm || rs;
+    const e = calm ? 0.45 : easeOutCubic(t);
     const alphaScale = rm ? 0.62 : rs ? 0.75 : 1;
     const alpha = (1 - t) * (t < 0.15 ? t / 0.15 : 1) * alphaScale;
     if (alpha <= 0.01) return;
@@ -10132,13 +10398,44 @@ export class BattleVfxDirector {
     const t = clamp(effect.ageMs / effect.durationMs, 0, 1);
     const rm = this.reducedMotion;
     const rs = !rm && this.isReducedStimulus();
-    const e = rm ? 0.45 : easeOutCubic(t);
+    const calm = rm || rs;
+    const e = calm ? 0.45 : easeOutCubic(t);
     const alphaScale = rm ? 0.62 : rs ? 0.75 : 1;
     const alpha = (t < 0.18 ? t / 0.18 : 1 - (t - 0.18) / 0.82) * alphaScale;
     if (alpha <= 0.01) return;
 
+    const safeElement: ElementId | null = isValidElementId(effect.element) ? effect.element : null;
+    if (
+      Number.isFinite(effect.auxX) &&
+      Number.isFinite(effect.auxY) &&
+      Number.isFinite(effect.sourceX) &&
+      Number.isFinite(effect.sourceY)
+    ) {
+      const dx = effect.sourceX - effect.auxX;
+      const dy = effect.sourceY - effect.auxY;
+      const dist = Math.hypot(dx, dy);
+      if (Number.isFinite(dist) && dist >= 24) {
+        this.drawSwapTrajectoryRibbon(
+          ctx,
+          effect.auxX,
+          effect.auxY,
+          effect.sourceX,
+          effect.sourceY,
+          dx,
+          dy,
+          dist,
+          t,
+          alpha,
+          safeElement,
+          rm,
+          rs,
+        );
+      }
+    }
+
     const rx = 26 + 44 * e;
     const ry = rx * 0.38;
+    const innerRingColor = safeElement !== null ? ELEMENT_COLORS[safeElement] : effect.secondaryColor;
 
     ctx.save();
     ctx.translate(effect.x, effect.y);
@@ -10152,7 +10449,7 @@ export class BattleVfxDirector {
 
     ctx.beginPath();
     traceEllipseSafe(ctx, 0, 0, rx * 0.76, ry * 0.76);
-    ctx.strokeStyle = withAlpha(effect.secondaryColor, alpha * 0.68);
+    ctx.strokeStyle = withAlpha(innerRingColor, alpha * 0.68);
     ctx.lineWidth = 1.2;
     setLineDashSafe(ctx, DASH_DEFEAT_SEAL);
     ctx.stroke();
@@ -10179,6 +10476,222 @@ export class BattleVfxDirector {
     ctx.restore();
   }
 
+  private drawSwapTrajectoryRibbon(
+    ctx: CanvasRenderingContext2D,
+    auxX: number,
+    auxY: number,
+    sourceX: number,
+    sourceY: number,
+    dx: number,
+    dy: number,
+    dist: number,
+    t: number,
+    alpha: number,
+    element: ElementId | null,
+    rm: boolean,
+    rs: boolean,
+  ): void {
+    const ux = dx / dist;
+    const uy = dy / dist;
+    const startTrim = Math.min(18, dist * 0.14);
+    const endTrim = Math.min(20, dist * 0.16);
+    const sx = auxX + ux * startTrim;
+    const sy = auxY + uy * startTrim;
+    const ex = sourceX - ux * endTrim;
+    const ey = sourceY - uy * endTrim;
+    const innerAccent = element !== null ? ELEMENT_COLORS[element] : PALETTE.amberBright;
+    const outerAnchor = element !== null ? PALETTE.jadeMid : PALETTE.jadeBright;
+    const isMetal = element === 'metal';
+
+    ctx.save();
+    ctx.lineCap = isMetal ? 'butt' : 'round';
+    ctx.lineJoin = isMetal ? 'miter' : 'round';
+
+    if (rm) {
+      // Static minimal faint directional chevron (alpha <= 0.30, 0 motion, 0 fills)
+      const px = sx + (ex - sx) * 0.62;
+      const py = sy + (ey - sy) * 0.62;
+      const headAngle = Math.atan2(ey - sy, ex - sx);
+      const wingLen = 8;
+      const spread = 0.56;
+      const aL = headAngle + Math.PI - spread;
+      const aR = headAngle + Math.PI + spread;
+      ctx.strokeStyle = withAlpha(innerAccent, alpha * 0.46);
+      ctx.lineWidth = 1.3;
+      ctx.beginPath();
+      ctx.moveTo(px + Math.cos(aL) * wingLen, py + Math.sin(aL) * wingLen);
+      ctx.lineTo(px, py);
+      ctx.lineTo(px + Math.cos(aR) * wingLen, py + Math.sin(aR) * wingLen);
+      ctx.stroke();
+      ctx.restore();
+      return;
+    }
+
+    if (rs) {
+      // Statically frozen dashed directional connector line + static chevron (alpha <= 0.34, 0 travel)
+      setLineDashSafe(ctx, DASH_DEFEAT_SEAL);
+      ctx.strokeStyle = withAlpha(outerAnchor, alpha * 0.42);
+      ctx.lineWidth = 1.3;
+      ctx.beginPath();
+      ctx.moveTo(sx, sy);
+      ctx.lineTo(ex, ey);
+      ctx.stroke();
+      setLineDashSafe(ctx, DASH_EMPTY);
+
+      const px = sx + (ex - sx) * 0.62;
+      const py = sy + (ey - sy) * 0.62;
+      const headAngle = Math.atan2(ey - sy, ex - sx);
+      const wingLen = 8.5;
+      const spread = 0.56;
+      const aL = headAngle + Math.PI - spread;
+      const aR = headAngle + Math.PI + spread;
+      ctx.strokeStyle = withAlpha(innerAccent, alpha * 0.44);
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      ctx.moveTo(px + Math.cos(aL) * wingLen, py + Math.sin(aL) * wingLen);
+      ctx.lineTo(px, py);
+      ctx.lineTo(px + Math.cos(aR) * wingLen, py + Math.sin(aR) * wingLen);
+      ctx.stroke();
+      ctx.restore();
+      return;
+    }
+
+    // Full mode: dual-strand curved/beveled swap arc + traveling jade/elemental chevron arrowhead
+    const mx = (sx + ex) * 0.5;
+    const my = (sy + ey) * 0.5;
+    const lift = clamp(dist * 0.16, 16, 36);
+    const rawCy = my - lift;
+    const cy = rawCy < 72 ? Math.max(72, Math.min(sy, ey)) : rawCy;
+    const cx = mx;
+    const hasQuad = !isMetal && typeof ctx.quadraticCurveTo === 'function';
+    const b1x = sx + (cx - sx) * 0.55;
+    const b1y = sy + (cy - sy) * 0.72;
+    const b2x = ex + (cx - ex) * 0.55;
+    const b2y = ey + (cy - ey) * 0.72;
+    const widthFade = 1 - t * 0.35;
+
+    // 1. Subtle dark-ink backing strand for contrast against indigo stage
+    ctx.beginPath();
+    ctx.moveTo(sx, sy);
+    if (hasQuad) {
+      ctx.quadraticCurveTo(cx, cy, ex, ey);
+    } else {
+      ctx.lineTo(b1x, b1y);
+      ctx.lineTo(b2x, b2y);
+      ctx.lineTo(ex, ey);
+    }
+    ctx.strokeStyle = withAlpha(PALETTE.inkDeep, alpha * 0.5);
+    ctx.lineWidth = Math.max(1.8, 4.2 * widthFade);
+    ctx.stroke();
+
+    // 2. Outer jade anchor strand
+    const outerCy = Math.max(68, cy - 4);
+    const outerB1y = Math.max(68, b1y - 4);
+    const outerB2y = Math.max(68, b2y - 4);
+    ctx.beginPath();
+    ctx.moveTo(sx, sy);
+    if (hasQuad) {
+      ctx.quadraticCurveTo(cx, outerCy, ex, ey);
+    } else {
+      ctx.lineTo(b1x, outerB1y);
+      ctx.lineTo(b2x, outerB2y);
+      ctx.lineTo(ex, ey);
+    }
+    ctx.strokeStyle = withAlpha(outerAnchor, alpha * 0.78);
+    ctx.lineWidth = Math.max(1.2, 2.2 * widthFade);
+    ctx.stroke();
+
+    // 3. Inner elemental/gold highlight strand
+    const innerCy = Math.min(378, cy + 3);
+    const innerB1y = Math.min(378, b1y + 3);
+    const innerB2y = Math.min(378, b2y + 3);
+    ctx.beginPath();
+    ctx.moveTo(sx, sy);
+    if (hasQuad) {
+      ctx.quadraticCurveTo(cx, innerCy, ex, ey);
+    } else {
+      ctx.lineTo(b1x, innerB1y);
+      ctx.lineTo(b2x, innerB2y);
+      ctx.lineTo(ex, ey);
+    }
+    ctx.strokeStyle = withAlpha(innerAccent, alpha * 0.9);
+    ctx.lineWidth = Math.max(1.0, 1.7 * widthFade);
+    ctx.stroke();
+
+    // 4. Traveling chevron arrowhead advancing from back slot to front pedestal
+    const travelU = clamp(0.16 + 0.79 * easeOutCubic(t), 0.16, 0.95);
+    let px: number;
+    let py: number;
+    let tx: number;
+    let ty: number;
+    if (hasQuad) {
+      const inv = 1 - travelU;
+      px = inv * inv * sx + 2 * inv * travelU * cx + travelU * travelU * ex;
+      py = inv * inv * sy + 2 * inv * travelU * cy + travelU * travelU * ey;
+      tx = 2 * inv * (cx - sx) + 2 * travelU * (ex - cx);
+      ty = 2 * inv * (cy - sy) + 2 * travelU * (ey - cy);
+    } else if (travelU < 1 / 3) {
+      const uSeg = travelU * 3;
+      px = sx + (b1x - sx) * uSeg;
+      py = sy + (b1y - sy) * uSeg;
+      tx = b1x - sx;
+      ty = b1y - sy;
+    } else if (travelU < 2 / 3) {
+      const uSeg = (travelU - 1 / 3) * 3;
+      px = b1x + (b2x - b1x) * uSeg;
+      py = b1y + (b2y - b1y) * uSeg;
+      tx = b2x - b1x;
+      ty = b2y - b1y;
+    } else {
+      const uSeg = (travelU - 2 / 3) * 3;
+      px = b2x + (ex - b2x) * uSeg;
+      py = b2y + (ey - b2y) * uSeg;
+      tx = ex - b2x;
+      ty = ey - b2y;
+    }
+
+    const headAngle = Math.atan2(ty, tx);
+    const spread = 0.56;
+    const aL = headAngle + Math.PI - spread;
+    const aR = headAngle + Math.PI + spread;
+    const wingLen = 10.5;
+    const wLx = px + Math.cos(aL) * wingLen;
+    const wLy = py + Math.sin(aL) * wingLen;
+    const wRx = px + Math.cos(aR) * wingLen;
+    const wRy = py + Math.sin(aR) * wingLen;
+
+    ctx.lineJoin = 'miter';
+    ctx.beginPath();
+    ctx.moveTo(wLx, wLy);
+    ctx.lineTo(px, py);
+    ctx.lineTo(wRx, wRy);
+    ctx.strokeStyle = withAlpha(PALETTE.inkDeep, alpha * 0.72);
+    ctx.lineWidth = Math.max(2.0, 3.2 * widthFade);
+    ctx.stroke();
+
+    ctx.beginPath();
+    ctx.moveTo(wLx, wLy);
+    ctx.lineTo(px, py);
+    ctx.lineTo(wRx, wRy);
+    ctx.strokeStyle = withAlpha(innerAccent, alpha * 0.95);
+    ctx.lineWidth = Math.max(1.2, 1.8 * widthFade);
+    ctx.stroke();
+
+    // Trailing echo chevron 7px behind lead tip
+    const trailX = px - Math.cos(headAngle) * 7;
+    const trailY = py - Math.sin(headAngle) * 7;
+    const trailWing = 7.0;
+    ctx.beginPath();
+    ctx.moveTo(trailX + Math.cos(aL) * trailWing, trailY + Math.sin(aL) * trailWing);
+    ctx.lineTo(trailX, trailY);
+    ctx.lineTo(trailX + Math.cos(aR) * trailWing, trailY + Math.sin(aR) * trailWing);
+    ctx.strokeStyle = withAlpha(outerAnchor, alpha * 0.65);
+    ctx.lineWidth = Math.max(1.0, 1.2 * widthFade);
+    ctx.stroke();
+
+    ctx.restore();
+  }
+
   private drawBindAttempt(ctx: CanvasRenderingContext2D, effect: StageEffect): void {
     const convergeT = clamp(effect.ageMs / BIND_CONVERGE_MS, 0, 1);
     const isHold = effect.ageMs >= BIND_CONVERGE_MS;
@@ -10186,10 +10699,11 @@ export class BattleVfxDirector {
     const holdT = isHold ? clamp((effect.ageMs - BIND_CONVERGE_MS) / holdDuration, 0, 1) : 0;
     const rm = this.reducedMotion;
     const rs = !rm && this.isReducedStimulus();
+    const calm = rm || rs;
     const alphaScale = rm ? 0.65 : rs ? 0.75 : 1;
 
-    const convergeEase = rm ? 0.85 : easeOutCubic(convergeT);
-    const outerR = 112 - 44 * convergeEase; // 112px -> 68px (frozen calm ~74.6px in reducedMotion)
+    const convergeEase = calm ? 0.85 : easeOutCubic(convergeT);
+    const outerR = 112 - 44 * convergeEase; // 112px -> 68px (frozen calm ~74.6px in reducedMotion/reducedStimulus)
     const innerR = 88 - 38 * convergeEase; // 88px -> 50px
     const alpha =
       clamp(effect.ageMs / 90, 0.15, 1) *
@@ -10312,17 +10826,17 @@ export class BattleVfxDirector {
     const t = clamp(effect.ageMs / effect.durationMs, 0, 1);
     const rm = this.reducedMotion;
     const rs = this.isReducedStimulus();
+    const calm = rm || rs;
     const elemOpts = getElementalDrawOptions(rm, rs);
     const alphaScale = rm ? 0.6 : rs ? 0.72 : 1;
-    const e = rm ? 0.45 : easeOutCubic(t);
-    const quadE = rm ? 0.45 : easeOutQuad(t);
+    const e = rm ? 0.45 : rs ? 0 : easeOutCubic(t);
+    const quadE = rm ? 0.45 : rs ? 0 : easeOutQuad(t);
     const stampIn = clamp(t / 0.25, 0, 1);
     const rawAlpha = t < 0.7 ? 1 : 1 - (t - 0.7) / 0.3;
     const alpha = rawAlpha * alphaScale;
     if (alpha <= 0.01) return;
 
     // 1. Central carved solid seal flare + radiant concentric resonance shockwaves at targetPos
-    const calm = rm || rs;
     ctx.save();
     ctx.translate(effect.x, effect.y);
     const stampScale = calm ? 1 : 1.38 - 0.38 * easeOutCubic(stampIn);
@@ -10426,8 +10940,8 @@ export class BattleVfxDirector {
     if (t >= 0.5) {
       const arrivalT = clamp((t - 0.5) / 0.5, 0, 1);
       const arrivalAlpha = (1 - arrivalT) * alphaScale;
-      const arrivalE = rm ? 0.5 : easeOutCubic(arrivalT);
-      const arrivalQuad = rm ? 0.5 : easeOutQuad(arrivalT);
+      const arrivalE = calm ? 0.5 : easeOutCubic(arrivalT);
+      const arrivalQuad = calm ? 0.5 : easeOutQuad(arrivalT);
       const r1 = 12 + 38 * arrivalE;
       const r2 = 8 + 26 * arrivalE;
       const r3 = 5 + 16 * arrivalQuad;
