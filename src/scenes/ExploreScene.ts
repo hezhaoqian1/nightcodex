@@ -438,10 +438,60 @@ const SCRATCH_STATUS_AURA_OVERLAY: MutableStatusAuraInput = {
   layer: 'overlay',
 };
 
-function isValidElementId(el: ElementId | undefined): el is ElementId {
+function isValidElementId(el: string | undefined): el is ElementId {
   return (
     el === 'metal' || el === 'wood' || el === 'water' || el === 'fire' || el === 'earth'
   );
+}
+
+const MIN_SWAP_ENDPOINT_DIST_SQ = 100 * 100;
+
+function isSeparatedFromAnchor(pos: Point2D | undefined, anchor: Point2D): pos is Point2D {
+  if (pos === undefined) {
+    return false;
+  }
+  const dx = pos.x - anchor.x;
+  const dy = pos.y - anchor.y;
+  return dx * dx + dy * dy >= MIN_SWAP_ENDPOINT_DIST_SQ;
+}
+
+/**
+ * Resolves the back-row endpoint (`targetPos`) for a `swap` battle event so it stays cleanly
+ * separated (>= 100px) from `BATTLE_FIXED_ANCHORS.swapLanding` (`sourcePos`), preferring the
+ * incoming ally's exact pre-swap back-row slot (`[1]`/`[2]`/`[3]`) without collapsing onto `allyFront`.
+ */
+function resolveSwapBackRowPos(
+  battleEv: BattleEventView,
+  prevPosById: ReadonlyMap<string, Point2D>,
+  posById: ReadonlyMap<string, Point2D>,
+  fallbackPosById: ReadonlyMap<string, Point2D>,
+): Point2D {
+  const landing = BATTLE_FIXED_ANCHORS.swapLanding;
+  if (battleEv.targetId !== null) {
+    const prevIncoming = prevPosById.get(battleEv.targetId);
+    if (isSeparatedFromAnchor(prevIncoming, landing)) {
+      return prevIncoming;
+    }
+  }
+  if (battleEv.sourceId !== null) {
+    const prevOutgoing = prevPosById.get(battleEv.sourceId);
+    if (isSeparatedFromAnchor(prevOutgoing, landing)) {
+      return prevOutgoing;
+    }
+    const nextOutgoing =
+      fallbackPosById.get(battleEv.sourceId) ?? posById.get(battleEv.sourceId);
+    if (isSeparatedFromAnchor(nextOutgoing, landing)) {
+      return nextOutgoing;
+    }
+  }
+  if (battleEv.targetId !== null) {
+    const nextIncoming =
+      fallbackPosById.get(battleEv.targetId) ?? posById.get(battleEv.targetId);
+    if (isSeparatedFromAnchor(nextIncoming, landing)) {
+      return nextIncoming;
+    }
+  }
+  return BATTLE_STAGE_SLOTS.allyBack;
 }
 
 interface DeferredElementalBeatAudioEntry {
@@ -3012,6 +3062,7 @@ export class ExploreScene extends Phaser.Scene {
     this.vfx.setReducedStimulus(this.reducedStimulus);
     this.bossStageDirector.setReducedMotion(this.reducedMotion);
     this.bossStageDirector.setReducedStimulus(this.reducedStimulus);
+    this.audio.setReducedStimulus(this.reducedMotion || this.reducedStimulus);
     this.syncContainerMotionClasses();
     const calm = this.reducedMotion || this.reducedStimulus;
     if (calm) {
@@ -3842,6 +3893,7 @@ export class ExploreScene extends Phaser.Scene {
         }
       }
     }
+    this.audio.setReducedStimulus(this.reducedMotion || this.reducedStimulus);
     this.syncContainerMotionClasses();
 
     this.input.on('pointerdown', this.handleStagePointerDown);
@@ -7956,6 +8008,7 @@ export class ExploreScene extends Phaser.Scene {
     isDeferredBattleStartFlush = false,
   ): void {
     this.clearFeedbackScratch();
+    this.audio.setReducedStimulus(this.reducedMotion || this.reducedStimulus);
     try {
       let playedBattleAudio = false;
       let playedBossGong = false;
@@ -9366,7 +9419,16 @@ export class ExploreScene extends Phaser.Scene {
             break;
           case 'active_switched':
             if (!playedBattleAudio) {
-              this.audio.playCue('unit-swap');
+              const switchedMember = state.party.members[ev.toIndex];
+              const switchedElement =
+                switchedMember != null && isValidElementId(switchedMember.element)
+                  ? switchedMember.element
+                  : undefined;
+              if (switchedElement !== undefined) {
+                this.audio.playCue('unit-swap', { element: switchedElement });
+              } else {
+                this.audio.playCue('unit-swap');
+              }
             }
             break;
           case 'encounter_triggered':
@@ -9430,14 +9492,15 @@ export class ExploreScene extends Phaser.Scene {
         ? (battle.binding?.targetInstanceId ?? null)
         : null);
     const targetPos = isSwap
-      ? (battleEv.targetId !== null ? prevPosById.get(battleEv.targetId) : undefined) ??
-        BATTLE_STAGE_SLOTS.allyBack
+      ? resolveSwapBackRowPos(battleEv, prevPosById, posById, fallbackPosById)
       : effectiveTargetId !== null
         ? (posById.get(effectiveTargetId) ?? fallbackPosById.get(effectiveTargetId))
         : undefined;
-    const element =
-      (battleEv.sourceId !== null ? elemById.get(battleEv.sourceId) : undefined) ??
-      (effectiveTargetId !== null ? elemById.get(effectiveTargetId) : undefined);
+    const element = isSwap
+      ? (effectiveTargetId !== null ? elemById.get(effectiveTargetId) : undefined) ??
+        (battleEv.sourceId !== null ? elemById.get(battleEv.sourceId) : undefined)
+      : (battleEv.sourceId !== null ? elemById.get(battleEv.sourceId) : undefined) ??
+        (effectiveTargetId !== null ? elemById.get(effectiveTargetId) : undefined);
     const resolvedElement = skillProfile?.element ?? element;
 
     const codexButtonPos =
