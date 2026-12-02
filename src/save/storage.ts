@@ -563,6 +563,7 @@ interface RegisteredBossPhaseChargeSaveSpec {
   readonly pierceShield: boolean;
   readonly chargeTurns: number;
   readonly chargeShieldGain: number;
+  readonly chargeCadenceTurns: number;
   readonly firstChargeTurn?: number;
   readonly interruptKinds: readonly BossInterruptKind[];
   readonly interruptMinWeakness?: number;
@@ -579,6 +580,7 @@ interface RegisteredBossPhaseChargeSaveSpec {
 interface RegisteredBossPhaseTransitionSaveSpec {
   readonly shieldGain: number;
   readonly spdDelta: number;
+  readonly defDelta?: number;
   readonly fallbackAllShield?: number;
 }
 
@@ -607,7 +609,7 @@ const REGISTERED_BOSS_SAVE_SPECS: Readonly<Partial<Record<BossArchetypeId, Regis
       summonSpeciesId: 'corrode_silt',
       summonScaleBp: 7200,
       phaseTransitions: {
-        2: { shieldGain: 96, spdDelta: 1, fallbackAllShield: 10 },
+        2: { shieldGain: 88, spdDelta: 1, defDelta: 8, fallbackAllShield: 10 },
       },
       phaseCharges: {
         1: {
@@ -618,6 +620,7 @@ const REGISTERED_BOSS_SAVE_SPECS: Readonly<Partial<Record<BossArchetypeId, Regis
           pierceShield: false,
           chargeTurns: 2,
           chargeShieldGain: 46,
+          chargeCadenceTurns: 3,
           interruptKinds: ['shield_break'],
           backlashDamageBp: 1200,
           backlashWeakness: 2,
@@ -632,7 +635,8 @@ const REGISTERED_BOSS_SAVE_SPECS: Readonly<Partial<Record<BossArchetypeId, Regis
           basePower: 210,
           pierceShield: false,
           chargeTurns: 2,
-          chargeShieldGain: 36,
+          chargeShieldGain: 32,
+          chargeCadenceTurns: 2,
           interruptKinds: ['shield_break'],
           backlashDamageBp: 1400,
           backlashWeakness: 2,
@@ -650,7 +654,7 @@ const REGISTERED_BOSS_SAVE_SPECS: Readonly<Partial<Record<BossArchetypeId, Regis
       maxSummonsByPhase: { 1: 0, 2: 0 },
       phaseElements: { 1: 'earth', 2: 'fire' },
       phaseTransitions: {
-        2: { shieldGain: 22, spdDelta: 6 },
+        2: { shieldGain: 22, spdDelta: 9, defDelta: 24 },
       },
       phaseCharges: {
         1: {
@@ -661,6 +665,7 @@ const REGISTERED_BOSS_SAVE_SPECS: Readonly<Partial<Record<BossArchetypeId, Regis
           pierceShield: true,
           chargeTurns: 2,
           chargeShieldGain: 46,
+          chargeCadenceTurns: 3,
           interruptKinds: ['counter_element', 'min_weakness', 'charge_lock'],
           interruptMinWeakness: 2,
           backlashDamageBp: 800,
@@ -677,6 +682,7 @@ const REGISTERED_BOSS_SAVE_SPECS: Readonly<Partial<Record<BossArchetypeId, Regis
           pierceShield: true,
           chargeTurns: 2,
           chargeShieldGain: 60,
+          chargeCadenceTurns: 2,
           interruptKinds: ['counter_element', 'min_weakness', 'charge_lock'],
           interruptMinWeakness: 2,
           backlashDamageBp: 800,
@@ -696,17 +702,18 @@ const REGISTERED_BOSS_SAVE_SPECS: Readonly<Partial<Record<BossArchetypeId, Regis
       summonSpeciesId: 'corrode_moss',
       summonScaleBp: 7200,
       phaseTransitions: {
-        2: { shieldGain: 58, spdDelta: 1, fallbackAllShield: 10 },
+        2: { shieldGain: 58, spdDelta: 1, defDelta: 8, fallbackAllShield: 10 },
       },
       phaseCharges: {
         1: {
           ultimateId: 'fume_blight',
           element: 'fire',
           targetRow: 'back',
-          basePower: 96,
+          basePower: 140,
           pierceShield: false,
           chargeTurns: 2,
           chargeShieldGain: 30,
+          chargeCadenceTurns: 3,
           interruptKinds: ['clear_adds', 'min_weakness', 'charge_lock'],
           interruptMinWeakness: 2,
           backlashDamageBp: 1200,
@@ -719,10 +726,11 @@ const REGISTERED_BOSS_SAVE_SPECS: Readonly<Partial<Record<BossArchetypeId, Regis
           ultimateId: 'fume_blight',
           element: 'fire',
           targetRow: 'all',
-          basePower: 260,
+          basePower: 280,
           pierceShield: false,
           chargeTurns: 2,
           chargeShieldGain: 32,
+          chargeCadenceTurns: 2,
           interruptKinds: ['clear_adds', 'min_weakness', 'charge_lock'],
           interruptMinWeakness: 2,
           backlashDamageBp: 1400,
@@ -1339,6 +1347,8 @@ interface ValidatedCreatureShape {
   readonly hp: number;
   readonly maxHp: number;
   readonly shield: number;
+  readonly def: number;
+  readonly spd: number;
   readonly row: string;
   readonly weakness: number;
   readonly hostility: number;
@@ -1823,6 +1833,43 @@ function isValidBossBattleStateForSave(
   if (summonCount > maxAllowedSummons || summonCount !== actualSummonCount) {
     return false;
   }
+  const nonSummonEnemyCount = enemies.length - actualSummonCount;
+  if (phase >= 2 && maxAllowedSummons >= 1 && nonSummonEnemyCount < 3 && summonCount === 0) {
+    return false;
+  }
+
+  let cumulativeSpdDelta = 0;
+  let cumulativeDefDelta = 0;
+  for (let p = 2; p <= phase; p += 1) {
+    cumulativeSpdDelta += spec.phaseTransitions?.[p as 2 | 3]?.spdDelta ?? 0;
+    cumulativeDefDelta += spec.phaseTransitions?.[p as 2 | 3]?.defDelta ?? 0;
+  }
+  if (cumulativeSpdDelta > 0 || cumulativeDefDelta > 0) {
+    const bossSpeciesDef = KNOWN_SPECIES_BY_ID.get(bossEnemy.speciesId);
+    if (bossSpeciesDef !== undefined) {
+      const clampedScale = Math.min(10000, Math.max(1000, bossEnemy.powerScaleBp ?? 10000));
+      if (cumulativeSpdDelta > 0 && Number.isFinite(bossSpeciesDef.baseStats.spd)) {
+        const baseSpd = Math.max(1, Math.floor(bossSpeciesDef.baseStats.spd));
+        const minSpawnSpd = Math.min(
+          baseSpd,
+          Math.max(2, Math.floor((baseSpd * (9000 + Math.floor(clampedScale / 10)) + 5000) / 10000)),
+        );
+        if (bossEnemy.spd < minSpawnSpd + cumulativeSpdDelta) {
+          return false;
+        }
+      }
+      if (cumulativeDefDelta > 0 && Number.isFinite(bossSpeciesDef.baseStats.def)) {
+        const baseDef = Math.max(0, Math.floor(bossSpeciesDef.baseStats.def));
+        const minSpawnDef = Math.max(
+          0,
+          Math.floor((baseDef * clampedScale) / 10000) - 1,
+        );
+        if (bossEnemy.def < minSpawnDef + cumulativeDefDelta) {
+          return false;
+        }
+      }
+    }
+  }
 
   const safeMaxHp = Math.min(1_000_000, bossEnemy.maxHp);
   const firstThresholdBp = spec.phaseThresholdsBp[0];
@@ -1831,11 +1878,17 @@ function isValidBossBattleStateForSave(
       ? Math.max(1, Math.floor((safeMaxHp * firstThresholdBp) / 10000))
       : null;
   if (thresholdHp !== null) {
-    // At Turn 1 start, a registered boss can only have transitioned past Phase 1 if battle-entry
+    // At Turn 1 start, a registered boss can only have transitioned to Phase 2 if battle-entry
     // hooks (e.g. `on_enter` passives) legitimately pushed it over the threshold and emitted a
     // matching `boss_phase_changed` event (further validated against spec bounds in lastEvents).
     if (battleTurn === 1 && phase > 1) {
+      if (phase > 2) {
+        return false;
+      }
+      const turn1Phase2Tr = spec.phaseTransitions?.[2];
       const hasMatchingTurn1PhaseChange =
+        phase === 2 &&
+        (turn1Phase2Tr === undefined || bossEnemy.shield >= turn1Phase2Tr.shieldGain) &&
         Array.isArray(rawLastEvents) &&
         rawLastEvents.some(
           (ev) =>
@@ -1843,7 +1896,8 @@ function isValidBossBattleStateForSave(
             ev['type'] === 'boss_phase_changed' &&
             ev['archetypeId'] === archetypeId &&
             ev['bossUid'] === bossUid &&
-            ev['toPhase'] === phase,
+            ev['fromPhase'] === 1 &&
+            ev['toPhase'] === 2,
         );
       if (!hasMatchingTurn1PhaseChange) {
         return false;
@@ -1893,11 +1947,37 @@ function isValidBossBattleStateForSave(
     if (battleTurn < minTurnForRemaining) {
       return false;
     }
-  } else if (battleTurn === 2 && bossEnemy.hp > 0 && bossPacted !== true) {
-    // Turn 1 EOT always initiates first charge when firstChargeTurn === 1 (cannot be interrupted on Turn 1).
-    const currentChargeSpec = spec.phaseCharges[phase as 1 | 2 | 3];
-    if (currentChargeSpec !== undefined && (currentChargeSpec.firstChargeTurn ?? 1) === 1) {
+    // Fresh charge starts at end of previous turn (advanceBossTurnEnd is the final step), so shield >= chargeShieldGain.
+    if (
+      charge.remainingTurns === expectedChargeSpec.chargeTurns &&
+      bossEnemy.shield < expectedChargeSpec.chargeShieldGain
+    ) {
       return false;
+    }
+  } else if (bossEnemy.hp > 0 && bossPacted !== true) {
+    const currentChargeSpec = spec.phaseCharges[phase as 1 | 2 | 3];
+    if (battleTurn === 2) {
+      // Turn 1 EOT always initiates first charge when firstChargeTurn === 1 (cannot be interrupted on Turn 1).
+      if (currentChargeSpec !== undefined && (currentChargeSpec.firstChargeTurn ?? 1) === 1) {
+        return false;
+      }
+    } else if (battleTurn >= 3 && currentChargeSpec !== undefined) {
+      // After any resolved turn with living boss and charge===null, advanceBossTurnEnd ensures turnsSinceCharge < chargeCadenceTurns
+      // and turnsSinceCharge >= 1 (allowing 0 only if boss_ultimate_unleashed just reset the charge counter on this snapshot).
+      const justUnleashedUlt =
+        Array.isArray(rawLastEvents) &&
+        rawLastEvents.some(
+          (ev) =>
+            isPlainRecord(ev) &&
+            ev['type'] === 'boss_ultimate_unleashed' &&
+            ev['bossUid'] === bossUid,
+        );
+      if (
+        (!justUnleashedUlt && turnsSinceCharge < 1) ||
+        turnsSinceCharge >= currentChargeSpec.chargeCadenceTurns
+      ) {
+        return false;
+      }
     }
   }
   return true;
@@ -5637,6 +5717,58 @@ function isValidRunStateShape(
     validatedBossState !== undefined
       ? getRegisteredBossSaveSpec(validatedBossState.archetypeId)
       : undefined;
+  if (
+    phase === 'battle' &&
+    isPlainRecord(battle) &&
+    validatedBossState !== undefined &&
+    activeBossSpec !== undefined
+  ) {
+    const activeBossEnemy = validatedBattleEnemies?.[0];
+    if (battle['turn'] === 1 && validatedBossState.phase > 1) {
+      const hasT1PhaseChangeEv = rawLastEvents.some(
+        (ev) =>
+          ev['type'] === 'boss_phase_changed' &&
+          ev['bossUid'] === validatedBossState.bossUid &&
+          ev['archetypeId'] === validatedBossState.archetypeId &&
+          ev['fromPhase'] === 1 &&
+          ev['toPhase'] === 2,
+      );
+      const expectedT1Tr = activeBossSpec.phaseTransitions?.[2];
+      if (
+        validatedBossState.phase !== 2 ||
+        !hasT1PhaseChangeEv ||
+        activeBossEnemy === undefined ||
+        (expectedT1Tr !== undefined && activeBossEnemy.shield < expectedT1Tr.shieldGain)
+      ) {
+        return false;
+      }
+    }
+    if (activeBossEnemy !== undefined && activeBossEnemy.hp > 0) {
+      let lastPhaseShieldEvIdx = -1;
+      for (let i = rawLastEvents.length - 1; i >= 0; i -= 1) {
+        const ev = rawLastEvents[i]!;
+        if (
+          ev['type'] === 'boss_phase_changed' &&
+          ev['bossUid'] === validatedBossState.bossUid &&
+          typeof ev['shieldGained'] === 'number' &&
+          ev['shieldGained'] > 0
+        ) {
+          lastPhaseShieldEvIdx = i;
+          break;
+        }
+      }
+      if (lastPhaseShieldEvIdx >= 0) {
+        const bossShieldBrokenAfterPhase = rawLastEvents
+          .slice(lastPhaseShieldEvIdx + 1)
+          .some(
+            (ev) => ev['type'] === 'shield_broken' && ev['targetUid'] === validatedBossState.bossUid,
+          );
+        if (!bossShieldBrokenAfterPhase && activeBossEnemy.shield <= 0) {
+          return false;
+        }
+      }
+    }
+  }
   for (let evIdx = 0; evIdx < rawLastEvents.length; evIdx += 1) {
     const ev = rawLastEvents[evIdx]!;
     const evType = ev['type'];

@@ -3015,7 +3015,7 @@ const BOSS_PHASE2_CARRIED_CHARGE_PREVIEWS: Readonly<
   f3_fume: {
     element: 'fire',
     targetRow: 'all',
-    basePower: 260,
+    basePower: 280,
     pierceShield: false,
     applyCorrode: 2,
     applyVulnerable: 2,
@@ -3100,6 +3100,7 @@ function simulateUnitSwitchIncoming(
       hp: number;
       readonly maxHp: number;
       shield: number;
+      def: number;
       element: Element;
       row: BattleRow;
       charge: number;
@@ -3208,6 +3209,7 @@ function simulateUnitSwitchIncoming(
         hp: foeHp,
         maxHp: safeNonNegInt(foe.maxHp, foeHp),
         shield: safeNonNegInt(foe.shield, 0),
+        def: safeNonNegInt(foe.def, 0),
         element: foe.element,
         row: foe.row,
         charge: safeNonNegInt(foe.charge, 0),
@@ -3222,9 +3224,13 @@ function simulateUnitSwitchIncoming(
 
     const fasterIntents: QualifiedEnemyIntent[] = [];
     const afterSwitchIntents: QualifiedEnemyIntent[] = [];
-    const releaseBossCharge =
-      battle.bossState?.charge != null && battle.bossState.charge.remainingTurns === 1
+    const activeBossCharge =
+      isRecord(battle.bossState) && isRecord(battle.bossState.charge)
         ? { bossUid: battle.bossState.bossUid, charge: battle.bossState.charge }
+        : null;
+    const releaseBossCharge =
+      activeBossCharge !== null && activeBossCharge.charge.remainingTurns === 1
+        ? activeBossCharge
         : null;
     let deferredBossUltimateEntry: QualifiedEnemyIntent | null = null;
     let bossHitByCounterElementDuringTurn = false;
@@ -3361,8 +3367,8 @@ function simulateUnitSwitchIncoming(
       }
       if (
         statusId === 'weakness' &&
-        releaseBossCharge !== null &&
-        enemy.unit.uid === releaseBossCharge.bossUid
+        activeBossCharge !== null &&
+        enemy.unit.uid === activeBossCharge.bossUid
       ) {
         bossWeaknessAttemptedDuringTurn = true;
       }
@@ -4146,7 +4152,7 @@ function simulateUnitSwitchIncoming(
           basePower,
           ...(owner.powerScaleBp !== undefined ? { powerScaleBp: owner.powerScaleBp } : {}),
           attackElement: skillElement,
-          defenderDef: targetEnemy.unit.def,
+          defenderDef: targetEnemy.def,
           defenderElement: targetEnemy.element,
           defenderRow: preWaveRow,
           rowWeightBp: rowBp,
@@ -4162,8 +4168,8 @@ function simulateUnitSwitchIncoming(
         }).totalDamage;
         if (
           hitDmg > 0 &&
-          releaseBossCharge !== null &&
-          targetEnemy.unit.uid === releaseBossCharge.bossUid &&
+          activeBossCharge !== null &&
+          targetEnemy.unit.uid === activeBossCharge.bossUid &&
           WUXING_ADVANTAGE_TARGET[skillElement] === targetEnemy.element
         ) {
           bossHitByCounterElementDuringTurn = true;
@@ -4350,8 +4356,8 @@ function simulateUnitSwitchIncoming(
                       'weakness',
                       simConsumedOnce,
                     );
-                    addStatusToMap(
-                      targetEnemy.statuses,
+                    addStatusToSimEnemy(
+                      targetEnemy,
                       'weakness',
                       clampIntView(clampIntView(stacks, 1, 3, 1) + bonusW, 1, 5, 1),
                     );
@@ -4385,8 +4391,8 @@ function simulateUnitSwitchIncoming(
                       'weakness',
                       simConsumedOnce,
                     );
-                    addStatusToMap(
-                      targetEnemy.statuses,
+                    addStatusToSimEnemy(
+                      targetEnemy,
                       'weakness',
                       clampIntView(clampIntView(stacks, 1, 3, 1) + bonusW, 1, 5, 1),
                     );
@@ -6107,24 +6113,17 @@ function simulateUnitSwitchIncoming(
     };
 
     const bossBeforeTurn =
-      releaseBossCharge !== null ? simEnemyByUid.get(releaseBossCharge.bossUid) : undefined;
+      activeBossCharge !== null ? simEnemyByUid.get(activeBossCharge.bossUid) : undefined;
     const bossShieldBeforeTurn = bossBeforeTurn?.shield ?? 0;
     const bossWeaknessBeforeTurn = bossBeforeTurn?.statuses.get('weakness') ?? 0;
     const bossChargeLockBeforeTurn = bossBeforeTurn?.statuses.get('charge_lock') ?? 0;
     const livingAddsBeforeTurn =
-      releaseBossCharge !== null
-        ? simEnemies.filter((e) => e.unit.uid !== releaseBossCharge.bossUid && e.hp > 0).length
+      activeBossCharge !== null
+        ? simEnemies.filter((e) => e.unit.uid !== activeBossCharge.bossUid && e.hp > 0).length
         : 0;
 
-    // 1. Pre-switch phase: enemies strictly faster than activeMember act before switch_active.
-    for (const entry of fasterIntents) {
-      if (!simEnemies.some((e) => e.hp > 0)) {
-        break;
-      }
-      applyEnemyIntent(entry);
-    }
-
     let bossChargeInterruptedBySwitch = false;
+    let bossChargeConsumed = false;
     const resolveSimBossPostAction = (): void => {
       const bs = battle.bossState;
       if (!isRecord(bs)) {
@@ -6135,8 +6134,8 @@ function simulateUnitSwitchIncoming(
         return;
       }
       let interruptVulnApplied = 0;
-      if (releaseBossCharge !== null && !bossChargeInterruptedBySwitch) {
-        const ch = releaseBossCharge.charge;
+      if (activeBossCharge !== null && !bossChargeInterruptedBySwitch && !bossChargeConsumed) {
+        const ch = activeBossCharge.charge;
         const bossBrokenDuringTurn = bossShieldBeforeTurn > 0 && bossSimNow.shield <= 0;
         const projectedWeaknessNow = Math.min(5, bossSimNow.statuses.get('weakness') ?? 0);
         const weaknessTriggered =
@@ -6145,7 +6144,7 @@ function simulateUnitSwitchIncoming(
         const chargeLockNow = bossSimNow.statuses.get('charge_lock') ?? 0;
         const chargeLockIncreasedDuringTurn = chargeLockNow > bossChargeLockBeforeTurn;
         const livingAddsNow = simEnemies.filter(
-          (e) => e.unit.uid !== releaseBossCharge.bossUid && e.hp > 0,
+          (e) => e.unit.uid !== activeBossCharge.bossUid && e.hp > 0,
         ).length;
         const addClearedDuringTurn = livingAddsBeforeTurn > 0 && livingAddsNow === 0;
         const requiredWeakness = Math.max(
@@ -6213,8 +6212,10 @@ function simulateUnitSwitchIncoming(
             bossSimNow.statuses.set('vulnerable', interruptVulnApplied);
           }
           const phase2ShieldGain =
-            bs.archetypeId === 'f3_abyss' ? 96 : bs.archetypeId === 'f3_kiln' ? 22 : 58;
+            bs.archetypeId === 'f3_abyss' ? 88 : bs.archetypeId === 'f3_kiln' ? 22 : 58;
+          const phase2DefDelta = bs.archetypeId === 'f3_kiln' ? 24 : 8;
           bossSimNow.shield = Math.max(bossSimNow.shield, phase2ShieldGain);
+          bossSimNow.def = Math.min(MAX_SAFE_STAT_VIEW, bossSimNow.def + phase2DefDelta);
           if (bs.archetypeId === 'f3_kiln' && simBossPhase === 2) {
             bossSimNow.element = 'fire';
             bossSimNow.statuses.set('ember', Math.min(99, (bossSimNow.statuses.get('ember') ?? 0) + 2));
@@ -6222,6 +6223,15 @@ function simulateUnitSwitchIncoming(
         }
       }
     };
+
+    // 1. Pre-switch phase: enemies strictly faster than activeMember act before switch_active.
+    for (const entry of fasterIntents) {
+      if (!simEnemies.some((e) => e.hp > 0)) {
+        break;
+      }
+      applyEnemyIntent(entry);
+      resolveSimBossPostAction();
+    }
 
     // Player's speed slot: if original activeMember is still alive in the front slot AND benchUnit
     // is still alive, mirror combat.ts:2127-2217 — outgoing active discharges pending_echo (with
@@ -6312,11 +6322,13 @@ function simulateUnitSwitchIncoming(
             : effTargetRow === 'back'
               ? resolveSimPartyTargetIndices('enemy_active', 'back', undefined, true)
               : resolveSimPartyTargetIndices('enemy_active', 'front', undefined, true);
+        bossChargeConsumed = true;
         executeEnemyStructuredSkillOnSim(bossSim, synthBossUltSkill, targetIndices, 0, {
           skipHpPctRecoil: true,
           allowImmediatePromote: false,
         });
         promoteFrontIfFainted();
+        resolveSimBossPostAction();
       }
     }
 
@@ -6380,6 +6392,7 @@ function simulateUnitSwitchIncoming(
             dischargePlayerSimPendingEcho(initialEotFrontIdx);
             promoteFrontIfFainted();
           }
+          resolveSimBossPostAction();
           if (simFrontIdx === initialEotFrontIdx && (simMemberHp[initialEotFrontIdx] ?? 0) > 0) {
             decayTransientStatusesOnMap(simMemberStatuses[initialEotFrontIdx]);
           }
@@ -9936,7 +9949,11 @@ function formatLatestWhisper(
       (ev): ev is Extract<SimEvent, { readonly type: 'boss_charge_interrupted' }> =>
         isRecord(ev) && ev.type === 'boss_charge_interrupted',
     );
-    if (phaseEv !== undefined && (summonEvs.length > 0 || shiftEv !== undefined)) {
+    const chargeStartEv = lastEvents.find(
+      (ev): ev is Extract<SimEvent, { readonly type: 'boss_charge_started' }> =>
+        isRecord(ev) && ev.type === 'boss_charge_started',
+    );
+    if (phaseEv !== undefined && (summonEvs.length > 0 || shiftEv !== undefined || chargeStartEv !== undefined)) {
       const meta = getBossPresentationMeta(phaseEv.archetypeId, phaseEv.toPhase);
       const phaseNum = phaseEv.toPhase === 3 ? '三' : '二';
       const parts: string[] = [];
@@ -9950,13 +9967,20 @@ function formatLatestWhisper(
         interruptEv !== undefined
           ? `打断「${getBossPresentationMeta(phaseEv.archetypeId, interruptEv.phase ?? phaseEv.fromPhase, interruptEv.ultimateId).ultimateName}」并`
           : '';
+      const chargeStartClause =
+        chargeStartEv !== undefined
+          ? `，并开始蓄力「${getBossPresentationMeta(phaseEv.archetypeId, phaseEv.toPhase, chargeStartEv.ultimateId, chargeStartEv.element).ultimateName}」（剩余 ${chargeStartEv.remainingTurns} 回合）`
+          : '';
       if (shiftEv !== undefined) {
         const toLabel = ELEMENT_LABELS[shiftEv.toElement] ?? shiftEv.toElement;
         const counterLabel = getElementCounterLabel(shiftEv.toElement);
         const summonClause = summonEvs.length > 0 ? `并召唤${summonNames}入阵` : '';
-        return `${prefix}${interruptPrefix}${meta.bossTitle}转入${phaseNum}阶段「${meta.phaseTitle}」${suffix}${summonClause}，五行转为${toLabel}行（改${counterLabel}）！`;
+        return `${prefix}${interruptPrefix}${meta.bossTitle}转入${phaseNum}阶段「${meta.phaseTitle}」${suffix}${summonClause}，五行转为${toLabel}行（改${counterLabel}）${chargeStartClause}！`;
       }
-      return `${prefix}${interruptPrefix}${meta.bossTitle}转入${phaseNum}阶段「${meta.phaseTitle}」${suffix}并召唤${summonNames}入阵！`;
+      if (summonEvs.length > 0) {
+        return `${prefix}${interruptPrefix}${meta.bossTitle}转入${phaseNum}阶段「${meta.phaseTitle}」${suffix}并召唤${summonNames}入阵${chargeStartClause}！`;
+      }
+      return `${prefix}${interruptPrefix}${meta.bossTitle}转入${phaseNum}阶段「${meta.phaseTitle}」${suffix}${chargeStartClause}！`;
     }
   }
   for (let i = lastEvents.length - 1; i >= 0; i--) {

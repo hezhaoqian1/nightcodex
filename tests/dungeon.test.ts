@@ -1621,8 +1621,11 @@ describe('chasing beast AI (advanceEncounters)', () => {
 
     fileFloor = deepFreeze(f2.floor);
     const f3 = advanceEncounters(fileFloor);
-    expect(f3.floor.encounters[0]!.pos).toEqual({ x: 3, y: 1 });
+    // 2-pass order-invariant combat trigger (Audit 6abb5136 #5): enc-front engages at dist=1
+    // before any beast moves, so enc-back does not receive a free chase step on the combat turn.
+    expect(f3.floor.encounters[0]!.pos).toEqual({ x: 4, y: 1 });
     expect(f3.floor.encounters[1]!.pos).toEqual({ x: 2, y: 1 });
+    expect(f3.movedEncounters).toEqual([]);
     expect(f3.triggeredEncounterId).toBe('enc-front');
   });
 

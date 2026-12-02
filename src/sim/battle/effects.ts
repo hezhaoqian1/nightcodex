@@ -337,7 +337,8 @@ export function executeStructuredSkillEffects(
   const opponents = [...(params.casterSide === 'player' ? params.enemies : params.partyMembers)];
   const initiallyLivingOpponents = new Set<number>();
   for (let i = 0; i < opponents.length; i += 1) {
-    if ((opponents[i]?.hp ?? 0) > 0) {
+    const opp = opponents[i];
+    if (opp != null && Number.isFinite(opp.hp) && opp.hp > 0) {
       initiallyLivingOpponents.add(i);
     }
   }
@@ -422,7 +423,14 @@ export function executeStructuredSkillEffects(
   ): number => {
     const caster = getCaster();
     const target = opponents[oppIdx];
-    if (caster === undefined || caster.hp <= 0 || target === undefined || target.hp <= 0) {
+    if (
+      caster == null ||
+      !Number.isFinite(caster.hp) ||
+      caster.hp <= 0 ||
+      target == null ||
+      !Number.isFinite(target.hp) ||
+      target.hp <= 0
+    ) {
       return 0;
     }
     const defenderSide: 'player' | 'enemy' = params.casterSide === 'player' ? 'enemy' : 'player';
@@ -569,7 +577,7 @@ export function executeStructuredSkillEffects(
       events.push({ type: 'shield_broken', targetUid: target.uid });
       if (defenderSide === 'enemy' && breakSelfWeaknessBonus > 0) {
         const casterNow = getCaster();
-        if (casterNow !== undefined && casterNow.hp > 0) {
+        if (casterNow != null && Number.isFinite(casterNow.hp) && casterNow.hp > 0) {
           updateCaster(applyStatusWithEvent(casterNow, STATUS_WEAKNESS, breakSelfWeaknessBonus, events));
         }
       }
@@ -621,7 +629,7 @@ export function executeStructuredSkillEffects(
 
   for (const eff of params.effects) {
     const caster = getCaster();
-    if (caster === undefined || caster.hp <= 0) {
+    if (caster == null || !Number.isFinite(caster.hp) || caster.hp <= 0) {
       break;
     }
 
@@ -649,14 +657,14 @@ export function executeStructuredSkillEffects(
         const waveTargetRows = new Map<number, BattleRow>();
         for (const idx of livingTargetIndices) {
           const u = opponents[idx];
-          if (u !== undefined) {
+          if (u != null) {
             waveTargetRows.set(idx, u.row);
           }
         }
 
         for (const oppIdx of livingTargetIndices) {
           const outerCaster = getCaster();
-          if (outerCaster === undefined || outerCaster.hp <= 0) {
+          if (outerCaster == null || !Number.isFinite(outerCaster.hp) || outerCaster.hp <= 0) {
             break;
           }
           const preWaveRow = waveTargetRows.get(oppIdx);
@@ -665,9 +673,11 @@ export function executeStructuredSkillEffects(
             const innerCaster = getCaster();
             const currentOpp = opponents[oppIdx];
             if (
-              innerCaster === undefined ||
+              innerCaster == null ||
+              !Number.isFinite(innerCaster.hp) ||
               innerCaster.hp <= 0 ||
-              currentOpp === undefined ||
+              currentOpp == null ||
+              !Number.isFinite(currentOpp.hp) ||
               currentOpp.hp <= 0
             ) {
               break;
@@ -682,7 +692,7 @@ export function executeStructuredSkillEffects(
           }
           if (echoRatioBp > 0 && totalDealt > 0) {
             const casterNow = getCaster();
-            if (casterNow !== undefined && casterNow.hp > 0) {
+            if (casterNow != null && Number.isFinite(casterNow.hp) && casterNow.hp > 0) {
               const gain = computePendingEchoGain(totalDealt, echoRatioBp, targetDivisor);
               if (gain > 0) {
                 if (baseEchoRatioBp > 0) {
@@ -707,7 +717,7 @@ export function executeStructuredSkillEffects(
         if (params.skillTarget === 'ally_all') {
           for (let i = 0; i < allies.length; i += 1) {
             const ally = allies[i];
-            if (ally !== undefined && ally.hp > 0) {
+            if (ally != null && Number.isFinite(ally.hp) && ally.hp > 0) {
               allies[i] = { ...ally, shield: addSafeShield(ally.shield, amount) };
             }
           }
@@ -722,13 +732,18 @@ export function executeStructuredSkillEffects(
         const recipientIndices =
           params.skillTarget === 'ally_all'
             ? allies.reduce<number[]>((acc, u, idx) => {
-                if (u.hp > 0) acc.push(idx);
+                if (u != null && Number.isFinite(u.hp) && u.hp > 0) acc.push(idx);
                 return acc;
               }, [])
             : [params.casterIndex];
         for (const idx of recipientIndices) {
           const recipient = allies[idx];
-          if (recipient === undefined || recipient.hp <= 0 || recipient.hp >= recipient.maxHp) {
+          if (
+            recipient == null ||
+            !Number.isFinite(recipient.hp) ||
+            recipient.hp <= 0 ||
+            recipient.hp >= recipient.maxHp
+          ) {
             continue;
           }
           const healed = Math.min(recipient.maxHp - recipient.hp, amount);
@@ -780,21 +795,21 @@ export function executeStructuredSkillEffects(
         } else if (eff.target === 'ally_all') {
           for (let i = 0; i < allies.length; i += 1) {
             const ally = allies[i];
-            if (ally !== undefined && ally.hp > 0) {
+            if (ally != null && Number.isFinite(ally.hp) && ally.hp > 0) {
               allies[i] = applyStatusWithEvent(ally, eff.statusId, stacks, events);
             }
           }
         } else if (eff.target === 'enemy_all') {
           for (let i = 0; i < opponents.length; i += 1) {
             const opp = opponents[i];
-            if (opp !== undefined && opp.hp > 0) {
+            if (opp != null && Number.isFinite(opp.hp) && opp.hp > 0) {
               opponents[i] = applyStatusWithEvent(opp, eff.statusId, stacks, events);
             }
           }
         } else {
           for (const oppIdx of params.targetIndices) {
             const opp = opponents[oppIdx];
-            if (opp !== undefined && opp.hp > 0) {
+            if (opp != null && Number.isFinite(opp.hp) && opp.hp > 0) {
               opponents[oppIdx] = applyStatusWithEvent(opp, eff.statusId, stacks, events);
             }
           }
@@ -812,7 +827,7 @@ export function executeStructuredSkillEffects(
         const waveTargetRows = new Map<number, BattleRow>();
         for (const idx of params.targetIndices) {
           const u = opponents[idx];
-          if (u !== undefined) {
+          if (u != null) {
             waveTargetRows.set(idx, u.row);
           }
         }
@@ -825,7 +840,7 @@ export function executeStructuredSkillEffects(
             bonus !== 'shield' &&
             !params.targetIndices.some((idx) => {
               const opp = opponents[idx];
-              return opp !== undefined && opp.hp > 0;
+              return opp != null && Number.isFinite(opp.hp) && opp.hp > 0;
             })
           ) {
             break;
@@ -840,7 +855,7 @@ export function executeStructuredSkillEffects(
           const totalPower = clampInt(stacks * powerPerStack, 1, MAX_SAFE_EFFECT_VALUE);
           if (bonus === 'shield') {
             const casterNow = getCaster();
-            if (casterNow !== undefined && casterNow.hp > 0) {
+            if (casterNow != null && Number.isFinite(casterNow.hp) && casterNow.hp > 0) {
               const scaledShield = scaleSupportAmount(casterNow, totalPower);
               updateCaster({ ...casterNow, shield: addSafeShield(casterNow.shield, scaledShield) });
             }
@@ -848,11 +863,11 @@ export function executeStructuredSkillEffects(
             let selfDetonateWaveWeakBonus: number | undefined;
             for (const oppIdx of params.targetIndices) {
               const detCaster = getCaster();
-              if (detCaster === undefined || detCaster.hp <= 0) {
+              if (detCaster == null || !Number.isFinite(detCaster.hp) || detCaster.hp <= 0) {
                 break;
               }
               const opp = opponents[oppIdx];
-              if (opp === undefined || opp.hp <= 0) {
+              if (opp == null || !Number.isFinite(opp.hp) || opp.hp <= 0) {
                 continue;
               }
               const dealt = applyHitToOpponent(
@@ -865,7 +880,7 @@ export function executeStructuredSkillEffects(
               );
               if (dealt > 0 && bonus === 'weakness') {
                 const oppAfter = opponents[oppIdx];
-                if (oppAfter !== undefined && oppAfter.hp > 0) {
+                if (oppAfter != null && Number.isFinite(oppAfter.hp) && oppAfter.hp > 0) {
                   if (selfDetonateWaveWeakBonus === undefined) {
                     selfDetonateWaveWeakBonus =
                       params.casterSide === 'player'
@@ -894,14 +909,15 @@ export function executeStructuredSkillEffects(
         let targetDetonateWaveWeakBonus: number | undefined;
         for (const oppIdx of params.targetIndices) {
           const detCaster = getCaster();
-          if (detCaster === undefined || detCaster.hp <= 0) {
+          if (detCaster == null || !Number.isFinite(detCaster.hp) || detCaster.hp <= 0) {
             break;
           }
           const opp = opponents[oppIdx];
           // For bonus === 'shield' (e.g. seal_aegis), allow harvesting stacks only if the target was alive
           // when this skill cast began (KO'd by an earlier effect in the same cast), never pre-fainted corpses.
           if (
-            opp === undefined ||
+            opp == null ||
+            !Number.isFinite(opp.hp) ||
             (opp.hp <= 0 && !(bonus === 'shield' && initiallyLivingOpponents.has(oppIdx)))
           ) {
             continue;
@@ -921,7 +937,7 @@ export function executeStructuredSkillEffects(
           const totalPower = clampInt(stacks * powerPerStack, 1, MAX_SAFE_EFFECT_VALUE);
           if (bonus === 'shield') {
             const casterNow = getCaster();
-            if (casterNow !== undefined && casterNow.hp > 0) {
+            if (casterNow != null && Number.isFinite(casterNow.hp) && casterNow.hp > 0) {
               const scaledShield = scaleSupportAmount(casterNow, totalPower);
               updateCaster({ ...casterNow, shield: addSafeShield(casterNow.shield, scaledShield) });
             }
@@ -936,7 +952,7 @@ export function executeStructuredSkillEffects(
             );
             if (dealt > 0 && bonus === 'weakness') {
               const oppAfter = opponents[oppIdx];
-              if (oppAfter !== undefined && oppAfter.hp > 0) {
+              if (oppAfter != null && Number.isFinite(oppAfter.hp) && oppAfter.hp > 0) {
                 if (targetDetonateWaveWeakBonus === undefined) {
                   targetDetonateWaveWeakBonus =
                     params.casterSide === 'player'
@@ -967,14 +983,15 @@ export function executeStructuredSkillEffects(
         const recipientIndices =
           params.skillTarget === 'ally_all'
             ? allies.reduce<number[]>((acc, u, idx) => {
-                if (u.hp > 0) acc.push(idx);
+                if (u != null && Number.isFinite(u.hp) && u.hp > 0) acc.push(idx);
                 return acc;
               }, [])
             : [params.casterIndex];
         for (const idx of recipientIndices) {
           const recipient = allies[idx];
           if (
-            recipient !== undefined &&
+            recipient != null &&
+            Number.isFinite(recipient.hp) &&
             recipient.hp > 0 &&
             getStatusStacks(recipient, STATUS_CHARGE_LOCK) === 0
           ) {
@@ -992,11 +1009,11 @@ export function executeStructuredSkillEffects(
           params.casterSide === 'player' ? 'enemy' : 'player';
         for (const oppIdx of params.targetIndices) {
           const stripCaster = getCaster();
-          if (stripCaster === undefined || stripCaster.hp <= 0) {
+          if (stripCaster == null || !Number.isFinite(stripCaster.hp) || stripCaster.hp <= 0) {
             break;
           }
           const opp = opponents[oppIdx];
-          if (opp === undefined || opp.hp <= 0 || opp.shield <= 0) {
+          if (opp == null || !Number.isFinite(opp.hp) || opp.hp <= 0 || opp.shield <= 0) {
             continue;
           }
           const stripAmt =
@@ -1019,7 +1036,7 @@ export function executeStructuredSkillEffects(
               }
               if (breakSelfWeaknessBonus > 0) {
                 const casterNow = getCaster();
-                if (casterNow !== undefined && casterNow.hp > 0) {
+                if (casterNow != null && Number.isFinite(casterNow.hp) && casterNow.hp > 0) {
                   updateCaster(
                     applyStatusWithEvent(casterNow, STATUS_WEAKNESS, breakSelfWeaknessBonus, events),
                   );
@@ -1050,13 +1067,13 @@ export function executeStructuredSkillEffects(
         const calmIndices =
           params.skillTarget === 'self' || params.skillTarget === 'ally_all'
             ? opponents.reduce<number[]>((acc, u, idx) => {
-                if (u.hp > 0) acc.push(idx);
+                if (u != null && Number.isFinite(u.hp) && u.hp > 0) acc.push(idx);
                 return acc;
               }, [])
             : [...params.targetIndices];
         for (const oppIdx of calmIndices) {
           const opp = opponents[oppIdx];
-          if (opp !== undefined && opp.hp > 0) {
+          if (opp != null && Number.isFinite(opp.hp) && opp.hp > 0) {
             opponents[oppIdx] = {
               ...opp,
               hostility: Math.max(0, opp.hostility - reduction),
@@ -1116,7 +1133,7 @@ export function dischargePendingEcho(params: EchoDischargeParams): EchoDischarge
   const allies = [...(params.sourceSide === 'player' ? params.partyMembers : params.enemies)];
   const opponents = [...(params.sourceSide === 'player' ? params.enemies : params.partyMembers)];
   const source = allies[params.sourceIndex];
-  if (source === undefined || source.hp <= 0) {
+  if (source == null || !Number.isFinite(source.hp) || source.hp <= 0) {
     return {
       partyMembers: params.partyMembers,
       enemies: params.enemies,
@@ -1215,7 +1232,7 @@ export function dischargePendingEcho(params: EchoDischargeParams): EchoDischarge
       }
       const selfWeakBonus = clampInt(params.breakWeaknessSelfStacks ?? 0, 0, 5, 0);
       const srcAfter = allies[params.sourceIndex];
-      if (selfWeakBonus > 0 && srcAfter !== undefined && srcAfter.hp > 0) {
+      if (selfWeakBonus > 0 && srcAfter != null && Number.isFinite(srcAfter.hp) && srcAfter.hp > 0) {
         allies[params.sourceIndex] = applyStatusWithEvent(
           srcAfter,
           STATUS_WEAKNESS,

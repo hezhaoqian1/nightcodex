@@ -267,7 +267,7 @@ describe('Floor 3 boss f3_fume (corrode_fume) E2E combat loop & R30/R32 save val
       ultimateId: 'fume_blight',
       element: 'fire',
       targetRow: 'back',
-      basePower: 96,
+      basePower: 140,
       pierceShield: false,
       remainingTurns: 2,
       totalTurns: 2,
@@ -601,12 +601,12 @@ describe('Floor 3 boss f3_fume (corrode_fume) E2E combat loop & R30/R32 save val
     expect(p2State.lastEvents.some((ev) => ev.type === 'boss_element_shifted')).toBe(false);
     expect(p2State.lastEvents.some((ev) => ev.type === 'unit_fainted' && ev.uid === boss0.uid)).toBe(false);
 
-    // Carried charge escalated to Phase 2 targetRow: 'all', basePower: 260 and ticked remainingTurns 2 -> 1 at Turn 2 EOT!
+    // Carried charge escalated to Phase 2 targetRow: 'all', basePower: 280 and ticked remainingTurns 2 -> 1 at Turn 2 EOT!
     expect(p2State.battle!.bossState?.charge).toEqual({
       ultimateId: 'fume_blight',
       element: 'fire',
       targetRow: 'all',
-      basePower: 260,
+      basePower: 280,
       pierceShield: false,
       remainingTurns: 1,
       totalTurns: 2,
@@ -695,7 +695,7 @@ describe('Floor 3 boss f3_fume (corrode_fume) E2E combat loop & R30/R32 save val
       ultimateId: 'fume_blight',
       element: 'fire',
       targetRow: 'all',
-      basePower: 260,
+      basePower: 280,
       remainingTurns: 2,
     });
   });
@@ -836,12 +836,29 @@ describe('Floor 3 boss f3_fume (corrode_fume) E2E combat loop & R30/R32 save val
           floorHostility: 0,
           battle: {
             ...twoUnitBundle.state.battle!,
-            bossState: { ...twoUnitBundle.state.battle!.bossState!, phase: 2, charge: null },
-            enemies: twoUnitBundle.state.battle!.enemies.map((e, idx) =>
-              idx === 0
-                ? { ...e, hp: 20, weakness: 5, hostility: 0, shield: 0 }
-                : { ...e, hp: 10, shield: 0 },
-            ),
+            bossState: { ...twoUnitBundle.state.battle!.bossState!, phase: 2, summonCount: 1, charge: null },
+            enemies: [
+              ...twoUnitBundle.state.battle!.enemies.map((e, idx) =>
+                idx === 0
+                  ? { ...e, hp: 20, spd: e.spd + 1, def: e.def + 8, weakness: 5, hostility: 0, shield: 0 }
+                  : { ...e, hp: 10, shield: 0 },
+              ),
+              {
+                ...twoUnitBundle.state.battle!.enemies[1]!,
+                uid: 'enemy_summon_1_fume0001',
+                speciesId: 'corrode_moss',
+                row: 'back' as const,
+                hp: 0,
+                shield: 0,
+                powerScaleBp: Math.max(
+                  1000,
+                  Math.floor(
+                    ((twoUnitBundle.state.battle!.enemies[0]!.powerScaleBp ?? 10000) * 7200 + 5000) /
+                      10000,
+                  ),
+                ),
+              },
+            ],
           },
         },
         { type: 'attempt_pact', targetIndex: 0 },
