@@ -1138,7 +1138,7 @@ describe('R46-C2 #4: Flat y*width+x projectDungeon (zero coordinate strings) & m
     };
 
     const vm = projectRunStateToViewModel(
-      { ...baseRun, dungeon: customDungeon },
+      { ...baseRun, sanctuaryMode: true, vaultMode: true, dungeon: customDungeon },
       { content: CONTENT_PACK },
     );
 

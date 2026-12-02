@@ -20,6 +20,7 @@ import {
 } from '../../src/save/browserModes';
 import {
   step,
+  type CreatureInstance,
   type Direction,
   type Point,
   type RunState,
@@ -1510,5 +1511,321 @@ describe('Round 10 + Audit R9 Regression Guards (11-Mode Default, Probe Integrit
     if (planPhase2.simInput.type === 'attempt_pact') {
       expect(planPhase2.simInput.targetIndex).toBe(0);
     }
+  });
+
+  it('Live Default-11 Regression (seed=101 Battle #15): 4b deep stalemate breaker switches out low-power support for high-offense bench striker without oscillating or ignoring actions', () => {
+    let s = createShadowRun(101, 5);
+    const mirror = new BattleUiMirror();
+    let stepsOnFloor = 0;
+    let battlesOnFloor = 0;
+    let maxBattleTurns = 0;
+    let actionIgnoredCount = 0;
+    let switchesInCurrentBattle = 0;
+    let maxStalemateSwitchesInBattle = 0;
+    const recentPos: string[] = [];
+    for (let i = 0; i < 900; i += 1) {
+      if (s.phase === 'victory' || s.phase === 'gameover') break;
+      const curKey = `${s.floor}:${s.dungeon.playerPos.x},${s.dungeon.playerPos.y}`;
+      const isOsc = recentPos.filter((k) => k === curKey).length >= 2;
+      const plan =
+        s.phase === 'battle'
+          ? decideBattleAction(s, mirror)
+          : decideExploreAction(s, {
+              stepsOnFloor,
+              battlesOnFloor,
+              avoidEncounters: !isOsc,
+            });
+      if (plan.reason.startsWith('switch_stalemate_breaker_to_slot_')) {
+        switchesInCurrentBattle += 1;
+        if (switchesInCurrentBattle > maxStalemateSwitchesInBattle) {
+          maxStalemateSwitchesInBattle = switchesInCurrentBattle;
+        }
+      }
+      const next = step(s, plan.simInput, CONTENT_PACK);
+      if (next.lastEvents.some((ev) => ev.type === 'action_ignored')) {
+        actionIgnoredCount += 1;
+      }
+      if (next.phase === 'battle' && next.battle !== null) {
+        if (next.battle.turn > maxBattleTurns) {
+          maxBattleTurns = next.battle.turn;
+        }
+      }
+      const rev = next.lastEvents.some((ev) => ev.type === 'secret_room_revealed');
+      if (s.phase !== 'battle' && next.phase === 'battle') {
+        battlesOnFloor += 1;
+        mirror.reset();
+        switchesInCurrentBattle = 0;
+      } else if (s.phase === 'battle' && next.phase !== 'battle') {
+        mirror.reset();
+        switchesInCurrentBattle = 0;
+      } else {
+        if (next.phase === 'explore' && plan.simInput.type === 'move') {
+          stepsOnFloor += 1;
+          if (!rev) {
+            recentPos.push(`${next.floor}:${next.dungeon.playerPos.x},${next.dungeon.playerPos.y}`);
+            if (recentPos.length > 8) recentPos.shift();
+          }
+        }
+        if (next.floor > s.floor) {
+          stepsOnFloor = 0;
+          battlesOnFloor = 0;
+          recentPos.length = 0;
+        }
+      }
+      s = next;
+    }
+    // Decoupled from content-pack encounter expansions (Batch 7C/8B): assert clean termination
+    // well below 900-step cap with zero long battle stalls, zero action_ignored, and zero oscillation.
+    expect(s.phase === 'victory' || s.phase === 'gameover').toBe(true);
+    expect(maxBattleTurns).toBeLessThan(35);
+    expect(actionIgnoredCount).toBe(0);
+    expect(maxStalemateSwitchesInBattle).toBeLessThanOrEqual(2);
+  });
+
+  it('Audit Red-Team 4b Deep-Stalemate Invariants: turn-invariant stripBonus (zero shield-toggle oscillation), strict active direct damage (excludes stack-detonator/on_enter passives), and activeBossCharge preemption guard', () => {
+    const mkUnit = (
+      uid: string,
+      speciesId: string,
+      overrides: Partial<CreatureInstance> = {},
+    ): CreatureInstance => {
+      const sp = CONTENT_PACK.species.find((x) => x.id === speciesId);
+      if (sp === undefined) throw new Error(`missing species ${speciesId}`);
+      return {
+        uid,
+        speciesId: sp.id,
+        element: sp.element,
+        clan: sp.clan,
+        level: 3,
+        maxHp: sp.baseStats.maxHp,
+        hp: sp.baseStats.maxHp,
+        atk: sp.baseStats.atk,
+        def: sp.baseStats.def,
+        spd: sp.baseStats.spd,
+        shield: sp.startingShield ?? 0,
+        weakness: 0,
+        charge: 0,
+        maxCharge: 4,
+        hostility: sp.baseHostility,
+        row: sp.preferredRow,
+        statuses: [],
+        affixes: [],
+        skillIds: [...sp.skillIds],
+        ...overrides,
+      };
+    };
+
+    const baseRun = createShadowRun(101, 5);
+    const makeBattleState = (
+      members: readonly CreatureInstance[],
+      activeIndex: number,
+      enemies: readonly CreatureInstance[],
+      extraBattle: Partial<NonNullable<RunState['battle']>> = {},
+    ): RunState => ({
+      ...baseRun,
+      phase: 'battle',
+      party: {
+        ...baseRun.party,
+        members: [...members],
+        activeIndex,
+      },
+      battle: {
+        encounterId: 'enc_test_4b',
+        isBoss: false,
+        turn: 16,
+        enemies: [...enemies],
+        enemyIntents: [],
+        awaitingAction: 'player',
+        pactAttempts: 0,
+        maxPactAttempts: 3,
+        enemyEnrageStacks: 0,
+        enemyShieldBroken: false,
+        brokenEnemyUids: [],
+        enemyAdvantageHits: 0,
+        enemyAdvantageHitsByUid: {},
+        skillCooldowns: {},
+        pactTargetUid: enemies[0]!.uid,
+        pactFactors: {
+          weakness: 0,
+          sameClanCount: 0,
+          hostility: 80,
+          chanceBp: 0,
+          breakdown: { baseBp: 0, weaknessBp: 0, sameClanBp: 0, hostilityPenaltyBp: -8000 },
+          bondCondition: null,
+          conditionMet: false,
+        },
+        ...extraBattle,
+      },
+    });
+
+    // (0) Content-pack-independent repro of the exact `seed=101` Battle #15 stalemate:
+    // low-power support `corrode_mire` active vs `seal_inscribe` (shield tank) + `echo_string` (Fire),
+    // with healthy high-offense strip-shield bench strikers (`echo_knell`, `ember_pine`).
+    // At turn >= 16, `4b` MUST break the stalemate by switching to a bench striker AND NEVER bounce back.
+    const mire = mkUnit('p_mire', 'corrode_mire');
+    const knell = mkUnit('p_knell', 'echo_knell');
+    const pineBench = mkUnit('p_pine_b15', 'ember_pine');
+    const inscribe = mkUnit('e_inscribe', 'seal_inscribe', { shield: 14 });
+    const echoString = mkUnit('e_string', 'echo_string');
+    const planB15Break = decideBattleAction(
+      makeBattleState([mire, knell, pineBench], 0, [inscribe, echoString]),
+      new BattleUiMirror(),
+    );
+    expect(planB15Break.reason).toMatch(/^switch_stalemate_breaker_to_slot_[23]$/);
+    const chosenSlot = planB15Break.simInput.type === 'switch_active' ? planB15Break.simInput.memberIndex : -1;
+    expect(chosenSlot === 1 || chosenSlot === 2).toBe(true);
+    const planB15AfterBreak = decideBattleAction(
+      makeBattleState([mire, knell, pineBench], chosenSlot, [{ ...inscribe, shield: 0 }, echoString]),
+      new BattleUiMirror(),
+    );
+    expect(planB15AfterBreak.reason).not.toBe('switch_stalemate_breaker_to_slot_1');
+
+    // (a) Non-oscillation when `target.shield` toggles `>0 <-> 0`:
+    // Pair 1: `corrode_moss` vs `ember_pine` against Earth shield-tank `seal_stele`.
+    const moss = mkUnit('p_moss', 'corrode_moss');
+    const pine = mkUnit('p_pine', 'ember_pine');
+    const steleShielded = mkUnit('e_stele', 'seal_stele', { shield: 20 });
+    const steleBroken = mkUnit('e_stele', 'seal_stele', { shield: 0 });
+    const planShieldOn = decideBattleAction(
+      makeBattleState([moss, pine], 0, [steleShielded]),
+      new BattleUiMirror(),
+    );
+    const planShieldOffAfterSwitch = decideBattleAction(
+      makeBattleState([moss, pine], 1, [steleBroken]),
+      new BattleUiMirror(),
+    );
+    // If shielded switched moss -> pine, breaking shield MUST NOT bounce pine -> moss!
+    expect(planShieldOn.simInput).toEqual({ type: 'switch_active', memberIndex: 1 });
+    expect(planShieldOffAfterSwitch.reason).not.toBe('switch_stalemate_breaker_to_slot_1');
+
+    // Pair 2: `ember_candle` vs `corrode_mercury` against Earth shield-tank `seal_stele`.
+    // `corrode_mercury`'s `corrode_quell` is stack-gated (`cost.type === 'stacks'`), so neither
+    // shielded nor broken state should trigger a spurious stalemate switch between them.
+    const candle = mkUnit('p_candle', 'ember_candle');
+    const mercury = mkUnit('p_mercury', 'corrode_mercury');
+    const planCandleOn = decideBattleAction(
+      makeBattleState([candle, mercury], 0, [steleShielded]),
+      new BattleUiMirror(),
+    );
+    expect(planCandleOn.reason).not.toBe('switch_stalemate_breaker_to_slot_2');
+    const planMercOff = decideBattleAction(
+      makeBattleState([candle, mercury], 1, [steleBroken]),
+      new BattleUiMirror(),
+    );
+    expect(planMercOff.reason).not.toBe('switch_stalemate_breaker_to_slot_1');
+
+    // Pair 3 (exact [4, 6] oscillation danger band): `A` has NO strip_shield and +5 higher raw offense than `B`
+    // (with active strip_shield). Turn-invariant `targetHasShieldKit` switches A -> B once and NEVER bounces B -> A when shield hits 0!
+    const highRawNoStrip = mkUnit('p_raw', 'ember_shrine', {
+      element: 'earth',
+      atk: 23,
+      skillIds: ['ember_kindle'], // active direct dmg 15 -> 23 + 12 = 35
+    });
+    const stripStriker = mkUnit('p_strip', 'ember_pine', {
+      element: 'earth',
+      atk: 18,
+      skillIds: ['ember_resin', 'ember_char'], // active direct dmg 15 + active strip_shield -> 18 + 12 + 10 = 40
+    });
+    const planBandOn = decideBattleAction(
+      makeBattleState([highRawNoStrip, stripStriker], 0, [steleShielded]),
+      new BattleUiMirror(),
+    );
+    expect(planBandOn.simInput).toEqual({ type: 'switch_active', memberIndex: 1 });
+    const planBandOff = decideBattleAction(
+      makeBattleState([highRawNoStrip, stripStriker], 1, [steleBroken]),
+      new BattleUiMirror(),
+    );
+    expect(planBandOff.reason).not.toBe('switch_stalemate_breaker_to_slot_1');
+
+    // (b) Stack-gated detonator (`corrode_bloom` on `corrode_moss`) and `on_enter` passive (`ember_quench`)
+    // MUST NOT inflate direct offense or displace stronger active strikers (`ember_shrine`).
+    const shrine = mkUnit('p_shrine', 'ember_shrine');
+    const neutralFoe = mkUnit('e_neutral', 'seal_stele', { shield: 0 });
+    const planShrineVsMoss = decideBattleAction(
+      makeBattleState([shrine, moss], 0, [neutralFoe]),
+      new BattleUiMirror(),
+    );
+    expect(planShrineVsMoss.reason).not.toBe('switch_stalemate_breaker_to_slot_2');
+
+    // Passive `ember_quench` (`trigger: 'on_enter'`) alone must NOT grant active strip_shield bonus:
+    const activeLowNoStrip = mkUnit('p_active', 'corrode_mire', {
+      element: 'earth',
+      atk: 15,
+      skillIds: ['corrode_ooze'],
+    });
+    const passiveQuenchOnly = mkUnit('p_quench', 'corrode_mire', {
+      element: 'earth',
+      atk: 15,
+      skillIds: ['corrode_ooze', 'ember_quench'],
+    });
+    const planQuenchPassive = decideBattleAction(
+      makeBattleState([activeLowNoStrip, passiveQuenchOnly], 0, [steleShielded]),
+      new BattleUiMirror(),
+    );
+    expect(planQuenchPassive.reason).not.toBe('switch_stalemate_breaker_to_slot_2');
+
+    // (c) `activeBossCharge !== null` (`remainingTurns === 2`): `4b` MUST yield to `4c` boss-interrupt logic.
+    const bossKiln = mkUnit('b_kiln', 'ember_kiln', {
+      shield: 30,
+      maxHp: 300,
+      hp: 250,
+    });
+    const weakActive = mkUnit('p_weak', 'corrode_mire', {
+      maxHp: 120,
+      hp: 120,
+      atk: 10,
+      skillIds: ['corrode_ooze'],
+    });
+    const nonInterrupterStriker = mkUnit('p_striker', 'echo_knell', {
+      maxHp: 140,
+      hp: 140,
+      atk: 26,
+    });
+    const bossChargeState = makeBattleState(
+      [weakActive, nonInterrupterStriker],
+      0,
+      [bossKiln],
+      {
+        isBoss: true,
+        turn: 16,
+        bossState: {
+          archetypeId: 'f3_kiln',
+          bossUid: bossKiln.uid,
+          phase: 1,
+          maxPhases: 2,
+          phaseThresholdsBp: [5000],
+          turnsSinceCharge: 0,
+          summonCount: 0,
+          charge: {
+            ultimateId: 'ult_kiln_blast',
+            element: 'earth',
+            targetRow: 'all',
+            basePower: 40,
+            pierceShield: false,
+            remainingTurns: 2,
+            totalTurns: 2,
+            interruptKinds: ['min_weakness'],
+            interruptMinWeakness: 3,
+            backlashDamageBp: 800,
+            backlashWeakness: 2,
+            backlashVulnerable: 2,
+          },
+        },
+      },
+    );
+    const planDuringBossCharge = decideBattleAction(bossChargeState, new BattleUiMirror());
+    expect(planDuringBossCharge.reason).not.toMatch(/^switch_stalemate_breaker_to_slot_/);
+    // Positive control: identical state with `charge: null` DOES trigger `4b` stalemate breaker to slot 2!
+    const bossNoChargeState: RunState = {
+      ...bossChargeState,
+      battle: {
+        ...bossChargeState.battle!,
+        bossState: {
+          ...bossChargeState.battle!.bossState!,
+          charge: null,
+        },
+      },
+    };
+    const planWithoutBossCharge = decideBattleAction(bossNoChargeState, new BattleUiMirror());
+    expect(planWithoutBossCharge.reason).toBe('switch_stalemate_breaker_to_slot_2');
   });
 });

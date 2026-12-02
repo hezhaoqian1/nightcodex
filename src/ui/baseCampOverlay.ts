@@ -948,28 +948,20 @@ export function mountBaseCampOverlay(
   let loadoutRelicChipsEl: HTMLElement | null = null;
   let loadoutRelicUnlockedCount = 0;
   let loadoutRelicTotalCount = 0;
+  let loadoutRelicScrollHintDirty = true;
 
   function clearLoadoutRelicRefs(): void {
     loadoutRelicLabelEl = null;
     loadoutRelicChipsEl = null;
     loadoutRelicUnlockedCount = 0;
     loadoutRelicTotalCount = 0;
+    loadoutRelicScrollHintDirty = false;
   }
 
-  function syncLoadoutRelicScrollHint(): void {
-    if (
-      destroyed ||
-      !openState ||
-      loadoutRelicLabelEl === null ||
-      loadoutRelicChipsEl === null ||
-      loadoutRelicTotalCount <= 0
-    ) {
+  function applyLoadoutRelicScrollHintWrite(hasScrollHint: boolean): void {
+    if (loadoutRelicLabelEl === null) {
       return;
     }
-    const sh = loadoutRelicChipsEl.scrollHeight;
-    const ch = loadoutRelicChipsEl.clientHeight;
-    const hasMeasuredLayout = Number.isFinite(sh) && Number.isFinite(ch) && (sh > 0 || ch > 0);
-    const hasScrollHint = hasMeasuredLayout ? sh > ch + 2 : loadoutRelicTotalCount > 6;
     const nextText = hasScrollHint
       ? `开局遗物（已解锁 ${loadoutRelicUnlockedCount}/${loadoutRelicTotalCount} · 可选 1 件 · 可下滑）`
       : `开局遗物（已解锁 ${loadoutRelicUnlockedCount}/${loadoutRelicTotalCount} · 可选 1 件）`;
@@ -1007,9 +999,25 @@ export function mountBaseCampOverlay(
       }
       return;
     }
+    // Phase 1 (READ-ONLY): read all required layout metrics before any DOM writes to avoid forced synchronous reflow
     const scrollHeight = rosterGridEl.scrollHeight;
     const clientHeight = rosterGridEl.clientHeight;
     const scrollTop = rosterGridEl.scrollTop;
+
+    const shouldSyncLoadoutHint =
+      loadoutRelicScrollHintDirty &&
+      loadoutRelicLabelEl !== null &&
+      loadoutRelicChipsEl !== null &&
+      loadoutRelicTotalCount > 0;
+    let nextLoadoutScrollHint: boolean | null = null;
+    if (shouldSyncLoadoutHint && loadoutRelicChipsEl !== null) {
+      const sh = loadoutRelicChipsEl.scrollHeight;
+      const ch = loadoutRelicChipsEl.clientHeight;
+      const hasMeasuredLayout = Number.isFinite(sh) && Number.isFinite(ch) && (sh > 0 || ch > 0);
+      nextLoadoutScrollHint = hasMeasuredLayout ? sh > ch + 2 : loadoutRelicTotalCount > 6;
+    }
+
+    // Phase 2 (WRITE-ONLY): commit DOM mutations after all layout reads have finished
     const hasMoreBelow =
       Number.isFinite(scrollHeight) &&
       Number.isFinite(clientHeight) &&
@@ -1019,10 +1027,16 @@ export function mountBaseCampOverlay(
     if (hasMoreBelow !== lastRosterHasMoreBelow || rosterScrollCueEl.hidden === hasMoreBelow) {
       setRosterHasMoreBelow(hasMoreBelow);
     }
-    syncLoadoutRelicScrollHint();
+    if (nextLoadoutScrollHint !== null) {
+      loadoutRelicScrollHintDirty = false;
+      applyLoadoutRelicScrollHintWrite(nextLoadoutScrollHint);
+    }
   }
 
-  function queueRosterScrollCue(): void {
+  function queueRosterScrollCue(includeLoadoutRelicHint = false): void {
+    if (includeLoadoutRelicHint) {
+      loadoutRelicScrollHintDirty = true;
+    }
     if (destroyed || !openState) {
       return;
     }
@@ -1051,7 +1065,7 @@ export function mountBaseCampOverlay(
   }
 
   const onRosterScroll = (): void => {
-    queueRosterScrollCue();
+    queueRosterScrollCue(false);
   };
 
   function attachRosterScrollListener(): void {
@@ -1071,7 +1085,7 @@ export function mountBaseCampOverlay(
   }
 
   const onWindowResize = (): void => {
-    queueRosterScrollCue();
+    queueRosterScrollCue(true);
   };
 
   // =========================================================================
@@ -2573,9 +2587,12 @@ export function mountBaseCampOverlay(
     renderHarvest(view.lastRun, instantReveal);
     renderSquad(view, isPreview);
     const loadoutRendered = renderLoadout(view, isPreview);
+    if (loadoutRendered || lastHarvestSignature !== prevHarvestSig || !wasOpen) {
+      loadoutRelicScrollHintDirty = true;
+    }
     const rosterRendered = renderRoster(view, isPreview);
-    if (!rosterRendered && (loadoutRendered || lastHarvestSignature !== prevHarvestSig)) {
-      queueRosterScrollCue();
+    if (!rosterRendered && (loadoutRendered || lastHarvestSignature !== prevHarvestSig || !wasOpen)) {
+      queueRosterScrollCue(true);
     }
 
     if (!wasOpen && openState) {

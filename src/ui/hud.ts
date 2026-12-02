@@ -2163,7 +2163,7 @@ export function mountHud(
   // =========================================================================
   const bindingBar = createEl('section', 'nc-binding-bar');
   bindingBar.hidden = true;
-  bindingBar.setAttribute('aria-label', '结契概率面板');
+  bindingBar.setAttribute('aria-label', '结契概率明细');
 
   const bindingTop = createEl('div', 'nc-binding-top');
   const bindingTargetWrap = createEl('div', 'nc-binding-target');
@@ -2478,10 +2478,17 @@ export function mountHud(
             ? '默认越过前锋直击后排敌兽；按 [Tab] 或点击敌兽可手动指定目标。'
             : '施放当前主战夜兽的主动技。';
     }
-    // Mutually exclusive with relic popover so they never stack on the right edge
-    if (pinnedRelicId !== null || hoveredRelicId !== null) {
+    // Mutually exclusive with relic & synergy popovers so they never stack on the right edge
+    if (
+      pinnedRelicId !== null ||
+      hoveredRelicId !== null ||
+      pinnedSynergyTag !== null ||
+      hoveredSynergyTag !== null
+    ) {
       pinnedRelicId = null;
       hoveredRelicId = null;
+      pinnedSynergyTag = null;
+      hoveredSynergyTag = null;
       syncRelicPopover();
     }
     skillPopover.hidden = false;
@@ -3820,7 +3827,14 @@ export function mountHud(
       if (pendingResizeRafId !== null) {
         return;
       }
-      pendingResizeRafId = window.requestAnimationFrame(applyMinimapResize);
+      let completedSync = false;
+      const rafId = window.requestAnimationFrame(() => {
+        completedSync = true;
+        applyMinimapResize();
+      });
+      if (!completedSync) {
+        pendingResizeRafId = rafId;
+      }
     } else {
       applyMinimapResize();
     }

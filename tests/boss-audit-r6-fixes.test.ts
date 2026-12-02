@@ -693,7 +693,7 @@ describe('Red Team 5-Class Audit R6 (ce36b8bf) Regression Suite', () => {
     const kilnVm = projectRunStateToViewModel(kilnP2Charging, { content: CONTENT_PACK });
     const kilnHint = resolveBossBattleTacticalHint(kilnP2Charging, kilnVm, CONTENT_PACK);
     expect(kilnHint).not.toBeNull();
-    expect(kilnHint!.text).toContain('穿盾大招');
+    expect(kilnHint!.text).toContain('穿盾绝技');
 
     // 7b. corrode_ash with corrode_bloom (detonate_status bonusEffect:'weakness') recognized as wood counter on f3_kiln P1
     const ashKiln = enterFloor3Boss(20001, 'ember_kiln', ['corrode_ash', 'echo_eave', 'ember_candle']);

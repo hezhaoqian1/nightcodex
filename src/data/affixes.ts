@@ -464,11 +464,11 @@ export const AFFIXES: readonly AffixDef[] = [
     id: 'affix_sealed_pulse',
     name: '封脉',
     rarity: 'rare',
-    statMods: { atk: 3, spd: 5, hp: 10, def: -3 },
-    statPctMods: { atk: 0.1, def: -0.06 },
+    statMods: { atk: 3, spd: 5, hp: 10, def: -4 },
+    statPctMods: { atk: 0.1 },
     bonusStatus: 'charge_lock',
     bonusTag: 'controller',
-    description: '截脉断势疾袭封能，攻击 +3 且 +10%、速度 +5、最大气血 +10，防御 -3 且 -6%；每战首次施加「封能」额外 +1 层。',
+    description: '截脉断势疾袭封能，攻击 +3 且 +10%、速度 +5、最大气血 +10，防御 -4；每战首次施加「封能」额外 +1 层。',
   },
 
   // ==================== Batch 5A 新增普通词条 (common +3 -> 23) ====================
@@ -484,10 +484,10 @@ export const AFFIXES: readonly AffixDef[] = [
     id: 'affix_hearth_pulse',
     name: '暖脉',
     rarity: 'common',
-    statMods: { hp: 4, atk: 2, def: -2, spd: -1 },
+    statMods: { hp: 6, atk: 2, def: -1 },
     bonusTag: 'bond',
     description:
-      '血脉温润不失锋芒，最大气血 +4、攻击 +2，防御 -2、速度 -1；在场尝试结契时成功率额外 +5%。',
+      '血脉温润不失锋芒，最大气血 +6、攻击 +2，防御 -1；在场尝试结契时成功率额外 +5%。',
   },
   {
     id: 'affix_stone_knuckle',
@@ -560,12 +560,12 @@ export const AFFIXES: readonly AffixDef[] = [
     id: 'affix_vermilion_seal',
     name: '丹印',
     rarity: 'rare',
-    statMods: { hp: 4, atk: 4, spd: 3, def: -2 },
-    statPctMods: { atk: 0.1, def: -0.06 },
+    statMods: { hp: 4, atk: 4, spd: 3, def: -3 },
+    statPctMods: { atk: 0.1 },
     bonusStatus: 'seal',
     bonusTag: 'bond',
     description:
-      '丹砂古印疾落威赫，最大气血 +4、攻击 +4 且 +10%、速度 +3，防御 -2 且 -6%；在场尝试结契时成功率额外 +5%，每战首次施加「印记」额外 +1 层。',
+      '丹砂古印疾落威赫，最大气血 +4、攻击 +4 且 +10%、速度 +3，防御 -3；在场尝试结契时成功率额外 +5%，每战首次施加「印记」额外 +1 层。',
   },
   {
     id: 'affix_bronze_echo',
@@ -629,12 +629,12 @@ export const AFFIXES: readonly AffixDef[] = [
     id: 'affix_frost_mist',
     name: '霜霭',
     rarity: 'uncommon',
-    statMods: { hp: 2, atk: 3, spd: 3, def: -3 },
-    statPctMods: { atk: 0.06, def: -0.06 },
+    statMods: { hp: 2, atk: 3, spd: 3, def: -4 },
+    statPctMods: { atk: 0.06 },
     bonusStatus: 'weakness',
     bonusTag: 'skirmisher',
     description:
-      '冷霭疾掠破势挫锋，最大气血 +2、攻击 +3 且 +6%、速度 +3，防御 -3 且 -6%；每战首次施加「虚弱」额外 +1 层。',
+      '冷霭疾掠破势挫锋，最大气血 +2、攻击 +3 且 +6%、速度 +3，防御 -4；每战首次施加「虚弱」额外 +1 层。',
   },
   {
     id: 'affix_rust_barb',
@@ -664,12 +664,12 @@ export const AFFIXES: readonly AffixDef[] = [
     id: 'affix_miasma_tide',
     name: '瘴潮',
     rarity: 'rare',
-    statMods: { hp: 8, atk: 4, spd: 3, def: -3 },
-    statPctMods: { hp: 0.06, atk: 0.08, def: -0.06 },
+    statMods: { hp: 8, atk: 4, spd: 3, def: -4 },
+    statPctMods: { hp: 0.06, atk: 0.08 },
     bonusStatus: 'corrode',
     bonusTag: 'corrode',
     description:
-      '浊潮疾卷侵骨蚀甲，最大气血 +8 且 +6%、攻击 +4 且 +8%、速度 +3，防御 -3 且 -6%；每战首次施加「腐蚀」额外 +1 层。',
+      '浊潮疾卷侵骨蚀甲，最大气血 +8 且 +6%、攻击 +4 且 +8%、速度 +3，防御 -4；每战首次施加「腐蚀」额外 +1 层。',
   },
   {
     id: 'affix_jade_edict',
@@ -697,12 +697,12 @@ export const AFFIXES: readonly AffixDef[] = [
     id: 'affix_kiln_core',
     name: '窑魄',
     rarity: 'rare',
-    statMods: { hp: 10, atk: 4, spd: 2, def: -3 },
-    statPctMods: { hp: 0.06, atk: 0.1, def: -0.08 },
+    statMods: { hp: 10, atk: 4, spd: 2, def: -4 },
+    statPctMods: { hp: 0.06, atk: 0.1 },
     bonusStatus: 'ember',
     bonusTag: 'ember',
     description:
-      '窑心炽魄烈势逼人，最大气血 +10 且 +6%、攻击 +4 且 +10%、速度 +2，防御 -3 且 -8%；每战首次叠加「薪火」额外 +1 层。',
+      '窑心炽魄烈势逼人，最大气血 +10 且 +6%、攻击 +4 且 +10%、速度 +2，防御 -4；每战首次叠加「薪火」额外 +1 层。',
   },
 
   // ==================== Batch 5D-1 新增普通词条 (common +4 -> 31) ====================
@@ -779,11 +779,11 @@ export const AFFIXES: readonly AffixDef[] = [
     name: '焦髓',
     rarity: 'uncommon',
     statMods: { hp: 6, atk: 2, spd: 2, def: -3 },
-    statPctMods: { hp: 0.04, atk: 0.06, def: -0.06 },
+    statPctMods: { hp: 0.04, atk: 0.06 },
     bonusStatus: 'ember',
     bonusTag: 'ember',
     description:
-      '骨髓暗炽疾燃不竭，最大气血 +6 且 +4%、攻击 +2 且 +6%、速度 +2，防御 -3 且 -6%；每战首次叠加「薪火」额外 +1 层。',
+      '骨髓暗炽疾燃不竭，最大气血 +6 且 +4%、攻击 +2 且 +6%、速度 +2，防御 -3；每战首次叠加「薪火」额外 +1 层。',
   },
 
   // ==================== Batch 5D-1 新增稀有词条 (rare +4 -> 24) ====================
@@ -824,11 +824,11 @@ export const AFFIXES: readonly AffixDef[] = [
     id: 'affix_clear_resonance',
     name: '清韵',
     rarity: 'rare',
-    statMods: { hp: 10, atk: 3, spd: 3, def: -3 },
-    statPctMods: { hp: 0.08, atk: 0.08, def: -0.06 },
+    statMods: { hp: 10, atk: 3, spd: 3, def: -4 },
+    statPctMods: { hp: 0.08, atk: 0.08 },
     bonusTag: 'bond',
     description:
-      '灵韵清越疾行通契，最大气血 +10 且 +8%、攻击 +3 且 +8%、速度 +3，防御 -3 且 -6%；在场尝试结契时成功率额外 +5%。',
+      '灵韵清越疾行通契，最大气血 +10 且 +8%、攻击 +3 且 +8%、速度 +3，防御 -4；在场尝试结契时成功率额外 +5%。',
   },
 
   // ==================== Batch 6B 新增普通词条 (common +4 -> 35) ====================
@@ -872,44 +872,44 @@ export const AFFIXES: readonly AffixDef[] = [
     id: 'affix_warm_incense',
     name: '温香',
     rarity: 'uncommon',
-    statMods: { hp: 8, atk: 2, def: -2, spd: 2 },
-    statPctMods: { hp: 0.04, atk: 0.04, def: -0.06 },
+    statMods: { hp: 8, atk: 2, def: -3, spd: 2 },
+    statPctMods: { hp: 0.04, atk: 0.04 },
     bonusTag: 'bond',
     description:
-      '温香浮动厚血通契，最大气血 +8 且 +4%、攻击 +2 且 +4%、速度 +2，防御 -2 且 -6%；在场尝试结契时成功率额外 +5%。',
+      '温香浮动厚血通契，最大气血 +8 且 +4%、攻击 +2 且 +4%、速度 +2，防御 -3；在场尝试结契时成功率额外 +5%。',
   },
   {
     id: 'affix_shade_haze',
     name: '阴岚',
     rarity: 'uncommon',
-    statMods: { hp: 8, def: 2, spd: 1, atk: -3 },
-    statPctMods: { hp: 0.04, def: 0.04, atk: -0.06 },
+    statMods: { hp: 8, def: 3, spd: 1, atk: -3 },
+    statPctMods: { hp: 0.04, atk: -0.06 },
     bonusStatus: 'weakness',
     bonusTag: 'warden',
     description:
-      '阴岚拂阵稳血挫锋，最大气血 +8 且 +4%、防御 +2 且 +4%、速度 +1，攻击 -3 且 -6%；每战首次施加「虚弱」额外 +1 层。',
+      '阴岚拂阵稳血挫锋，最大气血 +8 且 +4%、防御 +3、速度 +1，攻击 -3 且 -6%；每战首次施加「虚弱」额外 +1 层。',
   },
   {
     id: 'affix_cold_thorn',
     name: '寒棘',
     rarity: 'uncommon',
-    statMods: { hp: 9, atk: 4, def: -3, spd: -1 },
-    statPctMods: { hp: 0.08, atk: 0.08, def: -0.04 },
+    statMods: { hp: 9, atk: 4, def: -4, spd: -1 },
+    statPctMods: { hp: 0.08, atk: 0.08 },
     bonusStatus: 'vulnerable',
     bonusTag: 'breaker',
     description:
-      '寒棘穿隙锐锋破壁，最大气血 +9 且 +8%、攻击 +4 且 +8%，防御 -3 且 -4%、速度 -1；每战首次施加「易伤」额外 +1 层。',
+      '寒棘穿隙锐锋破壁，最大气血 +9 且 +8%、攻击 +4 且 +8%，防御 -4、速度 -1；每战首次施加「易伤」额外 +1 层。',
   },
   {
     id: 'affix_halt_pulse',
     name: '止脉',
     rarity: 'uncommon',
-    statMods: { hp: 6, atk: 2, def: -2, spd: 3 },
-    statPctMods: { hp: 0.04, atk: 0.04, def: -0.06 },
+    statMods: { hp: 6, atk: 2, def: -3, spd: 3 },
+    statPctMods: { hp: 0.04, atk: 0.04 },
     bonusStatus: 'charge_lock',
     bonusTag: 'controller',
     description:
-      '疾手止脉断敌蓄势，最大气血 +6 且 +4%、攻击 +2 且 +4%、速度 +3，防御 -2 且 -6%；每战首次施加「封能」额外 +1 层。',
+      '疾手止脉断敌蓄势，最大气血 +6 且 +4%、攻击 +2 且 +4%、速度 +3，防御 -3；每战首次施加「封能」额外 +1 层。',
   },
 
   // ==================== Batch 6B 新增稀有词条 (rare +4 -> 28) ====================
@@ -939,12 +939,12 @@ export const AFFIXES: readonly AffixDef[] = [
     id: 'affix_frost_bell',
     name: '霜铎',
     rarity: 'rare',
-    statMods: { hp: 6, atk: 3, def: -3, spd: 4 },
-    statPctMods: { hp: 0.06, atk: 0.08, def: -0.06 },
+    statMods: { hp: 6, atk: 3, def: -4, spd: 4 },
+    statPctMods: { hp: 0.06, atk: 0.08 },
     bonusStatus: 'echo',
     bonusTag: 'echo',
     description:
-      '霜铎急振疾影连鸣，最大气血 +6 且 +6%、攻击 +3 且 +8%、速度 +4，防御 -3 且 -6%；每战首次施加「回声」额外 +1 层。',
+      '霜铎急振疾影连鸣，最大气血 +6 且 +6%、攻击 +3 且 +8%、速度 +4，防御 -4；每战首次施加「回声」额外 +1 层。',
   },
   {
     id: 'affix_dying_flame',

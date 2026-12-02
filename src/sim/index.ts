@@ -28,7 +28,13 @@ import {
   applyPostBattleRecovery,
   resolveEliteTrialVictoryRewards,
 } from './battle/combat';
-import { compactSparseParty } from './battle/statuses';
+import {
+  compactSparseParty,
+  hasMalformedNonNullCreature,
+  hasMalformedPartyMember,
+  sanitizeBattleEnemiesState,
+  sanitizeNonNullCreaturesInPlace,
+} from './battle/statuses';
 import {
   applyBossPhaseTransitionIfNeeded,
   createInitialBossBattleState,
@@ -906,6 +912,23 @@ function pickDeterministicRelicsFromBucket(
   return picked;
 }
 
+function collectHeldRelicIds(
+  relics: readonly RelicInstance[] | undefined,
+  trim = false,
+): Set<string> {
+  const held = new Set<string>();
+  if (!Array.isArray(relics)) {
+    return held;
+  }
+  for (let i = 0; i < relics.length; i += 1) {
+    const r = relics[i];
+    if (r != null && typeof r.id === 'string') {
+      held.add(trim ? r.id.trim() : r.id);
+    }
+  }
+  return held;
+}
+
 function buildBattleRewardRelicIds(
   seed: number,
   floor: number,
@@ -918,7 +941,7 @@ function buildBattleRewardRelicIds(
   if (content === undefined || content.relics.length === 0) {
     return [];
   }
-  const heldIds = new Set(relics.map((r) => r.id.trim()));
+  const heldIds = collectHeldRelicIds(relics, true);
   const rawEntries: { readonly id: string; readonly rarity: Rarity }[] = [];
   for (const relic of content.relics) {
     if (typeof relic.id !== 'string') {
@@ -1013,7 +1036,7 @@ function attachBattleRewardForVictory(
     if (eliteTrialRewardKind !== 'rare_relic' || state.eliteTrialMode !== true) {
       return state;
     }
-    const trial = state.dungeon.eliteTrials?.find((t) => t.id === encounterId);
+    const trial = state.dungeon.eliteTrials?.find((t) => t != null && t.id === encounterId);
     if (trial === undefined || !trial.resolved || trial.rewardKind !== 'rare_relic') {
       return state;
     }
@@ -1052,7 +1075,7 @@ function attachBattleRewardForVictory(
       lastEvents: [...state.lastEvents, offeredEvent],
     };
   }
-  const encounter = state.dungeon.encounters.find((e) => e.id === encounterId);
+  const encounter = state.dungeon.encounters.find((e) => e != null && e.id === encounterId);
   if (encounter === undefined || !encounter.resolved) {
     return state;
   }
@@ -1135,16 +1158,21 @@ function acquireExploreRelic(
   readonly party: PartyState;
   readonly relics: readonly RelicInstance[];
 } {
-  const alreadyHeld = state.relics.some((r) => r.id === chosenId);
+  const sourceRelics = Array.isArray(state.relics) ? state.relics : [];
+  const hasNullRelic = sourceRelics.some((r) => r == null || typeof r.id !== 'string');
+  const cleanRelics = hasNullRelic
+    ? sourceRelics.filter((r): r is RelicInstance => r != null && typeof r.id === 'string')
+    : sourceRelics;
+  const alreadyHeld = cleanRelics.some((r) => r.id === chosenId);
   if (alreadyHeld) {
     return {
       dungeon: state.dungeon,
       party: state.party,
-      relics: state.relics,
+      relics: cleanRelics,
     };
   }
   const nextRelics: readonly RelicInstance[] = [
-    ...state.relics,
+    ...cleanRelics,
     {
       id: chosenId,
       active: true,
@@ -1360,7 +1388,7 @@ function resolveTrapTrigger(
       ? {
           ...rawTriggeredFloor,
           traps: rawTriggeredFloor.traps.map((t) =>
-            t.id === trap.id && !t.visible ? { ...t, visible: true } : t,
+            t != null && t.id === trap.id && !t.visible ? { ...t, visible: true } : t,
           ),
         }
       : rawTriggeredFloor;
@@ -1793,7 +1821,7 @@ function claimSecretRoom(
     const chosenId = candidates.length > 0 ? candidates[drawHash % candidates.length] : undefined;
     if (chosenId !== undefined) {
       nextRelics = [
-        ...state.relics,
+        ...(state.relics.some((r) => r == null) ? state.relics.filter((r) => r != null) : state.relics),
         {
           id: chosenId,
           active: true,
@@ -1862,7 +1890,7 @@ function claimSecretRoom(
     const chosenId = candidates.length > 0 ? candidates[drawHash % candidates.length] : undefined;
     if (chosenId !== undefined) {
       nextRelics = [
-        ...state.relics,
+        ...(state.relics.some((r) => r == null) ? state.relics.filter((r) => r != null) : state.relics),
         {
           id: chosenId,
           active: true,
@@ -1941,7 +1969,7 @@ function collectVaultRelicCandidates(
   if (content === undefined || content.relics.length === 0) {
     return [];
   }
-  const heldIds = new Set(relics.map((r) => r.id));
+  const heldIds = collectHeldRelicIds(relics, false);
   const rawEntries: { readonly id: string; readonly rarity: Rarity }[] = [];
   for (const relic of content.relics) {
     const trimmed = relic.id.trim();
@@ -2011,7 +2039,7 @@ function handleChooseVault(
     return withIgnored(state, nextTick, input, 'no_pending_vault');
   }
   const vaultId = state.pendingVaultId;
-  const vault = state.dungeon.vaults?.find((v) => v.id === vaultId);
+  const vault = state.dungeon.vaults?.find((v) => v != null && v.id === vaultId);
   if (
     vault === undefined ||
     vault.opened ||
@@ -2059,7 +2087,7 @@ function handleChooseVault(
     if (chosenId !== undefined) {
       awardedRelicId = chosenId;
       nextRelics = [
-        ...state.relics,
+        ...(state.relics.some((r) => r == null) ? state.relics.filter((r) => r != null) : state.relics),
         {
           id: chosenId,
           active: true,
@@ -2248,7 +2276,7 @@ function handleChooseAltar(
     return withIgnored(state, nextTick, input, 'no_pending_altar');
   }
   const altarId = state.pendingAltarId;
-  const altar = state.dungeon.altars?.find((a) => a.id === altarId);
+  const altar = state.dungeon.altars?.find((a) => a != null && a.id === altarId);
   if (
     altar === undefined ||
     altar.used ||
@@ -2463,7 +2491,7 @@ function handleChooseAltar(
   const revealedTrapList =
     litFloor.traps !== undefined
       ? litFloor.traps.map((trap) => {
-          if (!trap.visible) {
+          if (trap != null && !trap.visible) {
             revealedTraps += 1;
             trapsChanged = true;
             return { ...trap, visible: true };
@@ -2504,20 +2532,30 @@ function handleChooseAltar(
   };
 
   markNodeExplored(litFloor.stairsPos);
-  for (const shrine of litFloor.shrines) {
-    markNodeExplored(shrine.pos);
+  for (const shrine of litFloor.shrines ?? []) {
+    if (shrine != null && shrine.pos != null) {
+      markNodeExplored(shrine.pos);
+    }
   }
   for (const sanctuary of litFloor.sanctuaries ?? []) {
-    markNodeExplored(sanctuary.pos);
+    if (sanctuary != null && sanctuary.pos != null) {
+      markNodeExplored(sanctuary.pos);
+    }
   }
   for (const vault of litFloor.vaults ?? []) {
-    markNodeExplored(vault.pos);
+    if (vault != null && vault.pos != null) {
+      markNodeExplored(vault.pos);
+    }
   }
   for (const altarNode of litFloor.altars ?? []) {
-    markNodeExplored(altarNode.pos);
+    if (altarNode != null && altarNode.pos != null) {
+      markNodeExplored(altarNode.pos);
+    }
   }
   for (const trial of litFloor.eliteTrials ?? []) {
-    markNodeExplored(trial.pos);
+    if (trial != null && trial.pos != null) {
+      markNodeExplored(trial.pos);
+    }
   }
 
   const finalDungeon: DungeonFloor =
@@ -2747,7 +2785,7 @@ function handleChooseEliteTrial(
   }
 
   const eliteTrialId = state.pendingEliteTrialId;
-  const trial = state.dungeon.eliteTrials?.find((t) => t.id === eliteTrialId);
+  const trial = state.dungeon.eliteTrials?.find((t) => t != null && t.id === eliteTrialId);
   if (
     trial === undefined ||
     trial.resolved ||
@@ -2832,7 +2870,7 @@ function handleChooseSanctuary(
     return withIgnored(state, nextTick, input, 'no_pending_sanctuary');
   }
   const sanctuaryId = state.pendingSanctuaryId;
-  const sanctuary = state.dungeon.sanctuaries?.find((s) => s.id === sanctuaryId);
+  const sanctuary = state.dungeon.sanctuaries?.find((s) => s != null && s.id === sanctuaryId);
   if (sanctuary === undefined || sanctuary.used) {
     return withIgnored(state, nextTick, input, 'sanctuary_not_found');
   }
@@ -3027,7 +3065,7 @@ function collectAvailableShrineRelicIds(
   relics: readonly RelicInstance[],
   content?: ContentPack,
 ): readonly string[] {
-  const heldIds = new Set(relics.map((r) => r.id));
+  const heldIds = collectHeldRelicIds(relics, false);
   const rawPool =
     content !== undefined && content.relics.length > 0
       ? content.relics.map((r) => r.id)
@@ -3083,7 +3121,7 @@ function applyRelicVisionRadius(
   const shrineRelicProfile = computeRelicCombatProfile(relics, party, content);
   const usedSightAltars =
     altarMode && Array.isArray(floor.altars)
-      ? floor.altars.filter((a) => a.used && a.kind === 'sight_pact').length
+      ? floor.altars.filter((a) => a != null && a.used && a.kind === 'sight_pact').length
       : 0;
   const totalVisionDelta =
     shrineRelicProfile.visionRadiusDelta + usedSightAltars * ALTAR_SIGHT_VISION_BONUS;
@@ -3132,7 +3170,7 @@ function applyShrineBlessing(
     const chosenId = available[draw.value % available.length];
     if (chosenId !== undefined) {
       nextRelics = [
-        ...relics,
+        ...(relics.some((r) => r == null) ? relics.filter((r) => r != null) : relics),
         {
           id: chosenId,
           active: true,
@@ -3328,7 +3366,7 @@ function advancePartyOnDescend(
 function calmFledEncounter(floor: DungeonFloor, encounterId: string): DungeonFloor {
   let changed = false;
   const encounters = floor.encounters.map((enc) => {
-    if (enc.id === encounterId && !enc.resolved && enc.aiState === 'chasing') {
+    if (enc != null && enc.id === encounterId && !enc.resolved && enc.aiState === 'chasing') {
       changed = true;
       return { ...enc, aiState: 'idle' as const };
     }
@@ -3673,14 +3711,49 @@ function buildDungeonConfig(
       bossEntries.push(entry);
     } else if (entry.tier === 'elite') {
       eliteEntries.push(entry);
-      for (let w = 0; w < weight; w += 1) {
-        eliteSpeciesPool.push(speciesId);
-      }
     } else {
       commonEntries.push(entry);
       for (let w = 0; w < weight; w += 1) {
         commonSpeciesPool.push(speciesId);
       }
+    }
+  }
+
+  // Canonicalize non-boss overworld elite pool leads to each authored encounter's front slot when
+  // that frontline species uniquely identifies the same elite encounter on this floor, while keeping
+  // `eliteEntries` intact so Floor 5 boss promotion still rotates across all rare guardians.
+  const eliteIdentityFor = (entry: FloorEncounterEntry): string => {
+    const encId = entry.encounterId?.trim() ?? '';
+    return encId.length > 0 ? `id:${encId}` : `slots:${encounterSlotsCanonicalKey(entry.enemySlots)}`;
+  };
+  const eliteIdentitiesBySpecies = new Map<string, Set<string>>();
+  for (const entry of eliteEntries) {
+    const sp = entry.speciesId.trim();
+    const idKey = eliteIdentityFor(entry);
+    let ids = eliteIdentitiesBySpecies.get(sp);
+    if (ids === undefined) {
+      ids = new Set<string>();
+      eliteIdentitiesBySpecies.set(sp, ids);
+    }
+    ids.add(idKey);
+  }
+  for (const entry of eliteEntries) {
+    const speciesId = entry.speciesId.trim();
+    const weight = Math.max(1, Math.min(MAX_ENCOUNTER_ENTRY_WEIGHT, Math.floor(entry.weight)));
+    const firstSlot =
+      entry.enemySlots !== undefined && entry.enemySlots.length > 0 ? entry.enemySlots[0] : undefined;
+    const frontSpeciesId = firstSlot !== undefined && firstSlot.row === 'front' ? firstSlot.speciesId.trim() : '';
+    const frontIds = frontSpeciesId.length > 0 ? eliteIdentitiesBySpecies.get(frontSpeciesId) : undefined;
+    const poolSpeciesId =
+      frontSpeciesId.length > 0 &&
+      frontSpeciesId !== speciesId &&
+      frontIds !== undefined &&
+      frontIds.size === 1 &&
+      frontIds.has(eliteIdentityFor(entry))
+        ? frontSpeciesId
+        : speciesId;
+    for (let w = 0; w < weight; w += 1) {
+      eliteSpeciesPool.push(poolSpeciesId);
     }
   }
 
@@ -3777,15 +3850,20 @@ function mapEncounterMoves(moves: readonly EncounterStepEvent[]): SimEvent[] {
   return events;
 }
 
-function resolvePartnerSpeciesId(
+interface ResolvedPartnerSelection {
+  readonly partnerSpeciesId: string | undefined;
+  readonly matchedEntry: FloorEncounterEntry | undefined;
+}
+
+function resolvePartnerSelection(
   encounter: EncounterNode,
   floor: number,
   seed: number,
   cursor: RngCursor,
   content?: ContentPack,
-): string | undefined {
+): ResolvedPartnerSelection {
   if (content === undefined || content.encounters.length === 0) {
-    return undefined;
+    return { partnerSpeciesId: undefined, matchedEntry: undefined };
   }
 
   const leadSpeciesId = encounter.speciesId.trim();
@@ -3830,7 +3908,7 @@ function resolvePartnerSpeciesId(
     );
     const chosenPartner = chosen?.partnerSpeciesId?.trim();
     if (chosenPartner !== undefined && chosenPartner.length > 0) {
-      return chosenPartner;
+      return { partnerSpeciesId: chosenPartner, matchedEntry: chosen };
     }
   }
 
@@ -3844,34 +3922,43 @@ function resolvePartnerSpeciesId(
     );
     const chosenPartner = chosen?.partnerSpeciesId?.trim();
     if (chosenPartner !== undefined && chosenPartner.length > 0) {
-      return chosenPartner;
+      return { partnerSpeciesId: chosenPartner, matchedEntry: chosen };
     }
   }
 
   if (distinctSpecies.size < 2) {
-    return undefined;
+    return { partnerSpeciesId: undefined, matchedEntry: undefined };
   }
 
   const commonDifferent = activeEntries.filter(
     (entry) => entry.tier === 'common' && entry.speciesId.trim() !== leadSpeciesId,
   );
   if (commonDifferent.length > 0) {
-    return pickWeightedSpeciesId(commonDifferent, cursor);
+    return {
+      partnerSpeciesId: pickWeightedSpeciesId(commonDifferent, cursor),
+      matchedEntry: undefined,
+    };
   }
 
   const nonBossDifferent = activeEntries.filter(
     (entry) => entry.tier !== 'boss' && entry.speciesId.trim() !== leadSpeciesId,
   );
   if (nonBossDifferent.length > 0) {
-    return pickWeightedSpeciesId(nonBossDifferent, cursor);
+    return {
+      partnerSpeciesId: pickWeightedSpeciesId(nonBossDifferent, cursor),
+      matchedEntry: undefined,
+    };
   }
 
   const anyDifferent = activeEntries.filter((entry) => entry.speciesId.trim() !== leadSpeciesId);
   if (anyDifferent.length > 0) {
-    return pickWeightedSpeciesId(anyDifferent, cursor);
+    return {
+      partnerSpeciesId: pickWeightedSpeciesId(anyDifferent, cursor),
+      matchedEntry: undefined,
+    };
   }
 
-  return undefined;
+  return { partnerSpeciesId: undefined, matchedEntry: undefined };
 }
 
 function sanitizeStartingRelicIds(
@@ -4157,19 +4244,25 @@ function hashEncounterSelectionUint32(
   return h >>> 0;
 }
 
+function encounterSlotsCanonicalKey(
+  slots: readonly FloorEncounterEnemySlot[] | undefined,
+): string {
+  return slots !== undefined && slots.length > 0
+    ? slots
+        .map(
+          (slot) =>
+            `${slot.speciesId.trim()}:${slot.row}:${String(Math.floor(slot.levelScaleBp ?? 0))}:${String(Math.floor(slot.extraShield ?? 0))}`,
+        )
+        .join(',')
+    : '';
+}
+
 function encounterEntryCanonicalKey(entry: FloorEncounterEntry): string {
-  const slotsKey =
-    entry.enemySlots !== undefined && entry.enemySlots.length > 0
-      ? entry.enemySlots
-          .map(
-            (slot) =>
-              `${slot.speciesId.trim()}:${slot.row}:${String(Math.floor(slot.levelScaleBp ?? 0))}:${String(Math.floor(slot.extraShield ?? 0))}`,
-          )
-          .join(',')
-      : '';
+  const slotsKey = encounterSlotsCanonicalKey(entry.enemySlots);
   const floorMinKey = String(Math.max(0, Math.floor(entry.floorMin))).padStart(6, '0');
   const floorMaxKey = String(Math.max(0, Math.floor(entry.floorMax))).padStart(6, '0');
   const weightKey = String(clampEncounterEntryWeight(entry.weight)).padStart(6, '0');
+  const allowEvadeKey = entry.allowEvade === false ? '0' : '1';
   return [
     floorMinKey,
     floorMaxKey,
@@ -4179,6 +4272,7 @@ function encounterEntryCanonicalKey(entry: FloorEncounterEntry): string {
     slotsKey,
     entry.partnerSpeciesId?.trim() ?? '',
     weightKey,
+    allowEvadeKey,
   ].join('\u0000');
 }
 
@@ -4220,13 +4314,23 @@ function pickWeightedEncounterEntry<T extends FloorEncounterEntry>(
   return weighted[weighted.length - 1]!.entry;
 }
 
-function resolveEncounterEnemySlots(
+interface ResolvedExplicitEncounter {
+  readonly entry: FloorEncounterEntry;
+  readonly slots: readonly FloorEncounterEnemySlot[];
+}
+
+function resolveEncounterWithSlots(
   encounter: EncounterNode,
   floor: number,
   seed: number,
   content?: ContentPack,
-): readonly FloorEncounterEnemySlot[] | undefined {
-  if (content === undefined || content.encounters.length === 0) {
+): ResolvedExplicitEncounter | undefined {
+  if (
+    encounter == null ||
+    typeof encounter.speciesId !== 'string' ||
+    content === undefined ||
+    content.encounters.length === 0
+  ) {
     return undefined;
   }
   const effectiveFloor = resolveEffectiveEncounterFloor(floor, content);
@@ -4242,12 +4346,20 @@ function resolveEncounterEnemySlots(
   );
   const pickAlignedForTier = (
     tier: EncounterNode['tier'],
-  ): readonly FloorEncounterEnemySlot[] | undefined => {
+  ): ResolvedExplicitEncounter | undefined => {
     const tierEntries = activeWithSlots.filter((entry) => entry.tier === tier);
     const chosen = pickWeightedEncounterEntry(tierEntries, seed, floor, encounter.id, tier);
-    return chosen?.enemySlots !== undefined
-      ? alignEncounterSlotsToLead(chosen.enemySlots, leadSpeciesId)
-      : undefined;
+    if (chosen?.enemySlots === undefined) {
+      return undefined;
+    }
+    // Preserve authored [front, back] slots on non-boss elite encounters (e.g. double-rare elites)
+    // so secondary co-guardian entries never demote the primary frontline attacker into the back row.
+    // Boss encounters (including Floor 5 elite-fallback bosses) and malformed non-front slot[0] entries
+    // still align the announced lead species to enemies[0] (front).
+    if (encounter.tier === 'elite' && chosen.enemySlots[0]?.row === 'front') {
+      return { entry: chosen, slots: chosen.enemySlots };
+    }
+    return { entry: chosen, slots: alignEncounterSlotsToLead(chosen.enemySlots, leadSpeciesId) };
   };
   const exact = pickAlignedForTier(encounter.tier);
   if (exact !== undefined) {
@@ -4279,10 +4391,82 @@ function resolveEncounterEnemySlots(
         'boss',
       );
       if (chosenClamped?.enemySlots !== undefined) {
-        return alignEncounterSlotsToLead(chosenClamped.enemySlots, leadSpeciesId);
+        return {
+          entry: chosenClamped,
+          slots: alignEncounterSlotsToLead(chosenClamped.enemySlots, leadSpeciesId),
+        };
       }
     }
     const commonFallback = pickAlignedForTier('common');
+    if (commonFallback !== undefined) {
+      return commonFallback;
+    }
+  }
+  return undefined;
+}
+
+function resolveEncounterEnemySlots(
+  encounter: EncounterNode,
+  floor: number,
+  seed: number,
+  content?: ContentPack,
+): readonly FloorEncounterEnemySlot[] | undefined {
+  return resolveEncounterWithSlots(encounter, floor, seed, content)?.slots;
+}
+
+function resolveMatchedEncounterEntryWithoutSlots(
+  encounter: EncounterNode,
+  floor: number,
+  seed: number,
+  content?: ContentPack,
+): FloorEncounterEntry | undefined {
+  if (content === undefined || content.encounters.length === 0) {
+    return undefined;
+  }
+  const effectiveFloor = resolveEffectiveEncounterFloor(floor, content);
+  const leadSpeciesId = encounter.speciesId.trim();
+  const activeEntries = content.encounters.filter(
+    (entry) =>
+      entry.floorMin <= effectiveFloor &&
+      effectiveFloor <= entry.floorMax &&
+      entry.speciesId.trim() === leadSpeciesId &&
+      clampEncounterEntryWeight(entry.weight) > 0,
+  );
+  const pickForTier = (tier: EncounterNode['tier']): FloorEncounterEntry | undefined => {
+    const tierEntries = activeEntries.filter((entry) => entry.tier === tier);
+    return pickWeightedEncounterEntry(tierEntries, seed, floor, encounter.id, tier);
+  };
+  const exact = pickForTier(encounter.tier);
+  if (exact !== undefined) {
+    return exact;
+  }
+  if (encounter.tier === 'boss') {
+    const eliteFallback = pickForTier('elite');
+    if (eliteFallback !== undefined) {
+      return eliteFallback;
+    }
+    const clampedBossFloor = resolveEffectiveEncounterFloor(floor, content, 'boss');
+    if (clampedBossFloor !== effectiveFloor) {
+      const clampedBossEntries = content.encounters.filter(
+        (entry) =>
+          entry.tier === 'boss' &&
+          entry.floorMin <= clampedBossFloor &&
+          clampedBossFloor <= entry.floorMax &&
+          entry.speciesId.trim() === leadSpeciesId &&
+          clampEncounterEntryWeight(entry.weight) > 0,
+      );
+      const chosenClamped = pickWeightedEncounterEntry(
+        clampedBossEntries,
+        seed,
+        floor,
+        encounter.id,
+        'boss',
+      );
+      if (chosenClamped !== undefined) {
+        return chosenClamped;
+      }
+    }
+    const commonFallback = pickForTier('common');
     if (commonFallback !== undefined) {
       return commonFallback;
     }
@@ -4296,6 +4480,9 @@ function resolveEncounterPairKey(
   seed: number,
   content: ContentPack,
 ): string {
+  if (encounter == null || typeof encounter.speciesId !== 'string') {
+    return '';
+  }
   const explicitSlots = resolveEncounterEnemySlots(encounter, floor, seed, content);
   if (explicitSlots !== undefined && explicitSlots.length > 0) {
     const ids: string[] = [];
@@ -4361,7 +4548,13 @@ function collectFloorEncounterPairKeys(
   content: ContentPack,
 ): ReadonlySet<string> {
   const keys = new Set<string>();
+  if (!Array.isArray(dungeon.encounters)) {
+    return keys;
+  }
   for (const enc of dungeon.encounters) {
+    if (enc == null || typeof enc.speciesId !== 'string') {
+      continue;
+    }
     const key = resolveEncounterPairKey(enc, floor, seed, content);
     if (key.length > 0) {
       keys.add(key);
@@ -4441,7 +4634,7 @@ function dedupeFloorEncountersOnFloor(
   // Seed usedPairKeys with all boss and elite encounters (never altered so boss/elite guarantees stay intact).
   const usedPairKeys = new Set<string>();
   for (const enc of dungeon.encounters) {
-    if (enc.tier === 'boss' || enc.tier === 'elite') {
+    if (enc != null && (enc.tier === 'boss' || enc.tier === 'elite')) {
       const key = resolveEncounterPairKey(enc, floor, seed, content);
       if (key.length > 0) {
         usedPairKeys.add(key);
@@ -4452,8 +4645,12 @@ function dedupeFloorEncountersOnFloor(
   let changed = false;
   const nextEncounters: EncounterNode[] = [];
   for (const enc of dungeon.encounters) {
-    if (enc.tier !== 'common') {
-      nextEncounters.push(enc);
+    if (enc == null || enc.tier !== 'common') {
+      if (enc != null) {
+        nextEncounters.push(enc);
+      } else {
+        changed = true;
+      }
       continue;
     }
 
@@ -4577,10 +4774,12 @@ function enterBattle(
   const cursor = createRngCursor(rngState);
   const isBoss = eliteTrialContext === undefined && encounter.tier === 'boss';
   const difficulty = resolveDifficultyProfile(state.difficultyId, content);
-  const explicitSlots =
+  const explicitResolved =
     eliteTrialContext === undefined
-      ? resolveEncounterEnemySlots(encounter, state.floor, state.seed, content)
+      ? resolveEncounterWithSlots(encounter, state.floor, state.seed, content)
       : undefined;
+  const explicitSlots = explicitResolved?.slots;
+  let matchedEncounterEntry: FloorEncounterEntry | undefined = explicitResolved?.entry;
   let enemies: CreatureInstance[] = [];
 
   if (eliteTrialContext !== undefined) {
@@ -4623,13 +4822,17 @@ function enterBattle(
     }
   } else {
     const leadUidSeed = cursor.nextUint32();
-    const partnerSpeciesId = resolvePartnerSpeciesId(
+    const partnerSelection = resolvePartnerSelection(
       encounter,
       state.floor,
       state.seed,
       cursor,
       content,
     );
+    const partnerSpeciesId = partnerSelection.partnerSpeciesId;
+    matchedEncounterEntry =
+      partnerSelection.matchedEntry ??
+      resolveMatchedEncounterEntryWithoutSlots(encounter, state.floor, state.seed, content);
     const hasPartner = partnerSpeciesId !== undefined;
     const leadEnemy = applyDifficultyToFallbackEnemy(
       createEnemyCreature(
@@ -5006,7 +5209,7 @@ function enterBattle(
   const serializedEnterOnceKeys = serializeTriggeredOnceKeys(enterTriggeredOnceKeys);
   const serializedEnterBrokenUids = serializeBrokenEnemyUids(enterBrokenEnemyUids);
   const serializedEnterAdvantageHits = serializeEnemyAdvantageHitsByUid(enterAdvantageHitsByUid);
-  const battle =
+  const battleWithExtras =
     enterShieldBroken ||
     enterAdvantageHits > 0 ||
     livingEnemies.length !== enemies.length ||
@@ -5053,6 +5256,10 @@ function enterBattle(
             : {}),
         }
       : baseBattle;
+  const battle =
+    eliteTrialContext === undefined && matchedEncounterEntry?.allowEvade === false
+      ? { ...battleWithExtras, allowEvade: false }
+      : battleWithExtras;
 
   return {
     ...stripExplorePendingAndFalseFlags(state),
@@ -5091,7 +5298,7 @@ function advanceEncountersAndMaybeEngage(
 
   if (encounterStep.triggeredEncounterId !== undefined) {
     const triggered = encounterStep.floor.encounters.find(
-      (e) => e.id === encounterStep.triggeredEncounterId,
+      (e) => e != null && e.id === encounterStep.triggeredEncounterId,
     );
     if (triggered !== undefined) {
       return enterBattle(
@@ -5369,7 +5576,46 @@ export function createRun(seed: number, loadout: Loadout): RunState {
   };
 }
 
-export function step(state: RunState, input: Input, content?: ContentPack): RunState {
+function sanitizeExplorePartyState(state: RunState): RunState {
+  if (!hasMalformedNonNullCreature(state.party?.members)) {
+    return state;
+  }
+  return {
+    ...state,
+    party: {
+      ...state.party,
+      members: sanitizeNonNullCreaturesInPlace(state.party.members),
+    },
+  };
+}
+
+function sanitizeStepOutput(state: RunState): RunState {
+  let next = state;
+  if (hasMalformedNonNullCreature(next.party?.members)) {
+    next = {
+      ...next,
+      party: {
+        ...next.party,
+        members: sanitizeNonNullCreaturesInPlace(next.party.members),
+      },
+    };
+  }
+  if (next.battle !== null && hasMalformedPartyMember(next.battle.enemies)) {
+    next = sanitizeBattleEnemiesState(next).state;
+  }
+  return next;
+}
+
+export function step(rawState: RunState, input: Input, content?: ContentPack): RunState {
+  const preSanitizeExplore =
+    rawState.phase === 'explore' &&
+    input.type !== 'restart' &&
+    input.type !== 'switch_active';
+  const state = preSanitizeExplore ? sanitizeExplorePartyState(rawState) : rawState;
+  return sanitizeStepOutput(stepInternal(state, input, content));
+}
+
+function stepInternal(state: RunState, input: Input, content?: ContentPack): RunState {
   const nextTick = state.tick + 1;
 
   switch (input.type) {
@@ -5462,7 +5708,7 @@ export function step(state: RunState, input: Input, content?: ContentPack): RunS
 
       if (moveResult.outcome === 'encounter') {
         const encounter = moveResult.floor.encounters.find(
-          (e) => e.id === moveResult.encounterId,
+          (e) => e != null && e.id === moveResult.encounterId,
         );
         if (encounter === undefined) {
           return withIgnored(state, nextTick, input, 'encounter_not_found');
@@ -5552,7 +5798,7 @@ export function step(state: RunState, input: Input, content?: ContentPack): RunS
         moveResult.vaultId !== undefined
       ) {
         const matchedVault = moveResult.floor.vaults?.find(
-          (v) => v.id === moveResult.vaultId && !v.opened,
+          (v) => v != null && v.id === moveResult.vaultId && !v.opened,
         );
         if (matchedVault !== undefined) {
           const movedEvent: SimEvent = {
@@ -5592,7 +5838,7 @@ export function step(state: RunState, input: Input, content?: ContentPack): RunS
         moveResult.altarId !== undefined
       ) {
         const matchedAltar = moveResult.floor.altars?.find(
-          (a) => a.id === moveResult.altarId && !a.used,
+          (a) => a != null && a.id === moveResult.altarId && !a.used,
         );
         if (matchedAltar !== undefined) {
           const movedEvent: SimEvent = {
@@ -5633,7 +5879,7 @@ export function step(state: RunState, input: Input, content?: ContentPack): RunS
         moveResult.eliteTrialId !== undefined
       ) {
         const matchedTrial = moveResult.floor.eliteTrials?.find(
-          (t) => t.id === moveResult.eliteTrialId && !t.resolved,
+          (t) => t != null && t.id === moveResult.eliteTrialId && !t.resolved,
         );
         if (matchedTrial !== undefined) {
           const movedEvent: SimEvent = {
@@ -5708,7 +5954,7 @@ export function step(state: RunState, input: Input, content?: ContentPack): RunS
         moveResult.trapId !== undefined
       ) {
         const matchedTrap = moveResult.floor.traps?.find(
-          (t) => t.id === moveResult.trapId && !t.triggered && !t.disarmed,
+          (t) => t != null && t.id === moveResult.trapId && !t.triggered && !t.disarmed,
         );
         if (matchedTrap !== undefined) {
           const movedEvent: SimEvent = {
@@ -5829,12 +6075,16 @@ export function step(state: RunState, input: Input, content?: ContentPack): RunS
       if (isStandingOnStairs(state.dungeon)) {
         return handleDescend(state, nextTick, input, content);
       }
-      const unclaimedShrineHere = state.dungeon.shrines.find(
-        (s) =>
-          !s.claimed &&
-          s.pos.x === state.dungeon.playerPos.x &&
-          s.pos.y === state.dungeon.playerPos.y,
-      );
+      const unclaimedShrineHere = Array.isArray(state.dungeon.shrines)
+        ? state.dungeon.shrines.find(
+            (s) =>
+              s != null &&
+              !s.claimed &&
+              s.pos != null &&
+              s.pos.x === state.dungeon.playerPos.x &&
+              s.pos.y === state.dungeon.playerPos.y,
+          )
+        : undefined;
       if (unclaimedShrineHere !== undefined) {
         return claimShrine(
           state,
@@ -5847,10 +6097,12 @@ export function step(state: RunState, input: Input, content?: ContentPack): RunS
         );
       }
       const unusedSanctuaryHere =
-        state.sanctuaryMode === true
-          ? state.dungeon.sanctuaries?.find(
+        state.sanctuaryMode === true && Array.isArray(state.dungeon.sanctuaries)
+          ? state.dungeon.sanctuaries.find(
               (s) =>
+                s != null &&
                 !s.used &&
+                s.pos != null &&
                 s.pos.x === state.dungeon.playerPos.x &&
                 s.pos.y === state.dungeon.playerPos.y,
             )
@@ -5870,10 +6122,12 @@ export function step(state: RunState, input: Input, content?: ContentPack): RunS
         };
       }
       const unopenedVaultHere =
-        state.vaultMode === true
-          ? state.dungeon.vaults?.find(
+        state.vaultMode === true && Array.isArray(state.dungeon.vaults)
+          ? state.dungeon.vaults.find(
               (v) =>
+                v != null &&
                 !v.opened &&
+                v.pos != null &&
                 v.pos.x === state.dungeon.playerPos.x &&
                 v.pos.y === state.dungeon.playerPos.y,
             )
@@ -5894,10 +6148,12 @@ export function step(state: RunState, input: Input, content?: ContentPack): RunS
         };
       }
       const unusedAltarHere =
-        state.altarMode === true
-          ? state.dungeon.altars?.find(
+        state.altarMode === true && Array.isArray(state.dungeon.altars)
+          ? state.dungeon.altars.find(
               (a) =>
+                a != null &&
                 !a.used &&
+                a.pos != null &&
                 a.pos.x === state.dungeon.playerPos.x &&
                 a.pos.y === state.dungeon.playerPos.y,
             )
@@ -5919,10 +6175,12 @@ export function step(state: RunState, input: Input, content?: ContentPack): RunS
         };
       }
       const unresolvedEliteTrialHere =
-        state.eliteTrialMode === true
-          ? state.dungeon.eliteTrials?.find(
+        state.eliteTrialMode === true && Array.isArray(state.dungeon.eliteTrials)
+          ? state.dungeon.eliteTrials.find(
               (t) =>
+                t != null &&
                 !t.resolved &&
+                t.pos != null &&
                 t.pos.x === state.dungeon.playerPos.x &&
                 t.pos.y === state.dungeon.playerPos.y,
             )
@@ -6149,6 +6407,9 @@ export function step(state: RunState, input: Input, content?: ContentPack): RunS
       if (state.battle.eliteTrialId !== undefined) {
         return withIgnored(state, nextTick, input, 'cannot_flee_elite_trial');
       }
+      if (state.battle.allowEvade === false) {
+        return withIgnored(state, nextTick, input, 'cannot_flee_encounter');
+      }
       const fleeHostilityDelta = computeFleeHostilityDelta(
         FLEE_HOSTILITY_DELTA,
         state.relics,
@@ -6367,8 +6628,9 @@ export function step(state: RunState, input: Input, content?: ContentPack): RunS
       const startingRelicIds = sanitizeStartingRelicIds(state.startingRelicIds, content);
       const startingRelics = createStartingRelicInstances(startingRelicIds);
       const startingRelicIdSet = new Set<string>(startingRelicIds);
-      const nonStartingActiveRelicIds = state.relics
-        .filter((r) => r.active)
+      const sourceRelics = Array.isArray(state.relics) ? state.relics : [];
+      const nonStartingActiveRelicIds = sourceRelics
+        .filter((r): r is RelicInstance => r != null && r.active === true && typeof r.id === 'string')
         .map((r) => r.id.trim())
         .filter((id) => id.length > 0 && !startingRelicIdSet.has(id));
 
@@ -6415,7 +6677,9 @@ export function step(state: RunState, input: Input, content?: ContentPack): RunS
             })();
 
       const priorActiveRelicIds = new Set<string>(
-        state.relics.filter((r) => r.active).map((r) => r.id.trim()),
+        sourceRelics
+          .filter((r): r is RelicInstance => r != null && r.active === true && typeof r.id === 'string')
+          .map((r) => r.id.trim()),
       );
       const scaledMembers =
         startingRelicIds.length > 0

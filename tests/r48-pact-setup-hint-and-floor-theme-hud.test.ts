@@ -2059,7 +2059,13 @@ describe('R49-Fix-A: Pact Setup Hint Sim Parity (P1-1..P1-3, R49 P1-1) & Concise
 
     for (const sample of eventSamples) {
       const vm = projectRunStateToViewModel(
-        { ...base, tick: 99, lastEvents: [sample.event] },
+        {
+          ...base,
+          sanctuaryMode: true,
+          vaultMode: true,
+          tick: 99,
+          lastEvents: [sample.event],
+        },
         { content: CONTENT_PACK },
       );
       expect(vm.latestEventLine).toBeTruthy();

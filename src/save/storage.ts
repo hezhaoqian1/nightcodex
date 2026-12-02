@@ -885,6 +885,7 @@ const VALID_BATTLE_KEYS: ReadonlySet<string> = new Set([
   'eliteTrialId',
   'eliteTrialKind',
   'eliteTrialRewardKind',
+  'allowEvade',
 ]);
 const VALID_ENEMY_INTENT_KEYS: ReadonlySet<string> = new Set([
   'actorUid',
@@ -1742,6 +1743,7 @@ function isValidBossBattleStateForSave(
   enemies: readonly ValidatedCreatureShape[],
   floor: number,
   battleTurn: number,
+  rawLastEvents?: unknown,
 ): value is BossBattleState {
   if (!isPlainRecord(value) || !hasOnlyAllowedRecordKeys(value, VALID_BOSS_STATE_KEYS)) {
     return false;
@@ -1876,9 +1878,26 @@ function isValidBossBattleStateForSave(
       ? Math.max(1, Math.floor((safeMaxHp * firstThresholdBp) / 10000))
       : null;
   if (thresholdHp !== null) {
-    // At Turn 1 start, on_enter passives can trigger at most Phase 1 -> Phase 2 (verified with boss_phase_changed in isValidRunState).
-    if (battleTurn === 1 && phase > 2) {
-      return false;
+    // At Turn 1 start, a registered boss can only have transitioned to Phase 2 if battle-entry
+    // hooks (e.g. `on_enter` passives) legitimately pushed it over the threshold and emitted a
+    // matching `boss_phase_changed` event (further validated against spec bounds in lastEvents).
+    if (battleTurn === 1 && phase > 1) {
+      if (phase > 2) {
+        return false;
+      }
+      const hasMatchingTurn1PhaseChange =
+        Array.isArray(rawLastEvents) &&
+        rawLastEvents.some(
+          (ev) =>
+            isPlainRecord(ev) &&
+            ev['type'] === 'boss_phase_changed' &&
+            ev['archetypeId'] === archetypeId &&
+            ev['bossUid'] === bossUid &&
+            ev['toPhase'] === phase,
+        );
+      if (!hasMatchingTurn1PhaseChange) {
+        return false;
+      }
     }
     if (phase < maxPhases && bossPacted === true) {
       return false;
@@ -3847,7 +3866,8 @@ function isValidRunStateShape(
       (battle['pactTargetUid'] !== null && !isValidNonEmptyId(battle['pactTargetUid'])) ||
       !isValidPactFactors(battle['pactFactors']) ||
       battle['awaitingAction'] !== 'player' ||
-      typeof battle['isBoss'] !== 'boolean'
+      typeof battle['isBoss'] !== 'boolean' ||
+      (battle['allowEvade'] !== undefined && battle['allowEvade'] !== false)
     ) {
       return false;
     }
@@ -3907,6 +3927,7 @@ function isValidRunStateShape(
       if (
         value['eliteTrialMode'] !== true ||
         battle['isBoss'] !== false ||
+        battle['allowEvade'] !== undefined ||
         !isValidNonEmptyId(rawBattleEliteTrialId) ||
         battle['encounterId'] !== rawBattleEliteTrialId ||
         typeof rawBattleEliteTrialKind !== 'string' ||
@@ -3951,6 +3972,7 @@ function isValidRunStateShape(
           validatedEnemies,
           battleFloor,
           battle['turn'] as number,
+          value['lastEvents'],
         )
       ) {
         return false;
@@ -5985,9 +6007,10 @@ function isValidRunStateShape(
           ): boolean =>
             Object.entries(spec.phaseCharges).some(([phaseKey, c]) => {
               const pNum = Number(phaseKey);
+              const maxAllowedPhase = Math.min(spec.maxPhases, maxPhaseLimit ?? spec.maxPhases);
               return (
                 c !== undefined &&
-                (maxPhaseLimit === undefined || pNum <= maxPhaseLimit) &&
+                pNum <= maxAllowedPhase &&
                 c.ultimateId === ev['ultimateId'] &&
                 c.element === ev['element'] &&
                 (evTargetRow === undefined || c.targetRow === evTargetRow)
@@ -5996,7 +6019,7 @@ function isValidRunStateShape(
           if (
             pinnedBossSpec !== undefined
               ? !matchesAnyUnleashPhase(pinnedBossSpec, pinnedMaxPhase)
-              : !floorBossSpecs.some((spec) => matchesAnyUnleashPhase(spec))
+              : !floorBossSpecs.some((spec) => matchesAnyUnleashPhase(spec, pinnedMaxPhase))
           ) {
             return false;
           }

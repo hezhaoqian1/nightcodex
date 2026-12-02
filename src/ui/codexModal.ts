@@ -738,6 +738,8 @@ export function mountCodexModal(
     detailScrollCue.hidden = !hasMoreBelow;
   }
 
+  let lastSkillCardEl: HTMLElement | null = null;
+
   function syncDetailScrollCue(): void {
     if (destroyed || !openState) {
       return;
@@ -749,21 +751,16 @@ export function mountCodexModal(
       Number.isFinite(detailPane.scrollTop) &&
       detailPane.scrollTop < maxScroll - 4;
     if (hasMoreBelow) {
-      let nextCueText = '↓ 下滑查看更多技能';
+      let nextCueText = lastSkillCardEl === null ? '↓ 下滑查看兽谱纪要' : '↓ 下滑查看更多技能';
       if (
+        lastSkillCardEl !== null &&
         typeof detailPane.getBoundingClientRect === 'function' &&
-        typeof detailPane.querySelectorAll === 'function'
+        typeof lastSkillCardEl.getBoundingClientRect === 'function'
       ) {
         const paneRect = detailPane.getBoundingClientRect();
-        const skillCards = detailPane.querySelectorAll('.nc-codex-skill-card');
-        if (paneRect.height > 0 && skillCards.length > 0) {
-          const lastCard = skillCards[skillCards.length - 1];
-          if (lastCard && typeof lastCard.getBoundingClientRect === 'function') {
-            const lastRect = lastCard.getBoundingClientRect();
-            if (lastRect.height > 0 && lastRect.bottom <= paneRect.bottom + 2) {
-              nextCueText = '↓ 下滑查看兽谱纪要';
-            }
-          }
+        const lastRect = lastSkillCardEl.getBoundingClientRect();
+        if (paneRect.height > 0 && lastRect.height > 0 && lastRect.bottom <= paneRect.bottom + 2) {
+          nextCueText = '↓ 下滑查看兽谱纪要';
         }
       }
       if (detailScrollCue.textContent !== nextCueText) {
@@ -810,6 +807,7 @@ export function mountCodexModal(
   };
 
   function renderDetailPanel(entry: CodexEntryView | null): void {
+    lastSkillCardEl = null;
     releaseCanvases(detailCanvases);
     detailCanvases = [];
     detailPane.replaceChildren();
@@ -1113,6 +1111,7 @@ export function mountCodexModal(
         skCard.appendChild(skHead);
         skCard.appendChild(createEl('p', 'nc-codex-skill-desc', sk.description));
         skillList.appendChild(skCard);
+        lastSkillCardEl = skCard;
       }
       skillsSection.appendChild(skillList);
       detailPane.appendChild(skillsSection);
@@ -2221,6 +2220,7 @@ export function mountCodexModal(
     cardCacheBySpecies.clear();
     renderedCardButtons = [];
     invalidateCardGeometryCache();
+    lastSkillCardEl = null;
     detailPane.replaceChildren();
     gridContainer.replaceChildren();
     backdrop.remove();
