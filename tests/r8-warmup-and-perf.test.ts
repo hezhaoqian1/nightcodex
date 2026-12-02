@@ -1442,7 +1442,7 @@ describe('R8 Cold Battle-1 Warmup Closure (VFX hitstop/R6/R7, full CJK glyph atl
       ).toBe(true);
       expect(recordedUltimateSealRingCalls).toBeGreaterThanOrEqual(1);
 
-      // (c) Full CJK glyph atlas + battle callout fonts (FONT_CALLOUT_NUM 20/26/30px & FONT_SERIF_14_BOLD)
+      // (c) Boot-frame glyph budget guard + callout/HUD font atlas warmup
       const warmCanvas = activeDom.createdCanvases.find((c) => c.width === 640 && c.height === 360);
       expect(warmCanvas, 'prewarmFloorAssets must create 640x360 warmup canvas').toBeDefined();
       expect(warmCanvas!.ctxHandle).not.toBeNull();
@@ -1450,42 +1450,65 @@ describe('R8 Cold Battle-1 Warmup Closure (VFX hitstop/R6/R7, full CJK glyph atl
       expect(warmCanvas!.ctxHandle!.nonFinite).toEqual([]);
       expect(warmCanvas!.ctxHandle!.getSaveDepth()).toBe(0);
 
-      // Collect all fonts used in strokeText & fillText and ensure >=12px everywhere
-      const strokeByFont = new Map<string, string>();
+      // Collect all fonts used in strokeText & fillText and ensure >=12px and inside 1280x720 clip everywhere
       const fillByFont = new Map<string, string>();
+      const atlasStrokeByFont = new Map<string, string>();
+      const atlasFillByFont = new Map<string, string>();
+      let totalAtlasStrokeChars = 0;
       for (const td of textDraws) {
         const pxMatch = td.font.match(/(\d+(?:\.\d+)?)px/);
         if (pxMatch) {
           expect(Number(pxMatch[1])).toBeGreaterThanOrEqual(12);
         }
+        const isAtlasDraw = td.x === 20;
+        if (isAtlasDraw) {
+          expect(td.x).toBeGreaterThanOrEqual(0);
+          expect(td.x).toBeLessThanOrEqual(VIEWPORT.width);
+          expect(td.y).toBeGreaterThanOrEqual(0);
+          expect(td.y).toBeLessThanOrEqual(VIEWPORT.height);
+        }
         if (td.op === 'strokeText') {
-          strokeByFont.set(td.font, (strokeByFont.get(td.font) ?? '') + td.text);
+          if (isAtlasDraw) {
+            totalAtlasStrokeChars += td.text.length;
+            atlasStrokeByFont.set(td.font, (atlasStrokeByFont.get(td.font) ?? '') + td.text);
+          }
         } else {
           fillByFont.set(td.font, (fillByFont.get(td.font) ?? '') + td.text);
+          if (isAtlasDraw) {
+            atlasFillByFont.set(td.font, (atlasFillByFont.get(td.font) ?? '') + td.text);
+          }
         }
       }
 
-      const requiredFontPrefixes = [
-        '700 14px "Noto Serif SC"',
+      // Boot-frame glyph budget guard: total font-atlas strokeText characters <= 160 (was 1001 across 11x91 blanket loop)
+      expect(totalAtlasStrokeChars).toBeGreaterThan(0);
+      expect(
+        totalAtlasStrokeChars,
+        `Boot-frame font-atlas strokeText budget exceeded: ${totalAtlasStrokeChars} > 160`,
+      ).toBeLessThanOrEqual(160);
+
+      // Callout fonts (4 total) MUST warm BOTH strokeText and fillText on their required battle callout subsets
+      const calloutNumPrefixes = [
         '700 20px "JetBrains Mono"',
         '700 26px "JetBrains Mono"',
         '700 30px "JetBrains Mono"',
       ];
-      const requiredBattleGlyphs = Array.from(
-        '追击镇守气血虚弱敌意预计攻击目标主选未知异兽金木水火土行领队敌遭按换切首发平势后第回合速护盾结契已退场破盾克制0123456789%克▲阻▼暴击闪避蚀印鸣烬余响易伤封能越排满伤◎▶›×↓·',
+      const requiredCalloutNumGlyphs = Array.from(
+        '0123456789+-克▲阻▼暴击破盾闪避回声护盾换阵结契入谱',
       );
-
-      for (const prefix of requiredFontPrefixes) {
-        const matchedStrokeFont = Array.from(strokeByFont.keys()).find((f) =>
+      for (const prefix of calloutNumPrefixes) {
+        const matchedStrokeFont = Array.from(atlasStrokeByFont.keys()).find((f) =>
           f.startsWith(prefix),
         );
-        const matchedFillFont = Array.from(fillByFont.keys()).find((f) => f.startsWith(prefix));
+        const matchedFillFont = Array.from(atlasFillByFont.keys()).find((f) =>
+          f.startsWith(prefix),
+        );
         expect(matchedStrokeFont, `Missing strokeText warmup font starting with ${prefix}`).toBeDefined();
         expect(matchedFillFont, `Missing fillText warmup font starting with ${prefix}`).toBeDefined();
 
-        const strokedChars = strokeByFont.get(matchedStrokeFont!)!;
-        const filledChars = fillByFont.get(matchedFillFont!)!;
-        for (const ch of requiredBattleGlyphs) {
+        const strokedChars = atlasStrokeByFont.get(matchedStrokeFont!)!;
+        const filledChars = atlasFillByFont.get(matchedFillFont!)!;
+        for (const ch of requiredCalloutNumGlyphs) {
           expect(
             strokedChars.includes(ch),
             `Glyph "${ch}" missing from strokeText warmup for ${prefix}`,
@@ -1495,6 +1518,63 @@ describe('R8 Cold Battle-1 Warmup Closure (VFX hitstop/R6/R7, full CJK glyph atl
             `Glyph "${ch}" missing from fillText warmup for ${prefix}`,
           ).toBe(true);
         }
+      }
+
+      const serif14Prefix = '700 14px "Noto Serif SC"';
+      const requiredSerif14Glyphs = Array.from('蚀印鸣烬余响易伤封能虚弱破盾克▲阻▼+-');
+      const serif14StrokeFont = Array.from(atlasStrokeByFont.keys()).find((f) =>
+        f.startsWith(serif14Prefix),
+      );
+      const serif14FillFont = Array.from(atlasFillByFont.keys()).find((f) =>
+        f.startsWith(serif14Prefix),
+      );
+      expect(serif14StrokeFont, `Missing strokeText warmup font starting with ${serif14Prefix}`).toBeDefined();
+      expect(serif14FillFont, `Missing fillText warmup font starting with ${serif14Prefix}`).toBeDefined();
+      for (const ch of requiredSerif14Glyphs) {
+        expect(
+          atlasStrokeByFont.get(serif14StrokeFont!)!.includes(ch),
+          `Glyph "${ch}" missing from strokeText warmup for ${serif14Prefix}`,
+        ).toBe(true);
+        expect(
+          atlasFillByFont.get(serif14FillFont!)!.includes(ch),
+          `Glyph "${ch}" missing from fillText warmup for ${serif14Prefix}`,
+        ).toBe(true);
+      }
+
+      // HUD / plate / mono / banner fonts warm fillText ONLY (0 strokeText calls in font atlas warmup)
+      const fillOnlyPrefixes = [
+        '600 12px "JetBrains Mono"',
+        '700 18px "JetBrains Mono"',
+        '700 12px "Noto Sans SC"',
+        '600 13px "Noto Sans SC"',
+        '700 14px "Noto Sans SC"',
+        '700 16px "Noto Sans SC"',
+        '700 22px "Noto Serif SC"',
+      ];
+      for (const prefix of fillOnlyPrefixes) {
+        const matchedFillFont = Array.from(atlasFillByFont.keys()).find((f) =>
+          f.startsWith(prefix),
+        );
+        expect(matchedFillFont, `Missing fillText warmup font starting with ${prefix}`).toBeDefined();
+        const matchedStrokeFont = Array.from(atlasStrokeByFont.keys()).find((f) =>
+          f.startsWith(prefix),
+        );
+        expect(
+          matchedStrokeFont,
+          `HUD/plate/mono font ${prefix} must warm fillText ONLY with 0 strokeText calls`,
+        ).toBeUndefined();
+      }
+
+      // Every required battle glyph across the union of fillText warmup is rasterized cleanly
+      const allFilledUnion = Array.from(fillByFont.values()).join('');
+      const requiredBattleGlyphs = Array.from(
+        '追击镇守气血虚弱敌意预计攻击目标主选未知异兽金木水火土行领队敌遭按换切首发平势后第回合速护盾结契已退场破盾克制0123456789%克▲阻▼暴击闪避蚀印鸣烬余响易伤封能越排满伤◎▶›×↓·回声换阵入谱+-/[]JKP',
+      );
+      for (const ch of requiredBattleGlyphs) {
+        expect(
+          allFilledUnion.includes(ch),
+          `Glyph "${ch}" missing from fillText warmup union`,
+        ).toBe(true);
       }
     } finally {
       scene.dispose();
