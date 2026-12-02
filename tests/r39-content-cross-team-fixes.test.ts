@@ -154,77 +154,78 @@ function buildCodex(speciesIds: readonly string[]): CodexSnapshot {
 }
 
 describe('R39 Cross-Team Fix #1: Double-rare non-boss elite enemySlots formation & boss alignment parity', () => {
-  const DOUBLE_RARE_ELITES: ReadonlyArray<{
+  interface AuthoredTwoSlotElite {
     readonly floor: number;
     readonly encounterId: string;
     readonly frontSpeciesId: string;
     readonly backSpeciesId: string;
-    readonly frontScaleBp: number;
-    readonly backScaleBp: number;
-  }> = [
-    {
-      floor: 3,
-      encounterId: 'enc_f3_elite_kiln_tide',
-      frontSpeciesId: 'ember_kiln',
-      backSpeciesId: 'echo_tide',
-      frontScaleBp: 5800,
-      backScaleBp: 5000,
-    },
-    {
-      floor: 3,
-      encounterId: 'enc_f3_elite_double_rare',
-      frontSpeciesId: 'seal_script',
-      backSpeciesId: 'echo_chime',
-      frontScaleBp: 5800,
-      backScaleBp: 5000,
-    },
-    {
-      floor: 3,
-      encounterId: 'enc_f3_elite_brand_sheng',
-      frontSpeciesId: 'seal_brand',
-      backSpeciesId: 'corrode_fume',
-      frontScaleBp: 5800,
-      backScaleBp: 5000,
-    },
-    {
-      floor: 3,
-      encounterId: 'enc_f3_elite_rime_torch',
-      frontSpeciesId: 'seal_rime',
-      backSpeciesId: 'echo_torch',
-      frontScaleBp: 5800,
-      backScaleBp: 5000,
-    },
-    {
-      floor: 3,
-      encounterId: 'enc_f3_elite_cypress_kettle',
-      frontSpeciesId: 'seal_cypress',
-      backSpeciesId: 'ember_kettle',
-      frontScaleBp: 5800,
-      backScaleBp: 5000,
-    },
-    {
-      floor: 5,
-      encounterId: 'enc_f5_elite_abyss_fume',
-      frontSpeciesId: 'corrode_fume',
-      backSpeciesId: 'corrode_abyss',
-      frontScaleBp: 6100,
-      backScaleBp: 5200,
-    },
-    {
-      floor: 5,
-      encounterId: 'enc_f5_elite_warden_brazier',
-      frontSpeciesId: 'ember_brazier',
-      backSpeciesId: 'seal_edict',
-      frontScaleBp: 6100,
-      backScaleBp: 5200,
-    },
-  ];
+    readonly frontScaleBp: number | undefined;
+    readonly backScaleBp: number | undefined;
+    readonly hasBackEntry: boolean;
+  }
+
+  function deriveAuthoredTwoSlotElites(
+    floors: readonly number[],
+    content: ContentPack = CONTENT_PACK,
+  ): readonly AuthoredTwoSlotElite[] {
+    const byKey = new Map<string, AuthoredTwoSlotElite>();
+    for (const floor of floors) {
+      for (const entry of content.encounters) {
+        if (entry.tier !== 'elite') continue;
+        if (entry.floorMin > floor || entry.floorMax < floor) continue;
+        const slots = entry.enemySlots;
+        if (slots === undefined || slots.length !== 2) continue;
+        const frontSlot = slots[0]!;
+        const backSlot = slots[1]!;
+        if (frontSlot.row !== 'front' || backSlot.row !== 'back') continue;
+
+        const frontSpeciesId = frontSlot.speciesId.trim();
+        const backSpeciesId = backSlot.speciesId.trim();
+        const encounterId =
+          entry.encounterId !== undefined && entry.encounterId.trim().length > 0
+            ? entry.encounterId.trim()
+            : `f${String(floor)}_${frontSpeciesId}_${backSpeciesId}`;
+        const key = `${String(floor)}|${encounterId}`;
+        const isBackEntry = entry.speciesId.trim() === backSpeciesId;
+        const existing = byKey.get(key);
+        if (existing === undefined) {
+          byKey.set(key, {
+            floor,
+            encounterId,
+            frontSpeciesId,
+            backSpeciesId,
+            frontScaleBp: frontSlot.levelScaleBp,
+            backScaleBp: backSlot.levelScaleBp,
+            hasBackEntry: isBackEntry,
+          });
+        } else {
+          expect(existing.frontSpeciesId, `${encounterId} front consistency`).toBe(frontSpeciesId);
+          expect(existing.backSpeciesId, `${encounterId} back consistency`).toBe(backSpeciesId);
+          expect(existing.frontScaleBp, `${encounterId} frontScaleBp consistency`).toBe(
+            frontSlot.levelScaleBp,
+          );
+          expect(existing.backScaleBp, `${encounterId} backScaleBp consistency`).toBe(
+            backSlot.levelScaleBp,
+          );
+          if (isBackEntry && !existing.hasBackEntry) {
+            byKey.set(key, { ...existing, hasBackEntry: true });
+          }
+        }
+      }
+    }
+    return [...byKey.values()];
+  }
 
   it('preserves authored [front, back] enemySlots on non-boss double-rare elite entries even when encounter.speciesId points to the secondary rare co-guardian', () => {
+    const authoredElites = deriveAuthoredTwoSlotElites([3, 5]);
+    const doubleRareElites = authoredElites.filter((tc) => tc.hasBackEntry);
+    expect(doubleRareElites.length).toBeGreaterThanOrEqual(8);
+    expect(doubleRareElites.some((tc) => tc.encounterId === 'enc_f3_elite_altar_tarn')).toBe(true);
+
     const floor3 = descendToFloor(42, 3);
     const floor5 = descendToFloor(42, 5);
 
-    for (const tc of DOUBLE_RARE_ELITES) {
+    for (const tc of doubleRareElites) {
       const floorState = tc.floor === 3 ? floor3 : floor5;
       const battleFromBackEntry = stepIntoInjectedEncounter(floorState, tc.backSpeciesId, 'elite');
       const enemies = battleFromBackEntry.battle?.enemies ?? [];
@@ -235,26 +236,49 @@ describe('R39 Cross-Team Fix #1: Double-rare non-boss elite enemySlots formation
         tc.frontSpeciesId,
       );
       expect(enemies[0]?.row, `${tc.encounterId} slot[0] row`).toBe('front');
-      expect(enemies[0]?.powerScaleBp, `${tc.encounterId} slot[0] scale`).toBe(tc.frontScaleBp);
+      if (tc.frontScaleBp !== undefined) {
+        expect(enemies[0]?.powerScaleBp, `${tc.encounterId} slot[0] scale`).toBe(tc.frontScaleBp);
+      }
 
       expect(enemies[1]?.speciesId, `${tc.encounterId} back must stay ${tc.backSpeciesId}`).toBe(
         tc.backSpeciesId,
       );
       expect(enemies[1]?.row, `${tc.encounterId} slot[1] row`).toBe('back');
-      expect(enemies[1]?.powerScaleBp, `${tc.encounterId} slot[1] scale`).toBe(tc.backScaleBp);
+      if (tc.backScaleBp !== undefined) {
+        expect(enemies[1]?.powerScaleBp, `${tc.encounterId} slot[1] scale`).toBe(tc.backScaleBp);
+      }
     }
   });
 
   it('spawns all live Floor 3 & Floor 5 non-boss elites in canonical authored [front, back] order with matching overworld lead species across seeds', () => {
-    const authoredFrontToBack = new Map<string, { readonly id: string; readonly back: string }>();
-    for (const tc of DOUBLE_RARE_ELITES) {
-      authoredFrontToBack.set(`${String(tc.floor)}|${tc.frontSpeciesId}`, {
-        id: tc.encounterId,
-        back: tc.backSpeciesId,
-      });
+    const rawF3F5EliteEntries = CONTENT_PACK.encounters.filter(
+      (entry) =>
+        entry.tier === 'elite' &&
+        ((entry.floorMin <= 3 && entry.floorMax >= 3) ||
+          (entry.floorMin <= 5 && entry.floorMax >= 5)),
+    );
+    expect(rawF3F5EliteEntries.length).toBeGreaterThan(0);
+    for (const entry of rawF3F5EliteEntries) {
+      expect(
+        entry.enemySlots,
+        `${entry.encounterId ?? entry.speciesId} must author explicit 2-slot [front, back] enemySlots`,
+      ).toHaveLength(2);
+      expect(entry.enemySlots?.[0]?.row).toBe('front');
+      expect(entry.enemySlots?.[1]?.row).toBe('back');
     }
 
-    const seenDoubleRareEliteIds = new Set<string>();
+    const authoredElites = deriveAuthoredTwoSlotElites([3, 5]);
+    expect(authoredElites.length).toBeGreaterThanOrEqual(8);
+
+    const authoredByFloorFront = new Map<string, AuthoredTwoSlotElite[]>();
+    for (const tc of authoredElites) {
+      const key = `${String(tc.floor)}|${tc.frontSpeciesId}`;
+      const list = authoredByFloorFront.get(key) ?? [];
+      list.push(tc);
+      authoredByFloorFront.set(key, list);
+    }
+
+    const seenAuthoredEliteIds = new Set<string>();
     const seenFloor5BossLeads = new Set<string>();
 
     for (let seed = 1; seed <= 80; seed += 1) {
@@ -270,13 +294,26 @@ describe('R39 Cross-Team Fix #1: Double-rare non-boss elite enemySlots formation
         expect(enemies[0]?.row).toBe('front');
         expect(enemies[1]?.row).toBe('back');
 
-        const expected = authoredFrontToBack.get(`3|${enemies[0]!.speciesId}`);
+        const candidates = authoredByFloorFront.get(`3|${enemies[0]!.speciesId}`);
         expect(
-          expected,
+          candidates,
           `seed=${seed} F3 elite ${enc.id} spawned unexpected front ${enemies[0]!.speciesId}`,
         ).toBeDefined();
-        expect(enemies[1]?.speciesId).toBe(expected!.back);
-        seenDoubleRareEliteIds.add(expected!.id);
+        const matched = candidates!.find((c) => c.backSpeciesId === enemies[1]?.speciesId);
+        expect(
+          matched,
+          `seed=${seed} F3 elite ${enc.id} spawned unexpected pair [${enemies[0]!.speciesId}, ${enemies[1]?.speciesId ?? 'none'}]`,
+        ).toBeDefined();
+        expect(enc.speciesId, `seed=${seed} F3 ${enc.id} overworld lead must equal front`).toBe(
+          matched!.frontSpeciesId,
+        );
+        if (matched!.frontScaleBp !== undefined) {
+          expect(enemies[0]?.powerScaleBp).toBe(matched!.frontScaleBp);
+        }
+        if (matched!.backScaleBp !== undefined) {
+          expect(enemies[1]?.powerScaleBp).toBe(matched!.backScaleBp);
+        }
+        seenAuthoredEliteIds.add(matched!.encounterId);
       }
 
       const floor5 = descendToFloor(seed, 5);
@@ -291,29 +328,54 @@ describe('R39 Cross-Team Fix #1: Double-rare non-boss elite enemySlots formation
           );
           expect(enemies[0]?.row).toBe('front');
           expect(enemies[1]?.row).toBe('back');
-          const expected = authoredFrontToBack.get(`5|${enemies[0]!.speciesId}`);
-          expect(expected).toBeDefined();
-          expect(enemies[1]?.speciesId).toBe(expected!.back);
-          seenDoubleRareEliteIds.add(expected!.id);
+
+          const candidates = authoredByFloorFront.get(`5|${enemies[0]!.speciesId}`);
+          expect(
+            candidates,
+            `seed=${seed} F5 elite ${enc.id} spawned unexpected front ${enemies[0]!.speciesId}`,
+          ).toBeDefined();
+          const matched = candidates!.find((c) => c.backSpeciesId === enemies[1]?.speciesId);
+          expect(
+            matched,
+            `seed=${seed} F5 elite ${enc.id} spawned unexpected pair [${enemies[0]!.speciesId}, ${enemies[1]?.speciesId ?? 'none'}]`,
+          ).toBeDefined();
+          expect(enc.speciesId, `seed=${seed} F5 ${enc.id} overworld lead must equal front`).toBe(
+            matched!.frontSpeciesId,
+          );
+          if (matched!.frontScaleBp !== undefined) {
+            expect(enemies[0]?.powerScaleBp).toBe(matched!.frontScaleBp);
+          }
+          if (matched!.backScaleBp !== undefined) {
+            expect(enemies[1]?.powerScaleBp).toBe(matched!.backScaleBp);
+          }
+          seenAuthoredEliteIds.add(matched!.encounterId);
         } else if (enc.tier === 'boss') {
           seenFloor5BossLeads.add(enc.speciesId);
         }
       }
     }
 
-    // Positive control: every double-rare elite on F3 & F5 spawned live without weight loss
-    for (const tc of DOUBLE_RARE_ELITES) {
+    // Positive control: every authored F3 & F5 2-slot elite (including all double-rare elites) spawned live without weight loss
+    for (const tc of authoredElites) {
       expect(
-        seenDoubleRareEliteIds.has(tc.encounterId),
-        `Double-rare elite ${tc.encounterId} must remain reachable across live seeds`,
+        seenAuthoredEliteIds.has(tc.encounterId),
+        `Authored elite ${tc.encounterId} (${tc.frontSpeciesId}/${tc.backSpeciesId}) must remain reachable across live seeds`,
       ).toBe(true);
     }
 
-    // Positive control: Floor 5 boss pool still rotates across all 4 rare F5 guardians (both front & promoted back)
-    expect(seenFloor5BossLeads.has('corrode_fume')).toBe(true);
-    expect(seenFloor5BossLeads.has('corrode_abyss')).toBe(true);
-    expect(seenFloor5BossLeads.has('ember_brazier')).toBe(true);
-    expect(seenFloor5BossLeads.has('seal_edict')).toBe(true);
+    // Positive control: Floor 5 boss pool still rotates across all rare F5 guardians (both front & promoted back)
+    const expectedFloor5BossLeads = new Set(
+      CONTENT_PACK.encounters
+        .filter((entry) => entry.tier === 'elite' && entry.floorMin <= 5 && entry.floorMax >= 5)
+        .map((entry) => entry.speciesId.trim()),
+    );
+    expect(expectedFloor5BossLeads.size).toBeGreaterThanOrEqual(4);
+    for (const bossLead of expectedFloor5BossLeads) {
+      expect(
+        seenFloor5BossLeads.has(bossLead),
+        `Floor 5 boss pool must include guardian ${bossLead}`,
+      ).toBe(true);
+    }
   });
 
   it('still promotes Floor 5 Boss secondary leads to front with boss scaling, guards malformed non-front slot[0] on elites, and keeps deterministic 3-export pure kernel', () => {
