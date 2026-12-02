@@ -1236,6 +1236,20 @@ export function findPath(
   return reversed;
 }
 
+const DEFAULT_FALLBACK_AGGRO_RADIUS = 6;
+const LEASH_AGGRO_BUFFER = 4;
+const MIN_LEASH_RADIUS = 10;
+
+function computeLeashRadius(aggroRadius: number): number {
+  const effAggroRadius =
+    typeof aggroRadius === 'number' &&
+    Number.isFinite(aggroRadius) &&
+    aggroRadius >= 0
+      ? aggroRadius
+      : DEFAULT_FALLBACK_AGGRO_RADIUS;
+  return Math.max(effAggroRadius + LEASH_AGGRO_BUFFER, MIN_LEASH_RADIUS);
+}
+
 /**
  * Deterministically advances all unresolved encounters on `floor` by one turn.
  *
@@ -1254,8 +1268,8 @@ export function findPath(
  *     encounters.
  *   - An `'idle'` encounter newly exposed at `dist === 1` does NOT trigger in
  *     Pass 1 so the blind-corner adjacent wake telegraph is preserved.
- * - **Pass 2 (Wakeup & 1-tile chase movement)**: Runs only when Pass 1 found
- *   no immediate engagement:
+ * - **Pass 2 (Wakeup, leash de-aggro, & 1-tile chase movement)**: Runs only
+ *   when Pass 1 found no immediate engagement:
  *   - `'idle'` encounters check if they are visible (`floor.visible`), within
  *     Manhattan distance `<= enc.aggroRadius`, AND in direct symmetric player
  *     line-of-sight (`computeVisible` from `floor.playerPos` within
@@ -1266,14 +1280,24 @@ export function findPath(
  *     blind corner or doorway chokepoint), it transitions to `'chasing'` to
  *     telegraph alert state without triggering same-turn enemy-initiated combat
  *     or stepping onto the player.
- *   - `'chasing'` encounters step 1 tile along the shortest 4-directional BFS
- *     path toward `floor.playerPos`, treating other unresolved encounters,
- *     active traps (`triggered === false && disarmed === false`), and active
- *     static POIs (`stairsPos`, unclaimed shrines, unused sanctuaries, unopened
- *     vaults, unused altars, unresolved elite trials, and revealed unclaimed
- *     secret rooms where `revealed === true && claimed === false`) as impassable
- *     so two beasts never occupy the same tile and chasing beasts never step
- *     onto armed traps or active interactive POIs. Spent traps and
+ *   - Already-`'chasing'` non-boss encounters (`enc.tier !== 'boss'`) check a
+ *     distance leash (`leashRadius = Math.max(effAggroRadius + 4, 10)`, with
+ *     non-finite/negative/missing `aggroRadius` falling back to `6`): if
+ *     `dist > leashRadius` AND there is no unobstructed wall-free geometric
+ *     sightline to `floor.playerPos` (lazily computed once via
+ *     `computeVisible(..., floor.width + floor.height)`), the encounter
+ *     de-aggros back to `'idle'` without moving. Encounters within
+ *     `dist <= leashRadius` (including vault-alerted sentinels around corners),
+ *     encounters with direct unobstructed sightline, newly awakened encounters
+ *     on this turn, and boss encounters (`enc.tier === 'boss'`) continue chasing.
+ *   - Remaining `'chasing'` encounters step 1 tile along the shortest
+ *     4-directional BFS path toward `floor.playerPos`, treating other unresolved
+ *     encounters, active traps (`triggered === false && disarmed === false`),
+ *     and active static POIs (`stairsPos`, unclaimed shrines, unused
+ *     sanctuaries, unopened vaults, unused altars, unresolved elite trials, and
+ *     revealed unclaimed secret rooms where `revealed === true && claimed === false`)
+ *     as impassable so two beasts never occupy the same tile and chasing beasts
+ *     never step onto armed traps or active interactive POIs. Spent traps and
  *     used/claimed/opened/resolved POIs remain freely traversable.
  *
  * Pure function: never mutates the input floor.
@@ -1292,6 +1316,7 @@ export function advanceEncounters(floor: DungeonFloor): AdvanceEncountersResult 
 
   const floorVisible = Array.isArray(floor.visible) ? floor.visible : null;
   let playerLos: readonly boolean[] | null = null;
+  let fullLos: readonly boolean[] | null = null;
 
   const canIdleEncounterSpotPlayer = (
     enc: EncounterNode,
@@ -1357,7 +1382,8 @@ export function advanceEncounters(floor: DungeonFloor): AdvanceEncountersResult 
     }
   }
 
-  // Pass 2: No immediate engagement this turn — resolve wakeups and 1-tile chase steps.
+  // Pass 2: No immediate engagement this turn — resolve wakeups, leash de-aggro,
+  // and 1-tile chase steps.
   const nextEncounters: EncounterNode[] = floor.encounters.slice();
   const movedEncounters: EncounterStepEvent[] = [];
   let changed = false;
@@ -1384,9 +1410,11 @@ export function advanceEncounters(floor: DungeonFloor): AdvanceEncountersResult 
 
     const dist = manhattan(enc.pos, floor.playerPos);
     let aiState = enc.aiState;
+    let wokeThisTurn = false;
 
     if (aiState === 'idle' && canIdleEncounterSpotPlayer(enc, dist)) {
       aiState = 'chasing';
+      wokeThisTurn = true;
       nextEncounters[i] = { ...enc, aiState };
       changed = true;
     }
@@ -1396,6 +1424,30 @@ export function advanceEncounters(floor: DungeonFloor): AdvanceEncountersResult 
       // alerts without triggering same-turn combat or stepping onto playerPos.
       if (dist <= 1) {
         continue;
+      }
+
+      // Distance leash & LOS-loss de-aggro for already-chasing non-boss encounters:
+      // once the player opens separation beyond leashRadius AND breaks wall-free
+      // geometric sightline, the pursuer calms back to 'idle' without stepping.
+      if (!wokeThisTurn && enc.tier !== 'boss') {
+        const leashRadius = computeLeashRadius(enc.aggroRadius);
+        if (dist > leashRadius) {
+          if (fullLos === null) {
+            fullLos = computeVisible(
+              floor.width,
+              floor.height,
+              floor.tiles,
+              floor.playerPos,
+              floor.width + floor.height,
+            );
+          }
+          const encIdx = enc.pos.y * floor.width + enc.pos.x;
+          if (fullLos[encIdx] !== true) {
+            nextEncounters[i] = { ...enc, aiState: 'idle' };
+            changed = true;
+            continue;
+          }
+        }
       }
 
       if (!activeTrapsChecked && Array.isArray(floorTraps)) {
