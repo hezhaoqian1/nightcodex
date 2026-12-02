@@ -2926,6 +2926,11 @@
     max-width: min(540px, calc(50% - 340px));
   }
 
+  /* R59-AuditFix [P1-2]: 230px panel (210px inner width >= 209px) guarantees single-row 4-chip Floor-1 telemetry at 1440x900..1679x939 */
+  .nc-minimap-panel {
+    width: 230px;
+  }
+
   .nc-floor-telemetry > .nc-floor-chip {
     padding: 1px 2px;
   }
@@ -7535,7 +7540,8 @@
   }
 
   .nc-floor-telemetry > .nc-floor-chip {
-    padding: 1px 4px;
+    padding: 0 2px;
+    letter-spacing: -0.03em;
   }
 }
 

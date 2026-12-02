@@ -1180,8 +1180,8 @@ describe('R54-A Item 2: Elite Trial OfferView, anti-spoiler minimap/telemetry & 
       readonly modToken: string;
     }[] = [
       { kind: 'iron_gauntlet', title: '铁壁试炼', modToken: '+6' },
-      { kind: 'ember_crucible', title: '残薪试炼', modToken: '+10%' },
-      { kind: 'echo_duel', title: '幽鸣试炼', modToken: '+2' },
+      { kind: 'ember_crucible', title: '烬火熔炉', modToken: '+10%' },
+      { kind: 'echo_duel', title: '回声对决', modToken: '+2' },
     ];
 
     for (const item of kinds) {
@@ -1335,7 +1335,7 @@ describe('R54-A Item 2: Elite Trial OfferView, anti-spoiler minimap/telemetry & 
     expect(enteredLine).toContain('#24 ');
     expect(enteredLine).toContain('精锐试炼');
     expect(enteredLine).toContain('铁壁试炼');
-    expect(enteredLine).toContain('秘藏珍遗');
+    expect(enteredLine).toContain('稀珍遗物');
 
     // 3. elite_trial_resolved: leave
     const leftLine = whisperFor([
@@ -1363,7 +1363,7 @@ describe('R54-A Item 2: Elite Trial OfferView, anti-spoiler minimap/telemetry & 
         relicId: sampleRelic.id,
       },
     ]);
-    expect(rareRelicLine).toContain('残薪试炼');
+    expect(rareRelicLine).toContain('烬火熔炉');
     expect(rareRelicLine).toContain(sampleRelic.name);
 
     // 5. elite_trial_resolved: accept + rare_relic without relicId
@@ -1376,7 +1376,7 @@ describe('R54-A Item 2: Elite Trial OfferView, anti-spoiler minimap/telemetry & 
         choice: 'accept',
       },
     ]);
-    expect(rareNoRelicLine).toContain('幽鸣试炼');
+    expect(rareNoRelicLine).toContain('回声对决');
     expect(rareNoRelicLine).toContain('告捷');
 
     // 6. elite_trial_resolved: accept + high_bond_sigil
@@ -1391,7 +1391,7 @@ describe('R54-A Item 2: Elite Trial OfferView, anti-spoiler minimap/telemetry & 
         hostilityDelta: -15,
       },
     ]);
-    expect(bondWinLine).toContain('幽鸣试炼');
+    expect(bondWinLine).toContain('回声对决');
     expect(bondWinLine).toContain('+18');
     expect(bondWinLine).toContain('-15');
 

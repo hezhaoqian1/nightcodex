@@ -3287,7 +3287,7 @@ export class ExploreScene extends Phaser.Scene {
     this.currentVm = this.readSnapshot();
     this.lastDungeonSource = this.currentVm.dungeon;
     const initialFloorTheme =
-      this.runState?.floorThemeMode === false ? undefined : this.runState?.floorTheme;
+      this.runState?.floorThemeMode === true ? this.runState.floorTheme : undefined;
     this.lastFloorThemeSource = initialFloorTheme;
     const initialSecretRooms =
       this.runState?.secretRoomMode === true ? this.runState.dungeon?.secretRooms : undefined;
@@ -5335,7 +5335,7 @@ export class ExploreScene extends Phaser.Scene {
     this.battleSynergyHudBoundsDirty = true;
     this.currentVm = this.readSnapshot();
     const nextFloorTheme =
-      this.runState?.floorThemeMode === false ? undefined : this.runState?.floorTheme;
+      this.runState?.floorThemeMode === true ? this.runState.floorTheme : undefined;
     const nextSecretRooms =
       this.runState?.secretRoomMode === true ? this.runState.dungeon?.secretRooms : undefined;
     if (
@@ -6029,7 +6029,9 @@ export class ExploreScene extends Phaser.Scene {
 
     const bindingView = this.currentVm.battle?.binding ?? null;
     const pactConditionMet =
-      bindingView !== null ? bindingView.conditionMet === true : battle?.pactFactors?.conditionMet === true;
+      bindingView !== null
+        ? bindingView.conditionMet === true
+        : battle?.pactFactors?.conditionMet === true;
 
     const openPicker =
       battle !== null &&
@@ -13709,7 +13711,7 @@ export class ExploreScene extends Phaser.Scene {
           isDeferredUlt
             ? (battle.bossStage?.charge?.remainingTurns ?? 1) > 1
               ? '蓄力'
-              : '大招'
+              : '绝技'
             : isSealSlowed
               ? `速${safeInt(slot.spd, 0)}↓`
               : `速${safeInt(slot.spd, 0)}`,
