@@ -504,6 +504,7 @@ interface SceneInternals {
   pactConditionBlockedBinding: BindingTelemetryView | null;
   pactConditionBlockedTargetUid: string | null;
   pactCodexRetryHintActive: boolean;
+  pactCodexFailedNoAttemptsLeft: boolean;
   readSnapshot(): UiViewModel;
   refreshViewModel(): void;
   requestAttemptPact(options?: { readonly codexOnly?: boolean }): void;
@@ -531,7 +532,7 @@ describe('R45-A: formatPactConditionBlockedWhisper — exact unmet condition & p
         targetShield: 24,
       }),
     );
-    expect(shieldLine).toBe('#360 尚未满足稀有结契条件 · 镇厄兽：需先击破其护盾（剩盾 24）');
+    expect(shieldLine).toBe('#360 尚未满足稀有结契条件 · 镇厄兽（剩盾 24）：需先击破其护盾');
     expect(findForbiddenTerm(shieldLine!)).toBeNull();
 
     // 1b. shield_broken with shield already 0 or sub-1 float (no bogus 剩盾 0)
@@ -567,7 +568,7 @@ describe('R45-A: formatPactConditionBlockedWhisper — exact unmet condition & p
         targetShield: 1.9,
       }),
     );
-    expect(shieldFloatAboveOneLine).toBe('#360 尚未满足稀有结契条件 · 镇厄兽：需先击破其护盾（剩盾 1）');
+    expect(shieldFloatAboveOneLine).toBe('#360 尚未满足稀有结契条件 · 镇厄兽（剩盾 1）：需先击破其护盾');
 
     // 2. min_weakness
     const weakLine = formatPactConditionBlockedWhisper(
@@ -578,7 +579,7 @@ describe('R45-A: formatPactConditionBlockedWhisper — exact unmet condition & p
         bondConditionProgress: '0/2',
       }),
     );
-    expect(weakLine).toBe('#360 尚未满足稀有结契条件 · 瘴蚀兽：目标需叠满 2 层虚弱（0/2）');
+    expect(weakLine).toBe('#360 尚未满足稀有结契条件 · 瘴蚀兽（0/2）：目标需叠满 2 层虚弱');
     expect(findForbiddenTerm(weakLine!)).toBeNull();
 
     // 3. advantage_hits
@@ -590,7 +591,7 @@ describe('R45-A: formatPactConditionBlockedWhisper — exact unmet condition & p
         bondConditionProgress: '1/2',
       }),
     );
-    expect(advLine).toBe('#360 尚未满足稀有结契条件 · 镇钟兽：需以五行克制命中 2 次（1/2）');
+    expect(advLine).toBe('#360 尚未满足稀有结契条件 · 镇钟兽（1/2）：需以五行克制命中 2 次');
     expect(findForbiddenTerm(advLine!)).toBeNull();
 
     // 4. hp_below_pct
@@ -602,7 +603,7 @@ describe('R45-A: formatPactConditionBlockedWhisper — exact unmet condition & p
         bondConditionProgress: '78%',
       }),
     );
-    expect(hpLine).toBe('#360 尚未满足稀有结契条件 · 熔窑兽：需将目标生命压至 50% 以下（78%）');
+    expect(hpLine).toBe('#360 尚未满足稀有结契条件 · 熔窑兽（78%）：需将目标生命压至 50% 以下');
     expect(findForbiddenTerm(hpLine!)).toBeNull();
 
     // 5. clear_adds
@@ -614,7 +615,7 @@ describe('R45-A: formatPactConditionBlockedWhisper — exact unmet condition & p
         bondConditionProgress: '余 1 随从',
       }),
     );
-    expect(addsLine).toBe('#360 尚未满足稀有结契条件 · 青铜律主：需先清除场上随从（余 1 随从）');
+    expect(addsLine).toBe('#360 尚未满足稀有结契条件 · 青铜律主（余 1 随从）：需先清除场上随从');
     expect(findForbiddenTerm(addsLine!)).toBeNull();
 
     // 6. Boss phase lock (already contains fullwidth parens — must NOT append duplicate （1/2阶）)
@@ -631,6 +632,52 @@ describe('R45-A: formatPactConditionBlockedWhisper — exact unmet condition & p
     );
     expect(phaseLine).not.toContain('（1/2阶）');
     expect(findForbiddenTerm(phaseLine!)).toBeNull();
+  });
+
+  it('places live progress suffix before condition text so 1280x720 whisper bar ellipsis never clips (0/1) or (剩盾 24)', () => {
+    const base = '#272 尚未满足稀有结契条件';
+
+    const advantageLabel = '需以五行克制命中 1 次';
+    const advantageLine = formatPactConditionBlockedWhisper(
+      base,
+      makeBindingView({
+        targetName: '潭蚀兽',
+        bondConditionLabel: advantageLabel,
+        bondConditionProgress: '0/1',
+      }),
+    );
+    expect(advantageLine).toBe('#272 尚未满足稀有结契条件 · 潭蚀兽（0/1）：需以五行克制命中 1 次');
+    expect(advantageLine!.indexOf('（0/1）')).toBeGreaterThan(-1);
+    expect(advantageLine!.indexOf('（0/1）')).toBeLessThan(advantageLine!.indexOf(advantageLabel));
+    expect(findForbiddenTerm(advantageLine!)).toBeNull();
+
+    const shieldLabel = '破除护盾';
+    const shieldLine = formatPactConditionBlockedWhisper(
+      base,
+      makeBindingView({
+        targetName: '镇碑兽',
+        bondConditionLabel: shieldLabel,
+        bondConditionProgress: null,
+        targetShield: 24,
+      }),
+    );
+    expect(shieldLine).toBe('#272 尚未满足稀有结契条件 · 镇碑兽（剩盾 24）：破除护盾');
+    expect(shieldLine!.indexOf('（剩盾 24）')).toBeGreaterThan(-1);
+    expect(shieldLine!.indexOf('（剩盾 24）')).toBeLessThan(shieldLine!.indexOf(shieldLabel));
+    expect(findForbiddenTerm(shieldLine!)).toBeNull();
+
+    // Without targetName: progress suffix still precedes condition text
+    const noNameLine = formatPactConditionBlockedWhisper(
+      base,
+      makeBindingView({
+        targetName: '',
+        bondConditionLabel: advantageLabel,
+        bondConditionProgress: '0/1',
+      }),
+    );
+    expect(noNameLine).toBe('#272 尚未满足稀有结契条件（0/1）：需以五行克制命中 1 次');
+    expect(noNameLine!.indexOf('（0/1）')).toBeLessThan(noNameLine!.indexOf(advantageLabel));
+    expect(findForbiddenTerm(noNameLine!)).toBeNull();
   });
 
   it('returns baseWhisper unchanged when conditionMet is true, label is missing, or whisper is unrelated', () => {
@@ -1052,6 +1099,7 @@ describe('R45-B: ExploreScene missing rare-bond-condition feedback & duo target 
       scene.pactConditionBlockedBinding = matchedVm.battle?.binding ?? null;
       scene.pactConditionBlockedTargetUid = rare0.uid;
       scene.pactCodexRetryHintActive = true;
+      scene.pactCodexFailedNoAttemptsLeft = true;
       scene.runState = {
         ...battleState,
         phase: 'explore',
@@ -1061,6 +1109,7 @@ describe('R45-B: ExploreScene missing rare-bond-condition feedback & duo target 
       expect(scene.pactConditionBlockedBinding).toBeNull();
       expect(scene.pactConditionBlockedTargetUid).toBeNull();
       expect(scene.pactCodexRetryHintActive).toBe(false);
+      expect(scene.pactCodexFailedNoAttemptsLeft).toBe(false);
     } finally {
       scene.dispose();
     }
@@ -1167,6 +1216,150 @@ describe('R45-C: Full-party [Shift+P] instant codex-only pact & plain [P] modal 
       activeEnv.dispatchWindowKeyDown({ code: 'KeyP', key: 'P', shiftKey: true });
       expect(scene.pactReplaceModal?.isOpen()).toBe(false);
       expect(scene.runState!.battle === null || scene.runState!.battle.pactAttempts >= 2).toBe(true);
+    } finally {
+      scene.dispose();
+    }
+  });
+
+  it('surfaces failed [Shift+P] codex-only pact whisper & retry hint even when same-tick enemy headline event overwrites latestEventLine (including last attempt 3/3)', () => {
+    activeEnv = installTestEnv('?new=1&seed=4515');
+    const scene = new ExploreScene({
+      uiContainer: activeEnv.host as unknown as HTMLElement,
+    }) as unknown as SceneInternals;
+    scene.create();
+
+    try {
+      // Find a deterministic failed codex-only [Shift+P] battle where giving the active party member
+      // 1 shield causes the enemy's same-tick counterattack to emit `shield_broken` AFTER `pact_resolved`!
+      const baseFailBattle = findDeterministicPactBattle(false);
+      const leadAlly = baseFailBattle.party.members[baseFailBattle.party.activeIndex]!;
+      const battleWithFragileLeadShield: RunState = {
+        ...baseFailBattle,
+        party: {
+          ...baseFailBattle.party,
+          members: baseFailBattle.party.members.map((m, idx) =>
+            idx === baseFailBattle.party.activeIndex ? { ...m, shield: 1 } : m,
+          ),
+        },
+      };
+
+      // Case 1: Attempts remain (1/3 used) AND same-tick enemy turn emits `shield_broken` after failed pact
+      scene.runState = battleWithFragileLeadShield;
+      scene.selectedTargetIndex = 0;
+      scene.refreshViewModel();
+
+      activeEnv.dispatchWindowKeyDown({ code: 'KeyP', key: 'P', shiftKey: true });
+      expect(scene.pactReplaceModal?.isOpen()).toBe(false);
+      expect(scene.runState!.phase).toBe('battle');
+      expect(scene.runState!.battle!.pactAttempts).toBe(1);
+      expect(scene.pactCodexRetryHintActive).toBe(true);
+      expect(scene.pactCodexFailedNoAttemptsLeft).toBe(false);
+
+      // Verify raw projected snapshot really had `shield_broken` overwriting `结契未果` (live bug repro!)
+      const rawSnapshot = projectRunStateToViewModel(scene.runState!, {
+        content: CONTENT_PACK,
+        selectedTargetIndex: 0,
+      });
+      const enemyOverwrotePact =
+        typeof rawSnapshot.latestEventLine === 'string' &&
+        !rawSnapshot.latestEventLine.includes('结契未果');
+
+      if (!enemyOverwrotePact) {
+        // Fallback: explicitly inject same-tick enemy shield_broken event after pact_resolved to test overwrite path
+        scene.runState = {
+          ...scene.runState!,
+          tick: 14,
+          lastEvents: [
+            ...scene.runState!.lastEvents,
+            {
+              type: 'shield_broken',
+              targetUid: leadAlly.uid,
+            },
+          ],
+        };
+        scene.refreshViewModel();
+      }
+
+      const overwrittenRetryWhisper = scene.currentVm.latestEventLine ?? '';
+      expect(overwrittenRetryWhisper).toMatch(/^#\d+\s+结契未果（按 \[Shift\+P\] 仅入谱再试）· /);
+      expect(overwrittenRetryWhisper).toContain('护盾碎裂');
+      expect(findForbiddenTerm(overwrittenRetryWhisper)).toBeNull();
+
+      // Null/empty snapshot whisper while retry hint is active still surfaces clean fallback
+      scene.runState = {
+        ...scene.runState!,
+        lastEvents: [],
+      };
+      const emptyRetryVm = scene.readSnapshot();
+      expect(emptyRetryVm.latestEventLine).toBe('结契未果 · 按 [Shift+P] 可直接仅入谱再试');
+      expect(findForbiddenTerm(emptyRetryVm.latestEventLine!)).toBeNull();
+
+      // Case 2: Last pact attempt (3/3 used, pactAttempts reaches maxPactAttempts) overwritten by same-tick enemy event
+      const lastAttemptBattle: RunState = {
+        ...battleWithFragileLeadShield,
+        battle: {
+          ...battleWithFragileLeadShield.battle!,
+          pactAttempts: battleWithFragileLeadShield.battle!.maxPactAttempts - 1,
+        },
+      };
+      scene.runState = lastAttemptBattle;
+      scene.selectedTargetIndex = 0;
+      scene.refreshViewModel();
+
+      activeEnv.dispatchWindowKeyDown({ code: 'KeyP', key: 'P', shiftKey: true });
+      expect(scene.pactReplaceModal?.isOpen()).toBe(false);
+      expect(scene.runState!.phase).toBe('battle');
+      expect(scene.runState!.battle!.pactAttempts).toBe(
+        scene.runState!.battle!.maxPactAttempts,
+      );
+      expect(scene.pactCodexRetryHintActive).toBe(false);
+      expect(scene.pactCodexFailedNoAttemptsLeft).toBe(true);
+
+      const rawLastAttemptSnapshot = projectRunStateToViewModel(scene.runState!, {
+        content: CONTENT_PACK,
+        selectedTargetIndex: 0,
+      });
+      if (
+        typeof rawLastAttemptSnapshot.latestEventLine === 'string' &&
+        rawLastAttemptSnapshot.latestEventLine.includes('结契未果')
+      ) {
+        // When NOT overwritten, keep the existing 结契未果 line without duplicate prefix or [Shift+P] retry hint
+        expect(scene.currentVm.latestEventLine).toBe(rawLastAttemptSnapshot.latestEventLine);
+        expect(scene.currentVm.latestEventLine ?? '').not.toContain('Shift+P');
+        // Now inject same-tick enemy headline event after pact_resolved to test the overwritten 3/3 path
+        scene.runState = {
+          ...scene.runState!,
+          tick: 15,
+          lastEvents: [
+            ...scene.runState!.lastEvents,
+            {
+              type: 'shield_broken',
+              targetUid: leadAlly.uid,
+            },
+          ],
+        };
+        scene.refreshViewModel();
+      }
+
+      const overwrittenFinalWhisper = scene.currentVm.latestEventLine ?? '';
+      expect(overwrittenFinalWhisper).toMatch(/^#\d+\s+结契未果（次数已尽）· /);
+      expect(overwrittenFinalWhisper).toContain('护盾碎裂');
+      expect(overwrittenFinalWhisper).not.toContain('Shift+P');
+      expect(findForbiddenTerm(overwrittenFinalWhisper)).toBeNull();
+
+      // Null/empty snapshot whisper on 3/3 exhausted failure still surfaces 结契未果（次数已尽）
+      scene.runState = {
+        ...scene.runState!,
+        lastEvents: [],
+      };
+      const emptyFinalVm = scene.readSnapshot();
+      expect(emptyFinalVm.latestEventLine).toBe('结契未果（次数已尽）');
+      expect(findForbiddenTerm(emptyFinalVm.latestEventLine!)).toBeNull();
+
+      // Next battle action clears pactCodexFailedNoAttemptsLeft so stale whisper never leaks
+      activeEnv.dispatchWindowKeyDown({ code: 'Digit1', key: '1' });
+      expect(scene.pactCodexFailedNoAttemptsLeft).toBe(false);
+      expect(scene.pactCodexRetryHintActive).toBe(false);
     } finally {
       scene.dispose();
     }
