@@ -1924,12 +1924,12 @@ export const RELICS: readonly RelicDef[] = [
     },
     drawback: {
       type: 'hostility_delta',
-      value: 16,
+      value: 10,
     },
     benefitText:
       '战镞破风提振全阵杀势，全队所有技能及状态引爆伤害提高 4% 且保留完整血池与过层休整，稳步放大前期跨族直攻与引爆清场',
     drawbackText:
-      '古镞肃杀锐气惊扰夜兽，敌方开场初始敌意提高 16 点，须搭配安抚技或专走纯战推进',
+      '古镞肃杀锐气惊扰夜兽，敌方开场初始敌意提高 10 点，须搭配安抚技或专走纯战推进',
     lore: '古关城壕下掘出的三棱青铜箭镞，锋脊冷芒未销，佩之令全队锐气微涨而兽群戒备。',
   },
   {
@@ -2069,16 +2069,16 @@ export const RELICS: readonly RelicDef[] = [
     synergyTags: ['dungeon', 'tank', 'bruiser', 'sustain'],
     benefit: {
       type: 'max_hp_mult',
-      value: 1.05,
+      value: 1.13,
     },
     drawback: {
       type: 'hostility_delta',
-      value: 5,
+      value: 40,
     },
     benefitText:
-      '磐石重铠固本培元，全队最大气血上限提高 5% 且保留完整直伤、过层休整与探索视野，稳步拓宽正面推进的承伤容错',
+      '磐石重铠固本培元，全队最大气血上限提高 13% 且保留完整直伤、过层休整与探索视野，稳步拓宽正面推进的承伤容错',
     drawbackText:
-      '重甲行廊石声沉响惊动暗兽，敌方开场初始敌意提高 5 点，强行结契时须多加安抚',
+      '重甲行廊石声沉响惊动暗兽，敌方开场初始敌意提高 40 点，强行结契时须多加安抚或专走纯战推进',
     lore: '旧城暗关守卒遗落的青石鳞片护铠，披之周身气血厚实沉稳，唯步履铿然易引廊中夜兽警觉。',
   },
   {
@@ -2117,12 +2117,12 @@ export const RELICS: readonly RelicDef[] = [
     },
     drawback: {
       type: 'heal_between_floors',
-      value: -0.06,
+      value: -0.04,
     },
     benefitText:
       '蚀渊族每次施加「虚弱」时额外 +2 层，配合「腐渊溃爆」「渊潮漫蚀」或「析盐敛盾」稳步压低敌攻并开启前期结契窗口',
     drawbackText:
-      '卤盐涩气微阻沿途调息，每推进一层时的休整回血削减 6%，须借叠弱压攻与护盾减少跨层损耗',
+      '卤盐涩气微阻沿途调息，每推进一层时的休整回血削减 4%，须借叠弱压攻与护盾减少跨层损耗',
     lore: '古盐井石阶旁拾得的青铜方扣，扣面凝着薄霜盐花，悬于蚀渊夜兽身侧可借咸露缓去敌势。',
   },
   {

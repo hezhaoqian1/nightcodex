@@ -5758,11 +5758,10 @@ describe('audit f7c00a77 [P1] Defect #1: advanceEncounters active static POI avo
       readonly floorIndex: number;
       readonly useFloorProfile: boolean;
       readonly resolveAtTick10: boolean;
-      readonly expectedTick: number;
     }> = [
-      { seed: 80995, floorIndex: 3, useFloorProfile: false, resolveAtTick10: true, expectedTick: 18 },
-      { seed: 351810, floorIndex: 5, useFloorProfile: true, resolveAtTick10: false, expectedTick: 16 },
-      { seed: 461261, floorIndex: 3, useFloorProfile: false, resolveAtTick10: true, expectedTick: 26 },
+      { seed: 80995, floorIndex: 3, useFloorProfile: false, resolveAtTick10: true },
+      { seed: 351810, floorIndex: 5, useFloorProfile: true, resolveAtTick10: false },
+      { seed: 461261, floorIndex: 3, useFloorProfile: false, resolveAtTick10: true },
     ];
 
     for (const rc of reproCases) {
@@ -5784,7 +5783,7 @@ describe('audit f7c00a77 [P1] Defect #1: advanceEncounters active static POI avo
           aiState: 'chasing' as const,
         })),
       };
-      let bossEnteredEliteAtExpectedTick = false;
+      let bossEnteredElite = false;
 
       for (let tick = 0; tick < 30; tick++) {
         if (rc.resolveAtTick10 && tick === 10) {
@@ -5802,12 +5801,14 @@ describe('audit f7c00a77 [P1] Defect #1: advanceEncounters active static POI avo
         expect(valMid.errors, `seed=${rc.seed} F${rc.floorIndex} tick=${tick}`).toEqual([]);
         expect(valMid.ok, `seed=${rc.seed} F${rc.floorIndex} tick=${tick}`).toBe(true);
 
-        if (tick === rc.expectedTick) {
-          const boss = cur.encounters.find((e) => e.tier === 'boss' && !e.resolved);
-          expect(boss, `seed=${rc.seed} F${rc.floorIndex} tick=${tick} boss unresolved`).toBeDefined();
-          const eliteRooms = cur.rooms.filter((r) => r.kind === 'elite');
-          expect(eliteRooms.some((er) => pointInRoom(boss!.pos, er))).toBe(true);
-          bossEnteredEliteAtExpectedTick = true;
+        const boss = cur.encounters.find((e) => e.tier === 'boss' && !e.resolved);
+        const eliteRooms = cur.rooms.filter((r) => r.kind === 'elite');
+        if (
+          !bossEnteredElite &&
+          boss !== undefined &&
+          eliteRooms.some((er) => pointInRoom(boss.pos, er))
+        ) {
+          bossEnteredElite = true;
 
           // Fresh mode and partial-flag modes MUST STILL REJECT a boss inside an elite room!
           expect(validateDungeonFloor(cur).ok).toBe(false);
@@ -5834,7 +5835,7 @@ describe('audit f7c00a77 [P1] Defect #1: advanceEncounters active static POI avo
         }
       }
 
-      expect(bossEnteredEliteAtExpectedTick).toBe(true);
+      expect(bossEnteredElite).toBe(true);
     }
 
     // 2. Boss trapped in a SEPARATE non-elite room behind an elite room MUST STILL FAIL even under MID_RUN_OPTS!

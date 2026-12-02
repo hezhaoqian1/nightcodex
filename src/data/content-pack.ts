@@ -944,9 +944,7 @@ function mapEncounters(
 
   const entries: FloorEncounterEntry[] = [];
   for (const entry of deduped.values()) {
-    entries.push({
-      floorMin: entry.floorMin,
-      floorMax: entry.floorMax,
+    const sharedFields = {
       speciesId: entry.speciesId,
       weight: entry.weight,
       tier: entry.tier,
@@ -957,8 +955,31 @@ function mapEncounters(
       ...(entry.enemySlots !== undefined && entry.enemySlots.length > 0
         ? { enemySlots: entry.enemySlots }
         : {}),
-      ...(entry.allowEvade === false ? { allowEvade: false } : {}),
-    });
+    };
+    if (entry.floorMin < 5 && entry.floorMax >= 5 && entry.tier !== 'boss') {
+      // [R38 #6] Uniform Floor 5 allowEvade: false across ALL 26/26 F5 non-boss encounters:
+      // emit two non-overlapping floor slices so Floor 1-4 omits allowEvade (zero F1-4 drift)
+      // while Floor 5 enforces allowEvade: false uniformly on bridging enc_f45_* encounters too.
+      entries.push({
+        floorMin: entry.floorMin,
+        floorMax: 4,
+        ...sharedFields,
+        ...(entry.allowEvade === false ? { allowEvade: false } : {}),
+      });
+      entries.push({
+        floorMin: 5,
+        floorMax: entry.floorMax,
+        ...sharedFields,
+        allowEvade: false,
+      });
+    } else {
+      entries.push({
+        floorMin: entry.floorMin,
+        floorMax: entry.floorMax,
+        ...sharedFields,
+        ...(entry.allowEvade === false ? { allowEvade: false } : {}),
+      });
+    }
   }
   return entries;
 }

@@ -36,6 +36,7 @@ import {
   updateHubSelection,
 } from '../src/save/storage';
 import {
+  chooseBattleInput,
   createSeedRange as createLiveBenchSeeds,
   formatLiveBenchMarkdown,
   resolveBenchAttackerModifiers,
@@ -531,7 +532,7 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     });
     expect(affixById.get('affix_deep_miasma')).toMatchObject({
       clanAffinity: 'corrode',
-      statMod: { hpFlat: 6, atkBp: 600, spdFlat: -1 },
+      statMod: { hpFlat: 8, atkFlat: 2, atkBp: 800, spdFlat: -1 },
       effects: [
         {
           hook: 'on_hit',
@@ -562,7 +563,7 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     });
     expect(affixById.get('affix_smoldering')).toMatchObject({
       clanAffinity: 'ember',
-      statMod: { hpFlat: -2, atkFlat: 4, spdFlat: 3, atkBp: 1200, defBp: -600 },
+      statMod: { hpFlat: -2, atkFlat: 4, spdFlat: 3, atkBp: 1200, defBp: -700 },
       effects: [
         {
           hook: 'on_hit',
@@ -692,7 +693,7 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     const encKeys = new Set<string>();
     const encounterableSpecies = new Set<string>();
     for (const enc of CONTENT_PACK.encounters) {
-      const key = `${String(enc.floorMin)}|${String(enc.floorMax)}|${enc.speciesId}|${enc.tier}`;
+      const key = `${String(enc.floorMin)}|${String(enc.floorMax)}|${enc.speciesId}|${enc.tier}|${enc.encounterId ?? ''}`;
       expect(encKeys.has(key)).toBe(false);
       encKeys.add(key);
       expect(enc.weight).toBeGreaterThan(0);
@@ -2742,16 +2743,20 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     const missingLeadSlots: string[] = [];
     for (const enc of batch5d2) {
       const expectedTier = enc.kind === 'normal' ? 'common' : enc.kind;
-      const leadSlot = CONTENT_PACK.encounters.find(
-        (entry) =>
-          entry.floorMin === enc.floorMin &&
-          entry.floorMax === enc.floorMax &&
-          entry.tier === expectedTier &&
-          entry.speciesId === enc.enemies[0]!.speciesId &&
-          entry.encounterId === enc.id,
-      );
-      if (leadSlot === undefined) {
-        missingLeadSlots.push(`${enc.id}(F${String(enc.floorMin)}..${String(enc.floorMax)} ${expectedTier} ${enc.enemies[0]!.speciesId})`);
+      for (let floor = enc.floorMin; floor <= enc.floorMax; floor += 1) {
+        const leadSlot = CONTENT_PACK.encounters.find(
+          (entry) =>
+            entry.floorMin <= floor &&
+            entry.floorMax >= floor &&
+            entry.tier === expectedTier &&
+            entry.speciesId === enc.enemies[0]!.speciesId &&
+            entry.encounterId === enc.id,
+        );
+        if (leadSlot === undefined) {
+          missingLeadSlots.push(
+            `${enc.id}(F${String(floor)} in F${String(enc.floorMin)}..${String(enc.floorMax)} ${expectedTier} ${enc.enemies[0]!.speciesId})`,
+          );
+        }
       }
     }
     expect(missingLeadSlots, 'All 16 Batch 5D-2 encounters must own an independent leadSpeciesId slot in CONTENT_PACK.encounters').toEqual([]);
@@ -3558,8 +3563,8 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     // Decoupled from live-runtime bench200.reportHash so cross-team src/sim/** & src/sim/boss/**
     // upgrades (e.g. dev-boss@b464453, mon-core@80152ad) are not blocked by historical bench hashes;
     // verbatim doc-to-doc hash sync across docs/BALANCE.md and docs/PARITY.md remains enforced below.
-    expect(balanceDoc).toContain('38a2ab94');
-    expect(parityDoc).toContain('38a2ab94');
+    expect(balanceDoc).toContain('c862c448');
+    expect(parityDoc).toContain('c862c448');
     expect(parityDoc).toContain(`${String(CODEX_DATASET.encounters.length)} 遭遇`);
     for (const docText of [codexDoc, balanceDoc, parityDoc]) {
       expect(docText).not.toContain('file:///');
@@ -3636,7 +3641,7 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     // 4. Synced verbatim 72-species/108-relic/96-affix/144-encounter hashes in PARITY.md & BALANCE.md and zero file:/// links
     const parityDoc = readFileSync(resolve(process.cwd(), 'docs/PARITY.md'), 'utf8');
     const balanceDoc = readFileSync(resolve(process.cwd(), 'docs/BALANCE.md'), 'utf8');
-    for (const hash of ['32be0282d89cd16e', '253a4a01b3122e4e', '38a2ab94', '3f65d236', '6e0e1c76dd7c415e', '18a99fa80b38d830', '242e54e1fb9238c3'] as const) {
+    for (const hash of ['32be0282d89cd16e', '253a4a01b3122e4e', 'c862c448', 'f8c68c4f', '7daae412e99ba178', '1305ca6aee7aadc6', '615708f175822fb5'] as const) {
       expect(parityDoc, `docs/PARITY.md must cite verbatim stacked hash ${hash}`).toContain(hash);
       expect(balanceDoc, `docs/BALANCE.md must cite verbatim stacked hash ${hash}`).toContain(hash);
     }
@@ -3695,8 +3700,8 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
       ).toBe(enc.weight);
       expect(balanceDoc, `docs/BALANCE.md §11.37 must document ${enc.id}`).toContain(`\`${enc.id}\``);
     }
-    expect(balanceDoc).toContain('3f65d236');
-    expect(parityDoc).toContain('3f65d236');
+    expect(balanceDoc).toContain('f8c68c4f');
+    expect(parityDoc).toContain('f8c68c4f');
     expect(parityDoc).toContain('144 遭遇');
     expect(unlocksDoc).toContain('144 遭遇');
     expect(unlocksDoc).toContain('108 遗物');
@@ -3833,43 +3838,61 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
   });
 
   // =========================================================================
-  // [R34-P0-1] allowEvade: false projection for all 13 F5 non-boss encounters & live flee gate
+  // [R34-P0-1] + [R38 #6] Uniform Floor 5 allowEvade: false across ALL 26/26 F5 non-bosses & live flee gate
   // =========================================================================
-  it('[R34-P0-1] projects allowEvade: false for all 13 F5 non-boss encounters in CONTENT_PACK and blocks flee in live src/sim with cannot_flee_encounter', () => {
-    const f5NonBossSource = CODEX_DATASET.encounters.filter(
+  it('[R34-P0-1][R38 #6] projects allowEvade: false for ALL 26/26 Floor-5-spawning non-boss encounters (13 F5 + 13 F4-5 F5-slices) while Floor 1-4 slices omit allowEvade', () => {
+    const f5PureNonBoss = CODEX_DATASET.encounters.filter(
       (enc) => enc.floorMin === 5 && enc.floorMax === 5 && enc.kind !== 'boss',
     );
-    expect(f5NonBossSource).toHaveLength(13);
-
-    for (const enc of f5NonBossSource) {
-      expect(enc.allowEvade, `Source F5 non-boss ${enc.id} must declare allowEvade: false`).toBe(false);
-      const projectedSlots = CONTENT_PACK.encounters.filter((slot) => slot.encounterId === enc.id);
-      expect(
-        projectedSlots.length,
-        `F5 non-boss ${enc.id} must project >= 1 slot into CONTENT_PACK.encounters`,
-      ).toBeGreaterThanOrEqual(1);
-      for (const slot of projectedSlots) {
-        expect(
-          slot.allowEvade,
-          `Projected CONTENT_PACK slot for ${enc.id} (${slot.speciesId}) must carry allowEvade: false`,
-        ).toBe(false);
-      }
-    }
-
-    // Zero-drift guarantee: allowEvade: true encounters must omit allowEvade so Floor 1-4 BattleState hashes stay untouched
-    const evadableIds = new Set(
-      CODEX_DATASET.encounters.filter((enc) => enc.allowEvade !== false).map((enc) => enc.id),
+    const f45Bridging = CODEX_DATASET.encounters.filter(
+      (enc) => enc.floorMin < 5 && enc.floorMax >= 5 && enc.kind !== 'boss',
     );
-    for (const slot of CONTENT_PACK.encounters) {
-      if (slot.encounterId !== undefined && evadableIds.has(slot.encounterId)) {
-        expect(
-          'allowEvade' in slot,
-          `Evadable encounter ${slot.encounterId} must omit allowEvade in CONTENT_PACK`,
-        ).toBe(false);
-      }
+    const f5AllNonBoss = CODEX_DATASET.encounters.filter(
+      (enc) => enc.floorMin <= 5 && enc.floorMax >= 5 && enc.kind !== 'boss',
+    );
+    expect(f5PureNonBoss).toHaveLength(13);
+    expect(f45Bridging).toHaveLength(13);
+    expect(f5AllNonBoss).toHaveLength(26);
+
+    // Every Floor-5-spawning non-boss projected entry in CONTENT_PACK.encounters must carry allowEvade: false
+    const f5ProjectedNonBoss = CONTENT_PACK.encounters.filter(
+      (slot) => slot.floorMin <= 5 && slot.floorMax >= 5 && slot.tier !== 'boss',
+    );
+    const f5ProjectedIds = new Set(f5ProjectedNonBoss.map((slot) => slot.encounterId));
+    expect(f5ProjectedIds.size, 'All 26 F5-spawning non-boss encounters must project F5 slots').toBe(26);
+    for (const slot of f5ProjectedNonBoss) {
+      expect(
+        slot.floorMin,
+        `F5 non-boss projected slot ${slot.encounterId ?? slot.speciesId} must isolate Floor 5 (floorMin === 5) so Floor 1-4 stays evadable`,
+      ).toBe(5);
+      expect(
+        slot.allowEvade,
+        `Projected F5 non-boss slot ${slot.encounterId ?? slot.speciesId} (${slot.speciesId}) must carry allowEvade: false`,
+      ).toBe(false);
     }
 
-    // Live src/sim execution on real projected F5 non-boss entries (normal & elite) must reject { type: 'flee' }
+    // Zero-drift guarantee: EVERY Floor 1-4 non-boss projected entry must omit allowEvade so Floor 1-4 BattleState hashes stay untouched
+    const f14ProjectedNonBoss = CONTENT_PACK.encounters.filter(
+      (slot) => slot.floorMax <= 4 && slot.tier !== 'boss',
+    );
+    const f4BridgingIds = new Set(
+      f14ProjectedNonBoss
+        .filter((slot) => slot.floorMin <= 4 && slot.floorMax >= 4)
+        .map((slot) => slot.encounterId),
+    );
+    for (const enc of f45Bridging) {
+      expect(enc.allowEvade, `Source bridging encounter ${enc.id} retains allowEvade: true`).toBe(true);
+      expect(f4BridgingIds.has(enc.id), `Bridging encounter ${enc.id} must retain an evadable Floor 4 slice`).toBe(true);
+      expect(f5ProjectedIds.has(enc.id), `Bridging encounter ${enc.id} must emit a non-evadable Floor 5 slice`).toBe(true);
+    }
+    for (const slot of f14ProjectedNonBoss) {
+      expect(
+        'allowEvade' in slot,
+        `Floor 1-4 non-boss projected slot ${slot.encounterId ?? slot.speciesId} (F${String(slot.floorMin)}..${String(slot.floorMax)}) must omit allowEvade`,
+      ).toBe(false);
+    }
+
+    // Live src/sim execution on real projected F5 non-boss entries (pure F5 normal, pure F5 elite, AND F4-5 bridging F5 slice) must reject { type: 'flee' }
     const stepDir = (from: { x: number; y: number }, to: { x: number; y: number }): Direction | null => {
       if (to.x > from.x) return 'right';
       if (to.x < from.x) return 'left';
@@ -3878,9 +3901,11 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
       return null;
     };
 
-    for (const targetEncId of ['enc_f5_kiln_thorn', 'enc_f5_elite_abyss_fume'] as const) {
-      const realF5Slot = CONTENT_PACK.encounters.find((slot) => slot.encounterId === targetEncId);
-      expect(realF5Slot, `Missing projected slot for ${targetEncId}`).toBeDefined();
+    for (const targetEncId of ['enc_f5_kiln_thorn', 'enc_f5_elite_abyss_fume', 'enc_f45_ruin_tide'] as const) {
+      const realF5Slot = CONTENT_PACK.encounters.find(
+        (slot) => slot.encounterId === targetEncId && slot.floorMin === 5 && slot.floorMax === 5,
+      );
+      expect(realF5Slot, `Missing projected Floor 5 slot for ${targetEncId}`).toBeDefined();
       const probePack: ContentPack = {
         ...CONTENT_PACK,
         encounters: [{ ...realF5Slot!, floorMin: 1, floorMax: 5 }],
@@ -3917,5 +3942,309 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
         },
       ]);
     }
+  });
+
+  // =========================================================================
+  // R37 #2 [P1]: live-sim-bench stalemate flee guard must never submit { type: 'flee' }
+  // when battle.allowEvade === false or battle.eliteTrialId !== undefined
+  // =========================================================================
+  it('[R37 #2] live-sim-bench chooseBattleInput never submits flee on allowEvade: false or eliteTrialId stalemate battles', () => {
+    const stepDir = (from: { x: number; y: number }, to: { x: number; y: number }): Direction | null => {
+      if (to.x > from.x) return 'right';
+      if (to.x < from.x) return 'left';
+      if (to.y > from.y) return 'down';
+      if (to.y < from.y) return 'up';
+      return null;
+    };
+
+    const f5Slot = CONTENT_PACK.encounters.find((slot) => slot.encounterId === 'enc_f5_kiln_thorn')!;
+    expect(f5Slot.allowEvade).toBe(false);
+    const probePack: ContentPack = {
+      ...CONTENT_PACK,
+      encounters: [{ ...f5Slot, floorMin: 1, floorMax: 5 }],
+    };
+
+    let state = createRun(20261202, {
+      starterParty: [{ speciesId: 'echo_eave' }],
+      maxFloors: 5,
+      content: probePack,
+    });
+    for (let i = 0; i < 120 && state.phase === 'explore'; i += 1) {
+      const enc = state.dungeon.encounters.find((e) => !e.resolved);
+      if (enc === undefined) break;
+      const path = findPath(state.dungeon, state.dungeon.playerPos, enc.pos);
+      if (path === null || path.length < 2) break;
+      const dir = stepDir(state.dungeon.playerPos, path[1]!);
+      if (dir === null) break;
+      state = step(state, { type: 'move', dir }, probePack);
+    }
+    expect(state.phase).toBe('battle');
+    expect(state.battle?.isBoss).toBe(false);
+    expect(state.battle?.allowEvade).toBe(false);
+
+    const baseBattle = state.battle!;
+    const stalemateAllowEvadeFalse = {
+      ...baseBattle,
+      turn: 20,
+      isBoss: false,
+      allowEvade: false,
+      pactAttempts: 1,
+      enemies: baseBattle.enemies.map((e) => ({ ...e, hp: 999, maxHp: 999, shield: 999 })),
+    };
+    const decNoEvade = chooseBattleInput(
+      { ...state, battle: stalemateAllowEvadeFalse },
+      stalemateAllowEvadeFalse,
+      false,
+      -10,
+      12,
+    );
+    expect(
+      decNoEvade.input.type,
+      'chooseBattleInput must NOT emit flee when allowEvade === false',
+    ).not.toBe('flee');
+
+    const { allowEvade: _omitEvade, ...evadableBase } = stalemateAllowEvadeFalse;
+    const stalemateEliteTrial = {
+      ...evadableBase,
+      eliteTrialId: 'trial_r37_probe',
+    };
+    const decEliteTrial = chooseBattleInput(
+      { ...state, battle: stalemateEliteTrial },
+      stalemateEliteTrial,
+      false,
+      -10,
+      12,
+    );
+    expect(
+      decEliteTrial.input.type,
+      'chooseBattleInput must NOT emit flee when eliteTrialId !== undefined',
+    ).not.toBe('flee');
+
+    const decEvadable = chooseBattleInput(
+      { ...state, battle: evadableBase },
+      evadableBase,
+      false,
+      -10,
+      12,
+    );
+    expect(
+      decEvadable.input.type,
+      'chooseBattleInput must still emit flee on normal evadable non-boss stalemates',
+    ).toBe('flee');
+  });
+
+  // =========================================================================
+  // R38 #2 [P1]: 0/96x72 zero-delta statPctMods in applyBp across ALL 96 affixes & 72 species
+  // =========================================================================
+  it('[R38 #2] guarantees 0/96x72 zero-delta statPctMods in applyBp across all 96 affixes and all 72 species', () => {
+    const applyBp = (base: number, bp: number, minVal: number): number =>
+      bp === 0
+        ? Math.max(minVal, base)
+        : Math.max(minVal, Math.floor((base * (10000 + bp) + 5000) / 10000));
+    const mins = { hp: 1, atk: 1, def: 0, spd: 1 } as const;
+    const zeroDeltaHits: string[] = [];
+
+    for (const af of CODEX_DATASET.affixes) {
+      if (af.statPctMods === undefined) continue;
+      for (const k of ['hp', 'atk', 'def', 'spd'] as const) {
+        const pct = af.statPctMods[k];
+        if (pct === undefined || pct === 0) continue;
+        const bp = Math.round(pct * 10000);
+        for (const sp of CODEX_DATASET.species) {
+          const rawBase = sp.stats[k];
+          const rawScaled = applyBp(rawBase, bp, mins[k]);
+          const flatBase = Math.max(mins[k], rawBase + (af.statMods[k] ?? 0));
+          const flatScaled = applyBp(flatBase, bp, mins[k]);
+          if (rawScaled === rawBase || flatScaled === flatBase) {
+            zeroDeltaHits.push(
+              `${af.id}.${k}(pct=${String(pct)},flat=${String(af.statMods[k] ?? 0)})@${sp.id}(raw=${String(rawBase)},flatBase=${String(flatBase)})`,
+            );
+          }
+        }
+      }
+    }
+
+    expect(
+      zeroDeltaHits,
+      'Every non-zero affix statPctMods[k] must produce a non-zero integer delta on 72/72 species in applyBp',
+    ).toEqual([]);
+  });
+
+  // =========================================================================
+  // R38 #3 [P1]: 96x96x72 live non-dominance across species where bonusStatus cannot trigger
+  // =========================================================================
+  it('[R38 #3] enforces 0 strictly dominated affix pairs (rarity(a) <= rarity(b)) across all 96x96x72 non-matching species', () => {
+    const applyBp = (base: number, bp: number, minVal: number): number =>
+      bp === 0
+        ? Math.max(minVal, base)
+        : Math.max(minVal, Math.floor((base * (10000 + bp) + 5000) / 10000));
+    const mins = { hp: 1, atk: 1, def: 0, spd: 1 } as const;
+    const rarityRank: Record<string, number> = { common: 0, uncommon: 1, rare: 2 };
+    const skillById = new Map(CODEX_DATASET.skills.map((s) => [s.id, s]));
+
+    const speciesCanTriggerStatus = (
+      sp: DataSpeciesDef,
+      statusId: string | undefined,
+    ): boolean => {
+      if (statusId === undefined) return false;
+      for (const sid of sp.skillIds) {
+        const sk = skillById.get(sid);
+        if (sk === undefined) continue;
+        for (const eff of sk.effects) {
+          if (eff.kind === 'apply_status' && eff.status?.statusId === statusId) return true;
+          if (eff.kind === 'detonate_status' && eff.detonate?.bonusEffect === statusId) return true;
+        }
+      }
+      return false;
+    };
+
+    const liveStats = (sp: DataSpeciesDef, af: (typeof CODEX_DATASET.affixes)[number]) => ({
+      hp: applyBp(Math.max(1, sp.stats.hp + (af.statMods.hp ?? 0)), Math.round((af.statPctMods?.hp ?? 0) * 10000), mins.hp),
+      atk: applyBp(Math.max(1, sp.stats.atk + (af.statMods.atk ?? 0)), Math.round((af.statPctMods?.atk ?? 0) * 10000), mins.atk),
+      def: applyBp(Math.max(0, sp.stats.def + (af.statMods.def ?? 0)), Math.round((af.statPctMods?.def ?? 0) * 10000), mins.def),
+      spd: Math.max(1, sp.stats.spd + (af.statMods.spd ?? 0)),
+    });
+
+    const dominatedOnNonMatching: string[] = [];
+    for (const a of CODEX_DATASET.affixes) {
+      for (const b of CODEX_DATASET.affixes) {
+        if (a.id === b.id) continue;
+        if (rarityRank[a.rarity]! > rarityRank[b.rarity]!) continue;
+        const aG = a.bonusTag === 'guard' ? 1 : 0;
+        const bG = b.bonusTag === 'guard' ? 1 : 0;
+        const aB = a.bonusTag === 'bond' ? 1 : 0;
+        const bB = b.bonusTag === 'bond' ? 1 : 0;
+        if (aG < bG || aB < bB) continue;
+
+        const nonTriggerSpecies = CODEX_DATASET.species.filter(
+          (sp) =>
+            b.bonusStatus === undefined ||
+            a.bonusStatus === b.bonusStatus ||
+            !speciesCanTriggerStatus(sp, b.bonusStatus),
+        );
+        if (nonTriggerSpecies.length === 0) continue;
+
+        let allGe = true;
+        let someGt = aG > bG || aB > bB;
+        for (const sp of nonTriggerSpecies) {
+          const sa = liveStats(sp, a);
+          const sb = liveStats(sp, b);
+          if (sa.hp < sb.hp || sa.atk < sb.atk || sa.def < sb.def || sa.spd < sb.spd) {
+            allGe = false;
+            break;
+          }
+          if (
+            sa.hp > sb.hp ||
+            sa.atk > sb.atk ||
+            sa.def > sb.def ||
+            sa.spd > sb.spd ||
+            (a.bonusStatus !== undefined &&
+              a.bonusStatus !== b.bonusStatus &&
+              speciesCanTriggerStatus(sp, a.bonusStatus))
+          ) {
+            someGt = true;
+          }
+        }
+        if (allGe && someGt) {
+          dominatedOnNonMatching.push(
+            `${a.id}(${a.rarity}) > ${b.id}(${b.rarity}) on all ${String(nonTriggerSpecies.length)}/72 non-matching species`,
+          );
+        }
+      }
+    }
+
+    expect(
+      dominatedOnNonMatching,
+      'Zero affix pairs (rarity(a) <= rarity(b)) may strictly dominate on non-matching species',
+    ).toEqual([]);
+  });
+
+  // =========================================================================
+  // R38 #1 & #8 [P1/P2]: Batch 7B relic calibration & docs/CODEX.md §18.1 inline >/< numeric verification
+  // =========================================================================
+  it('[R38 #1][R38 #8] enforces relic_basalt_cuirass > relic_stone_pack, bronze_arrow/brine_clasp calibrations, and accurate inline >/< claims in docs/CODEX.md §18.1', () => {
+    const relicById = new Map(CODEX_DATASET.relics.map((r) => [r.id, r]));
+    const relicByName = new Map(CODEX_DATASET.relics.map((r) => [r.name, r]));
+
+    const basalt = relicById.get('relic_basalt_cuirass')!;
+    const stonePack = relicById.get('relic_stone_pack')!;
+    const ironSash = relicById.get('relic_iron_sash')!;
+    const darkBell = relicById.get('relic_dark_iron_bell')!;
+    const bastionMail = relicById.get('relic_bastion_mail')!;
+    expect(basalt.benefit.value, 'Uncommon relic_basalt_cuirass must strictly beat Common relic_stone_pack (+12%)').toBeGreaterThan(stonePack.benefit.value);
+    expect(basalt.benefit.value, 'Uncommon relic_basalt_cuirass must sit < Uncommon relic_iron_sash (+15%)').toBeLessThan(ironSash.benefit.value);
+    expect(basalt.benefit.value).toBeLessThan(darkBell.benefit.value);
+    expect(basalt.benefit.value).toBeLessThan(bastionMail.benefit.value);
+
+    const bronzeArrow = relicById.get('relic_bronze_arrow')!;
+    expect(bronzeArrow.benefit.value).toBeGreaterThanOrEqual(1.04);
+    expect(bronzeArrow.benefit.value).toBeLessThan(relicById.get('relic_bronze_tally')!.benefit.value);
+    expect(bronzeArrow.benefit.value).toBeLessThan(relicById.get('relic_jade_pendant')!.benefit.value);
+    expect(bronzeArrow.drawback.value).toBeLessThanOrEqual(10);
+
+    const brineClasp = relicById.get('relic_brine_clasp')!;
+    expect(brineClasp.drawback.type).toBe('heal_between_floors');
+    expect(brineClasp.drawback.value).toBeGreaterThanOrEqual(-0.04);
+
+    // Parse docs/CODEX.md §18.1 table and verify every inline `< / >` comparison claim against real CODEX_DATASET.relics values
+    const codexDoc = readFileSync(resolve(process.cwd(), 'docs/CODEX.md'), 'utf8');
+    const sec18Start = codexDoc.indexOf('### 18.1');
+    expect(sec18Start).toBeGreaterThan(0);
+    const sec18Lines = codexDoc
+      .slice(sec18Start)
+      .split('\n')
+      .filter((line) => line.startsWith('| `relic_'));
+    expect(sec18Lines).toHaveLength(12);
+
+    const benefitMagnitude = (r: (typeof CODEX_DATASET.relics)[number]): number => {
+      if (r.benefit.type === 'damage_mult' || r.benefit.type === 'max_hp_mult') {
+        return Math.round((r.benefit.value - 1) * 100);
+      }
+      return Math.abs(r.benefit.value);
+    };
+
+    const claimErrors: string[] = [];
+    for (const line of sec18Lines) {
+      const cells = line.split('|').map((c) => c.trim());
+      const id = cells[1]!.replace(/`/g, '');
+      const selfRelic = relicById.get(id)!;
+      const selfMag = benefitMagnitude(selfRelic);
+      const positioning = cells[7] ?? '';
+
+      // Must never falsely assert `< 罕见 余烬灯芯` when both share +1 ember stack
+      if (id === 'relic_ash_tinder') {
+        expect(positioning, 'relic_ash_tinder must not falsely claim < 罕见 余烬灯芯').not.toMatch(/<\s*罕见\s*余烬灯芯/);
+      }
+
+      // Check every explicit `< [稀有度] <遗物名>` or `> [稀有度] <遗物名>` comparison in the positioning cell
+      for (const m of positioning.matchAll(/([<>])\s*(?:普通|罕见|稀有)?\s*([\u4e00-\u9fff]{4})(?:\s*([+-]?\d+)%?)?/g)) {
+        const op = m[1]!;
+        const peerName = m[2]!;
+        const citedNumStr = m[3];
+        const peer = relicByName.get(peerName);
+        if (peer === undefined) continue;
+        const peerMag = benefitMagnitude(peer);
+        if (citedNumStr !== undefined) {
+          const citedMag = Math.abs(Number(citedNumStr));
+          if (citedMag !== peerMag) {
+            claimErrors.push(`${id}: cited ${peerName} ${citedNumStr} != actual ${String(peerMag)}`);
+          }
+        }
+        // Only check direct comparison vs self (skip chained comparisons like `< B < C` for C unless checking B < C)
+        const prefixBeforeMatch = positioning.slice(0, m.index ?? 0);
+        const lastOpenParen = Math.max(prefixBeforeMatch.lastIndexOf('（'), prefixBeforeMatch.lastIndexOf('('));
+        const segmentSinceParen = lastOpenParen >= 0 ? prefixBeforeMatch.slice(lastOpenParen + 1) : prefixBeforeMatch;
+        const isFirstInChain = !/[<>]/.test(segmentSinceParen);
+        if (isFirstInChain) {
+          if (op === '>' && !(selfMag > peerMag)) {
+            claimErrors.push(`${id}(${String(selfMag)}) claims > ${peerName}(${String(peerMag)})`);
+          }
+          if (op === '<' && !(selfMag < peerMag)) {
+            claimErrors.push(`${id}(${String(selfMag)}) claims < ${peerName}(${String(peerMag)})`);
+          }
+        }
+      }
+    }
+    expect(claimErrors, 'All inline > / < numeric claims in docs/CODEX.md §18.1 must hold against src/data/relics.ts').toEqual([]);
   });
 });

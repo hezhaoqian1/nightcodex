@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { CONTENT_PACK } from '../src/data/content-pack';
-import { findForbiddenTerm } from '../src/data/index';
+import { SANCTUARY_UNLOCK_RULES, findForbiddenTerm } from '../src/data/index';
 import { createDefaultMetaProgress, type MetaProgress } from '../src/save/progression';
 import { resolveNextSettlementUnlockGoal } from '../src/save/unlockGoals';
 import {
@@ -100,7 +100,14 @@ function makeExpanded60Pack(): ContentPack {
 }
 
 describe('R26 Settlement Actionable Unlock-Goal Countdown (src/save/unlockGoals.ts + liveAdapter)', () => {
-  it('surfaces exact 碑印兽 (remaining=2) next-unlock countdown on Run-1 defeat (3 bound), invariant across 48 and 60 species packs', () => {
+  it('surfaces exact 碑印兽 next-unlock countdown on Run-1 defeat (3 bound), invariant across 48/60/72+ species packs and dynamic rule thresholds', () => {
+    const steleRule = SANCTUARY_UNLOCK_RULES.find((r) => r.id === 'starter_seal_stele');
+    if (!steleRule || steleRule.condition.kind !== 'codex_bound_count') {
+      throw new Error('Expected codex_bound_count rule: starter_seal_stele');
+    }
+    const expectedRemaining = steleRule.condition.count - 3;
+    const expectedLabel = `距解锁新首发「碑印兽」还差 ${expectedRemaining} 种入谱`;
+
     const packs: readonly ContentPack[] = [CONTENT_PACK, makeExpanded60Pack()];
     for (const pack of packs) {
       const run = createRun(20261130, {
@@ -118,8 +125,8 @@ describe('R26 Settlement Actionable Unlock-Goal Countdown (src/save/unlockGoals.
         kind: 'starter_species',
         id: 'starter_seal_stele',
         title: '碑印兽',
-        remaining: 2,
-        label: '距解锁新首发「碑印兽」还差 2 种入谱',
+        remaining: expectedRemaining,
+        label: expectedLabel,
       });
       expect(findForbiddenTerm(goal!.label)).toBeNull();
 
@@ -134,29 +141,32 @@ describe('R26 Settlement Actionable Unlock-Goal Countdown (src/save/unlockGoals.
         },
       };
       const vm = projectRunStateToViewModel(defeatedRun, { content: pack });
-      expect(vm.settlement?.nextMilestoneLabel).toContain('距解锁新首发「碑印兽」还差 2 种入谱');
+      expect(vm.settlement?.nextMilestoneLabel).toContain(expectedLabel);
       expect(vm.settlement?.nextMilestoneLabel).toContain('再结契 1 种新夜兽');
       expect(vm.settlement?.carryoverBullets).toHaveLength(3);
-      expect(vm.settlement?.carryoverBullets?.[2]).toContain(
-        '距解锁新首发「碑印兽」还差 2 种入谱',
-      );
+      expect(vm.settlement?.carryoverBullets?.[2]).toContain(expectedLabel);
       expect(vm.settlement?.codexTotalSpecies).toBe(pack.species.length);
     }
   });
 
-  it('surfaces 夜巡竹灯 (remaining=1) starting relic unlock countdown at 5 bound species and ignores in-run shrine loot in meta.unlockedRelicIds', () => {
-    const codex5 = makeCodexWithSpecies([
-      'echo_eave',
-      'corrode_moss',
-      'ember_candle',
-      'echo_bamboo',
-      'echo_string',
-    ]);
+  it('surfaces 夜巡竹灯 (remaining=1) starting relic unlock countdown at (lanternTarget - 1) bound species and ignores in-run shrine loot in meta.unlockedRelicIds', () => {
+    const lanternRule = SANCTUARY_UNLOCK_RULES.find((r) => r.id === 'relic_start_night_lantern');
+    if (!lanternRule || lanternRule.condition.kind !== 'codex_bound_count') {
+      throw new Error('Expected codex_bound_count rule: relic_start_night_lantern');
+    }
+    const lanternTarget = lanternRule.condition.count;
+    // Build a (lanternTarget - 1)-species codex containing all 3 default starters with no locked clan at 2/3
+    const preLanternSpecies =
+      lanternTarget - 1 === 4
+        ? ['echo_eave', 'corrode_moss', 'ember_candle', 'seal_stele']
+        : ['echo_eave', 'corrode_moss', 'ember_candle', 'echo_bamboo', 'echo_string'];
+    expect(preLanternSpecies).toHaveLength(lanternTarget - 1);
+    const codexBeforeLantern = makeCodexWithSpecies(preLanternSpecies);
     // Full MetaProgress where player collected relic_night_lantern from a floor shrine during a run,
     // yet has NOT unlocked it as a starting relic yet (unlockedStartingRelicIds: []).
     const metaWithShrineLoot: MetaProgress = {
       ...createDefaultMetaProgress(CONTENT_PACK),
-      codex: codex5,
+      codex: codexBeforeLantern,
       unlockedRelicIds: ['relic_night_lantern'],
       unlockedStartingRelicIds: [],
       bestFloor: 2,
@@ -164,7 +174,7 @@ describe('R26 Settlement Actionable Unlock-Goal Countdown (src/save/unlockGoals.
       runsAttempted: 1,
     };
 
-    const goal = resolveNextSettlementUnlockGoal(codex5, CONTENT_PACK, metaWithShrineLoot);
+    const goal = resolveNextSettlementUnlockGoal(codexBeforeLantern, CONTENT_PACK, metaWithShrineLoot);
     expect(goal).toEqual({
       kind: 'starting_relic',
       id: 'relic_start_night_lantern',
@@ -182,7 +192,7 @@ describe('R26 Settlement Actionable Unlock-Goal Countdown (src/save/unlockGoals.
       ],
       maxFloors: 5,
       content: CONTENT_PACK,
-      codex: codex5,
+      codex: codexBeforeLantern,
     });
     const vm = projectRunStateToViewModel(
       { ...run, phase: 'gameover', stats: { ...run.stats, deathCause: 'party_defeated' } },
