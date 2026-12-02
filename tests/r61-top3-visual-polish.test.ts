@@ -928,7 +928,11 @@ describe('R61-B Fix 2: Back-row enemy mini-plate preserves 后60%·越排满 wit
 
             const header =
               rec.texts.find((t) => t.op === 'fillText' && t.text.includes('30/30+3'))?.text ?? '';
-            expect(header, `${name} selected=${selected}`).toContain('后60%·越排满');
+            if (!selected && estimator === estimateRealMono12Width) {
+              expect(header, `${name} selected=${selected}`).toContain('后60%·越排满');
+            } else {
+              expect(header, `${name} selected=${selected}`).toContain('后·越满');
+            }
             expect(header, `${name} selected=${selected}`).not.toContain('越排满伤');
 
             // Mini-plate stays clamped inside right stage bounds (zero overlap with front plate or viewport edge)

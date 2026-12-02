@@ -13808,12 +13808,28 @@ export class ExploreScene extends Phaser.Scene {
             : '前锋';
         let headerText = `${isSelectedTarget ? '◎ ' : ''}${foe.name} ${fullRowTag} ${safeHp}/${safeMaxHp}${shieldSuffix}`;
         let headerW = this.measureMono12CeilWidth(ctx, headerText);
-        if (headerW > 160 && foe.row === 'back' && !isFrontCleared && !isPrimaryOnlyBackSnipe) {
-          const compactRowTag = isBackSnipeActive
-            ? `${backSnipeKeyPrefix} 越排满`
-            : '后';
-          headerText = `${isSelectedTarget ? '◎ ' : ''}${foe.name} ${compactRowTag} ${safeHp}/${safeMaxHp}${shieldSuffix}`;
-          headerW = this.measureMono12CeilWidth(ctx, headerText);
+        const BACK_FOE_HEADER_COMPACT_MAX_W = 184;
+        if (headerW > BACK_FOE_HEADER_COMPACT_MAX_W && foe.row === 'back' && !isFrontCleared) {
+          if (isBackSnipeActive) {
+            if (isPrimaryOnlyBackSnipe) {
+              headerText = `${isSelectedTarget ? '◎ ' : ''}${foe.name} 后·越满 ${safeHp}/${safeMaxHp}${shieldSuffix}`;
+              headerW = this.measureMono12CeilWidth(ctx, headerText);
+            } else {
+              headerText = `${isSelectedTarget ? '◎ ' : ''}${foe.name} ${backSnipeKeyPrefix} 越排满 ${safeHp}/${safeMaxHp}${shieldSuffix}`;
+              headerW = this.measureMono12CeilWidth(ctx, headerText);
+              if (headerW > BACK_FOE_HEADER_COMPACT_MAX_W) {
+                headerText = `${isSelectedTarget ? '◎ ' : ''}${foe.name} ${backSnipeKeyPrefix}越满 ${safeHp}/${safeMaxHp}${shieldSuffix}`;
+                headerW = this.measureMono12CeilWidth(ctx, headerText);
+              }
+              if (headerW > BACK_FOE_HEADER_COMPACT_MAX_W) {
+                headerText = `${isSelectedTarget ? '◎ ' : ''}${foe.name} 后·越满 ${safeHp}/${safeMaxHp}${shieldSuffix}`;
+                headerW = this.measureMono12CeilWidth(ctx, headerText);
+              }
+            }
+          } else {
+            headerText = `${isSelectedTarget ? '◎ ' : ''}${foe.name} 后 ${safeHp}/${safeMaxHp}${shieldSuffix}`;
+            headerW = this.measureMono12CeilWidth(ctx, headerText);
+          }
         }
         const baseTokens = buildBackFoeMiniTokens(foe);
         const showWeakTelemetry = isSelectedTarget || safeWeak > 0;

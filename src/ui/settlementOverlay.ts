@@ -644,10 +644,12 @@ export function mountSettlementOverlay(
         createEl(
           'span',
           undefined,
-          `已结契 ${prevBoundCount}/${totalSpecies} → ${boundCount}/${totalSpecies}（+${totalCodexDelta}，含首发首次入谱 `,
+          `已结契 ${prevBoundCount}/${totalSpecies} → ${boundCount}/${totalSpecies}（+${totalCodexDelta}，`,
         ),
       );
-      powerSub.appendChild(createEl('span', 'nc-nowrap', `${starterNewlyBound} 种）`));
+      powerSub.appendChild(
+        createEl('span', 'nc-nowrap', `含首发首次入谱 ${starterNewlyBound} 种）`),
+      );
       powerSub.appendChild(createEl('span', undefined, '· '));
       powerSub.appendChild(
         createEl('span', 'nc-nowrap', `已目击 ${discoveredCount}/${totalSpecies}`),

@@ -311,6 +311,7 @@ export function mountChronicleModal(
   let currentIsPreview = false;
   let currentSpeciesNameById: ReadonlyMap<string, string> | undefined;
   let lastRenderSignature: string | null = null;
+  let lastBackupControlsPreview: boolean | null = null;
   let previouslyFocused: FocusableLike | null = null;
   let backupAsyncSeq = 0;
   let currentBackupStatusTone: BackupStatusTone = 'idle';
@@ -485,6 +486,10 @@ export function mountChronicleModal(
   };
 
   const syncBackupControls = (isPreview: boolean): void => {
+    if (lastBackupControlsPreview === isPreview) {
+      return;
+    }
+    lastBackupControlsPreview = isPreview;
     previewNoticeEl.hidden = !isPreview;
     backupStatusEl.hidden = isPreview && currentBackupStatusTone !== 'error';
     backupSection.classList.toggle('nc-chronicle-backup--preview-locked', isPreview);
@@ -699,11 +704,11 @@ export function mountChronicleModal(
     speciesNameById?: ReadonlyMap<string, string>,
   ): void => {
     const signature = buildChronicleSignature(summary, isPreview, speciesNameById);
-    syncBackupControls(isPreview);
     if (signature === lastRenderSignature) {
       return;
     }
     lastRenderSignature = signature;
+    syncBackupControls(isPreview);
 
     const totalRuns = safeNonNegInt(summary.totalRuns);
     const totalVictories = safeNonNegInt(summary.totalVictories);
@@ -909,6 +914,7 @@ export function mountChronicleModal(
       return;
     }
     const wasOpen = openState;
+    const prevIsPreview = currentIsPreview;
     currentSummary = summary;
     currentIsPreview = Boolean(options?.isPreview);
     currentSpeciesNameById = options?.speciesNameById;
@@ -926,6 +932,9 @@ export function mountChronicleModal(
       );
       openState = true;
       backdrop.hidden = false;
+    } else if (!prevIsPreview && currentIsPreview) {
+      backupAsyncSeq += 1;
+      backupInput.value = '';
     }
 
     renderSummary(summary, currentIsPreview, currentSpeciesNameById);
@@ -953,11 +962,17 @@ export function mountChronicleModal(
     if (options?.speciesNameById !== undefined) {
       currentSpeciesNameById = options.speciesNameById;
     }
-    if (prevIsPreview !== currentIsPreview && currentBackupStatusTone === 'idle') {
-      setBackupStatus(
-        '可生成 NC1 备份码迁移跨设备进度，或粘贴备份码进行合并 / 覆盖导入。',
-        'idle',
-      );
+    if (prevIsPreview !== currentIsPreview) {
+      if (openState && !prevIsPreview && currentIsPreview) {
+        backupAsyncSeq += 1;
+        backupInput.value = '';
+      }
+      if (currentBackupStatusTone === 'idle') {
+        setBackupStatus(
+          '可生成 NC1 备份码迁移跨设备进度，或粘贴备份码进行合并 / 覆盖导入。',
+          'idle',
+        );
+      }
     }
     if (!openState) {
       return;
@@ -988,6 +1003,7 @@ export function mountChronicleModal(
     currentSummary = null;
     currentSpeciesNameById = undefined;
     lastRenderSignature = null;
+    lastBackupControlsPreview = null;
 
     closeBtn.removeEventListener('click', onCloseBtnClick);
     backdrop.removeEventListener('click', onBackdropClick);
