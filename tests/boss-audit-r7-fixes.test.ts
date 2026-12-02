@@ -319,25 +319,30 @@ describe('Red Team 5-Class Audit R7 (5836b0f0) Regression Suite', () => {
     expect(saveRunState(exploitB, new MemoryStorage()).ok).toBe(false);
     expect(loadRunSave(makeRawStorageWithState(exploitB)).status).toBe('corrupted');
 
-    // Exploit C: Forge boss_charge_interrupted on Turn 2 while charge.remainingTurns === 2
+    // Exploit C: Forge boss_charge_interrupted on Turn 2 while charge.remainingTurns === 2 (appended OR prepended before boss_charge_started)
+    const fakeInterruptEv: BossSimEvent = {
+      type: 'boss_charge_interrupted',
+      bossUid,
+      ultimateId: 'brazier_cataclysm',
+      reason: 'shield_break',
+      selfDamage: 6,
+      weaknessApplied: 2,
+      vulnerableApplied: 1,
+      phase: 1,
+    };
     const exploitC: RunState = {
       ...t2,
-      lastEvents: [
-        ...t2.lastEvents,
-        {
-          type: 'boss_charge_interrupted',
-          bossUid,
-          ultimateId: 'brazier_cataclysm',
-          reason: 'shield_break',
-          selfDamage: 6,
-          weaknessApplied: 2,
-          vulnerableApplied: 1,
-          phase: 1,
-        } satisfies BossSimEvent,
-      ],
+      lastEvents: [...t2.lastEvents, fakeInterruptEv],
     };
     expect(saveRunState(exploitC, new MemoryStorage()).ok).toBe(false);
     expect(loadRunSave(makeRawStorageWithState(exploitC)).status).toBe('corrupted');
+
+    const exploitCPrepend: RunState = {
+      ...t2,
+      lastEvents: [fakeInterruptEv, ...t2.lastEvents],
+    };
+    expect(saveRunState(exploitCPrepend, new MemoryStorage()).ok).toBe(false);
+    expect(loadRunSave(makeRawStorageWithState(exploitCPrepend)).status).toBe('corrupted');
   });
 
   it('#3 [P0 · Class 5] storage.ts rejects forged Turn-1 Phase-2 without on_enter/events and forged Turn-2 Phase-3 skip with dead fake summon', () => {
@@ -345,18 +350,18 @@ describe('Red Team 5-Class Audit R7 (5836b0f0) Regression Suite', () => {
     const boss = entered.battle!.enemies[0]!;
     const bossUid = entered.battle!.bossState!.bossUid;
     const candleSpecies = CONTENT_PACK.species.find((s) => s.id === 'ember_candle')!;
-    const expectedSummonScale = Math.floor(((boss.powerScaleBp ?? 6100) * 6800) / 10000);
-    // Match createSummonedReinforcement exact scaled stats & allowed keys at Floor 5 (level 5)
-    const fakeDeadSummon: CreatureInstance = {
+    const expectedSummonScale = Math.floor(((boss.powerScaleBp ?? 6100) * 5400) / 10000);
+    // Match createSummonedReinforcement exact scaled stats & allowed keys at Floor 5 (5400 bp)
+    const fakeLiveSummon: CreatureInstance = {
       uid: 'enemy_summon_1_deadbeef',
       speciesId: candleSpecies.id,
       clan: candleSpecies.clan,
       element: candleSpecies.element,
       level: boss.level,
-      maxHp: 35,
-      hp: 0,
-      atk: 8,
-      def: 4,
+      maxHp: 28,
+      hp: 28,
+      atk: 6,
+      def: 3,
       spd: 10,
       shield: 0,
       weakness: 0,
@@ -369,9 +374,18 @@ describe('Red Team 5-Class Audit R7 (5836b0f0) Regression Suite', () => {
       skillIds: [...candleSpecies.skillIds],
       powerScaleBp: expectedSummonScale,
     };
+    const fakeDeadSummon: CreatureInstance = { ...fakeLiveSummon, hp: 0 };
 
-    // Exploit A: Turn-1 Phase-2 forge on 0-on_enter starter party (no attack_resolved, no boss_element_shifted, no boss_summoned, dead fake summon)
-    const p2Boss = { ...boss, hp: 49, element: 'fire' as const, shield: 40, spd: boss.spd + 2 };
+    // Exploit A: Turn-1 Phase-2 forge on 0-on_enter starter party using exact calibrated P2 stats (spd+7, def+10, scale=3294)
+    // so only the #3 guards (partyCanDamageOnEnter / damageDealt / missing events / dead summon) reject it
+    const p2Boss = {
+      ...boss,
+      hp: 49,
+      element: 'fire' as const,
+      shield: 40,
+      spd: boss.spd + 7,
+      def: boss.def + 10,
+    };
     const p2Enemies = [p2Boss, ...entered.battle!.enemies.slice(1), fakeDeadSummon];
     const p2BossState = { ...entered.battle!.bossState!, phase: 2 as const, summonCount: 1 };
     const p2PactFactors = computePactFactors(
@@ -417,14 +431,15 @@ describe('Red Team 5-Class Audit R7 (5836b0f0) Regression Suite', () => {
           fromPhase: 1,
           toPhase: 2,
           shieldGained: 40,
-          spdDelta: 2,
+          spdDelta: 7,
         } satisfies BossSimEvent,
       ],
     };
     expect(saveRunState(forgeT1P2, new MemoryStorage()).ok).toBe(false);
     expect(loadRunSave(makeRawStorageWithState(forgeT1P2)).status).toBe('corrupted');
 
-    // Exploit B: Turn-2 jump straight to Phase 3 at 1 HP with zero boss_phase_changed events and dead fake summon
+    // Exploit B: Turn-2 jump straight to Phase 3 at 1 HP using exact calibrated P3 stats (shield=90, spd+9, def+28)
+    // First confirm a positive control with matching T2 P3 phase/shift events & live summon PASSES (proving Exploit B isn't vacuous!)
     const t2 = step(entered, { type: 'switch_active', memberIndex: 1 }, CONTENT_PACK);
     const t2Boss = t2.battle!.enemies[0]!;
     const p3Charge = getBossArchetypeSpec('f5_warden_brazier')!.phaseCharges[3]!;
@@ -432,10 +447,10 @@ describe('Red Team 5-Class Audit R7 (5836b0f0) Regression Suite', () => {
       ...t2Boss,
       hp: 1,
       element: 'earth' as const,
-      shield: 40,
-      spd: t2Boss.spd + 4,
+      shield: 90,
+      spd: t2Boss.spd + 9,
+      def: t2Boss.def + 28,
     };
-    const p3Enemies = [p3Boss, ...t2.battle!.enemies.slice(1), fakeDeadSummon];
     const p3BossState = {
       ...t2.battle!.bossState!,
       phase: 3 as const,
@@ -456,7 +471,83 @@ describe('Red Team 5-Class Audit R7 (5836b0f0) Regression Suite', () => {
         applySelfEmber: p3Charge.applySelfEmber,
       },
     };
-    const p3PactFactors = computePactFactors(
+    const p3LiveEnemies = [p3Boss, ...t2.battle!.enemies.slice(1), fakeLiveSummon];
+    const p3DeadEnemies = [p3Boss, ...t2.battle!.enemies.slice(1), fakeDeadSummon];
+    const p3PactLive = computePactFactors(
+      p3Boss,
+      t2.party,
+      t2.floorHostility,
+      true,
+      false,
+      3,
+      CONTENT_PACK,
+      0,
+      0,
+      undefined,
+      undefined,
+      false,
+    );
+    const p3IntentsLive = buildEnemyIntents(
+      p3LiveEnemies,
+      t2.party.members[t2.party.activeIndex]!,
+      t2.battle!.turn,
+      CONTENT_PACK,
+      t2.battle!.skillCooldowns,
+      t2.party.members.filter((m) => m.hp > 0).length,
+      t2.party.members,
+      0,
+      p3BossState,
+    );
+    const validT2P3Control: RunState = {
+      ...t2,
+      battle: {
+        ...t2.battle!,
+        enemies: p3LiveEnemies,
+        bossState: p3BossState,
+        pactFactors: p3PactLive,
+        enemyIntents: p3IntentsLive,
+      },
+      lastEvents: [
+        ...t2.lastEvents.filter((e) => e.type !== 'boss_charge_started'),
+        {
+          type: 'boss_phase_changed',
+          bossUid,
+          archetypeId: 'f5_warden_brazier',
+          fromPhase: 2,
+          toPhase: 3,
+          shieldGained: 36,
+          spdDelta: 2,
+        } satisfies BossSimEvent,
+        {
+          type: 'boss_element_shifted',
+          bossUid,
+          fromElement: 'fire',
+          toElement: 'earth',
+          phase: 3,
+        } satisfies BossSimEvent,
+        {
+          type: 'boss_charge_started',
+          bossUid,
+          ultimateId: p3Charge.ultimateId,
+          element: p3Charge.element,
+          remainingTurns: 2,
+          shieldGained: 54,
+          interruptKinds: [...p3Charge.interruptKinds],
+        } satisfies BossSimEvent,
+      ],
+    };
+    expect(saveRunState(validT2P3Control, new MemoryStorage()).ok).toBe(true);
+
+    // Now strip the P2->P3 transition events -> MUST FAIL specifically on #3 Turn-2 Phase-3 guard!
+    const forgeT2P3NoEvents: RunState = {
+      ...validT2P3Control,
+      lastEvents: t2.lastEvents,
+    };
+    expect(saveRunState(forgeT2P3NoEvents, new MemoryStorage()).ok).toBe(false);
+    expect(loadRunSave(makeRawStorageWithState(forgeT2P3NoEvents)).status).toBe('corrupted');
+
+    // Now keep the events but swap live summon to dead summon without unit_fainted -> MUST FAIL specifically on #3 dead-summon guard!
+    const p3PactDead = computePactFactors(
       p3Boss,
       t2.party,
       t2.floorHostility,
@@ -470,8 +561,8 @@ describe('Red Team 5-Class Audit R7 (5836b0f0) Regression Suite', () => {
       undefined,
       false,
     );
-    const p3Intents = buildEnemyIntents(
-      p3Enemies,
+    const p3IntentsDead = buildEnemyIntents(
+      p3DeadEnemies,
       t2.party.members[t2.party.activeIndex]!,
       t2.battle!.turn,
       CONTENT_PACK,
@@ -481,18 +572,17 @@ describe('Red Team 5-Class Audit R7 (5836b0f0) Regression Suite', () => {
       0,
       p3BossState,
     );
-    const forgeT2P3: RunState = {
-      ...t2,
+    const forgeT2P3DeadSummon: RunState = {
+      ...validT2P3Control,
       battle: {
-        ...t2.battle!,
-        enemies: p3Enemies,
-        bossState: p3BossState,
-        pactFactors: p3PactFactors,
-        enemyIntents: p3Intents,
+        ...validT2P3Control.battle!,
+        enemies: p3DeadEnemies,
+        pactFactors: p3PactDead,
+        enemyIntents: p3IntentsDead,
       },
     };
-    expect(saveRunState(forgeT2P3, new MemoryStorage()).ok).toBe(false);
-    expect(loadRunSave(makeRawStorageWithState(forgeT2P3)).status).toBe('corrupted');
+    expect(saveRunState(forgeT2P3DeadSummon, new MemoryStorage()).ok).toBe(false);
+    expect(loadRunSave(makeRawStorageWithState(forgeT2P3DeadSummon)).status).toBe('corrupted');
   });
 
   it('#4 [P1 · Class 2] liveAdapter switchForecast upgrades activeBossCharge on mid-turn phase transition (Phase 2 -> Phase 3 adds shield_break; Phase 1 -> Phase 2 removes shield_break)', () => {

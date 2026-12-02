@@ -2302,57 +2302,9 @@ function isValidBossBattleStateForSave(
         return false;
       }
     } else if (battleTurn >= 3 && currentChargeSpec !== undefined) {
-      // After any resolved turn with living boss and charge===null, advanceBossTurnEnd ensures turnsSinceCharge < chargeCadenceTurns
-      // and turnsSinceCharge >= 1 (allowing 0 only if boss_ultimate_unleashed just reset the charge counter on this snapshot).
-      let minUnleashTurn =
-        (currentChargeSpec.firstChargeTurn ?? 1) + currentChargeSpec.chargeTurns + 1;
-      for (let p = 1; p < phase; p += 1) {
-        const pSpec = spec.phaseCharges[p as 1 | 2 | 3];
-        if (pSpec !== undefined) {
-          const pMin = (pSpec.firstChargeTurn ?? 1) + pSpec.chargeTurns + 1;
-          if (pMin < minUnleashTurn) {
-            minUnleashTurn = pMin;
-          }
-        }
-      }
-      const justUnleashedUlt =
-        battleTurn >= minUnleashTurn &&
-        Array.isArray(rawLastEvents) &&
-        rawLastEvents.some((ev) => {
-          if (
-            !isPlainRecord(ev) ||
-            ev['type'] !== 'boss_ultimate_unleashed' ||
-            ev['bossUid'] !== bossUid
-          ) {
-            return false;
-          }
-          const targetsHit = ev['targetsHit'];
-          const totalDamage = ev['totalDamage'];
-          const ultimateId = ev['ultimateId'];
-          if (
-            !isBoundedPositiveInt(targetsHit, 3) ||
-            typeof totalDamage !== 'number' ||
-            !Number.isSafeInteger(totalDamage) ||
-            totalDamage < 0 ||
-            typeof ultimateId !== 'string'
-          ) {
-            return false;
-          }
-          if (totalDamage > 0) {
-            return true;
-          }
-          return rawLastEvents.some(
-            (atkEv) =>
-              isPlainRecord(atkEv) &&
-              atkEv['type'] === 'attack_resolved' &&
-              atkEv['actorUid'] === bossUid &&
-              atkEv['skillId'] === ultimateId,
-          );
-        });
-      if (
-        (!justUnleashedUlt && turnsSinceCharge < 1) ||
-        turnsSinceCharge >= currentChargeSpec.chargeCadenceTurns
-      ) {
+      // After any resolved turn with living boss and charge===null, advanceBossTurnEnd always increments
+      // turnsSinceCharge to >= 1 (including after boss_ultimate_unleashed) and keeps it < chargeCadenceTurns.
+      if (turnsSinceCharge < 1 || turnsSinceCharge >= currentChargeSpec.chargeCadenceTurns) {
         return false;
       }
     }
@@ -6614,12 +6566,14 @@ function isValidRunStateShape(
           ) {
             return false;
           }
-          if (
-            phase === 'battle' &&
-            isPlainRecord(battle) &&
-            (battle['turn'] as number) < (c.firstChargeTurn ?? 1) + 1
-          ) {
-            return false;
+          if (phase === 'battle' && isPlainRecord(battle)) {
+            const minInterruptTurn =
+              validatedBossState !== undefined && validatedBossState.charge !== null
+                ? (c.firstChargeTurn ?? 1) + 2
+                : (c.firstChargeTurn ?? 1) + 1;
+            if ((battle['turn'] as number) < minInterruptTurn) {
+              return false;
+            }
           }
           if (bossEnemyForBacklash !== undefined) {
             const maxBacklash = Math.floor(
