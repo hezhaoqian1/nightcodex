@@ -778,6 +778,15 @@ const CALLOUT_ELEMENT_EMBLEM_OPTS: Readonly<Record<ElementId, EmblemOptions>> = 
   fire: { color: ELEMENT_COLORS.fire },
   earth: { color: ELEMENT_COLORS.earth },
 };
+const STATUS_COLOR_MAP: readonly (readonly [string, string])[] = [
+  ['蚀', PALETTE.clanCorrode],
+  ['印', PALETTE.amberBright],
+  ['余响', PALETTE.clanEcho],
+  ['鸣', PALETTE.clanEcho],
+  ['烬', PALETTE.clanEmber],
+  ['易', PALETTE.dangerCoral],
+  ['封', PALETTE.dangerCoral],
+];
 
 function setLineDashSafe(ctx: CanvasRenderingContext2D, segments: number[]): void {
   if (typeof ctx.setLineDash === 'function') {
@@ -927,6 +936,497 @@ function computeMultiHitStrikeTilt(hitIndex: number, hitTotal: number, calm: boo
   return MULTI_HIT_STRIKE_TILT_PATTERN[idx % MULTI_HIT_STRIKE_TILT_PATTERN.length] ?? 0;
 }
 
+const DEFEAT_FIRE_CROWN_ANGLES: readonly [number, number, number, number] = [
+  -1.08, -0.34, 0.34, 1.08,
+];
+
+const FOE_PRIMARY_PLATE_LEFT =
+  BATTLE_FIXED_ANCHORS.foePrimaryPlate.cx - BATTLE_FIXED_ANCHORS.foePrimaryPlate.width * 0.5;
+const FOE_PRIMARY_PLATE_RIGHT =
+  BATTLE_FIXED_ANCHORS.foePrimaryPlate.cx + BATTLE_FIXED_ANCHORS.foePrimaryPlate.width * 0.5;
+const FOE_PRIMARY_PLATE_Y = BATTLE_FIXED_ANCHORS.foePrimaryPlate.y;
+const FOE_PRIMARY_PLATE_BOTTOM_PAD =
+  BATTLE_FIXED_ANCHORS.foePrimaryPlate.y + BATTLE_FIXED_ANCHORS.foePrimaryPlate.height + 28;
+const TURN_ORDER_RAIL_X = BATTLE_FIXED_ANCHORS.turnOrderRail.x;
+const TURN_ORDER_RAIL_Y = BATTLE_FIXED_ANCHORS.turnOrderRail.y;
+const CALLOUT_SAMPLE_COUNT = CALLOUT_SAMPLE_OFFSETS.length;
+
+function resolveCalloutPopScale(
+  reducedStimulus: boolean,
+  cTier: CalloutTier,
+  cCategory: CalloutCategory,
+  cDamageKind: CalloutDamageKind,
+  cEffectiveness: CalloutEffectiveness,
+  fs: number,
+): number {
+  if (reducedStimulus || cTier === 'minor') {
+    return 1;
+  }
+  if (cCategory === 'break' || cDamageKind === 'crit' || fs >= 28) {
+    return 1.48;
+  }
+  if (cEffectiveness === 'advantage' || fs >= 24) {
+    return 1.28;
+  }
+  return 1.12;
+}
+
+function resolveCalloutScaleAtAge(ageMs: number, peakScale: number): number {
+  if (peakScale <= 1 || ageMs < 0) {
+    return 1;
+  }
+  if (peakScale >= 1.4) {
+    if (ageMs < 55) return 0.78 + 0.7 * easeOutCubic(ageMs / 55);
+    if (ageMs < 110) return 1.48 - 0.52 * easeOutCubic((ageMs - 55) / 55);
+    if (ageMs < 150) return 0.96 + 0.04 * easeOutQuad((ageMs - 110) / 40);
+    return 1;
+  }
+  if (peakScale >= 1.2) {
+    if (ageMs < 55) return 0.82 + 0.46 * easeOutCubic(ageMs / 55);
+    if (ageMs < 110) return 1.28 - 0.3 * easeOutCubic((ageMs - 55) / 55);
+    if (ageMs < 145) return 0.98 + 0.02 * easeOutQuad((ageMs - 110) / 35);
+    return 1;
+  }
+  if (ageMs < 120) {
+    const u = ageMs / 120;
+    return u < 0.56
+      ? 0.8 + 0.32 * easeOutCubic(u / 0.56)
+      : 1.12 - 0.12 * easeOutQuint((u - 0.56) / 0.44);
+  }
+  return 1;
+}
+
+function estimateCalloutHalfW(
+  txt: string,
+  fs: number,
+  hasElement = false,
+  isBanner = false,
+  popScale = 1,
+): number {
+  const legacyHalfW =
+    Math.max(28, Math.ceil(txt.length * fs * 0.48) + 6) +
+    (hasElement ? Math.ceil(fs * 0.95) + 6 : 0) +
+    (isBanner ? 20 : 0);
+  if (popScale <= 1.12) {
+    return legacyHalfW;
+  }
+  let units = 0;
+  for (let idx = 0; idx < txt.length; idx += 1) {
+    units += txt.charCodeAt(idx) > 0x2e7f ? 1.0 : 0.62;
+  }
+  const textW = units * fs;
+  const emblemSize = hasElement ? Math.max(16, Math.round(fs * 0.78)) : 0;
+  const gap = hasElement ? 6 : 0;
+  const strokeW = Math.max(3.5, fs * 0.2);
+  const contentW = isBanner
+    ? textW + 36
+    : hasElement
+      ? emblemSize + gap + textW + strokeW
+      : textW + strokeW;
+  const popHalfW = Math.ceil(contentW * 0.5 * popScale) + 2;
+  return Math.max(legacyHalfW, popHalfW);
+}
+
+function estimateCalloutHalfH(fs: number, isBanner = false, popScale = 1): number {
+  const legacyHalfH = Math.ceil(fs * 0.6) + 4;
+  if (popScale <= 1.12) {
+    return legacyHalfH;
+  }
+  const strokeW = Math.max(3.5, fs * 0.2);
+  const contentH = isBanner ? fs + 14 : fs + strokeW;
+  return Math.max(legacyHalfH, Math.ceil(contentH * 0.5 * popScale) + 2);
+}
+
+function isSameClarityTarget(
+  existing: FloatingCallout,
+  targetId: string | null,
+  x: number,
+  y: number,
+): boolean {
+  if (targetId !== null && existing.targetId !== null) {
+    return existing.targetId === targetId;
+  }
+  const dx = existing.anchorX - x;
+  const dy = existing.anchorY - y;
+  return dx * dx + dy * dy <= 28 * 28;
+}
+
+interface CalloutSweepState {
+  readonly cacheX: Float32Array;
+  readonly cacheHalfWPop: Float32Array;
+  readonly cacheHalfHPop: Float32Array;
+  readonly cacheHalfWBase: Float32Array;
+  readonly cacheHalfHBase: Float32Array;
+  readonly cacheSampleCount: Uint8Array;
+  readonly cacheMinRefY: Float32Array;
+  readonly cacheMaxRefY: Float32Array;
+  readonly cacheRefY: Float32Array;
+  cachedCount: number;
+  hasRelicBounds: boolean;
+  relicMinX: number;
+  relicMaxX: number;
+  relicMinY: number;
+  relicMaxY: number;
+  bossHudActive: boolean;
+  minCy: number;
+  maxCy: number;
+  endOffsetY: number;
+  settleOffsetY: number;
+  baseHalfH: number;
+  baseCrownHalfW: number;
+  clampedX: number;
+  startY: number;
+  strictSideMinX: number;
+  strictSideMaxX: number;
+  sideMinX: number;
+  sideMaxX: number;
+  skipIdx: number;
+  isLevelUp: boolean;
+  hasBestStrict: boolean;
+  bestStrictX: number;
+  bestStrictY: number;
+  bestStrictDistSq: number;
+  hasBestSide: boolean;
+  bestSideX: number;
+  bestSideY: number;
+  bestSideDistSq: number;
+  hasBestAny: boolean;
+  bestAnyX: number;
+  bestAnyY: number;
+  bestAnyDistSq: number;
+  hasBestCoreHud: boolean;
+  bestCoreHudX: number;
+  bestCoreHudY: number;
+  bestCoreHudDistSq: number;
+}
+
+function collidesWithCachedCallout(
+  state: CalloutSweepState,
+  candX: number,
+  candY: number,
+  halfW: number,
+  halfH: number,
+  skipIdx: number,
+  usePopScale: boolean,
+): boolean {
+  const cacheX = state.cacheX;
+  const cacheHalfW = usePopScale ? state.cacheHalfWPop : state.cacheHalfWBase;
+  const cacheHalfH = usePopScale ? state.cacheHalfHPop : state.cacheHalfHBase;
+  const cacheSamples = state.cacheSampleCount;
+  const cacheMinRef = state.cacheMinRefY;
+  const cacheMaxRef = state.cacheMaxRefY;
+  const refYBuf = state.cacheRefY;
+  const count = state.cachedCount;
+  for (let i = 0; i < count; i++) {
+    if (i === skipIdx) {
+      continue;
+    }
+    const nSamples = cacheSamples[i]!;
+    if (nSamples === 0) {
+      continue;
+    }
+    if (Math.abs(cacheX[i]! - candX) >= cacheHalfW[i]! + halfW + 8) {
+      continue;
+    }
+    const existingH = cacheHalfH[i]!;
+    const minGapY = existingH + halfH + 4 > 34 ? existingH + halfH + 4 : 34;
+    const minRef = cacheMinRef[i]!;
+    const maxRef = cacheMaxRef[i]!;
+    if (candY <= minRef - minGapY || candY >= maxRef + minGapY) {
+      continue;
+    }
+    if (maxRef - minRef < minGapY * 2) {
+      return true;
+    }
+    const baseOffset = i * CALLOUT_SAMPLE_COUNT;
+    for (let sIdx = 0; sIdx < nSamples; sIdx += 1) {
+      if (Math.abs(refYBuf[baseOffset + sIdx]! - candY) < minGapY) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+function intersectsPhase3CoreHudRect(
+  cx: number,
+  topY: number,
+  botY: number,
+  checkHalfW: number,
+  isLevelUp: boolean,
+  hasRelicBounds: boolean,
+  relicMinX: number,
+  relicMaxX: number,
+  relicMinY: number,
+  relicMaxY: number,
+  bossHudActive: boolean,
+): boolean {
+  if (topY < 56 || botY > VIEWPORT.height - 148) {
+    return true;
+  }
+  if (cx - checkHalfW < 436 && topY < 90) {
+    return true;
+  }
+  if (
+    hasRelicBounds &&
+    (!isLevelUp || relicMinY >= 400) &&
+    cx + checkHalfW > relicMinX - 4 &&
+    cx - checkHalfW < relicMaxX + 4 &&
+    botY > relicMinY - 4 &&
+    topY < relicMaxY + 4
+  ) {
+    return true;
+  }
+  if (isLevelUp) {
+    return cx + checkHalfW > 1050 && topY < 316;
+  }
+  if (
+    bossHudActive &&
+    cx + checkHalfW > 234 &&
+    cx - checkHalfW < 946 &&
+    botY > 96 &&
+    topY < 192
+  ) {
+    return true;
+  }
+  if (cx - checkHalfW < 790 && botY > 424) {
+    return true;
+  }
+  if (
+    cx + checkHalfW > FOE_PRIMARY_PLATE_LEFT - 6 &&
+    cx - checkHalfW < FOE_PRIMARY_PLATE_RIGHT + 6 &&
+    botY > FOE_PRIMARY_PLATE_Y - 6 &&
+    topY < FOE_PRIMARY_PLATE_BOTTOM_PAD
+  ) {
+    return true;
+  }
+  if (
+    topY < TURN_ORDER_RAIL_Y + 22 &&
+    cx + checkHalfW > TURN_ORDER_RAIL_X - 270 &&
+    cx - checkHalfW < TURN_ORDER_RAIL_X + 270
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function intersectsPhase3DetailHudRect(
+  cx: number,
+  cy: number,
+  topY: number,
+  botY: number,
+  checkHalfW: number,
+  baseCrownHalfW: number,
+  baseHalfH: number,
+  settleOffsetY: number,
+  isLevelUp: boolean,
+): boolean {
+  if (isLevelUp) {
+    return false;
+  }
+  // Keep back-foe mini-plates clear (x > 860, y > 384)
+  if (cx + baseCrownHalfW > 860 && botY > 384) {
+    return true;
+  }
+  // Keep foeFront target-lock pill clear (712..848, 382..422)
+  if (cx + checkHalfW > 712 && cx - checkHalfW < 848 && botY > 382 && topY < 422) {
+    return true;
+  }
+  // Keep allyFront below-plinth clan telemetry ribbon clear (270..590, 390..424)
+  if (cx + checkHalfW > 270 && cx - checkHalfW < 590 && botY > 390 && topY < 424) {
+    return true;
+  }
+  // Keep foeBack[0] & foeBack[1] `[J]/[K] 越排满伤` pills clear across full trajectory
+  if (cx + baseCrownHalfW > 892 && cx - baseCrownHalfW < 1040 && botY > 256 && topY < 288) {
+    return true;
+  }
+  if (cx + baseCrownHalfW > 1082 && cx - baseCrownHalfW < 1230 && botY > 256 && topY < 288) {
+    return true;
+  }
+  // Keep back-ally [2]/[3] switch key badges clear across full trajectory
+  if (cx + baseCrownHalfW > 158 && cx - baseCrownHalfW < 234 && botY > 184 && topY < 296) {
+    return true;
+  }
+  if (cx + baseCrownHalfW > 224 && cx - baseCrownHalfW < 292 && botY > 274 && topY < 392) {
+    return true;
+  }
+  // Keep core creature crowns clear across spawn (cy) and settled rise (cy + settleOffset)
+  const settleY = cy + settleOffsetY;
+  for (let pass = 0; pass < 2; pass += 1) {
+    const py = pass === 0 ? cy : settleY;
+    const pTop = py - baseHalfH;
+    const pBot = py + baseHalfH;
+    if (cx + baseCrownHalfW > 728 && cx - baseCrownHalfW < 832 && pBot > 258 && pTop < 368) {
+      return true;
+    }
+    if (cx + baseCrownHalfW > 380 && cx - baseCrownHalfW < 480 && pBot > 258 && pTop < 368) {
+      return true;
+    }
+    if (cx + baseCrownHalfW > 924 && cx - baseCrownHalfW < 1008 && pBot > 268 && pTop < 374) {
+      return true;
+    }
+    if (cx + baseCrownHalfW > 1114 && cx - baseCrownHalfW < 1198 && pBot > 268 && pTop < 374) {
+      return true;
+    }
+  }
+  return false;
+}
+
+// Hoisted module-level zero-allocation sweep helper (zero per-callout closure or object GC).
+const considerSweepRow = (
+  state: CalloutSweepState,
+  cy: number,
+  rowMinX: number,
+  rowMaxX: number,
+  usePop: boolean,
+  checkW: number,
+  checkH: number,
+): void => {
+  if (cy < state.minCy || cy > state.maxCy) {
+    return;
+  }
+  const baseHalfH = state.baseHalfH;
+  const topY = cy + state.endOffsetY - baseHalfH;
+  const botY = cy + baseHalfH;
+  if (topY < 56 || botY > VIEWPORT.height - 148) {
+    return;
+  }
+
+  // Precompute 16-bit Y-collision bitmask once per row (MAX_CALLOUTS === 16 <= 31).
+  const cacheX = state.cacheX;
+  const cacheHalfW = usePop ? state.cacheHalfWPop : state.cacheHalfWBase;
+  const cacheHalfH = usePop ? state.cacheHalfHPop : state.cacheHalfHBase;
+  const cacheSamples = state.cacheSampleCount;
+  const cacheMinRef = state.cacheMinRefY;
+  const cacheMaxRef = state.cacheMaxRefY;
+  const refYBuf = state.cacheRefY;
+  const count = state.cachedCount;
+  const skipIdx = state.skipIdx;
+  let rowYMask = 0;
+  for (let i = 0; i < count; i++) {
+    if (i === skipIdx) {
+      continue;
+    }
+    const nSamples = cacheSamples[i]!;
+    if (nSamples === 0) {
+      continue;
+    }
+    const existingH = cacheHalfH[i]!;
+    const minGapY = existingH + checkH + 4 > 34 ? existingH + checkH + 4 : 34;
+    const minRef = cacheMinRef[i]!;
+    const maxRef = cacheMaxRef[i]!;
+    if (cy <= minRef - minGapY || cy >= maxRef + minGapY) {
+      continue;
+    }
+    if (maxRef - minRef < minGapY * 2) {
+      rowYMask |= 1 << i;
+      continue;
+    }
+    const baseOffset = i * CALLOUT_SAMPLE_COUNT;
+    for (let sIdx = 0; sIdx < nSamples; sIdx += 1) {
+      if (Math.abs(refYBuf[baseOffset + sIdx]! - cy) < minGapY) {
+        rowYMask |= 1 << i;
+        break;
+      }
+    }
+  }
+
+  const isLevelUp = state.isLevelUp;
+  const hasRelicBounds = state.hasRelicBounds;
+  const relicMinX = state.relicMinX;
+  const relicMaxX = state.relicMaxX;
+  const relicMinY = state.relicMinY;
+  const relicMaxY = state.relicMaxY;
+  const bossHudActive = state.bossHudActive;
+  const baseCrownHalfW = state.baseCrownHalfW;
+  const settleOffsetY = state.settleOffsetY;
+  const clampedX = state.clampedX;
+  const dy = cy - state.startY;
+  const dySq = dy * dy;
+  const strictSideMinX = state.strictSideMinX;
+  const strictSideMaxX = state.strictSideMaxX;
+  const sideMinX = state.sideMinX;
+  const sideMaxX = state.sideMaxX;
+  const xPad = checkW + 8;
+
+  for (let cx = rowMinX; cx <= rowMaxX; cx += 24) {
+    if (
+      intersectsPhase3CoreHudRect(
+        cx,
+        topY,
+        botY,
+        checkW,
+        isLevelUp,
+        hasRelicBounds,
+        relicMinX,
+        relicMaxX,
+        relicMinY,
+        relicMaxY,
+        bossHudActive,
+      )
+    ) {
+      continue;
+    }
+    if (rowYMask !== 0) {
+      let collided = false;
+      let mask = rowYMask;
+      while (mask !== 0) {
+        const lsb = mask & -mask;
+        const idx = 31 - Math.clz32(lsb);
+        mask ^= lsb;
+        if (Math.abs(cacheX[idx]! - cx) < cacheHalfW[idx]! + xPad) {
+          collided = true;
+          break;
+        }
+      }
+      if (collided) {
+        continue;
+      }
+    }
+    const dx = cx - clampedX;
+    const distSq = dx * dx + dySq;
+    if (
+      !intersectsPhase3DetailHudRect(
+        cx,
+        cy,
+        topY,
+        botY,
+        checkW,
+        baseCrownHalfW,
+        baseHalfH,
+        settleOffsetY,
+        isLevelUp,
+      )
+    ) {
+      if (cx >= strictSideMinX && cx <= strictSideMaxX) {
+        if (distSq < state.bestStrictDistSq) {
+          state.bestStrictDistSq = distSq;
+          state.bestStrictX = cx;
+          state.bestStrictY = cy;
+          state.hasBestStrict = true;
+        }
+      } else if (cx >= sideMinX && cx <= sideMaxX) {
+        if (distSq < state.bestSideDistSq) {
+          state.bestSideDistSq = distSq;
+          state.bestSideX = cx;
+          state.bestSideY = cy;
+          state.hasBestSide = true;
+        }
+      } else if (distSq < state.bestAnyDistSq) {
+        state.bestAnyDistSq = distSq;
+        state.bestAnyX = cx;
+        state.bestAnyY = cy;
+        state.hasBestAny = true;
+      }
+    } else if (distSq < state.bestCoreHudDistSq) {
+      state.bestCoreHudDistSq = distSq;
+      state.bestCoreHudX = cx;
+      state.bestCoreHudY = cy;
+      state.hasBestCoreHud = true;
+    }
+  }
+};
+
 /**
  * Pure presentation battle VFX coordinator driving hitstop, warm hit-flash,
  * damped micro-camera shake, unit kinematics, fixed-pool geometric particles,
@@ -1003,6 +1503,54 @@ export class BattleVfxDirector {
   );
   private readonly hudSampleOffsetY = new Float32Array(CALLOUT_SAMPLE_OFFSETS.length);
   private readonly hudSampleUsePop = new Uint8Array(CALLOUT_SAMPLE_OFFSETS.length);
+  private readonly calloutSweepState: CalloutSweepState = {
+    cacheX: this.calloutCacheX,
+    cacheHalfWPop: this.calloutCacheHalfWPop,
+    cacheHalfHPop: this.calloutCacheHalfHPop,
+    cacheHalfWBase: this.calloutCacheHalfWBase,
+    cacheHalfHBase: this.calloutCacheHalfHBase,
+    cacheSampleCount: this.calloutCacheSampleCount,
+    cacheMinRefY: this.calloutCacheMinRefY,
+    cacheMaxRefY: this.calloutCacheMaxRefY,
+    cacheRefY: this.calloutCacheRefY,
+    cachedCount: 0,
+    hasRelicBounds: false,
+    relicMinX: 0,
+    relicMaxX: 0,
+    relicMinY: 0,
+    relicMaxY: 0,
+    bossHudActive: false,
+    minCy: 0,
+    maxCy: 0,
+    endOffsetY: 0,
+    settleOffsetY: 0,
+    baseHalfH: 0,
+    baseCrownHalfW: 0,
+    clampedX: 0,
+    startY: 0,
+    strictSideMinX: 0,
+    strictSideMaxX: 0,
+    sideMinX: 0,
+    sideMaxX: 0,
+    skipIdx: -1,
+    isLevelUp: false,
+    hasBestStrict: false,
+    bestStrictX: 0,
+    bestStrictY: 0,
+    bestStrictDistSq: Number.POSITIVE_INFINITY,
+    hasBestSide: false,
+    bestSideX: 0,
+    bestSideY: 0,
+    bestSideDistSq: Number.POSITIVE_INFINITY,
+    hasBestAny: false,
+    bestAnyX: 0,
+    bestAnyY: 0,
+    bestAnyDistSq: Number.POSITIVE_INFINITY,
+    hasBestCoreHud: false,
+    bestCoreHudX: 0,
+    bestCoreHudY: 0,
+    bestCoreHudDistSq: Number.POSITIVE_INFINITY,
+  };
 
   private recordFlashClock(map: Map<string, number>, key: string, clockMs: number): void {
     const prev = map.get(key);
@@ -1798,16 +2346,33 @@ export class BattleVfxDirector {
 
   public setReducedMotion(enabled: boolean): void {
     this.reducedMotion = enabled === true;
-    if (this.reducedMotion && this.activeParticleCount > 0) {
-      for (let i = 0; i < this.particleCapacity; i++) {
-        const slot = this.particles[i];
-        if (slot !== undefined) {
-          slot.active = false;
-          slot.ageMs = 0;
+    if (this.reducedMotion) {
+      this.hitstopRemainingMs = 0;
+      this.pendingHitstops.length = 0;
+      this.hitFlashes.length = 0;
+      // Drop queued future shakes immediately while keeping already-started shakes
+      // non-destructively muted until the next reduced-motion frame tick (preserving
+      // same-frame setReducedMotion(true)->setReducedMotion(false) toggle parity).
+      let shakeWrite = 0;
+      for (let i = 0; i < this.shakes.length; i += 1) {
+        const s = this.shakes[i];
+        if (s !== undefined && s.ageMs >= 0) {
+          this.shakes[shakeWrite] = s;
+          shakeWrite += 1;
         }
       }
-      this.activeParticleCount = 0;
-      this.particleCursor = 0;
+      this.shakes.length = shakeWrite;
+      if (this.activeParticleCount > 0) {
+        for (let i = 0; i < this.particleCapacity; i++) {
+          const slot = this.particles[i];
+          if (slot !== undefined) {
+            slot.active = false;
+            slot.ageMs = 0;
+          }
+        }
+        this.activeParticleCount = 0;
+        this.particleCursor = 0;
+      }
     }
   }
 
@@ -2240,7 +2805,11 @@ export class BattleVfxDirector {
     const simDtMs = this.computeUnfrozenDurationMs(0, realDtMs);
 
     this.advanceHitFlashes(realDtMs, frameStartClockMs);
-    this.advanceTimedList(this.shakes, realDtMs);
+    if (this.reducedMotion) {
+      this.shakes.length = 0;
+    } else {
+      this.advanceTimedList(this.shakes, realDtMs);
+    }
     this.advanceCallouts(realDtMs);
     if (this.calloutBudgetDirty) {
       this.enforceVisibleCalloutBudget();
@@ -2321,6 +2890,7 @@ export class BattleVfxDirector {
     this.callouts.length = 0;
     this.nextCalloutSeq = 0;
     this.calloutBudgetDirty = false;
+    this.calloutSweepState.cachedCount = 0;
     this.shakes.length = 0;
     this.unitMotions.length = 0;
     this.hitFlashes.length = 0;
@@ -4607,19 +5177,17 @@ export class BattleVfxDirector {
         ? Math.max(1, Math.round(event.value))
         : 1;
     const customLabel = event.label?.trim() ?? '';
-    const statusColorMap: readonly [string, string][] = [
-      ['蚀', PALETTE.clanCorrode],
-      ['印', PALETTE.amberBright],
-      ['余响', PALETTE.clanEcho],
-      ['鸣', PALETTE.clanEcho],
-      ['烬', PALETTE.clanEmber],
-      ['易', PALETTE.dangerCoral],
-      ['封', PALETTE.dangerCoral],
-    ];
-    const matchedStatus = statusColorMap.find(([prefix]) => customLabel.startsWith(prefix));
-    const isWeakness = matchedStatus === undefined;
+    let matchedStatusColor: string | undefined;
+    for (let i = 0; i < STATUS_COLOR_MAP.length; i += 1) {
+      const entry = STATUS_COLOR_MAP[i]!;
+      if (customLabel.startsWith(entry[0])) {
+        matchedStatusColor = entry[1];
+        break;
+      }
+    }
+    const isWeakness = matchedStatusColor === undefined;
     const calloutText = isWeakness ? `弱+${stacks}` : customLabel;
-    const statusColor = matchedStatus ? matchedStatus[1] : PALETTE.weaknessViolet;
+    const statusColor = matchedStatusColor ?? PALETTE.weaknessViolet;
 
     if (isWeakness) {
       this.pushStageEffect({
@@ -5988,6 +6556,607 @@ export class BattleVfxDirector {
     }
   }
 
+  private refreshHudSampleCache(totalMs: number, popScale: number): void {
+    const hudSampleOffsetY = this.hudSampleOffsetY;
+    const hudSampleUsePop = this.hudSampleUsePop;
+    for (let sIdx = 0; sIdx < CALLOUT_SAMPLE_COUNT; sIdx += 1) {
+      const dt = CALLOUT_SAMPLE_OFFSETS[sIdx]!;
+      const clampedDt = dt < totalMs ? dt : totalMs;
+      hudSampleOffsetY[sIdx] = this.computeCalloutOffsetY(clampedDt, totalMs);
+      hudSampleUsePop[sIdx] = resolveCalloutScaleAtAge(clampedDt, popScale) > 1.12 ? 1 : 0;
+    }
+  }
+
+  private intersectsHudExclusion(
+    candX: number,
+    candY: number,
+    halfW: number,
+    halfH: number,
+    baseHalfW: number,
+    baseHalfH: number,
+    isLevelUp: boolean,
+  ): boolean {
+    const hudSampleOffsetY = this.hudSampleOffsetY;
+    const hudSampleUsePop = this.hudSampleUsePop;
+    for (let sIdx = 0; sIdx < CALLOUT_SAMPLE_COUNT; sIdx += 1) {
+      const drawY = candY + hudSampleOffsetY[sIdx]!;
+      const usePop = hudSampleUsePop[sIdx] === 1;
+      const effHalfW = usePop ? halfW : baseHalfW;
+      const effHalfH = usePop ? halfH : baseHalfH;
+      const topY = drawY - effHalfH;
+      const botY = drawY + effHalfH;
+      if (topY < 56 || botY > VIEWPORT.height - 148) {
+        return true;
+      }
+      // Never overlap top-left .nc-whisper-bar (x: 16..426, y: 58..84 + safety margin)
+      if (candX - effHalfW < 436 && topY < 90) {
+        return true;
+      }
+      // Never overlap active .nc-relic-synergy-hud chips (battle-only when y < 400) or expanded
+      // bottom-right .nc-relic-panel / .nc-synergy-strip (y >= 400, protected on both battle & explore isLevelUp)
+      if (
+        this.hasRelicSynergyHudBounds &&
+        (!isLevelUp || this.relicSynergyHudMinY >= 400) &&
+        candX + effHalfW > this.relicSynergyHudMinX - 4 &&
+        candX - effHalfW < this.relicSynergyHudMaxX + 4 &&
+        botY > this.relicSynergyHudMinY - 4 &&
+        topY < this.relicSynergyHudMaxY + 4
+      ) {
+        return true;
+      }
+      if (isLevelUp) {
+        // Explore-stage level-up banners exclude ONLY explore HUD zones (top bar, whisper bar, top-right minimap, bottom party dock, expanded bottom-right relic panel)
+        if (candX + effHalfW > 1050 && topY < 316) {
+          return true;
+        }
+        continue;
+      }
+      // Never overlap Boss HUD Bar + Charge Strip (x: 234..946, y: 96..192) during boss battles
+      if (
+        this.bossHudActive &&
+        candX + effHalfW > 234 &&
+        candX - effHalfW < 946 &&
+        botY > 96 &&
+        topY < 192
+      ) {
+        return true;
+      }
+      // Never overlap foePrimaryPlate, its sub-ribbon (y=199..219), or wide 4-unit turnOrderRail
+      if (
+        candX + effHalfW > FOE_PRIMARY_PLATE_LEFT - 6 &&
+        candX - effHalfW < FOE_PRIMARY_PLATE_RIGHT + 6 &&
+        botY > FOE_PRIMARY_PLATE_Y - 6 &&
+        topY < FOE_PRIMARY_PLATE_BOTTOM_PAD
+      ) {
+        return true;
+      }
+      if (
+        topY < TURN_ORDER_RAIL_Y + 22 &&
+        candX + effHalfW > TURN_ORDER_RAIL_X - 270 &&
+        candX - effHalfW < TURN_ORDER_RAIL_X + 270
+      ) {
+        return true;
+      }
+      // Never overlap foeFront target reticle & creature crown (712..848, 244..382)
+      if (
+        candX + effHalfW > 712 &&
+        candX - effHalfW < 848 &&
+        botY > 244 &&
+        topY < 382
+      ) {
+        return true;
+      }
+      // Never overlap foeFront target-lock pill below front-foe plinth (712..848, 382..422)
+      if (
+        candX + effHalfW > 712 &&
+        candX - effHalfW < 848 &&
+        botY > 382 &&
+        topY < 422
+      ) {
+        return true;
+      }
+      // Never overlap allyFront creature crown (368..492, 248..376) or its below-plinth clan telemetry ribbon (270..590, 390..424)
+      if (
+        candX + effHalfW > 368 &&
+        candX - effHalfW < 492 &&
+        botY > 248 &&
+        topY < 376
+      ) {
+        return true;
+      }
+      if (
+        candX + effHalfW > 270 &&
+        candX - effHalfW < 590 &&
+        botY > 390 &&
+        topY < 424
+      ) {
+        return true;
+      }
+      // Never overlap .nc-binding-bar (12..790, y >= 424)
+      if (candX - effHalfW < 790 && botY > 424) {
+        return true;
+      }
+      // Never overlap foeBackSlots[0] (966, 334) `[J]/[K] 越排满伤` pill (892..1040, 256..288) or creature crown & shatter ring (916..1016, 256..382)
+      if (
+        candX + effHalfW > 892 &&
+        candX - effHalfW < 1040 &&
+        botY > 256 &&
+        topY < 288
+      ) {
+        return true;
+      }
+      if (
+        candX + effHalfW > 916 &&
+        candX - effHalfW < 1016 &&
+        botY > 256 &&
+        topY < 382
+      ) {
+        return true;
+      }
+      // Never overlap foeBackSlots[1] (1156, 334) `[J]/[K] 越排满伤` pill (1082..1230, 256..288) or creature crown & shatter ring (1106..1206, 256..382)
+      if (
+        candX + effHalfW > 1082 &&
+        candX - effHalfW < 1230 &&
+        botY > 256 &&
+        topY < 288
+      ) {
+        return true;
+      }
+      if (
+        candX + effHalfW > 1106 &&
+        candX - effHalfW < 1206 &&
+        botY > 256 &&
+        topY < 382
+      ) {
+        return true;
+      }
+      // Never overlap upper allyBack[0] sprite/plinth/[2] key badge (148..244, 174..296) or lower allyBack[1] crown/[3] key badge (218..298, 270..392)
+      if (
+        candX + effHalfW > 148 &&
+        candX - effHalfW < 244 &&
+        botY > 174 &&
+        topY < 296
+      ) {
+        return true;
+      }
+      if (
+        candX + effHalfW > 218 &&
+        candX - effHalfW < 298 &&
+        botY > 270 &&
+        topY < 392
+      ) {
+        return true;
+      }
+      // Never overlap foeBack mini-plate below back-row foe slot (minX = foeFront.x + 80 = 860)
+      if (candX + effHalfW > 860 && botY > 382) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private refreshCalloutCollisionCache(
+    candStartAge: number,
+    totalMs: number,
+    reducedStimulus: boolean,
+  ): void {
+    const count = Math.min(this.callouts.length, BattleVfxDirector.MAX_CALLOUTS);
+    this.calloutSweepState.cachedCount = count;
+    const candStart = candStartAge < 0 ? -candStartAge : 0;
+    const candEnd = totalMs - candStartAge;
+    const refYBuf = this.calloutCacheRefY;
+    for (let i = 0; i < count; i++) {
+      const existing = this.callouts[i];
+      if (existing === undefined) {
+        this.calloutCacheSampleCount[i] = 0;
+        continue;
+      }
+      const existingEnd = existing.durationMs - existing.ageMs;
+      if (existingEnd <= 0) {
+        this.calloutCacheSampleCount[i] = 0;
+        continue;
+      }
+      const existingStart = existing.ageMs < 0 ? -existing.ageMs : 0;
+      const overlapStart = existingStart > candStart ? existingStart : candStart;
+      const overlapEnd = existingEnd < candEnd ? existingEnd : candEnd;
+      if (overlapEnd <= overlapStart) {
+        this.calloutCacheSampleCount[i] = 0;
+        continue;
+      }
+      const existingPopScale = resolveCalloutPopScale(
+        reducedStimulus,
+        existing.tier,
+        existing.category,
+        existing.damageKind,
+        existing.effectiveness,
+        existing.fontSize,
+      );
+      const hasEl = existing.element !== null;
+      this.calloutCacheX[i] = existing.x;
+      this.calloutCacheHalfWPop[i] = estimateCalloutHalfW(
+        existing.text,
+        existing.fontSize,
+        hasEl,
+        existing.banner,
+        existingPopScale,
+      );
+      this.calloutCacheHalfHPop[i] = estimateCalloutHalfH(
+        existing.fontSize,
+        existing.banner,
+        existingPopScale,
+      );
+      this.calloutCacheHalfWBase[i] = estimateCalloutHalfW(
+        existing.text,
+        existing.fontSize,
+        hasEl,
+        existing.banner,
+        1,
+      );
+      this.calloutCacheHalfHBase[i] = estimateCalloutHalfH(existing.fontSize, existing.banner, 1);
+
+      const baseOffset = i * CALLOUT_SAMPLE_COUNT;
+      let validSamples = 0;
+      let minRef = Number.POSITIVE_INFINITY;
+      let maxRef = Number.NEGATIVE_INFINITY;
+      const existingY = existing.y;
+      const existingAge = existing.ageMs;
+      const existingDur = existing.durationMs;
+      for (let sIdx = 0; sIdx < CALLOUT_SAMPLE_COUNT; sIdx += 1) {
+        const dt = overlapStart + CALLOUT_SAMPLE_OFFSETS[sIdx]!;
+        if (dt > overlapEnd) {
+          break;
+        }
+        const refY =
+          existingY +
+          this.computeCalloutOffsetY(existingAge + dt, existingDur) -
+          this.computeCalloutOffsetY(candStartAge + dt, totalMs);
+        refYBuf[baseOffset + validSamples] = refY;
+        if (refY < minRef) minRef = refY;
+        if (refY > maxRef) maxRef = refY;
+        validSamples += 1;
+      }
+      this.calloutCacheSampleCount[i] = validSamples;
+      this.calloutCacheMinRefY[i] = minRef;
+      this.calloutCacheMaxRefY[i] = maxRef;
+    }
+  }
+
+  private collidesWithExistingCallout(
+    candX: number,
+    candY: number,
+    halfW: number,
+    halfH: number,
+    skipIdx: number,
+    usePopScale: boolean,
+  ): boolean {
+    return collidesWithCachedCallout(
+      this.calloutSweepState,
+      candX,
+      candY,
+      halfW,
+      halfH,
+      skipIdx,
+      usePopScale,
+    );
+  }
+
+  private setCalloutScratchPos(rx: number, ry: number): { x: number; y: number } {
+    this.calloutPosScratch.x = rx;
+    this.calloutPosScratch.y = ry;
+    return this.calloutPosScratch;
+  }
+
+  private intersectsPhase3CoreHud(
+    cx: number,
+    topY: number,
+    botY: number,
+    checkHalfW: number,
+    isLevelUp: boolean,
+  ): boolean {
+    return intersectsPhase3CoreHudRect(
+      cx,
+      topY,
+      botY,
+      checkHalfW,
+      isLevelUp,
+      this.hasRelicSynergyHudBounds,
+      this.relicSynergyHudMinX,
+      this.relicSynergyHudMaxX,
+      this.relicSynergyHudMinY,
+      this.relicSynergyHudMaxY,
+      this.bossHudActive,
+    );
+  }
+
+  private findClearPosition(
+    startX: number,
+    startY: number,
+    halfW: number,
+    halfH: number,
+    skipIdx: number,
+    candStartAge: number,
+    candText: string,
+    candFs: number,
+    candHasElement: boolean,
+    candBanner: boolean,
+    sideAnchorX: number,
+    popScale: number,
+    totalMs: number,
+    isLevelUp: boolean,
+    reducedStimulus: boolean,
+  ): { x: number; y: number } {
+    this.refreshHudSampleCache(totalMs, popScale);
+    this.refreshCalloutCollisionCache(candStartAge, totalMs, reducedStimulus);
+    const endOffsetY = this.computeCalloutOffsetY(totalMs, totalMs);
+    const settleOffsetY = this.computeCalloutOffsetY(140, totalMs);
+    const boundMinX = Math.max(64, halfW + VIEWPORT.safePadding);
+    const boundMaxX = Math.min(VIEWPORT.width - 64, VIEWPORT.width - halfW - VIEWPORT.safePadding);
+    const clampedX = clamp(startX, boundMinX, boundMaxX);
+
+    // Target-side midline anchoring (battle only; skipped for explore-stage isLevelUp banners):
+    // foe callouts (>= 640) stay on foe side (>= 550, left edge >= 500),
+    // ally callouts (< 640) stay on ally side (<= 730, right edge <= 780).
+    const isFoeAnchor = !isLevelUp && sideAnchorX >= 640;
+    const sideMinX = isLevelUp
+      ? boundMinX
+      : isFoeAnchor
+        ? Math.max(boundMinX, 550)
+        : boundMinX;
+    const sideMaxX = isLevelUp
+      ? boundMaxX
+      : isFoeAnchor
+        ? boundMaxX
+        : Math.min(boundMaxX, 730);
+    const strictSideMinX = isLevelUp
+      ? boundMinX
+      : isFoeAnchor
+        ? Math.min(sideMaxX, Math.max(sideMinX, 500 + halfW))
+        : boundMinX;
+    const strictSideMaxX = isLevelUp
+      ? boundMaxX
+      : isFoeAnchor
+        ? sideMaxX
+        : Math.max(sideMinX, Math.min(sideMaxX, 780 - halfW));
+
+    const baseHalfW = estimateCalloutHalfW(candText, candFs, candHasElement, candBanner, 1);
+    const baseHalfH = estimateCalloutHalfH(candFs, candBanner, 1);
+
+    if (
+      clampedX >= strictSideMinX &&
+      clampedX <= strictSideMaxX &&
+      !this.intersectsHudExclusion(clampedX, startY, halfW, halfH, baseHalfW, baseHalfH, isLevelUp) &&
+      !this.collidesWithExistingCallout(clampedX, startY, halfW, halfH, skipIdx, true)
+    ) {
+      return this.setCalloutScratchPos(clampedX, startY);
+    }
+    // Phase 1: stay at or above crown (dy <= 0); route front-foe callouts cleanly into enemy-side right/tight flank sky
+    // Phase 2: only fall back below crown (dy > 0) in non-crown lanes if all above-crown lanes are occupied
+    const preferRight = clampedX < 280;
+    const isFoeFrontZone = !isLevelUp && clampedX >= 640 && clampedX <= 900;
+    const dxOrder: readonly number[] = isLevelUp
+      ? clampedX + halfW > 1050
+        ? CALLOUT_LEVELUP_RIGHT_DX_ORDER
+        : CALLOUT_LEVELUP_DEFAULT_DX_ORDER
+      : preferRight
+        ? CALLOUT_PREFER_RIGHT_DX_ORDER
+        : isFoeFrontZone
+          ? CALLOUT_FOE_FRONT_DX_ORDER
+          : clampedX > 900
+            ? CALLOUT_FAR_RIGHT_DX_ORDER
+            : CALLOUT_DEFAULT_DX_ORDER;
+    for (let pIdx = 0; pIdx < CALLOUT_DY_PHASES.length; pIdx += 1) {
+      const dyOrder = CALLOUT_DY_PHASES[pIdx]!;
+      for (let xIdx = 0; xIdx < dxOrder.length; xIdx += 1) {
+        const cx = clampedX + dxOrder[xIdx]!;
+        if (cx < strictSideMinX || cx > strictSideMaxX) {
+          continue;
+        }
+        for (let yIdx = 0; yIdx < dyOrder.length; yIdx += 1) {
+          const cy = startY + dyOrder[yIdx]!;
+          if (
+            !this.intersectsHudExclusion(cx, cy, halfW, halfH, baseHalfW, baseHalfH, isLevelUp) &&
+            !this.collidesWithExistingCallout(cx, cy, halfW, halfH, skipIdx, true)
+          ) {
+            return this.setCalloutScratchPos(cx, cy);
+          }
+        }
+      }
+      // Wide crit/advantage callouts near the stage edge may have boundMaxX/boundMinX between dx steps
+      const edgeX = isFoeAnchor ? strictSideMaxX : strictSideMinX;
+      if (edgeX >= strictSideMinX && edgeX <= strictSideMaxX) {
+        for (let yIdx = 0; yIdx < dyOrder.length; yIdx += 1) {
+          const cy = startY + dyOrder[yIdx]!;
+          if (
+            !this.intersectsHudExclusion(edgeX, cy, halfW, halfH, baseHalfW, baseHalfH, isLevelUp) &&
+            !this.collidesWithExistingCallout(edgeX, cy, halfW, halfH, skipIdx, true)
+          ) {
+            return this.setCalloutScratchPos(edgeX, cy);
+          }
+        }
+      }
+    }
+    // Phase 3: crowded AoE fallback — never stack two callouts pixel-on-pixel; keep strictly clear of
+    // top-HUD / whisper-bar / bottom-dock / (explore minimap OR battle binding-bar/bossHud/foePrimaryPlate/turnOrderRail)
+    // AND preserve creature-crown boxes & back-foe mini-plates in battle (relaxed tight padding).
+    let crownTextUnits = 0;
+    for (let idx = 0; idx < candText.length; idx += 1) {
+      crownTextUnits += candText.charCodeAt(idx) > 0x2e7f ? 1.0 : 0.62;
+    }
+    const crownEmblemHalfW = candHasElement ? Math.ceil(candFs * 0.85) : 0;
+    const baseCrownHalfW =
+      Math.max(
+        20,
+        Math.ceil(crownTextUnits * candFs * 0.5) + 4,
+        Math.ceil(candText.length * candFs * 0.4),
+      ) +
+      crownEmblemHalfW +
+      (candBanner ? 18 : 0);
+
+    for (let dyIdx = 0; dyIdx < CALLOUT_FALLBACK_DY_ORDER.length; dyIdx += 1) {
+      const cy = startY + CALLOUT_FALLBACK_DY_ORDER[dyIdx]!;
+      const topY = cy + endOffsetY - baseHalfH;
+      const botY = cy + baseHalfH;
+      if (topY < 56 || botY > VIEWPORT.height - 148) {
+        continue;
+      }
+      for (let dxIdx = 0; dxIdx < CALLOUT_FALLBACK_DX_ORDER.length; dxIdx += 1) {
+        const cx = clampedX + CALLOUT_FALLBACK_DX_ORDER[dxIdx]!;
+        if (cx < sideMinX || cx > sideMaxX) {
+          continue;
+        }
+        if (
+          this.intersectsPhase3CoreHud(cx, topY, botY, halfW, isLevelUp) ||
+          intersectsPhase3DetailHudRect(
+            cx,
+            cy,
+            topY,
+            botY,
+            halfW,
+            baseCrownHalfW,
+            baseHalfH,
+            settleOffsetY,
+            isLevelUp,
+          )
+        ) {
+          continue;
+        }
+        if (!this.collidesWithExistingCallout(cx, cy, halfW, halfH, skipIdx, true)) {
+          return this.setCalloutScratchPos(cx, cy);
+        }
+      }
+    }
+    // Single-pass deterministic fallback sweep (preserving creature crowns & mini-plates, zero heap allocations):
+    // strictly prefers target-side strict -> target-side relaxed -> full-stage (only for legacy !calloutClarity bursts).
+    const minCy = Math.ceil(56 + baseHalfH - endOffsetY);
+    const maxCy = Math.floor(VIEWPORT.height - 148 - baseHalfH);
+    const sweepMinX = this.calloutClarity ? sideMinX : boundMinX;
+    const sweepMaxX = this.calloutClarity ? sideMaxX : boundMaxX;
+    const sweep = this.calloutSweepState;
+    sweep.hasRelicBounds = this.hasRelicSynergyHudBounds;
+    sweep.relicMinX = this.relicSynergyHudMinX;
+    sweep.relicMaxX = this.relicSynergyHudMaxX;
+    sweep.relicMinY = this.relicSynergyHudMinY;
+    sweep.relicMaxY = this.relicSynergyHudMaxY;
+    sweep.bossHudActive = this.bossHudActive;
+    sweep.minCy = minCy;
+    sweep.maxCy = maxCy;
+    sweep.endOffsetY = endOffsetY;
+    sweep.settleOffsetY = settleOffsetY;
+    sweep.baseHalfH = baseHalfH;
+    sweep.baseCrownHalfW = baseCrownHalfW;
+    sweep.clampedX = clampedX;
+    sweep.startY = startY;
+    sweep.strictSideMinX = strictSideMinX;
+    sweep.strictSideMaxX = strictSideMaxX;
+    sweep.sideMinX = sideMinX;
+    sweep.sideMaxX = sideMaxX;
+    sweep.skipIdx = skipIdx;
+    sweep.isLevelUp = isLevelUp;
+    sweep.hasBestStrict = false;
+    sweep.bestStrictX = 0;
+    sweep.bestStrictY = 0;
+    sweep.bestStrictDistSq = Number.POSITIVE_INFINITY;
+    sweep.hasBestSide = false;
+    sweep.bestSideX = 0;
+    sweep.bestSideY = 0;
+    sweep.bestSideDistSq = Number.POSITIVE_INFINITY;
+    sweep.hasBestAny = false;
+    sweep.bestAnyX = 0;
+    sweep.bestAnyY = 0;
+    sweep.bestAnyDistSq = Number.POSITIVE_INFINITY;
+    sweep.hasBestCoreHud = false;
+    sweep.bestCoreHudX = 0;
+    sweep.bestCoreHudY = 0;
+    sweep.bestCoreHudDistSq = Number.POSITIVE_INFINITY;
+
+    for (let cy = minCy; cy <= maxCy; cy += 16) {
+      considerSweepRow(sweep, cy, sweepMinX, sweepMaxX, true, halfW, halfH);
+    }
+    if (sweep.hasBestStrict) {
+      return this.setCalloutScratchPos(sweep.bestStrictX, sweep.bestStrictY);
+    }
+    if (sweep.hasBestSide) {
+      return this.setCalloutScratchPos(sweep.bestSideX, sweep.bestSideY);
+    }
+    if (sweep.hasBestAny) {
+      return this.setCalloutScratchPos(sweep.bestAnyX, sweep.bestAnyY);
+    }
+    // Emergency single-row check immediately below the top-left whisper bar (y = 90) so tight 16-event bursts never skip the open alley above allyBack[0]
+    const whisperAlleyCy = Math.ceil(90 + baseHalfH - endOffsetY);
+    considerSweepRow(sweep, whisperAlleyCy, sweepMinX, sweepMaxX, true, halfW, halfH);
+    if (sweep.hasBestStrict) {
+      return this.setCalloutScratchPos(sweep.bestStrictX, sweep.bestStrictY);
+    }
+    if (sweep.hasBestSide) {
+      return this.setCalloutScratchPos(sweep.bestSideX, sweep.bestSideY);
+    }
+    if (sweep.hasBestAny) {
+      return this.setCalloutScratchPos(sweep.bestAnyX, sweep.bestAnyY);
+    }
+    // Extreme legacy (!calloutClarity) crowded burst fallback: relax transient pop margin to base box
+    // BEFORE ever sacrificing creature-crown or back-foe mini-plate clearance.
+    if (!this.calloutClarity && this.callouts.length >= 6) {
+      const relaxedMinX = Math.max(64, baseHalfW + VIEWPORT.safePadding);
+      const relaxedMaxX = Math.min(
+        VIEWPORT.width - 64,
+        VIEWPORT.width - baseHalfW - VIEWPORT.safePadding,
+      );
+      for (let cy = minCy; cy <= maxCy; cy += 16) {
+        considerSweepRow(sweep, cy, relaxedMinX, relaxedMaxX, false, baseHalfW, baseHalfH);
+      }
+      considerSweepRow(
+        sweep,
+        whisperAlleyCy,
+        relaxedMinX,
+        relaxedMaxX,
+        false,
+        baseHalfW,
+        baseHalfH,
+      );
+      if (sweep.hasBestStrict) {
+        return this.setCalloutScratchPos(sweep.bestStrictX, sweep.bestStrictY);
+      }
+      if (sweep.hasBestSide) {
+        return this.setCalloutScratchPos(sweep.bestSideX, sweep.bestSideY);
+      }
+      if (sweep.hasBestAny) {
+        return this.setCalloutScratchPos(sweep.bestAnyX, sweep.bestAnyY);
+      }
+      if (baseCrownHalfW < baseHalfW) {
+        const tightMinX = Math.max(64, baseCrownHalfW + VIEWPORT.safePadding);
+        const tightMaxX = Math.min(
+          VIEWPORT.width - 64,
+          VIEWPORT.width - baseCrownHalfW - VIEWPORT.safePadding,
+        );
+        for (let cy = minCy; cy <= maxCy; cy += 16) {
+          considerSweepRow(sweep, cy, tightMinX, tightMaxX, false, baseCrownHalfW, baseHalfH);
+        }
+        considerSweepRow(
+          sweep,
+          whisperAlleyCy,
+          tightMinX,
+          tightMaxX,
+          false,
+          baseCrownHalfW,
+          baseHalfH,
+        );
+        if (sweep.hasBestStrict) {
+          return this.setCalloutScratchPos(sweep.bestStrictX, sweep.bestStrictY);
+        }
+        if (sweep.hasBestSide) {
+          return this.setCalloutScratchPos(sweep.bestSideX, sweep.bestSideY);
+        }
+        if (sweep.hasBestAny) {
+          return this.setCalloutScratchPos(sweep.bestAnyX, sweep.bestAnyY);
+        }
+      }
+    }
+    if (sweep.hasBestCoreHud) {
+      return this.setCalloutScratchPos(sweep.bestCoreHudX, sweep.bestCoreHudY);
+    }
+    return this.setCalloutScratchPos(clamp(clampedX, sideMinX, sideMaxX), startY);
+  }
+
   private spawnCallout(
     x: number,
     y: number,
@@ -6018,92 +7187,8 @@ export class BattleVfxDirector {
       meta?.compactTokens !== undefined ? [...meta.compactTokens] : undefined;
 
     const reducedStimulusNow = this.isReducedStimulus();
-    const resolveCalloutPopScale = (
-      cTier: CalloutTier,
-      cCategory: CalloutCategory,
-      cDamageKind: CalloutDamageKind,
-      cEffectiveness: CalloutEffectiveness,
-      fs: number,
-    ): number => {
-      if (reducedStimulusNow || cTier === 'minor') {
-        return 1;
-      }
-      if (cCategory === 'break' || cDamageKind === 'crit' || fs >= 28) {
-        return 1.48;
-      }
-      if (cEffectiveness === 'advantage' || fs >= 24) {
-        return 1.28;
-      }
-      return 1.12;
-    };
-
-    const resolveScaleAtAge = (ageMs: number, peakScale: number): number => {
-      if (peakScale <= 1 || ageMs < 0) {
-        return 1;
-      }
-      if (peakScale >= 1.4) {
-        if (ageMs < 55) return 0.78 + 0.7 * easeOutCubic(ageMs / 55);
-        if (ageMs < 110) return 1.48 - 0.52 * easeOutCubic((ageMs - 55) / 55);
-        if (ageMs < 150) return 0.96 + 0.04 * easeOutQuad((ageMs - 110) / 40);
-        return 1;
-      }
-      if (peakScale >= 1.2) {
-        if (ageMs < 55) return 0.82 + 0.46 * easeOutCubic(ageMs / 55);
-        if (ageMs < 110) return 1.28 - 0.3 * easeOutCubic((ageMs - 55) / 55);
-        if (ageMs < 145) return 0.98 + 0.02 * easeOutQuad((ageMs - 110) / 35);
-        return 1;
-      }
-      if (ageMs < 120) {
-        const u = ageMs / 120;
-        return u < 0.56
-          ? 0.8 + 0.32 * easeOutCubic(u / 0.56)
-          : 1.12 - 0.12 * easeOutQuint((u - 0.56) / 0.44);
-      }
-      return 1;
-    };
-
-    const estimateHalfW = (
-      txt: string,
-      fs: number,
-      hasElement = false,
-      isBanner = false,
-      popScale = 1,
-    ): number => {
-      const legacyHalfW =
-        Math.max(28, Math.ceil(txt.length * fs * 0.48) + 6) +
-        (hasElement ? Math.ceil(fs * 0.95) + 6 : 0) +
-        (isBanner ? 20 : 0);
-      if (popScale <= 1.12) {
-        return legacyHalfW;
-      }
-      let units = 0;
-      for (let idx = 0; idx < txt.length; idx += 1) {
-        units += txt.charCodeAt(idx) > 0x2e7f ? 1.0 : 0.62;
-      }
-      const textW = units * fs;
-      const emblemSize = hasElement ? Math.max(16, Math.round(fs * 0.78)) : 0;
-      const gap = hasElement ? 6 : 0;
-      const strokeW = Math.max(3.5, fs * 0.2);
-      const contentW = isBanner
-        ? textW + 36
-        : hasElement
-          ? emblemSize + gap + textW + strokeW
-          : textW + strokeW;
-      const popHalfW = Math.ceil(contentW * 0.5 * popScale) + 2;
-      return Math.max(legacyHalfW, popHalfW);
-    };
-
-    const estimateHalfH = (fs: number, isBanner = false, popScale = 1): number => {
-      const legacyHalfH = Math.ceil(fs * 0.6) + 4;
-      if (popScale <= 1.12) {
-        return legacyHalfH;
-      }
-      const strokeW = Math.max(3.5, fs * 0.2);
-      const contentH = isBanner ? fs + 14 : fs + strokeW;
-      return Math.max(legacyHalfH, Math.ceil(contentH * 0.5 * popScale) + 2);
-    };
-
     const candPopScale = resolveCalloutPopScale(
+      reducedStimulusNow,
       tier,
       category,
       damageKind,
@@ -6120,744 +7205,6 @@ export class BattleVfxDirector {
             : MINOR_CALLOUT_DURATION_MS
           : VFX_TIMING_MS.calloutTotal;
     const isLevelUp = meta?.isLevelUp === true;
-    const plate = BATTLE_FIXED_ANCHORS.foePrimaryPlate;
-    const plateLeft = plate.cx - plate.width * 0.5;
-    const plateRight = plate.cx + plate.width * 0.5;
-    const rail = BATTLE_FIXED_ANCHORS.turnOrderRail;
-
-    const hudSampleOffsetY = this.hudSampleOffsetY;
-    const hudSampleUsePop = this.hudSampleUsePop;
-    const sampleCountLen = CALLOUT_SAMPLE_OFFSETS.length;
-    const refreshHudSampleCache = (popScale: number): void => {
-      for (let sIdx = 0; sIdx < sampleCountLen; sIdx += 1) {
-        const dt = CALLOUT_SAMPLE_OFFSETS[sIdx]!;
-        const clampedDt = dt < totalMs ? dt : totalMs;
-        hudSampleOffsetY[sIdx] = this.computeCalloutOffsetY(clampedDt, totalMs);
-        hudSampleUsePop[sIdx] = resolveScaleAtAge(clampedDt, popScale) > 1.12 ? 1 : 0;
-      }
-    };
-
-    const intersectsHudExclusion = (
-      candX: number,
-      candY: number,
-      halfW: number,
-      halfH: number,
-      baseHalfW = halfW,
-      baseHalfH = halfH,
-    ): boolean => {
-      for (let sIdx = 0; sIdx < sampleCountLen; sIdx += 1) {
-        const drawY = candY + hudSampleOffsetY[sIdx]!;
-        const usePop = hudSampleUsePop[sIdx] === 1;
-        const effHalfW = usePop ? halfW : baseHalfW;
-        const effHalfH = usePop ? halfH : baseHalfH;
-        const topY = drawY - effHalfH;
-        const botY = drawY + effHalfH;
-        if (topY < 56 || botY > VIEWPORT.height - 148) {
-          return true;
-        }
-        // Never overlap top-left .nc-whisper-bar (x: 16..426, y: 58..84 + safety margin)
-        if (candX - effHalfW < 436 && topY < 90) {
-          return true;
-        }
-        // Never overlap active .nc-relic-synergy-hud chips (battle-only when y < 400) or expanded
-        // bottom-right .nc-relic-panel / .nc-synergy-strip (y >= 400, protected on both battle & explore isLevelUp)
-        if (
-          this.hasRelicSynergyHudBounds &&
-          (!isLevelUp || this.relicSynergyHudMinY >= 400) &&
-          candX + effHalfW > this.relicSynergyHudMinX - 4 &&
-          candX - effHalfW < this.relicSynergyHudMaxX + 4 &&
-          botY > this.relicSynergyHudMinY - 4 &&
-          topY < this.relicSynergyHudMaxY + 4
-        ) {
-          return true;
-        }
-        if (isLevelUp) {
-          // Explore-stage level-up banners exclude ONLY explore HUD zones (top bar, whisper bar, top-right minimap, bottom party dock, expanded bottom-right relic panel)
-          if (candX + effHalfW > 1050 && topY < 316) {
-            return true;
-          }
-          continue;
-        }
-        // Never overlap Boss HUD Bar + Charge Strip (x: 234..946, y: 96..192) during boss battles
-        if (
-          this.bossHudActive &&
-          candX + effHalfW > 234 &&
-          candX - effHalfW < 946 &&
-          botY > 96 &&
-          topY < 192
-        ) {
-          return true;
-        }
-        // Never overlap foePrimaryPlate, its sub-ribbon (y=199..219), or wide 4-unit turnOrderRail
-        if (
-          candX + effHalfW > plateLeft - 6 &&
-          candX - effHalfW < plateRight + 6 &&
-          botY > plate.y - 6 &&
-          topY < plate.y + plate.height + 28
-        ) {
-          return true;
-        }
-        if (
-          topY < rail.y + 22 &&
-          candX + effHalfW > rail.x - 270 &&
-          candX - effHalfW < rail.x + 270
-        ) {
-          return true;
-        }
-        // Never overlap foeFront target reticle & creature crown (712..848, 244..382)
-        if (
-          candX + effHalfW > 712 &&
-          candX - effHalfW < 848 &&
-          botY > 244 &&
-          topY < 382
-        ) {
-          return true;
-        }
-        // Never overlap foeFront target-lock pill below front-foe plinth (712..848, 382..422)
-        if (
-          candX + effHalfW > 712 &&
-          candX - effHalfW < 848 &&
-          botY > 382 &&
-          topY < 422
-        ) {
-          return true;
-        }
-        // Never overlap allyFront creature crown (368..492, 248..376) or its below-plinth clan telemetry ribbon (270..590, 390..424)
-        if (
-          candX + effHalfW > 368 &&
-          candX - effHalfW < 492 &&
-          botY > 248 &&
-          topY < 376
-        ) {
-          return true;
-        }
-        if (
-          candX + effHalfW > 270 &&
-          candX - effHalfW < 590 &&
-          botY > 390 &&
-          topY < 424
-        ) {
-          return true;
-        }
-        // Never overlap .nc-binding-bar (12..790, y >= 424)
-        if (candX - effHalfW < 790 && botY > 424) {
-          return true;
-        }
-        // Never overlap foeBackSlots[0] (966, 334) `[J]/[K] 越排满伤` pill (892..1040, 256..288) or creature crown & shatter ring (916..1016, 256..382)
-        if (
-          candX + effHalfW > 892 &&
-          candX - effHalfW < 1040 &&
-          botY > 256 &&
-          topY < 288
-        ) {
-          return true;
-        }
-        if (
-          candX + effHalfW > 916 &&
-          candX - effHalfW < 1016 &&
-          botY > 256 &&
-          topY < 382
-        ) {
-          return true;
-        }
-        // Never overlap foeBackSlots[1] (1156, 334) `[J]/[K] 越排满伤` pill (1082..1230, 256..288) or creature crown & shatter ring (1106..1206, 256..382)
-        if (
-          candX + effHalfW > 1082 &&
-          candX - effHalfW < 1230 &&
-          botY > 256 &&
-          topY < 288
-        ) {
-          return true;
-        }
-        if (
-          candX + effHalfW > 1106 &&
-          candX - effHalfW < 1206 &&
-          botY > 256 &&
-          topY < 382
-        ) {
-          return true;
-        }
-        // Never overlap upper allyBack[0] sprite/plinth/[2] key badge (148..244, 174..296) or lower allyBack[1] crown/[3] key badge (218..298, 270..392)
-        if (
-          candX + effHalfW > 148 &&
-          candX - effHalfW < 244 &&
-          botY > 174 &&
-          topY < 296
-        ) {
-          return true;
-        }
-        if (
-          candX + effHalfW > 218 &&
-          candX - effHalfW < 298 &&
-          botY > 270 &&
-          topY < 392
-        ) {
-          return true;
-        }
-        // Never overlap foeBack mini-plate below back-row foe slot (minX = foeFront.x + 80 = 860)
-        if (candX + effHalfW > 860 && botY > 382) {
-          return true;
-        }
-      }
-      return false;
-    };
-
-    let cachedCalloutCount = 0;
-    const refreshCalloutCollisionCache = (candStartAge: number): void => {
-      const count = Math.min(this.callouts.length, BattleVfxDirector.MAX_CALLOUTS);
-      cachedCalloutCount = count;
-      const candStart = candStartAge < 0 ? -candStartAge : 0;
-      const candEnd = totalMs - candStartAge;
-      const refYBuf = this.calloutCacheRefY;
-      for (let i = 0; i < count; i++) {
-        const existing = this.callouts[i];
-        if (existing === undefined) {
-          this.calloutCacheSampleCount[i] = 0;
-          continue;
-        }
-        const existingEnd = existing.durationMs - existing.ageMs;
-        if (existingEnd <= 0) {
-          this.calloutCacheSampleCount[i] = 0;
-          continue;
-        }
-        const existingStart = existing.ageMs < 0 ? -existing.ageMs : 0;
-        const overlapStart = existingStart > candStart ? existingStart : candStart;
-        const overlapEnd = existingEnd < candEnd ? existingEnd : candEnd;
-        if (overlapEnd <= overlapStart) {
-          this.calloutCacheSampleCount[i] = 0;
-          continue;
-        }
-        const existingPopScale = resolveCalloutPopScale(
-          existing.tier,
-          existing.category,
-          existing.damageKind,
-          existing.effectiveness,
-          existing.fontSize,
-        );
-        const hasEl = existing.element !== null;
-        this.calloutCacheX[i] = existing.x;
-        this.calloutCacheHalfWPop[i] = estimateHalfW(
-          existing.text,
-          existing.fontSize,
-          hasEl,
-          existing.banner,
-          existingPopScale,
-        );
-        this.calloutCacheHalfHPop[i] = estimateHalfH(
-          existing.fontSize,
-          existing.banner,
-          existingPopScale,
-        );
-        this.calloutCacheHalfWBase[i] = estimateHalfW(
-          existing.text,
-          existing.fontSize,
-          hasEl,
-          existing.banner,
-          1,
-        );
-        this.calloutCacheHalfHBase[i] = estimateHalfH(existing.fontSize, existing.banner, 1);
-
-        const baseOffset = i * sampleCountLen;
-        let validSamples = 0;
-        let minRef = Number.POSITIVE_INFINITY;
-        let maxRef = Number.NEGATIVE_INFINITY;
-        const existingY = existing.y;
-        const existingAge = existing.ageMs;
-        const existingDur = existing.durationMs;
-        for (let sIdx = 0; sIdx < sampleCountLen; sIdx += 1) {
-          const dt = overlapStart + CALLOUT_SAMPLE_OFFSETS[sIdx]!;
-          if (dt > overlapEnd) {
-            break;
-          }
-          const refY =
-            existingY +
-            this.computeCalloutOffsetY(existingAge + dt, existingDur) -
-            this.computeCalloutOffsetY(candStartAge + dt, totalMs);
-          refYBuf[baseOffset + validSamples] = refY;
-          if (refY < minRef) minRef = refY;
-          if (refY > maxRef) maxRef = refY;
-          validSamples += 1;
-        }
-        this.calloutCacheSampleCount[i] = validSamples;
-        this.calloutCacheMinRefY[i] = minRef;
-        this.calloutCacheMaxRefY[i] = maxRef;
-      }
-    };
-
-    const collidesWithExisting = (
-      candX: number,
-      candY: number,
-      halfW: number,
-      halfH: number,
-      skipIdx = -1,
-      usePopScale = true,
-    ): boolean => {
-      const cacheX = this.calloutCacheX;
-      const cacheHalfW = usePopScale ? this.calloutCacheHalfWPop : this.calloutCacheHalfWBase;
-      const cacheHalfH = usePopScale ? this.calloutCacheHalfHPop : this.calloutCacheHalfHBase;
-      const cacheSamples = this.calloutCacheSampleCount;
-      const cacheMinRef = this.calloutCacheMinRefY;
-      const cacheMaxRef = this.calloutCacheMaxRefY;
-      const refYBuf = this.calloutCacheRefY;
-      for (let i = 0; i < cachedCalloutCount; i++) {
-        if (i === skipIdx) {
-          continue;
-        }
-        const nSamples = cacheSamples[i]!;
-        if (nSamples === 0) {
-          continue;
-        }
-        if (Math.abs(cacheX[i]! - candX) >= cacheHalfW[i]! + halfW + 8) {
-          continue;
-        }
-        const existingH = cacheHalfH[i]!;
-        const minGapY = existingH + halfH + 4 > 34 ? existingH + halfH + 4 : 34;
-        const minRef = cacheMinRef[i]!;
-        const maxRef = cacheMaxRef[i]!;
-        if (candY <= minRef - minGapY || candY >= maxRef + minGapY) {
-          continue;
-        }
-        if (maxRef - minRef < minGapY * 2) {
-          return true;
-        }
-        const baseOffset = i * sampleCountLen;
-        for (let sIdx = 0; sIdx < nSamples; sIdx += 1) {
-          if (Math.abs(refYBuf[baseOffset + sIdx]! - candY) < minGapY) {
-            return true;
-          }
-        }
-      }
-      return false;
-    };
-
-    const setScratchPos = (rx: number, ry: number): { x: number; y: number } => {
-      this.calloutPosScratch.x = rx;
-      this.calloutPosScratch.y = ry;
-      return this.calloutPosScratch;
-    };
-
-    const findClearPosition = (
-      startX: number,
-      startY: number,
-      halfW: number,
-      halfH: number,
-      skipIdx = -1,
-      candStartAge = startAge,
-      candText = text,
-      candFs = safeFs,
-      candHasElement = safeElement !== null,
-      candBanner = banner,
-      sideAnchorX = x,
-      popScale = candPopScale,
-    ): { x: number; y: number } => {
-      refreshHudSampleCache(popScale);
-      refreshCalloutCollisionCache(candStartAge);
-      const endOffsetY = this.computeCalloutOffsetY(totalMs, totalMs);
-      const settleOffsetY = this.computeCalloutOffsetY(140, totalMs);
-      const boundMinX = Math.max(64, halfW + VIEWPORT.safePadding);
-      const boundMaxX = Math.min(VIEWPORT.width - 64, VIEWPORT.width - halfW - VIEWPORT.safePadding);
-      const clampedX = clamp(startX, boundMinX, boundMaxX);
-
-      // Target-side midline anchoring (battle only; skipped for explore-stage isLevelUp banners):
-      // foe callouts (>= 640) stay on foe side (>= 550, left edge >= 500),
-      // ally callouts (< 640) stay on ally side (<= 730, right edge <= 780).
-      const isFoeAnchor = !isLevelUp && sideAnchorX >= 640;
-      const sideMinX = isLevelUp
-        ? boundMinX
-        : isFoeAnchor
-          ? Math.max(boundMinX, 550)
-          : boundMinX;
-      const sideMaxX = isLevelUp
-        ? boundMaxX
-        : isFoeAnchor
-          ? boundMaxX
-          : Math.min(boundMaxX, 730);
-      const strictSideMinX = isLevelUp
-        ? boundMinX
-        : isFoeAnchor
-          ? Math.min(sideMaxX, Math.max(sideMinX, 500 + halfW))
-          : boundMinX;
-      const strictSideMaxX = isLevelUp
-        ? boundMaxX
-        : isFoeAnchor
-          ? sideMaxX
-          : Math.max(sideMinX, Math.min(sideMaxX, 780 - halfW));
-
-      const baseHalfW = estimateHalfW(candText, candFs, candHasElement, candBanner, 1);
-      const baseHalfH = estimateHalfH(candFs, candBanner, 1);
-
-      const isClear = (candX: number, candY: number): boolean =>
-        !intersectsHudExclusion(candX, candY, halfW, halfH, baseHalfW, baseHalfH) &&
-        !collidesWithExisting(candX, candY, halfW, halfH, skipIdx);
-      if (
-        clampedX >= strictSideMinX &&
-        clampedX <= strictSideMaxX &&
-        isClear(clampedX, startY)
-      ) {
-        return setScratchPos(clampedX, startY);
-      }
-      // Phase 1: stay at or above crown (dy <= 0); route front-foe callouts cleanly into enemy-side right/tight flank sky
-      // Phase 2: only fall back below crown (dy > 0) in non-crown lanes if all above-crown lanes are occupied
-      const preferRight = clampedX < 280;
-      const isFoeFrontZone = !isLevelUp && clampedX >= 640 && clampedX <= 900;
-      const dxOrder: readonly number[] = isLevelUp
-        ? clampedX + halfW > 1050
-          ? CALLOUT_LEVELUP_RIGHT_DX_ORDER
-          : CALLOUT_LEVELUP_DEFAULT_DX_ORDER
-        : preferRight
-          ? CALLOUT_PREFER_RIGHT_DX_ORDER
-          : isFoeFrontZone
-            ? CALLOUT_FOE_FRONT_DX_ORDER
-            : clampedX > 900
-              ? CALLOUT_FAR_RIGHT_DX_ORDER
-              : CALLOUT_DEFAULT_DX_ORDER;
-      for (let pIdx = 0; pIdx < CALLOUT_DY_PHASES.length; pIdx += 1) {
-        const dyOrder = CALLOUT_DY_PHASES[pIdx]!;
-        for (let xIdx = 0; xIdx < dxOrder.length; xIdx += 1) {
-          const cx = clampedX + dxOrder[xIdx]!;
-          if (cx < strictSideMinX || cx > strictSideMaxX) {
-            continue;
-          }
-          for (let yIdx = 0; yIdx < dyOrder.length; yIdx += 1) {
-            const cy = startY + dyOrder[yIdx]!;
-            if (isClear(cx, cy)) {
-              return setScratchPos(cx, cy);
-            }
-          }
-        }
-        // Wide crit/advantage callouts near the stage edge may have boundMaxX/boundMinX between dx steps
-        const edgeX = isFoeAnchor ? strictSideMaxX : strictSideMinX;
-        if (edgeX >= strictSideMinX && edgeX <= strictSideMaxX) {
-          for (let yIdx = 0; yIdx < dyOrder.length; yIdx += 1) {
-            const cy = startY + dyOrder[yIdx]!;
-            if (isClear(edgeX, cy)) {
-              return setScratchPos(edgeX, cy);
-            }
-          }
-        }
-      }
-      // Phase 3: crowded AoE fallback — never stack two callouts pixel-on-pixel; keep strictly clear of
-      // top-HUD / whisper-bar / bottom-dock / (explore minimap OR battle binding-bar/bossHud/foePrimaryPlate/turnOrderRail)
-      // AND preserve creature-crown boxes & back-foe mini-plates in battle (relaxed tight padding).
-      const intersectsPhase3CoreHud = (
-        cx: number,
-        topY: number,
-        botY: number,
-        checkHalfW = halfW,
-      ): boolean => {
-        if (topY < 56 || botY > VIEWPORT.height - 148) {
-          return true;
-        }
-        if (cx - checkHalfW < 436 && topY < 90) {
-          return true;
-        }
-        if (
-          this.hasRelicSynergyHudBounds &&
-          (!isLevelUp || this.relicSynergyHudMinY >= 400) &&
-          cx + checkHalfW > this.relicSynergyHudMinX - 4 &&
-          cx - checkHalfW < this.relicSynergyHudMaxX + 4 &&
-          botY > this.relicSynergyHudMinY - 4 &&
-          topY < this.relicSynergyHudMaxY + 4
-        ) {
-          return true;
-        }
-        if (isLevelUp) {
-          return cx + checkHalfW > 1050 && topY < 316;
-        }
-        if (
-          this.bossHudActive &&
-          cx + checkHalfW > 234 &&
-          cx - checkHalfW < 946 &&
-          botY > 96 &&
-          topY < 192
-        ) {
-          return true;
-        }
-        if (cx - checkHalfW < 790 && botY > 424) {
-          return true;
-        }
-        if (
-          cx + checkHalfW > plateLeft - 6 &&
-          cx - checkHalfW < plateRight + 6 &&
-          botY > plate.y - 6 &&
-          topY < plate.y + plate.height + 28
-        ) {
-          return true;
-        }
-        if (
-          topY < rail.y + 22 &&
-          cx + checkHalfW > rail.x - 270 &&
-          cx - checkHalfW < rail.x + 270
-        ) {
-          return true;
-        }
-        return false;
-      };
-      let crownTextUnits = 0;
-      for (let idx = 0; idx < candText.length; idx += 1) {
-        crownTextUnits += candText.charCodeAt(idx) > 0x2e7f ? 1.0 : 0.62;
-      }
-      const crownEmblemHalfW =
-        candHasElement ? Math.ceil(candFs * 0.85) : 0;
-      const baseCrownHalfW =
-        Math.max(
-          20,
-          Math.ceil(crownTextUnits * candFs * 0.5) + 4,
-          Math.ceil(candText.length * candFs * 0.4),
-        ) +
-        crownEmblemHalfW +
-        (candBanner ? 18 : 0);
-      const intersectsPhase3Hud = (
-        cx: number,
-        cy: number,
-        topY: number,
-        botY: number,
-        checkHalfW = halfW,
-      ): boolean => {
-        if (intersectsPhase3CoreHud(cx, topY, botY, checkHalfW)) {
-          return true;
-        }
-        if (isLevelUp) {
-          return false;
-        }
-        // Keep back-foe mini-plates clear (x > 860, y > 384)
-        if (cx + baseCrownHalfW > 860 && botY > 384) {
-          return true;
-        }
-        // Keep foeFront target-lock pill clear (712..848, 382..422)
-        if (cx + checkHalfW > 712 && cx - checkHalfW < 848 && botY > 382 && topY < 422) {
-          return true;
-        }
-        // Keep allyFront below-plinth clan telemetry ribbon clear (270..590, 390..424)
-        if (cx + checkHalfW > 270 && cx - checkHalfW < 590 && botY > 390 && topY < 424) {
-          return true;
-        }
-        // Keep foeBack[0] & foeBack[1] `[J]/[K] 越排满伤` pills clear across full trajectory
-        if (cx + baseCrownHalfW > 892 && cx - baseCrownHalfW < 1040 && botY > 256 && topY < 288) {
-          return true;
-        }
-        if (cx + baseCrownHalfW > 1082 && cx - baseCrownHalfW < 1230 && botY > 256 && topY < 288) {
-          return true;
-        }
-        // Keep back-ally [2]/[3] switch key badges clear across full trajectory
-        if (cx + baseCrownHalfW > 158 && cx - baseCrownHalfW < 234 && botY > 184 && topY < 296) {
-          return true;
-        }
-        if (cx + baseCrownHalfW > 224 && cx - baseCrownHalfW < 292 && botY > 274 && topY < 392) {
-          return true;
-        }
-        // Keep core creature crowns clear across spawn (cy) and settled rise (cy + settleOffset)
-        const settleY = cy + settleOffsetY;
-        for (let pass = 0; pass < 2; pass += 1) {
-          const py = pass === 0 ? cy : settleY;
-          const pTop = py - baseHalfH;
-          const pBot = py + baseHalfH;
-          if (cx + baseCrownHalfW > 728 && cx - baseCrownHalfW < 832 && pBot > 258 && pTop < 368) {
-            return true;
-          }
-          if (cx + baseCrownHalfW > 380 && cx - baseCrownHalfW < 480 && pBot > 258 && pTop < 368) {
-            return true;
-          }
-          if (cx + baseCrownHalfW > 924 && cx - baseCrownHalfW < 1008 && pBot > 268 && pTop < 374) {
-            return true;
-          }
-          if (cx + baseCrownHalfW > 1114 && cx - baseCrownHalfW < 1198 && pBot > 268 && pTop < 374) {
-            return true;
-          }
-        }
-        return false;
-      };
-      for (let dyIdx = 0; dyIdx < CALLOUT_FALLBACK_DY_ORDER.length; dyIdx += 1) {
-        const cy = startY + CALLOUT_FALLBACK_DY_ORDER[dyIdx]!;
-        const topY = cy + endOffsetY - baseHalfH;
-        const botY = cy + baseHalfH;
-        if (topY < 56 || botY > VIEWPORT.height - 148) {
-          continue;
-        }
-        for (let dxIdx = 0; dxIdx < CALLOUT_FALLBACK_DX_ORDER.length; dxIdx += 1) {
-          const cx = clampedX + CALLOUT_FALLBACK_DX_ORDER[dxIdx]!;
-          if (cx < sideMinX || cx > sideMaxX) {
-            continue;
-          }
-          if (intersectsPhase3Hud(cx, cy, topY, botY)) {
-            continue;
-          }
-          if (!collidesWithExisting(cx, cy, halfW, halfH, skipIdx)) {
-            return setScratchPos(cx, cy);
-          }
-        }
-      }
-      // Single-pass deterministic fallback sweep (preserving creature crowns & mini-plates, zero heap allocations):
-      // strictly prefers target-side strict -> target-side relaxed -> full-stage (only for legacy !calloutClarity bursts).
-      const minCy = Math.ceil(56 + baseHalfH - endOffsetY);
-      const maxCy = Math.floor(VIEWPORT.height - 148 - baseHalfH);
-      const sweepMinX = this.calloutClarity ? sideMinX : boundMinX;
-      const sweepMaxX = this.calloutClarity ? sideMaxX : boundMaxX;
-      let hasBestStrict = false;
-      let bestStrictX = 0;
-      let bestStrictY = 0;
-      let bestStrictDistSq = Number.POSITIVE_INFINITY;
-      let hasBestSide = false;
-      let bestSideX = 0;
-      let bestSideY = 0;
-      let bestSideDistSq = Number.POSITIVE_INFINITY;
-      let hasBestAny = false;
-      let bestAnyX = 0;
-      let bestAnyY = 0;
-      let bestAnyDistSq = Number.POSITIVE_INFINITY;
-      let hasBestCoreHud = false;
-      let bestCoreHudX = 0;
-      let bestCoreHudY = 0;
-      let bestCoreHudDistSq = Number.POSITIVE_INFINITY;
-      const considerSweepRow = (
-        cy: number,
-        rowMinX: number,
-        rowMaxX: number,
-        usePop: boolean,
-        checkW: number,
-        checkH: number,
-      ): void => {
-        if (cy < minCy || cy > maxCy) {
-          return;
-        }
-        const topY = cy + endOffsetY - baseHalfH;
-        const botY = cy + baseHalfH;
-        for (let cx = rowMinX; cx <= rowMaxX; cx += 24) {
-          if (intersectsPhase3CoreHud(cx, topY, botY, checkW)) {
-            continue;
-          }
-          if (collidesWithExisting(cx, cy, checkW, checkH, skipIdx, usePop)) {
-            continue;
-          }
-          const dx = cx - clampedX;
-          const dy = cy - startY;
-          const distSq = dx * dx + dy * dy;
-          if (!intersectsPhase3Hud(cx, cy, topY, botY, checkW)) {
-            if (cx >= strictSideMinX && cx <= strictSideMaxX) {
-              if (distSq < bestStrictDistSq) {
-                bestStrictDistSq = distSq;
-                bestStrictX = cx;
-                bestStrictY = cy;
-                hasBestStrict = true;
-              }
-            } else if (cx >= sideMinX && cx <= sideMaxX) {
-              if (distSq < bestSideDistSq) {
-                bestSideDistSq = distSq;
-                bestSideX = cx;
-                bestSideY = cy;
-                hasBestSide = true;
-              }
-            } else if (distSq < bestAnyDistSq) {
-              bestAnyDistSq = distSq;
-              bestAnyX = cx;
-              bestAnyY = cy;
-              hasBestAny = true;
-            }
-          } else if (distSq < bestCoreHudDistSq) {
-            bestCoreHudDistSq = distSq;
-            bestCoreHudX = cx;
-            bestCoreHudY = cy;
-            hasBestCoreHud = true;
-          }
-        }
-      };
-      for (let cy = minCy; cy <= maxCy; cy += 16) {
-        considerSweepRow(cy, sweepMinX, sweepMaxX, true, halfW, halfH);
-      }
-      if (hasBestStrict) {
-        return setScratchPos(bestStrictX, bestStrictY);
-      }
-      if (hasBestSide) {
-        return setScratchPos(bestSideX, bestSideY);
-      }
-      if (hasBestAny) {
-        return setScratchPos(bestAnyX, bestAnyY);
-      }
-      // Emergency single-row check immediately below the top-left whisper bar (y = 90) so tight 16-event bursts never skip the open alley above allyBack[0]
-      considerSweepRow(
-        Math.ceil(90 + baseHalfH - this.computeCalloutOffsetY(totalMs, totalMs)),
-        sweepMinX,
-        sweepMaxX,
-        true,
-        halfW,
-        halfH,
-      );
-      if (hasBestStrict) {
-        return setScratchPos(bestStrictX, bestStrictY);
-      }
-      if (hasBestSide) {
-        return setScratchPos(bestSideX, bestSideY);
-      }
-      if (hasBestAny) {
-        return setScratchPos(bestAnyX, bestAnyY);
-      }
-      // Extreme legacy (!calloutClarity) crowded burst fallback: relax transient pop margin to base box
-      // BEFORE ever sacrificing creature-crown or back-foe mini-plate clearance.
-      if (!this.calloutClarity && this.callouts.length >= 6) {
-        const relaxedMinX = Math.max(64, baseHalfW + VIEWPORT.safePadding);
-        const relaxedMaxX = Math.min(VIEWPORT.width - 64, VIEWPORT.width - baseHalfW - VIEWPORT.safePadding);
-        for (let cy = minCy; cy <= maxCy; cy += 16) {
-          considerSweepRow(cy, relaxedMinX, relaxedMaxX, false, baseHalfW, baseHalfH);
-        }
-        considerSweepRow(
-          Math.ceil(90 + baseHalfH - this.computeCalloutOffsetY(totalMs, totalMs)),
-          relaxedMinX,
-          relaxedMaxX,
-          false,
-          baseHalfW,
-          baseHalfH,
-        );
-        if (hasBestStrict) {
-          return setScratchPos(bestStrictX, bestStrictY);
-        }
-        if (hasBestSide) {
-          return setScratchPos(bestSideX, bestSideY);
-        }
-        if (hasBestAny) {
-          return setScratchPos(bestAnyX, bestAnyY);
-        }
-        if (baseCrownHalfW < baseHalfW) {
-          const tightMinX = Math.max(64, baseCrownHalfW + VIEWPORT.safePadding);
-          const tightMaxX = Math.min(
-            VIEWPORT.width - 64,
-            VIEWPORT.width - baseCrownHalfW - VIEWPORT.safePadding,
-          );
-          for (let cy = minCy; cy <= maxCy; cy += 16) {
-            considerSweepRow(cy, tightMinX, tightMaxX, false, baseCrownHalfW, baseHalfH);
-          }
-          considerSweepRow(
-            Math.ceil(90 + baseHalfH - this.computeCalloutOffsetY(totalMs, totalMs)),
-            tightMinX,
-            tightMaxX,
-            false,
-            baseCrownHalfW,
-            baseHalfH,
-          );
-          if (hasBestStrict) {
-            return setScratchPos(bestStrictX, bestStrictY);
-          }
-          if (hasBestSide) {
-            return setScratchPos(bestSideX, bestSideY);
-          }
-          if (hasBestAny) {
-            return setScratchPos(bestAnyX, bestAnyY);
-          }
-        }
-      }
-      if (hasBestCoreHud) {
-        return setScratchPos(bestCoreHudX, bestCoreHudY);
-      }
-      return setScratchPos(clamp(clampedX, sideMinX, sideMaxX), startY);
-    };
-
-    const isSameClarityTarget = (existing: FloatingCallout): boolean => {
-      if (targetId !== null && existing.targetId !== null) {
-        return existing.targetId === targetId;
-      }
-      const dx = existing.anchorX - x;
-      const dy = existing.anchorY - y;
-      return dx * dx + dy * dy <= 28 * 28;
-    };
 
     if (this.calloutClarity) {
       // A. Same-target, same-beat status delta compaction (e.g. '鸣+1'+'鸣+1'->'鸣+2', '鸣+1'+'印+1'->'鸣+1 印+1', max 2 tokens)
@@ -6869,7 +7216,7 @@ export class BattleVfxDirector {
           if (
             existing === undefined ||
             existing.category !== 'status' ||
-            !isSameClarityTarget(existing) ||
+            !isSameClarityTarget(existing, targetId, x, y) ||
             Math.abs(existing.ageMs - startAge) > CLARITY_SAME_BEAT_WINDOW_MS + TIME_EPSILON_MS
           ) {
             continue;
@@ -6913,14 +7260,23 @@ export class BattleVfxDirector {
           existing.ageMs = nextAge;
           existing.durationMs = Math.max(existing.durationMs, totalMs);
           existing.cachedTextWidth = undefined;
-          const nextHalfW = estimateHalfW(
+          const nextPopScale = resolveCalloutPopScale(
+            reducedStimulusNow,
+            existing.tier,
+            existing.category,
+            existing.damageKind,
+            existing.effectiveness,
+            existing.fontSize,
+          );
+          const nextHalfW = estimateCalloutHalfW(
             existing.text,
             existing.fontSize,
             existing.element !== null,
             existing.banner,
+            nextPopScale,
           );
-          const nextHalfH = Math.ceil(existing.fontSize * 0.6) + 4;
-          const resolved = findClearPosition(
+          const nextHalfH = estimateCalloutHalfH(existing.fontSize, existing.banner, nextPopScale);
+          const resolved = this.findClearPosition(
             existing.x,
             existing.y,
             nextHalfW,
@@ -6932,6 +7288,10 @@ export class BattleVfxDirector {
             existing.element !== null,
             existing.banner,
             existing.anchorX,
+            nextPopScale,
+            existing.durationMs,
+            existing.isLevelUp === true,
+            reducedStimulusNow,
           );
           existing.x = resolved.x;
           existing.y = resolved.y;
@@ -6949,7 +7309,7 @@ export class BattleVfxDirector {
             existing === undefined ||
             existing.category !== 'damage' ||
             existing.damageKind === null ||
-            !isSameClarityTarget(existing) ||
+            !isSameClarityTarget(existing, targetId, x, y) ||
             Math.abs(existing.ageMs - startAge) > CLARITY_SAME_BEAT_WINDOW_MS + TIME_EPSILON_MS
           ) {
             continue;
@@ -7052,21 +7412,22 @@ export class BattleVfxDirector {
           existing.durationMs = Math.max(existing.durationMs, totalMs);
           existing.cachedTextWidth = undefined;
           const nextPopScale = resolveCalloutPopScale(
+            reducedStimulusNow,
             existing.tier,
             existing.category,
             existing.damageKind,
             existing.effectiveness,
             existing.fontSize,
           );
-          const nextHalfW = estimateHalfW(
+          const nextHalfW = estimateCalloutHalfW(
             existing.text,
             existing.fontSize,
             existing.element !== null,
             existing.banner,
             nextPopScale,
           );
-          const nextHalfH = estimateHalfH(existing.fontSize, existing.banner, nextPopScale);
-          const resolved = findClearPosition(
+          const nextHalfH = estimateCalloutHalfH(existing.fontSize, existing.banner, nextPopScale);
+          const resolved = this.findClearPosition(
             existing.x,
             existing.y,
             nextHalfW,
@@ -7079,6 +7440,9 @@ export class BattleVfxDirector {
             existing.banner,
             existing.anchorX,
             nextPopScale,
+            existing.durationMs,
+            existing.isLevelUp === true,
+            reducedStimulusNow,
           );
           existing.x = resolved.x;
           existing.y = resolved.y;
@@ -7095,7 +7459,7 @@ export class BattleVfxDirector {
           if (
             existing === undefined ||
             existing.category !== 'heal' ||
-            !isSameClarityTarget(existing) ||
+            !isSameClarityTarget(existing, targetId, x, y) ||
             Math.abs(existing.ageMs - startAge) > CLARITY_SAME_BEAT_WINDOW_MS + TIME_EPSILON_MS
           ) {
             continue;
@@ -7109,14 +7473,23 @@ export class BattleVfxDirector {
           existing.ageMs = nextAge;
           existing.durationMs = Math.max(existing.durationMs, totalMs);
           existing.cachedTextWidth = undefined;
-          const nextHalfW = estimateHalfW(
+          const nextPopScale = resolveCalloutPopScale(
+            reducedStimulusNow,
+            existing.tier,
+            existing.category,
+            existing.damageKind,
+            existing.effectiveness,
+            existing.fontSize,
+          );
+          const nextHalfW = estimateCalloutHalfW(
             existing.text,
             existing.fontSize,
             existing.element !== null,
             existing.banner,
+            nextPopScale,
           );
-          const nextHalfH = Math.ceil(existing.fontSize * 0.6) + 4;
-          const resolved = findClearPosition(
+          const nextHalfH = estimateCalloutHalfH(existing.fontSize, existing.banner, nextPopScale);
+          const resolved = this.findClearPosition(
             existing.x,
             existing.y,
             nextHalfW,
@@ -7128,6 +7501,10 @@ export class BattleVfxDirector {
             existing.element !== null,
             existing.banner,
             existing.anchorX,
+            nextPopScale,
+            existing.durationMs,
+            existing.isLevelUp === true,
+            reducedStimulusNow,
           );
           existing.x = resolved.x;
           existing.y = resolved.y;
@@ -7146,7 +7523,7 @@ export class BattleVfxDirector {
             existing !== undefined &&
             existing.category === 'break' &&
             existing.priority >= 5 &&
-            !isSameClarityTarget(existing) &&
+            !isSameClarityTarget(existing, targetId, x, y) &&
             Math.abs(existing.ageMs - startAge) <=
               CLARITY_SHIELD_BREAK_DEDUP_WINDOW_MS + TIME_EPSILON_MS
           ) {
@@ -7187,19 +7564,33 @@ export class BattleVfxDirector {
             }
             const sep = existingMatch[2] ?? incomingSep;
             const nextText = `${prefix}${sep}+${existingDelta + incomingDelta}`;
-            const nextHalfW = estimateHalfW(
-              nextText,
-              existing.fontSize,
-              existing.element !== null,
-              existing.banner,
-            );
-            const nextHalfH = Math.ceil(existing.fontSize * 0.6) + 4;
             const nextAge = startAge < 0 ? Math.max(existing.ageMs, startAge) : 0;
             existing.baseText = nextText;
             existing.text = nextText;
             existing.ageMs = nextAge;
-            existing.durationMs = totalMs;
-            const resolved = findClearPosition(
+            existing.durationMs = Math.max(existing.durationMs, totalMs);
+            existing.cachedTextWidth = undefined;
+            const nextPopScale = resolveCalloutPopScale(
+              reducedStimulusNow,
+              existing.tier,
+              existing.category,
+              existing.damageKind,
+              existing.effectiveness,
+              existing.fontSize,
+            );
+            const nextHalfW = estimateCalloutHalfW(
+              existing.text,
+              existing.fontSize,
+              existing.element !== null,
+              existing.banner,
+              nextPopScale,
+            );
+            const nextHalfH = estimateCalloutHalfH(
+              existing.fontSize,
+              existing.banner,
+              nextPopScale,
+            );
+            const resolved = this.findClearPosition(
               existing.x,
               existing.y,
               nextHalfW,
@@ -7211,6 +7602,10 @@ export class BattleVfxDirector {
               existing.element !== null,
               existing.banner,
               existing.anchorX,
+              nextPopScale,
+              existing.durationMs,
+              existing.isLevelUp === true,
+              reducedStimulusNow,
             );
             existing.x = resolved.x;
             existing.y = resolved.y;
@@ -7245,21 +7640,22 @@ export class BattleVfxDirector {
           existing.durationMs = Math.max(existing.durationMs, totalMs);
           existing.text = existing.baseText;
           const nextPopScale = resolveCalloutPopScale(
+            reducedStimulusNow,
             existing.tier,
             existing.category,
             existing.damageKind,
             existing.effectiveness,
             existing.fontSize,
           );
-          const nextHalfW = estimateHalfW(
+          const nextHalfW = estimateCalloutHalfW(
             existing.text,
             existing.fontSize,
             existing.element !== null,
             existing.banner,
             nextPopScale,
           );
-          const nextHalfH = estimateHalfH(existing.fontSize, existing.banner, nextPopScale);
-          const resolved = findClearPosition(
+          const nextHalfH = estimateCalloutHalfH(existing.fontSize, existing.banner, nextPopScale);
+          const resolved = this.findClearPosition(
             existing.x,
             existing.y,
             nextHalfW,
@@ -7272,6 +7668,9 @@ export class BattleVfxDirector {
             existing.banner,
             existing.anchorX,
             nextPopScale,
+            existing.durationMs,
+            existing.isLevelUp === true,
+            reducedStimulusNow,
           );
           existing.x = resolved.x;
           existing.y = resolved.y;
@@ -7303,22 +7702,25 @@ export class BattleVfxDirector {
           existing.text = `${existing.baseText} ×${existing.repeatCount}`;
           const nextAge = startAge < 0 ? Math.max(existing.ageMs, startAge) : 0;
           existing.ageMs = nextAge;
+          existing.durationMs = Math.max(existing.durationMs, totalMs);
+          existing.cachedTextWidth = undefined;
           const nextPopScale = resolveCalloutPopScale(
+            reducedStimulusNow,
             existing.tier,
             existing.category,
             existing.damageKind,
             existing.effectiveness,
             existing.fontSize,
           );
-          const nextHalfW = estimateHalfW(
+          const nextHalfW = estimateCalloutHalfW(
             existing.text,
             existing.fontSize,
             existing.element !== null,
             existing.banner,
             nextPopScale,
           );
-          const nextHalfH = estimateHalfH(existing.fontSize, existing.banner, nextPopScale);
-          const resolved = findClearPosition(
+          const nextHalfH = estimateCalloutHalfH(existing.fontSize, existing.banner, nextPopScale);
+          const resolved = this.findClearPosition(
             existing.x,
             existing.y,
             nextHalfW,
@@ -7331,6 +7733,9 @@ export class BattleVfxDirector {
             existing.banner,
             existing.anchorX,
             nextPopScale,
+            existing.durationMs,
+            existing.isLevelUp === true,
+            reducedStimulusNow,
           );
           existing.x = resolved.x;
           existing.y = resolved.y;
@@ -7450,15 +7855,31 @@ export class BattleVfxDirector {
       }
     }
 
-    const candHalfW = estimateHalfW(text, safeFs, safeElement !== null, banner, candPopScale);
-    const candHalfH = estimateHalfH(safeFs, banner, candPopScale);
+    const candHalfW = estimateCalloutHalfW(text, safeFs, safeElement !== null, banner, candPopScale);
+    const candHalfH = estimateCalloutHalfH(safeFs, banner, candPopScale);
     const minX = Math.max(64, candHalfW + VIEWPORT.safePadding);
     const maxX = Math.min(VIEWPORT.width - 64, VIEWPORT.width - candHalfW - VIEWPORT.safePadding);
     const jitterX = isLevelUp ? 0 : (rng() * 2 - 1) * 10;
     const baseX = clamp(x + jitterX, minX, maxX);
     // Keep back-row foe burst callouts elevated clear of `[J] 越排目标` pill (y=262..282) & crown (y <= 236)
     const baseY = !isLevelUp && baseX > 880 ? Math.min(y, 236) : y;
-    const resolved = findClearPosition(baseX, baseY, candHalfW, candHalfH, -1, startAge);
+    const resolved = this.findClearPosition(
+      baseX,
+      baseY,
+      candHalfW,
+      candHalfH,
+      -1,
+      startAge,
+      text,
+      safeFs,
+      safeElement !== null,
+      banner,
+      x,
+      candPopScale,
+      totalMs,
+      isLevelUp,
+      reducedStimulusNow,
+    );
 
     incomingPreview.x = resolved.x;
     incomingPreview.y = resolved.y;
@@ -8671,6 +9092,11 @@ export class BattleVfxDirector {
       setLineDashSafe(ctx, DASH_EMPTY);
     }
 
+    // 5b. Crisp elemental finishing-blow converging seal-cleave frame (t in [0, 0.65], stroke-only, omitted in reducedMotion)
+    if (!rm && t <= 0.65) {
+      this.drawDefeatElementalAccent(ctx, effect, t, rs, s, backRow);
+    }
+
     // 6. Vertical ascending spirit light-columns & 16 rising glowing spirit motes (skipped in reducedMotion)
     if (!rm) {
       ctx.lineCap = 'round';
@@ -8722,6 +9148,306 @@ export class BattleVfxDirector {
         ctx.lineWidth = Math.max(1, 1.8 - t * 0.5);
         ctx.stroke();
       }
+    }
+
+    ctx.restore();
+  }
+
+  private drawDefeatElementalAccent(
+    ctx: CanvasRenderingContext2D,
+    effect: StageEffect,
+    t: number,
+    rs: boolean,
+    s: number,
+    backRow: boolean,
+  ): void {
+    const u = clamp(t / 0.65, 0, 1);
+    const rawAccentAlpha =
+      u < 0.18 ? 0.68 + 0.32 * (u / 0.18) : 1 - easeInOutQuad((u - 0.18) / 0.82);
+    const accentAlpha = rs ? Math.min(0.34, rawAccentAlpha * 0.34) : rawAccentAlpha;
+    if (accentAlpha <= 0.01) {
+      return;
+    }
+
+    // Strictly bounded inside r <= 58 * scale AND clear of enemy nameplate (y <= 219),
+    // [J]/[K] snipe pills (y: 256..288 on back row), and back-row mini-plates (y >= 384).
+    const maxR = backRow ? Math.min(43, 55 * s) : Math.min(66, 55 * s);
+    const convE = rs ? 0.45 : easeOutCubic(u);
+    const outerR = maxR * (1 - 0.28 * convE);
+    const innerR = maxR * (0.64 - 0.22 * convE);
+    const el = effect.element ?? null;
+
+    ctx.save();
+    // Under reducedStimulus: frozen progress (0.45), restrained opacity (<= 0.34), minimal static ticks only.
+    if (rs) {
+      ctx.lineCap = 'butt';
+      ctx.lineJoin = 'miter';
+      const tickOuter = outerR * 0.94;
+      const tickInner = Math.max(innerR, tickOuter - 12 * Math.min(1, s));
+      ctx.beginPath();
+      for (let i = 0; i < 4; i++) {
+        const ang = i * (Math.PI * 0.5);
+        const ca = Math.cos(ang);
+        const sa = Math.sin(ang);
+        ctx.moveTo(ca * tickOuter, sa * tickOuter);
+        ctx.lineTo(ca * tickInner, sa * tickInner);
+      }
+      ctx.strokeStyle = withAlpha(PALETTE.inkDeep, accentAlpha * 0.78);
+      ctx.lineWidth = 2.6;
+      ctx.stroke();
+      ctx.strokeStyle = withAlpha(effect.color, accentAlpha);
+      ctx.lineWidth = 1.4;
+      ctx.stroke();
+      ctx.restore();
+      return;
+    }
+
+    if (el === 'metal') {
+      // 4 sharp cardinal inward-pointing angular blade ticks (pure moveTo/lineTo, lineCap='butt', 0 curves)
+      ctx.lineCap = 'butt';
+      ctx.lineJoin = 'miter';
+      const shoulderR = outerR * 0.9;
+      const wingSpread = 0.14;
+      ctx.beginPath();
+      for (let i = 0; i < 4; i++) {
+        const ang = i * (Math.PI * 0.5);
+        const ca = Math.cos(ang);
+        const sa = Math.sin(ang);
+        const tipX = ca * innerR;
+        const tipY = sa * innerR;
+        const leftA = ang - wingSpread;
+        const rightA = ang + wingSpread;
+        ctx.moveTo(Math.cos(leftA) * shoulderR, Math.sin(leftA) * shoulderR);
+        ctx.lineTo(tipX, tipY);
+        ctx.lineTo(Math.cos(rightA) * shoulderR, Math.sin(rightA) * shoulderR);
+        ctx.moveTo(ca * outerR, sa * outerR);
+        ctx.lineTo(tipX, tipY);
+      }
+      ctx.strokeStyle = withAlpha(PALETTE.inkDeep, accentAlpha * 0.82);
+      ctx.lineWidth = Math.max(2.0, 3.6 * (1 - u * 0.35));
+      ctx.stroke();
+      ctx.strokeStyle = withAlpha(effect.color, accentAlpha * 0.95);
+      ctx.lineWidth = Math.max(1.2, 2.2 * (1 - u * 0.35));
+      ctx.stroke();
+
+      // Secondary sharp inner cardinal glint ticks
+      const glintOuter = innerR * 1.16;
+      const glintInner = innerR * 0.82;
+      ctx.beginPath();
+      for (let i = 0; i < 4; i++) {
+        const ang = i * (Math.PI * 0.5);
+        const ca = Math.cos(ang);
+        const sa = Math.sin(ang);
+        ctx.moveTo(ca * glintOuter, sa * glintOuter);
+        ctx.lineTo(ca * glintInner, sa * glintInner);
+      }
+      ctx.strokeStyle = withAlpha(effect.secondaryColor, accentAlpha * 0.82);
+      ctx.lineWidth = Math.max(1.0, 1.45 * (1 - u * 0.35));
+      ctx.stroke();
+    } else if (el === 'wood') {
+      // 4 diagonal barbed seal chevrons curving inward slightly
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+      const hasQuad = typeof ctx.quadraticCurveTo === 'function';
+      const wingR = outerR * 0.96;
+      const ctrlR = outerR * 0.78;
+      const barbOuterR = outerR * 0.98;
+      ctx.beginPath();
+      for (let i = 0; i < 4; i++) {
+        const ang = Math.PI * 0.25 + i * (Math.PI * 0.5);
+        const tipX = Math.cos(ang) * innerR;
+        const tipY = Math.sin(ang) * innerR;
+        const leftA = ang - 0.26;
+        const rightA = ang + 0.26;
+        const leftCtrlA = ang - 0.13;
+        const rightCtrlA = ang + 0.13;
+        ctx.moveTo(Math.cos(leftA) * wingR, Math.sin(leftA) * wingR);
+        if (hasQuad) {
+          ctx.quadraticCurveTo(
+            Math.cos(leftCtrlA) * ctrlR,
+            Math.sin(leftCtrlA) * ctrlR,
+            tipX,
+            tipY,
+          );
+          ctx.quadraticCurveTo(
+            Math.cos(rightCtrlA) * ctrlR,
+            Math.sin(rightCtrlA) * ctrlR,
+            Math.cos(rightA) * wingR,
+            Math.sin(rightA) * wingR,
+          );
+        } else {
+          ctx.lineTo(tipX, tipY);
+          ctx.lineTo(Math.cos(rightA) * wingR, Math.sin(rightA) * wingR);
+        }
+      }
+      ctx.strokeStyle = withAlpha(PALETTE.inkDeep, accentAlpha * 0.8);
+      ctx.lineWidth = Math.max(2.0, 3.4 * (1 - u * 0.35));
+      ctx.stroke();
+      ctx.strokeStyle = withAlpha(effect.color, accentAlpha * 0.94);
+      ctx.lineWidth = Math.max(1.2, 2.0 * (1 - u * 0.35));
+      ctx.stroke();
+
+      // Secondary diagonal outer barb spines
+      ctx.beginPath();
+      for (let i = 0; i < 4; i++) {
+        const ang = Math.PI * 0.25 + i * (Math.PI * 0.5);
+        const ca = Math.cos(ang);
+        const sa = Math.sin(ang);
+        ctx.moveTo(ca * barbOuterR, sa * barbOuterR);
+        ctx.lineTo(ca * (innerR * 1.12), sa * (innerR * 1.12));
+      }
+      ctx.strokeStyle = withAlpha(effect.secondaryColor, accentAlpha * 0.78);
+      ctx.lineWidth = Math.max(1.0, 1.4 * (1 - u * 0.35));
+      ctx.stroke();
+    } else if (el === 'water') {
+      // 2 concentric broken ripple arc pairs (arc segments with safe polygonal fallback)
+      ctx.lineCap = 'round';
+      const hasArc = typeof ctx.arc === 'function';
+      const r1 = outerR * 0.98;
+      const r2 = Math.min(r1 * 0.74, innerR * 1.18);
+      const baseA1 = 0.25 + u * 0.35;
+      const sweep1 = 1.05;
+      const baseA2 = Math.PI * 0.5 + 0.32 - u * 0.42;
+      const sweep2 = 0.95;
+
+      // Outer broken ripple arc pair
+      ctx.beginPath();
+      for (let pair = 0; pair < 2; pair++) {
+        const a0 = baseA1 + pair * Math.PI;
+        const a1 = a0 + sweep1;
+        ctx.moveTo(Math.cos(a0) * r1, Math.sin(a0) * r1);
+        if (hasArc) {
+          ctx.arc(0, 0, r1, a0, a1);
+        } else {
+          for (let seg = 1; seg <= 6; seg++) {
+            const a = a0 + (sweep1 * seg) / 6;
+            ctx.lineTo(Math.cos(a) * r1, Math.sin(a) * r1);
+          }
+        }
+      }
+      ctx.strokeStyle = withAlpha(PALETTE.inkDeep, accentAlpha * 0.8);
+      ctx.lineWidth = Math.max(2.0, 3.5 * (1 - u * 0.35));
+      ctx.stroke();
+      ctx.strokeStyle = withAlpha(effect.color, accentAlpha * 0.94);
+      ctx.lineWidth = Math.max(1.2, 2.1 * (1 - u * 0.35));
+      ctx.stroke();
+
+      // Inner broken ripple arc pair
+      ctx.beginPath();
+      for (let pair = 0; pair < 2; pair++) {
+        const a0 = baseA2 + pair * Math.PI;
+        const a1 = a0 + sweep2;
+        ctx.moveTo(Math.cos(a0) * r2, Math.sin(a0) * r2);
+        if (hasArc) {
+          ctx.arc(0, 0, r2, a0, a1);
+        } else {
+          for (let seg = 1; seg <= 6; seg++) {
+            const a = a0 + (sweep2 * seg) / 6;
+            ctx.lineTo(Math.cos(a) * r2, Math.sin(a) * r2);
+          }
+        }
+      }
+      ctx.strokeStyle = withAlpha(PALETTE.inkDeep, accentAlpha * 0.72);
+      ctx.lineWidth = Math.max(1.6, 2.8 * (1 - u * 0.35));
+      ctx.stroke();
+      ctx.strokeStyle = withAlpha(effect.secondaryColor, accentAlpha * 0.84);
+      ctx.lineWidth = Math.max(1.0, 1.6 * (1 - u * 0.35));
+      ctx.stroke();
+    } else if (el === 'fire') {
+      // 4 crisp ascending flame-crown angular darts
+      ctx.lineCap = 'butt';
+      ctx.lineJoin = 'miter';
+      ctx.beginPath();
+      for (let i = 0; i < 4; i++) {
+        const ang = -Math.PI * 0.5 + DEFEAT_FIRE_CROWN_ANGLES[i]!;
+        const isInnerSpire = i === 1 || i === 2;
+        const tipR = outerR * (isInnerSpire ? 0.98 : 0.9);
+        const baseR = innerR * 0.92;
+        const midR = (tipR + baseR) * 0.56;
+        const tipX = Math.cos(ang) * tipR;
+        const tipY = Math.sin(ang) * tipR;
+        ctx.moveTo(Math.cos(ang - 0.14) * midR, Math.sin(ang - 0.14) * midR);
+        ctx.lineTo(tipX, tipY);
+        ctx.lineTo(Math.cos(ang + 0.14) * midR, Math.sin(ang + 0.14) * midR);
+        ctx.moveTo(Math.cos(ang) * baseR, Math.sin(ang) * baseR);
+        ctx.lineTo(tipX, tipY);
+      }
+      ctx.strokeStyle = withAlpha(PALETTE.inkDeep, accentAlpha * 0.82);
+      ctx.lineWidth = Math.max(2.0, 3.5 * (1 - u * 0.35));
+      ctx.stroke();
+      ctx.strokeStyle = withAlpha(effect.color, accentAlpha * 0.95);
+      ctx.lineWidth = Math.max(1.2, 2.2 * (1 - u * 0.35));
+      ctx.stroke();
+
+      // Secondary inner flame dart cores
+      ctx.beginPath();
+      for (let i = 0; i < 4; i++) {
+        const ang = -Math.PI * 0.5 + DEFEAT_FIRE_CROWN_ANGLES[i]!;
+        const ca = Math.cos(ang);
+        const sa = Math.sin(ang);
+        const tipR = outerR * (i === 1 || i === 2 ? 0.86 : 0.78);
+        const baseR = innerR * 0.96;
+        ctx.moveTo(ca * baseR, sa * baseR);
+        ctx.lineTo(ca * tipR, sa * tipR);
+      }
+      ctx.strokeStyle = withAlpha(effect.secondaryColor, accentAlpha * 0.82);
+      ctx.lineWidth = Math.max(1.0, 1.45 * (1 - u * 0.35));
+      ctx.stroke();
+    } else if (el === 'earth') {
+      // 4 monolithic cardinal corner brackets (moveTo/lineTo L-brackets)
+      ctx.lineCap = 'square';
+      ctx.lineJoin = 'miter';
+      const boxHalf = outerR * 0.68;
+      const arm = Math.min(13.5, Math.max(7, boxHalf * 0.44));
+      ctx.beginPath();
+      for (let i = 0; i < 4; i++) {
+        const sx = i === 0 || i === 3 ? -1 : 1;
+        const sy = i < 2 ? -1 : 1;
+        ctx.moveTo(sx * (boxHalf - arm), sy * boxHalf);
+        ctx.lineTo(sx * boxHalf, sy * boxHalf);
+        ctx.lineTo(sx * boxHalf, sy * (boxHalf - arm));
+      }
+      ctx.strokeStyle = withAlpha(PALETTE.inkDeep, accentAlpha * 0.84);
+      ctx.lineWidth = Math.max(2.4, 4.2 * (1 - u * 0.3));
+      ctx.stroke();
+      ctx.strokeStyle = withAlpha(effect.color, accentAlpha * 0.95);
+      ctx.lineWidth = Math.max(1.5, 2.6 * (1 - u * 0.3));
+      ctx.stroke();
+
+      // Secondary inset monolithic corner step
+      const inHalf = boxHalf * 0.76;
+      const inArm = arm * 0.62;
+      ctx.beginPath();
+      for (let i = 0; i < 4; i++) {
+        const sx = i === 0 || i === 3 ? -1 : 1;
+        const sy = i < 2 ? -1 : 1;
+        ctx.moveTo(sx * (inHalf - inArm), sy * inHalf);
+        ctx.lineTo(sx * inHalf, sy * inHalf);
+        ctx.lineTo(sx * inHalf, sy * (inHalf - inArm));
+      }
+      ctx.strokeStyle = withAlpha(effect.secondaryColor, accentAlpha * 0.8);
+      ctx.lineWidth = Math.max(1.0, 1.5 * (1 - u * 0.3));
+      ctx.stroke();
+    } else {
+      // Untyped (null): 4 clean cardinal corner ticks
+      ctx.lineCap = 'butt';
+      ctx.lineJoin = 'miter';
+      const tickOuter = outerR * 0.92;
+      const tickInner = outerR * 0.68;
+      ctx.beginPath();
+      for (let i = 0; i < 4; i++) {
+        const ang = i * (Math.PI * 0.5);
+        const ca = Math.cos(ang);
+        const sa = Math.sin(ang);
+        ctx.moveTo(ca * tickOuter, sa * tickOuter);
+        ctx.lineTo(ca * tickInner, sa * tickInner);
+      }
+      ctx.strokeStyle = withAlpha(PALETTE.inkDeep, accentAlpha * 0.78);
+      ctx.lineWidth = Math.max(1.8, 3.0 * (1 - u * 0.35));
+      ctx.stroke();
+      ctx.strokeStyle = withAlpha(effect.color, accentAlpha * 0.9);
+      ctx.lineWidth = Math.max(1.1, 1.8 * (1 - u * 0.35));
+      ctx.stroke();
     }
 
     ctx.restore();
@@ -9193,6 +9919,7 @@ export class BattleVfxDirector {
     const fadeStart = WEAKNESS_DROP_MS;
     const rm = this.reducedMotion;
     const rs = !rm && this.isReducedStimulus();
+    const calm = rm || rs;
     const alphaScale = rm ? 0.68 : rs ? 0.78 : 1;
     const alpha =
       (effect.ageMs <= fadeStart
@@ -9201,8 +9928,8 @@ export class BattleVfxDirector {
       alphaScale;
     if (alpha <= 0.01) return;
 
-    const curY = rm ? effect.y : effect.sourceY + effect.auxY * easeOutCubic(dropT);
-    const crackSplit = rm ? 4 : 2.5 + 3.5 * easeOutQuad(dropT);
+    const curY = calm ? effect.y : effect.sourceY + effect.auxY * easeOutCubic(dropT);
+    const crackSplit = calm ? 4 : 2.5 + 3.5 * easeOutQuad(dropT);
     const r = 16;
 
     ctx.save();
@@ -9251,7 +9978,8 @@ export class BattleVfxDirector {
     const t = clamp(effect.ageMs / effect.durationMs, 0, 1);
     const rm = this.reducedMotion;
     const rs = !rm && this.isReducedStimulus();
-    const e = rm ? 0.45 : easeOutCubic(t);
+    const calm = rm || rs;
+    const e = calm ? 0.45 : easeOutCubic(t);
     const alphaScale = rm ? 0.6 : rs ? 0.74 : 1;
     const alpha = (1 - t) * (t < 0.14 ? t / 0.14 : 1) * alphaScale;
     if (alpha <= 0.01) return;
@@ -9275,17 +10003,19 @@ export class BattleVfxDirector {
     ctx.arc(0, 0, r * 0.72, effect.angle + Math.PI * 1.35, effect.angle + Math.PI * 2.05);
     ctx.stroke();
 
-    // Dissolving erosion beads orbiting rim (skipped in reducedMotion; frozen orbit in reducedStimulus)
+    // Dissolving erosion beads orbiting rim (skipped in reducedMotion; frozen in reducedStimulus)
     if (!rm) {
       const beadCount = effect.isHeavy ? 6 : 4;
       const orbitSpeed = rs ? 0 : 0.8;
+      const beadDrop = rs ? 0 : 10 * t;
+      const beadRadius = rs ? 2.2 : 2.8 * (1 - t * 0.45);
       ctx.fillStyle = effect.color;
       for (let i = 0; i < beadCount; i += 1) {
         const a = effect.angle + (i / beadCount) * Math.PI * 2 + t * orbitSpeed;
         const bx = Math.cos(a) * (r + 4 * e);
-        const by = Math.sin(a) * (r * 0.85) + 10 * t;
+        const by = Math.sin(a) * (r * 0.85) + beadDrop;
         ctx.beginPath();
-        ctx.arc(bx, by, 2.8 * (1 - t * 0.45), 0, Math.PI * 2);
+        ctx.arc(bx, by, beadRadius, 0, Math.PI * 2);
         ctx.fill();
       }
     }
@@ -9342,8 +10072,9 @@ export class BattleVfxDirector {
     const t = clamp(effect.ageMs / effect.durationMs, 0, 1);
     const rm = this.reducedMotion;
     const rs = !rm && this.isReducedStimulus();
-    const e = rm ? 0.45 : easeOutCubic(t);
-    const innerE = rm ? 0.45 : easeOutQuad(t);
+    const calm = rm || rs;
+    const e = calm ? 0.45 : easeOutCubic(t);
+    const innerE = calm ? 0.45 : easeOutQuad(t);
     const alphaScale = rm ? 0.6 : rs ? 0.74 : 1;
     // Keep impact discharge rings crisp on frame 0 (including while frozen during hitstop).
     const alpha = (1 - t) * (t < 0.12 ? 0.65 + 0.35 * (t / 0.12) : 1) * alphaScale;
@@ -9390,7 +10121,8 @@ export class BattleVfxDirector {
     const t = clamp(effect.ageMs / effect.durationMs, 0, 1);
     const rm = this.reducedMotion;
     const rs = !rm && this.isReducedStimulus();
-    const e = rm ? 0.45 : easeOutCubic(t);
+    const calm = rm || rs;
+    const e = calm ? 0.45 : easeOutCubic(t);
     const alphaScale = rm ? 0.6 : rs ? 0.74 : 1;
     const alpha = (1 - t) * (t < 0.14 ? t / 0.14 : 1) * alphaScale;
     if (alpha <= 0.01) return;
@@ -9432,7 +10164,8 @@ export class BattleVfxDirector {
     const t = clamp(effect.ageMs / effect.durationMs, 0, 1);
     const rm = this.reducedMotion;
     const rs = !rm && this.isReducedStimulus();
-    const e = rm ? 0.45 : easeOutCubic(t);
+    const calm = rm || rs;
+    const e = calm ? 0.45 : easeOutCubic(t);
     const alphaScale = rm ? 0.62 : rs ? 0.75 : 1;
     const alpha = (1 - t) * (t < 0.15 ? t / 0.15 : 1) * alphaScale;
     if (alpha <= 0.01) return;
@@ -9468,7 +10201,8 @@ export class BattleVfxDirector {
     const t = clamp(effect.ageMs / effect.durationMs, 0, 1);
     const rm = this.reducedMotion;
     const rs = !rm && this.isReducedStimulus();
-    const e = rm ? 0.45 : easeOutCubic(t);
+    const calm = rm || rs;
+    const e = calm ? 0.45 : easeOutCubic(t);
     const alphaScale = rm ? 0.62 : rs ? 0.75 : 1;
     const alpha = (t < 0.18 ? t / 0.18 : 1 - (t - 0.18) / 0.82) * alphaScale;
     if (alpha <= 0.01) return;
@@ -9522,10 +10256,11 @@ export class BattleVfxDirector {
     const holdT = isHold ? clamp((effect.ageMs - BIND_CONVERGE_MS) / holdDuration, 0, 1) : 0;
     const rm = this.reducedMotion;
     const rs = !rm && this.isReducedStimulus();
+    const calm = rm || rs;
     const alphaScale = rm ? 0.65 : rs ? 0.75 : 1;
 
-    const convergeEase = rm ? 0.85 : easeOutCubic(convergeT);
-    const outerR = 112 - 44 * convergeEase; // 112px -> 68px (frozen calm ~74.6px in reducedMotion)
+    const convergeEase = calm ? 0.85 : easeOutCubic(convergeT);
+    const outerR = 112 - 44 * convergeEase; // 112px -> 68px (frozen calm ~74.6px in reducedMotion/reducedStimulus)
     const innerR = 88 - 38 * convergeEase; // 88px -> 50px
     const alpha =
       clamp(effect.ageMs / 90, 0.15, 1) *
@@ -9648,17 +10383,17 @@ export class BattleVfxDirector {
     const t = clamp(effect.ageMs / effect.durationMs, 0, 1);
     const rm = this.reducedMotion;
     const rs = this.isReducedStimulus();
+    const calm = rm || rs;
     const elemOpts = getElementalDrawOptions(rm, rs);
     const alphaScale = rm ? 0.6 : rs ? 0.72 : 1;
-    const e = rm ? 0.45 : easeOutCubic(t);
-    const quadE = rm ? 0.45 : easeOutQuad(t);
+    const e = rm ? 0.45 : rs ? 0 : easeOutCubic(t);
+    const quadE = rm ? 0.45 : rs ? 0 : easeOutQuad(t);
     const stampIn = clamp(t / 0.25, 0, 1);
     const rawAlpha = t < 0.7 ? 1 : 1 - (t - 0.7) / 0.3;
     const alpha = rawAlpha * alphaScale;
     if (alpha <= 0.01) return;
 
     // 1. Central carved solid seal flare + radiant concentric resonance shockwaves at targetPos
-    const calm = rm || rs;
     ctx.save();
     ctx.translate(effect.x, effect.y);
     const stampScale = calm ? 1 : 1.38 - 0.38 * easeOutCubic(stampIn);
@@ -9762,8 +10497,8 @@ export class BattleVfxDirector {
     if (t >= 0.5) {
       const arrivalT = clamp((t - 0.5) / 0.5, 0, 1);
       const arrivalAlpha = (1 - arrivalT) * alphaScale;
-      const arrivalE = rm ? 0.5 : easeOutCubic(arrivalT);
-      const arrivalQuad = rm ? 0.5 : easeOutQuad(arrivalT);
+      const arrivalE = calm ? 0.5 : easeOutCubic(arrivalT);
+      const arrivalQuad = calm ? 0.5 : easeOutQuad(arrivalT);
       const r1 = 12 + 38 * arrivalE;
       const r2 = 8 + 26 * arrivalE;
       const r3 = 5 + 16 * arrivalQuad;
