@@ -58,7 +58,7 @@ import {
   STATUS_VULNERABLE,
   STATUS_WEAKNESS,
   applyCorrodeEndOfTurn,
-  clearBattleStatuses, compactSparseParty,
+  clearBattleStatuses, compactSparseEnemies, compactSparseParty, sanitizeBattleEnemiesState,
   decayTransientStatuses,
   effectiveUnitSpd,
   getStatusStacks,
@@ -216,15 +216,15 @@ export function syncPartyRows(
 export function syncEnemyRows(
   enemies: readonly CreatureInstance[],
 ): readonly CreatureInstance[] {
-  if (enemies.some((enemy) => enemy.hp > 0 && enemy.row === 'front')) {
+  if (enemies.some((enemy) => enemy != null && Number.isFinite(enemy.hp) && enemy.hp > 0 && enemy.row === 'front')) {
     return enemies;
   }
-  const firstLivingIdx = enemies.findIndex((enemy) => enemy.hp > 0);
+  const firstLivingIdx = enemies.findIndex((enemy) => enemy != null && Number.isFinite(enemy.hp) && enemy.hp > 0);
   if (firstLivingIdx === -1) {
     return enemies;
   }
   return enemies.map((enemy, idx) =>
-    idx === firstLivingIdx && enemy.row !== 'front' ? { ...enemy, row: 'front' as const } : enemy,
+    idx === firstLivingIdx && enemy != null && enemy.row !== 'front' ? { ...enemy, row: 'front' as const } : enemy,
   );
 }
 
@@ -1467,7 +1467,7 @@ export function buildEnemyIntents(
   const cadenceTargetRow = resolveEnemyTargetRow(turn);
   const intents: EnemyIntent[] = [];
   for (const enemy of enemies) {
-    if (enemy.hp <= 0) continue;
+    if (enemy == null || !Number.isFinite(enemy.hp) || enemy.hp <= 0) continue;
     const bossUltIntent = buildBossUltimateIntent(enemy, enemies, activePlayer, partyMembers, defenseBp, bossState);
     if (bossUltIntent !== null) { intents.push(bossUltIntent); continue; }
     const spec = selectEnemySkill(
@@ -1952,7 +1952,7 @@ function buildSpeedTurnQueue(
 ): readonly TurnQueueActor[] {
   const queue: TurnQueueActor[] = [];
   const activePlayer = partyMembers[activeIndex];
-  if (activePlayer !== undefined && activePlayer.hp > 0) {
+  if (activePlayer != null && Number.isFinite(activePlayer.hp) && activePlayer.hp > 0) {
     queue.push({
       side: 'player',
       slotIndex: activeIndex,
@@ -1962,7 +1962,7 @@ function buildSpeedTurnQueue(
   }
   for (let i = 0; i < enemies.length; i += 1) {
     const enemy = enemies[i];
-    if (enemy !== undefined && enemy.hp > 0) {
+    if (enemy != null && Number.isFinite(enemy.hp) && enemy.hp > 0) {
       queue.push({
         side: 'enemy',
         slotIndex: i,
@@ -1994,7 +1994,7 @@ function resolveSpeedOrderedBattleTurn(
 ): RunState {
   const compactedTurn = compactSparseParty(state.party.members, state.party.activeIndex, playerAction.kind === 'switch_active' ? playerAction.toIndex : undefined);
   let partyMembers: readonly CreatureInstance[] = compactedTurn.members, activeIndex = compactedTurn.activeIndex;
-  let enemies: readonly CreatureInstance[] = battle.enemies;
+  const compactedEnemies = compactSparseEnemies(battle.enemies, playerAction.kind === 'switch_active' ? undefined : playerAction.targetIdx); let enemies: readonly CreatureInstance[] = compactedEnemies.enemies;
   let rngState: RngState = state.rngState;
   let floorHostility = state.floorHostility;
   let enemyEnrageStacks = battle.enemyEnrageStacks;
@@ -2203,10 +2203,10 @@ function resolveSpeedOrderedBattleTurn(
 
       if (playerAction.kind === 'use_skill') {
         const skillSpec = playerAction.skillSpec;
-        let effectiveTargetIdx = playerAction.targetIdx;
+        let effectiveTargetIdx = compactedEnemies.targetIndex >= 0 ? compactedEnemies.targetIndex : playerAction.targetIdx;
         const requestedTarget = enemies[effectiveTargetIdx];
-        if (requestedTarget === undefined || requestedTarget.hp <= 0) {
-          effectiveTargetIdx = enemies.findIndex((enemy) => enemy.hp > 0);
+        if (requestedTarget == null || !Number.isFinite(requestedTarget.hp) || requestedTarget.hp <= 0) {
+          effectiveTargetIdx = enemies.findIndex((enemy) => enemy != null && Number.isFinite(enemy.hp) && enemy.hp > 0);
         }
         const liveTargetBefore = effectiveTargetIdx !== -1 ? enemies[effectiveTargetIdx] : undefined;
 
@@ -2735,9 +2735,9 @@ function resolveSpeedOrderedBattleTurn(
       }
 
       // playerAction.kind === 'attempt_pact'
-      const targetIdx = playerAction.targetIdx;
+      const targetIdx = compactedEnemies.targetIndex >= 0 ? compactedEnemies.targetIndex : playerAction.targetIdx;
       const target = enemies[targetIdx];
-      if (target === undefined || target.hp <= 0) {
+      if (target == null || !Number.isFinite(target.hp) || target.hp <= 0) {
         continue;
       }
       const livePartyState: PartyState = {
@@ -2792,7 +2792,7 @@ function resolveSpeedOrderedBattleTurn(
           enraged: false,
         });
 
-        const encounterNode = state.dungeon.encounters.find((e) => e.id === battle.encounterId) ?? (battle.eliteTrialId !== undefined ? { id: battle.eliteTrialId, speciesId: target.speciesId, pos: state.dungeon.playerPos, tier: 'elite' as const, aiState: 'idle' as const, aggroRadius: 0, resolved: false } : undefined);
+        const encounterNode = state.dungeon.encounters.find((e) => e != null && e.id === battle.encounterId) ?? (battle.eliteTrialId !== undefined ? { id: battle.eliteTrialId, speciesId: target.speciesId, pos: state.dungeon.playerPos, tier: 'elite' as const, aiState: 'idle' as const, aggroRadius: 0, resolved: false } : undefined);
         const allowAffixRoll = partyMembers.some((member) => Array.isArray(member.affixes) && member.affixes.length > 0);
         let recruited: CreatureInstance | null = null;
 
@@ -3860,19 +3860,19 @@ export function handleUseSkill(
     return transitionBattleToPartyDefeated(state, nextTick);
   }
 
-  const battle = state.battle;
+  const sanUse = sanitizeBattleEnemiesState(state, input.targetIndex); const battle = sanUse.battle;
   const activeIdx = state.party.activeIndex;
   const actor = state.party.members[activeIdx];
   if (actor == null || !Number.isFinite(actor.hp) || !(actor.hp > 0)) {
-    return ignoreAction(state, nextTick, input, 'no_active_creature');
+    return ignoreAction(sanUse.state, nextTick, input, 'no_active_creature');
   }
 
   const skillSpec = resolveSkillSpec(actor, input.skillIndex, content);
   if (skillSpec === null) {
-    return ignoreAction(state, nextTick, input, 'skill_index_out_of_bounds');
+    return ignoreAction(sanUse.state, nextTick, input, 'skill_index_out_of_bounds');
   }
   if (skillSpec.trigger !== 'active') {
-    return ignoreAction(state, nextTick, input, 'passive_skill_not_castable');
+    return ignoreAction(sanUse.state, nextTick, input, 'passive_skill_not_castable');
   }
 
   let targetIdx: number;
@@ -3884,44 +3884,44 @@ export function handleUseSkill(
     );
     targetIdx = resolvedDefaults[0] ?? -1;
     if (targetIdx === -1) {
-      return ignoreAction(state, nextTick, input, 'no_living_enemy');
+      return ignoreAction(sanUse.state, nextTick, input, 'no_living_enemy');
     }
   } else {
     if (
       !Number.isInteger(input.targetIndex) ||
       input.targetIndex < 0 ||
-      input.targetIndex >= battle.enemies.length
+      input.targetIndex >= state.battle.enemies.length
     ) {
-      return ignoreAction(state, nextTick, input, 'target_index_out_of_bounds');
+      return ignoreAction(sanUse.state, nextTick, input, 'target_index_out_of_bounds');
     }
-    const chosen = battle.enemies[input.targetIndex];
-    if (chosen === undefined || !Number.isFinite(chosen.hp) || !(chosen.hp > 0)) {
-      return ignoreAction(state, nextTick, input, 'target_fainted');
+    const chosen = sanUse.targetIndex >= 0 ? battle.enemies[sanUse.targetIndex] : undefined;
+    if (chosen == null || !Number.isFinite(chosen.hp) || !(chosen.hp > 0)) {
+      return ignoreAction(sanUse.state, nextTick, input, 'target_fainted');
     }
-    targetIdx = input.targetIndex;
+    targetIdx = sanUse.targetIndex;
   }
 
   const primaryTarget = battle.enemies[targetIdx];
-  if (primaryTarget === undefined) {
-    return ignoreAction(state, nextTick, input, 'no_living_enemy');
+  if (primaryTarget == null || !Number.isFinite(primaryTarget.hp) || !(primaryTarget.hp > 0)) {
+    return ignoreAction(sanUse.state, nextTick, input, 'no_living_enemy');
   }
 
   // Enforce cooldown, charge, and hp_pct active skill costs before mutating state or advancing turns.
   if (getSkillCooldownRemaining(battle.skillCooldowns, actor.uid, skillSpec.skillId) > 0) {
-    return ignoreAction(state, nextTick, input, 'skill_on_cooldown');
+    return ignoreAction(sanUse.state, nextTick, input, 'skill_on_cooldown');
   }
 
   if (usesRealStackCost(skillSpec.cost)) {
     if (!hasRequiredStacks(actor, primaryTarget, skillSpec.cost)) {
-      return ignoreAction(state, nextTick, input, 'insufficient_stacks');
+      return ignoreAction(sanUse.state, nextTick, input, 'insufficient_stacks');
     }
   } else {
     const chargeCost =
       skillSpec.cost.type === 'charge' || skillSpec.cost.type === 'stacks'
         ? skillSpec.cost.amount
         : 0;
-    if (chargeCost > 0 && actor.charge < chargeCost) {
-      return ignoreAction(state, nextTick, input, 'insufficient_charge');
+    if (chargeCost > 0 && (!Number.isFinite(actor.charge) || actor.charge < chargeCost)) {
+      return ignoreAction(sanUse.state, nextTick, input, 'insufficient_charge');
     }
   }
 
@@ -3934,11 +3934,11 @@ export function handleUseSkill(
   );
   const hpCost = computeSkillHpCost(actor, skillSpec.cost, useAttackerMod.selfHpCostDeltaBp);
   if (hpCost > 0 && actor.hp <= hpCost) {
-    return ignoreAction(state, nextTick, input, 'insufficient_hp');
+    return ignoreAction(sanUse.state, nextTick, input, 'insufficient_hp');
   }
 
   return resolveSpeedOrderedBattleTurn(
-    state,
+    sanUse.state,
     battle,
     { kind: 'use_skill', skillSpec, targetIdx },
     nextTick,
@@ -3960,43 +3960,43 @@ export function handleAttemptPact(
     return transitionBattleToPartyDefeated(state, nextTick);
   }
 
-  const activeActor = state.party.members[state.party.activeIndex];
+  const sanPact = sanitizeBattleEnemiesState(state, input.targetIndex); const activeActor = state.party.members[state.party.activeIndex];
   if (activeActor == null || !Number.isFinite(activeActor.hp) || !(activeActor.hp > 0)) {
-    return ignoreAction(state, nextTick, input, 'no_active_creature');
+    return ignoreAction(sanPact.state, nextTick, input, 'no_active_creature');
   }
 
-  const battle = state.battle;
+  const battle = sanPact.battle;
   if (battle.pactAttempts >= battle.maxPactAttempts) {
-    return ignoreAction(state, nextTick, input, 'pact_attempts_exhausted');
+    return ignoreAction(sanPact.state, nextTick, input, 'pact_attempts_exhausted');
   }
 
   let targetIdx: number;
   if (input.targetIndex === undefined) {
-    targetIdx = battle.enemies.findIndex((enemy) => enemy.hp > 0);
+    targetIdx = battle.enemies.findIndex((enemy) => enemy != null && Number.isFinite(enemy.hp) && enemy.hp > 0);
     if (targetIdx === -1) {
-      return ignoreAction(state, nextTick, input, 'no_living_enemy');
+      return ignoreAction(sanPact.state, nextTick, input, 'no_living_enemy');
     }
   } else {
     if (
       !Number.isInteger(input.targetIndex) ||
       input.targetIndex < 0 ||
-      input.targetIndex >= battle.enemies.length
+      input.targetIndex >= state.battle.enemies.length
     ) {
-      return ignoreAction(state, nextTick, input, 'target_index_out_of_bounds');
+      return ignoreAction(sanPact.state, nextTick, input, 'target_index_out_of_bounds');
     }
-    const chosen = battle.enemies[input.targetIndex];
-    if (chosen === undefined || !Number.isFinite(chosen.hp) || !(chosen.hp > 0)) {
-      return ignoreAction(state, nextTick, input, 'target_fainted');
+    const chosen = sanPact.targetIndex >= 0 ? battle.enemies[sanPact.targetIndex] : undefined;
+    if (chosen == null || !Number.isFinite(chosen.hp) || !(chosen.hp > 0)) {
+      return ignoreAction(sanPact.state, nextTick, input, 'target_fainted');
     }
-    targetIdx = input.targetIndex;
+    targetIdx = sanPact.targetIndex;
   }
 
   const target = battle.enemies[targetIdx];
-  if (target === undefined || !Number.isFinite(target.hp) || !(target.hp > 0)) {
-    return ignoreAction(state, nextTick, input, 'no_living_enemy');
+  if (target == null || !Number.isFinite(target.hp) || !(target.hp > 0)) {
+    return ignoreAction(sanPact.state, nextTick, input, 'no_living_enemy');
   }
 
-  const livingCount = battle.enemies.filter((enemy) => enemy.hp > 0).length;
+  const livingCount = battle.enemies.filter((enemy) => enemy != null && Number.isFinite(enemy.hp) && enemy.hp > 0).length;
   const pactRelicProfile = computeRelicCombatProfile(state.relics, state.party, content, state.relicSynergyMode);
   const factors = computePactFactors(
     target,
@@ -4012,11 +4012,11 @@ export function handleAttemptPact(
     battle.enemyAdvantageHitsByUid, isBossPhaseLockedForPact(battle.bossState, target),
   );
   if (!factors.conditionMet) {
-    return ignoreAction(state, nextTick, input, 'pact_condition_not_met');
+    return ignoreAction(sanPact.state, nextTick, input, 'pact_condition_not_met');
   }
 
   return resolveSpeedOrderedBattleTurn(
-    state,
+    sanPact.state,
     battle,
     {
       kind: 'attempt_pact',
@@ -4058,7 +4058,7 @@ export function handleBattleSwitch(
     const rawFromIndex = state.party.activeIndex;
     const targetMember = state.party.members[toIndex];
     if (targetMember == null || !Number.isFinite(targetMember.hp) || !(targetMember.hp > 0)) {
-      return ignoreAction(state, nextTick, { type: 'switch_active', memberIndex: toIndex }, 'no_active_creature');
+      return ignoreAction(sanitizeBattleEnemiesState(state).state, nextTick, { type: 'switch_active', memberIndex: toIndex }, 'no_active_creature');
     }
     const compactedSwitch = compactSparseParty(state.party.members, toIndex, rawFromIndex);
     let partyMembers = syncPartyRows(compactedSwitch.members, compactedSwitch.activeIndex);
@@ -4072,7 +4072,7 @@ export function handleBattleSwitch(
     const switchAdvantageHitsByUid = initEnemyAdvantageHitsByUid(
       state.battle.enemyAdvantageHitsByUid,
     );
-    let enemies = state.battle.enemies;
+    let enemies = compactSparseEnemies(state.battle.enemies).enemies;
     let enemyShieldBroken = state.battle.enemyShieldBroken;
     let enemyAdvantageHits = state.battle.enemyAdvantageHits;
     let damageDealt = state.stats.damageDealt;
@@ -4096,7 +4096,7 @@ export function handleBattleSwitch(
       let guard = 0;
       const maxChainSteps = Math.max(1, partyMembers.length);
       const onHitTriggeredUids = new Set<string>();
-      while (guard < maxChainSteps && enemies.some((e) => e.hp > 0)) {
+      while (guard < maxChainSteps && enemies.some((e) => e != null && Number.isFinite(e.hp) && e.hp > 0)) {
         guard += 1;
         const stepEnteredUnit = partyMembers[activeIndex];
         const preStepEvLen = events.length;
@@ -4218,7 +4218,7 @@ export function handleBattleSwitch(
       activeIndex,
       members: partyMembers,
     };
-    if (!enemies.some((e) => e.hp > 0)) {
+    if (!enemies.some((e) => e != null && Number.isFinite(e.hp) && e.hp > 0)) {
       let resolvedDungeon = markEncounterResolved(state.dungeon, state.battle.encounterId);
       const recEvIdx = events.length;
       let recoveredParty = applyPostBattleRecovery(nextParty, events);
@@ -4270,7 +4270,7 @@ export function handleBattleSwitch(
       };
     }
 
-    const livingEnemies = enemies.filter((e) => e.hp > 0);
+    const livingEnemies = enemies.filter((e) => e != null && Number.isFinite(e.hp) && e.hp > 0);
     const primaryEnemy = livingEnemies[0] ?? null;
     const livingPartyCount = partyMembers.filter((m) => m != null && m.hp > 0).length;
     const switchRelicProfile = computeRelicCombatProfile(state.relics, nextParty, content, state.relicSynergyMode);
@@ -5027,7 +5027,7 @@ function selectBossTrophyRelicCandidates(
   if (content === undefined || content.relics.length === 0) {
     return [];
   }
-  const heldIds = new Set(relics.map((relic) => relic.id));
+  const heldIds = new Set(relics.filter((relic) => relic != null && typeof relic.id === 'string').map((relic) => relic.id));
   const seen = new Set<string>();
   const unowned: RelicDef[] = [];
   for (const relic of content.relics) {
@@ -5104,7 +5104,7 @@ function resolveBossVictoryRewards(
         const chosenId = candidates[draw.value % candidates.length];
         if (chosenId !== undefined) {
           relics = [
-            ...relics,
+            ...(relics.some((r) => r == null) ? relics.filter((r) => r != null) : relics),
             {
               id: chosenId,
               active: true,
@@ -5119,7 +5119,7 @@ function resolveBossVictoryRewards(
           const nextRelicProfile = computeRelicCombatProfile(relics, party, params.content);
           const usedSightAltars =
             params.altarMode === true && Array.isArray(dungeon.altars)
-              ? dungeon.altars.filter((a) => a.used && a.kind === 'sight_pact').length
+              ? dungeon.altars.filter((a) => a != null && a.used && a.kind === 'sight_pact').length
               : 0;
           const totalVisionDelta =
             nextRelicProfile.visionRadiusDelta + usedSightAltars * 2;
@@ -5345,7 +5345,7 @@ function selectEliteTrialRareRelicId(
   if (content === undefined || content.relics.length === 0) {
     return undefined;
   }
-  const heldIds = new Set(relics.map((relic) => relic.id.trim()));
+  const heldIds = new Set(relics.filter((relic) => relic != null && typeof relic.id === 'string').map((relic) => relic.id.trim()));
   const rawEntries: { readonly id: string; readonly rarity: RelicDef['rarity'] }[] = [];
   for (const relic of content.relics) {
     if (typeof relic.id !== 'string') {
@@ -5428,7 +5428,7 @@ export function resolveEliteTrialVictoryRewards(
       floorHostility: params.floorHostility,
     };
   }
-  const matchedNode = params.dungeon.eliteTrials?.find((t) => t.id === trialId);
+  const matchedNode = params.dungeon.eliteTrials?.find((t) => t != null && t.id === trialId);
   const kind: EliteTrialKind | undefined = params.battle.eliteTrialKind ?? matchedNode?.kind;
   const rewardKind: EliteTrialRewardKind | undefined =
     params.battle.eliteTrialRewardKind ?? matchedNode?.rewardKind;
@@ -5477,7 +5477,7 @@ export function resolveEliteTrialVictoryRewards(
     if (chosenId !== undefined) {
       awardedRelicId = chosenId;
       relics = [
-        ...relics,
+        ...(relics.some((r) => r == null) ? relics.filter((r) => r != null) : relics),
         {
           id: chosenId,
           active: true,
@@ -5490,7 +5490,7 @@ export function resolveEliteTrialVictoryRewards(
       const nextRelicProfile = computeRelicCombatProfile(relics, party, params.content);
       const usedSightAltars =
         params.altarMode === true && Array.isArray(dungeon.altars)
-          ? dungeon.altars.filter((a) => a.used && a.kind === 'sight_pact').length
+          ? dungeon.altars.filter((a) => a != null && a.used && a.kind === 'sight_pact').length
           : 0;
       const totalVisionDelta =
         nextRelicProfile.visionRadiusDelta + usedSightAltars * 2;

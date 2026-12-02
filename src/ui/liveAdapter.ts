@@ -3008,7 +3008,7 @@ const BOSS_PHASE2_CARRIED_CHARGE_PREVIEWS: Readonly<
   f3_kiln: {
     element: 'fire',
     targetRow: 'all',
-    basePower: 236,
+    basePower: 340,
     pierceShield: true,
     applyVulnerable: 2,
   },
@@ -7078,7 +7078,11 @@ function projectDungeon(state: RunState): DungeonView {
   }
 
   const sanctuaries =
-    rawDungeon !== null && Array.isArray(rawDungeon.sanctuaries) ? rawDungeon.sanctuaries : [];
+    state.sanctuaryMode === true &&
+    rawDungeon !== null &&
+    Array.isArray(rawDungeon.sanctuaries)
+      ? rawDungeon.sanctuaries
+      : [];
   for (let i = 0; i < sanctuaries.length; i += 1) {
     const sanctuary = sanctuaries[i];
     if (!isRecord(sanctuary) || sanctuary.used === true || !isRecord(sanctuary.pos)) continue;
@@ -7088,7 +7092,12 @@ function projectDungeon(state: RunState): DungeonView {
     }
   }
 
-  const vaults = rawDungeon !== null && Array.isArray(rawDungeon.vaults) ? rawDungeon.vaults : [];
+  const vaults =
+    state.vaultMode === true &&
+    rawDungeon !== null &&
+    Array.isArray(rawDungeon.vaults)
+      ? rawDungeon.vaults
+      : [];
   for (let i = 0; i < vaults.length; i += 1) {
     const vault = vaults[i];
     if (!isRecord(vault) || vault.opened === true || !isRecord(vault.pos)) continue;
@@ -7098,7 +7107,12 @@ function projectDungeon(state: RunState): DungeonView {
     }
   }
 
-  const traps = rawDungeon !== null && Array.isArray(rawDungeon.traps) ? rawDungeon.traps : [];
+  const traps =
+    state.trapMode === true &&
+    rawDungeon !== null &&
+    Array.isArray(rawDungeon.traps)
+      ? rawDungeon.traps
+      : [];
   for (let i = 0; i < traps.length; i += 1) {
     const trap = traps[i];
     if (
@@ -7121,7 +7135,12 @@ function projectDungeon(state: RunState): DungeonView {
     rawDungeon !== null && Array.isArray(rawDungeon.visible) ? rawDungeon.visible : [];
   const explored =
     rawDungeon !== null && Array.isArray(rawDungeon.explored) ? rawDungeon.explored : [];
-  const altars = rawDungeon !== null && Array.isArray(rawDungeon.altars) ? rawDungeon.altars : [];
+  const altars =
+    state.altarMode === true &&
+    rawDungeon !== null &&
+    Array.isArray(rawDungeon.altars)
+      ? rawDungeon.altars
+      : [];
   let altarUnspent = 0;
   for (let i = 0; i < altars.length; i += 1) {
     const altar = altars[i];
@@ -7232,7 +7251,12 @@ function projectDungeon(state: RunState): DungeonView {
     }
   }
 
-  const baseFloorTelemetry = computeFloorTelemetry(rawDungeon as RunState['dungeon'] | null);
+  const baseFloorTelemetry = computeFloorTelemetry(rawDungeon as RunState['dungeon'] | null, {
+    sanctuaryMode: state.sanctuaryMode === true,
+    vaultMode: state.vaultMode === true,
+    trapMode: state.trapMode === true,
+    altarMode: state.altarMode === true,
+  });
   const floorTelemetry: FloorTelemetryView =
     altarUnspent > 0 || eliteTrialUnresolved > 0 || secretRoomUnclaimed > 0
       ? {
@@ -9115,6 +9139,77 @@ function isCodexOnlyPactResolved(
   );
 }
 
+export function formatSecretRoomEventWhisper(
+  ev: Extract<SimEvent, { readonly type: 'secret_room_revealed' | 'secret_room_claimed' }>,
+  prefix: string,
+  resolveRelicName: (relicId: string) => string,
+): string {
+  if (ev.type === 'secret_room_revealed') {
+    return `${prefix}石壁裂痕豁然崩开，现出一处隐秘暗室！`;
+  }
+  const kindLabel =
+    ev.kind === 'relic_cache'
+      ? '暗室藏器'
+      : ev.kind === 'shrine_alcove'
+        ? '隐秘神龛圣泉'
+        : ev.kind === 'lore_vault'
+          ? '古卷秘室暗阁'
+          : '隐秘暗室';
+  const relicId = typeof ev.relicId === 'string' ? ev.relicId.trim() : '';
+  const healAmount = safeNonNegInt(ev.healAmount ?? 0, 0);
+  const rawHostDelta =
+    typeof ev.hostilityDelta === 'number' && Number.isFinite(ev.hostilityDelta)
+      ? Math.trunc(ev.hostilityDelta)
+      : 0;
+  const parts: string[] = [];
+  if (relicId.length > 0) {
+    parts.push(`获「${resolveRelicName(relicId)}」`);
+  }
+  if (healAmount > 0) {
+    parts.push(`全队回血 +${healAmount}`);
+  }
+  if (rawHostDelta < 0) {
+    parts.push(`本层敌意 ${rawHostDelta}`);
+  } else if (rawHostDelta > 0) {
+    parts.push(`本层敌意 +${rawHostDelta}`);
+  }
+  if (ev.kind === 'shrine_alcove' || ev.kind === 'lore_vault' || relicId.length === 0) {
+    parts.push('充能 +1');
+  }
+  const suffix = parts.length > 0 ? ` · ${parts.join(' · ')}` : ' · 秘藏已收';
+  return `${prefix}探得${kindLabel}${suffix}`;
+}
+
+export function formatSecretRoomWhisperFromEvents(
+  events: readonly SimEvent[] | undefined,
+  tick?: number,
+  resolveRelicName: (relicId: string) => string = (id) => id,
+): string | null {
+  if (!Array.isArray(events) || events.length === 0) {
+    return null;
+  }
+  const prefix =
+    typeof tick === 'number' && Number.isFinite(tick) && tick > 0 ? `#${Math.floor(tick)} ` : '';
+  let claimedEv: Extract<SimEvent, { readonly type: 'secret_room_claimed' }> | null = null;
+  let revealedEv: Extract<SimEvent, { readonly type: 'secret_room_revealed' }> | null = null;
+  for (let i = events.length - 1; i >= 0; i -= 1) {
+    const ev = events[i];
+    if (!isRecord(ev)) continue;
+    if (ev.type === 'secret_room_claimed' && claimedEv === null) {
+      claimedEv = ev as Extract<SimEvent, { readonly type: 'secret_room_claimed' }>;
+      break;
+    }
+    if (ev.type === 'secret_room_revealed' && revealedEv === null) {
+      revealedEv = ev as Extract<SimEvent, { readonly type: 'secret_room_revealed' }>;
+    }
+  }
+  const target = claimedEv ?? revealedEv;
+  if (target === null) {
+    return null;
+  }
+  return formatSecretRoomEventWhisper(target, prefix, resolveRelicName);
+}
+
 function formatWhisperForEvent(
   ev: SimEvent,
   state: RunState,
@@ -9173,7 +9268,7 @@ function formatWhisperForEvent(
       const bossEnemy = bossEnemies.find((e) => isRecord(e) && e.uid === ev.bossUid);
       const bossElement = bossEnemy?.element ?? ev.element;
       const hasLivingAdds =
-        isRecord(state.battle) && Array.isArray(state.battle.enemies)
+        bossEnemies.length > 0
           ? bossEnemies.some(
               (e) => isRecord(e) && e.uid !== ev.bossUid && Number.isFinite(e.hp) && e.hp > 0,
             )
@@ -9221,7 +9316,8 @@ function formatWhisperForEvent(
     }
     case 'boss_ultimate_unleashed': {
       const bossState = state.battle?.bossState;
-      const phaseChangedEv = state.lastEvents.find((e) => e.type === 'boss_phase_changed');
+      const safeLastEvents = Array.isArray(state.lastEvents) ? state.lastEvents : [];
+      const phaseChangedEv = safeLastEvents.find((e) => isRecord(e) && e.type === 'boss_phase_changed');
       const archId =
         bossState?.archetypeId ??
         (phaseChangedEv?.type === 'boss_phase_changed' ? phaseChangedEv.archetypeId : undefined) ??
@@ -9361,10 +9457,12 @@ function formatWhisperForEvent(
         : `${prefix}启封遗物祭坛 · 回复并获遗物`;
     }
     case 'sanctuary_entered':
+      if (state.sanctuaryMode !== true) return null;
       return isFinitePoint(ev.pos)
         ? `${prefix}步入憩息火盆(${ev.pos.x},${ev.pos.y}) · 休整或暂留`
         : `${prefix}步入憩息火盆 · 择一休整或暂留`;
     case 'sanctuary_resolved':
+      if (state.sanctuaryMode !== true) return null;
       if (ev.choice === 'kindle') {
         return `${prefix}燃灯疗伤 · 全队回血复苏（敌意+${ev.hostilityDelta}）`;
       }
@@ -9375,10 +9473,12 @@ function formatWhisperForEvent(
       }
       return `${prefix}暂留火盆 · 旁按 [E] 可再启`;
     case 'vault_entered':
+      if (state.vaultMode !== true) return null;
       return isFinitePoint(ev.pos)
         ? `${prefix}步入宝库(${ev.pos.x},${ev.pos.y}) · 夺珍或慎启偏匣`
         : `${prefix}步入宝库 · 破印夺珍或慎启偏匣`;
     case 'vault_resolved': {
+      if (state.vaultMode !== true) return null;
       if (ev.choice === 'leave') {
         return `${prefix}暂离宝库 · 旁按 [E] 可重访`;
       }
@@ -9397,6 +9497,7 @@ function formatWhisperForEvent(
       return `${prefix}慎启偏匣 · ${skimGain}（零敌意）`;
     }
     case 'altar_entered': {
+      if (state.altarMode !== true) return null;
       const kindLabel =
         ev.kind === 'vitality_pact'
           ? '命脉血契'
@@ -9415,6 +9516,7 @@ function formatWhisperForEvent(
         : `${prefix}步入血契古坛 · ${kindLabel}${costSuffix}`;
     }
     case 'altar_resolved': {
+      if (state.altarMode !== true) return null;
       if (ev.effect === 'left' || ev.choice === 'leave') {
         return `${prefix}暂离血契古坛 · 旁按 [E] 可再启`;
       }
@@ -9446,6 +9548,7 @@ function formatWhisperForEvent(
       return `${prefix}夜瞳血契已成 · ${sacPart} · ${visionPart}${revealSuffix}`;
     }
     case 'elite_trial_entered': {
+      if (state.eliteTrialMode !== true) return null;
       const kindLabel =
         ev.kind === 'iron_gauntlet'
           ? '铁壁试炼'
@@ -9466,6 +9569,7 @@ function formatWhisperForEvent(
         : `${prefix}步入精锐试炼 · ${kindLabel}${rewardSuffix}`;
     }
     case 'elite_trial_resolved': {
+      if (state.eliteTrialMode !== true) return null;
       if (ev.choice === 'leave') {
         return `${prefix}暂离精锐试炼 · 旁按 [E] 可再启`;
       }
@@ -9498,44 +9602,15 @@ function formatWhisperForEvent(
       return `${prefix}${kindLabel}告捷 · 秘藏试炼已破`;
     }
     case 'secret_room_revealed':
+    case 'secret_room_claimed':
       if (state.secretRoomMode !== true) return null;
-      return `${prefix}石壁裂痕豁然崩开，现出一处隐秘暗室！`;
-    case 'secret_room_claimed': {
-      if (state.secretRoomMode !== true) return null;
-      const kindLabel =
-        ev.kind === 'relic_cache'
-          ? '暗室藏器'
-          : ev.kind === 'shrine_alcove'
-            ? '隐秘神龛'
-            : ev.kind === 'lore_vault'
-              ? '古卷秘室'
-              : '隐秘暗室';
-      const relicId = typeof ev.relicId === 'string' ? ev.relicId.trim() : '';
-      const relicDef = relicId.length > 0 ? index.relicsById.get(relicId) : undefined;
-      const healAmount = safeNonNegInt(ev.healAmount ?? 0, 0);
-      const rawHostDelta =
-        typeof ev.hostilityDelta === 'number' && Number.isFinite(ev.hostilityDelta)
-          ? Math.trunc(ev.hostilityDelta)
-          : 0;
-      const parts: string[] = [];
-      if (relicId.length > 0) {
-        parts.push(`获「${relicDef?.name ?? relicId}」`);
-      }
-      if (healAmount > 0) {
-        parts.push(`全队回血 +${healAmount}`);
-      }
-      if (rawHostDelta < 0) {
-        parts.push(`本层敌意 ${rawHostDelta}`);
-      } else if (rawHostDelta > 0) {
-        parts.push(`本层敌意 +${rawHostDelta}`);
-      }
-      if (ev.kind === 'shrine_alcove' || ev.kind === 'lore_vault' || relicId.length === 0) {
-        parts.push('充能 +1');
-      }
-      const suffix = parts.length > 0 ? ` · ${parts.join(' · ')}` : ' · 秘藏已收';
-      return `${prefix}探得${kindLabel}${suffix}`;
-    }
+      return formatSecretRoomEventWhisper(
+        ev,
+        prefix,
+        (relicId) => index.relicsById.get(relicId)?.name ?? relicId,
+      );
     case 'trap_triggered': {
+      if (state.trapMode !== true) return null;
       const trapLabel =
         ev.kind === 'spike_plate'
           ? '断刃石板'
@@ -9643,15 +9718,25 @@ function formatWhisperForEvent(
         case 'target_fainted':
           return `${prefix}所选目标已退场，请切换目标`;
         case 'sanctuary_choice_pending':
-          return `${prefix}先择火盆 · [1]燃灯/[2]敛息/[0]暂留`;
+          return state.sanctuaryMode === true
+            ? `${prefix}先择火盆 · [1]燃灯/[2]敛息/[0]暂留`
+            : null;
         case 'vault_choice_pending':
-          return `${prefix}先择宝库·[1]夺珍/[2]慎启偏匣/[0]暂离`;
+          return state.vaultMode === true
+            ? `${prefix}先择宝库·[1]夺珍/[2]慎启偏匣/[0]暂离`
+            : null;
         case 'altar_choice_pending':
-          return `${prefix}先择血契古坛 · [1]献血立契 / [2]暂离保留`;
+          return state.altarMode === true
+            ? `${prefix}先择血契古坛 · [1]献血立契 / [2]暂离保留`
+            : null;
         case 'pending_elite_trial_choice':
-          return `${prefix}先择精锐试炼 · [1]迎战试炼 / [2]暂离保留`;
+          return state.eliteTrialMode === true
+            ? `${prefix}先择精锐试炼 · [1]迎战试炼 / [2]暂离保留`
+            : null;
         case 'cannot_flee_elite_trial':
-          return `${prefix}精锐试炼不可撤退`;
+          return state.eliteTrialMode === true
+            ? `${prefix}精锐试炼不可撤退`
+            : null;
         case 'battle_reward_pending':
           return `${prefix}先择战利遗物 · [1]/[2]/[3]取用或[0]跳过`;
         case 'stacks_lost_mid_turn':
@@ -12239,6 +12324,10 @@ export function createLiveViewModelSource(
   let lastSteps = -1;
   let lastFloorThemeMode: boolean | undefined;
   let lastFloorThemeRef: RunState['floorTheme'];
+  let lastSanctuaryMode: boolean | undefined;
+  let lastVaultMode: boolean | undefined;
+  let lastTrapMode: boolean | undefined;
+  let lastAltarMode: boolean | undefined;
   let lastEliteTrialMode: boolean | undefined;
   let lastSecretRoomMode: boolean | undefined;
   let cachedDungeonView: DungeonView | null = null;
@@ -12340,6 +12429,10 @@ export function createLiveViewModelSource(
         stepsTaken !== lastSteps ||
         state.floorThemeMode !== lastFloorThemeMode ||
         state.floorTheme !== lastFloorThemeRef ||
+        state.sanctuaryMode !== lastSanctuaryMode ||
+        state.vaultMode !== lastVaultMode ||
+        state.trapMode !== lastTrapMode ||
+        state.altarMode !== lastAltarMode ||
         state.eliteTrialMode !== lastEliteTrialMode ||
         state.secretRoomMode !== lastSecretRoomMode
       ) {
@@ -12350,6 +12443,10 @@ export function createLiveViewModelSource(
         lastSteps = stepsTaken;
         lastFloorThemeMode = state.floorThemeMode;
         lastFloorThemeRef = state.floorTheme;
+        lastSanctuaryMode = state.sanctuaryMode;
+        lastVaultMode = state.vaultMode;
+        lastTrapMode = state.trapMode;
+        lastAltarMode = state.altarMode;
         lastEliteTrialMode = state.eliteTrialMode;
         lastSecretRoomMode = state.secretRoomMode;
         cachedDungeonView = projectDungeon(state);

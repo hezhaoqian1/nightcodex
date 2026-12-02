@@ -1871,4 +1871,31 @@ describe('Audit #4 [P1]: advanceEncounters blind-corner idle wake telegraph (no 
       },
     ]);
   });
+
+  it('[R42-3 P2] still triggers immediately when an idle encounter shares the exact same tile (dist === 0) with the player', () => {
+    const base = makeSyntheticFloor(
+      [
+        '#####',
+        '#...#',
+        '#####',
+      ],
+      { x: 2, y: 1 },
+      { visionRadius: 6 },
+    );
+    const sameTileIdleFloor = deepFreeze({
+      ...base,
+      encounters: [
+        makeEncounter({
+          id: 'enc-same-tile-idle',
+          pos: { x: 2, y: 1 },
+          aiState: 'idle',
+          aggroRadius: 5,
+        }),
+      ],
+    });
+    const res = advanceEncounters(sameTileIdleFloor);
+    expect(res.triggeredEncounterId).toBe('enc-same-tile-idle');
+    expect(res.floor.encounters[0]?.aiState).toBe('chasing');
+    expect(res.movedEncounters).toEqual([]);
+  });
 });

@@ -556,8 +556,15 @@ export function mountEliteTrialModal(
     upsideBox.appendChild(
       createEl(
         'p',
+        'nc-elite-trial-reward-headline nc-elite-trial-reward-headline--leave',
+        '保全队列气血 · 暂避双精锐锋芒',
+      ),
+    );
+    upsideBox.appendChild(
+      createEl(
+        'p',
         'nc-elite-trial-reward-detail',
-        '不触发精锐试炼战，保持当前队伍气血与状态继续探图。',
+        '不触发精锐试炼战，保持当前队伍气血与状态继续探图。试炼坛印记留驻本层，且不惊动异兽、不增敌意，利于先整备队列再择机迎战。',
       ),
     );
     btn.appendChild(upsideBox);

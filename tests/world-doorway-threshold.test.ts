@@ -933,12 +933,27 @@ describe('Criterion 1: Doorway threshold mouth detection & zero false triggers',
     });
     expect(extractSingleCellThresholdPaints(hiddenBothFlanksGrid, 6, 2, { floor: 2 }).thresholdPaints.length).toBe(0);
 
-    // - Hiding mouthFwd=(8,2) suppresses east mouth on (6,2)
-    const hiddenMouthFwdGrid = buildGridFromAscii(TOPOLOGY_MAP, {
+    // - When BOTH flanks aQuad=(7,1),(8,1) and bQuad=(7,3),(8,3) are known walkable,
+    //   mouthFwd=(8,2) is NOT consulted: hidden, pillar, and visible floor at (8,2) produce
+    //   identical doorway sills (zero fog leakage about (8,2)). When one flank (8,1) is also
+    //   hidden (single-quadrant corner/edge view), hiding mouthFwd=(8,2) suppresses the sill.
+    const hiddenMouthFwdBothFlanksGrid = buildGridFromAscii(TOPOLOGY_MAP, {
       legacyUndefined: true,
       fogOverride: (x, y) => (x === 8 && y === 2 ? 'hidden' : 'visible'),
     });
-    expect(extractSingleCellThresholdPaints(hiddenMouthFwdGrid, 6, 2, { floor: 2 }).thresholdPaints.length).toBe(0);
+    const visibleMouthFwdGrid = buildGridFromAscii(TOPOLOGY_MAP, { legacyUndefined: true });
+    expect(
+      extractSingleCellThresholdPaints(hiddenMouthFwdBothFlanksGrid, 6, 2, { floor: 2 }).thresholdPaints,
+    ).toEqual(
+      extractSingleCellThresholdPaints(visibleMouthFwdGrid, 6, 2, { floor: 2 }).thresholdPaints,
+    );
+    const hiddenMouthFwdSingleFlankGrid = buildGridFromAscii(TOPOLOGY_MAP, {
+      legacyUndefined: true,
+      fogOverride: (x, y) => (x === 8 && (y === 1 || y === 2) ? 'hidden' : 'visible'),
+    });
+    expect(
+      extractSingleCellThresholdPaints(hiddenMouthFwdSingleFlankGrid, 6, 2, { floor: 2 }).thresholdPaints.length,
+    ).toBe(0);
 
     // - Hiding BOTH forward flanks (8,1) & (8,3) suppresses east mouth on (6,2)
     const hiddenBothFwdFlanksGrid = buildGridFromAscii(TOPOLOGY_MAP, {
@@ -1152,6 +1167,131 @@ describe('Criterion 1: Doorway threshold mouth detection & zero false triggers',
         expect(
           extractSingleCellThresholdPaints(legacyHiddenMouthFwd, c.gx, c.gy, { floor }).thresholdPaints.length,
           `${floor}F ${c.label} hidden mouthFwd emits ZERO sills`,
+        ).toBe(0);
+      }
+    }
+  });
+
+  it('[Audit f6a74e0a P1 #1] preserves legacy (isCorridor=undefined) doorway sills on pillared rooms and 5F twin_wing_gallery Boss Hall approaches when a 1-inset pillar sits at mouthFwd', () => {
+    const pillaredCases: readonly {
+      readonly label: string;
+      readonly rows: readonly string[];
+      readonly gx: number;
+      readonly gy: number;
+      readonly hideFlankX: number;
+      readonly hideFlankY: number;
+      readonly hideFlankFwdX: number;
+      readonly hideFlankFwdY: number;
+    }[] = [
+      {
+        label: 'East doorway into 5-high pillared room aligned with 1-inset corner pillar at mouthFwd',
+        rows: [
+          '#########',
+          '###.....#',
+          '#cc.#.#.#',
+          '###.....#',
+          '###.#.#.#',
+          '###.....#',
+          '#########',
+        ],
+        gx: 2,
+        gy: 2,
+        hideFlankX: 3,
+        hideFlankY: 1,
+        hideFlankFwdX: 4,
+        hideFlankFwdY: 3,
+      },
+      {
+        label: 'West doorway into 5F twin_wing_gallery Boss Hall aligned with colonnade pillar at mouthFwd',
+        rows: [
+          '#########',
+          '#.....###',
+          '#.#...###',
+          '#...#.cc#',
+          '#.#...###',
+          '#.....###',
+          '#########',
+        ],
+        gx: 6,
+        gy: 3,
+        hideFlankX: 5,
+        hideFlankY: 2,
+        hideFlankFwdX: 4,
+        hideFlankFwdY: 4,
+      },
+      {
+        label: 'North doorway into pillared room aligned with 1-inset pillar at mouthFwd',
+        rows: [
+          '#######',
+          '#.....#',
+          '#..#..#',
+          '#.....#',
+          '###c###',
+          '###c###',
+          '#######',
+        ],
+        gx: 3,
+        gy: 4,
+        hideFlankX: 2,
+        hideFlankY: 3,
+        hideFlankFwdX: 4,
+        hideFlankFwdY: 2,
+      },
+      {
+        label: 'South doorway into pillared room aligned with 1-inset pillar at mouthFwd',
+        rows: [
+          '#######',
+          '###c###',
+          '###c###',
+          '#.....#',
+          '#..#..#',
+          '#.....#',
+          '#######',
+        ],
+        gx: 3,
+        gy: 2,
+        hideFlankX: 2,
+        hideFlankY: 3,
+        hideFlankFwdX: 4,
+        hideFlankFwdY: 4,
+      },
+    ];
+
+    for (const floor of ALL_FLOORS) {
+      for (const pc of pillaredCases) {
+        const explicitRef = buildGridFromAscii(pc.rows);
+        const legacyVisible = buildGridFromAscii(pc.rows, { legacyUndefined: true });
+        const legacyHiddenFlank = buildGridFromAscii(pc.rows, {
+          legacyUndefined: true,
+          fogOverride: (x, y) => (x === pc.hideFlankX && y === pc.hideFlankY ? 'hidden' : 'visible'),
+        });
+        const legacyHiddenFlankFwd = buildGridFromAscii(pc.rows, {
+          legacyUndefined: true,
+          fogOverride: (x, y) =>
+            x === pc.hideFlankFwdX && y === pc.hideFlankFwdY ? 'hidden' : 'visible',
+        });
+
+        const explicitRes = extractSingleCellThresholdPaints(explicitRef, pc.gx, pc.gy, { floor });
+        const legacyRes = extractSingleCellThresholdPaints(legacyVisible, pc.gx, pc.gy, { floor });
+        const legacyMapRes = extractSingleCellThresholdPaints(legacyVisible, pc.gx, pc.gy, {
+          floor,
+          useMapLookup: true,
+        });
+
+        expect(explicitRes.thresholdPaints.length, `${floor}F ${pc.label} explicit ref`).toBeGreaterThanOrEqual(3);
+        expect(legacyRes.thresholdPaints, `${floor}F ${pc.label} legacy matches explicit sill`).toEqual(
+          explicitRes.thresholdPaints,
+        );
+        expect(legacyMapRes.thresholdPaints, `${floor}F ${pc.label} legacy map-lookup matches`).toEqual(
+          explicitRes.thresholdPaints,
+        );
+        expect(
+          extractSingleCellThresholdPaints(legacyHiddenFlank, pc.gx, pc.gy, { floor }).thresholdPaints.length,
+          `${floor}F ${pc.label} hiding one flank suppresses sill (zero fog leakage)`,
+        ).toBe(0);
+        expect(
+          extractSingleCellThresholdPaints(legacyHiddenFlankFwd, pc.gx, pc.gy, { floor }).thresholdPaints.length,
+          `${floor}F ${pc.label} hiding one forward flank suppresses sill (zero fog leakage)`,
         ).toBe(0);
       }
     }
@@ -2003,6 +2143,87 @@ describe('Criterion 3: 100% StaticDungeonCache incremental-vs-cold parity & zero
           `legacyAll=${String(legacyAll)} ${tc.label} visible->hidden matches cold rebuild bit-for-bit`,
         ).toEqual(coldHidden);
       }
+    }
+  });
+
+  it('[Audit f6a74e0a P1 #1] matches cold rebuild bit-for-bit when toggling hidden<->visible on a pillared room Knight-move flankFwd in legacy & mixed modes', () => {
+    const PILLARED_MAP: readonly string[] = [
+      '##########',
+      '###.....##',
+      '#cc.#.#.##',
+      '###.....##',
+      '###.#.#.##',
+      '###.....##',
+      '##########',
+    ];
+    // Corridor mouth (2,2), mouth=(3,2), pillar at mouthFwd=(4,2), Knight-move flankFwd=(4,3)
+    const makePillaredView = (legacyAll: boolean, flankFwdFog: FogState): DungeonRenderView => {
+      const built = buildGridFromAscii(PILLARED_MAP, {
+        legacyUndefined: legacyAll,
+        fogOverride: (x, y) => (x === 4 && y === 3 ? flankFwdFog : 'visible'),
+        isCorridorOverride: (x, y, base) => (!legacyAll && x === 3 && y === 2 ? undefined : base),
+      });
+      return {
+        floor: 5,
+        width: built.width,
+        height: built.height,
+        playerX: Number.NaN,
+        playerY: Number.NaN,
+        cells: built.cells,
+      };
+    };
+
+    for (const legacyAll of [true, false] as const) {
+      const hiddenView = makePillaredView(legacyAll, 'hidden');
+      const visibleView = makePillaredView(legacyAll, 'visible');
+      const coldHidden = renderColdTilePaints(hiddenView, 2, 2);
+      const coldVisible = renderColdTilePaints(visibleView, 2, 2);
+      expect(coldVisible.length, `pillared legacyAll=${String(legacyAll)} reveals sill`).toBeGreaterThan(
+        coldHidden.length,
+      );
+
+      const geom = computeViewportGeometry(
+        hiddenView.width,
+        hiddenView.height,
+        VIEWPORT.width,
+        VIEWPORT.height,
+      );
+      const pad = geom.tileSize * 2;
+      const corrTx = geom.originX + pad + 2 * geom.tileSize;
+      const corrTy = geom.originY + pad + 2 * geom.tileSize;
+
+      disposeTileCaches();
+      if (activeDom !== null) activeDom.restore();
+      activeDom = installSpyDom();
+      const main = createGeometrySpyCtx();
+      drawDungeonViewport(main.ctx, hiddenView, VIEWPORT.width, VIEWPORT.height, 0.1, {
+        skipPlayerToken: true,
+      });
+      const sc = activeDom.findStaticCanvas();
+      expect(sc).toBeDefined();
+      if (sc === undefined) return;
+
+      sc.spy.reset();
+      drawDungeonViewport(main.ctx, visibleView, VIEWPORT.width, VIEWPORT.height, 0.2, {
+        skipPlayerToken: true,
+      });
+      expect(sc.spy.getSaveDepth()).toBe(0);
+      expect(sc.spy.counts.clearRect).toBe(1);
+      expect(
+        extractTileLocalizedPaints(sc.spy.paints, corrTx, corrTy, geom.tileSize),
+        `pillared legacyAll=${String(legacyAll)} hidden->visible matches cold rebuild`,
+      ).toEqual(coldVisible);
+
+      sc.spy.reset();
+      drawDungeonViewport(main.ctx, hiddenView, VIEWPORT.width, VIEWPORT.height, 0.3, {
+        skipPlayerToken: true,
+      });
+      expect(sc.spy.getSaveDepth()).toBe(0);
+      expect(sc.spy.counts.clearRect).toBe(1);
+      expect(
+        extractTileLocalizedPaints(sc.spy.paints, corrTx, corrTy, geom.tileSize),
+        `pillared legacyAll=${String(legacyAll)} visible->hidden matches cold rebuild`,
+      ).toEqual(coldHidden);
     }
   });
 });

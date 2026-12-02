@@ -315,7 +315,7 @@ async function main(): Promise<void> {
     const shot = async (name: string): Promise<string> => {
       const outPath = path.join(opts.outDir, name);
       await pausePerfRecording(livePage);
-      try { await livePage.captureScreenshot(outPath); } finally { try { await resumePerfRecording(livePage); } catch { /* closed */ } }
+      try { await livePage.captureScreenshot(outPath); } finally { try { await resumePerfRecording(livePage); await livePage.waitAnimationFrame(); } catch { /* closed */ } }
       const size = fs.existsSync(outPath) ? fs.statSync(outPath).size : 0;
       if (size <= 2048) desyncErrors.push(`screenshot ${name} too small (${size}B <= 2048B)`);
       return outPath;
@@ -349,7 +349,9 @@ async function main(): Promise<void> {
     }
     if (entranceTimedOut) desyncErrors.push('boss-enter: timed out waiting for battle entrance readyForInput');
     await endBattleEntry(livePage);
-    const canvasNonBlank = await verifyCanvasNonBlank(livePage);
+    await pausePerfRecording(livePage);
+    let canvasNonBlank = false;
+    try { canvasNonBlank = await verifyCanvasNonBlank(livePage); } finally { try { await resumePerfRecording(livePage); await livePage.waitAnimationFrame(); } catch { /* closed */ } }
     if (!canvasNonBlank) desyncErrors.push('boss-enter: canvas detected blank');
     desyncErrors.push(...(await waitForDomSync(livePage, shadow, { checkCoords: false, checkBindingChance: true, context: 'boss-enter' })).errors);
 

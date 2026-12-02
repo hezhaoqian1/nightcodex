@@ -618,7 +618,8 @@
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 2px 3px;
+  gap: 3px;
+  margin-top: 4px;
   padding-top: 4px;
   border-top: 1px solid var(--nc-border-subtle);
 }
@@ -627,7 +628,7 @@
   display: inline-flex;
   align-items: center;
   gap: 2px;
-  padding: 0 4px;
+  padding: 1px 4px;
   border-radius: 2px;
   border: 1px solid var(--nc-border-strong);
   background: var(--nc-ink-deep);
@@ -2928,6 +2929,11 @@
   .nc-floor-telemetry > .nc-floor-chip {
     padding: 1px 2px;
   }
+
+  /* R58-B Top-3 #3 + AuditFix: single-row-safe 1440p minimap telemetry chip padding while preserving R52/R53 baseline above */
+  .nc-floor-telemetry > .nc-floor-chip {
+    padding: 1px 4px;
+  }
 }
 
 .nc-hud--relic-toast-open .nc-coach-strip--explore {
@@ -4967,6 +4973,10 @@
   line-height: 1.35;
 }
 
+.nc-altar-blessing-headline--leave {
+  color: var(--nc-jade-bright);
+}
+
 .nc-altar-blessing-detail {
   margin: 0;
   font-size: var(--nc-fs-xs);
@@ -5033,24 +5043,27 @@
 
 .nc-altar-leave-btn {
   align-self: center;
-  min-height: 36px;
-  padding: 6px 18px;
+  min-height: 30px;
+  padding: 4px 14px;
   border-radius: var(--nc-radius);
-  border: 1px dashed var(--nc-border-strong);
-  background: rgba(14, 20, 34, 0.92);
+  border: 1px solid var(--nc-border-strong);
+  background: rgba(14, 20, 34, 0.52);
   color: var(--nc-text-secondary);
-  font-family: var(--nc-font-sans);
-  font-size: var(--nc-fs-sm);
+  font-family: var(--nc-font-mono);
+  font-size: var(--nc-fs-xs);
   font-weight: 500;
+  line-height: 1.25;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
   cursor: pointer;
   transition:
     transform 130ms var(--nc-ease-ink),
     opacity 130ms var(--nc-ease-ink);
 }
 
-.nc-altar-leave-btn:hover {
-  border-style: solid;
+.nc-btn.nc-altar-leave-btn:hover:not(:disabled) {
   border-color: var(--nc-weakness-violet);
+  background: rgba(43, 27, 54, 0.72);
   color: var(--nc-text-primary);
 }
 
@@ -5332,6 +5345,35 @@
   .nc-elite-trial-option > .nc-elite-trial-cta {
     align-self: end;
   }
+
+  .nc-altar-options {
+    grid-auto-rows: auto;
+    row-gap: 10px;
+    column-gap: 12px;
+  }
+
+  .nc-altar-option {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    grid-row: span 5;
+    grid-template-rows: subgrid;
+    height: auto;
+    align-items: stretch;
+    justify-items: stretch;
+    row-gap: 10px;
+  }
+
+  .nc-altar-option > .nc-altar-option-name {
+    align-self: start;
+  }
+
+  .nc-altar-option > .nc-altar-downside {
+    margin-bottom: 0;
+  }
+
+  .nc-altar-option > .nc-altar-cta {
+    align-self: end;
+  }
 }
 
 .nc-elite-trial-downside--leave {
@@ -5370,6 +5412,10 @@
   font-weight: 700;
   color: var(--nc-amber-bright);
   line-height: 1.35;
+}
+
+.nc-elite-trial-reward-headline--leave {
+  color: var(--nc-jade-bright);
 }
 
 .nc-elite-trial-reward-detail {
@@ -5438,24 +5484,27 @@
 
 .nc-elite-trial-leave-btn {
   align-self: center;
-  min-height: 36px;
-  padding: 6px 18px;
+  min-height: 30px;
+  padding: 4px 14px;
   border-radius: var(--nc-radius);
-  border: 1px dashed var(--nc-border-strong);
-  background: rgba(14, 20, 34, 0.92);
+  border: 1px solid var(--nc-border-strong);
+  background: rgba(14, 20, 34, 0.52);
   color: var(--nc-text-secondary);
-  font-family: var(--nc-font-sans);
-  font-size: var(--nc-fs-sm);
+  font-family: var(--nc-font-mono);
+  font-size: var(--nc-fs-xs);
   font-weight: 500;
+  line-height: 1.25;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
   cursor: pointer;
   transition:
     transform 130ms var(--nc-ease-ink),
     opacity 130ms var(--nc-ease-ink);
 }
 
-.nc-elite-trial-leave-btn:hover {
-  border-style: solid;
+.nc-btn.nc-elite-trial-leave-btn:hover:not(:disabled) {
   border-color: var(--nc-amber-primary);
+  background: rgba(52, 24, 26, 0.72);
   color: var(--nc-text-primary);
 }
 
@@ -6651,6 +6700,10 @@
     gap: 10px;
   }
 
+  .nc-altar-options {
+    row-gap: 8px;
+  }
+
   .nc-altar-option {
     padding: 11px 13px 10px;
     gap: 8px;
@@ -6908,10 +6961,58 @@
   .nc-codex-skill-desc {
     line-height: 1.26;
   }
+
+  /* R58-B Top-3 #2: reclaim >= 20px vertical headroom in 720p Codex detail pane while preserving R10/R20/R27/R55/R57 baseline rules above */
+  .nc-codex-backdrop {
+    padding: 8px;
+  }
+
+  .nc-codex-modal {
+    height: min(704px, 100%);
+  }
+
+  .nc-codex-detail-pane {
+    padding: 5px 10px;
+    gap: 3px;
+  }
+
+  .nc-detail-hero {
+    padding-bottom: 2px;
+  }
+
+  .nc-codex-playstyle-card {
+    padding: 3px 7px;
+    gap: 1px;
+  }
+
+  .nc-codex-skill-list {
+    gap: 2px;
+  }
+
+  .nc-codex-skill-card {
+    padding: 2px 7px;
+    gap: 1px;
+  }
+
+  /* R58-B Top-3 #3 + AuditFix-R2 [P2-3]: single-row 4-chip 720p telemetry (fits <= 190px) & open explore relic popover clearance while preserving R26/R27/R51 baseline rules above */
+  .nc-floor-telemetry {
+    gap: 2px;
+    margin-top: 2px;
+    padding-top: 3px;
+  }
+
+  .nc-floor-telemetry > .nc-floor-chip {
+    padding: 0 2px;
+    letter-spacing: -0.03em;
+  }
+
+  .nc-binding-bar[hidden] + .nc-bottom-dock .nc-relic-popover {
+    max-height: 196px;
+  }
 }
 
-/* R56-B Polish #3: desktop 720p blocked skill popover width breathing room (preserves <= 1220px & 1024x640 bay) */
-@media (min-width: 1221px) and (max-height: 780px) {
+/* R56-B Polish #3 + R57 Audit [P2-3]: desktop 720p blocked skill popover width breathing room (preserves <= 1220px, 1024x640 & <= 680px short-wide viewports) */
+@media (min-width: 1221px) and (min-height: 681px) and (max-height: 780px) {
   .nc-skill-popover.nc-skill-popover--has-impact.nc-skill-popover--blocked {
     left: calc(100% + 8px);
     width: min(464px, calc(100vw - 814px));
@@ -7366,6 +7467,14 @@
 
   .nc-altar-options {
     grid-template-columns: minmax(0, 1fr);
+    row-gap: 10px;
+  }
+
+  .nc-altar-option {
+    display: flex;
+    grid-row: auto;
+    grid-template-rows: none;
+    height: auto;
   }
 
   .nc-elite-trial-options {
@@ -7416,12 +7525,17 @@
 
   .nc-floor-telemetry {
     gap: 2px 2px;
+    margin-top: 2px;
     padding-top: 3px;
   }
 
   .nc-floor-chip {
     padding: 0 3px;
     line-height: 1.2;
+  }
+
+  .nc-floor-telemetry > .nc-floor-chip {
+    padding: 1px 4px;
   }
 }
 
@@ -7613,7 +7727,7 @@
   }
 
   .nc-altar-leave-btn {
-    min-height: 32px;
+    min-height: 30px;
     padding: 4px 14px;
   }
 
@@ -7637,7 +7751,7 @@
   }
 
   .nc-elite-trial-leave-btn {
-    min-height: 32px;
+    min-height: 30px;
     padding: 4px 14px;
   }
 }
@@ -7790,6 +7904,11 @@
     gap: 11px;
   }
 
+  .nc-altar-options {
+    row-gap: 11px;
+    column-gap: 18px;
+  }
+
   .nc-elite-trial-options {
     row-gap: 11px;
     column-gap: 18px;
@@ -7819,6 +7938,17 @@
     width: auto;
     max-width: min(460px, calc(100% - var(--nc-safe-pad) * 2 - 876px));
   }
+
+  /* R58-B Top-3 #3: airy, scannable multi-chip floor telemetry at 1920x1080 while preserving R26/R44/R52/R53 baseline rules above */
+  .nc-floor-telemetry {
+    justify-content: flex-start;
+    gap: 3px;
+    margin-top: 4px;
+  }
+
+  .nc-floor-telemetry > .nc-floor-chip {
+    padding: 1px 4px;
+  }
 }
 
 /* R56-B Polish #2: 1920x1080 single-line explore onboarding strip clearing north corridor doorway */
@@ -7830,20 +7960,52 @@
   }
 
   .nc-hud--explore-coach-open .nc-whisper-bar {
-    max-width: min(500px, calc(50% - 410px));
+    max-width: min(500px, calc(50% - var(--nc-safe-pad) - 394px));
   }
 }
 
-/* R56-B Polish #4: taller 1920x1080 Codex modal so all 3 innate skills sit cleanly visible without scrolling */
+/* R56-B Polish #4 + R57-B Top-3 #2: taller 1920x1080 Codex modal & tightened detail pane so all 3 innate skills sit cleanly visible without scrolling */
 @media (min-height: 920px) {
   .nc-codex-modal {
     height: min(860px, calc(100% - 36px));
     max-height: calc(100% - 36px);
   }
 
+  /* R57-B Top-3 #2: +64px height on 1080p while preserving R56 baseline rule above */
+  .nc-codex-modal {
+    height: min(924px, calc(100% - 28px));
+    max-height: calc(100% - 28px);
+  }
+
   .nc-codex-detail-pane {
-    padding: 14px 16px;
-    gap: 7px;
+    padding: 12px 15px;
+    gap: 6px;
+  }
+
+  .nc-detail-section {
+    gap: 5px;
+  }
+
+  .nc-codex-playstyle-card {
+    padding: 7px 10px;
+    gap: 4px;
+  }
+
+  .nc-codex-playstyle-text {
+    line-height: 1.38;
+  }
+
+  .nc-codex-skill-list {
+    gap: 5px;
+  }
+
+  .nc-codex-skill-card {
+    padding: 7px 10px;
+    gap: 2px;
+  }
+
+  .nc-codex-skill-desc {
+    line-height: 1.38;
   }
 }
 
@@ -8096,15 +8258,73 @@
   font-size: var(--nc-fs-base);
   font-weight: 700;
   letter-spacing: 0.03em;
+}
+
+.nc-settlement-basecamp-btn:not(:disabled) {
   box-shadow:
     inset 0 0 0 1px rgba(242, 197, 124, 0.45),
     0 4px 14px rgba(11, 15, 26, 0.48);
+}
+
+/* R57-B Top-3 #5: unmistakable #1 primary amber CTA hierarchy with WCAG AA >= 4.5:1 across CVD modes */
+.nc-btn.nc-settlement-cta--primary:not(:disabled) {
+  min-height: 38px;
+  padding: 6px 22px;
+  background: rgba(54, 39, 18, 0.96);
+  border: 2px solid var(--nc-amber-bright);
+  box-shadow:
+    inset 0 0 0 1px rgba(226, 164, 79, 0.52),
+    0 4px 14px rgba(11, 15, 26, 0.56);
+  color: var(--nc-amber-bright);
+  font-size: var(--nc-fs-base);
+  font-weight: 700;
+  letter-spacing: 0.03em;
+}
+
+.nc-btn.nc-settlement-cta--primary:hover:not(:disabled) {
+  background: rgba(68, 48, 22, 0.96);
+  border-color: var(--nc-amber-bright);
+  box-shadow:
+    inset 0 0 0 1px var(--nc-amber-primary),
+    0 6px 16px rgba(11, 15, 26, 0.62);
+  color: var(--nc-amber-bright);
+}
+
+.nc-settlement-cta--primary:disabled,
+.nc-settlement-basecamp-btn:disabled {
+  background: var(--nc-bg-panel);
+  border: 1px dashed var(--nc-border-strong);
+  box-shadow: none;
+  color: var(--nc-text-secondary);
 }
 
 .nc-settlement-restart-btn {
   min-height: 36px;
   padding: 5px 16px;
   font-size: var(--nc-fs-sm);
+}
+
+.nc-settlement-cta--secondary:not(:disabled) {
+  min-height: 36px;
+  padding: 5px 16px;
+  background: var(--nc-bg-elevated);
+  border: 1px solid var(--nc-border-strong);
+  box-shadow: none;
+  color: var(--nc-text-primary);
+  font-size: var(--nc-fs-sm);
+  font-weight: 500;
+}
+
+.nc-settlement-cta--secondary:hover:not(:disabled) {
+  background: var(--nc-ink-wash);
+  border-color: var(--nc-amber-primary);
+  color: var(--nc-text-primary);
+}
+
+.nc-settlement-codex-btn.nc-btn--amber:not(:disabled) {
+  min-height: 36px;
+  padding: 5px 16px;
+  font-weight: 600;
 }
 
 /* ==========================================================================
@@ -8770,6 +8990,24 @@
   scrollbar-color: var(--nc-border-strong) var(--nc-ink-deep);
 }
 
+.nc-basecamp-loadout-chips::-webkit-scrollbar {
+  width: 5px;
+}
+
+.nc-basecamp-loadout-chips::-webkit-scrollbar-track {
+  background: var(--nc-ink-deep);
+  border-radius: 3px;
+}
+
+.nc-basecamp-loadout-chips::-webkit-scrollbar-thumb {
+  background: var(--nc-border-strong);
+  border-radius: 3px;
+}
+
+.nc-basecamp-loadout-chips::-webkit-scrollbar-thumb:hover {
+  background: var(--nc-amber-muted);
+}
+
 .nc-basecamp-loadout-chip {
   appearance: none;
   display: inline-flex;
@@ -9422,6 +9660,20 @@
   .nc-basecamp-reset-btn {
     min-height: 32px;
   }
+
+  /* R58-B Top-3 #2: compact Base Camp harvest strip & expand starting-relic viewport to 3 full rows (82px) at 720p while preserving R50/R55 baseline rules above */
+  .nc-basecamp-harvest {
+    padding: 3px 14px;
+    gap: 2px;
+  }
+
+  .nc-basecamp-harvest-summary {
+    line-height: 1.25;
+  }
+
+  .nc-basecamp-loadout-chips {
+    max-height: 82px;
+  }
 }
 
 /* Base Camp Responsive Proportions: 1024x640 Compact Viewport */
@@ -9770,6 +10022,22 @@
   .nc-codex-skill-desc {
     line-height: 1.22;
   }
+
+  /* R58-B Top-3 #2: preserve tightened 720p Codex detail spacing at <= 1360px / <= 780px while preserving R55 baseline rules above */
+  .nc-codex-detail-pane {
+    padding: 5px 10px;
+    gap: 3px;
+  }
+
+  .nc-codex-playstyle-card {
+    padding: 3px 7px;
+    gap: 1px;
+  }
+
+  .nc-codex-skill-card {
+    padding: 2px 7px;
+    gap: 1px;
+  }
 }
 
 @media (max-width: 1220px) {
@@ -9954,6 +10222,7 @@
 
   .nc-altar-options {
     gap: 8px;
+    row-gap: 6px;
   }
 
   .nc-altar-option {
@@ -10065,6 +10334,10 @@
 
   .nc-binding-bar[hidden] + .nc-bottom-dock .nc-relic-popover {
     max-height: 150px;
+  }
+
+  .nc-basecamp-loadout-chips {
+    max-height: 66px;
   }
 
   .nc-basecamp-loadout-detail.nc-basecamp-loadout-detail--structured {

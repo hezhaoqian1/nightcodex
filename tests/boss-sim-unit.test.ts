@@ -821,14 +821,14 @@ describe('sim/boss: f3_kiln (ember_kiln) element shift, pierceShield ultimate & 
     expect(createInitialBossBattleState(5, 'enc_f5_kiln_thorn', boss)).toBeUndefined();
     expect(getNextBossPhaseThresholdHp(boss, init)).toBe(35);
 
-    // Turn 1 EOT starts Phase 1 Earth kiln_inferno (remainingTurns: 2, pierceShield: true, refresh shield 11 -> 16).
+    // Turn 1 EOT starts Phase 1 Earth kiln_inferno (remainingTurns: 2, pierceShield: true, refresh shield 11 -> 41).
     const t1 = advanceBossTurnEnd({ bossState: init, enemies, battleTurn: 1 });
-    expect(t1.enemies[0]!.shield).toBe(16);
+    expect(t1.enemies[0]!.shield).toBe(41);
     expect(t1.bossState.charge).toEqual({
       ultimateId: 'kiln_inferno',
       element: 'earth',
       targetRow: 'all',
-      basePower: 108,
+      basePower: 76,
       pierceShield: true,
       remainingTurns: 2,
       totalTurns: 2,
@@ -847,7 +847,7 @@ describe('sim/boss: f3_kiln (ember_kiln) element shift, pierceShield ultimate & 
         ultimateId: 'kiln_inferno',
         element: 'earth',
         remainingTurns: 2,
-        shieldGained: 5,
+        shieldGained: 30,
         interruptKinds: ['counter_element', 'min_weakness', 'charge_lock'],
       },
     ]);
@@ -973,7 +973,7 @@ describe('sim/boss: f3_kiln (ember_kiln) element shift, pierceShield ultimate & 
     const init = createInitialBossBattleState(3, 'enc_f3_boss_kiln', boss)!;
     // Start Phase 1 charge first to test Finding 1 carryover into Phase 2 Fire kiln_inferno!
     const chargingP1 = advanceBossTurnEnd({ bossState: init, enemies: [boss, partner!], battleTurn: 1 });
-    expect(chargingP1.bossState.charge).toMatchObject({ ultimateId: 'kiln_inferno', element: 'earth', basePower: 108, remainingTurns: 2 });
+    expect(chargingP1.bossState.charge).toMatchObject({ ultimateId: 'kiln_inferno', element: 'earth', basePower: 76, remainingTurns: 2 });
 
     const transitioned = applyBossPhaseTransitionIfNeeded({
       bossState: deepFreeze(chargingP1.bossState),
@@ -1021,12 +1021,12 @@ describe('sim/boss: f3_kiln (ember_kiln) element shift, pierceShield ultimate & 
       },
     ]);
 
-    // Carried charge upgrades seamlessly from Phase 1 Earth (108) -> Phase 2 Fire (236) while keeping remainingTurns!
+    // Carried charge upgrades seamlessly from Phase 1 Earth (76) -> Phase 2 Fire (340) while keeping remainingTurns!
     expect(transitioned.bossState.charge).toEqual({
       ultimateId: 'kiln_inferno',
       element: 'fire',
       targetRow: 'all',
-      basePower: 236,
+      basePower: 340,
       pierceShield: true,
       remainingTurns: 2,
       totalTurns: 2,
@@ -1051,17 +1051,17 @@ describe('sim/boss: f3_kiln (ember_kiln) element shift, pierceShield ultimate & 
     expect(getStatusStacks(cappedTransition.enemies[0]!, STATUS_EMBER)).toBe(99);
     expect(cappedTransition.events.some((ev) => ev.type === 'boss_element_shifted')).toBe(false);
 
-    // Phase 2 charge cadence tightens to every 2 turns with 31 refresh-capped shield and Fire basePower 236.
+    // Phase 2 charge cadence tightens to every 2 turns with 58 refresh-capped shield and Fire basePower 340.
     const p2NoCharge: BossBattleState = { ...transitioned.bossState, charge: null, turnsSinceCharge: 0 };
     const p2t1 = advanceBossTurnEnd({ bossState: p2NoCharge, enemies: transitioned.enemies, battleTurn: 3 });
     expect(p2t1.bossState.charge).toBeNull();
     expect(p2t1.bossState.turnsSinceCharge).toBe(1);
     const p2t2 = advanceBossTurnEnd({ bossState: p2t1.bossState, enemies: p2t1.enemies, battleTurn: 4 });
-    expect(p2t2.enemies[0]!.shield).toBe(31);
+    expect(p2t2.enemies[0]!.shield).toBe(58);
     expect(p2t2.bossState.charge).toMatchObject({
       ultimateId: 'kiln_inferno',
       element: 'fire',
-      basePower: 236,
+      basePower: 340,
       pierceShield: true,
       remainingTurns: 2,
       totalTurns: 2,
@@ -1073,7 +1073,7 @@ describe('sim/boss: f3_kiln (ember_kiln) element shift, pierceShield ultimate & 
         ultimateId: 'kiln_inferno',
         element: 'fire',
         remainingTurns: 2,
-        shieldGained: 9,
+        shieldGained: 36,
         interruptKinds: ['counter_element', 'min_weakness', 'charge_lock'],
       },
     ]);
