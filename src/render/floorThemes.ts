@@ -6039,8 +6039,116 @@ function traceThemedWallCapReliefPath(
 }
 
 /**
- * Draws floor-specific carved architectural relief onto the top wall coping cap for Floors 2–5.
- * Distinct from Floor 1's notched Eastern cartouche even in pure 1-bit grayscale.
+ * 1F · 残灯外庭 wall-cap `variant !== 0` carved architectural relief:
+ * "残灯壁龛拱券" (Recessed Courtyard Lantern-Niche Parapet Arch) — a quiet dark recessed
+ * arched lantern-niche backing framed by twin stepped stone jamb piers with mid-course
+ * mortar notches and a subtle nested inner coping catchlight (vault + hearth-sill ledge).
+ * Strictly zero-allocation, reuses locked Floor 1 tokens, insulates `lineCap='butt'` /
+ * `lineJoin='miter'`, and keeps every painted pixel (including `lineWidth * 0.5`) inside
+ * `[rx, rx + rw] x [ry, ry + rh]` with positive internal clearances across all aspect ratios.
+ */
+function drawCourtyardWallCapNicheRelief(
+  ctx: CanvasRenderingContext2D,
+  p: FloorThemePalette,
+  rx: number,
+  ry: number,
+  rw: number,
+  rh: number,
+  scale: number,
+  grooveW: number,
+): void {
+  const strokeW = Math.min(grooveW, rw * 0.11, rh * 0.16);
+  const catchW = Math.min(Math.max(0.65, 0.8 * scale), strokeW * 0.85);
+  const halfS = strokeW * 0.5;
+  const halfC = catchW * 0.5;
+
+  // Inset outer centerlines by halfS so all mitered/butt painted strokes stay strictly inside [rx..rx+rw] x [ry..ry+rh].
+  const x0 = rx + halfS;
+  const x1 = rx + rw - halfS;
+  const y0 = ry + halfS;
+  const y1 = ry + rh - halfS;
+  const innerW = x1 - x0;
+  const innerH = y1 - y0;
+  const cx = rx + rw * 0.5;
+  const midY = (y0 + y1) * 0.5;
+
+  // Centered recessed D-arch lantern niche (semicircular vault + vertical cheek walls + flat stone sill).
+  const archR = Math.min(innerW * 0.23, innerH * 0.62);
+  const cheekH = Math.min(innerH - archR, archR * 1.4);
+  const nicheH = archR + cheekH;
+  const nicheTopY = y0 + (innerH - nicheH) * 0.5;
+  const springY = nicheTopY + archR;
+  const sillY = nicheTopY + nicheH;
+
+  // Flanking stepped stone parapet jamb shoulders & mid-course mortar notch teeth.
+  const jambArm = innerW * 0.14;
+  const jambMidArm = jambArm * 0.72;
+
+  ctx.lineCap = 'butt';
+  ctx.lineJoin = 'miter';
+
+  // 1. Quiet dark recessed arched lantern-niche backing (reuses locked 1F wallShadowInk@0.42).
+  ctx.fillStyle = withAlpha(p.wallShadowInk, 0.42);
+  ctx.beginPath();
+  ctx.moveTo(cx - archR, sillY);
+  ctx.lineTo(cx - archR, springY);
+  ctx.arc(cx, springY, archR, Math.PI, 0, false);
+  ctx.lineTo(cx + archR, sillY);
+  ctx.closePath();
+  ctx.fill();
+
+  // 2. Subtle inner coping catchlight strictly nested inside the recessed niche (wallTrimStrong@0.30).
+  const minArchSep = Math.max(0.16, archR * 0.12);
+  const innerArchR = archR - halfS - halfC - minArchSep;
+  const sillAvail = cheekH - halfS;
+  if (innerArchR > halfC + 0.1) {
+    ctx.strokeStyle = withAlpha(p.wallTrimStrong, 0.3);
+    ctx.lineWidth = catchW;
+    ctx.beginPath();
+    ctx.moveTo(cx - innerArchR, springY);
+    ctx.arc(cx, springY, innerArchR, Math.PI, 0, false);
+    if (sillAvail >= catchW + 0.36) {
+      const sillGap = Math.min(0.45, (sillAvail - catchW) * 0.45);
+      const sillCatchY = sillY - halfS - halfC - sillGap;
+      ctx.moveTo(cx - innerArchR, sillCatchY);
+      ctx.lineTo(cx + innerArchR, sillCatchY);
+    }
+    ctx.stroke();
+  }
+
+  // 3. Carved dark arched lantern-niche frame + flanking stepped stone jamb notches (wallShadowInk@0.72).
+  ctx.strokeStyle = withAlpha(p.wallShadowInk, 0.72);
+  ctx.lineWidth = strokeW;
+  ctx.beginPath();
+
+  // Left stepped stone jamb pier + mid-course stone notch.
+  ctx.moveTo(x0 + jambArm, y0);
+  ctx.lineTo(x0, y0);
+  ctx.lineTo(x0, y1);
+  ctx.lineTo(x0 + jambArm, y1);
+  ctx.moveTo(x0, midY);
+  ctx.lineTo(x0 + jambMidArm, midY);
+
+  // Right stepped stone jamb pier + mid-course stone notch.
+  ctx.moveTo(x1 - jambArm, y0);
+  ctx.lineTo(x1, y0);
+  ctx.lineTo(x1, y1);
+  ctx.lineTo(x1 - jambArm, y1);
+  ctx.moveTo(x1, midY);
+  ctx.lineTo(x1 - jambMidArm, midY);
+
+  // Central carved recessed arched lantern-niche frame.
+  ctx.moveTo(cx - archR, sillY);
+  ctx.lineTo(cx - archR, springY);
+  ctx.arc(cx, springY, archR, Math.PI, 0, false);
+  ctx.lineTo(cx + archR, sillY);
+  ctx.closePath();
+  ctx.stroke();
+}
+
+/**
+ * Draws floor-specific carved architectural relief onto the top wall coping cap across all 5 floors.
+ * All 10 variants (Floors 1–5 x variant 0 | 1) are mutually distinct even in pure 1-bit grayscale.
  */
 export function drawThemedWallCapRelief(
   ctx: CanvasRenderingContext2D,
@@ -6079,6 +6187,13 @@ export function drawThemedWallCapRelief(
   const offset = 0.8 * scale;
   const prevLineCap = ctx.lineCap;
   const prevLineJoin = ctx.lineJoin;
+
+  if (theme.motif === 'flagstone' && variant !== 0) {
+    drawCourtyardWallCapNicheRelief(ctx, p, rx, ry, rw, rh, scale, grooveW);
+    ctx.lineCap = prevLineCap;
+    ctx.lineJoin = prevLineJoin;
+    return;
+  }
 
   ctx.lineCap = 'square';
   ctx.lineJoin = 'miter';

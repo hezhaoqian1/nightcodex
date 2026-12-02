@@ -20161,3 +20161,754 @@ describe('Round 5.7: 3F 镇碑古庭 corridor 3-variant ceremonial causeway', ()
     expect(fnBody).not.toMatch(/#[0-9a-fA-F]{3,8}\b/);
   });
 });
+
+// =============================================================================
+// 21. Round 5.5E: 1F 残灯外庭 (Courtyard) Wall Coping Cap Variant=1
+//     Recessed Lantern-Niche Parapet Arch Relief (残灯壁龛拱券)
+// =============================================================================
+
+describe('Round 5.5E: 1F 残灯外庭 wall-cap variant=1 recessed lantern-niche arch relief', () => {
+  interface ExactSeg1F {
+    readonly x0: number;
+    readonly y0: number;
+    readonly x1: number;
+    readonly y1: number;
+    readonly lineWidth: number;
+    readonly lineCap: CanvasLineCap;
+    readonly lineJoin: CanvasLineJoin;
+    readonly style: string;
+  }
+
+  interface ExactArc1F {
+    readonly cx: number;
+    readonly cy: number;
+    readonly r: number;
+    readonly start: number;
+    readonly end: number;
+    readonly ccw: boolean;
+    readonly lineWidth: number;
+    readonly lineCap: CanvasLineCap;
+    readonly lineJoin: CanvasLineJoin;
+    readonly style: string;
+    readonly mode: 'fill' | 'stroke';
+    readonly arrivalPt: readonly [number, number] | null;
+  }
+
+  interface ExactPolyPt1F {
+    readonly x: number;
+    readonly y: number;
+    readonly style: string;
+  }
+
+  interface ExactWallCapRecorder {
+    readonly ctx: CanvasRenderingContext2D;
+    readonly segs: ExactSeg1F[];
+    readonly arcs: ExactArc1F[];
+    readonly fillPts: ExactPolyPt1F[];
+    readonly fillCount: () => number;
+    readonly strokeCount: () => number;
+    readonly styles: string[];
+    readonly hasSetLineDash: () => boolean;
+    readonly getSaveDepth: () => number;
+    readonly sig: () => string;
+  }
+
+  function requirePresent<T>(value: T | undefined | null, label: string): T {
+    if (value === undefined || value === null) {
+      throw new Error(`Expected defined value for ${label}`);
+    }
+    return value;
+  }
+
+  function createExactWallCapRecorder(): ExactWallCapRecorder {
+    const segs: ExactSeg1F[] = [];
+    const arcs: ExactArc1F[] = [];
+    const fillPts: ExactPolyPt1F[] = [];
+    const styles: string[] = [];
+    const sigParts: string[] = [];
+    let fills = 0;
+    let strokes = 0;
+    let usedLineDash = false;
+    let saveDepth = 0;
+
+    let fillStyle = '';
+    let strokeStyle = '';
+    let lineWidth = 1;
+    let lineCap: CanvasLineCap = 'butt';
+    let lineJoin: CanvasLineJoin = 'miter';
+    let globalAlpha = 1;
+
+    interface PendingArc {
+      readonly cx: number;
+      readonly cy: number;
+      readonly r: number;
+      readonly start: number;
+      readonly end: number;
+      readonly ccw: boolean;
+      readonly arrivalPt: readonly [number, number] | null;
+    }
+
+    let pendingSegs: Array<readonly [number, number, number, number]> = [];
+    let pendingArcs: PendingArc[] = [];
+    let pendingPts: Array<readonly [number, number]> = [];
+    let subStart: readonly [number, number] | null = null;
+    let curPt: readonly [number, number] | null = null;
+
+    const ctx = {
+      get fillStyle() {
+        return fillStyle;
+      },
+      set fillStyle(v: string) {
+        fillStyle = v;
+      },
+      get strokeStyle() {
+        return strokeStyle;
+      },
+      set strokeStyle(v: string) {
+        strokeStyle = v;
+      },
+      get lineWidth() {
+        return lineWidth;
+      },
+      set lineWidth(v: number) {
+        lineWidth = v;
+      },
+      get lineCap() {
+        return lineCap;
+      },
+      set lineCap(v: CanvasLineCap) {
+        lineCap = v;
+      },
+      get lineJoin() {
+        return lineJoin;
+      },
+      set lineJoin(v: CanvasLineJoin) {
+        lineJoin = v;
+      },
+      get globalAlpha() {
+        return globalAlpha;
+      },
+      set globalAlpha(v: number) {
+        globalAlpha = v;
+      },
+      save(): void {
+        saveDepth += 1;
+        sigParts.push('save');
+      },
+      restore(): void {
+        saveDepth -= 1;
+        sigParts.push('restore');
+      },
+      beginPath(): void {
+        pendingSegs = [];
+        pendingArcs = [];
+        pendingPts = [];
+        subStart = null;
+        curPt = null;
+        sigParts.push('beginPath');
+      },
+      moveTo(x: number, y: number): void {
+        subStart = [x, y];
+        curPt = [x, y];
+        pendingPts.push([x, y]);
+        sigParts.push(`M(${x.toFixed(4)},${y.toFixed(4)})`);
+      },
+      lineTo(x: number, y: number): void {
+        if (curPt !== null) {
+          pendingSegs.push([curPt[0], curPt[1], x, y]);
+        } else {
+          subStart = [x, y];
+        }
+        curPt = [x, y];
+        pendingPts.push([x, y]);
+        sigParts.push(`L(${x.toFixed(4)},${y.toFixed(4)})`);
+      },
+      rect(x: number, y: number, w: number, h: number): void {
+        pendingPts.push([x, y], [x + w, y], [x + w, y + h], [x, y + h]);
+        pendingSegs.push(
+          [x, y, x + w, y],
+          [x + w, y, x + w, y + h],
+          [x + w, y + h, x, y + h],
+          [x, y + h, x, y],
+        );
+        subStart = [x, y];
+        curPt = [x, y];
+        sigParts.push(`R(${x.toFixed(4)},${y.toFixed(4)},${w.toFixed(4)},${h.toFixed(4)})`);
+      },
+      arc(cx: number, cy: number, r: number, start: number, end: number, ccw = false): void {
+        const sx = cx + r * Math.cos(start);
+        const sy = cy + r * Math.sin(start);
+        const ex = cx + r * Math.cos(end);
+        const ey = cy + r * Math.sin(end);
+        const arrivalPt = curPt;
+        if (subStart === null) {
+          subStart = [sx, sy];
+        }
+        pendingArcs.push({ cx, cy, r, start, end, ccw, arrivalPt });
+        pendingPts.push([sx, sy], [ex, ey]);
+        curPt = [ex, ey];
+        sigParts.push(`A(${cx.toFixed(4)},${cy.toFixed(4)},${r.toFixed(4)},${start.toFixed(4)},${end.toFixed(4)},${ccw ? 1 : 0})`);
+      },
+      closePath(): void {
+        if (curPt !== null && subStart !== null) {
+          if (Math.hypot(curPt[0] - subStart[0], curPt[1] - subStart[1]) > 1e-6) {
+            pendingSegs.push([curPt[0], curPt[1], subStart[0], subStart[1]]);
+          }
+          curPt = subStart;
+        }
+        sigParts.push('Z');
+      },
+      fill(): void {
+        fills += 1;
+        styles.push(fillStyle);
+        for (const pt of pendingPts) {
+          fillPts.push({ x: pt[0], y: pt[1], style: fillStyle });
+        }
+        for (const a of pendingArcs) {
+          arcs.push({
+            ...a,
+            lineWidth: 0,
+            lineCap,
+            lineJoin,
+            style: fillStyle,
+            mode: 'fill',
+          });
+        }
+        sigParts.push(`fill(${fillStyle})`);
+      },
+      stroke(): void {
+        strokes += 1;
+        styles.push(strokeStyle);
+        for (const [x0, y0, x1, y1] of pendingSegs) {
+          segs.push({ x0, y0, x1, y1, lineWidth, lineCap, lineJoin, style: strokeStyle });
+        }
+        for (const a of pendingArcs) {
+          arcs.push({
+            ...a,
+            lineWidth,
+            lineCap,
+            lineJoin,
+            style: strokeStyle,
+            mode: 'stroke',
+          });
+        }
+        sigParts.push(`stroke(${strokeStyle},${lineWidth.toFixed(4)},${lineCap},${lineJoin})`);
+      },
+      fillRect(): void {
+        fills += 1;
+        styles.push(fillStyle);
+        sigParts.push('fillRect');
+      },
+      strokeRect(): void {
+        strokes += 1;
+        styles.push(strokeStyle);
+        sigParts.push('strokeRect');
+      },
+      setLineDash(): void {
+        usedLineDash = true;
+        sigParts.push('setLineDash');
+      },
+    } as unknown as CanvasRenderingContext2D;
+
+    return {
+      ctx,
+      segs,
+      arcs,
+      fillPts,
+      fillCount: () => fills,
+      strokeCount: () => strokes,
+      styles,
+      hasSetLineDash: () => usedLineDash,
+      getSaveDepth: () => saveDepth,
+      sig: () => sigParts.join('|'),
+    };
+  }
+
+  it('distinguishes Floor 1 variant=1 recessed lantern-niche parapet arch from variant=0 in pure geometry, preserves variant=0 bit-identically, achieves 10 mutually distinct wall-cap reliefs across Floors 1-5 x {0,1}, and handles non-binary/degenerate inputs cleanly', () => {
+    const theme1 = FLOOR_THEMES[1];
+    const p1 = theme1.palette;
+    const nicheFillStyle = withAlpha(p1.wallShadowInk, 0.42);
+    const catchlightStyle = withAlpha(p1.wallTrimStrong, 0.3);
+    const grooveStyle = withAlpha(p1.wallShadowInk, 0.72);
+
+    const rec0 = createRecordingCtx();
+    const rec1 = createRecordingCtx();
+    const rec1Repeat = createRecordingCtx();
+    drawThemedWallCapRelief(rec0.ctx, theme1, 0, 0, 48, 48 * 0.68, 1, 0);
+    drawThemedWallCapRelief(rec1.ctx, theme1, 0, 0, 48, 48 * 0.68, 1, 1);
+    drawThemedWallCapRelief(rec1Repeat.ctx, theme1, 0, 0, 48, 48 * 0.68, 1, 1);
+
+    expect(rec0.getSaveDepth()).toBe(0);
+    expect(rec1.getSaveDepth()).toBe(0);
+    expect(rec1.ops).toEqual(rec1Repeat.ops);
+
+    // 1. Floor 1 variant=0 stays 100% bit-identical to the baseline 2-pass rectangular parapet frame.
+    expect(rec0.styles).toEqual([catchlightStyle, grooveStyle]);
+    expect(rec0.counts.fill).toBe(0);
+    expect(rec0.counts.stroke).toBe(2);
+    expect(rec0.ops.filter((o) => o.op === 'rect').length).toBe(2);
+    expect(rec0.ops.filter((o) => o.op === 'arc').length).toBe(0);
+
+    // 2. Floor 1 variant=1 emits a distinct recessed arched lantern-niche silhouette in pure geometry.
+    const geom0 = rec0.ops.map((o) => o.geometry).join('|');
+    const geom1 = rec1.ops.map((o) => o.geometry).join('|');
+    expect(geom1, '1F variant=1 pure geometry must differ from variant=0').not.toBe(geom0);
+    expect(rec1.styles).toEqual([nicheFillStyle, catchlightStyle, grooveStyle]);
+    expect(rec1.counts.fill).toBe(1);
+    expect(rec1.counts.stroke).toBe(2);
+
+    // 3. Structural anatomy check on Floor 1 variant=1 at 48px:
+    //    1 recessed arched backing fill + 1 inner vault arch & 1 inner hearth-sill catchlight
+    //    + 1 outer carved vault arch & 11 segments (2 stepped stone jamb piers x 4 segs + 2 cheek walls + 1 sill).
+    const exact1 = createExactWallCapRecorder();
+    drawThemedWallCapRelief(exact1.ctx, theme1, 0, 0, 48, 48 * 0.68, 1, 1);
+    expect(exact1.getSaveDepth()).toBe(0);
+    expect(exact1.fillCount()).toBe(1);
+    expect(exact1.strokeCount()).toBe(2);
+    const fillArcs = exact1.arcs.filter((a) => a.mode === 'fill' && a.style === nicheFillStyle);
+    const catchArcs = exact1.arcs.filter((a) => a.mode === 'stroke' && a.style === catchlightStyle);
+    const catchSegs = exact1.segs.filter((s) => s.style === catchlightStyle);
+    const darkArcs = exact1.arcs.filter((a) => a.mode === 'stroke' && a.style === grooveStyle);
+    const darkSegs = exact1.segs.filter((s) => s.style === grooveStyle);
+
+    expect(fillArcs.length, '1F v1 must fill 1 recessed arched lantern-niche backing').toBe(1);
+    expect(catchArcs.length, '1F v1 must stroke 1 nested inner coping vault catchlight arch').toBe(1);
+    expect(catchSegs.length, '1F v1 must stroke 1 inner hearth-sill catchlight bar').toBe(1);
+    expect(darkArcs.length, '1F v1 must stroke 1 outer carved lantern-niche vault arch').toBe(1);
+    expect(darkSegs.length, '1F v1 must stroke 2 stepped stone jamb piers (8 segs) + 2 niche cheek walls + 1 flat sill').toBe(11);
+
+    // 4. Non-binary variant inputs (-1, 2, NaN) on Floor 1 resolve deterministically to variant=1.
+    for (const nbVariant of [-1, 2, Number.NaN] as const) {
+      const nbRec = createRecordingCtx();
+      drawThemedWallCapRelief(nbRec.ctx, theme1, 0, 0, 48, 48 * 0.68, 1, nbVariant);
+      expect(nbRec.getSaveDepth()).toBe(0);
+      expect(nbRec.ops, `1F non-binary variant=${nbVariant} must match variant=1`).toEqual(rec1.ops);
+    }
+
+    // 5. ALL 10 themed wall-cap reliefs across ALL 5 FLOORS (1..5) x {0, 1} are mutually distinct in 1-bit grayscale!
+    const allTenReliefGeoms = new Map<string, string>();
+    for (const floor of [1, 2, 3, 4, 5] as const) {
+      for (const variant of [0, 1] as const) {
+        const rec = createRecordingCtx();
+        drawThemedWallCapRelief(rec.ctx, FLOOR_THEMES[floor], 0, 0, 48, 32, 1, variant);
+        expect(rec.getSaveDepth()).toBe(0);
+        const geomSig = rec.ops.map((o) => o.geometry).join('|');
+        allTenReliefGeoms.set(`${floor}F:v${variant}`, geomSig);
+      }
+    }
+    const uniqueTen = new Set(allTenReliefGeoms.values());
+    expect(uniqueTen.size, 'All 10 wall-cap reliefs across Floors 1-5 x {0,1} must be mutually distinct in pure geometry').toBe(10);
+
+    // Specifically verify 1F variant=1 differs from every other floor's variant=1.
+    const f1v1Geom = requirePresent(allTenReliefGeoms.get('1F:v1'), '1F:v1');
+    for (const floor of [2, 3, 4, 5] as const) {
+      expect(f1v1Geom, `1F v1 must differ from ${floor}F v1`).not.toBe(allTenReliefGeoms.get(`${floor}F:v1`));
+    }
+
+    // 6. Degenerate / non-finite / tiny coping cap inputs (including size=12, capH=6 -> rh=3.36 < 4) safely no-op.
+    for (const variant of [0, 1] as const) {
+      for (const [sz, capH, scale] of [
+        [0, 32, 1],
+        [48, 0, 1],
+        [48, 32, 0],
+        [-48, 32, 1],
+        [48, -32, 1],
+        [48, 32, -1],
+        [12, 6, 12 / 48], // rh = 3.36 < 4 -> cleanly no-ops
+        [8, 5, 8 / 48], // rw = 5.44 < 6, rh = 2.8 < 4
+        [Number.NaN, 32, 1],
+        [Number.POSITIVE_INFINITY, 32, 1],
+      ] as const) {
+        const degRec = createRecordingCtx();
+        drawThemedWallCapRelief(degRec.ctx, theme1, 0, 0, sz, capH, scale, variant);
+        expect(degRec.ops.length).toBe(0);
+        expect(degRec.getSaveDepth()).toBe(0);
+      }
+    }
+  });
+
+  it('strictly bounds ALL 1F variant=1 painted fills & strokes (including lineWidth*0.5) inside [rx,rx+rw]x[ry,ry+rh] with positive internal clearances across 12..64px, extreme aspect ratios, negative origins & polluted lineCap/lineJoin', () => {
+    const theme1 = FLOOR_THEMES[1];
+    const p1 = theme1.palette;
+    const nicheFillStyle = withAlpha(p1.wallShadowInk, 0.42);
+    const catchlightStyle = withAlpha(p1.wallTrimStrong, 0.3);
+    const grooveStyle = withAlpha(p1.wallShadowInk, 0.72);
+    const eps = 1e-6;
+
+    const testCases: readonly { readonly label: string; readonly sz: number; readonly capH: number; readonly scale: number }[] = [
+      { label: '12px', sz: 12, capH: 12 * 0.68, scale: 12 / 48 },
+      { label: '16px', sz: 16, capH: 16 * 0.68, scale: 16 / 48 },
+      { label: '24px', sz: 24, capH: 24 * 0.68, scale: 24 / 48 },
+      { label: '40px', sz: 40, capH: 40 * 0.68, scale: 40 / 48 },
+      { label: '48px', sz: 48, capH: 48 * 0.68, scale: 1 },
+      { label: '64px', sz: 64, capH: 64 * 0.68, scale: 64 / 48 },
+      { label: 'box(12x6)', sz: 12 / 0.68, capH: 6 / 0.56, scale: 12 / 0.68 / 48 },
+      { label: 'box(64x14)', sz: 64 / 0.68, capH: 14 / 0.56, scale: 64 / 48 },
+      { label: 'cap(64x14)', sz: 64, capH: 14, scale: 64 / 48 },
+      { label: 'box(20x20)', sz: 20 / 0.68, capH: 20 / 0.56, scale: 20 / 0.68 / 48 },
+      { label: 'cap(20x20)', sz: 20, capH: 20, scale: 20 / 48 },
+      { label: 'min-thresh(6x4)', sz: 6.01 / 0.68, capH: 4.01 / 0.56, scale: 10 / 48 },
+      { label: 'wide(40x4)', sz: 40.01 / 0.68, capH: 4.01 / 0.56, scale: 1 },
+      { label: 'tall(6x40)', sz: 6.01 / 0.68, capH: 40.01 / 0.56, scale: 1 },
+      { label: 'high-scale-min(6x4@2x)', sz: 6.01 / 0.68, capH: 4.01 / 0.56, scale: 2 },
+    ];
+    const origins: readonly (readonly [number, number])[] = [
+      [0, 0],
+      [-48, -32],
+    ];
+    const pollutedStates: readonly (readonly [CanvasLineCap, CanvasLineJoin])[] = [
+      ['butt', 'miter'],
+      ['round', 'bevel'],
+      ['square', 'round'],
+    ];
+
+    for (const tc of testCases) {
+      const { label, sz, capH, scale } = tc;
+      const padX = sz * 0.16;
+      const padY = capH * 0.22;
+      const rw = sz - padX * 2;
+      const rh = capH - padY * 2;
+
+      for (const [ox, oy] of origins) {
+        const rx = ox + padX;
+        const ry = oy + padY;
+        let baselineSig: string | null = null;
+
+        for (const [initCap, initJoin] of pollutedStates) {
+          const rec = createExactWallCapRecorder();
+          rec.ctx.lineCap = initCap;
+          rec.ctx.lineJoin = initJoin;
+
+          drawThemedWallCapRelief(rec.ctx, theme1, ox, oy, sz, capH, scale, 1);
+
+          // Save depth, caller lineCap/lineJoin restoration, zero setLineDash, polluted state parity.
+          expect(rec.getSaveDepth()).toBe(0);
+          expect(rec.hasSetLineDash()).toBe(false);
+          expect(rec.ctx.lineCap, `1F v1 @${label} restores caller lineCap=${initCap}`).toBe(initCap);
+          expect(rec.ctx.lineJoin, `1F v1 @${label} restores caller lineJoin=${initJoin}`).toBe(initJoin);
+          const curSig = rec.sig();
+          if (baselineSig === null) {
+            baselineSig = curSig;
+          } else {
+            expect(curSig, `1F v1 @${label} polluted (${initCap}/${initJoin}) matches clean ops`).toBe(baselineSig);
+          }
+
+          if (initCap !== 'butt') continue;
+
+          // Every stroked primitive must use insulated lineCap='butt' & lineJoin='miter'.
+          expect(rec.segs.length, `1F v1 @${label} emits strokes`).toBeGreaterThan(0);
+          for (const s of rec.segs) {
+            expect(s.lineCap, `1F v1 @${label} seg uses lineCap='butt'`).toBe('butt');
+            expect(s.lineJoin, `1F v1 @${label} seg uses lineJoin='miter'`).toBe('miter');
+            expect(Number.isFinite(s.x0) && Number.isFinite(s.y0) && Number.isFinite(s.x1) && Number.isFinite(s.y1)).toBe(true);
+            const dx = s.x1 - s.x0;
+            const dy = s.y1 - s.y0;
+            const len = Math.hypot(dx, dy);
+            if (len <= 1e-9) continue;
+            const hw = s.lineWidth * 0.5;
+            const nx = (-dy / len) * hw;
+            const ny = (dx / len) * hw;
+            for (const [px, py] of [
+              [s.x0 + nx, s.y0 + ny],
+              [s.x0 - nx, s.y0 - ny],
+              [s.x1 + nx, s.y1 + ny],
+              [s.x1 - nx, s.y1 - ny],
+            ] as const) {
+              expect(px, `1F v1 @${label} painted seg x=${px.toFixed(4)} >= rx=${rx.toFixed(4)}`).toBeGreaterThanOrEqual(rx - eps);
+              expect(px, `1F v1 @${label} painted seg x=${px.toFixed(4)} <= rx+rw=${(rx + rw).toFixed(4)}`).toBeLessThanOrEqual(rx + rw + eps);
+              expect(py, `1F v1 @${label} painted seg y=${py.toFixed(4)} >= ry=${ry.toFixed(4)}`).toBeGreaterThanOrEqual(ry - eps);
+              expect(py, `1F v1 @${label} painted seg y=${py.toFixed(4)} <= ry+rh=${(ry + rh).toFixed(4)}`).toBeLessThanOrEqual(ry + rh + eps);
+            }
+          }
+
+          // Every filled point strictly inside [rx, rx+rw] x [ry, ry+rh].
+          expect(rec.fillPts.length, `1F v1 @${label} emits recessed niche fill`).toBeGreaterThan(0);
+          for (const pt of rec.fillPts) {
+            expect(pt.x, `1F v1 @${label} fill pt x >= rx`).toBeGreaterThanOrEqual(rx - eps);
+            expect(pt.x, `1F v1 @${label} fill pt x <= rx+rw`).toBeLessThanOrEqual(rx + rw + eps);
+            expect(pt.y, `1F v1 @${label} fill pt y >= ry`).toBeGreaterThanOrEqual(ry - eps);
+            expect(pt.y, `1F v1 @${label} fill pt y <= ry+rh`).toBeLessThanOrEqual(ry + rh + eps);
+          }
+
+          // Every filled & stroked arc (including lineWidth*0.5 and continuous arrivalPt -> zero stray chord!) strictly inside [rx, rx+rw] x [ry, ry+rh].
+          for (const a of rec.arcs) {
+            const hw = a.mode === 'stroke' ? a.lineWidth * 0.5 : 0;
+            if (a.mode === 'stroke') {
+              expect(a.lineCap, `1F v1 @${label} arc uses lineCap='butt'`).toBe('butt');
+              expect(a.lineJoin, `1F v1 @${label} arc uses lineJoin='miter'`).toBe('miter');
+            }
+            const arrival = requirePresent(a.arrivalPt, `1F v1 @${label} arc arrival point`);
+            const startX = a.cx + a.r * Math.cos(a.start);
+            const startY = a.cy + a.r * Math.sin(a.start);
+            expect(Math.hypot(arrival[0] - startX, arrival[1] - startY), `1F v1 @${label} arc zero stray chord`).toBeLessThanOrEqual(1e-5);
+
+            // Upper semicircle [PI -> 0, ccw=false]: exact X bounds [cx - r - hw, cx + r + hw], Y bounds [cy - r - hw, cy].
+            expect(a.cx - a.r - hw, `1F v1 @${label} arc left >= rx`).toBeGreaterThanOrEqual(rx - eps);
+            expect(a.cx + a.r + hw, `1F v1 @${label} arc right <= rx+rw`).toBeLessThanOrEqual(rx + rw + eps);
+            expect(a.cy - a.r - hw, `1F v1 @${label} arc crown >= ry`).toBeGreaterThanOrEqual(ry - eps);
+            expect(a.cy, `1F v1 @${label} arc springY <= ry+rh`).toBeLessThanOrEqual(ry + rh + eps);
+          }
+
+          // Exact positive internal clearances across ALL sizes & extreme aspect ratios:
+          const darkArc = requirePresent(
+            rec.arcs.find((a) => a.mode === 'stroke' && a.style === grooveStyle),
+            `1F v1 @${label} dark outer arch`,
+          );
+          const catchArc = requirePresent(
+            rec.arcs.find((a) => a.mode === 'stroke' && a.style === catchlightStyle),
+            `1F v1 @${label} inner catchlight arch`,
+          );
+          const sillCatchBar = requirePresent(
+            rec.segs.find((s) => s.style === catchlightStyle),
+            `1F v1 @${label} inner hearth-sill catchlight bar`,
+          );
+          const darkSegs = rec.segs.filter((s) => s.style === grooveStyle);
+          const fillArc = requirePresent(
+            rec.arcs.find((a) => a.mode === 'fill' && a.style === nicheFillStyle),
+            `1F v1 @${label} niche fill arch`,
+          );
+          expect(Math.abs(fillArc.r - darkArc.r)).toBeLessThanOrEqual(eps);
+
+          const halfS = darkArc.lineWidth * 0.5;
+          const halfC = catchArc.lineWidth * 0.5;
+
+          // 1. Outer arch inner edge -> nested inner catchlight arch outer edge > 0.15px.
+          const archRadialGap = (darkArc.r - halfS) - (catchArc.r + halfC);
+          expect(archRadialGap, `1F v1 @${label} outer-to-inner arch gap=${archRadialGap.toFixed(3)} > 0.15`).toBeGreaterThan(0.15);
+
+          // 2. Inner catchlight arch interior opening width > 0.3px.
+          const innerOpeningW = catchArc.r * 2 - catchArc.lineWidth;
+          expect(innerOpeningW, `1F v1 @${label} inner catchlight opening=${innerOpeningW.toFixed(3)} > 0.3`).toBeGreaterThan(0.3);
+
+          // 3. Left & right stepped jamb arm tips clear niche outer cheek edges > 0.3px (and >= 2px at 48px).
+          const leftJambArms = darkSegs.filter(
+            (s) => Math.abs(s.y0 - s.y1) < 1e-6 && Math.min(s.x0, s.x1) < rx + halfS + 1e-5,
+          );
+          const rightJambArms = darkSegs.filter(
+            (s) => Math.abs(s.y0 - s.y1) < 1e-6 && Math.max(s.x0, s.x1) > rx + rw - halfS - 1e-5,
+          );
+          expect(leftJambArms.length, `1F v1 @${label} left stepped jamb has top/mid/bottom arms`).toBe(3);
+          expect(rightJambArms.length, `1F v1 @${label} right stepped jamb has top/mid/bottom arms`).toBe(3);
+
+          const maxLeftTipX = Math.max(...leftJambArms.map((s) => Math.max(s.x0, s.x1)));
+          const minRightTipX = Math.min(...rightJambArms.map((s) => Math.min(s.x0, s.x1)));
+          const leftJambGap = (darkArc.cx - darkArc.r - halfS) - maxLeftTipX;
+          const rightJambGap = minRightTipX - (darkArc.cx + darkArc.r + halfS);
+          expect(leftJambGap, `1F v1 @${label} left jamb clears niche cheek=${leftJambGap.toFixed(3)} > 0.3`).toBeGreaterThan(0.3);
+          expect(rightJambGap, `1F v1 @${label} right jamb clears niche cheek=${rightJambGap.toFixed(3)} > 0.3`).toBeGreaterThan(0.3);
+          if (label === '48px') {
+            expect(leftJambGap, '1F v1 @48px left jamb gap >= 2.0px').toBeGreaterThanOrEqual(2.0);
+            expect(rightJambGap, '1F v1 @48px right jamb gap >= 2.0px').toBeGreaterThanOrEqual(2.0);
+          }
+
+          // 4. Stepped jamb vertical gaps (top arm -> mid notch -> bottom arm) > 0.8px, and mid notch visibly protrudes past jamb inner edge.
+          const leftSortedY = [...leftJambArms].sort((a, b) => a.y0 - b.y0);
+          const topArm = requirePresent(leftSortedY[0], `1F v1 @${label} topArm`);
+          const midArm = requirePresent(leftSortedY[1], `1F v1 @${label} midArm`);
+          const botArm = requirePresent(leftSortedY[2], `1F v1 @${label} botArm`);
+          expect((midArm.y0 - halfS) - (topArm.y0 + halfS), `1F v1 @${label} jamb upper vertical clearance > 0.8`).toBeGreaterThan(0.8);
+          expect((botArm.y0 - halfS) - (midArm.y0 + halfS), `1F v1 @${label} jamb lower vertical clearance > 0.8`).toBeGreaterThan(0.8);
+          expect(Math.max(midArm.x0, midArm.x1) - (rx + darkArc.lineWidth), `1F v1 @${label} mid jamb notch protrudes > 0.15`).toBeGreaterThan(0.15);
+
+          // 5. Inner hearth-sill catchlight bar clears inner arch springY, dark bottom sill & both niche cheek walls.
+          const darkSill = requirePresent(
+            darkSegs.find(
+              (s) =>
+                Math.abs(s.y0 - s.y1) < 1e-6 &&
+                Math.abs(Math.min(s.x0, s.x1) - (darkArc.cx - darkArc.r)) < 1e-4 &&
+                Math.abs(Math.max(s.x0, s.x1) - (darkArc.cx + darkArc.r)) < 1e-4,
+            ),
+            `1F v1 @${label} dark bottom niche sill`,
+          );
+          expect((sillCatchBar.y0 - halfC) - catchArc.cy, `1F v1 @${label} hearth-sill catchlight clears inner arch springY > 0.15`).toBeGreaterThan(0.15);
+          expect((darkSill.y0 - halfS) - (sillCatchBar.y0 + halfC), `1F v1 @${label} hearth-sill catchlight clears dark sill > 0.15`).toBeGreaterThan(0.15);
+          expect(Math.min(sillCatchBar.x0, sillCatchBar.x1) - (darkArc.cx - darkArc.r + halfS), `1F v1 @${label} hearth-sill clears left cheek > 0.3`).toBeGreaterThan(0.3);
+          expect((darkArc.cx + darkArc.r - halfS) - Math.max(sillCatchBar.x0, sillCatchBar.x1), `1F v1 @${label} hearth-sill clears right cheek > 0.3`).toBeGreaterThan(0.3);
+        }
+      }
+    }
+  });
+
+  it('preserves floor: undefined === floor: 1 bit-identically and exercises both variant=0 and variant=1 across real 1F wall tiles in drawDungeonTile', () => {
+    // 1. Direct drawThemedWallCapRelief parity: getFloorTheme(undefined) === getFloorTheme(1) on both variants.
+    for (const variant of [0, 1] as const) {
+      const recUndef = createRecordingCtx();
+      const recF1 = createRecordingCtx();
+      drawThemedWallCapRelief(recUndef.ctx, getFloorTheme(undefined), 0, 0, 48, 48 * 0.68, 1, variant);
+      drawThemedWallCapRelief(recF1.ctx, getFloorTheme(1), 0, 0, 48, 48 * 0.68, 1, variant);
+      expect(recUndef.getSaveDepth()).toBe(0);
+      expect(recF1.getSaveDepth()).toBe(0);
+      expect(recUndef.ops).toEqual(recF1.ops);
+    }
+
+    // 2. Across 24 real 1F wall tiles in drawDungeonTile:
+    //    - floor: undefined === floor: 1 stays 100% bit-identical on every single tile,
+    //    - BOTH variant=0 (alcove bgElevated@0.42 + borderStrong@0.36) and variant=1 (stepped key-grooves borderStrong@0.32 + inkDeep@0.64) are actively exercised!
+    const v0MarkerStyle = withAlpha(PALETTE.bgElevated, 0.42);
+    const v1MarkerStyle = withAlpha(PALETTE.inkDeep, 0.64);
+    let sawWallV0 = 0;
+    let sawWallV1 = 0;
+
+    for (let gx = 0; gx < 24; gx += 1) {
+      const recUndef = createRecordingCtx();
+      const recF1 = createRecordingCtx();
+      drawDungeonTile(
+        recUndef.ctx,
+        { gridX: gx, gridY: 2, walkable: false, fog: 'visible', marker: 'none', hasLantern: false },
+        0,
+        0,
+        48,
+        0,
+      );
+      drawDungeonTile(
+        recF1.ctx,
+        { floor: 1, gridX: gx, gridY: 2, walkable: false, fog: 'visible', marker: 'none', hasLantern: false },
+        0,
+        0,
+        48,
+        0,
+      );
+      expect(recUndef.getSaveDepth()).toBe(0);
+      expect(recF1.getSaveDepth()).toBe(0);
+      expect(recF1.ops, `1F wall (${gx},2): floor: undefined === floor: 1`).toEqual(recUndef.ops);
+
+      if (recF1.styles.includes(v0MarkerStyle)) sawWallV0 += 1;
+      else if (recF1.styles.includes(v1MarkerStyle)) sawWallV1 += 1;
+    }
+
+    expect(sawWallV0, '1F real walls must exercise variant=0 relief (>= 2 tiles)').toBeGreaterThanOrEqual(2);
+    expect(sawWallV1, '1F real walls must exercise variant=1 relief (>= 2 tiles)').toBeGreaterThanOrEqual(2);
+  });
+
+  it('enforces WCAG 2.1 AA & Machado P/D/T CVD contrast (L < wallRimColor), bounded WITH_ALPHA_CACHE (0 new keys, 0 churn), and zero-allocation static hygiene', () => {
+    const p1 = FLOOR_THEMES[1].palette;
+    const capRgb = hexToRgb(p1.wallCap);
+    const capLum = rgbLuminance(capRgb.r, capRgb.g, capRgb.b);
+    const rimLum = relativeLuminance(p1.wallRimColor);
+    const blendOverRgb = (
+      fgHex: string,
+      bg: { readonly r: number; readonly g: number; readonly b: number },
+      a: number,
+    ) => {
+      const fg = hexToRgb(fgHex);
+      return { r: fg.r * a + bg.r * (1 - a), g: fg.g * a + bg.g * (1 - a), b: fg.b * a + bg.b * (1 - a) };
+    };
+
+    const nicheBackingRgb = blendOverRgb(p1.wallShadowInk, capRgb, 0.42);
+    const grooveRgb = blendOverRgb(p1.wallShadowInk, capRgb, 0.72);
+    const catchOnNicheRgb = blendOverRgb(p1.wallTrimStrong, nicheBackingRgb, 0.3);
+    const catchOnCapRgb = blendOverRgb(p1.wallTrimStrong, capRgb, 0.3);
+
+    const nicheLum = rgbLuminance(nicheBackingRgb.r, nicheBackingRgb.g, nicheBackingRgb.b);
+    const grooveLum = rgbLuminance(grooveRgb.r, grooveRgb.g, grooveRgb.b);
+    const catchOnNicheLum = rgbLuminance(catchOnNicheRgb.r, catchOnNicheRgb.g, catchOnNicheRgb.b);
+    const catchOnCapLum = rgbLuminance(catchOnCapRgb.r, catchOnCapRgb.g, catchOnCapRgb.b);
+
+    // Monotonic visual hierarchy: carved groove < recessed niche backing < wallCap < inner catchlight << wallRimColor!
+    expect(grooveLum, 'carved groove L < recessed niche backing L').toBeLessThan(nicheLum);
+    expect(nicheLum, 'recessed niche backing L < wallCap L').toBeLessThan(capLum);
+    expect(catchOnNicheLum, 'inner coping catchlight over niche L < wallRimColor L').toBeLessThan(rimLum);
+    expect(catchOnCapLum, 'inner coping catchlight over cap L < wallRimColor L').toBeLessThan(rimLum);
+    expect(lumContrastRatio(rimLum, catchOnNicheLum), 'wallRimColor separates >= 3.0:1 from niche catchlight').toBeGreaterThanOrEqual(3.0);
+
+    // WCAG 2.1 AA & Machado P/D/T CVD safety on recessed niche backing (even safer than wallCap).
+    const cvdModes = [
+      ['Protanopia', MACHADO_PROTAN],
+      ['Deuteranopia', MACHADO_DEUTAN],
+      ['Tritanopia', MACHADO_TRITAN],
+    ] as const;
+    const highContrastForegrounds = [
+      ['textPrimary', PALETTE.textPrimary],
+      ['textSecondary', PALETTE.textSecondary],
+      ['amberBright', PALETTE.amberBright],
+      ['allyTeal', PALETTE.allyTeal],
+      ['jadeBright', PALETTE.jadeBright],
+    ] as const;
+    const markerForegrounds = [
+      ['textMuted', PALETTE.textMuted],
+      ['amberPrimary', PALETTE.amberPrimary],
+      ['foeOchre', PALETTE.foeOchre],
+      ['dangerCoral', PALETTE.dangerCoral],
+    ] as const;
+
+    for (const [fgName, fgHex] of highContrastForegrounds) {
+      const fgRgb = hexToRgb(fgHex);
+      expect(
+        lumContrastRatio(rgbLuminance(fgRgb.r, fgRgb.g, fgRgb.b), nicheLum),
+        `1F niche backing vs ${fgName} [Normal] >= 4.5:1`,
+      ).toBeGreaterThanOrEqual(4.5);
+      for (const [modeName, matrix] of cvdModes) {
+        expect(
+          lumContrastRatio(
+            simulatedLuminanceRgb(fgRgb.r, fgRgb.g, fgRgb.b, matrix),
+            simulatedLuminanceRgb(nicheBackingRgb.r, nicheBackingRgb.g, nicheBackingRgb.b, matrix),
+          ),
+          `1F niche backing vs ${fgName} [${modeName}] >= 5.0:1`,
+        ).toBeGreaterThanOrEqual(5.0);
+      }
+    }
+    for (const [fgName, fgHex] of markerForegrounds) {
+      const fgRgb = hexToRgb(fgHex);
+      expect(
+        lumContrastRatio(rgbLuminance(fgRgb.r, fgRgb.g, fgRgb.b), nicheLum),
+        `1F niche backing vs ${fgName} [Normal] >= 4.5:1`,
+      ).toBeGreaterThanOrEqual(4.5);
+      for (const [modeName, matrix] of cvdModes) {
+        expect(
+          lumContrastRatio(
+            simulatedLuminanceRgb(fgRgb.r, fgRgb.g, fgRgb.b, matrix),
+            simulatedLuminanceRgb(nicheBackingRgb.r, nicheBackingRgb.g, nicheBackingRgb.b, matrix),
+          ),
+          `1F niche backing vs ${fgName} [${modeName}] >= 3.0:1`,
+        ).toBeGreaterThanOrEqual(3.0);
+      }
+    }
+
+    // Bounded WITH_ALPHA_CACHE: exact constant 3-token set across all sizes & aspect ratios (0 float alpha churn!).
+    const expectedTokens = [
+      withAlpha(p1.wallShadowInk, 0.42),
+      withAlpha(p1.wallShadowInk, 0.72),
+      withAlpha(p1.wallTrimStrong, 0.3),
+    ].sort();
+    const seenTokens = new Set<string>();
+    for (const [sz, capH, scale] of [
+      [12, 12 * 0.68, 12 / 48],
+      [16, 16 * 0.68, 16 / 48],
+      [24, 24 * 0.68, 24 / 48],
+      [40, 40 * 0.68, 40 / 48],
+      [48, 48 * 0.68, 1],
+      [64, 64 * 0.68, 64 / 48],
+      [64, 14, 64 / 48],
+      [20, 20, 20 / 48],
+    ] as const) {
+      const rec = createExactWallCapRecorder();
+      drawThemedWallCapRelief(rec.ctx, FLOOR_THEMES[1], 0, 0, sz, capH, scale, 1);
+      for (const s of rec.styles) seenTokens.add(s);
+    }
+    expect(Array.from(seenTokens).sort()).toEqual(expectedTokens);
+
+    // Static zero-allocation & red-line hygiene on drawCourtyardWallCapNicheRelief & drawThemedWallCapRelief.
+    const themesSrc = fs.readFileSync(path.resolve('src/render/floorThemes.ts'), 'utf8');
+    for (const fnSig of ['function drawCourtyardWallCapNicheRelief(', 'export function drawThemedWallCapRelief('] as const) {
+      const fnStart = themesSrc.indexOf(fnSig);
+      expect(fnStart, `${fnSig} must exist in floorThemes.ts`).toBeGreaterThan(-1);
+      const fnEnd = themesSrc.indexOf('\n}\n', fnStart + 1);
+      const bodyEnd = fnEnd > fnStart ? fnEnd + 2 : themesSrc.length;
+      const fnBody = themesSrc.slice(fnStart, bodyEnd);
+      expect(fnBody, `${fnSig} no template strings`).not.toContain('`');
+      expect(fnBody, `${fnSig} no arrow closures`).not.toContain('=>');
+      expect(fnBody, `${fnSig} no heap allocations`).not.toContain('new ');
+      expect(fnBody, `${fnSig} no Array()`).not.toContain('Array(');
+      expect(fnBody, `${fnSig} no .push()`).not.toContain('.push(');
+      expect(fnBody, `${fnSig} no .map()`).not.toContain('.map(');
+      expect(fnBody, `${fnSig} no .filter()`).not.toContain('.filter(');
+      expect(fnBody, `${fnSig} no setLineDash`).not.toContain('setLineDash');
+      expect(fnBody, `${fnSig} no Math.random`).not.toContain('Math.random');
+      expect(fnBody, `${fnSig} no non-null assertion !`).not.toMatch(/[\w)\]]!\s*[.[,;)]/);
+      expect(fnBody, `${fnSig} no any`).not.toMatch(/:\s*any\b|\bas\s+any\b/);
+      expect(fnBody, `${fnSig} no @ts-ignore`).not.toContain('@ts-ignore');
+      expect(fnBody, `${fnSig} no eslint-disable`).not.toContain('eslint-disable');
+      expect(fnBody, `${fnSig} no raw hex literals`).not.toMatch(/#[0-9a-fA-F]{3,8}\b/);
+    }
+  });
+});
