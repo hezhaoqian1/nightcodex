@@ -5523,4 +5523,319 @@ describe('Finding 3: resolveTileCorridorAxis FOV-tip retention, T-junction conti
       }
     }
   });
+
+  it('[Audit d42f9ad1 #4 / 198c6ad4 #2 P1] keeps legacy (isCorridor=undefined) ruined-pillar room floor next to a centered 1-wide doorway as room paving across ALL 8 dihedral symmetries & both lookup modes with zero fog leakage and full Q2 (±2,±3)/(±3,±2) StaticDungeonCache parity', () => {
+    // Standard placeRuinedPillars 6x5 room (x=2..7, y=1..5) inside a 10x10 grid:
+    // - Outer walls at x=1, x=8, y=0, y=6
+    // - Centered 1-wide west doorway at Q=(1,3) (leading to corridor (0,3)), flanked by Q2=(1,2) wall & W=(1,4) wall
+    // - Interior pillar at (3,4)
+    // - Player at @=(2,4) with real computeVisible(..., 7) -> ne=(4,4) is hidden in pillar shadow
+    // - Room floor C=(3,5) MUST render room paving ('none'), NOT 'horizontal' corridor paving!
+    const BASE_W = 10;
+    const BASE_H = 10;
+    const { tileSize, originX, originY } = computeViewportGeometry(
+      BASE_W,
+      BASE_H,
+      VIEWPORT.width,
+      VIEWPORT.height,
+    );
+    const pad = tileSize * 2;
+    const drawOriginX = originX + pad;
+    const drawOriginY = originY + pad;
+
+    const transformPt = (
+      x: number,
+      y: number,
+      rot: 0 | 1 | 2 | 3,
+      mirror: boolean,
+    ): { readonly x: number; readonly y: number } => {
+      const mx = mirror ? BASE_W - 1 - x : x;
+      switch (rot) {
+        case 0:
+          return { x: mx, y };
+        case 1:
+          return { x: BASE_H - 1 - y, y: mx };
+        case 2:
+          return { x: BASE_W - 1 - mx, y: BASE_H - 1 - y };
+        case 3:
+          return { x: y, y: BASE_W - 1 - mx };
+      }
+    };
+
+    const symmetries: readonly {
+      readonly label: string;
+      readonly rot: 0 | 1 | 2 | 3;
+      readonly mirror: boolean;
+      readonly parallelAxis: CorridorAxis;
+    }[] = [
+      { label: 'rot=0 mirror=false (hasNS, Q2=(x-2,y-3))', rot: 0, mirror: false, parallelAxis: 'horizontal' },
+      { label: 'rot=1 mirror=false (hasWE, Q2=(x+3,y-2))', rot: 1, mirror: false, parallelAxis: 'vertical' },
+      { label: 'rot=2 mirror=false (hasNS, Q2=(x+2,y+3))', rot: 2, mirror: false, parallelAxis: 'horizontal' },
+      { label: 'rot=3 mirror=false (hasWE, Q2=(x-3,y+2))', rot: 3, mirror: false, parallelAxis: 'vertical' },
+      { label: 'rot=0 mirror=true (hasNS, Q2=(x+2,y-3))', rot: 0, mirror: true, parallelAxis: 'horizontal' },
+      { label: 'rot=1 mirror=true (hasWE, Q2=(x+3,y+2))', rot: 1, mirror: true, parallelAxis: 'vertical' },
+      { label: 'rot=2 mirror=true (hasNS, Q2=(x-2,y+3))', rot: 2, mirror: true, parallelAxis: 'horizontal' },
+      { label: 'rot=3 mirror=true (hasWE, Q2=(x-3,y-2))', rot: 3, mirror: true, parallelAxis: 'vertical' },
+    ];
+
+    const buildRuinedPillarDoorwayView = (
+      floor: FloorNumber,
+      rot: 0 | 1 | 2 | 3,
+      mirror: boolean,
+      opts?: {
+        readonly flipHiddenNeWalkable?: boolean;
+        readonly duplicateCornerCell?: boolean;
+        readonly q2State?: 'visible-wall' | 'hidden-wall' | 'hidden-floor' | 'visible-floor' | 'absent';
+        readonly hideLWQ?: boolean;
+      },
+    ): {
+      readonly view: DungeonRenderView;
+      readonly target: { readonly x: number; readonly y: number };
+      readonly pillarPt: { readonly x: number; readonly y: number };
+      readonly southWallPt: { readonly x: number; readonly y: number };
+      readonly neShadowPt: { readonly x: number; readonly y: number };
+      readonly north2Pt: { readonly x: number; readonly y: number };
+      readonly lPt: { readonly x: number; readonly y: number };
+      readonly wPt: { readonly x: number; readonly y: number };
+      readonly qPt: { readonly x: number; readonly y: number };
+      readonly q2Pt: { readonly x: number; readonly y: number };
+      readonly visibleMask: readonly boolean[];
+    } => {
+      const tiles: TileKind[] = new Array<TileKind>(BASE_W * BASE_H).fill('wall');
+      const setBase = (bx: number, by: number, tileKind: TileKind): void => {
+        const pt = transformPt(bx, by, rot, mirror);
+        tiles[pt.y * BASE_W + pt.x] = tileKind;
+      };
+
+      // 6x5 room x=2..7, y=1..5 with interior ruined pillar at (3,4) and 1-wide west doorway at (1,3)
+      for (let by = 1; by <= 5; by += 1) {
+        for (let bx = 2; bx <= 7; bx += 1) {
+          setBase(bx, by, 'floor');
+        }
+      }
+      setBase(3, 4, 'wall');
+      setBase(1, 3, 'corridor');
+      setBase(0, 3, 'corridor');
+
+      const playerPt = transformPt(2, 4, rot, mirror);
+      const target = transformPt(3, 5, rot, mirror);
+      const pillarPt = transformPt(3, 4, rot, mirror);
+      const southWallPt = transformPt(3, 6, rot, mirror);
+      const neShadowPt = transformPt(4, 4, rot, mirror);
+      const north2Pt = transformPt(3, 3, rot, mirror);
+      const lPt = transformPt(1, 5, rot, mirror);
+      const wPt = transformPt(1, 4, rot, mirror);
+      const qPt = transformPt(1, 3, rot, mirror);
+      const q2Pt = transformPt(1, 2, rot, mirror);
+      const visibleMask = computeVisible(BASE_W, BASE_H, tiles, playerPt, 7);
+
+      const cells: DungeonRenderCell[] = [];
+      for (let y = 0; y < BASE_H; y += 1) {
+        for (let x = 0; x < BASE_W; x += 1) {
+          if (opts?.q2State === 'absent' && x === q2Pt.x && y === q2Pt.y) {
+            continue;
+          }
+          const idx = y * BASE_W + x;
+          let fog: FogState = visibleMask[idx] === true ? 'visible' : 'hidden';
+          let walkable = tiles[idx] !== 'wall';
+          if (opts?.flipHiddenNeWalkable === true && x === neShadowPt.x && y === neShadowPt.y) {
+            walkable = !walkable;
+          }
+          if (x === q2Pt.x && y === q2Pt.y && opts?.q2State !== undefined) {
+            if (opts.q2State === 'visible-wall') {
+              fog = 'visible';
+              walkable = false;
+            } else if (opts.q2State === 'hidden-wall') {
+              fog = 'hidden';
+              walkable = false;
+            } else if (opts.q2State === 'hidden-floor') {
+              fog = 'hidden';
+              walkable = true;
+            } else if (opts.q2State === 'visible-floor') {
+              fog = 'visible';
+              walkable = true;
+            }
+          }
+          if (
+            opts?.hideLWQ === true &&
+            ((x === lPt.x && y === lPt.y) ||
+              (x === wPt.x && y === wPt.y) ||
+              (x === qPt.x && y === qPt.y))
+          ) {
+            fog = 'hidden';
+          }
+          cells.push({
+            x,
+            y,
+            walkable,
+            fog,
+            marker: 'none',
+            hasLantern: false,
+          });
+        }
+      }
+      if (opts?.duplicateCornerCell === true) {
+        cells.push({ x: 0, y: 0, walkable: false, fog: 'visible', marker: 'none', hasLantern: false });
+      }
+      return {
+        view: {
+          floor,
+          width: BASE_W,
+          height: BASE_H,
+          playerX: Number.NaN,
+          playerY: Number.NaN,
+          cells,
+        },
+        target,
+        pillarPt,
+        southWallPt,
+        neShadowPt,
+        north2Pt,
+        lPt,
+        wPt,
+        qPt,
+        q2Pt,
+        visibleMask,
+      };
+    };
+
+    for (const s of symmetries) {
+      const probe = buildRuinedPillarDoorwayView(1, s.rot, s.mirror);
+      expect(probe.visibleMask[probe.target.y * BASE_W + probe.target.x], `${s.label}: C=(3,5) visible`).toBe(true);
+      expect(probe.visibleMask[probe.pillarPt.y * BASE_W + probe.pillarPt.x], `${s.label}: pillar (3,4) visible`).toBe(true);
+      expect(probe.visibleMask[probe.southWallPt.y * BASE_W + probe.southWallPt.x], `${s.label}: south wall (3,6) visible`).toBe(true);
+      expect(probe.visibleMask[probe.north2Pt.y * BASE_W + probe.north2Pt.x], `${s.label}: north2 (3,3) visible`).toBe(true);
+      expect(probe.visibleMask[probe.neShadowPt.y * BASE_W + probe.neShadowPt.x], `${s.label}: ne shadow (4,4) hidden`).toBe(false);
+      expect(probe.visibleMask[probe.lPt.y * BASE_W + probe.lPt.x], `${s.label}: L=(1,5) visible wall`).toBe(true);
+      expect(probe.visibleMask[probe.wPt.y * BASE_W + probe.wPt.x], `${s.label}: W=(1,4) visible wall`).toBe(true);
+      expect(probe.visibleMask[probe.qPt.y * BASE_W + probe.qPt.x], `${s.label}: Q=(1,3) visible doorway`).toBe(true);
+      expect(probe.visibleMask[probe.q2Pt.y * BASE_W + probe.q2Pt.x], `${s.label}: Q2=(1,2) visible wall`).toBe(true);
+
+      const tx = drawOriginX + probe.target.x * tileSize;
+      const ty = drawOriginY + probe.target.y * tileSize;
+
+      for (const floor of [1, 3, 5] as const) {
+        const roomRef = renderTileRef(floor, probe.target.x, probe.target.y, tx, ty, tileSize, 'none');
+        const corrRef = renderTileRef(
+          floor,
+          probe.target.x,
+          probe.target.y,
+          tx,
+          ty,
+          tileSize,
+          s.parallelAxis,
+        );
+
+        for (const useMapFallback of [false, true] as const) {
+          const mode = useMapFallback ? 'cellLookup' : 'gridCells';
+          const base = buildRuinedPillarDoorwayView(floor, s.rot, s.mirror, {
+            duplicateCornerCell: useMapFallback,
+          });
+          const flippedNe = buildRuinedPillarDoorwayView(floor, s.rot, s.mirror, {
+            flipHiddenNeWalkable: true,
+            duplicateCornerCell: useMapFallback,
+          });
+          const absentQ2 = buildRuinedPillarDoorwayView(floor, s.rot, s.mirror, {
+            q2State: 'absent',
+            duplicateCornerCell: useMapFallback,
+          });
+          const hiddenQ2Wall = buildRuinedPillarDoorwayView(floor, s.rot, s.mirror, {
+            q2State: 'hidden-wall',
+            duplicateCornerCell: useMapFallback,
+          });
+          const hiddenQ2Floor = buildRuinedPillarDoorwayView(floor, s.rot, s.mirror, {
+            q2State: 'hidden-floor',
+            duplicateCornerCell: useMapFallback,
+          });
+
+          const opsBase = renderColdAndExtract(base.view, probe.target.x, probe.target.y);
+          const opsFlippedNe = renderColdAndExtract(flippedNe.view, probe.target.x, probe.target.y);
+          const opsAbsentQ2 = renderColdAndExtract(absentQ2.view, probe.target.x, probe.target.y);
+          const opsHiddenQ2Wall = renderColdAndExtract(hiddenQ2Wall.view, probe.target.x, probe.target.y);
+          const opsHiddenQ2Floor = renderColdAndExtract(hiddenQ2Floor.view, probe.target.x, probe.target.y);
+
+          expect(
+            opsBase,
+            `${floor}F [${mode}] ${s.label}: ruined-pillar room floor C=(3,5) beside 1-wide doorway Q=(1,3) must render room paving ('none')`,
+          ).toEqual(roomRef);
+          expect(
+            opsFlippedNe,
+            `${floor}F [${mode}] ${s.label}: flipping hidden ne=(4,4) must be bit-identical (zero fog leakage)`,
+          ).toEqual(opsBase);
+          expect(
+            opsAbsentQ2,
+            `${floor}F [${mode}] ${s.label}: map-edge 1-wide doorway (Q2 absent/OOB) must render room paving ('none')`,
+          ).toEqual(roomRef);
+          expect(
+            opsHiddenQ2Wall,
+            `${floor}F [${mode}] ${s.label}: hidden Q2 wall vs hidden Q2 floor must be bit-identical (zero fog leakage)`,
+          ).toEqual(opsHiddenQ2Floor);
+        }
+
+        // StaticDungeonCache cold-vs-incremental parity across ALL 8 (±2,±3)/(±3,±2) Q2 transitions!
+        const viewBase = buildRuinedPillarDoorwayView(floor, s.rot, s.mirror).view;
+        const viewQ2HiddenWall = buildRuinedPillarDoorwayView(floor, s.rot, s.mirror, {
+          q2State: 'hidden-wall',
+        }).view;
+        const viewQ2VisibleFloor = buildRuinedPillarDoorwayView(floor, s.rot, s.mirror, {
+          q2State: 'visible-floor',
+        }).view;
+        const viewQ2Absent = buildRuinedPillarDoorwayView(floor, s.rot, s.mirror, {
+          q2State: 'absent',
+        }).view;
+        const viewSimulAllHidden = buildRuinedPillarDoorwayView(floor, s.rot, s.mirror, {
+          q2State: 'hidden-wall',
+          hideLWQ: true,
+        }).view;
+
+        disposeTileCaches();
+        if (activeDom !== null) activeDom.restore();
+        activeDom = installSpyDom();
+        const incMain = createRecordingCtx();
+        drawDungeonViewport(incMain.ctx, viewBase, VIEWPORT.width, VIEWPORT.height, 0.1, {
+          skipPlayerToken: true,
+        });
+        const incSc = activeDom.findStaticDungeonCanvas();
+        expect(incSc).toBeDefined();
+        if (incSc === undefined) return;
+        expect(extractTileClipBlock(incSc.ctxHandle.ops, tx, ty, tileSize)).toEqual(roomRef);
+
+        const assertIncrementalStep = (
+          nextView: DungeonRenderView,
+          expectedOps: readonly RecordedOp[],
+          timeVal: number,
+          stepLabel: string,
+        ): void => {
+          incSc.ctxHandle.reset();
+          drawDungeonViewport(incMain.ctx, nextView, VIEWPORT.width, VIEWPORT.height, timeVal, {
+            skipPlayerToken: true,
+          });
+          expect(incSc.ctxHandle.getSaveDepth()).toBe(0);
+          expect(
+            incSc.ctxHandle.counts.clearRect,
+            `ruined-pillar Q2 ${floor}F ${s.label} [${stepLabel}]: must use incremental patch`,
+          ).toBe(1);
+          expect(
+            extractTileClipBlock(incSc.ctxHandle.ops, tx, ty, tileSize),
+            `ruined-pillar Q2 ${floor}F ${s.label} [${stepLabel}]: incremental repaint matches cold reference`,
+          ).toEqual(expectedOps);
+        };
+
+        // 1. Q2 visible wall <-> hidden wall (pure dist2NonWallChanged at (±2,±3)/(±3,±2)!)
+        assertIncrementalStep(viewQ2HiddenWall, corrRef, 0.2, 'Q2 wall->hidden');
+        assertIncrementalStep(viewBase, roomRef, 0.3, 'Q2 hidden->wall');
+        // 2. Q2 visible wall <-> visible floor
+        assertIncrementalStep(viewQ2VisibleFloor, corrRef, 0.4, 'Q2 wall->floor');
+        assertIncrementalStep(viewBase, roomRef, 0.5, 'Q2 floor->wall');
+        // 3. Q2 visible floor -> absent -> hidden wall -> visible wall
+        assertIncrementalStep(viewQ2VisibleFloor, corrRef, 0.6, 'Q2 wall->floor (prep absent)');
+        assertIncrementalStep(viewQ2Absent, roomRef, 0.7, 'Q2 floor->absent');
+        assertIncrementalStep(viewQ2HiddenWall, corrRef, 0.8, 'Q2 absent->hidden');
+        // 4. Simultaneous L+W+Q+Q2 hide & restore (from corrRef -> roomRef -> corrRef -> roomRef)
+        assertIncrementalStep(viewSimulAllHidden, roomRef, 0.9, 'simultaneous L+W+Q+Q2 hidden');
+        assertIncrementalStep(viewQ2VisibleFloor, corrRef, 1.0, 'simultaneous L+W+Q+Q2 restored to floor');
+        assertIncrementalStep(viewBase, roomRef, 1.1, 'Q2 restored to wall');
+      }
+    }
+  });
 });

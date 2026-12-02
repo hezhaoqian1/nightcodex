@@ -96,7 +96,7 @@ const ELITE_TRIAL_REWARD_META: Readonly<Record<EliteTrialRewardKind, EliteTrialR
   rare_relic: {
     label: '稀珍遗物',
     headline: '胜出必得稀珍遗物（优先未持稀珍品阶）',
-    detail: '击败双精锐试炼敌后直接启封或择取稀珍遗物，显著强化本局构筑上限。',
+    detail: '击败双精锐试炼敌后直接启封或择取稀珍遗物，显著增强本局队伍战力与遗物共鸣。',
   },
   high_bond_sigil: {
     label: '高契符印',

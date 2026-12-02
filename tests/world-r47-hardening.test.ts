@@ -1412,3 +1412,397 @@ describe('[R47-6] Zero-alloc steady-state 4F irregular-grid (!hasValidGrid) cell
     expect(cap2ThrowRec.getSaveDepth()).toBe(0);
   });
 });
+
+// =============================================================================
+// [Audit afc6628e #1 + #2 & Audit d42f9ad1 #5] Duplicate-coord deduplication,
+// static signature fidelity, and zero non-null assertions in src/render/tiles.ts
+// =============================================================================
+
+describe('[Audit afc6628e #1/#2 & d42f9ad1 #5] !hasValidGrid deduplication, signature fidelity, and non-null hygiene', () => {
+  it('[Audit afc6628e #1 P1] deduplicates [visible, hidden] and [visible, visible] duplicate coordinates across static Pass 1 and dynamic Pass 2a/2b/3 with zero fog leakage and zero double-alpha', () => {
+    const dom = installFakeCanvasDom();
+    try {
+      // Build a 9x7 4F surge view where tile (2,2) is walkable & flooded in corrodeTide.
+      // Case A: [visible (vault + sconce + flooded), hidden] at (2,2) MUST match a single canonical hidden cell at (2,2)
+      // on BOTH offscreen static canvas and main viewport canvas (0 leaked ops at (2,2) across Pass 1 / 2a / 2b / 3).
+      const buildBaseCells = (
+        tile22Override: readonly DungeonRenderCell[],
+        tile43Override?: readonly DungeonRenderCell[],
+        tile42Override?: readonly DungeonRenderCell[],
+      ): { readonly view: DungeonRenderView } => {
+        const width = 9;
+        const height = 7;
+        const cells: DungeonRenderCell[] = [];
+        const floodedMask = new Array<boolean>(width * height).fill(false);
+        for (let y = 0; y < height; y += 1) {
+          for (let x = 0; x < width; x += 1) {
+            if (x === 2 && y === 2) {
+              for (const c of tile22Override) cells.push(c);
+              floodedMask[y * width + x] = true;
+              continue;
+            }
+            if (tile43Override !== undefined && x === 4 && y === 3) {
+              for (const c of tile43Override) cells.push(c);
+              floodedMask[y * width + x] = true;
+              continue;
+            }
+            if (tile42Override !== undefined && x === 4 && y === 2) {
+              for (const c of tile42Override) cells.push(c);
+              continue;
+            }
+            const walkable = x >= 4 && x <= 6 && y >= 3 && y <= 4;
+            cells.push({
+              x,
+              y,
+              walkable,
+              fog: walkable ? 'visible' : 'explored',
+              marker: 'none',
+              hasLantern: false,
+              isCorridor: false,
+            });
+            if (walkable && x === 4 && y === 3) {
+              floodedMask[y * width + x] = true;
+            }
+          }
+        }
+        return {
+          view: {
+            floor: 4,
+            width,
+            height,
+            playerX: 5,
+            playerY: 4,
+            cells,
+            corrodeTide: { phase: 'surge', floodedMask },
+          },
+        };
+      };
+
+      const hidden22: DungeonRenderCell = {
+        x: 2,
+        y: 2,
+        walkable: true,
+        fog: 'hidden',
+        marker: 'none',
+        hasLantern: false,
+        isCorridor: false,
+      };
+      const leakedVisible22: DungeonRenderCell = {
+        x: 2,
+        y: 2,
+        walkable: true,
+        fog: 'visible',
+        marker: 'vault',
+        hasLantern: true,
+        isCorridor: false,
+      };
+      const leakedWallSeal42: DungeonRenderCell = {
+        x: 4,
+        y: 2,
+        walkable: false,
+        fog: 'visible',
+        marker: 'boss',
+        hasLantern: true,
+      };
+      const hiddenWall42: DungeonRenderCell = {
+        x: 4,
+        y: 2,
+        walkable: false,
+        fog: 'hidden',
+        marker: 'none',
+        hasLantern: false,
+      };
+
+      // Canonical single-cell hidden reference (validGrid === true)
+      disposeTileCaches();
+      dom.canvases.length = 0;
+      const canonHiddenMain = createRecordingCtx();
+      const canonHiddenView = buildBaseCells([hidden22], undefined, [hiddenWall42]).view;
+      drawDungeonViewport(canonHiddenMain.ctx, canonHiddenView, VIEWPORT.width, VIEWPORT.height, 0.5, {
+        skipPlayerToken: true,
+      });
+      const canonHiddenStatic = dom.canvases.find((c) => c.width > VIEWPORT.width && c.height > VIEWPORT.height);
+      expect(canonHiddenStatic).toBeDefined();
+      const canonHiddenStaticOps = [...(canonHiddenStatic?.getRec()?.ops ?? [])];
+      const canonHiddenMainOps = [...canonHiddenMain.ops];
+
+      // Duplicate [visible, hidden] view (triggers !hasValidGrid): last-wins MUST hide (2,2) & (4,2) completely!
+      disposeTileCaches();
+      dom.canvases.length = 0;
+      const dupHiddenMain = createRecordingCtx();
+      const dupHiddenView = buildBaseCells(
+        [leakedVisible22, hidden22],
+        undefined,
+        [leakedWallSeal42, hiddenWall42],
+      ).view;
+      drawDungeonViewport(dupHiddenMain.ctx, dupHiddenView, VIEWPORT.width, VIEWPORT.height, 0.5, {
+        skipPlayerToken: true,
+      });
+      const dupHiddenStatic = dom.canvases.find((c) => c.width > VIEWPORT.width && c.height > VIEWPORT.height);
+      expect(dupHiddenStatic).toBeDefined();
+      const dupHiddenStaticOps = [...(dupHiddenStatic?.getRec()?.ops ?? [])];
+      const dupHiddenMainOps = [...dupHiddenMain.ops];
+
+      expect(dupHiddenMain.getSaveDepth()).toBe(0);
+      expect(dupHiddenStaticOps, '[visible, hidden] static canvas must match single hidden cell (zero Pass 1 leakage)').toEqual(
+        canonHiddenStaticOps,
+      );
+      expect(dupHiddenMainOps, '[visible, hidden] main canvas must match single hidden cell (zero Pass 2a/2b/3 leakage)').toEqual(
+        canonHiddenMainOps,
+      );
+
+      // Case B: [visible, visible] duplicate coordinates (4F flooded + exit seal + wall sconce/vault)
+      // MUST produce bit-identical static & dynamic ops to single canonical cell (zero double-alpha / double-glow!).
+      const canonWalk43: DungeonRenderCell = {
+        x: 4,
+        y: 3,
+        walkable: true,
+        fog: 'visible',
+        marker: 'exit',
+        hasLantern: true,
+        isCorridor: false,
+      };
+      const staleWalk43: DungeonRenderCell = {
+        x: 4,
+        y: 3,
+        walkable: true,
+        fog: 'visible',
+        marker: 'vault',
+        hasLantern: true,
+        isCorridor: false,
+      };
+      const canonWall42: DungeonRenderCell = {
+        x: 4,
+        y: 2,
+        walkable: false,
+        fog: 'visible',
+        marker: 'vault',
+        hasLantern: true,
+      };
+
+      disposeTileCaches();
+      dom.canvases.length = 0;
+      const canonVisMain = createRecordingCtx();
+      const canonVisView = buildBaseCells([hidden22], [canonWalk43], [canonWall42]).view;
+      drawDungeonViewport(canonVisMain.ctx, canonVisView, VIEWPORT.width, VIEWPORT.height, 0.75, {
+        skipPlayerToken: true,
+      });
+      const canonVisStatic = dom.canvases.find((c) => c.width > VIEWPORT.width && c.height > VIEWPORT.height);
+      const canonVisStaticOps = [...(canonVisStatic?.getRec()?.ops ?? [])];
+      const canonVisMainOps = [...canonVisMain.ops];
+
+      disposeTileCaches();
+      dom.canvases.length = 0;
+      const dupVisMain = createRecordingCtx();
+      const dupVisView = buildBaseCells(
+        [hidden22],
+        [staleWalk43, canonWalk43],
+        [canonWall42, canonWall42],
+      ).view;
+      drawDungeonViewport(dupVisMain.ctx, dupVisView, VIEWPORT.width, VIEWPORT.height, 0.75, {
+        skipPlayerToken: true,
+      });
+      const dupVisStatic = dom.canvases.find((c) => c.width > VIEWPORT.width && c.height > VIEWPORT.height);
+      const dupVisStaticOps = [...(dupVisStatic?.getRec()?.ops ?? [])];
+      const dupVisMainOps = [...dupVisMain.ops];
+
+      expect(dupVisMain.getSaveDepth()).toBe(0);
+      expect(dupVisStaticOps, '[visible, visible] static canvas must equal single canonical cell').toEqual(
+        canonVisStaticOps,
+      );
+      expect(dupVisMainOps, '[visible, visible] main canvas must equal single canonical cell (no double-alpha tide/light)').toEqual(
+        canonVisMainOps,
+      );
+    } finally {
+      dom.restore();
+    }
+  });
+
+  it('[Audit afc6628e #2 P2] matches last-wins playerFogHidden in computeDungeonStaticSignature (steady-state cache hit on [hidden, visible]) and avoids 9-bit coordinate truncation collisions (-1 vs 511, 0 vs 512, 0.2 vs 0.7)', () => {
+    const dom = installFakeCanvasDom();
+    try {
+      // Part 1: Duplicate player cell [hidden, visible] -> Frame 2 wrapper clone MUST hit StaticDungeonCache (0 static redraws)
+      const baseView = buildCorridorRoomView({ floor: 1, irregularGrid: false, disableSconce: true });
+      const dupHiddenThenVisibleCells: DungeonRenderCell[] = [];
+      for (const c of baseView.cells) {
+        if (c.x === 4 && c.y === 3) {
+          dupHiddenThenVisibleCells.push({ ...c, fog: 'hidden' });
+          dupHiddenThenVisibleCells.push({ ...c, fog: 'visible' });
+        } else {
+          dupHiddenThenVisibleCells.push(c);
+        }
+      }
+      const dupPlayerVisView: DungeonRenderView = {
+        ...baseView,
+        cells: dupHiddenThenVisibleCells,
+      };
+
+      disposeTileCaches();
+      dom.canvases.length = 0;
+      const mainRec = createRecordingCtx();
+      drawDungeonViewport(mainRec.ctx, dupPlayerVisView, VIEWPORT.width, VIEWPORT.height, 0.25, {
+        skipPlayerToken: true,
+      });
+      const staticCanvas = dom.canvases.find((c) => c.width > VIEWPORT.width && c.height > VIEWPORT.height);
+      expect(staticCanvas).toBeDefined();
+      const staticRec = staticCanvas?.getRec();
+      expect(staticRec).not.toBeNull();
+      expect(staticRec?.getOpCount() ?? 0).toBeGreaterThan(0);
+
+      // Frame 2: new wrapper object with identical cells (forces computeDungeonStaticSignature comparison)
+      staticRec?.reset();
+      drawDungeonViewport(mainRec.ctx, { ...dupPlayerVisView }, VIEWPORT.width, VIEWPORT.height, 0.5, {
+        skipPlayerToken: true,
+      });
+      expect(mainRec.getSaveDepth()).toBe(0);
+      expect(
+        staticRec?.getOpCount() ?? -1,
+        'duplicate player cell [hidden, visible] must hit StaticDungeonCache on Frame 2 (0 static redraw ops)',
+      ).toBe(0);
+
+      // Also verify reverse [visible, hidden] player cell hits cache on Frame 2
+      const dupVisibleThenHiddenCells: DungeonRenderCell[] = [];
+      for (const c of baseView.cells) {
+        if (c.x === 4 && c.y === 3) {
+          dupVisibleThenHiddenCells.push({ ...c, fog: 'visible' });
+          dupVisibleThenHiddenCells.push({ ...c, fog: 'hidden' });
+        } else {
+          dupVisibleThenHiddenCells.push(c);
+        }
+      }
+      const dupPlayerHiddenView: DungeonRenderView = {
+        ...baseView,
+        cells: dupVisibleThenHiddenCells,
+      };
+      staticRec?.reset();
+      drawDungeonViewport(mainRec.ctx, dupPlayerHiddenView, VIEWPORT.width, VIEWPORT.height, 0.6, {
+        skipPlayerToken: true,
+      });
+      expect(staticRec?.getOpCount() ?? 0).toBeGreaterThan(0);
+      staticRec?.reset();
+      drawDungeonViewport(mainRec.ctx, { ...dupPlayerHiddenView }, VIEWPORT.width, VIEWPORT.height, 0.7, {
+        skipPlayerToken: true,
+      });
+      expect(
+        staticRec?.getOpCount() ?? -1,
+        'duplicate player cell [visible, hidden] must hit StaticDungeonCache on Frame 2',
+      ).toBe(0);
+
+      // Part 2: 9-bit coordinate truncation non-collision pairs (-1 vs 511, 0 vs 512, 0.2 vs 0.7) on both X and Y
+      const coordPairs: readonly {
+        readonly label: string;
+        readonly a: { readonly x: number; readonly y: number };
+        readonly b: { readonly x: number; readonly y: number };
+      }[] = [
+        { label: 'x: -1 vs 511', a: { x: -1, y: 2 }, b: { x: 511, y: 2 } },
+        { label: 'y: -1 vs 511', a: { x: 2, y: -1 }, b: { x: 2, y: 511 } },
+        { label: 'x: 0 vs 512', a: { x: 0, y: 2 }, b: { x: 512, y: 2 } },
+        { label: 'y: 0 vs 512', a: { x: 2, y: 0 }, b: { x: 2, y: 512 } },
+        { label: 'x: 0.2 vs 0.7', a: { x: 0.2, y: 2 }, b: { x: 0.7, y: 2 } },
+        { label: 'y: 0.2 vs 0.7', a: { x: 2, y: 0.2 }, b: { x: 2, y: 0.7 } },
+      ];
+
+      for (const pair of coordPairs) {
+        const makeSingleMovedCellView = (pt: { readonly x: number; readonly y: number }): DungeonRenderView => ({
+          floor: 1,
+          width: 9,
+          height: 7,
+          playerX: 4,
+          playerY: 3,
+          cells: [
+            { x: 4, y: 3, walkable: true, fog: 'visible', marker: 'none', hasLantern: false },
+            { x: pt.x, y: pt.y, walkable: true, fog: 'visible', marker: 'none', hasLantern: false },
+          ],
+        });
+
+        disposeTileCaches();
+        dom.canvases.length = 0;
+        const rec = createRecordingCtx();
+        const viewA = makeSingleMovedCellView(pair.a);
+        const viewB = makeSingleMovedCellView(pair.b);
+
+        drawDungeonViewport(rec.ctx, viewA, VIEWPORT.width, VIEWPORT.height, 0.1, { skipPlayerToken: true });
+        const sc = dom.canvases.find((c) => c.width > VIEWPORT.width && c.height > VIEWPORT.height);
+        const scRec = sc?.getRec();
+        expect(scRec).not.toBeNull();
+        expect(scRec?.getOpCount() ?? 0).toBeGreaterThan(0);
+
+        // Changing coord from pair.a -> pair.b MUST invalidate StaticDungeonCache (no 9-bit signature collision!)
+        scRec?.reset();
+        drawDungeonViewport(rec.ctx, viewB, VIEWPORT.width, VIEWPORT.height, 0.2, { skipPlayerToken: true });
+        expect(
+          scRec?.getOpCount() ?? 0,
+          `${pair.label}: signature MUST NOT collide (expected static cache miss + redraw)`,
+        ).toBeGreaterThan(0);
+
+        // Steady-state Frame 3 with cloned viewB MUST hit cache (deterministic non-9-bit hashing!)
+        scRec?.reset();
+        drawDungeonViewport(rec.ctx, { ...viewB }, VIEWPORT.width, VIEWPORT.height, 0.3, {
+          skipPlayerToken: true,
+        });
+        expect(
+          scRec?.getOpCount() ?? -1,
+          `${pair.label}: identical non-9-bit coordinates must still hit cache on Frame 3`,
+        ).toBe(0);
+      }
+    } finally {
+      dom.restore();
+    }
+  });
+
+  it('[Audit d42f9ad1 #5 P2] contains zero TypeScript postfix non-null assertions (!) in src/render/tiles.ts', () => {
+    const src = fs.readFileSync(path.resolve(__dirname, '../src/render/tiles.ts'), 'utf8');
+    // Strip line comments, block comments, and string/template literals while preserving line numbers
+    let stripped = '';
+    let i = 0;
+    while (i < src.length) {
+      const ch = src[i];
+      const next = src[i + 1];
+      if (ch === '/' && next === '/') {
+        while (i < src.length && src[i] !== '\n') i += 1;
+      } else if (ch === '/' && next === '*') {
+        i += 2;
+        while (i < src.length && !(src[i] === '*' && src[i + 1] === '/')) {
+          if (src[i] === '\n') stripped += '\n';
+          i += 1;
+        }
+        i += 2;
+      } else if (ch === "'" || ch === '"' || ch === '`') {
+        const q = ch;
+        stripped += q;
+        i += 1;
+        while (i < src.length && src[i] !== q) {
+          if (src[i] === '\\') {
+            i += 2;
+            continue;
+          }
+          if (src[i] === '\n') stripped += '\n';
+          i += 1;
+        }
+        stripped += q;
+        i += 1;
+      } else {
+        stripped += ch;
+        i += 1;
+      }
+    }
+
+    const lines = stripped.split('\n');
+    const hits: string[] = [];
+    for (let ln = 0; ln < lines.length; ln += 1) {
+      const line = lines[ln] ?? '';
+      for (const m of line.matchAll(/!(?!=)/g)) {
+        const idx = m.index ?? 0;
+        const before = line.slice(0, idx).trimEnd();
+        const prevCh = before[before.length - 1] ?? '';
+        if (
+          /[A-Za-z0-9_$)\]]/.test(prevCh) &&
+          !/\b(?:return|case|throw|yield|await|typeof|void|delete|in|of|new)$/.test(before)
+        ) {
+          hits.push(`L${ln + 1}: ${line.trim()}`);
+        }
+      }
+    }
+    expect(hits, 'src/render/tiles.ts must have 0 TypeScript postfix non-null assertions').toEqual([]);
+  });
+});

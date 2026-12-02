@@ -1335,6 +1335,8 @@ function speciesMultisetKey(speciesIds: readonly string[]): string {
 /**
  * Mirrors `src/sim/index.ts` (`resolveEncounterWithSlots` / `enterBattle`) against `CONTENT_PACK`
  * to determine whether a regular map battle MUST carry `allowEvade: false`.
+ * Intentionally one-way: blocks cheat-stripping on mandatory `CONTENT_PACK` encounters while preserving
+ * custom `ContentPack` `allowEvade: false` saves (locked by `tests/r44-allow-evade-contract.test.ts:283`).
  */
 function doesContentPackEncounterRequireNoEvade(
   floor: number,
@@ -6037,6 +6039,18 @@ function isValidRunStateShape(
       return false;
     }
     if (
+      ev['type'] === 'action_ignored' &&
+      ev['reason'] === 'cannot_flee_elite_trial' &&
+      (ev['inputType'] !== 'flee' ||
+        phase !== 'battle' ||
+        !isPlainRecord(battle) ||
+        battle['isBoss'] !== false ||
+        validatedBattleEliteTrial === undefined ||
+        value['eliteTrialMode'] !== true)
+    ) {
+      return false;
+    }
+    if (
       ev['type'] === 'boss_defeated' &&
       typeof ev['bossUid'] === 'string' &&
       typeof ev['archetypeId'] === 'string' &&
@@ -6096,14 +6110,14 @@ function isValidRunStateShape(
   ) {
     const activeBossEnemy = validatedBattleEnemies?.[0];
     const battleTurnNow = battle['turn'] as number;
+    const singleBossEv = rawLastEvents.length === 1 ? rawLastEvents[0] : undefined;
+    const isNonAdvancingBossEv =
+      singleBossEv !== undefined &&
+      ((singleBossEv['type'] === 'fled' &&
+        singleBossEv['succeeded'] === false &&
+        singleBossEv['hostilityDelta'] === 0) ||
+        singleBossEv['type'] === 'action_ignored');
     if (battleTurnNow === 1 && validatedBossState.phase > 1) {
-      const singleT1Ev = rawLastEvents.length === 1 ? rawLastEvents[0] : undefined;
-      const isT1NonAdvancingEv =
-        singleT1Ev !== undefined &&
-        ((singleT1Ev['type'] === 'fled' &&
-          singleT1Ev['succeeded'] === false &&
-          singleT1Ev['hostilityDelta'] === 0) ||
-          singleT1Ev['type'] === 'action_ignored');
       const hasT1PhaseChangeEv = rawLastEvents.some(
         (ev) =>
           ev['type'] === 'boss_phase_changed' &&
@@ -6169,34 +6183,40 @@ function isValidRunStateShape(
         (stats['damageDealt'] as number) <= 0 ||
         activeBossEnemy === undefined ||
         (expectedT1Tr !== undefined && activeBossEnemy.shield < expectedT1Tr.shieldGain) ||
-        (!isT1NonAdvancingEv &&
+        (!isNonAdvancingBossEv &&
           (!hasT1PhaseChangeEv || !hasT1BossDamageEv || !hasP2ShiftEv || !hasValidP2SummonEv))
       ) {
         return false;
       }
     }
     if (battleTurnNow === 2 && validatedBossState.phase === 3) {
-      const hasT2P3PhaseChangeEv = rawLastEvents.some(
-        (ev) =>
-          ev['type'] === 'boss_phase_changed' &&
-          ev['bossUid'] === validatedBossState.bossUid &&
-          ev['archetypeId'] === validatedBossState.archetypeId &&
-          ev['fromPhase'] === 2 &&
-          ev['toPhase'] === 3,
-      );
-      const p2El = activeBossSpec.phaseElements?.[2];
-      const p3El = activeBossSpec.phaseElements?.[3];
-      const needsP3Shift = p2El !== undefined && p3El !== undefined && p2El !== p3El;
-      const hasP3ShiftEv =
-        !needsP3Shift ||
-        rawLastEvents.some(
+      if (isNonAdvancingBossEv) {
+        if ((stats['damageDealt'] as number) <= 0) {
+          return false;
+        }
+      } else {
+        const hasT2P3PhaseChangeEv = rawLastEvents.some(
           (ev) =>
-            ev['type'] === 'boss_element_shifted' &&
+            ev['type'] === 'boss_phase_changed' &&
             ev['bossUid'] === validatedBossState.bossUid &&
-            ev['phase'] === 3,
+            ev['archetypeId'] === validatedBossState.archetypeId &&
+            ev['fromPhase'] === 2 &&
+            ev['toPhase'] === 3,
         );
-      if (!hasT2P3PhaseChangeEv || !hasP3ShiftEv) {
-        return false;
+        const p2El = activeBossSpec.phaseElements?.[2];
+        const p3El = activeBossSpec.phaseElements?.[3];
+        const needsP3Shift = p2El !== undefined && p3El !== undefined && p2El !== p3El;
+        const hasP3ShiftEv =
+          !needsP3Shift ||
+          rawLastEvents.some(
+            (ev) =>
+              ev['type'] === 'boss_element_shifted' &&
+              ev['bossUid'] === validatedBossState.bossUid &&
+              ev['phase'] === 3,
+          );
+        if (!hasT2P3PhaseChangeEv || !hasP3ShiftEv) {
+          return false;
+        }
       }
     }
     if (
@@ -6206,6 +6226,8 @@ function isValidRunStateShape(
       activeBossEnemy.hp > 0 &&
       validatedBossState.bossPacted !== true
     ) {
+      const allowT2NonAdvancingDeadSummon =
+        battleTurnNow === 2 && isNonAdvancingBossEv && (stats['damageDealt'] as number) > 0;
       for (const enemy of validatedBattleEnemies) {
         if (enemy.uid.startsWith('enemy_summon_') && enemy.hp <= 0) {
           const hasSummonFaintedEv = rawLastEvents.some(
@@ -6214,7 +6236,7 @@ function isValidRunStateShape(
               ev['side'] === 'enemy' &&
               ev['uid'] === enemy.uid,
           );
-          if (!hasSummonFaintedEv) {
+          if (!hasSummonFaintedEv && !allowT2NonAdvancingDeadSummon) {
             return false;
           }
         }

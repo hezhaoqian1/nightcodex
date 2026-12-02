@@ -34,7 +34,7 @@ vi.mock('phaser', () => ({
 }));
 
 import { CONTENT_PACK } from '../src/data/content-pack';
-import { findForbiddenTerm } from '../src/data/index';
+import { findForbiddenTerm, SANCTUARY_UNLOCK_RULES } from '../src/data/index';
 import {
   createDefaultMetaProgress,
   evaluateMetaProgress,
@@ -614,14 +614,46 @@ describe('R28 Base Camp End-to-End M3 Integration (Save v2 + Loadout + Preview +
     });
 
     try {
-      // Pre-run meta already has 4 bound species (3 default starters + 1 extra corrode species: corrode_salt).
-      // Pacting 5th species `corrode_rust` mid-run crosses BOTH codex_bound_count=5 (碑印兽) AND corrode clan=3 (锈蚀兽)!
-      const preRunMeta = makeMetaWithBoundSpecies([
-        'echo_eave',
-        'corrode_moss',
-        'ember_candle',
-        'corrode_salt',
-      ]);
+      const sealSteleRule = SANCTUARY_UNLOCK_RULES.find(
+        (r) => r.reward.kind === 'starter_species' && r.reward.speciesId === 'seal_stele',
+      );
+      expect(sealSteleRule).toBeDefined();
+      const sealSteleThreshold =
+        sealSteleRule!.condition.kind === 'codex_bound_count' ? sealSteleRule!.condition.count : 5;
+
+      const nightLanternRule = SANCTUARY_UNLOCK_RULES.find(
+        (r) => r.reward.kind === 'starting_relic' && r.reward.relicId === 'relic_night_lantern',
+      );
+      expect(nightLanternRule).toBeDefined();
+      const nightLanternThreshold =
+        nightLanternRule!.condition.kind === 'codex_bound_count'
+          ? nightLanternRule!.condition.count
+          : 6;
+      const nightLanternTitle = nightLanternRule!.title;
+
+      const corrodeRustRule = SANCTUARY_UNLOCK_RULES.find(
+        (r) => r.reward.kind === 'starter_species' && r.reward.speciesId === 'corrode_rust',
+      );
+      const corrodeRustThreshold =
+        corrodeRustRule?.condition.kind === 'clan_bound_count' ? corrodeRustRule.condition.count : 3;
+
+      // Dynamically derive Run-1 pre-run & mid-run species counts from SANCTUARY_UNLOCK_RULES
+      // so the test stays green under both the 5/6 curve and @mon-content's 4/5 Run-1 unlock curve.
+      const defaultStarterIds = ['echo_eave', 'corrode_moss', 'ember_candle'] as const;
+      const corrodeExtras = ['corrode_salt', 'corrode_rust'] as const;
+      const preRunExtraCount = Math.max(0, sealSteleThreshold - defaultStarterIds.length - 1);
+      const preRunSpeciesIds: readonly string[] = [
+        ...defaultStarterIds,
+        ...corrodeExtras.slice(0, preRunExtraCount),
+      ];
+      const run1PactSpeciesId = corrodeExtras[preRunExtraCount] ?? 'corrode_thorn';
+      const midRunSpeciesIds: readonly string[] = [...preRunSpeciesIds, run1PactSpeciesId];
+      const run1CorrodeCount = midRunSpeciesIds.filter(
+        (id) => CONTENT_PACK.species.find((s) => s.id === id)?.clan === 'corrode',
+      ).length;
+      const run1CrossesCorrodeRust = run1CorrodeCount >= corrodeRustThreshold;
+
+      const preRunMeta = makeMetaWithBoundSpecies(preRunSpeciesIds);
       const baseRun = createRun(90210, {
         starterParty: [
           { speciesId: 'echo_eave' },
@@ -633,20 +665,14 @@ describe('R28 Base Camp End-to-End M3 Integration (Save v2 + Loadout + Preview +
         codex: preRunMeta.codex,
       });
 
-      // Step 1 (mid-run): player pacts `corrode_rust` -> codex reaches 5 bound, still in explore/battle (non-terminal)
-      const midRunCodex = makeMetaWithBoundSpecies([
-        'echo_eave',
-        'corrode_moss',
-        'ember_candle',
-        'corrode_salt',
-        'corrode_rust',
-      ]).codex;
+      // Step 1 (mid-run): player pacts run1PactSpeciesId -> codex reaches sealSteleThreshold, still non-terminal
+      const midRunCodex = makeMetaWithBoundSpecies(midRunSpeciesIds).codex;
       const afterPactState: RunState = {
         ...baseRun,
         codex: midRunCodex,
         stats: {
           ...baseRun.stats,
-          newlyPactedSpeciesIds: ['corrode_rust'],
+          newlyPactedSpeciesIds: [run1PactSpeciesId],
         },
       };
 
@@ -676,7 +702,7 @@ describe('R28 Base Camp End-to-End M3 Integration (Save v2 + Loadout + Preview +
       ).call(scene, baseRun, afterPactState, { type: 'attempt_pact' });
 
       const midMeta = scene.metaProgress as MetaProgress;
-      expect(midMeta.codex.pactedSpeciesCount).toBe(5);
+      expect(midMeta.codex.pactedSpeciesCount).toBe(sealSteleThreshold);
 
       // Step 2 (run end): party falls -> gameover!
       const terminalState: RunState = {
@@ -692,55 +718,69 @@ describe('R28 Base Camp End-to-End M3 Integration (Save v2 + Loadout + Preview +
       ).call(scene, afterPactState, terminalState, { type: 'use_skill' });
 
       const settledMeta = scene.metaProgress as MetaProgress;
-      expect(settledMeta.codex.pactedSpeciesCount).toBe(5);
+      expect(settledMeta.codex.pactedSpeciesCount).toBe(sealSteleThreshold);
       const unlockTitles = (settledMeta.lastRunUnlocks ?? []).map((u) => u.title);
-      expect(unlockTitles).toContain('碑印兽');
-      expect(unlockTitles).toContain('锈蚀兽');
+      expect(unlockTitles).toContain(sealSteleRule!.title);
       expect(settledMeta.unlockedStarterIds).toContain('seal_stele');
-      expect(settledMeta.unlockedStarterIds).toContain('corrode_rust');
+      if (run1CrossesCorrodeRust) {
+        expect(unlockTitles).toContain(corrodeRustRule?.title ?? '锈蚀兽');
+        expect(settledMeta.unlockedStarterIds).toContain('corrode_rust');
+      }
 
-      // Step 3 (Run 2): re-settling with a 6th species ONLY emits the newly crossed Run-2 unlock (夜巡竹灯), never duplicates 碑印兽/锈蚀兽
-      const run2Codex = makeMetaWithBoundSpecies([
-        'echo_eave',
-        'corrode_moss',
-        'ember_candle',
-        'corrode_salt',
-        'corrode_rust',
-        'corrode_thorn',
-      ]).codex;
+      // Prepare Run-2 pre-threshold meta at `nightLanternThreshold - 1` (identical to `settledMeta` under both 5/6 and 4/5)
+      const run2PreSpeciesIds = [...midRunSpeciesIds];
+      const padCandidates = ['ember_shrine', 'seal_vermilion', 'corrode_thorn'] as const;
+      for (const candidate of padCandidates) {
+        if (run2PreSpeciesIds.length >= nightLanternThreshold - 1) break;
+        if (!run2PreSpeciesIds.includes(candidate)) {
+          run2PreSpeciesIds.push(candidate);
+        }
+      }
+      const run2PreMeta: MetaProgress =
+        run2PreSpeciesIds.length === settledMeta.codex.pactedSpeciesCount
+          ? settledMeta
+          : {
+              ...settledMeta,
+              codex: makeMetaWithBoundSpecies(run2PreSpeciesIds).codex,
+            };
+
+      // Step 3 (Run 2): re-settling at `nightLanternThreshold` ONLY emits the newly crossed Run-2 unlock (夜巡竹灯), never duplicates Run-1 unlocks
+      const run2NewSpeciesId = 'echo_well';
+      const run2Codex = makeMetaWithBoundSpecies([...run2PreSpeciesIds, run2NewSpeciesId]).codex;
       const run2Terminal: RunState = {
         ...terminalState,
         codex: run2Codex,
         stats: {
           ...terminalState.stats,
-          newlyPactedSpeciesIds: ['corrode_thorn'],
+          newlyPactedSpeciesIds: [run2NewSpeciesId],
         },
       };
       const midRun2Meta: MetaProgress = {
-        ...settledMeta,
+        ...run2PreMeta,
         codex: run2Codex,
       };
       const run2Baseline = buildPreRunSettlementBaseline(midRun2Meta, run2Terminal, 1, []);
       const settledRun2 = settleRunToMeta(run2Baseline, run2Terminal, CONTENT_PACK);
       const run2UnlockTitles = (settledRun2.lastRunUnlocks ?? []).map((u) => u.title);
-      expect(run2UnlockTitles).toEqual(['夜巡竹灯']);
-      expect(settledRun2.codex.pactedSpeciesCount).toBe(6);
+      expect(run2UnlockTitles).toEqual([nightLanternTitle]);
+      expect(settledRun2.codex.pactedSpeciesCount).toBe(nightLanternThreshold);
 
-      // Step 4 (R37 P1): Embarking Run 2 with newly unlocked unbound starter `seal_stele` (5->6/48 via createRun
-      // without entering newlyPactedSpeciesIds), followed by mid-run codex persistence (e.g. seeing a wild foe)
-      // and gameover, MUST still emit `夜巡竹灯` and report lastRunPrevCodexCount = 5!
+      // Step 4 (R37 P1): Embarking Run 2 with newly unlocked unbound starter `seal_stele`
+      // (`nightLanternThreshold - 1` -> `nightLanternThreshold` via createRun without entering newlyPactedSpeciesIds),
+      // followed by mid-run codex persistence (e.g. seeing a wild foe) and gameover,
+      // MUST still emit `夜巡竹灯` and report `lastRunPrevCodexCount === nightLanternThreshold - 1`!
       const embarkScene = Object.create(ExploreScene.prototype) as Record<string, unknown>;
       embarkScene.isPreview = false;
       embarkScene.persistRun = false;
       embarkScene.persistMeta = true;
       embarkScene.baseCampOpen = true;
       embarkScene.metaProgress = {
-        ...settledMeta,
+        ...run2PreMeta,
         selectedStarterIds: ['seal_stele', 'echo_eave', 'corrode_moss'],
       };
       embarkScene.runState = terminalState;
-      embarkScene.preRunBestFloor = settledMeta.bestFloor;
-      embarkScene.preRunUnlockedRelicIds = [...settledMeta.unlockedRelicIds];
+      embarkScene.preRunBestFloor = run2PreMeta.bestFloor;
+      embarkScene.preRunUnlockedRelicIds = [...run2PreMeta.unlockedRelicIds];
       embarkScene.preRunUnboundStarterIds = [];
       embarkScene.hasSavedProgress = false;
       embarkScene.saveWriteFailed = false;
@@ -768,10 +808,10 @@ describe('R28 Base Camp End-to-End M3 Integration (Save v2 + Loadout + Preview +
 
       (embarkScene.embarkFromBaseCamp as () => void).call(embarkScene);
       const run2Fresh = embarkScene.runState as RunState;
-      expect(run2Fresh.codex.pactedSpeciesCount).toBe(6);
+      expect(run2Fresh.codex.pactedSpeciesCount).toBe(nightLanternThreshold);
       expect(run2Fresh.stats.newlyPactedSpeciesIds).toEqual([]);
 
-      // Mid-run encounter updates seenCount -> hasCodexChanged === true -> mergeMetaFromRun persists 6/48
+      // Mid-run encounter updates seenCount -> hasCodexChanged === true -> mergeMetaFromRun persists `nightLanternThreshold`
       const run2AfterSeen: RunState = {
         ...run2Fresh,
         codex: {
@@ -794,9 +834,11 @@ describe('R28 Base Camp End-to-End M3 Integration (Save v2 + Loadout + Preview +
           input: { type: string },
         ) => void
       ).call(embarkScene, run2Fresh, run2AfterSeen, { type: 'move' });
-      expect((embarkScene.metaProgress as MetaProgress).codex.pactedSpeciesCount).toBe(6);
+      expect((embarkScene.metaProgress as MetaProgress).codex.pactedSpeciesCount).toBe(
+        nightLanternThreshold,
+      );
 
-      // Run 2 ends in gameover without wild pacts -> `夜巡竹灯` (6/48 milestone) MUST still unlock!
+      // Run 2 ends in gameover without wild pacts -> `夜巡竹灯` milestone MUST still unlock!
       const run2GameOver: RunState = {
         ...run2AfterSeen,
         phase: 'gameover',
@@ -810,9 +852,9 @@ describe('R28 Base Camp End-to-End M3 Integration (Save v2 + Loadout + Preview +
       ).call(embarkScene, run2AfterSeen, run2GameOver, { type: 'use_skill' });
 
       const run2Settled = embarkScene.metaProgress as MetaProgress;
-      expect(run2Settled.codex.pactedSpeciesCount).toBe(6);
-      expect((run2Settled.lastRunUnlocks ?? []).map((u) => u.title)).toContain('夜巡竹灯');
-      expect(embarkScene.lastRunPrevCodexCount).toBe(5);
+      expect(run2Settled.codex.pactedSpeciesCount).toBe(nightLanternThreshold);
+      expect((run2Settled.lastRunUnlocks ?? []).map((u) => u.title)).toContain(nightLanternTitle);
+      expect(embarkScene.lastRunPrevCodexCount).toBe(nightLanternThreshold - 1);
     } finally {
       if (prevStorage) {
         Object.defineProperty(globalThis, 'localStorage', prevStorage);
