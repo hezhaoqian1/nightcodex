@@ -7084,7 +7084,11 @@ function projectDungeon(state: RunState): DungeonView {
   }
 
   const sanctuaries =
-    rawDungeon !== null && Array.isArray(rawDungeon.sanctuaries) ? rawDungeon.sanctuaries : [];
+    state.sanctuaryMode === true &&
+    rawDungeon !== null &&
+    Array.isArray(rawDungeon.sanctuaries)
+      ? rawDungeon.sanctuaries
+      : [];
   for (let i = 0; i < sanctuaries.length; i += 1) {
     const sanctuary = sanctuaries[i];
     if (!isRecord(sanctuary) || sanctuary.used === true || !isRecord(sanctuary.pos)) continue;
@@ -7094,7 +7098,12 @@ function projectDungeon(state: RunState): DungeonView {
     }
   }
 
-  const vaults = rawDungeon !== null && Array.isArray(rawDungeon.vaults) ? rawDungeon.vaults : [];
+  const vaults =
+    state.vaultMode === true &&
+    rawDungeon !== null &&
+    Array.isArray(rawDungeon.vaults)
+      ? rawDungeon.vaults
+      : [];
   for (let i = 0; i < vaults.length; i += 1) {
     const vault = vaults[i];
     if (!isRecord(vault) || vault.opened === true || !isRecord(vault.pos)) continue;
@@ -7104,7 +7113,12 @@ function projectDungeon(state: RunState): DungeonView {
     }
   }
 
-  const traps = rawDungeon !== null && Array.isArray(rawDungeon.traps) ? rawDungeon.traps : [];
+  const traps =
+    state.trapMode === true &&
+    rawDungeon !== null &&
+    Array.isArray(rawDungeon.traps)
+      ? rawDungeon.traps
+      : [];
   for (let i = 0; i < traps.length; i += 1) {
     const trap = traps[i];
     if (
@@ -7127,7 +7141,12 @@ function projectDungeon(state: RunState): DungeonView {
     rawDungeon !== null && Array.isArray(rawDungeon.visible) ? rawDungeon.visible : [];
   const explored =
     rawDungeon !== null && Array.isArray(rawDungeon.explored) ? rawDungeon.explored : [];
-  const altars = rawDungeon !== null && Array.isArray(rawDungeon.altars) ? rawDungeon.altars : [];
+  const altars =
+    state.altarMode === true &&
+    rawDungeon !== null &&
+    Array.isArray(rawDungeon.altars)
+      ? rawDungeon.altars
+      : [];
   let altarUnspent = 0;
   for (let i = 0; i < altars.length; i += 1) {
     const altar = altars[i];
@@ -7238,7 +7257,12 @@ function projectDungeon(state: RunState): DungeonView {
     }
   }
 
-  const baseFloorTelemetry = computeFloorTelemetry(rawDungeon as RunState['dungeon'] | null);
+  const baseFloorTelemetry = computeFloorTelemetry(rawDungeon as RunState['dungeon'] | null, {
+    sanctuaryMode: state.sanctuaryMode === true,
+    vaultMode: state.vaultMode === true,
+    trapMode: state.trapMode === true,
+    altarMode: state.altarMode === true,
+  });
   const floorTelemetry: FloorTelemetryView =
     altarUnspent > 0 || eliteTrialUnresolved > 0 || secretRoomUnclaimed > 0
       ? {
@@ -9462,10 +9486,12 @@ function formatWhisperForEvent(
         : `${prefix}启封遗物祭坛 · 回复并获遗物`;
     }
     case 'sanctuary_entered':
+      if (state.sanctuaryMode !== true) return null;
       return isFinitePoint(ev.pos)
         ? `${prefix}步入憩息火盆(${ev.pos.x},${ev.pos.y}) · 休整或暂留`
         : `${prefix}步入憩息火盆 · 择一休整或暂留`;
     case 'sanctuary_resolved':
+      if (state.sanctuaryMode !== true) return null;
       if (ev.choice === 'kindle') {
         return `${prefix}燃灯疗伤 · 全队回血复苏（敌意+${ev.hostilityDelta}）`;
       }
@@ -9476,10 +9502,12 @@ function formatWhisperForEvent(
       }
       return `${prefix}暂留火盆 · 旁按 [E] 可再启`;
     case 'vault_entered':
+      if (state.vaultMode !== true) return null;
       return isFinitePoint(ev.pos)
         ? `${prefix}步入宝库(${ev.pos.x},${ev.pos.y}) · 夺珍或慎启偏匣`
         : `${prefix}步入宝库 · 破印夺珍或慎启偏匣`;
     case 'vault_resolved': {
+      if (state.vaultMode !== true) return null;
       if (ev.choice === 'leave') {
         return `${prefix}暂离宝库 · 旁按 [E] 可重访`;
       }
@@ -9498,6 +9526,7 @@ function formatWhisperForEvent(
       return `${prefix}慎启偏匣 · ${skimGain}（零敌意）`;
     }
     case 'altar_entered': {
+      if (state.altarMode !== true) return null;
       const kindLabel =
         ev.kind === 'vitality_pact'
           ? '命脉血契'
@@ -9516,6 +9545,7 @@ function formatWhisperForEvent(
         : `${prefix}步入血契古坛 · ${kindLabel}${costSuffix}`;
     }
     case 'altar_resolved': {
+      if (state.altarMode !== true) return null;
       if (ev.effect === 'left' || ev.choice === 'leave') {
         return `${prefix}暂离血契古坛 · 旁按 [E] 可再启`;
       }
@@ -9547,6 +9577,7 @@ function formatWhisperForEvent(
       return `${prefix}夜瞳血契已成 · ${sacPart} · ${visionPart}${revealSuffix}`;
     }
     case 'elite_trial_entered': {
+      if (state.eliteTrialMode !== true) return null;
       const kindLabel =
         ev.kind === 'iron_gauntlet'
           ? '铁壁试炼'
@@ -9567,6 +9598,7 @@ function formatWhisperForEvent(
         : `${prefix}步入精锐试炼 · ${kindLabel}${rewardSuffix}`;
     }
     case 'elite_trial_resolved': {
+      if (state.eliteTrialMode !== true) return null;
       if (ev.choice === 'leave') {
         return `${prefix}暂离精锐试炼 · 旁按 [E] 可再启`;
       }
@@ -9607,6 +9639,7 @@ function formatWhisperForEvent(
         (relicId) => index.relicsById.get(relicId)?.name ?? relicId,
       );
     case 'trap_triggered': {
+      if (state.trapMode !== true) return null;
       const trapLabel =
         ev.kind === 'spike_plate'
           ? '断刃石板'
@@ -9714,15 +9747,25 @@ function formatWhisperForEvent(
         case 'target_fainted':
           return `${prefix}所选目标已退场，请切换目标`;
         case 'sanctuary_choice_pending':
-          return `${prefix}先择火盆 · [1]燃灯/[2]敛息/[0]暂留`;
+          return state.sanctuaryMode === true
+            ? `${prefix}先择火盆 · [1]燃灯/[2]敛息/[0]暂留`
+            : null;
         case 'vault_choice_pending':
-          return `${prefix}先择宝库·[1]夺珍/[2]慎启偏匣/[0]暂离`;
+          return state.vaultMode === true
+            ? `${prefix}先择宝库·[1]夺珍/[2]慎启偏匣/[0]暂离`
+            : null;
         case 'altar_choice_pending':
-          return `${prefix}先择血契古坛 · [1]献血立契 / [2]暂离保留`;
+          return state.altarMode === true
+            ? `${prefix}先择血契古坛 · [1]献血立契 / [2]暂离保留`
+            : null;
         case 'pending_elite_trial_choice':
-          return `${prefix}先择精锐试炼 · [1]迎战试炼 / [2]暂离保留`;
+          return state.eliteTrialMode === true
+            ? `${prefix}先择精锐试炼 · [1]迎战试炼 / [2]暂离保留`
+            : null;
         case 'cannot_flee_elite_trial':
-          return `${prefix}精锐试炼不可撤退`;
+          return state.eliteTrialMode === true
+            ? `${prefix}精锐试炼不可撤退`
+            : null;
         case 'battle_reward_pending':
           return `${prefix}先择战利遗物 · [1]/[2]/[3]取用或[0]跳过`;
         case 'stacks_lost_mid_turn':
@@ -12312,6 +12355,10 @@ export function createLiveViewModelSource(
   let lastSteps = -1;
   let lastFloorThemeMode: boolean | undefined;
   let lastFloorThemeRef: RunState['floorTheme'];
+  let lastSanctuaryMode: boolean | undefined;
+  let lastVaultMode: boolean | undefined;
+  let lastTrapMode: boolean | undefined;
+  let lastAltarMode: boolean | undefined;
   let lastEliteTrialMode: boolean | undefined;
   let lastSecretRoomMode: boolean | undefined;
   let cachedDungeonView: DungeonView | null = null;
@@ -12413,6 +12460,10 @@ export function createLiveViewModelSource(
         stepsTaken !== lastSteps ||
         state.floorThemeMode !== lastFloorThemeMode ||
         state.floorTheme !== lastFloorThemeRef ||
+        state.sanctuaryMode !== lastSanctuaryMode ||
+        state.vaultMode !== lastVaultMode ||
+        state.trapMode !== lastTrapMode ||
+        state.altarMode !== lastAltarMode ||
         state.eliteTrialMode !== lastEliteTrialMode ||
         state.secretRoomMode !== lastSecretRoomMode
       ) {
@@ -12423,6 +12474,10 @@ export function createLiveViewModelSource(
         lastSteps = stepsTaken;
         lastFloorThemeMode = state.floorThemeMode;
         lastFloorThemeRef = state.floorTheme;
+        lastSanctuaryMode = state.sanctuaryMode;
+        lastVaultMode = state.vaultMode;
+        lastTrapMode = state.trapMode;
+        lastAltarMode = state.altarMode;
         lastEliteTrialMode = state.eliteTrialMode;
         lastSecretRoomMode = state.secretRoomMode;
         cachedDungeonView = projectDungeon(state);

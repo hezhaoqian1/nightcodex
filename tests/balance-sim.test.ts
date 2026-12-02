@@ -4040,9 +4040,9 @@ describe('Nightcodex headless balance simulator', { timeout: 15_000 }, () => {
     expect(skillById.get('corrode_scree')!.target).toBe('enemy_all');
     expect(skillById.get('seal_rime_ward')!.effects.some((e) => e.kind === 'heal')).toBe(false);
 
-    // 4. P1-2: Unseen 190001..206000 (N=16000 for reduced 102-encounter F4 variance) encounter parity
+    // 4. P1-2: Unseen 190001..214000 (N=24000 restores ~600 fights/encounter on 144-encounter F4 pool) encounter parity
     const encStats = new Map<string, { f: number; l: number }>();
-    for (let i = 0; i < 16000; i += 1) {
+    for (let i = 0; i < 24000; i += 1) {
       const r = simulateRun(CODEX_DATASET, 190001 + i, { maxFloor: 5 });
       for (const b of r.battles) {
         if (b.outcome === 'evade') continue;
@@ -4083,7 +4083,7 @@ describe('Nightcodex headless balance simulator', { timeout: 15_000 }, () => {
       if (simulateRun(jadeDs, 190001 + i, { maxFloor: 5 }).cleared) jadeWins += 1;
     }
     expect(jadeWins, `Rare affix_jade_edict isolated (${String(jadeWins)}/1000) must stay <= 320 (32.0%)`).toBeLessThanOrEqual(320);
-  }, 45000);
+  }, 60000);
 
   it('prevents Batch 5D-2 96-encounter macro curve drift, per-floor encounter cliffs, and free-elite regressions', () => {
     expect(CODEX_DATASET.encounters.length).toBeGreaterThanOrEqual(96);
@@ -4570,7 +4570,7 @@ describe('Nightcodex headless balance simulator', { timeout: 15_000 }, () => {
         ).toBeLessThanOrEqual(180);
       }
     }
-  }, 60000);
+  }, 120000);
 
   it('validates Batch 6B +12 affixes (non-trap vs noop, calibrated C/U/R bands, isolated <= 32.0% cap, and Rare-vs-Uncommon tier integrity)', () => {
     expect(CODEX_DATASET.affixes).toHaveLength(96);
@@ -5218,4 +5218,28 @@ describe('Nightcodex headless balance simulator', { timeout: 15_000 }, () => {
     },
     60_000,
   );
+
+  // =========================================================================
+  // R31 / R33 Affix Non-Trap Guard: affix_hearth_pulse strictly positive in Common band
+  // =========================================================================
+  it('enforces R31 affix_hearth_pulse positive Common lift vs noop across 2 unseen windows', () => {
+    const noopAffix = { id: 'noop', name: '无词', rarity: 'common' as const, statMods: {}, description: 'none' };
+    const hearthPulse = CODEX_DATASET.affixes.find((a) => a.id === 'affix_hearth_pulse')!;
+    const evalWins = (af: typeof hearthPulse, seedStart: number, runs: number): number => {
+      const ds: CodexDataset = { ...CODEX_DATASET, affixes: [af] };
+      let wins = 0;
+      for (let i = 0; i < runs; i += 1) {
+        if (simulateRun(ds, seedStart + i, { maxFloor: 5 }).cleared) wins += 1;
+      }
+      return wins;
+    };
+    for (const seedStart of [96001, 200001] as const) {
+      const baseW = evalWins(noopAffix, seedStart, 4000);
+      const hpW = evalWins(hearthPulse, seedStart, 4000);
+      const liftPp = (hpW - baseW) / 40;
+      expect(hpW, `affix_hearth_pulse (${String(hpW)}) must strictly beat noop (${String(baseW)}) on ${String(seedStart)}`).toBeGreaterThan(baseW);
+      expect(liftPp, `affix_hearth_pulse lift (+${liftPp.toFixed(2)}pp) on ${String(seedStart)} must stay in Common [1.5, 12.0]pp`).toBeGreaterThanOrEqual(1.5);
+      expect(liftPp, `affix_hearth_pulse lift (+${liftPp.toFixed(2)}pp) on ${String(seedStart)} must stay <= 12.0pp`).toBeLessThanOrEqual(12.0);
+    }
+  }, 30_000);
 });

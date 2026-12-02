@@ -3154,6 +3154,7 @@ describe('CodexDataset static validation', () => {
 
     const unlocksDoc = readFileSync(resolve(process.cwd(), 'docs/UNLOCKS.md'), 'utf8');
     expect(unlocksDoc, 'docs/UNLOCKS.md current-state rows must not retain stale 72 兽 / 108 遭遇').not.toContain('72 兽 / 108 遭遇');
+    expect(unlocksDoc, 'docs/UNLOCKS.md current-state rows must not retain stale 72 兽 / 126 遭遇').not.toContain('72 兽 / 126 遭遇');
     expect(
       unlocksDoc,
       `docs/UNLOCKS.md current-state rows must cite 72 兽 / ${String(encCount)} 遭遇`,

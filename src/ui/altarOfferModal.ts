@@ -487,7 +487,18 @@ export function mountAltarOfferModal(
       createEl('span', 'nc-altar-section-label nc-altar-section-label--upside', '▲ 稳妥前行'),
     );
     upsideBox.appendChild(
-      createEl('p', 'nc-altar-blessing-detail', '不消耗气血，保持当前队列状态继续探图。'),
+      createEl(
+        'p',
+        'nc-altar-blessing-headline nc-altar-blessing-headline--leave',
+        '零损气血离坛 · 古坛印记长留',
+      ),
+    );
+    upsideBox.appendChild(
+      createEl(
+        'p',
+        'nc-altar-blessing-detail',
+        '不消耗气血，保持当前队列状态继续探图。古坛未启印记留驻本层地图，便于低血时先寻灵泉回复或整备阵型后再折返立契。',
+      ),
     );
     btn.appendChild(upsideBox);
 
