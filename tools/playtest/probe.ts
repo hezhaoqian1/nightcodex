@@ -129,6 +129,7 @@ export interface DomSnapshot {
   readonly bindingChancePct: number | null;
   readonly bindingBonusPct?: number | null;
   readonly conditionPillState: 'hidden' | 'met' | 'unmet';
+  readonly battleFleeDisabled?: boolean | null;
   readonly pactHintVisible?: boolean;
   readonly pactHintText?: string;
   readonly whisperBarVisible?: boolean;
@@ -930,6 +931,15 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
           : conditionPillEl.classList.contains('nc-condition-pill--unmet')
             ? 'unmet'
             : 'hidden';
+    const fleeBtnEl = bindingBarVisible
+      ? document.querySelector('.nc-battle-action-btn--flee')
+      : null;
+    const fleeBtnVisible = Boolean(
+      fleeBtnEl &&
+        !fleeBtnEl.hidden &&
+        !(typeof fleeBtnEl.closest === 'function' && fleeBtnEl.closest('[hidden]')),
+    );
+    const battleFleeDisabled = fleeBtnVisible ? Boolean(fleeBtnEl.disabled) : null;
 
     const pactHintEl = bindingBarVisible ? document.querySelector('.nc-pact-hint-strip') : null;
     const pactHintVisible = Boolean(
@@ -1056,6 +1066,7 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
       bindingChancePct,
       bindingBonusPct,
       conditionPillState,
+      battleFleeDisabled,
       pactHintVisible,
       pactHintText,
       whisperBarVisible,

@@ -28,7 +28,7 @@ import { evaluateRelicSynergies } from '../../src/sim/battle/relicSynergy';
 import { resolveWuXingRelation } from '../../src/sim/battle/wuxing';
 import {
   advanceBossTurnEnd, applyBossPhaseTransitionIfNeeded, createInitialBossBattleState,
-  evaluateBossChargeInterrupt, resolveBossUltimateExecution,
+  evaluateBossChargeInterrupt, getBossArchetypeSpec, resolveBossUltimateExecution,
 } from '../../src/sim/boss/index';
 import {
   createRun, stateHash, step, type CreatureInstance, type Direction, type EncounterNode,
@@ -315,10 +315,12 @@ describe('Guard #1: f3_kiln earth->fire shift, pierce-shield channel, interrupts
     expect(locked.events[0]).toMatchObject({ type: 'boss_charge_interrupted', reason: 'charge_lock', selfDamage: backlash });
 
     const shifted = applyBossPhaseTransitionIfNeeded({ bossState: started.bossState, enemies: [{ ...kiln, hp: Math.floor(kiln.maxHp / 2), shield: 0 }], floor: 3, content: CONTENT_PACK, nextUidSeed: () => 0x12345678 });
+    const expectedKilnP2Shield = getBossArchetypeSpec('f3_kiln')!.phaseTransitions[0]!.shieldGain;
+    expect(expectedKilnP2Shield).toBeGreaterThan(0);
     expect(shifted.transitioned).toBe(true);
     expect(shifted.bossState.phase).toBe(2);
     expect(shifted.enemies[0]!.element).toBe('fire');
-    expect(shifted.enemies[0]!.shield).toBe(22);
+    expect(shifted.enemies[0]!.shield).toBe(expectedKilnP2Shield);
     expect(shifted.enemies[0]!.statuses.find((s) => s.id === 'ember')?.stacks).toBe(2);
     expect(shifted.bossState.charge?.element).toBe('fire');
     expect(shifted.events).toContainEqual({ type: 'boss_element_shifted', bossUid: kiln.uid, fromElement: 'earth', toElement: 'fire', phase: 2 });
