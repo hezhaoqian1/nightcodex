@@ -535,11 +535,37 @@ describe('Round 5 Regression Guards — Batch 5D-2 96 encounters, includeAltar &
         const withAltar = generateDungeonFloor(rngWith.rng, { ...baseCfg, includeAltar: true });
 
         // Zero extra RNG calls & zero layout mutation outside room kind, altars array,
+        // Step 9.5 resident encounter eviction out of altar chambers (`4249534`),
         // and Step 10 altar-room doorway trap exclusion (`2ffb299` encounter-free altar rooms).
         expect(rngWith.getCalls()).toBe(rngWithout.getCalls());
         expect(withoutAltar.altars).toBeUndefined();
         expect(withAltar.tiles).toEqual(withoutAltar.tiles);
-        expect(withAltar.encounters).toEqual(withoutAltar.encounters);
+        const altarRooms = withAltar.rooms.filter((r) => r.kind === 'altar');
+        let encounterRelocated = false;
+        expect(withAltar.encounters.length).toBe(withoutAltar.encounters.length);
+        for (let ei = 0; ei < withoutAltar.encounters.length; ei++) {
+          const baseEnc = withoutAltar.encounters[ei]!;
+          const altarEnc = withAltar.encounters[ei]!;
+          expect(altarEnc.id).toBe(baseEnc.id);
+          expect(altarEnc.speciesId).toBe(baseEnc.speciesId);
+          expect(altarEnc.tier).toBe(baseEnc.tier);
+          expect(altarEnc.aggroRadius).toBe(baseEnc.aggroRadius);
+          expect(altarEnc.aiState).toBe(baseEnc.aiState);
+          expect(altarEnc.resolved).toBe(baseEnc.resolved);
+          const inAltarRoom = (p: { x: number; y: number }): boolean =>
+            altarRooms.some(
+              (r) => p.x >= r.x && p.x < r.x + r.width && p.y >= r.y && p.y < r.y + r.height,
+            );
+          const wasResident = !baseEnc.resolved && baseEnc.tier !== 'boss' && inAltarRoom(baseEnc.pos);
+          if (!wasResident) {
+            expect(altarEnc.pos).toEqual(baseEnc.pos);
+          } else if (altarEnc.pos.x !== baseEnc.pos.x || altarEnc.pos.y !== baseEnc.pos.y) {
+            encounterRelocated = true;
+          }
+          if (!altarEnc.resolved && altarEnc.tier !== 'boss') {
+            expect(inAltarRoom(altarEnc.pos)).toBe(false);
+          }
+        }
         expect(withAltar.shrines).toEqual(withoutAltar.shrines);
         expect(withAltar.sanctuaries).toEqual(withoutAltar.sanctuaries);
         expect(withAltar.vaults).toEqual(withoutAltar.vaults);
@@ -551,19 +577,21 @@ describe('Round 5 Regression Guards — Batch 5D-2 96 encounters, includeAltar &
           ? baseTraps.filter((t) => isOrthogonallyAdjacentToRoom(t.pos, altarRoom))
           : [];
 
-        if (doorwayTrapsInBase.length === 0 || altarRoom === undefined) {
+        if ((doorwayTrapsInBase.length === 0 && !encounterRelocated) || altarRoom === undefined) {
           expect(withAltar.traps).toEqual(withoutAltar.traps);
           identicalTrapFloors += 1;
         } else {
           doorwayRewriteFloors += 1;
-          const firstDoorwayIdx = baseTraps.findIndex((t) =>
-            isOrthogonallyAdjacentToRoom(t.pos, altarRoom),
-          );
-          expect(firstDoorwayIdx).toBeGreaterThanOrEqual(0);
-          // 1. Prefix strictly before the first removed doorway trap stays bit-identical.
-          expect(altarTraps.slice(0, firstDoorwayIdx)).toEqual(
-            baseTraps.slice(0, firstDoorwayIdx),
-          );
+          if (doorwayTrapsInBase.length > 0 && !encounterRelocated) {
+            const firstDoorwayIdx = baseTraps.findIndex((t) =>
+              isOrthogonallyAdjacentToRoom(t.pos, altarRoom),
+            );
+            expect(firstDoorwayIdx).toBeGreaterThanOrEqual(0);
+            // 1. Prefix strictly before the first removed doorway trap stays bit-identical.
+            expect(altarTraps.slice(0, firstDoorwayIdx)).toEqual(
+              baseTraps.slice(0, firstDoorwayIdx),
+            );
+          }
           // 2. Every baseline doorway trap adjacent to the altar room is removed (0 remain).
           expect(
             altarTraps.some((t) => isOrthogonallyAdjacentToRoom(t.pos, altarRoom)),
