@@ -5920,9 +5920,9 @@ function isValidRunStateShape(
     const ev = rawLastEvents[evIdx]!;
     if (
       ev['type'] === 'action_ignored' &&
-      ev['inputType'] === 'flee' &&
       ev['reason'] === 'cannot_flee_encounter' &&
-      (phase !== 'battle' ||
+      (ev['inputType'] !== 'flee' ||
+        phase !== 'battle' ||
         !isPlainRecord(battle) ||
         battle['allowEvade'] !== false ||
         battle['isBoss'] !== false ||
