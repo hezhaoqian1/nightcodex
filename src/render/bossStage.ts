@@ -136,16 +136,17 @@ export function formatInterruptInstruction(
   minWeakness?: number,
   hasLivingAdds = true,
 ): string {
-  if (kinds.length === 0) return '打断：按机制反制';
+  const safeKinds: readonly BossInterruptKind[] = Array.isArray(kinds) ? kinds : [];
+  if (safeKinds.length === 0) return '打断：按机制反制';
   const weak = minWeakness !== undefined && Number.isFinite(minWeakness) ? Math.max(1, Math.floor(minWeakness)) : 2;
   const labels: Readonly<Record<BossInterruptKind, string>> = {
     shield_break: '击破护盾', counter_element: `${ELEMENT_LABELS[getCounterElement(currentElement)] ?? '水'}行命中`,
     min_weakness: `施弱至≥${weak}`, charge_lock: '施加封能', clear_adds: '清除护卫',
   };
-  const omitClearAdds = !hasLivingAdds && kinds.some((k) => k !== 'clear_adds');
+  const omitClearAdds = !hasLivingAdds && safeKinds.some((k) => k !== 'clear_adds');
   const clauses: string[] = [];
-  for (let i = 0; i < kinds.length; i += 1) {
-    const k = kinds[i];
+  for (let i = 0; i < safeKinds.length; i += 1) {
+    const k = safeKinds[i];
     if (k === 'clear_adds' && omitClearAdds) continue;
     const t = k !== undefined ? labels[k] : undefined;
     if (t !== undefined && !clauses.includes(t)) clauses.push(t);
@@ -544,25 +545,26 @@ const SHARD_POOL_CAP = 24;
 const UNLEASH_FLASH_MIN_INTERVAL_MS = 334;
 const PHASE_MS = 900; const ELEM_SHIFT_MS = 820; const SUMMON_MS = 480; const INTERRUPT_MS = 680; const UNLEASH_MS = 760; const DEFEAT_MS = 1250;
 interface Shard { active: boolean; ageMs: number; durMs: number; x: number; y: number; vx: number; vy: number; size: number; angle: number; spin: number; color: string }
-interface Slot { active: boolean; ageMs: number; durMs: number; delayMs?: number }
+interface Slot { active: boolean; ageMs: number; durMs: number; delayMs?: number; gen: number }
 
 export class BossStageDirector {
   private reducedMotion: boolean;
   private reducedStimulus: boolean;
   private elapsedMs = 0;
   private lastUnleashFlashMs = -1e9;
+  private stepGen = 0;
   private readonly shards: Shard[];
   private shardCursor = 0;
   private activeShards = 0;
   private readonly shakeSt = { active: false, ageMs: 0, durMs: 1, amp: 0, px: 0, py: 0 };
   private readonly shakeOut = { x: 0, y: 0 };
 
-  private readonly phase = { active: false, ageMs: 0, durMs: PHASE_MS, numeral: 'Ⅱ' as 'Ⅰ' | 'Ⅱ' | 'Ⅲ', sealBg: PALETTE.foeOchre as string, title: '', detail: '' };
-  private readonly elemShift = { active: false, ageMs: 0, durMs: ELEM_SHIFT_MS, fromElement: 'earth' as ElementId, toElement: 'fire' as ElementId, badge: '', x: BATTLE_STAGE_SLOTS.foeFront.x, y: BATTLE_STAGE_SLOTS.foeFront.y };
-  private readonly summon = { active: false, ageMs: 0, durMs: SUMMON_MS, badge: '', x: BATTLE_STAGE_SLOTS.foeBackSlots[1].x, y: BATTLE_STAGE_SLOTS.foeBackSlots[1].y };
-  private readonly interrupt = { active: false, ageMs: 0, durMs: INTERRUPT_MS, head: '', sub: '', x: BATTLE_STAGE_SLOTS.foeFront.x, y: BATTLE_STAGE_SLOTS.foeFront.y };
-  private readonly unleash = { active: false, ageMs: 0, durMs: UNLEASH_MS, delayMs: 0, shakePending: false, shakeSeed: 0, suppressFlash: false, flashPending: false, targetRow: 'all' as BattleRow | 'all', element: 'water' as ElementId, head: '', sub: '' };
-  private readonly defeat = { active: false, ageMs: 0, durMs: DEFEAT_MS, outcome: 'slain' as 'slain' | 'pacted', head: '', name: '', reward: '' };
+  private readonly phase = { active: false, ageMs: 0, durMs: PHASE_MS, gen: 0, numeral: 'Ⅱ' as 'Ⅰ' | 'Ⅱ' | 'Ⅲ', sealBg: PALETTE.foeOchre as string, title: '', detail: '' };
+  private readonly elemShift = { active: false, ageMs: 0, durMs: ELEM_SHIFT_MS, gen: 0, fromElement: 'earth' as ElementId, toElement: 'fire' as ElementId, badge: '', x: BATTLE_STAGE_SLOTS.foeFront.x, y: BATTLE_STAGE_SLOTS.foeFront.y };
+  private readonly summon = { active: false, ageMs: 0, durMs: SUMMON_MS, gen: 0, badge: '', x: BATTLE_STAGE_SLOTS.foeBackSlots[1].x, y: BATTLE_STAGE_SLOTS.foeBackSlots[1].y };
+  private readonly interrupt = { active: false, ageMs: 0, durMs: INTERRUPT_MS, gen: 0, head: '', sub: '', x: BATTLE_STAGE_SLOTS.foeFront.x, y: BATTLE_STAGE_SLOTS.foeFront.y };
+  private readonly unleash = { active: false, ageMs: 0, durMs: UNLEASH_MS, delayMs: 0, gen: 0, shakePending: false, shakeSeed: 0, suppressFlash: false, flashPending: false, targetRow: 'all' as BattleRow | 'all', element: 'water' as ElementId, head: '', sub: '' };
+  private readonly defeat = { active: false, ageMs: 0, durMs: DEFEAT_MS, gen: 0, outcome: 'slain' as 'slain' | 'pacted', head: '', name: '', reward: '' };
   private readonly slots: readonly Slot[];
 
   constructor(options?: BossStageDirectorOptions) {
@@ -585,12 +587,28 @@ export class BossStageDirector {
     }
   }
 
+  public beginStep(): void {
+    this.stepGen += 1;
+  }
+
+  public clearStalePriorTurnBanners(): void {
+    if (this.isStaleBanner(this.interrupt)) this.interrupt.active = false;
+    if (this.isStaleBanner(this.unleash)) {
+      this.unleash.active = false; this.unleash.flashPending = false; this.unleash.shakePending = false;
+    }
+  }
+
+  private isStaleBanner(sl: Slot): boolean {
+    return sl.active && (sl.gen < this.stepGen || (this.stepGen === 0 && sl.ageMs > (sl.delayMs ?? 0)));
+  }
+
   public reset(): void {
     this.elapsedMs = 0;
     this.lastUnleashFlashMs = -1e9;
+    this.stepGen = 0;
     for (const s of this.shards) s.active = false;
     this.activeShards = 0; Object.assign(this.shakeSt, { active: false, ageMs: 0, durMs: 1, amp: 0 }); this.shakeOut.x = 0; this.shakeOut.y = 0;
-    for (const sl of this.slots) { sl.active = false; sl.ageMs = 0; }
+    for (const sl of this.slots) { sl.active = false; sl.ageMs = 0; sl.gen = 0; }
     this.unleash.delayMs = 0; this.unleash.shakePending = false;
     this.unleash.suppressFlash = false; this.unleash.flashPending = false; this.unleash.targetRow = 'all';
   }
@@ -601,14 +619,14 @@ export class BossStageDirector {
 
   public triggerPhaseChange(p: { readonly fromPhase: 1 | 2; readonly toPhase: 2 | 3; readonly phaseTitle: string; readonly detailTag: string; readonly bossPos?: Point2D; readonly viewportWidth?: number; readonly viewportHeight?: number; readonly seed?: number }): void {
     // Clear stale prior-turn interrupt/unleash banners so phase ceremony never stacks over an old turn's banner,
-    // while preserving same-turn simultaneous ceremonies (ageMs === 0).
-    if (this.interrupt.active && this.interrupt.ageMs > 0) this.interrupt.active = false;
-    if (this.unleash.active && this.unleash.ageMs > 0) {
+    // while preserving same-turn simultaneous or still-pending (ageMs <= delayMs) ceremonies.
+    if (this.isStaleBanner(this.interrupt)) this.interrupt.active = false;
+    if (this.isStaleBanner(this.unleash)) {
       this.unleash.active = false; this.unleash.flashPending = false; this.unleash.shakePending = false;
     }
     const to: 2 | 3 = p.toPhase === 3 ? 3 : 2; const num = PHASE_NUMERALS[to - 1] ?? 'Ⅱ'; const raw = trimStr(p.phaseTitle);
     const hasNum = raw.startsWith('Ⅰ') || raw.startsWith('Ⅱ') || raw.startsWith('Ⅲ');
-    this.phase.active = true; this.phase.ageMs = 0; this.phase.durMs = PHASE_MS; this.phase.numeral = num;
+    this.phase.active = true; this.phase.ageMs = 0; this.phase.durMs = PHASE_MS; this.phase.gen = this.stepGen; this.phase.numeral = num;
     this.phase.sealBg = PHASE_SEAL_BG[to - 1] ?? PALETTE.foeOchre;
     this.phase.title = raw.length === 0 ? `${num} · 镇守转阶` : hasNum ? raw : `${num} · ${raw}`; this.phase.detail = trimStr(p.detailTag);
     if (!this.reducedMotion) {
@@ -628,7 +646,7 @@ export class BossStageDirector {
     const fromLabel = ELEMENT_LABELS[p.fromElement] ?? '土';
     const toLabel = ELEMENT_LABELS[p.toElement] ?? '火';
     const counterLabel = getElementCounterLabel(p.toElement);
-    this.elemShift.active = true; this.elemShift.ageMs = 0; this.elemShift.durMs = ELEM_SHIFT_MS;
+    this.elemShift.active = true; this.elemShift.ageMs = 0; this.elemShift.durMs = ELEM_SHIFT_MS; this.elemShift.gen = this.stepGen;
     this.elemShift.fromElement = p.fromElement; this.elemShift.toElement = p.toElement;
     this.elemShift.badge = `五行转相 · ${fromLabel}→${toLabel}（改${counterLabel}）`;
     this.elemShift.x = pos.x; this.elemShift.y = pos.y;
@@ -642,14 +660,14 @@ export class BossStageDirector {
 
   public triggerSummonArrival(p: { readonly speciesName: string; readonly slotPos: Point2D }): void {
     const pos = isFinitePt(p.slotPos) ? p.slotPos : BATTLE_STAGE_SLOTS.foeBackSlots[1]; const sp = trimStr(p.speciesName);
-    this.summon.active = true; this.summon.ageMs = 0; this.summon.durMs = SUMMON_MS;
+    this.summon.active = true; this.summon.ageMs = 0; this.summon.durMs = SUMMON_MS; this.summon.gen = this.stepGen;
     this.summon.badge = sp.length > 0 ? `增援入阵 · ${sp}` : '增援入阵'; this.summon.x = pos.x; this.summon.y = pos.y;
   }
 
   public triggerChargeInterrupt(p: { readonly ultimateName: string; readonly selfDamage: number; readonly vulnerableApplied?: number; readonly bossPos: Point2D; readonly seed?: number }): void {
     const dmg = nonNegInt(p.selfDamage, 0); const vuln = p.vulnerableApplied !== undefined ? nonNegInt(p.vulnerableApplied, 0) : 0;
     const pos = isFinitePt(p.bossPos) ? p.bossPos : BATTLE_STAGE_SLOTS.foeFront; const ult = trimStr(p.ultimateName);
-    this.interrupt.active = true; this.interrupt.ageMs = 0; this.interrupt.durMs = INTERRUPT_MS;
+    this.interrupt.active = true; this.interrupt.ageMs = 0; this.interrupt.durMs = INTERRUPT_MS; this.interrupt.gen = this.stepGen;
     this.interrupt.head = `打断成功${dmg > 0 ? ` · 反噬 -${dmg}` : ''}${vuln > 0 ? ` · 易伤 +${vuln}` : ''}`;
     this.interrupt.sub = ult.length > 0 ? `「${ult}」蓄力已破` : '首领蓄力已破';
     this.interrupt.x = pos.x; this.interrupt.y = pos.y;
@@ -664,7 +682,7 @@ export class BossStageDirector {
     const delayMs = this.reducedMotion ? 0 : clamp(p.delayMs !== undefined && Number.isFinite(p.delayMs) ? p.delayMs : 0, 0, 800);
     const name = trimStr(p.ultimateName) || getBossPresentationMeta(p.archetypeId, 1, p.ultimateId, p.element).ultimateName;
     const seed = hashVisualSeed(`ult:${p.archetypeId}:${name}:${dmg}`);
-    this.unleash.active = true; this.unleash.ageMs = 0; this.unleash.durMs = UNLEASH_MS; this.unleash.delayMs = delayMs;
+    this.unleash.active = true; this.unleash.ageMs = 0; this.unleash.durMs = UNLEASH_MS; this.unleash.delayMs = delayMs; this.unleash.gen = this.stepGen;
     this.unleash.element = p.element; this.unleash.head = `大招倾泻 · 承伤 ${dmg}`;
     this.unleash.sub = hits > 0 ? `「${name}」· 命中 ${hits} 兽` : `「${name}」`;
     this.unleash.shakeSeed = seed;
@@ -694,16 +712,17 @@ export class BossStageDirector {
   }
 
   public triggerBossDefeated(p: { readonly isFinalBoss?: boolean; readonly outcome: 'slain' | 'pacted'; readonly bossName: string; readonly rewardSummary: string; readonly viewportWidth?: number; readonly viewportHeight?: number }): void {
-    // Clear stale prior-turn banners (ageMs > 0) so victory ceremony never stacks behind old unleash/interrupt plaques.
-    if (this.unleash.active && this.unleash.ageMs > 0) {
+    // Clear stale prior-turn banners so victory ceremony never stacks behind old unleash/interrupt plaques,
+    // while preserving same-turn simultaneous ceremonies (gen === stepGen or ageMs <= delayMs).
+    if (this.isStaleBanner(this.unleash)) {
       this.unleash.active = false; this.unleash.flashPending = false; this.unleash.shakePending = false;
     }
-    if (this.interrupt.active && this.interrupt.ageMs > 0) this.interrupt.active = false;
-    if (this.phase.active && this.phase.ageMs > 0) this.phase.active = false;
-    if (this.elemShift.active && this.elemShift.ageMs > 0) this.elemShift.active = false;
-    if (this.summon.active && this.summon.ageMs > 0) this.summon.active = false;
+    if (this.isStaleBanner(this.interrupt)) this.interrupt.active = false;
+    if (this.isStaleBanner(this.phase)) this.phase.active = false;
+    if (this.isStaleBanner(this.elemShift)) this.elemShift.active = false;
+    if (this.isStaleBanner(this.summon)) this.summon.active = false;
     const outcome: 'slain' | 'pacted' = p.outcome === 'pacted' ? 'pacted' : 'slain'; const name = trimStr(p.bossName);
-    this.defeat.active = true; this.defeat.ageMs = 0; this.defeat.durMs = DEFEAT_MS; this.defeat.outcome = outcome;
+    this.defeat.active = true; this.defeat.ageMs = 0; this.defeat.durMs = DEFEAT_MS; this.defeat.gen = this.stepGen; this.defeat.outcome = outcome;
     this.defeat.head = p.isFinalBoss === true ? (outcome === 'pacted' ? '终夜归契 · 破晓归亭' : '终夜伏诛 · 破晓归亭') : (outcome === 'pacted' ? '镇守归契 · 古庭解封' : '镇守伏诛 · 古庭解封');
     this.defeat.name = name; this.defeat.reward = trimStr(p.rewardSummary);
     if (!this.reducedMotion) {

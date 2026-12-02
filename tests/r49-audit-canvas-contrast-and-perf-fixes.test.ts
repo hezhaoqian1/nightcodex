@@ -1254,7 +1254,7 @@ describe('[R48-B P2-1 & P2-2] ExploreScene floorHostility floor symmetry & floor
       'utf8',
     );
     const guardMatches =
-      sceneSrc.match(/this\.runState\?\.floorThemeMode\s*===\s*false\s*\?\s*undefined\s*:\s*this\.runState\?\.floorTheme/g) ??
+      sceneSrc.match(/this\.runState\?\.floorThemeMode\s*===\s*true\s*\?\s*this\.runState\.floorTheme\s*:\s*undefined/g) ??
       [];
     expect(guardMatches.length).toBeGreaterThanOrEqual(2);
     expect(sceneSrc).not.toMatch(/buildStageDungeonView\(\s*this\.currentVm\.dungeon,\s*this\.runState\?\.floorTheme\s*,?\s*\)/);

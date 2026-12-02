@@ -613,7 +613,7 @@ describe('Track H: Boss-Floor Tactical Shield-Break & Heavy-Corrode Coach', () =
     expect(hintJ!.stepTag).toBe('镇守破盾');
     expect(hintJ!.highlightAction).toBe('skill0');
     expect(hintJ!.text).toBe(
-      '镇守「敕印兽」尚余 24 盾：先按 [J] 施放「锈牙裂甲」剥盾破防，击碎护盾后解锁 [P] 结契！',
+      '镇守「敕印兽」尚余 24 盾：先按 [J] 施放「锈牙裂甲」剥盾裂甲，击碎护盾后解锁 [P] 结契！',
     );
     assertCleanTerminology(hintJ!.text);
 
@@ -635,7 +635,7 @@ describe('Track H: Boss-Floor Tactical Shield-Break & Heavy-Corrode Coach', () =
     expect(hintK!.stepTag).toBe('镇守破盾');
     expect(hintK!.highlightAction).toBe('skill1');
     expect(hintK!.text).toBe(
-      '镇守「瘴蚀兽」尚余 30 盾：先按 [K] 施放「化盾溶骨」剥盾破防，击碎护盾后再推进结契或集火击溃！',
+      '镇守「瘴蚀兽」尚余 30 盾：先按 [K] 施放「化盾溶骨」剥盾裂甲，击碎护盾后再推进结契或集火击溃！',
     );
     expect(hintK!.text).not.toContain('解锁 [P] 结契');
     assertCleanTerminology(hintK!.text);
@@ -663,7 +663,7 @@ describe('Track H: Boss-Floor Tactical Shield-Break & Heavy-Corrode Coach', () =
     expect(hintL!.stepTag).toBe('镇守破盾');
     expect(hintL!.highlightAction).toBe('skill2');
     expect(hintL!.text).toBe(
-      '镇守「窑烬兽」尚余 18 盾：先按 [L] 施放「燃根破垒」剥盾破防，击碎护盾后再推进结契或集火击溃！',
+      '镇守「窑烬兽」尚余 18 盾：先按 [L] 施放「燃根破垒」剥盾裂甲，击碎护盾后再推进结契或集火击溃！',
     );
     expect(hintL!.text).not.toContain('解锁 [P] 结契');
     assertCleanTerminology(hintL!.text);
@@ -691,7 +691,7 @@ describe('Track H: Boss-Floor Tactical Shield-Break & Heavy-Corrode Coach', () =
     expect(benchHint!.stepTag).toBe('镇守破盾');
     expect(benchHint!.highlightAction).toBeNull();
     expect(benchHint!.text).toBe(
-      '镇守「渊蚀兽」尚余 20 盾：可按 [2] 切出「锈蚀兽」施放「锈牙裂甲」破盾，击碎护盾破防后再推进结契或集火击溃！',
+      '镇守「渊蚀兽」尚余 20 盾：可按 [2] 切出「锈蚀兽」施放「锈牙裂甲」破盾，击碎护盾后再推进结契或集火击溃！',
     );
     expect(benchHint!.text).not.toContain('解锁 [P] 结契');
     assertCleanTerminology(benchHint!.text);
@@ -746,7 +746,7 @@ describe('Track H: Boss-Floor Tactical Shield-Break & Heavy-Corrode Coach', () =
     expect(genericHint!.stepTag).toBe('镇守破盾');
     expect(genericHint!.highlightAction).toBeNull();
     expect(genericHint!.text).toBe(
-      '镇守「渊蚀兽」尚余 16 盾：集中攻击或用五行克制击碎护盾破防！',
+      '镇守「渊蚀兽」尚余 16 盾：集中攻击或用五行克制击碎护盾！',
     );
     expect(genericHint!.text).not.toContain('破盾后方可按 [P] 结契');
     assertCleanTerminology(genericHint!.text);
@@ -921,7 +921,7 @@ describe('Track H: Boss-Floor Tactical Shield-Break & Heavy-Corrode Coach', () =
     expect(shieldBossHint!.stepTag).toBe('破盾契机');
     expect(shieldBossHint!.highlightAction).toBe('pact');
     expect(shieldBossHint!.text).toBe(
-      '「敕印兽」护盾已破、结契口已开！叠高「虚弱」后按 [P] 尝试结契，或趁破防击溃解锁石阶！',
+      '「敕印兽」护盾已破、结契口已开！叠高「虚弱」后按 [P] 尝试结契，或趁碎盾击溃解锁石阶！',
     );
     assertCleanTerminology(shieldBossHint!.text);
 
@@ -941,7 +941,7 @@ describe('Track H: Boss-Floor Tactical Shield-Break & Heavy-Corrode Coach', () =
     expect(highHint!.stepTag).toBe('破盾契机');
     expect(highHint!.highlightAction).toBe('pact');
     expect(highHint!.text).toBe(
-      '「渊蚀兽」护盾已破且结契条件已达成！叠高「虚弱」后按 [P] 尝试结契，或趁破防击溃解锁石阶！',
+      '「渊蚀兽」护盾已破且结契条件已达成！叠高「虚弱」后按 [P] 尝试结契，或趁碎盾击溃解锁石阶！',
     );
     assertCleanTerminology(highHint!.text);
 
@@ -1031,7 +1031,7 @@ describe('Track H: Boss-Floor Tactical Shield-Break & Heavy-Corrode Coach', () =
     expect(singleSidekickHint!.stepTag).toBe('镇守破盾');
     expect(singleSidekickHint!.highlightAction).toBeNull();
     expect(singleSidekickHint!.text).toBe(
-      '镇守「敕印兽」尚余 22 盾：先按 [Tab] 切回镇守，再按 [J] 施放「锈牙裂甲」剥盾破防，击碎护盾后解锁 [P] 结契！',
+      '镇守「敕印兽」尚余 22 盾：先按 [Tab] 切回镇守，再按 [J] 施放「锈牙裂甲」剥盾裂甲，击碎护盾后解锁 [P] 结契！',
     );
     assertCleanTerminology(singleSidekickHint!.text);
 

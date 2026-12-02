@@ -1409,10 +1409,11 @@ describe('R6 Track C: ExploreScene Multi-Hit Stagger, AoE Cross-Row Sweep Anchor
     const scene = createBootedScene();
     try {
       const cueSpy = vi.spyOn(scene.audio, 'playCue');
+      const secretRevealSfxSpy = vi.spyOn(scene.audio, 'playSecretRevealSfx');
       const runBase: RunState = { ...makeRunBase(660), secretRoomMode: true };
       const exploreVm: UiViewModel = { ...scene.currentVm, phase: 'explore', battle: null };
 
-      // (a) secret_room_revealed -> earth fracture SFX under secretRoomMode (strictly suppressed when secretRoomMode is off)
+      // (a) secret_room_revealed -> dedicated playSecretRevealSfx() under secretRoomMode (strictly suppressed when secretRoomMode is off)
       scene.triggerFeedbackForStep(
         {
           ...runBase,
@@ -1432,6 +1433,7 @@ describe('R6 Track C: ExploreScene Multi-Hit Stagger, AoE Cross-Row Sweep Anchor
         exploreVm,
         null,
       );
+      expect(secretRevealSfxSpy).not.toHaveBeenCalled();
       expect(cueSpy).not.toHaveBeenCalled();
 
       scene.triggerFeedbackForStep(
@@ -1452,7 +1454,8 @@ describe('R6 Track C: ExploreScene Multi-Hit Stagger, AoE Cross-Row Sweep Anchor
         exploreVm,
         null,
       );
-      expect(cueSpy).toHaveBeenCalledWith('shield-break', { element: 'earth' });
+      expect(secretRevealSfxSpy).toHaveBeenCalledTimes(1);
+      expect(cueSpy).not.toHaveBeenCalledWith('shield-break', { element: 'earth' });
 
       // (b) secret_room_claimed with relicId -> unlock-chime + relicToast populated
       cueSpy.mockClear();
@@ -2176,8 +2179,10 @@ describe('R6 Track C: ExploreScene Multi-Hit Stagger, AoE Cross-Row Sweep Anchor
       expect(scene.relicToastRemainingSec).toBe(5);
       expect(cueSpy).toHaveBeenCalledWith('unlock-chime');
 
-      // (c) Muted audio strictly suppresses secret_room_revealed & secret_room_claimed cues (0 cue calls)
+      // (c) Muted audio strictly suppresses secret_room_revealed & secret_room_claimed cues (0 cue/reveal calls)
+      const secretRevealSfxSpy = vi.spyOn(scene.audio, 'playSecretRevealSfx');
       cueSpy.mockClear();
+      secretRevealSfxSpy.mockClear();
       scene.audio.setMuted(true);
       expect(scene.audio.isMuted()).toBe(true);
       scene.triggerFeedbackForStep(
@@ -2205,6 +2210,7 @@ describe('R6 Track C: ExploreScene Multi-Hit Stagger, AoE Cross-Row Sweep Anchor
         exploreVm,
         null,
       );
+      expect(secretRevealSfxSpy).not.toHaveBeenCalled();
       expect(cueSpy).not.toHaveBeenCalled();
     } finally {
       scene.dispose();
