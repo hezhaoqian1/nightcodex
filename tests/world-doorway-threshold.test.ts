@@ -2,13 +2,15 @@ import { afterEach, describe, expect, it } from 'vitest';
 
 import { VIEWPORT, type FogState } from '../src/render/coords';
 import { FLOOR_THEMES, type FloorNumber } from '../src/render/floorThemes';
-import { hexToRgb, relativeLuminance } from '../src/render/palette';
+import { hexToRgb, relativeLuminance, withAlpha } from '../src/render/palette';
 import { computeVisible } from '../src/sim/dungeon/fov';
 import type { TileKind } from '../src/sim/dungeon/types';
 import {
   disposeTileCaches,
   drawCorridorDepthPass,
+  drawCorrodeTideOverlay,
   drawDungeonViewport,
+  type CorrodeTideRenderState,
   type DungeonRenderCell,
   type DungeonRenderView,
 } from '../src/render/tiles';
@@ -1972,7 +1974,8 @@ describe('Criterion 2: 5 distinct floor sill styles, restrained luminance & stri
         }
       }
 
-      // Explored corridor tile renders identical geometry at 0.62 alpha
+      // Explored corridor tile renders identical geometry: paint 0 is the 100%-opaque explored-veiled
+      // floorBase substrate under-bed (alpha 1), and all subsequent sill relief paints render at 0.62 alpha.
       const exploredGrid = buildGridFromAscii(
         [
           '######',
@@ -1985,13 +1988,29 @@ describe('Criterion 2: 5 distinct floor sill styles, restrained luminance & stri
       );
       const visRes = extractSingleCellThresholdPaints(EAST_MOUTH_GRID, 2, 2, { floor, tileSize: 48 });
       const expRes = extractSingleCellThresholdPaints(exploredGrid, 2, 2, { floor, tileSize: 48 });
+      const floorPal = FLOOR_THEMES[floor].palette;
+      const abyssRgb = hexToRgb(floorPal.abyssBg);
+      const baseRgb = hexToRgb(floorPal.floorBase);
+      const expectedExploredSub = `#${Math.round((abyssRgb.r + baseRgb.r) * 0.5)
+        .toString(16)
+        .padStart(2, '0')}${Math.round((abyssRgb.g + baseRgb.g) * 0.5)
+        .toString(16)
+        .padStart(2, '0')}${Math.round((abyssRgb.b + baseRgb.b) * 0.5)
+        .toString(16)
+        .padStart(2, '0')}`;
       expect(expRes.thresholdPaints.length).toBe(visRes.thresholdPaints.length);
       for (let i = 0; i < expRes.thresholdPaints.length; i += 1) {
         const vp = visRes.thresholdPaints[i];
         const ep = expRes.thresholdPaints[i];
         expect(ep?.geometrySig).toBe(vp?.geometrySig);
-        expect(ep?.style).toBe(vp?.style);
-        expect(ep?.alpha).toBeCloseTo(0.62, 5);
+        if (i === 0) {
+          expect(vp?.style.toLowerCase()).toBe(floorPal.floorBase.toLowerCase());
+          expect(ep?.style.toLowerCase()).toBe(expectedExploredSub.toLowerCase());
+          expect(ep?.alpha).toBeCloseTo(1, 5);
+        } else {
+          expect(ep?.style).toBe(vp?.style);
+          expect(ep?.alpha).toBeCloseTo(0.62, 5);
+        }
       }
     }
   });
@@ -3157,5 +3176,643 @@ describe('Criterion 5: Zero WITH_ALPHA_CACHE continuous-float churn & determinis
     // 5 floors x at most 4 constant precomputed tokens per floor <= 20 unique RGBA strings total (zero size/float churn)
     expect(uniqueRgba.size).toBeGreaterThanOrEqual(10);
     expect(uniqueRgba.size).toBeLessThanOrEqual(20);
+  });
+});
+
+// =============================================================================
+// Audit 6abb5136 Defect #4B [P1]: Opaque Sill Substrate + 4F corrodeTide Sill Clearance
+// =============================================================================
+
+describe('Audit 6abb5136 Defect #4B [P1]: Opaque sill substrate under-bed & 4F corrodeTide sill clearance', () => {
+  const mixOpaqueHex = (fgHex: string, bgHex: string, alpha: number): string => {
+    const fg = hexToRgb(fgHex);
+    const bg = hexToRgb(bgHex);
+    const inv = 1 - alpha;
+    const r = Math.round(fg.r * alpha + bg.r * inv);
+    const g = Math.round(fg.g * alpha + bg.g * inv);
+    const b = Math.round(fg.b * alpha + bg.b * inv);
+    return `#${r.toString(16).padStart(2, '0')}${g.toString(16).padStart(2, '0')}${b.toString(16).padStart(2, '0')}`;
+  };
+
+  it('[Part 1] paints a crisp 100%-opaque substrate under-bed covering the sill band strictly BEFORE sill backing/relief across ALL 5 floors, H & V mouths, sizes [16..64], and visible/explored states', () => {
+    const mouthCases: readonly {
+      readonly edge: 'east' | 'west' | 'north' | 'south';
+      readonly rows: readonly string[];
+      readonly gx: number;
+      readonly gy: number;
+    }[] = [
+      {
+        edge: 'east',
+        rows: ['######', '###..#', '#cc..#', '###..#', '######'],
+        gx: 2,
+        gy: 2,
+      },
+      {
+        edge: 'west',
+        rows: ['######', '#..###', '#..cc#', '#..###', '######'],
+        gx: 3,
+        gy: 2,
+      },
+      {
+        edge: 'north',
+        rows: ['#####', '#...#', '#...#', '##c##', '##c##', '#####'],
+        gx: 2,
+        gy: 3,
+      },
+      {
+        edge: 'south',
+        rows: ['#####', '##c##', '##c##', '#...#', '#...#', '#####'],
+        gx: 2,
+        gy: 2,
+      },
+    ];
+
+    const eps = 1e-4;
+    for (const floor of ALL_FLOORS) {
+      const palette = FLOOR_THEMES[floor].palette;
+      const expectedVisibleSubstrate = palette.floorBase.toLowerCase();
+      const expectedExploredSubstrate = mixOpaqueHex(palette.abyssBg, palette.floorBase, 0.5).toLowerCase();
+
+      for (const tileSize of [16, 24, 48, 64] as const) {
+        const depth = tileSize * 0.13;
+        const inset = tileSize * 0.08;
+
+        for (const mc of mouthCases) {
+          for (const fog of ['visible', 'explored'] as const) {
+            const grid = buildGridFromAscii(mc.rows, {
+              fogOverride: (x, y) => (x === mc.gx && y === mc.gy ? fog : 'visible'),
+            });
+            const tx = mc.gx * tileSize;
+            const ty = mc.gy * tileSize;
+            const { thresholdPaints } = extractSingleCellThresholdPaints(grid, mc.gx, mc.gy, {
+              floor,
+              tileSize,
+            });
+            expect(
+              thresholdPaints.length,
+              `${floor}F ${mc.edge} ${tileSize}px ${fog} must emit substrate + sill ops`,
+            ).toBeGreaterThanOrEqual(4);
+
+            const substrateOp = thresholdPaints[0];
+            expect(substrateOp, `${floor}F ${mc.edge} ${fog} first threshold op must exist`).toBeDefined();
+            if (substrateOp === undefined) continue;
+
+            // 1. Strictly opaque solid hex substrate (no alpha transparency, globalAlpha === 1).
+            expect(
+              substrateOp.op === 'fill' || substrateOp.op === 'fillRect',
+              `${floor}F ${mc.edge} ${fog} substrate must be a fill op`,
+            ).toBe(true);
+            expect(
+              substrateOp.style.startsWith('#'),
+              `${floor}F ${mc.edge} ${fog} substrate must be opaque hex (got ${substrateOp.style})`,
+            ).toBe(true);
+            expect(
+              substrateOp.style.toLowerCase(),
+              `${floor}F ${mc.edge} ${fog} substrate color`,
+            ).toBe(fog === 'visible' ? expectedVisibleSubstrate : expectedExploredSubstrate);
+            expect(
+              substrateOp.alpha,
+              `${floor}F ${mc.edge} ${fog} substrate must paint at full globalAlpha=1 (zero corridor seam bleed)`,
+            ).toBeCloseTo(1, 5);
+
+            // 2. Exact sill-band bounding box coverage [u0..u1] x [0..depth] (masks continuous 0.15..0.85 corridor rails/seams/waves).
+            if (mc.edge === 'east') {
+              expect(substrateOp.exactMinX).toBeCloseTo(tx + tileSize - depth, 3);
+              expect(substrateOp.exactMaxX).toBeCloseTo(tx + tileSize, 3);
+              expect(substrateOp.exactMinY).toBeCloseTo(ty + inset, 3);
+              expect(substrateOp.exactMaxY).toBeCloseTo(ty + tileSize - inset, 3);
+            } else if (mc.edge === 'west') {
+              expect(substrateOp.exactMinX).toBeCloseTo(tx, 3);
+              expect(substrateOp.exactMaxX).toBeCloseTo(tx + depth, 3);
+              expect(substrateOp.exactMinY).toBeCloseTo(ty + inset, 3);
+              expect(substrateOp.exactMaxY).toBeCloseTo(ty + tileSize - inset, 3);
+            } else if (mc.edge === 'north') {
+              expect(substrateOp.exactMinX).toBeCloseTo(tx + inset, 3);
+              expect(substrateOp.exactMaxX).toBeCloseTo(tx + tileSize - inset, 3);
+              expect(substrateOp.exactMinY).toBeCloseTo(ty, 3);
+              expect(substrateOp.exactMaxY).toBeCloseTo(ty + depth, 3);
+            } else {
+              expect(substrateOp.exactMinX).toBeCloseTo(tx + inset, 3);
+              expect(substrateOp.exactMaxX).toBeCloseTo(tx + tileSize - inset, 3);
+              expect(substrateOp.exactMinY).toBeCloseTo(ty + tileSize - depth, 3);
+              expect(substrateOp.exactMaxY).toBeCloseTo(ty + tileSize, 3);
+            }
+            expect(substrateOp.exactMinX).toBeGreaterThanOrEqual(tx - eps);
+            expect(substrateOp.exactMaxX).toBeLessThanOrEqual(tx + tileSize + eps);
+            expect(substrateOp.exactMinY).toBeGreaterThanOrEqual(ty - eps);
+            expect(substrateOp.exactMaxY).toBeLessThanOrEqual(ty + tileSize + eps);
+
+            // 3. Subsequent sill backing & relief strokes paint AFTER the substrate under-bed.
+            const reliefOps = thresholdPaints.slice(1);
+            expect(reliefOps.some((p) => p.op === 'fill' || p.op === 'fillRect')).toBe(true);
+            expect(reliefOps.some((p) => p.op === 'stroke')).toBe(true);
+            for (const rp of reliefOps) {
+              expect(rp.alpha).toBeCloseTo(fog === 'visible' ? 1 : 0.62, 5);
+            }
+          }
+        }
+      }
+    }
+  });
+
+  it('[Part 2] insets 4F drawCorrodeTideOverlay clear of the 0.13*tileSize doorway sill band across calm/warning/surge, H/V & dual-mouth bridges, 48px & 64px viewports, zero fog leakage, bit-identical non-doorway tiles & zero static redraws', () => {
+    const F4_TIDE_MAP: readonly string[] = [
+      '################',
+      '#...###....#...#',
+      '#...ccc....c...#',
+      '#...###....#...#',
+      '##c#####c#######',
+      '##c#####c#######',
+      '##c#####c#######',
+      '#######....#####',
+      '#######....#####',
+      '################',
+    ];
+    // Doorway mouths on F4_TIDE_MAP:
+    // - (4,2): west sill
+    // - (6,2): east sill
+    // - (11,2): dual west + east sills (1-tile horizontal bridge)
+    // - (8,4): north sill
+    // - (8,6): south sill
+    // Non-doorway controls:
+    // - (5,2): mid horizontal corridor
+    // - (8,5): mid vertical corridor
+    // - (2,2): open room tile
+    const p4 = FLOOR_THEMES[4].palette;
+    const tideStyles = new Set<string>([
+      withAlpha(p4.accentMid, 0.62),
+      withAlpha(p4.accentMid, 0.2),
+      withAlpha(p4.accentBright, 0.82),
+      p4.accentMid,
+      p4.accentBright,
+    ]);
+
+    const extractTidePaints = (
+      view: DungeonRenderView,
+      vpWidth: number,
+      vpHeight: number,
+      t: number,
+    ): { readonly paints: PaintOp[]; readonly styles: string[] } => {
+      const baseView: DungeonRenderView = {
+        floor: view.floor,
+        width: view.width,
+        height: view.height,
+        playerX: view.playerX,
+        playerY: view.playerY,
+        cells: view.cells,
+      };
+      const baseSpy = createGeometrySpyCtx();
+      drawDungeonViewport(baseSpy.ctx, baseView, vpWidth, vpHeight, t, { skipPlayerToken: true });
+      expect(baseSpy.getSaveDepth()).toBe(0);
+
+      const tideSpy = createGeometrySpyCtx();
+      drawDungeonViewport(tideSpy.ctx, view, vpWidth, vpHeight, t, { skipPlayerToken: true });
+      expect(tideSpy.getSaveDepth()).toBe(0);
+
+      // Tide ops are strictly the delta emitted after the static pass (before vignette).
+      const baseSigs = new Map<string, number>();
+      for (const p of baseSpy.paints) {
+        const k = `${p.op}|${p.style}|${p.alpha.toFixed(4)}|${p.geometrySig}`;
+        baseSigs.set(k, (baseSigs.get(k) ?? 0) + 1);
+      }
+      const delta: PaintOp[] = [];
+      for (const p of tideSpy.paints) {
+        const k = `${p.op}|${p.style}|${p.alpha.toFixed(4)}|${p.geometrySig}`;
+        const cnt = baseSigs.get(k) ?? 0;
+        if (cnt > 0) {
+          baseSigs.set(k, cnt - 1);
+        } else if (tideStyles.has(p.style)) {
+          delta.push(p);
+        }
+      }
+      return { paints: delta, styles: tideSpy.styles };
+    };
+
+    const viewports = [
+      { label: '48px', width: VIEWPORT.width, height: VIEWPORT.height },
+      { label: '64px', width: 1600, height: 1000 },
+    ] as const;
+
+    const mouthTargets: readonly {
+      readonly label: string;
+      readonly gx: number;
+      readonly gy: number;
+      readonly westSill: boolean;
+      readonly eastSill: boolean;
+      readonly northSill: boolean;
+      readonly southSill: boolean;
+    }[] = [
+      { label: 'west mouth (4,2)', gx: 4, gy: 2, westSill: true, eastSill: false, northSill: false, southSill: false },
+      { label: 'east mouth (6,2)', gx: 6, gy: 2, westSill: false, eastSill: true, northSill: false, southSill: false },
+      { label: 'dual H-bridge (11,2)', gx: 11, gy: 2, westSill: true, eastSill: true, northSill: false, southSill: false },
+      { label: 'north mouth (8,4)', gx: 8, gy: 4, westSill: false, eastSill: false, northSill: true, southSill: false },
+      { label: 'south mouth (8,6)', gx: 8, gy: 6, westSill: false, eastSill: false, northSill: false, southSill: true },
+    ];
+
+    const eps = 1e-4;
+    for (const vp of viewports) {
+      const built = buildGridFromAscii(F4_TIDE_MAP);
+      const geom = computeViewportGeometry(built.width, built.height, vp.width, vp.height);
+      const tileSize = geom.tileSize;
+      const sillBand = tileSize * 0.13;
+
+      for (const phase of ['calm', 'warning', 'surge'] as const) {
+        // 1. Every flooded doorway mouth clears the 0.13*tileSize sill band on EVERY sill-bearing edge (across multiple surge timestamps).
+        const sampleTimes = phase === 'surge' ? [0, 0.37, 0.89, 1.43] : [0.25];
+        for (const target of mouthTargets) {
+          const mask = new Array<boolean>(built.width * built.height).fill(false);
+          mask[target.gy * built.width + target.gx] = true;
+          const view: DungeonRenderView = {
+            floor: 4,
+            width: built.width,
+            height: built.height,
+            playerX: Number.NaN,
+            playerY: Number.NaN,
+            cells: built.cells,
+            corrodeTide: { phase, floodedMask: mask },
+          };
+          const tx = geom.originX + target.gx * tileSize;
+          const ty = geom.originY + target.gy * tileSize;
+
+          for (const t of sampleTimes) {
+            const { paints } = extractTidePaints(view, vp.width, vp.height, t);
+            expect(
+              paints.length,
+              `${vp.label} ${phase} ${target.label} t=${t} must emit tide paints`,
+            ).toBeGreaterThanOrEqual(phase === 'calm' ? 1 : phase === 'warning' ? 2 : 3);
+
+            for (const p of paints) {
+              expect(p.exactMinX, `${vp.label} ${phase} ${target.label} tile left bound`).toBeGreaterThanOrEqual(tx - eps);
+              expect(p.exactMaxX, `${vp.label} ${phase} ${target.label} tile right bound`).toBeLessThanOrEqual(tx + tileSize + eps);
+              expect(p.exactMinY, `${vp.label} ${phase} ${target.label} tile top bound`).toBeGreaterThanOrEqual(ty - eps);
+              expect(p.exactMaxY, `${vp.label} ${phase} ${target.label} tile bottom bound`).toBeLessThanOrEqual(ty + tileSize + eps);
+
+              if (target.westSill) {
+                expect(
+                  p.exactMinX,
+                  `${vp.label} ${phase} ${target.label} (${p.op} ${p.style}) must clear west sill [0, 0.13*tileSize]`,
+                ).toBeGreaterThan(tx + sillBand + eps);
+              }
+              if (target.eastSill) {
+                expect(
+                  p.exactMaxX,
+                  `${vp.label} ${phase} ${target.label} (${p.op} ${p.style}) must clear east sill [0.87*tileSize, tileSize]`,
+                ).toBeLessThan(tx + tileSize - sillBand - eps);
+              }
+              if (target.northSill) {
+                expect(
+                  p.exactMinY,
+                  `${vp.label} ${phase} ${target.label} (${p.op} ${p.style}) must clear north sill [0, 0.13*tileSize]`,
+                ).toBeGreaterThan(ty + sillBand + eps);
+              }
+              if (target.southSill) {
+                expect(
+                  p.exactMaxY,
+                  `${vp.label} ${phase} ${target.label} (${p.op} ${p.style}) must clear south sill [0.87*tileSize, tileSize]`,
+                ).toBeLessThan(ty + tileSize - sillBand - eps);
+              }
+            }
+          }
+        }
+
+        // 2. Non-doorway 4F flooded tiles (mid-corridor & room) remain 100% bit-identical to pure non-doorway geometry!
+        for (const [gx, gy] of [
+          [5, 2],
+          [8, 5],
+          [2, 2],
+        ] as const) {
+          const mask = new Array<boolean>(built.width * built.height).fill(false);
+          mask[gy * built.width + gx] = true;
+          const view: DungeonRenderView = {
+            floor: 4,
+            width: built.width,
+            height: built.height,
+            playerX: Number.NaN,
+            playerY: Number.NaN,
+            cells: built.cells,
+            corrodeTide: { phase, floodedMask: mask },
+          };
+          const tx = geom.originX + gx * tileSize;
+          const ty = geom.originY + gy * tileSize;
+          const { paints } = extractTidePaints(view, vp.width, vp.height, 0.25);
+          if (phase === 'calm') {
+            const p0 = paints[0];
+            expect(p0).toBeDefined();
+            const lw = Math.max(1.1, 1.35 * (tileSize / 48));
+            expect(p0?.exactMinX).toBeCloseTo(tx + tileSize * 0.08 - lw * 0.5, 4);
+            expect(p0?.exactMaxX).toBeCloseTo(tx + tileSize - tileSize * 0.08 + lw * 0.5, 4);
+          } else if (phase === 'warning') {
+            const wash = paints.find((p) => p.op === 'fill');
+            expect(wash?.exactMinX).toBeCloseTo(tx + tileSize * 0.08, 4);
+            expect(wash?.exactMaxX).toBeCloseTo(tx + tileSize - tileSize * 0.08, 4);
+          } else {
+            const wash = paints.find((p) => p.op === 'fill');
+            expect(wash?.exactMinX).toBeCloseTo(tx, 4);
+            expect(wash?.exactMaxX).toBeCloseTo(tx + tileSize, 4);
+          }
+        }
+      }
+    }
+
+    // 3. Zero fog-of-war leakage on 4F corrodeTide doorway clearance:
+    //    When the room tile (7,2) east of corridor (6,2) is hidden, hidden room vs hidden corridor vs hidden wall
+    //    MUST produce bit-identical tide paints (NO doorway inset!), and revealing (7,2) activates the sill inset.
+    const hiddenMask = new Array<boolean>(16 * 10).fill(false);
+    hiddenMask[2 * 16 + 6] = true;
+    const makeHiddenMouthView = (
+      phase: CorrodeTideRenderState['phase'],
+      hiddenKind: 'room' | 'corridor' | 'wall',
+    ): DungeonRenderView => {
+      const g = buildGridFromAscii(F4_TIDE_MAP, {
+        fogOverride: (x, y) => (x >= 7 ? 'hidden' : 'visible'),
+        isCorridorOverride: (x, y, base) =>
+          x === 7 && y === 2 && hiddenKind === 'corridor' ? true : base,
+      });
+      const cells = g.cells.map((c) =>
+        c.x === 7 && c.y === 2 && hiddenKind === 'wall' ? { ...c, walkable: false } : c,
+      );
+      return {
+        floor: 4,
+        width: g.width,
+        height: g.height,
+        playerX: Number.NaN,
+        playerY: Number.NaN,
+        cells,
+        corrodeTide: { phase, floodedMask: hiddenMask },
+      };
+    };
+
+    for (const phase of ['calm', 'warning', 'surge'] as const) {
+      const hiddenRoomRes = extractTidePaints(makeHiddenMouthView(phase, 'room'), VIEWPORT.width, VIEWPORT.height, 0.25);
+      const hiddenCorrRes = extractTidePaints(makeHiddenMouthView(phase, 'corridor'), VIEWPORT.width, VIEWPORT.height, 0.25);
+      const hiddenWallRes = extractTidePaints(makeHiddenMouthView(phase, 'wall'), VIEWPORT.width, VIEWPORT.height, 0.25);
+      expect(hiddenCorrRes.paints, `${phase}: hidden corridor vs hidden room must be bit-identical`).toEqual(hiddenRoomRes.paints);
+      expect(hiddenWallRes.paints, `${phase}: hidden wall vs hidden room must be bit-identical`).toEqual(hiddenRoomRes.paints);
+
+      const visibleBuilt = buildGridFromAscii(F4_TIDE_MAP);
+      const visibleRes = extractTidePaints(
+        {
+          floor: 4,
+          width: visibleBuilt.width,
+          height: visibleBuilt.height,
+          playerX: Number.NaN,
+          playerY: Number.NaN,
+          cells: visibleBuilt.cells,
+          corrodeTide: { phase, floodedMask: hiddenMask },
+        },
+        VIEWPORT.width,
+        VIEWPORT.height,
+        0.25,
+      );
+      expect(visibleRes.paints, `${phase}: revealing room activates doorway sill clearance`).not.toEqual(hiddenRoomRes.paints);
+    }
+
+    // 4. Cached StaticDungeonCache path: cycling calm -> warning -> surge on flooded doorway mouths triggers
+    //    ZERO static redraws and ZERO WITH_ALPHA_CACHE churn!
+    activeDom = installSpyDom();
+    const builtCached = buildGridFromAscii(F4_TIDE_MAP);
+    const allMouthMask = new Array<boolean>(builtCached.width * builtCached.height).fill(false);
+    for (const target of mouthTargets) {
+      allMouthMask[target.gy * builtCached.width + target.gx] = true;
+    }
+    const cachedMain = createGeometrySpyCtx();
+    drawDungeonViewport(
+      cachedMain.ctx,
+      {
+        floor: 4,
+        width: builtCached.width,
+        height: builtCached.height,
+        playerX: Number.NaN,
+        playerY: Number.NaN,
+        cells: builtCached.cells,
+        corrodeTide: { phase: 'calm', floodedMask: allMouthMask },
+      },
+      VIEWPORT.width,
+      VIEWPORT.height,
+      0.1,
+      { skipPlayerToken: true },
+    );
+    const sc = activeDom.findStaticCanvas();
+    expect(sc).toBeDefined();
+    if (sc === undefined) return;
+    sc.spy.reset();
+
+    for (const phase of ['warning', 'surge', 'calm'] as const) {
+      let refRgba: string[] | null = null;
+      for (const sampleT of [0.15, 0.52, 1.07] as const) {
+        const frameSpy = createGeometrySpyCtx();
+        drawDungeonViewport(
+          frameSpy.ctx,
+          {
+            floor: 4,
+            width: builtCached.width,
+            height: builtCached.height,
+            playerX: Number.NaN,
+            playerY: Number.NaN,
+            cells: builtCached.cells,
+            corrodeTide: { phase, floodedMask: allMouthMask },
+          },
+          VIEWPORT.width,
+          VIEWPORT.height,
+          sampleT,
+          { skipPlayerToken: true },
+        );
+        expect(frameSpy.getSaveDepth()).toBe(0);
+        const rgba = [...new Set(frameSpy.styles.filter((s) => s.startsWith('rgba(')))].sort();
+        if (refRgba === null) {
+          refRgba = rgba;
+        } else {
+          expect(rgba, `cached ${phase} t=${sampleT} must not churn WITH_ALPHA_CACHE`).toEqual(refRgba);
+        }
+      }
+    }
+    expect(sc.spy.counts.clearRect, 'corrodeTide phase changes must trigger 0 static clearRects').toBe(0);
+    expect(sc.spy.counts.stroke, 'corrodeTide phase changes must trigger 0 static strokes').toBe(0);
+    expect(sc.spy.counts.fill, 'corrodeTide phase changes must trigger 0 static fills').toBe(0);
+    expect(sc.spy.counts.fillRect, 'corrodeTide phase changes must trigger 0 static fillRects').toBe(0);
+  });
+
+  it('[Part 2 Compact-to-Large & <16px LOD] clears doorway sill edges cleanly across [16, 24, 40, 48, 64] (including dual-mouth H/V bridges, legacy undefined & cellLookup/allCells fallbacks) and degrades gracefully on <16px', () => {
+    const BRIDGE_MAP: readonly string[] = [
+      '###########',
+      '#...#.....#',
+      '#...c.....#',
+      '#...#.....#',
+      '#######c###',
+      '#####.....#',
+      '#####.....#',
+      '###########',
+    ];
+    // (4,2): 1-tile horizontal dual-mouth bridge (west + east sills)
+    // (7,4): 1-tile vertical dual-mouth bridge (north + south sills)
+    // (2,2): non-doorway room tile
+    const theme4 = FLOOR_THEMES[4];
+    const eps = 1e-4;
+
+    for (const legacyUndefined of [false, true] as const) {
+      const built = buildGridFromAscii(BRIDGE_MAP, { legacyUndefined });
+      const targets = [
+        { label: 'dual H-bridge', gx: 4, gy: 2, west: true, east: true, north: false, south: false },
+        { label: 'dual V-bridge', gx: 7, gy: 4, west: false, east: false, north: true, south: true },
+      ] as const;
+
+      for (const tileSize of [16, 24, 40, 48, 64] as const) {
+        const sillBand = tileSize * 0.13;
+        for (const phase of ['calm', 'warning', 'surge'] as const) {
+          for (const target of targets) {
+            const cell = built.gridCells[target.gy * built.width + target.gx];
+            expect(cell).toBeDefined();
+            if (cell === undefined) continue;
+            const mask = new Array<boolean>(built.width * built.height).fill(false);
+            mask[target.gy * built.width + target.gx] = true;
+            const tide: CorrodeTideRenderState = { phase, floodedMask: mask };
+            const tx = target.gx * tileSize;
+            const ty = target.gy * tileSize;
+
+            const fastSpy = createGeometrySpyCtx();
+            drawCorrodeTideOverlay(
+              fastSpy.ctx,
+              tide,
+              built.width,
+              built.height,
+              [cell],
+              0,
+              0,
+              tileSize,
+              theme4,
+              0.37,
+              built.gridCells,
+              null,
+            );
+            expect(fastSpy.getSaveDepth()).toBe(0);
+
+            const lookupSpy = createGeometrySpyCtx();
+            drawCorrodeTideOverlay(
+              lookupSpy.ctx,
+              tide,
+              built.width,
+              built.height,
+              [cell],
+              0,
+              0,
+              tileSize,
+              theme4,
+              0.37,
+              null,
+              built.cellLookup,
+            );
+            expect(lookupSpy.getSaveDepth()).toBe(0);
+            expect(lookupSpy.paints).toEqual(fastSpy.paints);
+
+            const fallbackSpy = createGeometrySpyCtx();
+            drawCorrodeTideOverlay(
+              fallbackSpy.ctx,
+              tide,
+              built.width,
+              built.height,
+              [cell],
+              0,
+              0,
+              tileSize,
+              theme4,
+              0.37,
+              null,
+              null,
+              built.cells,
+            );
+            expect(fallbackSpy.getSaveDepth()).toBe(0);
+            expect(fallbackSpy.paints).toEqual(fastSpy.paints);
+
+            expect(
+              fastSpy.paints.length,
+              `legacy=${String(legacyUndefined)} ${tileSize}px ${phase} ${target.label}`,
+            ).toBeGreaterThanOrEqual(phase === 'calm' ? 1 : phase === 'warning' ? 2 : 3);
+
+            for (const p of fastSpy.paints) {
+              expect(p.exactMinX).toBeGreaterThanOrEqual(tx - eps);
+              expect(p.exactMaxX).toBeLessThanOrEqual(tx + tileSize + eps);
+              expect(p.exactMinY).toBeGreaterThanOrEqual(ty - eps);
+              expect(p.exactMaxY).toBeLessThanOrEqual(ty + tileSize + eps);
+              if (target.west) {
+                expect(
+                  p.exactMinX,
+                  `${tileSize}px ${phase} ${target.label} (${p.op}) clears west sill`,
+                ).toBeGreaterThan(tx + sillBand + eps);
+              }
+              if (target.east) {
+                expect(
+                  p.exactMaxX,
+                  `${tileSize}px ${phase} ${target.label} (${p.op}) clears east sill`,
+                ).toBeLessThan(tx + tileSize - sillBand - eps);
+              }
+              if (target.north) {
+                expect(
+                  p.exactMinY,
+                  `${tileSize}px ${phase} ${target.label} (${p.op}) clears north sill`,
+                ).toBeGreaterThan(ty + sillBand + eps);
+              }
+              if (target.south) {
+                expect(
+                  p.exactMaxY,
+                  `${tileSize}px ${phase} ${target.label} (${p.op}) clears south sill`,
+                ).toBeLessThan(ty + tileSize - sillBand - eps);
+              }
+            }
+          }
+        }
+      }
+
+      // Graceful <16px LOD degradation (matches drawCorridorDepthPass skipping sills when tileSize < 16):
+      // bridge tile produces identical relative geometry to a non-doorway tile, with zero NaN/crash and saveDepth === 0.
+      const bridgeCell = built.gridCells[2 * built.width + 4];
+      const roomCell = built.gridCells[2 * built.width + 2];
+      expect(bridgeCell).toBeDefined();
+      expect(roomCell).toBeDefined();
+      if (bridgeCell !== undefined && roomCell !== undefined) {
+        for (const tinySize of TINY_SKIP_SIZES) {
+          for (const phase of ['calm', 'warning', 'surge'] as const) {
+            const bridgeMask = new Array<boolean>(built.width * built.height).fill(false);
+            bridgeMask[2 * built.width + 4] = true;
+            const bridgeSpy = createGeometrySpyCtx();
+            drawCorrodeTideOverlay(
+              bridgeSpy.ctx,
+              { phase, floodedMask: bridgeMask },
+              built.width,
+              built.height,
+              [bridgeCell],
+              -4 * tinySize,
+              -2 * tinySize,
+              tinySize,
+              theme4,
+              0.25,
+              built.gridCells,
+              null,
+            );
+            expect(bridgeSpy.getSaveDepth()).toBe(0);
+
+            const noGridSpy = createGeometrySpyCtx();
+            drawCorrodeTideOverlay(
+              noGridSpy.ctx,
+              { phase, floodedMask: bridgeMask },
+              built.width,
+              built.height,
+              [bridgeCell],
+              -4 * tinySize,
+              -2 * tinySize,
+              tinySize,
+              theme4,
+              0.25,
+              null,
+              null,
+            );
+            expect(noGridSpy.getSaveDepth()).toBe(0);
+            expect(
+              bridgeSpy.paints,
+              `<16px (${tinySize}px) ${phase} skips sill inset cleanly matching no-sill baseline`,
+            ).toEqual(noGridSpy.paints);
+          }
+        }
+      }
+    }
   });
 });
