@@ -3899,6 +3899,308 @@ describe('4F Corrode Tide (蚀潮漫阶)', () => {
     expect(negFrac.phase).toBe('surge');
     expect(negFrac.floodedMask).toBe(s0.floodedMask);
   });
+
+  it('[Audit-98eef05c-D3] produces 4 distinct local drainage silhouettes across tall rooms (5x6 and 4x5) without collapsing rh > rw, preserving dry walkways and connectivity', () => {
+    const dirs = [
+      [0, -1],
+      [1, 0],
+      [0, 1],
+      [-1, 0],
+    ] as const;
+
+    const inspectTallRoomGrid = (
+      rw: number,
+      rh: number,
+      xs: readonly number[],
+      ys: readonly number[],
+    ): ReadonlySet<string> => {
+      const maxRoomRight = Math.max(...xs) + rw;
+      const maxRoomBottom = Math.max(...ys) + rh;
+      const width = maxRoomRight + 7;
+      const height = maxRoomBottom + 2;
+      const g = createGridBuilder(width, height);
+
+      const tallRooms: Room[] = [];
+      let nextId = 0;
+      for (const ry of ys) {
+        for (const rx of xs) {
+          tallRooms.push(g.carveRoom(nextId++, rx, ry, rw, rh, 'normal'));
+        }
+      }
+
+      const spawnX = maxRoomRight + 2;
+      const rSpawn = g.carveRoom(nextId++, spawnX, ys[0] ?? 1, 3, 3, 'spawn');
+      const rStairs = g.carveRoom(
+        nextId++,
+        spawnX,
+        (ys[ys.length - 1] ?? 15) + rh - 3,
+        3,
+        3,
+        'stairs',
+      );
+
+      // Connect each row horizontally and link rows vertically on left/right columns for loops.
+      for (let row = 0; row < ys.length; row++) {
+        const cy = (ys[row] ?? 1) + 1;
+        for (let col = 0; col < xs.length - 1; col++) {
+          const leftEnd = (xs[col] ?? 1) + rw;
+          const rightStart = (xs[col + 1] ?? 8) - 1;
+          g.carveCorridorH(leftEnd, rightStart, cy);
+        }
+      }
+      g.carveCorridorH(maxRoomRight, spawnX - 1, rSpawn.center.y);
+      g.carveCorridorH(maxRoomRight, spawnX - 1, rStairs.center.y);
+      for (let row = 0; row < ys.length - 1; row++) {
+        const topBottom = (ys[row] ?? 1) + rh;
+        const nextTop = (ys[row + 1] ?? 8) - 1;
+        g.carveCorridorV((xs[0] ?? 1) + 1, topBottom, nextTop);
+        g.carveCorridorV((xs[xs.length - 1] ?? 22) + 1, topBottom, nextTop);
+      }
+
+      const floor = deepFreeze(
+        g.buildFloor({
+          floorIndex: 4,
+          playerPos: rSpawn.center,
+          stairsPos: rStairs.center,
+        }),
+      );
+      const mask = buildCorrodeTideMask(floor);
+
+      // Room-order permutation invariance
+      const shuffledFloor = deepFreeze({
+        ...floor,
+        rooms: [...floor.rooms].reverse(),
+      });
+      expect(buildCorrodeTideMask(shuffledFloor)).toEqual(mask);
+
+      assertDryWalkableConnectivity(floor, mask);
+
+      const seenVariants = new Set<number>();
+      const silhouettes = new Set<string>();
+
+      for (const room of tallRooms) {
+        const minX = room.x;
+        const maxX = room.x + room.width - 1;
+        const minY = room.y;
+        const maxY = room.y + room.height - 1;
+        const patternSeed =
+          (Math.imul(minX + 1, 73856093) ^
+            Math.imul(minY + 1, 19349663) ^
+            Math.imul(rw, 83492791) ^
+            Math.imul(rh, 2971215073)) >>>
+          0;
+        seenVariants.add(patternSeed % 4);
+
+        const localFlooded: string[] = [];
+        let walkable = 0;
+        let dryCount = 0;
+
+        for (let y = minY; y <= maxY; y++) {
+          for (let x = minX; x <= maxX; x++) {
+            const idx = y * floor.width + x;
+            if (floor.tiles[idx] === 'wall') continue;
+            walkable++;
+            const isPerimeter = x === minX || x === maxX || y === minY || y === maxY;
+            if (mask[idx] === true) {
+              expect(
+                isPerimeter,
+                `${rw}x${rh} room at (${minX},${minY}) must keep perimeter (${x},${y}) dry`,
+              ).toBe(false);
+              localFlooded.push(`${x - minX},${y - minY}`);
+            } else {
+              dryCount++;
+              let dryNeighbors = 0;
+              for (const [dx, dy] of dirs) {
+                const nx = x + dx;
+                const ny = y + dy;
+                if (nx < 0 || nx >= floor.width || ny < 0 || ny >= floor.height) continue;
+                const nIdx = ny * floor.width + nx;
+                if (floor.tiles[nIdx] !== 'wall' && mask[nIdx] !== true) {
+                  dryNeighbors++;
+                }
+              }
+              expect(
+                dryNeighbors,
+                `Dry tile (${x},${y}) in ${rw}x${rh} room at (${minX},${minY}) must retain >= 2 dry cardinal neighbors`,
+              ).toBeGreaterThanOrEqual(2);
+            }
+          }
+        }
+
+        expect(localFlooded.length).toBeGreaterThan(0);
+        expect(dryCount).toBeGreaterThanOrEqual(Math.max(1, Math.ceil(walkable * 0.6)));
+        silhouettes.add(localFlooded.join(';'));
+      }
+
+      expect(seenVariants).toEqual(new Set([0, 1, 2, 3]));
+      return silhouettes;
+    };
+
+    // 12 distinct 5x6 rooms spanning all patternSeed % 4 in {0, 1, 2, 3}
+    const silhouettes5x6 = inspectTallRoomGrid(5, 6, [1, 8, 15, 22], [1, 9, 18]);
+    expect(
+      silhouettes5x6.size,
+      `Expected >= 4 distinct 5x6 silhouettes, got ${silhouettes5x6.size}: ${[...silhouettes5x6].join(' | ')}`,
+    ).toBeGreaterThanOrEqual(4);
+
+    // 12 distinct 4x5 rooms spanning all patternSeed % 4 in {0, 1, 2, 3}
+    const silhouettes4x5 = inspectTallRoomGrid(4, 5, [1, 8, 15, 22], [1, 8, 15]);
+    expect(
+      silhouettes4x5.size,
+      `Expected >= 4 distinct 4x5 silhouettes, got ${silhouettes4x5.size}: ${[...silhouettes4x5].join(' | ')}`,
+    ).toBeGreaterThanOrEqual(4);
+  });
+
+  it('[Audit-98eef05c-D3] varies 4F corridor-segment starting parity across procedural seeds while staying order-invariant and falling back cleanly on single-segment floors', () => {
+    const dirs = [
+      [0, -1],
+      [1, 0],
+      [0, 1],
+      [-1, 0],
+    ] as const;
+
+    const collectCorridorSegments = (floor: DungeonFloor): number[][] => {
+      const total = floor.width * floor.height;
+      const visited = new Uint8Array(total);
+      const segments: number[][] = [];
+      for (let i = 0; i < total; i++) {
+        if (floor.tiles[i] !== 'corridor' || visited[i] === 1) continue;
+        const seg: number[] = [i];
+        visited[i] = 1;
+        let head = 0;
+        while (head < seg.length) {
+          const cur = seg[head++];
+          if (cur === undefined) break;
+          const cx = cur % floor.width;
+          const cy = (cur - cx) / floor.width;
+          for (const [dx, dy] of dirs) {
+            const nx = cx + dx;
+            const ny = cy + dy;
+            if (nx < 0 || nx >= floor.width || ny < 0 || ny >= floor.height) continue;
+            const nxt = ny * floor.width + nx;
+            if (floor.tiles[nxt] === 'corridor' && visited[nxt] === 0) {
+              visited[nxt] = 1;
+              seg.push(nxt);
+            }
+          }
+        }
+        segments.push(seg);
+      }
+      return segments;
+    };
+
+    // 1. Across 20 generated 4F floors (seeds 1..20, useFloorProfile: true), BOTH even-indexed
+    //    and odd-indexed starting corridor-segment parities must occur (not 20/20 strictly even),
+    //    while staying 100% invariant to rooms order, moved playerPos, and moved chasing encounters.
+    let evenStartFloors = 0;
+    let oddStartFloors = 0;
+
+    for (let seed = 1; seed <= 20; seed++) {
+      const floor = deepFreeze(
+        generateDungeonFloor(createDeterministicTestRng(seed), {
+          floorIndex: 4,
+          useFloorProfile: true,
+        }),
+      );
+      const mask = buildCorrodeTideMask(floor);
+      const segments = collectCorridorSegments(floor);
+      expect(segments.length).toBeGreaterThanOrEqual(2);
+
+      const floodedSegIndices: number[] = [];
+      for (let s = 0; s < segments.length; s++) {
+        const seg = segments[s];
+        if (seg !== undefined && seg.some((idx) => mask[idx] === true)) {
+          floodedSegIndices.push(s);
+        }
+      }
+      expect(floodedSegIndices.length, `4F seed ${seed} must flood >= 1 corridor segment`).toBeGreaterThan(0);
+
+      const firstSeg = floodedSegIndices[0];
+      expect(firstSeg).toBeDefined();
+      if (firstSeg !== undefined) {
+        const parity = firstSeg % 2;
+        for (const s of floodedSegIndices) {
+          expect(s % 2, `4F seed ${seed} flooded corridor segments must share one alternating parity`).toBe(parity);
+        }
+        if (parity === 0) {
+          evenStartFloors++;
+        } else {
+          oddStartFloors++;
+        }
+      }
+
+      // Order-invariance: shuffled rooms, moved playerPos, and chasing encounter moved onto a flooded tile.
+      const firstFloodIdx = mask.findIndex((v) => v === true);
+      expect(firstFloodIdx).toBeGreaterThanOrEqual(0);
+      const movedPt: Point = {
+        x: firstFloodIdx % floor.width,
+        y: Math.trunc(firstFloodIdx / floor.width),
+      };
+      const perturbedFloor = deepFreeze({
+        ...floor,
+        rooms: [...floor.rooms].reverse(),
+        playerPos: movedPt,
+        encounters: [
+          ...floor.encounters,
+          {
+            id: `chaser_parity_${seed}`,
+            speciesId: 'tide_stalker',
+            pos: movedPt,
+            tier: 'common' as const,
+            aiState: 'chasing' as const,
+            aggroRadius: 6,
+            resolved: false,
+          },
+        ],
+      });
+      expect(buildCorrodeTideMask(perturbedFloor), `4F seed ${seed} order/movement invariance`).toEqual(mask);
+      assertDryWalkableConnectivity(floor, mask);
+      expect(getMaxFloodedCorridorRun(floor, mask)).toBeLessThanOrEqual(2);
+    }
+
+    expect(
+      evenStartFloors,
+      `Expected both even and odd corridor parities across seeds 1..20 (even=${evenStartFloors}, odd=${oddStartFloors})`,
+    ).toBeGreaterThanOrEqual(3);
+    expect(
+      oddStartFloors,
+      `Expected both even and odd corridor parities across seeds 1..20 (even=${evenStartFloors}, odd=${oddStartFloors})`,
+    ).toBeGreaterThanOrEqual(3);
+
+    // 2. Single-corridor-segment (corridorSegments.length === 1) looped floors across 16 varied
+    //    geometries must ALWAYS flood segment 0 via fallback even when startParity === 1.
+    for (let w = 15; w <= 22; w++) {
+      for (const h of [9, 10]) {
+        const g = createGridBuilder(w, h);
+        const rA = g.carveRoom(0, 1, 1, 4, h - 2, 'spawn');
+        const rB = g.carveRoom(1, w - 5, 1, 4, h - 2, 'stairs');
+        const midX = Math.floor(w / 2);
+        g.carveCorridorH(5, w - 6, 2);
+        g.carveCorridorH(5, w - 6, h - 3);
+        g.carveCorridorV(midX, 3, h - 4); // merges north & south into 1 single 4-connected corridor segment
+        const singleSegFloor = deepFreeze(
+          g.buildFloor({
+            floorIndex: 4,
+            playerPos: rA.center,
+            stairsPos: rB.center,
+          }),
+        );
+        const segs = collectCorridorSegments(singleSegFloor);
+        expect(segs.length, `single-segment fixture ${w}x${h} must have exactly 1 corridor segment`).toBe(1);
+        const singleMask = buildCorrodeTideMask(singleSegFloor);
+        const seg0 = segs[0];
+        expect(seg0).toBeDefined();
+        const floodedInSeg0 =
+          seg0 !== undefined ? seg0.filter((idx) => singleMask[idx] === true).length : 0;
+        expect(
+          floodedInSeg0,
+          `single-segment fixture ${w}x${h} must still flood segment 0 even if startParity === 1`,
+        ).toBeGreaterThan(0);
+        expect(getMaxFloodedCorridorRun(singleSegFloor, singleMask)).toBeLessThanOrEqual(2);
+        assertDryWalkableConnectivity(singleSegFloor, singleMask);
+      }
+    }
+  });
 });
 
 // =============================================================================
