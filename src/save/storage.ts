@@ -1835,7 +1835,10 @@ function isValidBossBattleStateForSave(
     // hooks (e.g. `on_enter` passives) legitimately pushed it over the threshold and emitted a
     // matching `boss_phase_changed` event (further validated against spec bounds in lastEvents).
     if (battleTurn === 1 && phase > 1) {
+      const turn1Phase2Tr = spec.phaseTransitions?.[2];
       const hasMatchingTurn1PhaseChange =
+        phase === 2 &&
+        (turn1Phase2Tr === undefined || bossEnemy.shield >= turn1Phase2Tr.shieldGain) &&
         Array.isArray(rawLastEvents) &&
         rawLastEvents.some(
           (ev) =>
@@ -1843,7 +1846,8 @@ function isValidBossBattleStateForSave(
             ev['type'] === 'boss_phase_changed' &&
             ev['archetypeId'] === archetypeId &&
             ev['bossUid'] === bossUid &&
-            ev['toPhase'] === phase,
+            ev['fromPhase'] === 1 &&
+            ev['toPhase'] === 2,
         );
       if (!hasMatchingTurn1PhaseChange) {
         return false;
