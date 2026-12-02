@@ -49,6 +49,8 @@ interface MockCanvas {
   readonly texts: TextDraw[];
   readonly fonts: string[];
   readonly colors: string[];
+  readonly scales: Array<{ readonly sx: number; readonly sy: number }>;
+  readonly arcs: Array<{ readonly cx: number; readonly cy: number; readonly r: number }>;
   measureCalls: number;
   saveDepth: number;
   minSaveDepth: number;
@@ -57,11 +59,13 @@ interface MockCanvas {
 
 function createMockCanvas(): MockCanvas {
   const texts: TextDraw[] = []; const fonts: string[] = []; const colors: string[] = [];
+  const scales: Array<{ readonly sx: number; readonly sy: number }> = [];
+  const arcs: Array<{ readonly cx: number; readonly cy: number; readonly r: number }> = [];
   const stack: Array<{ tx: number; ty: number; font: string }> = [];
   let tx = 0; let ty = 0; let font = '12px sans-serif'; let fillStyle = '#0E1422'; let strokeStyle = '#0E1422';
   const rec: MockCanvas = {
     ctx: null as unknown as CanvasRenderingContext2D,
-    texts, fonts, colors, measureCalls: 0, saveDepth: 0, minSaveDepth: 0,
+    texts, fonts, colors, scales, arcs, measureCalls: 0, saveDepth: 0, minSaveDepth: 0,
     minX: Infinity, maxX: -Infinity, minY: Infinity, maxY: -Infinity,
   };
   const pt = (x: number, y: number): void => {
@@ -83,13 +87,14 @@ function createMockCanvas(): MockCanvas {
       const p = stack.pop(); if (p) { tx = p.tx; ty = p.ty; font = p.font; }
     },
     translate: (dx: number, dy: number) => { tx += dx; ty += dy; },
-    scale: noop, rotate: noop, beginPath: noop, closePath: noop, clip: noop, fill: noop, stroke: noop,
+    scale: (sx: number, sy: number) => { scales.push({ sx, sy }); },
+    rotate: noop, beginPath: noop, closePath: noop, clip: noop, fill: noop, stroke: noop,
     setLineDash: noop, strokeText: noop, drawImage: noop, clearRect: noop, setTransform: noop,
     createLinearGradient: () => grad, createRadialGradient: () => grad,
     moveTo: pt, lineTo: pt,
     bezierCurveTo: (_1: number, _2: number, _3: number, _4: number, x: number, y: number) => pt(x, y),
     quadraticCurveTo: (_1: number, _2: number, x: number, y: number) => pt(x, y),
-    arc: (cx: number, cy: number, r: number) => { pt(cx - r, cy - r); pt(cx + r, cy + r); },
+    arc: (cx: number, cy: number, r: number) => { arcs.push({ cx: cx + tx, cy: cy + ty, r }); pt(cx - r, cy - r); pt(cx + r, cy + r); },
     ellipse: (cx: number, cy: number, rx: number, ry: number) => { pt(cx - rx, cy - ry); pt(cx + rx, cy + ry); },
     rect, fillRect: rect, strokeRect: rect,
     measureText: (text: string) => {
@@ -178,8 +183,8 @@ function assertArtCompliance(rec: MockCanvas): void {
 }
 
 describe('Boss Stage Presentation (`f3_abyss`, `f3_kiln`, & `f3_fume` Floor 3 bosses)', () => {
-  it('exposes f3_abyss, f3_kiln, and f3_fume catalog metadata with safe fallback for unknown archetypeIds', () => {
-    expect(Object.keys(BOSS_PRESENTATION_CATALOG)).toEqual(['f3_abyss', 'f3_kiln', 'f3_fume']);
+  it('exposes f3_abyss, f3_kiln, f3_fume, and f5_warden_brazier catalog metadata with safe fallback for unknown archetypeIds', () => {
+    expect(Object.keys(BOSS_PRESENTATION_CATALOG)).toEqual(['f3_abyss', 'f3_kiln', 'f3_fume', 'f5_warden_brazier']);
     const p1 = getBossPresentationMeta('f3_abyss', 1, 'abyss_deluge', 'water');
     const p2 = getBossPresentationMeta('f3_abyss', 2, 'abyss_deluge', 'water');
     expect(p1).toMatchObject({ bossTitle: '渊蚀守坛', bossName: '渊蚀兽', phaseTitle: '渊潮凝盾', ultimateName: '渊潮覆坛', elementCounterLabel: '惧土' });
@@ -287,18 +292,27 @@ describe('Boss Stage Presentation (`f3_abyss`, `f3_kiln`, & `f3_fume` Floor 3 bo
   });
 
   it('anchors entrance warning banner cleanly below arrive tablet and above binding bar at 1280x720 and 1024x640', () => {
-    const rec1280 = createMockCanvas();
-    drawBossEntranceWarning(rec1280.ctx, 'f3_abyss', 0.5, false, 1280, 720);
-    expect(rec1280.minY).toBeGreaterThanOrEqual(324);
-    expect(rec1280.maxY).toBeLessThanOrEqual(388);
-    expect(rec1280.texts.some((t) => t.text.includes('渊潮覆坛'))).toBe(true);
-    assertArtCompliance(rec1280);
+    for (const arch of ['f3_abyss', 'f3_kiln', 'f3_fume', 'f5_warden_brazier'] as const) {
+      const rec1280 = createMockCanvas();
+      drawBossEntranceWarning(rec1280.ctx, arch, 0.5, false, 1280, 720);
+      expect(rec1280.minY).toBeGreaterThanOrEqual(324);
+      expect(rec1280.maxY).toBeLessThanOrEqual(388);
+      assertArtCompliance(rec1280);
 
-    const rec1024 = createMockCanvas();
-    drawBossEntranceWarning(rec1024.ctx, 'f3_abyss', 0.5, false, 1024, 640);
-    expect(rec1024.minY).toBeGreaterThanOrEqual(312);
-    expect(rec1024.maxY).toBeLessThanOrEqual(386);
-    assertArtCompliance(rec1024);
+      const rec1024 = createMockCanvas();
+      drawBossEntranceWarning(rec1024.ctx, arch, 0.5, false, 1024, 640);
+      expect(rec1024.minY).toBeGreaterThanOrEqual(312);
+      expect(rec1024.maxY).toBeLessThanOrEqual(386);
+      assertArtCompliance(rec1024);
+    }
+
+    const recAbyss = createMockCanvas();
+    drawBossEntranceWarning(recAbyss.ctx, 'f3_abyss', 0.5, false, 1280, 720);
+    expect(recAbyss.texts.some((t) => t.text.includes('渊潮覆坛'))).toBe(true);
+    const recBrazier = createMockCanvas();
+    drawBossEntranceWarning(recBrazier.ctx, 'f5_warden_brazier', 0.5, false, 1280, 720);
+    expect(recBrazier.texts.some((t) => t.text.includes('第 5 层 · 镇渊古炉'))).toBe(true);
+    expect(recBrazier.texts.some((t) => t.text.includes('金→火→土三阶熔变'))).toBe(true);
   });
 
   it('runs all 5 live BossStageDirector ceremonies with interrupt 易伤 +1 and responsive burst coordinates', () => {
@@ -1793,5 +1807,834 @@ describe('Boss Stage Presentation (`f3_abyss`, `f3_kiln`, & `f3_fume` Floor 3 bo
     } finally {
       scene.dispose();
     }
+  });
+
+  it('renders f5_warden_brazier 3-phase climax HUD (Ⅰ/Ⅲ→Ⅱ/Ⅲ→Ⅲ/Ⅲ, 65% & 30% notches, crimson-gold P3 accent, 终夜伏诛 · 破晓归亭) with zero steady-state measureText & zero withAlpha()', () => {
+    const b1 = getBossPresentationMeta('f5_warden_brazier', 1, 'brazier_cataclysm', 'metal');
+    const b2 = getBossPresentationMeta('f5_warden_brazier', 2, 'brazier_cataclysm', 'fire');
+    const b3 = getBossPresentationMeta('f5_warden_brazier', 3, 'brazier_cataclysm', 'earth');
+    expect(b1).toMatchObject({
+      archetypeId: 'f5_warden_brazier',
+      floor: 5,
+      bossName: '炉烬兽',
+      bossTitle: '镇渊古炉 · 炉烬兽',
+      entranceSubtitleTag: '第 5 层 · 镇渊古炉',
+      defeatTitle: '终夜伏诛 · 破晓归亭',
+      phase: 1,
+      maxPhases: 3,
+      phaseTitle: '铸铜镇殿',
+      phaseThresholdsBp: [6500, 3000],
+      ultimateName: '熔铜镇压',
+      elementCounterLabel: '惧火',
+    });
+    expect(b1.warningSummary.length).toBeLessThanOrEqual(28);
+    expect(findForbiddenTerm(`${b1.bossTitle} ${b1.warningSummary} ${b1.defeatTitle}`)).toBeNull();
+    expect(b2).toMatchObject({ phase: 2, phaseTitle: '赤炉焚渊', ultimateName: '焚渊赤炉', elementCounterLabel: '惧水' });
+    expect(b3).toMatchObject({ phase: 3, phaseTitle: '终夜融炉', ultimateName: '破晓熔灾', elementCounterLabel: '惧木' });
+    expect(resolveBossUltimateDisplayName('brazier_cataclysm', 1)).toBe('熔铜镇压');
+    expect(resolveBossUltimateDisplayName('brazier_cataclysm', 2)).toBe('焚渊赤炉');
+    expect(resolveBossUltimateDisplayName('brazier_cataclysm', 3)).toBe('破晓熔灾');
+    expect(getBossPresentationMeta('f3_abyss', 2).defeatTitle).toBe('镇守伏诛 · 古庭解封');
+
+    const makeBrazierHud = (phase: 1 | 2 | 3): BossStageHudView => {
+      const el = phase === 1 ? 'metal' : phase === 2 ? 'fire' : 'earth';
+      const hp = phase === 1 ? 190 : phase === 2 ? 110 : 52;
+      const meta = getBossPresentationMeta('f5_warden_brazier', phase, 'brazier_cataclysm', el);
+      return {
+        archetypeId: 'f5_warden_brazier',
+        bossName: meta.bossName,
+        bossTitle: meta.bossTitle,
+        clan: 'ember',
+        element: el,
+        hp,
+        maxHp: 210,
+        shield: phase === 1 ? 24 : phase === 2 ? 24 : 20,
+        phase,
+        maxPhases: 3,
+        phaseTitle: meta.phaseTitle,
+        phaseThresholdsBp: [6500, 3000],
+        weakness: 1,
+        enrageStacks: 0,
+        effectiveHostility: 50,
+        isSelectedTarget: true,
+        hasLivingAdds: false,
+        intentSummary: null,
+        charge: {
+          ultimateId: 'brazier_cataclysm',
+          ultimateName: meta.ultimateName,
+          element: el,
+          remainingTurns: 1,
+          interruptLabel: formatInterruptInstruction(['counter_element', 'min_weakness', 'charge_lock'], el, 2),
+          targetSummary: '全阵',
+          targetRow: 'all',
+          estimatedPower: phase === 1 ? 30 : phase === 2 ? 36 : 42,
+          pierceShield: phase >= 2,
+        },
+      };
+    };
+
+    const withAlphaSpy = vi.spyOn(paletteModule, 'withAlpha');
+    try {
+      // Phase 1: Ⅰ/Ⅲ + BOTH 65% and 30% threshold labels drawn without overlap, no double "炉烬兽 · 炉烬兽"
+      for (const vw of [1280, 1024] as const) {
+        const recP1 = createMockCanvas();
+        drawBossHudBar(recP1.ctx, makeBrazierHud(1), 0.3, false, vw);
+        const labels1 = recP1.texts.map((t) => t.text);
+        expect(labels1).toContain('Ⅰ/Ⅲ');
+        expect(labels1).toContain('惧火');
+        expect(labels1).toContain('65%');
+        expect(labels1).toContain('30%');
+        expect(labels1).not.toContain('穿盾');
+        expect(labels1.some((s) => s.includes('镇渊古炉 · 炉烬兽') && !s.includes('炉烬兽 · 炉烬兽'))).toBe(true);
+        const t30 = recP1.texts.find((t) => t.text === '30%')!;
+        const t65 = recP1.texts.find((t) => t.text === '65%')!;
+        expect(t65.x).toBeGreaterThan(t30.x + 24);
+        assertArtCompliance(recP1);
+        const afterF1 = recP1.measureCalls;
+        drawBossHudBar(recP1.ctx, makeBrazierHud(1), 0.35, false, vw);
+        expect(recP1.measureCalls).toBe(afterF1);
+      }
+
+      // Phase 2: Ⅱ/Ⅲ + 65% dimmed (hidden), 30% still bright, 穿盾 + 焚渊赤炉 + 惧水
+      const recP2 = createMockCanvas();
+      drawBossHudBar(recP2.ctx, makeBrazierHud(2), 0.5, false, 1280);
+      const labels2 = recP2.texts.map((t) => t.text);
+      expect(labels2).toContain('Ⅱ/Ⅲ');
+      expect(labels2).toContain('惧水');
+      expect(labels2).toContain('穿盾');
+      expect(labels2).toContain('30%');
+      expect(labels2).not.toContain('65%');
+      expect(labels2.some((s) => s.includes('焚渊赤炉'))).toBe(true);
+      assertArtCompliance(recP2);
+
+      // Phase 3: Ⅲ/Ⅲ + molten crimson-gold climax accent (dangerCoral + amberBright) + 终夜融炉 + 破晓熔灾 + 惧木
+      const recP3 = createMockCanvas();
+      drawBossHudBar(recP3.ctx, makeBrazierHud(3), 0.7, true, 1280);
+      const labels3 = recP3.texts.map((t) => t.text);
+      expect(labels3).toContain('Ⅲ/Ⅲ');
+      expect(labels3).toContain('惧木');
+      expect(labels3).toContain('穿盾');
+      expect(labels3).not.toContain('65%');
+      expect(labels3).not.toContain('30%');
+      expect(labels3.some((s) => s.includes('终夜融炉'))).toBe(true);
+      expect(labels3.some((s) => s.includes('破晓熔灾'))).toBe(true);
+      expect(recP3.colors).toContain(paletteModule.PALETTE.dangerCoral);
+      expect(recP3.colors).toContain(paletteModule.PALETTE.amberBright);
+      assertArtCompliance(recP3);
+
+      // Floor 5 climax defeat ceremony renders 终夜伏诛 · 破晓归亭 (slain) & 终夜归契 · 破晓归亭 (pacted)
+      const dir = new BossStageDirector();
+      dir.triggerBossDefeated({
+        archetypeId: 'f5_warden_brazier',
+        maxPhases: 3,
+        outcome: 'slain',
+        bossName: '镇渊古炉 · 炉烬兽',
+        rewardSummary: '全队回血 +36',
+      });
+      dir.update(240);
+      const recDefeat = createMockCanvas();
+      dir.drawOverlay(recDefeat.ctx, 1280, 720);
+      expect(recDefeat.texts.some((t) => t.text === '终夜伏诛 · 破晓归亭')).toBe(true);
+      assertArtCompliance(recDefeat);
+
+      dir.reset();
+      dir.triggerBossDefeated({
+        archetypeId: 'f5_warden_brazier',
+        maxPhases: 3,
+        outcome: 'pacted',
+        bossName: '镇渊古炉 · 炉烬兽',
+        rewardSummary: '全队回血 +36',
+      });
+      dir.update(240);
+      const recPactDefeat = createMockCanvas();
+      dir.drawOverlay(recPactDefeat.ctx, 1280, 720);
+      expect(recPactDefeat.texts.some((t) => t.text === '终夜归契 · 破晓归亭')).toBe(true);
+      assertArtCompliance(recPactDefeat);
+
+      expect(withAlphaSpy).toHaveBeenCalledTimes(0);
+    } finally {
+      withAlphaSpy.mockRestore();
+    }
+  });
+
+  it('[Live-16792 Polish] lifts summon arrival floating badge cleanly above back-row [J] 越排满伤 unit tag and below Boss HUD charge strip', () => {
+    const backPillTopY = BATTLE_STAGE_SLOTS.foeBackSlots[0].y - 84 * 0.5 - 20 - 10; // 262
+    const hudChargeBottomY = resolveBossHudLayout(1280).chargeStripY + resolveBossHudLayout(1280).chargeHeight; // 186
+
+    for (const slotPos of BATTLE_STAGE_SLOTS.foeBackSlots) {
+      for (const opts of [
+        { reducedMotion: false, reducedStimulus: false },
+        { reducedMotion: false, reducedStimulus: true },
+        { reducedMotion: true, reducedStimulus: false },
+      ] as const) {
+        const dir = new BossStageDirector(opts);
+        dir.triggerSummonArrival({ speciesName: '苔蚀兽', slotPos });
+        for (const stepMs of [20, 220, 180] as const) {
+          dir.update(stepMs);
+          for (const [w, h] of [[1280, 720], [1024, 640]] as const) {
+            const rec = createMockCanvas();
+            dir.drawOverlay(rec.ctx, w, h);
+            const badgeText = rec.texts.find((t) => t.text === '增援入阵 · 苔蚀兽');
+            expect(badgeText).toBeDefined();
+            const badgeTop = badgeText!.y - 13.5;
+            const badgeBottom = badgeTop + 26;
+            expect(badgeTop).toBeGreaterThanOrEqual(hudChargeBottomY + 16);
+            expect(badgeBottom).toBeLessThanOrEqual(backPillTopY - 2);
+            assertArtCompliance(rec);
+          }
+        }
+      }
+    }
+  });
+
+  it('[R37-5] enforces zero per-frame heap allocation in drawElementShiftBadge and validates P2 metal->fire & P3 fire->earth bounds', () => {
+    const src = fs.readFileSync(path.resolve(process.cwd(), 'src/render/bossStage.ts'), 'utf8');
+    const fnStart = src.indexOf('private drawElementShiftBadge(');
+    const fnEnd = src.indexOf('private drawSummon(', fnStart);
+    expect(fnStart).toBeGreaterThan(0);
+    expect(fnEnd).toBeGreaterThan(fnStart);
+    const shiftBadgeSrc = src.slice(fnStart, fnEnd);
+    expect(shiftBadgeSrc).not.toContain('resolveBossHudLayout(');
+    expect(shiftBadgeSrc).not.toContain('const blockers');
+    expect(shiftBadgeSrc).not.toContain('const candidates');
+    expect(shiftBadgeSrc).not.toContain('.some(');
+    expect(shiftBadgeSrc).not.toContain('.filter(');
+
+    for (const [fromEl, toEl, expectedText, toPhase, title] of [
+      ['metal', 'fire', '五行转相 · 金→火（改惧水）', 2, '赤炉焚渊'],
+      ['fire', 'earth', '五行转相 · 火→土（改惧木）', 3, '终夜融炉'],
+    ] as const) {
+      const dir = new BossStageDirector();
+      dir.triggerUltimateUnleashed({
+        archetypeId: 'f5_warden_brazier',
+        ultimateId: 'brazier_cataclysm',
+        ultimateName: toPhase === 2 ? '焚渊赤炉' : '破晓熔灾',
+        element: toEl,
+        totalDamage: 48,
+        targetsHit: 3,
+      });
+      dir.triggerPhaseChange({
+        fromPhase: toPhase === 2 ? 1 : 2,
+        toPhase,
+        phaseTitle: title,
+        detailTag: toPhase === 2 ? '护盾 +24 · 速度 +2' : '护盾 +20 · 速度 +2',
+        bossPos: BATTLE_STAGE_SLOTS.foeFront,
+        viewportWidth: 1280,
+        viewportHeight: 720,
+        seed: 55,
+      });
+      dir.triggerElementShift({
+        fromElement: fromEl,
+        toElement: toEl,
+        bossPos: BATTLE_STAGE_SLOTS.foeFront,
+        seed: 55,
+      });
+      dir.update(180);
+
+      for (const [w, h] of [[1280, 720], [1024, 640]] as const) {
+        const rec = createMockCanvas();
+        dir.drawOverlay(rec.ctx, w, h);
+        const shiftText = rec.texts.find((t) => t.text === expectedText);
+        const phaseText = rec.texts.find((t) => t.text.includes(title));
+        const ultText = rec.texts.find((t) => t.text.includes('大招倾泻'));
+        expect(shiftText).toBeDefined();
+        expect(phaseText).toBeDefined();
+        expect(ultText).toBeDefined();
+        const shiftTop = shiftText!.y - 14;
+        const shiftBot = shiftText!.y + 14;
+        const ultTop = ultText!.y - 23;
+        const ultBot = ultText!.y + 43;
+        const phaseTop = phaseText!.y - 26;
+        const phaseBot = phaseText!.y + 52;
+        expect(shiftTop).toBeGreaterThanOrEqual(192);
+        expect(shiftBot <= ultTop || shiftTop >= ultBot).toBe(true);
+        expect(shiftBot <= phaseTop || shiftTop >= phaseBot).toBe(true);
+        assertArtCompliance(rec);
+      }
+    }
+  });
+
+  it('[Live-Playtest 0-Adds Fix] omits 清除护卫 from interrupt strip & whisper when hasLivingAdds=false and coaches bench charge_lock interrupter with lethalRisk guard', () => {
+    expect(formatInterruptInstruction(['clear_adds', 'min_weakness', 'charge_lock'], 'fire', 2, true)).toBe(
+      '任一打断：清除护卫 或 施弱至≥2 或 施加封能',
+    );
+    expect(formatInterruptInstruction(['clear_adds', 'min_weakness', 'charge_lock'], 'fire', 2, false)).toBe(
+      '任一打断：施弱至≥2 或 施加封能',
+    );
+    expect(formatInterruptInstruction(['clear_adds', 'charge_lock'], 'fire', 2, false)).toBe('打断：施加封能');
+    expect(formatInterruptInstruction(['clear_adds'], 'fire', 2, false)).toBe('打断：清除护卫');
+
+    const base = createRun(88, {
+      starterParty: [{ speciesId: 'echo_eave' }, { speciesId: 'echo_well' }, { speciesId: 'seal_jade' }],
+      content: CONTENT_PACK,
+      maxFloors: 5,
+    });
+    const bossUid = 'foe_fume_zero_adds';
+    const deadAddUid = 'foe_thorn_dead';
+    const zeroAddFumeState: RunState = {
+      ...base,
+      floor: 3,
+      phase: 'battle',
+      party: {
+        ...base.party,
+        activeIndex: 0,
+        members: [
+          { ...base.party.members[0]!, speciesId: 'echo_eave', element: 'metal', row: 'front', hp: 78, maxHp: 84, charge: 0, skillIds: ['echo_bell', 'echo_shatter', 'echo_wind'] },
+          { ...base.party.members[1]!, speciesId: 'echo_well', element: 'water', row: 'back', hp: 84, maxHp: 84, shield: 0, charge: 0, skillIds: ['echo_ripple', 'echo_lullaby', 'uni_night_tide'] },
+          { ...base.party.members[2]!, speciesId: 'seal_jade', element: 'wood', row: 'back', hp: 82, maxHp: 82, shield: 0, charge: 0 },
+        ],
+      },
+      battle: {
+        encounterId: 'enc_f3_boss_fume',
+        isBoss: true,
+        turn: 2,
+        awaitingAction: 'player',
+        enemies: [
+          {
+            uid: bossUid, speciesId: 'corrode_fume', element: 'fire', clan: 'corrode', row: 'front',
+            level: 3, hp: 92, maxHp: 120, atk: 16, def: 8, spd: 14, shield: 18,
+            weakness: 0, hostility: 35, charge: 1, maxCharge: 4, powerScaleBp: 6000,
+            skillIds: ['corrode_haze', 'corrode_sulfur', 'corrode_seep'], statuses: [], affixes: [],
+          },
+          {
+            uid: deadAddUid, speciesId: 'corrode_thorn', element: 'wood', clan: 'corrode', row: 'back',
+            level: 3, hp: 0, maxHp: 46, atk: 12, def: 7, spd: 12, shield: 0,
+            weakness: 0, hostility: 20, charge: 0, maxCharge: 4, powerScaleBp: 5200,
+            skillIds: ['corrode_briar', 'corrode_gall'], statuses: [], affixes: [],
+          },
+        ],
+        enemyIntents: [
+          { actorUid: bossUid, skillId: 'fume_blight', targetSide: 'player', targetRow: 'back', estimatedDamage: 0 },
+        ],
+        enemyShieldBroken: false,
+        enemyAdvantageHits: 0,
+        enemyEnrageStacks: 0,
+        skillCooldowns: {},
+        pactAttempts: 0,
+        maxPactAttempts: 2,
+        pactTargetUid: bossUid,
+        pactFactors: {
+          weakness: 0, sameClanCount: 0, hostility: 20, chanceBp: 1500,
+          breakdown: { baseBp: 2200, weaknessBp: 0, sameClanBp: 0, hostilityPenaltyBp: 700 },
+          bondCondition: { kind: 'min_weakness', value: 2 }, conditionMet: false,
+        },
+        bossState: {
+          archetypeId: 'f3_fume',
+          bossUid,
+          phase: 1,
+          maxPhases: 2,
+          phaseThresholdsBp: [5000],
+          turnsSinceCharge: 0,
+          summonCount: 0,
+          charge: {
+            ultimateId: 'fume_blight',
+            element: 'fire',
+            targetRow: 'back',
+            basePower: 46,
+            pierceShield: false,
+            remainingTurns: 2,
+            totalTurns: 2,
+            interruptKinds: ['clear_adds', 'min_weakness', 'charge_lock'],
+            interruptMinWeakness: 2,
+            backlashDamageBp: 800,
+            backlashWeakness: 2,
+            backlashVulnerable: 1,
+          },
+        },
+      },
+      lastEvents: [
+        {
+          type: 'boss_charge_started',
+          bossUid,
+          ultimateId: 'fume_blight',
+          element: 'fire',
+          remainingTurns: 2,
+          shieldGained: 18,
+          interruptKinds: ['clear_adds', 'min_weakness', 'charge_lock'],
+        } satisfies BossSimEvent,
+      ],
+    };
+
+    const vmZero = projectRunStateToViewModel(zeroAddFumeState, { content: CONTENT_PACK, selectedTargetIndex: 0 });
+    expect(vmZero.battle?.bossStage?.hasLivingAdds).toBe(false);
+    expect(vmZero.battle?.bossStage?.charge?.interruptLabel).toBe('任一打断：施弱至≥2 或 施加封能');
+    expect(vmZero.latestEventLine).toContain('任一打断：施弱至≥2 或 施加封能');
+    expect(vmZero.latestEventLine).not.toContain('清除护卫');
+
+    const recHud = createMockCanvas();
+    drawBossHudBar(recHud.ctx, {
+      ...vmZero.battle!.bossStage!,
+      hasLivingAdds: false,
+      charge: {
+        ...vmZero.battle!.bossStage!.charge!,
+        interruptLabel: '任一打断：清除护卫 或 施弱至≥2 或 施加封能',
+      },
+    }, 0.4, false, 1280);
+    const hudTexts = recHud.texts.map((t) => t.text);
+    expect(hudTexts).toContain('任一打断：施弱至≥2 或 施加封能');
+    expect(hudTexts.some((s) => s.includes('清除护卫'))).toBe(false);
+
+    const coachHint = resolveBossBattleTacticalHint(zeroAddFumeState, vmZero, CONTENT_PACK);
+    expect(coachHint?.stepTag).toBe('蓄力打断');
+    expect(coachHint?.text).toContain('[2]');
+    expect(coachHint?.text).toContain('井鸣兽');
+    expect(coachHint?.text).toContain('夜泉敛气');
+    expect(coachHint?.text).toContain('施加封能');
+
+    const lethalBenchVm: UiViewModel = {
+      ...vmZero,
+      party: vmZero.party.map((u, idx) =>
+        idx === 1 && u.switchForecast !== undefined
+          ? { ...u, switchForecast: { ...u.switchForecast, estimatedIncomingDamage: 90, estimatedNetDamage: 90, lethalRisk: true } }
+          : u,
+      ),
+    };
+    const safeHint = resolveBossBattleTacticalHint(zeroAddFumeState, lethalBenchVm, CONTENT_PACK);
+    expect(safeHint?.text ?? '').not.toContain('切出「井鸣兽」');
+    expect(safeHint?.text ?? '').not.toContain('按 [2] 换阵');
+  });
+
+  it('supports f5_warden_brazier 3-phase switch forecasts (P1->P2 & P2->P3 carried charges), whispers, ExploreScene wiring, 3-phase pact lock, and P1->P2->P3 element-pivot coach', () => {
+    const base = createRun(99, {
+      starterParty: [{ speciesId: 'ember_candle' }, { speciesId: 'echo_well' }, { speciesId: 'corrode_moss' }],
+      content: CONTENT_PACK,
+      maxFloors: 5,
+    });
+    const bossUid = 'foe_brazier_f5';
+    const makeBrazierRun = (opts: {
+      readonly phase: 1 | 2 | 3;
+      readonly bossHp?: number;
+      readonly bossShield?: number;
+      readonly remainingTurns?: number;
+      readonly charging?: boolean;
+      readonly party?: RunState['party']['members'];
+      readonly lastEvents?: RunState['lastEvents'];
+      readonly runPhase?: RunState['phase'];
+      readonly noBattle?: boolean;
+    }): RunState => {
+      const el = opts.phase === 1 ? ('metal' as const) : opts.phase === 2 ? ('fire' as const) : ('earth' as const);
+      const basePower = opts.phase === 1 ? 50 : opts.phase === 2 ? 60 : 70;
+      const pierceShield = opts.phase >= 2;
+      const bossUnit = {
+        uid: bossUid, speciesId: 'ember_brazier', element: el, clan: 'ember' as const, row: 'front' as const,
+        level: 5, hp: opts.bossHp ?? (opts.phase === 1 ? 180 : opts.phase === 2 ? 110 : 50), maxHp: 210,
+        atk: 20, def: 11, spd: opts.phase === 1 ? 8 : opts.phase === 2 ? 10 : 12,
+        shield: opts.bossShield ?? 20, weakness: 0, hostility: 50, charge: 1, maxCharge: 4, powerScaleBp: 6800,
+        skillIds: ['ember_kindle', 'ember_molten', 'ember_stoke'], statuses: [], affixes: [],
+      };
+      return {
+        ...base,
+        floor: 5,
+        maxFloors: 5,
+        phase: opts.runPhase ?? 'battle',
+        party: opts.party !== undefined ? { ...base.party, activeIndex: 0, members: opts.party } : base.party,
+        battle: opts.noBattle ? null : {
+          encounterId: 'enc_f5_elite_warden_brazier',
+          isBoss: true,
+          turn: 3,
+          awaitingAction: 'player',
+          enemies: [bossUnit],
+          enemyIntents: [
+            {
+              actorUid: bossUid,
+              skillId: 'brazier_cataclysm',
+              targetSide: 'player',
+              targetRow: 'all',
+              estimatedDamage: opts.remainingTurns === 2 ? 0 : 34,
+            },
+          ],
+          enemyShieldBroken: (opts.bossShield ?? 20) === 0,
+          brokenEnemyUids: (opts.bossShield ?? 20) === 0 ? [bossUid] : [],
+          enemyAdvantageHits: 0,
+          enemyEnrageStacks: 0,
+          skillCooldowns: {},
+          pactAttempts: 0,
+          maxPactAttempts: 2,
+          pactTargetUid: bossUid,
+          pactFactors: {
+            weakness: 0, sameClanCount: 0, hostility: 30, chanceBp: 1200,
+            breakdown: { baseBp: 1900, weaknessBp: 0, sameClanBp: 0, hostilityPenaltyBp: 700 },
+            bondCondition: { kind: 'hp_below_pct', value: 50 },
+            conditionMet: opts.phase >= 3 && bossUnit.hp * 100 < bossUnit.maxHp * 50,
+          },
+          bossState: {
+            archetypeId: 'f5_warden_brazier',
+            bossUid,
+            phase: opts.phase,
+            maxPhases: 3,
+            phaseThresholdsBp: [6500, 3000],
+            turnsSinceCharge: 0,
+            summonCount: 0,
+            charge: opts.charging === false ? null : {
+              ultimateId: 'brazier_cataclysm',
+              element: el,
+              targetRow: 'all',
+              basePower,
+              pierceShield,
+              remainingTurns: opts.remainingTurns ?? 1,
+              totalTurns: 2,
+              interruptKinds: ['counter_element', 'min_weakness', 'charge_lock'],
+              interruptMinWeakness: 2,
+              backlashDamageBp: 800,
+              backlashWeakness: 2,
+              backlashVulnerable: 1,
+              applyVulnerable: 2,
+              applySelfEmber: opts.phase === 1 ? 1 : 2,
+            },
+          },
+        },
+        lastEvents: opts.lastEvents ?? [],
+      };
+    };
+
+    // 1. Mid-switch P1->P2 carried-charge upgrade: crossing 65% HP upgrades Metal non-pierce (50) -> Fire PIERCE (60, +2 ember) bypassing shield!
+    const anchor = { ...base.party.members[0]!, speciesId: 'seal_stele', element: 'earth' as const, row: 'front' as const, hp: 110, maxHp: 110, spd: 12, shield: 0 };
+    const metalShieldOnEnter = {
+      ...base.party.members[1]!,
+      speciesId: 'echo_chime',
+      clan: 'echo' as const,
+      element: 'metal' as const,
+      row: 'back' as const,
+      hp: 90,
+      maxHp: 90,
+      def: 10,
+      atk: 26,
+      spd: 12,
+      shield: 45,
+      skillIds: ['uni_stone_step', 'echo_toll', 'echo_shatter'],
+    };
+    const p1StayVm = projectRunStateToViewModel(
+      makeBrazierRun({ phase: 1, bossHp: 195, bossShield: 0, remainingTurns: 1, party: [anchor, metalShieldOnEnter] }),
+      { content: CONTENT_PACK },
+    );
+    const p1CrossP2Vm = projectRunStateToViewModel(
+      makeBrazierRun({ phase: 1, bossHp: 138, bossShield: 0, remainingTurns: 1, party: [anchor, metalShieldOnEnter] }),
+      { content: CONTENT_PACK },
+    );
+    expect(p1StayVm.party[1]?.switchForecast?.estimatedNetDamage).toBe(0);
+    expect(p1CrossP2Vm.party[1]?.switchForecast?.estimatedNetDamage).toBeGreaterThanOrEqual(45);
+
+    // 2. Mid-switch P2->P3 carried-charge upgrade: crossing 30% HP shifts Fire (60) -> Earth PIERCE (70, +3 transition ember) hitting Water for 1.35x!
+    const waterOnEnter = { ...metalShieldOnEnter, element: 'water' as const, shield: 40 };
+    const p2StayVm = projectRunStateToViewModel(
+      makeBrazierRun({ phase: 2, bossHp: 110, bossShield: 0, remainingTurns: 1, party: [anchor, waterOnEnter] }),
+      { content: CONTENT_PACK },
+    );
+    const p2CrossP3Vm = projectRunStateToViewModel(
+      makeBrazierRun({ phase: 2, bossHp: 65, bossShield: 0, remainingTurns: 1, party: [anchor, waterOnEnter] }),
+      { content: CONTENT_PACK },
+    );
+    expect(p2CrossP3Vm.party[1]!.switchForecast!.estimatedNetDamage).toBeGreaterThan(
+      p2StayVm.party[1]!.switchForecast!.estimatedNetDamage + 25,
+    );
+
+    // 3. 3-phase pact lock HUD & tactical coach (Phase 1 & Phase 2 locked -> 1/3 阶 & 2/3 阶; Phase 3 unlocked!)
+    const p1LockedState = makeBrazierRun({ phase: 1, bossHp: 180, bossShield: 0, charging: false });
+    const p1LockedVm = projectRunStateToViewModel(p1LockedState, { content: CONTENT_PACK, selectedTargetIndex: 0 });
+    expect(p1LockedVm.battle?.binding?.conditionMet).toBe(false);
+    const p1LockHint = resolveBossBattleTacticalHint(p1LockedState, p1LockedVm, CONTENT_PACK);
+    expect(p1LockHint?.text ?? '').toContain('压入终阶');
+
+    const p2LockedLowHpState = makeBrazierRun({ phase: 2, bossHp: 90, bossShield: 0, charging: false });
+    const p2LockedVm = projectRunStateToViewModel(p2LockedLowHpState, { content: CONTENT_PACK, selectedTargetIndex: 0 });
+    expect(p2LockedVm.battle?.binding?.conditionMet).toBe(false);
+    expect(p2LockedVm.battle?.binding?.bondConditionLabel).toContain('2/3 阶');
+    const p2LockHint = resolveBossBattleTacticalHint(p2LockedLowHpState, p2LockedVm, CONTENT_PACK);
+    expect(p2LockHint?.text ?? '').toContain('2/3 阶');
+    expect(p2LockHint?.text ?? '').not.toContain('先将镇守压入终阶（需先将镇守压入终阶');
+
+    const p3UnlockedState = makeBrazierRun({ phase: 3, bossHp: 50, bossShield: 0, charging: false });
+    const p3UnlockedVm = projectRunStateToViewModel(p3UnlockedState, { content: CONTENT_PACK, selectedTargetIndex: 0 });
+    expect(p3UnlockedVm.battle?.binding?.conditionMet).toBe(true);
+    const p3UnlockHint = resolveBossBattleTacticalHint(p3UnlockedState, p3UnlockedVm, CONTENT_PACK);
+    expect(p3UnlockHint?.stepTag).toBe('破盾契机');
+
+    // 4. Whispers for P2->P3 phase+element shift (R5 改惧木, no 改惧木行), P2 charge_started 穿盾, P3 wipe, P2 interrupt, and Floor 5 climax defeat
+    const p3ShiftWhisperVm = projectRunStateToViewModel(
+      makeBrazierRun({
+        phase: 3,
+        lastEvents: [
+          { type: 'boss_phase_changed', bossUid, archetypeId: 'f5_warden_brazier', fromPhase: 2, toPhase: 3, shieldGained: 20, spdDelta: 2 } satisfies BossSimEvent,
+          { type: 'boss_element_shifted', bossUid, fromElement: 'fire', toElement: 'earth', phase: 3 } satisfies BossSimEvent,
+        ],
+      }),
+      { content: CONTENT_PACK },
+    );
+    expect(p3ShiftWhisperVm.latestEventLine).toContain('转入三阶段「终夜融炉」');
+    expect(p3ShiftWhisperVm.latestEventLine).toContain('五行转为土行（改惧木）！');
+    expect(p3ShiftWhisperVm.latestEventLine).not.toContain('改惧木行');
+    expect(findForbiddenTerm(p3ShiftWhisperVm.latestEventLine!)).toBeNull();
+
+    const p2ChargeWhisperVm = projectRunStateToViewModel(
+      makeBrazierRun({
+        phase: 2,
+        lastEvents: [
+          { type: 'boss_charge_started', bossUid, ultimateId: 'brazier_cataclysm', element: 'fire', remainingTurns: 2, shieldGained: 16, interruptKinds: ['counter_element', 'min_weakness', 'charge_lock'] } satisfies BossSimEvent,
+        ],
+      }),
+      { content: CONTENT_PACK },
+    );
+    expect(p2ChargeWhisperVm.latestEventLine).toContain('焚渊赤炉');
+    expect(p2ChargeWhisperVm.latestEventLine).toContain('穿盾');
+
+    const p3WipeWhisperVm = projectRunStateToViewModel(
+      makeBrazierRun({
+        phase: 3,
+        runPhase: 'gameover',
+        noBattle: true,
+        lastEvents: [
+          { type: 'boss_ultimate_unleashed', bossUid, ultimateId: 'brazier_cataclysm', element: 'earth', totalDamage: 92, targetsHit: 3 } satisfies BossSimEvent,
+        ],
+      }),
+      { content: CONTENT_PACK },
+    );
+    expect(p3WipeWhisperVm.latestEventLine).toContain('破晓熔灾');
+
+    const p2IntWhisperVm = projectRunStateToViewModel(
+      makeBrazierRun({
+        phase: 3,
+        lastEvents: [
+          { type: 'boss_phase_changed', bossUid, archetypeId: 'f5_warden_brazier', fromPhase: 2, toPhase: 3, shieldGained: 20, spdDelta: 2 } satisfies BossSimEvent,
+          { type: 'boss_charge_interrupted', bossUid, ultimateId: 'brazier_cataclysm', reason: 'counter_element', selfDamage: 16, weaknessApplied: 2, vulnerableApplied: 1 } satisfies BossSimEvent,
+        ],
+      }),
+      { content: CONTENT_PACK },
+    );
+    expect(p2IntWhisperVm.latestEventLine).toContain('焚渊赤炉');
+
+    const f5DefeatWhisperVm = projectRunStateToViewModel(
+      makeBrazierRun({
+        phase: 3,
+        runPhase: 'victory',
+        noBattle: true,
+        lastEvents: [
+          { type: 'boss_defeated', bossUid, archetypeId: 'f5_warden_brazier', floor: 5, finalPhase: 3, outcome: 'slain', partyHealAmount: 30, relicRewardGranted: false } satisfies BossSimEvent,
+        ],
+      }),
+      { content: CONTENT_PACK },
+    );
+    expect(f5DefeatWhisperVm.latestEventLine).toContain('终夜伏诛 · 破晓归亭');
+    expect(f5DefeatWhisperVm.latestEventLine).not.toContain('石阶解封');
+
+    // 5. ExploreScene.triggerFeedbackForStep 3-phase wiring (P3 wipe -> 破晓熔灾, Floor 5 defeat -> 终夜伏诛 · 破晓归亭 without duplicate bossName)
+    interface SceneBrazierAccess {
+      bossStageDirector: BossStageDirector;
+      triggerFeedbackForStep(s: RunState, v: UiViewModel, p: BattleView | null, flush?: boolean): void;
+      dispose(): void;
+    }
+    const scene = new ExploreScene() as unknown as SceneBrazierAccess;
+    try {
+      const ultSpy = vi.spyOn(scene.bossStageDirector, 'triggerUltimateUnleashed');
+      const defeatSpy = vi.spyOn(scene.bossStageDirector, 'triggerBossDefeated');
+
+      const wipeState = makeBrazierRun({
+        phase: 3,
+        runPhase: 'gameover',
+        noBattle: true,
+        lastEvents: [
+          { type: 'boss_ultimate_unleashed', bossUid, ultimateId: 'brazier_cataclysm', element: 'earth', totalDamage: 92, targetsHit: 3 } satisfies BossSimEvent,
+        ],
+      });
+      scene.bossStageDirector.reset();
+      scene.triggerFeedbackForStep(wipeState, p3WipeWhisperVm, null, true);
+      expect(ultSpy).toHaveBeenCalledWith(expect.objectContaining({ ultimateName: '破晓熔灾', archetypeId: 'f5_warden_brazier' }));
+
+      const defeatState = makeBrazierRun({
+        phase: 3,
+        runPhase: 'victory',
+        noBattle: true,
+        lastEvents: [
+          { type: 'boss_defeated', bossUid, archetypeId: 'f5_warden_brazier', floor: 5, finalPhase: 3, outcome: 'slain', partyHealAmount: 30, relicRewardGranted: false } satisfies BossSimEvent,
+        ],
+      });
+      scene.bossStageDirector.reset();
+      scene.triggerFeedbackForStep(defeatState, f5DefeatWhisperVm, null, true);
+      expect(defeatSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          isFinalBoss: true,
+          bossName: '镇渊古炉 · 炉烬兽',
+        }),
+      );
+      ultSpy.mockRestore();
+      defeatSpy.mockRestore();
+    } finally {
+      scene.dispose();
+    }
+
+    // 6. P1->P2->P3 element-pivot coach & pierceShield warnings (Metal->Fire, Fire->Water+pierce, Earth->Wood+pierce)
+    const neutralActive = { ...base.party.members[0]!, speciesId: 'seal_stele', element: 'earth' as const, row: 'front' as const, hp: 110, maxHp: 110, skillIds: ['seal_bulwark'] };
+    const fireBench = { ...base.party.members[0]!, uid: 'ally_fire', speciesId: 'ember_candle', element: 'fire' as const, row: 'back' as const, hp: 84, maxHp: 84, charge: 1, skillIds: ['ember_kindle', 'ember_sear', 'ember_pyre'] };
+    const waterBench = { ...base.party.members[1]!, uid: 'ally_water', speciesId: 'echo_well', element: 'water' as const, row: 'back' as const, hp: 84, maxHp: 84, charge: 1, skillIds: ['echo_ripple', 'echo_lullaby', 'uni_night_tide'] };
+    const woodBench = { ...base.party.members[2]!, uid: 'ally_wood', speciesId: 'corrode_moss', element: 'wood' as const, row: 'back' as const, hp: 82, maxHp: 82, charge: 1, skillIds: ['corrode_spore', 'corrode_bloom'] };
+
+    const coachP1State = makeBrazierRun({ phase: 1, remainingTurns: 2, party: [neutralActive, fireBench, waterBench] });
+    const coachP1Hint = resolveBossBattleTacticalHint(coachP1State, projectRunStateToViewModel(coachP1State, { content: CONTENT_PACK }), CONTENT_PACK);
+    expect(coachP1Hint?.stepTag).toBe('蓄力打断');
+    expect(coachP1Hint?.text).toContain('烛烬兽');
+    expect(coachP1Hint?.text).toContain('火行克制技');
+
+    const coachP2State = makeBrazierRun({ phase: 2, remainingTurns: 2, party: [neutralActive, waterBench, woodBench] });
+    const coachP2Hint = resolveBossBattleTacticalHint(coachP2State, projectRunStateToViewModel(coachP2State, { content: CONTENT_PACK }), CONTENT_PACK);
+    expect(coachP2Hint?.stepTag).toBe('蓄力打断');
+    expect(coachP2Hint?.text).toContain('穿盾');
+    expect(coachP2Hint?.text).toContain('井鸣兽');
+    expect(coachP2Hint?.text).toContain('水行克制技');
+
+    const coachP3State = makeBrazierRun({ phase: 3, remainingTurns: 2, party: [neutralActive, fireBench, woodBench] });
+    const coachP3Hint = resolveBossBattleTacticalHint(coachP3State, projectRunStateToViewModel(coachP3State, { content: CONTENT_PACK }), CONTENT_PACK);
+    expect(coachP3Hint?.stepTag).toBe('蓄力打断');
+    expect(coachP3Hint?.text).toContain('穿盾');
+    expect(coachP3Hint?.text).toContain('苔蚀兽');
+    expect(coachP3Hint?.text).toContain('木行克制技');
+
+    const coachP3FallbackState = makeBrazierRun({ phase: 3, remainingTurns: 1, party: [neutralActive] });
+    const coachP3FallbackHint = resolveBossBattleTacticalHint(
+      coachP3FallbackState,
+      projectRunStateToViewModel(coachP3FallbackState, { content: CONTENT_PACK }),
+      CONTENT_PACK,
+    );
+    expect(coachP3FallbackHint?.text).toContain('穿盾大招');
+    expect(coachP3FallbackHint?.text).toContain('切忌叠盾硬扛');
+    expect(coachP3FallbackHint?.text).toContain('木行');
+    expect(findForbiddenTerm(coachP3FallbackHint!.text)).toBeNull();
+  });
+
+  it('hardens resolveBossBattleTacticalHint against party: null, undefined bossCharge.interruptKinds, and sparse [null, living] members/enemies without throwing', () => {
+    const validRun = makeBossRunFixture({ charging: true });
+    const validVm = projectRunStateToViewModel(validRun, { content: CONTENT_PACK });
+    const livingAlly = validRun.party.members[0]!;
+    const livingBoss = validRun.battle!.enemies[0]!;
+
+    // 0. bossCharge.interruptKinds: undefined -> returns safe charging hint without throwing
+    const undefinedKindsRun = {
+      ...validRun,
+      battle: {
+        ...validRun.battle!,
+        bossState: {
+          ...validRun.battle!.bossState!,
+          charge: {
+            ...validRun.battle!.bossState!.charge!,
+            interruptKinds: undefined,
+          },
+        },
+      },
+    } as unknown as RunState;
+    expect(() => resolveBossBattleTacticalHint(undefinedKindsRun, validVm, CONTENT_PACK)).not.toThrow();
+    expect(resolveBossBattleTacticalHint(undefinedKindsRun, validVm, CONTENT_PACK)?.stepTag).toBe('蓄力打断');
+
+    // 1. party: null -> returns null cleanly
+    const nullPartyRun = { ...validRun, party: null } as unknown as RunState;
+    expect(() => resolveBossBattleTacticalHint(nullPartyRun, validVm, CONTENT_PACK)).not.toThrow();
+    expect(resolveBossBattleTacticalHint(nullPartyRun, validVm, CONTENT_PACK)).toBeNull();
+
+    // 2. Sparse members: [null, living] with activeIndex=0 -> returns null cleanly
+    const sparseActiveNullRun = {
+      ...validRun,
+      party: { ...validRun.party, activeIndex: 0, members: [null, livingAlly] },
+    } as unknown as RunState;
+    expect(() => resolveBossBattleTacticalHint(sparseActiveNullRun, validVm, CONTENT_PACK)).not.toThrow();
+    expect(resolveBossBattleTacticalHint(sparseActiveNullRun, validVm, CONTENT_PACK)).toBeNull();
+
+    // 3. Sparse members: [null, fainted] with activeIndex=1 -> returns null cleanly
+    const sparseBenchNullRun = {
+      ...validRun,
+      party: { ...validRun.party, activeIndex: 1, members: [null, { ...livingAlly, hp: 0 }] },
+    } as unknown as RunState;
+    expect(() => resolveBossBattleTacticalHint(sparseBenchNullRun, validVm, CONTENT_PACK)).not.toThrow();
+    expect(resolveBossBattleTacticalHint(sparseBenchNullRun, validVm, CONTENT_PACK)).toBeNull();
+
+    // 4. Sparse enemies: [null, living] with & without bossState -> zero crash
+    const sparseEnemiesWithBossState = {
+      ...validRun,
+      battle: { ...validRun.battle!, enemies: [null, livingBoss] },
+    } as unknown as RunState;
+    expect(() => resolveBossBattleTacticalHint(sparseEnemiesWithBossState, validVm, CONTENT_PACK)).not.toThrow();
+    expect(resolveBossBattleTacticalHint(sparseEnemiesWithBossState, validVm, CONTENT_PACK)).not.toBeNull();
+
+    const sparseEnemiesNoBossState = {
+      ...validRun,
+      battle: { ...validRun.battle!, enemies: [null, livingBoss], bossState: undefined },
+    } as unknown as RunState;
+    expect(() => resolveBossBattleTacticalHint(sparseEnemiesNoBossState, validVm, CONTENT_PACK)).not.toThrow();
+    expect(resolveBossBattleTacticalHint(sparseEnemiesNoBossState, validVm, CONTENT_PACK)).toBeNull();
+  });
+
+  it('unifies reducedStimulus with reducedMotion on interrupt/phase pop scale, summon ring growth, and element-shift badge Y drift', () => {
+    const stim = new BossStageDirector({ reducedMotion: false, reducedStimulus: true });
+    stim.triggerChargeInterrupt({
+      ultimateName: '焚渊赤炉',
+      selfDamage: 18,
+      vulnerableApplied: 2,
+      bossPos: BATTLE_STAGE_SLOTS.foeFront,
+      seed: 11,
+    });
+    stim.triggerPhaseChange({
+      fromPhase: 1,
+      toPhase: 2,
+      phaseTitle: '赤炉焚渊',
+      detailTag: '护盾 +24 · 速度 +2',
+      bossPos: BATTLE_STAGE_SLOTS.foeFront,
+      viewportWidth: 1280,
+      viewportHeight: 720,
+      seed: 11,
+    });
+    stim.update(40);
+    const popRec = createMockCanvas();
+    stim.drawOverlay(popRec.ctx, 1280, 720);
+    expect(popRec.scales).toHaveLength(0);
+    expect(popRec.texts.some((t) => t.text.includes('打断成功'))).toBe(true);
+    expect(popRec.texts.some((t) => t.text.includes('赤炉焚渊'))).toBe(true);
+    assertArtCompliance(popRec);
+
+    const normalPop = new BossStageDirector({ reducedMotion: false, reducedStimulus: false });
+    normalPop.triggerPhaseChange({
+      fromPhase: 1,
+      toPhase: 2,
+      phaseTitle: '赤炉焚渊',
+      detailTag: '护盾 +24 · 速度 +2',
+      bossPos: BATTLE_STAGE_SLOTS.foeFront,
+      viewportWidth: 1280,
+      viewportHeight: 720,
+      seed: 11,
+    });
+    normalPop.update(40);
+    const normalPopRec = createMockCanvas();
+    normalPop.drawOverlay(normalPopRec.ctx, 1280, 720);
+    expect(normalPopRec.scales.some((s) => s.sx > 1.001)).toBe(true);
+
+    const stimSummon = new BossStageDirector({ reducedMotion: false, reducedStimulus: true });
+    stimSummon.triggerSummonArrival({ speciesName: '烛烬兽', slotPos: BATTLE_STAGE_SLOTS.foeBackSlots[0] });
+    stimSummon.update(30);
+    const sumEarly = createMockCanvas();
+    stimSummon.drawOverlay(sumEarly.ctx, 1280, 720);
+    stimSummon.update(260);
+    const sumLate = createMockCanvas();
+    stimSummon.drawOverlay(sumLate.ctx, 1280, 720);
+    expect(sumEarly.minX).toBe(sumLate.minX);
+    expect(sumEarly.maxX).toBe(sumLate.maxX);
+    expect(sumEarly.texts[0]?.y).toBe(sumLate.texts[0]?.y);
+    assertArtCompliance(sumEarly);
+    assertArtCompliance(sumLate);
+
+    const stimShift = new BossStageDirector({ reducedMotion: false, reducedStimulus: true });
+    stimShift.triggerElementShift({
+      fromElement: 'fire',
+      toElement: 'earth',
+      bossPos: BATTLE_STAGE_SLOTS.foeFront,
+      seed: 23,
+    });
+    stimShift.update(30);
+    const shiftEarly = createMockCanvas();
+    stimShift.drawOverlay(shiftEarly.ctx, 1280, 720);
+    stimShift.update(360);
+    const shiftLate = createMockCanvas();
+    stimShift.drawOverlay(shiftLate.ctx, 1280, 720);
+    const earlyBadge = shiftEarly.texts.find((t) => t.text.includes('五行转相'));
+    const lateBadge = shiftLate.texts.find((t) => t.text.includes('五行转相'));
+    expect(earlyBadge).toBeDefined();
+    expect(lateBadge).toBeDefined();
+    expect(earlyBadge!.y).toBe(lateBadge!.y);
+    assertArtCompliance(shiftEarly);
+    assertArtCompliance(shiftLate);
   });
 });
