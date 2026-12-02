@@ -389,6 +389,14 @@ describe('R44 Red-Team Audit Fixes (AUDIT-4, AUDIT-8, AUDIT-1)', () => {
         battle: {
           ...state.battle!,
           turn,
+          ...(state.battle?.bossState !== undefined
+            ? {
+                bossState: {
+                  ...state.battle.bossState,
+                  turnsSinceCharge: 1,
+                },
+              }
+            : {}),
         },
       };
     }
