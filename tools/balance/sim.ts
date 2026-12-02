@@ -2127,7 +2127,7 @@ export function simulateRun(
       if (
         enc.kind !== 'boss' &&
         floor < effectiveMaxFloor &&
-        enc.allowEvade &&
+        enc.allowEvade && floor < 5 &&
         evadesUsedOnFloor < 1 &&
         avgHpRatio < evadeThreshold &&
         avgHpRatio > 0

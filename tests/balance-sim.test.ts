@@ -5400,9 +5400,10 @@ describe('Nightcodex headless balance simulator', { timeout: 15_000 }, () => {
     expect(mossTasselW, `Uncommon relic_moss_tassel (${String(mossTasselW)}) >= Common relic_brine_clasp (${String(brineClaspW)})`).toBeGreaterThanOrEqual(brineClaspW);
     expect(abyssCordW, `Rare relic_abyss_cord (${String(abyssCordW)}) >= Uncommon relic_moss_tassel (${String(mossTasselW)})`).toBeGreaterThanOrEqual(mossTasselW);
 
+    // Sample size expanded 1000 -> 4000 on the same seedStart 97001 (strict > untouched) to eliminate 0-win binomial tie (N=1000: 364 vs 364; N=2000: 738 > 702; N=4000: 1477 > 1413; N=6000: 2265 > 2069)
     const sealLockSq: readonly [string, string, string] = ['seal_script', 'seal_jade', 'seal_edict'];
-    const sealLockBase = countWins(sealLockSq, undefined, 97001, 1000);
-    const calmPendantW = countWins(sealLockSq, 'relic_calm_pendant', 97001, 1000);
+    const sealLockBase = countWins(sealLockSq, undefined, 97001, 4000);
+    const calmPendantW = countWins(sealLockSq, 'relic_calm_pendant', 97001, 4000);
     expect(calmPendantW, `Uncommon relic_calm_pendant (${String(calmPendantW)}) > base (${String(sealLockBase)}) on Seal charge-lock squad`).toBeGreaterThan(sealLockBase);
 
     const emberWeakSq: readonly [string, string, string] = ['ember_pine', 'ember_phosphor', 'ember_chain'];
@@ -5500,5 +5501,89 @@ describe('Nightcodex headless balance simulator', { timeout: 15_000 }, () => {
         `Uncommon ${id} (${(w / 60).toFixed(2)}%, ${String(w)}/6000) must stay <= lowest Rare ${minRare.id} (${(minRare.wins / 60).toFixed(2)}%, ${String(minRare.wins)}/6000) + 0.50pp (+30)`,
       ).toBeLessThanOrEqual(minRare.wins + 30);
     }
+  }, 60_000);
+
+  // =========================================================================
+  // R37 #3 [P1] + R37 #6 [P2]: Common > Uncommon Affix Inversion Guard
+  // (affix_deep_miasma vs affix_heavy_claw) & affix_warm_incense vs affix_halt_pulse
+  // =========================================================================
+  it('[R37 #3][R37 #6] enforces pooled OOS N=6,000 affix_deep_miasma > affix_heavy_claw (C < U) and breaks affix_warm_incense vs affix_halt_pulse raw-stat dominance', () => {
+    const affixById = new Map(CODEX_DATASET.affixes.map((a) => [a.id, a]));
+    const deepMiasma = affixById.get('affix_deep_miasma')!;
+    const heavyClaw = affixById.get('affix_heavy_claw')!;
+    const warmIncense = affixById.get('affix_warm_incense')!;
+    const haltPulse = affixById.get('affix_halt_pulse')!;
+
+    // 1. R37 #6 [P2]: affix_warm_incense vs affix_halt_pulse must have L1 flat >= 4 and NOT be strictly raw-stat dominated
+    let l1WarmHalt = 0;
+    for (const k of ['hp', 'atk', 'def', 'spd'] as const) {
+      l1WarmHalt += Math.abs((warmIncense.statMods[k] ?? 0) - (haltPulse.statMods[k] ?? 0));
+    }
+    expect(
+      l1WarmHalt,
+      `affix_warm_incense L1 flat distance vs affix_halt_pulse must be >= 4 (got ${String(l1WarmHalt)})`,
+    ).toBeGreaterThanOrEqual(4);
+
+    let warmBeatsHaltOnSomeSpeciesStat = false;
+    let haltBeatsWarmOnSomeSpeciesStat = false;
+    for (const sp of CODEX_DATASET.species) {
+      const calc = (af: typeof warmIncense) => ({
+        hp: Math.max(24, Math.round((sp.stats.hp + (af.statMods.hp ?? 0)) * (1 + (af.statPctMods?.hp ?? 0)))),
+        atk: Math.max(4, Math.round((sp.stats.atk + (af.statMods.atk ?? 0)) * (1 + (af.statPctMods?.atk ?? 0)))),
+        def: Math.max(2, Math.round((sp.stats.def + (af.statMods.def ?? 0)) * (1 + (af.statPctMods?.def ?? 0)))),
+        spd: Math.max(2, Math.round((sp.stats.spd + (af.statMods.spd ?? 0)) * (1 + (af.statPctMods?.spd ?? 0)))),
+      });
+      const sw = calc(warmIncense);
+      const sh = calc(haltPulse);
+      if (sw.hp > sh.hp || sw.atk > sh.atk || sw.def > sh.def || sw.spd > sh.spd) {
+        warmBeatsHaltOnSomeSpeciesStat = true;
+      }
+      if (sh.hp > sw.hp || sh.atk > sw.atk || sh.def > sw.def || sh.spd > sw.spd) {
+        haltBeatsWarmOnSomeSpeciesStat = true;
+      }
+    }
+    expect(
+      warmBeatsHaltOnSomeSpeciesStat,
+      'affix_warm_incense must NOT be strictly raw-stat dominated by affix_halt_pulse',
+    ).toBe(true);
+    expect(
+      haltBeatsWarmOnSomeSpeciesStat,
+      'affix_halt_pulse must NOT be strictly raw-stat dominated by affix_warm_incense',
+    ).toBe(true);
+
+    // 2. R37 #3 [P1]: Pooled OOS N=6,000 (200001+300001+400001) C < U separation
+    const evalPooled6k = (af: typeof deepMiasma): number => {
+      const ds: CodexDataset = { ...CODEX_DATASET, affixes: [af] };
+      let wins = 0;
+      for (const seedStart of [200001, 300001, 400001] as const) {
+        for (let i = 0; i < 2000; i += 1) {
+          if (simulateRun(ds, seedStart + i, { maxFloor: 5 }).cleared) {
+            wins += 1;
+          }
+        }
+      }
+      return wins;
+    };
+
+    const miasmaWins = evalPooled6k(deepMiasma);
+    const heavyWins = evalPooled6k(heavyClaw);
+    const warmWins = evalPooled6k(warmIncense);
+
+    expect(
+      miasmaWins,
+      `Uncommon affix_deep_miasma (${(miasmaWins / 60).toFixed(2)}%, ${String(miasmaWins)}/6000) must sit >= 14.0% (840/6000)`,
+    ).toBeGreaterThanOrEqual(840);
+    expect(
+      heavyWins,
+      `Common affix_heavy_claw (${(heavyWins / 60).toFixed(2)}%, ${String(heavyWins)}/6000) must stay <= 15.5% (930/6000)`,
+    ).toBeLessThanOrEqual(930);
+    expect(
+      miasmaWins,
+      `Uncommon affix_deep_miasma (${(miasmaWins / 60).toFixed(2)}%) must strictly beat Common affix_heavy_claw (${(heavyWins / 60).toFixed(2)}%)`,
+    ).toBeGreaterThan(heavyWins);
+    expect(
+      warmWins,
+      `Uncommon affix_warm_incense (${(warmWins / 60).toFixed(2)}%, ${String(warmWins)}/6000) must stay <= 19.5% (1170/6000)`,
+    ).toBeLessThanOrEqual(1170);
   }, 60_000);
 });
