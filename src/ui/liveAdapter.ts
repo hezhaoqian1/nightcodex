@@ -7944,7 +7944,7 @@ function projectShrineOffer(state: RunState, index: ContentIndex): ShrineOfferVi
       }
     }
   }
-  const battleReward = state.pendingBattleReward;
+  const battleReward = state.battleRewardMode === true ? state.pendingBattleReward : undefined;
   if (isRecord(battleReward)) {
     const encounterId =
       typeof battleReward.encounterId === 'string' ? battleReward.encounterId.trim() : '';
@@ -9844,6 +9844,7 @@ function formatLatestWhisper(
   }
   if (
     state.phase === 'explore' &&
+    state.battleRewardMode === true &&
     isRecord(state.pendingBattleReward) &&
     typeof state.pendingBattleReward.encounterId === 'string' &&
     state.pendingBattleReward.encounterId.trim().length > 0 &&

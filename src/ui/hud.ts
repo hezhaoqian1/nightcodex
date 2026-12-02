@@ -3357,7 +3357,7 @@ export function mountHud(
       factorHostText.textContent = useCompactLabels
         ? `▼敌-${hostilityPenalty}%`
         : `▼ 敌意 -${hostilityPenalty}%`;
-      const hostTip = `敌意结契减益（-${hostilityPenalty}%）`;
+      const hostTip = `目标当前敌意带来的结契减益（-${hostilityPenalty}%；随回合与承伤上升，独立于顶栏本层敌意）`;
       factorHostChip.title = hostTip;
       factorHostChip.setAttribute('aria-label', hostTip);
     }
@@ -3403,18 +3403,29 @@ export function mountHud(
       conditionPill.title = '';
     }
 
+    const hasInteractiveActions =
+      handlers?.onUseSkill !== undefined || handlers?.onAttemptPact !== undefined;
+    const canPact = activeAllyAlive && binding.conditionMet && !attemptsExhausted;
+    const isPartyFull = battle.allies.length >= 3;
+
     const rawPactHint = suppressPactHint ? '' : (binding.pactSetupHint?.trim() ?? '');
-    if (rawPactHint !== lastPactSetupHintKey) {
-      lastPactSetupHintKey = rawPactHint;
-      if (rawPactHint.length > 0) {
-        const hasCaution = rawPactHint.includes('遭克慎入');
+    const effectivePactHint =
+      rawPactHint.length > 0
+        ? rawPactHint
+        : !suppressPactHint && hasInteractiveActions && isPartyFull && canPact
+          ? '满编直投：[Shift+P] 跳过换位直接仅入谱'
+          : '';
+    if (effectivePactHint !== lastPactSetupHintKey) {
+      lastPactSetupHintKey = effectivePactHint;
+      if (effectivePactHint.length > 0) {
+        const hasCaution = effectivePactHint.includes('遭克慎入');
         pactHintStrip.hidden = false;
         pactHintStrip.className = hasCaution
           ? 'nc-pact-hint-strip nc-pact-hint-strip--caution nc-num'
           : 'nc-pact-hint-strip nc-num';
-        pactHintStrip.textContent = `◇ ${rawPactHint}`;
-        pactHintStrip.title = rawPactHint;
-        pactHintStrip.setAttribute('aria-label', rawPactHint);
+        pactHintStrip.textContent = `◇ ${effectivePactHint}`;
+        pactHintStrip.title = effectivePactHint;
+        pactHintStrip.setAttribute('aria-label', effectivePactHint);
       } else {
         pactHintStrip.hidden = true;
         pactHintStrip.className = 'nc-pact-hint-strip nc-num';
@@ -3424,8 +3435,6 @@ export function mountHud(
       }
     }
 
-    const hasInteractiveActions =
-      handlers?.onUseSkill !== undefined || handlers?.onAttemptPact !== undefined;
     battleActions.hidden = !hasInteractiveActions;
     if (hasInteractiveActions) {
       const skillSlots = [skillSlot0, skillSlot1, skillSlot2] as const;
@@ -3494,7 +3503,6 @@ export function mountHud(
         targetBtn.title = '按 [Tab] 或 [Q] 切换攻击与结契目标（后排目标单攻受 60%、群攻受 85%、越排技受 100% 伤害；[P] 对当前选中目标结契）';
       }
 
-      const canPact = activeAllyAlive && binding.conditionMet && !attemptsExhausted;
       pactBtn.disabled = !canPact;
       pactSlot.classList.toggle('nc-pact-slot--disabled', !canPact);
       const visibleSkillCount = skillSlots.filter((s) => !s.wrap.hidden).length;
@@ -3513,10 +3521,9 @@ export function mountHud(
               ? `[P] 契·${binding.targetName} ${chance}%`
               : `[P] 结契·${binding.targetName} ${chance}%`
             : `[P] 结契 ${chance}%`;
-      const isPartyFull = battle.allies.length >= 3;
       const pactTooltip = canPact
         ? isPartyFull
-          ? `按 [P] 对「${binding.targetName}」尝试结契（当前成功率 ${chance}%；满编结契将打开替换槽位选择，可自主指定替换后排成员）`
+          ? `按 [P] 对「${binding.targetName}」尝试结契（当前成功率 ${chance}%；满编按 [P] 选替换席位，按 [Shift+P] 直接仅入谱（跳过换位弹窗））`
           : `按 [P] 对「${binding.targetName}」尝试结契（当前成功率 ${chance}%）`
         : attemptsExhausted
           ? '本战结契次数已耗尽，无法再次尝试结契'
@@ -3524,6 +3531,7 @@ export function mountHud(
             ? '当前主战已倒下，请先按 [1]/[2]/[3] 切换存活夜兽后再结契'
             : `尚未满足结契条件：${binding.bondConditionLabel ?? '请先达成目标结契条件'}`;
       pactBtn.title = pactTooltip;
+      pactBtn.setAttribute('aria-description', pactTooltip);
       pactSlot.title = canPact ? '' : pactTooltip;
 
       const isBossBattle = battle.isBoss === true;
@@ -3550,18 +3558,28 @@ export function mountHud(
             ? '镇守首领不可撤退'
             : '此战绝路封锁，不可撤退';
       battleActionHint.hidden = true;
+      battleActionHint.title = '';
     } else if (battle.canFlee !== undefined) {
       const fleeDelta = safeInt(battle.fleeHostilityDelta ?? 10, 0);
       battleActionHint.hidden = false;
-      battleActionHint.textContent = battle.canFlee
+      const baseHint = battle.canFlee
         ? `[F] 撤退 (+${fleeDelta}敌意)`
         : battle.isBoss
           ? '镇守不可撤退 · [R] 重开'
           : battle.isEliteTrial
             ? '试炼不可撤退 · [R] 重开'
             : '此战不可撤退 · [R] 重开';
+      battleActionHint.textContent =
+        battle.canFlee && isPartyFull && canPact
+          ? `${baseHint} · [Shift+P] 仅入谱`
+          : baseHint;
+      battleActionHint.title =
+        isPartyFull && canPact
+          ? `${baseHint} · 满编战中按 [Shift+P] 跳过换位弹窗直接仅入谱`
+          : '';
     } else {
       battleActionHint.hidden = true;
+      battleActionHint.title = '';
     }
     if (targetChanged && inspectedSkillSlot !== null && !inspectedSkillPinned) {
       closeSkillPopover();
@@ -4081,23 +4099,29 @@ export function mountHud(
     if (hasExploreBlockingModal) {
       whisperBar.hidden = true;
       whisperBar.title = '';
+      whisperBar.removeAttribute('aria-label');
       whisperBar.className = 'nc-whisper-bar';
     } else if (vm.saveNotice && vm.saveNotice.text.trim().length > 0) {
+      const noticeText = vm.saveNotice.text;
       whisperBar.hidden = false;
-      whisperBar.textContent = vm.saveNotice.text;
-      whisperBar.title = vm.saveNotice.text;
+      whisperBar.textContent = noticeText;
+      whisperBar.title = noticeText;
+      whisperBar.setAttribute('aria-label', noticeText);
       whisperBar.className =
         vm.saveNotice.tone === 'warn'
           ? 'nc-whisper-bar nc-whisper-bar--warn'
           : 'nc-whisper-bar nc-whisper-bar--saved';
     } else if (vm.latestEventLine && vm.latestEventLine.trim().length > 0) {
+      const eventLine = vm.latestEventLine;
       whisperBar.hidden = false;
-      whisperBar.textContent = vm.latestEventLine;
-      whisperBar.title = vm.latestEventLine;
+      whisperBar.textContent = eventLine;
+      whisperBar.title = eventLine;
+      whisperBar.setAttribute('aria-label', eventLine);
       whisperBar.className = 'nc-whisper-bar';
     } else {
       whisperBar.hidden = true;
       whisperBar.title = '';
+      whisperBar.removeAttribute('aria-label');
       whisperBar.className = 'nc-whisper-bar';
     }
 

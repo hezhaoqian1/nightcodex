@@ -173,7 +173,7 @@ export function mountPactReplaceModal(
   const subtitleEl = createEl(
     'p',
     'nc-pact-replace-subtitle',
-    '结契成功后将替换所选席位（失败不替换）· 按 [1]/[2]/[3] 直选 · [0] 仅入谱不换阵 · [Enter]/[P] 确认推荐位 · [Esc] 取消',
+    '结契成功后将替换所选席位（失败不替换）· 按 [1]/[2]/[3] 直选 · [0] 仅入谱不换阵（战中按 [Shift+P] 可跳过本窗直接仅入谱）· [Enter]/[P] 确认推荐位 · [Esc] 取消',
   );
   header.appendChild(titleRow);
   header.appendChild(subtitleEl);
@@ -192,6 +192,8 @@ export function mountPactReplaceModal(
     'nc-pact-replace-hint',
     '提示：出战存活兽不可换；按 [0] 仅入谱不换阵，按数字键立即结契。',
   );
+  footerHint.title =
+    '出战存活兽不可换；本窗按 [0] 仅入谱不换阵，战中按 [Shift+P] 可跳过本窗直接仅入谱。';
   const actions = createEl('div', 'nc-pact-replace-actions');
   const codexOnlyBtn = createEl(
     'button',
@@ -201,8 +203,12 @@ export function mountPactReplaceModal(
   codexOnlyBtn.type = 'button';
   codexOnlyBtn.dataset.slotIndex = '-1';
   codexOnlyBtn.dataset.action = 'codex-only';
-  codexOnlyBtn.title = '结契成功后仅收录进兽谱，保留当前全部三兽不换阵（快捷键 [0]）';
-  codexOnlyBtn.setAttribute('aria-label', '仅结契入谱，保留当前三兽（快捷键 0）');
+  codexOnlyBtn.title =
+    '结契成功后仅收录进兽谱，保留当前全部三兽不换阵（弹窗内按 [0]；战中按 [Shift+P] 可跳过本窗直接仅入谱）';
+  codexOnlyBtn.setAttribute(
+    'aria-label',
+    '仅结契入谱，保留当前三兽（弹窗内快捷键 0；战中按 Shift+P 可跳过本窗直接仅入谱）',
+  );
   const cancelBtn = createEl('button', 'nc-btn nc-pact-replace-cancel', '取消 [Esc]');
   cancelBtn.type = 'button';
   actions.appendChild(codexOnlyBtn);
