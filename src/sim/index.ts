@@ -3711,14 +3711,49 @@ function buildDungeonConfig(
       bossEntries.push(entry);
     } else if (entry.tier === 'elite') {
       eliteEntries.push(entry);
-      for (let w = 0; w < weight; w += 1) {
-        eliteSpeciesPool.push(speciesId);
-      }
     } else {
       commonEntries.push(entry);
       for (let w = 0; w < weight; w += 1) {
         commonSpeciesPool.push(speciesId);
       }
+    }
+  }
+
+  // Canonicalize non-boss overworld elite pool leads to each authored encounter's front slot when
+  // that frontline species uniquely identifies the same elite encounter on this floor, while keeping
+  // `eliteEntries` intact so Floor 5 boss promotion still rotates across all rare guardians.
+  const eliteIdentityFor = (entry: FloorEncounterEntry): string => {
+    const encId = entry.encounterId?.trim() ?? '';
+    return encId.length > 0 ? `id:${encId}` : `slots:${encounterSlotsCanonicalKey(entry.enemySlots)}`;
+  };
+  const eliteIdentitiesBySpecies = new Map<string, Set<string>>();
+  for (const entry of eliteEntries) {
+    const sp = entry.speciesId.trim();
+    const idKey = eliteIdentityFor(entry);
+    let ids = eliteIdentitiesBySpecies.get(sp);
+    if (ids === undefined) {
+      ids = new Set<string>();
+      eliteIdentitiesBySpecies.set(sp, ids);
+    }
+    ids.add(idKey);
+  }
+  for (const entry of eliteEntries) {
+    const speciesId = entry.speciesId.trim();
+    const weight = Math.max(1, Math.min(MAX_ENCOUNTER_ENTRY_WEIGHT, Math.floor(entry.weight)));
+    const firstSlot =
+      entry.enemySlots !== undefined && entry.enemySlots.length > 0 ? entry.enemySlots[0] : undefined;
+    const frontSpeciesId = firstSlot !== undefined && firstSlot.row === 'front' ? firstSlot.speciesId.trim() : '';
+    const frontIds = frontSpeciesId.length > 0 ? eliteIdentitiesBySpecies.get(frontSpeciesId) : undefined;
+    const poolSpeciesId =
+      frontSpeciesId.length > 0 &&
+      frontSpeciesId !== speciesId &&
+      frontIds !== undefined &&
+      frontIds.size === 1 &&
+      frontIds.has(eliteIdentityFor(entry))
+        ? frontSpeciesId
+        : speciesId;
+    for (let w = 0; w < weight; w += 1) {
+      eliteSpeciesPool.push(poolSpeciesId);
     }
   }
 
@@ -3815,15 +3850,20 @@ function mapEncounterMoves(moves: readonly EncounterStepEvent[]): SimEvent[] {
   return events;
 }
 
-function resolvePartnerSpeciesId(
+interface ResolvedPartnerSelection {
+  readonly partnerSpeciesId: string | undefined;
+  readonly matchedEntry: FloorEncounterEntry | undefined;
+}
+
+function resolvePartnerSelection(
   encounter: EncounterNode,
   floor: number,
   seed: number,
   cursor: RngCursor,
   content?: ContentPack,
-): string | undefined {
+): ResolvedPartnerSelection {
   if (content === undefined || content.encounters.length === 0) {
-    return undefined;
+    return { partnerSpeciesId: undefined, matchedEntry: undefined };
   }
 
   const leadSpeciesId = encounter.speciesId.trim();
@@ -3868,7 +3908,7 @@ function resolvePartnerSpeciesId(
     );
     const chosenPartner = chosen?.partnerSpeciesId?.trim();
     if (chosenPartner !== undefined && chosenPartner.length > 0) {
-      return chosenPartner;
+      return { partnerSpeciesId: chosenPartner, matchedEntry: chosen };
     }
   }
 
@@ -3882,34 +3922,43 @@ function resolvePartnerSpeciesId(
     );
     const chosenPartner = chosen?.partnerSpeciesId?.trim();
     if (chosenPartner !== undefined && chosenPartner.length > 0) {
-      return chosenPartner;
+      return { partnerSpeciesId: chosenPartner, matchedEntry: chosen };
     }
   }
 
   if (distinctSpecies.size < 2) {
-    return undefined;
+    return { partnerSpeciesId: undefined, matchedEntry: undefined };
   }
 
   const commonDifferent = activeEntries.filter(
     (entry) => entry.tier === 'common' && entry.speciesId.trim() !== leadSpeciesId,
   );
   if (commonDifferent.length > 0) {
-    return pickWeightedSpeciesId(commonDifferent, cursor);
+    return {
+      partnerSpeciesId: pickWeightedSpeciesId(commonDifferent, cursor),
+      matchedEntry: undefined,
+    };
   }
 
   const nonBossDifferent = activeEntries.filter(
     (entry) => entry.tier !== 'boss' && entry.speciesId.trim() !== leadSpeciesId,
   );
   if (nonBossDifferent.length > 0) {
-    return pickWeightedSpeciesId(nonBossDifferent, cursor);
+    return {
+      partnerSpeciesId: pickWeightedSpeciesId(nonBossDifferent, cursor),
+      matchedEntry: undefined,
+    };
   }
 
   const anyDifferent = activeEntries.filter((entry) => entry.speciesId.trim() !== leadSpeciesId);
   if (anyDifferent.length > 0) {
-    return pickWeightedSpeciesId(anyDifferent, cursor);
+    return {
+      partnerSpeciesId: pickWeightedSpeciesId(anyDifferent, cursor),
+      matchedEntry: undefined,
+    };
   }
 
-  return undefined;
+  return { partnerSpeciesId: undefined, matchedEntry: undefined };
 }
 
 function sanitizeStartingRelicIds(
@@ -4195,19 +4244,25 @@ function hashEncounterSelectionUint32(
   return h >>> 0;
 }
 
+function encounterSlotsCanonicalKey(
+  slots: readonly FloorEncounterEnemySlot[] | undefined,
+): string {
+  return slots !== undefined && slots.length > 0
+    ? slots
+        .map(
+          (slot) =>
+            `${slot.speciesId.trim()}:${slot.row}:${String(Math.floor(slot.levelScaleBp ?? 0))}:${String(Math.floor(slot.extraShield ?? 0))}`,
+        )
+        .join(',')
+    : '';
+}
+
 function encounterEntryCanonicalKey(entry: FloorEncounterEntry): string {
-  const slotsKey =
-    entry.enemySlots !== undefined && entry.enemySlots.length > 0
-      ? entry.enemySlots
-          .map(
-            (slot) =>
-              `${slot.speciesId.trim()}:${slot.row}:${String(Math.floor(slot.levelScaleBp ?? 0))}:${String(Math.floor(slot.extraShield ?? 0))}`,
-          )
-          .join(',')
-      : '';
+  const slotsKey = encounterSlotsCanonicalKey(entry.enemySlots);
   const floorMinKey = String(Math.max(0, Math.floor(entry.floorMin))).padStart(6, '0');
   const floorMaxKey = String(Math.max(0, Math.floor(entry.floorMax))).padStart(6, '0');
   const weightKey = String(clampEncounterEntryWeight(entry.weight)).padStart(6, '0');
+  const allowEvadeKey = entry.allowEvade === false ? '0' : '1';
   return [
     floorMinKey,
     floorMaxKey,
@@ -4217,6 +4272,7 @@ function encounterEntryCanonicalKey(entry: FloorEncounterEntry): string {
     slotsKey,
     entry.partnerSpeciesId?.trim() ?? '',
     weightKey,
+    allowEvadeKey,
   ].join('\u0000');
 }
 
@@ -4258,12 +4314,17 @@ function pickWeightedEncounterEntry<T extends FloorEncounterEntry>(
   return weighted[weighted.length - 1]!.entry;
 }
 
-function resolveEncounterEnemySlots(
+interface ResolvedExplicitEncounter {
+  readonly entry: FloorEncounterEntry;
+  readonly slots: readonly FloorEncounterEnemySlot[];
+}
+
+function resolveEncounterWithSlots(
   encounter: EncounterNode,
   floor: number,
   seed: number,
   content?: ContentPack,
-): readonly FloorEncounterEnemySlot[] | undefined {
+): ResolvedExplicitEncounter | undefined {
   if (
     encounter == null ||
     typeof encounter.speciesId !== 'string' ||
@@ -4285,12 +4346,20 @@ function resolveEncounterEnemySlots(
   );
   const pickAlignedForTier = (
     tier: EncounterNode['tier'],
-  ): readonly FloorEncounterEnemySlot[] | undefined => {
+  ): ResolvedExplicitEncounter | undefined => {
     const tierEntries = activeWithSlots.filter((entry) => entry.tier === tier);
     const chosen = pickWeightedEncounterEntry(tierEntries, seed, floor, encounter.id, tier);
-    return chosen?.enemySlots !== undefined
-      ? alignEncounterSlotsToLead(chosen.enemySlots, leadSpeciesId)
-      : undefined;
+    if (chosen?.enemySlots === undefined) {
+      return undefined;
+    }
+    // Preserve authored [front, back] slots on non-boss elite encounters (e.g. double-rare elites)
+    // so secondary co-guardian entries never demote the primary frontline attacker into the back row.
+    // Boss encounters (including Floor 5 elite-fallback bosses) and malformed non-front slot[0] entries
+    // still align the announced lead species to enemies[0] (front).
+    if (encounter.tier === 'elite' && chosen.enemySlots[0]?.row === 'front') {
+      return { entry: chosen, slots: chosen.enemySlots };
+    }
+    return { entry: chosen, slots: alignEncounterSlotsToLead(chosen.enemySlots, leadSpeciesId) };
   };
   const exact = pickAlignedForTier(encounter.tier);
   if (exact !== undefined) {
@@ -4322,10 +4391,82 @@ function resolveEncounterEnemySlots(
         'boss',
       );
       if (chosenClamped?.enemySlots !== undefined) {
-        return alignEncounterSlotsToLead(chosenClamped.enemySlots, leadSpeciesId);
+        return {
+          entry: chosenClamped,
+          slots: alignEncounterSlotsToLead(chosenClamped.enemySlots, leadSpeciesId),
+        };
       }
     }
     const commonFallback = pickAlignedForTier('common');
+    if (commonFallback !== undefined) {
+      return commonFallback;
+    }
+  }
+  return undefined;
+}
+
+function resolveEncounterEnemySlots(
+  encounter: EncounterNode,
+  floor: number,
+  seed: number,
+  content?: ContentPack,
+): readonly FloorEncounterEnemySlot[] | undefined {
+  return resolveEncounterWithSlots(encounter, floor, seed, content)?.slots;
+}
+
+function resolveMatchedEncounterEntryWithoutSlots(
+  encounter: EncounterNode,
+  floor: number,
+  seed: number,
+  content?: ContentPack,
+): FloorEncounterEntry | undefined {
+  if (content === undefined || content.encounters.length === 0) {
+    return undefined;
+  }
+  const effectiveFloor = resolveEffectiveEncounterFloor(floor, content);
+  const leadSpeciesId = encounter.speciesId.trim();
+  const activeEntries = content.encounters.filter(
+    (entry) =>
+      entry.floorMin <= effectiveFloor &&
+      effectiveFloor <= entry.floorMax &&
+      entry.speciesId.trim() === leadSpeciesId &&
+      clampEncounterEntryWeight(entry.weight) > 0,
+  );
+  const pickForTier = (tier: EncounterNode['tier']): FloorEncounterEntry | undefined => {
+    const tierEntries = activeEntries.filter((entry) => entry.tier === tier);
+    return pickWeightedEncounterEntry(tierEntries, seed, floor, encounter.id, tier);
+  };
+  const exact = pickForTier(encounter.tier);
+  if (exact !== undefined) {
+    return exact;
+  }
+  if (encounter.tier === 'boss') {
+    const eliteFallback = pickForTier('elite');
+    if (eliteFallback !== undefined) {
+      return eliteFallback;
+    }
+    const clampedBossFloor = resolveEffectiveEncounterFloor(floor, content, 'boss');
+    if (clampedBossFloor !== effectiveFloor) {
+      const clampedBossEntries = content.encounters.filter(
+        (entry) =>
+          entry.tier === 'boss' &&
+          entry.floorMin <= clampedBossFloor &&
+          clampedBossFloor <= entry.floorMax &&
+          entry.speciesId.trim() === leadSpeciesId &&
+          clampEncounterEntryWeight(entry.weight) > 0,
+      );
+      const chosenClamped = pickWeightedEncounterEntry(
+        clampedBossEntries,
+        seed,
+        floor,
+        encounter.id,
+        'boss',
+      );
+      if (chosenClamped !== undefined) {
+        return chosenClamped;
+      }
+    }
+    const commonFallback = pickForTier('common');
     if (commonFallback !== undefined) {
       return commonFallback;
     }
@@ -4633,10 +4774,12 @@ function enterBattle(
   const cursor = createRngCursor(rngState);
   const isBoss = eliteTrialContext === undefined && encounter.tier === 'boss';
   const difficulty = resolveDifficultyProfile(state.difficultyId, content);
-  const explicitSlots =
+  const explicitResolved =
     eliteTrialContext === undefined
-      ? resolveEncounterEnemySlots(encounter, state.floor, state.seed, content)
+      ? resolveEncounterWithSlots(encounter, state.floor, state.seed, content)
       : undefined;
+  const explicitSlots = explicitResolved?.slots;
+  let matchedEncounterEntry: FloorEncounterEntry | undefined = explicitResolved?.entry;
   let enemies: CreatureInstance[] = [];
 
   if (eliteTrialContext !== undefined) {
@@ -4679,13 +4822,17 @@ function enterBattle(
     }
   } else {
     const leadUidSeed = cursor.nextUint32();
-    const partnerSpeciesId = resolvePartnerSpeciesId(
+    const partnerSelection = resolvePartnerSelection(
       encounter,
       state.floor,
       state.seed,
       cursor,
       content,
     );
+    const partnerSpeciesId = partnerSelection.partnerSpeciesId;
+    matchedEncounterEntry =
+      partnerSelection.matchedEntry ??
+      resolveMatchedEncounterEntryWithoutSlots(encounter, state.floor, state.seed, content);
     const hasPartner = partnerSpeciesId !== undefined;
     const leadEnemy = applyDifficultyToFallbackEnemy(
       createEnemyCreature(
@@ -5062,7 +5209,7 @@ function enterBattle(
   const serializedEnterOnceKeys = serializeTriggeredOnceKeys(enterTriggeredOnceKeys);
   const serializedEnterBrokenUids = serializeBrokenEnemyUids(enterBrokenEnemyUids);
   const serializedEnterAdvantageHits = serializeEnemyAdvantageHitsByUid(enterAdvantageHitsByUid);
-  const battle =
+  const battleWithExtras =
     enterShieldBroken ||
     enterAdvantageHits > 0 ||
     livingEnemies.length !== enemies.length ||
@@ -5109,6 +5256,10 @@ function enterBattle(
             : {}),
         }
       : baseBattle;
+  const battle =
+    eliteTrialContext === undefined && matchedEncounterEntry?.allowEvade === false
+      ? { ...battleWithExtras, allowEvade: false }
+      : battleWithExtras;
 
   return {
     ...stripExplorePendingAndFalseFlags(state),
@@ -6255,6 +6406,9 @@ function stepInternal(state: RunState, input: Input, content?: ContentPack): Run
       }
       if (state.battle.eliteTrialId !== undefined) {
         return withIgnored(state, nextTick, input, 'cannot_flee_elite_trial');
+      }
+      if (state.battle.allowEvade === false) {
+        return withIgnored(state, nextTick, input, 'cannot_flee_encounter');
       }
       const fleeHostilityDelta = computeFleeHostilityDelta(
         FLEE_HOSTILITY_DELTA,

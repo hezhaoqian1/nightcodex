@@ -2209,7 +2209,7 @@ describe('SecretRoom Scene Wiring: Whispers, SFX/VFX Guards, Relic Toast & HUD/S
   });
 
   it('triggers HUD whisper, SFX, micro-shake & burst on reveal, honors muted & reducedMotion/reducedStimulus guards, and syncs HUD relics/HP/hostility/relicSynergyMode on claim', () => {
-    // 1. Full motion, unmuted: reveal emits whisper, shield-break SFX, secretRevealBurst, and bounded micro-shake
+    // 1. Full motion, unmuted: reveal emits whisper, dedicated playSecretRevealSfx(), secretRevealBurst, and bounded micro-shake
     activeEnv = installFakeEnv({ search: '?new=1&seed=20261201&secretRoom=1&relicSynergy=1' });
     const stageSpy = createGeometrySpyCtx();
     phaserTexturesState.nextCtx = stageSpy.ctx;
@@ -2222,7 +2222,12 @@ describe('SecretRoom Scene Wiring: Whispers, SFX/VFX Guards, Relic Toast & HUD/S
       update(time: number, delta: number): void;
       runState: RunState | null;
       currentVm: UiViewModel;
-      audio: { playCue(cue: string, opts?: unknown): unknown; toggleMuted(): boolean; isMuted(): boolean };
+      audio: {
+        playCue(cue: string, opts?: unknown): unknown;
+        playSecretRevealSfx(opts?: { readonly delaySec?: number }): boolean;
+        toggleMuted(): boolean;
+        isMuted(): boolean;
+      };
       relicToast: RelicToastView | null;
       secretRevealBurst: { x: number; y: number; elapsedSec: number; durationSec: number } | null;
       shrineBurst: { x: number; y: number; elapsedSec: number; durationSec: number } | null;
@@ -2230,12 +2235,18 @@ describe('SecretRoom Scene Wiring: Whispers, SFX/VFX Guards, Relic Toast & HUD/S
       reducedStimulus: boolean;
       refreshViewModel(): void;
       redrawStage(): void;
+      triggerFeedbackForStep(
+        state: RunState,
+        vm: UiViewModel,
+        prevBattle: UiViewModel['battle'],
+      ): void;
       dispatch(input: { type: 'move'; dir: 'up' | 'down' | 'left' | 'right' } | { type: 'interact' }): void;
     };
 
     scene.create();
     try {
       const cueSpy = vi.spyOn(scene.audio, 'playCue');
+      const secretRevealSfxSpy = vi.spyOn(scene.audio, 'playSecretRevealSfx');
       scene.runState = buildControlledSecretRunState({
         kind: 'relic_cache',
         playerPos: { x: 3, y: 2 },
@@ -2245,6 +2256,28 @@ describe('SecretRoom Scene Wiring: Whispers, SFX/VFX Guards, Relic Toast & HUD/S
       });
       scene.refreshViewModel();
 
+      // Strict opt-in SFX guard: secret_room_revealed with secretRoomMode === false or undefined MUST NOT call playSecretRevealSfx()
+      const offRevealEv: SimEvent = {
+        type: 'secret_room_revealed',
+        secretRoomId: 'secret_f1_01',
+        kind: 'relic_cache',
+        crackedWallPos: { x: 4, y: 2 },
+        pos: { x: 6, y: 2 },
+      };
+      scene.triggerFeedbackForStep(
+        { ...scene.runState, secretRoomMode: false, lastEvents: [offRevealEv] },
+        scene.currentVm,
+        null,
+      );
+      const { secretRoomMode: _omittedMode, ...stateNoModeFlag } = scene.runState;
+      scene.triggerFeedbackForStep(
+        { ...stateNoModeFlag, lastEvents: [offRevealEv] },
+        scene.currentVm,
+        null,
+      );
+      expect(secretRevealSfxSpy).not.toHaveBeenCalled();
+      expect(cueSpy).not.toHaveBeenCalled();
+
       stageSpy.reset();
       scene.dispatch({ type: 'move', dir: 'right' });
 
@@ -2252,7 +2285,8 @@ describe('SecretRoom Scene Wiring: Whispers, SFX/VFX Guards, Relic Toast & HUD/S
       expect(whisperBar?.hidden).toBe(false);
       expect(whisperBar?.textContent).toContain('暗室');
       expect(scene.currentVm.latestEventLine).toContain('暗室');
-      expect(cueSpy).toHaveBeenCalledWith('shield-break', { element: 'earth' });
+      expect(secretRevealSfxSpy).toHaveBeenCalledTimes(1);
+      expect(cueSpy).not.toHaveBeenCalledWith('shield-break', { element: 'earth' });
       expect(scene.secretRevealBurst).not.toBeNull();
       expect(scene.secretRevealBurst?.x).toBe(4);
       expect(scene.secretRevealBurst?.y).toBe(2);
@@ -2399,7 +2433,9 @@ describe('SecretRoom Scene Wiring: Whispers, SFX/VFX Guards, Relic Toast & HUD/S
       });
       scene.refreshViewModel();
       cueSpy.mockClear();
+      secretRevealSfxSpy.mockClear();
       scene.dispatch({ type: 'move', dir: 'right' });
+      expect(secretRevealSfxSpy).not.toHaveBeenCalled();
       expect(cueSpy).not.toHaveBeenCalled();
 
       // Step into lore_vault while muted -> whisper still shows, hostility drops, 0 secret-claim audio calls & all audio suppressed
@@ -2409,6 +2445,7 @@ describe('SecretRoom Scene Wiring: Whispers, SFX/VFX Guards, Relic Toast & HUD/S
       expect(scene.runState?.dungeon.secretRooms?.[0]?.claimed).toBe(true);
       expect(scene.runState?.floorHostility).toBe(15);
       expect(scene.currentVm.latestEventLine).toContain('暗阁');
+      expect(secretRevealSfxSpy).not.toHaveBeenCalled();
       expect(cueSpy).not.toHaveBeenCalledWith('unlock-chime');
       expect(cueSpy).not.toHaveBeenCalledWith('heal');
       expect(cueSpy).not.toHaveBeenCalledWith('shield-break', { element: 'earth' });

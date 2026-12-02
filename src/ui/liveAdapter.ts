@@ -3000,7 +3000,7 @@ const BOSS_PHASE2_CARRIED_CHARGE_PREVIEWS: Readonly<
   f3_abyss: {
     element: 'water',
     targetRow: 'all',
-    basePower: 80,
+    basePower: 210,
     pierceShield: false,
     applyCorrode: 2,
     applyWeakness: 1,
@@ -3008,14 +3008,14 @@ const BOSS_PHASE2_CARRIED_CHARGE_PREVIEWS: Readonly<
   f3_kiln: {
     element: 'fire',
     targetRow: 'all',
-    basePower: 340,
+    basePower: 360,
     pierceShield: true,
     applyVulnerable: 2,
   },
   f3_fume: {
     element: 'fire',
     targetRow: 'all',
-    basePower: 164,
+    basePower: 260,
     pierceShield: false,
     applyCorrode: 2,
     applyVulnerable: 2,
@@ -3374,7 +3374,9 @@ function simulateUnitSwitchIncoming(
       if (!isRecord(bs) || simBossPhase >= bs.maxPhases || simEnemy.unit.uid !== bs.bossUid) {
         return 0;
       }
-      const thresholdBp = bs.phaseThresholdsBp[simBossPhase - 1];
+      const thresholdBp = Array.isArray(bs.phaseThresholdsBp)
+        ? bs.phaseThresholdsBp[simBossPhase - 1]
+        : undefined;
       if (thresholdBp === undefined || simEnemy.maxHp <= 1) {
         return 0;
       }
@@ -6150,7 +6152,8 @@ function simulateUnitSwitchIncoming(
           1,
           Math.min(5, Math.floor(ch.interruptMinWeakness ?? 2)),
         );
-        for (const kind of ch.interruptKinds) {
+        const safeInterruptKinds = Array.isArray(ch.interruptKinds) ? ch.interruptKinds : [];
+        for (const kind of safeInterruptKinds) {
           if (
             (kind === 'shield_break' && bossBrokenDuringTurn) ||
             (kind === 'counter_element' && bossHitByCounterElementDuringTurn) ||
@@ -6191,7 +6194,9 @@ function simulateUnitSwitchIncoming(
         }
       }
       if (simBossPhase < bs.maxPhases) {
-        const thresholdBp = bs.phaseThresholdsBp[simBossPhase - 1];
+        const thresholdBp = Array.isArray(bs.phaseThresholdsBp)
+          ? bs.phaseThresholdsBp[simBossPhase - 1]
+          : undefined;
         const thresholdHp =
           thresholdBp !== undefined && bossSimNow.maxHp > 1
             ? Math.max(1, Math.floor((bossSimNow.maxHp * thresholdBp) / BP_UNIT_VIEW))
@@ -6199,6 +6204,7 @@ function simulateUnitSwitchIncoming(
         if (thresholdHp !== null && bossSimNow.hp <= thresholdHp) {
           simBossPhase = simBossPhase === 1 ? 2 : 3;
           bossSimNow.statuses.delete('corrode');
+          bossSimNow.statuses.delete('echo');
           bossSimNow.statuses.delete('seal');
           bossSimNow.statuses.delete('vulnerable');
           bossSimNow.statuses.delete('charge_lock');
@@ -6207,7 +6213,7 @@ function simulateUnitSwitchIncoming(
             bossSimNow.statuses.set('vulnerable', interruptVulnApplied);
           }
           const phase2ShieldGain =
-            bs.archetypeId === 'f3_abyss' ? 70 : bs.archetypeId === 'f3_kiln' ? 22 : 58;
+            bs.archetypeId === 'f3_abyss' ? 96 : bs.archetypeId === 'f3_kiln' ? 22 : 58;
           bossSimNow.shield = Math.max(bossSimNow.shield, phase2ShieldGain);
           if (bs.archetypeId === 'f3_kiln' && simBossPhase === 2) {
             bossSimNow.element = 'fire';
@@ -9263,8 +9269,14 @@ function formatWhisperForEvent(
       return `${prefix}镇守转入第 ${ev.toPhase} 阶「${meta.phaseTitle}」${suffix}`;
     }
     case 'boss_charge_started': {
-      const bossState = isRecord(state.battle) && isRecord(state.battle.bossState) ? state.battle.bossState : undefined;
-      const bossEnemies = isRecord(state.battle) && Array.isArray(state.battle.enemies) ? state.battle.enemies : [];
+      const bossState =
+        isRecord(state.battle) && isRecord(state.battle.bossState)
+          ? state.battle.bossState
+          : undefined;
+      const bossEnemies =
+        isRecord(state.battle) && Array.isArray(state.battle.enemies)
+          ? state.battle.enemies
+          : [];
       const bossEnemy = bossEnemies.find((e) => isRecord(e) && e.uid === ev.bossUid);
       const bossElement = bossEnemy?.element ?? ev.element;
       const hasLivingAdds =
@@ -9280,16 +9292,26 @@ function formatWhisperForEvent(
         bossElement,
       );
       const shieldPart = ev.shieldGained > 0 ? ` · 凝盾 +${ev.shieldGained}` : '';
+      const isPierceUlt =
+        (isRecord(bossState?.charge) && bossState.charge.pierceShield === true) ||
+        ev.ultimateId === 'kiln_inferno';
+      const isBackRowUlt =
+        (isRecord(bossState?.charge) && bossState.charge.targetRow === 'back') ||
+        (ev.ultimateId === 'fume_blight' && (bossState?.phase ?? 1) === 1);
+      const ultTags = `${isPierceUlt ? ' · 穿盾' : ''}${isBackRowUlt ? ' · 后排狙击' : ''}`;
       const interruptHint = formatInterruptInstruction(
         ev.interruptKinds,
         bossElement,
-        bossState?.charge?.interruptMinWeakness,
+        isRecord(bossState?.charge) ? bossState.charge.interruptMinWeakness : undefined,
         hasLivingAdds,
       );
-      return `${prefix}首领开始蓄力「${meta.ultimateName}」（剩余 ${ev.remainingTurns} 回合${shieldPart}）· ${interruptHint}`;
+      return `${prefix}首领开始蓄力「${meta.ultimateName}」（剩余 ${ev.remainingTurns} 回合${shieldPart}${ultTags}）· ${interruptHint}`;
     }
     case 'boss_charge_interrupted': {
-      const bossState = isRecord(state.battle) && isRecord(state.battle.bossState) ? state.battle.bossState : undefined;
+      const bossState =
+        isRecord(state.battle) && isRecord(state.battle.bossState)
+          ? state.battle.bossState
+          : undefined;
       const safeLastEvents = Array.isArray(state.lastEvents) ? state.lastEvents : [];
       const phaseChangedEv = safeLastEvents.find((e) => isRecord(e) && e.type === 'boss_phase_changed');
       const bossDefeatedEv = safeLastEvents.find((e) => isRecord(e) && e.type === 'boss_defeated');
@@ -9339,7 +9361,10 @@ function formatWhisperForEvent(
       return `${prefix}镇守唤出增援「${name}」落位后排`;
     }
     case 'boss_element_shifted': {
-      const bossState = state.battle?.bossState;
+      const bossState =
+        isRecord(state.battle) && isRecord(state.battle.bossState)
+          ? state.battle.bossState
+          : undefined;
       const bossTitle =
         isRecord(bossState)
           ? getBossPresentationMeta(bossState.archetypeId, ev.phase).bossTitle
@@ -9347,7 +9372,7 @@ function formatWhisperForEvent(
       const fromLabel = ELEMENT_LABELS[ev.fromElement] ?? ev.fromElement;
       const toLabel = ELEMENT_LABELS[ev.toElement] ?? ev.toElement;
       const counterLabel = getElementCounterLabel(ev.toElement);
-      return `${prefix}「${bossTitle}」五行转相：${fromLabel}行 → ${toLabel}行（现改${counterLabel}行）！`;
+      return `${prefix}「${bossTitle}」五行转相：${fromLabel}行 → ${toLabel}行（现改${counterLabel}）！`;
     }
     case 'boss_defeated': {
       const meta = getBossPresentationMeta(ev.archetypeId, ev.finalPhase);
@@ -9415,9 +9440,13 @@ function formatWhisperForEvent(
       return `${prefix}残薪燃血消耗 -${safeDamage} 气血`;
     }
     case 'attack_resolved': {
+      const attackBossState =
+        isRecord(state.battle) && isRecord(state.battle.bossState)
+          ? state.battle.bossState
+          : undefined;
       const bossPhase =
-        isRecord(state.battle?.bossState) && ev.actorUid === state.battle.bossState.bossUid
-          ? state.battle.bossState.phase
+        attackBossState !== undefined && ev.actorUid === attackBossState.bossUid
+          ? attackBossState.phase
           : undefined;
       const skillName = resolveSkillDisplayName(ev.skillId, index, bossPhase);
       const relTag =
@@ -9917,7 +9946,7 @@ function formatLatestWhisper(
         const toLabel = ELEMENT_LABELS[shiftEv.toElement] ?? shiftEv.toElement;
         const counterLabel = getElementCounterLabel(shiftEv.toElement);
         const summonClause = summonEvs.length > 0 ? `并召唤${summonNames}入阵` : '';
-        return `${prefix}${interruptPrefix}${meta.bossTitle}转入${phaseNum}阶段「${meta.phaseTitle}」${suffix}${summonClause}，五行转为${toLabel}行（改${counterLabel}行）！`;
+        return `${prefix}${interruptPrefix}${meta.bossTitle}转入${phaseNum}阶段「${meta.phaseTitle}」${suffix}${summonClause}，五行转为${toLabel}行（改${counterLabel}）！`;
       }
       return `${prefix}${interruptPrefix}${meta.bossTitle}转入${phaseNum}阶段「${meta.phaseTitle}」${suffix}并召唤${summonNames}入阵！`;
     }
@@ -10005,7 +10034,9 @@ function projectEnemyIntent(
     };
   }
   const isPiercingBossUlt =
-    bossState?.charge?.pierceShield === true &&
+    isRecord(bossState) &&
+    isRecord(bossState.charge) &&
+    bossState.charge.pierceShield === true &&
     intent.actorUid === bossState.bossUid &&
     intent.skillId === bossState.charge.ultimateId;
   if (intent.targetRow === 'all') {

@@ -1025,7 +1025,7 @@ describe('Boss Stage Presentation (`f3_abyss`, `f3_kiln`, & `f3_fume` Floor 3 bo
         { type: 'boss_element_shifted', bossUid: 'foe_kiln', fromElement: 'earth', toElement: 'fire', phase: 2 } satisfies BossSimEvent,
       ],
     }, { content: CONTENT_PACK });
-    expect(soloShiftVm.latestEventLine).toContain('「古窑残主」五行转相：土行 → 火行（现改惧水行）！');
+    expect(soloShiftVm.latestEventLine).toContain('「古窑残主」五行转相：土行 → 火行（现改惧水）！');
     expect(findForbiddenTerm(soloShiftVm.latestEventLine!)).toBeNull();
 
     // Combined boss_phase_changed + boss_element_shifted whisper
@@ -1037,7 +1037,7 @@ describe('Boss Stage Presentation (`f3_abyss`, `f3_kiln`, & `f3_fume` Floor 3 bo
       ],
     };
     const comboShiftVm = projectRunStateToViewModel(comboShiftState, { content: CONTENT_PACK });
-    expect(comboShiftVm.latestEventLine).toContain('古窑残主转入二阶段「开窑焚火」（护盾 +14 · 速度 +1），五行转为火行（改惧水行）！');
+    expect(comboShiftVm.latestEventLine).toContain('古窑残主转入二阶段「开窑焚火」（护盾 +14 · 速度 +1），五行转为火行（改惧水）！');
     expect(findForbiddenTerm(comboShiftVm.latestEventLine!)).toBeNull();
 
     // ExploreScene.triggerFeedbackForStep wiring for boss_element_shifted (standalone + combined + deferred entrance)
