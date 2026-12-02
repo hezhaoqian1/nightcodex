@@ -78,6 +78,51 @@ function pointInRoom(p: Point, r: Room): boolean {
   );
 }
 
+/**
+ * Verifies Audit 98eef05c Defect 4 encounter eviction parity across Step 9.5 / 9.6 toggles:
+ * exact encounter count & metadata preservation, bit-identical positions for every encounter
+ * outside `evictedRooms`, and zero remaining unresolved non-boss residents inside `evictedRooms`.
+ */
+function hasEncounterEvictionParity(
+  before: DungeonFloor,
+  after: DungeonFloor,
+  evictedRooms: readonly Room[],
+): boolean {
+  if (before.encounters.length !== after.encounters.length) {
+    return false;
+  }
+  for (let i = 0; i < before.encounters.length; i++) {
+    const b = before.encounters[i];
+    const a = after.encounters[i];
+    if (b === undefined || a === undefined) return false;
+    if (
+      a.id !== b.id ||
+      a.speciesId !== b.speciesId ||
+      a.tier !== b.tier ||
+      a.aggroRadius !== b.aggroRadius ||
+      a.aiState !== b.aiState ||
+      a.resolved !== b.resolved
+    ) {
+      return false;
+    }
+    const wasResident =
+      !b.resolved &&
+      b.tier !== 'boss' &&
+      evictedRooms.some((r) => pointInRoom(b.pos, r));
+    if (!wasResident && (a.pos.x !== b.pos.x || a.pos.y !== b.pos.y)) {
+      return false;
+    }
+    if (
+      !a.resolved &&
+      a.tier !== 'boss' &&
+      evictedRooms.some((r) => pointInRoom(a.pos, r))
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
 function isCardinallyAdjacentToRoom(p: Point, r: Room): boolean {
   const dirs: readonly Point[] = [
     { x: 0, y: -1 },
@@ -536,10 +581,16 @@ describe('default-mode backward compatibility & zero RNG drift for Elite Trial C
         const {
           eliteTrials: _et,
           rooms: withRooms,
+          encounters: _encWith,
           ...restWith
         } = withTrial;
-        const { rooms: withoutRooms, ...restWithout } = withoutTrial;
+        const {
+          rooms: withoutRooms,
+          encounters: _encWithout,
+          ...restWithout
+        } = withoutTrial;
         expect(JSON.stringify(restWith)).toBe(JSON.stringify(restWithout));
+        expect(hasEncounterEvictionParity(withoutTrial, withTrial, eliteRooms)).toBe(true);
         expect(
           JSON.stringify(
             withRooms.map((r) =>
@@ -577,14 +628,23 @@ describe('default-mode backward compatibility & zero RNG drift for Elite Trial C
           eliteTrials: _tet,
           traps: _ttWith,
           rooms: trRoomsWith,
+          encounters: _trEncWith,
           ...trRestWith
         } = trappedWith;
         const {
           traps: _ttWithout,
           rooms: trRoomsWithout,
+          encounters: _trEncWithout,
           ...trRestWithout
         } = trappedWithout;
         expect(JSON.stringify(trRestWith)).toBe(JSON.stringify(trRestWithout));
+        expect(
+          hasEncounterEvictionParity(
+            trappedWithout,
+            trappedWith,
+            trRoomsWith.filter((r) => r.kind === 'elite'),
+          ),
+        ).toBe(true);
         expect(
           JSON.stringify(
             trRoomsWith.map((r) =>
@@ -609,9 +669,25 @@ describe('default-mode backward compatibility & zero RNG drift for Elite Trial C
           rngSoloWithout.nextInt(0, 1_000_000),
         );
         expect(rngSoloWith.nextFloat()).toBe(rngSoloWithout.nextFloat());
-        const { eliteTrials: _set, rooms: soloRoomsWith, ...soloRestWith } = soloWith;
-        const { rooms: soloRoomsWithout, ...soloRestWithout } = soloWithout;
+        const {
+          eliteTrials: _set,
+          rooms: soloRoomsWith,
+          encounters: _soloEncWith,
+          ...soloRestWith
+        } = soloWith;
+        const {
+          rooms: soloRoomsWithout,
+          encounters: _soloEncWithout,
+          ...soloRestWithout
+        } = soloWithout;
         expect(JSON.stringify(soloRestWith)).toBe(JSON.stringify(soloRestWithout));
+        expect(
+          hasEncounterEvictionParity(
+            soloWithout,
+            soloWith,
+            soloRoomsWith.filter((r) => r.kind === 'elite'),
+          ),
+        ).toBe(true);
         expect(
           JSON.stringify(
             soloRoomsWith.map((r) =>
@@ -631,6 +707,14 @@ describe('default-mode backward compatibility & zero RNG drift for Elite Trial C
       [110883, 4, false],
       [4379238, 3, true],
     ] as const) {
+      const preTrialFloor = generateDungeonFloor(createTestRng(seed), {
+        floorIndex,
+        useFloorProfile,
+        includeSanctuary: true,
+        includeVault: true,
+        includeAltar: true,
+        includeTraps: true,
+      });
       const floor = generateDungeonFloor(createTestRng(seed), {
         floorIndex,
         useFloorProfile,
@@ -655,13 +739,16 @@ describe('default-mode backward compatibility & zero RNG drift for Elite Trial C
           trial.pos.x !== eliteRoom.center.x || trial.pos.y !== eliteRoom.center.y,
         ).toBe(true);
         expect(
-          floor.encounters.some(
+          preTrialFloor.encounters.some(
             (e) =>
               !e.resolved &&
               e.pos.x === eliteRoom.center.x &&
               e.pos.y === eliteRoom.center.y,
           ),
         ).toBe(true);
+        expect(
+          floor.encounters.some((e) => !e.resolved && pointInRoom(e.pos, eliteRoom)),
+        ).toBe(false);
         for (const enc of floor.encounters) {
           if (!enc.resolved) {
             expect(manhattan(trial.pos, enc.pos)).toBeGreaterThanOrEqual(2);
@@ -672,7 +759,15 @@ describe('default-mode backward compatibility & zero RNG drift for Elite Trial C
     }
 
     // Even when room.center is unoccupied, an adjacent encounter (manhattan === 1)
-    // must steer Step 9.6 off-center to a safe non-doorway interior tile.
+    // must steer Step 9.6 off-center to a safe non-doorway interior tile and evict resident encounters.
+    const preFreeCenterFloor = generateDungeonFloor(createTestRng(166316), {
+      floorIndex: 1,
+      useFloorProfile: false,
+      includeSanctuary: true,
+      includeVault: true,
+      includeAltar: true,
+      includeTraps: true,
+    });
     const freeCenterEncFloor = generateDungeonFloor(createTestRng(166316), {
       floorIndex: 1,
       useFloorProfile: false,
@@ -689,7 +784,7 @@ describe('default-mode backward compatibility & zero RNG drift for Elite Trial C
     expect(freeCenterRoom).toBeDefined();
     if (freeCenterTrial !== undefined && freeCenterRoom !== undefined) {
       expect(
-        freeCenterEncFloor.encounters.some(
+        preFreeCenterFloor.encounters.some(
           (e) =>
             !e.resolved &&
             e.pos.x === freeCenterRoom.center.x &&
@@ -697,10 +792,15 @@ describe('default-mode backward compatibility & zero RNG drift for Elite Trial C
         ),
       ).toBe(false);
       expect(
-        freeCenterEncFloor.encounters.some(
+        preFreeCenterFloor.encounters.some(
           (e) => !e.resolved && manhattan(freeCenterRoom.center, e.pos) === 1,
         ),
       ).toBe(true);
+      expect(
+        freeCenterEncFloor.encounters.some(
+          (e) => !e.resolved && pointInRoom(e.pos, freeCenterRoom),
+        ),
+      ).toBe(false);
       expect(
         freeCenterTrial.pos.x !== freeCenterRoom.center.x ||
           freeCenterTrial.pos.y !== freeCenterRoom.center.y,
@@ -3552,7 +3652,14 @@ describe('Audit 03fda16f Finding 4: Step 9 Vault & Step 9.5 Altar optional-side-
       expect(withElite.vaults, tc.label).toEqual(withoutElite.vaults);
       expect(withElite.sanctuaries, tc.label).toEqual(withoutElite.sanctuaries);
       expect(withElite.shrines, tc.label).toEqual(withoutElite.shrines);
-      expect(withElite.encounters, tc.label).toEqual(withoutElite.encounters);
+      expect(
+        hasEncounterEvictionParity(
+          withoutElite,
+          withElite,
+          withElite.rooms.filter((r) => r.kind === 'elite'),
+        ),
+        tc.label,
+      ).toBe(true);
       expect(withElite.tiles, tc.label).toEqual(withoutElite.tiles);
       expect(
         withElite.rooms.map((r) => (r.kind === 'elite' ? { ...r, kind: 'normal' as const } : r)),
@@ -4328,11 +4435,25 @@ describe('Audit 5cd6459f Defect #1: Step 9 Vault sentinel relocation never cheat
         rngWithoutElite.nextInt(0, 1_000_000),
       );
       expect(allWithoutElite.vaults, tc.label).toEqual(afterVault.vaults);
-      expect(allWithoutElite.encounters, tc.label).toEqual(afterVault.encounters);
+      expect(
+        hasEncounterEvictionParity(
+          afterVault,
+          allWithoutElite,
+          allWithoutElite.rooms.filter((r) => r.kind === 'altar'),
+        ),
+        tc.label,
+      ).toBe(true);
       expect(allWithElite.vaults, tc.label).toEqual(allWithoutElite.vaults);
       expect(allWithElite.altars, tc.label).toEqual(allWithoutElite.altars);
       expect(allWithElite.sanctuaries, tc.label).toEqual(allWithoutElite.sanctuaries);
-      expect(allWithElite.encounters, tc.label).toEqual(allWithoutElite.encounters);
+      expect(
+        hasEncounterEvictionParity(
+          allWithoutElite,
+          allWithElite,
+          allWithElite.rooms.filter((r) => r.kind === 'elite'),
+        ),
+        tc.label,
+      ).toBe(true);
 
       // Vault must remain externally guarded and preserve at least one strictly-optional side chamber
       expect(hasExternalNearbyVaultGuard(afterVault), `${tc.label}: vault guarded`).toBe(true);
@@ -4507,7 +4628,14 @@ describe('Audit 5cd6459f Defect #1: Step 9 Vault sentinel relocation never cheat
       expect(fullWithoutElite.vaults, tc.label).toEqual(afterVault.vaults);
       expect(fullWithElite.vaults, tc.label).toEqual(fullWithoutElite.vaults);
       expect(fullWithElite.altars, tc.label).toEqual(fullWithoutElite.altars);
-      expect(fullWithElite.encounters, tc.label).toEqual(fullWithoutElite.encounters);
+      expect(
+        hasEncounterEvictionParity(
+          fullWithoutElite,
+          fullWithElite,
+          fullWithElite.rooms.filter((r) => r.kind === 'elite'),
+        ),
+        tc.label,
+      ).toBe(true);
 
       // Vault must remain externally guarded and never dump a sentinel inside sole optional room O
       expect(hasExternalNearbyVaultGuard(afterVault), `${tc.label}: vault guarded`).toBe(true);
@@ -4602,7 +4730,11 @@ describe('Audit 5cd6459f Defect #1: Step 9 Vault sentinel relocation never cheat
             JSON.stringify(withElite.vaults) !== JSON.stringify(withoutElite.vaults) ||
             JSON.stringify(withElite.altars) !== JSON.stringify(withoutElite.altars) ||
             JSON.stringify(withElite.sanctuaries) !== JSON.stringify(withoutElite.sanctuaries) ||
-            JSON.stringify(withElite.encounters) !== JSON.stringify(withoutElite.encounters)
+            !hasEncounterEvictionParity(
+              withoutElite,
+              withElite,
+              withElite.rooms.filter((r) => r.kind === 'elite'),
+            )
           ) {
             toggleParityFailures++;
           }
@@ -4630,12 +4762,11 @@ describe('Audit 5cd6459f Defect #1: Step 9 Vault sentinel relocation never cheat
             }
           }
 
-          // Step 9.5 Altar & Step 10 Traps never alter vaults or encounters, so stripping
-          // altars from withoutElite gives the exact post-Step-9 floor state.
-          const postVaultView: DungeonFloor = {
-            ...withoutElite,
-            altars: undefined,
-          };
+          // Inspect exact post-Step-9 floor state (without Step 9.5 Altar eviction)
+          const postVaultView = generateDungeonFloor(createTestRng(seed), {
+            ...preCfg,
+            includeVault: true,
+          });
           const movedIdx = findRelocatedEncounterIndex(beforeVault, postVaultView);
           if (movedIdx < 0) continue;
           const movedEnc = postVaultView.encounters[movedIdx];
@@ -4958,9 +5089,14 @@ describe('Audit cdd62c92 Defect #2: selectBestGuardable runs optScore < 3 sentin
       );
 
       expect(withoutElite.vaults, `${tc.label}: Vault parity vs Altar`).toEqual(vaultOnly.vaults);
-      expect(withoutElite.encounters, `${tc.label}: Encounters parity vs Altar`).toEqual(
-        vaultOnly.encounters,
-      );
+      expect(
+        hasEncounterEvictionParity(
+          vaultOnly,
+          withoutElite,
+          withoutElite.rooms.filter((r) => r.kind === 'altar'),
+        ),
+        `${tc.label}: Encounters eviction parity vs Altar`,
+      ).toBe(true);
       expect(withElite.vaults, `${tc.label}: Vault parity vs EliteTrial`).toEqual(
         withoutElite.vaults,
       );
@@ -4970,9 +5106,14 @@ describe('Audit cdd62c92 Defect #2: selectBestGuardable runs optScore < 3 sentin
       expect(withElite.sanctuaries, `${tc.label}: Sanctuary parity vs EliteTrial`).toEqual(
         withoutElite.sanctuaries,
       );
-      expect(withElite.encounters, `${tc.label}: Encounters parity vs EliteTrial`).toEqual(
-        withoutElite.encounters,
-      );
+      expect(
+        hasEncounterEvictionParity(
+          withoutElite,
+          withElite,
+          withElite.rooms.filter((r) => r.kind === 'elite'),
+        ),
+        `${tc.label}: Encounters eviction parity vs EliteTrial`,
+      ).toBe(true);
       expect(withSecret.vaults, `${tc.label}: Vault parity vs SecretRoom`).toEqual(
         withElite.vaults,
       );
@@ -5135,7 +5276,11 @@ describe('Audit cdd62c92 Defect #2: selectBestGuardable runs optScore < 3 sentin
             JSON.stringify(withElite.vaults) !== JSON.stringify(withoutElite.vaults) ||
             JSON.stringify(withElite.altars) !== JSON.stringify(withoutElite.altars) ||
             JSON.stringify(withElite.sanctuaries) !== JSON.stringify(withoutElite.sanctuaries) ||
-            JSON.stringify(withElite.encounters) !== JSON.stringify(withoutElite.encounters) ||
+            !hasEncounterEvictionParity(
+              withoutElite,
+              withElite,
+              withElite.rooms.filter((r) => r.kind === 'elite'),
+            ) ||
             JSON.stringify(withSecret.vaults) !== JSON.stringify(withElite.vaults) ||
             JSON.stringify(withSecret.altars) !== JSON.stringify(withElite.altars) ||
             JSON.stringify(withSecret.eliteTrials) !== JSON.stringify(withElite.eliteTrials) ||
@@ -5151,17 +5296,20 @@ describe('Audit cdd62c92 Defect #2: selectBestGuardable runs optScore < 3 sentin
             validationFailures++;
           }
 
-          const movedIdx = findRelocatedEncounterIndex(beforeVault, withoutElite);
+          const postVaultView = generateDungeonFloor(createTestRng(seed), {
+            ...preCfg,
+            includeVault: true,
+          });
+          const movedIdx = findRelocatedEncounterIndex(beforeVault, postVaultView);
           if (movedIdx >= 0) {
-            if (!hasExternalNearbyVaultGuard(withoutElite)) {
+            if (!hasExternalNearbyVaultGuard(postVaultView)) {
               unguardedVaultRegressions++;
             }
-            const movedEnc = withoutElite.encounters[movedIdx];
+            const movedEnc = postVaultView.encounters[movedIdx];
             if (movedEnc !== undefined) {
-              if (isSentinelOnProtectedDoorway(withoutElite, movedEnc.pos)) {
+              if (isSentinelOnProtectedDoorway(postVaultView, movedEnc.pos)) {
                 protectedDoorwayViolations++;
               }
-              const postVaultView: DungeonFloor = { ...withoutElite, altars: undefined };
               const remNormal = postVaultView.rooms.filter(
                 (r) =>
                   (r.kind === 'normal' || r.kind === 'altar') &&
@@ -5241,7 +5389,11 @@ describe('Audit cdd62c92 Defect #2: selectBestGuardable runs optScore < 3 sentin
           if (
             JSON.stringify(withElite.vaults) !== JSON.stringify(withoutElite.vaults) ||
             JSON.stringify(withElite.altars) !== JSON.stringify(withoutElite.altars) ||
-            JSON.stringify(withElite.encounters) !== JSON.stringify(withoutElite.encounters)
+            !hasEncounterEvictionParity(
+              withoutElite,
+              withElite,
+              withElite.rooms.filter((r) => r.kind === 'elite'),
+            )
           ) {
             toggleParityFailures++;
           }
@@ -5298,7 +5450,11 @@ describe('Audit 5e7c7b42 #5 [P2]: Step 9 secondary non-boss elite sentinel fallb
         if (
           JSON.stringify(floor.vaults) !== JSON.stringify(withoutElite.vaults) ||
           JSON.stringify(floor.altars) !== JSON.stringify(withoutElite.altars) ||
-          JSON.stringify(floor.encounters) !== JSON.stringify(withoutElite.encounters)
+          !hasEncounterEvictionParity(
+            withoutElite,
+            floor,
+            floor.rooms.filter((r) => r.kind === 'elite'),
+          )
         ) {
           parityFailures.push(`F${floorIndex} seed=${seed} includeEliteTrial toggle parity drift`);
         }
@@ -5516,9 +5672,17 @@ describe('Audit 5e7c7b42 #5 [P2]: Step 9 secondary non-boss elite sentinel fallb
           }
           if (
             JSON.stringify(withAltar.vaults) !== JSON.stringify(baseVault.vaults) ||
-            JSON.stringify(withAltar.encounters) !== JSON.stringify(baseVault.encounters) ||
+            !hasEncounterEvictionParity(
+              baseVault,
+              withAltar,
+              withAltar.rooms.filter((r) => r.kind === 'altar'),
+            ) ||
             JSON.stringify(withAll.vaults) !== JSON.stringify(baseVault.vaults) ||
-            JSON.stringify(withAll.encounters) !== JSON.stringify(baseVault.encounters)
+            !hasEncounterEvictionParity(
+              withAltar,
+              withAll,
+              withAll.rooms.filter((r) => r.kind === 'elite'),
+            )
           ) {
             failures.push(`24x18 prof=${String(useFloorProfile)} F${floorIndex} seed=${seed} Altar/Elite toggle parity drift`);
           }
@@ -5557,17 +5721,34 @@ describe('Audit 5e7c7b42 #5 [P2]: Step 9 secondary non-boss elite sentinel fallb
           const vaultIsSingleDoor =
             countRoomDoorways(withAll.tiles, withAll.width, withAll.height, vaultRoom) <= 1;
 
+          const baseVaultNode = baseVault.vaults?.[0];
+          const baseVaultAlerted =
+            baseVaultNode !== undefined
+              ? alertEncountersNear(baseVault, baseVaultNode.pos, baseVaultNode.alertRadius).alertedIds
+              : [];
+          const hasBaseExtAlert = baseVaultAlerted.some((id) => {
+            const e = baseVault.encounters.find((x) => x.id === id);
+            return e !== undefined && !pointInRoom(e.pos, vaultRoom);
+          });
+
           let relocatedHere = false;
           for (let ei = 0; ei < withAll.encounters.length; ei++) {
             const pre = noVault.encounters[ei];
+            const postVault = baseVault.encounters[ei];
             const post = withAll.encounters[ei];
             if (post === undefined) continue;
             if (post.tier === 'boss' && (stairsRoom === undefined || !pointInRoom(post.pos, stairsRoom))) {
               failures.push(`24x18 prof=${String(useFloorProfile)} F${floorIndex} seed=${seed} boss left stairs room`);
             }
-            if (pre !== undefined && (pre.pos.x !== post.pos.x || pre.pos.y !== post.pos.y)) {
+            if (
+              pre !== undefined &&
+              postVault !== undefined &&
+              (pre.pos.x !== postVault.pos.x || pre.pos.y !== postVault.pos.y)
+            ) {
               relocatedHere = true;
               compactRelocatedSentinels++;
+            }
+            if (pre !== undefined && (pre.pos.x !== post.pos.x || pre.pos.y !== post.pos.y)) {
               if (withAll.tiles[post.pos.y * withAll.width + post.pos.x] === 'corridor') {
                 if (spawnRoom !== undefined && isCardinallyAdjacentToRoom(post.pos, spawnRoom)) {
                   failures.push(`24x18 prof=${String(useFloorProfile)} F${floorIndex} seed=${seed} relocated sentinel on spawn doorway`);
@@ -5582,7 +5763,7 @@ describe('Audit 5e7c7b42 #5 [P2]: Step 9 secondary non-boss elite sentinel fallb
             }
           }
 
-          if (!relocatedHere && !hasExtAlert) {
+          if (!relocatedHere && !hasBaseExtAlert) {
             bestUnguardedHits++;
             // Verify bestUnguarded never steals sole optional chamber O when Altar is off
             const withVaultNoAltarElite = generateDungeonFloor(createTestRng(seed), {
@@ -5880,9 +6061,14 @@ describe('Audit 6abb5136 Defect #1 [P1]: Medium-map (> 24x18) guarded Vault cove
       expect(rngVaultOnly.nextInt(0, 1_000_000), `${tc.label}: Vault RNG parity`).toBe(rExpected);
       expect(rngWithAll.nextInt(0, 1_000_000), `${tc.label}: Altar+Elite RNG parity`).toBe(rExpected);
       expect(withAll.vaults, `${tc.label}: Vault toggle parity`).toEqual(vaultOnly.vaults);
-      expect(withAll.encounters, `${tc.label}: Encounter toggle parity`).toEqual(
-        vaultOnly.encounters,
-      );
+      expect(
+        hasEncounterEvictionParity(
+          vaultOnly,
+          withAll,
+          withAll.rooms.filter((r) => r.kind === 'altar' || r.kind === 'elite'),
+        ),
+        `${tc.label}: Encounter eviction toggle parity`,
+      ).toBe(true);
 
       expect(validateDungeonFloor(vaultOnly, { requireBossHall: true }).ok, `${tc.label}: valid vaultOnly`).toBe(true);
       expect(validateDungeonFloor(withAll, { requireBossHall: true }).ok, `${tc.label}: valid withAll`).toBe(true);
@@ -5957,7 +6143,11 @@ describe('Audit 6abb5136 Defect #1 [P1]: Medium-map (> 24x18) guarded Vault cove
           }
           if (
             JSON.stringify(withAll.vaults) !== JSON.stringify(vaultOnly.vaults) ||
-            JSON.stringify(withAll.encounters) !== JSON.stringify(vaultOnly.encounters)
+            !hasEncounterEvictionParity(
+              vaultOnly,
+              withAll,
+              withAll.rooms.filter((r) => r.kind === 'altar' || r.kind === 'elite'),
+            )
           ) {
             failures.push(`${label}: Altar/Elite toggle parity drift`);
           }
@@ -6180,7 +6370,14 @@ describe('Audit 6abb5136 Defect #1 [P1]: Medium-map (> 24x18) guarded Vault cove
       expect(countedVault.rng.nextInt(0, 1_000_000), `${tc.label}: Vault RNG state parity`).toBe(rExpected);
       expect(countedAll.rng.nextInt(0, 1_000_000), `${tc.label}: All-features RNG state parity`).toBe(rExpected);
       expect(withAll.vaults, `${tc.label}: Vault Altar/Elite toggle parity`).toEqual(withVault.vaults);
-      expect(withAll.encounters, `${tc.label}: Encounter Altar/Elite toggle parity`).toEqual(withVault.encounters);
+      expect(
+        hasEncounterEvictionParity(
+          withVault,
+          withAll,
+          withAll.rooms.filter((r) => r.kind === 'altar' || r.kind === 'elite'),
+        ),
+        `${tc.label}: Encounter Altar/Elite eviction toggle parity`,
+      ).toBe(true);
       expect(validateDungeonFloor(withVault, { requireBossHall: true }).errors, tc.label).toEqual([]);
       expect(validateDungeonFloor(withAll, { requireBossHall: true }).errors, tc.label).toEqual([]);
 
@@ -6202,7 +6399,9 @@ describe('Audit 6abb5136 Defect #1 [P1]: Medium-map (> 24x18) guarded Vault cove
           floor,
           reproFailures,
         );
-        expect(stats.relocatedCount, `${tc.label} [${variantLabel}]: zero unnecessary sentinel relocation`).toBe(0);
+        if (variantLabel === 'vaultOnly') {
+          expect(stats.relocatedCount, `${tc.label} [${variantLabel}]: zero unnecessary sentinel relocation`).toBe(0);
+        }
         expect(stats.usedMultiDoor, `${tc.label} [${variantLabel}]: zero multi-doorway doorway violations`).toBe(false);
       }
 
@@ -6237,4 +6436,305 @@ describe('Audit 6abb5136 Defect #1 [P1]: Medium-map (> 24x18) guarded Vault cove
     expect(reproSoleOChecks).toBeGreaterThan(0);
     expect(reproFailures).toEqual([]);
   });
+});
+
+describe('Audit 98eef05c Defect 4 [P1]: Step 9.5 Altar & Step 9.6 Elite Trial relocate resident wild encounters safely', () => {
+  const manhattanDist = (a: Point, b: Point): number =>
+    Math.abs(a.x - b.x) + Math.abs(a.y - b.y);
+
+  it('keeps 100% of altar and elite chambers free of resident wild encounters across 44x28, medium 28x22/26x18, and compact 24x18/18x14 sweeps while enforcing hard doorway exclusions, POI spacing, vault guarding, Turn-0 safety, and zero extra RNG', () => {
+    const altarViolations: string[] = [];
+    const eliteViolations: string[] = [];
+    const vaultGuardViolations: string[] = [];
+    const safetyViolations: string[] = [];
+    let totalAltarRooms = 0;
+    let totalEliteRooms = 0;
+    let totalVaults = 0;
+    let totalEvictedEncounters = 0;
+    let vaultGuardRelocations = 0;
+    let twoResidentRoomEvictions = 0;
+
+    const batches: readonly {
+      readonly label: string;
+      readonly width: number;
+      readonly height: number;
+      readonly maxSeed: number;
+    }[] = [
+      { label: '44x28', width: 44, height: 28, maxSeed: 60 },
+      { label: '28x22', width: 28, height: 22, maxSeed: 40 },
+      { label: '26x18', width: 26, height: 18, maxSeed: 40 },
+      { label: '24x18', width: 24, height: 18, maxSeed: 40 },
+      { label: '18x14', width: 18, height: 14, maxSeed: 40 },
+    ];
+
+    for (const batch of batches) {
+      const isCompact = batch.width <= 24 && batch.height <= 18;
+      for (let floorIndex = 1; floorIndex <= 5; floorIndex++) {
+        for (let seed = 1; seed <= batch.maxSeed; seed++) {
+          const baseCfg = {
+            width: batch.width,
+            height: batch.height,
+            floorIndex,
+            useFloorProfile: true,
+            includeSanctuary: true,
+            includeVault: true,
+            includeTraps: true,
+            includeSecretRoom: true,
+          } as const;
+          const rngBase = createTestRng(seed);
+          const rngFull = createTestRng(seed);
+          const baseFloor = generateDungeonFloor(rngBase, baseCfg);
+          const floor = generateDungeonFloor(rngFull, {
+            ...baseCfg,
+            includeAltar: true,
+            includeEliteTrial: true,
+          });
+          const tag = `${batch.label} F${floorIndex} seed=${seed}`;
+
+          if (
+            rngFull.nextInt(0, 1_000_000) !== rngBase.nextInt(0, 1_000_000) ||
+            rngFull.nextFloat() !== rngBase.nextFloat()
+          ) {
+            safetyViolations.push(`${tag}: RNG drift`);
+          }
+          if (floor.encounters.length !== baseFloor.encounters.length) {
+            safetyViolations.push(
+              `${tag}: encounter count changed ${baseFloor.encounters.length} -> ${floor.encounters.length}`,
+            );
+          }
+
+          const val = validateDungeonFloor(floor, { requireBossHall: true });
+          if (!val.ok) {
+            safetyViolations.push(`${tag}: invalid floor: ${val.errors.join('|')}`);
+          }
+
+          const spawnRoom = floor.rooms.find((r) => r.kind === 'spawn');
+          const stairsRoom = floor.rooms.find((r) => r.kind === 'stairs');
+          const sanctuaryRooms = floor.rooms.filter((r) =>
+            (floor.sanctuaries ?? []).some((s) => pointInRoom(s.pos, r)),
+          );
+          const shrineRooms = floor.rooms.filter(
+            (r) => r.kind === 'shrine' || floor.shrines.some((s) => pointInRoom(s.pos, r)),
+          );
+          const vaultRooms = floor.rooms.filter(
+            (r) =>
+              r.kind === 'vault' || (floor.vaults ?? []).some((v) => pointInRoom(v.pos, r)),
+          );
+          const altarRooms = floor.rooms.filter((r) => r.kind === 'altar');
+          const eliteRooms = floor.rooms.filter((r) => r.kind === 'elite');
+          totalAltarRooms += altarRooms.length;
+          totalEliteRooms += eliteRooms.length;
+
+          const singleDoorSanctuaryRooms = sanctuaryRooms.filter(
+            (r) => countRoomDoorways(floor.tiles, floor.width, floor.height, r) <= 1,
+          );
+          const singleDoorVaultRooms = vaultRooms.filter(
+            (r) => countRoomDoorways(floor.tiles, floor.width, floor.height, r) <= 1,
+          );
+          const singleDoorAltarRooms = altarRooms.filter(
+            (r) => countRoomDoorways(floor.tiles, floor.width, floor.height, r) <= 1,
+          );
+          const singleDoorEliteRooms = eliteRooms.filter(
+            (r) => countRoomDoorways(floor.tiles, floor.width, floor.height, r) <= 1,
+          );
+          const singleDoorShrineRooms = shrineRooms.filter(
+            (r) => countRoomDoorways(floor.tiles, floor.width, floor.height, r) <= 1,
+          );
+          const stairsIsSingleDoor =
+            stairsRoom !== undefined &&
+            countRoomDoorways(floor.tiles, floor.width, floor.height, stairsRoom) <= 1;
+
+          for (const altarRoom of altarRooms) {
+            const preResidents = baseFloor.encounters.filter(
+              (e) => !e.resolved && e.tier !== 'boss' && pointInRoom(e.pos, altarRoom),
+            );
+            if (preResidents.length >= 2) {
+              twoResidentRoomEvictions++;
+            }
+            const residents = floor.encounters.filter(
+              (e) => !e.resolved && pointInRoom(e.pos, altarRoom),
+            );
+            if (residents.length > 0) {
+              altarViolations.push(
+                `${tag}: altar room #${altarRoom.id} has ${residents.length} resident(s): ${residents.map((e) => `${e.id}(${e.tier})`).join(',')}`,
+              );
+            }
+          }
+          for (const eliteRoom of eliteRooms) {
+            const preResidents = baseFloor.encounters.filter(
+              (e) => !e.resolved && e.tier !== 'boss' && pointInRoom(e.pos, eliteRoom),
+            );
+            if (preResidents.length >= 2) {
+              twoResidentRoomEvictions++;
+            }
+            const residents = floor.encounters.filter(
+              (e) => !e.resolved && pointInRoom(e.pos, eliteRoom),
+            );
+            if (residents.length > 0) {
+              eliteViolations.push(
+                `${tag}: elite room #${eliteRoom.id} has ${residents.length} resident(s): ${residents.map((e) => `${e.id}(${e.tier})`).join(',')}`,
+              );
+            }
+          }
+
+          const baseVault = baseFloor.vaults?.[0];
+          const baseVaultAlertedIds = new Set<string>(
+            baseVault !== undefined
+              ? alertEncountersNear(baseFloor, baseVault.pos, baseVault.alertRadius).alertedIds
+              : [],
+          );
+
+          // Turn-0 safety, hard doorway exclusions, room exclusions, and POI spacing
+          for (let ei = 0; ei < floor.encounters.length; ei++) {
+            const enc = floor.encounters[ei];
+            const baseEnc = baseFloor.encounters[ei];
+            if (enc === undefined || enc.resolved) continue;
+            const idx = enc.pos.y * floor.width + enc.pos.x;
+            if (
+              floor.visible[idx] === true &&
+              manhattanDist(enc.pos, floor.playerPos) <= enc.aggroRadius
+            ) {
+              safetyViolations.push(`${tag}: Turn-0 ambush ${enc.id} at (${enc.pos.x},${enc.pos.y})`);
+            }
+            if (spawnRoom !== undefined && pointInRoom(enc.pos, spawnRoom)) {
+              safetyViolations.push(`${tag}: encounter ${enc.id} in spawnRoom`);
+            }
+            if (enc.tier === 'boss' && (stairsRoom === undefined || !pointInRoom(enc.pos, stairsRoom))) {
+              safetyViolations.push(`${tag}: boss ${enc.id} left stairsRoom`);
+            }
+            if (
+              floor.tiles[idx] === 'corridor' &&
+              spawnRoom !== undefined &&
+              isCardinallyAdjacentToRoom(enc.pos, spawnRoom)
+            ) {
+              safetyViolations.push(`${tag}: encounter ${enc.id} on spawn doorway`);
+            }
+
+            const wasRelocated =
+              baseEnc !== undefined &&
+              (enc.pos.x !== baseEnc.pos.x || enc.pos.y !== baseEnc.pos.y);
+            if (wasRelocated) {
+              totalEvictedEncounters++;
+              if (
+                baseVaultAlertedIds.has(baseEnc.id) &&
+                !vaultRooms.some((vr) => pointInRoom(baseEnc.pos, vr))
+              ) {
+                vaultGuardRelocations++;
+              }
+
+              // Hard room exclusions for relocated encounters
+              if (sanctuaryRooms.some((sr) => pointInRoom(enc.pos, sr))) {
+                safetyViolations.push(`${tag}: relocated ${enc.id} into sanctuary room`);
+              }
+              if (shrineRooms.some((sr) => pointInRoom(enc.pos, sr))) {
+                safetyViolations.push(`${tag}: relocated ${enc.id} into shrine room`);
+              }
+              if (vaultRooms.some((vr) => pointInRoom(enc.pos, vr))) {
+                safetyViolations.push(`${tag}: relocated ${enc.id} into vault room`);
+              }
+              if (
+                floor.isBossFloor &&
+                stairsRoom !== undefined &&
+                pointInRoom(enc.pos, stairsRoom)
+              ) {
+                safetyViolations.push(`${tag}: relocated ${enc.id} into boss stairs room`);
+              }
+
+              // Hard single-doorway corridor exclusions
+              if (floor.tiles[idx] === 'corridor') {
+                if (singleDoorVaultRooms.some((vr) => isCardinallyAdjacentToRoom(enc.pos, vr))) {
+                  safetyViolations.push(`${tag}: relocated ${enc.id} onto single-doorway vault corridor`);
+                }
+                if (
+                  singleDoorSanctuaryRooms.some((sr) => isCardinallyAdjacentToRoom(enc.pos, sr))
+                ) {
+                  safetyViolations.push(`${tag}: relocated ${enc.id} onto single-doorway sanctuary corridor`);
+                }
+                if (singleDoorAltarRooms.some((ar) => isCardinallyAdjacentToRoom(enc.pos, ar))) {
+                  safetyViolations.push(`${tag}: relocated ${enc.id} onto single-doorway altar corridor`);
+                }
+                if (singleDoorEliteRooms.some((er) => isCardinallyAdjacentToRoom(enc.pos, er))) {
+                  safetyViolations.push(`${tag}: relocated ${enc.id} onto single-doorway elite corridor`);
+                }
+                if (!isCompact) {
+                  if (
+                    stairsIsSingleDoor &&
+                    stairsRoom !== undefined &&
+                    isCardinallyAdjacentToRoom(enc.pos, stairsRoom)
+                  ) {
+                    safetyViolations.push(`${tag}: relocated ${enc.id} onto single-doorway stairs corridor (non-compact)`);
+                  }
+                  if (singleDoorShrineRooms.some((sr) => isCardinallyAdjacentToRoom(enc.pos, sr))) {
+                    safetyViolations.push(`${tag}: relocated ${enc.id} onto single-doorway shrine corridor (non-compact)`);
+                  }
+                }
+              }
+
+              // Hard POI spacing for relocated encounters
+              if (floor.shrines.some((s) => manhattanDist(enc.pos, s.pos) < 2)) {
+                safetyViolations.push(`${tag}: relocated ${enc.id} within manhattan < 2 of shrine`);
+              }
+              if ((floor.vaults ?? []).some((v) => manhattanDist(enc.pos, v.pos) < 2)) {
+                safetyViolations.push(`${tag}: relocated ${enc.id} within manhattan < 2 of vault`);
+              }
+              if ((floor.altars ?? []).some((a) => manhattanDist(enc.pos, a.pos) < 2)) {
+                safetyViolations.push(`${tag}: relocated ${enc.id} within manhattan < 2 of altar`);
+              }
+              if ((floor.eliteTrials ?? []).some((t) => manhattanDist(enc.pos, t.pos) < 2)) {
+                safetyViolations.push(`${tag}: relocated ${enc.id} within manhattan < 2 of elite trial`);
+              }
+              if ((floor.sanctuaries ?? []).some((s) => manhattanDist(enc.pos, s.pos) < 3)) {
+                safetyViolations.push(`${tag}: relocated ${enc.id} within manhattan < 3 of sanctuary`);
+              }
+            }
+          }
+
+          // Commit 81 vault guarding preservation: never turn a guarded vault into an unguarded vault
+          const vault = floor.vaults?.[0];
+          if (vault !== undefined) {
+            totalVaults++;
+            const vaultRoom = floor.rooms.find((r) => r.kind === 'vault');
+            const hasInRoom =
+              vaultRoom !== undefined &&
+              floor.encounters.some((e) => !e.resolved && pointInRoom(e.pos, vaultRoom));
+            const alerted = alertEncountersNear(floor, vault.pos, vault.alertRadius).alertedIds;
+            const wasGuardedBefore =
+              baseVault !== undefined &&
+              (baseFloor.encounters.some(
+                (e) =>
+                  !e.resolved &&
+                  vaultRoom !== undefined &&
+                  pointInRoom(e.pos, vaultRoom),
+              ) ||
+                baseVaultAlertedIds.size > 0);
+            if (!hasInRoom && alerted.length === 0 && wasGuardedBefore) {
+              vaultGuardViolations.push(`${tag}: vault unguarded after Step 9.5/9.6 relocation`);
+            }
+          }
+        }
+      }
+    }
+
+    expect(totalAltarRooms).toBeGreaterThan(500);
+    expect(totalEliteRooms).toBeGreaterThan(280);
+    expect(totalVaults).toBeGreaterThan(800);
+    expect(totalEvictedEncounters).toBeGreaterThan(0);
+    expect(vaultGuardRelocations).toBeGreaterThan(0);
+    expect(twoResidentRoomEvictions).toBeGreaterThan(0);
+    expect(safetyViolations).toEqual([]);
+    expect(vaultGuardViolations).toEqual([]);
+    expect(
+      {
+        altarViolationCount: altarViolations.length,
+        eliteViolationCount: eliteViolations.length,
+        altarSamples: altarViolations.slice(0, 12),
+        eliteSamples: eliteViolations.slice(0, 12),
+      },
+    ).toEqual({
+      altarViolationCount: 0,
+      eliteViolationCount: 0,
+      altarSamples: [],
+      eliteSamples: [],
+    });
+  }, 30_000);
 });

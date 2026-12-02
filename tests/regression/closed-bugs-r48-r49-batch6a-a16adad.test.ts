@@ -799,11 +799,34 @@ describe('Round 6 Regression Guards — Batch 6A+6B, Codex Pact -1, battleReward
           includeEliteTrial: true,
         });
 
-        // Zero RNG drift & pre-trap base layout invariance (Step 10 traps intentionally dodge Step 9.75 elite rooms)
+        // Zero RNG drift & pre-trap base layout invariance (Step 9.6 evicts resident wild encounters
+        // from elite trial chambers (`4249534`), and Step 10 traps dodge elite rooms)
         expect(trialRng.getCalls()).toBe(baseRng.getCalls());
         expect(baseFloor.eliteTrials).toBeUndefined();
         expect(trialFloor.tiles).toEqual(baseFloor.tiles);
-        expect(trialFloor.encounters).toEqual(baseFloor.encounters);
+        const eliteRooms = trialFloor.rooms.filter((r) => r.kind === 'elite');
+        expect(trialFloor.encounters.length).toBe(baseFloor.encounters.length);
+        for (let ei = 0; ei < baseFloor.encounters.length; ei++) {
+          const baseEnc = baseFloor.encounters[ei]!;
+          const trialEnc = trialFloor.encounters[ei]!;
+          expect(trialEnc.id).toBe(baseEnc.id);
+          expect(trialEnc.speciesId).toBe(baseEnc.speciesId);
+          expect(trialEnc.tier).toBe(baseEnc.tier);
+          expect(trialEnc.aggroRadius).toBe(baseEnc.aggroRadius);
+          expect(trialEnc.aiState).toBe(baseEnc.aiState);
+          expect(trialEnc.resolved).toBe(baseEnc.resolved);
+          const inEliteRoom = (p: { x: number; y: number }): boolean =>
+            eliteRooms.some(
+              (r) => p.x >= r.x && p.x < r.x + r.width && p.y >= r.y && p.y < r.y + r.height,
+            );
+          const wasResident = !baseEnc.resolved && baseEnc.tier !== 'boss' && inEliteRoom(baseEnc.pos);
+          if (!wasResident) {
+            expect(trialEnc.pos).toEqual(baseEnc.pos);
+          }
+          if (!trialEnc.resolved && trialEnc.tier !== 'boss') {
+            expect(inEliteRoom(trialEnc.pos)).toBe(false);
+          }
+        }
         expect(trialFloor.shrines).toEqual(baseFloor.shrines);
         expect(trialFloor.sanctuaries).toEqual(baseFloor.sanctuaries);
         expect(trialFloor.vaults).toEqual(baseFloor.vaults);

@@ -833,11 +833,15 @@ describe('Playtest Bot Integrity — QA Audit R2 Regression Guards', () => {
       const base = createShadowRun(42, 5);
       const party = base.party.members;
 
+      const synergyOpts = {
+        relicSynergyMode: base.relicSynergyMode,
+        ownedRelics: base.relics,
+      };
       const beneficialIds = CONTENT_PACK.relics
-        .filter((r) => chooseBestShrineOptionIndex([r.id], party) === 0)
+        .filter((r) => chooseBestShrineOptionIndex([r.id], party, undefined, synergyOpts) === 0)
         .map((r) => r.id);
       const netHarmfulIds = CONTENT_PACK.relics
-        .filter((r) => chooseBestShrineOptionIndex([r.id], party) === -1)
+        .filter((r) => chooseBestShrineOptionIndex([r.id], party, undefined, synergyOpts) === -1)
         .map((r) => r.id);
 
       expect(beneficialIds.length).toBeGreaterThanOrEqual(3);

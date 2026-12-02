@@ -2402,27 +2402,114 @@ export function chooseBestShrineOptionIndex(
       if (def.rarity === 'rare') score += 14;
       else if (def.rarity === 'uncommon') score += 8;
 
-      // Score primary upside synergy against current party (penalize 0-match clan/element locks).
+      // Score primary upside synergy against current party (penalize 0-match clan/element/status locks).
+      // Distinguish full body/0-cost-generator element matches from secondary off-element/costed skill matches
+      // so weak common off-element relics with heavy downsides are still skipped while high-potency rare
+      // elemental relics (e.g. `relic_earth_cong` for `echo_eave`'s `echo_shatter`) are still picked.
+      const memberElementMatchStrength = (
+        member: CreatureInstance,
+        el: Element,
+        requireDamage: boolean,
+      ): 'primary' | 'secondary' | 'none' => {
+        if (member.skillIds.length === 0) {
+          return member.element === el ? 'primary' : 'none';
+        }
+        let hasAnyMatchingSkill = false;
+        let hasZeroCostMatchingSkill = false;
+        for (const sid of member.skillIds) {
+          const sk = SKILL_BY_ID.get(sid);
+          if (
+            sk !== undefined &&
+            sk.trigger === 'active' &&
+            (sk.target === 'enemy_active' || sk.target === 'enemy_all') &&
+            sk.element === el
+          ) {
+            const dealsDamage =
+              !requireDamage ||
+              sk.effect === 'damage' ||
+              sk.effect === 'strip_shield' ||
+              sk.effects?.some(
+                (e) =>
+                  e.kind === 'damage' ||
+                  e.kind === 'strip_shield' ||
+                  (e.kind === 'detonate_status' && e.bonusEffect !== 'shield'),
+              ) === true;
+            if (!dealsDamage) {
+              continue;
+            }
+            hasAnyMatchingSkill = true;
+            if (sk.cost.type === 'none') {
+              hasZeroCostMatchingSkill = true;
+            }
+          }
+        }
+        if (!hasAnyMatchingSkill) {
+          return 'none';
+        }
+        return member.element === el || hasZeroCostMatchingSkill ? 'primary' : 'secondary';
+      };
+      const memberAppliesStatus = (member: CreatureInstance, statusId: string): boolean =>
+        member.skillIds.some((sid) => {
+          const sk = SKILL_BY_ID.get(sid);
+          if (sk === undefined) return false;
+          if (
+            sk.statusId === statusId ||
+            sk.effects?.some((e) => e.kind === 'apply_status' && e.statusId === statusId) === true
+          ) {
+            return true;
+          }
+          if (statusId === 'weakness') {
+            return (
+              (sk.weaknessStacks ?? 0) > 0 ||
+              sk.effect === 'apply_weakness' ||
+              sk.effects?.some((e) => e.kind === 'detonate_status' && e.bonusEffect === 'weakness') ===
+                true
+            );
+          }
+          return false;
+        });
       for (const eff of def.effects) {
-        const hasFilter = eff.clanFilter !== undefined || eff.elementFilter !== undefined;
-        let matches = 0;
+        const hasFilter =
+          eff.clanFilter !== undefined ||
+          eff.elementFilter !== undefined ||
+          eff.triggerStatusId !== undefined;
+        const requireDamageForElement = eff.op.op === 'add_damage_bp';
+        let fullMatches = 0;
+        let partialMatches = 0;
         if (hasFilter && hasParty) {
           for (const member of partyMembers) {
             const clanOk = eff.clanFilter === undefined || member.clan === eff.clanFilter;
-            const elOk = eff.elementFilter === undefined || member.element === eff.elementFilter;
-            if (clanOk && elOk) {
-              matches += 1;
+            const elStrength =
+              eff.elementFilter === undefined
+                ? 'primary'
+                : memberElementMatchStrength(member, eff.elementFilter, requireDamageForElement);
+            const statusOk =
+              eff.triggerStatusId === undefined ||
+              memberAppliesStatus(member, eff.triggerStatusId);
+            if (clanOk && statusOk) {
+              if (elStrength === 'primary') {
+                fullMatches += 1;
+              } else if (elStrength === 'secondary') {
+                partialMatches += 1;
+              }
             }
           }
-          if (matches === 0) {
+          const totalMatches = fullMatches + partialMatches;
+          if (totalMatches === 0) {
             score -= 45;
-          } else if (matches >= 2) {
+          } else if (fullMatches >= 2) {
             score += 15;
+          } else if (fullMatches === 1) {
+            score += partialMatches > 0 ? 10 : 5;
           } else {
-            score += 5;
+            // Only secondary/costed off-element skills match: avoid -45 dead-match cliff, apply mild discount.
+            score -= 4;
           }
         }
-        const upsideActive = !hasFilter || !hasParty || matches > 0;
+        const totalMatches = fullMatches + partialMatches;
+        const upsideActive = !hasFilter || !hasParty || totalMatches > 0;
+        const secondaryElementOnly =
+          eff.elementFilter !== undefined && hasParty && fullMatches === 0 && partialMatches > 0;
         if (upsideActive) {
           switch (eff.op.op) {
             case 'add_shield':
@@ -2447,7 +2534,13 @@ export function chooseBestShrineOptionIndex(
               if (eff.op.delta < 0) score += Math.round(Math.abs(eff.op.delta) * 0.5);
               break;
             case 'add_damage_bp':
-              if (eff.op.value > 0) score += Math.min(14, Math.round((eff.op.value / 100) * 0.35));
+              if (eff.op.value > 0) {
+                const rawDmgBonus = Math.min(26, Math.round((eff.op.value / 100) * 0.45));
+                score += secondaryElementOnly ? Math.round(rawDmgBonus * 0.5) : rawDmgBonus;
+              }
+              break;
+            case 'modify_echo_ratio_bp':
+              if (eff.op.value > 0) score += Math.round((eff.op.value / 100) * 1.2);
               break;
             case 'apply_weakness':
               if (eff.op.target === 'enemy') {
@@ -2526,6 +2619,11 @@ export function chooseBestShrineOptionIndex(
           case 'add_damage_bp':
             if (downOp.value < 0) {
               score -= Math.round((Math.abs(downOp.value) / 100) * 2.2);
+            }
+            break;
+          case 'modify_echo_ratio_bp':
+            if (downOp.value < 0) {
+              score -= Math.round((Math.abs(downOp.value) / 100) * 1.5);
             }
             break;
           case 'modify_hostility':
@@ -2694,6 +2792,30 @@ export function shouldAcceptEliteTrial(
   return true;
 }
 
+function hasActivePendingShrineOffer(state: RunState): boolean {
+  const offer = state.pendingShrineOffer;
+  return (
+    offer != null &&
+    typeof offer.shrineId === 'string' &&
+    offer.shrineId.trim().length > 0 &&
+    Array.isArray(offer.relicIds) &&
+    offer.relicIds.some((id) => RELIC_BY_ID.has(id))
+  );
+}
+
+function hasActivePendingBattleReward(state: RunState): boolean {
+  const reward = state.pendingBattleReward;
+  return (
+    state.battleRewardMode === true &&
+    reward != null &&
+    typeof reward.encounterId === 'string' &&
+    reward.encounterId.trim().length > 0 &&
+    (reward.source === 'elite' || reward.source === 'boss') &&
+    Array.isArray(reward.relicIds) &&
+    reward.relicIds.some((id) => RELIC_BY_ID.has(id))
+  );
+}
+
 function hasActivePendingSanctuary(state: RunState): boolean {
   if (state.sanctuaryMode !== true || typeof state.pendingSanctuaryId !== 'string') {
     return false;
@@ -2744,9 +2866,10 @@ export function decideExploreAction(
   },
 ): BotActionPlan {
   // 1. Pending shrine relic modal
-  if (state.pendingShrineOffer != null) {
+  if (hasActivePendingShrineOffer(state)) {
+    const offer = state.pendingShrineOffer!;
     const bestIdx = chooseBestShrineOptionIndex(
-      state.pendingShrineOffer.relicIds,
+      offer.relicIds,
       state.party.members,
       undefined,
       {
@@ -2764,14 +2887,15 @@ export function decideExploreAction(
     return {
       keys: [`Digit${bestIdx + 1}`],
       simInput: { type: 'choose_reward', optionIndex: bestIdx },
-      reason: `shrine_pick_${state.pendingShrineOffer.relicIds[bestIdx] ?? bestIdx}`,
+      reason: `shrine_pick_${offer.relicIds[bestIdx] ?? bestIdx}`,
     };
   }
 
   // 1b. Pending battle reward relic modal (`battleRewardMode: true`)
-  if (state.pendingBattleReward != null) {
+  if (hasActivePendingBattleReward(state)) {
+    const reward = state.pendingBattleReward!;
     const rawIdx = chooseBestShrineOptionIndex(
-      state.pendingBattleReward.relicIds,
+      reward.relicIds,
       state.party.members,
       undefined,
       {
@@ -3713,6 +3837,19 @@ export function verifyDomMatchesShadow(
           }
         }
       }
+      if (dom.battleFleeDisabled !== undefined && dom.battleFleeDisabled !== null) {
+        // Boss, Elite Trial, and non-boss `allowEvade === false` (5F R60-C) fights MUST disable `.nc-battle-action-btn--flee`;
+        // fleeable encounters MUST keep it enabled.
+        const expectFleeDisabled =
+          shadow.battle.isBoss ||
+          shadow.battle.eliteTrialId !== undefined ||
+          shadow.battle.allowEvade === false;
+        if (dom.battleFleeDisabled !== expectFleeDisabled) {
+          errors.push(
+            `${prefix}battle flee button mismatch: DOM disabled=${String(dom.battleFleeDisabled)} vs expected ${String(expectFleeDisabled)}`,
+          );
+        }
+      }
     }
   } else {
     // Explore phase
@@ -3722,7 +3859,7 @@ export function verifyDomMatchesShadow(
     if (dom.settlementOpen) {
       errors.push(`${prefix}unexpected settlement overlay open during explore`);
     }
-    const expectShrine = shadow.pendingShrineOffer != null || shadow.pendingBattleReward != null;
+    const expectShrine = hasActivePendingShrineOffer(shadow) || hasActivePendingBattleReward(shadow);
     if (dom.shrineOpen !== expectShrine) {
       errors.push(`${prefix}shrine modal mismatch: DOM=${String(dom.shrineOpen)} vs shadow=${String(expectShrine)}`);
     }

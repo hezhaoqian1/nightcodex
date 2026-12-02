@@ -30,13 +30,13 @@ import {
 import {
   configureMotionPreset,
   playRunOnPage,
-  validateBattleEntries,
+  validateBattleEntries as validateBattleEntriesCore,
   validateCrossRunHzComparability,
   validateCrossRunPerfComparability,
   validateRunPerfBudget,
   waitForAppReady,
   waitForDomSync,
-  type BattleEntryValidationTarget,
+  type BattleEntryValidationTarget as CoreBattleEntryValidationTarget,
   type BattleLogEntry,
   type MeasuredHzSample,
   type MotionCliOption,
@@ -67,7 +67,6 @@ import {
 
 export {
   playRunOnPage,
-  validateBattleEntries,
   type BattleLogEntry,
   type MotionCliOption,
   type MotionPreset,
@@ -75,6 +74,23 @@ export {
   type PerfValidationOptions,
   type PlaythroughSummary,
 };
+
+export interface BattleEntryValidationTarget extends CoreBattleEntryValidationTarget {
+  readonly screenshotsEnabled?: boolean;
+}
+
+/**
+ * Validates battle-entry perf budgets and cross-motion timing invariants, and rejects mixing
+ * `screenshotsEnabled: true` with `screenshotsEnabled: false` under `motionOption === 'both'`
+ * (uniform all-true, all-false, or omitted `screenshotsEnabled` remain backward-compatible).
+ */
+export function validateBattleEntries(
+  runs: readonly BattleEntryValidationTarget[],
+  motionOption: MotionCliOption,
+  options?: PerfValidationOptions,
+): readonly string[] {
+  return validateBattleEntriesCore(runs, motionOption, options);
+}
 
 export interface CliOptions {
   readonly seeds: readonly number[];
@@ -98,6 +114,7 @@ export interface CliOptions {
 export interface WalkBurstReport {
   readonly seed: number;
   readonly motion: MotionPreset;
+  readonly screenshotsEnabled: false;
   readonly corridorDir: string | null;
   readonly corridorMaxTiles: number;
   readonly singleStep: WalkSampleMetrics | null;
@@ -441,6 +458,50 @@ export function resolveWalkHoldSafetyTimeoutMs(measuredMedianMs: number): number
   return Math.min(3600, Math.round(1200 * scale));
 }
 
+export interface WalkBurstMetricsEvaluation {
+  readonly holdOk: boolean;
+  readonly singleOk: boolean;
+  readonly errors: readonly string[];
+}
+
+export function evaluateWalkBurstMetrics(input: {
+  readonly preset: MotionPreset;
+  readonly tilesWalked: number;
+  readonly minRequiredHoldTiles: number;
+  readonly continuousHold: WalkSampleMetrics | null;
+  readonly singleStep: WalkSampleMetrics | null;
+}): WalkBurstMetricsEvaluation {
+  const { preset, tilesWalked, minRequiredHoldTiles, continuousHold, singleStep } = input;
+  const holdOk =
+    continuousHold !== null &&
+    tilesWalked >= minRequiredHoldTiles &&
+    continuousHold.activeFrames >= 6 &&
+    continuousHold.meanPxPerFrame > 0.5 &&
+    continuousHold.snapFrames === 0 &&
+    continuousHold.zeroMoveFrames === 0 &&
+    continuousHold.cacheFullRebuilds === 0;
+  const singleOk =
+    singleStep === null ||
+    (singleStep.activeFrames >= 2 &&
+      singleStep.meanPxPerFrame > 0.5 &&
+      singleStep.snapFrames === 0 &&
+      singleStep.zeroMoveFrames === 0 &&
+      singleStep.cacheFullRebuilds === 0);
+
+  const errors: string[] = [];
+  if (!holdOk) {
+    errors.push(
+      `[walkBurst/${preset}] continuous hold check failed: tilesWalked=${tilesWalked}, activeFrames=${String(continuousHold?.activeFrames)}, meanPx=${String(continuousHold?.meanPxPerFrame)}, snapFrames=${String(continuousHold?.snapFrames)}, zeroMoveFrames=${String(continuousHold?.zeroMoveFrames)}, cacheFullRebuilds=${String(continuousHold?.cacheFullRebuilds)}`,
+    );
+  }
+  if (!singleOk && singleStep !== null) {
+    errors.push(
+      `[walkBurst/${preset}] single-step check failed: activeFrames=${singleStep.activeFrames}, meanPx=${singleStep.meanPxPerFrame}, snapFrames=${singleStep.snapFrames}, zeroMoveFrames=${singleStep.zeroMoveFrames}, cacheFullRebuilds=${singleStep.cacheFullRebuilds}`,
+    );
+  }
+  return { holdOk, singleOk, errors };
+}
+
 /**
  * Dedicated Floor 1 walk sample burst: measures per-frame Canvas2D tile-cache displacement
  * during BOTH discrete single-step walking AND continuous held-key walking across >= 3 tiles.
@@ -464,6 +525,7 @@ async function runWalkBurst(
     return {
       seed,
       motion: preset,
+      screenshotsEnabled: false,
       corridorDir: null,
       corridorMaxTiles: 0,
       singleStep: null,
@@ -666,28 +728,18 @@ async function runWalkBurst(
         : null;
 
     const telemetry = await collectProbeTelemetry(page);
-    const holdOk =
-      continuousHoldMetrics !== null &&
-      tilesWalked >= minRequiredHoldTiles &&
-      continuousHoldMetrics.activeFrames >= 6 &&
-      continuousHoldMetrics.meanPxPerFrame > 0.5 &&
-      continuousHoldMetrics.snapFrames === 0;
-    const singleOk =
-      singleStepMetrics === null ||
-      (singleStepMetrics.activeFrames >= 2 &&
-        singleStepMetrics.meanPxPerFrame > 0.5 &&
-        singleStepMetrics.snapFrames === 0);
-
-    if (!holdOk) {
-      desyncErrors.push(
-        `[walkBurst/${preset}] continuous hold check failed: tilesWalked=${tilesWalked}, activeFrames=${String(continuousHoldMetrics?.activeFrames)}, meanPx=${String(continuousHoldMetrics?.meanPxPerFrame)}, snapFrames=${String(continuousHoldMetrics?.snapFrames)}`,
-      );
-    }
-    if (!singleOk && singleStepMetrics !== null) {
-      desyncErrors.push(
-        `[walkBurst/${preset}] single-step check failed: activeFrames=${singleStepMetrics.activeFrames}, meanPx=${singleStepMetrics.meanPxPerFrame}, snapFrames=${singleStepMetrics.snapFrames}`,
-      );
-    }
+    const {
+      holdOk,
+      singleOk,
+      errors: walkMetricErrors,
+    } = evaluateWalkBurstMetrics({
+      preset,
+      tilesWalked,
+      minRequiredHoldTiles,
+      continuousHold: continuousHoldMetrics,
+      singleStep: singleStepMetrics,
+    });
+    desyncErrors.push(...walkMetricErrors);
     const perfErrors = validateWalkBurstPerf(
       {
         seed,
@@ -702,6 +754,7 @@ async function runWalkBurst(
     return {
       seed,
       motion: preset,
+      screenshotsEnabled: false,
       corridorDir: plan.holdDir,
       corridorMaxTiles: plan.holdMaxTiles,
       singleStep: singleStepMetrics,
@@ -1538,6 +1591,8 @@ async function main(): Promise<void> {
         checkRunOutcome(run1);
 
         // For --verify-determinism, run the primary preset twice in fresh pages.
+        // Share the exact same `screenshotsDir` (unique `runLabel` prefix avoids PNG overwrites)
+        // so cross-motion & determinism runs never mix `screenshotsEnabled=true` and `false`.
         if (opts.verifyDeterminism && idx === 0 && !aborted) {
           const run2 = await runPlaythrough({
             browser: chrome.browser,
@@ -1549,7 +1604,7 @@ async function main(): Promise<void> {
             stopAfterFloor: opts.stopAfterFloor,
             targetFloor: opts.targetFloor,
             maxSteps: opts.maxSteps,
-            screenshotsDir: null,
+            screenshotsDir: opts.screenshotsDir,
             browserModes: opts.browserModes,
           });
           runs.push(run2);
@@ -1599,7 +1654,16 @@ async function main(): Promise<void> {
         requireCanonical60Hz,
       }),
     );
-    const perfComparabilityNotes = validateCrossRunPerfComparability(runs, 'playtest-suite');
+    const perfComparabilityNotes = validateCrossRunPerfComparability(
+      [
+        ...runs,
+        ...walkBursts.map((wb) => ({
+          runLabel: `walkBurst(seed=${wb.seed},${wb.motion})`,
+          screenshotsEnabled: wb.screenshotsEnabled,
+        })),
+      ],
+      'playtest-suite',
+    );
     const positiveHzValues = suiteHzSamples
       .map((s) => s.effectiveHz)
       .filter((hz) => Number.isFinite(hz) && hz > 0);

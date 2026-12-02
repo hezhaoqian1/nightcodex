@@ -4503,6 +4503,595 @@ export function generateDungeonFloor(
     }
   }
 
+  // Shared deterministic helper for Steps 9.5 (Altar) & 9.6 (Elite Trial):
+  // identifies rooms holding the sole external guard(s) of a Vault and relocates
+  // resident unresolved non-boss wild encounters out of newly upgraded special rooms
+  // with ZERO extra RNG calls while preserving Commit 81 vault guarding and Turn-0 safety.
+  let eliteTrials: readonly EliteTrialNode[] | undefined;
+
+  interface VaultGuardContext {
+    readonly vault: VaultNode;
+    readonly vaultRoom: Room | undefined;
+    readonly distFromVault: Int32Array;
+    readonly maxWalkDist: number;
+  }
+
+  const buildVaultGuardContexts = (): readonly VaultGuardContext[] => {
+    if (vaults === undefined || vaults.length === 0) {
+      return [];
+    }
+    const contexts: VaultGuardContext[] = [];
+    for (const vault of vaults) {
+      const maxWalkDist = vault.alertRadius + VAULT_ALERT_WALK_SLACK;
+      const vaultRoom = outputRooms.find((r) => pointInRoom(vault.pos, r));
+      const distFromVault = computeGridDistances(
+        tiles,
+        width,
+        height,
+        vault.pos,
+        maxWalkDist,
+      );
+      contexts.push({ vault, vaultRoom, distFromVault, maxWalkDist });
+    }
+    return contexts;
+  };
+
+  const isExternalVaultGuardPos = (
+    p: Point,
+    ctx: VaultGuardContext,
+  ): boolean => {
+    if (ctx.vaultRoom !== undefined && pointInRoom(p, ctx.vaultRoom)) {
+      return false;
+    }
+    if (manhattan(p, ctx.vault.pos) > ctx.vault.alertRadius) {
+      return false;
+    }
+    const wd = ctx.distFromVault[p.y * width + p.x] ?? -1;
+    return wd >= 0 && wd <= ctx.maxWalkDist;
+  };
+
+  interface PlannedEncounterRelocation {
+    readonly encIndex: number;
+    readonly dest: Point;
+  }
+
+  interface EncounterRelocationPlan {
+    readonly moves: readonly PlannedEncounterRelocation[];
+    readonly unplacedCount: number;
+    readonly breaksVaultGuard: boolean;
+  }
+
+  const computeSoleVaultGuardRoomIds = (
+    contexts: readonly VaultGuardContext[] = buildVaultGuardContexts(),
+  ): ReadonlySet<number> => {
+    const soleRoomIds = new Set<number>();
+    if (contexts.length === 0) {
+      return soleRoomIds;
+    }
+    for (const ctx of contexts) {
+      const vRoom = ctx.vaultRoom;
+      if (
+        vRoom !== undefined &&
+        encounters.some((e) => !e.resolved && pointInRoom(e.pos, vRoom))
+      ) {
+        continue;
+      }
+      const guardRoomIds = new Set<number>();
+      let hasCorridorGuard = false;
+      for (const enc of encounters) {
+        if (enc.resolved || enc.tier === 'boss') {
+          continue;
+        }
+        if (!isExternalVaultGuardPos(enc.pos, ctx)) {
+          continue;
+        }
+        const encRoom = outputRooms.find((r) => pointInRoom(enc.pos, r));
+        if (encRoom === undefined) {
+          hasCorridorGuard = true;
+          break;
+        }
+        guardRoomIds.add(encRoom.id);
+      }
+      if (!hasCorridorGuard && guardRoomIds.size === 1) {
+        for (const rid of guardRoomIds) {
+          soleRoomIds.add(rid);
+        }
+      }
+    }
+    return soleRoomIds;
+  };
+
+  const isVaultGuardedBeforeEviction = (ctx: VaultGuardContext): boolean => {
+    const vRoom = ctx.vaultRoom;
+    for (let ei = 0; ei < encounters.length; ei++) {
+      const enc = encounters[ei];
+      if (enc === undefined || enc.resolved) {
+        continue;
+      }
+      if (vRoom !== undefined && pointInRoom(enc.pos, vRoom)) {
+        return true;
+      }
+      if (enc.tier !== 'boss' && isExternalVaultGuardPos(enc.pos, ctx)) {
+        return true;
+      }
+    }
+    return false;
+  };
+
+  // Pure deterministic planner (zero mutation, zero RNG) shared by both
+  // Step 9.5/9.6 `breaksVaultGuard` candidate verification and actual relocation.
+  const planResidentEncounterRelocations = (
+    chosenRoom: Room,
+    avoidOptionalRoomIds: ReadonlySet<number>,
+    vaultContexts: readonly VaultGuardContext[],
+    pendingPoiPos?: Point,
+  ): EncounterRelocationPlan => {
+    const residentIndices: number[] = [];
+    for (let ei = 0; ei < encounters.length; ei++) {
+      const enc = encounters[ei];
+      if (
+        enc !== undefined &&
+        !enc.resolved &&
+        enc.tier !== 'boss' &&
+        pointInRoom(enc.pos, chosenRoom)
+      ) {
+        residentIndices.push(ei);
+      }
+    }
+    if (residentIndices.length === 0) {
+      return { moves: [], unplacedCount: 0, breaksVaultGuard: false };
+    }
+
+    const totalTiles = width * height;
+    const compactMap = width <= 24 && height <= 18;
+    const roomIdxByTile = new Int32Array(totalTiles);
+    roomIdxByTile.fill(-1);
+    const sanctuaryRoomIds = new Set<number>();
+    const vaultRoomIds = new Set<number>();
+    const altarRoomIds = new Set<number>();
+    const eliteRoomIds = new Set<number>();
+    const shrineRoomIds = new Set<number>();
+    const protectedCorridorRooms: Array<{
+      readonly room: Room;
+      readonly doorways: number;
+      readonly hardSingleDoor: boolean;
+    }> = [];
+
+    for (let ri = 0; ri < outputRooms.length; ri++) {
+      const r = outputRooms[ri];
+      if (r === undefined) {
+        continue;
+      }
+      const rx0 = Math.max(0, r.x);
+      const ry0 = Math.max(0, r.y);
+      const rx1 = Math.min(width, r.x + r.width);
+      const ry1 = Math.min(height, r.y + r.height);
+      for (let ry = ry0; ry < ry1; ry++) {
+        const rowOffset = ry * width;
+        for (let rx = rx0; rx < rx1; rx++) {
+          roomIdxByTile[rowOffset + rx] = ri;
+        }
+      }
+
+      const hasSanctuary =
+        sanctuaries !== undefined &&
+        sanctuaries.some((s) => pointInRoom(s.pos, r));
+      const hasVault =
+        r.kind === 'vault' ||
+        (vaults !== undefined && vaults.some((v) => pointInRoom(v.pos, r)));
+      const hasAltar =
+        r.kind === 'altar' ||
+        (altars !== undefined && altars.some((a) => pointInRoom(a.pos, r)));
+      const hasElite =
+        r.kind === 'elite' ||
+        (eliteTrials !== undefined &&
+          eliteTrials.some((t) => pointInRoom(t.pos, r)));
+      const hasShrine =
+        r.kind === 'shrine' || shrines.some((s) => pointInRoom(s.pos, r));
+
+      if (hasSanctuary) sanctuaryRoomIds.add(r.id);
+      if (hasVault) vaultRoomIds.add(r.id);
+      if (hasAltar) altarRoomIds.add(r.id);
+      if (hasElite) eliteRoomIds.add(r.id);
+      if (hasShrine) shrineRoomIds.add(r.id);
+
+      if (
+        r.id === spawnRoom.id ||
+        r.id === stairsRoom.id ||
+        r.id === chosenRoom.id ||
+        hasSanctuary ||
+        hasVault ||
+        hasAltar ||
+        hasElite ||
+        hasShrine
+      ) {
+        const hardSingleDoor =
+          r.id === spawnRoom.id ||
+          r.id === chosenRoom.id ||
+          hasSanctuary ||
+          hasVault ||
+          hasAltar ||
+          hasElite ||
+          (!compactMap && (r.id === stairsRoom.id || hasShrine));
+        protectedCorridorRooms.push({
+          room: r,
+          doorways: countRoomDoorways(tiles, width, height, r),
+          hardSingleDoor,
+        });
+      }
+    }
+
+    const preGuardedVaults: VaultGuardContext[] = [];
+    for (const ctx of vaultContexts) {
+      if (isVaultGuardedBeforeEviction(ctx)) {
+        preGuardedVaults.push(ctx);
+      }
+    }
+
+    const pendingResidentSet = new Set<number>(residentIndices);
+    const plannedPos = new Map<number, Point>();
+    const claimedDestTiles = new Set<number>();
+    const moves: PlannedEncounterRelocation[] = [];
+    let unplacedCount = 0;
+
+    for (const encIdx of residentIndices) {
+      pendingResidentSet.delete(encIdx);
+      const movingEnc = encounters[encIdx];
+      if (movingEnc === undefined) {
+        continue;
+      }
+
+      const guardedVaults: VaultGuardContext[] = [];
+      const soleGuardedVaults: VaultGuardContext[] = [];
+      for (const ctx of vaultContexts) {
+        if (!isExternalVaultGuardPos(movingEnc.pos, ctx)) {
+          continue;
+        }
+        guardedVaults.push(ctx);
+        const vRoom = ctx.vaultRoom;
+        const hasInRoomGuard =
+          vRoom !== undefined &&
+          encounters.some((e) => !e.resolved && pointInRoom(e.pos, vRoom));
+        if (hasInRoomGuard) {
+          continue;
+        }
+        let hasOtherExternalGuard = false;
+        for (let oi = 0; oi < encounters.length; oi++) {
+          if (oi === encIdx || pendingResidentSet.has(oi)) {
+            continue;
+          }
+          const other = encounters[oi];
+          if (
+            other !== undefined &&
+            !other.resolved &&
+            other.tier !== 'boss' &&
+            isExternalVaultGuardPos(plannedPos.get(oi) ?? other.pos, ctx)
+          ) {
+            hasOtherExternalGuard = true;
+            break;
+          }
+        }
+        if (!hasOtherExternalGuard) {
+          soleGuardedVaults.push(ctx);
+        }
+      }
+
+      const firstSoleVault = soleGuardedVaults[0];
+      let bestDest: Point | undefined;
+      let bestSoleVaultPen = Number.MAX_SAFE_INTEGER;
+      let bestStrictSpawnSafetyPen = Number.MAX_SAFE_INTEGER;
+      let bestRoomTier = Number.MAX_SAFE_INTEGER;
+      let bestSpawnDistPen = Number.MAX_SAFE_INTEGER;
+      let bestEncSpacePen = Number.MAX_SAFE_INTEGER;
+      let bestDoorwayFloorPen = Number.MAX_SAFE_INTEGER;
+      let bestAnyVaultPen = Number.MAX_SAFE_INTEGER;
+      let bestDistMetric = Number.MAX_SAFE_INTEGER;
+      let bestSpatialHash = Number.MAX_SAFE_INTEGER;
+
+      for (let y = 1; y < height - 1; y++) {
+        const rowOffset = y * width;
+        for (let x = 1; x < width - 1; x++) {
+          const tIdx = rowOffset + x;
+          const tile = tiles[tIdx];
+          if (tile !== 'floor' && tile !== 'corridor') {
+            continue;
+          }
+          if (occupied[tIdx] !== 0 || claimedDestTiles.has(tIdx)) {
+            continue;
+          }
+          const spawnDist = distFromSpawn[tIdx] ?? -1;
+          if (spawnDist < 0) {
+            continue;
+          }
+          const p: Point = { x, y };
+          if (
+            (p.x === playerPos.x && p.y === playerPos.y) ||
+            (p.x === stairsPos.x && p.y === stairsPos.y)
+          ) {
+            continue;
+          }
+          if (pointInRoom(p, chosenRoom) || pointInRoom(p, spawnRoom)) {
+            continue;
+          }
+          // True Turn-0 ambush invariant: never both initially visible AND within aggroRadius.
+          if (
+            initialVisible[tIdx] === true &&
+            manhattan(p, playerPos) <= movingEnc.aggroRadius
+          ) {
+            continue;
+          }
+          if (
+            (pendingPoiPos !== undefined && manhattan(p, pendingPoiPos) < 2) ||
+            (sanctuaries !== undefined &&
+              sanctuaries.some((s) => manhattan(p, s.pos) < 3)) ||
+            shrines.some((s) => manhattan(p, s.pos) < 2) ||
+            (vaults !== undefined &&
+              vaults.some((v) => manhattan(p, v.pos) < 2)) ||
+            (altars !== undefined &&
+              altars.some((a) => manhattan(p, a.pos) < 2)) ||
+            (eliteTrials !== undefined &&
+              eliteTrials.some((t) => manhattan(p, t.pos) < 2))
+          ) {
+            continue;
+          }
+
+          let roomTier: number;
+          if (tile === 'floor') {
+            const ri = roomIdxByTile[tIdx] ?? -1;
+            const destRoom = ri >= 0 ? outputRooms[ri] : undefined;
+            if (destRoom === undefined) {
+              roomTier = 1;
+            } else if (
+              destRoom.id === chosenRoom.id ||
+              destRoom.id === spawnRoom.id ||
+              sanctuaryRoomIds.has(destRoom.id) ||
+              vaultRoomIds.has(destRoom.id) ||
+              altarRoomIds.has(destRoom.id) ||
+              eliteRoomIds.has(destRoom.id) ||
+              shrineRoomIds.has(destRoom.id) ||
+              (isBossFloor && destRoom.id === stairsRoom.id)
+            ) {
+              continue;
+            } else if (destRoom.kind === 'normal') {
+              roomTier = avoidOptionalRoomIds.has(destRoom.id) ? 2 : 0;
+            } else if (!isBossFloor && destRoom.id === stairsRoom.id) {
+              roomTier = 4;
+            } else {
+              continue;
+            }
+          } else {
+            if (isOrthogonallyAdjacentToRoom(p, spawnRoom)) {
+              continue;
+            }
+            let hardBlockedCorridor = false;
+            let touchesSingleDoorCompactProtected = false;
+            let touchesMultiDoorProtected = false;
+            for (const entry of protectedCorridorRooms) {
+              if (isOrthogonallyAdjacentToRoom(p, entry.room)) {
+                if (entry.doorways <= 1) {
+                  if (entry.hardSingleDoor) {
+                    hardBlockedCorridor = true;
+                    break;
+                  }
+                  touchesSingleDoorCompactProtected = true;
+                } else {
+                  touchesMultiDoorProtected = true;
+                }
+              }
+            }
+            if (hardBlockedCorridor) {
+              continue;
+            }
+            if (touchesSingleDoorCompactProtected) {
+              roomTier = 5;
+            } else if (touchesMultiDoorProtected) {
+              roomTier = 3;
+            } else {
+              roomTier = 1;
+            }
+          }
+
+          let soleVaultPen = 0;
+          if (soleGuardedVaults.length > 0) {
+            for (const ctx of soleGuardedVaults) {
+              if (!isExternalVaultGuardPos(p, ctx)) {
+                soleVaultPen = 1;
+                break;
+              }
+            }
+          }
+
+          const strictSpawnSafetyPen =
+            initialVisible[tIdx] === true ||
+            manhattan(p, playerPos) <= movingEnc.aggroRadius
+              ? 1
+              : 0;
+
+          const spawnDistPen = spawnDist >= 5 ? 0 : 1;
+
+          let minOtherEncDist = Number.MAX_SAFE_INTEGER;
+          for (let j = 0; j < encounters.length; j++) {
+            if (j === encIdx) {
+              continue;
+            }
+            const other = encounters[j];
+            if (other !== undefined && !other.resolved) {
+              const otherPos = plannedPos.get(j) ?? other.pos;
+              const d = manhattan(p, otherPos);
+              if (d < minOtherEncDist) {
+                minOtherEncDist = d;
+              }
+            }
+          }
+          const encSpacePen =
+            minOtherEncDist >= 3 ? 0 : minOtherEncDist >= 2 ? 1 : 2;
+          const doorwayFloorPen =
+            tile === 'floor' && !isAdjacentToCorridor(p) ? 0 : 1;
+          const anyVaultPen =
+            guardedVaults.length === 0 ||
+            guardedVaults.some((ctx) => isExternalVaultGuardPos(p, ctx))
+              ? 0
+              : 1;
+          const distMetric =
+            firstSoleVault !== undefined && soleVaultPen === 0
+              ? Math.abs((firstSoleVault.distFromVault[tIdx] ?? 6) - 6)
+              : manhattan(p, movingEnc.pos);
+          const spatialHash =
+            (Math.imul(p.x, 73856093) ^
+              Math.imul(p.y, 19349663) ^
+              Math.imul(encIdx + 1, 83492791)) >>>
+            0;
+
+          let isBetter = bestDest === undefined;
+          if (!isBetter) {
+            if (soleVaultPen !== bestSoleVaultPen) {
+              isBetter = soleVaultPen < bestSoleVaultPen;
+            } else if (strictSpawnSafetyPen !== bestStrictSpawnSafetyPen) {
+              isBetter = strictSpawnSafetyPen < bestStrictSpawnSafetyPen;
+            } else if (roomTier !== bestRoomTier) {
+              isBetter = roomTier < bestRoomTier;
+            } else if (spawnDistPen !== bestSpawnDistPen) {
+              isBetter = spawnDistPen < bestSpawnDistPen;
+            } else if (encSpacePen !== bestEncSpacePen) {
+              isBetter = encSpacePen < bestEncSpacePen;
+            } else if (doorwayFloorPen !== bestDoorwayFloorPen) {
+              isBetter = doorwayFloorPen < bestDoorwayFloorPen;
+            } else if (anyVaultPen !== bestAnyVaultPen) {
+              isBetter = anyVaultPen < bestAnyVaultPen;
+            } else if (distMetric !== bestDistMetric) {
+              isBetter = distMetric < bestDistMetric;
+            } else if (spatialHash !== bestSpatialHash) {
+              isBetter = spatialHash < bestSpatialHash;
+            } else if (bestDest !== undefined) {
+              isBetter =
+                p.y !== bestDest.y ? p.y < bestDest.y : p.x < bestDest.x;
+            }
+          }
+
+          if (isBetter) {
+            bestDest = p;
+            bestSoleVaultPen = soleVaultPen;
+            bestStrictSpawnSafetyPen = strictSpawnSafetyPen;
+            bestRoomTier = roomTier;
+            bestSpawnDistPen = spawnDistPen;
+            bestEncSpacePen = encSpacePen;
+            bestDoorwayFloorPen = doorwayFloorPen;
+            bestAnyVaultPen = anyVaultPen;
+            bestDistMetric = distMetric;
+            bestSpatialHash = spatialHash;
+          }
+        }
+      }
+
+      if (bestDest !== undefined) {
+        moves.push({ encIndex: encIdx, dest: bestDest });
+        plannedPos.set(encIdx, bestDest);
+        claimedDestTiles.add(bestDest.y * width + bestDest.x);
+      } else {
+        unplacedCount++;
+      }
+    }
+
+    let breaksVaultGuard = false;
+    for (const ctx of preGuardedVaults) {
+      const vRoom = ctx.vaultRoom;
+      let stillGuarded = false;
+      for (let ei = 0; ei < encounters.length; ei++) {
+        const enc = encounters[ei];
+        if (enc === undefined || enc.resolved) {
+          continue;
+        }
+        const pos = plannedPos.get(ei) ?? enc.pos;
+        if (pointInRoom(pos, chosenRoom)) {
+          continue;
+        }
+        if (vRoom !== undefined && pointInRoom(pos, vRoom)) {
+          stillGuarded = true;
+          break;
+        }
+        if (enc.tier !== 'boss' && isExternalVaultGuardPos(pos, ctx)) {
+          stillGuarded = true;
+          break;
+        }
+      }
+      if (!stillGuarded) {
+        breaksVaultGuard = true;
+        break;
+      }
+    }
+
+    return { moves, unplacedCount, breaksVaultGuard };
+  };
+
+  const relocateResidentEncountersFromSpecialRoom = (
+    chosenRoom: Room,
+    avoidOptionalRoomIds: ReadonlySet<number>,
+    vaultContexts: readonly VaultGuardContext[] = buildVaultGuardContexts(),
+  ): void => {
+    const plan = planResidentEncounterRelocations(
+      chosenRoom,
+      avoidOptionalRoomIds,
+      vaultContexts,
+    );
+    if (plan.moves.length === 0) {
+      return;
+    }
+
+    const hasOtherStaticOccupantAt = (p: Point, ignoreEncIdx: number): boolean => {
+      if (p.x === playerPos.x && p.y === playerPos.y) return true;
+      if (p.x === stairsPos.x && p.y === stairsPos.y) return true;
+      if (shrines.some((s) => s.pos.x === p.x && s.pos.y === p.y)) return true;
+      if (
+        sanctuaries !== undefined &&
+        sanctuaries.some((s) => s.pos.x === p.x && s.pos.y === p.y)
+      ) {
+        return true;
+      }
+      if (
+        vaults !== undefined &&
+        vaults.some((v) => v.pos.x === p.x && v.pos.y === p.y)
+      ) {
+        return true;
+      }
+      if (
+        altars !== undefined &&
+        altars.some((a) => a.pos.x === p.x && a.pos.y === p.y)
+      ) {
+        return true;
+      }
+      if (
+        eliteTrials !== undefined &&
+        eliteTrials.some((t) => t.pos.x === p.x && t.pos.y === p.y)
+      ) {
+        return true;
+      }
+      for (let j = 0; j < encounters.length; j++) {
+        if (j === ignoreEncIdx) continue;
+        const other = encounters[j];
+        if (other !== undefined && other.pos.x === p.x && other.pos.y === p.y) {
+          return true;
+        }
+      }
+      return false;
+    };
+
+    for (const move of plan.moves) {
+      const movingEnc = encounters[move.encIndex];
+      if (movingEnc === undefined) {
+        continue;
+      }
+      const oldIdx = movingEnc.pos.y * width + movingEnc.pos.x;
+      if (!hasOtherStaticOccupantAt(movingEnc.pos, move.encIndex)) {
+        occupied[oldIdx] = 0;
+      }
+      occupied[move.dest.y * width + move.dest.x] = 1;
+      encounters[move.encIndex] = {
+        ...movingEnc,
+        pos: move.dest,
+      };
+    }
+  };
+
   // 9.5. Optional deterministic Blood-Pact Altar placement (zero extra RNG; omitted unless opted in).
   if (config?.includeAltar === true) {
     const isFreeAltarTile = (p: Point): boolean => {
@@ -4528,6 +5117,8 @@ export function generateDungeonFloor(
     }
 
     const altarRequiredOptionalTargets = collectRequiredOptionalTargets(true, true, false);
+    const altarVaultContexts = buildVaultGuardContexts();
+    const altarSoleVaultGuardRoomIds = computeSoleVaultGuardRoomIds(altarVaultContexts);
 
     interface AltarCandidate {
       readonly room: Room;
@@ -4535,6 +5126,8 @@ export function generateDungeonFloor(
       readonly safeFromEnc: boolean;
       readonly hasEncounter: boolean;
       readonly nonDoorway: boolean;
+      readonly hasSoleVaultGuard: boolean;
+      breaksVaultGuard: boolean;
       readonly isStrictlyOptional: boolean;
       leavesOptionalSideChamber: boolean;
       leavesSafeNonDoorOptional: boolean;
@@ -4637,6 +5230,8 @@ export function generateDungeonFloor(
         safeFromEnc: candidateSafeFromEnc,
         hasEncounter,
         nonDoorway: candidateNonDoorway,
+        hasSoleVaultGuard: altarSoleVaultGuardRoomIds.has(room.id),
+        breaksVaultGuard: false,
         isStrictlyOptional,
         leavesOptionalSideChamber: false,
         leavesSafeNonDoorOptional: false,
@@ -4672,9 +5267,26 @@ export function generateDungeonFloor(
       c.leavesOptionalSideChamber = remOpt >= 1;
       c.leavesSafeNonDoorOptional = remSafeNonDoorOpt >= 1;
       c.leavesCleanSafeOptional = remCleanSafeNonDoorOpt >= 1;
+      if (c.hasSoleVaultGuard) {
+        const optionalRoomIds = new Set<number>();
+        for (const other of altarCandidates) {
+          if (other.room.id !== c.room.id && other.isStrictlyOptional) {
+            optionalRoomIds.add(other.room.id);
+          }
+        }
+        c.breaksVaultGuard = planResidentEncounterRelocations(
+          c.room,
+          optionalRoomIds,
+          altarVaultContexts,
+          c.pos,
+        ).breaksVaultGuard;
+      }
     }
 
     altarCandidates.sort((a, b) => {
+      if (a.breaksVaultGuard !== b.breaksVaultGuard) {
+        return a.breaksVaultGuard ? 1 : -1;
+      }
       if (a.safeFromEnc !== b.safeFromEnc) {
         return a.safeFromEnc ? -1 : 1;
       }
@@ -4689,6 +5301,9 @@ export function generateDungeonFloor(
       }
       if (a.leavesSafeNonDoorOptional !== b.leavesSafeNonDoorOptional) {
         return a.leavesSafeNonDoorOptional ? -1 : 1;
+      }
+      if (a.hasSoleVaultGuard !== b.hasSoleVaultGuard) {
+        return a.hasSoleVaultGuard ? 1 : -1;
       }
       if (a.tier !== b.tier) return a.tier - b.tier;
       if (a.leavesCleanSafeOptional !== b.leavesCleanSafeOptional) {
@@ -4726,6 +5341,19 @@ export function generateDungeonFloor(
           hpCostPct: ALTAR_HP_COST_PCT[kind],
         },
       ];
+      if (chosenAltar.hasEncounter) {
+        const optionalRoomIds = new Set<number>();
+        for (const c of altarCandidates) {
+          if (c.room.id !== chosenAltar.room.id && c.isStrictlyOptional) {
+            optionalRoomIds.add(c.room.id);
+          }
+        }
+        relocateResidentEncountersFromSpecialRoom(
+          chosenAltar.room,
+          optionalRoomIds,
+          altarVaultContexts,
+        );
+      }
     } else {
       altars = [];
     }
@@ -4734,7 +5362,6 @@ export function generateDungeonFloor(
   // 9.6. Optional deterministic Elite Trial Chamber placement (zero extra RNG; omitted unless opted in).
   // Strictly optional side-chamber invariant: removing all interior tiles of the chosen room
   // must keep playerPos connected to stairsPos, all shrines/sanctuaries/vaults/altars, and all other rooms.
-  let eliteTrials: readonly EliteTrialNode[] | undefined;
   if (config?.includeEliteTrial === true) {
     const isFreeEliteTrialTile = (p: Point): boolean => {
       if (p.x < 0 || p.x >= width || p.y < 0 || p.y >= height) {
@@ -4759,6 +5386,8 @@ export function generateDungeonFloor(
     }
 
     const eliteRequiredOptionalTargets = collectRequiredOptionalTargets(true, true, true);
+    const eliteVaultContexts = buildVaultGuardContexts();
+    const eliteSoleVaultGuardRoomIds = computeSoleVaultGuardRoomIds(eliteVaultContexts);
 
     interface EliteTrialCandidate {
       readonly room: Room;
@@ -4766,6 +5395,8 @@ export function generateDungeonFloor(
       readonly safeFromEnc: boolean;
       readonly nonDoorway: boolean;
       readonly roomHasEncounter: boolean;
+      readonly hasSoleVaultGuard: boolean;
+      readonly breaksVaultGuard: boolean;
       readonly tier: number;
       readonly targetDistDiff: number;
       readonly spatialHash: number;
@@ -4867,12 +5498,24 @@ export function generateDungeonFloor(
           Math.imul(stairsPos.y, 2971215073)) >>>
         0;
 
+      const hasSoleVaultGuard = eliteSoleVaultGuardRoomIds.has(room.id);
+      const breaksVaultGuard = hasSoleVaultGuard
+        ? planResidentEncounterRelocations(
+            room,
+            new Set<number>(),
+            eliteVaultContexts,
+            candidatePos,
+          ).breaksVaultGuard
+        : false;
+
       eliteCandidates.push({
         room,
         pos: candidatePos,
         safeFromEnc: candidateSafeFromEnc,
         nonDoorway: candidateNonDoorway,
         roomHasEncounter,
+        hasSoleVaultGuard,
+        breaksVaultGuard,
         tier,
         targetDistDiff,
         spatialHash,
@@ -4880,14 +5523,20 @@ export function generateDungeonFloor(
     }
 
     eliteCandidates.sort((a, b) => {
+      if (a.breaksVaultGuard !== b.breaksVaultGuard) {
+        return a.breaksVaultGuard ? 1 : -1;
+      }
       if (a.safeFromEnc !== b.safeFromEnc) {
         return a.safeFromEnc ? -1 : 1;
+      }
+      if (a.roomHasEncounter !== b.roomHasEncounter) {
+        return a.roomHasEncounter ? 1 : -1;
       }
       if (a.nonDoorway !== b.nonDoorway) {
         return a.nonDoorway ? -1 : 1;
       }
-      if (a.roomHasEncounter !== b.roomHasEncounter) {
-        return a.roomHasEncounter ? 1 : -1;
+      if (a.hasSoleVaultGuard !== b.hasSoleVaultGuard) {
+        return a.hasSoleVaultGuard ? 1 : -1;
       }
       if (a.tier !== b.tier) return a.tier - b.tier;
       if (a.targetDistDiff !== b.targetDistDiff) {
@@ -4921,6 +5570,13 @@ export function generateDungeonFloor(
           resolved: false,
         },
       ];
+      if (chosenTrial.roomHasEncounter) {
+        relocateResidentEncountersFromSpecialRoom(
+          chosenTrial.room,
+          new Set<number>(),
+          eliteVaultContexts,
+        );
+      }
     } else {
       eliteTrials = [];
     }

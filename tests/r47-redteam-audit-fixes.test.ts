@@ -227,41 +227,40 @@ describe('[R47-2][P1] storage.ts enforces CONTENT_PACK mandatory allowEvade: fal
     }
   });
 
-  it('distinguishes mixed Floor 5 common species: rejects stripping allowEvade on enc_f5_kiln_thorn while accepting evadable enc_f45_mercury_thorn', () => {
-    let f5NoEvadeState: RunState | null = null;
-    let f45EvadableState: RunState | null = null;
-
-    for (let seed = 47100; seed < 47250 && (f5NoEvadeState === null || f45EvadableState === null); seed += 1) {
+  it('distinguishes Floor 5 Q1-A mandatory allowEvade:false vs Floor 4 evadable enc_f45_mercury_thorn for corrode_thorn', () => {
+    const f5NoEvadeStates: RunState[] = [];
+    for (let seed = 47100; seed < 47130 && f5NoEvadeStates.length < 4; seed += 1) {
       const battle = enterEncounterOnFloor(seed, 5, 'corrode_thorn', 'common');
-      if (battle.battle?.allowEvade === false && f5NoEvadeState === null) {
-        f5NoEvadeState = battle;
-      } else if (battle.battle?.allowEvade === undefined && f45EvadableState === null) {
-        f45EvadableState = battle;
-      }
+      expect(battle.battle?.allowEvade, `F5 seed ${seed} corrode_thorn must block flee after Q1-A`).toBe(
+        false,
+      );
+      f5NoEvadeStates.push(battle);
     }
 
-    expect(f5NoEvadeState).not.toBeNull();
-    expect(f45EvadableState).not.toBeNull();
+    const f4EvadableState = enterEncounterOnFloor(47100, 4, 'corrode_thorn', 'common');
+    expect(f5NoEvadeStates.length).toBeGreaterThanOrEqual(4);
+    expect(f4EvadableState.battle?.allowEvade).toBeUndefined();
 
-    // Legitimate mixed F5 non-evadable (enc_f5_kiln_thorn via corrode_thorn) saves & loads cleanly
-    const sNoEvade = new MemoryStorage();
-    expect(saveRunState(f5NoEvadeState!, sNoEvade, () => 1795910400000)).toEqual({ ok: true });
-    expect(loadRunSave(sNoEvade).status).toBe('ok');
+    // Legitimate F5 non-evadable saves & loads cleanly; stripping allowEvade is rejected on both save and re-signed load
+    for (const f5NoEvadeState of f5NoEvadeStates) {
+      const sNoEvade = new MemoryStorage();
+      expect(saveRunState(f5NoEvadeState, sNoEvade, () => 1795910400000)).toEqual({ ok: true });
+      expect(loadRunSave(sNoEvade).status).toBe('ok');
 
-    // Stripping allowEvade from mixed F5 enc_f5_kiln_thorn must be rejected on both save and re-signed load
-    const strippedMixed = stripAllowEvade(f5NoEvadeState!);
-    expect(saveRunState(strippedMixed, new MemoryStorage(), () => 1795910400000)).toEqual({
-      ok: false,
-      reason: 'invalid_run_fields',
-    });
-    expect(loadRunSave(makeResignedStorage(strippedMixed))).toEqual({
-      status: 'corrupted',
-      reason: 'invalid_run_fields',
-    });
+      const strippedF5 = stripAllowEvade(f5NoEvadeState);
+      expect(saveRunState(strippedF5, new MemoryStorage(), () => 1795910400000)).toEqual({
+        ok: false,
+        reason: 'invalid_run_fields',
+      });
+      expect(loadRunSave(makeResignedStorage(strippedF5))).toEqual({
+        status: 'corrupted',
+        reason: 'invalid_run_fields',
+      });
+    }
 
-    // Legitimate mixed F4..5 evadable (enc_f45_mercury_thorn via corrode_thorn on Floor 5) with allowEvade: undefined passes cleanly
+    // Legitimate Floor 4 evadable enc_f45_mercury_thorn with allowEvade: undefined passes cleanly
     const sEvadable = new MemoryStorage();
-    expect(saveRunState(f45EvadableState!, sEvadable, () => 1795910400000)).toEqual({ ok: true });
+    expect(saveRunState(f4EvadableState, sEvadable, () => 1795910400000)).toEqual({ ok: true });
     const loadedEvadable = loadRunSave(sEvadable);
     expect(loadedEvadable.status).toBe('ok');
     if (loadedEvadable.status === 'ok') {
