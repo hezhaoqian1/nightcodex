@@ -1790,8 +1790,8 @@ function drawSealCourtCorridor(
 
   // Deterministic per-tile RNG rolls (seeded by drawSealCourtFloor) for outer side-channel stonework
   // variation, breaking strict 2-tile ABAB repetition while preserving continuous rails & central rhythm.
-  const curbJointRatioA = 0.54 + nextTileRng() * 0.3;
-  const curbJointRatioB = 0.16 + nextTileRng() * 0.3;
+  const curbJointRatioA = 0.54 + nextTileRng() * 0.27;
+  const curbJointRatioB = 0.19 + nextTileRng() * 0.27;
   const curbSeamRoll = nextTileRng();
   const curbSeamSide = nextTileRng() < 0.5 ? 0 : 1;
   const patinaRoll = nextTileRng();
@@ -1964,7 +1964,7 @@ function drawSealCourtCorridor(
   }
 
   // 5c. Restrained aged-bronze patina flecks tucked cleanly inside the dark outer side channels
-  //     (<= 0.13 or >= 0.87, ~32% of corridor tiles).
+  //     (<= 0.13 or >= 0.87 cross-axis, strictly inside [0.15..0.85] axial clear of doorway sills).
   if (size >= 10 && patinaRoll < 0.32) {
     const baseAxis = size * patinaAxisRatio;
     const baseCross = patinaSide === 0 ? size * patinaCrossRatio : size * (1 - patinaCrossRatio);
@@ -1972,11 +1972,13 @@ function drawSealCourtCorridor(
     const maxCross = patinaSide === 0 ? size * 0.105 : size * 0.96;
     const fleckCount = 2 + (nextTileRng() < 0.45 ? 1 : 0);
     for (let i = 0; i < fleckCount; i += 1) {
-      const fAxis = clampCoord(baseAxis + (nextTileRng() - 0.5) * size * 0.12, size * 0.08, size * 0.92);
+      const rawAxis = baseAxis + (nextTileRng() - 0.5) * size * 0.12;
       const fCross = clampCoord(baseCross + (nextTileRng() - 0.5) * size * 0.03, minCross, maxCross);
       const majorR = Math.max(0.7, size * (0.018 + nextTileRng() * 0.014));
       const minorR = Math.min(Math.max(0.45, size * (0.01 + nextTileRng() * 0.006)), size * 0.022);
       const isHighlight = i === fleckCount - 1;
+      const axisR = majorR * (isHighlight ? 0.78 : 1);
+      const fAxis = clampCoord(rawAxis, size * 0.15 + axisR, size * 0.85 - axisR);
       const rx = (horiz ? majorR : minorR) * (isHighlight ? 0.78 : 1);
       const ry = (horiz ? minorR : majorR) * (isHighlight ? 0.78 : 1);
       ctx.fillStyle = isHighlight ? withAlpha(p.accentMid, 0.22) : withAlpha(p.accentDark, 0.4);
@@ -1993,7 +1995,7 @@ function drawSealCourtCorridor(
       const shoulder0 = Math.max(size * 0.21, minShoulder);
       const shoulder1 = size - shoulder0;
       const bArm = Math.min(size * 0.085, maxShoulderEnd - shoulder0);
-      const bPad = Math.max(size * 0.09, mortarW + bLineW * 0.5 + 0.3);
+      const bPad = Math.max(size * 0.15 + bLineW * 0.5, mortarW + bLineW * 0.5 + 0.3);
       if (bArm >= 1.0 && bPad + bArm < mid - halfMortar - bLineW * 0.5) {
         ctx.strokeStyle = withAlpha(p.wallTrimStrong, 0.26);
         ctx.lineWidth = bLineW;
@@ -2758,13 +2760,15 @@ function drawAqueductCorridor(
         ctx.stroke();
       }
     } else {
-      // Variant 2: Twin stepped drainage sluice collar plates framing a recessed open center gap.
+      // Variant 2: Twin stepped drainage sluice collar plates framing a recessed open center gap,
+      // inset strictly clear of [0, 0.14*size] / [0.86*size, size] doorway sill bands across [16..64]px.
+      const outlineLW = Math.max(0.75, 0.95 * scale);
       const plateInset = Math.min(Math.max(0.85, 1.45 * scale), troughSpan * 0.14);
       const plateCross0 = curb0 + plateInset;
       const plateCrossSpan = troughSpan - plateInset * 2;
-      const plateLen = size * 0.27;
-      const plate1Start = size * 0.13;
-      const plate2Start = size * 0.6;
+      const plate1Start = Math.max(size * 0.155, size * 0.145 + outlineLW * 0.5);
+      const plateLen = size * 0.42 - plate1Start;
+      const plate2Start = size * 0.58;
       const stepInset = Math.min(Math.max(0.85, size * 0.042), plateLen * 0.28, plateCrossSpan * 0.26);
       const innerLen = plateLen - stepInset * 2;
       const innerCrossSpan = plateCrossSpan - stepInset * 2;
@@ -2801,7 +2805,7 @@ function drawAqueductCorridor(
 
       // Crisp incised plate outlines around both stepped collar plates.
       ctx.strokeStyle = withAlpha(p.abyssBg, 0.76);
-      ctx.lineWidth = Math.max(0.75, 0.95 * scale);
+      ctx.lineWidth = outlineLW;
       ctx.beginPath();
       if (horiz) {
         ctx.moveTo(x + plate1Start, y + plateCross0);
@@ -2990,9 +2994,11 @@ function drawAqueductCorridor(
     const bandMax = Math.min(size * 0.19, curb0 - lipOff - strokePad - 0.5);
     const aSpan = size * 0.15;
     const jointClear = corrMortarW * 0.5 + strokePad + size * 0.05;
-    const minA = sideJoint < size * 0.5 ? sideJoint + jointClear : size * 0.14;
+    const minA = sideJoint < size * 0.5 ? sideJoint + jointClear : size * 0.15 + strokePad;
     const maxA =
-      sideJoint < size * 0.5 ? size * 0.86 - aSpan - lipOff : sideJoint - jointClear - aSpan - lipOff;
+      sideJoint < size * 0.5
+        ? size * 0.85 - strokePad - aSpan - lipOff
+        : sideJoint - jointClear - aSpan - lipOff;
 
     if (bandMax > bandMin && maxA >= minA) {
       const stripMin = effCrackSide === 0 ? bandMin : size - bandMax;
@@ -3518,8 +3524,8 @@ function drawCourtyardCorridor(
   const course2Ratio = 0.63 + nextTileRng() * 0.1;
   const courseWashFlip = nextTileRng() < 0.5;
   const jointFlip = nextTileRng() < 0.5;
-  const jointLowRatio = 0.18 + nextTileRng() * 0.24;
-  const jointHighRatio = 0.58 + nextTileRng() * 0.24;
+  const jointLowRatio = 0.2 + nextTileRng() * 0.2;
+  const jointHighRatio = 0.6 + nextTileRng() * 0.2;
   const drainRoll = nextTileRng();
   const drainSide: 0 | 1 = nextTileRng() < 0.5 ? 0 : 1;
   const drainAxisT = nextTileRng();
@@ -3557,8 +3563,8 @@ function drawCourtyardCorridor(
   const bevelSubLW = Math.max(0.75, 0.9 * scale);
   const bevelV1LW = Math.max(0.75, 0.9 * scale);
   const bevelV1Off = Math.max(halfMortar + bevelV1LW * 0.5 + 0.15, lipOff);
-  const ksA0 = size * 0.22;
-  const ksA1 = size * 0.78;
+  const ksA0 = size * 0.26;
+  const ksA1 = size * 0.74;
   const ksC0 = size * 0.32;
   const ksC1 = size * 0.68;
   const ksPerimLW = Math.max(0.75, 0.95 * scale);
@@ -3749,25 +3755,27 @@ function drawCourtyardCorridor(
     }
 
     // Opposing continuous stone-curb bevel & staggered flanking curbstone cross-joint catchlights
-    // strictly bounded inside [0..gutterW] & [size - gutterW..size].
+    // placed inward toward tile center so cross-joints & catchlights clear doorway sill bands [0,0.14] / [0.86,1].
     const gutterInset = Math.min(halfMortar, gutterW * 0.35);
+    const catchA = jointA < size * 0.5 ? jointA + lipOff : jointA - lipOff;
+    const catchB = jointB < size * 0.5 ? jointB + lipOff : jointB - lipOff;
     ctx.strokeStyle = withAlpha(p.wallTrimSubtle, 0.52);
     ctx.lineWidth = bevelSubLW;
     ctx.beginPath();
     if (horiz) {
       ctx.moveTo(x, y + curbLine1 - lipOff);
       ctx.lineTo(x + size, y + curbLine1 - lipOff);
-      ctx.moveTo(x + jointA + lipOff, y + gutterInset);
-      ctx.lineTo(x + jointA + lipOff, y + gutterW);
-      ctx.moveTo(x + jointB + lipOff, y + size - gutterW);
-      ctx.lineTo(x + jointB + lipOff, y + size - gutterInset);
+      ctx.moveTo(x + catchA, y + gutterInset);
+      ctx.lineTo(x + catchA, y + gutterW);
+      ctx.moveTo(x + catchB, y + size - gutterW);
+      ctx.lineTo(x + catchB, y + size - gutterInset);
     } else {
       ctx.moveTo(x + curbLine1 - lipOff, y);
       ctx.lineTo(x + curbLine1 - lipOff, y + size);
-      ctx.moveTo(x + gutterInset, y + jointA + lipOff);
-      ctx.lineTo(x + gutterW, y + jointA + lipOff);
-      ctx.moveTo(x + size - gutterW, y + jointB + lipOff);
-      ctx.lineTo(x + size - gutterInset, y + jointB + lipOff);
+      ctx.moveTo(x + gutterInset, y + catchA);
+      ctx.lineTo(x + gutterW, y + catchA);
+      ctx.moveTo(x + size - gutterW, y + catchB);
+      ctx.lineTo(x + size - gutterInset, y + catchB);
     }
     ctx.stroke();
   }
@@ -3884,14 +3892,15 @@ function drawCourtyardCorridor(
     const drainW = Math.max(2.2, size * 0.09);
     const halfDrainW = drainW * 0.5;
     const cheekLW = Math.max(0.6, 0.75 * scale);
+    const drainEdgePad = Math.max(size * 0.16, size * 0.145 + cheekLW * 0.5);
     const minAxis =
       sideJoint < size * 0.5
         ? Math.max(sideJoint + lipOff + bevelSubLW * 0.5 + cheekLW * 0.5 + size * 0.06, size * 0.56) + halfDrainW
-        : size * 0.16 + halfDrainW;
+        : drainEdgePad + halfDrainW;
     const maxAxis =
       sideJoint < size * 0.5
-        ? size * 0.84 - halfDrainW
-        : Math.min(sideJoint - halfMortar - cheekLW * 0.5 - size * 0.06, size * 0.44) - halfDrainW;
+        ? size - drainEdgePad - halfDrainW
+        : Math.min(sideJoint - lipOff - bevelSubLW * 0.5 - cheekLW * 0.5 - size * 0.06, size * 0.44) - halfDrainW;
 
     if (drainDepth > 0.5 && maxAxis >= minAxis) {
       const drainCenterAxis = minAxis + drainAxisT * (maxAxis - minAxis);
@@ -3933,11 +3942,11 @@ function drawCourtyardCorridor(
     const mossAxisLo =
       mossJoint < size * 0.5
         ? mossJoint + lipOff + bevelSubLW * 0.5 + size * 0.04
-        : size * 0.06;
+        : size * 0.15;
     const mossAxisHi =
       mossJoint < size * 0.5
-        ? size - size * 0.06
-        : mossJoint - halfMortar - size * 0.04;
+        ? size * 0.85
+        : mossJoint - lipOff - bevelSubLW * 0.5 - size * 0.04;
     const maxRAxis = Math.max(0.85, size * 0.042);
     const baseFaMin = mossAxisLo + maxRAxis;
     const baseFaMax = Math.max(baseFaMin, mossAxisHi - maxRAxis);
@@ -3985,10 +3994,10 @@ function drawCourtyardCorridor(
     const cBandMax = size * 0.72;
 
     if (activeVariant === 2) {
-      // Variant 2: Tuck fracture cleanly on the leading runner shoulder [corrMortarW .. ksA0],
-      // strictly clear of tile-seam groove, notches, curb rails, and key-stone frame/lip.
-      const aMin = corrMortarW + crackPad + 0.25;
-      const aMax = ksA0 - ksPerimLW * 0.5 - crackPad - crackLipOff - 0.25;
+      // Variant 2: Tuck fracture cleanly on the leading runner shoulder clear of doorway sill [0, 0.14*size],
+      // tile-seam groove, notches, curb rails, and key-stone frame/lip.
+      const aMin = Math.max(corrMortarW, size * 0.145) + crackInkLW * 0.5 + 0.12;
+      const aMax = Math.min(ksA0 - ksPerimLW * 0.5 - 0.2, size * 0.212) - crackLipLW * 0.5 - crackLipOff;
       if (aMax > aMin) {
         const cSpan = size * 0.14;
         const c0 = cBandMin + crackCrossT * (cBandMax - cBandMin - cSpan - crackLipOff);
@@ -4037,11 +4046,11 @@ function drawCourtyardCorridor(
       let aMax = 0;
       if (activeVariant === 0) {
         if (crackZoneRoll === 0) {
-          aMin = Math.max(size * 0.12, halfMortar + lipOff + bevelStrongLW * 0.5 + crackPad + 0.35);
+          aMin = Math.max(size * 0.15 + crackPad, halfMortar + lipOff + bevelStrongLW * 0.5 + crackPad + 0.35);
           aMax = ribSplit - Math.max(size * 0.08, halfMortar + crackPad + crackLipOff + 0.35);
         } else {
           aMin = ribSplit + Math.max(size * 0.09, lipOff + bevelStrongLW * 0.5 + crackPad + 0.35);
-          aMax = size * 0.88 - crackLipOff;
+          aMax = size * 0.85 - crackPad - crackLipOff;
         }
       } else {
         aMin = course1 + bevelV1Off + bevelV1LW * 0.5 + crackPad + 0.3;
@@ -4699,8 +4708,8 @@ function drawBellGalleryCorridor(
 
   // Draw all per-tile RNG rolls upfront so tile feature selection is invariant across tile sizes.
   const wash = pickWashAlpha();
-  const baffleLowRatio = 0.18 + nextTileRng() * 0.26;
-  const baffleHighRatio = 0.56 + nextTileRng() * 0.26;
+  const baffleLowRatio = 0.2 + nextTileRng() * 0.24;
+  const baffleHighRatio = 0.56 + nextTileRng() * 0.24;
   const baffleFlip = nextTileRng() < 0.5;
   const fractureRoll = nextTileRng();
   const fractureSide = nextTileRng() < 0.5 ? 0 : 1;
@@ -4780,10 +4789,10 @@ function drawBellGalleryCorridor(
     const aSpan = size * 0.14;
     const fractureBaffle = fractureSide === 0 ? baffleA : baffleB;
     const baffleClear = corrMortarW * 0.5 + strokePad + size * 0.04;
-    const minA = fractureBaffle < half ? fractureBaffle + baffleClear : size * 0.1;
+    const minA = fractureBaffle < half ? fractureBaffle + baffleClear : size * 0.15 + strokePad;
     const maxA =
       fractureBaffle < half
-        ? size * 0.9 - aSpan - lipOffAxis
+        ? size * 0.85 - strokePad - aSpan - lipOffAxis
         : fractureBaffle - baffleClear - aSpan - lipOffAxis;
     if (maxBand >= minBand && maxA >= minA) {
       const stripMin = fractureSide === 0 ? minBand : size - maxBand;
@@ -4837,12 +4846,15 @@ function drawBellGalleryCorridor(
 
   // 3c. Restrained outer sound-chamber amethyst-slate patina flecks (~30%, size >= 12),
   //     strictly bounded inside the baffle-free masonry panel of [0..0.14*size] or [0.86*size..size]
-  //     (opposite the fracture strip when both trigger, reusing 5F room patina tokens).
+  //     cross-axis and [0.15*size..0.85*size] axial clear of doorway sill bands.
   if (size >= 12 && patinaRoll < 0.3) {
     const effPatinaSide = hasFracture ? (fractureSide === 0 ? 1 : 0) : patinaSide;
     const patinaBaffle = effPatinaSide === 0 ? baffleA : baffleB;
     const strip0OuterMax = Math.min(size * 0.14, rail0 - corrMortarW * 0.5);
     const strip1OuterMin = Math.max(size * 0.86, rail1 + corrMortarW * 0.5);
+    const doorMinA = size * 0.15;
+    const doorMaxA = size * 0.85;
+    const hiOff = Math.min(Math.max(0.35, 0.55 * scale), size * 0.018);
 
     const majorRA = Math.max(0.7, size * (0.02 + patinaScaleA * 0.015));
     const minorRA = Math.min(Math.max(0.4, size * (0.012 + patinaScaleA * 0.008)), size * 0.032);
@@ -4850,10 +4862,9 @@ function drawBellGalleryCorridor(
     const ryA = horiz ? minorRA : majorRA;
     const minCrossA = effPatinaSide === 0 ? minorRA + 0.15 : strip1OuterMin + minorRA + 0.15;
     const maxCrossA = effPatinaSide === 0 ? strip0OuterMax - minorRA - 0.15 : size - minorRA - 0.15;
-    const axisPadA = majorRA + size * 0.06;
     const baffleClearA = corrMortarW * 0.5 + majorRA + size * 0.03;
-    const minAxisA = patinaBaffle < half ? patinaBaffle + baffleClearA : axisPadA;
-    const maxAxisA = patinaBaffle < half ? size - axisPadA : patinaBaffle - baffleClearA;
+    const minAxisA = patinaBaffle < half ? patinaBaffle + baffleClearA : doorMinA + majorRA;
+    const maxAxisA = patinaBaffle < half ? doorMaxA - majorRA - hiOff : patinaBaffle - baffleClearA - hiOff;
     const fAxisA = clampCoord(minAxisA + patinaAxisT * (maxAxisA - minAxisA), minAxisA, maxAxisA);
     const fCrossA = clampCoord(
       effPatinaSide === 0 ? size * 0.072 : size * 0.928,
@@ -4871,10 +4882,9 @@ function drawBellGalleryCorridor(
       const ryB = horiz ? minorRB : majorRB;
       const minCrossB = effPatinaSide === 0 ? minorRB + 0.15 : strip1OuterMin + minorRB + 0.15;
       const maxCrossB = effPatinaSide === 0 ? strip0OuterMax - minorRB - 0.15 : size - minorRB - 0.15;
-      const axisPadB = majorRB + size * 0.06;
       const baffleClearB = corrMortarW * 0.5 + majorRB + size * 0.03;
-      const minAxisB = patinaBaffle < half ? patinaBaffle + baffleClearB : axisPadB;
-      const maxAxisB = patinaBaffle < half ? size - axisPadB : patinaBaffle - baffleClearB;
+      const minAxisB = patinaBaffle < half ? patinaBaffle + baffleClearB : doorMinA + majorRB;
+      const maxAxisB = patinaBaffle < half ? doorMaxA - majorRB : patinaBaffle - baffleClearB;
       const fAxisB = clampCoord(fAxisA + patinaAlongB, minAxisB, maxAxisB);
       const fCrossB = clampCoord(
         effPatinaSide === 0 ? size * 0.068 : size * 0.932,
@@ -4888,12 +4898,11 @@ function drawBellGalleryCorridor(
     const hiRy = ryA * 0.72;
     const hiCrossR = horiz ? hiRy : hiRx;
     const hiAxisR = horiz ? hiRx : hiRy;
-    const hiOff = Math.min(Math.max(0.35, 0.55 * scale), size * 0.018);
     const hiMinCross = effPatinaSide === 0 ? hiCrossR + 0.15 : strip1OuterMin + hiCrossR + 0.15;
     const hiMaxCross = effPatinaSide === 0 ? strip0OuterMax - hiCrossR - 0.15 : size - hiCrossR - 0.15;
     const baffleClearHi = corrMortarW * 0.5 + hiAxisR + size * 0.025;
-    const minAxisHi = patinaBaffle < half ? patinaBaffle + baffleClearHi : hiAxisR + 0.2;
-    const maxAxisHi = patinaBaffle < half ? size - hiAxisR - 0.2 : patinaBaffle - baffleClearHi;
+    const minAxisHi = patinaBaffle < half ? patinaBaffle + baffleClearHi : doorMinA + hiAxisR;
+    const maxAxisHi = patinaBaffle < half ? doorMaxA - hiAxisR : patinaBaffle - baffleClearHi;
     const hAxis = clampCoord(fAxisA + hiOff, minAxisHi, maxAxisHi);
     const hCross = clampCoord(fCrossA + hiOff * 0.5, hiMinCross, hiMaxCross);
     ctx.fillStyle = withAlpha(p.wallTrimSubtle, 0.12);
