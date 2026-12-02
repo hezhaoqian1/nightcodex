@@ -350,7 +350,7 @@ describe('Red Team 5-Class Audit (ab66b566) Regression Suite', () => {
       20001,
       'corrode_abyss',
       ['ember_kiln', 'seal_stele', 'echo_well'],
-      ['relic_ember_wick', 'relic_moss_gourd', 'relic_abyss_inkstone'],
+      ['relic_ember_wick', 'relic_kiln_bellows', 'relic_hearth_sash'],
       true,
     );
     const emberLowHp: RunState = {

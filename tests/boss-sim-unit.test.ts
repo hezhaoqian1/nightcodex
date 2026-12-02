@@ -31,6 +31,7 @@ import {
   evaluateBossChargeInterrupt,
   getBossHpFloor,
   getNextBossPhaseThresholdHp,
+  isBossPhaseLockedForPact,
   isBossReleasingUltimateThisTurn,
   resolveBossArchetype,
   resolveBossUltimateExecution,
@@ -118,6 +119,18 @@ function createF3FumeEncounterEnemies(): readonly CreatureInstance[] {
   ];
 }
 
+function createF5WardenBrazierEncounterEnemies(): readonly CreatureInstance[] {
+  const f5Entry = CONTENT_PACK.encounters.find(
+    (enc) => enc.encounterId === 'enc_f5_elite_warden_brazier',
+  );
+  expect(f5Entry?.enemySlots).toHaveLength(2);
+  const slots = f5Entry!.enemySlots!;
+  return [
+    createEnemyCreatureFromSlot(slots[0] as FloorEncounterEnemySlot, 5, 0x40000001, CONTENT_PACK),
+    createEnemyCreatureFromSlot(slots[1] as FloorEncounterEnemySlot, 5, 0x40000002, CONTENT_PACK),
+  ];
+}
+
 function createPartyMemberFromPack(
   speciesId: string,
   uid: string,
@@ -188,7 +201,9 @@ describe('sim/boss: registry & f3_abyss initialization', () => {
     expect(createInitialBossBattleState(3.5, 'enc_f3_boss_abyss', frozenLead)).toBeUndefined();
     expect(createInitialBossBattleState(Number.NaN, 'enc_f3_boss_abyss', frozenLead)).toBeUndefined();
     expect(resolveBossArchetype(Number.MAX_SAFE_INTEGER + 2, 'enc_f3_boss_abyss', 'corrode_abyss')).toBeUndefined();
-    expect(resolveBossArchetype(5, 'enc_f5_elite_warden_brazier', 'ember_brazier')).toBeUndefined();
+    expect(resolveBossArchetype(5, 'enc_f5_elite_warden_brazier', 'ember_brazier')?.archetypeId).toBe('f5_warden_brazier');
+    expect(resolveBossArchetype(4, 'enc_f5_elite_warden_brazier', 'ember_brazier')).toBeUndefined();
+    expect(resolveBossArchetype(5, 'enc_f5_elite_abyss_fume', 'corrode_fume')).toBeUndefined();
     expect(resolveBossArchetype(3, 'enc_f3_boss_fume', 'corrode_fume')?.archetypeId).toBe('f3_fume');
     expect(createInitialBossBattleState(3, 'enc_f3_boss_abyss', undefined)).toBeUndefined();
     expect(createInitialBossBattleState(3, 'synth', { ...frozenLead, speciesId: 'synth_boss' })).toBeUndefined();
@@ -616,7 +631,7 @@ describe('sim/boss: threshold clamp, getBossHpFloor, Phase 2 transition, cleanse
     expect(getNextBossPhaseThresholdHp({ ...boss, maxHp: 1, hp: 1 }, init)).toBeNull();
     expect(getNextBossPhaseThresholdHp(boss, { ...init, phaseThresholdsBp: [0.5] })).toBeNull();
     expect(getNextBossPhaseThresholdHp({ ...boss, maxHp: 1e13, hp: 1_000_000 }, init)).toBe(500_000);
-    expect(getNextBossPhaseThresholdHp(boss, { ...init, archetypeId: 'f5_warden_brazier' })).toBeNull();
+    expect(getNextBossPhaseThresholdHp(boss, { ...init, archetypeId: 'f5_abyss_fume' })).toBeNull();
   });
 
   it('transitions to Phase 2 with refresh-capped 18 shield, +1 spd, cleanse preserving weakness/ember/echo/interrupt-vuln, 7200bp summon, and 26-shield 2-turn cadence', () => {
@@ -1467,6 +1482,430 @@ describe('sim/boss: f3_fume (corrode_fume) back-row snipe, clear_adds puzzle & P
     assertAllNumbersAreSafeIntegers(transitioned, 'fumeTransition');
     assertNoCjkStrings(transitioned.bossState, 'fumeBossState');
     assertNoCjkStrings(transitioned.events, 'fumeTransitionEvents');
+  });
+});
+
+describe('sim/boss: f5_warden_brazier (ember_brazier) 3-phase climax (Metal -> Fire -> Earth), 65%/30% clamps, P2 summon & P3 finale', () => {
+  it('initializes 3-phase f5_warden_brazier on Floor >= 5 without stat mutation, enforces sequential 65% -> 30% clamps, locks pact until P3, and handles P1 Metal charge & interrupts', () => {
+    expect(BOSS_ARCHETYPE_REGISTRY.f5_warden_brazier).toBeDefined();
+    const enemies = deepFreeze(createF5WardenBrazierEncounterEnemies());
+    const boss = enemies[0]!;
+    const escort = enemies[1]!;
+
+    expect(boss).toMatchObject({
+      speciesId: 'ember_brazier',
+      element: 'metal',
+      maxHp: 76,
+      atk: 12,
+      def: 7,
+      spd: 8,
+      shield: 13,
+      powerScaleBp: 6100,
+    });
+    expect(escort).toMatchObject({
+      speciesId: 'seal_edict',
+      element: 'earth',
+      row: 'back',
+      maxHp: 60,
+      shield: 17,
+      powerScaleBp: 5200,
+    });
+
+    const leadHashBefore = stateHash(boss);
+    const init = deepFreeze(
+      createInitialBossBattleState(5, 'enc_f5_elite_warden_brazier', boss)!,
+    );
+    expect(init).toEqual({
+      archetypeId: 'f5_warden_brazier',
+      bossUid: boss.uid,
+      phase: 1,
+      maxPhases: 3,
+      phaseThresholdsBp: [6500, 3000],
+      turnsSinceCharge: 0,
+      summonCount: 0,
+      charge: null,
+    });
+    expect(stateHash(boss)).toBe(leadHashBefore);
+    expect(createInitialBossBattleState(5, 'enc_f5_boss_warden_brazier', boss)).toEqual(init);
+    expect(createInitialBossBattleState(5, 'enc_f5_node_boss_0', boss)).toEqual(init);
+    expect(createInitialBossBattleState(6, 'enc_f6_boss_node', boss)).toEqual(init);
+    expect(createInitialBossBattleState(4, 'enc_f4_brazier_shrine', boss)).toBeUndefined();
+    expect(createInitialBossBattleState(4, 'enc_f5_elite_warden_brazier', boss)).toBeUndefined();
+
+    // Pact is locked in Phase 1 and Phase 2, and unlocked ONLY in Phase 3 (final phase)!
+    expect(isBossPhaseLockedForPact(init, boss)).toBe(true);
+    expect(isBossPhaseLockedForPact(init, escort)).toBe(false);
+    expect(isBossPhaseLockedForPact({ ...init, phase: 2 }, boss)).toBe(true);
+    expect(isBossPhaseLockedForPact({ ...init, phase: 3 }, boss)).toBe(false);
+
+    // Sequential 3-phase HP thresholds: P1 = floor(76 * 6500 / 10000) = 49; P2 = floor(76 * 3000 / 10000) = 22; P3 = null!
+    expect(getNextBossPhaseThresholdHp(boss, init)).toBe(49);
+    expect(getBossHpFloor(init, enemies)).toEqual({ uid: boss.uid, minHp: 49 });
+    expect(clampBossHpToNextThreshold(76, -500, boss, init)).toEqual({ hp: 49, crossedThreshold: true });
+    expect(clampBossHpToNextThreshold(49, 0, boss, init)).toEqual({ hp: 49, crossedThreshold: false });
+
+    const p2Dummy: BossBattleState = { ...init, phase: 2 };
+    expect(getNextBossPhaseThresholdHp({ ...boss, hp: 49 }, p2Dummy)).toBe(22);
+    expect(getBossHpFloor(p2Dummy, [{ ...boss, hp: 49 }, escort])).toEqual({ uid: boss.uid, minHp: 22 });
+    expect(clampBossHpToNextThreshold(49, -500, { ...boss, hp: 49 }, p2Dummy)).toEqual({ hp: 22, crossedThreshold: true });
+    expect(clampBossHpToNextThreshold(22, 0, { ...boss, hp: 22 }, p2Dummy)).toEqual({ hp: 22, crossedThreshold: false });
+
+    const p3Dummy: BossBattleState = { ...init, phase: 3 };
+    expect(getNextBossPhaseThresholdHp({ ...boss, hp: 22 }, p3Dummy)).toBeNull();
+    expect(getBossHpFloor(p3Dummy, [{ ...boss, hp: 22 }, escort])).toBeUndefined();
+    expect(clampBossHpToNextThreshold(22, 0, { ...boss, hp: 22 }, p3Dummy)).toEqual({ hp: 0, crossedThreshold: false });
+
+    // Turn 1 EOT starts Phase 1 Metal brazier_cataclysm (refresh shield 13 -> 56, pierceShield: false, basePower: 220).
+    const t1 = advanceBossTurnEnd({ bossState: init, enemies, battleTurn: 1 });
+    expect(t1.enemies[0]!.shield).toBe(56);
+    expect(t1.bossState.charge).toEqual({
+      ultimateId: 'brazier_cataclysm',
+      element: 'metal',
+      targetRow: 'all',
+      basePower: 220,
+      pierceShield: false,
+      remainingTurns: 2,
+      totalTurns: 2,
+      interruptKinds: ['shield_break', 'counter_element', 'charge_lock'],
+      backlashDamageBp: 800,
+      backlashWeakness: 2,
+      backlashVulnerable: 1,
+      applyVulnerable: 2,
+      applySelfEmber: 1,
+    });
+    expect(t1.events).toEqual([
+      {
+        type: 'boss_charge_started',
+        bossUid: boss.uid,
+        ultimateId: 'brazier_cataclysm',
+        element: 'metal',
+        remainingTurns: 2,
+        shieldGained: 43,
+        interruptKinds: ['shield_break', 'counter_element', 'charge_lock'],
+      },
+    ]);
+
+    // P1 rejects min_weakness and clear_adds; accepts shield_break, counter_element, charge_lock (backlash = floor(76 * 800 / 10000) = 6).
+    expect(
+      evaluateBossChargeInterrupt({
+        bossState: t1.bossState,
+        enemies: [{ ...t1.enemies[0]!, weakness: 3 }, { ...escort, hp: 0 }],
+        bossShieldBrokenThisAction: false,
+        counterElementHitThisAction: false,
+        weaknessAppliedThisAction: true,
+        chargeLockAppliedThisAction: false,
+        addDefeatedThisAction: true,
+      }).interrupted,
+    ).toBe(false);
+
+    const byShieldBreak = evaluateBossChargeInterrupt({
+      bossState: t1.bossState,
+      enemies: [{ ...t1.enemies[0]!, shield: 0 }, escort],
+      bossShieldBrokenThisAction: true,
+      counterElementHitThisAction: false,
+    });
+    expect(byShieldBreak.interrupted).toBe(true);
+    expect(byShieldBreak.selfDamage).toBe(6);
+    expect(byShieldBreak.events[0]).toEqual({
+      type: 'boss_charge_interrupted',
+      bossUid: boss.uid,
+      ultimateId: 'brazier_cataclysm',
+      reason: 'shield_break',
+      selfDamage: 6,
+      weaknessApplied: 2,
+      vulnerableApplied: 1,
+      phase: 1,
+    });
+
+    const byCounter = evaluateBossChargeInterrupt({
+      bossState: t1.bossState,
+      enemies: t1.enemies,
+      bossShieldBrokenThisAction: false,
+      counterElementHitThisAction: true,
+    });
+    expect(byCounter.interrupted).toBe(true);
+    expect(byCounter.events[0]).toMatchObject({ reason: 'counter_element', selfDamage: 6, phase: 1 });
+
+    const byLock = evaluateBossChargeInterrupt({
+      bossState: t1.bossState,
+      enemies: [addStatusStacks(t1.enemies[0]!, STATUS_CHARGE_LOCK, 1).updatedUnit, escort],
+      bossShieldBrokenThisAction: false,
+      counterElementHitThisAction: false,
+      chargeLockAppliedThisAction: true,
+    });
+    expect(byLock.interrupted).toBe(true);
+    expect(byLock.events[0]).toMatchObject({ reason: 'charge_lock', selfDamage: 6, phase: 1 });
+  });
+
+  it('executes full 3-phase transitions P1->P2 (fire + defDelta +10 + spdDelta +7 + cleanse STATUS_ECHO + ember_candle summon @ 5400bp) and P2->P3 (earth + defDelta +18 + cleanse STATUS_ECHO + no summon + 2-turn 90-shield cadence) with carriedCharge upgrades & lethal P3 backlash', () => {
+    const [rawBoss, escort] = createF5WardenBrazierEncounterEnemies();
+    let boss: CreatureInstance = { ...rawBoss!, hp: 49, shield: 6, weakness: 2 };
+    boss = addStatusStacks(boss, STATUS_CORRODE, 3).updatedUnit;
+    boss = addStatusStacks(boss, STATUS_ECHO, 2).updatedUnit;
+    boss = addStatusStacks(boss, STATUS_SEAL, 2).updatedUnit;
+    boss = addStatusStacks(boss, STATUS_CHARGE_LOCK, 1).updatedUnit;
+    boss = addStatusStacks(boss, STATUS_EMBER, 1).updatedUnit;
+
+    const init = createInitialBossBattleState(5, 'enc_f5_elite_warden_brazier', boss)!;
+    const p1Charging = advanceBossTurnEnd({ bossState: init, enemies: [boss, escort!], battleTurn: 1 });
+
+    // P1 -> P2 transition while charging carries & upgrades charge from P1 Metal -> P2 Fire!
+    const p2 = applyBossPhaseTransitionIfNeeded({
+      bossState: deepFreeze(p1Charging.bossState),
+      enemies: deepFreeze([{ ...p1Charging.enemies[0]!, hp: 49, shield: 6 }, escort!]),
+      floor: 5,
+      content: CONTENT_PACK,
+      nextUidSeed: () => 0x000b5a21,
+      preserveVulnerableStacks: 1,
+    });
+    expect(p2.transitioned).toBe(true);
+    expect(p2.summonedSpeciesId).toBe('ember_candle');
+    expect(p2.bossState.phase).toBe(2);
+    expect(p2.bossState.maxPhases).toBe(3);
+    expect(p2.bossState.summonCount).toBe(1);
+    expect(p2.enemies).toHaveLength(3);
+
+    const p2Boss = p2.enemies[0]!;
+    expect(p2Boss.element).toBe('fire');
+    expect(p2Boss.shield).toBe(40);
+    expect(p2Boss.spd).toBe(15); // 8 + 7
+    expect(p2Boss.def).toBe(17); // 7 + 10
+    expect(p2Boss.weakness).toBe(2);
+    expect(getStatusStacks(p2Boss, STATUS_EMBER)).toBe(2); // 1 + 1
+    expect(getStatusStacks(p2Boss, STATUS_VULNERABLE)).toBe(1);
+    expect(getStatusStacks(p2Boss, STATUS_CORRODE)).toBe(0);
+    expect(getStatusStacks(p2Boss, STATUS_ECHO)).toBe(0);
+    expect(getStatusStacks(p2Boss, STATUS_SEAL)).toBe(0);
+    expect(getStatusStacks(p2Boss, STATUS_CHARGE_LOCK)).toBe(0);
+
+    // Summoned ember_candle scaleBp = floor((6100 * 5400 + 5000) / 10000) = 3294
+    const candle = p2.enemies[2]!;
+    expect(candle).toMatchObject({
+      uid: 'enemy_summon_1_000b5a21',
+      speciesId: 'ember_candle',
+      element: 'fire',
+      row: 'back',
+      powerScaleBp: 3294,
+      maxHp: 28,
+      atk: 6,
+      def: 3,
+      spd: 10,
+      shield: 0,
+    });
+    expect(p2.events).toEqual([
+      {
+        type: 'boss_phase_changed',
+        bossUid: boss.uid,
+        archetypeId: 'f5_warden_brazier',
+        fromPhase: 1,
+        toPhase: 2,
+        shieldGained: 34,
+        spdDelta: 7,
+      },
+      {
+        type: 'boss_element_shifted',
+        bossUid: boss.uid,
+        fromElement: 'metal',
+        toElement: 'fire',
+        phase: 2,
+      },
+      {
+        type: 'boss_summoned',
+        bossUid: boss.uid,
+        summonedUid: 'enemy_summon_1_000b5a21',
+        speciesId: 'ember_candle',
+        row: 'back',
+        scaleBp: 3294,
+      },
+    ]);
+    expect(p2.bossState.charge).toEqual({
+      ultimateId: 'brazier_cataclysm',
+      element: 'fire',
+      targetRow: 'all',
+      basePower: 280,
+      pierceShield: true,
+      remainingTurns: 2,
+      totalTurns: 2,
+      interruptKinds: ['counter_element', 'min_weakness', 'charge_lock'],
+      interruptMinWeakness: 2,
+      backlashDamageBp: 1200,
+      backlashWeakness: 2,
+      backlashVulnerable: 2,
+      applyVulnerable: 2,
+      applySelfEmber: 2,
+    });
+
+    // P2 rejects shield_break; accepts min_weakness >= 2 with 1200bp backlash (floor(76 * 1200 / 10000) = 9) & +2 vulnerable.
+    expect(
+      evaluateBossChargeInterrupt({
+        bossState: p2.bossState,
+        enemies: [{ ...p2Boss, shield: 0 }, escort!, candle],
+        bossShieldBrokenThisAction: true,
+        counterElementHitThisAction: false,
+        weaknessAppliedThisAction: false,
+        chargeLockAppliedThisAction: false,
+      }).interrupted,
+    ).toBe(false);
+    const p2ByWeak = evaluateBossChargeInterrupt({
+      bossState: p2.bossState,
+      enemies: [{ ...p2Boss, weakness: 2 }, escort!, candle],
+      bossShieldBrokenThisAction: false,
+      counterElementHitThisAction: false,
+      weaknessAppliedThisAction: true,
+    });
+    expect(p2ByWeak.interrupted).toBe(true);
+    expect(p2ByWeak.events[0]).toMatchObject({
+      reason: 'min_weakness',
+      selfDamage: 9,
+      weaknessApplied: 2,
+      vulnerableApplied: 2,
+      phase: 2,
+    });
+
+    // P2 -> P3 transition at 30% HP (22) cleanses STATUS_ECHO and carries & upgrades charge from P2 Fire -> P3 Earth (NO interruptMinWeakness, NO summon!).
+    const p2BossWithEcho = addStatusStacks({ ...p2Boss, hp: 22, shield: 4 }, STATUS_ECHO, 3).updatedUnit;
+    let p3SeedCalls = 0;
+    const p3 = applyBossPhaseTransitionIfNeeded({
+      bossState: deepFreeze(p2.bossState),
+      enemies: deepFreeze([p2BossWithEcho, escort!, candle]),
+      floor: 5,
+      content: CONTENT_PACK,
+      nextUidSeed: () => {
+        p3SeedCalls += 1;
+        return 0xdeadbeef;
+      },
+      preserveVulnerableStacks: 2,
+    });
+    expect(p3.transitioned).toBe(true);
+    expect(p3.summonedSpeciesId).toBeNull();
+    expect(p3SeedCalls).toBe(0);
+    expect(p3.enemies).toHaveLength(3); // no new add summoned
+    expect(p3.bossState.phase).toBe(3);
+    expect(p3.bossState.summonCount).toBe(1);
+
+    const p3Boss = p3.enemies[0]!;
+    expect(p3Boss.element).toBe('earth');
+    expect(p3Boss.shield).toBe(36);
+    expect(p3Boss.spd).toBe(17); // 15 + 2
+    expect(p3Boss.def).toBe(35); // 17 + 18
+    expect(getStatusStacks(p3Boss, STATUS_EMBER)).toBe(4); // 2 + 2
+    expect(getStatusStacks(p3Boss, STATUS_VULNERABLE)).toBe(2);
+    expect(getStatusStacks(p3Boss, STATUS_ECHO)).toBe(0);
+    expect(p3.events).toEqual([
+      {
+        type: 'boss_phase_changed',
+        bossUid: boss.uid,
+        archetypeId: 'f5_warden_brazier',
+        fromPhase: 2,
+        toPhase: 3,
+        shieldGained: 32,
+        spdDelta: 2,
+      },
+      {
+        type: 'boss_element_shifted',
+        bossUid: boss.uid,
+        fromElement: 'fire',
+        toElement: 'earth',
+        phase: 3,
+      },
+    ]);
+    expect(p3.bossState.charge).toEqual({
+      ultimateId: 'brazier_cataclysm',
+      element: 'earth',
+      targetRow: 'all',
+      basePower: 360,
+      pierceShield: true,
+      remainingTurns: 2,
+      totalTurns: 2,
+      interruptKinds: ['counter_element', 'shield_break', 'charge_lock'],
+      backlashDamageBp: 1000,
+      backlashWeakness: 2,
+      backlashVulnerable: 2,
+      applyVulnerable: 2,
+      applySelfEmber: 2,
+    });
+    expect('interruptMinWeakness' in p3.bossState.charge!).toBe(false);
+
+    // P3 cadence tightens to every 2 turns with 90 refresh shield.
+    const p3Cleared: BossBattleState = { ...p3.bossState, charge: null, turnsSinceCharge: 0 };
+    const p3t1 = advanceBossTurnEnd({
+      bossState: p3Cleared,
+      enemies: [{ ...p3Boss, shield: 4 }, escort!, candle],
+      battleTurn: 5,
+    });
+    expect(p3t1.bossState.charge).toBeNull();
+    expect(p3t1.bossState.turnsSinceCharge).toBe(1);
+    const p3t2 = advanceBossTurnEnd({ bossState: p3t1.bossState, enemies: p3t1.enemies, battleTurn: 6 });
+    expect(p3t2.enemies[0]!.shield).toBe(90);
+    expect(p3t2.bossState.charge).toMatchObject({
+      ultimateId: 'brazier_cataclysm',
+      element: 'earth',
+      basePower: 360,
+      pierceShield: true,
+      remainingTurns: 2,
+      totalTurns: 2,
+    });
+    expect(p3t2.events[0]).toMatchObject({ type: 'boss_charge_started', shieldGained: 86 });
+
+    // P3 backlash (1000 bp = 7 dmg) can kill boss when hp <= 7; repeat transition in P3 is a no-op!
+    const lethalP3 = evaluateBossChargeInterrupt({
+      bossState: p3t2.bossState,
+      enemies: [{ ...p3t2.enemies[0]!, hp: 5, shield: 0 }, escort!, candle],
+      bossShieldBrokenThisAction: true,
+      counterElementHitThisAction: false,
+    });
+    expect(lethalP3.interrupted).toBe(true);
+    expect(lethalP3.selfDamage).toBe(5);
+    expect(lethalP3.enemies[0]!.hp).toBe(0);
+    expect(lethalP3.events[0]).toMatchObject({ phase: 3, selfDamage: 5 });
+    expect(
+      applyBossPhaseTransitionIfNeeded({
+        bossState: p3.bossState,
+        enemies: [{ ...p3Boss, hp: 5 }, escort!, candle],
+        floor: 5,
+        content: CONTENT_PACK,
+        nextUidSeed: () => 0x1,
+      }).transitioned,
+    ).toBe(false);
+
+    // Verify resolveBossUltimateExecution carries exact phase (1 | 2 | 3) & targetRow ('all') across all 3 phases!
+    const testParty: readonly CreatureInstance[] = [
+      createPartyMemberFromPack('seal_vermilion', 'ally_0', 'front'),
+      createPartyMemberFromPack('echo_well', 'ally_1', 'back'),
+      createPartyMemberFromPack('corrode_thorn', 'ally_2', 'back'),
+    ];
+    for (const [phase, expectedElement, state, stateEnemies] of [
+      [1, 'metal', { ...p1Charging.bossState, charge: { ...p1Charging.bossState.charge!, remainingTurns: 1 } }, p1Charging.enemies],
+      [2, 'fire', { ...p2.bossState, charge: { ...p2.bossState.charge!, remainingTurns: 1 } }, p2.enemies],
+      [3, 'earth', { ...p3.bossState, charge: { ...p3.bossState.charge!, remainingTurns: 1 } }, p3.enemies],
+    ] as const) {
+      const ult = resolveBossUltimateExecution({
+        bossState: state,
+        enemies: stateEnemies,
+        partyMembers: testParty,
+        activeIndex: 0,
+        defenseBp: BP_UNIT,
+      });
+      const unleashed = ult.events.find((ev) => ev.type === 'boss_ultimate_unleashed');
+      expect(unleashed).toEqual(
+        expect.objectContaining({
+          type: 'boss_ultimate_unleashed',
+          bossUid: boss.uid,
+          ultimateId: 'brazier_cataclysm',
+          element: expectedElement,
+          phase,
+          targetRow: 'all',
+          targetsHit: 3,
+        }),
+      );
+      assertAllNumbersAreSafeIntegers(ult, `brazierUltP${String(phase)}`);
+      assertNoCjkStrings(ult.events, `brazierUltP${String(phase)}Events`);
+    }
+
+    assertAllNumbersAreSafeIntegers(p2, 'brazierP2');
+    assertAllNumbersAreSafeIntegers(p3, 'brazierP3');
+    assertNoCjkStrings(p2.events, 'brazierP2Events');
+    assertNoCjkStrings(p3.events, 'brazierP3Events');
   });
 });
 
