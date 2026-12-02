@@ -1992,7 +1992,7 @@ function resolveSpeedOrderedBattleTurn(
   nextTick: number,
   content?: ContentPack,
 ): RunState {
-  const compactedTurn = compactSparseParty(state.party.members, state.party.activeIndex, playerAction.kind === 'switch_active' ? playerAction.toIndex : undefined);
+  const compactedTurn = compactSparseParty(state.party.members, state.party.activeIndex, playerAction.kind === 'switch_active' ? playerAction.toIndex : playerAction.kind === 'attempt_pact' && playerAction.replaceSlotIndex !== undefined && playerAction.replaceSlotIndex >= 0 ? playerAction.replaceSlotIndex : undefined);
   let partyMembers: readonly CreatureInstance[] = compactedTurn.members, activeIndex = compactedTurn.activeIndex;
   const compactedEnemies = compactSparseEnemies(battle.enemies, playerAction.kind === 'switch_active' ? undefined : playerAction.targetIdx); let enemies: readonly CreatureInstance[] = compactedEnemies.enemies;
   let rngState: RngState = state.rngState;
@@ -2814,7 +2814,7 @@ function resolveSpeedOrderedBattleTurn(
             partyMembers,
             activeIndex,
             target,
-            playerAction.replaceSlotIndex,
+            playerAction.replaceSlotIndex === -1 ? -1 : playerAction.replaceSlotIndex !== undefined ? (compactedTurn.targetIndex >= 0 ? compactedTurn.targetIndex : undefined) : undefined,
             content,
           );
           if (replaceIdx >= 0 && replaceIdx < partyMembers.length) {

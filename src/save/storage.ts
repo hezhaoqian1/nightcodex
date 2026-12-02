@@ -27,6 +27,7 @@ import {
   type Element,
   type EliteTrialKind,
   type EliteTrialRewardKind,
+  type FloorEncounterEntry,
   type FloorRuleId,
   type FloorThemeRuntimeState,
   type PactConditionDef,
@@ -1115,6 +1116,246 @@ const KNOWN_AFFIXES_BY_ID: ReadonlyMap<string, AffixDef> = new Map(
 const KNOWN_SKILLS_BY_ID: ReadonlyMap<string, SkillDef> = new Map(
   CONTENT_PACK.skills.map((s) => [s.id, s]),
 );
+const MAX_ENCOUNTER_ENTRY_WEIGHT_SAVE = 200;
+
+function clampEncounterEntryWeightForSave(weight: number): number {
+  if (!Number.isFinite(weight) || weight <= 0) {
+    return 0;
+  }
+  return Math.max(1, Math.min(MAX_ENCOUNTER_ENTRY_WEIGHT_SAVE, Math.floor(weight)));
+}
+
+function resolveContentPackEffectiveEncounterFloorForSave(
+  floorIndex: number,
+  tierFilter?: string,
+): number {
+  let maxEncounterFloor = -Infinity;
+  for (const entry of CONTENT_PACK.encounters) {
+    if (tierFilter !== undefined && entry.tier !== tierFilter) {
+      continue;
+    }
+    const speciesId = entry.speciesId.trim();
+    if (
+      speciesId.length === 0 ||
+      !Number.isFinite(entry.weight) ||
+      entry.weight <= 0 ||
+      !Number.isFinite(entry.floorMin) ||
+      !Number.isFinite(entry.floorMax)
+    ) {
+      continue;
+    }
+    if (floorIndex >= entry.floorMin && floorIndex <= entry.floorMax) {
+      return floorIndex;
+    }
+    if (entry.floorMax > maxEncounterFloor) {
+      maxEncounterFloor = entry.floorMax;
+    }
+  }
+  return Number.isFinite(maxEncounterFloor)
+    ? Math.min(floorIndex, maxEncounterFloor)
+    : floorIndex;
+}
+
+function hashEncounterSelectionUint32ForSave(
+  seed: number,
+  floor: number,
+  encounterId: string,
+  tier: string,
+): number {
+  let h = 0x811c9dc5;
+  const mixUint32 = (value: number): void => {
+    const u = value >>> 0;
+    h = Math.imul(h ^ (u & 0xff), 0x01000193) >>> 0;
+    h = Math.imul(h ^ ((u >>> 8) & 0xff), 0x01000193) >>> 0;
+    h = Math.imul(h ^ ((u >>> 16) & 0xff), 0x01000193) >>> 0;
+    h = Math.imul(h ^ ((u >>> 24) & 0xff), 0x01000193) >>> 0;
+  };
+  const mixString = (text: string): void => {
+    mixUint32(text.length);
+    for (let i = 0; i < text.length; i += 1) {
+      const code = text.charCodeAt(i);
+      h = Math.imul(h ^ (code & 0xff), 0x01000193) >>> 0;
+      h = Math.imul(h ^ ((code >>> 8) & 0xff), 0x01000193) >>> 0;
+    }
+  };
+  mixUint32(Number.isFinite(seed) ? (seed | 0) >>> 0 : 0);
+  mixUint32(Number.isFinite(floor) ? (floor | 0) >>> 0 : 0);
+  mixString(encounterId);
+  mixString(tier);
+  h ^= h >>> 16;
+  h = Math.imul(h, 0x85ebca6b) >>> 0;
+  h ^= h >>> 13;
+  h = Math.imul(h, 0xc2b2ae35) >>> 0;
+  h ^= h >>> 16;
+  return h >>> 0;
+}
+
+function encounterEntryCanonicalKeyForSave(entry: FloorEncounterEntry): string {
+  const slotsKey =
+    entry.enemySlots !== undefined && entry.enemySlots.length > 0
+      ? entry.enemySlots
+          .map(
+            (slot) =>
+              `${slot.speciesId.trim()}:${slot.row}:${String(Math.floor(slot.levelScaleBp ?? 0))}:${String(Math.floor(slot.extraShield ?? 0))}`,
+          )
+          .join(',')
+      : '';
+  const floorMinKey = String(Math.max(0, Math.floor(entry.floorMin))).padStart(6, '0');
+  const floorMaxKey = String(Math.max(0, Math.floor(entry.floorMax))).padStart(6, '0');
+  const weightKey = String(clampEncounterEntryWeightForSave(entry.weight)).padStart(6, '0');
+  const allowEvadeKey = entry.allowEvade === false ? '0' : '1';
+  return [
+    floorMinKey,
+    floorMaxKey,
+    entry.speciesId.trim(),
+    entry.tier,
+    entry.encounterId?.trim() ?? '',
+    slotsKey,
+    entry.partnerSpeciesId?.trim() ?? '',
+    weightKey,
+    allowEvadeKey,
+  ].join('\u0000');
+}
+
+function pickWeightedEncounterEntryForSave(
+  entries: readonly FloorEncounterEntry[],
+  seed: number,
+  floor: number,
+  encounterId: string,
+  tier: string,
+): FloorEncounterEntry | undefined {
+  if (entries.length === 0) {
+    return undefined;
+  }
+  const weighted: Array<{
+    readonly entry: FloorEncounterEntry;
+    readonly weight: number;
+    readonly key: string;
+  }> = [];
+  let totalWeight = 0;
+  for (const entry of entries) {
+    const weight = clampEncounterEntryWeightForSave(entry.weight);
+    if (weight <= 0) {
+      continue;
+    }
+    weighted.push({ entry, weight, key: encounterEntryCanonicalKeyForSave(entry) });
+    totalWeight += weight;
+  }
+  if (weighted.length === 0 || totalWeight <= 0) {
+    return undefined;
+  }
+  if (weighted.length === 1) {
+    return weighted[0]!.entry;
+  }
+  weighted.sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
+  const roll = hashEncounterSelectionUint32ForSave(seed, floor, encounterId, tier) % totalWeight;
+  let cumulative = 0;
+  for (const item of weighted) {
+    cumulative += item.weight;
+    if (roll < cumulative) {
+      return item.entry;
+    }
+  }
+  return weighted[weighted.length - 1]!.entry;
+}
+
+function speciesMultisetKey(speciesIds: readonly string[]): string {
+  return [...speciesIds]
+    .map((id) => id.trim())
+    .sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))
+    .join('\u0000');
+}
+
+/**
+ * Mirrors `src/sim/index.ts` (`resolveEncounterWithSlots` / `enterBattle`) against `CONTENT_PACK`
+ * to determine whether a regular map battle MUST carry `allowEvade: false`.
+ */
+function doesContentPackEncounterRequireNoEvade(
+  floor: number,
+  seed: number,
+  encounter: { readonly id: string; readonly speciesId: string; readonly tier: string },
+  enemies: readonly { readonly uid: string; readonly speciesId: string }[],
+): boolean {
+  const leadSpeciesId = encounter.speciesId.trim();
+  const effectiveFloor = resolveContentPackEffectiveEncounterFloorForSave(floor);
+  const activeWithSlots = CONTENT_PACK.encounters.filter(
+    (entry) =>
+      entry.floorMin <= effectiveFloor &&
+      effectiveFloor <= entry.floorMax &&
+      entry.speciesId.trim() === leadSpeciesId &&
+      clampEncounterEntryWeightForSave(entry.weight) > 0 &&
+      entry.enemySlots !== undefined &&
+      entry.enemySlots.length > 0,
+  );
+
+  let matchedTier = encounter.tier;
+  let matchingEntries = activeWithSlots.filter((entry) => entry.tier === encounter.tier);
+  if (matchingEntries.length === 0 && encounter.tier === 'boss') {
+    const eliteFallback = activeWithSlots.filter((entry) => entry.tier === 'elite');
+    if (eliteFallback.length > 0) {
+      matchedTier = 'elite';
+      matchingEntries = eliteFallback;
+    } else {
+      const clampedBossFloor = resolveContentPackEffectiveEncounterFloorForSave(floor, 'boss');
+      if (clampedBossFloor !== effectiveFloor) {
+        const clampedBossEntries = CONTENT_PACK.encounters.filter(
+          (entry) =>
+            entry.tier === 'boss' &&
+            entry.floorMin <= clampedBossFloor &&
+            clampedBossFloor <= entry.floorMax &&
+            entry.speciesId.trim() === leadSpeciesId &&
+            clampEncounterEntryWeightForSave(entry.weight) > 0 &&
+            entry.enemySlots !== undefined &&
+            entry.enemySlots.length > 0,
+        );
+        if (clampedBossEntries.length > 0) {
+          matchedTier = 'boss';
+          matchingEntries = clampedBossEntries;
+        }
+      }
+      if (matchingEntries.length === 0) {
+        const commonFallback = activeWithSlots.filter((entry) => entry.tier === 'common');
+        if (commonFallback.length > 0) {
+          matchedTier = 'common';
+          matchingEntries = commonFallback;
+        }
+      }
+    }
+  }
+
+  if (matchingEntries.length === 0) {
+    return false;
+  }
+  if (matchingEntries.every((entry) => entry.allowEvade === false)) {
+    return true;
+  }
+  if (!matchingEntries.some((entry) => entry.allowEvade === false)) {
+    return false;
+  }
+
+  // Mixed pool (e.g. Floor 5 common species appearing in both pure-F5 `allowEvade: false` and F4..5 evadable entries):
+  // verify both the spawned non-summon enemy slots and the deterministic `(seed, floor, encounterId, tier)` selection.
+  const nonSummonEnemyKey = speciesMultisetKey(
+    enemies.filter((e) => !e.uid.startsWith('enemy_summon_')).map((e) => e.speciesId),
+  );
+  const slotMatched = matchingEntries.filter(
+    (entry) =>
+      entry.enemySlots !== undefined &&
+      speciesMultisetKey(entry.enemySlots.map((slot) => slot.speciesId)) === nonSummonEnemyKey,
+  );
+  if (slotMatched.length > 0 && slotMatched.every((entry) => entry.allowEvade === false)) {
+    return true;
+  }
+
+  const deterministicEntry = pickWeightedEncounterEntryForSave(
+    matchingEntries,
+    seed,
+    floor,
+    encounter.id,
+    matchedTier,
+  );
+  return deterministicEntry?.allowEvade === false;
+}
 const KNOWN_NON_STANDARD_DIFFICULTY_IDS: ReadonlySet<string> = new Set(
   resolvePackDifficulties(CONTENT_PACK)
     .map((d) => d.id)
@@ -3936,6 +4177,7 @@ function isValidRunStateShape(
     const rawBattleEliteTrialRewardKind = battle['eliteTrialRewardKind'];
     const encList = dungeon['encounters'] as readonly {
       readonly id: string;
+      readonly speciesId: string;
       readonly resolved: boolean;
       readonly tier: string;
     }[];
@@ -3967,6 +4209,17 @@ function isValidRunStateShape(
         matchedEnc === undefined ||
         matchedEnc.resolved ||
         battle['isBoss'] !== (matchedEnc.tier === 'boss')
+      ) {
+        return false;
+      }
+      if (
+        battle['allowEvade'] !== false &&
+        doesContentPackEncounterRequireNoEvade(
+          battleFloor,
+          value['seed'] as number,
+          matchedEnc,
+          validatedEnemies,
+        )
       ) {
         return false;
       }
@@ -5665,6 +5918,18 @@ function isValidRunStateShape(
   let sameTurnAmbushRewardOfferedIdx = -1;
   for (let evIdx = 0; evIdx < rawLastEvents.length; evIdx += 1) {
     const ev = rawLastEvents[evIdx]!;
+    if (
+      ev['type'] === 'action_ignored' &&
+      ev['inputType'] === 'flee' &&
+      ev['reason'] === 'cannot_flee_encounter' &&
+      (phase !== 'battle' ||
+        !isPlainRecord(battle) ||
+        battle['allowEvade'] !== false ||
+        battle['isBoss'] !== false ||
+        validatedBattleEliteTrial !== undefined)
+    ) {
+      return false;
+    }
     if (
       ev['type'] === 'boss_defeated' &&
       typeof ev['bossUid'] === 'string' &&
