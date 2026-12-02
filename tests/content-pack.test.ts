@@ -3110,8 +3110,10 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     expect(parityDoc, 'docs/PARITY.md must not retain stale 03a858a72b4cc3bb Part 1 hash').not.toContain('03a858a72b4cc3bb');
     expect(parityDoc, 'docs/PARITY.md must not retain stale 126 遭遇 references').not.toContain('126 遭遇');
     expect(parityDoc, 'docs/PARITY.md must not retain stale 4c447a5cab3d3034 Part 1 hash').not.toContain('4c447a5cab3d3034');
-    expect(parityDoc, 'docs/PARITY.md must cite current 678/678 Part 1 frame count').toContain('678/678');
-    expect(parityDoc, 'docs/PARITY.md must cite current 32be0282d89cd16e Part 1 hash').toContain('32be0282d89cd16e');
+    expect(parityDoc, 'docs/PARITY.md must not retain stale 678/678 Part 1 frame count').not.toContain('678/678');
+    expect(parityDoc, 'docs/PARITY.md must not retain stale 32be0282d89cd16e Part 1 hash').not.toContain('32be0282d89cd16e');
+    expect(parityDoc, 'docs/PARITY.md must cite current 675/675 Part 1 frame count').toContain('675/675');
+    expect(parityDoc, 'docs/PARITY.md must cite current b778c72b37482dad Part 1 hash').toContain('b778c72b37482dad');
 
     const unlocksDoc = readFileSync(resolve(process.cwd(), 'docs/UNLOCKS.md'), 'utf8');
     expect(
@@ -3563,8 +3565,8 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     // Decoupled from live-runtime bench200.reportHash so cross-team src/sim/** & src/sim/boss/**
     // upgrades (e.g. dev-boss@b464453, mon-core@80152ad) are not blocked by historical bench hashes;
     // verbatim doc-to-doc hash sync across docs/BALANCE.md and docs/PARITY.md remains enforced below.
-    expect(balanceDoc).toContain('c862c448');
-    expect(parityDoc).toContain('c862c448');
+    expect(balanceDoc).toContain('e29aae47');
+    expect(parityDoc).toContain('e29aae47');
     expect(parityDoc).toContain(`${String(CODEX_DATASET.encounters.length)} 遭遇`);
     for (const docText of [codexDoc, balanceDoc, parityDoc]) {
       expect(docText).not.toContain('file:///');
@@ -3641,7 +3643,7 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     // 4. Synced verbatim 72-species/108-relic/96-affix/144-encounter hashes in PARITY.md & BALANCE.md and zero file:/// links
     const parityDoc = readFileSync(resolve(process.cwd(), 'docs/PARITY.md'), 'utf8');
     const balanceDoc = readFileSync(resolve(process.cwd(), 'docs/BALANCE.md'), 'utf8');
-    for (const hash of ['32be0282d89cd16e', '253a4a01b3122e4e', 'c862c448', 'f8c68c4f', '7daae412e99ba178', '1305ca6aee7aadc6', '615708f175822fb5'] as const) {
+    for (const hash of ['b778c72b37482dad', '253a4a01b3122e4e', 'e29aae47', '6bf7ecd2', 'cab6a711d3cf10b9', '042d1b4de87bf27f', '7cb9f7e36dbc1651'] as const) {
       expect(parityDoc, `docs/PARITY.md must cite verbatim stacked hash ${hash}`).toContain(hash);
       expect(balanceDoc, `docs/BALANCE.md must cite verbatim stacked hash ${hash}`).toContain(hash);
     }
@@ -3700,8 +3702,8 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
       ).toBe(enc.weight);
       expect(balanceDoc, `docs/BALANCE.md §11.37 must document ${enc.id}`).toContain(`\`${enc.id}\``);
     }
-    expect(balanceDoc).toContain('f8c68c4f');
-    expect(parityDoc).toContain('f8c68c4f');
+    expect(balanceDoc).toContain('6bf7ecd2');
+    expect(parityDoc).toContain('6bf7ecd2');
     expect(parityDoc).toContain('144 遭遇');
     expect(unlocksDoc).toContain('144 遭遇');
     expect(unlocksDoc).toContain('108 遗物');
@@ -4246,5 +4248,38 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
       }
     }
     expect(claimErrors, 'All inline > / < numeric claims in docs/CODEX.md §18.1 must hold against src/data/relics.ts').toEqual([]);
+  });
+
+  // =========================================================================
+  // R39 #3 & #6(1)/(2): Vulnerable 4-stack cap disclosure, BALANCE.md stale stone_mirror fix & unlocks sync
+  // =========================================================================
+  it('[R39 #3][R39 #6] syncs relic_hanging_chime 4-stack vulnerable cap disclosure, removes stale BALANCE.md stone_mirror 0.94/0.97 copy, and syncs relic_hush_talisman unlock text', () => {
+    const codexDoc = readFileSync(resolve(process.cwd(), 'docs/CODEX.md'), 'utf8');
+    const balanceDoc = readFileSync(resolve(process.cwd(), 'docs/BALANCE.md'), 'utf8');
+    const unlocksDoc = readFileSync(resolve(process.cwd(), 'docs/UNLOCKS.md'), 'utf8');
+
+    const hangingChime = CODEX_DATASET.relics.find((r) => r.id === 'relic_hanging_chime')!;
+    const chimeRow = codexDoc.split(/\r?\n/).find((line) => line.startsWith('| `relic_hanging_chime` |')) ?? '';
+    expect(hangingChime.benefitText, 'relic_hanging_chime benefitText must disclose 4 层封顶易伤增幅').toContain('4 层封顶易伤增幅');
+    expect(chimeRow, 'docs/CODEX.md §18.1 relic_hanging_chime row must disclose 4 层封顶易伤增幅').toContain('4 层封顶易伤增幅');
+    expect(chimeRow, 'docs/CODEX.md §18.1 relic_hanging_chime row must sync live bonus').toContain(`+${String(hangingChime.benefit.value)}`);
+    expect(chimeRow, 'docs/CODEX.md §18.1 relic_hanging_chime row must sync live hostility drawback').toContain(`+${String(hangingChime.drawback.value)}`);
+
+    // R39 #6(2): Remove stale `relic_stone_mirror`（`0.94 / 0.97`） citation in docs/BALANCE.md
+    expect(balanceDoc, 'docs/BALANCE.md must not retain stale `relic_stone_mirror`（`0.94 / 0.97`） text').not.toContain(
+      '`relic_stone_mirror`（`0.94 / 0.97`）',
+    );
+
+    // R39 #3: Sync relic_hush_talisman heal_between_floors drawback percentage across relics.ts, unlocks.ts, and docs/UNLOCKS.md
+    const hush = CODEX_DATASET.relics.find((r) => r.id === 'relic_hush_talisman')!;
+    const hushPct = Math.round(Math.abs(hush.drawback.value) * 100);
+    const hushUnlockRule = CONTENT_PACK.unlockRules?.find((r) => r.id === 'relic_start_hush_talisman');
+    expect(hush.drawbackText, 'relic_hush_talisman drawbackText must match live floor-heal pct').toContain(`削减 ${String(hushPct)}%`);
+    expect(hushUnlockRule?.detail, 'src/data/unlocks.ts relic_start_hush_talisman must match live floor-heal pct').toContain(
+      `回血削减 ${String(hushPct)}%`,
+    );
+    expect(unlocksDoc, 'docs/UNLOCKS.md relic_start_hush_talisman row must match live floor-heal pct').toContain(
+      `过层休整回血 -${String(hushPct)}%`,
+    );
   });
 });

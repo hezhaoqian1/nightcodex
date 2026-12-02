@@ -309,7 +309,7 @@ export const SANCTUARY_UNLOCK_RULES: readonly UnlockRuleDef[] = [
     condition: { kind: 'codex_bound_count', count: 36 },
     title: '止息玉符',
     conditionLabel: '兽谱累计入谱 36 种夜兽（半谱里程碑）',
-    detail: '开局遗物（罕见·结契）：全队任意夜兽施加「虚弱」额外 +2 层，过层休整回血削减 11%。',
+    detail: '开局遗物（罕见·结契）：全队任意夜兽施加「虚弱」额外 +2 层，过层休整回血削减 9%。',
   },
   {
     id: 'starter_corrode_mire',
