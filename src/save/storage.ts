@@ -2118,32 +2118,43 @@ function isValidBossBattleStateForSave(
     firstThresholdBp !== undefined && safeMaxHp > 1
       ? Math.max(1, Math.floor((safeMaxHp * firstThresholdBp) / 10000))
       : null;
-  if (thresholdHp !== null) {
-    // At Turn 1 start, a registered boss can only have transitioned to Phase 2 if battle-entry
-    // hooks (e.g. `on_enter` passives) legitimately pushed it over the threshold and emitted a
-    // matching `boss_phase_changed` event (further validated against spec bounds in lastEvents).
-    if (battleTurn === 1 && phase > 1) {
-      if (phase > 2) {
-        return false;
-      }
-      const turn1Phase2Tr = spec.phaseTransitions?.[2];
-      const hasMatchingTurn1PhaseChange =
-        phase === 2 &&
-        (turn1Phase2Tr === undefined || bossEnemy.shield >= turn1Phase2Tr.shieldGain) &&
-        Array.isArray(rawLastEvents) &&
-        rawLastEvents.some(
-          (ev) =>
-            isPlainRecord(ev) &&
-            ev['type'] === 'boss_phase_changed' &&
-            ev['archetypeId'] === archetypeId &&
-            ev['bossUid'] === bossUid &&
-            ev['fromPhase'] === 1 &&
-            ev['toPhase'] === 2,
-        );
-      if (!hasMatchingTurn1PhaseChange) {
-        return false;
-      }
+  // At Turn 1 start, a registered boss can only have transitioned to Phase 2 if battle-entry
+  // hooks (e.g. `on_enter` passives) legitimately pushed it over the threshold and emitted a
+  // matching `boss_phase_changed` event — or if the player immediately followed that entry with a
+  // single non-advancing Turn-1 input (`flee` on boss or `action_ignored`) while all Phase-2 boss
+  // invariants (shield >= shieldGain, HP <= thresholdHp, stat deltas, summons, element) still hold.
+  if (battleTurn === 1 && phase > 1) {
+    if (phase !== 2) {
+      return false;
     }
+    const turn1Phase2Tr = spec.phaseTransitions?.[2];
+    if (turn1Phase2Tr !== undefined && bossEnemy.shield < turn1Phase2Tr.shieldGain) {
+      return false;
+    }
+    const hasMatchingTurn1PhaseChange =
+      Array.isArray(rawLastEvents) &&
+      rawLastEvents.some(
+        (ev) =>
+          isPlainRecord(ev) &&
+          ev['type'] === 'boss_phase_changed' &&
+          ev['archetypeId'] === archetypeId &&
+          ev['bossUid'] === bossUid &&
+          ev['fromPhase'] === 1 &&
+          ev['toPhase'] === 2,
+      );
+    const singleEv =
+      Array.isArray(rawLastEvents) && rawLastEvents.length === 1 ? rawLastEvents[0] : undefined;
+    const isTurn1NonAdvancingBossEvent =
+      isPlainRecord(singleEv) &&
+      ((singleEv['type'] === 'fled' &&
+        singleEv['succeeded'] === false &&
+        singleEv['hostilityDelta'] === 0) ||
+        singleEv['type'] === 'action_ignored');
+    if (!hasMatchingTurn1PhaseChange && !isTurn1NonAdvancingBossEvent) {
+      return false;
+    }
+  }
+  if (thresholdHp !== null) {
     if (phase < maxPhases && bossPacted === true) {
       return false;
     }
@@ -2203,20 +2214,9 @@ function isValidBossBattleStateForSave(
         return false;
       }
     } else if (battleTurn >= 3 && currentChargeSpec !== undefined) {
-      // After any resolved turn with living boss and charge===null, advanceBossTurnEnd ensures turnsSinceCharge < chargeCadenceTurns
-      // and turnsSinceCharge >= 1 (allowing 0 only if boss_ultimate_unleashed just reset the charge counter on this snapshot).
-      const justUnleashedUlt =
-        Array.isArray(rawLastEvents) &&
-        rawLastEvents.some(
-          (ev) =>
-            isPlainRecord(ev) &&
-            ev['type'] === 'boss_ultimate_unleashed' &&
-            ev['bossUid'] === bossUid,
-        );
-      if (
-        (!justUnleashedUlt && turnsSinceCharge < 1) ||
-        turnsSinceCharge >= currentChargeSpec.chargeCadenceTurns
-      ) {
+      // After any resolved turn with living boss and charge===null, advanceBossTurnEnd always increments
+      // turnsSinceCharge to >= 1 (including after boss_ultimate_unleashed) and keeps it < chargeCadenceTurns.
+      if (turnsSinceCharge < 1 || turnsSinceCharge >= currentChargeSpec.chargeCadenceTurns) {
         return false;
       }
     }
@@ -5989,25 +5989,6 @@ function isValidRunStateShape(
     activeBossSpec !== undefined
   ) {
     const activeBossEnemy = validatedBattleEnemies?.[0];
-    if (battle['turn'] === 1 && validatedBossState.phase > 1) {
-      const hasT1PhaseChangeEv = rawLastEvents.some(
-        (ev) =>
-          ev['type'] === 'boss_phase_changed' &&
-          ev['bossUid'] === validatedBossState.bossUid &&
-          ev['archetypeId'] === validatedBossState.archetypeId &&
-          ev['fromPhase'] === 1 &&
-          ev['toPhase'] === 2,
-      );
-      const expectedT1Tr = activeBossSpec.phaseTransitions?.[2];
-      if (
-        validatedBossState.phase !== 2 ||
-        !hasT1PhaseChangeEv ||
-        activeBossEnemy === undefined ||
-        (expectedT1Tr !== undefined && activeBossEnemy.shield < expectedT1Tr.shieldGain)
-      ) {
-        return false;
-      }
-    }
     if (activeBossEnemy !== undefined && activeBossEnemy.hp > 0) {
       let lastPhaseShieldEvIdx = -1;
       for (let i = rawLastEvents.length - 1; i >= 0; i -= 1) {
