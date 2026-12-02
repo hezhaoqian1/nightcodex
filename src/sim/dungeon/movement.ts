@@ -1237,8 +1237,9 @@ export function findPath(
 }
 
 const DEFAULT_FALLBACK_AGGRO_RADIUS = 6;
-const LEASH_AGGRO_BUFFER = 4;
-const MIN_LEASH_RADIUS = 10;
+const LEASH_AGGRO_BUFFER = 6;
+const MIN_LEASH_RADIUS = 12;
+const WALK_LEASH_BUFFER = 4;
 
 function computeLeashRadius(aggroRadius: number): number {
   const effAggroRadius =
@@ -1281,15 +1282,20 @@ function computeLeashRadius(aggroRadius: number): number {
  *     telegraph alert state without triggering same-turn enemy-initiated combat
  *     or stepping onto the player.
  *   - Already-`'chasing'` non-boss encounters (`enc.tier !== 'boss'`) check a
- *     distance leash (`leashRadius = Math.max(effAggroRadius + 4, 10)`, with
- *     non-finite/negative/missing `aggroRadius` falling back to `6`): if
- *     `dist > leashRadius` AND there is no unobstructed wall-free geometric
- *     sightline to `floor.playerPos` (lazily computed once via
- *     `computeVisible(..., floor.width + floor.height)`), the encounter
+ *     distance & walk-path leash (`leashRadius = Math.max(effAggroRadius + 6, 12)`,
+ *     `walkLeash = leashRadius + 4`, with non-finite/negative/missing
+ *     `aggroRadius` falling back to `6`): if `dist > leashRadius`, there is no
+ *     unobstructed wall-free geometric sightline to `floor.playerPos` (lazily
+ *     computed once via `computeVisible(..., floor.width + floor.height)`), AND
+ *     there is no static obstacle-safe walkable path (respecting walls, active
+ *     traps, and active static POIs while ignoring dynamic encounter positions
+ *     for array-order invariance) within `walkLeash` steps, the encounter
  *     de-aggros back to `'idle'` without moving. Encounters within
- *     `dist <= leashRadius` (including vault-alerted sentinels around corners),
- *     encounters with direct unobstructed sightline, newly awakened encounters
- *     on this turn, and boss encounters (`enc.tier === 'boss'`) continue chasing.
+ *     `dist <= leashRadius` (including vault-alerted sentinels around U-shaped
+ *     wall detours), encounters with direct unobstructed sightline, encounters
+ *     with a static walkable detour within `walkLeash` steps, newly awakened
+ *     encounters on this turn, and boss encounters (`enc.tier === 'boss'`)
+ *     continue chasing.
  *   - Remaining `'chasing'` encounters step 1 tile along the shortest
  *     4-directional BFS path toward `floor.playerPos`, treating other unresolved
  *     encounters, active traps (`triggered === false && disarmed === false`),
@@ -1396,6 +1402,44 @@ export function advanceEncounters(floor: DungeonFloor): AdvanceEncountersResult 
   let activeStaticPoiMask: Uint8Array | null = null;
   let activeStaticPoisChecked = false;
 
+  const ensureObstacleMasks = (): void => {
+    if (!activeTrapsChecked && Array.isArray(floorTraps)) {
+      activeTrapsChecked = true;
+      for (const trap of floorTraps) {
+        if (
+          isPlainObject(trap) &&
+          typeof trap.id === 'string' &&
+          trap.triggered === false &&
+          trap.disarmed === false &&
+          isIntegerPointInBounds(trap.pos, floor.width, floor.height)
+        ) {
+          if (activeTrapMask === null) {
+            activeTrapMask = new Uint8Array(floor.width * floor.height);
+          }
+          activeTrapMask[trap.pos.y * floor.width + trap.pos.x] = 1;
+        }
+      }
+    }
+
+    if (!activeStaticPoisChecked) {
+      activeStaticPoisChecked = true;
+      activeStaticPoiMask = markActiveStaticPois(floor, null, -1, -1);
+    }
+  };
+
+  const getStaticObstaclePathOptions = (): FindPathOptions | undefined => {
+    ensureObstacleMasks();
+    const avoidTraps = activeTrapMask !== null;
+    const avoidStaticPois = activeStaticPoiMask !== null;
+    if (!avoidTraps && !avoidStaticPois) {
+      return undefined;
+    }
+    return {
+      ...(avoidTraps ? { avoidTraps: true } : {}),
+      ...(avoidStaticPois ? { avoidStaticPois: true } : {}),
+    };
+  };
+
   for (let i = 0; i < nextEncounters.length; i++) {
     const enc = nextEncounters[i];
     if (
@@ -1426,9 +1470,13 @@ export function advanceEncounters(floor: DungeonFloor): AdvanceEncountersResult 
         continue;
       }
 
-      // Distance leash & LOS-loss de-aggro for already-chasing non-boss encounters:
-      // once the player opens separation beyond leashRadius AND breaks wall-free
-      // geometric sightline, the pursuer calms back to 'idle' without stepping.
+      let precomputedFallbackPath: readonly Point[] | null = null;
+
+      // Distance & walk-path leash + LOS-loss de-aggro for already-chasing
+      // non-boss encounters: once the player opens separation beyond
+      // leashRadius, breaks wall-free geometric sightline, AND no static
+      // obstacle-safe walkable path exists within walkLeash (ignoring dynamic
+      // encounter positions for array-order invariance), calm back to 'idle'.
       if (!wokeThisTurn && enc.tier !== 'boss') {
         const leashRadius = computeLeashRadius(enc.aggroRadius);
         if (dist > leashRadius) {
@@ -1443,58 +1491,62 @@ export function advanceEncounters(floor: DungeonFloor): AdvanceEncountersResult 
           }
           const encIdx = enc.pos.y * floor.width + enc.pos.x;
           if (fullLos[encIdx] !== true) {
-            nextEncounters[i] = { ...enc, aiState: 'idle' };
-            changed = true;
-            continue;
-          }
-        }
-      }
-
-      if (!activeTrapsChecked && Array.isArray(floorTraps)) {
-        activeTrapsChecked = true;
-        for (const trap of floorTraps) {
-          if (
-            isPlainObject(trap) &&
-            typeof trap.id === 'string' &&
-            trap.triggered === false &&
-            trap.disarmed === false &&
-            isIntegerPointInBounds(trap.pos, floor.width, floor.height)
-          ) {
-            if (activeTrapMask === null) {
-              activeTrapMask = new Uint8Array(floor.width * floor.height);
+            const leashPath = findPath(
+              floor,
+              enc.pos,
+              floor.playerPos,
+              getStaticObstaclePathOptions(),
+            );
+            const walkLeash = leashRadius + WALK_LEASH_BUFFER;
+            if (leashPath === null || leashPath.length - 1 > walkLeash) {
+              nextEncounters[i] = { ...enc, aiState: 'idle' };
+              changed = true;
+              continue;
             }
-            activeTrapMask[trap.pos.y * floor.width + trap.pos.x] = 1;
+            precomputedFallbackPath = leashPath;
           }
         }
       }
 
-      if (!activeStaticPoisChecked) {
-        activeStaticPoisChecked = true;
-        activeStaticPoiMask = markActiveStaticPois(floor, null, -1, -1);
-      }
-
+      const fallbackOptions = getStaticObstaclePathOptions();
       const workingFloor: DungeonFloor = {
         ...floor,
         encounters: nextEncounters,
       };
-      const avoidTraps = activeTrapMask !== null;
-      const avoidStaticPois = activeStaticPoiMask !== null;
       const primaryOptions: FindPathOptions = {
         avoidEncounters: true,
         ignoreEncounterId: enc.id,
-        ...(avoidTraps ? { avoidTraps: true } : {}),
-        ...(avoidStaticPois ? { avoidStaticPois: true } : {}),
+        ...(fallbackOptions ?? {}),
       };
-      const fallbackOptions: FindPathOptions | undefined =
-        avoidTraps || avoidStaticPois
-          ? {
-              ...(avoidTraps ? { avoidTraps: true } : {}),
-              ...(avoidStaticPois ? { avoidStaticPois: true } : {}),
-            }
-          : undefined;
-      const path =
-        findPath(workingFloor, enc.pos, floor.playerPos, primaryOptions) ??
-        findPath(workingFloor, enc.pos, floor.playerPos, fallbackOptions);
+
+      let path: readonly Point[] | null;
+      if (precomputedFallbackPath !== null) {
+        // Reuse the static obstacle-safe path directly when no other unresolved
+        // encounter sits along it (identical BFS result, zero extra BFS);
+        // otherwise try routing around other encounters first and fall back.
+        const blockedByOtherEncounter = precomputedFallbackPath.some(
+          (step, stepIdx) =>
+            stepIdx > 0 &&
+            nextEncounters.some(
+              (other) =>
+                isPlainObject(other) &&
+                typeof other.id === 'string' &&
+                other.resolved === false &&
+                other.id !== enc.id &&
+                isIntegerPointInBounds(other.pos, floor.width, floor.height) &&
+                other.pos.x === step.x &&
+                other.pos.y === step.y,
+            ),
+        );
+        path = blockedByOtherEncounter
+          ? (findPath(workingFloor, enc.pos, floor.playerPos, primaryOptions) ??
+            precomputedFallbackPath)
+          : precomputedFallbackPath;
+      } else {
+        path =
+          findPath(workingFloor, enc.pos, floor.playerPos, primaryOptions) ??
+          findPath(workingFloor, enc.pos, floor.playerPos, fallbackOptions);
+      }
 
       const nextStep = path !== null && path.length >= 2 ? path[1] : undefined;
       if (
