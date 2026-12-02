@@ -3636,7 +3636,7 @@ export function mountHud(
               : `[P] 结契 ${chance}%`;
         const pactTooltip = canPact
           ? isPartyFull
-            ? `按 [P] 对「${binding.targetName}」尝试结契（当前成功率 ${chance}%；满编按 [P] 选替换席位，按 [Shift+P] 直接仅入谱（跳过换位弹窗））`
+            ? `按 [P] 对「${binding.targetName}」尝试结契（当前成功率 ${chance}%；满编按 [P] 选替换槽位，按 [Shift+P] 直接仅入谱（跳过换位弹窗））`
             : `按 [P] 对「${binding.targetName}」尝试结契（当前成功率 ${chance}%）`
           : attemptsExhausted
             ? '本战结契次数已耗尽，无法再次尝试结契'
