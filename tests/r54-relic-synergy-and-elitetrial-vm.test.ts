@@ -971,6 +971,7 @@ describe('R54-A Item 1: Relic Synergy ViewModel parity, localized metadata, sort
     // Also test battleReward offer: 3->4 already maxed, duplicate already-owned relic dedupe, and no-canonical-tag relic
     const battleRewardState: RunState = deepFreeze({
       ...base,
+      battleRewardMode: true,
       relics: state.relics,
       pendingBattleReward: {
         encounterId: 'enc_elite_syn',

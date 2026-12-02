@@ -170,10 +170,21 @@ export function mountPactReplaceModal(
   titleRow.appendChild(titleEl);
   titleRow.appendChild(targetMetaBadge);
 
-  const subtitleEl = createEl(
-    'p',
-    'nc-pact-replace-subtitle',
-    '结契成功后将替换所选席位（失败不替换）· 按 [1]/[2]/[3] 直选 · [0] 仅入谱不换阵 · [Enter]/[P] 确认推荐位 · [Esc] 取消',
+  const subtitleEl = createEl('p', 'nc-pact-replace-subtitle');
+  subtitleEl.appendChild(
+    createEl(
+      'span',
+      undefined,
+      '结契成功后将替换所选席位（失败不替换）· 按 [1]/[2]/[3] 直选 · [Enter]/[P] 确认推荐位 · [Esc] 取消',
+    ),
+  );
+  subtitleEl.appendChild(document.createElement('br'));
+  subtitleEl.appendChild(
+    createEl(
+      'span',
+      undefined,
+      '[0] 仅入谱不换阵 · 本窗按 [Shift+P] 同效，战中按 [Shift+P] 可跳过本窗直接仅入谱',
+    ),
   );
   header.appendChild(titleRow);
   header.appendChild(subtitleEl);
@@ -192,6 +203,8 @@ export function mountPactReplaceModal(
     'nc-pact-replace-hint',
     '提示：出战存活兽不可换；按 [0] 仅入谱不换阵，按数字键立即结契。',
   );
+  footerHint.title =
+    '出战存活兽不可换；本窗按 [0] 仅入谱不换阵，战中按 [Shift+P] 可跳过本窗直接仅入谱。';
   const actions = createEl('div', 'nc-pact-replace-actions');
   const codexOnlyBtn = createEl(
     'button',
@@ -201,8 +214,12 @@ export function mountPactReplaceModal(
   codexOnlyBtn.type = 'button';
   codexOnlyBtn.dataset.slotIndex = '-1';
   codexOnlyBtn.dataset.action = 'codex-only';
-  codexOnlyBtn.title = '结契成功后仅收录进兽谱，保留当前全部三兽不换阵（快捷键 [0]）';
-  codexOnlyBtn.setAttribute('aria-label', '仅结契入谱，保留当前三兽（快捷键 0）');
+  codexOnlyBtn.title =
+    '结契成功后仅收录进兽谱，保留当前全部三兽不换阵（弹窗内按 [0]；战中按 [Shift+P] 可跳过本窗直接仅入谱）';
+  codexOnlyBtn.setAttribute(
+    'aria-label',
+    '仅结契入谱，保留当前三兽（弹窗内快捷键 0；战中按 Shift+P 可跳过本窗直接仅入谱）',
+  );
   const cancelBtn = createEl('button', 'nc-btn nc-pact-replace-cancel', '取消 [Esc]');
   cancelBtn.type = 'button';
   actions.appendChild(codexOnlyBtn);
@@ -384,7 +401,10 @@ export function mountPactReplaceModal(
       event.stopPropagation?.();
       event.stopImmediatePropagation?.();
       if (!event.repeat) {
-        confirmSlot(digitSlot);
+        const targetSlot = currentRequest.slots[digitSlot];
+        if (targetSlot !== undefined) {
+          confirmSlot(targetSlot.slotIndex);
+        }
       }
       return;
     }
@@ -393,8 +413,12 @@ export function mountPactReplaceModal(
       event.preventDefault();
       event.stopPropagation?.();
       event.stopImmediatePropagation?.();
-      if (!event.repeat && effectiveRecommendedSlot >= 0) {
-        confirmSlot(effectiveRecommendedSlot);
+      if (!event.repeat) {
+        if (event.shiftKey === true) {
+          confirmSlot(-1);
+        } else if (effectiveRecommendedSlot >= 0) {
+          confirmSlot(effectiveRecommendedSlot);
+        }
       }
       return;
     }
@@ -572,7 +596,10 @@ export function mountPactReplaceModal(
     renderedSlotCanvases = [];
     slotsGrid.replaceChildren();
 
-    for (const slot of request.slots) {
+    for (let displayIdx = 0; displayIdx < request.slots.length; displayIdx += 1) {
+      const slot = request.slots[displayIdx];
+      if (!slot) continue;
+      const displaySlotNumber = displayIdx + 1;
       const { unit, slotIndex, isLivingActive } = slot;
       const isRecommended = !isLivingActive && slotIndex === effectiveRecommendedSlot;
       const isFainted = unit.hp <= 0;
@@ -594,7 +621,7 @@ export function mountPactReplaceModal(
 
       // Top row: hotkey badge + state tag
       const topRow = createEl('div', 'nc-pact-replace-slot-top');
-      const keyBadge = createEl('span', 'nc-pact-replace-key nc-num', `[${slotIndex + 1}]`);
+      const keyBadge = createEl('span', 'nc-pact-replace-key nc-num', `[${displaySlotNumber}]`);
       const badgeText = isLivingActive
         ? '当前主战（不可替换）'
         : isRecommended
@@ -690,8 +717,8 @@ export function mountPactReplaceModal(
       btn.setAttribute(
         'aria-label',
         isLivingActive
-          ? `席位 ${slotIndex + 1} ${unit.name}，当前主战不可替换`
-          : `替换席位 ${slotIndex + 1} ${unit.name}，${isFainted ? '已力竭，' : ''}气血 ${hp}/${maxHp}${isRecommended ? '，推荐替换' : ''}`,
+          ? `席位 ${displaySlotNumber} ${unit.name}，当前主战不可替换`
+          : `替换席位 ${displaySlotNumber} ${unit.name}，${isFainted ? '已力竭，' : ''}气血 ${hp}/${maxHp}${isRecommended ? '，推荐替换' : ''}`,
       );
 
       renderedSlotButtons.push({
