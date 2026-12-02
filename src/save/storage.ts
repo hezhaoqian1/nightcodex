@@ -1885,7 +1885,10 @@ function isValidBossBattleStateForSave(
       if (phase > 2) {
         return false;
       }
+      const turn1Phase2Tr = spec.phaseTransitions?.[2];
       const hasMatchingTurn1PhaseChange =
+        phase === 2 &&
+        (turn1Phase2Tr === undefined || bossEnemy.shield >= turn1Phase2Tr.shieldGain) &&
         Array.isArray(rawLastEvents) &&
         rawLastEvents.some(
           (ev) =>
@@ -1893,7 +1896,8 @@ function isValidBossBattleStateForSave(
             ev['type'] === 'boss_phase_changed' &&
             ev['archetypeId'] === archetypeId &&
             ev['bossUid'] === bossUid &&
-            ev['toPhase'] === phase,
+            ev['fromPhase'] === 1 &&
+            ev['toPhase'] === 2,
         );
       if (!hasMatchingTurn1PhaseChange) {
         return false;
