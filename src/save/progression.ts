@@ -2,14 +2,16 @@
  * Pure deterministic M3 Hub & Meta Progression rules for Nightcodex (夜谱).
  *
  * Architectural boundaries:
- * - Lives strictly outside `src/sim/**`; imports types strictly from `../sim/index`
- *   and default `CONTENT_PACK` from `../data/content-pack`.
+ * - Lives strictly outside `src/sim/**`; imports types strictly from `../sim/index`,
+ *   default `CONTENT_PACK` from `../data/content-pack`, and authoritative
+ *   `SANCTUARY_UNLOCK_RULES` from `../data/unlocks`.
  * - Pure integer evaluation: zero floating-point math, zero `Date.now()` / `Math.random()`.
  * - Authoritatively derives unlocked starters, starting relics, and difficulties from
  *   persistent codex & career counters so tampered hub selections can never leak into `Loadout`.
  */
 
 import { CONTENT_PACK } from '../data/content-pack';
+import { SANCTUARY_UNLOCK_RULES } from '../data/unlocks';
 import type {
   Clan,
   CodexEntry,
@@ -82,161 +84,17 @@ export const DEFAULT_DIFFICULTIES: readonly DifficultyDef[] = [
   },
 ];
 
-export const DEFAULT_UNLOCK_RULES: readonly UnlockRuleDef[] = [
-  {
-    id: 'default_starter_echo_eave',
-    order: 1,
-    reward: { kind: 'starter_species', speciesId: 'echo_eave' },
-    condition: { kind: 'default' },
-    title: '檐鸣兽',
-    conditionLabel: '初始解锁',
-    detail: '初始首发夜兽：越排游击与回声清场。',
-  },
-  {
-    id: 'default_starter_corrode_moss',
-    order: 2,
-    reward: { kind: 'starter_species', speciesId: 'corrode_moss' },
-    condition: { kind: 'default' },
-    title: '苔蚀兽',
-    conditionLabel: '初始解锁',
-    detail: '初始首发夜兽：叠蚀压弱与稳健结契。',
-  },
-  {
-    id: 'default_starter_ember_candle',
-    order: 3,
-    reward: { kind: 'starter_species', speciesId: 'ember_candle' },
-    condition: { kind: 'default' },
-    title: '烛烬兽',
-    conditionLabel: '初始解锁',
-    detail: '初始首发夜兽：燃血蓄薪与爆燃速攻。',
-  },
-  {
-    id: 'default_difficulty_standard',
-    order: 4,
-    reward: { kind: 'difficulty', difficultyId: 'standard' },
-    condition: { kind: 'default' },
-    title: '常规夜行',
-    conditionLabel: '初始解锁',
-    detail: '标准夜行难度，适合稳步推进与结契入谱。',
-  },
-  {
-    id: 'starter_corrode_rust',
-    order: 10,
-    reward: { kind: 'starter_species', speciesId: 'corrode_rust' },
-    condition: { kind: 'clan_bound_count', clan: 'corrode', count: 3 },
-    title: '锈蚀兽',
-    conditionLabel: '蚀渊族入谱 3 种夜兽',
-    detail: '解锁蚀渊族破壁首发夜兽「锈蚀兽」，专克重盾前排。',
-  },
-  {
-    id: 'starter_seal_vermilion',
-    order: 11,
-    reward: { kind: 'starter_species', speciesId: 'seal_vermilion' },
-    condition: { kind: 'clan_bound_count', clan: 'seal', count: 3 },
-    title: '朱印兽',
-    conditionLabel: '刻印族入谱 3 种夜兽',
-    detail: '解锁刻印族火行首发夜兽「朱印兽」，擅借印记穿盾收割。',
-  },
-  {
-    id: 'starter_echo_well',
-    order: 12,
-    reward: { kind: 'starter_species', speciesId: 'echo_well' },
-    condition: { kind: 'clan_bound_count', clan: 'echo', count: 3 },
-    title: '井鸣兽',
-    conditionLabel: '幽鸣族入谱 3 种夜兽',
-    detail: '解锁幽鸣族辅助首发夜兽「井鸣兽」，群愈渡能并安抚敌意。',
-  },
-  {
-    id: 'starter_ember_shrine',
-    order: 13,
-    reward: { kind: 'starter_species', speciesId: 'ember_shrine' },
-    condition: { kind: 'clan_bound_count', clan: 'ember', count: 3 },
-    title: '龛烬兽',
-    conditionLabel: '残薪族入谱 3 种夜兽',
-    detail: '解锁残薪族木行首发夜兽「龛烬兽」，受创蓄薪并炼薪为盾。',
-  },
-  {
-    id: 'relic_start_night_lantern',
-    order: 20,
-    reward: { kind: 'starting_relic', relicId: 'relic_night_lantern' },
-    condition: { kind: 'codex_bound_count', count: 6 },
-    title: '夜巡竹灯',
-    conditionLabel: '兽谱累计入谱 6 种夜兽',
-    detail: '解锁起始遗物「夜巡竹灯」：探索视野 +1，撤退敌意增幅减半。',
-  },
-  {
-    id: 'relic_start_vermilion_cord',
-    order: 21,
-    reward: { kind: 'starting_relic', relicId: 'relic_vermilion_cord' },
-    condition: { kind: 'codex_bound_count', count: 10 },
-    title: '朱砂契绳',
-    conditionLabel: '兽谱累计入谱 10 种夜兽',
-    detail: '解锁起始遗物「朱砂契绳」：结契成功率 +18%，直伤略降。',
-  },
-  {
-    id: 'relic_start_bronze_ruler',
-    order: 22,
-    reward: { kind: 'starting_relic', relicId: 'relic_bronze_ruler' },
-    condition: { kind: 'codex_bound_count', count: 16 },
-    title: '青铜镇尺',
-    conditionLabel: '兽谱累计入谱 16 种夜兽',
-    detail: '解锁起始遗物「青铜镇尺」：每战开场首发获得 14 点护盾。',
-  },
-  {
-    id: 'starter_corrode_abyss',
-    order: 30,
-    reward: { kind: 'starter_species', speciesId: 'corrode_abyss' },
-    condition: { kind: 'clan_complete', clan: 'corrode' },
-    title: '渊蚀兽',
-    conditionLabel: '蚀渊族全谱入谱',
-    detail: '解锁蚀渊族稀有首发夜兽「渊蚀兽」，回合末自动续蚀控场。',
-  },
-  {
-    id: 'starter_seal_script',
-    order: 31,
-    reward: { kind: 'starter_species', speciesId: 'seal_script' },
-    condition: { kind: 'clan_complete', clan: 'seal' },
-    title: '篆印兽',
-    conditionLabel: '刻印族全谱入谱',
-    detail: '解锁刻印族稀有首发夜兽「篆印兽」，极速封能与厚盾控场。',
-  },
-  {
-    id: 'starter_echo_chime',
-    order: 32,
-    reward: { kind: 'starter_species', speciesId: 'echo_chime' },
-    condition: { kind: 'clan_complete', clan: 'echo' },
-    title: '磬鸣兽',
-    conditionLabel: '幽鸣族全谱入谱',
-    detail: '解锁幽鸣族稀有首发夜兽「磬鸣兽」，换阵震全阵并叠回声。',
-  },
-  {
-    id: 'starter_ember_kiln',
-    order: 33,
-    reward: { kind: 'starter_species', speciesId: 'ember_kiln' },
-    condition: { kind: 'clan_complete', clan: 'ember' },
-    title: '窑烬兽',
-    conditionLabel: '残薪族全谱入谱',
-    detail: '解锁残薪族稀有首发夜兽「窑烬兽」，穿盾焚阵重焰核心。',
-  },
-  {
-    id: 'difficulty_ashen',
-    order: 40,
-    reward: { kind: 'difficulty', difficultyId: 'ashen' },
-    condition: { kind: 'codex_bound_count', count: 12 },
-    title: '灰烬深夜',
-    conditionLabel: '兽谱累计入谱 12 种夜兽',
-    detail: '解锁深夜试炼「灰烬深夜」：敌强 +12%、初始敌盾 +3、每层起始敌意 +5。',
-  },
-  {
-    id: 'difficulty_abyssal',
-    order: 41,
-    reward: { kind: 'difficulty', difficultyId: 'abyssal' },
-    condition: { kind: 'runs_completed', count: 1 },
-    title: '渊夜试炼',
-    conditionLabel: '完成 1 次夜行通关',
-    detail: '解锁高阶难度「渊夜试炼」：敌强 +25%、初始敌盾 +6、每层起始敌意 +10。',
-  },
-];
+const DEFAULT_ASHEN_UNLOCK_DETAIL =
+  '解锁深夜试炼「灰烬深夜」：敌强 +12%、初始敌盾 +3、每层起始敌意 +5。';
+
+export const DEFAULT_UNLOCK_RULES: readonly UnlockRuleDef[] = SANCTUARY_UNLOCK_RULES.map((rule) =>
+  rule.id === 'difficulty_ashen'
+    ? {
+        ...rule,
+        detail: DEFAULT_ASHEN_UNLOCK_DETAIL,
+      }
+    : rule,
+);
 
 export interface HubLastRunSummary {
   readonly outcome: 'victory' | 'gameover';
