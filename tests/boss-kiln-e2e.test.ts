@@ -214,12 +214,12 @@ describe('Floor 3 boss f3_kiln (ember_kiln) E2E combat loop & R30 save validatio
 
     const boss = turn2.battle!.enemies[0]!;
     expect(boss.element).toBe('earth');
-    expect(boss.shield).toBe(16); // refresh-capped 11 -> 16 (shieldGained: 5)
+    expect(boss.shield).toBe(41); // refresh-capped 11 -> 41 (shieldGained: 30)
     expect(turn2.battle?.bossState?.charge).toEqual({
       ultimateId: 'kiln_inferno',
       element: 'earth',
       targetRow: 'all',
-      basePower: 38,
+      basePower: 76,
       pierceShield: true,
       remainingTurns: 2,
       totalTurns: 2,
@@ -227,7 +227,7 @@ describe('Floor 3 boss f3_kiln (ember_kiln) E2E combat loop & R30 save validatio
       interruptMinWeakness: 2,
       backlashDamageBp: 800,
       backlashWeakness: 2,
-      backlashVulnerable: 1,
+      backlashVulnerable: 2,
       applyVulnerable: 2,
       applySelfEmber: 2,
     });
@@ -237,7 +237,7 @@ describe('Floor 3 boss f3_kiln (ember_kiln) E2E combat loop & R30 save validatio
       ultimateId: 'kiln_inferno',
       element: 'earth',
       remainingTurns: 2,
-      shieldGained: 5,
+      shieldGained: 30,
       interruptKinds: ['counter_element', 'min_weakness', 'charge_lock'],
     });
     // Channeling turn (remainingTurns: 2) reports kiln_inferno with estimatedDamage: 0.
@@ -273,11 +273,12 @@ describe('Floor 3 boss f3_kiln (ember_kiln) E2E combat loop & R30 save validatio
       reason: 'counter_element',
       selfDamage: 5,
       weaknessApplied: 2,
-      vulnerableApplied: 1,
+      vulnerableApplied: 2,
+      phase: 1,
     });
     expect(byWood.lastEvents.some((ev) => ev.type === 'boss_ultimate_unleashed')).toBe(false);
     expect(byWood.battle!.enemies[0]!.weakness).toBe(2);
-    expect(getStatusStacks(byWood.battle!.enemies[0]!, 'vulnerable')).toBe(1);
+    expect(getStatusStacks(byWood.battle!.enemies[0]!, 'vulnerable')).toBe(2);
 
     // Branch A2: Zero-damage uni_moss_dew (index 2, +2 weakness) interrupts via min_weakness!
     const byWeakness = step(
@@ -293,7 +294,8 @@ describe('Floor 3 boss f3_kiln (ember_kiln) E2E combat loop & R30 save validatio
       reason: 'min_weakness',
       selfDamage: 5,
       weaknessApplied: 2,
-      vulnerableApplied: 1,
+      vulnerableApplied: 2,
+      phase: 1,
     });
     expect(byWeakness.lastEvents.some((ev) => ev.type === 'boss_ultimate_unleashed')).toBe(false);
     expect(byWeakness.battle!.enemies[0]!.weakness).toBe(4);
@@ -325,7 +327,8 @@ describe('Floor 3 boss f3_kiln (ember_kiln) E2E combat loop & R30 save validatio
       reason: 'charge_lock',
       selfDamage: 5,
       weaknessApplied: 2,
-      vulnerableApplied: 1,
+      vulnerableApplied: 2,
+      phase: 1,
     });
     expect(byChargeLock.lastEvents.some((ev) => ev.type === 'boss_ultimate_unleashed')).toBe(false);
   });
@@ -429,7 +432,7 @@ describe('Floor 3 boss f3_kiln (ember_kiln) E2E combat loop & R30 save validatio
     expect(turn2.battle!.bossState?.charge).toMatchObject({
       ultimateId: 'kiln_inferno',
       element: 'earth',
-      basePower: 38,
+      basePower: 76,
       remainingTurns: 2,
     });
 
@@ -504,12 +507,12 @@ describe('Floor 3 boss f3_kiln (ember_kiln) E2E combat loop & R30 save validatio
       false,
     );
 
-    // Carried charge upgraded seamlessly to Phase 2 Fire kiln_inferno (basePower 42) and ticked remainingTurns 2 -> 1 at Turn 2 EOT!
+    // Carried charge upgraded seamlessly to Phase 2 Fire kiln_inferno (basePower 340) and ticked remainingTurns 2 -> 1 at Turn 2 EOT!
     expect(p2State.battle!.bossState?.charge).toEqual({
       ultimateId: 'kiln_inferno',
       element: 'fire',
       targetRow: 'all',
-      basePower: 42,
+      basePower: 340,
       pierceShield: true,
       remainingTurns: 1,
       totalTurns: 2,
@@ -517,7 +520,7 @@ describe('Floor 3 boss f3_kiln (ember_kiln) E2E combat loop & R30 save validatio
       interruptMinWeakness: 2,
       backlashDamageBp: 800,
       backlashWeakness: 2,
-      backlashVulnerable: 1,
+      backlashVulnerable: 2,
       applyVulnerable: 2,
       applySelfEmber: 2,
     });
@@ -577,7 +580,8 @@ describe('Floor 3 boss f3_kiln (ember_kiln) E2E combat loop & R30 save validatio
       reason: 'counter_element',
       selfDamage: 5,
       weaknessApplied: 2,
-      vulnerableApplied: 1,
+      vulnerableApplied: 2,
+      phase: 2,
     });
     expect(afterWaterP2.lastEvents.some((ev) => ev.type === 'boss_ultimate_unleashed')).toBe(false);
   });

@@ -1,4 +1,10 @@
-import type { CreatureInstance, StatusEffectState } from '../types';
+import type {
+  BattleState,
+  CreatureInstance,
+  EnemyIntent,
+  RunState,
+  StatusEffectState,
+} from '../types';
 
 export const STATUS_CORRODE = 'corrode';
 export const STATUS_SEAL = 'seal';
@@ -283,9 +289,176 @@ export function clearBattleStatuses(unit: CreatureInstance): CreatureInstance {
   return { ...unit, statuses: [], weakness: 0, shield: 0 };
 }
 
+function isWellFormedCreature(
+  m: CreatureInstance | null | undefined,
+): boolean {
+  if (
+    m == null ||
+    typeof m.level !== 'number' ||
+    !Number.isFinite(m.level) ||
+    typeof m.hp !== 'number' ||
+    !Number.isFinite(m.hp) ||
+    typeof m.maxHp !== 'number' ||
+    !Number.isFinite(m.maxHp) ||
+    m.maxHp <= 0 ||
+    typeof m.atk !== 'number' ||
+    !Number.isFinite(m.atk) ||
+    typeof m.def !== 'number' ||
+    !Number.isFinite(m.def) ||
+    typeof m.spd !== 'number' ||
+    !Number.isFinite(m.spd) ||
+    typeof m.shield !== 'number' ||
+    !Number.isFinite(m.shield) ||
+    typeof m.charge !== 'number' ||
+    !Number.isFinite(m.charge) ||
+    typeof m.maxCharge !== 'number' ||
+    !Number.isFinite(m.maxCharge) ||
+    m.maxCharge <= 0 ||
+    typeof m.weakness !== 'number' ||
+    !Number.isFinite(m.weakness) ||
+    typeof m.hostility !== 'number' ||
+    !Number.isFinite(m.hostility) ||
+    (m.powerScaleBp !== undefined &&
+      (typeof m.powerScaleBp !== 'number' || !Number.isFinite(m.powerScaleBp))) ||
+    !Array.isArray(m.skillIds) ||
+    !Array.isArray(m.statuses) ||
+    !Array.isArray(m.affixes)
+  ) {
+    return false;
+  }
+  for (let i = 0; i < m.statuses.length; i += 1) {
+    const st = m.statuses[i];
+    if (
+      st == null ||
+      typeof st.id !== 'string' ||
+      typeof st.stacks !== 'number' ||
+      !Number.isFinite(st.stacks) ||
+      typeof st.duration !== 'number' ||
+      !Number.isFinite(st.duration)
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function repairCreature(m: CreatureInstance): CreatureInstance {
+  if (isWellFormedCreature(m)) {
+    return m;
+  }
+  const safeMaxHp =
+    typeof m.maxHp === 'number' && Number.isFinite(m.maxHp) && m.maxHp > 0 ? m.maxHp : 1;
+  const safeHp =
+    typeof m.hp === 'number' && Number.isFinite(m.hp)
+      ? Math.min(safeMaxHp, Math.max(0, m.hp))
+      : 0;
+  const safeMaxCharge =
+    typeof m.maxCharge === 'number' && Number.isFinite(m.maxCharge) && m.maxCharge > 0
+      ? m.maxCharge
+      : 3;
+  const rawCharge = typeof m.charge === 'number' && Number.isFinite(m.charge) ? m.charge : 0;
+  const safeCharge = Math.min(safeMaxCharge, Math.max(0, rawCharge));
+  const rawShield = typeof m.shield === 'number' && Number.isFinite(m.shield) ? m.shield : 0;
+  const safeShield = rawShield > 0 ? rawShield : 0;
+  const rawWeakness = typeof m.weakness === 'number' && Number.isFinite(m.weakness) ? m.weakness : 0;
+  const safeWeakness = Math.min(MAX_WEAKNESS_STACKS_LOCAL, Math.max(0, rawWeakness));
+  const rawHostility =
+    typeof m.hostility === 'number' && Number.isFinite(m.hostility) ? m.hostility : 0;
+  const safeHostility = rawHostility > 0 ? rawHostility : 0;
+  const safeLevel =
+    typeof m.level === 'number' && Number.isFinite(m.level) && m.level > 0
+      ? Math.floor(m.level)
+      : 1;
+  const safeStatuses: StatusEffectState[] = Array.isArray(m.statuses)
+    ? m.statuses.filter(
+        (st): st is StatusEffectState =>
+          st != null &&
+          typeof st.id === 'string' &&
+          typeof st.stacks === 'number' &&
+          Number.isFinite(st.stacks) &&
+          typeof st.duration === 'number' &&
+          Number.isFinite(st.duration),
+      )
+    : [];
+  const needsPowerScaleRepair =
+    m.powerScaleBp !== undefined &&
+    (typeof m.powerScaleBp !== 'number' || !Number.isFinite(m.powerScaleBp));
+  return {
+    ...m,
+    uid: typeof m.uid === 'string' ? m.uid : '',
+    speciesId: typeof m.speciesId === 'string' ? m.speciesId : '',
+    level: safeLevel,
+    hp: safeHp === 0 ? 0 : safeHp,
+    maxHp: safeMaxHp,
+    atk: typeof m.atk === 'number' && Number.isFinite(m.atk) ? m.atk : 1,
+    def: typeof m.def === 'number' && Number.isFinite(m.def) ? (m.def === 0 ? 0 : m.def) : 0,
+    spd: typeof m.spd === 'number' && Number.isFinite(m.spd) ? m.spd : 1,
+    shield: safeShield === 0 ? 0 : safeShield,
+    charge: safeCharge === 0 ? 0 : safeCharge,
+    maxCharge: safeMaxCharge,
+    weakness: safeWeakness === 0 ? 0 : safeWeakness,
+    hostility: safeHostility === 0 ? 0 : safeHostility,
+    skillIds: Array.isArray(m.skillIds) ? m.skillIds : [],
+    statuses: safeStatuses,
+    affixes: Array.isArray(m.affixes) ? m.affixes : [],
+    ...(needsPowerScaleRepair ? { powerScaleBp: BP_UNIT } : {}),
+  };
+}
+
+/**
+ * Zero-allocation fast-path predicate detecting sparse/null entries or non-finite stats
+ * in a party or enemy creature array.
+ */
+export function hasMalformedPartyMember(
+  members: readonly CreatureInstance[] | null | undefined,
+): boolean {
+  if (!Array.isArray(members)) {
+    return true;
+  }
+  for (let i = 0; i < members.length; i += 1) {
+    if (!isWellFormedCreature(members[i])) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Zero-allocation fast-path predicate detecting any non-null creature entry
+ * with non-finite stats or malformed array fields (while tolerating sparse null slots).
+ */
+export function hasMalformedNonNullCreature(
+  members: readonly CreatureInstance[] | null | undefined,
+): boolean {
+  if (!Array.isArray(members)) {
+    return false;
+  }
+  for (let i = 0; i < members.length; i += 1) {
+    const m = members[i];
+    if (m != null && !isWellFormedCreature(m)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Repairs non-finite stats on non-null creature entries without compacting or shifting
+ * sparse null slots, with a zero-allocation fast path when all entries are well-formed.
+ */
+export function sanitizeNonNullCreaturesInPlace(
+  members: readonly CreatureInstance[],
+): readonly CreatureInstance[] {
+  if (!hasMalformedNonNullCreature(members)) {
+    return members;
+  }
+  return members.map((m) => (m == null ? m : repairCreature(m)));
+}
+
 /**
  * Compacts sparse/null-containing party arrays and repairs non-array creature lists
- * without allocating or altering indices when the party is already well-formed.
+ * or non-finite numeric stats without allocating or altering indices when the party
+ * is already well-formed.
  */
 export function compactSparseParty(
   members: readonly CreatureInstance[],
@@ -296,20 +469,14 @@ export function compactSparseParty(
   readonly activeIndex: number;
   readonly targetIndex: number;
 } {
-  let needsRepair = false;
-  for (let i = 0; i < members.length; i += 1) {
-    const m = members[i];
-    if (
-      m == null ||
-      !Array.isArray(m.skillIds) ||
-      !Array.isArray(m.statuses) ||
-      !Array.isArray(m.affixes)
-    ) {
-      needsRepair = true;
-      break;
-    }
+  if (!Array.isArray(members)) {
+    return {
+      members: [],
+      activeIndex: 0,
+      targetIndex: -1,
+    };
   }
-  if (!needsRepair) {
+  if (!hasMalformedPartyMember(members)) {
     return {
       members,
       activeIndex,
@@ -328,16 +495,7 @@ export function compactSparseParty(
       if (targetIndex !== undefined && i === targetIndex) {
         nextTarget = compacted.length;
       }
-      const repaired =
-        Array.isArray(m.skillIds) && Array.isArray(m.statuses) && Array.isArray(m.affixes)
-          ? m
-          : {
-              ...m,
-              skillIds: Array.isArray(m.skillIds) ? m.skillIds : [],
-              statuses: Array.isArray(m.statuses) ? m.statuses : [],
-              affixes: Array.isArray(m.affixes) ? m.affixes : [],
-            };
-      compacted.push(repaired);
+      compacted.push(repairCreature(m));
     }
   }
   if (nextActive === -1 && compacted.length > 0) {
@@ -348,5 +506,96 @@ export function compactSparseParty(
     members: compacted,
     activeIndex: nextActive >= 0 ? nextActive : 0,
     targetIndex: nextTarget,
+  };
+}
+
+/**
+ * Compacts sparse/null-containing battle enemy arrays and repairs non-finite numeric stats
+ * with a zero-allocation fast path when enemies are already well-formed, remapping an optional
+ * requested enemy target index to its compacted slot.
+ */
+export function compactSparseEnemies(
+  enemies: readonly CreatureInstance[],
+  requestedTargetIndex?: number,
+): {
+  readonly enemies: readonly CreatureInstance[];
+  readonly targetIndex: number;
+} {
+  if (!Array.isArray(enemies)) {
+    return {
+      enemies: [],
+      targetIndex: -1,
+    };
+  }
+  if (!hasMalformedPartyMember(enemies)) {
+    return {
+      enemies,
+      targetIndex: requestedTargetIndex ?? -1,
+    };
+  }
+  const compacted: CreatureInstance[] = [];
+  let nextTarget = -1;
+  for (let i = 0; i < enemies.length; i += 1) {
+    const e = enemies[i];
+    if (e != null) {
+      if (requestedTargetIndex !== undefined && i === requestedTargetIndex) {
+        nextTarget = compacted.length;
+      }
+      compacted.push(repairCreature(e));
+    }
+  }
+  return {
+    enemies: compacted,
+    targetIndex: nextTarget,
+  };
+}
+
+/**
+ * Zero-allocation fast-path sanitizer for battle.enemies and aligned battle.enemyIntents.
+ * Only allocates when battle.enemies contains nullish entries or non-finite numeric fields.
+ */
+export function sanitizeBattleEnemiesState(
+  state: RunState,
+  requestedTargetIndex?: number,
+): {
+  readonly state: RunState;
+  readonly battle: BattleState;
+  readonly targetIndex: number;
+} {
+  const battle = state.battle!;
+  const compacted = compactSparseEnemies(battle.enemies, requestedTargetIndex);
+  if (compacted.enemies === battle.enemies) {
+    return {
+      state,
+      battle,
+      targetIndex: compacted.targetIndex,
+    };
+  }
+  const livingUids = new Set<string>();
+  for (let i = 0; i < compacted.enemies.length; i += 1) {
+    const enemy = compacted.enemies[i];
+    if (enemy != null && Number.isFinite(enemy.hp) && enemy.hp > 0) {
+      livingUids.add(enemy.uid);
+    }
+  }
+  const alignedIntents: readonly EnemyIntent[] = Array.isArray(battle.enemyIntents)
+    ? battle.enemyIntents.filter(
+        (intent): intent is EnemyIntent =>
+          intent != null &&
+          typeof intent.actorUid === 'string' &&
+          livingUids.has(intent.actorUid) &&
+          typeof intent.estimatedDamage === 'number' &&
+          Number.isFinite(intent.estimatedDamage),
+      )
+    : [];
+  const nextBattle: BattleState = {
+    ...battle,
+    enemies: compacted.enemies,
+    enemyIntents: alignedIntents,
+  };
+  return {
+    state: { ...state, battle: nextBattle },
+    battle: nextBattle,
+    targetIndex: compacted.targetIndex,
   };
 }

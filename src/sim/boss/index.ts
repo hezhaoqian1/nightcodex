@@ -25,6 +25,7 @@ export {
   evaluateBossChargeInterrupt,
   getBossHpFloor,
   getNextBossPhaseThresholdHp,
+  isBossPhaseLockedForPact,
   isBossReleasingUltimateThisTurn,
   resolveBossUltimateExecution,
   type AdvanceBossTurnEndParams,

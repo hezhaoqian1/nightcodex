@@ -289,8 +289,8 @@ describe('Boss Stage Presentation (`f3_abyss`, `f3_kiln`, & `f3_fume` Floor 3 bo
   it('anchors entrance warning banner cleanly below arrive tablet and above binding bar at 1280x720 and 1024x640', () => {
     const rec1280 = createMockCanvas();
     drawBossEntranceWarning(rec1280.ctx, 'f3_abyss', 0.5, false, 1280, 720);
-    expect(rec1280.minY).toBeGreaterThanOrEqual(348);
-    expect(rec1280.maxY).toBeLessThanOrEqual(426);
+    expect(rec1280.minY).toBeGreaterThanOrEqual(324);
+    expect(rec1280.maxY).toBeLessThanOrEqual(388);
     expect(rec1280.texts.some((t) => t.text.includes('渊潮覆坛'))).toBe(true);
     assertArtCompliance(rec1280);
 

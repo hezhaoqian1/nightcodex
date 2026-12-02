@@ -303,8 +303,10 @@ const SEED_PREFIX_FLOOR_3 = hashVisualSeed('floor:f3:');
 const SEED_PREFIX_FLOOR_4 = hashVisualSeed('floor:f4:');
 const SEED_PREFIX_FLOOR_5 = hashVisualSeed('floor:f5:');
 const SEED_PREFIX_COURTYARD_PLINTH = hashVisualSeed('floor:f1:plinth:');
+const SEED_PREFIX_COURTYARD_CORRIDOR = hashVisualSeed('floor:f1:corridor:');
 const SEED_PREFIX_STELE_PLAQUE = hashVisualSeed('floor:f2:plaque:');
 const SEED_PREFIX_AQUEDUCT_CORRIDOR = hashVisualSeed('floor:f4:corridor:');
+const SEED_PREFIX_AQUEDUCT_VALVE = hashVisualSeed('floor:f4:valve:');
 const SEED_PREFIX_BELL_RING = hashVisualSeed('bell_ring:');
 
 /** Module-level synchronous Mulberry32 state for zero-allocation tile visual RNG. */
@@ -2709,10 +2711,115 @@ function drawAqueductCorridor(
 }
 
 /**
+ * Sparse recessed circular sluice-valve catch-basin (`锁水涵盘`) room anchor for 4F rooms:
+ * centered sunken circular culvert well (`rOuter = 0.27*size`), inner verdigris-patina ring,
+ * 4 orthogonal wheel-valve iron ribs with drop shadow, center hub boss (`rHub = 0.085*size`),
+ * and carved wet-stone coping ring with subtle lower-right damp catchlight.
+ * Never calls `strokeRect`, keeping 4F iron-grate detection 100% disjoint.
+ */
+function drawAqueductValveCatchBasin(
+  ctx: CanvasRenderingContext2D,
+  p: FloorThemePalette,
+  x: number,
+  y: number,
+  size: number,
+  scale: number,
+): void {
+  const cx = x + size * 0.5;
+  const cy = y + size * 0.5;
+  const rOuter = size * 0.27;
+  const rPatina = size * 0.205;
+  const rHub = size * 0.085;
+  const grooveLW = Math.max(0.85, 1.15 * scale);
+  const catchLW = Math.max(0.7, 0.85 * scale);
+  const patinaLW = Math.max(0.9, 1.45 * scale);
+  const ribShadowLW = Math.max(0.9, 1.15 * scale);
+  const ribLW = Math.max(0.95, 1.25 * scale);
+  const ribOff = Math.min(0.75 * scale, size * 0.018);
+  const hubRimLW = Math.max(0.7, 0.9 * scale);
+  const rRibEnd = rOuter - grooveLW * 0.45;
+  const rCatchlight = rOuter + Math.max(1.15 * scale, (grooveLW + catchLW) * 0.5 + 0.14);
+
+  ctx.lineCap = 'butt';
+  ctx.lineJoin = 'miter';
+
+  // 1. Opaque recessed culvert well base (masks underlying flagstone split seam) + dark sunken well bed.
+  ctx.fillStyle = p.floorBase;
+  ctx.beginPath();
+  ctx.arc(cx, cy, rOuter, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.fillStyle = withAlpha(p.crackInk, 0.56);
+  ctx.beginPath();
+  ctx.arc(cx, cy, rOuter, 0, Math.PI * 2);
+  ctx.fill();
+
+  // 2. Subtle concentric inner verdigris-patina ring (strictly deltaL <= 0.022 & < L(wallCap)).
+  ctx.strokeStyle = withAlpha(p.accentDark, 0.22);
+  ctx.lineWidth = patinaLW;
+  ctx.beginPath();
+  ctx.arc(cx, cy, rPatina, 0, Math.PI * 2);
+  ctx.stroke();
+
+  // 3. Four orthogonal N/S/E/W radial sluice-valve iron ribs with offset recessed drop shadow.
+  ctx.strokeStyle = withAlpha(p.abyssBg, 0.68);
+  ctx.lineWidth = ribShadowLW;
+  ctx.beginPath();
+  ctx.moveTo(cx + ribOff, cy - rRibEnd);
+  ctx.lineTo(cx + ribOff, cy - rHub);
+  ctx.moveTo(cx + ribOff, cy + rHub);
+  ctx.lineTo(cx + ribOff, cy + rRibEnd);
+  ctx.moveTo(cx - rRibEnd, cy + ribOff);
+  ctx.lineTo(cx - rHub, cy + ribOff);
+  ctx.moveTo(cx + rHub, cy + ribOff);
+  ctx.lineTo(cx + rRibEnd, cy + ribOff);
+  ctx.stroke();
+
+  ctx.strokeStyle = withAlpha(p.wallTrimSubtle, 0.38);
+  ctx.lineWidth = ribLW;
+  ctx.beginPath();
+  ctx.moveTo(cx, cy - rRibEnd);
+  ctx.lineTo(cx, cy - rHub);
+  ctx.moveTo(cx, cy + rHub);
+  ctx.lineTo(cx, cy + rRibEnd);
+  ctx.moveTo(cx - rRibEnd, cy);
+  ctx.lineTo(cx - rHub, cy);
+  ctx.moveTo(cx + rHub, cy);
+  ctx.lineTo(cx + rRibEnd, cy);
+  ctx.stroke();
+
+  // 4. Center valve hub boss (floorBase cap + incised collar groove).
+  ctx.fillStyle = p.floorBase;
+  ctx.beginPath();
+  ctx.arc(cx, cy, rHub, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.strokeStyle = withAlpha(p.crackInk, 0.76);
+  ctx.lineWidth = hubRimLW;
+  ctx.beginPath();
+  ctx.arc(cx, cy, rHub, 0, Math.PI * 2);
+  ctx.stroke();
+
+  // 5. Carved wet-stone outer coping ring: lower-right damp catchlight arc + incised perimeter groove.
+  ctx.strokeStyle = withAlpha(p.wallTrimSubtle, 0.32);
+  ctx.lineWidth = catchLW;
+  ctx.beginPath();
+  ctx.arc(cx, cy, rCatchlight, 0, Math.PI * 0.5);
+  ctx.stroke();
+
+  ctx.strokeStyle = withAlpha(p.crackInk, 0.76);
+  ctx.lineWidth = grooveLW;
+  ctx.beginPath();
+  ctx.arc(cx, cy, rOuter, 0, Math.PI * 2);
+  ctx.stroke();
+}
+
+/**
  * 4F · 蚀渊暗渠 (Corroding Abyss Aqueduct):
  * - Rooms (`corridorAxis === 'none'`): Broad damp deep-teal slate flagstones with crisp mortar seams
- *   and subtle top-left wet glint, punctuated sparsely (~34%, strictly non-adjacent orthogonally)
- *   by recessed 3-bar iron drainage grate frames with verdigris mineral seepage.
+ *   and subtle top-left wet glint, punctuated on even parity (zero cardinal adjacency) by recessed
+ *   3-bar iron drainage grate frames (~34%, with corner collar rivets, basin water sheen & restrained
+ *   verdigris seepage) and sparse recessed circular sluice-valve catch-basins (~11%).
  * - Corridors (`horizontal` | `vertical`): Calm wet-slate flanking catwalks bordering a continuous
  *   recessed central subterranean aqueduct sluice trough with 3-variant center channel features,
  *   staggered curb stonework & drainage weep-slots, and restrained mineral weathering.
@@ -2742,8 +2849,9 @@ function drawAqueductFloor(
   }
 
   // Sparse checkerboard-gated deterministic roll (~34% coverage, zero orthogonal clumping).
+  const isEvenParity = ((gridX + gridY) & 1) === 0;
   const grateRoll = nextTileRng();
-  const hasGrate = ((gridX + gridY) & 1) === 0 && grateRoll < 0.68;
+  const hasGrate = isEvenParity && grateRoll < 0.68;
 
   // Damp slate tonal wash across broad stone slabs.
   const baseWash = pickWashAlpha();
@@ -2782,6 +2890,29 @@ function drawAqueductFloor(
     // Recessed dark drainage basin bed.
     ctx.fillStyle = withAlpha(p.crackInk, 0.62);
     ctx.fillRect(fx, fy, fw, fh);
+
+    // Crisp restrained recessed water specular streaks strictly inside inter-bar Bays 1 & 2 (size >= 16),
+    // keeping positive X-clearance from strokeRect, all 3 iron bars, and all 3 bar drop shadows.
+    if (size >= 16 && fw > 2 && fh > scale * 2) {
+      const barStep = fw * 0.25;
+      const barHalf = Math.max(1.1, 1.35 * scale) * 0.5;
+      const shadowRight = 0.8 * scale + Math.max(1.0, 1.2 * scale) * 0.5;
+      const gap = Math.max(0.25, 0.4 * scale);
+      const bay1Start = fx + barStep + shadowRight + gap;
+      const bay1End = fx + barStep * 2 - barHalf - gap;
+      const bay2Start = fx + barStep * 2 + shadowRight + gap;
+      const bay2End = fx + barStep * 3 - barHalf - gap;
+      if (bay1End > bay1Start && bay2End > bay2Start) {
+        ctx.strokeStyle = withAlpha(p.accentMid, 0.18);
+        ctx.lineWidth = Math.max(0.65, 0.75 * scale);
+        ctx.beginPath();
+        ctx.moveTo(bay1Start, fy + fh * 0.36);
+        ctx.lineTo(bay1End, fy + fh * 0.36);
+        ctx.moveTo(bay2Start, fy + fh * 0.66);
+        ctx.lineTo(bay2End, fy + fh * 0.66);
+        ctx.stroke();
+      }
+    }
 
     // Subtle damp stone inner lip along the lower-right rim of the recessed drainage frame.
     ctx.strokeStyle = withAlpha(p.wallTrimSubtle, 0.34);
@@ -2822,15 +2953,66 @@ function drawAqueductFloor(
     ctx.lineWidth = mortarW;
     ctx.strokeRect(fx, fy, fw, fh);
 
-    // Subtle verdigris mineral seepage along the wet frame edge.
+    // Four subtle corner collar anchor rivets centered in the clear collar band between
+    // 4F corrodeTide warning corner L-brackets (0.08*size) and the recessed grate frame + lip (size >= 24).
+    if (size >= 24) {
+      const tideWarnInner = size * 0.08 + Math.max(1.3, 1.6 * scale) * 0.5;
+      const lipOuterOffset = padX - scale * 0.5 - Math.max(0.8, 0.95 * scale) * 0.5;
+      const rxOff = (tideWarnInner + lipOuterOffset) * 0.5;
+      const halfBandX = (lipOuterOffset - tideWarnInner) * 0.5;
+      const rx0 = x + rxOff;
+      const rx1 = x + size - rxOff;
+      const ry0 = y + size * 0.142;
+      const ry1 = y + size * 0.858;
+      const socketR = Math.min(size * 0.018, halfBandX - 0.12);
+      const capR = socketR * 0.6;
+
+      ctx.fillStyle = withAlpha(p.crackInk, 0.72);
+      ctx.beginPath();
+      ctx.moveTo(rx0 + socketR, ry0);
+      ctx.arc(rx0, ry0, socketR, 0, Math.PI * 2);
+      ctx.moveTo(rx1 + socketR, ry0);
+      ctx.arc(rx1, ry0, socketR, 0, Math.PI * 2);
+      ctx.moveTo(rx0 + socketR, ry1);
+      ctx.arc(rx0, ry1, socketR, 0, Math.PI * 2);
+      ctx.moveTo(rx1 + socketR, ry1);
+      ctx.arc(rx1, ry1, socketR, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.fillStyle = withAlpha(p.wallTrimStrong, 0.2);
+      ctx.beginPath();
+      ctx.moveTo(rx0 + capR, ry0);
+      ctx.arc(rx0, ry0, capR, 0, Math.PI * 2);
+      ctx.moveTo(rx1 + capR, ry0);
+      ctx.arc(rx1, ry0, capR, 0, Math.PI * 2);
+      ctx.moveTo(rx0 + capR, ry1);
+      ctx.arc(rx0, ry1, capR, 0, Math.PI * 2);
+      ctx.moveTo(rx1 + capR, ry1);
+      ctx.arc(rx1, ry1, capR, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Subtle verdigris mineral seepage along the wet frame edge (stacked deltaL <= 0.022 & < L(wallCap)).
     const seepOnTop = nextTileRng() < 0.5;
     const sx = fx + fw * (0.2 + nextTileRng() * 0.6);
     const sy = seepOnTop ? fy : fy + fh;
-    ctx.fillStyle = withAlpha(p.accentDark, 0.48);
+    ctx.fillStyle = withAlpha(p.accentDark, 0.22);
     fillLocalEllipse(ctx, sx, sy, Math.max(1.4, size * 0.068), Math.max(0.8, size * 0.026));
-    ctx.fillStyle = withAlpha(p.accentBright, 0.22);
+    ctx.fillStyle = withAlpha(p.accentBright, 0.05);
     fillLocalEllipse(ctx, sx + scale * 0.8, sy, Math.max(0.85, size * 0.03), Math.max(0.55, size * 0.015));
     return;
+  }
+
+  // Independent zero-alloc hash for sparse even-parity sluice-valve catch-basins (~11% of room grid,
+  // zero cardinal adjacency with any grate or other valve ring, zero nextTileRng() drift on plain slabs).
+  let hasValve = false;
+  if (isEvenParity) {
+    let valveHash =
+      (hashGridSeed(SEED_PREFIX_AQUEDUCT_VALVE, 'floor:f4:valve:', gridX, gridY) + 0x6d2b79f5) >>> 0;
+    valveHash = Math.imul(valveHash ^ (valveHash >>> 15), 1 | valveHash);
+    valveHash = (valveHash + Math.imul(valveHash ^ (valveHash >>> 7), 61 | valveHash)) ^ valveHash;
+    valveHash = (valveHash ^ (valveHash >>> 14)) >>> 0;
+    hasValve = (valveHash & 0xff) < 176;
   }
 
   // Calm broad wet-slate flagstone paver with balanced horizontal/vertical cross-joints & top-left water sheen.
@@ -2896,7 +3078,7 @@ function drawAqueductFloor(
   }
 
   // Occasional quiet verdigris dampness tucked cleanly along the active interior slate mortar seam (~24%).
-  if (nextTileRng() < 0.24) {
+  if (!hasValve && nextTileRng() < 0.24) {
     const seamPos = 0.2 + nextTileRng() * 0.6;
     const mx = horizontalSplit ? x + size * seamPos : x + size * splitRatio;
     const my = horizontalSplit ? y + size * splitRatio : y + size * seamPos;
@@ -2904,9 +3086,9 @@ function drawAqueductFloor(
     const minorR = Math.max(0.75, size * 0.022);
     const hiMajorR = Math.max(0.75, size * 0.022);
     const hiMinorR = Math.max(0.55, size * 0.014);
-    ctx.fillStyle = withAlpha(p.accentDark, 0.4);
+    ctx.fillStyle = withAlpha(p.accentDark, 0.22);
     fillLocalEllipse(ctx, mx, my, horizontalSplit ? majorR : minorR, horizontalSplit ? minorR : majorR);
-    ctx.fillStyle = withAlpha(p.accentMid, 0.22);
+    ctx.fillStyle = withAlpha(p.accentMid, 0.08);
     fillLocalEllipse(
       ctx,
       horizontalSplit ? mx + scale * 0.7 : mx,
@@ -2914,6 +3096,11 @@ function drawAqueductFloor(
       horizontalSplit ? hiMajorR : hiMinorR,
       horizontalSplit ? hiMinorR : hiMajorR,
     );
+  }
+
+  // Sparse recessed sluice-valve catch-basin (锁水涵盘) room anchor, gated cleanly at size >= 16.
+  if (hasValve && size >= 16) {
+    drawAqueductValveCatchBasin(ctx, p, x, y, size, scale);
   }
 }
 
@@ -2960,6 +3147,8 @@ function traceCourtyardOctagon(
 function drawCourtyardCorridor(
   ctx: CanvasRenderingContext2D,
   theme: FloorThemeSpec,
+  gridX: number,
+  gridY: number,
   x: number,
   y: number,
   size: number,
@@ -2968,22 +3157,80 @@ function drawCourtyardCorridor(
   horiz: boolean,
 ): void {
   const p = theme.palette;
-  const halfMortar = mortarW * 0.5;
+  const corrMortarW = Math.min(mortarW, size * 0.28);
+  const halfMortar = corrMortarW * 0.5;
   const gutterW = size * 0.14;
   const curbLine0 = size * 0.15;
   const curbLine1 = size * 0.85;
   const walkStart = size * 0.16;
   const walkSpan = size * 0.68;
   const walkEnd = walkStart + walkSpan;
-  const ribSplit = size * (0.46 + nextTileRng() * 0.08);
-  const washA = nextTileRng() < 0.5 ? 0.3 : 0.52;
-  const washB = nextTileRng() < 0.5 ? 0.3 : 0.52;
-  const mossRoll = nextTileRng();
-  const mossPos = size * (0.2 + nextTileRng() * 0.6);
-  const mossSide = nextTileRng() < 0.5 ? 0 : 1;
   const notch = size * 0.045;
 
-  // 1. Continuous sunken flanking stone-curb drainage gutters along both corridor walls.
+  // Independent zero-allocation per-tile deterministic hash over (gridX, gridY, horiz).
+  let corrSeed = hashGridSeed(SEED_PREFIX_COURTYARD_CORRIDOR, 'floor:f1:corridor:', gridX, gridY);
+  if (!horiz) {
+    corrSeed = Math.imul(corrSeed ^ 0x9e3779b9, 0x85ebca6b) >>> 0;
+  }
+  seedTileRng(corrSeed);
+
+  // Draw all per-tile RNG rolls upfront so feature selection is strictly invariant across tile sizes.
+  const variantRoll = nextTileRng();
+  const ribSplitRatio = 0.42 + nextTileRng() * 0.16;
+  const wash0A = nextTileRng() < 0.5 ? 0.3 : 0.52;
+  const wash0B = nextTileRng() < 0.5 ? 0.3 : 0.52;
+  const course1Ratio = 0.27 + nextTileRng() * 0.1;
+  const course2Ratio = 0.63 + nextTileRng() * 0.1;
+  const courseWashFlip = nextTileRng() < 0.5;
+  const jointFlip = nextTileRng() < 0.5;
+  const jointLowRatio = 0.18 + nextTileRng() * 0.24;
+  const jointHighRatio = 0.58 + nextTileRng() * 0.24;
+  const drainRoll = nextTileRng();
+  const drainSide: 0 | 1 = nextTileRng() < 0.5 ? 0 : 1;
+  const drainAxisT = nextTileRng();
+  const mossRoll = nextTileRng();
+  const mossPosRatio = 0.2 + nextTileRng() * 0.6;
+  const mossSide: 0 | 1 = nextTileRng() < 0.5 ? 0 : 1;
+  const mossCountRoll = nextTileRng();
+  const mossOffA0 = nextTileRng() - 0.5;
+  const mossOffC0 = nextTileRng() - 0.5;
+  const mossRadA0 = 0.022 + nextTileRng() * 0.02;
+  const mossRadC0 = 0.015 + nextTileRng() * 0.016;
+  const mossOffA1 = nextTileRng() - 0.5;
+  const mossOffC1 = nextTileRng() - 0.5;
+  const mossRadA1 = 0.022 + nextTileRng() * 0.02;
+  const mossRadC1 = 0.015 + nextTileRng() * 0.016;
+  const mossOffA2 = nextTileRng() - 0.5;
+  const mossOffC2 = nextTileRng() - 0.5;
+  const mossRadA2 = 0.022 + nextTileRng() * 0.02;
+  const mossRadC2 = 0.015 + nextTileRng() * 0.016;
+  const crackRoll = nextTileRng();
+  const crackZoneRoll: 0 | 1 = nextTileRng() < 0.5 ? 0 : 1;
+  const crackAxisT = nextTileRng();
+  const crackCrossT = nextTileRng();
+  const crackStepDir = nextTileRng() < 0.5 ? -1 : 1;
+
+  const causewayVariant: 0 | 1 | 2 = variantRoll < 0.38 ? 0 : variantRoll < 0.7 ? 1 : 2;
+  const activeVariant: 0 | 1 | 2 = size >= 16 ? causewayVariant : 0;
+  const ribSplit = size * ribSplitRatio;
+  const course1 = size * course1Ratio;
+  const course2 = size * course2Ratio;
+  const jointA = size * (jointFlip ? jointHighRatio : jointLowRatio);
+  const jointB = size * (jointFlip ? jointLowRatio : jointHighRatio);
+  const lipOff = Math.max(0.8, 0.9 * scale);
+  const bevelStrongLW = Math.max(0.8, 0.95 * scale);
+  const bevelSubLW = Math.max(0.75, 0.9 * scale);
+  const bevelV1LW = Math.max(0.75, 0.9 * scale);
+  const bevelV1Off = Math.max(halfMortar + bevelV1LW * 0.5 + 0.15, lipOff);
+  const ksA0 = size * 0.22;
+  const ksA1 = size * 0.78;
+  const ksC0 = size * 0.32;
+  const ksC1 = size * 0.68;
+  const ksPerimLW = Math.max(0.75, 0.95 * scale);
+  const ksLipLW = Math.max(0.65, 0.85 * scale);
+  const ksLipOff = (ksPerimLW + ksLipLW) * 0.5 + Math.max(0.35, 0.55 * scale);
+
+  // 1. Continuous sunken flanking stone-curb drainage gutters along both corridor walls (0..0.14 & 0.86..1.0).
   ctx.fillStyle = withAlpha(p.crackInk, 0.46);
   if (horiz) {
     ctx.fillRect(x, y, size, gutterW);
@@ -2993,36 +3240,77 @@ function drawCourtyardCorridor(
     ctx.fillRect(x + size - gutterW, y, gutterW, size);
   }
 
-  // 2. Central courtyard stepping-stone causeway slabs with deterministic slate variation.
-  ctx.fillStyle = withAlpha(p.floorWash, washA);
-  if (horiz) {
-    ctx.fillRect(x, y + walkStart, ribSplit, walkSpan);
+  // 2. Layer A: 3 architectural courtyard causeway variants inside [0.16..0.84].
+  if (activeVariant === 0) {
+    // Variant 0 (~38%, plus graceful <16px fallback): classic paired notched stepping stones.
+    ctx.fillStyle = withAlpha(p.floorWash, wash0A);
+    if (horiz) {
+      ctx.fillRect(x, y + walkStart, ribSplit, walkSpan);
+    } else {
+      ctx.fillRect(x + walkStart, y, walkSpan, ribSplit);
+    }
+    ctx.fillStyle = withAlpha(p.floorWash, wash0B);
+    if (horiz) {
+      ctx.fillRect(x + ribSplit, y + walkStart, size - ribSplit, walkSpan);
+    } else {
+      ctx.fillRect(x + walkStart, y + ribSplit, walkSpan, size - ribSplit);
+    }
+  } else if (activeVariant === 1) {
+    // Variant 1 (~32%, size >= 16): 3-course staggered courtyard flagstone runner (single-layer L <= 0.022).
+    const cWash0 = courseWashFlip ? 0.34 : 0.26;
+    const cWash2 = courseWashFlip ? 0.26 : 0.34;
+    ctx.fillStyle = withAlpha(p.floorWash, cWash0);
+    if (horiz) {
+      ctx.fillRect(x, y + walkStart, course1, walkSpan);
+    } else {
+      ctx.fillRect(x + walkStart, y, walkSpan, course1);
+    }
+    ctx.fillStyle = withAlpha(p.floorWash, 0.48);
+    if (horiz) {
+      ctx.fillRect(x + course1, y + walkStart, course2 - course1, walkSpan);
+    } else {
+      ctx.fillRect(x + walkStart, y + course1, walkSpan, course2 - course1);
+    }
+    ctx.fillStyle = withAlpha(p.floorWash, cWash2);
+    if (horiz) {
+      ctx.fillRect(x + course2, y + walkStart, size - course2, walkSpan);
+    } else {
+      ctx.fillRect(x + walkStart, y + course2, walkSpan, size - course2);
+    }
   } else {
-    ctx.fillRect(x + walkStart, y, walkSpan, ribSplit);
-  }
-  ctx.fillStyle = withAlpha(p.floorWash, washB);
-  if (horiz) {
-    ctx.fillRect(x + ribSplit, y + walkStart, size - ribSplit, walkSpan);
-  } else {
-    ctx.fillRect(x + walkStart, y + ribSplit, walkSpan, size - ribSplit);
+    // Variant 2 (~30%, size >= 16): Inlaid Lantern-Guide Key-Stone (引灯中砖) on a continuous slate runner bed.
+    ctx.fillStyle = withAlpha(p.floorWash, 0.38);
+    if (horiz) {
+      ctx.fillRect(x, y + walkStart, size, walkSpan);
+    } else {
+      ctx.fillRect(x + walkStart, y, walkSpan, size);
+    }
+    // Gently recessed rectangular guide-stone interior bed (L <= 0.010).
+    ctx.fillStyle = withAlpha(p.crackInk, 0.28);
+    if (horiz) {
+      ctx.fillRect(x + ksA0, y + ksC0, ksA1 - ksA0, ksC1 - ksC0);
+    } else {
+      ctx.fillRect(x + ksC0, y + ksA0, ksC1 - ksC0, ksA1 - ksA0);
+    }
   }
 
-  // Symmetric recessed mortar corner-notches where stepping-stone ribs meet flanking stone curbs
-  // (echoing 1F's octagonal stone chamfers cleanly across tile boundaries with zero dangling bevels).
+  // Symmetric recessed mortar corner-notches at tile seams across all variants (stitching adjacent
+  // corridor tiles cleanly into full corner pockets) plus mid-tile rib notches on Variant 0.
   if (size >= 8) {
     ctx.fillStyle = withAlpha(p.crackInk, 0.54);
     ctx.beginPath();
     if (horiz) {
-      // Mid-tile stepping-stone rib notches (top & bottom curbs).
-      ctx.moveTo(x + ribSplit - notch, y + walkStart);
-      ctx.lineTo(x + ribSplit + notch, y + walkStart);
-      ctx.lineTo(x + ribSplit, y + walkStart + notch);
-      ctx.closePath();
-      ctx.moveTo(x + ribSplit - notch, y + walkEnd);
-      ctx.lineTo(x + ribSplit + notch, y + walkEnd);
-      ctx.lineTo(x + ribSplit, y + walkEnd - notch);
-      ctx.closePath();
-      // Tile-seam half-notches stitching adjacent stepping stones into matching full pockets.
+      if (activeVariant === 0) {
+        ctx.moveTo(x + ribSplit - notch, y + walkStart);
+        ctx.lineTo(x + ribSplit + notch, y + walkStart);
+        ctx.lineTo(x + ribSplit, y + walkStart + notch);
+        ctx.closePath();
+        ctx.moveTo(x + ribSplit - notch, y + walkEnd);
+        ctx.lineTo(x + ribSplit + notch, y + walkEnd);
+        ctx.lineTo(x + ribSplit, y + walkEnd - notch);
+        ctx.closePath();
+      }
+      // Tile-seam half-notches stitching adjacent corridor stones cleanly across boundaries.
       ctx.moveTo(x, y + walkStart);
       ctx.lineTo(x + notch, y + walkStart);
       ctx.lineTo(x, y + walkStart + notch);
@@ -3040,14 +3328,16 @@ function drawCourtyardCorridor(
       ctx.lineTo(x + size, y + walkEnd - notch);
       ctx.closePath();
     } else {
-      ctx.moveTo(x + walkStart, y + ribSplit - notch);
-      ctx.lineTo(x + walkStart, y + ribSplit + notch);
-      ctx.lineTo(x + walkStart + notch, y + ribSplit);
-      ctx.closePath();
-      ctx.moveTo(x + walkEnd, y + ribSplit - notch);
-      ctx.lineTo(x + walkEnd, y + ribSplit + notch);
-      ctx.lineTo(x + walkEnd - notch, y + ribSplit);
-      ctx.closePath();
+      if (activeVariant === 0) {
+        ctx.moveTo(x + walkStart, y + ribSplit - notch);
+        ctx.lineTo(x + walkStart, y + ribSplit + notch);
+        ctx.lineTo(x + walkStart + notch, y + ribSplit);
+        ctx.closePath();
+        ctx.moveTo(x + walkEnd, y + ribSplit - notch);
+        ctx.lineTo(x + walkEnd, y + ribSplit + notch);
+        ctx.lineTo(x + walkEnd - notch, y + ribSplit);
+        ctx.closePath();
+      }
       ctx.moveTo(x + walkStart, y);
       ctx.lineTo(x + walkStart, y + notch);
       ctx.lineTo(x + walkStart + notch, y);
@@ -3071,54 +3361,86 @@ function drawCourtyardCorridor(
   ctx.lineCap = 'butt';
   ctx.lineJoin = 'miter';
 
-  // 3. Continuous moonlit stone-curb rails & symmetric stepping-stone rib bevels.
+  // 3. Continuous moonlit stone-curb rails, variant-specific bevels & staggered curb cross-joint catchlights.
   if (size >= 8) {
-    const lipOff = Math.max(0.8, 0.9 * scale);
+    const ribCrossPad = Math.max(notch, curbLine0 + lipOff + bevelStrongLW * 0.5 - walkStart + 0.25);
+    const ribC0 = walkStart + ribCrossPad;
+    const ribC1 = walkEnd - ribCrossPad;
     ctx.strokeStyle = withAlpha(p.wallTrimStrong, 0.32);
-    ctx.lineWidth = Math.max(0.8, 0.95 * scale);
+    ctx.lineWidth = bevelStrongLW;
     ctx.beginPath();
     if (horiz) {
       ctx.moveTo(x, y + curbLine0 + lipOff);
       ctx.lineTo(x + size, y + curbLine0 + lipOff);
-      ctx.moveTo(x + halfMortar + lipOff, y + walkStart + notch);
-      ctx.lineTo(x + halfMortar + lipOff, y + walkEnd - notch);
-      ctx.moveTo(x + ribSplit + lipOff, y + walkStart + notch);
-      ctx.lineTo(x + ribSplit + lipOff, y + walkEnd - notch);
+      if (activeVariant === 0 && ribC1 > ribC0) {
+        ctx.moveTo(x + halfMortar + lipOff, y + ribC0);
+        ctx.lineTo(x + halfMortar + lipOff, y + ribC1);
+        ctx.moveTo(x + ribSplit + lipOff, y + ribC0);
+        ctx.lineTo(x + ribSplit + lipOff, y + ribC1);
+      }
     } else {
       ctx.moveTo(x + curbLine0 + lipOff, y);
       ctx.lineTo(x + curbLine0 + lipOff, y + size);
-      ctx.moveTo(x + walkStart + notch, y + halfMortar + lipOff);
-      ctx.lineTo(x + walkEnd - notch, y + halfMortar + lipOff);
-      ctx.moveTo(x + walkStart + notch, y + ribSplit + lipOff);
-      ctx.lineTo(x + walkEnd - notch, y + ribSplit + lipOff);
+      if (activeVariant === 0 && ribC1 > ribC0) {
+        ctx.moveTo(x + ribC0, y + halfMortar + lipOff);
+        ctx.lineTo(x + ribC1, y + halfMortar + lipOff);
+        ctx.moveTo(x + ribC0, y + ribSplit + lipOff);
+        ctx.lineTo(x + ribC1, y + ribSplit + lipOff);
+      }
     }
     ctx.stroke();
 
-    // Opposing continuous stone-curb bevel & subtle flanking curbstone cross-joint catchlights.
+    if (activeVariant === 1 && ribC1 > ribC0) {
+      // Crisp 3-course transverse flagstone bevels (wallTrimStrong@0.22, deltaL <= 0.022).
+      ctx.strokeStyle = withAlpha(p.wallTrimStrong, 0.22);
+      ctx.lineWidth = bevelV1LW;
+      ctx.beginPath();
+      if (horiz) {
+        ctx.moveTo(x + halfMortar + bevelV1Off, y + ribC0);
+        ctx.lineTo(x + halfMortar + bevelV1Off, y + ribC1);
+        ctx.moveTo(x + course1 + bevelV1Off, y + ribC0);
+        ctx.lineTo(x + course1 + bevelV1Off, y + ribC1);
+        ctx.moveTo(x + course2 + bevelV1Off, y + ribC0);
+        ctx.lineTo(x + course2 + bevelV1Off, y + ribC1);
+      } else {
+        ctx.moveTo(x + ribC0, y + halfMortar + bevelV1Off);
+        ctx.lineTo(x + ribC1, y + halfMortar + bevelV1Off);
+        ctx.moveTo(x + ribC0, y + course1 + bevelV1Off);
+        ctx.lineTo(x + ribC1, y + course1 + bevelV1Off);
+        ctx.moveTo(x + ribC0, y + course2 + bevelV1Off);
+        ctx.lineTo(x + ribC1, y + course2 + bevelV1Off);
+      }
+      ctx.stroke();
+    }
+
+    // Opposing continuous stone-curb bevel & staggered flanking curbstone cross-joint catchlights
+    // strictly bounded inside [0..gutterW] & [size - gutterW..size].
+    const gutterInset = Math.min(halfMortar, gutterW * 0.35);
     ctx.strokeStyle = withAlpha(p.wallTrimSubtle, 0.52);
-    ctx.lineWidth = Math.max(0.75, 0.9 * scale);
+    ctx.lineWidth = bevelSubLW;
     ctx.beginPath();
     if (horiz) {
       ctx.moveTo(x, y + curbLine1 - lipOff);
       ctx.lineTo(x + size, y + curbLine1 - lipOff);
-      ctx.moveTo(x + size * 0.28 + lipOff, y + halfMortar);
-      ctx.lineTo(x + size * 0.28 + lipOff, y + gutterW);
-      ctx.moveTo(x + size * 0.72 + lipOff, y + size - gutterW);
-      ctx.lineTo(x + size * 0.72 + lipOff, y + size - halfMortar);
+      ctx.moveTo(x + jointA + lipOff, y + gutterInset);
+      ctx.lineTo(x + jointA + lipOff, y + gutterW);
+      ctx.moveTo(x + jointB + lipOff, y + size - gutterW);
+      ctx.lineTo(x + jointB + lipOff, y + size - gutterInset);
     } else {
       ctx.moveTo(x + curbLine1 - lipOff, y);
       ctx.lineTo(x + curbLine1 - lipOff, y + size);
-      ctx.moveTo(x + halfMortar, y + size * 0.28 + lipOff);
-      ctx.lineTo(x + gutterW, y + size * 0.28 + lipOff);
-      ctx.moveTo(x + size - gutterW, y + size * 0.72 + lipOff);
-      ctx.lineTo(x + size - halfMortar, y + size * 0.72 + lipOff);
+      ctx.moveTo(x + gutterInset, y + jointA + lipOff);
+      ctx.lineTo(x + gutterW, y + jointA + lipOff);
+      ctx.moveTo(x + size - gutterW, y + jointB + lipOff);
+      ctx.lineTo(x + size - gutterInset, y + jointB + lipOff);
     }
     ctx.stroke();
   }
 
-  // 4. Deeply incised flanking stone-curb gutter seams + spaced stepping-stone joint ribs.
+  // 4. Deeply incised continuous flanking curb seams (0.15 & 0.85), variant transverse joints
+  //    & staggered flanking curbstone cross-joints (Layer B).
   ctx.strokeStyle = withAlpha(p.crackInk, 0.76);
-  ctx.lineWidth = mortarW;
+  ctx.lineWidth = corrMortarW;
   ctx.beginPath();
   if (horiz) {
     ctx.moveTo(x, y + curbLine0);
@@ -3127,13 +3449,20 @@ function drawCourtyardCorridor(
     ctx.lineTo(x + size, y + curbLine1);
     ctx.moveTo(x + halfMortar, y + curbLine0);
     ctx.lineTo(x + halfMortar, y + curbLine1);
-    ctx.moveTo(x + ribSplit, y + curbLine0);
-    ctx.lineTo(x + ribSplit, y + curbLine1);
-    // Flanking curbstone cross-joints inside outer gutters.
-    ctx.moveTo(x + size * 0.28, y);
-    ctx.lineTo(x + size * 0.28, y + curbLine0);
-    ctx.moveTo(x + size * 0.72, y + curbLine1);
-    ctx.lineTo(x + size * 0.72, y + size);
+    if (activeVariant === 0) {
+      ctx.moveTo(x + ribSplit, y + curbLine0);
+      ctx.lineTo(x + ribSplit, y + curbLine1);
+    } else if (activeVariant === 1) {
+      ctx.moveTo(x + course1, y + curbLine0);
+      ctx.lineTo(x + course1, y + curbLine1);
+      ctx.moveTo(x + course2, y + curbLine0);
+      ctx.lineTo(x + course2, y + curbLine1);
+    }
+    // Staggered flanking curbstone cross-joints inside outer gutters.
+    ctx.moveTo(x + jointA, y);
+    ctx.lineTo(x + jointA, y + curbLine0);
+    ctx.moveTo(x + jointB, y + curbLine1);
+    ctx.lineTo(x + jointB, y + size);
   } else {
     ctx.moveTo(x + curbLine0, y);
     ctx.lineTo(x + curbLine0, y + size);
@@ -3141,29 +3470,292 @@ function drawCourtyardCorridor(
     ctx.lineTo(x + curbLine1, y + size);
     ctx.moveTo(x + curbLine0, y + halfMortar);
     ctx.lineTo(x + curbLine1, y + halfMortar);
-    ctx.moveTo(x + curbLine0, y + ribSplit);
-    ctx.lineTo(x + curbLine1, y + ribSplit);
-    ctx.moveTo(x, y + size * 0.28);
-    ctx.lineTo(x + curbLine0, y + size * 0.28);
-    ctx.moveTo(x + curbLine1, y + size * 0.72);
-    ctx.lineTo(x + size, y + size * 0.72);
+    if (activeVariant === 0) {
+      ctx.moveTo(x + curbLine0, y + ribSplit);
+      ctx.lineTo(x + curbLine1, y + ribSplit);
+    } else if (activeVariant === 1) {
+      ctx.moveTo(x + curbLine0, y + course1);
+      ctx.lineTo(x + curbLine1, y + course1);
+      ctx.moveTo(x + curbLine0, y + course2);
+      ctx.lineTo(x + curbLine1, y + course2);
+    }
+    ctx.moveTo(x, y + jointA);
+    ctx.lineTo(x + curbLine0, y + jointA);
+    ctx.moveTo(x + curbLine1, y + jointB);
+    ctx.lineTo(x + size, y + jointB);
   }
   ctx.stroke();
 
-  // 5. Restrained courtyard jade-moss tufts tucked inside the flanking curb gutter (~32%).
+  // 5. Variant 2 inlaid lantern-guide key-stone (引灯中砖) relief: incised perimeter, strictly
+  //    disjoint lower-right damp stone lip, and quiet centered axial guide tick (size >= 16).
+  if (activeVariant === 2) {
+    // 5a. Dark incised rectangular perimeter groove.
+    ctx.strokeStyle = withAlpha(p.crackInk, 0.72);
+    ctx.lineWidth = ksPerimLW;
+    ctx.beginPath();
+    if (horiz) {
+      ctx.moveTo(x + ksA0, y + ksC0);
+      ctx.lineTo(x + ksA1, y + ksC0);
+      ctx.lineTo(x + ksA1, y + ksC1);
+      ctx.lineTo(x + ksA0, y + ksC1);
+      ctx.closePath();
+    } else {
+      ctx.moveTo(x + ksC0, y + ksA0);
+      ctx.lineTo(x + ksC1, y + ksA0);
+      ctx.lineTo(x + ksC1, y + ksA1);
+      ctx.lineTo(x + ksC0, y + ksA1);
+      ctx.closePath();
+    }
+    ctx.stroke();
+
+    // 5b. Subtle lower-right damp stone lip strictly disjoint from perimeter groove across 16..64px.
+    ctx.strokeStyle = withAlpha(p.wallTrimSubtle, 0.42);
+    ctx.lineWidth = ksLipLW;
+    ctx.beginPath();
+    if (horiz) {
+      ctx.moveTo(x + ksA0 + ksLipOff, y + ksC1 + ksLipOff);
+      ctx.lineTo(x + ksA1 + ksLipOff, y + ksC1 + ksLipOff);
+      ctx.lineTo(x + ksA1 + ksLipOff, y + ksC0 + ksLipOff);
+    } else {
+      ctx.moveTo(x + ksC0 + ksLipOff, y + ksA1 + ksLipOff);
+      ctx.lineTo(x + ksC1 + ksLipOff, y + ksA1 + ksLipOff);
+      ctx.lineTo(x + ksC1 + ksLipOff, y + ksA0 + ksLipOff);
+    }
+    ctx.stroke();
+
+    // 5c. Tiny centered directional guide tick (deltaL <= 0.022 & L < L(wallCap), distinct from room plinths).
+    const tickHalf = size * 0.1;
+    const center = size * 0.5;
+    ctx.strokeStyle = withAlpha(p.wallTrimStrong, 0.2);
+    ctx.lineWidth = Math.max(0.75, 0.95 * scale);
+    ctx.beginPath();
+    if (horiz) {
+      ctx.moveTo(x + center - tickHalf, y + center);
+      ctx.lineTo(x + center + tickHalf, y + center);
+    } else {
+      ctx.moveTo(x + center, y + center - tickHalf);
+      ctx.lineTo(x + center, y + center + tickHalf);
+    }
+    ctx.stroke();
+  }
+
+  // 6. Layer B (size >= 16, ~42%): Recessed stone gutter drain notch tucked cleanly inside one
+  //    outer gutter, strictly clear of that side's curb cross-joint, curb seam, and tile borders.
+  if (size >= 16 && drainRoll < 0.42) {
+    const sideJoint = drainSide === 0 ? jointA : jointB;
+    const drainBorderPad = Math.max(0.4, size * 0.025);
+    const drainCurbPad = Math.max(0.5, size * 0.025);
+    const drainDepth = gutterW - drainBorderPad - drainCurbPad;
+    const drainW = Math.max(2.2, size * 0.09);
+    const halfDrainW = drainW * 0.5;
+    const cheekLW = Math.max(0.6, 0.75 * scale);
+    const minAxis =
+      sideJoint < size * 0.5
+        ? Math.max(sideJoint + lipOff + bevelSubLW * 0.5 + cheekLW * 0.5 + size * 0.06, size * 0.56) + halfDrainW
+        : size * 0.16 + halfDrainW;
+    const maxAxis =
+      sideJoint < size * 0.5
+        ? size * 0.84 - halfDrainW
+        : Math.min(sideJoint - halfMortar - cheekLW * 0.5 - size * 0.06, size * 0.44) - halfDrainW;
+
+    if (drainDepth > 0.5 && maxAxis >= minAxis) {
+      const drainCenterAxis = minAxis + drainAxisT * (maxAxis - minAxis);
+      const drainStart = drainCenterAxis - halfDrainW;
+      const drainCross = drainSide === 0 ? drainBorderPad : size - gutterW + drainCurbPad;
+
+      ctx.fillStyle = withAlpha(p.abyssBg, 0.78);
+      if (horiz) {
+        ctx.fillRect(x + drainStart, y + drainCross, drainW, drainDepth);
+      } else {
+        ctx.fillRect(x + drainCross, y + drainStart, drainDepth, drainW);
+      }
+
+      ctx.strokeStyle = withAlpha(p.wallTrimSubtle, 0.38);
+      ctx.lineWidth = cheekLW;
+      ctx.beginPath();
+      if (horiz) {
+        ctx.moveTo(x + drainStart, y + drainCross);
+        ctx.lineTo(x + drainStart, y + drainCross + drainDepth);
+        ctx.moveTo(x + drainStart + drainW, y + drainCross);
+        ctx.lineTo(x + drainStart + drainW, y + drainCross + drainDepth);
+      } else {
+        ctx.moveTo(x + drainCross, y + drainStart);
+        ctx.lineTo(x + drainCross + drainDepth, y + drainStart);
+        ctx.moveTo(x + drainCross, y + drainStart + drainW);
+        ctx.lineTo(x + drainCross + drainDepth, y + drainStart + drainW);
+      }
+      ctx.stroke();
+    }
+  }
+
+  // 7. Layer C Part 1 (size >= 10, ~32%): Restrained jade-moss tufts tucked inside the flanking
+  //    gutter, clamped to accentDark@0.18 + accentMid@0.10 so even 3-layer sequential stacking
+  //    strictly satisfies deltaL <= 0.022 and L < L(wallCap) over every floor substrate.
   if (size >= 10 && mossRoll < 0.32) {
-    const seamCross = mossSide === 0 ? curbLine0 : curbLine1;
-    const mx = horiz ? x + mossPos : x + seamCross;
-    const my = horiz ? y + seamCross : y + mossPos;
-    const fleckCount = 2 + Math.floor(nextTileRng() * 2);
+    const fleckCount = mossCountRoll < 0.5 ? 2 : 3;
+    const effMossSide: 0 | 1 = drainRoll < 0.42 ? (drainSide === 0 ? 1 : 0) : mossSide;
+    const mossJoint = effMossSide === 0 ? jointA : jointB;
+    const mossAxisLo =
+      mossJoint < size * 0.5
+        ? mossJoint + lipOff + bevelSubLW * 0.5 + size * 0.04
+        : size * 0.06;
+    const mossAxisHi =
+      mossJoint < size * 0.5
+        ? size - size * 0.06
+        : mossJoint - halfMortar - size * 0.04;
+    const maxRAxis = Math.max(0.85, size * 0.042);
+    const baseFaMin = mossAxisLo + maxRAxis;
+    const baseFaMax = Math.max(baseFaMin, mossAxisHi - maxRAxis);
+    const baseAxis = baseFaMin + ((mossPosRatio - 0.2) / 0.6) * (baseFaMax - baseFaMin);
+    const mossBorderPad = Math.min(0.25, size * 0.015);
+    const mossCurbPad = Math.min(0.25, size * 0.015);
+    const maxRCross = Math.max(0.2, (curbLine0 - halfMortar - mossBorderPad - mossCurbPad) * 0.48);
+    const baseCross = effMossSide === 0 ? size * 0.085 : size * 0.915;
     for (let i = 0; i < fleckCount; i += 1) {
-      const fx = clampCoord(mx + (nextTileRng() - 0.5) * size * 0.14, x + size * 0.1, x + size * 0.9);
-      const fy = clampCoord(my + (nextTileRng() - 0.5) * size * 0.12, y + size * 0.1, y + size * 0.9);
-      const rx = Math.max(0.85, size * (0.022 + nextTileRng() * 0.02));
-      const ry = Math.max(0.65, size * (0.015 + nextTileRng() * 0.016));
-      ctx.fillStyle =
-        i === fleckCount - 1 ? withAlpha(p.accentMid, 0.26) : withAlpha(p.accentDark, 0.44);
-      fillLocalEllipse(ctx, fx, fy, rx, ry);
+      const offA = i === 0 ? mossOffA0 : i === 1 ? mossOffA1 : mossOffA2;
+      const offC = i === 0 ? mossOffC0 : i === 1 ? mossOffC1 : mossOffC2;
+      const radAFactor = i === 0 ? mossRadA0 : i === 1 ? mossRadA1 : mossRadA2;
+      const radCFactor = i === 0 ? mossRadC0 : i === 1 ? mossRadC1 : mossRadC2;
+      const rAxis = Math.max(0.85, size * radAFactor);
+      const rCross = Math.min(Math.max(0.6, size * radCFactor), maxRCross);
+      const faMin = mossAxisLo + rAxis;
+      const faMax = Math.max(faMin, mossAxisHi - rAxis);
+      const fa = clampCoord(baseAxis + offA * size * 0.12, faMin, faMax);
+      const fcMin =
+        effMossSide === 0
+          ? mossBorderPad + rCross
+          : curbLine1 + halfMortar + mossCurbPad + rCross;
+      const fcMax =
+        effMossSide === 0
+          ? curbLine0 - halfMortar - mossCurbPad - rCross
+          : size - mossBorderPad - rCross;
+      const fc = clampCoord(baseCross + offC * size * 0.05, fcMin, Math.max(fcMin, fcMax));
+      ctx.fillStyle = i === fleckCount - 1 ? withAlpha(p.accentMid, 0.1) : withAlpha(p.accentDark, 0.18);
+      if (horiz) {
+        fillLocalEllipse(ctx, x + fa, y + fc, rAxis, rCross);
+      } else {
+        fillLocalEllipse(ctx, x + fc, y + fa, rCross, rAxis);
+      }
+    }
+  }
+
+  // 8. Layer C Part 2 (size >= 16, ~34%): Subtle hairline slate fracture tucked cleanly on a
+  //    causeway stone clear of joints, corner notches, curb rails, and Variant 2 key-stone frame.
+  if (size >= 16 && crackRoll < 0.34) {
+    const crackLipLW = Math.max(0.55, 0.7 * scale);
+    const crackInkLW = Math.max(0.65, 0.85 * scale);
+    const crackPad = Math.max(crackLipLW, crackInkLW) * 0.5;
+    const crackLipOff = Math.min(Math.max(0.35, 0.55 * scale), size * 0.016);
+    const cBandMin = size * 0.28;
+    const cBandMax = size * 0.72;
+
+    if (activeVariant === 2) {
+      // Variant 2: Tuck fracture cleanly on the leading runner shoulder [corrMortarW .. ksA0],
+      // strictly clear of tile-seam groove, notches, curb rails, and key-stone frame/lip.
+      const aMin = corrMortarW + crackPad + 0.25;
+      const aMax = ksA0 - ksPerimLW * 0.5 - crackPad - crackLipOff - 0.25;
+      if (aMax > aMin) {
+        const cSpan = size * 0.14;
+        const c0 = cBandMin + crackCrossT * (cBandMax - cBandMin - cSpan - crackLipOff);
+        const c1 = c0 + cSpan * 0.5;
+        const c2 = c0 + cSpan;
+        const aMid = (aMin + aMax) * 0.5;
+        const aStep = Math.min(size * 0.032, (aMax - aMin) * 0.42);
+        const aStart = crackStepDir > 0 ? aMid - aStep : aMid + aStep;
+        const aEnd = crackStepDir > 0 ? aMid + aStep : aMid - aStep;
+
+        ctx.strokeStyle = withAlpha(p.wallTrimSubtle, 0.2);
+        ctx.lineWidth = crackLipLW;
+        ctx.beginPath();
+        if (horiz) {
+          ctx.moveTo(x + aStart + crackLipOff, y + c0 + crackLipOff);
+          ctx.lineTo(x + aStart + crackLipOff, y + c1 + crackLipOff);
+          ctx.lineTo(x + aEnd + crackLipOff, y + c1 + crackLipOff);
+          ctx.lineTo(x + aEnd + crackLipOff, y + c2 + crackLipOff);
+        } else {
+          ctx.moveTo(x + c0 + crackLipOff, y + aStart + crackLipOff);
+          ctx.lineTo(x + c1 + crackLipOff, y + aStart + crackLipOff);
+          ctx.lineTo(x + c1 + crackLipOff, y + aEnd + crackLipOff);
+          ctx.lineTo(x + c2 + crackLipOff, y + aEnd + crackLipOff);
+        }
+        ctx.stroke();
+
+        ctx.strokeStyle = withAlpha(p.crackInk, 0.64);
+        ctx.lineWidth = crackInkLW;
+        ctx.beginPath();
+        if (horiz) {
+          ctx.moveTo(x + aStart, y + c0);
+          ctx.lineTo(x + aStart, y + c1);
+          ctx.lineTo(x + aEnd, y + c1);
+          ctx.lineTo(x + aEnd, y + c2);
+        } else {
+          ctx.moveTo(x + c0, y + aStart);
+          ctx.lineTo(x + c1, y + aStart);
+          ctx.lineTo(x + c1, y + aEnd);
+          ctx.lineTo(x + c2, y + aEnd);
+        }
+        ctx.stroke();
+      }
+    } else {
+      // Variant 0 & Variant 1: Tuck fracture inside a stepping stone clear of all transverse joints & bevels.
+      let aMin = 0;
+      let aMax = 0;
+      if (activeVariant === 0) {
+        if (crackZoneRoll === 0) {
+          aMin = Math.max(size * 0.12, halfMortar + lipOff + bevelStrongLW * 0.5 + crackPad + 0.35);
+          aMax = ribSplit - Math.max(size * 0.08, halfMortar + crackPad + crackLipOff + 0.35);
+        } else {
+          aMin = ribSplit + Math.max(size * 0.09, lipOff + bevelStrongLW * 0.5 + crackPad + 0.35);
+          aMax = size * 0.88 - crackLipOff;
+        }
+      } else {
+        aMin = course1 + bevelV1Off + bevelV1LW * 0.5 + crackPad + 0.3;
+        aMax = course2 - halfMortar - crackPad - crackLipOff - 0.3;
+      }
+
+      if (aMax > aMin + 0.6) {
+        const availA = aMax - aMin;
+        const aSpan = Math.min(size * 0.14, availA * 0.72);
+        const a0 = aMin + crackAxisT * (availA - aSpan);
+        const a1 = a0 + aSpan * 0.5;
+        const a2 = a0 + aSpan;
+        const cStep = size * 0.045;
+        const cCenter = cBandMin + cStep + crackCrossT * (cBandMax - cBandMin - cStep * 2 - crackLipOff);
+        const cStart = crackStepDir > 0 ? cCenter - cStep : cCenter + cStep;
+        const cEnd = crackStepDir > 0 ? cCenter + cStep : cCenter - cStep;
+
+        ctx.strokeStyle = withAlpha(p.wallTrimSubtle, 0.2);
+        ctx.lineWidth = crackLipLW;
+        ctx.beginPath();
+        if (horiz) {
+          ctx.moveTo(x + a0 + crackLipOff, y + cStart + crackLipOff);
+          ctx.lineTo(x + a1 + crackLipOff, y + cStart + crackLipOff);
+          ctx.lineTo(x + a1 + crackLipOff, y + cEnd + crackLipOff);
+          ctx.lineTo(x + a2 + crackLipOff, y + cEnd + crackLipOff);
+        } else {
+          ctx.moveTo(x + cStart + crackLipOff, y + a0 + crackLipOff);
+          ctx.lineTo(x + cStart + crackLipOff, y + a1 + crackLipOff);
+          ctx.lineTo(x + cEnd + crackLipOff, y + a1 + crackLipOff);
+          ctx.lineTo(x + cEnd + crackLipOff, y + a2 + crackLipOff);
+        }
+        ctx.stroke();
+
+        ctx.strokeStyle = withAlpha(p.crackInk, 0.64);
+        ctx.lineWidth = crackInkLW;
+        ctx.beginPath();
+        if (horiz) {
+          ctx.moveTo(x + a0, y + cStart);
+          ctx.lineTo(x + a1, y + cStart);
+          ctx.lineTo(x + a1, y + cEnd);
+          ctx.lineTo(x + a2, y + cEnd);
+        } else {
+          ctx.moveTo(x + cStart, y + a0);
+          ctx.lineTo(x + cStart, y + a1);
+          ctx.lineTo(x + cEnd, y + a1);
+          ctx.lineTo(x + cEnd, y + a2);
+        }
+        ctx.stroke();
+      }
     }
   }
 }
@@ -3445,7 +4037,18 @@ function drawCourtyardFloor(
   ctx.fillRect(x, y, size, size);
 
   if (corridorAxis === 'horizontal' || corridorAxis === 'vertical') {
-    drawCourtyardCorridor(ctx, theme, x, y, size, scale, mortarW, corridorAxis === 'horizontal');
+    drawCourtyardCorridor(
+      ctx,
+      theme,
+      gridX,
+      gridY,
+      x,
+      y,
+      size,
+      scale,
+      mortarW,
+      corridorAxis === 'horizontal',
+    );
     return;
   }
 
@@ -4680,13 +5283,32 @@ function traceThemedWallCapReliefPath(
     }
 
     case 'aqueduct_grate': {
-      // Parallel vertical drip-fluted drainage channels.
-      const cols = variant === 0 ? 4 : 3;
-      const step = rw / (cols - 1);
-      for (let i = 0; i < cols; i += 1) {
-        const cx = rx + step * i + dx;
-        ctx.moveTo(cx, ry + dy);
-        ctx.lineTo(cx, ry + rh + dy);
+      if (variant === 0) {
+        // 4 parallel vertical drip-fluted drainage channels (bit-identical baseline).
+        const cols = 4;
+        const step = rw / (cols - 1);
+        for (let i = 0; i < cols; i += 1) {
+          const cx = rx + step * i + dx;
+          ctx.moveTo(cx, ry + dy);
+          ctx.lineTo(cx, ry + rh + dy);
+        }
+      } else {
+        // Carved arched sluice-culvert gate + horizontal weir crossbar + twin outer vertical sluice-guide flutes.
+        const cx = rx + rw * 0.5 + dx;
+        const archBaseY = ry + rh * 0.78 + dy;
+        const archR = Math.min(rw * 0.24, rh * 0.52);
+
+        // Twin outer vertical sluice-guide flutes.
+        ctx.moveTo(rx + dx, ry + dy);
+        ctx.lineTo(rx + dx, ry + rh + dy);
+        ctx.moveTo(rx + rw + dx, ry + dy);
+        ctx.lineTo(rx + rw + dx, ry + rh + dy);
+
+        // Centered vaulted sluice-gate arch + horizontal weir crossbar spanning the sluice opening.
+        ctx.moveTo(cx - archR, archBaseY);
+        ctx.arc(cx, archBaseY, archR, Math.PI, 0, false);
+        ctx.moveTo(cx - archR, archBaseY);
+        ctx.lineTo(cx + archR, archBaseY);
       }
       break;
     }

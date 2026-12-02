@@ -387,7 +387,7 @@ describe('Zero-Drift Determinism & Contract Guardrails (`relicSynergyMode` off/o
   });
 
   it('produces bit-identical stateHash when relicSynergyMode is omitted or false across battle, descend, and restart, and preserves flag when true', () => {
-    const starterRelicIds = ['relic_vermilion_cord', 'relic_bronze_ruler', 'relic_obsidian_jade'];
+    const starterRelicIds = ['relic_vermilion_cord', 'relic_bronze_ruler', 'relic_fracture_mirror'];
     const baseRun = createRun(4201, {
       starterParty: [{ speciesId: 'echo_eave' }, { speciesId: 'corrode_moss' }],
       startingRelicIds: starterRelicIds,
@@ -1047,10 +1047,10 @@ describe('Live Combat & Floor Progression Impact (`relicSynergyMode: true`)', ()
 
 describe('Save/Load Roundtrip & Anti-Tamper Validation (`relicSynergyMode`)', () => {
   it('roundtrips mid-explore and mid-battle saves with active 2pc/3pc synergies (including bond pact bonus) and omitted mode cleanly', () => {
-    // 1. Mid-explore with relicSynergyMode: true + real startingRelicIds (seal 3pc + corrode 2pc)
+    // 1. Mid-explore with relicSynergyMode: true + real startingRelicIds (seal 3pc + bond 2pc)
     const exploreSynergy = createRun(6101, {
       starterParty: [{ speciesId: 'echo_eave' }, { speciesId: 'corrode_moss' }],
-      startingRelicIds: ['relic_vermilion_cord', 'relic_bronze_ruler', 'relic_obsidian_jade'],
+      startingRelicIds: ['relic_vermilion_cord', 'relic_bronze_ruler', 'relic_hush_talisman'],
       relicSynergyMode: true,
       content: CONTENT_PACK,
     });
@@ -1077,7 +1077,7 @@ describe('Save/Load Roundtrip & Anti-Tamper Validation (`relicSynergyMode`)', ()
       expect(stateHash(loadedDefault.data.state)).toBe(stateHash(exploreDefault));
     }
 
-    // 3. Mid-battle with seal 3pc + corrode 2pc via startingRelicIds
+    // 3. Mid-battle with seal 3pc + bond 2pc via startingRelicIds
     const enc = exploreSynergy.dungeon.encounters.find((e) => !e.resolved)!;
     const midBattleSeal = stepIntoEncounter(exploreSynergy, enc, CONTENT_PACK);
     const sealBattleStorage = createMemoryStorage();

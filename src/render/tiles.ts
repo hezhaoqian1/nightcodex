@@ -1657,65 +1657,73 @@ const CORRIDOR_DEPTH_STOPS: Readonly<Record<FloorNumber, CorridorDepthStops>> = 
 
 type DoorwayThresholdEdge = 'east' | 'west' | 'north' | 'south';
 
-interface DoorwayThresholdStyles {
+interface DoorwayThresholdStyleBase {
   readonly backing: string;
-  readonly mortar: string;
   readonly primary: string;
+}
+
+interface DoorwayThresholdStyleFull extends DoorwayThresholdStyleBase {
+  readonly mortar: string;
   readonly secondary: string;
+}
+
+interface DoorwayThresholdStyleMortar extends DoorwayThresholdStyleBase {
+  readonly mortar: string;
+}
+
+interface DoorwayThresholdStyleSecondary extends DoorwayThresholdStyleBase {
+  readonly secondary: string;
+}
+
+interface DoorwayThresholdStyleMap {
+  readonly 1: DoorwayThresholdStyleFull;
+  readonly 2: DoorwayThresholdStyleMortar;
+  readonly 3: DoorwayThresholdStyleFull;
+  readonly 4: DoorwayThresholdStyleSecondary;
+  readonly 5: DoorwayThresholdStyleSecondary;
 }
 
 const DOORWAY_THRESHOLD_MIN_TILE_SIZE = 16;
 const DOORWAY_THRESHOLD_EXPLORED_ALPHA = 0.62;
 
-function buildDoorwayThresholdStyles(floor: FloorNumber): DoorwayThresholdStyles {
-  const p = getFloorTheme(floor).palette;
-  switch (floor) {
-    case 1:
-      return Object.freeze({
-        backing: withAlpha(p.wallShadowInk, 0.65),
-        mortar: withAlpha(p.crackInk, 0.72),
-        primary: withAlpha(p.wallTrimSubtle, 0.58),
-        secondary: withAlpha(p.wallTrimStrong, 0.32),
-      });
-    case 2:
-      return Object.freeze({
-        backing: withAlpha(p.wallShadowInk, 0.62),
-        mortar: withAlpha(p.crackInk, 0.72),
-        primary: withAlpha(p.wallTrimStrong, 0.38),
-        secondary: withAlpha(p.wallTrimSubtle, 0.45),
-      });
-    case 3:
-      return Object.freeze({
-        backing: withAlpha(p.wallShadowInk, 0.65),
-        mortar: withAlpha(p.crackInk, 0.68),
-        primary: withAlpha(p.wallTrimStrong, 0.44),
-        secondary: withAlpha(p.lanternCoreMuted, 0.44),
-      });
-    case 4:
-      return Object.freeze({
-        backing: withAlpha(p.crackInk, 0.78),
-        mortar: withAlpha(p.crackInk, 0.78),
-        primary: withAlpha(p.wallTrimStrong, 0.42),
-        secondary: withAlpha(p.accentMid, 0.34),
-      });
-    case 5:
-      return Object.freeze({
-        backing: withAlpha(p.wallShadowInk, 0.65),
-        mortar: withAlpha(p.crackInk, 0.72),
-        primary: withAlpha(p.wallTrimStrong, 0.38),
-        secondary: withAlpha(p.accentBright, 0.3),
-      });
-  }
+function buildDoorwayThresholdStyleMap(): DoorwayThresholdStyleMap {
+  const p1 = getFloorTheme(1).palette;
+  const p2 = getFloorTheme(2).palette;
+  const p3 = getFloorTheme(3).palette;
+  const p4 = getFloorTheme(4).palette;
+  const p5 = getFloorTheme(5).palette;
+  return Object.freeze({
+    1: Object.freeze({
+      backing: withAlpha(p1.wallShadowInk, 0.65),
+      mortar: withAlpha(p1.crackInk, 0.72),
+      primary: withAlpha(p1.wallTrimStrong, 0.38),
+      secondary: withAlpha(p1.wallTrimSubtle, 0.52),
+    }),
+    2: Object.freeze({
+      backing: withAlpha(p2.wallShadowInk, 0.62),
+      mortar: withAlpha(p2.crackInk, 0.72),
+      primary: withAlpha(p2.wallTrimStrong, 0.38),
+    }),
+    3: Object.freeze({
+      backing: withAlpha(p3.wallShadowInk, 0.65),
+      mortar: withAlpha(p3.crackInk, 0.68),
+      primary: withAlpha(p3.wallTrimStrong, 0.44),
+      secondary: withAlpha(p3.lanternCoreMuted, 0.44),
+    }),
+    4: Object.freeze({
+      backing: withAlpha(p4.crackInk, 0.78),
+      primary: withAlpha(p4.wallTrimStrong, 0.42),
+      secondary: withAlpha(p4.accentMid, 0.34),
+    }),
+    5: Object.freeze({
+      backing: withAlpha(p5.wallShadowInk, 0.65),
+      primary: withAlpha(p5.wallTrimStrong, 0.38),
+      secondary: withAlpha(p5.accentBright, 0.3),
+    }),
+  });
 }
 
-const DOORWAY_THRESHOLD_STYLES: Readonly<Record<FloorNumber, DoorwayThresholdStyles>> =
-  Object.freeze({
-    1: buildDoorwayThresholdStyles(1),
-    2: buildDoorwayThresholdStyles(2),
-    3: buildDoorwayThresholdStyles(3),
-    4: buildDoorwayThresholdStyles(4),
-    5: buildDoorwayThresholdStyles(5),
-  });
+const DOORWAY_THRESHOLD_STYLES: DoorwayThresholdStyleMap = buildDoorwayThresholdStyleMap();
 
 function thresholdFillLocalRect(
   ctx: CanvasRenderingContext2D,
@@ -1813,7 +1821,6 @@ function drawDoorwayThresholdSill(
   edge: DoorwayThresholdEdge,
   isVisible: boolean,
 ): void {
-  const styles = DOORWAY_THRESHOLD_STYLES[floor];
   const inset = tileSize * 0.08;
   const u0 = inset;
   const u1 = tileSize - inset;
@@ -1836,6 +1843,7 @@ function drawDoorwayThresholdSill(
   }
 
   if (floor === 1) {
+    const styles = DOORWAY_THRESHOLD_STYLES[1];
     // 1F (courtyard): Chamfered stone sill bar + recessed crackInk mortar + 2 chamfered bolster end-notches.
     const chamfer = Math.min(depth * 0.42, tileSize * 0.045);
     ctx.fillStyle = styles.backing;
@@ -1878,6 +1886,7 @@ function drawDoorwayThresholdSill(
     thresholdLineTo(ctx, tx, ty, tileSize, edge, u1 - chamfer, depth - thinHalf);
     ctx.stroke();
   } else if (floor === 2) {
+    const styles = DOORWAY_THRESHOLD_STYLES[2];
     // 2F (cloister): Fractured stele-slab threshold bar split by centered transverse cleavage notch + silver-limestone lip.
     const uMid = tileSize * 0.5;
     const gapHalf = Math.max(1.0, tileSize * 0.036);
@@ -1914,6 +1923,7 @@ function drawDoorwayThresholdSill(
     thresholdLineTo(ctx, tx, ty, tileSize, edge, rightStart + thinHalf, depth - thinHalf);
     ctx.stroke();
   } else if (floor === 3) {
+    const styles = DOORWAY_THRESHOLD_STYLES[3];
     // 3F (seal_court): Ceremonial antique-bronze sill bar + rim + 3 crisp centered bronze stud rivets.
     ctx.fillStyle = styles.backing;
     thresholdFillLocalRect(ctx, tx, ty, tileSize, edge, u0, 0, span, depth);
@@ -1953,6 +1963,7 @@ function drawDoorwayThresholdSill(
     thresholdLineTo(ctx, tx, ty, tileSize, edge, uStud2 + studHalfLen, vMid);
     ctx.stroke();
   } else if (floor === 4) {
+    const styles = DOORWAY_THRESHOLD_STYLES[4];
     // 4F (aqueduct): Sluice drainage threshold grate (dark trough + 3 transverse iron curb bars + verdigris lip).
     ctx.fillStyle = styles.backing;
     thresholdFillLocalRect(ctx, tx, ty, tileSize, edge, u0, 0, span, depth);
@@ -1979,6 +1990,7 @@ function drawDoorwayThresholdSill(
     thresholdLineTo(ctx, tx, ty, tileSize, edge, u1 - thinHalf, thinHalf);
     ctx.stroke();
   } else {
+    const styles = DOORWAY_THRESHOLD_STYLES[5];
     // 5F (bell_gallery): Acoustic resonance threshold sill (twin curved chime notches + moonlit resonance hairline + end-pins).
     ctx.fillStyle = styles.backing;
     thresholdFillLocalRect(ctx, tx, ty, tileSize, edge, u0, 0, span, depth);
@@ -2054,8 +2066,11 @@ function lookupNeighborCell(
 
 function isRoomOpeningMouth(
   mouth: DungeonRenderCell | undefined,
+  mouthFwd: DungeonRenderCell | undefined,
   flankA: DungeonRenderCell | undefined,
+  flankAFwd: DungeonRenderCell | undefined,
   flankB: DungeonRenderCell | undefined,
+  flankBFwd: DungeonRenderCell | undefined,
 ): boolean {
   if (mouth === undefined || !isKnownWalkableCell(mouth)) {
     return false;
@@ -2066,7 +2081,9 @@ function isRoomOpeningMouth(
   if (mouth.isCorridor === false) {
     return true;
   }
-  return isKnownWalkableCell(flankA) && isKnownWalkableCell(flankB);
+  const aQuad = isKnownWalkableCell(flankA) && isKnownWalkableCell(flankAFwd);
+  const bQuad = isKnownWalkableCell(flankB) && isKnownWalkableCell(flankBFwd);
+  return (isKnownWalkableCell(mouthFwd) && (aQuad || bQuad)) || (aQuad && bQuad);
 }
 
 const CORRIDOR_GRAD_PREFIXES: Readonly<Record<FloorNumber, string>> = Object.freeze({
@@ -2226,155 +2243,10 @@ export function drawCorridorDepthPass(
         );
         fillLocalLinearGradientRect(ctx, tx, ty, 0, 0, westShadowW, tileSize, shadow);
       }
-
-      // Carved stone corridor-to-room doorway threshold sills (石槛), strictly 3x3 local and
-      // bounded within [tx, tx + tileSize] x [ty, ty + tileSize] with zero hidden-tile leakage.
-      if (
-        Number.isFinite(tileSize) &&
-        tileSize >= DOORWAY_THRESHOLD_MIN_TILE_SIZE &&
-        cell.isCorridor !== false
-      ) {
-        const nWall = isKnownWallCell(north);
-        const sWall = isKnownWallCell(south);
-        const wWall = isKnownWallCell(west);
-        const eWall = isKnownWallCell(east);
-        const hasNS = nWall && sWall;
-        const hasWE = wWall && eWall;
-        if (hasNS && !hasWE) {
-          const checkEast = isKnownWalkableCell(east) && east?.isCorridor !== true;
-          const checkWest = isKnownWalkableCell(west) && west?.isCorridor !== true;
-          if (
-            (checkEast || checkWest) &&
-            resolveTileCorridorAxis(cell, gridCells, gridWidth, gridHeight, cellLookup) ===
-              'horizontal'
-          ) {
-            if (
-              checkEast &&
-              isRoomOpeningMouth(
-                east,
-                east?.isCorridor === undefined
-                  ? lookupNeighborCell(
-                      gridCells,
-                      gridWidth,
-                      gridHeight,
-                      cellLookup,
-                      cell.x + 1,
-                      cell.y - 1,
-                    )
-                  : undefined,
-                east?.isCorridor === undefined
-                  ? lookupNeighborCell(
-                      gridCells,
-                      gridWidth,
-                      gridHeight,
-                      cellLookup,
-                      cell.x + 1,
-                      cell.y + 1,
-                    )
-                  : undefined,
-              )
-            ) {
-              drawDoorwayThresholdSill(ctx, floor, tx, ty, tileSize, 'east', isVisible);
-            }
-            if (
-              checkWest &&
-              isRoomOpeningMouth(
-                west,
-                west?.isCorridor === undefined
-                  ? lookupNeighborCell(
-                      gridCells,
-                      gridWidth,
-                      gridHeight,
-                      cellLookup,
-                      cell.x - 1,
-                      cell.y - 1,
-                    )
-                  : undefined,
-                west?.isCorridor === undefined
-                  ? lookupNeighborCell(
-                      gridCells,
-                      gridWidth,
-                      gridHeight,
-                      cellLookup,
-                      cell.x - 1,
-                      cell.y + 1,
-                    )
-                  : undefined,
-              )
-            ) {
-              drawDoorwayThresholdSill(ctx, floor, tx, ty, tileSize, 'west', isVisible);
-            }
-          }
-        } else if (hasWE && !hasNS) {
-          const checkNorth = isKnownWalkableCell(north) && north?.isCorridor !== true;
-          const checkSouth = isKnownWalkableCell(south) && south?.isCorridor !== true;
-          if (
-            (checkNorth || checkSouth) &&
-            resolveTileCorridorAxis(cell, gridCells, gridWidth, gridHeight, cellLookup) ===
-              'vertical'
-          ) {
-            if (
-              checkNorth &&
-              isRoomOpeningMouth(
-                north,
-                north?.isCorridor === undefined
-                  ? lookupNeighborCell(
-                      gridCells,
-                      gridWidth,
-                      gridHeight,
-                      cellLookup,
-                      cell.x - 1,
-                      cell.y - 1,
-                    )
-                  : undefined,
-                north?.isCorridor === undefined
-                  ? lookupNeighborCell(
-                      gridCells,
-                      gridWidth,
-                      gridHeight,
-                      cellLookup,
-                      cell.x + 1,
-                      cell.y - 1,
-                    )
-                  : undefined,
-              )
-            ) {
-              drawDoorwayThresholdSill(ctx, floor, tx, ty, tileSize, 'north', isVisible);
-            }
-            if (
-              checkSouth &&
-              isRoomOpeningMouth(
-                south,
-                south?.isCorridor === undefined
-                  ? lookupNeighborCell(
-                      gridCells,
-                      gridWidth,
-                      gridHeight,
-                      cellLookup,
-                      cell.x - 1,
-                      cell.y + 1,
-                    )
-                  : undefined,
-                south?.isCorridor === undefined
-                  ? lookupNeighborCell(
-                      gridCells,
-                      gridWidth,
-                      gridHeight,
-                      cellLookup,
-                      cell.x + 1,
-                      cell.y + 1,
-                    )
-                  : undefined,
-              )
-            ) {
-              drawDoorwayThresholdSill(ctx, floor, tx, ty, tileSize, 'south', isVisible);
-            }
-          }
-        }
-      }
     }
 
     // Soft nocturnal ink-mist feather along edges bordering hidden or explored fog.
+    // Painted BEFORE doorway threshold sills so visible->explored doorways never veil carved sills.
     const northMist = resolveEdgeMistAlpha(north, isVisible);
     if (northMist > 0) {
       const grad = getCachedTileLinearGradient(
@@ -2426,6 +2298,282 @@ export function drawCorridorDepthPass(
         eastMist === 0.34 ? depthStops.mistStrong : depthStops.mistSoft,
       );
       fillLocalLinearGradientRect(ctx, tx, ty, tileSize - mistFeather, 0, mistFeather, tileSize, grad);
+    }
+
+    // Carved stone corridor-to-room doorway threshold sills (石槛), painted above corridor wall shadows
+    // and mistFeather, strictly bounded within [tx, tx + tileSize] x [ty, ty + tileSize] with zero
+    // hidden-tile leakage (legacy isCorridor === undefined requires a visible/explored 2x2 forward room quadrant).
+    if (
+      cell.walkable &&
+      Number.isFinite(tileSize) &&
+      tileSize >= DOORWAY_THRESHOLD_MIN_TILE_SIZE &&
+      cell.isCorridor !== false
+    ) {
+      const nWall = isKnownWallCell(north);
+      const sWall = isKnownWallCell(south);
+      const wWall = isKnownWallCell(west);
+      const eWall = isKnownWallCell(east);
+      const hasNS = nWall && sWall;
+      const hasWE = wWall && eWall;
+      if (hasNS && !hasWE) {
+        const checkEast = isKnownWalkableCell(east) && east?.isCorridor !== true;
+        const checkWest = isKnownWalkableCell(west) && west?.isCorridor !== true;
+        if (
+          (checkEast || checkWest) &&
+          resolveTileCorridorAxis(cell, gridCells, gridWidth, gridHeight, cellLookup) ===
+            'horizontal'
+        ) {
+          if (checkEast && east !== undefined) {
+            const eastLegacy = east.isCorridor === undefined;
+            if (
+              isRoomOpeningMouth(
+                east,
+                eastLegacy
+                  ? lookupNeighborCell(
+                      gridCells,
+                      gridWidth,
+                      gridHeight,
+                      cellLookup,
+                      cell.x + 2,
+                      cell.y,
+                    )
+                  : undefined,
+                eastLegacy
+                  ? lookupNeighborCell(
+                      gridCells,
+                      gridWidth,
+                      gridHeight,
+                      cellLookup,
+                      cell.x + 1,
+                      cell.y - 1,
+                    )
+                  : undefined,
+                eastLegacy
+                  ? lookupNeighborCell(
+                      gridCells,
+                      gridWidth,
+                      gridHeight,
+                      cellLookup,
+                      cell.x + 2,
+                      cell.y - 1,
+                    )
+                  : undefined,
+                eastLegacy
+                  ? lookupNeighborCell(
+                      gridCells,
+                      gridWidth,
+                      gridHeight,
+                      cellLookup,
+                      cell.x + 1,
+                      cell.y + 1,
+                    )
+                  : undefined,
+                eastLegacy
+                  ? lookupNeighborCell(
+                      gridCells,
+                      gridWidth,
+                      gridHeight,
+                      cellLookup,
+                      cell.x + 2,
+                      cell.y + 1,
+                    )
+                  : undefined,
+              )
+            ) {
+              drawDoorwayThresholdSill(ctx, floor, tx, ty, tileSize, 'east', isVisible);
+            }
+          }
+          if (checkWest && west !== undefined) {
+            const westLegacy = west.isCorridor === undefined;
+            if (
+              isRoomOpeningMouth(
+                west,
+                westLegacy
+                  ? lookupNeighborCell(
+                      gridCells,
+                      gridWidth,
+                      gridHeight,
+                      cellLookup,
+                      cell.x - 2,
+                      cell.y,
+                    )
+                  : undefined,
+                westLegacy
+                  ? lookupNeighborCell(
+                      gridCells,
+                      gridWidth,
+                      gridHeight,
+                      cellLookup,
+                      cell.x - 1,
+                      cell.y - 1,
+                    )
+                  : undefined,
+                westLegacy
+                  ? lookupNeighborCell(
+                      gridCells,
+                      gridWidth,
+                      gridHeight,
+                      cellLookup,
+                      cell.x - 2,
+                      cell.y - 1,
+                    )
+                  : undefined,
+                westLegacy
+                  ? lookupNeighborCell(
+                      gridCells,
+                      gridWidth,
+                      gridHeight,
+                      cellLookup,
+                      cell.x - 1,
+                      cell.y + 1,
+                    )
+                  : undefined,
+                westLegacy
+                  ? lookupNeighborCell(
+                      gridCells,
+                      gridWidth,
+                      gridHeight,
+                      cellLookup,
+                      cell.x - 2,
+                      cell.y + 1,
+                    )
+                  : undefined,
+              )
+            ) {
+              drawDoorwayThresholdSill(ctx, floor, tx, ty, tileSize, 'west', isVisible);
+            }
+          }
+        }
+      } else if (hasWE && !hasNS) {
+        const checkNorth = isKnownWalkableCell(north) && north?.isCorridor !== true;
+        const checkSouth = isKnownWalkableCell(south) && south?.isCorridor !== true;
+        if (
+          (checkNorth || checkSouth) &&
+          resolveTileCorridorAxis(cell, gridCells, gridWidth, gridHeight, cellLookup) ===
+            'vertical'
+        ) {
+          if (checkNorth && north !== undefined) {
+            const northLegacy = north.isCorridor === undefined;
+            if (
+              isRoomOpeningMouth(
+                north,
+                northLegacy
+                  ? lookupNeighborCell(
+                      gridCells,
+                      gridWidth,
+                      gridHeight,
+                      cellLookup,
+                      cell.x,
+                      cell.y - 2,
+                    )
+                  : undefined,
+                northLegacy
+                  ? lookupNeighborCell(
+                      gridCells,
+                      gridWidth,
+                      gridHeight,
+                      cellLookup,
+                      cell.x - 1,
+                      cell.y - 1,
+                    )
+                  : undefined,
+                northLegacy
+                  ? lookupNeighborCell(
+                      gridCells,
+                      gridWidth,
+                      gridHeight,
+                      cellLookup,
+                      cell.x - 1,
+                      cell.y - 2,
+                    )
+                  : undefined,
+                northLegacy
+                  ? lookupNeighborCell(
+                      gridCells,
+                      gridWidth,
+                      gridHeight,
+                      cellLookup,
+                      cell.x + 1,
+                      cell.y - 1,
+                    )
+                  : undefined,
+                northLegacy
+                  ? lookupNeighborCell(
+                      gridCells,
+                      gridWidth,
+                      gridHeight,
+                      cellLookup,
+                      cell.x + 1,
+                      cell.y - 2,
+                    )
+                  : undefined,
+              )
+            ) {
+              drawDoorwayThresholdSill(ctx, floor, tx, ty, tileSize, 'north', isVisible);
+            }
+          }
+          if (checkSouth && south !== undefined) {
+            const southLegacy = south.isCorridor === undefined;
+            if (
+              isRoomOpeningMouth(
+                south,
+                southLegacy
+                  ? lookupNeighborCell(
+                      gridCells,
+                      gridWidth,
+                      gridHeight,
+                      cellLookup,
+                      cell.x,
+                      cell.y + 2,
+                    )
+                  : undefined,
+                southLegacy
+                  ? lookupNeighborCell(
+                      gridCells,
+                      gridWidth,
+                      gridHeight,
+                      cellLookup,
+                      cell.x - 1,
+                      cell.y + 1,
+                    )
+                  : undefined,
+                southLegacy
+                  ? lookupNeighborCell(
+                      gridCells,
+                      gridWidth,
+                      gridHeight,
+                      cellLookup,
+                      cell.x - 1,
+                      cell.y + 2,
+                    )
+                  : undefined,
+                southLegacy
+                  ? lookupNeighborCell(
+                      gridCells,
+                      gridWidth,
+                      gridHeight,
+                      cellLookup,
+                      cell.x + 1,
+                      cell.y + 1,
+                    )
+                  : undefined,
+                southLegacy
+                  ? lookupNeighborCell(
+                      gridCells,
+                      gridWidth,
+                      gridHeight,
+                      cellLookup,
+                      cell.x + 1,
+                      cell.y + 2,
+                    )
+                  : undefined,
+              )
+            ) {
+              drawDoorwayThresholdSill(ctx, floor, tx, ty, tileSize, 'south', isVisible);
+            }
+          }
+        }
+      }
     }
   }
 
@@ -3298,13 +3446,14 @@ function tryIncrementalStaticPatch(
         dirtyFlags[idx] = 1;
         if ((diff & CELL_STATE_NEIGHBOR_MASK) !== 0) {
           // Exact Pass 1 (resolveTileCorridorAxis cardinal walls + diagonal & distance-2 cardinal isolated-pillar exclusion)
-          // & Pass 2 (drawCorridorDepthPass cardinal neighbors) dependency ring:
+          // & Pass 2 (drawCorridorDepthPass cardinal neighbors + legacy 2x2 room-quadrant mouthFwd/flankFwd) dependency ring:
           // - Always dirty the 4 cardinal neighbors on any present/fog/walkable change.
-          // - Dirty a diagonal neighbor when this cell's `isKnownWalkableCell` status flipped AND the target tile
-          //   is a non-hidden implicit walkable tile behind a known wall.
-          // - Dirty a distance-2 cardinal neighbor when this cell's `isPresentNonWallCell` status flipped AND the
-          //   target tile is a non-hidden implicit walkable tile behind a known wall (covers hidden<->known wall,
-          //   wall<->walkable, and sparse absent<->present transitions with 100% bit-exact cold-redraw parity).
+          // - When `isKnownWalkableState` flips:
+          //   - Dirty diagonal corridor-eligible neighbors behind a known wall (pillar exclusion & legacy doorway flanks).
+          //   - Dirty distance-2 cardinal corridor-eligible neighbors across an implicit walkable mouth (legacy `mouthFwd`).
+          //   - Dirty Knight's-move (±2,±1)/(±1,±2) corridor-eligible neighbors across a diagonal implicit walkable mouth (legacy `flankAFwd`/`flankBFwd`).
+          // - When `isPresentNonWallState` flips:
+          //   - Dirty distance-2 cardinal implicit walkable neighbors behind a known wall (isolated-pillar exclusion).
           const cy = Math.trunc(idx / gridWidth);
           const cx = idx - cy * gridWidth;
           const hasNorth = cy > 0;
@@ -3323,55 +3472,132 @@ function tryIncrementalStaticPatch(
           const diagWalkChanged = isKnownWalkableState(prev) !== isKnownWalkableState(next);
           const dist2NonWallChanged = isPresentNonWallState(prev) !== isPresentNonWallState(next);
           if (diagWalkChanged || dist2NonWallChanged) {
-            const nWall = hasNorth && isKnownWallState(nextStates[nIdx] ?? 0);
-            const sWall = hasSouth && isKnownWallState(nextStates[sIdx] ?? 0);
-            const wWall = hasWest && isKnownWallState(nextStates[wIdx] ?? 0);
-            const eWall = hasEast && isKnownWallState(nextStates[eIdx] ?? 0);
+            const nState = hasNorth ? (nextStates[nIdx] ?? 0) : 0;
+            const sState = hasSouth ? (nextStates[sIdx] ?? 0) : 0;
+            const wState = hasWest ? (nextStates[wIdx] ?? 0) : 0;
+            const eState = hasEast ? (nextStates[eIdx] ?? 0) : 0;
+            const nWall = hasNorth && isKnownWallState(nState);
+            const sWall = hasSouth && isKnownWallState(sState);
+            const wWall = hasWest && isKnownWallState(wState);
+            const eWall = hasEast && isKnownWallState(eState);
+            const hasNorth2 = cy >= 2;
+            const hasSouth2 = cy + 2 < gridHeight;
+            const hasWest2 = cx >= 2;
+            const hasEast2 = cx + 2 < gridWidth;
             if (diagWalkChanged) {
+              if (
+                hasNorth2 &&
+                isImplicitWalkableState(nState) &&
+                isCorridorEligibleWalkableState(nextStates[nIdx - gridWidth] ?? 0)
+              ) {
+                dirtyFlags[nIdx - gridWidth] = 1;
+              }
+              if (
+                hasSouth2 &&
+                isImplicitWalkableState(sState) &&
+                isCorridorEligibleWalkableState(nextStates[sIdx + gridWidth] ?? 0)
+              ) {
+                dirtyFlags[sIdx + gridWidth] = 1;
+              }
+              if (
+                hasWest2 &&
+                isImplicitWalkableState(wState) &&
+                isCorridorEligibleWalkableState(nextStates[wIdx - 1] ?? 0)
+              ) {
+                dirtyFlags[wIdx - 1] = 1;
+              }
+              if (
+                hasEast2 &&
+                isImplicitWalkableState(eState) &&
+                isCorridorEligibleWalkableState(nextStates[eIdx + 1] ?? 0)
+              ) {
+                dirtyFlags[eIdx + 1] = 1;
+              }
+
               if (hasNorth) {
-                if (
-                  hasWest &&
-                  (nWall || wWall) &&
-                  isCorridorEligibleWalkableState(nextStates[nIdx - 1] ?? 0)
-                ) {
-                  dirtyFlags[nIdx - 1] = 1;
+                if (hasWest) {
+                  const nwState = nextStates[nIdx - 1] ?? 0;
+                  if ((nWall || wWall) && isCorridorEligibleWalkableState(nwState)) {
+                    dirtyFlags[nIdx - 1] = 1;
+                  }
+                  if (isImplicitWalkableState(nwState)) {
+                    if (hasWest2 && isCorridorEligibleWalkableState(nextStates[nIdx - 2] ?? 0)) {
+                      dirtyFlags[nIdx - 2] = 1;
+                    }
+                    if (
+                      hasNorth2 &&
+                      isCorridorEligibleWalkableState(nextStates[nIdx - gridWidth - 1] ?? 0)
+                    ) {
+                      dirtyFlags[nIdx - gridWidth - 1] = 1;
+                    }
+                  }
                 }
-                if (
-                  hasEast &&
-                  (nWall || eWall) &&
-                  isCorridorEligibleWalkableState(nextStates[nIdx + 1] ?? 0)
-                ) {
-                  dirtyFlags[nIdx + 1] = 1;
+                if (hasEast) {
+                  const neState = nextStates[nIdx + 1] ?? 0;
+                  if ((nWall || eWall) && isCorridorEligibleWalkableState(neState)) {
+                    dirtyFlags[nIdx + 1] = 1;
+                  }
+                  if (isImplicitWalkableState(neState)) {
+                    if (hasEast2 && isCorridorEligibleWalkableState(nextStates[nIdx + 2] ?? 0)) {
+                      dirtyFlags[nIdx + 2] = 1;
+                    }
+                    if (
+                      hasNorth2 &&
+                      isCorridorEligibleWalkableState(nextStates[nIdx - gridWidth + 1] ?? 0)
+                    ) {
+                      dirtyFlags[nIdx - gridWidth + 1] = 1;
+                    }
+                  }
                 }
               }
               if (hasSouth) {
-                if (
-                  hasWest &&
-                  (sWall || wWall) &&
-                  isCorridorEligibleWalkableState(nextStates[sIdx - 1] ?? 0)
-                ) {
-                  dirtyFlags[sIdx - 1] = 1;
+                if (hasWest) {
+                  const swState = nextStates[sIdx - 1] ?? 0;
+                  if ((sWall || wWall) && isCorridorEligibleWalkableState(swState)) {
+                    dirtyFlags[sIdx - 1] = 1;
+                  }
+                  if (isImplicitWalkableState(swState)) {
+                    if (hasWest2 && isCorridorEligibleWalkableState(nextStates[sIdx - 2] ?? 0)) {
+                      dirtyFlags[sIdx - 2] = 1;
+                    }
+                    if (
+                      hasSouth2 &&
+                      isCorridorEligibleWalkableState(nextStates[sIdx + gridWidth - 1] ?? 0)
+                    ) {
+                      dirtyFlags[sIdx + gridWidth - 1] = 1;
+                    }
+                  }
                 }
-                if (
-                  hasEast &&
-                  (sWall || eWall) &&
-                  isCorridorEligibleWalkableState(nextStates[sIdx + 1] ?? 0)
-                ) {
-                  dirtyFlags[sIdx + 1] = 1;
+                if (hasEast) {
+                  const seState = nextStates[sIdx + 1] ?? 0;
+                  if ((sWall || eWall) && isCorridorEligibleWalkableState(seState)) {
+                    dirtyFlags[sIdx + 1] = 1;
+                  }
+                  if (isImplicitWalkableState(seState)) {
+                    if (hasEast2 && isCorridorEligibleWalkableState(nextStates[sIdx + 2] ?? 0)) {
+                      dirtyFlags[sIdx + 2] = 1;
+                    }
+                    if (
+                      hasSouth2 &&
+                      isCorridorEligibleWalkableState(nextStates[sIdx + gridWidth + 1] ?? 0)
+                    ) {
+                      dirtyFlags[sIdx + gridWidth + 1] = 1;
+                    }
+                  }
                 }
               }
             }
             if (dist2NonWallChanged) {
-              if (cy >= 2 && nWall && isImplicitWalkableState(nextStates[nIdx - gridWidth] ?? 0)) {
+              if (hasNorth2 && nWall && isImplicitWalkableState(nextStates[nIdx - gridWidth] ?? 0)) {
                 dirtyFlags[nIdx - gridWidth] = 1;
               }
-              if (cy + 2 < gridHeight && sWall && isImplicitWalkableState(nextStates[sIdx + gridWidth] ?? 0)) {
+              if (hasSouth2 && sWall && isImplicitWalkableState(nextStates[sIdx + gridWidth] ?? 0)) {
                 dirtyFlags[sIdx + gridWidth] = 1;
               }
-              if (cx >= 2 && wWall && isImplicitWalkableState(nextStates[wIdx - 1] ?? 0)) {
+              if (hasWest2 && wWall && isImplicitWalkableState(nextStates[wIdx - 1] ?? 0)) {
                 dirtyFlags[wIdx - 1] = 1;
               }
-              if (cx + 2 < gridWidth && eWall && isImplicitWalkableState(nextStates[eIdx + 1] ?? 0)) {
+              if (hasEast2 && eWall && isImplicitWalkableState(nextStates[eIdx + 1] ?? 0)) {
                 dirtyFlags[eIdx + 1] = 1;
               }
             }

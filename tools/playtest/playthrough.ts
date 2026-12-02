@@ -227,6 +227,8 @@ export interface PlaythroughSummary {
   readonly vaultsResolved: number;
   readonly altarsResolved?: number;
   readonly eliteTrialsResolved?: number;
+  readonly secretRoomsRevealed?: number;
+  readonly secretRoomsClaimed?: number;
   readonly maxRelicSynergiesActive?: number;
   readonly trapsTriggered: number;
   readonly floorThemeRulesSeen: readonly string[];
@@ -1062,6 +1064,10 @@ export function serializeDomCheckpoint(tag: string, dom: DomSnapshot): string {
     dom.floorTelemetryEliteTrialCount !== undefined && dom.floorTelemetryEliteTrialCount > 0
       ? `:et=${String(dom.floorTelemetryEliteTrialCount)}`
       : '';
+  const secretRoomTelemetryPart =
+    dom.floorTelemetrySecretRoomCount !== undefined && dom.floorTelemetrySecretRoomCount > 0
+      ? `:sr=${String(dom.floorTelemetrySecretRoomCount)}`
+      : '';
   return [
     tag,
     `f=${String(dom.floor)}/${String(dom.maxFloors)}`,
@@ -1072,7 +1078,7 @@ export function serializeDomCheckpoint(tag: string, dom: DomSnapshot): string {
       : []),
     `cdx=${String(dom.codexPactedCount)}`,
     `mm=${dom.minimapHidden ? 'H' : `${String(dom.playerX)},${String(dom.playerY)}`}`,
-    `ft=${dom.floorTelemetryVisible === true ? `${String(dom.floorTelemetryVaultCount ?? 0)}:${String(dom.floorTelemetryTrapCount ?? 0)}${altarTelemetryPart}${eliteTrialTelemetryPart}${themePart}` : 'H'}`,
+    `ft=${dom.floorTelemetryVisible === true ? `${String(dom.floorTelemetryVaultCount ?? 0)}:${String(dom.floorTelemetryTrapCount ?? 0)}${altarTelemetryPart}${eliteTrialTelemetryPart}${secretRoomTelemetryPart}${themePart}` : 'H'}`,
     `bb=${dom.bindingBarVisible ? `${dom.bindingTargetName}:${String(dom.bindingChancePct)}:${dom.conditionPillState}` : 'H'}`,
     `cp=${dom.battleChasePillVisible ? 1 : 0}`,
     `bc=${dom.baseCampOpen ? 1 : 0}`,
@@ -1109,11 +1115,11 @@ export async function captureTaggedScreenshot(
   }
   const safeLabel = label.replace(/[^a-zA-Z0-9_-]/g, '_');
   const outPath = path.join(screenshotsDir, `${safeLabel}-${tag}.png`);
+  if (settleBeforeMs > 0) {
+    await sleep(settleBeforeMs);
+  }
   await pausePerfRecording(page);
   try {
-    if (settleBeforeMs > 0) {
-      await sleep(settleBeforeMs);
-    }
     await page.captureScreenshot(outPath);
   } finally {
     try {
@@ -1154,13 +1160,16 @@ export async function playRunOnPage(options: PlayRunOnPageOptions): Promise<Play
     if (options.screenshotsDir === null) {
       return;
     }
+    if (settleBeforeMs > 0) {
+      await sleep(settleBeforeMs);
+    }
     const shotStart = Date.now();
     const outPath = await captureTaggedScreenshot(
       page,
       options.screenshotsDir,
       options.runLabel,
       tag,
-      settleBeforeMs,
+      0,
     );
     screenshotPausedMs += Math.max(0, Date.now() - shotStart);
     if (outPath !== null) {
@@ -1211,11 +1220,15 @@ export async function playRunOnPage(options: PlayRunOnPageOptions): Promise<Play
   let capturedVaultShot = false;
   let capturedAltarShot = false;
   let capturedEliteTrialShot = false;
+  let capturedSecretRoomRevealShot = false;
+  let capturedSecretRoomClaimShot = false;
   let capturedTrapShot = false;
   let capturedTideSurgeShot = false;
   let vaultsResolved = 0;
   let altarsResolved = 0;
   let eliteTrialsResolved = 0;
+  let secretRoomsRevealed = 0;
+  let secretRoomsClaimed = 0;
   let maxRelicSynergiesActive = bootSync.dom.relicSynergyActiveCount ?? 0;
   let trapsTriggered = 0;
   let corrodeTideSurges = 0;
@@ -1409,6 +1422,8 @@ export async function playRunOnPage(options: PlayRunOnPageOptions): Promise<Play
 
     let triggeredTrapThisStep = false;
     let triggeredTideSurgeThisStep = false;
+    let revealedSecretRoomThisStep = false;
+    let claimedSecretRoomThisStep = false;
     for (const ev of shadow.lastEvents) {
       if (ev.type === 'trap_triggered') {
         trapsTriggered += 1;
@@ -1417,6 +1432,12 @@ export async function playRunOnPage(options: PlayRunOnPageOptions): Promise<Play
         corrodeTideSurges += 1;
         corrodeTideDamage += ev.damage;
         triggeredTideSurgeThisStep = true;
+      } else if (ev.type === 'secret_room_revealed') {
+        secretRoomsRevealed += 1;
+        revealedSecretRoomThisStep = true;
+      } else if (ev.type === 'secret_room_claimed') {
+        secretRoomsClaimed += 1;
+        claimedSecretRoomThisStep = true;
       }
     }
 
@@ -1607,11 +1628,13 @@ export async function playRunOnPage(options: PlayRunOnPageOptions): Promise<Play
       }
       if (shadow.phase === 'explore' && plan.simInput.type === 'move') {
         stepsOnFloor += 1;
-        recentExplorePos.push(
-          `${shadow.floor}:${shadow.dungeon.playerPos.x},${shadow.dungeon.playerPos.y}`,
-        );
-        if (recentExplorePos.length > 8) {
-          recentExplorePos.shift();
+        if (!revealedSecretRoomThisStep) {
+          recentExplorePos.push(
+            `${shadow.floor}:${shadow.dungeon.playerPos.x},${shadow.dungeon.playerPos.y}`,
+          );
+          if (recentExplorePos.length > 8) {
+            recentExplorePos.shift();
+          }
         }
       }
       if (descendingFloor) {
@@ -1689,6 +1712,20 @@ export async function playRunOnPage(options: PlayRunOnPageOptions): Promise<Play
       ) {
         capturedEliteTrialShot = true;
         await maybeShot('elite-trial');
+      } else if (
+        !capturedSecretRoomRevealShot &&
+        revealedSecretRoomThisStep &&
+        shadow.phase === 'explore'
+      ) {
+        capturedSecretRoomRevealShot = true;
+        await maybeShot('secret-room-revealed', 60);
+      } else if (
+        !capturedSecretRoomClaimShot &&
+        claimedSecretRoomThisStep &&
+        shadow.phase === 'explore'
+      ) {
+        capturedSecretRoomClaimShot = true;
+        await maybeShot('secret-room-claimed', 60);
       } else if (!capturedTrapShot && triggeredTrapThisStep && shadow.phase === 'explore') {
         capturedTrapShot = true;
         await maybeShot('trap-triggered', 60);
@@ -1822,6 +1859,8 @@ export async function playRunOnPage(options: PlayRunOnPageOptions): Promise<Play
     vaultsResolved,
     ...(altarsResolved > 0 ? { altarsResolved } : {}),
     ...(eliteTrialsResolved > 0 ? { eliteTrialsResolved } : {}),
+    ...(secretRoomsRevealed > 0 ? { secretRoomsRevealed } : {}),
+    ...(secretRoomsClaimed > 0 ? { secretRoomsClaimed } : {}),
     ...(maxRelicSynergiesActive > 0 ? { maxRelicSynergiesActive } : {}),
     trapsTriggered,
     floorThemeRulesSeen,

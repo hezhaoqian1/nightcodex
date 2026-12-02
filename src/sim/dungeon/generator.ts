@@ -3539,6 +3539,7 @@ export function generateDungeonFloor(
 
       interface GuardCandidate {
         readonly encIndex: number;
+        readonly isElite: boolean;
         readonly isSoleAqueductChokepoint: boolean;
         readonly isNormalOrCorridor: boolean;
         readonly hasRoommate: boolean;
@@ -3774,11 +3775,13 @@ export function generateDungeonFloor(
       };
 
       // Read-only probe: deterministically finds 1 existing non-boss 'common'
-      // encounter that can be repositioned as an external vault patrol sentinel
-      // without mutating `occupied` or `encounters` (zero extra RNG).
+      // (or secondary 'elite' when `allowEliteSentinel` is true) encounter that
+      // can be repositioned as an external vault patrol sentinel without mutating
+      // `occupied` or `encounters` (zero extra RNG).
       const findVaultSentinelRelocation = (
         candidate: VaultCandidate,
         doorwayFallback: CorridorDoorwayFallback = 'none',
+        allowEliteSentinel = false,
       ): VaultSentinelRelocation | null => {
         const distFromVault = computeGridDistances(
           tiles,
@@ -3792,7 +3795,13 @@ export function generateDungeonFloor(
         const guardCandidates: GuardCandidate[] = [];
         for (let idx = 0; idx < encounters.length; idx++) {
           const enc = encounters[idx];
-          if (enc === undefined || enc.resolved || enc.tier !== 'common') {
+          if (
+            enc === undefined ||
+            enc.resolved ||
+            (allowEliteSentinel
+              ? enc.tier !== 'common' && enc.tier !== 'elite'
+              : enc.tier !== 'common')
+          ) {
             continue;
           }
           if (
@@ -3830,6 +3839,7 @@ export function generateDungeonFloor(
 
           guardCandidates.push({
             encIndex: idx,
+            isElite: enc.tier === 'elite',
             isSoleAqueductChokepoint,
             isNormalOrCorridor,
             hasRoommate,
@@ -3839,6 +3849,8 @@ export function generateDungeonFloor(
         }
 
         guardCandidates.sort((a, b) => {
+          const tierDiff = (a.isElite ? 1 : 0) - (b.isElite ? 1 : 0);
+          if (tierDiff !== 0) return tierDiff;
           const chokeDiff =
             (a.isSoleAqueductChokepoint ? 1 : 0) -
             (b.isSoleAqueductChokepoint ? 1 : 0);
@@ -4081,6 +4093,7 @@ export function generateDungeonFloor(
       const selectBestGuardable = (
         doorwayFallback: CorridorDoorwayFallback,
         allowExistingGuard: boolean,
+        allowEliteSentinel = false,
       ): {
         readonly candidate: VaultCandidate;
         readonly relocation: VaultSentinelRelocation | null;
@@ -4103,7 +4116,11 @@ export function generateDungeonFloor(
           const hasExisting = allowExistingGuard && candidate.hasExternalNearbyGuard;
           let relocation = hasExisting
             ? null
-            : findVaultSentinelRelocation(candidate, doorwayFallback);
+            : findVaultSentinelRelocation(
+                candidate,
+                doorwayFallback,
+                allowEliteSentinel,
+              );
           if (!hasExisting && relocation === null) {
             continue;
           }
@@ -4201,8 +4218,21 @@ export function generateDungeonFloor(
           }
         }
       }
+      // Secondary non-compact sentinel fallback (Audit #5): when no 'common'
+      // encounter can be relocated (e.g. 4-encounter Boss floors with 2 shrines),
+      // allow a non-boss 'elite' encounter (still excluding spawn, stairs, vault,
+      // sole shrine guards, and all protected doorways) before falling back.
+      if (!foundGuardable && !(width <= 24 && height <= 18)) {
+        const eliteSelection = selectBestGuardable('none', false, true);
+        if (eliteSelection !== null) {
+          chosen = eliteSelection.candidate;
+          chosenRelocation = eliteSelection.relocation;
+          foundGuardable = true;
+        }
+      }
       if (!foundGuardable) {
         let bestUnguarded: VaultCandidate = firstCandidate;
+        let bestUnguardedHasEnc = firstCandidate.hasEncounter;
         let bestUnguardedScore = postVaultOptionalScore(firstCandidate, null);
         for (const candidate of candidates) {
           if (
@@ -4214,10 +4244,16 @@ export function generateDungeonFloor(
             break;
           }
           const score = postVaultOptionalScore(candidate, null);
-          if (score > bestUnguardedScore) {
+          const betterInRoomGuard =
+            candidate.hasEncounter && !bestUnguardedHasEnc;
+          const sameGuardBetterScore =
+            candidate.hasEncounter === bestUnguardedHasEnc &&
+            score > bestUnguardedScore;
+          if (betterInRoomGuard || sameGuardBetterScore) {
             bestUnguarded = candidate;
+            bestUnguardedHasEnc = candidate.hasEncounter;
             bestUnguardedScore = score;
-            if (score === 3) {
+            if (bestUnguardedHasEnc && score === 3) {
               break;
             }
           }

@@ -523,6 +523,7 @@ export function evaluateBossChargeInterrupt(
     selfDamage,
     weaknessApplied,
     vulnerableApplied,
+    phase: bossState.phase,
   };
 
   return {
@@ -1024,6 +1025,8 @@ export function resolveBossUltimateExecution(
     element: charge.element,
     totalDamage: damageTaken,
     targetsHit: targetPlan.length,
+    phase: bossState.phase,
+    targetRow: charge.targetRow,
   });
 
   const nextBossState: BossBattleState = {
@@ -1184,4 +1187,20 @@ export function advanceBossTurnEnd(params: AdvanceBossTurnEndParams): AdvanceBos
     enemies: nextEnemies,
     events: [startedEvent],
   };
+}
+
+/**
+ * Multi-phase bosses cannot be pacted in an earlier phase (preventing Phase-1 pact skips).
+ * Pact unlocks normally once the boss reaches its final phase (`phase >= maxPhases`).
+ */
+export function isBossPhaseLockedForPact(
+  bossState: BossBattleState | undefined,
+  target: CreatureInstance | null,
+): boolean {
+  return (
+    bossState !== undefined &&
+    target !== null &&
+    bossState.bossUid === target.uid &&
+    bossState.phase < bossState.maxPhases
+  );
 }

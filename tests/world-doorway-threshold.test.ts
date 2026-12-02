@@ -34,6 +34,8 @@ interface PaintOp {
   readonly exactMaxX: number;
   readonly exactMinY: number;
   readonly exactMaxY: number;
+  readonly drawnSpanY: number;
+  readonly subpathCount: number;
   readonly geometrySig: string;
 }
 
@@ -363,6 +365,8 @@ function createGeometrySpyCtx(): RecordingSpy {
         exactMaxX: pathMaxX,
         exactMinY: pathMinY,
         exactMaxY: pathMaxY,
+        drawnSpanY: 0,
+        subpathCount: pathSubpaths.length,
         geometrySig: `fill:${pathTokens.join(';')}`,
       });
     },
@@ -374,6 +378,24 @@ function createGeometrySpyCtx(): RecordingSpy {
       const s = formatStyle(strokeStyle);
       styles.push(s);
       const exact = computeExactStrokeBounds();
+      let drawnSpanY = 0;
+      for (const sp of pathSubpaths) {
+        const pts = sp.pts;
+        for (let i = 1; i < pts.length; i += 1) {
+          const prev = pts[i - 1];
+          const cur = pts[i];
+          if (prev !== undefined && cur !== undefined) {
+            drawnSpanY += Math.abs(cur.y - prev.y);
+          }
+        }
+        if (sp.closed && pts.length >= 2) {
+          const first = pts[0];
+          const last = pts[pts.length - 1];
+          if (first !== undefined && last !== undefined) {
+            drawnSpanY += Math.abs(first.y - last.y);
+          }
+        }
+      }
       paints.push({
         op: 'stroke',
         style: s,
@@ -385,6 +407,8 @@ function createGeometrySpyCtx(): RecordingSpy {
         exactMaxX: exact.maxX,
         exactMinY: exact.minY,
         exactMaxY: exact.maxY,
+        drawnSpanY,
+        subpathCount: pathSubpaths.length,
         geometrySig: `stroke(lw=${lineWidth.toFixed(2)}):${pathTokens.join(';')}`,
       });
     },
@@ -407,6 +431,8 @@ function createGeometrySpyCtx(): RecordingSpy {
         exactMaxX: Math.max(wx0, wx1),
         exactMinY: Math.min(wy0, wy1),
         exactMaxY: Math.max(wy0, wy1),
+        drawnSpanY: 0,
+        subpathCount: 1,
         geometrySig: `fillRect(${wx0.toFixed(2)},${wy0.toFixed(2)},${(w * sx).toFixed(2)},${(h * sy).toFixed(2)})`,
       });
     },
@@ -429,6 +455,8 @@ function createGeometrySpyCtx(): RecordingSpy {
         exactMaxX: Math.max(wx0, wx1) + half,
         exactMinY: Math.min(wy0, wy1) - half,
         exactMaxY: Math.max(wy0, wy1) + half,
+        drawnSpanY: Math.abs(wy1 - wy0) * 2,
+        subpathCount: 1,
         geometrySig: `strokeRect(${wx0.toFixed(2)},${wy0.toFixed(2)},${(w * sx).toFixed(2)},${(h * sy).toFixed(2)})`,
       });
     },
@@ -850,7 +878,7 @@ describe('Criterion 1: Doorway threshold mouth detection & zero false triggers',
     expect(extractSingleCellThresholdPaints(wallOnlyGrid, 1, 1).thresholdPaints.length).toBe(0);
   });
 
-  it('detects legacy (isCorridor=undefined) doorway mouths via ne&&se / nw&&sw / nw&&ne / sw&&se while rejecting L-bends, 1x1 interior room pillars, hidden flanks & tileSize < 16', () => {
+  it('detects legacy (isCorridor=undefined) doorway mouths via 2x2 forward room quadrants while rejecting L-bends, 1-tile T/+ junctions, 1x1 interior room pillars, hidden quadrants & tileSize < 16', () => {
     const legacyGrid = buildGridFromAscii(TOPOLOGY_MAP, { legacyUndefined: true });
 
     // All 4 cardinal room mouths + 1-tile bridge still trigger in legacy mode:
@@ -871,14 +899,17 @@ describe('Criterion 1: Doorway threshold mouth detection & zero false triggers',
       expect(mapPath.thresholdPaints).toEqual(fast.thresholdPaints);
     }
 
-    // Straight corridor leading into L-bend (2,5 -> 2,6) MUST NOT trigger (sw=(1,6) is wall, se=(3,6) is walkable)!
+    // Straight corridor leading into L-bend (2,5 -> 2,6) MUST NOT trigger!
     expect(extractSingleCellThresholdPaints(legacyGrid, 2, 5, { floor: 3 }).thresholdPaints.length).toBe(0);
     expect(extractSingleCellThresholdPaints(legacyGrid, 2, 6, { floor: 3 }).thresholdPaints.length).toBe(0);
-    // Straight mid-corridor (5,2) and (8,5), open room (2,2), T-hub (4,6) MUST NOT trigger:
+    // Straight mid-corridor (5,2) and (8,5), open room (2,2), T-hub (4,6), T-arms (3,6),(5,6) & T-stem (4,7) MUST NOT trigger:
     expect(extractSingleCellThresholdPaints(legacyGrid, 5, 2, { floor: 3 }).thresholdPaints.length).toBe(0);
     expect(extractSingleCellThresholdPaints(legacyGrid, 8, 5, { floor: 3 }).thresholdPaints.length).toBe(0);
     expect(extractSingleCellThresholdPaints(legacyGrid, 2, 2, { floor: 3 }).thresholdPaints.length).toBe(0);
+    expect(extractSingleCellThresholdPaints(legacyGrid, 3, 6, { floor: 3 }).thresholdPaints.length).toBe(0);
     expect(extractSingleCellThresholdPaints(legacyGrid, 4, 6, { floor: 3 }).thresholdPaints.length).toBe(0);
+    expect(extractSingleCellThresholdPaints(legacyGrid, 5, 6, { floor: 3 }).thresholdPaints.length).toBe(0);
+    expect(extractSingleCellThresholdPaints(legacyGrid, 4, 7, { floor: 3 }).thresholdPaints.length).toBe(0);
 
     // 1x1 interior room pillar exclusion in legacy mode:
     // Tile (3,1) pinched between outer north wall (3,0) and 1x1 interior pillar (3,2) inside an open room
@@ -894,12 +925,42 @@ describe('Criterion 1: Doorway threshold mouth detection & zero false triggers',
     );
     expect(extractSingleCellThresholdPaints(pillarRoomGrid, 3, 1, { floor: 1 }).thresholdPaints.length).toBe(0);
 
-    // Zero hidden-flank fog leakage in legacy mode: hiding NE=(7,1) suppresses east mouth on (6,2)
-    const hiddenFlankGrid = buildGridFromAscii(TOPOLOGY_MAP, {
+    // Zero hidden-tile fog leakage in legacy mode:
+    // - Hiding BOTH flanks NE=(7,1) & SE=(7,3) suppresses east mouth on (6,2)
+    const hiddenBothFlanksGrid = buildGridFromAscii(TOPOLOGY_MAP, {
       legacyUndefined: true,
-      fogOverride: (x, y) => (x === 7 && y === 1 ? 'hidden' : 'visible'),
+      fogOverride: (x, y) => (x === 7 && (y === 1 || y === 3) ? 'hidden' : 'visible'),
     });
-    expect(extractSingleCellThresholdPaints(hiddenFlankGrid, 6, 2, { floor: 2 }).thresholdPaints.length).toBe(0);
+    expect(extractSingleCellThresholdPaints(hiddenBothFlanksGrid, 6, 2, { floor: 2 }).thresholdPaints.length).toBe(0);
+
+    // - When BOTH flanks aQuad=(7,1),(8,1) and bQuad=(7,3),(8,3) are known walkable,
+    //   mouthFwd=(8,2) is NOT consulted: hidden, pillar, and visible floor at (8,2) produce
+    //   identical doorway sills (zero fog leakage about (8,2)). When one flank (8,1) is also
+    //   hidden (single-quadrant corner/edge view), hiding mouthFwd=(8,2) suppresses the sill.
+    const hiddenMouthFwdBothFlanksGrid = buildGridFromAscii(TOPOLOGY_MAP, {
+      legacyUndefined: true,
+      fogOverride: (x, y) => (x === 8 && y === 2 ? 'hidden' : 'visible'),
+    });
+    const visibleMouthFwdGrid = buildGridFromAscii(TOPOLOGY_MAP, { legacyUndefined: true });
+    expect(
+      extractSingleCellThresholdPaints(hiddenMouthFwdBothFlanksGrid, 6, 2, { floor: 2 }).thresholdPaints,
+    ).toEqual(
+      extractSingleCellThresholdPaints(visibleMouthFwdGrid, 6, 2, { floor: 2 }).thresholdPaints,
+    );
+    const hiddenMouthFwdSingleFlankGrid = buildGridFromAscii(TOPOLOGY_MAP, {
+      legacyUndefined: true,
+      fogOverride: (x, y) => (x === 8 && (y === 1 || y === 2) ? 'hidden' : 'visible'),
+    });
+    expect(
+      extractSingleCellThresholdPaints(hiddenMouthFwdSingleFlankGrid, 6, 2, { floor: 2 }).thresholdPaints.length,
+    ).toBe(0);
+
+    // - Hiding BOTH forward flanks (8,1) & (8,3) suppresses east mouth on (6,2)
+    const hiddenBothFwdFlanksGrid = buildGridFromAscii(TOPOLOGY_MAP, {
+      legacyUndefined: true,
+      fogOverride: (x, y) => (x === 8 && (y === 1 || y === 3) ? 'hidden' : 'visible'),
+    });
+    expect(extractSingleCellThresholdPaints(hiddenBothFwdFlanksGrid, 6, 2, { floor: 2 }).thresholdPaints.length).toBe(0);
 
     // LOD skip when tileSize < 16 across ALL 5 floors:
     for (const floor of ALL_FLOORS) {
@@ -908,6 +969,329 @@ describe('Criterion 1: Doorway threshold mouth detection & zero false triggers',
           extractSingleCellThresholdPaints(legacyGrid, 6, 2, { floor, tileSize: tinySize })
             .thresholdPaints.length,
           `${floor}F tileSize=${tinySize} must emit ZERO threshold ops`,
+        ).toBe(0);
+      }
+    }
+  });
+
+  it('[Audit 5e7c7b42 P1 #1] emits ZERO doorway sills on legacy (isCorridor=undefined) 1-tile T-junctions & +-junctions across ALL 5 floors', () => {
+    const tJunctionGrid = buildGridFromAscii(
+      [
+        '#########',
+        '#########',
+        '##ccccc##',
+        '####c####',
+        '####c####',
+        '#########',
+      ],
+      { legacyUndefined: true },
+    );
+    const plusJunctionGrid = buildGridFromAscii(
+      [
+        '#########',
+        '####c####',
+        '####c####',
+        '##ccccc##',
+        '####c####',
+        '####c####',
+        '#########',
+      ],
+      { legacyUndefined: true },
+    );
+
+    const tProbes: readonly (readonly [string, number, number])[] = [
+      ['T-junction west arm (3,2)', 3, 2],
+      ['T-junction hub (4,2)', 4, 2],
+      ['T-junction east arm (5,2)', 5, 2],
+      ['T-junction south stem (4,3)', 4, 3],
+    ];
+    const plusProbes: readonly (readonly [string, number, number])[] = [
+      ['+-junction west arm (3,3)', 3, 3],
+      ['+-junction east arm (5,3)', 5, 3],
+      ['+-junction north arm (4,2)', 4, 2],
+      ['+-junction south arm (4,4)', 4, 4],
+      ['+-junction hub (4,3)', 4, 3],
+    ];
+
+    for (const floor of ALL_FLOORS) {
+      for (const [label, gx, gy] of tProbes) {
+        expect(
+          extractSingleCellThresholdPaints(tJunctionGrid, gx, gy, { floor }).thresholdPaints.length,
+          `${floor}F legacy ${label} must emit ZERO sills`,
+        ).toBe(0);
+        expect(
+          extractSingleCellThresholdPaints(tJunctionGrid, gx, gy, { floor, useMapLookup: true })
+            .thresholdPaints.length,
+          `${floor}F legacy map-lookup ${label} must emit ZERO sills`,
+        ).toBe(0);
+      }
+      for (const [label, gx, gy] of plusProbes) {
+        expect(
+          extractSingleCellThresholdPaints(plusJunctionGrid, gx, gy, { floor }).thresholdPaints.length,
+          `${floor}F legacy ${label} must emit ZERO sills`,
+        ).toBe(0);
+        expect(
+          extractSingleCellThresholdPaints(plusJunctionGrid, gx, gy, { floor, useMapLookup: true })
+            .thresholdPaints.length,
+          `${floor}F legacy map-lookup ${label} must emit ZERO sills`,
+        ).toBe(0);
+      }
+    }
+  });
+
+  it('[Audit 5e7c7b42 P1 #1] emits 1 doorway sill on legacy (isCorridor=undefined) room-corner doorways across ALL 5 floors and 0 when the forward room corner is hidden', () => {
+    const cornerCases: readonly {
+      readonly label: string;
+      readonly rows: readonly string[];
+      readonly gx: number;
+      readonly gy: number;
+      readonly fwdCornerX: number;
+      readonly fwdCornerY: number;
+      readonly mouthFwdX: number;
+      readonly mouthFwdY: number;
+    }[] = [
+      {
+        label: 'East doorway flush with top room wall',
+        rows: [
+          '#######',
+          '#cc...#',
+          '###...#',
+          '###...#',
+          '#######',
+        ],
+        gx: 2,
+        gy: 1,
+        fwdCornerX: 4,
+        fwdCornerY: 2,
+        mouthFwdX: 4,
+        mouthFwdY: 1,
+      },
+      {
+        label: 'East doorway flush with bottom room wall',
+        rows: [
+          '#######',
+          '###...#',
+          '###...#',
+          '#cc...#',
+          '#######',
+        ],
+        gx: 2,
+        gy: 3,
+        fwdCornerX: 4,
+        fwdCornerY: 2,
+        mouthFwdX: 4,
+        mouthFwdY: 3,
+      },
+      {
+        label: 'West doorway flush with top room wall',
+        rows: [
+          '#######',
+          '#...cc#',
+          '#...###',
+          '#...###',
+          '#######',
+        ],
+        gx: 4,
+        gy: 1,
+        fwdCornerX: 2,
+        fwdCornerY: 2,
+        mouthFwdX: 2,
+        mouthFwdY: 1,
+      },
+      {
+        label: 'North doorway flush with left room wall',
+        rows: [
+          '#####',
+          '#...#',
+          '#...#',
+          '#c###',
+          '#c###',
+          '#####',
+        ],
+        gx: 1,
+        gy: 3,
+        fwdCornerX: 2,
+        fwdCornerY: 1,
+        mouthFwdX: 1,
+        mouthFwdY: 1,
+      },
+      {
+        label: 'South doorway flush with right room wall',
+        rows: [
+          '#####',
+          '###c#',
+          '###c#',
+          '#...#',
+          '#...#',
+          '#####',
+        ],
+        gx: 3,
+        gy: 2,
+        fwdCornerX: 2,
+        fwdCornerY: 4,
+        mouthFwdX: 3,
+        mouthFwdY: 4,
+      },
+    ];
+
+    for (const floor of ALL_FLOORS) {
+      for (const c of cornerCases) {
+        const explicitRef = buildGridFromAscii(c.rows);
+        const legacyVisible = buildGridFromAscii(c.rows, { legacyUndefined: true });
+        const legacyHiddenFwdCorner = buildGridFromAscii(c.rows, {
+          legacyUndefined: true,
+          fogOverride: (x, y) => (x === c.fwdCornerX && y === c.fwdCornerY ? 'hidden' : 'visible'),
+        });
+        const legacyHiddenMouthFwd = buildGridFromAscii(c.rows, {
+          legacyUndefined: true,
+          fogOverride: (x, y) => (x === c.mouthFwdX && y === c.mouthFwdY ? 'hidden' : 'visible'),
+        });
+
+        const explicitRes = extractSingleCellThresholdPaints(explicitRef, c.gx, c.gy, { floor });
+        const legacyRes = extractSingleCellThresholdPaints(legacyVisible, c.gx, c.gy, { floor });
+        const legacyMapRes = extractSingleCellThresholdPaints(legacyVisible, c.gx, c.gy, {
+          floor,
+          useMapLookup: true,
+        });
+        expect(explicitRes.thresholdPaints.length, `${floor}F ${c.label} explicit ref`).toBeGreaterThanOrEqual(3);
+        expect(legacyRes.thresholdPaints, `${floor}F ${c.label} legacy matches explicit 1 sill`).toEqual(
+          explicitRes.thresholdPaints,
+        );
+        expect(legacyMapRes.thresholdPaints, `${floor}F ${c.label} legacy map-lookup matches`).toEqual(
+          explicitRes.thresholdPaints,
+        );
+        expect(
+          extractSingleCellThresholdPaints(legacyHiddenFwdCorner, c.gx, c.gy, { floor }).thresholdPaints.length,
+          `${floor}F ${c.label} hidden forward corner emits ZERO sills`,
+        ).toBe(0);
+        expect(
+          extractSingleCellThresholdPaints(legacyHiddenMouthFwd, c.gx, c.gy, { floor }).thresholdPaints.length,
+          `${floor}F ${c.label} hidden mouthFwd emits ZERO sills`,
+        ).toBe(0);
+      }
+    }
+  });
+
+  it('[Audit f6a74e0a P1 #1] preserves legacy (isCorridor=undefined) doorway sills on pillared rooms and 5F twin_wing_gallery Boss Hall approaches when a 1-inset pillar sits at mouthFwd', () => {
+    const pillaredCases: readonly {
+      readonly label: string;
+      readonly rows: readonly string[];
+      readonly gx: number;
+      readonly gy: number;
+      readonly hideFlankX: number;
+      readonly hideFlankY: number;
+      readonly hideFlankFwdX: number;
+      readonly hideFlankFwdY: number;
+    }[] = [
+      {
+        label: 'East doorway into 5-high pillared room aligned with 1-inset corner pillar at mouthFwd',
+        rows: [
+          '#########',
+          '###.....#',
+          '#cc.#.#.#',
+          '###.....#',
+          '###.#.#.#',
+          '###.....#',
+          '#########',
+        ],
+        gx: 2,
+        gy: 2,
+        hideFlankX: 3,
+        hideFlankY: 1,
+        hideFlankFwdX: 4,
+        hideFlankFwdY: 3,
+      },
+      {
+        label: 'West doorway into 5F twin_wing_gallery Boss Hall aligned with colonnade pillar at mouthFwd',
+        rows: [
+          '#########',
+          '#.....###',
+          '#.#...###',
+          '#...#.cc#',
+          '#.#...###',
+          '#.....###',
+          '#########',
+        ],
+        gx: 6,
+        gy: 3,
+        hideFlankX: 5,
+        hideFlankY: 2,
+        hideFlankFwdX: 4,
+        hideFlankFwdY: 4,
+      },
+      {
+        label: 'North doorway into pillared room aligned with 1-inset pillar at mouthFwd',
+        rows: [
+          '#######',
+          '#.....#',
+          '#..#..#',
+          '#.....#',
+          '###c###',
+          '###c###',
+          '#######',
+        ],
+        gx: 3,
+        gy: 4,
+        hideFlankX: 2,
+        hideFlankY: 3,
+        hideFlankFwdX: 4,
+        hideFlankFwdY: 2,
+      },
+      {
+        label: 'South doorway into pillared room aligned with 1-inset pillar at mouthFwd',
+        rows: [
+          '#######',
+          '###c###',
+          '###c###',
+          '#.....#',
+          '#..#..#',
+          '#.....#',
+          '#######',
+        ],
+        gx: 3,
+        gy: 2,
+        hideFlankX: 2,
+        hideFlankY: 3,
+        hideFlankFwdX: 4,
+        hideFlankFwdY: 4,
+      },
+    ];
+
+    for (const floor of ALL_FLOORS) {
+      for (const pc of pillaredCases) {
+        const explicitRef = buildGridFromAscii(pc.rows);
+        const legacyVisible = buildGridFromAscii(pc.rows, { legacyUndefined: true });
+        const legacyHiddenFlank = buildGridFromAscii(pc.rows, {
+          legacyUndefined: true,
+          fogOverride: (x, y) => (x === pc.hideFlankX && y === pc.hideFlankY ? 'hidden' : 'visible'),
+        });
+        const legacyHiddenFlankFwd = buildGridFromAscii(pc.rows, {
+          legacyUndefined: true,
+          fogOverride: (x, y) =>
+            x === pc.hideFlankFwdX && y === pc.hideFlankFwdY ? 'hidden' : 'visible',
+        });
+
+        const explicitRes = extractSingleCellThresholdPaints(explicitRef, pc.gx, pc.gy, { floor });
+        const legacyRes = extractSingleCellThresholdPaints(legacyVisible, pc.gx, pc.gy, { floor });
+        const legacyMapRes = extractSingleCellThresholdPaints(legacyVisible, pc.gx, pc.gy, {
+          floor,
+          useMapLookup: true,
+        });
+
+        expect(explicitRes.thresholdPaints.length, `${floor}F ${pc.label} explicit ref`).toBeGreaterThanOrEqual(3);
+        expect(legacyRes.thresholdPaints, `${floor}F ${pc.label} legacy matches explicit sill`).toEqual(
+          explicitRes.thresholdPaints,
+        );
+        expect(legacyMapRes.thresholdPaints, `${floor}F ${pc.label} legacy map-lookup matches`).toEqual(
+          explicitRes.thresholdPaints,
+        );
+        expect(
+          extractSingleCellThresholdPaints(legacyHiddenFlank, pc.gx, pc.gy, { floor }).thresholdPaints.length,
+          `${floor}F ${pc.label} hiding one flank suppresses sill (zero fog leakage)`,
+        ).toBe(0);
+        expect(
+          extractSingleCellThresholdPaints(legacyHiddenFlankFwd, pc.gx, pc.gy, { floor }).thresholdPaints.length,
+          `${floor}F ${pc.label} hiding one forward flank suppresses sill (zero fog leakage)`,
         ).toBe(0);
       }
     }
@@ -977,6 +1361,113 @@ describe('Criterion 2: 5 distinct floor sill styles, restrained luminance & stri
 
     expect(styleSigs.size, 'All 5 floors must have mutually distinct threshold color/op signatures').toBe(5);
     expect(geomSigs.size, 'All 5 floors must have mutually distinct pure-geometry threshold signatures').toBe(5);
+  });
+
+  it('[Audit bf14edab P2 #1] keeps explored-fog primary doorway sill strokes legible (CR >= 1.28:1) yet well below solid wall rims (< 4.5:1) across ALL 5 floors', () => {
+    const exploredGrid = buildGridFromAscii(
+      [
+        '######',
+        '###..#',
+        '#cc..#',
+        '###..#',
+        '######',
+      ],
+      { fogOverride: (x, y) => (x === 2 && y === 2 ? 'explored' : 'visible') },
+    );
+
+    const mixHex = (fgHex: string, bgHex: string, alpha: number): string => {
+      const f = hexToRgb(fgHex);
+      const b = hexToRgb(bgHex);
+      const r = Math.round(f.r * alpha + b.r * (1 - alpha));
+      const g = Math.round(f.g * alpha + b.g * (1 - alpha));
+      const bl = Math.round(f.b * alpha + b.b * (1 - alpha));
+      return `#${r.toString(16).padStart(2, '0')}${g.toString(16).padStart(2, '0')}${bl.toString(16).padStart(2, '0')}`;
+    };
+
+    const scaleColorAlpha = (style: string, mul: number): string => {
+      const m = style.match(/^rgba\(\s*(\d+),\s*(\d+),\s*(\d+),\s*([\d.]+)\s*\)$/);
+      if (m !== null) {
+        const a = Number(m[4]) * mul;
+        return `rgba(${m[1]},${m[2]},${m[3]},${a.toFixed(4)})`;
+      }
+      const rgb = hexToRgb(style);
+      return `rgba(${rgb.r},${rgb.g},${rgb.b},${mul.toFixed(4)})`;
+    };
+
+    const matchesHexRgb = (style: string, targetHex: string): boolean => {
+      const target = hexToRgb(targetHex);
+      const m = style.match(/^rgba\(\s*(\d+),\s*(\d+),\s*(\d+),\s*([\d.]+)\s*\)$/);
+      if (m !== null) {
+        return Number(m[1]) === target.r && Number(m[2]) === target.g && Number(m[3]) === target.b;
+      }
+      if (style.startsWith('#')) {
+        const rgb = hexToRgb(style);
+        return rgb.r === target.r && rgb.g === target.g && rgb.b === target.b;
+      }
+      return false;
+    };
+
+    for (const floor of ALL_FLOORS) {
+      const palette = FLOOR_THEMES[floor].palette;
+      const exploredFloorHex = mixHex(palette.abyssBg, palette.floorBase, 0.5);
+      const exploredFloorLum = relativeLuminance(exploredFloorHex);
+      const visibleFloorLum = relativeLuminance(palette.floorBase);
+
+      // 1. Explored-fog primary structural sill stroke legibility (every primary wallTrimStrong stroke >= 1.28:1).
+      const { thresholdPaints: expPaints } = extractSingleCellThresholdPaints(exploredGrid, 2, 2, {
+        floor,
+        tileSize: 48,
+      });
+      const expStrokes = expPaints.filter((p) => p.op === 'stroke');
+      expect(expStrokes.length, `${floor}F explored sill must emit stroke paints`).toBeGreaterThanOrEqual(2);
+
+      const primaryExpStrokes = expStrokes.filter((sp) => matchesHexRgb(sp.style, palette.wallTrimStrong));
+      expect(
+        primaryExpStrokes.length,
+        `${floor}F explored sill must paint primary structural strokes using wallTrimStrong`,
+      ).toBeGreaterThanOrEqual(1);
+
+      if (floor === 4) {
+        // 4F sluice grate uses 5 transverse iron bars spanning >= 24px across the doorway mouth.
+        const hasFullGrate = primaryExpStrokes.some(
+          (sp) => sp.exactMaxY - sp.exactMinY >= 24 && sp.subpathCount >= 5,
+        );
+        expect(hasFullGrate, '4F primary sill stroke must span >= 24px with >= 5 transverse grate bars').toBe(true);
+      } else {
+        // 1F, 2F, 3F, 5F must paint wallTrimStrong onto a continuous main sill bar (actual drawn Y-span >= 24px),
+        // strictly distinguishing main bars (34.5–39.3px) from short bolster ticks (3.2px), studs (7.2px) & end-pins (0px).
+        const hasMainBar = primaryExpStrokes.some((sp) => sp.drawnSpanY >= 24);
+        expect(
+          hasMainBar,
+          `${floor}F primary wallTrimStrong stroke must have actual drawn longitudinal span >= 24px`,
+        ).toBe(true);
+      }
+
+      for (const sp of primaryExpStrokes) {
+        const expStrokeLum = compositeRgbaOverHexLuminance(scaleColorAlpha(sp.style, sp.alpha), exploredFloorHex);
+        const expCr = (expStrokeLum + 0.05) / (exploredFloorLum + 0.05);
+        expect(
+          expCr,
+          `${floor}F explored primary sill stroke (${sp.style} @alpha=${sp.alpha}) CR=${expCr.toFixed(2)}:1 must be >= 1.28:1`,
+        ).toBeGreaterThanOrEqual(1.28);
+      }
+
+      // 2. Real visible-tile restraint (< 4.5:1 across ALL visible strokes so sills never read as solid wall rims).
+      const { thresholdPaints: visPaints } = extractSingleCellThresholdPaints(EAST_MOUTH_GRID, 2, 2, {
+        floor,
+        tileSize: 48,
+      });
+      const visStrokes = visPaints.filter((p) => p.op === 'stroke');
+      expect(visStrokes.length, `${floor}F visible sill must emit stroke paints`).toBeGreaterThanOrEqual(2);
+      for (const sp of visStrokes) {
+        const visStrokeLum = compositeRgbaOverHexLuminance(scaleColorAlpha(sp.style, sp.alpha), palette.floorBase);
+        const visCr = (Math.max(visStrokeLum, visibleFloorLum) + 0.05) / (Math.min(visStrokeLum, visibleFloorLum) + 0.05);
+        expect(
+          visCr,
+          `${floor}F visible sill stroke (${sp.style} @alpha=${sp.alpha}) CR=${visCr.toFixed(2)}:1 must stay < 4.5:1`,
+        ).toBeLessThan(4.5);
+      }
+    }
   });
 
   it('bounds EVERY painted stroke/fill strictly inside [tx,tx+tileSize]x[ty,ty+tileSize] and the [0,0.13*tileSize] mouth strip across all 5 floors, sizes [16..64], 4 edges, visible/explored alpha 0.62 & polluted context', () => {
@@ -1077,6 +1568,132 @@ describe('Criterion 2: 5 distinct floor sill styles, restrained luminance & stri
         expect(ep?.geometrySig).toBe(vp?.geometrySig);
         expect(ep?.style).toBe(vp?.style);
         expect(ep?.alpha).toBeCloseTo(0.62, 5);
+      }
+    }
+  });
+
+  it('[Audit 5e7c7b42 P1 #1] paints doorway threshold sills strictly AFTER mistFeather on visible corridor tiles bordering explored room mouths across all 4 edges and all 5 floors', () => {
+    const tileSize = 48;
+    const mistFeather = tileSize * 0.14;
+    const eps = 0.05;
+    const edgeCases: readonly {
+      readonly edge: 'east' | 'west' | 'north' | 'south';
+      readonly rows: readonly string[];
+      readonly gx: number;
+      readonly gy: number;
+      readonly mouthX: number;
+      readonly mouthY: number;
+    }[] = [
+      {
+        edge: 'east',
+        rows: [
+          '######',
+          '###..#',
+          '#cc..#',
+          '###..#',
+          '######',
+        ],
+        gx: 2,
+        gy: 2,
+        mouthX: 3,
+        mouthY: 2,
+      },
+      {
+        edge: 'west',
+        rows: [
+          '######',
+          '#..###',
+          '#..cc#',
+          '#..###',
+          '######',
+        ],
+        gx: 3,
+        gy: 2,
+        mouthX: 2,
+        mouthY: 2,
+      },
+      {
+        edge: 'north',
+        rows: [
+          '#####',
+          '#...#',
+          '#...#',
+          '##c##',
+          '##c##',
+          '#####',
+        ],
+        gx: 2,
+        gy: 3,
+        mouthX: 2,
+        mouthY: 2,
+      },
+      {
+        edge: 'south',
+        rows: [
+          '#####',
+          '##c##',
+          '##c##',
+          '#...#',
+          '#...#',
+          '#####',
+        ],
+        gx: 2,
+        gy: 2,
+        mouthX: 2,
+        mouthY: 3,
+      },
+    ];
+
+    for (const floor of ALL_FLOORS) {
+      for (const c of edgeCases) {
+        const grid = buildGridFromAscii(c.rows, {
+          fogOverride: (x, y) => (x === c.mouthX && y === c.mouthY ? 'explored' : 'visible'),
+        });
+        const tx = c.gx * tileSize;
+        const ty = c.gy * tileSize;
+        const { spy, thresholdPaints } = extractSingleCellThresholdPaints(grid, c.gx, c.gy, {
+          floor,
+          tileSize,
+        });
+
+        expect(thresholdPaints.length, `${floor}F ${c.edge} visible->explored must emit sill`).toBeGreaterThanOrEqual(3);
+
+        const mistIndices: number[] = [];
+        const thresholdIndices: number[] = [];
+        for (let i = 0; i < spy.paints.length; i += 1) {
+          const p = spy.paints[i];
+          if (p === undefined) continue;
+          if (!p.style.startsWith('L(') && !p.style.startsWith('R(')) {
+            thresholdIndices.push(i);
+            continue;
+          }
+          if (p.op === 'fillRect' && p.style.startsWith('L(')) {
+            const matchesEdgeMist =
+              (c.edge === 'east' &&
+                Math.abs(p.exactMinX - (tx + tileSize - mistFeather)) < eps &&
+                Math.abs(p.exactMaxX - (tx + tileSize)) < eps) ||
+              (c.edge === 'west' &&
+                Math.abs(p.exactMinX - tx) < eps &&
+                Math.abs(p.exactMaxX - (tx + mistFeather)) < eps) ||
+              (c.edge === 'north' &&
+                Math.abs(p.exactMinY - ty) < eps &&
+                Math.abs(p.exactMaxY - (ty + mistFeather)) < eps) ||
+              (c.edge === 'south' &&
+                Math.abs(p.exactMinY - (ty + tileSize - mistFeather)) < eps &&
+                Math.abs(p.exactMaxY - (ty + tileSize)) < eps);
+            if (matchesEdgeMist) {
+              mistIndices.push(i);
+            }
+          }
+        }
+
+        expect(mistIndices.length, `${floor}F ${c.edge} must paint 1 doorway-edge mistFeather`).toBe(1);
+        const mistIdx = mistIndices[0] ?? -1;
+        const firstSillIdx = thresholdIndices[0] ?? -1;
+        expect(
+          firstSillIdx,
+          `${floor}F ${c.edge} ALL doorway sill ops (first=${firstSillIdx}) must paint strictly AFTER mistFeather (idx=${mistIdx})`,
+        ).toBeGreaterThan(mistIdx);
       }
     }
   });
@@ -1283,16 +1900,17 @@ describe('Criterion 3: 100% StaticDungeonCache incremental-vs-cold parity & zero
         ).toEqual(coldByState.get(String(nextState)));
       }
 
-      // Step D: Diagonal NE=(5,1) & SE=(5,3) reveal on BOTH mixed explicit-corridor + undefined-mouth AND full legacy mode!
+      // Step D: Diagonal SE=(5,3) reveal (with NE=(5,1) kept hidden) on BOTH mixed explicit-corridor + undefined-mouth AND full legacy mode!
       for (const legacyAll of [false, true] as const) {
         const beforeDiag = makeView(floor, {
           legacyUndefined: legacyAll,
-          fogOverride: (x, y) => (x === 5 && y === 3 ? 'hidden' : 'visible'),
+          fogOverride: (x, y) => (x === 5 && (y === 1 || y === 3) ? 'hidden' : 'visible'),
           isCorridorOverride: (x, y, base) =>
             !legacyAll && x === 5 && y === 2 ? undefined : base,
         });
         const afterDiag = makeView(floor, {
           legacyUndefined: legacyAll,
+          fogOverride: (x, y) => (x === 5 && y === 1 ? 'hidden' : 'visible'),
           isCorridorOverride: (x, y, base) =>
             !legacyAll && x === 5 && y === 2 ? undefined : base,
         });
@@ -1328,12 +1946,13 @@ describe('Criterion 3: 100% StaticDungeonCache incremental-vs-cold parity & zero
       // Step E: Simultaneous hasShift scroll-blit (> 2*tileSize pad) + SE diagonal doorway reveal!
       const shiftBefore = makeView(floor, {
         legacyUndefined: true,
-        fogOverride: (x, y) => (x === 5 && y === 3 ? 'hidden' : 'visible'),
+        fogOverride: (x, y) => (x === 5 && (y === 1 || y === 3) ? 'hidden' : 'visible'),
         playerX: 2,
         playerY: 2,
       });
       const shiftAfter = makeView(floor, {
         legacyUndefined: true,
+        fogOverride: (x, y) => (x === 5 && y === 1 ? 'hidden' : 'visible'),
         playerX: 5,
         playerY: 2,
       });
@@ -1365,6 +1984,246 @@ describe('Criterion 3: 100% StaticDungeonCache incremental-vs-cold parity & zero
         extractTileLocalizedPaints(shiftSc.spy.paints, shiftTx, shiftTy, shiftGeom.tileSize),
         `${floor}F hasShift + SE reveal matches cold rebuild bit-for-bit`,
       ).toEqual(coldShiftAfter);
+    }
+  });
+
+  it('[Audit 5e7c7b42 P1 #1] matches cold rebuild bit-for-bit when toggling hidden<->visible on mouthFwd (±2,0)/(0,±2) and Knight-move flankFwd (±2,±1)/(±1,±2) in legacy & mixed modes', () => {
+    const HORIZ_CORNER_MAP: readonly string[] = [
+      '############',
+      '#cc..##..cc#',
+      '###..##..###',
+      '############',
+      '###..##..###',
+      '#cc..##..cc#',
+      '############',
+      '############',
+    ];
+    const VERT_CORNER_MAP: readonly string[] = [
+      '#############',
+      '#..#..#c###c#',
+      '#..#..#c###c#',
+      '#c###c#..#..#',
+      '#c###c#..#..#',
+      '#############',
+      '#############',
+      '#############',
+    ];
+
+    const toggleCases: readonly {
+      readonly label: string;
+      readonly rows: readonly string[];
+      readonly corridorX: number;
+      readonly corridorY: number;
+      readonly mouthX: number;
+      readonly mouthY: number;
+      readonly toggleX: number;
+      readonly toggleY: number;
+    }[] = [
+      // All 4 distance-2 cardinal mouthFwd offsets: (+2,0), (-2,0), (0,-2), (0,+2)
+      { label: 'mouthFwd (+2,0)', rows: HORIZ_CORNER_MAP, corridorX: 2, corridorY: 1, mouthX: 3, mouthY: 1, toggleX: 4, toggleY: 1 },
+      { label: 'mouthFwd (-2,0)', rows: HORIZ_CORNER_MAP, corridorX: 9, corridorY: 1, mouthX: 8, mouthY: 1, toggleX: 7, toggleY: 1 },
+      { label: 'mouthFwd (0,-2)', rows: VERT_CORNER_MAP, corridorX: 1, corridorY: 3, mouthX: 1, mouthY: 2, toggleX: 1, toggleY: 1 },
+      { label: 'mouthFwd (0,+2)', rows: VERT_CORNER_MAP, corridorX: 7, corridorY: 2, mouthX: 7, mouthY: 3, toggleX: 7, toggleY: 4 },
+      // All 8 Knight-move flankFwd offsets: (±2,±1) and (±1,±2)
+      { label: 'flankFwd (+2,+1)', rows: HORIZ_CORNER_MAP, corridorX: 2, corridorY: 1, mouthX: 3, mouthY: 1, toggleX: 4, toggleY: 2 },
+      { label: 'flankFwd (+2,-1)', rows: HORIZ_CORNER_MAP, corridorX: 2, corridorY: 5, mouthX: 3, mouthY: 5, toggleX: 4, toggleY: 4 },
+      { label: 'flankFwd (-2,+1)', rows: HORIZ_CORNER_MAP, corridorX: 9, corridorY: 1, mouthX: 8, mouthY: 1, toggleX: 7, toggleY: 2 },
+      { label: 'flankFwd (-2,-1)', rows: HORIZ_CORNER_MAP, corridorX: 9, corridorY: 5, mouthX: 8, mouthY: 5, toggleX: 7, toggleY: 4 },
+      { label: 'flankFwd (+1,-2)', rows: VERT_CORNER_MAP, corridorX: 1, corridorY: 3, mouthX: 1, mouthY: 2, toggleX: 2, toggleY: 1 },
+      { label: 'flankFwd (-1,-2)', rows: VERT_CORNER_MAP, corridorX: 5, corridorY: 3, mouthX: 5, mouthY: 2, toggleX: 4, toggleY: 1 },
+      { label: 'flankFwd (+1,+2)', rows: VERT_CORNER_MAP, corridorX: 7, corridorY: 2, mouthX: 7, mouthY: 3, toggleX: 8, toggleY: 4 },
+      { label: 'flankFwd (-1,+2)', rows: VERT_CORNER_MAP, corridorX: 11, corridorY: 2, mouthX: 11, mouthY: 3, toggleX: 10, toggleY: 4 },
+    ];
+
+    const makeCustomView = (
+      rows: readonly string[],
+      floor: FloorNumber,
+      legacyAll: boolean,
+      mouthX: number,
+      mouthY: number,
+      toggleX: number,
+      toggleY: number,
+      toggleFog: FogState,
+    ): DungeonRenderView => {
+      const built = buildGridFromAscii(rows, {
+        legacyUndefined: legacyAll,
+        fogOverride: (x, y) => (x === toggleX && y === toggleY ? toggleFog : 'visible'),
+        isCorridorOverride: (x, y, base) =>
+          !legacyAll && x === mouthX && y === mouthY ? undefined : base,
+      });
+      return {
+        floor,
+        width: built.width,
+        height: built.height,
+        playerX: Number.NaN,
+        playerY: Number.NaN,
+        cells: built.cells,
+      };
+    };
+
+    for (const legacyAll of [true, false] as const) {
+      for (const tc of toggleCases) {
+        const floor: FloorNumber = legacyAll ? 2 : 4;
+        const hiddenView = makeCustomView(
+          tc.rows,
+          floor,
+          legacyAll,
+          tc.mouthX,
+          tc.mouthY,
+          tc.toggleX,
+          tc.toggleY,
+          'hidden',
+        );
+        const visibleView = makeCustomView(
+          tc.rows,
+          floor,
+          legacyAll,
+          tc.mouthX,
+          tc.mouthY,
+          tc.toggleX,
+          tc.toggleY,
+          'visible',
+        );
+
+        const coldHidden = renderColdTilePaints(hiddenView, tc.corridorX, tc.corridorY);
+        const coldVisible = renderColdTilePaints(visibleView, tc.corridorX, tc.corridorY);
+        expect(
+          coldVisible.length,
+          `legacyAll=${String(legacyAll)} ${tc.label}: visible quadrant activates sill`,
+        ).toBeGreaterThan(coldHidden.length);
+
+        const geom = computeViewportGeometry(
+          hiddenView.width,
+          hiddenView.height,
+          VIEWPORT.width,
+          VIEWPORT.height,
+        );
+        const pad = geom.tileSize * 2;
+        const corrTx = geom.originX + pad + tc.corridorX * geom.tileSize;
+        const corrTy = geom.originY + pad + tc.corridorY * geom.tileSize;
+
+        disposeTileCaches();
+        if (activeDom !== null) activeDom.restore();
+        activeDom = installSpyDom();
+        const main = createGeometrySpyCtx();
+        drawDungeonViewport(main.ctx, hiddenView, VIEWPORT.width, VIEWPORT.height, 0.1, {
+          skipPlayerToken: true,
+        });
+        const sc = activeDom.findStaticCanvas();
+        expect(sc).toBeDefined();
+        if (sc === undefined) return;
+
+        // 1. hidden -> visible incremental patch
+        sc.spy.reset();
+        drawDungeonViewport(main.ctx, visibleView, VIEWPORT.width, VIEWPORT.height, 0.2, {
+          skipPlayerToken: true,
+        });
+        expect(sc.spy.getSaveDepth()).toBe(0);
+        expect(
+          sc.spy.counts.clearRect,
+          `legacyAll=${String(legacyAll)} ${tc.label} hidden->visible uses incremental patch`,
+        ).toBe(1);
+        expect(
+          extractTileLocalizedPaints(sc.spy.paints, corrTx, corrTy, geom.tileSize),
+          `legacyAll=${String(legacyAll)} ${tc.label} hidden->visible matches cold rebuild bit-for-bit`,
+        ).toEqual(coldVisible);
+
+        // 2. visible -> hidden incremental patch
+        sc.spy.reset();
+        drawDungeonViewport(main.ctx, hiddenView, VIEWPORT.width, VIEWPORT.height, 0.3, {
+          skipPlayerToken: true,
+        });
+        expect(sc.spy.getSaveDepth()).toBe(0);
+        expect(
+          sc.spy.counts.clearRect,
+          `legacyAll=${String(legacyAll)} ${tc.label} visible->hidden uses incremental patch`,
+        ).toBe(1);
+        expect(
+          extractTileLocalizedPaints(sc.spy.paints, corrTx, corrTy, geom.tileSize),
+          `legacyAll=${String(legacyAll)} ${tc.label} visible->hidden matches cold rebuild bit-for-bit`,
+        ).toEqual(coldHidden);
+      }
+    }
+  });
+
+  it('[Audit f6a74e0a P1 #1] matches cold rebuild bit-for-bit when toggling hidden<->visible on a pillared room Knight-move flankFwd in legacy & mixed modes', () => {
+    const PILLARED_MAP: readonly string[] = [
+      '##########',
+      '###.....##',
+      '#cc.#.#.##',
+      '###.....##',
+      '###.#.#.##',
+      '###.....##',
+      '##########',
+    ];
+    // Corridor mouth (2,2), mouth=(3,2), pillar at mouthFwd=(4,2), Knight-move flankFwd=(4,3)
+    const makePillaredView = (legacyAll: boolean, flankFwdFog: FogState): DungeonRenderView => {
+      const built = buildGridFromAscii(PILLARED_MAP, {
+        legacyUndefined: legacyAll,
+        fogOverride: (x, y) => (x === 4 && y === 3 ? flankFwdFog : 'visible'),
+        isCorridorOverride: (x, y, base) => (!legacyAll && x === 3 && y === 2 ? undefined : base),
+      });
+      return {
+        floor: 5,
+        width: built.width,
+        height: built.height,
+        playerX: Number.NaN,
+        playerY: Number.NaN,
+        cells: built.cells,
+      };
+    };
+
+    for (const legacyAll of [true, false] as const) {
+      const hiddenView = makePillaredView(legacyAll, 'hidden');
+      const visibleView = makePillaredView(legacyAll, 'visible');
+      const coldHidden = renderColdTilePaints(hiddenView, 2, 2);
+      const coldVisible = renderColdTilePaints(visibleView, 2, 2);
+      expect(coldVisible.length, `pillared legacyAll=${String(legacyAll)} reveals sill`).toBeGreaterThan(
+        coldHidden.length,
+      );
+
+      const geom = computeViewportGeometry(
+        hiddenView.width,
+        hiddenView.height,
+        VIEWPORT.width,
+        VIEWPORT.height,
+      );
+      const pad = geom.tileSize * 2;
+      const corrTx = geom.originX + pad + 2 * geom.tileSize;
+      const corrTy = geom.originY + pad + 2 * geom.tileSize;
+
+      disposeTileCaches();
+      if (activeDom !== null) activeDom.restore();
+      activeDom = installSpyDom();
+      const main = createGeometrySpyCtx();
+      drawDungeonViewport(main.ctx, hiddenView, VIEWPORT.width, VIEWPORT.height, 0.1, {
+        skipPlayerToken: true,
+      });
+      const sc = activeDom.findStaticCanvas();
+      expect(sc).toBeDefined();
+      if (sc === undefined) return;
+
+      sc.spy.reset();
+      drawDungeonViewport(main.ctx, visibleView, VIEWPORT.width, VIEWPORT.height, 0.2, {
+        skipPlayerToken: true,
+      });
+      expect(sc.spy.getSaveDepth()).toBe(0);
+      expect(sc.spy.counts.clearRect).toBe(1);
+      expect(
+        extractTileLocalizedPaints(sc.spy.paints, corrTx, corrTy, geom.tileSize),
+        `pillared legacyAll=${String(legacyAll)} hidden->visible matches cold rebuild`,
+      ).toEqual(coldVisible);
+
+      sc.spy.reset();
+      drawDungeonViewport(main.ctx, hiddenView, VIEWPORT.width, VIEWPORT.height, 0.3, {
+        skipPlayerToken: true,
+      });
+      expect(sc.spy.getSaveDepth()).toBe(0);
+      expect(sc.spy.counts.clearRect).toBe(1);
+      expect(
+        extractTileLocalizedPaints(sc.spy.paints, corrTx, corrTy, geom.tileSize),
+        `pillared legacyAll=${String(legacyAll)} visible->hidden matches cold rebuild`,
+      ).toEqual(coldHidden);
     }
   });
 });

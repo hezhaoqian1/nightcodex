@@ -944,6 +944,45 @@ export function mountBaseCampOverlay(
   let rosterScrollRafId: number | null = null;
   let lastRosterHasMoreBelow = false;
   let rosterScrollListenerAttached = false;
+  let loadoutRelicLabelEl: HTMLElement | null = null;
+  let loadoutRelicChipsEl: HTMLElement | null = null;
+  let loadoutRelicUnlockedCount = 0;
+  let loadoutRelicTotalCount = 0;
+
+  function clearLoadoutRelicRefs(): void {
+    loadoutRelicLabelEl = null;
+    loadoutRelicChipsEl = null;
+    loadoutRelicUnlockedCount = 0;
+    loadoutRelicTotalCount = 0;
+  }
+
+  function syncLoadoutRelicScrollHint(): void {
+    if (
+      destroyed ||
+      !openState ||
+      loadoutRelicLabelEl === null ||
+      loadoutRelicChipsEl === null ||
+      loadoutRelicTotalCount <= 0
+    ) {
+      return;
+    }
+    const sh = loadoutRelicChipsEl.scrollHeight;
+    const ch = loadoutRelicChipsEl.clientHeight;
+    const hasMeasuredLayout = Number.isFinite(sh) && Number.isFinite(ch) && (sh > 0 || ch > 0);
+    const hasScrollHint = hasMeasuredLayout ? sh > ch + 2 : loadoutRelicTotalCount > 6;
+    const nextText = hasScrollHint
+      ? `开局遗物（已解锁 ${loadoutRelicUnlockedCount}/${loadoutRelicTotalCount} · 可选 1 件 · 可下滑）`
+      : `开局遗物（已解锁 ${loadoutRelicUnlockedCount}/${loadoutRelicTotalCount} · 可选 1 件）`;
+    if (loadoutRelicLabelEl.textContent !== nextText) {
+      loadoutRelicLabelEl.textContent = nextText;
+    }
+    const nextTitle = hasScrollHint
+      ? `开局遗物：已解锁 ${loadoutRelicUnlockedCount}/${loadoutRelicTotalCount} 件，每局可选 1 件携行；下方列表可上下滑动查看全部遗物。`
+      : `开局遗物：已解锁 ${loadoutRelicUnlockedCount}/${loadoutRelicTotalCount} 件，每局可选 1 件携行。`;
+    if (loadoutRelicLabelEl.title !== nextTitle) {
+      loadoutRelicLabelEl.title = nextTitle;
+    }
+  }
 
   function cancelRosterScrollRaf(): void {
     if (rosterScrollRafId !== null) {
@@ -980,6 +1019,7 @@ export function mountBaseCampOverlay(
     if (hasMoreBelow !== lastRosterHasMoreBelow || rosterScrollCueEl.hidden === hasMoreBelow) {
       setRosterHasMoreBelow(hasMoreBelow);
     }
+    syncLoadoutRelicScrollHint();
   }
 
   function queueRosterScrollCue(): void {
@@ -1520,7 +1560,7 @@ export function mountBaseCampOverlay(
     }
   }
 
-  function renderLoadout(view: BaseCampView, isPreview: boolean): void {
+  function renderLoadout(view: BaseCampView, isPreview: boolean): boolean {
     const relics = view.startingRelicOptions ?? [];
     const diffs = view.difficultyOptions ?? [];
     const masteryByDiff = new Map<string, DifficultyMasteryItem>();
@@ -1544,15 +1584,16 @@ export function mountBaseCampOverlay(
       sig += `${SIG_RECORD}${d.id}${SIG_FIELD}${d.unlocked ? '1' : '0'}${SIG_FIELD}${d.selected ? '1' : '0'}${SIG_FIELD}${d.progressLabel ?? ''}${SIG_FIELD}${masterySig}`;
     }
     if (sig === lastLoadoutSignature) {
-      return;
+      return false;
     }
     lastLoadoutSignature = sig;
     runCleanup(loadoutCleanupFns);
+    clearLoadoutRelicRefs();
     clearElementChildren(loadoutSectionEl);
 
     if (relics.length === 0 && diffs.length === 0) {
       loadoutSectionEl.hidden = true;
-      return;
+      return true;
     }
     loadoutSectionEl.hidden = false;
 
@@ -1712,11 +1753,30 @@ export function mountBaseCampOverlay(
     }
 
     if (relics.length > 0) {
+      const totalRelicCount = relics.length;
+      let unlockedRelicCount = 0;
+      for (let i = 0; i < relics.length; i += 1) {
+        if (relics[i]!.unlocked) {
+          unlockedRelicCount += 1;
+        }
+      }
+      const hasScrollHint = totalRelicCount > 6;
+      const relicHeaderText = hasScrollHint
+        ? `开局遗物（已解锁 ${unlockedRelicCount}/${totalRelicCount} · 可选 1 件 · 可下滑）`
+        : `开局遗物（已解锁 ${unlockedRelicCount}/${totalRelicCount} · 可选 1 件）`;
       const group = createEl('div', 'nc-basecamp-loadout-group');
-      group.appendChild(createEl('span', 'nc-basecamp-loadout-label', '开局遗物（可选 1 件）'));
+      const relicLabelEl = createEl('span', 'nc-basecamp-loadout-label', relicHeaderText);
+      relicLabelEl.title = hasScrollHint
+        ? `开局遗物：已解锁 ${unlockedRelicCount}/${totalRelicCount} 件，每局可选 1 件携行；下方列表可上下滑动查看全部遗物。`
+        : `开局遗物：已解锁 ${unlockedRelicCount}/${totalRelicCount} 件，每局可选 1 件携行。`;
+      group.appendChild(relicLabelEl);
       const chips = createEl('div', 'nc-basecamp-loadout-chips');
       chips.setAttribute('role', 'group');
       chips.setAttribute('aria-label', '开局遗物选择');
+      loadoutRelicLabelEl = relicLabelEl;
+      loadoutRelicChipsEl = chips;
+      loadoutRelicUnlockedCount = unlockedRelicCount;
+      loadoutRelicTotalCount = totalRelicCount;
 
       const noneSelected = (view.selectedStartingRelicId ?? null) === null;
       const noneBtn = createEl(
@@ -1836,6 +1896,7 @@ export function mountBaseCampOverlay(
     }
 
     loadoutSectionEl.appendChild(detailEl);
+    return true;
   }
 
   // =========================================================================
@@ -2425,6 +2486,7 @@ export function mountBaseCampOverlay(
       runCleanup(loadoutCleanupFns);
       clearSquadCaches();
       clearElementChildren(squadSlotsEl);
+      clearLoadoutRelicRefs();
       clearElementChildren(loadoutSectionEl);
       loadoutSectionEl.hidden = true;
       clearRosterCardCache();
@@ -2510,9 +2572,9 @@ export function mountBaseCampOverlay(
     const prevHarvestSig = lastHarvestSignature;
     renderHarvest(view.lastRun, instantReveal);
     renderSquad(view, isPreview);
-    renderLoadout(view, isPreview);
+    const loadoutRendered = renderLoadout(view, isPreview);
     const rosterRendered = renderRoster(view, isPreview);
-    if (!rosterRendered && lastHarvestSignature !== prevHarvestSig) {
+    if (!rosterRendered && (loadoutRendered || lastHarvestSignature !== prevHarvestSig)) {
       queueRosterScrollCue();
     }
 
@@ -2580,6 +2642,7 @@ export function mountBaseCampOverlay(
     cancelRosterScrollRaf();
     setRosterHasMoreBelow(false);
     detachRosterScrollListener();
+    clearLoadoutRelicRefs();
     chronicleBtn.removeEventListener('click', onChronicleClick);
     codexBtn.removeEventListener('click', onCodexClick);
     startBtn.removeEventListener('click', onStartClick);
