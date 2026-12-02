@@ -1044,10 +1044,44 @@
   color: var(--nc-text-primary);
 }
 
+.nc-skill-inspect-btn {
+  min-height: 24px;
+  padding: 2px 7px;
+  border-radius: var(--nc-radius);
+  border: 1px solid var(--nc-amber-primary);
+  background: var(--nc-ink-deep);
+  color: var(--nc-amber-bright);
+  font-size: var(--nc-fs-xs);
+  font-weight: 600;
+  line-height: 1.25;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.nc-btn.nc-skill-inspect-btn:hover:not(:disabled) {
+  border-color: var(--nc-amber-bright);
+  background: var(--nc-bg-elevated);
+  color: var(--nc-amber-bright);
+}
+
+.nc-btn.nc-skill-inspect-btn.nc-btn--active {
+  background: var(--nc-amber-primary);
+  border-color: var(--nc-amber-bright);
+  color: var(--nc-text-on-amber);
+  font-weight: 700;
+}
+
+.nc-btn.nc-skill-inspect-btn.nc-btn--active:hover:not(:disabled) {
+  background: var(--nc-amber-bright);
+  border-color: var(--nc-amber-bright);
+  color: var(--nc-text-on-amber);
+}
+
 .nc-binding-chance {
   display: inline-flex;
   align-items: baseline;
   gap: 6px;
+  margin-left: auto;
   flex-shrink: 0;
   white-space: nowrap;
   padding: 2px 10px;
@@ -1194,6 +1228,8 @@
 .nc-bottom-dock {
   pointer-events: none;
   width: 100%;
+  min-width: 0;
+  max-width: 100%;
   display: flex;
   align-items: flex-end;
   justify-content: space-between;
@@ -1204,6 +1240,7 @@
 
 .nc-party-strip {
   pointer-events: auto;
+  flex: 0 0 auto;
   display: flex;
   align-items: stretch;
   gap: 10px;
@@ -1698,12 +1735,13 @@
 .nc-relic-panel {
   pointer-events: auto;
   position: relative;
+  flex: 0 1 auto;
   padding: 7px 10px;
   display: flex;
   flex-direction: column;
   gap: 6px;
-  min-width: 224px;
-  max-width: 536px;
+  min-width: min(224px, calc(100% - 704px));
+  max-width: min(536px, calc(100% - 704px));
 }
 
 .nc-relic-panel--empty {
@@ -1750,19 +1788,49 @@
 .nc-relic-list {
   display: flex;
   align-items: center;
+  align-content: flex-start;
   gap: 6px;
   flex-wrap: wrap;
+  min-width: 0;
+  max-width: 100%;
   max-height: 76px;
   overflow-y: auto;
+  overflow-x: hidden;
+  overscroll-behavior: contain;
   padding: 2px 4px 2px 2px;
   scrollbar-width: thin;
-  scrollbar-color: var(--nc-border-strong) var(--nc-bg-abyss);
+  scrollbar-color: var(--nc-border-strong) var(--nc-ink-deep);
+}
+
+.nc-relic-list::-webkit-scrollbar,
+.nc-synergy-strip::-webkit-scrollbar {
+  width: 5px;
+  height: 5px;
+}
+
+.nc-relic-list::-webkit-scrollbar-track,
+.nc-synergy-strip::-webkit-scrollbar-track {
+  background: var(--nc-ink-deep);
+  border-radius: 3px;
+}
+
+.nc-relic-list::-webkit-scrollbar-thumb,
+.nc-synergy-strip::-webkit-scrollbar-thumb {
+  background: var(--nc-border-strong);
+  border-radius: 3px;
+}
+
+.nc-relic-list::-webkit-scrollbar-thumb:hover,
+.nc-synergy-strip::-webkit-scrollbar-thumb:hover {
+  background: var(--nc-amber-muted);
 }
 
 .nc-synergy-strip {
   display: flex;
   align-items: center;
   flex-wrap: nowrap;
+  min-width: 0;
+  max-width: 100%;
   overflow-x: auto;
   overflow-y: hidden;
   max-height: 26px;
@@ -1770,7 +1838,7 @@
   padding-top: 4px;
   border-top: 1px solid var(--nc-border-subtle);
   scrollbar-width: thin;
-  scrollbar-color: var(--nc-border-strong) var(--nc-bg-abyss);
+  scrollbar-color: var(--nc-border-strong) var(--nc-ink-deep);
   overscroll-behavior: contain;
 }
 
@@ -1822,6 +1890,7 @@
   appearance: none;
   position: relative;
   width: auto;
+  max-width: 100%;
   min-height: 28px;
   padding: 3px 8px 3px 7px;
   display: inline-flex;
@@ -2794,8 +2863,17 @@
     gap: 4px;
   }
 
+  .nc-binding-top {
+    gap: 6px;
+  }
+
   .nc-binding-target {
     gap: 4px;
+  }
+
+  .nc-skill-inspect-btn {
+    min-height: 22px;
+    padding: 1px 6px;
   }
 
   .nc-binding-target-meta {
@@ -2824,7 +2902,8 @@
   }
 
   .nc-relic-panel {
-    max-width: 396px;
+    min-width: min(224px, calc(100% - 586px));
+    max-width: min(396px, calc(100% - 586px));
     padding: 6px 8px;
   }
 
@@ -3860,6 +3939,9 @@
   appearance: none;
   display: flex;
   flex-direction: column;
+  align-items: stretch;
+  width: 100%;
+  height: 100%;
   gap: 10px;
   padding: 13px 14px 12px;
   text-align: left;
@@ -3960,6 +4042,7 @@
 .nc-shrine-effects {
   display: flex;
   flex-direction: column;
+  width: 100%;
   gap: 8px;
   flex: 1 1 auto;
 }
@@ -4099,6 +4182,9 @@
 }
 
 .nc-shrine-card-cta {
+  margin-top: auto;
+  width: 100%;
+  flex-shrink: 0;
   padding-top: 8px;
   border-top: 1px solid var(--nc-border-subtle);
   text-align: center;
@@ -4115,18 +4201,23 @@
 }
 
 .nc-shrine-skip-btn {
-  min-height: 36px;
-  padding: 6px 18px;
-  border-style: dashed;
-  border-color: var(--nc-border-strong);
-  background: rgba(14, 20, 34, 0.92);
+  min-height: 30px;
+  padding: 4px 14px;
+  border-radius: var(--nc-radius);
+  border: 1px solid var(--nc-border-strong);
+  background: rgba(14, 20, 34, 0.52);
   color: var(--nc-text-secondary);
-  font-size: var(--nc-fs-sm);
+  font-family: var(--nc-font-mono);
+  font-size: var(--nc-fs-xs);
+  font-weight: 500;
+  line-height: 1.25;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
 }
 
-.nc-shrine-skip-btn:hover {
-  border-style: solid;
+.nc-btn.nc-shrine-skip-btn:hover:not(:disabled) {
   border-color: var(--nc-amber-primary);
+  background: rgba(34, 46, 74, 0.78);
   color: var(--nc-text-primary);
 }
 
@@ -4378,18 +4469,23 @@
 }
 
 .nc-sanctuary-leave-btn {
-  min-height: 36px;
-  padding: 6px 18px;
-  border-style: dashed;
-  border-color: var(--nc-border-strong);
-  background: rgba(14, 20, 34, 0.92);
+  min-height: 30px;
+  padding: 4px 14px;
+  border-radius: var(--nc-radius);
+  border: 1px solid var(--nc-border-strong);
+  background: rgba(14, 20, 34, 0.52);
   color: var(--nc-text-secondary);
-  font-size: var(--nc-fs-sm);
+  font-family: var(--nc-font-mono);
+  font-size: var(--nc-fs-xs);
+  font-weight: 500;
+  line-height: 1.25;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
 }
 
-.nc-sanctuary-leave-btn:hover {
-  border-style: solid;
+.nc-btn.nc-sanctuary-leave-btn:hover:not(:disabled) {
   border-color: var(--nc-ally-teal);
+  background: rgba(20, 44, 52, 0.78);
   color: var(--nc-text-primary);
 }
 
@@ -4660,24 +4756,27 @@
 
 .nc-vault-leave-btn {
   align-self: center;
-  min-height: 36px;
-  padding: 6px 18px;
+  min-height: 30px;
+  padding: 4px 14px;
   border-radius: var(--nc-radius);
-  border: 1px dashed var(--nc-border-strong);
-  background: rgba(14, 20, 34, 0.92);
+  border: 1px solid var(--nc-border-strong);
+  background: rgba(14, 20, 34, 0.52);
   color: var(--nc-text-secondary);
-  font-family: var(--nc-font-sans);
-  font-size: var(--nc-fs-sm);
+  font-family: var(--nc-font-mono);
+  font-size: var(--nc-fs-xs);
   font-weight: 500;
+  line-height: 1.25;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
   cursor: pointer;
   transition:
     transform 130ms var(--nc-ease-ink),
     opacity 130ms var(--nc-ease-ink);
 }
 
-.nc-vault-leave-btn:hover {
-  border-style: solid;
+.nc-btn.nc-vault-leave-btn:hover:not(:disabled) {
   border-color: var(--nc-amber-primary);
+  background: rgba(34, 46, 74, 0.78);
   color: var(--nc-text-primary);
 }
 
@@ -5378,6 +5477,79 @@
 
   .nc-altar-option > .nc-altar-cta {
     align-self: end;
+  }
+
+  /* R60-A Pain Point #4: Shrine 3-card nested subgrid rail lock (head, name, optional synergy row, upside, downside, CTA) */
+  .nc-shrine-cards {
+    grid-auto-rows: auto;
+    row-gap: 10px;
+    column-gap: 12px;
+  }
+
+  .nc-shrine-card {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    grid-row: span 5;
+    grid-template-rows: subgrid;
+    height: auto;
+    align-items: stretch;
+    justify-items: stretch;
+    row-gap: 10px;
+  }
+
+  .nc-shrine-cards:has(.nc-shrine-synergy-row) > .nc-shrine-card {
+    grid-row: span 6;
+  }
+
+  .nc-shrine-card > .nc-shrine-card-head {
+    grid-row: 1;
+    align-self: start;
+  }
+
+  .nc-shrine-card > .nc-shrine-name {
+    grid-row: 2;
+    align-self: start;
+  }
+
+  .nc-shrine-cards:has(.nc-shrine-synergy-row) > .nc-shrine-card > .nc-shrine-synergy-row {
+    grid-row: 3;
+    min-height: 0;
+    align-self: start;
+  }
+
+  .nc-shrine-cards:has(.nc-shrine-synergy-bonus) .nc-shrine-card:not(:has(.nc-shrine-synergy-row)) > .nc-shrine-name,
+  .nc-shrine-cards:has(.nc-shrine-synergy-row):not(:has(.nc-shrine-synergy-bonus)) .nc-shrine-card:not(:has(.nc-shrine-synergy-row)) > .nc-shrine-name {
+    margin-bottom: 0;
+  }
+
+  .nc-shrine-card > .nc-shrine-effects {
+    grid-row: 3 / span 2;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: subgrid;
+    row-gap: 8px;
+  }
+
+  .nc-shrine-cards:has(.nc-shrine-synergy-row) > .nc-shrine-card > .nc-shrine-effects {
+    grid-row: 4 / span 2;
+  }
+
+  .nc-shrine-card > .nc-shrine-effects > .nc-shrine-effect--upside {
+    grid-row: 1;
+  }
+
+  .nc-shrine-card > .nc-shrine-effects > .nc-shrine-effect--downside {
+    grid-row: 2;
+  }
+
+  .nc-shrine-card > .nc-shrine-card-cta {
+    grid-row: 5;
+    align-self: end;
+    margin-top: 0;
+  }
+
+  .nc-shrine-cards:has(.nc-shrine-synergy-row) > .nc-shrine-card > .nc-shrine-card-cta {
+    grid-row: 6;
   }
 }
 
@@ -6665,11 +6837,14 @@
 
   .nc-shrine-cards {
     gap: 10px;
+    row-gap: 7px;
+    column-gap: 10px;
   }
 
   .nc-shrine-card {
     padding: 10px 12px 10px;
     gap: 7px;
+    row-gap: 7px;
   }
 
   .nc-shrine-synergy-row {
@@ -6678,6 +6853,7 @@
 
   .nc-shrine-effects {
     gap: 6px;
+    row-gap: 6px;
   }
 
   .nc-shrine-effect {
@@ -7014,6 +7190,34 @@
   .nc-binding-bar[hidden] + .nc-bottom-dock .nc-relic-popover {
     max-height: 196px;
   }
+
+  /* R60-A Pain Point #1: 1280x720 6-12 relic zero-overflow & 2-full-row unclipped grid (preserves R17 68px & R55 116px/46px baseline rules above) */
+  .nc-relic-panel:not(.nc-relic-panel--empty) {
+    padding: 5px 9px;
+    gap: 4px;
+    max-height: 116px;
+  }
+
+  .nc-relic-list {
+    gap: 4px 5px;
+    padding: 2px 4px 2px 2px;
+    max-height: 58px;
+  }
+
+  .nc-relic-slot {
+    min-height: 24px;
+    padding: 2px 6px 2px 5px;
+    gap: 4px;
+  }
+
+  .nc-relic-panel--has-synergies .nc-synergy-strip {
+    padding-top: 3px;
+    max-height: 24px;
+  }
+
+  .nc-relic-panel--has-synergies .nc-relic-list {
+    max-height: 56px;
+  }
 }
 
 /* R56-B Polish #3 + R57 Audit [P2-3]: desktop 720p blocked skill popover width breathing room (preserves <= 1220px, 1024x640 & <= 680px short-wide viewports) */
@@ -7031,7 +7235,12 @@
   }
 
   .nc-relic-panel {
-    max-width: 344px;
+    min-width: min(224px, calc(100% - 532px));
+    max-width: min(344px, calc(100% - 532px));
+  }
+
+  .nc-relic-panel--empty {
+    min-width: auto;
   }
 
   .nc-relic-popover {
@@ -7046,8 +7255,33 @@
     width: 292px;
   }
 
-  .nc-shrine-cards {
+  .nc-shrine-cards,
+  .nc-shrine-cards:has(.nc-shrine-synergy-row) {
     grid-template-columns: 1fr;
+    row-gap: 12px;
+  }
+
+  .nc-shrine-card,
+  .nc-shrine-cards:has(.nc-shrine-synergy-row) > .nc-shrine-card {
+    display: flex;
+    grid-row: auto;
+    grid-template-rows: none;
+    height: auto;
+  }
+
+  .nc-shrine-card > .nc-shrine-effects,
+  .nc-shrine-cards:has(.nc-shrine-synergy-row) > .nc-shrine-card > .nc-shrine-effects {
+    display: flex;
+    grid-row: auto;
+    grid-template-rows: none;
+  }
+
+  .nc-shrine-card > .nc-shrine-card-head,
+  .nc-shrine-card > .nc-shrine-name,
+  .nc-shrine-card > .nc-shrine-synergy-row,
+  .nc-shrine-card > .nc-shrine-card-cta,
+  .nc-shrine-cards:has(.nc-shrine-synergy-row) > .nc-shrine-card > .nc-shrine-card-cta {
+    grid-row: auto;
   }
 
   .nc-shrine-cards:has(.nc-shrine-synergy-bonus) .nc-shrine-synergy-row,
@@ -7610,11 +7844,19 @@
 
   .nc-shrine-cards {
     gap: 9px;
+    row-gap: 7px;
+    column-gap: 9px;
   }
 
   .nc-shrine-card {
     padding: 10px 11px;
     gap: 7px;
+    row-gap: 7px;
+  }
+
+  .nc-shrine-skip-btn {
+    min-height: 30px;
+    padding: 4px 14px;
   }
 
   .nc-sanctuary-backdrop {
@@ -7633,6 +7875,11 @@
   .nc-sanctuary-card {
     padding: 10px 11px;
     gap: 7px;
+  }
+
+  .nc-sanctuary-leave-btn {
+    min-height: 30px;
+    padding: 4px 14px;
   }
 
   .nc-settlement-backdrop {
@@ -7710,7 +7957,7 @@
   }
 
   .nc-vault-leave-btn {
-    min-height: 32px;
+    min-height: 30px;
     padding: 4px 14px;
   }
 
@@ -7819,10 +8066,12 @@
   }
 
   .nc-relic-panel {
+    min-width: 224px;
     max-width: 540px;
   }
 
   .nc-relic-panel--empty {
+    min-width: auto;
     padding: 7px 12px 7px 14px;
   }
 
@@ -7908,6 +8157,11 @@
   .nc-elite-trial-option {
     padding: 16px 18px;
     gap: 11px;
+  }
+
+  .nc-shrine-cards {
+    row-gap: 11px;
+    column-gap: 18px;
   }
 
   .nc-altar-options {
@@ -9667,7 +9921,7 @@
     min-height: 32px;
   }
 
-  /* R58-B Top-3 #2: compact Base Camp harvest strip & expand starting-relic viewport to 3 full rows (82px) at 720p while preserving R50/R55 baseline rules above */
+  /* R58-B Top-3 #2 + R60-A Pain Point #3: compact Base Camp harvest strip & expand starting-relic viewport to 5 full rows (114px, <= availableBodyH - 8px) at 720p while preserving R50/R55 68px baseline rules above */
   .nc-basecamp-harvest {
     padding: 3px 14px;
     gap: 2px;
@@ -9678,7 +9932,7 @@
   }
 
   .nc-basecamp-loadout-chips {
-    max-height: 82px;
+    max-height: 114px;
   }
 }
 
