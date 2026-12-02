@@ -8110,6 +8110,9 @@ export class ExploreScene extends Phaser.Scene {
         if (!keepVictoryBossBanner && !keepUltWipeBanner) {
           this.bossStageDirector.reset();
         }
+      } else if (nextState.phase === 'gameover') {
+        this.clearPendingBossCeremonies();
+        this.bossStageDirector.reset();
       }
       this.battleEntranceExploreVm = null;
       this.battleEntranceExploreDungeonView = null;
