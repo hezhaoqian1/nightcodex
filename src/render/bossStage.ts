@@ -672,7 +672,11 @@ export class BossStageDirector {
 
   public setReducedMotion(reduced: boolean): void {
     this.reducedMotion = reduced === true;
-    if (this.reducedMotion) { this.shakeSt.active = false; this.shakeOut.x = 0; this.shakeOut.y = 0; for (const s of this.shards) s.active = false; this.activeShards = 0; }
+    if (this.reducedMotion) {
+      this.shakeSt.active = false; this.shakeOut.x = 0; this.shakeOut.y = 0;
+      for (const s of this.shards) s.active = false; this.activeShards = 0;
+      this.unleash.suppressFlash = true; this.unleash.flashPending = false; this.unleash.shakePending = false;
+    }
   }
 
   public setReducedStimulus(enabled: boolean): void {
@@ -680,6 +684,7 @@ export class BossStageDirector {
     if (this.reducedStimulus) {
       this.shakeSt.amp = Math.min(this.shakeSt.amp, 1); this.shakeOut.x = clamp(this.shakeOut.x, -1, 1); this.shakeOut.y = clamp(this.shakeOut.y, -1, 1);
       this.trimShards(this.shardCap());
+      this.unleash.suppressFlash = true; this.unleash.flashPending = false;
     }
   }
 
@@ -1017,7 +1022,7 @@ export class BossStageDirector {
     try {
       if (this.reducedStimulus) {
         ctx.globalAlpha = clamp(alpha * 0.45, 0, 1);
-        ctx.beginPath(); ctx.arc(cx, cy, 28 + 34 * easeOutCubic(t), 0, Math.PI * 2);
+        ctx.beginPath(); ctx.arc(cx, cy, 48, 0, Math.PI * 2);
         paint(ctx, null, toColor, 2);
       } else {
         if (t < 0.48) {
@@ -1160,7 +1165,8 @@ export class BossStageDirector {
       } else if (calmRing) {
         ctx.globalAlpha = clamp(alpha * 0.45, 0, 1);
         const anchor = isBackSnipe ? BATTLE_STAGE_SLOTS.allyBackSlots[0] : BATTLE_STAGE_SLOTS.allyFront;
-        ctx.beginPath(); ctx.arc(anchor.x * sx, anchor.y * sy, 34 + 38 * easeOutCubic(t), 0, Math.PI * 2); paint(ctx, null, elColor, 2);
+        const radius = this.reducedStimulus ? 56 : 34 + 38 * easeOutCubic(t);
+        ctx.beginPath(); ctx.arc(anchor.x * sx, anchor.y * sy, radius, 0, Math.PI * 2); paint(ctx, null, elColor, 2);
       } else {
         const waveX = w * (0.58 - 0.46 * easeOutCubic(t)); const topY = Math.max(HUD_BANDS.topBarHeight + 48, h * 0.22); const botY = Math.min(h - HUD_BANDS.bottomDockHeight - 12, h * 0.64); const bw = clamp(w * 0.09, 64, 118);
         ctx.globalAlpha = clamp(alpha * 0.88, 0, 1);
