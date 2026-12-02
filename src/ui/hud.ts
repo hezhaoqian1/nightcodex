@@ -2180,6 +2180,17 @@ export function mountHud(
   bindingTargetWrap.appendChild(bindingTurnTag);
   bindingTargetWrap.appendChild(bindingEnragePill);
 
+  const skillInspectBtn = createEl(
+    'button',
+    'nc-btn nc-skill-inspect-btn nc-num',
+    '[I] 详解',
+  );
+  skillInspectBtn.type = 'button';
+  skillInspectBtn.hidden = true;
+  skillInspectBtn.setAttribute('aria-expanded', 'false');
+  skillInspectBtn.setAttribute('aria-label', '按 [I] 或点击查看与切换招式详解');
+  skillInspectBtn.title = '按 [I] 或点击查看并轮切招式详解与克制预估（按 [Esc] 关闭）';
+
   const bindingChanceWrap = createEl('div', 'nc-binding-chance');
   const bindingChanceLabel = createEl('span', undefined, '结契成功率');
   const bindingChanceVal = createEl('span', 'nc-binding-chance-value nc-num', '0%');
@@ -2187,6 +2198,7 @@ export function mountHud(
   bindingChanceWrap.appendChild(bindingChanceVal);
 
   bindingTop.appendChild(bindingTargetWrap);
+  bindingTop.appendChild(skillInspectBtn);
   bindingTop.appendChild(bindingChanceWrap);
 
   const bindingTrack = createEl('div', 'nc-binding-meter-track');
@@ -2339,6 +2351,8 @@ export function mountHud(
   let inspectedSkillSlot: number | null = null;
   let inspectedSkillPinned = false;
   let lastHighlightedSkillSlot: number | null = null;
+  let lastSkillInspectBtnVisible = false;
+  let lastSkillInspectBtnActive = false;
   let lastSkillPopoverKey = '';
   let lastBindingTargetMetaKey = '';
   let lastBattleTargetKey = '';
@@ -2364,6 +2378,21 @@ export function mountHud(
     }
   }
 
+  function syncSkillInspectButtonState(): void {
+    const inspectableCount = Math.min(currentActiveSkills.length, skillSlotRefs.length);
+    const nextVisible = !bindingBar.hidden && !battleActions.hidden && inspectableCount > 0;
+    if (nextVisible !== lastSkillInspectBtnVisible) {
+      lastSkillInspectBtnVisible = nextVisible;
+      skillInspectBtn.hidden = !nextVisible;
+    }
+    const nextActive = nextVisible && !skillPopover.hidden && inspectedSkillSlot !== null;
+    if (nextActive !== lastSkillInspectBtnActive) {
+      lastSkillInspectBtnActive = nextActive;
+      skillInspectBtn.classList.toggle('nc-btn--active', nextActive);
+      skillInspectBtn.setAttribute('aria-expanded', nextActive ? 'true' : 'false');
+    }
+  }
+
   function closeSkillPopover(): void {
     inspectedSkillSlot = null;
     inspectedSkillPinned = false;
@@ -2377,6 +2406,7 @@ export function mountHud(
       skillPopImpact.hidden = true;
       root.classList.remove('nc-hud--skill-open');
     }
+    syncSkillInspectButtonState();
   }
 
   function syncSkillPopover(): void {
@@ -2494,6 +2524,7 @@ export function mountHud(
     skillPopover.hidden = false;
     root.classList.add('nc-hud--skill-open');
     syncInspectedSkillHighlight(inspectedSkillSlot);
+    syncSkillInspectButtonState();
   }
 
   bindingBar.appendChild(skillPopover);
@@ -3495,8 +3526,9 @@ export function mountHud(
       pactBtn.title = pactTooltip;
       pactSlot.title = canPact ? '' : pactTooltip;
 
+      const isBossBattle = battle.isBoss === true;
       const isEliteTrial = battle.isEliteTrial === true;
-      const canFlee = battle.canFlee !== false && battle.isBoss !== true && !isEliteTrial;
+      const canFlee = battle.canFlee !== false && !isBossBattle && !isEliteTrial;
       const fleeDelta = safeInt(battle.fleeHostilityDelta ?? 10, 0);
       fleeBtn.disabled = !canFlee;
       fleeBtn.textContent = canFlee
@@ -3507,12 +3539,16 @@ export function mountHud(
           ? '不可撤退'
           : isEliteTrial
             ? '试炼不可撤退'
-            : '镇守不可撤退';
+            : isBossBattle
+              ? '镇守不可撤退'
+              : '绝路不可撤退';
       fleeBtn.title = canFlee
         ? `撤退脱战（本层敌意 +${fleeDelta}）`
         : isEliteTrial
           ? '精锐试炼不可撤退'
-          : '镇守首领不可撤退';
+          : isBossBattle
+            ? '镇守首领不可撤退'
+            : '此战绝路封锁，不可撤退';
       battleActionHint.hidden = true;
     } else if (battle.canFlee !== undefined) {
       const fleeDelta = safeInt(battle.fleeHostilityDelta ?? 10, 0);
@@ -3523,7 +3559,7 @@ export function mountHud(
           ? '镇守不可撤退 · [R] 重开'
           : battle.isEliteTrial
             ? '试炼不可撤退 · [R] 重开'
-            : '[R] 重开';
+            : '此战不可撤退 · [R] 重开';
     } else {
       battleActionHint.hidden = true;
     }
@@ -3648,6 +3684,11 @@ export function mountHud(
   const onTargetClick = (): void => {
     targetBtn.blur();
     handlers?.onCycleTarget?.();
+  };
+
+  const onSkillInspectClick = (): void => {
+    skillInspectBtn.blur();
+    cycleSkillInspect();
   };
 
   const onPactClick = (): void => {
@@ -3857,6 +3898,7 @@ export function mountHud(
   battleActions.addEventListener('focusin', onSkillFocusIn);
   battleActions.addEventListener('focusout', onSkillFocusOut);
   targetBtn.addEventListener('click', onTargetClick);
+  skillInspectBtn.addEventListener('click', onSkillInspectClick);
   pactBtn.addEventListener('click', onPactClick);
   fleeBtn.addEventListener('click', onFleeClick);
   coachDismissBtn.addEventListener('click', onCoachDismissClick);
@@ -3950,6 +3992,7 @@ export function mountHud(
     skillBtn1.classList.toggle('nc-btn--coach-pulse', highlightSkill1);
     skillBtn2.classList.toggle('nc-btn--coach-pulse', highlightSkill2);
     pactBtn.classList.toggle('nc-btn--coach-pulse', highlightPact);
+    syncSkillInspectButtonState();
   }
 
   function setBattleHudAlpha(alpha: number): void {
@@ -4287,6 +4330,7 @@ export function mountHud(
     battleActions.removeEventListener('focusin', onSkillFocusIn);
     battleActions.removeEventListener('focusout', onSkillFocusOut);
     targetBtn.removeEventListener('click', onTargetClick);
+    skillInspectBtn.removeEventListener('click', onSkillInspectClick);
     pactBtn.removeEventListener('click', onPactClick);
     fleeBtn.removeEventListener('click', onFleeClick);
     coachDismissBtn.removeEventListener('click', onCoachDismissClick);

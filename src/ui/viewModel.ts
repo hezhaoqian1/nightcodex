@@ -197,6 +197,12 @@ export interface MinimapCellView {
   readonly marker: RoomMarker;
   readonly hasLantern: boolean;
   readonly chasing?: boolean;
+  /**
+   * Optional explicit corridor hint mirrored into `DungeonRenderCell.isCorridor`:
+   * `true` = explicit corridor tile (`tile === 'corridor'`),
+   * `false` = explicit non-corridor tile (`floor` / `stairs_down` / `wall`),
+   * `undefined` = omitted by legacy/preview callers (geometry fallback).
+   */
   readonly isCorridor?: boolean;
 }
 

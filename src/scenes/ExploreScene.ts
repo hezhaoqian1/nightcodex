@@ -1326,7 +1326,13 @@ export function buildStageDungeonView(
     }
   }
 
-  const cells: DungeonRenderCell[] = dungeon.cells.map((cell) => {
+  const rawCells = Array.isArray(dungeon.cells) ? dungeon.cells : [];
+  const cells: DungeonRenderCell[] = [];
+  for (let i = 0; i < rawCells.length; i += 1) {
+    const cell = rawCells[i];
+    if (cell === null || cell === undefined || typeof cell !== 'object') {
+      continue;
+    }
     const baseMarker =
       cell.marker === 'encounter' ||
       cell.marker === 'boss' ||
@@ -1362,16 +1368,16 @@ export function buildStageDungeonView(
         marker = 'none';
       }
     }
-    return {
+    cells.push({
       x: cell.x,
       y: cell.y,
       walkable: cell.walkable,
       fog: cell.fog,
       marker,
       hasLantern: cell.hasLantern,
-      ...(cell.isCorridor !== undefined ? { isCorridor: cell.isCorridor } : {}),
-    };
-  });
+      ...(typeof cell.isCorridor === 'boolean' ? { isCorridor: cell.isCorridor } : {}),
+    });
+  }
 
   const patrolLanterns = resolvePatrolLanternRenderItems(floorTheme?.patrolLanterns);
   const corrodeTide = resolveCorrodeTideRenderState(
