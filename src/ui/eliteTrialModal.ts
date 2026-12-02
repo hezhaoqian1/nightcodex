@@ -564,7 +564,7 @@ export function mountEliteTrialModal(
       createEl(
         'p',
         'nc-elite-trial-reward-detail',
-        '不触发精锐试炼战，保持当前队伍气血与状态继续探图。试炼坛印记留驻本层，且不惊动异兽、不增敌意，利于先整备队列再择机迎战。',
+        '不触发精锐试炼战，保持当前队伍气血与状态继续探图。本座试炼坛印记长留小地图，且不惊动附近游荡异兽、不增本层敌意。',
       ),
     );
     btn.appendChild(upsideBox);

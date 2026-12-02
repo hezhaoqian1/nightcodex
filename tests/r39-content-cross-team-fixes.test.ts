@@ -10,6 +10,7 @@ import {
   resolvePackUnlockRules,
   type MetaProgress,
 } from '../src/save/progression';
+import { resolveNextSettlementUnlockGoal } from '../src/save/unlockGoals';
 import * as simApi from '../src/sim/index';
 import {
   createRun,
@@ -21,6 +22,7 @@ import {
   type Direction,
   type EncounterNode,
   type RunState,
+  type UnlockRuleDef,
 } from '../src/sim/index';
 
 const DEFAULT_STARTERS = [
@@ -438,9 +440,9 @@ describe('R39 Cross-Team Fix #1: Double-rare non-boss elite enemySlots formation
   });
 });
 
-describe('R39 Cross-Team Fix #2: DEFAULT_UNLOCK_RULES synced to full 36 SANCTUARY_UNLOCK_RULES', () => {
-  it('syncs DEFAULT_UNLOCK_RULES with all 36 SANCTUARY_UNLOCK_RULES (24 starters / 9 starting relics / 3 difficulties) while preserving nocturnal ashen copy', () => {
-    expect(DEFAULT_UNLOCK_RULES).toHaveLength(36);
+describe('R39 Cross-Team Fix #2: DEFAULT_UNLOCK_RULES synced dynamically to full SANCTUARY_UNLOCK_RULES (36+)', () => {
+  it('syncs DEFAULT_UNLOCK_RULES with all SANCTUARY_UNLOCK_RULES (>=24 starters / >=9 starting relics / 3 difficulties) while preserving nocturnal ashen copy', () => {
+    expect(DEFAULT_UNLOCK_RULES.length).toBeGreaterThanOrEqual(36);
     expect(DEFAULT_UNLOCK_RULES).toHaveLength(SANCTUARY_UNLOCK_RULES.length);
     expect(DEFAULT_UNLOCK_RULES.map((r) => r.id)).toEqual(SANCTUARY_UNLOCK_RULES.map((r) => r.id));
 
@@ -466,9 +468,10 @@ describe('R39 Cross-Team Fix #2: DEFAULT_UNLOCK_RULES synced to full 36 SANCTUAR
       expect(findForbiddenTerm(defRule.detail ?? '')).toBeNull();
     }
 
-    expect(starterCount).toBe(24);
-    expect(relicCount).toBe(9);
-    expect(difficultyCount).toBe(3);
+    expect(starterCount).toBeGreaterThanOrEqual(24);
+    expect(relicCount).toBeGreaterThanOrEqual(9);
+    expect(difficultyCount).toBeGreaterThanOrEqual(3);
+    expect(starterCount + relicCount + difficultyCount).toBe(SANCTUARY_UNLOCK_RULES.length);
 
     const ashenRule = DEFAULT_UNLOCK_RULES.find((r) => r.id === 'difficulty_ashen');
     expect(ashenRule?.detail).toBe(
@@ -476,16 +479,28 @@ describe('R39 Cross-Team Fix #2: DEFAULT_UNLOCK_RULES synced to full 36 SANCTUAR
     );
   });
 
-  it('evaluates all 36 unlock rules identically when ContentPack.unlockRules is omitted', () => {
+  it('evaluates all SANCTUARY_UNLOCK_RULES identically when ContentPack.unlockRules is omitted', () => {
     const { unlockRules: _omitted, ...packWithoutUnlockRules } = CONTENT_PACK;
     void _omitted;
 
     const fallbackRules = resolvePackUnlockRules(packWithoutUnlockRules);
     const packRules = resolvePackUnlockRules(CONTENT_PACK);
-    expect(fallbackRules).toHaveLength(36);
+    expect(fallbackRules.length).toBeGreaterThanOrEqual(36);
+    expect(fallbackRules).toHaveLength(SANCTUARY_UNLOCK_RULES.length);
     expect(fallbackRules.map((r) => r.id)).toEqual(packRules.map((r) => r.id));
 
-    // Full codex + 1 clear must unlock all 36 rules even without content.unlockRules
+    const expectedStarterCount = new Set(
+      SANCTUARY_UNLOCK_RULES.flatMap((r) =>
+        r.reward.kind === 'starter_species' ? [r.reward.speciesId] : [],
+      ),
+    ).size;
+    const expectedRelicCount = new Set(
+      SANCTUARY_UNLOCK_RULES.flatMap((r) =>
+        r.reward.kind === 'starting_relic' ? [r.reward.relicId] : [],
+      ),
+    ).size;
+
+    // Full codex + 1 clear must unlock all rules even without content.unlockRules
     const allSpeciesIds = CONTENT_PACK.species.map((sp) => sp.id);
     const fullMeta: MetaProgress = {
       codex: buildCodex(allSpeciesIds),
@@ -498,15 +513,18 @@ describe('R39 Cross-Team Fix #2: DEFAULT_UNLOCK_RULES synced to full 36 SANCTUAR
     const evalFallback = evaluateMetaProgress(fullMeta, packWithoutUnlockRules);
     const evalPack = evaluateMetaProgress(fullMeta, CONTENT_PACK);
 
-    expect(evalFallback.unlockedRuleIds).toHaveLength(36);
+    expect(evalFallback.unlockedRuleIds.length).toBeGreaterThanOrEqual(36);
+    expect(evalFallback.unlockedRuleIds).toHaveLength(SANCTUARY_UNLOCK_RULES.length);
     expect(evalFallback.unlockedRuleIds).toEqual(evalPack.unlockedRuleIds);
-    expect(evalFallback.unlockedStarterIds).toHaveLength(24);
+    expect(evalFallback.unlockedStarterIds.length).toBeGreaterThanOrEqual(24);
+    expect(evalFallback.unlockedStarterIds).toHaveLength(expectedStarterCount);
     expect(evalFallback.unlockedStarterIds).toEqual(evalPack.unlockedStarterIds);
-    expect(evalFallback.unlockedStartingRelicIds).toHaveLength(9);
+    expect(evalFallback.unlockedStartingRelicIds.length).toBeGreaterThanOrEqual(9);
+    expect(evalFallback.unlockedStartingRelicIds).toHaveLength(expectedRelicCount);
     expect(evalFallback.unlockedStartingRelicIds).toEqual(evalPack.unlockedStartingRelicIds);
     expect(evalFallback.unlockedDifficultyIds).toEqual(['standard', 'ashen', 'abyssal']);
 
-    // Intermediate milestone check: 5 bound species unlocks seal_stele; 6 corrode species unlocks corrode_abyss (not waiting for full 18-species clan_complete)
+    // Intermediate milestone check: 6 corrode species unlocks seal_stele, relic_night_lantern, and corrode_abyss (not waiting for full clan_complete)
     const sixCorrodeIds = CONTENT_PACK.species
       .filter((sp) => sp.clan === 'corrode')
       .slice(0, 6)
@@ -529,5 +547,127 @@ describe('R39 Cross-Team Fix #2: DEFAULT_UNLOCK_RULES synced to full 36 SANCTUAR
     const repoRoot = path.resolve(import.meta.dirname, '..');
     const progSrc = fs.readFileSync(path.join(repoRoot, 'src/save/progression.ts'), 'utf8');
     expect(findForbiddenTerm(progSrc)).toBeNull();
+  });
+
+  it('evaluates cleanly with a simulated 4/5 Run-1 unlock curve (starter_seal_stele=4, relic_start_night_lantern=5) and 38-rule custom ContentPack', () => {
+    const existingStarterIds = new Set(
+      SANCTUARY_UNLOCK_RULES.flatMap((r) =>
+        r.reward.kind === 'starter_species' ? [r.reward.speciesId] : [],
+      ),
+    );
+    const existingRelicIds = new Set(
+      SANCTUARY_UNLOCK_RULES.flatMap((r) =>
+        r.reward.kind === 'starting_relic' ? [r.reward.relicId] : [],
+      ),
+    );
+    const extraStarter = CONTENT_PACK.species.find((sp) => !existingStarterIds.has(sp.id));
+    const extraRelic = CONTENT_PACK.relics.find((rel) => !existingRelicIds.has(rel.id));
+    expect(extraStarter).toBeDefined();
+    expect(extraRelic).toBeDefined();
+
+    const maxOrder = SANCTUARY_UNLOCK_RULES.reduce((acc, r) => Math.max(acc, r.order), 0);
+    const adjustedRules: readonly UnlockRuleDef[] = [
+      ...SANCTUARY_UNLOCK_RULES.map((rule): UnlockRuleDef => {
+        if (rule.id === 'starter_seal_stele') {
+          return {
+            ...rule,
+            condition: { kind: 'codex_bound_count', count: 4 },
+            conditionLabel: '兽谱累计入谱 4 种夜兽',
+          };
+        }
+        if (rule.id === 'relic_start_night_lantern') {
+          return {
+            ...rule,
+            condition: { kind: 'codex_bound_count', count: 5 },
+            conditionLabel: '兽谱累计入谱 5 种夜兽',
+          };
+        }
+        return rule;
+      }),
+      {
+        id: 'sim_batch8b_extra_starter',
+        order: maxOrder + 2,
+        reward: { kind: 'starter_species', speciesId: extraStarter!.id },
+        condition: { kind: 'codex_bound_count', count: 54 },
+        title: extraStarter!.name,
+        conditionLabel: '兽谱累计入谱 54 种夜兽',
+      },
+      {
+        id: 'sim_batch8b_extra_relic',
+        order: maxOrder + 4,
+        reward: { kind: 'starting_relic', relicId: extraRelic!.id },
+        condition: { kind: 'codex_bound_count', count: 60 },
+        title: extraRelic!.name,
+        conditionLabel: '兽谱累计入谱 60 种夜兽',
+      },
+    ];
+    expect(adjustedRules.length).toBeGreaterThanOrEqual(38);
+
+    const simulatedPack: ContentPack = {
+      ...CONTENT_PACK,
+      unlockRules: adjustedRules,
+    };
+
+    const evalBound = (speciesIds: readonly string[], runsCompleted = 0) =>
+      evaluateMetaProgress(
+        {
+          codex: buildCodex(speciesIds),
+          unlockedRelicIds: [],
+          bestFloor: runsCompleted > 0 ? 5 : 2,
+          runsCompleted,
+          runsAttempted: Math.max(1, runsCompleted),
+        },
+        simulatedPack,
+      );
+
+    // 3 bound (Run-1 start): seal_stele is 3/4 (remaining 1), night_lantern is 3/5 (remaining 2)
+    const threeBound = ['echo_eave', 'corrode_moss', 'ember_candle'];
+    const ev3 = evalBound(threeBound);
+    expect(ev3.unlockedStarterIds).not.toContain('seal_stele');
+    expect(ev3.unlockedStartingRelicIds).toEqual([]);
+    expect(ev3.rules.find((r) => r.rule.id === 'starter_seal_stele')).toMatchObject({
+      unlocked: false,
+      current: 3,
+      target: 4,
+      remaining: 1,
+      progressLabel: '3/4',
+    });
+    expect(resolveNextSettlementUnlockGoal(buildCodex(threeBound), simulatedPack, null)).toMatchObject({
+      id: 'starter_seal_stele',
+      remaining: 1,
+    });
+
+    // 4 bound (1 per clan): seal_stele unlocks at 4, night_lantern is 4/5 (remaining 1)
+    const fourBound = [...threeBound, 'seal_stele'];
+    const ev4 = evalBound(fourBound);
+    expect(ev4.unlockedStarterIds).toContain('seal_stele');
+    expect(ev4.unlockedStartingRelicIds).toEqual([]);
+    expect(ev4.rules.find((r) => r.rule.id === 'relic_start_night_lantern')).toMatchObject({
+      unlocked: false,
+      current: 4,
+      target: 5,
+      remaining: 1,
+      progressLabel: '4/5',
+    });
+    expect(resolveNextSettlementUnlockGoal(buildCodex(fourBound), simulatedPack, null)).toMatchObject({
+      id: 'relic_start_night_lantern',
+      remaining: 1,
+    });
+
+    // 5 bound: night_lantern unlocks at exact 5
+    const fiveBound = [...fourBound, 'echo_bamboo'];
+    const ev5 = evalBound(fiveBound);
+    expect(ev5.unlockedStarterIds).toContain('seal_stele');
+    expect(ev5.unlockedStartingRelicIds).toEqual(['relic_night_lantern']);
+
+    // Full codex + 1 clear: unlocks all 38+ rules including the 2 appended Batch 8B rules
+    const evFull = evalBound(
+      CONTENT_PACK.species.map((sp) => sp.id),
+      1,
+    );
+    expect(evFull.unlockedRuleIds).toHaveLength(adjustedRules.length);
+    expect(evFull.rules.every((r) => r.unlocked)).toBe(true);
+    expect(evFull.unlockedStarterIds).toContain(extraStarter!.id);
+    expect(evFull.unlockedStartingRelicIds).toContain(extraRelic!.id);
   });
 });

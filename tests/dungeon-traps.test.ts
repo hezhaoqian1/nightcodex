@@ -2019,12 +2019,16 @@ describe('findPath avoidTraps & advanceEncounters trap avoidance', () => {
         expect(safePath!.some((p) => activeTrapKeys.has(`${p.x},${p.y}`))).toBe(false);
       }
 
-      // Wake all encounters on the floor so they actively chase toward the player
+      // Wake all encounters on the floor with full-grid aggroRadius so the synthetic
+      // trap-avoidance fuzzer keeps all encounters actively chasing (>500 moves)
+      // under the distance leash.
+      const fuzzFullMapAggroRadius = generated.width + generated.height;
       let current: DungeonFloor = {
         ...generated,
         encounters: generated.encounters.map((enc) => ({
           ...enc,
           aiState: 'chasing' as const,
+          aggroRadius: fuzzFullMapAggroRadius,
         })),
       };
 

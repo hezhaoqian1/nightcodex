@@ -439,10 +439,60 @@ const SCRATCH_STATUS_AURA_OVERLAY: MutableStatusAuraInput = {
   layer: 'overlay',
 };
 
-function isValidElementId(el: ElementId | undefined): el is ElementId {
+function isValidElementId(el: string | undefined): el is ElementId {
   return (
     el === 'metal' || el === 'wood' || el === 'water' || el === 'fire' || el === 'earth'
   );
+}
+
+const MIN_SWAP_ENDPOINT_DIST_SQ = 100 * 100;
+
+function isSeparatedFromAnchor(pos: Point2D | undefined, anchor: Point2D): pos is Point2D {
+  if (pos === undefined) {
+    return false;
+  }
+  const dx = pos.x - anchor.x;
+  const dy = pos.y - anchor.y;
+  return dx * dx + dy * dy >= MIN_SWAP_ENDPOINT_DIST_SQ;
+}
+
+/**
+ * Resolves the back-row endpoint (`targetPos`) for a `swap` battle event so it stays cleanly
+ * separated (>= 100px) from `BATTLE_FIXED_ANCHORS.swapLanding` (`sourcePos`), preferring the
+ * incoming ally's exact pre-swap back-row slot (`[1]`/`[2]`/`[3]`) without collapsing onto `allyFront`.
+ */
+function resolveSwapBackRowPos(
+  battleEv: BattleEventView,
+  prevPosById: ReadonlyMap<string, Point2D>,
+  posById: ReadonlyMap<string, Point2D>,
+  fallbackPosById: ReadonlyMap<string, Point2D>,
+): Point2D {
+  const landing = BATTLE_FIXED_ANCHORS.swapLanding;
+  if (battleEv.targetId !== null) {
+    const prevIncoming = prevPosById.get(battleEv.targetId);
+    if (isSeparatedFromAnchor(prevIncoming, landing)) {
+      return prevIncoming;
+    }
+  }
+  if (battleEv.sourceId !== null) {
+    const prevOutgoing = prevPosById.get(battleEv.sourceId);
+    if (isSeparatedFromAnchor(prevOutgoing, landing)) {
+      return prevOutgoing;
+    }
+    const nextOutgoing =
+      fallbackPosById.get(battleEv.sourceId) ?? posById.get(battleEv.sourceId);
+    if (isSeparatedFromAnchor(nextOutgoing, landing)) {
+      return nextOutgoing;
+    }
+  }
+  if (battleEv.targetId !== null) {
+    const nextIncoming =
+      fallbackPosById.get(battleEv.targetId) ?? posById.get(battleEv.targetId);
+    if (isSeparatedFromAnchor(nextIncoming, landing)) {
+      return nextIncoming;
+    }
+  }
+  return BATTLE_STAGE_SLOTS.allyBack;
 }
 
 interface DeferredElementalBeatAudioEntry {
@@ -1043,9 +1093,9 @@ export function formatPactConditionBlockedWhisper(
   }
   const targetName = typeof binding.targetName === 'string' ? binding.targetName.trim() : '';
   if (targetName.length > 0 && !rawLabel.includes(targetName)) {
-    return `${baseWhisper} · ${targetName}：${rawLabel}${progressSuffix}`;
+    return `${baseWhisper} · ${targetName}${progressSuffix}：${rawLabel}`;
   }
-  return `${baseWhisper}：${rawLabel}${progressSuffix}`;
+  return `${baseWhisper}${progressSuffix}：${rawLabel}`;
 }
 
 const EXPLORE_PRESERVED_OUTCOME_EVENTS: ReadonlySet<SimEvent['type']> = new Set([
@@ -1326,7 +1376,13 @@ export function buildStageDungeonView(
     }
   }
 
-  const cells: DungeonRenderCell[] = dungeon.cells.map((cell) => {
+  const rawCells = Array.isArray(dungeon.cells) ? dungeon.cells : [];
+  const cells: DungeonRenderCell[] = [];
+  for (let i = 0; i < rawCells.length; i += 1) {
+    const cell = rawCells[i];
+    if (cell === null || cell === undefined || typeof cell !== 'object') {
+      continue;
+    }
     const baseMarker =
       cell.marker === 'encounter' ||
       cell.marker === 'boss' ||
@@ -1362,16 +1418,16 @@ export function buildStageDungeonView(
         marker = 'none';
       }
     }
-    return {
+    cells.push({
       x: cell.x,
       y: cell.y,
       walkable: cell.walkable,
       fog: cell.fog,
       marker,
       hasLantern: cell.hasLantern,
-      ...(cell.isCorridor !== undefined ? { isCorridor: cell.isCorridor } : {}),
-    };
-  });
+      ...(typeof cell.isCorridor === 'boolean' ? { isCorridor: cell.isCorridor } : {}),
+    });
+  }
 
   const patrolLanterns = resolvePatrolLanternRenderItems(floorTheme?.patrolLanterns);
   const corrodeTide = resolveCorrodeTideRenderState(
@@ -1597,7 +1653,7 @@ export function computeBossArriveBannerLayout(
 }
 
 export function projectFallbackBattleRewardOffer(state: RunState | null): ShrineOfferView | null {
-  if (state === null || state.phase !== 'explore') {
+  if (state === null || state.phase !== 'explore' || state.battleRewardMode !== true) {
     return null;
   }
   const offer = state.pendingBattleReward;
@@ -2434,6 +2490,7 @@ export class ExploreScene extends Phaser.Scene {
   private pactConditionBlockedBinding: BindingTelemetryView | null = null;
   private pactConditionBlockedTargetUid: string | null = null;
   private pactCodexRetryHintActive = false;
+  private pactCodexFailedNoAttemptsLeft = false;
   private exploreLeadSwapWhisper: string | null = null;
   private readonly foeTrailHpByUid = new Map<string, number>();
   private battleOutroView: BattleView | null = null;
@@ -3067,6 +3124,7 @@ export class ExploreScene extends Phaser.Scene {
     this.vfx.setReducedStimulus(this.reducedStimulus);
     this.bossStageDirector.setReducedMotion(this.reducedMotion);
     this.bossStageDirector.setReducedStimulus(this.reducedStimulus);
+    this.audio.setReducedStimulus(this.reducedMotion || this.reducedStimulus);
     this.syncContainerMotionClasses();
     const calm = this.reducedMotion || this.reducedStimulus;
     if (calm) {
@@ -3897,6 +3955,7 @@ export class ExploreScene extends Phaser.Scene {
         }
       }
     }
+    this.audio.setReducedStimulus(this.reducedMotion || this.reducedStimulus);
     this.syncContainerMotionClasses();
 
     this.input.on('pointerdown', this.handleStagePointerDown);
@@ -4921,9 +4980,11 @@ export class ExploreScene extends Phaser.Scene {
     if (this.isPreview || this.runState?.phase !== 'battle' || this.runState.battle === null) {
       return;
     }
-    const target = this.runState.battle.enemies[targetIndex];
+    const enemies = this.runState.battle.enemies;
+    const target = Array.isArray(enemies) ? enemies[targetIndex] : undefined;
     if (
-      target === undefined ||
+      target == null ||
+      !Number.isFinite(target.hp) ||
       target.hp <= 0 ||
       (this.selectedTargetIndex === targetIndex && this.hasManualTargetSelection)
     ) {
@@ -5028,27 +5089,58 @@ export class ExploreScene extends Phaser.Scene {
             ? snapshot.battle.binding
             : null))
         : null;
-    const latestEventLine =
-      this.exploreLeadSwapWhisper !== null
-        ? this.exploreLeadSwapWhisper
-        : typeof sanitizedSnapshotWhisper === 'string' &&
-            sanitizedSnapshotWhisper.includes('尚未满足稀有结契条件') &&
-            pactBlockedBindingForWhisper !== null
-          ? formatPactConditionBlockedWhisper(
-              sanitizedSnapshotWhisper,
-              pactBlockedBindingForWhisper,
-            )
-          : snapshot.phase === 'battle' &&
-              this.pactCodexRetryHintActive &&
-              typeof sanitizedSnapshotWhisper === 'string' &&
-              sanitizedSnapshotWhisper.includes('结契未果') &&
-              !sanitizedSnapshotWhisper.includes('Shift+P')
-            ? `${sanitizedSnapshotWhisper} · 按 [Shift+P] 可直接仅入谱再试`
-            : this.pactReplacedMemberName !== null &&
-                typeof sanitizedSnapshotWhisper === 'string' &&
-                sanitizedSnapshotWhisper.includes('结契成功')
-              ? `${sanitizedSnapshotWhisper}（已替换「${this.pactReplacedMemberName}」）`
-              : sanitizedSnapshotWhisper;
+    let latestEventLine: string | null | undefined;
+    if (this.exploreLeadSwapWhisper !== null) {
+      latestEventLine = this.exploreLeadSwapWhisper;
+    } else if (
+      typeof sanitizedSnapshotWhisper === 'string' &&
+      sanitizedSnapshotWhisper.includes('尚未满足稀有结契条件') &&
+      pactBlockedBindingForWhisper !== null
+    ) {
+      latestEventLine = formatPactConditionBlockedWhisper(
+        sanitizedSnapshotWhisper,
+        pactBlockedBindingForWhisper,
+      );
+    } else if (
+      snapshot.phase === 'battle' &&
+      (this.pactCodexRetryHintActive || this.pactCodexFailedNoAttemptsLeft)
+    ) {
+      const trimmedWhisper =
+        typeof sanitizedSnapshotWhisper === 'string' ? sanitizedSnapshotWhisper.trim() : '';
+      if (this.pactCodexRetryHintActive) {
+        if (trimmedWhisper.includes('结契未果')) {
+          latestEventLine = trimmedWhisper.includes('Shift+P')
+            ? sanitizedSnapshotWhisper
+            : `${sanitizedSnapshotWhisper} · 按 [Shift+P] 可直接仅入谱再试`;
+        } else if (trimmedWhisper.length > 0) {
+          const tickMatch = /^(#\d+\s+)(.+)$/.exec(trimmedWhisper);
+          latestEventLine =
+            tickMatch !== null
+              ? `${tickMatch[1]}结契未果（按 [Shift+P] 仅入谱再试）· ${tickMatch[2]}`
+              : `结契未果（按 [Shift+P] 仅入谱再试）· ${trimmedWhisper}`;
+        } else {
+          latestEventLine = '结契未果 · 按 [Shift+P] 可直接仅入谱再试';
+        }
+      } else if (trimmedWhisper.includes('结契未果')) {
+        latestEventLine = sanitizedSnapshotWhisper;
+      } else if (trimmedWhisper.length > 0) {
+        const tickMatch = /^(#\d+\s+)(.+)$/.exec(trimmedWhisper);
+        latestEventLine =
+          tickMatch !== null
+            ? `${tickMatch[1]}结契未果（次数已尽）· ${tickMatch[2]}`
+            : `结契未果（次数已尽）· ${trimmedWhisper}`;
+      } else {
+        latestEventLine = '结契未果（次数已尽）';
+      }
+    } else if (
+      this.pactReplacedMemberName !== null &&
+      typeof sanitizedSnapshotWhisper === 'string' &&
+      sanitizedSnapshotWhisper.includes('结契成功')
+    ) {
+      latestEventLine = `${sanitizedSnapshotWhisper}（已替换「${this.pactReplacedMemberName}」）`;
+    } else {
+      latestEventLine = sanitizedSnapshotWhisper;
+    }
 
     let settlement = snapshot.settlement;
     if (settlement !== null && this.lastRunPrevCodexCount !== null) {
@@ -5440,6 +5532,7 @@ export class ExploreScene extends Phaser.Scene {
       this.pactConditionBlockedBinding = null;
       this.pactConditionBlockedTargetUid = null;
       this.pactCodexRetryHintActive = false;
+      this.pactCodexFailedNoAttemptsLeft = false;
     }
     const nextFloorTheme =
       this.runState?.floorThemeMode === true ? this.runState.floorTheme : undefined;
@@ -6016,6 +6109,7 @@ export class ExploreScene extends Phaser.Scene {
     this.pactConditionBlockedBinding = null;
     this.pactConditionBlockedTargetUid = null;
     this.pactCodexRetryHintActive = false;
+    this.pactCodexFailedNoAttemptsLeft = false;
     this.exploreLeadSwapWhisper = null;
     this.activeBattleEncounterId = null;
     this.lastEncounterInitiatedBy = null;
@@ -6133,7 +6227,9 @@ export class ExploreScene extends Phaser.Scene {
     }
     const state = this.runState;
     const battle = state.battle;
-    const activeMember = state.party.members[state.party.activeIndex];
+    const partyMembers = Array.isArray(state.party.members) ? state.party.members : [];
+    const activeMember = partyMembers[state.party.activeIndex];
+    const validPartyCount = partyMembers.filter((m) => m != null).length;
     const livingTargetIdx =
       battle !== null
         ? (() => {
@@ -6154,7 +6250,7 @@ export class ExploreScene extends Phaser.Scene {
         : -1;
 
     const codexOnly = options?.codexOnly === true;
-    const isFullParty = state.party.members.length >= state.party.maxSize;
+    const isFullParty = validPartyCount >= state.party.maxSize;
     if (codexOnly) {
       this.dispatch(
         livingTargetIdx >= 0
@@ -6197,7 +6293,7 @@ export class ExploreScene extends Phaser.Scene {
       shouldOpenPactReplaceModal({
         isPreview: this.isPreview,
         phase: state.phase,
-        partySize: state.party.members.length,
+        partySize: validPartyCount,
         partyMaxSize: state.party.maxSize,
         hasLivingActiveMember: activeMember != null && activeMember.hp > 0,
         hasLivingEnemy: livingTargetIdx >= 0,
@@ -6219,22 +6315,48 @@ export class ExploreScene extends Phaser.Scene {
     const partyViews = this.currentVm.party;
     const activeIdx = state.party.activeIndex;
     const recommendedSlotIndex = resolveRecommendedPactReplaceSlot(
-      state.party.members.map((m) => m ?? { speciesId: '', hp: 0, maxHp: 1 }),
+      partyMembers,
       activeIdx,
       SPECIES_RARITY_BY_ID,
     );
 
-    const slots: PactReplaceSlotOption[] = partyViews.map((unit, idx) => {
-      const simMember = state.party.members[idx];
+    const usedSimIndices = new Set<number>();
+    const slots: PactReplaceSlotOption[] = [];
+    for (let idx = 0; idx < partyViews.length; idx += 1) {
+      const unit = partyViews[idx];
+      if (unit == null) {
+        continue;
+      }
+      let slotIndex = partyMembers.findIndex(
+        (m, memberIdx) =>
+          m != null && !usedSimIndices.has(memberIdx) && m.uid === unit.instanceId,
+      );
+      if (slotIndex < 0) {
+        let nonNullSeen = 0;
+        for (let memberIdx = 0; memberIdx < partyMembers.length; memberIdx += 1) {
+          if (partyMembers[memberIdx] != null) {
+            if (nonNullSeen === idx && !usedSimIndices.has(memberIdx)) {
+              slotIndex = memberIdx;
+              break;
+            }
+            nonNullSeen += 1;
+          }
+        }
+      }
+      if (slotIndex < 0) {
+        continue;
+      }
+      usedSimIndices.add(slotIndex);
+      const simMember = partyMembers[slotIndex];
       const isLivingActive =
-        idx === activeIdx && (simMember != null ? simMember.hp > 0 : unit.hp > 0);
-      return {
-        slotIndex: idx,
+        slotIndex === activeIdx && (simMember != null ? simMember.hp > 0 : unit.hp > 0);
+      slots.push({
+        slotIndex,
         unit,
         isLivingActive,
-        isRecommended: !isLivingActive && idx === recommendedSlotIndex,
-      };
-    });
+        isRecommended: !isLivingActive && slotIndex === recommendedSlotIndex,
+      });
+    }
 
     let modalBindingView = bindingView;
     if (modalBindingView === null && targetEnemy !== null && !pactFactorsMatchTarget) {
@@ -6865,7 +6987,8 @@ export class ExploreScene extends Phaser.Scene {
 
   private hasPendingRewardOffer(): boolean {
     return (
-      this.runState?.pendingShrineOffer != null || this.runState?.pendingBattleReward != null
+      this.runState?.pendingShrineOffer != null ||
+      (this.runState?.battleRewardMode === true && this.runState.pendingBattleReward != null)
     );
   }
 
@@ -7357,6 +7480,7 @@ export class ExploreScene extends Phaser.Scene {
     this.pactConditionBlockedBinding = null;
     this.pactConditionBlockedTargetUid = null;
     this.pactCodexRetryHintActive = false;
+    this.pactCodexFailedNoAttemptsLeft = false;
     this.exploreLeadSwapWhisper = null;
     if (
       nextState.phase === 'battle' &&
@@ -7402,13 +7526,21 @@ export class ExploreScene extends Phaser.Scene {
       input.replaceSlotIndex === -1 &&
       nextState.phase === 'battle' &&
       nextState.battle !== null &&
-      nextState.battle.pactAttempts < nextState.battle.maxPactAttempts &&
-      nextState.party.members.length >= nextState.party.maxSize &&
       nextState.lastEvents.some(
         (ev) => ev != null && ev.type === 'pact_resolved' && !ev.succeeded,
       )
     ) {
-      this.pactCodexRetryHintActive = true;
+      const validNextPartyCount = Array.isArray(nextState.party.members)
+        ? nextState.party.members.filter((m) => m != null).length
+        : 0;
+      if (
+        nextState.battle.pactAttempts < nextState.battle.maxPactAttempts &&
+        validNextPartyCount >= nextState.party.maxSize
+      ) {
+        this.pactCodexRetryHintActive = true;
+      } else if (nextState.battle.pactAttempts >= nextState.battle.maxPactAttempts) {
+        this.pactCodexFailedNoAttemptsLeft = true;
+      }
     }
     if (
       prevState.phase === 'explore' &&
@@ -7429,6 +7561,8 @@ export class ExploreScene extends Phaser.Scene {
       }
     }
     const descended = nextState.lastEvents.some((ev) => ev != null && ev.type === 'floor_descended');
+    const nextHasPendingBattleReward =
+      nextState.battleRewardMode === true && nextState.pendingBattleReward != null;
     const nextHasPendingAltar =
       nextState.phase === 'explore' &&
       nextState.altarMode === true &&
@@ -7493,7 +7627,7 @@ export class ExploreScene extends Phaser.Scene {
       prevState.phase === 'explore' &&
       nextState.phase === 'explore' &&
       nextState.pendingShrineOffer == null &&
-      nextState.pendingBattleReward == null &&
+      !nextHasPendingBattleReward &&
       nextState.pendingSanctuaryId == null &&
       nextState.pendingVaultId == null &&
       !nextHasPendingAltar &&
@@ -7520,7 +7654,7 @@ export class ExploreScene extends Phaser.Scene {
     } else if (
       nextState.phase !== 'explore' ||
       nextState.pendingShrineOffer != null ||
-      nextState.pendingBattleReward != null ||
+      nextHasPendingBattleReward ||
       nextState.pendingSanctuaryId != null ||
       nextState.pendingVaultId != null ||
       nextHasPendingAltar ||
@@ -7530,7 +7664,7 @@ export class ExploreScene extends Phaser.Scene {
       if (
         nextState.phase !== 'explore' ||
         nextState.pendingShrineOffer != null ||
-        nextState.pendingBattleReward != null ||
+        nextHasPendingBattleReward ||
         nextState.pendingSanctuaryId != null ||
         nextState.pendingVaultId != null ||
         nextHasPendingAltar ||
@@ -7603,14 +7737,14 @@ export class ExploreScene extends Phaser.Scene {
         (ev) =>
           ev != null &&
           (ev.type === 'shrine_claimed' ||
-            ev.type === 'vault_resolved' ||
+            (nextState.vaultMode === true && ev.type === 'vault_resolved') ||
             (nextState.secretRoomMode === true && ev.type === 'secret_room_claimed') ||
-            (ev.type === 'altar_resolved' && ev.effect === 'charge_and_relic') ||
-            (ev.type === 'elite_trial_resolved' &&
+            (nextState.altarMode === true &&
+              ev.type === 'altar_resolved' &&
+              ev.effect === 'charge_and_relic') ||
+            (nextState.eliteTrialMode === true &&
+              ev.type === 'elite_trial_resolved' &&
               ev.choice === 'accept' &&
-              typeof ev.relicId === 'string' &&
-              ev.relicId.length > 0) ||
-            (ev.type === 'secret_room_claimed' &&
               typeof ev.relicId === 'string' &&
               ev.relicId.length > 0) ||
             (ev.type === 'boss_defeated' && ev.relicRewardGranted)),
@@ -7625,22 +7759,28 @@ export class ExploreScene extends Phaser.Scene {
           typeof ev.relicId === 'string' &&
           ev.relicId.length > 0,
       );
-      const altarRelicEv = nextState.lastEvents.find(
-        (ev) =>
-          ev != null &&
-          ev.type === 'altar_resolved' &&
-          ev.effect === 'charge_and_relic' &&
-          typeof ev.relicId === 'string' &&
-          ev.relicId.length > 0,
-      );
-      const eliteTrialRelicEv = nextState.lastEvents.find(
-        (ev) =>
-          ev != null &&
-          ev.type === 'elite_trial_resolved' &&
-          ev.choice === 'accept' &&
-          typeof ev.relicId === 'string' &&
-          ev.relicId.length > 0,
-      );
+      const altarRelicEv =
+        nextState.altarMode === true
+          ? nextState.lastEvents.find(
+              (ev) =>
+                ev != null &&
+                ev.type === 'altar_resolved' &&
+                ev.effect === 'charge_and_relic' &&
+                typeof ev.relicId === 'string' &&
+                ev.relicId.length > 0,
+            )
+          : undefined;
+      const eliteTrialRelicEv =
+        nextState.eliteTrialMode === true
+          ? nextState.lastEvents.find(
+              (ev) =>
+                ev != null &&
+                ev.type === 'elite_trial_resolved' &&
+                ev.choice === 'accept' &&
+                typeof ev.relicId === 'string' &&
+                ev.relicId.length > 0,
+            )
+          : undefined;
       const secretRoomRelicEv =
         nextState.secretRoomMode === true
           ? nextState.lastEvents.find(
@@ -7711,7 +7851,8 @@ export class ExploreScene extends Phaser.Scene {
           };
         }
       } else if (
-        (ev.type === 'sanctuary_resolved' || ev.type === 'vault_resolved') &&
+        ((nextState.sanctuaryMode === true && ev.type === 'sanctuary_resolved') ||
+          (nextState.vaultMode === true && ev.type === 'vault_resolved')) &&
         ev.choice !== 'leave'
       ) {
         if (!this.reducedMotion && nextState.phase === 'explore') {
@@ -7831,17 +7972,18 @@ export class ExploreScene extends Phaser.Scene {
       const prevDungeon = prevState.dungeon;
       const trialId = nextState.battle.eliteTrialId ?? this.activeBattleEncounterId;
       const matchedTrial =
-        trialId !== null
-          ? prevDungeon.eliteTrials?.find((t) => t != null && t.id === trialId)
+        trialId !== null && Array.isArray(prevDungeon.eliteTrials)
+          ? prevDungeon.eliteTrials.find((t) => t != null && t.id === trialId)
           : undefined;
+      const prevEncounters = Array.isArray(prevDungeon.encounters) ? prevDungeon.encounters : [];
       const triggeredEnc =
         matchedTrial !== undefined
           ? undefined
           : (this.activeBattleEncounterId !== null
-              ? prevDungeon.encounters.find((e) => e.id === this.activeBattleEncounterId)
+              ? prevEncounters.find((e) => e != null && e.id === this.activeBattleEncounterId)
               : undefined) ??
-            prevDungeon.encounters
-              .filter((e) => !e.resolved)
+            prevEncounters
+              .filter((e) => e != null && !e.resolved && e.pos != null)
               .sort(
                 (a, b) =>
                   manhattan(a.pos, prevDungeon.playerPos) - manhattan(b.pos, prevDungeon.playerPos),
@@ -7854,8 +7996,8 @@ export class ExploreScene extends Phaser.Scene {
           : (triggeredEnc?.speciesId ?? nextState.battle.enemies[0]?.speciesId ?? '');
       const leadSpecies = CONTENT_PACK.species.find((sp) => sp.id === leadSpeciesId);
       const exploreSprites: StageEncounterSprite[] = [];
-      for (const enc of prevDungeon.encounters) {
-        if (enc.resolved) continue;
+      for (const enc of prevEncounters) {
+        if (enc == null || enc.resolved || enc.pos == null) continue;
         const isVis =
           prevDungeon.visible[enc.pos.y * prevDungeon.width + enc.pos.x] === true ||
           enc.id === triggeredEnc?.id;
@@ -8030,9 +8172,11 @@ export class ExploreScene extends Phaser.Scene {
     }
 
     const activeChasingIds = new Set<string>();
-    for (const enc of nextState.dungeon.encounters) {
-      if (!enc.resolved && enc.aiState === 'chasing') {
-        activeChasingIds.add(enc.id);
+    if (Array.isArray(nextState.dungeon.encounters)) {
+      for (const enc of nextState.dungeon.encounters) {
+        if (enc != null && !enc.resolved && enc.aiState === 'chasing') {
+          activeChasingIds.add(enc.id);
+        }
       }
     }
     for (const trailId of this.chasingTrails.keys()) {
@@ -8160,6 +8304,7 @@ export class ExploreScene extends Phaser.Scene {
     isDeferredBattleStartFlush = false,
   ): void {
     this.clearFeedbackScratch();
+    this.audio.setReducedStimulus(this.reducedMotion || this.reducedStimulus);
     try {
       let playedBattleAudio = false;
       let playedBossGong = false;
@@ -9097,15 +9242,18 @@ export class ExploreScene extends Phaser.Scene {
         let lastBossInterruptDelayMs = 0;
         let phaseChangedIdx = -1;
         let hasBossDefeatedEvent = false;
+        let hasBossUltimateUnleashedEvent = false;
         for (let i = 0; i < state.lastEvents.length; i += 1) {
           const evType = state.lastEvents[i]?.type;
           if (evType === 'boss_phase_changed' && phaseChangedIdx < 0) {
             phaseChangedIdx = i;
           } else if (evType === 'boss_defeated') {
             hasBossDefeatedEvent = true;
+          } else if (evType === 'boss_ultimate_unleashed') {
+            hasBossUltimateUnleashedEvent = true;
           }
         }
-        if (phaseChangedIdx >= 0 || hasBossDefeatedEvent) {
+        if (phaseChangedIdx >= 0 || hasBossDefeatedEvent || hasBossUltimateUnleashedEvent) {
           this.bossStageDirector.clearStalePriorTurnBanners();
         }
         const phaseChangedEv =
@@ -9164,6 +9312,7 @@ export class ExploreScene extends Phaser.Scene {
               }
               break;
             case 'boss_charge_interrupted': {
+              if (state.phase === 'gameover') break;
               const archId =
                 state.battle?.bossState?.archetypeId ??
                 prevBattleView?.bossStage?.archetypeId ??
@@ -9397,24 +9546,32 @@ export class ExploreScene extends Phaser.Scene {
             }
             break;
           case 'battle_reward_claimed':
-            this.audio.playCue('unlock-chime');
+            if (state.battleRewardMode === true) {
+              this.audio.playCue('unlock-chime');
+            }
             break;
           case 'battle_reward_skipped':
-            this.audio.playCue('ui-click', { variant: 'focus' });
+            if (state.battleRewardMode === true) {
+              this.audio.playCue('ui-click', { variant: 'focus' });
+            }
             break;
           case 'sanctuary_entered':
-            this.audio.playCue('ui-click', { variant: 'confirm' });
+            if (state.sanctuaryMode === true) {
+              this.audio.playCue('ui-click', { variant: 'confirm' });
+            }
             break;
           case 'sanctuary_resolved':
-            if (ev.choice === 'kindle' || ev.choice === 'meditate') {
+            if (state.sanctuaryMode === true && (ev.choice === 'kindle' || ev.choice === 'meditate')) {
               this.audio.playCue('heal');
             }
             break;
           case 'vault_entered':
-            this.audio.playCue('ui-click', { variant: 'confirm' });
+            if (state.vaultMode === true) {
+              this.audio.playCue('ui-click', { variant: 'confirm' });
+            }
             break;
           case 'vault_resolved':
-            if (ev.choice === 'plunder' || ev.choice === 'skim') {
+            if (state.vaultMode === true && (ev.choice === 'plunder' || ev.choice === 'skim')) {
               if (ev.relicId) {
                 this.audio.playCue('unlock-chime');
               } else if ((ev.healed ?? 0) > 0) {
@@ -9423,17 +9580,29 @@ export class ExploreScene extends Phaser.Scene {
             }
             break;
           case 'altar_entered':
-            this.audio.playCue('ui-click', { variant: 'focus' });
+            if (state.altarMode === true) {
+              this.audio.playCue('ui-click', { variant: 'focus' });
+            }
             break;
           case 'elite_trial_entered':
-            this.audio.playCue('ui-click', { variant: 'confirm' });
+            if (state.eliteTrialMode === true) {
+              this.audio.playCue('ui-click', { variant: 'confirm' });
+            }
             break;
           case 'elite_trial_resolved':
+            if (state.eliteTrialMode !== true) {
+              break;
+            }
             if (ev.choice === 'leave') {
               this.audio.playCue('ui-click', { variant: 'focus' });
             } else if (
               ev.choice === 'accept' &&
-              !state.lastEvents.some((e) => e != null && e.type === 'battle_reward_claimed') &&
+              !state.lastEvents.some(
+                (e) =>
+                  e != null &&
+                  state.battleRewardMode === true &&
+                  e.type === 'battle_reward_claimed',
+              ) &&
               ((typeof ev.relicId === 'string' && ev.relicId.length > 0) ||
                 ev.rewardKind === 'high_bond_sigil')
             ) {
@@ -9448,12 +9617,17 @@ export class ExploreScene extends Phaser.Scene {
             }
             break;
           case 'altar_resolved':
+            if (state.altarMode !== true) {
+              break;
+            }
             if (ev.effect === 'left') {
               this.audio.playCue('ui-click', { variant: 'focus' });
             } else {
               this.audio.playCue('unlock-chime');
-              const altarNode = state.dungeon.altars?.find((a) => a.id === ev.altarId);
-              const burstPos = altarNode?.pos ?? state.dungeon.playerPos;
+              const altarNode = Array.isArray(state.dungeon.altars)
+                ? state.dungeon.altars.find((a) => a != null && a.id === ev.altarId)
+                : undefined;
+              const burstPos = altarNode?.pos != null ? altarNode.pos : state.dungeon.playerPos;
               if (
                 !this.reducedMotion &&
                 state.phase === 'explore' &&
@@ -9488,6 +9662,9 @@ export class ExploreScene extends Phaser.Scene {
             }
             break;
           case 'trap_triggered': {
+            if (state.trapMode !== true) {
+              break;
+            }
             if (ev.kind === 'spike_plate') {
               this.audio.playCue('hit-light', { element: 'metal' });
             } else if (ev.kind === 'ember_vent') {
@@ -9514,6 +9691,9 @@ export class ExploreScene extends Phaser.Scene {
             break;
           }
           case 'corrode_tide_surge': {
+            if (state.floorThemeMode !== true) {
+              break;
+            }
             this.audio.playCue('weakness-add', { element: 'water' });
             if (
               state.phase === 'explore' &&
@@ -9570,7 +9750,16 @@ export class ExploreScene extends Phaser.Scene {
             break;
           case 'active_switched':
             if (!playedBattleAudio) {
-              this.audio.playCue('unit-swap');
+              const switchedMember = state.party.members[ev.toIndex];
+              const switchedElement =
+                switchedMember != null && isValidElementId(switchedMember.element)
+                  ? switchedMember.element
+                  : undefined;
+              if (switchedElement !== undefined) {
+                this.audio.playCue('unit-swap', { element: switchedElement });
+              } else {
+                this.audio.playCue('unit-swap');
+              }
             }
             break;
           case 'encounter_triggered':
@@ -9642,14 +9831,15 @@ export class ExploreScene extends Phaser.Scene {
         ? (battle.binding?.targetInstanceId ?? null)
         : null);
     const targetPos = isSwap
-      ? (battleEv.targetId !== null ? prevPosById.get(battleEv.targetId) : undefined) ??
-        BATTLE_STAGE_SLOTS.allyBack
+      ? resolveSwapBackRowPos(battleEv, prevPosById, posById, fallbackPosById)
       : effectiveTargetId !== null
         ? (posById.get(effectiveTargetId) ?? fallbackPosById.get(effectiveTargetId))
         : undefined;
-    const element =
-      (battleEv.sourceId !== null ? elemById.get(battleEv.sourceId) : undefined) ??
-      (effectiveTargetId !== null ? elemById.get(effectiveTargetId) : undefined);
+    const element = isSwap
+      ? (effectiveTargetId !== null ? elemById.get(effectiveTargetId) : undefined) ??
+        (battleEv.sourceId !== null ? elemById.get(battleEv.sourceId) : undefined)
+      : (battleEv.sourceId !== null ? elemById.get(battleEv.sourceId) : undefined) ??
+        (effectiveTargetId !== null ? elemById.get(effectiveTargetId) : undefined);
     const resolvedElement = skillProfile?.element ?? element;
 
     const codexButtonPos =
@@ -9944,7 +10134,7 @@ export class ExploreScene extends Phaser.Scene {
     let hasAdjacentEncounter = false;
     for (let i = 0; i < visibleSprites.length; i += 1) {
       const enc = visibleSprites[i];
-      if (enc !== undefined && manhattan(enc.pos, playerPos) <= 1) {
+      if (enc != null && enc.pos != null && manhattan(enc.pos, playerPos) <= 1) {
         hasAdjacentEncounter = true;
         break;
       }
@@ -9957,7 +10147,7 @@ export class ExploreScene extends Phaser.Scene {
       if (Array.isArray(traps)) {
         for (let i = 0; i < traps.length; i += 1) {
           const trap = traps[i];
-          if (trap !== undefined && trap.visible !== false && samePoint(trap.pos, playerPos)) {
+          if (trap != null && trap.visible !== false && trap.pos != null && samePoint(trap.pos, playerPos)) {
             hasPlayerOnFloorLandmark = true;
             break;
           }
@@ -9966,7 +10156,7 @@ export class ExploreScene extends Phaser.Scene {
       if (!hasPlayerOnFloorLandmark && Array.isArray(d.vaults)) {
         for (let i = 0; i < d.vaults.length; i += 1) {
           const vault = d.vaults[i];
-          if (vault !== undefined && samePoint(vault.pos, playerPos)) {
+          if (vault != null && vault.pos != null && samePoint(vault.pos, playerPos)) {
             hasPlayerOnFloorLandmark = true;
             break;
           }
@@ -9975,7 +10165,7 @@ export class ExploreScene extends Phaser.Scene {
       if (!hasPlayerOnFloorLandmark && Array.isArray(d.sanctuaries)) {
         for (let i = 0; i < d.sanctuaries.length; i += 1) {
           const sanc = d.sanctuaries[i];
-          if (sanc !== undefined && samePoint(sanc.pos, playerPos)) {
+          if (sanc != null && sanc.pos != null && samePoint(sanc.pos, playerPos)) {
             hasPlayerOnFloorLandmark = true;
             break;
           }
@@ -10021,7 +10211,7 @@ export class ExploreScene extends Phaser.Scene {
       if (!hasPlayerOnFloorLandmark && Array.isArray(d.encounters)) {
         for (let i = 0; i < d.encounters.length; i += 1) {
           const enc = d.encounters[i];
-          if (enc !== undefined && enc.resolved === true && samePoint(enc.pos, playerPos)) {
+          if (enc != null && enc.resolved === true && enc.pos != null && samePoint(enc.pos, playerPos)) {
             hasPlayerOnFloorLandmark = true;
             break;
           }
@@ -10652,20 +10842,22 @@ export class ExploreScene extends Phaser.Scene {
     if (this.runState !== null) {
       const dungeon = this.runState.dungeon;
       const sprites: StageEncounterSprite[] = [];
-      for (const enc of dungeon.encounters) {
-        if (enc.resolved) {
-          continue;
+      if (Array.isArray(dungeon.encounters)) {
+        for (const enc of dungeon.encounters) {
+          if (enc == null || enc.resolved || enc.pos == null) {
+            continue;
+          }
+          if (dungeon.visible[enc.pos.y * dungeon.width + enc.pos.x] !== true) {
+            continue;
+          }
+          sprites.push({
+            id: enc.id,
+            speciesId: enc.speciesId,
+            pos: enc.pos,
+            tier: enc.tier,
+            chasing: enc.aiState === 'chasing',
+          });
         }
-        if (dungeon.visible[enc.pos.y * dungeon.width + enc.pos.x] !== true) {
-          continue;
-        }
-        sprites.push({
-          id: enc.id,
-          speciesId: enc.speciesId,
-          pos: enc.pos,
-          tier: enc.tier,
-          chasing: enc.aiState === 'chasing',
-        });
       }
       result = sprites;
     } else {
@@ -10729,9 +10921,10 @@ export class ExploreScene extends Phaser.Scene {
     }
     const pos = this.runState.dungeon.playerPos;
     return (
-      this.runState.dungeon.sanctuaries?.some(
-        (s) => !s.used && s.pos.x === pos.x && s.pos.y === pos.y,
-      ) === true
+      Array.isArray(this.runState.dungeon.sanctuaries) &&
+      this.runState.dungeon.sanctuaries.some(
+        (s) => s != null && !s.used && s.pos != null && s.pos.x === pos.x && s.pos.y === pos.y,
+      )
     );
   }
 
@@ -10742,7 +10935,7 @@ export class ExploreScene extends Phaser.Scene {
     animTime: number,
   ): void {
     const sanctuaries = dungeon.sanctuaries;
-    if (sanctuaries === undefined || sanctuaries.length === 0) {
+    if (!Array.isArray(sanctuaries) || sanctuaries.length === 0) {
       return;
     }
     const { tileSize, originX, originY } = metrics;
@@ -10752,6 +10945,9 @@ export class ExploreScene extends Phaser.Scene {
     ctx.save();
     try {
       for (const sanctuary of sanctuaries) {
+        if (sanctuary == null || sanctuary.pos == null) {
+          continue;
+        }
         const idx = sanctuary.pos.y * dungeon.width + sanctuary.pos.x;
         const vis = dungeon.visible[idx] === true;
         const exp = dungeon.explored[idx] === true;
@@ -10863,9 +11059,10 @@ export class ExploreScene extends Phaser.Scene {
     }
     const pos = this.runState.dungeon.playerPos;
     return (
-      this.runState.dungeon.vaults?.some(
-        (v) => !v.opened && v.pos.x === pos.x && v.pos.y === pos.y,
-      ) === true
+      Array.isArray(this.runState.dungeon.vaults) &&
+      this.runState.dungeon.vaults.some(
+        (v) => v != null && !v.opened && v.pos != null && v.pos.x === pos.x && v.pos.y === pos.y,
+      )
     );
   }
 
@@ -10876,7 +11073,7 @@ export class ExploreScene extends Phaser.Scene {
     animTime: number,
   ): void {
     const vaults = dungeon.vaults;
-    if (vaults === undefined || vaults.length === 0) {
+    if (!Array.isArray(vaults) || vaults.length === 0) {
       return;
     }
     const { tileSize, originX, originY } = metrics;
@@ -10899,6 +11096,9 @@ export class ExploreScene extends Phaser.Scene {
       ctx.setLineDash(DASH_EMPTY);
 
       for (const vault of vaults) {
+        if (vault == null || vault.pos == null) {
+          continue;
+        }
         const idx = vault.pos.y * dungeon.width + vault.pos.x;
         const vis = dungeon.visible[idx] === true;
         const exp = dungeon.explored[idx] === true;
@@ -11162,7 +11362,7 @@ export class ExploreScene extends Phaser.Scene {
     animTime: number,
   ): void {
     const altars = dungeon.altars;
-    if (altars === undefined || altars.length === 0) {
+    if (!Array.isArray(altars) || altars.length === 0) {
       return;
     }
     const { tileSize, originX, originY } = metrics;
@@ -11444,7 +11644,7 @@ export class ExploreScene extends Phaser.Scene {
     animTime: number,
   ): void {
     const traps = dungeon.traps;
-    if (traps === undefined || traps.length === 0) {
+    if (!Array.isArray(traps) || traps.length === 0) {
       return;
     }
     const { tileSize, originX, originY } = metrics;
@@ -11467,8 +11667,8 @@ export class ExploreScene extends Phaser.Scene {
       ctx.setLineDash(DASH_EMPTY);
 
       for (let i = 0; i < traps.length; i += 1) {
-        const trap: TrapNode | undefined = traps[i];
-        if (trap === undefined || trap.visible === false) {
+        const trap: TrapNode | null | undefined = traps[i];
+        if (trap == null || trap.visible === false || trap.pos == null) {
           continue;
         }
         const tx: number = trap.pos.x;
@@ -11738,10 +11938,13 @@ export class ExploreScene extends Phaser.Scene {
     dungeon: DungeonFloor,
     metrics: ViewportMetrics,
   ): void {
+    if (!Array.isArray(dungeon.encounters) || dungeon.encounters.length === 0) {
+      return;
+    }
     const { tileSize, originX, originY } = metrics;
     ctx.save();
     for (const enc of dungeon.encounters) {
-      if (!enc.resolved) {
+      if (enc == null || !enc.resolved || enc.pos == null) {
         continue;
       }
       const idx = enc.pos.y * dungeon.width + enc.pos.x;
@@ -11785,13 +11988,16 @@ export class ExploreScene extends Phaser.Scene {
     dungeon: DungeonFloor,
     metrics: ViewportMetrics,
   ): void {
+    if (!Array.isArray(dungeon.encounters) || dungeon.encounters.length === 0) {
+      return;
+    }
     const { tileSize, originX, originY } = metrics;
 
     ctx.save();
     try {
       const inkBacking = withAlpha(PALETTE.inkDeep, 0.88);
       for (const enc of dungeon.encounters) {
-        if (enc.resolved || enc.aiState !== 'chasing') {
+        if (enc == null || enc.resolved || enc.aiState !== 'chasing') {
           continue;
         }
         const trail = this.chasingTrails.get(enc.id);
@@ -14665,6 +14871,7 @@ export class ExploreScene extends Phaser.Scene {
     this.pactConditionBlockedBinding = null;
     this.pactConditionBlockedTargetUid = null;
     this.pactCodexRetryHintActive = false;
+    this.pactCodexFailedNoAttemptsLeft = false;
     this.exploreLeadSwapWhisper = null;
     if (this.reducedMotionMql !== null) {
       const mql = this.reducedMotionMql;

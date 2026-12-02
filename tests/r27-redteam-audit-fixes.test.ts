@@ -32,6 +32,7 @@ vi.mock('phaser', () => ({
 }));
 
 import { CONTENT_PACK } from '../src/data/content-pack';
+import { SANCTUARY_UNLOCK_RULES } from '../src/data/unlocks';
 import {
   RUN_STORAGE_KEY,
   createDefaultMetaProgress,
@@ -220,16 +221,30 @@ describe('R26/R27 Read-Only RedTeam Audit Fixes (P0 + P1 + P2)', () => {
   });
 
   it('[R26-Settlement P1-1] ignores partial unlockedRelicIds shrine loot and stale cached unlockedStarterIds to stay 100% aligned with evaluateMetaProgress', () => {
-    const codex5 = makeCodex([
-      'echo_eave',
-      'corrode_moss',
-      'ember_candle',
-      'echo_bamboo',
-      'echo_string',
-    ]);
+    const steleRule = SANCTUARY_UNLOCK_RULES.find((r) => r.id === 'starter_seal_stele');
+    const lanternRule = SANCTUARY_UNLOCK_RULES.find((r) => r.id === 'relic_start_night_lantern');
+    if (
+      !steleRule ||
+      steleRule.condition.kind !== 'codex_bound_count' ||
+      !lanternRule ||
+      lanternRule.condition.kind !== 'codex_bound_count'
+    ) {
+      throw new Error('Expected codex_bound_count rules for starter_seal_stele and relic_start_night_lantern');
+    }
+    const steleTarget = steleRule.condition.count;
+    const lanternTarget = lanternRule.condition.count;
 
-    // 1. Partial meta carrying in-run shrine loot unlockedRelicIds must NOT hide locked starting relic 夜巡竹灯 (6/48)
-    const partialGoal = resolveNextSettlementUnlockGoal(codex5, CONTENT_PACK, {
+    // Build a (lanternTarget - 1)-species codex where seal_stele is already unlocked and no locked clan sits at 2/3
+    // (1 per clan for 4 bound; echo=3 + corrode=1 + ember=1 for 5 bound)
+    const preLanternSpecies =
+      lanternTarget - 1 === 4
+        ? ['echo_eave', 'corrode_moss', 'ember_candle', 'seal_stele']
+        : ['echo_eave', 'corrode_moss', 'ember_candle', 'echo_bamboo', 'echo_string'];
+    expect(preLanternSpecies).toHaveLength(lanternTarget - 1);
+    const codexBeforeLantern = makeCodex(preLanternSpecies);
+
+    // 1. Partial meta carrying in-run shrine loot unlockedRelicIds must NOT hide locked starting relic 夜巡竹灯
+    const partialGoal = resolveNextSettlementUnlockGoal(codexBeforeLantern, CONTENT_PACK, {
       bestFloor: 2,
       runsCompleted: 0,
       unlockedRelicIds: ['relic_night_lantern'],
@@ -252,7 +267,7 @@ describe('R26/R27 Read-Only RedTeam Audit Fixes (P0 + P1 + P2)', () => {
     expect(evaluated3.unlockedStarterIds).not.toContain('seal_stele');
     const goalFromStale = resolveNextSettlementUnlockGoal(codex3, CONTENT_PACK, staleMeta);
     expect(goalFromStale?.id).toBe('starter_seal_stele');
-    expect(goalFromStale?.remaining).toBe(2);
+    expect(goalFromStale?.remaining).toBe(steleTarget - 3);
   });
 
   it('[R26-Settlement + R27 P1-2] passes career metaProgress into settlement projection so veteran defeats never show unlocked 渊夜试炼 as locked', () => {
