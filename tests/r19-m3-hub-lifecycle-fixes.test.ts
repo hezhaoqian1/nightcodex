@@ -34,7 +34,7 @@ vi.mock('phaser', () => ({
 }));
 
 import { CONTENT_PACK } from '../src/data/content-pack';
-import { findForbiddenTerm } from '../src/data/index';
+import { SANCTUARY_UNLOCK_RULES, findForbiddenTerm } from '../src/data/index';
 import {
   META_STORAGE_KEY,
   RUN_STORAGE_KEY,
@@ -669,11 +669,23 @@ describe('R19 Finding 1 [P0]: M3 Base Camp F5 reload & fresh-boot loadout/seed/b
 
   it('preserves unbound selected starter across F5-in-Base-Camp without premature meta merge so embarking & settling still unlocks the milestone', () => {
     const env = installTestEnv();
-    // 5 bound species (3 default + corrode_salt + corrode_rust) -> unlocks seal_stele (5/48), NOT yet 6/48 (夜巡竹灯)
-    const preMeta = makeMetaWithBoundSpecies(
-      ['echo_eave', 'corrode_moss', 'ember_candle', 'corrode_salt'],
-      { runsAttempted: 0, runsCompleted: 0, bestFloor: 2 },
-    );
+    const lanternRule = SANCTUARY_UNLOCK_RULES.find((r) => r.id === 'relic_start_night_lantern');
+    if (!lanternRule || lanternRule.condition.kind !== 'codex_bound_count') {
+      throw new Error('Expected codex_bound_count rule: relic_start_night_lantern');
+    }
+    const lanternTarget = lanternRule.condition.count;
+    const r1TargetCount = lanternTarget - 1;
+    const pool = ['echo_eave', 'corrode_moss', 'ember_candle', 'corrode_salt', 'corrode_rust'];
+    const preMetaSpecies = pool.slice(0, r1TargetCount - 1);
+    const r1FinalSpecies = pool.slice(0, r1TargetCount);
+    const r1NewSpeciesId = r1FinalSpecies[r1FinalSpecies.length - 1]!;
+
+    // (lanternTarget - 1) bound species -> unlocks seal_stele as UNBOUND starter, NOT yet 夜巡竹灯
+    const preMeta = makeMetaWithBoundSpecies(preMetaSpecies, {
+      runsAttempted: 0,
+      runsCompleted: 0,
+      bestFloor: 2,
+    });
     const run1 = createRun(20261128, {
       starterParty: [
         { speciesId: 'echo_eave' },
@@ -684,20 +696,14 @@ describe('R19 Finding 1 [P0]: M3 Base Camp F5 reload & fresh-boot loadout/seed/b
       content: CONTENT_PACK,
       codex: preMeta.codex,
     });
-    const fiveBoundCodex = makeMetaWithBoundSpecies([
-      'echo_eave',
-      'corrode_moss',
-      'ember_candle',
-      'corrode_salt',
-      'corrode_rust',
-    ]).codex;
+    const r1BoundCodex = makeMetaWithBoundSpecies(r1FinalSpecies).codex;
     const settled = commitSettledRunToStorage(
       preMeta,
       {
         ...run1,
         phase: 'gameover',
-        codex: fiveBoundCodex,
-        stats: { ...run1.stats, newlyPactedSpeciesIds: ['corrode_rust'] },
+        codex: r1BoundCodex,
+        stats: { ...run1.stats, newlyPactedSpeciesIds: [r1NewSpeciesId] },
       },
       CONTENT_PACK,
     );
@@ -736,20 +742,20 @@ describe('R19 Finding 1 [P0]: M3 Base Camp F5 reload & fresh-boot loadout/seed/b
       expect(loadedMeta.status).toBe('ok');
       if (loadedMeta.status === 'ok') {
         expect(loadedMeta.data.codex.entries['seal_stele']?.pactedCount ?? 0).toBe(0);
-        expect(loadedMeta.data.codex.pactedSpeciesCount).toBe(5);
+        expect(loadedMeta.data.codex.pactedSpeciesCount).toBe(r1TargetCount);
       }
 
-      // Embark Run 2 with seal_stele -> codex grows 5 -> 6 -> gameover -> 夜巡竹灯 MUST unlock!
+      // Embark Run 2 with seal_stele -> codex grows r1TargetCount -> lanternTarget -> gameover -> 夜巡竹灯 MUST unlock!
       priv.embarkFromBaseCamp();
       const embarked = priv.runState!;
-      expect(embarked.codex.pactedSpeciesCount).toBe(6);
+      expect(embarked.codex.pactedSpeciesCount).toBe(lanternTarget);
       priv.persistProgressAfterStep(
         embarked,
         { ...embarked, phase: 'gameover' },
         { type: 'use_skill' },
       );
 
-      expect(priv.lastRunPrevCodexCount).toBe(5);
+      expect(priv.lastRunPrevCodexCount).toBe(r1TargetCount);
       expect((priv.metaProgress?.lastRunUnlocks ?? []).map((u) => u.title)).toContain('夜巡竹灯');
     } finally {
       scene.dispose();
