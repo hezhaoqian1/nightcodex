@@ -7191,11 +7191,15 @@
     max-height: 196px;
   }
 
-  /* R60-A Pain Point #1: 1280x720 6-12 relic zero-overflow & 2-full-row unclipped grid (preserves R17 68px & R55 116px/46px baseline rules above) */
-  .nc-relic-panel:not(.nc-relic-panel--empty) {
+  /* R60-A Pain Point #1 + AuditFix [P2]: (0,1,0) specificity via :where() lets 720p synergies (gap:3px) & <=660p (98px/2px) win cleanly */
+  .nc-relic-panel:where(:not(.nc-relic-panel--empty)) {
     padding: 5px 9px;
     gap: 4px;
     max-height: 116px;
+  }
+
+  .nc-relic-panel--has-synergies {
+    gap: 3px;
   }
 
   .nc-relic-list {

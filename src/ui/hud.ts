@@ -3526,8 +3526,9 @@ export function mountHud(
       pactBtn.title = pactTooltip;
       pactSlot.title = canPact ? '' : pactTooltip;
 
+      const isBossBattle = battle.isBoss === true;
       const isEliteTrial = battle.isEliteTrial === true;
-      const canFlee = battle.canFlee !== false && battle.isBoss !== true && !isEliteTrial;
+      const canFlee = battle.canFlee !== false && !isBossBattle && !isEliteTrial;
       const fleeDelta = safeInt(battle.fleeHostilityDelta ?? 10, 0);
       fleeBtn.disabled = !canFlee;
       fleeBtn.textContent = canFlee
@@ -3538,12 +3539,16 @@ export function mountHud(
           ? '不可撤退'
           : isEliteTrial
             ? '试炼不可撤退'
-            : '镇守不可撤退';
+            : isBossBattle
+              ? '镇守不可撤退'
+              : '绝路不可撤退';
       fleeBtn.title = canFlee
         ? `撤退脱战（本层敌意 +${fleeDelta}）`
         : isEliteTrial
           ? '精锐试炼不可撤退'
-          : '镇守首领不可撤退';
+          : isBossBattle
+            ? '镇守首领不可撤退'
+            : '此战绝路封锁，不可撤退';
       battleActionHint.hidden = true;
     } else if (battle.canFlee !== undefined) {
       const fleeDelta = safeInt(battle.fleeHostilityDelta ?? 10, 0);
@@ -3554,7 +3559,7 @@ export function mountHud(
           ? '镇守不可撤退 · [R] 重开'
           : battle.isEliteTrial
             ? '试炼不可撤退 · [R] 重开'
-            : '[R] 重开';
+            : '此战不可撤退 · [R] 重开';
     } else {
       battleActionHint.hidden = true;
     }
