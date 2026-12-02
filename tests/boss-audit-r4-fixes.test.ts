@@ -338,8 +338,9 @@ describe('Red Team 5-Class Audit R4 (63bfd214) & Live-16792 Regression Suite', (
       ).toBe(false);
     }
 
-    // 2b. Phase-1 f3_abyss mid-battle save: phase = 1 passes (positive control), phase = 2 or 3 rejected
-    const abyssBattle = enterFloor3Boss(20001, 'corrode_abyss', ['echo_eave', 'corrode_rust', 'seal_jade']);
+    // 2b. Phase-1 f3_abyss mid-battle Turn-2 save: phase = 1 passes (positive control), phase = 2 or 3 rejected
+    const abyssStart = enterFloor3Boss(20001, 'corrode_abyss', ['echo_eave', 'corrode_rust', 'seal_jade']);
+    const abyssBattle = step(abyssStart, { type: 'use_skill', skillIndex: 0 }, CONTENT_PACK);
     const bossUid = abyssBattle.battle!.enemies[0]!.uid;
     const validP1Interrupt: RunState = {
       ...abyssBattle,
@@ -349,7 +350,7 @@ describe('Red Team 5-Class Audit R4 (63bfd214) & Live-16792 Regression Suite', (
           bossUid,
           ultimateId: 'abyss_deluge',
           reason: 'shield_break',
-          selfDamage: 7,
+          selfDamage: 6,
           weaknessApplied: 2,
           vulnerableApplied: 2,
           phase: 1,

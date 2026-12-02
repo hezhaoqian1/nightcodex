@@ -314,6 +314,8 @@ export interface FloorEncounterEntry {
   readonly partnerSpeciesId?: string;
   readonly encounterId?: string;
   readonly enemySlots?: readonly FloorEncounterEnemySlot[];
+  /** Optional flee policy for this encounter (`true` when omitted; set `false` to block `{ type: 'flee' }`). */
+  readonly allowEvade?: boolean;
 }
 
 export type DifficultyId = 'standard' | 'ashen' | 'abyssal' | (string & {});
@@ -460,6 +462,8 @@ export interface BattleState {
   readonly eliteTrialId?: string;
   readonly eliteTrialKind?: EliteTrialKind;
   readonly eliteTrialRewardKind?: EliteTrialRewardKind;
+  /** Optional flee policy propagated from the matched `FloorEncounterEntry` (strictly omitted unless `false` for zero-drift `stateHash`). */
+  readonly allowEvade?: boolean;
 }
 
 export interface RelicInstance {
