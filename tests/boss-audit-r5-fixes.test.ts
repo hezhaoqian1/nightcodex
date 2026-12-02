@@ -297,7 +297,7 @@ describe('Red Team 5-Class Audit R5 (8026b02a) & Live-16792 Ceremony Regression 
     dir.update(250); // t=450ms -> unleash banner MUST now be visible!
     const recSameTurn = createMockCanvasRec();
     dir.drawOverlay(recSameTurn.ctx, 1280, 720);
-    expect(recSameTurn.texts.some((t) => t.includes('大招倾泻'))).toBe(true);
+    expect(recSameTurn.texts.some((t) => t.includes('绝技倾泻'))).toBe(true);
 
     // 3b. With beginStep(): same-turn interrupt (150ms) + lethal backlash defeat (235ms) preserves interrupt,
     // while next-turn beginStep() + triggerPhaseChange immediately wipes prior-turn interrupt!

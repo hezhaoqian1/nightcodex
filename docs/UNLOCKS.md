@@ -73,7 +73,7 @@
 | 30 | `relic_start_echo_bell` | **裂檐铜铎** (`relic_echo_bell`) | 战斗 · 罕见 | 幽鸣回声余响 +60% / 结契成功率 -1% | 兽谱累计入谱 **20** 种 |
 | 40 | `relic_start_obsidian_jade` | **墨玉剑珌** (`relic_obsidian_jade`) | 战斗 · 稀有 | 全队技能与引爆伤害 +21% / 最大气血上限 -12% | 兽谱累计入谱 **24** 种（三分之一入谱里程碑） |
 | 46 | `relic_start_night_oil_lamp` | **夜渡油灯** (`relic_night_oil_lamp`) | 地牢 · 罕见 | 每战开场全队 +1 充能（若上战充能归零则本战起手为 1 点） / 过层休整回血 -7% | 兽谱累计入谱 **30** 种（中阶入谱里程碑） |
-| 54 | `relic_start_hush_talisman` | **止息玉符** (`relic_hush_talisman`) | 结契 · 罕见 | 全队任意夜兽施加「虚弱」额外 +2 层 / 过层休整回血 -11% | 兽谱累计入谱 **36** 种（半谱里程碑） |
+| 54 | `relic_start_hush_talisman` | **止息玉符** (`relic_hush_talisman`) | 结契 · 罕见 | 全队任意夜兽施加「虚弱」额外 +2 层 / 过层休整回血 -9% | 兽谱累计入谱 **36** 种（半谱里程碑） |
 | 64 | `relic_start_incense_censer` | **沉香契炉** (`relic_incense_censer`) | 结契 · 稀有 | 结契成功率 +22%（零攻防气血折损） / 敌方入战初始敌意 +30 | 兽谱累计入谱 **42** 种（深阶入谱里程碑） |
 | 80 | `relic_start_bastion_mail` | **镇关铁铠** (`relic_bastion_mail`) | 地牢 · 稀有 | 全队最大气血上限 +18%（保留完整直伤与过层休整） / 结契成功率 -24% | 兽谱累计入谱 **48** 种（终局入谱里程碑） |
 
