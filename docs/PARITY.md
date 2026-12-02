@@ -15,8 +15,8 @@
 | **内容库静态校验** | `node --import ./tools/balance/ts-loader.mjs tools/balance/validate.ts` | <0.2s | 校验 72 兽 / 156 技 / 96 遗物 / 96 词条 / 144 遭遇（0 错 0 警） |
 | **逐帧锁步对齐检查** | `npm run parity`（或 `--strict`） | ~0.9s | 单模拟器逐帧锁步（`764/764` `60c82d806685ef2b`）+ **口径 B 真 `7/7 ZERO-DIFF` (`253a4a01b3122e4e`，全部 6/6 支柱 `ALIGNED`，`--strict` 退出码 `0`)** |
 | **实机引擎 200 局快测** | `node --import ./tools/balance/ts-loader.mjs tools/balance/live-sim-bench.ts --runs=200` | ~1.8s | 真实 `src/sim` 口径 B + Batch 7A+6C+7C 满编（72 兽 / 156 技 / 96 遗物 / 96 词条 / 144 遭遇，默认种子 `0d73d15a`：通关 `1.5% [3/200]`、F1 `2.5%` / F2 `25.6%` / F3 `95.2%` / F4 `14.3%` / F5 `50.0%`、均层 `2.77`、**`0` 超时**、**`70/72` 兽实遇（含全部 12/12 Batch 7A 新兽）** & `96/96` 遗物全实拾；`N=1000` `0f260ea0` 通关 `1.3% [13/1000]`、**`72/72` 兽全实遇** & `96/96` 遗物全实拾） |
-| **实机引擎 2,000 局全测** | `node --import ./tools/balance/ts-loader.mjs tools/balance/live-sim-bench.ts --runs=2000` | ~7.5s | 真无损 M2-E 大样本实机压测（详见 `docs/BALANCE.md` §11.4–§11.37） |
-| **独立模拟器口径 B 基准** | `node --import ./tools/balance/ts-loader.mjs tools/balance/sim.ts --runs=2000 --seed=10001` | ~0.3s | Batch 7A+6C+7C 满编 72 兽 / 156 技 / 96 遗物 / 96 词条 / 144 遭遇规范口径 B（`905f0b2781cc1d49`：F1–3 `30.2%` / 通关 `18.3%`；样本外 `50001` `db61353bfab7f3bf`：F1–3 `30.6%` / 通关 `20.0%`；`N=4000` `cee229aad3c648e6`：F1–3 `31.8%` / 通关 `19.0%` / **`0` 强势遗物与 `0` Batch 7A 新兽告警**，全量告警详见 `docs/BALANCE.md` §11.37） |
+| **实机引擎 2,000 局全测** | `node --import ./tools/balance/ts-loader.mjs tools/balance/live-sim-bench.ts --runs=2000` | ~7.5s | 真无损 M2-E 大样本实机压测（详见 `docs/BALANCE.md` §11.4–§11.38） |
+| **独立模拟器口径 B 基准** | `node --import ./tools/balance/ts-loader.mjs tools/balance/sim.ts --runs=2000 --seed=10001` | ~0.3s | Batch 7A+6C+7C + R33 词条收口满编 72 兽 / 156 技 / 96 遗物 / 96 词条 / 144 遭遇规范口径 B（`a4d66cba4af2eee0`：F1–3 `29.8%` / 通关 `18.4%`；样本外 `50001` `d1dd95383b248778`：F1–3 `30.6%` / 通关 `20.1%`；`N=4000` `20e39cdf2e62cab7`：F1–3 `31.4%` / 通关 `19.1%` / **`0` 强势遗物与 `0` Batch 7A 新兽告警**，全量告警详见 `docs/BALANCE.md` §11.38） |
 
 ### 1.1 `parity-check.ts` 常用开发者参数
 
@@ -124,7 +124,7 @@ node --import ./tools/balance/ts-loader.mjs tools/balance/live-sim-bench.ts --ru
 2. **规范口径 B 显式叠弱与 5 层上限（`MAX_WEAKNESS_STACKS = 5`）**：`applyDamageHit` 不再附赠通用克制 `+1` / 破盾 `+2` 免费虚弱，仅结算显式技能/被动/词条与玩家破盾遗物 `weaknessOnBreak`（与 `src/sim/battle/effects.ts:539-571` 及 `docs/API.md:128-131` 逐位一致，`enemies[1].weakness` `0 === 0`）；`live-sim-bench.ts` 同步剔除旧免费虚弱误判，仅计入技能显式叠弱与已持有 `on_break` 破盾遗物。
 
 - **最终锁步验收（Batch 7A+6C+7C 满编，72 兽 / 156 技 / 96 遗物 / 96 词条 / 144 遭遇 + 36 据点解锁）**：`node --import ./tools/balance/ts-loader.mjs tools/balance/parity-check.ts --strict` 以**退出码 `0`** 通过——**Part 1 `764/764` PASS（`60c82d806685ef2b`）+ Part 2 `7/7 ZERO-DIFF`（`253a4a01b3122e4e`），全部 6/6 支柱 `ALIGNED`**！
-- **规范口径 B 基准（Batch 7A+6C+7C 满编，72 兽 / 156 技 / 96 遗物 / 96 词条 / 144 遭遇）**：`sim.ts --runs=2000 --seed=10001`（`905f0b2781cc1d49`）F1–3 **`30.2%`** / 5 层通关 **`18.3%`** / 均层 `4.28` / 均回合 `5.59` / 结契 `80.8%`（成功 `54.1%`）；样本外 `50001`（`db61353bfab7f3bf`）F1–3 **`30.6%`** / 通关 **`20.0%`**；联合 `N=4000`（`cee229aad3c648e6`）F1–3 **`31.8%`** / 通关 **`19.0%`** / **`0` 强势遗物与 `0` Batch 7A 新兽告警**（全量 Balance Flags 如实披露见 `docs/BALANCE.md` §11.37）。
+- **规范口径 B 基准（Batch 7A+6C+7C + R33 词条收口满编，72 兽 / 156 技 / 96 遗物 / 96 词条 / 144 遭遇）**：`sim.ts --runs=2000 --seed=10001`（`a4d66cba4af2eee0`）F1–3 **`29.8%`** / 5 层通关 **`18.4%`** / 均层 `4.29` / 均回合 `5.58` / 结契 `80.9%`（成功 `54.0%`）；样本外 `50001`（`d1dd95383b248778`）F1–3 **`30.6%`** / 通关 **`20.1%`**；联合 `N=4000`（`20e39cdf2e62cab7`）F1–3 **`31.4%`** / 通关 **`19.1%`** / **`0` 强势遗物与 `0` Batch 7A 新兽告警**（全量 Balance Flags 如实披露见 `docs/BALANCE.md` §11.38）。
 - **实机 `live-sim-bench.ts` 验收（Batch 7A+6C+7C 满编默认种子口径 B，如实披露）**：`N=200`（`0d73d15a`，默认首发 `檐鸣+苔蚀+烛烬`）通关 **`1.5%`**（3/200，F1 `2.5%` / F2 `25.6%` / F3 `95.2%` / F4 `14.3%` / F5 `50.0%` / 均层 `2.77` / **`0` 超时** / **`70/72` 夜兽实遇（含全部 12/12 Batch 7A 新兽）& `96/96` 遗物全实拾**；`N=1000` `0f260ea0` 通关 `1.3% [13/1000]`、**`72/72` 夜兽全实遇** & `96/96` 遗物全实拾）。
 
 ---
