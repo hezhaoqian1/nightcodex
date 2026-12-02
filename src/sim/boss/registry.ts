@@ -226,17 +226,106 @@ const F3_FUME_SPEC: BossArchetypeSpec = {
   ],
 };
 
+const F5_WARDEN_BRAZIER_SPEC: BossArchetypeSpec = {
+  archetypeId: 'f5_warden_brazier',
+  floor: 5,
+  minFloor: 5,
+  leadSpeciesIds: ['ember_brazier'],
+  encounterIds: ['enc_f5_elite_warden_brazier', 'enc_f5_boss_warden_brazier'],
+  maxPhases: 3,
+  phaseThresholdsBp: [6500, 3000],
+  phaseCharges: {
+    1: {
+      ultimateId: 'brazier_cataclysm',
+      element: 'metal',
+      targetRow: 'all',
+      basePower: 220,
+      pierceShield: false,
+      chargeTurns: 2,
+      chargeShieldGain: 56,
+      chargeCadenceTurns: 3,
+      firstChargeTurn: 1,
+      interruptKinds: ['shield_break', 'counter_element', 'charge_lock'],
+      backlashDamageBp: 800,
+      backlashWeakness: 2,
+      backlashVulnerable: 1,
+      applyVulnerable: 2,
+      applySelfEmber: 1,
+    },
+    2: {
+      ultimateId: 'brazier_cataclysm',
+      element: 'fire',
+      targetRow: 'all',
+      basePower: 280,
+      pierceShield: true,
+      chargeTurns: 2,
+      chargeShieldGain: 36,
+      chargeCadenceTurns: 3,
+      firstChargeTurn: 1,
+      interruptKinds: ['counter_element', 'min_weakness', 'charge_lock'],
+      interruptMinWeakness: 2,
+      backlashDamageBp: 900,
+      backlashWeakness: 2,
+      backlashVulnerable: 2,
+      applyVulnerable: 2,
+      applySelfEmber: 2,
+    },
+    3: {
+      ultimateId: 'brazier_cataclysm',
+      element: 'earth',
+      targetRow: 'all',
+      basePower: 360,
+      pierceShield: true,
+      chargeTurns: 2,
+      chargeShieldGain: 40,
+      chargeCadenceTurns: 2,
+      firstChargeTurn: 1,
+      interruptKinds: ['counter_element', 'shield_break', 'charge_lock'],
+      backlashDamageBp: 1000,
+      backlashWeakness: 2,
+      backlashVulnerable: 2,
+      applyVulnerable: 2,
+      applySelfEmber: 2,
+    },
+  },
+  phaseTransitions: [
+    {
+      phase: 2,
+      shieldGain: 40,
+      spdDelta: 2,
+      cleanseDebuffs: true,
+      shiftElementTo: 'fire',
+      selfEmberGain: 2,
+      summon: {
+        speciesId: 'ember_candle',
+        scaleRatioBp: 6800,
+        fallbackAllShield: 10,
+      },
+    },
+    {
+      phase: 3,
+      shieldGain: 36,
+      spdDelta: 2,
+      cleanseDebuffs: true,
+      shiftElementTo: 'earth',
+      selfEmberGain: 3,
+    },
+  ],
+};
+
 export const BOSS_ARCHETYPE_REGISTRY: Readonly<Partial<Record<BossArchetypeId, BossArchetypeSpec>>> =
   {
     f3_abyss: F3_ABYSS_SPEC,
     f3_kiln: F3_KILN_SPEC,
     f3_fume: F3_FUME_SPEC,
+    f5_warden_brazier: F5_WARDEN_BRAZIER_SPEC,
   };
 
 const REGISTERED_ARCHETYPE_LIST: readonly BossArchetypeSpec[] = [
   F3_ABYSS_SPEC,
   F3_KILN_SPEC,
   F3_FUME_SPEC,
+  F5_WARDEN_BRAZIER_SPEC,
 ];
 
 function matchesBossFloor(spec: BossArchetypeSpec, floor: number): boolean {

@@ -122,11 +122,44 @@ describe('Headless boss benchmark (tools/balance/boss-bench.ts)', { timeout: 20_
       expect(run.relics.map((r) => r.id)).toEqual([...c.counterRelics]);
     }
 
-    // Floor 5 boss descent & summary.f5Fights coverage
-    const f5 = runBossBenchmark({ runs: 1, seed: 20001, bossIds: ['f5_brazier'], profiles: ['typical'] });
-    expect(f5.summary.f5Fights).toBe(1);
-    expect(f5.rows[0]?.floor).toBe(5);
-    expect(f5.rows[0]?.rowStateHash).toMatch(HEX8_RE);
+    // Floor 5 climax 3-phase boss f5_warden_brazier: blind & typical wipe (0%), counter wins 100% with P2/P3 100%, IntRate 100%, and deterministic reportHash under BOTH synergy off & on!
+    const f5OffA = runBossBenchmark({ runs: 2, seed: 20001, bossIds: ['f5_warden_brazier'] });
+    const f5OffB = runBossBenchmark({ runs: 2, seed: 20001, bossIds: ['f5_warden_brazier'] });
+    const f5SynA = runBossBenchmark({ runs: 2, seed: 20001, bossIds: ['f5_warden_brazier'], relicSynergyMode: true });
+    const f5SynB = runBossBenchmark({ runs: 2, seed: 20001, bossIds: ['f5_warden_brazier'], relicSynergyMode: true });
+    expect(f5OffA.reportHash).toMatch(HEX8_RE);
+    expect(f5OffA.reportHash).toBe(f5OffB.reportHash);
+    expect(f5SynA.reportHash).toMatch(HEX8_RE);
+    expect(f5SynA.reportHash).toBe(f5SynB.reportHash);
+    expect(f5OffA.reportHash).not.toBe(f5SynA.reportHash);
+    for (const f5 of [f5OffA, f5SynA]) {
+      expect(f5.summary.f5Fights).toBe(6);
+      const bBlind = f5.rows.find((r) => r.profile === 'blind');
+      const bTyp = f5.rows.find((r) => r.profile === 'typical');
+      const bCnt = f5.rows.find((r) => r.profile === 'counter');
+      expect(bBlind && bTyp && bCnt).toBeTruthy();
+      if (bBlind && bTyp && bCnt) {
+        expect(bCnt.floor).toBe(5);
+        expect(bCnt.rowStateHash).toMatch(HEX8_RE);
+        expect(bBlind.winRate).toBe(0);
+        expect(bTyp.winRate).toBe(0);
+        expect(bCnt.winRate).toBe(1);
+        expect(bCnt.phase2Rate).toBe(1);
+        expect(bCnt.phase3Rate).toBe(1);
+        expect(bCnt.avgTurns).toBeGreaterThanOrEqual(9);
+        expect(bCnt.avgTurns).toBeLessThanOrEqual(15);
+        expect(bCnt.ultimatesTelegraphed).toBeGreaterThan(0);
+        expect(bCnt.ultimatesInterrupted).toBeGreaterThan(0);
+        expect(bCnt.ultimatesUnleashed).toBe(0);
+        expect(bCnt.interruptRate).toBe(1);
+        expect(bBlind.ultimatesUnleashed).toBeGreaterThan(0);
+        expect(bCnt.winRate).toBeGreaterThan(bBlind.winRate);
+        expect(bCnt.winRate).toBeGreaterThan(bTyp.winRate);
+        expect(bCnt.avgPartyFainted).toBeLessThan(bBlind.avgPartyFainted);
+        expect(bCnt.avgPartyDamage).toBeLessThan(bBlind.avgPartyDamage);
+        expect(bCnt.avgPartyDamage).toBeLessThan(bTyp.avgPartyDamage);
+      }
+    }
 
     // Programmatic & CLI strict validation
     for (const bad of [
@@ -139,8 +172,8 @@ describe('Headless boss benchmark (tools/balance/boss-bench.ts)', { timeout: 20_
       { bossIds: [], profiles: ['bad' as BenchProfileId] },
     ]) expect(() => runBossBenchmark(bad)).toThrow(RangeError);
 
-    expect(parseCliArgs(['--runs=3', '--seed=42', '--boss=f3_abyss', '--profile=blind,counter', '--json']).options).toEqual({
-      runs: 3, seed: 42, bossIds: ['f3_abyss'], profiles: ['blind', 'counter'],
+    expect(parseCliArgs(['--runs=3', '--seed=42', '--boss=f5_warden_brazier', '--profile=blind,counter', '--synergy', '--json']).options).toEqual({
+      runs: 3, seed: 42, relicSynergyMode: true, bossIds: ['f5_warden_brazier'], profiles: ['blind', 'counter'],
     });
     for (const argv of [
       ['--runs=0'], ['--runs=abc'], ['--seed=4294967296'], ['--seed=4294967295', '--runs=2'],

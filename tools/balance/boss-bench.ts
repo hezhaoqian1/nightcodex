@@ -7,7 +7,7 @@ import {
   type Input as SimInput, type RunState, type SimEvent, type SkillDef,
 } from '../../src/sim/index';
 
-export type BossCaseId = 'f3_abyss' | 'f3_kiln' | 'f3_fume' | 'f5_brazier' | 'f5_edict' | 'f5_fume' | 'f5_abyss';
+export type BossCaseId = 'f3_abyss' | 'f3_kiln' | 'f3_fume' | 'f5_warden_brazier' | 'f5_edict' | 'f5_fume' | 'f5_abyss';
 export type BenchProfileId = 'blind' | 'typical' | 'counter';
 
 export interface BossCaseDef {
@@ -58,7 +58,7 @@ export const BOSS_CASES: readonly BossCaseDef[] = [
   { id: 'f3_abyss', floor: 3, leadSpeciesId: 'corrode_abyss', counterParty: ['corrode_salt', 'corrode_rust', 'echo_well'], counterRelics: ['relic_ruin_pestle', 'relic_watch_buckler', 'relic_night_oil_lamp'] },
   { id: 'f3_kiln', floor: 3, leadSpeciesId: 'ember_kiln', counterParty: ['corrode_thorn', 'seal_jade', 'echo_well'], counterRelics: ['relic_wither_staff', 'relic_watch_buckler', 'relic_night_oil_lamp'] },
   { id: 'f3_fume', floor: 3, leadSpeciesId: 'corrode_fume', counterParty: ['ember_phosphor', 'corrode_rust', 'echo_well'], counterRelics: ['relic_abyss_inkstone', 'relic_watch_buckler', 'relic_night_oil_lamp'] },
-  { id: 'f5_brazier', floor: 5, leadSpeciesId: 'ember_brazier', counterParty: ['seal_vermilion', 'corrode_thorn', 'ember_beacon'], counterRelics: ['relic_cinder_flint', 'relic_watch_buckler', 'relic_night_oil_lamp'] },
+  { id: 'f5_warden_brazier', floor: 5, leadSpeciesId: 'ember_brazier', counterParty: ['seal_vermilion', 'echo_well', 'corrode_thorn'], counterRelics: ['relic_cinder_flint', 'relic_watch_buckler', 'relic_night_oil_lamp'] },
   { id: 'f5_edict', floor: 5, leadSpeciesId: 'seal_edict', counterParty: ['corrode_thorn', 'seal_jade', 'ember_beacon'], counterRelics: ['relic_wither_staff', 'relic_jade_pendant', 'relic_night_oil_lamp'] },
   { id: 'f5_fume', floor: 5, leadSpeciesId: 'corrode_fume', counterParty: ['ember_phosphor', 'seal_edict', 'echo_well'], counterRelics: ['relic_abyss_inkstone', 'relic_watch_buckler', 'relic_night_oil_lamp'] },
   { id: 'f5_abyss', floor: 5, leadSpeciesId: 'corrode_abyss', counterParty: ['seal_edict', 'corrode_rust', 'ember_phosphor'], counterRelics: ['relic_ruin_pestle', 'relic_jade_pendant', 'relic_night_oil_lamp'] },
@@ -375,6 +375,6 @@ export function parseCliArgs(argv: readonly string[]): { readonly options: BossB
 
 if (process.argv[1] !== undefined && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const { options, json, help } = parseCliArgs(process.argv.slice(2));
-  if (help) console.log('Usage: node --import ./tools/balance/ts-loader.mjs tools/balance/boss-bench.ts [--runs=20] [--seed=20001] [--boss=<csv>] [--profile=<csv>] [--json] [--help]');
+  if (help) console.log('Usage: node --import ./tools/balance/ts-loader.mjs tools/balance/boss-bench.ts [--runs=20] [--seed=20001] [--boss=<csv>] [--profile=<csv>] [--synergy] [--json] [--help]');
   else { const report = runBossBenchmark(options); console.log(json ? JSON.stringify(report, null, 2) : formatBossBenchMarkdown(report)); }
 }

@@ -733,6 +733,69 @@ const REGISTERED_BOSS_SAVE_SPECS: Readonly<Partial<Record<BossArchetypeId, Regis
         },
       },
     },
+    f5_warden_brazier: {
+      floor: 5,
+      minFloor: 5,
+      leadSpeciesIds: ['ember_brazier'],
+      maxPhases: 3,
+      phaseThresholdsBp: [6500, 3000],
+      maxSummonsByPhase: { 1: 0, 2: 1, 3: 1 },
+      summonSpeciesId: 'ember_candle',
+      summonScaleBp: 6800,
+      phaseElements: { 1: 'metal', 2: 'fire', 3: 'earth' },
+      phaseTransitions: {
+        2: { shieldGain: 40, spdDelta: 2, fallbackAllShield: 10 },
+        3: { shieldGain: 36, spdDelta: 2 },
+      },
+      phaseCharges: {
+        1: {
+          ultimateId: 'brazier_cataclysm',
+          element: 'metal',
+          targetRow: 'all',
+          basePower: 220,
+          pierceShield: false,
+          chargeTurns: 2,
+          chargeShieldGain: 56,
+          interruptKinds: ['shield_break', 'counter_element', 'charge_lock'],
+          backlashDamageBp: 800,
+          backlashWeakness: 2,
+          backlashVulnerable: 1,
+          applyVulnerable: 2,
+          applySelfEmber: 1,
+        },
+        2: {
+          ultimateId: 'brazier_cataclysm',
+          element: 'fire',
+          targetRow: 'all',
+          basePower: 280,
+          pierceShield: true,
+          chargeTurns: 2,
+          chargeShieldGain: 36,
+          interruptKinds: ['counter_element', 'min_weakness', 'charge_lock'],
+          interruptMinWeakness: 2,
+          backlashDamageBp: 900,
+          backlashWeakness: 2,
+          backlashVulnerable: 2,
+          applyVulnerable: 2,
+          applySelfEmber: 2,
+        },
+        3: {
+          ultimateId: 'brazier_cataclysm',
+          element: 'earth',
+          targetRow: 'all',
+          basePower: 360,
+          pierceShield: true,
+          chargeTurns: 2,
+          chargeShieldGain: 40,
+          interruptKinds: ['counter_element', 'shield_break', 'charge_lock'],
+          backlashDamageBp: 1000,
+          backlashWeakness: 2,
+          backlashVulnerable: 2,
+          applyVulnerable: 2,
+          applySelfEmber: 2,
+        },
+      },
+    },
   };
 const VALID_PACT_BREAKDOWN_KEYS: ReadonlySet<string> = new Set([
   'baseBp',
@@ -1824,11 +1887,16 @@ function isValidBossBattleStateForSave(
 
   const safeMaxHp = Math.min(1_000_000, bossEnemy.maxHp);
   const firstThresholdBp = spec.phaseThresholdsBp[0];
-  const thresholdHp =
+  const firstThresholdHp =
     firstThresholdBp !== undefined && safeMaxHp > 1
       ? Math.max(1, Math.floor((safeMaxHp * firstThresholdBp) / 10000))
       : null;
-  if (thresholdHp !== null) {
+  const nextThresholdBp = spec.phaseThresholdsBp[(phase as number) - 1];
+  const nextThresholdHp =
+    nextThresholdBp !== undefined && safeMaxHp > 1
+      ? Math.max(1, Math.floor((safeMaxHp * nextThresholdBp) / 10000))
+      : null;
+  if (firstThresholdHp !== null) {
     // At Turn 1 start (before Turn 1 resolves), no registered boss can have transitioned past Phase 1.
     if (battleTurn === 1 && phase > 1) {
       return false;
@@ -1836,25 +1904,42 @@ function isValidBossBattleStateForSave(
     if (phase < maxPhases && bossPacted === true) {
       return false;
     }
-    if (phase === 1 && bossEnemy.hp === 0 && bossPacted !== true) {
+  }
+  if (nextThresholdHp !== null) {
+    if (bossEnemy.hp === 0 && bossPacted !== true) {
       return false;
     }
-    if (phase === 1 && bossEnemy.hp !== 0 && bossEnemy.hp <= thresholdHp) {
+    if (bossEnemy.hp !== 0 && bossEnemy.hp <= nextThresholdHp) {
       return false;
     }
-    // Enforce Phase 2 HP <= thresholdHp for bosses with no self/ally healing,
-    // and bound f3_kiln ember_kindle self-healing (+8 HP per resolved turn).
+  }
+  if (firstThresholdHp !== null) {
+    // Enforce Phase 2 HP <= firstThresholdHp for bosses with no self/ally healing,
+    // and bound ember_kindle self-healing (+8 HP per resolved turn) on f3_kiln & f5_warden_brazier.
     if (
       (archetypeId === 'f3_abyss' || archetypeId === 'f3_fume') &&
       phase === 2 &&
-      bossEnemy.hp > thresholdHp
+      bossEnemy.hp > firstThresholdHp
     ) {
       return false;
     }
     if (
-      archetypeId === 'f3_kiln' &&
+      (archetypeId === 'f3_kiln' || archetypeId === 'f5_warden_brazier') &&
       phase === 2 &&
-      bossEnemy.hp > thresholdHp + 8 * Math.max(0, battleTurn - 1)
+      bossEnemy.hp > firstThresholdHp + 8 * Math.max(0, battleTurn - 1)
+    ) {
+      return false;
+    }
+  }
+  if (archetypeId === 'f5_warden_brazier' && phase === 3) {
+    const secondThresholdBp = spec.phaseThresholdsBp[1];
+    const secondThresholdHp =
+      secondThresholdBp !== undefined && safeMaxHp > 1
+        ? Math.max(1, Math.floor((safeMaxHp * secondThresholdBp) / 10000))
+        : null;
+    if (
+      secondThresholdHp !== null &&
+      bossEnemy.hp > secondThresholdHp + 8 * Math.max(0, battleTurn - 1)
     ) {
       return false;
     }
