@@ -448,7 +448,7 @@ function isValidElementId(el: string | undefined): el is ElementId {
 const MIN_SWAP_ENDPOINT_DIST_SQ = 100 * 100;
 
 function isSeparatedFromAnchor(pos: Point2D | undefined, anchor: Point2D): pos is Point2D {
-  if (pos === undefined) {
+  if (pos === undefined || !Number.isFinite(pos.x) || !Number.isFinite(pos.y)) {
     return false;
   }
   const dx = pos.x - anchor.x;
@@ -479,20 +479,51 @@ function resolveSwapBackRowPos(
     if (isSeparatedFromAnchor(prevOutgoing, landing)) {
       return prevOutgoing;
     }
-    const nextOutgoing =
-      fallbackPosById.get(battleEv.sourceId) ?? posById.get(battleEv.sourceId);
-    if (isSeparatedFromAnchor(nextOutgoing, landing)) {
-      return nextOutgoing;
+    const fallbackOutgoing = fallbackPosById.get(battleEv.sourceId);
+    if (isSeparatedFromAnchor(fallbackOutgoing, landing)) {
+      return fallbackOutgoing;
+    }
+    const currentOutgoing = posById.get(battleEv.sourceId);
+    if (isSeparatedFromAnchor(currentOutgoing, landing)) {
+      return currentOutgoing;
     }
   }
   if (battleEv.targetId !== null) {
-    const nextIncoming =
-      fallbackPosById.get(battleEv.targetId) ?? posById.get(battleEv.targetId);
-    if (isSeparatedFromAnchor(nextIncoming, landing)) {
-      return nextIncoming;
+    const fallbackIncoming = fallbackPosById.get(battleEv.targetId);
+    if (isSeparatedFromAnchor(fallbackIncoming, landing)) {
+      return fallbackIncoming;
+    }
+    const currentIncoming = posById.get(battleEv.targetId);
+    if (isSeparatedFromAnchor(currentIncoming, landing)) {
+      return currentIncoming;
     }
   }
   return BATTLE_STAGE_SLOTS.allyBack;
+}
+
+/**
+ * Resolves the active incoming actor ID for a `swap` battle event so beat transitions
+ * separate opposing-actor exchanges cleanly while keeping same-actor swap->attack chains aligned.
+ */
+function resolveSwapBeatActorId(
+  battleEv: BattleEventView,
+  nextPosById: ReadonlyMap<string, Point2D>,
+): string | null {
+  const landing = BATTLE_FIXED_ANCHORS.swapLanding;
+  const targetId = battleEv.targetId;
+  const sourceId = battleEv.sourceId;
+  if (targetId !== null && sourceId !== null) {
+    const nextSourcePos = nextPosById.get(sourceId);
+    const nextTargetPos = nextPosById.get(targetId);
+    if (
+      nextSourcePos !== undefined &&
+      !isSeparatedFromAnchor(nextSourcePos, landing) &&
+      isSeparatedFromAnchor(nextTargetPos, landing)
+    ) {
+      return sourceId;
+    }
+  }
+  return targetId ?? sourceId;
 }
 
 interface DeferredElementalBeatAudioEntry {
@@ -3182,7 +3213,9 @@ export class ExploreScene extends Phaser.Scene {
     this.reducedMotion =
       resolveEffectiveMotionMode(this.storedMotionChoice, this.osReducedMotion) === 'reduced';
     this.reducedStimulus = resolveReducedStimulus(this.storedMotionChoice, this.osReducedMotion);
-    this.audio = new NightcodexAudio();
+    this.audio = new NightcodexAudio({
+      reducedStimulus: this.reducedMotion || this.reducedStimulus,
+    });
     this.vfx = new BattleVfxDirector({
       reducedMotion: this.reducedMotion,
       reducedStimulus: this.reducedStimulus,
@@ -3442,7 +3475,9 @@ export class ExploreScene extends Phaser.Scene {
     this.cleanedUp = false;
     this.sceneCreated = true;
     if (this.audioDisposed) {
-      this.audio = new NightcodexAudio();
+      this.audio = new NightcodexAudio({
+        reducedStimulus: this.reducedMotion || this.reducedStimulus,
+      });
       this.audioDisposed = false;
     }
     this.elapsedSec = 0;
@@ -8404,17 +8439,21 @@ export class ExploreScene extends Phaser.Scene {
             if (isDeferredBattleStartFlush && battleEv.kind === 'boss_intro') {
               continue;
             }
-            if (
-              (battleEv.kind === 'hit' ||
-                battleEv.kind === 'crit' ||
-                battleEv.kind === 'miss' ||
-                battleEv.kind === 'echo_discharge') &&
-              battleEv.sourceId !== null
-            ) {
-              if (preLastAttackActorId !== null && battleEv.sourceId !== preLastAttackActorId) {
+            const preIsAttackEvent =
+              battleEv.kind === 'hit' ||
+              battleEv.kind === 'crit' ||
+              battleEv.kind === 'miss' ||
+              battleEv.kind === 'echo_discharge';
+            const preIsBeatActorEvent = preIsAttackEvent || battleEv.kind === 'swap';
+            const preBeatActorId =
+              battleEv.kind === 'swap'
+                ? resolveSwapBeatActorId(battleEv, this.scratchNextPos)
+                : battleEv.sourceId;
+            if (preIsBeatActorEvent && preBeatActorId !== null) {
+              if (preLastAttackActorId !== null && preBeatActorId !== preLastAttackActorId) {
                 preExchangeBeat += 1;
               }
-              preLastAttackActorId = battleEv.sourceId;
+              preLastAttackActorId = preBeatActorId;
             }
             if (
               (battleEv.kind === 'hit' || battleEv.kind === 'crit') &&
@@ -8586,14 +8625,19 @@ export class ExploreScene extends Phaser.Scene {
               battleEv.kind === 'crit' ||
               battleEv.kind === 'miss' ||
               battleEv.kind === 'echo_discharge';
+            const isBeatActorEvent = isAttackEvent || battleEv.kind === 'swap';
+            const beatActorId =
+              battleEv.kind === 'swap'
+                ? resolveSwapBeatActorId(battleEv, this.scratchNextPos)
+                : battleEv.sourceId;
             const isDamageEvent =
               isAttackEvent ||
               battleEv.kind === 'corrode_tick' ||
               battleEv.kind === 'ember_recoil';
 
-            // Stagger counter-attack beats so ally lunge and foe counter-attack recoil visibly read one after another
-            if (isAttackEvent && battleEv.sourceId !== null) {
-              if (lastAttackActorId !== null && battleEv.sourceId !== lastAttackActorId) {
+            // Stagger counter-attack beats so swap / ally lunge and foe counter-attack recoil visibly read one after another
+            if (isBeatActorEvent && beatActorId !== null) {
+              if (lastAttackActorId !== null && beatActorId !== lastAttackActorId) {
                 this.flushDeferredAoeWaveSfx();
                 if (!calmMultiHitStagger && currentBeatHadMultiHitStagger) {
                   beatDelayFloorMs = Math.min(
@@ -8608,7 +8652,7 @@ export class ExploreScene extends Phaser.Scene {
                 exchangeBeat += 1;
                 hitLightBatchIdx = 0;
               }
-              lastAttackActorId = battleEv.sourceId;
+              lastAttackActorId = beatActorId;
             }
 
             const simIdx = resolveSimEventIndex(battleEv.id, state.lastEvents);
@@ -9679,7 +9723,8 @@ export class ExploreScene extends Phaser.Scene {
             break;
           case 'active_switched':
             if (!playedBattleAudio) {
-              const switchedMember = state.party.members[ev.toIndex];
+              const members = Array.isArray(state.party?.members) ? state.party.members : undefined;
+              const switchedMember = members !== undefined ? members[ev.toIndex] : undefined;
               const switchedElement =
                 switchedMember != null && isValidElementId(switchedMember.element)
                   ? switchedMember.element
