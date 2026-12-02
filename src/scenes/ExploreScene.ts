@@ -6135,7 +6135,9 @@ export class ExploreScene extends Phaser.Scene {
     }
     const state = this.runState;
     const battle = state.battle;
-    const activeMember = state.party.members[state.party.activeIndex];
+    const partyMembers = Array.isArray(state.party.members) ? state.party.members : [];
+    const activeMember = partyMembers[state.party.activeIndex];
+    const validPartyCount = partyMembers.filter((m) => m != null).length;
     const livingTargetIdx =
       battle !== null
         ? (() => {
@@ -6156,7 +6158,7 @@ export class ExploreScene extends Phaser.Scene {
         : -1;
 
     const codexOnly = options?.codexOnly === true;
-    const isFullParty = state.party.members.length >= state.party.maxSize;
+    const isFullParty = validPartyCount >= state.party.maxSize;
     if (codexOnly) {
       this.dispatch(
         livingTargetIdx >= 0
@@ -6199,7 +6201,7 @@ export class ExploreScene extends Phaser.Scene {
       shouldOpenPactReplaceModal({
         isPreview: this.isPreview,
         phase: state.phase,
-        partySize: state.party.members.length,
+        partySize: validPartyCount,
         partyMaxSize: state.party.maxSize,
         hasLivingActiveMember: activeMember != null && activeMember.hp > 0,
         hasLivingEnemy: livingTargetIdx >= 0,
@@ -6221,22 +6223,48 @@ export class ExploreScene extends Phaser.Scene {
     const partyViews = this.currentVm.party;
     const activeIdx = state.party.activeIndex;
     const recommendedSlotIndex = resolveRecommendedPactReplaceSlot(
-      state.party.members.map((m) => m ?? { speciesId: '', hp: 0, maxHp: 1 }),
+      partyMembers,
       activeIdx,
       SPECIES_RARITY_BY_ID,
     );
 
-    const slots: PactReplaceSlotOption[] = partyViews.map((unit, idx) => {
-      const simMember = state.party.members[idx];
+    const usedSimIndices = new Set<number>();
+    const slots: PactReplaceSlotOption[] = [];
+    for (let idx = 0; idx < partyViews.length; idx += 1) {
+      const unit = partyViews[idx];
+      if (unit == null) {
+        continue;
+      }
+      let slotIndex = partyMembers.findIndex(
+        (m, memberIdx) =>
+          m != null && !usedSimIndices.has(memberIdx) && m.uid === unit.instanceId,
+      );
+      if (slotIndex < 0) {
+        let nonNullSeen = 0;
+        for (let memberIdx = 0; memberIdx < partyMembers.length; memberIdx += 1) {
+          if (partyMembers[memberIdx] != null) {
+            if (nonNullSeen === idx && !usedSimIndices.has(memberIdx)) {
+              slotIndex = memberIdx;
+              break;
+            }
+            nonNullSeen += 1;
+          }
+        }
+      }
+      if (slotIndex < 0) {
+        continue;
+      }
+      usedSimIndices.add(slotIndex);
+      const simMember = partyMembers[slotIndex];
       const isLivingActive =
-        idx === activeIdx && (simMember != null ? simMember.hp > 0 : unit.hp > 0);
-      return {
-        slotIndex: idx,
+        slotIndex === activeIdx && (simMember != null ? simMember.hp > 0 : unit.hp > 0);
+      slots.push({
+        slotIndex,
         unit,
         isLivingActive,
-        isRecommended: !isLivingActive && idx === recommendedSlotIndex,
-      };
-    });
+        isRecommended: !isLivingActive && slotIndex === recommendedSlotIndex,
+      });
+    }
 
     let modalBindingView = bindingView;
     if (modalBindingView === null && targetEnemy !== null && !pactFactorsMatchTarget) {
@@ -7406,7 +7434,8 @@ export class ExploreScene extends Phaser.Scene {
       nextState.phase === 'battle' &&
       nextState.battle !== null &&
       nextState.battle.pactAttempts < nextState.battle.maxPactAttempts &&
-      nextState.party.members.length >= nextState.party.maxSize &&
+      Array.isArray(nextState.party.members) &&
+      nextState.party.members.filter((m) => m != null).length >= nextState.party.maxSize &&
       nextState.lastEvents.some(
         (ev) => ev != null && ev.type === 'pact_resolved' && !ev.succeeded,
       )
