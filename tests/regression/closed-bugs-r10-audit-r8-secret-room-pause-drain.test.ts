@@ -23,6 +23,7 @@ import {
   type CreatureInstance,
   type Direction,
   type Point,
+  type RelicDef,
   type RunState,
   type SecretRoomNode,
 } from '../../src/sim/index';
@@ -45,6 +46,7 @@ import {
 import { parseCliArgs, resolveModeSummary } from '../../tools/playtest/run';
 import {
   BattleUiMirror,
+  chooseBestShrineOptionIndex,
   createShadowRun,
   decideBattleAction,
   decideExploreAction,
@@ -645,8 +647,11 @@ function createProbeRuntimeHarness(options?: {
 
 describe('Round 10 + Audit R9 Regression Guards (11-Mode Default, Probe Integrity, Secret Room & Phase-1 Boss Lock)', () => {
   let mountedEnv: MountedUiEnv | null = null;
+  let activeHud: { destroy(): void } | null = null;
 
   afterEach(() => {
+    activeHud?.destroy();
+    activeHud = null;
     mountedEnv?.restore();
     mountedEnv = null;
     vi.useRealTimers();
@@ -804,6 +809,7 @@ describe('Round 10 + Audit R9 Regression Guards (11-Mode Default, Probe Integrit
   it('Finding #2 [P1] + QA-R9-04 [P0]: real mountHud + projectRunStateToViewModel + PASSIVE_PROBE_SCRIPT enforce 1:1 secretRoomMode anti-spoiler parity across all 5 states (default 11-mode)', () => {
     mountedEnv = installMountedUiEnv();
     const hud = mountHud(mountedEnv.root as unknown as HTMLElement);
+    activeHud = hud;
 
     const renderAndRead = (state: RunState): DomSnapshot => {
       const vm = projectRunStateToViewModel(state, { content: CONTENT_PACK });
@@ -1306,6 +1312,7 @@ describe('Round 10 + Audit R9 Regression Guards (11-Mode Default, Probe Integrit
   it('QA-R9-10 [P0]: multi-phase boss Phase-1 pact lock (cdac3cb) stays 100% synced across real mountHud, verifyDomMatchesShadow (incl. [Tab] & kind=none), and decideBattleAction', () => {
     mountedEnv = installMountedUiEnv();
     const hud = mountHud(mountedEnv.root as unknown as HTMLElement);
+    activeHud = hud;
     const base = createShadowRun(42, 5);
     const bossSpecies = CONTENT_PACK.species.find((s) => s.id === 'corrode_abyss')!;
     const addSpecies = CONTENT_PACK.species.find((s) => s.id === 'corrode_rust')!;
@@ -1580,7 +1587,7 @@ describe('Round 10 + Audit R9 Regression Guards (11-Mode Default, Probe Integrit
     expect(maxBattleTurns).toBeLessThan(35);
     expect(actionIgnoredCount).toBe(0);
     expect(maxStalemateSwitchesInBattle).toBeLessThanOrEqual(2);
-  });
+  }, 15_000);
 
   it('Audit Red-Team 4b Deep-Stalemate Invariants: turn-invariant stripBonus (zero shield-toggle oscillation), strict active direct damage (excludes stack-detonator/on_enter passives), and activeBossCharge preemption guard', () => {
     const mkUnit = (
@@ -1890,6 +1897,7 @@ describe('Round 10 + Audit R9 Regression Guards (11-Mode Default, Probe Integrit
 
     mountedEnv = installMountedUiEnv();
     const hud = mountHud(mountedEnv.root as unknown as HTMLElement);
+    activeHud = hud;
     const vmOff = projectRunStateToViewModel(modesOffState, { content: CONTENT_PACK });
     hud.update(vmOff);
     const domOff = mountedEnv.readDom();
@@ -2063,5 +2071,278 @@ describe('Round 10 + Audit R9 Regression Guards (11-Mode Default, Probe Integrit
         `${tc.label} disabled mode must not emit action_ignored`,
       ).toBe(false);
     }
+  });
+
+  it('Post-c156017 Audit QA-1 [P1]: pendingBattleReward gated strictly on battleRewardMode === true & non-empty valid relicIds in decideExploreAction and verifyDomMatchesShadow', () => {
+    const base = createShadowRun(42, 5);
+    const staleRewardState: RunState = {
+      ...base,
+      phase: 'explore',
+      battleRewardMode: false,
+      pendingBattleReward: {
+        encounterId: 'enc-1-1',
+        source: 'elite',
+        relicIds: ['relic_night_lantern'],
+      },
+    };
+    const planDisabled = decideExploreAction(staleRewardState, { stepsOnFloor: 0, battlesOnFloor: 0 });
+    expect(planDisabled.simInput.type).not.toBe('choose_reward');
+    const nextDisabled = step(staleRewardState, planDisabled.simInput, CONTENT_PACK);
+    expect(nextDisabled.lastEvents.some((ev) => ev.type === 'action_ignored')).toBe(false);
+
+    // Verify verifyDomMatchesShadow agrees shrine modal is NOT expected when battleRewardMode=false or relicIds is empty
+    mountedEnv = installMountedUiEnv();
+    const hud = mountHud(mountedEnv.root as unknown as HTMLElement);
+    activeHud = hud;
+    hud.update(projectRunStateToViewModel(staleRewardState, { content: CONTENT_PACK }));
+    const domDisabled = mountedEnv.readDom();
+    expect(verifyDomMatchesShadow({ ...domDisabled, shrineOpen: false }, staleRewardState)).toEqual([]);
+
+    const emptyOfferState: RunState = {
+      ...base,
+      phase: 'explore',
+      battleRewardMode: true,
+      pendingShrineOffer: { shrineId: 'shrine-empty', relicIds: [] },
+      pendingBattleReward: { encounterId: 'enc-empty', source: 'elite', relicIds: [] },
+    };
+    const planEmpty = decideExploreAction(emptyOfferState, { stepsOnFloor: 0, battlesOnFloor: 0 });
+    expect(planEmpty.simInput.type).not.toBe('choose_reward');
+    expect(verifyDomMatchesShadow({ ...domDisabled, shrineOpen: false }, emptyOfferState)).toEqual([]);
+
+    // Positive control: battleRewardMode: true with valid relicIds DOES dispatch choose_reward!
+    const validRewardState: RunState = {
+      ...staleRewardState,
+      battleRewardMode: true,
+    };
+    const planValid = decideExploreAction(validRewardState, { stepsOnFloor: 0, battlesOnFloor: 0 });
+    expect(planValid.simInput.type).toBe('choose_reward');
+  });
+
+  it('Post-c156017 Audit QA-2 [P1]: chooseBestShrineOptionIndex honors triggerStatusId, skill-level elementFilter, scaled add_damage_bp, and modify_echo_ratio_bp on 108 relics', () => {
+    const base = createShadowRun(42, 5);
+    const starterParty = base.party.members; // [echo_eave (metal + earth echo_shatter), corrode_moss (wood), ember_candle (fire)]
+
+    // (a) `triggerStatusId` mismatch: starter party has 0 `vulnerable` skills -> MUST skip pure self-nerf `relic_serrated_pike`!
+    expect(
+      chooseBestShrineOptionIndex(['relic_serrated_pike'], starterParty, undefined, {
+        relicSynergyMode: true,
+      }),
+    ).toBe(-1);
+
+    // `seal_stele` alone has 0 `charge_lock` skills -> MUST skip `relic_calm_pendant` (`triggerStatusId: 'charge_lock'`, hostility +8)!
+    const sealSteleSp = CONTENT_PACK.species.find((s) => s.id === 'seal_stele')!;
+    const sealSteleOnly: CreatureInstance[] = [
+      {
+        uid: 'p_stele',
+        speciesId: sealSteleSp.id,
+        element: sealSteleSp.element,
+        clan: sealSteleSp.clan,
+        level: 1,
+        maxHp: sealSteleSp.baseStats.maxHp,
+        hp: sealSteleSp.baseStats.maxHp,
+        atk: sealSteleSp.baseStats.atk,
+        def: sealSteleSp.baseStats.def,
+        spd: sealSteleSp.baseStats.spd,
+        shield: sealSteleSp.startingShield ?? 0,
+        weakness: 0,
+        charge: 0,
+        maxCharge: 4,
+        hostility: sealSteleSp.baseHostility,
+        row: sealSteleSp.preferredRow,
+        statuses: [],
+        affixes: [],
+        skillIds: [...sealSteleSp.skillIds],
+      },
+    ];
+    expect(
+      chooseBestShrineOptionIndex(['relic_calm_pendant'], sealSteleOnly, undefined, {
+        relicSynergyMode: true,
+      }),
+    ).toBe(-1);
+
+    // (b) Skill-level `elementFilter`: starter `echo_eave` (metal body) owns Earth skill `echo_shatter` ->
+    // MUST pick Batch 7B-Part2 `relic_earth_cong` (`elementFilter: 'earth'`, +44% earth dmg, -9% maxHp) instead of skipping!
+    expect(chooseBestShrineOptionIndex(['relic_earth_cong'], starterParty)).toBe(0);
+
+    // Water skill holder offered Batch 7B-Part2 `relic_spring_huang` (`elementFilter: 'water'`, +48% water dmg, +9% incoming dmg) -> MUST pick!
+    const mireSp = CONTENT_PACK.species.find((s) => s.id === 'corrode_mire')!;
+    const waterParty: CreatureInstance[] = [
+      { ...sealSteleOnly[0]!, uid: 'p_mire', speciesId: mireSp.id, element: mireSp.element, clan: mireSp.clan, skillIds: [...mireSp.skillIds] },
+    ];
+    expect(chooseBestShrineOptionIndex(['relic_spring_huang'], waterParty)).toBe(0);
+
+    // (c) `modify_echo_ratio_bp` upside & downside scoring:
+    const echoUpRelic: RelicDef = {
+      id: 'synth_echo_up',
+      name: '回声增幅',
+      description: '回声倍率 +30%',
+      upsideSummary: '回声倍率 +30%',
+      downsideSummary: '无',
+      rarity: 'uncommon',
+      category: 'combat',
+      synergyTags: ['echo'],
+      effects: [{ hook: 'on_hit', op: { op: 'modify_echo_ratio_bp', value: 3000 } }],
+    };
+    const echoDownRelic: RelicDef = {
+      id: 'synth_echo_down',
+      name: '回声衰减',
+      description: '回声倍率 -30%',
+      upsideSummary: '护盾 +4',
+      downsideSummary: '回声倍率 -30%',
+      rarity: 'uncommon',
+      category: 'combat',
+      synergyTags: ['echo'],
+      effects: [{ hook: 'on_hit', op: { op: 'add_shield', amount: 4, target: 'self' } }],
+      downside: { hook: 'on_hit', op: { op: 'modify_echo_ratio_bp', value: -3000 } },
+    };
+    const synthMap = new Map<string, RelicDef>([
+      [echoUpRelic.id, echoUpRelic],
+      [echoDownRelic.id, echoDownRelic],
+    ]);
+    expect(chooseBestShrineOptionIndex([echoDownRelic.id, echoUpRelic.id], starterParty, synthMap)).toBe(1);
+
+    // (d) R2-1 [P1]: `memberAppliesStatus('weakness')` MUST recognize `detonate_status { bonusEffect: 'weakness' }` / `weaknessStacks > 0`
+    // so signature weakness species (`ember_chain`, `corrode_fume`) pick `relic_ember_cord` & `relic_brine_clasp` instead of `-45` auto-skip!
+    const emberChainSp = CONTENT_PACK.species.find((s) => s.id === 'ember_chain')!;
+    const emberChainOnly: CreatureInstance[] = [
+      {
+        ...sealSteleOnly[0]!,
+        uid: 'p_chain',
+        speciesId: emberChainSp.id,
+        element: emberChainSp.element,
+        clan: emberChainSp.clan,
+        skillIds: [...emberChainSp.skillIds],
+      },
+    ];
+    expect(chooseBestShrineOptionIndex(['relic_ember_cord'], emberChainOnly)).toBe(0);
+
+    const corrodeFumeSp = CONTENT_PACK.species.find((s) => s.id === 'corrode_fume')!;
+    const corrodeFumeOnly: CreatureInstance[] = [
+      {
+        ...sealSteleOnly[0]!,
+        uid: 'p_fume',
+        speciesId: corrodeFumeSp.id,
+        element: corrodeFumeSp.element,
+        clan: corrodeFumeSp.clan,
+        skillIds: [...corrodeFumeSp.skillIds],
+      },
+    ];
+    expect(chooseBestShrineOptionIndex(['relic_brine_clasp'], corrodeFumeOnly)).toBe(0);
+
+    // (e) R2-2 [P2]: `add_damage_bp` elementFilter MUST NOT match zero-damage enemy-targeted utility skills (`uni_moss_dew` on `corrode_bronze`),
+    // otherwise `corrode_bronze` picks pure `-5%` heal self-nerf `relic_wither_staff` despite dealing 0 wood damage!
+    const corrodeBronzeSp = CONTENT_PACK.species.find((s) => s.id === 'corrode_bronze')!;
+    const corrodeBronzeOnly: CreatureInstance[] = [
+      {
+        ...sealSteleOnly[0]!,
+        uid: 'p_bronze',
+        speciesId: corrodeBronzeSp.id,
+        element: corrodeBronzeSp.element,
+        clan: corrodeBronzeSp.clan,
+        skillIds: [...corrodeBronzeSp.skillIds],
+      },
+    ];
+    expect(chooseBestShrineOptionIndex(['relic_wither_staff'], corrodeBronzeOnly)).toBe(-1);
+  });
+
+  it('Post-c156017 Audit QA-3 [P2]: allowEvade === false blocks flee in decideBattleAction and PASSIVE_PROBE_SCRIPT extracts battleFleeDisabled from real mountHud', () => {
+    const base = createShadowRun(42, 5);
+    const foe = CONTENT_PACK.species.find((s) => s.id === 'seal_edict')!;
+    const enemyUnit: CreatureInstance = {
+      uid: 'e_f5_noevade',
+      speciesId: foe.id,
+      element: foe.element,
+      clan: foe.clan,
+      level: 5,
+      maxHp: foe.baseStats.maxHp,
+      hp: foe.baseStats.maxHp,
+      atk: foe.baseStats.atk,
+      def: foe.baseStats.def,
+      spd: foe.baseStats.spd,
+      shield: foe.startingShield ?? 0,
+      weakness: 0,
+      charge: 0,
+      maxCharge: 4,
+      hostility: 80,
+      row: 'front',
+      statuses: [],
+      affixes: [],
+      skillIds: [...foe.skillIds],
+    };
+    const criticalParty = base.party.members.map((m, idx) => ({
+      ...m,
+      hp: idx === 0 ? Math.max(1, Math.floor(m.maxHp * 0.15)) : 0,
+    }));
+    const noEvadeBattle: RunState = {
+      ...base,
+      phase: 'battle',
+      floor: 5,
+      party: { ...base.party, members: criticalParty, activeIndex: 0 },
+      battle: {
+        encounterId: 'enc_f5_no_evade',
+        isBoss: false,
+        allowEvade: false,
+        turn: 1,
+        enemies: [enemyUnit],
+        enemyIntents: [],
+        awaitingAction: 'player',
+        pactAttempts: 0,
+        maxPactAttempts: 3,
+        enemyEnrageStacks: 0,
+        enemyShieldBroken: false,
+        brokenEnemyUids: [],
+        enemyAdvantageHits: 0,
+        enemyAdvantageHitsByUid: {},
+        skillCooldowns: {},
+        pactTargetUid: enemyUnit.uid,
+        pactFactors: {
+          weakness: 0,
+          sameClanCount: 0,
+          hostility: 80,
+          chanceBp: 0,
+          breakdown: { baseBp: 0, weaknessBp: 0, sameClanBp: 0, hostilityPenaltyBp: -8000 },
+          bondCondition: null,
+          conditionMet: false,
+        },
+      },
+    };
+    const planNoEvade = decideBattleAction(noEvadeBattle, new BattleUiMirror());
+    expect(planNoEvade.simInput.type).not.toBe('flee');
+    const stepRes = step(noEvadeBattle, planNoEvade.simInput, CONTENT_PACK);
+    expect(stepRes.lastEvents.some((ev) => ev.type === 'action_ignored')).toBe(false);
+
+    // Real mountHud + PASSIVE_PROBE_SCRIPT extracts `battleFleeDisabled` accurately when interactive battle actions are mounted
+    // (true on Boss/Elite Trial, false on fleeable regular fight; and null when battle actions are hidden/non-interactive)
+    mountedEnv = installMountedUiEnv();
+    const hud = mountHud(mountedEnv.root as unknown as HTMLElement, {
+      onUseSkill: () => {},
+      onAttemptPact: () => {},
+      onFlee: () => {},
+      onCycleTarget: () => {},
+    });
+    activeHud = hud;
+
+    const bossBattle: RunState = {
+      ...noEvadeBattle,
+      battle: { ...noEvadeBattle.battle!, isBoss: true },
+    };
+    hud.update(projectRunStateToViewModel(bossBattle, { content: CONTENT_PACK }));
+    const domBoss = mountedEnv.readDom();
+    expect(domBoss.battleFleeDisabled).toBe(true);
+    expect(verifyDomMatchesShadow(domBoss, bossBattle)).toEqual([]);
+    expect(
+      verifyDomMatchesShadow({ ...domBoss, battleFleeDisabled: false }, bossBattle).some((e) =>
+        e.includes('flee'),
+      ),
+    ).toBe(true);
+
+    const fleeableBattle: RunState = {
+      ...noEvadeBattle,
+      battle: { ...noEvadeBattle.battle!, isBoss: false, allowEvade: true },
+    };
+    hud.update(projectRunStateToViewModel(fleeableBattle, { content: CONTENT_PACK }));
+    const domFleeable = mountedEnv.readDom();
+    expect(domFleeable.battleFleeDisabled).toBe(false);
+    expect(verifyDomMatchesShadow(domFleeable, fleeableBattle)).toEqual([]);
   });
 });

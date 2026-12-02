@@ -183,6 +183,7 @@ export interface BattleEntryValidationTarget {
   readonly motion: MotionPreset;
   readonly battleEntries: readonly BattleEntryMetric[];
   readonly framePacing?: Pick<FramePacingSummary, 'medianMs'>;
+  readonly screenshotsEnabled?: boolean;
 }
 
 export interface PlaythroughSummary {
@@ -545,16 +546,21 @@ export function canTriggerMidRunReload(
     | 'pendingVaultId'
     | 'pendingAltarId'
     | 'pendingEliteTrialId'
+    | 'battleRewardMode'
+    | 'sanctuaryMode'
+    | 'vaultMode'
+    | 'altarMode'
+    | 'eliteTrialMode'
   >,
 ): boolean {
   return (
     state.phase === 'explore' &&
     state.pendingShrineOffer == null &&
-    state.pendingBattleReward == null &&
-    state.pendingSanctuaryId == null &&
-    state.pendingVaultId == null &&
-    state.pendingAltarId == null &&
-    state.pendingEliteTrialId == null
+    !(state.battleRewardMode !== false && state.pendingBattleReward != null) &&
+    !(state.sanctuaryMode !== false && state.pendingSanctuaryId != null) &&
+    !(state.vaultMode !== false && state.pendingVaultId != null) &&
+    !(state.altarMode !== false && state.pendingAltarId != null) &&
+    !(state.eliteTrialMode !== false && state.pendingEliteTrialId != null)
   );
 }
 
@@ -678,6 +684,15 @@ export function validateBattleEntries(
 ): readonly string[] {
   const requireCanonical60Hz = options?.requireCanonical60Hz === true;
   const errors: string[] = [];
+  if (motionOption === 'both') {
+    const withShots = runs.filter((r) => r.screenshotsEnabled === true);
+    const withoutShots = runs.filter((r) => r.screenshotsEnabled === false);
+    if (withShots.length > 0 && withoutShots.length > 0) {
+      errors.push(
+        `motion=both: mixed screenshotsEnabled runs ([ON: ${withShots.map((r) => r.runLabel).join(', ')}] vs [OFF: ${withoutShots.map((r) => r.runLabel).join(', ')}]) — cannot mix screenshot-enabled and screenshot-disabled runs in cross-motion comparison`,
+      );
+    }
+  }
   const round2 = (v: number): number => Math.round(v * 100) / 100;
   const presentModes = new Set<MotionPreset>();
   const nonBossDurations: Record<MotionPreset, number[]> = {

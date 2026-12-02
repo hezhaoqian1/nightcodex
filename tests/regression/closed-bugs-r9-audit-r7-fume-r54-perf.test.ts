@@ -16,15 +16,19 @@ import {
   type DomSnapshot,
   type FramePacingSummary,
   type LongTaskSummary,
+  type WalkSampleMetrics,
 } from '../../tools/playtest/probe';
 import {
   serializeDomCheckpoint,
-  validateBattleEntries,
   validateCrossRunHzComparability,
   validateRunPerfBudget,
-  type BattleEntryValidationTarget,
 } from '../../tools/playtest/playthrough';
-import { validateWalkBurstPerf } from '../../tools/playtest/run';
+import {
+  evaluateWalkBurstMetrics,
+  validateBattleEntries,
+  validateWalkBurstPerf,
+  type BattleEntryValidationTarget,
+} from '../../tools/playtest/run';
 import {
   BattleUiMirror,
   createShadowRun,
@@ -360,9 +364,11 @@ interface MountedUiEnv {
 }
 
 function installMountedUiEnv(): MountedUiEnv {
-  const prevDoc = globalThis.document;
-  const prevWin = globalThis.window;
-  const prevHtml = (globalThis as Record<string, unknown>).HTMLElement;
+  const savedDescriptors = {
+    document: Object.getOwnPropertyDescriptor(globalThis, 'document'),
+    window: Object.getOwnPropertyDescriptor(globalThis, 'window'),
+    HTMLElement: Object.getOwnPropertyDescriptor(globalThis, 'HTMLElement'),
+  };
   const root = new MiniElement('div');
   const doc = {
     activeElement: null as MiniElement | null,
@@ -407,21 +413,14 @@ function installMountedUiEnv(): MountedUiEnv {
     win,
     readDom: () => (win.__ncPlaytestProbe as { readonly readDom: () => DomSnapshot }).readDom(),
     restore() {
-      Object.defineProperty(globalThis, 'document', {
-        value: prevDoc,
-        configurable: true,
-        writable: true,
-      });
-      Object.defineProperty(globalThis, 'window', {
-        value: prevWin,
-        configurable: true,
-        writable: true,
-      });
-      Object.defineProperty(globalThis, 'HTMLElement', {
-        value: prevHtml,
-        configurable: true,
-        writable: true,
-      });
+      for (const key of ['document', 'window', 'HTMLElement'] as const) {
+        const desc = savedDescriptors[key];
+        if (desc === undefined) {
+          delete (globalThis as Record<string, unknown>)[key];
+        } else {
+          Object.defineProperty(globalThis, key, desc);
+        }
+      }
     },
   };
 }
@@ -570,192 +569,229 @@ describe('Round 9 Regression Guards — Audit R7 (#1–#5: R54 Real-DOM Settleme
 
   it('Finding #1 [P0] + #3 [P1] + #4 [P1]: real mountHud + mountEliteTrialModal + mountSettlementOverlay stay 100% synced across explore (pending eliteTrial), battle, and victory/gameover settlement', () => {
     mountedEnv = installMountedUiEnv();
-    const hud = mountHud(mountedEnv.root as unknown as HTMLElement);
-    const eliteTrialModal = mountEliteTrialModal(mountedEnv.root as unknown as HTMLElement, {
-      onChoose() {},
-    });
-    const settlementOverlay = mountSettlementOverlay(mountedEnv.root as unknown as HTMLElement);
+    let hud: ReturnType<typeof mountHud> | null = null;
+    let eliteTrialModal: ReturnType<typeof mountEliteTrialModal> | null = null;
+    let settlementOverlay: ReturnType<typeof mountSettlementOverlay> | null = null;
+    try {
+      hud = mountHud(mountedEnv.root as unknown as HTMLElement);
+      eliteTrialModal = mountEliteTrialModal(mountedEnv.root as unknown as HTMLElement, {
+        onChoose() {},
+      });
+      settlementOverlay = mountSettlementOverlay(mountedEnv.root as unknown as HTMLElement);
 
-    // Build a real 9-mode run with 2 active `corrode` relics (1 active synergy) + explored pending Elite Trial
-    const base9 = createShadowRun(42, 5);
-    const trial = (base9.dungeon.eliteTrials ?? [])[0];
-    expect(trial).toBeDefined();
-    const explored = [...base9.dungeon.explored];
-    const visible = [...base9.dungeon.visible];
-    const trialIdx = trial!.pos.y * base9.dungeon.width + trial!.pos.x;
-    explored[trialIdx] = true;
-    visible[trialIdx] = true;
-    const activeRelics = [
-      { id: 'relic_corrode_censer', active: true, charges: 0, maxCharges: null, triggeredCount: 0 },
-      { id: 'relic_shatter_net', active: true, charges: 0, maxCharges: null, triggeredCount: 0 },
-    ];
-    const exploreState: RunState = {
-      ...base9,
-      relics: activeRelics,
-      pendingEliteTrialId: trial!.id,
-      dungeon: {
-        ...base9.dungeon,
-        explored,
-        visible,
-        playerPos: { ...trial!.pos },
-      },
-    };
-
-    const renderAll = (state: RunState): DomSnapshot => {
-      const vm = projectRunStateToViewModel(state, { content: CONTENT_PACK });
-      hud.update(vm);
-      // Let real `projectRunStateToViewModel` (not synthetic test logic) decide modal offer projection
-      eliteTrialModal.update(vm.eliteTrialOffer ?? null);
-      settlementOverlay.update(vm.settlement, vm.codex, false);
-      return mountedEnv!.readDom();
-    };
-
-    // (1) Explore with explored pending Elite Trial + 1 active synergy:
-    //     R54 renders `.nc-synergy-strip` (1 pill), `.nc-floor-chip--elite-trial` ("试炼1"),
-    //     `.nc-elite-trial-backdrop` (2 `.nc-elite-trial-options button`), and hides `.nc-whisper-bar`.
-    const exploreDom = renderAll(exploreState);
-    expect(exploreDom.relicSynergyActiveCount).toBe(1);
-    expect(exploreDom.eliteTrialOpen).toBe(true);
-    expect(exploreDom.eliteTrialOptionCount).toBe(2);
-    expect(exploreDom.floorTelemetryEliteTrialCount).toBe(1);
-    expect(exploreDom.whisperBarVisible).toBe(false);
-    expect(verifyDomMatchesShadow(exploreDom, exploreState)).toEqual([]);
-
-    // Checkpoint digest encodes `:et=1` and `syn=1`
-    const exploreDigest = serializeDomCheckpoint('r54-explore', exploreDom);
-    expect(exploreDigest).toContain(':et=1');
-    expect(exploreDigest).toContain('syn=1');
-
-    // Negative controls for Finding #3 [P1]
-    expect(
-      verifyDomMatchesShadow({ ...exploreDom, eliteTrialOptionCount: 1 }, exploreState).some((e) =>
-        e.includes('elite trial option count'),
-      ),
-    ).toBe(true);
-    expect(
-      verifyDomMatchesShadow({ ...exploreDom, whisperBarVisible: true }, exploreState).some((e) =>
-        e.includes('.nc-whisper-bar hidden'),
-      ),
-    ).toBe(true);
-    expect(
-      verifyDomMatchesShadow({ ...exploreDom, floorTelemetryEliteTrialCount: 0 }, exploreState).some(
-        (e) => e.includes('floor telemetry elite trial count'),
-      ),
-    ).toBe(true);
-
-    // (1b) Real mounted `battle` phase with active synergies (`relicSynergyMode: true`):
-    //      verifies `.nc-binding-bar` visible, minimap/telemetry/eliteTrial hidden, `.nc-synergy-strip` = 1 pill.
-    const battleStateBase = makeF3FumeBattleState({
-      party: exploreState.party.members,
-      addHp: 40,
-      remainingTurns: 2,
-    });
-    const battleState: RunState = {
-      ...battleStateBase,
-      relicSynergyMode: true,
-      relics: activeRelics,
-    };
-    const battleDom = renderAll(battleState);
-    expect(battleDom.bindingBarVisible).toBe(true);
-    expect(battleDom.minimapHidden).toBe(true);
-    expect(battleDom.floorTelemetryVisible).toBe(false);
-    expect(battleDom.eliteTrialOpen).toBe(false);
-    expect(battleDom.relicSynergyActiveCount).toBe(1);
-    expect(verifyDomMatchesShadow(battleDom, battleState)).toEqual([]);
-    expect(
-      verifyDomMatchesShadow({ ...battleDom, relicSynergyActiveCount: 0 }, battleState).some((e) =>
-        e.includes('relic synergy HUD count'),
-      ),
-    ).toBe(true);
-
-    // (1c) R55 (`9fe4af0`) `[Tab]` non-default target pact parity: 2pc `bond` (+7%) + `high_bond_sigil` (+15%)
-    const tabBattleState: RunState = {
-      ...battleState,
-      relics: [
-        { id: 'relic_seal_tablet', active: true, charges: 0, maxCharges: null, triggeredCount: 0 },
-        { id: 'relic_well_chime', active: true, charges: 0, maxCharges: null, triggeredCount: 0 },
-      ],
-      battle: {
-        ...battleState.battle!,
-        eliteTrialId: 'elite_trial_f2_0',
-        eliteTrialKind: 'echo_duel',
-        eliteTrialRewardKind: 'high_bond_sigil',
-      },
-    };
-    const tabVm = projectRunStateToViewModel(tabBattleState, {
-      content: CONTENT_PACK,
-      selectedTargetIndex: 1,
-    });
-    hud.update(tabVm);
-    const tabBattleDom = mountedEnv!.readDom();
-    expect(tabBattleDom.bindingBonusPct).toBe(22);
-    expect(tabBattleDom.bindingChancePct).toBe(63);
-    expect(
-      verifyDomMatchesShadow(tabBattleDom, tabBattleState, {
-        selectedTargetIndex: 1,
-        checkBindingChance: true,
-      }),
-    ).toEqual([]);
-    // Negative controls: mismatched `bindingBonusPct` or `bindingChancePct` on `[Tab]` target MUST fail!
-    expect(
-      verifyDomMatchesShadow({ ...tabBattleDom, bindingBonusPct: null }, tabBattleState, {
-        selectedTargetIndex: 1,
-        checkBindingChance: true,
-      }).some((e) => e.includes('binding bonusBp chip mismatch')),
-    ).toBe(true);
-    expect(
-      verifyDomMatchesShadow({ ...tabBattleDom, bindingChancePct: 41 }, tabBattleState, {
-        selectedTargetIndex: 1,
-        checkBindingChance: true,
-      }).some((e) => e.includes('binding chance mismatch')),
-    ).toBe(true);
-
-    // (2) Settlement (`victory` AND `gameover`) with active synergies (Finding #1 [P0]!):
-    //     Real R54 `mountHud` keeps `.nc-synergy-strip` visible behind `.nc-settlement-backdrop`!
-    //     Previously `verifyDomMatchesShadow` expected `0` -> aborted 11/11 real runs at settlement!
-    for (const endPhase of ['victory', 'gameover'] as const) {
-      const endState: RunState = {
-        ...exploreState,
-        phase: endPhase,
-        pendingEliteTrialId: undefined,
-        battle: null,
+      // Build a real 9-mode run with 2 active `corrode` relics (1 active synergy) + explored pending Elite Trial
+      const base9 = createShadowRun(42, 5);
+      const trial = (base9.dungeon.eliteTrials ?? [])[0];
+      expect(trial).toBeDefined();
+      const explored = [...base9.dungeon.explored];
+      const visible = [...base9.dungeon.visible];
+      const trialIdx = trial!.pos.y * base9.dungeon.width + trial!.pos.x;
+      explored[trialIdx] = true;
+      visible[trialIdx] = true;
+      const activeRelics = [
+        { id: 'relic_corrode_censer', active: true, charges: 0, maxCharges: null, triggeredCount: 0 },
+        { id: 'relic_shatter_net', active: true, charges: 0, maxCharges: null, triggeredCount: 0 },
+      ];
+      const exploreState: RunState = {
+        ...base9,
+        relics: activeRelics,
+        pendingEliteTrialId: trial!.id,
+        dungeon: {
+          ...base9.dungeon,
+          explored,
+          visible,
+          playerPos: { ...trial!.pos },
+        },
       };
-      const endDom = renderAll(endState);
-      expect(endDom.settlementOpen).toBe(true);
-      expect(endDom.settlementOutcome).toBe(endPhase);
-      expect(endDom.relicSynergyActiveCount).toBe(1);
-      expect(verifyDomMatchesShadow(endDom, endState)).toEqual([]);
-      // Negative control: bogus count `0` or `2` at settlement MUST fail!
+
+      const renderAll = (state: RunState): DomSnapshot => {
+        const vm = projectRunStateToViewModel(state, { content: CONTENT_PACK });
+        hud!.update(vm);
+        // Let real `projectRunStateToViewModel` (not synthetic test logic) decide modal offer projection
+        eliteTrialModal!.update(vm.eliteTrialOffer ?? null);
+        settlementOverlay!.update(vm.settlement, vm.codex, false);
+        return mountedEnv!.readDom();
+      };
+
+      // (1) Explore with explored pending Elite Trial + 1 active synergy:
+      //     R54 renders `.nc-synergy-strip` (1 pill), `.nc-floor-chip--elite-trial` ("试炼1"),
+      //     `.nc-elite-trial-backdrop` (2 `.nc-elite-trial-options button`), and hides `.nc-whisper-bar`.
+      const exploreDom = renderAll(exploreState);
+      expect(exploreDom.relicSynergyActiveCount).toBe(1);
+      expect(exploreDom.eliteTrialOpen).toBe(true);
+      expect(exploreDom.eliteTrialOptionCount).toBe(2);
+      expect(exploreDom.floorTelemetryEliteTrialCount).toBe(1);
+      expect(exploreDom.whisperBarVisible).toBe(false);
+      expect(verifyDomMatchesShadow(exploreDom, exploreState)).toEqual([]);
+
+      // Checkpoint digest encodes `:et=1` and `syn=1`
+      const exploreDigest = serializeDomCheckpoint('r54-explore', exploreDom);
+      expect(exploreDigest).toContain(':et=1');
+      expect(exploreDigest).toContain('syn=1');
+
+      // Negative controls for Finding #3 [P1]
       expect(
-        verifyDomMatchesShadow({ ...endDom, relicSynergyActiveCount: 0 }, endState).some((e) =>
-          e.includes('relic synergy HUD count'),
+        verifyDomMatchesShadow({ ...exploreDom, eliteTrialOptionCount: 1 }, exploreState).some((e) =>
+          e.includes('elite trial option count'),
         ),
       ).toBe(true);
       expect(
-        verifyDomMatchesShadow({ ...endDom, relicSynergyActiveCount: 2 }, endState).some((e) =>
+        verifyDomMatchesShadow({ ...exploreDom, whisperBarVisible: true }, exploreState).some((e) =>
+          e.includes('.nc-whisper-bar hidden'),
+        ),
+      ).toBe(true);
+      expect(
+        verifyDomMatchesShadow({ ...exploreDom, floorTelemetryEliteTrialCount: 0 }, exploreState).some(
+          (e) => e.includes('floor telemetry elite trial count'),
+        ),
+      ).toBe(true);
+
+      // (1b) Real mounted `battle` phase with active synergies (`relicSynergyMode: true`):
+      //      verifies `.nc-binding-bar` visible, minimap/telemetry/eliteTrial hidden, `.nc-synergy-strip` = 1 pill.
+      const battleStateBase = makeF3FumeBattleState({
+        party: exploreState.party.members,
+        addHp: 40,
+        remainingTurns: 2,
+      });
+      const battleState: RunState = {
+        ...battleStateBase,
+        relicSynergyMode: true,
+        relics: activeRelics,
+      };
+      const battleDom = renderAll(battleState);
+      expect(battleDom.bindingBarVisible).toBe(true);
+      expect(battleDom.minimapHidden).toBe(true);
+      expect(battleDom.floorTelemetryVisible).toBe(false);
+      expect(battleDom.eliteTrialOpen).toBe(false);
+      expect(battleDom.relicSynergyActiveCount).toBe(1);
+      expect(verifyDomMatchesShadow(battleDom, battleState)).toEqual([]);
+      expect(
+        verifyDomMatchesShadow({ ...battleDom, relicSynergyActiveCount: 0 }, battleState).some((e) =>
           e.includes('relic synergy HUD count'),
         ),
       ).toBe(true);
+
+      // (1c) R55 (`9fe4af0`) `[Tab]` non-default target pact parity: 2pc `bond` + `high_bond_sigil`
+      //      Compute expected base & boosted chances dynamically from live `step()` (zero hardcoded balance constants)
+      //      to lock 3-way parity: live sim `step()` === mounted HUD DOM === `verifyDomMatchesShadow`.
+      const baseTabBattleState: RunState = {
+        ...battleState,
+        relics: [],
+      };
+      const tabBattleState: RunState = {
+        ...battleState,
+        relics: [
+          { id: 'relic_seal_tablet', active: true, charges: 0, maxCharges: null, triggeredCount: 0 },
+          { id: 'relic_well_chime', active: true, charges: 0, maxCharges: null, triggeredCount: 0 },
+        ],
+        battle: {
+          ...battleState.battle!,
+          eliteTrialId: 'elite_trial_f2_0',
+          eliteTrialKind: 'echo_duel',
+          eliteTrialRewardKind: 'high_bond_sigil',
+        },
+      };
+      const basePactEvt = step(
+        baseTabBattleState,
+        { type: 'attempt_pact', targetIndex: 1 },
+        CONTENT_PACK,
+      ).lastEvents.find((ev) => ev.type === 'pact_attempted');
+      const boostedPactEvt = step(
+        tabBattleState,
+        { type: 'attempt_pact', targetIndex: 1 },
+        CONTENT_PACK,
+      ).lastEvents.find((ev) => ev.type === 'pact_attempted');
+      expect(basePactEvt).toBeDefined();
+      expect(boostedPactEvt).toBeDefined();
+      const expectedBaseChancePct = Math.round(
+        (basePactEvt as Extract<typeof basePactEvt, { type: 'pact_attempted' }>).chanceBp / 100,
+      );
+      const expectedBoostedChancePct = Math.round(
+        (boostedPactEvt as Extract<typeof boostedPactEvt, { type: 'pact_attempted' }>).chanceBp / 100,
+      );
+      const expectedBonusPct = expectedBoostedChancePct - expectedBaseChancePct;
+      expect(expectedBonusPct).toBeGreaterThan(0);
+      expect(expectedBoostedChancePct).toBeGreaterThan(expectedBaseChancePct);
+
+      const tabVm = projectRunStateToViewModel(tabBattleState, {
+        content: CONTENT_PACK,
+        selectedTargetIndex: 1,
+      });
+      hud.update(tabVm);
+      const tabBattleDom = mountedEnv!.readDom();
+      expect(tabBattleDom.bindingBonusPct).toBe(expectedBonusPct);
+      expect(tabBattleDom.bindingChancePct).toBe(expectedBoostedChancePct);
+      expect(
+        verifyDomMatchesShadow(tabBattleDom, tabBattleState, {
+          selectedTargetIndex: 1,
+          checkBindingChance: true,
+        }),
+      ).toEqual([]);
+      // Negative controls: mismatched `bindingBonusPct` or `bindingChancePct` on `[Tab]` target MUST fail!
+      expect(
+        verifyDomMatchesShadow({ ...tabBattleDom, bindingBonusPct: null }, tabBattleState, {
+          selectedTargetIndex: 1,
+          checkBindingChance: true,
+        }).some((e) => e.includes('binding bonusBp chip mismatch')),
+      ).toBe(true);
+      expect(
+        verifyDomMatchesShadow(
+          { ...tabBattleDom, bindingChancePct: expectedBaseChancePct },
+          tabBattleState,
+          {
+            selectedTargetIndex: 1,
+            checkBindingChance: true,
+          },
+        ).some((e) => e.includes('binding chance mismatch')),
+      ).toBe(true);
+
+      // (2) Settlement (`victory` AND `gameover`) with active synergies (Finding #1 [P0]!):
+      //     Real R54 `mountHud` keeps `.nc-synergy-strip` visible behind `.nc-settlement-backdrop`!
+      //     Previously `verifyDomMatchesShadow` expected `0` -> aborted 11/11 real runs at settlement!
+      for (const endPhase of ['victory', 'gameover'] as const) {
+        const endState: RunState = {
+          ...exploreState,
+          phase: endPhase,
+          pendingEliteTrialId: undefined,
+          battle: null,
+        };
+        const endDom = renderAll(endState);
+        expect(endDom.settlementOpen).toBe(true);
+        expect(endDom.settlementOutcome).toBe(endPhase);
+        expect(endDom.relicSynergyActiveCount).toBe(1);
+        expect(verifyDomMatchesShadow(endDom, endState)).toEqual([]);
+        // Negative control: bogus count `0` or `2` at settlement MUST fail!
+        expect(
+          verifyDomMatchesShadow({ ...endDom, relicSynergyActiveCount: 0 }, endState).some((e) =>
+            e.includes('relic synergy HUD count'),
+          ),
+        ).toBe(true);
+        expect(
+          verifyDomMatchesShadow({ ...endDom, relicSynergyActiveCount: 2 }, endState).some((e) =>
+            e.includes('relic synergy HUD count'),
+          ),
+        ).toBe(true);
+      }
+
+      // (3) `relicSynergyMode: false` renders 0 pills and verifies cleanly
+      const legacyOffState: RunState = {
+        ...exploreState,
+        relicSynergyMode: false,
+        pendingEliteTrialId: undefined,
+      };
+      const legacyOffDom = renderAll(legacyOffState);
+      expect(legacyOffDom.relicSynergyActiveCount).toBe(0);
+      expect(verifyDomMatchesShadow(legacyOffDom, legacyOffState)).toEqual([]);
+      expect(
+        verifyDomMatchesShadow({ ...legacyOffDom, relicSynergyActiveCount: 1 }, legacyOffState).some(
+          (e) => e.includes('relic synergy HUD count'),
+        ),
+      ).toBe(true);
+    } finally {
+      settlementOverlay?.destroy();
+      eliteTrialModal?.destroy();
+      hud?.destroy();
     }
-
-    // (3) `relicSynergyMode: false` renders 0 pills and verifies cleanly
-    const legacyOffState: RunState = {
-      ...exploreState,
-      relicSynergyMode: false,
-      pendingEliteTrialId: undefined,
-    };
-    const legacyOffDom = renderAll(legacyOffState);
-    expect(legacyOffDom.relicSynergyActiveCount).toBe(0);
-    expect(verifyDomMatchesShadow(legacyOffDom, legacyOffState)).toEqual([]);
-    expect(
-      verifyDomMatchesShadow({ ...legacyOffDom, relicSynergyActiveCount: 1 }, legacyOffState).some(
-        (e) => e.includes('relic synergy HUD count'),
-      ),
-    ).toBe(true);
-
-    hud.destroy();
-    eliteTrialModal.destroy();
-    settlementOverlay.destroy();
   });
 
   it('Finding #2 [P0]: 3F-3 Boss f3_fume clear_adds Cases A–D + tanky-add negative control', () => {
@@ -1073,5 +1109,204 @@ describe('Round 9 Regression Guards — Audit R7 (#1–#5: R54 Real-DOM Settleme
     );
     expect(uniqueEncounterIds.size).toBeGreaterThanOrEqual(126);
     expect(uniqueEncounterIds.has('enc_f3_boss_fume')).toBe(true);
+  });
+
+  it('QA-4 [P1]: installMountedUiEnv().restore() deletes absent globalThis DOM keys instead of leaving undefined own-properties', () => {
+    // Even after earlier mounted-UI tests ran and called restore(), Node globalThis must stay clean!
+    expect('window' in globalThis).toBe(false);
+    expect('document' in globalThis).toBe(false);
+    expect('HTMLElement' in globalThis).toBe(false);
+
+    const env = installMountedUiEnv();
+    try {
+      expect('window' in globalThis).toBe(true);
+      expect('document' in globalThis).toBe(true);
+      expect('HTMLElement' in globalThis).toBe(true);
+    } finally {
+      env.restore();
+    }
+    expect('window' in globalThis).toBe(false);
+    expect('document' in globalThis).toBe(false);
+    expect('HTMLElement' in globalThis).toBe(false);
+  });
+
+  it('QA-7 [P1]: validateBattleEntries rejects mixed screenshotsEnabled=true/false runs under motion=both and passes when uniform', () => {
+    const clean60HzPacing: FramePacingSummary = {
+      totalFrames: 360,
+      medianMs: 16.67,
+      effectiveHz: 60,
+      maxFrameMs: 22,
+      p95Ms: 17.5,
+      p99Ms: 19.2,
+      over20ms: 1,
+      over33ms: 0,
+      over50ms: 0,
+      droppedFramesVsMedian: 0,
+      maxExcessOverMedianMs: 5.33,
+      bootFrames: 10,
+      bootMaxFrameMs: 24,
+    };
+    const makeEntry = (entranceDurationMs: number, expectedTotalMs: number): BattleEntryMetric => ({
+      battleIndex: 1,
+      segmentBattleIndex: 1,
+      floor: 1,
+      speciesId: 'corrode_moss',
+      isBoss: false,
+      hudVisibleMs: 90,
+      entranceDurationMs,
+      expectedTotalMs,
+      expectedInputUnlockMs: expectedTotalMs,
+      frameCount: Math.max(12, Math.round(entranceDurationMs / 16.67)),
+      medianMs: 16.67,
+      segmentMedianMs: 16.67,
+      segmentEffectiveHz: 60,
+      p95FrameMs: 17.4,
+      maxFrameMs: 22,
+      droppedFramesVsMedian: 0,
+      maxExcessOverMedianMs: 5.33,
+      framesOver20ms: 1,
+      framesOver33ms: 0,
+      framesOver50ms: 0,
+      longTasksCount: 0,
+      longTasksMaxMs: 0,
+    });
+    const makeTarget = (
+      runLabel: string,
+      motion: 'normal' | 'os-reduced' | 'ui-reduced',
+      screenshotsEnabled?: boolean,
+    ): BattleEntryValidationTarget => ({
+      runLabel,
+      motion,
+      framePacing: clean60HzPacing,
+      battleEntries:
+        motion === 'ui-reduced' ? [makeEntry(460, 420)] : [makeEntry(1120, 1080)],
+      ...(screenshotsEnabled !== undefined ? { screenshotsEnabled } : {}),
+    });
+
+    // Mixed shots=ON (run1, os-reduced, ui-reduced) + shots=OFF (normal-run2) MUST fail under motion=both
+    const mixedErrs = validateBattleEntries(
+      [
+        makeTarget('seed42-normal-run1', 'normal', true),
+        makeTarget('seed42-normal-run2', 'normal', false),
+        makeTarget('seed42-os-reduced-run1', 'os-reduced', true),
+        makeTarget('seed42-ui-reduced-run1', 'ui-reduced', true),
+      ],
+      'both',
+      { requireCanonical60Hz: true },
+    );
+    expect(mixedErrs.some((e) => e.includes('motion=both:') && e.includes('screenshotsEnabled'))).toBe(
+      true,
+    );
+
+    // Uniform shots=ON, uniform shots=OFF, and omitted (undefined) MUST all pass!
+    expect(
+      validateBattleEntries(
+        [
+          makeTarget('seed42-normal-run1', 'normal', true),
+          makeTarget('seed42-normal-run2', 'normal', true),
+          makeTarget('seed42-os-reduced-run1', 'os-reduced', true),
+          makeTarget('seed42-ui-reduced-run1', 'ui-reduced', true),
+        ],
+        'both',
+        { requireCanonical60Hz: true },
+      ),
+    ).toEqual([]);
+    expect(
+      validateBattleEntries(
+        [
+          makeTarget('seed42-normal-run1', 'normal', false),
+          makeTarget('seed42-normal-run2', 'normal', false),
+          makeTarget('seed42-os-reduced-run1', 'os-reduced', false),
+          makeTarget('seed42-ui-reduced-run1', 'ui-reduced', false),
+        ],
+        'both',
+        { requireCanonical60Hz: true },
+      ),
+    ).toEqual([]);
+    expect(
+      validateBattleEntries(
+        [
+          makeTarget('seed42-normal-run1', 'normal'),
+          makeTarget('seed42-os-reduced-run1', 'os-reduced'),
+          makeTarget('seed42-ui-reduced-run1', 'ui-reduced'),
+        ],
+        'both',
+        { requireCanonical60Hz: true },
+      ),
+    ).toEqual([]);
+  });
+
+  it('QA-9 [P2]: evaluateWalkBurstMetrics fails when zeroMoveFrames > 0 or cacheFullRebuilds > 0 on hold or single-step', () => {
+    const makeWalkSample = (
+      kind: 'single-step' | 'continuous-hold',
+      overrides: Partial<WalkSampleMetrics> = {},
+    ): WalkSampleMetrics => ({
+      kind,
+      snapThresholdPx: 28,
+      activeFrames: kind === 'continuous-hold' ? 18 : 6,
+      totalSessionFrames: kind === 'continuous-hold' ? 20 : 8,
+      frameDeltasPx: kind === 'continuous-hold' ? [6, 6, 6, 6, 6, 6] : [6, 6, 6],
+      totalDistancePx: kind === 'continuous-hold' ? 144 : 48,
+      meanPxPerFrame: 8,
+      maxPxPerFrame: 10,
+      zeroMoveFrames: 0,
+      snapFrames: 0,
+      selfShiftCount: 0,
+      cacheFullRebuilds: 0,
+      tilesWalked: kind === 'continuous-hold' ? 3 : 1,
+      syncVerified: true,
+      ...overrides,
+    });
+
+    const clean = evaluateWalkBurstMetrics({
+      preset: 'normal',
+      tilesWalked: 3,
+      minRequiredHoldTiles: 3,
+      continuousHold: makeWalkSample('continuous-hold'),
+      singleStep: makeWalkSample('single-step'),
+    });
+    expect(clean.holdOk).toBe(true);
+    expect(clean.singleOk).toBe(true);
+    expect(clean.errors).toEqual([]);
+
+    const holdZeroMove = evaluateWalkBurstMetrics({
+      preset: 'normal',
+      tilesWalked: 3,
+      minRequiredHoldTiles: 3,
+      continuousHold: makeWalkSample('continuous-hold', { zeroMoveFrames: 1 }),
+      singleStep: makeWalkSample('single-step'),
+    });
+    expect(holdZeroMove.holdOk).toBe(false);
+    expect(holdZeroMove.errors.some((e) => e.includes('zeroMoveFrames=1'))).toBe(true);
+
+    const holdRebuild = evaluateWalkBurstMetrics({
+      preset: 'normal',
+      tilesWalked: 3,
+      minRequiredHoldTiles: 3,
+      continuousHold: makeWalkSample('continuous-hold', { cacheFullRebuilds: 2 }),
+      singleStep: makeWalkSample('single-step'),
+    });
+    expect(holdRebuild.holdOk).toBe(false);
+    expect(holdRebuild.errors.some((e) => e.includes('cacheFullRebuilds=2'))).toBe(true);
+
+    const singleZeroMove = evaluateWalkBurstMetrics({
+      preset: 'ui-reduced',
+      tilesWalked: 3,
+      minRequiredHoldTiles: 3,
+      continuousHold: makeWalkSample('continuous-hold'),
+      singleStep: makeWalkSample('single-step', { zeroMoveFrames: 1 }),
+    });
+    expect(singleZeroMove.singleOk).toBe(false);
+    expect(singleZeroMove.errors.some((e) => e.includes('zeroMoveFrames=1'))).toBe(true);
+
+    const singleRebuild = evaluateWalkBurstMetrics({
+      preset: 'ui-reduced',
+      tilesWalked: 3,
+      minRequiredHoldTiles: 3,
+      continuousHold: makeWalkSample('continuous-hold'),
+      singleStep: makeWalkSample('single-step', { cacheFullRebuilds: 1 }),
+    });
+    expect(singleRebuild.singleOk).toBe(false);
+    expect(singleRebuild.errors.some((e) => e.includes('cacheFullRebuilds=1'))).toBe(true);
   });
 });
