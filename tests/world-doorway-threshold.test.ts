@@ -3815,4 +3815,597 @@ describe('Audit 6abb5136 Defect #4B [P1]: Opaque sill substrate under-bed & 4F c
       }
     }
   });
+
+  it('[Audit da51b3c6 P1 #1 + 3bccbef4 R2] preserves doorway threshold sill on legacy L-bend parallel padding=1 corridor mouth tile C with full L / W / Q / simultaneous L+W+Q StaticDungeonCache parity across ALL 8 dihedral symmetries & both lookup modes via real computeVisible with zero fog leakage', () => {
+    const BASE_W = 16;
+    const BASE_H = 16;
+    const TILE = 48;
+
+    const transformPt = (
+      x: number,
+      y: number,
+      rot: 0 | 1 | 2 | 3,
+      mirror: boolean,
+    ): { readonly x: number; readonly y: number } => {
+      const mx = mirror ? BASE_W - 1 - x : x;
+      switch (rot) {
+        case 0:
+          return { x: mx, y };
+        case 1:
+          return { x: BASE_H - 1 - y, y: mx };
+        case 2:
+          return { x: BASE_W - 1 - mx, y: BASE_H - 1 - y };
+        case 3:
+          return { x: y, y: BASE_W - 1 - mx };
+      }
+    };
+
+    const symmetries: readonly {
+      readonly label: string;
+      readonly rot: 0 | 1 | 2 | 3;
+      readonly mirror: boolean;
+    }[] = [
+      { label: 'rot=0 mirror=false', rot: 0, mirror: false },
+      { label: 'rot=1 mirror=false', rot: 1, mirror: false },
+      { label: 'rot=2 mirror=false', rot: 2, mirror: false },
+      { label: 'rot=3 mirror=false', rot: 3, mirror: false },
+      { label: 'rot=0 mirror=true', rot: 0, mirror: true },
+      { label: 'rot=1 mirror=true', rot: 1, mirror: true },
+      { label: 'rot=2 mirror=true', rot: 2, mirror: true },
+      { label: 'rot=3 mirror=true', rot: 3, mirror: true },
+    ];
+
+    const buildScenario = (
+      rot: 0 | 1 | 2 | 3,
+      mirror: boolean,
+      opts: {
+        readonly eastRoom: boolean;
+        readonly flipHiddenNeWalkable?: boolean;
+        readonly explicitDoorwayCorridor?: boolean;
+        readonly cornerWallState?: 'hidden' | 'absent' | 'visible-floor';
+        readonly hideWallCont?: boolean;
+        readonly hideRoomOuter?: boolean;
+      },
+    ): {
+      readonly grid: ReturnType<typeof buildGridFromAscii>;
+      readonly cells: DungeonRenderCell[];
+      readonly target: { readonly x: number; readonly y: number };
+      readonly doorway: { readonly x: number; readonly y: number };
+      readonly cornerWallPt: { readonly x: number; readonly y: number };
+      readonly nePt: { readonly x: number; readonly y: number };
+      readonly wallContPt: { readonly x: number; readonly y: number };
+      readonly roomOuterPt: { readonly x: number; readonly y: number };
+      readonly visibleMask: readonly boolean[];
+    } => {
+      const tiles: TileKind[] = new Array<TileKind>(BASE_W * BASE_H).fill('wall');
+      const exploredEastRoom = new Uint8Array(BASE_W * BASE_H);
+      const setBase = (bx: number, by: number, tileKind: TileKind, explored = false): void => {
+        const pt = transformPt(bx, by, rot, mirror);
+        tiles[pt.y * BASE_W + pt.x] = tileKind;
+        if (explored) exploredEastRoom[pt.y * BASE_W + pt.x] = 1;
+      };
+
+      // North room (x=5..10, y=4..6) + doorway @=(7,7) + parallel L-bend corridor row y=8 (L=(6,8)='#')
+      for (let by = 4; by <= 6; by += 1) {
+        for (let bx = 5; bx <= 10; bx += 1) {
+          setBase(bx, by, 'floor');
+        }
+      }
+      setBase(7, 7, 'corridor');
+      for (let bx = 7; bx <= 8; bx += 1) {
+        setBase(bx, 8, 'corridor');
+      }
+      if (opts.eastRoom) {
+        // Corridor tile C=(8,8) opens east into an explored 3x2 room (x=9..11, y=8..9) while (9,7) stays wall & hidden!
+        for (let by = 8; by <= 9; by += 1) {
+          for (let bx = 9; bx <= 11; bx += 1) {
+            setBase(bx, by, 'floor', true);
+          }
+        }
+      } else {
+        setBase(9, 8, 'corridor');
+        setBase(10, 8, 'corridor');
+      }
+
+      const doorway = transformPt(7, 7, rot, mirror);
+      const target = transformPt(8, 8, rot, mirror);
+      const cornerWallPt = transformPt(6, 8, rot, mirror);
+      const nePt = transformPt(9, 7, rot, mirror);
+      const wallContPt = transformPt(6, 7, rot, mirror);
+      const roomOuterPt = transformPt(6, 6, rot, mirror);
+      const visibleMask = computeVisible(BASE_W, BASE_H, tiles, doorway, 6);
+
+      const rows: string[] = [];
+      for (let y = 0; y < BASE_H; y += 1) {
+        let row = '';
+        for (let x = 0; x < BASE_W; x += 1) {
+          const idx = y * BASE_W + x;
+          let isWall = tiles[idx] === 'wall';
+          if (opts.flipHiddenNeWalkable === true && x === nePt.x && y === nePt.y) {
+            isWall = !isWall;
+          }
+          if (opts.cornerWallState === 'visible-floor' && x === cornerWallPt.x && y === cornerWallPt.y) {
+            isWall = false;
+          }
+          row += isWall ? '#' : tiles[idx] === 'corridor' ? 'c' : '.';
+        }
+        rows.push(row);
+      }
+
+      const grid = buildGridFromAscii(rows, {
+        legacyUndefined: opts.explicitDoorwayCorridor !== true,
+        fogOverride: (x, y) => {
+          if (opts.cornerWallState === 'hidden' && x === cornerWallPt.x && y === cornerWallPt.y) {
+            return 'hidden';
+          }
+          if (opts.cornerWallState === 'visible-floor' && x === cornerWallPt.x && y === cornerWallPt.y) {
+            return 'visible';
+          }
+          if (opts.hideWallCont === true && x === wallContPt.x && y === wallContPt.y) {
+            return 'hidden';
+          }
+          if (opts.hideRoomOuter === true && x === roomOuterPt.x && y === roomOuterPt.y) {
+            return 'hidden';
+          }
+          const idx = y * BASE_W + x;
+          if (visibleMask[idx] === true) return 'visible';
+          if (exploredEastRoom[idx] === 1) return 'explored';
+          return 'hidden';
+        },
+      });
+      const cells =
+        opts.cornerWallState === 'absent'
+          ? grid.cells.filter((c) => !(c.x === cornerWallPt.x && c.y === cornerWallPt.y))
+          : grid.cells;
+      return { grid, cells, target, doorway, cornerWallPt, nePt, wallContPt, roomOuterPt, visibleMask };
+    };
+
+    for (const s of symmetries) {
+      // 1. East-room mouth at C=(8,8): must emit doorway threshold sill on C with zero fog leakage!
+      const mouthBase = buildScenario(s.rot, s.mirror, { eastRoom: true });
+      const mouthFlipped = buildScenario(s.rot, s.mirror, {
+        eastRoom: true,
+        flipHiddenNeWalkable: true,
+      });
+      expect(
+        mouthBase.visibleMask[mouthBase.cornerWallPt.y * BASE_W + mouthBase.cornerWallPt.x],
+        `l-bend ${s.label}: corner wall L=(x-2,y) visible by real computeVisible`,
+      ).toBe(true);
+      expect(
+        mouthBase.visibleMask[mouthBase.nePt.y * BASE_W + mouthBase.nePt.x],
+        `l-bend ${s.label}: ne wall hidden by real computeVisible`,
+      ).toBe(false);
+
+      for (const useMapLookup of [false, true] as const) {
+        const mode = useMapLookup ? 'cellLookup' : 'gridCells';
+        const resBase = extractSingleCellThresholdPaints(
+          mouthBase.grid,
+          mouthBase.target.x,
+          mouthBase.target.y,
+          { floor: 1, tileSize: TILE, useMapLookup },
+        );
+        const resFlipped = extractSingleCellThresholdPaints(
+          mouthFlipped.grid,
+          mouthFlipped.target.x,
+          mouthFlipped.target.y,
+          { floor: 1, tileSize: TILE, useMapLookup },
+        );
+        expect(
+          resBase.thresholdPaints.length,
+          `l-bend [${mode}] ${s.label}: corridor mouth C must emit doorway threshold sill`,
+        ).toBeGreaterThanOrEqual(4);
+        expect(
+          resFlipped.thresholdPaints,
+          `l-bend [${mode}] ${s.label}: flipping hidden ne wall vs floor must yield bit-identical threshold sill`,
+        ).toEqual(resBase.thresholdPaints);
+
+        // 2. Pure parallel L-bend corridor (no east room): mid-corridor C emits 0 false doorway sills,
+        //    while explicit doorway @=(7,7) emits its room-facing doorway threshold sill.
+        const pureLegacy = buildScenario(s.rot, s.mirror, { eastRoom: false });
+        const pureMidC = extractSingleCellThresholdPaints(
+          pureLegacy.grid,
+          pureLegacy.target.x,
+          pureLegacy.target.y,
+          { floor: 1, tileSize: TILE, useMapLookup },
+        );
+        expect(
+          pureMidC.thresholdPaints.length,
+          `l-bend [${mode}] ${s.label}: mid-corridor C must emit 0 false doorway threshold sills`,
+        ).toBe(0);
+
+        const pureExplicit = buildScenario(s.rot, s.mirror, {
+          eastRoom: false,
+          explicitDoorwayCorridor: true,
+        });
+        const doorwaySill = extractSingleCellThresholdPaints(
+          pureExplicit.grid,
+          pureExplicit.doorway.x,
+          pureExplicit.doorway.y,
+          { floor: 1, tileSize: TILE, useMapLookup },
+        );
+        expect(
+          doorwaySill.thresholdPaints.length,
+          `l-bend [${mode}] ${s.label}: doorway @ must emit its room-facing doorway threshold sill`,
+        ).toBeGreaterThanOrEqual(4);
+      }
+
+      // 3. StaticDungeonCache incremental-vs-cold doorway-sill parity on mouth tile C when L, W, Q, W+Q, or L+W+Q simultaneously flip:
+      const geom = computeViewportGeometry(BASE_W, BASE_H, VIEWPORT.width, VIEWPORT.height);
+      const pad = geom.tileSize * 2;
+      const targetTx = geom.originX + pad + mouthBase.target.x * geom.tileSize;
+      const targetTy = geom.originY + pad + mouthBase.target.y * geom.tileSize;
+      const makeView = (cells: DungeonRenderCell[]): DungeonRenderView => ({
+        floor: 1,
+        width: BASE_W,
+        height: BASE_H,
+        playerX: Number.NaN,
+        playerY: Number.NaN,
+        cells,
+      });
+      const mouthCornerHidden = buildScenario(s.rot, s.mirror, {
+        eastRoom: true,
+        cornerWallState: 'hidden',
+      });
+      const mouthCornerAbsent = buildScenario(s.rot, s.mirror, {
+        eastRoom: true,
+        cornerWallState: 'absent',
+      });
+      const mouthCornerFloor = buildScenario(s.rot, s.mirror, {
+        eastRoom: true,
+        cornerWallState: 'visible-floor',
+      });
+      const mouthWallHidden = buildScenario(s.rot, s.mirror, {
+        eastRoom: true,
+        hideWallCont: true,
+      });
+      const mouthOuterHidden = buildScenario(s.rot, s.mirror, {
+        eastRoom: true,
+        hideRoomOuter: true,
+      });
+      const mouthBothHidden = buildScenario(s.rot, s.mirror, {
+        eastRoom: true,
+        hideWallCont: true,
+        hideRoomOuter: true,
+      });
+      const mouthTripleHidden = buildScenario(s.rot, s.mirror, {
+        eastRoom: true,
+        cornerWallState: 'hidden',
+        hideWallCont: true,
+        hideRoomOuter: true,
+      });
+      const mouthTripleAbsent = buildScenario(s.rot, s.mirror, {
+        eastRoom: true,
+        cornerWallState: 'absent',
+        hideWallCont: true,
+        hideRoomOuter: true,
+      });
+
+      const renderColdTilePaints = (view: DungeonRenderView) => {
+        disposeTileCaches();
+        if (activeDom !== null) activeDom.restore();
+        activeDom = installSpyDom();
+        const mainSpy = createGeometrySpyCtx();
+        drawDungeonViewport(mainSpy.ctx, view, VIEWPORT.width, VIEWPORT.height, 0, {
+          skipPlayerToken: true,
+        });
+        const sc = activeDom.findStaticCanvas();
+        expect(sc).toBeDefined();
+        return sc !== undefined
+          ? extractTileLocalizedPaints(sc.spy.paints, targetTx, targetTy, geom.tileSize)
+          : [];
+      };
+
+      const coldWithSill = renderColdTilePaints(makeView(mouthBase.cells));
+      const coldNoSill = renderColdTilePaints(makeView(mouthTripleHidden.cells));
+      expect(coldWithSill).not.toEqual(coldNoSill);
+
+      disposeTileCaches();
+      if (activeDom !== null) activeDom.restore();
+      activeDom = installSpyDom();
+      const incMain = createGeometrySpyCtx();
+      drawDungeonViewport(incMain.ctx, makeView(mouthBase.cells), VIEWPORT.width, VIEWPORT.height, 0.1, {
+        skipPlayerToken: true,
+      });
+      const incSc = activeDom.findStaticCanvas();
+      expect(incSc).toBeDefined();
+      if (incSc === undefined) return;
+      expect(
+        extractTileLocalizedPaints(incSc.spy.paints, targetTx, targetTy, geom.tileSize),
+      ).toEqual(coldWithSill);
+
+      const assertSillPatch = (
+        nextView: DungeonRenderView,
+        expectedPaints: ReturnType<typeof extractTileLocalizedPaints>,
+        tVal: number,
+        stepLabel: string,
+      ): void => {
+        incSc.spy.reset();
+        drawDungeonViewport(incMain.ctx, nextView, VIEWPORT.width, VIEWPORT.height, tVal, {
+          skipPlayerToken: true,
+        });
+        expect(incSc.spy.getSaveDepth()).toBe(0);
+        expect(incSc.spy.counts.clearRect, `l-bend ${s.label} [${stepLabel}]`).toBe(1);
+        expect(
+          extractTileLocalizedPaints(incSc.spy.paints, targetTx, targetTy, geom.tileSize),
+          `l-bend ${s.label} [${stepLabel}]: incremental doorway sill matches cold rebuild`,
+        ).toEqual(expectedPaints);
+      };
+
+      assertSillPatch(makeView(mouthCornerHidden.cells), coldNoSill, 0.12, 'L hidden');
+      assertSillPatch(makeView(mouthBase.cells), coldWithSill, 0.14, 'L restored from hidden');
+      assertSillPatch(makeView(mouthCornerAbsent.cells), coldNoSill, 0.16, 'L absent');
+      assertSillPatch(makeView(mouthBase.cells), coldWithSill, 0.18, 'L restored from absent');
+      assertSillPatch(makeView(mouthCornerFloor.cells), coldNoSill, 0.19, 'L visible floor');
+      assertSillPatch(makeView(mouthBase.cells), coldWithSill, 0.195, 'L restored from floor');
+      assertSillPatch(makeView(mouthWallHidden.cells), coldNoSill, 0.2, 'W hidden');
+      assertSillPatch(makeView(mouthBase.cells), coldWithSill, 0.3, 'W restored');
+      assertSillPatch(makeView(mouthOuterHidden.cells), coldNoSill, 0.4, 'Q hidden');
+      assertSillPatch(makeView(mouthBase.cells), coldWithSill, 0.5, 'Q restored');
+      assertSillPatch(makeView(mouthBothHidden.cells), coldNoSill, 0.6, 'simultaneous W+Q hidden');
+      assertSillPatch(makeView(mouthBase.cells), coldWithSill, 0.7, 'simultaneous W+Q restored');
+      assertSillPatch(makeView(mouthTripleHidden.cells), coldNoSill, 0.8, 'simultaneous L+W+Q hidden');
+      assertSillPatch(makeView(mouthBase.cells), coldWithSill, 0.9, 'simultaneous L+W+Q restored');
+      assertSillPatch(makeView(mouthTripleAbsent.cells), coldNoSill, 1.0, 'simultaneous L absent + W+Q hidden');
+      assertSillPatch(makeView(mouthBase.cells), coldWithSill, 1.1, 'simultaneous L+W+Q restored from absent');
+    }
+  });
+
+  it('[Audit 3bccbef4 R2] renders explicit isCorridor=true doorway threshold sills on T-junction parallel padding=1 corridors and suppresses phantom doorway sills on legacy 6x5 4-pillar colonnade rooms across ALL 8 dihedral symmetries & both lookup modes with zero fog leakage', () => {
+    // Information-theoretic note:
+    // Legacy (isCorridor === undefined) parallel padding=1 T-junctions have an identical visible graph
+    // to 6x5..9x5 4-pillar colonnade rooms under real computeVisible because L=(x∓2,y)/(x,y∓2) is walkable
+    // in both. Explicit `isCorridor: true` renders T-junction sills cleanly while legacy 4-pillar colonnade
+    // room tiles (5,6) and (5,8) stay pure room paving with 0 phantom doorway sills.
+    const BASE_W = 16;
+    const BASE_H = 16;
+    const TILE = 48;
+
+    const transformPt = (
+      x: number,
+      y: number,
+      rot: 0 | 1 | 2 | 3,
+      mirror: boolean,
+    ): { readonly x: number; readonly y: number } => {
+      const mx = mirror ? BASE_W - 1 - x : x;
+      switch (rot) {
+        case 0:
+          return { x: mx, y };
+        case 1:
+          return { x: BASE_H - 1 - y, y: mx };
+        case 2:
+          return { x: BASE_W - 1 - mx, y: BASE_H - 1 - y };
+        case 3:
+          return { x: y, y: BASE_W - 1 - mx };
+      }
+    };
+
+    const symmetries: readonly {
+      readonly label: string;
+      readonly rot: 0 | 1 | 2 | 3;
+      readonly mirror: boolean;
+    }[] = [
+      { label: 'rot=0 mirror=false', rot: 0, mirror: false },
+      { label: 'rot=1 mirror=false', rot: 1, mirror: false },
+      { label: 'rot=2 mirror=false', rot: 2, mirror: false },
+      { label: 'rot=3 mirror=false', rot: 3, mirror: false },
+      { label: 'rot=0 mirror=true', rot: 0, mirror: true },
+      { label: 'rot=1 mirror=true', rot: 1, mirror: true },
+      { label: 'rot=2 mirror=true', rot: 2, mirror: true },
+      { label: 'rot=3 mirror=true', rot: 3, mirror: true },
+    ];
+
+    const buildExplicitTJunction = (
+      rot: 0 | 1 | 2 | 3,
+      mirror: boolean,
+      opts: { readonly eastRoom: boolean; readonly flipHiddenNeWalkable?: boolean },
+    ) => {
+      const tiles: TileKind[] = new Array<TileKind>(BASE_W * BASE_H).fill('wall');
+      const exploredEastRoom = new Uint8Array(BASE_W * BASE_H);
+      const setBase = (bx: number, by: number, tileKind: TileKind, explored = false): void => {
+        const pt = transformPt(bx, by, rot, mirror);
+        tiles[pt.y * BASE_W + pt.x] = tileKind;
+        if (explored) exploredEastRoom[pt.y * BASE_W + pt.x] = 1;
+      };
+      for (let by = 4; by <= 6; by += 1) {
+        for (let bx = 5; bx <= 10; bx += 1) {
+          setBase(bx, by, 'floor');
+        }
+      }
+      setBase(7, 7, 'corridor');
+      for (let bx = 5; bx <= 8; bx += 1) {
+        setBase(bx, 8, 'corridor');
+      }
+      if (opts.eastRoom) {
+        for (let by = 8; by <= 9; by += 1) {
+          for (let bx = 9; bx <= 11; bx += 1) {
+            setBase(bx, by, 'floor', true);
+          }
+        }
+      } else {
+        setBase(9, 8, 'corridor');
+        setBase(10, 8, 'corridor');
+      }
+      const doorway = transformPt(7, 7, rot, mirror);
+      const target = transformPt(8, 8, rot, mirror);
+      const nePt = transformPt(9, 7, rot, mirror);
+      const visibleMask = computeVisible(BASE_W, BASE_H, tiles, doorway, 6);
+
+      const rows: string[] = [];
+      for (let y = 0; y < BASE_H; y += 1) {
+        let row = '';
+        for (let x = 0; x < BASE_W; x += 1) {
+          const idx = y * BASE_W + x;
+          let isWall = tiles[idx] === 'wall';
+          if (opts.flipHiddenNeWalkable === true && x === nePt.x && y === nePt.y) {
+            isWall = !isWall;
+          }
+          row += isWall ? '#' : tiles[idx] === 'corridor' ? 'c' : '.';
+        }
+        rows.push(row);
+      }
+      const grid = buildGridFromAscii(rows, {
+        legacyUndefined: false,
+        fogOverride: (x, y) => {
+          const idx = y * BASE_W + x;
+          if (visibleMask[idx] === true) return 'visible';
+          if (exploredEastRoom[idx] === 1) return 'explored';
+          return 'hidden';
+        },
+      });
+      return { grid, target, doorway, nePt, visibleMask };
+    };
+
+    const buildColonnadeGrid = (
+      rot: 0 | 1 | 2 | 3,
+      mirror: boolean,
+      opts?: { readonly flipHiddenShadowWalkable?: boolean },
+    ) => {
+      const tiles: TileKind[] = new Array<TileKind>(BASE_W * BASE_H).fill('wall');
+      const setBase = (bx: number, by: number, tileKind: TileKind): void => {
+        const pt = transformPt(bx, by, rot, mirror);
+        tiles[pt.y * BASE_W + pt.x] = tileKind;
+      };
+      for (let by = 5; by <= 9; by += 1) {
+        for (let bx = 5; bx <= 10; bx += 1) {
+          setBase(bx, by, 'floor');
+        }
+      }
+      setBase(6, 6, 'wall');
+      setBase(9, 6, 'wall');
+      setBase(6, 8, 'wall');
+      setBase(9, 8, 'wall');
+
+      const playerPt = transformPt(6, 7, rot, mirror);
+      const cNorth = transformPt(5, 6, rot, mirror);
+      const cSouth = transformPt(5, 8, rot, mirror);
+      const shadowNorth = transformPt(6, 5, rot, mirror);
+      const shadowSouth = transformPt(6, 9, rot, mirror);
+      const visibleMask = computeVisible(BASE_W, BASE_H, tiles, playerPt, 6);
+
+      const rows: string[] = [];
+      for (let y = 0; y < BASE_H; y += 1) {
+        let row = '';
+        for (let x = 0; x < BASE_W; x += 1) {
+          const idx = y * BASE_W + x;
+          let isWall = tiles[idx] === 'wall';
+          if (
+            opts?.flipHiddenShadowWalkable === true &&
+            visibleMask[idx] !== true &&
+            ((x === shadowNorth.x && y === shadowNorth.y) ||
+              (x === shadowSouth.x && y === shadowSouth.y))
+          ) {
+            isWall = !isWall;
+          }
+          row += isWall ? '#' : '.';
+        }
+        rows.push(row);
+      }
+      const grid = buildGridFromAscii(rows, {
+        legacyUndefined: true,
+        fogOverride: (x, y) => (visibleMask[y * BASE_W + x] === true ? 'visible' : 'hidden'),
+      });
+      return { grid, cNorth, cSouth, shadowNorth, shadowSouth, visibleMask };
+    };
+
+    for (const s of symmetries) {
+      // 1. Explicit isCorridor=true T-junction: doorway sills emit on both east-room mouth C & doorway @, 0 false sills on mid-corridor C
+      const tMouth = buildExplicitTJunction(s.rot, s.mirror, { eastRoom: true });
+      const tMouthFlipped = buildExplicitTJunction(s.rot, s.mirror, {
+        eastRoom: true,
+        flipHiddenNeWalkable: true,
+      });
+      const tPure = buildExplicitTJunction(s.rot, s.mirror, { eastRoom: false });
+      expect(tMouth.visibleMask[tMouth.nePt.y * BASE_W + tMouth.nePt.x]).toBe(false);
+
+      // 2. Legacy 6x5 4-pillar colonnade room: 0 phantom doorway sills on both (5,6) and (5,8) with zero fog leakage
+      const colBase = buildColonnadeGrid(s.rot, s.mirror);
+      const colFlipped = buildColonnadeGrid(s.rot, s.mirror, { flipHiddenShadowWalkable: true });
+      expect(colBase.visibleMask[colBase.cNorth.y * BASE_W + colBase.cNorth.x]).toBe(true);
+      expect(colBase.visibleMask[colBase.cSouth.y * BASE_W + colBase.cSouth.x]).toBe(true);
+      expect(colBase.visibleMask[colBase.shadowNorth.y * BASE_W + colBase.shadowNorth.x]).toBe(false);
+      expect(colBase.visibleMask[colBase.shadowSouth.y * BASE_W + colBase.shadowSouth.x]).toBe(false);
+
+      for (const useMapLookup of [false, true] as const) {
+        const mode = useMapLookup ? 'cellLookup' : 'gridCells';
+
+        const tMouthRes = extractSingleCellThresholdPaints(
+          tMouth.grid,
+          tMouth.target.x,
+          tMouth.target.y,
+          { floor: 1, tileSize: TILE, useMapLookup },
+        );
+        const tMouthFlipRes = extractSingleCellThresholdPaints(
+          tMouthFlipped.grid,
+          tMouthFlipped.target.x,
+          tMouthFlipped.target.y,
+          { floor: 1, tileSize: TILE, useMapLookup },
+        );
+        expect(
+          tMouthRes.thresholdPaints.length,
+          `t-junction explicit [${mode}] ${s.label}: east-room mouth C must emit doorway threshold sill`,
+        ).toBeGreaterThanOrEqual(4);
+        expect(
+          tMouthFlipRes.thresholdPaints,
+          `t-junction explicit [${mode}] ${s.label}: flipping hidden ne must be bit-identical (zero fog leakage)`,
+        ).toEqual(tMouthRes.thresholdPaints);
+
+        const tPureMid = extractSingleCellThresholdPaints(
+          tPure.grid,
+          tPure.target.x,
+          tPure.target.y,
+          { floor: 1, tileSize: TILE, useMapLookup },
+        );
+        expect(
+          tPureMid.thresholdPaints.length,
+          `t-junction explicit [${mode}] ${s.label}: mid-corridor C must emit 0 false sills`,
+        ).toBe(0);
+
+        const tDoorwaySill = extractSingleCellThresholdPaints(
+          tPure.grid,
+          tPure.doorway.x,
+          tPure.doorway.y,
+          { floor: 1, tileSize: TILE, useMapLookup },
+        );
+        expect(
+          tDoorwaySill.thresholdPaints.length,
+          `t-junction explicit [${mode}] ${s.label}: doorway @ must emit room-facing threshold sill`,
+        ).toBeGreaterThanOrEqual(4);
+
+        const colNorthRes = extractSingleCellThresholdPaints(
+          colBase.grid,
+          colBase.cNorth.x,
+          colBase.cNorth.y,
+          { floor: 1, tileSize: TILE, useMapLookup },
+        );
+        const colNorthFlipRes = extractSingleCellThresholdPaints(
+          colFlipped.grid,
+          colFlipped.cNorth.x,
+          colFlipped.cNorth.y,
+          { floor: 1, tileSize: TILE, useMapLookup },
+        );
+        const colSouthRes = extractSingleCellThresholdPaints(
+          colBase.grid,
+          colBase.cSouth.x,
+          colBase.cSouth.y,
+          { floor: 1, tileSize: TILE, useMapLookup },
+        );
+        const colSouthFlipRes = extractSingleCellThresholdPaints(
+          colFlipped.grid,
+          colFlipped.cSouth.x,
+          colFlipped.cSouth.y,
+          { floor: 1, tileSize: TILE, useMapLookup },
+        );
+        expect(
+          colNorthRes.thresholdPaints.length,
+          `colonnade [${mode}] ${s.label}: C_n=(5,6) must emit 0 phantom doorway sills`,
+        ).toBe(0);
+        expect(colNorthFlipRes.thresholdPaints).toEqual(colNorthRes.thresholdPaints);
+        expect(
+          colSouthRes.thresholdPaints.length,
+          `colonnade [${mode}] ${s.label}: C_s=(5,8) must emit 0 phantom doorway sills`,
+        ).toBe(0);
+        expect(colSouthFlipRes.thresholdPaints).toEqual(colSouthRes.thresholdPaints);
+      }
+    }
+  });
 });

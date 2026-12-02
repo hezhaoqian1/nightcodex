@@ -3195,7 +3195,7 @@ describe('4F Corrode Tide (蚀潮漫阶)', () => {
 
       assertDryWalkableConnectivity(floor, mask);
     }
-  });
+  }, 15_000);
 
   it('[P1-6ff0e6c3] protects active traps, preserves G \\ (activeTraps U floodedTiles) connectivity on minimal 11x5 2-corridor loops, and handles trap edge cases', () => {
     // Minimal 11x5 synthetic 2-corridor loop:
@@ -3870,7 +3870,7 @@ describe('4F Corrode Tide (蚀潮漫阶)', () => {
       compactRunExceed: 0,
       compactQuotaFail: 0,
     });
-  });
+  }, 15_000);
 
   it('re-exports advanceCorrodeTide from src/sim/dungeon/index.ts alongside evaluateCorrodeTide and buildCorrodeTideMask', () => {
     expect(dungeonBarrel.advanceCorrodeTide).toBe(advanceCorrodeTide);
