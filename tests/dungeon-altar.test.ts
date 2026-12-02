@@ -70,6 +70,46 @@ function pointInRoom(p: Point, r: Room): boolean {
   );
 }
 
+function hasAltarEncounterEvictionParity(
+  before: DungeonFloor,
+  after: DungeonFloor,
+  altarRooms: readonly Room[],
+): boolean {
+  if (before.encounters.length !== after.encounters.length) {
+    return false;
+  }
+  for (let i = 0; i < before.encounters.length; i++) {
+    const b = before.encounters[i];
+    const a = after.encounters[i];
+    if (b === undefined || a === undefined) return false;
+    if (
+      a.id !== b.id ||
+      a.speciesId !== b.speciesId ||
+      a.tier !== b.tier ||
+      a.aggroRadius !== b.aggroRadius ||
+      a.aiState !== b.aiState ||
+      a.resolved !== b.resolved
+    ) {
+      return false;
+    }
+    const wasResident =
+      !b.resolved &&
+      b.tier !== 'boss' &&
+      altarRooms.some((r) => pointInRoom(b.pos, r));
+    if (!wasResident && (a.pos.x !== b.pos.x || a.pos.y !== b.pos.y)) {
+      return false;
+    }
+    if (
+      !a.resolved &&
+      a.tier !== 'boss' &&
+      altarRooms.some((r) => pointInRoom(a.pos, r))
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
 function isCardinallyAdjacentToRoom(p: Point, r: Room): boolean {
   const dirs: readonly Point[] = [
     { x: 0, y: -1 },
@@ -471,9 +511,21 @@ describe('default-mode backward compatibility & zero RNG drift for Blood-Pact Al
         const altarRooms = withAltar.rooms.filter((r) => r.kind === 'altar');
         expect(altarRooms.length).toBe(withAltar.altars?.length ?? 0);
 
-        const { altars: _altars, rooms: withAltarRooms, ...restWithAltar } = withAltar;
-        const { rooms: withoutAltarRooms, ...restWithoutAltar } = withoutAltar;
+        const {
+          altars: _altars,
+          rooms: withAltarRooms,
+          encounters: _encWithAltar,
+          ...restWithAltar
+        } = withAltar;
+        const {
+          rooms: withoutAltarRooms,
+          encounters: _encWithoutAltar,
+          ...restWithoutAltar
+        } = withoutAltar;
         expect(JSON.stringify(restWithAltar)).toBe(JSON.stringify(restWithoutAltar));
+        expect(
+          hasAltarEncounterEvictionParity(withoutAltar, withAltar, altarRooms),
+        ).toBe(true);
 
         const normalizedRooms = withAltarRooms.map((r) =>
           r.kind === 'altar' ? { ...r, kind: 'normal' as const } : r,
@@ -506,14 +558,23 @@ describe('default-mode backward compatibility & zero RNG drift for Blood-Pact Al
           altars: _ta,
           traps: _ttWith,
           rooms: trRoomsWith,
+          encounters: _trEncWith,
           ...trRestWith
         } = trappedWithAltar;
         const {
           traps: _ttWithout,
           rooms: trRoomsWithout,
+          encounters: _trEncWithout,
           ...trRestWithout
         } = trappedWithoutAltar;
         expect(JSON.stringify(trRestWith)).toBe(JSON.stringify(trRestWithout));
+        expect(
+          hasAltarEncounterEvictionParity(
+            trappedWithoutAltar,
+            trappedWithAltar,
+            trRoomsWith.filter((r) => r.kind === 'altar'),
+          ),
+        ).toBe(true);
         expect(
           JSON.stringify(
             trRoomsWith.map((r) =>
@@ -538,9 +599,25 @@ describe('default-mode backward compatibility & zero RNG drift for Blood-Pact Al
           rngSoloWithout.nextInt(0, 1_000_000),
         );
         expect(rngSoloWith.nextFloat()).toBe(rngSoloWithout.nextFloat());
-        const { altars: _sa, rooms: soloRoomsWith, ...soloRestWith } = soloWith;
-        const { rooms: soloRoomsWithout, ...soloRestWithout } = soloWithout;
+        const {
+          altars: _sa,
+          rooms: soloRoomsWith,
+          encounters: _soloEncWith,
+          ...soloRestWith
+        } = soloWith;
+        const {
+          rooms: soloRoomsWithout,
+          encounters: _soloEncWithout,
+          ...soloRestWithout
+        } = soloWithout;
         expect(JSON.stringify(soloRestWith)).toBe(JSON.stringify(soloRestWithout));
+        expect(
+          hasAltarEncounterEvictionParity(
+            soloWithout,
+            soloWith,
+            soloRoomsWith.filter((r) => r.kind === 'altar'),
+          ),
+        ).toBe(true);
         expect(
           JSON.stringify(
             soloRoomsWith.map((r) =>
@@ -558,6 +635,13 @@ describe('default-mode backward compatibility & zero RNG drift for Blood-Pact Al
       [3840732, 5, false],
       [6754938, 3, true],
     ] as const) {
+      const preAltarFloor = generateDungeonFloor(createTestRng(seed), {
+        floorIndex,
+        useFloorProfile,
+        includeSanctuary: true,
+        includeVault: true,
+        includeTraps: true,
+      });
       const floor = generateDungeonFloor(createTestRng(seed), {
         floorIndex,
         useFloorProfile,
@@ -578,13 +662,16 @@ describe('default-mode backward compatibility & zero RNG drift for Blood-Pact Al
       expect(altarRoom).toBeDefined();
       if (altar !== undefined && altarRoom !== undefined) {
         expect(
-          floor.encounters.some(
+          preAltarFloor.encounters.some(
             (e) =>
               !e.resolved &&
               e.pos.x === altarRoom.center.x &&
               e.pos.y === altarRoom.center.y,
           ),
         ).toBe(true);
+        expect(
+          floor.encounters.some((e) => !e.resolved && pointInRoom(e.pos, altarRoom)),
+        ).toBe(false);
         for (const enc of floor.encounters) {
           if (!enc.resolved) {
             expect(manhattan(altar.pos, enc.pos)).toBeGreaterThanOrEqual(2);
@@ -598,11 +685,19 @@ describe('default-mode backward compatibility & zero RNG drift for Blood-Pact Al
   it('avoids manhattan === 1 encounter ambush when room.center is free by shifting off-center or choosing an encounter-spaced non-doorway room', () => {
     // 1. Sole eligible normal room has room.center FREE while an unresolved encounter
     // sits at manhattan === 1 from room.center: Step 9.5 must NOT take a centerFree
-    // fast path into a point-blank ambush; it must shift to a manhattan >= 2 non-doorway tile.
+    // fast path into a point-blank ambush; it must shift to a manhattan >= 2 non-doorway tile
+    // and evict resident wild encounters from the upgraded altar room.
     for (const [seed, floorIndex, useFloorProfile] of [
       [166316, 2, false],
       [744403, 5, true],
     ] as const) {
+      const preAltarFloor = generateDungeonFloor(createTestRng(seed), {
+        floorIndex,
+        useFloorProfile,
+        includeSanctuary: true,
+        includeVault: true,
+        includeTraps: true,
+      });
       const floor = generateDungeonFloor(createTestRng(seed), {
         floorIndex,
         useFloorProfile,
@@ -622,9 +717,9 @@ describe('default-mode backward compatibility & zero RNG drift for Blood-Pact Al
       const altarRoom = floor.rooms.find((r) => r.kind === 'altar');
       expect(altarRoom).toBeDefined();
       if (altar !== undefined && altarRoom !== undefined) {
-        // Non-vacuous proof that room.center is unoccupied and orthogonally adjacent to an encounter
+        // Non-vacuous proof that room.center was unoccupied and orthogonally adjacent to an encounter
         expect(
-          floor.encounters.some(
+          preAltarFloor.encounters.some(
             (e) =>
               !e.resolved &&
               e.pos.x === altarRoom.center.x &&
@@ -632,10 +727,13 @@ describe('default-mode backward compatibility & zero RNG drift for Blood-Pact Al
           ),
         ).toBe(false);
         expect(
-          floor.encounters.some(
+          preAltarFloor.encounters.some(
             (e) => !e.resolved && manhattan(altarRoom.center, e.pos) === 1,
           ),
         ).toBe(true);
+        expect(
+          floor.encounters.some((e) => !e.resolved && pointInRoom(e.pos, altarRoom)),
+        ).toBe(false);
 
         // Placed altar must shift off room.center to a safe non-doorway tile
         expect(
@@ -702,6 +800,13 @@ describe('default-mode backward compatibility & zero RNG drift for Blood-Pact Al
     // On seed 4477, sole eligible room #4 has room.center FREE & nonDoorway=true yet at
     // manhattan === 1 from encounters, while its only encDist >= 2 tiles touch corridors.
     // Step 9.5 must pick an encDist >= 2 tile rather than the manhattan-1 room.center.
+    const preSafeBeatsDoorwayFloor = generateDungeonFloor(createTestRng(4477), {
+      width: 18,
+      height: 14,
+      targetRooms: 6,
+      floorIndex: 3,
+      useFloorProfile: false,
+    });
     const safeBeatsDoorwayFloor = generateDungeonFloor(createTestRng(4477), {
       width: 18,
       height: 14,
@@ -716,10 +821,10 @@ describe('default-mode backward compatibility & zero RNG drift for Blood-Pact Al
     expect(altar4477).toBeDefined();
     expect(room4477).toBeDefined();
     if (altar4477 !== undefined && room4477 !== undefined) {
-      // Non-vacuous proof: room.center is free and non-doorway, yet encounter-adjacent (manhattan === 1),
-      // and no encounter-safe non-doorway tile exists anywhere on the floor.
+      // Non-vacuous proof: before Step 9.5 eviction, room.center was free and non-doorway, yet
+      // encounter-adjacent (manhattan === 1), and no encounter-safe non-doorway tile existed.
       expect(
-        safeBeatsDoorwayFloor.encounters.some(
+        preSafeBeatsDoorwayFloor.encounters.some(
           (e) =>
             !e.resolved &&
             e.pos.x === room4477.center.x &&
@@ -728,15 +833,20 @@ describe('default-mode backward compatibility & zero RNG drift for Blood-Pact Al
       ).toBe(false);
       expect(isAdjacentToCorridorTile(safeBeatsDoorwayFloor, room4477.center)).toBe(false);
       expect(
-        minUnresolvedEncounterManhattan(safeBeatsDoorwayFloor, room4477.center),
+        minUnresolvedEncounterManhattan(preSafeBeatsDoorwayFloor, room4477.center),
       ).toBe(1);
-      const tileInfo = inspectEligibleAltarTiles(safeBeatsDoorwayFloor);
-      expect(tileInfo.hasSafeTile).toBe(true);
-      expect(tileInfo.hasSafeNonDoorwayTile).toBe(false);
+      const preTileInfo = inspectEligibleAltarTiles(preSafeBeatsDoorwayFloor);
+      expect(preTileInfo.hasSafeTile).toBe(true);
+      expect(preTileInfo.hasSafeNonDoorwayTile).toBe(false);
 
-      // Placed altar must shift off room.center to a manhattan >= 2 tile
+      // Placed altar must shift off room.center to a manhattan >= 2 tile and evict resident encounters
       expect(altar4477.pos).not.toEqual(room4477.center);
       expect(minUnresolvedEncounterManhattan(safeBeatsDoorwayFloor, altar4477.pos)).toBeGreaterThanOrEqual(2);
+      expect(
+        safeBeatsDoorwayFloor.encounters.some(
+          (e) => !e.resolved && pointInRoom(e.pos, room4477),
+        ),
+      ).toBe(false);
     }
 
     // 2. Cross-room nonDoorway strictly outranks targetDistDiff in altarCandidates.sort:
@@ -908,6 +1018,10 @@ describe('default-mode backward compatibility & zero RNG drift for Blood-Pact Al
     ] as const;
 
     for (const c of allOccupiedFallbacks) {
+      const preAltar = generateDungeonFloor(createTestRng(c.seed), {
+        ...c.opts,
+        includeAltar: false,
+      });
       const floor = generateDungeonFloor(createTestRng(c.seed), c.opts);
       expect(
         validateDungeonFloor(
@@ -916,19 +1030,25 @@ describe('default-mode backward compatibility & zero RNG drift for Blood-Pact Al
         ).ok,
         c.label,
       ).toBe(true);
-      const tileInfo = inspectEligibleAltarTiles(floor);
-      expect(tileInfo.hasCleanSafeRoom, c.label).toBe(false);
-      expect(tileInfo.hasSafeNonDoorwayTile, c.label).toBe(true);
+      const preTileInfo = inspectEligibleAltarTiles(preAltar);
+      expect(preTileInfo.hasCleanSafeRoom, c.label).toBe(false);
+      expect(preTileInfo.hasSafeNonDoorwayTile, c.label).toBe(true);
 
       const altar = floor.altars?.[0];
       const altarRoom = floor.rooms.find((r) => r.kind === 'altar');
       expect(altar, c.label).toBeDefined();
       expect(altarRoom, c.label).toBeDefined();
       if (altar !== undefined && altarRoom !== undefined) {
+        // Before Step 9.5 eviction, altarRoom held an encounter; after Step 9.5 eviction,
+        // the resident wild encounter is safely relocated out of altarRoom (0 co-located residents).
+        expect(
+          preAltar.encounters.some((e) => !e.resolved && pointInRoom(e.pos, altarRoom)),
+          c.label,
+        ).toBe(true);
         expect(
           floor.encounters.some((e) => !e.resolved && pointInRoom(e.pos, altarRoom)),
           c.label,
-        ).toBe(true);
+        ).toBe(false);
         expect(
           minUnresolvedEncounterManhattan(floor, altar.pos),
           c.label,
