@@ -2109,13 +2109,19 @@ describe('Round 10 + Audit R9 Regression Guards (11-Mode Default, Probe Integrit
     expect(planEmpty.simInput.type).not.toBe('choose_reward');
     expect(verifyDomMatchesShadow({ ...domDisabled, shrineOpen: false }, emptyOfferState)).toEqual([]);
 
-    // Positive control: battleRewardMode: true with valid relicIds DOES dispatch choose_reward!
+    // Positive control: battleRewardMode: true with valid relicIds DOES dispatch choose_reward
+    // and verifyDomMatchesShadow flags missing shrine modal!
     const validRewardState: RunState = {
       ...staleRewardState,
       battleRewardMode: true,
     };
     const planValid = decideExploreAction(validRewardState, { stepsOnFloor: 0, battlesOnFloor: 0 });
     expect(planValid.simInput.type).toBe('choose_reward');
+    expect(
+      verifyDomMatchesShadow({ ...domDisabled, shrineOpen: false }, validRewardState).some((e) =>
+        e.includes('shrine modal mismatch'),
+      ),
+    ).toBe(true);
   });
 
   it('Post-c156017 Audit QA-2 [P1]: chooseBestShrineOptionIndex honors triggerStatusId, skill-level elementFilter, scaled add_damage_bp, and modify_echo_ratio_bp on 108 relics', () => {
@@ -2336,6 +2342,26 @@ describe('Round 10 + Audit R9 Regression Guards (11-Mode Default, Probe Integrit
       ),
     ).toBe(true);
 
+    // Non-boss `allowEvade: false` (5F R60-C) MUST also disable `.nc-battle-action-btn--flee` in real mountHud!
+    hud.update(projectRunStateToViewModel(noEvadeBattle, { content: CONTENT_PACK }));
+    const domNoEvade = mountedEnv.readDom();
+    expect(domNoEvade.battleFleeDisabled).toBe(true);
+    expect(verifyDomMatchesShadow(domNoEvade, noEvadeBattle)).toEqual([]);
+    expect(
+      verifyDomMatchesShadow({ ...domNoEvade, battleFleeDisabled: false }, noEvadeBattle).some((e) =>
+        e.includes('flee'),
+      ),
+    ).toBe(true);
+
+    const eliteTrialBattle: RunState = {
+      ...noEvadeBattle,
+      battle: { ...noEvadeBattle.battle!, isBoss: false, allowEvade: true, eliteTrialId: 'trial_f1_0' },
+    };
+    hud.update(projectRunStateToViewModel(eliteTrialBattle, { content: CONTENT_PACK }));
+    const domTrial = mountedEnv.readDom();
+    expect(domTrial.battleFleeDisabled).toBe(true);
+    expect(verifyDomMatchesShadow(domTrial, eliteTrialBattle)).toEqual([]);
+
     const fleeableBattle: RunState = {
       ...noEvadeBattle,
       battle: { ...noEvadeBattle.battle!, isBoss: false, allowEvade: true },
@@ -2344,5 +2370,10 @@ describe('Round 10 + Audit R9 Regression Guards (11-Mode Default, Probe Integrit
     const domFleeable = mountedEnv.readDom();
     expect(domFleeable.battleFleeDisabled).toBe(false);
     expect(verifyDomMatchesShadow(domFleeable, fleeableBattle)).toEqual([]);
+    expect(
+      verifyDomMatchesShadow({ ...domFleeable, battleFleeDisabled: true }, fleeableBattle).some((e) =>
+        e.includes('flee'),
+      ),
+    ).toBe(true);
   });
 });

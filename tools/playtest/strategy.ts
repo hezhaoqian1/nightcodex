@@ -3838,18 +3838,15 @@ export function verifyDomMatchesShadow(
         }
       }
       if (dom.battleFleeDisabled !== undefined && dom.battleFleeDisabled !== null) {
-        // Boss and Elite Trial fights MUST always disable `.nc-battle-action-btn--flee`;
-        // fleeable encounters (`allowEvade !== false` and non-boss/non-trial) MUST keep it enabled.
-        // (`allowEvade === false` on non-boss encounters is tracked separately for `@mon-ui` R45-4.)
-        if (shadow.battle.isBoss || shadow.battle.eliteTrialId !== undefined) {
-          if (dom.battleFleeDisabled !== true) {
-            errors.push(
-              `${prefix}battle flee button mismatch: DOM disabled=${String(dom.battleFleeDisabled)} vs expected true (boss/eliteTrial)`,
-            );
-          }
-        } else if (shadow.battle.allowEvade !== false && dom.battleFleeDisabled !== false) {
+        // Boss, Elite Trial, and non-boss `allowEvade === false` (5F R60-C) fights MUST disable `.nc-battle-action-btn--flee`;
+        // fleeable encounters MUST keep it enabled.
+        const expectFleeDisabled =
+          shadow.battle.isBoss ||
+          shadow.battle.eliteTrialId !== undefined ||
+          shadow.battle.allowEvade === false;
+        if (dom.battleFleeDisabled !== expectFleeDisabled) {
           errors.push(
-            `${prefix}battle flee button mismatch: DOM disabled=${String(dom.battleFleeDisabled)} vs expected false (fleeable encounter)`,
+            `${prefix}battle flee button mismatch: DOM disabled=${String(dom.battleFleeDisabled)} vs expected ${String(expectFleeDisabled)}`,
           );
         }
       }
