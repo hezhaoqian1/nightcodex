@@ -2489,8 +2489,31 @@ export class ExploreScene extends Phaser.Scene {
   private pactReplacedMemberName: string | null = null;
   private pactConditionBlockedBinding: BindingTelemetryView | null = null;
   private pactConditionBlockedTargetUid: string | null = null;
-  private pactCodexRetryHintActive = false;
-  private pactCodexFailedNoAttemptsLeft = false;
+  private pactFailedWhisperMode: 'none' | 'codex_retry' | 'exhausted' | 'failed' = 'none';
+
+  private get pactCodexRetryHintActive(): boolean {
+    return this.pactFailedWhisperMode === 'codex_retry';
+  }
+
+  private set pactCodexRetryHintActive(active: boolean) {
+    if (active) {
+      this.pactFailedWhisperMode = 'codex_retry';
+    } else if (this.pactFailedWhisperMode === 'codex_retry') {
+      this.pactFailedWhisperMode = 'none';
+    }
+  }
+
+  private get pactCodexFailedNoAttemptsLeft(): boolean {
+    return this.pactFailedWhisperMode === 'exhausted';
+  }
+
+  private set pactCodexFailedNoAttemptsLeft(active: boolean) {
+    if (active) {
+      this.pactFailedWhisperMode = 'exhausted';
+    } else if (this.pactFailedWhisperMode === 'exhausted') {
+      this.pactFailedWhisperMode = 'none';
+    }
+  }
   private exploreLeadSwapWhisper: string | null = null;
   private readonly foeTrailHpByUid = new Map<string, number>();
   private battleOutroView: BattleView | null = null;
@@ -5101,13 +5124,10 @@ export class ExploreScene extends Phaser.Scene {
         sanitizedSnapshotWhisper,
         pactBlockedBindingForWhisper,
       );
-    } else if (
-      snapshot.phase === 'battle' &&
-      (this.pactCodexRetryHintActive || this.pactCodexFailedNoAttemptsLeft)
-    ) {
+    } else if (snapshot.phase === 'battle' && this.pactFailedWhisperMode !== 'none') {
       const trimmedWhisper =
         typeof sanitizedSnapshotWhisper === 'string' ? sanitizedSnapshotWhisper.trim() : '';
-      if (this.pactCodexRetryHintActive) {
+      if (this.pactFailedWhisperMode === 'codex_retry') {
         if (trimmedWhisper.includes('结契未果')) {
           latestEventLine = trimmedWhisper.includes('Shift+P')
             ? sanitizedSnapshotWhisper
@@ -5121,16 +5141,28 @@ export class ExploreScene extends Phaser.Scene {
         } else {
           latestEventLine = '结契未果 · 按 [Shift+P] 可直接仅入谱再试';
         }
+      } else if (this.pactFailedWhisperMode === 'exhausted') {
+        if (trimmedWhisper.includes('结契未果')) {
+          latestEventLine = sanitizedSnapshotWhisper;
+        } else if (trimmedWhisper.length > 0) {
+          const tickMatch = /^(#\d+\s+)(.+)$/.exec(trimmedWhisper);
+          latestEventLine =
+            tickMatch !== null
+              ? `${tickMatch[1]}结契未果（次数已尽）· ${tickMatch[2]}`
+              : `结契未果（次数已尽）· ${trimmedWhisper}`;
+        } else {
+          latestEventLine = '结契未果（次数已尽）';
+        }
       } else if (trimmedWhisper.includes('结契未果')) {
         latestEventLine = sanitizedSnapshotWhisper;
       } else if (trimmedWhisper.length > 0) {
         const tickMatch = /^(#\d+\s+)(.+)$/.exec(trimmedWhisper);
         latestEventLine =
           tickMatch !== null
-            ? `${tickMatch[1]}结契未果（次数已尽）· ${tickMatch[2]}`
-            : `结契未果（次数已尽）· ${trimmedWhisper}`;
+            ? `${tickMatch[1]}结契未果 · ${tickMatch[2]}`
+            : `结契未果 · ${trimmedWhisper}`;
       } else {
-        latestEventLine = '结契未果（次数已尽）';
+        latestEventLine = '结契未果';
       }
     } else if (
       this.pactReplacedMemberName !== null &&
@@ -5531,8 +5563,7 @@ export class ExploreScene extends Phaser.Scene {
     if (this.currentVm.phase !== 'battle') {
       this.pactConditionBlockedBinding = null;
       this.pactConditionBlockedTargetUid = null;
-      this.pactCodexRetryHintActive = false;
-      this.pactCodexFailedNoAttemptsLeft = false;
+      this.pactFailedWhisperMode = 'none';
     }
     const nextFloorTheme =
       this.runState?.floorThemeMode === true ? this.runState.floorTheme : undefined;
@@ -6108,8 +6139,7 @@ export class ExploreScene extends Phaser.Scene {
     this.pactReplacedMemberName = null;
     this.pactConditionBlockedBinding = null;
     this.pactConditionBlockedTargetUid = null;
-    this.pactCodexRetryHintActive = false;
-    this.pactCodexFailedNoAttemptsLeft = false;
+    this.pactFailedWhisperMode = 'none';
     this.exploreLeadSwapWhisper = null;
     this.activeBattleEncounterId = null;
     this.lastEncounterInitiatedBy = null;
@@ -7479,8 +7509,7 @@ export class ExploreScene extends Phaser.Scene {
     this.pactReplacedMemberName = null;
     this.pactConditionBlockedBinding = null;
     this.pactConditionBlockedTargetUid = null;
-    this.pactCodexRetryHintActive = false;
-    this.pactCodexFailedNoAttemptsLeft = false;
+    this.pactFailedWhisperMode = 'none';
     this.exploreLeadSwapWhisper = null;
     if (
       nextState.phase === 'battle' &&
@@ -7523,7 +7552,6 @@ export class ExploreScene extends Phaser.Scene {
     }
     if (
       input.type === 'attempt_pact' &&
-      input.replaceSlotIndex === -1 &&
       nextState.phase === 'battle' &&
       nextState.battle !== null &&
       nextState.lastEvents.some(
@@ -7533,13 +7561,15 @@ export class ExploreScene extends Phaser.Scene {
       const validNextPartyCount = Array.isArray(nextState.party.members)
         ? nextState.party.members.filter((m) => m != null).length
         : 0;
-      if (
-        nextState.battle.pactAttempts < nextState.battle.maxPactAttempts &&
+      if (nextState.battle.pactAttempts >= nextState.battle.maxPactAttempts) {
+        this.pactFailedWhisperMode = 'exhausted';
+      } else if (
+        input.replaceSlotIndex === -1 &&
         validNextPartyCount >= nextState.party.maxSize
       ) {
-        this.pactCodexRetryHintActive = true;
-      } else if (nextState.battle.pactAttempts >= nextState.battle.maxPactAttempts) {
-        this.pactCodexFailedNoAttemptsLeft = true;
+        this.pactFailedWhisperMode = 'codex_retry';
+      } else {
+        this.pactFailedWhisperMode = 'failed';
       }
     }
     if (
@@ -14870,8 +14900,7 @@ export class ExploreScene extends Phaser.Scene {
     this.pactReplacedMemberName = null;
     this.pactConditionBlockedBinding = null;
     this.pactConditionBlockedTargetUid = null;
-    this.pactCodexRetryHintActive = false;
-    this.pactCodexFailedNoAttemptsLeft = false;
+    this.pactFailedWhisperMode = 'none';
     this.exploreLeadSwapWhisper = null;
     if (this.reducedMotionMql !== null) {
       const mql = this.reducedMotionMql;
