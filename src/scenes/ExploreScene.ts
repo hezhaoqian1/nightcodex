@@ -768,6 +768,31 @@ const FONT_SANS_12_MED = `500 12px ${FONT_SANS}`;
 const FONT_SANS_12_BOLD = `700 12px ${FONT_SANS}`;
 const FONT_SERIF_14_BOLD = `700 14px ${FONT_SERIF}`;
 const FONT_SERIF_22_BOLD = `700 22px ${FONT_SERIF}`;
+
+interface FontWarmupEntry {
+  readonly font: string;
+  readonly glyphs: string;
+  readonly stroke: boolean;
+}
+
+const WARMUP_HUD_SAMPLE_TEXT =
+  '追击镇守气血虚弱敌意预计攻目标主选未知异兽金木水火土行领队遭按换切首发平势后第回合速护盾结契已退场破克制%▲阻▼暴闪避蚀印鸣烬余响易伤封能越排满◎▶›×↓·';
+const WARMUP_MONO_GLYPHS = '0123456789/+-%·×↓[]JKP';
+const WARMUP_CALLOUT_NUM_GLYPHS = '0123456789+-克▲阻▼暴击破盾闪避回声护换阵结契入谱';
+const WARMUP_SERIF_14_GLYPHS = '蚀印鸣烬余响易伤封能虚弱破盾克▲阻▼+-';
+const WARMUP_FONT_TABLE: readonly FontWarmupEntry[] = [
+  { font: FONT_MONO_12, glyphs: WARMUP_MONO_GLYPHS, stroke: false },
+  { font: FONT_SANS_12_BOLD, glyphs: WARMUP_HUD_SAMPLE_TEXT, stroke: false },
+  { font: `600 13px ${FONT_SANS}`, glyphs: '追击镇守气血护盾结契破克制主选目标预计攻', stroke: false },
+  { font: `700 14px ${FONT_SANS}`, glyphs: '气血护盾虚弱敌意破克制易伤封能领队首发平势', stroke: false },
+  { font: FONT_SERIF_14_BOLD, glyphs: WARMUP_SERIF_14_GLYPHS, stroke: true },
+  { font: `700 16px ${FONT_SANS}`, glyphs: '追击镇守护盾破克制暴换阵结契入谱', stroke: false },
+  { font: `700 18px ${FONT_MONO}`, glyphs: WARMUP_MONO_GLYPHS, stroke: false },
+  { font: `700 20px ${FONT_CALLOUT_NUM}`, glyphs: WARMUP_CALLOUT_NUM_GLYPHS, stroke: true },
+  { font: FONT_SERIF_22_BOLD, glyphs: '追击镇守破盾克制暴结契入谱', stroke: false },
+  { font: `700 26px ${FONT_CALLOUT_NUM}`, glyphs: WARMUP_CALLOUT_NUM_GLYPHS, stroke: true },
+  { font: `700 30px ${FONT_CALLOUT_NUM}`, glyphs: WARMUP_CALLOUT_NUM_GLYPHS, stroke: true },
+];
 const ALLY_KEY_LABELS = ['[1]', '[2]', '[3]'] as const;
 const ALLY_FAINT_KEY_LABELS = ['[1] ✕', '[2] ✕', '[3] ✕'] as const;
 const ALLY_KEY_BADGE_FILL = 'rgba(14, 20, 34, 0.92)';
@@ -4074,32 +4099,25 @@ export class ExploreScene extends Phaser.Scene {
             drawCreature(wCtx, allClanSpecs[i]!, 140 + i * 110, 310, 42, 0.25);
           }
 
-          const sampleText =
-            '追击镇守气血虚弱敌意预计攻击目标主选未知异兽金木水火土行领队敌遭按换切首发平势后第回合速护盾结契已退场破盾克制0123456789%▲阻▼暴闪避蚀印鸣烬余响易伤封能越排满◎▶›×↓·';
-          const fonts = [
-            FONT_MONO_12,
-            FONT_SANS_12_BOLD,
-            `600 13px ${FONT_SANS}`,
-            `700 14px ${FONT_SANS}`,
-            FONT_SERIF_14_BOLD,
-            `700 16px ${FONT_SANS}`,
-            `700 18px ${FONT_MONO}`,
-            `700 20px ${FONT_CALLOUT_NUM}`,
-            FONT_SERIF_22_BOLD,
-            `700 26px ${FONT_CALLOUT_NUM}`,
-            `700 30px ${FONT_CALLOUT_NUM}`,
-          ];
           wCtx.fillStyle = PALETTE.textPrimary;
           wCtx.strokeStyle = PALETTE.inkDeep;
           wCtx.lineWidth = 2;
           const glyphChunkSize = 18;
-          for (let i = 0; i < fonts.length; i += 1) {
-            wCtx.font = fonts[i]!;
-            wCtx.measureText(sampleText);
+          for (let i = 0; i < WARMUP_FONT_TABLE.length; i += 1) {
+            const entry = WARMUP_FONT_TABLE[i]!;
+            wCtx.font = entry.font;
+            wCtx.measureText(
+              !entry.stroke && entry.font.includes(FONT_SANS)
+                ? WARMUP_HUD_SAMPLE_TEXT
+                : entry.glyphs,
+            );
             const rowY = 34 + i * 34;
-            for (let offset = 0; offset < sampleText.length; offset += glyphChunkSize) {
-              const chunk = sampleText.slice(offset, offset + glyphChunkSize);
-              wCtx.strokeText(chunk, 20, rowY);
+            const glyphs = entry.glyphs;
+            for (let offset = 0; offset < glyphs.length; offset += glyphChunkSize) {
+              const chunk = glyphs.slice(offset, offset + glyphChunkSize);
+              if (entry.stroke) {
+                wCtx.strokeText(chunk, 20, rowY);
+              }
               wCtx.fillText(chunk, 20, rowY);
             }
           }
