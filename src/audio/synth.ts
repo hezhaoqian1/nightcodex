@@ -126,6 +126,7 @@ export const AUDIO_GAIN_DEFAULTS = {
 export interface AudioEngineOptions {
   readonly masterVolume?: number;
   readonly muted?: boolean;
+  readonly reducedStimulus?: boolean;
   readonly createContext?: () => AudioContext | null;
 }
 
@@ -404,6 +405,27 @@ const ELEMENT_FILTER_BIAS: Readonly<Record<ElementId, number>> = {
   fire: 1.07,
   earth: 0.89,
 };
+
+/**
+ * Stage-2 tactical `unit-swap` jade-stone landing chime pitches in D minor pentatonic:
+ * `earth` lowest/most grounded (D4) < `water` (F4) < `wood` (G4) < `fire` (A4) < `metal` crispest/highest (D5).
+ */
+const UNIT_SWAP_LANDING_PITCH_HZ: Readonly<Record<ElementId, number>> = Object.freeze({
+  earth: PENTATONIC_D_HZ.D4,
+  water: PENTATONIC_D_HZ.F4,
+  wood: PENTATONIC_D_HZ.G4,
+  fire: PENTATONIC_D_HZ.A4,
+  metal: PENTATONIC_D_HZ.D5,
+});
+
+/** Crisp high-Q jade/stone landing tick bandpass center frequencies (Hz) by element. */
+const UNIT_SWAP_TICK_FREQ_HZ: Readonly<Record<ElementId, number>> = Object.freeze({
+  earth: 1520,
+  water: 1960,
+  wood: 2240,
+  fire: 2560,
+  metal: 3180,
+});
 
 interface AudioContextConstructorHost {
   readonly AudioContext?: new () => AudioContext;
@@ -750,6 +772,7 @@ export class NightcodexAudio {
   private disposed = false;
   private hasObservedRunning = false;
   private muted: boolean;
+  private reducedStimulus: boolean;
   private masterVolume: number;
 
   private readonly lastCueTime = new Map<SfxCueId, ThrottleStamp[]>();
@@ -786,6 +809,7 @@ export class NightcodexAudio {
         ? clampUnit(initialVol)
         : AUDIO_GAIN_DEFAULTS.master;
     this.muted = Boolean(options?.muted ?? false);
+    this.reducedStimulus = Boolean(options?.reducedStimulus ?? false);
   }
 
   /**
@@ -884,6 +908,14 @@ export class NightcodexAudio {
     return this.masterVolume;
   }
 
+  public setReducedStimulus(enabled: boolean): void {
+    this.reducedStimulus = Boolean(enabled);
+  }
+
+  public isReducedStimulus(): boolean {
+    return this.reducedStimulus;
+  }
+
   /**
    * Plays a procedural SFX cue through the `sfxGain -> masterGain -> compressor -> destination` chain.
    * Returns `false` if locked, disposed, muted, or throttled.
@@ -894,6 +926,7 @@ export class NightcodexAudio {
       readonly element?: ElementId;
       readonly variant?: 'focus' | 'confirm';
       readonly delaySec?: number;
+      readonly reducedStimulus?: boolean;
     },
   ): boolean {
     if (!this.isUnlocked() || this.muted || this.ctx === null || this.sfxGain === null) {
@@ -924,6 +957,7 @@ export class NightcodexAudio {
 
     const element = options?.element;
     const variant = options?.variant ?? 'focus';
+    const effectiveReducedStimulus = options?.reducedStimulus ?? this.reducedStimulus;
     const stackPlan = this.planCueAntiStack(cue, scheduledSec, nowCtx, element);
     if (!stackPlan.allowed) {
       return false;
@@ -998,6 +1032,8 @@ export class NightcodexAudio {
             effectiveSec,
             stackPlan.gainScale,
             stackPlan.detuneRatio,
+            element,
+            effectiveReducedStimulus,
           );
           break;
         case 'unit-defeat':
@@ -3087,58 +3123,144 @@ export class NightcodexAudio {
     });
   }
 
-  /** 9. `unit-swap`: whisper-light silk sweep (BP 320→920Hz) + subtle bamboo chime (G4 392Hz), peak ~0.07 */
+  /**
+   * 9. `unit-swap`: crisp two-stage tactical cue (total span 120ms <= 180ms, combined peak <= 0.11 <= 0.26):
+   * - Stage 1 (`t + 0ms`, ~75ms): restrained bandpass cloth/air whoosh (peak <= 0.036) + rising jade slide (`G4`).
+   * - Stage 2 (`t + 55ms`, 65ms): grounded tactile jade-stone landing (`triangle` chime + crisp high-Q tick,
+   *   subtly pitch-tinted across the 5 WuXing elements; softened & tick-free under `reducedStimulus`).
+   */
   private playUnitSwap(
     ctx: AudioContext,
     dest: GainNode,
     t: number,
     gainScale = 1.0,
     detuneRatio = 1.0,
+    element?: ElementId,
+    reducedStimulus = false,
   ): void {
+    const validElement = isValidElementId(element) ? element : undefined;
+    const filterBias = getElementFilterMultiplier(validElement);
+    const calmScale = reducedStimulus ? 0.62 : 1.0;
+
     this.runTrackedVoice((sources, nodes) => {
+      // Stage 1a: quick restrained bandpass cloth/air whoosh (t + 0ms, ~75ms envelope)
       if (this.pinkNoiseBuffer !== null) {
-        const { source, offset } = this.createNoiseSource(ctx, this.pinkNoiseBuffer, 0.15);
+        const { source, offset } = this.createNoiseSource(ctx, this.pinkNoiseBuffer, 0.08);
         sources.push(source);
         const bp = ctx.createBiquadFilter();
         nodes.push(bp);
         bp.type = 'bandpass';
-        bp.Q.value = 2.0;
-        bp.frequency.value = 320;
-        setParamValue(bp.frequency, 320, t);
-        expRampParam(bp.frequency, 920, t + 0.14);
+        bp.Q.value = reducedStimulus ? 1.6 : 2.2;
+        const sweepStartHz = Math.round(320 * filterBias);
+        const sweepEndHz = Math.round(980 * filterBias);
+        bp.frequency.value = sweepStartHz;
+        setParamValue(bp.frequency, sweepStartHz, t);
+        expRampParam(bp.frequency, sweepEndHz, t + 0.072);
 
         const sweepGain = ctx.createGain();
         nodes.push(sweepGain);
         sweepGain.gain.value = MIN_EXP_GAIN;
         setParamValue(sweepGain.gain, MIN_EXP_GAIN, t);
-        linearRampParam(sweepGain.gain, 0.036 * gainScale, t + 0.035);
-        expRampParam(sweepGain.gain, MIN_EXP_GAIN, t + 0.142);
+        linearRampParam(sweepGain.gain, 0.036 * gainScale * calmScale, t + 0.022);
+        expRampParam(sweepGain.gain, MIN_EXP_GAIN, t + 0.075);
 
         source.connect(bp);
         bp.connect(sweepGain);
         sweepGain.connect(dest);
-        source.start(t, offset, 0.15);
+        source.start(t, offset, 0.08);
       }
 
-      const tChime = t + 0.028;
-      const chime = ctx.createOscillator();
-      sources.push(chime);
-      chime.type = 'sine';
-      const chimeFreq = PENTATONIC_D_HZ.G4 * detuneRatio;
-      chime.frequency.value = chimeFreq;
-      setParamValue(chime.frequency, chimeFreq, tChime);
+      // Stage 1b: rising wood/jade slide bridge (t + 28ms -> t + 80ms)
+      const tSlide = t + 0.028;
+      const slideOsc = ctx.createOscillator();
+      sources.push(slideOsc);
+      slideOsc.type = 'sine';
+      const slideStartHz = PENTATONIC_D_HZ.G4 * detuneRatio;
+      const slideGlideRatio =
+        validElement === 'earth' ? 0.94 : validElement === 'metal' ? 1.12 : 1.06;
+      const slideEndHz = slideStartHz * slideGlideRatio;
+      slideOsc.frequency.value = slideStartHz;
+      setParamValue(slideOsc.frequency, slideStartHz, tSlide);
+      expRampParam(slideOsc.frequency, slideEndHz, tSlide + 0.044);
 
-      const chimeGain = ctx.createGain();
-      nodes.push(chimeGain);
-      chimeGain.gain.value = MIN_EXP_GAIN;
-      setParamValue(chimeGain.gain, MIN_EXP_GAIN, tChime);
-      linearRampParam(chimeGain.gain, 0.042 * gainScale, tChime + 0.004);
-      expRampParam(chimeGain.gain, MIN_EXP_GAIN, tChime + 0.124);
+      const slideGain = ctx.createGain();
+      nodes.push(slideGain);
+      slideGain.gain.value = MIN_EXP_GAIN;
+      setParamValue(slideGain.gain, MIN_EXP_GAIN, tSlide);
+      linearRampParam(slideGain.gain, 0.042 * gainScale * calmScale, tSlide + 0.005);
+      expRampParam(slideGain.gain, MIN_EXP_GAIN, tSlide + 0.047);
 
-      chime.connect(chimeGain);
-      chimeGain.connect(dest);
-      chime.start(tChime);
-      chime.stop(tChime + 0.13);
+      slideOsc.connect(slideGain);
+      slideGain.connect(dest);
+      slideOsc.start(tSlide);
+      slideOsc.stop(tSlide + 0.052);
+
+      // Stage 2a: grounded tactile jade-stone landing triangle chime (t + 55ms, 65ms duration)
+      const tLand = t + 0.055;
+      const landBaseHz =
+        validElement !== undefined ? UNIT_SWAP_LANDING_PITCH_HZ[validElement] : PENTATONIC_D_HZ.A4;
+      const landFreq = landBaseHz * detuneRatio;
+
+      const landOsc = ctx.createOscillator();
+      sources.push(landOsc);
+      landOsc.type = 'triangle';
+      landOsc.frequency.value = landFreq;
+      setParamValue(landOsc.frequency, landFreq, tLand);
+      expRampParam(landOsc.frequency, landFreq * 0.992, tLand + 0.058);
+
+      const landLp = ctx.createBiquadFilter();
+      nodes.push(landLp);
+      landLp.type = 'lowpass';
+      landLp.Q.value = 1.0;
+      const landCutoff = Math.min(
+        3400,
+        Math.round((reducedStimulus ? 1450 : 2150) * filterBias),
+      );
+      landLp.frequency.value = landCutoff;
+      setParamValue(landLp.frequency, landCutoff, tLand);
+
+      const landGain = ctx.createGain();
+      nodes.push(landGain);
+      landGain.gain.value = MIN_EXP_GAIN;
+      setParamValue(landGain.gain, MIN_EXP_GAIN, tLand);
+      linearRampParam(landGain.gain, 0.04 * gainScale * calmScale, tLand + 0.004);
+      expRampParam(landGain.gain, MIN_EXP_GAIN, tLand + 0.062);
+
+      landOsc.connect(landLp);
+      landLp.connect(landGain);
+      landGain.connect(dest);
+      landOsc.start(tLand);
+      landOsc.stop(tLand + 0.065);
+
+      // Stage 2b: crisp high-Q jade/stone landing tick (omitted in reducedStimulus calm mode)
+      if (!reducedStimulus && this.whiteNoiseBuffer !== null) {
+        const { source: tickSrc, offset: tickOffset } = this.createNoiseSource(
+          ctx,
+          this.whiteNoiseBuffer,
+          0.03,
+        );
+        sources.push(tickSrc);
+        const tickBp = ctx.createBiquadFilter();
+        nodes.push(tickBp);
+        tickBp.type = 'bandpass';
+        tickBp.Q.value = 6.5;
+        const tickFreq =
+          (validElement !== undefined ? UNIT_SWAP_TICK_FREQ_HZ[validElement] : 2240) * detuneRatio;
+        tickBp.frequency.value = tickFreq;
+        setParamValue(tickBp.frequency, tickFreq, tLand);
+
+        const tickGain = ctx.createGain();
+        nodes.push(tickGain);
+        tickGain.gain.value = MIN_EXP_GAIN;
+        setParamValue(tickGain.gain, MIN_EXP_GAIN, tLand);
+        linearRampParam(tickGain.gain, 0.032 * gainScale, tLand + 0.002);
+        expRampParam(tickGain.gain, MIN_EXP_GAIN, tLand + 0.025);
+
+        tickSrc.connect(tickBp);
+        tickBp.connect(tickGain);
+        tickGain.connect(dest);
+        tickSrc.start(tLand, tickOffset, 0.03);
+      }
     });
   }
 
