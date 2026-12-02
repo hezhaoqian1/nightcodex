@@ -1828,4 +1828,240 @@ describe('Round 10 + Audit R9 Regression Guards (11-Mode Default, Probe Integrit
     const planWithoutBossCharge = decideBattleAction(bossNoChargeState, new BattleUiMirror());
     expect(planWithoutBossCharge.reason).toBe('switch_stalemate_breaker_to_slot_2');
   });
+
+  it('Post-713198e Audit #1 [P1]: verifyDomMatchesShadow matches R58-A strict 4-mode telemetry & modal gating (sanctuary/vault/trap/altar off with POIs/pending IDs present)', () => {
+    const base = createShadowRun(42, 5);
+    const width = base.dungeon.width;
+    const height = base.dungeon.height;
+    const allExplored = new Array<boolean>(width * height).fill(true);
+    const allVisible = new Array<boolean>(width * height).fill(true);
+    const p = base.dungeon.playerPos;
+
+    const syntheticSanctuary = {
+      id: 'sanc_test_r58',
+      pos: { x: p.x, y: p.y },
+      used: false,
+    };
+    const syntheticVault = {
+      id: 'vault_test_r58',
+      pos: { x: p.x, y: p.y },
+      opened: false,
+      alertRadius: 3,
+    };
+    const syntheticTrap = {
+      id: 'trap_test_r58',
+      pos: { x: p.x, y: p.y },
+      kind: 'spike_plate' as const,
+      damagePctBp: 800,
+      triggered: false,
+      disarmed: false,
+      visible: true,
+    };
+    const syntheticAltar = {
+      id: 'altar_test_r58',
+      pos: { x: p.x, y: p.y },
+      kind: 'vitality_pact' as const,
+      hpCostPct: 20,
+      used: false,
+    };
+
+    // Case A: All 4 optional modes OFF (`false`), yet dungeon carries residual explored POIs AND stale `pending*Id`s.
+    // Real R58-A `projectRunStateToViewModel` + `mountHud` renders 0 chips and closed modals; `verifyDomMatchesShadow` MUST agree (0 mismatches).
+    const modesOffState: RunState = {
+      ...base,
+      phase: 'explore',
+      sanctuaryMode: false,
+      vaultMode: false,
+      trapMode: false,
+      altarMode: false,
+      pendingSanctuaryId: syntheticSanctuary.id,
+      pendingVaultId: syntheticVault.id,
+      pendingAltarId: syntheticAltar.id,
+      dungeon: {
+        ...base.dungeon,
+        explored: allExplored,
+        visible: allVisible,
+        sanctuaries: [syntheticSanctuary],
+        vaults: [syntheticVault],
+        traps: [syntheticTrap],
+        altars: [syntheticAltar],
+      },
+    };
+
+    mountedEnv = installMountedUiEnv();
+    const hud = mountHud(mountedEnv.root as unknown as HTMLElement);
+    const vmOff = projectRunStateToViewModel(modesOffState, { content: CONTENT_PACK });
+    hud.update(vmOff);
+    const domOff = mountedEnv.readDom();
+    expect(vmOff.sanctuaryPrompt ?? null).toBeNull();
+    expect(vmOff.pendingVault ?? null).toBeNull();
+    expect(vmOff.altarOffer ?? null).toBeNull();
+    expect(domOff.sanctuaryOpen).toBe(false);
+    expect(domOff.vaultOpen).toBe(false);
+    expect(domOff.altarOpen).toBe(false);
+    expect(domOff.floorTelemetryVaultCount).toBe(0);
+    expect(domOff.floorTelemetryTrapCount).toBe(0);
+    expect(domOff.floorTelemetryAltarCount).toBe(0);
+    expect(verifyDomMatchesShadow(domOff, modesOffState)).toEqual([]);
+
+    // Case B: Modes ON (`true`), but pending IDs reference already-used/opened nodes -> modals MUST stay closed!
+    const staleUsedModalState: RunState = {
+      ...modesOffState,
+      sanctuaryMode: true,
+      vaultMode: true,
+      trapMode: true,
+      altarMode: true,
+      dungeon: {
+        ...modesOffState.dungeon,
+        sanctuaries: [{ ...syntheticSanctuary, used: true }],
+        vaults: [{ ...syntheticVault, opened: true }],
+        altars: [{ ...syntheticAltar, used: true }],
+      },
+    };
+    const vmStaleUsed = projectRunStateToViewModel(staleUsedModalState, { content: CONTENT_PACK });
+    hud.update(vmStaleUsed);
+    const domStaleUsed = mountedEnv.readDom();
+    expect(vmStaleUsed.sanctuaryPrompt ?? null).toBeNull();
+    expect(vmStaleUsed.pendingVault ?? null).toBeNull();
+    expect(vmStaleUsed.altarOffer ?? null).toBeNull();
+    expect(domStaleUsed.sanctuaryOpen).toBe(false);
+    expect(domStaleUsed.vaultOpen).toBe(false);
+    expect(domStaleUsed.altarOpen).toBe(false);
+    expect(verifyDomMatchesShadow(domStaleUsed, staleUsedModalState)).toEqual([]);
+
+    // Case C (positive control): Modes ON with active unused/unopened POIs -> telemetry counts = 1 and vaultPrompt projects!
+    const modesOnState: RunState = {
+      ...modesOffState,
+      sanctuaryMode: true,
+      vaultMode: true,
+      trapMode: true,
+      altarMode: true,
+      pendingSanctuaryId: undefined,
+      pendingVaultId: syntheticVault.id,
+      pendingAltarId: undefined,
+    };
+    const vmOn = projectRunStateToViewModel(modesOnState, { content: CONTENT_PACK });
+    hud.update(vmOn);
+    const domOn = mountedEnv.readDom();
+    expect(vmOn.pendingVault ?? null).not.toBeNull();
+    expect(domOn.floorTelemetryVaultCount).toBe(1);
+    expect(domOn.floorTelemetryTrapCount).toBe(1);
+    expect(domOn.floorTelemetryAltarCount).toBe(1);
+    expect(
+      verifyDomMatchesShadow(
+        { ...domOn, vaultOpen: (vmOn.pendingVault ?? null) !== null, vaultOptionCount: 2, whisperBarVisible: false },
+        modesOnState,
+      ),
+    ).toEqual([]);
+  });
+
+  it('Post-713198e Audit #2 [P1]: decideExploreAction gates sanctuary interact & all 4 pending modal dispatches on *Mode === true (zero action_ignored loops)', () => {
+    const base = createShadowRun(42, 5);
+    const p = base.dungeon.playerPos;
+    const hurtParty = {
+      ...base.party,
+      members: base.party.members.map((m) => ({ ...m, hp: Math.max(1, Math.floor(m.maxHp * 0.4)) })),
+    };
+
+    // (a) Standing on an unused sanctuary while hurt with `sanctuaryMode: false` MUST NOT emit `interact_sanctuary`!
+    const sancOffState: RunState = {
+      ...base,
+      phase: 'explore',
+      sanctuaryMode: false,
+      party: hurtParty,
+      dungeon: {
+        ...base.dungeon,
+        sanctuaries: [{ id: 'sanc_disabled', pos: { x: p.x, y: p.y }, used: false }],
+      },
+    };
+    const planSancOff = decideExploreAction(sancOffState, { stepsOnFloor: 0, battlesOnFloor: 0 });
+    expect(planSancOff.reason).not.toBe('interact_sanctuary');
+    const stepSancOff = step(sancOffState, planSancOff.simInput, CONTENT_PACK);
+    expect(stepSancOff.lastEvents.some((ev) => ev.type === 'action_ignored')).toBe(false);
+
+    // Positive control: identical state with `sanctuaryMode: true` DOES emit `interact_sanctuary`!
+    const planSancOn = decideExploreAction(
+      { ...sancOffState, sanctuaryMode: true },
+      { stepsOnFloor: 0, battlesOnFloor: 0 },
+    );
+    expect(planSancOn.reason).toBe('interact_sanctuary');
+
+    // (b) Residual `pending*Id`s while their `*Mode` is `false` MUST NOT dispatch `choose_*` (which sim rejects with `action_ignored`).
+    const pendingDisabledCases: Array<{ readonly label: string; readonly state: RunState }> = [
+      {
+        label: 'sanctuary',
+        state: {
+          ...base,
+          phase: 'explore',
+          sanctuaryMode: false,
+          pendingSanctuaryId: 'sanc_stale',
+          dungeon: {
+            ...base.dungeon,
+            sanctuaries: [{ id: 'sanc_stale', pos: { x: p.x, y: p.y }, used: false }],
+          },
+        },
+      },
+      {
+        label: 'vault',
+        state: {
+          ...base,
+          phase: 'explore',
+          vaultMode: false,
+          pendingVaultId: 'vault_stale',
+          dungeon: {
+            ...base.dungeon,
+            vaults: [{ id: 'vault_stale', pos: { x: p.x, y: p.y }, opened: false, alertRadius: 3 }],
+          },
+        },
+      },
+      {
+        label: 'altar',
+        state: {
+          ...base,
+          phase: 'explore',
+          altarMode: false,
+          pendingAltarId: 'altar_stale',
+          dungeon: {
+            ...base.dungeon,
+            altars: [
+              { id: 'altar_stale', pos: { x: p.x, y: p.y }, kind: 'vitality_pact', hpCostPct: 20, used: false },
+            ],
+          },
+        },
+      },
+      {
+        label: 'elite_trial',
+        state: {
+          ...base,
+          phase: 'explore',
+          eliteTrialMode: false,
+          pendingEliteTrialId: 'trial_stale',
+          dungeon: {
+            ...base.dungeon,
+            eliteTrials: [
+              {
+                id: 'trial_stale',
+                pos: { x: p.x, y: p.y },
+                kind: 'ember_crucible',
+                rewardKind: 'rare_relic',
+                resolved: false,
+              },
+            ],
+          },
+        },
+      },
+    ];
+
+    for (const tc of pendingDisabledCases) {
+      const plan = decideExploreAction(tc.state, { stepsOnFloor: 0, battlesOnFloor: 0 });
+      expect(plan.simInput.type, `${tc.label} disabled mode must not dispatch choose_*`).not.toMatch(
+        /^choose_(sanctuary|vault|altar|elite_trial)$/,
+      );
+      const next = step(tc.state, plan.simInput, CONTENT_PACK);
+      expect(
+        next.lastEvents.some((ev) => ev.type === 'action_ignored'),
+        `${tc.label} disabled mode must not emit action_ignored`,
+      ).toBe(false);
+    }
+  });
 });

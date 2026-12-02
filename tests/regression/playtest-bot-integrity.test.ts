@@ -4602,7 +4602,17 @@ describe('Playtest Bot Integrity — QA Audit R2 Regression Guards', () => {
       expect(badTideErrs.some((e) => e.includes('floor telemetry tidePhase mismatch'))).toBe(true);
 
       // 3. R49-B P2 #2 guard: visible .nc-whisper-bar while a blocking explore modal is open MUST fail!
-      const vaultModalShadow: RunState = { ...optOutShadow, pendingVaultId: 'vault-0' };
+      const vaultModalShadow: RunState = {
+        ...optOutShadow,
+        vaultMode: true,
+        pendingVaultId: 'vault-0',
+        dungeon: {
+          ...optOutShadow.dungeon,
+          vaults: [
+            { id: 'vault-0', pos: optOutShadow.dungeon.playerPos, opened: false, alertRadius: 3 },
+          ],
+        },
+      };
       expect(
         verifyDomMatchesShadow(
           makeExploreDomFor(vaultModalShadow, { vaultOpen: true, vaultOptionCount: 2, whisperBarVisible: false }),
@@ -4740,7 +4750,15 @@ describe('Playtest Bot Integrity — QA Audit R2 Regression Guards', () => {
           shrineModalShadow,
         ).some((e) => e.includes('.nc-whisper-bar hidden')),
       ).toBe(true);
-      const sanctModalShadow: RunState = { ...optOutShadow, pendingSanctuaryId: 'sanct-0' };
+      const sanctModalShadow: RunState = {
+        ...optOutShadow,
+        sanctuaryMode: true,
+        pendingSanctuaryId: 'sanct-0',
+        dungeon: {
+          ...optOutShadow.dungeon,
+          sanctuaries: [{ id: 'sanct-0', pos: optOutShadow.dungeon.playerPos, used: false }],
+        },
+      };
       expect(
         verifyDomMatchesShadow(
           makeExploreDomFor(sanctModalShadow, { sanctuaryOpen: true, whisperBarVisible: true }),
