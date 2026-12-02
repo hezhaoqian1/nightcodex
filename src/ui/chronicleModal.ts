@@ -69,6 +69,8 @@ const DIFFICULTY_LABELS: Readonly<Record<DifficultyId, string>> = {
 const SIG_FIELD = '\u001f';
 const SIG_RECORD = '\u001e';
 const SIG_GROUP = '\u001d';
+const BACKUP_PLACEHOLDER_LIVE = '粘贴 NC1-... 跨设备备份码...';
+const BACKUP_PLACEHOLDER_PREVIEW = '预览模式已锁定备份码导入与导出（切换正式存档后可用）';
 
 let nextChronicleTitleId = 1;
 
@@ -422,7 +424,7 @@ export function mountChronicleModal(
 
   const backupInput = createEl('textarea', 'nc-chronicle-backup-input nc-num');
   backupInput.rows = 2;
-  backupInput.placeholder = '粘贴 NC1-... 跨设备备份码...';
+  backupInput.placeholder = BACKUP_PLACEHOLDER_LIVE;
   backupInput.setAttribute('aria-label', '跨设备备份码输入框');
   backupInput.setAttribute('spellcheck', 'false');
   backupInput.setAttribute('autocomplete', 'off');
@@ -485,8 +487,17 @@ export function mountChronicleModal(
   const syncBackupControls = (isPreview: boolean): void => {
     previewNoticeEl.hidden = !isPreview;
     backupStatusEl.hidden = isPreview && currentBackupStatusTone !== 'error';
+    backupSection.classList.toggle('nc-chronicle-backup--preview-locked', isPreview);
     backupInput.disabled = isPreview;
     backupInput.readOnly = isPreview;
+    if (isPreview) {
+      backupInput.setAttribute('aria-disabled', 'true');
+    } else if (typeof backupInput.removeAttribute === 'function') {
+      backupInput.removeAttribute('aria-disabled');
+    } else {
+      backupInput.setAttribute('aria-disabled', 'false');
+    }
+    backupInput.placeholder = isPreview ? BACKUP_PLACEHOLDER_PREVIEW : BACKUP_PLACEHOLDER_LIVE;
     exportBtn.disabled = isPreview || callbacks.onExportBackup === undefined;
     importMergeBtn.disabled = isPreview || callbacks.onImportBackup === undefined;
     importReplaceBtn.disabled = isPreview || callbacks.onImportBackup === undefined;

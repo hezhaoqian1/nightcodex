@@ -637,17 +637,34 @@ export function mountSettlementOverlay(
     powerVal.title = fullPowerLabel;
     safeSetAttr(powerVal, 'aria-label', fullPowerLabel);
     powerBarFill.style.width = `${completionPct}%`;
-    powerSub.textContent = hasExplicitDiscovered
-      ? totalCodexDelta > 0
-        ? `已结契 ${prevBoundCount}/${totalSpecies} → ${boundCount}/${totalSpecies}（+${totalCodexDelta}${starterSuffix}）· 已目击 ${discoveredCount}/${totalSpecies}`
-        : missingCount > 0
-          ? `已结契 ${boundCount}/${totalSpecies}（${completionPct}%）· 已目击 ${discoveredCount}/${totalSpecies}`
-          : `全谱已结契 ${boundCount}/${totalSpecies} 已圆满收录！`
-      : totalCodexDelta > 0
-        ? `兽谱 ${prevBoundCount}/${totalSpecies} → ${boundCount}/${totalSpecies}（+${totalCodexDelta}）`
-        : missingCount > 0
-          ? `兽谱 ${boundCount}/${totalSpecies}（${completionPct}%）· 尚缺 ${missingCount} 种`
-          : `全谱 ${boundCount}/${totalSpecies} 已圆满收录！`;
+    if (hasExplicitDiscovered && totalCodexDelta > 0 && starterNewlyBound > 0) {
+      powerSub.textContent = '';
+      powerSub.replaceChildren();
+      powerSub.appendChild(
+        createEl(
+          'span',
+          undefined,
+          `已结契 ${prevBoundCount}/${totalSpecies} → ${boundCount}/${totalSpecies}（+${totalCodexDelta}，含首发首次入谱 `,
+        ),
+      );
+      powerSub.appendChild(createEl('span', 'nc-nowrap', `${starterNewlyBound} 种）`));
+      powerSub.appendChild(createEl('span', undefined, '· '));
+      powerSub.appendChild(
+        createEl('span', 'nc-nowrap', `已目击 ${discoveredCount}/${totalSpecies}`),
+      );
+    } else {
+      powerSub.textContent = hasExplicitDiscovered
+        ? totalCodexDelta > 0
+          ? `已结契 ${prevBoundCount}/${totalSpecies} → ${boundCount}/${totalSpecies}（+${totalCodexDelta}）· 已目击 ${discoveredCount}/${totalSpecies}`
+          : missingCount > 0
+            ? `已结契 ${boundCount}/${totalSpecies}（${completionPct}%）· 已目击 ${discoveredCount}/${totalSpecies}`
+            : `全谱已结契 ${boundCount}/${totalSpecies} 已圆满收录！`
+        : totalCodexDelta > 0
+          ? `兽谱 ${prevBoundCount}/${totalSpecies} → ${boundCount}/${totalSpecies}（+${totalCodexDelta}）`
+          : missingCount > 0
+            ? `兽谱 ${boundCount}/${totalSpecies}（${completionPct}%）· 尚缺 ${missingCount} 种`
+            : `全谱 ${boundCount}/${totalSpecies} 已圆满收录！`;
+    }
 
     // Render explicit "What changes next run" bullets
     const bullets =

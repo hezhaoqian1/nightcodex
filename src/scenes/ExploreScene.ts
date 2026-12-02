@@ -13639,14 +13639,10 @@ export class ExploreScene extends Phaser.Scene {
             : '前锋';
         let headerText = `${isSelectedTarget ? '◎ ' : ''}${foe.name} ${fullRowTag} ${safeHp}/${safeMaxHp}${shieldSuffix}`;
         let headerW = this.measureMono12CeilWidth(ctx, headerText);
-        if (headerW > 160 && foe.row === 'back') {
-          const compactRowTag = isFrontCleared
-            ? '后100%'
-            : isBackSnipeActive
-              ? isPrimaryOnlyBackSnipe
-                ? '越排满伤'
-                : `${backSnipeKeyPrefix} 越排满`
-              : '后';
+        if (headerW > 160 && foe.row === 'back' && !isFrontCleared && !isPrimaryOnlyBackSnipe) {
+          const compactRowTag = isBackSnipeActive
+            ? `${backSnipeKeyPrefix} 越排满`
+            : '后';
           headerText = `${isSelectedTarget ? '◎ ' : ''}${foe.name} ${compactRowTag} ${safeHp}/${safeMaxHp}${shieldSuffix}`;
           headerW = this.measureMono12CeilWidth(ctx, headerText);
         }
