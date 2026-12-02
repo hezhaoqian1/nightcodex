@@ -3558,8 +3558,8 @@ export class ExploreScene extends Phaser.Scene {
                 this.settlementOverlay?.isOpen() === true || this.isBaseCampBlocking(),
               hasPendingShrineOffer: this.hasPendingRewardOffer(),
               hasPendingSanctuary:
-                this.runState?.pendingSanctuaryId != null ||
-                this.runState?.pendingVaultId != null ||
+                this.hasPendingSanctuaryOffer() ||
+                this.hasPendingVaultOffer() ||
                 this.hasPendingAltarOffer() ||
                 this.hasPendingEliteTrialOffer(),
               battleEntranceActive: this.isBattleEntranceInputLocked(),
@@ -4723,9 +4723,9 @@ export class ExploreScene extends Phaser.Scene {
     const shrineOfferActive =
       this.shrineOfferModal?.isOpen() === true || this.hasPendingRewardOffer();
     const sanctuaryActive =
-      this.sanctuaryModal?.isOpen() === true || this.runState?.pendingSanctuaryId != null;
+      this.sanctuaryModal?.isOpen() === true || this.hasPendingSanctuaryOffer();
     const vaultActive =
-      this.vaultOfferModal?.isOpen() === true || this.runState?.pendingVaultId != null;
+      this.vaultOfferModal?.isOpen() === true || this.hasPendingVaultOffer();
     const altarActive =
       this.altarOfferModal?.isOpen() === true || this.hasPendingAltarOffer();
     const eliteTrialActive =
@@ -5115,8 +5115,8 @@ export class ExploreScene extends Phaser.Scene {
     const onboarding = this.resolveOnboardingHint(snapshot);
     const hasPendingExploreOffer =
       this.hasPendingRewardOffer() ||
-      this.runState?.pendingSanctuaryId != null ||
-      this.runState?.pendingVaultId != null ||
+      this.hasPendingSanctuaryOffer() ||
+      this.hasPendingVaultOffer() ||
       this.hasPendingAltarOffer() ||
       this.hasPendingEliteTrialOffer();
     const sanitizedSnapshotWhisper = resolveExploreLatestEventLine(
@@ -6978,8 +6978,8 @@ export class ExploreScene extends Phaser.Scene {
       moveDir !== undefined &&
       this.runState?.phase === 'explore' &&
       !this.hasPendingRewardOffer() &&
-      this.runState.pendingSanctuaryId == null &&
-      this.runState.pendingVaultId == null &&
+      !this.hasPendingSanctuaryOffer() &&
+      !this.hasPendingVaultOffer() &&
       !this.hasPendingAltarOffer()
     ) {
       event.preventDefault?.();
@@ -7057,6 +7057,26 @@ export class ExploreScene extends Phaser.Scene {
     );
   }
 
+  private hasPendingSanctuaryOffer(state: RunState | null = this.runState): boolean {
+    return (
+      state !== null &&
+      state.phase === 'explore' &&
+      state.sanctuaryMode === true &&
+      typeof state.pendingSanctuaryId === 'string' &&
+      state.pendingSanctuaryId.trim().length > 0
+    );
+  }
+
+  private hasPendingVaultOffer(state: RunState | null = this.runState): boolean {
+    return (
+      state !== null &&
+      state.phase === 'explore' &&
+      state.vaultMode === true &&
+      typeof state.pendingVaultId === 'string' &&
+      state.pendingVaultId.trim().length > 0
+    );
+  }
+
   private hasPendingAltarOffer(): boolean {
     return (
       this.runState !== null &&
@@ -7129,8 +7149,8 @@ export class ExploreScene extends Phaser.Scene {
       this.isBaseCampBlocking() ||
       this.pactReplaceModal?.isOpen() === true ||
       this.hasPendingRewardOffer() ||
-      this.runState?.pendingSanctuaryId != null ||
-      this.runState?.pendingVaultId != null ||
+      this.hasPendingSanctuaryOffer() ||
+      this.hasPendingVaultOffer() ||
       this.hasPendingAltarOffer() ||
       this.hasPendingEliteTrialOffer()
     );
@@ -7224,8 +7244,8 @@ export class ExploreScene extends Phaser.Scene {
       settlementOpen,
       hasPendingShrineOffer: this.hasPendingRewardOffer(),
       hasPendingSanctuary:
-        this.runState?.pendingSanctuaryId != null ||
-        this.runState?.pendingVaultId != null ||
+        this.hasPendingSanctuaryOffer() ||
+        this.hasPendingVaultOffer() ||
         this.hasPendingAltarOffer() ||
         this.hasPendingEliteTrialOffer(),
       battleEntranceActive: this.isBattleEntranceInputLocked(),
@@ -7628,6 +7648,8 @@ export class ExploreScene extends Phaser.Scene {
     const descended = nextState.lastEvents.some((ev) => ev != null && ev.type === 'floor_descended');
     const nextHasPendingBattleReward =
       nextState.battleRewardMode === true && nextState.pendingBattleReward != null;
+    const nextHasPendingSanctuary = this.hasPendingSanctuaryOffer(nextState);
+    const nextHasPendingVault = this.hasPendingVaultOffer(nextState);
     const nextHasPendingAltar =
       nextState.phase === 'explore' &&
       nextState.altarMode === true &&
@@ -7693,8 +7715,8 @@ export class ExploreScene extends Phaser.Scene {
       nextState.phase === 'explore' &&
       nextState.pendingShrineOffer == null &&
       !nextHasPendingBattleReward &&
-      nextState.pendingSanctuaryId == null &&
-      nextState.pendingVaultId == null &&
+      !nextHasPendingSanctuary &&
+      !nextHasPendingVault &&
       !nextHasPendingAltar &&
       !nextHasPendingEliteTrial &&
       manhattan(prevState.dungeon.playerPos, nextState.dungeon.playerPos) === 1
@@ -7720,8 +7742,8 @@ export class ExploreScene extends Phaser.Scene {
       nextState.phase !== 'explore' ||
       nextState.pendingShrineOffer != null ||
       nextHasPendingBattleReward ||
-      nextState.pendingSanctuaryId != null ||
-      nextState.pendingVaultId != null ||
+      nextHasPendingSanctuary ||
+      nextHasPendingVault ||
       nextHasPendingAltar ||
       nextHasPendingEliteTrial ||
       !samePoint(prevState.dungeon.playerPos, nextState.dungeon.playerPos)
@@ -7730,8 +7752,8 @@ export class ExploreScene extends Phaser.Scene {
         nextState.phase !== 'explore' ||
         nextState.pendingShrineOffer != null ||
         nextHasPendingBattleReward ||
-        nextState.pendingSanctuaryId != null ||
-        nextState.pendingVaultId != null ||
+        nextHasPendingSanctuary ||
+        nextHasPendingVault ||
         nextHasPendingAltar ||
         nextHasPendingEliteTrial
       ) {
@@ -11093,7 +11115,7 @@ export class ExploreScene extends Phaser.Scene {
       this.sanctuaryModal?.isOpen() === true ||
       this.runState === null ||
       this.runState.sanctuaryMode !== true ||
-      this.runState.pendingSanctuaryId != null
+      this.hasPendingSanctuaryOffer()
     ) {
       return false;
     }
@@ -11231,7 +11253,7 @@ export class ExploreScene extends Phaser.Scene {
       this.vaultOfferModal?.isOpen() === true ||
       this.runState === null ||
       this.runState.vaultMode !== true ||
-      this.runState.pendingVaultId != null
+      this.hasPendingVaultOffer()
     ) {
       return false;
     }

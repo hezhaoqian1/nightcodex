@@ -1335,6 +1335,8 @@ function speciesMultisetKey(speciesIds: readonly string[]): string {
 /**
  * Mirrors `src/sim/index.ts` (`resolveEncounterWithSlots` / `enterBattle`) against `CONTENT_PACK`
  * to determine whether a regular map battle MUST carry `allowEvade: false`.
+ * Intentionally one-way: blocks cheat-stripping on mandatory `CONTENT_PACK` encounters while preserving
+ * custom `ContentPack` `allowEvade: false` saves (locked by `tests/r44-allow-evade-contract.test.ts:283`).
  */
 function doesContentPackEncounterRequireNoEvade(
   floor: number,
@@ -6033,6 +6035,18 @@ function isValidRunStateShape(
         battle['allowEvade'] !== false ||
         battle['isBoss'] !== false ||
         validatedBattleEliteTrial !== undefined)
+    ) {
+      return false;
+    }
+    if (
+      ev['type'] === 'action_ignored' &&
+      ev['reason'] === 'cannot_flee_elite_trial' &&
+      (ev['inputType'] !== 'flee' ||
+        phase !== 'battle' ||
+        !isPlainRecord(battle) ||
+        battle['isBoss'] !== false ||
+        validatedBattleEliteTrial === undefined ||
+        value['eliteTrialMode'] !== true)
     ) {
       return false;
     }
