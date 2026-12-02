@@ -2201,7 +2201,11 @@ export function buildPreRunSettlementBaseline(
       : currentMeta.bestFloor;
 
   const terminalRelicIds = new Set<string>(
-    Array.isArray(terminalState.relics) ? terminalState.relics.map((r) => r.id) : [],
+    Array.isArray(terminalState.relics)
+      ? terminalState.relics
+          .filter((r) => r != null && typeof r.id === 'string')
+          .map((r) => r.id)
+      : [],
   );
   const preRunRelicSet =
     preRunUnlockedRelicIds !== null ? new Set<string>(preRunUnlockedRelicIds) : null;
@@ -3973,8 +3977,13 @@ export class ExploreScene extends Phaser.Scene {
         }
         addSpeciesSpec(member.speciesId, 'right', false);
       }
-      for (const enc of this.runState.dungeon.encounters) {
-        addSpeciesSpec(enc.speciesId, 'left', enc.tier === 'boss');
+      if (Array.isArray(this.runState.dungeon?.encounters)) {
+        for (const enc of this.runState.dungeon.encounters) {
+          if (enc == null || typeof enc.speciesId !== 'string') {
+            continue;
+          }
+          addSpeciesSpec(enc.speciesId, 'left', enc.tier === 'boss');
+        }
       }
       for (const encDef of CONTENT_PACK.encounters) {
         if (encDef.floorMin <= this.runState.floor && this.runState.floor <= encDef.floorMax) {

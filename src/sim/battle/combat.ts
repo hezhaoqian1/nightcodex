@@ -2024,7 +2024,7 @@ function resolveSpeedOrderedBattleTurn(
   let bossUltPending = false; let bossPacted = false;
   let bossInterruptVulnProtected = 0;
   let nextRelics: readonly RelicInstance[] = state.relics;
-  const bossChargingAtStart = bossState != null && bossState.charge !== null && enemies.some((e) => e != null && e.uid === bossState?.bossUid && e.hp > 0);
+  const bossChargingAtStart = bossState != null && bossState.charge != null && enemies.some((e) => e != null && e.uid === bossState?.bossUid && e.hp > 0);
   const runBossPostAction = (snap: BossActionSnapshot | null, weaknessAttemptedOnBoss = false): void => {
     const res = resolveBossPostAction({ bossState, snap, enemies, rngState, codex, damageDealt, events, enemyAdvantageHitsByUid, floor: state.floor, content, weaknessAttemptedOnBoss });
     bossState = res.bossState; enemies = res.enemies; rngState = res.rngState; codex = res.codex; damageDealt = res.damageDealt; bossInterruptVulnProtected += res.interruptVulnerableApplied;
@@ -4387,7 +4387,7 @@ function buildBossUltimateIntent(
     bossState == null ||
     enemy.uid !== bossState.bossUid ||
     enemy.hp <= 0 ||
-    bossState.charge === null
+    bossState.charge == null
   ) {
     return null;
   }

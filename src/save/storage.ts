@@ -1733,6 +1733,7 @@ function isValidBossBattleStateForSave(
   enemies: readonly ValidatedCreatureShape[],
   floor: number,
   battleTurn: number,
+  rawLastEvents?: unknown,
 ): value is BossBattleState {
   if (!isPlainRecord(value) || !hasOnlyAllowedRecordKeys(value, VALID_BOSS_STATE_KEYS)) {
     return false;
@@ -1830,9 +1831,23 @@ function isValidBossBattleStateForSave(
       ? Math.max(1, Math.floor((safeMaxHp * firstThresholdBp) / 10000))
       : null;
   if (thresholdHp !== null) {
-    // At Turn 1 start (before Turn 1 resolves), no registered boss can have transitioned past Phase 1.
+    // At Turn 1 start, a registered boss can only have transitioned past Phase 1 if battle-entry
+    // hooks (e.g. `on_enter` passives) legitimately pushed it over the threshold and emitted a
+    // matching `boss_phase_changed` event (further validated against spec bounds in lastEvents).
     if (battleTurn === 1 && phase > 1) {
-      return false;
+      const hasMatchingTurn1PhaseChange =
+        Array.isArray(rawLastEvents) &&
+        rawLastEvents.some(
+          (ev) =>
+            isPlainRecord(ev) &&
+            ev['type'] === 'boss_phase_changed' &&
+            ev['archetypeId'] === archetypeId &&
+            ev['bossUid'] === bossUid &&
+            ev['toPhase'] === phase,
+        );
+      if (!hasMatchingTurn1PhaseChange) {
+        return false;
+      }
     }
     if (phase < maxPhases && bossPacted === true) {
       return false;
@@ -3893,6 +3908,7 @@ function isValidRunStateShape(
           validatedEnemies,
           battleFloor,
           battle['turn'] as number,
+          value['lastEvents'],
         )
       ) {
         return false;
