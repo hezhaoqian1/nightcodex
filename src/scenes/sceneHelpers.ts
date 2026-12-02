@@ -1009,7 +1009,7 @@ export function findWeaknessBenchAllyWithRisk(
   const activeIndex = state.party.activeIndex;
   const activeMember = members[activeIndex];
   const activeAlive =
-    activeMember !== undefined && Number.isFinite(activeMember.hp) && activeMember.hp > 0;
+    activeMember != null && Number.isFinite(activeMember.hp) && activeMember.hp > 0;
   const primaryFoe = resolvePrimaryLivingFoe(
     state.battle,
     snapshot.battle?.binding?.targetInstanceId,
@@ -2707,7 +2707,7 @@ export function resolveRecommendedPactReplaceSlot(
   activeIndex: number,
   rarityBySpecies?: ReadonlyMap<string, Rarity>,
 ): number {
-  const firstFaintedIdx = members.findIndex((member) => member.hp <= 0);
+  const firstFaintedIdx = members.findIndex((member) => member != null && member.hp <= 0);
   if (firstFaintedIdx !== -1) {
     return firstFaintedIdx;
   }
@@ -2721,7 +2721,7 @@ export function resolveRecommendedPactReplaceSlot(
       continue;
     }
     const member = members[idx];
-    if (member === undefined) {
+    if (member == null) {
       continue;
     }
     const rank = resolveRarityRank(rarityBySpecies?.get(member.speciesId));
@@ -2770,7 +2770,7 @@ export function resolveBackRowSnipeTargetIndex(
   let backIdx = -1;
   for (let i = 0; i < input.enemies.length; i += 1) {
     const foe = input.enemies[i];
-    if (foe !== undefined && foe.hp > 0) {
+    if (foe != null && foe.hp > 0) {
       livingCount += 1;
       if (backIdx === -1 && foe.row === 'back') {
         backIdx = i;
@@ -3018,7 +3018,7 @@ export function canDispatchExploreLeadSwap(ctx: ExploreLeadSwapGuardContext): bo
       return false;
     }
     const target = ctx.members[ctx.targetIndex];
-    if (target === undefined || !Number.isFinite(target.hp) || target.hp <= 0) {
+    if (target == null || !Number.isFinite(target.hp) || target.hp <= 0) {
       return false;
     }
   }
@@ -3200,7 +3200,7 @@ export function resolveNearbyRoamerScout(
   let hasAnyLivingAlly = false;
   for (let i = 0; i < members.length; i += 1) {
     const m = members[i];
-    if (m !== undefined && Number.isFinite(m.hp) && m.hp > 0) {
+    if (m != null && Number.isFinite(m.hp) && m.hp > 0) {
       hasAnyLivingAlly = true;
       break;
     }
@@ -3265,7 +3265,7 @@ export function resolveNearbyRoamerScout(
   const activeIndex = input.party.activeIndex;
   const activeMember = members[activeIndex];
   const activeLiving =
-    activeMember !== undefined && Number.isFinite(activeMember.hp) && activeMember.hp > 0
+    activeMember != null && Number.isFinite(activeMember.hp) && activeMember.hp > 0
       ? activeMember
       : null;
 

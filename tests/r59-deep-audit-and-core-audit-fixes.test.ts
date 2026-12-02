@@ -4,8 +4,13 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { CONTENT_PACK } from '../src/data/content-pack';
 import { createRun, type BattleState, type RunState, type SimEvent } from '../src/sim/index';
 import {
+  canDispatchExploreLeadSwap,
+  findWeaknessBenchAllyWithRisk,
+  resolveBackRowSnipeTargetIndex,
   resolveBossBattleTacticalHint,
   resolveExploreOnboardingHint,
+  resolveNearbyRoamerScout,
+  resolveRecommendedPactReplaceSlot,
 } from '../src/scenes/sceneHelpers';
 import { mountBaseCampOverlay } from '../src/ui/baseCampOverlay';
 import { createPreviewBaseCampView, type BaseCampView } from '../src/ui/baseCampView';
@@ -915,6 +920,96 @@ describe('R59 Deep 5-Class Audit (1a778974) + Core R44 Audit ([AUDIT-3/5/7]) Reg
         CONTENT_PACK,
       ),
     ).not.toThrow();
+
+    // [AUDIT-5 R2] Remaining sparse null-entry guards in sceneHelpers.ts & ExploreScene.ts requestAttemptPact
+    expect(() =>
+      resolveRecommendedPactReplaceSlot(
+        [
+          { speciesId: 'echo_eave', hp: 70, maxHp: 80 },
+          null as unknown as { speciesId: string; hp: number; maxHp: number },
+          { speciesId: 'corrode_moss', hp: 50, maxHp: 80 },
+        ],
+        0,
+      ),
+    ).not.toThrow();
+    expect(
+      resolveBackRowSnipeTargetIndex({
+        enemies: [
+          null as unknown as { hp: number; row: 'front' | 'back' },
+          { hp: 40, row: 'front' },
+          { hp: 30, row: 'back' },
+        ],
+        primarySkillRowTarget: 'back',
+        hasManualTargetSelection: false,
+      }),
+    ).toBe(2);
+    expect(
+      canDispatchExploreLeadSwap({
+        isPreview: false,
+        phase: 'explore',
+        codexOpen: false,
+        shrineOfferOpen: false,
+        sanctuaryOpen: false,
+        pactReplaceOpen: false,
+        settlementOpen: false,
+        hasPendingShrineOffer: false,
+        hasPendingSanctuary: false,
+        members: [
+          { hp: 70 },
+          null as unknown as { hp: number },
+          { hp: 50 },
+        ],
+        activeIndex: 0,
+        targetIndex: 1,
+      }),
+    ).toBe(false);
+    expect(() =>
+      findWeaknessBenchAllyWithRisk(
+        {
+          ...sparseState,
+          party: {
+            ...sparseState.party,
+            members: [
+              null as unknown as (typeof base.party.members)[0],
+              base.party.members[1]!,
+            ],
+            activeIndex: 0,
+          },
+        },
+        snap,
+        CONTENT_PACK,
+      ),
+    ).not.toThrow();
+    expect(() =>
+      resolveNearbyRoamerScout({
+        phase: 'explore',
+        playerPos: { x: 2, y: 2 },
+        width: 8,
+        height: 8,
+        visible: Array.from({ length: 64 }, () => true),
+        encounters: [
+          {
+            id: 'enc_1',
+            speciesId: 'echo_eave',
+            element: 'metal',
+            tier: 'common',
+            pos: { x: 3, y: 2 },
+            resolved: false,
+          },
+        ],
+        party: {
+          activeIndex: 0,
+          members: [
+            null as unknown as (typeof base.party.members)[0],
+            base.party.members[1]!,
+          ],
+        },
+        content: CONTENT_PACK,
+      }),
+    ).not.toThrow();
+    const exploreSceneSrc = readWorkspaceFile('src/scenes/ExploreScene.ts');
+    expect(exploreSceneSrc).toContain('hasLivingActiveMember: activeMember != null && activeMember.hp > 0');
+    expect(exploreSceneSrc).toContain('simMember != null ? simMember.hp > 0 : unit.hp > 0');
   });
 
   it('[AUDIT-7][P2] baseCampOverlay.ts avoids Read->Write->Read reflow in syncRosterScrollCue and skips loadout measurement on roster scroll', () => {

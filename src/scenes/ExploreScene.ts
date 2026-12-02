@@ -5732,7 +5732,7 @@ export class ExploreScene extends Phaser.Scene {
         phase: state.phase,
         partySize: state.party.members.length,
         partyMaxSize: state.party.maxSize,
-        hasLivingActiveMember: activeMember !== undefined && activeMember.hp > 0,
+        hasLivingActiveMember: activeMember != null && activeMember.hp > 0,
         hasLivingEnemy: livingTargetIdx >= 0,
         pactConditionMet,
         pactAttempts: battle.pactAttempts,
@@ -5760,7 +5760,7 @@ export class ExploreScene extends Phaser.Scene {
     const slots: PactReplaceSlotOption[] = partyViews.map((unit, idx) => {
       const simMember = state.party.members[idx];
       const isLivingActive =
-        idx === activeIdx && (simMember !== undefined ? simMember.hp > 0 : unit.hp > 0);
+        idx === activeIdx && (simMember != null ? simMember.hp > 0 : unit.hp > 0);
       return {
         slotIndex: idx,
         unit,
