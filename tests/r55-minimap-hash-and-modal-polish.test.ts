@@ -1030,8 +1030,8 @@ describe('R55-B Deliverable 3: EliteTrialModal passes through sanitized title/su
       readonly expectedTag: string;
     }> = [
       { kind: 'iron_gauntlet', expectedTitle: '铁壁试炼', expectedTag: '重盾守阵' },
-      { kind: 'ember_crucible', expectedTitle: '残薪试炼', expectedTag: '烈焰狂攻' },
-      { kind: 'echo_duel', expectedTitle: '幽鸣试炼', expectedTag: '疾速先手' },
+      { kind: 'ember_crucible', expectedTitle: '烬火熔炉', expectedTag: '烈焰狂攻' },
+      { kind: 'echo_duel', expectedTitle: '回声对决', expectedTag: '疾速先手' },
     ];
 
     for (const item of cases) {

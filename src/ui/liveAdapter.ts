@@ -3000,7 +3000,7 @@ const BOSS_PHASE2_CARRIED_CHARGE_PREVIEWS: Readonly<
   f3_abyss: {
     element: 'water',
     targetRow: 'all',
-    basePower: 80,
+    basePower: 210,
     pierceShield: false,
     applyCorrode: 2,
     applyWeakness: 1,
@@ -3008,14 +3008,14 @@ const BOSS_PHASE2_CARRIED_CHARGE_PREVIEWS: Readonly<
   f3_kiln: {
     element: 'fire',
     targetRow: 'all',
-    basePower: 340,
+    basePower: 360,
     pierceShield: true,
     applyVulnerable: 2,
   },
   f3_fume: {
     element: 'fire',
     targetRow: 'all',
-    basePower: 164,
+    basePower: 260,
     pierceShield: false,
     applyCorrode: 2,
     applyVulnerable: 2,
@@ -3190,8 +3190,8 @@ function simulateUnitSwitchIncoming(
         });
       const isBossChargingOrReleasingIntent =
         foeIntent !== undefined &&
-        battle.bossState !== undefined &&
-        battle.bossState.charge !== null &&
+        isRecord(battle.bossState) &&
+        isRecord(battle.bossState.charge) &&
         foe.uid === battle.bossState.bossUid &&
         foeIntent.skillId === battle.bossState.charge.ultimateId;
       const isLiveOwnedIntent =
@@ -3371,10 +3371,12 @@ function simulateUnitSwitchIncoming(
 
     const getSimBossHpFloor = (simEnemy: SimEnemyState): number => {
       const bs = battle.bossState;
-      if (bs === undefined || simBossPhase >= bs.maxPhases || simEnemy.unit.uid !== bs.bossUid) {
+      if (!isRecord(bs) || simBossPhase >= bs.maxPhases || simEnemy.unit.uid !== bs.bossUid) {
         return 0;
       }
-      const thresholdBp = bs.phaseThresholdsBp[simBossPhase - 1];
+      const thresholdBp = Array.isArray(bs.phaseThresholdsBp)
+        ? bs.phaseThresholdsBp[simBossPhase - 1]
+        : undefined;
       if (thresholdBp === undefined || simEnemy.maxHp <= 1) {
         return 0;
       }
@@ -6125,7 +6127,7 @@ function simulateUnitSwitchIncoming(
     let bossChargeInterruptedBySwitch = false;
     const resolveSimBossPostAction = (): void => {
       const bs = battle.bossState;
-      if (bs === undefined) {
+      if (!isRecord(bs)) {
         return;
       }
       const bossSimNow = simEnemyByUid.get(bs.bossUid);
@@ -6150,7 +6152,8 @@ function simulateUnitSwitchIncoming(
           1,
           Math.min(5, Math.floor(ch.interruptMinWeakness ?? 2)),
         );
-        for (const kind of ch.interruptKinds) {
+        const safeInterruptKinds = Array.isArray(ch.interruptKinds) ? ch.interruptKinds : [];
+        for (const kind of safeInterruptKinds) {
           if (
             (kind === 'shield_break' && bossBrokenDuringTurn) ||
             (kind === 'counter_element' && bossHitByCounterElementDuringTurn) ||
@@ -6191,7 +6194,9 @@ function simulateUnitSwitchIncoming(
         }
       }
       if (simBossPhase < bs.maxPhases) {
-        const thresholdBp = bs.phaseThresholdsBp[simBossPhase - 1];
+        const thresholdBp = Array.isArray(bs.phaseThresholdsBp)
+          ? bs.phaseThresholdsBp[simBossPhase - 1]
+          : undefined;
         const thresholdHp =
           thresholdBp !== undefined && bossSimNow.maxHp > 1
             ? Math.max(1, Math.floor((bossSimNow.maxHp * thresholdBp) / BP_UNIT_VIEW))
@@ -6199,6 +6204,7 @@ function simulateUnitSwitchIncoming(
         if (thresholdHp !== null && bossSimNow.hp <= thresholdHp) {
           simBossPhase = simBossPhase === 1 ? 2 : 3;
           bossSimNow.statuses.delete('corrode');
+          bossSimNow.statuses.delete('echo');
           bossSimNow.statuses.delete('seal');
           bossSimNow.statuses.delete('vulnerable');
           bossSimNow.statuses.delete('charge_lock');
@@ -6207,7 +6213,7 @@ function simulateUnitSwitchIncoming(
             bossSimNow.statuses.set('vulnerable', interruptVulnApplied);
           }
           const phase2ShieldGain =
-            bs.archetypeId === 'f3_abyss' ? 70 : bs.archetypeId === 'f3_kiln' ? 22 : 58;
+            bs.archetypeId === 'f3_abyss' ? 96 : bs.archetypeId === 'f3_kiln' ? 22 : 58;
           bossSimNow.shield = Math.max(bossSimNow.shield, phase2ShieldGain);
           if (bs.archetypeId === 'f3_kiln' && simBossPhase === 2) {
             bossSimNow.element = 'fire';
@@ -6267,7 +6273,7 @@ function simulateUnitSwitchIncoming(
         // (cleanseDebuffs, shield refresh, element shift & +2 self ember are already applied in resolveSimBossPostAction).
         const crossedIntoPhase2 = battle.bossState?.phase === 1 && simBossPhase >= 2;
         const phase2Preview =
-          crossedIntoPhase2 && battle.bossState !== undefined
+          crossedIntoPhase2 && isRecord(battle.bossState)
             ? BOSS_PHASE2_CARRIED_CHARGE_PREVIEWS[battle.bossState.archetypeId]
             : undefined;
         const effElement: Element = phase2Preview?.element ?? ch.element;
@@ -6910,7 +6916,7 @@ function projectUnit(
 }
 
 function projectFloorTheme(state: RunState): FloorThemeView | undefined {
-  if (state.floorThemeMode === false || !isRecord(state.floorTheme)) {
+  if (state.floorThemeMode !== true || !isRecord(state.floorTheme)) {
     return undefined;
   }
   const rawTheme = state.floorTheme;
@@ -8374,7 +8380,7 @@ function projectAltarOffer(state: RunState, index: ContentIndex): AltarOfferView
     const nextVision = currentVision >= 10 ? currentVision : Math.min(10, currentVision + 2);
 
     let hiddenTrapCount = 0;
-    if (rawDungeon !== null && Array.isArray(rawDungeon.traps)) {
+    if (state.trapMode === true && rawDungeon !== null && Array.isArray(rawDungeon.traps)) {
       for (let i = 0; i < rawDungeon.traps.length; i += 1) {
         const trap = rawDungeon.traps[i];
         if (
@@ -8437,13 +8443,13 @@ function projectAltarOffer(state: RunState, index: ContentIndex): AltarOfferView
           if (isRecord(s) && s.claimed !== true) countUnexploredNode(s.pos);
         }
       }
-      if (Array.isArray(rawDungeon.sanctuaries)) {
+      if (state.sanctuaryMode === true && Array.isArray(rawDungeon.sanctuaries)) {
         for (let i = 0; i < rawDungeon.sanctuaries.length; i += 1) {
           const s = rawDungeon.sanctuaries[i];
           if (isRecord(s) && s.used !== true) countUnexploredNode(s.pos);
         }
       }
-      if (Array.isArray(rawDungeon.vaults)) {
+      if (state.vaultMode === true && Array.isArray(rawDungeon.vaults)) {
         for (let i = 0; i < rawDungeon.vaults.length; i += 1) {
           const v = rawDungeon.vaults[i];
           if (isRecord(v) && v.opened !== true) countUnexploredNode(v.pos);
@@ -8453,7 +8459,7 @@ function projectAltarOffer(state: RunState, index: ContentIndex): AltarOfferView
         const a = altars[i];
         if (isRecord(a) && a.used !== true) countUnexploredNode(a.pos);
       }
-      if (Array.isArray(rawDungeon.eliteTrials)) {
+      if (state.eliteTrialMode === true && Array.isArray(rawDungeon.eliteTrials)) {
         for (let i = 0; i < rawDungeon.eliteTrials.length; i += 1) {
           const e = rawDungeon.eliteTrials[i];
           if (isRecord(e) && e.resolved !== true) countUnexploredNode(e.pos);
@@ -8507,14 +8513,14 @@ const ELITE_TRIAL_KIND_META: Readonly<Record<EliteTrialKind, EliteTrialKindPrese
         '迎战前后排双精锐异兽；敌方全员开场护盾 +6（前锋另享随层递进基础护盾 +4~+10），宜先破盾压弱。',
     },
     ember_crucible: {
-      title: '残薪试炼',
+      title: '烬火熔炉',
       tag: '烈焰狂攻',
       modifierHeadline: '双精锐阵 · 全敌攻势 +10%',
       modifierDetail:
         '迎战前后排双精锐异兽；敌方全员攻击与威力 +10%，火力凌厉，宜以护盾或虚弱卸锋。',
     },
     echo_duel: {
-      title: '幽鸣试炼',
+      title: '回声对决',
       tag: '疾速先手',
       modifierHeadline: '双精锐阵 · 全敌速度 +2 · 开场充能 +2',
       modifierDetail:
@@ -8601,9 +8607,9 @@ function projectEliteTrialOffer(
   let rewardHeadline: string;
   let rewardDetail: string;
   if (rewardKind === 'rare_relic') {
-    rewardBadge = '秘藏珍遗';
+    rewardBadge = '稀珍遗物';
     if (!hasUnownedRelic) {
-      rewardHeadline = '秘藏珍遗（遗物池已满）';
+      rewardHeadline = '稀珍遗物（遗物池已满）';
       rewardDetail = '所有遗物皆已纳入行囊，克敌取胜后仅享常规战后休整。';
     } else if (isRareRelicOfferChoice) {
       rewardHeadline = '胜后启封稀珍战利（2选1）';
@@ -8613,7 +8619,7 @@ function projectEliteTrialOffer(
       rewardDetail = '克敌取胜后按稀珍优先直获 1 件未持遗物纳入行囊。';
     }
   } else {
-    rewardBadge = '高契灵印';
+    rewardBadge = '高契符印';
     const hostilityAfter = Math.max(0, floorHostility - 15);
     rewardHeadline = '本战结契率 +15% · 胜后回血 20% · 敌意 -15';
     rewardDetail = `试炼战中结契成功率额外 +15%；胜后存活全队额外回复 20% 气血，本层敌意降低 15 点（${floorHostility}→${hostilityAfter}）。`;
@@ -9263,8 +9269,14 @@ function formatWhisperForEvent(
       return `${prefix}镇守转入第 ${ev.toPhase} 阶「${meta.phaseTitle}」${suffix}`;
     }
     case 'boss_charge_started': {
-      const bossState = isRecord(state.battle) && isRecord(state.battle.bossState) ? state.battle.bossState : undefined;
-      const bossEnemies = isRecord(state.battle) && Array.isArray(state.battle.enemies) ? state.battle.enemies : [];
+      const bossState =
+        isRecord(state.battle) && isRecord(state.battle.bossState)
+          ? state.battle.bossState
+          : undefined;
+      const bossEnemies =
+        isRecord(state.battle) && Array.isArray(state.battle.enemies)
+          ? state.battle.enemies
+          : [];
       const bossEnemy = bossEnemies.find((e) => isRecord(e) && e.uid === ev.bossUid);
       const bossElement = bossEnemy?.element ?? ev.element;
       const hasLivingAdds =
@@ -9280,16 +9292,26 @@ function formatWhisperForEvent(
         bossElement,
       );
       const shieldPart = ev.shieldGained > 0 ? ` · 凝盾 +${ev.shieldGained}` : '';
+      const isPierceUlt =
+        (isRecord(bossState?.charge) && bossState.charge.pierceShield === true) ||
+        ev.ultimateId === 'kiln_inferno';
+      const isBackRowUlt =
+        (isRecord(bossState?.charge) && bossState.charge.targetRow === 'back') ||
+        (ev.ultimateId === 'fume_blight' && (bossState?.phase ?? 1) === 1);
+      const ultTags = `${isPierceUlt ? ' · 穿盾' : ''}${isBackRowUlt ? ' · 后排狙击' : ''}`;
       const interruptHint = formatInterruptInstruction(
         ev.interruptKinds,
         bossElement,
-        bossState?.charge?.interruptMinWeakness,
+        isRecord(bossState?.charge) ? bossState.charge.interruptMinWeakness : undefined,
         hasLivingAdds,
       );
-      return `${prefix}首领开始蓄力「${meta.ultimateName}」（剩余 ${ev.remainingTurns} 回合${shieldPart}）· ${interruptHint}`;
+      return `${prefix}首领开始蓄力「${meta.ultimateName}」（剩余 ${ev.remainingTurns} 回合${shieldPart}${ultTags}）· ${interruptHint}`;
     }
     case 'boss_charge_interrupted': {
-      const bossState = isRecord(state.battle) && isRecord(state.battle.bossState) ? state.battle.bossState : undefined;
+      const bossState =
+        isRecord(state.battle) && isRecord(state.battle.bossState)
+          ? state.battle.bossState
+          : undefined;
       const safeLastEvents = Array.isArray(state.lastEvents) ? state.lastEvents : [];
       const phaseChangedEv = safeLastEvents.find((e) => isRecord(e) && e.type === 'boss_phase_changed');
       const bossDefeatedEv = safeLastEvents.find((e) => isRecord(e) && e.type === 'boss_defeated');
@@ -9332,22 +9354,25 @@ function formatWhisperForEvent(
         (phaseChangedEv?.type === 'boss_phase_changed' ? phaseChangedEv.toPhase : undefined) ??
         (ev.ultimateId === 'fume_blight' && (ev.targetRow === 'all' || ev.targetsHit > 1) ? 2 : 1);
       const meta = getBossPresentationMeta(archId, phase, ev.ultimateId, ev.element);
-      return `${prefix}首领倾泻大招「${meta.ultimateName}」· 命中 ${ev.targetsHit} 兽 · 承伤 ${ev.totalDamage}`;
+      return `${prefix}首领倾泻绝技「${meta.ultimateName}」· 命中 ${ev.targetsHit} 兽 · 承伤 ${ev.totalDamage}`;
     }
     case 'boss_summoned': {
       const name = resolveNameWithIndex(ev.speciesId, index);
       return `${prefix}镇守唤出增援「${name}」落位后排`;
     }
     case 'boss_element_shifted': {
-      const bossState = state.battle?.bossState;
+      const bossState =
+        isRecord(state.battle) && isRecord(state.battle.bossState)
+          ? state.battle.bossState
+          : undefined;
       const bossTitle =
-        bossState !== undefined
+        isRecord(bossState)
           ? getBossPresentationMeta(bossState.archetypeId, ev.phase).bossTitle
           : '镇守';
       const fromLabel = ELEMENT_LABELS[ev.fromElement] ?? ev.fromElement;
       const toLabel = ELEMENT_LABELS[ev.toElement] ?? ev.toElement;
       const counterLabel = getElementCounterLabel(ev.toElement);
-      return `${prefix}「${bossTitle}」五行转相：${fromLabel}行 → ${toLabel}行（现改${counterLabel}行）！`;
+      return `${prefix}「${bossTitle}」五行转相：${fromLabel}行 → ${toLabel}行（现改${counterLabel}）！`;
     }
     case 'boss_defeated': {
       const meta = getBossPresentationMeta(ev.archetypeId, ev.finalPhase);
@@ -9415,9 +9440,13 @@ function formatWhisperForEvent(
       return `${prefix}残薪燃血消耗 -${safeDamage} 气血`;
     }
     case 'attack_resolved': {
+      const attackBossState =
+        isRecord(state.battle) && isRecord(state.battle.bossState)
+          ? state.battle.bossState
+          : undefined;
       const bossPhase =
-        state.battle?.bossState !== undefined && ev.actorUid === state.battle.bossState.bossUid
-          ? state.battle.bossState.phase
+        attackBossState !== undefined && ev.actorUid === attackBossState.bossUid
+          ? attackBossState.phase
           : undefined;
       const skillName = resolveSkillDisplayName(ev.skillId, index, bossPhase);
       const relTag =
@@ -9553,15 +9582,15 @@ function formatWhisperForEvent(
         ev.kind === 'iron_gauntlet'
           ? '铁壁试炼'
           : ev.kind === 'ember_crucible'
-            ? '残薪试炼'
+            ? '烬火熔炉'
             : ev.kind === 'echo_duel'
-              ? '幽鸣试炼'
+              ? '回声对决'
               : '精锐试炼';
       const rewardLabel =
         ev.rewardKind === 'rare_relic'
-          ? '秘藏珍遗'
+          ? '稀珍遗物'
           : ev.rewardKind === 'high_bond_sigil'
-            ? '高契灵印'
+            ? '高契符印'
             : '';
       const rewardSuffix = rewardLabel.length > 0 ? `（赏：${rewardLabel}）` : '';
       return isFinitePoint(ev.pos)
@@ -9577,9 +9606,9 @@ function formatWhisperForEvent(
         ev.kind === 'iron_gauntlet'
           ? '铁壁试炼'
           : ev.kind === 'ember_crucible'
-            ? '残薪试炼'
+            ? '烬火熔炉'
             : ev.kind === 'echo_duel'
-              ? '幽鸣试炼'
+              ? '回声对决'
               : '精锐试炼';
       if (ev.rewardKind === 'high_bond_sigil') {
         const healed = safeNonNegInt(ev.healed ?? 0, 0);
@@ -9590,7 +9619,7 @@ function formatWhisperForEvent(
         const parts: string[] = [];
         if (healed > 0) parts.push(`全队回血 +${healed}`);
         if (rawHostDelta < 0) parts.push(`本层敌意 ${rawHostDelta}`);
-        const suffix = parts.length > 0 ? ` · ${parts.join(' · ')}` : ' · 高契灵印落成';
+        const suffix = parts.length > 0 ? ` · ${parts.join(' · ')}` : ' · 高契符印落成';
         return `${prefix}${kindLabel}告捷${suffix}`;
       }
       const relicId = typeof ev.relicId === 'string' ? ev.relicId.trim() : '';
@@ -9638,6 +9667,7 @@ function formatWhisperForEvent(
       return `${prefix}踏中${trapLabel} · ${actorName}${dmgPart}${chargePart}${hostPart}`;
     }
     case 'corrode_tide_surge': {
+      if (state.floorThemeMode !== true) return null;
       const safeMembers =
         isRecord(state.party) && Array.isArray(state.party.members) ? state.party.members : [];
       const actor =
@@ -9685,6 +9715,7 @@ function formatWhisperForEvent(
       return `踏入夜墟 · WASD 探路 · C 兽谱`;
     }
     case 'battle_reward_claimed': {
+      if (state.battleRewardMode !== true) return null;
       const relicId = typeof ev.relicId === 'string' ? ev.relicId.trim() : '';
       const relicDef = relicId.length > 0 ? index.relicsById.get(relicId) : undefined;
       const relicName = relicDef?.name ?? (relicId.length > 0 ? relicId : '遗物');
@@ -9692,6 +9723,7 @@ function formatWhisperForEvent(
       return `${prefix}${sourceLabel} · 获「${relicName}」`;
     }
     case 'battle_reward_skipped':
+      if (state.battleRewardMode !== true) return null;
       return ev.source === 'boss'
         ? `${prefix}暂弃镇守战利遗物，稳步前行`
         : `${prefix}暂弃战利遗物，稳步前行`;
@@ -9738,7 +9770,9 @@ function formatWhisperForEvent(
             ? `${prefix}精锐试炼不可撤退`
             : null;
         case 'battle_reward_pending':
-          return `${prefix}先择战利遗物 · [1]/[2]/[3]取用或[0]跳过`;
+          return state.battleRewardMode === true
+            ? `${prefix}先择战利遗物 · [1]/[2]/[3]取用或[0]跳过`
+            : null;
         case 'stacks_lost_mid_turn':
           return `${prefix}状态层数被敌方提前清除，技能未消耗取消`;
         case 'pact_condition_invalidated_mid_turn':
@@ -9912,7 +9946,7 @@ function formatLatestWhisper(
         const toLabel = ELEMENT_LABELS[shiftEv.toElement] ?? shiftEv.toElement;
         const counterLabel = getElementCounterLabel(shiftEv.toElement);
         const summonClause = summonEvs.length > 0 ? `并召唤${summonNames}入阵` : '';
-        return `${prefix}${interruptPrefix}${meta.bossTitle}转入${phaseNum}阶段「${meta.phaseTitle}」${suffix}${summonClause}，五行转为${toLabel}行（改${counterLabel}行）！`;
+        return `${prefix}${interruptPrefix}${meta.bossTitle}转入${phaseNum}阶段「${meta.phaseTitle}」${suffix}${summonClause}，五行转为${toLabel}行（改${counterLabel}）！`;
       }
       return `${prefix}${interruptPrefix}${meta.bossTitle}转入${phaseNum}阶段「${meta.phaseTitle}」${suffix}并召唤${summonNames}入阵！`;
     }
@@ -9946,7 +9980,7 @@ function projectEnemyIntent(
 ): EnemyIntentView {
   const def = index.skillsById.get(intent.skillId);
   const bossPhase =
-    bossState !== undefined && intent.actorUid === bossState.bossUid ? bossState.phase : undefined;
+    isRecord(bossState) && intent.actorUid === bossState.bossUid ? bossState.phase : undefined;
   const skillName =
     def?.name ??
     resolveBossUltimateDisplayName(intent.skillId, bossPhase) ??
@@ -10000,7 +10034,9 @@ function projectEnemyIntent(
     };
   }
   const isPiercingBossUlt =
-    bossState?.charge?.pierceShield === true &&
+    isRecord(bossState) &&
+    isRecord(bossState.charge) &&
+    bossState.charge.pierceShield === true &&
     intent.actorUid === bossState.bossUid &&
     intent.skillId === bossState.charge.ultimateId;
   if (intent.targetRow === 'all') {

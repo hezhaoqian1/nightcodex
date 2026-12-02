@@ -2,6 +2,7 @@ import { BP_UNIT, computeIntegerSkillDamage } from '../battle/damage';
 import {
   STATUS_CHARGE_LOCK,
   STATUS_CORRODE,
+  STATUS_ECHO,
   STATUS_EMBER,
   STATUS_PENDING_ECHO,
   STATUS_SEAL,
@@ -36,6 +37,7 @@ const MAX_ID_LENGTH = 64;
 
 const PHASE_CLEANSE_STATUS_IDS: readonly string[] = [
   STATUS_CORRODE,
+  STATUS_ECHO,
   STATUS_SEAL,
   STATUS_VULNERABLE,
   STATUS_CHARGE_LOCK,

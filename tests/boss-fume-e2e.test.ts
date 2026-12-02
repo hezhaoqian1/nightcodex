@@ -267,7 +267,7 @@ describe('Floor 3 boss f3_fume (corrode_fume) E2E combat loop & R30/R32 save val
       ultimateId: 'fume_blight',
       element: 'fire',
       targetRow: 'back',
-      basePower: 80,
+      basePower: 96,
       pierceShield: false,
       remainingTurns: 2,
       totalTurns: 2,
@@ -601,12 +601,12 @@ describe('Floor 3 boss f3_fume (corrode_fume) E2E combat loop & R30/R32 save val
     expect(p2State.lastEvents.some((ev) => ev.type === 'boss_element_shifted')).toBe(false);
     expect(p2State.lastEvents.some((ev) => ev.type === 'unit_fainted' && ev.uid === boss0.uid)).toBe(false);
 
-    // Carried charge escalated to Phase 2 targetRow: 'all', basePower: 164 and ticked remainingTurns 2 -> 1 at Turn 2 EOT!
+    // Carried charge escalated to Phase 2 targetRow: 'all', basePower: 260 and ticked remainingTurns 2 -> 1 at Turn 2 EOT!
     expect(p2State.battle!.bossState?.charge).toEqual({
       ultimateId: 'fume_blight',
       element: 'fire',
       targetRow: 'all',
-      basePower: 164,
+      basePower: 260,
       pierceShield: false,
       remainingTurns: 1,
       totalTurns: 2,
@@ -695,7 +695,7 @@ describe('Floor 3 boss f3_fume (corrode_fume) E2E combat loop & R30/R32 save val
       ultimateId: 'fume_blight',
       element: 'fire',
       targetRow: 'all',
-      basePower: 164,
+      basePower: 260,
       remainingTurns: 2,
     });
   });
@@ -1039,14 +1039,14 @@ describe('Floor 3 boss f3_fume (corrode_fume) E2E combat loop & R30/R32 save val
         },
       },
       {
-        label: '5. wrong Phase 1 basePower: 96 (must be 80)',
+        label: '5. wrong Phase 1 basePower: 260 (must be 96)',
         state: {
           ...p1Charging,
           battle: {
             ...p1Charging.battle!,
             bossState: {
               ...p1Charging.battle!.bossState!,
-              charge: { ...p1Charging.battle!.bossState!.charge!, basePower: 96 },
+              charge: { ...p1Charging.battle!.bossState!.charge!, basePower: 260 },
             },
           },
         },

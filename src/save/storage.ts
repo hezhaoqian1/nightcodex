@@ -562,6 +562,7 @@ interface RegisteredBossPhaseChargeSaveSpec {
   readonly basePower: number;
   readonly pierceShield: boolean;
   readonly chargeTurns: number;
+  readonly chargeShieldGain: number;
   readonly firstChargeTurn?: number;
   readonly interruptKinds: readonly BossInterruptKind[];
   readonly interruptMinWeakness?: number;
@@ -575,6 +576,12 @@ interface RegisteredBossPhaseChargeSaveSpec {
   readonly applySelfEmber?: number;
 }
 
+interface RegisteredBossPhaseTransitionSaveSpec {
+  readonly shieldGain: number;
+  readonly spdDelta: number;
+  readonly fallbackAllShield?: number;
+}
+
 interface RegisteredBossSaveSpec {
   readonly floor: number;
   readonly minFloor?: number;
@@ -585,6 +592,7 @@ interface RegisteredBossSaveSpec {
   readonly summonSpeciesId?: string;
   readonly summonScaleBp?: number;
   readonly phaseElements?: Readonly<Partial<Record<1 | 2 | 3, Element>>>;
+  readonly phaseTransitions?: Readonly<Partial<Record<2 | 3, RegisteredBossPhaseTransitionSaveSpec>>>;
   readonly phaseCharges: Readonly<Partial<Record<1 | 2 | 3, RegisteredBossPhaseChargeSaveSpec>>>;
 }
 
@@ -598,14 +606,18 @@ const REGISTERED_BOSS_SAVE_SPECS: Readonly<Partial<Record<BossArchetypeId, Regis
       maxSummonsByPhase: { 1: 0, 2: 1 },
       summonSpeciesId: 'corrode_silt',
       summonScaleBp: 7200,
+      phaseTransitions: {
+        2: { shieldGain: 96, spdDelta: 1, fallbackAllShield: 10 },
+      },
       phaseCharges: {
         1: {
           ultimateId: 'abyss_deluge',
           element: 'water',
           targetRow: 'all',
-          basePower: 72,
+          basePower: 150,
           pierceShield: false,
           chargeTurns: 2,
+          chargeShieldGain: 46,
           interruptKinds: ['shield_break'],
           backlashDamageBp: 1200,
           backlashWeakness: 2,
@@ -617,9 +629,10 @@ const REGISTERED_BOSS_SAVE_SPECS: Readonly<Partial<Record<BossArchetypeId, Regis
           ultimateId: 'abyss_deluge',
           element: 'water',
           targetRow: 'all',
-          basePower: 80,
+          basePower: 210,
           pierceShield: false,
           chargeTurns: 2,
+          chargeShieldGain: 36,
           interruptKinds: ['shield_break'],
           backlashDamageBp: 1400,
           backlashWeakness: 2,
@@ -636,14 +649,18 @@ const REGISTERED_BOSS_SAVE_SPECS: Readonly<Partial<Record<BossArchetypeId, Regis
       phaseThresholdsBp: [5000],
       maxSummonsByPhase: { 1: 0, 2: 0 },
       phaseElements: { 1: 'earth', 2: 'fire' },
+      phaseTransitions: {
+        2: { shieldGain: 22, spdDelta: 6 },
+      },
       phaseCharges: {
         1: {
           ultimateId: 'kiln_inferno',
           element: 'earth',
           targetRow: 'all',
-          basePower: 76,
+          basePower: 240,
           pierceShield: true,
           chargeTurns: 2,
+          chargeShieldGain: 46,
           interruptKinds: ['counter_element', 'min_weakness', 'charge_lock'],
           interruptMinWeakness: 2,
           backlashDamageBp: 800,
@@ -656,9 +673,10 @@ const REGISTERED_BOSS_SAVE_SPECS: Readonly<Partial<Record<BossArchetypeId, Regis
           ultimateId: 'kiln_inferno',
           element: 'fire',
           targetRow: 'all',
-          basePower: 340,
+          basePower: 360,
           pierceShield: true,
           chargeTurns: 2,
+          chargeShieldGain: 60,
           interruptKinds: ['counter_element', 'min_weakness', 'charge_lock'],
           interruptMinWeakness: 2,
           backlashDamageBp: 800,
@@ -677,14 +695,18 @@ const REGISTERED_BOSS_SAVE_SPECS: Readonly<Partial<Record<BossArchetypeId, Regis
       maxSummonsByPhase: { 1: 0, 2: 1 },
       summonSpeciesId: 'corrode_moss',
       summonScaleBp: 7200,
+      phaseTransitions: {
+        2: { shieldGain: 58, spdDelta: 1, fallbackAllShield: 10 },
+      },
       phaseCharges: {
         1: {
           ultimateId: 'fume_blight',
           element: 'fire',
           targetRow: 'back',
-          basePower: 80,
+          basePower: 96,
           pierceShield: false,
           chargeTurns: 2,
+          chargeShieldGain: 30,
           interruptKinds: ['clear_adds', 'min_weakness', 'charge_lock'],
           interruptMinWeakness: 2,
           backlashDamageBp: 1200,
@@ -697,9 +719,10 @@ const REGISTERED_BOSS_SAVE_SPECS: Readonly<Partial<Record<BossArchetypeId, Regis
           ultimateId: 'fume_blight',
           element: 'fire',
           targetRow: 'all',
-          basePower: 164,
+          basePower: 260,
           pierceShield: false,
           chargeTurns: 2,
+          chargeShieldGain: 32,
           interruptKinds: ['clear_adds', 'min_weakness', 'charge_lock'],
           interruptMinWeakness: 2,
           backlashDamageBp: 1400,
@@ -854,6 +877,7 @@ const VALID_BATTLE_KEYS: ReadonlySet<string> = new Set([
   'eliteTrialId',
   'eliteTrialKind',
   'eliteTrialRewardKind',
+  'allowEvade',
 ]);
 const VALID_ENEMY_INTENT_KEYS: ReadonlySet<string> = new Set([
   'actorUid',
@@ -1709,6 +1733,7 @@ function isValidBossBattleStateForSave(
   enemies: readonly ValidatedCreatureShape[],
   floor: number,
   battleTurn: number,
+  rawLastEvents?: unknown,
 ): value is BossBattleState {
   if (!isPlainRecord(value) || !hasOnlyAllowedRecordKeys(value, VALID_BOSS_STATE_KEYS)) {
     return false;
@@ -1806,6 +1831,24 @@ function isValidBossBattleStateForSave(
       ? Math.max(1, Math.floor((safeMaxHp * firstThresholdBp) / 10000))
       : null;
   if (thresholdHp !== null) {
+    // At Turn 1 start, a registered boss can only have transitioned past Phase 1 if battle-entry
+    // hooks (e.g. `on_enter` passives) legitimately pushed it over the threshold and emitted a
+    // matching `boss_phase_changed` event (further validated against spec bounds in lastEvents).
+    if (battleTurn === 1 && phase > 1) {
+      const hasMatchingTurn1PhaseChange =
+        Array.isArray(rawLastEvents) &&
+        rawLastEvents.some(
+          (ev) =>
+            isPlainRecord(ev) &&
+            ev['type'] === 'boss_phase_changed' &&
+            ev['archetypeId'] === archetypeId &&
+            ev['bossUid'] === bossUid &&
+            ev['toPhase'] === phase,
+        );
+      if (!hasMatchingTurn1PhaseChange) {
+        return false;
+      }
+    }
     if (phase < maxPhases && bossPacted === true) {
       return false;
     }
@@ -1815,11 +1858,19 @@ function isValidBossBattleStateForSave(
     if (phase === 1 && bossEnemy.hp !== 0 && bossEnemy.hp <= thresholdHp) {
       return false;
     }
-    // Only enforce Phase 2 HP <= thresholdHp for bosses with no self/ally healing (f3_kiln heals via ember_kindle).
+    // Enforce Phase 2 HP <= thresholdHp for bosses with no self/ally healing,
+    // and bound f3_kiln ember_kindle self-healing (+8 HP per resolved turn).
     if (
       (archetypeId === 'f3_abyss' || archetypeId === 'f3_fume') &&
       phase === 2 &&
       bossEnemy.hp > thresholdHp
+    ) {
+      return false;
+    }
+    if (
+      archetypeId === 'f3_kiln' &&
+      phase === 2 &&
+      bossEnemy.hp > thresholdHp + 8 * Math.max(0, battleTurn - 1)
     ) {
       return false;
     }
@@ -1840,6 +1891,12 @@ function isValidBossBattleStateForSave(
     const minTurnForRemaining =
       minStartTurn + 1 + (expectedChargeSpec.chargeTurns - charge.remainingTurns);
     if (battleTurn < minTurnForRemaining) {
+      return false;
+    }
+  } else if (battleTurn === 2 && bossEnemy.hp > 0 && bossPacted !== true) {
+    // Turn 1 EOT always initiates first charge when firstChargeTurn === 1 (cannot be interrupted on Turn 1).
+    const currentChargeSpec = spec.phaseCharges[phase as 1 | 2 | 3];
+    if (currentChargeSpec !== undefined && (currentChargeSpec.firstChargeTurn ?? 1) === 1) {
       return false;
     }
   }
@@ -3745,7 +3802,8 @@ function isValidRunStateShape(
       (battle['pactTargetUid'] !== null && !isValidNonEmptyId(battle['pactTargetUid'])) ||
       !isValidPactFactors(battle['pactFactors']) ||
       battle['awaitingAction'] !== 'player' ||
-      typeof battle['isBoss'] !== 'boolean'
+      typeof battle['isBoss'] !== 'boolean' ||
+      (battle['allowEvade'] !== undefined && battle['allowEvade'] !== false)
     ) {
       return false;
     }
@@ -3805,6 +3863,7 @@ function isValidRunStateShape(
       if (
         value['eliteTrialMode'] !== true ||
         battle['isBoss'] !== false ||
+        battle['allowEvade'] !== undefined ||
         !isValidNonEmptyId(rawBattleEliteTrialId) ||
         battle['encounterId'] !== rawBattleEliteTrialId ||
         typeof rawBattleEliteTrialKind !== 'string' ||
@@ -3849,6 +3908,7 @@ function isValidRunStateShape(
           validatedEnemies,
           battleFloor,
           battle['turn'] as number,
+          value['lastEvents'],
         )
       ) {
         return false;
@@ -5728,11 +5788,17 @@ function isValidRunStateShape(
       if (evType === 'boss_phase_changed') {
         const evSpec = getRegisteredBossSaveSpec(ev['archetypeId']);
         const toPhase = ev['toPhase'] as number;
+        const expectedTr =
+          evSpec?.phaseTransitions?.[toPhase as 2 | 3];
         if (
           evSpec === undefined ||
           !bossSaveSpecMatchesFloor(evSpec, runFloor) ||
           toPhase > evSpec.maxPhases ||
-          (pinnedMaxPhase !== undefined && toPhase > pinnedMaxPhase)
+          (pinnedMaxPhase !== undefined && toPhase > pinnedMaxPhase) ||
+          (expectedTr !== undefined &&
+            ((ev['shieldGained'] as number) >
+              expectedTr.shieldGain + (expectedTr.fallbackAllShield ?? 0) ||
+              (ev['spdDelta'] as number) !== expectedTr.spdDelta))
         ) {
           return false;
         }
@@ -5748,7 +5814,54 @@ function isValidRunStateShape(
       ) {
         return false;
       }
+      if (evType === 'boss_charge_started') {
+        const evKinds = ev['interruptKinds'] as readonly BossInterruptKind[];
+        const matchesChargeStartSpec = (
+          spec: RegisteredBossSaveSpec,
+          maxPhaseLimit?: number,
+        ): boolean => {
+          for (const [phaseKey, c] of Object.entries(spec.phaseCharges)) {
+            const pNum = Number(phaseKey);
+            if (
+              c === undefined ||
+              (maxPhaseLimit !== undefined && pNum > maxPhaseLimit) ||
+              c.ultimateId !== ev['ultimateId'] ||
+              c.element !== ev['element'] ||
+              (ev['remainingTurns'] as number) !== c.chargeTurns ||
+              (ev['shieldGained'] as number) > c.chargeShieldGain ||
+              evKinds.length !== c.interruptKinds.length ||
+              !evKinds.every((k, idx) => k === c.interruptKinds[idx])
+            ) {
+              continue;
+            }
+            if (
+              phase === 'battle' &&
+              isPlainRecord(battle) &&
+              ((battle['turn'] as number) < (c.firstChargeTurn ?? 1) + 1 ||
+                validatedBossState?.charge == null)
+            ) {
+              continue;
+            }
+            return true;
+          }
+          return false;
+        };
+        if (
+          pinnedBossSpec !== undefined
+            ? !matchesChargeStartSpec(pinnedBossSpec, pinnedMaxPhase)
+            : !floorBossSpecs.some((spec) => matchesChargeStartSpec(spec))
+        ) {
+          return false;
+        }
+      }
       if (evType === 'boss_ultimate_unleashed') {
+        if (
+          phase === 'battle' &&
+          isPlainRecord(battle) &&
+          (battle['turn'] as number) < 3
+        ) {
+          return false;
+        }
         const evPhase = ev['phase'];
         const evTargetRow = ev['targetRow'];
         if (evPhase !== undefined) {
@@ -5771,24 +5884,27 @@ function isValidRunStateShape(
           ) {
             return false;
           }
-        } else if (evTargetRow !== undefined) {
-          const anyRowMatches =
+        } else {
+          const matchesAnyUnleashPhase = (
+            spec: RegisteredBossSaveSpec,
+            maxPhaseLimit?: number,
+          ): boolean =>
+            Object.entries(spec.phaseCharges).some(([phaseKey, c]) => {
+              const pNum = Number(phaseKey);
+              const maxAllowedPhase = Math.min(spec.maxPhases, maxPhaseLimit ?? spec.maxPhases);
+              return (
+                c !== undefined &&
+                pNum <= maxAllowedPhase &&
+                c.ultimateId === ev['ultimateId'] &&
+                c.element === ev['element'] &&
+                (evTargetRow === undefined || c.targetRow === evTargetRow)
+              );
+            });
+          if (
             pinnedBossSpec !== undefined
-              ? Object.values(pinnedBossSpec.phaseCharges).some(
-                  (c) =>
-                    c !== undefined &&
-                    c.ultimateId === ev['ultimateId'] &&
-                    c.targetRow === evTargetRow,
-                )
-              : floorBossSpecs.some((spec) =>
-                  Object.values(spec.phaseCharges).some(
-                    (c) =>
-                      c !== undefined &&
-                      c.ultimateId === ev['ultimateId'] &&
-                      c.targetRow === evTargetRow,
-                  ),
-                );
-          if (!anyRowMatches) {
+              ? !matchesAnyUnleashPhase(pinnedBossSpec, pinnedMaxPhase)
+              : !floorBossSpecs.some((spec) => matchesAnyUnleashPhase(spec, pinnedMaxPhase))
+          ) {
             return false;
           }
         }
@@ -5802,6 +5918,34 @@ function isValidRunStateShape(
           return false;
         }
         const evPhase = ev['phase'];
+        const bossEnemyForBacklash =
+          phase === 'battle' ? validatedBattleEnemies?.[0] : undefined;
+        const matchesInterruptCharge = (c: RegisteredBossPhaseChargeSaveSpec): boolean => {
+          if (
+            c.ultimateId !== ev['ultimateId'] ||
+            !c.interruptKinds.includes(ev['reason'] as BossInterruptKind) ||
+            (ev['weaknessApplied'] as number) > c.backlashWeakness ||
+            (ev['vulnerableApplied'] as number) > c.backlashVulnerable
+          ) {
+            return false;
+          }
+          if (
+            phase === 'battle' &&
+            isPlainRecord(battle) &&
+            (battle['turn'] as number) < (c.firstChargeTurn ?? 1) + 1
+          ) {
+            return false;
+          }
+          if (bossEnemyForBacklash !== undefined) {
+            const maxBacklash = Math.floor(
+              (Math.min(1_000_000, bossEnemyForBacklash.maxHp) * c.backlashDamageBp) / 10000,
+            );
+            if ((ev['selfDamage'] as number) > maxBacklash) {
+              return false;
+            }
+          }
+          return true;
+        };
         if (evPhase !== undefined) {
           if (
             (evPhase !== 1 && evPhase !== 2 && evPhase !== 3) ||
@@ -5814,15 +5958,29 @@ function isValidRunStateShape(
               ? pinnedBossSpec.phaseCharges[evPhase]
               : floorBossSpecs.find(
                   (spec) =>
-                    spec.phaseCharges[evPhase]?.ultimateId === ev['ultimateId'] &&
-                    spec.phaseCharges[evPhase]?.interruptKinds.includes(
-                      ev['reason'] as BossInterruptKind,
-                    ),
+                    spec.phaseCharges[evPhase] !== undefined &&
+                    matchesInterruptCharge(spec.phaseCharges[evPhase]!),
                 )?.phaseCharges[evPhase];
+          if (matchedCharge === undefined || !matchesInterruptCharge(matchedCharge)) {
+            return false;
+          }
+        } else {
+          const matchesAnyInterruptPhase = (
+            spec: RegisteredBossSaveSpec,
+            maxPhaseLimit?: number,
+          ): boolean =>
+            Object.entries(spec.phaseCharges).some(([phaseKey, c]) => {
+              const pNum = Number(phaseKey);
+              return (
+                c !== undefined &&
+                (maxPhaseLimit === undefined || pNum <= maxPhaseLimit) &&
+                matchesInterruptCharge(c)
+              );
+            });
           if (
-            matchedCharge === undefined ||
-            matchedCharge.ultimateId !== ev['ultimateId'] ||
-            !matchedCharge.interruptKinds.includes(ev['reason'] as BossInterruptKind)
+            pinnedBossSpec !== undefined
+              ? !matchesAnyInterruptPhase(pinnedBossSpec, pinnedMaxPhase)
+              : !floorBossSpecs.some((spec) => matchesAnyInterruptPhase(spec))
           ) {
             return false;
           }

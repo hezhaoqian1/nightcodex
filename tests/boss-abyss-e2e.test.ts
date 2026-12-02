@@ -205,12 +205,12 @@ describe('Floor 3 boss f3_abyss E2E combat loop & save validation', () => {
     expect(turn2.battle?.turn).toBe(2);
 
     const boss = turn2.battle!.enemies[0]!;
-    expect(boss.shield).toBe(40); // refresh-capped from 11 -> 40 (shieldGained: 29)
+    expect(boss.shield).toBe(46); // refresh-capped from 11 -> 46 (shieldGained: 35)
     expect(turn2.battle?.bossState?.charge).toEqual({
       ultimateId: 'abyss_deluge',
       element: 'water',
       targetRow: 'all',
-      basePower: 72,
+      basePower: 150,
       pierceShield: false,
       remainingTurns: 2,
       totalTurns: 2,
@@ -227,7 +227,7 @@ describe('Floor 3 boss f3_abyss E2E combat loop & save validation', () => {
       ultimateId: 'abyss_deluge',
       element: 'water',
       remainingTurns: 2,
-      shieldGained: 29,
+      shieldGained: 35,
       interruptKinds: ['shield_break'],
     });
   });
@@ -399,10 +399,10 @@ describe('Floor 3 boss f3_abyss E2E combat loop & save validation', () => {
       charge: null,
     });
 
-    // Boss HP clamped at exactly 29 HP, no premature unit_fainted on boss, refresh-capped 70 shield, spd 15 -> 16.
+    // Boss HP clamped at exactly 29 HP, no premature unit_fainted on boss, refresh-capped 96 shield, spd 15 -> 16.
     const bossP2 = phase2State.battle!.enemies[0]!;
     expect(bossP2.hp).toBe(29);
-    expect(bossP2.shield).toBe(70);
+    expect(bossP2.shield).toBe(96);
     expect(bossP2.spd).toBe(16);
     expect(
       phase2State.lastEvents.some(
@@ -427,7 +427,7 @@ describe('Floor 3 boss f3_abyss E2E combat loop & save validation', () => {
       archetypeId: 'f3_abyss',
       fromPhase: 1,
       toPhase: 2,
-      shieldGained: 70,
+      shieldGained: 96,
       spdDelta: 1,
     });
 
@@ -1008,11 +1008,11 @@ describe('Floor 3 boss f3_abyss E2E combat loop & save validation', () => {
     expect(bossNode).toBeDefined();
     const battleStart = stepIntoEncounter(realF3, bossNode);
 
-    // Turn 1: seal_etch on partner -> boss keeps 11 shield, then refreshes to 40 at Turn 1 end (NOT additive 51!).
+    // Turn 1: seal_etch on partner -> boss keeps 11 shield, then refreshes to 46 at Turn 1 end (NOT additive 57!).
     const t2 = step(battleStart, { type: 'use_skill', skillIndex: 0, targetIndex: 1 }, CONTENT_PACK);
-    expect(t2.battle!.enemies[0]!.shield).toBe(40);
+    expect(t2.battle!.enemies[0]!.shield).toBe(46);
     expect(t2.lastEvents).toContainEqual(
-      expect.objectContaining({ type: 'boss_charge_started', shieldGained: 29 }),
+      expect.objectContaining({ type: 'boss_charge_started', shieldGained: 35 }),
     );
 
     // Branch A: Unmodified seal_stele (seal_etch = Earth advantage) breaks Phase 1's 40 shield cleanly across the 2-turn window!
@@ -1075,7 +1075,7 @@ describe('Floor 3 boss f3_abyss E2E combat loop & save validation', () => {
         maxObservedP1Shield = Math.max(maxObservedP1Shield, skipState.battle!.enemies[0]!.shield);
       }
     }
-    expect(maxObservedP1Shield).toBeLessThanOrEqual(40);
+    expect(maxObservedP1Shield).toBeLessThanOrEqual(46);
   });
 
   it('[Repro P1-2] boss trophy relic emits boss_defeated.relicId and updates floor visionRadius immediately', () => {

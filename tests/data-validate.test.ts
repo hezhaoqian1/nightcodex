@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { CONTENT_PACK } from '../src/data/content-pack';
+import { RELIC_SYNERGY_TAGS } from '../src/sim/battle/relicSynergy';
 import {
   CODEX_DATASET,
   ELEMENTS,
@@ -67,7 +68,7 @@ describe('CodexDataset static validation', () => {
     expect(result.ok).toBe(true);
     expect(result.summary.speciesCount).toBe(72);
     expect(result.summary.skillCount).toBe(156);
-    expect(result.summary.relicCount).toBe(96);
+    expect(result.summary.relicCount).toBe(108);
     expect(result.summary.affixCount).toBe(96);
     expect(result.summary.encounterCount).toBe(144);
     expect(result.summary.maxFloor).toBe(5);
@@ -1482,10 +1483,10 @@ describe('CodexDataset static validation', () => {
   });
 
   // =========================================================================
-  // Batch 5A + 5C-1 + 5D-1 + 6B Relics & Affixes Expansion (50 -> 60 -> 72 -> 84 -> 96) Guardrails
+  // Batch 5A + 5C-1 + 5D-1 + 6B + 7B-Part2 Relics & Affixes Expansion (50 -> 108 relics / 96 affixes) Guardrails
   // =========================================================================
-  it('enforces Batch 5A, 5C-1, 5D-1 & 6B 96-relic / 96-affix structural, skill-citation, collision, rounding-parity, and copy-hygiene invariants', () => {
-    expect(CODEX_DATASET.relics).toHaveLength(96);
+  it('enforces Batch 5A, 5C-1, 5D-1, 6B & 7B-Part2 108-relic / 96-affix structural, skill-citation, collision, rounding-parity, and copy-hygiene invariants', () => {
+    expect(CODEX_DATASET.relics).toHaveLength(108);
     expect(CODEX_DATASET.affixes).toHaveLength(96);
 
     // 1. Exact 8-affix parity across all 7 statuses (8 x 7 = 56 status affixes + 40 stat/guard/bond = 96)
@@ -2042,13 +2043,13 @@ describe('CodexDataset static validation', () => {
   });
 
   // =========================================================================
-  // Batch 5C-1, 5D-1 & 6B Relics & Affixes Expansion (60 -> 72 -> 84 -> 96) Guardrails
+  // Batch 5C-1, 5D-1, 6B & 7B-Part2 Relics & Affixes Expansion (60 -> 108 relics / 96 affixes) Guardrails
   // =========================================================================
-  it('enforces Batch 5C-1, 5D-1 & 6B 96-relic / 96-affix uniqueness, exact integer bp, drawback floors, copy-math, 96x96 affix non-dominance, and 5760/5760 rounding parity', () => {
-    expect(CODEX_DATASET.relics).toHaveLength(96);
+  it('enforces Batch 5C-1, 5D-1, 6B & 7B-Part2 108-relic / 96-affix uniqueness, exact integer bp, drawback floors, copy-math, 96x96 affix non-dominance, and 6912/6912 rounding parity', () => {
+    expect(CODEX_DATASET.relics).toHaveLength(108);
     expect(CODEX_DATASET.affixes).toHaveLength(96);
 
-    // 1. Category & rarity totals (relics: 52 combat / 23 dungeon / 21 bond; 35C / 33U / 28R; affixes: 35C / 33U / 28R)
+    // 1. Category & rarity totals (relics: 58 combat / 26 dungeon / 24 bond; 40C / 36U / 32R; affixes: 35C / 33U / 28R)
     const countBy = <T>(items: readonly T[], fn: (x: T) => string): Record<string, number> => {
       const out: Record<string, number> = {};
       for (const item of items) {
@@ -2057,11 +2058,11 @@ describe('CodexDataset static validation', () => {
       }
       return out;
     };
-    expect(countBy(CODEX_DATASET.relics, (r) => r.category)).toEqual({ combat: 52, dungeon: 23, bond: 21 });
-    expect(countBy(CODEX_DATASET.relics, (r) => r.rarity)).toEqual({ common: 36, uncommon: 32, rare: 28 });
+    expect(countBy(CODEX_DATASET.relics, (r) => r.category)).toEqual({ combat: 58, dungeon: 26, bond: 24 });
+    expect(countBy(CODEX_DATASET.relics, (r) => r.rarity)).toEqual({ common: 40, uncommon: 36, rare: 32 });
     expect(countBy(CODEX_DATASET.affixes, (a) => a.rarity)).toEqual({ common: 35, uncommon: 33, rare: 28 });
 
-    // 2. 96/96 globally unique relic mechanic signatures & zero Batch 6B (category, rarity, benefit) clones
+    // 2. 108/108 globally unique relic mechanic signatures & zero Batch 6B/7B (category, rarity, benefit) clones
     const relicSigs = new Set<string>();
     const relicBenefitBuckets = new Map<string, string[]>();
     for (const r of CODEX_DATASET.relics) {
@@ -2089,16 +2090,16 @@ describe('CodexDataset static validation', () => {
       ].join('|');
       relicBenefitBuckets.set(bKey, [...(relicBenefitBuckets.get(bKey) ?? []), r.id]);
     }
-    expect(relicSigs.size).toBe(96);
-    const batch6bRelicIds = new Set(CODEX_DATASET.relics.slice(84).map((r) => r.id));
-    const batch6bBenefitClones = [...relicBenefitBuckets.entries()]
-      .filter(([, ids]) => ids.length > 1 && ids.some((id) => batch6bRelicIds.has(id)))
+    expect(relicSigs.size).toBe(108);
+    const batch6bAnd7bRelicIds = new Set(CODEX_DATASET.relics.slice(84).map((r) => r.id));
+    const batch6bAnd7bBenefitClones = [...relicBenefitBuckets.entries()]
+      .filter(([, ids]) => ids.length > 1 && ids.some((id) => batch6bAnd7bRelicIds.has(id)))
       .map(([k, ids]) => `${ids.join(' == ')} (${k})`);
-    expect(batch6bBenefitClones, 'Batch 6B relics must have zero (category, rarity, benefit) clones').toEqual([]);
+    expect(batch6bAnd7bBenefitClones, 'Batch 6B & 7B relics must have zero (category, rarity, benefit) clones').toEqual([]);
 
-    // 3. Batch 5C-1, 5D-1 & 6B (+36 relics, indices 60..95): exact integer basis points, drawback floors, and copy-math verbatim check
+    // 3. Batch 5C-1, 5D-1, 6B & 7B (+48 relics, indices 60..107): exact integer basis points, drawback floors, and copy-math verbatim check
     const expandedRelics = CODEX_DATASET.relics.slice(60);
-    expect(expandedRelics).toHaveLength(36);
+    expect(expandedRelics).toHaveLength(48);
     for (const r of expandedRelics) {
       for (const [role, mod] of [
         ['benefit', r.benefit],
@@ -2142,7 +2143,7 @@ describe('CodexDataset static validation', () => {
       expect(r.drawbackText, `${r.id}.drawbackText must cite ${expectedDrawbackToken}`).toContain(expectedDrawbackToken);
     }
 
-    // 4. Cited skill accuracy for Batch 5C-1, 5D-1 & 6B clan-weakness bond relics
+    // 4. Cited skill accuracy for Batch 5C-1, 5D-1, 6B & 7B bond relics
     const skillByName = new Map(CODEX_DATASET.skills.map((s) => [s.name, s]));
     for (const [relicId, expectedClan] of [
       ['relic_seal_signet', 'seal'],
@@ -2152,6 +2153,8 @@ describe('CodexDataset static validation', () => {
       ['relic_stele_clasp', 'seal'],
       ['relic_hearth_sash', 'ember'],
       ['relic_abyss_cord', 'corrode'],
+      ['relic_brine_clasp', 'corrode'],
+      ['relic_ember_cord', 'ember'],
     ] as const) {
       const relic = CODEX_DATASET.relics.find((r) => r.id === relicId)!;
       const cited = [...relic.benefitText.matchAll(/「([^」]+)」/g)]
@@ -2186,7 +2189,59 @@ describe('CodexDataset static validation', () => {
       ).toBe(true);
     }
 
-    // 5. 96x96 zero strict affix dominance across all 60 species & 5760/5760 zero rounding diffs
+    // Batch 7B non-weakness skill-citing relics: relic_calm_pendant (seal charge_lock) & relic_ash_tinder (ember)
+    const calmPendant = CODEX_DATASET.relics.find((r) => r.id === 'relic_calm_pendant')!;
+    const calmCited = [...calmPendant.benefitText.matchAll(/「([^」]+)」/g)]
+      .map((m) => m[1]!)
+      .filter((name) => name !== '封能');
+    expect(calmCited.length).toBeGreaterThanOrEqual(3);
+    expect(calmCited, 'relic_calm_pendant must cite 镇玺重压').toContain('镇玺重压');
+    for (const skillName of calmCited) {
+      const sk = skillByName.get(skillName);
+      expect(sk, `relic_calm_pendant cites real skill 「${skillName}」`).toBeDefined();
+      expect(
+        sk !== undefined && CODEX_DATASET.species.some((sp) => sp.clan === 'seal' && sp.skillIds.includes(sk.id)),
+        `relic_calm_pendant cited skill 「${skillName}」 must be learned by a seal species`,
+      ).toBe(true);
+      expect(
+        sk?.effects.some((e) => e.kind === 'apply_status' && e.status?.statusId === 'charge_lock'),
+        `relic_calm_pendant cited skill 「${skillName}」 must apply charge_lock`,
+      ).toBe(true);
+    }
+
+    const ashTinder = CODEX_DATASET.relics.find((r) => r.id === 'relic_ash_tinder')!;
+    const ashCited = [...ashTinder.benefitText.matchAll(/「([^」]+)」/g)]
+      .map((m) => m[1]!)
+      .filter((name) => name !== '薪火');
+    expect(ashCited.length).toBeGreaterThanOrEqual(2);
+    for (const skillName of ashCited) {
+      const sk = skillByName.get(skillName);
+      expect(sk, `relic_ash_tinder cites real skill 「${skillName}」`).toBeDefined();
+      expect(
+        sk !== undefined && CODEX_DATASET.species.some((sp) => sp.clan === 'ember' && sp.skillIds.includes(sk.id)),
+        `relic_ash_tinder cited skill 「${skillName}」 must be learned by an ember species`,
+      ).toBe(true);
+      expect(
+        sk?.effects.some(
+          (e) =>
+            (e.kind === 'apply_status' && e.status?.statusId === 'ember') ||
+            (e.kind === 'detonate_status' && e.detonate?.statusId === 'ember'),
+        ),
+        `relic_ash_tinder cited skill 「${skillName}」 must apply or detonate ember`,
+      ).toBe(true);
+    }
+
+    const knownTerms = new Set(['金行', '木行', '水行', '火行', '土行', '腐蚀', '印记', '回声', '薪火', '虚弱', '易伤', '封能']);
+    for (const r of CODEX_DATASET.relics.slice(96, 108)) {
+      const cites = [...`${r.benefitText} ${r.drawbackText}`.matchAll(/「([^」]+)」/g)]
+        .map((m) => m[1]!)
+        .filter((name) => !knownTerms.has(name));
+      for (const skillName of cites) {
+        expect(skillByName.has(skillName), `Batch 7B relic ${r.id} cites non-existent skill 「${skillName}」`).toBe(true);
+      }
+    }
+
+    // 5. 96x96 zero strict affix dominance across all 72 species & 6912/6912 zero rounding diffs
     const dominatedAffixes: string[] = [];
     for (const a of CODEX_DATASET.affixes) {
       for (const b of CODEX_DATASET.affixes) {
@@ -2260,15 +2315,17 @@ describe('CodexDataset static validation', () => {
     expect(signConflicts, 'Zero opposite-sign flat/pct stat conflicts across all 96 affixes').toEqual([]);
   });
 
-  it('prevents Batch 5D-1 & 6B relic/affix copy regressions (zero English stat abbrs, poetic 4-char relic names, detonate exemption on damage_mult drawback, and element synergyTags completeness)', () => {
-    const batch5d1And6bRelics = CODEX_DATASET.relics.slice(72);
+  it('prevents Batch 5D-1, 6B & 7B-Part2 relic/affix copy regressions (zero English stat abbrs, poetic 4-char relic names, detonate exemption on damage_mult drawback, and element synergyTags discipline)', () => {
+    const batch5d1To7bRelics = CODEX_DATASET.relics.slice(72);
     const batch5d1And6bAffixes = CODEX_DATASET.affixes.slice(72);
-    expect(batch5d1And6bRelics).toHaveLength(24);
+    expect(batch5d1To7bRelics).toHaveLength(36);
     expect(batch5d1And6bAffixes).toHaveLength(24);
 
     const poeticFourCharRe = /^[\u4e00-\u9fff]{4}$/;
     const abbrHits: string[] = [];
-    for (const r of batch5d1And6bRelics) {
+    for (let idx = 0; idx < batch5d1To7bRelics.length; idx += 1) {
+      const r = batch5d1To7bRelics[idx]!;
+      const globalIdx = 72 + idx;
       expect(r.name, `${r.id} (${r.name}) must be a poetic 4-char Chinese relic name`).toMatch(poeticFourCharRe);
       const txt = `${r.name}|${r.benefitText}|${r.drawbackText}|${r.lore}`;
       if (/\b(?:HP|ATK|DEF|SPD)\b/.test(txt)) abbrHits.push(`relic:${r.id}`);
@@ -2276,16 +2333,22 @@ describe('CodexDataset static validation', () => {
         expect(r.drawbackText, `${r.id} direct-damage drawback must note 引爆结算不受此减成`).toContain('引爆结算不受此减成');
       }
       if (r.benefit.element !== undefined) {
-        expect(r.synergyTags, `${r.id} element relic must tag all 4 clans`).toEqual(
-          expect.arrayContaining(['corrode', 'seal', 'echo', 'ember', r.benefit.element]),
-        );
+        if (globalIdx < 96) {
+          // Legacy slice(72, 96) element relics stay untouched
+          expect(r.synergyTags, `${r.id} legacy element relic must tag all 4 clans`).toEqual(
+            expect.arrayContaining(['corrode', 'seal', 'echo', 'ember', r.benefit.element]),
+          );
+        } else {
+          // [P1-1] Batch 7B+ element relics must tag their element without 4-clan wildcard bloat
+          expect(r.synergyTags, `${r.id} Batch 7B element relic must include its element tag`).toContain(r.benefit.element);
+        }
       }
     }
     for (const af of batch5d1And6bAffixes) {
       const txt = `${af.name}|${af.description}`;
       if (/\b(?:HP|ATK|DEF|SPD)\b/.test(txt)) abbrHits.push(`affix:${af.id}`);
     }
-    expect(abbrHits, 'Batch 5D-1 & 6B player-facing copy must not contain English HP/ATK/DEF/SPD').toEqual([]);
+    expect(abbrHits, 'Batch 5D-1, 6B & 7B-Part2 player-facing copy must not contain English HP/ATK/DEF/SPD').toEqual([]);
   });
 
   it('prevents R16 5-category audit copy regressions (P2-1 zero 破防 slang and zero HP/ATK/DEF/SPD abbreviations in species player copy)', () => {
@@ -2315,7 +2378,7 @@ describe('CodexDataset static validation', () => {
   it('enforces Batch 6A 60-species / 132-skill / 102-encounter full 4x5x3 matrix, zero dominance/clones/slang, and F2-F5 encounter invariants', () => {
     expect(CODEX_DATASET.species.length).toBeGreaterThanOrEqual(60);
     expect(CODEX_DATASET.skills.length).toBeGreaterThanOrEqual(132);
-    expect(CODEX_DATASET.relics).toHaveLength(96);
+    expect(CODEX_DATASET.relics).toHaveLength(108);
     expect(CODEX_DATASET.affixes).toHaveLength(96);
     expect(CODEX_DATASET.encounters.length).toBeGreaterThanOrEqual(102);
 
@@ -3181,5 +3244,112 @@ describe('CodexDataset static validation', () => {
       codexEnStatLines,
       'docs/CODEX.md must contain zero English HP/ATK/DEF/SPD abbreviations in Chinese prose/tables',
     ).toEqual([]);
+  });
+
+  // =========================================================================
+  // Batch 7B-Part2 Expansion (96 -> 108 relics ONLY; affixes stay 96) Pure-Append Guardrails
+  // =========================================================================
+  it('enforces Batch 7B-Part2 +12 relics (108 relics / 96 affixes, R19+R20+6B signature safety, 1-2 canonical RELIC_SYNERGY_TAGS, pure int pcts, >=3% pct drawbacks, honest hostility copy, and net vision >= 0)', () => {
+    const batch7bRelics = CODEX_DATASET.relics.slice(96, 108);
+    expect(batch7bRelics).toHaveLength(12);
+    expect(CODEX_DATASET.affixes).toHaveLength(96);
+
+    // 1. Exact Batch 7B-Part2 split: +6 combat (2C/2U/2R), +3 dungeon (1C/1U/1R), +3 bond (1C/1U/1R)
+    const countCatRar = (items: readonly RelicDef[]): Record<string, number> => {
+      const out: Record<string, number> = {};
+      for (const r of items) {
+        const k = `${r.category}:${r.rarity}`;
+        out[k] = (out[k] ?? 0) + 1;
+      }
+      return out;
+    };
+    expect(countCatRar(batch7bRelics)).toEqual({
+      'combat:common': 2,
+      'combat:uncommon': 2,
+      'combat:rare': 2,
+      'dungeon:common': 1,
+      'dungeon:uncommon': 1,
+      'dungeon:rare': 1,
+      'bond:common': 1,
+      'bond:uncommon': 1,
+      'bond:rare': 1,
+    });
+
+    // 2. [P1-1] EVERY Batch 7B relic must carry 1..2 canonical RELIC_SYNERGY_TAGS (no 0-tag orphans, no 3+/4-clan wildcard bloat)
+    const canonicalSynergySet = new Set<string>(RELIC_SYNERGY_TAGS);
+    const badCanonicalCounts: string[] = [];
+    for (const r of batch7bRelics) {
+      const canonicalTags = [...new Set(r.synergyTags.filter((t) => canonicalSynergySet.has(t)))];
+      if (canonicalTags.length < 1 || canonicalTags.length > 2) {
+        badCanonicalCounts.push(`${r.id}: ${String(canonicalTags.length)} [${canonicalTags.join(',')}]`);
+      }
+    }
+    expect(
+      badCanonicalCounts,
+      'Every Batch 7B relic must carry 1 <= canonicalCount <= 2 tags from RELIC_SYNERGY_TAGS',
+    ).toEqual([]);
+    const ashTinder = batch7bRelics.find((r) => r.id === 'relic_ash_tinder')!;
+    expect(ashTinder.synergyTags, 'relic_ash_tinder (-6% floor heal) must not carry contradictory sustain tag').not.toContain('sustain');
+
+    // 3. Batch 7B relics must avoid R19+R20+6B reserved signatures, enforce pure integer percentages & >= 3% percentage drawbacks, and avoid hostility_delta copy friction
+    const reservedR19Sigs = new Set([
+      'incoming_damage_mult||||hostility_delta|||',
+      'incoming_damage_mult||||max_hp_mult|||',
+      'start_charge||||hostility_delta|||',
+      'start_charge||||evade_cost_delta|||',
+      'hostility_delta||||damage_mult|||',
+      'clan_status_bonus|corrode||weakness|damage_mult|||',
+    ]);
+    const slangRe = /(拉满|面板|[0-9一二三四五]费|大招|开大|收编|刮痧|奶起全队|暴毙|脆皮|平砍|秒杀|人权卡|逃课|破防)/;
+    for (const r of batch7bRelics) {
+      const sig = [
+        r.benefit.type,
+        r.benefit.clan ?? '',
+        r.benefit.element ?? '',
+        r.benefit.statusId ?? '',
+        r.drawback.type,
+        r.drawback.clan ?? '',
+        r.drawback.element ?? '',
+        r.drawback.statusId ?? '',
+      ].join('|');
+      expect(reservedR19Sigs.has(sig), `Batch 7B relic ${r.id} must not collide with reserved R19+R20+6B signature ${sig}`).toBe(false);
+
+      if (r.drawback.type === 'damage_mult' || r.drawback.type === 'max_hp_mult') {
+        expect(1 - r.drawback.value, `${r.id} percentage drawback must be >= 3%`).toBeGreaterThanOrEqual(0.03 - 1e-9);
+      } else if (r.drawback.type === 'incoming_damage_mult') {
+        expect(r.drawback.value, `${r.id} incoming_damage_mult drawback must be >= 1.09 for live echo_eave probe`).toBeGreaterThanOrEqual(1.09);
+      } else if (r.drawback.type === 'bond_rate_bonus' || r.drawback.type === 'heal_between_floors') {
+        expect(Math.abs(r.drawback.value), `${r.id} percentage drawback must be >= 3%`).toBeGreaterThanOrEqual(0.03 - 1e-9);
+      }
+      if (r.drawback.type === 'hostility_delta' && r.drawback.value > 0) {
+        expect(
+          r.benefitText,
+          `Batch 7B hostility_delta relic ${r.id} must not claim 结契窗口 intact in benefitText`,
+        ).not.toMatch(/保留[^，。]*结契窗口/);
+      }
+
+      const txt = `${r.name}|${r.benefitText}|${r.drawbackText}|${r.lore}`;
+      expect(findForbiddenTerm(txt), `${r.id} forbidden term`).toBeNull();
+      expect(slangRe.test(txt), `${r.id} modern slang`).toBe(false);
+    }
+
+    // 4. Batch 7B relics must NOT break net dungeon vision invariants:
+    // (a) uncommon/rare relics must not carry positive evade_cost_delta (visionRadiusDelta: -1) for boss-abyss-e2e.test.ts:1117,
+    // (b) total CONTENT_PACK.relics visionRadiusDelta sum must stay >= 0 for secret-room-core-and-save.test.ts:1417 (all-relic claim of relic_night_lantern).
+    const badVision7b = batch7bRelics.filter(
+      (r) =>
+        (r.rarity === 'uncommon' || r.rarity === 'rare') &&
+        r.drawback.type === 'evade_cost_delta' &&
+        r.drawback.value > 0,
+    );
+    expect(badVision7b.map((r) => r.id)).toEqual([]);
+    const totalVisionDelta = CONTENT_PACK.relics.reduce(
+      (sum, r) => sum + (r.dungeonMod?.visionRadiusDelta ?? 0),
+      0,
+    );
+    expect(
+      totalVisionDelta,
+      'Total CONTENT_PACK.relics visionRadiusDelta sum must stay >= 0 (secret-room-core-and-save.test.ts:1417)',
+    ).toBeGreaterThanOrEqual(0);
   });
 });

@@ -1749,18 +1749,87 @@ export function decideBattleAction(state: RunState, mirror: BattleUiMirror): Bot
     }
   }
 
-  // 4b. Stalemate breaker: on long fights (turn >= 12), compare a single transitive effective-offense
-  // scalar across active vs healthy bench allies so switching A -> B and B -> A are mutually exclusive
-  // (mathematically impossible to oscillate) while breaking low-ATK tank stalemates cleanly.
-  if (!mirror.lastActionWasSwitch && !suppressPactForBossInterrupt && battle.turn >= 12 && target !== undefined) {
+  // 4b. Stalemate breaker: on long fights (turn >= 12) when NO boss charge is active (leaving 4c in
+  // full control of boss charge interrupts), compare a single turn-invariant transitive offense scalar
+  // across active vs healthy bench allies so switching A -> B and B -> A are mathematically mutually
+  // exclusive (impossible to oscillate). At turn >= 16 (deep stalemate, e.g. low-power support vs
+  // shield-healing tank), include active non-stack-gated direct skill power + turn-invariant static
+  // shield-kit strip bonus and relax element veto while requiring >= 50% post-switch HP via lookahead.
+  if (
+    !mirror.lastActionWasSwitch &&
+    !suppressPactForBossInterrupt &&
+    activeBossCharge === null &&
+    battle.turn >= 12 &&
+    target !== undefined
+  ) {
+    const deepStalemate = battle.turn >= 16;
+    const memberMaxDirectPower = (member: CreatureInstance): number => {
+      let maxPow = 0;
+      for (const sid of member.skillIds) {
+        const def = SKILL_BY_ID.get(sid);
+        if (
+          def === undefined ||
+          def.trigger !== 'active' ||
+          (def.target !== 'enemy_active' && def.target !== 'enemy_all') ||
+          def.cost?.type === 'stacks'
+        ) {
+          continue;
+        }
+        let effPow = 0;
+        if (def.effects !== undefined) {
+          for (const eff of def.effects) {
+            if (eff.kind === 'damage') {
+              effPow = Math.max(effPow, eff.power * Math.max(1, eff.hits ?? 1));
+            }
+          }
+        } else if (def.effect === 'damage') {
+          effPow =
+            typeof def.basePower === 'number' && Number.isFinite(def.basePower) ? def.basePower : 0;
+        }
+        if (effPow > maxPow) maxPow = effPow;
+      }
+      return maxPow;
+    };
+    const memberHasStripShield = (member: CreatureInstance): boolean =>
+      member.skillIds.some((sid) => {
+        const def = SKILL_BY_ID.get(sid);
+        if (
+          def === undefined ||
+          def.trigger !== 'active' ||
+          (def.target !== 'enemy_active' && def.target !== 'enemy_all') ||
+          def.cost?.type === 'stacks'
+        ) {
+          return false;
+        }
+        return (
+          def.effect === 'strip_shield' ||
+          def.effects?.some((e) => e.kind === 'strip_shield') === true
+        );
+      });
+    const skillGrantsShield = (sid: string, requireAllyAll: boolean): boolean => {
+      const def = SKILL_BY_ID.get(sid);
+      if (def === undefined) return false;
+      if (requireAllyAll && def.target !== 'ally_all') return false;
+      return def.effect === 'shield' || def.effects?.some((e) => e.kind === 'shield') === true;
+    };
+    const targetSpecies = SPECIES_BY_ID.get(target.speciesId);
+    const targetHasShieldKit =
+      (targetSpecies?.startingShield ?? 0) > 0 ||
+      target.skillIds.some((sid) => skillGrantsShield(sid, false)) ||
+      livingEnemies.some((foe) => foe.skillIds.some((sid) => skillGrantsShield(sid, true)));
     const effectiveOffense = (member: CreatureInstance): number => {
       const rel = getWuXingMatchup(member.element, target.element);
       const mult = rel === 'advantage' ? 1.25 : rel === 'disadvantage' ? 0.8 : 1.0;
-      return member.atk * mult;
+      if (!deepStalemate) {
+        return member.atk * mult;
+      }
+      const stripBonus = targetHasShieldKit && memberHasStripShield(member) ? 10 : 0;
+      return member.atk * mult + memberMaxDirectPower(member) * 0.8 + stripBonus;
     };
     const activeEff = effectiveOffense(active);
+    const minPostSwitchRatio = deepStalemate ? 0.5 : 0.4;
     let bestBreakerIdx = -1;
-    let bestBreakerEff = activeEff + 3;
+    let bestBreakerEff = activeEff + (deepStalemate ? 4 : 3);
     for (let i = 0; i < state.party.members.length; i += 1) {
       if (i === state.party.activeIndex) continue;
       const bench = state.party.members[i];
@@ -1768,9 +1837,11 @@ export function decideBattleAction(state: RunState, mirror: BattleUiMirror): Bot
       const benchHpRatio = bench.hp / Math.max(1, bench.maxHp);
       if (benchHpRatio < 0.55) continue;
       const benchRel = getWuXingMatchup(bench.element, target.element);
-      if (benchRel === 'disadvantage') continue;
-      if (livingEnemies.some((foe) => getWuXingMatchup(foe.element, bench.element) === 'advantage')) {
-        continue;
+      if (!deepStalemate) {
+        if (benchRel === 'disadvantage') continue;
+        if (livingEnemies.some((foe) => getWuXingMatchup(foe.element, bench.element) === 'advantage')) {
+          continue;
+        }
       }
       const benchEff = effectiveOffense(bench);
       if (benchEff < bestBreakerEff) continue;
@@ -1782,7 +1853,7 @@ export function decideBattleAction(state: RunState, mirror: BattleUiMirror): Bot
         (switchPreview.phase === 'battle' &&
           (switchedMember === undefined ||
             switchedMember.hp <= 0 ||
-            switchedMember.hp / Math.max(1, switchedMember.maxHp) < 0.4))
+            switchedMember.hp / Math.max(1, switchedMember.maxHp) < minPostSwitchRatio))
       ) {
         continue;
       }
