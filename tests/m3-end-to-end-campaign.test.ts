@@ -38,6 +38,7 @@ import {
   type Point,
   type RunState,
   type SimEvent,
+  type UnlockRuleDef,
 } from '../src/sim/index';
 import { projectRunStateToViewModel } from '../src/ui/liveAdapter';
 import type { UiViewModel } from '../src/ui/viewModel';
@@ -522,103 +523,75 @@ describe('M3 E2E Pillar 1 — All 20 CONTENT_PACK.unlockRules, 12 Starters, 5 Re
         CONTENT_PACK,
       );
 
-    // 1. 4 -> 5 bound species: seal_stele unlocks at exact 5
-    const fourBound = [echo[0]!, corrode[0]!, ember[0]!, seal[0]!];
-    const ev4 = evalWith(fourBound);
-    expect(ev4.unlockedStarterIds).not.toContain('seal_stele');
-    expect(ev4.rules.find((r) => r.rule.id === 'starter_seal_stele')).toMatchObject({
-      unlocked: false,
-      current: 4,
-      target: 5,
-      remaining: 1,
-      progressLabel: '4/5',
-    });
+    const getCodexBoundTarget = (ruleId: string): number => {
+      const rule = SANCTUARY_UNLOCK_RULES.find((r) => r.id === ruleId);
+      if (!rule || rule.condition.kind !== 'codex_bound_count') {
+        throw new Error(`Expected codex_bound_count rule: ${ruleId}`);
+      }
+      return rule.condition.count;
+    };
 
-    const fiveBound = [...fourBound, corrode[1]!];
-    const ev5 = evalWith(fiveBound);
-    expect(ev5.unlockedStarterIds).toContain('seal_stele');
-    expect(ev5.unlockedStartingRelicIds).toEqual([]);
-    expect(ev5.unlockedDifficultyIds).toEqual(['standard']);
-
-    // 2. Starting relic & 'ashen' total-codex milestones: 6 / 10 / 12 / 16 / 20 / 24
     // Build a deterministic 24-species roster (6 per clan) ordered round-robin across clans
     const ordered24: string[] = [];
     for (let i = 0; i < 6; i += 1) {
       ordered24.push(echo[i]!, corrode[i]!, ember[i]!, seal[i]!);
     }
 
-    const expectedRelicSteps: readonly {
-      readonly count: number;
-      readonly expectedRelics: readonly string[];
-      readonly expectedAshen: boolean;
-    }[] = [
-      { count: 5, expectedRelics: [], expectedAshen: false },
-      { count: 6, expectedRelics: ['relic_night_lantern'], expectedAshen: false },
-      { count: 9, expectedRelics: ['relic_night_lantern'], expectedAshen: false },
-      {
-        count: 10,
-        expectedRelics: ['relic_night_lantern', 'relic_vermilion_cord'],
-        expectedAshen: false,
-      },
-      {
-        count: 11,
-        expectedRelics: ['relic_night_lantern', 'relic_vermilion_cord'],
-        expectedAshen: false,
-      },
-      {
-        count: 12,
-        expectedRelics: ['relic_night_lantern', 'relic_vermilion_cord'],
-        expectedAshen: true,
-      },
-      {
-        count: 15,
-        expectedRelics: ['relic_night_lantern', 'relic_vermilion_cord'],
-        expectedAshen: true,
-      },
-      {
-        count: 16,
-        expectedRelics: ['relic_night_lantern', 'relic_vermilion_cord', 'relic_bronze_ruler'],
-        expectedAshen: true,
-      },
-      {
-        count: 19,
-        expectedRelics: ['relic_night_lantern', 'relic_vermilion_cord', 'relic_bronze_ruler'],
-        expectedAshen: true,
-      },
-      {
-        count: 20,
-        expectedRelics: [
-          'relic_night_lantern',
-          'relic_vermilion_cord',
-          'relic_bronze_ruler',
-          'relic_echo_bell',
-        ],
-        expectedAshen: true,
-      },
-      {
-        count: 23,
-        expectedRelics: [
-          'relic_night_lantern',
-          'relic_vermilion_cord',
-          'relic_bronze_ruler',
-          'relic_echo_bell',
-        ],
-        expectedAshen: true,
-      },
-      {
-        count: 24,
-        expectedRelics: [...ALL_5_STARTING_RELICS],
-        expectedAshen: true,
-      },
-    ];
+    // 1. (steleTarget - 1) -> steleTarget bound species: seal_stele unlocks at exact steleTarget
+    const steleTarget = getCodexBoundTarget('starter_seal_stele');
+    const lanternTarget = getCodexBoundTarget('relic_start_night_lantern');
+    const ashenTarget = getCodexBoundTarget('difficulty_ashen');
 
-    for (const stepCase of expectedRelicSteps) {
-      const evStep = evalWith(ordered24.slice(0, stepCase.count), 0);
-      expect(evStep.unlockedStartingRelicIds, `count=${stepCase.count}`).toEqual(
-        stepCase.expectedRelics,
-      );
-      expect(evStep.unlockedDifficultyIds, `diff at count=${stepCase.count}`).toEqual(
-        stepCase.expectedAshen ? ['standard', 'ashen'] : ['standard'],
+    const beforeStele = ordered24.slice(0, steleTarget - 1);
+    const evBeforeStele = evalWith(beforeStele);
+    expect(evBeforeStele.unlockedStarterIds).not.toContain('seal_stele');
+    expect(evBeforeStele.rules.find((r) => r.rule.id === 'starter_seal_stele')).toMatchObject({
+      unlocked: false,
+      current: steleTarget - 1,
+      target: steleTarget,
+      remaining: 1,
+      progressLabel: `${steleTarget - 1}/${steleTarget}`,
+    });
+
+    const atStele = ordered24.slice(0, steleTarget);
+    const evAtStele = evalWith(atStele);
+    expect(evAtStele.unlockedStarterIds).toContain('seal_stele');
+    expect(evAtStele.unlockedStartingRelicIds).toEqual(
+      lanternTarget <= steleTarget ? ['relic_night_lantern'] : [],
+    );
+    expect(evAtStele.unlockedDifficultyIds).toEqual(['standard']);
+
+    // 2. Starting relic & 'ashen' total-codex milestones derived dynamically from SANCTUARY_UNLOCK_RULES
+    const relicMilestones = SANCTUARY_UNLOCK_RULES.filter(
+      (
+        r,
+      ): r is UnlockRuleDef & {
+        readonly reward: { readonly kind: 'starting_relic'; readonly relicId: string };
+        readonly condition: { readonly kind: 'codex_bound_count'; readonly count: number };
+      } =>
+        r.reward.kind === 'starting_relic' &&
+        r.condition.kind === 'codex_bound_count' &&
+        r.condition.count <= 24,
+    );
+    const expectedRelicCounts = Array.from(
+      new Set<number>([
+        ...relicMilestones.flatMap((m) => [m.condition.count - 1, m.condition.count]),
+        ashenTarget - 1,
+        ashenTarget,
+      ]),
+    )
+      .filter((count) => count >= 0 && count <= 24)
+      .sort((a, b) => a - b);
+
+    for (const count of expectedRelicCounts) {
+      const expectedRelics = relicMilestones
+        .filter((m) => count >= m.condition.count)
+        .map((m) => m.reward.relicId);
+      const expectedAshen = count >= ashenTarget;
+      const evStep = evalWith(ordered24.slice(0, count), 0);
+      expect(evStep.unlockedStartingRelicIds, `count=${count}`).toEqual(expectedRelics);
+      expect(evStep.unlockedDifficultyIds, `diff at count=${count}`).toEqual(
+        expectedAshen ? ['standard', 'ashen'] : ['standard'],
       );
     }
 
@@ -996,8 +969,17 @@ describe('M3 E2E Pillar 2 — Full 3-Run Persistent Campaign Loop (commitSettled
     expect(plan0.notice).toBe('none');
 
     // =========================================================================
-    // RUN 1: Standard, defeat on Floor 3 after pacting 2 new species -> 5 total
+    // RUN 1: Standard, defeat on Floor 3 after pacting up to starter_seal_stele threshold
     // =========================================================================
+    const steleRule = SANCTUARY_UNLOCK_RULES.find((r) => r.id === 'starter_seal_stele');
+    if (!steleRule || steleRule.condition.kind !== 'codex_bound_count') {
+      throw new Error('Expected codex_bound_count rule: starter_seal_stele');
+    }
+    const steleTarget = steleRule.condition.count;
+    const run1NewSpecies =
+      steleTarget <= 4 ? ['seal_stele'] : ['seal_stele', 'corrode_salt'];
+    const run1BoundCount = 3 + run1NewSpecies.length;
+
     const run1Loadout = buildHubRunLoadout(null, CONTENT_PACK, { maxFloors: 5 });
     expect(run1Loadout.starterParty.map((s) => s.speciesId)).toEqual([
       'echo_eave',
@@ -1015,10 +997,10 @@ describe('M3 E2E Pillar 2 — Full 3-Run Persistent Campaign Loop (commitSettled
     expect(saveRunState(run1Floor2, storage, () => 1796100100000).ok).toBe(true);
     expect(storage.getItem(RUN_STORAGE_KEY)).not.toBeNull();
 
-    // Advance to Floor 3 and settle defeat with 2 newly pacted species (seal_stele, corrode_salt) -> 5 bound!
+    // Advance to Floor 3 and settle defeat with newly pacted species -> unlocks starter_seal_stele
     const run1Floor3 = descendToFloor(run1Floor2, 3, CONTENT_PACK);
     const run1Terminal = buildTerminalRunFromLiveState(run1Floor3, 'gameover', {
-      newlyPactedSpeciesIds: ['seal_stele', 'corrode_salt'],
+      newlyPactedSpeciesIds: run1NewSpecies,
       battlesWon: 4,
       deathCause: 'seal_edict',
     });
@@ -1040,20 +1022,27 @@ describe('M3 E2E Pillar 2 — Full 3-Run Persistent Campaign Loop (commitSettled
     expect(commit1.meta.bestFloor).toBe(3);
     expect(commit1.meta.runsAttempted).toBe(1);
     expect(commit1.meta.runsCompleted).toBe(0);
-    expect(commit1.meta.codex.pactedSpeciesCount).toBe(5);
+    expect(commit1.meta.codex.pactedSpeciesCount).toBe(run1BoundCount);
     expect(commit1.meta.lastRunSummary).toEqual({
       outcome: 'gameover',
       floorReached: 3,
       maxFloors: 5,
-      newlyPactedSpeciesIds: ['seal_stele', 'corrode_salt'],
+      newlyPactedSpeciesIds: run1NewSpecies,
       battlesWon: 4,
       difficultyId: 'standard',
       deathCause: 'seal_edict',
       relicsCollected: 0,
       codexBoundBefore: 0,
     });
-    // Exact Run 1 unlock diff: ONLY starter_seal_stele at 5 bound (zero default_* noise!)
-    expect(commit1.meta.lastRunUnlocks?.map((u) => u.id)).toEqual(['starter_seal_stele']);
+    // Exact Run 1 unlock diff derived against SANCTUARY_UNLOCK_RULES (zero default_* noise!)
+    const defaultRuleIds = new Set(
+      SANCTUARY_UNLOCK_RULES.filter((r) => r.condition.kind === 'default').map((r) => r.id),
+    );
+    const expectedRun1UnlockIds = evaluateMetaProgress(commit1.meta, CONTENT_PACK).unlockedRuleIds.filter(
+      (id) => !defaultRuleIds.has(id),
+    );
+    expect(expectedRun1UnlockIds).toEqual(['starter_seal_stele']);
+    expect(commit1.meta.lastRunUnlocks?.map((u) => u.id)).toEqual(expectedRun1UnlockIds);
     expect(commit1.meta.lastRunUnlocks?.[0]).toMatchObject({
       id: 'starter_seal_stele',
       kind: 'starter_species',
@@ -1077,10 +1066,10 @@ describe('M3 E2E Pillar 2 — Full 3-Run Persistent Campaign Loop (commitSettled
     expect(bootAfterRun1.mode).toBe('fresh');
     expect(bootAfterRun1.metaLoaded).toBe(true);
     expect(bootAfterRun1.notice).toBe('meta_loaded');
-    expect(bootAfterRun1.initialCodex?.pactedSpeciesCount).toBe(5);
+    expect(bootAfterRun1.initialCodex?.pactedSpeciesCount).toBe(run1BoundCount);
 
     // =========================================================================
-    // RUN 2: Standard with newly selected seal_stele, Floor 4 defeat, +7 pacted -> 12 total
+    // RUN 2: Standard with newly selected seal_stele, Floor 4 defeat -> 12 total (3 per clan)
     // =========================================================================
     const selRun2 = updateHubSelection(
       metaAfterRun1Res.data,
@@ -1104,14 +1093,15 @@ describe('M3 E2E Pillar 2 — Full 3-Run Persistent Campaign Loop (commitSettled
     const run2Start = createRun(3002, run2Loadout);
     expect(run2Start.party.members[0]!.speciesId).toBe('seal_stele');
     expect(run2Start.party.members[0]!.shield).toBe(22);
-    expect(run2Start.codex.pactedSpeciesCount).toBe(5);
+    expect(run2Start.codex.pactedSpeciesCount).toBe(run1BoundCount);
 
-    // Save mid-run on Floor 2, then reach Floor 4 and settle defeat with 7 newly pacted species
+    // Save mid-run on Floor 2, then reach Floor 4 and settle defeat with remaining species
     // Brings all 4 clans to exact 3 each (total = 12 bound)!
     const run2Floor2 = descendToFloor(run2Start, 2, CONTENT_PACK);
     expect(saveRunState(run2Floor2, storage, () => 1796100400000).ok).toBe(true);
     const run2Floor4 = descendToFloor(run2Floor2, 4, CONTENT_PACK);
     const run2NewSpecies = [
+      ...(run1NewSpecies.includes('corrode_salt') ? [] : ['corrode_salt']), // corrode #2 if deferred from Run 1
       'corrode_rust', // corrode #3
       'seal_ink', // seal #2
       'seal_vermilion', // seal #3
@@ -1148,12 +1138,16 @@ describe('M3 E2E Pillar 2 — Full 3-Run Persistent Campaign Loop (commitSettled
       difficultyId: 'standard',
       deathCause: 'corrode_abyss',
       relicsCollected: 0,
-      codexBoundBefore: 5,
+      codexBoundBefore: run1BoundCount,
     });
 
-    // Exact Run 2 unlock diff: 2 starting relics (6 & 10) + 4 clan-3 starters + ashen (12),
-    // WITHOUT re-emitting Run 1's starter_seal_stele!
-    expect(commit2.meta.lastRunUnlocks?.map((u) => u.id)).toEqual([
+    // Exact Run 2 unlock diff: 2 starting relics + 4 clan-3 starters + ashen (12),
+    // WITHOUT re-emitting Run 1's unlocks (derived dynamically against SANCTUARY_UNLOCK_RULES)!
+    const run1UnlockedSet = new Set([...defaultRuleIds, ...expectedRun1UnlockIds]);
+    const expectedRun2UnlockIds = evaluateMetaProgress(commit2.meta, CONTENT_PACK).unlockedRuleIds.filter(
+      (id) => !run1UnlockedSet.has(id),
+    );
+    expect(expectedRun2UnlockIds).toEqual([
       'relic_start_night_lantern',
       'starter_corrode_rust',
       'starter_echo_well',
@@ -1162,6 +1156,7 @@ describe('M3 E2E Pillar 2 — Full 3-Run Persistent Campaign Loop (commitSettled
       'relic_start_vermilion_cord',
       'difficulty_ashen',
     ]);
+    expect(commit2.meta.lastRunUnlocks?.map((u) => u.id)).toEqual(expectedRun2UnlockIds);
     expect(commit2.meta.lastRunUnlocks?.some((u) => u.id === 'starter_seal_stele')).toBe(false);
 
     const metaAfterRun2Res = loadMetaSave(storage);

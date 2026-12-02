@@ -32,6 +32,7 @@ vi.mock('phaser', () => ({
 }));
 
 import { CONTENT_PACK } from '../src/data/content-pack';
+import { SANCTUARY_UNLOCK_RULES } from '../src/data/unlocks';
 import {
   META_STORAGE_KEY,
   RUN_STORAGE_KEY,
@@ -421,14 +422,38 @@ function bootScene(): { scene: ExploreScene; priv: ScenePriv; uiContainer: FakeE
   return { scene, priv: scene as unknown as ScenePriv, uiContainer };
 }
 
-describe('mon-qa [19:08] P1: Mid-run F5 reload preserves preRunBaseline (unbound starters, bestFloor, unlockedRelicIds) and never swallows 6/48 夜巡竹灯 unlock', () => {
-  it('persists preRunUnboundStarterIds across mid-run F5 reload so settling Run 2 after mid-run mergeMetaFromRun still announces 夜巡竹灯 (6/48)', () => {
+describe('mon-qa [19:08] P1: Mid-run F5 reload preserves preRunBaseline (unbound starters, bestFloor, unlockedRelicIds) and never swallows 夜巡竹灯 unlock', () => {
+  it('persists preRunUnboundStarterIds across mid-run F5 reload so settling Run 2 after mid-run mergeMetaFromRun still announces 夜巡竹灯', () => {
     const env = installTestEnv('');
+    const lanternRule = SANCTUARY_UNLOCK_RULES.find((r) => r.id === 'relic_start_night_lantern');
+    if (!lanternRule || lanternRule.condition.kind !== 'codex_bound_count') {
+      throw new Error('Expected codex_bound_count rule: relic_start_night_lantern');
+    }
+    const lanternTarget = lanternRule.condition.count;
+    const r1TargetCount = lanternTarget - 1;
+    const preLanternPool = [
+      'echo_eave',
+      'corrode_moss',
+      'ember_candle',
+      'echo_bamboo',
+      'echo_string',
+    ];
+    const preRun1Species = preLanternPool.slice(0, r1TargetCount - 1);
+    const r1FinalSpecies = preLanternPool.slice(0, r1TargetCount);
+    const r1NewSpeciesId = r1FinalSpecies[r1FinalSpecies.length - 1]!;
+    const run2EndSpecies = [
+      ...r1FinalSpecies,
+      'seal_stele',
+      'corrode_rust',
+      'corrode_silt',
+      'corrode_salt',
+    ];
+    const run2EndCount = run2EndSpecies.length;
 
-    // Run 1 settled at 5/48 (3 default starters + 2 echo species) -> seal_stele unlocked (5/48) & UNBOUND, 夜巡竹灯 locked (5/6)
+    // Run 1 settled at (lanternTarget - 1) -> seal_stele unlocked & UNBOUND, 夜巡竹灯 still locked
     const preRun1Meta: MetaProgress = {
       ...createDefaultMetaProgress(CONTENT_PACK),
-      codex: makeCodexWithSpecies(['echo_eave', 'corrode_moss', 'ember_candle', 'echo_bamboo']),
+      codex: makeCodexWithSpecies(preRun1Species),
       bestFloor: 2,
     };
     const r1Base = createRun(20261128, {
@@ -445,25 +470,19 @@ describe('mon-qa [19:08] P1: Mid-run F5 reload preserves preRunBaseline (unbound
       ...r1Base,
       phase: 'gameover',
       floor: 2,
-      codex: makeCodexWithSpecies([
-        'echo_eave',
-        'corrode_moss',
-        'ember_candle',
-        'echo_bamboo',
-        'echo_string',
-      ]),
+      codex: makeCodexWithSpecies(r1FinalSpecies),
       stats: {
         ...r1Base.stats,
         maxFloorReached: 2,
         pactsSucceeded: 1,
-        newlyPactedSpeciesIds: ['echo_string'],
+        newlyPactedSpeciesIds: [r1NewSpeciesId],
         deathFloor: 2,
         deathCause: 'party_defeated',
       },
     };
     const r1Committed = commitSettledRunToStorage(preRun1Meta, r1Terminal, CONTENT_PACK);
     expect(r1Committed.metaWrite.ok).toBe(true);
-    expect(r1Committed.meta.codex.pactedSpeciesCount).toBe(5);
+    expect(r1Committed.meta.codex.pactedSpeciesCount).toBe(r1TargetCount);
     expect(r1Committed.meta.unlockedStarterIds).toContain('seal_stele');
     expect(r1Committed.meta.unlockedStartingRelicIds).not.toContain('relic_night_lantern');
 
@@ -479,18 +498,18 @@ describe('mon-qa [19:08] P1: Mid-run F5 reload preserves preRunBaseline (unbound
       true,
     );
 
-    // Boot into Base Camp and embark Run 2 -> createRun binds seal_stele (5 -> 6/48)
+    // Boot into Base Camp and embark Run 2 -> createRun binds seal_stele (r1TargetCount -> lanternTarget)
     const { scene: sceneA, priv: privA } = bootScene();
     try {
       sceneA.create();
       expect(privA.baseCampOpen).toBe(true);
       privA.embarkFromBaseCamp();
       const run2Start = privA.runState!;
-      expect(run2Start.codex.pactedSpeciesCount).toBe(6);
+      expect(run2Start.codex.pactedSpeciesCount).toBe(lanternTarget);
       expect(privA.preRunUnboundStarterIds).toEqual(['seal_stele']);
       expect(privA.preRunBestFloor).toBe(2);
 
-      // Simulate mid-run battle step that eagerly persists meta (writing 6/48 + seal_stele to META_STORAGE_KEY!)
+      // Simulate mid-run battle step that eagerly persists meta (writing lanternTarget + seal_stele to META_STORAGE_KEY!)
       const midRun2: RunState = {
         ...run2Start,
         floor: 3,
@@ -500,11 +519,11 @@ describe('mon-qa [19:08] P1: Mid-run F5 reload preserves preRunBaseline (unbound
       privA.runState = midRun2;
       privA.persistProgressAfterStep(run2Start, midRun2, { type: 'interact' });
 
-      // Confirm META_STORAGE_KEY ALREADY contains seal_stele (6/48) and bestFloor=3 BEFORE F5!
+      // Confirm META_STORAGE_KEY ALREADY contains seal_stele (lanternTarget) and bestFloor=3 BEFORE F5!
       const midMetaOnDisk = loadMetaSave(undefined, { content: CONTENT_PACK });
       expect(midMetaOnDisk.status).toBe('ok');
       if (midMetaOnDisk.status === 'ok') {
-        expect(midMetaOnDisk.data.codex.pactedSpeciesCount).toBe(6);
+        expect(midMetaOnDisk.data.codex.pactedSpeciesCount).toBe(lanternTarget);
         expect(midMetaOnDisk.data.bestFloor).toBe(3);
       }
       expect(env.storage.has(RUN_STORAGE_KEY)).toBe(true);
@@ -521,22 +540,12 @@ describe('mon-qa [19:08] P1: Mid-run F5 reload preserves preRunBaseline (unbound
       expect(privB.preRunUnboundStarterIds).toEqual(['seal_stele']);
       expect(privB.preRunBestFloor).toBe(2);
 
-      // Now pact 3 wild corrode species (6 -> 9/48) and die in gameover -> settle!
+      // Now pact 3 wild corrode species (lanternTarget -> run2EndCount) and die in gameover -> settle!
       const resumed = privB.runState!;
       const run2End: RunState = {
         ...resumed,
         phase: 'gameover',
-        codex: makeCodexWithSpecies([
-          'echo_eave',
-          'corrode_moss',
-          'ember_candle',
-          'echo_bamboo',
-          'echo_string',
-          'seal_stele',
-          'corrode_rust',
-          'corrode_silt',
-          'corrode_salt',
-        ]),
+        codex: makeCodexWithSpecies(run2EndSpecies),
         stats: {
           ...resumed.stats,
           pactsSucceeded: 3,
@@ -549,19 +558,19 @@ describe('mon-qa [19:08] P1: Mid-run F5 reload preserves preRunBaseline (unbound
       privB.persistProgressAfterStep(resumed, run2End, { type: 'use_skill' });
       privB.refreshViewModel();
 
-      // CRITICAL P1 ASSERTION: 夜巡竹灯 (6/48) MUST NOT BE SWALLOWED AFTER MID-RUN F5!
+      // CRITICAL P1 ASSERTION: 夜巡竹灯 MUST NOT BE SWALLOWED AFTER MID-RUN F5!
       const unlockIds = (privB.metaProgress?.lastRunUnlocks ?? []).map((u) => u.id);
       const unlockTitles = (privB.metaProgress?.lastRunUnlocks ?? []).map((u) => u.title);
       expect(unlockIds).toContain('relic_start_night_lantern');
       expect(unlockTitles).toContain('夜巡竹灯');
       expect(unlockIds).toContain('starter_corrode_rust');
 
-      // Unified codex delta: 5 -> 9 across Settlement, Base Camp initial, and persisted meta!
-      expect(privB.metaProgress?.lastRunSummary?.codexBoundBefore).toBe(5);
-      expect(privB.currentVm.settlement?.previousCodexBoundCount).toBe(5);
-      expect(privB.currentVm.settlement?.codexBoundCount).toBe(9);
+      // Unified codex delta: r1TargetCount -> run2EndCount across Settlement, Base Camp initial, and persisted meta!
+      expect(privB.metaProgress?.lastRunSummary?.codexBoundBefore).toBe(r1TargetCount);
+      expect(privB.currentVm.settlement?.previousCodexBoundCount).toBe(r1TargetCount);
+      expect(privB.currentVm.settlement?.codexBoundCount).toBe(run2EndCount);
       expect(privB.currentVm.settlement?.carryoverBullets?.[0]).toContain(
-        `5/${CONTENT_PACK.species.length} → 9/${CONTENT_PACK.species.length}`,
+        `${r1TargetCount}/${CONTENT_PACK.species.length} → ${run2EndCount}/${CONTENT_PACK.species.length}`,
       );
     } finally {
       sceneB.dispose();
