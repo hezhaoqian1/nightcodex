@@ -1472,11 +1472,14 @@ export function resolveBossBattleTacticalHint(
     const skillById = buildSkillLookup(content);
     const targetingOtherFoe =
       bindingView !== null && bindingView.targetInstanceId !== boss.uid;
-    const wantsShieldBreak = bossCharge.interruptKinds.includes('shield_break');
-    const wantsCounterElement = bossCharge.interruptKinds.includes('counter_element');
-    const wantsMinWeakness = bossCharge.interruptKinds.includes('min_weakness');
-    const wantsChargeLock = bossCharge.interruptKinds.includes('charge_lock');
-    const wantsClearAdds = bossCharge.interruptKinds.includes('clear_adds');
+    const safeInterruptKinds = Array.isArray(bossCharge.interruptKinds)
+      ? bossCharge.interruptKinds
+      : [];
+    const wantsShieldBreak = safeInterruptKinds.includes('shield_break');
+    const wantsCounterElement = safeInterruptKinds.includes('counter_element');
+    const wantsMinWeakness = safeInterruptKinds.includes('min_weakness');
+    const wantsChargeLock = safeInterruptKinds.includes('charge_lock');
+    const wantsClearAdds = safeInterruptKinds.includes('clear_adds');
     const chargeModeTag = bossCharge.pierceShield
       ? '穿盾大招'
       : bossCharge.targetRow === 'back'
@@ -1570,7 +1573,9 @@ export function resolveBossBattleTacticalHint(
           }
           if (
             ef.kind === 'detonate_status' &&
-            (ef.bonusEffect === undefined || ef.bonusEffect === 'damage') &&
+            (ef.bonusEffect === undefined ||
+              ef.bonusEffect === 'damage' ||
+              ef.bonusEffect === 'weakness') &&
             ef.powerPerStack > 0
           ) {
             const stackSource = ef.from === 'self' ? caster : boss;
@@ -1676,14 +1681,14 @@ export function resolveBossBattleTacticalHint(
           return {
             mode: 'battle_attack',
             stepTag: '蓄力打断',
-            text: `「${bossName}」正蓄力大招${shieldClause}！先按 [Tab] 切回镇守，再按 [${counterSlot.keyHint}] ${actionPhrase}！`,
+            text: `「${bossName}」正蓄力${chargeModeTag}${shieldClause}！先按 [Tab] 切回镇守，再按 [${counterSlot.keyHint}] ${actionPhrase}！`,
             highlightAction: null,
           };
         }
         return {
           mode: 'battle_attack',
           stepTag: '蓄力打断',
-          text: `「${bossName}」正蓄力大招${shieldClause}！按 [${counterSlot.keyHint}] ${actionPhrase}！`,
+          text: `「${bossName}」正蓄力${chargeModeTag}${shieldClause}！按 [${counterSlot.keyHint}] ${actionPhrase}！`,
           highlightAction: keyHintToHighlightAction(counterSlot.keyHint),
         };
       }
@@ -1939,7 +1944,7 @@ export function resolveBossBattleTacticalHint(
           return {
             mode: 'battle_attack',
             stepTag: '蓄力打断',
-            text: `「${bossName}」正蓄力大招！可按 [${benchCounterIdx + 1}] 切出「${benchName}」下回合以五行克制技打断触发反噬与虚弱！`,
+            text: `「${bossName}」正蓄力${chargeModeTag}！可按 [${benchCounterIdx + 1}] 切出「${benchName}」下回合以五行克制技打断触发反噬与虚弱！`,
             highlightAction: null,
           };
         }
@@ -2258,7 +2263,7 @@ export function resolveBossBattleTacticalHint(
     };
   }
 
-  // Priority 3B: Boss shield down/broken, real non-shield bond condition still unmet -> guide actual condition
+  // Priority 3B: Boss shield down/broken or refreshed, real non-shield bond condition still unmet -> guide actual condition
   if (
     bossAlive &&
     bindingView !== null &&
@@ -2271,9 +2276,21 @@ export function resolveBossBattleTacticalHint(
     return {
       mode: 'battle_pact',
       stepTag: '镇守结契',
-      text: bossShieldBroken
-        ? `「${bossName}」护盾已破，尚未满足结契条件：请${unmetNonShieldGuidance}，达成后即可按 [P] 结契或直接击溃！`
-        : `镇守「${bossName}」尚未满足结契条件：请${unmetNonShieldGuidance}，达成后即可按 [P] 结契或直接击溃！`,
+      text:
+        bossShield > 0
+          ? `镇守「${bossName}」已重凝 ${bossShield} 盾，尚未满足结契条件：请${unmetNonShieldGuidance}，达成后即可按 [P] 结契或先破盾击溃！`
+          : bossShieldBroken
+            ? `「${bossName}」护盾已破，尚未满足结契条件：请${unmetNonShieldGuidance}，达成后即可按 [P] 结契或直接击溃！`
+            : `镇守「${bossName}」尚未满足结契条件：请${unmetNonShieldGuidance}，达成后即可按 [P] 结契或直接击溃！`,
+      highlightAction: null,
+    };
+  }
+
+  if (bossAlive && bossShieldBroken && bossShield > 0 && bossCharge === null) {
+    return {
+      mode: 'battle_attack',
+      stepTag: '镇守破盾',
+      text: `镇守「${bossName}」已重凝 ${bossShield} 盾：集中攻击或用五行克制再次击破护盾！`,
       highlightAction: null,
     };
   }

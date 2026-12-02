@@ -483,7 +483,7 @@ describe('Floor 3 boss f3_kiln (ember_kiln) E2E combat loop & R30 save validatio
     expect(p2Boss.hp).toBe(35);
     expect(p2Boss.element).toBe('fire');
     expect(p2Boss.shield).toBe(22);
-    expect(p2Boss.spd).toBe(14);
+    expect(p2Boss.spd).toBe(17);
     expect(getStatusStacks(p2Boss, 'corrode')).toBe(0);
     expect(getStatusStacks(p2Boss, 'ember')).toBe(emberBefore + 2);
 
@@ -494,7 +494,7 @@ describe('Floor 3 boss f3_kiln (ember_kiln) E2E combat loop & R30 save validatio
       fromPhase: 1,
       toPhase: 2,
       shieldGained: 22,
-      spdDelta: 6,
+      spdDelta: 9,
     });
     expect(p2State.lastEvents).toContainEqual({
       type: 'boss_element_shifted',
@@ -724,7 +724,7 @@ describe('Floor 3 boss f3_kiln (ember_kiln) E2E combat loop & R30 save validatio
             bossState: { ...twoUnitBundle.state.battle!.bossState!, phase: 2, charge: null },
             enemies: twoUnitBundle.state.battle!.enemies.map((e, idx) =>
               idx === 0
-                ? { ...e, element: 'fire' as const, hp: 20, shield: 0, weakness: 5, hostility: 0 }
+                ? { ...e, element: 'fire' as const, hp: 20, shield: 0, spd: e.spd + 9, def: e.def + 24, weakness: 5, hostility: 0 }
                 : { ...e, hp: 10, shield: 0 },
             ),
           },
