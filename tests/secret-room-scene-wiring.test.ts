@@ -1889,8 +1889,8 @@ describe('SecretRoom Scene Wiring: Explore mouse click on cracked wall', () => {
             relicIds: [CONTENT_PACK.relics[0]!.id],
           },
         },
-        { ...baseAdjState, pendingSanctuaryId: 'sanctuary_block' },
-        { ...baseAdjState, pendingVaultId: 'vault_block' },
+        { ...baseAdjState, sanctuaryMode: true, pendingSanctuaryId: 'sanctuary_block' },
+        { ...baseAdjState, vaultMode: true, pendingVaultId: 'vault_block' },
         { ...baseAdjState, altarMode: true, pendingAltarId: 'altar_block' },
         { ...baseAdjState, eliteTrialMode: true, pendingEliteTrialId: 'trial_block' },
       ];
