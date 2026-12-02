@@ -1243,4 +1243,108 @@ describe('R61-AuditFix-A: Core HUD, Modal, SceneHelpers, LiveAdapter & Unlock De
     expect(settled5.codex.pactedSpeciesCount).toBe(5);
     expect((settled5.lastRunUnlocks ?? []).map((u) => u.title)).toEqual(['夜巡竹灯']);
   });
+
+  it('[R49-1][P1] pactReplaceModal maps [1]/[2]/[3] badges, aria-label, and digit keys by display position for sparse party slotIndices ([1,2,3] & [0,2,3]) while dispatching true sim slotIndex', () => {
+    const env = installFakeDom();
+    const onSelectSlot = vi.fn();
+    const modal = mountPactReplaceModal(env.host as unknown as HTMLElement, {
+      onSelectSlot,
+    });
+
+    try {
+      // Case 1: Sparse party [null, m1, m2, m3] -> sim slotIndices [1, 2, 3]
+      modal.open({
+        targetIndex: 0,
+        targetName: '铭印兽',
+        targetSpeciesId: 'seal_inscribe',
+        targetClan: 'seal',
+        targetElement: 'earth',
+        chancePct: 68,
+        recommendedSlotIndex: 2,
+        slots: [
+          {
+            slotIndex: 1,
+            unit: makeUnitView({ speciesId: 'echo_eave', name: '檐鸣兽', isActive: true }),
+            isLivingActive: true,
+            isRecommended: false,
+          },
+          {
+            slotIndex: 2,
+            unit: makeUnitView({ speciesId: 'corrode_moss', name: '苔蚀兽', row: 'back' }),
+            isLivingActive: false,
+            isRecommended: true,
+          },
+          {
+            slotIndex: 3,
+            unit: makeUnitView({ speciesId: 'ember_candle', name: '烛烬兽', row: 'back', hp: 0 }),
+            isLivingActive: false,
+            isRecommended: false,
+          },
+        ],
+      });
+
+      const slotBtns = env.host.findByClass('nc-pact-replace-slots')!.children;
+      expect(slotBtns.length).toBe(3);
+      // Display hotkey badges must be [1], [2], [3] (NOT [2], [3], [4])
+      expect(slotBtns.map((b) => b.findByClass('nc-pact-replace-key')?.textContent)).toEqual([
+        '[1]',
+        '[2]',
+        '[3]',
+      ]);
+      // dataset.slotIndex still holds exact sim indices [1, 2, 3]
+      expect(slotBtns.map((b) => b.dataset.slotIndex)).toEqual(['1', '2', '3']);
+      // aria-label uses display seat number 1, 2, 3
+      expect(slotBtns[0]!.getAttribute('aria-label')).toContain('席位 1 檐鸣兽');
+      expect(slotBtns[1]!.getAttribute('aria-label')).toContain('席位 2 苔蚀兽');
+      expect(slotBtns[2]!.getAttribute('aria-label')).toContain('席位 3 烛烬兽');
+
+      // Pressing [1] targets display slot 0 (sim slotIndex 1, living active) -> does NOT select
+      env.dispatchWindowKeyDown({ code: 'Digit1', key: '1', repeat: false });
+      expect(onSelectSlot).toHaveBeenCalledTimes(0);
+
+      // Pressing [3] selects the 3rd rendered card -> true sim slotIndex 3 (NOT 2!)
+      env.dispatchWindowKeyDown({ code: 'Digit3', key: '3', repeat: false });
+      expect(onSelectSlot).toHaveBeenCalledTimes(1);
+      expect(onSelectSlot).toHaveBeenLastCalledWith(0, 3);
+
+      // Case 2: Sparse party [m0, null, m2, m3] -> sim slotIndices [0, 2, 3]
+      onSelectSlot.mockClear();
+      modal.open({
+        targetIndex: 1,
+        targetName: '碑印兽',
+        targetSpeciesId: 'seal_stele',
+        targetClan: 'seal',
+        targetElement: 'earth',
+        chancePct: 72,
+        recommendedSlotIndex: 2,
+        slots: [
+          {
+            slotIndex: 0,
+            unit: makeUnitView({ speciesId: 'echo_eave', name: '檐鸣兽', isActive: true }),
+            isLivingActive: true,
+            isRecommended: false,
+          },
+          {
+            slotIndex: 2,
+            unit: makeUnitView({ speciesId: 'corrode_moss', name: '苔蚀兽', row: 'back' }),
+            isLivingActive: false,
+            isRecommended: true,
+          },
+          {
+            slotIndex: 3,
+            unit: makeUnitView({ speciesId: 'ember_candle', name: '烛烬兽', row: 'back' }),
+            isLivingActive: false,
+            isRecommended: false,
+          },
+        ],
+      });
+
+      // Pressing [2] selects 2nd rendered card -> true sim slotIndex 2
+      env.dispatchWindowKeyDown({ code: 'Digit2', key: '2', repeat: false });
+      expect(onSelectSlot).toHaveBeenCalledTimes(1);
+      expect(onSelectSlot).toHaveBeenLastCalledWith(1, 2);
+    } finally {
+      modal.destroy();
+    }
+  });
 });

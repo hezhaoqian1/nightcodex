@@ -401,7 +401,10 @@ export function mountPactReplaceModal(
       event.stopPropagation?.();
       event.stopImmediatePropagation?.();
       if (!event.repeat) {
-        confirmSlot(digitSlot);
+        const targetSlot = currentRequest.slots[digitSlot];
+        if (targetSlot !== undefined) {
+          confirmSlot(targetSlot.slotIndex);
+        }
       }
       return;
     }
@@ -593,7 +596,10 @@ export function mountPactReplaceModal(
     renderedSlotCanvases = [];
     slotsGrid.replaceChildren();
 
-    for (const slot of request.slots) {
+    for (let displayIdx = 0; displayIdx < request.slots.length; displayIdx += 1) {
+      const slot = request.slots[displayIdx];
+      if (!slot) continue;
+      const displaySlotNumber = displayIdx + 1;
       const { unit, slotIndex, isLivingActive } = slot;
       const isRecommended = !isLivingActive && slotIndex === effectiveRecommendedSlot;
       const isFainted = unit.hp <= 0;
@@ -615,7 +621,7 @@ export function mountPactReplaceModal(
 
       // Top row: hotkey badge + state tag
       const topRow = createEl('div', 'nc-pact-replace-slot-top');
-      const keyBadge = createEl('span', 'nc-pact-replace-key nc-num', `[${slotIndex + 1}]`);
+      const keyBadge = createEl('span', 'nc-pact-replace-key nc-num', `[${displaySlotNumber}]`);
       const badgeText = isLivingActive
         ? '当前主战（不可替换）'
         : isRecommended
@@ -711,8 +717,8 @@ export function mountPactReplaceModal(
       btn.setAttribute(
         'aria-label',
         isLivingActive
-          ? `席位 ${slotIndex + 1} ${unit.name}，当前主战不可替换`
-          : `替换席位 ${slotIndex + 1} ${unit.name}，${isFainted ? '已力竭，' : ''}气血 ${hp}/${maxHp}${isRecommended ? '，推荐替换' : ''}`,
+          ? `席位 ${displaySlotNumber} ${unit.name}，当前主战不可替换`
+          : `替换席位 ${displaySlotNumber} ${unit.name}，${isFainted ? '已力竭，' : ''}气血 ${hp}/${maxHp}${isRecommended ? '，推荐替换' : ''}`,
       );
 
       renderedSlotButtons.push({
