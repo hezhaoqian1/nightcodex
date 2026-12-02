@@ -9097,15 +9097,18 @@ export class ExploreScene extends Phaser.Scene {
         let lastBossInterruptDelayMs = 0;
         let phaseChangedIdx = -1;
         let hasBossDefeatedEvent = false;
+        let hasBossUltimateUnleashedEvent = false;
         for (let i = 0; i < state.lastEvents.length; i += 1) {
           const evType = state.lastEvents[i]?.type;
           if (evType === 'boss_phase_changed' && phaseChangedIdx < 0) {
             phaseChangedIdx = i;
           } else if (evType === 'boss_defeated') {
             hasBossDefeatedEvent = true;
+          } else if (evType === 'boss_ultimate_unleashed') {
+            hasBossUltimateUnleashedEvent = true;
           }
         }
-        if (phaseChangedIdx >= 0 || hasBossDefeatedEvent) {
+        if (phaseChangedIdx >= 0 || hasBossDefeatedEvent || hasBossUltimateUnleashedEvent) {
           this.bossStageDirector.clearStalePriorTurnBanners();
         }
         const phaseChangedEv =
@@ -9164,6 +9167,7 @@ export class ExploreScene extends Phaser.Scene {
               }
               break;
             case 'boss_charge_interrupted': {
+              if (state.phase === 'gameover') break;
               const archId =
                 state.battle?.bossState?.archetypeId ??
                 prevBattleView?.bossStage?.archetypeId ??
