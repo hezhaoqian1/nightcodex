@@ -548,6 +548,10 @@ export function mountSettlementOverlay(
       0,
     );
     const totalCodexDelta = Math.max(0, boundCount - prevBoundCount);
+    const rawStarterGap = Math.max(0, totalCodexDelta - newlyBoundCount);
+    const starterNewlyBound = hasExplicitDiscovered && rawStarterGap <= 3 ? rawStarterGap : 0;
+    const starterSuffix =
+      starterNewlyBound > 0 ? `，含首发首次入谱 ${starterNewlyBound} 种` : '';
     const bonusLabel =
       settlement.nextRunBonusLabel?.trim() ||
       (safeBonusPct > 0 ? `+${formattedBonusPct}%` : '+0%');
@@ -559,7 +563,7 @@ export function mountSettlementOverlay(
       .map((t) => t.trim())
       .filter((t) => t.length > 0);
     let boundSignature =
-      `${isVictory ? 'V' : 'D'}${SIG_FIELD}${floorReached}${SIG_FIELD}${turns}${SIG_FIELD}${deltaLabel}` +
+      `${isVictory ? 'V' : 'D'}${SIG_FIELD}${floorReached}${SIG_FIELD}${turns}${SIG_FIELD}${deltaLabel}${SIG_FIELD}${starterNewlyBound}` +
       `${SIG_GROUP}${unlockTitles.length}`;
     for (let i = 0; i < unlockTitles.length; i += 1) {
       boundSignature += `${SIG_FIELD}${unlockTitles[i]!}`;
@@ -620,7 +624,9 @@ export function mountSettlementOverlay(
 
     const headlineBonusLabel = formatSettlementBonusHeadline(bonusLabel);
     const fullPowerLabel =
-      deltaLabel.length > 0 ? `共鸣 ${bonusLabel} (${deltaLabel})` : `共鸣 ${bonusLabel}`;
+      deltaLabel.length > 0
+        ? `共鸣 ${bonusLabel} (${deltaLabel}${starterSuffix})`
+        : `共鸣 ${bonusLabel}`;
     if (deltaLabel.length > 0) {
       powerVal.textContent = `共鸣 ${headlineBonusLabel} `;
       powerDeltaChip.textContent = `(${deltaLabel})`;
@@ -633,7 +639,7 @@ export function mountSettlementOverlay(
     powerBarFill.style.width = `${completionPct}%`;
     powerSub.textContent = hasExplicitDiscovered
       ? totalCodexDelta > 0
-        ? `已结契 ${prevBoundCount}/${totalSpecies} → ${boundCount}/${totalSpecies}（+${totalCodexDelta}）· 已目击 ${discoveredCount}/${totalSpecies}`
+        ? `已结契 ${prevBoundCount}/${totalSpecies} → ${boundCount}/${totalSpecies}（+${totalCodexDelta}${starterSuffix}）· 已目击 ${discoveredCount}/${totalSpecies}`
         : missingCount > 0
           ? `已结契 ${boundCount}/${totalSpecies}（${completionPct}%）· 已目击 ${discoveredCount}/${totalSpecies}`
           : `全谱已结契 ${boundCount}/${totalSpecies} 已圆满收录！`
@@ -650,12 +656,12 @@ export function mountSettlementOverlay(
         : [
             hasExplicitDiscovered
               ? totalCodexDelta > 0
-                ? `兽谱进度永久继承：已结契 ${prevBoundCount}/${totalSpecies} → ${boundCount}/${totalSpecies}（本局新增 +${totalCodexDelta} 种）· 已目击 ${discoveredCount}/${totalSpecies}`
+                ? `兽谱进度永久继承：已结契 ${prevBoundCount}/${totalSpecies} → ${boundCount}/${totalSpecies}（本局新增 +${totalCodexDelta} 种${starterSuffix}）· 已目击 ${discoveredCount}/${totalSpecies}`
                 : `兽谱进度永久保留：已结契 ${boundCount}/${totalSpecies} · 已目击 ${discoveredCount}/${totalSpecies}，重开直接继承`
               : totalCodexDelta > 0
                 ? `兽谱进度永久继承：${prevBoundCount}/${totalSpecies} → ${boundCount}/${totalSpecies}（本局新增 +${totalCodexDelta} 种）`
                 : `兽谱进度永久保留：${boundCount}/${totalSpecies} 种，重开直接继承`,
-            `下局全局共鸣：${bonusLabel}${deltaLabel.length > 0 ? `（本局 ${deltaLabel}）` : ''}${settlement.nextMilestoneLabel ? ` · ${settlement.nextMilestoneLabel}` : ''}`,
+            `下局全局共鸣：${bonusLabel}${deltaLabel.length > 0 ? `（本局 ${deltaLabel}${starterSuffix}）` : ''}${settlement.nextMilestoneLabel ? ` · ${settlement.nextMilestoneLabel}` : ''}`,
           ];
     growthList.replaceChildren();
     for (const line of bullets.slice(0, 3)) {
@@ -787,7 +793,10 @@ export function mountSettlementOverlay(
           );
         }
       } else {
-        boundHead.textContent = '本局尚未新契夜兽';
+        boundHead.textContent =
+          starterNewlyBound > 0
+            ? `本局尚未新契野生夜兽（首发首次入谱 ${starterNewlyBound} 种已永久保留）`
+            : '本局尚未新契夜兽';
         boundList.appendChild(
           createEl(
             'p',
@@ -811,8 +820,12 @@ export function mountSettlementOverlay(
           unlockTitles.length > 0
             ? `✦ 解锁据点新内容：${unlockTitles.slice(0, 3).join('、')}${unlockTitles.length > 3 ? ` 等 ${unlockTitles.length} 项` : ''}${canReturnToBaseCamp ? ' · 返回据点即可整备出征' : ''}`
             : newlyBoundCount > 0
-              ? `✦ 新入谱夜兽 +${newlyBoundCount} 种 · 永久提升兽谱共鸣并推进据点解锁`
-              : `✦ 兽谱共鸣提升 ${deltaLabel}`;
+              ? starterNewlyBound > 0
+                ? `✦ 野生新契 +${newlyBoundCount} 种 · 首发首次入谱 +${starterNewlyBound} 种 · 永久提升兽谱共鸣并推进据点解锁`
+                : `✦ 新入谱夜兽 +${newlyBoundCount} 种 · 永久提升兽谱共鸣并推进据点解锁`
+              : starterNewlyBound > 0
+                ? `✦ 首发首次入谱 +${starterNewlyBound} 种 · 兽谱共鸣提升 ${deltaLabel}`
+                : `✦ 兽谱共鸣提升 ${deltaLabel}`;
         unlockBanner.hidden = false;
 
         if (immediateReveal) {
