@@ -1242,7 +1242,13 @@ describe('[R47-6] Zero-alloc steady-state 4F irregular-grid (!hasValidGrid) cell
       }
       expect(rec.getSaveDepth()).toBe(0);
 
-      // Spy on Map.prototype.set AND Map.prototype.get across steady-state Frames 2..5
+      // Spy on Map.prototype.set AND Map.prototype.get across steady-state Frames 2..5.
+      // Exclude palette.ts Tier-2 WITH_ALPHA_CACHE LRU touches (`#RRGGBB|0.xxx`) on non-PALETTE theme hexes
+      // so we strictly measure cellLookup & tile-cache Map rebuilds.
+      const isPaletteAlphaCacheKey = (key: unknown): boolean =>
+        typeof key === 'string' && /^#[0-9a-fA-F]{6}\|\d\.\d{3}$/.test(key);
+      const countCellLookupMapSets = (calls: readonly unknown[][]): number =>
+        calls.filter((args) => !isPaletteAlphaCacheKey(args[0])).length;
       const mapSetSpy = vi.spyOn(Map.prototype, 'set');
       const stringCoordGets: string[] = [];
       const origMapGet = Map.prototype.get;
@@ -1281,7 +1287,7 @@ describe('[R47-6] Zero-alloc steady-state 4F irregular-grid (!hasValidGrid) cell
       }
 
       // Zero map rebuilds & zero `${x},${y}` string coord allocations during steady-state Frames 2..5!
-      const steadySetCalls = mapSetSpy.mock.calls.length;
+      const steadySetCalls = countCellLookupMapSets(mapSetSpy.mock.calls);
       const steadyStringCoordGets = [...stringCoordGets];
       expect(steadySetCalls).toBe(0);
       expect(steadyStringCoordGets).toEqual([]);
@@ -1301,7 +1307,7 @@ describe('[R47-6] Zero-alloc steady-state 4F irregular-grid (!hasValidGrid) cell
       drawDungeonViewport(rec.ctx, irregularClosedView, VIEWPORT.width, VIEWPORT.height, 0.5, {
         skipPlayerToken: true,
       });
-      const invalidationSetCalls = mapSetSpy.mock.calls.length;
+      const invalidationSetCalls = countCellLookupMapSets(mapSetSpy.mock.calls);
       expect(rec.getSaveDepth()).toBe(0);
       // Rebuild populated the refreshed cached lookup
       expect(invalidationSetCalls).toBeGreaterThan(0);
@@ -1313,7 +1319,7 @@ describe('[R47-6] Zero-alloc steady-state 4F irregular-grid (!hasValidGrid) cell
       drawDungeonViewport(rec.ctx, irregularClosedView, VIEWPORT.width, VIEWPORT.height, 0.5, {
         skipPlayerToken: true,
       });
-      const postInvalidationSetCalls = mapSetSpy.mock.calls.length;
+      const postInvalidationSetCalls = countCellLookupMapSets(mapSetSpy.mock.calls);
       const postInvalidationStringGets = [...stringCoordGets];
       const closedSteadyOps = [...rec.ops];
       expect(rec.getSaveDepth()).toBe(0);
