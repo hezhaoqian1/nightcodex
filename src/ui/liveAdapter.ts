@@ -2981,7 +2981,15 @@ interface SwitchIncomingSimResult {
   readonly benchEotPassiveDamage: number;
 }
 
-interface BossPhase2CarriedChargePreview {
+interface BossPhaseTransitionPreview {
+  readonly shieldGain: number;
+  readonly spdDelta: number;
+  readonly defDelta?: number;
+  readonly shiftElementTo?: Element;
+  readonly selfEmberGain?: number;
+}
+
+interface BossCarriedChargePreview {
   readonly element: Element;
   readonly targetRow: BattleRow | 'all';
   readonly basePower: number;
@@ -2990,35 +2998,81 @@ interface BossPhase2CarriedChargePreview {
   readonly applySeal?: number;
   readonly applyWeakness?: number;
   readonly applyVulnerable?: number;
+  readonly applySelfEmber?: number;
 }
 
-// Read-only Phase 1 -> Phase 2 carried-charge preview table keyed by BossArchetypeId
+type BossPreviewArchetypeKey = BossArchetypeId | 'f5_warden_brazier';
+
+// Read-only Phase 1->2 & Phase 2->3 transition & carried-charge preview tables keyed by BossArchetypeId
 // (stays strictly on the public `../sim/index` import boundary without deep-importing `../sim/boss/*`).
-const BOSS_PHASE2_CARRIED_CHARGE_PREVIEWS: Readonly<
-  Partial<Record<BossArchetypeId, BossPhase2CarriedChargePreview>>
+const BOSS_PHASE_TRANSITION_PREVIEWS: Readonly<
+  Partial<Record<BossPreviewArchetypeKey, Readonly<Partial<Record<2 | 3, BossPhaseTransitionPreview>>>>>
 > = {
   f3_abyss: {
-    element: 'water',
-    targetRow: 'all',
-    basePower: 210,
-    pierceShield: false,
-    applyCorrode: 2,
-    applyWeakness: 1,
+    2: { shieldGain: 88, spdDelta: 1, defDelta: 8 },
   },
   f3_kiln: {
-    element: 'fire',
-    targetRow: 'all',
-    basePower: 360,
-    pierceShield: true,
-    applyVulnerable: 2,
+    2: { shieldGain: 22, spdDelta: 9, defDelta: 24, shiftElementTo: 'fire', selfEmberGain: 2 },
   },
   f3_fume: {
-    element: 'fire',
-    targetRow: 'all',
-    basePower: 280,
-    pierceShield: false,
-    applyCorrode: 2,
-    applyVulnerable: 2,
+    2: { shieldGain: 58, spdDelta: 1, defDelta: 8 },
+  },
+  f5_warden_brazier: {
+    2: { shieldGain: 40, spdDelta: 2, shiftElementTo: 'fire', selfEmberGain: 2 },
+    3: { shieldGain: 36, spdDelta: 2, shiftElementTo: 'earth', selfEmberGain: 3 },
+  },
+};
+
+const BOSS_CARRIED_CHARGE_PREVIEWS: Readonly<
+  Partial<Record<BossPreviewArchetypeKey, Readonly<Partial<Record<2 | 3, BossCarriedChargePreview>>>>>
+> = {
+  f3_abyss: {
+    2: {
+      element: 'water',
+      targetRow: 'all',
+      basePower: 210,
+      pierceShield: false,
+      applyCorrode: 2,
+      applyWeakness: 1,
+    },
+  },
+  f3_kiln: {
+    2: {
+      element: 'fire',
+      targetRow: 'all',
+      basePower: 360,
+      pierceShield: true,
+      applyVulnerable: 2,
+      applySelfEmber: 2,
+    },
+  },
+  f3_fume: {
+    2: {
+      element: 'fire',
+      targetRow: 'all',
+      basePower: 280,
+      pierceShield: false,
+      applyCorrode: 2,
+      applyVulnerable: 2,
+    },
+  },
+  f5_warden_brazier: {
+    2: {
+      element: 'fire',
+      targetRow: 'all',
+      basePower: 280,
+      pierceShield: true,
+      applyVulnerable: 2,
+      applySelfEmber: 2,
+    },
+    3: {
+      element: 'earth',
+      targetRow: 'all',
+      basePower: 360,
+      pierceShield: true,
+      applyVulnerable: 2,
+      applySelfEmber: 2,
+    },
   },
 };
 
@@ -6201,7 +6255,8 @@ function simulateUnitSwitchIncoming(
             ? Math.max(1, Math.floor((bossSimNow.maxHp * thresholdBp) / BP_UNIT_VIEW))
             : null;
         if (thresholdHp !== null && bossSimNow.hp <= thresholdHp) {
-          simBossPhase = simBossPhase === 1 ? 2 : 3;
+          const nextPhase: 2 | 3 = simBossPhase === 1 ? 2 : 3;
+          simBossPhase = nextPhase;
           bossSimNow.statuses.delete('corrode');
           bossSimNow.statuses.delete('echo');
           bossSimNow.statuses.delete('seal');
@@ -6211,14 +6266,23 @@ function simulateUnitSwitchIncoming(
           if (interruptVulnApplied > 0) {
             bossSimNow.statuses.set('vulnerable', interruptVulnApplied);
           }
-          const phase2ShieldGain =
-            bs.archetypeId === 'f3_abyss' ? 88 : bs.archetypeId === 'f3_kiln' ? 22 : 58;
-          const phase2DefDelta = bs.archetypeId === 'f3_kiln' ? 24 : 8;
-          bossSimNow.shield = Math.max(bossSimNow.shield, phase2ShieldGain);
-          bossSimNow.def = Math.min(MAX_SAFE_STAT_VIEW, bossSimNow.def + phase2DefDelta);
-          if (bs.archetypeId === 'f3_kiln' && simBossPhase === 2) {
-            bossSimNow.element = 'fire';
-            bossSimNow.statuses.set('ember', Math.min(99, (bossSimNow.statuses.get('ember') ?? 0) + 2));
+          const transPreview = BOSS_PHASE_TRANSITION_PREVIEWS[bs.archetypeId]?.[nextPhase];
+          const phaseShieldGain =
+            transPreview?.shieldGain ??
+            (bs.archetypeId === 'f3_abyss' ? 88 : bs.archetypeId === 'f3_kiln' ? 22 : 58);
+          const phaseDefDelta = transPreview?.defDelta ?? 0;
+          bossSimNow.shield = Math.max(bossSimNow.shield, phaseShieldGain);
+          if (phaseDefDelta > 0) {
+            bossSimNow.def = Math.min(MAX_SAFE_STAT_VIEW, bossSimNow.def + phaseDefDelta);
+          }
+          if (transPreview?.shiftElementTo !== undefined) {
+            bossSimNow.element = transPreview.shiftElementTo;
+          }
+          if (transPreview?.selfEmberGain !== undefined && transPreview.selfEmberGain > 0) {
+            bossSimNow.statuses.set(
+              'ember',
+              Math.min(99, (bossSimNow.statuses.get('ember') ?? 0) + transPreview.selfEmberGain),
+            );
           }
         }
       }
@@ -6279,21 +6343,22 @@ function simulateUnitSwitchIncoming(
       const bossSim = simEnemyByUid.get(releaseBossCharge.bossUid);
       if (bossSim !== undefined && bossSim.hp > 0 && partyMembers.some((_, idx) => (simMemberHp[idx] ?? 0) > 0)) {
         const ch = releaseBossCharge.charge;
-        // Mirror carriedCharge Phase 1 -> Phase 2 upgrade if non-interrupting damage crossed threshold HP on this turn
-        // (cleanseDebuffs, shield refresh, element shift & +2 self ember are already applied in resolveSimBossPostAction).
-        const crossedIntoPhase2 = battle.bossState?.phase === 1 && simBossPhase >= 2;
-        const phase2Preview =
-          crossedIntoPhase2 && isRecord(battle.bossState)
-            ? BOSS_PHASE2_CARRIED_CHARGE_PREVIEWS[battle.bossState.archetypeId]
+        // Mirror carriedCharge Phase 1->2 & Phase 2->3 upgrades if non-interrupting damage crossed threshold HP on this turn
+        // (cleanseDebuffs, shield refresh, element shift & self ember gain are already applied in resolveSimBossPostAction).
+        const crossedPhase = isRecord(battle.bossState) && simBossPhase > battle.bossState.phase;
+        const carriedPreview =
+          crossedPhase && isRecord(battle.bossState) && (simBossPhase === 2 || simBossPhase === 3)
+            ? BOSS_CARRIED_CHARGE_PREVIEWS[battle.bossState.archetypeId]?.[simBossPhase]
             : undefined;
-        const effElement: Element = phase2Preview?.element ?? ch.element;
-        const effTargetRow: BattleRow | 'all' = phase2Preview?.targetRow ?? ch.targetRow;
-        const effBasePower = phase2Preview?.basePower ?? ch.basePower;
-        const effPierceShield = phase2Preview?.pierceShield ?? ch.pierceShield;
-        const effApplyCorrode = phase2Preview?.applyCorrode ?? ch.applyCorrode ?? 0;
-        const effApplySeal = phase2Preview?.applySeal ?? ch.applySeal ?? 0;
-        const effApplyWeakness = phase2Preview?.applyWeakness ?? ch.applyWeakness ?? 0;
-        const effApplyVulnerable = phase2Preview?.applyVulnerable ?? ch.applyVulnerable ?? 0;
+        const effElement: Element = carriedPreview?.element ?? ch.element;
+        const effTargetRow: BattleRow | 'all' = carriedPreview?.targetRow ?? ch.targetRow;
+        const effBasePower = carriedPreview?.basePower ?? ch.basePower;
+        const effPierceShield = carriedPreview?.pierceShield ?? ch.pierceShield;
+        const effApplyCorrode = carriedPreview?.applyCorrode ?? ch.applyCorrode ?? 0;
+        const effApplySeal = carriedPreview?.applySeal ?? ch.applySeal ?? 0;
+        const effApplyWeakness = carriedPreview?.applyWeakness ?? ch.applyWeakness ?? 0;
+        const effApplyVulnerable = carriedPreview?.applyVulnerable ?? ch.applyVulnerable ?? 0;
+        const effApplySelfEmber = carriedPreview?.applySelfEmber ?? ch.applySelfEmber ?? 0;
         const synthEffects: Array<NonNullable<SkillDef['effects']>[number]> = [
           { kind: 'damage', power: effBasePower, ...(effPierceShield ? { pierceShield: true } : {}) },
         ];
@@ -6327,6 +6392,12 @@ function simulateUnitSwitchIncoming(
           skipHpPctRecoil: true,
           allowImmediatePromote: false,
         });
+        if (effApplySelfEmber > 0 && bossSim.hp > 0) {
+          bossSim.statuses.set(
+            'ember',
+            Math.min(99, (bossSim.statuses.get('ember') ?? 0) + effApplySelfEmber),
+          );
+        }
         promoteFrontIfFainted();
         resolveSimBossPostAction();
       }
@@ -9292,6 +9363,15 @@ function formatWhisperForEvent(
           : [];
       const bossEnemy = bossEnemies.find((e) => isRecord(e) && e.uid === ev.bossUid);
       const bossElement = bossEnemy?.element ?? ev.element;
+      const archId =
+        bossState?.archetypeId ??
+        (ev.ultimateId === 'brazier_cataclysm'
+          ? 'f5_warden_brazier'
+          : ev.ultimateId === 'fume_blight'
+            ? 'f3_fume'
+            : ev.ultimateId === 'kiln_inferno'
+              ? 'f3_kiln'
+              : 'f3_abyss');
       const hasLivingAdds =
         bossEnemies.length > 0
           ? bossEnemies.some(
@@ -9299,7 +9379,7 @@ function formatWhisperForEvent(
             )
           : true;
       const meta = getBossPresentationMeta(
-        bossState?.archetypeId ?? 'f3_abyss',
+        archId,
         bossState?.phase ?? 1,
         ev.ultimateId,
         bossElement,
@@ -9307,7 +9387,8 @@ function formatWhisperForEvent(
       const shieldPart = ev.shieldGained > 0 ? ` · 凝盾 +${ev.shieldGained}` : '';
       const isPierceUlt =
         (isRecord(bossState?.charge) && bossState.charge.pierceShield === true) ||
-        ev.ultimateId === 'kiln_inferno';
+        ev.ultimateId === 'kiln_inferno' ||
+        (ev.ultimateId === 'brazier_cataclysm' && (bossState?.phase ?? 1) >= 2);
       const isBackRowUlt =
         (isRecord(bossState?.charge) && bossState.charge.targetRow === 'back') ||
         (ev.ultimateId === 'fume_blight' && (bossState?.phase ?? 1) === 1);
@@ -9332,11 +9413,13 @@ function formatWhisperForEvent(
         bossState?.archetypeId ??
         (phaseChangedEv?.type === 'boss_phase_changed' ? phaseChangedEv.archetypeId : undefined) ??
         (bossDefeatedEv?.type === 'boss_defeated' ? bossDefeatedEv.archetypeId : undefined) ??
-        (ev.ultimateId === 'fume_blight'
-          ? 'f3_fume'
-          : ev.ultimateId === 'kiln_inferno'
-            ? 'f3_kiln'
-            : 'f3_abyss');
+        (ev.ultimateId === 'brazier_cataclysm'
+          ? 'f5_warden_brazier'
+          : ev.ultimateId === 'fume_blight'
+            ? 'f3_fume'
+            : ev.ultimateId === 'kiln_inferno'
+              ? 'f3_kiln'
+              : 'f3_abyss');
       const phase =
         ev.phase ??
         (phaseChangedEv?.type === 'boss_phase_changed' ? phaseChangedEv.fromPhase : undefined) ??
@@ -9350,22 +9433,35 @@ function formatWhisperForEvent(
       return `${prefix}打断成功！「${meta.ultimateName}」蓄力溃散${dmgPart}${weakPart}${vulnPart}`;
     }
     case 'boss_ultimate_unleashed': {
-      const bossState = state.battle?.bossState;
+      const bossState =
+        isRecord(state.battle) && isRecord(state.battle.bossState)
+          ? state.battle.bossState
+          : undefined;
       const safeLastEvents = Array.isArray(state.lastEvents) ? state.lastEvents : [];
       const phaseChangedEv = safeLastEvents.find((e) => isRecord(e) && e.type === 'boss_phase_changed');
       const archId =
         bossState?.archetypeId ??
         (phaseChangedEv?.type === 'boss_phase_changed' ? phaseChangedEv.archetypeId : undefined) ??
-        (ev.ultimateId === 'fume_blight'
-          ? 'f3_fume'
-          : ev.ultimateId === 'kiln_inferno'
-            ? 'f3_kiln'
-            : 'f3_abyss');
+        (ev.ultimateId === 'brazier_cataclysm'
+          ? 'f5_warden_brazier'
+          : ev.ultimateId === 'fume_blight'
+            ? 'f3_fume'
+            : ev.ultimateId === 'kiln_inferno'
+              ? 'f3_kiln'
+              : 'f3_abyss');
       const phase =
         ev.phase ??
         bossState?.phase ??
         (phaseChangedEv?.type === 'boss_phase_changed' ? phaseChangedEv.toPhase : undefined) ??
-        (ev.ultimateId === 'fume_blight' && (ev.targetRow === 'all' || ev.targetsHit > 1) ? 2 : 1);
+        (ev.ultimateId === 'brazier_cataclysm'
+          ? ev.element === 'earth'
+            ? 3
+            : ev.element === 'fire'
+              ? 2
+              : 1
+          : ev.ultimateId === 'fume_blight' && (ev.targetRow === 'all' || ev.targetsHit > 1)
+            ? 2
+            : 1);
       const meta = getBossPresentationMeta(archId, phase, ev.ultimateId, ev.element);
       return `${prefix}首领倾泻绝技「${meta.ultimateName}」· 命中 ${ev.targetsHit} 兽 · 承伤 ${ev.totalDamage}`;
     }
@@ -9378,9 +9474,14 @@ function formatWhisperForEvent(
         isRecord(state.battle) && isRecord(state.battle.bossState)
           ? state.battle.bossState
           : undefined;
+      const safeLastEvents = Array.isArray(state.lastEvents) ? state.lastEvents : [];
+      const phaseChangedEv = safeLastEvents.find((e) => isRecord(e) && e.type === 'boss_phase_changed');
+      const shiftArchId =
+        bossState?.archetypeId ??
+        (phaseChangedEv?.type === 'boss_phase_changed' ? phaseChangedEv.archetypeId : undefined);
       const bossTitle =
-        isRecord(bossState)
-          ? getBossPresentationMeta(bossState.archetypeId, ev.phase).bossTitle
+        shiftArchId !== undefined
+          ? getBossPresentationMeta(shiftArchId, ev.phase).bossTitle
           : '镇守';
       const fromLabel = ELEMENT_LABELS[ev.fromElement] ?? ev.fromElement;
       const toLabel = ELEMENT_LABELS[ev.toElement] ?? ev.toElement;
@@ -9405,6 +9506,12 @@ function formatWhisperForEvent(
         rewards.push(relicDef !== undefined ? `获赠「${relicDef.name}」` : '获赠遗物');
       }
       const rewardSuffix = rewards.length > 0 ? ` · ${rewards.join(' · ')}` : '';
+      const isClimax =
+        ev.floor >= state.maxFloors || meta.maxPhases === 3 || ev.archetypeId === 'f5_warden_brazier';
+      if (isClimax) {
+        const climaxBanner = ev.outcome === 'pacted' ? '终夜归契 · 破晓归亭' : meta.defeatTitle;
+        return `${prefix}${climaxBanner}！第 ${ev.floor} 层镇守「${meta.bossTitle}」${outcomeText}${rewardSuffix}`;
+      }
       return `${prefix}第 ${ev.floor} 层镇守「${meta.bossTitle}」${outcomeText} · 石阶解封${rewardSuffix}`;
     }
     case 'shield_broken': {
@@ -11842,6 +11949,7 @@ function projectBossStageView(
     ),
     ...(statuses.length > 0 ? { statuses } : {}),
     isSelectedTarget: bossEnemy.hp > 0 && selectedTargetUid !== null && bossEnemy.uid === selectedTargetUid,
+    hasLivingAdds,
     charge,
     intentSummary,
   };

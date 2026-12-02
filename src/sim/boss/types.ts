@@ -7,6 +7,12 @@ export type BossArchetypeId =
   | 'f5_warden_brazier'
   | 'f5_abyss_fume';
 
+export type BossUltimateId =
+  | 'abyss_deluge'
+  | 'kiln_inferno'
+  | 'fume_blight'
+  | 'brazier_cataclysm';
+
 export type BossInterruptKind =
   | 'shield_break'
   | 'counter_element'

@@ -8894,16 +8894,31 @@ export class ExploreScene extends Phaser.Scene {
               break;
             case 'boss_charge_interrupted': {
               if (state.phase === 'gameover') break;
+              const bossDefeatedEv = state.lastEvents.find((e) => e.type === 'boss_defeated');
               const archId =
                 state.battle?.bossState?.archetypeId ??
+                (phaseChangedEv?.type === 'boss_phase_changed'
+                  ? phaseChangedEv.archetypeId
+                  : undefined) ??
+                (bossDefeatedEv?.type === 'boss_defeated'
+                  ? bossDefeatedEv.archetypeId
+                  : undefined) ??
                 prevBattleView?.bossStage?.archetypeId ??
-                'f3_abyss';
+                (ev.ultimateId === 'brazier_cataclysm'
+                  ? 'f5_warden_brazier'
+                  : ev.ultimateId === 'fume_blight'
+                    ? 'f3_fume'
+                    : ev.ultimateId === 'kiln_inferno'
+                      ? 'f3_kiln'
+                      : 'f3_abyss');
               const phase =
                 ev.phase ??
                 prevBattleView?.bossStage?.phase ??
                 (phaseChangedEv?.type === 'boss_phase_changed'
                   ? phaseChangedEv.fromPhase
-                  : state.battle?.bossState?.phase) ??
+                  : bossDefeatedEv?.type === 'boss_defeated'
+                    ? bossDefeatedEv.finalPhase
+                    : state.battle?.bossState?.phase) ??
                 1;
               const meta = getBossPresentationMeta(archId, phase, ev.ultimateId);
               const directBossHitDelayMs = this.scratchLastHitDelayMsByUid.get(ev.bossUid);
@@ -8949,18 +8964,28 @@ export class ExploreScene extends Phaser.Scene {
                   ? phaseChangedEv.archetypeId
                   : undefined) ??
                 prevBattleView?.bossStage?.archetypeId ??
-                (ev.ultimateId === 'fume_blight'
-                  ? 'f3_fume'
-                  : ev.ultimateId === 'kiln_inferno'
-                    ? 'f3_kiln'
-                    : 'f3_abyss');
+                (ev.ultimateId === 'brazier_cataclysm'
+                  ? 'f5_warden_brazier'
+                  : ev.ultimateId === 'fume_blight'
+                    ? 'f3_fume'
+                    : ev.ultimateId === 'kiln_inferno'
+                      ? 'f3_kiln'
+                      : 'f3_abyss');
               const phase =
                 ev.phase ??
                 (phaseChangedEv?.type === 'boss_phase_changed'
                   ? phaseChangedBeforeUlt
                     ? phaseChangedEv.toPhase
                     : phaseChangedEv.fromPhase
-                  : (state.battle?.bossState?.phase ?? prevBattleView?.bossStage?.phase ?? 1));
+                  : (state.battle?.bossState?.phase ??
+                    prevBattleView?.bossStage?.phase ??
+                    (ev.ultimateId === 'brazier_cataclysm'
+                      ? ev.element === 'earth'
+                        ? 3
+                        : ev.element === 'fire'
+                          ? 2
+                          : 1
+                      : 1)));
               const ultTargetRow =
                 ev.targetRow ??
                 (phaseChangedBeforeUlt &&
@@ -9086,9 +9111,16 @@ export class ExploreScene extends Phaser.Scene {
                   ? Math.max(maxDefeatDelayMs, bindSuccessDelayMs)
                   : maxDefeatDelayMs;
               const defeatPayload = {
-                isFinalBoss: ev.floor >= state.maxFloors,
+                isFinalBoss:
+                  ev.floor >= state.maxFloors ||
+                  meta.maxPhases === 3 ||
+                  ev.archetypeId === 'f5_warden_brazier',
+                archetypeId: ev.archetypeId,
+                maxPhases: meta.maxPhases,
                 outcome: ev.outcome,
-                bossName: `${meta.bossTitle} · ${meta.bossName}`,
+                bossName: meta.bossTitle.includes(meta.bossName)
+                  ? meta.bossTitle
+                  : `${meta.bossTitle} · ${meta.bossName}`,
                 rewardSummary: rewards.join(' · '),
                 viewportWidth: VIEWPORT.width,
                 viewportHeight: VIEWPORT.height,

@@ -1,6 +1,7 @@
 /**
  * Procedural Canvas2D Boss Stage Presentation for Nightcodex (夜谱).
  * Floor 3 bosses: `f3_abyss` (渊蚀守坛 · 渊蚀兽), `f3_kiln` (古窑残主 · 窑烬兽), & `f3_fume` (赤瘴荆坛 · 瘴蚀兽).
+ * Floor 5 climax 3-phase boss: `f5_warden_brazier` (镇渊古炉 · 炉烬兽).
  * `docs/ART.md` compliant: locked PALETTE tokens (zero `#000000`/`#FFFFFF`),
  * fonts >= 12px, zero animated `withAlpha()`, bounded `measureText` cache (`<= 128`),
  * `reducedMotion` & `reducedStimulus` safe, responsive at `1280×720` & `1024×640`.
@@ -12,6 +13,8 @@ import { drawClanEmblem, drawElementEmblem } from './emblems';
 import { ELEMENT_COLORS, ELEMENT_LABELS, PALETTE, withAlpha, type ClanId, type ElementId } from './palette';
 
 export type { BossArchetypeId, BossInterruptKind };
+export type BossStageArchetypeId = BossArchetypeId | 'f5_warden_brazier';
+export type BossStageUltimateId = 'abyss_deluge' | 'kiln_inferno' | 'fume_blight' | 'brazier_cataclysm' | (string & {});
 
 // --- 1. Presentation Contracts ---
 
@@ -19,13 +22,13 @@ export interface BossStageStatusView {
   readonly id: string; readonly label: string; readonly stacks: number;
 }
 export interface BossStageChargeView {
-  readonly ultimateId: string; readonly ultimateName: string; readonly element: ElementId;
+  readonly ultimateId: BossStageUltimateId; readonly ultimateName: string; readonly element: ElementId;
   readonly remainingTurns: number; readonly interruptLabel: string; readonly targetSummary: string;
   readonly targetRow?: BattleRow | 'all';
   readonly estimatedPower?: number; readonly pierceShield?: boolean;
 }
 export interface BossStageHudView {
-  readonly archetypeId: BossArchetypeId; readonly bossName: string; readonly bossTitle: string;
+  readonly archetypeId: BossStageArchetypeId; readonly bossName: string; readonly bossTitle: string;
   readonly clan: ClanId; readonly element: ElementId;
   readonly hp: number; readonly maxHp: number; readonly shield: number;
   readonly phase: 1 | 2 | 3; readonly maxPhases: 2 | 3; readonly phaseTitle: string;
@@ -33,12 +36,14 @@ export interface BossStageHudView {
   readonly weakness: number; readonly enrageStacks: number; readonly effectiveHostility: number;
   readonly statuses?: readonly BossStageStatusView[];
   readonly isSelectedTarget?: boolean;
+  readonly hasLivingAdds?: boolean;
   readonly charge: BossStageChargeView | null; readonly intentSummary: string | null;
 }
 export interface BossPresentationMeta {
-  readonly archetypeId: BossArchetypeId; readonly floor: 3 | 5;
+  readonly archetypeId: BossStageArchetypeId; readonly floor: 3 | 5;
   readonly bossName: string; readonly bossTitle: string;
   readonly warningSummary: string; readonly entranceSubtitleTag: string;
+  readonly defeatTitle: string;
   readonly phase: 1 | 2 | 3; readonly maxPhases: 2 | 3; readonly phaseTitle: string;
   readonly phaseThresholdsBp: readonly number[];
   readonly ultimateName: string; readonly elementCounterLabel: string | null;
@@ -53,6 +58,11 @@ export interface BossStageDirectorOptions { readonly reducedMotion?: boolean; re
 // --- 2. Responsive Layout (`1280×720` & `1024×640`) & Boss Presentation Catalog ---
 
 const PHASE_SEAL_SIZE = 38;
+const BOSS_HUD_Y = 102;
+const BOSS_HUD_BAR_H = 54;
+const BOSS_HUD_CHARGE_H = 28;
+const BOSS_HUD_CHARGE_STRIP_Y = 158;
+const BOSS_HUD_TOTAL_H_WITH_CHARGE = 84;
 const clamp = (v: number, min: number, max: number): number => (v < min ? min : v > max ? max : v);
 const trimStr = (v: unknown): string => (typeof v === 'string' ? v.trim() : '');
 const nonNegInt = (v: number, fb: number): number => (typeof v === 'number' && Number.isFinite(v) ? Math.max(0, Math.floor(v)) : fb);
@@ -65,7 +75,15 @@ export function resolveBossHudLayout(viewportWidth: number = VIEWPORT.width): Bo
   const baseX = desktop ? 240 : 220;
   const width = desktop ? Math.min(700, Math.max(360, maxRight - baseX)) : clamp(maxRight - baseX, 280, 600);
   const x = Math.max(VIEWPORT.safePadding, Math.min(baseX, maxRight - width));
-  return { x, y: 102, width, barHeight: 54, chargeHeight: 28, chargeStripY: 158, totalHeightWithCharge: 84 };
+  return {
+    x,
+    y: BOSS_HUD_Y,
+    width,
+    barHeight: BOSS_HUD_BAR_H,
+    chargeHeight: BOSS_HUD_CHARGE_H,
+    chargeStripY: BOSS_HUD_CHARGE_STRIP_Y,
+    totalHeightWithCharge: BOSS_HUD_TOTAL_H_WITH_CHARGE,
+  };
 }
 
 const COUNTER_BY_DEFENDER: Readonly<Record<ElementId, ElementId>> = { metal: 'fire', wood: 'metal', water: 'earth', fire: 'water', earth: 'wood' };
@@ -73,15 +91,16 @@ const COUNTER_LABEL: Readonly<Record<ElementId, string>> = { metal: '惧火', wo
 const PHASE_NUMERALS: readonly ['Ⅰ', 'Ⅱ', 'Ⅲ'] = ['Ⅰ', 'Ⅱ', 'Ⅲ'];
 
 interface BossPresentationCatalogEntry {
-  readonly archetypeId: BossArchetypeId;
+  readonly archetypeId: BossStageArchetypeId;
   readonly floor: 3 | 5;
   readonly bossName: string;
   readonly bossTitle: string;
   readonly warningSummary: string;
   readonly entranceSubtitleTag: string;
+  readonly defeatTitle: string;
   readonly maxPhases: 2 | 3;
   readonly phaseThresholdsBp: readonly number[];
-  readonly phaseTitles: Readonly<Record<1 | 2, string>>;
+  readonly phaseTitles: Readonly<Record<1 | 2, string> & Partial<Record<3, string>>>;
   readonly ultimates: Readonly<Record<string, string>>;
   readonly phaseUltimates?: Readonly<Partial<Record<1 | 2 | 3, Readonly<Record<string, string>>>>>;
   readonly phaseDefaultUltimates?: Readonly<Partial<Record<1 | 2 | 3, string>>>;
@@ -90,24 +109,27 @@ interface BossPresentationCatalogEntry {
 
 export const BOSS_PRESENTATION_CATALOG = {
   f3_abyss: {
-    archetypeId: 'f3_abyss' as BossArchetypeId, floor: 3 as const, bossName: '渊蚀兽', bossTitle: '渊蚀守坛',
+    archetypeId: 'f3_abyss' as BossStageArchetypeId, floor: 3 as const, bossName: '渊蚀兽', bossTitle: '渊蚀守坛',
     warningSummary: '蓄力凝盾 · 击破护盾打断「渊潮覆坛」，半血唤淤蚀兽双线施压',
-    entranceSubtitleTag: '第 3 层 · 渊蚀守坛', maxPhases: 2 as const, phaseThresholdsBp: [5000] as readonly number[],
-    phaseTitles: { 1: '渊潮凝盾', 2: '浊渊唤潮' } as Readonly<Record<1 | 2, string>>,
+    entranceSubtitleTag: '第 3 层 · 渊蚀守坛', defeatTitle: '镇守伏诛 · 古庭解封',
+    maxPhases: 2 as const, phaseThresholdsBp: [5000] as readonly number[],
+    phaseTitles: { 1: '渊潮凝盾', 2: '浊渊唤潮' } as Readonly<Record<1 | 2, string> & Partial<Record<3, string>>>,
     ultimates: { abyss_deluge: '渊潮覆坛' } as Readonly<Record<string, string>>, defaultUltimate: '渊潮覆坛',
   },
   f3_kiln: {
-    archetypeId: 'f3_kiln' as BossArchetypeId, floor: 3 as const, bossName: '窑烬兽', bossTitle: '古窑残主',
+    archetypeId: 'f3_kiln' as BossStageArchetypeId, floor: 3 as const, bossName: '窑烬兽', bossTitle: '古窑残主',
     warningSummary: '半血转火 · 穿盾蓄力「窑烬焚坛」，依五行克制/虚弱/封能打断',
-    entranceSubtitleTag: '第 3 层 · 古窑残主', maxPhases: 2 as const, phaseThresholdsBp: [5000] as readonly number[],
-    phaseTitles: { 1: '古窑封土', 2: '开窑焚火' } as Readonly<Record<1 | 2, string>>,
+    entranceSubtitleTag: '第 3 层 · 古窑残主', defeatTitle: '镇守伏诛 · 古庭解封',
+    maxPhases: 2 as const, phaseThresholdsBp: [5000] as readonly number[],
+    phaseTitles: { 1: '古窑封土', 2: '开窑焚火' } as Readonly<Record<1 | 2, string> & Partial<Record<3, string>>>,
     ultimates: { kiln_inferno: '窑烬焚坛' } as Readonly<Record<string, string>>, defaultUltimate: '窑烬焚坛',
   },
   f3_fume: {
-    archetypeId: 'f3_fume' as BossArchetypeId, floor: 3 as const, bossName: '瘴蚀兽', bossTitle: '赤瘴荆坛',
+    archetypeId: 'f3_fume' as BossStageArchetypeId, floor: 3 as const, bossName: '瘴蚀兽', bossTitle: '赤瘴荆坛',
     warningSummary: '越排狙后 · 清护卫/施弱/封能打断「赤瘴狙阵」，半血唤援合围',
-    entranceSubtitleTag: '第 3 层 · 赤瘴荆坛', maxPhases: 2 as const, phaseThresholdsBp: [5000] as readonly number[],
-    phaseTitles: { 1: '赤瘴布阵', 2: '焦瘴合围' } as Readonly<Record<1 | 2, string>>,
+    entranceSubtitleTag: '第 3 层 · 赤瘴荆坛', defeatTitle: '镇守伏诛 · 古庭解封',
+    maxPhases: 2 as const, phaseThresholdsBp: [5000] as readonly number[],
+    phaseTitles: { 1: '赤瘴布阵', 2: '焦瘴合围' } as Readonly<Record<1 | 2, string> & Partial<Record<3, string>>>,
     ultimates: { fume_blight: '赤瘴狙阵' } as Readonly<Record<string, string>>,
     phaseUltimates: {
       1: { fume_blight: '赤瘴狙阵' },
@@ -116,13 +138,28 @@ export const BOSS_PRESENTATION_CATALOG = {
     phaseDefaultUltimates: { 1: '赤瘴狙阵', 2: '焦瘴覆阵' } as Readonly<Partial<Record<1 | 2 | 3, string>>>,
     defaultUltimate: '赤瘴狙阵',
   },
+  f5_warden_brazier: {
+    archetypeId: 'f5_warden_brazier' as BossStageArchetypeId, floor: 5 as const, bossName: '炉烬兽', bossTitle: '镇渊古炉 · 炉烬兽',
+    warningSummary: '金→火→土三阶熔变 · 二阶起穿盾焚阵，随相变切克打断',
+    entranceSubtitleTag: '第 5 层 · 镇渊古炉', defeatTitle: '终夜伏诛 · 破晓归亭',
+    maxPhases: 3 as const, phaseThresholdsBp: [6500, 3000] as readonly number[],
+    phaseTitles: { 1: '铸铜镇殿', 2: '赤炉焚渊', 3: '终夜融炉' } as Readonly<Record<1 | 2, string> & Partial<Record<3, string>>>,
+    ultimates: { brazier_cataclysm: '熔铜镇压' } as Readonly<Record<string, string>>,
+    phaseUltimates: {
+      1: { brazier_cataclysm: '熔铜镇压' },
+      2: { brazier_cataclysm: '焚渊赤炉' },
+      3: { brazier_cataclysm: '破晓熔灾' },
+    } as Readonly<Partial<Record<1 | 2 | 3, Readonly<Record<string, string>>>>>,
+    phaseDefaultUltimates: { 1: '熔铜镇压', 2: '焚渊赤炉', 3: '破晓熔灾' } as Readonly<Partial<Record<1 | 2 | 3, string>>>,
+    defaultUltimate: '熔铜镇压',
+  },
 } as const satisfies Readonly<Record<string, BossPresentationCatalogEntry>>;
 
 const FALLBACK_ENTRY: BossPresentationCatalogEntry = {
-  archetypeId: 'f3_abyss' as BossArchetypeId, floor: 3 as const, bossName: '夜墟镇守', bossTitle: '古庭镇守',
-  warningSummary: '蓄力蓄势 · 留心机制打断镇守大招', entranceSubtitleTag: '镇守首领',
+  archetypeId: 'f3_abyss' as BossStageArchetypeId, floor: 3 as const, bossName: '夜墟镇守', bossTitle: '古庭镇守',
+  warningSummary: '蓄力蓄势 · 留心机制打断镇守大招', entranceSubtitleTag: '镇守首领', defeatTitle: '镇守伏诛 · 古庭解封',
   maxPhases: 2 as const, phaseThresholdsBp: [5000] as readonly number[],
-  phaseTitles: { 1: '一阶守坛', 2: '二阶狂潮' } as Readonly<Record<1 | 2, string>>,
+  phaseTitles: { 1: '一阶守坛', 2: '二阶狂潮', 3: '终阶狂潮' } as Readonly<Record<1 | 2, string> & Partial<Record<3, string>>>,
   ultimates: {} as Readonly<Record<string, string>>, defaultUltimate: '镇守大招',
 };
 
@@ -143,18 +180,27 @@ export function formatInterruptInstruction(
     shield_break: '击破护盾', counter_element: `${ELEMENT_LABELS[getCounterElement(currentElement)] ?? '水'}行命中`,
     min_weakness: `施弱至≥${weak}`, charge_lock: '施加封能', clear_adds: '清除护卫',
   };
-  const omitClearAdds = !hasLivingAdds && safeKinds.some((k) => k !== 'clear_adds');
+  let hasNonAddInterrupt = false;
+  if (hasLivingAdds === false) {
+    for (let i = 0; i < safeKinds.length; i += 1) {
+      const k = safeKinds[i];
+      if (k !== undefined && k !== 'clear_adds' && labels[k] !== undefined) {
+        hasNonAddInterrupt = true;
+        break;
+      }
+    }
+  }
   const clauses: string[] = [];
   for (let i = 0; i < safeKinds.length; i += 1) {
     const k = safeKinds[i];
-    if (k === 'clear_adds' && omitClearAdds) continue;
+    if (k === 'clear_adds' && hasLivingAdds === false && hasNonAddInterrupt) continue;
     const t = k !== undefined ? labels[k] : undefined;
     if (t !== undefined && !clauses.includes(t)) clauses.push(t);
   }
   return clauses.length === 0 ? '打断：按机制反制' : clauses.length === 1 ? `打断：${clauses[0]}` : `任一打断：${clauses.join(' 或 ')}`;
 }
 
-export function resolveBossUltimateDisplayName(ultimateId: string, phase?: 1 | 2 | 3): string | undefined {
+export function resolveBossUltimateDisplayName(ultimateId: BossStageUltimateId, phase?: 1 | 2 | 3): string | undefined {
   const id = trimStr(ultimateId);
   if (id.length === 0) return undefined;
   const normPhase: 1 | 2 | 3 | undefined =
@@ -179,7 +225,7 @@ export function resolveBossUltimateDisplayName(ultimateId: string, phase?: 1 | 2
 }
 
 export function getBossPresentationMeta(
-  archetypeId: BossArchetypeId | string, phase: 1 | 2 | 3, ultimateId?: string, currentElement?: ElementId,
+  archetypeId: BossStageArchetypeId | string, phase: 1 | 2 | 3, ultimateId?: BossStageUltimateId, currentElement?: ElementId,
 ): BossPresentationMeta {
   const e: BossPresentationCatalogEntry = Object.prototype.hasOwnProperty.call(BOSS_PRESENTATION_CATALOG, archetypeId)
     ? BOSS_PRESENTATION_CATALOG[archetypeId as keyof typeof BOSS_PRESENTATION_CATALOG]
@@ -196,10 +242,13 @@ export function getBossPresentationMeta(
           ? e.ultimates[uId]
           : resolveBossUltimateDisplayName(uId, p)) ?? phaseFallbackUlt)
     : phaseFallbackUlt;
+  const phaseTitle =
+    p === 1 ? e.phaseTitles[1] : p === 3 ? (e.phaseTitles[3] ?? e.phaseTitles[2]) : e.phaseTitles[2];
   return {
     archetypeId: e.archetypeId, floor: e.floor, bossName: e.bossName, bossTitle: e.bossTitle,
-    warningSummary: e.warningSummary, entranceSubtitleTag: e.entranceSubtitleTag, phase: p, maxPhases: e.maxPhases,
-    phaseTitle: p === 1 ? e.phaseTitles[1] : e.phaseTitles[2], phaseThresholdsBp: e.phaseThresholdsBp,
+    warningSummary: e.warningSummary, entranceSubtitleTag: e.entranceSubtitleTag, defeatTitle: e.defeatTitle,
+    phase: p, maxPhases: e.maxPhases,
+    phaseTitle, phaseThresholdsBp: e.phaseThresholdsBp,
     ultimateName, elementCounterLabel: currentElement !== undefined ? getElementCounterLabel(currentElement) : null,
   };
 }
@@ -298,13 +347,24 @@ function drawHatchedBar(ctx: CanvasRenderingContext2D, x: number, y: number, w: 
   } finally { ctx.restore(); }
 }
 
+const THRESHOLD_LABEL_SPANS = new Float64Array(8);
 const strCache = {
   hp: -1, maxHp: -1, shield: -1, weak: -1, host: -1, enrage: -1, title: '', name: '', sel: false,
   rawPh: null as string | null, rawIn: null as string | null, hpT: '', shT: '', wkT: '', hsT: '', enT: '', nmL: '', phT: '', inT: '',
   ultName: '', rem: -1, pow: -1, chgL: '', rawTgt: null as string | null, tgtT: '',
-  rawInt: null as string | null, intShield: -1, intT: '打断：按机制反制',
+  rawInt: null as string | null, intShield: -1, intHasAdds: true, intT: '打断：按机制反制',
   entArch: '', entTag: '', entWarn: '',
 };
+
+function stripDeadClearAddsClause(label: string): string {
+  if (!label.includes('清除护卫')) return label;
+  let stripped = label.replace('清除护卫 或 ', '').replace(' 或 清除护卫', '');
+  if (stripped === label) return label;
+  if (stripped.startsWith('任一打断：') && !stripped.includes(' 或 ')) {
+    stripped = `打断：${stripped.slice(5)}`;
+  }
+  return stripped;
+}
 
 // --- 4. Boss HUD Bar & Charge Strip (`drawBossHudBar`) ---
 
@@ -318,8 +378,10 @@ export function drawBossHudBar(
   const enrage = nonNegInt(view.enrageStacks, 0); const host = nonNegInt(view.effectiveHostility, 0);
   const maxPh: 2 | 3 = view.maxPhases === 3 ? 3 : 2; const rawPh = Number.isFinite(view.phase) ? Math.floor(view.phase) : 1;
   const phase: 1 | 2 | 3 = rawPh <= 1 ? 1 : rawPh >= maxPh ? maxPh : 2;
+  const isPhase3Climax = phase === 3;
   const sel = view.isSelectedTarget === true;
-  const hasCharge = view.charge !== null; const alert = hasCharge || enrage > 0 || phase === 3;
+  const hasLivingAdds = view.hasLivingAdds !== false;
+  const hasCharge = view.charge !== null; const alert = hasCharge || enrage > 0 || isPhase3Climax;
   const { x, y, width: w, barHeight: h } = layout;
 
   if (strCache.hp !== hp || strCache.maxHp !== maxHp) { strCache.hp = hp; strCache.maxHp = maxHp; strCache.hpT = `气血 ${hp}/${maxHp}`; }
@@ -330,7 +392,7 @@ export function drawBossHudBar(
   if (strCache.title !== view.bossTitle || strCache.name !== view.bossName || strCache.sel !== sel) {
     strCache.title = view.bossTitle; strCache.name = view.bossName; strCache.sel = sel;
     const t = trimStr(view.bossTitle); const n = trimStr(view.bossName);
-    const baseName = t.length > 0 && n.length > 0 && t !== n ? `${t} · ${n}` : t || n;
+    const baseName = t.length > 0 && n.length > 0 && t !== n && !t.includes(n) ? `${t} · ${n}` : t || n;
     strCache.nmL = sel && baseName.length > 0 ? `◎ ${baseName}` : baseName;
   }
   if (strCache.rawPh !== view.phaseTitle) { strCache.rawPh = view.phaseTitle; strCache.phT = trimStr(view.phaseTitle); }
@@ -340,13 +402,19 @@ export function drawBossHudBar(
   try {
     setDash(ctx, DASH_EMPTY);
     traceChamfer(ctx, x, y, w, h, 4); ctx.lineJoin = 'miter';
-    paint(ctx, PANEL_BG, alert ? PALETTE.amberPrimary : PALETTE.borderStrong, 1.5);
-    ctx.strokeStyle = alert ? CORAL_INNER : AMBER_INNER; ctx.lineWidth = 1; ctx.strokeRect(x + 2.5, y + 2.5, w - 5, h - 5);
+    paint(ctx, PANEL_BG, isPhase3Climax ? PALETTE.dangerCoral : alert ? PALETTE.amberPrimary : PALETTE.borderStrong, isPhase3Climax ? 2.0 : 1.5);
+    ctx.strokeStyle = isPhase3Climax ? PALETTE.amberBright : alert ? CORAL_INNER : AMBER_INNER; ctx.lineWidth = 1; ctx.strokeRect(x + 2.5, y + 2.5, w - 5, h - 5);
     ctx.fillStyle = alert ? PALETTE.dangerCoral : PALETTE.amberPrimary; ctx.fillRect(x + 1, y + 1, 3, h - 2);
+    if (isPhase3Climax) {
+      ctx.fillStyle = PALETTE.amberBright;
+      ctx.fillRect(x + 1, y + 1, 3, 7);
+      ctx.fillRect(x + 1, y + h - 8, 3, 7);
+    }
 
     const sealX = x + 9; const sealY = y + Math.round((h - PHASE_SEAL_SIZE) * 0.5);
-    traceChamfer(ctx, sealX, sealY, PHASE_SEAL_SIZE, PHASE_SEAL_SIZE, 4); paint(ctx, PHASE_SEAL_BG[phase - 1] ?? PALETTE.amberPrimary);
-    ctx.strokeStyle = SEAL_INSET; ctx.lineWidth = 1; ctx.strokeRect(sealX + 3, sealY + 3, PHASE_SEAL_SIZE - 6, PHASE_SEAL_SIZE - 6);
+    traceChamfer(ctx, sealX, sealY, PHASE_SEAL_SIZE, PHASE_SEAL_SIZE, 4);
+    paint(ctx, PHASE_SEAL_BG[phase - 1] ?? PALETTE.amberPrimary, isPhase3Climax ? PALETTE.amberBright : null, isPhase3Climax ? 1.5 : 1);
+    ctx.strokeStyle = isPhase3Climax ? PALETTE.amberBright : SEAL_INSET; ctx.lineWidth = 1; ctx.strokeRect(sealX + 3, sealY + 3, PHASE_SEAL_SIZE - 6, PHASE_SEAL_SIZE - 6);
     const phaseSealText = `${PHASE_NUMERALS[phase - 1] ?? 'Ⅰ'}/${PHASE_NUMERALS[maxPh - 1] ?? 'Ⅱ'}`;
     drawText(ctx, FONT_SERIF_12, phaseSealText, sealX + PHASE_SEAL_SIZE * 0.5, sealY + PHASE_SEAL_SIZE * 0.5 + 0.5, PALETTE.textOnAmber, 'center', 0, PHASE_SEAL_SIZE - 4);
 
@@ -386,9 +454,9 @@ export function drawBossHudBar(
     }
     if (strCache.phT.length > 0 && maxLeftEnd - leftX >= 36) {
       const pw = Math.min(measurePx(ctx, FONT_SANS_12_M, strCache.phT, 12), maxLeftEnd - leftX);
-      drawText(ctx, FONT_SANS_12_M, strCache.phT, leftX, row1Y + 0.5, PALETTE.textSecondary, 'left', 2.0, pw); leftX += pw + 6;
+      drawText(ctx, FONT_SANS_12_M, strCache.phT, leftX, row1Y + 0.5, isPhase3Climax ? PALETTE.amberBright : PALETTE.textSecondary, 'left', 2.0, pw); leftX += pw + 6;
     }
-    if (leftX + counterW <= rightX + 1) drawPill(ctx, leftX, row1Y - 9, counterW, 18, CHIP_BG, PALETTE.borderStrong, counterTag, PALETTE.amberBright, FONT_SANS_12_B, true);
+    if (leftX + counterW <= rightX + 1) drawPill(ctx, leftX, row1Y - 9, counterW, 18, CHIP_BG, isPhase3Climax ? PALETTE.amberPrimary : PALETTE.borderStrong, counterTag, PALETTE.amberBright, FONT_SANS_12_B, true);
 
     const barX = leftBase; const barY = y + 33; const barH = 14; const gap = w <= 620 ? 6 : 8;
     const hpTW = measurePx(ctx, FONT_MONO_12, strCache.hpT, 12);
@@ -399,16 +467,16 @@ export function drawBossHudBar(
     ctx.fillStyle = PALETTE.inkDeep; ctx.fillRect(barX, barY, barW, barH);
 
     const hpPx = hp > 0 ? Math.max(1, Math.round(barW * clamp(hp / maxHp, 0, 1))) : 0;
-    drawHatchedBar(ctx, barX, barY, hpPx, barH, PALETTE.foeOchre, INK_HATCH, 8, 1.5, false);
+    drawHatchedBar(ctx, barX, barY, hpPx, barH, isPhase3Climax ? PALETTE.dangerCoral : PALETTE.foeOchre, INK_HATCH, 8, 1.5, false);
     if (shield > 0) {
       const natW = Math.max(2, Math.round(barW * clamp(shield / maxHp, 0, 1)));
       const fits = hpPx + natW <= barW; const shPx = fits ? natW : clamp(natW, 6, Math.max(6, Math.floor(barW * 0.35)));
       drawHatchedBar(ctx, fits ? barX + hpPx : barX + barW - shPx, barY, shPx, barH, PALETTE.jadeBright, SHIELD_HATCH, 6, 2, hpPx > 0);
     }
-    ctx.strokeStyle = PALETTE.borderStrong; ctx.lineWidth = 1; ctx.strokeRect(barX + 0.5, barY + 0.5, barW - 1, barH - 1);
+    ctx.strokeStyle = isPhase3Climax ? PALETTE.amberBright : PALETTE.borderStrong; ctx.lineWidth = isPhase3Climax ? 1.5 : 1; ctx.strokeRect(barX + 0.5, barY + 0.5, barW - 1, barH - 1);
 
     if (Array.isArray(view.phaseThresholdsBp)) {
-      let lastPctRight = barX;
+      let spanCount = 0;
       for (let i = 0; i < view.phaseThresholdsBp.length; i += 1) {
         const bp = view.phaseThresholdsBp[i];
         if (bp === undefined || !Number.isFinite(bp) || bp <= 0 || bp >= 10000) continue;
@@ -419,10 +487,24 @@ export function drawBossHudBar(
         if (!crossed && barW >= 140) {
           const pctText = `${Math.round(bp / 100)}%`;
           const pctW = measurePx(ctx, FONT_MONO_12, pctText, 12);
-          const lx = nx + 5;
-          if (lx >= lastPctRight + 4 && lx + pctW <= barX + barW - 4) {
+          let lx = nx + 5;
+          if (lx + pctW > barX + barW - 4) {
+            lx = nx - 4 - pctW;
+          }
+          const rx = lx + pctW;
+          let overlaps = lx < barX + 2 || rx > barX + barW - 4;
+          for (let s = 0; !overlaps && s < spanCount; s += 1) {
+            const sL = THRESHOLD_LABEL_SPANS[s * 2]!;
+            const sR = THRESHOLD_LABEL_SPANS[s * 2 + 1]!;
+            if (lx < sR + 4 && rx + 4 > sL) overlaps = true;
+          }
+          if (!overlaps) {
             drawText(ctx, FONT_MONO_12, pctText, lx, barY + barH * 0.5 + 0.5, PALETTE.amberBright, 'left', 2.6, pctW);
-            lastPctRight = lx + pctW;
+            if (spanCount < 4) {
+              THRESHOLD_LABEL_SPANS[spanCount * 2] = lx;
+              THRESHOLD_LABEL_SPANS[spanCount * 2 + 1] = rx;
+              spanCount += 1;
+            }
           }
         }
       }
@@ -441,11 +523,19 @@ export function drawBossHudBar(
     if (showSh) { drawText(ctx, FONT_MONO_12, strCache.shT, statR, statY, PALETTE.jadeBright, 'right', 2.0, shTW); statR -= shTW + gap; }
     drawText(ctx, FONT_MONO_12, strCache.hpT, statR, statY, PALETTE.textPrimary, 'right', 2.2, Math.min(hpTW, Math.max(48, statR - minStatX)));
 
-    if (view.charge !== null) drawBossChargeStrip(ctx, view.charge, layout, safeTime, reducedMotion === true, shield);
+    if (view.charge !== null) drawBossChargeStrip(ctx, view.charge, layout, safeTime, reducedMotion === true, shield, hasLivingAdds);
   } finally { ctx.restore(); }
 }
 
-function drawBossChargeStrip(ctx: CanvasRenderingContext2D, charge: BossStageChargeView, layout: BossHudLayout, safeTime: number, reducedMotion: boolean, bossShield: number): void {
+function drawBossChargeStrip(
+  ctx: CanvasRenderingContext2D,
+  charge: BossStageChargeView,
+  layout: BossHudLayout,
+  safeTime: number,
+  reducedMotion: boolean,
+  bossShield: number,
+  hasLivingAdds: boolean,
+): void {
   const { x: sx, chargeStripY: sy, width: sw, chargeHeight: sh } = layout; const cy = sy + sh * 0.5;
   const rawRem = Number.isFinite(charge.remainingTurns) ? Math.floor(charge.remainingTurns) : 1;
   const remKey = rawRem <= 0 ? 0 : Math.max(1, rawRem);
@@ -457,9 +547,10 @@ function drawBossChargeStrip(ctx: CanvasRenderingContext2D, charge: BossStageCha
     strCache.chgL = `⚠ 蓄力中（${turnPart}）${cleanUlt.length > 0 ? `·「${cleanUlt}」` : ''}${power > 0 ? `· 预计 ${power} 伤` : ''}`;
   }
   if (strCache.rawTgt !== charge.targetSummary) { strCache.rawTgt = charge.targetSummary; strCache.tgtT = trimStr(charge.targetSummary); }
-  if (strCache.rawInt !== charge.interruptLabel || strCache.intShield !== bossShield) {
-    strCache.rawInt = charge.interruptLabel; strCache.intShield = bossShield;
-    const baseInt = trimStr(charge.interruptLabel) || '打断：按机制反制';
+  if (strCache.rawInt !== charge.interruptLabel || strCache.intShield !== bossShield || strCache.intHasAdds !== hasLivingAdds) {
+    strCache.rawInt = charge.interruptLabel; strCache.intShield = bossShield; strCache.intHasAdds = hasLivingAdds;
+    const rawInt = trimStr(charge.interruptLabel) || '打断：按机制反制';
+    const baseInt = hasLivingAdds ? rawInt : stripDeadClearAddsClause(rawInt);
     strCache.intT = bossShield > 0 && baseInt.includes('击破护盾') && !baseInt.includes('（余 ')
       ? baseInt.replace('击破护盾', `击破护盾（余 ${bossShield}）`)
       : baseInt;
@@ -509,7 +600,7 @@ function drawBossChargeStrip(ctx: CanvasRenderingContext2D, charge: BossStageCha
 // --- 5. Entrance Warning Banner (`drawBossEntranceWarning`) ---
 
 export function drawBossEntranceWarning(
-  ctx: CanvasRenderingContext2D, archetypeId: BossArchetypeId | string, timeSec: number,
+  ctx: CanvasRenderingContext2D, archetypeId: BossStageArchetypeId | string, timeSec: number,
   reducedMotion: boolean, width: number = VIEWPORT.width, height: number = VIEWPORT.height, alpha = 1,
 ): void {
   if (!Number.isFinite(alpha) || alpha <= 0.005 || !Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) return;
@@ -566,6 +657,11 @@ export class BossStageDirector {
   private readonly unleash = { active: false, ageMs: 0, durMs: UNLEASH_MS, delayMs: 0, gen: 0, shakePending: false, shakeSeed: 0, suppressFlash: false, flashPending: false, targetRow: 'all' as BattleRow | 'all', element: 'water' as ElementId, head: '', sub: '' };
   private readonly defeat = { active: false, ageMs: 0, durMs: DEFEAT_MS, gen: 0, outcome: 'slain' as 'slain' | 'pacted', head: '', name: '', reward: '' };
   private readonly slots: readonly Slot[];
+  private readonly shiftBlockerTop = new Float64Array(4);
+  private readonly shiftBlockerBot = new Float64Array(4);
+  private readonly shiftCandidates = new Float64Array(8);
+  private readonly phaseSealRef = { numeral: 'Ⅱ' as string, bg: PALETTE.foeOchre as string };
+  private readonly defeatThirdRef = { text: '', color: PALETTE.jadeBright as string };
 
   constructor(options?: BossStageDirectorOptions) {
     this.reducedMotion = options?.reducedMotion === true;
@@ -618,7 +714,13 @@ export class BossStageDirector {
 
   public getActiveShardCount(): number { return this.activeShards; }
   public getShakeOffset(): Point2D { if (this.reducedMotion || !this.shakeSt.active) { this.shakeOut.x = 0; this.shakeOut.y = 0; } return this.shakeOut; }
-  public isActive(): boolean { return this.shakeSt.active || this.activeShards > 0 || this.slots.some((s) => s.active); }
+  public isActive(): boolean {
+    if (this.shakeSt.active || this.activeShards > 0) return true;
+    for (let i = 0; i < this.slots.length; i += 1) {
+      if (this.slots[i]?.active) return true;
+    }
+    return false;
+  }
 
   public triggerPhaseChange(p: { readonly fromPhase: 1 | 2; readonly toPhase: 2 | 3; readonly phaseTitle: string; readonly detailTag: string; readonly bossPos?: Point2D; readonly viewportWidth?: number; readonly viewportHeight?: number; readonly seed?: number }): void {
     // Clear stale prior-turn interrupt/unleash banners so phase ceremony never stacks over an old turn's banner,
@@ -680,7 +782,7 @@ export class BossStageDirector {
     }
   }
 
-  public triggerUltimateUnleashed(p: { readonly ultimateName?: string; readonly ultimateId?: string; readonly archetypeId: BossArchetypeId; readonly element: Element; readonly totalDamage: number; readonly targetsHit: number; readonly delayMs?: number; readonly targetRow?: BattleRow | 'all'; readonly suppressFlash?: boolean }): void {
+  public triggerUltimateUnleashed(p: { readonly ultimateName?: string; readonly ultimateId?: BossStageUltimateId; readonly archetypeId: BossStageArchetypeId; readonly element: Element; readonly totalDamage: number; readonly targetsHit: number; readonly delayMs?: number; readonly targetRow?: BattleRow | 'all'; readonly suppressFlash?: boolean }): void {
     const dmg = nonNegInt(p.totalDamage, 0); const hits = nonNegInt(p.targetsHit, 0);
     const delayMs = this.reducedMotion ? 0 : clamp(p.delayMs !== undefined && Number.isFinite(p.delayMs) ? p.delayMs : 0, 0, 800);
     const name = trimStr(p.ultimateName) || getBossPresentationMeta(p.archetypeId, 1, p.ultimateId, p.element).ultimateName;
@@ -714,7 +816,7 @@ export class BossStageDirector {
     }
   }
 
-  public triggerBossDefeated(p: { readonly isFinalBoss?: boolean; readonly outcome: 'slain' | 'pacted'; readonly bossName: string; readonly rewardSummary: string; readonly viewportWidth?: number; readonly viewportHeight?: number }): void {
+  public triggerBossDefeated(p: { readonly isFinalBoss?: boolean; readonly archetypeId?: BossStageArchetypeId | string; readonly maxPhases?: 2 | 3; readonly outcome: 'slain' | 'pacted'; readonly bossName: string; readonly rewardSummary: string; readonly viewportWidth?: number; readonly viewportHeight?: number }): void {
     // Clear stale prior-turn banners so victory ceremony never stacks behind old unleash/interrupt plaques,
     // while preserving same-turn simultaneous ceremonies (gen === stepGen or ageMs <= delayMs).
     if (this.isStaleBanner(this.unleash)) {
@@ -725,8 +827,9 @@ export class BossStageDirector {
     if (this.isStaleBanner(this.elemShift)) this.elemShift.active = false;
     if (this.isStaleBanner(this.summon)) this.summon.active = false;
     const outcome: 'slain' | 'pacted' = p.outcome === 'pacted' ? 'pacted' : 'slain'; const name = trimStr(p.bossName);
+    const isClimax = p.isFinalBoss === true || p.maxPhases === 3 || p.archetypeId === 'f5_warden_brazier';
     this.defeat.active = true; this.defeat.ageMs = 0; this.defeat.durMs = DEFEAT_MS; this.defeat.gen = this.stepGen; this.defeat.outcome = outcome;
-    this.defeat.head = p.isFinalBoss === true ? (outcome === 'pacted' ? '终夜归契 · 破晓归亭' : '终夜伏诛 · 破晓归亭') : (outcome === 'pacted' ? '镇守归契 · 古庭解封' : '镇守伏诛 · 古庭解封');
+    this.defeat.head = isClimax ? (outcome === 'pacted' ? '终夜归契 · 破晓归亭' : '终夜伏诛 · 破晓归亭') : (outcome === 'pacted' ? '镇守归契 · 古庭解封' : '镇守伏诛 · 古庭解封');
     this.defeat.name = name; this.defeat.reward = trimStr(p.rewardSummary);
     if (!this.reducedMotion) {
       const vw = p.viewportWidth !== undefined && Number.isFinite(p.viewportWidth) && p.viewportWidth > 0 ? p.viewportWidth : VIEWPORT.width;
@@ -798,6 +901,7 @@ export class BossStageDirector {
       if (this.elemShift.active) this.drawElementShiftRings(ctx, width, height);
       if (!this.reducedMotion && this.activeShards > 0) this.drawShards(ctx);
       if (this.unleash.active) this.drawUnleash(ctx, width, height);
+      const calmMotion = this.reducedMotion || this.reducedStimulus;
       let interruptTopY: number | null = null;
       if (this.interrupt.active) {
         const s = this.interrupt; const t = clamp(s.ageMs / Math.max(1, s.durMs), 0, 1);
@@ -805,19 +909,27 @@ export class BossStageDirector {
         let cy = clampCenter(s.y - 118, 33, height);
         if (this.phase.active && Math.abs(cy - height * 0.48) < 92) cy = clampCenter(height * 0.48 - 96, 33, height);
         interruptTopY = cy - 33;
-        if (a > 0.02) this.drawCard(ctx, width, s.x, cy, this.reducedMotion ? 1 : t < 0.18 ? 1.12 - 0.12 * easeOutCubic(t / 0.18) : 1, a, 280, s.head, FONT_SERIF_22, 22, s.sub, PALETTE.jadeBright, PALETTE.jadeBright, AMBER_INNER, JADE_GLOW);
+        if (a > 0.02) this.drawCard(ctx, width, s.x, cy, calmMotion ? 1 : t < 0.18 ? 1.12 - 0.12 * easeOutCubic(t / 0.18) : 1, a, 280, s.head, FONT_SERIF_22, 22, s.sub, PALETTE.jadeBright, PALETTE.jadeBright, AMBER_INNER, JADE_GLOW);
       }
       if (this.phase.active) {
         const s = this.phase; const a = envelopeAlpha(s.ageMs, s.durMs, 180, 680);
-        const sc = this.reducedMotion ? 1 : s.ageMs < 180 ? 1.10 - 0.10 * easeOutCubic(clamp(s.ageMs / 180, 0, 1)) : 1;
+        const sc = calmMotion ? 1 : s.ageMs < 180 ? 1.10 - 0.10 * easeOutCubic(clamp(s.ageMs / 180, 0, 1)) : 1;
         const phaseCenterY = this.interrupt.active || this.unleash.active ? height * 0.49 : height * 0.43;
-        if (a > 0.02) this.drawCard(ctx, width, width * 0.5, clampCenter(phaseCenterY, 39, height), sc, a, 340, s.title, FONT_SERIF_24, 24, s.detail, PALETTE.textPrimary, PALETTE.amberPrimary, AMBER_INNER, undefined, undefined, { numeral: s.numeral, bg: s.sealBg }, undefined, true);
+        this.phaseSealRef.numeral = s.numeral;
+        this.phaseSealRef.bg = s.sealBg;
+        if (a > 0.02) this.drawCard(ctx, width, width * 0.5, clampCenter(phaseCenterY, 39, height), sc, a, 340, s.title, FONT_SERIF_24, 24, s.detail, PALETTE.textPrimary, PALETTE.amberPrimary, AMBER_INNER, undefined, undefined, this.phaseSealRef, undefined, true);
       }
       if (this.elemShift.active) this.drawElementShiftBadge(ctx, width, height, interruptTopY);
       if (this.defeat.active) {
         const s = this.defeat; const a = envelopeAlpha(s.ageMs, s.durMs, 220, 960);
         const acc = s.outcome === 'pacted' ? PALETTE.jadeBright : PALETTE.amberPrimary;
-        if (a > 0.02) this.drawCard(ctx, width, width * 0.5, clampCenter(height * 0.44, 51, height), 1, a, 380, s.head, FONT_SERIF_24, 24, s.name, PALETTE.textSecondary, acc, AMBER_INNER, undefined, s.outcome === 'pacted' ? PALETTE.jadeBright : PALETTE.amberBright, undefined, s.reward.length > 0 ? { text: s.reward, color: PALETTE.jadeBright } : undefined);
+        let third: { readonly text: string; readonly color: string } | undefined;
+        if (s.reward.length > 0) {
+          this.defeatThirdRef.text = s.reward;
+          this.defeatThirdRef.color = PALETTE.jadeBright;
+          third = this.defeatThirdRef;
+        }
+        if (a > 0.02) this.drawCard(ctx, width, width * 0.5, clampCenter(height * 0.44, 51, height), 1, a, 380, s.head, FONT_SERIF_24, 24, s.name, PALETTE.textSecondary, acc, AMBER_INNER, undefined, s.outcome === 'pacted' ? PALETTE.jadeBright : PALETTE.amberBright, undefined, third);
       }
     } finally { ctx.restore(); }
   }
@@ -929,6 +1041,15 @@ export class BossStageDirector {
     } finally { ctx.restore(); }
   }
 
+  private shiftBadgeOverlapsBlocker(candY: number, badgeH: number, blockerCount: number): boolean {
+    for (let i = 0; i < blockerCount; i += 1) {
+      if (candY + badgeH > this.shiftBlockerTop[i]! - 6 && candY < this.shiftBlockerBot[i]! + 6) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   private drawElementShiftBadge(ctx: CanvasRenderingContext2D, w: number, h: number, interruptTopY: number | null): void {
     const s = this.elemShift; const t = clamp(s.ageMs / Math.max(1, s.durMs), 0, 1);
     const alpha = this.resolveElementShiftAlpha();
@@ -941,51 +1062,59 @@ export class BossStageDirector {
       const badgeH = 28; const emblemPad = 24;
       const bw = clamp(measurePx(ctx, FONT_SANS_14_B, s.badge, 14) + 24 + emblemPad, 140, Math.max(140, w - VIEWPORT.safePadding * 2));
       const bx = clamp(Math.round(cx - bw * 0.5), VIEWPORT.safePadding, Math.max(VIEWPORT.safePadding, w - VIEWPORT.safePadding - bw));
-      const floatY = this.reducedMotion ? 0 : -4 * easeOutCubic(t);
-      const hudLayout = resolveBossHudLayout(w);
+      const floatY = this.reducedMotion || this.reducedStimulus ? 0 : -4 * easeOutCubic(t);
       const minSafeY = Math.max(
         VIEWPORT.safePadding,
-        hudLayout.chargeStripY + hudLayout.chargeHeight + 6,
+        BOSS_HUD_CHARGE_STRIP_Y + BOSS_HUD_CHARGE_H + 6,
       );
       const maxSafeY = Math.max(minSafeY, h - HUD_BANDS.bottomDockHeight - badgeH - 8);
-      const blockers: Array<{ readonly top: number; readonly bot: number }> = [];
+      let blockerCount = 0;
       if (this.unleash.active && this.unleash.ageMs >= this.unleash.delayMs) {
         const unleashCenterY = clampCenter(
           this.phase.active ? h * 0.27 : h * 0.34,
           33,
           h - HUD_BANDS.bottomDockHeight,
         );
-        blockers.push({ top: unleashCenterY - 33, bot: unleashCenterY + 33 });
+        this.shiftBlockerTop[blockerCount] = unleashCenterY - 33;
+        this.shiftBlockerBot[blockerCount] = unleashCenterY + 33;
+        blockerCount += 1;
       }
       if (interruptTopY !== null) {
-        blockers.push({ top: interruptTopY, bot: interruptTopY + 66 });
+        this.shiftBlockerTop[blockerCount] = interruptTopY;
+        this.shiftBlockerBot[blockerCount] = interruptTopY + 66;
+        blockerCount += 1;
       }
       if (this.phase.active) {
         const phaseCenterY = this.interrupt.active || this.unleash.active ? h * 0.49 : h * 0.43;
         const clampedPhaseCenter = clampCenter(phaseCenterY, 39, h);
-        blockers.push({ top: clampedPhaseCenter - 39, bot: clampedPhaseCenter + 39 });
+        this.shiftBlockerTop[blockerCount] = clampedPhaseCenter - 39;
+        this.shiftBlockerBot[blockerCount] = clampedPhaseCenter + 39;
+        blockerCount += 1;
       }
-      const overlapsAny = (candY: number): boolean =>
-        blockers.some((b) => candY + badgeH > b.top - 6 && candY < b.bot + 6);
       const preferredY = clamp(Math.round(cy - 104 - badgeH * 0.5 + floatY), minSafeY, maxSafeY);
       let by = preferredY;
-      if (overlapsAny(by)) {
-        const candidates: number[] = [];
-        for (const b of blockers) {
-          candidates.push(Math.round(b.top - 8 - badgeH));
-          candidates.push(Math.round(b.bot + 8));
+      if (this.shiftBadgeOverlapsBlocker(by, badgeH, blockerCount)) {
+        let candCount = 0;
+        for (let i = 0; i < blockerCount; i += 1) {
+          this.shiftCandidates[candCount] = Math.round(this.shiftBlockerTop[i]! - 8 - badgeH);
+          candCount += 1;
+          this.shiftCandidates[candCount] = Math.round(this.shiftBlockerBot[i]! + 8);
+          candCount += 1;
         }
-        let bestY: number | null = null;
+        let bestY = -1;
         let bestDist = Number.POSITIVE_INFINITY;
-        for (const rawC of candidates) {
-          if (rawC < minSafeY || rawC > maxSafeY || overlapsAny(rawC)) continue;
+        for (let i = 0; i < candCount; i += 1) {
+          const rawC = this.shiftCandidates[i]!;
+          if (rawC < minSafeY || rawC > maxSafeY || this.shiftBadgeOverlapsBlocker(rawC, badgeH, blockerCount)) {
+            continue;
+          }
           const dist = Math.abs(rawC - preferredY);
           if (dist < bestDist) {
             bestDist = dist;
             bestY = rawC;
           }
         }
-        if (bestY !== null) {
+        if (bestY >= 0) {
           by = bestY;
         }
       }
@@ -1000,7 +1129,8 @@ export class BossStageDirector {
     const s = this.summon; const t = clamp(s.ageMs / Math.max(1, s.durMs), 0, 1);
     const alpha = envelopeAlpha(s.ageMs, s.durMs, s.durMs * 0.22, s.durMs * 0.75); if (alpha <= 0.02) return;
     const cx = clamp(s.x, 40, Math.max(40, w - 40)); const cy = clamp(s.y, 40, Math.max(40, h - 40));
-    const grow = this.reducedMotion ? 1 : 0.65 + 0.35 * easeOutCubic(clamp(t / 0.55, 0, 1));
+    const calmMotion = this.reducedMotion || this.reducedStimulus;
+    const grow = calmMotion ? 1 : 0.65 + 0.35 * easeOutCubic(clamp(t / 0.55, 0, 1));
     ctx.save();
     try {
       ctx.globalAlpha = alpha;
@@ -1008,7 +1138,8 @@ export class BossStageDirector {
       setDash(ctx, DASH_SUMMON); traceDiamond(ctx, cx, cy + 24, 32 * grow, 14 * grow); paint(ctx, null, PALETTE.amberPrimary, 1.25); setDash(ctx, DASH_EMPTY);
       const bw = clamp(measurePx(ctx, FONT_SANS_14_B, s.badge, 14) + 24, 104, Math.max(104, w - VIEWPORT.safePadding * 2));
       const bx = clamp(Math.round(cx - bw * 0.5), VIEWPORT.safePadding, Math.max(VIEWPORT.safePadding, w - VIEWPORT.safePadding - bw));
-      const by = clamp(Math.round(cy - 54 + (this.reducedMotion ? 0 : -8 * easeOutCubic(t))), VIEWPORT.safePadding, Math.max(VIEWPORT.safePadding, h - VIEWPORT.safePadding - 26));
+      // Raised cleanly above the back-row `[J] 越排满伤` unit pill (top at cy - 72) while staying well below the Boss HUD charge strip (bottom 186).
+      const by = clamp(Math.round(cy - 102 + (calmMotion ? 0 : -8 * easeOutCubic(t))), VIEWPORT.safePadding, Math.max(VIEWPORT.safePadding, h - VIEWPORT.safePadding - 26));
       traceChamfer(ctx, bx, by, bw, 26, 3); paint(ctx, BANNER_BG, PALETTE.amberPrimary, 1.4);
       drawText(ctx, FONT_SANS_14_B, s.badge, bx + bw * 0.5, by + 13.5, PALETTE.amberBright, 'center', 2.4, bw - 12);
     } finally { ctx.restore(); }
