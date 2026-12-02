@@ -4643,7 +4643,6 @@ export function generateDungeonFloor(
     }
 
     const totalTiles = width * height;
-    const compactMap = width <= 24 && height <= 18;
     const roomIdxByTile = new Int32Array(totalTiles);
     roomIdxByTile.fill(-1);
     const sanctuaryRoomIds = new Set<number>();
@@ -4654,7 +4653,6 @@ export function generateDungeonFloor(
     const protectedCorridorRooms: Array<{
       readonly room: Room;
       readonly doorways: number;
-      readonly hardSingleDoor: boolean;
     }> = [];
 
     for (let ri = 0; ri < outputRooms.length; ri++) {
@@ -4705,18 +4703,9 @@ export function generateDungeonFloor(
         hasElite ||
         hasShrine
       ) {
-        const hardSingleDoor =
-          r.id === spawnRoom.id ||
-          r.id === chosenRoom.id ||
-          hasSanctuary ||
-          hasVault ||
-          hasAltar ||
-          hasElite ||
-          (!compactMap && (r.id === stairsRoom.id || hasShrine));
         protectedCorridorRooms.push({
           room: r,
           doorways: countRoomDoorways(tiles, width, height, r),
-          hardSingleDoor,
         });
       }
     }
@@ -4780,9 +4769,11 @@ export function generateDungeonFloor(
       let bestDest: Point | undefined;
       let bestSoleVaultPen = Number.MAX_SAFE_INTEGER;
       let bestStrictSpawnSafetyPen = Number.MAX_SAFE_INTEGER;
-      let bestRoomTier = Number.MAX_SAFE_INTEGER;
+      let bestEncStackedPen = Number.MAX_SAFE_INTEGER;
+      let bestPrimaryRoomBucket = Number.MAX_SAFE_INTEGER;
       let bestSpawnDistPen = Number.MAX_SAFE_INTEGER;
       let bestEncSpacePen = Number.MAX_SAFE_INTEGER;
+      let bestRoomTier = Number.MAX_SAFE_INTEGER;
       let bestDoorwayFloorPen = Number.MAX_SAFE_INTEGER;
       let bestAnyVaultPen = Number.MAX_SAFE_INTEGER;
       let bestDistMetric = Number.MAX_SAFE_INTEGER;
@@ -4821,6 +4812,7 @@ export function generateDungeonFloor(
             continue;
           }
           if (
+            manhattan(p, stairsPos) < 2 ||
             (pendingPoiPos !== undefined && manhattan(p, pendingPoiPos) < 2) ||
             (sanctuaries !== undefined &&
               sanctuaries.some((s) => manhattan(p, s.pos) < 3)) ||
@@ -4864,31 +4856,20 @@ export function generateDungeonFloor(
               continue;
             }
             let hardBlockedCorridor = false;
-            let touchesSingleDoorCompactProtected = false;
             let touchesMultiDoorProtected = false;
             for (const entry of protectedCorridorRooms) {
               if (isOrthogonallyAdjacentToRoom(p, entry.room)) {
                 if (entry.doorways <= 1) {
-                  if (entry.hardSingleDoor) {
-                    hardBlockedCorridor = true;
-                    break;
-                  }
-                  touchesSingleDoorCompactProtected = true;
-                } else {
-                  touchesMultiDoorProtected = true;
+                  hardBlockedCorridor = true;
+                  break;
                 }
+                touchesMultiDoorProtected = true;
               }
             }
             if (hardBlockedCorridor) {
               continue;
             }
-            if (touchesSingleDoorCompactProtected) {
-              roomTier = 5;
-            } else if (touchesMultiDoorProtected) {
-              roomTier = 3;
-            } else {
-              roomTier = 1;
-            }
+            roomTier = touchesMultiDoorProtected ? 3 : 1;
           }
 
           let soleVaultPen = 0;
@@ -4911,7 +4892,7 @@ export function generateDungeonFloor(
 
           let minOtherEncDist = Number.MAX_SAFE_INTEGER;
           for (let j = 0; j < encounters.length; j++) {
-            if (j === encIdx) {
+            if (j === encIdx || pendingResidentSet.has(j)) {
               continue;
             }
             const other = encounters[j];
@@ -4923,6 +4904,9 @@ export function generateDungeonFloor(
               }
             }
           }
+          const encStackedPen = minOtherEncDist < 2 ? 1 : 0;
+          const primaryRoomBucket =
+            roomTier <= 1 ? 0 : roomTier === 2 ? 1 : 2;
           const encSpacePen =
             minOtherEncDist >= 3 ? 0 : minOtherEncDist >= 2 ? 1 : 2;
           const doorwayFloorPen =
@@ -4948,12 +4932,16 @@ export function generateDungeonFloor(
               isBetter = soleVaultPen < bestSoleVaultPen;
             } else if (strictSpawnSafetyPen !== bestStrictSpawnSafetyPen) {
               isBetter = strictSpawnSafetyPen < bestStrictSpawnSafetyPen;
-            } else if (roomTier !== bestRoomTier) {
-              isBetter = roomTier < bestRoomTier;
+            } else if (encStackedPen !== bestEncStackedPen) {
+              isBetter = encStackedPen < bestEncStackedPen;
+            } else if (primaryRoomBucket !== bestPrimaryRoomBucket) {
+              isBetter = primaryRoomBucket < bestPrimaryRoomBucket;
             } else if (spawnDistPen !== bestSpawnDistPen) {
               isBetter = spawnDistPen < bestSpawnDistPen;
             } else if (encSpacePen !== bestEncSpacePen) {
               isBetter = encSpacePen < bestEncSpacePen;
+            } else if (roomTier !== bestRoomTier) {
+              isBetter = roomTier < bestRoomTier;
             } else if (doorwayFloorPen !== bestDoorwayFloorPen) {
               isBetter = doorwayFloorPen < bestDoorwayFloorPen;
             } else if (anyVaultPen !== bestAnyVaultPen) {
@@ -4972,9 +4960,11 @@ export function generateDungeonFloor(
             bestDest = p;
             bestSoleVaultPen = soleVaultPen;
             bestStrictSpawnSafetyPen = strictSpawnSafetyPen;
-            bestRoomTier = roomTier;
+            bestEncStackedPen = encStackedPen;
+            bestPrimaryRoomBucket = primaryRoomBucket;
             bestSpawnDistPen = spawnDistPen;
             bestEncSpacePen = encSpacePen;
+            bestRoomTier = roomTier;
             bestDoorwayFloorPen = doorwayFloorPen;
             bestAnyVaultPen = anyVaultPen;
             bestDistMetric = distMetric;
@@ -5027,14 +5017,19 @@ export function generateDungeonFloor(
     chosenRoom: Room,
     avoidOptionalRoomIds: ReadonlySet<number>,
     vaultContexts: readonly VaultGuardContext[] = buildVaultGuardContexts(),
-  ): void => {
+    pendingPoiPos?: Point,
+  ): boolean => {
     const plan = planResidentEncounterRelocations(
       chosenRoom,
       avoidOptionalRoomIds,
       vaultContexts,
+      pendingPoiPos,
     );
+    if (plan.breaksVaultGuard || plan.unplacedCount > 0) {
+      return false;
+    }
     if (plan.moves.length === 0) {
-      return;
+      return true;
     }
 
     const hasOtherStaticOccupantAt = (p: Point, ignoreEncIdx: number): boolean => {
@@ -5090,6 +5085,7 @@ export function generateDungeonFloor(
         pos: move.dest,
       };
     }
+    return true;
   };
 
   // 9.5. Optional deterministic Blood-Pact Altar placement (zero extra RNG; omitted unless opted in).
@@ -5128,6 +5124,7 @@ export function generateDungeonFloor(
       readonly nonDoorway: boolean;
       readonly hasSoleVaultGuard: boolean;
       breaksVaultGuard: boolean;
+      unplacedCount: number;
       readonly isStrictlyOptional: boolean;
       leavesOptionalSideChamber: boolean;
       leavesSafeNonDoorOptional: boolean;
@@ -5207,7 +5204,7 @@ export function generateDungeonFloor(
       }
 
       const hasEncounter = encounters.some(
-        (e) => !e.resolved && pointInRoom(e.pos, room),
+        (e) => !e.resolved && e.tier !== 'boss' && pointInRoom(e.pos, room),
       );
       const isStrictlyOptional = isStrictlyOptionalSideChamber(
         room,
@@ -5232,6 +5229,7 @@ export function generateDungeonFloor(
         nonDoorway: candidateNonDoorway,
         hasSoleVaultGuard: altarSoleVaultGuardRoomIds.has(room.id),
         breaksVaultGuard: false,
+        unplacedCount: 0,
         isStrictlyOptional,
         leavesOptionalSideChamber: false,
         leavesSafeNonDoorOptional: false,
@@ -5242,10 +5240,39 @@ export function generateDungeonFloor(
       });
     }
 
+    const allOptionalAltarRoomIds = new Set<number>();
+    for (const c of altarCandidates) {
+      if (c.isStrictlyOptional) {
+        allOptionalAltarRoomIds.add(c.room.id);
+      }
+    }
+    for (const c of altarCandidates) {
+      if (c.hasEncounter) {
+        const optionalRoomIds = new Set<number>();
+        for (const oid of allOptionalAltarRoomIds) {
+          if (oid !== c.room.id) {
+            optionalRoomIds.add(oid);
+          }
+        }
+        const plan = planResidentEncounterRelocations(
+          c.room,
+          optionalRoomIds,
+          altarVaultContexts,
+          c.pos,
+        );
+        c.breaksVaultGuard = plan.breaksVaultGuard;
+        c.unplacedCount = plan.unplacedCount;
+      }
+    }
+
+    const eligibleAltarCandidates = altarCandidates.filter(
+      (c) => !c.breaksVaultGuard && c.unplacedCount === 0,
+    );
+
     let optionalAltarCandidateCount = 0;
     let safeNonDoorOptionalCount = 0;
     let cleanSafeNonDoorOptionalCount = 0;
-    for (const c of altarCandidates) {
+    for (const c of eligibleAltarCandidates) {
       if (!c.isStrictlyOptional) continue;
       optionalAltarCandidateCount++;
       if (c.safeFromEnc && c.nonDoorway) {
@@ -5255,7 +5282,7 @@ export function generateDungeonFloor(
         }
       }
     }
-    for (const c of altarCandidates) {
+    for (const c of eligibleAltarCandidates) {
       const remOpt = optionalAltarCandidateCount - (c.isStrictlyOptional ? 1 : 0);
       const isSafeNonDoorOpt =
         c.isStrictlyOptional && c.safeFromEnc && c.nonDoorway;
@@ -5267,26 +5294,9 @@ export function generateDungeonFloor(
       c.leavesOptionalSideChamber = remOpt >= 1;
       c.leavesSafeNonDoorOptional = remSafeNonDoorOpt >= 1;
       c.leavesCleanSafeOptional = remCleanSafeNonDoorOpt >= 1;
-      if (c.hasSoleVaultGuard) {
-        const optionalRoomIds = new Set<number>();
-        for (const other of altarCandidates) {
-          if (other.room.id !== c.room.id && other.isStrictlyOptional) {
-            optionalRoomIds.add(other.room.id);
-          }
-        }
-        c.breaksVaultGuard = planResidentEncounterRelocations(
-          c.room,
-          optionalRoomIds,
-          altarVaultContexts,
-          c.pos,
-        ).breaksVaultGuard;
-      }
     }
 
-    altarCandidates.sort((a, b) => {
-      if (a.breaksVaultGuard !== b.breaksVaultGuard) {
-        return a.breaksVaultGuard ? 1 : -1;
-      }
+    eligibleAltarCandidates.sort((a, b) => {
       if (a.safeFromEnc !== b.safeFromEnc) {
         return a.safeFromEnc ? -1 : 1;
       }
@@ -5318,41 +5328,47 @@ export function generateDungeonFloor(
       return a.room.id - b.room.id;
     });
 
-    const chosenAltar = altarCandidates[0];
+    const chosenAltar = eligibleAltarCandidates[0];
     if (chosenAltar !== undefined) {
-      occupied[chosenAltar.pos.y * width + chosenAltar.pos.x] = 1;
-      outputRooms = outputRooms.map((r) =>
-        r.id === chosenAltar.room.id ? { ...r, kind: 'altar' } : r,
-      );
-      const layoutHash = computeAltarLayoutHash(
-        floorIndex,
-        outputRooms.length,
-        playerPos,
-        stairsPos,
-        chosenAltar.pos,
-      );
-      const kind = selectAltarKind(floorIndex, layoutHash);
-      altars = [
-        {
-          id: `altar_f${floorIndex}_0`,
-          pos: chosenAltar.pos,
-          kind,
-          used: false,
-          hpCostPct: ALTAR_HP_COST_PCT[kind],
-        },
-      ];
+      let relocationOk = true;
       if (chosenAltar.hasEncounter) {
         const optionalRoomIds = new Set<number>();
-        for (const c of altarCandidates) {
-          if (c.room.id !== chosenAltar.room.id && c.isStrictlyOptional) {
-            optionalRoomIds.add(c.room.id);
+        for (const oid of allOptionalAltarRoomIds) {
+          if (oid !== chosenAltar.room.id) {
+            optionalRoomIds.add(oid);
           }
         }
-        relocateResidentEncountersFromSpecialRoom(
+        relocationOk = relocateResidentEncountersFromSpecialRoom(
           chosenAltar.room,
           optionalRoomIds,
           altarVaultContexts,
+          chosenAltar.pos,
         );
+      }
+      if (relocationOk) {
+        occupied[chosenAltar.pos.y * width + chosenAltar.pos.x] = 1;
+        outputRooms = outputRooms.map((r) =>
+          r.id === chosenAltar.room.id ? { ...r, kind: 'altar' } : r,
+        );
+        const layoutHash = computeAltarLayoutHash(
+          floorIndex,
+          outputRooms.length,
+          playerPos,
+          stairsPos,
+          chosenAltar.pos,
+        );
+        const kind = selectAltarKind(floorIndex, layoutHash);
+        altars = [
+          {
+            id: `altar_f${floorIndex}_0`,
+            pos: chosenAltar.pos,
+            kind,
+            used: false,
+            hpCostPct: ALTAR_HP_COST_PCT[kind],
+          },
+        ];
+      } else {
+        altars = [];
       }
     } else {
       altars = [];
@@ -5396,7 +5412,6 @@ export function generateDungeonFloor(
       readonly nonDoorway: boolean;
       readonly roomHasEncounter: boolean;
       readonly hasSoleVaultGuard: boolean;
-      readonly breaksVaultGuard: boolean;
       readonly tier: number;
       readonly targetDistDiff: number;
       readonly spatialHash: number;
@@ -5479,7 +5494,7 @@ export function generateDungeonFloor(
       const doorways = countRoomDoorways(tiles, width, height, room);
       const isSingleDoorway = doorways === 1;
       const roomHasEncounter = encounters.some(
-        (e) => !e.resolved && pointInRoom(e.pos, room),
+        (e) => !e.resolved && e.tier !== 'boss' && pointInRoom(e.pos, room),
       );
       const tier = centerIdeal
         ? isSingleDoorway
@@ -5499,14 +5514,19 @@ export function generateDungeonFloor(
         0;
 
       const hasSoleVaultGuard = eliteSoleVaultGuardRoomIds.has(room.id);
-      const breaksVaultGuard = hasSoleVaultGuard
+      const relocationPlan = roomHasEncounter
         ? planResidentEncounterRelocations(
             room,
             new Set<number>(),
             eliteVaultContexts,
             candidatePos,
-          ).breaksVaultGuard
-        : false;
+          )
+        : undefined;
+      const breaksVaultGuard = relocationPlan?.breaksVaultGuard ?? false;
+      const unplacedCount = relocationPlan?.unplacedCount ?? 0;
+      if (breaksVaultGuard || unplacedCount > 0) {
+        continue;
+      }
 
       eliteCandidates.push({
         room,
@@ -5515,7 +5535,6 @@ export function generateDungeonFloor(
         nonDoorway: candidateNonDoorway,
         roomHasEncounter,
         hasSoleVaultGuard,
-        breaksVaultGuard,
         tier,
         targetDistDiff,
         spatialHash,
@@ -5523,9 +5542,6 @@ export function generateDungeonFloor(
     }
 
     eliteCandidates.sort((a, b) => {
-      if (a.breaksVaultGuard !== b.breaksVaultGuard) {
-        return a.breaksVaultGuard ? 1 : -1;
-      }
       if (a.safeFromEnc !== b.safeFromEnc) {
         return a.safeFromEnc ? -1 : 1;
       }
@@ -5550,32 +5566,37 @@ export function generateDungeonFloor(
 
     const chosenTrial = eliteCandidates[0];
     if (chosenTrial !== undefined) {
-      occupied[chosenTrial.pos.y * width + chosenTrial.pos.x] = 1;
-      outputRooms = outputRooms.map((r) =>
-        r.id === chosenTrial.room.id ? { ...r, kind: 'elite' } : r,
-      );
-      const layoutHash = computeEliteTrialLayoutHash(
-        floorIndex,
-        outputRooms.length,
-        playerPos,
-        stairsPos,
-        chosenTrial.pos,
-      );
-      eliteTrials = [
-        {
-          id: `elite_trial_f${floorIndex}_0`,
-          pos: chosenTrial.pos,
-          kind: selectEliteTrialKind(floorIndex, layoutHash),
-          rewardKind: selectEliteTrialRewardKind(layoutHash),
-          resolved: false,
-        },
-      ];
-      if (chosenTrial.roomHasEncounter) {
-        relocateResidentEncountersFromSpecialRoom(
-          chosenTrial.room,
-          new Set<number>(),
-          eliteVaultContexts,
+      const relocationOk = chosenTrial.roomHasEncounter
+        ? relocateResidentEncountersFromSpecialRoom(
+            chosenTrial.room,
+            new Set<number>(),
+            eliteVaultContexts,
+            chosenTrial.pos,
+          )
+        : true;
+      if (relocationOk) {
+        occupied[chosenTrial.pos.y * width + chosenTrial.pos.x] = 1;
+        outputRooms = outputRooms.map((r) =>
+          r.id === chosenTrial.room.id ? { ...r, kind: 'elite' } : r,
         );
+        const layoutHash = computeEliteTrialLayoutHash(
+          floorIndex,
+          outputRooms.length,
+          playerPos,
+          stairsPos,
+          chosenTrial.pos,
+        );
+        eliteTrials = [
+          {
+            id: `elite_trial_f${floorIndex}_0`,
+            pos: chosenTrial.pos,
+            kind: selectEliteTrialKind(floorIndex, layoutHash),
+            rewardKind: selectEliteTrialRewardKind(layoutHash),
+            resolved: false,
+          },
+        ];
+      } else {
+        eliteTrials = [];
       }
     } else {
       eliteTrials = [];
