@@ -439,10 +439,60 @@ const SCRATCH_STATUS_AURA_OVERLAY: MutableStatusAuraInput = {
   layer: 'overlay',
 };
 
-function isValidElementId(el: ElementId | undefined): el is ElementId {
+function isValidElementId(el: string | undefined): el is ElementId {
   return (
     el === 'metal' || el === 'wood' || el === 'water' || el === 'fire' || el === 'earth'
   );
+}
+
+const MIN_SWAP_ENDPOINT_DIST_SQ = 100 * 100;
+
+function isSeparatedFromAnchor(pos: Point2D | undefined, anchor: Point2D): pos is Point2D {
+  if (pos === undefined) {
+    return false;
+  }
+  const dx = pos.x - anchor.x;
+  const dy = pos.y - anchor.y;
+  return dx * dx + dy * dy >= MIN_SWAP_ENDPOINT_DIST_SQ;
+}
+
+/**
+ * Resolves the back-row endpoint (`targetPos`) for a `swap` battle event so it stays cleanly
+ * separated (>= 100px) from `BATTLE_FIXED_ANCHORS.swapLanding` (`sourcePos`), preferring the
+ * incoming ally's exact pre-swap back-row slot (`[1]`/`[2]`/`[3]`) without collapsing onto `allyFront`.
+ */
+function resolveSwapBackRowPos(
+  battleEv: BattleEventView,
+  prevPosById: ReadonlyMap<string, Point2D>,
+  posById: ReadonlyMap<string, Point2D>,
+  fallbackPosById: ReadonlyMap<string, Point2D>,
+): Point2D {
+  const landing = BATTLE_FIXED_ANCHORS.swapLanding;
+  if (battleEv.targetId !== null) {
+    const prevIncoming = prevPosById.get(battleEv.targetId);
+    if (isSeparatedFromAnchor(prevIncoming, landing)) {
+      return prevIncoming;
+    }
+  }
+  if (battleEv.sourceId !== null) {
+    const prevOutgoing = prevPosById.get(battleEv.sourceId);
+    if (isSeparatedFromAnchor(prevOutgoing, landing)) {
+      return prevOutgoing;
+    }
+    const nextOutgoing =
+      fallbackPosById.get(battleEv.sourceId) ?? posById.get(battleEv.sourceId);
+    if (isSeparatedFromAnchor(nextOutgoing, landing)) {
+      return nextOutgoing;
+    }
+  }
+  if (battleEv.targetId !== null) {
+    const nextIncoming =
+      fallbackPosById.get(battleEv.targetId) ?? posById.get(battleEv.targetId);
+    if (isSeparatedFromAnchor(nextIncoming, landing)) {
+      return nextIncoming;
+    }
+  }
+  return BATTLE_STAGE_SLOTS.allyBack;
 }
 
 interface DeferredElementalBeatAudioEntry {
@@ -1043,9 +1093,9 @@ export function formatPactConditionBlockedWhisper(
   }
   const targetName = typeof binding.targetName === 'string' ? binding.targetName.trim() : '';
   if (targetName.length > 0 && !rawLabel.includes(targetName)) {
-    return `${baseWhisper} · ${targetName}：${rawLabel}${progressSuffix}`;
+    return `${baseWhisper} · ${targetName}${progressSuffix}：${rawLabel}`;
   }
-  return `${baseWhisper}：${rawLabel}${progressSuffix}`;
+  return `${baseWhisper}${progressSuffix}：${rawLabel}`;
 }
 
 const EXPLORE_PRESERVED_OUTCOME_EVENTS: ReadonlySet<SimEvent['type']> = new Set([
@@ -2440,6 +2490,7 @@ export class ExploreScene extends Phaser.Scene {
   private pactConditionBlockedBinding: BindingTelemetryView | null = null;
   private pactConditionBlockedTargetUid: string | null = null;
   private pactCodexRetryHintActive = false;
+  private pactCodexFailedNoAttemptsLeft = false;
   private exploreLeadSwapWhisper: string | null = null;
   private readonly foeTrailHpByUid = new Map<string, number>();
   private battleOutroView: BattleView | null = null;
@@ -3073,6 +3124,7 @@ export class ExploreScene extends Phaser.Scene {
     this.vfx.setReducedStimulus(this.reducedStimulus);
     this.bossStageDirector.setReducedMotion(this.reducedMotion);
     this.bossStageDirector.setReducedStimulus(this.reducedStimulus);
+    this.audio.setReducedStimulus(this.reducedMotion || this.reducedStimulus);
     this.syncContainerMotionClasses();
     const calm = this.reducedMotion || this.reducedStimulus;
     if (calm) {
@@ -3903,6 +3955,7 @@ export class ExploreScene extends Phaser.Scene {
         }
       }
     }
+    this.audio.setReducedStimulus(this.reducedMotion || this.reducedStimulus);
     this.syncContainerMotionClasses();
 
     this.input.on('pointerdown', this.handleStagePointerDown);
@@ -5036,27 +5089,58 @@ export class ExploreScene extends Phaser.Scene {
             ? snapshot.battle.binding
             : null))
         : null;
-    const latestEventLine =
-      this.exploreLeadSwapWhisper !== null
-        ? this.exploreLeadSwapWhisper
-        : typeof sanitizedSnapshotWhisper === 'string' &&
-            sanitizedSnapshotWhisper.includes('尚未满足稀有结契条件') &&
-            pactBlockedBindingForWhisper !== null
-          ? formatPactConditionBlockedWhisper(
-              sanitizedSnapshotWhisper,
-              pactBlockedBindingForWhisper,
-            )
-          : snapshot.phase === 'battle' &&
-              this.pactCodexRetryHintActive &&
-              typeof sanitizedSnapshotWhisper === 'string' &&
-              sanitizedSnapshotWhisper.includes('结契未果') &&
-              !sanitizedSnapshotWhisper.includes('Shift+P')
-            ? `${sanitizedSnapshotWhisper} · 按 [Shift+P] 可直接仅入谱再试`
-            : this.pactReplacedMemberName !== null &&
-                typeof sanitizedSnapshotWhisper === 'string' &&
-                sanitizedSnapshotWhisper.includes('结契成功')
-              ? `${sanitizedSnapshotWhisper}（已替换「${this.pactReplacedMemberName}」）`
-              : sanitizedSnapshotWhisper;
+    let latestEventLine: string | null | undefined;
+    if (this.exploreLeadSwapWhisper !== null) {
+      latestEventLine = this.exploreLeadSwapWhisper;
+    } else if (
+      typeof sanitizedSnapshotWhisper === 'string' &&
+      sanitizedSnapshotWhisper.includes('尚未满足稀有结契条件') &&
+      pactBlockedBindingForWhisper !== null
+    ) {
+      latestEventLine = formatPactConditionBlockedWhisper(
+        sanitizedSnapshotWhisper,
+        pactBlockedBindingForWhisper,
+      );
+    } else if (
+      snapshot.phase === 'battle' &&
+      (this.pactCodexRetryHintActive || this.pactCodexFailedNoAttemptsLeft)
+    ) {
+      const trimmedWhisper =
+        typeof sanitizedSnapshotWhisper === 'string' ? sanitizedSnapshotWhisper.trim() : '';
+      if (this.pactCodexRetryHintActive) {
+        if (trimmedWhisper.includes('结契未果')) {
+          latestEventLine = trimmedWhisper.includes('Shift+P')
+            ? sanitizedSnapshotWhisper
+            : `${sanitizedSnapshotWhisper} · 按 [Shift+P] 可直接仅入谱再试`;
+        } else if (trimmedWhisper.length > 0) {
+          const tickMatch = /^(#\d+\s+)(.+)$/.exec(trimmedWhisper);
+          latestEventLine =
+            tickMatch !== null
+              ? `${tickMatch[1]}结契未果（按 [Shift+P] 仅入谱再试）· ${tickMatch[2]}`
+              : `结契未果（按 [Shift+P] 仅入谱再试）· ${trimmedWhisper}`;
+        } else {
+          latestEventLine = '结契未果 · 按 [Shift+P] 可直接仅入谱再试';
+        }
+      } else if (trimmedWhisper.includes('结契未果')) {
+        latestEventLine = sanitizedSnapshotWhisper;
+      } else if (trimmedWhisper.length > 0) {
+        const tickMatch = /^(#\d+\s+)(.+)$/.exec(trimmedWhisper);
+        latestEventLine =
+          tickMatch !== null
+            ? `${tickMatch[1]}结契未果（次数已尽）· ${tickMatch[2]}`
+            : `结契未果（次数已尽）· ${trimmedWhisper}`;
+      } else {
+        latestEventLine = '结契未果（次数已尽）';
+      }
+    } else if (
+      this.pactReplacedMemberName !== null &&
+      typeof sanitizedSnapshotWhisper === 'string' &&
+      sanitizedSnapshotWhisper.includes('结契成功')
+    ) {
+      latestEventLine = `${sanitizedSnapshotWhisper}（已替换「${this.pactReplacedMemberName}」）`;
+    } else {
+      latestEventLine = sanitizedSnapshotWhisper;
+    }
 
     let settlement = snapshot.settlement;
     if (settlement !== null && this.lastRunPrevCodexCount !== null) {
@@ -5448,6 +5532,7 @@ export class ExploreScene extends Phaser.Scene {
       this.pactConditionBlockedBinding = null;
       this.pactConditionBlockedTargetUid = null;
       this.pactCodexRetryHintActive = false;
+      this.pactCodexFailedNoAttemptsLeft = false;
     }
     const nextFloorTheme =
       this.runState?.floorThemeMode === true ? this.runState.floorTheme : undefined;
@@ -6024,6 +6109,7 @@ export class ExploreScene extends Phaser.Scene {
     this.pactConditionBlockedBinding = null;
     this.pactConditionBlockedTargetUid = null;
     this.pactCodexRetryHintActive = false;
+    this.pactCodexFailedNoAttemptsLeft = false;
     this.exploreLeadSwapWhisper = null;
     this.activeBattleEncounterId = null;
     this.lastEncounterInitiatedBy = null;
@@ -7366,6 +7452,7 @@ export class ExploreScene extends Phaser.Scene {
     this.pactConditionBlockedBinding = null;
     this.pactConditionBlockedTargetUid = null;
     this.pactCodexRetryHintActive = false;
+    this.pactCodexFailedNoAttemptsLeft = false;
     this.exploreLeadSwapWhisper = null;
     if (
       nextState.phase === 'battle' &&
@@ -7411,13 +7498,18 @@ export class ExploreScene extends Phaser.Scene {
       input.replaceSlotIndex === -1 &&
       nextState.phase === 'battle' &&
       nextState.battle !== null &&
-      nextState.battle.pactAttempts < nextState.battle.maxPactAttempts &&
-      nextState.party.members.length >= nextState.party.maxSize &&
       nextState.lastEvents.some(
         (ev) => ev != null && ev.type === 'pact_resolved' && !ev.succeeded,
       )
     ) {
-      this.pactCodexRetryHintActive = true;
+      if (
+        nextState.battle.pactAttempts < nextState.battle.maxPactAttempts &&
+        nextState.party.members.length >= nextState.party.maxSize
+      ) {
+        this.pactCodexRetryHintActive = true;
+      } else if (nextState.battle.pactAttempts >= nextState.battle.maxPactAttempts) {
+        this.pactCodexFailedNoAttemptsLeft = true;
+      }
     }
     if (
       prevState.phase === 'explore' &&
@@ -8181,6 +8273,7 @@ export class ExploreScene extends Phaser.Scene {
     isDeferredBattleStartFlush = false,
   ): void {
     this.clearFeedbackScratch();
+    this.audio.setReducedStimulus(this.reducedMotion || this.reducedStimulus);
     try {
       let playedBattleAudio = false;
       let playedBossGong = false;
@@ -9626,7 +9719,16 @@ export class ExploreScene extends Phaser.Scene {
             break;
           case 'active_switched':
             if (!playedBattleAudio) {
-              this.audio.playCue('unit-swap');
+              const switchedMember = state.party.members[ev.toIndex];
+              const switchedElement =
+                switchedMember != null && isValidElementId(switchedMember.element)
+                  ? switchedMember.element
+                  : undefined;
+              if (switchedElement !== undefined) {
+                this.audio.playCue('unit-swap', { element: switchedElement });
+              } else {
+                this.audio.playCue('unit-swap');
+              }
             }
             break;
           case 'encounter_triggered':
@@ -9698,14 +9800,15 @@ export class ExploreScene extends Phaser.Scene {
         ? (battle.binding?.targetInstanceId ?? null)
         : null);
     const targetPos = isSwap
-      ? (battleEv.targetId !== null ? prevPosById.get(battleEv.targetId) : undefined) ??
-        BATTLE_STAGE_SLOTS.allyBack
+      ? resolveSwapBackRowPos(battleEv, prevPosById, posById, fallbackPosById)
       : effectiveTargetId !== null
         ? (posById.get(effectiveTargetId) ?? fallbackPosById.get(effectiveTargetId))
         : undefined;
-    const element =
-      (battleEv.sourceId !== null ? elemById.get(battleEv.sourceId) : undefined) ??
-      (effectiveTargetId !== null ? elemById.get(effectiveTargetId) : undefined);
+    const element = isSwap
+      ? (effectiveTargetId !== null ? elemById.get(effectiveTargetId) : undefined) ??
+        (battleEv.sourceId !== null ? elemById.get(battleEv.sourceId) : undefined)
+      : (battleEv.sourceId !== null ? elemById.get(battleEv.sourceId) : undefined) ??
+        (effectiveTargetId !== null ? elemById.get(effectiveTargetId) : undefined);
     const resolvedElement = skillProfile?.element ?? element;
 
     const codexButtonPos =
@@ -14733,6 +14836,7 @@ export class ExploreScene extends Phaser.Scene {
     this.pactConditionBlockedBinding = null;
     this.pactConditionBlockedTargetUid = null;
     this.pactCodexRetryHintActive = false;
+    this.pactCodexFailedNoAttemptsLeft = false;
     this.exploreLeadSwapWhisper = null;
     if (this.reducedMotionMql !== null) {
       const mql = this.reducedMotionMql;

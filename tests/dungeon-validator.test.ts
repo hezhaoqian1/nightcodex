@@ -6348,11 +6348,16 @@ describe('audit f7c00a77 [P1] Defect #1: advanceEncounters active static POI avo
         }
 
         const eliteRooms = generated.rooms.filter((r) => r.kind === 'elite');
+        // Synthetic map-wide chase fuzz harness: set aggroRadius to cover the full
+        // grid so all encounters remain actively chasing (>5,000 steps) while
+        // exercising active static POI/trap avoidance under the distance leash.
+        const fuzzFullMapAggroRadius = generated.width + generated.height;
         let current: DungeonFloor = {
           ...generated,
           encounters: generated.encounters.map((enc) => ({
             ...enc,
             aiState: 'chasing' as const,
+            aggroRadius: fuzzFullMapAggroRadius,
           })),
         };
         let lastValidatedFloor: DungeonFloor | null = null;

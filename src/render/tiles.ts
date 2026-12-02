@@ -369,60 +369,44 @@ function traceChamferedRect(
   ctx.closePath();
 }
 
+/**
+ * Traces the Floor 1 `variant === 0` double-bevel courtyard parapet relief path:
+ * flanking parapet pilaster piers framing a central chamfered octagonal alcove.
+ */
 function traceCourtyardWallCapReliefPath(
   ctx: CanvasRenderingContext2D,
   rx: number,
   ry: number,
   rw: number,
   rh: number,
-  variant: number,
   offset: number,
 ): void {
   ctx.beginPath();
-  if (variant === 0) {
-    // Double-bevel courtyard lantern-niche pilasters framing a central chamfered alcove.
-    const pilW = Math.max(2, rw * 0.17);
-    const gap = Math.max(1.2, rw * 0.08);
-    const nx = rx + pilW + gap;
-    const nw = rw - pilW * 2 - gap * 2;
-    const ny = ry + rh * 0.08;
-    const nh = rh * 0.84;
+  // Double-bevel courtyard lantern-niche pilasters framing a central chamfered alcove.
+  const pilW = Math.max(2, rw * 0.17);
+  const gap = Math.max(1.2, rw * 0.08);
+  const nx = rx + pilW + gap;
+  const nw = rw - pilW * 2 - gap * 2;
+  const ny = ry + rh * 0.08;
+  const nh = rh * 0.84;
 
-    // Left & right flanking parapet pilaster piers.
-    ctx.rect(rx + offset, ry + offset, pilW, rh);
-    ctx.rect(rx + rw - pilW + offset, ry + offset, pilW, rh);
+  // Left & right flanking parapet pilaster piers.
+  ctx.rect(rx + offset, ry + offset, pilW, rh);
+  ctx.rect(rx + rw - pilW + offset, ry + offset, pilW, rh);
 
-    // Central chamfered courtyard lantern-niche cartouche.
-    if (nw > 3 && nh > 3) {
-      const nc = Math.min(nw, nh) * 0.26;
-      traceChamferedRect(ctx, nx + offset, ny + offset, nw, nh, nc);
-    }
-  } else {
-    // Flanking parapet pilaster shoulders + stepped twin horizontal courtyard key-groove brackets.
-    const hook = Math.min(rw, rh) * 0.28;
-    const shoulder = Math.max(2, rw * 0.14);
-    ctx.moveTo(rx + offset, ry + offset);
-    ctx.lineTo(rx + offset, ry + rh + offset);
-    ctx.moveTo(rx + rw + offset, ry + offset);
-    ctx.lineTo(rx + rw + offset, ry + rh + offset);
-
-    const bx0 = rx + shoulder;
-    const bx1 = rx + rw - shoulder;
-    if (bx1 > bx0 + 2) {
-      ctx.moveTo(bx0 + offset, ry + hook + offset);
-      ctx.lineTo(bx0 + offset, ry + offset);
-      ctx.lineTo(bx1 + offset, ry + offset);
-      ctx.lineTo(bx1 + offset, ry + hook + offset);
-
-      ctx.moveTo(bx0 + offset, ry + rh - hook + offset);
-      ctx.lineTo(bx0 + offset, ry + rh + offset);
-      ctx.lineTo(bx1 + offset, ry + rh + offset);
-      ctx.lineTo(bx1 + offset, ry + rh - hook + offset);
-    }
+  // Central chamfered courtyard lantern-niche cartouche.
+  if (nw > 3 && nh > 3) {
+    const nc = Math.min(nw, nh) * 0.26;
+    traceChamferedRect(ctx, nx + offset, ny + offset, nw, nh, nc);
   }
   ctx.stroke();
 }
 
+/**
+ * Draws the Floor 1 `variant === 0` courtyard wall-cap chamfered octagonal alcove & pilasters.
+ * Floor 1 `variant === 1` routes directly through `drawThemedWallCapRelief(ctx, getFloorTheme(1), ..., 1)`
+ * so live 1F walls render the recessed semicircular lantern-niche arch (`drawCourtyardWallCapNicheRelief`).
+ */
 function drawWallCapRelief(
   ctx: CanvasRenderingContext2D,
   x: number,
@@ -430,7 +414,6 @@ function drawWallCapRelief(
   size: number,
   capH: number,
   scale: number,
-  variant: number,
 ): void {
   const padX = size * 0.14;
   const padY = capH * 0.2;
@@ -443,20 +426,18 @@ function drawWallCapRelief(
   }
 
   // Recessed chamfered octagonal alcove fill strictly matching the variant-0 cartouche outline.
-  if (variant === 0) {
-    const pilW = Math.max(2, rw * 0.17);
-    const gap = Math.max(1.2, rw * 0.08);
-    const nx = rx + pilW + gap;
-    const nw = rw - pilW * 2 - gap * 2;
-    const ny = ry + rh * 0.08;
-    const nh = rh * 0.84;
-    if (nw > 3 && nh > 3) {
-      const nc = Math.min(nw, nh) * 0.26;
-      ctx.fillStyle = withAlpha(PALETTE.bgElevated, 0.42);
-      ctx.beginPath();
-      traceChamferedRect(ctx, nx, ny, nw, nh, nc);
-      ctx.fill();
-    }
+  const pilW = Math.max(2, rw * 0.17);
+  const gap = Math.max(1.2, rw * 0.08);
+  const nx = rx + pilW + gap;
+  const nw = rw - pilW * 2 - gap * 2;
+  const ny = ry + rh * 0.08;
+  const nh = rh * 0.84;
+  if (nw > 3 && nh > 3) {
+    const nc = Math.min(nw, nh) * 0.26;
+    ctx.fillStyle = withAlpha(PALETTE.bgElevated, 0.42);
+    ctx.beginPath();
+    traceChamferedRect(ctx, nx, ny, nw, nh, nc);
+    ctx.fill();
   }
 
   const grooveWidth = Math.max(0.9, 1.05 * scale);
@@ -467,15 +448,15 @@ function drawWallCapRelief(
   ctx.lineWidth = grooveWidth;
 
   // Double-bevel highlight shoulder (outer moonlit rim + secondary inner chamfer lip).
-  ctx.strokeStyle = withAlpha(PALETTE.borderStrong, variant === 0 ? 0.36 : 0.32);
-  traceCourtyardWallCapReliefPath(ctx, rx, ry, rw, rh, variant, 0.85 * scale);
+  ctx.strokeStyle = withAlpha(PALETTE.borderStrong, 0.36);
+  traceCourtyardWallCapReliefPath(ctx, rx, ry, rw, rh, 0.85 * scale);
 
   ctx.strokeStyle = withAlpha(PALETTE.borderSubtle, 0.46);
-  traceCourtyardWallCapReliefPath(ctx, rx, ry, rw, rh, variant, 0.4 * scale);
+  traceCourtyardWallCapReliefPath(ctx, rx, ry, rw, rh, 0.4 * scale);
 
   // Deep incised parapet masonry groove.
-  ctx.strokeStyle = withAlpha(PALETTE.inkDeep, variant === 0 ? 0.68 : 0.64);
-  traceCourtyardWallCapReliefPath(ctx, rx, ry, rw, rh, variant, 0);
+  ctx.strokeStyle = withAlpha(PALETTE.inkDeep, 0.68);
+  traceCourtyardWallCapReliefPath(ctx, rx, ry, rw, rh, 0);
 
   ctx.lineCap = prevLineCap;
   ctx.lineJoin = prevLineJoin;
@@ -600,13 +581,19 @@ function drawCarvedRuinWall(
   }
   ctx.stroke();
 
-  // Deterministic double-bevel courtyard lantern-niche pilasters on wall coping blocks (~62%).
+  // Deterministic 1F courtyard wall-cap relief on coping blocks (~62%):
+  // variant 0 = double-bevel parapet pilasters + chamfered octagonal alcove;
+  // variant 1 = recessed semicircular lantern-niche parapet arch via Floor 1 theme helper.
   const reliefRoll = nextWallRng();
   const reliefVariant = nextWallRng() < 0.58 ? 0 : 1;
   const hasPilaster =
     !suppressCapRelief && !hasKnownRoomMarkerStyle(tile.marker) && reliefRoll < 0.62;
   if (hasPilaster) {
-    drawWallCapRelief(ctx, x, y, size, capH, scale, reliefVariant);
+    if (reliefVariant === 0) {
+      drawWallCapRelief(ctx, x, y, size, capH, scale);
+    } else {
+      drawThemedWallCapRelief(ctx, getFloorTheme(1), x, y, size, capH, scale, 1);
+    }
     // Subtle vertical pilaster drop-flutes tying the parapet piers down onto the south wall face.
     if (size >= 16) {
       const fluteL = x + size * 0.18;

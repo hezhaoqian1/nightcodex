@@ -2609,20 +2609,57 @@ export function buildCorrodeTideMask(floor: DungeonFloor): readonly boolean[] {
     return floodedInSeg;
   };
 
+  let startParity = 0;
+  if (corridorSegments.length > 0) {
+    const firstSeg = corridorSegments[0];
+    const lastSeg = corridorSegments[corridorSegments.length - 1];
+    const firstTile = firstSeg !== undefined ? (firstSeg[0] ?? 0) : 0;
+    const lastTile =
+      lastSeg !== undefined && lastSeg.length > 0
+        ? (lastSeg[lastSeg.length - 1] ?? 0)
+        : 0;
+    const stairsKey = isPointInBounds(width, height, floor.stairsPos)
+      ? (floor.stairsPos.y + 0) * width + (floor.stairsPos.x + 0)
+      : 0;
+    let parityHash =
+      (Math.imul(width + 1, 73856093) ^
+        Math.imul(height + 1, 19349663) ^
+        Math.imul(corridorSegments.length + 1, 83492791) ^
+        Math.imul(firstTile + 1, 2971215073) ^
+        Math.imul(lastTile + 1, 2654435761) ^
+        Math.imul(stairsKey + 1, 2246822519)) >>>
+      0;
+    parityHash ^= parityHash >>> 16;
+    parityHash = Math.imul(parityHash, 0x85ebca6b) >>> 0;
+    parityHash ^= parityHash >>> 13;
+    parityHash = Math.imul(parityHash, 0xc2b2ae35) >>> 0;
+    parityHash ^= parityHash >>> 16;
+    startParity = (parityHash >>> 7) & 1;
+  }
+
   let floodedCorridorTiles = 0;
-  for (let s = 0; s < corridorSegments.length; s += 2) {
+  for (let s = startParity; s < corridorSegments.length; s += 2) {
     const seg = corridorSegments[s];
     if (seg !== undefined) {
       floodedCorridorTiles += floodSegment(seg);
     }
   }
   if (floodedCorridorTiles === 0) {
-    const maxOddSegments = Math.max(1, Math.floor(corridorSegments.length / 2));
-    let floodedOddSegments = 0;
-    for (let s = 1; s < corridorSegments.length && floodedOddSegments < maxOddSegments; s += 2) {
+    const fallbackParity = 1 - startParity;
+    const maxFallbackSegments = Math.max(
+      1,
+      Math.floor(corridorSegments.length / 2),
+    );
+    let floodedFallbackSegments = 0;
+    for (
+      let s = fallbackParity;
+      s < corridorSegments.length &&
+      floodedFallbackSegments < maxFallbackSegments;
+      s += 2
+    ) {
       const seg = corridorSegments[s];
       if (seg !== undefined && floodSegment(seg) > 0) {
-        floodedOddSegments++;
+        floodedFallbackSegments++;
       }
     }
   }
@@ -2661,29 +2698,61 @@ export function buildCorrodeTideMask(floor: DungeonFloor): readonly boolean[] {
           Math.imul(rh, 2971215073)) >>>
         0;
       const variant = patternSeed % 4;
+      const isTall = rh > rw;
 
-      if (rh > rw || variant === 1) {
-        // Vertical interior drainage channel leaving perimeter walkways dry.
-        const trenchX = Math.floor((minX + maxX) / 2);
-        for (let y = minY + 1; y <= maxY - 1; y++) {
-          tryFloodRoomFloorTile(trenchX, y);
+      if (variant === 0) {
+        // Center drainage channel along the longer axis leaving perimeter walkways dry.
+        if (isTall) {
+          const trenchX = Math.floor((minX + maxX) / 2);
+          for (let y = minY + 1; y <= maxY - 1; y++) {
+            tryFloodRoomFloorTile(trenchX, y);
+          }
+        } else {
+          const trenchY = minY + Math.floor(rh / 2);
+          for (let x = minX + 1; x <= maxX - 1; x++) {
+            tryFloodRoomFloorTile(x, trenchY);
+          }
         }
-      } else if (variant === 0) {
-        // Classic horizontal center drainage channel flanked by upper/lower raised stone curbs.
-        const trenchY = minY + Math.floor(rh / 2);
-        for (let x = minX + 1; x <= maxX - 1; x++) {
-          tryFloodRoomFloorTile(x, trenchY);
+      } else if (variant === 1) {
+        if (isTall) {
+          // Split vertical dual-end sumps along the center axis, keeping perimeter walkways
+          // and central crossing dry while never collapsing tall chambers to horizontal-only drains.
+          const trenchX = Math.floor((minX + maxX) / 2);
+          const floodedEnds =
+            (tryFloodRoomFloorTile(trenchX, minY + 1) ? 1 : 0) +
+            (tryFloodRoomFloorTile(trenchX, maxY - 1) ? 1 : 0);
+          if (floodedEnds === 0) {
+            tryFloodRoomFloorTile(trenchX, minY + Math.floor(rh / 2));
+          }
+        } else {
+          // Vertical interior drainage channel leaving perimeter walkways dry.
+          const trenchX = Math.floor((minX + maxX) / 2);
+          for (let y = minY + 1; y <= maxY - 1; y++) {
+            tryFloodRoomFloorTile(trenchX, y);
+          }
         }
       } else if (variant === 2) {
-        // Offset perimeter-safe side channel keeping edges and the room center walkway dry.
-        const sideY =
-          rh === 4
-            ? minY + 1
-            : ((patternSeed >>> 4) & 1) === 0
+        // Offset perimeter-safe side channel along the longer axis keeping edges and center distinct.
+        if (isTall) {
+          const sideX =
+            rw === 4
+              ? maxX - 1
+              : ((patternSeed >>> 4) & 1) === 0
+                ? minX + 1
+                : maxX - 1;
+          for (let y = minY + 1; y <= maxY - 1; y++) {
+            tryFloodRoomFloorTile(sideX, y);
+          }
+        } else {
+          const sideY =
+            rh === 4
               ? minY + 1
-              : maxY - 1;
-        for (let x = minX + 1; x <= maxX - 1; x++) {
-          tryFloodRoomFloorTile(x, sideY);
+              : ((patternSeed >>> 4) & 1) === 0
+                ? minY + 1
+                : maxY - 1;
+          for (let x = minX + 1; x <= maxX - 1; x++) {
+            tryFloodRoomFloorTile(x, sideY);
+          }
         }
       } else {
         // Staggered twin interior drainage basins at opposite interior quadrants, leaving center dry.
