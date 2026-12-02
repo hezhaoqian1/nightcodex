@@ -1,91 +1,93 @@
 # Nightcodex（夜谱）真机试玩、回归与体验基线报告
 
-> **单 SHA 溯源基线**：本报告全部自动化门禁、**17 局**干净 60Hz 性能基线真机试玩（`screenshotsEnabled=false`，`M1A` 2 局 + `M2` 4 局 + `M3` 1 局 + `M4` 10 局，全部首次执行一次通过、`0` 次重跑）与 **14 组**独立 `walkBurst` 探针、**5 组**隔离视觉采图复跑（`V1–V5`，其中 `V1-R2` 与 `V2–V5` 为 `screenshotsEnabled=true`，`V1-R1` 按 `campaign.ts:892` 设计于局中保持 `screenshotsEnabled=false` 仅局后拍 4 张结算/据点图；全部 `EXIT=0` 且终局哈希与干净基线 100% 比特一致）、确定性哈希与 **32 张**实机截图，均产自同一提交 **`65bc6e7`**（基于 `github/main @ cdac3cb`：浏览器裸开 `/` **默认 11 模式**正式上线 + `?legacy=1` 兼容回退、`dev-boss @ b464453` 多阶段首领 1 阶结契锁与 3F 非血牛校准、Audit R8/R9 `#1–#8, #10` 闭环及 `65bc6e7` `4b` 深度破僵修复）。
-> **实机环境与口径分离**：`Chrome/158.0.8127.89` · `1280x720@1x` · Vite `16788`。全部规范 60Hz 口径均为 `software-60hz (gpuDisabled=true, measuredHz=60Hz, screenshotsEnabled=false, gitSha=65bc6e7)`；视觉采图（`V1–V5`）严格隔离于第 5.4 节与第 8 节，**绝不与干净性能基线混比**；历史 `--gpu` 24Hz `[LOW-HZ / NON-COMPARABLE WITH 60Hz]` 硬件合成排查记录单列于第 6 节。
+> **单 SHA 溯源基线**：本报告全部自动化门禁、**17 局**干净 60Hz 性能基线真机试玩（`screenshotsEnabled=false`，`M1A` 2 局 + `M2` 4 局 + `M3` 1 局 + `M4` 10 局）与 **14 组**独立 60Hz `walkBurst` 探针、**2 次**独立 `--gpu` 24Hz 排查（`M5-GPU` 首跑 + 复测，严格标明 `[LOW-HZ / NON-COMPARABLE WITH 60Hz]`）、**4 组**隔离视觉采图复跑（`V1–V4`，其中 `V1-R2` 与 `V2–V4` 为 `screenshotsEnabled=true`，`V1-R1` 按 `campaign.ts` 设计于局中保持 `screenshotsEnabled=false` 仅局后拍 4 张结算/据点图；全部 `EXIT=0` 且终局哈希与干净基线 100% 比特一致）、确定性哈希与 **32 张**实机截图，均产自同一提交 **`aa30f60`**（基于 `github/main @ 3a695ef`，囊括全 6 组最新主线：UI R60 10+ 遗物 `720p` 防溢/`[I] 详解`/5F `allowEvade:false` 禁逃与结算基线、Boss R6 `defDelta`/存档防篡改/`f3_abyss p2Sh=88`、FX R10/R11 89% 首帧字体提速+换阵轨迹带+双声部切阵音+精简静态刻痕、World C74–87 全五层三变体走廊/1F 灯龛墙帽/4F 蚀潮四变体/确定性追击脱战上限、Content 108 遗物与 5F 13 组 `allowEvade:false`、Core R44–R47 满编 `[Shift+P]` 与低语修护，以及 QA `8f10994` + `aa30f60` 4 类严审全清）。
+> **实机环境与口径分离**：`Chrome/158.0.8127.89` · `1280x720@1x` · Vite `16788`。全部规范 60Hz 口径均为 `software-60hz (gpuDisabled=true, measuredHz=60Hz, screenshotsEnabled=false, gitSha=aa30f60)`；视觉采图（`V1–V4`）严格隔离于第 5.4 节与第 8 节，**绝不与干净性能基线混比**；`--gpu` 24Hz `[LOW-HZ / NON-COMPARABLE WITH 60Hz]` 硬件合成排查记录单列于第 6 节。
 
 ---
 
 ## 1. 一句话总评与「这一版比上一版更好玩吗」
 
-**结论：这一版（`65bc6e7` / `main @ cdac3cb`，裸 `/` 默认 11 模式）比上一版（`af54673` / `main @ 9174df1`，裸 `/` 默认 9 模式）在探索密度、风险抉择、据点长夜成长感与 3F 镇守 Boss 战机制完整性上明显更好玩，但默认 11 模式把 4F–5F 遗物与共鸣饱和问题从「偏强」放大到「稳定满配速融」（通关局 14–23 件遗物、5F 首领 2–4 回合结束），需等主线合入 `@mon-content` 遗物标签收敛与 `@mon-boss` 5F 三阶段首领补齐终局拉锯。**
+**结论：这一版（`aa30f60` / `main @ 3a695ef`）比上一版基线（`65bc6e7` / `main @ cdac3cb`）在画面层次、丝滑帧率、中后期 Boss 战压迫感、5F 禁逃规则落地与据点成长清晰度上「整体明显更好玩」，但难度曲线同步变得更硬核（`M4` 胜率由 `6/10 → 3/10`、`M1A` 首夜止步 2F），其中 3F `f3_abyss`（`seed=19` 携 12 件遗物、满编血线 `[80,83,63]` 仍 4 回合团灭）与 2F 精锐 `seal_rime + echo_string` 墙偏陡，且 11–21 件遗物齐开 5+ 条共鸣时 `.nc-synergy-strip` 右缘第 5 枚徽章略被横向裁切。**
 
-- **明显更好玩的硬证据（来自默认 11 模式据点整夜实玩 `M1A` + 10 种子基准 `M4`）**：
-  1. **裸 `/` 即享完整 11 模式，每层探索抉择显著变厚**：无需任何 URL 参数，玩家在每一层都会同时面对血契古坛（扣全队 20% 血换永久加成还是暂离保命）、裂墙暗室（观察裂隙、主动撞破领密藏，同时靠反剧透 `暗室 1` 芯片实时反馈）、精锐试炼坛、秘匣宝库、机关与 4F 蚀潮暗渠；`M1A` 两局据点长夜共触发 `10` 座宝库、`4` 座血契古坛、`3` 座精锐试炼、破壁领取 **`8/8` 处暗室**，`M4` 10 种子共破壁领取 **`20/22` 处暗室**、`14` 座血契古坛、`9` 座精锐试炼，前两层真正会翻车（`seed=42/314/999` 分别在 1F–2F 战败，`M4` 胜率 `6/10` 而非白给 100%）。
-  2. **3F 多阶段首领 1 阶结契锁（`cdac3cb`）堵住了「一阶段秒收逃课」**：实机全面检验 `f3_abyss`（`seed=101` 3t 胜）、`f3_kiln`（`seed=1/7/77` + `M1A R2` 2–5t 胜）、`f3_fume`（`seed=19` 11t 胜 / `seed=512` 10t / `seed=2025` **19t 苦战二阶段结契** / `M1A R1` 4t 二阶段结契），三尊 3F 镇守在 1 阶均严格锁定结契（条件芯片显示未满足），必须先打入 2 阶再结契或击杀，首领战节奏明显更像真 Boss 战。
-  3. **据点长夜循环爽感提升显著**：`M1A` Run 1 单夜通关即将兽谱从 `0 → 17/72`（共鸣 `+2.4%`），一口气解锁 **11 项**新首发/开局遗物/难度；Run 2 换阵 `碑印兽 + 夜巡竹灯` 出征并在 1F 第 6 步历经整页 F5 零漂移续关，通宵后再升至 `21/72`（累计 **13 项**解锁，战败局如 `seed=42` 结算页亦明确预告 `下一局你会强在哪 · 永久继承` 与下一解锁进度，负反馈显著收敛）。
-- **比上一版更突出的短板（如实列明）**：
-  1. **中后期遗物/共鸣饱和进一步加剧**：默认开启暗室与血契古坛后，所有 8 局通关局（`M1A` 2 局 + `M4` 6 局）遗物数飙至 **`14–23` 件**（`M1A R1=20 / R2=23`，`M4` 通关均值 `19.2` 件），`7–8` 项共鸣全开，**凡真正抵达 5F 首领的默认 11 模式对局（`8/8` 局，含 `?legacy=1` 为 `9/9`）均在 `2–4` 回合内速融首领、`0` 局败于 5F 首领**（唯一死于 5F 的 `seed=2025` 系携 `10` 件遗物在入首领前折于 5F 精锐试炼 `elite_trial_f5_0`，8 回合败）。`@mon-content` 已解锁 `relic_obsidian_jade` 测试依赖并正推进通配遗物收敛至 `1–2` 标签，`@mon-boss` 下一棒亦将推进 5F 三阶段首领 `f5_warden_brazier`。
-  2. **3F 首领第 1 回合视觉微瑕仍在 `cdac3cb` 主线复现**：亲眼审阅 `65bc6e7` 三张 3F 首领首回合实拍（`seed101` `f3_abyss` / `seed7` `f3_kiln` / `seed512` `f3_fume`），入场横幅底边仍略压 `◎ 攻击目标` 锁定牌上缘——`@mon-boss` 已在 `dev-boss @ 83d487c` 上移 `18px` 修复，待 `@mon-core` 合入主线后即刻复验闭环。
+- **明显更好玩的硬证据（来自 `aa30f60` 据点整夜实玩 `M1A` + 10 种子 `M4` + 亲眼审图 `V1–V4`）**：
+  1. **60Hz 丝滑度与冷启提速跨越一个量级（`@mon-fx` R8–R11）**：17 局 60Hz `19,560` 帧中 **`>20ms` 仅 `18` 帧（`0.09%`，较 `65bc6e7` 的 `0.38%` 再降 76%）**；全部 **`134/134` 场入战动画 `maxBe = 16.8ms`（0 帧超 20ms，上版为 `33.4ms`）**；全部 **`14/14` 组走路探针 `911` 帧 `>20ms = 0 / max = 16.8ms`**；冷启 `bootMaxFrameMs` 由 `283–416.7ms` 压至 **`166.7–266.6ms`**；`seed=2025` 携 21 件遗物通 5 层全程 `2,673` 帧 **`0` 帧超 20ms**！
+  2. **1F–5F 视觉辨识度与战斗反馈脱胎换骨（`@mon-world` C74–87 + `@mon-fx` R11 + `@mon-ui` R60）**：1F 残灯外庭新增凹龛灯拱墙帽（实拍 [seed2025-normal-run1-explore-start.png](../tools/playtest/screens/seed2025-normal-run1-explore-start.png)）、4F 蚀渊暗渠铁栅水道与全队晋阶光柱（[seed2025-normal-run1-floor-4.png](../tools/playtest/screens/seed2025-normal-run1-floor-4.png)）、5F 幽鸣钟廊铜铃同心纹地砖（[seed512-normal-run1-floor-5.png](../tools/playtest/screens/seed512-normal-run1-floor-5.png)）；3F 三尊镇守入场横幅上移 `18px` 后 **彻底清零对 `◎ 攻击目标` 的遮压**；R60-A 让 `1280×720` 下 `11–20` 件遗物完整收纳在暗色细滚条栏内不再右溢下裁，并新增可点 `[I] 详解` 入口；战中切阵拥有指向性双弧轨迹与双声部五行切阵音；非首领追击怪新增 `leashRadius` 与对称 LOS 绕墙脱战，探索喘息感更自然。
+  3. **3F 与 5F 首领告别「2 回合速融」，真正打出策略拉锯（`@mon-boss` R5/R6 + `@mon-content` 5F 禁逃）**：`M4` 3 局通关局中，3F 首领全为 `7–11` 回合真刀真枪对决（`seed=1` `f3_kiln` 11t 结契、`seed=512` `f3_kiln` 10t 结契、`seed=2025` `f3_fume` 7t 胜），5F 首领也拉长至 **`5–8` 回合**（`seed=512` 5F `corrode_abyss` 8t 结契、`seed=1/2025` 5F `seal_edict` 5t 胜，不再是上版的 `2–3` 回合瞬秒）；同时 5F 13 组 `allowEvade: false` 遭遇经 R60-C 端到端禁用撤退按钮并播报轻语，终局压迫感更扎实。
+  4. **据点与结算成长预期更透明（`@mon-ui` R60-C + `@mon-core` R45/R47）**：即便 `M1A` 首夜止步 2F（`seed=20261128` 胜 7 战、新入谱 2 只），结算卡直接把「首发首次入谱 3 种（`+0.4%`）+ 野生新契 2 种（`+0.3%`）= `0 → 5/72`」写得明明白白并立刻解锁新首发 `碑印兽`，回据点 `720p` 9 枚开局遗物芯片零裁切，第二夜顺手再解锁 `夜巡竹灯`。
+- **比上一版更需要盯紧的短板（如实列明，零粉饰）**：
+  1. **3F `f3_abyss` 与 2F `seal_rime+echo_string` 难度墙偏陡**：即便 Boss R6 已将 `f3_abyss` 二阶盾自 `96 → 88`、蓄力盾降至 `32`，`M4 seed=19` 携 `12` 件遗物、进战血线 `[80,83,63]` 仍在 **4 回合**被 `f3_abyss` 击穿；`seed=7` 携 `13` 件遗物 `[88,67,111]` 亦在 8 回合败于 R6 硬化后的 `f3_kiln`（`defDelta=+24`）；同时 `M1A R1` 与 `M4 seed=101` 均在 2F 折于同一组精锐 `seal_rime + echo_string`（均苦战 9 回合阵亡）。
+  2. **`1280×720` 多共鸣条右缘轻微裁切 & 两处小 UI 尾项**：亲眼审图确认 `seed512`（13–16 遗物）/ `seed19`（12 遗物）/ `seed2025`（11 遗物）触发 `>= 5` 条共鸣时，`.nc-synergy-strip` 第 5 枚徽章右缘被水平滚区截断（待 `@mon-content` `R36-Fix-1` 收敛遗物标签至 `1–2` 项后天然缓解，亦建议 `@mon-ui` 评估换行或溢出渐变）；此外 `seed19` 后排 `锈蚀兽` 铭牌与头顶双写 `[J]/[K] 越排满`（铭牌末字「伤」截断）及结算卡 3 `3\n种）` 孤字折行待 `@mon-ui` R61-B 收口。
+  3. **极少数长局/冷启边界偶发抖动**：`M4 seed=512`（`2,987` 帧、20 遗物长局）首跑在干净口径下出现 `1` 帧 `50.1ms` / `1` 次 `51ms` LongTask（隔离复跑 `V2` 同种子 `2,894` 帧 `max=33.4ms, >50ms=0, lt=0`）；`M5-GPU` 24Hz 首跑冷 `walkBurst` 出现 `1` 帧 `679.1ms`（`LongTasks=0`，纯 GPU 线程冷编译抖动），二次复测即全绿 `ok=true`（`walkBurst max=43.0ms`，全战 `max=43.3ms`，`>50ms=0`）。
 
 ### 1.1 上一版基线 vs 当前单 SHA 核心变化对照
 
-| 维度 | 上一版基线（`af54673` / `main @ 9174df1`） | 当前单 SHA（`65bc6e7` / `main @ cdac3cb`） | 变化结论 |
+| 维度 | 上一版基线（`65bc6e7` / `main @ cdac3cb`） | 当前单 SHA（`aa30f60` / `main @ 3a695ef`） | 变化结论 |
 |---|---|---|---|
-| **浏览器裸 `/` 默认玩法** | 默认 9 模式（需手动加 `?altar=1&secretRoom=1`） | **默认 11 模式**（血契古坛 + 可破墙暗室开箱即玩；`?legacy=1` 保留净版回退） | 探索密度、风险抉择与据点收获显著增强 |
-| **3F 首领机制与公平性** | 1 阶无结契锁（可跳过 2 阶） | **`b464453` 1 阶结契锁 + 3F 非血牛校准**（全 3 尊 3F 镇守实机通过，0 不同步） | Boss 战机制完整性跃升 |
-| **自动化门禁规模** | `211` 文件 / `2,375` 用例 PASS（`vite build 451ms`） | **`214` 文件 / `2,408` 用例 PASS**（`tsc=0`, `vite build 907ms`, `parity 947/947 + 7/7 ZERO-DIFF`, `tests/regression/` `14/14` `136/136`） | **+3 文件 / +33 用例**（含 Audit R9 + `4b` 破僵守卫） |
-| **据点长夜战役（2 连夜）** | 默认 9 模式 `2/2` 胜（R1 `19` / R2 `12` 遗物，兽谱 `0→9→18/72`，11 解锁） | **默认 11 模式 `2/2` 胜**（R1 `20` 遗物 `5/5` 暗室 / R2 `23` 遗物 `3/3` 暗室，兽谱 `0→17→21/72`，**13 解锁**，双 F5 零漂移） | 长夜驱动感更强，但 R2 `23` 遗物饱和更突出 |
-| **10 种子默认 11 基准（M4）** | 上版未跑 10 种子默认 11（仅 3 种子 `--secret-room`） | **`6/10` 胜（`1/7/19/77/101/512` 胜，`42/314/999/2025` 败）**，破壁领 `20/22` 暗室，全 3 尊 3F 镇守实机齐测，`0` 超步死循环 | 覆盖面大幅扩展；`65bc6e7` 根治 `seed=101` 313 回合死锁 |
-| **60Hz 干净基线（`shots=OFF`）** | `10` 局 `28,366` 帧 `>20ms=39 (0.14%) / >50ms=0 / lt=0`（含 1 次首跑 `50.1ms` 重跑） | **`17` 局首次一次全过 `41,508` 帧** `>20ms=156 (0.38%) / >33ms=95 (0.23%) / >50ms=0 / lt=0 / p99=16.8ms / max<=50.0ms`（另 `14` 组 `walkBurst` `922` 帧 `>20ms=0 / lt=0`） | 更大样本下仍维持 **0 >50ms / 0 LongTasks / 0 报错 / 0 失步** |
+| **全仓自动化门禁** | `214` 文件 / `2,408` 用例 PASS（`vite build 907ms`） | **`244` 文件 / `2,697` 用例 PASS**（`tsc=0`, `vite build 490ms`, `parity 675/675 + 7/7 ZERO-DIFF`, `tests/regression/` `14/14` `144/144`） | **+30 文件 / +289 用例**，构建提速 **46%** |
+| **60Hz 帧率平稳度（17 局）** | `41,508` 帧，`>20ms = 156 (0.38%)`，`>50ms = 0`，`beMax = 33.4ms` | **`19,560` 帧，`>20ms = 18 (0.09%)`，`beMax = 16.8ms`（134/134 零超 20ms）**，`>50ms = 1`（`50.1ms`）`lt = 1`（`51ms`） | **`>20ms` 占比直降 76%，入战 100% 满帧 16.8ms** |
+| **60Hz `walkBurst`（14 组）** | `922` 帧，`max=16.8ms / >20ms=0 / lt=0` | **`911` 帧，`max=16.8ms / >20ms=0 / >50ms=0 / lt=0 / zeroMove=0 / rebuilds=0`** | 持续零掉帧、零整表重建 |
+| **`--gpu` 24Hz `[LOW-HZ]`** | `423–552ms` 冷 `walkBurst` / `127ms` 战斗尖峰（Fail） | 首跑 1 帧冷编译 `679.1ms`（`lt=0`），**复测 `ok=true` 全绿：`walkBurst max=43.0ms` / 全战 `max=43.3ms` / `beMax=43.1ms` / `lt=0`** | 硬件合成路径性能彻底脱胎换骨 |
+| **据点长夜战役（M1A 2 局）** | R1/R2 双 5F 通关（`20/23` 遗物，5F 首领 `2–3t`） | R1 止步 2F（`7` 胜 `3` 遗物，兽谱 `0→5/72`，解锁 `碑印兽`）→ 据点换阵 F5 留存 → R2 1F 局中 F5 续关止步 1F（兽谱 `5→7/72`，解锁 `夜巡竹灯`） | 首夜即便战败也有清晰正反馈与实打实解锁，难度曲线更硬核 |
+| **10 种子默认 11 基准（M4）** | `6/10` 胜（5F 首领全 `2–4t` 速融） | **`3/10` 胜**（`1/512/2025` 通关，`7/19` 折于 3F 首领，`42/101/314` 折于 2F，`77/999` 折于 1F）；3F 首领 `4–11t`、5F 首领 `5–8t` | 终局告别 2t 速融，但 3F `f3_abyss` 4t 灭团偏陡 |
 
-### 1.2 亲眼审图确认的视觉实况（`65bc6e7` 实拍）
+### 1.2 亲眼审图确认的视觉实况（`aa30f60` 实拍）
 
-1. **归灯据点与永久继承正反馈**：[campaign-basecamp-initial.png](../tools/playtest/screens/campaign-basecamp-initial.png) 展示 Run 1 凯旋后 `兽谱 17/72 · 下局全员 +2.4%`、11 项新解锁及 `裂檐铜铎 (17/20)` 等清晰解锁进度；[seed42-normal-run1-final.png](../tools/playtest/screens/seed42-normal-run1-final.png) 展示战败结算页 `下一局你会强在哪 · 永久继承`（`+1%`、`距解锁新首发「锈蚀兽」还差 1 种蚀渊族入谱`）与高对比度 `[B] 返回据点 · 整备选阵` 主按钮。
-2. **默认 11 模式核心交互齐备**：[campaign-run2-secret-room-revealed.png](../tools/playtest/screens/campaign-run2-secret-room-revealed.png) 实拍 1F 裂壁坍开（`#77 石壁裂隙坍开 · 发现隐秘暗室!` + 翡翠色 `暗室 1` 芯片）；[campaign-run2-altar.png](../tools/playtest/screens/campaign-run2-altar.png) 实拍 1F `命脉血契`（精确逐兽扣血预览 `53→37 / 81→65 / 70→54`）；[campaign-run2-elite-trial.png](../tools/playtest/screens/campaign-run2-elite-trial.png) 实拍 `8a0b17f` 正名文案（`残薪试炼` / `高契灵印`）。
-3. **4F 蚀渊暗渠与沉降锁水渠**：[seed7-normal-run1-tide-surge.png](../tools/playtest/screens/seed7-normal-run1-tide-surge.png) 实拍 `蚀潮·涌` 涌漫瞬间（`#548 蚀潮涌漫 · 龛烬兽受蚀 -6 气血`）、沉降铁栅水渠与 4 项 `极鸣` 共鸣条，层次清晰无文字截断。
-4. **3F 三尊镇守齐装与已追踪 `[P2]` 微瑕**：[seed101-normal-run1-boss-battle.png](../tools/playtest/screens/seed101-normal-run1-boss-battle.png)（3F-1 `f3_abyss`）、[seed7-normal-run1-boss-battle.png](../tools/playtest/screens/seed7-normal-run1-boss-battle.png)（3F-2 `f3_kiln`）、[seed512-normal-run1-boss-battle.png](../tools/playtest/screens/seed512-normal-run1-boss-battle.png)（3F-3 `f3_fume`）均清晰呈现 `I / II` 阶段牌、`50%` 转阶刻度线与 `镇守破盾` 教练提示；三图均确认 `cdac3cb` 上首回合入场副标题条底边仍略压 `◎ 攻击目标` 上缘（`@mon-boss @ 83d487c` 已修复待合主线）。
+1. **归灯据点与首夜战败正反馈**：[campaign-run1-settlement.png](../tools/playtest/screens/campaign-run1-settlement.png) 实拍 R60-C 首发基线明细（`已结契 0/72 → 5/72 (+5, 含首发首次入谱 3 种)`、`+0.4%` + `+0.3%` 拆分与 `解锁据点新内容：碑印兽`）；[campaign-basecamp-configured.png](../tools/playtest/screens/campaign-basecamp-configured.png) 实拍 `1280×720` 据点 9 枚开局遗物芯片零裁切、`◇` 锁定态无 emoji 乱码与 `碑印兽` 换阵就绪。
+2. **五层地形辨识度与精锐试炼弹窗**：[seed2025-normal-run1-explore-start.png](../tools/playtest/screens/seed2025-normal-run1-explore-start.png) 实拍 1F 残灯外庭新增凹龛灯拱墙帽与 R58 单行 4 芯片小地图；[seed2025-normal-run1-floor-4.png](../tools/playtest/screens/seed2025-normal-run1-floor-4.png) 实拍 4F 蚀渊暗渠铁栅水渠与 `全队晋阶 · Lv.4` 粒子柱；[seed512-normal-run1-floor-5.png](../tools/playtest/screens/seed512-normal-run1-floor-5.png) 实拍 5F 幽鸣钟廊同心铜铃地砖与 16 件遗物细滚条收纳；[seed19-normal-run1-elite-trial.png](../tools/playtest/screens/seed19-normal-run1-elite-trial.png) 实拍 R60 精锐试炼双卡像素平齐与统一 `30px` 快捷键底栏。
+3. **3F 三尊镇守与 `1280×720` 多遗物战斗 HUD**：[seed512-normal-run1-boss-battle.png](../tools/playtest/screens/seed512-normal-run1-boss-battle.png)（`f3_kiln` + 13 遗物）、[seed19-normal-run1-boss-battle.png](../tools/playtest/screens/seed19-normal-run1-boss-battle.png)（`f3_abyss` + 12 遗物）、[seed2025-normal-run1-boss-battle.png](../tools/playtest/screens/seed2025-normal-run1-boss-battle.png)（`f3_fume` + 11 遗物）三图均证实 **Boss 入场横幅与 `◎ 攻击目标` / `◎ 结契 / 主选` 完全零遮挡**、新增 `[I] 详解` 按钮清晰无重叠、11–13 遗物面板无右溢下裁；同时如实记下 5+ 共鸣时 `.nc-synergy-strip` 第 5 徽章右缘截断与后排 `锈蚀兽` `[J]/[K] 越排满` 双写微瑕。
+4. **5F 凯旋结算实证**：[seed512-normal-run1-final.png](../tools/playtest/screens/seed512-normal-run1-final.png)（18 战 20 遗物 16/22 结契 `+2.6%` 共鸣，一次性解锁 11 项据点内容）与 [seed2025-normal-run1-final.png](../tools/playtest/screens/seed2025-normal-run1-final.png) 实拍无遮挡、无报错。
 
 ---
 
-## 2. 自动化门禁与改前挂 / 改后过实证（`65bc6e7`）
+## 2. 自动化门禁与改前挂 / 改后过实证（`aa30f60`）
 
-### 2.1 当前单 SHA `65bc6e7` 四道全量门禁
+### 2.1 当前单 SHA `aa30f60` 四道全量门禁
 
 | 门禁 | 执行命令 | 实测结果 |
 |---|---|---|
 | TypeScript | `npx tsc --noEmit` | **0 errors** |
-| 生产构建 | `npm run build` | **PASS**（`907ms`，`dist/assets/index-lrd5Di5M.js` `3,126.16 kB`） |
-| 逐帧锁步校验 | `npm run parity -- --strict` | **EXIT 0**（Part 1 `947/947 PASS` `db8bf8c83057b3e2` + Part 2 `7/7 ZERO-DIFF` `253a4a01b3122e4e`） |
-| 全仓单元测试 | `npx vitest run --maxWorkers=2`（+ 跨组超时复核） | **全量 `213/214` 文件 `2,407/2,408` PASS**（`571.85s`）+ 唯一失败为跨组 `tests/dungeon-themes.test.ts:2973` CPU 竞争 `5,000ms` 默认超时（`5,579ms`），单跑 `--testTimeout=15000` **`34/34 PASS`**（实际耗时 `4,174ms`），逻辑全仓 **`214/214` 文件 `2,408/2,408` PASS**；QA 回归集 `tests/regression/` `14/14` 文件 `136/136` PASS |
-| 独立红队审查 | Audit R9（9 项真问题 + 主动拦下 `#10`）→ `e3cf1b42` R2 `APPROVE (0/0/0)` 落库 `d92e1ca`；`65bc6e7` `4b` 破僵修复经 `6c854d34` R1 检出 4 项真问题（3 P1 + 1 P2）全修后获 R2 **`VERDICT: APPROVE (0/0/0)`** | 无任何未修留债代码 |
+| 生产构建 | `npm run build` | **PASS**（`490ms`，`dist/assets/index-C28SCdRS.css` `187.79 kB` / `index-CuDR94rm.js` `3,228.16 kB`） |
+| 逐帧锁步校验 | `npm run parity -- --strict` | **EXIT 0**（Part 1 `675/675 PASS` `b778c72b37482dad` + Part 2 `7/7 ZERO-DIFF` `253a4a01b3122e4e`） |
+| 全仓单元测试 | `npx vitest run --maxWorkers=2` | **`244/244` 文件 `2,697/2,697` PASS**（`423.26s`，0 失败 / 0 超时；QA 回归集 `tests/regression/` `14/14` 文件 `144/144` PASS） |
+| 独立红队审查 | Post-`c156017` 4 类严审 `38bb58cc`（10 QA + 2 UI 缺陷）→ R2 复审新增 `R2-1/R2-2` → 快速只读复审 `3bd6298a VERDICT: APPROVE (0/0/0)` 落库 `8f10994`；合入 `main @ 3a695ef` + R60-C/R36-Fix-1 对齐经 `9d705d8f VERDICT: APPROVE (0/0/0)` 落库 `aa30f60` | 全部 QA 自责代码缺陷清零，仅余本次文档与截图提交本身 |
 
-### 2.2 改前挂 / 改后过实证（近期最大 QA 提交 `a8d3228` + 最新修复 `65bc6e7`）
+### 2.2 改前挂 / 改后过实证（近期最大提交 `a8d3228` + 本轮严审闭环 `8f10994`）
 
-- **近期最大非合并 QA 代码提交 `a8d3228`（7 文件 `+1,395/-35`，Audit R8 `#1–#3`）隔离 worktree 实证**：
-  - 改前（`a8d3228~1 = 2333682` 代码 + `a8d3228` 两份回归测试）：**`BEFORE_EXIT=1`** — **`5 failed | 5 passed (10)`**（`2.49s`），5 项失败精准命中 `getPerfPauseState` 未定义、`floorTelemetrySecretRoomCount` 缺失、`decideExploreAction` 未探查暗室及 CLI `--secret-room` 缺失；
+- **近期最大非合并 QA 代码提交 `a8d3228`（7 文件 `+1,395/-35`）隔离 worktree 实证**：
+  - 改前（`a8d3228~1 = 2333682` 代码 + `a8d3228` 两份回归测试）：**`BEFORE_EXIT=1`** — **`5 failed | 5 passed (10)`**（`2.49s`）；
   - 改后（`a8d3228` 全量代码 + 测试）：**`AFTER_EXIT=0`** — **`2/2` 文件 `10/10 PASS`**（`1.48s`）。
-- **最新破僵提交 `65bc6e7`（2 文件 `+377/-10`）先红后绿实证**：
-  - 改前（在 `d92e1ca` 放入 `seed=101` 回归测试与 Red-Team R1 4b 振荡守卫 Test #12）：**`RED_EXIT=1`** — `seed=101` 第 4 层第 15 战撞上 `313` 回合 `max_steps=900` 失败；R1 修复前 Test #12 在 `corrode_moss -> ember_pine -> corrode_moss` 护盾翻转振荡反例精准报 `AssertionError: expected 'switch_stalemate_breaker_to_slot_1' not to be 'switch_stalemate_breaker_to_slot_1'`；
-  - 改后（`65bc6e7` 全量修复）：**`GREEN_EXIT=0`** — `closed-bugs-r10` `12/12 PASS`（`1.09s`）+ `playtest-bot-integrity` `55/55 PASS`（`#20` 零回归）+ 实机 `M4 seed=101` 60Hz `5/5F` 通关（`maxTurns=22`）。
+- **本轮 4 类严审修复提交 `8f10994`（7 文件 `+993/-245`，覆盖 `QA-1..7, QA-9` + `R2-1/R2-2`）先红后绿实证**：
+  - 改前：新增 `QA-1/QA-2/QA-3` 复现测试 `3/3 FAIL`，`QA-4/QA-7/QA-9` 复现测试 `3/3 FAIL`，R2 新增 `R2-1/R2-2`（`ember_chain + relic_ember_cord` 返回 `-1`、`corrode_bronze + relic_wither_staff` 误选 `0`）精确 `FAIL`（`AssertionError: expected -1 to be +0`）；
+  - 改后：`tests/regression/` `14/14` 文件 `144/144` PASS，全仓 `235/235`（`8f10994`）→ 合入 `main @ 3a695ef` 后 `244/244` 文件 `2,697/2,697` PASS（`aa30f60`）。
 
 ---
 
-## 3. 真机试玩矩阵总览（全量单 SHA `git=65bc6e7`，首次执行 0 重跑）
+## 3. 真机试玩矩阵总览（全量单 SHA `git=aa30f60`）
 
-全部 4 组干净 60Hz 性能矩阵（严格 `screenshotsEnabled=false`，`gitSha=65bc6e7`）在 `16788` 端口单进程串行跑完且**全部首跑一次通过（`4/4 EXIT=0`，`0` 重跑）**，与 5 组隔离视觉采图（`V1–V5`，**`5/5 EXIT=0`**）严格解耦：
+全部 4 组干净 60Hz 性能矩阵（严格 `screenshotsEnabled=false`，`gitSha=aa30f60`）在 `16788` 端口单进程串行跑完，与 4 组隔离视觉采图（`V1–V4`，**`4/4 EXIT=0`**）及 `--gpu` 24Hz 排查（`M5-GPU`）严格解耦：
 
-| 矩阵 | 命令（`node --import ./tools/balance/ts-loader.mjs tools/playtest/run.ts ... --port=16788 --json`） | 渲染与实测 Hz | 模式与截图口径 | 结果 | 关键指标（0 报错 / 0 失步 / 0 LongTasks） |
+| 矩阵 | 命令（`node --import ./tools/balance/ts-loader.mjs tools/playtest/run.ts ... --port=16788 --json`） | 渲染与实测 Hz | 模式与截图口径 | 结果 | 关键指标（0 报错 / 0 失步） |
 |---|---|---|---|---|---|
-| **M1A** | `--campaign` | `software-60hz` (`60Hz`) | 默认 11 模式 / `shots=OFF` | **PASS**（首跑） | 双 5/5F 凯旋（R1 `21/21` 胜 `20` 遗物 `5/5` 暗室 `3,946f max=49.9ms`；据点换阵+选遗物 F5 100% 留存；R2 含 1F 局中 F5 `21/22` 胜 `23` 遗物 `3/3` 暗室 `3,767f max=50.0ms`；兽谱 `0→17→21/72`，13 解锁） |
-| **M2** | `--seed=42 --motion=both --verify-determinism` | `software-60hz` (`60Hz`) | 默认 11 模式 / `shots=OFF` | **PASS**（首跑） | **4/4 确定性 100% 同哈希**（`467a8d981f5e65dbe5e9bbf7bf6a98fb`, `dom=bf9211aa`, `gameover@2F seal_mirror`），`4,181f` + `3` `walkBurst` `193f`，全 `>50ms=0 / lt=0` |
-| **M3** | `--seed=42 --legacy` | `software-60hz` (`60Hz`) | `?legacy=1` 兼容基线 / `shots=OFF` | **PASS**（首跑） | 5/5F 凯旋（`12/12` 胜 `10` 遗物，3F `f3_fume` 12t，5F `corrode_abyss+fume` 2t），`2,247f` + `1` `walkBurst` `63f`，`max=33.4ms >50ms=0 lt=0` |
-| **M4** | `--seeds=1,7,19,42,77,101,314,512,999,2025` | `software-60hz` (`60Hz`) | 默认 11 模式 10 种子 / `shots=OFF` | **PASS**（首跑） | **`6/10` 胜**（`1/7/19/77/101/512` 胜，`42/314/999/2025` 败），破壁领 `20/22` 暗室，齐测全 3 尊 3F 镇守；`27,367f` + `10` `walkBurst` `666f`，全 `>50ms=0 / lt=0 / p99=16.8ms` |
-| **V1–V5** | 隔离采图（`--campaign` / `seed=101` / `seed=7` / `seed=512` / `seed=42`） | `software-60hz` (`60Hz`) | 默认 11 模式 / `V1-R2 & V2–V5: shots=ON`；`V1-R1: 局中 shots=OFF`（落盘 32 图） | **PASS（5/5）** | 全 5 组 `EXIT=0`、`0` 报错/`0` 失步/`>50ms=0`/`lt=0`；**6/6 局终局哈希与 `M1A / M4` 干净基线 100% 比特一致** |
+| **M1A** | `--campaign` | `software-60hz` (`60Hz`) | 默认 11 模式 / `shots=OFF` | **PASS**（首跑） | R1 止步 2F（`7` 胜 `3` 遗物，兽谱 `0→5/72` 解锁 `碑印兽`，`1,072f max=33.4ms`）；据点换阵+F5 100% 留存；R2 含 1F 局中 F5 止步 1F（兽谱 `5→7/72` 解锁 `夜巡竹灯`，`299f max=16.8ms`）；全 `>50ms=0 / lt=0` |
+| **M2** | `--seed=42 --motion=both --verify-determinism` | `software-60hz` (`60Hz`) | 默认 11 模式 / `shots=OFF` | **PASS**（首跑） | **4/4 确定性 100% 同哈希**（`5f55342766f8e9559ebf7e59b3c28e60`, `dom=1244dcfa`, `gameover@2F ember_forge`），`2,251f` + `3` `walkBurst` `189f`，全 `>50ms=0 / lt=0 / beMax=16.8ms` |
+| **M3** | `--seed=42 --legacy` | `software-60hz` (`60Hz`) | `?legacy=1` 兼容基线 / `shots=OFF` | **PASS**（首跑） | 推至 5F（`14` 战 `10` 遗物，3F `f3_fume` 8t 胜、5F `corrode_fume+corrode_abyss` 3t 胜后折于 `enc-5-4`），`1,962f` + `1` `walkBurst` `65f`，**`max=16.8ms >20ms=0 >50ms=0 lt=0`** |
+| **M4** | `--seeds=1,7,19,42,77,101,314,512,999,2025` | `software-60hz` (`60Hz`) | 默认 11 模式 10 种子 / `shots=OFF` | **FAIL（仅 1 帧 `50.1ms`）** | **`3/10` 胜**（`1/512/2025` 通关 5F，`7/19` 折于 3F 首领，`42/101/314` 折于 2F，`77/999` 折于 1F）；`13,976f` + `10` `walkBurst` `657f`，**`0` 报错 / `0` 失步 / `93/93` 入战 `beMax=16.8ms`**；仅 `seed=512` 出现 1 帧边界 `50.1ms` / `51ms` LongTask（余 9 种子全 `>50ms=0 / lt=0`） |
+| **V1–V4** | 隔离采图（`--campaign` / `seed=512` / `seed=19` / `seed=2025`） | `software-60hz` (`60Hz`) | 默认 11 模式 / `V1-R2 & V2–V4: shots=ON`；`V1-R1: 局中 shots=OFF`（精选落盘 32 图） | **PASS（4/4）** | 全 4 组 `EXIT=0`、`0` 报错/`0` 失步/`>50ms=0`/`lt=0`；**5/5 局终局哈希与 `M1A / M4` 干净基线 100% 比特一致**（含 `V2 seed=512` `2,894f max=33.4ms >50ms=0 lt=0`） |
 
 ---
 
-## 4. 据点开始完整一整夜战役实录（Matrix 1A，`65bc6e7` 裸 `/` 默认 11 模式 60Hz `shots=OFF`）
+## 4. 据点开始完整一整夜战役实录（Matrix 1A，`aa30f60` 裸 `/` 默认 11 模式 60Hz `shots=OFF`）
 
 1. **第一夜（`seed=20261128`）**：
-   - 裸 `/` 默认 11 模式零档出征，全 5 层行走 `665` 步、`21/21` 全胜、结契 `14/26`、开宝库 `5` 座、献祭血契古坛 `2` 座、通关精锐试炼 `3` 座、**破壁领取 `5/5` 处暗室**、拾取 **`20` 件遗物**（峰值 **`8/8` 共鸣全满**）；3F 镇守 `corrode_fume+corrode_thorn`（`f3_fume`）4 回合入二阶后成功结契 `corrode_fume`，5F 终局首领 `seal_edict+ember_brazier` 2 回合击破。
-   - 结算页（`victory`）兽谱 **`0 → 17/72`**，一口气解锁 **11 项**局外内容（`starter_seal_stele`、`relic_start_night_lantern`、`starter_corrode_rust`、`starter_echo_well`、`starter_seal_vermilion`、`starter_ember_shrine`、`relic_start_vermilion_cord`、`difficulty_ashen`、`difficulty_abyssal`、`relic_start_bronze_ruler`、`starter_corrode_abyss`）。
-   - 性能：`3,946` 帧，`median=16.7ms / p95=16.8ms / p99=16.8ms / max=49.9ms / >20ms=16 / >33ms=11 / >50ms=0 / LongTasks=0 / beCold=16.8ms / beSteady=33.4ms`，`hash=aad1cf8baa9246dec42cdd5e798014a8`，`dom=b1e5c0b6`。
+   - 裸 `/` 默认 11 模式零档出征，全 2 层行走 `167` 步、共历 `8` 战（胜 `7` 战、结契 `2/6` 收入 `seal_ink` 与 `ember_chain`）、开宝库 `1` 座、通关 1F 精锐试炼 `elite_trial_f1_0`（16 回合惨胜换血）、破壁领取 `1/1` 处暗室、拾取 `3` 件遗物（`relic_moss_tassel` / `relic_beacon_brazier` / `relic_bronze_cauldron`），最终在 2F 苦战 9 回合败于精锐 `enc-2-1`（`seal_rime + echo_string`）。
+   - 结算页（`gameover`：`止步第 2/5 层 · 败于「弦鸣兽」`）清晰呈现 R60-C 基线拆分：兽谱 **`0 → 5/72`**（含首发首次入谱 3 种 `+0.4%` + 野生新契 2 种 `+0.3%` = 共鸣 `+0.7%`），立刻解锁 **`starter_seal_stele`（碑印兽）** 并给出下局追寻建议（`第 1 层可遇「铜蚀兽」`）。
+   - 性能：`1,072` 帧，`median=16.7ms / p95=16.7ms / p99=16.8ms / max=33.4ms / >20ms=2 / >33ms=1 / >50ms=0 / bootMax=266.6ms / LongTasks=0 / beMax=16.8ms`，`hash=3a4ff34a99aaecf1bd358d507b5c0707`，`dom=c439956e`。
 2. **归灯据点整备 + F5 持久化验证**：
-   - 按 `[B]` 进据点，收获摘要完整展示 `上局归来（凯旋归夜）：第 5/5 层 · 胜 21 战 · 遗物 20 件 · 兽谱 0 → 17/72 · 共鸣 +2.4%`；锁定遗物芯片 `relic_echo_bell` 准确提示 `未解锁 · 裂檐铜铎：兽谱累计入谱 20 种夜兽（17/20）`；一键快换 `ember_candle → seal_stele` 并装备 `relic_night_lantern`；**整页 F5 刷新后**收获摘要、阵容、遗物、解锁徽章与空 `run.v1` 槽位 100% 精确留存。
+   - 按 `[B]` 进据点，收获摘要精确显示 `上局归来（夜行止步）：第 2/5 层 · 胜 7 战 · 遗物 3 件 · 兽谱 0 → 5/72 · 共鸣 +0.7%`；锁定难度 `ashen` 精确提示 `未解锁 · 灰烬深夜：兽谱累计入谱 12 种夜兽（5/12）`；一键快换 `ember_candle → seal_stele`；**整页 F5 刷新后**收获摘要、定制阵容、解锁徽章与空 `run.v1` 槽位 100% 留存。
 3. **第二夜（`seed=20261129`，含 1F 局中 F5 断点续关）**：
-   - 携定制阵容与 `夜巡竹灯` 出征，1F 第 6 步触发整页 F5（`expectedHash === savedHash === 3567d135a895c0d0e7012b471c425eec`，跳过据点直接无缝续关且 DOM 100% 同步），全 5 层行走 `586` 步、`21/22` 战、结契 `3/8`、宝库 `5`、血契古坛 `2`、**破壁领取 `3/3` 处暗室**、拾取 **`23` 件遗物**（`8/8` 共鸣全满）；3F `ember_kiln+seal_vermilion`（`f3_kiln`）5 回合胜，5F `corrode_fume+corrode_abyss` 3 回合胜。
-   - 结算页兽谱 **`17 → 21/72`**，再解锁 **2 项**内容（`relic_start_echo_bell`、`starter_seal_script`），全战役累计解锁 **13 项**。
-   - 性能：`3,767` 帧，`median=16.7ms / p95=16.7ms / p99=16.8ms / max=50.0ms / >20ms=9 / >33ms=7 / >50ms=0 / LongTasks=0 / beCold=33.4ms / beSteady=33.4ms`，`hash=9def68ad8102e1fd509eb5e994839d83`，`dom=67b03314`。
+   - 携定制阵容（`echo_eave` / `corrode_moss` / `seal_stele`）出征，1F 第 6 步触发整页 F5（`expectedHash === savedHash === ca1bb9757207511373fbe8c8eb693592`，跳过据点直接无缝续关且 DOM 100% 同步；前后段均 `median=16.7ms / max=16.8ms / lt=0`），1F 遭遇精锐 `corrode_rust+ember_candle` 撤退再战成功结契 `corrode_rust`，随后在 `enc-1-4`（`ember_chain+echo_clepsydra`）5 回合战败。
+   - 结算页兽谱 **`5 → 7/72`**，再解锁 **`relic_start_night_lantern`（夜巡竹灯）**，两夜累计推进兽谱至 `7/72`、解锁 2 项实用局外内容。
+   - 性能：`299` 帧，`median=16.7ms / p95=16.8ms / p99=16.8ms / max=16.8ms / >20ms=0 / >50ms=0 / bootMax=66.6ms / LongTasks=0 / beMax=16.8ms`，`hash=ea5043a3d86444a78f01e806feb2ed7a`，`dom=e5253016`。
 
 ---
 
@@ -93,91 +95,122 @@
 
 ### 5.1 全部 17 局干净 60Hz 逐局性能与哈希明细表（`shots=OFF`，0 遗漏帧）
 
-| 矩阵 / 标签 | 种子 | 动画 | 结果与层数 | 帧数 | `p99` | `max` | `>20ms` | `>33ms` | `>50ms` | `lt` | `beMax` | 终局状态哈希（32位） | DOM 摘要 |
-|---|---:|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---|---|
-| `M1A-R1` | `20261128` | `normal` | 胜 `5/5F` | `3,946` | `16.8` | `49.9` | `16` | `11` | `0` | `0` | `33.4` | `aad1cf8baa9246dec42cdd5e798014a8` | `b1e5c0b6` |
-| `M1A-R2` | `20261129` | `normal` | 胜 `5/5F` | `3,767` | `16.8` | `50.0` | `9` | `7` | `0` | `0` | `33.4` | `9def68ad8102e1fd509eb5e994839d83` | `67b03314` |
-| `M2-N1` | `42` | `normal` | 败 `@2F` | `1,104` | `16.8` | `33.4` | `3` | `3` | `0` | `0` | `16.8` | `467a8d981f5e65dbe5e9bbf7bf6a98fb` | `bf9211aa` |
-| `M2-N2` | `42` | `normal` | 败 `@2F` | `1,081` | `16.8` | `33.4` | `3` | `2` | `0` | `0` | `16.8` | `467a8d981f5e65dbe5e9bbf7bf6a98fb` | `bf9211aa` |
-| `M2-OS` | `42` | `os-reduced` | 败 `@2F` | `1,111` | `16.8` | `33.3` | `4` | `3` | `0` | `0` | `16.8` | `467a8d981f5e65dbe5e9bbf7bf6a98fb` | `bf9211aa` |
-| `M2-UI` | `42` | `ui-reduced` | 败 `@2F` | `885` | `16.8` | `33.5` | `6` | `4` | `0` | `0` | `33.3` | `467a8d981f5e65dbe5e9bbf7bf6a98fb` | `bf9211aa` |
-| `M3-Leg` | `42` | `normal` (`?legacy=1`) | 胜 `5/5F` | `2,247` | `16.8` | `33.4` | `12` | `4` | `0` | `0` | `33.4` | `dbe40d0e15140342dcd5b29769609dec` | `b2095d19` |
-| `M4-s1` | `1` | `normal` | 胜 `5/5F` | `3,366` | `16.8` | `33.4` | `12` | `8` | `0` | `0` | `33.4` | `ae5a7ce668f9352e51d4dc004c4fd275` | `735d0505` |
-| `M4-s7` | `7` | `normal` | 胜 `5/5F` | `5,261` | `16.8` | `33.4` | `15` | `10` | `0` | `0` | `33.3` | `26e0172cdad472d85b56e5bd80b847a9` | `922bb9a4` |
-| `M4-s19` | `19` | `normal` | 胜 `5/5F` | `4,124` | `16.8` | `50.0` | `20` | `14` | `0` | `0` | `16.8` | `41be11cea1a9203a3d7a5303c51be7c0` | `8b266ba2` |
-| `M4-s42` | `42` | `normal` | 败 `@2F` | `1,157` | `16.8` | `33.4` | `7` | `5` | `0` | `0` | `16.8` | `467a8d981f5e65dbe5e9bbf7bf6a98fb` | `bf9211aa` |
-| `M4-s77` | `77` | `normal` | 胜 `5/5F` | `3,024` | `16.8` | `33.4` | `9` | `3` | `0` | `0` | `16.8` | `54d5fff902f34e7e9b8d60c39af7b893` | `9d50257e` |
-| `M4-s101` | `101` | `normal` | 胜 `5/5F` | `3,633` | `16.8` | `50.0` | `7` | `5` | `0` | `0` | `16.8` | `96f1442270e93b78b57aa1c5fb8106c6` | `e5e77991` |
-| `M4-s314` | `314` | `normal` | 败 `@2F` | `420` | `16.8` | `33.3` | `2` | `0` | `0` | `0` | `16.8` | `0c2c467e79218fdee90c52d76beec04b` | `6c831500` |
-| `M4-s512` | `512` | `normal` | 胜 `5/5F` | `3,618` | `16.8` | `50.0` | `9` | `5` | `0` | `0` | `33.4` | `00c51576830572760aa4435654104022` | `7a1a129d` |
-| `M4-s999` | `999` | `normal` | 败 `@1F` | `267` | `16.8` | `33.3` | `1` | `1` | `0` | `0` | `16.8` | `57de60943600c2a712a1fb601962f56e` | `d82a6d69` |
-| `M4-s2025` | `2025` | `normal` | 败 `@5F` | `2,497` | `16.8` | `50.0` | `21` | `10` | `0` | `0` | `33.3` | `315c98497543d358e9fe5a823856b4fd` | `408c681e` |
-| **合计（17 局）** | — | 全部 `60Hz` | `9` 胜 / `8` 败 | **`41,508`** | **`16.8`** | **`<=50.0`** | **`156` (`0.38%`)** | **`95` (`0.23%`)** | **`0`** | **`0`** | **`<=33.4`** | 全 17 局 **`0` 报错 / `0` 失步** | — |
+| 矩阵 / 标签 | 种子 | 动画 | 结果与层数 | 帧数 | `p99` | `max` | `>20ms` | `>33ms` | `>50ms` | `lt` | `beMax` | `bootMax` | 终局状态哈希（32位） | DOM 摘要 |
+|---|---:|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|---|
+| `M1A-R1` | `20261128` | `normal` | 败 `@2F` | `1,072` | `16.8` | `33.4` | `2` | `1` | `0` | `0` | `16.8` | `266.6` | `3a4ff34a99aaecf1bd358d507b5c0707` | `c439956e` |
+| `M1A-R2` | `20261129` | `normal` | 败 `@1F` | `299` | `16.8` | `16.8` | `0` | `0` | `0` | `0` | `16.8` | `66.6` | `ea5043a3d86444a78f01e806feb2ed7a` | `e5253016` |
+| `M2-N1` | `42` | `normal` | 败 `@2F` | `615` | `16.8` | `33.4` | `1` | `1` | `0` | `0` | `16.8` | `200.0` | `5f55342766f8e9559ebf7e59b3c28e60` | `1244dcfa` |
+| `M2-N2` | `42` | `normal` | 败 `@2F` | `598` | `16.8` | `16.8` | `0` | `0` | `0` | `0` | `16.8` | `183.3` | `5f55342766f8e9559ebf7e59b3c28e60` | `1244dcfa` |
+| `M2-OS` | `42` | `os-reduced` | 败 `@2F` | `587` | `16.8` | `16.8` | `0` | `0` | `0` | `0` | `16.8` | `166.7` | `5f55342766f8e9559ebf7e59b3c28e60` | `1244dcfa` |
+| `M2-UI` | `42` | `ui-reduced` | 败 `@2F` | `451` | `16.8` | `33.4` | `1` | `1` | `0` | `0` | `16.8` | `183.3` | `5f55342766f8e9559ebf7e59b3c28e60` | `1244dcfa` |
+| `M3-Leg` | `42` | `normal` (`?legacy=1`) | 败 `@5F` | `1,962` | `16.8` | `16.8` | `0` | `0` | `0` | `0` | `16.8` | `183.3` | `eed0bc0f8f6f0ca7e5ab69ebb57a50e8` | `b2610865` |
+| `M4-s1` | `1` | `normal` | 胜 `5/5F` | `2,880` | `16.8` | `33.4` | `2` | `2` | `0` | `0` | `16.8` | `183.3` | `d17887173a3204a292f3630573733642` | `e79ef2c0` |
+| `M4-s7` | `7` | `normal` | 败 `@3F` | `1,655` | `16.8` | `33.4` | `1` | `1` | `0` | `0` | `16.8` | `233.3` | `347468beeb1ac615c6f15f3e514e0afb` | `f251475d` |
+| `M4-s19` | `19` | `normal` | 败 `@3F` | `1,427` | `16.8` | `33.3` | `1` | `1` | `0` | `0` | `16.8` | `200.0` | `0c7cd15148cb42cc9a9b311c7c9f3fdc` | `68aac2bb` |
+| `M4-s42` | `42` | `normal` | 败 `@2F` | `650` | `16.8` | `33.4` | `2` | `2` | `0` | `0` | `16.8` | `233.3` | `5f55342766f8e9559ebf7e59b3c28e60` | `1244dcfa` |
+| `M4-s77` | `77` | `normal` | 败 `@1F` | `349` | `16.8` | `33.4` | `2` | `1` | `0` | `0` | `16.8` | `200.0` | `bf31d11da437fb5aebb0e0c14cf5468c` | `7ed89fe5` |
+| `M4-s101` | `101` | `normal` | 败 `@2F` | `616` | `16.8` | `33.3` | `2` | `1` | `0` | `0` | `16.8` | `183.4` | `3058522e1a1fad2b77b2f146ed340fc9` | `9156b82b` |
+| `M4-s314` | `314` | `normal` | 败 `@2F` | `511` | `16.8` | `16.8` | `0` | `0` | `0` | `0` | `16.8` | `216.7` | `0348b2c9f27f55a130048bda7c804bea` | `38ff8329` |
+| `M4-s512` | `512` | `normal` | 胜 `5/5F` | `2,987` | `16.8` | `50.1` | `3` | `3` | `1` | `1` | `16.8` | `216.6` | `e0f61b2b096d44c991cb66ac087195b5` | `fa4e2b24` |
+| `M4-s999` | `999` | `normal` | 败 `@1F` | `228` | `16.8` | `33.4` | `1` | `1` | `0` | `0` | `16.8` | `200.0` | `57de60943600c2a712a1fb601962f56e` | `d82a6d69` |
+| `M4-s2025` | `2025` | `normal` | 胜 `5/5F` | `2,673` | `16.8` | `16.8` | `0` | `0` | `0` | `0` | `16.8` | `216.6` | `a4deed43f1dfe37bfed1d255130cb66e` | `5569b08c` |
+| **合计（17 局）** | — | 全部 `60Hz` | `3` 胜 / `14` 败 | **`19,560`** | **`16.8`** | **`50.1`** | **`18` (`0.09%`)** | **`15` (`0.08%`)** | **`1`** | **`1`** | **`16.8`** | `66.6–266.6` | 全 17 局 **`0` 报错 / `0` 失步 / `134` 战** | — |
 
-> **独立 `walkBurst` 走路平滑探针汇总（不计入上表 41,508 帧）**：`M2`（3 组 `193f`）+ `M3`（1 组 `63f`）+ `M4`（10 组 `666f`）合计 **14 组 `922` 帧**，全部 `passed=true`，连按移动 `meanPx=5.65px/frame`、`zeroMoveFrames=0`、`snapFrames=0`、`cacheFullRebuilds=0`、`maxFrameMs=16.8ms`、`>20ms=0`、`>50ms=0`、`LongTasks=0`。
+> **独立 `walkBurst` 走路平滑探针汇总（不计入上表 19,560 帧）**：`M2`（3 组 `189f`）+ `M3`（1 组 `65f`）+ `M4`（10 组 `657f`）合计 **14 组 `911` 帧**，全部 `passed=true`，连按移动 `meanPx=5.65px/frame`、`zeroMoveFrames=0`、`snapFrames=0`、`cacheFullRebuilds=0`、`maxFrameMs=16.8ms`、`>20ms=0`、`>50ms=0`、`LongTasks=0`、`screenshotsEnabled=false`。
 
 ### 5.2 四路确定性与双动画入战对照（Matrix 2，`seed=42` 默认 11 模式 `shots=OFF`）
 
-- **状态哈希 4/4 比特一致（且与 `M4-s42` 5 路一致）**：`normal-run1` / `normal-run2` / `os-reduced-run1` / `ui-reduced-run1` 终局哈希全为 **`467a8d981f5e65dbe5e9bbf7bf6a98fb`**，DOM 摘要全为 **`bf9211aa`**，`diffs=[]`。
-- **双动画入战解锁时序精确吻合预期（全 4 局 7 战均值）**：
-  - `normal`（Run 1 / Run 2）：平均 `829.4ms / 829.1ms`（预期 `820ms`，`bCold=16.8ms / bSteady=16.8ms / bOver33=0`）；
-  - `os-reduced`（OS 减刺激）：平均 `824.4ms`（预期 `820ms`，`bCold=16.8ms / bSteady=16.8ms / bOver33=0`）；
-  - `ui-reduced`（UI 精简动画）：直降至 **`350.2ms`**（预期 `340ms`，`bCold=33.3ms / bSteady=16.8ms / bOver33=1 / bOver50=0`）。
+- `seed42-normal-run1`、`seed42-normal-run2`、`seed42-os-reduced-run1`、`seed42-ui-reduced-run1` **4/4 完全同哈希**（`finalStateHash = 5f55342766f8e9559ebf7e59b3c28e60`、`browserDomDigest = 1244dcfa`、`diffs = []`），且与 `M4-s42` 100% 一致；
+- 全 4 路入战动画 `maxBe = 16.8ms`（`0` LongTasks），`os-reduced` 与 `ui-reduced` 均精确通过 `evaluateMotionPresetVerification` 校验。
 
-### 5.3 默认 11 模式 10 种子玩法与首领明细（Matrix 4，`65bc6e7` 60Hz `shots=OFF`）
+### 5.3 10 种子默认 11 模式对局与 Boss 战节奏明细（Matrix 4，`shots=OFF`）
 
-| 种子 | 结果与层数（死因） | 步数 / 战绩 / 结契 | 遗物 / 共鸣 | 宝库 / 古坛 / 试炼 / 暗室 | 3F 镇守（回合·结局） | 5F 终局首领（回合·结局） | 最长单战 |
-|---:|---|---|---:|---|---|---|---:|
-| `1` | **胜 `5/5F`** | `610` / `17/17` / `6/13` | `14` / `8` | `2` / `1` / `0` / `3/4` | `f3_kiln` (`5t`, 胜) | `corrode_abyss+fume` (`2t`, 胜) | `10t` |
-| `7` | **胜 `5/5F`** | `610` / `24/24` / `29/43` | `21` / `7` | `4` / `1` / `2` / `2/2` | `f3_kiln` (`5t`, 契 `seal_vermilion`) | `seal_edict+ember_brazier` (`3t`, 胜) | `15t` |
-| `19` | **胜 `5/5F`** | `664` / `24/24` / `10/13` | `23` / `8` | `5` / `3` / `2` / `4/4` | `f3_fume` (`11t`, 胜) | `corrode_fume+abyss` (`4t`, 胜) | `11t` |
-| `42` | 败 `@2F` (`seal_mirror`) | `185` / `6/7` / `4/10` | `8` / `6` | `1` / `1` / `1` / `0/0` | — | — | `15t` |
-| `77` | **胜 `5/5F`** | `507` / `19/19` / `1/5` | `20` / `8` | `5` / `2` / `1` / `3/3` | `f3_kiln` (`2t`, 胜) | `corrode_abyss+fume` (`2t`, 胜) | `8t` |
-| `101` | **胜 `5/5F`** | `615` / `21/21` / `5/11` | `19` / `7` | `5` / `2` / `2` / `4/4` | **`f3_abyss` (`3t`, 胜)** | `corrode_fume+abyss` (`3t`, 胜) | `22t` |
-| `314` | 败 `@2F` (`corrode_silt`) | `54` / `2/3` / `3/7` | `2` / `2` | `2` / `0` / `0` / `0/0` | — | — | `10t` |
-| `512` | **胜 `5/5F`** | `564` / `20/20` / `20/33` | `18` / `8` | `4` / `2` / `1` / `2/2` | **`f3_fume` (`10t`, 契 `corrode_thorn`)** | `corrode_abyss+fume` (`4t`, 胜) | `22t` |
-| `999` | 败 `@1F` (`seal_slip`) | `38` / `1/2` / `1/4` | `0` / `0` | `0` / `0` / `0` / `0/0` | — | — | `10t` |
-| `2025` | 败 `@5F`（精锐试炼 `corrode_abyss`） | `438` / `13/14` / `10/23` | `10` / `8` | `3` / `2` / `0` / `2/3` | `f3_fume` (`19t`, 契 `corrode_fume`) | —（未及首领，败于 5F 精锐试炼 `elite_trial_f5_0` `8t`） | `19t` |
-| **合计** | **胜 `6/10` (`60%`)** | `147/151` 胜 | 通关 `14–23` | `31` 宝库 / `14` 古坛 / `9` 试炼 / **`20/22` 暗室** | **全 3 尊 3F 镇守齐测** | **双 5F 组合齐测（抵达者 `6/6` 胜、`2–4t`）** | **`<=22t`** |
+合计 `22` 座秘匣宝库、`8` 座血契古坛、`2` 座精锐试炼、破壁领取 **`15/15` 处暗室**、`27` 次机关触发、`53/101` 次结契（`52.5%`）：
 
-> 注：在 `65bc6e7` 修复前（`d92e1ca`），`seed=101` 第 4 层第 15 战曾因 `corrode_mire` 辅助对回盾阵僵持 `313` 回合触发 `max_steps=900`；`65bc6e7` 落地 `4b` 深度破僵后，`seed=101` 最长单战收敛至 `22` 回合并顺利 5/5F 通关。
+| 种子 | 结局 | 最终层 | 步数 | 战数 | 结契 | 遗物 | 3F 首领战实况 | 5F 首领战实况 | 败因 / 备注 |
+|---:|---|---|---:|---:|---|---:|---|---|---|
+| `1` | **胜** | `5/5F` | `540` | `19` | `9/15` | `16` | `f3_kiln` (`11t` 二阶结契 `seal_vermilion`) | `seal_edict+ember_brazier` (`5t` 胜) | 5F 首领满血胜（终局 `[112,102,109]`），`>50ms=0` |
+| `7` | 败 | `3/5F` | `319` | `11` | `10/17` | `13` | `f3_kiln` (`8t` 败，进战 `[88,67,111]`) | — | Boss R6 `f3_kiln` 硬化后失打断被反杀 |
+| `19` | 败 | `3/5F` | `301` | `10` | `5/13` | `12` | `f3_abyss` (`4t` 败，进战 `[80,83,63]`) | — | **偏陡信号**：12 遗物健康血线 4t 团灭 |
+| `42` | 败 | `2/5F` | `179` | `4` | `2/8` | `6` | — | — | 2F `enc-2-0`（`ember_forge+corrode_soot` 12t） |
+| `77` | 败 | `1/5F` | `55` | `3` | `0/1` | `3` | — | — | 1F `enc-1-5`（`echo_bamboo+corrode_salt` 残血 2t） |
+| `101` | 败 | `2/5F` | `105` | `4` | `4/7` | `4` | — | — | 2F 精锐 `enc-2-1`（`seal_rime+echo_string` 9t） |
+| `314` | 败 | `2/5F` | `75` | `4` | `2/6` | `2` | — | — | 2F `enc-2-3`（`corrode_silt+corrode_loam` 残血 3t） |
+| `512` | **胜** | `5/5F` | `599` | `18` | `16/22` | `20` | `f3_kiln` (`10t` 结契 `seal_vermilion`) | `corrode_abyss+fume` (`8t` 结契 `corrode_abyss`) | 8/8 共鸣通关；含 1 帧 `50.1ms` / `51ms` LT |
+| `999` | 败 | `1/5F` | `38` | `2` | `1/4` | `0` | — | — | 1F 精锐 `enc-1-1`（`echo_knell+seal_slip` 8t） |
+| `2025` | **胜** | `5/5F` | `524` | `18` | `4/8` | `21` | `f3_fume` (`7t` 胜，残编进战 `[101,0,95]`) | `seal_edict+ember_brazier` (`5t` 胜) | **21 遗物全程 2,673 帧 0 超 20ms** |
 
-### 5.4 隔离视觉采图与干净基线哈希对照（`V1–V5`，严格不混入干净性能基线）
+### 5.4 隔离视觉采图验证（`V1–V4`，`shots=ON` 绝不混入干净性能表）
 
-> 说明：`tools/playtest/campaign.ts:892` 在 `--campaign --screenshots=...` 期间刻意令 Run 1 局内保持 `screenshotsEnabled=false`（`screenshotPausedMs=0`，仅在局后拍 4 张结算/据点图），仅 Run 2 与独立单局 `V2–V5` 开启局内 `screenshotsEnabled=true`（`v1.perfComparabilityNotes` 亦显式标注混合截图状态）。下表按实际 `screenshotsEnabled` 口径逐行标明，且全 6 局均不计入第 5.1 节干净性能基线。
+> 注：`V1–V4` 直接落盘写入 `tools/playtest/screens/`（零代码修改，仅因实时写入 PNG 在 JSON 中记为 `aa30f60-dirty`），全部 5/5 局终局哈希与干净 `aa30f60` 基线 100% 比特一致。
 
-| 采图组 | 对应干净基线 | 种子 | 局内截图口径 | 帧数 / `p99` / `>50ms` / `lt` | 采图组终局哈希 | 与干净基线哈希/DOM 一致性 | 落盘精选图数 |
-|---|---|---:|---|---|---|---|---|
-| **V1-R1** | `M1A-R1` | `20261128` | `shots=OFF`（`shotPause=0ms`，仅局后 4 图） | `3,805f` / `16.8` / `0` / `0` | `aad1cf8baa9246dec42cdd5e798014a8` | **100% 比特一致** | 4（据点×3 + R1 结算） |
-| **V1-R2** | `M1A-R2` | `20261129` | `shots=ON` | `3,508f` / `16.8` / `0` / `0` | `9def68ad8102e1fd509eb5e994839d83` | **100% 比特一致** | 17（全 11 模式交互与 5 层） |
-| **V2** | `M4-s101` | `101` | `shots=ON` | `3,902f` / `16.8` / `0` / `0` | `96f1442270e93b78b57aa1c5fb8106c6` | **100% 比特一致** | 4（3F-1 `f3_abyss` + 暗室×2 + 终局） |
-| **V3** | `M4-s7` | `7` | `shots=ON` | `4,730f` / `16.8` / `0` / `0` | `26e0172cdad472d85b56e5bd80b847a9` | **100% 比特一致** | 3（3F-2 `f3_kiln` + 4F 蚀潮涌漫 + 4F） |
-| **V4** | `M4-s512` | `512` | `shots=ON` | `4,316f` / `16.8` / `0` / `0` | `00c51576830572760aa4435654104022` | **100% 比特一致** | 2（3F-3 `f3_fume` + 5F） |
-| **V5** | `M2 / M4-s42` | `42` | `shots=ON` | `1,157f` / `16.8` / `0` / `0` | `467a8d981f5e65dbe5e9bbf7bf6a98fb` | **100% 比特一致** | 2（战败结算页 + 精锐试炼） |
+| 采图批次 | 对应干净局 | `screenshotsEnabled` 口径 | 落盘精选 PNG | 采图局 `>50ms / lt` | 终局哈希对比（与 5.1 干净表） |
+|---|---|---|---:|---|---|
+| `V1-R1` (`campaign-run1`) | `M1A-R1` | `false`（局中无截屏，局后拍 4 张结算/据点图） | 4 | `0 / 0`（`max=33.3ms`） | **`3a4ff34a99aaecf1bd358d507b5c0707` 100% 一致** |
+| `V1-R2` (`campaign-run2`) | `M1A-R2` | `true` | 6 | `0 / 0`（`max=16.8ms`） | **`ea5043a3d86444a78f01e806feb2ed7a` 100% 一致** |
+| `V2` (`seed=512`) | `M4-s512` | `true` | 10 | `0 / 0`（`max=33.4ms`） | **`e0f61b2b096d44c991cb66ac087195b5` 100% 一致** |
+| `V3` (`seed=19`) | `M4-s19` | `true` | 7 | `0 / 0`（`max=50.0ms`） | **`0c7cd15148cb42cc9a9b311c7c9f3fdc` 100% 一致** |
+| `V4` (`seed=2025`) | `M4-s2025` | `true` | 5 | `0 / 0`（`max=16.8ms`） | **`a4deed43f1dfe37bfed1d255130cb66e` 100% 一致** |
 
 ---
 
-## 6. 硬件 GPU 24Hz 烟测跟踪（`[LOW-HZ / NON-COMPARABLE WITH 60Hz]`）
+## 6. 硬件合成 `--gpu` 24Hz 排查专节（`[LOW-HZ / NON-COMPARABLE WITH 60Hz]`）
 
-- 上一基线 `af54673` 在 `--gpu` 24Hz（`measuredHz=24Hz`，**严禁与第 3–5 节 60Hz 数据混比**）下 2/2 稳定复现冷 `walkBurst` `423.8ms / 552.4ms` 与冷 B1 `127.1ms` 合成停顿（全程 `LongTasks=0`）；
-- `@mon-fx` 已在 `dev-fx @ 5e26bc9`（`SYNC.md [06:56]`）推进 R8 首战暖机并自检出冷启动全字形 `strokeText` 耗时，待其合入 `main` 后 QA 将在同一 `--gpu` 口径重测验效。
+> **口径红线**：无头 Windows 启用 `--gpu` 时渲染管线锁定 `measuredHz = 24Hz`（帧间隔 `42.3ms`），**严禁**与第 5 节 `60Hz` 基线混排对比，仅用于独立检验 GPU 合成与冷编译尖峰。
 
----
-
-## 7. 跨组观察与已移交跟踪项
-
-1. **`[P1 平衡收敛跟踪 → @mon-content / @mon-boss]` 默认 11 模式 4–5F 遗物与共鸣饱和**：通关局 `14–23` 件遗物 / `7–8` 共鸣 / 5F 首领 `2–4` 回合速融；`@mon-core @ 707ab6e` 已解绑 `relic_obsidian_jade` 测试锁，待 `@mon-content` R33 遗物标签收敛与 `@mon-boss` 5F 三阶段首领合入 `main` 后同口径重跑 10 种子对照。
-2. **`[P1 跨组单测超时脆弱 → @mon-world]` `tests/dungeon-themes.test.ts:2973` 默认 `5,000ms` 超时边界**：500 种子 4F 潮汐验证实测 `4,174ms–5,579ms` 紧贴 Vitest 默认 `5,000ms` 线，主机多组并发时偶发超时，建议为该 `it(...)` 及 `:3578`（第二组 500 种子 4F 潮汐压力测试）显式加 `, 15_000` 超时参数。
-3. **`[P2 视觉微调跟踪 → @mon-boss]` 3F 首领第 1 回合横幅轻压 `◎ 攻击目标`**：已在 `65bc6e7` 三尊 3F 首领实拍中确认，`dev-boss @ 83d487c` 已上移 `18px` 待合主线。
-4. **`[P1 性能排查跟踪 → @mon-fx]` `--gpu` 24Hz 冷 `walkBurst` / 冷 B1 合成停顿**：待 `dev-fx` R8 暖机瘦身合入 `main` 后复测。
+| 轮次 | `ok` | `walkBurst` (`24Hz`) | 完整对局 (`seed=42`, `24Hz`) | `LongTasks` | 终局哈希（与 60Hz 对照） |
+|---|---|---|---|---|---|
+| **首跑（冷 GPU 管线）** | `false` | `p95=42.9ms / 59/60` 帧 `<= 50ms`，1 帧冷编译 **`max=679.1ms`**（`zeroMove=0 / rebuilds=0`） | `402` 帧，`med=42.3 / p95=42.9 / max=84.5ms / beMax=84.5ms` | **`0`** | `5f55342766f8e9559ebf7e59b3c28e60`（100% 一致） |
+| **二次复测（暖管线）** | **`true`** | **`passed=true`，`max=43.0ms` / `over50=0` / `zeroMove=0` / `rebuilds=0`** | `401` 帧，**`med=42.3 / p95=42.8 / max=43.3ms / beMax=43.1ms / over50=0`** | **`0`** | `5f55342766f8e9559ebf7e59b3c28e60`（100% 一致） |
 
 ---
 
-## 8. 实机截图索引（全量 `65bc6e7` · 32 张，与 `tools/playtest/screens/` 严格 1:1）
+## 7. 跨组跟进清单（截至 `aa30f60`）
 
-- **归灯据点 & 36 解锁 & 持久化 F5（3 张）**：[campaign-basecamp-initial.png](../tools/playtest/screens/campaign-basecamp-initial.png) · [campaign-basecamp-configured.png](../tools/playtest/screens/campaign-basecamp-configured.png) · [campaign-basecamp-after-f5.png](../tools/playtest/screens/campaign-basecamp-after-f5.png)
-- **隐藏暗室破壁与领奖（4 张）**：[campaign-run2-secret-room-revealed.png](../tools/playtest/screens/campaign-run2-secret-room-revealed.png) · [campaign-run2-secret-room-claimed.png](../tools/playtest/screens/campaign-run2-secret-room-claimed.png) · [seed101-normal-run1-secret-room-revealed.png](../tools/playtest/screens/seed101-normal-run1-secret-room-revealed.png) · [seed101-normal-run1-secret-room-claimed.png](../tools/playtest/screens/seed101-normal-run1-secret-room-claimed.png)
-- **3F 三尊镇守齐装 & 战中界面（5 张）**：[seed101-normal-run1-boss-battle.png](../tools/playtest/screens/seed101-normal-run1-boss-battle.png)（3F-1 `f3_abyss`） · [seed7-normal-run1-boss-battle.png](../tools/playtest/screens/seed7-normal-run1-boss-battle.png)（3F-2 `f3_kiln`） · [seed512-normal-run1-boss-battle.png](../tools/playtest/screens/seed512-normal-run1-boss-battle.png)（3F-3 `f3_fume`） · [campaign-run2-boss-battle.png](../tools/playtest/screens/campaign-run2-boss-battle.png)（Run 2 `f3_kiln`） · [campaign-run2-battle-ready.png](../tools/playtest/screens/campaign-run2-battle-ready.png)
-- **默认 11 模式交互弹窗（6 张）**：[campaign-run2-altar.png](../tools/playtest/screens/campaign-run2-altar.png) · [campaign-run2-elite-trial.png](../tools/playtest/screens/campaign-run2-elite-trial.png) · [seed42-normal-run1-elite-trial.png](../tools/playtest/screens/seed42-normal-run1-elite-trial.png) · [campaign-run2-shrine.png](../tools/playtest/screens/campaign-run2-shrine.png) · [campaign-run2-battle-reward.png](../tools/playtest/screens/campaign-run2-battle-reward.png) · [campaign-run2-vault.png](../tools/playtest/screens/campaign-run2-vault.png)
-- **五层主题探索（含 4F 蚀潮涌漫与沉降暗渠）& 机关（9 张）**：[campaign-run2-explore-start.png](../tools/playtest/screens/campaign-run2-explore-start.png) · [campaign-run2-floor-2.png](../tools/playtest/screens/campaign-run2-floor-2.png) · [campaign-run2-floor-3.png](../tools/playtest/screens/campaign-run2-floor-3.png) · [campaign-run2-floor-4.png](../tools/playtest/screens/campaign-run2-floor-4.png) · [campaign-run2-floor-5.png](../tools/playtest/screens/campaign-run2-floor-5.png) · [campaign-run2-trap-triggered.png](../tools/playtest/screens/campaign-run2-trap-triggered.png) · [seed7-normal-run1-tide-surge.png](../tools/playtest/screens/seed7-normal-run1-tide-surge.png) · [seed7-normal-run1-floor-4.png](../tools/playtest/screens/seed7-normal-run1-floor-4.png) · [seed512-normal-run1-floor-5.png](../tools/playtest/screens/seed512-normal-run1-floor-5.png)
-- **结算页与终局画面（5 张）**：[campaign-run1-settlement.png](../tools/playtest/screens/campaign-run1-settlement.png) · [campaign-run2-settlement.png](../tools/playtest/screens/campaign-run2-settlement.png) · [campaign-run2-final.png](../tools/playtest/screens/campaign-run2-final.png) · [seed101-normal-run1-final.png](../tools/playtest/screens/seed101-normal-run1-final.png) · [seed42-normal-run1-final.png](../tools/playtest/screens/seed42-normal-run1-final.png)
+1. **`@mon-boss`**：① `f3_abyss` R6 下调 `p2Sh=96→88` 后在 `seed=19`（12 遗物、满编 `[80,83,63]`）仍 4 回合团灭，建议继续关注无专职剥盾队的容错窗；② `tools/playtest/boss-capture.ts:53,312,346,392-408` 性能门禁口径补口（详见 `SYNC.md [10:16]`）。
+2. **`@mon-ui`**：① `1280×720` 下 `11–20` 遗物触发 `>= 5` 共鸣时 `.nc-synergy-strip` 第 5 枚徽章右缘截断；② 后排 `锈蚀兽` `[J]/[K] 越排满` 双写与结算卡 3 `3\n种）` 孤字折行（已排入 R61-B）；③ `liveAdapter.ts:7947` `projectShrineOffer` 补齐 `battleRewardMode === true` 门控（已排入 R61-A）。
+3. **`@mon-content`**：① `playtest-bot-integrity.test.ts:836-845` 已于 `aa30f60` 对齐共鸣预筛口径，全面放行 `R36-Fix-1`（全 108 遗物收敛至 `1–2` 规范共鸣标签，亦将自然缓解多共鸣条溢出）；② 2F 精锐 `seal_rime + echo_string` 连续击倒 `M1A R1` 与 `M4 seed=101`（各苦战 9t），供后续 2F 精锐曲线复核参考。
+
+---
+
+## 8. 实机视觉画廊（32 张，全部单 SHA `aa30f60` 1:1 映射）
+
+### 8.1 归灯据点、结算与双夜 F5 持久化（`V1`，10 张）
+- [campaign-run1-settlement.png](../tools/playtest/screens/campaign-run1-settlement.png) — 第一夜止步 2F 结算（R60-C 首发首次入谱拆分 + 解锁 `碑印兽`）
+- [campaign-basecamp-initial.png](../tools/playtest/screens/campaign-basecamp-initial.png) — 首次返营据点收获摘要与锁定芯片状态
+- [campaign-basecamp-configured.png](../tools/playtest/screens/campaign-basecamp-configured.png) — 据点换阵 `碑印兽` 与 `720p` 9 枚开局遗物芯片零裁切
+- [campaign-basecamp-after-f5.png](../tools/playtest/screens/campaign-basecamp-after-f5.png) — 据点整页 F5 刷新后收获、阵容与解锁徽章 100% 留存
+- [campaign-run2-explore-start.png](../tools/playtest/screens/campaign-run2-explore-start.png) — 第二夜携 `碑印兽` 出征 1F 残灯外庭
+- [campaign-run2-battle-ready.png](../tools/playtest/screens/campaign-run2-battle-ready.png) — 第二夜 1F 战中 HUD（`[I] 详解` + 结契条）
+- [campaign-run2-battle-reward.png](../tools/playtest/screens/campaign-run2-battle-reward.png) — 第二夜战后遗物战利品三选一
+- [campaign-run2-shrine.png](../tools/playtest/screens/campaign-run2-shrine.png) — 第二夜遗物古坛三选一
+- [campaign-run2-final.png](../tools/playtest/screens/campaign-run2-final.png) — 第二夜终局画面
+- [campaign-run2-settlement.png](../tools/playtest/screens/campaign-run2-settlement.png) — 第二夜结算页（兽谱 `5→7/72`、解锁 `夜巡竹灯`）
+
+### 8.2 五层凯旋、`f3_kiln` 与 20 遗物满配（`V2 seed=512`，10 张）
+- [seed512-normal-run1-explore-start.png](../tools/playtest/screens/seed512-normal-run1-explore-start.png) — `seed=512` 1F 开局与单行 4 芯片小地图
+- [seed512-normal-run1-battle-ready.png](../tools/playtest/screens/seed512-normal-run1-battle-ready.png) — `seed=512` 常规战开战首帧
+- [seed512-normal-run1-battle-reward.png](../tools/playtest/screens/seed512-normal-run1-battle-reward.png) — `seed=512` 战利品三选一弹窗
+- [seed512-normal-run1-shrine.png](../tools/playtest/screens/seed512-normal-run1-shrine.png) — `seed=512` 遗物古坛弹窗
+- [seed512-normal-run1-altar.png](../tools/playtest/screens/seed512-normal-run1-altar.png) — `seed=512` 血契古坛弹窗
+- [seed512-normal-run1-vault.png](../tools/playtest/screens/seed512-normal-run1-vault.png) — `seed=512` 秘匣宝库二选一弹窗
+- [seed512-normal-run1-boss-battle.png](../tools/playtest/screens/seed512-normal-run1-boss-battle.png) — 3F 镇守 `f3_kiln`（横幅零遮挡 + R60 13 遗物细滚条收纳）
+- [seed512-normal-run1-floor-4.png](../tools/playtest/screens/seed512-normal-run1-floor-4.png) — 4F 蚀渊暗渠探索与多共鸣栏
+- [seed512-normal-run1-floor-5.png](../tools/playtest/screens/seed512-normal-run1-floor-5.png) — 5F 幽鸣钟廊铜铃同心纹地砖与 16 件遗物栏
+- [seed512-normal-run1-final.png](../tools/playtest/screens/seed512-normal-run1-final.png) — 5F 凯旋结算（18 战 20 遗物 16/22 结契 `+2.6%` 共鸣）
+
+### 8.3 3F `f3_abyss`、精锐试炼、暗室与机关（`V3 seed=19`，7 张）
+- [seed19-normal-run1-floor-2.png](../tools/playtest/screens/seed19-normal-run1-floor-2.png) — 2F 残碑回廊三变体走廊实景
+- [seed19-normal-run1-elite-trial.png](../tools/playtest/screens/seed19-normal-run1-elite-trial.png) — R60 精锐试炼坛双卡像素平齐与统一底栏
+- [seed19-normal-run1-secret-room-revealed.png](../tools/playtest/screens/seed19-normal-run1-secret-room-revealed.png) — 撞破裂墙揭示隐秘暗室与 `暗室 1` 反剧透芯片
+- [seed19-normal-run1-secret-room-claimed.png](../tools/playtest/screens/seed19-normal-run1-secret-room-claimed.png) — 领取暗室秘藏后节点清零反馈
+- [seed19-normal-run1-trap-triggered.png](../tools/playtest/screens/seed19-normal-run1-trap-triggered.png) — 地砖机关触发实拍
+- [seed19-normal-run1-boss-battle.png](../tools/playtest/screens/seed19-normal-run1-boss-battle.png) — 3F 镇守 `f3_abyss`（12 遗物 + 横幅零遮挡）
+- [seed19-normal-run1-final.png](../tools/playtest/screens/seed19-normal-run1-final.png) — 3F 止步结算实拍
+
+### 8.4 1F 灯龛墙帽、3F `f3_fume`、4F 蚀潮与 21 遗物零超 20ms 通关（`V4 seed=2025`，5 张）
+- [seed2025-normal-run1-explore-start.png](../tools/playtest/screens/seed2025-normal-run1-explore-start.png) — 1F 残灯外庭凹龛灯拱墙帽浮雕与石槛底衬
+- [seed2025-normal-run1-floor-3.png](../tools/playtest/screens/seed2025-normal-run1-floor-3.png) — 3F 镇碑古庭三变体走廊实景
+- [seed2025-normal-run1-boss-battle.png](../tools/playtest/screens/seed2025-normal-run1-boss-battle.png) — 3F 镇守 `f3_fume`（横幅零遮挡 + 11 遗物收纳）
+- [seed2025-normal-run1-floor-4.png](../tools/playtest/screens/seed2025-normal-run1-floor-4.png) — 4F 蚀渊暗渠铁栅水道与 `全队晋阶 · Lv.4` 粒子特效
+- [seed2025-normal-run1-final.png](../tools/playtest/screens/seed2025-normal-run1-final.png) — 5F 凯旋结算（21 遗物全程 2,673 帧 0 超 20ms）

@@ -1252,7 +1252,7 @@ function wouldAdvancePactSetup(
   return false;
 }
 
-function chooseBattleInput(
+export function chooseBattleInput(
   state: RunState,
   battle: BattleState,
   switchedInBattle: boolean,
@@ -1329,7 +1329,12 @@ function chooseBattleInput(
         };
       }
     }
-    if ((battle.turn >= 20 || stagnantEnemyHpTurns >= 12) && !battle.isBoss) {
+    if (
+      (battle.turn >= 20 || stagnantEnemyHpTurns >= 12) &&
+      !battle.isBoss &&
+      battle.allowEvade !== false &&
+      battle.eliteTrialId === undefined
+    ) {
       return { input: { type: 'flee' }, didSwitch: false, didStalemateSwitch: false };
     }
   }

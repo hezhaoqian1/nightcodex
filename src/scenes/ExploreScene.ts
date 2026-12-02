@@ -448,7 +448,7 @@ function isValidElementId(el: string | undefined): el is ElementId {
 const MIN_SWAP_ENDPOINT_DIST_SQ = 100 * 100;
 
 function isSeparatedFromAnchor(pos: Point2D | undefined, anchor: Point2D): pos is Point2D {
-  if (pos === undefined) {
+  if (pos === undefined || !Number.isFinite(pos.x) || !Number.isFinite(pos.y)) {
     return false;
   }
   const dx = pos.x - anchor.x;
@@ -479,20 +479,51 @@ function resolveSwapBackRowPos(
     if (isSeparatedFromAnchor(prevOutgoing, landing)) {
       return prevOutgoing;
     }
-    const nextOutgoing =
-      fallbackPosById.get(battleEv.sourceId) ?? posById.get(battleEv.sourceId);
-    if (isSeparatedFromAnchor(nextOutgoing, landing)) {
-      return nextOutgoing;
+    const fallbackOutgoing = fallbackPosById.get(battleEv.sourceId);
+    if (isSeparatedFromAnchor(fallbackOutgoing, landing)) {
+      return fallbackOutgoing;
+    }
+    const currentOutgoing = posById.get(battleEv.sourceId);
+    if (isSeparatedFromAnchor(currentOutgoing, landing)) {
+      return currentOutgoing;
     }
   }
   if (battleEv.targetId !== null) {
-    const nextIncoming =
-      fallbackPosById.get(battleEv.targetId) ?? posById.get(battleEv.targetId);
-    if (isSeparatedFromAnchor(nextIncoming, landing)) {
-      return nextIncoming;
+    const fallbackIncoming = fallbackPosById.get(battleEv.targetId);
+    if (isSeparatedFromAnchor(fallbackIncoming, landing)) {
+      return fallbackIncoming;
+    }
+    const currentIncoming = posById.get(battleEv.targetId);
+    if (isSeparatedFromAnchor(currentIncoming, landing)) {
+      return currentIncoming;
     }
   }
   return BATTLE_STAGE_SLOTS.allyBack;
+}
+
+/**
+ * Resolves the active incoming actor ID for a `swap` battle event so beat transitions
+ * separate opposing-actor exchanges cleanly while keeping same-actor swap->attack chains aligned.
+ */
+function resolveSwapBeatActorId(
+  battleEv: BattleEventView,
+  nextPosById: ReadonlyMap<string, Point2D>,
+): string | null {
+  const landing = BATTLE_FIXED_ANCHORS.swapLanding;
+  const targetId = battleEv.targetId;
+  const sourceId = battleEv.sourceId;
+  if (targetId !== null && sourceId !== null) {
+    const nextSourcePos = nextPosById.get(sourceId);
+    const nextTargetPos = nextPosById.get(targetId);
+    if (
+      nextSourcePos !== undefined &&
+      !isSeparatedFromAnchor(nextSourcePos, landing) &&
+      isSeparatedFromAnchor(nextTargetPos, landing)
+    ) {
+      return sourceId;
+    }
+  }
+  return targetId ?? sourceId;
 }
 
 interface DeferredElementalBeatAudioEntry {
@@ -2489,8 +2520,31 @@ export class ExploreScene extends Phaser.Scene {
   private pactReplacedMemberName: string | null = null;
   private pactConditionBlockedBinding: BindingTelemetryView | null = null;
   private pactConditionBlockedTargetUid: string | null = null;
-  private pactCodexRetryHintActive = false;
-  private pactCodexFailedNoAttemptsLeft = false;
+  private pactFailedWhisperMode: 'none' | 'codex_retry' | 'exhausted' | 'failed' = 'none';
+
+  private get pactCodexRetryHintActive(): boolean {
+    return this.pactFailedWhisperMode === 'codex_retry';
+  }
+
+  private set pactCodexRetryHintActive(active: boolean) {
+    if (active) {
+      this.pactFailedWhisperMode = 'codex_retry';
+    } else if (this.pactFailedWhisperMode === 'codex_retry') {
+      this.pactFailedWhisperMode = 'none';
+    }
+  }
+
+  private get pactCodexFailedNoAttemptsLeft(): boolean {
+    return this.pactFailedWhisperMode === 'exhausted';
+  }
+
+  private set pactCodexFailedNoAttemptsLeft(active: boolean) {
+    if (active) {
+      this.pactFailedWhisperMode = 'exhausted';
+    } else if (this.pactFailedWhisperMode === 'exhausted') {
+      this.pactFailedWhisperMode = 'none';
+    }
+  }
   private exploreLeadSwapWhisper: string | null = null;
   private readonly foeTrailHpByUid = new Map<string, number>();
   private battleOutroView: BattleView | null = null;
@@ -3183,7 +3237,9 @@ export class ExploreScene extends Phaser.Scene {
     this.reducedMotion =
       resolveEffectiveMotionMode(this.storedMotionChoice, this.osReducedMotion) === 'reduced';
     this.reducedStimulus = resolveReducedStimulus(this.storedMotionChoice, this.osReducedMotion);
-    this.audio = new NightcodexAudio();
+    this.audio = new NightcodexAudio({
+      reducedStimulus: this.reducedMotion || this.reducedStimulus,
+    });
     this.vfx = new BattleVfxDirector({
       reducedMotion: this.reducedMotion,
       reducedStimulus: this.reducedStimulus,
@@ -3443,7 +3499,9 @@ export class ExploreScene extends Phaser.Scene {
     this.cleanedUp = false;
     this.sceneCreated = true;
     if (this.audioDisposed) {
-      this.audio = new NightcodexAudio();
+      this.audio = new NightcodexAudio({
+        reducedStimulus: this.reducedMotion || this.reducedStimulus,
+      });
       this.audioDisposed = false;
     }
     this.elapsedSec = 0;
@@ -5101,13 +5159,10 @@ export class ExploreScene extends Phaser.Scene {
         sanitizedSnapshotWhisper,
         pactBlockedBindingForWhisper,
       );
-    } else if (
-      snapshot.phase === 'battle' &&
-      (this.pactCodexRetryHintActive || this.pactCodexFailedNoAttemptsLeft)
-    ) {
+    } else if (snapshot.phase === 'battle' && this.pactFailedWhisperMode !== 'none') {
       const trimmedWhisper =
         typeof sanitizedSnapshotWhisper === 'string' ? sanitizedSnapshotWhisper.trim() : '';
-      if (this.pactCodexRetryHintActive) {
+      if (this.pactFailedWhisperMode === 'codex_retry') {
         if (trimmedWhisper.includes('结契未果')) {
           latestEventLine = trimmedWhisper.includes('Shift+P')
             ? sanitizedSnapshotWhisper
@@ -5121,16 +5176,28 @@ export class ExploreScene extends Phaser.Scene {
         } else {
           latestEventLine = '结契未果 · 按 [Shift+P] 可直接仅入谱再试';
         }
+      } else if (this.pactFailedWhisperMode === 'exhausted') {
+        if (trimmedWhisper.includes('结契未果')) {
+          latestEventLine = sanitizedSnapshotWhisper;
+        } else if (trimmedWhisper.length > 0) {
+          const tickMatch = /^(#\d+\s+)(.+)$/.exec(trimmedWhisper);
+          latestEventLine =
+            tickMatch !== null
+              ? `${tickMatch[1]}结契未果（次数已尽）· ${tickMatch[2]}`
+              : `结契未果（次数已尽）· ${trimmedWhisper}`;
+        } else {
+          latestEventLine = '结契未果（次数已尽）';
+        }
       } else if (trimmedWhisper.includes('结契未果')) {
         latestEventLine = sanitizedSnapshotWhisper;
       } else if (trimmedWhisper.length > 0) {
         const tickMatch = /^(#\d+\s+)(.+)$/.exec(trimmedWhisper);
         latestEventLine =
           tickMatch !== null
-            ? `${tickMatch[1]}结契未果（次数已尽）· ${tickMatch[2]}`
-            : `结契未果（次数已尽）· ${trimmedWhisper}`;
+            ? `${tickMatch[1]}结契未果 · ${tickMatch[2]}`
+            : `结契未果 · ${trimmedWhisper}`;
       } else {
-        latestEventLine = '结契未果（次数已尽）';
+        latestEventLine = '结契未果';
       }
     } else if (
       this.pactReplacedMemberName !== null &&
@@ -5531,8 +5598,7 @@ export class ExploreScene extends Phaser.Scene {
     if (this.currentVm.phase !== 'battle') {
       this.pactConditionBlockedBinding = null;
       this.pactConditionBlockedTargetUid = null;
-      this.pactCodexRetryHintActive = false;
-      this.pactCodexFailedNoAttemptsLeft = false;
+      this.pactFailedWhisperMode = 'none';
     }
     const nextFloorTheme =
       this.runState?.floorThemeMode === true ? this.runState.floorTheme : undefined;
@@ -6108,8 +6174,7 @@ export class ExploreScene extends Phaser.Scene {
     this.pactReplacedMemberName = null;
     this.pactConditionBlockedBinding = null;
     this.pactConditionBlockedTargetUid = null;
-    this.pactCodexRetryHintActive = false;
-    this.pactCodexFailedNoAttemptsLeft = false;
+    this.pactFailedWhisperMode = 'none';
     this.exploreLeadSwapWhisper = null;
     this.activeBattleEncounterId = null;
     this.lastEncounterInitiatedBy = null;
@@ -7479,8 +7544,7 @@ export class ExploreScene extends Phaser.Scene {
     this.pactReplacedMemberName = null;
     this.pactConditionBlockedBinding = null;
     this.pactConditionBlockedTargetUid = null;
-    this.pactCodexRetryHintActive = false;
-    this.pactCodexFailedNoAttemptsLeft = false;
+    this.pactFailedWhisperMode = 'none';
     this.exploreLeadSwapWhisper = null;
     if (
       nextState.phase === 'battle' &&
@@ -7523,7 +7587,6 @@ export class ExploreScene extends Phaser.Scene {
     }
     if (
       input.type === 'attempt_pact' &&
-      input.replaceSlotIndex === -1 &&
       nextState.phase === 'battle' &&
       nextState.battle !== null &&
       nextState.lastEvents.some(
@@ -7533,13 +7596,15 @@ export class ExploreScene extends Phaser.Scene {
       const validNextPartyCount = Array.isArray(nextState.party.members)
         ? nextState.party.members.filter((m) => m != null).length
         : 0;
-      if (
-        nextState.battle.pactAttempts < nextState.battle.maxPactAttempts &&
+      if (nextState.battle.pactAttempts >= nextState.battle.maxPactAttempts) {
+        this.pactFailedWhisperMode = 'exhausted';
+      } else if (
+        input.replaceSlotIndex === -1 &&
         validNextPartyCount >= nextState.party.maxSize
       ) {
-        this.pactCodexRetryHintActive = true;
-      } else if (nextState.battle.pactAttempts >= nextState.battle.maxPactAttempts) {
-        this.pactCodexFailedNoAttemptsLeft = true;
+        this.pactFailedWhisperMode = 'codex_retry';
+      } else {
+        this.pactFailedWhisperMode = 'failed';
       }
     }
     if (
@@ -8475,17 +8540,21 @@ export class ExploreScene extends Phaser.Scene {
             if (isDeferredBattleStartFlush && battleEv.kind === 'boss_intro') {
               continue;
             }
-            if (
-              (battleEv.kind === 'hit' ||
-                battleEv.kind === 'crit' ||
-                battleEv.kind === 'miss' ||
-                battleEv.kind === 'echo_discharge') &&
-              battleEv.sourceId !== null
-            ) {
-              if (preLastAttackActorId !== null && battleEv.sourceId !== preLastAttackActorId) {
+            const preIsAttackEvent =
+              battleEv.kind === 'hit' ||
+              battleEv.kind === 'crit' ||
+              battleEv.kind === 'miss' ||
+              battleEv.kind === 'echo_discharge';
+            const preIsBeatActorEvent = preIsAttackEvent || battleEv.kind === 'swap';
+            const preBeatActorId =
+              battleEv.kind === 'swap'
+                ? resolveSwapBeatActorId(battleEv, this.scratchNextPos)
+                : battleEv.sourceId;
+            if (preIsBeatActorEvent && preBeatActorId !== null) {
+              if (preLastAttackActorId !== null && preBeatActorId !== preLastAttackActorId) {
                 preExchangeBeat += 1;
               }
-              preLastAttackActorId = battleEv.sourceId;
+              preLastAttackActorId = preBeatActorId;
             }
             if (
               (battleEv.kind === 'hit' || battleEv.kind === 'crit') &&
@@ -8657,14 +8726,19 @@ export class ExploreScene extends Phaser.Scene {
               battleEv.kind === 'crit' ||
               battleEv.kind === 'miss' ||
               battleEv.kind === 'echo_discharge';
+            const isBeatActorEvent = isAttackEvent || battleEv.kind === 'swap';
+            const beatActorId =
+              battleEv.kind === 'swap'
+                ? resolveSwapBeatActorId(battleEv, this.scratchNextPos)
+                : battleEv.sourceId;
             const isDamageEvent =
               isAttackEvent ||
               battleEv.kind === 'corrode_tick' ||
               battleEv.kind === 'ember_recoil';
 
-            // Stagger counter-attack beats so ally lunge and foe counter-attack recoil visibly read one after another
-            if (isAttackEvent && battleEv.sourceId !== null) {
-              if (lastAttackActorId !== null && battleEv.sourceId !== lastAttackActorId) {
+            // Stagger counter-attack beats so swap / ally lunge and foe counter-attack recoil visibly read one after another
+            if (isBeatActorEvent && beatActorId !== null) {
+              if (lastAttackActorId !== null && beatActorId !== lastAttackActorId) {
                 this.flushDeferredAoeWaveSfx();
                 if (!calmMultiHitStagger && currentBeatHadMultiHitStagger) {
                   beatDelayFloorMs = Math.min(
@@ -8679,7 +8753,7 @@ export class ExploreScene extends Phaser.Scene {
                 exchangeBeat += 1;
                 hitLightBatchIdx = 0;
               }
-              lastAttackActorId = battleEv.sourceId;
+              lastAttackActorId = beatActorId;
             }
 
             const simIdx = resolveSimEventIndex(battleEv.id, state.lastEvents);
@@ -9853,7 +9927,8 @@ export class ExploreScene extends Phaser.Scene {
             break;
           case 'active_switched':
             if (!playedBattleAudio) {
-              const switchedMember = state.party.members[ev.toIndex];
+              const members = Array.isArray(state.party?.members) ? state.party.members : undefined;
+              const switchedMember = members !== undefined ? members[ev.toIndex] : undefined;
               const switchedElement =
                 switchedMember != null && isValidElementId(switchedMember.element)
                   ? switchedMember.element
@@ -14973,8 +15048,7 @@ export class ExploreScene extends Phaser.Scene {
     this.pactReplacedMemberName = null;
     this.pactConditionBlockedBinding = null;
     this.pactConditionBlockedTargetUid = null;
-    this.pactCodexRetryHintActive = false;
-    this.pactCodexFailedNoAttemptsLeft = false;
+    this.pactFailedWhisperMode = 'none';
     this.exploreLeadSwapWhisper = null;
     if (this.reducedMotionMql !== null) {
       const mql = this.reducedMotionMql;
