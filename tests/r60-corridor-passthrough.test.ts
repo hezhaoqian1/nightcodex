@@ -725,10 +725,13 @@ describe('R60-B: buildStageDungeonView -> tiles.ts exact corridor fast path on 5
         exactAislePaints,
         `${floor}F explicit isCorridor=false on 5-tile colonnade aisle must render genuine room floor (never vertical corridor)`,
       ).toEqual(refRoomPaints);
+      // Note: dev-world@fa18940 (Audit 3bccbef4 P1) also fixed legacy undefined 4-pillar colonnade
+      // misclassification in tiles.ts, so legacyAislePaints now matches refRoomPaints too (Scenario C
+      // below continues verifying explicit isCorridor=true vs legacy undefined divergence).
       expect(
         legacyAislePaints,
-        `${floor}F sanity check: legacy undefined misclassifies occluded colonnade aisle as corridor`,
-      ).not.toEqual(refRoomPaints);
+        `${floor}F legacy undefined colonnade aisle now also renders room floor after dev-world@fa18940`,
+      ).toEqual(refRoomPaints);
 
       // Scenario C: Corridor FOV tip (3,2) with south flank wall (3,3) still hidden,
       // west neighbor (2,2) visible corridor (isCorridor=true).
