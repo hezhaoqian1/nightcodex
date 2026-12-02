@@ -5428,4 +5428,77 @@ describe('Nightcodex headless balance simulator', { timeout: 15_000 }, () => {
       }
     }
   }, 120_000);
+
+  // =========================================================================
+  // R36 #2 [P1]: Pooled OOS N=6,000 (200001+300001+400001) Cross-Rarity Affix Guard
+  // & Anti-Near-Clone Guard for affix_char_marrow vs affix_warm_incense / affix_halt_pulse
+  // =========================================================================
+  it('enforces R36 #2 pooled OOS N=6,000 (200001+300001+400001) Uncommon <= Rare ceiling and breaks affix_char_marrow near-clone triplet', () => {
+    const affixById = new Map(CODEX_DATASET.affixes.map((a) => [a.id, a]));
+    const charMarrow = affixById.get('affix_char_marrow')!;
+    const warmIncense = affixById.get('affix_warm_incense')!;
+    const haltPulse = affixById.get('affix_halt_pulse')!;
+
+    // 1. Structural anti-near-clone guard: affix_char_marrow must not be a 1-2 stat near-clone of warm_incense / halt_pulse
+    for (const peer of [warmIncense, haltPulse] as const) {
+      let diffStats = 0;
+      let l1Dist = 0;
+      for (const k of ['hp', 'atk', 'def', 'spd'] as const) {
+        const a = charMarrow.statMods[k] ?? 0;
+        const b = peer.statMods[k] ?? 0;
+        if (a !== b) diffStats += 1;
+        l1Dist += Math.abs(a - b);
+      }
+      expect(
+        diffStats,
+        `affix_char_marrow must differ on >= 3 flat stats vs ${peer.id} (got ${String(diffStats)})`,
+      ).toBeGreaterThanOrEqual(3);
+      expect(
+        l1Dist,
+        `affix_char_marrow L1 flat-stat distance vs ${peer.id} must be >= 8 (got ${String(l1Dist)})`,
+      ).toBeGreaterThanOrEqual(8);
+    }
+
+    // 2. Pooled OOS N=6,000 (200001..202000 + 300001..302000 + 400001..402000) isolated single-affix clear rates
+    const evalPooled6k = (affixId: string): number => {
+      const af = affixById.get(affixId)!;
+      const ds: CodexDataset = { ...CODEX_DATASET, affixes: [af] };
+      let wins = 0;
+      for (const seedStart of [200001, 300001, 400001] as const) {
+        for (let i = 0; i < 2000; i += 1) {
+          if (simulateRun(ds, seedStart + i, { maxFloor: 5 }).cleared) {
+            wins += 1;
+          }
+        }
+      }
+      return wins;
+    };
+
+    const bottomRareIds = [
+      'affix_riven_edge',
+      'affix_night_resonance',
+      'affix_shatter_plate',
+      'affix_vermilion_seal',
+    ] as const;
+    const rareWins = bottomRareIds.map((id) => ({ id, wins: evalPooled6k(id) }));
+    const minRare = rareWins.reduce((lo, cur) => (cur.wins < lo.wins ? cur : lo));
+
+    const outlierUncommonIds = [
+      'affix_char_marrow',
+      'affix_warm_incense',
+      'affix_shade_haze',
+      'affix_bronze_ward',
+    ] as const;
+    for (const id of outlierUncommonIds) {
+      const w = evalPooled6k(id);
+      expect(
+        w,
+        `Uncommon ${id} (${(w / 60).toFixed(2)}%, ${String(w)}/6000) must stay <= 20.50% (1230/6000)`,
+      ).toBeLessThanOrEqual(1230);
+      expect(
+        w,
+        `Uncommon ${id} (${(w / 60).toFixed(2)}%, ${String(w)}/6000) must stay <= lowest Rare ${minRare.id} (${(minRare.wins / 60).toFixed(2)}%, ${String(minRare.wins)}/6000) + 0.50pp (+30)`,
+      ).toBeLessThanOrEqual(minRare.wins + 30);
+    }
+  }, 60_000);
 });

@@ -775,6 +775,7 @@ interface MutableEncounterEntry {
   partnerSpeciesId?: string;
   encounterId?: string;
   enemySlots?: readonly FloorEncounterEnemySlot[];
+  allowEvade?: false;
   weight: number;
 }
 
@@ -859,12 +860,18 @@ function mapEncounters(
         // R12 P0-1: Never siphon spawn weight from a different encounterId onto an unrelated earlier encounter.
         if (existing.encounterId === encounterId) {
           existing.weight += weight;
+          if (enc.allowEvade === false) {
+            existing.allowEvade = false;
+          }
         }
         if (existing.partnerSpeciesId === undefined && companion !== undefined) {
           existing.partnerSpeciesId = companion;
         }
         if (existing.encounterId === undefined && encounterId.length > 0) {
           existing.encounterId = encounterId;
+          if (enc.allowEvade === false) {
+            existing.allowEvade = false;
+          }
         }
         if (existing.enemySlots === undefined && authoredSlots.length > 0) {
           existing.enemySlots = authoredSlots;
@@ -878,6 +885,7 @@ function mapEncounters(
           ...(companion !== undefined ? { partnerSpeciesId: companion } : {}),
           ...(encounterId.length > 0 ? { encounterId } : {}),
           ...(authoredSlots.length > 0 ? { enemySlots: authoredSlots } : {}),
+          ...(enc.allowEvade === false ? { allowEvade: false } : {}),
           weight,
         });
       }
@@ -949,6 +957,7 @@ function mapEncounters(
       ...(entry.enemySlots !== undefined && entry.enemySlots.length > 0
         ? { enemySlots: entry.enemySlots }
         : {}),
+      ...(entry.allowEvade === false ? { allowEvade: false } : {}),
     });
   }
   return entries;
