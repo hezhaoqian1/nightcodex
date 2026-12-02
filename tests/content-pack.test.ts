@@ -4282,4 +4282,27 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
       `过层休整回血 -${String(hushPct)}%`,
     );
   });
+
+  // =========================================================================
+  // [R42 #7][Run-1 Unlock 4]: Sync docs/CODEX.md enc_f45_* Floor-5 allowEvade:false & docs/UNLOCKS.md 4/6
+  // =========================================================================
+  it('[R42 #7][Run-1 Unlock 4] syncs docs/CODEX.md enc_f45_* F4-evadable/F5-locked copy and docs/UNLOCKS.md thresholds', () => {
+    const codexDoc = readFileSync(resolve(process.cwd(), 'docs/CODEX.md'), 'utf8');
+    const unlocksDoc = readFileSync(resolve(process.cwd(), 'docs/UNLOCKS.md'), 'utf8');
+
+    const encF45Rows = codexDoc.split(/\r?\n/).filter((line) => line.includes('| `enc_f45_'));
+    expect(encF45Rows.length).toBeGreaterThanOrEqual(11);
+    const staleRows = encF45Rows.filter((row) => !row.includes('F4 可撤退 · F5 不可撤退'));
+    expect(
+      staleRows,
+      'Every enc_f45_* row in docs/CODEX.md must accurately note F4 可撤退 · F5 不可撤退 matching CONTENT_PACK.encounters',
+    ).toEqual([]);
+
+    const steleRow = unlocksDoc.split(/\r?\n/).find((l) => l.includes('| `starter_seal_stele` |')) ?? '';
+    const lanternRow = unlocksDoc.split(/\r?\n/).find((l) => l.includes('| `relic_start_night_lantern` |')) ?? '';
+    expect(steleRow).toContain('**4** 种');
+    expect(lanternRow).toContain('**6** 种');
+    expect(unlocksDoc).toContain('入谱 4 → 12');
+    expect(unlocksDoc).not.toContain('入谱 5 → 12');
+  });
 });

@@ -591,13 +591,13 @@ finalChance = clamp(rawChance, 5%, 95%)
 | `enc_f3_kiln_loam` | 龙窑封土 | F3 | 普通 | 4 | `ember_kiln` (`0.51` / 0) | `corrode_loam` (`0.44` / 0) | 可撤退 / 1 |
 | `enc_f3_elite_kiln_tide` | 龙窑暗汐 | F3 | 精锐 | 14 | `ember_kiln` (`0.58` / +5) | `echo_tide` (`0.50` / +2) | 可撤退 / 2 |
 | `enc_f34_fume_mirror` | 赤瘴寒镜 | F3–4 | 普通 | 4 | `corrode_fume` (`0.52` / +2) | `seal_mirror` (`0.45` / 0) | 可撤退 / 1 |
-| `enc_f45_locust_ruin` | 枯槐颓墟 | F4–5 | 普通 | 6 | `ember_locust` (`0.54` / 0) | `corrode_ruin` (`0.46` / 0) | 可撤退 / 0 |
-| `enc_f45_fume_mercury` | 硫瘴沉汞 | F4–5 | 普通 | 10 | `corrode_fume` (`0.53` / 0) | `corrode_mercury` (`0.45` / 0) | 可撤退 / 0 |
-| `enc_f45_jade_ruin` | 青圭颓垣 | F4–5 | 普通 | 3 | `seal_jade` (`0.54` / +4) | `corrode_ruin` (`0.46` / 0) | 可撤退 / 0 |
-| `enc_f45_edict_fume` | 玄玺硫瘴 | F4–5 | 普通 | 3 | `seal_edict` (`0.54` / 0) | `corrode_fume` (`0.46` / 0) | 可撤退 / 0 |
-| `enc_f45_beacon_thorn` | 断烽枯棘 | F4–5 | 普通 | 3 | `ember_beacon` (`0.54` / +4) | `corrode_thorn` (`0.46` / 0) | 可撤退 / 0 |
-| `enc_f45_brazier_tide` | 铜炉暗汐 | F4–5 | 普通 | 3 | `ember_brazier` (`0.54` / 0) | `echo_tide` (`0.46` / 0) | 可撤退 / 0 |
-| `enc_f45_brand_ruin` | 炽烙断阙 | F4–5 | 普通 | 3 | `seal_brand` (`0.54` / +4) | `corrode_ruin` (`0.46` / 0) | 可撤退 / 0 |
+| `enc_f45_locust_ruin` | 枯槐颓墟 | F4–5 | 普通 | 6 | `ember_locust` (`0.54` / 0) | `corrode_ruin` (`0.46` / 0) | F4 可撤退 · F5 不可撤退 / 0 |
+| `enc_f45_fume_mercury` | 硫瘴沉汞 | F4–5 | 普通 | 10 | `corrode_fume` (`0.53` / 0) | `corrode_mercury` (`0.45` / 0) | F4 可撤退 · F5 不可撤退 / 0 |
+| `enc_f45_jade_ruin` | 青圭颓垣 | F4–5 | 普通 | 3 | `seal_jade` (`0.54` / +4) | `corrode_ruin` (`0.46` / 0) | F4 可撤退 · F5 不可撤退 / 0 |
+| `enc_f45_edict_fume` | 玄玺硫瘴 | F4–5 | 普通 | 3 | `seal_edict` (`0.54` / 0) | `corrode_fume` (`0.46` / 0) | F4 可撤退 · F5 不可撤退 / 0 |
+| `enc_f45_beacon_thorn` | 断烽枯棘 | F4–5 | 普通 | 3 | `ember_beacon` (`0.54` / +4) | `corrode_thorn` (`0.46` / 0) | F4 可撤退 · F5 不可撤退 / 0 |
+| `enc_f45_brazier_tide` | 铜炉暗汐 | F4–5 | 普通 | 3 | `ember_brazier` (`0.54` / 0) | `echo_tide` (`0.46` / 0) | F4 可撤退 · F5 不可撤退 / 0 |
+| `enc_f45_brand_ruin` | 炽烙断阙 | F4–5 | 普通 | 3 | `seal_brand` (`0.54` / +4) | `corrode_ruin` (`0.46` / 0) | F4 可撤退 · F5 不可撤退 / 0 |
 
 ---
 
@@ -752,8 +752,8 @@ finalChance = clamp(rawChance, 5%, 95%)
 | `enc_f34_tile_shrine` | 青瓦残龛 | F3–4 | 普通 | 6 | `seal_tile` (`0.52` / +2) | `ember_shrine` (`0.45` / 0) | 可撤退 / 1 |
 | `enc_f34_brand_mire` | 赤烙冷泽 | F3–4 | 普通 | 6 | `seal_brand` (`0.52` / +4) | `corrode_mire` (`0.45` / 0) | 可撤退 / 1 |
 | `enc_f4_elite_gnarl_lamp` | 朽瘤孤盏 | F4 | 精锐 | 22 | `corrode_gnarl` (`0.58` / 0) | `ember_lamp` (`0.49` / 0) | 可撤退 / 2 |
-| `enc_f45_cypress_beacon` | 古柏残烽 | F4–5 | 普通 | 6 | `seal_cypress` (`0.54` / +2) | `ember_beacon` (`0.46` / 0) | 可撤退 / 0 |
-| `enc_f45_ruin_gong` | 颓墟鸣钲 | F4–5 | 普通 | 6 | `corrode_ruin` (`0.54` / +4) | `echo_gong` (`0.46` / 0) | 可撤退 / 0 |
+| `enc_f45_cypress_beacon` | 古柏残烽 | F4–5 | 普通 | 6 | `seal_cypress` (`0.54` / +2) | `ember_beacon` (`0.46` / 0) | F4 可撤退 · F5 不可撤退 / 0 |
+| `enc_f45_ruin_gong` | 颓墟鸣钲 | F4–5 | 普通 | 6 | `corrode_ruin` (`0.54` / +4) | `echo_gong` (`0.46` / 0) | F4 可撤退 · F5 不可撤退 / 0 |
 
 ---
 
@@ -798,8 +798,8 @@ finalChance = clamp(rawChance, 5%, 95%)
 | `enc_f34_brick_jade` | 青砖玉印 | F3–4 | 普通 | 8 | `corrode_brick` (`0.52` / +4) | `seal_jade` (`0.45` / 0) | 可撤退 / 1 |
 | `enc_f34_mirror_incense` | 水鉴焚香 | F3–4 | 普通 | 8 | `seal_mirror` (`0.52` / +2) | `ember_incense` (`0.45` / 0) | 可撤退 / 1 |
 | `enc_f4_elite_gouge_cymbal` | 铜凿寒钹 | F4 | 精锐 | 20 | `seal_gouge` (`0.58` / +2) | `echo_cymbal` (`0.50` / 0) | 可撤退 / 2 |
-| `enc_f45_altar_jade` | 古坛青圭 | F4–5 | 普通 | 8 | `ember_altar` (`0.54` / 0) | `seal_jade` (`0.46` / 0) | 可撤退 / 0 |
-| `enc_f45_edict_zither` | 玄敕焦桐 | F4–5 | 普通 | 8 | `seal_edict` (`0.54` / 0) | `echo_zither` (`0.46` / 0) | 可撤退 / 0 |
+| `enc_f45_altar_jade` | 古坛青圭 | F4–5 | 普通 | 8 | `ember_altar` (`0.54` / 0) | `seal_jade` (`0.46` / 0) | F4 可撤退 · F5 不可撤退 / 0 |
+| `enc_f45_edict_zither` | 玄敕焦桐 | F4–5 | 普通 | 8 | `seal_edict` (`0.54` / 0) | `echo_zither` (`0.46` / 0) | F4 可撤退 · F5 不可撤退 / 0 |
 
 ---
 
