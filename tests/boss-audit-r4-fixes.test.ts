@@ -338,44 +338,34 @@ describe('Red Team 5-Class Audit R4 (63bfd214) & Live-16792 Regression Suite', (
       ).toBe(false);
     }
 
-    // 2b. Phase-1 f3_abyss mid-battle Turn-2 save: phase = 1 passes (positive control), phase = 2 or 3 rejected
-    const abyssStart = enterFloor3Boss(20001, 'corrode_abyss', ['echo_eave', 'corrode_rust', 'seal_jade']);
-    const abyssBattle = step(abyssStart, { type: 'use_skill', skillIndex: 0 }, CONTENT_PACK);
-    const bossUid = abyssBattle.battle!.enemies[0]!.uid;
-    const validP1Interrupt: RunState = {
-      ...abyssBattle,
-      lastEvents: [
-        {
-          type: 'boss_charge_interrupted',
-          bossUid,
-          ultimateId: 'abyss_deluge',
-          reason: 'shield_break',
-          selfDamage: 6,
-          weaknessApplied: 2,
-          vulnerableApplied: 2,
-          phase: 1,
-        },
-      ],
+    // 2b. Phase-1 f3_abyss real Turn-3 post-interrupt save: phase = 1 passes (positive control), phase = 2 or 3 rejected
+    const abyssStart = enterFloor3Boss(20001, 'corrode_abyss', ['corrode_rust', 'echo_eave', 'seal_jade']);
+    // Turn 1: boss telegraphs abyss_deluge at EOT (remainingTurns=2); Turn 2: seal_jade breaks low shield cleanly in Phase 1!
+    const abyssT2 = step(abyssStart, { type: 'switch_active', memberIndex: 2 }, CONTENT_PACK);
+    const abyssT2Ready: RunState = {
+      ...abyssT2,
+      battle: {
+        ...abyssT2.battle!,
+        enemies: abyssT2.battle!.enemies.map((e, idx) =>
+          idx === 0 ? { ...e, shield: 8, hp: e.maxHp } : e,
+        ),
+      },
     };
+    const abyssInterrupted = step(abyssT2Ready, { type: 'use_skill', skillIndex: 0, targetIndex: 0 }, CONTENT_PACK);
+    expect(abyssInterrupted.battle?.bossState?.phase).toBe(1);
+    expect(abyssInterrupted.battle?.bossState?.charge).toBeNull();
+    expect(abyssInterrupted.lastEvents.some((ev) => ev.type === 'boss_charge_interrupted')).toBe(true);
+    const bossUid = abyssInterrupted.battle!.enemies[0]!.uid;
     expect(
-      saveRunState(validP1Interrupt, new MemoryStorage()).ok,
+      saveRunState(abyssInterrupted, new MemoryStorage()).ok,
       'f3_abyss Phase-1 save with boss_charge_interrupted.phase=1 must pass',
     ).toBe(true);
     for (const badPhase of [2, 3] as const) {
       const forgedInterrupt: RunState = {
-        ...abyssBattle,
-        lastEvents: [
-          {
-            type: 'boss_charge_interrupted',
-            bossUid,
-            ultimateId: 'abyss_deluge',
-            reason: 'shield_break',
-            selfDamage: 7,
-            weaknessApplied: 2,
-            vulnerableApplied: 2,
-            phase: badPhase,
-          },
-        ],
+        ...abyssInterrupted,
+        lastEvents: abyssInterrupted.lastEvents.map((ev) =>
+          ev.type === 'boss_charge_interrupted' ? { ...ev, phase: badPhase } : ev,
+        ),
       };
       expect(
         saveRunState(forgedInterrupt, new MemoryStorage()).ok,

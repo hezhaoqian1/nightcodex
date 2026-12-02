@@ -749,11 +749,11 @@ const REGISTERED_BOSS_SAVE_SPECS: Readonly<Partial<Record<BossArchetypeId, Regis
       phaseThresholdsBp: [6500, 3000],
       maxSummonsByPhase: { 1: 0, 2: 1, 3: 1 },
       summonSpeciesId: 'ember_candle',
-      summonScaleBp: 6800,
+      summonScaleBp: 5400,
       phaseElements: { 1: 'metal', 2: 'fire', 3: 'earth' },
       phaseTransitions: {
-        2: { shieldGain: 40, spdDelta: 2, fallbackAllShield: 10 },
-        3: { shieldGain: 36, spdDelta: 2 },
+        2: { shieldGain: 40, spdDelta: 7, defDelta: 10, fallbackAllShield: 10 },
+        3: { shieldGain: 36, spdDelta: 2, defDelta: 18 },
       },
       phaseCharges: {
         1: {
@@ -780,10 +780,10 @@ const REGISTERED_BOSS_SAVE_SPECS: Readonly<Partial<Record<BossArchetypeId, Regis
           pierceShield: true,
           chargeTurns: 2,
           chargeShieldGain: 36,
-          chargeCadenceTurns: 3,
+          chargeCadenceTurns: 2,
           interruptKinds: ['counter_element', 'min_weakness', 'charge_lock'],
           interruptMinWeakness: 2,
-          backlashDamageBp: 900,
+          backlashDamageBp: 1200,
           backlashWeakness: 2,
           backlashVulnerable: 2,
           applyVulnerable: 2,
@@ -796,7 +796,7 @@ const REGISTERED_BOSS_SAVE_SPECS: Readonly<Partial<Record<BossArchetypeId, Regis
           basePower: 360,
           pierceShield: true,
           chargeTurns: 2,
-          chargeShieldGain: 40,
+          chargeShieldGain: 90,
           chargeCadenceTurns: 2,
           interruptKinds: ['counter_element', 'shield_break', 'charge_lock'],
           backlashDamageBp: 1000,
@@ -2048,14 +2048,51 @@ function isValidBossBattleStateForSave(
     } else if (battleTurn >= 3 && currentChargeSpec !== undefined) {
       // After any resolved turn with living boss and charge===null, advanceBossTurnEnd ensures turnsSinceCharge < chargeCadenceTurns
       // and turnsSinceCharge >= 1 (allowing 0 only if boss_ultimate_unleashed just reset the charge counter on this snapshot).
+      let minUnleashTurn =
+        (currentChargeSpec.firstChargeTurn ?? 1) + currentChargeSpec.chargeTurns + 1;
+      for (let p = 1; p < phase; p += 1) {
+        const pSpec = spec.phaseCharges[p as 1 | 2 | 3];
+        if (pSpec !== undefined) {
+          const pMin = (pSpec.firstChargeTurn ?? 1) + pSpec.chargeTurns + 1;
+          if (pMin < minUnleashTurn) {
+            minUnleashTurn = pMin;
+          }
+        }
+      }
       const justUnleashedUlt =
+        battleTurn >= minUnleashTurn &&
         Array.isArray(rawLastEvents) &&
-        rawLastEvents.some(
-          (ev) =>
-            isPlainRecord(ev) &&
-            ev['type'] === 'boss_ultimate_unleashed' &&
-            ev['bossUid'] === bossUid,
-        );
+        rawLastEvents.some((ev) => {
+          if (
+            !isPlainRecord(ev) ||
+            ev['type'] !== 'boss_ultimate_unleashed' ||
+            ev['bossUid'] !== bossUid
+          ) {
+            return false;
+          }
+          const targetsHit = ev['targetsHit'];
+          const totalDamage = ev['totalDamage'];
+          const ultimateId = ev['ultimateId'];
+          if (
+            !isBoundedPositiveInt(targetsHit, 3) ||
+            typeof totalDamage !== 'number' ||
+            !Number.isSafeInteger(totalDamage) ||
+            totalDamage < 0 ||
+            typeof ultimateId !== 'string'
+          ) {
+            return false;
+          }
+          if (totalDamage > 0) {
+            return true;
+          }
+          return rawLastEvents.some(
+            (atkEv) =>
+              isPlainRecord(atkEv) &&
+              atkEv['type'] === 'attack_resolved' &&
+              atkEv['actorUid'] === bossUid &&
+              atkEv['skillId'] === ultimateId,
+          );
+        });
       if (
         (!justUnleashedUlt && turnsSinceCharge < 1) ||
         turnsSinceCharge >= currentChargeSpec.chargeCadenceTurns
@@ -2270,6 +2307,24 @@ function skillCanBreakShieldOnEnter(skillId: string): boolean {
 function partyCanBreakShieldOnEnter(members: readonly ValidatedCreatureShape[]): boolean {
   for (const member of members) {
     if (member.skillIds.some(skillCanBreakShieldOnEnter)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function skillCanDamageOnEnter(skillId: string): boolean {
+  const skill = KNOWN_SKILLS_BY_ID.get(skillId);
+  if (skill === undefined || skill.trigger !== 'on_enter') {
+    return false;
+  }
+  const effects = skill.effects ?? [];
+  return effects.some((eff) => eff.kind === 'damage' || eff.kind === 'detonate_status');
+}
+
+function partyCanDamageOnEnter(members: readonly ValidatedCreatureShape[]): boolean {
+  for (const member of members) {
+    if (member.skillIds.some(skillCanDamageOnEnter)) {
       return true;
     }
   }
@@ -5808,7 +5863,8 @@ function isValidRunStateShape(
     activeBossSpec !== undefined
   ) {
     const activeBossEnemy = validatedBattleEnemies?.[0];
-    if (battle['turn'] === 1 && validatedBossState.phase > 1) {
+    const battleTurnNow = battle['turn'] as number;
+    if (battleTurnNow === 1 && validatedBossState.phase > 1) {
       const hasT1PhaseChangeEv = rawLastEvents.some(
         (ev) =>
           ev['type'] === 'boss_phase_changed' &&
@@ -5818,13 +5874,113 @@ function isValidRunStateShape(
           ev['toPhase'] === 2,
       );
       const expectedT1Tr = activeBossSpec.phaseTransitions?.[2];
+      const hasT1BossDamageEv = rawLastEvents.some(
+        (ev) =>
+          (ev['type'] === 'attack_resolved' || ev['type'] === 'status_damage') &&
+          ev['targetUid'] === validatedBossState.bossUid &&
+          typeof ev['damage'] === 'number' &&
+          ev['damage'] > 0,
+      );
+      const p1El = activeBossSpec.phaseElements?.[1];
+      const p2El = activeBossSpec.phaseElements?.[2];
+      const needsP2Shift = p1El !== undefined && p2El !== undefined && p1El !== p2El;
+      const hasP2ShiftEv =
+        !needsP2Shift ||
+        rawLastEvents.some(
+          (ev) =>
+            ev['type'] === 'boss_element_shifted' &&
+            ev['bossUid'] === validatedBossState.bossUid &&
+            ev['phase'] === 2,
+        );
+      const nonSummonLivingCount = (validatedBattleEnemies ?? []).filter(
+        (e) => !e.uid.startsWith('enemy_summon_') && e.hp > 0,
+      ).length;
+      const needsP2SummonEv =
+        (activeBossSpec.maxSummonsByPhase[2] ?? 0) >= 1 && nonSummonLivingCount < 3;
+      let hasValidP2SummonEv = !needsP2SummonEv;
+      if (needsP2SummonEv) {
+        const summonEvIdx = rawLastEvents.findIndex(
+          (ev) =>
+            ev['type'] === 'boss_summoned' &&
+            ev['bossUid'] === validatedBossState.bossUid &&
+            typeof ev['summonedUid'] === 'string',
+        );
+        if (summonEvIdx >= 0) {
+          const summonedUid = rawLastEvents[summonEvIdx]!['summonedUid'] as string;
+          const summonedEnemy = validatedBattleEnemies?.find((e) => e.uid === summonedUid);
+          if (summonedEnemy !== undefined) {
+            if (summonedEnemy.hp > 0) {
+              hasValidP2SummonEv = true;
+            } else {
+              hasValidP2SummonEv = rawLastEvents
+                .slice(summonEvIdx + 1)
+                .some(
+                  (ev) =>
+                    ev['type'] === 'unit_fainted' &&
+                    ev['side'] === 'enemy' &&
+                    ev['uid'] === summonedUid,
+                );
+            }
+          }
+        }
+      }
       if (
         validatedBossState.phase !== 2 ||
         !hasT1PhaseChangeEv ||
+        !partyCanDamageOnEnter(members as readonly ValidatedCreatureShape[]) ||
+        !hasT1BossDamageEv ||
+        (stats['damageDealt'] as number) <= 0 ||
+        !hasP2ShiftEv ||
+        !hasValidP2SummonEv ||
         activeBossEnemy === undefined ||
         (expectedT1Tr !== undefined && activeBossEnemy.shield < expectedT1Tr.shieldGain)
       ) {
         return false;
+      }
+    }
+    if (battleTurnNow === 2 && validatedBossState.phase === 3) {
+      const hasT2P3PhaseChangeEv = rawLastEvents.some(
+        (ev) =>
+          ev['type'] === 'boss_phase_changed' &&
+          ev['bossUid'] === validatedBossState.bossUid &&
+          ev['archetypeId'] === validatedBossState.archetypeId &&
+          ev['fromPhase'] === 2 &&
+          ev['toPhase'] === 3,
+      );
+      const p2El = activeBossSpec.phaseElements?.[2];
+      const p3El = activeBossSpec.phaseElements?.[3];
+      const needsP3Shift = p2El !== undefined && p3El !== undefined && p2El !== p3El;
+      const hasP3ShiftEv =
+        !needsP3Shift ||
+        rawLastEvents.some(
+          (ev) =>
+            ev['type'] === 'boss_element_shifted' &&
+            ev['bossUid'] === validatedBossState.bossUid &&
+            ev['phase'] === 3,
+        );
+      if (!hasT2P3PhaseChangeEv || !hasP3ShiftEv) {
+        return false;
+      }
+    }
+    if (
+      battleTurnNow <= 2 &&
+      validatedBattleEnemies !== undefined &&
+      activeBossEnemy !== undefined &&
+      activeBossEnemy.hp > 0 &&
+      validatedBossState.bossPacted !== true
+    ) {
+      for (const enemy of validatedBattleEnemies) {
+        if (enemy.uid.startsWith('enemy_summon_') && enemy.hp <= 0) {
+          const hasSummonFaintedEv = rawLastEvents.some(
+            (ev) =>
+              ev['type'] === 'unit_fainted' &&
+              ev['side'] === 'enemy' &&
+              ev['uid'] === enemy.uid,
+          );
+          if (!hasSummonFaintedEv) {
+            return false;
+          }
+        }
       }
     }
     if (activeBossEnemy !== undefined && activeBossEnemy.hp > 0) {
@@ -6071,12 +6227,19 @@ function isValidRunStateShape(
         }
       }
       if (evType === 'boss_ultimate_unleashed') {
-        if (
-          phase === 'battle' &&
-          isPlainRecord(battle) &&
-          (battle['turn'] as number) < 3
-        ) {
-          return false;
+        const isBattleTurnCheck = phase === 'battle' && isPlainRecord(battle);
+        const battleTurnForUlt = isBattleTurnCheck ? (battle['turn'] as number) : undefined;
+        if (isBattleTurnCheck && validatedBossState !== undefined && validatedBossState.charge !== null) {
+          const hasLaterChargeStart = rawLastEvents
+            .slice(evIdx + 1)
+            .some(
+              (laterEv) =>
+                laterEv['type'] === 'boss_charge_started' &&
+                laterEv['bossUid'] === validatedBossState.bossUid,
+            );
+          if (!hasLaterChargeStart) {
+            return false;
+          }
         }
         const evPhase = ev['phase'];
         const evTargetRow = ev['targetRow'];
@@ -6096,7 +6259,9 @@ function isValidRunStateShape(
             matchedCharge === undefined ||
             matchedCharge.ultimateId !== ev['ultimateId'] ||
             matchedCharge.element !== ev['element'] ||
-            (evTargetRow !== undefined && matchedCharge.targetRow !== evTargetRow)
+            (evTargetRow !== undefined && matchedCharge.targetRow !== evTargetRow) ||
+            (battleTurnForUlt !== undefined &&
+              battleTurnForUlt < (matchedCharge.firstChargeTurn ?? 1) + matchedCharge.chargeTurns + 1)
           ) {
             return false;
           }
@@ -6113,7 +6278,9 @@ function isValidRunStateShape(
                 pNum <= maxAllowedPhase &&
                 c.ultimateId === ev['ultimateId'] &&
                 c.element === ev['element'] &&
-                (evTargetRow === undefined || c.targetRow === evTargetRow)
+                (evTargetRow === undefined || c.targetRow === evTargetRow) &&
+                (battleTurnForUlt === undefined ||
+                  battleTurnForUlt >= (c.firstChargeTurn ?? 1) + c.chargeTurns + 1)
               );
             });
           if (
@@ -6126,6 +6293,23 @@ function isValidRunStateShape(
         }
       }
       if (evType === 'boss_charge_interrupted') {
+        if (
+          phase === 'battle' &&
+          isPlainRecord(battle) &&
+          validatedBossState !== undefined &&
+          validatedBossState.charge !== null
+        ) {
+          const hasLaterChargeStart = rawLastEvents
+            .slice(evIdx + 1)
+            .some(
+              (laterEv) =>
+                laterEv['type'] === 'boss_charge_started' &&
+                laterEv['bossUid'] === validatedBossState.bossUid,
+            );
+          if (!hasLaterChargeStart) {
+            return false;
+          }
+        }
         if (
           pinnedBossSpec !== undefined
             ? !bossSpecHasInterruptReason(pinnedBossSpec, ev['reason'])
@@ -7280,7 +7464,7 @@ function isValidSimEvent(value: unknown): boolean {
         typeof value['element'] === 'string' &&
         VALID_ELEMENTS.has(value['element']) &&
         isBoundedNonNegInt(value['totalDamage'], MAX_BOUNDED_UNIT_STAT) &&
-        isBoundedNonNegInt(value['targetsHit'], 3) &&
+        isBoundedPositiveInt(value['targetsHit'], 3) &&
         (value['phase'] === undefined ||
           value['phase'] === 1 ||
           value['phase'] === 2 ||

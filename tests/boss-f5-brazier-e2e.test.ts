@@ -534,7 +534,7 @@ describe('Floor 5 climax 3-phase boss f5_warden_brazier (ember_brazier) E2E comb
     expect(byWeaknessP1.lastEvents.some((ev) => ev.type === 'boss_ultimate_unleashed')).toBe(true);
   });
 
-  it('3. clamps massive P1 hit strictly at 65% HP (49, NEVER skips Phase 2), cleanses corrode & echo, shifts metal -> fire, summons ember_candle @ 6800bp, and upgrades carriedCharge to P2 Fire pierceShield', () => {
+  it('3. clamps massive P1 hit strictly at 65% HP (49, NEVER skips Phase 2), cleanses corrode & echo, hardens DEF +10 & SPD +7, shifts metal -> fire, summons ember_candle @ 5400bp, and upgrades carriedCharge to P2 Fire pierceShield', () => {
     const turn2 = step(
       brazierBundle.state,
       { type: 'use_skill', skillIndex: 0, targetIndex: 1 },
@@ -590,18 +590,19 @@ describe('Floor 5 climax 3-phase boss f5_warden_brazier (ember_brazier) E2E comb
     expect(p2Boss.hp).toBe(49); // strictly clamped at floor(76 * 6500 / 10000) = 49!
     expect(p2Boss.element).toBe('fire');
     expect(p2Boss.shield).toBe(44); // 40 transition refresh + 4 ember_stoke EOT passive!
-    expect(p2Boss.spd).toBe(10); // 8 + 2
+    expect(p2Boss.spd).toBe(15); // 8 + 7
+    expect(p2Boss.def).toBe(17); // 7 + 10
     expect(getStatusStacks(p2Boss, 'corrode')).toBe(0);
     expect(getStatusStacks(p2Boss, 'echo')).toBe(0);
-    expect(getStatusStacks(p2Boss, 'ember')).toBeGreaterThanOrEqual(emberBefore + 2);
+    expect(getStatusStacks(p2Boss, 'ember')).toBeGreaterThanOrEqual(emberBefore + 1);
 
     const candle = p2State.battle!.enemies[2]!;
     expect(candle).toMatchObject({
       speciesId: 'ember_candle',
       element: 'fire',
       row: 'back',
-      powerScaleBp: 4148,
-      maxHp: 35,
+      powerScaleBp: 3294,
+      maxHp: 28,
     });
     expect(p2State.codex.entries['ember_candle']?.seenCount).toBeGreaterThanOrEqual(1);
 
@@ -612,7 +613,7 @@ describe('Floor 5 climax 3-phase boss f5_warden_brazier (ember_brazier) E2E comb
       fromPhase: 1,
       toPhase: 2,
       shieldGained: 40,
-      spdDelta: 2,
+      spdDelta: 7,
     });
     expect(p2State.lastEvents).toContainEqual({
       type: 'boss_element_shifted',
@@ -628,7 +629,7 @@ describe('Floor 5 climax 3-phase boss f5_warden_brazier (ember_brazier) E2E comb
         summonedUid: candle.uid,
         speciesId: 'ember_candle',
         row: 'back',
-        scaleBp: 4148,
+        scaleBp: 3294,
       }),
     );
     expect(
@@ -646,7 +647,7 @@ describe('Floor 5 climax 3-phase boss f5_warden_brazier (ember_brazier) E2E comb
       totalTurns: 2,
       interruptKinds: ['counter_element', 'min_weakness', 'charge_lock'],
       interruptMinWeakness: 2,
-      backlashDamageBp: 900,
+      backlashDamageBp: 1200,
       backlashWeakness: 2,
       backlashVulnerable: 2,
       applyVulnerable: 2,
@@ -794,7 +795,7 @@ describe('Floor 5 climax 3-phase boss f5_warden_brazier (ember_brazier) E2E comb
       bossUid,
       ultimateId: 'brazier_cataclysm',
       reason: 'min_weakness',
-      selfDamage: 6, // floor(76 * 900 / 10000)
+      selfDamage: 9, // floor(76 * 1200 / 10000)
       weaknessApplied: 2,
       vulnerableApplied: 2,
       phase: 2,
@@ -846,7 +847,7 @@ describe('Floor 5 climax 3-phase boss f5_warden_brazier (ember_brazier) E2E comb
       bossUid,
       ultimateId: 'brazier_cataclysm',
       reason: 'counter_element',
-      selfDamage: 6,
+      selfDamage: 9,
       weaknessApplied: 2,
       vulnerableApplied: 2,
       phase: 2,
@@ -884,7 +885,7 @@ describe('Floor 5 climax 3-phase boss f5_warden_brazier (ember_brazier) E2E comb
               totalTurns: 2,
               interruptKinds: ['counter_element', 'min_weakness', 'charge_lock'],
               interruptMinWeakness: 2,
-              backlashDamageBp: 900,
+              backlashDamageBp: 1200,
               backlashWeakness: 2,
               backlashVulnerable: 2,
               applyVulnerable: 2,
@@ -905,7 +906,7 @@ describe('Floor 5 climax 3-phase boss f5_warden_brazier (ember_brazier) E2E comb
         type: 'boss_charge_interrupted',
         ultimateId: 'brazier_cataclysm',
         reason: 'charge_lock',
-        selfDamage: 6,
+        selfDamage: 9,
         phase: 2,
       }),
     );
@@ -981,9 +982,10 @@ describe('Floor 5 climax 3-phase boss f5_warden_brazier (ember_brazier) E2E comb
     expect(p3Boss.hp).toBe(22); // strictly clamped at floor(76 * 3000 / 10000) = 22!
     expect(p3Boss.element).toBe('earth');
     expect(p3Boss.shield).toBe(40); // 36 transition refresh + 4 ember_stoke EOT passive!
-    expect(p3Boss.spd).toBe(12); // 10 + 2
+    expect(p3Boss.spd).toBe(17); // 15 + 2
+    expect(p3Boss.def).toBe(35); // 17 + 18
     expect(getStatusStacks(p3Boss, 'echo')).toBe(0);
-    expect(getStatusStacks(p3Boss, 'ember')).toBeGreaterThanOrEqual(p2EmberBefore + 3);
+    expect(getStatusStacks(p3Boss, 'ember')).toBeGreaterThanOrEqual(p2EmberBefore + 2);
 
     expect(p3State.lastEvents).toContainEqual({
       type: 'boss_phase_changed',
@@ -2119,6 +2121,30 @@ describe('Floor 5 climax 3-phase boss f5_warden_brazier (ember_brazier) E2E comb
           ],
         },
       },
+      {
+        label: '41. forged Phase 2 DEF reverted to Phase 1 value (7 < minSpawnDef + 10)',
+        state: {
+          ...p2Shifted,
+          battle: {
+            ...p2Shifted.battle!,
+            enemies: p2Shifted.battle!.enemies.map((e, idx) =>
+              idx === 0 ? { ...e, def: 7 } : e,
+            ),
+          },
+        },
+      },
+      {
+        label: '42. forged Phase 3 DEF reverted to Phase 2 value (17 < minSpawnDef + 28)',
+        state: {
+          ...p3Shifted,
+          battle: {
+            ...p3Shifted.battle!,
+            enemies: p3Shifted.battle!.enemies.map((e, idx) =>
+              idx === 0 ? { ...e, def: 17 } : e,
+            ),
+          },
+        },
+      },
     ];
 
     for (const tc of tamperCases) {
@@ -2166,6 +2192,13 @@ describe('Floor 5 climax 3-phase boss f5_warden_brazier (ember_brazier) E2E comb
     expect(runF5BrazierBlindSpam(['seal_edict', 'corrode_rust', 'ember_phosphor'], 'J', typicalRelics, 5, false)).toBe(0);
     expect(runF5BrazierBlindSpam(['seal_edict', 'corrode_rust', 'ember_phosphor'], 'LKJ', typicalRelics, 5, false)).toBe(0);
     expect(runF5BrazierBlindSpam(['seal_edict', 'corrode_rust', 'ember_phosphor'], 'LKJ', typicalRelics, 5, true)).toBe(0);
+
+    // R7 #1 high-DPS / pierceShield blind [L->K->J] spam bypasses also lose 0% under P2/P3 DEF hardening!
+    const twoRelics = ['relic_watch_buckler', 'relic_jade_pendant'] as const;
+    expect(runF5BrazierBlindSpam(['ember_phosphor', 'corrode_abyss', 'echo_well'], 'LKJ', [], 5, false)).toBe(0);
+    expect(runF5BrazierBlindSpam(['ember_phosphor', 'corrode_abyss', 'echo_well'], 'LKJ', [], 5, true)).toBe(0);
+    expect(runF5BrazierBlindSpam(['ember_kiln', 'ember_phosphor', 'echo_eave'], 'LKJ', twoRelics, 5, false)).toBe(0);
+    expect(runF5BrazierBlindSpam(['corrode_fume', 'ember_candle', 'seal_vermilion'], 'LKJ', twoRelics, 5, false)).toBe(0);
   });
 
   it('8. replays a complete 3-phase f5_warden_brazier encounter (P1 -> P2 -> P3 -> victory) with bit-identical stateHash at every step', () => {

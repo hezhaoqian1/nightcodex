@@ -3028,13 +3028,13 @@ const BOSS_PHASE_TRANSITION_PREVIEWS: Readonly<
   f5_warden_brazier: {
     2: {
       shieldGain: 40,
-      spdDelta: 2,
-      defDelta: 14,
+      spdDelta: 7,
+      defDelta: 10,
       shiftElementTo: 'fire',
-      selfEmberGain: 2,
+      selfEmberGain: 1,
       fallbackAllShield: 10,
     },
-    3: { shieldGain: 36, spdDelta: 2, defDelta: 18, shiftElementTo: 'earth', selfEmberGain: 3 },
+    3: { shieldGain: 36, spdDelta: 2, defDelta: 18, shiftElementTo: 'earth', selfEmberGain: 2 },
   },
 };
 
@@ -3093,7 +3093,7 @@ const BOSS_CARRIED_CHARGE_PREVIEWS: Readonly<
       pierceShield: true,
       interruptKinds: ['counter_element', 'min_weakness', 'charge_lock'],
       interruptMinWeakness: 2,
-      backlashDamageBp: 900,
+      backlashDamageBp: 1200,
       backlashWeakness: 2,
       backlashVulnerable: 2,
       applyVulnerable: 2,

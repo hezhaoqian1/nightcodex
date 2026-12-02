@@ -1637,7 +1637,7 @@ describe('sim/boss: f5_warden_brazier (ember_brazier) 3-phase climax (Metal -> F
     expect(byLock.events[0]).toMatchObject({ reason: 'charge_lock', selfDamage: 6, phase: 1 });
   });
 
-  it('executes full 3-phase transitions P1->P2 (fire + cleanse STATUS_ECHO + ember_candle summon @ 6800bp) and P2->P3 (earth + cleanse STATUS_ECHO + no summon + 2-turn cadence) with carriedCharge upgrades & lethal P3 backlash', () => {
+  it('executes full 3-phase transitions P1->P2 (fire + defDelta +10 + spdDelta +7 + cleanse STATUS_ECHO + ember_candle summon @ 5400bp) and P2->P3 (earth + defDelta +18 + cleanse STATUS_ECHO + no summon + 2-turn 90-shield cadence) with carriedCharge upgrades & lethal P3 backlash', () => {
     const [rawBoss, escort] = createF5WardenBrazierEncounterEnemies();
     let boss: CreatureInstance = { ...rawBoss!, hp: 49, shield: 6, weakness: 2 };
     boss = addStatusStacks(boss, STATUS_CORRODE, 3).updatedUnit;
@@ -1668,26 +1668,27 @@ describe('sim/boss: f5_warden_brazier (ember_brazier) 3-phase climax (Metal -> F
     const p2Boss = p2.enemies[0]!;
     expect(p2Boss.element).toBe('fire');
     expect(p2Boss.shield).toBe(40);
-    expect(p2Boss.spd).toBe(10); // 8 + 2
+    expect(p2Boss.spd).toBe(15); // 8 + 7
+    expect(p2Boss.def).toBe(17); // 7 + 10
     expect(p2Boss.weakness).toBe(2);
-    expect(getStatusStacks(p2Boss, STATUS_EMBER)).toBe(3); // 1 + 2
+    expect(getStatusStacks(p2Boss, STATUS_EMBER)).toBe(2); // 1 + 1
     expect(getStatusStacks(p2Boss, STATUS_VULNERABLE)).toBe(1);
     expect(getStatusStacks(p2Boss, STATUS_CORRODE)).toBe(0);
     expect(getStatusStacks(p2Boss, STATUS_ECHO)).toBe(0);
     expect(getStatusStacks(p2Boss, STATUS_SEAL)).toBe(0);
     expect(getStatusStacks(p2Boss, STATUS_CHARGE_LOCK)).toBe(0);
 
-    // Summoned ember_candle scaleBp = floor((6100 * 6800 + 5000) / 10000) = 4148
+    // Summoned ember_candle scaleBp = floor((6100 * 5400 + 5000) / 10000) = 3294
     const candle = p2.enemies[2]!;
     expect(candle).toMatchObject({
       uid: 'enemy_summon_1_000b5a21',
       speciesId: 'ember_candle',
       element: 'fire',
       row: 'back',
-      powerScaleBp: 4148,
-      maxHp: 35,
-      atk: 8,
-      def: 4,
+      powerScaleBp: 3294,
+      maxHp: 28,
+      atk: 6,
+      def: 3,
       spd: 10,
       shield: 0,
     });
@@ -1699,7 +1700,7 @@ describe('sim/boss: f5_warden_brazier (ember_brazier) 3-phase climax (Metal -> F
         fromPhase: 1,
         toPhase: 2,
         shieldGained: 34,
-        spdDelta: 2,
+        spdDelta: 7,
       },
       {
         type: 'boss_element_shifted',
@@ -1714,7 +1715,7 @@ describe('sim/boss: f5_warden_brazier (ember_brazier) 3-phase climax (Metal -> F
         summonedUid: 'enemy_summon_1_000b5a21',
         speciesId: 'ember_candle',
         row: 'back',
-        scaleBp: 4148,
+        scaleBp: 3294,
       },
     ]);
     expect(p2.bossState.charge).toEqual({
@@ -1727,14 +1728,14 @@ describe('sim/boss: f5_warden_brazier (ember_brazier) 3-phase climax (Metal -> F
       totalTurns: 2,
       interruptKinds: ['counter_element', 'min_weakness', 'charge_lock'],
       interruptMinWeakness: 2,
-      backlashDamageBp: 900,
+      backlashDamageBp: 1200,
       backlashWeakness: 2,
       backlashVulnerable: 2,
       applyVulnerable: 2,
       applySelfEmber: 2,
     });
 
-    // P2 rejects shield_break; accepts min_weakness >= 2 with 900bp backlash (floor(76 * 900 / 10000) = 6) & +2 vulnerable.
+    // P2 rejects shield_break; accepts min_weakness >= 2 with 1200bp backlash (floor(76 * 1200 / 10000) = 9) & +2 vulnerable.
     expect(
       evaluateBossChargeInterrupt({
         bossState: p2.bossState,
@@ -1755,7 +1756,7 @@ describe('sim/boss: f5_warden_brazier (ember_brazier) 3-phase climax (Metal -> F
     expect(p2ByWeak.interrupted).toBe(true);
     expect(p2ByWeak.events[0]).toMatchObject({
       reason: 'min_weakness',
-      selfDamage: 6,
+      selfDamage: 9,
       weaknessApplied: 2,
       vulnerableApplied: 2,
       phase: 2,
@@ -1785,8 +1786,9 @@ describe('sim/boss: f5_warden_brazier (ember_brazier) 3-phase climax (Metal -> F
     const p3Boss = p3.enemies[0]!;
     expect(p3Boss.element).toBe('earth');
     expect(p3Boss.shield).toBe(36);
-    expect(p3Boss.spd).toBe(12); // 10 + 2
-    expect(getStatusStacks(p3Boss, STATUS_EMBER)).toBe(6); // 3 + 3
+    expect(p3Boss.spd).toBe(17); // 15 + 2
+    expect(p3Boss.def).toBe(35); // 17 + 18
+    expect(getStatusStacks(p3Boss, STATUS_EMBER)).toBe(4); // 2 + 2
     expect(getStatusStacks(p3Boss, STATUS_VULNERABLE)).toBe(2);
     expect(getStatusStacks(p3Boss, STATUS_ECHO)).toBe(0);
     expect(p3.events).toEqual([
@@ -1824,7 +1826,7 @@ describe('sim/boss: f5_warden_brazier (ember_brazier) 3-phase climax (Metal -> F
     });
     expect('interruptMinWeakness' in p3.bossState.charge!).toBe(false);
 
-    // P3 cadence tightens to every 2 turns with 40 refresh shield.
+    // P3 cadence tightens to every 2 turns with 90 refresh shield.
     const p3Cleared: BossBattleState = { ...p3.bossState, charge: null, turnsSinceCharge: 0 };
     const p3t1 = advanceBossTurnEnd({
       bossState: p3Cleared,
@@ -1834,7 +1836,7 @@ describe('sim/boss: f5_warden_brazier (ember_brazier) 3-phase climax (Metal -> F
     expect(p3t1.bossState.charge).toBeNull();
     expect(p3t1.bossState.turnsSinceCharge).toBe(1);
     const p3t2 = advanceBossTurnEnd({ bossState: p3t1.bossState, enemies: p3t1.enemies, battleTurn: 6 });
-    expect(p3t2.enemies[0]!.shield).toBe(40);
+    expect(p3t2.enemies[0]!.shield).toBe(90);
     expect(p3t2.bossState.charge).toMatchObject({
       ultimateId: 'brazier_cataclysm',
       element: 'earth',
@@ -1843,7 +1845,7 @@ describe('sim/boss: f5_warden_brazier (ember_brazier) 3-phase climax (Metal -> F
       remainingTurns: 2,
       totalTurns: 2,
     });
-    expect(p3t2.events[0]).toMatchObject({ type: 'boss_charge_started', shieldGained: 36 });
+    expect(p3t2.events[0]).toMatchObject({ type: 'boss_charge_started', shieldGained: 86 });
 
     // P3 backlash (1000 bp = 7 dmg) can kill boss when hp <= 7; repeat transition in P3 is a no-op!
     const lethalP3 = evaluateBossChargeInterrupt({
