@@ -20729,35 +20729,72 @@ describe('Round 5.5E: 1F 残灯外庭 wall-cap variant=1 recessed lantern-niche 
     }
   });
 
-  it('preserves floor: undefined === floor: 1 bit-identically and exercises both variant=0 and variant=1 across real 1F wall tiles in drawDungeonTile', () => {
+  it('preserves floor: undefined === floor: 1 bit-identically and exercises both variant=0 and live variant=1 drawCourtyardWallCapNicheRelief across real 1F wall tiles in drawDungeonTile', () => {
+    const theme1 = getFloorTheme(1);
+    const p1 = theme1.palette;
+    const size = 48;
+    const capH = size * 0.68;
+
     // 1. Direct drawThemedWallCapRelief parity: getFloorTheme(undefined) === getFloorTheme(1) on both variants.
+    const refV1 = createRecordingCtx();
+    drawThemedWallCapRelief(refV1.ctx, theme1, 0, 0, size, capH, 1, 1);
     for (const variant of [0, 1] as const) {
       const recUndef = createRecordingCtx();
       const recF1 = createRecordingCtx();
-      drawThemedWallCapRelief(recUndef.ctx, getFloorTheme(undefined), 0, 0, 48, 48 * 0.68, 1, variant);
-      drawThemedWallCapRelief(recF1.ctx, getFloorTheme(1), 0, 0, 48, 48 * 0.68, 1, variant);
+      drawThemedWallCapRelief(recUndef.ctx, getFloorTheme(undefined), 0, 0, size, capH, 1, variant);
+      drawThemedWallCapRelief(recF1.ctx, theme1, 0, 0, size, capH, 1, variant);
       expect(recUndef.getSaveDepth()).toBe(0);
       expect(recF1.getSaveDepth()).toBe(0);
       expect(recUndef.ops).toEqual(recF1.ops);
     }
+    expect(refV1.ops.length).toBeGreaterThan(0);
 
-    // 2. Across 24 real 1F wall tiles in drawDungeonTile:
+    // 2. Across 24 real visible 1F wall tiles in drawDungeonTile:
     //    - floor: undefined === floor: 1 stays 100% bit-identical on every single tile,
-    //    - BOTH variant=0 (alcove bgElevated@0.42 + borderStrong@0.36) and variant=1 (stepped key-grooves borderStrong@0.32 + inkDeep@0.64) are actively exercised!
+    //    - variant=0 preserves the chamfered octagonal alcove (bgElevated@0.42 + borderStrong@0.36),
+    //    - variant=1 actively executes drawCourtyardWallCapNicheRelief via drawThemedWallCapRelief,
+    //      emitting semicircular vault arc(..., Math.PI, 0, false) inside the coping cap (y < size * 0.68)
+    //      AND wallShadowInk@0.42 backing fill (never the retired legacy PALETTE.inkDeep@0.64 brackets).
     const v0MarkerStyle = withAlpha(PALETTE.bgElevated, 0.42);
-    const v1MarkerStyle = withAlpha(PALETTE.inkDeep, 0.64);
+    const nicheFillStyle = withAlpha(p1.wallShadowInk, 0.42);
+    const catchlightStyle = withAlpha(p1.wallTrimStrong, 0.3);
+    const grooveStyle = withAlpha(p1.wallShadowInk, 0.72);
+    const retiredLegacyV1Style = withAlpha(PALETTE.inkDeep, 0.64);
     let sawWallV0 = 0;
-    let sawWallV1 = 0;
+    let sawWallV1Niche = 0;
+    let sawRetiredLegacyV1 = 0;
+    let firstV1Coord: readonly [number, number] | null = null;
 
     for (let gx = 0; gx < 24; gx += 1) {
       const recUndef = createRecordingCtx();
       const recF1 = createRecordingCtx();
+      const capturedArcs: Array<{
+        readonly cx: number;
+        readonly cy: number;
+        readonly r: number;
+        readonly start: number;
+        readonly end: number;
+        readonly ccw: boolean;
+      }> = [];
+      const origArc = recF1.ctx.arc.bind(recF1.ctx);
+      recF1.ctx.arc = (
+        cx: number,
+        cy: number,
+        r: number,
+        start: number,
+        end: number,
+        ccw?: boolean,
+      ): void => {
+        capturedArcs.push({ cx, cy, r, start, end, ccw: ccw ?? false });
+        origArc(cx, cy, r, start, end, ccw);
+      };
+
       drawDungeonTile(
         recUndef.ctx,
         { gridX: gx, gridY: 2, walkable: false, fog: 'visible', marker: 'none', hasLantern: false },
         0,
         0,
-        48,
+        size,
         0,
       );
       drawDungeonTile(
@@ -20765,19 +20802,124 @@ describe('Round 5.5E: 1F 残灯外庭 wall-cap variant=1 recessed lantern-niche 
         { floor: 1, gridX: gx, gridY: 2, walkable: false, fog: 'visible', marker: 'none', hasLantern: false },
         0,
         0,
-        48,
+        size,
         0,
       );
       expect(recUndef.getSaveDepth()).toBe(0);
       expect(recF1.getSaveDepth()).toBe(0);
       expect(recF1.ops, `1F wall (${gx},2): floor: undefined === floor: 1`).toEqual(recUndef.ops);
+      if (recF1.styles.includes(retiredLegacyV1Style)) {
+        sawRetiredLegacyV1 += 1;
+      }
 
-      if (recF1.styles.includes(v0MarkerStyle)) sawWallV0 += 1;
-      else if (recF1.styles.includes(v1MarkerStyle)) sawWallV1 += 1;
+      const hasV0Alcove = recF1.styles.includes(v0MarkerStyle);
+      const hasNicheBackingFill = recF1.ops.some((o) => o.op === 'fill' && o.style === nicheFillStyle);
+      const capVaultArcs = capturedArcs.filter(
+        (a) =>
+          a.cy < capH &&
+          a.cy - a.r >= 0 &&
+          Math.abs(a.start - Math.PI) < 1e-6 &&
+          Math.abs(a.end) < 1e-6 &&
+          a.ccw === false,
+      );
+
+      if (hasV0Alcove) {
+        sawWallV0 += 1;
+        expect(hasNicheBackingFill, `1F variant=0 wall (${gx},2) must not mix variant=1 niche fill`).toBe(false);
+        expect(capVaultArcs.length, `1F variant=0 wall (${gx},2) emits 0 coping vault arcs`).toBe(0);
+      } else if (hasNicheBackingFill || capVaultArcs.length > 0) {
+        sawWallV1Niche += 1;
+        if (firstV1Coord === null) {
+          firstV1Coord = [gx, 2];
+        }
+        expect(hasNicheBackingFill, `1F variant=1 wall (${gx},2) emits wallShadowInk@0.42 niche backing fill`).toBe(true);
+        expect(capVaultArcs.length, `1F variant=1 wall (${gx},2) emits 3 semicircular vault arcs inside coping cap`).toBe(3);
+        expect(recF1.styles.includes(catchlightStyle), `1F variant=1 wall (${gx},2) emits wallTrimStrong@0.30 catchlight`).toBe(true);
+        expect(recF1.styles.includes(grooveStyle), `1F variant=1 wall (${gx},2) emits wallShadowInk@0.72 carved frame`).toBe(true);
+
+        // Exact contiguous subsequence proof: live wall emitted drawThemedWallCapRelief(..., 1) verbatim.
+        let matchedSubseq = false;
+        const need = refV1.ops.length;
+        for (let i = 0; i <= recF1.ops.length - need; i += 1) {
+          let allMatch = true;
+          for (let j = 0; j < need; j += 1) {
+            const a = recF1.ops[i + j];
+            const b = refV1.ops[j];
+            if (
+              a === undefined ||
+              b === undefined ||
+              a.op !== b.op ||
+              a.geometry !== b.geometry ||
+              a.style !== b.style ||
+              a.lineWidth !== b.lineWidth ||
+              a.lineCap !== b.lineCap ||
+              a.lineJoin !== b.lineJoin
+            ) {
+              allMatch = false;
+              break;
+            }
+          }
+          if (allMatch) {
+            matchedSubseq = true;
+            break;
+          }
+        }
+        expect(
+          matchedSubseq,
+          `1F variant=1 wall (${gx},2) must execute drawThemedWallCapRelief(ctx, getFloorTheme(1), ..., 1) verbatim`,
+        ).toBe(true);
+      }
     }
 
     expect(sawWallV0, '1F real walls must exercise variant=0 relief (>= 2 tiles)').toBeGreaterThanOrEqual(2);
-    expect(sawWallV1, '1F real walls must exercise variant=1 relief (>= 2 tiles)').toBeGreaterThanOrEqual(2);
+    expect(
+      sawWallV1Niche,
+      '1F real walls must actively execute variant=1 drawCourtyardWallCapNicheRelief (>= 2 tiles)',
+    ).toBeGreaterThanOrEqual(2);
+    expect(
+      sawRetiredLegacyV1,
+      '1F real walls must emit 0 retired legacy PALETTE.inkDeep@0.64 key-groove tiles',
+    ).toBe(0);
+
+    // 3. Polluted lineCap/lineJoin parity & small-tile guard on a verified live 1F variant=1 wall tile.
+    const v1Coord = requirePresent(firstV1Coord, 'verified 1F variant=1 wall coordinate');
+    for (const [initCap, initJoin] of [
+      ['round', 'round'],
+      ['square', 'bevel'],
+    ] as const) {
+      const clean = createRecordingCtx();
+      const polluted = createRecordingCtx();
+      polluted.ctx.lineCap = initCap;
+      polluted.ctx.lineJoin = initJoin;
+      const tile: TileRenderInput = {
+        floor: 1,
+        gridX: v1Coord[0],
+        gridY: v1Coord[1],
+        walkable: false,
+        fog: 'visible',
+        marker: 'none',
+        hasLantern: false,
+      };
+      drawDungeonTile(clean.ctx, tile, 0, 0, size, 0);
+      drawDungeonTile(polluted.ctx, tile, 0, 0, size, 0);
+      expect(polluted.getSaveDepth()).toBe(0);
+      expect(polluted.ctx.lineCap).toBe(initCap);
+      expect(polluted.ctx.lineJoin).toBe(initJoin);
+      expect(polluted.ops).toEqual(clean.ops);
+    }
+
+    // Small-tile guard (size=8 -> rw=5.44 < 6): cleanly suppresses niche relief with 0 arcs and saveDepth === 0.
+    const smallRec = createRecordingCtx();
+    drawDungeonTile(
+      smallRec.ctx,
+      { floor: 1, gridX: v1Coord[0], gridY: v1Coord[1], walkable: false, fog: 'visible', marker: 'none', hasLantern: false },
+      0,
+      0,
+      8,
+      0,
+    );
+    expect(smallRec.getSaveDepth()).toBe(0);
+    expect(smallRec.ops.filter((o) => o.op === 'arc').length).toBe(0);
   });
 
   it('enforces WCAG 2.1 AA & Machado P/D/T CVD contrast (L < wallRimColor), bounded WITH_ALPHA_CACHE (0 new keys, 0 churn), and zero-allocation static hygiene', () => {

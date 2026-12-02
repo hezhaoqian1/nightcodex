@@ -6189,7 +6189,9 @@ export function drawThemedWallCapRelief(
   const prevLineJoin = ctx.lineJoin;
 
   if (theme.motif === 'flagstone' && variant !== 0) {
-    drawCourtyardWallCapNicheRelief(ctx, p, rx, ry, rw, rh, scale, grooveW);
+    // 1.06*scale (vs 1.05*scale) keeps rx + halfS clear of exact .xx5 centipixel ties across 48..64px,
+    // preserving bit-for-bit StaticDungeonCache scroll-shift parity regardless of canvas origin offset.
+    drawCourtyardWallCapNicheRelief(ctx, p, rx, ry, rw, rh, scale, Math.max(0.9, 1.06 * scale));
     ctx.lineCap = prevLineCap;
     ctx.lineJoin = prevLineJoin;
     return;
