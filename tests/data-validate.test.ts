@@ -3352,4 +3352,42 @@ describe('CodexDataset static validation', () => {
       'Total CONTENT_PACK.relics visionRadiusDelta sum must stay >= 0 (secret-room-core-and-save.test.ts:1417)',
     ).toBeGreaterThanOrEqual(0);
   });
+
+  // =========================================================================
+  // R39 #3 & #6(1): Vulnerable 4-stack cap disclosure & relic calibration static guard
+  // =========================================================================
+  it('[R39 #3][R39 #6(1)] requires every clan_status_bonus vulnerable relic with value >= 2 to disclose the 4-stack cap and enforces R39 relic parameter bounds', () => {
+    const missingVulnCapCopy = CODEX_DATASET.relics
+      .filter(
+        (r) =>
+          r.benefit.type === 'clan_status_bonus' &&
+          r.benefit.statusId === 'vulnerable' &&
+          r.benefit.value >= 2 &&
+          !r.benefitText.includes('4 层封顶易伤增幅'),
+      )
+      .map((r) => `${r.id}: ${r.benefitText}`);
+    expect(
+      missingVulnCapCopy,
+      'Every clan_status_bonus vulnerable relic with value >= 2 must disclose 4 层封顶易伤增幅 in benefitText',
+    ).toEqual([]);
+
+    const relicById = new Map(CODEX_DATASET.relics.map((r) => [r.id, r]));
+    const hush = relicById.get('relic_hush_talisman')!;
+    expect(hush.drawback.type).toBe('heal_between_floors');
+    expect(hush.drawback.value, 'relic_hush_talisman heal_between_floors must be relaxed to >= -0.09').toBeGreaterThanOrEqual(-0.09);
+    expect(hush.drawback.value, 'relic_hush_talisman heal_between_floors must remain <= -0.05').toBeLessThanOrEqual(-0.05);
+
+    const stoneMirror = relicById.get('relic_stone_mirror')!;
+    expect(stoneMirror.benefit.type).toBe('incoming_damage_mult');
+    expect(stoneMirror.drawback.type).toBe('hostility_delta');
+    expect(stoneMirror.drawback.value, 'Common relic_stone_mirror hostility_delta must be >= 14 to avoid inverting Uncommon/Rare DR relics').toBeGreaterThanOrEqual(14);
+    expect(stoneMirror.benefit.value, 'Common relic_stone_mirror must stay <= 0.96 (>= 4% DR)').toBeLessThanOrEqual(0.96);
+
+    const hangingChime = relicById.get('relic_hanging_chime')!;
+    const splinterHalberd = relicById.get('relic_splinter_halberd')!;
+    expect(
+      hangingChime.benefit.value,
+      'Uncommon relic_hanging_chime vulnerable bonus must stay strictly below Rare relic_splinter_halberd',
+    ).toBeLessThan(splinterHalberd.benefit.value);
+  });
 });

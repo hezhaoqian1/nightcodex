@@ -918,10 +918,10 @@ export const RELICS: readonly RelicDef[] = [
     },
     drawback: {
       type: 'heal_between_floors',
-      value: -0.11,
+      value: -0.09,
     },
     benefitText: '全队任意夜兽施加「虚弱」时额外 +2 层且保留满额火力与敌意基准，加速压攻与叠弱创造稳健结契窗口',
-    drawbackText: '寒符定息暗耗余力，每推进一层时的休整回血削减 11%，须凭高频叠弱降攻减少单战损耗',
+    drawbackText: '寒符定息暗耗余力，每推进一层时的休整回血削减 9%，须凭高频叠弱降攻减少单战损耗',
     lore: '青灰残玉雕成的止息窄符，悬于阵前可令敌方锐势渐颓，换来从容结契之隙。',
   },
   {
@@ -1287,10 +1287,10 @@ export const RELICS: readonly RelicDef[] = [
     },
     drawback: {
       type: 'hostility_delta',
-      value: 12,
+      value: 14,
     },
-    benefitText: '石镜聚光化卸直锋，全队承受的敌方攻击与回声伤害降低 6%，显著放大战内护盾与回复的实际承伤价值',
-    drawbackText: '寒石反光微扰夜兽心神，敌方开场初始敌意提高 12 点，须借叠弱或安抚稳控结契节奏',
+    benefitText: '石镜聚光化卸直锋，全队承受的敌方攻击与回声伤害降低 6%，稳步放大战内护盾与回复的实际承伤价值',
+    drawbackText: '寒石反光微扰夜兽心神，敌方开场初始敌意提高 14 点，须借叠弱或安抚稳控结契节奏',
     lore: '残甲胸前卸下的青灰护心石镜，虽微引敌意戒备，却能在暗廊交锋间稳稳化去来袭锐劲。',
   },
   {
@@ -1964,16 +1964,16 @@ export const RELICS: readonly RelicDef[] = [
       type: 'clan_status_bonus',
       clan: 'seal',
       statusId: 'vulnerable',
-      value: 3,
+      value: 2,
     },
     drawback: {
       type: 'hostility_delta',
-      value: 14,
+      value: 8,
     },
     benefitText:
-      '刻印族每次施加「易伤」时额外 +3 层且保留完整血池与过层休整，大幅放大刻印破甲重击与印记引爆爆发上限',
+      '刻印族每次施加「易伤」时额外 +2 层（4 层封顶易伤增幅）且保留完整血池与过层休整，单轮即可逼近易伤增伤上限，放大刻印破甲重击与印记引爆爆发',
     drawbackText:
-      '悬铎金石锐音激怒暗廊兽群，敌方开场初始敌意提高 14 点，更宜依托刻印先手破壁速决战局',
+      '悬铎金石锐音轻扰暗廊兽群，敌方开场初始敌意提高 8 点，更宜依托刻印先手破壁速决战局',
     lore: '残楼檐角垂挂的素面古铜长铎，清音贯石之际能震开敌甲裂隙，却也惊动周遭夜兽戾气。',
   },
   {
