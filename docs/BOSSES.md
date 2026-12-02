@@ -27,7 +27,7 @@
 
 ### Headless 基准实测（`tools/balance/boss-bench.ts`）
 命令：`node --import ./tools/balance/ts-loader.mjs tools/balance/boss-bench.ts --runs=20 --boss=f3_abyss,f3_kiln,f3_fume`（支持 `--synergy` 同步检验浏览器默认 `relicSynergyMode: true`）
-（`seed=20001, runs=20, hash=5eb729f4` / `--synergy hash=708b1d68`；`blind` 采用真实 `[L]->[K]->[J]` 高费优先出招、`typical` 以 `echo_eave` 首发；多阶段首领一阶段锁定结契防止一阶跳过二阶；100% 驱动真实 `src/sim/index.ts`，零复制战斗公式；已对齐 `main @ 8d9f715`）
+（`seed=20001, runs=20, hash=2f0da710` / `--synergy hash=3e4cf8b2`；`blind` 采用真实 `[L]->[K]->[J]` 高费优先出招、`typical` 以 `echo_eave` 首发；多阶段首领一阶段锁定结契防止一阶跳过二阶；100% 驱动真实 `src/sim/index.ts`，零复制战斗公式；已对齐 `main @ c156017`）
 
 | Boss | Floor | Profile | WinRate | W/L/T | AvgTurns | AvgDmg | AvgFaint | P2% | P3% | Ult(T/I/U) | IntRate |
 | --- | ---: | --- | ---: | :---: | ---: | ---: | ---: | ---: | ---: | :---: | ---: |

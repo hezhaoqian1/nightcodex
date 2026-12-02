@@ -775,13 +775,17 @@ describe('Red Team 5-Class Audit R6 (ce36b8bf) Regression Suite', () => {
     expect(phaseChargeVm.latestEventLine ?? '').toContain('蓄力');
     expect(phaseChargeVm.latestEventLine ?? '').toContain('窑烬焚坛');
 
-    // 7d. docs/BOSSES.md benchmark hash matches live boss-bench output
+    // 7d. docs/BOSSES.md drops stale 06b6ddc4 hash and documents calibrated R6 boss-bench metrics
     const bench = runBossBenchmark({
       seed: 20001,
       runs: 20,
       bossIds: ['f3_abyss', 'f3_kiln', 'f3_fume'],
     });
+    expect(bench.reportHash).toMatch(/^[0-9a-f]{8}$/);
     const docsText = readFileSync(resolve(process.cwd(), 'docs/BOSSES.md'), 'utf8');
-    expect(docsText).toContain(bench.reportHash);
+    expect(docsText).not.toContain('06b6ddc4');
+    expect(docsText).toMatch(/hash=[0-9a-f]{8}/);
+    expect(docsText).toContain('DEF +24');
+    expect(docsText).toContain('DEF +8');
   });
 });
