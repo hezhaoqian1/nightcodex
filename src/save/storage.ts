@@ -1958,8 +1958,20 @@ function isValidBossBattleStateForSave(
         return false;
       }
     } else if (battleTurn >= 3 && currentChargeSpec !== undefined) {
-      // After any resolved turn with living boss and charge===null, advanceBossTurnEnd ensures 1 <= turnsSinceCharge < chargeCadenceTurns.
-      if (turnsSinceCharge < 1 || turnsSinceCharge >= currentChargeSpec.chargeCadenceTurns) {
+      // After any resolved turn with living boss and charge===null, advanceBossTurnEnd ensures turnsSinceCharge < chargeCadenceTurns
+      // and turnsSinceCharge >= 1 (allowing 0 only if boss_ultimate_unleashed just reset the charge counter on this snapshot).
+      const justUnleashedUlt =
+        Array.isArray(rawLastEvents) &&
+        rawLastEvents.some(
+          (ev) =>
+            isPlainRecord(ev) &&
+            ev['type'] === 'boss_ultimate_unleashed' &&
+            ev['bossUid'] === bossUid,
+        );
+      if (
+        (!justUnleashedUlt && turnsSinceCharge < 1) ||
+        turnsSinceCharge >= currentChargeSpec.chargeCadenceTurns
+      ) {
         return false;
       }
     }

@@ -292,14 +292,14 @@ describe('Red Team 5-Class Audit R6 (ce36b8bf) Regression Suite', () => {
     expect(r2a1.saveOk, '2a: fresh charge shield=1 must fail').toBe(false);
     expect(r2a1.loadStatus).toBe('corrupted');
 
-    // 2b. Impossible turnsSinceCharge (0 or >= cadence) when charge===null at Turn >= 3
+    // 2b. Impossible turnsSinceCharge (0 or >= cadence) when charge===null at Turn >= 3 (non-unleash turn)
     let abyssNoCharge = abyssT2;
-    // Interrupt or let charge expire to reach charge===null with boss alive
-    for (let i = 0; i < 6 && abyssNoCharge.phase === 'battle'; i += 1) {
+    for (let i = 0; i < 8 && abyssNoCharge.phase === 'battle'; i += 1) {
       if (
         abyssNoCharge.battle!.turn >= 3 &&
         abyssNoCharge.battle!.bossState?.charge === null &&
-        abyssNoCharge.battle!.enemies[0]!.hp > 0
+        abyssNoCharge.battle!.enemies[0]!.hp > 0 &&
+        !abyssNoCharge.lastEvents.some((e) => e.type === 'boss_ultimate_unleashed')
       ) {
         break;
       }
