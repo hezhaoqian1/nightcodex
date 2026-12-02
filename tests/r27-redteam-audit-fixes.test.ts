@@ -382,11 +382,17 @@ describe('R26/R27 Read-Only RedTeam Audit Fixes (P0 + P1 + P2)', () => {
     scene.relicToast = null;
     scene.battleEntrance = { isActive: () => false, isInputLocked: () => false };
     scene.vmSource = { getSnapshot: () => rawVm };
+    const steleRule = SANCTUARY_UNLOCK_RULES.find((r) => r.id === 'starter_seal_stele');
+    const expectedRemaining = Math.max(
+      0,
+      (steleRule?.condition.kind === 'codex_bound_count' ? steleRule.condition.count : 5) - 3,
+    );
+    const expectedSteleGoalLabel = `距解锁新首发「碑印兽」还差 ${expectedRemaining} 种入谱`;
     const patched = (scene.readSnapshot as () => typeof rawVm).call(scene);
     const b1 = patched.settlement?.carryoverBullets?.[1] ?? '';
     const b2 = patched.settlement?.carryoverBullets?.[2] ?? '';
-    expect(b2).toContain('距解锁新首发「碑印兽」还差 2 种入谱');
-    expect(b1).not.toContain('距解锁新首发「碑印兽」还差 2 种入谱');
+    expect(b2).toContain(expectedSteleGoalLabel);
+    expect(b1).not.toContain(expectedSteleGoalLabel);
   });
 
   it('[R26-Trap P0] accepts legitimate save when chasing boss stands on an active trap with a trap-free cardinal neighbor, and rejects boxed-in forged boss', () => {
