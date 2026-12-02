@@ -305,6 +305,7 @@ const SEED_PREFIX_COURTYARD_PLINTH = hashVisualSeed('floor:f1:plinth:');
 const SEED_PREFIX_COURTYARD_CORRIDOR = hashVisualSeed('floor:f1:corridor:');
 const SEED_PREFIX_STELE_PLAQUE = hashVisualSeed('floor:f2:plaque:');
 const SEED_PREFIX_STELE_CORRIDOR = hashVisualSeed('floor:f2:corridor:');
+const SEED_PREFIX_SEAL_COURT_CORRIDOR = hashVisualSeed('floor:f3:corridor:');
 const SEED_PREFIX_AQUEDUCT_CORRIDOR = hashVisualSeed('floor:f4:corridor:');
 const SEED_PREFIX_AQUEDUCT_VALVE = hashVisualSeed('floor:f4:valve:');
 const SEED_PREFIX_BELL_RING = hashVisualSeed('bell_ring:');
@@ -1758,10 +1759,16 @@ function drawSteleCloisterFloor(
 
 /**
  * 3F · 镇碑古庭 processional corridor (`seal_grid` with `corridorAxis !== 'none'`):
- * Ceremonial bronze processional causeway with continuous recessed flanking side channels,
- * warm antique-bronze lip bevels, elevated basalt runner slabs with crisp transverse joints,
- * a recessed double-grooved central ritual track, and restrained alternating bronze corner
- * brackets / center seal pins (keeping warm metallic accents well within <= 10% focal budget).
+ * Ceremonial bronze-seal processional causeway with continuous recessed flanking side channels
+ * (`0..0.14` & `0.86..1.0`), continuous outer bronze-bordered rails (`0.15`/`0.85`), continuous
+ * double-grooved central ritual track (`0.42..0.58`), staggered curbstone cross-joints & patina,
+ * and 3 deterministic per-tile causeway variants inside the lit central walkway (`size >= 16`,
+ * graceful `<16px` Variant 0 fallback):
+ * - Variant 0 (~38%): Staggered twin ceremonial basalt slabs (`split ∈ [0.36..0.64]`) + inset bronze corner brackets.
+ * - Variant 1 (~34%): Three-course ashlar plinth causeway (`course1 ∈ [0.28..0.36]`, `course2 ∈ [0.64..0.72]`) + quiet chiseled shoulder bevels.
+ * - Variant 2 (~28%): Recessed indented-corner bronze seal-cartouche collar + bronze corner ticks + central seal stud.
+ * Plus restrained orthogonal hairline basalt micro-cracks (`size >= 16`, ~34%) strictly clearing
+ * all joints, bevels, cartouche, rails, central track, and `(0.14*size, 0.86*size)` doorway sill bands.
  */
 function drawSealCourtCorridor(
   ctx: CanvasRenderingContext2D,
@@ -1776,7 +1783,8 @@ function drawSealCourtCorridor(
   horiz: boolean,
 ): void {
   const p = theme.palette;
-  const halfMortar = mortarW * 0.5;
+  const corrMortarW = Math.min(mortarW, size * 0.28);
+  const halfMortar = corrMortarW * 0.5;
   const sideW = size * 0.14;
   const border0 = size * 0.15;
   const border1 = size * 0.85;
@@ -1786,18 +1794,77 @@ function drawSealCourtCorridor(
   const track1 = size * 0.58;
   const trackSpan = track1 - track0;
   const mid = size * 0.5;
-  const checker = (gridX + gridY) & 1;
 
-  // Deterministic per-tile RNG rolls (seeded by drawSealCourtFloor) for outer side-channel stonework
-  // variation, breaking strict 2-tile ABAB repetition while preserving continuous rails & central rhythm.
+  // Dedicated zero-allocation coordinate + axis-mixed deterministic seed over (gridX, gridY, horiz).
+  let corrSeed = hashGridSeed(SEED_PREFIX_SEAL_COURT_CORRIDOR, 'floor:f3:corridor:', gridX, gridY);
+  if (!horiz) {
+    corrSeed = Math.imul(corrSeed ^ 0x9e3779b9, 0x85ebca6b) >>> 0;
+  }
+  seedTileRng(corrSeed);
+
+  // Draw ALL per-tile RNG rolls upfront before any size LOD branch (zero cross-size RNG drift).
+  const variantRoll = nextTileRng();
+  const splitRatio = 0.36 + nextTileRng() * 0.28;
+  const v0WashFlip = nextTileRng() < 0.5;
+  const course1Ratio = 0.28 + nextTileRng() * 0.08;
+  const course2Ratio = 0.64 + nextTileRng() * 0.08;
+  const v1WashFlip = nextTileRng() < 0.5;
   const curbJointRatioA = 0.54 + nextTileRng() * 0.27;
   const curbJointRatioB = 0.19 + nextTileRng() * 0.27;
   const curbSeamRoll = nextTileRng();
-  const curbSeamSide = nextTileRng() < 0.5 ? 0 : 1;
+  const curbSeamSide: 0 | 1 = nextTileRng() < 0.5 ? 0 : 1;
   const patinaRoll = nextTileRng();
-  const patinaSide = nextTileRng() < 0.5 ? 0 : 1;
+  const patinaSide: 0 | 1 = nextTileRng() < 0.5 ? 0 : 1;
   const patinaAxisRatio = 0.18 + nextTileRng() * 0.64;
   const patinaCrossRatio = 0.045 + nextTileRng() * 0.055;
+  const patinaCountRoll = nextTileRng();
+  const patinaOffA0 = nextTileRng() - 0.5;
+  const patinaOffC0 = nextTileRng() - 0.5;
+  const patinaMaj0 = 0.018 + nextTileRng() * 0.014;
+  const patinaMin0 = 0.01 + nextTileRng() * 0.006;
+  const patinaOffA1 = nextTileRng() - 0.5;
+  const patinaOffC1 = nextTileRng() - 0.5;
+  const patinaMaj1 = 0.018 + nextTileRng() * 0.014;
+  const patinaMin1 = 0.01 + nextTileRng() * 0.006;
+  const patinaOffA2 = nextTileRng() - 0.5;
+  const patinaOffC2 = nextTileRng() - 0.5;
+  const patinaMaj2 = 0.018 + nextTileRng() * 0.014;
+  const patinaMin2 = 0.01 + nextTileRng() * 0.006;
+  const crackRoll = nextTileRng();
+  const crackSideRoll: 0 | 1 = nextTileRng() < 0.5 ? 0 : 1;
+  const crackAxisT = nextTileRng();
+  const crackCrossT = nextTileRng();
+  const crackStepDir = nextTileRng() < 0.5 ? -1 : 1;
+  const v2CrackWingFlip = nextTileRng() < 0.5;
+
+  const causewayVariant: 0 | 1 | 2 = variantRoll < 0.38 ? 0 : variantRoll < 0.72 ? 1 : 2;
+  const activeVariant: 0 | 1 | 2 = size >= 16 ? causewayVariant : 0;
+  const splitPos = size * splitRatio;
+  const course1 = size * course1Ratio;
+  const course2 = size * course2Ratio;
+
+  const lipOff = Math.min(Math.max(0.8, 0.9 * scale), size * 0.05);
+  const trackLip = lipOff * 0.85;
+  const railHiLW = Math.max(0.8, 0.95 * scale);
+  const railSubLW = Math.max(0.75, 0.9 * scale);
+  const railOuterInner = border0 + lipOff + railHiLW * 0.5;
+  const trackOuterEdge = track0 - trackLip - railHiLW * 0.5;
+  const upperClearLo = railOuterInner;
+  const upperClearHi = track0 - trackLip - railSubLW * 0.5;
+  const lowerClearLo = track1 + trackLip + railHiLW * 0.5;
+  const lowerClearHi = border1 - lipOff - railSubLW * 0.5;
+
+  // Variant 2 recessed bronze seal-cartouche collar dimensions (strictly inside [0.24..0.76]).
+  const cartOutlineLW = Math.max(0.7, 0.9 * scale);
+  const cartA0 = size * 0.27;
+  const cartA1 = size * 0.73;
+  const cartC0 = Math.max(size * 0.255, railOuterInner + cartOutlineLW * 0.5 + Math.max(0.26, 0.45 * scale));
+  const cartC1 = size - cartC0;
+  const cartStep = Math.min(
+    (cartA1 - cartA0) * 0.13,
+    (cartC1 - cartC0) * 0.13,
+    Math.max(0.4, trackOuterEdge - cartC0 - cartOutlineLW * 0.5 - 0.25),
+  );
 
   // 1. Continuous recessed flanking side channels along both corridor walls (0..0.14 & 0.86..1.0).
   ctx.fillStyle = withAlpha(p.crackInk, 0.48);
@@ -1809,24 +1876,69 @@ function drawSealCourtCorridor(
     ctx.fillRect(x + size - sideW, y, sideW, size);
   }
 
-  // 2. Elevated central ceremonial stone runner (0.16..0.84) with subtle alternating stone wash
-  //    (single-layer floorWash <= 0.54 over floorBase, keeping worst-case composited L <= 0.022).
-  const washA = checker === 0 ? 0.54 : 0.32;
-  const washB = checker === 0 ? 0.32 : 0.54;
-  ctx.fillStyle = withAlpha(p.floorWash, washA);
-  if (horiz) {
-    ctx.fillRect(x, y + runnerStart, mid, runnerSpan);
+  // 2. Elevated central ceremonial basalt runner (0.16..0.84) with single-layer stone washes
+  //    per activeVariant (all worst-case composited substrates strictly L <= 0.022).
+  if (activeVariant === 0) {
+    const washA = v0WashFlip ? 0.54 : 0.32;
+    const washB = v0WashFlip ? 0.32 : 0.54;
+    ctx.fillStyle = withAlpha(p.floorWash, washA);
+    if (horiz) {
+      ctx.fillRect(x, y + runnerStart, splitPos, runnerSpan);
+    } else {
+      ctx.fillRect(x + runnerStart, y, runnerSpan, splitPos);
+    }
+    ctx.fillStyle = withAlpha(p.floorWash, washB);
+    if (horiz) {
+      ctx.fillRect(x + splitPos, y + runnerStart, size - splitPos, runnerSpan);
+    } else {
+      ctx.fillRect(x + runnerStart, y + splitPos, runnerSpan, size - splitPos);
+    }
+  } else if (activeVariant === 1) {
+    const washOuterA = v1WashFlip ? 0.54 : 0.32;
+    const washOuterB = v1WashFlip ? 0.32 : 0.54;
+    ctx.fillStyle = withAlpha(p.floorWash, washOuterA);
+    if (horiz) {
+      ctx.fillRect(x, y + runnerStart, course1, runnerSpan);
+    } else {
+      ctx.fillRect(x + runnerStart, y, runnerSpan, course1);
+    }
+    ctx.fillStyle = withAlpha(p.floorWash, 0.38);
+    if (horiz) {
+      ctx.fillRect(x + course1, y + runnerStart, course2 - course1, runnerSpan);
+    } else {
+      ctx.fillRect(x + runnerStart, y + course1, runnerSpan, course2 - course1);
+    }
+    ctx.fillStyle = withAlpha(p.floorWash, washOuterB);
+    if (horiz) {
+      ctx.fillRect(x + course2, y + runnerStart, size - course2, runnerSpan);
+    } else {
+      ctx.fillRect(x + runnerStart, y + course2, runnerSpan, size - course2);
+    }
   } else {
-    ctx.fillRect(x + runnerStart, y, runnerSpan, mid);
-  }
-  ctx.fillStyle = withAlpha(p.floorWash, washB);
-  if (horiz) {
-    ctx.fillRect(x + mid, y + runnerStart, size - mid, runnerSpan);
-  } else {
-    ctx.fillRect(x + runnerStart, y + mid, runnerSpan, size - mid);
+    // Variant 2: Calm continuous dark basalt runner + 3 strictly disjoint fillRects forming the
+    // recessed indented-corner seal-cartouche bed (zero extra ctx.fill() calls, L <= 0.010).
+    ctx.fillStyle = withAlpha(p.floorWash, 0.28);
+    if (horiz) {
+      ctx.fillRect(x, y + runnerStart, size, runnerSpan);
+    } else {
+      ctx.fillRect(x + runnerStart, y, runnerSpan, size);
+    }
+    const coreA0 = cartA0 + cartStep;
+    const coreASpan = cartA1 - cartA0 - cartStep * 2;
+    const wingCSpan = cartC1 - cartC0 - cartStep * 2;
+    ctx.fillStyle = withAlpha(p.crackInk, 0.52);
+    if (horiz) {
+      ctx.fillRect(x + coreA0, y + cartC0, coreASpan, cartC1 - cartC0);
+      ctx.fillRect(x + cartA0, y + cartC0 + cartStep, cartStep, wingCSpan);
+      ctx.fillRect(x + cartA1 - cartStep, y + cartC0 + cartStep, cartStep, wingCSpan);
+    } else {
+      ctx.fillRect(x + cartC0, y + coreA0, cartC1 - cartC0, coreASpan);
+      ctx.fillRect(x + cartC0 + cartStep, y + cartA0, wingCSpan, cartStep);
+      ctx.fillRect(x + cartC0 + cartStep, y + cartA1 - cartStep, wingCSpan, cartStep);
+    }
   }
 
-  // 3. Continuous recessed central ritual track bed (0.42..0.58).
+  // 3. Continuous recessed central ritual track bed (0.42..0.58, full 0..size).
   ctx.fillStyle = withAlpha(p.crackInk, 0.38);
   if (horiz) {
     ctx.fillRect(x, y + track0, size, trackSpan);
@@ -1837,13 +1949,10 @@ function drawSealCourtCorridor(
   ctx.lineCap = 'butt';
   ctx.lineJoin = 'miter';
 
-  const lipOff = Math.min(Math.max(0.8, 0.9 * scale), size * 0.05);
-  const trackLip = lipOff * 0.85;
-
   // 4. Continuous warm antique-bronze lip bevels along outer causeway rails & central ritual track.
   if (size >= 8) {
     ctx.strokeStyle = withAlpha(p.wallTrimStrong, 0.28);
-    ctx.lineWidth = Math.max(0.8, 0.95 * scale);
+    ctx.lineWidth = railHiLW;
     ctx.beginPath();
     if (horiz) {
       ctx.moveTo(x, y + border0 + lipOff);
@@ -1859,7 +1968,7 @@ function drawSealCourtCorridor(
     ctx.stroke();
 
     ctx.strokeStyle = withAlpha(p.wallTrimSubtle, 0.42);
-    ctx.lineWidth = Math.max(0.75, 0.9 * scale);
+    ctx.lineWidth = railSubLW;
     ctx.beginPath();
     if (horiz) {
       ctx.moveTo(x, y + border1 - lipOff);
@@ -1876,9 +1985,9 @@ function drawSealCourtCorridor(
   }
 
   // 5. Crisp continuous border mortar grooves (0.15 & 0.85), double-grooved central ritual track
-  //    (0.42 & 0.58), transverse basalt slab joints (span 0.15..0.85), and flanking side-channel seams.
+  //    (0.42 & 0.58), leading tile seam, variant-specific transverse basalt joints, and flanking seams.
   ctx.strokeStyle = withAlpha(p.crackInk, 0.74);
-  ctx.lineWidth = mortarW;
+  ctx.lineWidth = corrMortarW;
   ctx.beginPath();
   if (horiz) {
     ctx.moveTo(x, y + border0);
@@ -1889,12 +1998,21 @@ function drawSealCourtCorridor(
     ctx.lineTo(x + size, y + track0);
     ctx.moveTo(x, y + track1);
     ctx.lineTo(x + size, y + track1);
-    // Crisp transverse basalt slab joints across elevated runner (0.15..0.85).
     ctx.moveTo(x + halfMortar, y + border0);
     ctx.lineTo(x + halfMortar, y + border1);
-    ctx.moveTo(x + mid, y + border0);
-    ctx.lineTo(x + mid, y + border1);
-    // Flanking side-channel drainage masonry joints.
+    if (activeVariant === 0) {
+      ctx.moveTo(x + splitPos, y + border0);
+      ctx.lineTo(x + splitPos, y + border1);
+    } else if (activeVariant === 1) {
+      ctx.moveTo(x + course1, y + border0);
+      ctx.lineTo(x + course1, y + track0);
+      ctx.moveTo(x + course1, y + track1);
+      ctx.lineTo(x + course1, y + border1);
+      ctx.moveTo(x + course2, y + border0);
+      ctx.lineTo(x + course2, y + track0);
+      ctx.moveTo(x + course2, y + track1);
+      ctx.lineTo(x + course2, y + border1);
+    }
     ctx.moveTo(x + size * 0.25, y);
     ctx.lineTo(x + size * 0.25, y + border0);
     ctx.moveTo(x + size * 0.75, y + border1);
@@ -1908,12 +2026,21 @@ function drawSealCourtCorridor(
     ctx.lineTo(x + track0, y + size);
     ctx.moveTo(x + track1, y);
     ctx.lineTo(x + track1, y + size);
-    // Crisp transverse basalt slab joints across elevated runner (0.15..0.85).
     ctx.moveTo(x + border0, y + halfMortar);
     ctx.lineTo(x + border1, y + halfMortar);
-    ctx.moveTo(x + border0, y + mid);
-    ctx.lineTo(x + border1, y + mid);
-    // Flanking side-channel drainage masonry joints.
+    if (activeVariant === 0) {
+      ctx.moveTo(x + border0, y + splitPos);
+      ctx.lineTo(x + border1, y + splitPos);
+    } else if (activeVariant === 1) {
+      ctx.moveTo(x + border0, y + course1);
+      ctx.lineTo(x + track0, y + course1);
+      ctx.moveTo(x + track1, y + course1);
+      ctx.lineTo(x + border1, y + course1);
+      ctx.moveTo(x + border0, y + course2);
+      ctx.lineTo(x + track0, y + course2);
+      ctx.moveTo(x + track1, y + course2);
+      ctx.lineTo(x + border1, y + course2);
+    }
     ctx.moveTo(x, y + size * 0.25);
     ctx.lineTo(x + border0, y + size * 0.25);
     ctx.moveTo(x + border1, y + size * 0.75);
@@ -1929,7 +2056,7 @@ function drawSealCourtCorridor(
     const curbLedgeA = sideW * 0.52;
     const curbLedgeB = size - curbLedgeA;
     ctx.strokeStyle = withAlpha(p.crackInk, 0.6);
-    ctx.lineWidth = Math.max(0.85, mortarW * 0.85);
+    ctx.lineWidth = Math.max(0.85, corrMortarW * 0.85);
     ctx.beginPath();
     if (horiz) {
       ctx.moveTo(x + curbJointA, y);
@@ -1970,12 +2097,16 @@ function drawSealCourtCorridor(
     const baseCross = patinaSide === 0 ? size * patinaCrossRatio : size * (1 - patinaCrossRatio);
     const minCross = patinaSide === 0 ? size * 0.04 : size * 0.895;
     const maxCross = patinaSide === 0 ? size * 0.105 : size * 0.96;
-    const fleckCount = 2 + (nextTileRng() < 0.45 ? 1 : 0);
+    const fleckCount = patinaCountRoll < 0.45 ? 3 : 2;
     for (let i = 0; i < fleckCount; i += 1) {
-      const rawAxis = baseAxis + (nextTileRng() - 0.5) * size * 0.12;
-      const fCross = clampCoord(baseCross + (nextTileRng() - 0.5) * size * 0.03, minCross, maxCross);
-      const majorR = Math.max(0.7, size * (0.018 + nextTileRng() * 0.014));
-      const minorR = Math.min(Math.max(0.45, size * (0.01 + nextTileRng() * 0.006)), size * 0.022);
+      const offA = i === 0 ? patinaOffA0 : i === 1 ? patinaOffA1 : patinaOffA2;
+      const offC = i === 0 ? patinaOffC0 : i === 1 ? patinaOffC1 : patinaOffC2;
+      const majF = i === 0 ? patinaMaj0 : i === 1 ? patinaMaj1 : patinaMaj2;
+      const minF = i === 0 ? patinaMin0 : i === 1 ? patinaMin1 : patinaMin2;
+      const rawAxis = baseAxis + offA * size * 0.12;
+      const fCross = clampCoord(baseCross + offC * size * 0.03, minCross, maxCross);
+      const majorR = Math.max(0.7, size * majF);
+      const minorR = Math.min(Math.max(0.45, size * minF), size * 0.022);
       const isHighlight = i === fleckCount - 1;
       const axisR = majorR * (isHighlight ? 0.78 : 1);
       const fAxis = clampCoord(rawAxis, size * 0.15 + axisR, size * 0.85 - axisR);
@@ -1986,53 +2117,263 @@ function drawSealCourtCorridor(
     }
   }
 
-  // 6. Restrained alternating antique-bronze corner brackets (even tiles) & center seal pin (odd tiles).
-  if (size >= 10) {
-    if (checker === 0) {
-      const bLineW = Math.max(0.8, 0.95 * scale);
-      const minShoulder = border0 + lipOff + bLineW + 0.2;
-      const maxShoulderEnd = track0 - trackLip - bLineW;
-      const shoulder0 = Math.max(size * 0.21, minShoulder);
-      const shoulder1 = size - shoulder0;
-      const bArm = Math.min(size * 0.085, maxShoulderEnd - shoulder0);
-      const bPad = Math.max(size * 0.15 + bLineW * 0.5, mortarW + bLineW * 0.5 + 0.3);
-      if (bArm >= 1.0 && bPad + bArm < mid - halfMortar - bLineW * 0.5) {
+  // 6. Variant-specific ceremonial causeway architectural relief (size >= 16).
+  const bLineW = Math.max(0.8, 0.95 * scale);
+  const bPad = Math.max(size * 0.15 + bLineW * 0.5, corrMortarW + bLineW * 0.5 + 0.3);
+  const bMinShoulder = railOuterInner + bLineW * 0.5 + 0.15;
+  const bMaxShoulderEnd = trackOuterEdge - bLineW * 0.5 - 0.15;
+  const bShoulder0 = Math.max(size * 0.21, bMinShoulder);
+  const bShoulder1 = size - bShoulder0;
+  const bMaxSplitArm = Math.min(splitPos, size - splitPos) - halfMortar - bLineW * 0.5 - 0.25 - bPad;
+  const bArm = Math.min(size * 0.085, bMaxShoulderEnd - bShoulder0, bMaxSplitArm);
+
+  const v1BevelLW = Math.max(0.65, 0.8 * scale);
+  const v1BevelOff = Math.max(halfMortar + v1BevelLW * 0.5 + 0.25, 0.9 * scale);
+
+  if (size >= 16) {
+    if (activeVariant === 0) {
+      // Variant 0: Inset antique-bronze corner brackets strictly clearing rails, track, doorway sills & splitPos.
+      if (bArm >= 0.9) {
         ctx.strokeStyle = withAlpha(p.wallTrimStrong, 0.26);
         ctx.lineWidth = bLineW;
         ctx.beginPath();
         if (horiz) {
-          ctx.moveTo(x + bPad, y + shoulder0 + bArm);
-          ctx.lineTo(x + bPad, y + shoulder0);
-          ctx.lineTo(x + bPad + bArm, y + shoulder0);
-          ctx.moveTo(x + size - bPad - bArm, y + shoulder0);
-          ctx.lineTo(x + size - bPad, y + shoulder0);
-          ctx.lineTo(x + size - bPad, y + shoulder0 + bArm);
-          ctx.moveTo(x + bPad, y + shoulder1 - bArm);
-          ctx.lineTo(x + bPad, y + shoulder1);
-          ctx.lineTo(x + bPad + bArm, y + shoulder1);
-          ctx.moveTo(x + size - bPad - bArm, y + shoulder1);
-          ctx.lineTo(x + size - bPad, y + shoulder1);
-          ctx.lineTo(x + size - bPad, y + shoulder1 - bArm);
+          ctx.moveTo(x + bPad, y + bShoulder0 + bArm);
+          ctx.lineTo(x + bPad, y + bShoulder0);
+          ctx.lineTo(x + bPad + bArm, y + bShoulder0);
+          ctx.moveTo(x + size - bPad - bArm, y + bShoulder0);
+          ctx.lineTo(x + size - bPad, y + bShoulder0);
+          ctx.lineTo(x + size - bPad, y + bShoulder0 + bArm);
+          ctx.moveTo(x + bPad, y + bShoulder1 - bArm);
+          ctx.lineTo(x + bPad, y + bShoulder1);
+          ctx.lineTo(x + bPad + bArm, y + bShoulder1);
+          ctx.moveTo(x + size - bPad - bArm, y + bShoulder1);
+          ctx.lineTo(x + size - bPad, y + bShoulder1);
+          ctx.lineTo(x + size - bPad, y + bShoulder1 - bArm);
         } else {
-          ctx.moveTo(x + shoulder0 + bArm, y + bPad);
-          ctx.lineTo(x + shoulder0, y + bPad);
-          ctx.lineTo(x + shoulder0, y + bPad + bArm);
-          ctx.moveTo(x + shoulder0, y + size - bPad - bArm);
-          ctx.lineTo(x + shoulder0, y + size - bPad);
-          ctx.lineTo(x + shoulder0 + bArm, y + size - bPad);
-          ctx.moveTo(x + shoulder1 - bArm, y + bPad);
-          ctx.lineTo(x + shoulder1, y + bPad);
-          ctx.lineTo(x + shoulder1, y + bPad + bArm);
-          ctx.moveTo(x + shoulder1, y + size - bPad - bArm);
-          ctx.lineTo(x + shoulder1, y + size - bPad);
-          ctx.lineTo(x + shoulder1 - bArm, y + size - bPad);
+          ctx.moveTo(x + bShoulder0 + bArm, y + bPad);
+          ctx.lineTo(x + bShoulder0, y + bPad);
+          ctx.lineTo(x + bShoulder0, y + bPad + bArm);
+          ctx.moveTo(x + bShoulder0, y + size - bPad - bArm);
+          ctx.lineTo(x + bShoulder0, y + size - bPad);
+          ctx.lineTo(x + bShoulder0 + bArm, y + size - bPad);
+          ctx.moveTo(x + bShoulder1 - bArm, y + bPad);
+          ctx.lineTo(x + bShoulder1, y + bPad);
+          ctx.lineTo(x + bShoulder1, y + bPad + bArm);
+          ctx.moveTo(x + bShoulder1, y + size - bPad - bArm);
+          ctx.lineTo(x + bShoulder1, y + size - bPad);
+          ctx.lineTo(x + bShoulder1 - bArm, y + size - bPad);
+        }
+        ctx.stroke();
+      }
+    } else if (activeVariant === 1) {
+      // Variant 1: Quiet chiseled shoulder bevels (wallTrimSubtle@0.32, deltaL <= 0.022 < L(wallCap))
+      // clearing outer rail bevels, central track bevels & course mortar joints by > 0.2px across [16..64]px.
+      const v1CrossClear = Math.max(0.28, 0.45 * scale);
+      const v1UpC0 = upperClearLo + v1CrossClear;
+      const v1UpC1 = upperClearHi - v1CrossClear;
+      const v1LoC0 = lowerClearLo + v1CrossClear;
+      const v1LoC1 = lowerClearHi - v1CrossClear;
+      if (v1UpC1 > v1UpC0 + 0.4 && v1LoC1 > v1LoC0 + 0.4) {
+        const bevA1 = course1 + v1BevelOff;
+        const bevA2 = course2 + v1BevelOff;
+        ctx.strokeStyle = withAlpha(p.wallTrimSubtle, 0.32);
+        ctx.lineWidth = v1BevelLW;
+        ctx.beginPath();
+        if (horiz) {
+          ctx.moveTo(x + bevA1, y + v1UpC0);
+          ctx.lineTo(x + bevA1, y + v1UpC1);
+          ctx.moveTo(x + bevA1, y + v1LoC0);
+          ctx.lineTo(x + bevA1, y + v1LoC1);
+          ctx.moveTo(x + bevA2, y + v1UpC0);
+          ctx.lineTo(x + bevA2, y + v1UpC1);
+          ctx.moveTo(x + bevA2, y + v1LoC0);
+          ctx.lineTo(x + bevA2, y + v1LoC1);
+        } else {
+          ctx.moveTo(x + v1UpC0, y + bevA1);
+          ctx.lineTo(x + v1UpC1, y + bevA1);
+          ctx.moveTo(x + v1LoC0, y + bevA1);
+          ctx.lineTo(x + v1LoC1, y + bevA1);
+          ctx.moveTo(x + v1UpC0, y + bevA2);
+          ctx.lineTo(x + v1UpC1, y + bevA2);
+          ctx.moveTo(x + v1LoC0, y + bevA2);
+          ctx.lineTo(x + v1LoC1, y + bevA2);
         }
         ctx.stroke();
       }
     } else {
+      // Variant 2: Recessed bronze seal-cartouche collar (12-segment indented-corner orthogonal outline,
+      // recessed inner catchlight bevel, 4 symmetric antique-bronze corner ticks, and central seal stud).
+      ctx.strokeStyle = withAlpha(p.crackInk, 0.56);
+      ctx.lineWidth = cartOutlineLW;
+      ctx.beginPath();
+      if (horiz) {
+        ctx.moveTo(x + cartA0 + cartStep, y + cartC0);
+        ctx.lineTo(x + cartA1 - cartStep, y + cartC0);
+        ctx.lineTo(x + cartA1 - cartStep, y + cartC0 + cartStep);
+        ctx.lineTo(x + cartA1, y + cartC0 + cartStep);
+        ctx.lineTo(x + cartA1, y + cartC1 - cartStep);
+        ctx.lineTo(x + cartA1 - cartStep, y + cartC1 - cartStep);
+        ctx.lineTo(x + cartA1 - cartStep, y + cartC1);
+        ctx.lineTo(x + cartA0 + cartStep, y + cartC1);
+        ctx.lineTo(x + cartA0 + cartStep, y + cartC1 - cartStep);
+        ctx.lineTo(x + cartA0, y + cartC1 - cartStep);
+        ctx.lineTo(x + cartA0, y + cartC0 + cartStep);
+        ctx.lineTo(x + cartA0 + cartStep, y + cartC0 + cartStep);
+        ctx.closePath();
+      } else {
+        ctx.moveTo(x + cartC0, y + cartA0 + cartStep);
+        ctx.lineTo(x + cartC0, y + cartA1 - cartStep);
+        ctx.lineTo(x + cartC0 + cartStep, y + cartA1 - cartStep);
+        ctx.lineTo(x + cartC0 + cartStep, y + cartA1);
+        ctx.lineTo(x + cartC1 - cartStep, y + cartA1);
+        ctx.lineTo(x + cartC1 - cartStep, y + cartA1 - cartStep);
+        ctx.lineTo(x + cartC1, y + cartA1 - cartStep);
+        ctx.lineTo(x + cartC1, y + cartA0 + cartStep);
+        ctx.lineTo(x + cartC1 - cartStep, y + cartA0 + cartStep);
+        ctx.lineTo(x + cartC1 - cartStep, y + cartA0);
+        ctx.lineTo(x + cartC0 + cartStep, y + cartA0);
+        ctx.lineTo(x + cartC0 + cartStep, y + cartA0 + cartStep);
+        ctx.closePath();
+      }
+      ctx.stroke();
+
+      // 4 subtle symmetric antique-bronze corner ticks nestled between cartouche rim & track bevels.
+      const tickLW = Math.max(0.55, 0.75 * scale);
+      const tickUpC = (cartC0 + cartOutlineLW * 0.5 + trackOuterEdge) * 0.5;
+      const tickLoC = size - tickUpC;
+      const tickGap = Math.max(0.28, 0.5 * scale);
+      const tickLeftA0 = cartA0 + cartStep + cartOutlineLW * 0.5 + tickGap;
+      const tickLen = Math.min(size * 0.06, Math.max(0.5, (mid - tickLeftA0) * 0.42));
+      const tickLeftA1 = tickLeftA0 + tickLen;
+      const tickRightA0 = size - tickLeftA1;
+      const tickRightA1 = size - tickLeftA0;
+      if (tickLen >= 0.45 && tickRightA0 > tickLeftA1 + 0.5) {
+        ctx.strokeStyle = withAlpha(p.accentMid, 0.22);
+        ctx.lineWidth = tickLW;
+        ctx.beginPath();
+        if (horiz) {
+          ctx.moveTo(x + tickLeftA0, y + tickUpC);
+          ctx.lineTo(x + tickLeftA1, y + tickUpC);
+          ctx.moveTo(x + tickRightA0, y + tickUpC);
+          ctx.lineTo(x + tickRightA1, y + tickUpC);
+          ctx.moveTo(x + tickLeftA0, y + tickLoC);
+          ctx.lineTo(x + tickLeftA1, y + tickLoC);
+          ctx.moveTo(x + tickRightA0, y + tickLoC);
+          ctx.lineTo(x + tickRightA1, y + tickLoC);
+        } else {
+          ctx.moveTo(x + tickUpC, y + tickLeftA0);
+          ctx.lineTo(x + tickUpC, y + tickLeftA1);
+          ctx.moveTo(x + tickUpC, y + tickRightA0);
+          ctx.lineTo(x + tickUpC, y + tickRightA1);
+          ctx.moveTo(x + tickLoC, y + tickLeftA0);
+          ctx.lineTo(x + tickLoC, y + tickLeftA1);
+          ctx.moveTo(x + tickLoC, y + tickRightA0);
+          ctx.lineTo(x + tickLoC, y + tickRightA1);
+        }
+        ctx.stroke();
+
+        // Recessed lower-inner lip catchlight centered cleanly between the lower bronze corner ticks.
+        const bevA0 = tickLeftA1 + tickGap;
+        const bevA1 = tickRightA0 - tickGap;
+        if (bevA1 > bevA0 + 0.45) {
+          ctx.strokeStyle = withAlpha(p.wallTrimSubtle, 0.3);
+          ctx.lineWidth = tickLW;
+          ctx.beginPath();
+          if (horiz) {
+            ctx.moveTo(x + bevA0, y + tickLoC);
+            ctx.lineTo(x + bevA1, y + tickLoC);
+          } else {
+            ctx.moveTo(x + tickLoC, y + bevA0);
+            ctx.lineTo(x + tickLoC, y + bevA1);
+          }
+          ctx.stroke();
+        }
+      }
+
+      // Central antique-bronze seal stud anchored inside the [0.42..0.58] central ritual track.
       const pinR = Math.min(Math.max(1.1, size * 0.036), trackSpan * 0.38);
       ctx.fillStyle = withAlpha(p.accentMid, 0.32);
       ctx.fillRect(x + mid - pinR, y + mid - pinR, pinR * 2, pinR * 2);
+    }
+  }
+
+  // 7. Restrained orthogonal hairline basalt micro-crack (size >= 16, ~34%) strictly inside
+  //    [0.16*size, 0.84*size] and strictly clearing all rails, track bevels, variant joints,
+  //    bevels, corner brackets, cartouche collar, and doorway sill bands.
+  if (size >= 16 && crackRoll < 0.34) {
+    const crackLipLW = Math.max(0.55, 0.7 * scale);
+    const crackInkLW = Math.max(0.65, 0.85 * scale);
+    const crackLipOff = Math.min(Math.max(0.35, 0.55 * scale), size * 0.016);
+    const clearMargin = Math.max(0.24, 0.45 * scale);
+
+    const cLo = (crackSideRoll === 0 ? upperClearLo : lowerClearLo) + clearMargin + crackInkLW * 0.5;
+    const cHi = (crackSideRoll === 0 ? upperClearHi : lowerClearHi) - clearMargin - crackLipOff - crackLipLW * 0.5;
+
+    let aLo = 0;
+    let aHi = 0;
+    if (activeVariant === 0) {
+      const leftBound = bPad + Math.max(0, bArm) + bLineW * 0.5 + clearMargin + crackInkLW * 0.5;
+      const rightBound = size - bPad - Math.max(0, bArm) - bLineW * 0.5 - clearMargin - crackLipOff - crackLipLW * 0.5;
+      if (splitPos >= mid) {
+        aLo = Math.max(size * 0.16 + crackInkLW * 0.5, leftBound);
+        aHi = splitPos - halfMortar - clearMargin - crackLipOff - crackLipLW * 0.5;
+      } else {
+        aLo = splitPos + halfMortar + clearMargin + crackInkLW * 0.5;
+        aHi = Math.min(size * 0.84 - crackLipOff - crackLipLW * 0.5, rightBound);
+      }
+    } else if (activeVariant === 1) {
+      aLo = course1 + v1BevelOff + v1BevelLW * 0.5 + clearMargin + crackInkLW * 0.5;
+      aHi = course2 - halfMortar - clearMargin - crackLipOff - crackLipLW * 0.5;
+    } else if (v2CrackWingFlip) {
+      aLo = size * 0.16 + crackInkLW * 0.5;
+      aHi = cartA0 - cartOutlineLW * 0.5 - clearMargin - crackLipOff - crackLipLW * 0.5;
+    } else {
+      aLo = cartA1 + cartOutlineLW * 0.5 + clearMargin + crackInkLW * 0.5;
+      aHi = size * 0.84 - crackLipOff - crackLipLW * 0.5;
+    }
+
+    if (aHi > aLo + 0.1 && cHi > cLo + 0.1) {
+      const cSpan = Math.min(size * 0.09, cHi - cLo);
+      const c0 = cLo + crackCrossT * Math.max(0, cHi - cLo - cSpan);
+      const c1 = c0 + cSpan * 0.5;
+      const c2 = c0 + cSpan;
+      const aStep = Math.min(size * 0.035, (aHi - aLo) * 0.45);
+      const aCenter = aLo + aStep + crackAxisT * Math.max(0, aHi - aLo - aStep * 2);
+      const aStart = crackStepDir > 0 ? aCenter - aStep : aCenter + aStep;
+      const aEnd = crackStepDir > 0 ? aCenter + aStep : aCenter - aStep;
+
+      ctx.strokeStyle = withAlpha(p.wallTrimSubtle, 0.22);
+      ctx.lineWidth = crackLipLW;
+      ctx.beginPath();
+      if (horiz) {
+        ctx.moveTo(x + aStart + crackLipOff, y + c0 + crackLipOff);
+        ctx.lineTo(x + aStart + crackLipOff, y + c1 + crackLipOff);
+        ctx.lineTo(x + aEnd + crackLipOff, y + c1 + crackLipOff);
+        ctx.lineTo(x + aEnd + crackLipOff, y + c2 + crackLipOff);
+      } else {
+        ctx.moveTo(x + c0 + crackLipOff, y + aStart + crackLipOff);
+        ctx.lineTo(x + c1 + crackLipOff, y + aStart + crackLipOff);
+        ctx.lineTo(x + c1 + crackLipOff, y + aEnd + crackLipOff);
+        ctx.lineTo(x + c2 + crackLipOff, y + aEnd + crackLipOff);
+      }
+      ctx.stroke();
+
+      ctx.strokeStyle = withAlpha(p.crackInk, 0.54);
+      ctx.lineWidth = crackInkLW;
+      ctx.beginPath();
+      if (horiz) {
+        ctx.moveTo(x + aStart, y + c0);
+        ctx.lineTo(x + aStart, y + c1);
+        ctx.lineTo(x + aEnd, y + c1);
+        ctx.lineTo(x + aEnd, y + c2);
+      } else {
+        ctx.moveTo(x + c0, y + aStart);
+        ctx.lineTo(x + c1, y + aStart);
+        ctx.lineTo(x + c1, y + aEnd);
+        ctx.lineTo(x + c2, y + aEnd);
+      }
+      ctx.stroke();
     }
   }
 }
@@ -2045,9 +2386,11 @@ function drawSealCourtCorridor(
  *   weathered outer-margin basalt hairline cracks, and quiet patina flecks (keeping warm accents
  *   strictly <= 10% and worst-case luminance L <= 0.015).
  * - Corridors (`horizontal` | `vertical`): Ceremonial bronze processional causeway with flanking
- *   recessed channels (with staggered curbstone cross-joints and quiet patina flecks), elevated
- *   basalt runner slabs, double-grooved central ritual track, and restrained alternating bronze
- *   corner brackets / center seal pins.
+ *   recessed channels (with staggered curbstone cross-joints and quiet patina flecks), continuous
+ *   bronze-bordered rails and double-grooved central ritual track, three deterministic per-tile
+ *   causeway variants (staggered twin basalt slabs + inset bronze corner brackets, 3-course ashlar
+ *   plinth + chiseled shoulder bevels, and recessed stepped bronze seal-cartouche collar + corner
+ *   ticks + central seal stud), plus restrained orthogonal hairline basalt micro-cracks.
  */
 function drawSealCourtFloor(
   ctx: CanvasRenderingContext2D,
