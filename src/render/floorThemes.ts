@@ -1152,12 +1152,15 @@ function fillLocalEllipse(
     return;
   }
   ctx.save();
-  ctx.translate(cx, cy);
-  ctx.scale(1, ry / rx);
-  ctx.beginPath();
-  ctx.arc(0, 0, rx, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.restore();
+  try {
+    ctx.translate(cx, cy);
+    ctx.scale(1, ry / rx);
+    ctx.beginPath();
+    ctx.arc(0, 0, rx, 0, Math.PI * 2);
+    ctx.fill();
+  } finally {
+    ctx.restore();
+  }
 }
 
 function drawSlabBevel(
@@ -5836,6 +5839,66 @@ function drawBellGalleryFloor(
   }
 }
 
+function isValidFloorThemePalette(palette: unknown): palette is FloorThemePalette {
+  if (palette === null || palette === undefined || typeof palette !== 'object') {
+    return false;
+  }
+  const p = palette as Partial<FloorThemePalette>;
+  return (
+    typeof p.abyssBg === 'string' &&
+    p.abyssBg.length > 0 &&
+    typeof p.abyssGlint === 'string' &&
+    p.abyssGlint.length > 0 &&
+    typeof p.floorBase === 'string' &&
+    p.floorBase.length > 0 &&
+    typeof p.floorWash === 'string' &&
+    p.floorWash.length > 0 &&
+    typeof p.wallFace === 'string' &&
+    p.wallFace.length > 0 &&
+    typeof p.wallCap === 'string' &&
+    p.wallCap.length > 0 &&
+    typeof p.wallShadowInk === 'string' &&
+    p.wallShadowInk.length > 0 &&
+    typeof p.wallTrimSubtle === 'string' &&
+    p.wallTrimSubtle.length > 0 &&
+    typeof p.wallTrimStrong === 'string' &&
+    p.wallTrimStrong.length > 0 &&
+    typeof p.wallRimColor === 'string' &&
+    p.wallRimColor.length > 0 &&
+    typeof p.accentDark === 'string' &&
+    p.accentDark.length > 0 &&
+    typeof p.accentMid === 'string' &&
+    p.accentMid.length > 0 &&
+    typeof p.accentBright === 'string' &&
+    p.accentBright.length > 0 &&
+    typeof p.crackInk === 'string' &&
+    p.crackInk.length > 0 &&
+    typeof p.lanternCorePrimary === 'string' &&
+    p.lanternCorePrimary.length > 0 &&
+    typeof p.lanternCoreBright === 'string' &&
+    p.lanternCoreBright.length > 0 &&
+    typeof p.lanternCoreMuted === 'string' &&
+    p.lanternCoreMuted.length > 0
+  );
+}
+
+function isValidFloorTheme(theme: unknown): theme is FloorThemeSpec {
+  if (
+    theme === FLOOR_THEMES[1] ||
+    theme === FLOOR_THEMES[2] ||
+    theme === FLOOR_THEMES[3] ||
+    theme === FLOOR_THEMES[4] ||
+    theme === FLOOR_THEMES[5]
+  ) {
+    return true;
+  }
+  if (theme === null || theme === undefined || typeof theme !== 'object') {
+    return false;
+  }
+  const candidate = theme as Partial<FloorThemeSpec>;
+  return typeof candidate.motif === 'string' && isValidFloorThemePalette(candidate.palette);
+}
+
 /**
  * Draws the floor-themed walkable surface for Floors 1–5.
  * Optional `corridorAxis` switches all 5 floors between open room paving (`'none'`)
@@ -5852,6 +5915,7 @@ export function drawThemedFloorSurface(
   corridorAxis: CorridorAxis = 'none',
 ): void {
   if (
+    !isValidFloorTheme(theme) ||
     !Number.isFinite(x) ||
     !Number.isFinite(y) ||
     !Number.isFinite(size) ||
@@ -6161,6 +6225,7 @@ export function drawThemedWallCapRelief(
   variant: number,
 ): void {
   if (
+    !isValidFloorTheme(theme) ||
     !Number.isFinite(x) ||
     !Number.isFinite(y) ||
     !Number.isFinite(size) ||
@@ -6188,24 +6253,24 @@ export function drawThemedWallCapRelief(
   const prevLineCap = ctx.lineCap;
   const prevLineJoin = ctx.lineJoin;
 
-  if (theme.motif === 'flagstone' && variant !== 0) {
-    // 1.06*scale (vs 1.05*scale) keeps rx + halfS clear of exact .xx5 centipixel ties across 48..64px,
-    // preserving bit-for-bit StaticDungeonCache scroll-shift parity regardless of canvas origin offset.
-    drawCourtyardWallCapNicheRelief(ctx, p, rx, ry, rw, rh, scale, Math.max(0.9, 1.06 * scale));
+  try {
+    if (theme.motif === 'flagstone' && variant !== 0) {
+      // 1.06*scale (vs 1.05*scale) keeps rx + halfS clear of exact .xx5 centipixel ties across 48..64px,
+      // preserving bit-for-bit StaticDungeonCache scroll-shift parity regardless of canvas origin offset.
+      drawCourtyardWallCapNicheRelief(ctx, p, rx, ry, rw, rh, scale, Math.max(0.9, 1.06 * scale));
+      return;
+    }
+
+    ctx.lineCap = 'square';
+    ctx.lineJoin = 'miter';
+    ctx.lineWidth = grooveW;
+    ctx.strokeStyle = withAlpha(p.wallTrimStrong, 0.3);
+    traceThemedWallCapReliefPath(ctx, theme.motif, rx, ry, rw, rh, variant, offset, offset);
+
+    ctx.strokeStyle = withAlpha(p.wallShadowInk, 0.72);
+    traceThemedWallCapReliefPath(ctx, theme.motif, rx, ry, rw, rh, variant, 0, 0);
+  } finally {
     ctx.lineCap = prevLineCap;
     ctx.lineJoin = prevLineJoin;
-    return;
   }
-
-  ctx.lineCap = 'square';
-  ctx.lineJoin = 'miter';
-  ctx.lineWidth = grooveW;
-  ctx.strokeStyle = withAlpha(p.wallTrimStrong, 0.3);
-  traceThemedWallCapReliefPath(ctx, theme.motif, rx, ry, rw, rh, variant, offset, offset);
-
-  ctx.strokeStyle = withAlpha(p.wallShadowInk, 0.72);
-  traceThemedWallCapReliefPath(ctx, theme.motif, rx, ry, rw, rh, variant, 0, 0);
-
-  ctx.lineCap = prevLineCap;
-  ctx.lineJoin = prevLineJoin;
 }
