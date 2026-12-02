@@ -129,10 +129,11 @@ export function isBetterVaultSentinelDest(
 }
 
 /**
- * Pure comparator for Step 9 `bestUnguarded` top-tier Vault fallback ranking:
+ * Pure comparator for Step 9 `bestUnguarded` / Tier 2.5 top-tier Vault fallback ranking:
  * Tier 1: `score > 0` (preserves sole strictly-optional side chamber `O`) beats `score === 0`.
  * Tier 2: `hasEncounter` (in-room guard) beats `!hasEncounter` within the same preservation tier.
- * Tier 3: higher `score` (`3 > 2 > 1`).
+ * Tier 3: `preservesFlank` (`realDegree >= 2 || firstCandidate.realDegree < 2`) beats `!preservesFlank`.
+ * Tier 4: higher `score` (`3 > 2 > 1`).
  * @internal Exported solely for deterministic unit verification (not re-exported by `dungeon/index.ts`).
  */
 export function isBetterUnguardedVaultFallback(
@@ -140,6 +141,8 @@ export function isBetterUnguardedVaultFallback(
   candHasEncounter: boolean,
   bestScore: 0 | 1 | 2 | 3,
   bestHasEncounter: boolean,
+  candPreservesFlank = true,
+  bestPreservesFlank = true,
 ): boolean {
   const candPreservesOpt = candScore > 0;
   const bestPreservesOpt = bestScore > 0;
@@ -148,6 +151,9 @@ export function isBetterUnguardedVaultFallback(
   }
   if (candHasEncounter !== bestHasEncounter) {
     return candHasEncounter;
+  }
+  if (candPreservesFlank !== bestPreservesFlank) {
+    return candPreservesFlank;
   }
   return candScore > bestScore;
 }
@@ -3841,11 +3847,15 @@ export function generateDungeonFloor(
       // Read-only probe: deterministically finds 1 existing non-boss 'common'
       // (or secondary 'elite' when `allowEliteSentinel` is true) encounter that
       // can be repositioned as an external vault patrol sentinel without mutating
-      // `occupied` or `encounters` (zero extra RNG).
+      // `occupied` or `encounters` (zero extra RNG). When `allowStairsRoommate` is
+      // true, a non-boss encounter sharing `stairsRoom` with at least one other
+      // unresolved encounter (e.g. a common add alongside the Boss) is also eligible,
+      // while bosses and sole stairsRoom guards remain strictly protected.
       const findVaultSentinelRelocation = (
         candidate: VaultCandidate,
         doorwayFallback: CorridorDoorwayFallback = 'none',
         allowEliteSentinel = false,
+        allowStairsRoommate = false,
       ): VaultSentinelRelocation | null => {
         const distFromVault = computeGridDistances(
           tiles,
@@ -3868,10 +3878,11 @@ export function generateDungeonFloor(
           ) {
             continue;
           }
+          const isInStairsRoom = pointInRoom(enc.pos, stairsRoom);
           if (
             pointInRoom(enc.pos, candidate.room) ||
             pointInRoom(enc.pos, spawnRoom) ||
-            pointInRoom(enc.pos, stairsRoom)
+            (isInStairsRoom && !allowStairsRoommate)
           ) {
             continue;
           }
@@ -3883,6 +3894,9 @@ export function generateDungeonFloor(
                 roomUnresolvedCount++;
               }
             }
+          }
+          if (isInStairsRoom && roomUnresolvedCount < 2) {
+            continue;
           }
           const isSoleShrineGuard =
             encRoom !== undefined &&
@@ -4164,6 +4178,7 @@ export function generateDungeonFloor(
         doorwayFallback: CorridorDoorwayFallback,
         allowExistingGuard: boolean,
         allowEliteSentinel = false,
+        allowStairsRoommate = false,
       ): {
         readonly candidate: VaultCandidate;
         readonly relocation: VaultSentinelRelocation | null;
@@ -4190,6 +4205,7 @@ export function generateDungeonFloor(
                 candidate,
                 doorwayFallback,
                 allowEliteSentinel,
+                allowStairsRoommate,
               );
           if (!hasExisting && relocation === null) {
             continue;
@@ -4253,97 +4269,203 @@ export function generateDungeonFloor(
           : null;
       };
 
-      let chosen: VaultCandidate = firstCandidate;
-      let chosenRelocation: VaultSentinelRelocation | null = null;
-      let foundGuardable = false;
-      const primarySelection = selectBestGuardable('none', true);
-      if (primarySelection !== null) {
-        chosen = primarySelection.candidate;
-        chosenRelocation = primarySelection.relocation;
-        foundGuardable = true;
-      }
-      // Compact-map last-resort tiered fallback (width <= 24 && height <= 18): when
-      // 1-2 tile corridors leave zero non-doorway external sentinel tiles across all
-      // top-tier candidates, relax multi-doorway (>= 2 doorways) protection first in
-      // strict severity order (multi-door stairs -> shrine -> sanctuary -> vault)
-      // before ever considering single-doorway stairs or shrine as an absolute last
-      // resort (never spawn, single-door sanctuary, or single-door vault) so compact
-      // vaults stay guarded without unnecessarily sealing any single-doorway room.
-      const compactFallbacks: readonly CorridorDoorwayFallback[] = [
+      type GuardableSelection = {
+        readonly candidate: VaultCandidate;
+        readonly relocation: VaultSentinelRelocation | null;
+      };
+      const multiDoorFallbacks: readonly CorridorDoorwayFallback[] = [
         'stairs_multi',
         'stairs_or_shrine_multi',
         'stairs_or_sanctuary_multi',
         'multi_door_non_spawn',
+      ];
+      const singleDoorLastResortFallbacks: readonly CorridorDoorwayFallback[] = [
         'single_stairs_last_resort',
         'single_shrine_last_resort',
       ];
-      if (!foundGuardable && width <= 24 && height <= 18) {
-        for (const fallbackMode of compactFallbacks) {
-          const fallbackSelection = selectBestGuardable(fallbackMode, false);
-          if (fallbackSelection !== null) {
-            chosen = fallbackSelection.candidate;
-            chosenRelocation = fallbackSelection.relocation;
-            foundGuardable = true;
+      const sentinelPasses: readonly (readonly [boolean, boolean])[] = [
+        [false, false],
+        [false, true],
+        [true, false],
+        [true, true],
+      ];
+
+      // 1. Primary pass (all map sizes): existing external guard or non-stairs
+      //    'common' sentinel with full doorway protection.
+      let guardedSelection: GuardableSelection | null = selectBestGuardable('none', true);
+
+      // 2. Strict-doorway secondary sentinel pools (Audit 5e7c7b42 #5 + Audit 6abb5136 #1):
+      //    when no non-stairs 'common' sentinel fits (e.g. 4-encounter Boss floors with
+      //    2 shrines and a common add sharing the Boss Hall), try safe non-boss roommates
+      //    in stairsRoom (leaving stairsRoom guarded) and non-sole-shrine 'elite'
+      //    sentinels while still preserving 100% doorway protection on all map sizes.
+      if (guardedSelection === null) {
+        guardedSelection = selectBestGuardable('none', false, false, true);
+      }
+      if (guardedSelection === null) {
+        guardedSelection = selectBestGuardable('none', false, true, false);
+      }
+      if (guardedSelection === null) {
+        guardedSelection = selectBestGuardable('none', false, true, true);
+      }
+
+      const compactMap = width <= 24 && height <= 18;
+
+      // 2.5. Non-compact in-room-guarded safe vault preference (before doorway relaxation):
+      //      on non-compact maps (`width > 24 || height > 18`), when strict-doorway external
+      //      sentinel passes (Tiers 1-2) find no tile, check whether any top-tier safe
+      //      candidate ALREADY has an in-room encounter (`candidate.hasEncounter === true`).
+      //      Scanning past `realDegree < 2` via `isBetterUnguardedVaultFallback` keeps the
+      //      Vault 100% guarded with zero corridor doorway violations while preserving
+      //      `(score > 0) > preservesFlank > score`. Never commit a `bestInRoomScore === 0`
+      //      candidate (which steals the sole strictly-optional side chamber `O`) when any
+      //      top-tier candidate preserves `O` (`anyTopTierPreservesOpt`), letting Tier 3 /
+      //      Tier 5 preserve `O` instead.
+      if (guardedSelection === null && !compactMap) {
+        let bestInRoom: VaultCandidate | null = null;
+        let bestInRoomScore: 0 | 1 | 2 | 3 = 0;
+        let bestInRoomPreservesFlank = false;
+        let anyTopTierPreservesOpt = false;
+        for (const candidate of candidates) {
+          if (
+            (candidate.hasSanctuary && !firstCandidate.hasSanctuary) ||
+            (!candidate.safeFromEnc && firstCandidate.safeFromEnc) ||
+            (!candidate.nonDoorway && firstCandidate.nonDoorway)
+          ) {
+            break;
+          }
+          const score = postVaultOptionalScore(candidate, null);
+          if (score > 0) {
+            anyTopTierPreservesOpt = true;
+          }
+          if (!candidate.hasEncounter) {
+            continue;
+          }
+          const preservesFlank =
+            candidate.realDegree >= 2 || firstCandidate.realDegree < 2;
+          if (
+            bestInRoom === null ||
+            isBetterUnguardedVaultFallback(
+              score,
+              true,
+              bestInRoomScore,
+              true,
+              preservesFlank,
+              bestInRoomPreservesFlank,
+            )
+          ) {
+            bestInRoom = candidate;
+            bestInRoomScore = score;
+            bestInRoomPreservesFlank = preservesFlank;
+            if (bestInRoomScore === 3 && bestInRoomPreservesFlank) {
+              break;
+            }
+          }
+        }
+        if (
+          bestInRoom !== null &&
+          (bestInRoomScore > 0 || !anyTopTierPreservesOpt)
+        ) {
+          guardedSelection = { candidate: bestInRoom, relocation: null };
+        }
+      }
+
+      // 3. Multi-doorway (>= 2 doorways) corridor relaxation (all map sizes):
+      //    when tight corridors leave zero non-doorway external sentinel tiles across
+      //    all top-tier candidates (including compact <= 24x18 and medium 28x20/28x22/32x22
+      //    Boss maps), relax multi-doorway protection in strict severity order
+      //    (multi-door stairs -> shrine -> sanctuary -> vault) while NEVER touching
+      //    spawn or ANY single-doorway room.
+      if (guardedSelection === null) {
+        for (const [allowElite, allowStairsMate] of sentinelPasses) {
+          for (const fallbackMode of multiDoorFallbacks) {
+            guardedSelection = selectBestGuardable(
+              fallbackMode,
+              false,
+              allowElite,
+              allowStairsMate,
+            );
+            if (guardedSelection !== null) {
+              break;
+            }
+          }
+          if (guardedSelection !== null) {
             break;
           }
         }
       }
-      // Secondary sentinel fallback (Audit #5 + Audit 3dea46a9 #2): when no 'common'
-      // encounter can be relocated (e.g. 4-encounter Boss floors with 2 shrines),
-      // allow a non-boss 'elite' encounter (first with full doorway protection on ALL
-      // map sizes, then via compact multi-doorway-first relaxation on <= 24x18 maps).
-      if (!foundGuardable) {
-        const eliteSelection = selectBestGuardable('none', false, true);
-        if (eliteSelection !== null) {
-          chosen = eliteSelection.candidate;
-          chosenRelocation = eliteSelection.relocation;
-          foundGuardable = true;
-        }
-      }
-      if (!foundGuardable && width <= 24 && height <= 18) {
-        for (const fallbackMode of compactFallbacks) {
-          const eliteFallbackSelection = selectBestGuardable(
-            fallbackMode,
-            false,
-            true,
-          );
-          if (eliteFallbackSelection !== null) {
-            chosen = eliteFallbackSelection.candidate;
-            chosenRelocation = eliteFallbackSelection.relocation;
-            foundGuardable = true;
+
+      // 4. Compact-map absolute last resort (width <= 24 && height <= 18 ONLY):
+      //    allow single-doorway stairs or shrine corridor tile (never spawn,
+      //    single-door sanctuary, or single-door vault).
+      if (guardedSelection === null && compactMap) {
+        for (const [allowElite, allowStairsMate] of sentinelPasses) {
+          for (const fallbackMode of singleDoorLastResortFallbacks) {
+            guardedSelection = selectBestGuardable(
+              fallbackMode,
+              false,
+              allowElite,
+              allowStairsMate,
+            );
+            if (guardedSelection !== null) {
+              break;
+            }
+          }
+          if (guardedSelection !== null) {
             break;
           }
         }
       }
-      if (!foundGuardable) {
+
+      let chosen: VaultCandidate = firstCandidate;
+      let chosenRelocation: VaultSentinelRelocation | null = null;
+      if (guardedSelection !== null) {
+        chosen = guardedSelection.candidate;
+        chosenRelocation = guardedSelection.relocation;
+      } else {
         let bestUnguarded: VaultCandidate = firstCandidate;
         let bestUnguardedScore = postVaultOptionalScore(firstCandidate, null);
         let bestUnguardedHasEnc = firstCandidate.hasEncounter;
-        if (!(bestUnguardedScore === 3 && bestUnguardedHasEnc)) {
+        let bestUnguardedPreservesFlank = true;
+        if (
+          !(
+            bestUnguardedScore === 3 &&
+            bestUnguardedHasEnc &&
+            bestUnguardedPreservesFlank
+          )
+        ) {
           for (let ci = 1; ci < candidates.length; ci++) {
             const candidate = candidates[ci];
             if (
               candidate === undefined ||
               (candidate.hasSanctuary && !firstCandidate.hasSanctuary) ||
               (!candidate.safeFromEnc && firstCandidate.safeFromEnc) ||
-              (!candidate.nonDoorway && firstCandidate.nonDoorway) ||
-              (candidate.realDegree < 2 && firstCandidate.realDegree >= 2)
+              (!candidate.nonDoorway && firstCandidate.nonDoorway)
             ) {
               break;
             }
             const score = postVaultOptionalScore(candidate, null);
+            const preservesFlank =
+              candidate.realDegree >= 2 || firstCandidate.realDegree < 2;
             if (
               isBetterUnguardedVaultFallback(
                 score,
                 candidate.hasEncounter,
                 bestUnguardedScore,
                 bestUnguardedHasEnc,
+                preservesFlank,
+                bestUnguardedPreservesFlank,
               )
             ) {
               bestUnguarded = candidate;
               bestUnguardedScore = score;
               bestUnguardedHasEnc = candidate.hasEncounter;
-              if (bestUnguardedScore === 3 && bestUnguardedHasEnc) {
+              bestUnguardedPreservesFlank = preservesFlank;
+              if (
+                bestUnguardedScore === 3 &&
+                bestUnguardedHasEnc &&
+                bestUnguardedPreservesFlank
+              ) {
                 break;
               }
             }
