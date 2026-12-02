@@ -2213,7 +2213,7 @@ describe('Boss Stage Presentation (`f3_abyss`, `f3_kiln`, & `f3_fume` Floor 3 bo
       readonly noBattle?: boolean;
     }): RunState => {
       const el = opts.phase === 1 ? ('metal' as const) : opts.phase === 2 ? ('fire' as const) : ('earth' as const);
-      const basePower = opts.phase === 1 ? 50 : opts.phase === 2 ? 60 : 70;
+      const basePower = opts.phase === 1 ? 220 : opts.phase === 2 ? 280 : 360;
       const pierceShield = opts.phase >= 2;
       const bossUnit = {
         uid: bossUid, speciesId: 'ember_brazier', element: el, clan: 'ember' as const, row: 'front' as const,
@@ -2240,7 +2240,7 @@ describe('Boss Stage Presentation (`f3_abyss`, `f3_kiln`, & `f3_fume` Floor 3 bo
               skillId: 'brazier_cataclysm',
               targetSide: 'player',
               targetRow: 'all',
-              estimatedDamage: opts.remainingTurns === 2 ? 0 : 34,
+              estimatedDamage: opts.remainingTurns === 2 ? 0 : 132,
             },
           ],
           enemyShieldBroken: (opts.bossShield ?? 20) === 0,
@@ -2273,11 +2273,16 @@ describe('Boss Stage Presentation (`f3_abyss`, `f3_kiln`, & `f3_fume` Floor 3 bo
               pierceShield,
               remainingTurns: opts.remainingTurns ?? 1,
               totalTurns: 2,
-              interruptKinds: ['counter_element', 'min_weakness', 'charge_lock'],
-              interruptMinWeakness: 2,
-              backlashDamageBp: 800,
+              interruptKinds:
+                opts.phase === 1
+                  ? ['shield_break', 'counter_element', 'charge_lock']
+                  : opts.phase === 2
+                    ? ['counter_element', 'min_weakness', 'charge_lock']
+                    : ['counter_element', 'shield_break', 'charge_lock'],
+              ...(opts.phase === 2 ? { interruptMinWeakness: 2 } : {}),
+              backlashDamageBp: opts.phase === 1 ? 800 : opts.phase === 2 ? 900 : 1000,
               backlashWeakness: 2,
-              backlashVulnerable: 1,
+              backlashVulnerable: opts.phase === 1 ? 1 : 2,
               applyVulnerable: 2,
               applySelfEmber: opts.phase === 1 ? 1 : 2,
             },
@@ -2287,7 +2292,7 @@ describe('Boss Stage Presentation (`f3_abyss`, `f3_kiln`, & `f3_fume` Floor 3 bo
       };
     };
 
-    // 1. Mid-switch P1->P2 carried-charge upgrade: crossing 65% HP upgrades Metal non-pierce (50) -> Fire PIERCE (60, +2 ember) bypassing shield!
+    // 1. Mid-switch P1->P2 carried-charge upgrade: crossing 65% HP upgrades Metal non-pierce (220) -> Fire PIERCE (280, +2 ember) bypassing shield!
     const anchor = { ...base.party.members[0]!, speciesId: 'seal_stele', element: 'earth' as const, row: 'front' as const, hp: 110, maxHp: 110, spd: 12, shield: 0 };
     const metalShieldOnEnter = {
       ...base.party.members[1]!,
@@ -2300,7 +2305,7 @@ describe('Boss Stage Presentation (`f3_abyss`, `f3_kiln`, & `f3_fume` Floor 3 bo
       def: 10,
       atk: 26,
       spd: 12,
-      shield: 45,
+      shield: 160,
       skillIds: ['uni_stone_step', 'echo_toll', 'echo_shatter'],
     };
     const p1StayVm = projectRunStateToViewModel(
@@ -2312,9 +2317,9 @@ describe('Boss Stage Presentation (`f3_abyss`, `f3_kiln`, & `f3_fume` Floor 3 bo
       { content: CONTENT_PACK },
     );
     expect(p1StayVm.party[1]?.switchForecast?.estimatedNetDamage).toBe(0);
-    expect(p1CrossP2Vm.party[1]?.switchForecast?.estimatedNetDamage).toBeGreaterThanOrEqual(45);
+    expect(p1CrossP2Vm.party[1]?.switchForecast?.estimatedNetDamage).toBeGreaterThanOrEqual(200);
 
-    // 2. Mid-switch P2->P3 carried-charge upgrade: crossing 30% HP shifts Fire (60) -> Earth PIERCE (70, +3 transition ember) hitting Water for 1.35x!
+    // 2. Mid-switch P2->P3 carried-charge upgrade: crossing 30% HP shifts Fire (280) -> Earth PIERCE (360, +3 transition ember) hitting Water for 1.35x!
     const waterOnEnter = { ...metalShieldOnEnter, element: 'water' as const, shield: 40 };
     const p2StayVm = projectRunStateToViewModel(
       makeBrazierRun({ phase: 2, bossHp: 110, bossShield: 0, remainingTurns: 1, party: [anchor, waterOnEnter] }),
@@ -2325,7 +2330,7 @@ describe('Boss Stage Presentation (`f3_abyss`, `f3_kiln`, & `f3_fume` Floor 3 bo
       { content: CONTENT_PACK },
     );
     expect(p2CrossP3Vm.party[1]!.switchForecast!.estimatedNetDamage).toBeGreaterThan(
-      p2StayVm.party[1]!.switchForecast!.estimatedNetDamage + 25,
+      p2StayVm.party[1]!.switchForecast!.estimatedNetDamage + 120,
     );
 
     // 3. 3-phase pact lock HUD & tactical coach (Phase 1 & Phase 2 locked -> 1/3 阶 & 2/3 阶; Phase 3 unlocked!)
@@ -2354,7 +2359,7 @@ describe('Boss Stage Presentation (`f3_abyss`, `f3_kiln`, & `f3_fume` Floor 3 bo
       makeBrazierRun({
         phase: 3,
         lastEvents: [
-          { type: 'boss_phase_changed', bossUid, archetypeId: 'f5_warden_brazier', fromPhase: 2, toPhase: 3, shieldGained: 20, spdDelta: 2 } satisfies BossSimEvent,
+          { type: 'boss_phase_changed', bossUid, archetypeId: 'f5_warden_brazier', fromPhase: 2, toPhase: 3, shieldGained: 36, spdDelta: 2 } satisfies BossSimEvent,
           { type: 'boss_element_shifted', bossUid, fromElement: 'fire', toElement: 'earth', phase: 3 } satisfies BossSimEvent,
         ],
       }),
@@ -2369,7 +2374,7 @@ describe('Boss Stage Presentation (`f3_abyss`, `f3_kiln`, & `f3_fume` Floor 3 bo
       makeBrazierRun({
         phase: 2,
         lastEvents: [
-          { type: 'boss_charge_started', bossUid, ultimateId: 'brazier_cataclysm', element: 'fire', remainingTurns: 2, shieldGained: 16, interruptKinds: ['counter_element', 'min_weakness', 'charge_lock'] } satisfies BossSimEvent,
+          { type: 'boss_charge_started', bossUid, ultimateId: 'brazier_cataclysm', element: 'fire', remainingTurns: 2, shieldGained: 36, interruptKinds: ['counter_element', 'min_weakness', 'charge_lock'] } satisfies BossSimEvent,
         ],
       }),
       { content: CONTENT_PACK },
@@ -2394,8 +2399,8 @@ describe('Boss Stage Presentation (`f3_abyss`, `f3_kiln`, & `f3_fume` Floor 3 bo
       makeBrazierRun({
         phase: 3,
         lastEvents: [
-          { type: 'boss_phase_changed', bossUid, archetypeId: 'f5_warden_brazier', fromPhase: 2, toPhase: 3, shieldGained: 20, spdDelta: 2 } satisfies BossSimEvent,
-          { type: 'boss_charge_interrupted', bossUid, ultimateId: 'brazier_cataclysm', reason: 'counter_element', selfDamage: 16, weaknessApplied: 2, vulnerableApplied: 1 } satisfies BossSimEvent,
+          { type: 'boss_phase_changed', bossUid, archetypeId: 'f5_warden_brazier', fromPhase: 2, toPhase: 3, shieldGained: 36, spdDelta: 2 } satisfies BossSimEvent,
+          { type: 'boss_charge_interrupted', bossUid, ultimateId: 'brazier_cataclysm', reason: 'counter_element', selfDamage: 16, weaknessApplied: 2, vulnerableApplied: 2 } satisfies BossSimEvent,
         ],
       }),
       { content: CONTENT_PACK },

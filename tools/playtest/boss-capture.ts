@@ -44,9 +44,9 @@ const CAPTURE_BOSS_PROFILES: Readonly<Record<CaptureBossId, CaptureBossProfile>>
   },
   f5_warden_brazier: {
     id: 'f5_warden_brazier', targetFloor: 5, leadSpeciesId: 'ember_brazier',
-    party: [{ speciesId: 'ember_candle' }, { speciesId: 'echo_well' }, { speciesId: 'corrode_moss' }],
-    openerSpeciesId: 'ember_candle', exploreLeadSpeciesId: 'echo_well',
-    requirePhase3: true, requireSummon: true, expectedSummonSpeciesId: null, requireElementShift: true, shotPrefix: 'boss-f5-brazier',
+    party: [{ speciesId: 'seal_vermilion' }, { speciesId: 'echo_well' }, { speciesId: 'corrode_thorn' }],
+    openerSpeciesId: 'seal_vermilion', exploreLeadSpeciesId: 'echo_well',
+    requirePhase3: true, requireSummon: true, expectedSummonSpeciesId: 'ember_candle', requireElementShift: true, shotPrefix: 'boss-f5-brazier',
   },
 };
 const DEFAULT_PORT = 16792;
@@ -230,9 +230,9 @@ export function decideBossBattleAction(state: RunState, mirror: BattleUiMirror):
   return bestPlan;
 }
 
-function nextBfsDir(dungeon: DungeonFloor, x: number, y: number): Direction | null {
+function nextBfsDir(dungeon: DungeonFloor, x: number, y: number, avoidEnemies = true): Direction | null {
   const t = new Set([`${x},${y}`]);
-  const route = bfsPath(dungeon, dungeon.playerPos, t, true) ?? bfsPath(dungeon, dungeon.playerPos, t, false);
+  const route = (avoidEnemies ? bfsPath(dungeon, dungeon.playerPos, t, true) : null) ?? bfsPath(dungeon, dungeon.playerPos, t, false);
   return route !== null && route.length > 0 ? route[0]! : null;
 }
 
@@ -241,7 +241,8 @@ export function prepareFloor3BossCheckpoint(explicitSeed: number | null, bossId:
   const seeds = explicitSeed !== null ? [explicitSeed] : Array.from({ length: 300 }, (_, i) => i + 1);
   const maxClimbSteps = prof.targetFloor >= 5 ? 960 : 420;
   const maxBossTurns = prof.requirePhase3 ? 45 : 30;
-  let fallback: { readonly seed: number; readonly preBossState: RunState; readonly entryDir: Direction; readonly runSaveJson: string; readonly dryRunTurns: number; readonly dryRunInterrupted: boolean } | null = null;
+  const avoidClimbEnemies = prof.targetFloor < 5;
+  let fallback: { readonly seed: number; readonly preBossState: RunState; readonly entryDir: Direction; readonly runSaveJson: string; readonly dryRunTurns: number; readonly dryRunInterrupted: boolean; readonly dryRunMilestones: BossMilestones } | null = null;
 
   for (const seed of seeds) {
     let cur = createRun(seed, { starterParty: prof.party, content: CONTENT_PACK, maxFloors: 5, shrineChoiceMode: true, sanctuaryMode: true });
@@ -251,14 +252,17 @@ export function prepareFloor3BossCheckpoint(explicitSeed: number | null, bossId:
       if (cur.phase === 'battle') cur = step(cur, decideBossBattleAction(cur, mirror).simInput, CONTENT_PACK);
       else if (cur.pendingShrineOffer != null || cur.pendingSanctuaryId != null) cur = step(cur, decideExploreAction(cur, { stepsOnFloor: g, battlesOnFloor: 1 }).simInput, CONTENT_PACK);
       else {
+        const sanc = prof.targetFloor >= 5 && cur.party.members.some((m) => m.hp < m.maxHp * 0.8) ? cur.dungeon.sanctuaries?.find((s) => !s.used) : undefined;
+        const sancDir = sanc !== undefined ? nextBfsDir(cur.dungeon, sanc.pos.x, sanc.pos.y, false) : null;
         const shrine = cur.dungeon.shrines.find((s) => !s.claimed);
-        const shrineDir = shrine !== undefined ? nextBfsDir(cur.dungeon, shrine.pos.x, shrine.pos.y) : null;
+        const shrineDir = shrine !== undefined ? nextBfsDir(cur.dungeon, shrine.pos.x, shrine.pos.y, avoidClimbEnemies) : null;
         const floorBoss = !cur.dungeon.stairsUnlocked ? cur.dungeon.encounters.find((e) => e.tier === 'boss' && !e.resolved) : undefined;
-        const floorBossDir = floorBoss !== undefined ? nextBfsDir(cur.dungeon, floorBoss.pos.x, floorBoss.pos.y) : null;
-        if (shrineDir !== null) cur = step(cur, { type: 'move', dir: shrineDir }, CONTENT_PACK);
+        const floorBossDir = floorBoss !== undefined ? nextBfsDir(cur.dungeon, floorBoss.pos.x, floorBoss.pos.y, avoidClimbEnemies) : null;
+        if (sancDir !== null) cur = step(cur, { type: 'move', dir: sancDir }, CONTENT_PACK);
+        else if (shrineDir !== null) cur = step(cur, { type: 'move', dir: shrineDir }, CONTENT_PACK);
         else if (floorBossDir !== null) cur = step(cur, { type: 'move', dir: floorBossDir }, CONTENT_PACK);
         else if (cur.dungeon.playerPos.x === cur.dungeon.stairsPos.x && cur.dungeon.playerPos.y === cur.dungeon.stairsPos.y && cur.dungeon.stairsUnlocked) cur = step(cur, { type: 'interact' }, CONTENT_PACK);
-        else { const dir = nextBfsDir(cur.dungeon, cur.dungeon.stairsPos.x, cur.dungeon.stairsPos.y); if (dir === null) break; cur = step(cur, { type: 'move', dir }, CONTENT_PACK); }
+        else { const dir = nextBfsDir(cur.dungeon, cur.dungeon.stairsPos.x, cur.dungeon.stairsPos.y, avoidClimbEnemies); if (dir === null) break; cur = step(cur, { type: 'move', dir }, CONTENT_PACK); }
       }
       if (cur.floor > prevF || (prevPhase === 'battle' && cur.phase !== 'battle')) mirror.reset();
     }
@@ -271,8 +275,13 @@ export function prepareFloor3BossCheckpoint(explicitSeed: number | null, bossId:
     for (let g = 0; g < 180 && cur.phase !== 'gameover'; g += 1) {
       if (cur.phase === 'battle') { cur = step(cur, decideBossBattleAction(cur, mirror).simInput, CONTENT_PACK); if (cur.phase !== 'battle') mirror.reset(); continue; }
       if (cur.pendingShrineOffer != null || cur.pendingSanctuaryId != null) { cur = step(cur, decideExploreAction(cur, { stepsOnFloor: g, battlesOnFloor: 1 }).simInput, CONTENT_PACK); continue; }
+      if (prof.targetFloor >= 5 && cur.party.members.some((m) => m.hp < m.maxHp * 0.85)) {
+        const f5Sanc = cur.dungeon.sanctuaries?.find((s) => !s.used);
+        const f5SancDir = f5Sanc !== undefined ? nextBfsDir(cur.dungeon, f5Sanc.pos.x, f5Sanc.pos.y, false) : null;
+        if (f5SancDir !== null) { cur = step(cur, { type: 'move', dir: f5SancDir }, CONTENT_PACK); continue; }
+      }
       const liveBoss = cur.dungeon.encounters.find((e) => e.id === bossNode.id && !e.resolved);
-      const dir = liveBoss !== undefined ? nextBfsDir(cur.dungeon, liveBoss.pos.x, liveBoss.pos.y) : null;
+      const dir = liveBoss !== undefined ? nextBfsDir(cur.dungeon, liveBoss.pos.x, liveBoss.pos.y, avoidClimbEnemies) : null;
       if (dir === null) break;
       const probeNext = step(cur, { type: 'move', dir }, CONTENT_PACK);
       if (probeNext.phase === 'battle' && probeNext.battle?.bossState?.archetypeId === prof.id) {
@@ -298,7 +307,7 @@ export function prepareFloor3BossCheckpoint(explicitSeed: number | null, bossId:
     if (!saveRunState(preBoss, mem).ok || loadRunSave(mem).status !== 'ok') continue;
     const runSaveJson = mem.getItem(RUN_STORAGE_KEY);
     if (runSaveJson === null) continue;
-    const cp = { seed, preBossState: preBoss, entryDir, runSaveJson, dryRunTurns: turns, dryRunInterrupted: m.sawInterrupt };
+    const cp = { seed, preBossState: preBoss, entryDir, runSaveJson, dryRunTurns: turns, dryRunInterrupted: m.sawInterrupt, dryRunMilestones: m };
     if (m.sawInterrupt) return cp;
     if (fallback === null) fallback = cp;
   }
@@ -315,7 +324,7 @@ async function main(): Promise<void> {
   const prof = CAPTURE_BOSS_PROFILES[opts.boss];
   if (opts.help) { console.log('Usage: node --import ./tools/balance/ts-loader.mjs tools/playtest/boss-capture.ts [--boss=f3_abyss|f3_kiln|f3_fume|f5_warden_brazier] [--port=16792] [--seed=<int>] [--out-dir=docs/screens] [--gpu] [--dry-run] [--json]'); return; }
   const cp = prepareFloor3BossCheckpoint(opts.seed, opts.boss);
-  if (opts.dryRun) { console.log(JSON.stringify({ ok: true, dryRun: true, boss: prof.id, floor: prof.targetFloor, seed: cp.seed, entryDir: cp.entryDir, dryRunTurns: cp.dryRunTurns, dryRunInterrupted: cp.dryRunInterrupted, preBossHash: stateHash(cp.preBossState) }, null, 2)); return; }
+  if (opts.dryRun) { console.log(JSON.stringify({ ok: true, dryRun: true, boss: prof.id, floor: prof.targetFloor, seed: cp.seed, entryDir: cp.entryDir, dryRunTurns: cp.dryRunTurns, dryRunInterrupted: cp.dryRunInterrupted, milestones: cp.dryRunMilestones, preBossHash: stateHash(cp.preBossState) }, null, 2)); return; }
 
   let vite: ViteServerHandle | null = null, chrome: ManagedChromeHandle | null = null, page: CdpPage | null = null;
   const ac = new AbortController();

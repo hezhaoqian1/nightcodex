@@ -1664,18 +1664,21 @@ export function resolveBossBattleTacticalHint(
           ? activeStripSkills.find((sk) => sk.castable && sk.isAoe)
           : undefined) ?? activeStripSkills.find((sk) => sk.castable);
       if (activeCastableStrip !== undefined) {
+        const stripHeadline = bossCharge.pierceShield
+          ? `穿盾大招（无视护盾，余盾 ${bossShield}）`
+          : `大招（余盾 ${bossShield}）`;
         if (targetingOtherFoe && !activeCastableStrip.isAoe) {
           return {
             mode: 'battle_attack',
             stepTag: '蓄力打断',
-            text: `「${bossName}」正蓄力大招（余盾 ${bossShield}）！先按 [Tab] 切回镇守，再按 [${activeCastableStrip.keyHint}] 施放「${activeCastableStrip.skillName}」优先破盾打断触发反噬与虚弱！`,
+            text: `「${bossName}」正蓄力${stripHeadline}！先按 [Tab] 切回镇守，再按 [${activeCastableStrip.keyHint}] 施放「${activeCastableStrip.skillName}」优先破盾打断触发反噬与虚弱！`,
             highlightAction: null,
           };
         }
         return {
           mode: 'battle_attack',
           stepTag: '蓄力打断',
-          text: `「${bossName}」正蓄力大招（余盾 ${bossShield}）！按 [${activeCastableStrip.keyHint}] 施放「${activeCastableStrip.skillName}」优先破盾打断触发反噬与虚弱！`,
+          text: `「${bossName}」正蓄力${stripHeadline}！按 [${activeCastableStrip.keyHint}] 施放「${activeCastableStrip.skillName}」优先破盾打断触发反噬与虚弱！`,
           highlightAction: keyHintToHighlightAction(activeCastableStrip.keyHint),
         };
       }
@@ -1937,10 +1940,13 @@ export function resolveBossBattleTacticalHint(
       if (wantsShieldBreak && bossShield > 0) {
         const benchStrip = findStripShieldBenchAllyWithRisk(state, snapshot, boss, true, content);
         if (benchStrip !== null) {
+          const benchStripHeadline = bossCharge.pierceShield
+            ? `穿盾大招（无视护盾，余盾 ${bossShield}）`
+            : `大招（余盾 ${bossShield}）`;
           return {
             mode: 'battle_attack',
             stepTag: '蓄力打断',
-            text: `「${bossName}」正蓄力大招（余盾 ${bossShield}）！可按 [${benchStrip.slotNumber}] 切出「${benchStrip.name}」下回合施放「${benchStrip.skillName}」优先破盾打断触发反噬与虚弱！`,
+            text: `「${bossName}」正蓄力${benchStripHeadline}！可按 [${benchStrip.slotNumber}] 切出「${benchStrip.name}」下回合施放「${benchStrip.skillName}」优先破盾打断触发反噬与虚弱！`,
             highlightAction: null,
           };
         }
@@ -2120,7 +2126,13 @@ export function resolveBossBattleTacticalHint(
       stepTag: '蓄力打断',
       text:
         wantsShieldBreak && bossShield > 0
-          ? `「${bossName}」正蓄力大招（余盾 ${bossShield}）！优先集中火力击破护盾打断，避免吃满全阵重击！`
+          ? bossCharge.pierceShield
+            ? wantsCounterElement
+              ? `「${bossName}」正蓄力穿盾大招（无视护盾，切忌叠盾硬扛 · 余盾 ${bossShield}）！现惧${counterElemLabel}行，优先以${counterElemLabel}行克制或击破护盾打断！`
+              : `「${bossName}」正蓄力穿盾大招（无视护盾，切忌叠盾硬扛 · 余盾 ${bossShield}）！优先集中火力击破护盾打断！`
+            : wantsCounterElement
+              ? `「${bossName}」正蓄力大招（余盾 ${bossShield}）！现惧${counterElemLabel}行，优先以${counterElemLabel}行克制或击破护盾打断，避免吃满全阵重击！`
+              : `「${bossName}」正蓄力大招（余盾 ${bossShield}）！优先集中火力击破护盾打断，避免吃满全阵重击！`
           : wantsClearAdds && livingAdd != null
             ? `「${bossName}」正蓄力${chargeModeTag}！优先清除护卫「${addName}」或以虚弱/封能打断触发反噬与虚弱！`
             : bossCharge.pierceShield

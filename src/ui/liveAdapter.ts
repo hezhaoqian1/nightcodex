@@ -3017,8 +3017,8 @@ const BOSS_PHASE_TRANSITION_PREVIEWS: Readonly<
     2: { shieldGain: 58, spdDelta: 1 },
   },
   f5_warden_brazier: {
-    2: { shieldGain: 24, spdDelta: 2, shiftElementTo: 'fire', selfEmberGain: 2 },
-    3: { shieldGain: 20, spdDelta: 2, shiftElementTo: 'earth', selfEmberGain: 3 },
+    2: { shieldGain: 40, spdDelta: 2, shiftElementTo: 'fire', selfEmberGain: 2 },
+    3: { shieldGain: 36, spdDelta: 2, shiftElementTo: 'earth', selfEmberGain: 3 },
   },
 };
 
@@ -3059,7 +3059,7 @@ const BOSS_CARRIED_CHARGE_PREVIEWS: Readonly<
     2: {
       element: 'fire',
       targetRow: 'all',
-      basePower: 60,
+      basePower: 280,
       pierceShield: true,
       applyVulnerable: 2,
       applySelfEmber: 2,
@@ -3067,7 +3067,7 @@ const BOSS_CARRIED_CHARGE_PREVIEWS: Readonly<
     3: {
       element: 'earth',
       targetRow: 'all',
-      basePower: 70,
+      basePower: 360,
       pierceShield: true,
       applyVulnerable: 2,
       applySelfEmber: 2,
