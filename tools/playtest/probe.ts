@@ -130,9 +130,11 @@ export interface DomSnapshot {
   readonly bindingBonusPct?: number | null;
   readonly conditionPillState: 'hidden' | 'met' | 'unmet';
   readonly battleFleeDisabled?: boolean | null;
+  readonly battleTurn?: number | null;
   readonly pactHintVisible?: boolean;
   readonly pactHintText?: string;
   readonly whisperBarVisible?: boolean;
+  readonly whisperTick?: number | null;
   readonly battleChasePillVisible: boolean;
   readonly baseCampOpen: boolean;
   readonly shrineOpen: boolean;
@@ -941,6 +943,24 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
     );
     const battleFleeDisabled = fleeBtnVisible ? Boolean(fleeBtnEl.disabled) : null;
 
+    let battleTurn = null;
+    if (bindingBarVisible) {
+      const turnEl = document.querySelector('.nc-binding-bar .nc-meta-pill');
+      if (
+        turnEl &&
+        !turnEl.hidden &&
+        !(typeof turnEl.closest === 'function' && turnEl.closest('[hidden]'))
+      ) {
+        const tm = /^第\\s*(\\d+)\\s*回合$/.exec(String(turnEl.textContent || '').trim());
+        if (tm) {
+          const parsedTurn = Number.parseInt(tm[1], 10);
+          if (Number.isFinite(parsedTurn)) {
+            battleTurn = parsedTurn;
+          }
+        }
+      }
+    }
+
     const pactHintEl = bindingBarVisible ? document.querySelector('.nc-pact-hint-strip') : null;
     const pactHintVisible = Boolean(
       pactHintEl &&
@@ -955,6 +975,27 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
         !whisperBarEl.hidden &&
         !(typeof whisperBarEl.closest === 'function' && whisperBarEl.closest('[hidden]')),
     );
+    let whisperTick = null;
+    const whisperHasClass = (cls) =>
+      Boolean(
+        whisperBarEl &&
+          whisperBarEl.classList &&
+          typeof whisperBarEl.classList.contains === 'function' &&
+          whisperBarEl.classList.contains(cls),
+      );
+    if (
+      whisperBarVisible &&
+      !whisperHasClass('nc-whisper-bar--saved') &&
+      !whisperHasClass('nc-whisper-bar--warn')
+    ) {
+      const wm = /^#(\\d+)\\s+/.exec(String(whisperBarEl.textContent || '').trim());
+      if (wm) {
+        const parsedTick = Number.parseInt(wm[1], 10);
+        if (Number.isFinite(parsedTick)) {
+          whisperTick = parsedTick;
+        }
+      }
+    }
 
     const chasingPill = document.querySelector('.nc-chasing-pill');
     const battleChasePillVisible = Boolean(chasingPill && !chasingPill.hidden);
@@ -1067,9 +1108,11 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
       bindingBonusPct,
       conditionPillState,
       battleFleeDisabled,
+      battleTurn,
       pactHintVisible,
       pactHintText,
       whisperBarVisible,
+      whisperTick,
       battleChasePillVisible,
       baseCampOpen,
       shrineOpen,

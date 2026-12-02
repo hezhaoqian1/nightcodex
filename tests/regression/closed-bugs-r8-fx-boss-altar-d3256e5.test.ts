@@ -425,12 +425,57 @@ describe('Guard #3: eliteTrialMode zero-RNG opt-in, accept/leave, rewards & save
     throw new Error('Could not find seed with Floor 1 eliteTrial node');
   }
 
-  it('preserves zero-RNG layout parity, supports leave/accept flow, and resolves both reward kinds deterministically', () => {
+  it('preserves zero-RNG layout parity (incl. Step 9.6 encounter eviction across seeds), supports leave/accept flow, and resolves both reward kinds deterministically', () => {
+    const assertEvictionAwareEncounterParity = (
+      base: RunState,
+      opted: RunState,
+    ): boolean => {
+      expect(opted.rngState).toEqual(base.rngState);
+      expect(opted.dungeon.tiles).toEqual(base.dungeon.tiles);
+      expect(base.dungeon.eliteTrials).toBeUndefined();
+      const eliteRooms = opted.dungeon.rooms.filter((r) => r.kind === 'elite');
+      const inEliteRoom = (p: { x: number; y: number }): boolean =>
+        eliteRooms.some(
+          (r) => p.x >= r.x && p.x < r.x + r.width && p.y >= r.y && p.y < r.y + r.height,
+        );
+      expect(opted.dungeon.encounters.length).toBe(base.dungeon.encounters.length);
+      let hadEviction = false;
+      for (let i = 0; i < base.dungeon.encounters.length; i += 1) {
+        const bEnc = base.dungeon.encounters[i]!;
+        const oEnc = opted.dungeon.encounters[i]!;
+        expect(oEnc.id).toBe(bEnc.id);
+        expect(oEnc.speciesId).toBe(bEnc.speciesId);
+        expect(oEnc.tier).toBe(bEnc.tier);
+        expect(oEnc.aggroRadius).toBe(bEnc.aggroRadius);
+        expect(oEnc.aiState).toBe(bEnc.aiState);
+        expect(oEnc.resolved).toBe(bEnc.resolved);
+        const wasResident = !bEnc.resolved && bEnc.tier !== 'boss' && inEliteRoom(bEnc.pos);
+        if (wasResident) {
+          hadEviction = true;
+        } else {
+          expect(oEnc.pos).toEqual(bEnc.pos);
+        }
+        if (!oEnc.resolved && oEnc.tier !== 'boss') {
+          expect(inEliteRoom(oEnc.pos)).toBe(false);
+        }
+      }
+      return hadEviction;
+    };
+
+    // Exercise seeds 1..20 so both non-evicted and Step 9.6 evicted elite trial rooms (`4249534`) are strictly verified
+    let relocatedSeedsChecked = 0;
+    for (let s = 1; s <= 20; s += 1) {
+      const optS = createRun(s, { starterParty: STARTERS, maxFloors: 5, content: CONTENT_PACK, eliteTrialMode: true });
+      if ((optS.dungeon.eliteTrials?.length ?? 0) === 0) continue;
+      const baseS = createRun(s, { starterParty: STARTERS, maxFloors: 5, content: CONTENT_PACK });
+      if (assertEvictionAwareEncounterParity(baseS, optS)) {
+        relocatedSeedsChecked += 1;
+      }
+    }
+    expect(relocatedSeedsChecked).toBeGreaterThan(0);
+
     const { seed, base, opted } = findEliteTrialSeed();
-    expect(opted.rngState).toEqual(base.rngState);
-    expect(opted.dungeon.tiles).toEqual(base.dungeon.tiles);
-    expect(opted.dungeon.encounters).toEqual(base.dungeon.encounters);
-    expect(base.dungeon.eliteTrials).toBeUndefined();
+    assertEvictionAwareEncounterParity(base, opted);
 
     const trial = opted.dungeon.eliteTrials![0]!;
     const entered = stepOntoTile(opted, trial.pos, `${trial.pos.x},${trial.pos.y}`);
