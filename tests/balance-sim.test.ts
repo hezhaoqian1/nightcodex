@@ -5586,4 +5586,84 @@ describe('Nightcodex headless balance simulator', { timeout: 15_000 }, () => {
       `Uncommon affix_warm_incense (${(warmWins / 60).toFixed(2)}%, ${String(warmWins)}/6000) must stay <= 19.5% (1170/6000)`,
     ).toBeLessThanOrEqual(1170);
   }, 60_000);
+
+  // =========================================================================
+  // R39 #3 [P1]: Half-codex relic_hush_talisman, Common relic_stone_mirror, and Uncommon relic_hanging_chime ladders
+  // =========================================================================
+  it('[R39 #3] enforces relic_hush_talisman (sealWeak/emberWeak + 4x OOS), relic_stone_mirror (90001 N=4k DR ladder), and relic_hanging_chime (sealVuln < splinter_halberd)', () => {
+    const countWins = (
+      squad: readonly [string, string, string] | undefined,
+      relicId: string | undefined,
+      seedStart: number,
+      count: number,
+    ): number => {
+      let wins = 0;
+      for (let i = 0; i < count; i += 1) {
+        if (
+          simulateRun(CODEX_DATASET, seedStart + i, {
+            maxFloor: 5,
+            ...(squad !== undefined ? { startingSpeciesIds: squad } : {}),
+            ...(relicId !== undefined ? { startingRelicIds: [relicId] } : {}),
+          }).cleared
+        ) {
+          wins += 1;
+        }
+      }
+      return wins;
+    };
+
+    // 1. Half-codex Uncommon relic_hush_talisman must strictly beat 0-relic base and Common relic_well_chime (<= Rare relic_fracture_mirror) on sealWeak & emberWeak (N=2,000)
+    const sealWeakSq: readonly [string, string, string] = ['seal_script', 'seal_rime', 'seal_nail'];
+    const swBase = countWins(sealWeakSq, undefined, 300001, 2000);
+    const swChime = countWins(sealWeakSq, 'relic_well_chime', 300001, 2000);
+    const swHush = countWins(sealWeakSq, 'relic_hush_talisman', 300001, 2000);
+    const swMirror = countWins(sealWeakSq, 'relic_fracture_mirror', 300001, 2000);
+    expect(swHush, `relic_hush_talisman (${String(swHush)}) must > base (${String(swBase)}) on sealWeak`).toBeGreaterThan(swBase);
+    expect(swHush, `Uncommon relic_hush_talisman (${String(swHush)}) must > Common relic_well_chime (${String(swChime)}) on sealWeak`).toBeGreaterThan(swChime);
+    expect(swHush, `Uncommon relic_hush_talisman (${String(swHush)}) must <= Rare relic_fracture_mirror (${String(swMirror)}) on sealWeak`).toBeLessThanOrEqual(swMirror);
+
+    for (const [label, sq, seedStart] of [
+      ['emberWeak-hearth', ['ember_pine', 'ember_hearth', 'ember_beacon'] as const, 300001],
+      ['emberWeak-locust', ['ember_pine', 'ember_chain', 'ember_locust'] as const, 200001],
+    ] as const) {
+      const ewBase = countWins(sq, undefined, seedStart, 2000);
+      const ewChime = countWins(sq, 'relic_well_chime', seedStart, 2000);
+      const ewHush = countWins(sq, 'relic_hush_talisman', seedStart, 2000);
+      const ewMirror = countWins(sq, 'relic_fracture_mirror', seedStart, 2000);
+      expect(ewHush, `relic_hush_talisman (${String(ewHush)}) must > base (${String(ewBase)}) on ${label}`).toBeGreaterThan(ewBase);
+      expect(ewHush, `Uncommon relic_hush_talisman (${String(ewHush)}) must > Common relic_well_chime (${String(ewChime)}) on ${label}`).toBeGreaterThan(ewChime);
+      expect(ewHush, `Uncommon relic_hush_talisman (${String(ewHush)}) must <= Rare relic_fracture_mirror (${String(ewMirror)}) on ${label}`).toBeLessThanOrEqual(ewMirror);
+    }
+
+    // 4-window random OOS cap: strictly positive EV and <= +9.0pp (+180/2000)
+    for (const seedStart of [50001, 90001, 100001, 110001] as const) {
+      const randBase = countWins(undefined, undefined, seedStart, 2000);
+      const randHush = countWins(undefined, 'relic_hush_talisman', seedStart, 2000);
+      expect(randHush, `relic_hush_talisman (${String(randHush)}) must > base (${String(randBase)}) on random ${String(seedStart)}`).toBeGreaterThan(randBase);
+      expect(randHush - randBase, `relic_hush_talisman delta on random ${String(seedStart)} must stay <= +9.0pp (+180/2000)`).toBeLessThanOrEqual(180);
+    }
+
+    // 2. Common relic_stone_mirror must NOT invert above Uncommon relic_gauze_cloak or Rare relic_bronze_cauldron on random N=4,000 (90001)
+    const r90Base = countWins(undefined, undefined, 90001, 4000);
+    const r90Mir = countWins(undefined, 'relic_stone_mirror', 90001, 4000);
+    const r90Gauze = countWins(undefined, 'relic_gauze_cloak', 90001, 4000);
+    const r90Caul = countWins(undefined, 'relic_bronze_cauldron', 90001, 4000);
+    expect(r90Mir, `Common relic_stone_mirror (${String(r90Mir)}) must > base (${String(r90Base)}) on 90001 N=4k`).toBeGreaterThan(r90Base);
+    expect(r90Mir, `Common relic_stone_mirror (${String(r90Mir)}) must <= Uncommon relic_gauze_cloak (${String(r90Gauze)}) on 90001 N=4k`).toBeLessThanOrEqual(r90Gauze);
+    expect(r90Mir, `Common relic_stone_mirror (${String(r90Mir)}) must <= Rare relic_bronze_cauldron (${String(r90Caul)}) on 90001 N=4k`).toBeLessThanOrEqual(r90Caul);
+
+    // 3. Uncommon relic_hanging_chime must beat baseline and global Uncommon relic_serrated_pike while staying strictly < Rare relic_splinter_halberd on Seal vulnerable squads
+    for (const [label, sq, seedStart, nRuns] of [
+      ['sealVuln-slip', ['seal_vermilion', 'seal_jade', 'seal_slip'] as const, 97001, 4000],
+      ['sealVuln-gouge', ['seal_vermilion', 'seal_jade', 'seal_gouge'] as const, 200001, 2000],
+    ] as const) {
+      const svBase = countWins(sq, undefined, seedStart, nRuns);
+      const svPike = countWins(sq, 'relic_serrated_pike', seedStart, nRuns);
+      const svChime = countWins(sq, 'relic_hanging_chime', seedStart, nRuns);
+      const svHalb = countWins(sq, 'relic_splinter_halberd', seedStart, nRuns);
+      expect(svChime, `Uncommon relic_hanging_chime (${String(svChime)}) must > base (${String(svBase)}) on ${label}`).toBeGreaterThan(svBase);
+      expect(svChime, `Clan-locked Uncommon relic_hanging_chime (${String(svChime)}) must > global Uncommon relic_serrated_pike (${String(svPike)}) on ${label}`).toBeGreaterThan(svPike);
+      expect(svChime, `Uncommon relic_hanging_chime (${String(svChime)}) must < Rare relic_splinter_halberd (${String(svHalb)}) on ${label}`).toBeLessThan(svHalb);
+    }
+  }, 90_000);
 });

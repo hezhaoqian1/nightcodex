@@ -575,7 +575,16 @@ export function applyBossPhaseTransitionIfNeeded(
     };
   }
 
-  const fromPhase: 1 | 2 = bossState.phase === 1 ? 1 : 2;
+  if (bossState.phase !== 1 && bossState.phase !== 2) {
+    return {
+      bossState,
+      enemies,
+      transitioned: false,
+      events: [],
+      summonedSpeciesId: null,
+    };
+  }
+  const fromPhase: 1 | 2 = bossState.phase;
   const toPhase: 2 | 3 = fromPhase === 1 ? 2 : 3;
   const transition = spec.phaseTransitions.find((item) => item.phase === toPhase);
   if (transition === undefined) {
@@ -614,7 +623,10 @@ export function applyBossPhaseTransitionIfNeeded(
           pierceShield: nextPhaseChargeSpec.pierceShield,
           remainingTurns: Math.max(
             1,
-            Math.min(existingCharge.remainingTurns, nextPhaseChargeSpec.chargeTurns),
+            Math.min(
+              clampNonNegInt(existingCharge.remainingTurns, MAX_VALID_CHARGE_TURNS),
+              nextPhaseChargeSpec.chargeTurns,
+            ),
           ),
           totalTurns: nextPhaseChargeSpec.chargeTurns,
           interruptKinds: [...nextPhaseChargeSpec.interruptKinds],
