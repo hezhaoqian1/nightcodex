@@ -2402,27 +2402,114 @@ export function chooseBestShrineOptionIndex(
       if (def.rarity === 'rare') score += 14;
       else if (def.rarity === 'uncommon') score += 8;
 
-      // Score primary upside synergy against current party (penalize 0-match clan/element locks).
+      // Score primary upside synergy against current party (penalize 0-match clan/element/status locks).
+      // Distinguish full body/0-cost-generator element matches from secondary off-element/costed skill matches
+      // so weak common off-element relics with heavy downsides are still skipped while high-potency rare
+      // elemental relics (e.g. `relic_earth_cong` for `echo_eave`'s `echo_shatter`) are still picked.
+      const memberElementMatchStrength = (
+        member: CreatureInstance,
+        el: Element,
+        requireDamage: boolean,
+      ): 'primary' | 'secondary' | 'none' => {
+        if (member.skillIds.length === 0) {
+          return member.element === el ? 'primary' : 'none';
+        }
+        let hasAnyMatchingSkill = false;
+        let hasZeroCostMatchingSkill = false;
+        for (const sid of member.skillIds) {
+          const sk = SKILL_BY_ID.get(sid);
+          if (
+            sk !== undefined &&
+            sk.trigger === 'active' &&
+            (sk.target === 'enemy_active' || sk.target === 'enemy_all') &&
+            sk.element === el
+          ) {
+            const dealsDamage =
+              !requireDamage ||
+              sk.effect === 'damage' ||
+              sk.effect === 'strip_shield' ||
+              sk.effects?.some(
+                (e) =>
+                  e.kind === 'damage' ||
+                  e.kind === 'strip_shield' ||
+                  (e.kind === 'detonate_status' && e.bonusEffect !== 'shield'),
+              ) === true;
+            if (!dealsDamage) {
+              continue;
+            }
+            hasAnyMatchingSkill = true;
+            if (sk.cost.type === 'none') {
+              hasZeroCostMatchingSkill = true;
+            }
+          }
+        }
+        if (!hasAnyMatchingSkill) {
+          return 'none';
+        }
+        return member.element === el || hasZeroCostMatchingSkill ? 'primary' : 'secondary';
+      };
+      const memberAppliesStatus = (member: CreatureInstance, statusId: string): boolean =>
+        member.skillIds.some((sid) => {
+          const sk = SKILL_BY_ID.get(sid);
+          if (sk === undefined) return false;
+          if (
+            sk.statusId === statusId ||
+            sk.effects?.some((e) => e.kind === 'apply_status' && e.statusId === statusId) === true
+          ) {
+            return true;
+          }
+          if (statusId === 'weakness') {
+            return (
+              (sk.weaknessStacks ?? 0) > 0 ||
+              sk.effect === 'apply_weakness' ||
+              sk.effects?.some((e) => e.kind === 'detonate_status' && e.bonusEffect === 'weakness') ===
+                true
+            );
+          }
+          return false;
+        });
       for (const eff of def.effects) {
-        const hasFilter = eff.clanFilter !== undefined || eff.elementFilter !== undefined;
-        let matches = 0;
+        const hasFilter =
+          eff.clanFilter !== undefined ||
+          eff.elementFilter !== undefined ||
+          eff.triggerStatusId !== undefined;
+        const requireDamageForElement = eff.op.op === 'add_damage_bp';
+        let fullMatches = 0;
+        let partialMatches = 0;
         if (hasFilter && hasParty) {
           for (const member of partyMembers) {
             const clanOk = eff.clanFilter === undefined || member.clan === eff.clanFilter;
-            const elOk = eff.elementFilter === undefined || member.element === eff.elementFilter;
-            if (clanOk && elOk) {
-              matches += 1;
+            const elStrength =
+              eff.elementFilter === undefined
+                ? 'primary'
+                : memberElementMatchStrength(member, eff.elementFilter, requireDamageForElement);
+            const statusOk =
+              eff.triggerStatusId === undefined ||
+              memberAppliesStatus(member, eff.triggerStatusId);
+            if (clanOk && statusOk) {
+              if (elStrength === 'primary') {
+                fullMatches += 1;
+              } else if (elStrength === 'secondary') {
+                partialMatches += 1;
+              }
             }
           }
-          if (matches === 0) {
+          const totalMatches = fullMatches + partialMatches;
+          if (totalMatches === 0) {
             score -= 45;
-          } else if (matches >= 2) {
+          } else if (fullMatches >= 2) {
             score += 15;
+          } else if (fullMatches === 1) {
+            score += partialMatches > 0 ? 10 : 5;
           } else {
-            score += 5;
+            // Only secondary/costed off-element skills match: avoid -45 dead-match cliff, apply mild discount.
+            score -= 4;
           }
         }
-        const upsideActive = !hasFilter || !hasParty || matches > 0;
+        const totalMatches = fullMatches + partialMatches;
+        const upsideActive = !hasFilter || !hasParty || totalMatches > 0;
+        const secondaryElementOnly =
+          eff.elementFilter !== undefined && hasParty && fullMatches === 0 && partialMatches > 0;
         if (upsideActive) {
           switch (eff.op.op) {
             case 'add_shield':
@@ -2447,7 +2534,13 @@ export function chooseBestShrineOptionIndex(
               if (eff.op.delta < 0) score += Math.round(Math.abs(eff.op.delta) * 0.5);
               break;
             case 'add_damage_bp':
-              if (eff.op.value > 0) score += Math.min(14, Math.round((eff.op.value / 100) * 0.35));
+              if (eff.op.value > 0) {
+                const rawDmgBonus = Math.min(26, Math.round((eff.op.value / 100) * 0.45));
+                score += secondaryElementOnly ? Math.round(rawDmgBonus * 0.5) : rawDmgBonus;
+              }
+              break;
+            case 'modify_echo_ratio_bp':
+              if (eff.op.value > 0) score += Math.round((eff.op.value / 100) * 1.2);
               break;
             case 'apply_weakness':
               if (eff.op.target === 'enemy') {
@@ -2526,6 +2619,11 @@ export function chooseBestShrineOptionIndex(
           case 'add_damage_bp':
             if (downOp.value < 0) {
               score -= Math.round((Math.abs(downOp.value) / 100) * 2.2);
+            }
+            break;
+          case 'modify_echo_ratio_bp':
+            if (downOp.value < 0) {
+              score -= Math.round((Math.abs(downOp.value) / 100) * 1.5);
             }
             break;
           case 'modify_hostility':
@@ -2694,6 +2792,71 @@ export function shouldAcceptEliteTrial(
   return true;
 }
 
+function hasActivePendingShrineOffer(state: RunState): boolean {
+  const offer = state.pendingShrineOffer;
+  return (
+    offer != null &&
+    typeof offer.shrineId === 'string' &&
+    offer.shrineId.trim().length > 0 &&
+    Array.isArray(offer.relicIds) &&
+    offer.relicIds.some((id) => RELIC_BY_ID.has(id))
+  );
+}
+
+function hasActivePendingBattleReward(state: RunState): boolean {
+  const reward = state.pendingBattleReward;
+  return (
+    state.battleRewardMode === true &&
+    reward != null &&
+    typeof reward.encounterId === 'string' &&
+    reward.encounterId.trim().length > 0 &&
+    (reward.source === 'elite' || reward.source === 'boss') &&
+    Array.isArray(reward.relicIds) &&
+    reward.relicIds.some((id) => RELIC_BY_ID.has(id))
+  );
+}
+
+function hasActivePendingSanctuary(state: RunState): boolean {
+  if (state.sanctuaryMode !== true || typeof state.pendingSanctuaryId !== 'string') {
+    return false;
+  }
+  const id = state.pendingSanctuaryId.trim();
+  if (id.length === 0) return false;
+  return (state.dungeon.sanctuaries ?? []).some((s) => s.id === id && !s.used);
+}
+
+function hasActivePendingVault(state: RunState): boolean {
+  if (state.vaultMode !== true || typeof state.pendingVaultId !== 'string') {
+    return false;
+  }
+  const id = state.pendingVaultId.trim();
+  if (id.length === 0) return false;
+  return (state.dungeon.vaults ?? []).some((v) => v.id === id && !v.opened);
+}
+
+function hasActivePendingAltar(state: RunState): boolean {
+  if (state.altarMode !== true || typeof state.pendingAltarId !== 'string') {
+    return false;
+  }
+  const id = state.pendingAltarId.trim();
+  if (id.length === 0) return false;
+  return (state.dungeon.altars ?? []).some(
+    (a) =>
+      a.id === id &&
+      !a.used &&
+      (a.kind === 'vitality_pact' || a.kind === 'charge_pact' || a.kind === 'sight_pact'),
+  );
+}
+
+function hasActivePendingEliteTrial(state: RunState): boolean {
+  if (state.eliteTrialMode !== true || typeof state.pendingEliteTrialId !== 'string') {
+    return false;
+  }
+  const id = state.pendingEliteTrialId.trim();
+  if (id.length === 0) return false;
+  return (state.dungeon.eliteTrials ?? []).some((t) => t.id === id && !t.resolved);
+}
+
 export function decideExploreAction(
   state: RunState,
   options: {
@@ -2703,9 +2866,10 @@ export function decideExploreAction(
   },
 ): BotActionPlan {
   // 1. Pending shrine relic modal
-  if (state.pendingShrineOffer != null) {
+  if (hasActivePendingShrineOffer(state)) {
+    const offer = state.pendingShrineOffer!;
     const bestIdx = chooseBestShrineOptionIndex(
-      state.pendingShrineOffer.relicIds,
+      offer.relicIds,
       state.party.members,
       undefined,
       {
@@ -2723,14 +2887,15 @@ export function decideExploreAction(
     return {
       keys: [`Digit${bestIdx + 1}`],
       simInput: { type: 'choose_reward', optionIndex: bestIdx },
-      reason: `shrine_pick_${state.pendingShrineOffer.relicIds[bestIdx] ?? bestIdx}`,
+      reason: `shrine_pick_${offer.relicIds[bestIdx] ?? bestIdx}`,
     };
   }
 
   // 1b. Pending battle reward relic modal (`battleRewardMode: true`)
-  if (state.pendingBattleReward != null) {
+  if (hasActivePendingBattleReward(state)) {
+    const reward = state.pendingBattleReward!;
     const rawIdx = chooseBestShrineOptionIndex(
-      state.pendingBattleReward.relicIds,
+      reward.relicIds,
       state.party.members,
       undefined,
       {
@@ -2746,8 +2911,8 @@ export function decideExploreAction(
     };
   }
 
-  // 2. Pending sanctuary rest modal
-  if (state.pendingSanctuaryId != null) {
+  // 2. Pending sanctuary rest modal (`sanctuaryMode: true` + matching unused node)
+  if (hasActivePendingSanctuary(state)) {
     const health = getPartyHealthSummary(state);
     if (health.faintedCount > 0 || health.avgHpRatio < 0.78) {
       return {
@@ -2763,8 +2928,8 @@ export function decideExploreAction(
     };
   }
 
-  // 2b. Pending treasure vault modal (`?vault=1` / `vaultMode: true`)
-  if (state.pendingVaultId != null) {
+  // 2b. Pending treasure vault modal (`?vault=1` / `vaultMode: true` + matching unopened node)
+  if (hasActivePendingVault(state)) {
     const health = getPartyHealthSummary(state);
     const floorHostility = state.floorHostility ?? 0;
     if (health.faintedCount === 0 && health.avgHpRatio >= 0.65 && floorHostility < 40) {
@@ -2781,10 +2946,11 @@ export function decideExploreAction(
     };
   }
 
-  // 2c. Pending blood-pact altar modal (`?altar=1` / `altarMode: true`)
-  if (state.pendingAltarId != null) {
+  // 2c. Pending blood-pact altar modal (`?altar=1` / `altarMode: true` + matching unused node)
+  if (hasActivePendingAltar(state)) {
+    const altarId = state.pendingAltarId!.trim();
     const pendingAltar = (state.dungeon.altars ?? []).find(
-      (a) => a.id === state.pendingAltarId && !a.used,
+      (a) => a.id === altarId && !a.used,
     );
     if (pendingAltar !== undefined && shouldAcceptBloodPactAltar(state, pendingAltar)) {
       return {
@@ -2800,10 +2966,11 @@ export function decideExploreAction(
     };
   }
 
-  // 2d. Pending elite trial modal (default 9-mode `eliteTrialMode: true`)
-  if (state.pendingEliteTrialId != null) {
+  // 2d. Pending elite trial modal (default 11-mode `eliteTrialMode: true` + matching unresolved node)
+  if (hasActivePendingEliteTrial(state)) {
+    const trialId = state.pendingEliteTrialId!.trim();
     const pendingTrial = (state.dungeon.eliteTrials ?? []).find(
-      (t) => t.id === state.pendingEliteTrialId && !t.resolved,
+      (t) => t.id === trialId && !t.resolved,
     );
     if (pendingTrial !== undefined && shouldAcceptEliteTrial(state, pendingTrial)) {
       return {
@@ -2976,8 +3143,9 @@ export function decideExploreAction(
     }
   }
 
-  // 5. Sanctuary when hurt or fainted
-  const unusedSanctuaries = (dungeon.sanctuaries ?? []).filter((s) => !s.used);
+  // 5. Sanctuary when hurt or fainted (strictly gated on `sanctuaryMode === true`)
+  const unusedSanctuaries =
+    state.sanctuaryMode === true ? (dungeon.sanctuaries ?? []).filter((s) => !s.used) : [];
   if (unusedSanctuaries.length > 0 && (health.faintedCount > 0 || health.avgHpRatio < 0.75)) {
     const onSanctuary = unusedSanctuaries.some((s) => s.pos.x === pos.x && s.pos.y === pos.y);
     if (onSanctuary) {
@@ -3669,6 +3837,22 @@ export function verifyDomMatchesShadow(
           }
         }
       }
+      if (dom.battleFleeDisabled !== undefined && dom.battleFleeDisabled !== null) {
+        // Boss and Elite Trial fights MUST always disable `.nc-battle-action-btn--flee`;
+        // fleeable encounters (`allowEvade !== false` and non-boss/non-trial) MUST keep it enabled.
+        // (`allowEvade === false` on non-boss encounters is tracked separately for `@mon-ui` R45-4.)
+        if (shadow.battle.isBoss || shadow.battle.eliteTrialId !== undefined) {
+          if (dom.battleFleeDisabled !== true) {
+            errors.push(
+              `${prefix}battle flee button mismatch: DOM disabled=${String(dom.battleFleeDisabled)} vs expected true (boss/eliteTrial)`,
+            );
+          }
+        } else if (shadow.battle.allowEvade !== false && dom.battleFleeDisabled !== false) {
+          errors.push(
+            `${prefix}battle flee button mismatch: DOM disabled=${String(dom.battleFleeDisabled)} vs expected false (fleeable encounter)`,
+          );
+        }
+      }
     }
   } else {
     // Explore phase
@@ -3678,17 +3862,17 @@ export function verifyDomMatchesShadow(
     if (dom.settlementOpen) {
       errors.push(`${prefix}unexpected settlement overlay open during explore`);
     }
-    const expectShrine = shadow.pendingShrineOffer != null || shadow.pendingBattleReward != null;
+    const expectShrine = hasActivePendingShrineOffer(shadow) || hasActivePendingBattleReward(shadow);
     if (dom.shrineOpen !== expectShrine) {
       errors.push(`${prefix}shrine modal mismatch: DOM=${String(dom.shrineOpen)} vs shadow=${String(expectShrine)}`);
     }
-    const expectSanctuary = shadow.pendingSanctuaryId != null;
+    const expectSanctuary = hasActivePendingSanctuary(shadow);
     if (dom.sanctuaryOpen !== expectSanctuary) {
       errors.push(
         `${prefix}sanctuary modal mismatch: DOM=${String(dom.sanctuaryOpen)} vs shadow=${String(expectSanctuary)}`,
       );
     }
-    const expectVault = shadow.pendingVaultId != null;
+    const expectVault = hasActivePendingVault(shadow);
     if (Boolean(dom.vaultOpen) !== expectVault) {
       errors.push(
         `${prefix}vault modal mismatch: DOM=${String(Boolean(dom.vaultOpen))} vs shadow=${String(expectVault)}`,
@@ -3698,7 +3882,7 @@ export function verifyDomMatchesShadow(
         `${prefix}vault option count mismatch: DOM=${String(dom.vaultOptionCount)} vs expected 2`,
       );
     }
-    const expectAltar = shadow.altarMode === true && shadow.pendingAltarId != null;
+    const expectAltar = hasActivePendingAltar(shadow);
     if (Boolean(dom.altarOpen) !== expectAltar) {
       errors.push(
         `${prefix}altar modal mismatch: DOM=${String(Boolean(dom.altarOpen))} vs shadow=${String(expectAltar)}`,
@@ -3708,12 +3892,7 @@ export function verifyDomMatchesShadow(
         `${prefix}altar option count mismatch: DOM=${String(dom.altarOptionCount)} vs expected 2`,
       );
     }
-    const expectEliteTrial =
-      shadow.eliteTrialMode === true &&
-      shadow.pendingEliteTrialId != null &&
-      (shadow.dungeon.eliteTrials ?? []).some(
-        (t) => t.id === shadow.pendingEliteTrialId && !t.resolved,
-      );
+    const expectEliteTrial = hasActivePendingEliteTrial(shadow);
     if (Boolean(dom.eliteTrialOpen) !== expectEliteTrial) {
       errors.push(
         `${prefix}elite trial modal mismatch: DOM=${String(Boolean(dom.eliteTrialOpen))} vs shadow=${String(expectEliteTrial)}`,
@@ -3771,9 +3950,11 @@ export function verifyDomMatchesShadow(
             explored[p.y * width + p.x] === true;
           if (dom.floorTelemetryVaultCount !== undefined) {
             let expectedVaults = 0;
-            for (const v of shadow.dungeon.vaults ?? []) {
-              if (!v.opened && isTileExplored(v.pos)) {
-                expectedVaults += 1;
+            if (shadow.vaultMode === true) {
+              for (const v of shadow.dungeon.vaults ?? []) {
+                if (!v.opened && isTileExplored(v.pos)) {
+                  expectedVaults += 1;
+                }
               }
             }
             if (dom.floorTelemetryVaultCount !== expectedVaults) {
@@ -3784,9 +3965,11 @@ export function verifyDomMatchesShadow(
           }
           if (dom.floorTelemetryTrapCount !== undefined) {
             let expectedTraps = 0;
-            for (const t of shadow.dungeon.traps ?? []) {
-              if (!t.triggered && !t.disarmed && t.visible !== false && isTileExplored(t.pos)) {
-                expectedTraps += 1;
+            if (shadow.trapMode === true) {
+              for (const t of shadow.dungeon.traps ?? []) {
+                if (!t.triggered && !t.disarmed && t.visible !== false && isTileExplored(t.pos)) {
+                  expectedTraps += 1;
+                }
               }
             }
             if (dom.floorTelemetryTrapCount !== expectedTraps) {
@@ -3797,19 +3980,21 @@ export function verifyDomMatchesShadow(
           }
           if (dom.floorTelemetryAltarCount !== undefined) {
             let expectedAltars = 0;
-            const visible = shadow.dungeon.visible;
-            for (const a of shadow.dungeon.altars ?? []) {
-              const idx = a.pos.y * width + a.pos.x;
-              const known =
-                Number.isInteger(a.pos.x) &&
-                Number.isInteger(a.pos.y) &&
-                a.pos.x >= 0 &&
-                a.pos.y >= 0 &&
-                a.pos.x < width &&
-                a.pos.y < height &&
-                (explored[idx] === true || visible[idx] === true);
-              if (!a.used && known) {
-                expectedAltars += 1;
+            if (shadow.altarMode === true) {
+              const visible = shadow.dungeon.visible;
+              for (const a of shadow.dungeon.altars ?? []) {
+                const idx = a.pos.y * width + a.pos.x;
+                const known =
+                  Number.isInteger(a.pos.x) &&
+                  Number.isInteger(a.pos.y) &&
+                  a.pos.x >= 0 &&
+                  a.pos.y >= 0 &&
+                  a.pos.x < width &&
+                  a.pos.y < height &&
+                  (explored[idx] === true || visible[idx] === true);
+                if (!a.used && known) {
+                  expectedAltars += 1;
+                }
               }
             }
             if (dom.floorTelemetryAltarCount !== expectedAltars) {

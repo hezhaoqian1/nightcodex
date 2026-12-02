@@ -14,6 +14,7 @@ import {
   type RelicModifier,
   type SpeciesDef as DataSpeciesDef,
 } from '../src/data/index';
+import { findPath } from '../src/sim/dungeon/movement';
 import {
   createRun,
   stateHash,
@@ -892,6 +893,7 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
         tier: 'boss',
         encounterId: 'enc_boss',
         enemySlots: [{ speciesId: 'ember_kiln', row: 'front', levelScaleBp: 8000 }],
+        allowEvade: false,
       },
     ]);
 
@@ -3556,8 +3558,8 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     // Decoupled from live-runtime bench200.reportHash so cross-team src/sim/** & src/sim/boss/**
     // upgrades (e.g. dev-boss@b464453, mon-core@80152ad) are not blocked by historical bench hashes;
     // verbatim doc-to-doc hash sync across docs/BALANCE.md and docs/PARITY.md remains enforced below.
-    expect(balanceDoc).toContain('e958b6ab');
-    expect(parityDoc).toContain('e958b6ab');
+    expect(balanceDoc).toContain('38a2ab94');
+    expect(parityDoc).toContain('38a2ab94');
     expect(parityDoc).toContain(`${String(CODEX_DATASET.encounters.length)} 遭遇`);
     for (const docText of [codexDoc, balanceDoc, parityDoc]) {
       expect(docText).not.toContain('file:///');
@@ -3634,7 +3636,7 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     // 4. Synced verbatim 72-species/108-relic/96-affix/144-encounter hashes in PARITY.md & BALANCE.md and zero file:/// links
     const parityDoc = readFileSync(resolve(process.cwd(), 'docs/PARITY.md'), 'utf8');
     const balanceDoc = readFileSync(resolve(process.cwd(), 'docs/BALANCE.md'), 'utf8');
-    for (const hash of ['32be0282d89cd16e', '253a4a01b3122e4e', 'e958b6ab', '5b212f95', 'e269287b8caf2d47', 'e7fc606eb3a98f3e', '886229b9a0ce49e7'] as const) {
+    for (const hash of ['32be0282d89cd16e', '253a4a01b3122e4e', '38a2ab94', '3f65d236', '6e0e1c76dd7c415e', '18a99fa80b38d830', '242e54e1fb9238c3'] as const) {
       expect(parityDoc, `docs/PARITY.md must cite verbatim stacked hash ${hash}`).toContain(hash);
       expect(balanceDoc, `docs/BALANCE.md must cite verbatim stacked hash ${hash}`).toContain(hash);
     }
@@ -3693,8 +3695,8 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
       ).toBe(enc.weight);
       expect(balanceDoc, `docs/BALANCE.md §11.37 must document ${enc.id}`).toContain(`\`${enc.id}\``);
     }
-    expect(balanceDoc).toContain('5b212f95');
-    expect(parityDoc).toContain('5b212f95');
+    expect(balanceDoc).toContain('3f65d236');
+    expect(parityDoc).toContain('3f65d236');
     expect(parityDoc).toContain('144 遭遇');
     expect(unlocksDoc).toContain('144 遭遇');
     expect(unlocksDoc).toContain('108 遗物');
@@ -3827,6 +3829,93 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     ] as const) {
       expect(codexDoc, `docs/CODEX.md must not contain hallucinated citation ${hallucinated}`).not.toContain(hallucinated);
       expect(balanceDoc, `docs/BALANCE.md must not contain hallucinated citation ${hallucinated}`).not.toContain(hallucinated);
+    }
+  });
+
+  // =========================================================================
+  // [R34-P0-1] allowEvade: false projection for all 13 F5 non-boss encounters & live flee gate
+  // =========================================================================
+  it('[R34-P0-1] projects allowEvade: false for all 13 F5 non-boss encounters in CONTENT_PACK and blocks flee in live src/sim with cannot_flee_encounter', () => {
+    const f5NonBossSource = CODEX_DATASET.encounters.filter(
+      (enc) => enc.floorMin === 5 && enc.floorMax === 5 && enc.kind !== 'boss',
+    );
+    expect(f5NonBossSource).toHaveLength(13);
+
+    for (const enc of f5NonBossSource) {
+      expect(enc.allowEvade, `Source F5 non-boss ${enc.id} must declare allowEvade: false`).toBe(false);
+      const projectedSlots = CONTENT_PACK.encounters.filter((slot) => slot.encounterId === enc.id);
+      expect(
+        projectedSlots.length,
+        `F5 non-boss ${enc.id} must project >= 1 slot into CONTENT_PACK.encounters`,
+      ).toBeGreaterThanOrEqual(1);
+      for (const slot of projectedSlots) {
+        expect(
+          slot.allowEvade,
+          `Projected CONTENT_PACK slot for ${enc.id} (${slot.speciesId}) must carry allowEvade: false`,
+        ).toBe(false);
+      }
+    }
+
+    // Zero-drift guarantee: allowEvade: true encounters must omit allowEvade so Floor 1-4 BattleState hashes stay untouched
+    const evadableIds = new Set(
+      CODEX_DATASET.encounters.filter((enc) => enc.allowEvade !== false).map((enc) => enc.id),
+    );
+    for (const slot of CONTENT_PACK.encounters) {
+      if (slot.encounterId !== undefined && evadableIds.has(slot.encounterId)) {
+        expect(
+          'allowEvade' in slot,
+          `Evadable encounter ${slot.encounterId} must omit allowEvade in CONTENT_PACK`,
+        ).toBe(false);
+      }
+    }
+
+    // Live src/sim execution on real projected F5 non-boss entries (normal & elite) must reject { type: 'flee' }
+    const stepDir = (from: { x: number; y: number }, to: { x: number; y: number }): Direction | null => {
+      if (to.x > from.x) return 'right';
+      if (to.x < from.x) return 'left';
+      if (to.y > from.y) return 'down';
+      if (to.y < from.y) return 'up';
+      return null;
+    };
+
+    for (const targetEncId of ['enc_f5_kiln_thorn', 'enc_f5_elite_abyss_fume'] as const) {
+      const realF5Slot = CONTENT_PACK.encounters.find((slot) => slot.encounterId === targetEncId);
+      expect(realF5Slot, `Missing projected slot for ${targetEncId}`).toBeDefined();
+      const probePack: ContentPack = {
+        ...CONTENT_PACK,
+        encounters: [{ ...realF5Slot!, floorMin: 1, floorMax: 5 }],
+      };
+      let state = createRun(20261202, {
+        starterParty: [
+          { speciesId: 'echo_eave' },
+          { speciesId: 'corrode_moss' },
+          { speciesId: 'ember_candle' },
+        ],
+        maxFloors: 5,
+        content: probePack,
+      });
+      for (let i = 0; i < 120 && state.phase === 'explore'; i += 1) {
+        const enc = state.dungeon.encounters.find((e) => !e.resolved);
+        if (enc === undefined) break;
+        const path = findPath(state.dungeon, state.dungeon.playerPos, enc.pos);
+        if (path === null || path.length < 2) break;
+        const dir = stepDir(state.dungeon.playerPos, path[1]!);
+        if (dir === null) break;
+        state = step(state, { type: 'move', dir }, probePack);
+      }
+      expect(state.phase, `Expected live battle entry for ${targetEncId}`).toBe('battle');
+      expect(state.battle?.isBoss).toBe(false);
+      expect(state.battle?.allowEvade).toBe(false);
+
+      const afterFlee = step(state, { type: 'flee' }, probePack);
+      expect(afterFlee.phase).toBe('battle');
+      expect(afterFlee.lastEvents).toEqual([
+        {
+          type: 'action_ignored',
+          inputType: 'flee',
+          reason: 'cannot_flee_encounter',
+        },
+      ]);
     }
   });
 });

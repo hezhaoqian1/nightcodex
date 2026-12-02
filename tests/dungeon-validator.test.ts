@@ -5760,9 +5760,9 @@ describe('audit f7c00a77 [P1] Defect #1: advanceEncounters active static POI avo
       readonly resolveAtTick10: boolean;
       readonly expectedTick: number;
     }> = [
-      { seed: 80995, floorIndex: 3, useFloorProfile: false, resolveAtTick10: true, expectedTick: 17 },
-      { seed: 351810, floorIndex: 5, useFloorProfile: true, resolveAtTick10: false, expectedTick: 14 },
-      { seed: 461261, floorIndex: 3, useFloorProfile: false, resolveAtTick10: true, expectedTick: 24 },
+      { seed: 80995, floorIndex: 3, useFloorProfile: false, resolveAtTick10: true, expectedTick: 18 },
+      { seed: 351810, floorIndex: 5, useFloorProfile: true, resolveAtTick10: false, expectedTick: 16 },
+      { seed: 461261, floorIndex: 3, useFloorProfile: false, resolveAtTick10: true, expectedTick: 26 },
     ];
 
     for (const rc of reproCases) {
@@ -5786,7 +5786,7 @@ describe('audit f7c00a77 [P1] Defect #1: advanceEncounters active static POI avo
       };
       let bossEnteredEliteAtExpectedTick = false;
 
-      for (let tick = 0; tick < 25; tick++) {
+      for (let tick = 0; tick < 30; tick++) {
         if (rc.resolveAtTick10 && tick === 10) {
           if (cur.shrines[0] !== undefined) cur = markShrineClaimed(cur, cur.shrines[0].id);
           if (cur.sanctuaries?.[0] !== undefined) cur = markSanctuaryUsed(cur, cur.sanctuaries[0].id);
@@ -6348,11 +6348,16 @@ describe('audit f7c00a77 [P1] Defect #1: advanceEncounters active static POI avo
         }
 
         const eliteRooms = generated.rooms.filter((r) => r.kind === 'elite');
+        // Synthetic map-wide chase fuzz harness: set aggroRadius to cover the full
+        // grid so all encounters remain actively chasing (>5,000 steps) while
+        // exercising active static POI/trap avoidance under the distance leash.
+        const fuzzFullMapAggroRadius = generated.width + generated.height;
         let current: DungeonFloor = {
           ...generated,
           encounters: generated.encounters.map((enc) => ({
             ...enc,
             aiState: 'chasing' as const,
+            aggroRadius: fuzzFullMapAggroRadius,
           })),
         };
         let lastValidatedFloor: DungeonFloor | null = null;

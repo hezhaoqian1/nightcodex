@@ -1899,3 +1899,593 @@ describe('Audit #4 [P1]: advanceEncounters blind-corner idle wake telegraph (no 
     expect(res.movedEncounters).toEqual([]);
   });
 });
+
+describe('Audit 6abb5136 Defect #5 [P2]: advanceEncounters 2-pass order-invariant combat trigger', () => {
+  const HALLWAY_ROWS: readonly string[] = [
+    '#########',
+    '#.......#',
+    '#########',
+  ];
+
+  it('prevents free chase steps regardless of array order when a later chasing encounter engages at dist === 1', () => {
+    // Player at (3, 1); encB at (2, 1) (dist=1, left of player); encA at (5, 1) (dist=2, right of player with open (4, 1))
+    const base = makeSyntheticFloor(HALLWAY_ROWS, { x: 3, y: 1 }, { visionRadius: 6 });
+    const encA = makeEncounter({
+      id: 'enc-a',
+      pos: { x: 5, y: 1 }, // dist = 2, clear path to (4, 1)
+      aiState: 'chasing',
+      aggroRadius: 5,
+    });
+    const encB = makeEncounter({
+      id: 'enc-b',
+      pos: { x: 2, y: 1 }, // dist = 1
+      aiState: 'chasing',
+      aggroRadius: 5,
+    });
+
+    const floorAB = deepFreeze({ ...base, encounters: [encA, encB] });
+    const floorBA = deepFreeze({ ...base, encounters: [encB, encA] });
+
+    const resAB = advanceEncounters(floorAB);
+    const resBA = advanceEncounters(floorBA);
+
+    // Order [encA(dist=2), encB(dist=1)] must match [encB(dist=1), encA(dist=2)]:
+    // zero free steps for encA, immediate combat with encB, and reference-equal floor.
+    expect(resAB.triggeredEncounterId).toBe('enc-b');
+    expect(resAB.movedEncounters).toEqual([]);
+    expect(resAB.floor.encounters[0]?.pos).toEqual({ x: 5, y: 1 });
+    expect(resAB.floor.encounters[1]?.pos).toEqual({ x: 2, y: 1 });
+    expect(resAB.floor).toBe(floorAB);
+
+    expect(resBA.triggeredEncounterId).toBe('enc-b');
+    expect(resBA.movedEncounters).toEqual([]);
+    expect(resBA.floor.encounters[0]?.pos).toEqual({ x: 2, y: 1 });
+    expect(resBA.floor.encounters[1]?.pos).toEqual({ x: 5, y: 1 });
+    expect(resBA.floor).toBe(floorBA);
+
+    // Multi-chaser leading malformed/resolved entries before trailing engager must also move zero beasts.
+    const encFar = makeEncounter({
+      id: 'enc-far',
+      pos: { x: 7, y: 1 }, // dist = 4, clear path to (6, 1)
+      aiState: 'chasing',
+      aggroRadius: 5,
+    });
+    const resolvedAdj = makeEncounter({
+      id: 'enc-resolved',
+      pos: { x: 2, y: 1 },
+      aiState: 'chasing',
+      resolved: true,
+    });
+    const corruptIdAdj = {
+      ...makeEncounter({ id: 'unused', pos: { x: 2, y: 1 }, aiState: 'chasing' }),
+      id: 404,
+    } as unknown as EncounterNode;
+    const mixedFloor = deepFreeze({
+      ...base,
+      encounters: [null as unknown as EncounterNode, resolvedAdj, corruptIdAdj, encFar, encA, encB],
+    });
+    const mixedRes = advanceEncounters(mixedFloor);
+    expect(mixedRes.triggeredEncounterId).toBe('enc-b');
+    expect(mixedRes.movedEncounters).toEqual([]);
+    expect(mixedRes.floor.encounters[3]?.pos).toEqual({ x: 7, y: 1 });
+    expect(mixedRes.floor.encounters[4]?.pos).toEqual({ x: 5, y: 1 });
+    expect(mixedRes.floor).toBe(mixedFloor);
+  });
+
+  it('wakes and immediately engages a same-tile idle encounter (dist === 0) in Pass 1 without granting preceding chasers a free step', () => {
+    const base = makeSyntheticFloor(HALLWAY_ROWS, { x: 3, y: 1 }, { visionRadius: 6 });
+    const encA = makeEncounter({
+      id: 'enc-chaser',
+      pos: { x: 5, y: 1 }, // dist = 2, clear path to (4, 1)
+      aiState: 'chasing',
+      aggroRadius: 5,
+    });
+    const encB = makeEncounter({
+      id: 'enc-overlap-idle',
+      pos: { x: 3, y: 1 }, // dist = 0
+      aiState: 'idle',
+      aggroRadius: 5,
+    });
+
+    const floorAB = deepFreeze({ ...base, encounters: [encA, encB] });
+    const resAB = advanceEncounters(floorAB);
+    expect(resAB.triggeredEncounterId).toBe('enc-overlap-idle');
+    expect(resAB.movedEncounters).toEqual([]);
+    expect(resAB.floor).not.toBe(floorAB);
+    expect(resAB.floor.encounters[0]?.pos).toEqual({ x: 5, y: 1 });
+    expect(resAB.floor.encounters[1]?.aiState).toBe('chasing');
+    expect(resAB.floor.encounters[1]?.pos).toEqual({ x: 3, y: 1 });
+
+    // Symmetric order [encB(idle, dist=0), encA(chasing, dist=2)] yields identical outcome
+    const floorBA = deepFreeze({ ...base, encounters: [encB, encA] });
+    const resBA = advanceEncounters(floorBA);
+    expect(resBA.triggeredEncounterId).toBe('enc-overlap-idle');
+    expect(resBA.movedEncounters).toEqual([]);
+    expect(resBA.floor.encounters[0]?.aiState).toBe('chasing');
+    expect(resBA.floor.encounters[1]?.pos).toEqual({ x: 5, y: 1 });
+
+    // Fail-closed guard: same-tile idle encounter with negative/malformed aggroRadius or malformed visible must NOT trigger
+    const negativeAggroFloor = deepFreeze({
+      ...base,
+      encounters: [
+        makeEncounter({
+          id: 'enc-neg-aggro',
+          pos: { x: 3, y: 1 },
+          aiState: 'idle',
+          aggroRadius: -1,
+        }),
+      ],
+    });
+    const negRes = advanceEncounters(negativeAggroFloor);
+    expect(negRes.triggeredEncounterId).toBeUndefined();
+    expect(negRes.movedEncounters).toEqual([]);
+    expect(negRes.floor).toBe(negativeAggroFloor);
+
+    const badVisSameTileFloor = deepFreeze({
+      ...base,
+      visible: null as unknown as readonly boolean[],
+      encounters: [encB],
+    });
+    const badVisRes = advanceEncounters(badVisSameTileFloor);
+    expect(badVisRes.triggeredEncounterId).toBeUndefined();
+    expect(badVisRes.movedEncounters).toEqual([]);
+    expect(badVisRes.floor).toBe(badVisSameTileFloor);
+  });
+
+  it('triggers chasing dist === 1 encounter immediately without mutating a preceding idle dist === 1 encounter, while non-combat turns still telegraph idle dist === 1 and step far encounters closer', () => {
+    const base = makeSyntheticFloor(
+      [
+        '########',
+        '#......#',
+        '#......#',
+        '########',
+      ],
+      { x: 1, y: 1 },
+      { visionRadius: 6 },
+    );
+
+    const encIdleAdj = makeEncounter({
+      id: 'enc-idle-adj',
+      pos: { x: 1, y: 2 }, // dist = 1
+      aiState: 'idle',
+      aggroRadius: 5,
+    });
+    const encChasingAdj = makeEncounter({
+      id: 'enc-chasing-adj',
+      pos: { x: 2, y: 1 }, // dist = 1
+      aiState: 'chasing',
+      aggroRadius: 5,
+    });
+
+    // [encA(idle, dist=1), encB(chasing, dist=1)] -> encB engages immediately in Pass 1
+    const floorIdleFirst = deepFreeze({ ...base, encounters: [encIdleAdj, encChasingAdj] });
+    const resIdleFirst = advanceEncounters(floorIdleFirst);
+    expect(resIdleFirst.triggeredEncounterId).toBe('enc-chasing-adj');
+    expect(resIdleFirst.movedEncounters).toEqual([]);
+    expect(resIdleFirst.floor.encounters[0]?.aiState).toBe('idle');
+    expect(resIdleFirst.floor).toBe(floorIdleFirst);
+
+    // Symmetric order [encB(chasing, dist=1), encA(idle, dist=1)] produces the same result
+    const floorChasingFirst = deepFreeze({ ...base, encounters: [encChasingAdj, encIdleAdj] });
+    const resChasingFirst = advanceEncounters(floorChasingFirst);
+    expect(resChasingFirst.triggeredEncounterId).toBe('enc-chasing-adj');
+    expect(resChasingFirst.movedEncounters).toEqual([]);
+    expect(resChasingFirst.floor.encounters[1]?.aiState).toBe('idle');
+    expect(resChasingFirst.floor).toBe(floorChasingFirst);
+
+    // Non-combat turn: [encA(idle, dist=1), encB(idle, dist=4)] STILL wakes encA without combat AND steps encB closer
+    const encFarIdle = makeEncounter({
+      id: 'enc-far-idle',
+      pos: { x: 5, y: 1 }, // dist = 4
+      aiState: 'idle',
+      aggroRadius: 5,
+    });
+    const noCombatFloor = deepFreeze({ ...base, encounters: [encIdleAdj, encFarIdle] });
+    const noCombatRes = advanceEncounters(noCombatFloor);
+    expect(noCombatRes.triggeredEncounterId).toBeUndefined();
+    expect(noCombatRes.floor.encounters[0]?.aiState).toBe('chasing');
+    expect(noCombatRes.floor.encounters[0]?.pos).toEqual({ x: 1, y: 2 });
+    expect(noCombatRes.floor.encounters[1]?.aiState).toBe('chasing');
+    expect(noCombatRes.floor.encounters[1]?.pos).toEqual({ x: 4, y: 1 });
+    expect(noCombatRes.movedEncounters).toEqual([
+      {
+        encounterId: 'enc-far-idle',
+        from: { x: 5, y: 1 },
+        to: { x: 4, y: 1 },
+        aiState: 'chasing',
+      },
+    ]);
+  });
+});
+
+describe('Audit 98eef05c Defect #2 [P1]: advanceEncounters distance leash & LOS-loss de-aggro', () => {
+  // Walled L-baffle layout (21x5):
+  // Player at (1, 1) has solid walls at (2, 1) and (2, 2), blocking all symmetric LOS
+  // to every tile with x >= 3, while an open lower corridor along y = 3 preserves a
+  // full walkable BFS path between (1, 1) and every tile on the right wing.
+  const WALLED_BAFFLE_ROWS: readonly string[] = [
+    '#####################',
+    '#.#.................#',
+    '#.#.................#',
+    '#...................#',
+    '#####################',
+  ];
+
+  // Open straight corridor (21x3): wall-free direct geometric sightline from (1, 1)
+  // to every tile on y = 1 even well beyond visionRadius and aggroRadius.
+  const OPEN_CORRIDOR_ROWS: readonly string[] = [
+    '#####################',
+    '#...................#',
+    '#####################',
+  ];
+
+  it('de-aggros a chasing non-boss encounter past leashRadius when LOS is broken, stays idle for 20 turns, and re-aggros if the player returns', () => {
+    const base = makeSyntheticFloor(WALLED_BAFFLE_ROWS, { x: 1, y: 1 }, { visionRadius: 6 });
+
+    // 1. Common encounter at manhattan = 18 (x=19, y=1) with aggroRadius = 6 -> leashRadius = 10.
+    //    No LOS behind walls -> de-aggros to 'idle' immediately without moving.
+    const farFloor = deepFreeze({
+      ...base,
+      encounters: [
+        makeEncounter({
+          id: 'enc-far-lost',
+          pos: { x: 19, y: 1 },
+          tier: 'common',
+          aiState: 'chasing',
+          aggroRadius: 6,
+        }),
+      ],
+    });
+    expect(farFloor.visible[1 * farFloor.width + 19]).toBe(false);
+
+    const turn1 = advanceEncounters(farFloor);
+    expect(turn1.triggeredEncounterId).toBeUndefined();
+    expect(turn1.movedEncounters).toEqual([]);
+    expect(turn1.floor).not.toBe(farFloor);
+    expect(turn1.floor.encounters[0]?.aiState).toBe('idle');
+    expect(turn1.floor.encounters[0]?.pos).toEqual({ x: 19, y: 1 });
+    // Input floor remains untouched
+    expect(farFloor.encounters[0]?.aiState).toBe('chasing');
+
+    // Stays idle and unmoved across 20 subsequent turns (reference-equal floor)
+    let cur = deepFreeze(turn1.floor);
+    for (let tick = 0; tick < 20; tick++) {
+      const next = advanceEncounters(cur);
+      expect(next.triggeredEncounterId).toBeUndefined();
+      expect(next.movedEncounters).toEqual([]);
+      expect(next.floor).toBe(cur);
+      expect(next.floor.encounters[0]?.aiState).toBe('idle');
+      expect(next.floor.encounters[0]?.pos).toEqual({ x: 19, y: 1 });
+      cur = deepFreeze(next.floor);
+    }
+
+    // 2. Exact boundary dist === leashRadius + 1 (manhattan = 11 for aggroRadius = 6) also de-aggros,
+    //    and elite encounters leash under the same rule as common encounters.
+    const boundaryAndEliteFloor = deepFreeze({
+      ...base,
+      encounters: [
+        makeEncounter({
+          id: 'enc-boundary-11',
+          pos: { x: 12, y: 1 }, // manhattan = 11 > 10
+          tier: 'common',
+          aiState: 'chasing',
+          aggroRadius: 6,
+        }),
+        makeEncounter({
+          id: 'enc-elite-far',
+          pos: { x: 18, y: 1 }, // manhattan = 17 > 10
+          tier: 'elite',
+          aiState: 'chasing',
+          aggroRadius: 6,
+        }),
+      ],
+    });
+    const bRes = advanceEncounters(boundaryAndEliteFloor);
+    expect(bRes.triggeredEncounterId).toBeUndefined();
+    expect(bRes.movedEncounters).toEqual([]);
+    expect(bRes.floor.encounters[0]?.aiState).toBe('idle');
+    expect(bRes.floor.encounters[0]?.pos).toEqual({ x: 12, y: 1 });
+    expect(bRes.floor.encounters[1]?.aiState).toBe('idle');
+    expect(bRes.floor.encounters[1]?.pos).toEqual({ x: 18, y: 1 });
+
+    // 3. Re-aggro: if player later moves within visible aggroRadius of the calmed encounter, it wakes and chases again.
+    const returned = updateFloorVisibility({
+      ...turn1.floor,
+      playerPos: { x: 15, y: 1 }, // manhattan = 4 <= 6, direct LOS
+    });
+    const reAggro = advanceEncounters(deepFreeze(returned));
+    expect(reAggro.triggeredEncounterId).toBeUndefined();
+    expect(reAggro.floor.encounters[0]?.aiState).toBe('chasing');
+    expect(reAggro.floor.encounters[0]?.pos).toEqual({ x: 18, y: 1 });
+    expect(reAggro.movedEncounters).toEqual([
+      {
+        encounterId: 'enc-far-lost',
+        from: { x: 19, y: 1 },
+        to: { x: 18, y: 1 },
+        aiState: 'chasing',
+      },
+    ]);
+  });
+
+  it('keeps chasing around corners without LOS when dist <= leashRadius (e.g. alerted vault sentinels at manhattan === 10)', () => {
+    const base = makeSyntheticFloor(WALLED_BAFFLE_ROWS, { x: 1, y: 1 }, { visionRadius: 6 });
+
+    // Encounter at (9, 3): manhattan = |9 - 1| + |3 - 1| = 10 === leashRadius (aggroRadius = 6), no LOS.
+    const cornerChaserFloor = deepFreeze({
+      ...base,
+      encounters: [
+        makeEncounter({
+          id: 'enc-vault-sentinel',
+          pos: { x: 9, y: 3 },
+          tier: 'common',
+          aiState: 'chasing',
+          aggroRadius: 6,
+        }),
+      ],
+    });
+    expect(cornerChaserFloor.visible[3 * cornerChaserFloor.width + 9]).toBe(false);
+
+    // Chases step-by-step around the corner along y = 3 toward playerPos (1, 1)
+    const step1 = advanceEncounters(cornerChaserFloor);
+    expect(step1.triggeredEncounterId).toBeUndefined();
+    expect(step1.floor.encounters[0]?.aiState).toBe('chasing');
+    expect(step1.floor.encounters[0]?.pos).toEqual({ x: 8, y: 3 });
+    expect(step1.movedEncounters).toEqual([
+      {
+        encounterId: 'enc-vault-sentinel',
+        from: { x: 9, y: 3 },
+        to: { x: 8, y: 3 },
+        aiState: 'chasing',
+      },
+    ]);
+
+    const step2 = advanceEncounters(deepFreeze(step1.floor));
+    expect(step2.floor.encounters[0]?.aiState).toBe('chasing');
+    expect(step2.floor.encounters[0]?.pos).toEqual({ x: 7, y: 3 });
+
+    // Also verify exact boundary dist === 10 at (11, 1) (hidden behind wall column) stays chasing on this turn
+    const upperCornerFloor = deepFreeze({
+      ...base,
+      encounters: [
+        makeEncounter({
+          id: 'enc-boundary-10',
+          pos: { x: 11, y: 1 }, // manhattan = 10 === leashRadius
+          tier: 'common',
+          aiState: 'chasing',
+          aggroRadius: 6,
+        }),
+      ],
+    });
+    const upperStep = advanceEncounters(upperCornerFloor);
+    expect(upperStep.floor.encounters[0]?.aiState).toBe('chasing');
+    expect(upperStep.movedEncounters.length).toBe(1);
+    expect(upperStep.movedEncounters[0]?.encounterId).toBe('enc-boundary-10');
+  });
+
+  it('continues chasing past leashRadius when unobstructed full-map geometric LOS exists (straight corridor and long open diagonal)', () => {
+    // 1. Straight open corridor: visionRadius = 6 so floor.visible is false at dist = 12 and dist = 18,
+    //    yet wall-free geometric sightline exists -> both keep chasing (proves LOS is NOT truncated to aggroRadius/visionRadius).
+    const corridorBase = makeSyntheticFloor(OPEN_CORRIDOR_ROWS, { x: 1, y: 1 }, { visionRadius: 6 });
+    const straightFloor = deepFreeze({
+      ...corridorBase,
+      encounters: [
+        makeEncounter({
+          id: 'enc-open-12',
+          pos: { x: 13, y: 1 }, // manhattan = 12 > leashRadius 10
+          aiState: 'chasing',
+          aggroRadius: 6,
+        }),
+        makeEncounter({
+          id: 'enc-open-18',
+          pos: { x: 19, y: 1 }, // manhattan = 18 > leashRadius 10
+          aiState: 'chasing',
+          aggroRadius: 6,
+        }),
+      ],
+    });
+    expect(straightFloor.visible[1 * straightFloor.width + 13]).toBe(false);
+    expect(straightFloor.visible[1 * straightFloor.width + 19]).toBe(false);
+
+    const straightRes = advanceEncounters(straightFloor);
+    expect(straightRes.triggeredEncounterId).toBeUndefined();
+    expect(straightRes.floor.encounters[0]?.aiState).toBe('chasing');
+    expect(straightRes.floor.encounters[0]?.pos).toEqual({ x: 12, y: 1 });
+    expect(straightRes.floor.encounters[1]?.aiState).toBe('chasing');
+    expect(straightRes.floor.encounters[1]?.pos).toEqual({ x: 18, y: 1 });
+    expect(straightRes.movedEncounters).toEqual([
+      { encounterId: 'enc-open-12', from: { x: 13, y: 1 }, to: { x: 12, y: 1 }, aiState: 'chasing' },
+      { encounterId: 'enc-open-18', from: { x: 19, y: 1 }, to: { x: 18, y: 1 }, aiState: 'chasing' },
+    ]);
+
+    // 2. Long open diagonal where Euclidean dist (sqrt(12^2 + 12^2) = 16.97) exceeds max(width, height) = 15:
+    //    must still recognize unobstructed geometric sightline via width + height radius!
+    const openRoomRows: string[] = [
+      '###############',
+      ...Array.from({ length: 13 }, () => '#.............#'),
+      '###############',
+    ];
+    const diagBase = makeSyntheticFloor(openRoomRows, { x: 1, y: 1 }, { visionRadius: 6 });
+    const diagFloor = deepFreeze({
+      ...diagBase,
+      encounters: [
+        makeEncounter({
+          id: 'enc-open-diag',
+          pos: { x: 13, y: 13 }, // manhattan = 24, Euclidean = 16.97 > max(15, 15) = 15
+          aiState: 'chasing',
+          aggroRadius: 6,
+        }),
+      ],
+    });
+    const diagRes = advanceEncounters(diagFloor);
+    expect(diagRes.floor.encounters[0]?.aiState).toBe('chasing');
+    expect(diagRes.movedEncounters.length).toBe(1);
+    expect(diagRes.movedEncounters[0]?.encounterId).toBe('enc-open-diag');
+  });
+
+  it('applies fallback leashRadius = 10 for missing/non-finite/negative aggroRadius and scales leashRadius = aggroRadius + 4 for high aggroRadius', () => {
+    const base = makeSyntheticFloor(WALLED_BAFFLE_ROWS, { x: 1, y: 1 }, { visionRadius: 6 });
+
+    // Non-finite, missing, and negative aggroRadius all fall back to effAggroRadius = 6 -> leashRadius = 10
+    const malformedAggroValues: readonly unknown[] = [
+      undefined,
+      Number.NaN,
+      Number.POSITIVE_INFINITY,
+      Number.NEGATIVE_INFINITY,
+      -5,
+      '9',
+    ];
+    for (const badAggro of malformedAggroValues) {
+      const atLeash = deepFreeze({
+        ...base,
+        encounters: [
+          {
+            ...makeEncounter({ id: 'enc-mal-10', pos: { x: 9, y: 3 }, aiState: 'chasing' }),
+            aggroRadius: badAggro as number,
+          },
+        ],
+      });
+      const resAt = advanceEncounters(atLeash);
+      expect(resAt.floor.encounters[0]?.aiState, `aggroRadius=${String(badAggro)} at dist=10`).toBe('chasing');
+      expect(resAt.movedEncounters.length, `aggroRadius=${String(badAggro)} at dist=10 moved`).toBe(1);
+
+      const pastLeash = deepFreeze({
+        ...base,
+        encounters: [
+          {
+            ...makeEncounter({ id: 'enc-mal-11', pos: { x: 10, y: 3 }, aiState: 'chasing' }),
+            aggroRadius: badAggro as number,
+          },
+        ],
+      });
+      const resPast = advanceEncounters(pastLeash);
+      expect(resPast.floor.encounters[0]?.aiState, `aggroRadius=${String(badAggro)} at dist=11`).toBe('idle');
+      expect(resPast.movedEncounters, `aggroRadius=${String(badAggro)} at dist=11 moved`).toEqual([]);
+    }
+
+    // High aggroRadius = 9 -> leashRadius = Math.max(9 + 4, 10) = 13
+    const highAt13 = deepFreeze({
+      ...base,
+      encounters: [
+        makeEncounter({
+          id: 'enc-high-13',
+          pos: { x: 12, y: 3 }, // manhattan = |12-1| + |3-1| = 13 === leashRadius
+          aiState: 'chasing',
+          aggroRadius: 9,
+        }),
+      ],
+    });
+    const res13 = advanceEncounters(highAt13);
+    expect(res13.floor.encounters[0]?.aiState).toBe('chasing');
+    expect(res13.floor.encounters[0]?.pos).toEqual({ x: 11, y: 3 });
+    expect(res13.movedEncounters.length).toBe(1);
+
+    const highAt14 = deepFreeze({
+      ...base,
+      encounters: [
+        makeEncounter({
+          id: 'enc-high-14',
+          pos: { x: 13, y: 3 }, // manhattan = |13-1| + |3-1| = 14 > 13
+          aiState: 'chasing',
+          aggroRadius: 9,
+        }),
+      ],
+    });
+    const res14 = advanceEncounters(highAt14);
+    expect(res14.floor.encounters[0]?.aiState).toBe('idle');
+    expect(res14.floor.encounters[0]?.pos).toEqual({ x: 13, y: 3 });
+    expect(res14.movedEncounters).toEqual([]);
+  });
+
+  it('keeps boss encounters exempt from leash de-aggro once awakened', () => {
+    const base = makeSyntheticFloor(WALLED_BAFFLE_ROWS, { x: 1, y: 1 }, {
+      isBossFloor: true,
+      stairsUnlocked: false,
+      visionRadius: 6,
+    });
+    const bossFloor = deepFreeze({
+      ...base,
+      encounters: [
+        makeEncounter({
+          id: 'boss-relentless',
+          speciesId: 'boss_ruin_warden',
+          pos: { x: 17, y: 3 }, // manhattan = 18 > leashRadius, no LOS
+          tier: 'boss',
+          aiState: 'chasing',
+          aggroRadius: 7,
+        }),
+      ],
+    });
+
+    const res = advanceEncounters(bossFloor);
+    expect(res.triggeredEncounterId).toBeUndefined();
+    expect(res.floor.encounters[0]?.aiState).toBe('chasing');
+    expect(res.floor.encounters[0]?.pos).toEqual({ x: 16, y: 3 });
+    expect(res.movedEncounters).toEqual([
+      {
+        encounterId: 'boss-relentless',
+        from: { x: 17, y: 3 },
+        to: { x: 16, y: 3 },
+        aiState: 'chasing',
+      },
+    ]);
+  });
+
+  it('preserves 2-pass order-invariance when a far encounter would de-aggro on the same turn another encounter triggers combat or moves', () => {
+    const base = makeSyntheticFloor(WALLED_BAFFLE_ROWS, { x: 1, y: 1 }, { visionRadius: 6 });
+
+    const encFar = makeEncounter({
+      id: 'enc-far-leash',
+      pos: { x: 19, y: 1 }, // manhattan = 18 > 10, no LOS -> would de-aggro in Pass 2
+      aiState: 'chasing',
+      aggroRadius: 6,
+    });
+    const encAdj = makeEncounter({
+      id: 'enc-adj-trigger',
+      pos: { x: 1, y: 2 }, // manhattan = 1 -> triggers immediate combat in Pass 1
+      aiState: 'chasing',
+      aggroRadius: 6,
+    });
+
+    // 1. Combat-trigger turn: Pass 1 short-circuits identically in both array orders without mutating encFar
+    const combatAB = deepFreeze({ ...base, encounters: [encFar, encAdj] });
+    const combatBA = deepFreeze({ ...base, encounters: [encAdj, encFar] });
+    const resCombatAB = advanceEncounters(combatAB);
+    const resCombatBA = advanceEncounters(combatBA);
+
+    expect(resCombatAB.triggeredEncounterId).toBe('enc-adj-trigger');
+    expect(resCombatAB.movedEncounters).toEqual([]);
+    expect(resCombatAB.floor).toBe(combatAB);
+    expect(resCombatAB.floor.encounters[0]?.aiState).toBe('chasing');
+
+    expect(resCombatBA.triggeredEncounterId).toBe('enc-adj-trigger');
+    expect(resCombatBA.movedEncounters).toEqual([]);
+    expect(resCombatBA.floor).toBe(combatBA);
+    expect(resCombatBA.floor.encounters[1]?.aiState).toBe('chasing');
+
+    // 2. Non-combat turn: encFar de-aggros while encNear moves identically regardless of array order
+    const encNear = makeEncounter({
+      id: 'enc-near-move',
+      pos: { x: 5, y: 3 }, // manhattan = 6 <= 10, no LOS -> chases left to (4, 3)
+      aiState: 'chasing',
+      aggroRadius: 6,
+    });
+    const moveAB = deepFreeze({ ...base, encounters: [encFar, encNear] });
+    const moveBA = deepFreeze({ ...base, encounters: [encNear, encFar] });
+    const resMoveAB = advanceEncounters(moveAB);
+    const resMoveBA = advanceEncounters(moveBA);
+
+    expect(resMoveAB.triggeredEncounterId).toBeUndefined();
+    expect(resMoveAB.movedEncounters).toEqual([
+      { encounterId: 'enc-near-move', from: { x: 5, y: 3 }, to: { x: 4, y: 3 }, aiState: 'chasing' },
+    ]);
+    expect(resMoveAB.floor.encounters[0]).toEqual({ ...encFar, aiState: 'idle' });
+    expect(resMoveAB.floor.encounters[1]).toEqual({ ...encNear, pos: { x: 4, y: 3 } });
+
+    expect(resMoveBA.triggeredEncounterId).toBeUndefined();
+    expect(resMoveBA.movedEncounters).toEqual([
+      { encounterId: 'enc-near-move', from: { x: 5, y: 3 }, to: { x: 4, y: 3 }, aiState: 'chasing' },
+    ]);
+    expect(resMoveBA.floor.encounters[0]).toEqual({ ...encNear, pos: { x: 4, y: 3 } });
+    expect(resMoveBA.floor.encounters[1]).toEqual({ ...encFar, aiState: 'idle' });
+  });
+});

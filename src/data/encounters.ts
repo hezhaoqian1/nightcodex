@@ -2118,7 +2118,7 @@ export const ENCOUNTERS: readonly EncounterDef[] = [
     rewardRelicChoices: 1,
   },
 
-  // Floor 4 (7C): +1 F4 elite（Batch 7A 稀有+罕见双新兽精锐，单稀有主槽不抬升 4 层精锐 LCM，有效气血 130 <= 148 < F5 守关 166）
+  // Floor 4 (7C): +1 F4 elite（Batch 7A 稀有+罕见双新兽精锐，单稀有主槽不抬升 4 层精锐 LCM，有效气血 131 <= 148 < F5 守关 166）
   {
     id: 'enc_f4_elite_gouge_cymbal',
     name: '铜凿寒钹',

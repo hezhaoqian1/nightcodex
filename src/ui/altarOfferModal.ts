@@ -497,7 +497,7 @@ export function mountAltarOfferModal(
       createEl(
         'p',
         'nc-altar-blessing-detail',
-        '不消耗气血，保持当前队列状态继续探图。古坛未启印记留驻本层地图，便于低血时先寻灵泉回复或整备阵型后再折返立契。',
+        '不消耗气血，保持当前队列状态继续探图。本座古坛印记长留小地图，且不惊动游荡异兽、不增本层敌意。',
       ),
     );
     btn.appendChild(upsideBox);
