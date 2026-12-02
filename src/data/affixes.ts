@@ -140,10 +140,10 @@ export const AFFIXES: readonly AffixDef[] = [
     id: 'affix_bronze_ward',
     name: '铜壁',
     rarity: 'uncommon',
-    statMods: { hp: 2, def: 5, atk: -2, spd: -1 },
-    statPctMods: { def: 0.12 },
+    statMods: { hp: 2, def: 4, atk: -3, spd: -1 },
+    statPctMods: { def: 0.1 },
     bonusTag: 'guard',
-    description: '铜锈凝壁护持前阵，开场附带 6 点护盾，最大气血 +2、防御 +5 且防御 +12%，攻击 -2、速度 -1。',
+    description: '铜锈凝壁护持前阵，开场附带 6 点护盾，最大气血 +2、防御 +4 且 +10%，攻击 -3、速度 -1。',
   },
   {
     id: 'affix_cinder_heart',
@@ -778,12 +778,12 @@ export const AFFIXES: readonly AffixDef[] = [
     id: 'affix_char_marrow',
     name: '焦髓',
     rarity: 'uncommon',
-    statMods: { hp: 6, atk: 2, spd: 2, def: -3 },
-    statPctMods: { hp: 0.04, atk: 0.06 },
+    statMods: { hp: 14, atk: 3, def: 1, spd: -4 },
+    statPctMods: { hp: 0.06, atk: 0.06 },
     bonusStatus: 'ember',
     bonusTag: 'ember',
     description:
-      '骨髓暗炽疾燃不竭，最大气血 +6 且 +4%、攻击 +2 且 +6%、速度 +2，防御 -3；每战首次叠加「薪火」额外 +1 层。',
+      '骨髓暗炽厚血沉燃，最大气血 +14 且 +6%、攻击 +3 且 +6%、防御 +1，速度 -4；每战首次叠加「薪火」额外 +1 层。',
   },
 
   // ==================== Batch 5D-1 新增稀有词条 (rare +4 -> 24) ====================
@@ -872,22 +872,22 @@ export const AFFIXES: readonly AffixDef[] = [
     id: 'affix_warm_incense',
     name: '温香',
     rarity: 'uncommon',
-    statMods: { hp: 8, atk: 2, def: -3, spd: 2 },
+    statMods: { hp: 6, atk: 1, def: -3, spd: 2 },
     statPctMods: { hp: 0.04, atk: 0.04 },
     bonusTag: 'bond',
     description:
-      '温香浮动厚血通契，最大气血 +8 且 +4%、攻击 +2 且 +4%、速度 +2，防御 -3；在场尝试结契时成功率额外 +5%。',
+      '温香浮动厚血通契，最大气血 +6 且 +4%、攻击 +1 且 +4%、速度 +2，防御 -3；在场尝试结契时成功率额外 +5%。',
   },
   {
     id: 'affix_shade_haze',
     name: '阴岚',
     rarity: 'uncommon',
     statMods: { hp: 8, def: 3, spd: 1, atk: -3 },
-    statPctMods: { hp: 0.04, atk: -0.06 },
+    statPctMods: { atk: -0.06 },
     bonusStatus: 'weakness',
     bonusTag: 'warden',
     description:
-      '阴岚拂阵稳血挫锋，最大气血 +8 且 +4%、防御 +3、速度 +1，攻击 -3 且 -6%；每战首次施加「虚弱」额外 +1 层。',
+      '阴岚拂阵稳血挫锋，最大气血 +8、防御 +3、速度 +1，攻击 -3 且 -6%；每战首次施加「虚弱」额外 +1 层。',
   },
   {
     id: 'affix_cold_thorn',
