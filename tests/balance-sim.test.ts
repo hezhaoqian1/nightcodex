@@ -5349,9 +5349,9 @@ describe('Nightcodex headless balance simulator', { timeout: 15_000 }, () => {
     expect(springHuangW, `Rare relic_spring_huang (${String(springHuangW)}) >= Uncommon relic_frost_ewer (${String(frostEwerW)})`).toBeGreaterThanOrEqual(frostEwerW);
 
     const calmSq: readonly [string, string, string] = ['corrode_moss', 'seal_ink', 'echo_well'];
-    const calmBase = countWins(calmSq, undefined, 97001, 2000);
-    const celadonW = countWins(calmSq, 'relic_celadon_flask', 97001, 2000);
-    const bluntChiselW = countWins(calmSq, 'relic_blunt_chisel', 97001, 2000);
+    const calmBase = countWins(calmSq, undefined, 97001, 6000);
+    const celadonW = countWins(calmSq, 'relic_celadon_flask', 97001, 6000);
+    const bluntChiselW = countWins(calmSq, 'relic_blunt_chisel', 97001, 6000);
     expect(celadonW, `Common relic_celadon_flask (${String(celadonW)}) > base (${String(calmBase)})`).toBeGreaterThan(calmBase);
     expect(
       bluntChiselW,
