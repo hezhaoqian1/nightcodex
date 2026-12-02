@@ -6468,7 +6468,6 @@ describe('Audit 98eef05c Defect 4 [P1]: Step 9.5 Altar & Step 9.6 Elite Trial re
     ];
 
     for (const batch of batches) {
-      const isCompact = batch.width <= 24 && batch.height <= 18;
       for (let floorIndex = 1; floorIndex <= 5; floorIndex++) {
         for (let seed = 1; seed <= batch.maxSeed; seed++) {
           const baseCfg = {
@@ -6656,17 +6655,15 @@ describe('Audit 98eef05c Defect 4 [P1]: Step 9.5 Altar & Step 9.6 Elite Trial re
                 if (singleDoorEliteRooms.some((er) => isCardinallyAdjacentToRoom(enc.pos, er))) {
                   safetyViolations.push(`${tag}: relocated ${enc.id} onto single-doorway elite corridor`);
                 }
-                if (!isCompact) {
-                  if (
-                    stairsIsSingleDoor &&
-                    stairsRoom !== undefined &&
-                    isCardinallyAdjacentToRoom(enc.pos, stairsRoom)
-                  ) {
-                    safetyViolations.push(`${tag}: relocated ${enc.id} onto single-doorway stairs corridor (non-compact)`);
-                  }
-                  if (singleDoorShrineRooms.some((sr) => isCardinallyAdjacentToRoom(enc.pos, sr))) {
-                    safetyViolations.push(`${tag}: relocated ${enc.id} onto single-doorway shrine corridor (non-compact)`);
-                  }
+                if (
+                  stairsIsSingleDoor &&
+                  stairsRoom !== undefined &&
+                  isCardinallyAdjacentToRoom(enc.pos, stairsRoom)
+                ) {
+                  safetyViolations.push(`${tag}: relocated ${enc.id} onto single-doorway stairs corridor`);
+                }
+                if (singleDoorShrineRooms.some((sr) => isCardinallyAdjacentToRoom(enc.pos, sr))) {
+                  safetyViolations.push(`${tag}: relocated ${enc.id} onto single-doorway shrine corridor`);
                 }
               }
 
@@ -6735,6 +6732,478 @@ describe('Audit 98eef05c Defect 4 [P1]: Step 9.5 Altar & Step 9.6 Elite Trial re
       eliteViolationCount: 0,
       altarSamples: [],
       eliteSamples: [],
+    });
+  }, 30_000);
+});
+
+describe('Audit d42f9ad1 Defects #1-#3 [P1]: Vault guard preservation, atomic unplacedCount eviction, and relocation spacing/chokepoint invariants', () => {
+  const manhattanDist = (a: Point, b: Point): number =>
+    Math.abs(a.x - b.x) + Math.abs(a.y - b.y);
+
+  const isVaultGuarded = (floor: DungeonFloor): boolean => {
+    const vault = floor.vaults?.[0];
+    if (vault === undefined) return false;
+    const vaultRoom = floor.rooms.find(
+      (r) => r.kind === 'vault' || pointInRoom(vault.pos, r),
+    );
+    const hasInRoom =
+      vaultRoom !== undefined &&
+      floor.encounters.some((e) => !e.resolved && pointInRoom(e.pos, vaultRoom));
+    if (hasInRoom) return true;
+    return alertEncountersNear(floor, vault.pos, vault.alertRadius).alertedIds.length > 0;
+  };
+
+  const getSoleVaultGuardNormalRoomIds = (floor: DungeonFloor): ReadonlySet<number> => {
+    const soleRoomIds = new Set<number>();
+    const vault = floor.vaults?.[0];
+    if (vault === undefined) return soleRoomIds;
+    const vaultRoom = floor.rooms.find(
+      (r) => r.kind === 'vault' || pointInRoom(vault.pos, r),
+    );
+    if (
+      vaultRoom !== undefined &&
+      floor.encounters.some((e) => !e.resolved && pointInRoom(e.pos, vaultRoom))
+    ) {
+      return soleRoomIds;
+    }
+    const alertedIds = new Set(
+      alertEncountersNear(floor, vault.pos, vault.alertRadius).alertedIds,
+    );
+    if (alertedIds.size === 0) return soleRoomIds;
+
+    const guardRoomIds = new Set<number>();
+    let hasCorridorGuard = false;
+    for (const enc of floor.encounters) {
+      if (enc.resolved || enc.tier === 'boss' || !alertedIds.has(enc.id)) {
+        continue;
+      }
+      const encRoom = floor.rooms.find((r) => pointInRoom(enc.pos, r));
+      if (encRoom === undefined) {
+        hasCorridorGuard = true;
+        break;
+      }
+      guardRoomIds.add(encRoom.id);
+    }
+    if (!hasCorridorGuard && guardRoomIds.size === 1) {
+      for (const rid of guardRoomIds) {
+        const room = floor.rooms.find((r) => r.id === rid);
+        if (
+          room !== undefined &&
+          room.kind === 'normal' &&
+          !floor.shrines.some((s) => pointInRoom(s.pos, room)) &&
+          !(floor.sanctuaries ?? []).some((s) => pointInRoom(s.pos, room)) &&
+          !(floor.vaults ?? []).some((v) => pointInRoom(v.pos, room))
+        ) {
+          soleRoomIds.add(rid);
+        }
+      }
+    }
+    return soleRoomIds;
+  };
+
+  it('Defect #1: never turns a guarded Vault into an unguarded freebie across focused tight 5-6 room (18x14/20x14/22x16) and profiled (24x18/26x18/28x22) sweeps when Step 9.5 Altar / Step 9.6 Elite Trial run', () => {
+    const freebieViolations: string[] = [];
+    const integrityViolations: string[] = [];
+    let guardedBaseVaults = 0;
+    let totalAltarPlaced = 0;
+    let totalElitePlaced = 0;
+    let soleVaultGuardCandidatesSeen = 0;
+    let soleVaultGuardReroutedOrSkipped = 0;
+    let soleVaultGuardEvictedSafely = 0;
+
+    const layouts = [
+      { label: '18x14-5r-f3b-vr10', width: 18, height: 14, targetRooms: 5, useFloorProfile: false, floorIndex: 3, isBossFloor: true, includeSanctuary: false, visionRadius: 10, maxSeed: 120 },
+      { label: '20x14-5r-f3b-vr10', width: 20, height: 14, targetRooms: 5, useFloorProfile: false, floorIndex: 3, isBossFloor: true, includeSanctuary: false, visionRadius: 10, maxSeed: 120 },
+      { label: '20x14-6r-f3b-vr10', width: 20, height: 14, targetRooms: 6, useFloorProfile: false, floorIndex: 3, isBossFloor: true, includeSanctuary: true, visionRadius: 10, maxSeed: 120 },
+      { label: '22x16-5r-f3b-s0', width: 22, height: 16, targetRooms: 5, useFloorProfile: false, floorIndex: 3, isBossFloor: true, includeSanctuary: false, visionRadius: 6, maxSeed: 150 },
+      { label: '22x16-6r-f3b-s1', width: 22, height: 16, targetRooms: 6, useFloorProfile: false, floorIndex: 3, isBossFloor: true, includeSanctuary: true, visionRadius: 6, maxSeed: 200 },
+      { label: '22x16-6r-f3b-s0', width: 22, height: 16, targetRooms: 6, useFloorProfile: false, floorIndex: 3, isBossFloor: true, includeSanctuary: false, visionRadius: 6, maxSeed: 150 },
+      { label: '24x18-prof-f1', width: 24, height: 18, targetRooms: undefined, useFloorProfile: true, floorIndex: 1, isBossFloor: undefined, includeSanctuary: true, visionRadius: undefined, maxSeed: 150 },
+      { label: '26x18-prof-f1', width: 26, height: 18, targetRooms: undefined, useFloorProfile: true, floorIndex: 1, isBossFloor: undefined, includeSanctuary: true, visionRadius: undefined, maxSeed: 150 },
+      { label: '28x22-prof-f1', width: 28, height: 22, targetRooms: undefined, useFloorProfile: true, floorIndex: 1, isBossFloor: undefined, includeSanctuary: true, visionRadius: undefined, maxSeed: 150 },
+      { label: '28x22-prof-f3', width: 28, height: 22, targetRooms: undefined, useFloorProfile: true, floorIndex: 3, isBossFloor: undefined, includeSanctuary: true, visionRadius: undefined, maxSeed: 150 },
+    ] as const;
+
+    for (const layout of layouts) {
+      for (let seed = 1; seed <= layout.maxSeed; seed++) {
+        const baseCfg = {
+          width: layout.width,
+          height: layout.height,
+          useFloorProfile: layout.useFloorProfile,
+          floorIndex: layout.floorIndex,
+          includeSanctuary: layout.includeSanctuary,
+          includeVault: true,
+          ...(layout.targetRooms !== undefined ? { targetRooms: layout.targetRooms } : {}),
+          ...(layout.isBossFloor !== undefined ? { isBossFloor: layout.isBossFloor } : {}),
+          ...(layout.visionRadius !== undefined ? { visionRadius: layout.visionRadius } : {}),
+        } as const;
+        const rngBase = createTestRng(seed);
+        const rngAltar = createTestRng(seed);
+        const rngElite = createTestRng(seed);
+        const rngBoth = createTestRng(seed);
+
+        const baseFloor = generateDungeonFloor(rngBase, baseCfg);
+        const altarOnly = generateDungeonFloor(rngAltar, { ...baseCfg, includeAltar: true });
+        const eliteOnly = generateDungeonFloor(rngElite, { ...baseCfg, includeEliteTrial: true });
+        const bothFloor = generateDungeonFloor(rngBoth, {
+          ...baseCfg,
+          includeAltar: true,
+          includeEliteTrial: true,
+        });
+
+        const baseWasGuarded = isVaultGuarded(baseFloor);
+        if (baseWasGuarded) {
+          guardedBaseVaults++;
+        }
+
+        const soleGuardRoomIds = getSoleVaultGuardNormalRoomIds(baseFloor);
+        if (soleGuardRoomIds.size > 0) {
+          soleVaultGuardCandidatesSeen++;
+        }
+
+        const expectedNext = rngBase.nextInt(0, 1_000_000);
+        if (
+          rngAltar.nextInt(0, 1_000_000) !== expectedNext ||
+          rngElite.nextInt(0, 1_000_000) !== expectedNext ||
+          rngBoth.nextInt(0, 1_000_000) !== expectedNext
+        ) {
+          integrityViolations.push(`${layout.label} seed=${seed}: RNG drift`);
+        }
+
+        totalAltarPlaced += bothFloor.altars?.length ?? 0;
+        totalElitePlaced += bothFloor.eliteTrials?.length ?? 0;
+
+        for (const [variant, floor] of [
+          ['altarOnly', altarOnly],
+          ['eliteOnly', eliteOnly],
+          ['altar+elite', bothFloor],
+        ] as const) {
+          const val = validateDungeonFloor(floor);
+          if (!val.ok) {
+            integrityViolations.push(
+              `${layout.label} seed=${seed} [${variant}]: invalid floor ${val.errors.join('|')}`,
+            );
+          }
+          const specialRooms = floor.rooms.filter(
+            (r) => r.kind === 'altar' || r.kind === 'elite',
+          );
+          if (soleGuardRoomIds.size > 0) {
+            if (specialRooms.some((r) => soleGuardRoomIds.has(r.id))) {
+              soleVaultGuardEvictedSafely++;
+            } else {
+              soleVaultGuardReroutedOrSkipped++;
+            }
+          }
+          if (!hasEncounterEvictionParity(baseFloor, floor, specialRooms)) {
+            integrityViolations.push(
+              `${layout.label} seed=${seed} [${variant}]: eviction parity violation`,
+            );
+          }
+          if (baseWasGuarded && !isVaultGuarded(floor)) {
+            freebieViolations.push(
+              `${layout.label} seed=${seed} [${variant}]: guarded Vault turned into freebie`,
+            );
+          }
+        }
+      }
+    }
+
+    expect(guardedBaseVaults).toBeGreaterThan(100);
+    expect(soleVaultGuardCandidatesSeen).toBeGreaterThan(0);
+    expect(soleVaultGuardReroutedOrSkipped).toBeGreaterThan(0);
+    expect(soleVaultGuardEvictedSafely).toBeGreaterThan(0);
+    expect(totalAltarPlaced + totalElitePlaced).toBeGreaterThan(0);
+    expect({
+      freebieCount: freebieViolations.length,
+      integrityCount: integrityViolations.length,
+      freebieSamples: freebieViolations.slice(0, 8),
+      integritySamples: integrityViolations.slice(0, 8),
+    }).toEqual({
+      freebieCount: 0,
+      integrityCount: 0,
+      freebieSamples: [],
+      integritySamples: [],
+    });
+  }, 15_000);
+
+  it('Defect #2: never leaves a stranded wild encounter inside any Altar or Elite room on tight high-vision 18x14 targetRooms=5 F3 boss visionRadius=10 seeds 1..200', () => {
+    const strandedViolations: string[] = [];
+    const integrityViolations: string[] = [];
+    let checkedFloors = 0;
+    let placedSpecialCount = 0;
+    let evictedResidentCount = 0;
+    let gracefulSkipWithResidentRoom = 0;
+
+    for (const withSanctuaryVault of [false, true] as const) {
+      for (let seed = 1; seed <= 200; seed++) {
+        const baseCfg = {
+          width: 18,
+          height: 14,
+          targetRooms: 5,
+          useFloorProfile: false,
+          floorIndex: 3,
+          isBossFloor: true,
+          visionRadius: 10,
+          includeSanctuary: withSanctuaryVault,
+          includeVault: withSanctuaryVault,
+        } as const;
+        const rngBase = createTestRng(seed);
+        const rngAltar = createTestRng(seed);
+        const rngElite = createTestRng(seed);
+        const rngBoth = createTestRng(seed);
+
+        const baseFloor = generateDungeonFloor(rngBase, baseCfg);
+        const altarOnly = generateDungeonFloor(rngAltar, { ...baseCfg, includeAltar: true });
+        const eliteOnly = generateDungeonFloor(rngElite, { ...baseCfg, includeEliteTrial: true });
+        const bothFloor = generateDungeonFloor(rngBoth, {
+          ...baseCfg,
+          includeAltar: true,
+          includeEliteTrial: true,
+        });
+        checkedFloors++;
+
+        const baseResidentNormalRooms = baseFloor.rooms.filter(
+          (r) =>
+            r.kind === 'normal' &&
+            !baseFloor.shrines.some((s) => pointInRoom(s.pos, r)) &&
+            !(baseFloor.sanctuaries ?? []).some((s) => pointInRoom(s.pos, r)) &&
+            !(baseFloor.vaults ?? []).some((v) => pointInRoom(v.pos, r)) &&
+            baseFloor.encounters.some(
+              (e) => !e.resolved && e.tier !== 'boss' && pointInRoom(e.pos, r),
+            ),
+        );
+        if (
+          baseResidentNormalRooms.length > 0 &&
+          (altarOnly.altars?.length ?? 0) === 0
+        ) {
+          gracefulSkipWithResidentRoom++;
+        }
+
+        const expectedNext = rngBase.nextInt(0, 1_000_000);
+        if (
+          rngAltar.nextInt(0, 1_000_000) !== expectedNext ||
+          rngElite.nextInt(0, 1_000_000) !== expectedNext ||
+          rngBoth.nextInt(0, 1_000_000) !== expectedNext
+        ) {
+          integrityViolations.push(`sv=${String(withSanctuaryVault)} seed=${seed}: RNG drift`);
+        }
+
+        for (const [variant, floor] of [
+          ['altarOnly', altarOnly],
+          ['eliteOnly', eliteOnly],
+          ['altar+elite', bothFloor],
+        ] as const) {
+          const val = validateDungeonFloor(floor);
+          if (!val.ok) {
+            integrityViolations.push(
+              `sv=${String(withSanctuaryVault)} seed=${seed} [${variant}]: invalid floor ${val.errors.join('|')}`,
+            );
+          }
+          const altarRooms = floor.rooms.filter((r) => r.kind === 'altar');
+          const eliteRooms = floor.rooms.filter((r) => r.kind === 'elite');
+          if (
+            altarRooms.length !== (floor.altars?.length ?? 0) ||
+            eliteRooms.length !== (floor.eliteTrials?.length ?? 0)
+          ) {
+            integrityViolations.push(
+              `sv=${String(withSanctuaryVault)} seed=${seed} [${variant}]: room/node count mismatch`,
+            );
+          }
+          const specialRooms = [...altarRooms, ...eliteRooms];
+          placedSpecialCount += specialRooms.length;
+          if (specialRooms.length === 0) {
+            const roomKindsChanged =
+              floor.rooms.length !== baseFloor.rooms.length ||
+              floor.rooms.some((r, idx) => r.kind !== baseFloor.rooms[idx]?.kind);
+            if (roomKindsChanged) {
+              integrityViolations.push(
+                `sv=${String(withSanctuaryVault)} seed=${seed} [${variant}]: partial room kind mutation on graceful skip`,
+              );
+            }
+          }
+          for (let ei = 0; ei < floor.encounters.length; ei++) {
+            const enc = floor.encounters[ei];
+            const baseEnc = baseFloor.encounters[ei];
+            if (
+              enc !== undefined &&
+              baseEnc !== undefined &&
+              (enc.pos.x !== baseEnc.pos.x || enc.pos.y !== baseEnc.pos.y)
+            ) {
+              evictedResidentCount++;
+            }
+          }
+          for (const room of specialRooms) {
+            const residents = floor.encounters.filter(
+              (e) => !e.resolved && pointInRoom(e.pos, room),
+            );
+            if (residents.length > 0) {
+              strandedViolations.push(
+                `sv=${String(withSanctuaryVault)} seed=${seed} [${variant}]: ${room.kind} room #${room.id} has ${residents.length} stranded resident(s): ${residents.map((e) => e.id).join(',')}`,
+              );
+            }
+          }
+          if (!hasEncounterEvictionParity(baseFloor, floor, specialRooms)) {
+            integrityViolations.push(
+              `sv=${String(withSanctuaryVault)} seed=${seed} [${variant}]: partial/broken eviction parity`,
+            );
+          }
+        }
+      }
+    }
+
+    expect(checkedFloors).toBe(400);
+    expect(placedSpecialCount).toBeGreaterThan(0);
+    expect(evictedResidentCount).toBeGreaterThan(0);
+    expect(gracefulSkipWithResidentRoom).toBeGreaterThan(0);
+    expect({
+      strandedCount: strandedViolations.length,
+      integrityCount: integrityViolations.length,
+      strandedSamples: strandedViolations.slice(0, 8),
+      integritySamples: integrityViolations.slice(0, 8),
+    }).toEqual({
+      strandedCount: 0,
+      integrityCount: 0,
+      strandedSamples: [],
+      integritySamples: [],
+    });
+  }, 15_000);
+
+  it('Defect #3: enforces manhattan >= 2 from stairsPos & other encounters (0 stacked) and 0 single-doorway stairs/shrine bottlenecks for all relocated encounters across 24x18 (6 rooms) & 36x24 (8 rooms) F2 seeds 1..300', () => {
+    const stairsSpacingViolations: string[] = [];
+    const stackedViolations: string[] = [];
+    const chokepointViolations: string[] = [];
+    const integrityViolations: string[] = [];
+    let totalRelocated = 0;
+    let strictUnstackedRelocated = 0;
+    let compactRelocated = 0;
+
+    const configs = [
+      { label: '24x18-6r-sv0', width: 24, height: 18, targetRooms: 6, floorIndex: 2, isBossFloor: false, sv: false, visionRadius: undefined, strictUnstacked: true },
+      { label: '24x18-6r-sv1', width: 24, height: 18, targetRooms: 6, floorIndex: 2, isBossFloor: false, sv: true, visionRadius: undefined, strictUnstacked: true },
+      { label: '36x24-8r-sv0', width: 36, height: 24, targetRooms: 8, floorIndex: 2, isBossFloor: false, sv: false, visionRadius: undefined, strictUnstacked: true },
+      { label: '36x24-8r-sv1', width: 36, height: 24, targetRooms: 8, floorIndex: 2, isBossFloor: false, sv: true, visionRadius: undefined, strictUnstacked: true },
+      { label: '18x14-5r-f2', width: 18, height: 14, targetRooms: 5, floorIndex: 2, isBossFloor: false, sv: true, visionRadius: undefined, strictUnstacked: true },
+      { label: '18x14-5r-f3b', width: 18, height: 14, targetRooms: 5, floorIndex: 3, isBossFloor: true, sv: true, visionRadius: undefined, strictUnstacked: true },
+      // High-vision compact stress layouts that reproduced RED stairsSpacingViolations (seed=192,201) & chokepointViolations (seed=8,80,83,112,143):
+      { label: '20x14-5r-f2-vr10', width: 20, height: 14, targetRooms: 5, floorIndex: 2, isBossFloor: false, sv: false, visionRadius: 10, strictUnstacked: false },
+      { label: '18x14-5r-f3b-sv0-vr10', width: 18, height: 14, targetRooms: 5, floorIndex: 3, isBossFloor: true, sv: false, visionRadius: 10, strictUnstacked: false },
+    ] as const;
+
+    for (const cfg of configs) {
+      for (let seed = 1; seed <= 300; seed++) {
+        const baseCfg = {
+          width: cfg.width,
+          height: cfg.height,
+          targetRooms: cfg.targetRooms,
+          useFloorProfile: false,
+          floorIndex: cfg.floorIndex,
+          isBossFloor: cfg.isBossFloor,
+          includeSanctuary: cfg.sv,
+          includeVault: cfg.sv,
+          ...(cfg.visionRadius !== undefined ? { visionRadius: cfg.visionRadius } : {}),
+        } as const;
+        const rngBase = createTestRng(seed);
+        const rngFull = createTestRng(seed);
+        const baseFloor = generateDungeonFloor(rngBase, baseCfg);
+        const floor = generateDungeonFloor(rngFull, {
+          ...baseCfg,
+          includeAltar: true,
+          includeEliteTrial: true,
+        });
+        const tag = `${cfg.label} seed=${seed}`;
+
+        if (rngFull.nextInt(0, 1_000_000) !== rngBase.nextInt(0, 1_000_000)) {
+          integrityViolations.push(`${tag}: RNG drift`);
+        }
+        const val = validateDungeonFloor(floor);
+        if (!val.ok) {
+          integrityViolations.push(`${tag}: invalid floor ${val.errors.join('|')}`);
+        }
+
+        const stairsRoom = floor.rooms.find((r) => r.kind === 'stairs');
+        const stairsSingleDoor =
+          stairsRoom !== undefined &&
+          countRoomDoorways(floor.tiles, floor.width, floor.height, stairsRoom) <= 1;
+        const singleDoorShrineRooms = floor.rooms.filter(
+          (r) =>
+            (r.kind === 'shrine' || floor.shrines.some((s) => pointInRoom(s.pos, r))) &&
+            countRoomDoorways(floor.tiles, floor.width, floor.height, r) <= 1,
+        );
+
+        for (let ei = 0; ei < floor.encounters.length; ei++) {
+          const enc = floor.encounters[ei];
+          const baseEnc = baseFloor.encounters[ei];
+          if (enc === undefined || baseEnc === undefined || enc.resolved) continue;
+          const wasRelocated =
+            enc.pos.x !== baseEnc.pos.x || enc.pos.y !== baseEnc.pos.y;
+          if (!wasRelocated) continue;
+          totalRelocated++;
+          if (cfg.strictUnstacked) {
+            strictUnstackedRelocated++;
+          } else {
+            compactRelocated++;
+          }
+
+          if (manhattanDist(enc.pos, floor.stairsPos) < 2) {
+            stairsSpacingViolations.push(
+              `${tag}: relocated ${enc.id} at (${enc.pos.x},${enc.pos.y}) within manhattan < 2 of stairsPos (${floor.stairsPos.x},${floor.stairsPos.y})`,
+            );
+          }
+
+          if (cfg.strictUnstacked) {
+            for (let oi = 0; oi < floor.encounters.length; oi++) {
+              if (oi === ei) continue;
+              const other = floor.encounters[oi];
+              if (other === undefined || other.resolved) continue;
+              if (manhattanDist(enc.pos, other.pos) < 2) {
+                stackedViolations.push(
+                  `${tag}: relocated ${enc.id} at (${enc.pos.x},${enc.pos.y}) stacked at manhattan=${manhattanDist(enc.pos, other.pos)} next to ${other.id} at (${other.pos.x},${other.pos.y})`,
+                );
+              }
+            }
+          }
+
+          const idx = enc.pos.y * floor.width + enc.pos.x;
+          if (floor.tiles[idx] === 'corridor') {
+            if (
+              stairsSingleDoor &&
+              stairsRoom !== undefined &&
+              isCardinallyAdjacentToRoom(enc.pos, stairsRoom)
+            ) {
+              chokepointViolations.push(
+                `${tag}: relocated ${enc.id} camps single-doorway stairs room #${stairsRoom.id}`,
+              );
+            }
+            for (const sr of singleDoorShrineRooms) {
+              if (isCardinallyAdjacentToRoom(enc.pos, sr)) {
+                chokepointViolations.push(
+                  `${tag}: relocated ${enc.id} camps single-doorway shrine room #${sr.id}`,
+                );
+              }
+            }
+          }
+        }
+      }
+    }
+
+    expect(totalRelocated).toBeGreaterThan(20);
+    expect(strictUnstackedRelocated).toBeGreaterThan(0);
+    expect(compactRelocated).toBeGreaterThan(0);
+    expect(integrityViolations).toEqual([]);
+    expect({
+      stairsSpacingViolations: stairsSpacingViolations.length,
+      stackedViolations: stackedViolations.length,
+      chokepointViolations: chokepointViolations.length,
+      samples: [
+        ...stairsSpacingViolations.slice(0, 5),
+        ...stackedViolations.slice(0, 5),
+        ...chokepointViolations.slice(0, 5),
+      ],
+    }).toEqual({
+      stairsSpacingViolations: 0,
+      stackedViolations: 0,
+      chokepointViolations: 0,
+      samples: [],
     });
   }, 30_000);
 });
