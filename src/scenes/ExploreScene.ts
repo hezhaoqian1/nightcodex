@@ -792,6 +792,7 @@ const BATTLE_BOSS_ARRIVE_BANNER_SCALE = 0.86;
 const BATTLE_ARRIVE_BANNER_PEAK_SCALE = 1.18;
 const BATTLE_ARRIVE_BANNER_HALF_HEIGHT = 42;
 const RELIC_TOAST_DURATION_SEC = 5.0;
+const STAGE_SWITCH_LOCK_DURATION_SEC = 0.3;
 const HOLD_MOVE_INTERVAL_SEC = 0.14;
 const PLAYER_STEP_GLIDE_SEC = 0.14;
 const ENCOUNTER_STEP_GLIDE_SEC = 0.14;
@@ -2575,7 +2576,7 @@ export class ExploreScene extends Phaser.Scene {
   private hoveredBackAllyPartyIndex: number | null = null;
   private hoveredClickableFoeSlotIndex: number | null = null;
   private stagePointerCursor: '' | 'pointer' = '';
-  private stageSwitchLockUntilMs = 0;
+  private stageSwitchLockRemainingSec = 0;
   private readonly backAllyHitTargetsScratch: Array<{
     partyIndex: number;
     pos: Point2D;
@@ -2790,7 +2791,7 @@ export class ExploreScene extends Phaser.Scene {
     this.clearBufferedBattleEntranceAction();
     this.clearDeferredBattleTurnAction(true);
     this.clearBattleStageHover();
-    this.stageSwitchLockUntilMs = 0;
+    this.stageSwitchLockRemainingSec = 0;
   };
 
   private readonly handleWindowResize = (): void => {
@@ -3391,11 +3392,10 @@ export class ExploreScene extends Phaser.Scene {
       this.currentVm.battle,
     );
     if (clickedBackAllyIdx !== null) {
-      const nowMs = Date.now();
-      if (nowMs < this.stageSwitchLockUntilMs) {
+      if (this.stageSwitchLockRemainingSec > 0) {
         return;
       }
-      this.stageSwitchLockUntilMs = nowMs + 300;
+      this.stageSwitchLockRemainingSec = STAGE_SWITCH_LOCK_DURATION_SEC;
       this.clearBattleStageHover(false);
       if (this.runState?.phase === 'battle' && this.runState.battle !== null) {
         this.dispatchOrDeferInteractiveBattleAction({
@@ -3427,6 +3427,7 @@ export class ExploreScene extends Phaser.Scene {
       this.clearBufferedBattleEntranceAction();
       this.clearDeferredBattleTurnAction(true);
       this.clearBattleStageHover();
+      this.stageSwitchLockRemainingSec = 0;
       this.flushSaveSilently();
     }
   };
@@ -4862,6 +4863,11 @@ export class ExploreScene extends Phaser.Scene {
     }
 
     this.elapsedSec += dtSec;
+    if (this.stageSwitchLockRemainingSec > 0) {
+      const nextStageSwitchLockSec = this.stageSwitchLockRemainingSec - dtSec;
+      this.stageSwitchLockRemainingSec =
+        nextStageSwitchLockSec <= 1e-6 ? 0 : nextStageSwitchLockSec;
+    }
     if (this.gpuWarmupReleaseFrames > 0) {
       this.gpuWarmupReleaseFrames -= 1;
       if (this.gpuWarmupReleaseFrames <= 0) {
@@ -6115,7 +6121,7 @@ export class ExploreScene extends Phaser.Scene {
     this.clearBufferedBattleEntranceAction();
     this.clearDeferredBattleTurnAction(true);
     this.clearBattleStageHover();
-    this.stageSwitchLockUntilMs = 0;
+    this.stageSwitchLockRemainingSec = 0;
     this.chronicleModal.open(this.getChronicleSummaryForModal(), {
       isPreview: this.isPreview,
       speciesNameById: SPECIES_NAME_BY_ID,
@@ -6236,7 +6242,7 @@ export class ExploreScene extends Phaser.Scene {
     this.invalidateSynergyHudBoundsCache(true);
     this.pendingBattleBackdropPrebake = false;
     this.vfx.clear();
-    this.stageSwitchLockUntilMs = 0;
+    this.stageSwitchLockRemainingSec = 0;
     this.hud?.clearSkillInspect?.();
     this.ensureBaseCampMeta();
     this.baseCampOpen = true;
@@ -6525,7 +6531,7 @@ export class ExploreScene extends Phaser.Scene {
     this.pendingBattleStartFeedback = null;
     this.clearHeldMovement();
     this.clearBattleStageHover();
-    this.stageSwitchLockUntilMs = 0;
+    this.stageSwitchLockRemainingSec = 0;
     this.hud?.clearSkillInspect?.();
     this.prewarmFloorAssets();
 
@@ -6578,7 +6584,7 @@ export class ExploreScene extends Phaser.Scene {
     this.clearBufferedBattleEntranceAction();
     this.clearDeferredBattleTurnAction(true);
     this.clearBattleStageHover();
-    this.stageSwitchLockUntilMs = 0;
+    this.stageSwitchLockRemainingSec = 0;
     this.codexModal.open(this.currentVm.codex);
     this.syncEliteTrialOverlay();
     this.audio.playCue('ui-click', { variant: 'confirm' });
@@ -6751,7 +6757,7 @@ export class ExploreScene extends Phaser.Scene {
     this.hud?.clearSkillInspect?.();
     this.clearHeldMovement();
     this.clearBattleStageHover();
-    this.stageSwitchLockUntilMs = 0;
+    this.stageSwitchLockRemainingSec = 0;
     this.pactReplaceModal.open({
       targetIndex: livingTargetIdx,
       targetName,
@@ -8013,7 +8019,7 @@ export class ExploreScene extends Phaser.Scene {
       this.lastEncounterInitiatedBy = null;
       this.selectedTargetIndex = 0;
       this.hasManualTargetSelection = false;
-      this.stageSwitchLockUntilMs = 0;
+      this.stageSwitchLockRemainingSec = 0;
       this.clearBattleStageHover(false);
       this.playerGlideFrom = null;
       this.playerGlideTo = null;
@@ -8444,7 +8450,7 @@ export class ExploreScene extends Phaser.Scene {
       this.pendingBattleStartFeedback = null;
       this.clearBattleStageHover(false);
       this.clearDeferredBattleTurnAction(true);
-      this.stageSwitchLockUntilMs = 0;
+      this.stageSwitchLockRemainingSec = 0;
       this.bossStageDirector.reset();
       this.battleEntrance.start({
         isBoss: nextState.battle.isBoss,
@@ -8485,7 +8491,7 @@ export class ExploreScene extends Phaser.Scene {
       this.activeBattleEncounterId = null;
       this.selectedTargetIndex = 0;
       this.hasManualTargetSelection = false;
-      this.stageSwitchLockUntilMs = 0;
+      this.stageSwitchLockRemainingSec = 0;
       const keepOutro =
         prevBattleView !== null &&
         nextState.phase === 'explore' &&
@@ -8569,7 +8575,7 @@ export class ExploreScene extends Phaser.Scene {
                 : 0.74;
           this.battleOutroHideFoePlate = pactSucceeded;
           this.clearBattleStageHover(false);
-          this.stageSwitchLockUntilMs = 0;
+          this.stageSwitchLockRemainingSec = 0;
           this.boundOutroUnitIds.clear();
           if (pactSucceeded) {
             for (const cEv of closingEvents) {
@@ -15427,6 +15433,7 @@ export class ExploreScene extends Phaser.Scene {
     this.clearHeldMovement();
     this.clearBufferedBattleEntranceAction();
     this.clearDeferredBattleTurnAction(true);
+    this.stageSwitchLockRemainingSec = 0;
     this.encounterGlides.clear();
     this.pactReplacedMemberName = null;
     this.pactConditionBlockedBinding = null;
