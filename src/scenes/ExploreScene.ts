@@ -3153,6 +3153,42 @@ export function collectFloorPrewarmCreatureSpecs(
   return specs;
 }
 
+function normalizeMetaProgressCodexForPack(
+  meta: MetaProgress,
+  authoritativeTotal: number,
+): MetaProgress {
+  const codex = meta.codex;
+  if (!Number.isSafeInteger(authoritativeTotal) || authoritativeTotal < 1 || codex == null) {
+    return meta;
+  }
+  const pacted =
+    typeof codex.pactedSpeciesCount === 'number' &&
+    Number.isSafeInteger(codex.pactedSpeciesCount) &&
+    codex.pactedSpeciesCount >= 0
+      ? codex.pactedSpeciesCount
+      : 0;
+  const prevTotal =
+    typeof codex.totalSpeciesCount === 'number' &&
+    Number.isSafeInteger(codex.totalSpeciesCount) &&
+    codex.totalSpeciesCount >= 0
+      ? codex.totalSpeciesCount
+      : 0;
+  const totalSpeciesCount = Math.max(prevTotal, authoritativeTotal, pacted);
+  const globalBonusBp =
+    totalSpeciesCount > 0 ? Math.min(1000, Math.floor((pacted * 1000) / totalSpeciesCount)) : 0;
+  if (codex.totalSpeciesCount === totalSpeciesCount && codex.globalBonusBp === globalBonusBp) {
+    return meta;
+  }
+  return {
+    ...meta,
+    codex: {
+      ...codex,
+      totalSpeciesCount,
+      globalBonusBp,
+    },
+  };
+}
+
 export class ExploreScene extends Phaser.Scene {
   private readonly uiContainerOption: HTMLElement | undefined;
   private readonly previewScenario: PreviewScenario | null;
@@ -4319,6 +4355,23 @@ export class ExploreScene extends Phaser.Scene {
         }
 
         if (bootIntoBaseCamp) {
+          if (this.metaProgress !== null) {
+            const healedMeta = normalizeMetaProgressCodexForPack(
+              hubMetaForBoot ?? this.metaProgress,
+              CONTENT_PACK.species.length,
+            );
+            if (healedMeta !== this.metaProgress) {
+              this.metaProgress = healedMeta;
+              if (this.persistMeta && !metaDegraded) {
+                const metaWrite = saveMetaProgress(this.metaProgress, undefined, undefined, {
+                  content: CONTENT_PACK,
+                });
+                if (!metaWrite.ok) {
+                  this.saveWriteFailed = true;
+                }
+              }
+            }
+          }
           this.openBaseCampOnCreate = true;
           this.hasSavedProgress = true;
         } else {
@@ -6624,6 +6677,13 @@ export class ExploreScene extends Phaser.Scene {
 
   private ensureBaseCampMeta(): MetaProgress {
     if (this.metaProgress !== null) {
+      const normalized = normalizeMetaProgressCodexForPack(
+        this.metaProgress,
+        CONTENT_PACK.species.length,
+      );
+      if (normalized !== this.metaProgress) {
+        this.metaProgress = normalized;
+      }
       return this.metaProgress;
     }
     const base = createDefaultMetaProgress(CONTENT_PACK);
@@ -7028,7 +7088,14 @@ export class ExploreScene extends Phaser.Scene {
       }
     }
 
-    const meta = options?.ensureMeta === true ? this.ensureBaseCampMeta() : this.metaProgress;
+    const rawMeta = options?.ensureMeta === true ? this.ensureBaseCampMeta() : this.metaProgress;
+    const meta =
+      rawMeta !== null
+        ? normalizeMetaProgressCodexForPack(rawMeta, CONTENT_PACK.species.length)
+        : null;
+    if (meta !== null && meta !== this.metaProgress) {
+      this.metaProgress = meta;
+    }
 
     const maxFloors = prevState?.maxFloors ?? DEFAULT_MAX_FLOORS;
     const baseSeed = this.bootSeedBase ?? DEFAULT_SEED;

@@ -2384,6 +2384,7 @@ function computeExpectedPactBonusBp(
   relics: readonly { readonly id: string; readonly active: boolean }[],
   activeMember: ValidatedCreatureShape | undefined,
   relicSynergyMode = false,
+  relicsById: ReadonlyMap<string, RelicDef> = KNOWN_RELICS_BY_ID,
 ): number {
   let pactBonusBp = 0;
   if (activeMember !== undefined && activeMember.hp > 0) {
@@ -2400,7 +2401,7 @@ function computeExpectedPactBonusBp(
     if (!relic.active) {
       continue;
     }
-    const def = KNOWN_RELICS_BY_ID.get(relic.id);
+    const def = relicsById.get(relic.id);
     if (def === undefined) {
       continue;
     }
@@ -2984,7 +2985,10 @@ function computeMaxTurn1AdvantageHits(
   return maxHits;
 }
 
-function isValidRelicInstance(value: unknown): boolean {
+function isValidRelicInstance(
+  value: unknown,
+  relicsById: ReadonlyMap<string, RelicDef> = KNOWN_RELICS_BY_ID,
+): boolean {
   if (!isPlainRecord(value) || !hasOnlyAllowedKeys(value, VALID_RELIC_INSTANCE_KEYS)) {
     return false;
   }
@@ -2992,7 +2996,7 @@ function isValidRelicInstance(value: unknown): boolean {
   const maxCharges = value['maxCharges'];
   return (
     isValidNonEmptyId(id) &&
-    KNOWN_RELICS_BY_ID.has(id) &&
+    relicsById.has(id) &&
     typeof value['active'] === 'boolean' &&
     isBoundedNonNegInt(value['charges']) &&
     (maxCharges === null || isBoundedNonNegInt(maxCharges)) &&
@@ -3623,6 +3627,7 @@ function isValidCanonicalOnceKeyEntry(
   key: string,
   heldRelicIds: ReadonlySet<string>,
   participantAffixesByUid: ReadonlyMap<string, ReadonlySet<string>>,
+  relicsById: ReadonlyMap<string, RelicDef> = KNOWN_RELICS_BY_ID,
 ): boolean {
   const parts = key.split(':');
   if (parts.length === 3) {
@@ -3636,7 +3641,7 @@ function isValidCanonicalOnceKeyEntry(
     ) {
       return false;
     }
-    const relicDef = KNOWN_RELICS_BY_ID.get(relicId);
+    const relicDef = relicsById.get(relicId);
     if (relicDef === undefined) {
       return false;
     }
@@ -3681,6 +3686,7 @@ function isValidCanonicalOnceKeys(
   value: unknown,
   heldRelicIds: ReadonlySet<string>,
   participantAffixesByUid: ReadonlyMap<string, ReadonlySet<string>>,
+  relicsById: ReadonlyMap<string, RelicDef> = KNOWN_RELICS_BY_ID,
 ): boolean {
   if (!Array.isArray(value) || value.length === 0 || value.length > MAX_ONCE_KEYS) {
     return false;
@@ -3690,7 +3696,7 @@ function isValidCanonicalOnceKeys(
     const key = value[i];
     if (
       !isValidNonEmptyId(key) ||
-      !isValidCanonicalOnceKeyEntry(key, heldRelicIds, participantAffixesByUid)
+      !isValidCanonicalOnceKeyEntry(key, heldRelicIds, participantAffixesByUid, relicsById)
     ) {
       return false;
     }
@@ -3708,6 +3714,7 @@ function computeExpectedMaxVisionRadiusForSave(
   altarMode: boolean,
   relics: readonly { readonly id: string; readonly active: boolean }[],
   altars: unknown,
+  relicsById: ReadonlyMap<string, RelicDef> = KNOWN_RELICS_BY_ID,
 ): number {
   const baseVision = floorThemeMode && floor === 2 ? 5 : 7;
   let relicVisionDelta = 0;
@@ -3715,7 +3722,7 @@ function computeExpectedMaxVisionRadiusForSave(
     if (!relic.active) {
       continue;
     }
-    const delta = KNOWN_RELICS_BY_ID.get(relic.id)?.dungeonMod?.visionRadiusDelta;
+    const delta = relicsById.get(relic.id)?.dungeonMod?.visionRadiusDelta;
     if (delta !== undefined && Number.isFinite(delta)) {
       const clampedSingle = Math.max(-3, Math.min(3, Math.floor(delta)));
       relicVisionDelta += clampedSingle;
@@ -3742,6 +3749,7 @@ function isValidPendingShrineOffer(
   }[],
   playerPos: { readonly x: number; readonly y: number },
   heldRelicIds: ReadonlySet<string>,
+  relicsById: ReadonlyMap<string, RelicDef> = KNOWN_RELICS_BY_ID,
 ): boolean {
   if (!isPlainRecord(value) || !hasOnlyAllowedKeys(value, VALID_SHRINE_OFFER_KEYS)) {
     return false;
@@ -3769,7 +3777,7 @@ function isValidPendingShrineOffer(
     return false;
   }
   for (const id of relicIds) {
-    if (heldRelicIds.has(id) || !KNOWN_RELICS_BY_ID.has(id)) {
+    if (heldRelicIds.has(id) || !relicsById.has(id)) {
       return false;
     }
   }
@@ -3831,9 +3839,10 @@ function deriveExpectedBattleRewardRelicIds(
   source: 'elite' | 'boss',
   heldRelicIds: ReadonlySet<string>,
   rarePreferred = false,
+  relicsList: readonly RelicDef[] = CONTENT_PACK.relics,
 ): readonly string[] {
   const rawEntries: { readonly id: string; readonly rarity: RelicDef['rarity'] }[] = [];
-  for (const relic of CONTENT_PACK.relics) {
+  for (const relic of relicsList) {
     const trimmed = relic.id.trim();
     if (trimmed.length === 0 || isUnsafeKey(trimmed) || heldRelicIds.has(trimmed)) {
       continue;
@@ -3924,6 +3933,8 @@ function isValidPendingBattleReward(
     readonly rewardKind: EliteTrialRewardKind;
     readonly resolved: boolean;
   }[],
+  relicsById: ReadonlyMap<string, RelicDef> = KNOWN_RELICS_BY_ID,
+  relicsList: readonly RelicDef[] = CONTENT_PACK.relics,
 ): value is {
   readonly encounterId: string;
   readonly source: 'elite' | 'boss';
@@ -3982,7 +3993,7 @@ function isValidPendingBattleReward(
     return false;
   }
   for (const id of relicIds) {
-    if (heldRelicIds.has(id) || !KNOWN_RELICS_BY_ID.has(id)) {
+    if (heldRelicIds.has(id) || !relicsById.has(id)) {
       return false;
     }
   }
@@ -3993,6 +4004,7 @@ function isValidPendingBattleReward(
     typedSource,
     heldRelicIds,
     rarePreferred,
+    relicsList,
   );
   if (expected.length !== relicIds.length) {
     return false;
@@ -4158,10 +4170,31 @@ function isValidRunStateShape(
   if (!isPlainRecord(value) || !hasOnlyAllowedKeys(value, VALID_RUN_STATE_KEYS)) {
     return false;
   }
-  const effectiveSkillsById: ReadonlyMap<string, SkillDef> =
-    options?.content !== undefined && options.content !== CONTENT_PACK
-      ? new Map(options.content.skills.map((s) => [s.id, s]))
-      : KNOWN_SKILLS_BY_ID;
+  const hasCustomContent =
+    options?.content !== undefined && options.content !== CONTENT_PACK;
+  const effectiveSkillsById: ReadonlyMap<string, SkillDef> = hasCustomContent
+    ? new Map(options.content!.skills.map((s) => [s.id, s]))
+    : KNOWN_SKILLS_BY_ID;
+  const effectiveRelicsById: ReadonlyMap<string, RelicDef> = hasCustomContent
+    ? new Map(options.content!.relics.map((r) => [r.id, r]))
+    : KNOWN_RELICS_BY_ID;
+  const effectiveRelicsList: readonly RelicDef[] = hasCustomContent
+    ? options.content!.relics
+    : CONTENT_PACK.relics;
+  const effectiveStartingRelicIds: ReadonlySet<string> = hasCustomContent
+    ? new Set(
+        [...resolvePackUnlockRules(options.content!), ...DEFAULT_UNLOCK_RULES]
+          .filter(
+            (
+              rule,
+            ): rule is UnlockRuleDef & {
+              readonly reward: { readonly kind: 'starting_relic'; readonly relicId: string };
+            } => rule.reward.kind === 'starting_relic',
+          )
+          .map((rule) => rule.reward.relicId)
+          .filter((id) => effectiveRelicsById.has(id)),
+      )
+    : KNOWN_STARTING_RELIC_IDS;
   if (
     value['version'] !== 1 ||
     !isNonNegSafeInt(value['seed']) ||
@@ -4469,7 +4502,7 @@ function isValidRunStateShape(
   if (
     !Array.isArray(relics) ||
     relics.length > MAX_RELICS ||
-    !relics.every(isValidRelicInstance) ||
+    !relics.every((r) => isValidRelicInstance(r, effectiveRelicsById)) ||
     !isValidCodexSnapshot(
       value['codex'],
       undefined,
@@ -4493,6 +4526,7 @@ function isValidRunStateShape(
     value['altarMode'] === true,
     relics as readonly { readonly id: string; readonly active: boolean }[],
     dungeon['altars'],
+    effectiveRelicsById,
   );
   if ((dungeon['visionRadius'] as number) > expectedMaxVisionRadius) {
     return false;
@@ -4611,6 +4645,7 @@ function isValidRunStateShape(
           battle['triggeredOnceKeys'],
           seenRelicIds,
           participantAffixesByUid,
+          effectiveRelicsById,
         )
       ) {
         return false;
@@ -4891,6 +4926,7 @@ function isValidRunStateShape(
         validatedRelics,
         activeBattleMember,
         value['relicSynergyMode'] === true,
+        effectiveRelicsById,
       ) + eliteTrialPactBonusBp,
       -MAX_PACT_BONUS_BP_SAVE,
       MAX_PACT_BONUS_BP_SAVE,
@@ -5018,7 +5054,7 @@ function isValidRunStateShape(
   if (
     !Array.isArray(value['lastEvents']) ||
     value['lastEvents'].length > MAX_LAST_EVENTS ||
-    !value['lastEvents'].every(isValidSimEvent)
+    !value['lastEvents'].every((ev) => isValidSimEvent(ev, effectiveRelicsById))
   ) {
     return false;
   }
@@ -5036,7 +5072,15 @@ function isValidRunStateShape(
     const heldRelicIds = new Set(
       (relics as readonly { readonly id: string }[]).map((r) => r.id),
     );
-    if (!isValidPendingShrineOffer(pendingShrineOffer, shrines, playerPos, heldRelicIds)) {
+    if (
+      !isValidPendingShrineOffer(
+        pendingShrineOffer,
+        shrines,
+        playerPos,
+        heldRelicIds,
+        effectiveRelicsById,
+      )
+    ) {
       return false;
     }
   }
@@ -6081,6 +6125,8 @@ function isValidRunStateShape(
         seenRelicIds,
         eliteTrialMode === true,
         validEliteTrials,
+        effectiveRelicsById,
+        effectiveRelicsList,
       )
     ) {
       return false;
@@ -6675,7 +6721,7 @@ function isValidRunStateShape(
           battleRewardMode === true ||
           runFloor >= (value['maxFloors'] as number) ||
           typeof evRelicId !== 'string' ||
-          !KNOWN_RELIC_IDS.has(evRelicId) ||
+          !effectiveRelicsById.has(evRelicId) ||
           !seenRelicIds.has(evRelicId)
         ) {
           return false;
@@ -7161,7 +7207,7 @@ function isValidRunStateShape(
               if (
                 battleRewardMode === true ||
                 typeof evRelicId !== 'string' ||
-                !KNOWN_RELIC_IDS.has(evRelicId) ||
+                !effectiveRelicsById.has(evRelicId) ||
                 !seenRelicIds.has(evRelicId)
               ) {
                 return false;
@@ -7491,8 +7537,8 @@ function isValidRunStateShape(
       startingRelicIds.length > MAX_STARTING_RELICS ||
       !startingRelicIds.every(
         (id) =>
-          KNOWN_RELICS_BY_ID.has(id) &&
-          KNOWN_STARTING_RELIC_IDS.has(id) &&
+          effectiveRelicsById.has(id) &&
+          effectiveStartingRelicIds.has(id) &&
           seenRelicIds.has(id),
       )
     ) {
@@ -7503,7 +7549,10 @@ function isValidRunStateShape(
   return true;
 }
 
-function isValidSimEvent(value: unknown): boolean {
+function isValidSimEvent(
+  value: unknown,
+  relicsById: ReadonlyMap<string, RelicDef> = KNOWN_RELICS_BY_ID,
+): boolean {
   if (!isPlainRecord(value) || typeof value['type'] !== 'string') {
     return false;
   }
@@ -7594,7 +7643,7 @@ function isValidSimEvent(value: unknown): boolean {
       const relicId = value['relicId'];
       if (
         relicId !== undefined &&
-        (!isValidNonEmptyId(relicId) || !KNOWN_RELICS_BY_ID.has(relicId))
+        (!isValidNonEmptyId(relicId) || !relicsById.has(relicId))
       ) {
         return false;
       }
@@ -7710,7 +7759,7 @@ function isValidSimEvent(value: unknown): boolean {
         if (effect === 'charge_and_relic') {
           return (
             isValidNonEmptyId(relicId) &&
-            KNOWN_RELICS_BY_ID.has(relicId) &&
+            relicsById.has(relicId) &&
             maxHpBonus === undefined &&
             atkBonus === undefined &&
             visionRadius === undefined &&
@@ -7784,7 +7833,7 @@ function isValidSimEvent(value: unknown): boolean {
         }
         return (
           relicId === undefined ||
-          (isValidNonEmptyId(relicId) && KNOWN_RELICS_BY_ID.has(relicId))
+          (isValidNonEmptyId(relicId) && relicsById.has(relicId))
         );
       }
       return (
@@ -7827,7 +7876,7 @@ function isValidSimEvent(value: unknown): boolean {
       const hostilityDelta = value['hostilityDelta'];
       if (
         relicId !== undefined &&
-        (!isValidNonEmptyId(relicId) || !KNOWN_RELICS_BY_ID.has(relicId))
+        (!isValidNonEmptyId(relicId) || !relicsById.has(relicId))
       ) {
         return false;
       }
@@ -8012,7 +8061,7 @@ function isValidSimEvent(value: unknown): boolean {
         isValidSafeIdArray(relicIds, true) &&
         relicIds.length >= 1 &&
         relicIds.length <= maxChoices &&
-        relicIds.every((id) => KNOWN_RELICS_BY_ID.has(id))
+        relicIds.every((id) => relicsById.has(id))
       );
     }
     case 'battle_reward_claimed': {
@@ -8026,7 +8075,7 @@ function isValidSimEvent(value: unknown): boolean {
         typeof source === 'string' &&
         VALID_BATTLE_REWARD_SOURCES.has(source) &&
         isValidNonEmptyId(relicId) &&
-        KNOWN_RELICS_BY_ID.has(relicId)
+        relicsById.has(relicId)
       );
     }
     case 'battle_reward_skipped': {
@@ -8141,7 +8190,7 @@ function isValidSimEvent(value: unknown): boolean {
         return false;
       }
       if (relicRewardGranted) {
-        return isValidNonEmptyId(relicId) && KNOWN_RELIC_IDS.has(relicId);
+        return isValidNonEmptyId(relicId) && relicsById.has(relicId);
       }
       return relicId === undefined;
     }
@@ -8859,7 +8908,11 @@ const VALID_PRE_RUN_BASELINE_KEYS = new Set([
   'unboundStarterIds',
 ]);
 
-function isValidRunPreRunBaseline(value: unknown, state: RunState): value is RunPreRunBaseline {
+function isValidRunPreRunBaseline(
+  value: unknown,
+  state: RunState,
+  allowedRelicIds: ReadonlySet<string> = KNOWN_RELIC_IDS,
+): value is RunPreRunBaseline {
   if (!isPlainRecord(value)) {
     return false;
   }
@@ -8880,7 +8933,7 @@ function isValidRunPreRunBaseline(value: unknown, state: RunState): value is Run
   ) {
     return false;
   }
-  if (!unlockedRelicIds.every((id) => KNOWN_RELIC_IDS.has(id))) {
+  if (!unlockedRelicIds.every((id) => allowedRelicIds.has(id))) {
     return false;
   }
   const codexEntries = state.codex.entries;
@@ -8898,6 +8951,7 @@ function isValidRunPreRunBaseline(value: unknown, state: RunState): value is Run
 function sanitizeRunPreRunBaseline(
   baseline: RunPreRunBaseline | undefined,
   state: RunState,
+  allowedRelicIds: ReadonlySet<string> = KNOWN_RELIC_IDS,
 ): RunPreRunBaseline | undefined {
   if (baseline === undefined || !isPlainRecord(baseline)) {
     return undefined;
@@ -8911,7 +8965,7 @@ function sanitizeRunPreRunBaseline(
       if (
         trimmed.length > 0 &&
         !isUnsafeKey(trimmed) &&
-        KNOWN_RELIC_IDS.has(trimmed) &&
+        allowedRelicIds.has(trimmed) &&
         !unlockedRelicIds.includes(trimmed) &&
         unlockedRelicIds.length < MAX_RELICS
       ) {
@@ -9003,7 +9057,15 @@ export function saveRunState(
   }
   try {
     const hash = stateHash(state);
-    const cleanBaseline = sanitizeRunPreRunBaseline(options?.preRunBaseline, state);
+    const baselineAllowedRelicIds =
+      options?.content !== undefined && options.content !== CONTENT_PACK
+        ? new Set(options.content.relics.map((r) => r.id))
+        : KNOWN_RELIC_IDS;
+    const cleanBaseline = sanitizeRunPreRunBaseline(
+      options?.preRunBaseline,
+      state,
+      baselineAllowedRelicIds,
+    );
     const payload: RunSavePayload = {
       schemaVersion: SAVE_SCHEMA_VERSION,
       savedAt: safeTimestamp(now),
@@ -9082,6 +9144,10 @@ export function loadRunSave(
   const rawState = parsed['state'];
   const rawBaseline = parsed['preRunBaseline'];
   const rawBaselineHash = parsed['baselineHash'];
+  const baselineAllowedRelicIds =
+    options?.content !== undefined && options.content !== CONTENT_PACK
+      ? new Set(options.content.relics.map((r) => r.id))
+      : KNOWN_RELIC_IDS;
   if (
     !isNonNegSafeInt(savedAt) ||
     typeof expectedHash !== 'string' ||
@@ -9092,7 +9158,7 @@ export function loadRunSave(
     ) ||
     (rawBaseline === undefined && rawBaselineHash !== undefined) ||
     (rawBaseline !== undefined &&
-      (!isValidRunPreRunBaseline(rawBaseline, rawState) ||
+      (!isValidRunPreRunBaseline(rawBaseline, rawState, baselineAllowedRelicIds) ||
         typeof rawBaselineHash !== 'string' ||
         rawBaselineHash.length === 0))
   ) {
