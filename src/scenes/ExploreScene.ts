@@ -1272,7 +1272,6 @@ export function resolveDuplicateAwarePactReplaceSlot(
 
 const EXPLORE_PRESERVED_OUTCOME_EVENTS: ReadonlySet<SimEvent['type']> = new Set([
   'boss_defeated',
-  'pact_resolved',
   'elite_trial_resolved',
   'fled',
   'shrine_claimed',
@@ -1332,6 +1331,8 @@ export function resolveExploreLatestEventLine(
   let hasPreservedOutcome = false;
   let hasExploreStepEvent = false;
   let hasCombatOnlyEvent = false;
+  let lastSucceededPactEv: Extract<SimEvent, { readonly type: 'pact_resolved' }> | null = null;
+  let lastFailedPactEv: Extract<SimEvent, { readonly type: 'pact_resolved' }> | null = null;
   for (let i = 0; i < events.length; i += 1) {
     const ev = events[i];
     if (!ev || typeof ev !== 'object') {
@@ -1340,7 +1341,15 @@ export function resolveExploreLatestEventLine(
     if (ev.type === 'phase_changed' && ev.from === 'battle' && ev.to === 'explore') {
       battleToExploreIdx = i;
     }
-    if (EXPLORE_PRESERVED_OUTCOME_EVENTS.has(ev.type)) {
+    if (ev.type === 'pact_resolved') {
+      if (ev.succeeded === true) {
+        hasPreservedOutcome = true;
+        lastSucceededPactEv = ev;
+      } else {
+        lastFailedPactEv = ev;
+        hasCombatOnlyEvent = true;
+      }
+    } else if (EXPLORE_PRESERVED_OUTCOME_EVENTS.has(ev.type)) {
       hasPreservedOutcome = true;
     }
     if (
@@ -1359,7 +1368,7 @@ export function resolveExploreLatestEventLine(
   const isStaleCombatText =
     typeof rawWhisper === 'string' && STALE_COMBAT_WHISPER_RE.test(rawWhisper);
 
-  if (battleToExploreIdx >= 0 && !hasPreservedOutcome) {
+  if (battleToExploreIdx >= 0 && (!hasPreservedOutcome || isStaleCombatText)) {
     let postBattleHeal = 0;
     for (let i = battleToExploreIdx - 1; i >= 0; i -= 1) {
       const ev = events[i];
@@ -1372,12 +1381,29 @@ export function resolveExploreLatestEventLine(
     }
     const tick = typeof state.tick === 'number' && Number.isFinite(state.tick) ? Math.floor(state.tick) : 0;
     const prefix = tick > 0 ? `#${tick} ` : '';
-    return postBattleHeal > 0
-      ? `${prefix}胜出脱战 · 休整回复 +${postBattleHeal} 气血`
-      : `${prefix}胜出脱战 · 继续探索夜墟`;
+    const victoryTail =
+      postBattleHeal > 0
+        ? `胜出脱战 · 休整回复 +${postBattleHeal} 气血`
+        : '胜出脱战 · 继续探索夜墟';
+    if (lastSucceededPactEv !== null) {
+      const name = SPECIES_NAME_BY_ID.get(lastSucceededPactEv.speciesId) ?? lastSucceededPactEv.speciesId;
+      const pctSuffix = Number.isFinite(lastSucceededPactEv.chanceBp)
+        ? `（${Math.max(0, Math.min(100, Math.round(lastSucceededPactEv.chanceBp / 100)))}%）`
+        : '';
+      const sep = pctSuffix.length > 0 ? '· ' : ' · ';
+      return `${prefix}结契成功！${name} 已结契入谱${pctSuffix}${sep}${victoryTail}`;
+    }
+    if (!hasPreservedOutcome && lastFailedPactEv !== null) {
+      const pctSuffix = Number.isFinite(lastFailedPactEv.chanceBp)
+        ? `（${Math.max(0, Math.min(100, Math.round(lastFailedPactEv.chanceBp / 100)))}%）`
+        : '';
+      const sep = pctSuffix.length > 0 ? '· ' : ' · ';
+      return `${prefix}结契未果${pctSuffix}${sep}${victoryTail}`;
+    }
+    return `${prefix}${victoryTail}`;
   }
 
-  if (!hasPreservedOutcome && (isStaleCombatText || (hasCombatOnlyEvent && !hasExploreStepEvent))) {
+  if (isStaleCombatText || (!hasPreservedOutcome && hasCombatOnlyEvent && !hasExploreStepEvent)) {
     return null;
   }
 
