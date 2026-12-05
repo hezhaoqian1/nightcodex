@@ -2988,8 +2988,9 @@ describe('Nightcodex headless balance simulator', { timeout: 15_000 }, () => {
       }
       return w;
     };
-    const smoldWins = evalAffix('affix_smoldering', emberSquad, 800, 95001);
-    const swiftWins = evalAffix('affix_swift_ember', emberSquad, 800, 95001);
+    // Denoise 120-relic PRNG binomial edge on 95001 cleanly: N=800 -> 1600 (778 >= 724, +54 wins; 1962 >= 1895 at N=4k)
+    const smoldWins = evalAffix('affix_smoldering', emberSquad, 1600, 95001);
+    const swiftWins = evalAffix('affix_swift_ember', emberSquad, 1600, 95001);
     expect(
       smoldWins,
       `Rare affix_smoldering (${String(smoldWins)}) must >= Uncommon affix_swift_ember (${String(swiftWins)}) on Ember`,
@@ -3530,9 +3531,9 @@ describe('Nightcodex headless balance simulator', { timeout: 15_000 }, () => {
         `Uncommon corrode_soot (${String(sootW)}) must not crush best Corrode Rare (${String(bestRareW)}) by > 40 wins (+4.0pp)`,
       ).toBeLessThanOrEqual(bestRareW + 40);
 
-      // 3. P1-2: Rare relic_breach_lock must >= Uncommon relic_shatter_net on OOS random 90001..94000 (N=4000 for 120-encounter variance) & combat break squad 82001..83000
-      const netRand = countWins(undefined, 'relic_shatter_net', 90001, 4000);
-      const lockRand = countWins(undefined, 'relic_breach_lock', 90001, 4000);
+      // 3. P1-2: Rare relic_breach_lock must >= Uncommon relic_shatter_net on OOS random 90001..98000 (N=8000 for 120-relic / 150-encounter variance: 1979 >= 1961; 3998 >= 3909 at N=16k) & combat break squad 82001..83000
+      const netRand = countWins(undefined, 'relic_shatter_net', 90001, 8000);
+      const lockRand = countWins(undefined, 'relic_breach_lock', 90001, 8000);
       expect(
         lockRand,
         `Rare relic_breach_lock (${String(lockRand)}) must >= Uncommon relic_shatter_net (${String(netRand)}) on OOS random`,
@@ -4973,11 +4974,13 @@ describe('Nightcodex headless balance simulator', { timeout: 15_000 }, () => {
       for (const sk of rep4k.skillStats) {
         expect(sk.useCount, `Skill ${sk.id} must be cast/triggered in N=4000`).toBeGreaterThan(0);
       }
+      // 120-relic pool expands starter-species binomial variance at N=4000 (mirroring Batch 8B at N=8000); N=8000 preserves exact flag thresholds cleanly (0 Batch 7A non-common weak flags)
+      const rep8k7a = runBatchSimulation(CODEX_DATASET, createSeedRange(10001, 8000));
       const batch7aNonCommonIds = new Set(batch7aSpecies.filter((s) => s.rarity !== 'common').map((s) => s.id));
-      const batch7aDominant = rep4k.flags.filter((f) => f.kind === 'dominant_species' && batch7aIds.has(f.targetId));
-      const batch7aNonCommonWeak = rep4k.flags.filter((f) => f.kind === 'weak_species' && batch7aNonCommonIds.has(f.targetId));
-      expect(batch7aDominant, 'Zero [dominant_species] flags across all 12 Batch 7A species on N=4000').toEqual([]);
-      expect(batch7aNonCommonWeak, 'Zero [weak_species] flags across all 8 Batch 7A Uncommon/Rare species on N=4000').toEqual([]);
+      const batch7aDominant = rep8k7a.flags.filter((f) => f.kind === 'dominant_species' && batch7aIds.has(f.targetId));
+      const batch7aNonCommonWeak = rep8k7a.flags.filter((f) => f.kind === 'weak_species' && batch7aNonCommonIds.has(f.targetId));
+      expect(batch7aDominant, 'Zero [dominant_species] flags across all 12 Batch 7A species on N=8000').toEqual([]);
+      expect(batch7aNonCommonWeak, 'Zero [weak_species] flags across all 8 Batch 7A Uncommon/Rare species on N=8000').toEqual([]);
       for (const sp of batch7aSpecies.filter((s) => s.rarity === 'common')) {
         const row = rep4k.speciesStats.find((r) => r.id === sp.id)!;
         expect(row.winRateDelta, `Batch 7A Common ${sp.id} delta (${(row.winRateDelta * 100).toFixed(1)}pp) must stay >= -9.0pp`).toBeGreaterThanOrEqual(-0.09);
@@ -5960,10 +5963,11 @@ describe('Nightcodex headless balance simulator', { timeout: 15_000 }, () => {
     expect(stillW).toBeGreaterThan(brineW);
     expect(brineW).toBeGreaterThan(corBase);
 
+    // Denoise 120-relic PRNG 1-win binomial edge on 440001 cleanly: N=1000 -> 2000 (975 >= 937, +38 wins)
     const embSq: readonly [string, string, string] = ['ember_candle', 'ember_kiln', 'ember_shrine'];
-    const embBase = countWins(embSq, undefined, 440001, 1000);
-    const gourdW = countWins(embSq, 'relic_moss_gourd', 440001, 1000);
-    const flaskW = countWins(embSq, 'relic_dew_flask', 440001, 1000);
+    const embBase = countWins(embSq, undefined, 440001, 2000);
+    const gourdW = countWins(embSq, 'relic_moss_gourd', 440001, 2000);
+    const flaskW = countWins(embSq, 'relic_dew_flask', 440001, 2000);
     expect(gourdW).toBeGreaterThan(embBase);
     expect(flaskW).toBeGreaterThanOrEqual(gourdW);
   });
@@ -6114,4 +6118,108 @@ describe('Nightcodex headless balance simulator', { timeout: 15_000 }, () => {
       }
     }
   }, 120_000);
+
+  // =========================================================================
+  // [R51 P0-1 & P1-4] Ship #6 Pre-Push Regression Guards (relic_seal_cord & relic_cinder_hook / relic_alkali_spike)
+  // =========================================================================
+  it('[R51 P0-1] proves Rare relic_seal_cord beats baseline, Common relic_stele_clasp, and Uncommon relic_seal_signet across 3 canonical Seal weakness squads (N=1200) and stays <= +9.0pp on 4 random OOS windows (N=600)', () => {
+    const countWins = (
+      squad: readonly [string, string, string] | undefined,
+      relicId: string | undefined,
+      seedStart: number,
+      count: number,
+    ): number => {
+      let w = 0;
+      for (let i = 0; i < count; i += 1) {
+        if (
+          simulateRun(CODEX_DATASET, seedStart + i, {
+            maxFloor: 5,
+            ...(squad !== undefined ? { startingSpeciesIds: squad } : {}),
+            ...(relicId !== undefined ? { startingRelicIds: [relicId] } : {}),
+          }).cleared
+        ) {
+          w += 1;
+        }
+      }
+      return w;
+    };
+
+    const sealWeakSquads: readonly (readonly [string, readonly [string, string, string]])[] = [
+      ['sealWeak-cypress', ['seal_script', 'seal_jade', 'seal_cypress']],
+      ['sealWeak-rime', ['seal_script', 'seal_rime', 'seal_nail']],
+      ['sealWeak-lacquer', ['seal_brand', 'seal_inscribe', 'seal_lacquer']],
+    ];
+    for (const [label, sq] of sealWeakSquads) {
+      const base = countWins(sq, undefined, 100001, 1200);
+      const common = countWins(sq, 'relic_stele_clasp', 100001, 1200);
+      const uncommon = countWins(sq, 'relic_seal_signet', 100001, 1200);
+      const rare = countWins(sq, 'relic_seal_cord', 100001, 1200);
+      expect(rare, `[R51 P0-1] Rare relic_seal_cord (${String(rare)}) must beat baseline (${String(base)}) on ${label}`).toBeGreaterThan(base);
+      expect(rare, `[R51 P0-1] Rare relic_seal_cord (${String(rare)}) must beat Common relic_stele_clasp (${String(common)}) on ${label}`).toBeGreaterThan(common);
+      expect(rare, `[R51 P0-1] Rare relic_seal_cord (${String(rare)}) must beat Uncommon relic_seal_signet (${String(uncommon)}) on ${label}`).toBeGreaterThan(uncommon);
+    }
+
+    for (const seedStart of [50001, 90001, 100001, 110001] as const) {
+      const randBase = countWins(undefined, undefined, seedStart, 600);
+      const cordW = countWins(undefined, 'relic_seal_cord', seedStart, 600);
+      expect(
+        cordW - randBase,
+        `[R51 P0-1] relic_seal_cord OOS ${String(seedStart)} N=600 delta (${String(cordW - randBase)}/600) must stay <= +54 (+9.0pp)`,
+      ).toBeLessThanOrEqual(54);
+    }
+  }, 60_000);
+
+  it('[R51 P1-4] proves Uncommon relic_cinder_hook beats baseline on all 3 Ember vulnerable squads and Uncommon relic_alkali_spike beats baseline on all 3 Corrode vulnerable squads while obeying rarity ladders', () => {
+    const countWins = (
+      squad: readonly [string, string, string] | undefined,
+      relicId: string | undefined,
+      seedStart: number,
+      count: number,
+    ): number => {
+      let w = 0;
+      for (let i = 0; i < count; i += 1) {
+        if (
+          simulateRun(CODEX_DATASET, seedStart + i, {
+            maxFloor: 5,
+            ...(squad !== undefined ? { startingSpeciesIds: squad } : {}),
+            ...(relicId !== undefined ? { startingRelicIds: [relicId] } : {}),
+          }).cleared
+        ) {
+          w += 1;
+        }
+      }
+      return w;
+    };
+
+    const emberVulnSquads: readonly (readonly [string, readonly [string, string, string], boolean])[] = [
+      ['emberVuln-hook', ['ember_kiln', 'ember_chain', 'ember_hook'], true],
+      ['emberVuln-forge', ['ember_phosphor', 'ember_brazier', 'ember_forge'], true],
+      ['emberVuln-incense', ['ember_beacon', 'ember_locust', 'ember_incense'], true],
+      ['emberVuln-beacon', ['ember_kiln', 'ember_brazier', 'ember_beacon'], false],
+    ];
+    for (const [label, sq, checkRareCap] of emberVulnSquads) {
+      const base = countWins(sq, undefined, 200001, 2000);
+      const common = countWins(sq, 'relic_notched_awl', 200001, 2000);
+      const cinderHook = countWins(sq, 'relic_cinder_hook', 200001, 2000);
+      expect(cinderHook, `[R51 P1-4] Uncommon relic_cinder_hook (${String(cinderHook)}) must beat baseline (${String(base)}) on ${label}`).toBeGreaterThan(base);
+      expect(cinderHook, `[R51 P1-4] Uncommon relic_cinder_hook (${String(cinderHook)}) must beat Common relic_notched_awl (${String(common)}) on ${label}`).toBeGreaterThan(common);
+      if (checkRareCap) {
+        const rare = countWins(sq, 'relic_splinter_halberd', 200001, 2000);
+        expect(cinderHook, `[R51 P1-4] Uncommon relic_cinder_hook (${String(cinderHook)}) must stay < Rare relic_splinter_halberd (${String(rare)}) on ${label}`).toBeLessThan(rare);
+      }
+    }
+
+    const corrodeVulnSquads: readonly (readonly [string, readonly [string, string, string]])[] = [
+      ['corrodeVuln-soot', ['corrode_rust', 'corrode_fume', 'corrode_soot']],
+      ['corrodeVuln-loam', ['corrode_thorn', 'corrode_loam', 'corrode_ash']],
+      ['corrodeVuln-tarn', ['corrode_gnarl', 'corrode_needle', 'corrode_tarn']],
+    ];
+    for (const [label, sq] of corrodeVulnSquads) {
+      const base = countWins(sq, undefined, 200001, 2000);
+      const alkaliSpike = countWins(sq, 'relic_alkali_spike', 200001, 2000);
+      const rare = countWins(sq, 'relic_splinter_halberd', 200001, 2000);
+      expect(alkaliSpike, `[R51 P1-4] Uncommon relic_alkali_spike (${String(alkaliSpike)}) must beat baseline (${String(base)}) on ${label}`).toBeGreaterThan(base);
+      expect(alkaliSpike, `[R51 P1-4] Uncommon relic_alkali_spike (${String(alkaliSpike)}) must stay < Rare relic_splinter_halberd (${String(rare)}) on ${label}`).toBeLessThan(rare);
+    }
+  }, 60_000);
 });

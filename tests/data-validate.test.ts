@@ -4164,4 +4164,43 @@ describe('CodexDataset static validation', () => {
     const totalVisionDelta = CONTENT_PACK.relics.reduce((sum, r) => sum + (r.dungeonMod?.visionRadiusDelta ?? 0), 0);
     expect(totalVisionDelta, 'Total 120-relic visionRadiusDelta sum must remain >= 0').toBeGreaterThanOrEqual(0);
   });
+
+  // =========================================================================
+  // [R51 P1-3] Copy & Codex Accuracy Guardrail (zero nonexistent 回廊风铃; zero false 跨族 on echo_ratio_bonus)
+  // =========================================================================
+  it('[R51 P1-3] forbids nonexistent 回廊风铃 in docs/CODEX.md and forbids false 跨族 claims on echo_ratio_bonus relics & Codex rows', () => {
+    const codexDoc = readFileSync(resolve(process.cwd(), 'docs/CODEX.md'), 'utf8');
+    expect(
+      codexDoc,
+      '[R51 P1-3] docs/CODEX.md must never cite nonexistent 回廊风铃 (canonical Rare +180% relic is 回廊编磬)',
+    ).not.toContain('回廊风铃');
+
+    const sec20Start = codexDoc.indexOf('### 20.1');
+    expect(sec20Start).toBeGreaterThan(0);
+    const sec20Lines = codexDoc.slice(sec20Start).split(/\r?\n/);
+
+    const echoRelics = CODEX_DATASET.relics.filter((r) => r.benefit.type === 'echo_ratio_bonus');
+    expect(echoRelics.length).toBeGreaterThanOrEqual(5);
+    for (const r of echoRelics) {
+      expect(
+        r.benefitText,
+        `[R51 P1-3] echo_ratio_bonus relic ${r.id}.benefitText must not falsely claim 跨族 (only echo clan skills carry echoRatio)`,
+      ).not.toContain('跨族');
+      expect(
+        r.drawbackText,
+        `[R51 P1-3] echo_ratio_bonus relic ${r.id}.drawbackText must not falsely claim 跨族`,
+      ).not.toContain('跨族');
+      const codexRow = sec20Lines.find((l) => l.includes(`\`${r.id}\``));
+      if (codexRow !== undefined) {
+        expect(
+          codexRow,
+          `[R51 P1-3] docs/CODEX.md §20.1 row for ${r.id} must not falsely claim 跨族`,
+        ).not.toContain('跨族');
+        expect(
+          codexRow,
+          `[R51 P1-3] docs/CODEX.md §20.1 row for ${r.id} must cite canonical 回廊编磬`,
+        ).toContain('回廊编磬');
+      }
+    }
+  });
 });
