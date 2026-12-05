@@ -14511,6 +14511,10 @@ export class ExploreScene extends Phaser.Scene {
             if (isPrimaryOnlyBackSnipe) {
               headerText = `${isSelectedTarget ? '◎ ' : ''}${foe.name} 后·越满 ${safeHp}/${safeMaxHp}${shieldSuffix}`;
               headerW = this.measureMono12CeilWidth(ctx, headerText);
+              if (headerW > 168) {
+                headerText = `${isSelectedTarget ? '◎' : ''}${foe.name} 越满 ${safeHp}/${safeMaxHp}${shieldSuffix}`;
+                headerW = this.measureMono12CeilWidth(ctx, headerText);
+              }
             } else {
               headerText = `${isSelectedTarget ? '◎ ' : ''}${foe.name} ${backSnipeKeyPrefix} 越排满 ${safeHp}/${safeMaxHp}${shieldSuffix}`;
               headerW = this.measureMono12CeilWidth(ctx, headerText);
@@ -14522,10 +14526,18 @@ export class ExploreScene extends Phaser.Scene {
                 headerText = `${isSelectedTarget ? '◎ ' : ''}${foe.name} 后·越满 ${safeHp}/${safeMaxHp}${shieldSuffix}`;
                 headerW = this.measureMono12CeilWidth(ctx, headerText);
               }
+              if (headerW > 168) {
+                headerText = `${isSelectedTarget ? '◎' : ''}${foe.name} 越满 ${safeHp}/${safeMaxHp}${shieldSuffix}`;
+                headerW = this.measureMono12CeilWidth(ctx, headerText);
+              }
             }
           } else {
             headerText = `${isSelectedTarget ? '◎ ' : ''}${foe.name} 后 ${safeHp}/${safeMaxHp}${shieldSuffix}`;
             headerW = this.measureMono12CeilWidth(ctx, headerText);
+            if (isSelectedTarget && headerW > 168) {
+              headerText = `◎${foe.name} 后 ${safeHp}/${safeMaxHp}${shieldSuffix}`;
+              headerW = this.measureMono12CeilWidth(ctx, headerText);
+            }
           }
         }
         const baseTokens = buildBackFoeMiniTokens(foe);
@@ -14573,7 +14585,7 @@ export class ExploreScene extends Phaser.Scene {
           intentVisual !== null
             ? this.measureMono12CeilWidth(ctx, intentVisual.miniText)
             : 0;
-        const pillW = clamp(Math.max(headerW + 14, intentW, rawTotalW) + 18, 148, 178);
+        const pillW = clamp(Math.max(headerW + 25, intentW + 18, rawTotalW + 18), 148, 178);
         const plusBadgeW = this.measureMono12CeilWidth(ctx, '+2');
         const displayTokens = fitBackFoeMiniTokens(
           rawTokens,
@@ -14687,7 +14699,7 @@ export class ExploreScene extends Phaser.Scene {
     ctx.fillRect(pillX + 1, pillY + 1, 3, pillH - 2);
 
     // 12px WuXing element emblem anchored in left header slot with high-contrast backing
-    const emblemCx = pillX + 9;
+    const emblemCx = pillX + 11;
     const emblemCy = pillY + 12;
     const elemColor = ELEMENT_COLORS[foe.element] ?? PALETTE.textPrimary;
     ctx.beginPath();
@@ -14699,8 +14711,8 @@ export class ExploreScene extends Phaser.Scene {
     ctx.stroke();
     drawElementEmblem(ctx, foe.element, emblemCx, emblemCy, 12);
 
-    const headerMaxW = pillW - 15;
-    const headerCenterX = pillX + 14 + headerMaxW * 0.5;
+    const headerMaxW = pillW - 25;
+    const headerCenterX = pillX + 19 + headerMaxW * 0.5;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     drawHaloText(

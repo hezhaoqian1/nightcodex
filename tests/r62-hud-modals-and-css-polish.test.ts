@@ -1292,6 +1292,12 @@ describe('[R62-AUD-5][P1] .nc-binding-top anti-crush & ▲ 激怒×N anti-clip',
     // 1024x640 horizontal budget proof (652px inner bar): fixed pills leave >= 140px legible width for targetMeta with 0px enrage clip
     const fixedNonShrinkW640 = 56 + 64 + 70 + 70 + 16 + 10 + 60 + 156; // 502px
     expect(652 - fixedNonShrinkW640).toBeGreaterThanOrEqual(140);
+
+    // [R62-REAUD-2] .nc-pact-hint-strip--with-shift-pact reserves >= 134px (>= 122px badge + 6px right inset + >= 6px gap)
+    const shiftPactStripRule = extractStandaloneRuleBlock(css, '.nc-pact-hint-strip--with-shift-pact');
+    const padRightMatch = /padding-right:\s*(\d+)px/.exec(shiftPactStripRule);
+    expect(padRightMatch, 'Expected explicit padding-right on .nc-pact-hint-strip--with-shift-pact').not.toBeNull();
+    expect(Number(padRightMatch![1])).toBeGreaterThanOrEqual(134);
   });
 });
 
