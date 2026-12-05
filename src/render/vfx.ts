@@ -298,6 +298,7 @@ type StageEffectKind =
   | 'frost_ring'
   | 'shield_absorb'
   | 'shield_pierce'
+  | 'resisted_deflect'
   | 'weakness_glyph'
   | 'corrode_burst'
   | 'seal_stamp'
@@ -743,6 +744,7 @@ function getStageEffectPriority(kind: StageEffectKind): number {
     case 'element_projectile':
     case 'aoe_sweep':
     case 'miss_ghost':
+    case 'resisted_deflect':
     case 'weakness_glyph':
     case 'seal_stamp':
       return 2;
@@ -2304,7 +2306,43 @@ export class BattleVfxDirector {
           return;
         }
       }
-    } else if (effect.kind === 'shield_absorb' || effect.kind === 'shield_pierce') {
+    } else if (
+      effect.kind === 'shield_absorb' ||
+      effect.kind === 'shield_pierce' ||
+      effect.kind === 'resisted_deflect'
+    ) {
+      if (effect.kind === 'shield_absorb' || effect.kind === 'shield_pierce') {
+        for (let i = this.stageEffects.length - 1; i >= 0; i--) {
+          const other = this.stageEffects[i];
+          if (other === undefined || other.kind !== 'resisted_deflect') {
+            continue;
+          }
+          const sameTarget =
+            effect.targetId !== null && other.targetId !== null
+              ? other.targetId === effect.targetId
+              : Math.abs(other.x - effect.x) <= 24 && Math.abs(other.y - effect.y) <= 24;
+          if (sameTarget && Math.abs(other.ageMs - effect.ageMs) <= 30) {
+            this.stageEffects.splice(i, 1);
+          }
+        }
+      } else {
+        for (let i = this.stageEffects.length - 1; i >= 0; i--) {
+          const other = this.stageEffects[i];
+          if (
+            other === undefined ||
+            (other.kind !== 'shield_absorb' && other.kind !== 'shield_pierce')
+          ) {
+            continue;
+          }
+          const sameTarget =
+            effect.targetId !== null && other.targetId !== null
+              ? other.targetId === effect.targetId
+              : Math.abs(other.x - effect.x) <= 24 && Math.abs(other.y - effect.y) <= 24;
+          if (sameTarget && Math.abs(other.ageMs - effect.ageMs) <= 30) {
+            return;
+          }
+        }
+      }
       for (let i = this.stageEffects.length - 1; i >= 0; i--) {
         const existing = this.stageEffects[i];
         if (existing === undefined || existing.kind !== effect.kind) {
@@ -4393,6 +4431,7 @@ export class BattleVfxDirector {
       (isAdvantage ? 1.18 : 1.0) * damp * tierScaleMul * aoeMul * rowScale,
     );
 
+    const isHeavyStrike = isAdvantage || isUltimate;
     this.pushStageEffect({
       kind: 'strike_arc',
       ageMs: startAge,
@@ -4412,7 +4451,7 @@ export class BattleVfxDirector {
       bindChancePct: 0,
       targetId: event.targetId,
       label: '',
-      isHeavy: isAdvantage || isUltimate,
+      isHeavy: isHeavyStrike,
       isDisadvantage,
       hasShieldOverlay: hasShieldOverlay || undefined,
       element: safeElement,
@@ -4423,6 +4462,36 @@ export class BattleVfxDirector {
       multiHitIndex: isMultiHit ? multiHitIndex : undefined,
       strikeTiltOffsetRad,
     });
+
+    if (isDisadvantage && !hasShieldOverlay && multiHitIndex === 0 && !isHeavyStrike) {
+      this.pushStageEffect({
+        kind: 'resisted_deflect',
+        ageMs: startAge,
+        durationMs: 210,
+        freezeDuringHitstop: true,
+        x: targetPos.x,
+        y: targetPos.y,
+        sourceX: sourcePos.x,
+        sourceY: sourcePos.y,
+        auxX: dir.x,
+        auxY: dir.y,
+        color: PALETTE.elMetal,
+        secondaryColor: PALETTE.textSecondary,
+        angle: Math.atan2(dir.y, dir.x),
+        scale: strikeScale,
+        seedPhase: strikeSeedPhase,
+        bindChancePct: 0,
+        targetId: event.targetId,
+        label: '',
+        isHeavy: false,
+        isDisadvantage: true,
+        element: safeElement,
+        skillTier: effectiveTier,
+        isBackRow: targetBackRow,
+        suppressCoreFlare: true,
+        multiHitIndex: isMultiHit ? multiHitIndex : undefined,
+      });
+    }
 
     if (emitImpactFlash && !this.reducedMotion) {
       const flashTierMul =
@@ -6139,6 +6208,7 @@ export class BattleVfxDirector {
       targetId: resolvedTargetId,
       label: '',
       isHeavy: true,
+      isBackRow: isBackRowX(targetPos.x),
     });
 
     if (resolvedTargetId) {
@@ -8686,6 +8756,9 @@ export class BattleVfxDirector {
       case 'shield_pierce':
         this.drawShieldPierce(ctx, effect);
         break;
+      case 'resisted_deflect':
+        this.drawResistedDeflectMark(ctx, effect);
+        break;
       case 'weakness_glyph':
         this.drawWeaknessGlyph(ctx, effect);
         break;
@@ -8978,6 +9051,70 @@ export class BattleVfxDirector {
       }
     }
 
+    ctx.restore();
+  }
+
+  private drawResistedDeflectMark(ctx: CanvasRenderingContext2D, effect: StageEffect): void {
+    if (
+      !Number.isFinite(effect.x) ||
+      !Number.isFinite(effect.y) ||
+      !Number.isFinite(effect.ageMs) ||
+      effect.ageMs < 0 ||
+      !Number.isFinite(effect.durationMs) ||
+      effect.durationMs <= 0 ||
+      !Number.isFinite(effect.scale) ||
+      effect.scale <= 0 ||
+      effect.hasShieldOverlay === true ||
+      effect.isHeavy === true ||
+      effect.isCrit === true ||
+      (effect.multiHitIndex !== undefined && effect.multiHitIndex > 0)
+    ) {
+      return;
+    }
+
+    const t = clamp(effect.ageMs / effect.durationMs, 0, 1);
+    const fade = t < 0.2 ? 1 : 1 - easeOutQuad((t - 0.2) / 0.8);
+    const rm = this.reducedMotion;
+    const rs = !rm && this.isReducedStimulus();
+    const calm = rm || rs;
+    const strokeAlpha = calm
+      ? Math.min(0.34, fade * (rm ? 0.32 : 0.34))
+      : Math.min(0.48, fade * 0.48);
+    if (!Number.isFinite(strokeAlpha) || strokeAlpha <= 0.01) return;
+
+    const backRow = effect.isBackRow ?? isBackRowX(effect.x);
+    const maxR = backRow ? 24 : 32;
+    const baseR = Math.min(maxR, (backRow ? 21 : 28) * effect.scale);
+    if (!Number.isFinite(baseR) || baseR <= 1) return;
+
+    const dirAngle = Number.isFinite(effect.angle) ? effect.angle : 0;
+    const recoilE = calm ? 0.35 : easeOutCubic(t);
+    const apexX = -(baseR * (0.22 + 0.14 * recoilE));
+    const wingX = apexX - baseR * 0.2;
+    const wingY = baseR * 0.56;
+    const tickStartX = apexX - baseR * 0.14;
+    const tickStartY = -baseR * 0.08;
+    const tickEndX = apexX - baseR * 0.44;
+    const tickEndY = -baseR * 0.26;
+
+    ctx.save();
+    ctx.translate(effect.x, effect.y);
+    ctx.rotate(dirAngle);
+    ctx.lineCap = 'butt';
+    ctx.lineJoin = 'miter';
+    ctx.strokeStyle = withAlpha(calm ? PALETTE.textSecondary : PALETTE.elMetal, strokeAlpha);
+    ctx.lineWidth = calm
+      ? backRow
+        ? 1.5
+        : 1.8
+      : Math.max(1.2, (backRow ? 1.7 : 2.1) * (1 - t * 0.25));
+    ctx.beginPath();
+    ctx.moveTo(wingX, -wingY);
+    ctx.lineTo(apexX, 0);
+    ctx.lineTo(wingX, wingY);
+    ctx.moveTo(tickStartX, tickStartY);
+    ctx.lineTo(tickEndX, tickEndY);
+    ctx.stroke();
     ctx.restore();
   }
 
@@ -11229,6 +11366,19 @@ export class BattleVfxDirector {
   }
 
   private drawBindSuccess(ctx: CanvasRenderingContext2D, effect: StageEffect): void {
+    if (
+      !Number.isFinite(effect.x) ||
+      !Number.isFinite(effect.y) ||
+      !Number.isFinite(effect.ageMs) ||
+      effect.ageMs < 0 ||
+      !Number.isFinite(effect.durationMs) ||
+      effect.durationMs <= 0 ||
+      !Number.isFinite(effect.scale) ||
+      effect.scale <= 0
+    ) {
+      return;
+    }
+
     const t = clamp(effect.ageMs / effect.durationMs, 0, 1);
     const rm = this.reducedMotion;
     const rs = this.isReducedStimulus();
@@ -11242,17 +11392,20 @@ export class BattleVfxDirector {
     const alpha = rawAlpha * alphaScale;
     if (alpha <= 0.01) return;
 
+    const backRow = effect.isBackRow ?? isBackRowX(effect.x);
+    const s = effect.scale;
+    const seedPhase = Number.isFinite(effect.seedPhase) ? effect.seedPhase : 0;
+
     // 1. Central carved solid seal flare + radiant concentric resonance shockwaves at targetPos
     ctx.save();
     ctx.translate(effect.x, effect.y);
-    const stampScale = calm ? 1 : 1.38 - 0.38 * easeOutCubic(stampIn);
-    ctx.scale(stampScale, stampScale);
     ctx.globalAlpha = alpha;
 
-    // Three concentric jade-and-amber resonance shockwaves (static calm rings in reducedMotion)
-    const outerRingR = 38 + 58 * e;
-    const jadeRingR = 26 + 44 * quadE;
-    const innerRingR = 20 + 30 * e;
+    // Three concentric jade-and-amber resonance shockwaves (static calm rings in reducedMotion/reducedStimulus,
+    // drawn in unscaled world space with strict back-row & front-row HUD clearance caps)
+    const outerRingR = Math.min(backRow ? 44 : 68, (backRow ? 26 + 18 * e : 38 + 30 * e) * s);
+    const jadeRingR = Math.min(backRow ? 34 : 52, (backRow ? 19 + 15 * quadE : 26 + 26 * quadE) * s);
+    const innerRingR = Math.min(backRow ? 26 : 40, (backRow ? 15 + 11 * e : 20 + 20 * e) * s);
 
     ctx.beginPath();
     ctx.arc(0, 0, outerRingR, 0, Math.PI * 2);
@@ -11267,7 +11420,7 @@ export class BattleVfxDirector {
     ctx.stroke();
 
     ctx.save();
-    ctx.rotate(calm ? effect.seedPhase : effect.seedPhase + t * 0.9);
+    ctx.rotate(calm ? seedPhase : seedPhase + t * 0.9);
     ctx.beginPath();
     ctx.arc(0, 0, innerRingR, 0, Math.PI * 2);
     const innerRingIvory =
@@ -11283,29 +11436,48 @@ export class BattleVfxDirector {
     ctx.restore();
 
     // 8-direction radiant ceremonial starburst rays behind seal stamp
+    const rayInner = backRow ? 18 : 26;
+    const rayCap = backRow ? 42 : 64;
     ctx.lineCap = 'round';
     for (let i = 0; i < 8; i++) {
-      const ang = (i / 8) * Math.PI * 2 + effect.seedPhase * 0.25;
-      const r0 = 26;
-      const r1 = (i % 2 === 0 ? 52 : 40) + 22 * e;
+      const ang = (i / 8) * Math.PI * 2 + seedPhase * 0.25;
+      const r0 = Math.min(rayInner, rayInner * s);
+      const r1 = Math.min(
+        rayCap,
+        (backRow
+          ? (i % 2 === 0 ? 32 : 25) + 10 * e
+          : (i % 2 === 0 ? 48 : 38) + 16 * e) * s,
+      );
       ctx.beginPath();
       ctx.moveTo(Math.cos(ang) * r0, Math.sin(ang) * r0);
       ctx.lineTo(Math.cos(ang) * r1, Math.sin(ang) * r1);
-      ctx.strokeStyle = withAlpha(i % 2 === 0 ? PALETTE.amberBright : PALETTE.jadeBright, 0.84 * (1 - t * 0.55));
+      ctx.strokeStyle = withAlpha(
+        i % 2 === 0 ? PALETTE.amberBright : PALETTE.jadeBright,
+        0.84 * (1 - t * 0.55),
+      );
       ctx.lineWidth = i % 2 === 0 ? 2.2 : 1.4;
       ctx.stroke();
     }
 
     // Carved square seal outer jade-trimmed border + inner amberBright emblem (stroke-only in reducedMotion)
-    const half = 22;
+    const stampScale = calm ? 1 : 1.38 - 0.38 * easeOutCubic(stampIn);
+    const half = backRow ? 16 : 22;
+    const framePad = backRow ? 3 : 4;
+    const innerInset = backRow ? 3 : 4;
+    const outerDiamondR = backRow ? 7 : 9.5;
+    const innerDiamondR = backRow ? 3.5 : 4.5;
+
+    ctx.save();
+    ctx.scale(stampScale, stampScale);
+
     if (!rm) {
       ctx.fillStyle = withAlpha(PALETTE.inkDeep, 0.88);
-      ctx.fillRect(-half - 4, -half - 4, (half + 4) * 2, (half + 4) * 2);
+      ctx.fillRect(-half - framePad, -half - framePad, (half + framePad) * 2, (half + framePad) * 2);
     }
 
     ctx.strokeStyle = PALETTE.jadeBright;
     ctx.lineWidth = 1.6;
-    ctx.strokeRect(-half - 4, -half - 4, (half + 4) * 2, (half + 4) * 2);
+    ctx.strokeRect(-half - framePad, -half - framePad, (half + framePad) * 2, (half + framePad) * 2);
 
     if (rm) {
       ctx.strokeStyle = effect.color;
@@ -11318,11 +11490,16 @@ export class BattleVfxDirector {
 
     ctx.strokeStyle = rm ? PALETTE.amberBright : PALETTE.textOnAmber;
     ctx.lineWidth = rm ? 1.4 : 2;
-    ctx.strokeRect(-half + 4, -half + 4, (half - 4) * 2, (half - 4) * 2);
+    ctx.strokeRect(
+      -half + innerInset,
+      -half + innerInset,
+      (half - innerInset) * 2,
+      (half - innerInset) * 2,
+    );
 
     // Inner carved geometric star-diamond inside the seal stamp (stroke-only in reducedMotion)
     ctx.beginPath();
-    traceDiamond(ctx, 0, 0, 9.5, 9.5);
+    traceDiamond(ctx, 0, 0, outerDiamondR, outerDiamondR);
     if (rm) {
       ctx.strokeStyle = PALETTE.amberBright;
       ctx.lineWidth = 1.3;
@@ -11332,7 +11509,7 @@ export class BattleVfxDirector {
       ctx.fill();
     }
     ctx.beginPath();
-    traceDiamond(ctx, 0, 0, 4.5, 4.5);
+    traceDiamond(ctx, 0, 0, innerDiamondR, innerDiamondR);
     if (rm) {
       ctx.strokeStyle = PALETTE.jadeBright;
       ctx.lineWidth = 1.1;
@@ -11341,10 +11518,45 @@ export class BattleVfxDirector {
       ctx.fillStyle = PALETTE.jadeBright;
       ctx.fill();
     }
+
+    // Full-mode only (+1 ctx.stroke()): engraved jade-amber 4-corner seal-lock registration brackets
+    // snapping inward onto the carved seal frame (0 extra fills, 0 #FFF6DF/#FFFFFF, 0 curves, honors suppressCoreFlare)
+    if (!calm) {
+      const snapT = clamp(t / 0.28, 0, 1);
+      const snapE = easeOutCubic(snapT);
+      const lockHalf = half + framePad + 3 + (1 - snapE) * (backRow ? 5 : 7);
+      const arm = backRow ? 6 : 8;
+      const suppressFlare = effect.suppressCoreFlare === true;
+      const bracketAlpha = suppressFlare
+        ? Math.min(0.45, 0.42 * (1 - t * 0.45))
+        : 0.92 * (1 - t * 0.42);
+      ctx.lineCap = 'butt';
+      ctx.lineJoin = 'miter';
+      ctx.strokeStyle = withAlpha(
+        suppressFlare ? PALETTE.amberPrimary : PALETTE.amberBright,
+        bracketAlpha,
+      );
+      ctx.lineWidth = backRow ? 1.5 : 1.9;
+      ctx.beginPath();
+      for (let xi = 0; xi < SIGN_PAIR.length; xi++) {
+        const sx = SIGN_PAIR[xi]!;
+        for (let yi = 0; yi < SIGN_PAIR.length; yi++) {
+          const sy = SIGN_PAIR[yi]!;
+          const cx = sx * lockHalf;
+          const cy = sy * lockHalf;
+          ctx.moveTo(cx - sx * arm, cy);
+          ctx.lineTo(cx, cy);
+          ctx.lineTo(cx, cy - sy * arm);
+        }
+      }
+      ctx.stroke();
+    }
+
+    ctx.restore();
     ctx.restore();
 
     // 2. Arrival triple-ring warm amber & jade ripple at codexButtonPos (synced with arriving shards)
-    if (t >= 0.5) {
+    if (t >= 0.5 && Number.isFinite(effect.auxX) && Number.isFinite(effect.auxY)) {
       const arrivalT = clamp((t - 0.5) / 0.5, 0, 1);
       const arrivalAlpha = (1 - arrivalT) * alphaScale;
       const arrivalE = calm ? 0.5 : easeOutCubic(arrivalT);
