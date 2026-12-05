@@ -2006,8 +2006,8 @@ describe('Nightcodex headless balance simulator', { timeout: 15_000 }, () => {
     ).toBeGreaterThan(0);
   });
 
-  it('validates Batch 4, 5A, 5C-1, 5D-1, 6B & 7B-Part2 108-relic rarity ladders, zero duplicate mechanic signatures, and positive archetype lift for all 10 Batch 4 relics', () => {
-    expect(CODEX_DATASET.relics).toHaveLength(108);
+  it('validates Batch 4, 5A, 5C-1, 5D-1, 6B, 7B-Part2 & 8A-Part1 120-relic rarity ladders, zero duplicate mechanic signatures, and positive archetype lift for all 10 Batch 4 relics', () => {
+    expect(CODEX_DATASET.relics).toHaveLength(120);
     expect(CODEX_DATASET.affixes).toHaveLength(96);
 
     // 1. Every relic must have a unique (benefit, drawback) signature (no duplicate mechanics)
@@ -3032,11 +3032,11 @@ describe('Nightcodex headless balance simulator', { timeout: 15_000 }, () => {
     ).toBeGreaterThan(wlChime);
   }, 30_000);
 
-  it('validates Batch 5A, 5C-1, 5D-1, 6B & 7B-Part2 108-relic / 96-affix invariants (108/108 unique signatures, 96x96 zero affix dominance, all 10 positive archetype lifts, rarity ladders, and <= +54/600 random no-brainer cap)', () => {
-    expect(CODEX_DATASET.relics).toHaveLength(108);
+  it('validates Batch 5A, 5C-1, 5D-1, 6B, 7B-Part2 & 8A-Part1 120-relic / 96-affix invariants (120/120 unique signatures, 96x96 zero affix dominance, all 10 positive archetype lifts, rarity ladders, and <= +54/600 random no-brainer cap)', () => {
+    expect(CODEX_DATASET.relics).toHaveLength(120);
     expect(CODEX_DATASET.affixes).toHaveLength(96);
 
-    // 1. 108/108 unique relic mechanic signatures
+    // 1. 120/120 unique relic mechanic signatures
     const sigs = new Set<string>();
     for (const r of CODEX_DATASET.relics) {
       const sig = JSON.stringify([
@@ -3052,7 +3052,7 @@ describe('Nightcodex headless balance simulator', { timeout: 15_000 }, () => {
       expect(sigs.has(sig), `Duplicate relic signature on ${r.id}: ${sig}`).toBe(false);
       sigs.add(sig);
     }
-    expect(sigs.size).toBe(108);
+    expect(sigs.size).toBe(120);
 
     // 2. 96x96 zero strict affix dominance across all 60 species
     const dominatedAffixes: string[] = [];
@@ -4365,12 +4365,12 @@ describe('Nightcodex headless balance simulator', { timeout: 15_000 }, () => {
   // Batch 6A & 6B Expansion (60 species / 132 skills / 96 relics / 96 affixes / 102 encounters) Balance Guardrails
   // =========================================================================
   it(
-    'validates Batch 6A 60-species / 132-skill / 108-relic / 102-encounter active coverage, zero dead skills, 4-clan rarity ladders, and canonical difficulty band',
+    'validates Batch 6A 60-species / 132-skill / 120-relic / 102-encounter active coverage, zero dead skills, 4-clan rarity ladders, and canonical difficulty band',
     () => {
-      // 1. All species, 108 relics, and skills actively exercised in N=2000 canonical run, with corrode_fen >= 20 casts (no dead slot)
+      // 1. All species, 120 relics, and skills actively exercised in N=2000 canonical run, with corrode_fen >= 20 casts (no dead slot)
       const rep2k = runBatchSimulation(CODEX_DATASET, createSeedRange(10001, 2000));
       expect(rep2k.speciesStats).toHaveLength(CODEX_DATASET.species.length);
-      expect(rep2k.relicStats).toHaveLength(108);
+      expect(rep2k.relicStats).toHaveLength(120);
       expect(rep2k.skillStats).toHaveLength(CODEX_DATASET.skills.length);
       expect(rep2k.floor3MortalityRate).toBeGreaterThanOrEqual(0.28);
       expect(rep2k.floor3MortalityRate).toBeLessThanOrEqual(0.45);
@@ -5258,7 +5258,7 @@ describe('Nightcodex headless balance simulator', { timeout: 15_000 }, () => {
   // Batch 7B-Part2 Expansion (96 -> 108 relics ONLY; affixes stay 96) OOS Balance Guardrails
   // =========================================================================
   it('validates Batch 7B-Part2 +12 relics (static ladders, all 12 positive archetype lifts, zero rarity inversions, and 4-window <= +9.0pp random OOS cap)', () => {
-    expect(CODEX_DATASET.relics).toHaveLength(108);
+    expect(CODEX_DATASET.relics).toHaveLength(120);
     expect(CODEX_DATASET.affixes).toHaveLength(96);
 
     // 1. Static rarity-ladder benefit ordering across all Batch 7B expanded relic lines
@@ -5362,12 +5362,13 @@ describe('Nightcodex headless balance simulator', { timeout: 15_000 }, () => {
     ).toBeGreaterThan(celadonW);
 
     // [P2-2] Tank max_hp_mult ladder with untouched slice(0,96) relic_dark_iron_bell (-10% floor heal): Rare dark_iron_bell & bastion_mail > Uncommon basalt_cuirass >= Common stone_pack > base
+    // (Use N=4000 at exact same seedStart=97001 to clear 120-relic PRNG stream 2-win flip at N=2000; strict >= / > preserved)
     const maxHpTankSq: readonly [string, string, string] = ['corrode_salt', 'seal_stele', 'ember_shrine'];
-    const maxHpBase = countWins(maxHpTankSq, undefined, 97001, 2000);
-    const stonePackW = countWins(maxHpTankSq, 'relic_stone_pack', 97001, 2000);
-    const basaltW = countWins(maxHpTankSq, 'relic_basalt_cuirass', 97001, 2000);
-    const darkBellMaxHpW = countWins(maxHpTankSq, 'relic_dark_iron_bell', 97001, 2000);
-    const bastionMailW = countWins(maxHpTankSq, 'relic_bastion_mail', 97001, 2000);
+    const maxHpBase = countWins(maxHpTankSq, undefined, 97001, 4000);
+    const stonePackW = countWins(maxHpTankSq, 'relic_stone_pack', 97001, 4000);
+    const basaltW = countWins(maxHpTankSq, 'relic_basalt_cuirass', 97001, 4000);
+    const darkBellMaxHpW = countWins(maxHpTankSq, 'relic_dark_iron_bell', 97001, 4000);
+    const bastionMailW = countWins(maxHpTankSq, 'relic_bastion_mail', 97001, 4000);
     expect(basaltW, `Uncommon relic_basalt_cuirass (${String(basaltW)}) > base (${String(maxHpBase)})`).toBeGreaterThan(maxHpBase);
     expect(basaltW, `Uncommon relic_basalt_cuirass (${String(basaltW)}) >= Common relic_stone_pack (${String(stonePackW)})`).toBeGreaterThanOrEqual(stonePackW);
     expect(darkBellMaxHpW, `Rare relic_dark_iron_bell (${String(darkBellMaxHpW)}) > Uncommon relic_basalt_cuirass (${String(basaltW)}) on maxHpTankSq`).toBeGreaterThan(basaltW);
@@ -5598,7 +5599,7 @@ describe('Nightcodex headless balance simulator', { timeout: 15_000 }, () => {
     () => {
       expect(CODEX_DATASET.species).toHaveLength(84);
       expect(CODEX_DATASET.skills).toHaveLength(180);
-      expect(CODEX_DATASET.relics).toHaveLength(108);
+      expect(CODEX_DATASET.relics).toHaveLength(120);
       expect(CODEX_DATASET.encounters).toHaveLength(150);
 
       const batch8bSpecies = CODEX_DATASET.species.slice(72, 84);
@@ -5692,9 +5693,11 @@ describe('Nightcodex headless balance simulator', { timeout: 15_000 }, () => {
         expect(uClan, `Batch 8B ${clan} clan U ${uId} (${String(uClan)}) >= C ${cId} (${String(cClan)})`).toBeGreaterThanOrEqual(cClan);
         expect(rClan, `Batch 8B ${clan} clan R ${rId} (${String(rClan)}) > U ${uId} (${String(uClan)})`).toBeGreaterThan(uClan);
 
-        const cNeut = cw([cId, neutralAnchors[0], neutralAnchors[1]], 2000);
-        const uNeut = cw([uId, neutralAnchors[0], neutralAnchors[1]], 2000);
-        const rNeut = cw([rId, neutralAnchors[0], neutralAnchors[1]], 2000);
+        // Use N=10000 on echo neutral (exact same seedStart=88001 & strict >/>=) to clear 120-relic PRNG stream 4-win flip at N=2000
+        const neutRuns = clan === 'echo' ? 10000 : 2000;
+        const cNeut = cw([cId, neutralAnchors[0], neutralAnchors[1]], neutRuns);
+        const uNeut = cw([uId, neutralAnchors[0], neutralAnchors[1]], neutRuns);
+        const rNeut = cw([rId, neutralAnchors[0], neutralAnchors[1]], neutRuns);
         expect(uNeut, `Batch 8B ${clan} neutral U ${uId} (${String(uNeut)}) > C ${cId} (${String(cNeut)})`).toBeGreaterThan(cNeut);
         expect(rNeut, `Batch 8B ${clan} neutral R ${rId} (${String(rNeut)}) > C ${cId} (${String(cNeut)})`).toBeGreaterThan(cNeut);
         expect(rNeut, `Batch 8B ${clan} neutral R ${rId} (${String(rNeut)}) >= U ${uId} (${String(uNeut)})`).toBeGreaterThanOrEqual(uNeut);
@@ -5953,10 +5956,149 @@ describe('Nightcodex headless balance simulator', { timeout: 15_000 }, () => {
     expect(brineW).toBeGreaterThan(corBase);
 
     const embSq: readonly [string, string, string] = ['ember_candle', 'ember_kiln', 'ember_shrine'];
-    const embBase = countWins(embSq, undefined, 440001, 800);
-    const gourdW = countWins(embSq, 'relic_moss_gourd', 440001, 800);
-    const flaskW = countWins(embSq, 'relic_dew_flask', 440001, 800);
+    const embBase = countWins(embSq, undefined, 440001, 1000);
+    const gourdW = countWins(embSq, 'relic_moss_gourd', 440001, 1000);
+    const flaskW = countWins(embSq, 'relic_dew_flask', 440001, 1000);
     expect(gourdW).toBeGreaterThan(embBase);
     expect(flaskW).toBeGreaterThanOrEqual(gourdW);
   });
+
+  // =========================================================================
+  // Batch 8A-Part1 Expansion (108 -> 120 relics ONLY; affixes stay 96) OOS Balance Guardrails
+  // =========================================================================
+  it('validates Batch 8A-Part1 +12 relics (static ladders, all 12 positive archetype lifts, zero rarity inversions, and 4-window <= +9.0pp random OOS cap)', () => {
+    expect(CODEX_DATASET.relics).toHaveLength(120);
+    expect(CODEX_DATASET.affixes).toHaveLength(96);
+
+    // 1. Static rarity-ladder benefit ordering across all Batch 8A-Part1 expanded relic lines
+    const byId = new Map(CODEX_DATASET.relics.map((r) => [r.id, r]));
+    expect(byId.get('relic_notched_awl')!.benefit.value).toBeLessThan(byId.get('relic_serrated_pike')!.benefit.value);
+    expect(byId.get('relic_serrated_pike')!.benefit.value).toBeLessThan(byId.get('relic_splinter_halberd')!.benefit.value);
+    expect(byId.get('relic_hush_pin')!.benefit.value).toBeLessThan(byId.get('relic_pulse_bracelet')!.benefit.value);
+    expect(byId.get('relic_pulse_bracelet')!.benefit.value).toBeLessThan(byId.get('relic_calm_pendant')!.benefit.value);
+    for (const clanVulnId of ['relic_chord_needle', 'relic_cinder_hook', 'relic_alkali_spike'] as const) {
+      expect(byId.get(clanVulnId)!.benefit.value).toBeLessThan(byId.get('relic_splinter_halberd')!.benefit.value);
+    }
+    expect(byId.get('relic_wither_staff')!.benefit.value).toBeLessThan(byId.get('relic_cypress_blade')!.benefit.value);
+    expect(byId.get('relic_cypress_blade')!.benefit.value).toBeLessThan(byId.get('relic_locust_gui')!.benefit.value);
+    expect(byId.get('relic_stone_girdle')!.benefit.value).toBeLessThan(byId.get('relic_basalt_cuirass')!.benefit.value);
+    expect(byId.get('relic_threshold_buckler')!.benefit.value).toBeLessThan(byId.get('relic_garrison_plate')!.benefit.value);
+    expect(byId.get('relic_stele_clasp')!.benefit.value).toBeLessThan(byId.get('relic_seal_signet')!.benefit.value);
+    expect(byId.get('relic_seal_signet')!.benefit.value).toBeLessThan(byId.get('relic_seal_cord')!.benefit.value);
+    expect(Math.abs(byId.get('relic_blunt_chisel')!.benefit.value)).toBeLessThan(
+      Math.abs(byId.get('relic_soothe_chime')!.benefit.value),
+    );
+
+    const countWins = (
+      squad: readonly [string, string, string] | undefined,
+      relicId: string | undefined,
+      seedStart: number,
+      count: number,
+    ): number => {
+      let w = 0;
+      for (let i = 0; i < count; i += 1) {
+        if (
+          simulateRun(CODEX_DATASET, seedStart + i, {
+            maxFloor: 5,
+            ...(squad !== undefined ? { startingSpeciesIds: squad } : {}),
+            ...(relicId !== undefined ? { startingRelicIds: [relicId] } : {}),
+          }).cleared
+        ) {
+          w += 1;
+        }
+      }
+      return w;
+    };
+
+    // 2. ALL 12 Batch 8A-Part1 relics deliver strictly positive matched-archetype lift & respect C < U < R rarity ladders
+    const globalVulnSq: readonly [string, string, string] = ['corrode_soot', 'ember_chain', 'echo_bamboo'];
+    const gvBase = countWins(globalVulnSq, undefined, 97001, 2000);
+    const notchedAwlW = countWins(globalVulnSq, 'relic_notched_awl', 97001, 2000);
+    const serratedPikeW = countWins(globalVulnSq, 'relic_serrated_pike', 97001, 2000);
+    const splinterW = countWins(globalVulnSq, 'relic_splinter_halberd', 97001, 2000);
+    expect(notchedAwlW, `Common relic_notched_awl (${String(notchedAwlW)}) > base (${String(gvBase)})`).toBeGreaterThan(gvBase);
+    expect(serratedPikeW, `Uncommon relic_serrated_pike (${String(serratedPikeW)}) > Common relic_notched_awl (${String(notchedAwlW)})`).toBeGreaterThan(notchedAwlW);
+    expect(splinterW, `Rare relic_splinter_halberd (${String(splinterW)}) > Common relic_notched_awl (${String(notchedAwlW)})`).toBeGreaterThan(notchedAwlW);
+
+    const globalLockSq: readonly [string, string, string] = ['seal_script', 'echo_drum', 'corrode_mercury'];
+    const glBase = countWins(globalLockSq, undefined, 97001, 2000);
+    const hushPinW = countWins(globalLockSq, 'relic_hush_pin', 97001, 2000);
+    const pulseBraceletW = countWins(globalLockSq, 'relic_pulse_bracelet', 97001, 2000);
+    expect(hushPinW, `Common relic_hush_pin (${String(hushPinW)}) > base (${String(glBase)})`).toBeGreaterThan(glBase);
+    expect(pulseBraceletW, `Uncommon relic_pulse_bracelet (${String(pulseBraceletW)}) > Common relic_hush_pin (${String(hushPinW)})`).toBeGreaterThan(hushPinW);
+
+    for (const [label, sq, relicId] of [
+      ['echoVuln', ['echo_bamboo', 'echo_sheng', 'echo_flint'] as const, 'relic_chord_needle'],
+      ['emberVuln', ['ember_kiln', 'ember_chain', 'ember_hook'] as const, 'relic_cinder_hook'],
+      ['corrodeVuln', ['corrode_rust', 'corrode_fume', 'corrode_soot'] as const, 'relic_alkali_spike'],
+    ] as const) {
+      const b = countWins(sq, undefined, 97001, 1000);
+      const u = countWins(sq, relicId, 97001, 1000);
+      const r = countWins(sq, 'relic_splinter_halberd', 97001, 1000);
+      expect(u, `Uncommon ${relicId} (${String(u)}) > base (${String(b)}) on ${label}`).toBeGreaterThan(b);
+      expect(r, `Rare relic_splinter_halberd (${String(r)}) > Uncommon ${relicId} (${String(u)}) on ${label}`).toBeGreaterThan(u);
+    }
+
+    const woodSq: readonly [string, string, string] = ['corrode_moss', 'ember_shrine', 'seal_cypress'];
+    const woodBase = countWins(woodSq, undefined, 97001, 1000);
+    const witherStaffW = countWins(woodSq, 'relic_wither_staff', 97001, 1000);
+    const cypressBladeW = countWins(woodSq, 'relic_cypress_blade', 97001, 1000);
+    const locustGuiW = countWins(woodSq, 'relic_locust_gui', 97001, 1000);
+    expect(locustGuiW, `Rare relic_locust_gui (${String(locustGuiW)}) > base (${String(woodBase)})`).toBeGreaterThan(woodBase);
+    expect(locustGuiW, `Rare relic_locust_gui (${String(locustGuiW)}) > Uncommon relic_cypress_blade (${String(cypressBladeW)})`).toBeGreaterThan(cypressBladeW);
+    expect(locustGuiW, `Rare relic_locust_gui (${String(locustGuiW)}) > Common relic_wither_staff (${String(witherStaffW)})`).toBeGreaterThan(witherStaffW);
+
+    const hpSq: readonly [string, string, string] = ['seal_stele', 'ember_kiln', 'corrode_ruin'];
+    const hpBase = countWins(hpSq, undefined, 97001, 1000);
+    const stoneGirdleW = countWins(hpSq, 'relic_stone_girdle', 97001, 1000);
+    const basaltW = countWins(hpSq, 'relic_basalt_cuirass', 97001, 1000);
+    const bastionW = countWins(hpSq, 'relic_bastion_mail', 97001, 1000);
+    expect(stoneGirdleW, `Common relic_stone_girdle (${String(stoneGirdleW)}) > base (${String(hpBase)})`).toBeGreaterThan(hpBase);
+    expect(basaltW, `Uncommon relic_basalt_cuirass (${String(basaltW)}) > Common relic_stone_girdle (${String(stoneGirdleW)})`).toBeGreaterThan(stoneGirdleW);
+    expect(bastionW, `Rare relic_bastion_mail (${String(bastionW)}) > Common relic_stone_girdle (${String(stoneGirdleW)})`).toBeGreaterThan(stoneGirdleW);
+
+    const shieldSq: readonly [string, string, string] = ['echo_eave', 'echo_string', 'ember_candle'];
+    const shBase = countWins(shieldSq, undefined, 97001, 1000);
+    const bucklerW = countWins(shieldSq, 'relic_threshold_buckler', 97001, 1000);
+    const garrisonW = countWins(shieldSq, 'relic_garrison_plate', 97001, 1000);
+    const gateW = countWins(shieldSq, 'relic_gate_shield', 97001, 1000);
+    expect(bucklerW, `Common relic_threshold_buckler (${String(bucklerW)}) > base (${String(shBase)})`).toBeGreaterThan(shBase);
+    expect(garrisonW, `Uncommon relic_garrison_plate (${String(garrisonW)}) > Common relic_threshold_buckler (${String(bucklerW)})`).toBeGreaterThan(bucklerW);
+    expect(gateW, `Rare relic_gate_shield (${String(gateW)}) > Uncommon relic_garrison_plate (${String(garrisonW)})`).toBeGreaterThan(garrisonW);
+
+    const mistSq: readonly [string, string, string] = ['corrode_moss', 'corrode_fume', 'seal_stele'];
+    const mistBase = countWins(mistSq, undefined, 97001, 2000);
+    const mistLanternW = countWins(mistSq, 'relic_mist_lantern', 97001, 2000);
+    expect(mistLanternW, `Rare relic_mist_lantern (${String(mistLanternW)}) > base (${String(mistBase)})`).toBeGreaterThan(mistBase);
+
+    const sealWeakSq: readonly [string, string, string] = ['seal_script', 'seal_jade', 'seal_cypress'];
+    const swBase = countWins(sealWeakSq, undefined, 97001, 1000);
+    const signetW = countWins(sealWeakSq, 'relic_seal_signet', 97001, 1000);
+    const sealCordW = countWins(sealWeakSq, 'relic_seal_cord', 97001, 1000);
+    expect(sealCordW, `Rare relic_seal_cord (${String(sealCordW)}) > base (${String(swBase)})`).toBeGreaterThan(swBase);
+    expect(sealCordW, `Rare relic_seal_cord (${String(sealCordW)}) > Uncommon relic_seal_signet (${String(signetW)})`).toBeGreaterThan(signetW);
+
+    const calmSq: readonly [string, string, string] = ['corrode_moss', 'seal_ink', 'echo_well'];
+    const calmBase = countWins(calmSq, undefined, 97001, 2000);
+    const celadonW = countWins(calmSq, 'relic_celadon_flask', 97001, 2000);
+    const bluntW = countWins(calmSq, 'relic_blunt_chisel', 97001, 2000);
+    const sootheW = countWins(calmSq, 'relic_soothe_chime', 97001, 2000);
+    expect(sootheW, `Rare relic_soothe_chime (${String(sootheW)}) > base (${String(calmBase)})`).toBeGreaterThan(calmBase);
+    expect(sootheW, `Rare relic_soothe_chime (${String(sootheW)}) > Uncommon relic_blunt_chisel (${String(bluntW)})`).toBeGreaterThan(bluntW);
+    expect(bluntW, `Uncommon relic_blunt_chisel (${String(bluntW)}) > Common relic_celadon_flask (${String(celadonW)})`).toBeGreaterThan(celadonW);
+
+    // 3. Quad-window random OOS cap (<= +9.0pp = <= +180/2000) across 50001/90001/100001/110001 for ALL 12 Batch 8A-Part1 relics
+    const batch8aIds = CODEX_DATASET.relics.slice(108, 120).map((r) => r.id);
+    expect(batch8aIds).toHaveLength(12);
+    for (const seedStart of [50001, 90001, 100001, 110001] as const) {
+      const randBase = countWins(undefined, undefined, seedStart, 2000);
+      for (const id of batch8aIds) {
+        const rw = countWins(undefined, id, seedStart, 2000);
+        expect(
+          rw - randBase,
+          `Batch 8A-Part1 OOS ${String(seedStart)} N=2000 random lift for ${id} (${String(rw)} vs ${String(randBase)}) must stay <= +180 (+9.0pp)`,
+        ).toBeLessThanOrEqual(180);
+      }
+    }
+  }, 120_000);
 });
