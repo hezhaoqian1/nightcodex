@@ -18,6 +18,7 @@ import {
   type StorageLike,
 } from '../../src/save/storage';
 import {
+  SHOTS_ON_NON_COMPARABLE_TAG,
   attachMeasuredHzToEnvironment,
   effectiveHzFromMedianMs,
   sleep,
@@ -906,13 +907,14 @@ export async function runBaseCampCampaign(
       stopAfterFloor: null,
       targetFloor: null,
       maxSteps: options.maxSteps,
-      screenshotsDir: null,
+      screenshotsDir: options.screenshotsDir,
       initialCdpErrorOffset: cdpErrorCursor,
       initialCdpWarningOffset: cdpWarningCursor,
     });
     cdpErrorCursor = page.getCdpErrors().length;
     cdpWarningCursor = page.getCdpWarnings().length;
     await syncProbeErrorCursor();
+    screenshots.push(...run1.screenshots);
 
     if (run1.errors.length > 0) {
       failureReasons.push(`${run1.runLabel}: ${run1.errors.length} browser error(s)`);
@@ -1356,8 +1358,11 @@ export async function runBaseCampCampaign(
     // =========================================================================
     // Drain post-F5 Base Camp errors and reset probe perf buffers right before embark so Base Camp
     // F5 reload + 4.5s harvest animation frames/LongTasks/errors NEVER pollute Run 2 telemetry.
+    // Arm markGameplayReady() BEFORE pressing [Enter] so live Base Camp -> Run 2 embark stalls
+    // and LongTasks are strictly budgeted under gameplay (never dumped into unbudgeted `boot`).
     await drainInterPhaseErrors();
     await resetPerfBuffers(page);
+    await markGameplayReady(page);
 
     const metaBeforeRun2 = postF5MetaRes.data;
     const expectedRun2Seed = deriveExpectedEmbarkSeed(
@@ -1467,7 +1472,6 @@ export async function runBaseCampCampaign(
     // Verify motion preset (non-mutating; ui-reduced persisted across reload via localStorage)
     const motion2 = await verifyMotionPreset(page, options.preset);
     await sleep(60);
-    await markGameplayReady(page);
 
     let midRunCheck: CampaignMidRunReloadCheck = {
       triggered: false,
@@ -1777,7 +1781,18 @@ export async function runBaseCampCampaign(
     const measuredHz = resolveCampaignMeasuredHz(run1, run2);
     const environment = attachMeasuredHzToEnvironment(options.environment, measuredHz);
     const completedRuns = [run1, run2].filter((r): r is PlaythroughSummary => r !== null);
-    const perfComparabilityNotes = validateCrossRunPerfComparability(completedRuns, label);
+    const perfComparabilityErrors = validateCrossRunPerfComparability(completedRuns, label);
+    for (const err of perfComparabilityErrors) {
+      if (!failureReasons.includes(err)) {
+        failureReasons.push(err);
+      }
+    }
+    const perfComparabilityNotes: string[] = [...perfComparabilityErrors];
+    if (options.screenshotsDir !== null) {
+      perfComparabilityNotes.push(
+        `${label}: screenshotsEnabled=true ${SHOTS_ON_NON_COMPARABLE_TAG} — use clean (no --screenshots) runs for canonical perf benchmarking`,
+      );
+    }
     return {
       ok: failureReasons.length === 0 && totalBrowserErrors === 0 && totalDesyncErrors === 0,
       environment,

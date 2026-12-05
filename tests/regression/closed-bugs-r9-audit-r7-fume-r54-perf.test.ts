@@ -10,6 +10,7 @@ import { mountEliteTrialModal } from '../../src/ui/eliteTrialModal';
 import { mountHud } from '../../src/ui/hud';
 import { projectRunStateToViewModel } from '../../src/ui/liveAdapter';
 import { mountSettlementOverlay } from '../../src/ui/settlementOverlay';
+import { SHOTS_ON_NON_COMPARABLE_TAG } from '../../tools/playtest/cdp';
 import {
   PASSIVE_PROBE_SCRIPT,
   type BattleEntryMetric,
@@ -25,6 +26,8 @@ import {
 } from '../../tools/playtest/playthrough';
 import {
   evaluateWalkBurstMetrics,
+  formatBattleEntryLine,
+  formatFramePacingLine,
   validateBattleEntries,
   validateWalkBurstPerf,
   type BattleEntryValidationTarget,
@@ -579,13 +582,22 @@ describe('Round 9 Regression Guards — Audit R7 (#1–#5: R54 Real-DOM Settleme
       });
       settlementOverlay = mountSettlementOverlay(mountedEnv.root as unknown as HTMLElement);
 
-      // Build a real 9-mode run with 2 active `corrode` relics (1 active synergy) + explored pending Elite Trial
-      const base9 = createShadowRun(42, 5);
-      const trial = (base9.dungeon.eliteTrials ?? [])[0];
+      // Build a real 11-mode run with 2 active `corrode` relics (1 active synergy) + explored pending Elite Trial
+      // Scan deterministic seeds 1..64 instead of hardcoding seed=42 so dungeon-gen RNG changes never flake.
+      let base9: RunState | null = null;
+      for (let seed = 1; seed <= 64; seed += 1) {
+        const cand = createShadowRun(seed, 5);
+        if ((cand.dungeon.eliteTrials ?? []).length > 0) {
+          base9 = cand;
+          break;
+        }
+      }
+      expect(base9).not.toBeNull();
+      const trial = (base9!.dungeon.eliteTrials ?? [])[0];
       expect(trial).toBeDefined();
-      const explored = [...base9.dungeon.explored];
-      const visible = [...base9.dungeon.visible];
-      const trialIdx = trial!.pos.y * base9.dungeon.width + trial!.pos.x;
+      const explored = [...base9!.dungeon.explored];
+      const visible = [...base9!.dungeon.visible];
+      const trialIdx = trial!.pos.y * base9!.dungeon.width + trial!.pos.x;
       explored[trialIdx] = true;
       visible[trialIdx] = true;
       const activeRelics = [
@@ -593,11 +605,11 @@ describe('Round 9 Regression Guards — Audit R7 (#1–#5: R54 Real-DOM Settleme
         { id: 'relic_shatter_net', active: true, charges: 0, maxCharges: null, triggeredCount: 0 },
       ];
       const exploreState: RunState = {
-        ...base9,
+        ...base9!,
         relics: activeRelics,
         pendingEliteTrialId: trial!.id,
         dungeon: {
-          ...base9.dungeon,
+          ...base9!.dungeon,
           explored,
           visible,
           playerPos: { ...trial!.pos },
@@ -1360,6 +1372,47 @@ describe('Round 9 Regression Guards — Audit R7 (#1–#5: R54 Real-DOM Settleme
     expect(mixedErrs.some((e) => e.includes('motion=both:') && e.includes('screenshotsEnabled'))).toBe(
       true,
     );
+    // Audit cea7679f #4 [P1]: mixed shots=ON vs shots=OFF MUST ALSO fail under motion=normal / multi-seed!
+    const normalMixedErrs = validateBattleEntries(
+      [
+        makeTarget('seed42-normal-run1', 'normal', true),
+        makeTarget('seed99-normal-run1', 'normal', false),
+      ],
+      'normal',
+      { requireCanonical60Hz: true },
+    );
+    expect(
+      normalMixedErrs.some((e) => e.includes('battleEntries:') && e.includes('screenshotsEnabled')),
+    ).toBe(true);
+
+    // Audit a7ef3e7f #7 [P2]: shots=ON runs stamp explicit SHOTS_ON_NON_COMPARABLE_TAG on rAF & battleEntry lines
+    expect(formatFramePacingLine(clean60HzPacing, false, true)).toContain(SHOTS_ON_NON_COMPARABLE_TAG);
+    expect(formatFramePacingLine(clean60HzPacing, false, false)).not.toContain(
+      SHOTS_ON_NON_COMPARABLE_TAG,
+    );
+    const shotEntryLine = formatBattleEntryLine({
+      battleEntries: [makeEntry(1120, 1080)],
+      battleEntryMaxFrameMs: 17.2,
+      battleEntryColdMaxFrameMs: 17.2,
+      battleEntrySteadyMaxFrameMs: 0,
+      battleEntryFramesOver33ms: 0,
+      battleEntryFramesOver50ms: 0,
+      framePacing: clean60HzPacing,
+      screenshotsEnabled: true,
+    });
+    expect(shotEntryLine).toContain(SHOTS_ON_NON_COMPARABLE_TAG);
+    expect(
+      formatBattleEntryLine({
+        battleEntries: [makeEntry(1120, 1080)],
+        battleEntryMaxFrameMs: 17.2,
+        battleEntryColdMaxFrameMs: 17.2,
+        battleEntrySteadyMaxFrameMs: 0,
+        battleEntryFramesOver33ms: 0,
+        battleEntryFramesOver50ms: 0,
+        framePacing: clean60HzPacing,
+        screenshotsEnabled: false,
+      }),
+    ).not.toContain(SHOTS_ON_NON_COMPARABLE_TAG);
 
     // Uniform shots=ON, uniform shots=OFF, and omitted (undefined) MUST all pass!
     expect(
