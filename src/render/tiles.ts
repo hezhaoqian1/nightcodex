@@ -166,13 +166,19 @@ type AnyCellLookup = ReadonlyMap<string, DungeonRenderCell> | PackedCellLookup;
 
 /** Reusable scratch list of currently visible walkable tiles flooded by 4F corrosive tide. */
 const SCRATCH_FLOODED_VISIBLE_CELLS: DungeonRenderCell[] = [];
+/** Reusable scratch list of mapped explored walkable tiles flooded by 4F corrosive tide. */
+const SCRATCH_FLOODED_EXPLORED_CELLS: DungeonRenderCell[] = [];
 /** Parallel reusable scratch bitmask of active doorway threshold sill edges per flooded visible tile. */
 const SCRATCH_FLOODED_DOORWAY_MASKS: number[] = [];
+/** Parallel reusable scratch bitmask of active doorway threshold sill edges per flooded explored tile. */
+const SCRATCH_FLOODED_EXPLORED_DOORWAY_MASKS: number[] = [];
 /** Reusable fallback cell lookup for degenerate non-grid views during 4F corrosive tide rendering. */
 const SCRATCH_CORRODE_CELL_LOOKUP = new Map<number | string, DungeonRenderCell>();
 const SCRATCH_CORRODE_CELL_LOOKUP_VIEW: PackedCellLookup = {
   packed: SCRATCH_CORRODE_CELL_LOOKUP,
 };
+/** Reusable last-wins coordinate dedup map for standalone drawCorrodeTideOverlay calls. */
+const SCRATCH_STANDALONE_TIDE_CELLS = new Map<number | string, DungeonRenderCell>();
 
 /** Precomputed unit vertices for an 8-sided chamfered antique-bronze hanging ritual lantern. */
 const PATROL_LANTERN_OCT_X: readonly number[] = Object.freeze(
@@ -3365,6 +3371,7 @@ interface StaticDungeonCache {
   readonly dirtyDrawCells: DungeonRenderCell[];
   readonly canvas: HTMLCanvasElement;
   readonly visibleWalkableCells: DungeonRenderCell[];
+  readonly exploredWalkableCells: DungeonRenderCell[];
   readonly visibleWallCells: DungeonRenderCell[];
   readonly activeLanternCells: DungeonRenderCell[];
   readonly animatedSealCells: DungeonRenderCell[];
@@ -3406,6 +3413,7 @@ export function disposeTileCaches(): void {
     }
     cachedStaticDungeon.dirtyDrawCells.length = 0;
     cachedStaticDungeon.visibleWalkableCells.length = 0;
+    cachedStaticDungeon.exploredWalkableCells.length = 0;
     cachedStaticDungeon.visibleWallCells.length = 0;
     cachedStaticDungeon.activeLanternCells.length = 0;
     cachedStaticDungeon.animatedSealCells.length = 0;
@@ -3415,8 +3423,11 @@ export function disposeTileCaches(): void {
   SCRATCH_VISIBLE_PATROL_LANTERNS.length = 0;
   SCRATCH_PATROL_LANTERN_POOL.length = 0;
   SCRATCH_FLOODED_VISIBLE_CELLS.length = 0;
+  SCRATCH_FLOODED_EXPLORED_CELLS.length = 0;
   SCRATCH_FLOODED_DOORWAY_MASKS.length = 0;
+  SCRATCH_FLOODED_EXPLORED_DOORWAY_MASKS.length = 0;
   SCRATCH_CORRODE_CELL_LOOKUP.clear();
+  SCRATCH_STANDALONE_TIDE_CELLS.clear();
 }
 
 function isKnownWallCell(neighbor: DungeonRenderCell | undefined): boolean {
@@ -4365,11 +4376,13 @@ function tryIncrementalStaticPatch(
   gridCells.fill(undefined);
 
   const visWalk = prevCache.visibleWalkableCells;
+  const expWalk = prevCache.exploredWalkableCells;
   const visWall = prevCache.visibleWallCells;
   const actLantern = prevCache.activeLanternCells;
   const animSeals = prevCache.animatedSealCells;
   const animSconces = prevCache.animatedLanternSconceCells;
   visWalk.length = 0;
+  expWalk.length = 0;
   visWall.length = 0;
   actLantern.length = 0;
   animSeals.length = 0;
@@ -4432,6 +4445,8 @@ function tryIncrementalStaticPatch(
         if (cell.hasLantern) {
           animSconces.push(cell);
         }
+      } else if (cell.fog === 'explored' && cell.walkable) {
+        expWalk.push(cell);
       }
     }
 
@@ -5052,11 +5067,15 @@ export function drawCorrodeTideOverlay(
       gridCells,
       cellLookup,
       allCells,
+      null,
     );
   } finally {
     SCRATCH_FLOODED_VISIBLE_CELLS.length = 0;
+    SCRATCH_FLOODED_EXPLORED_CELLS.length = 0;
     SCRATCH_FLOODED_DOORWAY_MASKS.length = 0;
+    SCRATCH_FLOODED_EXPLORED_DOORWAY_MASKS.length = 0;
     SCRATCH_CORRODE_CELL_LOOKUP.clear();
+    SCRATCH_STANDALONE_TIDE_CELLS.clear();
   }
 }
 
@@ -5074,9 +5093,13 @@ function drawCorrodeTideOverlayInternal(
   gridCells: readonly (DungeonRenderCell | undefined)[] | null,
   cellLookup: AnyCellLookup | null,
   allCells: readonly DungeonRenderCell[] | null,
+  exploredWalkableCells: readonly DungeonRenderCell[] | null,
 ): void {
   SCRATCH_FLOODED_VISIBLE_CELLS.length = 0;
+  SCRATCH_FLOODED_EXPLORED_CELLS.length = 0;
   SCRATCH_FLOODED_DOORWAY_MASKS.length = 0;
+  SCRATCH_FLOODED_EXPLORED_DOORWAY_MASKS.length = 0;
+  SCRATCH_STANDALONE_TIDE_CELLS.clear();
   if (corrodeTide === null || corrodeTide === undefined || typeof corrodeTide !== 'object') {
     return;
   }
@@ -5084,6 +5107,16 @@ function drawCorrodeTideOverlayInternal(
   if (phase !== 'calm' && phase !== 'warning' && phase !== 'surge') {
     return;
   }
+  const hasVisList =
+    visibleWalkableCells !== null &&
+    visibleWalkableCells !== undefined &&
+    typeof visibleWalkableCells.length === 'number';
+  const hasExpList =
+    exploredWalkableCells !== null &&
+    exploredWalkableCells !== undefined &&
+    typeof exploredWalkableCells.length === 'number';
+  const visLen = hasVisList ? visibleWalkableCells.length : 0;
+  const expLen = hasExpList ? exploredWalkableCells.length : 0;
   if (
     theme === null ||
     theme === undefined ||
@@ -5103,10 +5136,8 @@ function drawCorrodeTideOverlayInternal(
     !Number.isFinite(originY) ||
     !Number.isFinite(tileSize) ||
     tileSize <= 0 ||
-    visibleWalkableCells === null ||
-    visibleWalkableCells === undefined ||
-    typeof visibleWalkableCells.length !== 'number' ||
-    visibleWalkableCells.length === 0
+    (!hasVisList && !hasExpList) ||
+    (visLen === 0 && expLen === 0)
   ) {
     return;
   }
@@ -5137,43 +5168,130 @@ function drawCorrodeTideOverlayInternal(
   }
 
   try {
-    for (let i = 0; i < visibleWalkableCells.length; i += 1) {
-      const cell = visibleWalkableCells[i];
-      if (
-        cell !== undefined &&
-        cell !== null &&
-        typeof cell === 'object' &&
-        cell.walkable &&
-        cell.fog === 'visible' &&
-        Number.isInteger(cell.x) &&
-        Number.isInteger(cell.y) &&
-        cell.x >= 0 &&
-        cell.x < gridWidth &&
-        cell.y >= 0 &&
-        cell.y < gridHeight &&
-        mask[cell.y * gridWidth + cell.x] === true
-      ) {
-        SCRATCH_FLOODED_VISIBLE_CELLS.push(cell);
-        SCRATCH_FLOODED_DOORWAY_MASKS.push(
-          resolveCellDoorwayThresholdEdges(
-            cell,
-            gridCells,
-            gridWidth,
-            gridHeight,
-            effectiveLookup,
-            tileSize,
-          ),
-        );
+    if (exploredWalkableCells === null) {
+      // Standalone call: deduplicate coordinates last-wins so [visible, hidden] or [explored, hidden]
+      // never leak hidden tiles and duplicate explored/visible entries never double-paint.
+      if (hasVisList) {
+        for (let i = 0; i < visLen; i += 1) {
+          const cell = visibleWalkableCells[i];
+          if (
+            cell !== undefined &&
+            cell !== null &&
+            typeof cell === 'object' &&
+            Number.isInteger(cell.x) &&
+            Number.isInteger(cell.y) &&
+            cell.x >= 0 &&
+            cell.x < gridWidth &&
+            cell.y >= 0 &&
+            cell.y < gridHeight
+          ) {
+            SCRATCH_STANDALONE_TIDE_CELLS.set(packCellCoord(cell.x, cell.y), cell);
+          }
+        }
+        for (const cell of SCRATCH_STANDALONE_TIDE_CELLS.values()) {
+          if (cell.walkable && mask[cell.y * gridWidth + cell.x] === true) {
+            if (cell.fog === 'visible') {
+              SCRATCH_FLOODED_VISIBLE_CELLS.push(cell);
+              SCRATCH_FLOODED_DOORWAY_MASKS.push(
+                resolveCellDoorwayThresholdEdges(
+                  cell,
+                  gridCells,
+                  gridWidth,
+                  gridHeight,
+                  effectiveLookup,
+                  tileSize,
+                ),
+              );
+            } else if (cell.fog === 'explored') {
+              SCRATCH_FLOODED_EXPLORED_CELLS.push(cell);
+              SCRATCH_FLOODED_EXPLORED_DOORWAY_MASKS.push(
+                resolveCellDoorwayThresholdEdges(
+                  cell,
+                  gridCells,
+                  gridWidth,
+                  gridHeight,
+                  effectiveLookup,
+                  tileSize,
+                ),
+              );
+            }
+          }
+        }
+      }
+    } else {
+      if (hasVisList) {
+        for (let i = 0; i < visLen; i += 1) {
+          const cell = visibleWalkableCells[i];
+          if (
+            cell !== undefined &&
+            cell !== null &&
+            typeof cell === 'object' &&
+            cell.walkable &&
+            cell.fog === 'visible' &&
+            Number.isInteger(cell.x) &&
+            Number.isInteger(cell.y) &&
+            cell.x >= 0 &&
+            cell.x < gridWidth &&
+            cell.y >= 0 &&
+            cell.y < gridHeight &&
+            mask[cell.y * gridWidth + cell.x] === true
+          ) {
+            SCRATCH_FLOODED_VISIBLE_CELLS.push(cell);
+            SCRATCH_FLOODED_DOORWAY_MASKS.push(
+              resolveCellDoorwayThresholdEdges(
+                cell,
+                gridCells,
+                gridWidth,
+                gridHeight,
+                effectiveLookup,
+                tileSize,
+              ),
+            );
+          }
+        }
+      }
+      if (hasExpList) {
+        for (let i = 0; i < expLen; i += 1) {
+          const cell = exploredWalkableCells[i];
+          if (
+            cell !== undefined &&
+            cell !== null &&
+            typeof cell === 'object' &&
+            cell.walkable &&
+            cell.fog === 'explored' &&
+            Number.isInteger(cell.x) &&
+            Number.isInteger(cell.y) &&
+            cell.x >= 0 &&
+            cell.x < gridWidth &&
+            cell.y >= 0 &&
+            cell.y < gridHeight &&
+            mask[cell.y * gridWidth + cell.x] === true
+          ) {
+            SCRATCH_FLOODED_EXPLORED_CELLS.push(cell);
+            SCRATCH_FLOODED_EXPLORED_DOORWAY_MASKS.push(
+              resolveCellDoorwayThresholdEdges(
+                cell,
+                gridCells,
+                gridWidth,
+                gridHeight,
+                effectiveLookup,
+                tileSize,
+              ),
+            );
+          }
+        }
       }
     }
   } finally {
     if (populatedScratchLookup) {
       SCRATCH_CORRODE_CELL_LOOKUP.clear();
     }
+    SCRATCH_STANDALONE_TIDE_CELLS.clear();
   }
 
   const floodedCount = SCRATCH_FLOODED_VISIBLE_CELLS.length;
-  if (floodedCount === 0) {
+  const exploredFloodedCount = SCRATCH_FLOODED_EXPLORED_CELLS.length;
+  if (floodedCount === 0 && exploredFloodedCount === 0) {
     return;
   }
 
@@ -5190,22 +5308,23 @@ function drawCorrodeTideOverlayInternal(
       ctx.setLineDash(EMPTY_LINE_DASH);
     }
 
-    if (phase === 'calm') {
-      // Crisp outer corner L-ticks well outside dry grates (0.17/0.20), clearing >= 1.85:1 on both floorBase & floorWash.
-      // On doorway threshold mouth edges, inset strictly clear of the [0, 0.13*tileSize] / [0.87*tileSize, tileSize] sill band.
+    // Quiet, static recessed channel corner ticks on mapped 'explored' flooded tiles:
+    // permanent aqueduct layout remembered in fog-of-war (zero phase/timeSec animation,
+    // clearing ~2.5:1 on veiled 4F floorWash/floorBase while staying strictly dimmer than visible 'calm').
+    if (exploredFloodedCount > 0) {
       const inset = tileSize * 0.08;
       const tick = tileSize * 0.14;
-      const calmLw = Math.max(1.1, 1.35 * scale);
-      const sillInset = sillClearBase + calmLw * 0.5;
-      ctx.strokeStyle = withAlpha(p.accentMid, 0.62);
-      ctx.lineWidth = calmLw;
+      const exploredLw = Math.max(1.0, 1.28 * scale);
+      const sillInset = sillClearBase + exploredLw * 0.5;
+      ctx.strokeStyle = withAlpha(p.accentBright, 0.4);
+      ctx.lineWidth = exploredLw;
       ctx.lineCap = 'square';
       ctx.lineJoin = 'miter';
       ctx.beginPath();
-      for (let i = 0; i < floodedCount; i += 1) {
-        const cell = SCRATCH_FLOODED_VISIBLE_CELLS[i];
+      for (let i = 0; i < exploredFloodedCount; i += 1) {
+        const cell = SCRATCH_FLOODED_EXPLORED_CELLS[i];
         if (cell === undefined) continue;
-        const edgeMask = SCRATCH_FLOODED_DOORWAY_MASKS[i] ?? 0;
+        const edgeMask = SCRATCH_FLOODED_EXPLORED_DOORWAY_MASKS[i] ?? 0;
         const tx = originX + cell.x * tileSize;
         const ty = originY + cell.y * tileSize;
         const x0 = tx + ((edgeMask & DOORWAY_EDGE_WEST) !== 0 ? sillInset : inset);
@@ -5228,6 +5347,58 @@ function drawCorrodeTideOverlayInternal(
         ctx.lineTo(x1, y1 - tickY);
       }
       ctx.stroke();
+    }
+
+    if (floodedCount === 0) {
+      return;
+    }
+
+    if (phase === 'calm') {
+      // Crisp outer corner L-ticks well outside dry grates (0.17/0.20), clearing WCAG 1.4.11 >= 3.0:1 (Normal + P/D/T CVD)
+      // on both 4F floorBase & floorWash via accentBright @ 0.54 alpha.
+      // On doorway threshold mouth edges, inset strictly clear of the [0, 0.13*tileSize] / [0.87*tileSize, tileSize] sill band.
+      const inset = tileSize * 0.08;
+      const tick = tileSize * 0.14;
+      const calmLw = Math.max(1.1, 1.35 * scale);
+      const sillInset = sillClearBase + calmLw * 0.5;
+      ctx.save();
+      try {
+        ctx.globalAlpha = baseAlpha * 0.54;
+        ctx.strokeStyle = p.accentBright;
+        ctx.lineWidth = calmLw;
+        ctx.lineCap = 'square';
+        ctx.lineJoin = 'miter';
+        ctx.beginPath();
+        for (let i = 0; i < floodedCount; i += 1) {
+          const cell = SCRATCH_FLOODED_VISIBLE_CELLS[i];
+          if (cell === undefined) continue;
+          const edgeMask = SCRATCH_FLOODED_DOORWAY_MASKS[i] ?? 0;
+          const tx = originX + cell.x * tileSize;
+          const ty = originY + cell.y * tileSize;
+          const x0 = tx + ((edgeMask & DOORWAY_EDGE_WEST) !== 0 ? sillInset : inset);
+          const y0 = ty + ((edgeMask & DOORWAY_EDGE_NORTH) !== 0 ? sillInset : inset);
+          const x1 = tx + tileSize - ((edgeMask & DOORWAY_EDGE_EAST) !== 0 ? sillInset : inset);
+          const y1 = ty + tileSize - ((edgeMask & DOORWAY_EDGE_SOUTH) !== 0 ? sillInset : inset);
+          const tickX = edgeMask === 0 ? tick : Math.min(tick, Math.max(0, (x1 - x0) * 0.36));
+          const tickY = edgeMask === 0 ? tick : Math.min(tick, Math.max(0, (y1 - y0) * 0.36));
+          ctx.moveTo(x0, y0 + tickY);
+          ctx.lineTo(x0, y0);
+          ctx.lineTo(x0 + tickX, y0);
+          ctx.moveTo(x1 - tickX, y0);
+          ctx.lineTo(x1, y0);
+          ctx.lineTo(x1, y0 + tickY);
+          ctx.moveTo(x0, y1 - tickY);
+          ctx.lineTo(x0, y1);
+          ctx.lineTo(x0 + tickX, y1);
+          ctx.moveTo(x1 - tickX, y1);
+          ctx.lineTo(x1, y1);
+          ctx.lineTo(x1, y1 - tickY);
+        }
+        ctx.stroke();
+      } finally {
+        ctx.restore();
+      }
+      ctx.globalAlpha = baseAlpha;
     } else if (phase === 'warning') {
       const pulse = 0.5 + 0.5 * Math.sin(safeT * 5.2);
       const inset = tileSize * 0.08;
@@ -5267,10 +5438,11 @@ function drawCorrodeTideOverlayInternal(
       }
       ctx.globalAlpha = baseAlpha;
 
-      // Layer 2: Pulsing broken corner L-brackets ONLY (no solid perimeter box; peak 0.64 < 'surge' solid rim 0.82).
+      // Layer 2: Pulsing broken corner L-brackets ONLY (no solid perimeter box; trough 0.60 clears >= 3.7:1,
+      // peak 0.80 clears >= 5.2:1 while staying strictly < 'surge' solid rim 0.82).
       ctx.save();
       try {
-        ctx.globalAlpha = baseAlpha * (0.44 + 0.2 * pulse);
+        ctx.globalAlpha = baseAlpha * (0.6 + 0.2 * pulse);
         ctx.strokeStyle = p.accentBright;
         ctx.lineWidth = warnLw;
         ctx.lineCap = 'square';
@@ -5841,6 +6013,7 @@ function pushCellToRenderBuckets(
   lightCullMargin: number,
   onScreenCells: DungeonRenderCell[],
   visWalk: DungeonRenderCell[],
+  expWalk: DungeonRenderCell[],
   visWall: DungeonRenderCell[],
   actLantern: DungeonRenderCell[],
   animSeals: DungeonRenderCell[],
@@ -5867,6 +6040,8 @@ function pushCellToRenderBuckets(
       if (cell.hasLantern) {
         animSconces.push(cell);
       }
+    } else if (cell.fog === 'explored' && cell.walkable) {
+      expWalk.push(cell);
     }
   }
 
@@ -5965,6 +6140,7 @@ export function drawDungeonViewport(
   const playerCy = originY + (focusY + 0.5) * tileSize;
 
   let visibleWalkableCells: readonly DungeonRenderCell[];
+  let exploredWalkableCells: readonly DungeonRenderCell[];
   let visibleWallCells: readonly DungeonRenderCell[];
   let activeLanternCells: readonly DungeonRenderCell[];
   let animatedSealCells: readonly DungeonRenderCell[];
@@ -6013,6 +6189,7 @@ export function drawDungeonViewport(
     const dy = originY - cachedStaticDungeon.originY - cachedStaticDungeon.pad;
     ctx.drawImage(cachedStaticDungeon.canvas, dx, dy);
     visibleWalkableCells = cachedStaticDungeon.visibleWalkableCells;
+    exploredWalkableCells = cachedStaticDungeon.exploredWalkableCells;
     visibleWallCells = cachedStaticDungeon.visibleWallCells;
     activeLanternCells = cachedStaticDungeon.activeLanternCells;
     animatedSealCells = cachedStaticDungeon.animatedSealCells;
@@ -6143,6 +6320,7 @@ export function drawDungeonViewport(
         originY - patchedCache.originY - pad,
       );
       visibleWalkableCells = patchedCache.visibleWalkableCells;
+      exploredWalkableCells = patchedCache.exploredWalkableCells;
       visibleWallCells = patchedCache.visibleWallCells;
       activeLanternCells = patchedCache.activeLanternCells;
       animatedSealCells = patchedCache.animatedSealCells;
@@ -6204,11 +6382,13 @@ export function drawDungeonViewport(
         : reusableCellLookup ?? { packed: new Map<number | string, DungeonRenderCell>() };
       const onScreenCells: DungeonRenderCell[] = [];
       const visWalk = canReuseBuffers ? prevCache.visibleWalkableCells : [];
+      const expWalk = canReuseBuffers ? prevCache.exploredWalkableCells : [];
       const visWall = canReuseBuffers ? prevCache.visibleWallCells : [];
       const actLantern = canReuseBuffers ? prevCache.activeLanternCells : [];
       const animSeals = canReuseBuffers ? prevCache.animatedSealCells : [];
       const animSconces = canReuseBuffers ? prevCache.animatedLanternSconceCells : [];
       visWalk.length = 0;
+      expWalk.length = 0;
       visWall.length = 0;
       actLantern.length = 0;
       animSeals.length = 0;
@@ -6244,6 +6424,7 @@ export function drawDungeonViewport(
           if (!validGrid) {
             onScreenCells.length = 0;
             visWalk.length = 0;
+            expWalk.length = 0;
             visWall.length = 0;
             actLantern.length = 0;
             animSeals.length = 0;
@@ -6267,6 +6448,7 @@ export function drawDungeonViewport(
               lightCullMargin,
               onScreenCells,
               visWalk,
+              expWalk,
               visWall,
               actLantern,
               animSeals,
@@ -6290,6 +6472,7 @@ export function drawDungeonViewport(
             lightCullMargin,
             onScreenCells,
             visWalk,
+            expWalk,
             visWall,
             actLantern,
             animSeals,
@@ -6363,6 +6546,7 @@ export function drawDungeonViewport(
           dirtyDrawCells,
           canvas: staticCanvas,
           visibleWalkableCells: visWalk,
+          exploredWalkableCells: expWalk,
           visibleWallCells: visWall,
           activeLanternCells: actLantern,
           animatedSealCells: animSeals,
@@ -6373,6 +6557,7 @@ export function drawDungeonViewport(
       }
 
       visibleWalkableCells = visWalk;
+      exploredWalkableCells = expWalk;
       visibleWallCells = visWall;
       activeLanternCells = actLantern;
       animatedSealCells = animSeals;
@@ -6382,7 +6567,7 @@ export function drawDungeonViewport(
     }
   }
 
-  // Dynamic Pass 2a: 4F corrosive tide overlays on visible walkable flooded tiles
+  // Dynamic Pass 2a: 4F corrosive tide overlays on visible and mapped explored walkable flooded tiles
   // (rendered strictly after static cache blit and before ALL room seals, sconces, beacons, and entities).
   if (dungeon.corrodeTide !== undefined && dungeon.corrodeTide !== null) {
     try {
@@ -6400,6 +6585,7 @@ export function drawDungeonViewport(
         activeGridCells,
         activeCellLookup,
         activeGridCells === null && activeCellLookup === null ? cells : null,
+        exploredWalkableCells,
       );
       // Re-stamp non-animated room seals on flooded visible tiles strictly above the tide overlay
       // (animated 'exit'/'boss' seals render immediately next in Pass 2b).
@@ -6447,10 +6633,52 @@ export function drawDungeonViewport(
           ctx.restore();
         }
       }
+      // Re-stamp static dimmed room seals on flooded explored tiles strictly above the explored tide layer
+      // (matching drawDungeonTileInternal's static 0.78x alpha and timeSec=0 in fog-of-war).
+      let hasFloodedExploredSeal = false;
+      for (let i = 0; i < SCRATCH_FLOODED_EXPLORED_CELLS.length; i += 1) {
+        const cell = SCRATCH_FLOODED_EXPLORED_CELLS[i];
+        if (cell !== undefined && cell !== null && hasKnownRoomMarkerStyle(cell.marker)) {
+          hasFloodedExploredSeal = true;
+          break;
+        }
+      }
+      if (hasFloodedExploredSeal) {
+        ctx.save();
+        try {
+          ctx.lineCap = 'butt';
+          ctx.lineJoin = 'miter';
+          const baseAlpha =
+            typeof ctx.globalAlpha === 'number' && Number.isFinite(ctx.globalAlpha)
+              ? ctx.globalAlpha
+              : 1;
+          ctx.globalAlpha = baseAlpha * 0.78;
+          for (let i = 0; i < SCRATCH_FLOODED_EXPLORED_CELLS.length; i += 1) {
+            const cell = SCRATCH_FLOODED_EXPLORED_CELLS[i];
+            if (cell !== undefined && cell !== null && hasKnownRoomMarkerStyle(cell.marker)) {
+              const tx = originX + cell.x * tileSize;
+              const ty = originY + cell.y * tileSize;
+              SCRATCH_TILE_INPUT.floor = resolvedFloor;
+              SCRATCH_TILE_INPUT.gridX = cell.x;
+              SCRATCH_TILE_INPUT.gridY = cell.y;
+              SCRATCH_TILE_INPUT.walkable = cell.walkable;
+              SCRATCH_TILE_INPUT.fog = cell.fog;
+              SCRATCH_TILE_INPUT.marker = cell.marker;
+              SCRATCH_TILE_INPUT.hasLantern = cell.hasLantern;
+              drawFloorRoomSeal(ctx, SCRATCH_TILE_INPUT, tx, ty, tileSize, 0);
+            }
+          }
+        } finally {
+          ctx.restore();
+        }
+      }
     } finally {
       SCRATCH_FLOODED_VISIBLE_CELLS.length = 0;
+      SCRATCH_FLOODED_EXPLORED_CELLS.length = 0;
       SCRATCH_FLOODED_DOORWAY_MASKS.length = 0;
+      SCRATCH_FLOODED_EXPLORED_DOORWAY_MASKS.length = 0;
       SCRATCH_CORRODE_CELL_LOOKUP.clear();
+      SCRATCH_STANDALONE_TIDE_CELLS.clear();
     }
   }
 

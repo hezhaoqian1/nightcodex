@@ -19,6 +19,7 @@ import {
   EXPLORED_FLOOR_FOG_ALPHA,
   EXPLORED_WALL_FOG_ALPHA,
   disposeTileCaches,
+  drawCorrodeTideOverlay,
   drawDungeonTile,
   drawDungeonViewport,
   drawPlayerToken,
@@ -2128,7 +2129,7 @@ describe('Dynamic floor-rule visuals (4F corrodeTide, 3F patrolLanterns, 5F twil
     return Array.from(rgbaSet).sort();
   }
 
-  it('renders distinct 4F corrodeTide overlays across calm/warning/surge, emits zero tide ops on dry/wall/hidden/explored tiles, clamps surge ripples strictly inside tiles, avoids WITH_ALPHA_CACHE churn, and triggers zero static redraws', () => {
+  it('renders distinct 4F corrodeTide overlays across calm/warning/surge, renders static explored channels while emitting zero tide ops on dry/wall/hidden tiles, clamps surge ripples strictly inside tiles, avoids WITH_ALPHA_CACHE churn, and triggers zero static redraws', () => {
     const p4 = FLOOR_THEMES[4].palette;
     const width = 10;
     const height = 8;
@@ -2148,14 +2149,13 @@ describe('Dynamic floor-rule visuals (4F corrodeTide, 3F patrolLanterns, 5F twil
     expect(baselineRec.getSaveDepth()).toBe(0);
     expect(baselineRec.ctx.globalAlpha).toBe(1);
 
-    // 1. ZERO tide ops when floodedMask only sets wall (4,3), hidden walkable (1,1), explored walkable (2,6), or all dry.
-    const nonVisibleOrWallMask = new Array<boolean>(total).fill(false);
-    nonVisibleOrWallMask[3 * width + 4] = true; // visible wall
-    nonVisibleOrWallMask[1 * width + 1] = true; // hidden walkable
-    nonVisibleOrWallMask[6 * width + 2] = true; // explored walkable
+    // 1. ZERO tide ops when floodedMask only sets wall (4,3), hidden walkable (1,1), or all dry.
+    const hiddenOrWallMask = new Array<boolean>(total).fill(false);
+    hiddenOrWallMask[3 * width + 4] = true; // visible wall
+    hiddenOrWallMask[1 * width + 1] = true; // hidden walkable
     const allDryMask = new Array<boolean>(total).fill(false);
 
-    for (const mask of [allDryMask, nonVisibleOrWallMask]) {
+    for (const mask of [allDryMask, hiddenOrWallMask]) {
       for (const phase of ['calm', 'warning', 'surge'] as const) {
         const rec = createRecordingCtx();
         drawDungeonViewport(
@@ -2167,12 +2167,36 @@ describe('Dynamic floor-rule visuals (4F corrodeTide, 3F patrolLanterns, 5F twil
           { skipPlayerToken: true },
         );
         expect(rec.getSaveDepth()).toBe(0);
-        expect(rec.ops, `phase=${phase} must emit zero tide ops on dry/wall/hidden/explored`).toEqual(baselineRec.ops);
+        expect(rec.ops, `phase=${phase} must emit zero tide ops on dry/wall/hidden`).toEqual(baselineRec.ops);
       }
     }
 
-    // 2. Two visible walkable flooded tiles (3,3) and (5,3), PLUS flooded wall/hidden/explored tiles that must be ignored.
-    const mixedMask = [...nonVisibleOrWallMask];
+    // 1b. Explored walkable (2,6) renders quiet static corner ticks (accentBright@0.40) identically across calm/warning/surge.
+    const exploredAndBlockedMask = [...hiddenOrWallMask];
+    exploredAndBlockedMask[6 * width + 2] = true; // explored walkable
+    const exploredTideStyle = withAlpha(p4.accentBright, 0.4);
+    let refExploredOps: readonly RecordedOp[] | null = null;
+    for (const phase of ['calm', 'warning', 'surge'] as const) {
+      const rec = createRecordingCtx();
+      drawDungeonViewport(
+        rec.ctx,
+        buildCleanRuleView(4, { corrodeTide: { phase, floodedMask: exploredAndBlockedMask } }),
+        VIEWPORT.width,
+        VIEWPORT.height,
+        0.25,
+        { skipPlayerToken: true },
+      );
+      expect(rec.getSaveDepth()).toBe(0);
+      expect(rec.ops.some((o) => o.op === 'stroke' && o.style === exploredTideStyle)).toBe(true);
+      if (refExploredOps === null) {
+        refExploredOps = [...rec.ops];
+      } else {
+        expect(rec.ops, `explored channel must remain static across phase=${phase}`).toEqual(refExploredOps);
+      }
+    }
+
+    // 2. Two visible walkable flooded tiles (3,3) and (5,3), PLUS flooded explored (2,6), wall (4,3) & hidden (1,1).
+    const mixedMask = [...exploredAndBlockedMask];
     mixedMask[3 * width + 3] = true;
     mixedMask[3 * width + 5] = true;
 
@@ -2217,10 +2241,9 @@ describe('Dynamic floor-rule visuals (4F corrodeTide, 3F patrolLanterns, 5F twil
     ]);
     expect(phaseSigs.size).toBe(3);
 
-    // Calm: single batched stroke using accentMid@0.62 at outer inset (tileSize * 0.08, well clear of dry grates at 0.17/0.20)
-    // with exactly 8 corner-tick moveTos (4 corners * 2 visible tiles).
-    const calmStrokeStyle = withAlpha(p4.accentMid, 0.62);
-    const calmStrokeIdx = calmRec.ops.findIndex((o) => o.op === 'stroke' && o.style === calmStrokeStyle);
+    // Calm: single batched visible stroke using accentBright @ 0.54 alpha at outer inset (tileSize * 0.08, well clear of dry grates at 0.17/0.20)
+    // with exactly 8 corner-tick moveTos (4 corners * 2 visible tiles), plus quiet static explored stroke (4 moveTos).
+    const calmStrokeIdx = calmRec.ops.findIndex((o) => o.op === 'stroke' && o.style === p4.accentBright);
     expect(calmStrokeIdx).toBeGreaterThan(-1);
     let calmBeginIdx = calmStrokeIdx;
     while (calmBeginIdx > 0 && calmRec.ops[calmBeginIdx]!.op !== 'beginPath') {
@@ -2242,7 +2265,7 @@ describe('Dynamic floor-rule visuals (4F corrodeTide, 3F patrolLanterns, 5F twil
       ),
     ).toBe(true);
 
-    // Warning: lighter pulsing wash (accentMid, 0.07..0.12) + pulsing BROKEN corner L-brackets ONLY (accentBright, 0.44..0.64) —
+    // Warning: lighter pulsing wash (accentMid, 0.07..0.12) + pulsing BROKEN corner L-brackets ONLY (accentBright, 0.60..0.80) —
     // MUST NOT draw a full perimeter rect stroke!
     const warnFillOp = warnRec.ops.find((o) => o.op === 'fill' && o.style === p4.accentMid);
     const warnStrokeIdx = warnRec.ops.findIndex((o) => o.op === 'stroke' && o.style === p4.accentBright);
@@ -2251,8 +2274,8 @@ describe('Dynamic floor-rule visuals (4F corrodeTide, 3F patrolLanterns, 5F twil
     const warnStrokeOp = warnRec.ops[warnStrokeIdx]!;
     expect(warnFillOp!.alpha).toBeGreaterThanOrEqual(0.07 - 1e-6);
     expect(warnFillOp!.alpha).toBeLessThanOrEqual(0.12 + 1e-6);
-    expect(warnStrokeOp.alpha).toBeGreaterThanOrEqual(0.44 - 1e-6);
-    expect(warnStrokeOp.alpha).toBeLessThanOrEqual(0.64 + 1e-6);
+    expect(warnStrokeOp.alpha).toBeGreaterThanOrEqual(0.6 - 1e-6);
+    expect(warnStrokeOp.alpha).toBeLessThanOrEqual(0.8 + 1e-6);
     let warnBeginIdx = warnStrokeIdx;
     while (warnBeginIdx > 0 && warnRec.ops[warnBeginIdx]!.op !== 'beginPath') {
       warnBeginIdx -= 1;
@@ -2489,7 +2512,7 @@ describe('Dynamic floor-rule visuals (4F corrodeTide, 3F patrolLanterns, 5F twil
     const surgeRippleTrough = surgeTroughRec.ops.find((o) => o.op === 'stroke' && o.style === p4.accentBright)!;
     const surgeRipplePeak = surgePeakRec.ops.find((o) => o.op === 'stroke' && o.style === p4.accentBright)!;
 
-    const calmRenderedAlpha = parseRgbaAlpha(calmTickOp.style);
+    const calmRenderedAlpha = calmTickOp.alpha!;
     const warningTroughFillAlpha = warnFillTrough.alpha!;
     const warningPeakFillAlpha = warnFillPeak.alpha!;
     const warningTroughRimAlpha = warnRimTrough.alpha!;
@@ -2497,11 +2520,11 @@ describe('Dynamic floor-rule visuals (4F corrodeTide, 3F patrolLanterns, 5F twil
     const surgeFillAlpha = parseRgbaAlpha(surgeFillOp.style);
     const surgeSolidRimAlpha = parseRgbaAlpha(surgeRimOp.style);
 
-    expect(calmRenderedAlpha).toBeCloseTo(0.62, 3);
+    expect(calmRenderedAlpha).toBeCloseTo(0.54, 4);
     expect(warningTroughFillAlpha).toBeCloseTo(0.07, 4);
     expect(warningPeakFillAlpha).toBeCloseTo(0.12, 4);
-    expect(warningTroughRimAlpha).toBeCloseTo(0.44, 4);
-    expect(warningPeakRimAlpha).toBeCloseTo(0.64, 4);
+    expect(warningTroughRimAlpha).toBeCloseTo(0.6, 4);
+    expect(warningPeakRimAlpha).toBeCloseTo(0.8, 4);
     expect(surgeFillAlpha).toBeCloseTo(0.2, 3);
     expect(surgeSolidRimAlpha).toBeCloseTo(0.82, 3);
     expect(surgeRippleTrough.alpha).toBeCloseTo(0.4, 4);
@@ -2529,10 +2552,10 @@ describe('Dynamic floor-rule visuals (4F corrodeTide, 3F patrolLanterns, 5F twil
       ['floorBase', p4.floorBase],
       ['floorWash', p4.floorWash],
     ] as const) {
-      // 'calm' outer ticks (accentMid@0.62) must clear >= 1.85:1 over both 4F floorBase & floorWash.
-      const calmComp = blendHex(p4.accentMid, groundHex, calmRenderedAlpha);
+      // 'calm' outer ticks (accentBright@0.54) must clear WCAG 1.4.11 >= 3.0:1 over both 4F floorBase & floorWash.
+      const calmComp = blendHex(p4.accentBright, groundHex, calmRenderedAlpha);
       const calmCr = lumContrastRatio(rgbLuminance(calmComp.r, calmComp.g, calmComp.b), relativeLuminance(groundHex));
-      expect(calmCr, `4F calm ticks over ${groundName} CR=${calmCr.toFixed(2)}:1`).toBeGreaterThanOrEqual(1.85);
+      expect(calmCr, `4F calm ticks over ${groundName} CR=${calmCr.toFixed(2)}:1`).toBeGreaterThanOrEqual(3.0);
 
       // Strict monotonic fill escalation: L(surgeFill) > L(warningPeakFill) and L(warningPeakFill) <= 0.0255.
       const warnPeakComp = blendHex(p4.accentMid, groundHex, warningPeakFillAlpha);
@@ -3343,7 +3366,7 @@ describe('Dynamic floor-rule visuals (4F corrodeTide, 3F patrolLanterns, 5F twil
     };
 
     const tideStylesByPhase: Readonly<Record<'calm' | 'warning' | 'surge', readonly string[]>> = {
-      calm: [withAlpha(p4.accentMid, 0.62)],
+      calm: [p4.accentBright],
       warning: [p4.accentMid, p4.accentBright],
       surge: [withAlpha(p4.accentMid, 0.2), withAlpha(p4.accentBright, 0.82), p4.accentBright],
     };
@@ -21826,6 +21849,877 @@ describe('Audit 8e27de04 Defect #5 [P1]: wall coping contrast, south facade sepa
             compCvd,
             `${floor}F wallTrimStrong@${copingAlpha} over wallCap [${modeName}] = ${compCvd.toFixed(3)}:1 must clear >= 2.8:1`,
           ).toBeGreaterThanOrEqual(2.8);
+        }
+      }
+    }
+  });
+});
+
+// =============================================================================
+// [Audit 393795a1 Finding #4 P1]: 4F Corrode Tide Explored-Fog Visibility
+// & Visible Calm/Warning WCAG 1.4.11 >= 3.0:1 Contrast (Normal + Machado CVD)
+// =============================================================================
+
+describe('[Audit 393795a1 Finding #4 P1] 4F Corrode Tide explored-fog visibility & calm/warning WCAG 1.4.11 contrast', () => {
+  function parseRenderedStrokeColor(
+    style: string | undefined,
+    opAlpha: number | undefined,
+  ): { readonly r: number; readonly g: number; readonly b: number; readonly effectiveAlpha: number } {
+    const aMult = opAlpha ?? 1;
+    const rgbaMatch = /^rgba\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*,\s*([0-9.]+)\s*\)$/.exec(style ?? '');
+    if (rgbaMatch !== null) {
+      return {
+        r: Number(rgbaMatch[1]),
+        g: Number(rgbaMatch[2]),
+        b: Number(rgbaMatch[3]),
+        effectiveAlpha: Number(rgbaMatch[4]) * aMult,
+      };
+    }
+    const hexMatch = /^#[0-9A-Fa-f]{6}$/.exec(style ?? '');
+    expect(hexMatch, `expected rgba(...) or #RRGGBB stroke style, got ${String(style)}`).not.toBeNull();
+    const rgb = hexToRgb(style ?? '#000000');
+    return { r: rgb.r, g: rgb.g, b: rgb.b, effectiveAlpha: aMult };
+  }
+
+  function blendRgbOverRgb(
+    fg: { readonly r: number; readonly g: number; readonly b: number },
+    bg: { readonly r: number; readonly g: number; readonly b: number },
+    alpha: number,
+  ): { readonly r: number; readonly g: number; readonly b: number } {
+    return {
+      r: fg.r * alpha + bg.r * (1 - alpha),
+      g: fg.g * alpha + bg.g * (1 - alpha),
+      b: fg.b * alpha + bg.b * (1 - alpha),
+    };
+  }
+
+  function buildAudit4FTideView(opts: {
+    readonly corrodeTide?: CorrodeTideRenderState;
+    readonly exploredSealAt26?: RoomMarker;
+    readonly irregularGrid?: boolean;
+    readonly allExplored?: boolean;
+  }): DungeonRenderView {
+    const width = 10;
+    const height = 8;
+    const cells: DungeonRenderCell[] = [];
+    for (let y = 0; y < height; y += 1) {
+      for (let x = 0; x < width; x += 1) {
+        const isWall =
+          x === 0 || y === 0 || x === width - 1 || y === height - 1 || (x === 4 && y === 3);
+        let fog: FogState = opts.allExplored === true ? 'explored' : 'visible';
+        if (x === 1 && y === 1) {
+          fog = 'hidden';
+        } else if (x === 2 && y === 6) {
+          fog = 'explored';
+        }
+        cells.push({
+          x,
+          y,
+          walkable: !isWall,
+          fog,
+          marker: x === 2 && y === 6 && opts.exploredSealAt26 !== undefined ? opts.exploredSealAt26 : 'none',
+          hasLantern: false,
+        });
+      }
+    }
+    if (opts.irregularGrid === true) {
+      cells.push({
+        x: -1,
+        y: -1,
+        walkable: false,
+        fog: 'hidden',
+        marker: 'none',
+        hasLantern: false,
+      });
+    }
+    return {
+      floor: 4,
+      width,
+      height,
+      playerX: Number.NaN,
+      playerY: Number.NaN,
+      cells,
+      ...(opts.corrodeTide !== undefined ? { corrodeTide: opts.corrodeTide } : {}),
+    };
+  }
+
+  it('renders quiet, static explored 4F flood-channel corner ticks across calm/warning/surge and timeSec with zero hidden-fog leakage and preserved room-seal Z-order', () => {
+    const p4 = FLOOR_THEMES[4].palette;
+    const width = 10;
+    const height = 8;
+    const total = width * height;
+    const tileSize = Math.max(
+      48,
+      Math.min(64, Math.floor(Math.min((VIEWPORT.width * 0.72) / width, (VIEWPORT.height * 0.76) / height))),
+    );
+    const originX = Math.round(VIEWPORT.width * 0.5 - ((width - 1) * 0.5 + 0.5) * tileSize);
+    const originY = Math.round(VIEWPORT.height * 0.5 - ((height - 1) * 0.5 + 0.5) * tileSize);
+
+    // Mask A: ONLY explored walkable (2,6) flooded.
+    const exploredOnlyMask = new Array<boolean>(total).fill(false);
+    exploredOnlyMask[6 * width + 2] = true;
+
+    // Mask B: explored walkable (2,6) + hidden walkable (1,1) + visible wall (4,3).
+    // Hidden walkable & wall MUST emit ZERO additional ops!
+    const exploredPlusHiddenWallMask = [...exploredOnlyMask];
+    exploredPlusHiddenWallMask[1 * width + 1] = true;
+    exploredPlusHiddenWallMask[3 * width + 4] = true;
+
+    // Mask C: ONLY hidden walkable (1,1) + visible wall (4,3) -> ZERO tide ops!
+    const hiddenAndWallOnlyMask = new Array<boolean>(total).fill(false);
+    hiddenAndWallOnlyMask[1 * width + 1] = true;
+    hiddenAndWallOnlyMask[3 * width + 4] = true;
+
+    for (const irregularGrid of [false, true] as const) {
+      const baseRec = createRecordingCtx();
+      drawDungeonViewport(
+        baseRec.ctx,
+        buildAudit4FTideView({ irregularGrid }),
+        VIEWPORT.width,
+        VIEWPORT.height,
+        0.0,
+        { skipPlayerToken: true },
+      );
+      expect(baseRec.getSaveDepth()).toBe(0);
+
+      // 1. Hidden walkable + visible wall emit ZERO tide ops across all phases.
+      for (const phase of ['calm', 'warning', 'surge'] as const) {
+        const hiddenRec = createRecordingCtx();
+        drawDungeonViewport(
+          hiddenRec.ctx,
+          buildAudit4FTideView({ irregularGrid, corrodeTide: { phase, floodedMask: hiddenAndWallOnlyMask } }),
+          VIEWPORT.width,
+          VIEWPORT.height,
+          0.4,
+          { skipPlayerToken: true },
+        );
+        expect(hiddenRec.getSaveDepth()).toBe(0);
+        expect(hiddenRec.ops, `irregular=${irregularGrid} phase=${phase} hidden+wall must emit 0 tide ops`).toEqual(
+          baseRec.ops,
+        );
+      }
+
+      // 2. Explored flooded tile (2,6) MUST emit quiet, STATIC corner ticks identical across ALL phases and timeSec!
+      let canonicalExploredOps: readonly RecordedOp[] | null = null;
+      for (const phase of ['calm', 'warning', 'surge'] as const) {
+        for (const sampleT of [0.0, 0.4, 0.9] as const) {
+          const expRec = createRecordingCtx();
+          drawDungeonViewport(
+            expRec.ctx,
+            buildAudit4FTideView({ irregularGrid, corrodeTide: { phase, floodedMask: exploredOnlyMask } }),
+            VIEWPORT.width,
+            VIEWPORT.height,
+            sampleT,
+            { skipPlayerToken: true },
+          );
+          expect(expRec.getSaveDepth()).toBe(0);
+          expect(expRec.ctx.globalAlpha).toBe(1);
+          expect(
+            expRec.ops.length,
+            `irregular=${irregularGrid} phase=${phase} t=${sampleT} explored flooded tile must emit tide ops`,
+          ).toBeGreaterThan(baseRec.ops.length);
+
+          if (canonicalExploredOps === null) {
+            canonicalExploredOps = [...expRec.ops];
+          } else {
+            expect(
+              expRec.ops,
+              `irregular=${irregularGrid} phase=${phase} t=${sampleT} explored tide must be 100% static (zero animation/phase drift)`,
+            ).toEqual(canonicalExploredOps);
+          }
+
+          // Adding hidden walkable (1,1) + wall (4,3) to mask MUST be bit-identical (zero hidden-fog leakage!).
+          const plusHiddenRec = createRecordingCtx();
+          drawDungeonViewport(
+            plusHiddenRec.ctx,
+            buildAudit4FTideView({
+              irregularGrid,
+              corrodeTide: { phase, floodedMask: exploredPlusHiddenWallMask },
+            }),
+            VIEWPORT.width,
+            VIEWPORT.height,
+            sampleT,
+            { skipPlayerToken: true },
+          );
+          expect(
+            plusHiddenRec.ops,
+            `irregular=${irregularGrid} phase=${phase} hidden+wall must leak 0 ops alongside explored tide`,
+          ).toEqual(expRec.ops);
+        }
+      }
+
+      // 3. Even when ALL walkable tiles are explored (visibleWalkableCells.length === 0), explored tide MUST still draw!
+      const allExpBaseRec = createRecordingCtx();
+      drawDungeonViewport(
+        allExpBaseRec.ctx,
+        buildAudit4FTideView({ irregularGrid, allExplored: true }),
+        VIEWPORT.width,
+        VIEWPORT.height,
+        0.2,
+        { skipPlayerToken: true },
+      );
+      const allExpFloodRec = createRecordingCtx();
+      drawDungeonViewport(
+        allExpFloodRec.ctx,
+        buildAudit4FTideView({
+          irregularGrid,
+          allExplored: true,
+          corrodeTide: { phase: 'surge', floodedMask: exploredOnlyMask },
+        }),
+        VIEWPORT.width,
+        VIEWPORT.height,
+        0.2,
+        { skipPlayerToken: true },
+      );
+      expect(allExpFloodRec.getSaveDepth()).toBe(0);
+      expect(
+        allExpFloodRec.ops.length,
+        `irregular=${irregularGrid} explored tide must render even when visibleWalkableCells is empty`,
+      ).toBeGreaterThan(allExpBaseRec.ops.length);
+    }
+
+    // 4. Standalone drawCorrodeTideOverlay: verify bounded geometry, static across phases/timeSec, zero hidden leakage, and >= 2.0:1 contrast on explored floorWash.
+    const standaloneView = buildAudit4FTideView({
+      corrodeTide: { phase: 'surge', floodedMask: exploredPlusHiddenWallMask },
+    });
+    const standaloneRecs: RecordingCtxHandle[] = [];
+    for (const phase of ['calm', 'warning', 'surge'] as const) {
+      for (const sampleT of [0.0, 0.4, 0.9] as const) {
+        const rec = createRecordingCtx();
+        drawCorrodeTideOverlay(
+          rec.ctx,
+          { phase, floodedMask: exploredPlusHiddenWallMask },
+          width,
+          height,
+          standaloneView.cells,
+          originX,
+          originY,
+          tileSize,
+          FLOOR_THEMES[4],
+          sampleT,
+          standaloneView.cells,
+          null,
+        );
+        expect(rec.getSaveDepth()).toBe(0);
+        standaloneRecs.push(rec);
+      }
+    }
+    const firstStandalone = standaloneRecs[0]!;
+    expect(firstStandalone.ops.length, 'standalone drawCorrodeTideOverlay must emit ops for explored tile').toBeGreaterThan(0);
+    for (let i = 1; i < standaloneRecs.length; i += 1) {
+      expect(standaloneRecs[i]!.ops, 'standalone explored tide must be static across phases & timeSec').toEqual(
+        firstStandalone.ops,
+      );
+    }
+
+    // Verify geometry strictly bounded inside explored tile (2,6) with 4 corner L-ticks (4 moveTo, 0 rect).
+    const expStrokeIdx = firstStandalone.ops.findIndex((o) => o.op === 'stroke');
+    expect(expStrokeIdx).toBeGreaterThan(-1);
+    const expStrokeOp = firstStandalone.ops[expStrokeIdx]!;
+    const expPathOps = firstStandalone.ops.slice(0, expStrokeIdx);
+    expect(expPathOps.filter((o) => o.op === 'moveTo')).toHaveLength(4);
+    expect(expPathOps.some((o) => o.op === 'rect')).toBe(false);
+    const tile26X0 = originX + 2 * tileSize;
+    const tile26Y0 = originY + 6 * tileSize;
+    for (const op of expPathOps) {
+      if (op.op !== 'moveTo' && op.op !== 'lineTo') continue;
+      const m = /^(?:moveTo|lineTo)\((-?\d+\.\d),(-?\d+\.\d)\)$/.exec(op.geometry);
+      expect(m, `unexpected explored tide geometry ${op.geometry}`).not.toBeNull();
+      const px = Number(m![1]);
+      const py = Number(m![2]);
+      expect(px).toBeGreaterThanOrEqual(tile26X0);
+      expect(px).toBeLessThanOrEqual(tile26X0 + tileSize);
+      expect(py).toBeGreaterThanOrEqual(tile26Y0);
+      expect(py).toBeLessThanOrEqual(tile26Y0 + tileSize);
+    }
+
+    // Verify explored contrast >= 2.0:1 over 50%-abyssBg-veiled floorWash & floorBase across Normal + P/D/T.
+    const expColor = parseRenderedStrokeColor(expStrokeOp.style, expStrokeOp.alpha);
+    const cvdModes = [
+      ['Protanopia', MACHADO_PROTAN],
+      ['Deuteranopia', MACHADO_DEUTAN],
+      ['Tritanopia', MACHADO_TRITAN],
+    ] as const;
+    for (const [groundName, groundHex] of [
+      ['floorWash', p4.floorWash],
+      ['floorBase', p4.floorBase],
+    ] as const) {
+      const veiledGround = blendHex(p4.abyssBg, groundHex, EXPLORED_FLOOR_FOG_ALPHA);
+      const comp = blendRgbOverRgb(expColor, veiledGround, expColor.effectiveAlpha);
+      const normalCr = lumContrastRatio(
+        rgbLuminance(comp.r, comp.g, comp.b),
+        rgbLuminance(veiledGround.r, veiledGround.g, veiledGround.b),
+      );
+      expect(
+        normalCr,
+        `4F explored tide over veiled ${groundName} Normal CR=${normalCr.toFixed(2)}:1 must clear >= 2.0:1`,
+      ).toBeGreaterThanOrEqual(2.0);
+      for (const [modeName, matrix] of cvdModes) {
+        const cvdCr = lumContrastRatio(
+          simulatedLuminanceRgb(comp.r, comp.g, comp.b, matrix),
+          simulatedLuminanceRgb(veiledGround.r, veiledGround.g, veiledGround.b, matrix),
+        );
+        expect(
+          cvdCr,
+          `4F explored tide over veiled ${groundName} [${modeName}] CR=${cvdCr.toFixed(2)}:1 must clear >= 2.0:1`,
+        ).toBeGreaterThanOrEqual(2.0);
+      }
+    }
+
+    // 5. Explored flooded tile with a static room seal ('sanctuary') re-stamps strictly ABOVE the explored tide stroke
+    //    and remains static across timeSec (zero animation in fog!).
+    activeDom = installSpyDom();
+    const expSealRecA = createRecordingCtx();
+    drawDungeonViewport(
+      expSealRecA.ctx,
+      buildAudit4FTideView({
+        exploredSealAt26: 'sanctuary',
+        corrodeTide: { phase: 'surge', floodedMask: exploredOnlyMask },
+      }),
+      VIEWPORT.width,
+      VIEWPORT.height,
+      0.0,
+      { skipPlayerToken: true },
+    );
+    const expSealRecB = createRecordingCtx();
+    drawDungeonViewport(
+      expSealRecB.ctx,
+      buildAudit4FTideView({
+        exploredSealAt26: 'sanctuary',
+        corrodeTide: { phase: 'surge', floodedMask: exploredOnlyMask },
+      }),
+      VIEWPORT.width,
+      VIEWPORT.height,
+      0.9,
+      { skipPlayerToken: true },
+    );
+    expect(expSealRecA.getSaveDepth()).toBe(0);
+    expect(expSealRecB.ops).toEqual(expSealRecA.ops);
+    const exploredTideStrokeIdx = expSealRecA.ops.findIndex(
+      (o) => o.op === 'stroke' && o.style === expStrokeOp.style,
+    );
+    const sanctuaryRingStyle = withAlpha(PALETTE.jadeBright, 0.48);
+    const sanctuaryRingIdx = expSealRecA.ops.findIndex(
+      (o) => o.op === 'stroke' && o.style === sanctuaryRingStyle,
+    );
+    expect(exploredTideStrokeIdx, 'explored tide stroke must be emitted on main canvas').toBeGreaterThan(-1);
+    expect(
+      sanctuaryRingIdx,
+      'explored room seal on flooded tile must re-stamp strictly AFTER explored tide stroke',
+    ).toBeGreaterThan(exploredTideStrokeIdx);
+    expect(expSealRecA.ops[sanctuaryRingIdx]!.alpha).toBeCloseTo(0.78, 4);
+  });
+
+  it('clears WCAG 1.4.11 >= 3.0:1 for visible 4F calm ticks and >= 3.2:1 for warning trough brackets across Normal + Machado P/D/T CVD while preserving strict monotonic escalation and grate rivet clearance', () => {
+    const p4 = FLOOR_THEMES[4].palette;
+    const width = 10;
+    const height = 8;
+    const total = width * height;
+
+    // Mixed mask: 1 visible walkable (3,3) + 1 explored walkable (2,6)
+    const mask = new Array<boolean>(total).fill(false);
+    mask[3 * width + 3] = true;
+    mask[6 * width + 2] = true;
+
+    const calmRec = createRecordingCtx();
+    const warnTroughRec = createRecordingCtx();
+    const warnPeakRec = createRecordingCtx();
+    const surgeRec = createRecordingCtx();
+    const expOnlyMask = new Array<boolean>(total).fill(false);
+    expOnlyMask[6 * width + 2] = true;
+    const expOnlyRec = createRecordingCtx();
+
+    drawDungeonViewport(
+      expOnlyRec.ctx,
+      buildAudit4FTideView({ corrodeTide: { phase: 'calm', floodedMask: expOnlyMask } }),
+      VIEWPORT.width,
+      VIEWPORT.height,
+      0.25,
+      { skipPlayerToken: true },
+    );
+    drawDungeonViewport(
+      calmRec.ctx,
+      buildAudit4FTideView({ corrodeTide: { phase: 'calm', floodedMask: mask } }),
+      VIEWPORT.width,
+      VIEWPORT.height,
+      0.25,
+      { skipPlayerToken: true },
+    );
+    drawDungeonViewport(
+      warnTroughRec.ctx,
+      buildAudit4FTideView({ corrodeTide: { phase: 'warning', floodedMask: mask } }),
+      VIEWPORT.width,
+      VIEWPORT.height,
+      (3 * Math.PI) / (2 * 5.2),
+      { skipPlayerToken: true },
+    );
+    drawDungeonViewport(
+      warnPeakRec.ctx,
+      buildAudit4FTideView({ corrodeTide: { phase: 'warning', floodedMask: mask } }),
+      VIEWPORT.width,
+      VIEWPORT.height,
+      Math.PI / (2 * 5.2),
+      { skipPlayerToken: true },
+    );
+    drawDungeonViewport(
+      surgeRec.ctx,
+      buildAudit4FTideView({ corrodeTide: { phase: 'surge', floodedMask: mask } }),
+      VIEWPORT.width,
+      VIEWPORT.height,
+      0.25,
+      { skipPlayerToken: true },
+    );
+
+    const baseRec = createRecordingCtx();
+    drawDungeonViewport(
+      baseRec.ctx,
+      buildAudit4FTideView({}),
+      VIEWPORT.width,
+      VIEWPORT.height,
+      0.25,
+      { skipPlayerToken: true },
+    );
+
+    const extractDeltaStrokes = (rec: RecordingCtxHandle): readonly RecordedOp[] => {
+      const baseCounts = new Map<string, number>();
+      for (const o of baseRec.ops) {
+        const k = `${o.op}|${o.style ?? ''}|${(o.alpha ?? 1).toFixed(4)}|${o.geometry}`;
+        baseCounts.set(k, (baseCounts.get(k) ?? 0) + 1);
+      }
+      const out: RecordedOp[] = [];
+      for (const o of rec.ops) {
+        const k = `${o.op}|${o.style ?? ''}|${(o.alpha ?? 1).toFixed(4)}|${o.geometry}`;
+        const n = baseCounts.get(k) ?? 0;
+        if (n > 0) {
+          baseCounts.set(k, n - 1);
+        } else if (o.op === 'stroke') {
+          out.push(o);
+        }
+      }
+      return out;
+    };
+
+    const visOnlyMask = new Array<boolean>(total).fill(false);
+    visOnlyMask[3 * width + 3] = true;
+    const visCalmRec = createRecordingCtx();
+    drawDungeonViewport(
+      visCalmRec.ctx,
+      buildAudit4FTideView({ corrodeTide: { phase: 'calm', floodedMask: visOnlyMask } }),
+      VIEWPORT.width,
+      VIEWPORT.height,
+      0.25,
+      { skipPlayerToken: true },
+    );
+    const visCalmStrokes = extractDeltaStrokes(visCalmRec);
+    expect(visCalmStrokes.length, 'visible calm flooded tile must emit 1 stroke op').toBe(1);
+    const calmStroke = visCalmStrokes[0]!;
+
+    const warnTroughFill = warnTroughRec.ops.find((o) => o.op === 'fill' && o.style === p4.accentMid);
+    const warnTroughStroke = warnTroughRec.ops.find((o) => o.op === 'stroke' && o.style === p4.accentBright);
+    const warnPeakFill = warnPeakRec.ops.find((o) => o.op === 'fill' && o.style === p4.accentMid);
+    const warnPeakStroke = warnPeakRec.ops.find((o) => o.op === 'stroke' && o.style === p4.accentBright);
+    const surgeRimStroke = surgeRec.ops.find(
+      (o) => o.op === 'stroke' && o.style === withAlpha(p4.accentBright, 0.82),
+    );
+    expect(warnTroughFill).toBeDefined();
+    expect(warnTroughStroke).toBeDefined();
+    expect(warnPeakFill).toBeDefined();
+    expect(warnPeakStroke).toBeDefined();
+    expect(surgeRimStroke).toBeDefined();
+
+    const calmColor = parseRenderedStrokeColor(calmStroke.style, calmStroke.alpha);
+    const warnTroughColor = parseRenderedStrokeColor(warnTroughStroke!.style, warnTroughStroke!.alpha);
+    const warnPeakColor = parseRenderedStrokeColor(warnPeakStroke!.style, warnPeakStroke!.alpha);
+    const surgeRimColor = parseRenderedStrokeColor(surgeRimStroke!.style, surgeRimStroke!.alpha);
+
+    const cvdModes = [
+      ['Protanopia', MACHADO_PROTAN],
+      ['Deuteranopia', MACHADO_DEUTAN],
+      ['Tritanopia', MACHADO_TRITAN],
+    ] as const;
+
+    for (const [groundName, groundHex] of [
+      ['floorWash', p4.floorWash],
+      ['floorBase', p4.floorBase],
+    ] as const) {
+      const groundRgb = hexToRgb(groundHex);
+      const warnTroughBg = blendHex(p4.accentMid, groundHex, warnTroughFill!.alpha ?? 0.07);
+      const warnPeakBg = blendHex(p4.accentMid, groundHex, warnPeakFill!.alpha ?? 0.12);
+
+      const calmComp = blendRgbOverRgb(calmColor, groundRgb, calmColor.effectiveAlpha);
+      const warnTroughOverWash = blendRgbOverRgb(warnTroughColor, warnTroughBg, warnTroughColor.effectiveAlpha);
+      const warnTroughOverGround = blendRgbOverRgb(warnTroughColor, groundRgb, warnTroughColor.effectiveAlpha);
+      const warnPeakOverWash = blendRgbOverRgb(warnPeakColor, warnPeakBg, warnPeakColor.effectiveAlpha);
+      const warnPeakOverGround = blendRgbOverRgb(warnPeakColor, groundRgb, warnPeakColor.effectiveAlpha);
+      const surgeRimOverGround = blendRgbOverRgb(surgeRimColor, groundRgb, surgeRimColor.effectiveAlpha);
+
+      // Visible 'calm' >= 3.0:1 across Normal + Machado P/D/T
+      const calmNormalCr = lumContrastRatio(
+        rgbLuminance(calmComp.r, calmComp.g, calmComp.b),
+        rgbLuminance(groundRgb.r, groundRgb.g, groundRgb.b),
+      );
+      expect(
+        calmNormalCr,
+        `4F visible calm over ${groundName} Normal CR=${calmNormalCr.toFixed(2)}:1 must clear WCAG 1.4.11 >= 3.0:1`,
+      ).toBeGreaterThanOrEqual(3.0);
+
+      // Visible 'warning' trough (pulse=0) >= 3.2:1 over warning wash across Normal + Machado P/D/T
+      const warnTroughNormalCr = lumContrastRatio(
+        rgbLuminance(warnTroughOverWash.r, warnTroughOverWash.g, warnTroughOverWash.b),
+        rgbLuminance(warnTroughBg.r, warnTroughBg.g, warnTroughBg.b),
+      );
+      expect(
+        warnTroughNormalCr,
+        `4F warning trough over ${groundName}+wash Normal CR=${warnTroughNormalCr.toFixed(2)}:1 must clear >= 3.2:1`,
+      ).toBeGreaterThanOrEqual(3.2);
+
+      // Visible 'warning' peak (pulse=1) >= 5.0:1 over warning wash across Normal + Machado P/D/T
+      const warnPeakNormalCr = lumContrastRatio(
+        rgbLuminance(warnPeakOverWash.r, warnPeakOverWash.g, warnPeakOverWash.b),
+        rgbLuminance(warnPeakBg.r, warnPeakBg.g, warnPeakBg.b),
+      );
+      expect(
+        warnPeakNormalCr,
+        `4F warning peak over ${groundName}+wash Normal CR=${warnPeakNormalCr.toFixed(2)}:1 must clear >= 5.0:1`,
+      ).toBeGreaterThanOrEqual(5.0);
+
+      for (const [modeName, matrix] of cvdModes) {
+        const calmCvdCr = lumContrastRatio(
+          simulatedLuminanceRgb(calmComp.r, calmComp.g, calmComp.b, matrix),
+          simulatedLuminanceRgb(groundRgb.r, groundRgb.g, groundRgb.b, matrix),
+        );
+        expect(
+          calmCvdCr,
+          `4F visible calm over ${groundName} [${modeName}] CR=${calmCvdCr.toFixed(2)}:1 must clear >= 3.0:1`,
+        ).toBeGreaterThanOrEqual(3.0);
+
+        const warnTroughCvdCr = lumContrastRatio(
+          simulatedLuminanceRgb(warnTroughOverWash.r, warnTroughOverWash.g, warnTroughOverWash.b, matrix),
+          simulatedLuminanceRgb(warnTroughBg.r, warnTroughBg.g, warnTroughBg.b, matrix),
+        );
+        expect(
+          warnTroughCvdCr,
+          `4F warning trough over ${groundName}+wash [${modeName}] CR=${warnTroughCvdCr.toFixed(2)}:1 must clear >= 3.2:1`,
+        ).toBeGreaterThanOrEqual(3.2);
+
+        const warnPeakCvdCr = lumContrastRatio(
+          simulatedLuminanceRgb(warnPeakOverWash.r, warnPeakOverWash.g, warnPeakOverWash.b, matrix),
+          simulatedLuminanceRgb(warnPeakBg.r, warnPeakBg.g, warnPeakBg.b, matrix),
+        );
+        expect(
+          warnPeakCvdCr,
+          `4F warning peak over ${groundName}+wash [${modeName}] CR=${warnPeakCvdCr.toFixed(2)}:1 must clear >= 5.0:1`,
+        ).toBeGreaterThanOrEqual(5.0);
+      }
+
+      // Strict monotonic luminance hierarchy: calm < warningTrough < warningPeak < surge
+      const lCalm = rgbLuminance(calmComp.r, calmComp.g, calmComp.b);
+      const lWarnTrough = rgbLuminance(warnTroughOverGround.r, warnTroughOverGround.g, warnTroughOverGround.b);
+      const lWarnPeak = rgbLuminance(warnPeakOverGround.r, warnPeakOverGround.g, warnPeakOverGround.b);
+      const lSurge = rgbLuminance(surgeRimOverGround.r, surgeRimOverGround.g, surgeRimOverGround.b);
+      expect(lWarnTrough, `4F ${groundName}: warningTrough > calm`).toBeGreaterThan(lCalm);
+      expect(lWarnPeak, `4F ${groundName}: warningPeak > warningTrough`).toBeGreaterThan(lWarnTrough);
+      expect(lSurge, `4F ${groundName}: surge > warningPeak`).toBeGreaterThan(lWarnPeak);
+    }
+
+    // Verify explored stroke is also emitted alongside visible calm and strictly dimmer than visible calm.
+    const expStrokes = extractDeltaStrokes(expOnlyRec);
+    expect(expStrokes.length, 'explored flooded tile must emit a stroke op').toBe(1);
+    const expStroke = expStrokes[0]!;
+    const calmDeltaStrokes = extractDeltaStrokes(calmRec);
+    expect(calmDeltaStrokes.length, 'mixed visible+explored calm view must emit 2 tide stroke ops').toBe(2);
+    const expColor = parseRenderedStrokeColor(expStroke.style, expStroke.alpha);
+    for (const [groundName, groundHex] of [
+      ['floorWash', p4.floorWash],
+      ['floorBase', p4.floorBase],
+    ] as const) {
+      const groundRgb = hexToRgb(groundHex);
+      const veiledGround = blendHex(p4.abyssBg, groundHex, EXPLORED_FLOOR_FOG_ALPHA);
+      const expComp = blendRgbOverRgb(expColor, veiledGround, expColor.effectiveAlpha);
+      const calmComp = blendRgbOverRgb(calmColor, groundRgb, calmColor.effectiveAlpha);
+      expect(
+        rgbLuminance(calmComp.r, calmComp.g, calmComp.b),
+        `4F ${groundName}: visible calm must exceed explored tide luminance`,
+      ).toBeGreaterThan(rgbLuminance(expComp.r, expComp.g, expComp.b));
+    }
+
+    // Verify 4F iron-grate corner rivets still have strictly positive (> 0.1px) clearance from ACTUAL rendered
+    // explored / calm / warning corner tick inner edges across [24, 32, 48, 64]px.
+    const rivetSocketStyle = withAlpha(p4.crackInk, 0.72);
+    let grateCoord: readonly [number, number] | null = null;
+    for (let gy = 0; gy < 16 && grateCoord === null; gy += 1) {
+      for (let gx = 0; gx < 16 && grateCoord === null; gx += 1) {
+        if (((gx + gy) & 1) !== 0) continue;
+        const probe = createRecordingCtx();
+        drawThemedFloorSurface(probe.ctx, FLOOR_THEMES[4], gx, gy, 0, 0, 48);
+        if (probe.ops.some((o) => o.op === 'strokeRect')) {
+          grateCoord = [gx, gy];
+        }
+      }
+    }
+    expect(grateCoord, '4F grate coordinate').not.toBeNull();
+    if (grateCoord === null) return;
+    const [gx, gy] = grateCoord;
+    const singleFloodMask = [true];
+    for (const sz of [24, 32, 48, 64] as const) {
+      const rivets: Array<{ cx: number; cy: number; r: number }> = [];
+      let pendingArcs: Array<{ cx: number; cy: number; r: number }> = [];
+      let curFillStyle = '';
+      const grateCtx = {
+        get fillStyle() {
+          return curFillStyle;
+        },
+        set fillStyle(v: string) {
+          curFillStyle = v;
+        },
+        strokeStyle: '',
+        lineWidth: 1,
+        lineCap: 'butt',
+        lineJoin: 'miter',
+        globalAlpha: 1,
+        save() {},
+        restore() {},
+        translate() {},
+        scale() {},
+        beginPath() {
+          pendingArcs = [];
+        },
+        closePath() {},
+        moveTo() {},
+        lineTo() {},
+        rect() {},
+        fillRect() {},
+        strokeRect() {},
+        arc(cx: number, cy: number, r: number) {
+          pendingArcs.push({ cx, cy, r });
+        },
+        ellipse() {},
+        fill() {
+          if (curFillStyle === rivetSocketStyle) {
+            for (const a of pendingArcs) rivets.push(a);
+          }
+        },
+        stroke() {},
+        setLineDash() {},
+        createLinearGradient() {
+          return { addColorStop() {} };
+        },
+      } as unknown as CanvasRenderingContext2D;
+      drawThemedFloorSurface(grateCtx, FLOOR_THEMES[4], gx, gy, 0, 0, sz);
+      expect(rivets.length).toBe(4);
+
+      for (const [label, fog, phase] of [
+        ['explored', 'explored', 'calm'],
+        ['calm', 'visible', 'calm'],
+        ['warning', 'visible', 'warning'],
+      ] as const) {
+        const tideRec = createRecordingCtx();
+        const tileCell: DungeonRenderCell = {
+          x: 0,
+          y: 0,
+          walkable: true,
+          fog,
+          marker: 'none',
+          hasLantern: false,
+        };
+        drawCorrodeTideOverlay(
+          tideRec.ctx,
+          { phase, floodedMask: singleFloodMask },
+          1,
+          1,
+          [tileCell],
+          0,
+          0,
+          sz,
+          FLOOR_THEMES[4],
+          0.25,
+          [tileCell],
+          null,
+        );
+        const strokeOp = tideRec.ops.find((o) => o.op === 'stroke');
+        expect(strokeOp, `@${sz}px ${label} tide stroke missing`).toBeDefined();
+        const lw = strokeOp!.lineWidth ?? 0;
+        const tickInner = sz * 0.08 + lw * 0.5;
+        for (const rv of rivets) {
+          expect(rv.cx - rv.r - tickInner, `@${sz}px ${label} clears left rivet`).toBeGreaterThan(0.1);
+          expect(rv.cy - rv.r - tickInner, `@${sz}px ${label} clears top rivet`).toBeGreaterThan(0.1);
+          expect(sz - tickInner - (rv.cx + rv.r), `@${sz}px ${label} clears right rivet`).toBeGreaterThan(0.1);
+          expect(sz - tickInner - (rv.cy + rv.r), `@${sz}px ${label} clears bottom rivet`).toBeGreaterThan(0.1);
+        }
+      }
+    }
+  });
+
+  it('[RedTeam 9838bc8d P2] eliminates .xx5 centipixel and .x5 decipixel scroll-shift drift in explored 4F flood-channel ticks across [48..64]px (actual rendered vertices, open + E/W & N/S doorway sills)', () => {
+    const offsets = [0, 1, 17, 48, 96, 137, 513] as const;
+    const singleFloodMask = [true];
+    const sillGridMask = [false, false, false, false, true, false, false, false, false];
+    const tileCell: DungeonRenderCell = {
+      x: 0,
+      y: 0,
+      walkable: true,
+      fog: 'explored',
+      marker: 'none',
+      hasLantern: false,
+    };
+    // Valid horizontal corridor doorway mouth: N/S flank walls at (1,0) & (1,2), E/W room floor at (0,1) & (2,1) -> DOORWAY_EDGE_WEST | DOORWAY_EDGE_EAST.
+    const ewDoorwayCells: readonly DungeonRenderCell[] = [
+      { x: 0, y: 0, walkable: false, fog: 'explored', marker: 'none', hasLantern: false },
+      { x: 1, y: 0, walkable: false, fog: 'explored', marker: 'none', hasLantern: false },
+      { x: 2, y: 0, walkable: false, fog: 'explored', marker: 'none', hasLantern: false },
+      { x: 0, y: 1, walkable: true, fog: 'explored', marker: 'none', hasLantern: false, isCorridor: false },
+      { x: 1, y: 1, walkable: true, fog: 'explored', marker: 'none', hasLantern: false, isCorridor: true },
+      { x: 2, y: 1, walkable: true, fog: 'explored', marker: 'none', hasLantern: false, isCorridor: false },
+      { x: 0, y: 2, walkable: false, fog: 'explored', marker: 'none', hasLantern: false },
+      { x: 1, y: 2, walkable: false, fog: 'explored', marker: 'none', hasLantern: false },
+      { x: 2, y: 2, walkable: false, fog: 'explored', marker: 'none', hasLantern: false },
+    ];
+    // Valid vertical corridor doorway mouth: W/E flank walls at (0,1) & (2,1), N/S room floor at (1,0) & (1,2) -> DOORWAY_EDGE_NORTH | DOORWAY_EDGE_SOUTH.
+    const nsDoorwayCells: readonly DungeonRenderCell[] = [
+      { x: 0, y: 0, walkable: false, fog: 'explored', marker: 'none', hasLantern: false },
+      { x: 1, y: 0, walkable: true, fog: 'explored', marker: 'none', hasLantern: false, isCorridor: false },
+      { x: 2, y: 0, walkable: false, fog: 'explored', marker: 'none', hasLantern: false },
+      { x: 0, y: 1, walkable: false, fog: 'explored', marker: 'none', hasLantern: false },
+      { x: 1, y: 1, walkable: true, fog: 'explored', marker: 'none', hasLantern: false, isCorridor: true },
+      { x: 2, y: 1, walkable: false, fog: 'explored', marker: 'none', hasLantern: false },
+      { x: 0, y: 2, walkable: false, fog: 'explored', marker: 'none', hasLantern: false },
+      { x: 1, y: 2, walkable: true, fog: 'explored', marker: 'none', hasLantern: false, isCorridor: false },
+      { x: 2, y: 2, walkable: false, fog: 'explored', marker: 'none', hasLantern: false },
+    ];
+
+    const captureTidePath = (
+      w: number,
+      h: number,
+      cells: readonly DungeonRenderCell[],
+      mask: readonly boolean[],
+      sz: number,
+      originX = 0,
+      originY = 0,
+    ): { readonly xs: number[]; readonly ys: number[]; readonly lw: number } => {
+      let curLw = 0;
+      let pendingXs: number[] = [];
+      let pendingYs: number[] = [];
+      const xs: number[] = [];
+      const ys: number[] = [];
+      let strokeLw = 0;
+      const ctx = {
+        save() {},
+        restore() {},
+        setLineDash() {},
+        beginPath() {
+          pendingXs = [];
+          pendingYs = [];
+        },
+        moveTo(x: number, y: number) {
+          pendingXs.push(x);
+          pendingYs.push(y);
+        },
+        lineTo(x: number, y: number) {
+          pendingXs.push(x);
+          pendingYs.push(y);
+        },
+        stroke() {
+          strokeLw = curLw;
+          for (const x of pendingXs) xs.push(x);
+          for (const y of pendingYs) ys.push(y);
+        },
+        fill() {},
+        fillRect() {},
+        strokeRect() {},
+        get lineWidth() {
+          return curLw;
+        },
+        set lineWidth(v: number) {
+          curLw = v;
+        },
+        strokeStyle: '',
+        fillStyle: '',
+        lineCap: 'butt',
+        lineJoin: 'miter',
+        globalAlpha: 1,
+      } as unknown as CanvasRenderingContext2D;
+      drawCorrodeTideOverlay(
+        ctx,
+        { phase: 'calm', floodedMask: mask },
+        w,
+        h,
+        cells,
+        originX,
+        originY,
+        sz,
+        FLOOR_THEMES[4],
+        0.25,
+        cells,
+        null,
+      );
+      return { xs, ys, lw: strokeLw };
+    };
+
+    for (let sz = 48; sz <= 64; sz += 1) {
+      const expectedLw = Math.max(1.0, (1.28 * sz) / 48);
+      const expectedSillInset = sz * 0.14 + expectedLw * 0.5;
+      const expectedOpenInset = sz * 0.08;
+
+      for (const [mode, w, h, cells, mask, tx, ty] of [
+        ['open', 1, 1, [tileCell], singleFloodMask, 0, 0],
+        ['ew-doorway-sill', 3, 3, ewDoorwayCells, sillGridMask, sz, sz],
+        ['ns-doorway-sill', 3, 3, nsDoorwayCells, sillGridMask, sz, sz],
+      ] as const) {
+        const cap = captureTidePath(w, h, cells, mask, sz, 0, 0);
+        expect(cap.xs.length, `@${sz}px ${mode} must emit 12 path vertices`).toBe(12);
+        expect(cap.ys.length, `@${sz}px ${mode} must emit 12 path vertices`).toBe(12);
+        expect(cap.lw, `@${sz}px ${mode} exploredLw`).toBeCloseTo(expectedLw, 6);
+
+        // Prove doorway-sill fixtures genuinely exercise edgeMask !== 0 on actual emitted coordinates
+        const minX = Math.min(...cap.xs);
+        const maxX = Math.max(...cap.xs);
+        const minY = Math.min(...cap.ys);
+        const maxY = Math.max(...cap.ys);
+        if (mode === 'open') {
+          expect(minX).toBeCloseTo(tx + expectedOpenInset, 6);
+          expect(maxX).toBeCloseTo(tx + sz - expectedOpenInset, 6);
+          expect(minY).toBeCloseTo(ty + expectedOpenInset, 6);
+          expect(maxY).toBeCloseTo(ty + sz - expectedOpenInset, 6);
+        } else if (mode === 'ew-doorway-sill') {
+          expect(minX, `@${sz}px ew-doorway-sill must shift minX past sill`).toBeCloseTo(tx + expectedSillInset, 6);
+          expect(maxX, `@${sz}px ew-doorway-sill must shift maxX inside sill`).toBeCloseTo(tx + sz - expectedSillInset, 6);
+          expect(minY).toBeCloseTo(ty + expectedOpenInset, 6);
+          expect(maxY).toBeCloseTo(ty + sz - expectedOpenInset, 6);
+        } else {
+          expect(minX).toBeCloseTo(tx + expectedOpenInset, 6);
+          expect(maxX).toBeCloseTo(tx + sz - expectedOpenInset, 6);
+          expect(minY, `@${sz}px ns-doorway-sill must shift minY past sill`).toBeCloseTo(ty + expectedSillInset, 6);
+          expect(maxY, `@${sz}px ns-doorway-sill must shift maxY inside sill`).toBeCloseTo(ty + sz - expectedSillInset, 6);
+        }
+
+        // Verify ZERO .xx5 centipixel / .x5 decipixel ties & scroll-shift drift on ALL actual emitted vertices & +-lw/2 square-endcap painted extents
+        const halfLw = cap.lw * 0.5;
+        const checkedValues: number[] = [];
+        for (const v of cap.xs) {
+          checkedValues.push(v, v - halfLw, v + halfLw);
+        }
+        for (const v of cap.ys) {
+          checkedValues.push(v, v - halfLw, v + halfLw);
+        }
+        for (const v of checkedValues) {
+          const centi = Math.abs(v * 100 - Math.floor(v * 100) - 0.5);
+          const deci = Math.abs(v * 10 - Math.floor(v * 10) - 0.5);
+          expect(centi, `@${sz}px ${mode} v=${v.toFixed(6)} must avoid .xx5 tie`).toBeGreaterThan(1e-4);
+          expect(deci, `@${sz}px ${mode} v=${v.toFixed(6)} must avoid .x5 tie`).toBeGreaterThan(1e-4);
+          const base2 = Number(v.toFixed(2));
+          const base1 = Number(v.toFixed(1));
+          for (const o of offsets) {
+            expect(Number((v + o).toFixed(2)) - o, `@${sz}px ${mode} .toFixed(2) drift at +${o}`).toBeCloseTo(base2, 6);
+            expect(Number((v + o).toFixed(1)) - o, `@${sz}px ${mode} .toFixed(1) drift at +${o}`).toBeCloseTo(base1, 6);
+          }
+        }
+
+        // Verify actual shifted-origin rendering parity against origin=(0,0)
+        const shifted = captureTidePath(w, h, cells, mask, sz, 137, 96);
+        expect(shifted.xs.length).toBe(cap.xs.length);
+        for (let idx = 0; idx < cap.xs.length; idx += 1) {
+          expect(Number(shifted.xs[idx]!.toFixed(2)) - 137).toBeCloseTo(Number(cap.xs[idx]!.toFixed(2)), 6);
+          expect(Number(shifted.ys[idx]!.toFixed(2)) - 96).toBeCloseTo(Number(cap.ys[idx]!.toFixed(2)), 6);
         }
       }
     }
