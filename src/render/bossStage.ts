@@ -351,7 +351,7 @@ const THRESHOLD_LABEL_SPANS = new Float64Array(8);
 const strCache = {
   hp: -1, maxHp: -1, shield: -1, weak: -1, host: -1, enrage: -1, title: '', name: '', sel: false,
   rawPh: null as string | null, rawIn: null as string | null, hpT: '', shT: '', wkT: '', hsT: '', enT: '', nmL: '', phT: '', inT: '',
-  ultName: '', rem: -1, pow: -1, chgL: '', rawTgt: null as string | null, tgtT: '',
+  ultName: '', rem: -1, pow: -1, chgL: '', chgCompactL: '', rawTgt: null as string | null, tgtT: '',
   rawInt: null as string | null, intShield: -1, intHasAdds: true, intT: '打断：按机制反制', intCompactT: '打断：按机制反制',
   entArch: '', entTag: '', entWarn: '',
 };
@@ -559,7 +559,9 @@ function drawBossChargeStrip(
     strCache.ultName = charge.ultimateName; strCache.rem = remKey; strCache.pow = power;
     const cleanUlt = trimStr(charge.ultimateName);
     const turnPart = remKey <= 1 ? '本回合释放' : `剩余 ${remKey} 回合`;
+    const shortTurnPart = remKey <= 1 ? '本回合释放' : `余${remKey}`;
     strCache.chgL = `⚠ 蓄力中（${turnPart}）${cleanUlt.length > 0 ? `·「${cleanUlt}」` : ''}${power > 0 ? `· 预计 ${power} 伤` : ''}`;
+    strCache.chgCompactL = `⚠ 蓄力(${shortTurnPart})${cleanUlt.length > 0 ? `·「${cleanUlt}」` : ''}${power > 0 ? `·${power}伤` : ''}`;
   }
   if (strCache.rawTgt !== charge.targetSummary) { strCache.rawTgt = charge.targetSummary; strCache.tgtT = trimStr(charge.targetSummary); }
   if (strCache.rawInt !== charge.interruptLabel || strCache.intShield !== bossShield || strCache.intHasAdds !== hasLivingAdds) {
@@ -583,7 +585,19 @@ function drawBossChargeStrip(
 
     const maxPillW = Math.max(88, Math.min(280, Math.floor(sw * 0.45)));
     const rawIntW = measurePx(ctx, FONT_SANS_12_B, strCache.intT, 12);
-    const useCompactInt = strCache.intCompactT !== strCache.intT && rawIntW > maxPillW - 6;
+    const pierceW = charge.pierceShield === true ? measurePx(ctx, FONT_SANS_12_B, '穿盾', 12) + 12 : 0;
+    const backSnipeW = charge.targetRow === 'back' ? measurePx(ctx, FONT_SANS_12_B, '后排狙击', 12) + 12 : 0;
+    const suppressTgtPreview = charge.targetRow === 'back' && strCache.tgtT === '后排';
+    const preTgtW = !suppressTgtPreview && strCache.tgtT.length > 0 ? measurePx(ctx, FONT_SANS_12_B, strCache.tgtT, 12) + 12 : 0;
+    const preChgW = measurePx(ctx, FONT_SANS_13_B, strCache.chgL, 13);
+    const preLeftNeeded =
+      sx + 14 + 22 + (pierceW > 0 ? pierceW + 6 : 0) + (backSnipeW > 0 ? backSnipeW + 6 : 0) +
+      preChgW + (preTgtW > 0 ? preTgtW + 8 : 0);
+    const rawPillW = clamp(rawIntW + 18, 88, maxPillW);
+    const rawLeftLimit = sx + sw - 8 - rawPillW - 8;
+    const useCompactInt =
+      strCache.intCompactT !== strCache.intT &&
+      (rawIntW > maxPillW - 6 || preLeftNeeded > rawLeftLimit);
     const intText = useCompactInt ? strCache.intCompactT : strCache.intT;
     const intTextW = useCompactInt ? measurePx(ctx, FONT_SANS_12_B, intText, 12) : rawIntW;
     const pillW = clamp(intTextW + 18, 88, maxPillW);
@@ -592,28 +606,27 @@ function drawBossChargeStrip(
 
     const leftLimit = pillX - 8; let cx = sx + 14;
     if (cx + 18 <= leftLimit) { drawElementEmblem(ctx, charge.element, cx + 8, cy, 16); cx += 22; }
-    if (charge.pierceShield === true) {
-      const pW = measurePx(ctx, FONT_SANS_12_B, '穿盾', 12) + 12;
-      if (cx + pW + 64 <= leftLimit) {
-        drawPill(ctx, cx, cy - 9, pW, 18, PALETTE.dangerCoral, PALETTE.inkDeep, '穿盾', PALETTE.textOnAmber, FONT_SANS_12_B, false);
-        cx += pW + 6;
-      }
+    if (pierceW > 0 && cx + pierceW + 64 <= leftLimit) {
+      drawPill(ctx, cx, cy - 9, pierceW, 18, PALETTE.dangerCoral, PALETTE.inkDeep, '穿盾', PALETTE.textOnAmber, FONT_SANS_12_B, false);
+      cx += pierceW + 6;
     }
     let drewBackSnipePill = false;
-    if (charge.targetRow === 'back') {
-      const sW = measurePx(ctx, FONT_SANS_12_B, '后排狙击', 12) + 12;
-      if (cx + sW + 64 <= leftLimit) {
-        drawPill(ctx, cx, cy - 9, sW, 18, PALETTE.amberPrimary, PALETTE.inkDeep, '后排狙击', PALETTE.textOnAmber, FONT_SANS_12_B, false);
-        cx += sW + 6;
-        drewBackSnipePill = true;
-      }
+    if (backSnipeW > 0 && cx + backSnipeW + 64 <= leftLimit) {
+      drawPill(ctx, cx, cy - 9, backSnipeW, 18, PALETTE.amberPrimary, PALETTE.inkDeep, '后排狙击', PALETTE.textOnAmber, FONT_SANS_12_B, false);
+      cx += backSnipeW + 6;
+      drewBackSnipePill = true;
     }
     const suppressRedundantTarget = drewBackSnipePill && strCache.tgtT === '后排';
     const tW = !suppressRedundantTarget && strCache.tgtT.length > 0 ? measurePx(ctx, FONT_SANS_12_B, strCache.tgtT, 12) + 12 : 0;
-    const cW = measurePx(ctx, FONT_SANS_13_B, strCache.chgL, 13);
+    const availForHeadlineAndTarget = Math.max(60, leftLimit - cx);
+    const useCompactHeadline =
+      strCache.chgCompactL.length > 0 &&
+      preChgW + (tW > 0 ? tW + 8 : 0) > availForHeadlineAndTarget;
+    const chgText = useCompactHeadline ? strCache.chgCompactL : strCache.chgL;
+    const cW = useCompactHeadline ? measurePx(ctx, FONT_SANS_13_B, chgText, 13) : preChgW;
     const showT = tW > 0 && cx + cW + 8 + tW <= leftLimit;
     const drawW = Math.min(cW, Math.max(60, leftLimit - cx - (showT ? tW + 8 : 0)));
-    drawText(ctx, FONT_SANS_13_B, strCache.chgL, cx, cy + 0.5, PALETTE.dangerCoral, 'left', 2.2, drawW);
+    drawText(ctx, FONT_SANS_13_B, chgText, cx, cy + 0.5, PALETTE.dangerCoral, 'left', 2.2, drawW);
     if (showT) drawPill(ctx, cx + drawW + 8, cy - 9, tW, 18, CHIP_BG, PALETTE.borderStrong, strCache.tgtT, PALETTE.textPrimary, FONT_SANS_12_B, true);
   } finally { ctx.restore(); }
 }

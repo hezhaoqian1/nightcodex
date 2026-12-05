@@ -2988,7 +2988,9 @@ interface BossPhaseTransitionPreview {
   readonly spdDelta: number;
   readonly defDelta?: number;
   readonly shiftElementTo?: Element;
+  readonly phaseSkillIds?: readonly string[];
   readonly selfEmberGain?: number;
+  readonly maxSelfEmber?: number;
   readonly fallbackAllShield?: number;
 }
 
@@ -3017,7 +3019,7 @@ const BOSS_PHASE_TRANSITION_PREVIEWS: Readonly<
   Partial<Record<BossPreviewArchetypeKey, Readonly<Partial<Record<2 | 3, BossPhaseTransitionPreview>>>>>
 > = {
   f3_abyss: {
-    2: { shieldGain: 84, spdDelta: 1, defDelta: 8, fallbackAllShield: 10 },
+    2: { shieldGain: 84, spdDelta: 1, defDelta: 16, fallbackAllShield: 10 },
   },
   f3_kiln: {
     2: { shieldGain: 22, spdDelta: 9, defDelta: 24, shiftElementTo: 'fire', selfEmberGain: 2 },
@@ -3034,7 +3036,15 @@ const BOSS_PHASE_TRANSITION_PREVIEWS: Readonly<
       selfEmberGain: 1,
       fallbackAllShield: 10,
     },
-    3: { shieldGain: 36, spdDelta: 2, defDelta: 18, shiftElementTo: 'earth', selfEmberGain: 2 },
+    3: {
+      shieldGain: 36,
+      spdDelta: 2,
+      defDelta: 24,
+      shiftElementTo: 'earth',
+      phaseSkillIds: ['ember_mound_pack', 'ember_smoke', 'ember_stoke'],
+      selfEmberGain: 2,
+      maxSelfEmber: 5,
+    },
   },
 };
 
@@ -3048,7 +3058,7 @@ const BOSS_CARRIED_CHARGE_PREVIEWS: Readonly<
       basePower: 210,
       pierceShield: false,
       interruptKinds: ['shield_break', 'counter_element', 'charge_lock'],
-      backlashDamageBp: 1400,
+      backlashDamageBp: 2000,
       backlashWeakness: 2,
       backlashVulnerable: 2,
       applyCorrode: 2,
@@ -3105,7 +3115,7 @@ const BOSS_CARRIED_CHARGE_PREVIEWS: Readonly<
       basePower: 360,
       pierceShield: true,
       interruptKinds: ['counter_element', 'shield_break', 'charge_lock'],
-      backlashDamageBp: 1000,
+      backlashDamageBp: 300,
       backlashWeakness: 2,
       backlashVulnerable: 2,
       applyVulnerable: 2,
@@ -3196,6 +3206,7 @@ function simulateUnitSwitchIncoming(
       element: Element;
       row: BattleRow;
       charge: number;
+      skillIds: readonly string[];
       readonly statuses: Map<string, number>;
       pendingEcho: number;
       readonly isLiveOwnedIntent: boolean;
@@ -3305,6 +3316,7 @@ function simulateUnitSwitchIncoming(
         element: foe.element,
         row: foe.row,
         charge: safeNonNegInt(foe.charge, 0),
+        skillIds: hasSkillIds ? foe.skillIds : [],
         statuses,
         pendingEcho: readClampedStatusStacks(foe, 'pending_echo', MAX_PENDING_ECHO_STACKS_VIEW),
         isLiveOwnedIntent,
@@ -4103,7 +4115,7 @@ function simulateUnitSwitchIncoming(
       if (trigger === 'on_hit' && simEnemy.onHitTriggered) {
         return;
       }
-      const enemySkillIds = Array.isArray(simEnemy.unit.skillIds) ? simEnemy.unit.skillIds : [];
+      const enemySkillIds = simEnemy.skillIds;
       for (const passiveId of enemySkillIds) {
         if (simEnemy.hp <= 0 || !partyMembers.some((_, idx) => (simMemberHp[idx] ?? 0) > 0)) {
           break;
@@ -5635,7 +5647,7 @@ function simulateUnitSwitchIncoming(
     const selectSimEnemyFallbackSkill = (
       simEnemy: SimEnemyState,
     ): { readonly skillId: string; readonly skillDef: SkillDef | undefined } | null => {
-      const skillIds = Array.isArray(simEnemy.unit.skillIds) ? simEnemy.unit.skillIds : [];
+      const skillIds = simEnemy.skillIds;
       if (skillIds.length === 0) {
         return null;
       }
@@ -6071,7 +6083,14 @@ function simulateUnitSwitchIncoming(
         }
         if (isAuthenticLiveIntent) {
           const primaryTargetIdx = resolveSimEnemyPrimaryTargetIdx(skillDef);
-          if (isSimEnemySkillLegal(simEnemy, intent.skillId, skillDef, primaryTargetIdx)) {
+          const simEnemyStillOwnsIntent =
+            simEnemy.skillIds.length > 0
+              ? simEnemy.skillIds.includes(intent.skillId)
+              : intent.skillId === 'basic_strike';
+          if (
+            simEnemyStillOwnsIntent &&
+            isSimEnemySkillLegal(simEnemy, intent.skillId, skillDef, primaryTargetIdx)
+          ) {
             deductAndExecuteLiveEnemySkill(simEnemy, skillDef);
           } else {
             const fallback = selectSimEnemyFallbackSkill(simEnemy);
@@ -6339,11 +6358,20 @@ function simulateUnitSwitchIncoming(
           if (transPreview?.shiftElementTo !== undefined) {
             bossSimNow.element = transPreview.shiftElementTo;
           }
+          if (transPreview?.phaseSkillIds !== undefined && transPreview.phaseSkillIds.length > 0) {
+            bossSimNow.skillIds = transPreview.phaseSkillIds;
+          }
           if (transPreview?.selfEmberGain !== undefined && transPreview.selfEmberGain > 0) {
             bossSimNow.statuses.set(
               'ember',
               Math.min(99, (bossSimNow.statuses.get('ember') ?? 0) + transPreview.selfEmberGain),
             );
+          }
+          if (transPreview?.maxSelfEmber !== undefined) {
+            const curEmber = bossSimNow.statuses.get('ember') ?? 0;
+            if (curEmber > transPreview.maxSelfEmber) {
+              bossSimNow.statuses.set('ember', transPreview.maxSelfEmber);
+            }
           }
           if (transPreview?.fallbackAllShield !== undefined && transPreview.fallbackAllShield > 0) {
             const livingEnemyCount = simEnemies.filter((e) => e.hp > 0).length;

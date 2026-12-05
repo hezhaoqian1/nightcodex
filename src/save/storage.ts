@@ -6477,6 +6477,9 @@ function isValidRunStateShape(
         return false;
       }
       if (evType === 'boss_charge_started') {
+        if (phase !== 'battle' || !isPlainRecord(battle)) {
+          return false;
+        }
         const evKinds = ev['interruptKinds'] as readonly BossInterruptKind[];
         const activeBossPhase =
           phase === 'battle' && isPlainRecord(battle) ? validatedBossState?.phase : undefined;

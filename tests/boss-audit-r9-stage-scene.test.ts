@@ -812,6 +812,123 @@ describe('R9 Audit #5 [P2 · Class 3]: Boss Charge Strip 3-Route Compaction, 102
     const hintBackLocked = resolveBossBattleTacticalHint(state, vmBackLocked);
     expect(hintBackLocked?.text ?? '').not.toContain('落碑刻纹');
   });
+
+  it('NEW #3a [P2 · Class 3]: compacts 3-route non-shield_break charge pills (f3_kiln / f3_fume) whenever full pill would squash charge headline or drop target pill at 1280x720 & 1024x640', () => {
+    const cases: readonly BossStageHudView[] = [
+      {
+        archetypeId: 'f3_kiln',
+        bossName: '窑烬兽',
+        bossTitle: '古窑残主 · 窑烬兽',
+        clan: 'ember',
+        element: 'fire',
+        hp: 30,
+        maxHp: 68,
+        shield: 60,
+        phase: 2,
+        maxPhases: 2,
+        phaseTitle: '开窑焚火',
+        phaseThresholdsBp: [5000],
+        weakness: 0,
+        enrageStacks: 0,
+        effectiveHostility: 40,
+        isSelectedTarget: true,
+        hasLivingAdds: false,
+        intentSummary: null,
+        charge: {
+          ultimateId: 'kiln_inferno',
+          ultimateName: '窑烬焚坛',
+          element: 'fire',
+          remainingTurns: 2,
+          interruptLabel: formatInterruptInstruction(['counter_element', 'min_weakness', 'charge_lock'], 'fire', 2),
+          targetSummary: '全阵',
+          targetRow: 'all',
+          estimatedPower: 148,
+          pierceShield: true,
+        },
+      },
+      {
+        archetypeId: 'f3_fume',
+        bossName: '瘴蚀兽',
+        bossTitle: '赤瘴荆坛 · 瘴蚀兽',
+        clan: 'corrode',
+        element: 'fire',
+        hp: 30,
+        maxHp: 64,
+        shield: 32,
+        phase: 2,
+        maxPhases: 2,
+        phaseTitle: '焦瘴合围',
+        phaseThresholdsBp: [5000],
+        weakness: 0,
+        enrageStacks: 0,
+        effectiveHostility: 40,
+        isSelectedTarget: true,
+        hasLivingAdds: true,
+        intentSummary: null,
+        charge: {
+          ultimateId: 'fume_blight',
+          ultimateName: '焦瘴覆阵',
+          element: 'fire',
+          remainingTurns: 2,
+          interruptLabel: formatInterruptInstruction(['clear_adds', 'min_weakness', 'charge_lock'], 'fire', 2, true),
+          targetSummary: '全阵',
+          targetRow: 'all',
+          estimatedPower: 130,
+          pierceShield: false,
+        },
+      },
+    ];
+    for (const view of cases) {
+      for (const vw of [1280, 1024] as const) {
+        const rec = createMockCanvas();
+        drawBossHudBar(rec.ctx, view, 0.5, false, vw);
+        const chgDraw = rec.texts.find((t) => t.text.includes('蓄力'));
+        expect(chgDraw, `${view.archetypeId} vw=${vw} missing charge headline`).toBeDefined();
+        expect(chgDraw!.maxWidth).toBeDefined();
+        expect(
+          rec.measureWidth(chgDraw!.text),
+          `${view.archetypeId} vw=${vw} charge headline must not squash`,
+        ).toBeLessThanOrEqual(chgDraw!.maxWidth!);
+        expect(
+          rec.texts.some((t) => t.text === '全阵'),
+          `${view.archetypeId} vw=${vw} must preserve 全阵 target pill`,
+        ).toBe(true);
+        assertArtCompliance(rec);
+      }
+    }
+  });
+
+  it('NEW #3b [P2 · Class 3]: wantsShieldBreak detects cross-element counter skill (Fire seal_vermilion Earth [J] 落碑刻纹) on f3_abyss P1 when content is omitted, without false-positive on another foe or back-locked skill', () => {
+    const base = makeAbyssP2ChargingState({ escortElement: 'metal', bossShield: 46 });
+    const p1State: RunState = {
+      ...base,
+      battle: {
+        ...base.battle!,
+        bossState: {
+          ...base.battle!.bossState!,
+          phase: 1,
+          charge: {
+            ...base.battle!.bossState!.charge!,
+            interruptKinds: ['shield_break'],
+          },
+        },
+      },
+    };
+    const vmOnBoss = projectRunStateToViewModel(p1State, { content: CONTENT_PACK, selectedTargetIndex: 0 });
+    const hintNoContent = resolveBossBattleTacticalHint(p1State, vmOnBoss);
+    expect(hintNoContent).not.toBeNull();
+    expect(hintNoContent?.stepTag).toBe('蓄力打断');
+    expect(hintNoContent?.text).toContain('[J]');
+    expect(hintNoContent?.text).toContain('落碑刻纹');
+    expect(hintNoContent?.text).toContain('优先压盾破壁');
+    expect(hintNoContent?.highlightAction).toBe('skill0');
+
+    // Negative control: targeting Metal escort must NOT treat Fire skills' advantage vs escort as countering Water boss
+    const vmOnEscort = projectRunStateToViewModel(p1State, { content: CONTENT_PACK, selectedTargetIndex: 1 });
+    const hintOnEscort = resolveBossBattleTacticalHint(p1State, vmOnEscort);
+    expect(hintOnEscort?.text ?? '').not.toContain('残火穿锋');
+    expect(hintOnEscort?.text ?? '').not.toContain('朱砂裂印');
+  });
 });
 
 describe('R9 Audit #4 [P1 · Class 4]: tools/playtest/boss-capture.ts screenshot pause/resume LongTask hygiene', () => {

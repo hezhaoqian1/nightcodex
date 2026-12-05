@@ -38,6 +38,7 @@ import {
   prepareFloor3BossCheckpoint,
 } from '../tools/playtest/boss-capture';
 import { BattleUiMirror } from '../tools/playtest/strategy';
+import { projectRunStateToViewModel } from '../src/ui/liveAdapter';
 
 class MemoryStorage implements StorageLike {
   private readonly store = new Map<string, string>();
@@ -802,5 +803,119 @@ describe('Audit R9 — Defect #3 [P1 · Class 1]: f3_abyss 0-Relic LKJ Anti-Chee
     if (sawCollapsedEscort) {
       expect(cleanupTurnsAfterBossDeath).toBeLessThanOrEqual(2);
     }
+  });
+});
+
+describe('Audit R9b — Verifier ca26de26 NEW #1 & #2: Switch-Forecast P3 Parity & Post-Victory boss_charge_started Rejection', () => {
+  it('NEW #1 [P1 · Class 2/3/5]: liveAdapter switchForecast mirrors f5_warden_brazier P3 phaseSkillIds swap & maxSelfEmber: 5 (no false 危·致死 on Wood counter echo_bamboo) and f3_abyss P2 backlash/defDelta', () => {
+    // Build an authentic combat.ts-generated Turn-start state where f5_warden_brazier P2 telegraphs `ember_molten`
+    // (charge=2, ember=5, hp=24, shield=0, charge=null) and bench Wood counter echo_bamboo (55 HP) triggers P2->P3 on_enter!
+    const f5Base = enterBossDirect(20001, 5, 'ember_brazier', [
+      'seal_vermilion',
+      'echo_bamboo',
+      'echo_well',
+    ]);
+    const boss0 = f5Base.battle!.enemies[0]!;
+    const p2PreTurn = addStatusStacks(
+      {
+        ...boss0,
+        hp: 23,
+        shield: 0,
+        element: 'fire' as const,
+        def: boss0.def + 10,
+        spd: boss0.spd + 7,
+        charge: 1,
+        skillIds: ['ember_kindle', 'ember_molten', 'ember_stoke'],
+        statuses: [],
+      },
+      STATUS_EMBER,
+      2,
+    ).updatedUnit;
+    const preTurnSetup: RunState = {
+      ...f5Base,
+      party: {
+        ...f5Base.party,
+        activeIndex: 2,
+        members: f5Base.party.members.map((m, idx) =>
+          idx === 0
+            ? { ...m, row: 'back' as const, hp: 180, maxHp: 180, shield: 0, def: 12, spd: 99 }
+            : idx === 1
+              ? { ...m, row: 'back' as const, hp: 55, maxHp: 85, shield: 0, atk: 55, def: 12, spd: 12 }
+              : { ...m, row: 'front' as const, hp: 180, maxHp: 180, shield: 0, def: 12, spd: 99 },
+        ),
+      },
+      battle: {
+        ...f5Base.battle!,
+        turn: 3,
+        bossState: {
+          ...f5Base.battle!.bossState!,
+          phase: 2,
+          charge: null,
+          turnsSinceCharge: 0,
+          summonCount: 1,
+        },
+        enemies: [p2PreTurn, { ...f5Base.battle!.enemies[1]!, hp: 0, shield: 0 }],
+      },
+    };
+    // Switch 2->0 advances Turn 3->4: boss casts ember_kindle (+5 HP -> 28, +1 charge -> 2, +2 ember +1 stoke -> 5),
+    // turnsSinceCharge becomes 1 (< 2), and combat.ts telegraphs authentic `ember_molten` for Turn 4 with ZERO post-turn mutation!
+    const targetSwitchState = step(preTurnSetup, { type: 'switch_active', memberIndex: 0 }, CONTENT_PACK);
+    expect(
+      targetSwitchState.battle!.enemyIntents.some(
+        (i) => i.actorUid === boss0.uid && i.skillId === 'ember_molten',
+      ),
+    ).toBe(true);
+
+    const realStep = step(targetSwitchState, { type: 'switch_active', memberIndex: 1 }, CONTENT_PACK);
+    expect(realStep.phase).toBe('battle');
+    expect(realStep.battle!.bossState!.phase).toBe(3);
+    expect(realStep.battle!.enemies[0]!.skillIds).toEqual([
+      'ember_mound_pack',
+      'ember_smoke',
+      'ember_stoke',
+    ]);
+    const realBambooAfter = realStep.party.members[1]!;
+    const realDmg = 55 - realBambooAfter.hp;
+    expect(realBambooAfter.hp).toBeGreaterThan(0);
+
+    const vm = projectRunStateToViewModel(targetSwitchState, { content: CONTENT_PACK });
+    const forecast = vm.party[1]?.switchForecast;
+    expect(forecast).toBeDefined();
+    expect(forecast!.estimatedIncomingDamage).toBe(realDmg);
+    expect(forecast!.lethalRisk).toBe(false);
+    expect(forecast!.badgeLabel).not.toContain('致死');
+  });
+
+  it('NEW #2 [P2 · Class 5]: storage.ts rejects valid-hash forged boss_charge_started in post-victory explore / victory saves', () => {
+    const ck = prepareFloor3BossCheckpoint(null, 'f5_warden_brazier');
+    let s = step(ck.preBossState, { type: 'move', dir: ck.entryDir }, CONTENT_PACK);
+    const mirror = new BattleUiMirror();
+    for (let t = 0; t < 25 && s.phase === 'battle'; t += 1) {
+      s = step(s, decideBossBattleAction(s, mirror).simInput, CONTENT_PACK);
+    }
+    expect(s.phase).toBe('explore');
+    const defEv = s.lastEvents.find((ev) => ev.type === 'boss_defeated');
+    expect(defEv).toBeDefined();
+    assertSaveAndLoadAccepted(s, 'legitimate post-victory explore save');
+
+    const forgedPostVictoryChargeStart: RunState = {
+      ...s,
+      lastEvents: [
+        ...s.lastEvents,
+        {
+          type: 'boss_charge_started',
+          bossUid: defEv!.type === 'boss_defeated' ? defEv!.bossUid : 'enemy_boss',
+          ultimateId: 'brazier_cataclysm',
+          element: 'earth',
+          remainingTurns: 2,
+          shieldGained: 10,
+          interruptKinds: ['counter_element', 'shield_break', 'charge_lock'],
+        } satisfies BossSimEvent,
+      ],
+    };
+    assertSaveAndLoadRejected(
+      forgedPostVictoryChargeStart,
+      'post-victory explore save with forged boss_charge_started',
+    );
   });
 });
