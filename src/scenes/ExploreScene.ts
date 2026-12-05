@@ -1079,12 +1079,20 @@ function isTileVisible(floor: DungeonFloor, pos: Point): boolean {
   return floor.visible[pos.y * floor.width + pos.x] === true;
 }
 
+export const BATTLE_TURN_CADENCE_SEC = 0.18;
+export const BATTLE_TURN_CADENCE_REDUCED_SEC = 0.08;
+
 export type BufferedBattleEntranceAction =
   | { readonly kind: 'skill'; readonly skillIndex: number }
   | { readonly kind: 'switch'; readonly memberIndex: number }
   | { readonly kind: 'pact'; readonly codexOnly?: boolean }
   | { readonly kind: 'flee' }
   | { readonly kind: 'tab' };
+
+export type DeferredBattleTurnAction =
+  | { readonly kind: 'skill'; readonly skillIndex: number }
+  | { readonly kind: 'switch'; readonly memberIndex: number }
+  | { readonly kind: 'pact'; readonly codexOnly?: boolean };
 
 /**
  * Enriches a generic `action_ignored: 'pact_condition_not_met'` whisper with the
@@ -2511,6 +2519,9 @@ export class ExploreScene extends Phaser.Scene {
   private readonly bossStageDirector: BossStageDirector;
   private readonly battleEntrance = new BattleEntranceDirector();
   private bufferedBattleEntranceAction: BufferedBattleEntranceAction | null = null;
+  private battleTurnCadenceRemainingSec = 0;
+  private battleTurnCadenceStateKey: string | null = null;
+  private deferredBattleTurnAction: DeferredBattleTurnAction | null = null;
   private battleEntranceExploreVm: UiViewModel | null = null;
   private battleEntranceExploreDungeonView: DungeonRenderView | null = null;
   private battleEntranceExploreSprites: readonly StageEncounterSprite[] = [];
@@ -2777,6 +2788,7 @@ export class ExploreScene extends Phaser.Scene {
   private readonly handleWindowBlur = (): void => {
     this.clearHeldMovement();
     this.clearBufferedBattleEntranceAction();
+    this.clearDeferredBattleTurnAction(true);
     this.clearBattleStageHover();
     this.stageSwitchLockUntilMs = 0;
   };
@@ -2917,6 +2929,121 @@ export class ExploreScene extends Phaser.Scene {
         this.cycleBattleTarget();
         return;
     }
+  }
+
+  private getBattleTurnCadenceSec(): number {
+    return this.reducedMotion ? BATTLE_TURN_CADENCE_REDUCED_SEC : BATTLE_TURN_CADENCE_SEC;
+  }
+
+  private getBattleTurnCadenceStateKey(state: RunState | null = this.runState): string | null {
+    if (state === null || state.phase !== 'battle' || state.battle === null) {
+      return null;
+    }
+    return `${state.seed}:${state.floor}:${state.battle.encounterId}:${state.battle.turn}:${state.tick}`;
+  }
+
+  private syncBattleTurnCadenceStateValidity(): void {
+    if (
+      this.battleTurnCadenceRemainingSec <= 0 &&
+      this.deferredBattleTurnAction === null
+    ) {
+      this.battleTurnCadenceStateKey = null;
+      return;
+    }
+    const currentKey = this.getBattleTurnCadenceStateKey();
+    if (
+      currentKey === null ||
+      (this.battleTurnCadenceStateKey !== null && currentKey !== this.battleTurnCadenceStateKey)
+    ) {
+      this.clearDeferredBattleTurnAction(true);
+    }
+  }
+
+  private armBattleTurnCadence(): void {
+    this.battleTurnCadenceRemainingSec = this.getBattleTurnCadenceSec();
+    this.deferredBattleTurnAction = null;
+    this.battleTurnCadenceStateKey = this.getBattleTurnCadenceStateKey();
+  }
+
+  private clearDeferredBattleTurnAction(resetCadence = false): void {
+    this.deferredBattleTurnAction = null;
+    if (resetCadence) {
+      this.battleTurnCadenceRemainingSec = 0;
+      this.battleTurnCadenceStateKey = null;
+    }
+  }
+
+  private executeDeferredBattleTurnAction(action: DeferredBattleTurnAction): void {
+    if (
+      this.isPreview ||
+      this.runState === null ||
+      this.runState.phase !== 'battle' ||
+      this.runState.battle === null ||
+      this.isAnyModalOrPendingChoiceOpen() ||
+      this.isBattleEntranceInputLocked()
+    ) {
+      return;
+    }
+    switch (action.kind) {
+      case 'skill': {
+        const slot = this.currentVm.battle?.activeSkills?.find(
+          (s) => s.skillIndex === action.skillIndex,
+        );
+        const targetIndex = resolveSkillDispatchTargetIndex({
+          ...(slot?.rowTarget !== undefined ? { skillRowTarget: slot.rowTarget } : {}),
+          selectedTargetIndex: this.resolveSelectedTargetIndex(this.currentVm.battle),
+          hasManualTargetSelection: this.hasManualTargetSelection,
+        });
+        this.dispatch({
+          type: 'use_skill',
+          skillIndex: action.skillIndex,
+          ...(targetIndex !== undefined ? { targetIndex } : {}),
+        });
+        return;
+      }
+      case 'switch':
+        this.dispatch({ type: 'switch_active', memberIndex: action.memberIndex });
+        return;
+      case 'pact':
+        if (action.codexOnly === true) {
+          this.requestAttemptPact({ codexOnly: true });
+        } else {
+          this.requestAttemptPact();
+        }
+        return;
+    }
+  }
+
+  private dispatchOrDeferInteractiveBattleAction(action: DeferredBattleTurnAction): void {
+    if (
+      this.isPreview ||
+      this.runState === null ||
+      this.runState.phase !== 'battle' ||
+      this.runState.battle === null ||
+      this.isAnyModalOrPendingChoiceOpen() ||
+      this.isBattleEntranceInputLocked()
+    ) {
+      return;
+    }
+    this.syncBattleTurnCadenceStateValidity();
+    this.hud?.clearSkillInspect?.();
+    if (this.battleTurnCadenceRemainingSec > 0) {
+      // 1-slot latest-wins cadence deferral: protects each turn's visual beat, damage floaters,
+      // and whisper readability without ever dropping intentional follow-up inputs.
+      this.deferredBattleTurnAction = action;
+      return;
+    }
+    this.executeDeferredBattleTurnAction(action);
+  }
+
+  private flushDeferredBattleTurnAction(): void {
+    const action = this.deferredBattleTurnAction;
+    if (action === null) {
+      return;
+    }
+    // Clear the 1-slot buffer FIRST so nested dispatches or phase transitions are re-entrancy safe.
+    this.deferredBattleTurnAction = null;
+    this.executeDeferredBattleTurnAction(action);
   }
 
   private canInteractWithBattleStage(): boolean {
@@ -3242,6 +3369,7 @@ export class ExploreScene extends Phaser.Scene {
     }
     if (this.isBattleEntranceInputLocked()) {
       this.clearBufferedBattleEntranceAction();
+      this.clearDeferredBattleTurnAction(true);
       this.clearBattleStageHover(false);
       this.skipBattleEntrance();
       return;
@@ -3269,7 +3397,14 @@ export class ExploreScene extends Phaser.Scene {
       }
       this.stageSwitchLockUntilMs = nowMs + 300;
       this.clearBattleStageHover(false);
-      this.dispatch({ type: 'switch_active', memberIndex: clickedBackAllyIdx });
+      if (this.runState?.phase === 'battle' && this.runState.battle !== null) {
+        this.dispatchOrDeferInteractiveBattleAction({
+          kind: 'switch',
+          memberIndex: clickedBackAllyIdx,
+        });
+      } else {
+        this.dispatch({ type: 'switch_active', memberIndex: clickedBackAllyIdx });
+      }
       return;
     }
     const clickedFoeSlotIdx = this.hitTestStageClickableFoeSlotIndex(
@@ -3290,6 +3425,7 @@ export class ExploreScene extends Phaser.Scene {
     if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
       this.clearHeldMovement();
       this.clearBufferedBattleEntranceAction();
+      this.clearDeferredBattleTurnAction(true);
       this.clearBattleStageHover();
       this.flushSaveSilently();
     }
@@ -3353,6 +3489,10 @@ export class ExploreScene extends Phaser.Scene {
         this.skipBattleEntrance();
       }
     }
+    this.battleTurnCadenceRemainingSec = Math.min(
+      this.battleTurnCadenceRemainingSec,
+      this.getBattleTurnCadenceSec(),
+    );
     this.refreshViewModel();
     this.stageDirty = true;
   }
@@ -3716,8 +3856,13 @@ export class ExploreScene extends Phaser.Scene {
             !this.isPreview &&
             phase === 'battle' &&
             !this.isAnyModalOrPendingChoiceOpen();
-          if (allowedInExplore || allowedInBattle) {
+          if (allowedInExplore) {
             this.dispatch({ type: 'switch_active', memberIndex: slotIndex });
+          } else if (allowedInBattle) {
+            this.dispatchOrDeferInteractiveBattleAction({
+              kind: 'switch',
+              memberIndex: slotIndex,
+            });
           }
         },
         onOpenCodex: () => {
@@ -3770,19 +3915,7 @@ export class ExploreScene extends Phaser.Scene {
             !this.settlementOverlay?.isOpen() &&
             !this.pactReplaceModal?.isOpen()
           ) {
-            const slot = this.currentVm.battle?.activeSkills?.find(
-              (s) => s.skillIndex === skillIndex,
-            );
-            const targetIndex = resolveSkillDispatchTargetIndex({
-              ...(slot?.rowTarget !== undefined ? { skillRowTarget: slot.rowTarget } : {}),
-              selectedTargetIndex: this.resolveSelectedTargetIndex(this.currentVm.battle),
-              hasManualTargetSelection: this.hasManualTargetSelection,
-            });
-            this.dispatch({
-              type: 'use_skill',
-              skillIndex,
-              ...(targetIndex !== undefined ? { targetIndex } : {}),
-            });
+            this.dispatchOrDeferInteractiveBattleAction({ kind: 'skill', skillIndex });
           }
         },
         onCycleTarget: () => {
@@ -3837,7 +3970,7 @@ export class ExploreScene extends Phaser.Scene {
             !this.settlementOverlay?.isOpen() &&
             !this.pactReplaceModal?.isOpen()
           ) {
-            this.requestAttemptPact();
+            this.dispatchOrDeferInteractiveBattleAction({ kind: 'pact' });
           }
         },
         onFlee: () => {
@@ -3850,17 +3983,8 @@ export class ExploreScene extends Phaser.Scene {
             this.skipBattleEntrance();
             return;
           }
-          if (
-            !this.isPreview &&
-            !this.isBaseCampBlocking() &&
-            !this.codexModal?.isOpen() &&
-            !this.shrineOfferModal?.isOpen() &&
-            !this.sanctuaryModal?.isOpen() &&
-            !this.vaultOfferModal?.isOpen() &&
-            !this.altarOfferModal?.isOpen() &&
-            !this.settlementOverlay?.isOpen() &&
-            !this.pactReplaceModal?.isOpen()
-          ) {
+          if (!this.isPreview && !this.isAnyModalOrPendingChoiceOpen()) {
+            this.clearDeferredBattleTurnAction(true);
             this.dispatch({ type: 'flee' });
           }
         },
@@ -5018,6 +5142,34 @@ export class ExploreScene extends Phaser.Scene {
       }
     }
 
+    if (
+      this.battleTurnCadenceRemainingSec > 0 ||
+      this.deferredBattleTurnAction !== null
+    ) {
+      this.syncBattleTurnCadenceStateValidity();
+      if (
+        this.isPreview ||
+        this.runState === null ||
+        this.runState.phase !== 'battle' ||
+        this.runState.battle === null ||
+        this.isAnyModalOrPendingChoiceOpen()
+      ) {
+        this.clearDeferredBattleTurnAction(true);
+      } else {
+        if (this.battleTurnCadenceRemainingSec > 0) {
+          const nextRemainingSec = this.battleTurnCadenceRemainingSec - dtSec;
+          this.battleTurnCadenceRemainingSec = nextRemainingSec <= 1e-6 ? 0 : nextRemainingSec;
+        }
+        if (
+          this.battleTurnCadenceRemainingSec <= 0 &&
+          this.deferredBattleTurnAction !== null &&
+          !this.isBattleEntranceInputLocked()
+        ) {
+          this.flushDeferredBattleTurnAction();
+        }
+      }
+    }
+
     if (this.bufferedBattleEntranceAction !== null) {
       if (
         this.isPreview ||
@@ -5766,8 +5918,10 @@ export class ExploreScene extends Phaser.Scene {
       }
     }
     this.syncHudPresentation();
+    this.syncBattleTurnCadenceStateValidity();
     if (this.currentVm.phase !== 'battle' || this.isAnyModalOrPendingChoiceOpen()) {
       this.clearBufferedBattleEntranceAction();
+      this.clearDeferredBattleTurnAction(true);
     }
     const nextShrineOffer = this.currentVm.shrineOffer ?? null;
     if (nextShrineOffer !== null) {
@@ -5959,6 +6113,7 @@ export class ExploreScene extends Phaser.Scene {
     this.hud?.clearSkillInspect?.();
     this.clearHeldMovement();
     this.clearBufferedBattleEntranceAction();
+    this.clearDeferredBattleTurnAction(true);
     this.clearBattleStageHover();
     this.stageSwitchLockUntilMs = 0;
     this.chronicleModal.open(this.getChronicleSummaryForModal(), {
@@ -6073,6 +6228,7 @@ export class ExploreScene extends Phaser.Scene {
     }
     this.clearHeldMovement();
     this.clearBufferedBattleEntranceAction();
+    this.clearDeferredBattleTurnAction(true);
     this.clearBattleStageHover();
     this.clearPendingBossCeremonies();
     this.bossStageDirector.reset();
@@ -6361,6 +6517,7 @@ export class ExploreScene extends Phaser.Scene {
     this.clearPendingBossCeremonies();
     this.battleEntrance.reset();
     this.clearBufferedBattleEntranceAction();
+    this.clearDeferredBattleTurnAction(true);
     this.battleEntranceExploreVm = null;
     this.battleEntranceExploreDungeonView = null;
     this.battleEntranceExploreSprites = [];
@@ -6419,6 +6576,7 @@ export class ExploreScene extends Phaser.Scene {
     this.hud?.clearSkillInspect?.();
     this.clearHeldMovement();
     this.clearBufferedBattleEntranceAction();
+    this.clearDeferredBattleTurnAction(true);
     this.clearBattleStageHover();
     this.stageSwitchLockUntilMs = 0;
     this.codexModal.open(this.currentVm.codex);
@@ -6428,6 +6586,7 @@ export class ExploreScene extends Phaser.Scene {
 
   private requestAttemptPact(options?: { readonly codexOnly?: boolean }): void {
     this.clearBufferedBattleEntranceAction();
+    this.clearDeferredBattleTurnAction(true);
     if (this.isPreview || this.runState === null) {
       return;
     }
@@ -7104,6 +7263,7 @@ export class ExploreScene extends Phaser.Scene {
     if (event.code === 'Escape' && !event.repeat) {
       event.preventDefault?.();
       this.clearBufferedBattleEntranceAction();
+      this.clearDeferredBattleTurnAction(false);
       this.hud?.clearSkillInspect?.();
       this.vfx.skipBossIntro();
       this.stageDirty = true;
@@ -7177,16 +7337,35 @@ export class ExploreScene extends Phaser.Scene {
     if (input !== null) {
       event.preventDefault?.();
       if (input.type === 'attempt_pact') {
-        if (event.shiftKey === true) {
-          this.requestAttemptPact({ codexOnly: true });
-        } else {
-          this.requestAttemptPact();
-        }
+        this.dispatchOrDeferInteractiveBattleAction(
+          event.shiftKey === true ? { kind: 'pact', codexOnly: true } : { kind: 'pact' },
+        );
         return;
       }
       if (input.type === 'restart') {
         this.handleRestartRequest(input.seed);
         return;
+      }
+      if (this.runState?.phase === 'battle' && this.runState.battle !== null) {
+        if (input.type === 'use_skill') {
+          this.dispatchOrDeferInteractiveBattleAction({
+            kind: 'skill',
+            skillIndex: input.skillIndex,
+          });
+          return;
+        }
+        if (input.type === 'switch_active') {
+          this.dispatchOrDeferInteractiveBattleAction({
+            kind: 'switch',
+            memberIndex: input.memberIndex,
+          });
+          return;
+        }
+        if (input.type === 'flee') {
+          this.clearDeferredBattleTurnAction(true);
+          this.dispatch(input, event.repeat);
+          return;
+        }
       }
       this.dispatch(input, event.repeat);
     }
@@ -7482,6 +7661,7 @@ export class ExploreScene extends Phaser.Scene {
 
   private dispatch(input: Input, isRepeat = false, glideCarryoverSec = 0): void {
     this.clearBufferedBattleEntranceAction();
+    this.clearDeferredBattleTurnAction(false);
     if (this.isPreview || this.runState === null) {
       return;
     }
@@ -7505,8 +7685,22 @@ export class ExploreScene extends Phaser.Scene {
 
     const nextState = step(prevState, input, CONTENT_PACK);
     this.runState = nextState;
-    if (nextState.phase !== 'battle') {
+    if (
+      nextState.phase !== 'battle' ||
+      nextState.floor !== prevState.floor ||
+      (prevState.battle !== null &&
+        nextState.battle !== null &&
+        nextState.battle.encounterId !== prevState.battle.encounterId)
+    ) {
       this.clearBufferedBattleEntranceAction();
+      this.clearDeferredBattleTurnAction(true);
+    } else if (
+      prevState.phase === 'battle' &&
+      prevState.battle !== null &&
+      nextState.battle !== null &&
+      nextState.battle.turn > prevState.battle.turn
+    ) {
+      this.armBattleTurnCadence();
     }
     if (
       prevState.phase === 'battle' &&
@@ -7811,6 +8005,7 @@ export class ExploreScene extends Phaser.Scene {
       this.pactReplaceModal?.close();
       this.clearHeldMovement();
       this.clearBufferedBattleEntranceAction();
+      this.clearDeferredBattleTurnAction(true);
       this.chasingTrails.clear();
       this.encounterGlides.clear();
       this.pactedEncounterIds.clear();
@@ -8248,6 +8443,7 @@ export class ExploreScene extends Phaser.Scene {
       this.battleEntranceExploreSprites = exploreSprites;
       this.pendingBattleStartFeedback = null;
       this.clearBattleStageHover(false);
+      this.clearDeferredBattleTurnAction(true);
       this.stageSwitchLockUntilMs = 0;
       this.bossStageDirector.reset();
       this.battleEntrance.start({
@@ -15230,6 +15426,7 @@ export class ExploreScene extends Phaser.Scene {
     }
     this.clearHeldMovement();
     this.clearBufferedBattleEntranceAction();
+    this.clearDeferredBattleTurnAction(true);
     this.encounterGlides.clear();
     this.pactReplacedMemberName = null;
     this.pactConditionBlockedBinding = null;
