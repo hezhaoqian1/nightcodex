@@ -48,22 +48,41 @@ interface SpeciesVisualGenome {
   readonly poiseTilt: number;
 }
 
-interface RenderMetrics {
-  readonly size: number;
-  readonly r: number;
-  readonly isTiny: boolean;
-  readonly isLarge: boolean;
-  readonly rimWidth: number;
-  readonly fineStroke: number;
-  readonly timeSec: number;
-  readonly breathY: number;
-  readonly breathScale: number;
-  readonly clanColor: string;
-  readonly elementColor: string;
-  readonly isBoss: boolean;
-  readonly undiscovered: boolean;
-  readonly flash: number;
+interface MutableRenderMetrics {
+  size: number;
+  r: number;
+  isTiny: boolean;
+  isLarge: boolean;
+  rimWidth: number;
+  fineStroke: number;
+  timeSec: number;
+  breathY: number;
+  breathScale: number;
+  clanColor: string;
+  elementColor: string;
+  isBoss: boolean;
+  undiscovered: boolean;
+  flash: number;
 }
+
+type RenderMetrics = Readonly<MutableRenderMetrics>;
+
+const SCRATCH_METRICS: MutableRenderMetrics = {
+  size: 0,
+  r: 0,
+  isTiny: false,
+  isLarge: false,
+  rimWidth: 0,
+  fineStroke: 0,
+  timeSec: 0,
+  breathY: 0,
+  breathScale: 1,
+  clanColor: CLAN_COLORS.corrode,
+  elementColor: ELEMENT_COLORS.metal,
+  isBoss: false,
+  undiscovered: false,
+  flash: 0,
+};
 
 function toStyleIndex4(val: number): StyleIndex4 {
   const idx = Math.floor(val * 4) % 4;
@@ -118,7 +137,8 @@ function deriveSpeciesGenome(speciesId: string): SpeciesVisualGenome {
   return genome;
 }
 
-function createMetrics(
+function fillMetrics(
+  out: MutableRenderMetrics,
   spec: CreatureRenderSpec,
   size: number,
   timeSec: number,
@@ -137,22 +157,21 @@ function createMetrics(
       ? Math.max(0, Math.min(1, spec.hitFlash))
       : 0;
 
-  return {
-    size,
-    r,
-    isTiny,
-    isLarge,
-    rimWidth,
-    fineStroke,
-    timeSec,
-    breathY,
-    breathScale,
-    clanColor: CLAN_COLORS[spec.clan],
-    elementColor: ELEMENT_COLORS[spec.element],
-    isBoss: Boolean(spec.isBoss),
-    undiscovered: Boolean(spec.undiscovered),
-    flash,
-  };
+  out.size = size;
+  out.r = r;
+  out.isTiny = isTiny;
+  out.isLarge = isLarge;
+  out.rimWidth = rimWidth;
+  out.fineStroke = fineStroke;
+  out.timeSec = timeSec;
+  out.breathY = breathY;
+  out.breathScale = breathScale;
+  out.clanColor = CLAN_COLORS[spec.clan];
+  out.elementColor = ELEMENT_COLORS[spec.element];
+  out.isBoss = Boolean(spec.isBoss);
+  out.undiscovered = Boolean(spec.undiscovered);
+  out.flash = flash;
+  return out;
 }
 
 const SIGN_PAIR: readonly [-1, 1] = [-1, 1];
@@ -227,6 +246,7 @@ function traceHexagon(
 }
 
 const MAX_CACHED_GRADIENTS_PER_CTX = 512;
+const GRADIENT_LRU_TOUCH_THRESHOLD = Math.floor(MAX_CACHED_GRADIENTS_PER_CTX * 0.75);
 let gradientCacheByCtx = new WeakMap<CanvasRenderingContext2D, Map<string, CanvasGradient>>();
 
 function getOrCreateGradientCache(ctx: CanvasRenderingContext2D): Map<string, CanvasGradient> {
@@ -243,8 +263,8 @@ function lookupCachedGradient(
   key: string,
 ): CanvasGradient | undefined {
   const existing = cache.get(key);
-  if (existing !== undefined) {
-    // Refresh recency (LRU) so active battle gradients stay pinned during long runs.
+  if (existing !== undefined && cache.size >= GRADIENT_LRU_TOUCH_THRESHOLD) {
+    // Refresh recency (LRU) only once approaching capacity so steady-state combat hits avoid Map churn.
     cache.delete(key);
     cache.set(key, existing);
   }
@@ -439,6 +459,51 @@ function drawElementMineralMark(
   drawElementEmblem(ctx, element, cx, cy, Math.max(6, scale * 2.15), SCRATCH_ELEMENT_EMBLEM_OPTS);
 }
 
+function traceFloatingRuneShape(
+  ctx: CanvasRenderingContext2D,
+  style: StyleIndex4,
+  effectiveRad: number,
+): void {
+  switch (style) {
+    case 0: {
+      // Carved seal square
+      traceChamferedRect(ctx, 0, 0, effectiveRad * 0.86, effectiveRad * 0.86, effectiveRad * 0.22);
+      break;
+    }
+    case 1: {
+      // Sharp crescent glyph
+      ctx.beginPath();
+      ctx.moveTo(effectiveRad * 0.48, -effectiveRad * 0.92);
+      ctx.lineTo(-effectiveRad * 0.26, -effectiveRad * 0.68);
+      ctx.lineTo(-effectiveRad * 0.72, 0);
+      ctx.lineTo(-effectiveRad * 0.26, effectiveRad * 0.68);
+      ctx.lineTo(effectiveRad * 0.48, effectiveRad * 0.92);
+      ctx.lineTo(-effectiveRad * 0.04, effectiveRad * 0.34);
+      ctx.lineTo(-effectiveRad * 0.18, 0);
+      ctx.lineTo(-effectiveRad * 0.04, -effectiveRad * 0.34);
+      ctx.closePath();
+      break;
+    }
+    case 2: {
+      // Vertical calligraphy brush stroke bar
+      ctx.beginPath();
+      ctx.moveTo(0, -effectiveRad * 1.15);
+      ctx.lineTo(effectiveRad * 0.42, -effectiveRad * 0.56);
+      ctx.lineTo(effectiveRad * 0.32, effectiveRad * 0.72);
+      ctx.lineTo(0, effectiveRad * 1.12);
+      ctx.lineTo(-effectiveRad * 0.32, effectiveRad * 0.72);
+      ctx.lineTo(-effectiveRad * 0.42, -effectiveRad * 0.56);
+      ctx.closePath();
+      break;
+    }
+    case 3: {
+      // Sharp diamond spark
+      traceDiamond(ctx, 0, 0, effectiveRad * 0.76, effectiveRad * 1.08);
+      break;
+    }
+  }
+}
+
 function drawFloatingRune(
   ctx: CanvasRenderingContext2D,
   style: StyleIndex4,
@@ -457,49 +522,8 @@ function drawFloatingRune(
 
   const effectiveRad = m.isTiny ? Math.max(2.0, rad) : rad;
 
-  const traceRuneShape = (): void => {
-    switch (style) {
-      case 0: {
-        // Carved seal square
-        traceChamferedRect(ctx, 0, 0, effectiveRad * 0.86, effectiveRad * 0.86, effectiveRad * 0.22);
-        break;
-      }
-      case 1: {
-        // Sharp crescent glyph
-        ctx.beginPath();
-        ctx.moveTo(effectiveRad * 0.48, -effectiveRad * 0.92);
-        ctx.lineTo(-effectiveRad * 0.26, -effectiveRad * 0.68);
-        ctx.lineTo(-effectiveRad * 0.72, 0);
-        ctx.lineTo(-effectiveRad * 0.26, effectiveRad * 0.68);
-        ctx.lineTo(effectiveRad * 0.48, effectiveRad * 0.92);
-        ctx.lineTo(-effectiveRad * 0.04, effectiveRad * 0.34);
-        ctx.lineTo(-effectiveRad * 0.18, 0);
-        ctx.lineTo(-effectiveRad * 0.04, -effectiveRad * 0.34);
-        ctx.closePath();
-        break;
-      }
-      case 2: {
-        // Vertical calligraphy brush stroke bar
-        ctx.beginPath();
-        ctx.moveTo(0, -effectiveRad * 1.15);
-        ctx.lineTo(effectiveRad * 0.42, -effectiveRad * 0.56);
-        ctx.lineTo(effectiveRad * 0.32, effectiveRad * 0.72);
-        ctx.lineTo(0, effectiveRad * 1.12);
-        ctx.lineTo(-effectiveRad * 0.32, effectiveRad * 0.72);
-        ctx.lineTo(-effectiveRad * 0.42, -effectiveRad * 0.56);
-        ctx.closePath();
-        break;
-      }
-      case 3: {
-        // Sharp diamond spark
-        traceDiamond(ctx, 0, 0, effectiveRad * 0.76, effectiveRad * 1.08);
-        break;
-      }
-    }
-  };
-
   if (pass === 'flash') {
-    traceRuneShape();
+    traceFloatingRuneShape(ctx, style, effectiveRad);
     ctx.fillStyle = withAlpha(WARM_IVORY_FLASH, m.flash * 0.92);
     ctx.fill();
     ctx.restore();
@@ -507,7 +531,7 @@ function drawFloatingRune(
   }
 
   if (pass === 'undiscovered') {
-    traceRuneShape();
+    traceFloatingRuneShape(ctx, style, effectiveRad);
     ctx.fillStyle = PALETTE.inkDeep;
     ctx.fill();
     ctx.strokeStyle = withAlpha(PALETTE.borderStrong, m.isTiny ? 0.88 : 0.84);
@@ -536,7 +560,7 @@ function drawFloatingRune(
   }
 
   // Ink framing backing + luminous jade/clan core
-  traceRuneShape();
+  traceFloatingRuneShape(ctx, style, effectiveRad);
   ctx.fillStyle = primaryColor;
   ctx.fill();
   ctx.strokeStyle = PALETTE.inkDeep;
@@ -552,6 +576,55 @@ function drawFloatingRune(
   ctx.restore();
 }
 
+function finishCrownShape(
+  ctx: CanvasRenderingContext2D,
+  m: RenderMetrics,
+  pass: RenderPass,
+  accentColor: string,
+): void {
+  if (pass === 'flash') {
+    fillAndStrokeFlash(ctx, m);
+    return;
+  }
+  if (pass === 'undiscovered') {
+    strokeUndiscoveredHull(ctx, m);
+    return;
+  }
+  ctx.fillStyle = PALETTE.inkMid;
+  ctx.fill();
+  ctx.strokeStyle = accentColor;
+  ctx.lineWidth = Math.max(1.2, m.isTiny ? m.rimWidth * 0.8 : m.fineStroke * 1.15);
+  ctx.lineJoin = 'round';
+  ctx.stroke();
+}
+
+function strokeCrownAccentArc(
+  ctx: CanvasRenderingContext2D,
+  m: RenderMetrics,
+  pass: RenderPass,
+  ax: number,
+  ay: number,
+  ar: number,
+  sa: number,
+  ea: number,
+  accentColor: string,
+): void {
+  ctx.beginPath();
+  ctx.arc(ax, ay, Math.max(0.5, ar), sa, ea, false);
+  if (pass === 'flash') {
+    ctx.strokeStyle = withAlpha(WARM_IVORY_FLASH, m.flash * 0.88);
+    ctx.lineWidth = Math.max(1.5, m.rimWidth * 0.9);
+  } else if (pass === 'undiscovered') {
+    ctx.strokeStyle = withAlpha(PALETTE.borderStrong, m.isTiny ? 0.92 : 0.88);
+    ctx.lineWidth = Math.max(1.3, m.fineStroke * 1.15);
+  } else {
+    ctx.strokeStyle = accentColor;
+    ctx.lineWidth = Math.max(1.35, m.isTiny ? m.rimWidth * 0.78 : m.fineStroke * 1.25);
+  }
+  ctx.lineCap = 'round';
+  ctx.stroke();
+}
+
 function drawCrownMod(
   ctx: CanvasRenderingContext2D,
   style: StyleIndex4,
@@ -565,109 +638,93 @@ function drawCrownMod(
   ctx.save();
   ctx.translate(cx, baseY);
 
-  const renderShape = (drawFn: () => void, accentColor: string): void => {
-    drawFn();
-    if (pass === 'flash') {
-      fillAndStrokeFlash(ctx, m);
-      return;
-    }
-    if (pass === 'undiscovered') {
-      strokeUndiscoveredHull(ctx, m);
-      return;
-    }
-    ctx.fillStyle = PALETTE.inkMid;
-    ctx.fill();
-    ctx.strokeStyle = accentColor;
-    ctx.lineWidth = Math.max(1.2, m.isTiny ? m.rimWidth * 0.8 : m.fineStroke * 1.15);
-    ctx.lineJoin = 'round';
-    ctx.stroke();
-  };
-
-  const strokeAccentArc = (
-    ax: number,
-    ay: number,
-    ar: number,
-    sa: number,
-    ea: number,
-    accentColor: string,
-  ): void => {
-    ctx.beginPath();
-    ctx.arc(ax, ay, Math.max(0.5, ar), sa, ea, false);
-    if (pass === 'flash') {
-      ctx.strokeStyle = withAlpha(WARM_IVORY_FLASH, m.flash * 0.88);
-      ctx.lineWidth = Math.max(1.5, m.rimWidth * 0.9);
-    } else if (pass === 'undiscovered') {
-      ctx.strokeStyle = withAlpha(PALETTE.borderStrong, m.isTiny ? 0.92 : 0.88);
-      ctx.lineWidth = Math.max(1.3, m.fineStroke * 1.15);
-    } else {
-      ctx.strokeStyle = accentColor;
-      ctx.lineWidth = Math.max(1.35, m.isTiny ? m.rimWidth * 0.78 : m.fineStroke * 1.25);
-    }
-    ctx.lineCap = 'round';
-    ctx.stroke();
-  };
-
   if (style === 0) {
     // Sweeping curved pagoda-eave twin horns (双飞檐角)
     for (const side of SIGN_PAIR) {
-      renderShape(() => {
-        ctx.beginPath();
-        ctx.moveTo(side * scale * 0.2, 0);
-        ctx.quadraticCurveTo(
-          side * scale * 0.78,
-          -scale * 0.16,
-          side * scale * 1.14,
-          -scale * 0.88,
-        );
-        ctx.quadraticCurveTo(
-          side * scale * 0.56,
-          -scale * 0.54,
-          side * scale * 0.42,
-          -scale * 0.18,
-        );
-        ctx.lineTo(side * scale * 0.14, 0);
-        ctx.closePath();
-      }, PALETTE.jadeBright);
+      ctx.beginPath();
+      ctx.moveTo(side * scale * 0.2, 0);
+      ctx.quadraticCurveTo(
+        side * scale * 0.78,
+        -scale * 0.16,
+        side * scale * 1.14,
+        -scale * 0.88,
+      );
+      ctx.quadraticCurveTo(
+        side * scale * 0.56,
+        -scale * 0.54,
+        side * scale * 0.42,
+        -scale * 0.18,
+      );
+      ctx.lineTo(side * scale * 0.14, 0);
+      ctx.closePath();
+      finishCrownShape(ctx, m, pass, PALETTE.jadeBright);
     }
   } else if (style === 1) {
     // Temple bell finial loop & trident crest (古钟蒲牢钮)
-    strokeAccentArc(0, -scale * 0.52, scale * 0.34, Math.PI * 0.95, Math.PI * 2.05, m.clanColor);
-    renderShape(() => {
-      ctx.beginPath();
-      ctx.moveTo(-scale * 0.58, 0);
-      ctx.lineTo(-scale * 0.44, -scale * 0.34);
-      ctx.lineTo(-scale * 0.2, -scale * 0.42);
-      ctx.lineTo(0, -scale * 0.92);
-      ctx.lineTo(scale * 0.2, -scale * 0.42);
-      ctx.lineTo(scale * 0.44, -scale * 0.34);
-      ctx.lineTo(scale * 0.58, 0);
-      ctx.closePath();
-    }, m.clanColor);
+    strokeCrownAccentArc(ctx, m, pass, 0, -scale * 0.52, scale * 0.34, Math.PI * 0.95, Math.PI * 2.05, m.clanColor);
+    ctx.beginPath();
+    ctx.moveTo(-scale * 0.58, 0);
+    ctx.lineTo(-scale * 0.44, -scale * 0.34);
+    ctx.lineTo(-scale * 0.2, -scale * 0.42);
+    ctx.lineTo(0, -scale * 0.92);
+    ctx.lineTo(scale * 0.2, -scale * 0.42);
+    ctx.lineTo(scale * 0.44, -scale * 0.34);
+    ctx.lineTo(scale * 0.58, 0);
+    ctx.closePath();
+    finishCrownShape(ctx, m, pass, m.clanColor);
   } else if (style === 2) {
     // Broad 3-tier stepped pagoda eaves cap with upturned corners (重檐斗拱冠)
-    renderShape(() => {
-      ctx.beginPath();
-      ctx.moveTo(-scale * 1.06, -scale * 0.16);
-      ctx.lineTo(-scale * 0.86, 0);
-      ctx.lineTo(scale * 0.86, 0);
-      ctx.lineTo(scale * 1.06, -scale * 0.16);
-      ctx.lineTo(scale * 0.8, -scale * 0.36);
-      ctx.lineTo(scale * 0.5, -scale * 0.38);
-      ctx.lineTo(scale * 0.36, -scale * 0.78);
-      ctx.lineTo(-scale * 0.36, -scale * 0.78);
-      ctx.lineTo(-scale * 0.5, -scale * 0.38);
-      ctx.lineTo(-scale * 0.8, -scale * 0.36);
-      ctx.closePath();
-    }, PALETTE.jadeBright);
+    ctx.beginPath();
+    ctx.moveTo(-scale * 1.06, -scale * 0.16);
+    ctx.lineTo(-scale * 0.86, 0);
+    ctx.lineTo(scale * 0.86, 0);
+    ctx.lineTo(scale * 1.06, -scale * 0.16);
+    ctx.lineTo(scale * 0.8, -scale * 0.36);
+    ctx.lineTo(scale * 0.5, -scale * 0.38);
+    ctx.lineTo(scale * 0.36, -scale * 0.78);
+    ctx.lineTo(-scale * 0.36, -scale * 0.78);
+    ctx.lineTo(-scale * 0.5, -scale * 0.38);
+    ctx.lineTo(-scale * 0.8, -scale * 0.36);
+    ctx.closePath();
+    finishCrownShape(ctx, m, pass, PALETTE.jadeBright);
   } else {
     // Crescent-cradled floating halo jewel (悬璧灵环)
     const floatY = -scale * 0.62 + Math.sin(m.timeSec * 2.6 + phase) * scale * 0.08;
-    strokeAccentArc(0, -scale * 0.52, scale * 0.54, 0.18 * Math.PI, 0.82 * Math.PI, PALETTE.jadeBright);
-    renderShape(() => {
-      traceDiamond(ctx, 0, floatY, scale * 0.4, scale * 0.48);
-    }, m.clanColor);
+    strokeCrownAccentArc(ctx, m, pass, 0, -scale * 0.52, scale * 0.54, 0.18 * Math.PI, 0.82 * Math.PI, PALETTE.jadeBright);
+    traceDiamond(ctx, 0, floatY, scale * 0.4, scale * 0.48);
+    finishCrownShape(ctx, m, pass, m.clanColor);
   }
 
+  ctx.restore();
+}
+
+function drawBossArchPair(
+  ctx: CanvasRenderingContext2D,
+  m: RenderMetrics,
+  archHalfSpan: number,
+  radius: number,
+  width: number,
+  stroke: string,
+  dashed = false,
+): void {
+  ctx.save();
+  if (dashed) {
+    SCRATCH_DASH_PAIR[0] = Math.max(3, m.r * 0.12);
+    SCRATCH_DASH_PAIR[1] = Math.max(2, m.r * 0.08);
+    ctx.setLineDash(SCRATCH_DASH_PAIR);
+  }
+  ctx.strokeStyle = stroke;
+  ctx.lineWidth = width;
+
+  // Right ceremonial arch
+  ctx.beginPath();
+  ctx.arc(0, 0, radius, -archHalfSpan, archHalfSpan, false);
+  ctx.stroke();
+
+  // Left ceremonial arch
+  ctx.beginPath();
+  ctx.arc(0, 0, radius, Math.PI - archHalfSpan, Math.PI + archHalfSpan, false);
+  ctx.stroke();
   ctx.restore();
 }
 
@@ -681,30 +738,11 @@ function drawBossBackHalo(ctx: CanvasRenderingContext2D, m: RenderMetrics, pass:
   ctx.save();
   ctx.lineCap = 'butt';
 
-  const drawArchPair = (radius: number, width: number, stroke: string, dashed = false): void => {
-    ctx.save();
-    if (dashed) {
-      SCRATCH_DASH_PAIR[0] = Math.max(3, m.r * 0.12);
-      SCRATCH_DASH_PAIR[1] = Math.max(2, m.r * 0.08);
-      ctx.setLineDash(SCRATCH_DASH_PAIR);
-    }
-    ctx.strokeStyle = stroke;
-    ctx.lineWidth = width;
-
-    // Right ceremonial arch
-    ctx.beginPath();
-    ctx.arc(0, 0, radius, -archHalfSpan, archHalfSpan, false);
-    ctx.stroke();
-
-    // Left ceremonial arch
-    ctx.beginPath();
-    ctx.arc(0, 0, radius, Math.PI - archHalfSpan, Math.PI + archHalfSpan, false);
-    ctx.stroke();
-    ctx.restore();
-  };
-
   if (pass === 'flash') {
-    drawArchPair(
+    drawBossArchPair(
+      ctx,
+      m,
+      archHalfSpan,
       (rOuter + rInner) * 0.5,
       m.isTiny ? Math.max(1.8, m.r * 0.095) : Math.max(2.0, m.r * 0.11),
       withAlpha(PALETTE.amberBright, m.flash * 0.84),
@@ -714,29 +752,63 @@ function drawBossBackHalo(ctx: CanvasRenderingContext2D, m: RenderMetrics, pass:
   }
 
   if (pass === 'undiscovered') {
-    drawArchPair(rOuter, Math.max(1.4, m.rimWidth * 0.86), withAlpha(PALETTE.borderStrong, 0.84), false);
+    drawBossArchPair(
+      ctx,
+      m,
+      archHalfSpan,
+      rOuter,
+      Math.max(1.4, m.rimWidth * 0.86),
+      withAlpha(PALETTE.borderStrong, 0.84),
+      false,
+    );
     if (!m.isTiny) {
-      drawArchPair(rInner, Math.max(1.0, m.fineStroke), withAlpha(PALETTE.borderStrong, 0.42), true);
+      drawBossArchPair(
+        ctx,
+        m,
+        archHalfSpan,
+        rInner,
+        Math.max(1.0, m.fineStroke),
+        withAlpha(PALETTE.borderStrong, 0.42),
+        true,
+      );
     }
     ctx.restore();
     return;
   }
 
   // Deep sumi-ink backing twin-arch band (kept slim at <= 40px so moat around creature stays crisp)
-  drawArchPair(
+  drawBossArchPair(
+    ctx,
+    m,
+    archHalfSpan,
     m.isTiny ? rOuter - m.r * 0.03 : (rOuter + rInner) * 0.5,
     m.isTiny ? Math.max(1.8, m.r * 0.095) : Math.max(2.4, m.r * 0.11),
     withAlpha(PALETTE.inkDeep, 0.88),
   );
 
   // Outer warm amber ceremonial rim
-  drawArchPair(rOuter, Math.max(1.5, m.rimWidth * 0.88), withAlpha(PALETTE.amberPrimary, 0.94));
+  drawBossArchPair(
+    ctx,
+    m,
+    archHalfSpan,
+    rOuter,
+    Math.max(1.5, m.rimWidth * 0.88),
+    withAlpha(PALETTE.amberPrimary, 0.94),
+  );
 
   // Inner bright amber astrolabe filigree arch
   if (!m.isTiny) {
     ctx.save();
     ctx.rotate(Math.sin(m.timeSec * 0.55) * 0.05);
-    drawArchPair(rInner, Math.max(1.1, m.fineStroke * 1.1), withAlpha(PALETTE.amberBright, 0.68), true);
+    drawBossArchPair(
+      ctx,
+      m,
+      archHalfSpan,
+      rInner,
+      Math.max(1.1, m.fineStroke * 1.1),
+      withAlpha(PALETTE.amberBright, 0.68),
+      true,
+    );
     ctx.restore();
 
     // Four ceremonial corner studs terminating the twin arches
@@ -760,6 +832,21 @@ function drawBossBackHalo(ctx: CanvasRenderingContext2D, m: RenderMetrics, pass:
   ctx.restore();
 }
 
+function traceBossCrownShape(ctx: CanvasRenderingContext2D, s: number): void {
+  ctx.beginPath();
+  ctx.moveTo(0, -s * 0.9);
+  ctx.lineTo(s * 0.8, -s * 0.14);
+  ctx.lineTo(s * 1.48, -s * 0.34);
+  ctx.lineTo(s * 1.14, s * 0.36);
+  ctx.lineTo(s * 0.5, s * 0.32);
+  ctx.lineTo(0, s * 0.78);
+  ctx.lineTo(-s * 0.5, s * 0.32);
+  ctx.lineTo(-s * 1.14, s * 0.36);
+  ctx.lineTo(-s * 1.48, -s * 0.34);
+  ctx.lineTo(-s * 0.8, -s * 0.14);
+  ctx.closePath();
+}
+
 function drawBossCrownSeal(ctx: CanvasRenderingContext2D, m: RenderMetrics, pass: RenderPass): void {
   if (!m.isBoss) return;
 
@@ -769,30 +856,15 @@ function drawBossCrownSeal(ctx: CanvasRenderingContext2D, m: RenderMetrics, pass
   ctx.save();
   ctx.translate(0, crownY);
 
-  const traceCrown = (): void => {
-    ctx.beginPath();
-    ctx.moveTo(0, -s * 0.9);
-    ctx.lineTo(s * 0.8, -s * 0.14);
-    ctx.lineTo(s * 1.48, -s * 0.34);
-    ctx.lineTo(s * 1.14, s * 0.36);
-    ctx.lineTo(s * 0.5, s * 0.32);
-    ctx.lineTo(0, s * 0.78);
-    ctx.lineTo(-s * 0.5, s * 0.32);
-    ctx.lineTo(-s * 1.14, s * 0.36);
-    ctx.lineTo(-s * 1.48, -s * 0.34);
-    ctx.lineTo(-s * 0.8, -s * 0.14);
-    ctx.closePath();
-  };
-
   if (pass === 'flash') {
-    traceCrown();
+    traceBossCrownShape(ctx, s);
     fillAndStrokeFlash(ctx, m);
     ctx.restore();
     return;
   }
 
   if (pass === 'undiscovered') {
-    traceCrown();
+    traceBossCrownShape(ctx, s);
     strokeUndiscoveredHull(ctx, m);
     ctx.restore();
     return;
@@ -816,7 +888,7 @@ function drawBossCrownSeal(ctx: CanvasRenderingContext2D, m: RenderMetrics, pass
     ctx.fill();
   }
 
-  traceCrown();
+  traceBossCrownShape(ctx, s);
   ctx.fillStyle = PALETTE.amberPrimary;
   ctx.fill();
   ctx.strokeStyle = PALETTE.inkDeep;
@@ -879,6 +951,192 @@ function drawAffixPips(
 // ============================================================================
 // CLAN 1: CORRODE (蚀渊族) — Split Crescent / Hollowed Ink Arc + Erosion Beads
 // ============================================================================
+function traceCorrodeHullPath(
+  ctx: CanvasRenderingContext2D,
+  bodyForm: StyleIndex4,
+  ax: number,
+  ay: number,
+  r: number,
+): void {
+  if (bodyForm === 0) {
+    // Notched jaw-crescent (锯齿蚀颚弧): serrated dorsal spine + fang-toothed +X void bite
+    ctx.beginPath();
+    ctx.moveTo(0.58 * ax * r, -0.72 * ay * r);
+    ctx.lineTo(0.14 * ax * r, -0.82 * ay * r);
+    ctx.lineTo(-0.24 * ax * r, -0.76 * ay * r);
+    ctx.lineTo(-0.48 * ax * r, -0.82 * ay * r);
+    ctx.lineTo(-0.72 * ax * r, -0.46 * ay * r);
+    ctx.lineTo(-0.9 * ax * r, -0.18 * ay * r);
+    ctx.lineTo(-0.84 * ax * r, 0.14 * ay * r);
+    ctx.lineTo(-0.9 * ax * r, 0.36 * ay * r);
+    ctx.lineTo(-0.54 * ax * r, 0.72 * ay * r);
+    ctx.lineTo(0.06 * ax * r, 0.8 * ay * r);
+    ctx.lineTo(0.52 * ax * r, 0.7 * ay * r);
+    // Fang-notched inner void bite:
+    ctx.lineTo(0.24 * ax * r, 0.48 * ay * r);
+    ctx.lineTo(0.06 * ax * r, 0.34 * ay * r);
+    ctx.lineTo(-0.14 * ax * r, 0.24 * ay * r);
+    ctx.lineTo(-0.3 * ax * r, 0.02 * ay * r);
+    ctx.lineTo(-0.12 * ax * r, -0.26 * ay * r);
+    ctx.lineTo(0.18 * ax * r, -0.44 * ay * r);
+    ctx.closePath();
+  } else if (bodyForm === 1) {
+    // Sweeping smooth sickle-crescent (镰月蚀弧): razor-curved lunar sickle with extended tips
+    ctx.beginPath();
+    ctx.moveTo(0.64 * ax * r, -0.76 * ay * r);
+    ctx.quadraticCurveTo(-0.18 * ax * r, -0.94 * ay * r, -0.76 * ax * r, -0.34 * ay * r);
+    ctx.quadraticCurveTo(-0.96 * ax * r, 0.14 * ay * r, -0.58 * ax * r, 0.66 * ay * r);
+    ctx.quadraticCurveTo(-0.08 * ax * r, 0.9 * ay * r, 0.56 * ax * r, 0.76 * ay * r);
+    ctx.quadraticCurveTo(-0.06 * ax * r, 0.46 * ay * r, -0.26 * ax * r, 0.02 * ay * r);
+    ctx.quadraticCurveTo(-0.08 * ax * r, -0.44 * ay * r, 0.64 * ax * r, -0.76 * ay * r);
+    ctx.closePath();
+  } else if (bodyForm === 2) {
+    // Twin-horned broad caliper lunette (双角蚀钳): wide horseshoe pincer with sweeping back horns
+    ctx.beginPath();
+    ctx.moveTo(0.62 * ax * r, -0.62 * ay * r);
+    ctx.lineTo(0.12 * ax * r, -0.72 * ay * r);
+    ctx.lineTo(-0.44 * ax * r, -0.64 * ay * r);
+    ctx.lineTo(-0.92 * ax * r, -0.52 * ay * r); // upper rear horn tip
+    ctx.lineTo(-0.78 * ax * r, -0.14 * ay * r);
+    ctx.lineTo(-0.78 * ax * r, 0.16 * ay * r);
+    ctx.lineTo(-0.9 * ax * r, 0.5 * ay * r); // lower rear horn tip
+    ctx.lineTo(-0.42 * ax * r, 0.66 * ay * r);
+    ctx.lineTo(0.14 * ax * r, 0.72 * ay * r);
+    ctx.lineTo(0.58 * ax * r, 0.6 * ay * r);
+    // Squared caliper inner void channel:
+    ctx.lineTo(0.2 * ax * r, 0.36 * ay * r);
+    ctx.lineTo(-0.2 * ax * r, 0.32 * ay * r);
+    ctx.lineTo(-0.28 * ax * r, 0);
+    ctx.lineTo(-0.2 * ax * r, -0.32 * ay * r);
+    ctx.lineTo(0.22 * ax * r, -0.36 * ay * r);
+    ctx.closePath();
+  } else {
+    // Ringed spore-arc shell (环孢裂蚀弧): rounded thick organic back shell + stepped concave bite
+    ctx.beginPath();
+    ctx.moveTo(0.48 * ax * r, -0.66 * ay * r);
+    ctx.quadraticCurveTo(-0.22 * ax * r, -0.82 * ay * r, -0.68 * ax * r, -0.36 * ay * r);
+    ctx.quadraticCurveTo(-0.82 * ax * r, 0.02 * ay * r, -0.64 * ax * r, 0.42 * ay * r);
+    ctx.quadraticCurveTo(-0.22 * ax * r, 0.8 * ay * r, 0.44 * ax * r, 0.64 * ay * r);
+    ctx.lineTo(0.16 * ax * r, 0.42 * ay * r);
+    ctx.lineTo(-0.08 * ax * r, 0.28 * ay * r);
+    ctx.lineTo(-0.22 * ax * r, 0.02 * ay * r);
+    ctx.lineTo(-0.08 * ax * r, -0.28 * ay * r);
+    ctx.lineTo(0.18 * ax * r, -0.42 * ay * r);
+    ctx.closePath();
+  }
+}
+
+function traceCorrodeFractureLip(
+  ctx: CanvasRenderingContext2D,
+  bodyForm: StyleIndex4,
+  ax: number,
+  ay: number,
+  r: number,
+): void {
+  ctx.beginPath();
+  if (bodyForm === 1) {
+    ctx.moveTo(0.64 * ax * r, -0.76 * ay * r);
+    ctx.quadraticCurveTo(-0.08 * ax * r, -0.44 * ay * r, -0.26 * ax * r, 0.02 * ay * r);
+    ctx.quadraticCurveTo(-0.06 * ax * r, 0.46 * ay * r, 0.56 * ax * r, 0.76 * ay * r);
+  } else if (bodyForm === 2) {
+    ctx.moveTo(0.62 * ax * r, -0.62 * ay * r);
+    ctx.lineTo(0.22 * ax * r, -0.36 * ay * r);
+    ctx.lineTo(-0.2 * ax * r, -0.32 * ay * r);
+    ctx.lineTo(-0.28 * ax * r, 0);
+    ctx.lineTo(-0.2 * ax * r, 0.32 * ay * r);
+    ctx.lineTo(0.2 * ax * r, 0.36 * ay * r);
+    ctx.lineTo(0.58 * ax * r, 0.6 * ay * r);
+  } else {
+    ctx.moveTo(0.52 * ax * r, -0.68 * ay * r);
+    ctx.lineTo(0.18 * ax * r, -0.42 * ay * r);
+    ctx.lineTo(-0.12 * ax * r, -0.28 * ay * r);
+    ctx.lineTo(-0.26 * ax * r, 0.02 * ay * r);
+    ctx.lineTo(-0.12 * ax * r, 0.28 * ay * r);
+    ctx.lineTo(0.16 * ax * r, 0.44 * ay * r);
+    ctx.lineTo(0.48 * ax * r, 0.66 * ay * r);
+  }
+}
+
+function traceCorrodeCoreRib(
+  ctx: CanvasRenderingContext2D,
+  coreStyle: StyleIndex4,
+  ax: number,
+  ay: number,
+  r: number,
+): void {
+  if (coreStyle === 0) {
+    // Continuous carved jade inner spine rib
+    ctx.beginPath();
+    ctx.moveTo(0.06 * ax * r, -0.58 * ay * r);
+    ctx.lineTo(-0.36 * ax * r, -0.5 * ay * r);
+    ctx.lineTo(-0.64 * ax * r, -0.18 * ay * r);
+    ctx.lineTo(-0.66 * ax * r, 0.2 * ay * r);
+    ctx.lineTo(-0.4 * ax * r, 0.48 * ay * r);
+    ctx.lineTo(0.02 * ax * r, 0.54 * ay * r);
+    ctx.lineTo(-0.18 * ax * r, 0.34 * ay * r);
+    ctx.lineTo(-0.36 * ax * r, 0.02 * ay * r);
+    ctx.lineTo(-0.18 * ax * r, -0.32 * ay * r);
+    ctx.closePath();
+  } else if (coreStyle === 1) {
+    // Segmented 3-plate vertebrae (primary center plate; upper/lower plates drawn separately)
+    traceChamferedRect(ctx, -0.5 * ax * r, 0.02 * ay * r, 0.14 * ax * r, 0.16 * ay * r, 0.04 * r);
+  } else if (coreStyle === 2) {
+    // Twin fang-vein rib upper blade (lower blade + central ring drawn alongside)
+    ctx.beginPath();
+    ctx.moveTo(0.08 * ax * r, -0.58 * ay * r);
+    ctx.lineTo(-0.36 * ax * r, -0.52 * ay * r);
+    ctx.lineTo(-0.62 * ax * r, -0.18 * ay * r);
+    ctx.lineTo(-0.34 * ax * r, -0.14 * ay * r);
+    ctx.lineTo(-0.14 * ax * r, -0.34 * ay * r);
+    ctx.closePath();
+  } else {
+    // Broad perforated spore-cell inner plate
+    ctx.beginPath();
+    ctx.moveTo(0.02 * ax * r, -0.56 * ay * r);
+    ctx.lineTo(-0.42 * ax * r, -0.46 * ay * r);
+    ctx.lineTo(-0.64 * ax * r, -0.02 * ay * r);
+    ctx.lineTo(-0.42 * ax * r, 0.46 * ay * r);
+    ctx.lineTo(0.02 * ax * r, 0.54 * ay * r);
+    ctx.lineTo(-0.22 * ax * r, 0.26 * ay * r);
+    ctx.lineTo(-0.32 * ax * r, 0.02 * ay * r);
+    ctx.lineTo(-0.22 * ax * r, -0.26 * ay * r);
+    ctx.closePath();
+  }
+}
+
+function fillAndStrokeCorrodeFlank(
+  ctx: CanvasRenderingContext2D,
+  m: RenderMetrics,
+  pass: RenderPass,
+  fill: string,
+  stroke: string,
+): void {
+  if (pass === 'flash') {
+    fillAndStrokeFlash(ctx, m);
+  } else if (pass === 'undiscovered') {
+    strokeUndiscoveredHull(ctx, m);
+  } else {
+    ctx.fillStyle = fill;
+    ctx.fill();
+    ctx.strokeStyle = stroke;
+    ctx.lineWidth = Math.max(1.1, m.fineStroke);
+    ctx.lineJoin = 'round';
+    ctx.stroke();
+  }
+}
+
+function fillCorrodeJadePart(
+  ctx: CanvasRenderingContext2D,
+  m: RenderMetrics,
+  jadeGrad: CanvasGradient,
+): void {
+  ctx.fillStyle = jadeGrad;
+  ctx.fill();
+  ctx.strokeStyle = withAlpha(PALETTE.jadeBright, m.isTiny ? 0.92 : 0.86);
+  ctx.lineWidth = Math.max(1.0, m.fineStroke);
+  ctx.stroke();
+}
+
 function drawCorrodeClan(
   ctx: CanvasRenderingContext2D,
   g: SpeciesVisualGenome,
@@ -896,141 +1154,6 @@ function drawCorrodeClan(
     bodyForm === 1 ? 1.05 : bodyForm === 2 ? 0.87 : bodyForm === 3 ? 0.95 : 1.0;
   const ax = Math.min(1.04, g.aspectX * formScaleX);
   const ay = Math.min(1.04, g.aspectY * formScaleY);
-
-  const traceCorrodeHull = (): void => {
-    if (bodyForm === 0) {
-      // Notched jaw-crescent (锯齿蚀颚弧): serrated dorsal spine + fang-toothed +X void bite
-      ctx.beginPath();
-      ctx.moveTo(0.58 * ax * r, -0.72 * ay * r);
-      ctx.lineTo(0.14 * ax * r, -0.82 * ay * r);
-      ctx.lineTo(-0.24 * ax * r, -0.76 * ay * r);
-      ctx.lineTo(-0.48 * ax * r, -0.82 * ay * r);
-      ctx.lineTo(-0.72 * ax * r, -0.46 * ay * r);
-      ctx.lineTo(-0.9 * ax * r, -0.18 * ay * r);
-      ctx.lineTo(-0.84 * ax * r, 0.14 * ay * r);
-      ctx.lineTo(-0.9 * ax * r, 0.36 * ay * r);
-      ctx.lineTo(-0.54 * ax * r, 0.72 * ay * r);
-      ctx.lineTo(0.06 * ax * r, 0.8 * ay * r);
-      ctx.lineTo(0.52 * ax * r, 0.7 * ay * r);
-      // Fang-notched inner void bite:
-      ctx.lineTo(0.24 * ax * r, 0.48 * ay * r);
-      ctx.lineTo(0.06 * ax * r, 0.34 * ay * r);
-      ctx.lineTo(-0.14 * ax * r, 0.24 * ay * r);
-      ctx.lineTo(-0.3 * ax * r, 0.02 * ay * r);
-      ctx.lineTo(-0.12 * ax * r, -0.26 * ay * r);
-      ctx.lineTo(0.18 * ax * r, -0.44 * ay * r);
-      ctx.closePath();
-    } else if (bodyForm === 1) {
-      // Sweeping smooth sickle-crescent (镰月蚀弧): razor-curved lunar sickle with extended tips
-      ctx.beginPath();
-      ctx.moveTo(0.64 * ax * r, -0.76 * ay * r);
-      ctx.quadraticCurveTo(-0.18 * ax * r, -0.94 * ay * r, -0.76 * ax * r, -0.34 * ay * r);
-      ctx.quadraticCurveTo(-0.96 * ax * r, 0.14 * ay * r, -0.58 * ax * r, 0.66 * ay * r);
-      ctx.quadraticCurveTo(-0.08 * ax * r, 0.9 * ay * r, 0.56 * ax * r, 0.76 * ay * r);
-      ctx.quadraticCurveTo(-0.06 * ax * r, 0.46 * ay * r, -0.26 * ax * r, 0.02 * ay * r);
-      ctx.quadraticCurveTo(-0.08 * ax * r, -0.44 * ay * r, 0.64 * ax * r, -0.76 * ay * r);
-      ctx.closePath();
-    } else if (bodyForm === 2) {
-      // Twin-horned broad caliper lunette (双角蚀钳): wide horseshoe pincer with sweeping back horns
-      ctx.beginPath();
-      ctx.moveTo(0.62 * ax * r, -0.62 * ay * r);
-      ctx.lineTo(0.12 * ax * r, -0.72 * ay * r);
-      ctx.lineTo(-0.44 * ax * r, -0.64 * ay * r);
-      ctx.lineTo(-0.92 * ax * r, -0.52 * ay * r); // upper rear horn tip
-      ctx.lineTo(-0.78 * ax * r, -0.14 * ay * r);
-      ctx.lineTo(-0.78 * ax * r, 0.16 * ay * r);
-      ctx.lineTo(-0.9 * ax * r, 0.5 * ay * r); // lower rear horn tip
-      ctx.lineTo(-0.42 * ax * r, 0.66 * ay * r);
-      ctx.lineTo(0.14 * ax * r, 0.72 * ay * r);
-      ctx.lineTo(0.58 * ax * r, 0.6 * ay * r);
-      // Squared caliper inner void channel:
-      ctx.lineTo(0.2 * ax * r, 0.36 * ay * r);
-      ctx.lineTo(-0.2 * ax * r, 0.32 * ay * r);
-      ctx.lineTo(-0.28 * ax * r, 0);
-      ctx.lineTo(-0.2 * ax * r, -0.32 * ay * r);
-      ctx.lineTo(0.22 * ax * r, -0.36 * ay * r);
-      ctx.closePath();
-    } else {
-      // Ringed spore-arc shell (环孢裂蚀弧): rounded thick organic back shell + stepped concave bite
-      ctx.beginPath();
-      ctx.moveTo(0.48 * ax * r, -0.66 * ay * r);
-      ctx.quadraticCurveTo(-0.22 * ax * r, -0.82 * ay * r, -0.68 * ax * r, -0.36 * ay * r);
-      ctx.quadraticCurveTo(-0.82 * ax * r, 0.02 * ay * r, -0.64 * ax * r, 0.42 * ay * r);
-      ctx.quadraticCurveTo(-0.22 * ax * r, 0.8 * ay * r, 0.44 * ax * r, 0.64 * ay * r);
-      ctx.lineTo(0.16 * ax * r, 0.42 * ay * r);
-      ctx.lineTo(-0.08 * ax * r, 0.28 * ay * r);
-      ctx.lineTo(-0.22 * ax * r, 0.02 * ay * r);
-      ctx.lineTo(-0.08 * ax * r, -0.28 * ay * r);
-      ctx.lineTo(0.18 * ax * r, -0.42 * ay * r);
-      ctx.closePath();
-    }
-  };
-
-  const traceFractureLip = (): void => {
-    ctx.beginPath();
-    if (bodyForm === 1) {
-      ctx.moveTo(0.64 * ax * r, -0.76 * ay * r);
-      ctx.quadraticCurveTo(-0.08 * ax * r, -0.44 * ay * r, -0.26 * ax * r, 0.02 * ay * r);
-      ctx.quadraticCurveTo(-0.06 * ax * r, 0.46 * ay * r, 0.56 * ax * r, 0.76 * ay * r);
-    } else if (bodyForm === 2) {
-      ctx.moveTo(0.62 * ax * r, -0.62 * ay * r);
-      ctx.lineTo(0.22 * ax * r, -0.36 * ay * r);
-      ctx.lineTo(-0.2 * ax * r, -0.32 * ay * r);
-      ctx.lineTo(-0.28 * ax * r, 0);
-      ctx.lineTo(-0.2 * ax * r, 0.32 * ay * r);
-      ctx.lineTo(0.2 * ax * r, 0.36 * ay * r);
-      ctx.lineTo(0.58 * ax * r, 0.6 * ay * r);
-    } else {
-      ctx.moveTo(0.52 * ax * r, -0.68 * ay * r);
-      ctx.lineTo(0.18 * ax * r, -0.42 * ay * r);
-      ctx.lineTo(-0.12 * ax * r, -0.28 * ay * r);
-      ctx.lineTo(-0.26 * ax * r, 0.02 * ay * r);
-      ctx.lineTo(-0.12 * ax * r, 0.28 * ay * r);
-      ctx.lineTo(0.16 * ax * r, 0.44 * ay * r);
-      ctx.lineTo(0.48 * ax * r, 0.66 * ay * r);
-    }
-  };
-
-  const traceCoreRib = (): void => {
-    if (coreStyle === 0) {
-      // Continuous carved jade inner spine rib
-      ctx.beginPath();
-      ctx.moveTo(0.06 * ax * r, -0.58 * ay * r);
-      ctx.lineTo(-0.36 * ax * r, -0.5 * ay * r);
-      ctx.lineTo(-0.64 * ax * r, -0.18 * ay * r);
-      ctx.lineTo(-0.66 * ax * r, 0.2 * ay * r);
-      ctx.lineTo(-0.4 * ax * r, 0.48 * ay * r);
-      ctx.lineTo(0.02 * ax * r, 0.54 * ay * r);
-      ctx.lineTo(-0.18 * ax * r, 0.34 * ay * r);
-      ctx.lineTo(-0.36 * ax * r, 0.02 * ay * r);
-      ctx.lineTo(-0.18 * ax * r, -0.32 * ay * r);
-      ctx.closePath();
-    } else if (coreStyle === 1) {
-      // Segmented 3-plate vertebrae (primary center plate; upper/lower plates drawn separately)
-      traceChamferedRect(ctx, -0.5 * ax * r, 0.02 * ay * r, 0.14 * ax * r, 0.16 * ay * r, 0.04 * r);
-    } else if (coreStyle === 2) {
-      // Twin fang-vein rib upper blade (lower blade + central ring drawn alongside)
-      ctx.beginPath();
-      ctx.moveTo(0.08 * ax * r, -0.58 * ay * r);
-      ctx.lineTo(-0.36 * ax * r, -0.52 * ay * r);
-      ctx.lineTo(-0.62 * ax * r, -0.18 * ay * r);
-      ctx.lineTo(-0.34 * ax * r, -0.14 * ay * r);
-      ctx.lineTo(-0.14 * ax * r, -0.34 * ay * r);
-      ctx.closePath();
-    } else {
-      // Broad perforated spore-cell inner plate
-      ctx.beginPath();
-      ctx.moveTo(0.02 * ax * r, -0.56 * ay * r);
-      ctx.lineTo(-0.42 * ax * r, -0.46 * ay * r);
-      ctx.lineTo(-0.64 * ax * r, -0.02 * ay * r);
-      ctx.lineTo(-0.42 * ax * r, 0.46 * ay * r);
-      ctx.lineTo(0.02 * ax * r, 0.54 * ay * r);
-      ctx.lineTo(-0.22 * ax * r, 0.26 * ay * r);
-      ctx.lineTo(-0.32 * ax * r, 0.02 * ay * r);
-      ctx.lineTo(-0.22 * ax * r, -0.26 * ay * r);
-      ctx.closePath();
-    }
-  };
 
   // Floating erosion beads drifting out of the right-side void bite
   const bob1 = Math.sin(m.timeSec * 2.5 + g.phase) * 0.05 * r;
@@ -1078,21 +1201,6 @@ function drawCorrodeClan(
 
   // Species flank appendages (4 distinct structural silhouettes on medium/large)
   if (!m.isTiny) {
-    const fillAndStrokeFlank = (fill: string, stroke: string): void => {
-      if (pass === 'flash') {
-        fillAndStrokeFlash(ctx, m);
-      } else if (pass === 'undiscovered') {
-        strokeUndiscoveredHull(ctx, m);
-      } else {
-        ctx.fillStyle = fill;
-        ctx.fill();
-        ctx.strokeStyle = stroke;
-        ctx.lineWidth = Math.max(1.1, m.fineStroke);
-        ctx.lineJoin = 'round';
-        ctx.stroke();
-      }
-    };
-
     if (g.flankVariant === 0) {
       // Compact dorsal notch stud crest
       ctx.beginPath();
@@ -1100,7 +1208,7 @@ function drawCorrodeClan(
       ctx.lineTo(-0.86 * ax * r, -0.04 * ay * r);
       ctx.lineTo(-0.72 * ax * r, 0.14 * ay * r);
       ctx.closePath();
-      fillAndStrokeFlank(PALETTE.inkMid, withAlpha(PALETTE.jadeBright, 0.8));
+      fillAndStrokeCorrodeFlank(ctx, m, pass, PALETTE.inkMid, withAlpha(PALETTE.jadeBright, 0.8));
     } else if (g.flankVariant === 1) {
       // Bold jagged lower-back tail shard
       ctx.beginPath();
@@ -1109,7 +1217,7 @@ function drawCorrodeClan(
       ctx.lineTo(-0.74 * ax * r, 0.66 * ay * r);
       ctx.lineTo(-0.48 * ax * r, 0.64 * ay * r);
       ctx.closePath();
-      fillAndStrokeFlank(PALETTE.inkMid, withAlpha(m.clanColor, 0.88));
+      fillAndStrokeCorrodeFlank(ctx, m, pass, PALETTE.inkMid, withAlpha(m.clanColor, 0.88));
     } else if (g.flankVariant === 2) {
       // Swept multi-notch dorsal fin-crest
       ctx.beginPath();
@@ -1119,7 +1227,7 @@ function drawCorrodeClan(
       ctx.lineTo(-0.96 * ax * r, -0.06 * ay * r);
       ctx.lineTo(-0.74 * ax * r, 0.18 * ay * r);
       ctx.closePath();
-      fillAndStrokeFlank(PALETTE.jadeDark, withAlpha(PALETTE.jadeBright, 0.88));
+      fillAndStrokeCorrodeFlank(ctx, m, pass, PALETTE.jadeDark, withAlpha(PALETTE.jadeBright, 0.88));
     } else {
       // Trailing curved spore tendril arcs extending from upper/lower crescent tips
       ctx.save();
@@ -1145,12 +1253,12 @@ function drawCorrodeClan(
   }
 
   // Main fractured ink crescent hull
-  traceCorrodeHull();
+  traceCorrodeHullPath(ctx, bodyForm, ax, ay, r);
   if (pass === 'flash') {
     fillAndStrokeFlash(ctx, m);
   } else if (pass === 'undiscovered') {
     strokeUndiscoveredHull(ctx, m);
-    traceCoreRib();
+    traceCorrodeCoreRib(ctx, coreStyle, ax, ay, r);
     strokeUndiscoveredInnerContour(ctx, m);
     if (!m.isTiny) {
       if (coreStyle === 1) {
@@ -1197,14 +1305,14 @@ function drawCorrodeClan(
     }
 
     // Crisp outer jade rim so dark ink hull pops cleanly off dark indigo
-    traceCorrodeHull();
+    traceCorrodeHullPath(ctx, bodyForm, ax, ay, r);
     ctx.strokeStyle = withAlpha(PALETTE.jadeBright, m.isTiny ? 0.92 : 0.8);
     ctx.lineWidth = m.rimWidth;
     ctx.lineJoin = 'round';
     ctx.stroke();
 
     // High-contrast oxidized jade fracture lip lining the concave void bite
-    traceFractureLip();
+    traceCorrodeFractureLip(ctx, bodyForm, ax, ay, r);
     ctx.strokeStyle = m.clanColor;
     ctx.lineWidth = m.isTiny ? Math.max(1.8, m.rimWidth * 1.08) : Math.max(1.8, m.rimWidth * 1.15);
     ctx.lineCap = 'round';
@@ -1213,16 +1321,8 @@ function drawCorrodeClan(
 
     // Carved celadon-jade inner spine architecture (4 distinct coreStyles)
     const jadeGrad = makeJadeGradient(ctx, -0.58 * ay * r, 0.56 * ay * r);
-    const fillJadePart = (): void => {
-      ctx.fillStyle = jadeGrad;
-      ctx.fill();
-      ctx.strokeStyle = withAlpha(PALETTE.jadeBright, m.isTiny ? 0.92 : 0.86);
-      ctx.lineWidth = Math.max(1.0, m.fineStroke);
-      ctx.stroke();
-    };
-
-    traceCoreRib();
-    fillJadePart();
+    traceCorrodeCoreRib(ctx, coreStyle, ax, ay, r);
+    fillCorrodeJadePart(ctx, m, jadeGrad);
 
     if (!m.isTiny) {
       if (coreStyle === 0) {
@@ -1236,9 +1336,9 @@ function drawCorrodeClan(
         ctx.stroke();
       } else if (coreStyle === 1) {
         traceChamferedRect(ctx, -0.34 * ax * r, -0.36 * ay * r, 0.12 * ax * r, 0.12 * ay * r, 0.03 * r);
-        fillJadePart();
+        fillCorrodeJadePart(ctx, m, jadeGrad);
         traceChamferedRect(ctx, -0.34 * ax * r, 0.38 * ay * r, 0.12 * ax * r, 0.12 * ay * r, 0.03 * r);
-        fillJadePart();
+        fillCorrodeJadePart(ctx, m, jadeGrad);
       } else if (coreStyle === 2) {
         ctx.beginPath();
         ctx.moveTo(0.06 * ax * r, 0.56 * ay * r);
@@ -1247,7 +1347,7 @@ function drawCorrodeClan(
         ctx.lineTo(-0.34 * ax * r, 0.14 * ay * r);
         ctx.lineTo(-0.14 * ax * r, 0.34 * ay * r);
         ctx.closePath();
-        fillJadePart();
+        fillCorrodeJadePart(ctx, m, jadeGrad);
         ctx.beginPath();
         ctx.arc(-0.46 * ax * r, 0.02 * ay * r, Math.max(1.5, 0.11 * r), 0, Math.PI * 2);
         ctx.fillStyle = PALETTE.inkDeep;
@@ -1335,6 +1435,189 @@ function drawCorrodeClan(
 // ============================================================================
 // CLAN 2: SEAL (刻印族) — Stepped Square Monolith + Flanking Hanging Tablets
 // ============================================================================
+function traceSealMonolithPath(
+  ctx: CanvasRenderingContext2D,
+  bodyForm: StyleIndex4,
+  halfW: number,
+  halfH: number,
+  chamfer: number,
+  r: number,
+): void {
+  if (bodyForm === 0) {
+    // Tall carved stone stele on flared plinth base (高矗古碑)
+    const plinthW = Math.min(0.56 * r, halfW * 1.32);
+    const plinthTopY = halfH * 0.68;
+    ctx.beginPath();
+    ctx.moveTo(-halfW + chamfer, -halfH);
+    ctx.lineTo(halfW - chamfer, -halfH);
+    ctx.lineTo(halfW, -halfH + chamfer);
+    ctx.lineTo(halfW, plinthTopY);
+    ctx.lineTo(plinthW, plinthTopY + chamfer * 0.45);
+    ctx.lineTo(plinthW, halfH - chamfer * 0.4);
+    ctx.lineTo(plinthW - chamfer * 0.5, halfH);
+    ctx.lineTo(-plinthW + chamfer * 0.5, halfH);
+    ctx.lineTo(-plinthW, halfH - chamfer * 0.4);
+    ctx.lineTo(-plinthW, plinthTopY + chamfer * 0.45);
+    ctx.lineTo(-halfW, plinthTopY);
+    ctx.lineTo(-halfW, -halfH + chamfer);
+    ctx.closePath();
+  } else if (bodyForm === 1) {
+    // Wide notched imperial stamp block (阔方玉玺)
+    const notchIn = halfW * 0.14;
+    const notchH = halfH * 0.26;
+    ctx.beginPath();
+    ctx.moveTo(-halfW + chamfer, -halfH);
+    ctx.lineTo(halfW - chamfer, -halfH);
+    ctx.lineTo(halfW, -halfH + chamfer);
+    ctx.lineTo(halfW, -notchH);
+    ctx.lineTo(halfW - notchIn, -notchH * 0.55);
+    ctx.lineTo(halfW - notchIn, notchH * 0.55);
+    ctx.lineTo(halfW, notchH);
+    ctx.lineTo(halfW, halfH - chamfer);
+    ctx.lineTo(halfW - chamfer, halfH);
+    ctx.lineTo(-halfW + chamfer, halfH);
+    ctx.lineTo(-halfW, halfH - chamfer);
+    ctx.lineTo(-halfW, notchH);
+    ctx.lineTo(-halfW + notchIn, notchH * 0.55);
+    ctx.lineTo(-halfW + notchIn, -notchH * 0.55);
+    ctx.lineTo(-halfW, -notchH);
+    ctx.lineTo(-halfW, -halfH + chamfer);
+    ctx.closePath();
+  } else if (bodyForm === 2) {
+    // 3-tier stepped pagoda tablet (重台阶印)
+    const topW = halfW * 0.78;
+    const baseW = Math.min(0.56 * r, halfW * 1.08);
+    const upperStepY = -halfH * 0.54;
+    const lowerStepY = halfH * 0.56;
+    ctx.beginPath();
+    ctx.moveTo(-topW + chamfer * 0.5, -halfH);
+    ctx.lineTo(topW - chamfer * 0.5, -halfH);
+    ctx.lineTo(topW, upperStepY);
+    ctx.lineTo(halfW, upperStepY + chamfer * 0.35);
+    ctx.lineTo(halfW, lowerStepY);
+    ctx.lineTo(baseW, lowerStepY + chamfer * 0.35);
+    ctx.lineTo(baseW, halfH - chamfer * 0.4);
+    ctx.lineTo(baseW - chamfer * 0.5, halfH);
+    ctx.lineTo(-baseW + chamfer * 0.5, halfH);
+    ctx.lineTo(-baseW, halfH - chamfer * 0.4);
+    ctx.lineTo(-baseW, lowerStepY + chamfer * 0.35);
+    ctx.lineTo(-halfW, lowerStepY);
+    ctx.lineTo(-halfW, upperStepY + chamfer * 0.35);
+    ctx.lineTo(-topW, upperStepY);
+    ctx.closePath();
+  } else {
+    // Split twin-scroll monolith core body (双卷合印 — scroll endcaps drawn alongside)
+    traceChamferedRect(ctx, 0, 0, halfW, halfH, chamfer * 0.7);
+  }
+}
+
+function traceSealFlankTabletPath(
+  ctx: CanvasRenderingContext2D,
+  isTiny: boolean,
+  flankVariant: StyleIndex4,
+  side: -1 | 1,
+  tabletHalfW: number,
+  tabletHalfH: number,
+): void {
+  if (!isTiny && flankVariant === 1) {
+    // Pointed ritual gui-blade tally (玉圭双符)
+    ctx.beginPath();
+    ctx.moveTo(0, -tabletHalfH * 1.16);
+    ctx.lineTo(tabletHalfW, -tabletHalfH * 0.56);
+    ctx.lineTo(tabletHalfW, tabletHalfH * 0.64);
+    ctx.lineTo(0, tabletHalfH * 1.14);
+    ctx.lineTo(-tabletHalfW, tabletHalfH * 0.64);
+    ctx.lineTo(-tabletHalfW, -tabletHalfH * 0.56);
+    ctx.closePath();
+  } else if (!isTiny && flankVariant === 3) {
+    // Curved crescent guard tablet bracketing the monolith (双弧护简)
+    const bowIn = -side * tabletHalfW * 1.35;
+    ctx.beginPath();
+    ctx.moveTo(bowIn * 0.5, -tabletHalfH);
+    ctx.quadraticCurveTo(side * tabletHalfW * 1.35, 0, bowIn * 0.5, tabletHalfH);
+    ctx.quadraticCurveTo(bowIn * 0.3, 0, bowIn * 0.5, -tabletHalfH);
+    ctx.closePath();
+  } else {
+    traceChamferedRect(ctx, 0, 0, tabletHalfW, tabletHalfH, tabletHalfW * 0.38);
+  }
+}
+
+function drawSealFlankTablet(
+  ctx: CanvasRenderingContext2D,
+  g: SpeciesVisualGenome,
+  m: RenderMetrics,
+  pass: RenderPass,
+  side: -1 | 1,
+  halfW: number,
+  tabletX: number,
+  tabletHalfW: number,
+  tabletHalfH: number,
+  tabletBob: number,
+): void {
+  const r = m.r;
+  const tx = side * tabletX;
+  const ty = side === -1 ? tabletBob : -tabletBob;
+
+  ctx.save();
+  ctx.translate(tx, ty);
+
+  traceSealFlankTabletPath(ctx, m.isTiny, g.flankVariant, side, tabletHalfW, tabletHalfH);
+  if (pass === 'flash') {
+    fillAndStrokeFlash(ctx, m);
+  } else if (pass === 'undiscovered') {
+    strokeUndiscoveredHull(ctx, m);
+  } else {
+    // Static local gradient bounds prevent animated tabletBob from churning gradient cache keys
+    ctx.fillStyle = m.isTiny ? PALETTE.jadeMid : makeJadeGradient(ctx, -tabletHalfH, tabletHalfH);
+    ctx.fill();
+    ctx.strokeStyle = m.clanColor;
+    ctx.lineWidth = m.isTiny ? Math.max(1.3, m.rimWidth * 0.8) : Math.max(1.3, m.rimWidth * 0.82);
+    ctx.stroke();
+
+    // Carved bronze horizontal tally notches inside hanging tablets
+    if (!m.isTiny && g.flankVariant !== 3) {
+      ctx.strokeStyle = PALETTE.amberBright;
+      ctx.lineWidth = Math.max(1.1, m.fineStroke);
+      const notchStep = tabletHalfH * 0.4;
+      ctx.beginPath();
+      ctx.moveTo(-tabletHalfW * 0.52, -notchStep);
+      ctx.lineTo(tabletHalfW * 0.52, -notchStep);
+      ctx.moveTo(-tabletHalfW * 0.52, notchStep);
+      ctx.lineTo(tabletHalfW * 0.52, notchStep);
+      ctx.stroke();
+    }
+  }
+
+  // Chained twin-bead scroll pendant extras for flankVariant === 2 (rendered in all passes so silhouette reads cleanly)
+  if (!m.isTiny && g.flankVariant === 2) {
+    const linkX = side * (halfW - tabletX) * 0.5;
+    traceDiamond(ctx, linkX, 0, r * 0.055, r * 0.055);
+    if (pass === 'flash') {
+      fillAndStrokeFlash(ctx, m);
+    } else if (pass === 'undiscovered') {
+      strokeUndiscoveredHull(ctx, m);
+    } else {
+      ctx.fillStyle = withAlpha(PALETTE.amberBright, 0.92);
+      ctx.fill();
+    }
+    // Dangling lower tassel diamond
+    traceDiamond(ctx, 0, tabletHalfH + r * 0.12, tabletHalfW * 0.82, r * 0.095);
+    if (pass === 'flash') {
+      fillAndStrokeFlash(ctx, m);
+    } else if (pass === 'undiscovered') {
+      strokeUndiscoveredHull(ctx, m);
+    } else {
+      ctx.fillStyle = m.clanColor;
+      ctx.fill();
+      ctx.strokeStyle = PALETTE.inkDeep;
+      ctx.lineWidth = Math.max(1.0, m.fineStroke);
+      ctx.stroke();
+    }
+  }
+
+  ctx.restore();
+}
+
 function drawSealClan(
   ctx: CanvasRenderingContext2D,
   g: SpeciesVisualGenome,
@@ -1384,75 +1667,6 @@ function drawSealClan(
   const tabletHalfH = r * (m.isTiny ? 0.29 : g.flankVariant === 2 ? 0.26 : g.flankVariant === 3 ? 0.39 : 0.34);
   const tabletBob = Math.sin(m.timeSec * 2.1 + g.phase) * 0.045 * r;
 
-  const traceSealMonolith = (): void => {
-    if (bodyForm === 0) {
-      // Tall carved stone stele on flared plinth base (高矗古碑)
-      const plinthW = Math.min(0.56 * r, halfW * 1.32);
-      const plinthTopY = halfH * 0.68;
-      ctx.beginPath();
-      ctx.moveTo(-halfW + chamfer, -halfH);
-      ctx.lineTo(halfW - chamfer, -halfH);
-      ctx.lineTo(halfW, -halfH + chamfer);
-      ctx.lineTo(halfW, plinthTopY);
-      ctx.lineTo(plinthW, plinthTopY + chamfer * 0.45);
-      ctx.lineTo(plinthW, halfH - chamfer * 0.4);
-      ctx.lineTo(plinthW - chamfer * 0.5, halfH);
-      ctx.lineTo(-plinthW + chamfer * 0.5, halfH);
-      ctx.lineTo(-plinthW, halfH - chamfer * 0.4);
-      ctx.lineTo(-plinthW, plinthTopY + chamfer * 0.45);
-      ctx.lineTo(-halfW, plinthTopY);
-      ctx.lineTo(-halfW, -halfH + chamfer);
-      ctx.closePath();
-    } else if (bodyForm === 1) {
-      // Wide notched imperial stamp block (阔方玉玺)
-      const notchIn = halfW * 0.14;
-      const notchH = halfH * 0.26;
-      ctx.beginPath();
-      ctx.moveTo(-halfW + chamfer, -halfH);
-      ctx.lineTo(halfW - chamfer, -halfH);
-      ctx.lineTo(halfW, -halfH + chamfer);
-      ctx.lineTo(halfW, -notchH);
-      ctx.lineTo(halfW - notchIn, -notchH * 0.55);
-      ctx.lineTo(halfW - notchIn, notchH * 0.55);
-      ctx.lineTo(halfW, notchH);
-      ctx.lineTo(halfW, halfH - chamfer);
-      ctx.lineTo(halfW - chamfer, halfH);
-      ctx.lineTo(-halfW + chamfer, halfH);
-      ctx.lineTo(-halfW, halfH - chamfer);
-      ctx.lineTo(-halfW, notchH);
-      ctx.lineTo(-halfW + notchIn, notchH * 0.55);
-      ctx.lineTo(-halfW + notchIn, -notchH * 0.55);
-      ctx.lineTo(-halfW, -notchH);
-      ctx.lineTo(-halfW, -halfH + chamfer);
-      ctx.closePath();
-    } else if (bodyForm === 2) {
-      // 3-tier stepped pagoda tablet (重台阶印)
-      const topW = halfW * 0.78;
-      const baseW = Math.min(0.56 * r, halfW * 1.08);
-      const upperStepY = -halfH * 0.54;
-      const lowerStepY = halfH * 0.56;
-      ctx.beginPath();
-      ctx.moveTo(-topW + chamfer * 0.5, -halfH);
-      ctx.lineTo(topW - chamfer * 0.5, -halfH);
-      ctx.lineTo(topW, upperStepY);
-      ctx.lineTo(halfW, upperStepY + chamfer * 0.35);
-      ctx.lineTo(halfW, lowerStepY);
-      ctx.lineTo(baseW, lowerStepY + chamfer * 0.35);
-      ctx.lineTo(baseW, halfH - chamfer * 0.4);
-      ctx.lineTo(baseW - chamfer * 0.5, halfH);
-      ctx.lineTo(-baseW + chamfer * 0.5, halfH);
-      ctx.lineTo(-baseW, halfH - chamfer * 0.4);
-      ctx.lineTo(-baseW, lowerStepY + chamfer * 0.35);
-      ctx.lineTo(-halfW, lowerStepY);
-      ctx.lineTo(-halfW, upperStepY + chamfer * 0.35);
-      ctx.lineTo(-topW, upperStepY);
-      ctx.closePath();
-    } else {
-      // Split twin-scroll monolith core body (双卷合印 — scroll endcaps drawn alongside)
-      traceChamferedRect(ctx, 0, 0, halfW, halfH, chamfer * 0.7);
-    }
-  };
-
   // Architectural crown atop monolith (clamped cleanly above monolith or top scroll bar)
   const sealCrownY = Math.max(-0.74 * r, bodyForm === 3 ? -halfH - 0.1 * r : -halfH);
   drawCrownMod(
@@ -1488,7 +1702,7 @@ function drawSealClan(
   }
 
   // Central stone monolith
-  traceSealMonolith();
+  traceSealMonolithPath(ctx, bodyForm, halfW, halfH, chamfer, r);
   if (pass === 'flash') {
     fillAndStrokeFlash(ctx, m);
   } else if (pass === 'undiscovered') {
@@ -1549,7 +1763,7 @@ function drawSealClan(
     }
 
     // Bold crisp outer rim stroke so monolith stands out against dark indigo
-    traceSealMonolith();
+    traceSealMonolithPath(ctx, bodyForm, halfW, halfH, chamfer, r);
     ctx.strokeStyle = withAlpha(PALETTE.jadeBright, m.isTiny ? 0.92 : 0.8);
     ctx.lineWidth = m.rimWidth;
     ctx.lineJoin = 'miter';
@@ -1692,95 +1906,8 @@ function drawSealClan(
   }
 
   // Symmetrical flanking hanging jade tablets (悬矩玉符) with 4 structural flankVariants
-  const drawTablet = (side: -1 | 1): void => {
-    const tx = side * tabletX;
-    const ty = side === -1 ? tabletBob : -tabletBob;
-
-    ctx.save();
-    ctx.translate(tx, ty);
-    const traceFlankTablet = (): void => {
-      if (!m.isTiny && g.flankVariant === 1) {
-        // Pointed ritual gui-blade tally (玉圭双符)
-        ctx.beginPath();
-        ctx.moveTo(0, -tabletHalfH * 1.16);
-        ctx.lineTo(tabletHalfW, -tabletHalfH * 0.56);
-        ctx.lineTo(tabletHalfW, tabletHalfH * 0.64);
-        ctx.lineTo(0, tabletHalfH * 1.14);
-        ctx.lineTo(-tabletHalfW, tabletHalfH * 0.64);
-        ctx.lineTo(-tabletHalfW, -tabletHalfH * 0.56);
-        ctx.closePath();
-      } else if (!m.isTiny && g.flankVariant === 3) {
-        // Curved crescent guard tablet bracketing the monolith (双弧护简)
-        const bowIn = -side * tabletHalfW * 1.35;
-        ctx.beginPath();
-        ctx.moveTo(bowIn * 0.5, -tabletHalfH);
-        ctx.quadraticCurveTo(side * tabletHalfW * 1.35, 0, bowIn * 0.5, tabletHalfH);
-        ctx.quadraticCurveTo(bowIn * 0.3, 0, bowIn * 0.5, -tabletHalfH);
-        ctx.closePath();
-      } else {
-        traceChamferedRect(ctx, 0, 0, tabletHalfW, tabletHalfH, tabletHalfW * 0.38);
-      }
-    };
-
-    traceFlankTablet();
-    if (pass === 'flash') {
-      fillAndStrokeFlash(ctx, m);
-    } else if (pass === 'undiscovered') {
-      strokeUndiscoveredHull(ctx, m);
-    } else {
-      // Static local gradient bounds prevent animated tabletBob from churning gradient cache keys
-      ctx.fillStyle = m.isTiny ? PALETTE.jadeMid : makeJadeGradient(ctx, -tabletHalfH, tabletHalfH);
-      ctx.fill();
-      ctx.strokeStyle = m.clanColor;
-      ctx.lineWidth = m.isTiny ? Math.max(1.3, m.rimWidth * 0.8) : Math.max(1.3, m.rimWidth * 0.82);
-      ctx.stroke();
-
-      // Carved bronze horizontal tally notches inside hanging tablets
-      if (!m.isTiny && g.flankVariant !== 3) {
-        ctx.strokeStyle = PALETTE.amberBright;
-        ctx.lineWidth = Math.max(1.1, m.fineStroke);
-        const notchStep = tabletHalfH * 0.4;
-        ctx.beginPath();
-        ctx.moveTo(-tabletHalfW * 0.52, -notchStep);
-        ctx.lineTo(tabletHalfW * 0.52, -notchStep);
-        ctx.moveTo(-tabletHalfW * 0.52, notchStep);
-        ctx.lineTo(tabletHalfW * 0.52, notchStep);
-        ctx.stroke();
-      }
-    }
-
-    // Chained twin-bead scroll pendant extras for flankVariant === 2 (rendered in all passes so silhouette reads cleanly)
-    if (!m.isTiny && g.flankVariant === 2) {
-      const linkX = side * (halfW - tabletX) * 0.5;
-      traceDiamond(ctx, linkX, 0, r * 0.055, r * 0.055);
-      if (pass === 'flash') {
-        fillAndStrokeFlash(ctx, m);
-      } else if (pass === 'undiscovered') {
-        strokeUndiscoveredHull(ctx, m);
-      } else {
-        ctx.fillStyle = withAlpha(PALETTE.amberBright, 0.92);
-        ctx.fill();
-      }
-      // Dangling lower tassel diamond
-      traceDiamond(ctx, 0, tabletHalfH + r * 0.12, tabletHalfW * 0.82, r * 0.095);
-      if (pass === 'flash') {
-        fillAndStrokeFlash(ctx, m);
-      } else if (pass === 'undiscovered') {
-        strokeUndiscoveredHull(ctx, m);
-      } else {
-        ctx.fillStyle = m.clanColor;
-        ctx.fill();
-        ctx.strokeStyle = PALETTE.inkDeep;
-        ctx.lineWidth = Math.max(1.0, m.fineStroke);
-        ctx.stroke();
-      }
-    }
-
-    ctx.restore();
-  };
-
-  drawTablet(-1);
-  drawTablet(1);
+  drawSealFlankTablet(ctx, g, m, pass, -1, halfW, tabletX, tabletHalfW, tabletHalfH, tabletBob);
+  drawSealFlankTablet(ctx, g, m, pass, 1, halfW, tabletX, tabletHalfW, tabletHalfH, tabletBob);
 
   // Subtle 3rd floating keystone rune below monolith plinth on large portrait (avoids crown collision)
   if (m.isLarge) {
@@ -1803,6 +1930,90 @@ function drawSealClan(
 // ============================================================================
 // CLAN 3: ECHO (幽鸣族) — Lunar Chime Frame + Inner Ring + Vertical Spindle
 // ============================================================================
+function traceEchoOuterFrame(
+  ctx: CanvasRenderingContext2D,
+  ringForm: StyleIndex4,
+  r: number,
+  outerR: number,
+  startAng: number,
+  endAng: number,
+  bellDomeY: number,
+  bellRimY: number,
+  bellHalfW: number,
+  octW: number,
+  octH: number,
+  octCh: number,
+  octGapX: number,
+): void {
+  if (ringForm === 0) {
+    // Tiered hanging temple-bell arch curving down to flared bronze rim lip
+    ctx.beginPath();
+    ctx.moveTo(-bellHalfW * 1.12, bellRimY + 0.07 * r);
+    ctx.lineTo(-bellHalfW * 0.98, bellRimY - 0.02 * r);
+    ctx.quadraticCurveTo(-bellHalfW * 0.88, -0.34 * r, -bellHalfW * 0.54, -0.62 * r);
+    ctx.quadraticCurveTo(0, bellDomeY - 0.12 * r, bellHalfW * 0.54, -0.62 * r);
+    ctx.quadraticCurveTo(bellHalfW * 0.88, -0.34 * r, bellHalfW * 0.98, bellRimY - 0.02 * r);
+    ctx.lineTo(bellHalfW * 1.12, bellRimY + 0.07 * r);
+  } else if (ringForm === 1) {
+    // Twin split crescent gong-arcs (open at both zenith & nadir)
+    const splitOffset = 0.04 * r;
+    ctx.beginPath();
+    ctx.arc(splitOffset, 0, outerR, -0.34 * Math.PI, 0.34 * Math.PI, false);
+    ctx.moveTo(-splitOffset + Math.cos(0.66 * Math.PI) * outerR, Math.sin(0.66 * Math.PI) * outerR);
+    ctx.arc(-splitOffset, 0, outerR, 0.66 * Math.PI, 1.34 * Math.PI, false);
+  } else if (ringForm === 2) {
+    // Chamfered architectural octagonal stone-chime frame with open bottom tuning break
+    ctx.beginPath();
+    ctx.moveTo(-octGapX, octH);
+    ctx.lineTo(-octW + octCh, octH);
+    ctx.lineTo(-octW, octH - octCh);
+    ctx.lineTo(-octW, -octH + octCh);
+    ctx.lineTo(-octW + octCh, -octH);
+    ctx.lineTo(octW - octCh, -octH);
+    ctx.lineTo(octW, -octH + octCh);
+    ctx.lineTo(octW, octH - octCh);
+    ctx.lineTo(octW - octCh, octH);
+    ctx.lineTo(octGapX, octH);
+  } else {
+    // Classic open-bottom circular lunar chime ring
+    ctx.beginPath();
+    ctx.arc(0, 0, outerR, startAng, endAng, false);
+  }
+}
+
+function drawEchoWaveArc(
+  ctx: CanvasRenderingContext2D,
+  m: RenderMetrics,
+  pass: RenderPass,
+  baseWaveRadius: number,
+  waveSpan: number,
+  waveCenterY: number,
+  centerAngle: number,
+  radiusOffset: number,
+  spanScale = 1,
+  alphaScale = 1,
+): void {
+  const rad = Math.max(2, baseWaveRadius + radiusOffset);
+  const span = waveSpan * spanScale;
+  ctx.save();
+  ctx.globalAlpha *= alphaScale;
+  ctx.beginPath();
+  ctx.arc(0, waveCenterY, rad, centerAngle - span, centerAngle + span, false);
+  if (pass === 'flash') {
+    ctx.strokeStyle = withAlpha(PALETTE.amberBright, m.flash * 0.74);
+    ctx.lineWidth = Math.max(1.6, m.rimWidth * 0.92);
+  } else if (pass === 'undiscovered') {
+    ctx.strokeStyle = withAlpha(PALETTE.borderStrong, m.isTiny ? 0.88 : 0.84);
+    ctx.lineWidth = Math.max(1.3, m.fineStroke * 1.1);
+  } else {
+    ctx.strokeStyle = m.clanColor;
+    ctx.lineWidth = Math.max(1.5, m.rimWidth * 0.9);
+  }
+  ctx.lineCap = 'round';
+  ctx.stroke();
+  ctx.restore();
+}
+
 function drawEchoClan(
   ctx: CanvasRenderingContext2D,
   g: SpeciesVisualGenome,
@@ -1857,50 +2068,13 @@ function drawEchoClan(
   const octCh = 0.25 * ringScale * r;
   const octGapX = 0.3 * ringScale * r;
 
-  const traceOuterFrame = (): void => {
-    if (ringForm === 0) {
-      // Tiered hanging temple-bell arch curving down to flared bronze rim lip
-      ctx.beginPath();
-      ctx.moveTo(-bellHalfW * 1.12, bellRimY + 0.07 * r);
-      ctx.lineTo(-bellHalfW * 0.98, bellRimY - 0.02 * r);
-      ctx.quadraticCurveTo(-bellHalfW * 0.88, -0.34 * r, -bellHalfW * 0.54, -0.62 * r);
-      ctx.quadraticCurveTo(0, bellDomeY - 0.12 * r, bellHalfW * 0.54, -0.62 * r);
-      ctx.quadraticCurveTo(bellHalfW * 0.88, -0.34 * r, bellHalfW * 0.98, bellRimY - 0.02 * r);
-      ctx.lineTo(bellHalfW * 1.12, bellRimY + 0.07 * r);
-    } else if (ringForm === 1) {
-      // Twin split crescent gong-arcs (open at both zenith & nadir)
-      const splitOffset = 0.04 * r;
-      ctx.beginPath();
-      ctx.arc(splitOffset, 0, outerR, -0.34 * Math.PI, 0.34 * Math.PI, false);
-      ctx.moveTo(-splitOffset + Math.cos(0.66 * Math.PI) * outerR, Math.sin(0.66 * Math.PI) * outerR);
-      ctx.arc(-splitOffset, 0, outerR, 0.66 * Math.PI, 1.34 * Math.PI, false);
-    } else if (ringForm === 2) {
-      // Chamfered architectural octagonal stone-chime frame with open bottom tuning break
-      ctx.beginPath();
-      ctx.moveTo(-octGapX, octH);
-      ctx.lineTo(-octW + octCh, octH);
-      ctx.lineTo(-octW, octH - octCh);
-      ctx.lineTo(-octW, -octH + octCh);
-      ctx.lineTo(-octW + octCh, -octH);
-      ctx.lineTo(octW - octCh, -octH);
-      ctx.lineTo(octW, -octH + octCh);
-      ctx.lineTo(octW, octH - octCh);
-      ctx.lineTo(octW - octCh, octH);
-      ctx.lineTo(octGapX, octH);
-    } else {
-      // Classic open-bottom circular lunar chime ring
-      ctx.beginPath();
-      ctx.arc(0, 0, outerR, startAng, endAng, false);
-    }
-  };
-
   // Delayed translucent echo ghost ring (medium/large full render only)
   if (pass === 'full' && !m.isTiny) {
     const ghostShiftX = Math.sin(m.timeSec * 1.9 + g.phase - 0.55) * 0.055 * r;
     const ghostShiftY = Math.cos(m.timeSec * 1.9 + g.phase - 0.55) * 0.035 * r;
     ctx.save();
     ctx.translate(ghostShiftX, ghostShiftY);
-    traceOuterFrame();
+    traceEchoOuterFrame(ctx, ringForm, r, outerR, startAng, endAng, bellDomeY, bellRimY, bellHalfW, octW, octH, octCh, octGapX);
     ctx.strokeStyle = withAlpha(m.clanColor, 0.24);
     ctx.lineWidth = Math.max(1.5, outerBand * 0.52);
     ctx.lineCap = 'round';
@@ -1960,7 +2134,7 @@ function drawEchoClan(
 
   // Outer chime frame + inner circular celadon-jade resonance ring
   if (pass === 'flash') {
-    traceOuterFrame();
+    traceEchoOuterFrame(ctx, ringForm, r, outerR, startAng, endAng, bellDomeY, bellRimY, bellHalfW, octW, octH, octCh, octGapX);
     ctx.strokeStyle = withAlpha(WARM_IVORY_FLASH, m.flash * 0.78);
     ctx.lineWidth = outerTotalWidth;
     ctx.lineCap = 'round';
@@ -1973,14 +2147,14 @@ function drawEchoClan(
     ctx.lineWidth = innerBand + Math.max(0.8, m.fineStroke * 0.6);
     ctx.stroke();
   } else if (pass === 'undiscovered') {
-    traceOuterFrame();
+    traceEchoOuterFrame(ctx, ringForm, r, outerR, startAng, endAng, bellDomeY, bellRimY, bellHalfW, octW, octH, octCh, octGapX);
     ctx.strokeStyle = withAlpha(PALETTE.borderStrong, m.isTiny ? 0.96 : 0.94);
     ctx.lineWidth = outerBand + (m.isTiny ? Math.max(1.4, m.rimWidth * 0.88) : Math.max(1.4, m.rimWidth * 1.1));
     ctx.lineCap = 'round';
     ctx.lineJoin = 'round';
     ctx.stroke();
 
-    traceOuterFrame();
+    traceEchoOuterFrame(ctx, ringForm, r, outerR, startAng, endAng, bellDomeY, bellRimY, bellHalfW, octW, octH, octCh, octGapX);
     ctx.strokeStyle = PALETTE.inkDeep;
     ctx.lineWidth = outerBand;
     ctx.lineCap = 'round';
@@ -2001,7 +2175,7 @@ function drawEchoClan(
     ctx.restore();
   } else {
     // Crisp bright outer halo rim behind dark ink chime frame
-    traceOuterFrame();
+    traceEchoOuterFrame(ctx, ringForm, r, outerR, startAng, endAng, bellDomeY, bellRimY, bellHalfW, octW, octH, octCh, octGapX);
     ctx.strokeStyle = withAlpha(m.clanColor, m.isTiny ? 0.92 : 0.86);
     ctx.lineWidth = outerTotalWidth;
     ctx.lineCap = 'round';
@@ -2009,7 +2183,7 @@ function drawEchoClan(
     ctx.stroke();
 
     // Deep sumi-ink chime frame body
-    traceOuterFrame();
+    traceEchoOuterFrame(ctx, ringForm, r, outerR, startAng, endAng, bellDomeY, bellRimY, bellHalfW, octW, octH, octCh, octGapX);
     ctx.strokeStyle = PALETTE.inkDeep;
     ctx.lineWidth = outerBand;
     ctx.lineCap = 'round';
@@ -2319,37 +2493,15 @@ function drawEchoClan(
       : m.isTiny ? 0.17 * Math.PI : 0.16 * Math.PI;
   const waveCenterY = ringForm === 0 ? -0.02 * r : 0;
 
-  const drawWaveArc = (centerAngle: number, radiusOffset: number, spanScale = 1, alphaScale = 1): void => {
-    const rad = Math.max(2, baseWaveRadius + radiusOffset);
-    const span = waveSpan * spanScale;
-    ctx.save();
-    ctx.globalAlpha *= alphaScale;
-    ctx.beginPath();
-    ctx.arc(0, waveCenterY, rad, centerAngle - span, centerAngle + span, false);
-    if (pass === 'flash') {
-      ctx.strokeStyle = withAlpha(PALETTE.amberBright, m.flash * 0.74);
-      ctx.lineWidth = Math.max(1.6, m.rimWidth * 0.92);
-    } else if (pass === 'undiscovered') {
-      ctx.strokeStyle = withAlpha(PALETTE.borderStrong, m.isTiny ? 0.88 : 0.84);
-      ctx.lineWidth = Math.max(1.3, m.fineStroke * 1.1);
-    } else {
-      ctx.strokeStyle = m.clanColor;
-      ctx.lineWidth = Math.max(1.5, m.rimWidth * 0.9);
-    }
-    ctx.lineCap = 'round';
-    ctx.stroke();
-    ctx.restore();
-  };
-
-  drawWaveArc(0, wavePulse);
-  drawWaveArc(Math.PI, -wavePulse);
+  drawEchoWaveArc(ctx, m, pass, baseWaveRadius, waveSpan, waveCenterY, 0, wavePulse);
+  drawEchoWaveArc(ctx, m, pass, baseWaveRadius, waveSpan, waveCenterY, Math.PI, -wavePulse);
 
   if (!m.isTiny) {
     if (g.flankVariant === 0) {
       // Twin concentric double-layer ripple waves (双层声浪弧)
       const secondOff = Math.min(0.97 * r - baseWaveRadius, 0.08 * r);
-      drawWaveArc(0, wavePulse + secondOff, 0.72, 0.76);
-      drawWaveArc(Math.PI, -wavePulse + secondOff, 0.72, 0.76);
+      drawEchoWaveArc(ctx, m, pass, baseWaveRadius, waveSpan, waveCenterY, 0, wavePulse + secondOff, 0.72, 0.76);
+      drawEchoWaveArc(ctx, m, pass, baseWaveRadius, waveSpan, waveCenterY, Math.PI, -wavePulse + secondOff, 0.72, 0.76);
     } else if (g.flankVariant === 1) {
       // Drum-stud resonance brackets: bold diamond studs terminating wave tips (鼓钉共鸣括弧)
       const studR = r * 0.058;
@@ -2470,6 +2622,213 @@ function drawEchoClan(
 // ============================================================================
 // CLAN 4: EMBER (残薪族) — Tri-Spire Brazier + Diamond Hearth + Rising Sparks
 // ============================================================================
+function traceEmberBrazierVessel(
+  ctx: CanvasRenderingContext2D,
+  coreStyle: StyleIndex4,
+  ax: number,
+  r: number,
+  brazierTopY: number,
+  brazierBotY: number,
+): void {
+  if (coreStyle === 1) {
+    // Three-legged bronze tripod ding cauldron with flared ears (三足铜鼎)
+    const legBotY = Math.min(0.86 * r, brazierBotY + 0.08 * r);
+    ctx.beginPath();
+    ctx.moveTo(-0.72 * ax * r, brazierTopY - 0.06 * r);
+    ctx.lineTo(-0.58 * ax * r, brazierTopY + 0.03 * r);
+    ctx.lineTo(0.58 * ax * r, brazierTopY + 0.03 * r);
+    ctx.lineTo(0.72 * ax * r, brazierTopY - 0.06 * r);
+    ctx.lineTo(0.62 * ax * r, brazierBotY - 0.06 * r);
+    ctx.lineTo(0.52 * ax * r, legBotY);
+    ctx.lineTo(0.36 * ax * r, legBotY);
+    ctx.lineTo(0.3 * ax * r, brazierBotY - 0.02 * r);
+    ctx.lineTo(-0.3 * ax * r, brazierBotY - 0.02 * r);
+    ctx.lineTo(-0.36 * ax * r, legBotY);
+    ctx.lineTo(-0.52 * ax * r, legBotY);
+    ctx.lineTo(-0.62 * ax * r, brazierBotY - 0.06 * r);
+    ctx.closePath();
+  } else if (coreStyle === 2) {
+    // Curved concave moon-boat censer pedestal (弯月香舟)
+    ctx.beginPath();
+    ctx.moveTo(-0.76 * ax * r, brazierTopY - 0.06 * r);
+    ctx.quadraticCurveTo(0, brazierTopY + 0.1 * r, 0.76 * ax * r, brazierTopY - 0.06 * r);
+    ctx.quadraticCurveTo(0.46 * ax * r, brazierBotY + 0.06 * r, 0, brazierBotY + 0.02 * r);
+    ctx.quadraticCurveTo(-0.46 * ax * r, brazierBotY + 0.06 * r, -0.76 * ax * r, brazierTopY - 0.06 * r);
+    ctx.closePath();
+  } else if (coreStyle === 3) {
+    // Double-stepped heavy altar plinth (阶坛重座)
+    const midY = (brazierTopY + brazierBotY) * 0.5;
+    ctx.beginPath();
+    ctx.moveTo(-0.58 * ax * r, brazierTopY - 0.03 * r);
+    ctx.lineTo(0.58 * ax * r, brazierTopY - 0.03 * r);
+    ctx.lineTo(0.54 * ax * r, midY);
+    ctx.lineTo(0.74 * ax * r, midY);
+    ctx.lineTo(0.7 * ax * r, brazierBotY);
+    ctx.lineTo(0.44 * ax * r, brazierBotY + 0.04 * r);
+    ctx.lineTo(-0.44 * ax * r, brazierBotY + 0.04 * r);
+    ctx.lineTo(-0.7 * ax * r, brazierBotY);
+    ctx.lineTo(-0.74 * ax * r, midY);
+    ctx.lineTo(-0.54 * ax * r, midY);
+    ctx.closePath();
+  } else {
+    // Classic flat carved trapeze brazier pedestal (平鼎底座)
+    ctx.beginPath();
+    ctx.moveTo(-0.7 * ax * r, brazierTopY - 0.04 * r);
+    ctx.lineTo(-0.54 * ax * r, brazierTopY + 0.04 * r);
+    ctx.lineTo(0.54 * ax * r, brazierTopY + 0.04 * r);
+    ctx.lineTo(0.7 * ax * r, brazierTopY - 0.04 * r);
+    ctx.lineTo(0.59 * ax * r, brazierBotY - 0.05 * r);
+    ctx.lineTo(0.42 * ax * r, brazierBotY);
+    ctx.lineTo(-0.42 * ax * r, brazierBotY);
+    ctx.lineTo(-0.59 * ax * r, brazierBotY - 0.05 * r);
+    ctx.closePath();
+  }
+}
+
+function traceEmberSpireCrown(
+  ctx: CanvasRenderingContext2D,
+  bodyForm: StyleIndex4,
+  ax: number,
+  ay: number,
+  r: number,
+  peakY: number,
+  crownLift: number,
+): void {
+  if (bodyForm === 0) {
+    // Wide curved tri-flame crown with sweeping flared flame wings (阔翼三峰焰)
+    const sideX = Math.min(0.88 * r, 0.8 * ax * r);
+    const sideY = -0.34 * ay * r + crownLift;
+    ctx.beginPath();
+    ctx.moveTo(0, peakY + crownLift);
+    ctx.quadraticCurveTo(0.18 * ax * r, -0.34 * ay * r + crownLift, 0.28 * ax * r, -0.14 * ay * r + crownLift);
+    ctx.quadraticCurveTo(0.56 * ax * r, -0.26 * ay * r + crownLift, sideX, sideY);
+    ctx.quadraticCurveTo(0.68 * ax * r, 0.08 * ay * r + crownLift, 0.44 * ax * r, 0.2 * ay * r + crownLift);
+    ctx.lineTo(0, 0.26 * ay * r + crownLift);
+    ctx.lineTo(-0.44 * ax * r, 0.2 * ay * r + crownLift);
+    ctx.quadraticCurveTo(-0.68 * ax * r, 0.08 * ay * r + crownLift, -sideX, sideY);
+    ctx.quadraticCurveTo(-0.56 * ax * r, -0.26 * ay * r + crownLift, -0.28 * ax * r, -0.14 * ay * r + crownLift);
+    ctx.quadraticCurveTo(-0.18 * ax * r, -0.34 * ay * r + crownLift, 0, peakY + crownLift);
+    ctx.closePath();
+  } else if (bodyForm === 1) {
+    // Tall narrow stepped lantern-pagoda tri-spire (高塔灯峰)
+    ctx.beginPath();
+    ctx.moveTo(0, peakY + crownLift);
+    ctx.lineTo(0.16 * ax * r, -0.48 * ay * r + crownLift);
+    ctx.lineTo(0.32 * ax * r, -0.44 * ay * r + crownLift);
+    ctx.lineTo(0.24 * ax * r, -0.22 * ay * r + crownLift);
+    ctx.lineTo(0.54 * ax * r, -0.26 * ay * r + crownLift);
+    ctx.lineTo(0.44 * ax * r, 0.16 * ay * r + crownLift);
+    ctx.lineTo(0.2 * ax * r, 0.22 * ay * r + crownLift);
+    ctx.lineTo(0, 0.27 * ay * r + crownLift);
+    ctx.lineTo(-0.2 * ax * r, 0.22 * ay * r + crownLift);
+    ctx.lineTo(-0.44 * ax * r, 0.16 * ay * r + crownLift);
+    ctx.lineTo(-0.54 * ax * r, -0.26 * ay * r + crownLift);
+    ctx.lineTo(-0.24 * ax * r, -0.22 * ay * r + crownLift);
+    ctx.lineTo(-0.32 * ax * r, -0.44 * ay * r + crownLift);
+    ctx.lineTo(-0.16 * ax * r, -0.48 * ay * r + crownLift);
+    ctx.closePath();
+  } else if (bodyForm === 2) {
+    // Twin-horn forked trident flame spire (双角分叉炬)
+    const hornX = Math.min(0.76 * r, 0.68 * ax * r);
+    const hornY = Math.max(-0.76 * r, -0.62 * ay * r) + crownLift;
+    ctx.beginPath();
+    ctx.moveTo(0, peakY + crownLift);
+    ctx.lineTo(0.18 * ax * r, -0.24 * ay * r + crownLift);
+    ctx.lineTo(0.36 * ax * r, -0.26 * ay * r + crownLift);
+    ctx.lineTo(hornX, hornY);
+    ctx.lineTo(0.58 * ax * r, 0.14 * ay * r + crownLift);
+    ctx.lineTo(0.26 * ax * r, 0.22 * ay * r + crownLift);
+    ctx.lineTo(0, 0.26 * ay * r + crownLift);
+    ctx.lineTo(-0.26 * ax * r, 0.22 * ay * r + crownLift);
+    ctx.lineTo(-0.58 * ax * r, 0.14 * ay * r + crownLift);
+    ctx.lineTo(-hornX, hornY);
+    ctx.lineTo(-0.36 * ax * r, -0.26 * ay * r + crownLift);
+    ctx.lineTo(-0.18 * ax * r, -0.24 * ay * r + crownLift);
+    ctx.closePath();
+  } else {
+    // Classic faceted tri-spire body (飞翼香炉冠 — detached wing-fins drawn alongside)
+    ctx.beginPath();
+    ctx.moveTo(0, peakY + crownLift);
+    ctx.lineTo(0.22 * ax * r, -0.18 * ay * r + crownLift);
+    ctx.lineTo(0.62 * ax * r, -0.32 * ay * r + crownLift);
+    ctx.lineTo(0.46 * ax * r, 0.18 * ay * r + crownLift);
+    ctx.lineTo(0.22 * ax * r, 0.22 * ay * r + crownLift);
+    ctx.lineTo(0, 0.25 * ay * r + crownLift);
+    ctx.lineTo(-0.22 * ax * r, 0.22 * ay * r + crownLift);
+    ctx.lineTo(-0.46 * ax * r, 0.18 * ay * r + crownLift);
+    ctx.lineTo(-0.62 * ax * r, -0.32 * ay * r + crownLift);
+    ctx.lineTo(-0.22 * ax * r, -0.18 * ay * r + crownLift);
+    ctx.closePath();
+  }
+}
+
+function traceEmberLocalHearth(
+  ctx: CanvasRenderingContext2D,
+  coreStyle: StyleIndex4,
+  hearthW: number,
+  hearthH: number,
+): void {
+  if (coreStyle === 1) {
+    // Elongated 6-vertex vertical crystal hearth
+    ctx.beginPath();
+    ctx.moveTo(0, -hearthH * 1.16);
+    ctx.lineTo(hearthW * 0.72, -hearthH * 0.42);
+    ctx.lineTo(hearthW * 0.72, hearthH * 0.42);
+    ctx.lineTo(0, hearthH * 1.12);
+    ctx.lineTo(-hearthW * 0.72, hearthH * 0.42);
+    ctx.lineTo(-hearthW * 0.72, -hearthH * 0.42);
+    ctx.closePath();
+  } else if (coreStyle === 2) {
+    traceHexagon(ctx, 0, 0, hearthW * 0.96, hearthH * 0.96);
+  } else if (coreStyle === 3) {
+    ctx.beginPath();
+    ctx.arc(0, 0, Math.max(1.5, Math.min(hearthW, hearthH) * 0.94), 0, Math.PI * 2);
+  } else {
+    traceDiamond(ctx, 0, 0, hearthW, hearthH);
+  }
+}
+
+function drawEmberSpark(
+  ctx: CanvasRenderingContext2D,
+  g: SpeciesVisualGenome,
+  m: RenderMetrics,
+  pass: RenderPass,
+  baseX: number,
+  baseY: number,
+  phaseOffset: number,
+  sizeFactor: number,
+  style: StyleIndex4,
+): void {
+  const r = m.r;
+  let sx = baseX;
+  let sy = baseY;
+  let alpha = 1;
+
+  if (m.isTiny) {
+    // Keep tiny sparks perpetually bold with gentle bobbing
+    sy += Math.sin(m.timeSec * 2.4 + g.phase + phaseOffset * Math.PI * 2) * 0.04 * r;
+  } else {
+    // Smooth cyclic ascent with soft fade at top/bottom bounds; bright at t=0
+    const cycle = ((m.timeSec * 0.38 + phaseOffset) % 1 + 1) % 1;
+    sy -= (cycle - 0.5) * 0.16 * r;
+    sx += Math.sin(cycle * Math.PI * 2 + g.phase) * 0.024 * r;
+    alpha = 0.32 + 0.68 * Math.sin(cycle * Math.PI);
+  }
+
+  drawFloatingRune(
+    ctx,
+    m.isTiny ? 3 : style,
+    sx,
+    sy,
+    r * sizeFactor,
+    m.clanColor,
+    PALETTE.amberBright,
+    m,
+    pass,
+    alpha,
+  );
+}
+
 function drawEmberClan(
   ctx: CanvasRenderingContext2D,
   g: SpeciesVisualGenome,
@@ -2492,162 +2851,16 @@ function drawEmberClan(
   const brazierTopY = 0.52 * ay * r;
   const brazierBotY = Math.min(0.8 * r, 0.74 * ay * r);
 
-  const traceBrazierVessel = (): void => {
-    if (coreStyle === 1) {
-      // Three-legged bronze tripod ding cauldron with flared ears (三足铜鼎)
-      const legBotY = Math.min(0.86 * r, brazierBotY + 0.08 * r);
-      ctx.beginPath();
-      ctx.moveTo(-0.72 * ax * r, brazierTopY - 0.06 * r);
-      ctx.lineTo(-0.58 * ax * r, brazierTopY + 0.03 * r);
-      ctx.lineTo(0.58 * ax * r, brazierTopY + 0.03 * r);
-      ctx.lineTo(0.72 * ax * r, brazierTopY - 0.06 * r);
-      ctx.lineTo(0.62 * ax * r, brazierBotY - 0.06 * r);
-      ctx.lineTo(0.52 * ax * r, legBotY);
-      ctx.lineTo(0.36 * ax * r, legBotY);
-      ctx.lineTo(0.3 * ax * r, brazierBotY - 0.02 * r);
-      ctx.lineTo(-0.3 * ax * r, brazierBotY - 0.02 * r);
-      ctx.lineTo(-0.36 * ax * r, legBotY);
-      ctx.lineTo(-0.52 * ax * r, legBotY);
-      ctx.lineTo(-0.62 * ax * r, brazierBotY - 0.06 * r);
-      ctx.closePath();
-    } else if (coreStyle === 2) {
-      // Curved concave moon-boat censer pedestal (弯月香舟)
-      ctx.beginPath();
-      ctx.moveTo(-0.76 * ax * r, brazierTopY - 0.06 * r);
-      ctx.quadraticCurveTo(0, brazierTopY + 0.1 * r, 0.76 * ax * r, brazierTopY - 0.06 * r);
-      ctx.quadraticCurveTo(0.46 * ax * r, brazierBotY + 0.06 * r, 0, brazierBotY + 0.02 * r);
-      ctx.quadraticCurveTo(-0.46 * ax * r, brazierBotY + 0.06 * r, -0.76 * ax * r, brazierTopY - 0.06 * r);
-      ctx.closePath();
-    } else if (coreStyle === 3) {
-      // Double-stepped heavy altar plinth (阶坛重座)
-      const midY = (brazierTopY + brazierBotY) * 0.5;
-      ctx.beginPath();
-      ctx.moveTo(-0.58 * ax * r, brazierTopY - 0.03 * r);
-      ctx.lineTo(0.58 * ax * r, brazierTopY - 0.03 * r);
-      ctx.lineTo(0.54 * ax * r, midY);
-      ctx.lineTo(0.74 * ax * r, midY);
-      ctx.lineTo(0.7 * ax * r, brazierBotY);
-      ctx.lineTo(0.44 * ax * r, brazierBotY + 0.04 * r);
-      ctx.lineTo(-0.44 * ax * r, brazierBotY + 0.04 * r);
-      ctx.lineTo(-0.7 * ax * r, brazierBotY);
-      ctx.lineTo(-0.74 * ax * r, midY);
-      ctx.lineTo(-0.54 * ax * r, midY);
-      ctx.closePath();
-    } else {
-      // Classic flat carved trapeze brazier pedestal (平鼎底座)
-      ctx.beginPath();
-      ctx.moveTo(-0.7 * ax * r, brazierTopY - 0.04 * r);
-      ctx.lineTo(-0.54 * ax * r, brazierTopY + 0.04 * r);
-      ctx.lineTo(0.54 * ax * r, brazierTopY + 0.04 * r);
-      ctx.lineTo(0.7 * ax * r, brazierTopY - 0.04 * r);
-      ctx.lineTo(0.59 * ax * r, brazierBotY - 0.05 * r);
-      ctx.lineTo(0.42 * ax * r, brazierBotY);
-      ctx.lineTo(-0.42 * ax * r, brazierBotY);
-      ctx.lineTo(-0.59 * ax * r, brazierBotY - 0.05 * r);
-      ctx.closePath();
-    }
-  };
-
   // Three-pointed upward obsidian spire crown (4 distinct bodyForm silhouettes)
   const rawCenterPeakY =
     bodyForm === 1 ? -0.84 : bodyForm === 2 ? -0.78 : bodyForm === 0 ? -0.72 : -0.76;
   const peakY = Math.max(-0.86 * r, rawCenterPeakY * ay * r);
   const crownLift = -0.02 * r + Math.sin(m.timeSec * 2.4 + g.phase) * 0.02 * r;
 
-  const traceSpireCrown = (): void => {
-    if (bodyForm === 0) {
-      // Wide curved tri-flame crown with sweeping flared flame wings (阔翼三峰焰)
-      const sideX = Math.min(0.88 * r, 0.8 * ax * r);
-      const sideY = -0.34 * ay * r + crownLift;
-      ctx.beginPath();
-      ctx.moveTo(0, peakY + crownLift);
-      ctx.quadraticCurveTo(0.18 * ax * r, -0.34 * ay * r + crownLift, 0.28 * ax * r, -0.14 * ay * r + crownLift);
-      ctx.quadraticCurveTo(0.56 * ax * r, -0.26 * ay * r + crownLift, sideX, sideY);
-      ctx.quadraticCurveTo(0.68 * ax * r, 0.08 * ay * r + crownLift, 0.44 * ax * r, 0.2 * ay * r + crownLift);
-      ctx.lineTo(0, 0.26 * ay * r + crownLift);
-      ctx.lineTo(-0.44 * ax * r, 0.2 * ay * r + crownLift);
-      ctx.quadraticCurveTo(-0.68 * ax * r, 0.08 * ay * r + crownLift, -sideX, sideY);
-      ctx.quadraticCurveTo(-0.56 * ax * r, -0.26 * ay * r + crownLift, -0.28 * ax * r, -0.14 * ay * r + crownLift);
-      ctx.quadraticCurveTo(-0.18 * ax * r, -0.34 * ay * r + crownLift, 0, peakY + crownLift);
-      ctx.closePath();
-    } else if (bodyForm === 1) {
-      // Tall narrow stepped lantern-pagoda tri-spire (高塔灯峰)
-      ctx.beginPath();
-      ctx.moveTo(0, peakY + crownLift);
-      ctx.lineTo(0.16 * ax * r, -0.48 * ay * r + crownLift);
-      ctx.lineTo(0.32 * ax * r, -0.44 * ay * r + crownLift);
-      ctx.lineTo(0.24 * ax * r, -0.22 * ay * r + crownLift);
-      ctx.lineTo(0.54 * ax * r, -0.26 * ay * r + crownLift);
-      ctx.lineTo(0.44 * ax * r, 0.16 * ay * r + crownLift);
-      ctx.lineTo(0.2 * ax * r, 0.22 * ay * r + crownLift);
-      ctx.lineTo(0, 0.27 * ay * r + crownLift);
-      ctx.lineTo(-0.2 * ax * r, 0.22 * ay * r + crownLift);
-      ctx.lineTo(-0.44 * ax * r, 0.16 * ay * r + crownLift);
-      ctx.lineTo(-0.54 * ax * r, -0.26 * ay * r + crownLift);
-      ctx.lineTo(-0.24 * ax * r, -0.22 * ay * r + crownLift);
-      ctx.lineTo(-0.32 * ax * r, -0.44 * ay * r + crownLift);
-      ctx.lineTo(-0.16 * ax * r, -0.48 * ay * r + crownLift);
-      ctx.closePath();
-    } else if (bodyForm === 2) {
-      // Twin-horn forked trident flame spire (双角分叉炬)
-      const hornX = Math.min(0.76 * r, 0.68 * ax * r);
-      const hornY = Math.max(-0.76 * r, -0.62 * ay * r) + crownLift;
-      ctx.beginPath();
-      ctx.moveTo(0, peakY + crownLift);
-      ctx.lineTo(0.18 * ax * r, -0.24 * ay * r + crownLift);
-      ctx.lineTo(0.36 * ax * r, -0.26 * ay * r + crownLift);
-      ctx.lineTo(hornX, hornY);
-      ctx.lineTo(0.58 * ax * r, 0.14 * ay * r + crownLift);
-      ctx.lineTo(0.26 * ax * r, 0.22 * ay * r + crownLift);
-      ctx.lineTo(0, 0.26 * ay * r + crownLift);
-      ctx.lineTo(-0.26 * ax * r, 0.22 * ay * r + crownLift);
-      ctx.lineTo(-0.58 * ax * r, 0.14 * ay * r + crownLift);
-      ctx.lineTo(-hornX, hornY);
-      ctx.lineTo(-0.36 * ax * r, -0.26 * ay * r + crownLift);
-      ctx.lineTo(-0.18 * ax * r, -0.24 * ay * r + crownLift);
-      ctx.closePath();
-    } else {
-      // Classic faceted tri-spire body (飞翼香炉冠 — detached wing-fins drawn alongside)
-      ctx.beginPath();
-      ctx.moveTo(0, peakY + crownLift);
-      ctx.lineTo(0.22 * ax * r, -0.18 * ay * r + crownLift);
-      ctx.lineTo(0.62 * ax * r, -0.32 * ay * r + crownLift);
-      ctx.lineTo(0.46 * ax * r, 0.18 * ay * r + crownLift);
-      ctx.lineTo(0.22 * ax * r, 0.22 * ay * r + crownLift);
-      ctx.lineTo(0, 0.25 * ay * r + crownLift);
-      ctx.lineTo(-0.22 * ax * r, 0.22 * ay * r + crownLift);
-      ctx.lineTo(-0.46 * ax * r, 0.18 * ay * r + crownLift);
-      ctx.lineTo(-0.62 * ax * r, -0.32 * ay * r + crownLift);
-      ctx.lineTo(-0.22 * ax * r, -0.18 * ay * r + crownLift);
-      ctx.closePath();
-    }
-  };
-
   // Carved inner hearth dimensions & shape (4 distinct coreStyles)
   const hearthY = -0.04 * ay * r + crownLift;
   const hearthW = 0.24 * ax * r;
   const hearthH = 0.27 * ay * r;
-
-  const traceLocalHearth = (): void => {
-    if (coreStyle === 1) {
-      // Elongated 6-vertex vertical crystal hearth
-      ctx.beginPath();
-      ctx.moveTo(0, -hearthH * 1.16);
-      ctx.lineTo(hearthW * 0.72, -hearthH * 0.42);
-      ctx.lineTo(hearthW * 0.72, hearthH * 0.42);
-      ctx.lineTo(0, hearthH * 1.12);
-      ctx.lineTo(-hearthW * 0.72, hearthH * 0.42);
-      ctx.lineTo(-hearthW * 0.72, -hearthH * 0.42);
-      ctx.closePath();
-    } else if (coreStyle === 2) {
-      traceHexagon(ctx, 0, 0, hearthW * 0.96, hearthH * 0.96);
-    } else if (coreStyle === 3) {
-      ctx.beginPath();
-      ctx.arc(0, 0, Math.max(1.5, Math.min(hearthW, hearthH) * 0.94), 0, Math.PI * 2);
-    } else {
-      traceDiamond(ctx, 0, 0, hearthW, hearthH);
-    }
-  };
 
   // Species crown variation: projects cleanly & visibly across all 4 crownStyles without clipping
   if (g.crownStyle === 3) {
@@ -2755,7 +2968,7 @@ function drawEmberClan(
   }
 
   // 1. Carved Ink Brazier Pedestal
-  traceBrazierVessel();
+  traceEmberBrazierVessel(ctx, coreStyle, ax, r, brazierTopY, brazierBotY);
   if (pass === 'flash') {
     fillAndStrokeFlash(ctx, m);
   } else if (pass === 'undiscovered') {
@@ -2781,14 +2994,14 @@ function drawEmberClan(
   }
 
   // 2. Tri-Spire Obsidian Crown
-  traceSpireCrown();
+  traceEmberSpireCrown(ctx, bodyForm, ax, ay, r, peakY, crownLift);
   if (pass === 'flash') {
     fillAndStrokeFlash(ctx, m);
   } else if (pass === 'undiscovered') {
     strokeUndiscoveredHull(ctx, m);
     ctx.save();
     ctx.translate(0, hearthY);
-    traceLocalHearth();
+    traceEmberLocalHearth(ctx, coreStyle, hearthW, hearthH);
     strokeUndiscoveredInnerContour(ctx, m);
     ctx.restore();
   } else {
@@ -2808,7 +3021,7 @@ function drawEmberClan(
     }
 
     // Crisp ember-amber rim outlining the sharp three-pointed spire silhouette
-    traceSpireCrown();
+    traceEmberSpireCrown(ctx, bodyForm, ax, ay, r, peakY, crownLift);
     const rimBotY = 0.25 * ay * r;
     const rimCache = getOrCreateGradientCache(ctx);
     const rimKey = `erim:${m.clanColor}:${Math.round(peakY * 2)}:${Math.round(rimBotY * 2)}`;
@@ -2829,7 +3042,7 @@ function drawEmberClan(
     // 3. Carved Jade-and-Bronze Inner Hearth (translate to hearthY so gradient bounds stay static in cache)
     ctx.save();
     ctx.translate(0, hearthY);
-    traceLocalHearth();
+    traceEmberLocalHearth(ctx, coreStyle, hearthW, hearthH);
     ctx.fillStyle = makeJadeGradient(ctx, -hearthH, hearthH);
     ctx.fill();
     ctx.strokeStyle = withAlpha(PALETTE.jadeBright, 0.92);
@@ -2864,46 +3077,14 @@ function drawEmberClan(
   }
 
   // 4. Upward-Drifting Angular Diamond Spark Runes
-  const drawSpark = (
-    baseX: number,
-    baseY: number,
-    phaseOffset: number,
-    sizeFactor: number,
-    style: StyleIndex4,
-  ): void => {
-    let sx = baseX;
-    let sy = baseY;
-    let alpha = 1;
-
-    if (m.isTiny) {
-      // Keep tiny sparks perpetually bold with gentle bobbing
-      sy += Math.sin(m.timeSec * 2.4 + g.phase + phaseOffset * Math.PI * 2) * 0.04 * r;
-    } else {
-      // Smooth cyclic ascent with soft fade at top/bottom bounds; bright at t=0
-      const cycle = ((m.timeSec * 0.38 + phaseOffset) % 1 + 1) % 1;
-      sy -= (cycle - 0.5) * 0.16 * r;
-      sx += Math.sin(cycle * Math.PI * 2 + g.phase) * 0.024 * r;
-      alpha = 0.32 + 0.68 * Math.sin(cycle * Math.PI);
-    }
-
-    drawFloatingRune(
+  drawEmberSpark(ctx, g, m, pass, -0.44 * ax * r, Math.max(-0.64 * r, -0.58 * ay * r), 0.38, m.isTiny ? 0.16 : 0.13, 3);
+  drawEmberSpark(ctx, g, m, pass, 0.45 * ax * r, Math.max(-0.61 * r, -0.55 * ay * r), 0.62, m.isTiny ? 0.14 : 0.115, g.runeStyle);
+  if (m.isLarge) {
+    drawEmberSpark(
       ctx,
-      m.isTiny ? 3 : style,
-      sx,
-      sy,
-      r * sizeFactor,
-      m.clanColor,
-      PALETTE.amberBright,
+      g,
       m,
       pass,
-      alpha,
-    );
-  };
-
-  drawSpark(-0.44 * ax * r, Math.max(-0.64 * r, -0.58 * ay * r), 0.38, m.isTiny ? 0.16 : 0.13, 3);
-  drawSpark(0.45 * ax * r, Math.max(-0.61 * r, -0.55 * ay * r), 0.62, m.isTiny ? 0.14 : 0.115, g.runeStyle);
-  if (m.isLarge) {
-    drawSpark(
       (g.flankVariant === 1 ? -0.76 : 0.76) * ax * r,
       -0.04 * ay * r,
       0.5,
@@ -3078,7 +3259,8 @@ export function drawCreature(
 
   const safeTime = typeof timeSec === 'number' && Number.isFinite(timeSec) ? timeSec : 0;
   const genome = deriveSpeciesGenome(spec.speciesId);
-  const m = createMetrics(spec, size, safeTime, genome);
+  // drawCreature() is strictly synchronous and non-reentrant, so module-level scratch metrics are safe.
+  const m = fillMetrics(SCRATCH_METRICS, spec, size, safeTime, genome);
   const basePass: RenderPass = m.undiscovered ? 'undiscovered' : 'full';
   // Frame boss bodies cleanly inside the ceremonial twin-arch back halo & below the amber crown seal.
   const bossBodyFactor = m.isTiny ? 0.7 : 0.74;
