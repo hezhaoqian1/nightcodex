@@ -3977,7 +3977,7 @@ describe('CodexDataset static validation', () => {
     expect(mercThorn.enemies[1]!.levelScale).toBe(0.45);
 
     // R43 P1-5 & P1-7 + 5x5 relics
-    expect(relById.get('relic_iron_sash')!.drawback).toEqual({ type: 'incoming_damage_mult', value: 1.09 });
+    expect(relById.get('relic_iron_sash')!.drawback).toEqual({ type: 'incoming_damage_mult', value: 1.08 });
     expect(relById.get('relic_garrison_plate')!.drawback).toEqual({ type: 'incoming_damage_mult', value: 1.1 });
     expect(relById.get('relic_seal_shackle')!.drawback).toEqual({ type: 'heal_between_floors', value: -0.03 });
     expect(relById.get('relic_gilt_knife')!.benefit.value).toBe(1.24);

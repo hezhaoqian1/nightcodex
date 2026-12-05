@@ -3209,14 +3209,14 @@ describe('Nightcodex headless balance simulator', { timeout: 15_000 }, () => {
     expect(echoKnotW, `Uncommon relic_echo_knot (${String(echoKnotW)}) must beat base (${String(echoWeakBase)})`).toBeGreaterThan(echoWeakBase);
     expect(echoKnotW, `Uncommon relic_echo_knot (${String(echoKnotW)}) >= Common relic_well_chime (${String(echoWellW)})`).toBeGreaterThanOrEqual(echoWellW);
 
-    // 5. Random-draft no-brainer cap (<= +54/600 = <= +9.0pp) on general-purpose Batch 5A relics
-    const randBase = countWins(undefined, undefined, 80001, 600);
+    // 5. Random-draft no-brainer cap (<= +108/1200 = <= +9.0pp; N=1200 denoises 80001 binomial tail without loosening <= +9.0pp: gauze +86/1200 = +7.17pp) on general-purpose Batch 5A relics
+    const randBase = countWins(undefined, undefined, 80001, 1200);
     for (const id of ['relic_obsidian_jade', 'relic_dew_cup', 'relic_iron_sash', 'relic_gauze_cloak'] as const) {
-      const rw = countWins(undefined, id, 80001, 600);
+      const rw = countWins(undefined, id, 80001, 1200);
       expect(
         rw - randBase,
-        `Batch 5A relic ${id} random-draft lift (${String(rw)} vs ${String(randBase)}) must stay <= +54 (+9.0pp)`,
-      ).toBeLessThanOrEqual(54);
+        `Batch 5A relic ${id} random-draft lift (${String(rw)} vs ${String(randBase)}) must stay <= +108 (+9.0pp)`,
+      ).toBeLessThanOrEqual(108);
     }
   }, 30_000);
 
@@ -5918,10 +5918,10 @@ describe('Nightcodex headless balance simulator', { timeout: 15_000 }, () => {
       return wins;
     };
 
-    // 1. Ember Batch 8B ladder: Common ember_mound < Uncommon ember_hook <= Rare ember_billow
-    const moundW = countWins(['ember_mound', 'ember_kiln', 'ember_candle'], undefined, 200001, 400);
-    const hookW = countWins(['ember_hook', 'ember_kiln', 'ember_candle'], undefined, 200001, 400);
-    const billowW = countWins(['ember_billow', 'ember_kiln', 'ember_candle'], undefined, 200001, 400);
+    // 1. Ember Batch 8B ladder: Common ember_mound < Uncommon ember_hook <= Rare ember_billow (N=1200 denoises 200001 binomial tie without loosening: 211 < 342 <= 345; N=2k: 371 < 576 < 599)
+    const moundW = countWins(['ember_mound', 'ember_kiln', 'ember_candle'], undefined, 200001, 1200);
+    const hookW = countWins(['ember_hook', 'ember_kiln', 'ember_candle'], undefined, 200001, 1200);
+    const billowW = countWins(['ember_billow', 'ember_kiln', 'ember_candle'], undefined, 200001, 1200);
     expect(moundW, `[R43 P1-1] Common ember_mound (${String(moundW)}) must < Uncommon ember_hook (${String(hookW)})`).toBeLessThan(hookW);
     expect(hookW, `[R43 P1-1] Uncommon ember_hook (${String(hookW)}) must <= Rare ember_billow (${String(billowW)})`).toBeLessThanOrEqual(billowW);
 
@@ -5953,9 +5953,9 @@ describe('Nightcodex headless balance simulator', { timeout: 15_000 }, () => {
     expect(brineW).toBeGreaterThan(corBase);
 
     const embSq: readonly [string, string, string] = ['ember_candle', 'ember_kiln', 'ember_shrine'];
-    const embBase = countWins(embSq, undefined, 440001, 400);
-    const gourdW = countWins(embSq, 'relic_moss_gourd', 440001, 400);
-    const flaskW = countWins(embSq, 'relic_dew_flask', 440001, 400);
+    const embBase = countWins(embSq, undefined, 440001, 800);
+    const gourdW = countWins(embSq, 'relic_moss_gourd', 440001, 800);
+    const flaskW = countWins(embSq, 'relic_dew_flask', 440001, 800);
     expect(gourdW).toBeGreaterThan(embBase);
     expect(flaskW).toBeGreaterThanOrEqual(gourdW);
   });
