@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { CONTENT_PACK } from '../src/data/content-pack';
 import { loadRunSave, saveRunState, type StorageLike } from '../src/save/storage';
+import { computeVisible } from '../src/sim/dungeon/fov';
 import { validateDungeonFloor } from '../src/sim/dungeon/validator';
 import * as simApi from '../src/sim/index';
 import {
@@ -977,5 +978,264 @@ describe('R55 [W8e-2] Blood Altar sight_pact Live Trap & Secret Room Reveal', ()
       step(claimedSrState, { type: 'choose_altar', choice: 'offer' }, CONTENT_PACK),
     );
     expect(offeredClaimedSr.dungeon.explored[firstSr.pos.y * width + firstSr.pos.x]).toBe(false);
+  });
+
+  it('[R57-1] counts unexplored shrine, stairs, and secret-room crackedWallPos uncovered by the +2 vision expansion band without double-counting, leaking secret chambers, or mixing traps into revealedNodes', () => {
+    const loadout: Loadout = {
+      starterParty: DEFAULT_STARTERS,
+      content: CONTENT_PACK,
+      maxFloors: 5,
+      altarMode: true,
+      trapMode: true,
+      secretRoomMode: true,
+      sanctuaryMode: true,
+      vaultMode: true,
+      eliteTrialMode: true,
+    };
+
+    const enterSightPactFloor = (seed: number): { readonly entered: RunState; readonly altarId: string } => {
+      const f2 = descendToFloor(createRun(seed, loadout), 2);
+      const sightAltar = f2.dungeon.altars?.find((a) => !a.used && a.kind === 'sight_pact');
+      expect(sightAltar, `seed ${String(seed)}: must have unused sight_pact altar on 2F`).toBeDefined();
+      const altar = sightAltar!;
+      const { approachPos, dirToPoi } = findApproachNeighbor(f2.dungeon, altar.pos);
+      const approachVisible = computeVisible(
+        f2.dungeon.width,
+        f2.dungeon.height,
+        f2.dungeon.tiles,
+        approachPos,
+        f2.dungeon.visionRadius,
+      );
+      const pre: RunState = deepFreeze({
+        ...f2,
+        dungeon: {
+          ...f2.dungeon,
+          playerPos: approachPos,
+          visible: approachVisible,
+          explored: [...approachVisible],
+          encounters: f2.dungeon.encounters.map((e) => ({ ...e, resolved: true })),
+        },
+      });
+      const entered = deepFreeze(step(pre, { type: 'move', dir: dirToPoi }, CONTENT_PACK));
+      expect(entered.pendingAltarId, `seed ${String(seed)}: must open sight_pact modal`).toBe(altar.id);
+      return { entered, altarId: altar.id };
+    };
+
+    const collectTrackedNodeIndices = (state: RunState): readonly number[] => {
+      const d = state.dungeon;
+      const w = d.width;
+      const indices: number[] = [];
+      const push = (p: Point): void => {
+        indices.push(p.y * w + p.x);
+      };
+      push(d.stairsPos);
+      for (const s of d.shrines) push(s.pos);
+      if (state.sanctuaryMode === true) {
+        for (const s of d.sanctuaries ?? []) push(s.pos);
+      }
+      if (state.vaultMode === true) {
+        for (const v of d.vaults ?? []) push(v.pos);
+      }
+      for (const a of d.altars ?? []) push(a.pos);
+      if (state.eliteTrialMode === true) {
+        for (const t of d.eliteTrials ?? []) push(t.pos);
+      }
+      if (state.secretRoomMode === true) {
+        for (const sr of d.secretRooms ?? []) {
+          if (!sr.claimed) {
+            push(sr.revealed ? sr.pos : sr.crackedWallPos);
+          }
+        }
+      }
+      return indices;
+    };
+
+    const bandCases = [
+      { seed: 66_071, targetKind: 'shrine' as const },
+      { seed: 66_375, targetKind: 'stairs_and_trap' as const },
+      { seed: 66_029, targetKind: 'secret_cracked_wall' as const },
+    ] as const;
+
+    for (const tc of bandCases) {
+      const { entered, altarId } = enterSightPactFloor(tc.seed);
+      assertSaveRoundTrip(entered, `R57-1 pre-offer seed ${String(tc.seed)}`);
+
+      const d = entered.dungeon;
+      const width = d.width;
+      const preExplored = d.explored;
+      const boostedVision = Math.min(10, d.visionRadius + 2);
+      expect(boostedVision).toBeGreaterThan(d.visionRadius);
+
+      const postExpansionVisible = computeVisible(
+        d.width,
+        d.height,
+        d.tiles,
+        d.playerPos,
+        boostedVision,
+      );
+      const isInExpansionBand = (pos: Point): boolean => {
+        const idx = pos.y * width + pos.x;
+        return preExplored[idx] !== true && postExpansionVisible[idx] === true;
+      };
+
+      // Confirm each target genuinely starts unexplored (preExplored === false) and lies in LOS inside (currentVision, boostedVision]
+      if (tc.targetKind === 'shrine') {
+        expect(
+          d.shrines.some((s) => isInExpansionBand(s.pos)),
+          `seed ${String(tc.seed)}: expected unexplored shrine inside (currentVision, boostedVision]`,
+        ).toBe(true);
+      } else if (tc.targetKind === 'stairs_and_trap') {
+        expect(
+          isInExpansionBand(d.stairsPos),
+          `seed ${String(tc.seed)}: expected unexplored stairsPos inside (currentVision, boostedVision]`,
+        ).toBe(true);
+        expect(
+          (d.traps ?? []).some((t) => !t.triggered && !t.disarmed && isInExpansionBand(t.pos)),
+          `seed ${String(tc.seed)}: expected unexplored active trap inside (currentVision, boostedVision]`,
+        ).toBe(true);
+      } else {
+        expect(
+          (d.secretRooms ?? []).some(
+            (sr) => !sr.revealed && !sr.claimed && isInExpansionBand(sr.crackedWallPos),
+          ),
+          `seed ${String(tc.seed)}: expected unexplored secret-room crackedWallPos inside (currentVision, boostedVision]`,
+        ).toBe(true);
+      }
+
+      const allNodeIndices = collectTrackedNodeIndices(entered);
+      const expectedNewNodeIndices = new Set<number>();
+      const preExploredNodeIndices = new Set<number>();
+      for (const idx of allNodeIndices) {
+        if (preExplored[idx] === true) {
+          preExploredNodeIndices.add(idx);
+        } else {
+          expectedNewNodeIndices.add(idx);
+        }
+      }
+      // At least the sight_pact altar itself is pre-explored, proving preExplored tiles are excluded
+      expect(preExploredNodeIndices.size).toBeGreaterThanOrEqual(1);
+      expect(expectedNewNodeIndices.size).toBeGreaterThanOrEqual(1);
+
+      const expectedRevealedTraps = (d.traps ?? []).filter((t) => {
+        const idx = t.pos.y * width + t.pos.x;
+        const isActive = !t.triggered && !t.disarmed;
+        return !t.visible || (isActive && preExplored[idx] !== true);
+      }).length;
+
+      const offeredA = deepFreeze(step(entered, { type: 'choose_altar', choice: 'offer' }, CONTENT_PACK));
+      const offeredB = deepFreeze(step(entered, { type: 'choose_altar', choice: 'offer' }, CONTENT_PACK));
+      expect(stateHash(offeredA)).toBe(stateHash(offeredB));
+
+      const ev = offeredA.lastEvents[0];
+      expect(ev?.type).toBe('altar_resolved');
+      if (ev?.type !== 'altar_resolved') {
+        throw new Error('Expected altar_resolved event');
+      }
+      expect(ev.altarId).toBe(altarId);
+      expect(ev.kind).toBe('sight_pact');
+      expect(ev.visionRadius).toBe(boostedVision);
+      // Core R57-1 assertion: nodes newly uncovered by the +2 FOV expansion band MUST be counted in revealedNodes
+      expect(
+        ev.revealedNodes,
+        `seed ${String(tc.seed)} (${tc.targetKind}): revealedNodes must count nodes newly uncovered in (currentVision, boostedVision]`,
+      ).toBe(expectedNewNodeIndices.size);
+      // Disjointness: traps in (currentVision, boostedVision] count in revealedTraps, never in revealedNodes
+      expect(
+        ev.revealedTraps,
+        `seed ${String(tc.seed)} (${tc.targetKind}): revealedTraps must match active unexplored/hidden traps`,
+      ).toBe(expectedRevealedTraps);
+
+      // Every tracked node tile is now explored
+      for (const idx of allNodeIndices) {
+        expect(offeredA.dungeon.explored[idx]).toBe(true);
+      }
+
+      // Unrevealed secret-room chamberTiles remain strictly explored === false & visible === false (zero leak)
+      for (const sr of offeredA.dungeon.secretRooms ?? []) {
+        if (!sr.revealed && !sr.claimed) {
+          expect(offeredA.dungeon.explored[sr.crackedWallPos.y * width + sr.crackedWallPos.x]).toBe(true);
+          for (const ct of sr.chamberTiles) {
+            const ctIdx = ct.y * width + ct.x;
+            expect(offeredA.dungeon.explored[ctIdx]).toBe(false);
+            expect(offeredA.dungeon.visible[ctIdx]).toBe(false);
+          }
+        }
+      }
+
+      // Structural validator + save/load round-trip PASS cleanly
+      const validation = validateDungeonFloor(offeredA.dungeon, { allowPlayerOutsideSpawn: true });
+      expect(validation.errors).toEqual([]);
+      expect(validation.ok).toBe(true);
+      assertSaveRoundTrip(offeredA, `R57-1 post-offer seed ${String(tc.seed)}`);
+    }
+
+    // Co-located / repeated markNodeExplored deduplication & pre-explored exclusion (both inside FOV band and beyond FOV)
+    {
+      const { entered } = enterSightPactFloor(66_375);
+      const d = entered.dungeon;
+      const width = d.width;
+      const boostedVision = Math.min(10, d.visionRadius + 2);
+      const postExpansionVisible = computeVisible(
+        d.width,
+        d.height,
+        d.tiles,
+        d.playerPos,
+        boostedVision,
+      );
+      const beyondShrine = d.shrines.find((s) => {
+        const idx = s.pos.y * width + s.pos.x;
+        return d.explored[idx] !== true && postExpansionVisible[idx] !== true;
+      });
+      expect(beyondShrine, 'seed 66375 must have an unexplored shrine beyond boostedVision').toBeDefined();
+
+      // Mark one distant shrine pre-explored BEFORE sight_pact to assert preExplored === true is NOT counted
+      const otherShrines = d.shrines.filter((s) => s.id !== beyondShrine!.id);
+      const preExploredWithExtra = [...d.explored];
+      if (otherShrines.length > 0) {
+        const preIdx = otherShrines[0]!.pos.y * width + otherShrines[0]!.pos.x;
+        preExploredWithExtra[preIdx] = true;
+      }
+
+      // Duplicate nodes on exact same indices:
+      // 1) co-located with stairsPos (inside (currentVision, boostedVision])
+      // 2) co-located with beyondShrine.pos (beyond boostedVision)
+      // 3) co-located with playerPos (already preExplored === true)
+      const dupShrines = [
+        ...d.shrines,
+        { id: 'shrine_r57_dup_band', pos: { ...d.stairsPos }, claimed: false },
+        { id: 'shrine_r57_dup_beyond', pos: { ...beyondShrine!.pos }, claimed: false },
+        { id: 'shrine_r57_dup_pre', pos: { ...d.playerPos }, claimed: false },
+      ];
+      const colocatedState: RunState = deepFreeze({
+        ...entered,
+        dungeon: {
+          ...d,
+          explored: preExploredWithExtra,
+          shrines: dupShrines,
+        },
+      });
+
+      const allColocatedIndices = collectTrackedNodeIndices(colocatedState);
+      const expectedUniqueNewNodes = new Set(
+        allColocatedIndices.filter((idx) => preExploredWithExtra[idx] !== true),
+      );
+      // Confirm duplicates + pre-explored tiles genuinely exist so deduplication & exclusion are non-vacuous
+      expect(allColocatedIndices.length).toBeGreaterThanOrEqual(expectedUniqueNewNodes.size + 4);
+      const expectedActiveTraps = (d.traps ?? []).filter((t) => {
+        const idx = t.pos.y * width + t.pos.x;
+        return !t.visible || (!t.triggered && !t.disarmed && preExploredWithExtra[idx] !== true);
+      }).length;
+
+      const offeredColocated = deepFreeze(
+        step(colocatedState, { type: 'choose_altar', choice: 'offer' }, CONTENT_PACK),
+      );
+      const ev = offeredColocated.lastEvents[0];
+      expect(ev?.type).toBe('altar_resolved');
+      if (ev?.type === 'altar_resolved') {
+        // Co-located nodes (both in FOV band and beyond FOV) count ONCE; pre-explored nodes count 0; traps never inflate revealedNodes
+        expect(ev.revealedNodes).toBe(expectedUniqueNewNodes.size);
+        expect(ev.revealedTraps).toBe(expectedActiveTraps);
+      }
+    }
   });
 });
