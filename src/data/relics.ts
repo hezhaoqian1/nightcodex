@@ -6,7 +6,7 @@ export const RELICS: readonly RelicDef[] = [
     name: '蚀铜残炉',
     category: 'combat',
     rarity: 'common',
-    synergyTags: ['corrode', 'debuff', 'detonate', 'break'],
+    synergyTags: ['corrode', 'breaker', 'debuff', 'detonate', 'break'],
     benefit: {
       type: 'clan_status_bonus',
       clan: 'corrode',
@@ -15,10 +15,10 @@ export const RELICS: readonly RelicDef[] = [
     },
     drawback: {
       type: 'incoming_damage_mult',
-      value: 1.09,
+      value: 1.07,
     },
     benefitText: '蚀渊族每次施加「腐蚀」额外 +1 层，加速叠蚀破甲与引爆',
-    drawbackText: '炉瘴侵身，全队承受的敌方攻击与回声伤害提高 9%，迫使速战或靠护盾周转',
+    drawbackText: '炉瘴侵身，全队承受的敌方攻击与回声伤害提高 7%，迫使速战或靠护盾周转',
     lore: '残殿祭坛边拾得的绿锈香炉，炉灰仍带着蚀骨余温。',
   },
   {
@@ -65,7 +65,7 @@ export const RELICS: readonly RelicDef[] = [
     name: '余烬灯芯',
     category: 'combat',
     rarity: 'uncommon',
-    synergyTags: ['ember', 'detonate', 'burst', 'sustain'],
+    synergyTags: ['ember', 'detonate', 'burst'],
     benefit: {
       type: 'clan_status_bonus',
       clan: 'ember',
@@ -85,7 +85,7 @@ export const RELICS: readonly RelicDef[] = [
     name: '夜巡竹灯',
     category: 'dungeon',
     rarity: 'common',
-    synergyTags: ['dungeon', 'evade', 'scout', 'elite_hunt'],
+    synergyTags: ['dungeon', 'evade', 'scout', 'elite_hunt', 'sustain'],
     benefit: {
       type: 'evade_cost_delta',
       value: -0.05,
@@ -106,14 +106,14 @@ export const RELICS: readonly RelicDef[] = [
     synergyTags: ['dungeon', 'sustain', 'ember', 'low_hp'],
     benefit: {
       type: 'heal_between_floors',
-      value: 0.08,
+      value: 0.09,
     },
     drawback: {
       type: 'bond_rate_bonus',
-      value: -0.26,
+      value: -0.12,
     },
-    benefitText: '每推进一层全队额外回复 8% 最大气血，允许每层以血换节奏硬拼',
-    drawbackText: '苦药气味令夜兽抗拒，结契成功率降低 26%，迫使转向纯战推进',
+    benefitText: '每推进一层全队额外回复 9% 最大气血，允许每层以血换节奏硬拼',
+    drawbackText: '苦药气味令夜兽抗拒，结契成功率降低 12%，迫使转向纯战推进',
     lore: '石井边捞起的旧木瓢，内壁青苔渗出的清露能迅速止血。',
   },
   {
@@ -177,7 +177,7 @@ export const RELICS: readonly RelicDef[] = [
     name: '焦尾算筹',
     category: 'combat',
     rarity: 'rare',
-    synergyTags: ['charge', 'burst', 'control', 'seal', 'echo', 'corrode'],
+    synergyTags: ['charge', 'burst', 'control'],
     benefit: {
       type: 'start_charge',
       value: 2,
@@ -213,7 +213,7 @@ export const RELICS: readonly RelicDef[] = [
     name: '寒铁破锥',
     category: 'combat',
     rarity: 'uncommon',
-    synergyTags: ['metal', 'breaker', 'corrode', 'echo', 'seal', 'ember'],
+    synergyTags: ['metal', 'breaker', 'burst'],
     benefit: {
       type: 'damage_mult',
       element: 'metal',
@@ -232,7 +232,7 @@ export const RELICS: readonly RelicDef[] = [
     name: '枯藤祭杖',
     category: 'combat',
     rarity: 'common',
-    synergyTags: ['wood', 'corrode', 'ember', 'echo', 'seal', 'burst', 'detonate'],
+    synergyTags: ['wood', 'burst', 'detonate'],
     benefit: {
       type: 'damage_mult',
       element: 'wood',
@@ -251,7 +251,7 @@ export const RELICS: readonly RelicDef[] = [
     name: '裂甲断戈',
     category: 'combat',
     rarity: 'rare',
-    synergyTags: ['vulnerable', 'burst', 'breaker', 'corrode', 'ember'],
+    synergyTags: ['vulnerable', 'burst', 'breaker'],
     benefit: {
       type: 'clan_status_bonus',
       statusId: 'vulnerable',
@@ -280,8 +280,8 @@ export const RELICS: readonly RelicDef[] = [
       type: 'bond_rate_bonus',
       value: -0.03,
     },
-    benefitText: '探索视野 +2，且战斗中撤退引起的本层敌意增幅降低 100%（不增敌意），支持精准挑图、零怒撤退直狙精英',
-    drawbackText: '磁针避灵微隔兽魂，全队结契成功率降低 3%，偏向深广视野侦察与零怒撤退而非沿途结契',
+    benefitText: '探索视野 +2，且战斗中撤退引起的本层敌意增幅降低 100%（不增敌意），支持精准挑图、零敌意撤退直狙精英',
+    drawbackText: '磁针避灵微隔兽魂，全队结契成功率降低 3%，偏向深广视野侦察与零敌意撤退而非沿途结契',
     lore: '漆盘褪尽的古旧铜罗盘，磁针不指南北，只在夜兽巡廊的死角微微轻颤。',
   },
   {
@@ -289,7 +289,7 @@ export const RELICS: readonly RelicDef[] = [
     name: '夜渡油灯',
     category: 'dungeon',
     rarity: 'uncommon',
-    synergyTags: ['dungeon', 'charge', 'tempo'],
+    synergyTags: ['dungeon', 'charge', 'tempo', 'control', 'seal'],
     benefit: {
       type: 'start_charge',
       value: 1,
@@ -316,10 +316,10 @@ export const RELICS: readonly RelicDef[] = [
     },
     drawback: {
       type: 'max_hp_mult',
-      value: 0.9,
+      value: 0.96,
     },
     benefitText: '残香暗浊随雾渗甲，蚀渊族每次施加「腐蚀」额外 +2 层且保留满额直伤与休整，瞬间叠满侵蚀削甲与腐渊引爆上限',
-    drawbackText: '浓瘴透骨暗耗生机，全队最大气血上限降低 10%，面对高速直击与穿盾爆发须靠护盾或虚弱压攻兜底',
+    drawbackText: '浓瘴透骨暗耗生机，全队最大气血上限降低 4%，面对高速直击与穿盾爆发须靠护盾或虚弱压攻兜底',
     lore: '青铜三足矮身香盂，余灰里埋着旧庙残香，烟缕过处暗蚀潜滋、生机渐损。',
   },
   // ==================== 新增结契遗物 (bond +3 -> 共 5) ====================
@@ -347,7 +347,7 @@ export const RELICS: readonly RelicDef[] = [
     name: '缚盾铁网',
     category: 'bond',
     rarity: 'uncommon',
-    synergyTags: ['bond', 'break', 'shield_break', 'weakness', 'corrode'],
+    synergyTags: ['bond', 'breaker', 'break', 'shield_break', 'weakness'],
     benefit: {
       type: 'weakness_on_break',
       value: 2,
@@ -384,7 +384,7 @@ export const RELICS: readonly RelicDef[] = [
     name: '赤燧火镰',
     category: 'combat',
     rarity: 'common',
-    synergyTags: ['fire', 'burst', 'ember', 'detonate', 'corrode', 'seal', 'echo'],
+    synergyTags: ['fire', 'burst', 'detonate'],
     benefit: {
       type: 'damage_mult',
       element: 'fire',
@@ -403,7 +403,7 @@ export const RELICS: readonly RelicDef[] = [
     name: '寒渊古砚',
     category: 'combat',
     rarity: 'common',
-    synergyTags: ['water', 'control', 'echo', 'seal', 'corrode', 'ember'],
+    synergyTags: ['water', 'control', 'burst'],
     benefit: {
       type: 'damage_mult',
       element: 'water',
@@ -422,7 +422,7 @@ export const RELICS: readonly RelicDef[] = [
     name: '沉岩石杵',
     category: 'combat',
     rarity: 'common',
-    synergyTags: ['earth', 'tank', 'breaker', 'seal', 'corrode', 'echo', 'ember'],
+    synergyTags: ['earth', 'tank', 'breaker'],
     benefit: {
       type: 'damage_mult',
       element: 'earth',
@@ -430,10 +430,10 @@ export const RELICS: readonly RelicDef[] = [
     },
     drawback: {
       type: 'bond_rate_bonus',
-      value: -0.22,
+      value: -0.16,
     },
     benefitText: '所有「土行」技能及土行引爆伤害提高 22%，强化落碑、石磬余震与开窑重击的正面压制',
-    drawbackText: '石杵落地震骇兽魂，结契成功率降低 22%，舍弃沿途结契入谱、逼迫凭土行重攻硬撼强敌',
+    drawbackText: '石杵落地震骇兽魂，结契成功率降低 16%，舍弃沿途结契入谱、逼迫凭土行重攻硬撼强敌',
     lore: '坍塌药坊遗落的玄岩药杵，沉坠如岳，落手便能震裂青砖残瓦。',
   },
   {
@@ -470,10 +470,10 @@ export const RELICS: readonly RelicDef[] = [
     },
     drawback: {
       type: 'heal_between_floors',
-      value: -0.05,
+      value: -0.03,
     },
     benefitText: '刻印族每次落印额外 +1 层「印记」且不折损直伤，高速触发印记减速与穿盾裂印连段',
-    drawbackText: '沉枷寒气阻滞休养，过层休整回血削减 5%，迫使凭厚盾与先手控能减少跨层血损',
+    drawbackText: '沉枷寒气阻滞休养，过层休整回血削减 3%，迫使凭厚盾与先手控能减少跨层血损',
     lore: '镇压古牢的刻篆青石沉枷，戴之如负山岳，每落一击皆携禁印余威。',
   },
   {
@@ -520,17 +520,17 @@ export const RELICS: readonly RelicDef[] = [
     name: '寒玉残璧',
     category: 'combat',
     rarity: 'rare',
-    synergyTags: ['shield', 'burst', 'tempo', 'echo', 'ember'],
+    synergyTags: ['shield', 'sustain', 'burst', 'tempo'],
     benefit: {
       type: 'start_shield',
       value: 16,
     },
     drawback: {
       type: 'max_hp_mult',
-      value: 0.9,
+      value: 0.88,
     },
     benefitText: '每场战斗开场为首发夜兽赋予 16 点寒玉护盾，凭借每战再生的厚障无伤换取先手爆发窗口',
-    drawbackText: '寒玉汲精微损根本，全队最大气血上限降低 10%，护盾一破或遇穿盾重击仍须稳控血线',
+    drawbackText: '寒玉汲精微损根本，全队最大气血上限降低 12%，护盾一破或遇穿盾重击仍须稳控血线',
     lore: '祭坛瓦砾中掘出的半阙青白玉璧，触之生寒，能在交锋刹那凝起清冷玉障。',
   },
   {
@@ -538,7 +538,7 @@ export const RELICS: readonly RelicDef[] = [
     name: '镇岳铜鼎',
     category: 'combat',
     rarity: 'rare',
-    synergyTags: ['tank', 'sustain', 'detonate', 'corrode', 'seal'],
+    synergyTags: ['tank', 'sustain', 'detonate'],
     benefit: {
       type: 'incoming_damage_mult',
       value: 0.88,
@@ -593,7 +593,7 @@ export const RELICS: readonly RelicDef[] = [
     name: '巡廊木盾',
     category: 'dungeon',
     rarity: 'common',
-    synergyTags: ['dungeon', 'shield', 'tempo'],
+    synergyTags: ['dungeon', 'shield', 'tempo', 'sustain'],
     benefit: {
       type: 'start_shield',
       value: 10,
@@ -611,7 +611,7 @@ export const RELICS: readonly RelicDef[] = [
     name: '苦行陶钵',
     category: 'dungeon',
     rarity: 'uncommon',
-    synergyTags: ['dungeon', 'sustain', 'detonate', 'corrode', 'seal'],
+    synergyTags: ['dungeon', 'sustain', 'detonate'],
     benefit: {
       type: 'heal_between_floors',
       value: 0.13,
@@ -629,7 +629,7 @@ export const RELICS: readonly RelicDef[] = [
     name: '素玉佩玦',
     category: 'combat',
     rarity: 'uncommon',
-    synergyTags: ['burst', 'breaker', 'echo', 'seal', 'corrode', 'ember'],
+    synergyTags: ['burst', 'breaker'],
     benefit: {
       type: 'damage_mult',
       value: 1.12,
@@ -684,7 +684,7 @@ export const RELICS: readonly RelicDef[] = [
     name: '碎甲骨钩',
     category: 'bond',
     rarity: 'common',
-    synergyTags: ['bond', 'break', 'shield_break', 'weakness', 'corrode'],
+    synergyTags: ['bond', 'breaker', 'break', 'shield_break', 'weakness'],
     benefit: {
       type: 'weakness_on_break',
       value: 1,
@@ -727,10 +727,10 @@ export const RELICS: readonly RelicDef[] = [
     },
     drawback: {
       type: 'heal_between_floors',
-      value: -0.05,
+      value: -0.03,
     },
     benefitText: '钝锋示弱不惊兽怒，每场战斗敌方开场初始敌意降低 24 点（等效提高 12% 结契率），显著扩大前期无损结契窗口',
-    drawbackText: '沉凿寒息微滞休养，每推进一层时的休整回血削减 5%，须凭高频结契速结战局减少消耗',
+    drawbackText: '沉凿寒息微滞休养，每推进一层时的休整回血削减 3%，须凭高频结契速结战局减少消耗',
     lore: '刃口刻意磨钝的青铜石凿，专敲石甲而不惊兽脉，是旧时守夜人安抚夜兽的巧器。',
   },
   {
@@ -758,7 +758,7 @@ export const RELICS: readonly RelicDef[] = [
     name: '铜绿残匕',
     category: 'combat',
     rarity: 'common',
-    synergyTags: ['corrode', 'burst', 'detonate', 'breaker'],
+    synergyTags: ['corrode', 'burst', 'detonate'],
     benefit: {
       type: 'damage_mult',
       clan: 'corrode',
@@ -766,10 +766,10 @@ export const RELICS: readonly RelicDef[] = [
     },
     drawback: {
       type: 'incoming_damage_mult',
-      value: 1.09,
+      value: 1.08,
     },
     benefitText: '蚀渊族所有技能及腐蚀引爆伤害提高 28%，让蚀渊队兼具直击破阵与引爆收官火力',
-    drawbackText: '铜锈毒煞反蚀己甲，全队承受的敌方攻击与回声伤害提高 9%，须靠盐盾或虚弱压攻稳住前排',
+    drawbackText: '铜锈毒煞反蚀己甲，全队承受的敌方攻击与回声伤害提高 8%，须靠盐盾或虚弱压攻稳住前排',
     lore: '埋于枯井湿苔下的绿锈断匕，刃槽凝着不干铜毒，专助蚀渊夜兽撕开硬壳。',
   },
   {
@@ -841,10 +841,10 @@ export const RELICS: readonly RelicDef[] = [
     },
     drawback: {
       type: 'bond_rate_bonus',
-      value: -0.2,
+      value: -0.1,
     },
     benefitText: '所有消耗自身气血比例的技能血耗降低 65%（×0.35）且保留完整气血上限，让燃血重击近乎无损连发',
-    drawbackText: '血玉煞气隔绝灵契共鸣，全队结契成功率降低 20%，放弃沿途结契入谱、专走残薪重焰强推',
+    drawbackText: '血玉煞气微扰灵契共鸣，全队结契成功率降低 10%，更宜偏重残薪重焰强推推进',
     lore: '旧祭台地砖下掘出的暗红玉卮，杯壁浸满千年赤脂，能代持器者承去大半燃血反噬。',
   },
 
@@ -854,7 +854,7 @@ export const RELICS: readonly RelicDef[] = [
     name: '负石行囊',
     category: 'dungeon',
     rarity: 'common',
-    synergyTags: ['dungeon', 'tank', 'bruiser', 'detonate'],
+    synergyTags: ['dungeon', 'tank', 'bruiser', 'detonate', 'sustain'],
     benefit: {
       type: 'max_hp_mult',
       value: 1.12,
@@ -872,7 +872,7 @@ export const RELICS: readonly RelicDef[] = [
     name: '戍关石甲',
     category: 'dungeon',
     rarity: 'uncommon',
-    synergyTags: ['dungeon', 'shield', 'tank', 'tempo'],
+    synergyTags: ['dungeon', 'shield', 'tank', 'tempo', 'sustain'],
     benefit: {
       type: 'start_shield',
       value: 15,
@@ -890,7 +890,7 @@ export const RELICS: readonly RelicDef[] = [
     name: '启更梆子',
     category: 'dungeon',
     rarity: 'common',
-    synergyTags: ['dungeon', 'charge', 'tempo', 'control', 'detonate'],
+    synergyTags: ['dungeon', 'charge', 'tempo', 'control', 'detonate', 'burst'],
     benefit: {
       type: 'start_charge',
       value: 1,
@@ -910,7 +910,7 @@ export const RELICS: readonly RelicDef[] = [
     name: '止息玉符',
     category: 'bond',
     rarity: 'uncommon',
-    synergyTags: ['bond', 'weakness', 'control', 'seal', 'echo'],
+    synergyTags: ['bond', 'weakness', 'control'],
     benefit: {
       type: 'clan_status_bonus',
       statusId: 'weakness',
@@ -929,7 +929,7 @@ export const RELICS: readonly RelicDef[] = [
     name: '裂障玄锁',
     category: 'combat',
     rarity: 'rare',
-    synergyTags: ['break', 'shield_break', 'weakness', 'control'],
+    synergyTags: ['breaker', 'break', 'shield_break', 'weakness', 'control'],
     benefit: {
       type: 'weakness_on_break',
       value: 3,
@@ -990,7 +990,7 @@ export const RELICS: readonly RelicDef[] = [
     name: '墨玉剑珌',
     category: 'combat',
     rarity: 'rare',
-    synergyTags: ['burst', 'breaker', 'corrode', 'seal', 'echo', 'ember'],
+    synergyTags: ['burst', 'breaker'],
     benefit: {
       type: 'damage_mult',
       value: 1.21,
@@ -1032,7 +1032,7 @@ export const RELICS: readonly RelicDef[] = [
     name: '窑火铁锤',
     category: 'combat',
     rarity: 'rare',
-    synergyTags: ['ember', 'burst', 'detonate', 'breaker'],
+    synergyTags: ['ember', 'burst', 'detonate'],
     benefit: {
       type: 'damage_mult',
       clan: 'ember',
@@ -1163,7 +1163,7 @@ export const RELICS: readonly RelicDef[] = [
     name: '玄土镇石',
     category: 'combat',
     rarity: 'uncommon',
-    synergyTags: ['earth', 'tank', 'breaker', 'corrode', 'seal', 'echo', 'ember'],
+    synergyTags: ['earth', 'tank', 'breaker'],
     benefit: {
       type: 'damage_mult',
       element: 'earth',
@@ -1201,7 +1201,7 @@ export const RELICS: readonly RelicDef[] = [
     name: '焦铁火钳',
     category: 'combat',
     rarity: 'common',
-    synergyTags: ['ember', 'burst', 'detonate', 'breaker'],
+    synergyTags: ['ember', 'burst', 'detonate'],
     benefit: {
       type: 'damage_mult',
       clan: 'ember',
@@ -1228,10 +1228,10 @@ export const RELICS: readonly RelicDef[] = [
     },
     drawback: {
       type: 'incoming_damage_mult',
-      value: 1.08,
+      value: 1.06,
     },
     benefitText: '幽鸣族所有技能及回声引爆伤害提高 20%，大幅强化越排多段点杀与「余音震律」清场威力',
-    drawbackText: '铜拨激弦破空露隙，全队承受的敌方攻击与回声伤害提高 8%，幽鸣薄身更须勤换阵规避重击',
+    drawbackText: '铜拨激弦破空露隙，全队承受的敌方攻击与回声伤害提高 6%，幽鸣薄身更须勤换阵规避重击',
     lore: '古瑟断槽间寻获的绿锈青铜琴拨，指落弦急声穿石壁，唯杀音过烈令周身门户洞开。',
   },
   {
@@ -1239,7 +1239,7 @@ export const RELICS: readonly RelicDef[] = [
     name: '古窑风箱',
     category: 'combat',
     rarity: 'rare',
-    synergyTags: ['ember', 'detonate', 'burst', 'sustain'],
+    synergyTags: ['ember', 'detonate', 'burst'],
     benefit: {
       type: 'clan_status_bonus',
       clan: 'ember',
@@ -1259,7 +1259,7 @@ export const RELICS: readonly RelicDef[] = [
     name: '蚀骨铜戟',
     category: 'combat',
     rarity: 'rare',
-    synergyTags: ['corrode', 'burst', 'detonate', 'breaker'],
+    synergyTags: ['corrode', 'burst', 'detonate'],
     benefit: {
       type: 'damage_mult',
       clan: 'corrode',
@@ -1267,10 +1267,10 @@ export const RELICS: readonly RelicDef[] = [
     },
     drawback: {
       type: 'max_hp_mult',
-      value: 0.9,
+      value: 0.91,
     },
     benefitText: '蚀渊族所有技能及腐蚀引爆伤害提高 42%，将破甲直击与「腐渊溃爆」「硫烟燃蚀」终结爆发推至顶峰',
-    drawbackText: '古戟浓瘴蚀骨损元，全队最大气血上限降低 10%，须凭厚盾与叠弱压攻护住前排血线',
+    drawbackText: '古戟浓瘴蚀骨损元，全队最大气血上限降低 9%，须凭厚盾与叠弱压攻护住前排血线',
     lore: '沉于古渠淤泥中的残损青铜长戟，戟刃遍布暗青蚀纹，挥锋所至铁甲脆裂如朽木。',
   },
 
@@ -1305,11 +1305,11 @@ export const RELICS: readonly RelicDef[] = [
     },
     drawback: {
       type: 'incoming_damage_mult',
-      value: 1.07,
+      value: 1.06,
     },
     benefitText:
       '全队每场战斗开场额外获得 +1 点充能且保留完整直伤与结契，加快首回合施放耗 1~2 充能的核心技节奏（若上战充能归零则本战起手为 1 点）',
-    drawbackText: '鸣锣露阵疏于戒备，全队承受的敌方攻击与回声伤害提高 7%，须靠先手控场与护盾稳住前两回合',
+    drawbackText: '鸣锣露阵疏于戒备，全队承受的敌方攻击与回声伤害提高 6%，须靠先手控场与护盾稳住前两回合',
     lore: '旧巡夜哨塔遗落的斑驳小铜锣，入室一击便振起全队灵气，却令周遭夜兽群起扑击。',
   },
   {
@@ -1390,9 +1390,9 @@ export const RELICS: readonly RelicDef[] = [
       value: 30,
     },
     benefitText:
-      '沉香异韵深契兽魂，全队结契成功率提高 22% 且不折损气血、火力与过层休整，配合安抚降怒技可解锁全池最高无损结契加成',
+      '沉香异韵深契兽魂，全队结契成功率提高 22% 且不折损气血、火力与过层休整，配合安抚敌意技可解锁全池最高无损结契加成',
     drawbackText:
-      '浓香初散易惹夜兽戾气躁动，每场战斗敌方开场初始敌意提高 30 点（未安抚时等效抵消 15% 结契率），须搭配「空井安魂」「冷苔润契」等降怒技化怒为契',
+      '浓香初散易惹夜兽戾气躁动，每场战斗敌方开场初始敌意提高 30 点（未安抚时等效抵消 15% 结契率），须搭配「空井安魂」「冷苔润契」等安抚敌意技化敌为契',
     lore: '旧祠深处拾得的紫铜镂空熏炉，炉中沉香未熄，初闻躁烈惊兽，待安抚定息后却能引动至深灵契。',
   },
 
@@ -1402,20 +1402,20 @@ export const RELICS: readonly RelicDef[] = [
     name: '素金短刃',
     category: 'combat',
     rarity: 'common',
-    synergyTags: ['metal', 'breaker', 'corrode', 'seal', 'echo', 'ember'],
+    synergyTags: ['metal', 'breaker'],
     benefit: {
       type: 'damage_mult',
       element: 'metal',
-      value: 1.2,
+      value: 1.24,
     },
     drawback: {
       type: 'heal_between_floors',
-      value: -0.06,
+      value: -0.04,
     },
     benefitText:
-      '仅对「金行」技能及金行引爆生效、伤害提高 20%（非金行技能不享受加成），补强前期跨族金行破甲与速斩火力',
+      '仅对「金行」技能及金行引爆生效、伤害提高 24%（非金行技能不享受加成），补强前期跨族金行破甲与速斩火力',
     drawbackText:
-      '冷刃寒锋暗阻沿途休养，每推进一层时的休整回血削减 6%，须靠护盾与先手压低跨层血损',
+      '冷刃寒锋暗阻沿途休养，每推进一层时的休整回血削减 4%，须靠护盾与先手压低跨层血损',
     lore: '旧兵器库残瓦间拾得的素面精金短刃，刃口寒气逼人，专助金行锐锋破木裂甲却微滞调息。',
   },
   {
@@ -1445,7 +1445,7 @@ export const RELICS: readonly RelicDef[] = [
     name: '古柏木剑',
     category: 'combat',
     rarity: 'uncommon',
-    synergyTags: ['wood', 'corrode', 'seal', 'echo', 'ember', 'burst', 'detonate'],
+    synergyTags: ['wood', 'burst', 'detonate'],
     benefit: {
       type: 'damage_mult',
       element: 'wood',
@@ -1466,7 +1466,7 @@ export const RELICS: readonly RelicDef[] = [
     name: '冷泉玉瓶',
     category: 'combat',
     rarity: 'uncommon',
-    synergyTags: ['water', 'corrode', 'seal', 'echo', 'ember', 'control', 'burst'],
+    synergyTags: ['water', 'control', 'burst'],
     benefit: {
       type: 'damage_mult',
       element: 'water',
@@ -1487,7 +1487,7 @@ export const RELICS: readonly RelicDef[] = [
     name: '朱焰铜爵',
     category: 'combat',
     rarity: 'rare',
-    synergyTags: ['fire', 'corrode', 'seal', 'echo', 'ember', 'burst', 'detonate'],
+    synergyTags: ['fire', 'burst', 'detonate'],
     benefit: {
       type: 'damage_mult',
       element: 'fire',
@@ -1531,7 +1531,7 @@ export const RELICS: readonly RelicDef[] = [
     name: '巡夜铁牌',
     category: 'dungeon',
     rarity: 'common',
-    synergyTags: ['dungeon', 'shield', 'tempo', 'tank'],
+    synergyTags: ['dungeon', 'shield', 'tempo', 'tank', 'sustain'],
     benefit: {
       type: 'start_shield',
       value: 9,
@@ -1551,7 +1551,7 @@ export const RELICS: readonly RelicDef[] = [
     name: '驿道风灯',
     category: 'dungeon',
     rarity: 'uncommon',
-    synergyTags: ['dungeon', 'charge', 'tempo', 'control'],
+    synergyTags: ['dungeon', 'charge', 'tempo', 'control', 'burst'],
     benefit: {
       type: 'start_charge',
       value: 1,
@@ -1574,14 +1574,14 @@ export const RELICS: readonly RelicDef[] = [
     synergyTags: ['dungeon', 'tank', 'bruiser', 'sustain', 'ember'],
     benefit: {
       type: 'max_hp_mult',
-      value: 1.18,
+      value: 1.17,
     },
     drawback: {
       type: 'bond_rate_bonus',
       value: -0.24,
     },
     benefitText:
-      '铁铠护脉令全队最大气血上限提高 18% 且保留完整过层休整与直伤，显著撑开重坦与燃血队血池',
+      '铁铠护脉令全队最大气血上限提高 17% 且保留完整过层休整与直伤，显著撑开重坦与燃血队血池',
     drawbackText:
       '重铠杀气凛冽隔绝灵息，全队结契成功率降低 24%，彻底转向纯战厚血硬撼深层强敌',
     lore: '古关城楼卸下的玄铁札甲，披之气血充沛如岳镇长廊，唯铁甲寒威令夜兽望而却步。',
@@ -1627,7 +1627,7 @@ export const RELICS: readonly RelicDef[] = [
     benefitText:
       '每场战斗开场令敌方全阵初始敌意降低 18 点（等效提高 9% 结契率且保留完整血池与过层休整），配合腐蚀引爆与安抚控场顺势开启结契窗口',
     drawbackText:
-      '柔带敛锋微削直击杀意，全队直接伤害降低 5%（引爆结算不受此减成），更宜依托腐蚀引爆与降怒结契推进',
+      '柔带敛锋微削直击杀意，全队直接伤害降低 5%（引爆结算不受此减成），更宜依托腐蚀引爆与安抚结契推进',
     lore: '沾染旧井青露的素麻宽带，缠于身侧可化暴烈杀意为沉柔蚀雾、令暗廊夜兽戾气先敛、从容入契。',
   },
   {
@@ -1659,7 +1659,7 @@ export const RELICS: readonly RelicDef[] = [
     name: '青铜兵符',
     category: 'combat',
     rarity: 'common',
-    synergyTags: ['burst', 'breaker', 'corrode', 'seal', 'echo', 'ember'],
+    synergyTags: ['burst', 'breaker'],
     benefit: {
       type: 'damage_mult',
       value: 1.06,
@@ -1679,7 +1679,7 @@ export const RELICS: readonly RelicDef[] = [
     name: '赤炭铜盆',
     category: 'combat',
     rarity: 'uncommon',
-    synergyTags: ['fire', 'corrode', 'seal', 'echo', 'ember', 'burst', 'detonate'],
+    synergyTags: ['fire', 'burst', 'detonate'],
     benefit: {
       type: 'damage_mult',
       element: 'fire',
@@ -1700,7 +1700,7 @@ export const RELICS: readonly RelicDef[] = [
     name: '绿锈青钺',
     category: 'combat',
     rarity: 'uncommon',
-    synergyTags: ['corrode', 'burst', 'detonate', 'breaker'],
+    synergyTags: ['corrode', 'burst', 'detonate'],
     benefit: {
       type: 'damage_mult',
       clan: 'corrode',
@@ -1742,7 +1742,7 @@ export const RELICS: readonly RelicDef[] = [
     name: '玄金古剑',
     category: 'combat',
     rarity: 'rare',
-    synergyTags: ['metal', 'corrode', 'seal', 'echo', 'ember', 'breaker', 'burst'],
+    synergyTags: ['metal', 'breaker', 'burst'],
     benefit: {
       type: 'damage_mult',
       element: 'metal',
@@ -1902,12 +1902,12 @@ export const RELICS: readonly RelicDef[] = [
     },
     drawback: {
       type: 'hostility_delta',
-      value: 8,
+      value: 12,
     },
     benefitText:
       '蚀渊族每次施加「虚弱」时额外 +4 层（至多叠至 5 层封顶）且保留完整气血、火力与休整，配合「腐渊溃爆」「渊潮漫蚀」或「析盐敛盾」单发即可叠满 5 层虚弱压攻开契',
     drawbackText:
-      '深渊暗绶初入廊时惊扰兽性，敌方开场初始敌意提高 8 点，须凭高额叠弱与安抚技化怒为契',
+      '深渊暗绶初入廊时惊扰兽性，敌方开场初始敌意提高 12 点，须凭高额叠弱与安抚技化怒为契',
     lore: '浸过深井玄露的青丝宽绶，随蚀渊秘术一振即化敌势于无形，令暗廊巨兽低首归契。',
   },
 
@@ -2010,12 +2010,12 @@ export const RELICS: readonly RelicDef[] = [
     },
     drawback: {
       type: 'incoming_damage_mult',
-      value: 1.09,
+      value: 1.06,
     },
     benefitText:
       '仅对「水行」技能及水行引爆生效、伤害提高 48%（非水行技能不享受加成），全面放大跨族水行克火爆发、控场与渊潮清场上限',
     drawbackText:
-      '寒玉孤清偏重进袭疏于护体，全队承受的敌方攻击与回声伤害提高 9%，须借厚盾或叠弱稳控前排血线',
+      '寒玉孤清偏重进袭疏于护体，全队承受的敌方攻击与回声伤害提高 6%，须借厚盾或叠弱稳控前排血线',
     lore: '深井残碑下掘出的半璧青玉古璜，玉纹如暗潮涌动，执之令水行攻势骤烈而守势微疏。',
   },
   {
@@ -2027,16 +2027,16 @@ export const RELICS: readonly RelicDef[] = [
     benefit: {
       type: 'damage_mult',
       element: 'earth',
-      value: 1.44,
+      value: 1.48,
     },
     drawback: {
       type: 'max_hp_mult',
-      value: 0.91,
+      value: 0.93,
     },
     benefitText:
-      '仅对「土行」技能及土行引爆生效、伤害提高 44%（非土行技能不享受加成），将跨族土行重击、破水克制与厚阵收官推至顶峰',
+      '仅对「土行」技能及土行引爆生效、伤害提高 48%（非土行技能不享受加成），将跨族土行重击、破水克制与厚阵收官推至顶峰',
     drawbackText:
-      '礼琮沉重暗压血脉，全队最大气血上限降低 9%，须凭厚盾与减伤控稳前排血线',
+      '礼琮沉重暗压血脉，全队最大气血上限降低 7%，须凭厚盾与减伤控稳前排血线',
     lore: '古祭坛石室中起出的方柱青黄玉琮，内圆外方凝集地脉沉势，催动土行秘术威猛异常。',
   },
 
@@ -2049,14 +2049,14 @@ export const RELICS: readonly RelicDef[] = [
     synergyTags: ['dungeon', 'bond', 'control'],
     benefit: {
       type: 'hostility_delta',
-      value: -14,
+      value: -16,
     },
     drawback: {
       type: 'max_hp_mult',
       value: 0.97,
     },
     benefitText:
-      '冷露清气安抚暗廊兽性，敌方开场初始敌意降低 14 点且保留完整火力、过层休整与探索视野，稳步拓宽沿途控场与结契空间',
+      '冷露清气安抚暗廊兽性，敌方开场初始敌意降低 16 点且保留完整火力、过层休整与探索视野，稳步拓宽沿途控场与结契空间',
     drawbackText:
       '瓷露寒气微凝血脉，全队最大气血上限降低 3%，须借低敌意早开结契与护盾控稳前排血线',
     lore: '古驿茶寮遗存的青釉长颈小壶，壶口微散冷露清香可抚平夜兽戾气，唯寒气侵身微损气血。',
@@ -2139,12 +2139,12 @@ export const RELICS: readonly RelicDef[] = [
     },
     drawback: {
       type: 'hostility_delta',
-      value: 8,
+      value: 2,
     },
     benefitText:
       '刻印族每次施加「封能」时额外 +3 层且保留完整血池、火力与过层休整，配合「古篆封能」「玉圭裂篆」或「镇玺重压」长时锁断强敌蓄势杀招、稳开安抚结契窗口',
     drawbackText:
-      '玉坠初振镇脉微引兽群警觉，敌方开场初始敌意提高 8 点，须凭长时封能与安抚叠弱稳步化怒入契',
+      '玉坠初振镇脉微引兽群警觉，敌方开场初始敌意提高 2 点，须凭长时封能与安抚叠弱稳步化怒入契',
     lore: '枯井古亭下起出的水纹素白玉坠，静澜微荡可长久锁滞夜兽真息，令暴烈蓄势归于沉寂。',
   },
   {

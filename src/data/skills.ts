@@ -3390,7 +3390,7 @@ export const SKILLS: readonly SkillDef[] = [
     ],
     tags: ['generator', 'multi_hit', 'shield_break', 'shield', 'vulnerable', 'echo', 'earth'],
     description:
-      '无耗、+1 充能：叩击敌前排（空顺延后排）剥 11 盾打 2 段各 6 土伤（蓄 40% 余响），凝 6 盾挂 1 鸣 2 易伤（次轮留 1 层）。',
+      '无耗、+1 充能：叩击敌前排（空顺延后排）剥 11 盾打 2 段各 6 土伤（蓄 40% 余响），凝 6 盾挂 1 鸣 2 易伤（回合末衰减 1 层，次轮留 1 层）。',
   },
   {
     id: 'echo_anvil_toll',
@@ -3437,7 +3437,7 @@ export const SKILLS: readonly SkillDef[] = [
     ],
     tags: ['generator', 'multi_hit', 'backline', 'pierce', 'shield', 'vulnerable', 'echo', 'fire'],
     description:
-      '无耗、+1 充能：越排袭敌后排（空顺延前排）2 段各 5 穿盾火伤（不剥盾，蓄 40% 余响），凝 5 盾挂 2 鸣 2 易伤（次轮留 1 层）。',
+      '无耗、+1 充能：越排袭敌后排（空顺延前排）2 段各 5 穿盾火伤（不剥盾，蓄 40% 余响），自凝 5 盾，挂 2 鸣 2 易伤（回合末衰减 1 层，次轮留 1 层）。',
   },
   {
     id: 'echo_cresset_flare',
@@ -3449,7 +3449,7 @@ export const SKILLS: readonly SkillDef[] = [
     cost: { type: 'cooldown', value: 2 },
     chargeGain: 1,
     effects: [
-      { kind: 'damage', power: 13, pierceShield: true, echoRatio: 0.4 },
+      { kind: 'damage', power: 15, pierceShield: true, echoRatio: 0.4 },
       { kind: 'shield', power: 6 },
       { kind: 'heal', power: 4 },
       { kind: 'apply_status', status: { statusId: 'echo', stacks: 2, target: 'enemy_all' } },
@@ -3457,7 +3457,7 @@ export const SKILLS: readonly SkillDef[] = [
     ],
     tags: ['aoe', 'pierce', 'shield', 'heal', 'vulnerable', 'echo', 'fire'],
     description:
-      '冷却 2、+1 充能：敌全阵 13 穿盾火伤（不剥盾，蓄 40% 余响，多目标均摊），凝 6 盾回 4 血，全阵 2 鸣 2 易伤（次轮留 1 层）。',
+      '冷却 2、+1 充能：敌全阵 15 穿盾火伤（不剥盾，蓄 40% 余响，多目标均摊），凝 6 盾回 4 血，全阵 2 鸣 2 易伤（回合末衰减 1 层，次轮留 1 层）。',
   },
 
   // --- 残薪族 Batch 8B (ember) — 新增 6 技（5 主动 + 1 登场被动） ---
@@ -3489,14 +3489,14 @@ export const SKILLS: readonly SkillDef[] = [
     target: 'enemy_all',
     cost: { type: 'cooldown', value: 2 },
     effects: [
-      { kind: 'damage', power: 9 },
+      { kind: 'damage', power: 10 },
       {
         kind: 'detonate_status',
         detonate: {
           statusId: 'ember',
           from: 'self',
           consumeAll: false,
-          powerPerStack: 4,
+          powerPerStack: 3,
           bonusEffect: 'shield',
         },
       },
@@ -3506,7 +3506,7 @@ export const SKILLS: readonly SkillDef[] = [
     ],
     tags: ['defense', 'aoe', 'detonate', 'shield', 'heal', 'weakness', 'calm', 'bond_setup', 'ember', 'earth'],
     description:
-      '冷却 2：灰焰扫敌全阵 9 土伤，留薪每层化 4 盾（仅耗 1 薪；0 薪无吸盾），回 2 血、全阵 1 虚弱降 6 敌意。',
+      '冷却 2：灰焰扫敌全阵 10 土伤，留薪每层化 3 盾（仅耗 1 薪；0 薪无吸盾），回 2 血、全阵 1 虚弱降 6 敌意。',
   },
   {
     id: 'ember_rake_coal',
