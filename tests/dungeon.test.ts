@@ -3237,7 +3237,7 @@ describe('Audit 48e3f3f2 Defect #1 (Step 9 Vault spacing & doorway avoidance) & 
     for (const c of doorwayFallbackRepros) {
       const rngBase = createTestRng(c.seed);
       const rngSanc = createTestRng(c.seed);
-      generateDungeonFloor(rngBase, { ...c.opts, includeSanctuary: false });
+      const baseFloor = generateDungeonFloor(rngBase, { ...c.opts, includeSanctuary: false });
       const floor = generateDungeonFloor(rngSanc, c.opts);
       const rerun = generateDungeonFloor(createTestRng(c.seed), c.opts);
 
@@ -3255,22 +3255,23 @@ describe('Audit 48e3f3f2 Defect #1 (Step 9 Vault spacing & doorway avoidance) & 
       expect(sanctuary, c.label).toBeDefined();
       if (sanctuary === undefined) continue;
 
-      // Non-vacuous proof: all normal room centers were unusable (so Step 8 genuinely entered
-      // scanRoomsForSanctuaryTile) AND the legacy top-left scanline first dist>=3 tile IS a doorway.
-      const normalRooms = floor.rooms.filter((r) => r.kind === 'normal');
-      const hasUsableNormalCenter = normalRooms.some(
+      // Non-vacuous proof against pre-Step-8 `baseFloor`: all normal room centers were unusable
+      // (so Step 8 could not pick an already-clean center) AND the legacy top-left scanline first
+      // dist>=3 tile IS a doorway.
+      const baseNormalRooms = baseFloor.rooms.filter((r) => r.kind === 'normal');
+      const hasUsableNormalCenter = baseNormalRooms.some(
         (r) =>
-          isFreeRoomTileIgnoring(floor, r.center, sanctuary.pos) &&
-          minUnresolvedEncounterManhattan(floor, r.center) >= 2,
+          isFreeRoomTileIgnoring(baseFloor, r.center, sanctuary.pos) &&
+          minUnresolvedEncounterManhattan(baseFloor, r.center) >= 2,
       );
       expect(hasUsableNormalCenter, c.label).toBe(false);
 
       const prioritizedRooms = [
-        ...normalRooms.filter((r) =>
-          floor.encounters.every((e) => e.resolved || !isPointInRoom(e.pos, r)),
+        ...baseNormalRooms.filter((r) =>
+          baseFloor.encounters.every((e) => e.resolved || !isPointInRoom(e.pos, r)),
         ),
-        ...normalRooms.filter((r) =>
-          floor.encounters.some((e) => !e.resolved && isPointInRoom(e.pos, r)),
+        ...baseNormalRooms.filter((r) =>
+          baseFloor.encounters.some((e) => !e.resolved && isPointInRoom(e.pos, r)),
         ),
       ];
       let legacyFirstDist3: Point | undefined;
@@ -3279,8 +3280,8 @@ describe('Audit 48e3f3f2 Defect #1 (Step 9 Vault spacing & doorway avoidance) & 
           for (let x = r.x; x < r.x + r.width && legacyFirstDist3 === undefined; x++) {
             const p: Point = { x, y };
             if (
-              isFreeRoomTileIgnoring(floor, p, sanctuary.pos) &&
-              minUnresolvedEncounterManhattan(floor, p) >= 3
+              isFreeRoomTileIgnoring(baseFloor, p, sanctuary.pos) &&
+              minUnresolvedEncounterManhattan(baseFloor, p) >= 3
             ) {
               legacyFirstDist3 = p;
             }
@@ -3289,7 +3290,22 @@ describe('Audit 48e3f3f2 Defect #1 (Step 9 Vault spacing & doorway avoidance) & 
       }
       expect(legacyFirstDist3, c.label).toBeDefined();
       if (legacyFirstDist3 !== undefined) {
-        expect(isAdjacentToCorridorTile(floor, legacyFirstDist3), c.label).toBe(true);
+        expect(isAdjacentToCorridorTile(baseFloor, legacyFirstDist3), c.label).toBe(true);
+      }
+
+      if (floor.width >= 24 && floor.height >= 18) {
+        // Non-compact maps (seed 158397) evict resident wild encounters cleanly and place
+        // the Sanctuary on a non-doorway normal room center with 0 residents and minDist >= 3.
+        const sancRoom = floor.rooms.find((r) => isPointInRoom(sanctuary.pos, r));
+        expect(sancRoom, c.label).toBeDefined();
+        if (sancRoom !== undefined) {
+          expect(sancRoom.kind, c.label).toBe('normal');
+          const residents = floor.encounters.filter(
+            (e) => !e.resolved && e.tier !== 'boss' && isPointInRoom(e.pos, sancRoom),
+          );
+          expect(residents.length, c.label).toBe(0);
+          expect(sanctuary.pos, c.label).toEqual(sancRoom.center);
+        }
       }
 
       expect(minUnresolvedEncounterManhattan(floor, sanctuary.pos), c.label).toBeGreaterThanOrEqual(3);
