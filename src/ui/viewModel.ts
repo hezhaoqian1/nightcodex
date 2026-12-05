@@ -165,6 +165,7 @@ export interface BindingFactorBreakdown {
   readonly sameClanBonusPct: number;
   readonly hostilityPenaltyPct: number;
   readonly relicAffixBonusPct?: number;
+  readonly relicAffixBonusDetails?: readonly string[];
 }
 
 export interface BindingTelemetryView {

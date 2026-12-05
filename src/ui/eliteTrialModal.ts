@@ -151,17 +151,29 @@ function sanitizeOptionalCopy(value: unknown): string {
 }
 
 function resolveKindMeta(kind: EliteTrialKind): EliteTrialKindMeta {
-  return typeof kind === 'string' &&
+  if (
+    typeof kind === 'string' &&
     Object.prototype.hasOwnProperty.call(ELITE_TRIAL_KIND_META, kind)
-    ? ELITE_TRIAL_KIND_META[kind]!
-    : ELITE_TRIAL_KIND_META.iron_gauntlet;
+  ) {
+    const matched = ELITE_TRIAL_KIND_META[kind];
+    if (matched !== undefined) {
+      return matched;
+    }
+  }
+  return ELITE_TRIAL_KIND_META.iron_gauntlet;
 }
 
 function resolveRewardMeta(rewardKind: EliteTrialRewardKind): EliteTrialRewardMeta {
-  return typeof rewardKind === 'string' &&
+  if (
+    typeof rewardKind === 'string' &&
     Object.prototype.hasOwnProperty.call(ELITE_TRIAL_REWARD_META, rewardKind)
-    ? ELITE_TRIAL_REWARD_META[rewardKind]!
-    : ELITE_TRIAL_REWARD_META.rare_relic;
+  ) {
+    const matched = ELITE_TRIAL_REWARD_META[rewardKind];
+    if (matched !== undefined) {
+      return matched;
+    }
+  }
+  return ELITE_TRIAL_REWARD_META.rare_relic;
 }
 
 function buildTrialSignature(trial: EliteTrialModalView): string {
@@ -588,7 +600,7 @@ export function mountEliteTrialModal(
       createEl(
         'p',
         'nc-elite-trial-leave-note',
-        '可先寻得灵泉、神龛或遗物整备全队战力，再折返夺取试炼厚赏。',
+        '可先寻得憩息火盆、遗物祭坛（古坛）或藏器宝库整备全队战力，再折返夺取试炼厚赏。',
       ),
     );
     btn.appendChild(downsideBox);

@@ -366,6 +366,7 @@
 .nc-enrage-pill {
   display: inline-flex;
   align-items: center;
+  flex-shrink: 0;
   padding: 1px 7px;
   border-radius: var(--nc-radius);
   background: rgba(230, 141, 128, 0.10);
@@ -435,6 +436,14 @@
   border-style: dashed;
   border-color: var(--nc-border-strong);
   box-shadow: none;
+  color: var(--nc-text-secondary);
+}
+
+.nc-battle-action-btn--pact:disabled {
+  cursor: not-allowed;
+  background: rgba(16, 22, 38, 0.96);
+  border: 1px dashed var(--nc-border-strong);
+  box-shadow: inset 0 0 0 1px rgba(101, 123, 168, 0.28);
   color: var(--nc-text-secondary);
 }
 
@@ -1022,6 +1031,31 @@
   flex-shrink: 0;
 }
 
+.nc-binding-codex-pill {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+  padding: 0 6px;
+  border-radius: 2px;
+  font-size: var(--nc-fs-xs);
+  font-weight: 700;
+  line-height: 1.35;
+  white-space: nowrap;
+}
+
+.nc-binding-codex-pill--new {
+  border: 1px solid var(--nc-amber-bright);
+  background: rgba(54, 34, 18, 0.94);
+  color: var(--nc-amber-bright);
+}
+
+.nc-binding-codex-pill--bound {
+  border: 1px solid var(--nc-border-strong);
+  background: rgba(20, 32, 48, 0.94);
+  color: var(--nc-text-secondary);
+  font-weight: 600;
+}
+
 .nc-binding-target-meta {
   display: inline-block;
   vertical-align: middle;
@@ -1046,6 +1080,11 @@
   border-color: var(--nc-el-water);
   background: rgba(109, 186, 224, 0.14);
   color: var(--nc-text-primary);
+}
+
+.nc-binding-target .nc-meta-pill,
+.nc-binding-target .nc-enrage-pill {
+  flex-shrink: 0;
 }
 
 .nc-skill-inspect-btn {
@@ -1227,6 +1266,30 @@
   color: var(--nc-text-primary);
 }
 
+.nc-pact-hint-strip--with-shift-pact {
+  position: relative;
+  padding-right: 136px;
+}
+
+.nc-pact-hint-strip--with-shift-pact::after {
+  content: attr(data-shift-pact-tag);
+  position: absolute;
+  right: 6px;
+  top: 50%;
+  transform: translateY(-50%);
+  padding: 0 6px;
+  border-radius: 2px;
+  border: 1px solid var(--nc-ally-teal);
+  background: rgba(14, 34, 38, 0.94);
+  color: var(--nc-jade-bright);
+  font-family: var(--nc-font-mono);
+  font-size: var(--nc-fs-xs);
+  font-weight: 700;
+  line-height: 1.25;
+  white-space: nowrap;
+  pointer-events: none;
+}
+
 /* ---------- Bottom Dock: Party Strip + Relic Bar ---------- */
 
 .nc-bottom-dock {
@@ -1243,11 +1306,132 @@
 /* Party Strip */
 
 .nc-party-strip {
+  position: relative;
   pointer-events: auto;
   flex: 0 0 auto;
   display: flex;
   align-items: stretch;
   gap: 10px;
+}
+
+.nc-party-slot-wrap {
+  display: flex;
+  align-items: stretch;
+  flex: 0 0 auto;
+}
+
+.nc-party-slot-wrap--fainted {
+  cursor: not-allowed;
+}
+
+.nc-party-slot-wrap--fainted > .nc-party-slot:disabled {
+  pointer-events: none;
+}
+
+.nc-party-slot-wrap:focus-visible {
+  outline: 2px solid var(--nc-amber-bright);
+  outline-offset: 2px;
+  border-radius: var(--nc-radius);
+}
+
+.nc-party-affix-popover {
+  position: absolute;
+  left: 0;
+  bottom: calc(100% + 8px);
+  z-index: 49;
+  width: min(368px, 100%);
+  padding: 7px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  pointer-events: none;
+  background: rgba(14, 20, 34, 0.98);
+  border-color: var(--nc-amber-primary);
+  box-shadow:
+    inset 0 0 0 1px var(--nc-border-subtle),
+    0 10px 26px rgba(11, 15, 26, 0.76);
+}
+
+/* [R63-AUD-1][P1]: In battle, dock .nc-party-affix-popover cleanly in the open right bay beside .nc-binding-bar (0px overlap) */
+.nc-binding-bar:not([hidden]) ~ .nc-bottom-dock .nc-party-affix-popover {
+  left: calc(778px + 12px);
+  right: auto;
+  bottom: calc(100% + 8px);
+  width: min(368px, calc(100vw - 822px));
+}
+
+.nc-party-affix-pop-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-bottom: 3px;
+  border-bottom: 1px solid var(--nc-border-subtle);
+}
+
+.nc-party-affix-pop-title {
+  font-family: var(--nc-font-serif);
+  font-size: var(--nc-fs-sm);
+  font-weight: 700;
+  color: var(--nc-amber-bright);
+}
+
+.nc-party-affix-pop-count {
+  font-size: var(--nc-fs-xs);
+  color: var(--nc-text-secondary);
+  white-space: nowrap;
+}
+
+.nc-party-affix-pop-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.nc-party-affix-pop-row {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding: 3px 7px;
+  border-radius: 2px;
+  background: var(--nc-bg-panel);
+  border-left: 3px solid var(--nc-border-strong);
+  font-size: var(--nc-fs-xs);
+  line-height: 1.3;
+}
+
+.nc-party-affix-pop-row--positive {
+  border-left-color: var(--nc-ally-teal);
+}
+
+.nc-party-affix-pop-row--tradeoff {
+  border-left-color: var(--nc-amber-primary);
+}
+
+.nc-party-affix-pop-row--cursed {
+  border-left-color: var(--nc-danger-coral);
+  background: rgba(42, 20, 28, 0.76);
+}
+
+.nc-party-affix-pop-tag {
+  font-weight: 700;
+  color: var(--nc-text-primary);
+}
+
+.nc-party-affix-pop-tag--positive {
+  color: var(--nc-jade-bright);
+}
+
+.nc-party-affix-pop-tag--tradeoff {
+  color: var(--nc-amber-bright);
+}
+
+.nc-party-affix-pop-tag--cursed {
+  color: var(--nc-danger-coral);
+}
+
+.nc-party-affix-pop-desc {
+  color: var(--nc-text-primary);
 }
 
 .nc-party-slot {
@@ -1457,6 +1641,14 @@
 .nc-affix-chip--more {
   flex: 0 0 auto;
   padding: 0 3px;
+}
+
+.nc-affix-chip--more-cursed {
+  border-style: dashed;
+  border-color: var(--nc-danger-coral);
+  background: var(--nc-ink-deep);
+  color: var(--nc-danger-coral);
+  font-weight: 700;
 }
 
 .nc-affix-chip--positive {
@@ -1777,6 +1969,44 @@
   white-space: nowrap;
 }
 
+.nc-relic-downside-badge {
+  appearance: none;
+  margin-left: auto;
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 0 5px;
+  border-radius: 2px;
+  border: 1px solid var(--nc-danger-coral);
+  background: rgba(42, 20, 28, 0.94);
+  color: var(--nc-danger-coral);
+  font-size: var(--nc-fs-xs);
+  font-weight: 600;
+  line-height: 1.2;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.nc-relic-downside-badge:hover,
+.nc-relic-downside-badge--selected {
+  border-color: var(--nc-amber-bright);
+  background: rgba(54, 24, 32, 0.98);
+}
+
+.nc-relic-downside-badge:focus-visible {
+  outline: 2px solid var(--nc-amber-bright);
+  outline-offset: 1px;
+}
+
+.nc-relic-downside-badge--stacked {
+  border-style: dashed;
+  border-color: var(--nc-danger-coral);
+  background: rgba(46, 18, 26, 0.98);
+  color: var(--nc-amber-bright);
+  font-weight: 700;
+}
+
 .nc-relic-panel--empty .nc-relic-count {
   display: inline-flex;
   align-items: center;
@@ -1833,6 +2063,7 @@
   display: flex;
   align-items: center;
   flex-wrap: nowrap;
+  width: 100%;
   min-width: 0;
   max-width: 100%;
   overflow-x: auto;
@@ -1844,6 +2075,27 @@
   scrollbar-width: thin;
   scrollbar-color: var(--nc-border-strong) var(--nc-ink-deep);
   overscroll-behavior: contain;
+}
+
+/* [R63-AUD-3][P1]: Reserve vertical clearance for Chromium/Firefox thin horizontal scrollbar (1 + 4 + 19 + 10 = 34px) while preserving baseline R55 rule above */
+.nc-relic-panel > .nc-synergy-strip {
+  max-height: 34px;
+}
+
+.nc-synergy-strip--dense {
+  gap: 2px 3px;
+}
+
+.nc-synergy-strip--dense::-webkit-scrollbar {
+  height: 3px;
+}
+
+.nc-synergy-strip--dense .nc-synergy-pill {
+  padding: 1px 4px;
+  gap: 2px;
+  font-family: var(--nc-font-sans);
+  letter-spacing: -0.02em;
+  line-height: 1.2;
 }
 
 .nc-synergy-pill {
@@ -1993,7 +2245,23 @@
   color: var(--nc-text-secondary);
 }
 
-/* ---------- Shrine Relic Acquisition Toast (top-center, non-blocking) ---------- */
+/* ---------- Shrine Relic Acquisition Toast (top-center in explore, top-right bay in battle/victory) ---------- */
+
+.nc-relic-toast-layer {
+  pointer-events: none;
+  position: absolute;
+  inset: 0;
+  z-index: 46;
+}
+
+.nc-relic-toast-layer [hidden],
+.nc-relic-toast[hidden] {
+  display: none !important;
+}
+
+.nc-relic-toast-layer--victory {
+  z-index: 65;
+}
 
 .nc-relic-toast {
   pointer-events: auto;
@@ -2013,6 +2281,24 @@
   box-shadow:
     inset 0 0 0 1px var(--nc-amber-muted),
     0 10px 28px rgba(11, 15, 26, 0.72);
+}
+
+/* [R63-AUD-2][P1]: During combat, dock .nc-relic-toast in vacated top-right minimap bay (x=936..1264 at 1280x720, 0px overlap with turnOrderRail<=910 & foePrimaryPlate<=914) */
+.nc-relic-toast-layer--battle .nc-relic-toast {
+  top: calc(var(--nc-topbar-h) + 10px);
+  right: var(--nc-safe-pad);
+  left: auto;
+  transform: none;
+  width: min(328px, calc(100vw - 944px));
+}
+
+/* [R63-REAUD-1][P1]: On boss victory settlement, float cleanly in right margin above z-index:60 backdrop with 0px overlap against 748px .nc-settlement-card (x<=1014 at 720p) */
+.nc-relic-toast-layer--victory .nc-relic-toast {
+  top: 12px;
+  right: 12px;
+  left: auto;
+  transform: none;
+  width: min(244px, calc(50vw - 386px));
 }
 
 .nc-relic-toast--combat {
@@ -2562,6 +2848,7 @@
 /* Right Detail Inspector */
 
 .nc-codex-detail-wrap {
+  position: relative;
   width: 344px;
   flex-shrink: 0;
   min-height: 0;
@@ -2602,6 +2889,20 @@
   line-height: 1;
   pointer-events: none;
   user-select: none;
+}
+
+.nc-codex-detail-wrap > .nc-codex-scroll-cue {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 2;
+  border-top: 1px solid var(--nc-border-strong);
+  box-shadow: 0 -8px 12px rgba(14, 20, 34, 0.86);
+}
+
+.nc-codex-detail-wrap > .nc-codex-detail-pane {
+  padding-bottom: 28px;
 }
 
 .nc-codex-detail-pane:focus-visible {
@@ -4144,7 +4445,7 @@
   margin: 0;
   padding: 1px 6px;
   border-radius: 2px;
-  border: 1px solid var(--nc-border-subtle);
+  border: 1px solid var(--nc-border-strong);
   border-left: 2px solid var(--nc-ally-teal);
   background: var(--nc-ink-deep);
   color: var(--nc-text-secondary);
@@ -5112,7 +5413,7 @@
   padding: 4px 7px;
   border-radius: 2px;
   background: var(--nc-ink-deep);
-  border: 1px solid var(--nc-border-subtle);
+  border: 1px solid var(--nc-border-strong);
   font-size: var(--nc-fs-xs);
   color: var(--nc-amber-bright);
   line-height: 1.35;
@@ -5123,7 +5424,7 @@
   padding: 4px 7px;
   border-radius: 2px;
   background: var(--nc-ink-deep);
-  border: 1px solid var(--nc-border-subtle);
+  border: 1px solid var(--nc-border-strong);
   font-size: var(--nc-fs-xs);
   color: var(--nc-text-secondary);
   line-height: 1.35;
@@ -5134,7 +5435,7 @@
   width: 100%;
   flex-shrink: 0;
   padding-top: 8px;
-  border-top: 1px solid var(--nc-border-subtle);
+  border-top: 1px solid var(--nc-border-strong);
   text-align: center;
   font-size: var(--nc-fs-xs);
   font-weight: 600;
@@ -7257,6 +7558,16 @@
     max-height: 24px;
   }
 
+  /* [R63-AUD-3][P1]: Prevent vertical pill clipping under thin horizontal scrollbar at <=780p while keeping R55 116px/24px baselines intact */
+  .nc-relic-panel.nc-relic-panel--has-synergies {
+    max-height: 124px;
+  }
+
+  .nc-relic-panel > .nc-synergy-strip {
+    padding-top: 2px;
+    max-height: 32px;
+  }
+
   .nc-relic-panel--has-synergies .nc-relic-list {
     max-height: 56px;
   }
@@ -7425,6 +7736,61 @@
   margin: 0;
   font-size: var(--nc-fs-xs);
   color: var(--nc-text-secondary);
+}
+
+.nc-pact-replace-target-stats {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  padding: 4px 9px;
+  border-radius: var(--nc-radius);
+  background: var(--nc-ink-deep);
+  border: 1px solid var(--nc-border-strong);
+  font-size: var(--nc-fs-xs);
+  line-height: 1.35;
+  color: var(--nc-text-primary);
+}
+
+.nc-pact-replace-target-stats-text {
+  color: var(--nc-text-primary);
+  font-weight: 500;
+}
+
+.nc-pact-replace-codex-badge {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+  padding: 1px 7px;
+  border-radius: 2px;
+  font-size: var(--nc-fs-xs);
+  font-weight: 700;
+  line-height: 1.3;
+  white-space: nowrap;
+}
+
+.nc-pact-replace-codex-badge--new {
+  background: rgba(54, 36, 16, 0.92);
+  border: 1px solid var(--nc-amber-primary);
+  color: var(--nc-amber-bright);
+}
+
+.nc-pact-replace-codex-badge--bound {
+  background: rgba(16, 38, 42, 0.92);
+  border: 1px solid var(--nc-ally-teal);
+  color: var(--nc-jade-bright);
+}
+
+.nc-pact-replace-recommend-note {
+  margin: 0;
+  padding: 4px 9px;
+  border-radius: var(--nc-radius);
+  background: rgba(54, 36, 16, 0.92);
+  border: 1px solid var(--nc-amber-primary);
+  font-size: var(--nc-fs-xs);
+  font-weight: 600;
+  line-height: 1.35;
+  color: var(--nc-amber-bright);
 }
 
 .nc-pact-replace-slots {
@@ -7665,6 +8031,17 @@
   color: var(--nc-text-muted);
 }
 
+.nc-pact-replace-affix-summary {
+  font-size: var(--nc-fs-xs);
+  line-height: 1.3;
+  color: var(--nc-text-secondary);
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  overflow: hidden;
+}
+
 .nc-pact-replace-footer {
   display: flex;
   flex-wrap: wrap;
@@ -7714,6 +8091,20 @@
   border-color: var(--nc-amber-bright);
   color: var(--nc-text-primary);
   box-shadow: inset 0 0 0 1px rgba(122, 212, 200, 0.42);
+}
+
+.nc-pact-replace-codex-btn--recommended {
+  background: rgba(56, 38, 18, 0.92);
+  border: 1px solid var(--nc-amber-bright);
+  color: var(--nc-amber-bright);
+  box-shadow: inset 0 0 0 1px var(--nc-amber-primary);
+}
+
+.nc-pact-replace-codex-btn--recommended:hover:not(:disabled) {
+  background: rgba(70, 48, 22, 0.94);
+  border-color: var(--nc-amber-bright);
+  color: var(--nc-text-primary);
+  box-shadow: inset 0 0 0 1px var(--nc-amber-bright);
 }
 
 .nc-pact-replace-codex-btn:focus-visible {
@@ -7843,6 +8234,34 @@
     padding: 7px 10px;
   }
 
+  .nc-relic-toast-layer--battle .nc-relic-toast {
+    width: min(272px, calc(100vw - 744px));
+  }
+
+  /* [R63-REAUD-1][P1]: At 1024x640, keep victory toast inside right side margin (x=858..1018 > 680px .nc-settlement-card x<=852) */
+  .nc-relic-toast-layer--victory .nc-relic-toast {
+    top: 10px;
+    right: 6px;
+    padding: 6px 8px;
+    width: min(160px, calc(50vw - 350px));
+  }
+
+  /* [R63-REAUD-4][P2]: Wrap compact victory toast header & tag cleanly inside 139px inner width so tag never collides with dismiss button */
+  .nc-relic-toast-layer--victory .nc-relic-toast-head {
+    flex-wrap: wrap;
+    gap: 4px 6px;
+  }
+
+  .nc-relic-toast-layer--victory .nc-relic-toast-tag {
+    padding: 1px 4px;
+    max-width: 100%;
+    white-space: normal;
+  }
+
+  .nc-relic-toast-layer--victory .nc-relic-toast-name {
+    overflow-wrap: anywhere;
+  }
+
   .nc-coach-strip--explore {
     top: calc(var(--nc-topbar-h) + 4px);
     bottom: auto;
@@ -7957,6 +8376,12 @@
   .nc-pact-replace-card {
     padding: 12px 14px;
     gap: 9px;
+  }
+
+  .nc-pact-replace-target-stats,
+  .nc-pact-replace-recommend-note {
+    padding: 3px 8px;
+    gap: 4px 8px;
   }
 
   .nc-pact-replace-slot {
@@ -8227,6 +8652,12 @@
 
   .nc-binding-bar {
     width: min(860px, 100%);
+  }
+
+  /* [R63-REAUD-3][P2]: At 1920x1080 (>=1680x940), shift battle party-affix popover clear of 860px .nc-binding-bar */
+  .nc-binding-bar:not([hidden]) ~ .nc-bottom-dock .nc-party-affix-popover {
+    left: calc(860px + 12px);
+    width: min(380px, calc(100vw - 912px));
   }
 
   .nc-skill-popover {
@@ -9475,7 +9906,7 @@
   min-height: 0;
   overflow-y: auto;
   overflow-x: hidden;
-  padding: 10px 14px 14px;
+  padding: 10px 14px 30px;
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(248px, 1fr));
   align-content: start;
@@ -9498,7 +9929,7 @@
   background: rgba(15, 19, 32, 0.94);
   background-image: linear-gradient(180deg, rgba(11, 15, 26, 0.96) 0%, #0B0F1A 45%, #0B0F1A 100%);
   box-shadow: 0 -10px 14px rgba(11, 15, 26, 0.92);
-  border-top: 1px solid rgba(226, 164, 79, 0.42);
+  border-top: 1px solid var(--nc-amber-primary);
   color: var(--nc-amber-bright);
   font-size: var(--nc-fs-xs);
   font-weight: 600;
@@ -9506,6 +9937,22 @@
   line-height: 1;
   pointer-events: none;
   user-select: none;
+}
+
+.nc-basecamp-roster-scroll-cue::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 100%;
+  height: 22px;
+  background-image: linear-gradient(
+    180deg,
+    rgba(11, 15, 26, 0) 0%,
+    rgba(11, 15, 26, 0.72) 58%,
+    rgba(11, 15, 26, 0.96) 100%
+  );
+  pointer-events: none;
 }
 
 .nc-basecamp-empty {
@@ -9976,6 +10423,21 @@
   .nc-basecamp-loadout-chips {
     max-height: 114px;
   }
+
+  .nc-basecamp-roster-grid {
+    padding: 8px 14px 30px;
+    gap: 7px;
+    row-gap: 9px;
+  }
+
+  .nc-basecamp-roster-scroll-cue::before {
+    height: 26px;
+  }
+
+  .nc-starter-card {
+    padding: 7px 9px;
+    gap: 5px;
+  }
 }
 
 /* Base Camp Responsive Proportions: 1024x640 Compact Viewport */
@@ -10131,7 +10593,7 @@
   }
 
   .nc-basecamp-roster-grid {
-    padding: 8px 10px 10px;
+    padding: 8px 10px 26px;
     grid-template-columns: repeat(auto-fill, minmax(236px, 1fr));
     gap: 7px;
   }
@@ -10427,6 +10889,36 @@
     gap: 3px;
   }
 
+  .nc-binding-top {
+    gap: 5px;
+  }
+
+  .nc-binding-target {
+    gap: 4px;
+  }
+
+  .nc-binding-target .nc-meta-pill {
+    padding: 1px 6px;
+  }
+
+  .nc-binding-target .nc-enrage-pill {
+    padding: 1px 5px;
+  }
+
+  .nc-binding-codex-pill {
+    padding: 0 4px;
+  }
+
+  .nc-binding-target-meta {
+    padding: 1px 5px;
+    max-width: 168px;
+  }
+
+  .nc-binding-chance {
+    padding: 2px 8px;
+    gap: 4px;
+  }
+
   .nc-binding-bottom {
     gap: 4px;
     flex-wrap: wrap;
@@ -10613,6 +11105,16 @@
     padding: 2px 6px 2px 5px;
     gap: 4px;
   }
+
+  .nc-synergy-strip--dense {
+    gap: 2px 2px;
+    padding-top: 2px;
+  }
+
+  .nc-synergy-strip--dense .nc-synergy-pill {
+    padding: 1px 3px;
+    letter-spacing: -0.03em;
+  }
 }
 
 /* R49 P1-3: at 1024x640 (961-1120px), dock .nc-skill-popover in the open 324px right bay beside 668px .nc-binding-bar, 100% clear of allyFront (X=275..585, Y=230..365) */
@@ -10623,6 +11125,13 @@
     bottom: 0;
     width: min(324px, calc(100vw - 700px));
     max-width: min(380px, 56vw);
+  }
+
+  .nc-binding-bar:not([hidden]) ~ .nc-bottom-dock .nc-party-affix-popover {
+    left: calc(668px + 8px);
+    right: auto;
+    bottom: calc(100% + 8px);
+    width: min(324px, calc(100vw - 700px));
   }
 }
 
@@ -10643,8 +11152,18 @@
     padding: 4px 8px;
   }
 
+  /* [R63-REAUD-3][P2]: Match (0,2,0) specificity of <=780px .nc-relic-panel.nc-relic-panel--has-synergies so 98px wins cleanly at <=660px */
+  .nc-relic-panel.nc-relic-panel--has-synergies {
+    max-height: 98px;
+  }
+
   .nc-relic-panel--has-synergies .nc-relic-list {
     max-height: 36px;
+  }
+
+  /* [R63-AUD-3][P1]: 1024x640 single clean relic row (2+24+2=28px, 0px Row-2 sliver) while preserving R61 36px baseline match above */
+  .nc-relic-panel--has-synergies > .nc-relic-list {
+    max-height: 28px;
   }
 
   .nc-binding-bar[hidden] + .nc-bottom-dock .nc-relic-popover {
@@ -10701,6 +11220,12 @@
     bottom: 244px;
     width: auto;
     max-width: none;
+  }
+
+  .nc-binding-bar:not([hidden]) ~ .nc-bottom-dock .nc-party-affix-popover {
+    left: 0;
+    bottom: calc(100% + 168px);
+    width: min(368px, 100%);
   }
 }
 

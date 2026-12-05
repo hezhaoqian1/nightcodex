@@ -2991,6 +2991,7 @@ interface BossPhaseTransitionPreview {
   readonly phaseSkillIds?: readonly string[];
   readonly selfEmberGain?: number;
   readonly maxSelfEmber?: number;
+  readonly summonSpeciesId?: string;
   readonly fallbackAllShield?: number;
 }
 
@@ -3019,13 +3020,25 @@ const BOSS_PHASE_TRANSITION_PREVIEWS: Readonly<
   Partial<Record<BossPreviewArchetypeKey, Readonly<Partial<Record<2 | 3, BossPhaseTransitionPreview>>>>>
 > = {
   f3_abyss: {
-    2: { shieldGain: 84, spdDelta: 1, defDelta: 16, fallbackAllShield: 10 },
+    2: {
+      shieldGain: 84,
+      spdDelta: 1,
+      defDelta: 16,
+      summonSpeciesId: 'corrode_silt',
+      fallbackAllShield: 10,
+    },
   },
   f3_kiln: {
     2: { shieldGain: 22, spdDelta: 9, defDelta: 24, shiftElementTo: 'fire', selfEmberGain: 2 },
   },
   f3_fume: {
-    2: { shieldGain: 58, spdDelta: 1, defDelta: 8, fallbackAllShield: 10 },
+    2: {
+      shieldGain: 58,
+      spdDelta: 1,
+      defDelta: 8,
+      summonSpeciesId: 'corrode_moss',
+      fallbackAllShield: 10,
+    },
   },
   f5_warden_brazier: {
     2: {
@@ -3034,6 +3047,7 @@ const BOSS_PHASE_TRANSITION_PREVIEWS: Readonly<
       defDelta: 10,
       shiftElementTo: 'fire',
       selfEmberGain: 1,
+      summonSpeciesId: 'ember_candle',
       fallbackAllShield: 10,
     },
     3: {
@@ -6375,7 +6389,20 @@ function simulateUnitSwitchIncoming(
           }
           if (transPreview?.fallbackAllShield !== undefined && transPreview.fallbackAllShield > 0) {
             const livingEnemyCount = simEnemies.filter((e) => e.hp > 0).length;
-            if (livingEnemyCount >= 3) {
+            const currentSummonCount =
+              typeof bs.summonCount === 'number' && Number.isFinite(bs.summonCount)
+                ? Math.max(0, Math.floor(bs.summonCount))
+                : 0;
+            const hasValidSummonSpecies =
+              typeof transPreview.summonSpeciesId === 'string' &&
+              transPreview.summonSpeciesId.length > 0 &&
+              index.speciesById.has(transPreview.summonSpeciesId);
+            if (
+              livingEnemyCount >= 3 ||
+              simEnemies.length >= 16 ||
+              currentSummonCount >= 16 ||
+              !hasValidSummonSpecies
+            ) {
               for (const enemy of simEnemies) {
                 if (enemy.hp > 0) {
                   enemy.shield = Math.min(
@@ -7240,6 +7267,10 @@ function projectFloorTheme(state: RunState): FloorThemeView | undefined {
   }
 }
 
+let scratchDungeonMarkerGrid: (RoomMarker | undefined)[] = [];
+let scratchDungeonChasingGrid = new Uint8Array(0);
+let scratchDungeonLanternGrid = new Uint8Array(0);
+
 function projectDungeon(state: RunState): DungeonView {
   const rawDungeon = isRecord(state.dungeon) ? state.dungeon : null;
   const width =
@@ -7258,9 +7289,23 @@ function projectDungeon(state: RunState): DungeonView {
       : 0;
   const totalCells = width * height;
 
-  const markerGrid: (RoomMarker | undefined)[] = new Array(totalCells);
-  const chasingGrid = new Uint8Array(totalCells);
-  const lanternGrid = new Uint8Array(totalCells);
+  if (scratchDungeonMarkerGrid.length < totalCells) {
+    scratchDungeonMarkerGrid = new Array<RoomMarker | undefined>(totalCells);
+  }
+  scratchDungeonMarkerGrid.fill(undefined, 0, totalCells);
+  const markerGrid = scratchDungeonMarkerGrid;
+
+  if (scratchDungeonChasingGrid.length < totalCells) {
+    scratchDungeonChasingGrid = new Uint8Array(totalCells);
+  }
+  scratchDungeonChasingGrid.fill(0, 0, totalCells);
+  const chasingGrid = scratchDungeonChasingGrid;
+
+  if (scratchDungeonLanternGrid.length < totalCells) {
+    scratchDungeonLanternGrid = new Uint8Array(totalCells);
+  }
+  scratchDungeonLanternGrid.fill(0, 0, totalCells);
+  const lanternGrid = scratchDungeonLanternGrid;
 
   const toCellIdx = (x: unknown, y: unknown): number => {
     if (
@@ -8614,21 +8659,6 @@ function projectAltarOffer(state: RunState, index: ContentIndex): AltarOfferView
         : 7;
     const nextVision = currentVision >= 10 ? currentVision : Math.min(10, currentVision + 2);
 
-    let hiddenTrapCount = 0;
-    if (state.trapMode === true && rawDungeon !== null && Array.isArray(rawDungeon.traps)) {
-      for (let i = 0; i < rawDungeon.traps.length; i += 1) {
-        const trap = rawDungeon.traps[i];
-        if (
-          isRecord(trap) &&
-          trap.triggered !== true &&
-          trap.disarmed !== true &&
-          trap.visible === false
-        ) {
-          hiddenTrapCount += 1;
-        }
-      }
-    }
-
     const width =
       rawDungeon !== null &&
       typeof rawDungeon.width === 'number' &&
@@ -8646,6 +8676,46 @@ function projectAltarOffer(state: RunState, index: ContentIndex): AltarOfferView
     const explored =
       rawDungeon !== null && Array.isArray(rawDungeon.explored) ? rawDungeon.explored : [];
     const seenNodeIdx = new Set<number>();
+
+    let hiddenTrapCount = 0;
+    if (state.trapMode === true && rawDungeon !== null && Array.isArray(rawDungeon.traps)) {
+      const traps: readonly unknown[] = rawDungeon.traps;
+      for (let i = 0; i < traps.length; i += 1) {
+        const trap: unknown = traps[i];
+        if (!isRecord(trap) || trap.triggered === true || trap.disarmed === true) {
+          continue;
+        }
+        const wasHiddenFlag = trap.visible === false;
+        let wasUnexploredActive = false;
+        const pos: unknown = trap.pos;
+        if (isRecord(pos) && width > 0 && height > 0) {
+          const x: unknown = pos.x;
+          const y: unknown = pos.y;
+          if (
+            typeof x === 'number' &&
+            typeof y === 'number' &&
+            Number.isInteger(x) &&
+            Number.isInteger(y) &&
+            x >= 0 &&
+            x < width &&
+            y >= 0 &&
+            y < height
+          ) {
+            const trapIdx = y * width + x;
+            // Mirror sim handleChooseAltar markTileExploredOnly before markNodeExplored:
+            // active traps and special nodes stay strictly mutually exclusive.
+            seenNodeIdx.add(trapIdx);
+            if (explored[trapIdx] !== true) {
+              wasUnexploredActive = true;
+            }
+          }
+        }
+        if (wasHiddenFlag || wasUnexploredActive) {
+          hiddenTrapCount += 1;
+        }
+      }
+    }
+
     let unexploredNodeCount = 0;
     const countUnexploredNode = (pos: unknown): void => {
       if (!isRecord(pos) || width <= 0 || height <= 0) return;
@@ -8698,6 +8768,15 @@ function projectAltarOffer(state: RunState, index: ContentIndex): AltarOfferView
         for (let i = 0; i < rawDungeon.eliteTrials.length; i += 1) {
           const e = rawDungeon.eliteTrials[i];
           if (isRecord(e) && e.resolved !== true) countUnexploredNode(e.pos);
+        }
+      }
+      if (state.secretRoomMode === true && Array.isArray(rawDungeon.secretRooms)) {
+        for (let i = 0; i < rawDungeon.secretRooms.length; i += 1) {
+          const sr = rawDungeon.secretRooms[i];
+          if (isRecord(sr) && sr.claimed !== true) {
+            const anchor = sr.revealed === true ? sr.pos : sr.crackedWallPos;
+            countUnexploredNode(anchor);
+          }
         }
       }
     }
@@ -8844,7 +8923,7 @@ function projectEliteTrialOffer(
   if (rewardKind === 'rare_relic') {
     rewardBadge = '稀珍遗物';
     if (!hasUnownedRelic) {
-      rewardHeadline = '稀珍遗物（遗物池已满）';
+      rewardHeadline = '稀珍遗物（秘藏已满）';
       rewardDetail = '所有遗物皆已纳入行囊，克敌取胜后仅享常规战后休整。';
     } else if (isRareRelicOfferChoice) {
       rewardHeadline = '胜后启封稀珍战利（2选1）';
@@ -9380,10 +9459,56 @@ function isCodexOnlyPactResolved(
   );
 }
 
+function summarizeRelicWhisperClause(raw: string | undefined, maxLen = 24): string {
+  if (typeof raw !== 'string') {
+    return '';
+  }
+  const trimmed = raw.trim();
+  if (trimmed.length === 0) {
+    return '';
+  }
+  const clauses = trimmed
+    .split(/[，,；;。！？]/)
+    .map((part) => part.replace(/（[^）]*）/g, '').trim())
+    .filter((part) => part.length > 0);
+  let picked = clauses.find((part) => /[0-9%+\-]/.test(part)) ?? clauses[0] ?? trimmed;
+  if (picked.length > maxLen) {
+    const subParts = picked.split('且').map((p) => p.trim()).filter((p) => p.length > 0);
+    if (subParts.length > 1) {
+      picked = subParts.find((p) => /[0-9%+\-]/.test(p)) ?? subParts[0] ?? picked;
+    }
+  }
+  return picked.length <= maxLen ? picked : `${picked.slice(0, maxLen - 1)}…`;
+}
+
+function formatRelicUpsideDownsideCue(
+  relicDef: RelicDef | undefined,
+  maxClauseLen = 24,
+  compact = false,
+): string {
+  if (!isRecord(relicDef)) {
+    return '';
+  }
+  const up = summarizeRelicWhisperClause(relicDef.upsideSummary, maxClauseLen);
+  const down = summarizeRelicWhisperClause(relicDef.downsideSummary, maxClauseLen);
+  const sp = compact ? '' : ' ';
+  if (up.length > 0 && down.length > 0) {
+    return `（▲${sp}${up}；▼${sp}${down}）`;
+  }
+  if (up.length > 0) {
+    return `（▲${sp}${up}）`;
+  }
+  if (down.length > 0) {
+    return `（▼${sp}${down}）`;
+  }
+  return '';
+}
+
 export function formatSecretRoomEventWhisper(
   ev: Extract<SimEvent, { readonly type: 'secret_room_revealed' | 'secret_room_claimed' }>,
   prefix: string,
   resolveRelicName: (relicId: string) => string,
+  resolveRelicCue?: (relicId: string) => string,
 ): string {
   if (ev.type === 'secret_room_revealed') {
     return `${prefix}石壁裂痕豁然崩开，现出一处隐秘暗室！`;
@@ -9404,7 +9529,8 @@ export function formatSecretRoomEventWhisper(
       : 0;
   const parts: string[] = [];
   if (relicId.length > 0) {
-    parts.push(`获「${resolveRelicName(relicId)}」`);
+    const relicCue = resolveRelicCue ? resolveRelicCue(relicId) : '';
+    parts.push(`获「${resolveRelicName(relicId)}」${relicCue}`);
   }
   if (healAmount > 0) {
     parts.push(`全队回血 +${healAmount}`);
@@ -9661,7 +9787,8 @@ function formatWhisperForEvent(
           (isRecord(latestRelic) && typeof latestRelic.id === 'string' ? latestRelic.id : undefined);
         const relicDef =
           resolvedRelicId !== undefined ? index.relicsById.get(resolvedRelicId) : undefined;
-        rewards.push(relicDef !== undefined ? `获赠「${relicDef.name}」` : '获赠遗物');
+        const relicCue = formatRelicUpsideDownsideCue(relicDef);
+        rewards.push(relicDef !== undefined ? `获赠「${relicDef.name}」${relicCue}` : '获赠遗物');
       }
       const rewardSuffix = rewards.length > 0 ? ` · ${rewards.join(' · ')}` : '';
       const isClimax = ev.floor >= state.maxFloors;
@@ -9707,9 +9834,9 @@ function formatWhisperForEvent(
           return `${prefix}蚀渊侵蚀发作（${safeStacks} 层）· 削减护盾 ${safeBlocked}`;
         }
         if (safeBlocked > 0) {
-          return `${prefix}蚀渊侵蚀发作（${safeStacks} 层）· 掉血 ${safeDamage}（盾吸收 ${safeBlocked}）`;
+          return `${prefix}蚀渊侵蚀发作（${safeStacks} 层）· 损血 ${safeDamage}（盾吸收 ${safeBlocked}）`;
         }
-        return `${prefix}蚀渊侵蚀发作（${safeStacks} 层）· 持续掉血 ${safeDamage}`;
+        return `${prefix}蚀渊侵蚀发作（${safeStacks} 层）· 持续损血 ${safeDamage}`;
       }
       if (safeDamage <= 0) {
         return null;
@@ -9784,6 +9911,12 @@ function formatWhisperForEvent(
             : relicDef.category === 'dungeon'
               ? '行夜'
               : '结契';
+        const head = `${prefix}获「${relicDef.name}」(${catShort})`;
+        const maxClauseLen = Math.max(4, Math.floor((42 - head.length - 5) / 2));
+        const relicCue = formatRelicUpsideDownsideCue(relicDef, maxClauseLen, true);
+        if (relicCue.length > 0 && head.length + relicCue.length <= 42) {
+          return `${head}${relicCue}`;
+        }
         return `${prefix}启封遗物祭坛 · 获「${relicDef.name}」(${catShort}) · 休整回血`;
       }
       return isFinitePoint(ev.pos)
@@ -9865,7 +9998,8 @@ function formatWhisperForEvent(
         const relicId = typeof ev.relicId === 'string' ? ev.relicId.trim() : '';
         const relicDef = relicId.length > 0 ? index.relicsById.get(relicId) : undefined;
         const relicLabel = relicDef?.name ?? (relicId.length > 0 ? relicId : '高阶遗物');
-        return `${prefix}灵势血契已成 · ${sacPart} · 满充能 · 获「${relicLabel}」`;
+        const relicCue = formatRelicUpsideDownsideCue(relicDef);
+        return `${prefix}灵势血契已成 · ${sacPart} · 满充能 · 获「${relicLabel}」${relicCue}`;
       }
       if (ev.effect === 'charge_and_atk') {
         const atkBonus = safeNonNegInt(ev.atkBonus ?? 0, 0);
@@ -9931,7 +10065,8 @@ function formatWhisperForEvent(
       if (relicId.length > 0) {
         const relicDef = index.relicsById.get(relicId);
         const relicLabel = relicDef?.name ?? relicId;
-        return `${prefix}${kindLabel}告捷 · 获稀珍遗物「${relicLabel}」`;
+        const relicCue = formatRelicUpsideDownsideCue(relicDef);
+        return `${prefix}${kindLabel}告捷 · 获稀珍遗物「${relicLabel}」${relicCue}`;
       }
       return `${prefix}${kindLabel}告捷 · 秘藏试炼已破`;
     }
@@ -9942,6 +10077,7 @@ function formatWhisperForEvent(
         ev,
         prefix,
         (relicId) => index.relicsById.get(relicId)?.name ?? relicId,
+        (relicId) => formatRelicUpsideDownsideCue(index.relicsById.get(relicId)),
       );
     case 'trap_triggered': {
       if (state.trapMode !== true) return null;
@@ -10087,7 +10223,7 @@ function formatWhisperForEvent(
         case 'stacks_lost_mid_turn':
           return `${prefix}状态层数被敌方提前清除，技能未消耗取消`;
         case 'pact_condition_invalidated_mid_turn':
-          return `${prefix}敌方血线/状态变动导致结契条件失效，本次结契未消耗次数`;
+          return `${prefix}敌方气血或状态变动导致结契条件失效，本次结契未消耗次数`;
         default:
           return null;
       }
@@ -10539,6 +10675,102 @@ function computeRelicAndAffixPactBonusBpView(
     MAX_PACT_BONUS_BP_VIEW,
     0,
   );
+}
+
+function formatSignedPactBonusPctView(bp: number): string {
+  return bp > 0 ? `+${bpToDisplayPct(bp)}%` : `-${bpToDisplayPct(-bp)}%`;
+}
+
+function collectRelicAndAffixPactBonusDetailsView(
+  state: RunState,
+  index: ContentIndex,
+  battle?: BattleState | null,
+): readonly string[] {
+  const details: string[] = [];
+  const safeRelics = Array.isArray(state.relics) ? state.relics : [];
+  for (let i = 0; i < safeRelics.length; i += 1) {
+    const relic = safeRelics[i];
+    if (!isRecord(relic) || !relic.active) {
+      continue;
+    }
+    const def = index.relicsById.get(relic.id);
+    if (!def) {
+      continue;
+    }
+    let relicBp = 0;
+    const effects = def.effects ?? [];
+    for (let j = 0; j < effects.length; j += 1) {
+      const trig = effects[j];
+      if (trig && trig.hook === 'on_pact_calc' && trig.op.op === 'modify_pact_bp') {
+        const val = Number.isFinite(trig.op.value) ? Math.floor(trig.op.value) : 0;
+        relicBp += Math.max(-MAX_PACT_BONUS_BP_VIEW, Math.min(MAX_PACT_BONUS_BP_VIEW, val));
+      }
+    }
+    if (
+      def.downside !== undefined &&
+      def.downside.hook === 'on_pact_calc' &&
+      def.downside.op.op === 'modify_pact_bp'
+    ) {
+      const val = Number.isFinite(def.downside.op.value) ? Math.floor(def.downside.op.value) : 0;
+      relicBp += Math.max(-MAX_PACT_BONUS_BP_VIEW, Math.min(MAX_PACT_BONUS_BP_VIEW, val));
+    }
+    if (relicBp !== 0) {
+      details.push(`遗物「${def.name}」${formatSignedPactBonusPctView(relicBp)}`);
+    }
+  }
+
+  if (state.relicSynergyMode === true && safeRelics.length > 0) {
+    const evalRes = evaluateRelicSynergiesReadOnly(safeRelics, index.content);
+    for (let i = 0; i < evalRes.activeTiers.length; i += 1) {
+      const entry = evalRes.activeTiers[i];
+      if (!entry) continue;
+      const rule = RELIC_SYNERGY_RULE_BY_KEY.get(`${entry.tag}:${String(entry.activeTier)}`);
+      const synBp = rule?.bonus.pactBonusBp;
+      if (synBp !== undefined && Number.isFinite(synBp) && synBp !== 0) {
+        const tagLabel = resolveRelicSynergyTagLabel(entry.tag);
+        details.push(`共鸣「${tagLabel}」${formatSignedPactBonusPctView(synBp)}`);
+      }
+    }
+  }
+
+  const safeMembers =
+    isRecord(state.party) && Array.isArray(state.party.members) ? state.party.members : [];
+  const activeIdx =
+    isRecord(state.party) && typeof state.party.activeIndex === 'number'
+      ? state.party.activeIndex
+      : -1;
+  const activeMember = safeMembers[activeIdx];
+  if (
+    isRecord(activeMember) &&
+    Number.isFinite(activeMember.hp) &&
+    activeMember.hp > 0 &&
+    Array.isArray(activeMember.affixes)
+  ) {
+    for (let i = 0; i < activeMember.affixes.length; i += 1) {
+      const affixId = activeMember.affixes[i];
+      if (typeof affixId !== 'string') continue;
+      const affixDef = index.affixesById.get(affixId);
+      const rawVal = affixDef?.statMod?.pactBonusBp;
+      if (rawVal !== undefined && Number.isFinite(rawVal)) {
+        const clamped = Math.max(
+          -MAX_PACT_BONUS_BP_VIEW,
+          Math.min(MAX_PACT_BONUS_BP_VIEW, Math.floor(rawVal)),
+        );
+        if (clamped !== 0 && affixDef !== undefined) {
+          const displayName =
+            clamped < 0 && !affixDef.name.startsWith('▼') ? `▼${affixDef.name}` : affixDef.name;
+          details.push(`词条「${displayName}」${formatSignedPactBonusPctView(clamped)}`);
+        }
+      }
+    }
+  }
+
+  const eliteTrialBonusBp = computeEliteTrialPactBonusBpView(battle ?? state.battle);
+  if (eliteTrialBonusBp !== 0) {
+    details.push(`高契符印 ${formatSignedPactBonusPctView(eliteTrialBonusBp)}`);
+  }
+
+  return details;
 }
 
 function cloneUnitWithPostSwitchState(
@@ -11783,6 +12015,7 @@ function projectBattle(
       : rawBonusBp < 0
         ? -bpToDisplayPct(-rawBonusBp)
         : 0;
+  const relicAffixBonusDetails = collectRelicAndAffixPactBonusDetailsView(state, index, battle);
   const attemptsRemaining = Math.max(0, (battle.maxPactAttempts ?? 0) - (battle.pactAttempts ?? 0));
   const pactSetupHint =
     pactTarget && effectivePactFactors
@@ -11827,6 +12060,7 @@ function projectBattle(
             sameClanBonusPct: bpToDisplayPct(breakdown?.sameClanBp ?? 0),
             hostilityPenaltyPct: bpToDisplayPct(breakdown?.hostilityPenaltyBp ?? 0),
             ...(relicAffixBonusPct !== 0 ? { relicAffixBonusPct } : {}),
+            ...(relicAffixBonusDetails.length > 0 ? { relicAffixBonusDetails } : {}),
           },
           bondConditionLabel: showPhaseLockLabel
             ? `需先将镇守压入终阶（当前 ${battle.bossState!.phase}/${battle.bossState!.maxPhases} 阶）`
