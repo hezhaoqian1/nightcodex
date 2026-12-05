@@ -5952,8 +5952,12 @@ export class ExploreScene extends Phaser.Scene {
     ) {
       return;
     }
+    const targetChanged = this.selectedTargetIndex !== targetIndex;
     this.selectedTargetIndex = targetIndex;
     this.hasManualTargetSelection = true;
+    if (targetChanged) {
+      this.lastDispatchedBattleTurnAction = null;
+    }
     this.audio.playCue('ui-click', { variant: 'focus' });
     this.refreshViewModel();
     this.stageDirty = false;
