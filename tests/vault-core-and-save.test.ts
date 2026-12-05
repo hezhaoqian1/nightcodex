@@ -229,7 +229,7 @@ describe('Vault (藏器宝库) Core Sim Contract, Determinism & Save Hardening',
     expect(restarted.dungeon.vaults).toBeDefined();
   });
 
-  it('sets pendingVaultId on move without advancing encounters and blocks move, wait, interact, descend, and switch_active with vault_choice_pending', () => {
+  it('advances chasing encounters on move before setting pendingVaultId, and blocks move, wait, interact, descend, and switch_active with vault_choice_pending', () => {
     const start = createRun(551199, {
       starterParty: [{ speciesId: 'echo_eave' }, { speciesId: 'corrode_moss' }],
       content: CONTENT_PACK,
@@ -253,22 +253,21 @@ describe('Vault (藏器宝库) Core Sim Contract, Determinism & Save Hardening',
     expect(pending.phase).toBe('explore');
     expect(pending.pendingVaultId).toBe(vault.id);
     expect(pending.stats.stepsTaken).toBe(withChasing.stats.stepsTaken + 1);
-    expect(pending.dungeon.encounters).toEqual(chasingBefore);
-    expect(pending.lastEvents).toEqual([
-      {
-        type: 'moved',
-        dir,
-        from: withChasing.dungeon.playerPos,
-        to: vault.pos,
-        floor: withChasing.floor,
-      },
-      {
-        type: 'vault_entered',
-        vaultId: vault.id,
-        pos: vault.pos,
-        alertRadius: vault.alertRadius,
-      },
-    ]);
+    expect(pending.dungeon.encounters).not.toEqual(chasingBefore);
+    expect(pending.lastEvents[0]).toEqual({
+      type: 'moved',
+      dir,
+      from: withChasing.dungeon.playerPos,
+      to: vault.pos,
+      floor: withChasing.floor,
+    });
+    expect(pending.lastEvents.some((ev) => ev.type === 'encounter_moved')).toBe(true);
+    expect(pending.lastEvents[pending.lastEvents.length - 1]).toEqual({
+      type: 'vault_entered',
+      vaultId: vault.id,
+      pos: vault.pos,
+      alertRadius: vault.alertRadius,
+    });
 
     const onStairsPending: RunState = deepFreeze({
       ...pending,
@@ -389,7 +388,7 @@ describe('Vault (藏器宝库) Core Sim Contract, Determinism & Save Hardening',
             pos: altEncPos,
             tier: 'common',
             aiState: 'idle',
-            aggroRadius: 4,
+            aggroRadius: 0,
             resolved: false,
           },
         ],
@@ -580,7 +579,7 @@ describe('Vault (藏器宝库) Core Sim Contract, Determinism & Save Hardening',
           continue;
         }
         const d = manhattan({ x, y }, vault.pos);
-        if (d <= vault.alertRadius && insideTiles.length < 3) {
+        if (d >= 2 && d <= vault.alertRadius && insideTiles.length < 3) {
           insideTiles.push({ x, y });
         } else if (d > vault.alertRadius && outsideTile === null) {
           outsideTile = { x, y };
@@ -597,7 +596,7 @@ describe('Vault (藏器宝库) Core Sim Contract, Determinism & Save Hardening',
         pos: insideTiles[0]!,
         tier: 'common' as const,
         aiState: 'idle' as const,
-        aggroRadius: 4,
+        aggroRadius: 0,
         resolved: false,
       },
       {
