@@ -471,6 +471,9 @@ const UNIT_SWAP_TICK_FREQ_HZ: Readonly<Record<ElementId, number>> = Object.freez
 const CALM_COMBAT_GAIN_SCALE = 0.78;
 const CALM_COMBAT_FILTER_SCALE = 0.72;
 const CALM_SHIELD_BREAK_LP_SCALE = 0.55;
+/** WuXing-tinted jade-bell lowpass base cutoff and hard ceiling for `heal` (Hz). */
+const HEAL_BASE_LP_HZ = 1800;
+const HEAL_MAX_LP_HZ = 2200;
 const CALM_ELEMENTAL_LOWPASS_HZ: Readonly<Record<ElementId, number>> = Object.freeze({
   metal: 2400,
   wood: 1150,
@@ -1104,6 +1107,7 @@ export class NightcodexAudio {
             this.ctx,
             this.sfxGain,
             effectiveSec,
+            element,
             stackPlan.gainScale,
             stackPlan.detuneRatio,
             isCalm,
@@ -3488,20 +3492,89 @@ export class NightcodexAudio {
     });
   }
 
-  /** 8. `heal`: soft rising pure-sine jade bell dyad (F4→A4), peak ~0.08 */
+  /**
+   * 8. `heal`: WuXing-tinted ascending D-minor pentatonic jade-bell 2-stage bloom (F4→A4)
+   * with gentle ascending jade-canopy filtered shimmer routed through a shared voice lowpass
+   * filter (`HEAL_BASE_LP_HZ * getElementFilterMultiplier(element)`), summed peak <= 0.10.
+   */
   private playHeal(
     ctx: AudioContext,
     dest: GainNode,
     t: number,
+    element: ElementId | undefined,
     gainScale = 1.0,
     detuneRatio = 1.0,
     reducedStimulus = false,
   ): void {
+    const elMul = getElementFilterMultiplier(element);
     const effectiveGainScale = reducedStimulus ? gainScale * CALM_COMBAT_GAIN_SCALE : gainScale;
+    const filterCalmMul = reducedStimulus ? CALM_COMBAT_FILTER_SCALE : 1.0;
+    const baseLpFreq = Math.min(HEAL_MAX_LP_HZ, HEAL_BASE_LP_HZ * elMul);
+    const lpFreq = baseLpFreq * filterCalmMul;
+
     this.runTrackedVoice((sources, nodes) => {
-      const notes: readonly { readonly freq: number; readonly peak: number }[] = [
-        { freq: PENTATONIC_D_HZ.F4, peak: 0.05 },
-        { freq: PENTATONIC_D_HZ.A4, peak: 0.058 },
+      const healLp = ctx.createBiquadFilter();
+      nodes.push(healLp);
+      healLp.type = 'lowpass';
+      healLp.Q.value = reducedStimulus ? 0.78 : 1.05;
+      healLp.frequency.value = lpFreq;
+      setParamValue(healLp.frequency, lpFreq, t);
+      setParamValue(healLp.frequency, lpFreq, t + 0.068);
+      expRampParam(healLp.frequency, lpFreq * 0.68, t + 0.47);
+      healLp.connect(dest);
+
+      // Gentle ascending jade-canopy vitality shimmer routed strictly through `healLp`
+      const shimmerBuf = this.pinkNoiseBuffer ?? this.whiteNoiseBuffer;
+      if (shimmerBuf !== null) {
+        const bufDur =
+          Number.isFinite(shimmerBuf.duration) && shimmerBuf.duration > 0
+            ? shimmerBuf.duration
+            : 0.19;
+        const shimmerDur = Math.min(0.19, bufDur);
+        const tShimmer = t + 0.01;
+        const { source, offset } = this.createNoiseSource(ctx, shimmerBuf, shimmerDur);
+        sources.push(source);
+
+        const shimmerBp = ctx.createBiquadFilter();
+        const shimmerGain = ctx.createGain();
+        nodes.push(shimmerBp, shimmerGain);
+
+        shimmerBp.type = 'bandpass';
+        shimmerBp.Q.value = reducedStimulus ? 1.4 : 1.9;
+        const shimmerStartHz = 1180 * elMul * filterCalmMul;
+        const shimmerEndHz = 1760 * elMul * filterCalmMul;
+        shimmerBp.frequency.value = shimmerStartHz;
+        setParamValue(shimmerBp.frequency, shimmerStartHz, tShimmer);
+        expRampParam(
+          shimmerBp.frequency,
+          shimmerEndHz,
+          tShimmer + Math.max(0.01, Math.min(0.16, shimmerDur * 0.85)),
+        );
+
+        const shimmerAttackSec = Math.min(0.026, shimmerDur * 0.25);
+        const shimmerReleaseSec = Math.max(shimmerAttackSec + 0.01, shimmerDur - 0.01);
+        const shimmerPeak = Math.max(MIN_EXP_GAIN, 0.012 * effectiveGainScale);
+        shimmerGain.gain.value = MIN_EXP_GAIN;
+        setParamValue(shimmerGain.gain, MIN_EXP_GAIN, tShimmer);
+        linearRampParam(shimmerGain.gain, shimmerPeak, tShimmer + shimmerAttackSec);
+        expRampParam(shimmerGain.gain, MIN_EXP_GAIN, tShimmer + shimmerReleaseSec);
+
+        source.connect(shimmerBp);
+        shimmerBp.connect(shimmerGain);
+        shimmerGain.connect(healLp);
+        source.start(tShimmer, offset, shimmerDur);
+      }
+
+      // Two-stage D-minor pentatonic ascending jade-bell bloom (F4 -> A4), static peak sum <= 0.098
+      const notes: readonly {
+        readonly freq: number;
+        readonly offset: number;
+        readonly attackSec: number;
+        readonly decaySec: number;
+        readonly peak: number;
+      }[] = [
+        { freq: PENTATONIC_D_HZ.F4, offset: 0, attackSec: 0.012, decaySec: 0.36, peak: 0.04 },
+        { freq: PENTATONIC_D_HZ.A4, offset: 0.055, attackSec: 0.014, decaySec: 0.41, peak: 0.046 },
       ];
 
       for (let i = 0; i < notes.length; i++) {
@@ -3509,24 +3582,27 @@ export class NightcodexAudio {
         if (note === undefined) {
           continue;
         }
-        const ti = t + i * 0.055;
+        const ti = t + note.offset;
 
         const osc = ctx.createOscillator();
         sources.push(osc);
-        osc.type = 'sine';
-        setParamValue(osc.frequency, note.freq * detuneRatio, ti);
+        osc.type = 'triangle';
+        const noteFreq = note.freq * detuneRatio;
+        osc.frequency.value = noteFreq;
+        setParamValue(osc.frequency, noteFreq, ti);
 
         const gain = ctx.createGain();
         nodes.push(gain);
+        const notePeak = Math.max(MIN_EXP_GAIN, note.peak * effectiveGainScale);
         gain.gain.value = MIN_EXP_GAIN;
         setParamValue(gain.gain, MIN_EXP_GAIN, ti);
-        linearRampParam(gain.gain, note.peak * effectiveGainScale, ti + 0.012);
-        expRampParam(gain.gain, MIN_EXP_GAIN, ti + 0.392);
+        linearRampParam(gain.gain, notePeak, ti + note.attackSec);
+        expRampParam(gain.gain, MIN_EXP_GAIN, ti + note.attackSec + note.decaySec);
 
         osc.connect(gain);
-        gain.connect(dest);
+        gain.connect(healLp);
         osc.start(ti);
-        osc.stop(ti + 0.398);
+        osc.stop(ti + note.attackSec + note.decaySec + 0.008);
       }
     });
   }
