@@ -146,7 +146,7 @@ const F3_KILN_SPEC: BossArchetypeSpec = {
       basePower: 360,
       pierceShield: true,
       chargeTurns: 2,
-      chargeShieldGain: 60,
+      chargeShieldGain: 36,
       chargeCadenceTurns: 2,
       firstChargeTurn: 1,
       interruptKinds: ['counter_element', 'min_weakness', 'charge_lock'],

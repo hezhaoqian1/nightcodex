@@ -684,7 +684,7 @@ const REGISTERED_BOSS_SAVE_SPECS: Readonly<Partial<Record<BossArchetypeId, Regis
           basePower: 360,
           pierceShield: true,
           chargeTurns: 2,
-          chargeShieldGain: 60,
+          chargeShieldGain: 36,
           chargeCadenceTurns: 2,
           interruptKinds: ['counter_element', 'min_weakness', 'charge_lock'],
           interruptMinWeakness: 2,

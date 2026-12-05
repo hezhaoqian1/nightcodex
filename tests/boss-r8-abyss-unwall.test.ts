@@ -24,12 +24,20 @@ const DIRS: ReadonlyArray<{ readonly dir: Direction; readonly dx: number; readon
   { dir: 'right', dx: 1, dy: 0 },
 ];
 
-function enterF3Abyss(seed: number, party: readonly string[], relics: readonly string[]): RunState {
+function enterF3Boss(
+  seed: number,
+  speciesId: 'corrode_abyss' | 'ember_kiln',
+  archetypeId: 'f3_abyss' | 'f3_kiln',
+  party: readonly string[],
+  relics: readonly string[],
+  relicSynergyMode = false,
+): RunState {
   let state = createRun(seed, {
-    starterParty: party.map((speciesId) => ({ speciesId })),
+    starterParty: party.map((id) => ({ speciesId: id })),
     startingRelicIds: relics,
     content: CONTENT_PACK,
     maxFloors: 5,
+    relicSynergyMode,
   });
   for (let floor = 1; floor < 3; floor += 1) {
     const encounters = state.dungeon.encounters.map((e) => (e.tier === 'boss' ? { ...e, resolved: true } : e));
@@ -46,7 +54,7 @@ function enterF3Abyss(seed: number, party: readonly string[], relics: readonly s
   if (rawBoss === undefined) {
     throw new Error(`No F3 boss on seed=${seed}`);
   }
-  const bossNode: EncounterNode = { ...rawBoss, speciesId: 'corrode_abyss' };
+  const bossNode: EncounterNode = { ...rawBoss, speciesId };
   const encounters = state.dungeon.encounters.map((e) => (e.id === bossNode.id ? bossNode : { ...e, resolved: true }));
   const shrines = state.dungeon.shrines.map((s) => ({ ...s, claimed: true }));
   const { width, height, tiles } = state.dungeon;
@@ -59,11 +67,15 @@ function enterF3Abyss(seed: number, party: readonly string[], relics: readonly s
       { type: 'move', dir: d.dir },
       CONTENT_PACK,
     );
-    if (entered.phase === 'battle' && entered.battle?.bossState?.archetypeId === 'f3_abyss') {
+    if (entered.phase === 'battle' && entered.battle?.bossState?.archetypeId === archetypeId) {
       return entered;
     }
   }
-  throw new Error(`Failed to enter f3_abyss on seed=${seed}`);
+  throw new Error(`Failed to enter ${archetypeId} on seed=${seed}`);
+}
+
+function enterF3Abyss(seed: number, party: readonly string[], relics: readonly string[]): RunState {
+  return enterF3Boss(seed, 'corrode_abyss', 'f3_abyss', party, relics, false);
 }
 
 describe('R8 / R39 #1 f3_abyss Phase-2 Hard-Wall Calibration & BOSSES.md Parity', () => {
@@ -168,6 +180,89 @@ describe('R8 / R39 #1 f3_abyss Phase-2 Hard-Wall Calibration & BOSSES.md Parity'
       if (st.phase === 'explore') wins += 1;
     }
     expect(wins).toBeGreaterThanOrEqual(4);
+  });
+
+  it('[3F Fairness · Class 4/1] eliminates f3_kiln Phase-2 35-turn shield stalemate (chargeShieldGain 60 -> 36) lifting R8 2-relic teams to >=6/8 with 0 timeouts while preserving closed-bugs-r8 & save invariants', () => {
+    const kilnSpec = getBossArchetypeSpec('f3_kiln')!;
+    expect(kilnSpec.phaseCharges[2]?.chargeShieldGain).toBe(36);
+    expect(kilnSpec.phaseTransitions[0]?.shieldGain).toBe(22);
+    expect(kilnSpec.phaseTransitions[0]?.defDelta).toBe(24);
+    expect(kilnSpec.phaseTransitions[0]?.spdDelta).toBe(9);
+    expect(kilnSpec.phaseCharges[1]?.backlashDamageBp).toBe(800);
+    expect(kilnSpec.phaseCharges[2]?.backlashDamageBp).toBe(800);
+
+    const teams: ReadonlyArray<readonly [string, string, string]> = [
+      ['seal_gouge', 'seal_brand', 'corrode_gnarl'],
+      ['corrode_salt', 'corrode_rust', 'echo_well'],
+      ['echo_eave', 'corrode_moss', 'ember_candle'],
+      ['seal_stele', 'seal_jade', 'seal_edict'],
+      ['corrode_rust', 'corrode_thorn', 'corrode_moss'],
+      ['echo_eave', 'echo_well', 'echo_bell'],
+      ['ember_kiln', 'echo_well', 'seal_jade'],
+      ['seal_vermilion', 'echo_well', 'corrode_thorn'],
+    ];
+    for (const relicSynergyMode of [false, true]) {
+      let wins = 0;
+      let timeouts = 0;
+      let t4Phase: RunState['phase'] = 'battle';
+      let t4Turns = 0;
+      for (let i = 0; i < teams.length; i += 1) {
+        const party = teams[i]!;
+        let st = enterF3Boss(
+          20001,
+          'ember_kiln',
+          'f3_kiln',
+          party,
+          ['relic_jade_pendant', 'relic_echo_bell'],
+          relicSynergyMode,
+        );
+        const mirror = new BattleUiMirror();
+        let turns = 0;
+        for (; turns < 35 && st.phase === 'battle'; turns += 1) {
+          st = step(st, decideBossBattleAction(st, mirror).simInput, CONTENT_PACK);
+        }
+        if (st.phase === 'explore') wins += 1;
+        else if (st.phase === 'battle') timeouts += 1;
+        if (i === 3) {
+          t4Phase = st.phase;
+          t4Turns = turns;
+        }
+      }
+      expect(t4Phase, `T4 [seal_stele, seal_jade, seal_edict] must defeat f3_kiln (syn=${relicSynergyMode})`).toBe('explore');
+      expect(t4Turns, `T4 must finish well under stalemate cap (syn=${relicSynergyMode})`).toBeLessThan(25);
+      expect(timeouts, `0 timeouts across 8 teams (syn=${relicSynergyMode})`).toBe(0);
+      expect(wins, `>=6/8 R8 2-relic wins on f3_kiln (syn=${relicSynergyMode})`).toBeGreaterThanOrEqual(6);
+    }
+
+    // Verify genuine 0-starting-relic f3_kiln Phase-2 fresh charge (shield=36) passes save/load,
+    // while forging shield=35 (< 36) at rem=2 is rejected by storage.ts!
+    let kilnSaveWalk = enterF3Boss(20001, 'ember_kiln', 'f3_kiln', ['seal_gouge', 'seal_brand', 'corrode_gnarl'], []);
+    const saveMirror = new BattleUiMirror();
+    let p2FreshCharge: RunState | null = null;
+    for (let t = 0; t < 10 && kilnSaveWalk.phase === 'battle'; t += 1) {
+      kilnSaveWalk = step(kilnSaveWalk, decideBossBattleAction(kilnSaveWalk, saveMirror).simInput, CONTENT_PACK);
+      if (
+        kilnSaveWalk.phase === 'battle' &&
+        kilnSaveWalk.battle?.bossState?.phase === 2 &&
+        kilnSaveWalk.battle.bossState.charge?.remainingTurns === 2
+      ) {
+        p2FreshCharge = kilnSaveWalk;
+        break;
+      }
+    }
+    expect(p2FreshCharge).not.toBeNull();
+    expect(p2FreshCharge!.battle!.enemies[0]!.shield).toBeGreaterThanOrEqual(36);
+    const memOk = new MemoryStorage();
+    expect(saveRunState(p2FreshCharge!, memOk)).toEqual({ ok: true });
+    expect(loadRunSave(memOk).status).toBe('ok');
+    const forgedLowShield: RunState = {
+      ...p2FreshCharge!,
+      battle: {
+        ...p2FreshCharge!.battle!,
+        enemies: p2FreshCharge!.battle!.enemies.map((e, idx) => (idx === 0 ? { ...e, shield: 35 } : e)),
+      },
+    };
+    expect(saveRunState(forgedLowShield, new MemoryStorage()).ok).toBe(false);
   });
 
   it('[R8 #5] docs/BOSSES.md records exact default and --synergy 4-boss benchmark hashes', () => {
