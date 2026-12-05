@@ -701,7 +701,7 @@ export const ENCOUNTERS: readonly EncounterDef[] = [
     kind: 'elite',
     weight: 26,
     enemies: [
-      { speciesId: 'seal_rime', row: 'front', levelScale: 0.57, extraShield: 2 },
+      { speciesId: 'seal_rime', row: 'front', levelScale: 0.54 },
       { speciesId: 'echo_string', row: 'back', levelScale: 0.47 },
     ],
     allowEvade: true,
@@ -1168,8 +1168,8 @@ export const ENCOUNTERS: readonly EncounterDef[] = [
     kind: 'normal',
     weight: 8,
     enemies: [
-      { speciesId: 'corrode_mercury', row: 'front', levelScale: 0.54 },
-      { speciesId: 'corrode_thorn', row: 'back', levelScale: 0.46 },
+      { speciesId: 'corrode_mercury', row: 'front', levelScale: 0.52 },
+      { speciesId: 'corrode_thorn', row: 'back', levelScale: 0.45 },
     ],
     allowEvade: true,
     rewardRelicChoices: 0,
