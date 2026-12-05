@@ -3487,7 +3487,7 @@ export const SKILLS: readonly SkillDef[] = [
     target: 'enemy_all',
     cost: { type: 'cooldown', value: 2 },
     effects: [
-      { kind: 'damage', power: 9 },
+      { kind: 'damage', power: 10 },
       {
         kind: 'detonate_status',
         detonate: {
@@ -3504,7 +3504,7 @@ export const SKILLS: readonly SkillDef[] = [
     ],
     tags: ['defense', 'aoe', 'detonate', 'shield', 'heal', 'weakness', 'calm', 'bond_setup', 'ember', 'earth'],
     description:
-      '冷却 2：灰焰扫敌全阵 9 土伤，留薪每层化 3 盾（仅耗 1 薪；0 薪无吸盾），回 2 血、全阵 1 虚弱降 6 怒。',
+      '冷却 2：灰焰扫敌全阵 10 土伤，留薪每层化 3 盾（仅耗 1 薪；0 薪无吸盾），回 2 血、全阵 1 虚弱降 6 怒。',
   },
   {
     id: 'ember_rake_coal',

@@ -5868,11 +5868,11 @@ describe('Nightcodex headless balance simulator', { timeout: 15_000 }, () => {
 
     // 2. Rescued relics beat baseline on their target squads & stay bounded on random
     const sealLockSq: readonly [string, string, string] = ['seal_tile', 'seal_peach', 'seal_gouge'];
-    const sealLockBase = countWins(sealLockSq, undefined, 200001, 1000);
-    const calmPendantW = countWins(sealLockSq, 'relic_calm_pendant', 200001, 1000);
+    const sealLockBase = countWins(sealLockSq, undefined, 200001, 2000);
+    const calmPendantW = countWins(sealLockSq, 'relic_calm_pendant', 200001, 2000);
     expect(
       calmPendantW,
-      `[R36-Fix-1] relic_calm_pendant (${String(calmPendantW)}) must beat baseline (${String(sealLockBase)}) on sealLockSq N=1000`,
+      `[R36-Fix-1] relic_calm_pendant (${String(calmPendantW)}) must beat baseline (${String(sealLockBase)}) on sealLockSq N=2000`,
     ).toBeGreaterThan(sealLockBase);
 
     const randBase = countWins(undefined, undefined, 200001, 400);

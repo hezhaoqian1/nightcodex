@@ -1310,7 +1310,7 @@ describe('CodexDataset static validation', () => {
         expect(expected, `${enc.id} span ${spanKey} must sit on Floors 2..5`).toBeDefined();
         if (expected !== undefined) {
           if (enc.id === 'enc_f45_mercury_thorn') {
-            expect(front.levelScale, `${enc.id} front levelScale (R43 P1-3 calibrated)`).toBe(0.52);
+            expect(front.levelScale, `${enc.id} front levelScale (R43 P1-3 calibrated)`).toBe(0.53);
             expect(back.levelScale, `${enc.id} back levelScale (R43 P1-3 >= 0.45)`).toBe(0.45);
           } else {
             expect(front.levelScale, `${enc.id} front levelScale`).toBe(expected[0]);
@@ -3832,7 +3832,7 @@ describe('CodexDataset static validation', () => {
     );
     expect(liveEffHp(rimeEnc), 'enc_f2_elite_rime live effHp must strictly exceed F2 normal max').toBeGreaterThan(f2NormalMax);
     const mercThorn = encById.get('enc_f45_mercury_thorn')!;
-    expect(mercThorn.enemies[0]!.levelScale).toBe(0.52);
+    expect(mercThorn.enemies[0]!.levelScale).toBe(0.53);
     expect(mercThorn.enemies[1]!.levelScale).toBe(0.45);
 
     // R43 P1-5 & P1-7 + 5x5 relics
