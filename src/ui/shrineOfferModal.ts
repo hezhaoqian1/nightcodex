@@ -9,6 +9,7 @@
  */
 
 import type { RelicCategory } from '../sim/index';
+import { getRelicSynergyTier1BonusSummary } from './liveAdapter';
 import type { ShrineOfferView } from './viewModel';
 
 export interface ShrineOfferModalCallbacks {
@@ -397,7 +398,9 @@ export function mountShrineOfferModal(
         }
         const sigChip = typeof preview.chipLabel === 'string' ? preview.chipLabel.trim() : '';
         const sigBonus = typeof preview.bonusSummary === 'string' ? preview.bonusSummary.trim() : '';
-        signature += `${SIG_FIELD}${preview.tag}:${preview.willActivateTier ?? 0}:${preview.currentCount}:${preview.nextCount}:${preview.threshold}:${sigChip}:${sigBonus}`;
+        const sigTeaser =
+          typeof preview.teaserBonusSummary === 'string' ? preview.teaserBonusSummary.trim() : '';
+        signature += `${SIG_FIELD}${preview.tag}:${preview.willActivateTier ?? 0}:${preview.currentCount}:${preview.nextCount}:${preview.threshold}:${sigChip}:${sigBonus}:${sigTeaser}`;
       }
     }
 
@@ -462,6 +465,7 @@ export function mountShrineOfferModal(
 
       const previews = Array.isArray(relic.synergyPreviews) ? relic.synergyPreviews : [];
       const activatingAriaSummaries: string[] = [];
+      const teaserAriaSummaries: string[] = [];
       if (previews.length > 0) {
         const MAX_VISIBLE_SYNERGY_CHIPS = 3;
         const validPreviews = previews.filter(
@@ -502,10 +506,30 @@ export function mountShrineOfferModal(
             typeof preview.bonusSummary === 'string' && preview.bonusSummary.trim().length > 0
               ? preview.bonusSummary.trim()
               : '';
-          chip.title = bonusText.length > 0 ? `${chipText}：${bonusText}` : chipText;
+          const explicitTeaser =
+            !isActivating &&
+            preview.nextTier === 0 &&
+            typeof preview.teaserBonusSummary === 'string'
+              ? preview.teaserBonusSummary.trim()
+              : '';
+          const fallbackTeaser =
+            !isActivating &&
+            preview.nextTier === 0 &&
+            explicitTeaser.length === 0 &&
+            bonusText.length === 0
+              ? getRelicSynergyTier1BonusSummary(preview.tag)
+              : '';
+          const teaserText = explicitTeaser.length > 0 ? explicitTeaser : fallbackTeaser;
+          chip.title =
+            bonusText.length > 0
+              ? `${chipText}：${bonusText}`
+              : teaserText.length > 0
+                ? `${chipText}：2件：${teaserText}`
+                : chipText;
           synergyRow.appendChild(chip);
 
-          // Keyboard-visible inline bonus cue ONLY when picking this relic activates/upgrades a synergy tier.
+          // Keyboard-visible inline bonus cue when picking this relic activates/upgrades a synergy tier,
+          // or a compact 2-piece teaser line for `0→1（差1共鸣）` first-relic previews.
           if (isActivating && bonusText.length > 0) {
             activatingAriaSummaries.push(`${chipText}（${bonusText}）`);
             const bonusEl = createEl(
@@ -527,6 +551,16 @@ export function mountShrineOfferModal(
                   : 'var(--nc-jade-bright)';
             }
             synergyRow.appendChild(bonusEl);
+          } else if (teaserText.length > 0) {
+            teaserAriaSummaries.push(`${chipText}（2件：${teaserText}）`);
+            const teaserEl = createEl(
+              'span',
+              'nc-shrine-synergy-bonus nc-shrine-synergy-bonus--teaser nc-num',
+              `2件：${teaserText}`,
+            );
+            teaserEl.dataset.synergyTag = preview.tag;
+            teaserEl.dataset.teaserTier = '1';
+            synergyRow.appendChild(teaserEl);
           }
         }
         if (validPreviews.length > MAX_VISIBLE_SYNERGY_CHIPS) {
@@ -537,7 +571,9 @@ export function mountShrineOfferModal(
             const pBonus =
               typeof p.bonusSummary === 'string' && p.bonusSummary.trim().length > 0
                 ? p.bonusSummary.trim()
-                : '';
+                : typeof p.teaserBonusSummary === 'string' && p.teaserBonusSummary.trim().length > 0
+                  ? `2件：${p.teaserBonusSummary.trim()}`
+                  : '';
             const pLabel =
               typeof p.chipLabel === 'string' && p.chipLabel.trim().length > 0
                 ? p.chipLabel.trim()
@@ -568,6 +604,9 @@ export function mountShrineOfferModal(
       ];
       if (activatingAriaSummaries.length > 0) {
         cardAriaParts.push(`共鸣效果：${activatingAriaSummaries.join('；')}`);
+      }
+      if (teaserAriaSummaries.length > 0) {
+        cardAriaParts.push(`共鸣预告：${teaserAriaSummaries.join('；')}`);
       }
       card.setAttribute('aria-label', cardAriaParts.join('，'));
 

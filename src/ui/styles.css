@@ -4456,6 +4456,16 @@
   overflow-wrap: anywhere;
 }
 
+.nc-shrine-synergy-bonus--teaser {
+  border: 1px dashed var(--nc-border-strong);
+  border-left: 2px solid var(--nc-border-strong);
+  background: var(--nc-ink-deep);
+  color: var(--nc-text-secondary);
+  font-size: var(--nc-fs-xs);
+  font-weight: 500;
+  line-height: 1.3;
+}
+
 .nc-shrine-synergy-chip .nc-shrine-synergy-bonus {
   padding: 0 0 0 4px;
   border: 0;
