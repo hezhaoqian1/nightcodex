@@ -696,10 +696,22 @@ export function applyBossPhaseTransitionIfNeeded(
     };
   }
 
+  if (transition.phaseSkillIds !== undefined && transition.phaseSkillIds.length > 0) {
+    updatedBoss = {
+      ...updatedBoss,
+      skillIds: [...transition.phaseSkillIds],
+    };
+  }
   if (transition.selfEmberGain !== undefined && transition.selfEmberGain > 0) {
     const emberGain = clampNonNegInt(transition.selfEmberGain, MAX_VALID_STATUS_STACKS);
     if (emberGain > 0) {
       updatedBoss = addStatusStacks(updatedBoss, STATUS_EMBER, emberGain).updatedUnit;
+    }
+  }
+  if (transition.maxSelfEmber !== undefined) {
+    const emberCap = clampNonNegInt(transition.maxSelfEmber, MAX_VALID_STATUS_STACKS);
+    if (getStatusStacks(updatedBoss, STATUS_EMBER) > emberCap) {
+      updatedBoss = setStatusStacks(updatedBoss, STATUS_EMBER, emberCap);
     }
   }
 
@@ -1071,11 +1083,42 @@ export function advanceBossTurnEnd(params: AdvanceBossTurnEndParams): AdvanceBos
   const bossIdx = findBossIndex(enemies, bossState.bossUid);
   const boss = bossIdx >= 0 ? enemies[bossIdx] : undefined;
   if (boss === undefined || boss.hp <= 0) {
+    let nextEnemies = enemies;
+    if (boss !== undefined && boss.hp <= 0) {
+      let collapsed = false;
+      const mapped = enemies.map((enemy) => {
+        if (enemy.uid === bossState.bossUid || enemy.hp <= 0) {
+          return enemy;
+        }
+        const existingVuln = getStatusStacks(enemy, STATUS_VULNERABLE);
+        if (enemy.shield <= 0 && existingVuln >= 2) {
+          return enemy;
+        }
+        collapsed = true;
+        const stripped: CreatureInstance = enemy.shield > 0 ? { ...enemy, shield: 0 } : enemy;
+        return existingVuln < 2 ? setStatusStacks(stripped, STATUS_VULNERABLE, 2) : stripped;
+      });
+      if (collapsed) {
+        nextEnemies = mapped;
+      }
+    }
     return {
       bossState: clearBossChargeIfDefeated(bossState, enemies),
-      enemies,
+      enemies: nextEnemies,
       events: [],
     };
+  }
+
+  const specForCap = getBossArchetypeSpec(bossState.archetypeId);
+  const activePhaseTrans = specForCap?.phaseTransitions.find((t) => t.phase === bossState.phase);
+  let cappedBoss = boss;
+  let workingEnemies = enemies;
+  if (activePhaseTrans?.maxSelfEmber !== undefined) {
+    const emberCap = clampNonNegInt(activePhaseTrans.maxSelfEmber, MAX_VALID_STATUS_STACKS);
+    if (getStatusStacks(cappedBoss, STATUS_EMBER) > emberCap) {
+      cappedBoss = setStatusStacks(cappedBoss, STATUS_EMBER, emberCap);
+      workingEnemies = enemies.map((enemy, idx) => (idx === bossIdx ? cappedBoss : enemy));
+    }
   }
 
   if (bossState.charge !== null) {
@@ -1092,7 +1135,7 @@ export function advanceBossTurnEnd(params: AdvanceBossTurnEndParams): AdvanceBos
             remainingTurns: currentRemaining - 1,
           },
         },
-        enemies,
+        enemies: workingEnemies,
         events: [],
       };
     }
@@ -1102,7 +1145,7 @@ export function advanceBossTurnEnd(params: AdvanceBossTurnEndParams): AdvanceBos
         turnsSinceCharge: 0,
         charge: null,
       },
-      enemies,
+      enemies: workingEnemies,
       events: [],
     };
   }
@@ -1110,7 +1153,7 @@ export function advanceBossTurnEnd(params: AdvanceBossTurnEndParams): AdvanceBos
   const safeTurn = clampNonNegInt(params.battleTurn, MAX_VALID_COUNTER);
   const safeTurnsSinceCharge = clampNonNegInt(bossState.turnsSinceCharge, MAX_VALID_COUNTER);
   const nextTurnsSinceCharge = Math.min(MAX_VALID_COUNTER, safeTurnsSinceCharge + 1);
-  const spec = getBossArchetypeSpec(bossState.archetypeId);
+  const spec = specForCap;
   const chargeSpec = spec?.phaseCharges[bossState.phase];
 
   if (chargeSpec === undefined) {
@@ -1119,7 +1162,7 @@ export function advanceBossTurnEnd(params: AdvanceBossTurnEndParams): AdvanceBos
         ...bossState,
         turnsSinceCharge: nextTurnsSinceCharge,
       },
-      enemies,
+      enemies: workingEnemies,
       events: [],
     };
   }
@@ -1136,20 +1179,20 @@ export function advanceBossTurnEnd(params: AdvanceBossTurnEndParams): AdvanceBos
         ...bossState,
         turnsSinceCharge: nextTurnsSinceCharge,
       },
-      enemies,
+      enemies: workingEnemies,
       events: [],
     };
   }
 
   const targetShield = clampNonNegInt(chargeSpec.chargeShieldGain, MAX_SAFE_BOSS_STAT);
-  const nextShield = Math.min(MAX_SAFE_BOSS_STAT, Math.max(boss.shield, targetShield));
-  const actualShieldGained = nextShield - boss.shield;
+  const nextShield = Math.min(MAX_SAFE_BOSS_STAT, Math.max(cappedBoss.shield, targetShield));
+  const actualShieldGained = nextShield - cappedBoss.shield;
   const updatedBoss: CreatureInstance =
-    actualShieldGained > 0 ? { ...boss, shield: nextShield } : boss;
+    actualShieldGained > 0 ? { ...cappedBoss, shield: nextShield } : cappedBoss;
   const nextEnemies =
     actualShieldGained > 0
-      ? enemies.map((enemy, idx) => (idx === bossIdx ? updatedBoss : enemy))
-      : enemies;
+      ? workingEnemies.map((enemy, idx) => (idx === bossIdx ? updatedBoss : enemy))
+      : workingEnemies;
 
   const nextCharge: BossChargeState = {
     ultimateId: chargeSpec.ultimateId,
