@@ -84,6 +84,7 @@ interface ExploreSceneR45Access {
   update(time: number, delta: number): void;
   dispatch(input: Input, isRepeat?: boolean, glideCarryoverSec?: number): void;
   refreshViewModel(): void;
+  selectBattleTarget(targetIndex: number): void;
   skipBattleEntrance(): void;
   create(): void;
   dispose(): void;
@@ -1414,6 +1415,189 @@ describe('R45 — Battle Turn Double-Tap & 1-Slot Paced Cadence Deferral Guard',
       expect(scene.runState!.phase).toBe('battle');
       expect(scene.runState!.battle!.turn).toBe(2);
       expect(scene.runState!.battle!.enemies[0]!.hp).toBe(survivingLowHp);
+      expect(scene.lastDispatchedBattleTurnAction).toBeNull();
+    } finally {
+      scene.dispose();
+    }
+  });
+
+  it('[R60-1][P2] [J] -> [Tab] at +40ms -> [J] at +80ms queues and dispatches retargeted [J] at 180ms against foe 1 (not dropped)', () => {
+    installGlobals();
+    const scene = new ExploreScene() as unknown as ExploreSceneR45Access;
+    try {
+      enterUnlockedBattle(scene, 3);
+      const b0 = scene.runState!.battle!;
+      expect(b0.enemies.length).toBeGreaterThanOrEqual(2);
+      const foe1Uid = b0.enemies[1]!.uid;
+
+      // Turn 1 (t=0): [J] targets foe 0 (turn 1 -> 2)
+      expect(scene.selectedTargetIndex).toBe(0);
+      scene.onKeyDown(makeKey('KeyJ'));
+      expect(scene.runState!.battle!.turn).toBe(2);
+      expect(scene.battleTurnCadenceRemainingSec).toBeCloseTo(BATTLE_TURN_CADENCE_SEC, 4);
+      expect(scene.lastDispatchedBattleTurnAction).toEqual({ kind: 'skill', skillIndex: 0 });
+
+      // t=+40ms: explicit [Tab] switches target from foe 0 -> foe 1 inside cadence window
+      stepFrames(scene, 40, 20);
+      scene.onKeyDown(makeKey('Tab'));
+      expect(scene.selectedTargetIndex).toBe(1);
+      expect(scene.hasManualTargetSelection).toBe(true);
+      expect(scene.lastDispatchedBattleTurnAction).toBeNull();
+
+      // t=+80ms: [J] against NEW target (foe 1) MUST be buffered in deferredBattleTurnAction, NOT dropped!
+      stepFrames(scene, 40, 20);
+      scene.onKeyDown(makeKey('KeyJ'));
+      expect(scene.runState!.battle!.turn).toBe(2);
+      expect(scene.deferredBattleTurnAction).toEqual({ kind: 'skill', skillIndex: 0 });
+
+      // t=180ms: cadence expires -> buffered [J] dispatches against foe 1 (turn 2 -> 3)
+      const foe1HpBeforeFlush = scene.runState!.battle!.enemies[1]!.hp;
+      stepFrames(scene, 120, 20);
+      expect(scene.runState!.battle!.turn).toBe(3);
+      expect(scene.deferredBattleTurnAction).toBeNull();
+      const hitFoe1 =
+        scene.runState!.lastEvents.some(
+          (ev) => ev.type === 'attack_resolved' && ev.targetUid === foe1Uid,
+        ) || scene.runState!.battle!.enemies[1]!.hp < foe1HpBeforeFlush;
+      expect(hitFoe1).toBe(true);
+    } finally {
+      scene.dispose();
+    }
+  });
+
+  it('[R60-1][P2] [J] -> stage click on foe 1 at +40ms -> [J] at +80ms dispatches at 180ms against foe 1', () => {
+    installGlobals();
+    const scene = new ExploreScene() as unknown as ExploreSceneR45Access;
+    try {
+      enterUnlockedBattle(scene, 3);
+      const b0 = scene.runState!.battle!;
+      expect(b0.enemies.length).toBeGreaterThanOrEqual(2);
+      const foe1Uid = b0.enemies[1]!.uid;
+
+      // Turn 1 (t=0): [J] on foe 0 (turn 1 -> 2)
+      scene.onKeyDown(makeKey('KeyJ'));
+      expect(scene.runState!.battle!.turn).toBe(2);
+      expect(scene.lastDispatchedBattleTurnAction).toEqual({ kind: 'skill', skillIndex: 0 });
+
+      // t=+40ms: explicit stage click selects foe 1 via selectBattleTarget(1)
+      stepFrames(scene, 40, 20);
+      scene.selectBattleTarget(1);
+      expect(scene.selectedTargetIndex).toBe(1);
+      expect(scene.hasManualTargetSelection).toBe(true);
+      expect(scene.lastDispatchedBattleTurnAction).toBeNull();
+
+      // t=+80ms: [J] queues cleanly and flushes at t=180ms against foe 1
+      stepFrames(scene, 40, 20);
+      scene.onKeyDown(makeKey('KeyJ'));
+      expect(scene.deferredBattleTurnAction).toEqual({ kind: 'skill', skillIndex: 0 });
+
+      const foe1HpBeforeFlush = scene.runState!.battle!.enemies[1]!.hp;
+      stepFrames(scene, 120, 20);
+      expect(scene.runState!.battle!.turn).toBe(3);
+      expect(scene.deferredBattleTurnAction).toBeNull();
+      const hitFoe1 =
+        scene.runState!.lastEvents.some(
+          (ev) => ev.type === 'attack_resolved' && ev.targetUid === foe1Uid,
+        ) || scene.runState!.battle!.enemies[1]!.hp < foe1HpBeforeFlush;
+      expect(hitFoe1).toBe(true);
+    } finally {
+      scene.dispose();
+    }
+  });
+
+  it('[R60-1][P2] [P] -> [Tab] at +40ms -> [P] at +80ms buffers and dispatches retargeted [P] against foe 1', () => {
+    installGlobals();
+    const scene = new ExploreScene() as unknown as ExploreSceneR45Access;
+    try {
+      enterUnlockedBattle(scene, 3);
+      const b0 = scene.runState!.battle!;
+      expect(b0.enemies.length).toBeGreaterThanOrEqual(2);
+      // Configure two sturdy enemies with 0% chance / high hostility and no blocking bondCondition so
+      // both Turn 1 [P] (on foe 0) and Turn 2 [P] (on foe 1) stay in battle and record pact_attempted.
+      const foe0Uid = b0.enemies[0]!.uid;
+      const foe1Uid = b0.enemies[1]!.uid;
+      scene.runState = {
+        ...scene.runState!,
+        floorHostility: 200,
+        party: {
+          ...scene.runState!.party,
+          members: scene.runState!.party.members.slice(0, 2),
+        },
+        battle: {
+          ...b0,
+          maxPactAttempts: 3,
+          pactAttempts: 0,
+          enemyShieldBroken: true,
+          brokenEnemyUids: [foe0Uid, foe1Uid],
+          enemyAdvantageHits: 5,
+          enemyAdvantageHitsByUid: { [foe0Uid]: 3, [foe1Uid]: 2 },
+          enemies: b0.enemies.map((e) => ({ ...e, hp: 250, maxHp: 250, shield: 0, weakness: 5 })),
+        },
+      };
+      scene.selectedTargetIndex = 0;
+      scene.refreshViewModel();
+
+      // Turn 1 (t=0): [P] on foe 0 (turn 1 -> 2)
+      scene.onKeyDown(makeKey('KeyP'));
+      expect(scene.runState!.phase).toBe('battle');
+      expect(scene.runState!.battle!.turn).toBe(2);
+      expect(scene.lastDispatchedBattleTurnAction).toEqual({ kind: 'pact' });
+
+      // t=+40ms: [Tab] switches to foe 1
+      stepFrames(scene, 40, 20);
+      scene.onKeyDown(makeKey('Tab'));
+      expect(scene.selectedTargetIndex).toBe(1);
+      expect(scene.lastDispatchedBattleTurnAction).toBeNull();
+
+      // t=+80ms: [P] against foe 1 MUST buffer cleanly (NOT absorbed as duplicate bounce!)
+      stepFrames(scene, 40, 20);
+      scene.onKeyDown(makeKey('KeyP'));
+      expect(scene.deferredBattleTurnAction).toEqual({ kind: 'pact' });
+
+      // t=180ms: cadence completes -> buffered [P] fires targeting foe 1
+      stepFrames(scene, 120, 20);
+      expect(scene.runState!.battle!.turn).toBe(3);
+      expect(scene.deferredBattleTurnAction).toBeNull();
+      expect(
+        scene.runState!.lastEvents.some(
+          (ev) => ev.type === 'pact_attempted' && ev.targetUid === foe1Uid,
+        ),
+      ).toBe(true);
+    } finally {
+      scene.dispose();
+    }
+  });
+
+  it('[R60-1][P2] control: clicking the SAME already-targeted foe 0 inside 180ms (even when hasManualTargetSelection was false) STILL drops duplicate [J] bounce', () => {
+    installGlobals();
+    const scene = new ExploreScene() as unknown as ExploreSceneR45Access;
+    try {
+      enterUnlockedBattle(scene, 3);
+      expect(scene.selectedTargetIndex).toBe(0);
+      expect(scene.hasManualTargetSelection).toBe(false);
+
+      // Turn 1 (t=0): [J] on foe 0 (turn 1 -> 2)
+      scene.onKeyDown(makeKey('KeyJ'));
+      expect(scene.runState!.battle!.turn).toBe(2);
+      expect(scene.lastDispatchedBattleTurnAction).toEqual({ kind: 'skill', skillIndex: 0 });
+      expect(scene.selectedTargetIndex).toBe(0);
+      expect(scene.hasManualTargetSelection).toBe(false);
+
+      // t=+40ms: player clicks foe 0 again (same target index! only hasManualTargetSelection flips false -> true)
+      stepFrames(scene, 40, 20);
+      scene.selectBattleTarget(0);
+      expect(scene.selectedTargetIndex).toBe(0);
+      expect(scene.hasManualTargetSelection).toBe(true);
+      expect(scene.lastDispatchedBattleTurnAction).toEqual({ kind: 'skill', skillIndex: 0 });
+
+      // t=+80ms: duplicate [J] against SAME target MUST STILL be absorbed as accidental bounce!
+      stepFrames(scene, 40, 20);
+      scene.onKeyDown(makeKey('KeyJ'));
+      expect(scene.deferredBattleTurnAction).toBeNull();
+
+      // Past 180ms: turn stays at 2 (no surprise 2nd attack!)
+      stepFrames(scene, 120, 20);
+      expect(scene.runState!.battle!.turn).toBe(2);
       expect(scene.lastDispatchedBattleTurnAction).toBeNull();
     } finally {
       scene.dispose();
