@@ -110,7 +110,7 @@ interface BossPresentationCatalogEntry {
 export const BOSS_PRESENTATION_CATALOG = {
   f3_abyss: {
     archetypeId: 'f3_abyss' as BossStageArchetypeId, floor: 3 as const, bossName: '渊蚀兽', bossTitle: '渊蚀守坛',
-    warningSummary: '蓄力凝盾 · 一阶破盾、二阶破盾/土克/封能打断「渊潮覆坛」，半血唤淤蚀兽双线施压',
+    warningSummary: '蓄力凝盾 · 破盾/土克/封能打断「渊潮覆坛」，半血唤淤蚀兽合围',
     entranceSubtitleTag: '第 3 层 · 渊蚀守坛', defeatTitle: '镇守伏诛 · 古庭解封',
     maxPhases: 2 as const, phaseThresholdsBp: [5000] as readonly number[],
     phaseTitles: { 1: '渊潮凝盾', 2: '浊渊唤潮' } as Readonly<Record<1 | 2, string> & Partial<Record<3, string>>>,
@@ -352,9 +352,24 @@ const strCache = {
   hp: -1, maxHp: -1, shield: -1, weak: -1, host: -1, enrage: -1, title: '', name: '', sel: false,
   rawPh: null as string | null, rawIn: null as string | null, hpT: '', shT: '', wkT: '', hsT: '', enT: '', nmL: '', phT: '', inT: '',
   ultName: '', rem: -1, pow: -1, chgL: '', rawTgt: null as string | null, tgtT: '',
-  rawInt: null as string | null, intShield: -1, intHasAdds: true, intT: '打断：按机制反制',
+  rawInt: null as string | null, intShield: -1, intHasAdds: true, intT: '打断：按机制反制', intCompactT: '打断：按机制反制',
   entArch: '', entTag: '', entWarn: '',
 };
+
+function compactMultiRouteInterruptLabel(label: string): string {
+  if (!label.includes(' 或 ')) return label;
+  return label
+    .replace(/^任一打断：/, '任一断：')
+    .replace(/击破护盾（余\s*(\d+)）/g, '破盾($1)')
+    .replace(/击破护盾/g, '破盾')
+    .replace(/([金木水火土])行命中/g, '$1克')
+    .replace(/命中/g, '克')
+    .replace(/施加封能/g, '封能')
+    .replace(/施弱至/g, '弱')
+    .replace(/清除护卫/g, '清卫')
+    .replace(/清护卫/g, '清卫')
+    .replace(/\s*或\s*/g, '/');
+}
 
 function stripDeadClearAddsClause(label: string): string {
   if (!label.includes('清除护卫')) return label;
@@ -554,6 +569,7 @@ function drawBossChargeStrip(
     strCache.intT = bossShield > 0 && baseInt.includes('击破护盾') && !baseInt.includes('（余 ')
       ? baseInt.replace('击破护盾', `击破护盾（余 ${bossShield}）`)
       : baseInt;
+    strCache.intCompactT = strCache.intT.includes(' 或 ') ? compactMultiRouteInterruptLabel(strCache.intT) : strCache.intT;
   }
 
   const pulse = reducedMotion ? 0.92 : clamp(0.70 + 0.30 * (0.5 + 0.5 * Math.sin(safeTime * 4.5)), 0, 1);
@@ -565,9 +581,14 @@ function drawBossChargeStrip(
     ctx.beginPath(); ctx.moveTo(sx + 1, sy + 1); ctx.lineTo(sx + 6, sy + 1); ctx.lineTo(sx + 10, cy); ctx.lineTo(sx + 6, sy + sh - 1); ctx.lineTo(sx + 1, sy + sh - 1); ctx.closePath();
     paint(ctx, PALETTE.dangerCoral);
 
-    const pillW = clamp(measurePx(ctx, FONT_SANS_12_B, strCache.intT, 12) + 18, 88, Math.max(88, Math.min(280, Math.floor(sw * 0.44))));
+    const maxPillW = Math.max(88, Math.min(280, Math.floor(sw * 0.45)));
+    const rawIntW = measurePx(ctx, FONT_SANS_12_B, strCache.intT, 12);
+    const useCompactInt = strCache.intCompactT !== strCache.intT && rawIntW > maxPillW - 6;
+    const intText = useCompactInt ? strCache.intCompactT : strCache.intT;
+    const intTextW = useCompactInt ? measurePx(ctx, FONT_SANS_12_B, intText, 12) : rawIntW;
+    const pillW = clamp(intTextW + 18, 88, maxPillW);
     const pillX = sx + sw - 8 - pillW;
-    drawPill(ctx, pillX, sy + Math.round((sh - 20) * 0.5), pillW, 20, PALETTE.amberBright, PALETTE.inkDeep, strCache.intT, PALETTE.textOnAmber, FONT_SANS_12_B, false);
+    drawPill(ctx, pillX, sy + Math.round((sh - 20) * 0.5), pillW, 20, PALETTE.amberBright, PALETTE.inkDeep, intText, PALETTE.textOnAmber, FONT_SANS_12_B, false);
 
     const leftLimit = pillX - 8; let cx = sx + 14;
     if (cx + 18 <= leftLimit) { drawElementEmblem(ctx, charge.element, cx + 8, cy, 16); cx += 22; }

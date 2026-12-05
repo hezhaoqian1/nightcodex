@@ -1709,7 +1709,10 @@ export function resolveBossBattleTacticalHint(
       const activeSlots = Array.isArray(activeView?.skills)
         ? activeView.skills.slice(0, ACTIVE_SKILL_KEY_HINTS.length)
         : [];
-      const counterSlot = activeSlots.find((slot) => {
+      const isCounterSlot = (
+        slot: (typeof activeSlots)[number],
+        allowElementFallback: boolean,
+      ): boolean => {
         if (slot == null || slot.castable === false) return false;
         const def = skillById?.get(slot.id);
         if (def !== undefined) {
@@ -1718,8 +1721,29 @@ export function resolveBossBattleTacticalHint(
           }
           return getWuXingAdvantageTarget(def.element) === boss.element;
         }
-        return getWuXingAdvantageTarget(activeMember.element) === boss.element;
-      });
+        if (slot.rowTarget === 'back' && boss.row === 'front' && hasLivingBackFoe) {
+          return false;
+        }
+        if (!targetingOtherFoe && slot.impactPreview !== undefined) {
+          if (slot.impactPreview.matchupTone === 'advantage') {
+            return true;
+          }
+          if (!allowElementFallback) {
+            return false;
+          }
+          return (
+            slot.impactPreview.matchupTag === '克制/被克' &&
+            getWuXingAdvantageTarget(activeMember.element) === boss.element
+          );
+        }
+        return (
+          allowElementFallback &&
+          getWuXingAdvantageTarget(activeMember.element) === boss.element
+        );
+      };
+      const counterSlot =
+        activeSlots.find((slot) => isCounterSlot(slot, false)) ??
+        activeSlots.find((slot) => isCounterSlot(slot, true));
       if (counterSlot !== undefined) {
         const def = skillById?.get(counterSlot.id);
         const isAoe = def?.target === 'enemy_all';

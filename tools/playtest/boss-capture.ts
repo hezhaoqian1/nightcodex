@@ -509,6 +509,32 @@ export function prepareFloor3BossCheckpoint(explicitSeed: number | null, bossId:
 export const prepareBossCheckpoint = prepareFloor3BossCheckpoint;
 export const prepareFloor3AbyssCheckpoint = (explicitSeed: number | null) => prepareFloor3BossCheckpoint(explicitSeed, 'f3_abyss');
 
+export interface PausedPerfFramePage {
+  waitAnimationFrame(): Promise<void>;
+}
+
+export async function runPausedPerfAction<T>(
+  page: PausedPerfFramePage,
+  action: () => Promise<T>,
+  hooks: {
+    readonly pause: () => Promise<void>;
+    readonly resume: () => Promise<void>;
+  },
+): Promise<T> {
+  await hooks.pause();
+  try {
+    const result = await action();
+    await page.waitAnimationFrame();
+    return result;
+  } finally {
+    try {
+      await hooks.resume();
+    } catch {
+      /* closed */
+    }
+  }
+}
+
 async function main(): Promise<void> {
   const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
   const opts = parseArgs(process.argv.slice(2), repoRoot);
@@ -534,14 +560,18 @@ async function main(): Promise<void> {
     });
     page = await chrome.browser.createIsolatedPage({ width: 1280, height: 720 });
     const livePage = page;
-    const shot = async (name: string): Promise<string> => {
+    const captureRawShot = async (name: string): Promise<string> => {
       const outPath = path.join(opts.outDir, name);
-      await pausePerfRecording(livePage);
-      try { await livePage.captureScreenshot(outPath); } finally { try { await resumePerfRecording(livePage); await livePage.waitAnimationFrame(); } catch { /* closed */ } }
+      await livePage.captureScreenshot(outPath);
       const size = fs.existsSync(outPath) ? fs.statSync(outPath).size : 0;
       if (size <= 2048) desyncErrors.push(`screenshot ${name} too small (${size}B <= 2048B)`);
       return outPath;
     };
+    const shot = async (name: string): Promise<string> =>
+      runPausedPerfAction(livePage, () => captureRawShot(name), {
+        pause: () => pausePerfRecording(livePage),
+        resume: () => resumePerfRecording(livePage),
+      });
 
     await installPassiveProbe(livePage);
     await livePage.setReducedMotionMedia(false);
@@ -570,10 +600,16 @@ async function main(): Promise<void> {
     }
     if (entranceTimedOut) desyncErrors.push('boss-enter: timed out waiting for battle entrance readyForInput');
     await endBattleEntry(livePage);
-    if (shots.entrance === null) shots.entrance = await shot(`${prof.shotPrefix}-entrance.png`);
-    await pausePerfRecording(livePage);
     let canvasNonBlank = false;
-    try { canvasNonBlank = await verifyCanvasNonBlank(livePage); } finally { try { await resumePerfRecording(livePage); await livePage.waitAnimationFrame(); } catch { /* closed */ } }
+    shots.entrance = await runPausedPerfAction(
+      livePage,
+      async () => {
+        const outPath = await captureRawShot(`${prof.shotPrefix}-entrance.png`);
+        canvasNonBlank = await verifyCanvasNonBlank(livePage);
+        return outPath;
+      },
+      { pause: () => pausePerfRecording(livePage), resume: () => resumePerfRecording(livePage) },
+    );
     if (!canvasNonBlank) desyncErrors.push('boss-enter: canvas detected blank');
     desyncErrors.push(...(await waitForDomSync(livePage, shadow, { checkCoords: false, checkBindingChance: true, context: 'boss-enter' })).errors);
 
