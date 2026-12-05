@@ -5,7 +5,7 @@
  * evaluated purely in integers by `src/save/progression.ts` (`evaluateMetaProgress`), and
  * presented read-only by the Sanctuary Hub UI.
  *
- * Design & Pacing Targets (calibrated for the full 72-species / 156-skill / 108-relic / 144-encounter Codex; see `docs/UNLOCKS.md`):
+ * Design & Pacing Targets (calibrated for the full 84-species / 180-skill / 108-relic / 150-encounter Codex; see `docs/UNLOCKS.md`):
  * - 3 Run-1 default starters (echo_eave / corrode_moss / ember_candle) + 21 unlockable starters
  *   = 24 balanced starters across all 4 clans (exact 2 Common + 2 Uncommon + 2 Rare per clan,
  *   covering all 5 elements in every single clan and all 8 tactical roles).
@@ -14,8 +14,8 @@
  * - 3 difficulty tiers: standard (default), ashen (codex 12), abyssal (first 5-floor clear).
  * - Total 36 rules (4 defaults + 32 earnable unlocks); first 20 rule IDs & ordering preserved for 100%
  *   backwards compatibility with M3 campaign saves (with starter_seal_stele eased from 5 -> 4 for Run-1
- *   4th-clan onboarding), extending seamlessly through half-codex (36/72), endgame Codex cap (48/72),
- *   and per-clan mastery ladder (3 / 6 / 9 / 12 of 18 per clan).
+ *   4th-clan onboarding), extending seamlessly through Codex 36/84, half-codex 42/84, endgame Codex
+ *   cap (48/84), and per-clan mastery ladder (3 / 6 / 9 / 12 of 21 per clan).
  */
 
 import type { DifficultyDef, UnlockRuleDef } from '../sim/index';
@@ -247,7 +247,7 @@ export const SANCTUARY_UNLOCK_RULES: readonly UnlockRuleDef[] = [
     reward: { kind: 'starting_relic', relicId: 'relic_obsidian_jade' },
     condition: { kind: 'codex_bound_count', count: 24 },
     title: '墨玉剑珌',
-    conditionLabel: '兽谱累计入谱 24 种夜兽（三分之一入谱里程碑）',
+    conditionLabel: '兽谱累计入谱 24 种夜兽（初阶大礼里程碑）',
     detail: '开局遗物（稀有·战斗）：全队技能与引爆伤害提高 21%，最大气血上限降低 12%。',
   },
 
@@ -301,7 +301,7 @@ export const SANCTUARY_UNLOCK_RULES: readonly UnlockRuleDef[] = [
   },
 
   // =========================================================================
-  // Extended Progression — Wave 5 (Codex 36 & Clan 9): Half-Codex Relic + 4 Clan Uncommons
+  // Extended Progression — Wave 5 (Codex 36 & Clan 9): Advanced Relic + 4 Clan Uncommons
   // =========================================================================
   {
     id: 'relic_start_hush_talisman',
@@ -309,7 +309,7 @@ export const SANCTUARY_UNLOCK_RULES: readonly UnlockRuleDef[] = [
     reward: { kind: 'starting_relic', relicId: 'relic_hush_talisman' },
     condition: { kind: 'codex_bound_count', count: 36 },
     title: '止息玉符',
-    conditionLabel: '兽谱累计入谱 36 种夜兽（半谱里程碑）',
+    conditionLabel: '兽谱累计入谱 36 种夜兽（进阶入谱里程碑）',
     detail: '开局遗物（罕见·结契）：全队任意夜兽施加「虚弱」额外 +2 层，过层休整回血削减 9%。',
   },
   {
@@ -350,7 +350,7 @@ export const SANCTUARY_UNLOCK_RULES: readonly UnlockRuleDef[] = [
   },
 
   // =========================================================================
-  // Extended Progression — Wave 6 (Codex 42–48 & Clan 12): Rare Relics + 4 Clan Rares
+  // Extended Progression — Wave 6 (Codex 42–48 & Clan 12): Half-Codex & Endgame Relics + 4 Clan Rares
   // =========================================================================
   {
     id: 'relic_start_incense_censer',
@@ -358,7 +358,7 @@ export const SANCTUARY_UNLOCK_RULES: readonly UnlockRuleDef[] = [
     reward: { kind: 'starting_relic', relicId: 'relic_incense_censer' },
     condition: { kind: 'codex_bound_count', count: 42 },
     title: '沉香契炉',
-    conditionLabel: '兽谱累计入谱 42 种夜兽（深阶入谱里程碑）',
+    conditionLabel: '兽谱累计入谱 42 种夜兽（半谱里程碑）',
     detail: '开局遗物（稀有·结契）：结契成功率提高 22% 且不折损攻防气血，入战敌方初始敌意 +30，宜配安抚降怒阵容。',
   },
   {
