@@ -5535,6 +5535,10 @@ function withIgnored(state: RunState, nextTick: number, input: Input, reason: st
   };
 }
 
+function withUnknownInputIgnored(state: RunState, nextTick: number): RunState {
+  return withIgnored(state, nextTick, { type: 'wait' }, 'unknown_input');
+}
+
 function isStandingOnStairs(dungeon: DungeonFloor): boolean {
   return (
     dungeon.playerPos.x === dungeon.stairsPos.x &&
@@ -5800,6 +5804,11 @@ function sanitizeStepOutput(state: RunState): RunState {
 }
 
 export function step(rawState: RunState, input: Input, content?: ContentPack): RunState {
+  if (input == null || typeof input !== 'object') {
+    const state =
+      rawState.phase === 'explore' ? sanitizeExplorePartyState(rawState) : rawState;
+    return sanitizeStepOutput(withUnknownInputIgnored(state, state.tick + 1));
+  }
   const preSanitizeExplore =
     rawState.phase === 'explore' &&
     input.type !== 'restart' &&
@@ -6999,7 +7008,8 @@ function stepInternal(state: RunState, input: Input, content?: ContentPack): Run
 
     default: {
       const _exhaustive: never = input;
-      return _exhaustive;
+      void _exhaustive;
+      return withUnknownInputIgnored(state, nextTick);
     }
   }
 }

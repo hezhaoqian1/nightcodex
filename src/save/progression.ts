@@ -867,6 +867,34 @@ export function cloneMetaUnlockNotices(
   }));
 }
 
+function normalizeCodexForPack(codex: CodexSnapshot | undefined, pack: ContentPack): CodexSnapshot {
+  const packTotal = pack.species.length;
+  if (!isRecordObject(codex)) {
+    return {
+      entries: {},
+      pactedSpeciesCount: 0,
+      totalSpeciesCount: Math.max(1, packTotal),
+      globalBonusBp: 0,
+    };
+  }
+  if (!isPositiveSafeInt(packTotal)) {
+    return codex;
+  }
+  const pacted = isNonNegSafeInt(codex.pactedSpeciesCount) ? codex.pactedSpeciesCount : 0;
+  const prevTotal = isNonNegSafeInt(codex.totalSpeciesCount) ? codex.totalSpeciesCount : 0;
+  const effectiveTotal = Math.max(prevTotal, packTotal, pacted);
+  const expectedBp =
+    effectiveTotal > 0 ? Math.min(1000, Math.floor((pacted * 1000) / effectiveTotal)) : 0;
+  if (codex.totalSpeciesCount === effectiveTotal && codex.globalBonusBp === expectedBp) {
+    return codex;
+  }
+  return {
+    ...codex,
+    totalSpeciesCount: effectiveTotal,
+    globalBonusBp: expectedBp,
+  };
+}
+
 export function updateHubSelection(
   meta: MetaProgress,
   selection: HubSelectionInput,
@@ -950,6 +978,7 @@ export function updateHubSelection(
     ok: true,
     meta: {
       ...safeMeta,
+      codex: normalizeCodexForPack(safeMeta.codex, pack),
       unlockedStarterIds: evaluated.unlockedStarterIds,
       unlockedStartingRelicIds: evaluated.unlockedStartingRelicIds,
       unlockedDifficultyIds: evaluated.unlockedDifficultyIds,
@@ -1017,7 +1046,7 @@ export function buildHubRunLoadout(
   return {
     starterParty: validStarterIds.map((speciesId) => ({ speciesId })),
     content: pack,
-    ...(meta?.codex !== undefined ? { codex: meta.codex } : {}),
+    ...(meta?.codex !== undefined ? { codex: normalizeCodexForPack(meta.codex, pack) } : {}),
     ...(Array.isArray(meta?.unlockedRelicIds)
       ? { unlockedRelicIds: [...meta.unlockedRelicIds] }
       : {}),
