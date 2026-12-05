@@ -223,6 +223,7 @@ function makeBattleRunState(options: {
     party: {
       ...base.party,
       activeIndex: options.activeIndex ?? 0,
+      members: base.party.members.map((m) => ({ ...m, affixes: [] })),
     },
     relics,
     codex: {
@@ -1684,30 +1685,32 @@ describe('Playtest Bot Integrity — QA Audit R2 Regression Guards', () => {
       h.tickRaf(435.01); // dt = 185ms during pause -> MUST be excluded from battleEntry!
       h.setNow(440);
       h.probe.resumePerfRecording!();
-      h.tickRaf(520.01); // dt = 85ms skipped post-pause rAF #1 -> MUST be excluded from battleEntry!
-      h.tickRaf(536.68); // skipped post-pause rAF #2 (2-rAF compositor cooldown)
-      h.tickRaf(553.35); // clean 16.67ms frame (4)
+      h.tickRaf(520.01); // dt = 85ms skipped pause-spanning rAF #1 -> MUST be excluded from battleEntry!
+      h.tickRaf(536.68); // first unpaused live frame (16.67ms) -> MUST be recorded (zero extra-frame blackout!)
+      h.tickRaf(553.35); // clean 16.67ms frame
 
       // Trigger binding bar becoming visible at t=974ms
-      // (raw 764ms minus unified [255..536.68] = 281.68ms pause+2-rAF cooldown = 482.32ms)
+      // (raw 764ms minus unified [255..520.01] = 265.01ms pause+1-rAF span = 498.99ms)
       h.showBindingBarFull(974);
 
       const disconnectsBeforeEnd = h.observerHooks.mutationDisconnectCount;
       const entry = h.probe.endBattleEntry!() as BattleEntryMetric;
-      // Partial 6.67ms start-frame (< 12ms) is filtered out -> 3 clean 16.67ms frames remain
-      expect(entry.frameCount).toBe(3);
+      // Partial 6.67ms start-frame (< 12ms) is filtered out -> 4 clean 16.67ms frames remain
+      expect(entry.frameCount).toBe(4);
       expect(entry.framesOver50ms).toBe(0);
       expect(entry.maxFrameMs).toBeLessThan(25);
       expect(entry.longTasksCount).toBe(0);
-      expect(entry.hudVisibleMs).toBeCloseTo(482.32, 1);
+      expect(entry.hudVisibleMs).toBeCloseTo(498.99, 1);
       expect(h.observerHooks.mutationDisconnectCount).toBe(disconnectsBeforeEnd + 1);
 
-      // [P1] #3 + [P2-8]: resetPerfBuffers clears perf buffers, PRESERVES probeErrors, and drops async LongTasks with startTime < perfResetTs
+      // [P1] #3 + [P2-8] + Audit cea7679f #3: resetPerfBuffers clears perf buffers, PRESERVES probeErrors,
+      // drops async LongTasks that finished strictly before perfResetTs (end <= 1000), while retaining
+      // boundary-spanning or post-reset LongTasks (end > 1000).
       expect(typeof h.probe.resetPerfBuffers).toBe('function');
       h.setNow(1000);
       h.probe.resetPerfBuffers!();
-      // Async LongTask from BEFORE reset (startTime 950 < 1000) must be ignored!
-      h.emitLongTask(950, 90);
+      // Async LongTask completed strictly BEFORE reset (900 + 90 = 990 <= 1000) must be ignored!
+      h.emitLongTask(900, 90);
       const afterReset = h.probe.getTelemetry!() as {
         readonly errors: readonly { readonly message: string }[];
         readonly framePacing: { readonly totalFrames: number; readonly bootFrames: number };
@@ -1721,12 +1724,13 @@ describe('Playtest Bot Integrity — QA Audit R2 Regression Guards', () => {
       expect(afterReset.longTasks.totalCount).toBe(0);
       expect(afterReset.battleEntries).toHaveLength(0);
 
-      // Async LongTask from AT/AFTER reset (startTime 1020 >= 1000) IS recorded!
+      // Async LongTask spanning past reset (980 + 70 = 1050 > 1000) AND post-reset LongTask ARE recorded!
+      h.emitLongTask(980, 70);
       h.emitLongTask(1020, 75);
       const afterPostResetLt = h.probe.getTelemetry!() as {
         readonly longTasks: { readonly totalCount: number };
       };
-      expect(afterPostResetLt.longTasks.totalCount).toBe(1);
+      expect(afterPostResetLt.longTasks.totalCount).toBe(2);
     });
 
     it('[P1-2] captures a post-keydown Frame-1 launch stall while excluding a pre-keydown stall', () => {
@@ -1859,16 +1863,16 @@ describe('Playtest Bot Integrity — QA Audit R2 Regression Guards', () => {
       h.emitLongTask(225, 80);
       h.setNow(310);
       h.probe.resumePerfRecording!();
-      h.tickRaf(326.67); // skipped post-pause frame #1
-      h.tickRaf(343.34); // skipped post-pause frame #2 (2-rAF cooldown)
+      h.tickRaf(326.67); // skipped pause-spanning frame #1
+      h.tickRaf(343.34); // first unpaused live frame (recorded!)
 
       // Unpaused LongTask inside battle entry window -> counted!
       h.emitLongTask(350, 68);
-      h.tickRaf(360.01); // frame 2
-      h.tickRaf(376.68); // frame 3
+      h.tickRaf(360.01); // frame 3
+      h.tickRaf(376.68); // frame 4
 
       const entry = h.probe.endBattleEntry!() as BattleEntryMetric;
-      expect(entry.frameCount).toBe(3);
+      expect(entry.frameCount).toBe(4);
       expect(entry.longTasksCount).toBe(1);
       expect(entry.longTasksMaxMs).toBeCloseTo(68, 1);
     });
@@ -6201,8 +6205,7 @@ describe('Playtest Bot Integrity — QA Audit R2 Regression Guards', () => {
       probe.pausePerfRecording();
       tickRaf(60);
       probe.resumePerfRecording();
-      // Next 2 rAFs after resume must be skipped to isolate compositor/PNG backpressure!
-      tickRaf(33.4);
+      // Only the single pause-spanning rAF #1 is skipped; rAF #2 is live unpaused gameplay (never blacked out!)
       tickRaf(33.4);
       expect(probe.getTelemetrySegment().rawFrames.gameplayFrameDeltas.length).toBe(framesBeforePause);
       tickRaf(16.7);
@@ -7162,17 +7165,16 @@ describe('Playtest Bot Integrity — QA Audit R2 Regression Guards', () => {
       expect(segWhileNestedPaused.framePacing.maxFrameMs).toBeLessThan(50);
       expect(segWhileNestedPaused.longTasks.gameplayCount).toBe(0);
 
-      // Final 2nd resume exits pause -> after 2 cooldown rAFs, normal rAF recording resumes
+      // Final 2nd resume exits pause -> after 1 pause-spanning rAF, normal rAF recording resumes immediately
       pauseProbe.resumePerfRecording();
-      tickPauseRaf(16.7); // cooldown #1
-      tickPauseRaf(16.7); // cooldown #2
-      tickPauseRaf(16.7); // first resumed frame
+      tickPauseRaf(16.7); // pause-spanning rAF #1 (skipped)
+      tickPauseRaf(16.7); // first resumed live frame (recorded!)
       expect(pauseProbe.getTelemetrySegment().rawFrames.gameplayFrameDeltas.length).toBe(
         framesBeforeNestedPause + 1,
       );
 
-      // Unified 2-rAF cooldown pause window: during the 2 skipped cooldown rAFs after resume,
-      // a 70ms LongTask MUST be excluded AND cooldown elapsed time (160ms) MUST NOT inflate entranceDurationMs!
+      // Unified 1-rAF pause-spanning window: during the skipped pause-spanning rAF #1 after resume,
+      // a 70ms compositor LongTask MUST be excluded AND pause-spanning time (80ms) MUST NOT inflate entranceDurationMs!
       barHidden = true;
       barOpacity = '0';
       pauseProbe.beginBattleEntry(1020, 764, { expectedInputUnlockMs: 820 });
@@ -7184,14 +7186,13 @@ describe('Playtest Bot Integrity — QA Audit R2 Regression Guards', () => {
       nowMs += 200; // 200ms explicit pause
       pauseProbe.resumePerfRecording();
       const cooldownLtStart = nowMs + 5;
-      tickPauseRaf(80); // skipped cooldown rAF #1 (+80ms)
-      emitLongTask!(cooldownLtStart, 70); // 70ms LongTask strictly inside cooldown window
-      tickPauseRaf(80); // skipped cooldown rAF #2 (+80ms; total 160ms cooldown)
+      tickPauseRaf(80); // skipped pause-spanning rAF #1 (+80ms)
+      emitLongTask!(cooldownLtStart, 70); // 70ms LongTask strictly inside pause-spanning window
       barHidden = false;
       barOpacity = '';
-      tickPauseRaf(16.7); // HUD visible (unpaused ~100.2ms; buggy w/ cooldown ~260.2ms)
+      tickPauseRaf(16.7); // HUD visible (unpaused ~100.2ms; buggy w/ pause span ~180.2ms+)
       tickPauseRaf(30);
-      tickPauseRaf(30); // finishes entrance (unpaused ~160.2ms; buggy w/ cooldown ~320.2ms)
+      tickPauseRaf(30); // finishes entrance (unpaused ~160.2ms; buggy w/ pause span ~240.2ms+)
       const cooldownMetric = pauseProbe.endBattleEntry();
       expect(cooldownMetric).not.toBeNull();
       expect(pauseProbe.getTelemetrySegment().longTasks.gameplayCount).toBe(0);
