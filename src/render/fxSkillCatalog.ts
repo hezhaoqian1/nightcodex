@@ -34,6 +34,14 @@ export function classifySkillVfxProfile(skill: SkillDef): SkillVfxProfile {
   const isAoe = skill.target === 'enemy_all' || skill.target === 'ally_all';
   const isDetonate =
     effects?.some((e) => e !== undefined && e !== null && e.kind === 'detonate_status') ?? false;
+  const isOffensiveDetonate =
+    effects?.some(
+      (e) =>
+        e !== undefined &&
+        e !== null &&
+        e.kind === 'detonate_status' &&
+        e.bonusEffect !== 'shield',
+    ) ?? false;
   const isMultiHit =
     effects?.some(
       (e) => e !== undefined && e !== null && e.kind === 'damage' && (e.hits ?? 1) > 1,
@@ -42,26 +50,66 @@ export function classifySkillVfxProfile(skill: SkillDef): SkillVfxProfile {
     effects?.some(
       (e) => e !== undefined && e !== null && e.kind === 'damage' && e.pierceShield === true,
     ) ?? false;
+  const hasDamageEffect =
+    effects?.some((e) => e !== undefined && e !== null && e.kind === 'damage') ?? false;
+
+  let maxStripPower = 0;
+  let maxSingleHitDamage = 0;
+  if (effects !== undefined) {
+    for (let i = 0; i < effects.length; i += 1) {
+      const e = effects[i];
+      if (e === undefined || e === null) {
+        continue;
+      }
+      if (e.kind === 'strip_shield' && Number.isFinite(e.power) && e.power > maxStripPower) {
+        maxStripPower = e.power;
+      } else if (
+        e.kind === 'damage' &&
+        (e.hits ?? 1) <= 1 &&
+        Number.isFinite(e.power) &&
+        e.power > maxSingleHitDamage
+      ) {
+        maxSingleHitDamage = e.power;
+      }
+    }
+  }
 
   const costType = skill.cost?.type ?? 'none';
   const costAmount = Number.isFinite(skill.cost?.amount) ? skill.cost.amount : 0;
   const power = Number.isFinite(skill.power) ? skill.power : 0;
+  const isOffensive =
+    skill.effect === 'damage' ||
+    skill.effect === 'strip_shield' ||
+    hasDamageEffect ||
+    isOffensiveDetonate;
+  const isHeavyStripCleave =
+    skill.effect === 'strip_shield' &&
+    !isAoe &&
+    !isMultiHit &&
+    maxStripPower >= 14 &&
+    maxSingleHitDamage >= 13;
 
   let tier: SkillVisualTier;
-  if (
-    isDetonate ||
-    (costType === 'charge' && costAmount >= 2) ||
-    costType === 'stacks' ||
-    (isAoe && costType !== 'none') ||
-    power >= 200
+  if (skill.trigger !== 'active') {
+    tier = 'light';
+  } else if (
+    isOffensive &&
+    (isOffensiveDetonate ||
+      (costType === 'charge' && costAmount >= 2) ||
+      costType === 'stacks' ||
+      (skill.target === 'enemy_all' &&
+        costType !== 'none' &&
+        (costType === 'cooldown' || (costType === 'charge' && costAmount >= 2) || power >= 160)) ||
+      power >= 200)
   ) {
     tier = 'ultimate';
   } else if (
-    (costType === 'charge' && costAmount === 1) ||
+    (costType === 'charge' && costAmount >= 1) ||
+    costType === 'stacks' ||
     costType === 'hp_pct' ||
     costType === 'cooldown' ||
     power >= 145 ||
-    skill.effect === 'strip_shield'
+    (skill.effect === 'strip_shield' && (costType !== 'none' || power >= 145 || isHeavyStripCleave))
   ) {
     tier = 'heavy';
   } else {

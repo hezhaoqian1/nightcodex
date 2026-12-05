@@ -1795,10 +1795,13 @@ export function buildElementalCombatVoice(input: ElementalCombatVoiceInput): voi
     : shieldAbsorbed
       ? (SHIELD_ABSORB_DEFLECT_PEAK + SHIELD_ABSORB_SPARKLE_PEAK) * gainScale
       : 0;
-  const resistedExtra = isResisted ? RESISTED_DEFLECT_PEAK * multiHitBodyScale * gainScale : 0;
+  const shouldAddResistedDeflect = isResisted && !shieldAbsorbed && !piercesShield;
+  const resistedExtra = shouldAddResistedDeflect
+    ? RESISTED_DEFLECT_PEAK * multiHitBodyScale * gainScale
+    : 0;
   const aoeExtra = shouldAddAoeSweep ? ELEMENT_AOE_SWEEP_PROFILES[element].peak * gainScale : 0;
   const hasAdditiveMicroLayer =
-    piercesShield || shieldAbsorbed || shouldAddAoeSweep || isResisted;
+    piercesShield || shieldAbsorbed || shouldAddAoeSweep || shouldAddResistedDeflect;
   const rawPeakSum =
     rawBasePeak + rawBloomPeak + rawCritPeak + shieldExtra + resistedExtra + aoeExtra;
   const peakCapBudget = MAX_ELEMENTAL_VOICE_PEAK_CAP * gainScale;
