@@ -45,7 +45,8 @@ vi.mock('../src/render/creatures', async (importOriginal) => {
 import { CONTENT_PACK } from '../src/data/content-pack';
 import type { CreatureRenderSpec } from '../src/render/creatures';
 import type { BossStageDirector } from '../src/render/bossStage';
-import { VIEWPORT } from '../src/render/coords';
+import { BATTLE_STAGE_SLOTS, VIEWPORT } from '../src/render/coords';
+import { ELEMENT_COLORS, PALETTE, type ElementId } from '../src/render/palette';
 import type { BattleVfxDirector } from '../src/render/vfx';
 import {
   ExploreScene,
@@ -62,7 +63,7 @@ import {
   type SimEvent,
 } from '../src/sim/index';
 import { projectRunStateToViewModel } from '../src/ui/liveAdapter';
-import type { BattleView, UiViewModel, UnitView } from '../src/ui/viewModel';
+import type { BattleView, EnemyIntentView, UiViewModel, UnitView } from '../src/ui/viewModel';
 
 interface DrawnTextEntry {
   readonly text: string;
@@ -92,6 +93,11 @@ interface ExploreSceneR64Access {
   battleEntrance: { isActive: () => boolean; reset: () => void };
   battleBackdropCanvas: HTMLCanvasElement | null;
   battleBackdropKey: string;
+  battleBackdropDungeonRef: UiViewModel['dungeon'] | null;
+  battleBackdropSecretRoomsRef: readonly unknown[] | undefined;
+  lastDungeonSource: UiViewModel['dungeon'] | null;
+  lastFloorThemeSource: unknown;
+  lastSecretRoomsSource: readonly unknown[] | undefined;
   cachedSynergyHudInBattle: boolean;
   fontAtlasPrewarmed: boolean;
   prewarmedFloorTag: string;
@@ -131,9 +137,20 @@ interface ExploreSceneR64Access {
     entrance?: unknown,
     isWarmup?: boolean,
   ): void;
+  drawBackFoeMiniPlate(
+    ctx: CanvasRenderingContext2D,
+    foe: UnitView,
+    pos: { readonly x: number; readonly y: number },
+    intent: EnemyIntentView | null,
+    isSelectedTarget: boolean,
+    isFrontCleared: boolean,
+    backSnipeKeys: readonly string[],
+    effectiveHostility: number | null,
+  ): void;
   bakeBattleBackdropCanvas(width: number, height: number): void;
   prewarmFloorAssets(): void;
   openBaseCampFromSettlement(): void;
+  teardownResources(disposeAudio: boolean): void;
   dispose(): void;
 }
 
@@ -1208,6 +1225,170 @@ describe('R64 Core UX & Mid-Battle Resume Fixes', () => {
         expect(bakeBackdropSpy).toHaveBeenCalledTimes(0);
         scene.redrawStage();
         expect(bakeBackdropSpy).toHaveBeenCalledTimes(1);
+      } finally {
+        scene.dispose();
+      }
+    });
+  });
+
+  // ===========================================================================
+  // [R63-1b][P1] Prototype-key guard on ELEMENT_COLORS in drawBackFoeMiniPlate
+  // ===========================================================================
+  describe('[R63-1b][P1] drawBackFoeMiniPlate prototype-key guard on ELEMENT_COLORS', () => {
+    it('does not crash on prototype-key foe.element (toString, constructor, valueOf, __proto__) and falls back cleanly while preserving valid element strokes', () => {
+      const f1State = descendToFloor(20261210, 1);
+      const { scene } = createHeadlessScene(f1State);
+      try {
+        const makeStrokeRecorder = () => {
+          const strokes: string[] = [];
+          const rec = createRecordingCanvas2DContext();
+          const origStroke = rec.ctx.stroke;
+          rec.ctx.stroke = () => {
+            strokes.push(String(rec.ctx.strokeStyle));
+            (origStroke as () => void).call(rec.ctx);
+          };
+          return { ctx: rec.ctx, strokes };
+        };
+
+        for (const badKey of ['toString', 'constructor', 'valueOf', '__proto__'] as const) {
+          const { ctx, strokes } = makeStrokeRecorder();
+          const badFoe = makeMinimalUnitView({
+            instanceId: `foe_proto_${badKey}`,
+            name: '异蚀兽',
+            element: badKey as unknown as ElementId,
+          });
+          expect(
+            () =>
+              scene.drawBackFoeMiniPlate(
+                ctx,
+                badFoe,
+                BATTLE_STAGE_SLOTS.foeBackSlots[0],
+                null,
+                false,
+                false,
+                [],
+                null,
+              ),
+            `drawBackFoeMiniPlate must not throw on prototype key "${badKey}"`,
+          ).not.toThrow();
+          // Stroke color for emblem ring must be a valid rgba(...) derived from PALETTE.textPrimary (never Function / NaN)
+          expect(strokes.some((s) => s.includes('NaN') || s.includes('function'))).toBe(false);
+          expect(strokes.length).toBeGreaterThanOrEqual(2);
+        }
+
+        // Control: valid element ('metal') continues rendering with ELEMENT_COLORS.metal
+        const { ctx: metalCtx, strokes: metalStrokes } = makeStrokeRecorder();
+        const metalFoe = makeMinimalUnitView({
+          instanceId: 'foe_valid_metal',
+          name: '金纹兽',
+          element: 'metal',
+        });
+        expect(() =>
+          scene.drawBackFoeMiniPlate(
+            metalCtx,
+            metalFoe,
+            BATTLE_STAGE_SLOTS.foeBackSlots[0],
+            null,
+            false,
+            false,
+            [],
+            null,
+          ),
+        ).not.toThrow();
+        expect(
+          metalStrokes.some((s) => s.toUpperCase() === ELEMENT_COLORS.metal.toUpperCase()),
+        ).toBe(true);
+        expect(PALETTE.textPrimary).toBeTruthy();
+      } finally {
+        scene.dispose();
+      }
+    });
+  });
+
+  // ===========================================================================
+  // [R63-3][P2] Clear stale floor/backdrop/theme references on descend,
+  // restart, openBaseCampFromSettlement, and teardownResources
+  // ===========================================================================
+  describe('[R63-3][P2] Clear old-floor & post-teardown references in ExploreScene', () => {
+    it('clears battleBackdropDungeonRef and battleBackdropSecretRoomsRef on floor_descended, restart, and openBaseCampFromSettlement', () => {
+      const f1State = createRun(20261210, {
+        starterParty: [
+          { speciesId: 'echo_eave' },
+          { speciesId: 'corrode_moss' },
+          { speciesId: 'ember_candle' },
+        ],
+        content: CONTENT_PACK,
+        maxFloors: 5,
+        floorThemeMode: true,
+        secretRoomMode: true,
+      });
+      const { scene } = createHeadlessScene(f1State);
+      try {
+        const fakeSecretRooms = [{ id: 'sr_old', revealed: false, claimed: false }];
+
+        // 1. floor_descended in updatePresentationState()
+        scene.battleBackdropKey = 'f1-backdrop-key';
+        scene.battleBackdropDungeonRef = scene.currentVm.dungeon;
+        scene.battleBackdropSecretRoomsRef = fakeSecretRooms;
+        const descendedState: RunState = {
+          ...f1State,
+          tick: f1State.tick + 1,
+          floor: 2,
+          lastEvents: [{ type: 'floor_descended', floor: 2, isBossFloor: false }],
+        };
+        scene.updatePresentationState({ type: 'descend' }, f1State, descendedState, null);
+        expect(scene.battleBackdropKey).toBe('');
+        expect(scene.battleBackdropDungeonRef).toBeNull();
+        expect(scene.battleBackdropSecretRoomsRef).toBeUndefined();
+
+        // 2. restart in updatePresentationState()
+        scene.battleBackdropKey = 'f2-backdrop-key';
+        scene.battleBackdropDungeonRef = scene.currentVm.dungeon;
+        scene.battleBackdropSecretRoomsRef = fakeSecretRooms;
+        scene.updatePresentationState({ type: 'restart' }, descendedState, f1State, null);
+        expect(scene.battleBackdropKey).toBe('');
+        expect(scene.battleBackdropDungeonRef).toBeNull();
+        expect(scene.battleBackdropSecretRoomsRef).toBeUndefined();
+
+        // 3. openBaseCampFromSettlement()
+        scene.battleBackdropKey = 'settlement-backdrop-key';
+        scene.battleBackdropDungeonRef = scene.currentVm.dungeon;
+        scene.battleBackdropSecretRoomsRef = fakeSecretRooms;
+        scene.openBaseCampFromSettlement();
+        expect(scene.battleBackdropKey).toBe('');
+        expect(scene.battleBackdropDungeonRef).toBeNull();
+        expect(scene.battleBackdropSecretRoomsRef).toBeUndefined();
+      } finally {
+        scene.dispose();
+      }
+    });
+
+    it('clears lastDungeonSource, lastFloorThemeSource, and lastSecretRoomsSource during teardownResources()', () => {
+      const f1State = createRun(20261210, {
+        starterParty: [
+          { speciesId: 'echo_eave' },
+          { speciesId: 'corrode_moss' },
+          { speciesId: 'ember_candle' },
+        ],
+        content: CONTENT_PACK,
+        maxFloors: 5,
+        floorThemeMode: true,
+        secretRoomMode: true,
+      });
+      const { scene } = createHeadlessScene(f1State);
+      try {
+        expect(scene.lastDungeonSource).not.toBeNull();
+        expect(scene.lastFloorThemeSource).toBeDefined();
+        expect(scene.lastSecretRoomsSource).toBeDefined();
+
+        scene.teardownResources(false);
+
+        expect(scene.lastDungeonSource).toBeNull();
+        expect(scene.lastFloorThemeSource).toBeUndefined();
+        expect(scene.lastSecretRoomsSource).toBeUndefined();
+        expect(scene.battleBackdropKey).toBe('');
+        expect(scene.battleBackdropDungeonRef).toBeNull();
+        expect(scene.battleBackdropSecretRoomsRef).toBeUndefined();
       } finally {
         scene.dispose();
       }

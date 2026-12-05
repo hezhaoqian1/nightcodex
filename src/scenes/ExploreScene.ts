@@ -7028,6 +7028,9 @@ export class ExploreScene extends Phaser.Scene {
     this.bossStageDirector.reset();
     this.clearBattleOutroState();
     this.invalidateSynergyHudBoundsCache(true);
+    this.battleBackdropKey = '';
+    this.battleBackdropDungeonRef = null;
+    this.battleBackdropSecretRoomsRef = undefined;
     this.pendingBattleBackdropPrebake = false;
     this.vfx.clear();
     this.audio.stopAllSfx?.();
@@ -8903,6 +8906,8 @@ export class ExploreScene extends Phaser.Scene {
       this.relicToast = null;
       this.relicToastRemainingSec = 0;
       this.battleBackdropKey = '';
+      this.battleBackdropDungeonRef = null;
+      this.battleBackdropSecretRoomsRef = undefined;
       this.pendingBattleBackdropPrebake = false;
       this.settlementBackdropKey = '';
       for (const badgeCanvas of this.railSpriteCache.values()) {
@@ -15667,7 +15672,8 @@ export class ExploreScene extends Phaser.Scene {
     const emblemInHeaderRow = !hasIntentRow && !hasStatuses;
     const emblemCx = pillX + 11;
     const emblemCy = hasIntentRow ? pillY + 32 : emblemInStatusRow ? pillY + 31.5 : pillY + 12;
-    const elemColor = ELEMENT_COLORS[foe.element] ?? PALETTE.textPrimary;
+    const hasOwnElemColor = Object.prototype.hasOwnProperty.call(ELEMENT_COLORS, foe.element);
+    const elemColor = hasOwnElemColor ? ELEMENT_COLORS[foe.element] : PALETTE.textPrimary;
     ctx.beginPath();
     ctx.arc(emblemCx, emblemCy, 5, 0, Math.PI * 2);
     ctx.fillStyle = PALETTE.bgAbyss;
@@ -15675,7 +15681,9 @@ export class ExploreScene extends Phaser.Scene {
     ctx.strokeStyle = withAlpha(elemColor, 0.72);
     ctx.lineWidth = 0.9;
     ctx.stroke();
-    drawElementEmblem(ctx, foe.element, emblemCx, emblemCy, 12);
+    if (hasOwnElemColor) {
+      drawElementEmblem(ctx, foe.element, emblemCx, emblemCy, 12);
+    }
 
     const headerMaxW = emblemInHeaderRow ? pillW - 25 : pillW - 14;
     const headerCenterX = (emblemInHeaderRow ? pillX + 19 : pillX + 8) + headerMaxW * 0.5;
@@ -16731,6 +16739,8 @@ export class ExploreScene extends Phaser.Scene {
     this.tideSurgeBurst = null;
     this.altarBurst = null;
     this.secretRevealBurst = null;
+    this.lastDungeonSource = null;
+    this.lastFloorThemeSource = undefined;
     this.lastSecretRoomsSource = undefined;
     this.hasManualTargetSelection = false;
     this.clearBattleStageHover(false);
