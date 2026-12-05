@@ -9,6 +9,7 @@
  * - Pre-highlights the engine's default recommended slot so `[Enter]` or `[P]` confirms in 1 keystroke.
  */
 
+import { CONTENT_PACK } from '../data/content-pack';
 import { SPRITE_SIZES } from '../render/coords';
 import { drawCreature } from '../render/creatures';
 import {
@@ -18,6 +19,13 @@ import {
   type ElementId,
 } from '../render/palette';
 import type { UnitView } from './viewModel';
+
+export interface PactReplaceTargetBaseStats {
+  readonly maxHp: number;
+  readonly atk: number;
+  readonly def: number;
+  readonly spd: number;
+}
 
 export interface PactReplaceSlotOption {
   readonly slotIndex: number;
@@ -32,9 +40,12 @@ export interface PactReplaceRequest {
   readonly targetSpeciesId?: string;
   readonly targetClan?: ClanId;
   readonly targetElement?: ElementId;
+  readonly targetAlreadyInCodex?: boolean;
+  readonly targetRoleLabel?: string;
+  readonly targetBaseStats?: PactReplaceTargetBaseStats;
   readonly chancePct: number;
   readonly slots: readonly PactReplaceSlotOption[];
-  readonly recommendedSlotIndex: number;
+  readonly recommendedSlotIndex?: number;
 }
 
 export interface PactReplaceModalHandlers {
@@ -131,6 +142,41 @@ const AFFIX_POLARITY_GLYPHS: Readonly<Record<UnitView['affixes'][number]['polari
   cursed: '▼',
 };
 
+const CLAN_TACTICAL_ROLE_SHORT: Readonly<Record<ClanId, string>> = {
+  corrode: '侵蚀·削甲',
+  seal: '叠印·厚盾',
+  echo: '蓄鸣·先手',
+  ember: '燃血·爆发',
+};
+
+interface SpeciesPreviewMeta {
+  readonly clan: ClanId;
+  readonly maxHp: number;
+  readonly atk: number;
+  readonly def: number;
+  readonly spd: number;
+}
+
+const SPECIES_PREVIEW_BY_ID: ReadonlyMap<string, SpeciesPreviewMeta> = new Map(
+  CONTENT_PACK.species.map((sp) => [
+    sp.id,
+    {
+      clan: sp.clan,
+      maxHp: sp.baseStats.maxHp,
+      atk: sp.baseStats.atk,
+      def: sp.baseStats.def,
+      spd: sp.baseStats.spd,
+    },
+  ]),
+);
+
+const CODEX_ONLY_DEFAULT_LABEL = '[0] 仅结契入谱（保留当前三兽）';
+const CODEX_ONLY_RECOMMENDED_LABEL = '◆ 推荐仅入谱 · [0] 仅结契入谱（保留当前三兽）';
+const CODEX_ONLY_DEFAULT_ARIA =
+  '仅结契入谱，保留当前三兽（弹窗内快捷键 0；战中按 Shift+P 可跳过本窗直接仅入谱）';
+const CODEX_ONLY_RECOMMENDED_ARIA =
+  '推荐仅结契入谱，保留当前三兽（弹窗内快捷键 0、Enter 或 P；战中按 Shift+P 可跳过本窗直接仅入谱）';
+
 export function mountPactReplaceModal(
   container: HTMLElement,
   handlers: PactReplaceModalHandlers,
@@ -186,8 +232,22 @@ export function mountPactReplaceModal(
       '[0] 仅入谱不换阵 · 本窗按 [Shift+P] 同效，战中按 [Shift+P] 可跳过本窗直接仅入谱',
     ),
   );
+  const targetStatsBar = createEl('div', 'nc-pact-replace-target-stats');
+  targetStatsBar.hidden = true;
+  const targetStatsText = createEl('span', 'nc-pact-replace-target-stats-text nc-num', '');
+  targetStatsText.hidden = true;
+  const targetCodexBadge = createEl('span', 'nc-pact-replace-codex-badge', '');
+  targetCodexBadge.hidden = true;
+  targetStatsBar.appendChild(targetStatsText);
+  targetStatsBar.appendChild(targetCodexBadge);
+
+  const recommendNoteEl = createEl('p', 'nc-pact-replace-recommend-note', '');
+  recommendNoteEl.hidden = true;
+
   header.appendChild(titleRow);
   header.appendChild(subtitleEl);
+  header.appendChild(targetStatsBar);
+  header.appendChild(recommendNoteEl);
   card.appendChild(header);
 
   // Party slot list (all 3 slots)
@@ -209,17 +269,14 @@ export function mountPactReplaceModal(
   const codexOnlyBtn = createEl(
     'button',
     'nc-btn nc-pact-replace-codex-btn',
-    '[0] 仅结契入谱（保留当前三兽）',
+    CODEX_ONLY_DEFAULT_LABEL,
   );
   codexOnlyBtn.type = 'button';
   codexOnlyBtn.dataset.slotIndex = '-1';
   codexOnlyBtn.dataset.action = 'codex-only';
   codexOnlyBtn.title =
     '结契成功后仅收录进兽谱，保留当前全部三兽不换阵（弹窗内按 [0]；战中按 [Shift+P] 可跳过本窗直接仅入谱）';
-  codexOnlyBtn.setAttribute(
-    'aria-label',
-    '仅结契入谱，保留当前三兽（弹窗内快捷键 0；战中按 Shift+P 可跳过本窗直接仅入谱）',
-  );
+  codexOnlyBtn.setAttribute('aria-label', CODEX_ONLY_DEFAULT_ARIA);
   const cancelBtn = createEl('button', 'nc-btn nc-pact-replace-cancel', '取消 [Esc]');
   cancelBtn.type = 'button';
   actions.appendChild(codexOnlyBtn);
@@ -414,7 +471,7 @@ export function mountPactReplaceModal(
       event.stopPropagation?.();
       event.stopImmediatePropagation?.();
       if (!event.repeat) {
-        if (event.shiftKey === true) {
+        if (event.shiftKey === true || effectiveRecommendedSlot === -1) {
           confirmSlot(-1);
         } else if (effectiveRecommendedSlot >= 0) {
           confirmSlot(effectiveRecommendedSlot);
@@ -455,6 +512,8 @@ export function mountPactReplaceModal(
       }
       if (effectiveRecommendedSlot >= 0) {
         confirmSlot(effectiveRecommendedSlot);
+      } else if (effectiveRecommendedSlot === -1) {
+        confirmSlot(-1);
       }
       return;
     }
@@ -581,12 +640,106 @@ export function mountPactReplaceModal(
       targetSpriteCanvas.height = 0;
     }
 
-    const recommendedCandidate = request.slots.find(
-      (s) => s != null && s.slotIndex === request.recommendedSlotIndex && !s.isLivingActive,
-    );
-    const fallbackSelectable = request.slots.find((s) => s != null && !s.isLivingActive);
-    effectiveRecommendedSlot =
-      recommendedCandidate?.slotIndex ?? fallbackSelectable?.slotIndex ?? -1;
+    const normalizedTargetSpeciesId =
+      typeof request.targetSpeciesId === 'string' ? request.targetSpeciesId.trim() : '';
+    const speciesPreview =
+      normalizedTargetSpeciesId.length > 0
+        ? SPECIES_PREVIEW_BY_ID.get(normalizedTargetSpeciesId)
+        : undefined;
+    const resolvedClan = request.targetClan ?? speciesPreview?.clan;
+    const customRole =
+      typeof request.targetRoleLabel === 'string' ? request.targetRoleLabel.trim() : '';
+    const roleShort =
+      customRole.length > 0
+        ? customRole
+        : resolvedClan !== undefined &&
+            Object.prototype.hasOwnProperty.call(CLAN_TACTICAL_ROLE_SHORT, resolvedClan)
+          ? CLAN_TACTICAL_ROLE_SHORT[resolvedClan]
+          : '';
+    const baseStats = request.targetBaseStats ?? speciesPreview;
+    const statParts: string[] = [];
+    if (roleShort.length > 0) {
+      statParts.push(`定位：${roleShort}`);
+    }
+    if (baseStats !== undefined) {
+      statParts.push(
+        `气血 ${safeInt(baseStats.maxHp, 1)}`,
+        `攻 ${safeInt(baseStats.atk, 1)}`,
+        `防 ${safeInt(baseStats.def, 0)}`,
+        `速 ${safeInt(baseStats.spd, 1)}`,
+      );
+    }
+    if (statParts.length > 0) {
+      targetStatsText.hidden = false;
+      targetStatsText.textContent = statParts.join(' · ');
+    } else {
+      targetStatsText.hidden = true;
+      targetStatsText.textContent = '';
+    }
+
+    if (typeof request.targetAlreadyInCodex === 'boolean') {
+      const alreadyBound = request.targetAlreadyInCodex;
+      targetCodexBadge.hidden = false;
+      targetCodexBadge.className = alreadyBound
+        ? 'nc-pact-replace-codex-badge nc-pact-replace-codex-badge--bound'
+        : 'nc-pact-replace-codex-badge nc-pact-replace-codex-badge--new';
+      targetCodexBadge.textContent = alreadyBound ? '✓ 兽谱已收录' : '✦ 新种未入谱';
+      targetCodexBadge.title = alreadyBound
+        ? '该异兽已收录于兽谱，重复结契不会新增兽谱共鸣'
+        : '该异兽尚未收录于兽谱，结契成功将计入新种收录';
+    } else {
+      targetCodexBadge.hidden = true;
+      targetCodexBadge.className = 'nc-pact-replace-codex-badge';
+      targetCodexBadge.textContent = '';
+      targetCodexBadge.title = '';
+    }
+    targetStatsBar.hidden = targetStatsText.hidden && targetCodexBadge.hidden;
+
+    const isExplicitCodexOnly = request.recommendedSlotIndex === -1;
+    let isCodexOnlyRecommended = false;
+    if (isExplicitCodexOnly) {
+      effectiveRecommendedSlot = -1;
+      isCodexOnlyRecommended = true;
+    } else {
+      const recommendedCandidate =
+        typeof request.recommendedSlotIndex === 'number' &&
+        Number.isInteger(request.recommendedSlotIndex) &&
+        request.recommendedSlotIndex >= 0
+          ? request.slots.find(
+              (s) => s != null && s.slotIndex === request.recommendedSlotIndex && !s.isLivingActive,
+            )
+          : request.slots.find((s) => s != null && s.isRecommended && !s.isLivingActive);
+      const fallbackSelectable = request.slots.find((s) => s != null && !s.isLivingActive);
+      effectiveRecommendedSlot =
+        recommendedCandidate?.slotIndex ?? fallbackSelectable?.slotIndex ?? -1;
+      isCodexOnlyRecommended = effectiveRecommendedSlot === -1;
+    }
+
+    if (isCodexOnlyRecommended) {
+      codexOnlyBtn.classList.add('nc-pact-replace-codex-btn--recommended');
+      codexOnlyBtn.setAttribute('aria-current', 'true');
+      codexOnlyBtn.textContent = CODEX_ONLY_RECOMMENDED_LABEL;
+      codexOnlyBtn.setAttribute('aria-label', CODEX_ONLY_RECOMMENDED_ARIA);
+      const hasMatchingLivingSlot =
+        normalizedTargetSpeciesId.length > 0 &&
+        request.slots.some(
+          (s) =>
+            s != null &&
+            (s.isLivingActive || s.unit.hp > 0) &&
+            s.unit.speciesId === normalizedTargetSpeciesId,
+        );
+      recommendNoteEl.hidden = false;
+      recommendNoteEl.textContent = hasMatchingLivingSlot
+        ? '◆ 队内已有同名夜兽，建议 [0] 仅结契入谱不换位'
+        : '◆ 当前无建议替换席位，推荐 [0] 仅结契入谱';
+    } else {
+      codexOnlyBtn.classList.remove('nc-pact-replace-codex-btn--recommended');
+      codexOnlyBtn.removeAttribute?.('aria-current');
+      codexOnlyBtn.textContent = CODEX_ONLY_DEFAULT_LABEL;
+      codexOnlyBtn.setAttribute('aria-label', CODEX_ONLY_DEFAULT_ARIA);
+      recommendNoteEl.hidden = true;
+      recommendNoteEl.textContent = '';
+    }
 
     renderedSlotButtons = [];
     for (const canvas of renderedSlotCanvases) {
@@ -769,11 +922,15 @@ export function mountPactReplaceModal(
     renderSlots(request);
 
     const initialFocusBtn =
-      renderedSlotButtons.find(
-        (entry) => !entry.disabled && entry.slotIndex === effectiveRecommendedSlot,
-      )?.button ??
-      renderedSlotButtons.find((entry) => !entry.disabled)?.button ??
-      cancelBtn;
+      effectiveRecommendedSlot === -1
+        ? !codexOnlyBtn.disabled && !codexOnlyBtn.hidden
+          ? codexOnlyBtn
+          : cancelBtn
+        : renderedSlotButtons.find(
+            (entry) => !entry.disabled && entry.slotIndex === effectiveRecommendedSlot,
+          )?.button ??
+          renderedSlotButtons.find((entry) => !entry.disabled)?.button ??
+          codexOnlyBtn;
     initialFocusBtn.focus();
   }
 

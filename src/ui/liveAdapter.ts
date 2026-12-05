@@ -8631,21 +8631,6 @@ function projectAltarOffer(state: RunState, index: ContentIndex): AltarOfferView
         : 7;
     const nextVision = currentVision >= 10 ? currentVision : Math.min(10, currentVision + 2);
 
-    let hiddenTrapCount = 0;
-    if (state.trapMode === true && rawDungeon !== null && Array.isArray(rawDungeon.traps)) {
-      for (let i = 0; i < rawDungeon.traps.length; i += 1) {
-        const trap = rawDungeon.traps[i];
-        if (
-          isRecord(trap) &&
-          trap.triggered !== true &&
-          trap.disarmed !== true &&
-          trap.visible === false
-        ) {
-          hiddenTrapCount += 1;
-        }
-      }
-    }
-
     const width =
       rawDungeon !== null &&
       typeof rawDungeon.width === 'number' &&
@@ -8663,6 +8648,46 @@ function projectAltarOffer(state: RunState, index: ContentIndex): AltarOfferView
     const explored =
       rawDungeon !== null && Array.isArray(rawDungeon.explored) ? rawDungeon.explored : [];
     const seenNodeIdx = new Set<number>();
+
+    let hiddenTrapCount = 0;
+    if (state.trapMode === true && rawDungeon !== null && Array.isArray(rawDungeon.traps)) {
+      const traps: readonly unknown[] = rawDungeon.traps;
+      for (let i = 0; i < traps.length; i += 1) {
+        const trap: unknown = traps[i];
+        if (!isRecord(trap) || trap.triggered === true || trap.disarmed === true) {
+          continue;
+        }
+        const wasHiddenFlag = trap.visible === false;
+        let wasUnexploredActive = false;
+        const pos: unknown = trap.pos;
+        if (isRecord(pos) && width > 0 && height > 0) {
+          const x: unknown = pos.x;
+          const y: unknown = pos.y;
+          if (
+            typeof x === 'number' &&
+            typeof y === 'number' &&
+            Number.isInteger(x) &&
+            Number.isInteger(y) &&
+            x >= 0 &&
+            x < width &&
+            y >= 0 &&
+            y < height
+          ) {
+            const trapIdx = y * width + x;
+            // Mirror sim handleChooseAltar markTileExploredOnly before markNodeExplored:
+            // active traps and special nodes stay strictly mutually exclusive.
+            seenNodeIdx.add(trapIdx);
+            if (explored[trapIdx] !== true) {
+              wasUnexploredActive = true;
+            }
+          }
+        }
+        if (wasHiddenFlag || wasUnexploredActive) {
+          hiddenTrapCount += 1;
+        }
+      }
+    }
+
     let unexploredNodeCount = 0;
     const countUnexploredNode = (pos: unknown): void => {
       if (!isRecord(pos) || width <= 0 || height <= 0) return;
@@ -8715,6 +8740,15 @@ function projectAltarOffer(state: RunState, index: ContentIndex): AltarOfferView
         for (let i = 0; i < rawDungeon.eliteTrials.length; i += 1) {
           const e = rawDungeon.eliteTrials[i];
           if (isRecord(e) && e.resolved !== true) countUnexploredNode(e.pos);
+        }
+      }
+      if (state.secretRoomMode === true && Array.isArray(rawDungeon.secretRooms)) {
+        for (let i = 0; i < rawDungeon.secretRooms.length; i += 1) {
+          const sr = rawDungeon.secretRooms[i];
+          if (isRecord(sr) && sr.claimed !== true) {
+            const anchor = sr.revealed === true ? sr.pos : sr.crackedWallPos;
+            countUnexploredNode(anchor);
+          }
         }
       }
     }
