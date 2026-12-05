@@ -1095,6 +1095,36 @@ export type DeferredBattleTurnAction =
   | { readonly kind: 'switch'; readonly memberIndex: number }
   | { readonly kind: 'pact'; readonly codexOnly?: boolean };
 
+export function isSameBattleTurnAction(
+  a: DeferredBattleTurnAction | null | undefined,
+  b: DeferredBattleTurnAction | null | undefined,
+): boolean {
+  if (a == null || b == null || a.kind !== b.kind) {
+    return false;
+  }
+  switch (a.kind) {
+    case 'skill':
+      return b.kind === 'skill' && a.skillIndex === b.skillIndex;
+    case 'switch':
+      return b.kind === 'switch' && a.memberIndex === b.memberIndex;
+    case 'pact':
+      return b.kind === 'pact' && Boolean(a.codexOnly) === Boolean(b.codexOnly);
+  }
+}
+
+function toBattleTurnActionFromInput(input: Input): DeferredBattleTurnAction | null {
+  switch (input.type) {
+    case 'use_skill':
+      return { kind: 'skill', skillIndex: input.skillIndex };
+    case 'switch_active':
+      return { kind: 'switch', memberIndex: input.memberIndex };
+    case 'attempt_pact':
+      return input.replaceSlotIndex === -1 ? { kind: 'pact', codexOnly: true } : { kind: 'pact' };
+    default:
+      return null;
+  }
+}
+
 /**
  * Enriches a generic `action_ignored: 'pact_condition_not_met'` whisper with the
  * target's exact unmet bond condition & live progress from `BindingTelemetryView`,
@@ -2556,6 +2586,8 @@ export class ExploreScene extends Phaser.Scene {
   private battleTurnCadenceRemainingSec = 0;
   private battleTurnCadenceStateKey: string | null = null;
   private deferredBattleTurnAction: DeferredBattleTurnAction | null = null;
+  private lastDispatchedBattleTurnAction: DeferredBattleTurnAction | null = null;
+  private activeDispatchBattleTurnAction: DeferredBattleTurnAction | null = null;
   private battleEntranceExploreVm: UiViewModel | null = null;
   private battleEntranceExploreDungeonView: DungeonRenderView | null = null;
   private battleEntranceExploreSprites: readonly StageEncounterSprite[] = [];
@@ -2929,40 +2961,15 @@ export class ExploreScene extends Phaser.Scene {
     ) {
       return;
     }
-    switch (action.kind) {
-      case 'skill': {
-        const slot = this.currentVm.battle?.activeSkills?.find(
-          (s) => s.skillIndex === action.skillIndex,
-        );
-        const targetIndex = resolveSkillDispatchTargetIndex({
-          ...(slot?.rowTarget !== undefined ? { skillRowTarget: slot.rowTarget } : {}),
-          selectedTargetIndex: this.resolveSelectedTargetIndex(this.currentVm.battle),
-          hasManualTargetSelection: this.hasManualTargetSelection,
-        });
-        this.dispatch({
-          type: 'use_skill',
-          skillIndex: action.skillIndex,
-          ...(targetIndex !== undefined ? { targetIndex } : {}),
-        });
-        return;
-      }
-      case 'switch':
-        this.dispatch({ type: 'switch_active', memberIndex: action.memberIndex });
-        return;
-      case 'pact':
-        if (action.codexOnly === true) {
-          this.requestAttemptPact({ codexOnly: true });
-        } else {
-          this.requestAttemptPact();
-        }
-        return;
-      case 'flee':
-        this.dispatch({ type: 'flee' });
-        return;
-      case 'tab':
-        this.cycleBattleTarget();
-        return;
+    if (action.kind === 'flee') {
+      this.dispatch({ type: 'flee' });
+      return;
     }
+    if (action.kind === 'tab') {
+      this.cycleBattleTarget();
+      return;
+    }
+    this.executeDeferredBattleTurnAction(action);
   }
 
   private getBattleTurnCadenceSec(): number {
@@ -2979,7 +2986,8 @@ export class ExploreScene extends Phaser.Scene {
   private syncBattleTurnCadenceStateValidity(): void {
     if (
       this.battleTurnCadenceRemainingSec <= 0 &&
-      this.deferredBattleTurnAction === null
+      this.deferredBattleTurnAction === null &&
+      this.lastDispatchedBattleTurnAction === null
     ) {
       this.battleTurnCadenceStateKey = null;
       return;
@@ -2993,9 +3001,10 @@ export class ExploreScene extends Phaser.Scene {
     }
   }
 
-  private armBattleTurnCadence(): void {
+  private armBattleTurnCadence(dispatchedAction: DeferredBattleTurnAction | null = null): void {
     this.battleTurnCadenceRemainingSec = this.getBattleTurnCadenceSec();
     this.deferredBattleTurnAction = null;
+    this.lastDispatchedBattleTurnAction = dispatchedAction;
     this.battleTurnCadenceStateKey = this.getBattleTurnCadenceStateKey();
   }
 
@@ -3004,6 +3013,7 @@ export class ExploreScene extends Phaser.Scene {
     if (resetCadence) {
       this.battleTurnCadenceRemainingSec = 0;
       this.battleTurnCadenceStateKey = null;
+      this.lastDispatchedBattleTurnAction = null;
     }
   }
 
@@ -3018,33 +3028,39 @@ export class ExploreScene extends Phaser.Scene {
     ) {
       return;
     }
-    switch (action.kind) {
-      case 'skill': {
-        const slot = this.currentVm.battle?.activeSkills?.find(
-          (s) => s.skillIndex === action.skillIndex,
-        );
-        const targetIndex = resolveSkillDispatchTargetIndex({
-          ...(slot?.rowTarget !== undefined ? { skillRowTarget: slot.rowTarget } : {}),
-          selectedTargetIndex: this.resolveSelectedTargetIndex(this.currentVm.battle),
-          hasManualTargetSelection: this.hasManualTargetSelection,
-        });
-        this.dispatch({
-          type: 'use_skill',
-          skillIndex: action.skillIndex,
-          ...(targetIndex !== undefined ? { targetIndex } : {}),
-        });
-        return;
-      }
-      case 'switch':
-        this.dispatch({ type: 'switch_active', memberIndex: action.memberIndex });
-        return;
-      case 'pact':
-        if (action.codexOnly === true) {
-          this.requestAttemptPact({ codexOnly: true });
-        } else {
-          this.requestAttemptPact();
+    const prevActiveAction = this.activeDispatchBattleTurnAction;
+    this.activeDispatchBattleTurnAction = action;
+    try {
+      switch (action.kind) {
+        case 'skill': {
+          const slot = this.currentVm.battle?.activeSkills?.find(
+            (s) => s.skillIndex === action.skillIndex,
+          );
+          const targetIndex = resolveSkillDispatchTargetIndex({
+            ...(slot?.rowTarget !== undefined ? { skillRowTarget: slot.rowTarget } : {}),
+            selectedTargetIndex: this.resolveSelectedTargetIndex(this.currentVm.battle),
+            hasManualTargetSelection: this.hasManualTargetSelection,
+          });
+          this.dispatch({
+            type: 'use_skill',
+            skillIndex: action.skillIndex,
+            ...(targetIndex !== undefined ? { targetIndex } : {}),
+          });
+          return;
         }
-        return;
+        case 'switch':
+          this.dispatch({ type: 'switch_active', memberIndex: action.memberIndex });
+          return;
+        case 'pact':
+          if (action.codexOnly === true) {
+            this.requestAttemptPact({ codexOnly: true });
+          } else {
+            this.requestAttemptPact();
+          }
+          return;
+      }
+    } finally {
+      this.activeDispatchBattleTurnAction = prevActiveAction;
     }
   }
 
@@ -3062,8 +3078,16 @@ export class ExploreScene extends Phaser.Scene {
     this.syncBattleTurnCadenceStateValidity();
     this.hud?.clearSkillInspect?.();
     if (this.battleTurnCadenceRemainingSec > 0) {
+      if (
+        this.deferredBattleTurnAction === null &&
+        isSameBattleTurnAction(action, this.lastDispatchedBattleTurnAction)
+      ) {
+        // Absorb accidental duplicate bounce inside the cadence window so double-tap / double-click
+        // never auto-replays a surprise 2nd attack or burns a 2nd scarce pact attempt.
+        return;
+      }
       // 1-slot latest-wins cadence deferral: protects each turn's visual beat, damage floaters,
-      // and whisper readability without ever dropping intentional follow-up inputs.
+      // and whisper readability without ever dropping intentional distinct follow-up inputs.
       this.deferredBattleTurnAction = action;
       return;
     }
@@ -5183,7 +5207,8 @@ export class ExploreScene extends Phaser.Scene {
 
     if (
       this.battleTurnCadenceRemainingSec > 0 ||
-      this.deferredBattleTurnAction !== null
+      this.deferredBattleTurnAction !== null ||
+      this.lastDispatchedBattleTurnAction !== null
     ) {
       this.syncBattleTurnCadenceStateValidity();
       if (
@@ -5199,12 +5224,16 @@ export class ExploreScene extends Phaser.Scene {
           const nextRemainingSec = this.battleTurnCadenceRemainingSec - dtSec;
           this.battleTurnCadenceRemainingSec = nextRemainingSec <= 1e-6 ? 0 : nextRemainingSec;
         }
-        if (
-          this.battleTurnCadenceRemainingSec <= 0 &&
-          this.deferredBattleTurnAction !== null &&
-          !this.isBattleEntranceInputLocked()
-        ) {
-          this.flushDeferredBattleTurnAction();
+        if (this.battleTurnCadenceRemainingSec <= 0) {
+          this.lastDispatchedBattleTurnAction = null;
+          if (
+            this.deferredBattleTurnAction !== null &&
+            !this.isBattleEntranceInputLocked()
+          ) {
+            this.flushDeferredBattleTurnAction();
+          } else if (this.deferredBattleTurnAction === null) {
+            this.battleTurnCadenceStateKey = null;
+          }
         }
       }
     }
@@ -7739,7 +7768,9 @@ export class ExploreScene extends Phaser.Scene {
       nextState.battle !== null &&
       nextState.battle.turn > prevState.battle.turn
     ) {
-      this.armBattleTurnCadence();
+      this.armBattleTurnCadence(
+        this.activeDispatchBattleTurnAction ?? toBattleTurnActionFromInput(input),
+      );
     }
     if (
       prevState.phase === 'battle' &&
