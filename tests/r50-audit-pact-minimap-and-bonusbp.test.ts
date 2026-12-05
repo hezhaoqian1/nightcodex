@@ -1105,7 +1105,7 @@ describe('[R50-Audit Finding 2 | P1] Honest bonusBp projection, Battle HUD chip,
       { content: CONTENT_PACK },
     );
     expect(vmPact.latestEventLine).toBe(
-      '#19 敌方血线/状态变动导致结契条件失效，本次结契未消耗次数',
+      '#19 敌方气血或状态变动导致结契条件失效，本次结契未消耗次数',
     );
   });
 

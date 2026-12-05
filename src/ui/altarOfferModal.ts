@@ -565,9 +565,12 @@ export function mountAltarOfferModal(
     const prevFocusedIdx = currentOptionButtons.indexOf(activeBeforeRender as HTMLButtonElement);
     const hadFocusOnLeave = activeBeforeRender === leaveBtn;
 
-    const kindMeta = Object.prototype.hasOwnProperty.call(ALTAR_KIND_META, offer.kind)
-      ? ALTAR_KIND_META[offer.kind]!
-      : ALTAR_KIND_META.vitality_pact;
+    const matchedKindMeta =
+      typeof offer.kind === 'string' &&
+      Object.prototype.hasOwnProperty.call(ALTAR_KIND_META, offer.kind)
+        ? ALTAR_KIND_META[offer.kind]
+        : undefined;
+    const kindMeta = matchedKindMeta ?? ALTAR_KIND_META.vitality_pact;
     const safeFloor = safeInt(offer.floor, 1);
     const safePct = safeInt(offer.hpCostPct, 0);
     const safeLiving = safeInt(offer.livingCount, 0);
