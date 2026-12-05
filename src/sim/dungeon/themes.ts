@@ -2023,7 +2023,7 @@ export function buildCorrodeTideMask(floor: DungeonFloor): readonly boolean[] {
     }
     roomDryCount[r] = walkableInRoom;
     roomMinDry[r] =
-      walkableInRoom > 0 ? Math.max(1, Math.ceil(walkableInRoom * 0.6)) : 0;
+      walkableInRoom > 0 ? Math.max(1, Math.floor((walkableInRoom * 3 + 4) / 5)) : 0;
   }
 
   // Mark active traps as non-safe in `dry` so connectivity and tactical-loop checks
@@ -2314,6 +2314,7 @@ export function buildCorrodeTideMask(floor: DungeonFloor): readonly boolean[] {
 
   const visitedStamp = new Int32Array(total);
   let stamp = 0;
+  let floodedCount = 0;
 
   const tryFloodTile = (x: number, y: number): boolean => {
     const idx = y * width + x;
@@ -2530,6 +2531,7 @@ export function buildCorrodeTideMask(floor: DungeonFloor): readonly boolean[] {
       }
     }
     mask[idx] = true;
+    floodedCount++;
     if (r !== -1) {
       roomDryCount[r] = (roomDryCount[r] ?? 0) - 1;
     }
@@ -2799,8 +2801,54 @@ export function buildCorrodeTideMask(floor: DungeonFloor): readonly boolean[] {
     }
   }
 
+  // Pass 2b: Deterministic compact fallback when Pass 1 + Pass 2 flooded 0 tiles.
+  // Scans non-protected room `'floor'` tiles (interior first, then non-doorway perimeter,
+  // then remaining perimeter) through `tryFloodTile` so dry connectivity, trap/elite/secret
+  // bypasses, tactical loops, and per-room >= 60% dry quotas remain 100% intact.
+  if (floodedCount === 0) {
+    const isAdjacentToCorridor = (x: number, y: number): boolean => {
+      for (const [dx, dy] of CARDINAL_DIRS) {
+        const nx = x + dx;
+        const ny = y + dy;
+        if (nx >= 0 && nx < width && ny >= 0 && ny < height) {
+          if (floor.tiles[ny * width + nx] === 'corridor') {
+            return true;
+          }
+        }
+      }
+      return false;
+    };
+    for (const mode of ['interior', 'non_doorway', 'any'] as const) {
+      for (let r = 0; r < sortedRooms.length && floodedCount === 0; r++) {
+        const room = sortedRooms[r];
+        if (room === undefined || !hasFiniteRoomBounds(room)) {
+          continue;
+        }
+        const minX = Math.max(0, Math.floor(room.x));
+        const maxX = Math.min(width - 1, Math.floor(room.x + room.width) - 1);
+        const minY = Math.max(0, Math.floor(room.y));
+        const maxY = Math.min(height - 1, Math.floor(room.y + room.height) - 1);
+        const scanMinX = mode === 'interior' ? minX + 1 : minX;
+        const scanMaxX = mode === 'interior' ? maxX - 1 : maxX;
+        const scanMinY = mode === 'interior' ? minY + 1 : minY;
+        const scanMaxY = mode === 'interior' ? maxY - 1 : maxY;
+        if (!(scanMinX <= scanMaxX && scanMinY <= scanMaxY)) {
+          continue;
+        }
+        for (let y = scanMinY; y <= scanMaxY && floodedCount === 0; y++) {
+          for (let x = scanMinX; x <= scanMaxX && floodedCount === 0; x++) {
+            if (mode === 'non_doorway' && isAdjacentToCorridor(x, y)) {
+              continue;
+            }
+            tryFloodRoomFloorTile(x, y);
+          }
+        }
+      }
+    }
+  }
+
   // Pass 3: Unassigned walkable `'floor'` tiles (e.g. room-less fixtures) get spaced grate pockets.
-  const unassignedQuotaDry = Math.max(1, Math.ceil(totalWalkable * 0.6));
+  const unassignedQuotaDry = Math.max(1, Math.floor((totalWalkable * 3 + 4) / 5));
   let currentDry = 0;
   for (let i = 0; i < total; i++) {
     if (dry[i] === 1) currentDry++;
