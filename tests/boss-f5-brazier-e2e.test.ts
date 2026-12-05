@@ -985,7 +985,9 @@ describe('Floor 5 climax 3-phase boss f5_warden_brazier (ember_brazier) E2E comb
     expect(p3Boss.spd).toBe(17); // 15 + 2
     expect(p3Boss.def).toBe(35); // 17 + 18
     expect(getStatusStacks(p3Boss, 'echo')).toBe(0);
-    expect(getStatusStacks(p3Boss, 'ember')).toBeGreaterThanOrEqual(p2EmberBefore + 2);
+    // P3 adds +2 ember and caps runaway ember stacking via maxSelfEmber: 7!
+    expect(getStatusStacks(p3Boss, 'ember')).toBeGreaterThanOrEqual(Math.min(7, p2EmberBefore + 2));
+    expect(getStatusStacks(p3Boss, 'ember')).toBeLessThanOrEqual(7);
 
     expect(p3State.lastEvents).toContainEqual({
       type: 'boss_phase_changed',

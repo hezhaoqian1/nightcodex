@@ -647,7 +647,7 @@ describe('Floor 3 boss f3_abyss E2E combat loop & save validation', () => {
           ...start.battle!,
           bossState: { ...start.battle!.bossState!, phase: 2, summonCount: 1, charge: null },
           enemies: [
-            { ...boss0, hp: Math.floor(boss0.maxHp / 2), spd: boss0.spd + 1, def: boss0.def + 8, weakness: 5, hostility: 0, shield: 0 },
+            { ...boss0, hp: Math.floor(boss0.maxHp / 2), spd: boss0.spd + 1, def: boss0.def + 16, weakness: 5, hostility: 0, shield: 0 },
             { ...add0, hp: 10, shield: 0 },
             summonedSiltP2,
           ],
@@ -1566,7 +1566,7 @@ describe('Floor 3 boss f3_abyss E2E combat loop & save validation', () => {
             ...abyssSeedBundle.state.battle!,
             bossState: { ...abyssSeedBundle.state.battle!.bossState!, phase: 2, summonCount: 1, charge: null },
             enemies: [
-              { ...startBoss, hp: Math.floor(startBoss.maxHp / 2), spd: startBoss.spd + 1, def: startBoss.def + 8, weakness: 5, hostility: 0, shield: 0 },
+              { ...startBoss, hp: Math.floor(startBoss.maxHp / 2), spd: startBoss.spd + 1, def: startBoss.def + 16, weakness: 5, hostility: 0, shield: 0 },
               { ...startAdd, hp: 10, shield: 0 },
               {
                 ...startAdd,

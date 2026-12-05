@@ -610,7 +610,7 @@ const REGISTERED_BOSS_SAVE_SPECS: Readonly<Partial<Record<BossArchetypeId, Regis
       summonSpeciesId: 'corrode_silt',
       summonScaleBp: 7200,
       phaseTransitions: {
-        2: { shieldGain: 84, spdDelta: 1, defDelta: 8, fallbackAllShield: 10 },
+        2: { shieldGain: 84, spdDelta: 1, defDelta: 16, fallbackAllShield: 10 },
       },
       phaseCharges: {
         1: {
@@ -639,7 +639,7 @@ const REGISTERED_BOSS_SAVE_SPECS: Readonly<Partial<Record<BossArchetypeId, Regis
           chargeShieldGain: 30,
           chargeCadenceTurns: 2,
           interruptKinds: ['shield_break', 'counter_element', 'charge_lock'],
-          backlashDamageBp: 1400,
+          backlashDamageBp: 2000,
           backlashWeakness: 2,
           backlashVulnerable: 2,
           applyCorrode: 2,
@@ -2294,6 +2294,11 @@ function isValidBossBattleStateForSave(
       charge.remainingTurns === expectedChargeSpec.chargeTurns &&
       bossEnemy.shield < expectedChargeSpec.chargeShieldGain
     ) {
+      return false;
+    }
+    // Any action reducing boss shield to 0 while a shield_break-interruptible charge is active
+    // immediately interrupts the charge (setting charge = null), so shield <= 0 is unreachable.
+    if (expectedChargeSpec.interruptKinds.includes('shield_break') && bossEnemy.shield <= 0) {
       return false;
     }
   } else if (bossEnemy.hp > 0 && bossPacted !== true) {
@@ -6447,6 +6452,8 @@ function isValidRunStateShape(
       }
       if (evType === 'boss_charge_started') {
         const evKinds = ev['interruptKinds'] as readonly BossInterruptKind[];
+        const activeBossPhase =
+          phase === 'battle' && isPlainRecord(battle) ? validatedBossState?.phase : undefined;
         const matchesChargeStartSpec = (
           spec: RegisteredBossSaveSpec,
           maxPhaseLimit?: number,
@@ -6455,7 +6462,9 @@ function isValidRunStateShape(
             const pNum = Number(phaseKey);
             if (
               c === undefined ||
-              (maxPhaseLimit !== undefined && pNum > maxPhaseLimit) ||
+              (activeBossPhase !== undefined
+                ? pNum !== activeBossPhase
+                : maxPhaseLimit !== undefined && pNum > maxPhaseLimit) ||
               c.ultimateId !== ev['ultimateId'] ||
               c.element !== ev['element'] ||
               (ev['remainingTurns'] as number) !== c.chargeTurns ||
@@ -6465,13 +6474,19 @@ function isValidRunStateShape(
             ) {
               continue;
             }
-            if (
-              phase === 'battle' &&
-              isPlainRecord(battle) &&
-              ((battle['turn'] as number) < (c.firstChargeTurn ?? 1) + 1 ||
-                validatedBossState?.charge == null)
-            ) {
-              continue;
+            if (phase === 'battle' && isPlainRecord(battle)) {
+              const activeCharge = validatedBossState?.charge;
+              if (
+                (battle['turn'] as number) < (c.firstChargeTurn ?? 1) + 1 ||
+                activeCharge == null ||
+                activeCharge.ultimateId !== ev['ultimateId'] ||
+                activeCharge.element !== ev['element'] ||
+                activeCharge.remainingTurns !== c.chargeTurns ||
+                activeCharge.interruptKinds.length !== evKinds.length ||
+                !activeCharge.interruptKinds.every((k, idx) => k === evKinds[idx])
+              ) {
+                continue;
+              }
             }
             return true;
           }

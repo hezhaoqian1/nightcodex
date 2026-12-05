@@ -37,6 +37,7 @@ export interface BossPhaseTransitionSpec {
   readonly cleanseDebuffs: boolean;
   readonly shiftElementTo?: Element;
   readonly selfEmberGain?: number;
+  readonly maxSelfEmber?: number;
   readonly summon?: BossSummonSpec;
 }
 
@@ -88,7 +89,7 @@ const F3_ABYSS_SPEC: BossArchetypeSpec = {
       chargeCadenceTurns: 2,
       firstChargeTurn: 1,
       interruptKinds: ['shield_break', 'counter_element', 'charge_lock'],
-      backlashDamageBp: 1400,
+      backlashDamageBp: 2000,
       backlashWeakness: 2,
       backlashVulnerable: 2,
       applyCorrode: 2,
@@ -100,7 +101,7 @@ const F3_ABYSS_SPEC: BossArchetypeSpec = {
       phase: 2,
       shieldGain: 84,
       spdDelta: 1,
-      defDelta: 8,
+      defDelta: 16,
       cleanseDebuffs: true,
       summon: {
         speciesId: 'corrode_silt',
@@ -315,6 +316,7 @@ const F5_WARDEN_BRAZIER_SPEC: BossArchetypeSpec = {
       cleanseDebuffs: true,
       shiftElementTo: 'earth',
       selfEmberGain: 2,
+      maxSelfEmber: 7,
     },
   ],
 };

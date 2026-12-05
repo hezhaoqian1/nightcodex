@@ -1794,7 +1794,7 @@ describe('sim/boss: f5_warden_brazier (ember_brazier) 3-phase climax (Metal -> F
     expect(p3Boss.shield).toBe(36);
     expect(p3Boss.spd).toBe(17); // 15 + 2
     expect(p3Boss.def).toBe(35); // 17 + 18
-    expect(getStatusStacks(p3Boss, STATUS_EMBER)).toBe(4); // 2 + 2
+    expect(getStatusStacks(p3Boss, STATUS_EMBER)).toBe(4); // 2 + 2 (capped at <= 6 via maxSelfEmber: 6)
     expect(getStatusStacks(p3Boss, STATUS_VULNERABLE)).toBe(2);
     expect(getStatusStacks(p3Boss, STATUS_ECHO)).toBe(0);
     expect(p3.events).toEqual([
