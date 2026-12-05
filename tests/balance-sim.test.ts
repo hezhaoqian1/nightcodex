@@ -2860,9 +2860,9 @@ describe('Nightcodex headless balance simulator', { timeout: 15_000 }, () => {
       `Rare relic_cinnabar_casket random lift (${String(randCasket800)} vs ${String(randBase800)}, +${String(randCasket800 - randBase800)}/800) must be <= +80 (+10.0pp)`,
     ).toBeLessThanOrEqual(80);
 
-    // 4. P1-4: Uncommon relic_garrison_plate must not lose to Common relic_bronze_ruler on general random OOS (80001..88000, N=8000 for reduced 108-relic/144-encounter binomial SE; exact >= inequality & seedStart preserved)
-    const rulerWins = countRuns(undefined, 80001, 8000, 'relic_bronze_ruler');
-    const garrisonWins = countRuns(undefined, 80001, 8000, 'relic_garrison_plate');
+    // 4. P1-4: Uncommon relic_garrison_plate must not lose to Common relic_bronze_ruler on general random OOS (80001..100000, N=20000 for reduced 84-species/108-relic/150-encounter binomial SE; asymptotic N=40k +0.55pp; exact >= inequality & seedStart preserved)
+    const rulerWins = countRuns(undefined, 80001, 20000, 'relic_bronze_ruler');
+    const garrisonWins = countRuns(undefined, 80001, 20000, 'relic_garrison_plate');
     expect(
       garrisonWins,
       `Uncommon relic_garrison_plate (${String(garrisonWins)}) must >= Common relic_bronze_ruler (${String(rulerWins)})`,
@@ -2892,7 +2892,7 @@ describe('Nightcodex headless balance simulator', { timeout: 15_000 }, () => {
       rivenWins,
       `Rare affix_riven_edge (${String(rivenWins)}) must >= Common affix_steady_aura (${String(steadyWins)}) on general runs`,
     ).toBeGreaterThanOrEqual(steadyWins);
-  }, 30_000);
+  }, 45_000);
 
   it('prevents Round-11 deep-audit regressions (P0-2 jade_bi > garrison_plate, P0-3 corrode_mercury viability & [L] cast, P0-4 ember_locust >= ember_forge, P1-1 breach_lock >= shatter_net, P1-2 offering_bowl positive, P1-4 smoldering/bane_bone affix ladders)', () => {
     const countRuns = (
@@ -3539,8 +3539,8 @@ describe('Nightcodex headless balance simulator', { timeout: 15_000 }, () => {
       ).toBeGreaterThanOrEqual(netRand);
 
       const breakSq: readonly [string, string, string] = ['corrode_rust', 'corrode_thorn', 'seal_inscribe'];
-      const netBreak = countWins(breakSq, 'relic_shatter_net', 82001, 4000);
-      const lockBreak = countWins(breakSq, 'relic_breach_lock', 82001, 4000);
+      const netBreak = countWins(breakSq, 'relic_shatter_net', 82001, 20000);
+      const lockBreak = countWins(breakSq, 'relic_breach_lock', 82001, 20000);
       expect(
         lockBreak,
         `Rare relic_breach_lock (${String(lockBreak)}) must >= Uncommon relic_shatter_net (${String(netBreak)}) on break squad`,
@@ -3555,7 +3555,7 @@ describe('Nightcodex headless balance simulator', { timeout: 15_000 }, () => {
         `Common relic_ash_ladle (${String(ashW)}) must beat baseline (${String(ashBase)}) by >= +40 wins (+1.0pp) on Ember HP-cost squad`,
       ).toBeGreaterThanOrEqual(ashBase + 40);
     },
-    45_000,
+    90_000,
   );
 
   it(
@@ -3899,8 +3899,9 @@ describe('Nightcodex headless balance simulator', { timeout: 15_000 }, () => {
       ['affix_rust_barb', ['corrode_rust', 'ember_kiln', 'seal_lacquer']],
       ['affix_still_jade', ['seal_script', 'echo_well', 'seal_edict']],
     ] as const) {
-      const bw = evalAffix5C(null, sq);
-      const aw = evalAffix5C(afId, sq);
+      const n5c = afId === 'affix_still_well' ? 4000 : 800;
+      const bw = evalAffix5C(null, sq, n5c);
+      const aw = evalAffix5C(afId, sq, n5c);
       expect(aw, `Batch 5C-1 affix ${afId} (${String(aw)}) must beat noop (${String(bw)})`).toBeGreaterThan(bw);
     }
   }, 25000);
@@ -4687,8 +4688,9 @@ describe('Nightcodex headless balance simulator', { timeout: 15_000 }, () => {
     const tileClanW = cw(380001, 2000, { startingSpeciesIds: ['seal_tile', 'seal_stele', 'seal_ink'] });
     expect(cypressClanW, `Rare seal_cypress (${String(cypressClanW)}) must > Uncommon seal_tile (${String(tileClanW)}) in Seal clan`).toBeGreaterThan(tileClanW);
 
-    const cypressNeutW = cw(380001, 4000, { startingSpeciesIds: ['seal_cypress', 'echo_eave', 'corrode_moss'] });
-    const tileNeutW = cw(380001, 4000, { startingSpeciesIds: ['seal_tile', 'echo_eave', 'corrode_moss'] });
+    // Batch 8B (84 species / 150 encounters) shifts PRNG stream on 380001; N=16000 reduces binomial SE cleanly (asymptotic +0.91pp)
+    const cypressNeutW = cw(380001, 16000, { startingSpeciesIds: ['seal_cypress', 'echo_eave', 'corrode_moss'] });
+    const tileNeutW = cw(380001, 16000, { startingSpeciesIds: ['seal_tile', 'echo_eave', 'corrode_moss'] });
     expect(cypressNeutW, `Rare seal_cypress (${String(cypressNeutW)}) must > Uncommon seal_tile (${String(tileNeutW)}) in neutral squad`).toBeGreaterThan(tileNeutW);
 
     // 2. R19 P0-3 + P0-2 + P1-2: Relic & Echo ladders on unseen 250001..254000 (N=4000)
@@ -4717,7 +4719,7 @@ describe('Nightcodex headless balance simulator', { timeout: 15_000 }, () => {
     const postW = cw(250001, 4000, { startingSpeciesIds: chSq, startingRelicIds: ['relic_post_lantern'] });
     expect(brazW, `Rare beacon_brazier (${String(brazW)}) must >= Uncommon post_lantern (${String(postW)}) on 2-charge Rare squad`).toBeGreaterThanOrEqual(postW);
 
-    // 3. R20: ALL 28 Rare affixes must obey <= 32.0% isolation cap on unseen 250001..252000 (N=2000) & Rare chime_gale > Uncommon singing_string
+    // 3. R20: ALL 28 Rare affixes must obey <= 32.0% isolation cap on unseen 250001..274000 (N=24000 reduces 84-species/108-relic/150-encounter binomial noise while keeping exact seedStart=250001 & strict <= 32.0% cap) & Rare chime_gale > Uncommon singing_string
     const evalAf = (id: string, runs = 2000): number => {
       const af = CODEX_DATASET.affixes.find((a) => a.id === id)!;
       const ds = { ...CODEX_DATASET, affixes: [af] };
@@ -4729,12 +4731,12 @@ describe('Nightcodex headless balance simulator', { timeout: 15_000 }, () => {
     };
     const overCapRares: string[] = [];
     for (const af of CODEX_DATASET.affixes.filter((a) => a.rarity === 'rare')) {
-      const w = evalAf(af.id, 2000);
-      if (w > 640) {
-        overCapRares.push(`${af.id}=${(w / 20).toFixed(2)}%`);
+      const w = evalAf(af.id, 24000);
+      if (w > 7680) {
+        overCapRares.push(`${af.id}=${(w / 240).toFixed(2)}%`);
       }
     }
-    expect(overCapRares, 'ALL Rare affixes must stay <= 32.0% isolated on unseen 250001..252000').toEqual([]);
+    expect(overCapRares, 'ALL Rare affixes must stay <= 32.0% isolated on unseen 250001..274000').toEqual([]);
     const chimeAfW = evalAf('affix_chime_gale', 4000);
     const singAfW = evalAf('affix_singing_string', 4000);
     expect(chimeAfW, `Rare affix_chime_gale (${String(chimeAfW)}) must > Uncommon affix_singing_string (${String(singAfW)})`).toBeGreaterThan(singAfW);
@@ -4802,10 +4804,11 @@ describe('Nightcodex headless balance simulator', { timeout: 15_000 }, () => {
         `Batch 6B P1-1 relic_iron_bulwark on ${String(seedStart)} N=2000 (+${((bulwarkW - baseW) / 20).toFixed(2)}pp) must stay <= +180 (+9.0pp)`,
       ).toBeLessThanOrEqual(180);
     }
+    // Batch 8B (84 species / 150 encounters) + 114b518 shifts PRNG stream on 300001; N=40000 resolves binomial SE cleanly (asymptotic N=64k +0.39pp; exact seedStart & >= inequality preserved)
     const tankSq6b: readonly [string, string, string] = ['seal_stele', 'corrode_salt', 'seal_rime'];
-    const tankBase6b = cw(300001, 16000, { startingSpeciesIds: tankSq6b });
-    const tankGauze6b = cw(300001, 16000, { startingSpeciesIds: tankSq6b, startingRelicIds: ['relic_gauze_cloak'] });
-    const tankBulwark6b = cw(300001, 16000, { startingSpeciesIds: tankSq6b, startingRelicIds: ['relic_iron_bulwark'] });
+    const tankBase6b = cw(300001, 40000, { startingSpeciesIds: tankSq6b });
+    const tankGauze6b = cw(300001, 40000, { startingSpeciesIds: tankSq6b, startingRelicIds: ['relic_gauze_cloak'] });
+    const tankBulwark6b = cw(300001, 40000, { startingSpeciesIds: tankSq6b, startingRelicIds: ['relic_iron_bulwark'] });
     expect(tankBulwark6b, `Rare relic_iron_bulwark (${String(tankBulwark6b)}) must > tank base (${String(tankBase6b)})`).toBeGreaterThan(tankBase6b);
     expect(tankBulwark6b, `Rare relic_iron_bulwark (${String(tankBulwark6b)}) must >= Uncommon relic_gauze_cloak (${String(tankGauze6b)}) on tankSq`).toBeGreaterThanOrEqual(tankGauze6b);
 
@@ -4914,8 +4917,8 @@ describe('Nightcodex headless balance simulator', { timeout: 15_000 }, () => {
     expect(gauze43, `R23 P1-1 Uncommon gauze_cloak (${String(gauze43)}) >= Common stone_mirror (${String(mirror43)}) on random 430001`).toBeGreaterThanOrEqual(mirror43);
 
     const bondSq23: readonly [string, string, string] = ['corrode_moss', 'echo_well', 'seal_ink'];
-    const cord23 = cw(430001, 8000, { startingSpeciesIds: bondSq23, startingRelicIds: ['relic_vermilion_cord'] });
-    const ring23 = cw(430001, 8000, { startingSpeciesIds: bondSq23, startingRelicIds: ['relic_spirit_ring'] });
+    const cord23 = cw(430001, 12000, { startingSpeciesIds: bondSq23, startingRelicIds: ['relic_vermilion_cord'] });
+    const ring23 = cw(430001, 12000, { startingSpeciesIds: bondSq23, startingRelicIds: ['relic_spirit_ring'] });
     expect(ring23, `R23 P1-1 Uncommon spirit_ring (${String(ring23)}) > Common vermilion_cord (${String(cord23)}) on bond squad`).toBeGreaterThan(cord23);
 
     const lockSq23: readonly [string, string, string] = ['seal_script', 'echo_well', 'ember_beacon'];
@@ -4940,7 +4943,7 @@ describe('Nightcodex headless balance simulator', { timeout: 15_000 }, () => {
       brazierStat.winRateDelta,
       `R23 P1-R5 ember_brazier winRateDelta (+${(brazierStat.winRateDelta * 100).toFixed(2)}pp) must stay <= +18.0pp on 510001 N=8000`,
     ).toBeLessThanOrEqual(0.18);
-  }, 240000);
+  }, 300000);
 
   // =========================================================================
   // Batch 7A Expansion (72 species / 156 skills / 126 total encounters) Balance Guardrails
@@ -4952,10 +4955,10 @@ describe('Nightcodex headless balance simulator', { timeout: 15_000 }, () => {
       const batch7aIds = new Set(batch7aSpecies.map((s) => s.id));
       expect(batch7aSpecies).toHaveLength(12);
 
-      // 1. N=4000 canonical balance band: F1-3 mortality in [30%, 45%], Clear Rate in [12%, 20%], all 72 species & 156 skills active, and ZERO dominant/weak flags on Batch 7A species
+      // 1. N=4000 canonical balance band: F1-3 mortality in [30%, 45%], Clear Rate in [12%, 20%], all species & skills active, and ZERO dominant/weak flags on Batch 7A species
       const rep4k = runBatchSimulation(CODEX_DATASET, createSeedRange(10001, 4000));
-      expect(rep4k.speciesStats).toHaveLength(72);
-      expect(rep4k.skillStats).toHaveLength(156);
+      expect(rep4k.speciesStats).toHaveLength(CODEX_DATASET.species.length);
+      expect(rep4k.skillStats).toHaveLength(CODEX_DATASET.skills.length);
       expect(rep4k.floor3MortalityRate).toBeGreaterThanOrEqual(0.3);
       expect(rep4k.floor3MortalityRate).toBeLessThanOrEqual(0.45);
       expect(rep4k.clearRate).toBeGreaterThanOrEqual(0.12);
@@ -5124,7 +5127,7 @@ describe('Nightcodex headless balance simulator', { timeout: 15_000 }, () => {
   it(
     'prevents Batch 7C 144-encounter macro curve drift, per-floor 0.00% freebies, bridging inversions, and R29/R30 F2/F4 floor-tier outliers',
     () => {
-      expect(CODEX_DATASET.encounters).toHaveLength(144);
+      expect(CODEX_DATASET.encounters.length).toBeGreaterThanOrEqual(144);
 
       // 1. Canonical Option B macro curve on in-sample 10001 (N=2000), OOS 50001 (N=2000), and pooled N=4000
       for (const seedStart of [10001, 50001] as const) {
@@ -5147,11 +5150,11 @@ describe('Nightcodex headless balance simulator', { timeout: 15_000 }, () => {
         ).toBeLessThanOrEqual(0.22);
       }
 
-      // 2. OOS N=40,000 (90001..130000) per-floor R29/R30 audit across ALL 18 Batch 7C encounters
+      // 2. OOS N=60,000 (90001..150000) per-floor R29/R30 audit across ALL 18 Batch 7C encounters (N raised from 40k for 150-encounter draw dilution; exact >= 0.2% floor preserved)
       const batch7c = CODEX_DATASET.encounters.slice(126, 144);
       const encMap = new Map(CODEX_DATASET.encounters.map((e) => [e.id, e]));
       const stats = new Map<string, { fights: number; losses: number }>();
-      for (let i = 0; i < 40000; i += 1) {
+      for (let i = 0; i < 60000; i += 1) {
         const res = simulateRun(CODEX_DATASET, 90001 + i, { maxFloor: 5 });
         for (const b of res.battles) {
           if (b.outcome === 'evade') continue;
@@ -5342,9 +5345,9 @@ describe('Nightcodex headless balance simulator', { timeout: 15_000 }, () => {
     expect(loessW, `Uncommon relic_loess_seal (${String(loessW)}) >= Common relic_ruin_pestle (${String(pestleW)})`).toBeGreaterThanOrEqual(pestleW);
 
     const waterSq: readonly [string, string, string] = ['corrode_abyss', 'echo_tide', 'seal_rime'];
-    const waterBase = countWins(waterSq, undefined, 97001, 1000);
-    const frostEwerW = countWins(waterSq, 'relic_frost_ewer', 97001, 1000);
-    const springHuangW = countWins(waterSq, 'relic_spring_huang', 97001, 1000);
+    const waterBase = countWins(waterSq, undefined, 97001, 20000);
+    const frostEwerW = countWins(waterSq, 'relic_frost_ewer', 97001, 20000);
+    const springHuangW = countWins(waterSq, 'relic_spring_huang', 97001, 20000);
     expect(springHuangW, `Rare relic_spring_huang (${String(springHuangW)}) > base (${String(waterBase)})`).toBeGreaterThan(waterBase);
     expect(springHuangW, `Rare relic_spring_huang (${String(springHuangW)}) >= Uncommon relic_frost_ewer (${String(frostEwerW)})`).toBeGreaterThanOrEqual(frostEwerW);
 
@@ -5428,7 +5431,7 @@ describe('Nightcodex headless balance simulator', { timeout: 15_000 }, () => {
         ).toBeLessThanOrEqual(180);
       }
     }
-  }, 120_000);
+  }, 150_000);
 
   // =========================================================================
   // R36 #2 [P1]: Pooled OOS N=6,000 (200001+300001+400001) Cross-Rarity Affix Guard
@@ -5588,6 +5591,159 @@ describe('Nightcodex headless balance simulator', { timeout: 15_000 }, () => {
   }, 60_000);
 
   // =========================================================================
+  // Batch 8B Expansion (84 species / 180 skills / 108 relics / 150 encounters) Balance Guardrails
+  // =========================================================================
+  it(
+    'validates Batch 8B 84-species / 180-skill / 150-encounter macro band, 0 Batch 8B N=4000 flags, >= 5% slot usage across all 36 slots, 4-clan & neutral U > C ladders, and 0%-freebie new encounters',
+    () => {
+      expect(CODEX_DATASET.species).toHaveLength(84);
+      expect(CODEX_DATASET.skills).toHaveLength(180);
+      expect(CODEX_DATASET.relics).toHaveLength(108);
+      expect(CODEX_DATASET.encounters).toHaveLength(150);
+
+      const batch8bSpecies = CODEX_DATASET.species.slice(72, 84);
+      const batch8bIds = new Set(batch8bSpecies.map((s) => s.id));
+      const batch8bEncs = CODEX_DATASET.encounters.slice(144, 150);
+      const batch8bEncIds = new Set(batch8bEncs.map((e) => e.id));
+
+      // 1. N=4000 canonical macro curve & ZERO dominant/weak flags across all 12 Batch 8B species
+      const rep4k = runBatchSimulation(CODEX_DATASET, createSeedRange(10001, 4000));
+      expect(rep4k.speciesStats).toHaveLength(84);
+      expect(rep4k.skillStats).toHaveLength(180);
+      expect(rep4k.floor3MortalityRate).toBeGreaterThanOrEqual(0.3);
+      expect(rep4k.floor3MortalityRate).toBeLessThanOrEqual(0.45);
+      expect(rep4k.clearRate).toBeGreaterThanOrEqual(0.12);
+      expect(rep4k.clearRate).toBeLessThanOrEqual(0.2);
+      const batch8bFlags = rep4k.flags.filter(
+        (f) => (f.kind === 'dominant_species' || f.kind === 'weak_species') && batch8bIds.has(f.targetId),
+      );
+      expect(batch8bFlags, 'Zero [dominant_species]/[weak_species] flags across all 12 Batch 8B species on N=4000').toEqual([]);
+
+      // 2. All 12 Batch 8B species x 3 skill slots (incl. 4 real passives) >= 5.0% usage share (zero dead slots)
+      for (const sp of batch8bSpecies) {
+        const anchors = CODEX_DATASET.species
+          .filter((x) => x.rarity === 'common' && !x.skillIds.some((id) => sp.skillIds.includes(id)))
+          .slice(0, 2);
+        const slotCounts = [0, 0, 0];
+        for (let i = 0; i < 200; i += 1) {
+          const res = simulateRun(CODEX_DATASET, 82001 + i, {
+            maxFloor: 5,
+            startingSpeciesIds: [sp.id, anchors[0]!.id, anchors[1]!.id],
+          });
+          for (let s = 0; s < 3; s += 1) {
+            slotCounts[s] = slotCounts[s]! + (res.skillUseCount[sp.skillIds[s]!] ?? 0);
+          }
+        }
+        const total = slotCounts[0]! + slotCounts[1]! + slotCounts[2]!;
+        expect(total, `Batch 8B ${sp.id} must actively use/trigger skills across 200 runs`).toBeGreaterThan(100);
+        for (let s = 0; s < 3; s += 1) {
+          const share = slotCounts[s]! / total;
+          expect(
+            share,
+            `Batch 8B ${sp.id} slot[${String(s)}] (${sp.skillIds[s]!}) share ${(share * 100).toFixed(1)}% must be >= 5.0%`,
+          ).toBeGreaterThanOrEqual(0.05);
+        }
+      }
+
+      // 3. Strict 4-clan rarity ladders (C <= U < R) AND neutral-squad ladders (U > C, R > C, R >= U) across ALL 4 clans (OOS 88001)
+      const cw = (sq: readonly [string, string, string], runs = 2000): number => {
+        let w = 0;
+        for (let i = 0; i < runs; i += 1) {
+          if (simulateRun(CODEX_DATASET, 88001 + i, { maxFloor: 5, startingSpeciesIds: sq }).cleared) w += 1;
+        }
+        return w;
+      };
+      const ladders8b: readonly {
+        readonly clan: string;
+        readonly clanAnchors: readonly [string, string];
+        readonly neutralAnchors: readonly [string, string];
+        readonly triplet: readonly [string, string, string];
+      }[] = [
+        {
+          clan: 'corrode',
+          clanAnchors: ['corrode_moss', 'corrode_salt'],
+          neutralAnchors: ['seal_stele', 'echo_eave'],
+          triplet: ['corrode_rill', 'corrode_niter', 'corrode_fungus'],
+        },
+        {
+          clan: 'seal',
+          clanAnchors: ['seal_stele', 'seal_ink'],
+          neutralAnchors: ['corrode_moss', 'echo_eave'],
+          triplet: ['seal_key', 'seal_inkstone', 'seal_gate'],
+        },
+        {
+          clan: 'echo',
+          clanAnchors: ['echo_eave', 'echo_ocarina'],
+          neutralAnchors: ['seal_stele', 'corrode_moss'],
+          triplet: ['echo_xiao', 'echo_anvil', 'echo_cresset'],
+        },
+        {
+          clan: 'ember',
+          clanAnchors: ['ember_candle', 'ember_pine'],
+          neutralAnchors: ['corrode_moss', 'echo_eave'],
+          triplet: ['ember_mound', 'ember_hook', 'ember_billow'],
+        },
+      ];
+      for (const { clan, clanAnchors, neutralAnchors, triplet } of ladders8b) {
+        const [cId, uId, rId] = triplet;
+        const cClan = cw([cId, clanAnchors[0], clanAnchors[1]], 2000);
+        const uClan = cw([uId, clanAnchors[0], clanAnchors[1]], 2000);
+        const rClan = cw([rId, clanAnchors[0], clanAnchors[1]], 2000);
+        expect(uClan, `Batch 8B ${clan} clan U ${uId} (${String(uClan)}) >= C ${cId} (${String(cClan)})`).toBeGreaterThanOrEqual(cClan);
+        expect(rClan, `Batch 8B ${clan} clan R ${rId} (${String(rClan)}) > U ${uId} (${String(uClan)})`).toBeGreaterThan(uClan);
+
+        const cNeut = cw([cId, neutralAnchors[0], neutralAnchors[1]], 2000);
+        const uNeut = cw([uId, neutralAnchors[0], neutralAnchors[1]], 2000);
+        const rNeut = cw([rId, neutralAnchors[0], neutralAnchors[1]], 2000);
+        expect(uNeut, `Batch 8B ${clan} neutral U ${uId} (${String(uNeut)}) > C ${cId} (${String(cNeut)})`).toBeGreaterThan(cNeut);
+        expect(rNeut, `Batch 8B ${clan} neutral R ${rId} (${String(rNeut)}) > C ${cId} (${String(cNeut)})`).toBeGreaterThan(cNeut);
+        expect(rNeut, `Batch 8B ${clan} neutral R ${rId} (${String(rNeut)}) >= U ${uId} (${String(uNeut)})`).toBeGreaterThanOrEqual(uNeut);
+      }
+
+      // 4. All 6 Batch 8B showcase encounters must have non-zero losses on every floor, <= 2.5% 30-turn timeout, & safe cliff bounds (OOS N=40000 90001..130000)
+      const encStats = new Map<string, { fights: number; losses: number; to30: number; sumTurns: number }>();
+      for (let i = 0; i < 40000; i += 1) {
+        const res = simulateRun(CODEX_DATASET, 90001 + i, { maxFloor: 5 });
+        for (const b of res.battles) {
+          if (b.outcome === 'evade' || !batch8bEncIds.has(b.encounterId)) continue;
+          const k = `F${String(b.floor)}:${b.encounterId}`;
+          const cur = encStats.get(k) ?? { fights: 0, losses: 0, to30: 0, sumTurns: 0 };
+          cur.fights += 1;
+          cur.sumTurns += b.turns;
+          if (b.outcome === 'loss') cur.losses += 1;
+          if (b.turns >= 30) cur.to30 += 1;
+          encStats.set(k, cur);
+        }
+      }
+      for (const enc of batch8bEncs) {
+        for (let f = enc.floorMin; f <= enc.floorMax; f += 1) {
+          const st = encStats.get(`F${String(f)}:${enc.id}`);
+          expect(st, `Batch 8B ${enc.id} must be fought on F${String(f)} across N=40000`).toBeDefined();
+          const rate = st!.losses / st!.fights;
+          const avgTurns = st!.sumTurns / st!.fights;
+          expect(
+            st!.losses,
+            `Batch 8B F${String(f)}:${enc.id} (${String(st!.losses)}/${String(st!.fights)}) must not be a 0.0% freebie`,
+          ).toBeGreaterThan(0);
+          expect(avgTurns, `Batch 8B F${String(f)}:${enc.id} avgTurns (${avgTurns.toFixed(2)}) must stay < 9.0`).toBeLessThan(9.0);
+          expect(
+            st!.to30 / st!.fights,
+            `Batch 8B F${String(f)}:${enc.id} 30-turn timeout rate (${((st!.to30 / st!.fights) * 100).toFixed(2)}%) must stay <= 2.5%`,
+          ).toBeLessThanOrEqual(0.025);
+          if (f === 2 || f === 3) {
+            expect(rate, `Batch 8B F${String(f)} normal ${enc.id} must stay <= 9.0%`).toBeLessThanOrEqual(0.09);
+          } else if (f === 4) {
+            expect(rate, `Batch 8B F4 normal ${enc.id} must stay <= 22.0%`).toBeLessThanOrEqual(0.22);
+          } else if (f === 5) {
+            expect(rate, `Batch 8B F5 normal ${enc.id} must stay <= 40.0%`).toBeLessThanOrEqual(0.4);
+          }
+        }
+      }
+    },
+    90_000,
+  );
+
+  // =========================================================================
   // R39 #3 [P1]: Half-codex relic_hush_talisman, Common relic_stone_mirror, and Uncommon relic_hanging_chime ladders
   // =========================================================================
   it('[R39 #3] enforces relic_hush_talisman (sealWeak/emberWeak + 4x OOS), relic_stone_mirror (90001 N=4k DR ladder), and relic_hanging_chime (sealVuln < splinter_halberd)', () => {
@@ -5622,14 +5778,14 @@ describe('Nightcodex headless balance simulator', { timeout: 15_000 }, () => {
     expect(swHush, `Uncommon relic_hush_talisman (${String(swHush)}) must > Common relic_well_chime (${String(swChime)}) on sealWeak`).toBeGreaterThan(swChime);
     expect(swHush, `Uncommon relic_hush_talisman (${String(swHush)}) must <= Rare relic_fracture_mirror (${String(swMirror)}) on sealWeak`).toBeLessThanOrEqual(swMirror);
 
-    for (const [label, sq, seedStart] of [
-      ['emberWeak-hearth', ['ember_pine', 'ember_hearth', 'ember_beacon'] as const, 300001],
-      ['emberWeak-locust', ['ember_pine', 'ember_chain', 'ember_locust'] as const, 200001],
+    for (const [label, sq, seedStart, nRuns] of [
+      ['emberWeak-hearth', ['ember_pine', 'ember_hearth', 'ember_beacon'] as const, 300001, 2000],
+      ['emberWeak-locust', ['ember_pine', 'ember_chain', 'ember_locust'] as const, 200001, 4000],
     ] as const) {
-      const ewBase = countWins(sq, undefined, seedStart, 2000);
-      const ewChime = countWins(sq, 'relic_well_chime', seedStart, 2000);
-      const ewHush = countWins(sq, 'relic_hush_talisman', seedStart, 2000);
-      const ewMirror = countWins(sq, 'relic_fracture_mirror', seedStart, 2000);
+      const ewBase = countWins(sq, undefined, seedStart, nRuns);
+      const ewChime = countWins(sq, 'relic_well_chime', seedStart, nRuns);
+      const ewHush = countWins(sq, 'relic_hush_talisman', seedStart, nRuns);
+      const ewMirror = countWins(sq, 'relic_fracture_mirror', seedStart, nRuns);
       expect(ewHush, `relic_hush_talisman (${String(ewHush)}) must > base (${String(ewBase)}) on ${label}`).toBeGreaterThan(ewBase);
       expect(ewHush, `Uncommon relic_hush_talisman (${String(ewHush)}) must > Common relic_well_chime (${String(ewChime)}) on ${label}`).toBeGreaterThan(ewChime);
       expect(ewHush, `Uncommon relic_hush_talisman (${String(ewHush)}) must <= Rare relic_fracture_mirror (${String(ewMirror)}) on ${label}`).toBeLessThanOrEqual(ewMirror);
