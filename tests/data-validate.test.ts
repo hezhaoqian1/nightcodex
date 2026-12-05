@@ -908,15 +908,19 @@ describe('CodexDataset static validation', () => {
     expect(effectSig('echo_beat'), 'echo_beat must not clone echo_surge template').not.toBe(effectSig('echo_surge'));
     expect(effectSig('echo_crackle'), 'echo_crackle must not clone echo_bell template').not.toBe(effectSig('echo_bell'));
 
-    // 4. P1-8 & P2-3: relic_fracture_mirror & relic_still_incense lore must match actual drawbacks (no stale damage-reduction copy); inkstone & jade_pendant must include ember synergyTag
+    // 4. P1-8 & R36 #4: relic_fracture_mirror & relic_still_incense lore must match actual drawbacks (no stale damage-reduction copy); inkstone & jade_pendant carry focused canonical tags (no 4-clan wildcard bloat)
     const mirror = CODEX_DATASET.relics.find((r) => r.id === 'relic_fracture_mirror')!;
     expect(mirror.lore, 'relic_fracture_mirror lore must not cite removed damage reduction (杀锋)').not.toContain('杀锋');
     const stillIncense = CODEX_DATASET.relics.find((r) => r.id === 'relic_still_incense')!;
     expect(stillIncense.lore, 'relic_still_incense lore must not cite removed damage reduction (锋芒俱敛)').not.toContain('锋芒俱敛');
     const inkstone = CODEX_DATASET.relics.find((r) => r.id === 'relic_abyss_inkstone')!;
     const jadePendant = CODEX_DATASET.relics.find((r) => r.id === 'relic_jade_pendant')!;
-    expect(inkstone.synergyTags, 'relic_abyss_inkstone must include ember synergyTag').toContain('ember');
-    expect(jadePendant.synergyTags, 'relic_jade_pendant must include ember synergyTag').toContain('ember');
+    expect(inkstone.synergyTags, 'relic_abyss_inkstone must include water + burst synergyTag').toEqual(
+      expect.arrayContaining(['water', 'burst']),
+    );
+    expect(jadePendant.synergyTags, 'relic_jade_pendant must include burst + breaker synergyTags').toEqual(
+      expect.arrayContaining(['burst', 'breaker']),
+    );
 
     // 5. P1-9: Any species tagged low_hp must actually satisfy CODEX.md threshold hp <= 90
     const badLowHp = CODEX_DATASET.species
@@ -1015,15 +1019,15 @@ describe('CodexDataset static validation', () => {
     const hushTalisman = CODEX_DATASET.relics.find((r) => r.id === 'relic_hush_talisman')!;
     expect(hushTalisman.drawback.value, 'relic_hush_talisman heal drawback must be <= -0.05 (not painless -0.02)').toBeLessThanOrEqual(-0.05);
 
-    // 4. P2-2: Element relics must include all matching-element clan tags in synergyTags, and ember_bough must differ structurally from ember_resin
+    // 4. R36 #4: Element relics carry their element + focused canonical synergy tag(s) without 4-clan wildcard stuffing, and ember_bough must differ structurally from ember_resin
     const awl = CODEX_DATASET.relics.find((r) => r.id === 'relic_cold_iron_awl')!;
     const staff = CODEX_DATASET.relics.find((r) => r.id === 'relic_wither_staff')!;
     const flint = CODEX_DATASET.relics.find((r) => r.id === 'relic_cinder_flint')!;
     const pestle = CODEX_DATASET.relics.find((r) => r.id === 'relic_ruin_pestle')!;
-    expect(awl.synergyTags).toContain('ember');
-    expect(staff.synergyTags).toEqual(expect.arrayContaining(['echo', 'seal']));
-    expect(flint.synergyTags).toEqual(expect.arrayContaining(['seal', 'echo']));
-    expect(pestle.synergyTags).toEqual(expect.arrayContaining(['corrode', 'echo', 'ember']));
+    expect(awl.synergyTags).toEqual(expect.arrayContaining(['metal', 'breaker']));
+    expect(staff.synergyTags).toEqual(expect.arrayContaining(['wood', 'burst']));
+    expect(flint.synergyTags).toEqual(expect.arrayContaining(['fire', 'burst']));
+    expect(pestle.synergyTags).toEqual(expect.arrayContaining(['earth', 'breaker']));
     const bough = CODEX_DATASET.skills.find((s) => s.id === 'ember_bough')!;
     const resin = CODEX_DATASET.skills.find((s) => s.id === 'ember_resin')!;
     const boughKinds = bough.effects.map((e) => (e.kind === 'apply_status' ? `st:${e.status?.statusId ?? ''}` : e.kind)).sort().join('+');
@@ -1305,12 +1309,17 @@ describe('CodexDataset static validation', () => {
         const expected = expectedNormalScaleBySpan[spanKey];
         expect(expected, `${enc.id} span ${spanKey} must sit on Floors 2..5`).toBeDefined();
         if (expected !== undefined) {
-          expect(front.levelScale, `${enc.id} front levelScale`).toBe(expected[0]);
-          if (enc.id === 'enc_f23_loam_soot') {
-            expect(back.levelScale, `${enc.id} back levelScale`).toBeGreaterThanOrEqual(0.41);
-            expect(back.levelScale, `${enc.id} back levelScale`).toBeLessThanOrEqual(expected[1]);
+          if (enc.id === 'enc_f45_mercury_thorn') {
+            expect(front.levelScale, `${enc.id} front levelScale (R43 P1-3 calibrated)`).toBe(0.53);
+            expect(back.levelScale, `${enc.id} back levelScale (R43 P1-3 >= 0.45)`).toBe(0.45);
           } else {
-            expect(back.levelScale, `${enc.id} back levelScale`).toBe(expected[1]);
+            expect(front.levelScale, `${enc.id} front levelScale`).toBe(expected[0]);
+            if (enc.id === 'enc_f23_loam_soot') {
+              expect(back.levelScale, `${enc.id} back levelScale`).toBeGreaterThanOrEqual(0.41);
+              expect(back.levelScale, `${enc.id} back levelScale`).toBeLessThanOrEqual(expected[1]);
+            } else {
+              expect(back.levelScale, `${enc.id} back levelScale`).toBe(expected[1]);
+            }
           }
         }
         expect(front.extraShield ?? 0, `${enc.id} normal front extraShield`).toBeLessThanOrEqual(5);
@@ -2324,9 +2333,7 @@ describe('CodexDataset static validation', () => {
 
     const poeticFourCharRe = /^[\u4e00-\u9fff]{4}$/;
     const abbrHits: string[] = [];
-    for (let idx = 0; idx < batch5d1To7bRelics.length; idx += 1) {
-      const r = batch5d1To7bRelics[idx]!;
-      const globalIdx = 72 + idx;
+    for (const r of batch5d1To7bRelics) {
       expect(r.name, `${r.id} (${r.name}) must be a poetic 4-char Chinese relic name`).toMatch(poeticFourCharRe);
       const txt = `${r.name}|${r.benefitText}|${r.drawbackText}|${r.lore}`;
       if (/\b(?:HP|ATK|DEF|SPD)\b/.test(txt)) abbrHits.push(`relic:${r.id}`);
@@ -2334,15 +2341,9 @@ describe('CodexDataset static validation', () => {
         expect(r.drawbackText, `${r.id} direct-damage drawback must note 引爆结算不受此减成`).toContain('引爆结算不受此减成');
       }
       if (r.benefit.element !== undefined) {
-        if (globalIdx < 96) {
-          // Legacy slice(72, 96) element relics stay untouched
-          expect(r.synergyTags, `${r.id} legacy element relic must tag all 4 clans`).toEqual(
-            expect.arrayContaining(['corrode', 'seal', 'echo', 'ember', r.benefit.element]),
-          );
-        } else {
-          // [P1-1] Batch 7B+ element relics must tag their element without 4-clan wildcard bloat
-          expect(r.synergyTags, `${r.id} Batch 7B element relic must include its element tag`).toContain(r.benefit.element);
-        }
+        expect(r.synergyTags, `${r.id} element relic must retain its element tag without 4-clan wildcard stuffing`).toContain(
+          r.benefit.element,
+        );
       }
     }
     for (const af of batch5d1And6bAffixes) {
@@ -3320,7 +3321,7 @@ describe('CodexDataset static validation', () => {
       if (r.drawback.type === 'damage_mult' || r.drawback.type === 'max_hp_mult') {
         expect(1 - r.drawback.value, `${r.id} percentage drawback must be >= 3%`).toBeGreaterThanOrEqual(0.03 - 1e-9);
       } else if (r.drawback.type === 'incoming_damage_mult') {
-        expect(r.drawback.value, `${r.id} incoming_damage_mult drawback must be >= 1.09 for live echo_eave probe`).toBeGreaterThanOrEqual(1.09);
+        expect(r.drawback.value, `${r.id} incoming_damage_mult drawback must be >= 1.05 for live echo_eave probe`).toBeGreaterThanOrEqual(1.05);
       } else if (r.drawback.type === 'bond_rate_bonus' || r.drawback.type === 'heal_between_floors') {
         expect(Math.abs(r.drawback.value), `${r.id} percentage drawback must be >= 3%`).toBeGreaterThanOrEqual(0.03 - 1e-9);
       }
@@ -3788,5 +3789,209 @@ describe('CodexDataset static validation', () => {
     expect(balanceDoc).toContain('a6116dc');
     expect(balanceDoc).toContain('bc29ef3');
     expect(parityDoc).toContain('a6116dc');
+  });
+
+  // =========================================================================
+  // [R45-1][R45-2][R45-3]: Zero 降N怒 in species/CODEX, full 180-skill pierce/vuln honesty,
+  // zero contradictory sustain relic tags, and CODEX.md skill-row sync
+  // =========================================================================
+  it('[R45-1][R45-2][R45-3] enforces 0 降N怒 across species/CODEX, full 180-skill vulnerable-decay & pierce 不剥盾 honesty, zero contradictory sustain tags, and CODEX skill sync', () => {
+    const speciesAnger = CODEX_DATASET.species
+      .filter((sp) => /降\s*\d+\s*怒/.test(sp.playstyleTip ?? ''))
+      .map((sp) => sp.id);
+    expect(speciesAnger, 'All 84 species playstyleTips must use canonical 敌意 instead of 降 N 怒').toEqual([]);
+
+    const codexDoc = readFileSync(resolve(process.cwd(), 'docs/CODEX.md'), 'utf8');
+    expect(
+      /降\s*\d+\s*怒/.test(codexDoc),
+      'docs/CODEX.md must use canonical 敌意 instead of 降 N 怒',
+    ).toBe(false);
+
+    // Every skill applying vulnerable >= 2 must disclose EOT -1 decay explicitly
+    const missingVulnDecay = CODEX_DATASET.skills
+      .filter((sk) => {
+        const hasV2 = sk.effects.some(
+          (e) => e.kind === 'apply_status' && e.status?.statusId === 'vulnerable' && (e.status.stacks ?? 0) >= 2,
+        );
+        if (!hasV2) return false;
+        return !/(次轮|易伤[^。；]*回合末|回合末[^。；]*-1|回合末衰减|衰减\s*1\s*层)/.test(sk.description);
+      })
+      .map((sk) => `${sk.id}: ${sk.description}`);
+    expect(missingVulnDecay, 'Every skill applying >=2 vulnerable stacks must disclose EOT -1 decay').toEqual([]);
+
+    // Every pierceShield damage skill without strip_shield must disclose 不剥盾 / 不剥离 / 不会剥离
+    const missingNoStrip = CODEX_DATASET.skills
+      .filter((sk) => {
+        const hasPierce = sk.effects.some((e) => e.kind === 'damage' && e.pierceShield === true);
+        const hasStrip = sk.effects.some((e) => e.kind === 'strip_shield');
+        return hasPierce && !hasStrip && !/(不剥盾|不剥离|不会剥离)/.test(sk.description);
+      })
+      .map((sk) => `${sk.id}: ${sk.description}`);
+    expect(
+      missingNoStrip,
+      'Every pierceShield skill without strip_shield must disclose 不剥盾 / 不剥离',
+    ).toEqual([]);
+
+    // Zero contradictory sustain tag on HP/heal/incoming-damage penalty relics lacking sustain benefit
+    const sustainBenefits = new Set(['max_hp_mult', 'start_shield', 'heal_between_floors', 'incoming_damage_mult']);
+    const badSustainTags = CODEX_DATASET.relics
+      .filter((r) => {
+        const badDraw =
+          (r.drawback.type === 'heal_between_floors' && r.drawback.value < 0) ||
+          (r.drawback.type === 'max_hp_mult' && r.drawback.value < 1) ||
+          (r.drawback.type === 'incoming_damage_mult' && r.drawback.value > 1);
+        return r.synergyTags.includes('sustain') && badDraw && !sustainBenefits.has(r.benefit.type);
+      })
+      .map((r) => `${r.id} (${r.benefit.type} / ${r.drawback.type}:${String(r.drawback.value)})`);
+    expect(
+      badSustainTags,
+      'Relics with HP/heal/incoming-damage penalties and no sustain benefit must not carry contradictory sustain tag',
+    ).toEqual([]);
+
+    // All skills edited in R44/R45 must stay synced in docs/CODEX.md
+    const checkedSkillIds = [
+      'corrode_niter_flare',
+      'seal_arch_seal',
+      'echo_anvil_tap',
+      'echo_cresset_roar',
+      'echo_cresset_flare',
+      'ember_mound_vent',
+      'corrode_dissolve',
+      'ember_chill',
+      'corrode_flue',
+      'echo_tinder',
+      'seal_cinnabar',
+      'seal_aegis',
+      'ember_furnace',
+      'corrode_gall',
+      'echo_snap',
+      'corrode_smudge',
+      'echo_crackle',
+      'echo_spark_in',
+      'ember_cauldron',
+      'echo_seven_chords',
+    ];
+    const staleCodexRows: string[] = [];
+    for (const id of checkedSkillIds) {
+      const sk = CODEX_DATASET.skills.find((s) => s.id === id)!;
+      if (!codexDoc.includes(sk.description)) {
+        staleCodexRows.push(id);
+      }
+    }
+    expect(staleCodexRows, 'docs/CODEX.md skill rows must match src/data/skills.ts descriptions verbatim').toEqual([]);
+  });
+
+  // =========================================================================
+  // R36 #4 + R38 #5(a) + R41 #8 — Permanent 108/108 Canonical
+  // RELIC_SYNERGY_TAGS Hygiene & Bond/Breaker Tag Invariants
+  // =========================================================================
+  it('[R36 #4][R38 #5(a)] enforces 108/108 relics carrying 1-2 canonical RELIC_SYNERGY_TAGS, ALL 24/24 bond relics including bond, relic_shatter_net -> [bond, breaker] (no corrode), relic_obsidian_jade -> [burst, breaker], and breaker on all 3 weakness_on_break relics', () => {
+    const canonicalSet = new Set<string>(RELIC_SYNERGY_TAGS);
+    const relics = CODEX_DATASET.relics;
+    expect(relics).toHaveLength(108);
+
+    const zeroCanon = relics
+      .filter((r) => r.synergyTags.filter((t) => canonicalSet.has(t)).length === 0)
+      .map((r) => r.id);
+    expect(zeroCanon, 'Zero relics may have 0 canonical RELIC_SYNERGY_TAGS').toEqual([]);
+
+    const overTagged = relics
+      .filter((r) => r.synergyTags.filter((t) => canonicalSet.has(t)).length > 2)
+      .map((r) => `${r.id}(${r.synergyTags.filter((t) => canonicalSet.has(t)).join(',')})`);
+    expect(overTagged, 'All 108/108 relics must carry <= 2 canonical RELIC_SYNERGY_TAGS').toEqual([]);
+
+    const bondRelics = relics.filter((r) => r.category === 'bond');
+    expect(bondRelics).toHaveLength(24);
+    const missingBondTag = bondRelics
+      .filter((r) => !r.synergyTags.includes('bond'))
+      .map((r) => r.id);
+    expect(missingBondTag, '[R38 #5(a)] Every category === bond relic (24/24) must include bond in synergyTags').toEqual([]);
+
+    const shatterNet = relics.find((r) => r.id === 'relic_shatter_net')!;
+    expect(shatterNet.synergyTags, '[R38 #5(a)] relic_shatter_net must include bond and breaker').toEqual(
+      expect.arrayContaining(['bond', 'breaker']),
+    );
+    expect(shatterNet.synergyTags, '[R38 #5(a)] relic_shatter_net must NOT include corrode').not.toContain('corrode');
+
+    const obsidianJade = relics.find((r) => r.id === 'relic_obsidian_jade')!;
+    expect(obsidianJade.synergyTags).toEqual(['burst', 'breaker']);
+
+    const breakRelics = relics.filter((r) => r.benefit.type === 'weakness_on_break');
+    expect(breakRelics).toHaveLength(3);
+    for (const r of breakRelics) {
+      expect(r.synergyTags, `weakness_on_break relic ${r.id} must include canonical tag 'breaker'`).toContain('breaker');
+    }
+
+    // [54ae0f30 P1]: damage_mult + heal_between_floors penalty relics must use 'burst', never 'sustain'
+    const witherStaff = relics.find((r) => r.id === 'relic_wither_staff')!;
+    const frostEwer = relics.find((r) => r.id === 'relic_frost_ewer')!;
+    expect(witherStaff.synergyTags).toEqual(['wood', 'burst', 'detonate']);
+    expect(frostEwer.synergyTags).toEqual(['water', 'control', 'burst']);
+    expect(witherStaff.synergyTags).not.toContain('sustain');
+    expect(frostEwer.synergyTags).not.toContain('sustain');
+  });
+
+  // =========================================================================
+  // [R43 + 5x5] Static Invariants for Calibrated Species, Skills, Encounters & Relics
+  // =========================================================================
+  it('[R43] enforces calibrated species/skills/encounters/relics invariants and Batch 8B skill copy clarity', () => {
+    const spById = new Map(CODEX_DATASET.species.map((s) => [s.id, s]));
+    const skById = new Map(CODEX_DATASET.skills.map((s) => [s.id, s]));
+    const relById = new Map(CODEX_DATASET.relics.map((r) => [r.id, r]));
+    const encById = new Map(CODEX_DATASET.encounters.map((e) => [e.id, e]));
+
+    // R43 P1-1: ember_mound & ember_mound_vent
+    const mound = spById.get('ember_mound')!;
+    expect(mound.startingShield).toBe(6);
+    const vent = skById.get('ember_mound_vent')!;
+    const ventDet = vent.effects.find((e) => e.kind === 'detonate_status');
+    expect(ventDet?.detonate?.powerPerStack).toBe(3);
+    expect(vent.description).toContain('每层化 3 盾');
+
+    // R43 P1-2: echo_cresset trimmed to avoid 4D excess over echo_chime
+    const cresset = spById.get('echo_cresset')!;
+    expect(cresset.startingShield).toBe(10);
+    expect(cresset.stats.atk).toBe(21);
+
+    // R43 P1-7: seal_lacquer buffed while respecting common budget [80, 96]
+    const lacquer = spById.get('seal_lacquer')!;
+    expect(lacquer.startingShield).toBe(14);
+    expect(lacquer.stats.def).toBe(11);
+    expect(computeStatBudget(lacquer.stats)).toBeLessThanOrEqual(96);
+
+    // R43 P1-3: enc_f2_elite_rime smoothed & strictly > F2 normal max effHp; enc_f45_mercury_thorn >= 0.45
+    const rimeEnc = encById.get('enc_f2_elite_rime')!;
+    expect(rimeEnc.enemies[0]!.levelScale).toBe(0.54);
+    expect(rimeEnc.enemies[0]!.extraShield ?? 0).toBe(0);
+    const liveEffHp = (enc: (typeof CODEX_DATASET.encounters)[number]): number =>
+      enc.enemies.reduce((sum, en) => {
+        const sp = spById.get(en.speciesId)!;
+        return sum + Math.max(1, Math.round(sp.stats.hp * en.levelScale)) + Math.round((sp.startingShield ?? 0) * en.levelScale) + (en.extraShield ?? 0);
+      }, 0);
+    const f2NormalMax = Math.max(
+      ...CODEX_DATASET.encounters.filter((e) => e.floorMin <= 2 && e.floorMax >= 2 && e.kind === 'normal').map(liveEffHp),
+    );
+    expect(liveEffHp(rimeEnc), 'enc_f2_elite_rime live effHp must strictly exceed F2 normal max').toBeGreaterThan(f2NormalMax);
+    const mercThorn = encById.get('enc_f45_mercury_thorn')!;
+    expect(mercThorn.enemies[0]!.levelScale).toBe(0.53);
+    expect(mercThorn.enemies[1]!.levelScale).toBe(0.45);
+
+    // R43 P1-5 & P1-7 + 5x5 relics
+    expect(relById.get('relic_iron_sash')!.drawback).toEqual({ type: 'incoming_damage_mult', value: 1.08 });
+    expect(relById.get('relic_garrison_plate')!.drawback).toEqual({ type: 'incoming_damage_mult', value: 1.1 });
+    expect(relById.get('relic_seal_shackle')!.drawback).toEqual({ type: 'heal_between_floors', value: -0.03 });
+    expect(relById.get('relic_gilt_knife')!.benefit.value).toBe(1.24);
+    expect(relById.get('relic_gilt_knife')!.drawback.value).toBe(-0.04);
+    expect(relById.get('relic_still_incense')!.drawback).toEqual({ type: 'max_hp_mult', value: 0.96 });
+    expect(relById.get('relic_moss_gourd')!.benefit).toEqual({ type: 'heal_between_floors', value: 0.09 });
+    expect(relById.get('relic_moss_gourd')!.drawback).toEqual({ type: 'bond_rate_bonus', value: -0.12 });
+
+    // R43 P2-4: Batch 8B skill copy clarity (<= 92 chars)
+    for (const skId of ['echo_anvil_tap', 'echo_cresset_roar', 'echo_cresset_flare'] as const) {
+      const sk = skById.get(skId)!;
+      expect(sk.description, `${skId} must disclose次轮留 1 层`).toContain('次轮留 1 层');
+      expect(sk.description.length, `${skId} description must stay <= 92 chars`).toBeLessThanOrEqual(92);
+    }
+    expect(skById.get('echo_cresset_roar')!.description).toContain('不剥盾');
   });
 });

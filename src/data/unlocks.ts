@@ -359,7 +359,7 @@ export const SANCTUARY_UNLOCK_RULES: readonly UnlockRuleDef[] = [
     condition: { kind: 'codex_bound_count', count: 42 },
     title: '沉香契炉',
     conditionLabel: '兽谱累计入谱 42 种夜兽（半谱里程碑）',
-    detail: '开局遗物（稀有·结契）：结契成功率提高 22% 且不折损攻防气血，入战敌方初始敌意 +30，宜配安抚降怒阵容。',
+    detail: '开局遗物（稀有·结契）：结契成功率提高 22% 且不折损攻防气血，入战敌方初始敌意 +30，宜配安抚敌意阵容。',
   },
   {
     id: 'starter_corrode_ruin',
@@ -404,6 +404,6 @@ export const SANCTUARY_UNLOCK_RULES: readonly UnlockRuleDef[] = [
     condition: { kind: 'codex_bound_count', count: 48 },
     title: '镇关铁铠',
     conditionLabel: '兽谱累计入谱 48 种夜兽（终局入谱里程碑）',
-    detail: '开局遗物（稀有·行夜铁壁）：全队最大气血上限提高 18% 且保留完整直伤与过层休整，结契成功率降低 24%。',
+    detail: '开局遗物（稀有·行夜铁壁）：全队最大气血上限提高 17% 且保留完整直伤与过层休整，结契成功率降低 24%。',
   },
 ];

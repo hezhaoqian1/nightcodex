@@ -1353,6 +1353,12 @@ function appendCritAccentLayer(b: ElementBuildContext): void {
   bronzeOver.stop(overEnd + 0.006);
 }
 
+/** Combined elemental voice peak ceiling relative to `gainScale` (strictly below hero accents 0.34–0.40). */
+const MAX_ELEMENTAL_VOICE_PEAK_CAP = 0.296;
+const SHIELD_ABSORB_DEFLECT_PEAK = 0.028;
+const SHIELD_ABSORB_SPARKLE_PEAK = 0.012;
+const SHIELD_PIERCE_PEAK = 0.024;
+
 /**
  * Tactile jade-armor deflection micro-layer when an unbroken shield absorbs a hit:
  * crisp triangle ping (1046.5Hz C6 -> 880Hz A5 through BP 1150Hz) + delicate jade sparkle (1760Hz A6).
@@ -1376,7 +1382,7 @@ function appendShieldAbsorbLayer(c: ElementBuildContext, gainScale: number): voi
     t,
     0.002,
     0.056,
-    0.028 * gainScale,
+    SHIELD_ABSORB_DEFLECT_PEAK * gainScale,
   );
   deflectOsc.connect(deflectGain);
   deflectGain.connect(deflectBp);
@@ -1395,7 +1401,7 @@ function appendShieldAbsorbLayer(c: ElementBuildContext, gainScale: number): voi
     t,
     0.002,
     0.032,
-    0.012 * gainScale,
+    SHIELD_ABSORB_SPARKLE_PEAK * gainScale,
   );
   sparkleOsc.connect(sparkleGain);
   sparkleGain.connect(sparkleLp);
@@ -1427,7 +1433,7 @@ function appendShieldPierceLayer(c: ElementBuildContext, gainScale: number): voi
     t,
     0.002,
     0.068,
-    0.024 * gainScale,
+    SHIELD_PIERCE_PEAK * gainScale,
   );
   pierceOsc.connect(pierceGain);
   pierceGain.connect(pierceLp);
@@ -1640,6 +1646,11 @@ export function buildElementalCombatVoice(input: ElementalCombatVoiceInput): voi
   const isFirstOrSingleHit = !isMultiHit || rawFloorIdx <= 0;
   const shouldAddAoeSweep = input.params.isAoe === true && isFirstOrSingleHit;
 
+  const element = input.params.element;
+  if (!isValidElementId(element)) {
+    throw new Error(`Unsupported element: ${String(element)}`);
+  }
+
   const basePeak = isCrit
     ? CRIT_BASE_PEAK_TABLE[relation][tier]
     : NON_CRIT_BASE_PEAK_TABLE[relation][tier];
@@ -1647,9 +1658,25 @@ export function buildElementalCombatVoice(input: ElementalCombatVoiceInput): voi
   const critPeak = resolveCritPeakBudget(relation, isCrit);
 
   const bodyScale = (shieldAbsorbed ? 0.86 : piercesShield ? 0.93 : 1.0) * multiHitBodyScale;
-  const effectiveBasePeak = basePeak * gainScale * bodyScale;
-  const effectiveBloomPeak = bloomPeak * gainScale * (shieldAbsorbed ? 0.85 : 1.0);
-  const effectiveCritPeak = critPeak * gainScale;
+  const rawBasePeak = basePeak * gainScale * bodyScale;
+  const rawBloomPeak = bloomPeak * gainScale * (shieldAbsorbed ? 0.85 : 1.0);
+  const rawCritPeak = critPeak * gainScale;
+  const shieldExtra = piercesShield
+    ? SHIELD_PIERCE_PEAK * gainScale
+    : shieldAbsorbed
+      ? (SHIELD_ABSORB_DEFLECT_PEAK + SHIELD_ABSORB_SPARKLE_PEAK) * gainScale
+      : 0;
+  const aoeExtra = shouldAddAoeSweep ? ELEMENT_AOE_SWEEP_PROFILES[element].peak * gainScale : 0;
+  const hasAdditiveMicroLayer = piercesShield || shieldAbsorbed || shouldAddAoeSweep;
+  const rawPeakSum = rawBasePeak + rawBloomPeak + rawCritPeak + shieldExtra + aoeExtra;
+  const peakCapBudget = MAX_ELEMENTAL_VOICE_PEAK_CAP * gainScale;
+  const peakCapScale =
+    hasAdditiveMicroLayer && rawPeakSum > peakCapBudget ? peakCapBudget / rawPeakSum : 1.0;
+
+  const effectiveBasePeak = rawBasePeak * peakCapScale;
+  const effectiveBloomPeak = rawBloomPeak * peakCapScale;
+  const effectiveCritPeak = rawCritPeak * peakCapScale;
+  const microLayerGainScale = gainScale * peakCapScale;
   const cutoffMul = relation === 'disadvantage' ? 0.72 : 1.0;
   const decayMul = relation === 'disadvantage' ? 0.75 : 1.0;
   const tierDecayMul = TIER_DECAY_MULTIPLIER[tier];
@@ -1675,7 +1702,6 @@ export function buildElementalCombatVoice(input: ElementalCombatVoiceInput): voi
     nodes: input.nodes,
   };
 
-  const element = input.params.element;
   switch (element) {
     case 'metal':
       buildMetalVoice(buildCtx);
@@ -1708,13 +1734,13 @@ export function buildElementalCombatVoice(input: ElementalCombatVoiceInput): voi
   }
 
   if (piercesShield) {
-    appendShieldPierceLayer(buildCtx, gainScale);
+    appendShieldPierceLayer(buildCtx, microLayerGainScale);
   } else if (shieldAbsorbed) {
-    appendShieldAbsorbLayer(buildCtx, gainScale);
+    appendShieldAbsorbLayer(buildCtx, microLayerGainScale);
   }
 
   if (shouldAddAoeSweep) {
-    appendAoeSweepLayer(buildCtx, element, gainScale);
+    appendAoeSweepLayer(buildCtx, element, microLayerGainScale);
   }
 }
 

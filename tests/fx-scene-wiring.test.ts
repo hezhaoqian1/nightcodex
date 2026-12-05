@@ -1018,6 +1018,7 @@ describe('ExploreScene FX/Audio/StatusAura Wiring & Audit Fixes (P1-3.1, P2-1.2,
       expect(elemSfxSpy).toHaveBeenNthCalledWith(3, {
         element: 'water',
         tier: 'ultimate',
+        isAoe: true,
         delaySec: 0.2,
       });
 
@@ -2578,6 +2579,7 @@ describe('ExploreScene FX/Audio/StatusAura Wiring & Audit Fixes (P1-3.1, P2-1.2,
       expect(elemSfxSpy).toHaveBeenNthCalledWith(2, {
         element: 'water',
         tier: 'ultimate',
+        isAoe: true,
         delaySec: 0.2,
       });
       expect(battleEvSpy).not.toHaveBeenCalled();
@@ -2644,8 +2646,8 @@ describe('ExploreScene FX/Audio/StatusAura Wiring & Audit Fixes (P1-3.1, P2-1.2,
       );
 
       expect(cueSpy).toHaveBeenCalledWith('boss-gong', { delaySec: 0.2 });
-      expect(cueSpy).toHaveBeenCalledWith('shield-break', { delaySec: 0.2 });
-      expect(cueSpy).toHaveBeenCalledWith('unit-swap', { delaySec: 0.2 });
+      expect(cueSpy).toHaveBeenCalledWith('shield-break', { element: 'wood', delaySec: 0.2 });
+      expect(cueSpy).toHaveBeenCalledWith('unit-swap', { element: 'wood', delaySec: 0.2 });
       expect(cueSpy).toHaveBeenCalledWith('unlock-chime', { delaySec: 0.235 });
     } finally {
       scene.dispose();

@@ -8948,11 +8948,16 @@ export class ExploreScene extends Phaser.Scene {
               battleEv.kind === 'crit' ||
               battleEv.kind === 'miss' ||
               battleEv.kind === 'echo_discharge';
-            const preIsBeatActorEvent = preIsAttackEvent || battleEv.kind === 'swap';
+            const preIsBeatActorEvent =
+              preIsAttackEvent ||
+              battleEv.kind === 'swap' ||
+              battleEv.kind === 'ember_recoil';
             const preBeatActorId =
               battleEv.kind === 'swap'
                 ? resolveSwapBeatActorId(battleEv, this.scratchNextPos)
-                : battleEv.sourceId;
+                : battleEv.kind === 'ember_recoil'
+                  ? (battleEv.sourceId ?? battleEv.targetId)
+                  : battleEv.sourceId;
             if (preIsBeatActorEvent && preBeatActorId !== null) {
               if (preLastAttackActorId !== null && preBeatActorId !== preLastAttackActorId) {
                 preExchangeBeat += 1;
@@ -9129,11 +9134,16 @@ export class ExploreScene extends Phaser.Scene {
               battleEv.kind === 'crit' ||
               battleEv.kind === 'miss' ||
               battleEv.kind === 'echo_discharge';
-            const isBeatActorEvent = isAttackEvent || battleEv.kind === 'swap';
+            const isBeatActorEvent =
+              isAttackEvent ||
+              battleEv.kind === 'swap' ||
+              battleEv.kind === 'ember_recoil';
             const beatActorId =
               battleEv.kind === 'swap'
                 ? resolveSwapBeatActorId(battleEv, this.scratchNextPos)
-                : battleEv.sourceId;
+                : battleEv.kind === 'ember_recoil'
+                  ? (battleEv.sourceId ?? battleEv.targetId)
+                  : battleEv.sourceId;
             const isDamageEvent =
               isAttackEvent ||
               battleEv.kind === 'corrode_tick' ||
@@ -9904,9 +9914,22 @@ export class ExploreScene extends Phaser.Scene {
                 this.bossStageDirector.triggerChargeInterrupt(interruptPayload);
               });
               if (!playedShieldBreakInStep) {
-                if (interruptDelayMs > 0) {
+                const rawInterruptBossElem =
+                  this.scratchMergedElem.get(ev.bossUid) ??
+                  state.battle?.enemies.find((e) => e.uid === ev.bossUid)?.element ??
+                  feedbackBattle?.foes.find((f) => f.instanceId === ev.bossUid)?.element ??
+                  prevBattleView?.foes.find((f) => f.instanceId === ev.bossUid)?.element ??
+                  vm.battle?.bossStage?.element ??
+                  prevBattleView?.bossStage?.element;
+                const interruptBossElem = isValidElementId(rawInterruptBossElem)
+                  ? rawInterruptBossElem
+                  : undefined;
+                if (interruptBossElem !== undefined || interruptDelayMs > 0) {
                   this.audio.playCue('shield-break', {
-                    delaySec: Math.min(0.85, interruptDelayMs / 1000),
+                    ...(interruptBossElem !== undefined ? { element: interruptBossElem } : {}),
+                    ...(interruptDelayMs > 0
+                      ? { delaySec: Math.min(0.85, interruptDelayMs / 1000) }
+                      : {}),
                   });
                 } else {
                   this.audio.playCue('shield-break');
@@ -9979,6 +10002,7 @@ export class ExploreScene extends Phaser.Scene {
               this.audio.playElementalCombatSfx({
                 element: ev.element,
                 tier: 'ultimate',
+                ...(ultTargetRow === 'all' ? { isAoe: true } : {}),
                 ...(bossUltPiercedShield
                   ? { piercesShield: true }
                   : bossUltShieldAbsorbed
@@ -10019,9 +10043,11 @@ export class ExploreScene extends Phaser.Scene {
               this.scheduleBossCeremony(summonDelayMs, () => {
                 this.bossStageDirector.triggerSummonArrival(summonPayload);
               });
-              if (summonDelayMs > 0) {
+              const summonElem = isValidElementId(sp?.element) ? sp.element : undefined;
+              if (summonElem !== undefined || summonDelayMs > 0) {
                 this.audio.playCue('unit-swap', {
-                  delaySec: Math.min(0.85, summonDelayMs / 1000),
+                  ...(summonElem !== undefined ? { element: summonElem } : {}),
+                  ...(summonDelayMs > 0 ? { delaySec: Math.min(0.85, summonDelayMs / 1000) } : {}),
                 });
               } else {
                 this.audio.playCue('unit-swap');
