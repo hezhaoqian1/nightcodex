@@ -439,6 +439,14 @@
   color: var(--nc-text-secondary);
 }
 
+.nc-battle-action-btn--pact:disabled {
+  cursor: not-allowed;
+  background: rgba(16, 22, 38, 0.96);
+  border: 1px dashed var(--nc-border-strong);
+  box-shadow: inset 0 0 0 1px rgba(101, 123, 168, 0.28);
+  color: var(--nc-text-secondary);
+}
+
 /* ---------- Top Bar ---------- */
 
 .nc-topbar {
@@ -1021,6 +1029,31 @@
   color: var(--nc-text-primary);
   white-space: nowrap;
   flex-shrink: 0;
+}
+
+.nc-binding-codex-pill {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+  padding: 0 6px;
+  border-radius: 2px;
+  font-size: var(--nc-fs-xs);
+  font-weight: 700;
+  line-height: 1.35;
+  white-space: nowrap;
+}
+
+.nc-binding-codex-pill--new {
+  border: 1px solid var(--nc-amber-bright);
+  background: rgba(54, 34, 18, 0.94);
+  color: var(--nc-amber-bright);
+}
+
+.nc-binding-codex-pill--bound {
+  border: 1px solid var(--nc-border-strong);
+  background: rgba(20, 32, 48, 0.94);
+  color: var(--nc-text-secondary);
+  font-weight: 600;
 }
 
 .nc-binding-target-meta {
@@ -1928,6 +1961,44 @@
   white-space: nowrap;
 }
 
+.nc-relic-downside-badge {
+  appearance: none;
+  margin-left: auto;
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 0 5px;
+  border-radius: 2px;
+  border: 1px solid var(--nc-danger-coral);
+  background: rgba(42, 20, 28, 0.94);
+  color: var(--nc-danger-coral);
+  font-size: var(--nc-fs-xs);
+  font-weight: 600;
+  line-height: 1.2;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.nc-relic-downside-badge:hover,
+.nc-relic-downside-badge--selected {
+  border-color: var(--nc-amber-bright);
+  background: rgba(54, 24, 32, 0.98);
+}
+
+.nc-relic-downside-badge:focus-visible {
+  outline: 2px solid var(--nc-amber-bright);
+  outline-offset: 1px;
+}
+
+.nc-relic-downside-badge--stacked {
+  border-style: dashed;
+  border-color: var(--nc-danger-coral);
+  background: rgba(46, 18, 26, 0.98);
+  color: var(--nc-amber-bright);
+  font-weight: 700;
+}
+
 .nc-relic-panel--empty .nc-relic-count {
   display: inline-flex;
   align-items: center;
@@ -1984,6 +2055,7 @@
   display: flex;
   align-items: center;
   flex-wrap: nowrap;
+  width: 100%;
   min-width: 0;
   max-width: 100%;
   overflow-x: auto;
@@ -1995,6 +2067,22 @@
   scrollbar-width: thin;
   scrollbar-color: var(--nc-border-strong) var(--nc-ink-deep);
   overscroll-behavior: contain;
+}
+
+.nc-synergy-strip--dense {
+  gap: 2px 3px;
+}
+
+.nc-synergy-strip--dense::-webkit-scrollbar {
+  height: 3px;
+}
+
+.nc-synergy-strip--dense .nc-synergy-pill {
+  padding: 1px 4px;
+  gap: 2px;
+  font-family: var(--nc-font-sans);
+  letter-spacing: -0.02em;
+  line-height: 1.2;
 }
 
 .nc-synergy-pill {
@@ -9760,6 +9848,22 @@
   user-select: none;
 }
 
+.nc-basecamp-roster-scroll-cue::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 100%;
+  height: 22px;
+  background-image: linear-gradient(
+    180deg,
+    rgba(11, 15, 26, 0) 0%,
+    rgba(11, 15, 26, 0.72) 58%,
+    rgba(11, 15, 26, 0.96) 100%
+  );
+  pointer-events: none;
+}
+
 .nc-basecamp-empty {
   grid-column: 1 / -1;
   padding: 28px 16px;
@@ -10232,6 +10336,11 @@
   .nc-basecamp-roster-grid {
     padding: 8px 14px 30px;
     gap: 7px;
+    row-gap: 9px;
+  }
+
+  .nc-basecamp-roster-scroll-cue::before {
+    height: 26px;
   }
 
   .nc-starter-card {
@@ -10705,6 +10814,10 @@
     padding: 1px 5px;
   }
 
+  .nc-binding-codex-pill {
+    padding: 0 4px;
+  }
+
   .nc-binding-target-meta {
     padding: 1px 5px;
     max-width: 168px;
@@ -10900,6 +11013,16 @@
     min-height: 24px;
     padding: 2px 6px 2px 5px;
     gap: 4px;
+  }
+
+  .nc-synergy-strip--dense {
+    gap: 2px 2px;
+    padding-top: 2px;
+  }
+
+  .nc-synergy-strip--dense .nc-synergy-pill {
+    padding: 1px 3px;
+    letter-spacing: -0.03em;
   }
 }
 

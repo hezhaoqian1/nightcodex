@@ -27,6 +27,7 @@ import {
 } from '../render/palette';
 import type {
   BattleView,
+  CodexView,
   DungeonView,
   FloorStairsStatus,
   FloorTelemetryView,
@@ -89,6 +90,33 @@ const RELIC_CATEGORY_LABELS: Readonly<Record<RelicView['category'], string>> = {
   dungeon: '行夜遗物',
   pact: '结契遗物',
 };
+
+const NO_DOWNSIDE_MARKERS: ReadonlySet<string> = new Set([
+  '无',
+  '无代价',
+  '无额外代价',
+  '暂无',
+  '暂无代价',
+  '无负效',
+  '无负面效果',
+  '无副作用',
+  '—',
+  '-',
+  'none',
+  'n/a',
+]);
+
+function hasConcreteRelicDownside(relic: RelicView): boolean {
+  const safeCharges = relic.charges === null ? null : safeInt(relic.charges, 0);
+  if (!relic.active || (safeCharges !== null && safeCharges <= 0)) {
+    return false;
+  }
+  const raw = typeof relic.downside === 'string' ? relic.downside.trim() : '';
+  if (raw.length === 0) {
+    return false;
+  }
+  return !NO_DOWNSIDE_MARKERS.has(raw.toLowerCase());
+}
 
 const AFFIX_POLARITY_GLYPHS: Readonly<Record<UnitView['affixes'][number]['polarity'], string>> = {
   positive: '▲',
@@ -1758,10 +1786,17 @@ export function mountHud(
   let pinnedSynergyTag: string | null = null;
   let lastRenderedSynergyPopoverTag: string | null = null;
   let lastRelicPanelHasSynergies = false;
+  let lastSynergyStripDense = false;
+  let currentActiveDownsides: readonly RelicView[] = [];
+  let lastRelicDownsideKey = 'hidden';
+  let hoveredDownsideLedger = false;
+  let pinnedDownsideLedger = false;
+  let lastRenderedDownsideLedger = false;
   let lastTopBarKey = '';
   let lastMinimapHidden: boolean | null = null;
   let lastMinimapCoordText = '';
   let lastBindingHeaderKey = '';
+  let lastBindingCodexKey = 'hidden';
   let lastConditionPillKey = '';
   let lastRelicToastKey = 'hidden';
   let lastCoachKey = 'hidden';
@@ -2225,6 +2260,8 @@ export function mountHud(
   const bindingTargetWrap = createEl('div', 'nc-binding-target');
   const bindingTargetPrefix = createEl('span', undefined, '结契目标');
   const bindingTargetName = createEl('span', 'nc-binding-target-name', '');
+  const bindingCodexPill = createEl('span', 'nc-binding-codex-pill', '');
+  bindingCodexPill.hidden = true;
   const bindingTargetMeta = createEl('span', 'nc-binding-target-meta nc-num', '');
   bindingTargetMeta.hidden = true;
   const bindingTurnTag = createEl('span', 'nc-meta-pill nc-num', '');
@@ -2232,6 +2269,7 @@ export function mountHud(
   bindingEnragePill.hidden = true;
   bindingTargetWrap.appendChild(bindingTargetPrefix);
   bindingTargetWrap.appendChild(bindingTargetName);
+  bindingTargetWrap.appendChild(bindingCodexPill);
   bindingTargetWrap.appendChild(bindingTargetMeta);
   bindingTargetWrap.appendChild(bindingTurnTag);
   bindingTargetWrap.appendChild(bindingEnragePill);
@@ -2601,12 +2639,16 @@ export function mountHud(
       pinnedRelicId !== null ||
       hoveredRelicId !== null ||
       pinnedSynergyTag !== null ||
-      hoveredSynergyTag !== null
+      hoveredSynergyTag !== null ||
+      pinnedDownsideLedger ||
+      hoveredDownsideLedger
     ) {
       pinnedRelicId = null;
       hoveredRelicId = null;
       pinnedSynergyTag = null;
       hoveredSynergyTag = null;
+      pinnedDownsideLedger = false;
+      hoveredDownsideLedger = false;
       syncRelicPopover();
     }
     if (skillPopover.hidden) {
@@ -2710,12 +2752,16 @@ export function mountHud(
       pinnedRelicId !== null ||
       hoveredRelicId !== null ||
       pinnedSynergyTag !== null ||
-      hoveredSynergyTag !== null
+      hoveredSynergyTag !== null ||
+      pinnedDownsideLedger ||
+      hoveredDownsideLedger
     ) {
       pinnedRelicId = null;
       hoveredRelicId = null;
       pinnedSynergyTag = null;
       hoveredSynergyTag = null;
+      pinnedDownsideLedger = false;
+      hoveredDownsideLedger = false;
       syncRelicPopover();
     }
     if (partyAffixPopover.hidden) {
@@ -2730,8 +2776,13 @@ export function mountHud(
 
   const relicHeader = createEl('div', 'nc-relic-header');
   const relicTitle = createEl('span', 'nc-relic-title', '遗物栏');
+  const relicDownsideBadge = createEl('button', 'nc-relic-downside-badge nc-num', '');
+  relicDownsideBadge.type = 'button';
+  relicDownsideBadge.hidden = true;
+  relicDownsideBadge.setAttribute('aria-expanded', 'false');
   const relicCount = createEl('span', 'nc-relic-count nc-num', EMPTY_RELIC_COUNT_LABEL);
   relicHeader.appendChild(relicTitle);
+  relicHeader.appendChild(relicDownsideBadge);
   relicHeader.appendChild(relicCount);
 
   const synergyStrip = createEl('div', 'nc-synergy-strip');
@@ -2798,11 +2849,18 @@ export function mountHud(
   function syncRelicPopover(): void {
     const activeId = getActiveRelicId();
     const activeSynTag = activeId === null ? getActiveSynergyTag() : null;
+    const activeDownside =
+      activeId === null &&
+      activeSynTag === null &&
+      (pinnedDownsideLedger || hoveredDownsideLedger) &&
+      currentActiveDownsides.length > 0;
     if (
       activeId === null &&
       activeSynTag === null &&
+      !activeDownside &&
       lastRenderedRelicPopoverId === null &&
       lastRenderedSynergyPopoverTag === null &&
+      !lastRenderedDownsideLedger &&
       relicPopover.hidden
     ) {
       return;
@@ -2812,6 +2870,7 @@ export function mountHud(
       relic === undefined && activeSynTag !== null
         ? currentActiveSynergies.find((b) => b.tag === activeSynTag)
         : undefined;
+    const showDownside = relic === undefined && synergy === undefined && activeDownside;
     const prevSelectedId = lastRenderedRelicPopoverId;
     const nextSelectedId = relic?.id ?? null;
     const prevSelectedSyn = lastRenderedSynergyPopoverTag;
@@ -2847,9 +2906,15 @@ export function mountHud(
       }
     }
 
+    if (lastRenderedDownsideLedger !== showDownside) {
+      relicDownsideBadge.classList.toggle('nc-relic-downside-badge--selected', showDownside);
+      relicDownsideBadge.setAttribute('aria-expanded', showDownside ? 'true' : 'false');
+    }
+
     if (relic) {
       popName.textContent = relic.name;
       popCat.textContent = RELIC_CATEGORY_LABELS[relic.category];
+      popUpsideRow.hidden = false;
       popUpsideTag.textContent = '▲ 增益';
       popUpsideDesc.textContent = relic.upside;
       popDownsideTag.textContent = '▼ 代价';
@@ -2880,6 +2945,7 @@ export function mountHud(
       root.classList.add('nc-hud--relic-open');
       lastRenderedRelicPopoverId = relic.id;
       lastRenderedSynergyPopoverTag = null;
+      lastRenderedDownsideLedger = false;
       return;
     }
 
@@ -2888,6 +2954,7 @@ export function mountHud(
       const safeCount = safeInt(synergy.count, isTier2 ? 3 : 2);
       popName.textContent = `${isTier2 ? '❖ ' : '✦ '}${synergy.label}共鸣（${safeCount}件）`;
       popCat.textContent = isTier2 ? '3件 · 极鸣' : '2件 · 共鸣';
+      popUpsideRow.hidden = false;
       popUpsideTag.textContent = '▲ 生效加成';
       popUpsideDesc.textContent =
         typeof synergy.activeBonusSummary === 'string' && synergy.activeBonusSummary.trim().length > 0
@@ -2910,13 +2977,41 @@ export function mountHud(
       root.classList.add('nc-hud--relic-open');
       lastRenderedRelicPopoverId = null;
       lastRenderedSynergyPopoverTag = synergy.tag;
+      lastRenderedDownsideLedger = false;
       return;
     }
 
+    if (showDownside) {
+      const count = currentActiveDownsides.length;
+      popName.textContent = '▼ 遗物代价总览';
+      popCat.textContent = `生效 ${count} 项`;
+      popUpsideRow.hidden = true;
+      popDownsideTag.textContent = '▼ 累计代价';
+      popDownsideDesc.textContent = currentActiveDownsides
+        .map((r) => `「${r.name}」${r.downside.trim()}`)
+        .join('；');
+      popChargeInfo.textContent = `已生效双刃遗物：${count} 件`;
+      popStateInfo.textContent = '按 [Esc] 或点击别处关闭';
+      if (inspectedSkillSlot !== null) {
+        closeSkillPopover();
+      }
+      if (inspectedPartySlot !== null) {
+        closePartyAffixPopover();
+      }
+      relicPopover.hidden = false;
+      root.classList.add('nc-hud--relic-open');
+      lastRenderedRelicPopoverId = null;
+      lastRenderedSynergyPopoverTag = null;
+      lastRenderedDownsideLedger = true;
+      return;
+    }
+
+    popUpsideRow.hidden = false;
     relicPopover.hidden = true;
     root.classList.remove('nc-hud--relic-open');
     lastRenderedRelicPopoverId = null;
     lastRenderedSynergyPopoverTag = null;
+    lastRenderedDownsideLedger = false;
   }
 
   function computeRelicSignature(relics: readonly RelicView[], dpr = getHiDpiRatio()): string {
@@ -2952,6 +3047,11 @@ export function mountHud(
     if (lastRelicPanelHasSynergies !== hasSynergies) {
       lastRelicPanelHasSynergies = hasSynergies;
       relicPanel.classList.toggle('nc-relic-panel--has-synergies', hasSynergies);
+    }
+    const isDenseSynergies = active.length >= 4;
+    if (lastSynergyStripDense !== isDenseSynergies) {
+      lastSynergyStripDense = isDenseSynergies;
+      synergyStrip.classList.toggle('nc-synergy-strip--dense', isDenseSynergies);
     }
     if (active.length === 0) {
       synergyButtonByTag.clear();
@@ -3065,6 +3165,54 @@ export function mountHud(
       isEmpty ? EMPTY_RELIC_ARIA_LABEL : `遗物栏，已持有 ${relics.length} 件`,
     );
 
+    const activeDownsides: RelicView[] = [];
+    for (let i = 0; i < relics.length; i += 1) {
+      const r = relics[i]!;
+      if (hasConcreteRelicDownside(r)) {
+        activeDownsides.push(r);
+      }
+    }
+    currentActiveDownsides = activeDownsides;
+    if (activeDownsides.length === 0) {
+      hoveredDownsideLedger = false;
+      pinnedDownsideLedger = false;
+    }
+    let nextDownsideKey = 'hidden';
+    if (activeDownsides.length > 0) {
+      nextDownsideKey = String(activeDownsides.length);
+      for (let i = 0; i < activeDownsides.length; i += 1) {
+        const r = activeDownsides[i]!;
+        nextDownsideKey += `\u001e${r.id}\u001f${r.name}\u001f${r.downside.trim()}`;
+      }
+    }
+    if (nextDownsideKey !== lastRelicDownsideKey) {
+      lastRelicDownsideKey = nextDownsideKey;
+      if (activeDownsides.length === 0) {
+        relicDownsideBadge.hidden = true;
+        relicDownsideBadge.className = 'nc-relic-downside-badge nc-num';
+        relicDownsideBadge.textContent = '';
+        relicDownsideBadge.title = '';
+        relicDownsideBadge.removeAttribute('aria-label');
+        relicDownsideBadge.setAttribute('aria-expanded', 'false');
+      } else {
+        const count = activeDownsides.length;
+        const ledgerParts: string[] = [];
+        for (let i = 0; i < count; i += 1) {
+          const r = activeDownsides[i]!;
+          ledgerParts.push(`「${r.name}」${r.downside.trim()}`);
+        }
+        const ledgerTip = `生效遗物代价总览（共 ${count} 项）：${ledgerParts.join('；')}`;
+        relicDownsideBadge.hidden = false;
+        relicDownsideBadge.className =
+          count >= 2
+            ? 'nc-relic-downside-badge nc-relic-downside-badge--stacked nc-num'
+            : 'nc-relic-downside-badge nc-num';
+        relicDownsideBadge.textContent = `▼ 代价 ×${count}`;
+        relicDownsideBadge.title = ledgerTip;
+        relicDownsideBadge.setAttribute('aria-label', ledgerTip);
+      }
+    }
+
     clearRelicList();
     relicPanel.classList.toggle('nc-relic-panel--empty', isEmpty);
 
@@ -3160,6 +3308,8 @@ export function mountHud(
     }
     pinnedSynergyTag = null;
     hoveredSynergyTag = null;
+    pinnedDownsideLedger = false;
+    hoveredDownsideLedger = false;
     if (pinnedRelicId === relicId) {
       pinnedRelicId = null;
       hoveredRelicId = null;
@@ -3176,6 +3326,7 @@ export function mountHud(
       return;
     }
     hoveredSynergyTag = null;
+    hoveredDownsideLedger = false;
     hoveredRelicId = btn.dataset.relicId ?? null;
     syncRelicPopover();
   };
@@ -3191,6 +3342,8 @@ export function mountHud(
     }
     pinnedRelicId = null;
     hoveredRelicId = null;
+    pinnedDownsideLedger = false;
+    hoveredDownsideLedger = false;
     if (pinnedSynergyTag === tag) {
       pinnedSynergyTag = null;
       hoveredSynergyTag = null;
@@ -3206,6 +3359,7 @@ export function mountHud(
       return;
     }
     hoveredRelicId = null;
+    hoveredDownsideLedger = false;
     hoveredSynergyTag = btn.dataset.synergyTag ?? null;
     syncRelicPopover();
   };
@@ -3216,7 +3370,45 @@ export function mountHud(
       return;
     }
     hoveredRelicId = null;
+    hoveredDownsideLedger = false;
     hoveredSynergyTag = btn.dataset.synergyTag ?? null;
+    syncRelicPopover();
+  };
+
+  const onDownsideClick = (): void => {
+    if (currentActiveDownsides.length === 0) {
+      return;
+    }
+    pinnedRelicId = null;
+    hoveredRelicId = null;
+    pinnedSynergyTag = null;
+    hoveredSynergyTag = null;
+    if (pinnedDownsideLedger) {
+      pinnedDownsideLedger = false;
+      hoveredDownsideLedger = false;
+    } else {
+      pinnedDownsideLedger = true;
+    }
+    syncRelicPopover();
+  };
+
+  const onDownsidePointerOver = (): void => {
+    if (currentActiveDownsides.length === 0) {
+      return;
+    }
+    hoveredRelicId = null;
+    hoveredSynergyTag = null;
+    hoveredDownsideLedger = true;
+    syncRelicPopover();
+  };
+
+  const onDownsideFocusIn = (): void => {
+    if (currentActiveDownsides.length === 0) {
+      return;
+    }
+    hoveredRelicId = null;
+    hoveredSynergyTag = null;
+    hoveredDownsideLedger = true;
     syncRelicPopover();
   };
 
@@ -3227,6 +3419,7 @@ export function mountHud(
     }
     hoveredRelicId = null;
     hoveredSynergyTag = null;
+    hoveredDownsideLedger = false;
     syncRelicPopover();
   };
 
@@ -3236,6 +3429,7 @@ export function mountHud(
       return;
     }
     hoveredSynergyTag = null;
+    hoveredDownsideLedger = false;
     hoveredRelicId = btn.dataset.relicId ?? null;
     syncRelicPopover();
   };
@@ -3247,6 +3441,7 @@ export function mountHud(
     }
     hoveredRelicId = null;
     hoveredSynergyTag = null;
+    hoveredDownsideLedger = false;
     syncRelicPopover();
   };
 
@@ -3255,6 +3450,9 @@ export function mountHud(
   synergyStrip.addEventListener('click', onSynergyClick);
   synergyStrip.addEventListener('mouseover', onSynergyPointerOver);
   synergyStrip.addEventListener('focusin', onSynergyFocusIn);
+  relicDownsideBadge.addEventListener('click', onDownsideClick);
+  relicDownsideBadge.addEventListener('mouseover', onDownsidePointerOver);
+  relicDownsideBadge.addEventListener('focusin', onDownsideFocusIn);
   relicPanel.addEventListener('mouseout', onRelicPanelPointerOut);
   relicList.addEventListener('focusin', onRelicFocusIn);
   relicPanel.addEventListener('focusout', onRelicPanelFocusOut);
@@ -3262,7 +3460,11 @@ export function mountHud(
   // =========================================================================
   // Battle Binding Telemetry & Action Strip Renderer
   // =========================================================================
-  function renderBinding(battle: BattleView | null, suppressPactHint = false): void {
+  function renderBinding(
+    battle: BattleView | null,
+    suppressPactHint = false,
+    codex?: CodexView | null,
+  ): void {
     const binding = battle?.binding ?? null;
     if (!battle || !binding) {
       if (!bindingBar.hidden) {
@@ -3273,6 +3475,14 @@ export function mountHud(
       lastBattleTargetKey = '';
       lastBindingHeaderKey = '';
       lastConditionPillKey = '';
+      if (lastBindingCodexKey !== 'hidden') {
+        lastBindingCodexKey = 'hidden';
+        bindingCodexPill.hidden = true;
+        bindingCodexPill.textContent = '';
+        bindingCodexPill.title = '';
+        bindingCodexPill.removeAttribute('aria-label');
+        bindingCodexPill.className = 'nc-binding-codex-pill';
+      }
       if (lastBindingTargetMetaKey !== '') {
         lastBindingTargetMetaKey = '';
         bindingTargetMeta.hidden = true;
@@ -3343,6 +3553,60 @@ export function mountHud(
     const livingFoeCount =
       battle.livingFoeCount ?? foesList.filter((f) => f != null && f.hp > 0).length;
     currentBattleLivingFoeCount = livingFoeCount;
+
+    // Compact in-battle target Codex status pill (★ 新种 / ✓ 已入谱), memoized for 0 steady-frame writes
+    let resolvedTargetSpeciesId =
+      typeof binding.targetSpeciesId === 'string' ? binding.targetSpeciesId.trim() : '';
+    if (resolvedTargetSpeciesId.length === 0) {
+      for (let i = 0; i < foesList.length; i += 1) {
+        const foe = foesList[i];
+        if (foe != null && foe.instanceId === binding.targetInstanceId) {
+          resolvedTargetSpeciesId = typeof foe.speciesId === 'string' ? foe.speciesId.trim() : '';
+          break;
+        }
+      }
+    }
+    let matchedCodexBoundCount = -1;
+    const codexEntries = codex?.entries;
+    if (resolvedTargetSpeciesId.length > 0 && Array.isArray(codexEntries)) {
+      for (let i = 0; i < codexEntries.length; i += 1) {
+        const entry = codexEntries[i];
+        if (entry != null && entry.speciesId === resolvedTargetSpeciesId) {
+          matchedCodexBoundCount = safeInt(entry.boundCount, 0);
+          break;
+        }
+      }
+    }
+    const nextBindingCodexKey =
+      matchedCodexBoundCount < 0
+        ? 'hidden'
+        : matchedCodexBoundCount > 0
+          ? `b\u0000${binding.targetName}\u0000${matchedCodexBoundCount}`
+          : `n\u0000${binding.targetName}`;
+    if (nextBindingCodexKey !== lastBindingCodexKey) {
+      lastBindingCodexKey = nextBindingCodexKey;
+      if (matchedCodexBoundCount < 0) {
+        bindingCodexPill.hidden = true;
+        bindingCodexPill.textContent = '';
+        bindingCodexPill.title = '';
+        bindingCodexPill.removeAttribute('aria-label');
+        bindingCodexPill.className = 'nc-binding-codex-pill';
+      } else if (matchedCodexBoundCount === 0) {
+        const newTip = `未入兽谱新种「${binding.targetName}」· 成功结契可收录入谱并永久提升兽谱共鸣`;
+        bindingCodexPill.hidden = false;
+        bindingCodexPill.className = 'nc-binding-codex-pill nc-binding-codex-pill--new';
+        bindingCodexPill.textContent = '★ 新种';
+        bindingCodexPill.title = newTip;
+        bindingCodexPill.setAttribute('aria-label', newTip);
+      } else {
+        const boundTip = `「${binding.targetName}」已收录入兽谱（已结契 ${matchedCodexBoundCount} 次）`;
+        bindingCodexPill.hidden = false;
+        bindingCodexPill.className = 'nc-binding-codex-pill nc-binding-codex-pill--bound';
+        bindingCodexPill.textContent = '✓ 已入谱';
+        bindingCodexPill.title = boundTip;
+        bindingCodexPill.setAttribute('aria-label', boundTip);
+      }
+    }
 
     const metaEl = binding.targetElement;
     const metaRow = binding.targetRow;
@@ -3847,20 +4111,21 @@ export function mountHud(
         battle.selectedTargetName !== binding.targetName;
       const densePactLabel = visibleSkillCount >= 3 ? 1 : 0;
       const condLabelForTip = binding.bondConditionLabel ?? '';
-      const nextPactBtnKey = `${canPact ? 1 : 0}\u0000${attemptsExhausted ? 1 : 0}\u0000${activeAllyAlive ? 1 : 0}\u0000${targetDiffersFromPact ? 1 : 0}\u0000${densePactLabel}\u0000${isPartyFull ? 1 : 0}\u0000${chance}\u0000${binding.targetName}\u0000${condLabelForTip}`;
+      const nextPactBtnKey = `${canPact ? 1 : 0}\u0000${attemptsExhausted ? 1 : 0}\u0000${activeAllyAlive ? 1 : 0}\u0000${binding.conditionMet ? 1 : 0}\u0000${targetDiffersFromPact ? 1 : 0}\u0000${densePactLabel}\u0000${isPartyFull ? 1 : 0}\u0000${chance}\u0000${binding.targetName}\u0000${condLabelForTip}`;
       if (lastPactBtnKey !== nextPactBtnKey) {
         lastPactBtnKey = nextPactBtnKey;
         pactBtn.disabled = !canPact;
         pactSlot.classList.toggle('nc-pact-slot--disabled', !canPact);
+        const lockSuffix = !binding.conditionMet ? ' ✕' : '';
         pactBtn.textContent = attemptsExhausted
           ? '[P] 结契次数耗尽'
           : !activeAllyAlive
             ? '[P] 需先换阵'
             : targetDiffersFromPact
               ? visibleSkillCount >= 3
-                ? `[P] 契·${binding.targetName} ${chance}%`
-                : `[P] 结契·${binding.targetName} ${chance}%`
-              : `[P] 结契 ${chance}%`;
+                ? `[P] 契·${binding.targetName} ${chance}%${lockSuffix}`
+                : `[P] 结契·${binding.targetName} ${chance}%${lockSuffix}`
+              : `[P] 结契 ${chance}%${lockSuffix}`;
         const pactTooltip = canPact
           ? isPartyFull
             ? `按 [P] 对「${binding.targetName}」尝试结契（当前成功率 ${chance}%；满编按 [P] 选替换槽位，按 [Shift+P] 直接仅入谱（跳过换位弹窗））`
@@ -3871,8 +4136,21 @@ export function mountHud(
               ? '当前主战已倒下，请先按 [1]/[2]/[3] 切换存活夜兽后再结契'
               : `尚未满足结契条件：${binding.bondConditionLabel ?? '请先达成目标结契条件'}`;
         pactBtn.title = pactTooltip;
+        pactBtn.setAttribute('aria-label', pactTooltip);
         pactBtn.setAttribute('aria-description', pactTooltip);
-        pactSlot.title = canPact ? '' : pactTooltip;
+        if (canPact) {
+          pactSlot.title = '';
+          pactSlot.removeAttribute('aria-label');
+          delete pactBtn.dataset.pactLockReason;
+        } else {
+          pactSlot.title = pactTooltip;
+          pactSlot.setAttribute('aria-label', pactTooltip);
+          pactBtn.dataset.pactLockReason = attemptsExhausted
+            ? 'exhausted'
+            : !activeAllyAlive
+              ? 'ally_fainted'
+              : 'condition_unmet';
+        }
       }
 
       const isBossBattle = battle.isBoss === true;
@@ -4145,7 +4423,7 @@ export function mountHud(
   };
 
   const onDocumentPointerDown = (event: MouseEvent): void => {
-    if (!pinnedRelicId && !pinnedSynergyTag) {
+    if (!pinnedRelicId && !pinnedSynergyTag && !pinnedDownsideLedger) {
       return;
     }
     if (event.target instanceof Node && relicPanel.contains(event.target)) {
@@ -4155,6 +4433,8 @@ export function mountHud(
     hoveredRelicId = null;
     pinnedSynergyTag = null;
     hoveredSynergyTag = null;
+    pinnedDownsideLedger = false;
+    hoveredDownsideLedger = false;
     syncRelicPopover();
   };
 
@@ -4175,6 +4455,8 @@ export function mountHud(
         hoveredRelicId !== null ||
         pinnedSynergyTag !== null ||
         hoveredSynergyTag !== null ||
+        pinnedDownsideLedger ||
+        hoveredDownsideLedger ||
         inspectedSkillSlot !== null ||
         inspectedPartySlot !== null)
     ) {
@@ -4183,12 +4465,16 @@ export function mountHud(
         pinnedRelicId !== null ||
         hoveredRelicId !== null ||
         pinnedSynergyTag !== null ||
-        hoveredSynergyTag !== null
+        hoveredSynergyTag !== null ||
+        pinnedDownsideLedger ||
+        hoveredDownsideLedger
       ) {
         pinnedRelicId = null;
         hoveredRelicId = null;
         pinnedSynergyTag = null;
         hoveredSynergyTag = null;
+        pinnedDownsideLedger = false;
+        hoveredDownsideLedger = false;
         syncRelicPopover();
       }
       if (inspectedSkillSlot !== null) {
@@ -4786,7 +5072,7 @@ export function mountHud(
     const isBattleCoach = activeOnboarding !== null && activeOnboarding.mode !== 'explore';
 
     // Contextual Battle Binding Telemetry & Actions (suppress pact hint while Battle-1 coach is visible)
-    renderBinding(vm.battle, isBattleCoach);
+    renderBinding(vm.battle, isBattleCoach, vm.codex);
 
     // Shrine relic acquisition toast (non-blocking top-center banner; memoized)
     const activeRelicToast = vm.relicToast ?? null;
@@ -4878,6 +5164,9 @@ export function mountHud(
     synergyStrip.removeEventListener('click', onSynergyClick);
     synergyStrip.removeEventListener('mouseover', onSynergyPointerOver);
     synergyStrip.removeEventListener('focusin', onSynergyFocusIn);
+    relicDownsideBadge.removeEventListener('click', onDownsideClick);
+    relicDownsideBadge.removeEventListener('mouseover', onDownsidePointerOver);
+    relicDownsideBadge.removeEventListener('focusin', onDownsideFocusIn);
     relicPanel.removeEventListener('mouseout', onRelicPanelPointerOut);
     relicList.removeEventListener('focusin', onRelicFocusIn);
     relicPanel.removeEventListener('focusout', onRelicPanelFocusOut);
@@ -4896,9 +5185,13 @@ export function mountHud(
     clearRelicList();
     lastRelicSynergySignature = '';
     synergyStrip.hidden = true;
+    synergyStrip.classList.remove('nc-synergy-strip--dense');
     synergyStrip.replaceChildren();
     synergyButtonByTag.clear();
     currentActiveSynergies = [];
+    currentActiveDownsides = [];
+    lastRelicDownsideKey = 'hidden';
+    relicDownsideBadge.hidden = true;
     relicPanel.classList.remove('nc-relic-panel--has-synergies');
     pinnedRelicId = null;
     hoveredRelicId = null;
@@ -4906,11 +5199,16 @@ export function mountHud(
     pinnedSynergyTag = null;
     hoveredSynergyTag = null;
     lastRenderedSynergyPopoverTag = null;
+    pinnedDownsideLedger = false;
+    hoveredDownsideLedger = false;
+    lastRenderedDownsideLedger = false;
     lastRelicPanelHasSynergies = false;
+    lastSynergyStripDense = false;
     lastTopBarKey = '';
     lastMinimapHidden = null;
     lastMinimapCoordText = '';
     lastBindingHeaderKey = '';
+    lastBindingCodexKey = 'hidden';
     lastConditionPillKey = '';
     lastRelicToastKey = 'hidden';
     lastCoachKey = 'hidden';
