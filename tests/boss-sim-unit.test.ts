@@ -131,6 +131,18 @@ function createF5WardenBrazierEncounterEnemies(): readonly CreatureInstance[] {
   ];
 }
 
+function createF5AbyssFumeEncounterEnemies(): readonly CreatureInstance[] {
+  const f5Entry = CONTENT_PACK.encounters.find(
+    (enc) => enc.encounterId === 'enc_f5_elite_abyss_fume',
+  );
+  expect(f5Entry?.enemySlots).toHaveLength(2);
+  const slots = f5Entry!.enemySlots!;
+  return [
+    createEnemyCreatureFromSlot(slots[0] as FloorEncounterEnemySlot, 5, 0x50000001, CONTENT_PACK),
+    createEnemyCreatureFromSlot(slots[1] as FloorEncounterEnemySlot, 5, 0x50000002, CONTENT_PACK),
+  ];
+}
+
 function createPartyMemberFromPack(
   speciesId: string,
   uid: string,
@@ -203,7 +215,9 @@ describe('sim/boss: registry & f3_abyss initialization', () => {
     expect(resolveBossArchetype(Number.MAX_SAFE_INTEGER + 2, 'enc_f3_boss_abyss', 'corrode_abyss')).toBeUndefined();
     expect(resolveBossArchetype(5, 'enc_f5_elite_warden_brazier', 'ember_brazier')?.archetypeId).toBe('f5_warden_brazier');
     expect(resolveBossArchetype(4, 'enc_f5_elite_warden_brazier', 'ember_brazier')).toBeUndefined();
-    expect(resolveBossArchetype(5, 'enc_f5_elite_abyss_fume', 'corrode_fume')).toBeUndefined();
+    expect(resolveBossArchetype(5, 'enc_f5_elite_abyss_fume', 'corrode_fume')?.archetypeId).toBe('f5_abyss_fume');
+    expect(resolveBossArchetype(4, 'enc_f5_elite_abyss_fume', 'corrode_fume')).toBeUndefined();
+    expect(resolveBossArchetype(5, 'enc_f5_elite_abyss_fume', 'corrode_abyss')).toBeUndefined();
     expect(resolveBossArchetype(3, 'enc_f3_boss_fume', 'corrode_fume')?.archetypeId).toBe('f3_fume');
     expect(createInitialBossBattleState(3, 'enc_f3_boss_abyss', undefined)).toBeUndefined();
     expect(createInitialBossBattleState(3, 'synth', { ...frozenLead, speciesId: 'synth_boss' })).toBeUndefined();
@@ -631,7 +645,12 @@ describe('sim/boss: threshold clamp, getBossHpFloor, Phase 2 transition, cleanse
     expect(getNextBossPhaseThresholdHp({ ...boss, maxHp: 1, hp: 1 }, init)).toBeNull();
     expect(getNextBossPhaseThresholdHp(boss, { ...init, phaseThresholdsBp: [0.5] })).toBeNull();
     expect(getNextBossPhaseThresholdHp({ ...boss, maxHp: 1e13, hp: 1_000_000 }, init)).toBe(500_000);
-    expect(getNextBossPhaseThresholdHp(boss, { ...init, archetypeId: 'f5_abyss_fume' })).toBeNull();
+    expect(
+      getNextBossPhaseThresholdHp(boss, {
+        ...init,
+        archetypeId: 'unregistered_boss' as BossBattleState['archetypeId'],
+      }),
+    ).toBeNull();
   });
 
   it('transitions to Phase 2 with refresh-capped 18 shield, +1 spd, cleanse preserving weakness/ember/echo/interrupt-vuln, 7200bp summon, and 26-shield 2-turn cadence', () => {
@@ -1148,7 +1167,7 @@ describe('sim/boss: f3_fume (corrode_fume) back-row snipe, clear_adds puzzle & P
     });
     expect(stateHash(boss)).toBe(leadHashBefore);
     expect(createInitialBossBattleState(3, 'enc_f3_node_boss_2', boss)).toEqual(init);
-    expect(createInitialBossBattleState(5, 'enc_f5_elite_abyss_fume', boss)).toBeUndefined();
+    expect(createInitialBossBattleState(5, 'enc_f5_elite_abyss_fume', boss)?.archetypeId).toBe('f5_abyss_fume');
     expect(createInitialBossBattleState(4, 'enc_f4_phosphor_fume', boss)).toBeUndefined();
     expect(getNextBossPhaseThresholdHp(boss, init)).toBe(29);
 
@@ -1913,6 +1932,435 @@ describe('sim/boss: f5_warden_brazier (ember_brazier) 3-phase climax (Metal -> F
     assertAllNumbersAreSafeIntegers(p3, 'brazierP3');
     assertNoCjkStrings(p2.events, 'brazierP2Events');
     assertNoCjkStrings(p3.events, 'brazierP3Events');
+  });
+});
+
+describe('sim/boss: f5_abyss_fume 3-phase climax (fire -> water -> wood) registry, transitions, skills & ultimates', () => {
+  it('initializes f5_abyss_fume on Floor 5+ with zero stat mutation, exact 65%/30% thresholds (38/17), Phase 1 back-row Fire telegraph & clear_adds/counter_element/charge_lock interrupts', () => {
+    expect(BOSS_ARCHETYPE_REGISTRY.f5_abyss_fume).toBeDefined();
+    const enemies = deepFreeze(createF5AbyssFumeEncounterEnemies());
+    const boss = enemies[0]!;
+    const escort = enemies[1]!;
+
+    expect(boss).toMatchObject({
+      speciesId: 'corrode_fume',
+      element: 'fire',
+      row: 'front',
+      maxHp: 59,
+      hp: 59,
+      atk: 13,
+      def: 6,
+      spd: 16,
+      shield: 6,
+      powerScaleBp: 6100,
+    });
+    expect(escort).toMatchObject({
+      speciesId: 'corrode_abyss',
+      element: 'water',
+      row: 'back',
+      maxHp: 52,
+      atk: 9,
+      def: 6,
+      spd: 15,
+      shield: 7,
+      powerScaleBp: 5200,
+    });
+
+    const leadHashBefore = stateHash(boss);
+    const init = deepFreeze(createInitialBossBattleState(5, 'enc_f5_elite_abyss_fume', boss)!);
+    expect(init).toEqual({
+      archetypeId: 'f5_abyss_fume',
+      bossUid: boss.uid,
+      phase: 1,
+      maxPhases: 3,
+      phaseThresholdsBp: [6500, 3000],
+      turnsSinceCharge: 0,
+      summonCount: 0,
+      charge: null,
+    });
+    expect(stateHash(boss)).toBe(leadHashBefore);
+    expect(createInitialBossBattleState(5, 'enc_f5_boss_abyss_fume', boss)).toEqual(init);
+    expect(createInitialBossBattleState(5, 'enc_f5_node_boss_0', boss)).toEqual(init);
+    expect(createInitialBossBattleState(6, 'enc_f6_boss_node', boss)).toEqual(init);
+    expect(createInitialBossBattleState(3, 'enc_f3_boss_fume', boss)?.archetypeId).toBe('f3_fume');
+    expect(createInitialBossBattleState(4, 'enc_f4_phosphor_fume', boss)).toBeUndefined();
+    expect(createInitialBossBattleState(4, 'enc_f5_elite_abyss_fume', boss)).toBeUndefined();
+    expect(createInitialBossBattleState(5, 'enc_f5_elite_abyss_fume', escort)).toBeUndefined();
+
+    // Pact locked in Phase 1 & Phase 2, unlocked in Phase 3
+    expect(isBossPhaseLockedForPact(init, boss)).toBe(true);
+    expect(isBossPhaseLockedForPact({ ...init, phase: 2 }, boss)).toBe(true);
+    expect(isBossPhaseLockedForPact({ ...init, phase: 3 }, boss)).toBe(false);
+    expect(isBossPhaseLockedForPact(init, escort)).toBe(false);
+
+    // 3-phase threshold clamps: 65% of 59 = 38, 30% of 59 = 17, P3 = null
+    expect(getNextBossPhaseThresholdHp(boss, init)).toBe(38);
+    expect(getBossHpFloor(init, enemies)).toEqual({ uid: boss.uid, minHp: 38 });
+    expect(clampBossHpToNextThreshold(59, -500, boss, init)).toEqual({ hp: 38, crossedThreshold: true });
+    expect(clampBossHpToNextThreshold(38, 0, boss, init)).toEqual({ hp: 38, crossedThreshold: false });
+
+    const p2Dummy: BossBattleState = { ...init, phase: 2 };
+    expect(getNextBossPhaseThresholdHp({ ...boss, hp: 38 }, p2Dummy)).toBe(17);
+    expect(getBossHpFloor(p2Dummy, [{ ...boss, hp: 38 }, escort])).toEqual({ uid: boss.uid, minHp: 17 });
+    expect(clampBossHpToNextThreshold(38, -500, { ...boss, hp: 38 }, p2Dummy)).toEqual({ hp: 17, crossedThreshold: true });
+    expect(clampBossHpToNextThreshold(17, 0, { ...boss, hp: 17 }, p2Dummy)).toEqual({ hp: 17, crossedThreshold: false });
+
+    const p3Dummy: BossBattleState = { ...init, phase: 3 };
+    expect(getNextBossPhaseThresholdHp({ ...boss, hp: 17 }, p3Dummy)).toBeNull();
+    expect(getBossHpFloor(p3Dummy, [{ ...boss, hp: 17 }, escort])).toBeUndefined();
+    expect(clampBossHpToNextThreshold(17, 0, { ...boss, hp: 17 }, p3Dummy)).toEqual({ hp: 0, crossedThreshold: false });
+
+    // Turn 1 EOT starts Phase 1 Fire back-row abyss_fume_cataclysm (refresh shield 6 -> 48, pierceShield: false, basePower: 260)
+    const t1 = advanceBossTurnEnd({ bossState: init, enemies, battleTurn: 1 });
+    expect(t1.enemies[0]!.shield).toBe(48);
+    expect(t1.bossState.charge).toEqual({
+      ultimateId: 'abyss_fume_cataclysm',
+      element: 'fire',
+      targetRow: 'back',
+      basePower: 260,
+      pierceShield: false,
+      remainingTurns: 2,
+      totalTurns: 2,
+      interruptKinds: ['clear_adds', 'counter_element', 'charge_lock'],
+      backlashDamageBp: 800,
+      backlashWeakness: 2,
+      backlashVulnerable: 2,
+      applyCorrode: 2,
+      applyVulnerable: 2,
+    });
+    expect(t1.events).toEqual([
+      {
+        type: 'boss_charge_started',
+        bossUid: boss.uid,
+        ultimateId: 'abyss_fume_cataclysm',
+        element: 'fire',
+        remainingTurns: 2,
+        shieldGained: 42,
+        interruptKinds: ['clear_adds', 'counter_element', 'charge_lock'],
+      },
+    ]);
+
+    // P1 rejects shield_break & min_weakness; accepts clear_adds, counter_element, charge_lock (backlash = floor(59 * 800 / 10000) = 4)
+    expect(
+      evaluateBossChargeInterrupt({
+        bossState: t1.bossState,
+        enemies: [{ ...t1.enemies[0]!, shield: 0, weakness: 3 }, escort],
+        bossShieldBrokenThisAction: true,
+        counterElementHitThisAction: false,
+        weaknessAppliedThisAction: true,
+        chargeLockAppliedThisAction: false,
+        addDefeatedThisAction: false,
+      }).interrupted,
+    ).toBe(false);
+
+    const byClearAdds = evaluateBossChargeInterrupt({
+      bossState: t1.bossState,
+      enemies: [t1.enemies[0]!, { ...escort, hp: 0 }],
+      bossShieldBrokenThisAction: false,
+      counterElementHitThisAction: false,
+      addDefeatedThisAction: true,
+    });
+    expect(byClearAdds.interrupted).toBe(true);
+    expect(byClearAdds.selfDamage).toBe(4);
+    expect(byClearAdds.events[0]).toEqual({
+      type: 'boss_charge_interrupted',
+      bossUid: boss.uid,
+      ultimateId: 'abyss_fume_cataclysm',
+      reason: 'clear_adds',
+      selfDamage: 4,
+      weaknessApplied: 2,
+      vulnerableApplied: 2,
+      phase: 1,
+    });
+
+    const byCounter = evaluateBossChargeInterrupt({
+      bossState: t1.bossState,
+      enemies: t1.enemies,
+      bossShieldBrokenThisAction: false,
+      counterElementHitThisAction: true,
+    });
+    expect(byCounter.interrupted).toBe(true);
+    expect(byCounter.events[0]).toMatchObject({ reason: 'counter_element', selfDamage: 4, phase: 1 });
+
+    const byLock = evaluateBossChargeInterrupt({
+      bossState: t1.bossState,
+      enemies: [addStatusStacks(t1.enemies[0]!, STATUS_CHARGE_LOCK, 1).updatedUnit, escort],
+      bossShieldBrokenThisAction: false,
+      counterElementHitThisAction: false,
+      chargeLockAppliedThisAction: true,
+    });
+    expect(byLock.interrupted).toBe(true);
+    expect(byLock.events[0]).toMatchObject({ reason: 'charge_lock', selfDamage: 4, phase: 1 });
+  });
+
+  it('executes full 3-phase transitions P1->P2 (water + Water Corrode phaseSkillIds + corrode_moss @ 5400bp + defDelta +18) and P2->P3 (wood + Wood Corrode phaseSkillIds + defDelta +34 + no summon + pierceShield Wood) with carriedCharge upgrades & lethal P3 backlash', () => {
+    const [rawBoss, escort] = createF5AbyssFumeEncounterEnemies();
+    let boss: CreatureInstance = { ...rawBoss!, hp: 38, shield: 4, weakness: 2 };
+    boss = addStatusStacks(boss, STATUS_CORRODE, 3).updatedUnit;
+    boss = addStatusStacks(boss, STATUS_ECHO, 2).updatedUnit;
+    boss = addStatusStacks(boss, STATUS_SEAL, 2).updatedUnit;
+    boss = addStatusStacks(boss, STATUS_CHARGE_LOCK, 1).updatedUnit;
+
+    const init = createInitialBossBattleState(5, 'enc_f5_elite_abyss_fume', boss)!;
+    const p1Charging = advanceBossTurnEnd({ bossState: init, enemies: [boss, escort!], battleTurn: 1 });
+
+    // P1 -> P2 transition while charging carries & upgrades charge from P1 Fire (back) -> P2 Water (all)
+    const p2 = applyBossPhaseTransitionIfNeeded({
+      bossState: deepFreeze(p1Charging.bossState),
+      enemies: deepFreeze([{ ...p1Charging.enemies[0]!, hp: 38, shield: 4 }, escort!]),
+      floor: 5,
+      content: CONTENT_PACK,
+      nextUidSeed: () => 0x000af521,
+      preserveVulnerableStacks: 1,
+    });
+    expect(p2.transitioned).toBe(true);
+    expect(p2.summonedSpeciesId).toBe('corrode_moss');
+    expect(p2.bossState.phase).toBe(2);
+    expect(p2.bossState.maxPhases).toBe(3);
+    expect(p2.bossState.summonCount).toBe(1);
+    expect(p2.enemies).toHaveLength(3);
+
+    const p2Boss = p2.enemies[0]!;
+    expect(p2Boss.element).toBe('water');
+    expect(p2Boss.shield).toBe(42);
+    expect(p2Boss.spd).toBe(18); // 16 + 2
+    expect(p2Boss.def).toBe(24); // 6 + 18
+    expect(p2Boss.skillIds).toEqual(['corrode_spout', 'corrode_undertide', 'corrode_miasma']);
+    expect(p2Boss.weakness).toBe(2);
+    expect(getStatusStacks(p2Boss, STATUS_VULNERABLE)).toBe(1);
+    expect(getStatusStacks(p2Boss, STATUS_CORRODE)).toBe(0);
+    expect(getStatusStacks(p2Boss, STATUS_ECHO)).toBe(0);
+    expect(getStatusStacks(p2Boss, STATUS_SEAL)).toBe(0);
+    expect(getStatusStacks(p2Boss, STATUS_CHARGE_LOCK)).toBe(0);
+
+    // Summoned corrode_moss scaleBp = floor((6100 * 5400 + 5000) / 10000) = 3294
+    const moss = p2.enemies[2]!;
+    expect(moss).toMatchObject({
+      uid: 'enemy_summon_1_000af521',
+      speciesId: 'corrode_moss',
+      element: 'wood',
+      row: 'back',
+      powerScaleBp: 3294,
+      maxHp: 28,
+      atk: 5,
+      def: 3,
+      spd: 13,
+      shield: 0,
+    });
+    expect(p2.events).toEqual([
+      {
+        type: 'boss_phase_changed',
+        bossUid: boss.uid,
+        archetypeId: 'f5_abyss_fume',
+        fromPhase: 1,
+        toPhase: 2,
+        shieldGained: 38,
+        spdDelta: 2,
+      },
+      {
+        type: 'boss_element_shifted',
+        bossUid: boss.uid,
+        fromElement: 'fire',
+        toElement: 'water',
+        phase: 2,
+      },
+      {
+        type: 'boss_summoned',
+        bossUid: boss.uid,
+        summonedUid: 'enemy_summon_1_000af521',
+        speciesId: 'corrode_moss',
+        row: 'back',
+        scaleBp: 3294,
+      },
+    ]);
+    expect(p2.bossState.charge).toEqual({
+      ultimateId: 'abyss_fume_cataclysm',
+      element: 'water',
+      targetRow: 'all',
+      basePower: 300,
+      pierceShield: false,
+      remainingTurns: 2,
+      totalTurns: 2,
+      interruptKinds: ['counter_element', 'shield_break', 'charge_lock'],
+      backlashDamageBp: 800,
+      backlashWeakness: 2,
+      backlashVulnerable: 2,
+      applyCorrode: 2,
+      applyWeakness: 1,
+    });
+
+    // P2 rejects min_weakness & clear_adds; accepts shield_break & counter_element (4 dmg backlash)
+    expect(
+      evaluateBossChargeInterrupt({
+        bossState: p2.bossState,
+        enemies: [{ ...p2Boss, weakness: 3 }, { ...escort!, hp: 0 }, { ...moss, hp: 0 }],
+        bossShieldBrokenThisAction: false,
+        counterElementHitThisAction: false,
+        weaknessAppliedThisAction: true,
+        addDefeatedThisAction: true,
+      }).interrupted,
+    ).toBe(false);
+    const p2ByShield = evaluateBossChargeInterrupt({
+      bossState: p2.bossState,
+      enemies: [{ ...p2Boss, shield: 0 }, escort!, moss],
+      bossShieldBrokenThisAction: true,
+      counterElementHitThisAction: false,
+    });
+    expect(p2ByShield.interrupted).toBe(true);
+    expect(p2ByShield.events[0]).toMatchObject({
+      reason: 'shield_break',
+      selfDamage: 4,
+      weaknessApplied: 2,
+      vulnerableApplied: 2,
+      phase: 2,
+    });
+
+    // P2 -> P3 transition at 17 HP cleanses STATUS_ECHO, shifts water -> wood, swaps to Wood Corrode skills, NO summon, upgrades carriedCharge to P3 Wood pierceShield
+    const p2BossWithEcho = addStatusStacks({ ...p2Boss, hp: 17, shield: 4 }, STATUS_ECHO, 3).updatedUnit;
+    let p3SeedCalls = 0;
+    const p3 = applyBossPhaseTransitionIfNeeded({
+      bossState: deepFreeze(p2.bossState),
+      enemies: deepFreeze([p2BossWithEcho, escort!, moss]),
+      floor: 5,
+      content: CONTENT_PACK,
+      nextUidSeed: () => {
+        p3SeedCalls += 1;
+        return 0xdeadbeef;
+      },
+      preserveVulnerableStacks: 2,
+    });
+    expect(p3.transitioned).toBe(true);
+    expect(p3.summonedSpeciesId).toBeNull();
+    expect(p3SeedCalls).toBe(0);
+    expect(p3.enemies).toHaveLength(3);
+    expect(p3.bossState.phase).toBe(3);
+    expect(p3.bossState.summonCount).toBe(1);
+
+    const p3Boss = p3.enemies[0]!;
+    expect(p3Boss.element).toBe('wood');
+    expect(p3Boss.shield).toBe(44);
+    expect(p3Boss.spd).toBe(20); // 18 + 2
+    expect(p3Boss.def).toBe(58); // 24 + 34
+    expect(p3Boss.skillIds).toEqual(['corrode_briar', 'corrode_gall', 'corrode_bloom']);
+    expect(getStatusStacks(p3Boss, STATUS_VULNERABLE)).toBe(2);
+    expect(getStatusStacks(p3Boss, STATUS_ECHO)).toBe(0);
+    expect(p3.events).toEqual([
+      {
+        type: 'boss_phase_changed',
+        bossUid: boss.uid,
+        archetypeId: 'f5_abyss_fume',
+        fromPhase: 2,
+        toPhase: 3,
+        shieldGained: 40,
+        spdDelta: 2,
+      },
+      {
+        type: 'boss_element_shifted',
+        bossUid: boss.uid,
+        fromElement: 'water',
+        toElement: 'wood',
+        phase: 3,
+      },
+    ]);
+    expect(p3.bossState.charge).toEqual({
+      ultimateId: 'abyss_fume_cataclysm',
+      element: 'wood',
+      targetRow: 'all',
+      basePower: 380,
+      pierceShield: true,
+      remainingTurns: 2,
+      totalTurns: 2,
+      interruptKinds: ['counter_element', 'min_weakness', 'charge_lock'],
+      interruptMinWeakness: 2,
+      backlashDamageBp: 400,
+      backlashWeakness: 2,
+      backlashVulnerable: 2,
+      applyCorrode: 3,
+      applyVulnerable: 2,
+    });
+
+    // P3 cadence tightens to every 2 turns with 88 refresh shield; rejects shield_break & clear_adds
+    const p3Cleared: BossBattleState = { ...p3.bossState, charge: null, turnsSinceCharge: 0 };
+    const p3t1 = advanceBossTurnEnd({
+      bossState: p3Cleared,
+      enemies: [{ ...p3Boss, shield: 4 }, escort!, moss],
+      battleTurn: 5,
+    });
+    expect(p3t1.bossState.charge).toBeNull();
+    expect(p3t1.bossState.turnsSinceCharge).toBe(1);
+    const p3t2 = advanceBossTurnEnd({ bossState: p3t1.bossState, enemies: p3t1.enemies, battleTurn: 6 });
+    expect(p3t2.enemies[0]!.shield).toBe(88);
+    expect(p3t2.events[0]).toMatchObject({ type: 'boss_charge_started', shieldGained: 84 });
+
+    expect(
+      evaluateBossChargeInterrupt({
+        bossState: p3t2.bossState,
+        enemies: [{ ...p3t2.enemies[0]!, shield: 0, weakness: 1 }, { ...escort!, hp: 0 }, { ...moss, hp: 0 }],
+        bossShieldBrokenThisAction: true,
+        counterElementHitThisAction: false,
+        weaknessAppliedThisAction: false,
+        addDefeatedThisAction: true,
+      }).interrupted,
+    ).toBe(false);
+
+    // P3 backlash (400 bp = floor(59 * 400 / 10000) = 2 dmg) can kill boss when hp <= 2
+    const lethalP3 = evaluateBossChargeInterrupt({
+      bossState: p3t2.bossState,
+      enemies: [{ ...p3t2.enemies[0]!, hp: 2, weakness: 2 }, escort!, moss],
+      bossShieldBrokenThisAction: false,
+      counterElementHitThisAction: false,
+      weaknessAppliedThisAction: true,
+    });
+    expect(lethalP3.interrupted).toBe(true);
+    expect(lethalP3.selfDamage).toBe(2);
+    expect(lethalP3.enemies[0]!.hp).toBe(0);
+    expect(lethalP3.events[0]).toMatchObject({ reason: 'min_weakness', phase: 3, selfDamage: 2 });
+
+    // Verify resolveBossUltimateExecution across all 3 phases (P1 back, P2 all, P3 all pierceShield)
+    const testParty: readonly CreatureInstance[] = [
+      createPartyMemberFromPack('echo_tide', 'ally_0', 'front', { shield: 20 }),
+      createPartyMemberFromPack('echo_chime', 'ally_1', 'back', { shield: 20 }),
+      createPartyMemberFromPack('corrode_mercury', 'ally_2', 'back', { shield: 20 }),
+    ];
+    for (const [phase, expectedElement, expectedRow, expectedTargets, state, stateEnemies] of [
+      [1, 'fire', 'back', 1, { ...p1Charging.bossState, charge: { ...p1Charging.bossState.charge!, remainingTurns: 1 } }, p1Charging.enemies],
+      [2, 'water', 'all', 3, { ...p2.bossState, charge: { ...p2.bossState.charge!, remainingTurns: 1 } }, p2.enemies],
+      [3, 'wood', 'all', 3, { ...p3.bossState, charge: { ...p3.bossState.charge!, remainingTurns: 1 } }, p3.enemies],
+    ] as const) {
+      const ult = resolveBossUltimateExecution({
+        bossState: state,
+        enemies: stateEnemies,
+        partyMembers: testParty,
+        activeIndex: 0,
+        defenseBp: BP_UNIT,
+      });
+      const unleashed = ult.events.find((ev) => ev.type === 'boss_ultimate_unleashed');
+      expect(unleashed).toEqual(
+        expect.objectContaining({
+          type: 'boss_ultimate_unleashed',
+          bossUid: boss.uid,
+          ultimateId: 'abyss_fume_cataclysm',
+          element: expectedElement,
+          phase,
+          targetRow: expectedRow,
+          targetsHit: expectedTargets,
+        }),
+      );
+      if (phase === 3) {
+        const attacks = ult.events.filter((ev) => ev.type === 'attack_resolved');
+        expect(attacks).toHaveLength(3);
+        for (const a of attacks) {
+          if (a.type === 'attack_resolved') expect(a.blockedByShield).toBe(0);
+        }
+      }
+      assertAllNumbersAreSafeIntegers(ult, `abyssFumeUltP${String(phase)}`);
+      assertNoCjkStrings(ult.events, `abyssFumeUltP${String(phase)}Events`);
+    }
+
+    assertAllNumbersAreSafeIntegers(p2, 'abyssFumeP2');
+    assertAllNumbersAreSafeIntegers(p3, 'abyssFumeP3');
+    assertNoCjkStrings(p2.events, 'abyssFumeP2Events');
+    assertNoCjkStrings(p3.events, 'abyssFumeP3Events');
   });
 });
 

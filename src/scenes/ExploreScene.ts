@@ -2616,6 +2616,14 @@ const PREWARM_BOSS_SUMMON_SPECS: readonly PrewarmBossSummonSpec[] = [
     leadSpeciesIds: ['ember_brazier'],
     summonSpeciesIds: ['ember_candle'],
   },
+  {
+    archetypeId: 'f5_abyss_fume',
+    floor: 5,
+    minFloor: 5,
+    encounterIds: ['enc_f5_elite_abyss_fume', 'enc_f5_boss_abyss_fume'],
+    leadSpeciesIds: ['corrode_fume'],
+    summonSpeciesIds: ['corrode_moss'],
+  },
 ];
 
 function matchesPrewarmBossFloor(spec: PrewarmBossSummonSpec, floor: number): boolean {

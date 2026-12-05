@@ -323,12 +323,102 @@ const F5_WARDEN_BRAZIER_SPEC: BossArchetypeSpec = {
   ],
 };
 
+const F5_ABYSS_FUME_SPEC: BossArchetypeSpec = {
+  archetypeId: 'f5_abyss_fume',
+  floor: 5,
+  minFloor: 5,
+  leadSpeciesIds: ['corrode_fume'],
+  encounterIds: ['enc_f5_elite_abyss_fume', 'enc_f5_boss_abyss_fume'],
+  maxPhases: 3,
+  phaseThresholdsBp: [6500, 3000],
+  phaseCharges: {
+    1: {
+      ultimateId: 'abyss_fume_cataclysm',
+      element: 'fire',
+      targetRow: 'back',
+      basePower: 260,
+      pierceShield: false,
+      chargeTurns: 2,
+      chargeShieldGain: 48,
+      chargeCadenceTurns: 3,
+      firstChargeTurn: 1,
+      interruptKinds: ['clear_adds', 'counter_element', 'charge_lock'],
+      backlashDamageBp: 800,
+      backlashWeakness: 2,
+      backlashVulnerable: 2,
+      applyCorrode: 2,
+      applyVulnerable: 2,
+    },
+    2: {
+      ultimateId: 'abyss_fume_cataclysm',
+      element: 'water',
+      targetRow: 'all',
+      basePower: 300,
+      pierceShield: false,
+      chargeTurns: 2,
+      chargeShieldGain: 40,
+      chargeCadenceTurns: 2,
+      firstChargeTurn: 1,
+      interruptKinds: ['counter_element', 'shield_break', 'charge_lock'],
+      backlashDamageBp: 800,
+      backlashWeakness: 2,
+      backlashVulnerable: 2,
+      applyCorrode: 2,
+      applyWeakness: 1,
+    },
+    3: {
+      ultimateId: 'abyss_fume_cataclysm',
+      element: 'wood',
+      targetRow: 'all',
+      basePower: 380,
+      pierceShield: true,
+      chargeTurns: 2,
+      chargeShieldGain: 88,
+      chargeCadenceTurns: 2,
+      firstChargeTurn: 1,
+      interruptKinds: ['counter_element', 'min_weakness', 'charge_lock'],
+      interruptMinWeakness: 2,
+      backlashDamageBp: 400,
+      backlashWeakness: 2,
+      backlashVulnerable: 2,
+      applyCorrode: 3,
+      applyVulnerable: 2,
+    },
+  },
+  phaseTransitions: [
+    {
+      phase: 2,
+      shieldGain: 42,
+      spdDelta: 2,
+      defDelta: 18,
+      cleanseDebuffs: true,
+      shiftElementTo: 'water',
+      phaseSkillIds: ['corrode_spout', 'corrode_undertide', 'corrode_miasma'],
+      summon: {
+        speciesId: 'corrode_moss',
+        scaleRatioBp: 5400,
+        fallbackAllShield: 10,
+      },
+    },
+    {
+      phase: 3,
+      shieldGain: 44,
+      spdDelta: 2,
+      defDelta: 34,
+      cleanseDebuffs: true,
+      shiftElementTo: 'wood',
+      phaseSkillIds: ['corrode_briar', 'corrode_gall', 'corrode_bloom'],
+    },
+  ],
+};
+
 export const BOSS_ARCHETYPE_REGISTRY: Readonly<Partial<Record<BossArchetypeId, BossArchetypeSpec>>> =
   {
     f3_abyss: F3_ABYSS_SPEC,
     f3_kiln: F3_KILN_SPEC,
     f3_fume: F3_FUME_SPEC,
     f5_warden_brazier: F5_WARDEN_BRAZIER_SPEC,
+    f5_abyss_fume: F5_ABYSS_FUME_SPEC,
   };
 
 const REGISTERED_ARCHETYPE_LIST: readonly BossArchetypeSpec[] = [
@@ -336,6 +426,7 @@ const REGISTERED_ARCHETYPE_LIST: readonly BossArchetypeSpec[] = [
   F3_KILN_SPEC,
   F3_FUME_SPEC,
   F5_WARDEN_BRAZIER_SPEC,
+  F5_ABYSS_FUME_SPEC,
 ];
 
 function matchesBossFloor(spec: BossArchetypeSpec, floor: number): boolean {
@@ -366,7 +457,12 @@ export function resolveBossArchetype(
 
   if (normalizedEncounterId.length > 0) {
     for (const spec of REGISTERED_ARCHETYPE_LIST) {
-      if (matchesBossFloor(spec, floor) && spec.encounterIds.includes(normalizedEncounterId)) {
+      if (
+        matchesBossFloor(spec, floor) &&
+        spec.encounterIds.includes(normalizedEncounterId) &&
+        (normalizedLeadSpeciesId.length === 0 ||
+          spec.leadSpeciesIds.includes(normalizedLeadSpeciesId))
+      ) {
         return spec;
       }
     }

@@ -816,6 +816,83 @@ const REGISTERED_BOSS_SAVE_SPECS: Readonly<Partial<Record<BossArchetypeId, Regis
         },
       },
     },
+    f5_abyss_fume: {
+      floor: 5,
+      minFloor: 5,
+      leadSpeciesIds: ['corrode_fume'],
+      maxPhases: 3,
+      phaseThresholdsBp: [6500, 3000],
+      maxSummonsByPhase: { 1: 0, 2: 1, 3: 1 },
+      summonSpeciesId: 'corrode_moss',
+      summonScaleBp: 5400,
+      phaseElements: { 1: 'fire', 2: 'water', 3: 'wood' },
+      phaseTransitions: {
+        2: {
+          shieldGain: 42,
+          spdDelta: 2,
+          defDelta: 18,
+          fallbackAllShield: 10,
+          phaseSkillIds: ['corrode_spout', 'corrode_undertide', 'corrode_miasma'],
+        },
+        3: {
+          shieldGain: 44,
+          spdDelta: 2,
+          defDelta: 34,
+          phaseSkillIds: ['corrode_briar', 'corrode_gall', 'corrode_bloom'],
+        },
+      },
+      phaseCharges: {
+        1: {
+          ultimateId: 'abyss_fume_cataclysm',
+          element: 'fire',
+          targetRow: 'back',
+          basePower: 260,
+          pierceShield: false,
+          chargeTurns: 2,
+          chargeShieldGain: 48,
+          chargeCadenceTurns: 3,
+          interruptKinds: ['clear_adds', 'counter_element', 'charge_lock'],
+          backlashDamageBp: 800,
+          backlashWeakness: 2,
+          backlashVulnerable: 2,
+          applyCorrode: 2,
+          applyVulnerable: 2,
+        },
+        2: {
+          ultimateId: 'abyss_fume_cataclysm',
+          element: 'water',
+          targetRow: 'all',
+          basePower: 300,
+          pierceShield: false,
+          chargeTurns: 2,
+          chargeShieldGain: 40,
+          chargeCadenceTurns: 2,
+          interruptKinds: ['counter_element', 'shield_break', 'charge_lock'],
+          backlashDamageBp: 800,
+          backlashWeakness: 2,
+          backlashVulnerable: 2,
+          applyCorrode: 2,
+          applyWeakness: 1,
+        },
+        3: {
+          ultimateId: 'abyss_fume_cataclysm',
+          element: 'wood',
+          targetRow: 'all',
+          basePower: 380,
+          pierceShield: true,
+          chargeTurns: 2,
+          chargeShieldGain: 88,
+          chargeCadenceTurns: 2,
+          interruptKinds: ['counter_element', 'min_weakness', 'charge_lock'],
+          interruptMinWeakness: 2,
+          backlashDamageBp: 400,
+          backlashWeakness: 2,
+          backlashVulnerable: 2,
+          applyCorrode: 3,
+          applyVulnerable: 2,
+        },
+      },
+    },
   };
 const VALID_PACT_BREAKDOWN_KEYS: ReadonlySet<string> = new Set([
   'baseBp',
@@ -2275,7 +2352,7 @@ function isValidBossBattleStateForSave(
     // Enforce Phase 2 HP <= firstThresholdHp for bosses with no self/ally healing,
     // and bound ember_kindle self-healing (+8 HP per resolved turn) on f3_kiln & f5_warden_brazier.
     if (
-      (archetypeId === 'f3_abyss' || archetypeId === 'f3_fume') &&
+      (archetypeId === 'f3_abyss' || archetypeId === 'f3_fume' || archetypeId === 'f5_abyss_fume') &&
       phase === 2 &&
       bossEnemy.hp > firstThresholdHp
     ) {
@@ -2289,7 +2366,7 @@ function isValidBossBattleStateForSave(
       return false;
     }
   }
-  if (archetypeId === 'f5_warden_brazier' && phase === 3) {
+  if ((archetypeId === 'f5_warden_brazier' || archetypeId === 'f5_abyss_fume') && phase === 3) {
     const secondThresholdBp = spec.phaseThresholdsBp[1];
     const secondThresholdHp =
       secondThresholdBp !== undefined && safeMaxHp > 1

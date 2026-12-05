@@ -170,12 +170,25 @@ describe('Floor 3 boss f3_abyss E2E combat loop & save validation', () => {
     expect(lead.shield).toBe(11);
     expect(lead.powerScaleBp).toBe(5900);
 
-    // Unregistered Floor 5 boss omits bossState completely.
-    const f5Run = descendToFloor(abyssSeedBundle.seed, 5);
-    const f5Boss = f5Run.dungeon.encounters.find((e) => e.tier === 'boss' && !e.resolved)!;
-    expect(f5Boss).toBeDefined();
-    const f5BossBattle = stepIntoEncounter(f5Run, f5Boss);
-    expect('bossState' in f5BossBattle.battle!).toBe(false);
+    // Unregistered Floor 5 boss (e.g. corrode_abyss / seal_edict, neither f5_warden_brazier nor f5_abyss_fume) omits bossState completely.
+    let f5UnregisteredFound = false;
+    for (let s = 1; s <= 40; s += 1) {
+      const f5Run = descendToFloor(s, 5);
+      const f5Boss = f5Run.dungeon.encounters.find(
+        (e) =>
+          e.tier === 'boss' &&
+          !e.resolved &&
+          e.speciesId !== 'ember_brazier' &&
+          e.speciesId !== 'corrode_fume',
+      );
+      if (f5Boss !== undefined) {
+        const f5BossBattle = stepIntoEncounter(f5Run, f5Boss);
+        expect('bossState' in f5BossBattle.battle!).toBe(false);
+        f5UnregisteredFound = true;
+        break;
+      }
+    }
+    expect(f5UnregisteredFound).toBe(true);
 
     // Floor 1 normal battle omits bossState completely.
     const f1 = createRun(abyssSeedBundle.seed, {
