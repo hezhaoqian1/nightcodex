@@ -26,6 +26,12 @@ import {
   type FloorThemeSpec,
 } from './floorThemes';
 
+/** Explored-fog veil opacity for non-walkable wall tiles (lighter than floor veil so wall-vs-floor contrast stays >= 1.34:1). */
+export const EXPLORED_WALL_FOG_ALPHA = 0.3;
+
+/** Explored-fog veil opacity for walkable floor tiles (locked at 0.50 to match doorway threshold substrates). */
+export const EXPLORED_FLOOR_FOG_ALPHA = 0.5;
+
 export interface DungeonRenderCell {
   readonly x: number;
   readonly y: number;
@@ -520,6 +526,11 @@ function drawCarvedRuinWall(
   );
   fillLocalLinearGradientRect(ctx, x, y, 0, capH, size, faceH, faceShade);
 
+  // Recessed vertical masonry under-coping shading band separating the south wall face from adjacent floor slabs.
+  const recessedBandH = Math.min(faceH * 0.4, Math.max(2, Math.round(faceH * 0.25)));
+  ctx.fillStyle = withAlpha(PALETTE.inkDeep, 0.36);
+  ctx.fillRect(x, faceY, size, recessedBandH);
+
   // Seeded carved brick seams across the wall face.
   const faceMidY = faceY + faceH * (0.46 + nextWallRng() * 0.1);
   const topBrickX = x + size * (0.28 + nextWallRng() * 0.44);
@@ -649,15 +660,26 @@ function drawCarvedRuinWall(
   ctx.lineTo(x + size - edgeW * 0.5, faceY);
   ctx.stroke();
 
+  const upperBaseLw = Math.min(capH * 0.45, Math.max(1.2, 1.6 * scale));
+  const upperY = y + Math.max(upperBaseLw * 0.5 + Math.min(capH * 0.05, 0.04), 0.96 * scale);
   ctx.strokeStyle = withAlpha(PALETTE.borderStrong, 0.72);
-  ctx.lineWidth = Math.max(1.2, 1.45 * scale);
+  ctx.lineWidth = upperBaseLw;
   ctx.beginPath();
-  ctx.moveTo(x, y + scale * 0.75);
-  ctx.lineTo(x + size, y + scale * 0.75);
+  ctx.moveTo(x, upperY);
+  ctx.lineTo(x + size, upperY);
+  ctx.stroke();
+
+  // High-contrast moonlit upper coping highlight accent (>= 2.8:1 over Floor 1 wallCap while preserving locked PALETTE tokens).
+  const upperAccentLw = Math.min(upperBaseLw, Math.max(1.0, 1.28 * scale));
+  ctx.strokeStyle = withAlpha(PALETTE.textMuted, 0.78);
+  ctx.lineWidth = upperAccentLw;
+  ctx.beginPath();
+  ctx.moveTo(x, upperY);
+  ctx.lineTo(x + size, upperY);
   ctx.stroke();
 
   // Front coping overhang highlight lip + crisp underside shadow line.
-  ctx.strokeStyle = withAlpha(PALETTE.borderStrong, 0.68);
+  ctx.strokeStyle = withAlpha(PALETTE.textMuted, 0.78);
   ctx.lineWidth = Math.max(1.1, 1.25 * scale);
   ctx.beginPath();
   ctx.moveTo(x, faceY - scale * 0.65);
@@ -671,7 +693,11 @@ function drawCarvedRuinWall(
   ctx.lineTo(x + size, faceY + scale * 0.8);
   ctx.stroke();
 
-  // Grounding drop shadow along the bottom edge of the wall.
+  // Crisp south base plinth shadow bar + grounding drop shadow anchoring wallFace above walkable floor flagstones.
+  const plinthH = Math.min(faceH * 0.4, Math.max(2, Math.round(scale * 2)));
+  ctx.fillStyle = withAlpha(PALETTE.inkDeep, 0.78);
+  ctx.fillRect(x, y + size - plinthH, size, plinthH);
+
   const shadowH = Math.max(2, Math.min(faceH * 0.55, bevelH * 0.75));
   const dropShadow = getCachedTileLinearGradient(
     ctx,
@@ -741,6 +767,11 @@ function drawThemedRuinWall(
     THEMED_WALL_FACE_STOPS[themedFloor],
   );
   fillLocalLinearGradientRect(ctx, x, y, 0, capH, size, faceH, faceShade);
+
+  // Recessed vertical masonry under-coping shading band separating the south wall face from adjacent floor slabs.
+  const recessedBandH = Math.min(faceH * 0.4, Math.max(2, Math.round(faceH * 0.25)));
+  ctx.fillStyle = withAlpha(p.wallShadowInk, 0.36);
+  ctx.fillRect(x, faceY, size, recessedBandH);
 
   // Seeded masonry courses on the south wall face.
   const faceMidY = faceY + faceH * (0.44 + nextWallRng() * 0.12);
@@ -824,15 +855,17 @@ function drawThemedRuinWall(
   ctx.lineTo(x + size - edgeW * 0.5, faceY);
   ctx.stroke();
 
-  ctx.strokeStyle = withAlpha(p.wallTrimStrong, 0.72);
-  ctx.lineWidth = Math.max(1.2, 1.45 * scale);
+  const upperLw = Math.min(capH * 0.45, Math.max(1.2, 1.6 * scale));
+  const upperY = y + Math.max(upperLw * 0.5 + Math.min(capH * 0.05, 0.04), 0.96 * scale);
+  ctx.strokeStyle = withAlpha(p.wallTrimStrong, 0.96);
+  ctx.lineWidth = upperLw;
   ctx.beginPath();
-  ctx.moveTo(x, y + scale * 0.75);
-  ctx.lineTo(x + size, y + scale * 0.75);
+  ctx.moveTo(x, upperY);
+  ctx.lineTo(x + size, upperY);
   ctx.stroke();
 
   // Front coping overhang highlight lip + crisp underside shadow line.
-  ctx.strokeStyle = withAlpha(p.wallTrimStrong, 0.68);
+  ctx.strokeStyle = withAlpha(p.wallTrimStrong, 0.94);
   ctx.lineWidth = Math.max(1.1, 1.25 * scale);
   ctx.beginPath();
   ctx.moveTo(x, faceY - scale * 0.65);
@@ -846,7 +879,11 @@ function drawThemedRuinWall(
   ctx.lineTo(x + size, faceY + scale * 0.8);
   ctx.stroke();
 
-  // Grounding drop shadow along the bottom edge of the wall.
+  // Crisp south base plinth shadow bar + grounding drop shadow anchoring wallFace above walkable floor slabs.
+  const plinthH = Math.min(faceH * 0.4, Math.max(2, Math.round(scale * 2)));
+  ctx.fillStyle = withAlpha(p.wallShadowInk, 0.78);
+  ctx.fillRect(x, y + size - plinthH, size, plinthH);
+
   const shadowH = Math.max(2, Math.min(faceH * 0.55, bevelH * 0.75));
   const dropShadow = getCachedTileLinearGradient(
     ctx,
@@ -1118,7 +1155,7 @@ function drawWallRoomSeal(
       traceWallSecretFissures(ctx, x, y, size, 0, 0);
 
       const glintOffY = -0.45 * scale;
-      ctx.strokeStyle = withAlpha(PALETTE.jadeBright, isVisible ? 0.78 : 0.62);
+      ctx.strokeStyle = withAlpha(PALETTE.jadeBright, isVisible ? 0.78 : 0.66);
       ctx.lineWidth = Math.max(0.7, 0.95 * scale);
       traceWallSecretFissures(ctx, x, y, size, 0, glintOffY);
     }
@@ -1366,7 +1403,7 @@ function drawDungeonTileInternal(
         drawLanternSconce(ctx, tile, x, y, size, t);
       }
       if (tile.fog === 'explored') {
-        ctx.fillStyle = withAlpha(theme.palette.abyssBg, 0.5);
+        ctx.fillStyle = withAlpha(theme.palette.abyssBg, EXPLORED_WALL_FOG_ALPHA);
         ctx.fillRect(x, y, size, size);
         if (hasMarker) {
           ctx.save();
@@ -1386,7 +1423,7 @@ function drawDungeonTileInternal(
       if (tile.hasLantern) {
         drawLanternSconce(ctx, tile, x, y, size, t);
       }
-      ctx.fillStyle = withAlpha(theme.palette.abyssBg, 0.5);
+      ctx.fillStyle = withAlpha(theme.palette.abyssBg, EXPLORED_FLOOR_FOG_ALPHA);
       ctx.fillRect(x, y, size, size);
       if (tile.marker !== 'none') {
         ctx.save();
