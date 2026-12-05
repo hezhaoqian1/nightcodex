@@ -2245,12 +2245,21 @@
   color: var(--nc-text-secondary);
 }
 
-/* ---------- Shrine Relic Acquisition Toast (top-center in explore, top-right bay in battle/victory above z-index:60) ---------- */
+/* ---------- Shrine Relic Acquisition Toast (top-center in explore, top-right bay in battle/victory) ---------- */
 
 .nc-relic-toast-layer {
   pointer-events: none;
   position: absolute;
   inset: 0;
+  z-index: 46;
+}
+
+.nc-relic-toast-layer [hidden],
+.nc-relic-toast[hidden] {
+  display: none !important;
+}
+
+.nc-relic-toast-layer--victory {
   z-index: 65;
 }
 
@@ -2283,13 +2292,13 @@
   width: min(328px, calc(100vw - 944px));
 }
 
-/* [R63-AUD-2][P1]: On boss victory settlement, float cleanly top-right above z-index:60 settlement backdrop */
+/* [R63-REAUD-1][P1]: On boss victory settlement, float cleanly in right margin above z-index:60 backdrop with 0px overlap against 748px .nc-settlement-card (x<=1014 at 720p) */
 .nc-relic-toast-layer--victory .nc-relic-toast {
   top: 12px;
-  right: var(--nc-safe-pad);
+  right: 12px;
   left: auto;
   transform: none;
-  width: min(320px, calc(100vw - 32px));
+  width: min(244px, calc(50vw - 386px));
 }
 
 .nc-relic-toast--combat {
@@ -8229,6 +8238,14 @@
     width: min(272px, calc(100vw - 744px));
   }
 
+  /* [R63-REAUD-1][P1]: At 1024x640, keep victory toast inside right side margin (x=858..1018 > 680px .nc-settlement-card x<=852) */
+  .nc-relic-toast-layer--victory .nc-relic-toast {
+    top: 10px;
+    right: 6px;
+    padding: 6px 8px;
+    width: min(160px, calc(50vw - 350px));
+  }
+
   .nc-coach-strip--explore {
     top: calc(var(--nc-topbar-h) + 4px);
     bottom: auto;
@@ -8619,6 +8636,12 @@
 
   .nc-binding-bar {
     width: min(860px, 100%);
+  }
+
+  /* [R63-REAUD-3][P2]: At 1920x1080 (>=1680x940), shift battle party-affix popover clear of 860px .nc-binding-bar */
+  .nc-binding-bar:not([hidden]) ~ .nc-bottom-dock .nc-party-affix-popover {
+    left: calc(860px + 12px);
+    width: min(380px, calc(100vw - 912px));
   }
 
   .nc-skill-popover {
@@ -11111,6 +11134,11 @@
     max-height: 98px;
     gap: 2px;
     padding: 4px 8px;
+  }
+
+  /* [R63-REAUD-3][P2]: Match (0,2,0) specificity of <=780px .nc-relic-panel.nc-relic-panel--has-synergies so 98px wins cleanly at <=660px */
+  .nc-relic-panel.nc-relic-panel--has-synergies {
+    max-height: 98px;
   }
 
   .nc-relic-panel--has-synergies .nc-relic-list {

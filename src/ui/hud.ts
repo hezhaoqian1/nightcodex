@@ -5084,8 +5084,8 @@ export function mountHud(
     // Contextual Battle Binding Telemetry & Actions (suppress pact hint while Battle-1 coach is visible)
     renderBinding(vm.battle, isBattleCoach, vm.codex);
 
-    // Shrine relic acquisition toast (non-blocking top-center banner; memoized)
-    const activeRelicToast = vm.relicToast ?? null;
+    // Shrine relic acquisition toast (non-blocking top-center banner; suppressed while explore blocking modals are open; memoized)
+    const activeRelicToast = hasExploreBlockingModal ? null : (vm.relicToast ?? null);
     const hasRelicToast = activeRelicToast !== null && activeRelicToast.name.trim().length > 0;
     const nextRelicToastKey = hasRelicToast
       ? `${activeRelicToast.category}\u0000${activeRelicToast.name.trim()}\u0000${safeInt(activeRelicToast.totalRelics, 1)}\u0000${activeRelicToast.upside}\u0000${activeRelicToast.downside}`

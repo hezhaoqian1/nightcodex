@@ -7388,6 +7388,15 @@ export class ExploreScene extends Phaser.Scene {
           ? Math.max(0, Math.min(100, Math.round((battle.pactFactors?.chanceBp ?? 0) / 100)))
           : 0;
 
+    const resolvedTargetSpeciesId =
+      targetView?.speciesId ?? rawTargetSpeciesId ?? '';
+    const codexTargetEntry =
+      resolvedTargetSpeciesId.length > 0
+        ? this.currentVm.codex.entries.find((e) => e.speciesId === resolvedTargetSpeciesId)
+        : undefined;
+    const targetAlreadyInCodex =
+      codexTargetEntry !== undefined ? codexTargetEntry.boundCount > 0 : undefined;
+
     this.hud?.clearSkillInspect?.();
     this.clearHeldMovement();
     this.clearBattleStageHover();
@@ -7402,6 +7411,7 @@ export class ExploreScene extends Phaser.Scene {
             targetElement: targetView.element,
           }
         : {}),
+      ...(targetAlreadyInCodex !== undefined ? { targetAlreadyInCodex } : {}),
       chancePct,
       slots,
       recommendedSlotIndex,
@@ -8669,8 +8679,6 @@ export class ExploreScene extends Phaser.Scene {
       this.relicToast = null;
       this.relicToastRemainingSec = 0;
       this.battleBackdropKey = '';
-    this.battleBackdropDungeonRef = null;
-    this.battleBackdropSecretRoomsRef = undefined;
       this.pendingBattleBackdropPrebake = false;
       this.settlementBackdropKey = '';
       for (const badgeCanvas of this.railSpriteCache.values()) {

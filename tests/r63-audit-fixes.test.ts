@@ -471,6 +471,25 @@ describe('[R63-AUD-2][P1] .nc-relic-toast docks top-right during battle (0px sta
       hud.update({ ...battleVm, phase: 'explore', battle: null }, { isPreview: false });
       expect(toastLayer!.classList.contains('nc-relic-toast-layer--battle')).toBe(false);
       expect(toastLayer!.classList.contains('nc-relic-toast-layer--victory')).toBe(false);
+      expect(toastEl!.hidden).toBe(false);
+
+      // [R63-REAUD-1] Blocking explore modals suppress relicToastEl cleanly
+      hud.update(
+        {
+          ...battleVm,
+          phase: 'explore',
+          battle: null,
+          eliteTrialOffer: {
+            id: 't1',
+            floor: 2,
+            kind: 'iron_bulwark',
+            rewardKind: 'rare_relic',
+          } as never,
+        },
+        { isPreview: false },
+      );
+      expect(toastEl!.hidden).toBe(true);
+      expect(root.classList.contains('nc-hud--relic-toast-open')).toBe(false);
 
       hud.destroy();
       expect(activeDom.host.findByClass('nc-relic-toast-layer')).toBeNull();
@@ -479,14 +498,21 @@ describe('[R63-AUD-2][P1] .nc-relic-toast docks top-right during battle (0px sta
     }
   });
 
-  it('positions .nc-relic-toast-layer at z-index > 60 and docks battle toast strictly clear of turnOrderRail (x<=910) & foePrimaryPlate (x<=914 / 731)', () => {
+  it('keeps default .nc-relic-toast-layer below modals (z<55), elevates only --victory (z>60), hides [hidden] cleanly, and keeps 0px overlap with settlement & stage', () => {
     const css = stripComments(readWorkspaceFile('src/ui/styles.css'));
 
     const layerRules = extractAllStandaloneRuleBlocks(css, '.nc-relic-toast-layer');
     expect(layerRules.length).toBeGreaterThanOrEqual(1);
-    const zMatch = /z-index:\s*(\d+)/.exec(layerRules[0]!);
-    expect(zMatch).not.toBeNull();
-    expect(Number(zMatch![1])).toBeGreaterThan(60);
+    const baseZ = Number(/z-index:\s*(\d+)/.exec(layerRules[0]!)?.[1] ?? '999');
+    expect(baseZ, 'Default .nc-relic-toast-layer must stay below explore modals (z-index: 55-56)').toBeLessThan(55);
+
+    const victoryLayerRules = extractAllStandaloneRuleBlocks(css, '.nc-relic-toast-layer--victory');
+    expect(victoryLayerRules.length).toBeGreaterThanOrEqual(1);
+    const victoryZ = Number(/z-index:\s*(\d+)/.exec(victoryLayerRules[0]!)?.[1] ?? '0');
+    expect(victoryZ, 'Victory .nc-relic-toast-layer--victory must float above settlement (z-index: 60)').toBeGreaterThan(60);
+
+    // Visual P0 guard: [hidden] inside sibling .nc-relic-toast-layer MUST enforce display: none !important
+    expect(css).toMatch(/\.nc-relic-toast-layer\s+\[hidden\][^{]*\{[^}]*display:\s*none\s*!important/);
 
     const battleToastRules = extractAllStandaloneRuleBlocks(css, '.nc-relic-toast-layer--battle .nc-relic-toast');
     expect(battleToastRules.length).toBeGreaterThanOrEqual(1);
@@ -496,9 +522,18 @@ describe('[R63-AUD-2][P1] .nc-relic-toast docks top-right during battle (0px sta
     // 1280x720: width = min(328px, 1280 - 944 = 336px) = 328px -> left = 1280 - 16 - 328 = 936px > 914px
     expect(battleToastRules[0]!).toMatch(/width:\s*min\(\s*328px\s*,\s*calc\(\s*100vw\s*-\s*944px\s*\)\s*\)/);
 
+    // Victory toast: 1280x720 right:12px width:min(244px, calc(50vw - 386px)) -> x=1024..1268 > settlement card x<=1014 (0px overlap)
+    const victoryToastRules = extractAllStandaloneRuleBlocks(css, '.nc-relic-toast-layer--victory .nc-relic-toast');
+    expect(victoryToastRules.length).toBeGreaterThanOrEqual(1);
+    expect(victoryToastRules[0]!).toMatch(/width:\s*min\(\s*244px\s*,\s*calc\(\s*50vw\s*-\s*386px\s*\)\s*\)/);
+
     const compactBlock = extractMediaBlock(css, /@media\s*\(\s*max-width:\s*1240px\s*\)\s*,\s*\(\s*max-height:\s*680px\s*\)/);
     expect(compactBlock).toMatch(
       /\.nc-relic-toast-layer--battle\s+\.nc-relic-toast\s*\{[^}]*width:\s*min\(\s*272px\s*,\s*calc\(\s*100vw\s*-\s*744px\s*\)\s*\)/,
+    );
+    // Victory toast at 1024x640: right:6px width:min(160px, calc(50vw - 350px)) -> x=858..1018 > settlement card x<=852 (0px overlap)
+    expect(compactBlock).toMatch(
+      /\.nc-relic-toast-layer--victory\s+\.nc-relic-toast\s*\{[^}]*width:\s*min\(\s*160px\s*,\s*calc\(\s*50vw\s*-\s*350px\s*\)\s*\)/,
     );
   });
 });
@@ -526,6 +561,28 @@ describe('[R63-AUD-3][P1] .nc-synergy-strip zero vertical pill clipping under th
     expect(list660Match, 'Missing <=660px .nc-relic-panel--has-synergies > .nc-relic-list 28px cap').not.toBeNull();
     const maxH660 = Number(/max-height:\s*(\d+)px/.exec(list660Match![1]!)?.[1] ?? '0');
     expect(maxH660).toBe(28);
+    // [R63-REAUD-3] Match (0,2,0) specificity of <=780p panel cap so 98px wins cleanly at <=660p
+    expect(block660).toMatch(/\.nc-relic-panel\.nc-relic-panel--has-synergies\s*\{[^}]*max-height:\s*98px/);
+
+    // [R63-REAUD-3] 1920x1080 (>=1680x940): .nc-binding-bar widens to 860px -> party affix popover shifts left >= 868px
+    const block1080 = extractMediaBlock(
+      css,
+      /@media\s*\(\s*min-width:\s*1680px\s*\)\s*and\s*\(\s*min-height:\s*940px\s*\)/,
+    );
+    expect(block1080).toMatch(
+      /\.nc-binding-bar:not\(\[hidden\]\)\s*~\s*\.nc-bottom-dock\s+\.nc-party-affix-popover\s*\{[^}]*left:\s*calc\(\s*860px\s*\+\s*12px\s*\)/,
+    );
+  });
+});
+
+describe('[R63-REAUD-2][P1] ExploreScene wires targetAlreadyInCodex into pactReplaceModal.open()', () => {
+  it('passes targetAlreadyInCodex from currentVm.codex.entries into pactReplaceModal.open()', () => {
+    const src = readWorkspaceFile('src/scenes/ExploreScene.ts');
+    const openIdx = src.indexOf('this.pactReplaceModal.open({');
+    expect(openIdx).toBeGreaterThan(-1);
+    const openSlice = src.slice(Math.max(0, openIdx - 600), openIdx + 450);
+    expect(openSlice).toContain('targetAlreadyInCodex');
+    expect(openSlice).toContain('this.currentVm.codex.entries');
   });
 });
 
