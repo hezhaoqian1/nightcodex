@@ -1907,7 +1907,7 @@ export const RELICS: readonly RelicDef[] = [
     benefitText:
       '蚀渊族每次施加「虚弱」时额外 +4 层（至多叠至 5 层封顶）且保留完整气血、火力与休整，配合「腐渊溃爆」「渊潮漫蚀」或「析盐敛盾」单发即可叠满 5 层虚弱压攻开契',
     drawbackText:
-      '深渊暗绶初入廊时惊扰兽性，敌方开场初始敌意提高 12 点，须凭高额叠弱与安抚技化怒为契',
+      '深渊暗绶初入廊时惊扰兽性，敌方开场初始敌意提高 12 点，须凭高额叠弱与安抚技平息敌意结契',
     lore: '浸过深井玄露的青丝宽绶，随蚀渊秘术一振即化敌势于无形，令暗廊巨兽低首归契。',
   },
 
@@ -2144,7 +2144,7 @@ export const RELICS: readonly RelicDef[] = [
     benefitText:
       '刻印族每次施加「封能」时额外 +3 层且保留完整血池、火力与过层休整，配合「古篆封能」「玉圭裂篆」或「镇玺重压」长时锁断强敌蓄势杀招、稳开安抚结契窗口',
     drawbackText:
-      '玉坠初振镇脉微引兽群警觉，敌方开场初始敌意提高 2 点，须凭长时封能与安抚叠弱稳步化怒入契',
+      '玉坠初振镇脉微引兽群警觉，敌方开场初始敌意提高 2 点，须凭长时封能与安抚叠弱稳步平息敌意入契',
     lore: '枯井古亭下起出的水纹素白玉坠，静澜微荡可长久锁滞夜兽真息，令暴烈蓄势归于沉寂。',
   },
   {
@@ -2168,5 +2168,263 @@ export const RELICS: readonly RelicDef[] = [
     drawbackText:
       '温绶敛焰微抑直击杀势，全队直接伤害降低 5%（引爆结算不受此减成），更宜凭叠弱控血与爆燃收官推进',
     lore: '旧窑神龛前织就的赤灰丝绶，余温绵柔而不烈，缠于残薪夜兽身侧可令强敌锋芒顿歇、俯首入契。',
+  },
+
+  // ==================== Batch 8A-Part1 新增战斗遗物 (combat +6 -> 64) ====================
+  {
+    id: 'relic_notched_awl',
+    name: '缺锋短锥',
+    category: 'combat',
+    rarity: 'common',
+    synergyTags: ['breaker', 'burst'],
+    benefit: {
+      type: 'clan_status_bonus',
+      statusId: 'vulnerable',
+      value: 1,
+    },
+    drawback: {
+      type: 'hostility_delta',
+      value: 6,
+    },
+    benefitText:
+      '任意夜兽每次施加「易伤」时额外 +1 层（至多叠至 4 层封顶易伤增幅）且保留完整血池、直伤与过层休整，补足前期破甲集火输出',
+    drawbackText:
+      '缺口寒锋戾气微惊暗廊兽群，敌方开场初始敌意提高 6 点，更偏重先手破甲压制速战',
+    lore: '石阶缝间拾得的缺刃铁锥，锥锋虽已崩损，专刺甲隙却仍能撕开一层脆弱破口。',
+  },
+  {
+    id: 'relic_hush_pin',
+    name: '哑铜短簪',
+    category: 'combat',
+    rarity: 'common',
+    synergyTags: ['seal', 'echo'],
+    benefit: {
+      type: 'clan_status_bonus',
+      statusId: 'charge_lock',
+      value: 1,
+    },
+    drawback: {
+      type: 'bond_rate_bonus',
+      value: -0.03,
+    },
+    benefitText:
+      '任意夜兽每次施加「封能」时额外 +1 层且保留完整血池、直伤与过层休整，延长敌方蓄势空窗、压制蓄能强袭',
+    drawbackText:
+      '哑铜滞息微阻夜兽亲和，全队结契成功率降低 3%，更宜凭先手控能稳步击溃敌阵',
+    lore: '旧祠香案下拾得的哑音素铜簪，簪身无纹却能滞涩灵脉流转，令强敌蓄势迟滞。',
+  },
+  {
+    id: 'relic_chord_needle',
+    name: '裂弦铜针',
+    category: 'combat',
+    rarity: 'uncommon',
+    synergyTags: ['echo', 'breaker'],
+    benefit: {
+      type: 'clan_status_bonus',
+      clan: 'echo',
+      statusId: 'vulnerable',
+      value: 2,
+    },
+    drawback: {
+      type: 'hostility_delta',
+      value: 8,
+    },
+    benefitText:
+      '幽鸣族每次施加「易伤」时额外 +2 层（4 层封顶易伤增幅）且保留完整血池、直伤与过层休整，单轮即可逼近易伤增伤上限，大幅放大余响连击与破甲齐鸣爆发',
+    drawbackText:
+      '裂弦锐音惊扰暗廊兽群，敌方开场初始敌意提高 8 点，更宜依托幽鸣先手破甲速决战局',
+    lore: '旧乐府断琴槽内遗存的细长青铜挑针，拨弦震响之际能直贯敌甲隙缝、令敌周身破绽大开。',
+  },
+  {
+    id: 'relic_cinder_hook',
+    name: '焦铁裂钩',
+    category: 'combat',
+    rarity: 'uncommon',
+    synergyTags: ['ember', 'breaker'],
+    benefit: {
+      type: 'clan_status_bonus',
+      clan: 'ember',
+      statusId: 'vulnerable',
+      value: 2,
+    },
+    drawback: {
+      type: 'hostility_delta',
+      value: 10,
+    },
+    benefitText:
+      '残薪族每次施加「易伤」时额外 +2 层（4 层封顶易伤增幅）且保留完整血池、直伤与过层休整，单轮即可逼近易伤增伤上限，大幅放大燃血重击与薪火爆燃收割',
+    drawbackText:
+      '炽铁焦腥激怒暗廊兽群，敌方开场初始敌意提高 10 点，更宜围绕残薪破甲强攻快速清场',
+    lore: '旧冶坊炭槽边掘出的倒钩焦铁叉，钩刃饱经烈火淬炼，入甲即裂、令残薪焚势倍增。',
+  },
+  {
+    id: 'relic_alkali_spike',
+    name: '碱蚀骨刺',
+    category: 'combat',
+    rarity: 'uncommon',
+    synergyTags: ['corrode', 'breaker'],
+    benefit: {
+      type: 'clan_status_bonus',
+      clan: 'corrode',
+      statusId: 'vulnerable',
+      value: 2,
+    },
+    drawback: {
+      type: 'hostility_delta',
+      value: 8,
+    },
+    benefitText:
+      '蚀渊族每次施加「易伤」时额外 +2 层（4 层封顶易伤增幅）且保留完整血池、直伤与过层休整，单轮即可逼近易伤增伤上限，放大溶甲集火与腐蚀引爆连段',
+    drawbackText:
+      '苦卤碱气惊扰暗廊兽群，敌方开场初始敌意提高 8 点，更宜依托蚀渊多层易伤与蚀爆破壁清场',
+    lore: '盐碱地宫深处凝成的灰白骨刺，刺尖浸满苦卤蚀液，轻挑即可令夜兽护壁脆裂洞开。',
+  },
+  {
+    id: 'relic_locust_gui',
+    name: '古槐玉圭',
+    category: 'combat',
+    rarity: 'rare',
+    synergyTags: ['wood', 'breaker', 'burst'],
+    benefit: {
+      type: 'damage_mult',
+      element: 'wood',
+      value: 1.44,
+    },
+    drawback: {
+      type: 'max_hp_mult',
+      value: 0.91,
+    },
+    benefitText:
+      '所有木行技能与木行引爆伤害提高 44% 且保留完整过层休整与结契窗口（非木行技能不享受此加成），以跨族木行终极爆发压制土行强敌',
+    drawbackText:
+      '古槐灵气峻烈折损根基，全队最大气血上限降低 9%，须靠护盾控场与高额木行速杀化解脆身风险',
+    lore: '古道残槐树心雕琢而成的苍绿玉圭，木气沛然勃发，催动木行攻势如老根破石。',
+  },
+
+  // ==================== Batch 8A-Part1 新增地牢遗物 (dungeon +3 -> 29) ====================
+  {
+    id: 'relic_stone_girdle',
+    name: '负岩束带',
+    category: 'dungeon',
+    rarity: 'common',
+    synergyTags: ['sustain'],
+    benefit: {
+      type: 'max_hp_mult',
+      value: 1.04,
+    },
+    drawback: {
+      type: 'evade_cost_delta',
+      value: 0.1,
+    },
+    benefitText:
+      '负岩固脉稳增血池，全队最大气血上限提高 4% 且保留完整直伤、过层休整与结契窗口，稳健抬高前期单战容错',
+    drawbackText:
+      '石带沉重难于避战脱身，探索视野 -1 且战斗撤退引起的本层敌意增幅提高 100%（升至 20 点敌意），迫使稳扎稳打正面清廊',
+    lore: '旧城巡夜卒用以练力的青石缀片腰带，虽令步履沉滞难退，却能涵养浑厚气血。',
+  },
+  {
+    id: 'relic_threshold_buckler',
+    name: '守槛木牌',
+    category: 'dungeon',
+    rarity: 'common',
+    synergyTags: ['sustain'],
+    benefit: {
+      type: 'start_shield',
+      value: 6,
+    },
+    drawback: {
+      type: 'evade_cost_delta',
+      value: 0.1,
+    },
+    benefitText:
+      '每场战斗开场为首发主战夜兽提供 6 点护盾且保留完整血池、火力、休整与结契窗口，安稳缓冲首轮试探伤害',
+    drawbackText:
+      '重牌守槛进退受限，探索视野 -1 且战斗撤退引起的本层敌意增幅提高 100%（升至 20 点敌意），迫使正面迎敌破阵',
+    lore: '坍塌驿站门槛下挖出的包铜铁木手牌，牌面尚留旧漆门纹，开战即先立一重稳固护壁。',
+  },
+  {
+    id: 'relic_mist_lantern',
+    name: '藏雾提灯',
+    category: 'dungeon',
+    rarity: 'rare',
+    synergyTags: ['sustain', 'bond'],
+    benefit: {
+      type: 'evade_cost_delta',
+      value: -0.1,
+    },
+    drawback: {
+      type: 'damage_mult',
+      value: 0.97,
+    },
+    benefitText:
+      '幽雾提灯远照暗廊，探索视野 +2 且战斗撤退引起的本层敌意增幅降低 100%（降至 0 点敌意）且保留完整结契率，便于趋利避害并零敌意绕行强敌',
+    drawbackText:
+      '暗灯敛光微抑直锋杀意，全队直接伤害降低 3%（引爆结算不受此减成），更宜依托视野择战与状态引爆稳步推进',
+    lore: '青纱罩面的薄铜藏雾灯，灯火幽微却能穿透暗廊浓霭，助守夜人避开凶险伏击。',
+  },
+
+  // ==================== Batch 8A-Part1 新增结契遗物 (bond +3 -> 27) ====================
+  {
+    id: 'relic_pulse_bracelet',
+    name: '锁脉铜钏',
+    category: 'bond',
+    rarity: 'uncommon',
+    synergyTags: ['bond', 'seal'],
+    benefit: {
+      type: 'clan_status_bonus',
+      statusId: 'charge_lock',
+      value: 2,
+    },
+    drawback: {
+      type: 'hostility_delta',
+      value: 10,
+    },
+    benefitText:
+      '任意夜兽每次施加「封能」时额外 +2 层且保留完整血池、火力与过层休整，长时封锁强敌蓄势杀招、为安抚叠弱稳开结契窗口',
+    drawbackText:
+      '重钏镇脉微引兽群警觉，敌方开场初始敌意提高 10 点，须借长时封能与安抚叠弱稳步平息敌意入契',
+    lore: '古驿牢门遗存的宽环青铜臂钏，内壁阴刻锁脉符纹，扣于阵前可长时阻断夜兽聚能、留出订契良机。',
+  },
+  {
+    id: 'relic_seal_cord',
+    name: '篆石契绶',
+    category: 'bond',
+    rarity: 'rare',
+    synergyTags: ['bond', 'seal'],
+    benefit: {
+      type: 'clan_status_bonus',
+      clan: 'seal',
+      statusId: 'weakness',
+      value: 4,
+    },
+    drawback: {
+      type: 'max_hp_mult',
+      value: 0.97,
+    },
+    benefitText:
+      '刻印族每次施加「虚弱」时额外 +4 层（至多叠至 5 层上限）且保留完整火力与休整，配合「金箓引盾」「玉圭裂篆」或「古柏震印」单发即逼近 5 层上限压攻开契',
+    drawbackText:
+      '篆石凝重分耗持契者精气，全队最大气血上限降低 3%，须凭刻印厚盾与高叠弱控稳血线',
+    lore: '古碑顶檐悬存的青灰篆纹丝绶，垂于刻印夜兽身侧可借石印镇威，令强敌骤敛锋芒入契。',
+  },
+  {
+    id: 'relic_soothe_chime',
+    name: '安魂玉磬',
+    category: 'bond',
+    rarity: 'rare',
+    synergyTags: ['bond'],
+    benefit: {
+      type: 'hostility_delta',
+      value: -48,
+    },
+    drawback: {
+      type: 'incoming_damage_mult',
+      value: 1.06,
+    },
+    benefitText:
+      '玉磬清音涤尽凶戾，每场战斗开场令敌方全阵初始敌意骤降 48 点且保留完整气血上限、火力与过层休整，几乎抹平常规夜兽敌意阻力、极大拓宽结契窗口',
+    drawbackText:
+      '温玉清鸣敛护疏防，全队承受的敌方攻击与回声伤害提高 6%，须凭高频结契速结战局与护盾稳守前排',
+    lore: '古坛祭台遗落的月白单枚玉磬，轻叩一声余韵清寂，可令暴躁夜兽戾气尽散、静候订契。',
   },
 ];

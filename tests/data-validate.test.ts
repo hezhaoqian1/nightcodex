@@ -69,7 +69,7 @@ describe('CodexDataset static validation', () => {
     expect(result.ok).toBe(true);
     expect(result.summary.speciesCount).toBe(84);
     expect(result.summary.skillCount).toBe(180);
-    expect(result.summary.relicCount).toBe(108);
+    expect(result.summary.relicCount).toBe(120);
     expect(result.summary.affixCount).toBe(96);
     expect(result.summary.encounterCount).toBe(150);
     expect(result.summary.maxFloor).toBe(5);
@@ -1493,10 +1493,10 @@ describe('CodexDataset static validation', () => {
   });
 
   // =========================================================================
-  // Batch 5A + 5C-1 + 5D-1 + 6B + 7B-Part2 Relics & Affixes Expansion (50 -> 108 relics / 96 affixes) Guardrails
+  // Batch 5A + 5C-1 + 5D-1 + 6B + 7B-Part2 + 8A-Part1 Relics & Affixes Expansion (50 -> 120 relics / 96 affixes) Guardrails
   // =========================================================================
-  it('enforces Batch 5A, 5C-1, 5D-1, 6B & 7B-Part2 108-relic / 96-affix structural, skill-citation, collision, rounding-parity, and copy-hygiene invariants', () => {
-    expect(CODEX_DATASET.relics).toHaveLength(108);
+  it('enforces Batch 5A, 5C-1, 5D-1, 6B, 7B-Part2 & 8A-Part1 120-relic / 96-affix structural, skill-citation, collision, rounding-parity, and copy-hygiene invariants', () => {
+    expect(CODEX_DATASET.relics).toHaveLength(120);
     expect(CODEX_DATASET.affixes).toHaveLength(96);
 
     // 1. Exact 8-affix parity across all 7 statuses (8 x 7 = 56 status affixes + 40 stat/guard/bond = 96)
@@ -2053,13 +2053,13 @@ describe('CodexDataset static validation', () => {
   });
 
   // =========================================================================
-  // Batch 5C-1, 5D-1, 6B & 7B-Part2 Relics & Affixes Expansion (60 -> 108 relics / 96 affixes) Guardrails
+  // Batch 5C-1, 5D-1, 6B, 7B-Part2 & 8A-Part1 Relics & Affixes Expansion (60 -> 120 relics / 96 affixes) Guardrails
   // =========================================================================
-  it('enforces Batch 5C-1, 5D-1, 6B & 7B-Part2 108-relic / 96-affix uniqueness, exact integer bp, drawback floors, copy-math, 96x96 affix non-dominance, and 6912/6912 rounding parity', () => {
-    expect(CODEX_DATASET.relics).toHaveLength(108);
+  it('enforces Batch 5C-1, 5D-1, 6B, 7B-Part2 & 8A-Part1 120-relic / 96-affix uniqueness, exact integer bp, drawback floors, copy-math, 96x96 affix non-dominance, and 6912/6912 rounding parity', () => {
+    expect(CODEX_DATASET.relics).toHaveLength(120);
     expect(CODEX_DATASET.affixes).toHaveLength(96);
 
-    // 1. Category & rarity totals (relics: 58 combat / 26 dungeon / 24 bond; 40C / 36U / 32R; affixes: 35C / 33U / 28R)
+    // 1. Category & rarity totals (relics: 64 combat / 29 dungeon / 27 bond; 44C / 40U / 36R; affixes: 35C / 33U / 28R)
     const countBy = <T>(items: readonly T[], fn: (x: T) => string): Record<string, number> => {
       const out: Record<string, number> = {};
       for (const item of items) {
@@ -2068,11 +2068,11 @@ describe('CodexDataset static validation', () => {
       }
       return out;
     };
-    expect(countBy(CODEX_DATASET.relics, (r) => r.category)).toEqual({ combat: 58, dungeon: 26, bond: 24 });
-    expect(countBy(CODEX_DATASET.relics, (r) => r.rarity)).toEqual({ common: 40, uncommon: 36, rare: 32 });
+    expect(countBy(CODEX_DATASET.relics, (r) => r.category)).toEqual({ combat: 64, dungeon: 29, bond: 27 });
+    expect(countBy(CODEX_DATASET.relics, (r) => r.rarity)).toEqual({ common: 44, uncommon: 40, rare: 36 });
     expect(countBy(CODEX_DATASET.affixes, (a) => a.rarity)).toEqual({ common: 35, uncommon: 33, rare: 28 });
 
-    // 2. 108/108 globally unique relic mechanic signatures & zero Batch 6B/7B (category, rarity, benefit) clones
+    // 2. 120/120 globally unique relic mechanic signatures & zero Batch 6B/7B/8A (category, rarity, benefit) clones
     const relicSigs = new Set<string>();
     const relicBenefitBuckets = new Map<string, string[]>();
     for (const r of CODEX_DATASET.relics) {
@@ -2100,16 +2100,16 @@ describe('CodexDataset static validation', () => {
       ].join('|');
       relicBenefitBuckets.set(bKey, [...(relicBenefitBuckets.get(bKey) ?? []), r.id]);
     }
-    expect(relicSigs.size).toBe(108);
+    expect(relicSigs.size).toBe(120);
     const batch6bAnd7bRelicIds = new Set(CODEX_DATASET.relics.slice(84).map((r) => r.id));
     const batch6bAnd7bBenefitClones = [...relicBenefitBuckets.entries()]
       .filter(([, ids]) => ids.length > 1 && ids.some((id) => batch6bAnd7bRelicIds.has(id)))
       .map(([k, ids]) => `${ids.join(' == ')} (${k})`);
-    expect(batch6bAnd7bBenefitClones, 'Batch 6B & 7B relics must have zero (category, rarity, benefit) clones').toEqual([]);
+    expect(batch6bAnd7bBenefitClones, 'Batch 6B, 7B & 8A relics must have zero (category, rarity, benefit) clones').toEqual([]);
 
-    // 3. Batch 5C-1, 5D-1, 6B & 7B (+48 relics, indices 60..107): exact integer basis points, drawback floors, and copy-math verbatim check
+    // 3. Batch 5C-1, 5D-1, 6B, 7B & 8A (+60 relics, indices 60..119): exact integer basis points, drawback floors, and copy-math verbatim check
     const expandedRelics = CODEX_DATASET.relics.slice(60);
-    expect(expandedRelics).toHaveLength(48);
+    expect(expandedRelics).toHaveLength(60);
     for (const r of expandedRelics) {
       for (const [role, mod] of [
         ['benefit', r.benefit],
@@ -2136,9 +2136,11 @@ describe('CodexDataset static validation', () => {
             ? fmtPct(1 - r.benefit.value)
             : r.benefit.type === 'bond_rate_bonus' || r.benefit.type === 'heal_between_floors'
               ? fmtPct(r.benefit.value)
-              : r.benefit.type === 'start_shield' || r.benefit.type === 'hostility_delta'
-                ? `${String(Math.abs(r.benefit.value))} 点`
-                : `+${String(r.benefit.value)}`;
+              : r.benefit.type === 'evade_cost_delta'
+                ? fmtPct(Math.abs(r.benefit.value) * 10)
+                : r.benefit.type === 'start_shield' || r.benefit.type === 'hostility_delta'
+                  ? `${String(Math.abs(r.benefit.value))} 点`
+                  : `+${String(r.benefit.value)}`;
       expect(r.benefitText, `${r.id}.benefitText must cite ${expectedBenefitToken}`).toContain(expectedBenefitToken);
       const expectedDrawbackToken =
         r.drawback.type === 'max_hp_mult' || r.drawback.type === 'damage_mult'
@@ -2325,10 +2327,10 @@ describe('CodexDataset static validation', () => {
     expect(signConflicts, 'Zero opposite-sign flat/pct stat conflicts across all 96 affixes').toEqual([]);
   });
 
-  it('prevents Batch 5D-1, 6B & 7B-Part2 relic/affix copy regressions (zero English stat abbrs, poetic 4-char relic names, detonate exemption on damage_mult drawback, and element synergyTags discipline)', () => {
+  it('prevents Batch 5D-1, 6B, 7B-Part2 & 8A-Part1 relic/affix copy regressions (zero English stat abbrs, poetic 4-char relic names, detonate exemption on damage_mult drawback, and element synergyTags discipline)', () => {
     const batch5d1To7bRelics = CODEX_DATASET.relics.slice(72);
     const batch5d1And6bAffixes = CODEX_DATASET.affixes.slice(72);
-    expect(batch5d1To7bRelics).toHaveLength(36);
+    expect(batch5d1To7bRelics).toHaveLength(48);
     expect(batch5d1And6bAffixes).toHaveLength(24);
 
     const poeticFourCharRe = /^[\u4e00-\u9fff]{4}$/;
@@ -2380,7 +2382,7 @@ describe('CodexDataset static validation', () => {
   it('enforces Batch 6A 60-species / 132-skill / 102-encounter full 4x5x3 matrix, zero dominance/clones/slang, and F2-F5 encounter invariants', () => {
     expect(CODEX_DATASET.species.length).toBeGreaterThanOrEqual(60);
     expect(CODEX_DATASET.skills.length).toBeGreaterThanOrEqual(132);
-    expect(CODEX_DATASET.relics).toHaveLength(108);
+    expect(CODEX_DATASET.relics).toHaveLength(120);
     expect(CODEX_DATASET.affixes).toHaveLength(96);
     expect(CODEX_DATASET.encounters.length).toBeGreaterThanOrEqual(102);
 
@@ -3360,10 +3362,10 @@ describe('CodexDataset static validation', () => {
   // =========================================================================
   // Batch 8B Expansion (72 -> 84 species, 156 -> 180 skills, 144 -> 150 encounters) Guardrails
   // =========================================================================
-  it('enforces Batch 8B 84-species / 180-skill / 108-relic / 150-encounter invariants (84x84 zero 5D dominance, zero skill dominance/clones, copy hygiene, 6 F2-F5 encounters, and half-codex 42/84 alignment)', () => {
+  it('enforces Batch 8B 84-species / 180-skill / 120-relic / 150-encounter invariants (84x84 zero 5D dominance, zero skill dominance/clones, copy hygiene, 6 F2-F5 encounters, and half-codex 42/84 alignment)', () => {
     expect(CODEX_DATASET.species).toHaveLength(84);
     expect(CODEX_DATASET.skills).toHaveLength(180);
-    expect(CODEX_DATASET.relics).toHaveLength(108);
+    expect(CODEX_DATASET.relics).toHaveLength(120);
     expect(CODEX_DATASET.affixes).toHaveLength(96);
     expect(CODEX_DATASET.encounters).toHaveLength(150);
 
@@ -3882,13 +3884,13 @@ describe('CodexDataset static validation', () => {
   });
 
   // =========================================================================
-  // R36 #4 + R38 #5(a) + R41 #8 — Permanent 108/108 Canonical
+  // R36 #4 + R38 #5(a) + R41 #8 — Permanent 120/120 Canonical
   // RELIC_SYNERGY_TAGS Hygiene & Bond/Breaker Tag Invariants
   // =========================================================================
-  it('[R36 #4][R38 #5(a)] enforces 108/108 relics carrying 1-2 canonical RELIC_SYNERGY_TAGS, ALL 24/24 bond relics including bond, relic_shatter_net -> [bond, breaker] (no corrode), relic_obsidian_jade -> [burst, breaker], and breaker on all 3 weakness_on_break relics', () => {
+  it('[R36 #4][R38 #5(a)] enforces 120/120 relics carrying 1-2 canonical RELIC_SYNERGY_TAGS, ALL 27/27 bond relics including bond, relic_shatter_net -> [bond, breaker] (no corrode), relic_obsidian_jade -> [burst, breaker], and breaker on all 3 weakness_on_break relics', () => {
     const canonicalSet = new Set<string>(RELIC_SYNERGY_TAGS);
     const relics = CODEX_DATASET.relics;
-    expect(relics).toHaveLength(108);
+    expect(relics).toHaveLength(120);
 
     const zeroCanon = relics
       .filter((r) => r.synergyTags.filter((t) => canonicalSet.has(t)).length === 0)
@@ -3898,14 +3900,14 @@ describe('CodexDataset static validation', () => {
     const overTagged = relics
       .filter((r) => r.synergyTags.filter((t) => canonicalSet.has(t)).length > 2)
       .map((r) => `${r.id}(${r.synergyTags.filter((t) => canonicalSet.has(t)).join(',')})`);
-    expect(overTagged, 'All 108/108 relics must carry <= 2 canonical RELIC_SYNERGY_TAGS').toEqual([]);
+    expect(overTagged, 'All 120/120 relics must carry <= 2 canonical RELIC_SYNERGY_TAGS').toEqual([]);
 
     const bondRelics = relics.filter((r) => r.category === 'bond');
-    expect(bondRelics).toHaveLength(24);
+    expect(bondRelics).toHaveLength(27);
     const missingBondTag = bondRelics
       .filter((r) => !r.synergyTags.includes('bond'))
       .map((r) => r.id);
-    expect(missingBondTag, '[R38 #5(a)] Every category === bond relic (24/24) must include bond in synergyTags').toEqual([]);
+    expect(missingBondTag, '[R38 #5(a)] Every category === bond relic (27/27) must include bond in synergyTags').toEqual([]);
 
     const shatterNet = relics.find((r) => r.id === 'relic_shatter_net')!;
     expect(shatterNet.synergyTags, '[R38 #5(a)] relic_shatter_net must include bond and breaker').toEqual(
@@ -3993,5 +3995,147 @@ describe('CodexDataset static validation', () => {
       expect(sk.description.length, `${skId} description must stay <= 92 chars`).toBeLessThanOrEqual(92);
     }
     expect(skById.get('echo_cresset_roar')!.description).toContain('不剥盾');
+  });
+
+  // =========================================================================
+  // Batch 8A-Part1 Expansion (108 -> 120 relics ONLY; affixes stay 96) + [R47-2]/[R47-5] Guardrails
+  // =========================================================================
+  it('enforces Batch 8A-Part1 +12 relics (120 relics / 96 affixes, 1-2 canonical RELIC_SYNERGY_TAGS, R39 C<U<R vulnerable ladder & non-dominance, R47-2 hush_pin -3% & R47-5 zero legacy anger wording, exact 4-stack/5-stack copy disclosure, zero slang/EN abbrs, and net vision >= 0)', () => {
+    expect(CODEX_DATASET.relics).toHaveLength(120);
+    expect(CODEX_DATASET.affixes).toHaveLength(96);
+
+    const batch8aRelics = CODEX_DATASET.relics.slice(108, 120);
+    expect(batch8aRelics).toHaveLength(12);
+
+    // 1. Exact Batch 8A-Part1 split: +6 combat (2C/3U/1R), +3 dungeon (2C/1R), +3 bond (1U/2R)
+    const countCatRar = (items: readonly RelicDef[]): Record<string, number> => {
+      const out: Record<string, number> = {};
+      for (const r of items) {
+        const k = `${r.category}:${r.rarity}`;
+        out[k] = (out[k] ?? 0) + 1;
+      }
+      return out;
+    };
+    expect(countCatRar(batch8aRelics)).toEqual({
+      'combat:common': 2,
+      'combat:uncommon': 3,
+      'combat:rare': 1,
+      'dungeon:common': 2,
+      'dungeon:rare': 1,
+      'bond:uncommon': 1,
+      'bond:rare': 2,
+    });
+
+    // 2. Every Batch 8A-Part1 relic carries 1..2 canonical RELIC_SYNERGY_TAGS; no contradictory sustain tag on soothe_chime; wood tag on locust_gui
+    const canonicalSynergySet = new Set<string>(RELIC_SYNERGY_TAGS);
+    for (const r of batch8aRelics) {
+      const canonicalTags = [...new Set(r.synergyTags.filter((t) => canonicalSynergySet.has(t)))];
+      expect(
+        canonicalTags.length,
+        `${r.id} must carry 1..2 canonical RELIC_SYNERGY_TAGS (got [${canonicalTags.join(',')}])`,
+      ).toBeGreaterThanOrEqual(1);
+      expect(
+        canonicalTags.length,
+        `${r.id} must carry 1..2 canonical RELIC_SYNERGY_TAGS (got [${canonicalTags.join(',')}])`,
+      ).toBeLessThanOrEqual(2);
+    }
+    const sootheChime = batch8aRelics.find((r) => r.id === 'relic_soothe_chime')!;
+    expect(sootheChime.synergyTags, 'relic_soothe_chime (+6% incoming dmg) must not carry contradictory sustain tag').not.toContain('sustain');
+    const locustGui = batch8aRelics.find((r) => r.id === 'relic_locust_gui')!;
+    expect(locustGui.synergyTags, 'relic_locust_gui must include wood element tag').toContain('wood');
+
+    // 3. Vulnerable C (+1) < U (+2) < R (+3) ladder across all 4 clans + zero global-vs-clan same-rarity dominance
+    const relicById = new Map(CODEX_DATASET.relics.map((r) => [r.id, r]));
+    const splinterHalberd = relicById.get('relic_splinter_halberd')!;
+    const notchedAwl = relicById.get('relic_notched_awl')!;
+    const serratedPike = relicById.get('relic_serrated_pike')!;
+    expect(notchedAwl.benefit.value).toBeLessThan(serratedPike.benefit.value);
+    expect(serratedPike.benefit.value).toBeLessThan(splinterHalberd.benefit.value);
+    for (const clanVulnId of ['relic_hanging_chime', 'relic_chord_needle', 'relic_cinder_hook', 'relic_alkali_spike'] as const) {
+      const r = relicById.get(clanVulnId)!;
+      expect(r.benefit.value, `${clanVulnId} Uncommon vulnerable bonus must be strictly < Rare relic_splinter_halberd`).toBeLessThan(
+        splinterHalberd.benefit.value,
+      );
+      expect(
+        r.drawback.type === serratedPike.drawback.type && Math.abs(r.drawback.value - serratedPike.drawback.value) < 1e-9,
+        `${clanVulnId} must not share identical drawback with global Uncommon relic_serrated_pike (strict dominance)`,
+      ).toBe(false);
+    }
+
+    // 4. [R47-2] relic_hush_pin eased bond_rate_bonus -0.03 & [R47-5] zero legacy 降怒/零怒/化怒 across all 120 relics and CODEX.md §20.1
+    const hushPin = relicById.get('relic_hush_pin')!;
+    expect(hushPin.drawback, '[R47-2] relic_hush_pin drawback must be bond_rate_bonus -0.03').toEqual({
+      type: 'bond_rate_bonus',
+      value: -0.03,
+    });
+    expect(hushPin.drawbackText, '[R47-2] relic_hush_pin drawbackText must cite 3%').toContain('3%');
+    const legacyAngerRe = /(降怒|零怒|化怒)/;
+    const legacyAngerRelics = CODEX_DATASET.relics
+      .filter((r) => legacyAngerRe.test(`${r.name}|${r.benefitText}|${r.drawbackText}|${r.lore}`))
+      .map((r) => r.id);
+    expect(legacyAngerRelics, '[R47-5] Zero relics across all 120 may contain legacy 降怒/零怒/化怒 wording').toEqual([]);
+    const codexDoc = readFileSync(resolve(process.cwd(), 'docs/CODEX.md'), 'utf8');
+    const sec20Start = codexDoc.indexOf('### 20.1');
+    expect(sec20Start).toBeGreaterThan(0);
+    const sec20Text = codexDoc.slice(sec20Start);
+    expect(legacyAngerRe.test(sec20Text), '[R47-5] docs/CODEX.md §20.1 must contain zero 降怒/零怒/化怒 wording').toBe(false);
+    expect(sec20Text, '[R47-2] docs/CODEX.md §20.1 must sync relic_hush_pin -3%').toContain('`relic_hush_pin`');
+    const hushPinRow = sec20Text.split(/\r?\n/).find((l) => l.includes('`relic_hush_pin`')) ?? '';
+    expect(hushPinRow, '[R47-2] docs/CODEX.md §20.1 relic_hush_pin row must cite -3%').toContain('-3%');
+
+    // 5. Copy accuracy: ALL Batch 8A vulnerable relics disclose 4 层封顶易伤增幅, weakness >= 3 discloses 5 层上限, zero forbidden EN/slang/hostility-window contradictions
+    const enSlangRe = /\b(?:HP|ATK|DEF|SPD|Buff|Debuff|CD|DoT|AoE|DPS)\b/i;
+    const zhSlangRe = /(拉满|面板|[0-9一二三四五]费|大招|开大|收编|刮痧|奶起全队|暴毙|脆皮|平砍|秒杀|人权卡|逃课|破防|真伤|炼盾上限|4~5 层)/;
+    const skillByName = new Map(CODEX_DATASET.skills.map((s) => [s.name, s]));
+    const knownTerms = new Set(['金行', '木行', '水行', '火行', '土行', '腐蚀', '印记', '回声', '薪火', '虚弱', '易伤', '封能']);
+    for (const r of batch8aRelics) {
+      const txt = `${r.name}|${r.benefitText}|${r.drawbackText}|${r.lore}`;
+      expect(findForbiddenTerm(txt), `${r.id} forbidden term`).toBeNull();
+      expect(enSlangRe.test(txt), `${r.id} forbidden English abbreviation/RPG slang`).toBe(false);
+      expect(zhSlangRe.test(txt), `${r.id} forbidden Chinese slang or inaccurate cap wording`).toBe(false);
+      if (r.benefit.type === 'clan_status_bonus' && r.benefit.statusId === 'vulnerable') {
+        expect(r.benefitText, `${r.id} vulnerable relic must disclose 4 层封顶易伤增幅`).toContain('4 层封顶易伤增幅');
+      }
+      if (r.benefit.type === 'clan_status_bonus' && r.benefit.statusId === 'weakness' && r.benefit.value >= 3) {
+        expect(r.benefitText, `${r.id} weakness>=3 relic must disclose 5 层上限`).toContain('5 层上限');
+      }
+      if (r.drawback.type === 'hostility_delta' && r.drawback.value > 0) {
+        expect(r.benefitText, `${r.id} hostility_delta drawback must not claim 保留...结契窗口`).not.toMatch(/保留[^，。]*结契窗口/);
+      }
+      const cites = [...`${r.benefitText} ${r.drawbackText}`.matchAll(/「([^」]+)」/g)]
+        .map((m) => m[1]!)
+        .filter((name) => !knownTerms.has(name));
+      for (const skillName of cites) {
+        const sk = skillByName.get(skillName);
+        expect(sk, `${r.id} cites real skill 「${skillName}」`).toBeDefined();
+        if (r.id === 'relic_seal_cord') {
+          expect(
+            sk !== undefined && CODEX_DATASET.species.some((sp) => sp.clan === 'seal' && sp.skillIds.includes(sk.id)),
+            `relic_seal_cord cited skill 「${skillName}」 must be learned by a seal species`,
+          ).toBe(true);
+          expect(
+            sk?.effects.some(
+              (e) =>
+                (e.kind === 'apply_status' && e.status?.statusId === 'weakness') ||
+                (e.kind === 'detonate_status' && e.detonate?.bonusEffect === 'weakness'),
+            ),
+            `relic_seal_cord cited skill 「${skillName}」 must apply weakness`,
+          ).toBe(true);
+        }
+      }
+    }
+
+    // 6. Vision safety: no uncommon/rare relic with evade_cost_delta > 0, and net vision across all 120 relics >= 0
+    const badVision8a = batch8aRelics.filter(
+      (r) => (r.rarity === 'uncommon' || r.rarity === 'rare') && r.drawback.type === 'evade_cost_delta' && r.drawback.value > 0,
+    );
+    expect(badVision8a.map((r) => r.id)).toEqual([]);
+    const batch8aVisionSum = batch8aRelics.reduce((sum, r) => {
+      const live = CONTENT_PACK.relics.find((p) => p.id === r.id);
+      return sum + (live?.dungeonMod?.visionRadiusDelta ?? 0);
+    }, 0);
+    expect(batch8aVisionSum, 'Batch 8A-Part1 net vision delta must be >= 0 (-1 - 1 + 2 = 0)').toBe(0);
+    const totalVisionDelta = CONTENT_PACK.relics.reduce((sum, r) => sum + (r.dungeonMod?.visionRadiusDelta ?? 0), 0);
+    expect(totalVisionDelta, 'Total 120-relic visionRadiusDelta sum must remain >= 0').toBeGreaterThanOrEqual(0);
   });
 });
