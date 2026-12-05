@@ -849,26 +849,46 @@ export function isValidMetaProgress(
 // Canonical Normalization & Monotonic Merge (`replace` / `merge`)
 // ---------------------------------------------------------------------------
 
-function cloneCodexSnapshotCanonical(codex: CodexSnapshot): CodexSnapshot {
+function cloneCodexSnapshotCanonical(
+  codex: CodexSnapshot,
+  authoritativeMinTotalSpecies = 0,
+): CodexSnapshot {
   const entries: Record<string, CodexEntry> = {};
   const keys = Object.keys(codex.entries).sort(compareCodeUnits);
+  let pactedSpeciesCount = 0;
   for (let i = 0; i < keys.length; i += 1) {
     const key = keys[i]!;
     const entry = codex.entries[key];
     if (entry !== undefined) {
-      entries[key] = {
+      const cleanEntry: CodexEntry = {
         speciesId: entry.speciesId,
         seenCount: entry.seenCount,
         pactedCount: entry.pactedCount,
         discoveredAffixes: [...entry.discoveredAffixes].sort(compareCodeUnits),
       };
+      entries[key] = cleanEntry;
+      if (cleanEntry.pactedCount > 0) {
+        pactedSpeciesCount += 1;
+      }
     }
   }
+  const totalSpeciesCount = Math.min(
+    MAX_BOUNDED_RUN_INT,
+    Math.max(
+      safeNonNegInt(authoritativeMinTotalSpecies),
+      safeNonNegInt(codex.totalSpeciesCount),
+      pactedSpeciesCount,
+    ),
+  );
+  const globalBonusBp =
+    totalSpeciesCount > 0
+      ? Math.min(1000, Math.floor((pactedSpeciesCount * 1000) / totalSpeciesCount))
+      : 0;
   return {
     entries,
-    pactedSpeciesCount: codex.pactedSpeciesCount,
-    totalSpeciesCount: codex.totalSpeciesCount,
-    globalBonusBp: codex.globalBonusBp,
+    pactedSpeciesCount,
+    totalSpeciesCount,
+    globalBonusBp,
   };
 }
 
@@ -978,7 +998,7 @@ export function normalizeValidatedMetaProgress(
   content?: ContentPack,
 ): MetaProgress {
   const pack = content ?? CONTENT_PACK;
-  const codex = cloneCodexSnapshotCanonical(meta.codex);
+  const codex = cloneCodexSnapshotCanonical(meta.codex, pack.species.length);
   const unlockedRelicIds = [...meta.unlockedRelicIds].sort(compareCodeUnits);
   const bestFloor = meta.bestFloor;
   const runsCompleted = meta.runsCompleted;
