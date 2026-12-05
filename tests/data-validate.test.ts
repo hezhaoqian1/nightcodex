@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { CONTENT_PACK } from '../src/data/content-pack';
+import { createEnemyCreatureFromSlot } from '../src/sim/battle/combat';
 import { RELIC_SYNERGY_TAGS } from '../src/sim/battle/relicSynergy';
 import {
   CODEX_DATASET,
@@ -66,11 +67,11 @@ describe('CodexDataset static validation', () => {
     expect(result.errors).toEqual([]);
     expect(result.warnings).toEqual([]);
     expect(result.ok).toBe(true);
-    expect(result.summary.speciesCount).toBe(72);
-    expect(result.summary.skillCount).toBe(156);
+    expect(result.summary.speciesCount).toBe(84);
+    expect(result.summary.skillCount).toBe(180);
     expect(result.summary.relicCount).toBe(108);
     expect(result.summary.affixCount).toBe(96);
-    expect(result.summary.encounterCount).toBe(144);
+    expect(result.summary.encounterCount).toBe(150);
     expect(result.summary.maxFloor).toBe(5);
   });
 
@@ -2727,10 +2728,12 @@ describe('CodexDataset static validation', () => {
   // Batch 7A Expansion (60 -> 72 species, 132 -> 156 skills, +6 showcase encounters)
   // =========================================================================
   it('enforces Batch 7A 72-species / 156-skill / +6 showcase encounter balance distribution, 72x72 zero dominance, zero prefix/affix collisions, zero skill clones, and F2-F5 showcase encounter invariants', () => {
-    expect(CODEX_DATASET.species).toHaveLength(72);
-    expect(CODEX_DATASET.skills).toHaveLength(156);
-    expect(CODEX_DATASET.encounters).toHaveLength(144);
+    expect(CODEX_DATASET.species.length).toBeGreaterThanOrEqual(72);
+    expect(CODEX_DATASET.skills.length).toBeGreaterThanOrEqual(156);
+    expect(CODEX_DATASET.encounters.length).toBeGreaterThanOrEqual(144);
 
+    const base72Species = CODEX_DATASET.species.slice(0, 72);
+    const base156Skills = CODEX_DATASET.skills.slice(0, 156);
     const batch7aSpecies = CODEX_DATASET.species.slice(60, 72);
     const batch7aSkills = CODEX_DATASET.skills.slice(132, 156);
     const batch7aEncounters = CODEX_DATASET.encounters.slice(102, 108);
@@ -2738,21 +2741,21 @@ describe('CodexDataset static validation', () => {
     expect(batch7aSkills).toHaveLength(24);
     expect(batch7aEncounters).toHaveLength(6);
 
-    // 1. Exact 18 per clan (6 C / 6 U / 6 R per clan) & balanced 5 elements (14-15 per element)
+    // 1. Exact 18 per clan (6 C / 6 U / 6 R per clan) & balanced 5 elements (14-15 per element) across base 72
     for (const clan of ['corrode', 'seal', 'echo', 'ember'] as const) {
-      const members = CODEX_DATASET.species.filter((s) => s.clan === clan);
-      expect(members, `Clan ${clan} must have 18 species`).toHaveLength(18);
+      const members = base72Species.filter((s) => s.clan === clan);
+      expect(members, `Clan ${clan} must have 18 species in base 72`).toHaveLength(18);
       expect(members.filter((s) => s.rarity === 'common')).toHaveLength(6);
       expect(members.filter((s) => s.rarity === 'uncommon')).toHaveLength(6);
       expect(members.filter((s) => s.rarity === 'rare')).toHaveLength(6);
       const batch7aMembers = batch7aSpecies.filter((s) => s.clan === clan);
       expect(batch7aMembers).toHaveLength(3);
       expect(new Set(batch7aMembers.map((s) => s.rarity)).size).toBe(3);
-      expect(CODEX_DATASET.skills.filter((sk) => sk.clan === clan)).toHaveLength(36);
+      expect(base156Skills.filter((sk) => sk.clan === clan)).toHaveLength(36);
     }
-    expect(CODEX_DATASET.skills.filter((sk) => sk.clan === 'universal')).toHaveLength(12);
+    expect(base156Skills.filter((sk) => sk.clan === 'universal')).toHaveLength(12);
     for (const elem of ELEMENTS) {
-      const elemCount = CODEX_DATASET.species.filter((s) => s.element === elem).length;
+      const elemCount = base72Species.filter((s) => s.element === elem).length;
       expect(elemCount, `Element ${elem} count (${String(elemCount)}) must be in [14, 15]`).toBeGreaterThanOrEqual(14);
       expect(elemCount, `Element ${elem} count (${String(elemCount)}) must be in [14, 15]`).toBeLessThanOrEqual(15);
     }
@@ -2994,7 +2997,7 @@ describe('CodexDataset static validation', () => {
   // Batch 7C Encounters Expansion (126 -> 144, +18 F2-F5 spotlighting Batch 7A) Guardrails
   // =========================================================================
   it('enforces Batch 7C 144-encounter R10/R23/R24/R29/R30 monotonic scale, weight>=8, R14/R15 contracts, EHP<=148, 144/144 unique pairs/names, zero classic-48 habitat drift, and multi-encounter 7A coverage', () => {
-    expect(CODEX_DATASET.encounters).toHaveLength(144);
+    expect(CODEX_DATASET.encounters.length).toBeGreaterThanOrEqual(144);
 
     const batch7c = CODEX_DATASET.encounters.slice(126, 144);
     expect(batch7c).toHaveLength(18);
@@ -3220,8 +3223,8 @@ describe('CodexDataset static validation', () => {
     expect(unlocksDoc, 'docs/UNLOCKS.md current-state rows must not retain stale 72 兽 / 126 遭遇').not.toContain('72 兽 / 126 遭遇');
     expect(
       unlocksDoc,
-      `docs/UNLOCKS.md current-state rows must cite 72 兽 / ${String(encCount)} 遭遇`,
-    ).toContain(`72 兽 / ${String(encCount)} 遭遇`);
+      `docs/UNLOCKS.md current-state rows must cite ${String(CODEX_DATASET.species.length)} 兽 / ${String(encCount)} 遭遇`,
+    ).toContain(`${String(CODEX_DATASET.species.length)} 兽 / ${String(encCount)} 遭遇`);
     const unlocksSrc = readFileSync(resolve(process.cwd(), 'src/data/unlocks.ts'), 'utf8');
     expect(unlocksSrc, 'src/data/unlocks.ts header must not retain stale 108-encounter Codex').not.toContain('108-encounter Codex');
     expect(unlocksSrc, `src/data/unlocks.ts header must cite ${String(encCount)}-encounter Codex`).toContain(
@@ -3351,6 +3354,320 @@ describe('CodexDataset static validation', () => {
       totalVisionDelta,
       'Total CONTENT_PACK.relics visionRadiusDelta sum must stay >= 0 (secret-room-core-and-save.test.ts:1417)',
     ).toBeGreaterThanOrEqual(0);
+  });
+
+  // =========================================================================
+  // Batch 8B Expansion (72 -> 84 species, 156 -> 180 skills, 144 -> 150 encounters) Guardrails
+  // =========================================================================
+  it('enforces Batch 8B 84-species / 180-skill / 108-relic / 150-encounter invariants (84x84 zero 5D dominance, zero skill dominance/clones, copy hygiene, 6 F2-F5 encounters, and half-codex 42/84 alignment)', () => {
+    expect(CODEX_DATASET.species).toHaveLength(84);
+    expect(CODEX_DATASET.skills).toHaveLength(180);
+    expect(CODEX_DATASET.relics).toHaveLength(108);
+    expect(CODEX_DATASET.affixes).toHaveLength(96);
+    expect(CODEX_DATASET.encounters).toHaveLength(150);
+
+    const batch8bSpecies = CODEX_DATASET.species.slice(72, 84);
+    const batch8bSkills = CODEX_DATASET.skills.slice(156, 180);
+    const batch8bEncounters = CODEX_DATASET.encounters.slice(144, 150);
+    expect(batch8bSpecies).toHaveLength(12);
+    expect(batch8bSkills).toHaveLength(24);
+    expect(batch8bEncounters).toHaveLength(6);
+
+    const skillById = new Map(CODEX_DATASET.skills.map((s) => [s.id, s]));
+    const allSkillNames = new Set(CODEX_DATASET.skills.map((s) => s.name));
+    const batch8bSkillIds = new Set(batch8bSkills.map((s) => s.id));
+
+    // 1. Exact 21 per clan (7 C / 7 U / 7 R), 42 skills per clan + 12 universal, balanced 5 elements (16-17 each)
+    for (const clan of ['corrode', 'seal', 'echo', 'ember'] as const) {
+      const members = CODEX_DATASET.species.filter((s) => s.clan === clan);
+      expect(members, `Clan ${clan} must have 21 species`).toHaveLength(21);
+      expect(members.filter((s) => s.rarity === 'common')).toHaveLength(7);
+      expect(members.filter((s) => s.rarity === 'uncommon')).toHaveLength(7);
+      expect(members.filter((s) => s.rarity === 'rare')).toHaveLength(7);
+      const b8bMembers = batch8bSpecies.filter((s) => s.clan === clan);
+      expect(b8bMembers).toHaveLength(3);
+      expect(new Set(b8bMembers.map((s) => s.rarity)).size).toBe(3);
+      expect(CODEX_DATASET.skills.filter((sk) => sk.clan === clan)).toHaveLength(42);
+    }
+    expect(CODEX_DATASET.skills.filter((sk) => sk.clan === 'universal')).toHaveLength(12);
+    for (const elem of ELEMENTS) {
+      const elemCount = CODEX_DATASET.species.filter((s) => s.element === elem).length;
+      expect(elemCount, `Element ${elem} count (${String(elemCount)}) must be in [16, 17]`).toBeGreaterThanOrEqual(16);
+      expect(elemCount, `Element ${elem} count (${String(elemCount)}) must be in [16, 17]`).toBeLessThanOrEqual(17);
+    }
+
+    // 2. Zero 2-char prefix collision against existing 72 species and all 96 affixes, all 4 Rare bondCondition types covered
+    const existingPrefixes = new Set(CODEX_DATASET.species.slice(0, 72).map((s) => s.name.slice(0, 2)));
+    const affixNames = new Set(CODEX_DATASET.affixes.map((a) => a.name));
+    for (const sp of batch8bSpecies) {
+      const p2 = sp.name.slice(0, 2);
+      expect(existingPrefixes.has(p2), `Batch 8B ${sp.id} (${sp.name}) collides with existing 2-char species prefix`).toBe(false);
+      expect(affixNames.has(p2), `Batch 8B ${sp.id} (${sp.name}) collides with existing affix name`).toBe(false);
+    }
+    const rareBondTypes = new Set(
+      batch8bSpecies.filter((s) => s.rarity === 'rare').map((s) => s.bondCondition?.type),
+    );
+    expect(rareBondTypes).toEqual(new Set(['element_counter_hit', 'shield_broken', 'min_weakness', 'hp_below_pct']));
+
+    // 3. 84x84 zero 5D species stat dominance
+    const rarityRank: Readonly<Record<string, number>> = { common: 0, uncommon: 1, rare: 2, boss: 3 };
+    const statDoms84: string[] = [];
+    for (const a of CODEX_DATASET.species) {
+      for (const b of CODEX_DATASET.species) {
+        if (a.id === b.id || (rarityRank[a.rarity] ?? 0) > (rarityRank[b.rarity] ?? 0)) continue;
+        const as = a.startingShield ?? 0;
+        const bs = b.startingShield ?? 0;
+        if (
+          a.stats.hp >= b.stats.hp &&
+          a.stats.atk >= b.stats.atk &&
+          a.stats.def >= b.stats.def &&
+          a.stats.spd >= b.stats.spd &&
+          as >= bs &&
+          (a.stats.hp > b.stats.hp ||
+            a.stats.atk > b.stats.atk ||
+            a.stats.def > b.stats.def ||
+            a.stats.spd > b.stats.spd ||
+            as > bs)
+        ) {
+          statDoms84.push(`${a.id}(${a.rarity}) >= ${b.id}(${b.rarity})`);
+        }
+      }
+    }
+    expect(statDoms84, 'Zero 5D stat dominance across all 84x84 species pairs').toEqual([]);
+
+    // 4. Every 「skillName」 cited inside a skill description must be owned by every referencing species
+    const unownedSkillCites: string[] = [];
+    for (const sp of CODEX_DATASET.species) {
+      const ownedNames = new Set(sp.skillIds.map((id) => skillById.get(id)?.name ?? ''));
+      for (const sid of sp.skillIds) {
+        const sk = skillById.get(sid);
+        if (sk === undefined) continue;
+        for (const m of sk.description.matchAll(/「([^」]+)」/g)) {
+          const cited = m[1]!;
+          if (allSkillNames.has(cited) && !ownedNames.has(cited)) {
+            unownedSkillCites.push(`${sp.id} -> ${sk.id}(${sk.name}) cites unowned 「${cited}」`);
+          }
+        }
+      }
+    }
+    expect(unownedSkillCites, 'Every 「skillName」 cited in a skill description must be owned by every referencing species').toEqual([]);
+
+    // 5. Zero same-cost & cross-cost same-clan active skill dominance involving Batch 8B
+    const activeSkillVec = (s: SkillDef) => {
+      let dmg = 0;
+      let strip = 0;
+      let shield = 0;
+      let heal = 0;
+      let calm = 0;
+      let pierce = 0;
+      let echoRatio = 0;
+      let detDmg = 0;
+      let detSh = 0;
+      let detWk = 0;
+      let gainCharge = s.chargeGain ?? 0;
+      const st: Record<string, number> = {
+        corrode: 0,
+        seal: 0,
+        echo: 0,
+        ember: 0,
+        weakness: 0,
+        vulnerable: 0,
+        charge_lock: 0,
+      };
+      for (const ef of s.effects) {
+        if (ef.kind === 'damage') {
+          dmg += (ef.power ?? 0) * (ef.hits ?? 1);
+          if (ef.pierceShield) pierce = 1;
+          echoRatio = Math.max(echoRatio, ef.echoRatio ?? 0);
+        } else if (ef.kind === 'strip_shield') {
+          strip += ef.power ?? 0;
+        } else if (ef.kind === 'shield') {
+          shield += ef.power ?? 0;
+        } else if (ef.kind === 'heal') {
+          heal += ef.power ?? 0;
+        } else if (ef.kind === 'calm_hostility') {
+          calm += Math.abs(ef.hostilityDelta ?? 0);
+        } else if (ef.kind === 'gain_charge') {
+          gainCharge += ef.chargeGain ?? 0;
+        } else if (ef.kind === 'apply_status' && ef.status !== undefined) {
+          st[ef.status.statusId] = (st[ef.status.statusId] ?? 0) + ef.status.stacks;
+        } else if (ef.kind === 'detonate_status' && ef.detonate !== undefined) {
+          if (ef.detonate.bonusEffect === 'damage') detDmg += ef.detonate.powerPerStack;
+          if (ef.detonate.bonusEffect === 'shield') detSh += ef.detonate.powerPerStack;
+          if (ef.detonate.bonusEffect === 'weakness') detWk += ef.detonate.powerPerStack;
+        }
+      }
+      return { dmg, strip, shield, heal, calm, pierce, echoRatio, detDmg, detSh, detWk, gainCharge, st };
+    };
+    const batch8bSkillDoms: string[] = [];
+    for (const a of CODEX_DATASET.skills) {
+      if (a.trigger !== 'active') continue;
+      for (const b of CODEX_DATASET.skills) {
+        if (b.trigger !== 'active' || a.id === b.id || a.clan !== b.clan) continue;
+        if (!batch8bSkillIds.has(a.id) && !batch8bSkillIds.has(b.id)) continue;
+        let costComparable = false;
+        if (a.cost.type === b.cost.type) {
+          const av = 'value' in a.cost ? a.cost.value : 0;
+          const bv = 'value' in b.cost ? b.cost.value : 0;
+          costComparable = av <= bv && (a.cost.type !== 'stacks' || a.cost.statusId === (b.cost as typeof a.cost).statusId);
+        } else if (a.cost.type === 'none') {
+          costComparable = true;
+        } else if (a.cost.type === 'cooldown' && b.cost.type === 'charge') {
+          costComparable = true;
+        }
+        if (!costComparable) continue;
+        const targetCovers =
+          a.target === b.target ||
+          (a.target === 'enemy_all' && (b.target === 'enemy_front' || b.target === 'enemy_single' || b.target === 'enemy_back')) ||
+          ((a.target === 'enemy_single' || a.target === 'enemy_front') && (b.target === 'enemy_single' || b.target === 'enemy_front'));
+        if (!targetCovers) continue;
+        const aDet = a.effects.find((e) => e.kind === 'detonate_status')?.detonate;
+        const bDet = b.effects.find((e) => e.kind === 'detonate_status')?.detonate;
+        if (bDet !== undefined && (aDet === undefined || aDet.statusId !== bDet.statusId || (aDet.consumeAll && !bDet.consumeAll))) {
+          continue;
+        }
+        const va = activeSkillVec(a);
+        const vb = activeSkillVec(b);
+        const pairs: readonly (readonly [number, number])[] = [
+          [va.dmg, vb.dmg],
+          [va.strip, vb.strip],
+          [va.shield, vb.shield],
+          [va.heal, vb.heal],
+          [va.calm, vb.calm],
+          [va.pierce, vb.pierce],
+          [va.echoRatio, vb.echoRatio],
+          [va.detDmg, vb.detDmg],
+          [va.detSh, vb.detSh],
+          [va.detWk, vb.detWk],
+          [va.gainCharge, vb.gainCharge],
+          ...Object.keys(va.st).map((k): readonly [number, number] => [va.st[k]!, vb.st[k]!]),
+        ];
+        if (pairs.every(([x, y]) => x >= y) && pairs.some(([x, y]) => x > y)) {
+          batch8bSkillDoms.push(`${a.id}(${a.cost.type},${a.target}) >= ${b.id}(${b.cost.type},${b.target})`);
+        }
+      }
+    }
+    expect(batch8bSkillDoms, 'Zero same-cost or cross-cost same-clan skill dominance involving Batch 8B').toEqual([]);
+
+    // 6. Copy hygiene, UI box fit <= 92 chars, zero skill clones across 180 skills, 4-clan passives + Ember hp_pct
+    const fourCharRe = /^[\u4e00-\u9fff]{4}$/;
+    const slangRe = /(拉满|面板|[0-9一二三四五]费|大招|开大|收编|刮痧|奶起全队|暴毙|脆皮|平砍|秒杀|人权卡|逃课|破防|真伤)/;
+    const enStatRe = /\b(HP|ATK|DEF|SPD)\b/;
+    const falseFullChargeRe = /满能|攒满\s*2\s*充能|蓄满\s*2\s*充能|满\s*2\s*充能/;
+    for (const sp of batch8bSpecies) {
+      const txt = `${sp.name}|${sp.weaknessNote}|${sp.lore}|${sp.playstyleTip ?? ''}|${sp.bondCondition?.description ?? ''}`;
+      expect(findForbiddenTerm(txt), `${sp.id} forbidden term`).toBeNull();
+      expect(slangRe.test(txt), `${sp.id} modern slang`).toBe(false);
+      expect(enStatRe.test(txt), `${sp.id} English stat abbreviation`).toBe(false);
+      expect(falseFullChargeRe.test(txt), `${sp.id} false max-charge wording`).toBe(false);
+    }
+    for (const sk of batch8bSkills) {
+      expect(sk.name, `Batch 8B skill ${sk.id} must be 4-char Chinese`).toMatch(fourCharRe);
+      expect(sk.description.length, `Batch 8B skill ${sk.id} description must fit <= 92 chars`).toBeLessThanOrEqual(92);
+      const txt = `${sk.name}|${sk.description}`;
+      expect(findForbiddenTerm(txt), `${sk.id} forbidden term`).toBeNull();
+      expect(slangRe.test(txt), `${sk.id} modern slang`).toBe(false);
+      expect(enStatRe.test(txt), `${sk.id} English stat abbreviation`).toBe(false);
+      expect(falseFullChargeRe.test(txt), `${sk.id} false max-charge wording`).toBe(false);
+    }
+    const sigMap = new Map<string, string[]>();
+    for (const sk of CODEX_DATASET.skills) {
+      const kinds = sk.effects
+        .map((e) => {
+          if (e.kind === 'damage') return `dmg:h${String(e.hits ?? 1)}:p${e.pierceShield ? '1' : '0'}:e${e.echoRatio ? '1' : '0'}`;
+          if (e.kind === 'apply_status') return `st:${e.status?.statusId ?? ''}:${e.status?.target ?? ''}`;
+          if (e.kind === 'detonate_status') {
+            return `det:${e.detonate?.statusId ?? ''}:${e.detonate?.bonusEffect ?? ''}:${e.detonate?.consumeAll ? 'all' : 'one'}`;
+          }
+          return e.kind;
+        })
+        .sort()
+        .join('+');
+      const costVal = 'value' in sk.cost ? sk.cost.value : 0;
+      const sig = `${sk.clan}|${sk.trigger}|${sk.target}|${sk.cost.type}:${String(costVal)}|${kinds}`;
+      sigMap.set(sig, [...(sigMap.get(sig) ?? []), sk.id]);
+    }
+    const batch8bClones = [...sigMap.entries()]
+      .filter(([, ids]) => ids.length > 1 && ids.some((id) => batch8bSkillIds.has(id)))
+      .map(([sig, ids]) => `${ids.join(' == ')} (${sig})`);
+    expect(batch8bClones, 'Zero Batch 8B skill template clones across all 180 skills').toEqual([]);
+
+    // 7. 6 F2-F5 showcase encounters (6 normal, covering all 12 Batch 8B species, 150/150 unique pairs)
+    const showcaseSpecies = new Set<string>();
+    const allPairKeys = new Set<string>();
+    for (const enc of CODEX_DATASET.encounters) {
+      const pairKey = [...enc.enemies.map((s) => s.speciesId)].sort().join('+');
+      allPairKeys.add(pairKey);
+    }
+    expect(allPairKeys.size, '150/150 unique enemy pairs across CODEX_DATASET.encounters').toBe(150);
+    for (const enc of batch8bEncounters) {
+      expect(enc.floorMin).toBeGreaterThanOrEqual(2);
+      expect(enc.weight).toBeGreaterThanOrEqual(8);
+      expect(enc.name).toMatch(fourCharRe);
+      expect(findForbiddenTerm(enc.name)).toBeNull();
+      if (enc.floorMin === 5) {
+        expect(enc.kind).toBe('normal');
+        expect(enc.allowEvade).toBe(false);
+        expect(enc.rewardRelicChoices).toBe(0);
+      } else if (enc.kind === 'elite') {
+        expect(enc.allowEvade).toBe(true);
+        expect(enc.rewardRelicChoices).toBe(2);
+      } else if (enc.floorMin === 4) {
+        expect(enc.allowEvade).toBe(true);
+        expect(enc.rewardRelicChoices).toBe(0);
+      } else {
+        expect(enc.allowEvade).toBe(true);
+        expect(enc.rewardRelicChoices).toBe(1);
+      }
+      for (const slot of enc.enemies) showcaseSpecies.add(slot.speciesId);
+    }
+    expect(showcaseSpecies).toEqual(new Set(batch8bSpecies.map((s) => s.id)));
+
+    // 7b. Live engine effHp normal-vs-elite & extraShield envelope guard for all 6 Batch 8B normals
+    const liveEncounterEffHp = (enc: (typeof CODEX_DATASET.encounters)[number]): number =>
+      enc.enemies.reduce((sum, slot, idx) => {
+        const c = createEnemyCreatureFromSlot(
+          {
+            speciesId: slot.speciesId,
+            row: slot.row,
+            levelScaleBp: Math.round(slot.levelScale * 10000),
+            extraShield: slot.extraShield ?? 0,
+          },
+          enc.floorMin,
+          900 + idx,
+          CONTENT_PACK,
+        );
+        return sum + c.maxHp + c.shield;
+      }, 0);
+    for (const enc of batch8bEncounters) {
+      expect(enc.enemies[0]?.extraShield ?? 0, `${enc.id} front extraShield must stay <= 4`).toBeLessThanOrEqual(4);
+      expect(enc.enemies[1]?.extraShield ?? 0, `${enc.id} back extraShield must stay === 0`).toBe(0);
+      if (enc.floorMin === 4) {
+        expect(enc.enemies[0]!.levelScale, `${enc.id} F4 front levelScale must stay >= 0.52`).toBeGreaterThanOrEqual(0.52);
+        expect(enc.enemies[1]!.levelScale, `${enc.id} F4 back levelScale must stay >= 0.45`).toBeGreaterThanOrEqual(0.45);
+      }
+      const normEffHp = liveEncounterEffHp(enc);
+      for (let f = enc.floorMin; f <= enc.floorMax; f += 1) {
+        const sameFloorElites = CODEX_DATASET.encounters.filter(
+          (e) => e.kind === 'elite' && e.floorMin <= f && e.floorMax >= f,
+        );
+        const minEliteEffHp = Math.min(...sameFloorElites.map(liveEncounterEffHp));
+        expect(
+          normEffHp,
+          `Batch 8B F${String(f)} normal ${enc.id} live effHp (${String(normEffHp)}) must stay strictly < same-floor elite min (${String(minEliteEffHp)})`,
+        ).toBeLessThan(minEliteEffHp);
+      }
+    }
+
+    // 8. Half-codex unlock milestone alignment: 半谱里程碑 sits on count === 42 (Math.floor(84/2))
+    const halfCodexTarget = Math.floor(CODEX_DATASET.species.length / 2);
+    const halfCodexRules = SANCTUARY_UNLOCK_RULES.filter((r) => r.conditionLabel.includes('半谱里程碑'));
+    expect(halfCodexRules, 'Exactly one unlock rule must bear 半谱里程碑').toHaveLength(1);
+    expect(halfCodexRules[0]?.condition).toEqual({ kind: 'codex_bound_count', count: halfCodexTarget });
+    expect(halfCodexRules[0]?.id).toBe('relic_start_incense_censer');
+    for (const r of SANCTUARY_UNLOCK_RULES) {
+      expect(r.conditionLabel, `Unlock ${r.id} must not keep stale 三分之一入谱里程碑 wording`).not.toContain('三分之一入谱里程碑');
+    }
   });
 
   // =========================================================================
