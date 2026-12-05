@@ -404,6 +404,6 @@ export const SANCTUARY_UNLOCK_RULES: readonly UnlockRuleDef[] = [
     condition: { kind: 'codex_bound_count', count: 48 },
     title: '镇关铁铠',
     conditionLabel: '兽谱累计入谱 48 种夜兽（终局入谱里程碑）',
-    detail: '开局遗物（稀有·行夜铁壁）：全队最大气血上限提高 18% 且保留完整直伤与过层休整，结契成功率降低 24%。',
+    detail: '开局遗物（稀有·行夜铁壁）：全队最大气血上限提高 17% 且保留完整直伤与过层休整，结契成功率降低 24%。',
   },
 ];

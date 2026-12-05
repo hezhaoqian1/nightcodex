@@ -810,16 +810,16 @@ export const SPECIES: readonly SpeciesDef[] = [
     rarity: 'common',
     role: 'debuff',
     preferredRow: 'back',
-    stats: { hp: 90, atk: 16, def: 9, spd: 15 },
-    startingShield: 10,
+    stats: { hp: 85, atk: 16, def: 11, spd: 13 },
+    startingShield: 14,
     skillIds: ['seal_varnish', 'seal_scorch', 'uni_lantern_mend'],
-    weaknessNote: '怕水行冷泼（1.35 倍）；血 90 防 9 且 10 盾破后偏薄，又乏引印收割技，遭水攻或越排切后易迅速失守。',
+    weaknessNote: '怕水行冷泼（1.35 倍）；血 85 防 11 且 14 盾破后仍偏薄，又乏引印收割技，遭水攻或越排切后易迅速失守。',
     weaknessTags: ['water_weak', 'low_hp', 'low_def', 'backline_fragile'],
     baseBondRate: 0.45,
     baseHostility: 23,
     lore: '生自废阁简匣残漆与旧封泥的赤影小兽，足尖过处烙下滚烫朱纹，常抢在同族之前替强敌点出破绽。',
     playstyleTip:
-      '高速铺印辅：开场 10 盾，速度 15 先手 [J]「朱漆封纹」落 2 印、2 易伤攒能；耗 1 充能按 [K]「炽漆蚀印」全阵补 1 印压 2 虚弱，或 [L]「残灯汲息」穿盾回 14 血降 10 敌意。身薄惧水，忌顶前排。',
+      '高速铺印辅：开场 14 盾，速度 13 先手 [J]「朱漆封纹」落 2 印、2 易伤攒能；耗 1 充能按 [K]「炽漆蚀印」全阵补 1 印压 2 虚弱，或 [L]「残灯汲息」穿盾回 14 血降 10 敌意。身薄惧水，忌顶前排。',
   },
   {
     id: 'seal_inscribe',
@@ -1682,10 +1682,10 @@ export const SPECIES: readonly SpeciesDef[] = [
     rarity: 'rare',
     role: 'striker',
     preferredRow: 'back',
-    stats: { hp: 94, atk: 22, def: 11, spd: 16 },
-    startingShield: 15,
+    stats: { hp: 94, atk: 21, def: 11, spd: 16 },
+    startingShield: 10,
     skillIds: ['echo_cresset_roar', 'echo_cresset_flare', 'echo_shatter'],
-    weaknessNote: '最惧水行浇燎（1.35 倍）；护甲 11 偏脆，15 盾破后极怕水行爆发点杀与先手封能。',
+    weaknessNote: '最惧水行浇燎（1.35 倍）；护甲 11 偏脆，10 盾破后极怕水行爆发点杀与先手封能。',
     weaknessTags: ['water_weak', 'low_def', 'backline_fragile', 'control_weak'],
     baseBondRate: 0.21,
     baseHostility: 44,
@@ -1696,7 +1696,7 @@ export const SPECIES: readonly SpeciesDef[] = [
     },
     lore: '化自古庭守夜铁燎盆的炽烈火兽，16 速先手越排穿盾迸鸣，再以燎火铺满全阵回声、耗 2 充能震律清场。',
     playstyleTip:
-      '16 速火鸣穿盾震律核：开场 15 盾，起手 [J]「庭燎裂音」越排 2 段各 5 穿盾火伤蓄 40% 余响、凝 5 盾挂 2 鸣 2 易伤攒能，接 [K]「燎火鸣空」敌全阵 13 穿盾凝 6 盾回 4 血挂 2 鸣 2 易伤攒能；2 充能时按 [L]「余音震律」爆全阵挂弱。惧水。',
+      '16 速火鸣穿盾震律核：开场 10 盾，起手 [J]「庭燎裂音」越排 2 段各 5 穿盾火伤蓄 40% 余响、凝 5 盾挂 2 鸣 2 易伤攒能，接 [K]「燎火鸣空」敌全阵 15 穿盾凝 6 盾回 4 血挂 2 鸣 2 易伤攒能；2 充能时按 [L]「余音震律」爆全阵挂弱。惧水。',
   },
 
   // --- 残薪族 Batch 8B (+3: earth C, metal U, water R) ---
@@ -1709,7 +1709,7 @@ export const SPECIES: readonly SpeciesDef[] = [
     role: 'tank',
     preferredRow: 'front',
     stats: { hp: 100, atk: 16, def: 12, spd: 9 },
-    startingShield: 8,
+    startingShield: 6,
     skillIds: ['ember_mound_pack', 'ember_mound_vent', 'ember_char'],
     weaknessNote: '惧木行掘墩（1.35 倍）；行速仅 9 且护甲 12 偏浅，无自损却缺高爆发，遭木行拆壁难速战。',
     weaknessTags: ['wood_weak', 'low_def', 'low_spd', 'shield_reliant'],
@@ -1717,7 +1717,7 @@ export const SPECIES: readonly SpeciesDef[] = [
     baseHostility: 22,
     lore: '聚自荒边古烽墩余灰夯土的厚实土兽，不靠燃血自伤，专以稳蓄薪火化盾续血守住前排防线。',
     playstyleTip:
-      '无自损蓄薪化盾前排：开场 8 盾，起手 [J]「夯墩护炭」前排 10 土伤凝 5 盾蓄 2 薪降 5 敌意攒能，接 [K]「烟墩泄烬」全阵 9 土伤留薪每层化 4 盾回 2 血全阵 1 弱降 6 敌意；1 充能按 [L]「焦木续烬」15 木伤回 10 血炼薪成盾。速缓惧木。',
+      '无自损蓄薪化盾前排：开场 6 盾，起手 [J]「夯墩护炭」前排 10 土伤凝 5 盾蓄 2 薪降 5 敌意攒能，接 [K]「烟墩泄烬」全阵 10 土伤留薪每层化 3 盾回 2 血全阵 1 弱降 6 敌意；1 充能按 [L]「焦木续烬」15 木伤回 10 血炼薪成盾。速缓惧木。',
   },
   {
     id: 'ember_hook',

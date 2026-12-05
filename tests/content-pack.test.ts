@@ -3120,8 +3120,11 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     expect(parityDoc, 'docs/PARITY.md must not retain stale b778c72b37482dad Part 1 hash').not.toContain('b778c72b37482dad');
     expect(parityDoc, 'docs/PARITY.md must not retain stale 550/550 Part 1 frame count').not.toContain('550/550');
     expect(parityDoc, 'docs/PARITY.md must not retain stale e8570e78d8da188a Part 1 hash').not.toContain('e8570e78d8da188a');
-    expect(parityDoc, 'docs/PARITY.md must cite current 544/544 Part 1 frame count').toContain('544/544');
-    expect(parityDoc, 'docs/PARITY.md must cite current 744d696f02a1e6e5 Part 1 hash').toContain('744d696f02a1e6e5');
+    expect(parityDoc, 'docs/PARITY.md must not retain stale 544/544 Part 1 frame count').not.toContain('544/544');
+    expect(parityDoc, 'docs/PARITY.md must not retain stale 744d696f02a1e6e5 Part 1 hash').not.toContain('744d696f02a1e6e5');
+    expect(parityDoc, 'docs/PARITY.md must not retain stale 8965cca9c2c9bfb5 Part 1 hash').not.toContain('8965cca9c2c9bfb5');
+    expect(parityDoc, 'docs/PARITY.md must cite current 535/535 Part 1 frame count').toContain('535/535');
+    expect(parityDoc, 'docs/PARITY.md must cite current b6bc6f4237ec936a Part 1 hash').toContain('b6bc6f4237ec936a');
 
     const unlocksDoc = readFileSync(resolve(process.cwd(), 'docs/UNLOCKS.md'), 'utf8');
     expect(
@@ -3508,8 +3511,8 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     ).toContain(`${String(cCount)} 普通 / ${String(uCount)} 罕见 / ${String(rCount)} 稀有`);
     expect(
       codexDoc,
-      'R24 non-blocking CODEX.md:514 must sync relic_copper_gong incoming damage +7%',
-    ).toContain('| `relic_copper_gong` | 暗廊铜锣 | 地牢 | 普通 | 每战开场充能 `+1` | 承受伤害 `+7%` |');
+      'R24/R36 CODEX.md must sync relic_copper_gong incoming damage +6%',
+    ).toContain('| `relic_copper_gong` | 暗廊铜锣 | 地牢 | 普通 | 每战开场充能 `+1` | 承受伤害 `+6%` |');
   });
 
   // =========================================================================
@@ -3573,8 +3576,8 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     // Decoupled from live-runtime bench200.reportHash so cross-team src/sim/** & src/sim/boss/**
     // upgrades (e.g. dev-boss@b464453, mon-core@80152ad) are not blocked by historical bench hashes;
     // verbatim doc-to-doc hash sync across docs/BALANCE.md and docs/PARITY.md remains enforced below.
-    expect(balanceDoc).toContain('6d80e3a9');
-    expect(parityDoc).toContain('6d80e3a9');
+    expect(balanceDoc).toContain('a345ffc5');
+    expect(parityDoc).toContain('a345ffc5');
     expect(parityDoc).toContain(`${String(CODEX_DATASET.encounters.length)} 遭遇`);
     for (const docText of [codexDoc, balanceDoc, parityDoc]) {
       expect(docText).not.toContain('file:///');
@@ -3651,7 +3654,7 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     // 4. Synced verbatim 84-species/180-skill/108-relic/96-affix/150-encounter hashes in PARITY.md & BALANCE.md and zero file:/// links
     const parityDoc = readFileSync(resolve(process.cwd(), 'docs/PARITY.md'), 'utf8');
     const balanceDoc = readFileSync(resolve(process.cwd(), 'docs/BALANCE.md'), 'utf8');
-    for (const hash of ['744d696f02a1e6e5', '253a4a01b3122e4e', '6d80e3a9', '40926ae3', 'ce324064d2963f1a', '9068b0fa07a3de5a', '32c17938c11f3318'] as const) {
+    for (const hash of ['b6bc6f4237ec936a', '253a4a01b3122e4e', 'a345ffc5', '303985b4', '77709ee3fae3c2ed', '6a9071520ec0a636', 'a005c65740883a23'] as const) {
       expect(parityDoc, `docs/PARITY.md must cite verbatim stacked hash ${hash}`).toContain(hash);
       expect(balanceDoc, `docs/BALANCE.md must cite verbatim stacked hash ${hash}`).toContain(hash);
     }
@@ -3730,8 +3733,8 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     for (const sk of CODEX_DATASET.skills.slice(156, 180)) {
       expect(codexDoc, `docs/CODEX.md must document Batch 8B skill ${sk.id}`).toContain(`\`${sk.id}\``);
     }
-    expect(balanceDoc).toContain('40926ae3');
-    expect(parityDoc).toContain('40926ae3');
+    expect(balanceDoc).toContain('303985b4');
+    expect(parityDoc).toContain('303985b4');
     expect(parityDoc).toContain('150 遭遇');
     expect(unlocksDoc).toContain('150 遭遇');
     expect(unlocksDoc).toContain('108 遗物');
@@ -4332,5 +4335,48 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     expect(lanternRow).toContain('**6** 种');
     expect(unlocksDoc).toContain('入谱 4 → 12');
     expect(unlocksDoc).not.toContain('入谱 5 → 12');
+  });
+
+  // =========================================================================
+  // R36 #4/#5/#6 — CODEX §18.1 Basalt Cuirass Sibling Accuracy, 108/108 Synergy Hygiene & Synced Copy
+  // =========================================================================
+  it('[R36 #4/#5/#6] enforces CODEX.md §18.1 relic_basalt_cuirass citing pre-existing 玄铁护腰 (not missing slot), synced bastion_mail & jade_bi copy, and 108/108 canonical synergy locks', () => {
+    const codexDoc = readFileSync(resolve(process.cwd(), 'docs/CODEX.md'), 'utf8');
+    const unlocksDoc = readFileSync(resolve(process.cwd(), 'docs/UNLOCKS.md'), 'utf8');
+    const basaltRow = codexDoc.split(/\r?\n/).find((line) => line.includes('| `relic_basalt_cuirass` |'));
+    expect(basaltRow, 'docs/CODEX.md §18.1 must have a relic_basalt_cuirass row').toBeDefined();
+    expect(
+      basaltRow,
+      '[R36 #5] docs/CODEX.md §18.1 relic_basalt_cuirass must NOT claim the dungeon uncommon max-HP slot was missing (补齐地牢厚血罕见档)',
+    ).not.toContain('补齐地牢厚血罕见档');
+    expect(
+      basaltRow,
+      '[R36 #5] docs/CODEX.md §18.1 relic_basalt_cuirass must accurately cite pre-existing orthogonal-cost sibling 玄铁护腰',
+    ).toContain('玄铁护腰');
+
+    // [R36 #6] relic_bastion_mail trimmed <= 1.17 (keeping > relic_iron_sash 1.15 & -24% bond locked) and synced across unlocks/docs
+    const bastion = CODEX_DATASET.relics.find((r) => r.id === 'relic_bastion_mail')!;
+    expect(bastion.benefit.value).toBeLessThanOrEqual(1.17);
+    expect(bastion.benefit.value).toBeGreaterThan(1.15);
+    expect(bastion.drawback.value).toBe(-0.24);
+    const bastionPct = `${String(Math.round((bastion.benefit.value - 1) * 100))}%`;
+    expect(bastion.benefitText).toContain(bastionPct);
+    expect(unlocksDoc).toContain(`全队最大气血上限 +${bastionPct}`);
+    expect(codexDoc).toContain(`| \`relic_bastion_mail\` | 镇关铁铠 | 地牢 | 稀有 | 全队最大气血 \`+${bastionPct}\` | 结契成功率 \`-24%\` |`);
+    expect(basaltRow).toContain(`镇关铁铠 +${bastionPct}`);
+
+    // [R36 #6] relic_jade_bi keeps start_shield: 16 locked while trimming max_hp_mult <= 0.88 to keep 200001 <= +9.0pp
+    const jadeBi = CODEX_DATASET.relics.find((r) => r.id === 'relic_jade_bi')!;
+    expect(jadeBi.benefit).toEqual({ type: 'start_shield', value: 16 });
+    expect(jadeBi.drawback.type).toBe('max_hp_mult');
+    expect(jadeBi.drawback.value).toBeLessThanOrEqual(0.88);
+    const jadeHpDrop = `${String(Math.round((1 - jadeBi.drawback.value) * 100))}%`;
+    expect(jadeBi.drawbackText).toContain(`降低 ${jadeHpDrop}`);
+
+    // [R36 #3][R43] Rescued Rare relic_still_incense keeps +2 corrode & max_hp_mult axis with eased <= 4% (>= 0.96) drawback
+    const stillIncense = CODEX_DATASET.relics.find((r) => r.id === 'relic_still_incense')!;
+    expect(stillIncense.benefit).toEqual({ type: 'clan_status_bonus', clan: 'corrode', statusId: 'corrode', value: 2 });
+    expect(stillIncense.drawback.type).toBe('max_hp_mult');
+    expect(stillIncense.drawback.value).toBeGreaterThanOrEqual(0.96);
   });
 });

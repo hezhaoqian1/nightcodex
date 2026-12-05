@@ -5822,4 +5822,141 @@ describe('Nightcodex headless balance simulator', { timeout: 15_000 }, () => {
       expect(svChime, `Uncommon relic_hanging_chime (${String(svChime)}) must < Rare relic_splinter_halberd (${String(svHalb)}) on ${label}`).toBeLessThan(svHalb);
     }
   }, 90_000);
+
+  // =========================================================================
+  // Pure-Data R36-Fix-1 + R38 #5(a) + R40 #3 + R41 #8 — Small-Sample N=400
+  // Deterministic Regression Smoke for Tuned Relics (Zero sim.ts Drift)
+  // =========================================================================
+  it('[R36-Fix-1] pure-data tuned earth_cong, spring_huang, still_incense, calm_pendant, watch_clapper & bastion_mail stay deterministic and well-ordered at N=400', () => {
+    const countWins = (
+      squad: readonly [string, string, string] | undefined,
+      relicId: string | undefined,
+      seedStart: number,
+      runs: number,
+    ): number => {
+      let wins = 0;
+      for (let i = 0; i < runs; i += 1) {
+        if (
+          simulateRun(CODEX_DATASET, seedStart + i, {
+            maxFloor: 5,
+            ...(squad !== undefined ? { startingSpeciesIds: squad } : {}),
+            ...(relicId !== undefined ? { startingRelicIds: [relicId] } : {}),
+          }).cleared
+        ) {
+          wins += 1;
+        }
+      }
+      return wins;
+    };
+
+    // 1. Rare elemental relics >= Uncommon peers on matching 3-member elemental squads (N=400)
+    const earthSq: readonly [string, string, string] = ['seal_stele', 'corrode_ruin', 'ember_kiln'];
+    const earthCongW = countWins(earthSq, 'relic_earth_cong', 200001, 400);
+    const loessSealW = countWins(earthSq, 'relic_loess_seal', 200001, 400);
+    expect(
+      earthCongW,
+      `[R36-Fix-1] Rare relic_earth_cong (${String(earthCongW)}) must >= Uncommon relic_loess_seal (${String(loessSealW)}) on earthSq N=400`,
+    ).toBeGreaterThanOrEqual(loessSealW);
+
+    const waterSq: readonly [string, string, string] = ['echo_well', 'seal_mirror', 'corrode_mire'];
+    const springHuangW = countWins(waterSq, 'relic_spring_huang', 200001, 400);
+    const frostEwerW = countWins(waterSq, 'relic_frost_ewer', 200001, 400);
+    expect(
+      springHuangW,
+      `[R36-Fix-1] Rare relic_spring_huang (${String(springHuangW)}) must >= Uncommon relic_frost_ewer (${String(frostEwerW)}) on waterSq N=400`,
+    ).toBeGreaterThanOrEqual(frostEwerW);
+
+    // 2. Rescued relics beat baseline on their target squads & stay bounded on random
+    const sealLockSq: readonly [string, string, string] = ['seal_tile', 'seal_peach', 'seal_gouge'];
+    const sealLockBase = countWins(sealLockSq, undefined, 200001, 2000);
+    const calmPendantW = countWins(sealLockSq, 'relic_calm_pendant', 200001, 2000);
+    expect(
+      calmPendantW,
+      `[R36-Fix-1] relic_calm_pendant (${String(calmPendantW)}) must beat baseline (${String(sealLockBase)}) on sealLockSq N=2000`,
+    ).toBeGreaterThan(sealLockBase);
+
+    const randBase = countWins(undefined, undefined, 200001, 400);
+    const stillIncenseW = countWins(undefined, 'relic_still_incense', 200001, 400);
+    const watchClapperW = countWins(undefined, 'relic_watch_clapper', 200001, 400);
+    const bastionMailW = countWins(undefined, 'relic_bastion_mail', 200001, 400);
+    expect(
+      stillIncenseW,
+      `[R36-Fix-1] relic_still_incense (${String(stillIncenseW)}) must stay >= baseline - 12 (${String(randBase - 12)}) on random N=400`,
+    ).toBeGreaterThanOrEqual(randBase - 12);
+    expect(
+      watchClapperW,
+      `[R36-Fix-1][R40 #3] relic_watch_clapper (${String(watchClapperW)}) must stay >= baseline - 20 (${String(randBase - 20)}) on random N=400`,
+    ).toBeGreaterThanOrEqual(randBase - 20);
+    expect(
+      bastionMailW - randBase,
+      `[R36-Fix-1] relic_bastion_mail (+${((bastionMailW - randBase) / 4).toFixed(2)}pp) must stay <= +12.0pp (+48/400) on random N=400`,
+    ).toBeLessThanOrEqual(48);
+  });
+
+  // =========================================================================
+  // [R43 + 5x5] Fast N=400 Deterministic Smoke for Calibrated Species & Relics
+  // =========================================================================
+  it('[R43] verifies ember_mound/seal_lacquer ladders and gilt_knife/seal_shackle/still_incense/moss_gourd non-trap lifts at N=400', () => {
+    const countWins = (
+      squad: readonly [string, string, string] | undefined,
+      relicId: string | undefined,
+      seedStart: number,
+      runs: number,
+    ): number => {
+      let wins = 0;
+      for (let i = 0; i < runs; i += 1) {
+        if (
+          simulateRun(CODEX_DATASET, seedStart + i, {
+            maxFloor: 5,
+            ...(squad !== undefined ? { startingSpeciesIds: squad } : {}),
+            ...(relicId !== undefined ? { startingRelicIds: [relicId] } : {}),
+          }).cleared
+        ) {
+          wins += 1;
+        }
+      }
+      return wins;
+    };
+
+    // 1. Ember Batch 8B ladder: Common ember_mound < Uncommon ember_hook <= Rare ember_billow
+    const moundW = countWins(['ember_mound', 'ember_kiln', 'ember_candle'], undefined, 200001, 400);
+    const hookW = countWins(['ember_hook', 'ember_kiln', 'ember_candle'], undefined, 200001, 400);
+    const billowW = countWins(['ember_billow', 'ember_kiln', 'ember_candle'], undefined, 200001, 400);
+    expect(moundW, `[R43 P1-1] Common ember_mound (${String(moundW)}) must < Uncommon ember_hook (${String(hookW)})`).toBeLessThan(hookW);
+    expect(hookW, `[R43 P1-1] Uncommon ember_hook (${String(hookW)}) must <= Rare ember_billow (${String(billowW)})`).toBeLessThanOrEqual(billowW);
+
+    // 2. Buffed Common seal_lacquer stays strictly < Uncommon seal_mirror
+    const lacquerW = countWins(['seal_lacquer', 'seal_stele', 'seal_ink'], undefined, 190001, 400);
+    const mirrorW = countWins(['seal_mirror', 'seal_stele', 'seal_ink'], undefined, 190001, 400);
+    expect(lacquerW, `[R43 P1-7] Common seal_lacquer (${String(lacquerW)}) must < Uncommon seal_mirror (${String(mirrorW)})`).toBeLessThan(mirrorW);
+
+    // 3. Calibrated relics: positive matched lift & strict C <= U <= R ladder
+    const metalSq: readonly [string, string, string] = ['seal_inscribe', 'echo_knell', 'ember_forge'];
+    const metalBase = countWins(metalSq, undefined, 200001, 400);
+    const giltKnifeW = countWins(metalSq, 'relic_gilt_knife', 200001, 400);
+    const coldAwlW = countWins(metalSq, 'relic_cold_iron_awl', 200001, 400);
+    expect(giltKnifeW).toBeGreaterThan(metalBase);
+    expect(coldAwlW).toBeGreaterThanOrEqual(giltKnifeW);
+
+    const sealSq: readonly [string, string, string] = ['seal_stele', 'seal_script', 'seal_edict'];
+    const sealBase = countWins(sealSq, undefined, 200001, 400);
+    const shackleW = countWins(sealSq, 'relic_seal_shackle', 200001, 400);
+    const tabletW = countWins(sealSq, 'relic_seal_tablet', 200001, 400);
+    expect(shackleW).toBeGreaterThan(sealBase);
+    expect(tabletW).toBeGreaterThanOrEqual(shackleW);
+
+    const corSq: readonly [string, string, string] = ['corrode_moss', 'corrode_abyss', 'corrode_fume'];
+    const corBase = countWins(corSq, undefined, 200001, 400);
+    const brineW = countWins(corSq, 'relic_brine_jar', 200001, 400);
+    const stillW = countWins(corSq, 'relic_still_incense', 200001, 400);
+    expect(stillW).toBeGreaterThan(brineW);
+    expect(brineW).toBeGreaterThan(corBase);
+
+    const embSq: readonly [string, string, string] = ['ember_candle', 'ember_kiln', 'ember_shrine'];
+    const embBase = countWins(embSq, undefined, 440001, 400);
+    const gourdW = countWins(embSq, 'relic_moss_gourd', 440001, 400);
+    const flaskW = countWins(embSq, 'relic_dew_flask', 440001, 400);
+    expect(gourdW).toBeGreaterThan(embBase);
+    expect(flaskW).toBeGreaterThanOrEqual(gourdW);
+  });
 });
