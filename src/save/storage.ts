@@ -7511,6 +7511,7 @@ function isValidRunStateShape(
           evSource,
           priorHeldRelicIds,
           isRarePreferredTrialReward,
+          effectiveRelicsList,
         );
         if (!expectedBeforeClaim.includes(evRelicId)) {
           return false;

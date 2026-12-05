@@ -141,6 +141,20 @@ describe('[R59-1][P2] step() handles unknown and malformed runtime Input without
     const battleRun = stepIntoFirstEncounter(exploreRun, CONTENT_PACK);
     expect(battleRun.phase).toBe('battle');
     expect(battleRun.battle).not.toBeNull();
+    const victoryRun: RunState = {
+      ...exploreRun,
+      phase: 'victory',
+      battle: null,
+    };
+    const gameoverRun: RunState = {
+      ...exploreRun,
+      phase: 'gameover',
+      battle: null,
+      party: {
+        ...exploreRun.party,
+        members: exploreRun.party.members.map((m) => ({ ...m, hp: 0 })),
+      },
+    };
 
     const malformedInputs: readonly unknown[] = [
       null,
@@ -153,7 +167,7 @@ describe('[R59-1][P2] step() handles unknown and malformed runtime Input without
       { type: 'bogus_runtime_action', payload: true },
     ];
 
-    for (const baseState of [exploreRun, battleRun]) {
+    for (const baseState of [exploreRun, battleRun, victoryRun, gameoverRun]) {
       for (const badInput of malformedInputs) {
         let next: RunState | undefined;
         expect(
@@ -175,12 +189,14 @@ describe('[R59-1][P2] step() handles unknown and malformed runtime Input without
           reason: 'unknown_input',
         });
 
-        // Resulting state must remain cleanly saveable & reloadable
-        expect(saveRunState(next!, storage, () => 1796600201000)).toEqual({ ok: true });
-        const reloaded = loadRunSave(storage);
-        expect(reloaded.status).toBe('ok');
-        if (reloaded.status === 'ok') {
-          expect(stateHash(reloaded.data.state)).toBe(stateHash(next!));
+        // Resumable phases must remain cleanly saveable & reloadable
+        if (baseState.phase === 'explore' || baseState.phase === 'battle') {
+          expect(saveRunState(next!, storage, () => 1796600201000)).toEqual({ ok: true });
+          const reloaded = loadRunSave(storage);
+          expect(reloaded.status).toBe('ok');
+          if (reloaded.status === 'ok') {
+            expect(stateHash(reloaded.data.state)).toBe(stateHash(next!));
+          }
         }
       }
     }
@@ -512,5 +528,159 @@ describe('[R59-4][P2] saveRunState & loadRunSave validate custom-pack relics via
       writeTamperedRun(storage, forgedShrineOffer, { content: singleRelicPack }).status,
       'forged relic ID in pendingShrineOffer must be rejected',
     ).toBe('corrupted');
+  });
+
+  it('[R59-4-R2] round-trips real battleRewardMode custom-pack battle_reward_offered -> battle_reward_claimed saves and rejects forged/unoffered claims', () => {
+    const storage = createMemoryStorage();
+    const singleRelicPack = buildCustomRelicPack(true);
+
+    const run = createRun(59020, {
+      starterParty: [{ speciesId: 'echo_eave' }, { speciesId: 'corrode_moss' }],
+      maxFloors: 5,
+      content: singleRelicPack,
+      battleRewardMode: true,
+    });
+    const eliteIdx = run.dungeon.encounters.findIndex((e) => e.tier === 'elite' && !e.resolved);
+    expect(eliteIdx).toBeGreaterThanOrEqual(0);
+    const eliteEnc = run.dungeon.encounters[eliteIdx]!;
+    const { from, dir } = findAdjacentMoveToTarget(run.dungeon, eliteEnc.pos);
+    const stagedForElite: RunState = {
+      ...run,
+      party: {
+        ...run.party,
+        members: run.party.members.map((m) => ({ ...m, atk: 500, hp: 300, maxHp: 300 })),
+      },
+      dungeon: updateFloorVisibility({
+        ...run.dungeon,
+        playerPos: from,
+        encounters: run.dungeon.encounters.map((e, idx) =>
+          idx === eliteIdx
+            ? { ...e, resolved: false, aiState: 'idle' as const }
+            : { ...e, resolved: true },
+        ),
+      }),
+    };
+
+    let battleState = step(stagedForElite, { type: 'move', dir }, singleRelicPack);
+    expect(battleState.phase).toBe('battle');
+    expect(battleState.battle).not.toBeNull();
+    // Bring enemies to 1 HP / 0 shield so a single real attack wins the elite fight cleanly
+    battleState = {
+      ...battleState,
+      battle: {
+        ...battleState.battle!,
+        enemies: battleState.battle!.enemies.map((e) => ({ ...e, hp: 1, shield: 0 })),
+      },
+    };
+
+    let offeredState = battleState;
+    let guard = 0;
+    while (offeredState.phase === 'battle' && guard < 10) {
+      guard += 1;
+      offeredState = step(offeredState, { type: 'use_skill', skillIndex: 0 }, singleRelicPack);
+    }
+    expect(offeredState.phase).toBe('explore');
+    expect(offeredState.pendingBattleReward?.source).toBe('elite');
+    expect(offeredState.pendingBattleReward?.relicIds).toEqual([customRelicId]);
+    expect(
+      offeredState.lastEvents.some(
+        (ev) => ev.type === 'battle_reward_offered' && ev.relicIds.includes(customRelicId),
+      ),
+    ).toBe(true);
+
+    // 1. Offered state round-trips cleanly with { content: singleRelicPack }
+    expect(
+      saveRunState(offeredState, storage, () => 1796600230000, { content: singleRelicPack }),
+    ).toEqual({ ok: true });
+    const loadedOffered = loadRunSave(storage, { content: singleRelicPack });
+    expect(loadedOffered.status, 'custom-pack battle_reward_offered must reload').toBe('ok');
+
+    // 2. Claiming the offered custom relic produces battle_reward_claimed and MUST round-trip with { content: singleRelicPack }!
+    const claimedState = step(
+      offeredState,
+      { type: 'choose_reward', optionIndex: 0 },
+      singleRelicPack,
+    );
+    expect(claimedState.pendingBattleReward).toBeUndefined();
+    expect(claimedState.relics.some((r) => r.id === customRelicId)).toBe(true);
+    expect(
+      claimedState.lastEvents.some(
+        (ev) => ev.type === 'battle_reward_claimed' && ev.relicId === customRelicId,
+      ),
+    ).toBe(true);
+
+    expect(
+      saveRunState(claimedState, storage, () => 1796600231000, { content: singleRelicPack }),
+    ).toEqual({ ok: true });
+    const loadedClaimed = loadRunSave(storage, { content: singleRelicPack });
+    expect(loadedClaimed.status, 'custom-pack battle_reward_claimed must reload').toBe('ok');
+    if (loadedClaimed.status === 'ok') {
+      expect(stateHash(loadedClaimed.data.state)).toBe(stateHash(claimedState));
+    }
+
+    // 3. Anti-tamper A: without options.content, custom-pack battle_reward_claimed MUST be rejected!
+    expect(saveRunState(claimedState, storage, () => 1796600232000).ok).toBe(false);
+    expect(
+      writeTamperedRun(storage, claimedState).status,
+      'custom-pack battle_reward_claimed must be rejected without options.content',
+    ).toBe('corrupted');
+
+    // 4. Anti-tamper B: forged battle_reward_claimed.relicId not in the offer MUST be rejected even WITH { content: customPack }!
+    const customPackWithExtra = buildCustomRelicPack(false);
+    const unofferedRelicId = CONTENT_PACK.relics.find((r) => r.id !== customRelicId)!.id;
+    const forgedClaim: RunState = {
+      ...claimedState,
+      relics: [
+        {
+          id: unofferedRelicId,
+          active: true,
+          charges: 0,
+          maxCharges: null,
+          triggeredCount: 0,
+        },
+      ],
+      lastEvents: claimedState.lastEvents.map((ev) =>
+        ev.type === 'battle_reward_claimed' ? { ...ev, relicId: unofferedRelicId } : ev,
+      ),
+    };
+    expect(
+      saveRunState(forgedClaim, storage, () => 1796600233000, { content: singleRelicPack }).ok,
+    ).toBe(false);
+    expect(
+      writeTamperedRun(storage, forgedClaim, { content: singleRelicPack }).status,
+      'forged battle_reward_claimed.relicId outside customPack must be rejected',
+    ).toBe('corrupted');
+    // Even against a pack containing relic_custom_unoffered_common (2 rare + 1 common => elite 2-choice offer picks only the 2 rare relics),
+    // claiming the unoffered common relic MUST be rejected!
+    const packWhereOtherIsUnoffered: ContentPack = {
+      ...customPackWithExtra,
+      relics: [
+        customRelic,
+        { ...customRelic, id: 'relic_custom_r59_second_rare', rarity: 'rare' },
+        { ...customRelic, id: 'relic_custom_unoffered_common', rarity: 'common' },
+      ],
+    };
+    const forgedUnofferedClaim: RunState = {
+      ...claimedState,
+      relics: [
+        {
+          id: 'relic_custom_unoffered_common',
+          active: true,
+          charges: 0,
+          maxCharges: null,
+          triggeredCount: 0,
+        },
+      ],
+      lastEvents: claimedState.lastEvents.map((ev) =>
+        ev.type === 'battle_reward_claimed'
+          ? { ...ev, relicId: 'relic_custom_unoffered_common' }
+          : ev,
+      ),
+    };
+    expect(
+      saveRunState(forgedUnofferedClaim, storage, () => 1796600234000, {
+        content: packWhereOtherIsUnoffered,
+      }).ok,
+    ).toBe(false);
   });
 });
