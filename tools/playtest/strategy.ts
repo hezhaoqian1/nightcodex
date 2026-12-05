@@ -319,21 +319,23 @@ function rarityRank(rarity: Rarity | undefined): number {
 }
 
 /**
- * Mirrors `src/scenes/sceneHelpers.ts:resolveRecommendedPactReplaceSlot`,
+ * Mirrors `src/scenes/ExploreScene.ts:resolveDuplicateAwarePactReplaceSlot` +
+ * `src/scenes/sceneHelpers.ts:resolveRecommendedPactReplaceSlot`,
  * returning `-1` (Codex-only `[0]` bind) when a full 3-member squad is alive,
  * healthy (`hp / maxHp >= 0.45`), and strictly higher rarity than `targetSpeciesId`.
+ * Otherwise prefers replacing a non-living-active duplicate-species bench slot
+ * (ranked: fainted > lower exact BigInt HP ratio > lower rarity > higher slotIndex)
+ * before falling back to first fainted / weakest rarity + HP ratio.
  */
 export function resolveRecommendedPactReplaceSlot(
   members: readonly CreatureInstance[],
   activeIndex: number,
   targetSpeciesId?: string,
 ): number {
-  const firstFainted = members.findIndex((m) => m.hp <= 0);
-  if (firstFainted !== -1) {
-    return firstFainted;
-  }
-  if (targetSpeciesId !== undefined && members.length >= 3) {
-    const targetRarity = SPECIES_RARITY_BY_ID.get(targetSpeciesId);
+  const normalizedTarget = typeof targetSpeciesId === 'string' ? targetSpeciesId.trim() : '';
+
+  if (normalizedTarget.length > 0 && members.length >= 3) {
+    const targetRarity = SPECIES_RARITY_BY_ID.get(normalizedTarget);
     if (targetRarity !== undefined) {
       const targetRank = rarityRank(targetRarity);
       const allHealthyHigherRarity = members.every((m) => {
@@ -348,6 +350,66 @@ export function resolveRecommendedPactReplaceSlot(
         return -1;
       }
     }
+  }
+
+  // Mirror `ExploreScene.ts:resolveDuplicateAwarePactReplaceSlot` (`8d3ab77`/`bd037fe`):
+  // prefer replacing a non-living-active duplicate-species slot before generic fainted/weakest fallback.
+  if (normalizedTarget.length > 0) {
+    let bestDupIdx = -1;
+    let bestDupFainted = false;
+    let bestDupHp = 0;
+    let bestDupMaxHp = 1;
+    let bestDupRarityRank = Number.MAX_SAFE_INTEGER;
+
+    for (let idx = 0; idx < members.length; idx += 1) {
+      const member = members[idx];
+      if (member === undefined) continue;
+      if (idx === activeIndex && member.hp > 0) continue;
+      if (member.speciesId !== normalizedTarget) continue;
+
+      const safeMaxHp = Number.isFinite(member.maxHp) ? Math.max(1, Math.floor(member.maxHp)) : 1;
+      const isFainted = !(member.hp > 0);
+      const safeHp = Number.isFinite(member.hp)
+        ? Math.max(0, Math.floor(member.hp))
+        : member.hp === Number.POSITIVE_INFINITY
+          ? safeMaxHp
+          : 0;
+      const rank = rarityRank(SPECIES_RARITY_BY_ID.get(member.speciesId));
+
+      let isBetter = false;
+      if (bestDupIdx === -1) {
+        isBetter = true;
+      } else if (isFainted !== bestDupFainted) {
+        isBetter = isFainted;
+      } else {
+        const curRatioCross = BigInt(safeHp) * BigInt(bestDupMaxHp);
+        const bestRatioCross = BigInt(bestDupHp) * BigInt(safeMaxHp);
+        if (curRatioCross !== bestRatioCross) {
+          isBetter = curRatioCross < bestRatioCross;
+        } else if (rank !== bestDupRarityRank) {
+          isBetter = rank < bestDupRarityRank;
+        } else {
+          isBetter = idx > bestDupIdx;
+        }
+      }
+
+      if (isBetter) {
+        bestDupIdx = idx;
+        bestDupFainted = isFainted;
+        bestDupHp = safeHp;
+        bestDupMaxHp = safeMaxHp;
+        bestDupRarityRank = rank;
+      }
+    }
+
+    if (bestDupIdx !== -1) {
+      return bestDupIdx;
+    }
+  }
+
+  const firstFainted = members.findIndex((m) => m.hp <= 0);
+  if (firstFainted !== -1) {
+    return firstFainted;
   }
   let weakestIdx = -1;
   let weakestRank = Number.MAX_SAFE_INTEGER;
@@ -1664,7 +1726,7 @@ export function decideBattleAction(state: RunState, mirror: BattleUiMirror): Bot
         };
       }
       return {
-        keys: [...prefixKeys, 'KeyP', 'Enter'],
+        keys: [...prefixKeys, 'KeyP', `Digit${replaceSlotIndex + 1}`],
         expectsPactReplaceModal: true,
         simInput: {
           type: 'attempt_pact',
@@ -1700,7 +1762,7 @@ export function decideBattleAction(state: RunState, mirror: BattleUiMirror): Bot
         (foe) => getWuXingMatchup(foe.element, bench.element) === 'advantage',
       );
       let benchInterruptsActiveCharge = false;
-      if (activeBossCharge !== null && !activeInterruptsBossCharge && !benchCounteredByAnyFoe) {
+      if (activeBossCharge !== null && !activeInterruptsBossCharge) {
         const bossEval = evaluateBenchBossInterrupt(i);
         benchInterruptsActiveCharge =
           bossEval.valid &&
@@ -1710,11 +1772,11 @@ export function decideBattleAction(state: RunState, mirror: BattleUiMirror): Bot
       }
       const clearlyBetter =
         benchHpRatio >= 0.55 &&
-        !benchCounteredByAnyFoe &&
         (benchInterruptsActiveCharge ||
-          benchRel === 'advantage' ||
-          (benchRel !== 'disadvantage' && benchHpRatio >= activeHpRatio + 0.3) ||
-          (activeRel === 'disadvantage' && benchRel !== 'disadvantage'));
+          (!benchCounteredByAnyFoe &&
+            (benchRel === 'advantage' ||
+              (benchRel !== 'disadvantage' && benchHpRatio >= activeHpRatio + 0.3) ||
+              (activeRel === 'disadvantage' && benchRel !== 'disadvantage'))));
       if (!clearlyBetter) continue;
       rankedCandidates.push({
         idx: i,
@@ -1909,14 +1971,18 @@ export function decideBattleAction(state: RunState, mirror: BattleUiMirror): Bot
       if (bench === undefined || bench.hp <= 0) continue;
       const benchHpRatio = bench.hp / Math.max(1, bench.maxHp);
       if (benchHpRatio < 0.55) continue;
-      if (
-        livingEnemies.some((foe) => getWuXingMatchup(foe.element, bench.element) === 'advantage')
-      ) {
-        continue;
-      }
+      const benchCounteredByAnyFoe = livingEnemies.some(
+        (foe) => getWuXingMatchup(foe.element, bench.element) === 'advantage',
+      );
       const ev = evaluateBenchBossInterrupt(i);
       if (!ev.valid || ev.survivedHpRatio < 0.45) continue;
       const benchInterrupts = ev.immediateInterrupt || ev.followInterrupt;
+      // Do not let a non-boss add's WuXing advantage (e.g. earth `seal_edict` vs water `echo_well`
+      // countering fire Phase-2 `f5_warden_brazier`) veto a real-sim-confirmed safe boss interrupt;
+      // keep the veto only for non-interrupting shield-strip switches, and prefer uncountered ties.
+      if (benchCounteredByAnyFoe && !benchInterrupts) {
+        continue;
+      }
       const shieldStripUpgrade =
         wantsShieldBreak &&
         !activeHasBossStripShield &&
@@ -1931,7 +1997,8 @@ export function decideBattleAction(state: RunState, mirror: BattleUiMirror): Bot
         (ev.benchHasStrip ? 200 : 0) +
         ev.benchMaxShieldDmg * 10 +
         Math.round(benchHpRatio * 100) +
-        (getWuXingMatchup(bench.element, activeBossCharge.boss.element) === 'advantage' ? 80 : 0);
+        (getWuXingMatchup(bench.element, activeBossCharge.boss.element) === 'advantage' ? 80 : 0) -
+        (benchCounteredByAnyFoe ? 80 : 0);
       if (candScore > bestInterrupterScore) {
         bestInterrupterScore = candScore;
         bestInterrupterIdx = i;
@@ -2086,10 +2153,31 @@ export function decideBattleAction(state: RunState, mirror: BattleUiMirror): Bot
               score += 120;
             }
           }
-        } else if (cond?.kind === 'hp_below_pct' && !setup.isZeroDamage) {
+        } else if (
+          cond?.kind === 'hp_below_pct' &&
+          !setup.isZeroDamage &&
+          (!battle.isBoss || effFactors.chanceBp >= 3800)
+        ) {
           if (killsEffTarget) {
             score -= 180;
           }
+        }
+        // On a low-pact-chance boss (`chanceBp < 3800`), never stall a guaranteed boss kill for weak
+        // zero-damage pact setup (e.g. Phase-3 `f5_warden_brazier` re-arming +90 shield / 360-power AOE),
+        // even when a back-row add keeps `preview.phase === 'battle'`.
+        const isEffBossTarget =
+          battle.isBoss &&
+          (battle.bossState !== undefined
+            ? effTarget.uid === battle.bossState.bossUid
+            : effTargetIdx === 0);
+        if (
+          battle.isBoss &&
+          killsEffTarget &&
+          preview.phase !== 'gameover' &&
+          (preview.phase === 'explore' || isEffBossTarget) &&
+          effFactors.chanceBp < 3800
+        ) {
+          score += 400;
         }
       }
 
@@ -2189,6 +2277,10 @@ export function decideBattleAction(state: RunState, mirror: BattleUiMirror): Bot
           }
         }
       }
+    }
+
+    if (preview.phase === 'gameover') {
+      score -= 5000;
     }
 
     if (score > bestScore) {

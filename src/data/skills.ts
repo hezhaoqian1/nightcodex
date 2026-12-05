@@ -49,7 +49,7 @@ export const SKILLS: readonly SkillDef[] = [
       { kind: 'apply_status', status: { statusId: 'vulnerable', stacks: 2, target: 'target' } },
     ],
     tags: ['breaker', 'shield_break', 'vulnerable', 'metal'],
-    description: '耗 1 充能：优先攻敌前排（空顺延后排），剥 26 盾、打 28 金伤挂 2 层「易伤」；碎盾即触「折锋破壁」返 1 充能叠 2 弱。',
+    description: '耗 1 充能：优先攻敌前排（空顺延后排），剥 26 盾、打 28 金伤挂 2 层「易伤」（次轮留 1 层）；碎盾即触「折锋破壁」返 1 充能叠 2 弱。',
   },
   {
     id: 'corrode_bloom',
@@ -179,7 +179,7 @@ export const SKILLS: readonly SkillDef[] = [
       { kind: 'shield', power: 10 },
     ],
     tags: ['payoff', 'detonate', 'pierce', 'shield', 'seal', 'fire'],
-    description: '需目标≥2层印记：首段穿盾 14 点火伤，清印每层追 13 点火伤（先扣护盾），并自凝 10 点护盾稳住收割阵脚。',
+    description: '需目标≥2层印记：首段穿盾 14 点火伤（不剥盾），清印每层追 13 点火伤（先扣护盾），并自凝 10 点护盾稳住收割阵脚。',
   },
   {
     id: 'seal_shackle',
@@ -220,7 +220,7 @@ export const SKILLS: readonly SkillDef[] = [
       { kind: 'apply_status', status: { statusId: 'weakness', stacks: 2, target: 'target' } },
     ],
     tags: ['payoff', 'detonate', 'pierce', 'shield', 'weakness', 'seal', 'metal'],
-    description: '需目标≥2层印记：穿盾 14 点金伤，清全「印记」化为护盾（每层 10 点）并附 2 层「虚弱」，转守为攻开结契口。',
+    description: '需目标≥2层印记：穿盾 14 点金伤（不剥盾），清全「印记」化为护盾（每层 10 点）并附 2 层「虚弱」，转守为攻开结契口。',
   },
 
   // ==================== 幽鸣族 (echo) — 6 技 ====================
@@ -416,7 +416,7 @@ export const SKILLS: readonly SkillDef[] = [
       { kind: 'apply_status', status: { statusId: 'ember', stacks: 3, target: 'self' } },
     ],
     tags: ['burst', 'pierce', 'self_damage', 'vulnerable', 'ember', 'earth'],
-    description: '自损 11% 最大气血：敌前排（空则顺延后排）30 点穿盾土伤，挂 2 层「易伤」（回合末 -1 层）并自蓄 3 层「薪火」；气血≤消耗值禁放。',
+    description: '自损 11% 最大气血：敌前排（空则顺延后排）30 点穿盾土伤（不剥盾），挂 2 层「易伤」（回合末 -1 层）并自蓄 3 层「薪火」；气血≤消耗值禁放。',
   },
   {
     id: 'ember_pyre',
@@ -623,7 +623,7 @@ export const SKILLS: readonly SkillDef[] = [
       },
     ],
     tags: ['payoff', 'detonate', 'pierce', 'corrode', 'wood'],
-    description: '耗 1 充能：首段穿盾 11 点木伤，按目标全部「腐蚀」每层追 6 点木伤（先扣盾、仅耗 1 层保留减甲；0 层无追伤）。',
+    description: '耗 1 充能：首段穿盾 11 点木伤（不剥盾），按目标全部「腐蚀」每层追 6 点木伤（先扣盾、仅耗 1 层保留减甲；0 层无追伤）。',
   },
   {
     id: 'corrode_haze',
@@ -856,7 +856,7 @@ export const SKILLS: readonly SkillDef[] = [
       },
     ],
     tags: ['payoff', 'detonate', 'backline', 'pierce', 'echo', 'fire'],
-    description: '需目标≥2层回声：越排锁定敌后排（空顺延前排），首段穿盾 13 点火伤，再清空全部「回声」每层追加 10 点火伤（先扣盾）。',
+    description: '需目标≥2层回声：越排锁定敌后排（空顺延前排），首段穿盾 13 点火伤（不剥盾），再清空全部「回声」每层追加 10 点火伤（先扣盾）。',
   },
   {
     id: 'echo_surge',
@@ -978,7 +978,7 @@ export const SKILLS: readonly SkillDef[] = [
       { kind: 'apply_status', status: { statusId: 'vulnerable', stacks: 2, target: 'target' } },
     ],
     tags: ['payoff', 'detonate', 'pierce', 'self_damage', 'vulnerable', 'ember', 'water'],
-    description: '自损 8% 最大气血：首段穿盾 18 点水伤，燃尽全部「薪火」（每层追 9 点水伤，先扣盾；0 薪无追伤）挂 2 层「易伤」；气血≤消耗值禁放（须留≥1血）。',
+    description: '自损 8% 最大气血：首段穿盾 18 水伤（不剥盾），燃尽全薪（每层追 9 伤，先扣盾；0 薪无追）挂 2 易伤（次轮留 1 层）；气血≤消耗禁放（须留≥1血）。',
   },
   {
     id: 'ember_stoke',
@@ -1627,7 +1627,7 @@ export const SKILLS: readonly SkillDef[] = [
     ],
     tags: ['generator', 'multi_hit', 'backline', 'pierce', 'corrode', 'vulnerable', 'fire'],
     description:
-      '获 1 充能：越排满伤袭敌后排（空顺延前排），2 段各 5 点穿盾火伤，挂 3 层「腐蚀」与 2 层「易伤」（蚀/易伤回合末均 -1 层）。',
+      '获 1 充能：越排满伤袭敌后排（空顺延前排），2 段各 5 点穿盾火伤（不剥盾），挂 3 层「腐蚀」与 2 层「易伤」（蚀/易伤回合末均 -1 层）。',
   },
   {
     id: 'corrode_flue',
@@ -1655,7 +1655,7 @@ export const SKILLS: readonly SkillDef[] = [
     ],
     tags: ['payoff', 'detonate', 'backline', 'pierce', 'shield', 'weakness', 'vulnerable', 'corrode', 'fire'],
     description:
-      '耗 1 充能：越排袭敌后排（空顺延前排），首段 14 穿盾火伤，清蚀每层追 9 伤（先扣盾，0 蚀无爆），自凝 8 盾，附 1 虚弱与 2 易伤。',
+      '耗 1 充能：越排袭敌后排（空顺延前排），首段 14 穿盾火伤（不剥盾），清蚀每层追 9 伤（先扣盾，0 蚀无爆），自凝 8 盾，附 1 虚弱与 2 易伤（次轮留 1 层）。',
   },
   {
     id: 'corrode_scree',
@@ -1910,7 +1910,7 @@ export const SKILLS: readonly SkillDef[] = [
     ],
     tags: ['generator', 'pierce', 'echo', 'fire'],
     description:
-      '获 1 充能：选定单体释放穿盾火鸣，造成 11 点穿盾火行伤害并蓄 40% 余响（回合末/换阵释放），同时叠 1 层「回声」。',
+      '获 1 充能：选定单体释放穿盾火鸣，造成 11 点穿盾火行伤害（不剥盾）并蓄 40% 余响（回合末/换阵释放），同时叠 1 层「回声」。',
   },
   {
     id: 'echo_spark_in',
@@ -1927,7 +1927,7 @@ export const SKILLS: readonly SkillDef[] = [
     ],
     tags: ['passive', 'on_enter', 'swap_synergy', 'pierce', 'echo', 'vulnerable', 'fire'],
     description:
-      '首发或换入触发（不耗行动）：火屑袭敌前排（空顺延后排），造成 4 点穿盾火伤、蓄 30% 余响（回合末/换阵释放），挂 1 层「回声」与 2 层「易伤」。',
+      '首发或换入触发（不耗行动）：火屑袭敌前排（空顺延后排），打 4 穿盾火伤（不剥盾）蓄 30% 余响（回合末/换阵释），挂 1 鸣 2 易伤（次轮留 1 层）。',
   },
 
   // --- 残薪族 Batch 4B (ember) — 新增 6 技 ---
@@ -2276,7 +2276,7 @@ export const SKILLS: readonly SkillDef[] = [
     ],
     tags: ['defense', 'detonate', 'shield', 'heal', 'calm', 'bond_setup', 'seal', 'earth'],
     description:
-      '冷却 2、+1 充能：压击单体 17 土伤并自凝 10 盾，按目标「印记」每层再化 6 盾（仅耗 1 层留印；0 印无追盾），自愈 8 血降 8 怒。',
+      '冷却 2、+1 充能：压击单体 17 土伤并自凝 10 盾，按目标「印记」每层再化 6 盾（仅耗 1 层留印；0 印无追盾），自愈 8 血降 8 敌意。',
   },
   {
     id: 'seal_grain',
@@ -2369,7 +2369,7 @@ export const SKILLS: readonly SkillDef[] = [
     ],
     tags: ['payoff', 'detonate', 'shield', 'weakness', 'vulnerable', 'bond_setup', 'echo', 'fire'],
     description:
-      '耗 1 充能：打单体 12 火伤蓄 45% 余响，按「回声」每层 +5 伤转虚弱（至多 3 层、仅耗 1 层；0 鸣无爆），自凝 6 盾附 2 易伤。',
+      '耗 1 充能：打单体 12 火伤蓄 45% 余响，按「回声」每层 +5 伤转虚弱（至多 3 层、仅耗 1 层；0 鸣无爆），自凝 6 盾附 2 易伤（次轮留 1 层）。',
   },
   {
     id: 'echo_jar',
@@ -2452,7 +2452,7 @@ export const SKILLS: readonly SkillDef[] = [
     ],
     tags: ['control', 'aoe', 'shield', 'charge_lock', 'calm', 'bond_setup', 'echo', 'metal'],
     description:
-      '冷却 2 回合、+1 充能：古钲横震全阵 14 金伤（蓄 40% 余响，多目标均摊），自凝 9 盾，全阵 2 鸣、2 封能（次轮留 1 层）并降 8 怒。',
+      '冷却 2 回合、+1 充能：古钲横震全阵 14 金伤（蓄 40% 余响，多目标均摊），自凝 9 盾，全阵 2 鸣、2 封能（次轮留 1 层）并降 8 敌意。',
   },
 
   // --- 残薪族 Batch 6A (ember) — 新增 6 技 ---
@@ -2579,7 +2579,7 @@ export const SKILLS: readonly SkillDef[] = [
     ],
     tags: ['payoff', 'detonate', 'pierce', 'control', 'charge_lock', 'heal', 'ember', 'water'],
     description:
-      '耗 2 充能：首段 13 穿盾水伤，燃尽全薪每层追 7 伤（先扣盾；0 薪无追伤），附 2 封能（次轮留 1 层）并自愈 7 点气血。',
+      '耗 2 充能：首段 13 穿盾水伤（不剥盾），燃尽全薪每层追 7 伤（先扣盾；0 薪无追伤），附 2 封能（次轮留 1 层）并自愈 7 点气血。',
   },
 
   // =========================================================================
@@ -2603,7 +2603,7 @@ export const SKILLS: readonly SkillDef[] = [
     ],
     tags: ['generator', 'backline', 'pierce', 'shield', 'calm', 'corrode', 'metal'],
     description:
-      '无耗、+1 充能：越排满伤穿盾针袭敌后排（空顺延前排），11 点穿盾金伤（不剥盾），自凝 4 盾、挂 2 蚀并降 4 怒。',
+      '无耗、+1 充能：越排满伤穿盾针袭敌后排（空顺延前排），11 点穿盾金伤（不剥盾），自凝 4 盾、挂 2 蚀并降 4 敌意。',
   },
   {
     id: 'corrode_pin_rain',
@@ -2709,7 +2709,7 @@ export const SKILLS: readonly SkillDef[] = [
     ],
     tags: ['payoff', 'detonate', 'shield', 'control', 'charge_lock', 'calm', 'corrode', 'water'],
     description:
-      '冷却 2、+1 充能：打单体 16 水伤，留蚀每层追 7 伤（仅耗 1 层；0 蚀无追），自凝 6 盾、挂 2 封能（次轮留 1 层）降 8 怒。',
+      '冷却 2、+1 充能：打单体 16 水伤，留蚀每层追 7 伤（仅耗 1 层；0 蚀无追），自凝 6 盾、挂 2 封能（次轮留 1 层）降 8 敌意。',
   },
 
   // --- 刻印族 Batch 7A (seal) — 新增 6 技 ---
@@ -2796,7 +2796,7 @@ export const SKILLS: readonly SkillDef[] = [
     ],
     tags: ['support', 'shield', 'heal', 'weakness', 'calm', 'bond_setup', 'seal', 'wood'],
     description:
-      '冷却 2、+1 充能、零伤防误杀：为全队（含待命）各凝 14 盾回 8 血，敌全阵落 1 印挂 1 虚弱并降 8 怒。',
+      '冷却 2、+1 充能、零伤防误杀：为全队（含待命）各凝 14 盾回 8 血，敌全阵落 1 印挂 1 虚弱并降 8 敌意。',
   },
   {
     id: 'seal_chisel_cut',
@@ -2857,7 +2857,7 @@ export const SKILLS: readonly SkillDef[] = [
     ],
     tags: ['generator', 'backline', 'shield', 'calm', 'bond_setup', 'echo', 'water'],
     description:
-      '无耗、+1 充能：越排满伤吹螺袭敌后排（空顺延前排），12 水伤蓄 45% 余响，自凝 2 盾、叠 2 鸣降 6 怒。',
+      '无耗、+1 充能：越排满伤吹螺袭敌后排（空顺延前排），12 水伤蓄 45% 余响，自凝 2 盾、叠 2 鸣降 6 敌意。',
   },
   {
     id: 'echo_shell_hymn',
@@ -2877,7 +2877,7 @@ export const SKILLS: readonly SkillDef[] = [
     ],
     tags: ['support', 'heal', 'shield', 'weakness', 'calm', 'bond_setup', 'echo', 'water'],
     description:
-      '冷却 2、+1 充能、零伤防误杀：全队（含待命）各回 4 血凝 3 盾，敌全阵 1 鸣 1 虚弱并降 8 怒。',
+      '冷却 2、+1 充能、零伤防误杀：全队（含待命）各回 4 血凝 3 盾，敌全阵 1 鸣 1 虚弱并降 8 敌意。',
   },
   {
     id: 'echo_clash',
@@ -2937,7 +2937,7 @@ export const SKILLS: readonly SkillDef[] = [
     ],
     tags: ['generator', 'aoe', 'pierce', 'shield', 'heal', 'calm', 'echo', 'wood'],
     description:
-      '无耗、+1 充能：拂弦扫敌全阵 8 穿盾木伤（不剥盾，蓄 35% 余响，多目标均摊），自凝 4 盾回 2 血、全阵 2 鸣降 6 怒。',
+      '无耗、+1 充能：拂弦扫敌全阵 8 穿盾木伤（不剥盾，蓄 35% 余响，多目标均摊），自凝 4 盾回 2 血、全阵 2 鸣降 6 敌意。',
   },
   {
     id: 'echo_seven_chords',
@@ -2965,7 +2965,7 @@ export const SKILLS: readonly SkillDef[] = [
     ],
     tags: ['payoff', 'multi_hit', 'pierce', 'detonate', 'shield', 'weakness', 'bond_setup', 'echo', 'wood'],
     description:
-      '冷却 2、+1 充能：2 段各 8 穿盾木伤（蓄 45% 余响），留鸣每层追 6 伤（先扣盾、仅耗 1 层），凝 5 盾压 2 虚弱。',
+      '冷却 2、+1 充能：2 段各 8 穿盾木伤（不剥盾，蓄 45% 余响），留鸣每层追 6 伤（先扣盾、仅耗 1 层），凝 5 盾压 2 虚弱。',
   },
 
   // --- 残薪族 Batch 7A (ember) — 新增 6 技 ---
@@ -3169,7 +3169,8 @@ export const SKILLS: readonly SkillDef[] = [
       { kind: 'shield', power: 4 },
     ],
     tags: ['passive', 'on_break', 'shield', 'corrode', 'fire'],
-    description: '破盾触发：击碎目标护盾后迸硝追打 6 火伤，挂 1 层「腐蚀」并自凝 4 盾。',
+    description:
+      '破盾触发（直击/剥盾/回声碎盾，腐蚀破盾不触发）：击碎目标护盾后迸硝追打 6 火伤，挂 1 层「腐蚀」并自凝 4 盾。',
   },
   {
     id: 'corrode_cap_mist',
@@ -3332,7 +3333,8 @@ export const SKILLS: readonly SkillDef[] = [
       { kind: 'calm_hostility', hostilityDelta: -6 },
     ],
     tags: ['passive', 'on_hit', 'shield', 'charge', 'calm', 'bond_setup', 'seal', 'earth'],
-    description: '受击触发（每回合限 1 次）：古阙回护自凝 3 盾并回 1 充能，反落攻方 1 印并平息 6 点敌意。',
+    description:
+      '受击扣血触发（护盾全挡不触发，每回合限 1 次）：自凝 3 盾并回 1 充能（受封能阻断），反落攻方 1 印并平息 6 点敌意。',
   },
 
   // --- 幽鸣族 Batch 8B (echo) — 新增 6 技（5 主动 + 1 回合末被动） ---
@@ -3388,7 +3390,7 @@ export const SKILLS: readonly SkillDef[] = [
     ],
     tags: ['generator', 'multi_hit', 'shield_break', 'shield', 'vulnerable', 'echo', 'earth'],
     description:
-      '无耗、+1 充能：叩击敌前排（空顺延后排）剥 11 盾打 2 段各 6 土伤（蓄 40% 余响），凝 6 盾挂 1 鸣 2 易伤。',
+      '无耗、+1 充能：叩击敌前排（空顺延后排）剥 11 盾打 2 段各 6 土伤（蓄 40% 余响），凝 6 盾挂 1 鸣 2 易伤（次轮留 1 层）。',
   },
   {
     id: 'echo_anvil_toll',
@@ -3435,7 +3437,7 @@ export const SKILLS: readonly SkillDef[] = [
     ],
     tags: ['generator', 'multi_hit', 'backline', 'pierce', 'shield', 'vulnerable', 'echo', 'fire'],
     description:
-      '无耗、+1 充能：越排袭敌后排（空顺延前排）2 段各 5 穿盾火伤（蓄 40% 余响），自凝 5 盾，挂 2 鸣 2 易伤。',
+      '无耗、+1 充能：越排袭敌后排（空顺延前排）2 段各 5 穿盾火伤（不剥盾，蓄 40% 余响），凝 5 盾挂 2 鸣 2 易伤（次轮留 1 层）。',
   },
   {
     id: 'echo_cresset_flare',
@@ -3455,7 +3457,7 @@ export const SKILLS: readonly SkillDef[] = [
     ],
     tags: ['aoe', 'pierce', 'shield', 'heal', 'vulnerable', 'echo', 'fire'],
     description:
-      '冷却 2、+1 充能：敌全阵 13 穿盾火伤（不剥盾，蓄 40% 余响，多目标均摊），凝 6 盾回 4 血，全阵 2 鸣 2 易伤。',
+      '冷却 2、+1 充能：敌全阵 13 穿盾火伤（不剥盾，蓄 40% 余响，多目标均摊），凝 6 盾回 4 血，全阵 2 鸣 2 易伤（次轮留 1 层）。',
   },
 
   // --- 残薪族 Batch 8B (ember) — 新增 6 技（5 主动 + 1 登场被动） ---
@@ -3504,7 +3506,7 @@ export const SKILLS: readonly SkillDef[] = [
     ],
     tags: ['defense', 'aoe', 'detonate', 'shield', 'heal', 'weakness', 'calm', 'bond_setup', 'ember', 'earth'],
     description:
-      '冷却 2：灰焰扫敌全阵 9 土伤，留薪每层化 4 盾（仅耗 1 薪；0 薪无吸盾），回 2 血、全阵 1 虚弱降 6 怒。',
+      '冷却 2：灰焰扫敌全阵 9 土伤，留薪每层化 4 盾（仅耗 1 薪；0 薪无吸盾），回 2 血、全阵 1 虚弱降 6 敌意。',
   },
   {
     id: 'ember_rake_coal',

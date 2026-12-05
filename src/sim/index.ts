@@ -26,7 +26,9 @@ import {
 import {
   ELITE_TRIAL_HIGH_BOND_PACT_BONUS_BP,
   applyPostBattleRecovery,
+  resolveBossVictoryRewards,
   resolveEliteTrialVictoryRewards,
+  sumHealEventsSince,
 } from './battle/combat';
 import {
   compactSparseParty,
@@ -2029,6 +2031,12 @@ function handleChooseVault(
   if (hasPendingBattleReward(state)) {
     return withIgnored(state, nextTick, input, 'battle_reward_pending');
   }
+  if (hasPendingShrineOffer(state)) {
+    return withIgnored(state, nextTick, input, 'shrine_offer_pending');
+  }
+  if (hasPendingSanctuary(state)) {
+    return withIgnored(state, nextTick, input, 'sanctuary_choice_pending');
+  }
   if (hasPendingAltar(state)) {
     return withIgnored(state, nextTick, input, 'altar_choice_pending');
   }
@@ -2860,6 +2868,12 @@ function handleChooseSanctuary(
   if (hasPendingBattleReward(state)) {
     return withIgnored(state, nextTick, input, 'battle_reward_pending');
   }
+  if (hasPendingShrineOffer(state)) {
+    return withIgnored(state, nextTick, input, 'shrine_offer_pending');
+  }
+  if (hasPendingVault(state)) {
+    return withIgnored(state, nextTick, input, 'vault_choice_pending');
+  }
   if (hasPendingAltar(state)) {
     return withIgnored(state, nextTick, input, 'altar_choice_pending');
   }
@@ -2871,7 +2885,12 @@ function handleChooseSanctuary(
   }
   const sanctuaryId = state.pendingSanctuaryId;
   const sanctuary = state.dungeon.sanctuaries?.find((s) => s != null && s.id === sanctuaryId);
-  if (sanctuary === undefined || sanctuary.used) {
+  if (
+    sanctuary === undefined ||
+    sanctuary.used ||
+    sanctuary.pos.x !== state.dungeon.playerPos.x ||
+    sanctuary.pos.y !== state.dungeon.playerPos.y
+  ) {
     return withIgnored(state, nextTick, input, 'sanctuary_not_found');
   }
 
@@ -5130,10 +5149,40 @@ function enterBattle(
 
   if (!enemies.some((e) => e.hp > 0)) {
     let resolvedDungeon = markEncounterResolved(dungeon, encounter.id);
+    const recEvIdx = events.length;
     let recoveredParty = applyPostBattleRecovery(nextParty, events);
     let nextRelics = state.relics;
     let nextFloorHostility = state.floorHostility;
-    if (eliteTrialContext !== undefined) {
+    let nextRngState = cursor.getState();
+    if (bossState !== undefined) {
+      const defeatedBossState =
+        bossState.phase < bossState.maxPhases
+          ? { ...bossState, phase: bossState.maxPhases }
+          : bossState;
+      const bossWin = resolveBossVictoryRewards({
+        bossState: defeatedBossState,
+        party: recoveredParty,
+        relics: nextRelics,
+        rngState: nextRngState,
+        floor: state.floor,
+        maxFloors: state.maxFloors,
+        floorHostility: nextFloorHostility,
+        bossPacted: bossState.bossPacted === true,
+        standardHealAmount: sumHealEventsSince(events, recEvIdx),
+        events,
+        content,
+        dungeon: resolvedDungeon,
+        floorThemeMode: state.floorThemeMode === true,
+        floorTheme: state.floorTheme,
+        battleRewardMode: state.battleRewardMode === true,
+        altarMode: state.altarMode === true,
+      });
+      recoveredParty = bossWin.party;
+      nextRelics = bossWin.relics;
+      nextRngState = bossWin.rngState;
+      nextFloorHostility = bossWin.floorHostility;
+      resolvedDungeon = bossWin.dungeon;
+    } else if (eliteTrialContext !== undefined) {
       const trialWin = resolveEliteTrialVictoryRewards({
         battle: {
           eliteTrialId: eliteTrialContext.trial.id,
@@ -5162,7 +5211,7 @@ function enterBattle(
     const wonState: RunState = {
       ...stripExplorePendingAndFalseFlags(state),
       tick: nextTick,
-      rngState: cursor.getState(),
+      rngState: nextRngState,
       phase: 'explore',
       floorHostility: nextFloorHostility,
       dungeon: resolvedDungeon,
