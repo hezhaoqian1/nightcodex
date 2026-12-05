@@ -465,6 +465,10 @@ export function mountSettlementOverlay(
     pendingUnlockCount = 0;
     unlockBanner.hidden = true;
     unlockBanner.textContent = '';
+    unlockBanner.title = '';
+    if (typeof unlockBanner.removeAttribute === 'function') {
+      unlockBanner.removeAttribute('aria-label');
+    }
     removeClass(unlockBanner, 'nc-settlement-unlock-banner--ding');
     removeClass(unlockBanner, 'nc-settlement-unlock-banner--pending');
     safeSetAttr(unlockBanner, 'data-ding', 'false');
@@ -568,15 +572,13 @@ export function mountSettlementOverlay(
     for (let i = 0; i < unlockTitles.length; i += 1) {
       boundSignature += `${SIG_FIELD}${unlockTitles[i]!}`;
     }
-    const shownRichCount = Math.min(6, richBeasts.length);
     boundSignature += `${SIG_GROUP}${richBeasts.length}`;
-    for (let i = 0; i < shownRichCount; i += 1) {
+    for (let i = 0; i < richBeasts.length; i += 1) {
       const b = richBeasts[i]!;
       boundSignature += `${SIG_RECORD}${b.speciesId}${SIG_FIELD}${b.name}${SIG_FIELD}${b.clan}${SIG_FIELD}${b.element}`;
     }
-    const shownFallbackCount = Math.min(6, fallbackNames.length);
     boundSignature += `${SIG_GROUP}${fallbackNames.length}`;
-    for (let i = 0; i < shownFallbackCount; i += 1) {
+    for (let i = 0; i < fallbackNames.length; i += 1) {
       boundSignature += `${SIG_FIELD}${fallbackNames[i]!}`;
     }
 
@@ -758,13 +760,22 @@ export function mountSettlementOverlay(
           }
         }
         if (richBeasts.length > 6) {
-          boundList.appendChild(
-            createEl(
-              'span',
-              'nc-settlement-beast-pill nc-num',
-              `+ 其余 ${richBeasts.length - 6} 种`,
-            ),
+          const hiddenCount = richBeasts.length - 6;
+          const hiddenNames = richBeasts
+            .slice(6)
+            .map((b) => b.name.trim())
+            .filter((name) => name.length > 0);
+          const overflowPill = createEl(
+            'span',
+            'nc-settlement-beast-pill nc-num',
+            `+ 其余 ${hiddenCount} 种`,
           );
+          if (hiddenNames.length > 0) {
+            const overflowLabel = `其余 ${hiddenCount} 种新入谱夜兽：${hiddenNames.join('、')}`;
+            overflowPill.title = overflowLabel;
+            safeSetAttr(overflowPill, 'aria-label', overflowLabel);
+          }
+          boundList.appendChild(overflowPill);
         }
       } else if (fallbackNames.length > 0) {
         boundHead.textContent = `本局新入谱之兽（+${fallbackNames.length} 种，永久保留）`;
@@ -803,13 +814,22 @@ export function mountSettlementOverlay(
           }
         }
         if (fallbackNames.length > 6) {
-          boundList.appendChild(
-            createEl(
-              'span',
-              'nc-settlement-beast-pill nc-num',
-              `+ 其余 ${fallbackNames.length - 6} 种`,
-            ),
+          const hiddenCount = fallbackNames.length - 6;
+          const hiddenNames = fallbackNames
+            .slice(6)
+            .map((name) => name.trim())
+            .filter((name) => name.length > 0);
+          const overflowPill = createEl(
+            'span',
+            'nc-settlement-beast-pill nc-num',
+            `+ 其余 ${hiddenCount} 种`,
           );
+          if (hiddenNames.length > 0) {
+            const overflowLabel = `其余 ${hiddenCount} 种新入谱夜兽：${hiddenNames.join('、')}`;
+            overflowPill.title = overflowLabel;
+            safeSetAttr(overflowPill, 'aria-label', overflowLabel);
+          }
+          boundList.appendChild(overflowPill);
         }
       } else {
         boundHead.textContent =
@@ -845,6 +865,16 @@ export function mountSettlementOverlay(
               : starterNewlyBound > 0
                 ? `✦ 首发首次入谱 +${starterNewlyBound} 种 · 兽谱共鸣提升 ${deltaLabel}`
                 : `✦ 兽谱共鸣提升 ${deltaLabel}`;
+        if (unlockTitles.length > 3) {
+          const fullUnlockTip = `解锁据点新内容（共 ${unlockTitles.length} 项）：${unlockTitles.join('、')}`;
+          unlockBanner.title = fullUnlockTip;
+          safeSetAttr(unlockBanner, 'aria-label', fullUnlockTip);
+        } else {
+          unlockBanner.title = '';
+          if (typeof unlockBanner.removeAttribute === 'function') {
+            unlockBanner.removeAttribute('aria-label');
+          }
+        }
         unlockBanner.hidden = false;
 
         if (immediateReveal) {

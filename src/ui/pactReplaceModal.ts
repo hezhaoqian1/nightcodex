@@ -271,7 +271,7 @@ export function mountPactReplaceModal(
       handlers.onSelectSlot(targetIndex, -1);
       return;
     }
-    const slot = currentRequest.slots.find((s) => s.slotIndex === slotIndex);
+    const slot = currentRequest.slots.find((s) => s != null && s.slotIndex === slotIndex);
     if (!slot || slot.isLivingActive) {
       handlers.onUiSound?.('focus');
       return;
@@ -402,7 +402,7 @@ export function mountPactReplaceModal(
       event.stopImmediatePropagation?.();
       if (!event.repeat) {
         const targetSlot = currentRequest.slots[digitSlot];
-        if (targetSlot !== undefined) {
+        if (targetSlot != null) {
           confirmSlot(targetSlot.slotIndex);
         }
       }
@@ -582,9 +582,9 @@ export function mountPactReplaceModal(
     }
 
     const recommendedCandidate = request.slots.find(
-      (s) => s.slotIndex === request.recommendedSlotIndex && !s.isLivingActive,
+      (s) => s != null && s.slotIndex === request.recommendedSlotIndex && !s.isLivingActive,
     );
-    const fallbackSelectable = request.slots.find((s) => !s.isLivingActive);
+    const fallbackSelectable = request.slots.find((s) => s != null && !s.isLivingActive);
     effectiveRecommendedSlot =
       recommendedCandidate?.slotIndex ?? fallbackSelectable?.slotIndex ?? -1;
 
@@ -622,13 +622,20 @@ export function mountPactReplaceModal(
       // Top row: hotkey badge + state tag
       const topRow = createEl('div', 'nc-pact-replace-slot-top');
       const keyBadge = createEl('span', 'nc-pact-replace-key nc-num', `[${displaySlotNumber}]`);
+      const isDuplicateRecommended =
+        isRecommended &&
+        typeof request.targetSpeciesId === 'string' &&
+        request.targetSpeciesId.length > 0 &&
+        unit.speciesId === request.targetSpeciesId;
       const badgeText = isLivingActive
         ? '当前主战（不可替换）'
-        : isRecommended
-          ? '◆ 推荐替换'
-          : isFainted
-            ? '力竭可换'
-            : '后备可换';
+        : isDuplicateRecommended
+          ? '◆ 同名推荐'
+          : isRecommended
+            ? '◆ 推荐替换'
+            : isFainted
+              ? '力竭可换'
+              : '后备可换';
       const badgeClass = isLivingActive
         ? 'nc-pact-replace-badge nc-pact-replace-badge--locked'
         : isRecommended
@@ -637,6 +644,11 @@ export function mountPactReplaceModal(
             ? 'nc-pact-replace-badge nc-pact-replace-badge--fainted'
             : 'nc-pact-replace-badge nc-pact-replace-badge--bench';
       const badgeEl = createEl('span', badgeClass, badgeText);
+      if (isDuplicateRecommended) {
+        const dupTip = '队内已有同名夜兽，优先替换可保留五行与族系覆盖';
+        badgeEl.title = dupTip;
+        btn.title = dupTip;
+      }
       topRow.appendChild(keyBadge);
       topRow.appendChild(badgeEl);
       btn.appendChild(topRow);
@@ -697,6 +709,7 @@ export function mountPactReplaceModal(
 
       // Affix pills (colorblind-safe polarity glyphs + descriptive tooltips matching hud.ts)
       const affixRow = createEl('div', 'nc-pact-replace-affixes');
+      const affixSummaries: string[] = [];
       if (unit.affixes.length > 0) {
         for (const affix of unit.affixes.slice(0, 3)) {
           const glyph = AFFIX_POLARITY_GLYPHS[affix.polarity] ?? '◆';
@@ -707,6 +720,9 @@ export function mountPactReplaceModal(
           );
           const summary = affix.summary.trim();
           pill.title = summary ? `${affix.name}：${summary}` : affix.name;
+          if (summary.length > 0) {
+            affixSummaries.push(`${affix.name}：${summary}`);
+          }
           affixRow.appendChild(pill);
         }
       } else {
@@ -714,11 +730,18 @@ export function mountPactReplaceModal(
       }
       btn.appendChild(affixRow);
 
+      if (affixSummaries.length > 0) {
+        const inlineSummary = affixSummaries.join(' · ');
+        const summaryEl = createEl('div', 'nc-pact-replace-affix-summary', inlineSummary);
+        summaryEl.title = inlineSummary;
+        btn.appendChild(summaryEl);
+      }
+
       btn.setAttribute(
         'aria-label',
         isLivingActive
           ? `席位 ${displaySlotNumber} ${unit.name}，当前主战不可替换`
-          : `替换席位 ${displaySlotNumber} ${unit.name}，${isFainted ? '已力竭，' : ''}气血 ${hp}/${maxHp}${isRecommended ? '，推荐替换' : ''}`,
+          : `替换席位 ${displaySlotNumber} ${unit.name}，${isFainted ? '已力竭，' : ''}气血 ${hp}/${maxHp}${isDuplicateRecommended ? '，同名推荐替换' : isRecommended ? '，推荐替换' : ''}`,
       );
 
       renderedSlotButtons.push({

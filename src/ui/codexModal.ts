@@ -40,7 +40,7 @@ type StatusFilter = 'all' | 'bound' | 'unbound' | 'skipped';
 const SKIP_STORAGE_KEY = 'nightcodex.codex_skip.v1';
 
 const CLAN_TACTICAL_ROLES: Readonly<Record<ClanId, { readonly short: string; readonly full: string }>> = {
-  corrode: { short: '侵蚀·削甲', full: '持续侵蚀掉血并削弱护甲，适合拉长回合消耗' },
+  corrode: { short: '侵蚀·削甲', full: '持续侵蚀损血并削弱护甲，适合拉长回合消耗' },
   seal: { short: '叠印·厚盾', full: '叠加刻印降低敌速并筑盾反制，适合稳健控场' },
   echo: { short: '蓄鸣·先手', full: '高速抢先手并积蓄回合末追加回响，适合节奏压制' },
   ember: { short: '燃血·爆发', full: '以气血或薪火换取高额爆发输出，适合速攻收割' },
@@ -759,7 +759,23 @@ export function mountCodexModal(
       ) {
         const paneRect = detailPane.getBoundingClientRect();
         const lastRect = lastSkillCardEl.getBoundingClientRect();
-        if (paneRect.height > 0 && lastRect.height > 0 && lastRect.bottom <= paneRect.bottom + 2) {
+        const measuredCueH =
+          !detailScrollCue.hidden && typeof detailScrollCue.getBoundingClientRect === 'function'
+            ? detailScrollCue.getBoundingClientRect().height
+            : 0;
+        const defaultCueH =
+          typeof window !== 'undefined' &&
+          Number.isFinite(window.innerHeight) &&
+          window.innerHeight <= 780
+            ? 20
+            : 24;
+        const cueHeight =
+          Number.isFinite(measuredCueH) && measuredCueH > 0 ? measuredCueH : defaultCueH;
+        if (
+          paneRect.height > 0 &&
+          lastRect.height > 0 &&
+          lastRect.bottom <= paneRect.bottom - cueHeight + 2
+        ) {
           nextCueText = '↓ 下滑查看兽谱纪要';
         }
       }

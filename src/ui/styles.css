@@ -366,6 +366,7 @@
 .nc-enrage-pill {
   display: inline-flex;
   align-items: center;
+  flex-shrink: 0;
   padding: 1px 7px;
   border-radius: var(--nc-radius);
   background: rgba(230, 141, 128, 0.10);
@@ -1048,6 +1049,11 @@
   color: var(--nc-text-primary);
 }
 
+.nc-binding-target .nc-meta-pill,
+.nc-binding-target .nc-enrage-pill {
+  flex-shrink: 0;
+}
+
 .nc-skill-inspect-btn {
   min-height: 24px;
   padding: 2px 7px;
@@ -1227,6 +1233,30 @@
   color: var(--nc-text-primary);
 }
 
+.nc-pact-hint-strip--with-shift-pact {
+  position: relative;
+  padding-right: 122px;
+}
+
+.nc-pact-hint-strip--with-shift-pact::after {
+  content: attr(data-shift-pact-tag);
+  position: absolute;
+  right: 6px;
+  top: 50%;
+  transform: translateY(-50%);
+  padding: 0 6px;
+  border-radius: 2px;
+  border: 1px solid var(--nc-ally-teal);
+  background: rgba(14, 34, 38, 0.94);
+  color: var(--nc-jade-bright);
+  font-family: var(--nc-font-mono);
+  font-size: var(--nc-fs-xs);
+  font-weight: 700;
+  line-height: 1.25;
+  white-space: nowrap;
+  pointer-events: none;
+}
+
 /* ---------- Bottom Dock: Party Strip + Relic Bar ---------- */
 
 .nc-bottom-dock {
@@ -1243,11 +1273,124 @@
 /* Party Strip */
 
 .nc-party-strip {
+  position: relative;
   pointer-events: auto;
   flex: 0 0 auto;
   display: flex;
   align-items: stretch;
   gap: 10px;
+}
+
+.nc-party-slot-wrap {
+  display: flex;
+  align-items: stretch;
+  flex: 0 0 auto;
+}
+
+.nc-party-slot-wrap--fainted {
+  cursor: not-allowed;
+}
+
+.nc-party-slot-wrap--fainted > .nc-party-slot:disabled {
+  pointer-events: none;
+}
+
+.nc-party-slot-wrap:focus-visible {
+  outline: 2px solid var(--nc-amber-bright);
+  outline-offset: 2px;
+  border-radius: var(--nc-radius);
+}
+
+.nc-party-affix-popover {
+  position: absolute;
+  left: 0;
+  bottom: calc(100% + 8px);
+  z-index: 49;
+  width: min(368px, 100%);
+  padding: 7px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  pointer-events: none;
+  background: rgba(14, 20, 34, 0.98);
+  border-color: var(--nc-amber-primary);
+  box-shadow:
+    inset 0 0 0 1px var(--nc-border-subtle),
+    0 10px 26px rgba(11, 15, 26, 0.76);
+}
+
+.nc-party-affix-pop-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-bottom: 3px;
+  border-bottom: 1px solid var(--nc-border-subtle);
+}
+
+.nc-party-affix-pop-title {
+  font-family: var(--nc-font-serif);
+  font-size: var(--nc-fs-sm);
+  font-weight: 700;
+  color: var(--nc-amber-bright);
+}
+
+.nc-party-affix-pop-count {
+  font-size: var(--nc-fs-xs);
+  color: var(--nc-text-secondary);
+  white-space: nowrap;
+}
+
+.nc-party-affix-pop-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.nc-party-affix-pop-row {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding: 3px 7px;
+  border-radius: 2px;
+  background: var(--nc-bg-panel);
+  border-left: 3px solid var(--nc-border-strong);
+  font-size: var(--nc-fs-xs);
+  line-height: 1.3;
+}
+
+.nc-party-affix-pop-row--positive {
+  border-left-color: var(--nc-ally-teal);
+}
+
+.nc-party-affix-pop-row--tradeoff {
+  border-left-color: var(--nc-amber-primary);
+}
+
+.nc-party-affix-pop-row--cursed {
+  border-left-color: var(--nc-danger-coral);
+  background: rgba(42, 20, 28, 0.76);
+}
+
+.nc-party-affix-pop-tag {
+  font-weight: 700;
+  color: var(--nc-text-primary);
+}
+
+.nc-party-affix-pop-tag--positive {
+  color: var(--nc-jade-bright);
+}
+
+.nc-party-affix-pop-tag--tradeoff {
+  color: var(--nc-amber-bright);
+}
+
+.nc-party-affix-pop-tag--cursed {
+  color: var(--nc-danger-coral);
+}
+
+.nc-party-affix-pop-desc {
+  color: var(--nc-text-primary);
 }
 
 .nc-party-slot {
@@ -1457,6 +1600,14 @@
 .nc-affix-chip--more {
   flex: 0 0 auto;
   padding: 0 3px;
+}
+
+.nc-affix-chip--more-cursed {
+  border-style: dashed;
+  border-color: var(--nc-danger-coral);
+  background: var(--nc-ink-deep);
+  color: var(--nc-danger-coral);
+  font-weight: 700;
 }
 
 .nc-affix-chip--positive {
@@ -2562,6 +2713,7 @@
 /* Right Detail Inspector */
 
 .nc-codex-detail-wrap {
+  position: relative;
   width: 344px;
   flex-shrink: 0;
   min-height: 0;
@@ -2602,6 +2754,20 @@
   line-height: 1;
   pointer-events: none;
   user-select: none;
+}
+
+.nc-codex-detail-wrap > .nc-codex-scroll-cue {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 2;
+  border-top: 1px solid var(--nc-border-strong);
+  box-shadow: 0 -8px 12px rgba(14, 20, 34, 0.86);
+}
+
+.nc-codex-detail-wrap > .nc-codex-detail-pane {
+  padding-bottom: 28px;
 }
 
 .nc-codex-detail-pane:focus-visible {
@@ -7665,6 +7831,17 @@
   color: var(--nc-text-muted);
 }
 
+.nc-pact-replace-affix-summary {
+  font-size: var(--nc-fs-xs);
+  line-height: 1.3;
+  color: var(--nc-text-secondary);
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  overflow: hidden;
+}
+
 .nc-pact-replace-footer {
   display: flex;
   flex-wrap: wrap;
@@ -9475,7 +9652,7 @@
   min-height: 0;
   overflow-y: auto;
   overflow-x: hidden;
-  padding: 10px 14px 14px;
+  padding: 10px 14px 30px;
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(248px, 1fr));
   align-content: start;
@@ -9498,7 +9675,7 @@
   background: rgba(15, 19, 32, 0.94);
   background-image: linear-gradient(180deg, rgba(11, 15, 26, 0.96) 0%, #0B0F1A 45%, #0B0F1A 100%);
   box-shadow: 0 -10px 14px rgba(11, 15, 26, 0.92);
-  border-top: 1px solid rgba(226, 164, 79, 0.42);
+  border-top: 1px solid var(--nc-amber-primary);
   color: var(--nc-amber-bright);
   font-size: var(--nc-fs-xs);
   font-weight: 600;
@@ -9976,6 +10153,16 @@
   .nc-basecamp-loadout-chips {
     max-height: 114px;
   }
+
+  .nc-basecamp-roster-grid {
+    padding: 8px 14px 30px;
+    gap: 7px;
+  }
+
+  .nc-starter-card {
+    padding: 7px 9px;
+    gap: 5px;
+  }
 }
 
 /* Base Camp Responsive Proportions: 1024x640 Compact Viewport */
@@ -10131,7 +10318,7 @@
   }
 
   .nc-basecamp-roster-grid {
-    padding: 8px 10px 10px;
+    padding: 8px 10px 26px;
     grid-template-columns: repeat(auto-fill, minmax(236px, 1fr));
     gap: 7px;
   }
@@ -10425,6 +10612,32 @@
   .nc-binding-bar {
     padding: 4px 8px;
     gap: 3px;
+  }
+
+  .nc-binding-top {
+    gap: 5px;
+  }
+
+  .nc-binding-target {
+    gap: 4px;
+  }
+
+  .nc-binding-target .nc-meta-pill {
+    padding: 1px 6px;
+  }
+
+  .nc-binding-target .nc-enrage-pill {
+    padding: 1px 5px;
+  }
+
+  .nc-binding-target-meta {
+    padding: 1px 5px;
+    max-width: 168px;
+  }
+
+  .nc-binding-chance {
+    padding: 2px 8px;
+    gap: 4px;
   }
 
   .nc-binding-bottom {
