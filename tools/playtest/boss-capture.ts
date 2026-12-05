@@ -35,8 +35,8 @@ interface CaptureBossProfile {
 const CAPTURE_BOSS_PROFILES: Readonly<Record<CaptureBossId, CaptureBossProfile>> = {
   f3_abyss: {
     id: 'f3_abyss', targetFloor: 3, leadSpeciesId: 'corrode_abyss',
-    party: [{ speciesId: 'echo_eave' }, { speciesId: 'corrode_rust' }, { speciesId: 'seal_jade' }],
-    openerSpeciesId: 'corrode_rust', exploreLeadSpeciesId: 'echo_eave',
+    party: [{ speciesId: 'echo_eave' }, { speciesId: 'corrode_rust' }, { speciesId: 'seal_stele' }],
+    openerSpeciesId: 'echo_eave', exploreLeadSpeciesId: 'echo_eave',
     requirePhase3: false, requireSummon: true, expectedSummonSpeciesId: 'corrode_silt', requireElementShift: false, shotPrefix: 'boss-f3-abyss',
   },
   f3_kiln: {

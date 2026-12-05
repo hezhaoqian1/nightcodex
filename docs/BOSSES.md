@@ -27,7 +27,7 @@
 
 ### Headless 基准实测（`tools/balance/boss-bench.ts`）
 命令：`node --import ./tools/balance/ts-loader.mjs tools/balance/boss-bench.ts --runs=20 --boss=f3_abyss,f3_kiln,f3_fume,f5_warden_brazier`（支持 `--synergy` 同步检验浏览器默认 `relicSynergyMode: true`）
-（`seed=20001, runs=20, hash=74cc47a1` / `--synergy hash=7e37b658`；`blind` 采用真实 `[L]->[K]->[J]` 高费优先出招、`typical` 分别采用 3F `echo_eave` 与 5F `seal_edict` 常规队；多阶段首领终阶前锁定结契防止提前跳阶；首领阵亡后回合末残余护卫碎盾并挂易伤；100% 驱动真实 `src/sim/index.ts`，零复制战斗公式；已对齐 `main @ e34ae50`）
+（`seed=20001, runs=20, hash=1f932df9` / `--synergy hash=6646e97a`；`blind` 采用真实 `[L]->[K]->[J]` 高费优先出招、`typical` 分别采用 3F `echo_eave` 与 5F `seal_edict` 常规队；多阶段首领终阶前锁定结契防止提前跳阶；首领阵亡后回合末残余护卫碎盾并挂易伤；100% 驱动真实 `src/sim/index.ts`，零复制战斗公式；已对齐 `main @ 3594a74`）
 
 | Boss | Floor | Profile | WinRate | W/L/T | AvgTurns | AvgDmg | AvgFaint | P2% | P3% | Ult(T/I/U) | IntRate |
 | --- | ---: | --- | ---: | :---: | ---: | ---: | ---: | ---: | ---: | :---: | ---: |
