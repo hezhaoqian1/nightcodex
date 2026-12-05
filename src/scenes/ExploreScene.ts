@@ -5016,10 +5016,8 @@ export class ExploreScene extends Phaser.Scene {
         this.clearDeferredBattleTurnAction(true);
       } else {
         if (this.battleTurnCadenceRemainingSec > 0) {
-          this.battleTurnCadenceRemainingSec = Math.max(
-            0,
-            this.battleTurnCadenceRemainingSec - dtSec,
-          );
+          const nextRemainingSec = this.battleTurnCadenceRemainingSec - dtSec;
+          this.battleTurnCadenceRemainingSec = nextRemainingSec <= 1e-6 ? 0 : nextRemainingSec;
         }
         if (
           this.battleTurnCadenceRemainingSec <= 0 &&
@@ -7193,19 +7191,6 @@ export class ExploreScene extends Phaser.Scene {
     if (input !== null) {
       event.preventDefault?.();
       if (input.type === 'attempt_pact') {
-        if (
-          event.shiftKey === true &&
-          this.pactFailedWhisperMode === 'codex_retry' &&
-          !this.isPreview &&
-          this.runState?.phase === 'battle' &&
-          this.runState.battle !== null &&
-          !this.isAnyModalOrPendingChoiceOpen() &&
-          !this.isBattleEntranceInputLocked()
-        ) {
-          this.clearDeferredBattleTurnAction(true);
-          this.requestAttemptPact({ codexOnly: true });
-          return;
-        }
         this.dispatchOrDeferInteractiveBattleAction(
           event.shiftKey === true ? { kind: 'pact', codexOnly: true } : { kind: 'pact' },
         );

@@ -907,11 +907,85 @@ describe('R45 — Battle Turn Double-Tap & 1-Slot Paced Cadence Deferral Guard',
     }
   });
 
-  it('defers [Shift+P] codex-only pact with codexOnly=true, supports latest-wins overwrite with [P], and bypasses pactReplaceModal on flush', () => {
+  function prepareDeterministicTwoFailCodexPactBattle(scene: ExploreSceneR45Access): void {
+    for (let seed = 3; seed < 80; seed += 1) {
+      enterUnlockedBattle(scene, seed);
+      const b0 = scene.runState!.battle!;
+      const enemy0 = b0.enemies[0];
+      if (!enemy0) continue;
+      const sp0 = CONTENT_PACK.species.find((s) => s.id === enemy0.speciesId);
+      const isCommonUnconditional =
+        sp0 !== undefined && (sp0.bondCondition == null || sp0.bondCondition.kind === 'none');
+      if (!isCommonUnconditional) continue;
+
+      const candidate: RunState = {
+        ...scene.runState!,
+        battle: {
+          ...b0,
+          maxPactAttempts: 3,
+          pactAttempts: 0,
+          enemies: b0.enemies.map((e, idx) =>
+            idx === 0
+              ? { ...e, hp: 250, maxHp: 250, weakness: 0, hostility: 35 }
+              : { ...e, hp: 250, maxHp: 250 },
+          ),
+        },
+      };
+
+      const afterJ = step(candidate, { type: 'use_skill', skillIndex: 0, targetIndex: 0 }, CONTENT_PACK);
+      if (afterJ.phase !== 'battle' || afterJ.battle === null) continue;
+
+      const afterPact1 = step(
+        afterJ,
+        { type: 'attempt_pact', targetIndex: 0, replaceSlotIndex: -1 },
+        CONTENT_PACK,
+      );
+      const pactEv1 = afterPact1.lastEvents.find((ev) => ev.type === 'pact_resolved');
+      if (
+        afterPact1.phase !== 'battle' ||
+        afterPact1.battle === null ||
+        pactEv1 === undefined ||
+        pactEv1.type !== 'pact_resolved' ||
+        pactEv1.succeeded !== false ||
+        afterPact1.battle.pactAttempts !== 1
+      ) {
+        continue;
+      }
+
+      const afterPact2 = step(
+        afterPact1,
+        { type: 'attempt_pact', targetIndex: 0, replaceSlotIndex: -1 },
+        CONTENT_PACK,
+      );
+      const pactEv2 = afterPact2.lastEvents.find((ev) => ev.type === 'pact_resolved');
+      if (
+        afterPact2.phase !== 'battle' ||
+        afterPact2.battle === null ||
+        pactEv2 === undefined ||
+        pactEv2.type !== 'pact_resolved' ||
+        pactEv2.succeeded !== false ||
+        afterPact2.battle.pactAttempts !== 2
+      ) {
+        continue;
+      }
+
+      scene.runState = candidate;
+      scene.selectedTargetIndex = 0;
+      scene.hasManualTargetSelection = false;
+      scene.refreshViewModel();
+      expect(scene.runState.battle!.turn).toBe(1);
+      expect(scene.battleTurnCadenceRemainingSec).toBe(0);
+      expect(scene.deferredBattleTurnAction).toBeNull();
+      return;
+    }
+    throw new Error('Failed to find deterministic 2-miss full-party [Shift+P] battle');
+  }
+
+  it('defers [Shift+P] codex-only pact unconditionally (including during codex_retry), prevents rapid double-tap attempt burn, preserves failed-pact whisper, and supports latest-wins overwrite with [P]', () => {
     installGlobals();
     const scene = new ExploreScene() as unknown as ExploreSceneR45Access;
     try {
-      enterUnlockedBattle(scene, 3);
+      prepareDeterministicTwoFailCodexPactBattle(scene);
       // Full party (3/3) so plain [P] opens pactReplaceModal, while [Shift+P] dispatches replaceSlotIndex: -1 directly.
       const openSpy = vi.fn();
       let modalOpen = false;
@@ -928,21 +1002,9 @@ describe('R45 — Battle Turn Double-Tap & 1-Slot Paced Cadence Deferral Guard',
           modalOpen = false;
         },
       };
-      // Ensure target enemy is common / bond condition met so plain [P] would open modal
-      const b0 = scene.runState!.battle!;
-      scene.runState = {
-        ...scene.runState!,
-        battle: {
-          ...b0,
-          pactFactors: b0.pactFactors
-            ? { ...b0.pactFactors, conditionMet: true, chanceBp: 2500 }
-            : b0.pactFactors,
-        },
-      };
-      scene.refreshViewModel();
       const dispatchSpy = vi.spyOn(scene, 'dispatch');
 
-      // Turn 1: [J] arms cadence
+      // Turn 1: [J] resolves immediately (turn 1 -> 2) and arms 180ms cadence
       scene.onKeyDown(makeKey('KeyJ'));
       expect(scene.runState!.battle!.turn).toBe(2);
       expect(scene.battleTurnCadenceRemainingSec).toBeCloseTo(BATTLE_TURN_CADENCE_SEC, 4);
@@ -959,37 +1021,77 @@ describe('R45 — Battle Turn Double-Tap & 1-Slot Paced Cadence Deferral Guard',
       stepFrames(scene, 120, 20);
       expect(openSpy).not.toHaveBeenCalled();
       expect(scene.deferredBattleTurnAction).toBeNull();
-      const pactCall = dispatchSpy.mock.calls.find(
+      const pactCallsAfterFirst = dispatchSpy.mock.calls.filter(
         (call) => call[0] && (call[0] as Input).type === 'attempt_pact',
       );
-      expect(pactCall?.[0]).toMatchObject({
+      expect(pactCallsAfterFirst).toHaveLength(1);
+      expect(pactCallsAfterFirst[0]?.[0]).toMatchObject({
         type: 'attempt_pact',
         replaceSlotIndex: -1,
       });
 
-      // If still in battle (pact missed), verify Shift+P -> plain [P] overwrite opens pactReplaceModal & resets cadence
-      if (scene.runState!.phase === 'battle' && scene.runState!.battle !== null) {
-        const prevTurn = scene.runState!.battle.turn;
-        expect(scene.battleTurnCadenceRemainingSec).toBeCloseTo(BATTLE_TURN_CADENCE_SEC, 4);
-        // Failed [Shift+P] pact whisper (R47/R49-3) stays intact while follow-up [J] is deferred inside cadence
-        const failedWhisperBefore = scene.currentVm.latestEventLine;
-        const failedModeBefore = scene.pactFailedWhisperMode;
-        stepFrames(scene, 60, 20);
-        scene.onKeyDown(makeKey('KeyJ'));
-        expect(scene.runState!.battle.turn).toBe(prevTurn);
-        expect(scene.currentVm.latestEventLine).toBe(failedWhisperBefore);
-        expect(scene.pactFailedWhisperMode).toBe(failedModeBefore);
+      // Deterministic miss -> unconditionally enters codex_retry mode with Turn 3, pactAttempts === 1, and failed-pact whisper!
+      expect(scene.runState!.phase).toBe('battle');
+      expect(scene.runState!.battle).not.toBeNull();
+      expect(scene.runState!.battle!.turn).toBe(3);
+      expect(scene.runState!.battle!.pactAttempts).toBe(1);
+      expect(scene.battleTurnCadenceRemainingSec).toBeCloseTo(BATTLE_TURN_CADENCE_SEC, 4);
+      expect(scene.pactFailedWhisperMode).toBe('codex_retry');
+      const failedWhisperBefore = scene.currentVm.latestEventLine ?? '';
+      expect(failedWhisperBefore).toContain('结契未果');
+      expect(failedWhisperBefore).toContain('Shift+P');
 
-        // Overwrite with plain [P] (still inside cadence window) -> opens pactReplaceModal on flush
-        scene.onKeyDown(makeKey('KeyP', false, false));
-        expect(scene.deferredBattleTurnAction).toEqual({ kind: 'pact' });
-        stepFrames(scene, 120, 20);
-        if (scene.runState!.battle.pactAttempts < scene.runState!.battle.maxPactAttempts) {
-          expect(openSpy).toHaveBeenCalledTimes(1);
-          expect(scene.battleTurnCadenceRemainingSec).toBe(0);
-          expect(scene.deferredBattleTurnAction).toBeNull();
-        }
-      }
+      // (a) +50ms: accidental [J] during cadence is deferred and preserves failed-pact whisper
+      stepFrames(scene, 50, 25);
+      scene.onKeyDown(makeKey('KeyJ'));
+      expect(scene.runState!.battle!.turn).toBe(3);
+      expect(scene.runState!.battle!.pactAttempts).toBe(1);
+      expect(scene.pactFailedWhisperMode).toBe('codex_retry');
+      expect(scene.currentVm.latestEventLine).toBe(failedWhisperBefore);
+      expect(scene.deferredBattleTurnAction).toEqual({
+        kind: 'skill',
+        skillIndex: scene.currentVm.battle?.activeSkills?.[0]?.skillIndex ?? 0,
+      });
+
+      // (b) +50ms & +100ms: accidental double-tap/mash of [Shift+P] during codex_retry MUST NOT bypass cadence!
+      scene.onKeyDown(makeKey('KeyP', false, true));
+      expect(scene.runState!.battle!.turn).toBe(3);
+      expect(scene.runState!.battle!.pactAttempts).toBe(1);
+      expect(scene.pactFailedWhisperMode).toBe('codex_retry');
+      expect(scene.currentVm.latestEventLine).toBe(failedWhisperBefore);
+      expect(scene.deferredBattleTurnAction).toEqual({ kind: 'pact', codexOnly: true });
+
+      stepFrames(scene, 50, 25);
+      scene.onKeyDown(makeKey('KeyP', false, true));
+      expect(scene.runState!.battle!.turn).toBe(3);
+      expect(scene.runState!.battle!.pactAttempts).toBe(1);
+      expect(scene.pactFailedWhisperMode).toBe('codex_retry');
+      expect(scene.currentVm.latestEventLine).toBe(failedWhisperBefore);
+      expect(scene.deferredBattleTurnAction).toEqual({ kind: 'pact', codexOnly: true });
+      expect(openSpy).not.toHaveBeenCalled();
+
+      // +80ms remaining (180ms total): flushes strictly ONE [Shift+P] codex-only retry (pactAttempts 1 -> 2, turn 3 -> 4, 0 modals)
+      stepFrames(scene, 80, 20);
+      expect(openSpy).not.toHaveBeenCalled();
+      expect(scene.runState!.phase).toBe('battle');
+      expect(scene.runState!.battle!.turn).toBe(4);
+      expect(scene.runState!.battle!.pactAttempts).toBe(2);
+      expect(scene.deferredBattleTurnAction).toBeNull();
+      expect(scene.battleTurnCadenceRemainingSec).toBeCloseTo(BATTLE_TURN_CADENCE_SEC, 4);
+      expect(scene.pactFailedWhisperMode).toBe('codex_retry');
+
+      // (c) Inside the newly armed cadence window: [Shift+P] overwritten by plain [P] flushes plain [P] -> opens pactReplaceModal & resets cadence
+      stepFrames(scene, 60, 20);
+      scene.onKeyDown(makeKey('KeyP', false, true));
+      expect(scene.deferredBattleTurnAction).toEqual({ kind: 'pact', codexOnly: true });
+      scene.onKeyDown(makeKey('KeyP', false, false));
+      expect(scene.deferredBattleTurnAction).toEqual({ kind: 'pact' });
+      expect(openSpy).not.toHaveBeenCalled();
+
+      stepFrames(scene, 120, 20);
+      expect(openSpy).toHaveBeenCalledTimes(1);
+      expect(scene.battleTurnCadenceRemainingSec).toBe(0);
+      expect(scene.deferredBattleTurnAction).toBeNull();
     } finally {
       scene.dispose();
     }
