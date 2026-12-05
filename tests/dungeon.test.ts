@@ -3142,16 +3142,18 @@ describe('Audit 48e3f3f2 Defect #1 (Step 9 Vault spacing & doorway avoidance) & 
         previouslyChosenOccupiedRoomId: 1,
       },
       {
-        label: 'seed 981973 tight5 44x28 F5 profile (Room #4 free dist=2 vs Room #1 occupied dist=5)',
-        seed: 981973,
+        // Replaced seed 981973 whose Boss Hall corridor gash was sealed by Audit 58015cfb #1;
+        // seed 2385 exercises the identical tight5 44x28 F5 profile tier-swap (free dist=2 vs occupied dist>=3).
+        label: 'seed 2385 tight5 44x28 F5 profile (Room #2 free dist=2 vs Room #3 occupied dist>=3)',
+        seed: 2385,
         opts: {
           targetRooms: 5,
           floorIndex: 5,
           useFloorProfile: true,
           includeSanctuary: true,
         },
-        expectedRoomId: 4,
-        previouslyChosenOccupiedRoomId: 1,
+        expectedRoomId: 2,
+        previouslyChosenOccupiedRoomId: 3,
       },
     ] as const;
 
@@ -3209,8 +3211,10 @@ describe('Audit 48e3f3f2 Defect #1 (Step 9 Vault spacing & doorway avoidance) & 
         requireBossHall: false,
       },
       {
-        label: 'seed 261344 compact 18x14 F3 profile (previously doorway (12,5))',
-        seed: 261344,
+        // Replaced seed 261344 whose Boss Hall wild spawn was fixed by Audit 58015cfb #5;
+        // seed 116 exercises the identical compact 18x14 F3 doorway-threshold fallback.
+        label: 'seed 116 compact 18x14 F3 profile (previously doorway (2,5))',
+        seed: 116,
         opts: {
           width: 18,
           height: 14,

@@ -5,6 +5,11 @@
 
 import { computeVisible, updateFloorVisibility } from './fov';
 import { isWalkable, tileAt } from './generator';
+import {
+  BASE_BOSS_AGGRO_RADIUS,
+  BASE_NORMAL_AGGRO_RADIUS,
+  getFloorStructuralProfile,
+} from './themes';
 import type {
   AdvanceEncountersResult,
   AlertEncountersOptions,
@@ -1321,33 +1326,87 @@ export function advanceEncounters(floor: DungeonFloor): AdvanceEncountersResult 
   }
 
   const floorVisible = Array.isArray(floor.visible) ? floor.visible : null;
+  const playerIdx = floor.playerPos.y * floor.width + floor.playerPos.x;
+  const safeVisionRadius =
+    typeof floor.visionRadius === 'number' &&
+    Number.isFinite(floor.visionRadius) &&
+    floor.visionRadius >= 0
+      ? Math.floor(floor.visionRadius)
+      : 0;
+  const floorProfile =
+    typeof floor.floorIndex === 'number' && Number.isFinite(floor.floorIndex)
+      ? getFloorStructuralProfile(floor.floorIndex)
+      : null;
+  const echoRadiusDelta =
+    floorProfile !== null &&
+    floorProfile.aggroRadiusDelta > 0 &&
+    safeVisionRadius >= floorProfile.baseVisionRadius
+      ? floorProfile.aggroRadiusDelta
+      : 0;
+  const echoLosRadius =
+    echoRadiusDelta > 0 ? safeVisionRadius + echoRadiusDelta : safeVisionRadius;
   let playerLos: readonly boolean[] | null = null;
+  let echoPlayerLos: readonly boolean[] | null = null;
   let fullLos: readonly boolean[] | null = null;
 
   const canIdleEncounterSpotPlayer = (
     enc: EncounterNode,
     dist: number,
   ): boolean => {
-    const encIdx = enc.pos.y * floor.width + enc.pos.x;
-    const isVisible = floorVisible !== null && floorVisible[encIdx] === true;
     if (
-      !isVisible ||
+      floorVisible === null ||
       typeof enc.aggroRadius !== 'number' ||
       Number.isNaN(enc.aggroRadius) ||
       dist > enc.aggroRadius
     ) {
       return false;
     }
-    if (playerLos === null) {
-      playerLos = computeVisible(
-        floor.width,
-        floor.height,
-        floor.tiles,
-        floor.playerPos,
-        floor.visionRadius,
-      );
+    const encIdx = enc.pos.y * floor.width + enc.pos.x;
+    if (floorVisible[encIdx] === true) {
+      if (playerLos === null) {
+        playerLos = computeVisible(
+          floor.width,
+          floor.height,
+          floor.tiles,
+          floor.playerPos,
+          floor.visionRadius,
+        );
+      }
+      if (playerLos[encIdx] === true) {
+        return true;
+      }
     }
-    return playerLos[encIdx] === true;
+    const baseTierAggro =
+      enc.tier === 'boss' ? BASE_BOSS_AGGRO_RADIUS : BASE_NORMAL_AGGRO_RADIUS;
+    if (
+      echoRadiusDelta > 0 &&
+      enc.aggroRadius > safeVisionRadius &&
+      enc.aggroRadius > baseTierAggro &&
+      floorVisible[playerIdx] === true
+    ) {
+      if (playerLos === null) {
+        playerLos = computeVisible(
+          floor.width,
+          floor.height,
+          floor.tiles,
+          floor.playerPos,
+          floor.visionRadius,
+        );
+      }
+      if (playerLos[encIdx] !== true) {
+        if (echoPlayerLos === null) {
+          echoPlayerLos = computeVisible(
+            floor.width,
+            floor.height,
+            floor.tiles,
+            floor.playerPos,
+            echoLosRadius,
+          );
+        }
+        return echoPlayerLos[encIdx] === true;
+      }
+    }
+    return false;
   };
 
   // Pass 1: Pre-movement immediate-engagement scan so combat-trigger turns

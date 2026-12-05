@@ -2048,7 +2048,7 @@ export function resolveBossBattleTacticalHint(
           livingAddsCount >= 2
             ? chosenDef?.target === 'enemy_all'
               ? `群攻压低剩余 ${livingAddsCount} 名护卫以触发清场打断！`
-              : `先集火护卫「${addName}」（清完剩余 ${livingAddsCount} 名护卫后打断蓄力）！`
+              : `先行击破护卫「${addName}」（清完剩余 ${livingAddsCount} 名护卫后打断蓄力）！`
             : `清除护卫「${addName}」打断蓄力！`;
         if (!targetingAdd && !autoHitsAdd) {
           return {
@@ -2387,7 +2387,7 @@ export function resolveBossBattleTacticalHint(
               : `镇守「${bossName}」尚余 ${bossShield} 盾：先按 [Tab] 切回镇守，再按 [${activeCastable.keyHint}] 施放「${activeCastable.skillName}」剥盾裂甲，击碎护盾后解锁 [P] 结契！`
             : unmetNonShieldGuidance !== null
               ? `镇守「${bossName}」尚余 ${bossShield} 盾：先按 [Tab] 切回镇守，再按 [${activeCastable.keyHint}] 施放「${activeCastable.skillName}」剥盾；若欲结契，请${unmetNonShieldGuidance}！`
-              : `镇守「${bossName}」尚余 ${bossShield} 盾：先按 [Tab] 切回镇守，再按 [${activeCastable.keyHint}] 施放「${activeCastable.skillName}」剥盾裂甲，击碎护盾后再推进结契或集火击溃！`,
+              : `镇守「${bossName}」尚余 ${bossShield} 盾：先按 [Tab] 切回镇守，再按 [${activeCastable.keyHint}] 施放「${activeCastable.skillName}」剥盾裂甲，击碎护盾后再推进结契或集中攻破！`,
           highlightAction: null,
         };
       }
@@ -2402,7 +2402,7 @@ export function resolveBossBattleTacticalHint(
             ? `镇守「${bossName}」尚余 ${bossShield} 盾：先按 [${activeCastable.keyHint}] 施放「${activeCastable.skillName}」剥盾；若欲结契，请${unmetNonShieldGuidance}！`
             : metRealNonShieldBond
               ? `镇守「${bossName}」尚余 ${bossShield} 盾：结契条件已达成，可直接按 [P] 尝试结契，或按 [${activeCastable.keyHint}] 施放「${activeCastable.skillName}」剥盾！`
-              : `镇守「${bossName}」尚余 ${bossShield} 盾：先按 [${activeCastable.keyHint}] 施放「${activeCastable.skillName}」剥盾裂甲，击碎护盾后再推进结契或集火击溃！`,
+              : `镇守「${bossName}」尚余 ${bossShield} 盾：先按 [${activeCastable.keyHint}] 施放「${activeCastable.skillName}」剥盾裂甲，击碎护盾后再推进结契或集中攻破！`,
         highlightAction: keyHintToHighlightAction(activeCastable.keyHint),
       };
     }
@@ -2420,7 +2420,7 @@ export function resolveBossBattleTacticalHint(
             ? `镇守「${bossName}」尚余 ${bossShield} 盾：可按 [${benchStrip.slotNumber}] 切出「${benchStrip.name}」施放「${benchStrip.skillName}」破盾；若欲结契，请${unmetNonShieldGuidance}！`
             : metRealNonShieldBond
               ? `镇守「${bossName}」尚余 ${bossShield} 盾：结契条件已达成，可直接按 [P] 尝试结契，或按 [${benchStrip.slotNumber}] 切出「${benchStrip.name}」施放「${benchStrip.skillName}」破盾！`
-              : `镇守「${bossName}」尚余 ${bossShield} 盾：可按 [${benchStrip.slotNumber}] 切出「${benchStrip.name}」施放「${benchStrip.skillName}」破盾，击碎护盾后再推进结契或集火击溃！`,
+              : `镇守「${bossName}」尚余 ${bossShield} 盾：可按 [${benchStrip.slotNumber}] 切出「${benchStrip.name}」施放「${benchStrip.skillName}」破盾，击碎护盾后再推进结契或集中攻破！`,
         highlightAction: null,
       };
     }
@@ -2747,7 +2747,7 @@ export function resolveExploreOnboardingHint(
               : undefined) ?? '前置状态';
           text = `「${activeGated.skillName}」需先叠足「${statusLabel}」：先出招铺层后再施放挂弱，或借破盾遗物叠高虚弱（每层 +8% 结契率）后按 [P] 结契！`;
         } else if (activeGated.gate === 'hp_pct') {
-          text = `当前气血不足以发动「${activeGated.skillName}」：先稳住血线或借破盾遗物叠高虚弱（每层 +8% 结契率），再按 [P] 结契！`;
+          text = `当前气血不足以发动「${activeGated.skillName}」：先稳住气血或借破盾遗物叠高虚弱（每层 +8% 结契率），再按 [P] 结契！`;
         } else {
           text = `敌兽尚无虚弱：先创造条件施放「${activeGated.skillName}」或借破盾遗物叠高虚弱（每层 +8% 结契率），再按 [P] 结契！`;
         }
@@ -2972,18 +2972,22 @@ function resolveRarityRank(rarity: Rarity | undefined): number {
  * Never recommends a living active combatant.
  */
 export function resolveRecommendedPactReplaceSlot(
-  members: readonly PactReplaceSlotCandidate[],
+  members: readonly (PactReplaceSlotCandidate | null | undefined)[],
   activeIndex: number,
   rarityBySpecies?: ReadonlyMap<string, Rarity>,
 ): number {
-  const firstFaintedIdx = members.findIndex((member) => member != null && member.hp <= 0);
+  if (!Array.isArray(members)) {
+    return -1;
+  }
+  const firstFaintedIdx = members.findIndex((member) => member != null && !(member.hp > 0));
   if (firstFaintedIdx !== -1) {
     return firstFaintedIdx;
   }
 
   let weakestBenchIdx = -1;
   let weakestRank = Number.MAX_SAFE_INTEGER;
-  let weakestHpRatioBp = Number.MAX_SAFE_INTEGER;
+  let weakestHp = 0;
+  let weakestMaxHp = 1;
 
   for (let idx = 0; idx < members.length; idx += 1) {
     if (idx === activeIndex) {
@@ -2994,19 +2998,32 @@ export function resolveRecommendedPactReplaceSlot(
       continue;
     }
     const rank = resolveRarityRank(rarityBySpecies?.get(member.speciesId));
-    const safeMaxHp = Math.max(1, Math.floor(member.maxHp));
-    const safeHp = Math.max(0, Math.floor(member.hp));
-    const hpRatioBp = Math.floor((safeHp * 10000) / safeMaxHp);
+    const safeMaxHp = Number.isFinite(member.maxHp) ? Math.max(1, Math.floor(member.maxHp)) : 1;
+    const safeHp = Number.isFinite(member.hp)
+      ? Math.max(0, Math.floor(member.hp))
+      : member.hp === Number.POSITIVE_INFINITY
+        ? safeMaxHp
+        : 0;
 
-    const isLowerPriority =
-      weakestBenchIdx === -1 ||
-      rank < weakestRank ||
-      (rank === weakestRank && hpRatioBp < weakestHpRatioBp) ||
-      (rank === weakestRank && hpRatioBp === weakestHpRatioBp && idx > weakestBenchIdx);
+    let isLowerPriority = false;
+    if (weakestBenchIdx === -1) {
+      isLowerPriority = true;
+    } else if (rank !== weakestRank) {
+      isLowerPriority = rank < weakestRank;
+    } else {
+      const curRatioCross = BigInt(safeHp) * BigInt(weakestMaxHp);
+      const bestRatioCross = BigInt(weakestHp) * BigInt(safeMaxHp);
+      if (curRatioCross !== bestRatioCross) {
+        isLowerPriority = curRatioCross < bestRatioCross;
+      } else {
+        isLowerPriority = idx > weakestBenchIdx;
+      }
+    }
     if (isLowerPriority) {
       weakestBenchIdx = idx;
       weakestRank = rank;
-      weakestHpRatioBp = hpRatioBp;
+      weakestHp = safeHp;
+      weakestMaxHp = safeMaxHp;
     }
   }
 
