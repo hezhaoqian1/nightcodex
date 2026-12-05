@@ -10154,22 +10154,37 @@ export class ExploreScene extends Phaser.Scene {
             const bossUltPhaseFromEv =
               matchingBossUltEv !== undefined
                 ? (matchingBossUltEv.phase ??
-                  (matchingBossUltEv.element === 'fire' || matchingBossUltEv.element === 'earth'
-                    ? 2
-                    : 1))
+                  (matchingBossUltEv.ultimateId === 'abyss_fume_cataclysm'
+                    ? matchingBossUltEv.element === 'wood'
+                      ? 3
+                      : matchingBossUltEv.element === 'water'
+                        ? 2
+                        : 1
+                    : matchingBossUltEv.ultimateId === 'brazier_cataclysm'
+                      ? matchingBossUltEv.element === 'earth'
+                        ? 3
+                        : matchingBossUltEv.element === 'fire'
+                          ? 2
+                          : 1
+                      : matchingBossUltEv.element === 'fire' || matchingBossUltEv.element === 'earth'
+                        ? 2
+                        : 1))
                 : 1;
             const knownNonPierceBossUlt =
               matchingBossUltEv !== undefined &&
               (matchingBossUltEv.ultimateId === 'abyss_deluge' ||
                 matchingBossUltEv.ultimateId === 'fume_blight' ||
-                (matchingBossUltEv.ultimateId === 'brazier_cataclysm' && bossUltPhaseFromEv < 2));
+                (matchingBossUltEv.ultimateId === 'brazier_cataclysm' && bossUltPhaseFromEv < 2) ||
+                (matchingBossUltEv.ultimateId === 'abyss_fume_cataclysm' && bossUltPhaseFromEv < 3));
             const isBossUltPierce =
               isBossUltChildAudio &&
               (prevBattleView?.bossStage?.charge?.pierceShield === true ||
                 (matchingBossUltEv !== undefined &&
                   (matchingBossUltEv.ultimateId === 'kiln_inferno' ||
                     (matchingBossUltEv.ultimateId === 'brazier_cataclysm' &&
-                      bossUltPhaseFromEv >= 2))) ||
+                      bossUltPhaseFromEv >= 2) ||
+                    (matchingBossUltEv.ultimateId === 'abyss_fume_cataclysm' &&
+                      bossUltPhaseFromEv >= 3))) ||
                 (!knownNonPierceBossUlt && targetHadShield && rawBlockedByShield === 0));
             const piercesActiveShield =
               (battleEv.kind === 'hit' || battleEv.kind === 'crit') &&
@@ -10459,13 +10474,15 @@ export class ExploreScene extends Phaser.Scene {
                   ? bossDefeatedEv.archetypeId
                   : undefined) ??
                 prevBattleView?.bossStage?.archetypeId ??
-                (ev.ultimateId === 'brazier_cataclysm'
-                  ? 'f5_warden_brazier'
-                  : ev.ultimateId === 'fume_blight'
-                    ? 'f3_fume'
-                    : ev.ultimateId === 'kiln_inferno'
-                      ? 'f3_kiln'
-                      : 'f3_abyss');
+                (ev.ultimateId === 'abyss_fume_cataclysm'
+                  ? 'f5_abyss_fume'
+                  : ev.ultimateId === 'brazier_cataclysm'
+                    ? 'f5_warden_brazier'
+                    : ev.ultimateId === 'fume_blight'
+                      ? 'f3_fume'
+                      : ev.ultimateId === 'kiln_inferno'
+                        ? 'f3_kiln'
+                        : 'f3_abyss');
               const phase =
                 ev.phase ??
                 precedingPhase?.toPhase ??
@@ -10535,13 +10552,15 @@ export class ExploreScene extends Phaser.Scene {
                   ? firstPhaseChangedEv.archetypeId
                   : undefined) ??
                 prevBattleView?.bossStage?.archetypeId ??
-                (ev.ultimateId === 'brazier_cataclysm'
-                  ? 'f5_warden_brazier'
-                  : ev.ultimateId === 'fume_blight'
-                    ? 'f3_fume'
-                    : ev.ultimateId === 'kiln_inferno'
-                      ? 'f3_kiln'
-                      : 'f3_abyss');
+                (ev.ultimateId === 'abyss_fume_cataclysm'
+                  ? 'f5_abyss_fume'
+                  : ev.ultimateId === 'brazier_cataclysm'
+                    ? 'f5_warden_brazier'
+                    : ev.ultimateId === 'fume_blight'
+                      ? 'f3_fume'
+                      : ev.ultimateId === 'kiln_inferno'
+                        ? 'f3_kiln'
+                        : 'f3_abyss');
               const phase =
                 ev.phase ??
                 (precedingPhaseEv !== undefined
@@ -10550,21 +10569,29 @@ export class ExploreScene extends Phaser.Scene {
                     ? firstPhaseChangedEv.fromPhase
                     : (state.battle?.bossState?.phase ??
                       prevBattleView?.bossStage?.phase ??
-                      (ev.ultimateId === 'brazier_cataclysm'
-                        ? ev.element === 'earth'
+                      (ev.ultimateId === 'abyss_fume_cataclysm'
+                        ? ev.element === 'wood'
                           ? 3
-                          : ev.element === 'fire'
+                          : ev.element === 'water'
                             ? 2
                             : 1
-                        : 1)));
+                        : ev.ultimateId === 'brazier_cataclysm'
+                          ? ev.element === 'earth'
+                            ? 3
+                            : ev.element === 'fire'
+                              ? 2
+                              : 1
+                          : 1)));
               const ultTargetRow =
                 ev.targetRow ??
                 (phaseChangedBeforeUlt &&
-                precedingPhaseEv.toPhase === 2 &&
-                archId === 'f3_fume'
+                precedingPhaseEv.toPhase >= 2 &&
+                (archId === 'f3_fume' || archId === 'f5_abyss_fume')
                   ? ('all' as const)
                   : (prevBattleView?.bossStage?.charge?.targetRow ??
-                    (archId === 'f3_fume' && phase === 1 ? ('back' as const) : ('all' as const))));
+                    ((archId === 'f3_fume' || archId === 'f5_abyss_fume') && phase === 1
+                      ? ('back' as const)
+                      : ('all' as const))));
               const meta = getBossPresentationMeta(archId, phase, ev.ultimateId, ev.element);
               const rawUltDelayMs = this.scratchBossUltDelayByUid.get(ev.bossUid) ?? 0;
               const ultVisualDelayMs = this.reducedMotion ? 0 : Math.max(0, Math.min(800, Math.round(rawUltDelayMs)));

@@ -93,11 +93,33 @@
 
 ---
 
-## 6. 首领路线图（3F 三尊 + 5F-A 三阶段核心引擎闭环）
+## 6. 已上线首领：5F-B「双瘴渊主 · 瘴蚀兽 (`f5_abyss_fume`)」
+
+- **遭遇 ID / 主将**：`enc_f5_elite_abyss_fume` / `enc_f5_boss_abyss_fume`（`minFloor: 5`）· 主将 `corrode_fume`（火行 · 蚀族 · 初始 `惧水`，零属性篡改）+ 后排护卫 `corrode_abyss`（水行 · 蚀族）。第 3 层 `corrode_fume` 仍严格归属 `f3_fume`（2 阶段），第 4 层普通遭遇绝不挂载 `bossState`。
+- **核心机制差异化（第二尊 3 阶段终局首领 · 双阈血锁 `65% / 30%` · 火→水→木三阶双瘴轮变 · 先狙后排后转终阶穿盾）**：
+  - **一阶段（100%–65% HP ·「赤瘴狙渊」· 火行 `惧水`）**：第 1 回合末起每 3 回合开启 2 回合**后排狙击**蓄力「双瘴狙渊」（`abyss_fume_cataclysm`、`targetRow: 'back'`、`basePower: 260`、`pierceShield: false`、凝盾上限 `48`、附 `+2` 腐蚀与 `+2` 易伤）。任一打断：`清除护卫` / `水行命中` / `施加封能`，反噬 `800 bp` 自伤 + `+2` 虚弱 + `+2` 易伤；若护卫已清零，HUD 蓄力条与战报自动隐去不可触发的「清除护卫」文案。
+  - **二阶段转折（65% HP 阈血锁 ·「浊潮返噬」· 火→水 `惧土`）**：单次爆发钳位 65% 阈血绝不跳阶；净除负面状态（含 `STATUS_ECHO` 回声，保留虚弱与同拍打断易伤）、刷新护盾至 `42`、`SPD +2`、硬化甲壳 **`DEF +18`**、实时转相 `fire → water` 并切换二阶水行蚀渊技能组 **`phaseSkillIds: ['corrode_spout', 'corrode_undertide', 'corrode_miasma']`**，同时在后排召唤 **`5400 bp` 缩放的「苔蚀兽 (`corrode_moss`)」**（满编 3 敌时改全体 `+10` 盾）；未结算蓄力无缝升格为二阶**全阵**水伤「冥渊覆潮」（`targetRow: 'all'`、`basePower: 300`、`pierceShield: false`、凝盾上限 `40`、每 2 回合蓄力、附 `+2` 腐蚀与 `+1` 虚弱，任一打断：`土行命中` / `击破护盾` / `施加封能`，反噬 `800 bp` + `+2` 虚弱 + `+2` 易伤）。
+  - **三阶段终章（30% HP 阈血锁 ·「终夜归瘴」· 水→木 `惧金`）**：二阶爆发严格钳位 30% 阈血绝不直杀跳阶；净除负面状态（含 `STATUS_ECHO`）、刷新护盾至 `44`、`SPD +2`、终阶硬化 **`DEF +34`**（累计 `DEF +52`，彻底封堵 0/2 遗物穿盾与莽打偷杀）、实时转相 `water → wood` 并切换三阶木行毒瘴技能组 **`phaseSkillIds: ['corrode_briar', 'corrode_gall', 'corrode_bloom']`**（三阶不再召唤增援）；蓄力周期保持每 2 回合，升格为三阶**穿盾**全阵木伤「破晓毒渊」（`targetRow: 'all'`、`basePower: 380`、**`pierceShield: true`**、凝盾上限 **`88`**、附 `+3` 腐蚀与 `+2` 易伤，任一打断：`金行命中` / `施弱至≥2` / `施加封能`，反噬 **`400 bp`** + `+2` 虚弱 + `+2` 易伤）。
+  - **三阶段结契锁、全链路演出与反篡改**：一/二阶全程锁定结契（HUD 与战术教练显式提示 `1/3 阶` / `2/3 阶` 须压入终阶），仅第三阶段解锁结契并还原 `corrode_fume` 规范火行原型；`src/render/bossStage.ts`、`src/ui/liveAdapter.ts`、`src/scenes/ExploreScene.ts` 完整覆盖三阶独立绝技名（`双瘴狙渊` / `冥渊覆潮` / `破晓毒渊`）、火→水 & 水→木转相仪式、P1→P2/P2→P3 `switchForecast` `phaseSkillIds` 与蓄力升格预测、以及第 5 层终局胜利横幅 `终夜伏诛 · 破晓归亭`；`src/save/storage.ts` 同步登记三阶白名单、双阈血/元素/技能组与事件交叉不变量。
+- **Headless 基准实测（`tools/balance/boss-bench.ts --runs=20 --boss=f5_abyss_fume`）**：
+  - 默认 `seed=20001, runs=20, hash=fdefbde7` / `--synergy hash=c7c0d5c2`（`counter` 队为水/土/金三阶轮切队 `echo_tide + echo_chime + corrode_mercury`）：
+
+| Boss | Floor | Profile | WinRate | W/L/T | AvgTurns | AvgDmg | AvgFaint | P2% | P3% | Ult(T/I/U) | IntRate |
+| --- | ---: | --- | ---: | :---: | ---: | ---: | ---: | ---: | ---: | :---: | ---: |
+| `f5_abyss_fume` | F5 | `blind`（默认三初始 `[L->K->J]`） | 0.0% | 0/20/0 | 6.0 | 294.0 | 3.00 | 100.0% | 0.0% | 40/20/20 | 50.0% |
+| `f5_abyss_fume` | F5 | `typical`（5F 常规三遗物队） | 0.0% | 0/20/0 | 10.0 | 342.0 | 3.00 | 100.0% | 100.0% | 80/80/0 | 100.0% |
+| `f5_abyss_fume` | F5 | `counter`（水/土/金三阶轮切对策队） | **100.0%** | **20/0/0** | **15.0** | **243.0** | **0.00** | **100.0%** | **100.0%** | **140/140/0** | **100.0%** |
+
+- **采集管线校验（`boss-capture.ts --boss=f5_abyss_fume --dry-run`）**：
+  - `seed=1`（`echo_well + echo_chime + corrode_mercury`），8 回合全胜并覆盖全部 3 阶段里程碑（`sawCharge / sawInterrupt / sawPhase2 / sawPhase3 / sawSummon(corrode_moss) / sawElementShift / sawDefeat` 全通过，`saveRunState` / `loadRunSave` 通过），实机截图由集成阶段在 `16792` 端口统一落盘。
+
+---
+
+## 7. 首领路线图（3F 三尊 + 5F 双终局 5/5 全完备）
 | 序号 | 首领 ID | 层数 / 主将 | 核心机制差异化 | 状态 |
 |---|---|---|---|---|
 | 1 | `f3_abyss` | 3F-1 渊蚀守坛 · 渊蚀兽 | 一阶破盾、二阶破盾/土克/封能三路打断（46/30 盾、二阶 84 护盾 +16 防、2000 bp 反噬）+ 半血召唤淤蚀兽双线腐蚀压迫 | **已合入 `main` + 硬墙校准** |
 | 2 | `f3_kiln` | 3F-2 古窑残主 · 窑烬兽 | **半血土→火动态五行转相** + 穿盾 2 回合蓄力「窑烬焚坛」（木→水克制/动作级虚弱/封能打断） | **已合入 `main` + 深度校准** |
 | 3 | `f3_fume` | 3F-3 赤瘴荆坛 · 瘴蚀兽 | **后排狙击 (`targetRow: 'back'`) + 护卫清场 (`clear_adds`)** + 半血唤苔蚀兽升格全阵「焦瘴覆阵」 | **已合入 `main` + 深度校准** |
-| 4 | `f5_warden_brazier` | 5F-A 镇渊古炉 · 炉烬兽 | **三阶段（65%/30%）金→火→土动态熔变** + 二阶唤烛烬兽 & 穿盾焚阵 + 三阶专属结契 | **Sim / Save / Bench / E2E 已完备** |
-| 5 | `f5_abyss_fume` | 5F-B 终夜三阶段镇守 | 三阶段双线终局协同 + 破晓归亭终章礼成 | 待开工 |
+| 4 | `f5_warden_brazier` | 5F-A 镇渊古炉 · 炉烬兽 | **三阶段（65%/30%）金→火→土动态熔变** + 二阶唤烛烬兽 & 穿盾焚阵 + 三阶专属结契 | **Sim / Stage / Capture / E2E 全完备** |
+| 5 | `f5_abyss_fume` | 5F-B 双瘴渊主 · 瘴蚀兽 | **三阶段（65%/30%）火→水→木双瘴轮变** + 一阶后排狙击、二阶唤苔蚀兽切水、三阶穿盾木瘴 + 破晓归亭终章礼成 | **Sim / Stage / Capture / E2E 全完备** |

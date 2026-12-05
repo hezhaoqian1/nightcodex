@@ -1,7 +1,7 @@
 /**
  * Procedural Canvas2D Boss Stage Presentation for Nightcodex (夜谱).
  * Floor 3 bosses: `f3_abyss` (渊蚀守坛 · 渊蚀兽), `f3_kiln` (古窑残主 · 窑烬兽), & `f3_fume` (赤瘴荆坛 · 瘴蚀兽).
- * Floor 5 climax 3-phase boss: `f5_warden_brazier` (镇渊古炉 · 炉烬兽).
+ * Floor 5 climax 3-phase bosses: `f5_warden_brazier` (镇渊古炉 · 炉烬兽) & `f5_abyss_fume` (双瘴渊主 · 瘴蚀兽).
  * `docs/ART.md` compliant: locked PALETTE tokens (zero `#000000`/`#FFFFFF`),
  * fonts >= 12px, zero animated `withAlpha()`, bounded `measureText` cache (`<= 128`),
  * `reducedMotion` & `reducedStimulus` safe, responsive at `1280×720` & `1024×640`.
@@ -13,8 +13,8 @@ import { drawClanEmblem, drawElementEmblem } from './emblems';
 import { ELEMENT_COLORS, ELEMENT_LABELS, PALETTE, withAlpha, type ClanId, type ElementId } from './palette';
 
 export type { BossArchetypeId, BossInterruptKind };
-export type BossStageArchetypeId = BossArchetypeId | 'f5_warden_brazier';
-export type BossStageUltimateId = 'abyss_deluge' | 'kiln_inferno' | 'fume_blight' | 'brazier_cataclysm' | (string & {});
+export type BossStageArchetypeId = BossArchetypeId | 'f5_warden_brazier' | 'f5_abyss_fume';
+export type BossStageUltimateId = 'abyss_deluge' | 'kiln_inferno' | 'fume_blight' | 'brazier_cataclysm' | 'abyss_fume_cataclysm' | (string & {});
 
 // --- 1. Presentation Contracts ---
 
@@ -152,6 +152,21 @@ export const BOSS_PRESENTATION_CATALOG = {
     } as Readonly<Partial<Record<1 | 2 | 3, Readonly<Record<string, string>>>>>,
     phaseDefaultUltimates: { 1: '熔铜镇压', 2: '焚渊赤炉', 3: '破晓熔灾' } as Readonly<Partial<Record<1 | 2 | 3, string>>>,
     defaultUltimate: '熔铜镇压',
+  },
+  f5_abyss_fume: {
+    archetypeId: 'f5_abyss_fume' as BossStageArchetypeId, floor: 5 as const, bossName: '瘴蚀兽', bossTitle: '双瘴渊主 · 瘴蚀兽',
+    warningSummary: '火→水→木三阶双瘴 · 先狙后排，终阶穿盾切金打断',
+    entranceSubtitleTag: '第 5 层 · 双瘴渊主', defeatTitle: '终夜伏诛 · 破晓归亭',
+    maxPhases: 3 as const, phaseThresholdsBp: [6500, 3000] as readonly number[],
+    phaseTitles: { 1: '赤瘴狙渊', 2: '浊潮返噬', 3: '终夜归瘴' } as Readonly<Record<1 | 2, string> & Partial<Record<3, string>>>,
+    ultimates: { abyss_fume_cataclysm: '双瘴狙渊' } as Readonly<Record<string, string>>,
+    phaseUltimates: {
+      1: { abyss_fume_cataclysm: '双瘴狙渊' },
+      2: { abyss_fume_cataclysm: '冥渊覆潮' },
+      3: { abyss_fume_cataclysm: '破晓毒渊' },
+    } as Readonly<Partial<Record<1 | 2 | 3, Readonly<Record<string, string>>>>>,
+    phaseDefaultUltimates: { 1: '双瘴狙渊', 2: '冥渊覆潮', 3: '破晓毒渊' } as Readonly<Partial<Record<1 | 2 | 3, string>>>,
+    defaultUltimate: '双瘴狙渊',
   },
 } as const satisfies Readonly<Record<string, BossPresentationCatalogEntry>>;
 
@@ -831,7 +846,12 @@ export class BossStageDirector {
     this.unleash.sub = hits > 0 ? `「${name}」· 命中 ${hits} 兽` : `「${name}」`;
     this.unleash.shakeSeed = seed;
     this.unleash.targetRow =
-      p.targetRow ?? (p.archetypeId === 'f3_fume' && p.ultimateId === 'fume_blight' && hits === 1 ? 'back' : 'all');
+      p.targetRow ??
+      (((p.archetypeId === 'f3_fume' && p.ultimateId === 'fume_blight') ||
+        (p.archetypeId === 'f5_abyss_fume' && p.ultimateId === 'abyss_fume_cataclysm')) &&
+      hits === 1
+        ? 'back'
+        : 'all');
     if (this.reducedMotion || this.reducedStimulus || p.suppressFlash === true) {
       this.unleash.suppressFlash = true;
       this.unleash.flashPending = false;
@@ -866,7 +886,7 @@ export class BossStageDirector {
     if (this.isStaleBanner(this.elemShift)) this.elemShift.active = false;
     if (this.isStaleBanner(this.summon)) this.summon.active = false;
     const outcome: 'slain' | 'pacted' = p.outcome === 'pacted' ? 'pacted' : 'slain'; const name = trimStr(p.bossName);
-    const isClimax = p.isFinalBoss ?? (p.maxPhases === 3 || p.archetypeId === 'f5_warden_brazier');
+    const isClimax = p.isFinalBoss ?? (p.maxPhases === 3 || p.archetypeId === 'f5_warden_brazier' || p.archetypeId === 'f5_abyss_fume');
     this.defeat.active = true; this.defeat.ageMs = 0; this.defeat.durMs = DEFEAT_MS; this.defeat.gen = this.stepGen; this.defeat.outcome = outcome;
     this.defeat.head = isClimax ? (outcome === 'pacted' ? '终夜归契 · 破晓归亭' : '终夜伏诛 · 破晓归亭') : (outcome === 'pacted' ? '镇守归契 · 古庭解封' : '镇守伏诛 · 古庭解封');
     this.defeat.name = name; this.defeat.reward = trimStr(p.rewardSummary);
