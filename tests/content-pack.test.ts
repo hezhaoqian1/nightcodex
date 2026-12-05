@@ -3125,8 +3125,10 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     expect(parityDoc, 'docs/PARITY.md must not retain stale 8965cca9c2c9bfb5 Part 1 hash').not.toContain('8965cca9c2c9bfb5');
     expect(parityDoc, 'docs/PARITY.md must not retain stale 537/537 Part 1 frame count').not.toContain('537/537');
     expect(parityDoc, 'docs/PARITY.md must not retain stale 861bbc7a08dde844 Part 1 hash').not.toContain('861bbc7a08dde844');
-    expect(parityDoc, 'docs/PARITY.md must cite current 495/495 Part 1 frame count').toContain('495/495');
-    expect(parityDoc, 'docs/PARITY.md must cite current d6fdbcff06bd3186 Part 1 hash').toContain('d6fdbcff06bd3186');
+    expect(parityDoc, 'docs/PARITY.md must not retain stale 495/495 Part 1 frame count').not.toContain('495/495');
+    expect(parityDoc, 'docs/PARITY.md must not retain stale d6fdbcff06bd3186 Part 1 hash').not.toContain('d6fdbcff06bd3186');
+    expect(parityDoc, 'docs/PARITY.md must cite current 492/492 Part 1 frame count').toContain('492/492');
+    expect(parityDoc, 'docs/PARITY.md must cite current ce844b4c882c6717 Part 1 hash').toContain('ce844b4c882c6717');
 
     const unlocksDoc = readFileSync(resolve(process.cwd(), 'docs/UNLOCKS.md'), 'utf8');
     expect(
@@ -3578,8 +3580,8 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     // Decoupled from live-runtime bench200.reportHash so cross-team src/sim/** & src/sim/boss/**
     // upgrades (e.g. dev-boss@b464453, mon-core@80152ad) are not blocked by historical bench hashes;
     // verbatim doc-to-doc hash sync across docs/BALANCE.md and docs/PARITY.md remains enforced below.
-    expect(balanceDoc).toContain('36252d0b');
-    expect(parityDoc).toContain('36252d0b');
+    expect(balanceDoc).toContain('4d5b9a65');
+    expect(parityDoc).toContain('4d5b9a65');
     expect(parityDoc).toContain(`${String(CODEX_DATASET.encounters.length)} 遭遇`);
     for (const docText of [codexDoc, balanceDoc, parityDoc]) {
       expect(docText).not.toContain('file:///');
@@ -3656,7 +3658,7 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     // 4. Synced verbatim 84-species/180-skill/120-relic/96-affix/150-encounter hashes in PARITY.md & BALANCE.md and zero file:/// links
     const parityDoc = readFileSync(resolve(process.cwd(), 'docs/PARITY.md'), 'utf8');
     const balanceDoc = readFileSync(resolve(process.cwd(), 'docs/BALANCE.md'), 'utf8');
-    for (const hash of ['d6fdbcff06bd3186', '253a4a01b3122e4e', '36252d0b', '28666439', 'c03daf1fd36a45f7', '35ac849f8d33928b', '16c781e61ae1e524'] as const) {
+    for (const hash of ['ce844b4c882c6717', '253a4a01b3122e4e', '4d5b9a65', 'f3466f70', '4264fc9f82638b67', '47d3e75006296e9c', '8589229d93680bff'] as const) {
       expect(parityDoc, `docs/PARITY.md must cite verbatim stacked hash ${hash}`).toContain(hash);
       expect(balanceDoc, `docs/BALANCE.md must cite verbatim stacked hash ${hash}`).toContain(hash);
     }
@@ -3735,8 +3737,8 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     for (const sk of CODEX_DATASET.skills.slice(156, 180)) {
       expect(codexDoc, `docs/CODEX.md must document Batch 8B skill ${sk.id}`).toContain(`\`${sk.id}\``);
     }
-    expect(balanceDoc).toContain('28666439');
-    expect(parityDoc).toContain('28666439');
+    expect(balanceDoc).toContain('f3466f70');
+    expect(parityDoc).toContain('f3466f70');
     expect(parityDoc).toContain('150 遭遇');
     expect(unlocksDoc).toContain('150 遭遇');
     expect(unlocksDoc).toContain('120 遗物');
@@ -4236,6 +4238,9 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
       if (r.benefit.type === 'damage_mult' || r.benefit.type === 'max_hp_mult') {
         return Math.round((r.benefit.value - 1) * 100);
       }
+      if (r.benefit.type === 'echo_ratio_bonus') {
+        return Math.round(r.benefit.value * 100);
+      }
       return Math.abs(r.benefit.value);
     };
 
@@ -4414,9 +4419,24 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
       effects: [{ hook: 'on_hit', elementFilter: 'wood', op: { op: 'add_damage_bp', value: 4400 } }],
       downside: { hook: 'on_floor_enter', op: { op: 'modify_max_hp_bp', value: -900 } },
     });
-    expect(liveRelicById.get('relic_stone_girdle')?.dungeonMod).toEqual({ visionRadiusDelta: -1 });
-    expect(liveRelicById.get('relic_threshold_buckler')?.dungeonMod).toEqual({ visionRadiusDelta: -1 });
-    expect(liveRelicById.get('relic_mist_lantern')?.dungeonMod).toEqual({ visionRadiusDelta: 2 });
+    expect(liveRelicById.get('relic_stone_girdle')).toMatchObject({
+      category: 'dungeon',
+      effects: [{ hook: 'on_hit', clanFilter: 'seal', triggerStatusId: 'charge_lock', op: { op: 'apply_status', statusId: 'charge_lock', stacks: 2 } }],
+      downside: { hook: 'on_pact_calc', op: { op: 'modify_pact_bp', value: -400 } },
+    });
+    expect(liveRelicById.get('relic_stone_girdle')?.dungeonMod?.visionRadiusDelta ?? 0).toBe(0);
+    expect(liveRelicById.get('relic_threshold_buckler')).toMatchObject({
+      category: 'dungeon',
+      effects: [{ hook: 'on_turn_end', op: { op: 'add_damage_bp', value: 4500 } }],
+      dungeonMod: { floorHostilityDelta: 8 },
+    });
+    expect(liveRelicById.get('relic_threshold_buckler')?.dungeonMod?.visionRadiusDelta ?? 0).toBe(0);
+    expect(liveRelicById.get('relic_mist_lantern')).toMatchObject({
+      category: 'dungeon',
+      effects: [{ hook: 'on_turn_end', op: { op: 'add_damage_bp', value: 12000 } }],
+      downside: { hook: 'on_hit', op: { op: 'add_damage_bp', value: -400 } },
+    });
+    expect(liveRelicById.get('relic_mist_lantern')?.dungeonMod?.visionRadiusDelta ?? 0).toBe(0);
     expect(liveRelicById.get('relic_soothe_chime')).toMatchObject({
       category: 'pact',
       effects: [{ hook: 'on_battle_start', op: { op: 'modify_hostility', delta: -48 } }],
@@ -4436,6 +4456,9 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     const benefitMagnitude = (r: (typeof CODEX_DATASET.relics)[number]): number => {
       if (r.benefit.type === 'damage_mult' || r.benefit.type === 'max_hp_mult') {
         return Math.round((r.benefit.value - 1) * 100);
+      }
+      if (r.benefit.type === 'echo_ratio_bonus') {
+        return Math.round(r.benefit.value * 100);
       }
       return Math.abs(r.benefit.value);
     };

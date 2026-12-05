@@ -2134,7 +2134,7 @@ describe('CodexDataset static validation', () => {
           ? fmtPct(r.benefit.value - 1)
           : r.benefit.type === 'incoming_damage_mult'
             ? fmtPct(1 - r.benefit.value)
-            : r.benefit.type === 'bond_rate_bonus' || r.benefit.type === 'heal_between_floors'
+            : r.benefit.type === 'bond_rate_bonus' || r.benefit.type === 'heal_between_floors' || r.benefit.type === 'echo_ratio_bonus'
               ? fmtPct(r.benefit.value)
               : r.benefit.type === 'evade_cost_delta'
                 ? fmtPct(Math.abs(r.benefit.value) * 10)
@@ -4062,26 +4062,54 @@ describe('CodexDataset static validation', () => {
       ).toBe(false);
     }
 
-    // 4. [R47-2] relic_hush_pin eased bond_rate_bonus -0.03 & [R47-5] zero legacy 降怒/零怒/化怒 across all 120 relics and CODEX.md §20.1
+    // 4. [R47-2][R49-2][R49-4][R49-5] relic_hush_pin -0.04, 4-clan orthogonal drawbacks, zero vision drift, and zero legacy anger wording across entire CODEX_DATASET + docs/CODEX.md
     const hushPin = relicById.get('relic_hush_pin')!;
-    expect(hushPin.drawback, '[R47-2] relic_hush_pin drawback must be bond_rate_bonus -0.03').toEqual({
+    expect(hushPin.drawback, '[R47-2][R49-2] relic_hush_pin drawback must be bond_rate_bonus -0.04').toEqual({
       type: 'bond_rate_bonus',
-      value: -0.03,
+      value: -0.04,
     });
-    expect(hushPin.drawbackText, '[R47-2] relic_hush_pin drawbackText must cite 3%').toContain('3%');
-    const legacyAngerRe = /(降怒|零怒|化怒)/;
-    const legacyAngerRelics = CODEX_DATASET.relics
-      .filter((r) => legacyAngerRe.test(`${r.name}|${r.benefitText}|${r.drawbackText}|${r.lore}`))
-      .map((r) => r.id);
-    expect(legacyAngerRelics, '[R47-5] Zero relics across all 120 may contain legacy 降怒/零怒/化怒 wording').toEqual([]);
+    expect(hushPin.drawbackText, '[R47-2][R49-2] relic_hush_pin drawbackText must cite 4%').toContain('4%');
+    // [R49-4] 4 distinct orthogonal drawback types across 4 clan-vulnerable Uncommons & 4 clan-weakness Rares
+    const clanVulnDrawbacks = new Set(
+      (['relic_hanging_chime', 'relic_chord_needle', 'relic_cinder_hook', 'relic_alkali_spike'] as const).map(
+        (id) => relicById.get(id)!.drawback.type,
+      ),
+    );
+    expect(clanVulnDrawbacks.size, '[R49-4] 4 clan-vulnerable Uncommon relics must use 4 distinct orthogonal drawback types').toBe(4);
+    const clanWeakRareDrawbacks = new Set(
+      (['relic_chime_cord', 'relic_abyss_cord', 'relic_ember_cord', 'relic_seal_cord'] as const).map(
+        (id) => relicById.get(id)!.drawback.type,
+      ),
+    );
+    expect(clanWeakRareDrawbacks.size, '[R49-4] 4 clan-weakness Rare relics must use 4 distinct orthogonal drawback types').toBe(4);
+    // [R49-5] Zero legacy anger wording across ALL CODEX_DATASET strings + docs/CODEX.md
+    const legacyAngerRe = /(高怒|降怒|控怒|压怒|消怒|去怒|减怒|零怒|化怒)/;
+    const legacyAngerHits: string[] = [];
+    for (const sp of CODEX_DATASET.species) {
+      const txt = `${sp.name}|${sp.weaknessNote}|${sp.playstyleTip ?? ''}|${sp.lore}`;
+      if (legacyAngerRe.test(txt)) legacyAngerHits.push(`species:${sp.id}`);
+    }
+    for (const sk of CODEX_DATASET.skills) {
+      if (legacyAngerRe.test(`${sk.name}|${sk.description}`)) legacyAngerHits.push(`skill:${sk.id}`);
+    }
+    for (const r of CODEX_DATASET.relics) {
+      if (legacyAngerRe.test(`${r.name}|${r.benefitText}|${r.drawbackText}|${r.lore}`)) legacyAngerHits.push(`relic:${r.id}`);
+    }
+    for (const a of CODEX_DATASET.affixes) {
+      if (legacyAngerRe.test(`${a.name}|${a.description}`)) legacyAngerHits.push(`affix:${a.id}`);
+    }
+    for (const enc of CODEX_DATASET.encounters) {
+      if (legacyAngerRe.test(enc.name)) legacyAngerHits.push(`encounter:${enc.id}`);
+    }
+    expect(legacyAngerHits, '[R49-5] Zero CODEX_DATASET strings may contain legacy 高怒/降怒/控怒/压怒/消怒/去怒/减怒/零怒/化怒 wording').toEqual([]);
     const codexDoc = readFileSync(resolve(process.cwd(), 'docs/CODEX.md'), 'utf8');
+    expect(legacyAngerRe.test(codexDoc), '[R49-5] docs/CODEX.md must contain zero 高怒/降怒/控怒/压怒/消怒/去怒/减怒/零怒/化怒 wording').toBe(false);
     const sec20Start = codexDoc.indexOf('### 20.1');
     expect(sec20Start).toBeGreaterThan(0);
     const sec20Text = codexDoc.slice(sec20Start);
-    expect(legacyAngerRe.test(sec20Text), '[R47-5] docs/CODEX.md §20.1 must contain zero 降怒/零怒/化怒 wording').toBe(false);
-    expect(sec20Text, '[R47-2] docs/CODEX.md §20.1 must sync relic_hush_pin -3%').toContain('`relic_hush_pin`');
+    expect(sec20Text, '[R47-2][R49-2] docs/CODEX.md §20.1 must sync relic_hush_pin -4%').toContain('`relic_hush_pin`');
     const hushPinRow = sec20Text.split(/\r?\n/).find((l) => l.includes('`relic_hush_pin`')) ?? '';
-    expect(hushPinRow, '[R47-2] docs/CODEX.md §20.1 relic_hush_pin row must cite -3%').toContain('-3%');
+    expect(hushPinRow, '[R47-2][R49-2] docs/CODEX.md §20.1 relic_hush_pin row must cite -4%').toContain('-4%');
 
     // 5. Copy accuracy: ALL Batch 8A vulnerable relics disclose 4 层封顶易伤增幅, weakness >= 3 discloses 5 层上限, zero forbidden EN/slang/hostility-window contradictions
     const enSlangRe = /\b(?:HP|ATK|DEF|SPD|Buff|Debuff|CD|DoT|AoE|DPS)\b/i;
@@ -4125,16 +4153,14 @@ describe('CodexDataset static validation', () => {
       }
     }
 
-    // 6. Vision safety: no uncommon/rare relic with evade_cost_delta > 0, and net vision across all 120 relics >= 0
-    const badVision8a = batch8aRelics.filter(
-      (r) => (r.rarity === 'uncommon' || r.rarity === 'rare') && r.drawback.type === 'evade_cost_delta' && r.drawback.value > 0,
-    );
-    expect(badVision8a.map((r) => r.id)).toEqual([]);
+    // 6. [R49-1][R49-3] Vision safety: zero evade_cost_delta relics in Batch 8A-Part1 (0+0+0=0), and net vision across all 120 relics >= 0
+    const evade8a = batch8aRelics.filter((r) => r.benefit.type === 'evade_cost_delta' || r.drawback.type === 'evade_cost_delta');
+    expect(evade8a.map((r) => r.id), '[R49-1][R49-3] Batch 8A-Part1 must introduce zero evade_cost_delta/vision-penalty relics').toEqual([]);
     const batch8aVisionSum = batch8aRelics.reduce((sum, r) => {
       const live = CONTENT_PACK.relics.find((p) => p.id === r.id);
       return sum + (live?.dungeonMod?.visionRadiusDelta ?? 0);
     }, 0);
-    expect(batch8aVisionSum, 'Batch 8A-Part1 net vision delta must be >= 0 (-1 - 1 + 2 = 0)').toBe(0);
+    expect(batch8aVisionSum, 'Batch 8A-Part1 net vision delta must be 0 (0 + 0 + 0 = 0)').toBe(0);
     const totalVisionDelta = CONTENT_PACK.relics.reduce((sum, r) => sum + (r.dungeonMod?.visionRadiusDelta ?? 0), 0);
     expect(totalVisionDelta, 'Total 120-relic visionRadiusDelta sum must remain >= 0').toBeGreaterThanOrEqual(0);
   });

@@ -5983,8 +5983,10 @@ describe('Nightcodex headless balance simulator', { timeout: 15_000 }, () => {
     }
     expect(byId.get('relic_wither_staff')!.benefit.value).toBeLessThan(byId.get('relic_cypress_blade')!.benefit.value);
     expect(byId.get('relic_cypress_blade')!.benefit.value).toBeLessThan(byId.get('relic_locust_gui')!.benefit.value);
-    expect(byId.get('relic_stone_girdle')!.benefit.value).toBeLessThan(byId.get('relic_basalt_cuirass')!.benefit.value);
-    expect(byId.get('relic_threshold_buckler')!.benefit.value).toBeLessThan(byId.get('relic_garrison_plate')!.benefit.value);
+    expect(byId.get('relic_stone_girdle')!.benefit.value).toBeLessThan(byId.get('relic_calm_pendant')!.benefit.value);
+    expect(byId.get('relic_threshold_buckler')!.benefit.value).toBeLessThan(byId.get('relic_echo_bell')!.benefit.value);
+    expect(byId.get('relic_echo_bell')!.benefit.value).toBeLessThan(byId.get('relic_mist_lantern')!.benefit.value);
+    expect(byId.get('relic_mist_lantern')!.benefit.value).toBeLessThan(byId.get('relic_corridor_chime')!.benefit.value);
     expect(byId.get('relic_stele_clasp')!.benefit.value).toBeLessThan(byId.get('relic_seal_signet')!.benefit.value);
     expect(byId.get('relic_seal_signet')!.benefit.value).toBeLessThan(byId.get('relic_seal_cord')!.benefit.value);
     expect(Math.abs(byId.get('relic_blunt_chisel')!.benefit.value)).toBeLessThan(
@@ -6013,21 +6015,32 @@ describe('Nightcodex headless balance simulator', { timeout: 15_000 }, () => {
     };
 
     // 2. ALL 12 Batch 8A-Part1 relics deliver strictly positive matched-archetype lift & respect C < U < R rarity ladders
-    const globalVulnSq: readonly [string, string, string] = ['corrode_soot', 'ember_chain', 'echo_bamboo'];
-    const gvBase = countWins(globalVulnSq, undefined, 97001, 2000);
-    const notchedAwlW = countWins(globalVulnSq, 'relic_notched_awl', 97001, 2000);
-    const serratedPikeW = countWins(globalVulnSq, 'relic_serrated_pike', 97001, 2000);
-    const splinterW = countWins(globalVulnSq, 'relic_splinter_halberd', 97001, 2000);
-    expect(notchedAwlW, `Common relic_notched_awl (${String(notchedAwlW)}) > base (${String(gvBase)})`).toBeGreaterThan(gvBase);
-    expect(serratedPikeW, `Uncommon relic_serrated_pike (${String(serratedPikeW)}) > Common relic_notched_awl (${String(notchedAwlW)})`).toBeGreaterThan(notchedAwlW);
-    expect(splinterW, `Rare relic_splinter_halberd (${String(splinterW)}) > Common relic_notched_awl (${String(notchedAwlW)})`).toBeGreaterThan(notchedAwlW);
+    // [R49-2] Global vulnerable C < U < R on BOTH globalVulnSq and Ember vulnerable squad
+    for (const [label, vulnSq] of [
+      ['globalVuln', ['corrode_soot', 'ember_chain', 'echo_bamboo'] as const],
+      ['emberVulnGlobal', ['ember_kiln', 'ember_chain', 'ember_hook'] as const],
+    ] as const) {
+      const gvBase = countWins(vulnSq, undefined, 97001, 2000);
+      const notchedAwlW = countWins(vulnSq, 'relic_notched_awl', 97001, 2000);
+      const serratedPikeW = countWins(vulnSq, 'relic_serrated_pike', 97001, 2000);
+      const splinterW = countWins(vulnSq, 'relic_splinter_halberd', 97001, 2000);
+      expect(notchedAwlW, `Common relic_notched_awl (${String(notchedAwlW)}) > base (${String(gvBase)}) on ${label}`).toBeGreaterThan(gvBase);
+      expect(serratedPikeW, `Uncommon relic_serrated_pike (${String(serratedPikeW)}) > Common relic_notched_awl (${String(notchedAwlW)}) on ${label}`).toBeGreaterThan(notchedAwlW);
+      expect(splinterW, `Rare relic_splinter_halberd (${String(splinterW)}) > Common relic_notched_awl (${String(notchedAwlW)}) on ${label}`).toBeGreaterThan(notchedAwlW);
+    }
 
-    const globalLockSq: readonly [string, string, string] = ['seal_script', 'echo_drum', 'corrode_mercury'];
-    const glBase = countWins(globalLockSq, undefined, 97001, 2000);
-    const hushPinW = countWins(globalLockSq, 'relic_hush_pin', 97001, 2000);
-    const pulseBraceletW = countWins(globalLockSq, 'relic_pulse_bracelet', 97001, 2000);
-    expect(hushPinW, `Common relic_hush_pin (${String(hushPinW)}) > base (${String(glBase)})`).toBeGreaterThan(glBase);
-    expect(pulseBraceletW, `Uncommon relic_pulse_bracelet (${String(pulseBraceletW)}) > Common relic_hush_pin (${String(hushPinW)})`).toBeGreaterThan(hushPinW);
+    // [R49-2] Global charge_lock C < U on BOTH globalLockSq and Seal lock squad
+    const sealLockSq: readonly [string, string, string] = ['seal_script', 'seal_jade', 'seal_edict'];
+    for (const [label, lockSq] of [
+      ['globalLock', ['seal_script', 'echo_drum', 'corrode_mercury'] as const],
+      ['sealLock', sealLockSq],
+    ] as const) {
+      const glBase = countWins(lockSq, undefined, 97001, 2000);
+      const hushPinW = countWins(lockSq, 'relic_hush_pin', 97001, 2000);
+      const pulseBraceletW = countWins(lockSq, 'relic_pulse_bracelet', 97001, 2000);
+      expect(hushPinW, `Common relic_hush_pin (${String(hushPinW)}) > base (${String(glBase)}) on ${label}`).toBeGreaterThan(glBase);
+      expect(pulseBraceletW, `Uncommon relic_pulse_bracelet (${String(pulseBraceletW)}) > Common relic_hush_pin (${String(hushPinW)}) on ${label}`).toBeGreaterThan(hushPinW);
+    }
 
     for (const [label, sq, relicId] of [
       ['echoVuln', ['echo_bamboo', 'echo_sheng', 'echo_flint'] as const, 'relic_chord_needle'],
@@ -6050,28 +6063,23 @@ describe('Nightcodex headless balance simulator', { timeout: 15_000 }, () => {
     expect(locustGuiW, `Rare relic_locust_gui (${String(locustGuiW)}) > Uncommon relic_cypress_blade (${String(cypressBladeW)})`).toBeGreaterThan(cypressBladeW);
     expect(locustGuiW, `Rare relic_locust_gui (${String(locustGuiW)}) > Common relic_wither_staff (${String(witherStaffW)})`).toBeGreaterThan(witherStaffW);
 
-    const hpSq: readonly [string, string, string] = ['seal_stele', 'ember_kiln', 'corrode_ruin'];
-    const hpBase = countWins(hpSq, undefined, 97001, 1000);
-    const stoneGirdleW = countWins(hpSq, 'relic_stone_girdle', 97001, 1000);
-    const basaltW = countWins(hpSq, 'relic_basalt_cuirass', 97001, 1000);
-    const bastionW = countWins(hpSq, 'relic_bastion_mail', 97001, 1000);
-    expect(stoneGirdleW, `Common relic_stone_girdle (${String(stoneGirdleW)}) > base (${String(hpBase)})`).toBeGreaterThan(hpBase);
-    expect(basaltW, `Uncommon relic_basalt_cuirass (${String(basaltW)}) > Common relic_stone_girdle (${String(stoneGirdleW)})`).toBeGreaterThan(stoneGirdleW);
-    expect(bastionW, `Rare relic_bastion_mail (${String(bastionW)}) > Common relic_stone_girdle (${String(stoneGirdleW)})`).toBeGreaterThan(stoneGirdleW);
+    // [R49-1][R49-3] Zero-vision dungeon relics: Seal charge_lock C < U (stone_girdle < calm_pendant) & Echo ratio C < U < R < R (threshold_buckler < echo_bell < mist_lantern < corridor_chime)
+    const slBase = countWins(sealLockSq, undefined, 97001, 2000);
+    const stoneGirdleW = countWins(sealLockSq, 'relic_stone_girdle', 97001, 2000);
+    const calmPendantW = countWins(sealLockSq, 'relic_calm_pendant', 97001, 2000);
+    expect(stoneGirdleW, `Common relic_stone_girdle (${String(stoneGirdleW)}) > base (${String(slBase)})`).toBeGreaterThan(slBase);
+    expect(calmPendantW, `Uncommon relic_calm_pendant (${String(calmPendantW)}) > Common relic_stone_girdle (${String(stoneGirdleW)})`).toBeGreaterThan(stoneGirdleW);
 
-    const shieldSq: readonly [string, string, string] = ['echo_eave', 'echo_string', 'ember_candle'];
-    const shBase = countWins(shieldSq, undefined, 97001, 1000);
-    const bucklerW = countWins(shieldSq, 'relic_threshold_buckler', 97001, 1000);
-    const garrisonW = countWins(shieldSq, 'relic_garrison_plate', 97001, 1000);
-    const gateW = countWins(shieldSq, 'relic_gate_shield', 97001, 1000);
-    expect(bucklerW, `Common relic_threshold_buckler (${String(bucklerW)}) > base (${String(shBase)})`).toBeGreaterThan(shBase);
-    expect(garrisonW, `Uncommon relic_garrison_plate (${String(garrisonW)}) > Common relic_threshold_buckler (${String(bucklerW)})`).toBeGreaterThan(bucklerW);
-    expect(gateW, `Rare relic_gate_shield (${String(gateW)}) > Uncommon relic_garrison_plate (${String(garrisonW)})`).toBeGreaterThan(garrisonW);
-
-    const mistSq: readonly [string, string, string] = ['corrode_moss', 'corrode_fume', 'seal_stele'];
-    const mistBase = countWins(mistSq, undefined, 97001, 2000);
-    const mistLanternW = countWins(mistSq, 'relic_mist_lantern', 97001, 2000);
-    expect(mistLanternW, `Rare relic_mist_lantern (${String(mistLanternW)}) > base (${String(mistBase)})`).toBeGreaterThan(mistBase);
+    const echoRatioSq: readonly [string, string, string] = ['echo_eave', 'echo_string', 'echo_chime'];
+    const erBase = countWins(echoRatioSq, undefined, 97001, 2000);
+    const bucklerW = countWins(echoRatioSq, 'relic_threshold_buckler', 97001, 2000);
+    const echoBellW = countWins(echoRatioSq, 'relic_echo_bell', 97001, 2000);
+    const mistLanternW = countWins(echoRatioSq, 'relic_mist_lantern', 97001, 2000);
+    const corridorW = countWins(echoRatioSq, 'relic_corridor_chime', 97001, 2000);
+    expect(bucklerW, `Common relic_threshold_buckler (${String(bucklerW)}) > base (${String(erBase)})`).toBeGreaterThan(erBase);
+    expect(echoBellW, `Uncommon relic_echo_bell (${String(echoBellW)}) > Common relic_threshold_buckler (${String(bucklerW)})`).toBeGreaterThan(bucklerW);
+    expect(mistLanternW, `Rare relic_mist_lantern (${String(mistLanternW)}) > Uncommon relic_echo_bell (${String(echoBellW)})`).toBeGreaterThan(echoBellW);
+    expect(corridorW, `Rare relic_corridor_chime (${String(corridorW)}) > Rare relic_mist_lantern (${String(mistLanternW)})`).toBeGreaterThan(mistLanternW);
 
     const sealWeakSq: readonly [string, string, string] = ['seal_script', 'seal_jade', 'seal_cypress'];
     const swBase = countWins(sealWeakSq, undefined, 97001, 1000);
