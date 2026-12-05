@@ -3789,4 +3789,94 @@ describe('CodexDataset static validation', () => {
     expect(balanceDoc).toContain('bc29ef3');
     expect(parityDoc).toContain('a6116dc');
   });
+
+  // =========================================================================
+  // [R45-1][R45-2][R45-3]: Zero 降N怒 in species/CODEX, full 180-skill pierce/vuln honesty,
+  // zero contradictory sustain relic tags, and CODEX.md skill-row sync
+  // =========================================================================
+  it('[R45-1][R45-2][R45-3] enforces 0 降N怒 across species/CODEX, full 180-skill vulnerable-decay & pierce 不剥盾 honesty, zero contradictory sustain tags, and CODEX skill sync', () => {
+    const speciesAnger = CODEX_DATASET.species
+      .filter((sp) => /降\s*\d+\s*怒/.test(sp.playstyleTip ?? ''))
+      .map((sp) => sp.id);
+    expect(speciesAnger, 'All 84 species playstyleTips must use canonical 敌意 instead of 降 N 怒').toEqual([]);
+
+    const codexDoc = readFileSync(resolve(process.cwd(), 'docs/CODEX.md'), 'utf8');
+    expect(
+      /降\s*\d+\s*怒/.test(codexDoc),
+      'docs/CODEX.md must use canonical 敌意 instead of 降 N 怒',
+    ).toBe(false);
+
+    // Every skill applying vulnerable >= 2 must disclose EOT -1 decay explicitly
+    const missingVulnDecay = CODEX_DATASET.skills
+      .filter((sk) => {
+        const hasV2 = sk.effects.some(
+          (e) => e.kind === 'apply_status' && e.status?.statusId === 'vulnerable' && (e.status.stacks ?? 0) >= 2,
+        );
+        if (!hasV2) return false;
+        return !/(次轮|易伤[^。；]*回合末|回合末[^。；]*-1|回合末衰减|衰减\s*1\s*层)/.test(sk.description);
+      })
+      .map((sk) => `${sk.id}: ${sk.description}`);
+    expect(missingVulnDecay, 'Every skill applying >=2 vulnerable stacks must disclose EOT -1 decay').toEqual([]);
+
+    // Every pierceShield damage skill without strip_shield must disclose 不剥盾 / 不剥离 / 不会剥离
+    const missingNoStrip = CODEX_DATASET.skills
+      .filter((sk) => {
+        const hasPierce = sk.effects.some((e) => e.kind === 'damage' && e.pierceShield === true);
+        const hasStrip = sk.effects.some((e) => e.kind === 'strip_shield');
+        return hasPierce && !hasStrip && !/(不剥盾|不剥离|不会剥离)/.test(sk.description);
+      })
+      .map((sk) => `${sk.id}: ${sk.description}`);
+    expect(
+      missingNoStrip,
+      'Every pierceShield skill without strip_shield must disclose 不剥盾 / 不剥离',
+    ).toEqual([]);
+
+    // Zero contradictory sustain tag on HP/heal/incoming-damage penalty relics lacking sustain benefit
+    const sustainBenefits = new Set(['max_hp_mult', 'start_shield', 'heal_between_floors', 'incoming_damage_mult']);
+    const badSustainTags = CODEX_DATASET.relics
+      .filter((r) => {
+        const badDraw =
+          (r.drawback.type === 'heal_between_floors' && r.drawback.value < 0) ||
+          (r.drawback.type === 'max_hp_mult' && r.drawback.value < 1) ||
+          (r.drawback.type === 'incoming_damage_mult' && r.drawback.value > 1);
+        return r.synergyTags.includes('sustain') && badDraw && !sustainBenefits.has(r.benefit.type);
+      })
+      .map((r) => `${r.id} (${r.benefit.type} / ${r.drawback.type}:${String(r.drawback.value)})`);
+    expect(
+      badSustainTags,
+      'Relics with HP/heal/incoming-damage penalties and no sustain benefit must not carry contradictory sustain tag',
+    ).toEqual([]);
+
+    // All skills edited in R44/R45 must stay synced in docs/CODEX.md
+    const checkedSkillIds = [
+      'corrode_niter_flare',
+      'seal_arch_seal',
+      'echo_anvil_tap',
+      'echo_cresset_roar',
+      'echo_cresset_flare',
+      'ember_mound_vent',
+      'corrode_dissolve',
+      'ember_chill',
+      'corrode_flue',
+      'echo_tinder',
+      'seal_cinnabar',
+      'seal_aegis',
+      'ember_furnace',
+      'corrode_gall',
+      'echo_snap',
+      'corrode_smudge',
+      'echo_crackle',
+      'echo_spark_in',
+      'ember_cauldron',
+      'echo_seven_chords',
+    ];
+    const staleCodexRows: string[] = [];
+    for (const id of checkedSkillIds) {
+      const sk = CODEX_DATASET.skills.find((s) => s.id === id)!;
+      if (!codexDoc.includes(sk.description)) {
+        staleCodexRows.push(id);
+      }
+    }
+    expect(staleCodexRows, 'docs/CODEX.md skill rows must match src/data/skills.ts descriptions verbatim').toEqual([]);
+  });
 });
