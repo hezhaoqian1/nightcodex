@@ -63,6 +63,7 @@ export interface ElementalCombatVoiceInput extends ProceduralVoiceResources {
   readonly params: ElementalCombatSfxParams;
   readonly gainScale?: number;
   readonly pitchDetuneRatio?: number;
+  readonly reducedStimulus?: boolean;
 }
 
 export interface LevelUpVoiceOptions {
@@ -217,6 +218,40 @@ const TIER_DECAY_MULTIPLIER: Readonly<Record<CombatAudioTier, number>> = Object.
   heavy: 1.22,
   ultimate: 1.48,
 });
+
+interface RelationAudioModifier {
+  readonly cutoffMul: number;
+  readonly decayMul: number;
+  readonly bodyScale: number;
+  readonly postOnsetLpDampMul: number;
+}
+
+/**
+ * Relation-specific acoustic shaping.
+ * Resisted (`disadvantage`) hits keep the canonical 0.72x onset LP cutoff while adding deeper
+ * post-onset lowpass damping and rebalancing body energy into a blunt damped stone-deflect tap.
+ */
+const RELATION_MODIFIERS: Readonly<Record<CombatAudioRelation, RelationAudioModifier>> =
+  Object.freeze({
+    disadvantage: Object.freeze({
+      cutoffMul: 0.72,
+      decayMul: 0.75,
+      bodyScale: 0.8,
+      postOnsetLpDampMul: 0.55,
+    }),
+    neutral: Object.freeze({
+      cutoffMul: 1.0,
+      decayMul: 1.0,
+      bodyScale: 1.0,
+      postOnsetLpDampMul: 1.0,
+    }),
+    advantage: Object.freeze({
+      cutoffMul: 1.0,
+      decayMul: 1.0,
+      bodyScale: 1.0,
+      postOnsetLpDampMul: 1.0,
+    }),
+  });
 
 interface BurstEntry {
   readonly element: ElementId;
@@ -665,6 +700,8 @@ interface ElementBuildContext {
   readonly cutoffMul: number;
   readonly decayMul: number;
   readonly tierDecayMul: number;
+  readonly postOnsetLpDampMul: number;
+  readonly reducedStimulus: boolean;
   readonly pitchDetuneRatio: number;
   readonly whiteNoiseBuffer: AudioBuffer | null;
   readonly pinkNoiseBuffer: AudioBuffer | null;
@@ -690,7 +727,15 @@ function buildMetalVoice(b: ElementBuildContext): void {
   const shimmerWeight = 0.07;
   const transientAtk = hasShimmer ? 0.003 : 0.002;
 
-  const masterLp = createTrackedFilter(ctx, nodes, 'lowpass', Math.min(5400, 5400 * cutoffMul), 0.85, t);
+  const masterLpStartHz = Math.min(5400, 5400 * cutoffMul);
+  const masterLp = createTrackedFilter(ctx, nodes, 'lowpass', masterLpStartHz, 0.85, t);
+  if (b.postOnsetLpDampMul < 1.0) {
+    expRampParam(
+      masterLp.frequency,
+      sanitizeFrequency(masterLpStartHz * b.postOnsetLpDampMul, ctx.sampleRate),
+      t + 0.055,
+    );
+  }
   masterLp.connect(dest);
 
   if (hasUsableBuffer(b.whiteNoiseBuffer)) {
@@ -795,7 +840,15 @@ function buildMetalVoice(b: ElementBuildContext): void {
 function buildWoodVoice(b: ElementBuildContext): void {
   const { ctx, dest, t, effectiveBasePeak, cutoffMul, decayMul, tierDecayMul, sources, nodes } = b;
 
-  const woodLp = createTrackedFilter(ctx, nodes, 'lowpass', 1600 * cutoffMul, 0.9, t);
+  const woodLpStartHz = 1600 * cutoffMul;
+  const woodLp = createTrackedFilter(ctx, nodes, 'lowpass', woodLpStartHz, 0.9, t);
+  if (b.postOnsetLpDampMul < 1.0) {
+    expRampParam(
+      woodLp.frequency,
+      sanitizeFrequency(woodLpStartHz * b.postOnsetLpDampMul, ctx.sampleRate),
+      t + 0.05,
+    );
+  }
   woodLp.connect(dest);
 
   if (hasUsableBuffer(b.pinkNoiseBuffer)) {
@@ -973,14 +1026,15 @@ function buildWaterVoice(b: ElementBuildContext): void {
     );
 
     const foamHp = createTrackedFilter(ctx, nodes, 'highpass', 1800, 0.85, tFoam);
-    const foamLp = createTrackedFilter(
-      ctx,
-      nodes,
-      'lowpass',
-      Math.min(4800, 4800 * cutoffMul),
-      0.75,
-      tFoam,
-    );
+    const foamLpStartHz = Math.min(4800, 4800 * cutoffMul);
+    const foamLp = createTrackedFilter(ctx, nodes, 'lowpass', foamLpStartHz, 0.75, tFoam);
+    if (b.postOnsetLpDampMul < 1.0) {
+      expRampParam(
+        foamLp.frequency,
+        sanitizeFrequency(foamLpStartHz * b.postOnsetLpDampMul, ctx.sampleRate),
+        tFoam + 0.055,
+      );
+    }
 
     const { gainNode: foamGain } = createTrackedEnvelopeGain(
       ctx,
@@ -1056,7 +1110,15 @@ function buildFireVoice(b: ElementBuildContext): void {
     t + hearthDur * 0.92,
   );
 
-  const hearthLp = createTrackedFilter(ctx, nodes, 'lowpass', 520 * cutoffMul, 0.9, t);
+  const hearthLpStartHz = 520 * cutoffMul;
+  const hearthLp = createTrackedFilter(ctx, nodes, 'lowpass', hearthLpStartHz, 0.9, t);
+  if (b.postOnsetLpDampMul < 1.0) {
+    expRampParam(
+      hearthLp.frequency,
+      sanitizeFrequency(hearthLpStartHz * b.postOnsetLpDampMul, ctx.sampleRate),
+      t + 0.055,
+    );
+  }
   const { gainNode: hearthGain, endTime: hearthEnd } = createTrackedEnvelopeGain(
     ctx,
     nodes,
@@ -1155,7 +1217,15 @@ function buildEarthVoice(b: ElementBuildContext): void {
     t + stoneDur * 0.9,
   );
 
-  const stoneLp = createTrackedFilter(ctx, nodes, 'lowpass', 360 * cutoffMul, 1.0, t);
+  const stoneLpStartHz = 360 * cutoffMul;
+  const stoneLp = createTrackedFilter(ctx, nodes, 'lowpass', stoneLpStartHz, 1.0, t);
+  if (b.postOnsetLpDampMul < 1.0) {
+    expRampParam(
+      stoneLp.frequency,
+      sanitizeFrequency(stoneLpStartHz * b.postOnsetLpDampMul, ctx.sampleRate),
+      t + 0.055,
+    );
+  }
   const { gainNode: stoneGain, endTime: stoneEnd } = createTrackedEnvelopeGain(
     ctx,
     nodes,
@@ -1181,7 +1251,15 @@ function buildEarthVoice(b: ElementBuildContext): void {
       b.rng,
     );
 
-    const crunchLp = createTrackedFilter(ctx, nodes, 'lowpass', 520 * cutoffMul, 1.2, t);
+    const crunchLpStartHz = 520 * cutoffMul;
+    const crunchLp = createTrackedFilter(ctx, nodes, 'lowpass', crunchLpStartHz, 1.2, t);
+    if (b.postOnsetLpDampMul < 1.0) {
+      expRampParam(
+        crunchLp.frequency,
+        sanitizeFrequency(crunchLpStartHz * b.postOnsetLpDampMul, ctx.sampleRate),
+        t + 0.055,
+      );
+    }
     const { gainNode: crunchGain } = createTrackedEnvelopeGain(
       ctx,
       nodes,
@@ -1358,6 +1436,53 @@ const MAX_ELEMENTAL_VOICE_PEAK_CAP = 0.296;
 const SHIELD_ABSORB_DEFLECT_PEAK = 0.028;
 const SHIELD_ABSORB_SPARKLE_PEAK = 0.012;
 const SHIELD_PIERCE_PEAK = 0.024;
+const RESISTED_DEFLECT_PEAK = 0.018;
+const RESISTED_LP_START_HZ = 320;
+const RESISTED_LP_END_HZ = 165;
+const RESISTED_CALM_FILTER_SCALE = 0.72;
+
+/**
+ * Blunt damped stone-deflect tactile micro-layer for resisted (`relation === 'disadvantage'`) hits:
+ * brief muted downward-pitched triangle tap (`185Hz -> 82Hz`, 44ms) routed through a tight
+ * sanitized lowpass filter (`320Hz -> 165Hz`, Q=1.15; softened by 0.72x under `reducedStimulus`).
+ */
+function appendResistedDeflectLayer(b: ElementBuildContext, peakGain: number): void {
+  const { ctx, dest, t, pitchDetuneRatio, reducedStimulus, sources, nodes } = b;
+  const calmFilterMul = reducedStimulus ? RESISTED_CALM_FILTER_SCALE : 1.0;
+  const lpStartHz = sanitizeFrequency(RESISTED_LP_START_HZ * calmFilterMul, ctx.sampleRate);
+  const lpEndHz = sanitizeFrequency(RESISTED_LP_END_HZ * calmFilterMul, ctx.sampleRate);
+
+  const resistedLp = createTrackedFilter(ctx, nodes, 'lowpass', lpStartHz, 1.15, t);
+  expRampParam(resistedLp.frequency, lpEndHz, t + 0.048);
+  resistedLp.connect(dest);
+
+  const startHz = sanitizeFrequency(
+    detuneFreq(185, pitchDetuneRatio, ctx.sampleRate),
+    ctx.sampleRate,
+  );
+  const endHz = sanitizeFrequency(
+    detuneFreq(82, pitchDetuneRatio, ctx.sampleRate),
+    ctx.sampleRate,
+  );
+
+  const deflectOsc = createTrackedOscillator(ctx, sources, 'triangle');
+  deflectOsc.frequency.value = startHz;
+  setParamValue(deflectOsc.frequency, startHz, t);
+  expRampParam(deflectOsc.frequency, endHz, t + 0.044);
+
+  const { gainNode: deflectGain, endTime: deflectEnd } = createTrackedEnvelopeGain(
+    ctx,
+    nodes,
+    t,
+    0.002,
+    0.046,
+    peakGain,
+  );
+  deflectOsc.connect(deflectGain);
+  deflectGain.connect(resistedLp);
+  deflectOsc.start(t);
+  deflectOsc.stop(deflectEnd + 0.006);
+}
 
 /**
  * Tactile jade-armor deflection micro-layer when an unbroken shield absorbs a hit:
@@ -1656,8 +1781,12 @@ export function buildElementalCombatVoice(input: ElementalCombatVoiceInput): voi
     : NON_CRIT_BASE_PEAK_TABLE[relation][tier];
   const bloomPeak = resolveBloomPeakBudget(tier, relation);
   const critPeak = resolveCritPeakBudget(relation, isCrit);
+  const relMod = RELATION_MODIFIERS[relation];
+  const isResisted = relation === 'disadvantage';
+  const reducedStimulus = input.reducedStimulus === true;
 
-  const bodyScale = (shieldAbsorbed ? 0.86 : piercesShield ? 0.93 : 1.0) * multiHitBodyScale;
+  const bodyScale =
+    (shieldAbsorbed ? 0.86 : piercesShield ? 0.93 : 1.0) * relMod.bodyScale * multiHitBodyScale;
   const rawBasePeak = basePeak * gainScale * bodyScale;
   const rawBloomPeak = bloomPeak * gainScale * (shieldAbsorbed ? 0.85 : 1.0);
   const rawCritPeak = critPeak * gainScale;
@@ -1666,9 +1795,12 @@ export function buildElementalCombatVoice(input: ElementalCombatVoiceInput): voi
     : shieldAbsorbed
       ? (SHIELD_ABSORB_DEFLECT_PEAK + SHIELD_ABSORB_SPARKLE_PEAK) * gainScale
       : 0;
+  const resistedExtra = isResisted ? RESISTED_DEFLECT_PEAK * multiHitBodyScale * gainScale : 0;
   const aoeExtra = shouldAddAoeSweep ? ELEMENT_AOE_SWEEP_PROFILES[element].peak * gainScale : 0;
-  const hasAdditiveMicroLayer = piercesShield || shieldAbsorbed || shouldAddAoeSweep;
-  const rawPeakSum = rawBasePeak + rawBloomPeak + rawCritPeak + shieldExtra + aoeExtra;
+  const hasAdditiveMicroLayer =
+    piercesShield || shieldAbsorbed || shouldAddAoeSweep || isResisted;
+  const rawPeakSum =
+    rawBasePeak + rawBloomPeak + rawCritPeak + shieldExtra + resistedExtra + aoeExtra;
   const peakCapBudget = MAX_ELEMENTAL_VOICE_PEAK_CAP * gainScale;
   const peakCapScale =
     hasAdditiveMicroLayer && rawPeakSum > peakCapBudget ? peakCapBudget / rawPeakSum : 1.0;
@@ -1676,9 +1808,10 @@ export function buildElementalCombatVoice(input: ElementalCombatVoiceInput): voi
   const effectiveBasePeak = rawBasePeak * peakCapScale;
   const effectiveBloomPeak = rawBloomPeak * peakCapScale;
   const effectiveCritPeak = rawCritPeak * peakCapScale;
+  const effectiveResistedPeak = resistedExtra * peakCapScale;
   const microLayerGainScale = gainScale * peakCapScale;
-  const cutoffMul = relation === 'disadvantage' ? 0.72 : 1.0;
-  const decayMul = relation === 'disadvantage' ? 0.75 : 1.0;
+  const cutoffMul = relMod.cutoffMul;
+  const decayMul = relMod.decayMul;
   const tierDecayMul = TIER_DECAY_MULTIPLIER[tier];
 
   const buildCtx: ElementBuildContext = {
@@ -1694,6 +1827,8 @@ export function buildElementalCombatVoice(input: ElementalCombatVoiceInput): voi
     cutoffMul,
     decayMul,
     tierDecayMul,
+    postOnsetLpDampMul: relMod.postOnsetLpDampMul,
+    reducedStimulus,
     pitchDetuneRatio,
     whiteNoiseBuffer: input.whiteNoiseBuffer,
     pinkNoiseBuffer: input.pinkNoiseBuffer,
@@ -1737,6 +1872,10 @@ export function buildElementalCombatVoice(input: ElementalCombatVoiceInput): voi
     appendShieldPierceLayer(buildCtx, microLayerGainScale);
   } else if (shieldAbsorbed) {
     appendShieldAbsorbLayer(buildCtx, microLayerGainScale);
+  }
+
+  if (effectiveResistedPeak > 0) {
+    appendResistedDeflectLayer(buildCtx, effectiveResistedPeak);
   }
 
   if (shouldAddAoeSweep) {
