@@ -2454,9 +2454,11 @@ describe('Round 10 + Audit R9 Regression Guards (11-Mode Default, Probe Integrit
     expect(domSynced.whisperTick).toBe(42);
     expect(verifyDomMatchesShadow(domSynced, turn3Battle)).toEqual([]);
 
-    // Stale battleTurn (e.g. buffered next-frame input has not committed turn 3 yet) MUST fail verifyDomMatchesShadow
+    // Stale or missing battleTurn (e.g. buffered next-frame input has not committed turn 3 yet) MUST fail verifyDomMatchesShadow
     const staleTurnErrs = verifyDomMatchesShadow({ ...domSynced, battleTurn: 2 }, turn3Battle);
     expect(staleTurnErrs.some((e) => e.includes('battle turn mismatch'))).toBe(true);
+    const missingTurnErrs = verifyDomMatchesShadow({ ...domSynced, battleTurn: null }, turn3Battle);
+    expect(missingTurnErrs.some((e) => e.includes('battle turn mismatch'))).toBe(true);
 
     // Stale whisperTick (same-turn or delayed buffered battle input still on tick 41) MUST fail verifyDomMatchesShadow
     const staleTickErrs = verifyDomMatchesShadow({ ...domSynced, whisperTick: 41 }, turn3Battle);
@@ -2467,5 +2469,295 @@ describe('Round 10 + Audit R9 Regression Guards (11-Mode Default, Probe Integrit
     const domSaveNotice = mountedEnv.readDom();
     expect(domSaveNotice.whisperTick).toBeNull();
     expect(verifyDomMatchesShadow(domSaveNotice, turn3Battle)).toEqual([]);
+  });
+
+  it('5F 3-phase Boss #4 f5_warden_brazier (44122ae) & R39 relics (3943d00): 3-phase DOM pact lock, P2 bench water interrupt past earth add, P3 lethal kill & gameover avoidance', () => {
+    const base = createShadowRun(42, 5);
+    const makeUnit = (
+      uid: string,
+      speciesId: string,
+      row: 'front' | 'back',
+      overrides?: Partial<CreatureInstance>,
+    ): CreatureInstance => {
+      const sp = CONTENT_PACK.species.find((s) => s.id === speciesId)!;
+      return {
+        uid,
+        speciesId: sp.id,
+        element: sp.element,
+        clan: sp.clan,
+        level: 5,
+        maxHp: sp.baseStats.maxHp + 40,
+        hp: sp.baseStats.maxHp + 40,
+        atk: sp.baseStats.atk + 6,
+        def: sp.baseStats.def + 4,
+        spd: sp.baseStats.spd,
+        shield: 0,
+        weakness: 0,
+        charge: 2,
+        maxCharge: 4,
+        hostility: sp.baseHostility,
+        row,
+        statuses: [],
+        affixes: [],
+        skillIds: [...sp.skillIds],
+        ...overrides,
+      };
+    };
+
+    const brazierP1 = makeUnit('boss_brazier', 'ember_brazier', 'front', {
+      element: 'metal',
+      maxHp: 220,
+      hp: 200,
+      shield: 20,
+      hostility: 50,
+    });
+    const edictBack = makeUnit('add_edict', 'seal_edict', 'back', {
+      element: 'earth',
+      maxHp: 110,
+      hp: 110,
+    });
+    const activeMetal = makeUnit('ally_0', 'echo_eave', 'front', { hp: 120, maxHp: 120, charge: 1 });
+    const benchWater = makeUnit('ally_1', 'echo_well', 'back', { hp: 130, maxHp: 130, charge: 3 });
+    const benchWood = makeUnit('ally_2', 'corrode_moss', 'back', { hp: 120, maxHp: 120, charge: 2 });
+
+    const makeBrazierRun = (
+      phase: 1 | 2 | 3,
+      bossOverrides: Partial<CreatureInstance>,
+      charge: NonNullable<NonNullable<RunState['battle']>['bossState']>['charge'],
+      partyMembers: readonly CreatureInstance[] = [activeMetal, benchWater, benchWood],
+      activeIndex = 0,
+      enemies: readonly CreatureInstance[] = [
+        { ...brazierP1, ...bossOverrides },
+        edictBack,
+      ],
+    ): RunState => {
+      const bossUnit = enemies[0]!;
+      const condMet = bossUnit.hp * 100 < bossUnit.maxHp * 50;
+      return {
+        ...base,
+        tick: 90,
+        phase: 'battle',
+        party: {
+          ...base.party,
+          activeIndex,
+          members: [...partyMembers],
+        },
+        lastEvents: [
+          {
+            type: 'encounter_triggered',
+            encounterId: 'enc-5-0',
+            speciesId: 'ember_brazier',
+            tier: 'boss',
+            initiatedBy: 'player',
+          },
+        ],
+        battle: {
+          encounterId: 'enc-5-0',
+          isBoss: true,
+          allowEvade: false,
+          enemies: [...enemies],
+          enemyIntents: [
+            {
+              actorUid: bossUnit.uid,
+              skillId: charge ? charge.ultimateId : bossUnit.skillIds[0]!,
+              targetSide: 'player',
+              targetRow: charge ? charge.targetRow : 'front',
+              estimatedDamage: charge ? 60 : 16,
+            },
+            ...(enemies[1]
+              ? [
+                  {
+                    actorUid: enemies[1].uid,
+                    skillId: enemies[1].skillIds[0]!,
+                    targetSide: 'player' as const,
+                    targetRow: 'front' as const,
+                    estimatedDamage: 12,
+                  },
+                ]
+              : []),
+          ],
+          turn: phase + 2,
+          awaitingAction: 'player',
+          pactAttempts: 0,
+          maxPactAttempts: 3,
+          enemyEnrageStacks: 0,
+          enemyShieldBroken: false,
+          brokenEnemyUids: [],
+          enemyAdvantageHits: 0,
+          enemyAdvantageHitsByUid: {},
+          skillCooldowns: {},
+          pactTargetUid: bossUnit.uid,
+          pactFactors: {
+            weakness: 0,
+            sameClanCount: 0,
+            hostility: bossUnit.hostility,
+            chanceBp: 500,
+            breakdown: { baseBp: 1900, weaknessBp: 0, sameClanBp: 0, hostilityPenaltyBp: -2500 },
+            bondCondition: { kind: 'hp_below_pct', value: 50 },
+            conditionMet: condMet,
+          },
+          bossState: {
+            archetypeId: 'f5_warden_brazier',
+            bossUid: bossUnit.uid,
+            phase,
+            maxPhases: 3,
+            phaseThresholdsBp: [6500, 3000],
+            turnsSinceCharge: charge ? 0 : 1,
+            summonCount: phase >= 2 ? 1 : 0,
+            charge,
+          },
+        },
+      };
+    };
+
+    // (a) Real mountHud + verifyDomMatchesShadow 3-phase pact lock:
+    // P1 (1/3) & P2 (2/3 even with 30% < hp < 50% where hp_below_pct(50) is met!) MUST stay 'unmet'; P3 (3/3) unlocks to 'met'.
+    mountedEnv = installMountedUiEnv();
+    const hud = mountHud(mountedEnv.root as unknown as HTMLElement);
+    activeHud = hud;
+
+    const p1State = makeBrazierRun(1, { element: 'metal', hp: 180 }, null);
+    hud.update(projectRunStateToViewModel(p1State, { content: CONTENT_PACK }));
+    const domP1 = mountedEnv.readDom();
+    expect(domP1.conditionPillState).toBe('unmet');
+    expect(verifyDomMatchesShadow(domP1, p1State)).toEqual([]);
+
+    const p2LockedState = makeBrazierRun(2, { element: 'fire', hp: 88, shield: 10 }, null);
+    hud.update(projectRunStateToViewModel(p2LockedState, { content: CONTENT_PACK }));
+    const domP2 = mountedEnv.readDom();
+    expect(domP2.conditionPillState).toBe('unmet');
+    expect(verifyDomMatchesShadow(domP2, p2LockedState)).toEqual([]);
+
+    const p3UnlockedState = makeBrazierRun(3, { element: 'earth', hp: 50, shield: 0 }, null);
+    hud.update(projectRunStateToViewModel(p3UnlockedState, { content: CONTENT_PACK }));
+    const domP3 = mountedEnv.readDom();
+    expect(domP3.conditionPillState).toBe('met');
+    expect(verifyDomMatchesShadow(domP3, p3UnlockedState)).toEqual([]);
+
+    // (b) Audit Cat-1 #1 [P1]: P2 `f5_warden_brazier` (fire, charging `brazier_cataclysm` 2t) with `seal_edict` (earth) alive:
+    // Bot MUST NOT let earth add's WuXing advantage veto switching in `echo_well` (water) to counter-interrupt!
+    const p2ChargingState = makeBrazierRun(
+      2,
+      { element: 'fire', hp: 120, shield: 36, spd: 12 },
+      {
+        ultimateId: 'brazier_cataclysm',
+        element: 'fire',
+        targetRow: 'all',
+        basePower: 280,
+        pierceShield: true,
+        remainingTurns: 2,
+        totalTurns: 2,
+        interruptKinds: ['counter_element', 'min_weakness', 'charge_lock'],
+        interruptMinWeakness: 2,
+        backlashDamageBp: 1200,
+        backlashWeakness: 2,
+        backlashVulnerable: 2,
+      },
+      [
+        makeUnit('ally_metal', 'echo_eave', 'front', { hp: 110, maxHp: 120, charge: 1 }),
+        makeUnit('ally_water', 'echo_well', 'back', { hp: 130, maxHp: 130, charge: 3 }),
+      ],
+      0,
+    );
+    const p2Plan = decideBattleAction(p2ChargingState, new BattleUiMirror());
+    expect(p2Plan.simInput).toEqual({ type: 'switch_active', memberIndex: 1 });
+    expect(p2Plan.reason).toContain('boss_charge_interrupter');
+
+    // (c) Audit Cat-1 #2 [P1]: P3 `f5_warden_brazier` (earth, HP=8, shield=0, chanceBp=500 < 3800):
+    // Active `corrode_moss` MUST finish the boss with lethal wood attack instead of stalling with `uni_moss_dew`
+    // BOTH solo (`preview.phase === 'explore'`) AND with a living back-row add (`preview.phase === 'battle'`)!
+    const p3LowHpBoss = makeUnit('boss_brazier', 'ember_brazier', 'front', {
+      element: 'earth',
+      maxHp: 220,
+      hp: 8,
+      shield: 0,
+      hostility: 50,
+    });
+    const p3KillState = makeBrazierRun(
+      3,
+      {},
+      null,
+      [makeUnit('ally_moss', 'corrode_moss', 'front', { hp: 100, maxHp: 110, charge: 2 })],
+      0,
+      [p3LowHpBoss],
+    );
+    const p3KillPlan = decideBattleAction(p3KillState, new BattleUiMirror());
+    expect(p3KillPlan.simInput.type).toBe('use_skill');
+    const p3KillNext = step(p3KillState, p3KillPlan.simInput, CONTENT_PACK);
+    expect(p3KillNext.phase).toBe('explore');
+
+    const p3KillWithAddState = makeBrazierRun(
+      3,
+      {},
+      null,
+      [makeUnit('ally_moss', 'corrode_moss', 'front', { hp: 100, maxHp: 110, charge: 2 })],
+      0,
+      [p3LowHpBoss, edictBack],
+    );
+    const p3KillWithAddPlan = decideBattleAction(p3KillWithAddState, new BattleUiMirror());
+    expect(p3KillWithAddPlan.simInput.type).toBe('use_skill');
+    const p3KillWithAddNext = step(p3KillWithAddState, p3KillWithAddPlan.simInput, CONTENT_PACK);
+    expect(p3KillWithAddNext.phase).toBe('battle');
+    expect(p3KillWithAddNext.battle?.enemies.find((e) => e.uid === 'boss_brazier')?.hp ?? 0).toBeLessThanOrEqual(0);
+
+    // (c2) Section 6 `preview.phase === 'gameover'` `-5000` avoidance:
+    // Last survivor `seal_stele` (hp=8, shield=12 so `seal_bulwark` scores below attack without `-5000`) vs `ember_brazier` (atk=28, charge=0):
+    // `seal_etch` (slot 0) ends in `gameover`, while `seal_bulwark` (slot 1, +22 shield) survives!
+    const survivalBoss = makeUnit('boss_brazier', 'ember_brazier', 'front', {
+      element: 'earth',
+      maxHp: 220,
+      hp: 180,
+      atk: 28,
+      spd: 8,
+      shield: 0,
+      charge: 0,
+    });
+    const lastSurvivorStele = makeUnit('ally_stele_surv', 'seal_stele', 'front', {
+      hp: 8,
+      maxHp: 110,
+      def: 10,
+      spd: 18,
+      shield: 12,
+      charge: 2,
+    });
+    const rawSurviveState = makeBrazierRun(3, {}, null, [lastSurvivorStele], 0, [survivalBoss]);
+    const surviveOrDieState: RunState = {
+      ...rawSurviveState,
+      codex: {
+        ...rawSurviveState.codex,
+        entries: {
+          ...rawSurviveState.codex.entries,
+          ember_brazier: {
+            speciesId: 'ember_brazier',
+            seenCount: 1,
+            pactedCount: 1,
+            discoveredAffixes: [],
+          },
+        },
+      },
+    };
+    const etchPreview = step(
+      surviveOrDieState,
+      { type: 'use_skill', skillIndex: 0, targetIndex: 0 },
+      CONTENT_PACK,
+    );
+    const bulwarkPreview = step(
+      surviveOrDieState,
+      { type: 'use_skill', skillIndex: 1, targetIndex: 0 },
+      CONTENT_PACK,
+    );
+    expect(etchPreview.phase).toBe('gameover');
+    expect(bulwarkPreview.phase).not.toBe('gameover');
+    const survPlan = decideBattleAction(surviveOrDieState, new BattleUiMirror());
+    const survAfter = step(surviveOrDieState, survPlan.simInput, CONTENT_PACK);
+    expect(survAfter.phase).not.toBe('gameover');
+
+    // (d) R39 calibrated relics (`3943d00`): `relic_hush_talisman`, `relic_stone_mirror`, `relic_hanging_chime`
+    const starterParty = base.party.members;
+    const sealVulnParty = [makeUnit('p_seal_v', 'seal_gouge', 'front')];
+    expect(chooseBestShrineOptionIndex(['relic_stone_mirror'], starterParty)).toBe(0);
+    expect(chooseBestShrineOptionIndex(['relic_hanging_chime'], starterParty)).toBe(-1);
+    expect(chooseBestShrineOptionIndex(['relic_hanging_chime'], sealVulnParty)).toBe(0);
+    expect(chooseBestShrineOptionIndex(['relic_hush_talisman'], [makeUnit('p_moss', 'corrode_moss', 'front')])).toBe(0);
   });
 });
