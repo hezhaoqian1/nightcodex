@@ -112,6 +112,13 @@ const FLOOR_THEME_TONE_CLASSES: Readonly<Record<FloorThemeTone, string>> = {
   echo: 'nc-floor-chip--theme-echo',
 };
 
+const DEFAULT_SKILL_KEYS = ['J', 'K', 'L'] as const;
+
+const DEFAULT_SKILL_FALLBACKS: readonly { readonly key: string; readonly name: string }[] = [
+  { key: 'J', name: '基础击' },
+  { key: 'K', name: '压制破绽' },
+];
+
 function getMinimapCssSize(): { readonly w: number; readonly h: number } {
   if (typeof window !== 'undefined') {
     if (window.innerWidth <= 1120 || window.innerHeight <= 680) {
@@ -2346,7 +2353,7 @@ export function mountHud(
   skillPopover.appendChild(skillPopImpact);
 
   const skillSlotRefs = [skillSlot0, skillSlot1, skillSlot2] as const;
-  let currentActiveSkills: readonly SkillSlotView[] = [];
+  let currentActiveSkills: readonly (SkillSlotView | null | undefined)[] = [];
   let currentBattleLivingFoeCount = 0;
   let inspectedSkillSlot: number | null = null;
   let inspectedSkillPinned = false;
@@ -2364,6 +2371,35 @@ export function mountHud(
   let lastFactorClanKey = '';
   let lastFactorHostKey = '';
   let lastFactorBonusKey = '0|0';
+  let lastWhisperKey = 'hidden';
+  const lastSkillSlotKeys: string[] = ['', '', ''];
+  let lastTargetBtnKey = 'hidden';
+  let lastBattleActionsDense = false;
+  let lastPactBtnKey = '';
+  let lastFleeBtnKey = '';
+  let lastBattleActionHintKey = 'hidden';
+  let lastCoachPulseMask = 0;
+
+  function countInspectableActiveSkills(): number {
+    const limit = Math.min(currentActiveSkills.length, skillSlotRefs.length);
+    let count = 0;
+    for (let i = 0; i < limit; i += 1) {
+      if (currentActiveSkills[i] != null) {
+        count += 1;
+      }
+    }
+    return count;
+  }
+
+  function findNextInspectableSkillSlot(afterSlot: number): number | null {
+    const limit = Math.min(currentActiveSkills.length, skillSlotRefs.length);
+    for (let i = Math.max(0, afterSlot); i < limit; i += 1) {
+      if (currentActiveSkills[i] != null) {
+        return i;
+      }
+    }
+    return null;
+  }
 
   function syncInspectedSkillHighlight(activeSlot: number | null): void {
     if (lastHighlightedSkillSlot === activeSlot) {
@@ -2379,7 +2415,7 @@ export function mountHud(
   }
 
   function syncSkillInspectButtonState(): void {
-    const inspectableCount = Math.min(currentActiveSkills.length, skillSlotRefs.length);
+    const inspectableCount = countInspectableActiveSkills();
     const nextVisible = !bindingBar.hidden && !battleActions.hidden && inspectableCount > 0;
     if (nextVisible !== lastSkillInspectBtnVisible) {
       lastSkillInspectBtnVisible = nextVisible;
@@ -2419,7 +2455,7 @@ export function mountHud(
       closeSkillPopover();
       return;
     }
-    const inspectableCount = Math.min(currentActiveSkills.length, skillSlotRefs.length);
+    const inspectableCount = countInspectableActiveSkills();
     const impact = sk.impactPreview;
     const nextPopKey =
       `${sk.id}|${sk.keyHint}|${sk.name}|${sk.rowTarget ?? ''}|${sk.costTag ?? ''}|${sk.castable === false ? 0 : 1}|${sk.blockedReason ?? ''}|${sk.description ?? ''}|${currentBattleLivingFoeCount >= 2 ? 2 : 1}|${inspectableCount > 1 ? 1 : 0}|` +
@@ -3121,6 +3157,24 @@ export function mountHud(
         factorBonusChip.removeAttribute('aria-label');
         factorBonusChip.className = 'nc-factor-chip nc-num';
       }
+      lastSkillSlotKeys[0] = '';
+      lastSkillSlotKeys[1] = '';
+      lastSkillSlotKeys[2] = '';
+      lastPactBtnKey = '';
+      lastFleeBtnKey = '';
+      if (lastTargetBtnKey !== 'hidden') {
+        lastTargetBtnKey = 'hidden';
+        targetBtn.hidden = true;
+      }
+      if (lastBattleActionsDense) {
+        lastBattleActionsDense = false;
+        battleActions.classList.remove('nc-battle-actions--dense');
+      }
+      if (lastBattleActionHintKey !== 'hidden') {
+        lastBattleActionHintKey = 'hidden';
+        battleActionHint.hidden = true;
+        battleActionHint.title = '';
+      }
       closeSkillPopover();
       return;
     }
@@ -3131,7 +3185,8 @@ export function mountHud(
     lastBattleTargetKey = nextBattleTargetKey;
 
     bindingBar.hidden = false;
-    currentActiveSkills = battle.activeSkills ?? [];
+    const activeSkillsList = Array.isArray(battle.activeSkills) ? battle.activeSkills : null;
+    currentActiveSkills = activeSkillsList ?? [];
     const livingFoeCount =
       battle.livingFoeCount ?? battle.foes.filter((f) => f.hp > 0).length;
     currentBattleLivingFoeCount = livingFoeCount;
@@ -3147,28 +3202,42 @@ export function mountHud(
     const hasLivingFoe = battle.foes.some((f) => f.hp > 0);
     const frontCleared =
       hasLivingFoe && !battle.foes.some((f) => f.hp > 0 && f.row === 'front');
-    const defaultSkillKeys = ['J', 'K', 'L'] as const;
-    const backSnipeKeys: string[] = [];
-    const activeSkillsList = battle.activeSkills ?? [];
-    for (let i = 0; i < activeSkillsList.length; i += 1) {
-      const sk = activeSkillsList[i];
-      if (sk !== undefined && (sk.rowTarget === 'back' || sk.name.endsWith('·后'))) {
-        const rawHint = sk.keyHint?.trim();
-        const hint =
-          rawHint !== undefined && rawHint.length > 0
-            ? rawHint
-            : (defaultSkillKeys[i] ?? String(i + 1));
-        const keyToken = `[${hint}]`;
-        if (!backSnipeKeys.includes(keyToken)) {
-          backSnipeKeys.push(keyToken);
+    let backSnipeCount = 0;
+    let firstBackSnipeKey = '';
+    let backSnipeKeysLabel = '';
+    if (activeSkillsList !== null) {
+      for (let i = 0; i < activeSkillsList.length; i += 1) {
+        const sk = activeSkillsList[i];
+        if (
+          sk != null &&
+          (sk.rowTarget === 'back' || (typeof sk.name === 'string' && sk.name.endsWith('·后')))
+        ) {
+          const rawHint = sk.keyHint?.trim();
+          const hint =
+            rawHint !== undefined && rawHint.length > 0
+              ? rawHint
+              : (DEFAULT_SKILL_KEYS[i] ?? String(i + 1));
+          const keyToken = `[${hint}]`;
+          if (
+            backSnipeKeysLabel !== keyToken &&
+            !backSnipeKeysLabel.startsWith(`${keyToken}/`) &&
+            !backSnipeKeysLabel.endsWith(`/${keyToken}`) &&
+            !backSnipeKeysLabel.includes(`/${keyToken}/`)
+          ) {
+            if (backSnipeCount === 0) {
+              firstBackSnipeKey = keyToken;
+              backSnipeKeysLabel = keyToken;
+            } else {
+              backSnipeKeysLabel += `/${keyToken}`;
+            }
+            backSnipeCount += 1;
+          }
         }
       }
     }
-    const hasBackSnipe = backSnipeKeys.length > 0;
-    const backSnipeKeysLabel = backSnipeKeys.join('/');
+    const hasBackSnipe = backSnipeCount > 0;
     const backSnipePhrase = hasBackSnipe ? `${backSnipeKeysLabel} 越排满伤` : '';
-    const isPrimaryOnlyBackSnipe =
-      backSnipeKeys.length === 1 && backSnipeKeys[0] === '[J]';
+    const isPrimaryOnlyBackSnipe = backSnipeCount === 1 && firstBackSnipeKey === '[J]';
     const backMetaMode =
       metaRow !== 'back'
         ? 'front'
@@ -3357,7 +3426,7 @@ export function mountHud(
       factorHostText.textContent = useCompactLabels
         ? `▼敌-${hostilityPenalty}%`
         : `▼ 敌意 -${hostilityPenalty}%`;
-      const hostTip = `敌意结契减益（-${hostilityPenalty}%）`;
+      const hostTip = `综合敌意（本层敌意 + 目标自身敌意）带来的结契减益（-${hostilityPenalty}%；结契失败会推高敌意，可通过安抚技或火盆敛息降低）`;
       factorHostChip.title = hostTip;
       factorHostChip.setAttribute('aria-label', hostTip);
     }
@@ -3403,18 +3472,29 @@ export function mountHud(
       conditionPill.title = '';
     }
 
+    const hasInteractiveActions =
+      handlers?.onUseSkill !== undefined || handlers?.onAttemptPact !== undefined;
+    const canPact = activeAllyAlive && binding.conditionMet && !attemptsExhausted;
+    const isPartyFull = battle.allies.length >= 3;
+
     const rawPactHint = suppressPactHint ? '' : (binding.pactSetupHint?.trim() ?? '');
-    if (rawPactHint !== lastPactSetupHintKey) {
-      lastPactSetupHintKey = rawPactHint;
-      if (rawPactHint.length > 0) {
-        const hasCaution = rawPactHint.includes('遭克慎入');
+    const effectivePactHint =
+      rawPactHint.length > 0
+        ? rawPactHint
+        : !suppressPactHint && hasInteractiveActions && isPartyFull && canPact
+          ? '满编直投：[Shift+P] 跳过换位直接仅入谱'
+          : '';
+    if (effectivePactHint !== lastPactSetupHintKey) {
+      lastPactSetupHintKey = effectivePactHint;
+      if (effectivePactHint.length > 0) {
+        const hasCaution = effectivePactHint.includes('遭克慎入');
         pactHintStrip.hidden = false;
         pactHintStrip.className = hasCaution
           ? 'nc-pact-hint-strip nc-pact-hint-strip--caution nc-num'
           : 'nc-pact-hint-strip nc-num';
-        pactHintStrip.textContent = `◇ ${rawPactHint}`;
-        pactHintStrip.title = rawPactHint;
-        pactHintStrip.setAttribute('aria-label', rawPactHint);
+        pactHintStrip.textContent = `◇ ${effectivePactHint}`;
+        pactHintStrip.title = effectivePactHint;
+        pactHintStrip.setAttribute('aria-label', effectivePactHint);
       } else {
         pactHintStrip.hidden = true;
         pactHintStrip.className = 'nc-pact-hint-strip nc-num';
@@ -3424,32 +3504,29 @@ export function mountHud(
       }
     }
 
-    const hasInteractiveActions =
-      handlers?.onUseSkill !== undefined || handlers?.onAttemptPact !== undefined;
     battleActions.hidden = !hasInteractiveActions;
     if (hasInteractiveActions) {
-      const skillSlots = [skillSlot0, skillSlot1, skillSlot2] as const;
-      const defaultFallbacks: readonly { readonly key: string; readonly name: string }[] = [
-        { key: 'J', name: '基础击' },
-        { key: 'K', name: '压制破绽' },
-      ];
-      const hasExplicitSkills = battle.activeSkills !== undefined;
-      for (let i = 0; i < skillSlots.length; i++) {
-        const slot = skillSlots[i];
+      const hasExplicitSkills = activeSkillsList !== null;
+      let visibleSkillCount = 0;
+      for (let i = 0; i < skillSlotRefs.length; i++) {
+        const slot = skillSlotRefs[i];
         if (!slot) continue;
         const { wrap, btn } = slot;
-        const sk = battle.activeSkills?.[i];
-        const fallback = hasExplicitSkills ? undefined : defaultFallbacks[i];
+        const sk = activeSkillsList !== null ? activeSkillsList[i] : undefined;
+        const fallback = hasExplicitSkills ? undefined : DEFAULT_SKILL_FALLBACKS[i];
         if (!sk && !fallback) {
-          wrap.hidden = true;
-          wrap.classList.remove('nc-skill-slot--disabled');
-          btn.hidden = true;
-          btn.disabled = true;
-          delete btn.dataset.skillIndex;
+          if (lastSkillSlotKeys[i] !== 'hidden') {
+            lastSkillSlotKeys[i] = 'hidden';
+            wrap.hidden = true;
+            wrap.classList.remove('nc-skill-slot--disabled');
+            wrap.title = '';
+            btn.hidden = true;
+            btn.disabled = true;
+            delete btn.dataset.skillIndex;
+          }
           continue;
         }
-        wrap.hidden = false;
-        btn.hidden = false;
+        visibleSkillCount += 1;
         const keyLabel = sk?.keyHint ?? fallback?.key ?? String(i + 1);
         const nameLabel = sk?.name ?? fallback?.name ?? '秘技';
         const backSuffix =
@@ -3459,109 +3536,180 @@ export function mountHud(
             ? `·${sk.costTag}`
             : '';
         const blocked = sk?.castable === false;
-        btn.textContent = `[${keyLabel}] ${nameLabel}${backSuffix}${costSuffix}${blocked ? ' ✕' : ''}`;
-        btn.disabled = blocked;
-        wrap.classList.toggle('nc-skill-slot--disabled', blocked);
         const skillDesc = sk?.description?.trim() ?? '';
         const blockedMsg = sk?.blockedReason?.trim() ?? '';
         const impact = sk?.impactPreview;
-        const impactTip =
-          impact !== undefined
-            ? [impact.targetSummary, impact.matchupTag ?? '', impact.effectSummary]
-                .filter((s) => s.length > 0)
-                .join(' · ')
-            : '';
-        const backTip =
-          sk?.rowTarget === 'back'
-            ? '自动越排锁定后排敌兽（按 [Tab] 或点击敌兽可手动指定目标）'
-            : '';
-        const tipText = [blockedMsg, impactTip, backTip, skillDesc, '按 [I] 切换招式预览']
-          .filter((s) => s.length > 0)
-          .join(' · ');
-        btn.title = tipText;
-        btn.setAttribute('aria-description', tipText);
-        wrap.title = blocked ? tipText : '';
-        btn.dataset.skillIndex = String(sk?.skillIndex ?? i);
+        const impactTarget = impact?.targetSummary ?? '';
+        const impactMatchup = impact?.matchupTag ?? '';
+        const impactEffect = impact?.effectSummary ?? '';
+        const rowTarget = sk?.rowTarget ?? '';
+        const skillIndexStr = String(sk?.skillIndex ?? i);
+        const nextSlotKey =
+          `v\u0000${keyLabel}\u0000${nameLabel}\u0000${backSuffix}\u0000${costSuffix}\u0000${blocked ? 1 : 0}\u0000${skillIndexStr}\u0000${rowTarget}\u0000${blockedMsg}\u0000${impact !== undefined ? 1 : 0}\u0000${impactTarget}\u0000${impactMatchup}\u0000${impactEffect}\u0000${skillDesc}`;
+        if (lastSkillSlotKeys[i] !== nextSlotKey) {
+          lastSkillSlotKeys[i] = nextSlotKey;
+          wrap.hidden = false;
+          btn.hidden = false;
+          btn.textContent = `[${keyLabel}] ${nameLabel}${backSuffix}${costSuffix}${blocked ? ' ✕' : ''}`;
+          btn.disabled = blocked;
+          wrap.classList.toggle('nc-skill-slot--disabled', blocked);
+          let impactTip = '';
+          if (impact !== undefined) {
+            if (impactTarget.length > 0) {
+              impactTip = impactTarget;
+            }
+            if (impactMatchup.length > 0) {
+              impactTip = impactTip.length > 0 ? `${impactTip} · ${impactMatchup}` : impactMatchup;
+            }
+            if (impactEffect.length > 0) {
+              impactTip = impactTip.length > 0 ? `${impactTip} · ${impactEffect}` : impactEffect;
+            }
+          }
+          const backTip =
+            rowTarget === 'back'
+              ? '自动越排锁定后排敌兽（按 [Tab] 或点击敌兽可手动指定目标）'
+              : '';
+          let tipText = '';
+          if (blockedMsg.length > 0) {
+            tipText = blockedMsg;
+          }
+          if (impactTip.length > 0) {
+            tipText = tipText.length > 0 ? `${tipText} · ${impactTip}` : impactTip;
+          }
+          if (backTip.length > 0) {
+            tipText = tipText.length > 0 ? `${tipText} · ${backTip}` : backTip;
+          }
+          if (skillDesc.length > 0) {
+            tipText = tipText.length > 0 ? `${tipText} · ${skillDesc}` : skillDesc;
+          }
+          tipText = tipText.length > 0 ? `${tipText} · 按 [I] 切换招式预览` : '按 [I] 切换招式预览';
+          btn.title = tipText;
+          btn.setAttribute('aria-description', tipText);
+          wrap.title = blocked ? tipText : '';
+          btn.dataset.skillIndex = skillIndexStr;
+        }
       }
 
       const showTargetCycle = handlers?.onCycleTarget !== undefined && livingFoeCount >= 2;
-      targetBtn.hidden = !showTargetCycle;
       if (showTargetCycle) {
         const fallbackFoe = battle.foes.find((f) => f.hp > 0);
         const targetLabel = battle.selectedTargetName ?? fallbackFoe?.name ?? '目标';
         const rowTag = (battle.selectedTargetRow ?? fallbackFoe?.row) === 'back' ? '·后' : '·前';
-        targetBtn.textContent = `[Tab] ◎${targetLabel}${rowTag}`;
-        targetBtn.title = '按 [Tab] 或 [Q] 切换攻击与结契目标（后排目标单攻受 60%、群攻受 85%、越排技受 100% 伤害；[P] 对当前选中目标结契）';
+        const nextTargetBtnKey = `v\u0000${targetLabel}\u0000${rowTag}`;
+        if (lastTargetBtnKey !== nextTargetBtnKey) {
+          lastTargetBtnKey = nextTargetBtnKey;
+          targetBtn.hidden = false;
+          targetBtn.textContent = `[Tab] ◎${targetLabel}${rowTag}`;
+          targetBtn.title = '按 [Tab] 或 [Q] 切换攻击与结契目标（后排目标单攻受 60%、群攻受 85%、越排技受 100% 伤害；[P] 对当前选中目标结契）';
+        }
+      } else if (lastTargetBtnKey !== 'hidden') {
+        lastTargetBtnKey = 'hidden';
+        targetBtn.hidden = true;
       }
 
-      const canPact = activeAllyAlive && binding.conditionMet && !attemptsExhausted;
-      pactBtn.disabled = !canPact;
-      pactSlot.classList.toggle('nc-pact-slot--disabled', !canPact);
-      const visibleSkillCount = skillSlots.filter((s) => !s.wrap.hidden).length;
-      battleActions.classList.toggle('nc-battle-actions--dense', visibleSkillCount >= 3 && showTargetCycle);
+      const nextDense = visibleSkillCount >= 3 && showTargetCycle;
+      if (nextDense !== lastBattleActionsDense) {
+        lastBattleActionsDense = nextDense;
+        battleActions.classList.toggle('nc-battle-actions--dense', nextDense);
+      }
+
       const targetDiffersFromPact =
         showTargetCycle &&
         battle.selectedTargetName !== undefined &&
         battle.selectedTargetName !== null &&
         battle.selectedTargetName !== binding.targetName;
-      pactBtn.textContent = attemptsExhausted
-        ? '[P] 结契次数耗尽'
-        : !activeAllyAlive
-          ? '[P] 需先换阵'
-          : targetDiffersFromPact
-            ? visibleSkillCount >= 3
-              ? `[P] 契·${binding.targetName} ${chance}%`
-              : `[P] 结契·${binding.targetName} ${chance}%`
-            : `[P] 结契 ${chance}%`;
-      const isPartyFull = battle.allies.length >= 3;
-      const pactTooltip = canPact
-        ? isPartyFull
-          ? `按 [P] 对「${binding.targetName}」尝试结契（当前成功率 ${chance}%；满编结契将打开替换槽位选择，可自主指定替换后排成员）`
-          : `按 [P] 对「${binding.targetName}」尝试结契（当前成功率 ${chance}%）`
-        : attemptsExhausted
-          ? '本战结契次数已耗尽，无法再次尝试结契'
+      const densePactLabel = visibleSkillCount >= 3 ? 1 : 0;
+      const condLabelForTip = binding.bondConditionLabel ?? '';
+      const nextPactBtnKey = `${canPact ? 1 : 0}\u0000${attemptsExhausted ? 1 : 0}\u0000${activeAllyAlive ? 1 : 0}\u0000${targetDiffersFromPact ? 1 : 0}\u0000${densePactLabel}\u0000${isPartyFull ? 1 : 0}\u0000${chance}\u0000${binding.targetName}\u0000${condLabelForTip}`;
+      if (lastPactBtnKey !== nextPactBtnKey) {
+        lastPactBtnKey = nextPactBtnKey;
+        pactBtn.disabled = !canPact;
+        pactSlot.classList.toggle('nc-pact-slot--disabled', !canPact);
+        pactBtn.textContent = attemptsExhausted
+          ? '[P] 结契次数耗尽'
           : !activeAllyAlive
-            ? '当前主战已倒下，请先按 [1]/[2]/[3] 切换存活夜兽后再结契'
-            : `尚未满足结契条件：${binding.bondConditionLabel ?? '请先达成目标结契条件'}`;
-      pactBtn.title = pactTooltip;
-      pactSlot.title = canPact ? '' : pactTooltip;
+            ? '[P] 需先换阵'
+            : targetDiffersFromPact
+              ? visibleSkillCount >= 3
+                ? `[P] 契·${binding.targetName} ${chance}%`
+                : `[P] 结契·${binding.targetName} ${chance}%`
+              : `[P] 结契 ${chance}%`;
+        const pactTooltip = canPact
+          ? isPartyFull
+            ? `按 [P] 对「${binding.targetName}」尝试结契（当前成功率 ${chance}%；满编按 [P] 选替换槽位，按 [Shift+P] 直接仅入谱（跳过换位弹窗））`
+            : `按 [P] 对「${binding.targetName}」尝试结契（当前成功率 ${chance}%）`
+          : attemptsExhausted
+            ? '本战结契次数已耗尽，无法再次尝试结契'
+            : !activeAllyAlive
+              ? '当前主战已倒下，请先按 [1]/[2]/[3] 切换存活夜兽后再结契'
+              : `尚未满足结契条件：${binding.bondConditionLabel ?? '请先达成目标结契条件'}`;
+        pactBtn.title = pactTooltip;
+        pactBtn.setAttribute('aria-description', pactTooltip);
+        pactSlot.title = canPact ? '' : pactTooltip;
+      }
 
       const isBossBattle = battle.isBoss === true;
       const isEliteTrial = battle.isEliteTrial === true;
       const canFlee = battle.canFlee !== false && !isBossBattle && !isEliteTrial;
       const fleeDelta = safeInt(battle.fleeHostilityDelta ?? 10, 0);
-      fleeBtn.disabled = !canFlee;
-      fleeBtn.textContent = canFlee
-        ? showTargetCycle
-          ? '[F] 撤退'
-          : `[F] 撤退 (+${fleeDelta}敌意)`
-        : showTargetCycle
-          ? '不可撤退'
+      const nextFleeBtnKey = `${canFlee ? 1 : 0}|${showTargetCycle ? 1 : 0}|${fleeDelta}|${isEliteTrial ? 1 : 0}|${isBossBattle ? 1 : 0}`;
+      if (lastFleeBtnKey !== nextFleeBtnKey) {
+        lastFleeBtnKey = nextFleeBtnKey;
+        fleeBtn.disabled = !canFlee;
+        fleeBtn.textContent = canFlee
+          ? showTargetCycle
+            ? '[F] 撤退'
+            : `[F] 撤退 (+${fleeDelta}敌意)`
+          : showTargetCycle
+            ? '不可撤退'
+            : isEliteTrial
+              ? '试炼不可撤退'
+              : isBossBattle
+                ? '镇守不可撤退'
+                : '绝路不可撤退';
+        fleeBtn.title = canFlee
+          ? `撤退脱战（本层敌意 +${fleeDelta}）`
           : isEliteTrial
-            ? '试炼不可撤退'
+            ? '精锐试炼不可撤退'
             : isBossBattle
-              ? '镇守不可撤退'
-              : '绝路不可撤退';
-      fleeBtn.title = canFlee
-        ? `撤退脱战（本层敌意 +${fleeDelta}）`
-        : isEliteTrial
-          ? '精锐试炼不可撤退'
-          : isBossBattle
-            ? '镇守首领不可撤退'
-            : '此战绝路封锁，不可撤退';
-      battleActionHint.hidden = true;
+              ? '镇守首领不可撤退'
+              : '此战绝路封锁，不可撤退';
+      }
+
+      if (lastBattleActionHintKey !== 'hidden') {
+        lastBattleActionHintKey = 'hidden';
+        battleActionHint.hidden = true;
+        battleActionHint.title = '';
+      }
     } else if (battle.canFlee !== undefined) {
       const fleeDelta = safeInt(battle.fleeHostilityDelta ?? 10, 0);
-      battleActionHint.hidden = false;
-      battleActionHint.textContent = battle.canFlee
-        ? `[F] 撤退 (+${fleeDelta}敌意)`
-        : battle.isBoss
-          ? '镇守不可撤退 · [R] 重开'
-          : battle.isEliteTrial
-            ? '试炼不可撤退 · [R] 重开'
-            : '此战不可撤退 · [R] 重开';
-    } else {
+      const isBossBattle = battle.isBoss === true;
+      const isEliteTrial = battle.isEliteTrial === true;
+      const canFleeNonInteractive = battle.canFlee !== false && !isBossBattle && !isEliteTrial;
+      const nextHintKey = `v|${canFleeNonInteractive ? 1 : 0}|${fleeDelta}|${isBossBattle ? 1 : 0}|${isEliteTrial ? 1 : 0}|${isPartyFull ? 1 : 0}|${canPact ? 1 : 0}`;
+      if (lastBattleActionHintKey !== nextHintKey) {
+        lastBattleActionHintKey = nextHintKey;
+        battleActionHint.hidden = false;
+        const baseHint = canFleeNonInteractive
+          ? `[F] 撤退 (+${fleeDelta}敌意)`
+          : isBossBattle
+            ? '镇守不可撤退 · [R] 重开'
+            : isEliteTrial
+              ? '试炼不可撤退 · [R] 重开'
+              : '此战不可撤退 · [R] 重开';
+        battleActionHint.textContent =
+          canFleeNonInteractive && isPartyFull && canPact
+            ? `${baseHint} · [Shift+P] 仅入谱`
+            : baseHint;
+        battleActionHint.title =
+          isPartyFull && canPact
+            ? `${baseHint} · 满编战中按 [Shift+P] 跳过换位弹窗直接仅入谱`
+            : '';
+      }
+    } else if (lastBattleActionHintKey !== 'hidden') {
+      lastBattleActionHintKey = 'hidden';
       battleActionHint.hidden = true;
+      battleActionHint.title = '';
     }
     if (targetChanged && inspectedSkillSlot !== null && !inspectedSkillPinned) {
       closeSkillPopover();
@@ -3988,10 +4136,18 @@ export function mountHud(
       lastOnboardingHighlightAction === 'pact' &&
       !pactBtn.hidden &&
       !pactBtn.disabled;
-    skillBtn0.classList.toggle('nc-btn--coach-pulse', highlightSkill0);
-    skillBtn1.classList.toggle('nc-btn--coach-pulse', highlightSkill1);
-    skillBtn2.classList.toggle('nc-btn--coach-pulse', highlightSkill2);
-    pactBtn.classList.toggle('nc-btn--coach-pulse', highlightPact);
+    const nextCoachPulseMask =
+      (highlightSkill0 ? 1 : 0) |
+      (highlightSkill1 ? 2 : 0) |
+      (highlightSkill2 ? 4 : 0) |
+      (highlightPact ? 8 : 0);
+    if (nextCoachPulseMask !== lastCoachPulseMask) {
+      lastCoachPulseMask = nextCoachPulseMask;
+      skillBtn0.classList.toggle('nc-btn--coach-pulse', highlightSkill0);
+      skillBtn1.classList.toggle('nc-btn--coach-pulse', highlightSkill1);
+      skillBtn2.classList.toggle('nc-btn--coach-pulse', highlightSkill2);
+      pactBtn.classList.toggle('nc-btn--coach-pulse', highlightPact);
+    }
     syncSkillInspectButtonState();
   }
 
@@ -4019,19 +4175,16 @@ export function mountHud(
       closeSkillPopover();
       return null;
     }
-    const inspectableCount = Math.min(currentActiveSkills.length, skillSlotRefs.length);
-    if (inspectableCount <= 0) {
+    const startIdx =
+      inspectedSkillSlot === null || skillPopover.hidden || inspectedSkillSlot < 0
+        ? 0
+        : inspectedSkillSlot + 1;
+    const nextSlot = findNextInspectableSkillSlot(startIdx);
+    if (nextSlot === null) {
       closeSkillPopover();
       return null;
     }
-    if (inspectedSkillSlot === null || skillPopover.hidden || inspectedSkillSlot < 0) {
-      inspectedSkillSlot = 0;
-    } else if (inspectedSkillSlot + 1 < inspectableCount) {
-      inspectedSkillSlot += 1;
-    } else {
-      closeSkillPopover();
-      return null;
-    }
+    inspectedSkillSlot = nextSlot;
     inspectedSkillPinned = true;
     syncSkillPopover();
     return inspectedSkillSlot;
@@ -4078,27 +4231,38 @@ export function mountHud(
       vm.pendingVault != null ||
       vm.altarOffer != null ||
       vm.eliteTrialOffer != null;
+    let nextWhisperKey: string;
+    let nextWhisperText = '';
+    let nextWhisperClass = 'nc-whisper-bar';
     if (hasExploreBlockingModal) {
-      whisperBar.hidden = true;
-      whisperBar.title = '';
-      whisperBar.className = 'nc-whisper-bar';
+      nextWhisperKey = 'hidden';
     } else if (vm.saveNotice && vm.saveNotice.text.trim().length > 0) {
-      whisperBar.hidden = false;
-      whisperBar.textContent = vm.saveNotice.text;
-      whisperBar.title = vm.saveNotice.text;
-      whisperBar.className =
+      nextWhisperText = vm.saveNotice.text;
+      nextWhisperClass =
         vm.saveNotice.tone === 'warn'
           ? 'nc-whisper-bar nc-whisper-bar--warn'
           : 'nc-whisper-bar nc-whisper-bar--saved';
+      nextWhisperKey = `notice\u0000${vm.saveNotice.tone ?? ''}\u0000${nextWhisperText}`;
     } else if (vm.latestEventLine && vm.latestEventLine.trim().length > 0) {
-      whisperBar.hidden = false;
-      whisperBar.textContent = vm.latestEventLine;
-      whisperBar.title = vm.latestEventLine;
-      whisperBar.className = 'nc-whisper-bar';
+      nextWhisperText = vm.latestEventLine;
+      nextWhisperKey = `event\u0000${nextWhisperText}`;
     } else {
-      whisperBar.hidden = true;
-      whisperBar.title = '';
-      whisperBar.className = 'nc-whisper-bar';
+      nextWhisperKey = 'hidden';
+    }
+    if (nextWhisperKey !== lastWhisperKey) {
+      lastWhisperKey = nextWhisperKey;
+      if (nextWhisperKey === 'hidden') {
+        whisperBar.hidden = true;
+        whisperBar.title = '';
+        whisperBar.removeAttribute('aria-label');
+        whisperBar.className = 'nc-whisper-bar';
+      } else {
+        whisperBar.hidden = false;
+        whisperBar.textContent = nextWhisperText;
+        whisperBar.title = nextWhisperText;
+        whisperBar.setAttribute('aria-label', nextWhisperText);
+        whisperBar.className = nextWhisperClass;
+      }
     }
 
     previewBadge.hidden = options?.isPreview !== true;
@@ -4379,6 +4543,14 @@ export function mountHud(
     lastFactorClanKey = '';
     lastFactorHostKey = '';
     lastFactorBonusKey = '0|0';
+    lastWhisperKey = 'hidden';
+    lastSkillSlotKeys.fill('');
+    lastTargetBtnKey = 'hidden';
+    lastBattleActionsDense = false;
+    lastPactBtnKey = '';
+    lastFleeBtnKey = '';
+    lastBattleActionHintKey = 'hidden';
+    lastCoachPulseMask = 0;
     lastBattleTargetKey = '';
     lastDungeonView = null;
     lastMinimapDungeonRef = null;

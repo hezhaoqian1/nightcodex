@@ -69,6 +69,8 @@ const DIFFICULTY_LABELS: Readonly<Record<DifficultyId, string>> = {
 const SIG_FIELD = '\u001f';
 const SIG_RECORD = '\u001e';
 const SIG_GROUP = '\u001d';
+const BACKUP_PLACEHOLDER_LIVE = '粘贴 NC1-... 跨设备备份码...';
+const BACKUP_PLACEHOLDER_PREVIEW = '预览模式已锁定备份码导入与导出（切换正式存档后可用）';
 
 let nextChronicleTitleId = 1;
 
@@ -309,6 +311,7 @@ export function mountChronicleModal(
   let currentIsPreview = false;
   let currentSpeciesNameById: ReadonlyMap<string, string> | undefined;
   let lastRenderSignature: string | null = null;
+  let lastBackupControlsPreview: boolean | null = null;
   let previouslyFocused: FocusableLike | null = null;
   let backupAsyncSeq = 0;
   let currentBackupStatusTone: BackupStatusTone = 'idle';
@@ -422,7 +425,7 @@ export function mountChronicleModal(
 
   const backupInput = createEl('textarea', 'nc-chronicle-backup-input nc-num');
   backupInput.rows = 2;
-  backupInput.placeholder = '粘贴 NC1-... 跨设备备份码...';
+  backupInput.placeholder = BACKUP_PLACEHOLDER_LIVE;
   backupInput.setAttribute('aria-label', '跨设备备份码输入框');
   backupInput.setAttribute('spellcheck', 'false');
   backupInput.setAttribute('autocomplete', 'off');
@@ -483,10 +486,23 @@ export function mountChronicleModal(
   };
 
   const syncBackupControls = (isPreview: boolean): void => {
+    if (lastBackupControlsPreview === isPreview) {
+      return;
+    }
+    lastBackupControlsPreview = isPreview;
     previewNoticeEl.hidden = !isPreview;
     backupStatusEl.hidden = isPreview && currentBackupStatusTone !== 'error';
+    backupSection.classList.toggle('nc-chronicle-backup--preview-locked', isPreview);
     backupInput.disabled = isPreview;
     backupInput.readOnly = isPreview;
+    if (isPreview) {
+      backupInput.setAttribute('aria-disabled', 'true');
+    } else if (typeof backupInput.removeAttribute === 'function') {
+      backupInput.removeAttribute('aria-disabled');
+    } else {
+      backupInput.setAttribute('aria-disabled', 'false');
+    }
+    backupInput.placeholder = isPreview ? BACKUP_PLACEHOLDER_PREVIEW : BACKUP_PLACEHOLDER_LIVE;
     exportBtn.disabled = isPreview || callbacks.onExportBackup === undefined;
     importMergeBtn.disabled = isPreview || callbacks.onImportBackup === undefined;
     importReplaceBtn.disabled = isPreview || callbacks.onImportBackup === undefined;
@@ -688,11 +704,11 @@ export function mountChronicleModal(
     speciesNameById?: ReadonlyMap<string, string>,
   ): void => {
     const signature = buildChronicleSignature(summary, isPreview, speciesNameById);
-    syncBackupControls(isPreview);
     if (signature === lastRenderSignature) {
       return;
     }
     lastRenderSignature = signature;
+    syncBackupControls(isPreview);
 
     const totalRuns = safeNonNegInt(summary.totalRuns);
     const totalVictories = safeNonNegInt(summary.totalVictories);
@@ -898,6 +914,7 @@ export function mountChronicleModal(
       return;
     }
     const wasOpen = openState;
+    const prevIsPreview = currentIsPreview;
     currentSummary = summary;
     currentIsPreview = Boolean(options?.isPreview);
     currentSpeciesNameById = options?.speciesNameById;
@@ -915,6 +932,9 @@ export function mountChronicleModal(
       );
       openState = true;
       backdrop.hidden = false;
+    } else if (!prevIsPreview && currentIsPreview) {
+      backupAsyncSeq += 1;
+      backupInput.value = '';
     }
 
     renderSummary(summary, currentIsPreview, currentSpeciesNameById);
@@ -942,11 +962,17 @@ export function mountChronicleModal(
     if (options?.speciesNameById !== undefined) {
       currentSpeciesNameById = options.speciesNameById;
     }
-    if (prevIsPreview !== currentIsPreview && currentBackupStatusTone === 'idle') {
-      setBackupStatus(
-        '可生成 NC1 备份码迁移跨设备进度，或粘贴备份码进行合并 / 覆盖导入。',
-        'idle',
-      );
+    if (prevIsPreview !== currentIsPreview) {
+      if (openState && !prevIsPreview && currentIsPreview) {
+        backupAsyncSeq += 1;
+        backupInput.value = '';
+      }
+      if (currentBackupStatusTone === 'idle') {
+        setBackupStatus(
+          '可生成 NC1 备份码迁移跨设备进度，或粘贴备份码进行合并 / 覆盖导入。',
+          'idle',
+        );
+      }
     }
     if (!openState) {
       return;
@@ -977,6 +1003,7 @@ export function mountChronicleModal(
     currentSummary = null;
     currentSpeciesNameById = undefined;
     lastRenderSignature = null;
+    lastBackupControlsPreview = null;
 
     closeBtn.removeEventListener('click', onCloseBtnClick);
     backdrop.removeEventListener('click', onBackdropClick);

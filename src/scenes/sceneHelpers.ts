@@ -13,6 +13,7 @@ import type {
   EncounterTier,
   PactConditionDef,
   Rarity,
+  RelicDef,
   RunState,
   SkillDef,
   SpeciesDef,
@@ -492,6 +493,7 @@ const STATUS_DISPLAY_LABELS: Readonly<Record<string, string>> = {
   weakness: '虚弱',
 };
 const SKILL_LOOKUP_CACHE = new WeakMap<ContentPack, ReadonlyMap<string, SkillDef>>();
+const RELIC_LOOKUP_CACHE = new WeakMap<ContentPack, ReadonlyMap<string, RelicDef>>();
 
 function skillDefAppliesWeakness(skill: SkillDef | undefined): boolean {
   if (!skill) {
@@ -595,6 +597,52 @@ function inferGateFromBlockedReason(
   return 'other';
 }
 
+function buildRelicLookup(content?: ContentPack): ReadonlyMap<string, RelicDef> | null {
+  if (!content || !Array.isArray(content.relics)) {
+    return null;
+  }
+  const cached = RELIC_LOOKUP_CACHE.get(content);
+  if (cached !== undefined) {
+    return cached;
+  }
+  const map = new Map<string, RelicDef>();
+  for (const def of content.relics) {
+    if (def != null && typeof def.id === 'string') {
+      map.set(def.id, def);
+    }
+  }
+  RELIC_LOOKUP_CACHE.set(content, map);
+  return map;
+}
+
+function evalSelfHpCostRelicTrigger(
+  relicId: string,
+  trig: RelicDef['effects'][number] | RelicDef['downside'] | undefined,
+  trigIdx: number,
+  unitClan: CreatureInstance['clan'],
+  skillElement: SkillDef['element'] | undefined,
+  safeTriggeredOnceKeys: readonly string[] | undefined,
+): number {
+  if (
+    trig == null ||
+    trig.op == null ||
+    trig.hook !== 'on_hit' ||
+    trig.op.op !== 'modify_self_hp_cost_bp'
+  ) {
+    return 0;
+  }
+  if (trig.clanFilter !== undefined && trig.clanFilter !== unitClan) return 0;
+  if (trig.elementFilter !== undefined && trig.elementFilter !== skillElement) return 0;
+  if (
+    trig.oncePerBattle === true &&
+    safeTriggeredOnceKeys?.includes(`relic:${relicId}:${trigIdx}`)
+  ) {
+    return 0;
+  }
+  const val = Number.isFinite(trig.op.value) ? Math.floor(trig.op.value) : 0;
+  return Math.max(-7500, Math.min(10000, val));
+}
+
 function computeSelfHpCostDeltaBpForCoach(
   unit: CreatureInstance,
   skillElement: SkillDef['element'] | undefined,
@@ -602,30 +650,42 @@ function computeSelfHpCostDeltaBpForCoach(
   relics: RunState['relics'] | undefined,
   content: ContentPack | undefined,
 ): number {
-  if (!relics || relics.length === 0 || !content || !Array.isArray(content.relics)) {
+  if (!Array.isArray(relics) || relics.length === 0) {
     return 0;
   }
-  const relicById = new Map(content.relics.map((def) => [def.id, def] as const));
+  const relicById = buildRelicLookup(content);
+  if (relicById === null) {
+    return 0;
+  }
+  const safeTriggeredOnceKeys = Array.isArray(triggeredOnceKeys) ? triggeredOnceKeys : undefined;
   let deltaBp = 0;
   for (const relic of relics) {
-    if (!relic.active) continue;
+    if (relic == null || !relic.active || typeof relic.id !== 'string') continue;
     const def = relicById.get(relic.id);
     if (!def) continue;
-    const trigs =
-      def.downside !== undefined ? [...(def.effects ?? []), def.downside] : (def.effects ?? []);
-    for (let trigIdx = 0; trigIdx < trigs.length; trigIdx += 1) {
-      const trig = trigs[trigIdx];
-      if (!trig || trig.hook !== 'on_hit' || trig.op.op !== 'modify_self_hp_cost_bp') continue;
-      if (trig.clanFilter !== undefined && trig.clanFilter !== unit.clan) continue;
-      if (trig.elementFilter !== undefined && trig.elementFilter !== skillElement) continue;
-      if (
-        trig.oncePerBattle === true &&
-        triggeredOnceKeys?.includes(`relic:${relic.id}:${trigIdx}`)
-      ) {
-        continue;
+    const effects = Array.isArray(def.effects) ? def.effects : null;
+    const effectCount = effects !== null ? effects.length : 0;
+    if (effects !== null) {
+      for (let trigIdx = 0; trigIdx < effectCount; trigIdx += 1) {
+        deltaBp += evalSelfHpCostRelicTrigger(
+          relic.id,
+          effects[trigIdx],
+          trigIdx,
+          unit.clan,
+          skillElement,
+          safeTriggeredOnceKeys,
+        );
       }
-      const val = Number.isFinite(trig.op.value) ? Math.floor(trig.op.value) : 0;
-      deltaBp += Math.max(-7500, Math.min(10000, val));
+    }
+    if (def.downside !== undefined) {
+      deltaBp += evalSelfHpCostRelicTrigger(
+        relic.id,
+        def.downside,
+        effectCount,
+        unit.clan,
+        skillElement,
+        safeTriggeredOnceKeys,
+      );
     }
   }
   return Math.max(-7500, Math.min(10000, deltaBp));
@@ -1560,17 +1620,8 @@ export function resolveBossBattleTacticalHint(
       livingAdd != null &&
       bindingView !== null &&
       bindingView.targetInstanceId === livingAdd.uid;
-    const getUnitStatusStacks = (unit: CreatureInstance, statusId: string): number => {
-      if (statusId === 'weakness') {
-        return Number.isFinite(unit.weakness) ? Math.max(0, Math.floor(unit.weakness)) : 0;
-      }
-      if (!Array.isArray(unit.statuses)) return 0;
-      let total = 0;
-      for (const st of unit.statuses) {
-        if (st != null && st.id === statusId && st.stacks > 0) total += st.stacks;
-      }
-      return total;
-    };
+    const getUnitStatusStacks = (unit: CreatureInstance, statusId: string): number =>
+      readStatusStacks(unit, statusId);
     const hasLivingBackFoe = enemies.some(
       (enemy) => enemy != null && Number.isFinite(enemy.hp) && enemy.hp > 0 && enemy.row === 'back',
     );
@@ -2439,17 +2490,39 @@ export function resolveExploreOnboardingHint(
       return bossHint;
     }
   }
+  const members = Array.isArray(state.party?.members) ? state.party.members : [];
+  const pactedSpeciesCount =
+    typeof state.codex?.pactedSpeciesCount === 'number' &&
+    Number.isFinite(state.codex.pactedSpeciesCount)
+      ? state.codex.pactedSpeciesCount
+      : 0;
+  const battlesWon =
+    typeof state.stats?.battlesWon === 'number' && Number.isFinite(state.stats.battlesWon)
+      ? state.stats.battlesWon
+      : 0;
+  const pactsSucceeded =
+    typeof state.stats?.pactsSucceeded === 'number' && Number.isFinite(state.stats.pactsSucceeded)
+      ? state.stats.pactsSucceeded
+      : 0;
+  const pactsAttempted =
+    typeof state.stats?.pactsAttempted === 'number' && Number.isFinite(state.stats.pactsAttempted)
+      ? state.stats.pactsAttempted
+      : 0;
+  const stepsTaken =
+    typeof state.stats?.stepsTaken === 'number' && Number.isFinite(state.stats.stepsTaken)
+      ? state.stats.stepsTaken
+      : 0;
   if (
-    state.codex.pactedSpeciesCount > state.party.members.length ||
-    state.stats.battlesWon > 0 ||
-    state.stats.pactsSucceeded > 0 ||
-    state.stats.pactsAttempted > 0 ||
+    pactedSpeciesCount > members.length ||
+    battlesWon > 0 ||
+    pactsSucceeded > 0 ||
+    pactsAttempted > 0 ||
     metaRunsAttempted > 0
   ) {
     return null;
   }
 
-  if (state.phase === 'explore' && state.floor === 1 && state.stats.stepsTaken <= 6) {
+  if (state.phase === 'explore' && state.floor === 1 && stepsTaken <= 6) {
     return {
       mode: 'explore',
       stepTag: '初入夜墟 · 1/2',
@@ -2467,8 +2540,11 @@ export function resolveExploreOnboardingHint(
       return null;
     }
 
-    const members = Array.isArray(state.party?.members) ? state.party.members : [];
-    const activeMember = members[state.party.activeIndex];
+    const activePartyIndex =
+      typeof state.party?.activeIndex === 'number' && Number.isInteger(state.party.activeIndex)
+        ? state.party.activeIndex
+        : -1;
+    const activeMember = activePartyIndex >= 0 ? members[activePartyIndex] : undefined;
     if (members.length === 0 || activeMember == null) {
       return null;
     }
@@ -2492,7 +2568,7 @@ export function resolveExploreOnboardingHint(
     if (activeFainted) {
       const uncounteredLivingBenchIdx = members.findIndex(
         (m, idx) =>
-          idx !== state.party.activeIndex &&
+          idx !== activePartyIndex &&
           m != null &&
           Number.isFinite(m.hp) &&
           m.hp > 0 &&
@@ -2500,7 +2576,7 @@ export function resolveExploreOnboardingHint(
       );
       const firstLivingBenchIdx = members.findIndex(
         (m, idx) =>
-          idx !== state.party.activeIndex &&
+          idx !== activePartyIndex &&
           m != null &&
           Number.isFinite(m.hp) &&
           m.hp > 0,
@@ -2554,7 +2630,7 @@ export function resolveExploreOnboardingHint(
       const bench = findWeaknessBenchAllyWithRisk(state, snapshot, content);
       const activeView =
         activeMember !== undefined
-          ? findPartyUnitView(snapshot, activeMember, state.party.activeIndex)
+          ? findPartyUnitView(snapshot, activeMember, activePartyIndex)
           : undefined;
       const skillById = buildSkillLookup(content);
       const activeWeaknessSkills = resolveActiveWeaknessSkillsForUnit(
