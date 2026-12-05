@@ -1619,6 +1619,9 @@ export class BattleVfxDirector {
     targetId: string | null,
     startAge: number,
   ): boolean {
+    if (this.reducedMotion) {
+      return false;
+    }
     for (let i = this.stageEffects.length - 1; i >= 0; i--) {
       const existing = this.stageEffects[i];
       if (existing === undefined || existing.kind !== 'impact_flash') {
@@ -5267,6 +5270,7 @@ export class BattleVfxDirector {
         isHeavy: stacks >= 2,
       });
     } else if (customLabel.startsWith('蚀')) {
+      const rowScale = targetRowScale(targetPos);
       this.pushStageEffect({
         kind: 'corrode_burst',
         ageMs: startAge,
@@ -5281,14 +5285,16 @@ export class BattleVfxDirector {
         color: PALETTE.clanCorrode,
         secondaryColor: PALETTE.jadeBright,
         angle: rng() * Math.PI * 2,
-        scale: 0.85,
+        scale: 0.85 * rowScale,
         seedPhase: rng() * Math.PI * 2,
         bindChancePct: 0,
         targetId: event.targetId,
         label: '',
         isHeavy: false,
+        isBackRow: isBackRowX(targetPos.x),
       });
     } else if (customLabel.startsWith('鸣') || customLabel.startsWith('余响')) {
+      const rowScale = targetRowScale(targetPos);
       this.pushStageEffect({
         kind: 'echo_wave',
         ageMs: startAge,
@@ -5303,12 +5309,13 @@ export class BattleVfxDirector {
         color: PALETTE.clanEcho,
         secondaryColor: PALETTE.jadeBright,
         angle: 0,
-        scale: 0.82,
+        scale: 0.82 * rowScale,
         seedPhase: rng() * Math.PI * 2,
         bindChancePct: 0,
         targetId: event.targetId,
         label: '',
         isHeavy: false,
+        isBackRow: isBackRowX(targetPos.x),
       });
     } else if (customLabel.startsWith('烬')) {
       this.pushStageEffect({
@@ -5415,6 +5422,7 @@ export class BattleVfxDirector {
 
     this.addCameraShake(1.6, 100, rng, safeDelay);
 
+    const corrodeRowScale = targetRowScale(targetPos);
     this.pushStageEffect({
       kind: 'corrode_burst',
       ageMs: startAge,
@@ -5429,12 +5437,13 @@ export class BattleVfxDirector {
       color: PALETTE.clanCorrode,
       secondaryColor: PALETTE.jadeBright,
       angle: rng() * Math.PI * 2,
-      scale: 1.08,
+      scale: 1.08 * corrodeRowScale,
       seedPhase: rng() * Math.PI * 2,
       bindChancePct: 0,
       targetId: event.targetId,
       label: '',
       isHeavy: true,
+      isBackRow: isBackRowX(targetPos.x),
     });
 
     // 9 emerald acid droplets dissolving and dripping off the corroded target
@@ -5525,6 +5534,7 @@ export class BattleVfxDirector {
       });
     }
 
+    const echoRowScale = targetRowScale(targetPos);
     this.pushStageEffect({
       kind: 'echo_wave',
       ageMs: startAge,
@@ -5539,12 +5549,13 @@ export class BattleVfxDirector {
       color: PALETTE.clanEcho,
       secondaryColor: PALETTE.jadeBright,
       angle: Math.atan2(dir.y, dir.x),
-      scale: 1.15,
+      scale: 1.15 * echoRowScale,
       seedPhase: rng() * Math.PI * 2,
       bindChancePct: 0,
       targetId: event.targetId,
       label: '',
       isHeavy: true,
+      isBackRow: isBackRowX(targetPos.x),
     });
 
     // 10 moonlit lunar-chime diamond resonance shards radiating symmetrically
@@ -6541,6 +6552,9 @@ export class BattleVfxDirector {
     rng: () => number,
     delayMs = 0,
   ): void {
+    if (this.reducedMotion) {
+      return;
+    }
     // Keep initial cos(phaseX) >= 0.82 so shake offset is visibly non-zero right on impact.
     const signX = rng() < 0.5 ? 0 : Math.PI;
     const signY = rng() < 0.5 ? Math.PI * 0.5 : Math.PI * 1.5;
@@ -8772,7 +8786,7 @@ export class BattleVfxDirector {
         ? effect.element
         : null;
       const isElemental = safeElement !== null;
-      // Reduced-motion static elemental hit-tick during hit snap window (t <= 0.72),
+      // Reduced-motion static elemental hit-tick during hit snap window (t <= 0.76),
       // gated identically to Lever 1 so shielded/blocked/pierce, disadvantaged, and
       // multi-hit follow-up strikes never stack or clutter shield overlays.
       // (reducedStimulus && !rm already renders strictly 1 static Lever-1 contact mark
@@ -8780,7 +8794,7 @@ export class BattleVfxDirector {
       if (
         rm &&
         safeElement !== null &&
-        t <= 0.72 &&
+        t <= 0.76 &&
         effect.isDisadvantage !== true &&
         effect.hasShieldOverlay !== true &&
         (effect.multiHitIndex === undefined || effect.multiHitIndex === 0)
@@ -8913,16 +8927,16 @@ export class BattleVfxDirector {
     t: number,
     alpha: number,
   ): void {
-    const tickFade = t <= 0.56 ? 1 : 1 - clamp((t - 0.56) / 0.16, 0, 1);
-    const tickAlpha = alpha * tickFade * 0.38;
-    if (tickAlpha <= 0.01) return;
+    const tickFade = t <= 0.6 ? 1 : 1 - clamp((t - 0.6) / 0.16, 0, 1);
+    const tickAlpha = Math.sqrt(clamp(alpha, 0, 1)) * tickFade * 0.41;
+    if (!Number.isFinite(tickAlpha) || tickAlpha <= 0.01) return;
 
-    const r = Math.min(backRow ? 24 : 32, 26 * scale);
+    const r = Math.min(backRow ? 24 : 32, 29 * scale);
     if (!Number.isFinite(r) || r <= 1) return;
 
     ctx.save();
     ctx.strokeStyle = withAlpha(ELEMENT_COLORS[element], tickAlpha);
-    ctx.lineWidth = 1.6;
+    ctx.lineWidth = 2.15;
     ctx.beginPath();
 
     switch (element) {
@@ -9149,7 +9163,7 @@ export class BattleVfxDirector {
       effect.ageMs <= holdMs
         ? 0
         : clamp((effect.ageMs - holdMs) / Math.max(1, effect.durationMs - holdMs), 0, 1);
-    const e = easeOutCubic(t);
+    const e = this.isReducedStimulus() ? 0.45 : easeOutCubic(t);
     const stimulusScale = this.isReducedStimulus() ? OS_REDUCED_STIMULUS_FLASH_FACTOR : 1;
     const alpha = (1 - easeOutQuad(t)) * stimulusScale;
     if (alpha <= 0.01) return;
@@ -10224,6 +10238,17 @@ export class BattleVfxDirector {
   }
 
   private drawCorrodeBurst(ctx: CanvasRenderingContext2D, effect: StageEffect): void {
+    if (
+      !Number.isFinite(effect.x) ||
+      !Number.isFinite(effect.y) ||
+      !Number.isFinite(effect.ageMs) ||
+      !Number.isFinite(effect.durationMs) ||
+      effect.durationMs <= 0 ||
+      !Number.isFinite(effect.scale) ||
+      effect.scale <= 0
+    ) {
+      return;
+    }
     const t = clamp(effect.ageMs / effect.durationMs, 0, 1);
     const rm = this.reducedMotion;
     const rs = !rm && this.isReducedStimulus();
@@ -10233,7 +10258,10 @@ export class BattleVfxDirector {
     const alpha = (1 - t) * (t < 0.14 ? t / 0.14 : 1) * alphaScale;
     if (alpha <= 0.01) return;
 
-    const r = (24 + 34 * e) * effect.scale;
+    const baseAngle = Number.isFinite(effect.angle) ? effect.angle : 0;
+    const backRow = effect.isBackRow ?? isBackRowX(effect.x);
+    const maxCorrodeR = backRow ? 34 : 54;
+    const r = Math.min(maxCorrodeR, (24 + 34 * e) * effect.scale);
     ctx.save();
     ctx.translate(effect.x, effect.y);
     ctx.globalAlpha = alpha;
@@ -10243,13 +10271,13 @@ export class BattleVfxDirector {
     ctx.strokeStyle = effect.color;
     ctx.lineWidth = Math.max(1, (effect.isHeavy ? 3.2 : 2.2) * (1 - t * 0.4));
     ctx.beginPath();
-    ctx.arc(0, 0, r, effect.angle + 0.35, effect.angle + Math.PI * 1.15);
+    ctx.arc(0, 0, r, baseAngle + 0.35, baseAngle + Math.PI * 1.15);
     ctx.stroke();
 
     ctx.strokeStyle = effect.secondaryColor;
     ctx.lineWidth = effect.isHeavy ? 2.1 : 1.5;
     ctx.beginPath();
-    ctx.arc(0, 0, r * 0.72, effect.angle + Math.PI * 1.35, effect.angle + Math.PI * 2.05);
+    ctx.arc(0, 0, r * 0.72, baseAngle + Math.PI * 1.35, baseAngle + Math.PI * 2.05);
     ctx.stroke();
 
     // Dissolving erosion beads orbiting rim (skipped in reducedMotion; frozen in reducedStimulus)
@@ -10260,7 +10288,7 @@ export class BattleVfxDirector {
       const beadRadius = rs ? 2.2 : 2.8 * (1 - t * 0.45);
       ctx.fillStyle = effect.color;
       for (let i = 0; i < beadCount; i += 1) {
-        const a = effect.angle + (i / beadCount) * Math.PI * 2 + t * orbitSpeed;
+        const a = baseAngle + (i / beadCount) * Math.PI * 2 + t * orbitSpeed;
         const bx = Math.cos(a) * (r + 4 * e);
         const by = Math.sin(a) * (r * 0.85) + beadDrop;
         ctx.beginPath();
@@ -10268,10 +10296,49 @@ export class BattleVfxDirector {
         ctx.fill();
       }
     }
+
+    // Full-mode crisp radial acid-etch fracture ticks (stroke-only; skipped in calm modes)
+    if (!calm) {
+      const tickCount = effect.isHeavy ? 4 : 3;
+      const span = Math.PI * 0.78;
+      const startAng = baseAngle + 0.44;
+      const innerR = r * 0.84;
+      const outerR = r * (effect.isHeavy ? 1.18 : 1.13);
+      ctx.strokeStyle = effect.secondaryColor;
+      ctx.lineWidth = Math.max(1, (effect.isHeavy ? 1.85 : 1.45) * (1 - t * 0.38));
+      ctx.lineCap = 'butt';
+      ctx.beginPath();
+      for (let i = 0; i < tickCount; i += 1) {
+        const frac = tickCount > 1 ? i / (tickCount - 1) : 0.5;
+        const ang = startAng + frac * span;
+        const ca = Math.cos(ang);
+        const sa = Math.sin(ang);
+        const x1 = ca * outerR;
+        const y1 = sa * outerR;
+        ctx.moveTo(ca * innerR, sa * innerR);
+        ctx.lineTo(x1, y1);
+        if (effect.isHeavy) {
+          const barbLen = 4.2 * effect.scale * (1 - t * 0.35);
+          const ba = ang + 0.62;
+          ctx.moveTo(x1, y1);
+          ctx.lineTo(x1 - Math.cos(ba) * barbLen, y1 - Math.sin(ba) * barbLen);
+        }
+      }
+      ctx.stroke();
+    }
     ctx.restore();
   }
 
   private drawSealStamp(ctx: CanvasRenderingContext2D, effect: StageEffect): void {
+    if (
+      !Number.isFinite(effect.x) ||
+      !Number.isFinite(effect.y) ||
+      !Number.isFinite(effect.ageMs) ||
+      !Number.isFinite(effect.durationMs) ||
+      effect.durationMs <= 0
+    ) {
+      return;
+    }
     const dropT = clamp(effect.ageMs / 180, 0, 1);
     const fadeStart = effect.durationMs * 0.62;
     const rm = this.reducedMotion;
@@ -10285,7 +10352,9 @@ export class BattleVfxDirector {
     if (alpha <= 0.01) return;
 
     const calm = rm || rs;
-    const curY = calm ? effect.y : effect.sourceY + effect.auxY * easeOutCubic(dropT);
+    const hasFiniteDrop = Number.isFinite(effect.sourceY) && Number.isFinite(effect.auxY);
+    const curY =
+      calm || !hasFiniteDrop ? effect.y : effect.sourceY + effect.auxY * easeOutCubic(dropT);
     const half = (effect.isHeavy ? 20 : 17) * (calm ? 1 : 1.16 - 0.16 * easeOutCubic(dropT));
     const cham = 5;
 
@@ -10314,10 +10383,46 @@ export class BattleVfxDirector {
     ctx.moveTo(-half * 0.45, half * 0.35);
     ctx.lineTo(half * 0.45, half * 0.35);
     ctx.stroke();
+
+    // Full-mode engraved outer registration corner brackets locking onto seal rim (stroke-only; skipped in calm modes)
+    if (!calm) {
+      const lockEase = easeOutCubic(dropT);
+      const bHalf = half + (6.2 - 3.0 * lockEase);
+      const arm = effect.isHeavy ? 6.2 : 5.0;
+      ctx.strokeStyle = effect.secondaryColor;
+      ctx.lineWidth = effect.isHeavy ? 1.75 : 1.45;
+      ctx.lineCap = 'butt';
+      ctx.lineJoin = 'miter';
+      ctx.beginPath();
+      ctx.moveTo(-bHalf, -bHalf + arm);
+      ctx.lineTo(-bHalf, -bHalf);
+      ctx.lineTo(-bHalf + arm, -bHalf);
+      ctx.moveTo(bHalf - arm, -bHalf);
+      ctx.lineTo(bHalf, -bHalf);
+      ctx.lineTo(bHalf, -bHalf + arm);
+      ctx.moveTo(bHalf, bHalf - arm);
+      ctx.lineTo(bHalf, bHalf);
+      ctx.lineTo(bHalf - arm, bHalf);
+      ctx.moveTo(-bHalf + arm, bHalf);
+      ctx.lineTo(-bHalf, bHalf);
+      ctx.lineTo(-bHalf, bHalf - arm);
+      ctx.stroke();
+    }
     ctx.restore();
   }
 
   private drawEchoWave(ctx: CanvasRenderingContext2D, effect: StageEffect): void {
+    if (
+      !Number.isFinite(effect.x) ||
+      !Number.isFinite(effect.y) ||
+      !Number.isFinite(effect.ageMs) ||
+      !Number.isFinite(effect.durationMs) ||
+      effect.durationMs <= 0 ||
+      !Number.isFinite(effect.scale) ||
+      effect.scale <= 0
+    ) {
+      return;
+    }
     const t = clamp(effect.ageMs / effect.durationMs, 0, 1);
     const rm = this.reducedMotion;
     const rs = !rm && this.isReducedStimulus();
@@ -10331,11 +10436,17 @@ export class BattleVfxDirector {
 
     ctx.save();
     // Subtle harmonic tether line from caster to target on echo discharge
-    if (
+    const hasFiniteSource = Number.isFinite(effect.sourceX) && Number.isFinite(effect.sourceY);
+    const tetherDx = hasFiniteSource ? effect.sourceX - effect.x : 0;
+    const tetherDy = hasFiniteSource ? effect.sourceY - effect.y : 0;
+    const tetherDist = Math.hypot(tetherDx, tetherDy);
+    const showTether =
+      hasFiniteSource &&
       effect.isHeavy &&
       t < 0.6 &&
-      Math.hypot(effect.x - effect.sourceX, effect.y - effect.sourceY) > 24
-    ) {
+      Number.isFinite(tetherDist) &&
+      tetherDist > 24;
+    if (showTether) {
       const tetherAlpha = (1 - t / 0.6) * 0.58 * alphaScale;
       ctx.strokeStyle = withAlpha(effect.color, tetherAlpha);
       ctx.lineWidth = 2;
@@ -10349,8 +10460,10 @@ export class BattleVfxDirector {
 
     // Concentric twin lunar chime ripple rings
     ctx.translate(effect.x, effect.y);
-    const rOuter = (20 + 52 * e) * effect.scale;
-    const rInner = (12 + 34 * innerE) * effect.scale;
+    const backRow = effect.isBackRow ?? isBackRowX(effect.x);
+    const maxEchoOuterR = backRow ? 38 : 58;
+    const rOuter = Math.min(maxEchoOuterR, (20 + 52 * e) * effect.scale);
+    const rInner = Math.min(rOuter * 0.68, (12 + 34 * innerE) * effect.scale);
 
     ctx.strokeStyle = withAlpha(effect.color, alpha * 0.94);
     ctx.lineWidth = Math.max(1, (effect.isHeavy ? 3.0 : 2.0) * (1 - t * 0.45));
@@ -10363,10 +10476,53 @@ export class BattleVfxDirector {
     ctx.beginPath();
     ctx.arc(0, 0, rInner, 0, Math.PI * 2);
     ctx.stroke();
+
+    // Full-mode cardinal harmonic chime node diamonds + tether midpoint tick (stroke-only; skipped in calm modes)
+    if (!calm) {
+      const nodeR = (effect.isHeavy ? 5.2 : 3.8) * effect.scale * (1 - t * 0.35);
+      ctx.strokeStyle = withAlpha(effect.secondaryColor, alpha * 0.88);
+      ctx.lineWidth = Math.max(1, 1.55 * (1 - t * 0.35));
+      ctx.lineJoin = 'miter';
+      ctx.beginPath();
+      for (let i = 0; i < 4; i += 1) {
+        const ang = i * (Math.PI * 0.5);
+        const nx = Math.cos(ang) * rOuter;
+        const ny = Math.sin(ang) * rOuter;
+        ctx.moveTo(nx, ny - nodeR);
+        ctx.lineTo(nx + nodeR, ny);
+        ctx.lineTo(nx, ny + nodeR);
+        ctx.lineTo(nx - nodeR, ny);
+        ctx.closePath();
+      }
+      if (showTether) {
+        const mx = tetherDx * 0.5;
+        const my = tetherDy * 0.5;
+        const midR = 5.4 * effect.scale * (1 - t / 0.6);
+        if (midR > 0.8) {
+          ctx.moveTo(mx, my - midR);
+          ctx.lineTo(mx + midR, my);
+          ctx.lineTo(mx, my + midR);
+          ctx.lineTo(mx - midR, my);
+          ctx.closePath();
+        }
+      }
+      ctx.stroke();
+    }
     ctx.restore();
   }
 
   private drawEmberFlare(ctx: CanvasRenderingContext2D, effect: StageEffect): void {
+    if (
+      !Number.isFinite(effect.x) ||
+      !Number.isFinite(effect.y) ||
+      !Number.isFinite(effect.ageMs) ||
+      !Number.isFinite(effect.durationMs) ||
+      effect.durationMs <= 0 ||
+      !Number.isFinite(effect.scale) ||
+      effect.scale <= 0
+    ) {
+      return;
+    }
     const t = clamp(effect.ageMs / effect.durationMs, 0, 1);
     const rm = this.reducedMotion;
     const rs = !rm && this.isReducedStimulus();
@@ -10406,6 +10562,29 @@ export class BattleVfxDirector {
     ctx.strokeStyle = withAlpha(effect.secondaryColor, alpha * 0.85);
     ctx.lineWidth = 1.8;
     ctx.stroke();
+
+    // Full-mode twin ascending cinder-diamond outline sparks flanking the spire (stroke-only; skipped in calm modes)
+    if (!calm) {
+      const sideX = (12 + 7 * e) * effect.scale;
+      const dHalf = (4.2 - 1.2 * t) * effect.scale;
+      const leftY = liftY - spireH * 0.48;
+      const rightY = liftY - spireH * 0.64;
+      ctx.strokeStyle = withAlpha(effect.color, alpha * 0.9);
+      ctx.lineWidth = Math.max(1, 1.55 * (1 - t * 0.35));
+      ctx.lineJoin = 'miter';
+      ctx.beginPath();
+      ctx.moveTo(-sideX, leftY - dHalf);
+      ctx.lineTo(-sideX + dHalf * 0.78, leftY);
+      ctx.lineTo(-sideX, leftY + dHalf);
+      ctx.lineTo(-sideX - dHalf * 0.78, leftY);
+      ctx.closePath();
+      ctx.moveTo(sideX, rightY - dHalf);
+      ctx.lineTo(sideX + dHalf * 0.78, rightY);
+      ctx.lineTo(sideX, rightY + dHalf);
+      ctx.lineTo(sideX - dHalf * 0.78, rightY);
+      ctx.closePath();
+      ctx.stroke();
+    }
     ctx.restore();
   }
 
@@ -10632,8 +10811,8 @@ export class BattleVfxDirector {
       ctx.lineTo(b2x, b2y);
       ctx.lineTo(ex, ey);
     }
-    ctx.strokeStyle = withAlpha(PALETTE.inkDeep, alpha * 0.5);
-    ctx.lineWidth = Math.max(1.8, 4.2 * widthFade);
+    ctx.strokeStyle = withAlpha(PALETTE.inkDeep, alpha * 0.58);
+    ctx.lineWidth = Math.max(2.1, 4.8 * widthFade);
     ctx.stroke();
 
     // 2. Outer jade anchor strand
@@ -10649,8 +10828,8 @@ export class BattleVfxDirector {
       ctx.lineTo(b2x, outerB2y);
       ctx.lineTo(ex, ey);
     }
-    ctx.strokeStyle = withAlpha(outerAnchor, alpha * 0.78);
-    ctx.lineWidth = Math.max(1.2, 2.2 * widthFade);
+    ctx.strokeStyle = withAlpha(PALETTE.jadeBright, alpha * 0.86);
+    ctx.lineWidth = Math.max(1.5, 2.7 * widthFade);
     ctx.stroke();
 
     // 3. Inner elemental/gold highlight strand
@@ -10666,8 +10845,8 @@ export class BattleVfxDirector {
       ctx.lineTo(b2x, innerB2y);
       ctx.lineTo(ex, ey);
     }
-    ctx.strokeStyle = withAlpha(innerAccent, alpha * 0.9);
-    ctx.lineWidth = Math.max(1.0, 1.7 * widthFade);
+    ctx.strokeStyle = withAlpha(innerAccent, alpha * 0.96);
+    ctx.lineWidth = Math.max(1.3, 2.2 * widthFade);
     ctx.stroke();
 
     // 4. Traveling chevron arrowhead advancing from back slot to front pedestal
@@ -10844,9 +11023,10 @@ export class BattleVfxDirector {
     }
     ctx.restore();
 
-    // 4. Visual progress arc filling clockwise to bindChancePct during lock hold
+    // 4. Visual progress arc filling clockwise to bindChancePct during lock hold (statically frozen in calm modes)
     const progressSweepRatio =
-      (effect.bindChancePct / 100) * (isHold ? 0.35 + 0.65 * easeOutCubic(holdT) : 0.35 * convergeEase);
+      (effect.bindChancePct / 100) *
+      (calm ? 0.72 : isHold ? 0.35 + 0.65 * easeOutCubic(holdT) : 0.35 * convergeEase);
     if (progressSweepRatio > 0.005) {
       const startAngle = -Math.PI * 0.5;
       const endAngle = startAngle + Math.PI * 2 * progressSweepRatio;
