@@ -1085,6 +1085,24 @@ export class BattleSameActionCadenceTracker {
     this.lastCommittedAtMs = 0;
   }
 
+  public isSameAction(nextAction: BattleTurnActionKey | null): boolean {
+    if (this.lastCommittedAction === null || nextAction === null) {
+      return false;
+    }
+    return (
+      this.lastCommittedAction.actionSig === nextAction.actionSig ||
+      this.lastCommittedAction.primaryKey === nextAction.primaryKey
+    );
+  }
+
+  public getElapsedSinceCommitMs(nowMs: number): number {
+    if (this.lastCommittedAction === null) {
+      return Number.POSITIVE_INFINITY;
+    }
+    const delta = nowMs - this.lastCommittedAtMs;
+    return Number.isFinite(delta) ? Math.max(0, delta) : 0;
+  }
+
   public computePreDispatchWaitMs(
     nextAction: BattleTurnActionKey | null,
     nowMs: number,
@@ -1108,6 +1126,28 @@ export class BattleSameActionCadenceTracker {
     this.lastCommittedAction = committedAction;
     this.lastCommittedAtMs = committedAtMs;
   }
+}
+
+/**
+ * During Phaser's initial ~120-frame startup cooldown, `dt` is clamped to `16.67ms`
+ * even when `--gpu` runs at `24Hz` (`~42.3ms/frame`), so `0.18s` takes `11` frames
+ * (`~465ms` wall time) and `0.08s` takes `5` frames (`~212ms`). Returns `0` at 60Hz
+ * (`measuredRafMs < 30`) and the remaining safety frames at low-Hz.
+ */
+export function resolveLowHzStartupExtraCadenceFrames(params: {
+  readonly preset: MotionPreset;
+  readonly measuredRafMs: number;
+  readonly totalElapsedSinceCommitMs: number;
+}): number {
+  if (!Number.isFinite(params.measuredRafMs) || params.measuredRafMs < 30) {
+    return 0;
+  }
+  const minStartupFrames = params.preset === 'ui-reduced' ? 6 : 12;
+  const safeElapsed = Number.isFinite(params.totalElapsedSinceCommitMs)
+    ? Math.max(0, params.totalElapsedSinceCommitMs)
+    : 0;
+  const approxFramesElapsed = Math.floor(safeElapsed / params.measuredRafMs);
+  return Math.max(0, minStartupFrames - approxFramesElapsed);
 }
 
 export function serializeBattleTurnActionSignature(
@@ -1145,10 +1185,13 @@ export function resolveBattleSameActionCadenceWaitMs(params: {
   if (!sameAction) {
     return 0;
   }
+  // Mirror `sceneHelpers.ts:resolveEffectiveMotionMode` + `ExploreScene.ts:getBattleTurnCadenceSec`:
+  // `os-reduced` keeps `reducedMotion === false` (`data-nc-motion="full"`, 0.18s cadence);
+  // ONLY `ui-reduced` sets `reducedMotion === true` (0.08s cadence).
   const minGapMs =
-    params.preset === 'normal'
-      ? BATTLE_SAME_ACTION_MIN_GAP_NORMAL_MS
-      : BATTLE_SAME_ACTION_MIN_GAP_REDUCED_MS;
+    params.preset === 'ui-reduced'
+      ? BATTLE_SAME_ACTION_MIN_GAP_REDUCED_MS
+      : BATTLE_SAME_ACTION_MIN_GAP_NORMAL_MS;
   const safeElapsed = Number.isFinite(params.elapsedSinceLastDispatchMs)
     ? Math.max(0, params.elapsedSinceLastDispatchMs)
     : 0;
@@ -1496,14 +1539,34 @@ export async function playRunOnPage(options: PlayRunOnPageOptions): Promise<Play
 
     const nextBattleAction =
       shadow.phase === 'battle' ? serializeBattleTurnActionSignature(plan) : null;
-    if (nextBattleAction !== null) {
+    if (nextBattleAction !== null && battleCadence.isSameAction(nextBattleAction)) {
       const cadenceWaitMs = battleCadence.computePreDispatchWaitMs(
         nextBattleAction,
         performance.now(),
       );
       if (cadenceWaitMs > 0) {
         await sleep(cadenceWaitMs);
-        await page.waitAnimationFrame();
+      }
+      if (cadenceWaitMs > 0 || (battlesEntered <= 1 && battleCadence.getElapsedSinceCommitMs(performance.now()) < 560)) {
+        // Measure true frame period `t2 - t1` inside browser rAF during Battle #1 startup
+        // (zero sleep-phase bias or CDP IPC jitter) so 24Hz `--gpu` Phaser startup frames are exact.
+        const measuredRafMs =
+          battlesEntered <= 1
+            ? await page.evaluate<number>(
+                'new Promise((r) => window.requestAnimationFrame((t1) => window.requestAnimationFrame((t2) => r(Math.max(0, t2 - t1)))))',
+                true,
+              )
+            : (await page.waitAnimationFrame(), 0);
+        if (battlesEntered <= 1) {
+          const extraFrames = resolveLowHzStartupExtraCadenceFrames({
+            preset: options.preset,
+            measuredRafMs,
+            totalElapsedSinceCommitMs: battleCadence.getElapsedSinceCommitMs(performance.now()),
+          });
+          for (let f = 0; f < extraFrames; f += 1) {
+            await page.waitAnimationFrame();
+          }
+        }
       }
     }
 
