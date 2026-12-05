@@ -179,6 +179,9 @@ const SCRATCH_CORRODE_CELL_LOOKUP_VIEW: PackedCellLookup = {
 };
 /** Reusable last-wins coordinate dedup map for standalone drawCorrodeTideOverlay calls. */
 const SCRATCH_STANDALONE_TIDE_CELLS = new Map<number | string, DungeonRenderCell>();
+const SCRATCH_STANDALONE_TIDE_CELLS_VIEW: PackedCellLookup = {
+  packed: SCRATCH_STANDALONE_TIDE_CELLS,
+};
 
 /** Precomputed unit vertices for an 8-sided chamfered antique-bronze hanging ritual lantern. */
 const PATROL_LANTERN_OCT_X: readonly number[] = Object.freeze(
@@ -955,11 +958,14 @@ function drawFloorRoomSeal(
   const ringR = size * 0.34;
   const isVisible = tile.fog === 'visible';
   const pulses = style.glowColor !== undefined;
+  const isPulsing = pulses && isVisible;
   const phase = getVisualPhase('marker', tile.gridX, tile.gridY);
-  const pulse = pulses && isVisible ? 0.5 + 0.5 * Math.sin(timeSec * 2.2 + phase) : 0;
+  const pulse = isPulsing ? 0.5 + 0.5 * Math.sin(timeSec * 2.2 + phase) : 0;
 
   ctx.save();
   try {
+    const sealBaseAlpha =
+      typeof ctx.globalAlpha === 'number' && Number.isFinite(ctx.globalAlpha) ? ctx.globalAlpha : 1;
     ctx.lineCap = 'butt';
     ctx.lineJoin = 'miter';
 
@@ -969,19 +975,20 @@ function drawFloorRoomSeal(
       const cachedGlow =
         style.glowColor === PALETTE.amberPrimary ? getLanternGlowSprite() : null;
       if (cachedGlow !== null && typeof ctx.drawImage === 'function') {
-        const prevAlpha = ctx.globalAlpha;
-        ctx.globalAlpha = prevAlpha * (0.42 + 0.34 * pulse);
+        ctx.globalAlpha = sealBaseAlpha * (0.42 + 0.34 * pulse);
         ctx.drawImage(cachedGlow, cx - auraR, cy - auraR, auraR * 2, auraR * 2);
-        ctx.globalAlpha = prevAlpha;
+        ctx.globalAlpha = sealBaseAlpha;
       } else {
         const aura = ctx.createRadialGradient(cx, cy, ringR * 0.25, cx, cy, auraR);
-        aura.addColorStop(0, withAlpha(style.glowColor, 0.16 + 0.14 * pulse));
-        aura.addColorStop(0.65, withAlpha(style.glowColor, 0.06 + 0.06 * pulse));
+        aura.addColorStop(0, withAlpha(style.glowColor, 0.3));
+        aura.addColorStop(0.65, withAlpha(style.glowColor, 0.12));
         aura.addColorStop(1, withAlpha(style.glowColor, 0));
+        ctx.globalAlpha = sealBaseAlpha * (0.52 + 0.48 * pulse);
         ctx.fillStyle = aura;
         ctx.beginPath();
         ctx.arc(cx, cy, auraR, 0, Math.PI * 2);
         ctx.fill();
+        ctx.globalAlpha = sealBaseAlpha;
       }
     }
 
@@ -1007,17 +1014,29 @@ function drawFloorRoomSeal(
     ctx.stroke();
 
     // Semantic inlaid ring inside the engraved stone groove.
-    const inlayAlpha = pulses ? 0.44 + 0.38 * pulse : 0.48;
-    ctx.strokeStyle = withAlpha(style.ringAccent, inlayAlpha);
+    if (isPulsing) {
+      ctx.globalAlpha = sealBaseAlpha * (0.44 + 0.38 * pulse);
+      ctx.strokeStyle = style.ringAccent;
+    } else {
+      ctx.strokeStyle = withAlpha(style.ringAccent, pulses ? 0.44 : 0.48);
+    }
     ctx.lineWidth = Math.max(1, 1.15 * scale);
     ctx.beginPath();
     ctx.arc(cx, cy, ringR * 0.85, 0, Math.PI * 2);
     ctx.stroke();
+    if (isPulsing) {
+      ctx.globalAlpha = sealBaseAlpha;
+    }
 
     // Four subtle cardinal bronze astrolabe ticks.
     const tickInner = ringR * 0.84;
     const tickOuter = ringR * 1.04;
-    ctx.strokeStyle = withAlpha(style.ringAccent, pulses ? 0.56 + 0.32 * pulse : 0.42);
+    if (isPulsing) {
+      ctx.globalAlpha = sealBaseAlpha * (0.56 + 0.32 * pulse);
+      ctx.strokeStyle = style.ringAccent;
+    } else {
+      ctx.strokeStyle = withAlpha(style.ringAccent, pulses ? 0.56 : 0.42);
+    }
     ctx.lineWidth = Math.max(1, 1.15 * scale);
     ctx.beginPath();
     ctx.moveTo(cx, cy - tickOuter);
@@ -1029,11 +1048,19 @@ function drawFloorRoomSeal(
     ctx.moveTo(cx + tickInner, cy);
     ctx.lineTo(cx + tickOuter, cy);
     ctx.stroke();
+    if (isPulsing) {
+      ctx.globalAlpha = sealBaseAlpha;
+    }
 
     // Boss seal gains an additional segmented amber outer crest ring.
     if (tile.marker === 'boss') {
       const outerR = Math.min(size * 0.46, ringR * (1.16 + 0.04 * pulse));
-      ctx.strokeStyle = withAlpha(PALETTE.amberBright, 0.35 + 0.35 * pulse);
+      if (isPulsing) {
+        ctx.globalAlpha = sealBaseAlpha * (0.35 + 0.35 * pulse);
+        ctx.strokeStyle = PALETTE.amberBright;
+      } else {
+        ctx.strokeStyle = withAlpha(PALETTE.amberBright, 0.35);
+      }
       ctx.lineWidth = Math.max(1, 1.2 * scale);
       const segmentSpan = Math.PI * 0.28;
       for (let i = 0; i < 4; i++) {
@@ -1041,6 +1068,9 @@ function drawFloorRoomSeal(
         ctx.beginPath();
         ctx.arc(cx, cy, outerR, start, start + segmentSpan);
         ctx.stroke();
+      }
+      if (isPulsing) {
+        ctx.globalAlpha = sealBaseAlpha;
       }
     }
 
@@ -1486,6 +1516,8 @@ export function drawPlayerToken(
 
   ctx.save();
   try {
+    const tokenBaseAlpha =
+      typeof ctx.globalAlpha === 'number' && Number.isFinite(ctx.globalAlpha) ? ctx.globalAlpha : 1;
     ctx.lineCap = 'butt';
     ctx.lineJoin = 'miter';
     if (typeof ctx.setLineDash === 'function') {
@@ -1496,19 +1528,20 @@ export function drawPlayerToken(
     const auraR = Math.max(1, radius * (1.18 + 0.06 * pulse));
     const glowSprite = getLanternGlowSprite();
     if (glowSprite !== null && typeof ctx.drawImage === 'function') {
-      const prevAlpha = ctx.globalAlpha;
-      ctx.globalAlpha = prevAlpha * (0.62 + 0.1 * pulse);
+      ctx.globalAlpha = tokenBaseAlpha * (0.62 + 0.1 * pulse);
       ctx.drawImage(glowSprite, cx - auraR, cy - auraR, auraR * 2, auraR * 2);
-      ctx.globalAlpha = prevAlpha;
+      ctx.globalAlpha = tokenBaseAlpha;
     } else {
       const aura = ctx.createRadialGradient(cx, cy, radius * 0.14, cx, cy, auraR);
-      aura.addColorStop(0, withAlpha(PALETTE.amberPrimary, 0.24 + 0.04 * pulse));
-      aura.addColorStop(0.58, withAlpha(PALETTE.amberMuted, 0.09 + 0.02 * pulse));
+      aura.addColorStop(0, withAlpha(PALETTE.amberPrimary, 0.28));
+      aura.addColorStop(0.58, withAlpha(PALETTE.amberMuted, 0.11));
       aura.addColorStop(1, withAlpha(PALETTE.amberMuted, 0));
+      ctx.globalAlpha = tokenBaseAlpha * (0.85 + 0.15 * pulse);
       ctx.fillStyle = aura;
       ctx.beginPath();
       ctx.arc(cx, cy, auraR, 0, Math.PI * 2);
       ctx.fill();
+      ctx.globalAlpha = tokenBaseAlpha;
     }
 
     // Ground contact shadow beneath the hooded silhouette.
@@ -1517,11 +1550,13 @@ export function drawPlayerToken(
 
     // Subtle directional compass halo ring.
     const haloR = radius * (0.9 + 0.03 * pulse);
-    ctx.strokeStyle = withAlpha(PALETTE.amberPrimary, 0.48 + 0.08 * pulse);
+    ctx.globalAlpha = tokenBaseAlpha * (0.48 + 0.08 * pulse);
+    ctx.strokeStyle = PALETTE.amberPrimary;
     ctx.lineWidth = Math.max(1, 1.2 * scale);
     ctx.beginPath();
     ctx.arc(cx, cy, haloR, 0, Math.PI * 2);
     ctx.stroke();
+    ctx.globalAlpha = tokenBaseAlpha;
 
     // North directional chevron + subtle E/S/W anchor ticks on the halo ring.
     const chevronTipY = cy - haloR - radius * 0.16;
@@ -5188,6 +5223,9 @@ function drawCorrodeTideOverlayInternal(
             SCRATCH_STANDALONE_TIDE_CELLS.set(packCellCoord(cell.x, cell.y), cell);
           }
         }
+        if (gridCells === null && effectiveLookup === null) {
+          effectiveLookup = SCRATCH_STANDALONE_TIDE_CELLS_VIEW;
+        }
         for (const cell of SCRATCH_STANDALONE_TIDE_CELLS.values()) {
           if (cell.walkable && mask[cell.y * gridWidth + cell.x] === true) {
             if (cell.fog === 'visible') {
@@ -5310,13 +5348,13 @@ function drawCorrodeTideOverlayInternal(
 
     // Quiet, static recessed channel corner ticks on mapped 'explored' flooded tiles:
     // permanent aqueduct layout remembered in fog-of-war (zero phase/timeSec animation,
-    // clearing ~2.5:1 on veiled 4F floorWash/floorBase while staying strictly dimmer than visible 'calm').
+    // clearing >= 3.0:1 across Normal + Machado P/D/T on veiled 4F floorWash/floorBase while staying strictly dimmer than visible 'calm').
     if (exploredFloodedCount > 0) {
       const inset = tileSize * 0.08;
       const tick = tileSize * 0.14;
       const exploredLw = Math.max(1.0, 1.28 * scale);
       const sillInset = sillClearBase + exploredLw * 0.5;
-      ctx.strokeStyle = withAlpha(p.accentBright, 0.4);
+      ctx.strokeStyle = withAlpha(p.accentBright, 0.5);
       ctx.lineWidth = exploredLw;
       ctx.lineCap = 'square';
       ctx.lineJoin = 'miter';
@@ -5331,20 +5369,22 @@ function drawCorrodeTideOverlayInternal(
         const y0 = ty + ((edgeMask & DOORWAY_EDGE_NORTH) !== 0 ? sillInset : inset);
         const x1 = tx + tileSize - ((edgeMask & DOORWAY_EDGE_EAST) !== 0 ? sillInset : inset);
         const y1 = ty + tileSize - ((edgeMask & DOORWAY_EDGE_SOUTH) !== 0 ? sillInset : inset);
-        const tickX = edgeMask === 0 ? tick : Math.min(tick, Math.max(0, (x1 - x0) * 0.36));
-        const tickY = edgeMask === 0 ? tick : Math.min(tick, Math.max(0, (y1 - y0) * 0.36));
-        ctx.moveTo(x0, y0 + tickY);
-        ctx.lineTo(x0, y0);
-        ctx.lineTo(x0 + tickX, y0);
-        ctx.moveTo(x1 - tickX, y0);
-        ctx.lineTo(x1, y0);
-        ctx.lineTo(x1, y0 + tickY);
-        ctx.moveTo(x0, y1 - tickY);
-        ctx.lineTo(x0, y1);
-        ctx.lineTo(x0 + tickX, y1);
-        ctx.moveTo(x1 - tickX, y1);
-        ctx.lineTo(x1, y1);
-        ctx.lineTo(x1, y1 - tickY);
+        if (x1 > x0 && y1 > y0) {
+          const tickX = edgeMask === 0 ? tick : Math.min(tick, Math.max(0, (x1 - x0) * 0.36));
+          const tickY = edgeMask === 0 ? tick : Math.min(tick, Math.max(0, (y1 - y0) * 0.36));
+          ctx.moveTo(x0, y0 + tickY);
+          ctx.lineTo(x0, y0);
+          ctx.lineTo(x0 + tickX, y0);
+          ctx.moveTo(x1 - tickX, y0);
+          ctx.lineTo(x1, y0);
+          ctx.lineTo(x1, y0 + tickY);
+          ctx.moveTo(x0, y1 - tickY);
+          ctx.lineTo(x0, y1);
+          ctx.lineTo(x0 + tickX, y1);
+          ctx.moveTo(x1 - tickX, y1);
+          ctx.lineTo(x1, y1);
+          ctx.lineTo(x1, y1 - tickY);
+        }
       }
       ctx.stroke();
     }
@@ -5355,7 +5395,7 @@ function drawCorrodeTideOverlayInternal(
 
     if (phase === 'calm') {
       // Crisp outer corner L-ticks well outside dry grates (0.17/0.20), clearing WCAG 1.4.11 >= 3.0:1 (Normal + P/D/T CVD)
-      // on both 4F floorBase & floorWash via accentBright @ 0.54 alpha.
+      // on both 4F floorBase & floorWash via accentBright @ 0.58 alpha.
       // On doorway threshold mouth edges, inset strictly clear of the [0, 0.13*tileSize] / [0.87*tileSize, tileSize] sill band.
       const inset = tileSize * 0.08;
       const tick = tileSize * 0.14;
@@ -5363,7 +5403,7 @@ function drawCorrodeTideOverlayInternal(
       const sillInset = sillClearBase + calmLw * 0.5;
       ctx.save();
       try {
-        ctx.globalAlpha = baseAlpha * 0.54;
+        ctx.globalAlpha = baseAlpha * 0.58;
         ctx.strokeStyle = p.accentBright;
         ctx.lineWidth = calmLw;
         ctx.lineCap = 'square';
@@ -5379,20 +5419,22 @@ function drawCorrodeTideOverlayInternal(
           const y0 = ty + ((edgeMask & DOORWAY_EDGE_NORTH) !== 0 ? sillInset : inset);
           const x1 = tx + tileSize - ((edgeMask & DOORWAY_EDGE_EAST) !== 0 ? sillInset : inset);
           const y1 = ty + tileSize - ((edgeMask & DOORWAY_EDGE_SOUTH) !== 0 ? sillInset : inset);
-          const tickX = edgeMask === 0 ? tick : Math.min(tick, Math.max(0, (x1 - x0) * 0.36));
-          const tickY = edgeMask === 0 ? tick : Math.min(tick, Math.max(0, (y1 - y0) * 0.36));
-          ctx.moveTo(x0, y0 + tickY);
-          ctx.lineTo(x0, y0);
-          ctx.lineTo(x0 + tickX, y0);
-          ctx.moveTo(x1 - tickX, y0);
-          ctx.lineTo(x1, y0);
-          ctx.lineTo(x1, y0 + tickY);
-          ctx.moveTo(x0, y1 - tickY);
-          ctx.lineTo(x0, y1);
-          ctx.lineTo(x0 + tickX, y1);
-          ctx.moveTo(x1 - tickX, y1);
-          ctx.lineTo(x1, y1);
-          ctx.lineTo(x1, y1 - tickY);
+          if (x1 > x0 && y1 > y0) {
+            const tickX = edgeMask === 0 ? tick : Math.min(tick, Math.max(0, (x1 - x0) * 0.36));
+            const tickY = edgeMask === 0 ? tick : Math.min(tick, Math.max(0, (y1 - y0) * 0.36));
+            ctx.moveTo(x0, y0 + tickY);
+            ctx.lineTo(x0, y0);
+            ctx.lineTo(x0 + tickX, y0);
+            ctx.moveTo(x1 - tickX, y0);
+            ctx.lineTo(x1, y0);
+            ctx.lineTo(x1, y0 + tickY);
+            ctx.moveTo(x0, y1 - tickY);
+            ctx.lineTo(x0, y1);
+            ctx.lineTo(x0 + tickX, y1);
+            ctx.moveTo(x1 - tickX, y1);
+            ctx.lineTo(x1, y1);
+            ctx.lineTo(x1, y1 - tickY);
+          }
         }
         ctx.stroke();
       } finally {
@@ -5460,20 +5502,22 @@ function drawCorrodeTideOverlayInternal(
             tx + tileSize - ((edgeMask & DOORWAY_EDGE_EAST) !== 0 ? bracketSillInset : bracketInset);
           const by1 =
             ty + tileSize - ((edgeMask & DOORWAY_EDGE_SOUTH) !== 0 ? bracketSillInset : bracketInset);
-          const lenX = edgeMask === 0 ? bracketLen : Math.min(bracketLen, Math.max(0, (bx1 - bx0) * 0.36));
-          const lenY = edgeMask === 0 ? bracketLen : Math.min(bracketLen, Math.max(0, (by1 - by0) * 0.36));
-          ctx.moveTo(bx0, by0 + lenY);
-          ctx.lineTo(bx0, by0);
-          ctx.lineTo(bx0 + lenX, by0);
-          ctx.moveTo(bx1 - lenX, by0);
-          ctx.lineTo(bx1, by0);
-          ctx.lineTo(bx1, by0 + lenY);
-          ctx.moveTo(bx0, by1 - lenY);
-          ctx.lineTo(bx0, by1);
-          ctx.lineTo(bx0 + lenX, by1);
-          ctx.moveTo(bx1 - lenX, by1);
-          ctx.lineTo(bx1, by1);
-          ctx.lineTo(bx1, by1 - lenY);
+          if (bx1 > bx0 && by1 > by0) {
+            const lenX = edgeMask === 0 ? bracketLen : Math.min(bracketLen, Math.max(0, (bx1 - bx0) * 0.36));
+            const lenY = edgeMask === 0 ? bracketLen : Math.min(bracketLen, Math.max(0, (by1 - by0) * 0.36));
+            ctx.moveTo(bx0, by0 + lenY);
+            ctx.lineTo(bx0, by0);
+            ctx.lineTo(bx0 + lenX, by0);
+            ctx.moveTo(bx1 - lenX, by0);
+            ctx.lineTo(bx1, by0);
+            ctx.lineTo(bx1, by0 + lenY);
+            ctx.moveTo(bx0, by1 - lenY);
+            ctx.lineTo(bx0, by1);
+            ctx.lineTo(bx0 + lenX, by1);
+            ctx.moveTo(bx1 - lenX, by1);
+            ctx.lineTo(bx1, by1);
+            ctx.lineTo(bx1, by1 - lenY);
+          }
         }
         ctx.stroke();
       } finally {
@@ -6588,88 +6632,55 @@ export function drawDungeonViewport(
         exploredWalkableCells,
       );
       // Re-stamp non-animated room seals on flooded visible tiles strictly above the tide overlay
-      // (animated 'exit'/'boss' seals render immediately next in Pass 2b).
-      let hasFloodedStaticSeal = false;
-      for (let i = 0; i < SCRATCH_FLOODED_VISIBLE_CELLS.length; i += 1) {
-        const cell = SCRATCH_FLOODED_VISIBLE_CELLS[i];
-        if (
-          cell !== undefined &&
-          cell !== null &&
-          cell.marker !== 'none' &&
-          cell.marker !== 'exit' &&
-          cell.marker !== 'boss'
-        ) {
-          hasFloodedStaticSeal = true;
-          break;
-        }
-      }
-      if (hasFloodedStaticSeal) {
-        ctx.save();
-        try {
-          ctx.lineCap = 'butt';
-          ctx.lineJoin = 'miter';
-          for (let i = 0; i < SCRATCH_FLOODED_VISIBLE_CELLS.length; i += 1) {
-            const cell = SCRATCH_FLOODED_VISIBLE_CELLS[i];
-            if (
-              cell !== undefined &&
-              cell !== null &&
-              cell.marker !== 'none' &&
-              cell.marker !== 'exit' &&
-              cell.marker !== 'boss'
-            ) {
-              const tx = originX + cell.x * tileSize;
-              const ty = originY + cell.y * tileSize;
-              SCRATCH_TILE_INPUT.floor = resolvedFloor;
-              SCRATCH_TILE_INPUT.gridX = cell.x;
-              SCRATCH_TILE_INPUT.gridY = cell.y;
-              SCRATCH_TILE_INPUT.walkable = cell.walkable;
-              SCRATCH_TILE_INPUT.fog = cell.fog;
-              SCRATCH_TILE_INPUT.marker = cell.marker;
-              SCRATCH_TILE_INPUT.hasLantern = cell.hasLantern;
-              drawFloorRoomSeal(ctx, SCRATCH_TILE_INPUT, tx, ty, tileSize, t);
-            }
+      // when the phase draws a center flood wash ('warning' or 'surge'); 'calm' draws only outer corner
+      // L-ticks strictly outside max seal radius (0.40 * tileSize), avoiding double-compositing.
+      // Explored room seals are already baked once at 0.78 alpha in StaticDungeonCache and remain
+      // strictly disjoint from outer explored corner L-ticks (>= 0.5048 * tileSize).
+      // Animated 'exit'/'boss' seals render immediately next in Pass 2b across all phases.
+      if (dungeon.corrodeTide.phase !== 'calm') {
+        let hasFloodedStaticSeal = false;
+        for (let i = 0; i < SCRATCH_FLOODED_VISIBLE_CELLS.length; i += 1) {
+          const cell = SCRATCH_FLOODED_VISIBLE_CELLS[i];
+          if (
+            cell !== undefined &&
+            cell !== null &&
+            cell.marker !== 'none' &&
+            cell.marker !== 'exit' &&
+            cell.marker !== 'boss'
+          ) {
+            hasFloodedStaticSeal = true;
+            break;
           }
-        } finally {
-          ctx.restore();
         }
-      }
-      // Re-stamp static dimmed room seals on flooded explored tiles strictly above the explored tide layer
-      // (matching drawDungeonTileInternal's static 0.78x alpha and timeSec=0 in fog-of-war).
-      let hasFloodedExploredSeal = false;
-      for (let i = 0; i < SCRATCH_FLOODED_EXPLORED_CELLS.length; i += 1) {
-        const cell = SCRATCH_FLOODED_EXPLORED_CELLS[i];
-        if (cell !== undefined && cell !== null && hasKnownRoomMarkerStyle(cell.marker)) {
-          hasFloodedExploredSeal = true;
-          break;
-        }
-      }
-      if (hasFloodedExploredSeal) {
-        ctx.save();
-        try {
-          ctx.lineCap = 'butt';
-          ctx.lineJoin = 'miter';
-          const baseAlpha =
-            typeof ctx.globalAlpha === 'number' && Number.isFinite(ctx.globalAlpha)
-              ? ctx.globalAlpha
-              : 1;
-          ctx.globalAlpha = baseAlpha * 0.78;
-          for (let i = 0; i < SCRATCH_FLOODED_EXPLORED_CELLS.length; i += 1) {
-            const cell = SCRATCH_FLOODED_EXPLORED_CELLS[i];
-            if (cell !== undefined && cell !== null && hasKnownRoomMarkerStyle(cell.marker)) {
-              const tx = originX + cell.x * tileSize;
-              const ty = originY + cell.y * tileSize;
-              SCRATCH_TILE_INPUT.floor = resolvedFloor;
-              SCRATCH_TILE_INPUT.gridX = cell.x;
-              SCRATCH_TILE_INPUT.gridY = cell.y;
-              SCRATCH_TILE_INPUT.walkable = cell.walkable;
-              SCRATCH_TILE_INPUT.fog = cell.fog;
-              SCRATCH_TILE_INPUT.marker = cell.marker;
-              SCRATCH_TILE_INPUT.hasLantern = cell.hasLantern;
-              drawFloorRoomSeal(ctx, SCRATCH_TILE_INPUT, tx, ty, tileSize, 0);
+        if (hasFloodedStaticSeal) {
+          ctx.save();
+          try {
+            ctx.lineCap = 'butt';
+            ctx.lineJoin = 'miter';
+            for (let i = 0; i < SCRATCH_FLOODED_VISIBLE_CELLS.length; i += 1) {
+              const cell = SCRATCH_FLOODED_VISIBLE_CELLS[i];
+              if (
+                cell !== undefined &&
+                cell !== null &&
+                cell.marker !== 'none' &&
+                cell.marker !== 'exit' &&
+                cell.marker !== 'boss'
+              ) {
+                const tx = originX + cell.x * tileSize;
+                const ty = originY + cell.y * tileSize;
+                SCRATCH_TILE_INPUT.floor = resolvedFloor;
+                SCRATCH_TILE_INPUT.gridX = cell.x;
+                SCRATCH_TILE_INPUT.gridY = cell.y;
+                SCRATCH_TILE_INPUT.walkable = cell.walkable;
+                SCRATCH_TILE_INPUT.fog = cell.fog;
+                SCRATCH_TILE_INPUT.marker = cell.marker;
+                SCRATCH_TILE_INPUT.hasLantern = cell.hasLantern;
+                drawFloorRoomSeal(ctx, SCRATCH_TILE_INPUT, tx, ty, tileSize, t);
+              }
             }
+          } finally {
+            ctx.restore();
           }
-        } finally {
-          ctx.restore();
         }
       }
     } finally {
