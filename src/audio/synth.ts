@@ -486,6 +486,9 @@ const CALM_SHIELD_BREAK_LP_SCALE = 0.55;
 /** WuXing-tinted jade-bell lowpass base cutoff and hard ceiling for `heal` (Hz). */
 const HEAL_BASE_LP_HZ = 1800;
 const HEAL_MAX_LP_HZ = 2200;
+/** WuXing-tinted bronze-jade resonance lowpass base cutoff and hard ceiling for `bind-success` (Hz). */
+const BIND_SUCCESS_BASE_LP_HZ = 3400;
+const BIND_SUCCESS_MAX_LP_HZ = 3800;
 const CALM_ELEMENTAL_LOWPASS_HZ: Readonly<Record<ElementId, number>> = Object.freeze({
   metal: 2400,
   wood: 1150,
@@ -1169,6 +1172,7 @@ export class NightcodexAudio {
             this.ctx,
             this.sfxGain,
             effectiveSec,
+            element,
             stackPlan.gainScale,
             stackPlan.detuneRatio,
             stackPlan.shouldDuck,
@@ -1381,6 +1385,7 @@ export class NightcodexAudio {
           params,
           gainScale: effectiveGainScale,
           pitchDetuneRatio: acquisition.pitchDetuneRatio,
+          ...(isCalm ? { reducedStimulus: true } : {}),
         });
       });
     } catch {
@@ -3917,24 +3922,41 @@ export class NightcodexAudio {
     });
   }
 
-  /** 11. `bind-success`: hero accent 4-note ascending pentatonic guqin arpeggio (D4→G4→A4→D5, tail 820ms + ducking), peak ~0.36 */
+  /** 11. `bind-success`: hero accent WuXing-tinted bronze-jade 4-note ascending pentatonic guqin arpeggio (D4→G4→A4→D5, shared `bindLp` resonance tail 820ms + ducking), peak ~0.36 */
   private playBindSuccess(
     ctx: AudioContext,
     dest: GainNode,
     t: number,
+    element: ElementId | undefined,
     gainScale = 1.0,
     detuneRatio = 1.0,
     shouldDuck = true,
     reducedStimulus = false,
   ): void {
+    const elMul = getElementFilterMultiplier(element);
     const effectiveGainScale = reducedStimulus ? gainScale * CALM_COMBAT_GAIN_SCALE : gainScale;
     const filterCalmMul = reducedStimulus ? CALM_COMBAT_FILTER_SCALE : 1.0;
+    const rawLpStartHz =
+      Math.min(BIND_SUCCESS_MAX_LP_HZ, BIND_SUCCESS_BASE_LP_HZ * elMul) * filterCalmMul;
+    const lpStartHz = clampFilterHz(ctx, rawLpStartHz);
+    const lpTailHz = clampFilterHz(ctx, lpStartHz * 0.62);
+
     this.runTrackedVoice((sources, nodes) => {
+      const bindLp = ctx.createBiquadFilter();
+      nodes.push(bindLp);
+      bindLp.type = 'lowpass';
+      bindLp.Q.value = reducedStimulus ? 0.8 : 1.05;
+      bindLp.frequency.value = lpStartHz;
+      setParamValue(bindLp.frequency, lpStartHz, t);
+      setParamValue(bindLp.frequency, lpStartHz, t + 0.195);
+      expRampParam(bindLp.frequency, lpTailHz, t + 1.02);
+      bindLp.connect(dest);
+
       const arpeggio: readonly { readonly freq: number; readonly amp: number }[] = [
-        { freq: PENTATONIC_D_HZ.D4, amp: 0.105 },
-        { freq: PENTATONIC_D_HZ.G4, amp: 0.118 },
-        { freq: PENTATONIC_D_HZ.A4, amp: 0.132 },
-        { freq: PENTATONIC_D_HZ.D5, amp: 0.155 },
+        { freq: PENTATONIC_D_HZ.D4, amp: 0.103 },
+        { freq: PENTATONIC_D_HZ.G4, amp: 0.116 },
+        { freq: PENTATONIC_D_HZ.A4, amp: 0.13 },
+        { freq: PENTATONIC_D_HZ.D5, amp: 0.154 },
       ];
 
       for (let i = 0; i < arpeggio.length; i++) {
@@ -3948,7 +3970,9 @@ export class NightcodexAudio {
         const fund = ctx.createOscillator();
         sources.push(fund);
         fund.type = 'sine';
-        setParamValue(fund.frequency, note.freq * detuneRatio, ti);
+        const fundFreq = note.freq * detuneRatio;
+        fund.frequency.value = fundFreq;
+        setParamValue(fund.frequency, fundFreq, ti);
 
         const fundGain = ctx.createGain();
         nodes.push(fundGain);
@@ -3958,7 +3982,7 @@ export class NightcodexAudio {
         expRampParam(fundGain.gain, MIN_EXP_GAIN, ti + 0.826);
 
         fund.connect(fundGain);
-        fundGain.connect(dest);
+        fundGain.connect(bindLp);
         fund.start(ti);
         fund.stop(ti + 0.834);
 
@@ -3966,7 +3990,9 @@ export class NightcodexAudio {
         const harm = ctx.createOscillator();
         sources.push(harm);
         harm.type = 'sine';
-        setParamValue(harm.frequency, note.freq * 2 * detuneRatio, ti);
+        const harmFreq = note.freq * 2 * detuneRatio;
+        harm.frequency.value = harmFreq;
+        setParamValue(harm.frequency, harmFreq, ti);
 
         const harmGain = ctx.createGain();
         nodes.push(harmGain);
@@ -3976,7 +4002,7 @@ export class NightcodexAudio {
         expRampParam(harmGain.gain, MIN_EXP_GAIN, ti + 0.45);
 
         harm.connect(harmGain);
-        harmGain.connect(dest);
+        harmGain.connect(bindLp);
         harm.start(ti);
         harm.stop(ti + 0.456);
 
@@ -3987,7 +4013,7 @@ export class NightcodexAudio {
           const pluckBp = ctx.createBiquadFilter();
           nodes.push(pluckBp);
           pluckBp.type = 'bandpass';
-          const pluckFreq = note.freq * 2.5 * filterCalmMul;
+          const pluckFreq = clampFilterHz(ctx, note.freq * 2.5 * elMul * filterCalmMul);
           pluckBp.frequency.value = pluckFreq;
           setParamValue(pluckBp.frequency, pluckFreq, ti);
           pluckBp.Q.value = 2.0;
@@ -4001,7 +4027,7 @@ export class NightcodexAudio {
 
           source.connect(pluckBp);
           pluckBp.connect(pluckGain);
-          pluckGain.connect(dest);
+          pluckGain.connect(bindLp);
           source.start(ti, offset, 0.014);
         }
       }
