@@ -232,7 +232,7 @@ export const RELICS: readonly RelicDef[] = [
     name: '枯藤祭杖',
     category: 'combat',
     rarity: 'common',
-    synergyTags: ['wood', 'corrode', 'ember', 'echo', 'seal', 'sustain', 'detonate'],
+    synergyTags: ['wood', 'corrode', 'ember', 'echo', 'seal', 'burst', 'detonate'],
     benefit: {
       type: 'damage_mult',
       element: 'wood',
@@ -1466,7 +1466,7 @@ export const RELICS: readonly RelicDef[] = [
     name: '冷泉玉瓶',
     category: 'combat',
     rarity: 'uncommon',
-    synergyTags: ['water', 'corrode', 'seal', 'echo', 'ember', 'control', 'sustain'],
+    synergyTags: ['water', 'corrode', 'seal', 'echo', 'ember', 'control', 'burst'],
     benefit: {
       type: 'damage_mult',
       element: 'water',
@@ -2046,7 +2046,7 @@ export const RELICS: readonly RelicDef[] = [
     name: '青瓷露壶',
     category: 'dungeon',
     rarity: 'common',
-    synergyTags: ['dungeon', 'bond', 'control', 'sustain'],
+    synergyTags: ['dungeon', 'bond', 'control'],
     benefit: {
       type: 'hostility_delta',
       value: -14,
