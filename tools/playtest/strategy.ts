@@ -3850,6 +3850,24 @@ export function verifyDomMatchesShadow(
           );
         }
       }
+      // Core `b39afbc` battle input-buffer lockstep: verify DOM `.nc-binding-bar .nc-meta-pill` turn
+      // and `.nc-whisper-bar` `#<tick>` match shadow so `waitForDomSync` waits for buffered next-frame
+      // battle inputs to commit before sending the next key.
+      if (dom.battleTurn !== undefined && dom.battleTurn !== shadow.battle.turn) {
+        errors.push(
+          `${prefix}battle turn mismatch: DOM=${String(dom.battleTurn)} vs shadow=${shadow.battle.turn}`,
+        );
+      }
+      if (
+        dom.whisperTick !== undefined &&
+        dom.whisperTick !== null &&
+        shadow.tick > 0 &&
+        dom.whisperTick !== shadow.tick
+      ) {
+        errors.push(
+          `${prefix}whisper tick mismatch: DOM=#${dom.whisperTick} vs shadow=#${shadow.tick}`,
+        );
+      }
     }
   } else {
     // Explore phase

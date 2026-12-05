@@ -1212,7 +1212,12 @@ describe('R45-C: Full-party [Shift+P] instant codex-only pact & plain [P] modal 
       expect(failWhisper).toContain('按 [Shift+P] 可直接仅入谱再试');
       expect(findForbiddenTerm(failWhisper)).toBeNull();
 
-      // Immediate second [Shift+P] retries with zero modal interruption
+      // Advance past the 180ms battle turn cadence window before deliberate [Shift+P] retry
+      for (let i = 0; i < 4; i += 1) {
+        scene.update(2000 + i * 50, 50);
+      }
+
+      // Deliberate second [Shift+P] retries with zero modal interruption
       activeEnv.dispatchWindowKeyDown({ code: 'KeyP', key: 'P', shiftKey: true });
       expect(scene.pactReplaceModal?.isOpen()).toBe(false);
       expect(scene.runState!.battle === null || scene.runState!.battle.pactAttempts >= 2).toBe(true);

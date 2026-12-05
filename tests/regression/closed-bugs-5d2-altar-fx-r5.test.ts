@@ -514,7 +514,8 @@ describe('Round 5 Regression Guards — Batch 5D-2 96 encounters, includeAltar &
     let totalAltarsSeen = 0;
     let floor4AltarsChecked = 0;
     let identicalTrapFloors = 0;
-    let doorwayRewriteFloors = 0;
+    let doorwayPrefixCheckedFloors = 0;
+    let relocatedOnlyTrapFloors = 0;
     let lifecycleFloor: DungeonFloor | null = null;
 
     for (let seed = 4001; seed < 4031; seed += 1) {
@@ -581,8 +582,8 @@ describe('Round 5 Regression Guards — Batch 5D-2 96 encounters, includeAltar &
           expect(withAltar.traps).toEqual(withoutAltar.traps);
           identicalTrapFloors += 1;
         } else {
-          doorwayRewriteFloors += 1;
           if (doorwayTrapsInBase.length > 0 && !encounterRelocated) {
+            doorwayPrefixCheckedFloors += 1;
             const firstDoorwayIdx = baseTraps.findIndex((t) =>
               isOrthogonallyAdjacentToRoom(t.pos, altarRoom),
             );
@@ -591,6 +592,8 @@ describe('Round 5 Regression Guards — Batch 5D-2 96 encounters, includeAltar &
             expect(altarTraps.slice(0, firstDoorwayIdx)).toEqual(
               baseTraps.slice(0, firstDoorwayIdx),
             );
+          } else if (doorwayTrapsInBase.length === 0 && encounterRelocated) {
+            relocatedOnlyTrapFloors += 1;
           }
           // 2. Every baseline doorway trap adjacent to the altar room is removed (0 remain).
           expect(
@@ -682,7 +685,8 @@ describe('Round 5 Regression Guards — Batch 5D-2 96 encounters, includeAltar &
     expect(totalAltarsSeen).toBeGreaterThan(0);
     expect(floor4AltarsChecked).toBeGreaterThan(0);
     expect(identicalTrapFloors).toBeGreaterThan(0);
-    expect(doorwayRewriteFloors).toBeGreaterThan(0);
+    expect(doorwayPrefixCheckedFloors).toBeGreaterThan(0);
+    expect(relocatedOnlyTrapFloors).toBeGreaterThan(0);
     expect(lifecycleFloor).not.toBeNull();
 
     // Stateful altar interaction chain: movePlayer -> outcome:'altar' -> markAltarUsed -> ASCII '&' gone & re-step is 'moved'

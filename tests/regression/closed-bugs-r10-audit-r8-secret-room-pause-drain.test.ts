@@ -2376,4 +2376,96 @@ describe('Round 10 + Audit R9 Regression Guards (11-Mode Default, Probe Integrit
       ),
     ).toBe(true);
   });
+
+  it('Core b39afbc Battle Input-Buffer Support: PASSIVE_PROBE_SCRIPT extracts battleTurn & whisperTick from real mountHud and verifyDomMatchesShadow catches stale turn/tick', () => {
+    const base = createShadowRun(42, 5);
+    const foe = CONTENT_PACK.species.find((s) => s.id === 'seal_ink')!;
+    const enemyUnit: CreatureInstance = {
+      uid: 'e_turn_lockstep',
+      speciesId: foe.id,
+      element: foe.element,
+      clan: foe.clan,
+      level: 1,
+      maxHp: foe.baseStats.maxHp,
+      hp: foe.baseStats.maxHp,
+      atk: foe.baseStats.atk,
+      def: foe.baseStats.def,
+      spd: foe.baseStats.spd,
+      shield: 0,
+      weakness: 0,
+      charge: 0,
+      maxCharge: 4,
+      hostility: 20,
+      row: 'front',
+      statuses: [],
+      affixes: [],
+      skillIds: [...foe.skillIds],
+    };
+    const turn3Battle: RunState = {
+      ...base,
+      tick: 42,
+      phase: 'battle',
+      lastEvents: [
+        {
+          type: 'encounter_triggered',
+          encounterId: 'enc-1-0',
+          speciesId: foe.id,
+          tier: 'common',
+          initiatedBy: 'player',
+        },
+      ],
+      battle: {
+        encounterId: 'enc-1-0',
+        isBoss: false,
+        allowEvade: true,
+        enemies: [enemyUnit],
+        enemyIntents: [],
+        turn: 3,
+        awaitingAction: 'player',
+        pactAttempts: 0,
+        maxPactAttempts: 3,
+        enemyEnrageStacks: 0,
+        enemyShieldBroken: false,
+        brokenEnemyUids: [],
+        enemyAdvantageHits: 0,
+        enemyAdvantageHitsByUid: {},
+        skillCooldowns: {},
+        pactTargetUid: enemyUnit.uid,
+        pactFactors: {
+          weakness: 0,
+          sameClanCount: 0,
+          hostility: 20,
+          chanceBp: 2200,
+          breakdown: { baseBp: 2200, weaknessBp: 0, sameClanBp: 0, hostilityPenaltyBp: 0 },
+          bondCondition: null,
+          conditionMet: true,
+        },
+      },
+    };
+
+    mountedEnv = installMountedUiEnv();
+    const hud = mountHud(mountedEnv.root as unknown as HTMLElement);
+    activeHud = hud;
+
+    const vm = projectRunStateToViewModel(turn3Battle, { content: CONTENT_PACK });
+    hud.update(vm);
+    const domSynced = mountedEnv.readDom();
+    expect(domSynced.battleTurn).toBe(3);
+    expect(domSynced.whisperTick).toBe(42);
+    expect(verifyDomMatchesShadow(domSynced, turn3Battle)).toEqual([]);
+
+    // Stale battleTurn (e.g. buffered next-frame input has not committed turn 3 yet) MUST fail verifyDomMatchesShadow
+    const staleTurnErrs = verifyDomMatchesShadow({ ...domSynced, battleTurn: 2 }, turn3Battle);
+    expect(staleTurnErrs.some((e) => e.includes('battle turn mismatch'))).toBe(true);
+
+    // Stale whisperTick (same-turn or delayed buffered battle input still on tick 41) MUST fail verifyDomMatchesShadow
+    const staleTickErrs = verifyDomMatchesShadow({ ...domSynced, whisperTick: 41 }, turn3Battle);
+    expect(staleTickErrs.some((e) => e.includes('whisper tick mismatch'))).toBe(true);
+
+    // Save-notice banner (`nc-whisper-bar--saved`) without `#<tick>` yields whisperTick = null and does NOT false-fail
+    hud.update({ ...vm, saveNotice: { text: '已自动存档', tone: 'saved' } });
+    const domSaveNotice = mountedEnv.readDom();
+    expect(domSaveNotice.whisperTick).toBeNull();
+    expect(verifyDomMatchesShadow(domSaveNotice, turn3Battle)).toEqual([]);
+  });
 });

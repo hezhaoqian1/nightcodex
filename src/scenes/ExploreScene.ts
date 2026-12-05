@@ -102,6 +102,7 @@ import {
   type BackFoeMiniToken,
   type MotionMode,
   type NearbyRoamerScoutView,
+  type PactReplaceSlotCandidate,
   type StageBoxRect,
 } from './sceneHelpers';
 import {
@@ -1078,12 +1079,20 @@ function isTileVisible(floor: DungeonFloor, pos: Point): boolean {
   return floor.visible[pos.y * floor.width + pos.x] === true;
 }
 
+export const BATTLE_TURN_CADENCE_SEC = 0.18;
+export const BATTLE_TURN_CADENCE_REDUCED_SEC = 0.08;
+
 export type BufferedBattleEntranceAction =
   | { readonly kind: 'skill'; readonly skillIndex: number }
   | { readonly kind: 'switch'; readonly memberIndex: number }
   | { readonly kind: 'pact'; readonly codexOnly?: boolean }
   | { readonly kind: 'flee' }
   | { readonly kind: 'tab' };
+
+export type DeferredBattleTurnAction =
+  | { readonly kind: 'skill'; readonly skillIndex: number }
+  | { readonly kind: 'switch'; readonly memberIndex: number }
+  | { readonly kind: 'pact'; readonly codexOnly?: boolean };
 
 /**
  * Enriches a generic `action_ignored: 'pact_condition_not_met'` whisper with the
@@ -1127,6 +1136,146 @@ export function formatPactConditionBlockedWhisper(
     return `${baseWhisper} · ${targetName}${progressSuffix}：${rawLabel}`;
   }
   return `${baseWhisper}${progressSuffix}：${rawLabel}`;
+}
+
+type SpeciesRarityLookup =
+  | ReadonlyMap<string, Rarity>
+  | Readonly<Record<string, Rarity | undefined>>;
+
+function resolvePactReplaceRarityRank(rarity: Rarity | undefined): number {
+  if (rarity === 'boss') return 4;
+  if (rarity === 'rare') return 3;
+  if (rarity === 'uncommon') return 2;
+  return 1;
+}
+
+function lookupPactReplaceRarity(
+  rarityBySpeciesId: SpeciesRarityLookup | undefined,
+  speciesId: string,
+): Rarity | undefined {
+  if (rarityBySpeciesId == null) {
+    return undefined;
+  }
+  if (
+    rarityBySpeciesId instanceof Map ||
+    typeof (rarityBySpeciesId as { get?: unknown }).get === 'function'
+  ) {
+    return (rarityBySpeciesId as ReadonlyMap<string, Rarity>).get(speciesId);
+  }
+  return Object.prototype.hasOwnProperty.call(rarityBySpeciesId, speciesId)
+    ? (rarityBySpeciesId as Readonly<Record<string, Rarity | undefined>>)[speciesId]
+    : undefined;
+}
+
+function toPactReplaceRarityMap(
+  rarityBySpeciesId: SpeciesRarityLookup | undefined,
+): ReadonlyMap<string, Rarity> | undefined {
+  if (rarityBySpeciesId == null) {
+    return undefined;
+  }
+  if (
+    rarityBySpeciesId instanceof Map ||
+    typeof (rarityBySpeciesId as { get?: unknown }).get === 'function'
+  ) {
+    return rarityBySpeciesId as ReadonlyMap<string, Rarity>;
+  }
+  const map = new Map<string, Rarity>();
+  for (const [speciesId, rarity] of Object.entries(rarityBySpeciesId)) {
+    if (rarity !== undefined) {
+      map.set(speciesId, rarity);
+    }
+  }
+  return map;
+}
+
+/**
+ * Duplicate-species-aware wrapper around `resolveRecommendedPactReplaceSlot`.
+ * When pacting a target whose species already exists on a non-living-active slot,
+ * recommends replacing that duplicate slot instead of sacrificing a distinct role/element.
+ * Ranks duplicate candidates with deterministic integer-only comparisons:
+ * 1) fainted (`hp <= 0`) before living (`hp > 0`),
+ * 2) lower HP ratio (`aHp * bMaxHp < bHp * aMaxHp`),
+ * 3) lower rarity (`common < uncommon < rare < boss`),
+ * 4) higher `slotIndex` on ties.
+ * Never recommends a living active member (`slotIdx === activeIndex && member.hp > 0`).
+ * Falls back identically to `resolveRecommendedPactReplaceSlot` when no duplicate
+ * non-living-active slot exists or `targetSpeciesId` is absent.
+ */
+export function resolveDuplicateAwarePactReplaceSlot(
+  members: readonly (PactReplaceSlotCandidate | null | undefined)[],
+  activeIndex: number,
+  rarityBySpeciesId?: SpeciesRarityLookup,
+  targetSpeciesId?: string | null,
+): number {
+  const normalizedTargetSpeciesId =
+    typeof targetSpeciesId === 'string' ? targetSpeciesId.trim() : '';
+
+  if (normalizedTargetSpeciesId.length > 0) {
+    let bestIdx = -1;
+    let bestFainted = false;
+    let bestHp = 0;
+    let bestMaxHp = 1;
+    let bestRarityRank = Number.MAX_SAFE_INTEGER;
+
+    for (let slotIdx = 0; slotIdx < members.length; slotIdx += 1) {
+      const member = members[slotIdx];
+      if (member == null) {
+        continue;
+      }
+      if (slotIdx === activeIndex && member.hp > 0) {
+        continue;
+      }
+      if (member.speciesId !== normalizedTargetSpeciesId) {
+        continue;
+      }
+
+      const safeMaxHp = Number.isFinite(member.maxHp) ? Math.max(1, Math.floor(member.maxHp)) : 1;
+      const isFainted = !(member.hp > 0);
+      const safeHp = Number.isFinite(member.hp)
+        ? Math.max(0, Math.floor(member.hp))
+        : member.hp === Number.POSITIVE_INFINITY
+          ? safeMaxHp
+          : 0;
+      const rarityRank = resolvePactReplaceRarityRank(
+        lookupPactReplaceRarity(rarityBySpeciesId, member.speciesId),
+      );
+
+      let isBetter = false;
+      if (bestIdx === -1) {
+        isBetter = true;
+      } else if (isFainted !== bestFainted) {
+        isBetter = isFainted;
+      } else {
+        const curRatioCross = BigInt(safeHp) * BigInt(bestMaxHp);
+        const bestRatioCross = BigInt(bestHp) * BigInt(safeMaxHp);
+        if (curRatioCross !== bestRatioCross) {
+          isBetter = curRatioCross < bestRatioCross;
+        } else if (rarityRank !== bestRarityRank) {
+          isBetter = rarityRank < bestRarityRank;
+        } else {
+          isBetter = slotIdx > bestIdx;
+        }
+      }
+
+      if (isBetter) {
+        bestIdx = slotIdx;
+        bestFainted = isFainted;
+        bestHp = safeHp;
+        bestMaxHp = safeMaxHp;
+        bestRarityRank = rarityRank;
+      }
+    }
+
+    if (bestIdx !== -1) {
+      return bestIdx;
+    }
+  }
+
+  return resolveRecommendedPactReplaceSlot(
+    members as readonly PactReplaceSlotCandidate[],
+    activeIndex,
+    toPactReplaceRarityMap(rarityBySpeciesId),
+  );
 }
 
 const EXPLORE_PRESERVED_OUTCOME_EVENTS: ReadonlySet<SimEvent['type']> = new Set([
@@ -2370,6 +2519,9 @@ export class ExploreScene extends Phaser.Scene {
   private readonly bossStageDirector: BossStageDirector;
   private readonly battleEntrance = new BattleEntranceDirector();
   private bufferedBattleEntranceAction: BufferedBattleEntranceAction | null = null;
+  private battleTurnCadenceRemainingSec = 0;
+  private battleTurnCadenceStateKey: string | null = null;
+  private deferredBattleTurnAction: DeferredBattleTurnAction | null = null;
   private battleEntranceExploreVm: UiViewModel | null = null;
   private battleEntranceExploreDungeonView: DungeonRenderView | null = null;
   private battleEntranceExploreSprites: readonly StageEncounterSprite[] = [];
@@ -2636,6 +2788,7 @@ export class ExploreScene extends Phaser.Scene {
   private readonly handleWindowBlur = (): void => {
     this.clearHeldMovement();
     this.clearBufferedBattleEntranceAction();
+    this.clearDeferredBattleTurnAction(true);
     this.clearBattleStageHover();
     this.stageSwitchLockUntilMs = 0;
   };
@@ -2776,6 +2929,121 @@ export class ExploreScene extends Phaser.Scene {
         this.cycleBattleTarget();
         return;
     }
+  }
+
+  private getBattleTurnCadenceSec(): number {
+    return this.reducedMotion ? BATTLE_TURN_CADENCE_REDUCED_SEC : BATTLE_TURN_CADENCE_SEC;
+  }
+
+  private getBattleTurnCadenceStateKey(state: RunState | null = this.runState): string | null {
+    if (state === null || state.phase !== 'battle' || state.battle === null) {
+      return null;
+    }
+    return `${state.seed}:${state.floor}:${state.battle.encounterId}:${state.battle.turn}:${state.tick}`;
+  }
+
+  private syncBattleTurnCadenceStateValidity(): void {
+    if (
+      this.battleTurnCadenceRemainingSec <= 0 &&
+      this.deferredBattleTurnAction === null
+    ) {
+      this.battleTurnCadenceStateKey = null;
+      return;
+    }
+    const currentKey = this.getBattleTurnCadenceStateKey();
+    if (
+      currentKey === null ||
+      (this.battleTurnCadenceStateKey !== null && currentKey !== this.battleTurnCadenceStateKey)
+    ) {
+      this.clearDeferredBattleTurnAction(true);
+    }
+  }
+
+  private armBattleTurnCadence(): void {
+    this.battleTurnCadenceRemainingSec = this.getBattleTurnCadenceSec();
+    this.deferredBattleTurnAction = null;
+    this.battleTurnCadenceStateKey = this.getBattleTurnCadenceStateKey();
+  }
+
+  private clearDeferredBattleTurnAction(resetCadence = false): void {
+    this.deferredBattleTurnAction = null;
+    if (resetCadence) {
+      this.battleTurnCadenceRemainingSec = 0;
+      this.battleTurnCadenceStateKey = null;
+    }
+  }
+
+  private executeDeferredBattleTurnAction(action: DeferredBattleTurnAction): void {
+    if (
+      this.isPreview ||
+      this.runState === null ||
+      this.runState.phase !== 'battle' ||
+      this.runState.battle === null ||
+      this.isAnyModalOrPendingChoiceOpen() ||
+      this.isBattleEntranceInputLocked()
+    ) {
+      return;
+    }
+    switch (action.kind) {
+      case 'skill': {
+        const slot = this.currentVm.battle?.activeSkills?.find(
+          (s) => s.skillIndex === action.skillIndex,
+        );
+        const targetIndex = resolveSkillDispatchTargetIndex({
+          ...(slot?.rowTarget !== undefined ? { skillRowTarget: slot.rowTarget } : {}),
+          selectedTargetIndex: this.resolveSelectedTargetIndex(this.currentVm.battle),
+          hasManualTargetSelection: this.hasManualTargetSelection,
+        });
+        this.dispatch({
+          type: 'use_skill',
+          skillIndex: action.skillIndex,
+          ...(targetIndex !== undefined ? { targetIndex } : {}),
+        });
+        return;
+      }
+      case 'switch':
+        this.dispatch({ type: 'switch_active', memberIndex: action.memberIndex });
+        return;
+      case 'pact':
+        if (action.codexOnly === true) {
+          this.requestAttemptPact({ codexOnly: true });
+        } else {
+          this.requestAttemptPact();
+        }
+        return;
+    }
+  }
+
+  private dispatchOrDeferInteractiveBattleAction(action: DeferredBattleTurnAction): void {
+    if (
+      this.isPreview ||
+      this.runState === null ||
+      this.runState.phase !== 'battle' ||
+      this.runState.battle === null ||
+      this.isAnyModalOrPendingChoiceOpen() ||
+      this.isBattleEntranceInputLocked()
+    ) {
+      return;
+    }
+    this.syncBattleTurnCadenceStateValidity();
+    this.hud?.clearSkillInspect?.();
+    if (this.battleTurnCadenceRemainingSec > 0) {
+      // 1-slot latest-wins cadence deferral: protects each turn's visual beat, damage floaters,
+      // and whisper readability without ever dropping intentional follow-up inputs.
+      this.deferredBattleTurnAction = action;
+      return;
+    }
+    this.executeDeferredBattleTurnAction(action);
+  }
+
+  private flushDeferredBattleTurnAction(): void {
+    const action = this.deferredBattleTurnAction;
+    if (action === null) {
+      return;
+    }
+    // Clear the 1-slot buffer FIRST so nested dispatches or phase transitions are re-entrancy safe.
+    this.deferredBattleTurnAction = null;
+    this.executeDeferredBattleTurnAction(action);
   }
 
   private canInteractWithBattleStage(): boolean {
@@ -3101,6 +3369,7 @@ export class ExploreScene extends Phaser.Scene {
     }
     if (this.isBattleEntranceInputLocked()) {
       this.clearBufferedBattleEntranceAction();
+      this.clearDeferredBattleTurnAction(true);
       this.clearBattleStageHover(false);
       this.skipBattleEntrance();
       return;
@@ -3128,7 +3397,14 @@ export class ExploreScene extends Phaser.Scene {
       }
       this.stageSwitchLockUntilMs = nowMs + 300;
       this.clearBattleStageHover(false);
-      this.dispatch({ type: 'switch_active', memberIndex: clickedBackAllyIdx });
+      if (this.runState?.phase === 'battle' && this.runState.battle !== null) {
+        this.dispatchOrDeferInteractiveBattleAction({
+          kind: 'switch',
+          memberIndex: clickedBackAllyIdx,
+        });
+      } else {
+        this.dispatch({ type: 'switch_active', memberIndex: clickedBackAllyIdx });
+      }
       return;
     }
     const clickedFoeSlotIdx = this.hitTestStageClickableFoeSlotIndex(
@@ -3149,6 +3425,7 @@ export class ExploreScene extends Phaser.Scene {
     if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
       this.clearHeldMovement();
       this.clearBufferedBattleEntranceAction();
+      this.clearDeferredBattleTurnAction(true);
       this.clearBattleStageHover();
       this.flushSaveSilently();
     }
@@ -3212,6 +3489,10 @@ export class ExploreScene extends Phaser.Scene {
         this.skipBattleEntrance();
       }
     }
+    this.battleTurnCadenceRemainingSec = Math.min(
+      this.battleTurnCadenceRemainingSec,
+      this.getBattleTurnCadenceSec(),
+    );
     this.refreshViewModel();
     this.stageDirty = true;
   }
@@ -3558,8 +3839,8 @@ export class ExploreScene extends Phaser.Scene {
                 this.settlementOverlay?.isOpen() === true || this.isBaseCampBlocking(),
               hasPendingShrineOffer: this.hasPendingRewardOffer(),
               hasPendingSanctuary:
-                this.runState?.pendingSanctuaryId != null ||
-                this.runState?.pendingVaultId != null ||
+                this.hasPendingSanctuaryOffer() ||
+                this.hasPendingVaultOffer() ||
                 this.hasPendingAltarOffer() ||
                 this.hasPendingEliteTrialOffer(),
               battleEntranceActive: this.isBattleEntranceInputLocked(),
@@ -3575,8 +3856,13 @@ export class ExploreScene extends Phaser.Scene {
             !this.isPreview &&
             phase === 'battle' &&
             !this.isAnyModalOrPendingChoiceOpen();
-          if (allowedInExplore || allowedInBattle) {
+          if (allowedInExplore) {
             this.dispatch({ type: 'switch_active', memberIndex: slotIndex });
+          } else if (allowedInBattle) {
+            this.dispatchOrDeferInteractiveBattleAction({
+              kind: 'switch',
+              memberIndex: slotIndex,
+            });
           }
         },
         onOpenCodex: () => {
@@ -3629,19 +3915,7 @@ export class ExploreScene extends Phaser.Scene {
             !this.settlementOverlay?.isOpen() &&
             !this.pactReplaceModal?.isOpen()
           ) {
-            const slot = this.currentVm.battle?.activeSkills?.find(
-              (s) => s.skillIndex === skillIndex,
-            );
-            const targetIndex = resolveSkillDispatchTargetIndex({
-              ...(slot?.rowTarget !== undefined ? { skillRowTarget: slot.rowTarget } : {}),
-              selectedTargetIndex: this.resolveSelectedTargetIndex(this.currentVm.battle),
-              hasManualTargetSelection: this.hasManualTargetSelection,
-            });
-            this.dispatch({
-              type: 'use_skill',
-              skillIndex,
-              ...(targetIndex !== undefined ? { targetIndex } : {}),
-            });
+            this.dispatchOrDeferInteractiveBattleAction({ kind: 'skill', skillIndex });
           }
         },
         onCycleTarget: () => {
@@ -3696,7 +3970,7 @@ export class ExploreScene extends Phaser.Scene {
             !this.settlementOverlay?.isOpen() &&
             !this.pactReplaceModal?.isOpen()
           ) {
-            this.requestAttemptPact();
+            this.dispatchOrDeferInteractiveBattleAction({ kind: 'pact' });
           }
         },
         onFlee: () => {
@@ -3709,17 +3983,8 @@ export class ExploreScene extends Phaser.Scene {
             this.skipBattleEntrance();
             return;
           }
-          if (
-            !this.isPreview &&
-            !this.isBaseCampBlocking() &&
-            !this.codexModal?.isOpen() &&
-            !this.shrineOfferModal?.isOpen() &&
-            !this.sanctuaryModal?.isOpen() &&
-            !this.vaultOfferModal?.isOpen() &&
-            !this.altarOfferModal?.isOpen() &&
-            !this.settlementOverlay?.isOpen() &&
-            !this.pactReplaceModal?.isOpen()
-          ) {
+          if (!this.isPreview && !this.isAnyModalOrPendingChoiceOpen()) {
+            this.clearDeferredBattleTurnAction(true);
             this.dispatch({ type: 'flee' });
           }
         },
@@ -4723,9 +4988,9 @@ export class ExploreScene extends Phaser.Scene {
     const shrineOfferActive =
       this.shrineOfferModal?.isOpen() === true || this.hasPendingRewardOffer();
     const sanctuaryActive =
-      this.sanctuaryModal?.isOpen() === true || this.runState?.pendingSanctuaryId != null;
+      this.sanctuaryModal?.isOpen() === true || this.hasPendingSanctuaryOffer();
     const vaultActive =
-      this.vaultOfferModal?.isOpen() === true || this.runState?.pendingVaultId != null;
+      this.vaultOfferModal?.isOpen() === true || this.hasPendingVaultOffer();
     const altarActive =
       this.altarOfferModal?.isOpen() === true || this.hasPendingAltarOffer();
     const eliteTrialActive =
@@ -4874,6 +5139,34 @@ export class ExploreScene extends Phaser.Scene {
       }
       if (!nextEntranceSnap.active) {
         this.stageDirty = true;
+      }
+    }
+
+    if (
+      this.battleTurnCadenceRemainingSec > 0 ||
+      this.deferredBattleTurnAction !== null
+    ) {
+      this.syncBattleTurnCadenceStateValidity();
+      if (
+        this.isPreview ||
+        this.runState === null ||
+        this.runState.phase !== 'battle' ||
+        this.runState.battle === null ||
+        this.isAnyModalOrPendingChoiceOpen()
+      ) {
+        this.clearDeferredBattleTurnAction(true);
+      } else {
+        if (this.battleTurnCadenceRemainingSec > 0) {
+          const nextRemainingSec = this.battleTurnCadenceRemainingSec - dtSec;
+          this.battleTurnCadenceRemainingSec = nextRemainingSec <= 1e-6 ? 0 : nextRemainingSec;
+        }
+        if (
+          this.battleTurnCadenceRemainingSec <= 0 &&
+          this.deferredBattleTurnAction !== null &&
+          !this.isBattleEntranceInputLocked()
+        ) {
+          this.flushDeferredBattleTurnAction();
+        }
       }
     }
 
@@ -5115,8 +5408,8 @@ export class ExploreScene extends Phaser.Scene {
     const onboarding = this.resolveOnboardingHint(snapshot);
     const hasPendingExploreOffer =
       this.hasPendingRewardOffer() ||
-      this.runState?.pendingSanctuaryId != null ||
-      this.runState?.pendingVaultId != null ||
+      this.hasPendingSanctuaryOffer() ||
+      this.hasPendingVaultOffer() ||
       this.hasPendingAltarOffer() ||
       this.hasPendingEliteTrialOffer();
     const sanitizedSnapshotWhisper = resolveExploreLatestEventLine(
@@ -5625,8 +5918,10 @@ export class ExploreScene extends Phaser.Scene {
       }
     }
     this.syncHudPresentation();
+    this.syncBattleTurnCadenceStateValidity();
     if (this.currentVm.phase !== 'battle' || this.isAnyModalOrPendingChoiceOpen()) {
       this.clearBufferedBattleEntranceAction();
+      this.clearDeferredBattleTurnAction(true);
     }
     const nextShrineOffer = this.currentVm.shrineOffer ?? null;
     if (nextShrineOffer !== null) {
@@ -5818,6 +6113,7 @@ export class ExploreScene extends Phaser.Scene {
     this.hud?.clearSkillInspect?.();
     this.clearHeldMovement();
     this.clearBufferedBattleEntranceAction();
+    this.clearDeferredBattleTurnAction(true);
     this.clearBattleStageHover();
     this.stageSwitchLockUntilMs = 0;
     this.chronicleModal.open(this.getChronicleSummaryForModal(), {
@@ -5932,6 +6228,7 @@ export class ExploreScene extends Phaser.Scene {
     }
     this.clearHeldMovement();
     this.clearBufferedBattleEntranceAction();
+    this.clearDeferredBattleTurnAction(true);
     this.clearBattleStageHover();
     this.clearPendingBossCeremonies();
     this.bossStageDirector.reset();
@@ -6220,6 +6517,7 @@ export class ExploreScene extends Phaser.Scene {
     this.clearPendingBossCeremonies();
     this.battleEntrance.reset();
     this.clearBufferedBattleEntranceAction();
+    this.clearDeferredBattleTurnAction(true);
     this.battleEntranceExploreVm = null;
     this.battleEntranceExploreDungeonView = null;
     this.battleEntranceExploreSprites = [];
@@ -6278,6 +6576,7 @@ export class ExploreScene extends Phaser.Scene {
     this.hud?.clearSkillInspect?.();
     this.clearHeldMovement();
     this.clearBufferedBattleEntranceAction();
+    this.clearDeferredBattleTurnAction(true);
     this.clearBattleStageHover();
     this.stageSwitchLockUntilMs = 0;
     this.codexModal.open(this.currentVm.codex);
@@ -6287,6 +6586,7 @@ export class ExploreScene extends Phaser.Scene {
 
   private requestAttemptPact(options?: { readonly codexOnly?: boolean }): void {
     this.clearBufferedBattleEntranceAction();
+    this.clearDeferredBattleTurnAction(true);
     if (this.isPreview || this.runState === null) {
       return;
     }
@@ -6379,10 +6679,15 @@ export class ExploreScene extends Phaser.Scene {
     const targetView = foeView ?? this.currentVm.battle?.foes[livingTargetIdx] ?? null;
     const partyViews = this.currentVm.party;
     const activeIdx = state.party.activeIndex;
-    const recommendedSlotIndex = resolveRecommendedPactReplaceSlot(
+    const rawTargetSpeciesId =
+      typeof targetEnemy?.speciesId === 'string' && targetEnemy.speciesId.trim().length > 0
+        ? targetEnemy.speciesId
+        : targetView?.speciesId;
+    const recommendedSlotIndex = resolveDuplicateAwarePactReplaceSlot(
       partyMembers,
       activeIdx,
       SPECIES_RARITY_BY_ID,
+      rawTargetSpeciesId,
     );
 
     const usedSimIndices = new Set<number>();
@@ -6958,6 +7263,7 @@ export class ExploreScene extends Phaser.Scene {
     if (event.code === 'Escape' && !event.repeat) {
       event.preventDefault?.();
       this.clearBufferedBattleEntranceAction();
+      this.clearDeferredBattleTurnAction(false);
       this.hud?.clearSkillInspect?.();
       this.vfx.skipBossIntro();
       this.stageDirty = true;
@@ -6978,8 +7284,8 @@ export class ExploreScene extends Phaser.Scene {
       moveDir !== undefined &&
       this.runState?.phase === 'explore' &&
       !this.hasPendingRewardOffer() &&
-      this.runState.pendingSanctuaryId == null &&
-      this.runState.pendingVaultId == null &&
+      !this.hasPendingSanctuaryOffer() &&
+      !this.hasPendingVaultOffer() &&
       !this.hasPendingAltarOffer()
     ) {
       event.preventDefault?.();
@@ -7031,16 +7337,35 @@ export class ExploreScene extends Phaser.Scene {
     if (input !== null) {
       event.preventDefault?.();
       if (input.type === 'attempt_pact') {
-        if (event.shiftKey === true) {
-          this.requestAttemptPact({ codexOnly: true });
-        } else {
-          this.requestAttemptPact();
-        }
+        this.dispatchOrDeferInteractiveBattleAction(
+          event.shiftKey === true ? { kind: 'pact', codexOnly: true } : { kind: 'pact' },
+        );
         return;
       }
       if (input.type === 'restart') {
         this.handleRestartRequest(input.seed);
         return;
+      }
+      if (this.runState?.phase === 'battle' && this.runState.battle !== null) {
+        if (input.type === 'use_skill') {
+          this.dispatchOrDeferInteractiveBattleAction({
+            kind: 'skill',
+            skillIndex: input.skillIndex,
+          });
+          return;
+        }
+        if (input.type === 'switch_active') {
+          this.dispatchOrDeferInteractiveBattleAction({
+            kind: 'switch',
+            memberIndex: input.memberIndex,
+          });
+          return;
+        }
+        if (input.type === 'flee') {
+          this.clearDeferredBattleTurnAction(true);
+          this.dispatch(input, event.repeat);
+          return;
+        }
       }
       this.dispatch(input, event.repeat);
     }
@@ -7054,6 +7379,26 @@ export class ExploreScene extends Phaser.Scene {
     return (
       this.runState?.pendingShrineOffer != null ||
       (this.runState?.battleRewardMode === true && this.runState.pendingBattleReward != null)
+    );
+  }
+
+  private hasPendingSanctuaryOffer(state: RunState | null = this.runState): boolean {
+    return (
+      state !== null &&
+      state.phase === 'explore' &&
+      state.sanctuaryMode === true &&
+      typeof state.pendingSanctuaryId === 'string' &&
+      state.pendingSanctuaryId.trim().length > 0
+    );
+  }
+
+  private hasPendingVaultOffer(state: RunState | null = this.runState): boolean {
+    return (
+      state !== null &&
+      state.phase === 'explore' &&
+      state.vaultMode === true &&
+      typeof state.pendingVaultId === 'string' &&
+      state.pendingVaultId.trim().length > 0
     );
   }
 
@@ -7129,8 +7474,8 @@ export class ExploreScene extends Phaser.Scene {
       this.isBaseCampBlocking() ||
       this.pactReplaceModal?.isOpen() === true ||
       this.hasPendingRewardOffer() ||
-      this.runState?.pendingSanctuaryId != null ||
-      this.runState?.pendingVaultId != null ||
+      this.hasPendingSanctuaryOffer() ||
+      this.hasPendingVaultOffer() ||
       this.hasPendingAltarOffer() ||
       this.hasPendingEliteTrialOffer()
     );
@@ -7224,8 +7569,8 @@ export class ExploreScene extends Phaser.Scene {
       settlementOpen,
       hasPendingShrineOffer: this.hasPendingRewardOffer(),
       hasPendingSanctuary:
-        this.runState?.pendingSanctuaryId != null ||
-        this.runState?.pendingVaultId != null ||
+        this.hasPendingSanctuaryOffer() ||
+        this.hasPendingVaultOffer() ||
         this.hasPendingAltarOffer() ||
         this.hasPendingEliteTrialOffer(),
       battleEntranceActive: this.isBattleEntranceInputLocked(),
@@ -7316,6 +7661,7 @@ export class ExploreScene extends Phaser.Scene {
 
   private dispatch(input: Input, isRepeat = false, glideCarryoverSec = 0): void {
     this.clearBufferedBattleEntranceAction();
+    this.clearDeferredBattleTurnAction(false);
     if (this.isPreview || this.runState === null) {
       return;
     }
@@ -7339,8 +7685,22 @@ export class ExploreScene extends Phaser.Scene {
 
     const nextState = step(prevState, input, CONTENT_PACK);
     this.runState = nextState;
-    if (nextState.phase !== 'battle') {
+    if (
+      nextState.phase !== 'battle' ||
+      nextState.floor !== prevState.floor ||
+      (prevState.battle !== null &&
+        nextState.battle !== null &&
+        nextState.battle.encounterId !== prevState.battle.encounterId)
+    ) {
       this.clearBufferedBattleEntranceAction();
+      this.clearDeferredBattleTurnAction(true);
+    } else if (
+      prevState.phase === 'battle' &&
+      prevState.battle !== null &&
+      nextState.battle !== null &&
+      nextState.battle.turn > prevState.battle.turn
+    ) {
+      this.armBattleTurnCadence();
     }
     if (
       prevState.phase === 'battle' &&
@@ -7628,6 +7988,8 @@ export class ExploreScene extends Phaser.Scene {
     const descended = nextState.lastEvents.some((ev) => ev != null && ev.type === 'floor_descended');
     const nextHasPendingBattleReward =
       nextState.battleRewardMode === true && nextState.pendingBattleReward != null;
+    const nextHasPendingSanctuary = this.hasPendingSanctuaryOffer(nextState);
+    const nextHasPendingVault = this.hasPendingVaultOffer(nextState);
     const nextHasPendingAltar =
       nextState.phase === 'explore' &&
       nextState.altarMode === true &&
@@ -7643,6 +8005,7 @@ export class ExploreScene extends Phaser.Scene {
       this.pactReplaceModal?.close();
       this.clearHeldMovement();
       this.clearBufferedBattleEntranceAction();
+      this.clearDeferredBattleTurnAction(true);
       this.chasingTrails.clear();
       this.encounterGlides.clear();
       this.pactedEncounterIds.clear();
@@ -7693,8 +8056,8 @@ export class ExploreScene extends Phaser.Scene {
       nextState.phase === 'explore' &&
       nextState.pendingShrineOffer == null &&
       !nextHasPendingBattleReward &&
-      nextState.pendingSanctuaryId == null &&
-      nextState.pendingVaultId == null &&
+      !nextHasPendingSanctuary &&
+      !nextHasPendingVault &&
       !nextHasPendingAltar &&
       !nextHasPendingEliteTrial &&
       manhattan(prevState.dungeon.playerPos, nextState.dungeon.playerPos) === 1
@@ -7720,8 +8083,8 @@ export class ExploreScene extends Phaser.Scene {
       nextState.phase !== 'explore' ||
       nextState.pendingShrineOffer != null ||
       nextHasPendingBattleReward ||
-      nextState.pendingSanctuaryId != null ||
-      nextState.pendingVaultId != null ||
+      nextHasPendingSanctuary ||
+      nextHasPendingVault ||
       nextHasPendingAltar ||
       nextHasPendingEliteTrial ||
       !samePoint(prevState.dungeon.playerPos, nextState.dungeon.playerPos)
@@ -7730,8 +8093,8 @@ export class ExploreScene extends Phaser.Scene {
         nextState.phase !== 'explore' ||
         nextState.pendingShrineOffer != null ||
         nextHasPendingBattleReward ||
-        nextState.pendingSanctuaryId != null ||
-        nextState.pendingVaultId != null ||
+        nextHasPendingSanctuary ||
+        nextHasPendingVault ||
         nextHasPendingAltar ||
         nextHasPendingEliteTrial
       ) {
@@ -8080,6 +8443,7 @@ export class ExploreScene extends Phaser.Scene {
       this.battleEntranceExploreSprites = exploreSprites;
       this.pendingBattleStartFeedback = null;
       this.clearBattleStageHover(false);
+      this.clearDeferredBattleTurnAction(true);
       this.stageSwitchLockUntilMs = 0;
       this.bossStageDirector.reset();
       this.battleEntrance.start({
@@ -8977,7 +9341,13 @@ export class ExploreScene extends Phaser.Scene {
             if (isBossUltChildAudio) {
               skipAudio = true;
             } else if (mappedCue === 'weakness-add') {
-              const weaknessCueKey = `${battleEv.kind}:${exchangeBeat}`;
+              const weaknessDedupKind =
+                battleEv.kind === 'weakness_add' &&
+                typeof battleEv.label === 'string' &&
+                battleEv.label.trimStart().startsWith('印')
+                  ? 'clan_seal'
+                  : battleEv.kind;
+              const weaknessCueKey = `${weaknessDedupKind}:${exchangeBeat}`;
               if (this.scratchWeaknessCueKeys.has(weaknessCueKey)) {
                 skipAudio = true;
               } else {
@@ -11093,7 +11463,7 @@ export class ExploreScene extends Phaser.Scene {
       this.sanctuaryModal?.isOpen() === true ||
       this.runState === null ||
       this.runState.sanctuaryMode !== true ||
-      this.runState.pendingSanctuaryId != null
+      this.hasPendingSanctuaryOffer()
     ) {
       return false;
     }
@@ -11231,7 +11601,7 @@ export class ExploreScene extends Phaser.Scene {
       this.vaultOfferModal?.isOpen() === true ||
       this.runState === null ||
       this.runState.vaultMode !== true ||
-      this.runState.pendingVaultId != null
+      this.hasPendingVaultOffer()
     ) {
       return false;
     }
@@ -15056,6 +15426,7 @@ export class ExploreScene extends Phaser.Scene {
     }
     this.clearHeldMovement();
     this.clearBufferedBattleEntranceAction();
+    this.clearDeferredBattleTurnAction(true);
     this.encounterGlides.clear();
     this.pactReplacedMemberName = null;
     this.pactConditionBlockedBinding = null;

@@ -2163,4 +2163,94 @@ export const ENCOUNTERS: readonly EncounterDef[] = [
     allowEvade: true,
     rewardRelicChoices: 0,
   },
+
+  // =========================================================================
+  // Batch 8B 扩编遭遇（+6 组 → 150 遭遇总计：覆盖全部 12 只 Batch 8B 新兽，仅 F2–F5 普通房）
+  // 零改动 slice(0, 144) / 零新增 F1 遭遇 / 零新增 F3 首领 / 零新增 F5 精锐 / 全局 150/150 唯一双敌配对
+  // 严格遵循 R10 单调曲线与同层精锐实机 effHp 上界（F2 0.50/0.43 · F3 0.52/0.45 · F4 0.53/0.46 · F5 0.54/0.46）
+  // =========================================================================
+  {
+    id: 'enc_f4_gate_niter',
+    name: '古阙赤硝',
+    floorMin: 4,
+    floorMax: 4,
+    kind: 'normal',
+    weight: 8,
+    enemies: [
+      { speciesId: 'seal_gate', row: 'front', levelScale: 0.53 },
+      { speciesId: 'corrode_niter', row: 'back', levelScale: 0.46 },
+    ],
+    allowEvade: true,
+    rewardRelicChoices: 0,
+  },
+  {
+    id: 'enc_f2_key_xiao',
+    name: '铜钥夜箫',
+    floorMin: 2,
+    floorMax: 2,
+    kind: 'normal',
+    weight: 9,
+    enemies: [
+      { speciesId: 'seal_key', row: 'front', levelScale: 0.5, extraShield: 4 },
+      { speciesId: 'echo_xiao', row: 'back', levelScale: 0.43 },
+    ],
+    allowEvade: true,
+    rewardRelicChoices: 1,
+  },
+  {
+    id: 'enc_f3_mound_rill',
+    name: '烽墩寒涧',
+    floorMin: 3,
+    floorMax: 3,
+    kind: 'normal',
+    weight: 8,
+    enemies: [
+      { speciesId: 'ember_mound', row: 'front', levelScale: 0.52, extraShield: 4 },
+      { speciesId: 'corrode_rill', row: 'back', levelScale: 0.45 },
+    ],
+    allowEvade: true,
+    rewardRelicChoices: 1,
+  },
+  {
+    id: 'enc_f3_anvil_hook',
+    name: '冷砧炽钩',
+    floorMin: 3,
+    floorMax: 3,
+    kind: 'normal',
+    weight: 8,
+    enemies: [
+      { speciesId: 'echo_anvil', row: 'front', levelScale: 0.52, extraShield: 4 },
+      { speciesId: 'ember_hook', row: 'back', levelScale: 0.45 },
+    ],
+    allowEvade: true,
+    rewardRelicChoices: 1,
+  },
+  {
+    id: 'enc_f4_fungus_inkstone',
+    name: '幽菌玄砚',
+    floorMin: 4,
+    floorMax: 4,
+    kind: 'normal',
+    weight: 8,
+    enemies: [
+      { speciesId: 'corrode_fungus', row: 'front', levelScale: 0.53 },
+      { speciesId: 'seal_inkstone', row: 'back', levelScale: 0.46 },
+    ],
+    allowEvade: true,
+    rewardRelicChoices: 0,
+  },
+  {
+    id: 'enc_f5_billow_cresset',
+    name: '沸澜庭燎',
+    floorMin: 5,
+    floorMax: 5,
+    kind: 'normal',
+    weight: 20,
+    enemies: [
+      { speciesId: 'ember_billow', row: 'front', levelScale: 0.54, extraShield: 4 },
+      { speciesId: 'echo_cresset', row: 'back', levelScale: 0.46 },
+    ],
+    allowEvade: false,
+    rewardRelicChoices: 0,
+  },
 ];

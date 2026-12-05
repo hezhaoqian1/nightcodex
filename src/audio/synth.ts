@@ -199,7 +199,22 @@ interface CueAntiStackPolicy {
   readonly participatesInCrossCueStagger: boolean;
 }
 
-type AntiStackCueKey = SfxCueId | 'level-up';
+type ClanPayoffCueKey = 'clan-echo' | 'clan-ember' | 'clan-corrode' | 'clan-seal';
+
+type AntiStackCueKey = SfxCueId | 'level-up' | 'clan-payoff';
+
+const CLAN_PAYOFF_ANTI_STACK_POLICY: CueAntiStackPolicy = Object.freeze({
+  collisionWindowSec: 0.045,
+  capWindowSec: 0.18,
+  staggerStepSec: 0.048,
+  maxVoicesInWindow: 3,
+  maxDistinctElementVoicesInWindow: 3,
+  overlapGainScales: Object.freeze([1.0, 0.72, 0.56]),
+  detuneRatios: Object.freeze([1.0, 1.014, 0.986]),
+  registersCombatAccent: true,
+  suppressesDuplicateDuck: false,
+  participatesInCrossCueStagger: true,
+});
 
 /**
  * Deterministic anti-stacking policies for high-impact combat, status, healing & hero cues.
@@ -341,6 +356,31 @@ const CUE_ANTI_STACK_POLICIES: Readonly<Partial<Record<AntiStackCueKey, CueAntiS
       suppressesDuplicateDuck: true,
       participatesInCrossCueStagger: true,
     }),
+    'bind-cast': Object.freeze({
+      collisionWindowSec: 0.045,
+      capWindowSec: 0.22,
+      staggerStepSec: 0.055,
+      maxVoicesInWindow: 2,
+      maxDistinctElementVoicesInWindow: 2,
+      overlapGainScales: Object.freeze([1.0, 0.68]),
+      detuneRatios: Object.freeze([1.0, 1.014]),
+      registersCombatAccent: true,
+      suppressesDuplicateDuck: false,
+      participatesInCrossCueStagger: true,
+    }),
+    'bind-fail': Object.freeze({
+      collisionWindowSec: 0.045,
+      capWindowSec: 0.22,
+      staggerStepSec: 0.055,
+      maxVoicesInWindow: 2,
+      maxDistinctElementVoicesInWindow: 2,
+      overlapGainScales: Object.freeze([1.0, 0.68]),
+      detuneRatios: Object.freeze([1.0, 1.014]),
+      registersCombatAccent: true,
+      suppressesDuplicateDuck: false,
+      participatesInCrossCueStagger: true,
+    }),
+    'clan-payoff': CLAN_PAYOFF_ANTI_STACK_POLICY,
   });
 
 interface CueStackEntry {
@@ -762,6 +802,25 @@ export function mapBattleEventToSfx(
   }
 }
 
+function resolveClanPayoffCueKey(
+  event: Pick<BattleEventView, 'kind'> & { readonly label?: string | null },
+): ClanPayoffCueKey | null {
+  switch (event.kind) {
+    case 'echo_discharge':
+      return 'clan-echo';
+    case 'ember_recoil':
+      return 'clan-ember';
+    case 'corrode_tick':
+      return 'clan-corrode';
+    case 'weakness_add':
+      return typeof event.label === 'string' && event.label.trimStart().startsWith('印')
+        ? 'clan-seal'
+        : null;
+    default:
+      return null;
+  }
+}
+
 /**
  * Procedural WebAudio engine for Nightcodex (夜谱).
  * Manages lazy unlocking, bus gain staging, compressor protection, cue throttling,
@@ -985,7 +1044,15 @@ export class NightcodexAudio {
           this.playUiClick(this.ctx, this.sfxGain, effectiveSec, variant);
           break;
         case 'hit-light':
-          this.playHitLight(this.ctx, this.sfxGain, effectiveSec, element);
+          this.playHitLight(
+            this.ctx,
+            this.sfxGain,
+            effectiveSec,
+            element,
+            stackPlan.gainScale,
+            stackPlan.detuneRatio,
+            isCalm,
+          );
           break;
         case 'hit-heavy':
           this.playHitHeavy(
@@ -1039,6 +1106,7 @@ export class NightcodexAudio {
             effectiveSec,
             stackPlan.gainScale,
             stackPlan.detuneRatio,
+            isCalm,
           );
           break;
         case 'unit-swap':
@@ -1064,7 +1132,14 @@ export class NightcodexAudio {
           );
           break;
         case 'bind-cast':
-          this.playBindCast(this.ctx, this.sfxGain, effectiveSec);
+          this.playBindCast(
+            this.ctx,
+            this.sfxGain,
+            effectiveSec,
+            stackPlan.gainScale,
+            stackPlan.detuneRatio,
+            isCalm,
+          );
           break;
         case 'bind-success':
           this.playBindSuccess(
@@ -1074,10 +1149,18 @@ export class NightcodexAudio {
             stackPlan.gainScale,
             stackPlan.detuneRatio,
             stackPlan.shouldDuck,
+            isCalm,
           );
           break;
         case 'bind-fail':
-          this.playBindFail(this.ctx, this.sfxGain, effectiveSec);
+          this.playBindFail(
+            this.ctx,
+            this.sfxGain,
+            effectiveSec,
+            stackPlan.gainScale,
+            stackPlan.detuneRatio,
+            isCalm,
+          );
           break;
         case 'boss-gong':
           this.playBossGong(
@@ -1091,7 +1174,7 @@ export class NightcodexAudio {
           );
           break;
         case 'card-flip':
-          this.playCardFlip(this.ctx, this.sfxGain, effectiveSec);
+          this.playCardFlip(this.ctx, this.sfxGain, effectiveSec, isCalm);
           break;
         case 'unlock-chime':
           this.playUnlockChime(
@@ -1101,6 +1184,7 @@ export class NightcodexAudio {
             stackPlan.gainScale,
             stackPlan.detuneRatio,
             stackPlan.shouldDuck,
+            isCalm,
           );
           break;
         default: {
@@ -1122,10 +1206,16 @@ export class NightcodexAudio {
   }
 
   public playBattleEvent(
-    event: Pick<BattleEventView, 'kind' | 'effectiveness' | 'value'>,
+    event: Pick<BattleEventView, 'kind' | 'effectiveness' | 'value'> & {
+      readonly label?: string | null;
+    },
     element?: ElementId,
     delaySec?: number,
   ): boolean {
+    const clanKey = resolveClanPayoffCueKey(event);
+    if (clanKey !== null) {
+      return this.playClanPayoffCue(clanKey, element, delaySec);
+    }
     const cue = mapBattleEventToSfx(event);
     if (cue === null) {
       return false;
@@ -1139,6 +1229,49 @@ export class NightcodexAudio {
           }
         : undefined,
     );
+  }
+
+  private playClanPayoffCue(
+    clanKey: ClanPayoffCueKey,
+    element?: ElementId,
+    delaySec?: number,
+  ): boolean {
+    if (!this.canScheduleSfxNow() || this.ctx === null || this.sfxGain === null) {
+      return false;
+    }
+
+    const ctx = this.ctx;
+    const sfxGain = this.sfxGain;
+    const nowCtx = this.getSafeCurrentTime(ctx);
+    const safeDelay =
+      typeof delaySec === 'number' && Number.isFinite(delaySec)
+        ? Math.max(0, Math.min(MAX_SFX_DELAY_SEC, delaySec))
+        : 0;
+    const scheduledSec = nowCtx + safeDelay;
+
+    const stackPlan = this.planCueAntiStack('clan-payoff', scheduledSec, nowCtx, element);
+    if (!stackPlan.allowed) {
+      return false;
+    }
+    const effectiveSec = stackPlan.effectiveSec;
+    const isCalm = this.reducedStimulus;
+
+    try {
+      this.playClanPayoffVoice(
+        ctx,
+        sfxGain,
+        clanKey,
+        effectiveSec,
+        element,
+        stackPlan.gainScale,
+        stackPlan.detuneRatio,
+        isCalm,
+      );
+      this.commitCueAntiStack('clan-payoff', stackPlan, nowCtx);
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   /**
@@ -1281,6 +1414,7 @@ export class NightcodexAudio {
           {
             gainScale: stackPlan.gainScale,
             detuneRatio: stackPlan.detuneRatio,
+            reducedStimulus: this.reducedStimulus,
           },
         );
       });
@@ -1347,7 +1481,12 @@ export class NightcodexAudio {
 
     let nextVoice: TrackedVoice;
     try {
-      nextVoice = this.synthesizeSecretRevealVoice(ctx, sfxGain, scheduledSec);
+      nextVoice = this.synthesizeSecretRevealVoice(
+        ctx,
+        sfxGain,
+        scheduledSec,
+        this.reducedStimulus,
+      );
     } catch {
       return false;
     }
@@ -2783,9 +2922,14 @@ export class NightcodexAudio {
     dest: GainNode,
     t: number,
     element: ElementId | undefined,
+    gainScale = 1.0,
+    detuneRatio = 1.0,
+    reducedStimulus = false,
   ): void {
-    const pitch = this.nextPitchJitter();
+    const pitch = this.nextPitchJitter() * detuneRatio;
     const elMul = getElementFilterMultiplier(element);
+    const effectiveGainScale = reducedStimulus ? gainScale * CALM_COMBAT_GAIN_SCALE : gainScale;
+    const filterCalmMul = reducedStimulus ? CALM_COMBAT_FILTER_SCALE : 1.0;
     this.runTrackedVoice((sources, nodes) => {
       const tri = ctx.createOscillator();
       sources.push(tri);
@@ -2796,7 +2940,7 @@ export class NightcodexAudio {
       const triLp = ctx.createBiquadFilter();
       nodes.push(triLp);
       triLp.type = 'lowpass';
-      const triLpFreq = 1900 * elMul;
+      const triLpFreq = 1900 * elMul * filterCalmMul;
       triLp.frequency.value = triLpFreq;
       setParamValue(triLp.frequency, triLpFreq, t);
       triLp.Q.value = 0.7;
@@ -2805,7 +2949,7 @@ export class NightcodexAudio {
       nodes.push(triGain);
       triGain.gain.value = MIN_EXP_GAIN;
       setParamValue(triGain.gain, MIN_EXP_GAIN, t);
-      linearRampParam(triGain.gain, 0.032, t + 0.002);
+      linearRampParam(triGain.gain, 0.032 * effectiveGainScale, t + 0.002);
       expRampParam(triGain.gain, MIN_EXP_GAIN, t + 0.068);
 
       tri.connect(triLp);
@@ -2820,7 +2964,7 @@ export class NightcodexAudio {
         const clickBp = ctx.createBiquadFilter();
         nodes.push(clickBp);
         clickBp.type = 'bandpass';
-        const clickBpFreq = 1200 * pitch * elMul;
+        const clickBpFreq = 1200 * pitch * elMul * filterCalmMul;
         clickBp.frequency.value = clickBpFreq;
         setParamValue(clickBp.frequency, clickBpFreq, t);
         clickBp.Q.value = 3.0;
@@ -2829,7 +2973,7 @@ export class NightcodexAudio {
         nodes.push(clickGain);
         clickGain.gain.value = MIN_EXP_GAIN;
         setParamValue(clickGain.gain, MIN_EXP_GAIN, t);
-        linearRampParam(clickGain.gain, 0.018, t + 0.002);
+        linearRampParam(clickGain.gain, 0.018 * effectiveGainScale, t + 0.002);
         expRampParam(clickGain.gain, MIN_EXP_GAIN, t + 0.02);
 
         source.connect(clickBp);
@@ -3154,6 +3298,196 @@ export class NightcodexAudio {
     });
   }
 
+  /**
+   * 7b. Four-clan payoff voices (`clan-echo`, `clan-ember`, `clan-corrode`, `clan-seal`):
+   * Distinct nocturnal D-minor pentatonic / filtered-noise cues routed from `playBattleEvent`
+   * without expanding locked `SfxCueId`; peak strictly <= 0.11, calm-softened under `reducedStimulus`.
+   */
+  private playClanPayoffVoice(
+    ctx: AudioContext,
+    dest: GainNode,
+    clanKey: ClanPayoffCueKey,
+    t: number,
+    element: ElementId | undefined,
+    gainScale = 1.0,
+    detuneRatio = 1.0,
+    reducedStimulus = false,
+  ): void {
+    const elMul = getElementFilterMultiplier(element);
+    const effectiveGainScale = reducedStimulus ? gainScale * CALM_COMBAT_GAIN_SCALE : gainScale;
+    const filterCalmMul = reducedStimulus ? CALM_COMBAT_FILTER_SCALE : 1.0;
+
+    this.runTrackedVoice((sources, nodes) => {
+      const lp = ctx.createBiquadFilter();
+      nodes.push(lp);
+      lp.type = 'lowpass';
+      lp.Q.value = clanKey === 'clan-corrode' ? 1.1 : clanKey === 'clan-echo' ? 0.9 : 1.0;
+      lp.connect(dest);
+
+      const attachFilteredNoise = (
+        buffer: AudioBuffer | null,
+        bpFreqHz: number,
+        q: number,
+        durSec: number,
+        peak: number,
+      ): void => {
+        if (buffer === null) return;
+        const playDur = durSec + 0.01;
+        const { source, offset } = this.createNoiseSource(ctx, buffer, playDur);
+        sources.push(source);
+        const bp = ctx.createBiquadFilter();
+        const ng = ctx.createGain();
+        nodes.push(bp, ng);
+        bp.type = 'bandpass';
+        const scaledBp = bpFreqHz * filterCalmMul;
+        bp.frequency.value = scaledBp;
+        setParamValue(bp.frequency, scaledBp, t);
+        bp.Q.value = q;
+        ng.gain.value = MIN_EXP_GAIN;
+        setParamValue(ng.gain, MIN_EXP_GAIN, t);
+        linearRampParam(ng.gain, peak * effectiveGainScale, t + 0.003);
+        expRampParam(ng.gain, MIN_EXP_GAIN, t + durSec);
+        source.connect(bp);
+        bp.connect(ng);
+        ng.connect(lp);
+        source.start(t, offset, playDur);
+      };
+
+      switch (clanKey) {
+        case 'clan-echo': {
+          const lpFreq = Math.min(2200, 2200 * elMul) * filterCalmMul;
+          lp.frequency.value = lpFreq;
+          setParamValue(lp.frequency, lpFreq, t);
+
+          const primary = ctx.createOscillator();
+          const pGain = ctx.createGain();
+          sources.push(primary);
+          nodes.push(pGain);
+          primary.type = 'sine';
+          setParamValue(primary.frequency, PENTATONIC_D_HZ.A4 * detuneRatio, t);
+          pGain.gain.value = MIN_EXP_GAIN;
+          setParamValue(pGain.gain, MIN_EXP_GAIN, t);
+          linearRampParam(pGain.gain, 0.068 * effectiveGainScale, t + 0.004);
+          expRampParam(pGain.gain, MIN_EXP_GAIN, t + 0.135);
+          primary.connect(pGain);
+          pGain.connect(lp);
+          primary.start(t);
+          primary.stop(t + 0.145);
+
+          const tEcho = t + 0.048;
+          const echoOsc = ctx.createOscillator();
+          const eGain = ctx.createGain();
+          sources.push(echoOsc);
+          nodes.push(eGain);
+          echoOsc.type = 'triangle';
+          setParamValue(echoOsc.frequency, PENTATONIC_D_HZ.D5 * detuneRatio, tEcho);
+          eGain.gain.value = MIN_EXP_GAIN;
+          setParamValue(eGain.gain, MIN_EXP_GAIN, tEcho);
+          linearRampParam(eGain.gain, 0.042 * effectiveGainScale, tEcho + 0.005);
+          expRampParam(eGain.gain, MIN_EXP_GAIN, tEcho + 0.165);
+          echoOsc.connect(eGain);
+          eGain.connect(lp);
+          echoOsc.start(tEcho);
+          echoOsc.stop(tEcho + 0.175);
+          break;
+        }
+        case 'clan-ember': {
+          const lpFreq = Math.min(1250, 1250 * elMul) * filterCalmMul;
+          lp.frequency.value = lpFreq;
+          setParamValue(lp.frequency, lpFreq, t);
+
+          attachFilteredNoise(this.whiteNoiseBuffer ?? this.pinkNoiseBuffer, 1150, 1.8, 0.028, 0.044);
+
+          const osc = ctx.createOscillator();
+          const gain = ctx.createGain();
+          sources.push(osc);
+          nodes.push(gain);
+          osc.type = 'triangle';
+          setParamValue(osc.frequency, PENTATONIC_D_HZ.F3 * detuneRatio, t);
+          expRampParam(osc.frequency, PENTATONIC_D_HZ.D3 * detuneRatio, t + 0.11);
+          gain.gain.value = MIN_EXP_GAIN;
+          setParamValue(gain.gain, MIN_EXP_GAIN, t);
+          linearRampParam(gain.gain, 0.056 * effectiveGainScale, t + 0.004);
+          expRampParam(gain.gain, MIN_EXP_GAIN, t + 0.13);
+          osc.connect(gain);
+          gain.connect(lp);
+          osc.start(t);
+          osc.stop(t + 0.14);
+          break;
+        }
+        case 'clan-corrode': {
+          const lpFreq = Math.min(980, 980 * elMul) * filterCalmMul;
+          lp.frequency.value = lpFreq;
+          setParamValue(lp.frequency, lpFreq, t);
+
+          attachFilteredNoise(this.pinkNoiseBuffer ?? this.whiteNoiseBuffer, 880, 1.6, 0.048, 0.042);
+
+          const tDrop = t + 0.014;
+          const osc = ctx.createOscillator();
+          const gain = ctx.createGain();
+          sources.push(osc);
+          nodes.push(gain);
+          osc.type = 'triangle';
+          setParamValue(osc.frequency, PENTATONIC_D_HZ.G3 * detuneRatio, tDrop);
+          expRampParam(osc.frequency, PENTATONIC_D_HZ.D3 * detuneRatio, tDrop + 0.12);
+          gain.gain.value = MIN_EXP_GAIN;
+          setParamValue(gain.gain, MIN_EXP_GAIN, tDrop);
+          linearRampParam(gain.gain, 0.05 * effectiveGainScale, tDrop + 0.005);
+          expRampParam(gain.gain, MIN_EXP_GAIN, tDrop + 0.14);
+          osc.connect(gain);
+          gain.connect(lp);
+          osc.start(tDrop);
+          osc.stop(tDrop + 0.15);
+          break;
+        }
+        case 'clan-seal': {
+          const lpFreq = Math.min(1100, 1100 * elMul) * filterCalmMul;
+          lp.frequency.value = lpFreq;
+          setParamValue(lp.frequency, lpFreq, t);
+
+          attachFilteredNoise(this.whiteNoiseBuffer ?? this.pinkNoiseBuffer, 980, 2.0, 0.018, 0.036);
+
+          const thock = ctx.createOscillator();
+          const tGain = ctx.createGain();
+          sources.push(thock);
+          nodes.push(tGain);
+          thock.type = 'triangle';
+          setParamValue(thock.frequency, PENTATONIC_D_HZ.D3 * detuneRatio, t);
+          tGain.gain.value = MIN_EXP_GAIN;
+          setParamValue(tGain.gain, MIN_EXP_GAIN, t);
+          linearRampParam(tGain.gain, 0.052 * effectiveGainScale, t + 0.003);
+          expRampParam(tGain.gain, MIN_EXP_GAIN, t + 0.115);
+          thock.connect(tGain);
+          tGain.connect(lp);
+          thock.start(t);
+          thock.stop(t + 0.125);
+
+          const tOver = t + 0.01;
+          const overtone = ctx.createOscillator();
+          const oGain = ctx.createGain();
+          sources.push(overtone);
+          nodes.push(oGain);
+          overtone.type = 'sine';
+          setParamValue(overtone.frequency, PENTATONIC_D_HZ.A3 * detuneRatio, tOver);
+          oGain.gain.value = MIN_EXP_GAIN;
+          setParamValue(oGain.gain, MIN_EXP_GAIN, tOver);
+          linearRampParam(oGain.gain, 0.02 * effectiveGainScale, tOver + 0.004);
+          expRampParam(oGain.gain, MIN_EXP_GAIN, tOver + 0.09);
+          overtone.connect(oGain);
+          oGain.connect(lp);
+          overtone.start(tOver);
+          overtone.stop(tOver + 0.1);
+          break;
+        }
+        default: {
+          const exhaustiveCheck: never = clanKey;
+          void exhaustiveCheck;
+          break;
+        }
+      }
+    });
+  }
+
   /** 8. `heal`: soft rising pure-sine jade bell dyad (F4→A4), peak ~0.08 */
   private playHeal(
     ctx: AudioContext,
@@ -3161,7 +3495,9 @@ export class NightcodexAudio {
     t: number,
     gainScale = 1.0,
     detuneRatio = 1.0,
+    reducedStimulus = false,
   ): void {
+    const effectiveGainScale = reducedStimulus ? gainScale * CALM_COMBAT_GAIN_SCALE : gainScale;
     this.runTrackedVoice((sources, nodes) => {
       const notes: readonly { readonly freq: number; readonly peak: number }[] = [
         { freq: PENTATONIC_D_HZ.F4, peak: 0.05 },
@@ -3184,7 +3520,7 @@ export class NightcodexAudio {
         nodes.push(gain);
         gain.gain.value = MIN_EXP_GAIN;
         setParamValue(gain.gain, MIN_EXP_GAIN, ti);
-        linearRampParam(gain.gain, note.peak * gainScale, ti + 0.012);
+        linearRampParam(gain.gain, note.peak * effectiveGainScale, ti + 0.012);
         expRampParam(gain.gain, MIN_EXP_GAIN, ti + 0.392);
 
         osc.connect(gain);
@@ -3409,21 +3745,30 @@ export class NightcodexAudio {
   }
 
   /** 10. `bind-cast`: subtle fifth drone swell (D4 293.66Hz + A4 440Hz), LP 300→1400Hz over 420ms, peak ~0.09 */
-  private playBindCast(ctx: AudioContext, dest: GainNode, t: number): void {
+  private playBindCast(
+    ctx: AudioContext,
+    dest: GainNode,
+    t: number,
+    gainScale = 1.0,
+    detuneRatio = 1.0,
+    reducedStimulus = false,
+  ): void {
+    const effectiveGainScale = reducedStimulus ? gainScale * CALM_COMBAT_GAIN_SCALE : gainScale;
+    const filterCalmMul = reducedStimulus ? CALM_COMBAT_FILTER_SCALE : 1.0;
     this.runTrackedVoice((sources, nodes) => {
       const lp = ctx.createBiquadFilter();
       nodes.push(lp);
       lp.type = 'lowpass';
       lp.Q.value = 1.05;
-      lp.frequency.value = 300;
-      setParamValue(lp.frequency, 300, t);
-      expRampParam(lp.frequency, 1400, t + 0.42);
+      lp.frequency.value = 300 * filterCalmMul;
+      setParamValue(lp.frequency, 300 * filterCalmMul, t);
+      expRampParam(lp.frequency, 1400 * filterCalmMul, t + 0.42);
 
       const swellGain = ctx.createGain();
       nodes.push(swellGain);
       swellGain.gain.value = MIN_EXP_GAIN;
       setParamValue(swellGain.gain, MIN_EXP_GAIN, t);
-      linearRampParam(swellGain.gain, 0.095, t + 0.34);
+      linearRampParam(swellGain.gain, 0.095 * effectiveGainScale, t + 0.34);
       expRampParam(swellGain.gain, MIN_EXP_GAIN, t + 0.425);
 
       lp.connect(swellGain);
@@ -3438,7 +3783,9 @@ export class NightcodexAudio {
         const osc = ctx.createOscillator();
         sources.push(osc);
         osc.type = 'sine';
-        setParamValue(osc.frequency, pair.freq, t);
+        const castFreq = pair.freq * detuneRatio;
+        osc.frequency.value = castFreq;
+        setParamValue(osc.frequency, castFreq, t);
 
         const mixGain = ctx.createGain();
         nodes.push(mixGain);
@@ -3461,7 +3808,10 @@ export class NightcodexAudio {
     gainScale = 1.0,
     detuneRatio = 1.0,
     shouldDuck = true,
+    reducedStimulus = false,
   ): void {
+    const effectiveGainScale = reducedStimulus ? gainScale * CALM_COMBAT_GAIN_SCALE : gainScale;
+    const filterCalmMul = reducedStimulus ? CALM_COMBAT_FILTER_SCALE : 1.0;
     this.runTrackedVoice((sources, nodes) => {
       const arpeggio: readonly { readonly freq: number; readonly amp: number }[] = [
         { freq: PENTATONIC_D_HZ.D4, amp: 0.105 },
@@ -3487,7 +3837,7 @@ export class NightcodexAudio {
         nodes.push(fundGain);
         fundGain.gain.value = MIN_EXP_GAIN;
         setParamValue(fundGain.gain, MIN_EXP_GAIN, ti);
-        linearRampParam(fundGain.gain, note.amp * gainScale, ti + 0.006);
+        linearRampParam(fundGain.gain, note.amp * effectiveGainScale, ti + 0.006);
         expRampParam(fundGain.gain, MIN_EXP_GAIN, ti + 0.826);
 
         fund.connect(fundGain);
@@ -3505,7 +3855,7 @@ export class NightcodexAudio {
         nodes.push(harmGain);
         harmGain.gain.value = MIN_EXP_GAIN;
         setParamValue(harmGain.gain, MIN_EXP_GAIN, ti);
-        linearRampParam(harmGain.gain, note.amp * 0.3 * gainScale, ti + 0.005);
+        linearRampParam(harmGain.gain, note.amp * 0.3 * effectiveGainScale, ti + 0.005);
         expRampParam(harmGain.gain, MIN_EXP_GAIN, ti + 0.45);
 
         harm.connect(harmGain);
@@ -3520,15 +3870,16 @@ export class NightcodexAudio {
           const pluckBp = ctx.createBiquadFilter();
           nodes.push(pluckBp);
           pluckBp.type = 'bandpass';
-          pluckBp.frequency.value = note.freq * 2.5;
-          setParamValue(pluckBp.frequency, note.freq * 2.5, ti);
+          const pluckFreq = note.freq * 2.5 * filterCalmMul;
+          pluckBp.frequency.value = pluckFreq;
+          setParamValue(pluckBp.frequency, pluckFreq, ti);
           pluckBp.Q.value = 2.0;
 
           const pluckGain = ctx.createGain();
           nodes.push(pluckGain);
           pluckGain.gain.value = MIN_EXP_GAIN;
           setParamValue(pluckGain.gain, MIN_EXP_GAIN, ti);
-          linearRampParam(pluckGain.gain, note.amp * 0.24 * gainScale, ti + 0.0015);
+          linearRampParam(pluckGain.gain, note.amp * 0.24 * effectiveGainScale, ti + 0.0015);
           expRampParam(pluckGain.gain, MIN_EXP_GAIN, ti + 0.0095);
 
           source.connect(pluckBp);
@@ -3548,27 +3899,39 @@ export class NightcodexAudio {
   }
 
   /** 12. `bind-fail`: restrained lowpass tritone bronze rumble (A2 110Hz + Eb3 155.56Hz, LP 480Hz, Q=1.5), dec 380ms, peak ~0.16 */
-  private playBindFail(ctx: AudioContext, dest: GainNode, t: number): void {
+  private playBindFail(
+    ctx: AudioContext,
+    dest: GainNode,
+    t: number,
+    gainScale = 1.0,
+    detuneRatio = 1.0,
+    reducedStimulus = false,
+  ): void {
+    const effectiveGainScale = reducedStimulus ? gainScale * CALM_COMBAT_GAIN_SCALE : gainScale;
+    const filterCalmMul = reducedStimulus ? CALM_COMBAT_FILTER_SCALE : 1.0;
+    const lpFreq = 480 * filterCalmMul;
     this.runTrackedVoice((sources, nodes) => {
       // Strict Lowpass 480Hz (Q=1.5) ensures zero harsh highs survive
       const strictLp = ctx.createBiquadFilter();
       nodes.push(strictLp);
       strictLp.type = 'lowpass';
-      strictLp.frequency.value = 480;
-      setParamValue(strictLp.frequency, 480, t);
+      strictLp.frequency.value = lpFreq;
+      setParamValue(strictLp.frequency, lpFreq, t);
       strictLp.Q.value = 1.5;
       strictLp.connect(dest);
 
       const lowTone = ctx.createOscillator();
       sources.push(lowTone);
       lowTone.type = 'triangle';
-      setParamValue(lowTone.frequency, PENTATONIC_D_HZ.A2, t);
+      const lowFreq = PENTATONIC_D_HZ.A2 * detuneRatio;
+      lowTone.frequency.value = lowFreq;
+      setParamValue(lowTone.frequency, lowFreq, t);
 
       const lowGain = ctx.createGain();
       nodes.push(lowGain);
       lowGain.gain.value = MIN_EXP_GAIN;
       setParamValue(lowGain.gain, MIN_EXP_GAIN, t);
-      linearRampParam(lowGain.gain, 0.095, t + 0.008);
+      linearRampParam(lowGain.gain, 0.095 * effectiveGainScale, t + 0.008);
       expRampParam(lowGain.gain, MIN_EXP_GAIN, t + 0.388);
 
       lowTone.connect(lowGain);
@@ -3581,20 +3944,22 @@ export class NightcodexAudio {
       const sawPreLp = ctx.createBiquadFilter();
       nodes.push(sawPreLp);
       sawPreLp.type = 'lowpass';
-      sawPreLp.frequency.value = 480;
-      setParamValue(sawPreLp.frequency, 480, t);
+      sawPreLp.frequency.value = lpFreq;
+      setParamValue(sawPreLp.frequency, lpFreq, t);
       sawPreLp.Q.value = 0.707;
 
       const tritone = ctx.createOscillator();
       sources.push(tritone);
       tritone.type = 'sawtooth';
-      setParamValue(tritone.frequency, TRITONE_EB3_HZ, t);
+      const tritoneFreq = TRITONE_EB3_HZ * detuneRatio;
+      tritone.frequency.value = tritoneFreq;
+      setParamValue(tritone.frequency, tritoneFreq, t);
 
       const tritoneGain = ctx.createGain();
       nodes.push(tritoneGain);
       tritoneGain.gain.value = MIN_EXP_GAIN;
       setParamValue(tritoneGain.gain, MIN_EXP_GAIN, t);
-      linearRampParam(tritoneGain.gain, 0.065, t + 0.008);
+      linearRampParam(tritoneGain.gain, 0.065 * effectiveGainScale, t + 0.008);
       expRampParam(tritoneGain.gain, MIN_EXP_GAIN, t + 0.388);
 
       tritone.connect(sawPreLp);
@@ -3610,7 +3975,7 @@ export class NightcodexAudio {
         nodes.push(gritGain);
         gritGain.gain.value = MIN_EXP_GAIN;
         setParamValue(gritGain.gain, MIN_EXP_GAIN, t);
-        linearRampParam(gritGain.gain, 0.055, t + 0.004);
+        linearRampParam(gritGain.gain, 0.055 * effectiveGainScale, t + 0.004);
         expRampParam(gritGain.gain, MIN_EXP_GAIN, t + 0.19);
 
         source.connect(gritGain);
@@ -3690,7 +4055,14 @@ export class NightcodexAudio {
   }
 
   /** 13b. `card-flip`: crisp nocturnal parchment/ink-tablet unseal click + gentle D4/A4 subtle resonance (~110ms, filtered, low fatigue), peak ~0.09 */
-  private playCardFlip(ctx: AudioContext, dest: GainNode, t: number): void {
+  private playCardFlip(
+    ctx: AudioContext,
+    dest: GainNode,
+    t: number,
+    reducedStimulus = false,
+  ): void {
+    const effectiveGainScale = reducedStimulus ? CALM_COMBAT_GAIN_SCALE : 1.0;
+    const filterCalmMul = reducedStimulus ? CALM_COMBAT_FILTER_SCALE : 1.0;
     this.runTrackedVoice((sources, nodes) => {
       if (this.whiteNoiseBuffer !== null) {
         const { source, offset } = this.createNoiseSource(ctx, this.whiteNoiseBuffer, 0.036);
@@ -3700,15 +4072,15 @@ export class NightcodexAudio {
         nodes.push(clickBp);
         clickBp.type = 'bandpass';
         clickBp.Q.value = 2.4;
-        clickBp.frequency.value = 1500;
-        setParamValue(clickBp.frequency, 1500, t);
-        expRampParam(clickBp.frequency, 2400, t + 0.028);
+        clickBp.frequency.value = 1500 * filterCalmMul;
+        setParamValue(clickBp.frequency, 1500 * filterCalmMul, t);
+        expRampParam(clickBp.frequency, 2400 * filterCalmMul, t + 0.028);
 
         const noiseGain = ctx.createGain();
         nodes.push(noiseGain);
         noiseGain.gain.value = MIN_EXP_GAIN;
         setParamValue(noiseGain.gain, MIN_EXP_GAIN, t);
-        linearRampParam(noiseGain.gain, 0.036, t + 0.003);
+        linearRampParam(noiseGain.gain, 0.036 * effectiveGainScale, t + 0.003);
         expRampParam(noiseGain.gain, MIN_EXP_GAIN, t + 0.032);
 
         source.connect(clickBp);
@@ -3720,8 +4092,8 @@ export class NightcodexAudio {
       const bodyLp = ctx.createBiquadFilter();
       nodes.push(bodyLp);
       bodyLp.type = 'lowpass';
-      bodyLp.frequency.value = 1650;
-      setParamValue(bodyLp.frequency, 1650, t);
+      bodyLp.frequency.value = 1650 * filterCalmMul;
+      setParamValue(bodyLp.frequency, 1650 * filterCalmMul, t);
       bodyLp.Q.value = 0.8;
       bodyLp.connect(dest);
 
@@ -3741,7 +4113,7 @@ export class NightcodexAudio {
         nodes.push(gain);
         gain.gain.value = MIN_EXP_GAIN;
         setParamValue(gain.gain, MIN_EXP_GAIN, ti);
-        linearRampParam(gain.gain, tone.peak, ti + 0.005);
+        linearRampParam(gain.gain, tone.peak * effectiveGainScale, ti + 0.005);
         expRampParam(gain.gain, MIN_EXP_GAIN, ti + 0.005 + tone.decay);
 
         osc.connect(gain);
@@ -3760,15 +4132,18 @@ export class NightcodexAudio {
     gainScale = 1.0,
     detuneRatio = 1.0,
     shouldDuck = true,
+    reducedStimulus = false,
   ): void {
+    const effectiveGainScale = reducedStimulus ? gainScale * CALM_COMBAT_GAIN_SCALE : gainScale;
+    const filterCalmMul = reducedStimulus ? CALM_COMBAT_FILTER_SCALE : 1.0;
     this.runTrackedVoice((sources, nodes) => {
       const chimeLp = ctx.createBiquadFilter();
       nodes.push(chimeLp);
       chimeLp.type = 'lowpass';
       chimeLp.Q.value = 0.9;
-      chimeLp.frequency.value = 3400;
-      setParamValue(chimeLp.frequency, 3400, t);
-      expRampParam(chimeLp.frequency, 2100, t + 0.72);
+      chimeLp.frequency.value = 3400 * filterCalmMul;
+      setParamValue(chimeLp.frequency, 3400 * filterCalmMul, t);
+      expRampParam(chimeLp.frequency, 2100 * filterCalmMul, t + 0.72);
       chimeLp.connect(dest);
 
       if (this.whiteNoiseBuffer !== null) {
@@ -3778,15 +4153,15 @@ export class NightcodexAudio {
         const strikeBp = ctx.createBiquadFilter();
         nodes.push(strikeBp);
         strikeBp.type = 'bandpass';
-        strikeBp.frequency.value = 2350;
-        setParamValue(strikeBp.frequency, 2350, t);
+        strikeBp.frequency.value = 2350 * filterCalmMul;
+        setParamValue(strikeBp.frequency, 2350 * filterCalmMul, t);
         strikeBp.Q.value = 3.2;
 
         const strikeGain = ctx.createGain();
         nodes.push(strikeGain);
         strikeGain.gain.value = MIN_EXP_GAIN;
         setParamValue(strikeGain.gain, MIN_EXP_GAIN, t);
-        linearRampParam(strikeGain.gain, 0.026 * gainScale, t + 0.002);
+        linearRampParam(strikeGain.gain, 0.026 * effectiveGainScale, t + 0.002);
         expRampParam(strikeGain.gain, MIN_EXP_GAIN, t + 0.015);
 
         source.connect(strikeBp);
@@ -3817,7 +4192,7 @@ export class NightcodexAudio {
         nodes.push(gain);
         gain.gain.value = MIN_EXP_GAIN;
         setParamValue(gain.gain, MIN_EXP_GAIN, ti);
-        linearRampParam(gain.gain, partial.peak * gainScale, ti + 0.004);
+        linearRampParam(gain.gain, partial.peak * effectiveGainScale, ti + 0.004);
         expRampParam(gain.gain, MIN_EXP_GAIN, ti + 0.004 + partial.decaySec);
 
         osc.connect(gain);
@@ -3840,7 +4215,10 @@ export class NightcodexAudio {
     ctx: AudioContext,
     dest: GainNode,
     t: number,
+    reducedStimulus = false,
   ): TrackedVoice {
+    const effectiveGainScale = reducedStimulus ? CALM_COMBAT_GAIN_SCALE : 1.0;
+    const filterCalmMul = reducedStimulus ? CALM_COMBAT_FILTER_SCALE : 1.0;
     return this.runTrackedVoice((sources, nodes) => {
       // 1. Crisp bandpass-filtered stone fracture noise crunch (~90ms, swept 1100Hz -> 380Hz)
       const noiseBuf = this.pinkNoiseBuffer ?? this.whiteNoiseBuffer;
@@ -3855,15 +4233,15 @@ export class NightcodexAudio {
         nodes.push(crunchBp);
         crunchBp.type = 'bandpass';
         crunchBp.Q.value = 1.8;
-        crunchBp.frequency.value = 1100;
-        setParamValue(crunchBp.frequency, 1100, t);
-        expRampParam(crunchBp.frequency, 380, t + 0.09);
+        crunchBp.frequency.value = 1100 * filterCalmMul;
+        setParamValue(crunchBp.frequency, 1100 * filterCalmMul, t);
+        expRampParam(crunchBp.frequency, 380 * filterCalmMul, t + 0.09);
 
         const crunchGain = ctx.createGain();
         nodes.push(crunchGain);
         crunchGain.gain.value = MIN_EXP_GAIN;
         setParamValue(crunchGain.gain, MIN_EXP_GAIN, t);
-        linearRampParam(crunchGain.gain, 0.072, t + 0.004);
+        linearRampParam(crunchGain.gain, 0.072 * effectiveGainScale, t + 0.004);
         expRampParam(crunchGain.gain, MIN_EXP_GAIN, t + 0.094);
 
         source.connect(crunchBp);
@@ -3876,8 +4254,8 @@ export class NightcodexAudio {
       const slabLp = ctx.createBiquadFilter();
       nodes.push(slabLp);
       slabLp.type = 'lowpass';
-      slabLp.frequency.value = 420;
-      setParamValue(slabLp.frequency, 420, t);
+      slabLp.frequency.value = 420 * filterCalmMul;
+      setParamValue(slabLp.frequency, 420 * filterCalmMul, t);
       slabLp.Q.value = 0.9;
       slabLp.connect(dest);
 
@@ -3892,7 +4270,7 @@ export class NightcodexAudio {
       nodes.push(slabGain);
       slabGain.gain.value = MIN_EXP_GAIN;
       setParamValue(slabGain.gain, MIN_EXP_GAIN, t);
-      linearRampParam(slabGain.gain, 0.092, t + 0.005);
+      linearRampParam(slabGain.gain, 0.092 * effectiveGainScale, t + 0.005);
       expRampParam(slabGain.gain, MIN_EXP_GAIN, t + 0.125);
 
       slabOsc.connect(slabGain);
@@ -3907,9 +4285,9 @@ export class NightcodexAudio {
       const shimmerLp = ctx.createBiquadFilter();
       nodes.push(shimmerLp);
       shimmerLp.type = 'lowpass';
-      shimmerLp.frequency.value = 2600;
-      setParamValue(shimmerLp.frequency, 2600, tShimmer1);
-      expRampParam(shimmerLp.frequency, 1600, tShimmer2 + 0.285);
+      shimmerLp.frequency.value = 2600 * filterCalmMul;
+      setParamValue(shimmerLp.frequency, 2600 * filterCalmMul, tShimmer1);
+      expRampParam(shimmerLp.frequency, 1600 * filterCalmMul, tShimmer2 + 0.285);
       shimmerLp.Q.value = 0.85;
       shimmerLp.connect(dest);
 
@@ -3934,7 +4312,7 @@ export class NightcodexAudio {
         nodes.push(gain);
         gain.gain.value = MIN_EXP_GAIN;
         setParamValue(gain.gain, MIN_EXP_GAIN, note.start);
-        linearRampParam(gain.gain, note.peak, note.start + note.attack);
+        linearRampParam(gain.gain, note.peak * effectiveGainScale, note.start + note.attack);
         expRampParam(gain.gain, MIN_EXP_GAIN, note.start + note.attack + 0.28);
 
         osc.connect(gain);
