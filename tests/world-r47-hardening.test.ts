@@ -1806,3 +1806,318 @@ describe('[Audit afc6628e #1/#2 & d42f9ad1 #5] !hasValidGrid deduplication, sign
     expect(hits, 'src/render/tiles.ts must have 0 TypeScript postfix non-null assertions').toEqual([]);
   });
 });
+
+// =============================================================================
+// [Audit 393795a1 Finding #4 P1]: 4F explored corrodeTide hardening
+// (try/finally scratch cleanup, duplicate-coord zero-fog-leakage & incremental parity)
+// =============================================================================
+
+describe('[Audit 393795a1 Finding #4 P1] 4F explored corrodeTide hardening', () => {
+  it('clears SCRATCH_FLOODED_EXPLORED_CELLS in drawCorrodeTideOverlay & drawDungeonViewport finally blocks and unwinds saveDepth === 0 on mid-draw throws', () => {
+    const tilesSrc = fs.readFileSync(path.resolve(__dirname, '../src/render/tiles.ts'), 'utf8');
+    const fnStart = tilesSrc.indexOf('export function drawCorrodeTideOverlay(');
+    expect(fnStart).toBeGreaterThan(-1);
+    const fnEnd = tilesSrc.indexOf('\n}\n', fnStart);
+    expect(fnEnd).toBeGreaterThan(fnStart);
+    const fnBody = tilesSrc.slice(fnStart, fnEnd + 3);
+    const finallyIdx = fnBody.indexOf('finally');
+    expect(finallyIdx).toBeGreaterThan(-1);
+    expect(fnBody.slice(finallyIdx)).toContain('SCRATCH_FLOODED_EXPLORED_CELLS.length = 0');
+
+    const vpStart = tilesSrc.indexOf('export function drawDungeonViewport(');
+    expect(vpStart).toBeGreaterThan(-1);
+    const vpBody = tilesSrc.slice(vpStart);
+    expect(vpBody).toContain('SCRATCH_FLOODED_EXPLORED_CELLS.length = 0');
+
+    // Runtime throw during explored-only tide rendering in BOTH standalone drawCorrodeTideOverlay and drawDungeonViewport
+    const exploredCell: DungeonRenderCell = {
+      x: 4,
+      y: 3,
+      walkable: true,
+      fog: 'explored',
+      marker: 'sanctuary',
+      hasLantern: false,
+      isCorridor: false,
+    };
+    const width = 9;
+    const height = 7;
+    const mask = new Array<boolean>(width * height).fill(false);
+    mask[3 * width + 4] = true;
+    const dryMask = new Array<boolean>(width * height).fill(false);
+
+    const throwStandalone = createRecordingCtx({ throwOnStroke: true });
+    expect(() =>
+      drawCorrodeTideOverlay(
+        throwStandalone.ctx,
+        { phase: 'surge', floodedMask: mask },
+        width,
+        height,
+        [exploredCell],
+        0,
+        0,
+        48,
+        FLOOR_THEMES[4],
+        0.3,
+        null,
+        null,
+        [exploredCell],
+      ),
+    ).toThrow();
+    expect(throwStandalone.getSaveDepth()).toBe(0);
+
+    // Subsequent dry standalone call must emit 0 ops (zero stale explored scratch tiles!).
+    const postStandalone = createRecordingCtx();
+    drawCorrodeTideOverlay(
+      postStandalone.ctx,
+      { phase: 'surge', floodedMask: dryMask },
+      width,
+      height,
+      [exploredCell],
+      0,
+      0,
+      48,
+      FLOOR_THEMES[4],
+      0.4,
+    );
+    expect(postStandalone.getSaveDepth()).toBe(0);
+    expect(postStandalone.ops.length).toBe(0);
+
+    const dom = installFakeCanvasDom();
+    try {
+      const exploredView = buildCorridorRoomView({
+        floor: 4,
+        sanctuaryAt: { x: 5, y: 3 },
+        fogOverride: { x: 5, y: 3, fog: 'explored' },
+        corrodePhase: 'surge',
+      });
+      const only53Mask = new Array<boolean>(width * height).fill(false);
+      only53Mask[3 * width + 5] = true;
+      const expOnlyFloodView: DungeonRenderView = {
+        ...exploredView,
+        corrodeTide: { phase: 'surge', floodedMask: only53Mask },
+      };
+
+      // Throw on explored tide stroke itself
+      disposeTileCaches();
+      const throwVpStroke = createRecordingCtx({ throwOnStroke: true });
+      expect(() =>
+        drawDungeonViewport(throwVpStroke.ctx, expOnlyFloodView, VIEWPORT.width, VIEWPORT.height, 0.5, {
+          skipPlayerToken: true,
+        }),
+      ).toThrow();
+      expect(throwVpStroke.getSaveDepth()).toBe(0);
+
+      // Throw on explored room seal re-stamp stroke (after 1 explored tide stroke)
+      disposeTileCaches();
+      const throwVpSeal = createRecordingCtx({ throwOnStrokeAfter: 1 });
+      expect(() =>
+        drawDungeonViewport(throwVpSeal.ctx, expOnlyFloodView, VIEWPORT.width, VIEWPORT.height, 0.5, {
+          skipPlayerToken: true,
+        }),
+      ).toThrow();
+      expect(throwVpSeal.getSaveDepth()).toBe(0);
+
+      // Subsequent dry draw recovers cleanly with saveDepth === 0
+      disposeTileCaches();
+      const dryView: DungeonRenderView = {
+        ...exploredView,
+        corrodeTide: { phase: 'surge', floodedMask: dryMask },
+      };
+      const cleanVp = createRecordingCtx();
+      drawDungeonViewport(cleanVp.ctx, dryView, VIEWPORT.width, VIEWPORT.height, 0.5, {
+        skipPlayerToken: true,
+      });
+      expect(cleanVp.getSaveDepth()).toBe(0);
+    } finally {
+      dom.restore();
+    }
+  });
+
+  it('deduplicates [explored, hidden], [visible, hidden], and [explored, explored] in both drawDungeonViewport (!hasValidGrid) and standalone drawCorrodeTideOverlay, and keeps incremental fog-flip parity', () => {
+    const width = 9;
+    const height = 7;
+    const floodedMask = new Array<boolean>(width * height).fill(false);
+    floodedMask[2 * width + 2] = true;
+
+    const explored22: DungeonRenderCell = {
+      x: 2,
+      y: 2,
+      walkable: true,
+      fog: 'explored',
+      marker: 'none',
+      hasLantern: false,
+      isCorridor: false,
+    };
+    const visible22: DungeonRenderCell = {
+      ...explored22,
+      fog: 'visible',
+    };
+    const hidden22: DungeonRenderCell = {
+      ...explored22,
+      fog: 'hidden',
+    };
+
+    // 1. Standalone drawCorrodeTideOverlay: [explored, hidden] and [visible, hidden] MUST emit 0 ops!
+    for (const phase of ['calm', 'warning', 'surge'] as const) {
+      const expHiddenRec = createRecordingCtx();
+      drawCorrodeTideOverlay(
+        expHiddenRec.ctx,
+        { phase, floodedMask },
+        width,
+        height,
+        [explored22, hidden22],
+        0,
+        0,
+        48,
+        FLOOR_THEMES[4],
+        0.5,
+      );
+      expect(expHiddenRec.getSaveDepth()).toBe(0);
+      expect(expHiddenRec.ops.length, `standalone ${phase} [explored, hidden] must emit 0 ops`).toBe(0);
+
+      const visHiddenRec = createRecordingCtx();
+      drawCorrodeTideOverlay(
+        visHiddenRec.ctx,
+        { phase, floodedMask },
+        width,
+        height,
+        [visible22, hidden22],
+        0,
+        0,
+        48,
+        FLOOR_THEMES[4],
+        0.5,
+      );
+      expect(visHiddenRec.getSaveDepth()).toBe(0);
+      expect(visHiddenRec.ops.length, `standalone ${phase} [visible, hidden] must emit 0 ops`).toBe(0);
+
+      // [explored, explored] duplicate MUST be bit-identical to single explored cell (zero double-alpha!)
+      const singleExpRec = createRecordingCtx();
+      drawCorrodeTideOverlay(
+        singleExpRec.ctx,
+        { phase, floodedMask },
+        width,
+        height,
+        [explored22],
+        0,
+        0,
+        48,
+        FLOOR_THEMES[4],
+        0.5,
+      );
+      const dupExpRec = createRecordingCtx();
+      drawCorrodeTideOverlay(
+        dupExpRec.ctx,
+        { phase, floodedMask },
+        width,
+        height,
+        [null as unknown as DungeonRenderCell, explored22, undefined as unknown as DungeonRenderCell, explored22],
+        0,
+        0,
+        48,
+        FLOOR_THEMES[4],
+        0.5,
+      );
+      expect(singleExpRec.ops.length, `standalone ${phase} single explored cell must emit ops`).toBeGreaterThan(0);
+      expect(dupExpRec.ops, `standalone ${phase} [explored, explored] must match single explored cell`).toEqual(
+        singleExpRec.ops,
+      );
+    }
+
+    // 2. drawDungeonViewport (!hasValidGrid): [explored, hidden] matches single hidden; [explored, explored] matches single explored.
+    const dom = installFakeCanvasDom();
+    try {
+      const makeView = (tile22Entries: readonly DungeonRenderCell[]): DungeonRenderView => {
+        const cells: DungeonRenderCell[] = [];
+        for (let y = 0; y < height; y += 1) {
+          for (let x = 0; x < width; x += 1) {
+            if (x === 2 && y === 2) {
+              for (const c of tile22Entries) cells.push(c);
+              continue;
+            }
+            const walkable = x >= 4 && x <= 6 && y >= 3 && y <= 4;
+            cells.push({
+              x,
+              y,
+              walkable,
+              fog: walkable ? 'visible' : 'explored',
+              marker: 'none',
+              hasLantern: false,
+              isCorridor: false,
+            });
+          }
+        }
+        return {
+          floor: 4,
+          width,
+          height,
+          playerX: 5,
+          playerY: 4,
+          cells,
+          corrodeTide: { phase: 'surge', floodedMask },
+        };
+      };
+
+      disposeTileCaches();
+      const canonHiddenRec = createRecordingCtx();
+      drawDungeonViewport(canonHiddenRec.ctx, makeView([hidden22]), VIEWPORT.width, VIEWPORT.height, 0.5, {
+        skipPlayerToken: true,
+      });
+      disposeTileCaches();
+      const dupExpHiddenRec = createRecordingCtx();
+      drawDungeonViewport(
+        dupExpHiddenRec.ctx,
+        makeView([explored22, hidden22]),
+        VIEWPORT.width,
+        VIEWPORT.height,
+        0.5,
+        { skipPlayerToken: true },
+      );
+      expect(dupExpHiddenRec.getSaveDepth()).toBe(0);
+      expect(dupExpHiddenRec.ops, 'drawDungeonViewport [explored, hidden] must match canonical hidden').toEqual(
+        canonHiddenRec.ops,
+      );
+
+      disposeTileCaches();
+      const canonExpRec = createRecordingCtx();
+      drawDungeonViewport(canonExpRec.ctx, makeView([explored22]), VIEWPORT.width, VIEWPORT.height, 0.5, {
+        skipPlayerToken: true,
+      });
+      disposeTileCaches();
+      const dupExpExpRec = createRecordingCtx();
+      drawDungeonViewport(
+        dupExpExpRec.ctx,
+        makeView([explored22, explored22]),
+        VIEWPORT.width,
+        VIEWPORT.height,
+        0.5,
+        { skipPlayerToken: true },
+      );
+      expect(dupExpExpRec.getSaveDepth()).toBe(0);
+      expect(canonExpRec.ops.length).toBeGreaterThan(canonHiddenRec.ops.length);
+      expect(dupExpExpRec.ops, 'drawDungeonViewport [explored, explored] must match canonical explored').toEqual(
+        canonExpRec.ops,
+      );
+
+      // 3. Incremental static patch parity when a flooded tile transitions visible -> explored -> visible!
+      disposeTileCaches();
+      const incMain = createRecordingCtx();
+      const visView = makeView([visible22]);
+      const expView = makeView([explored22]);
+      drawDungeonViewport(incMain.ctx, visView, VIEWPORT.width, VIEWPORT.height, 0.5, { skipPlayerToken: true });
+      incMain.reset();
+      // Incremental patch: (2,2) flips visible -> explored
+      drawDungeonViewport(incMain.ctx, expView, VIEWPORT.width, VIEWPORT.height, 0.5, { skipPlayerToken: true });
+      const patchedExpOps = [...incMain.ops];
+
+      disposeTileCaches();
+      const coldExpMain = createRecordingCtx();
+      drawDungeonViewport(coldExpMain.ctx, expView, VIEWPORT.width, VIEWPORT.height, 0.5, { skipPlayerToken: true });
+      expect(patchedExpOps, 'incremental visible->explored flip must match cold explored render 1:1').toEqual(
+        coldExpMain.ops,
+      );
+    } finally {
+      dom.restore();
+    }
+  });
+});

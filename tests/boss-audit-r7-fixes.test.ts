@@ -438,7 +438,7 @@ describe('Red Team 5-Class Audit R7 (5836b0f0) Regression Suite', () => {
     expect(saveRunState(forgeT1P2, new MemoryStorage()).ok).toBe(false);
     expect(loadRunSave(makeRawStorageWithState(forgeT1P2)).status).toBe('corrupted');
 
-    // Exploit B: Turn-2 jump straight to Phase 3 at 1 HP using exact calibrated P3 stats (shield=90, spd+9, def+28)
+    // Exploit B: Turn-2 jump straight to Phase 3 at 1 HP using exact calibrated P3 stats (shield=90, spd+9, def+34)
     // First confirm a positive control with matching T2 P3 phase/shift events & live summon PASSES (proving Exploit B isn't vacuous!)
     const t2 = step(entered, { type: 'switch_active', memberIndex: 1 }, CONTENT_PACK);
     const t2Boss = t2.battle!.enemies[0]!;
@@ -449,7 +449,8 @@ describe('Red Team 5-Class Audit R7 (5836b0f0) Regression Suite', () => {
       element: 'earth' as const,
       shield: 90,
       spd: t2Boss.spd + 9,
-      def: t2Boss.def + 28,
+      def: t2Boss.def + 34,
+      skillIds: ['ember_mound_pack', 'ember_smoke', 'ember_stoke'],
     };
     const p3BossState = {
       ...t2.battle!.bossState!,

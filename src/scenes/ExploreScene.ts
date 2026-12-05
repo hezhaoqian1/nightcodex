@@ -149,11 +149,15 @@ import {
   type AltarChoice,
   type AltarNode,
   type CodexSnapshot,
+  type ContentPack,
   type Direction,
   type DungeonFloor,
   type EliteTrialChoice,
+  type EliteTrialKind,
   type EliteTrialNode,
+  type EncounterNode,
   type EncounterTier,
+  type FloorEncounterEntry,
   type FloorThemeRuntimeState,
   type Input,
   type PatrolLanternNode,
@@ -162,6 +166,7 @@ import {
   type RunState,
   type SecretRoomNode,
   type SimEvent,
+  type SpeciesDef,
   type StarterCreatureSpec,
   type TrapKind,
   type TrapNode,
@@ -1095,6 +1100,36 @@ export type DeferredBattleTurnAction =
   | { readonly kind: 'skill'; readonly skillIndex: number }
   | { readonly kind: 'switch'; readonly memberIndex: number }
   | { readonly kind: 'pact'; readonly codexOnly?: boolean };
+
+export function isSameBattleTurnAction(
+  a: DeferredBattleTurnAction | null | undefined,
+  b: DeferredBattleTurnAction | null | undefined,
+): boolean {
+  if (a == null || b == null || a.kind !== b.kind) {
+    return false;
+  }
+  switch (a.kind) {
+    case 'skill':
+      return b.kind === 'skill' && a.skillIndex === b.skillIndex;
+    case 'switch':
+      return b.kind === 'switch' && a.memberIndex === b.memberIndex;
+    case 'pact':
+      return b.kind === 'pact' && Boolean(a.codexOnly) === Boolean(b.codexOnly);
+  }
+}
+
+function toBattleTurnActionFromInput(input: Input): DeferredBattleTurnAction | null {
+  switch (input.type) {
+    case 'use_skill':
+      return { kind: 'skill', skillIndex: input.skillIndex };
+    case 'switch_active':
+      return { kind: 'switch', memberIndex: input.memberIndex };
+    case 'attempt_pact':
+      return input.replaceSlotIndex === -1 ? { kind: 'pact', codexOnly: true } : { kind: 'pact' };
+    default:
+      return null;
+  }
+}
 
 /**
  * Enriches a generic `action_ignored: 'pact_condition_not_met'` whisper with the
@@ -2541,6 +2576,585 @@ export function buildPreRunSettlementBaseline(
   };
 }
 
+const PREWARM_ELITE_TRIAL_FALLBACK_PAIRS: Readonly<
+  Record<EliteTrialKind, readonly [string, string]>
+> = {
+  iron_gauntlet: ['wild_seal_01', 'wild_corrode_01'],
+  ember_crucible: ['wild_ember_01', 'wild_corrode_01'],
+  echo_duel: ['wild_echo_01', 'wild_seal_01'],
+};
+
+interface PrewarmBossSummonSpec {
+  readonly archetypeId: string;
+  readonly floor: number;
+  readonly minFloor?: number;
+  readonly encounterIds: readonly string[];
+  readonly leadSpeciesIds: readonly string[];
+  readonly summonSpeciesIds: readonly string[];
+}
+
+// Read-only mirror of src/sim/boss/registry.ts summon species (enforced by tests/r57-floor-prewarm-perf.test.ts)
+// to avoid forbidden deep imports into ../sim/boss/* from src/scenes/ExploreScene.ts.
+const PREWARM_BOSS_SUMMON_SPECS: readonly PrewarmBossSummonSpec[] = [
+  {
+    archetypeId: 'f3_abyss',
+    floor: 3,
+    encounterIds: ['enc_f3_boss_abyss'],
+    leadSpeciesIds: ['corrode_abyss'],
+    summonSpeciesIds: ['corrode_silt'],
+  },
+  {
+    archetypeId: 'f3_fume',
+    floor: 3,
+    encounterIds: ['enc_f3_boss_fume'],
+    leadSpeciesIds: ['corrode_fume'],
+    summonSpeciesIds: ['corrode_moss'],
+  },
+  {
+    archetypeId: 'f5_warden_brazier',
+    floor: 5,
+    minFloor: 5,
+    encounterIds: ['enc_f5_elite_warden_brazier', 'enc_f5_boss_warden_brazier'],
+    leadSpeciesIds: ['ember_brazier'],
+    summonSpeciesIds: ['ember_candle'],
+  },
+];
+
+function matchesPrewarmBossFloor(spec: PrewarmBossSummonSpec, floor: number): boolean {
+  if (spec.minFloor !== undefined) {
+    return floor >= spec.minFloor;
+  }
+  return spec.floor === floor;
+}
+
+function resolvePrewarmBossSummonsByArchetypeId(archetypeId: unknown): readonly string[] {
+  if (typeof archetypeId !== 'string') {
+    return [];
+  }
+  const normalized = archetypeId.trim();
+  if (normalized.length === 0) {
+    return [];
+  }
+  for (const spec of PREWARM_BOSS_SUMMON_SPECS) {
+    if (spec.archetypeId === normalized) {
+      return spec.summonSpeciesIds;
+    }
+  }
+  return [];
+}
+
+function resolvePrewarmBossSummons(
+  floor: number,
+  encounterId: string,
+  leadSpeciesId: string,
+): readonly string[] {
+  if (!Number.isSafeInteger(floor) || floor < 1) {
+    return [];
+  }
+  const normalizedEncounterId = encounterId.trim();
+  const normalizedLeadSpeciesId = leadSpeciesId.trim();
+
+  if (normalizedEncounterId.length > 0) {
+    for (const spec of PREWARM_BOSS_SUMMON_SPECS) {
+      if (
+        matchesPrewarmBossFloor(spec, floor) &&
+        spec.encounterIds.includes(normalizedEncounterId)
+      ) {
+        return spec.summonSpeciesIds;
+      }
+    }
+  }
+
+  if (normalizedLeadSpeciesId.length > 0) {
+    for (const spec of PREWARM_BOSS_SUMMON_SPECS) {
+      if (
+        matchesPrewarmBossFloor(spec, floor) &&
+        spec.leadSpeciesIds.includes(normalizedLeadSpeciesId)
+      ) {
+        return spec.summonSpeciesIds;
+      }
+    }
+  }
+
+  return [];
+}
+
+function comparePrewarmCodeUnits(a: string, b: string): number {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
+function isUnsafePrewarmKey(key: string): boolean {
+  return key === '__proto__' || key === 'constructor' || key === 'prototype';
+}
+
+function isValidPrewarmEliteTrialKind(kind: unknown): kind is EliteTrialKind {
+  return kind === 'iron_gauntlet' || kind === 'ember_crucible' || kind === 'echo_duel';
+}
+
+function matchesPrewarmEliteTrialPrimaryClan(species: SpeciesDef, kind: EliteTrialKind): boolean {
+  if (kind === 'iron_gauntlet') {
+    return species.clan === 'seal';
+  }
+  if (kind === 'ember_crucible') {
+    return species.clan === 'ember';
+  }
+  return species.clan === 'echo';
+}
+
+function matchesPrewarmEliteTrialAffinity(species: SpeciesDef, kind: EliteTrialKind): boolean {
+  if (kind === 'iron_gauntlet') {
+    return species.clan === 'seal' || species.element === 'metal' || species.element === 'earth';
+  }
+  if (kind === 'ember_crucible') {
+    return species.clan === 'ember' || species.element === 'fire';
+  }
+  return species.clan === 'echo' || species.element === 'metal' || species.element === 'water';
+}
+
+function hashPrewarmEncounterSelectionUint32(
+  seed: number,
+  floor: number,
+  encounterId: string,
+  tier: string,
+): number {
+  let h = 0x811c9dc5;
+  const mixUint32 = (value: number): void => {
+    const u = value >>> 0;
+    h = Math.imul(h ^ (u & 0xff), 0x01000193) >>> 0;
+    h = Math.imul(h ^ ((u >>> 8) & 0xff), 0x01000193) >>> 0;
+    h = Math.imul(h ^ ((u >>> 16) & 0xff), 0x01000193) >>> 0;
+    h = Math.imul(h ^ ((u >>> 24) & 0xff), 0x01000193) >>> 0;
+  };
+  const mixString = (text: string): void => {
+    mixUint32(text.length);
+    for (let i = 0; i < text.length; i += 1) {
+      const code = text.charCodeAt(i);
+      h = Math.imul(h ^ (code & 0xff), 0x01000193) >>> 0;
+      h = Math.imul(h ^ ((code >>> 8) & 0xff), 0x01000193) >>> 0;
+    }
+  };
+  mixUint32(Number.isFinite(seed) ? (seed | 0) >>> 0 : 0);
+  mixUint32(Number.isFinite(floor) ? (floor | 0) >>> 0 : 0);
+  mixString(encounterId);
+  mixString(tier);
+  h ^= h >>> 16;
+  h = Math.imul(h, 0x85ebca6b) >>> 0;
+  h ^= h >>> 13;
+  h = Math.imul(h, 0xc2b2ae35) >>> 0;
+  h ^= h >>> 16;
+  return h >>> 0;
+}
+
+function resolvePrewarmEffectiveEncounterFloor(
+  floorIndex: number,
+  content: ContentPack,
+  tierFilter?: EncounterTier,
+): number {
+  let maxEncounterFloor = -Infinity;
+  for (const entry of content.encounters) {
+    if (entry == null || (tierFilter !== undefined && entry.tier !== tierFilter)) {
+      continue;
+    }
+    const speciesId = typeof entry.speciesId === 'string' ? entry.speciesId.trim() : '';
+    if (
+      speciesId.length === 0 ||
+      !Number.isFinite(entry.weight) ||
+      entry.weight <= 0 ||
+      !Number.isFinite(entry.floorMin) ||
+      !Number.isFinite(entry.floorMax)
+    ) {
+      continue;
+    }
+    if (floorIndex >= entry.floorMin && floorIndex <= entry.floorMax) {
+      return floorIndex;
+    }
+    if (entry.floorMax > maxEncounterFloor) {
+      maxEncounterFloor = entry.floorMax;
+    }
+  }
+  return Number.isFinite(maxEncounterFloor)
+    ? Math.min(floorIndex, maxEncounterFloor)
+    : floorIndex;
+}
+
+function resolveMatchedFloorEncounterDefsForPrewarm(
+  encounter: EncounterNode,
+  floor: number,
+  effectiveFloor: number,
+  content: ContentPack,
+): readonly FloorEncounterEntry[] {
+  const leadId = encounter.speciesId.trim();
+  if (leadId.length === 0 || content.encounters.length === 0) {
+    return [];
+  }
+  const onFloor: FloorEncounterEntry[] = [];
+  for (const entry of content.encounters) {
+    if (
+      entry == null ||
+      typeof entry.speciesId !== 'string' ||
+      !Number.isFinite(entry.weight) ||
+      entry.weight <= 0 ||
+      !Number.isFinite(entry.floorMin) ||
+      !Number.isFinite(entry.floorMax)
+    ) {
+      continue;
+    }
+    if (
+      entry.floorMin <= effectiveFloor &&
+      effectiveFloor <= entry.floorMax &&
+      entry.speciesId.trim() === leadId
+    ) {
+      onFloor.push(entry);
+    }
+  }
+
+  const exact = onFloor.filter((entry) => entry.tier === encounter.tier);
+  if (exact.length > 0) {
+    return exact;
+  }
+
+  if (encounter.tier === 'boss') {
+    const eliteFallback = onFloor.filter((entry) => entry.tier === 'elite');
+    if (eliteFallback.length > 0) {
+      return eliteFallback;
+    }
+    const clampedBossFloor = resolvePrewarmEffectiveEncounterFloor(floor, content, 'boss');
+    if (clampedBossFloor !== effectiveFloor) {
+      const clampedBossEntries = content.encounters.filter(
+        (entry) =>
+          entry != null &&
+          entry.tier === 'boss' &&
+          typeof entry.speciesId === 'string' &&
+          entry.speciesId.trim() === leadId &&
+          Number.isFinite(entry.weight) &&
+          entry.weight > 0 &&
+          entry.floorMin <= clampedBossFloor &&
+          clampedBossFloor <= entry.floorMax,
+      );
+      if (clampedBossEntries.length > 0) {
+        return clampedBossEntries;
+      }
+    }
+    const commonFallback = onFloor.filter((entry) => entry.tier === 'common');
+    if (commonFallback.length > 0) {
+      return commonFallback;
+    }
+  }
+
+  return onFloor.filter(
+    (entry) =>
+      typeof entry.partnerSpeciesId === 'string' && entry.partnerSpeciesId.trim().length > 0,
+  );
+}
+
+function resolvePrewarmEliteTrialEnemyPair(
+  trial: EliteTrialNode,
+  floor: number,
+  seed: number,
+  effectiveFloor: number,
+  content: ContentPack,
+): readonly [string, string] | null {
+  if (
+    trial == null ||
+    typeof trial.id !== 'string' ||
+    !isValidPrewarmEliteTrialKind(trial.kind)
+  ) {
+    return null;
+  }
+  if (content.species.length === 0 && content.encounters.length === 0) {
+    return PREWARM_ELITE_TRIAL_FALLBACK_PAIRS[trial.kind];
+  }
+
+  const speciesById = new Map<string, SpeciesDef>();
+  const sortedSpecies = [...content.species]
+    .filter(
+      (sp) =>
+        sp != null &&
+        typeof sp.id === 'string' &&
+        sp.id.trim().length > 0 &&
+        !isUnsafePrewarmKey(sp.id.trim()),
+    )
+    .sort((a, b) => comparePrewarmCodeUnits(a.id.trim(), b.id.trim()));
+  for (const sp of sortedSpecies) {
+    const trimmed = sp.id.trim();
+    if (!speciesById.has(trimmed)) {
+      speciesById.set(trimmed, sp);
+    }
+  }
+
+  const floorEliteSet = new Set<string>();
+  const floorNonBossSet = new Set<string>();
+  for (const entry of content.encounters) {
+    if (
+      entry == null ||
+      entry.tier === 'boss' ||
+      effectiveFloor < entry.floorMin ||
+      effectiveFloor > entry.floorMax ||
+      typeof entry.speciesId !== 'string' ||
+      !Number.isFinite(entry.weight) ||
+      entry.weight <= 0
+    ) {
+      continue;
+    }
+    const id = entry.speciesId.trim();
+    if (id.length === 0 || isUnsafePrewarmKey(id)) {
+      continue;
+    }
+    const sp = speciesById.get(id);
+    if (sp?.rarity === 'boss') {
+      continue;
+    }
+    floorNonBossSet.add(id);
+    if (entry.tier === 'elite') {
+      floorEliteSet.add(id);
+    }
+  }
+
+  const floorEliteIds = [...floorEliteSet].sort(comparePrewarmCodeUnits);
+  const floorNonBossIds = [...floorNonBossSet].sort(comparePrewarmCodeUnits);
+  const allNonBossIds = [...speciesById.entries()]
+    .filter(([, sp]) => sp.rarity !== 'boss')
+    .map(([id]) => id)
+    .sort(comparePrewarmCodeUnits);
+  const allSpeciesIds = [...speciesById.keys()].sort(comparePrewarmCodeUnits);
+
+  const filterByPrimaryClan = (ids: readonly string[]): readonly string[] =>
+    ids.filter((id) => {
+      const sp = speciesById.get(id);
+      return sp !== undefined && matchesPrewarmEliteTrialPrimaryClan(sp, trial.kind);
+    });
+  const filterByAffinity = (ids: readonly string[]): readonly string[] =>
+    ids.filter((id) => {
+      const sp = speciesById.get(id);
+      return sp !== undefined && matchesPrewarmEliteTrialAffinity(sp, trial.kind);
+    });
+
+  const prioritizedPools: readonly (readonly string[])[] = [
+    filterByPrimaryClan(floorEliteIds),
+    filterByAffinity(floorEliteIds),
+    filterByPrimaryClan(floorNonBossIds),
+    filterByAffinity(floorNonBossIds),
+    floorEliteIds,
+    floorNonBossIds,
+    filterByPrimaryClan(allNonBossIds),
+    filterByAffinity(allNonBossIds),
+    allNonBossIds,
+    allSpeciesIds,
+  ];
+
+  let leadSpeciesId: string | undefined;
+  for (const pool of prioritizedPools) {
+    if (pool.length > 0) {
+      const roll = hashPrewarmEncounterSelectionUint32(seed, floor, `${trial.id}:lead`, trial.kind);
+      leadSpeciesId = pool[roll % pool.length];
+      break;
+    }
+  }
+  if (leadSpeciesId === undefined) {
+    return PREWARM_ELITE_TRIAL_FALLBACK_PAIRS[trial.kind];
+  }
+
+  let partnerSpeciesId: string | undefined;
+  for (const pool of prioritizedPools) {
+    const distinct = pool.filter((id) => id !== leadSpeciesId);
+    if (distinct.length > 0) {
+      const roll = hashPrewarmEncounterSelectionUint32(
+        seed,
+        floor,
+        `${trial.id}:partner`,
+        trial.kind,
+      );
+      partnerSpeciesId = distinct[roll % distinct.length];
+      break;
+    }
+  }
+  return [leadSpeciesId, partnerSpeciesId ?? leadSpeciesId];
+}
+
+/**
+ * Collects ONLY the actual species that can appear in battle on the current floor in strict
+ * priority order (party -> active battle -> actual floor encounters + matched partners/slots +
+ * boss phase summons -> unresolved elite trial pairs) so floor descent prewarm stays bounded
+ * strictly below the 32-entry `railSpriteCache` cap without blanket floor-pool scanning.
+ */
+export function collectFloorPrewarmCreatureSpecs(
+  runState: RunState | null,
+  fallbackBattleVm: UiViewModel['battle'] | null = null,
+  content: ContentPack = CONTENT_PACK,
+): CreatureRenderSpec[] {
+  const specs: CreatureRenderSpec[] = [];
+  const seenSpec = new Set<string>();
+  const addSpeciesSpec = (
+    speciesId: unknown,
+    facing: 'right' | 'left',
+    isBoss = false,
+  ): void => {
+    if (typeof speciesId !== 'string') {
+      return;
+    }
+    const trimmedId = speciesId.trim();
+    if (trimmedId.length === 0) {
+      return;
+    }
+    const visual = resolveVisualClanForSpecies(trimmedId, content);
+    const key = `${trimmedId}|${visual.clan}|${visual.element}|${facing}|${isBoss ? 1 : 0}`;
+    if (seenSpec.has(key)) {
+      return;
+    }
+    seenSpec.add(key);
+    specs.push({
+      speciesId: trimmedId,
+      clan: visual.clan,
+      element: visual.element,
+      facing,
+      isBoss,
+    });
+  };
+
+  const addBossSummonSpeciesIds = (summonSpeciesIds: readonly string[]): void => {
+    for (const summonSpeciesId of summonSpeciesIds) {
+      addSpeciesSpec(summonSpeciesId, 'left', false);
+    }
+  };
+
+  if (runState !== null) {
+    const floor =
+      typeof runState.floor === 'number' && Number.isFinite(runState.floor)
+        ? Math.max(1, Math.floor(runState.floor))
+        : 1;
+    const seed =
+      typeof runState.seed === 'number' && Number.isFinite(runState.seed) ? runState.seed : 0;
+    const effectiveFloor = resolvePrewarmEffectiveEncounterFloor(floor, content);
+
+    // Priority 1: Live party members
+    if (Array.isArray(runState.party?.members)) {
+      for (const member of runState.party.members) {
+        if (member == null || typeof member.speciesId !== 'string') {
+          continue;
+        }
+        addSpeciesSpec(member.speciesId, 'right', false);
+      }
+    }
+
+    // Priority 2: Currently active battle enemies (mid-battle load/restore) + active boss summons
+    if (runState.battle != null && Array.isArray(runState.battle.enemies)) {
+      const battle = runState.battle;
+      const battleBossUid =
+        typeof battle.bossState?.bossUid === 'string' ? battle.bossState.bossUid : null;
+      for (let idx = 0; idx < battle.enemies.length; idx += 1) {
+        const enemy = battle.enemies[idx];
+        if (enemy == null || typeof enemy.speciesId !== 'string') {
+          continue;
+        }
+        const explicitIsBoss = Boolean((enemy as { isBoss?: unknown }).isBoss);
+        const enemyIsBoss =
+          explicitIsBoss ||
+          (battle.isBoss === true &&
+            (battleBossUid !== null ? enemy.uid === battleBossUid : idx === 0));
+        addSpeciesSpec(enemy.speciesId, 'left', enemyIsBoss);
+      }
+      if (battle.isBoss === true) {
+        if (battle.bossState?.archetypeId !== undefined) {
+          addBossSummonSpeciesIds(
+            resolvePrewarmBossSummonsByArchetypeId(battle.bossState.archetypeId),
+          );
+        }
+        const leadEnemySpecies =
+          typeof battle.enemies[0]?.speciesId === 'string' ? battle.enemies[0].speciesId : '';
+        const battleEncounterId =
+          typeof battle.encounterId === 'string' ? battle.encounterId : '';
+        addBossSummonSpeciesIds(
+          resolvePrewarmBossSummons(floor, battleEncounterId, leadEnemySpecies),
+        );
+      }
+    }
+
+    // Priority 3: Actual unresolved floor encounters + matched partner/enemySlots + boss phase summons
+    const unresolvedEncounters: EncounterNode[] = [];
+    if (Array.isArray(runState.dungeon?.encounters)) {
+      for (const enc of runState.dungeon.encounters) {
+        if (enc == null || enc.resolved === true || typeof enc.speciesId !== 'string') {
+          continue;
+        }
+        unresolvedEncounters.push(enc);
+        addSpeciesSpec(enc.speciesId, 'left', enc.tier === 'boss');
+      }
+    }
+
+    for (const enc of unresolvedEncounters) {
+      const encIsBoss = enc.tier === 'boss';
+      const leadId = enc.speciesId.trim();
+      const matchedDefs = resolveMatchedFloorEncounterDefsForPrewarm(
+        enc,
+        floor,
+        effectiveFloor,
+        content,
+      );
+      for (const encDef of matchedDefs) {
+        if (typeof encDef.partnerSpeciesId === 'string') {
+          addSpeciesSpec(encDef.partnerSpeciesId, 'left', false);
+        }
+        if (Array.isArray(encDef.enemySlots)) {
+          for (const slot of encDef.enemySlots) {
+            if (slot == null || typeof slot.speciesId !== 'string') {
+              continue;
+            }
+            const slotIsBoss = encIsBoss && slot.speciesId.trim() === leadId;
+            addSpeciesSpec(slot.speciesId, 'left', slotIsBoss);
+          }
+        }
+        if (encIsBoss) {
+          const defEncounterId =
+            typeof encDef.encounterId === 'string' ? encDef.encounterId : '';
+          addBossSummonSpeciesIds(resolvePrewarmBossSummons(floor, defEncounterId, leadId));
+        }
+      }
+      if (encIsBoss) {
+        const nodeId = typeof enc.id === 'string' ? enc.id : '';
+        addBossSummonSpeciesIds(resolvePrewarmBossSummons(floor, nodeId, leadId));
+        addBossSummonSpeciesIds(resolvePrewarmBossSummons(floor, '', leadId));
+      }
+    }
+
+    // Priority 4: Unresolved elite trials (exact deterministic pair per trial)
+    if (Array.isArray(runState.dungeon?.eliteTrials)) {
+      for (const trial of runState.dungeon.eliteTrials) {
+        if (trial == null || trial.resolved === true) {
+          continue;
+        }
+        const pair = resolvePrewarmEliteTrialEnemyPair(
+          trial,
+          floor,
+          seed,
+          effectiveFloor,
+          content,
+        );
+        if (pair !== null) {
+          addSpeciesSpec(pair[0], 'left', false);
+          addSpeciesSpec(pair[1], 'left', false);
+        }
+      }
+    }
+  } else if (fallbackBattleVm !== null) {
+    if (Array.isArray(fallbackBattleVm.allies)) {
+      for (const ally of fallbackBattleVm.allies) {
+        if (ally != null && typeof ally.speciesId === 'string') {
+          addSpeciesSpec(ally.speciesId, 'right', false);
+        }
+      }
+    }
+    if (Array.isArray(fallbackBattleVm.foes)) {
+      for (const foe of fallbackBattleVm.foes) {
+        if (foe != null && typeof foe.speciesId === 'string') {
+          addSpeciesSpec(foe.speciesId, 'left', Boolean(foe.isBoss));
+        }
+      }
+    }
+  }
+
+  return specs;
+}
+
 export class ExploreScene extends Phaser.Scene {
   private readonly uiContainerOption: HTMLElement | undefined;
   private readonly previewScenario: PreviewScenario | null;
@@ -2558,6 +3172,8 @@ export class ExploreScene extends Phaser.Scene {
   private battleTurnCadenceRemainingSec = 0;
   private battleTurnCadenceStateKey: string | null = null;
   private deferredBattleTurnAction: DeferredBattleTurnAction | null = null;
+  private lastDispatchedBattleTurnAction: DeferredBattleTurnAction | null = null;
+  private activeDispatchBattleTurnAction: DeferredBattleTurnAction | null = null;
   private battleEntranceExploreVm: UiViewModel | null = null;
   private battleEntranceExploreDungeonView: DungeonRenderView | null = null;
   private battleEntranceExploreSprites: readonly StageEncounterSprite[] = [];
@@ -2952,40 +3568,15 @@ export class ExploreScene extends Phaser.Scene {
     ) {
       return;
     }
-    switch (action.kind) {
-      case 'skill': {
-        const slot = this.currentVm.battle?.activeSkills?.find(
-          (s) => s.skillIndex === action.skillIndex,
-        );
-        const targetIndex = resolveSkillDispatchTargetIndex({
-          ...(slot?.rowTarget !== undefined ? { skillRowTarget: slot.rowTarget } : {}),
-          selectedTargetIndex: this.resolveSelectedTargetIndex(this.currentVm.battle),
-          hasManualTargetSelection: this.hasManualTargetSelection,
-        });
-        this.dispatch({
-          type: 'use_skill',
-          skillIndex: action.skillIndex,
-          ...(targetIndex !== undefined ? { targetIndex } : {}),
-        });
-        return;
-      }
-      case 'switch':
-        this.dispatch({ type: 'switch_active', memberIndex: action.memberIndex });
-        return;
-      case 'pact':
-        if (action.codexOnly === true) {
-          this.requestAttemptPact({ codexOnly: true });
-        } else {
-          this.requestAttemptPact();
-        }
-        return;
-      case 'flee':
-        this.dispatch({ type: 'flee' });
-        return;
-      case 'tab':
-        this.cycleBattleTarget();
-        return;
+    if (action.kind === 'flee') {
+      this.dispatch({ type: 'flee' });
+      return;
     }
+    if (action.kind === 'tab') {
+      this.cycleBattleTarget();
+      return;
+    }
+    this.executeDeferredBattleTurnAction(action);
   }
 
   private getBattleTurnCadenceSec(): number {
@@ -3002,7 +3593,8 @@ export class ExploreScene extends Phaser.Scene {
   private syncBattleTurnCadenceStateValidity(): void {
     if (
       this.battleTurnCadenceRemainingSec <= 0 &&
-      this.deferredBattleTurnAction === null
+      this.deferredBattleTurnAction === null &&
+      this.lastDispatchedBattleTurnAction === null
     ) {
       this.battleTurnCadenceStateKey = null;
       return;
@@ -3016,9 +3608,10 @@ export class ExploreScene extends Phaser.Scene {
     }
   }
 
-  private armBattleTurnCadence(): void {
+  private armBattleTurnCadence(dispatchedAction: DeferredBattleTurnAction | null = null): void {
     this.battleTurnCadenceRemainingSec = this.getBattleTurnCadenceSec();
     this.deferredBattleTurnAction = null;
+    this.lastDispatchedBattleTurnAction = dispatchedAction;
     this.battleTurnCadenceStateKey = this.getBattleTurnCadenceStateKey();
   }
 
@@ -3027,6 +3620,7 @@ export class ExploreScene extends Phaser.Scene {
     if (resetCadence) {
       this.battleTurnCadenceRemainingSec = 0;
       this.battleTurnCadenceStateKey = null;
+      this.lastDispatchedBattleTurnAction = null;
     }
   }
 
@@ -3041,33 +3635,39 @@ export class ExploreScene extends Phaser.Scene {
     ) {
       return;
     }
-    switch (action.kind) {
-      case 'skill': {
-        const slot = this.currentVm.battle?.activeSkills?.find(
-          (s) => s.skillIndex === action.skillIndex,
-        );
-        const targetIndex = resolveSkillDispatchTargetIndex({
-          ...(slot?.rowTarget !== undefined ? { skillRowTarget: slot.rowTarget } : {}),
-          selectedTargetIndex: this.resolveSelectedTargetIndex(this.currentVm.battle),
-          hasManualTargetSelection: this.hasManualTargetSelection,
-        });
-        this.dispatch({
-          type: 'use_skill',
-          skillIndex: action.skillIndex,
-          ...(targetIndex !== undefined ? { targetIndex } : {}),
-        });
-        return;
-      }
-      case 'switch':
-        this.dispatch({ type: 'switch_active', memberIndex: action.memberIndex });
-        return;
-      case 'pact':
-        if (action.codexOnly === true) {
-          this.requestAttemptPact({ codexOnly: true });
-        } else {
-          this.requestAttemptPact();
+    const prevActiveAction = this.activeDispatchBattleTurnAction;
+    this.activeDispatchBattleTurnAction = action;
+    try {
+      switch (action.kind) {
+        case 'skill': {
+          const slot = this.currentVm.battle?.activeSkills?.find(
+            (s) => s.skillIndex === action.skillIndex,
+          );
+          const targetIndex = resolveSkillDispatchTargetIndex({
+            ...(slot?.rowTarget !== undefined ? { skillRowTarget: slot.rowTarget } : {}),
+            selectedTargetIndex: this.resolveSelectedTargetIndex(this.currentVm.battle),
+            hasManualTargetSelection: this.hasManualTargetSelection,
+          });
+          this.dispatch({
+            type: 'use_skill',
+            skillIndex: action.skillIndex,
+            ...(targetIndex !== undefined ? { targetIndex } : {}),
+          });
+          return;
         }
-        return;
+        case 'switch':
+          this.dispatch({ type: 'switch_active', memberIndex: action.memberIndex });
+          return;
+        case 'pact':
+          if (action.codexOnly === true) {
+            this.requestAttemptPact({ codexOnly: true });
+          } else {
+            this.requestAttemptPact();
+          }
+          return;
+      }
+    } finally {
+      this.activeDispatchBattleTurnAction = prevActiveAction;
     }
   }
 
@@ -3085,8 +3685,16 @@ export class ExploreScene extends Phaser.Scene {
     this.syncBattleTurnCadenceStateValidity();
     this.hud?.clearSkillInspect?.();
     if (this.battleTurnCadenceRemainingSec > 0) {
+      if (
+        this.deferredBattleTurnAction === null &&
+        isSameBattleTurnAction(action, this.lastDispatchedBattleTurnAction)
+      ) {
+        // Absorb accidental duplicate bounce inside the cadence window so double-tap / double-click
+        // never auto-replays a surprise 2nd attack or burns a 2nd scarce pact attempt.
+        return;
+      }
       // 1-slot latest-wins cadence deferral: protects each turn's visual beat, damage floaters,
-      // and whisper readability without ever dropping intentional follow-up inputs.
+      // and whisper readability without ever dropping intentional distinct follow-up inputs.
       this.deferredBattleTurnAction = action;
       return;
     }
@@ -4437,74 +5045,33 @@ export class ExploreScene extends Phaser.Scene {
       VIEWPORT.height,
     );
 
-    // 3. Collect party + current floor encounter species (including dual-enemy partners & slots)
+    // 3. Collect party + active battle + actual floor encounter combatants (incl. matched partners/slots, boss summons & elite trials)
     const partyMembersForPrewarm =
       this.runState !== null && Array.isArray(this.runState.party?.members)
         ? this.runState.party.members
         : [];
+    const activeBattleEnemiesForPrewarm =
+      this.runState?.battle != null && Array.isArray(this.runState.battle.enemies)
+        ? this.runState.battle.enemies
+        : [];
+    const activeBattleTag =
+      activeBattleEnemiesForPrewarm.length > 0
+        ? `|b:${activeBattleEnemiesForPrewarm.map((e) => (typeof e?.speciesId === 'string' ? e.speciesId : '')).join(',')}`
+        : '';
     const floorTag =
       this.runState !== null
-        ? `${this.runState.seed}:${this.runState.floor}:${partyMembersForPrewarm.map((m) => m?.speciesId ?? '').join(',')}`
+        ? `${this.runState.seed}:${this.runState.floor}:${partyMembersForPrewarm.map((m) => (typeof m?.speciesId === 'string' ? m.speciesId : '')).join(',')}${activeBattleTag}`
         : `preview:${this.previewScenario ?? 'none'}`;
     if (this.prewarmedFloorTag === floorTag) {
       return;
     }
     this.prewarmedFloorTag = floorTag;
 
-    const specs: CreatureRenderSpec[] = [];
-    const seenSpec = new Set<string>();
-    const addSpeciesSpec = (speciesId: string, facing: 'right' | 'left', isBoss = false): void => {
-      const visual = resolveVisualClanForSpecies(speciesId, CONTENT_PACK);
-      const key = `${speciesId}|${visual.clan}|${visual.element}|${facing}|${isBoss ? 1 : 0}`;
-      if (seenSpec.has(key)) {
-        return;
-      }
-      seenSpec.add(key);
-      specs.push({
-        speciesId,
-        clan: visual.clan,
-        element: visual.element,
-        facing,
-        isBoss,
-      });
-    };
-
-    if (this.runState !== null) {
-      for (const member of partyMembersForPrewarm) {
-        if (member == null) {
-          continue;
-        }
-        addSpeciesSpec(member.speciesId, 'right', false);
-      }
-      if (Array.isArray(this.runState.dungeon?.encounters)) {
-        for (const enc of this.runState.dungeon.encounters) {
-          if (enc == null || typeof enc.speciesId !== 'string') {
-            continue;
-          }
-          addSpeciesSpec(enc.speciesId, 'left', enc.tier === 'boss');
-        }
-      }
-      for (const encDef of CONTENT_PACK.encounters) {
-        if (encDef.floorMin <= this.runState.floor && this.runState.floor <= encDef.floorMax) {
-          addSpeciesSpec(encDef.speciesId, 'left', encDef.tier === 'boss');
-          if (encDef.partnerSpeciesId) {
-            addSpeciesSpec(encDef.partnerSpeciesId, 'left', false);
-          }
-          if (encDef.enemySlots) {
-            for (const slot of encDef.enemySlots) {
-              addSpeciesSpec(slot.speciesId, 'left', encDef.tier === 'boss' && slot.row === 'front');
-            }
-          }
-        }
-      }
-    } else if (this.currentVm.battle !== null) {
-      for (const ally of this.currentVm.battle.allies) {
-        addSpeciesSpec(ally.speciesId, 'right', false);
-      }
-      for (const foe of this.currentVm.battle.foes) {
-        addSpeciesSpec(foe.speciesId, 'left', foe.isBoss);
-      }
-    }
+    const specs = collectFloorPrewarmCreatureSpecs(
+      this.runState,
+      this.currentVm.battle,
+      CONTENT_PACK,
+    );
 
     // Warm species genomes + Canvas2D gradient caches across explore & battle sprite sizes
     prewarmCreatureRenderer(specs, [42, 64, 84, 128], this.stageCtx ?? undefined);
@@ -5210,7 +5777,8 @@ export class ExploreScene extends Phaser.Scene {
 
     if (
       this.battleTurnCadenceRemainingSec > 0 ||
-      this.deferredBattleTurnAction !== null
+      this.deferredBattleTurnAction !== null ||
+      this.lastDispatchedBattleTurnAction !== null
     ) {
       this.syncBattleTurnCadenceStateValidity();
       if (
@@ -5226,12 +5794,16 @@ export class ExploreScene extends Phaser.Scene {
           const nextRemainingSec = this.battleTurnCadenceRemainingSec - dtSec;
           this.battleTurnCadenceRemainingSec = nextRemainingSec <= 1e-6 ? 0 : nextRemainingSec;
         }
-        if (
-          this.battleTurnCadenceRemainingSec <= 0 &&
-          this.deferredBattleTurnAction !== null &&
-          !this.isBattleEntranceInputLocked()
-        ) {
-          this.flushDeferredBattleTurnAction();
+        if (this.battleTurnCadenceRemainingSec <= 0) {
+          this.lastDispatchedBattleTurnAction = null;
+          if (
+            this.deferredBattleTurnAction !== null &&
+            !this.isBattleEntranceInputLocked()
+          ) {
+            this.flushDeferredBattleTurnAction();
+          } else if (this.deferredBattleTurnAction === null) {
+            this.battleTurnCadenceStateKey = null;
+          }
         }
       }
     }
@@ -6579,6 +7151,7 @@ export class ExploreScene extends Phaser.Scene {
       badgeCanvas.height = 0;
     }
     this.railSpriteCache.clear();
+    this.prewarmedFloorTag = '';
     this.vfx.clear();
     this.bossStageDirector?.reset();
     this.clearPendingBossCeremonies();
@@ -7767,7 +8340,9 @@ export class ExploreScene extends Phaser.Scene {
       nextState.battle !== null &&
       nextState.battle.turn > prevState.battle.turn
     ) {
-      this.armBattleTurnCadence();
+      this.armBattleTurnCadence(
+        this.activeDispatchBattleTurnAction ?? toBattleTurnActionFromInput(input),
+      );
     }
     if (
       prevState.phase === 'battle' &&
@@ -8103,6 +8678,7 @@ export class ExploreScene extends Phaser.Scene {
         badgeCanvas.height = 0;
       }
       this.railSpriteCache.clear();
+      this.prewarmedFloorTag = '';
       this.tideSurgeBurst = null;
       this.altarBurst = null;
       this.secretRevealBurst = null;
@@ -8562,6 +9138,9 @@ export class ExploreScene extends Phaser.Scene {
         if (!keepVictoryBossBanner && !keepUltWipeBanner) {
           this.bossStageDirector.reset();
         }
+      } else if (nextState.phase === 'gameover' || nextState.phase === 'victory') {
+        this.clearPendingBossCeremonies();
+        this.bossStageDirector.reset();
       }
       this.battleEntranceExploreVm = null;
       this.battleEntranceExploreDungeonView = null;

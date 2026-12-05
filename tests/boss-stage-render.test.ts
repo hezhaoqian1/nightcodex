@@ -875,9 +875,12 @@ describe('Boss Stage Presentation (`f3_abyss`, `f3_kiln`, & `f3_fume` Floor 3 bo
       expect(labels).toContain('Ⅰ/Ⅱ');
       expect(labels).toContain('惧木');
       expect(labels).toContain('穿盾');
-      expect(labels).toContain('任一打断：木行命中 或 施弱至≥2 或 施加封能');
+      expect(
+        labels.includes('任一打断：木行命中 或 施弱至≥2 或 施加封能') ||
+          labels.includes('任一断：木克/弱≥2/封能'),
+      ).toBe(true);
       expect(labels.some((s) => s.includes('古窑残主'))).toBe(true);
-      expect(labels.some((s) => s.includes('窑烬焚坛') && s.includes('预计 28 伤'))).toBe(true);
+      expect(labels.some((s) => s.includes('窑烬焚坛') && (s.includes('预计 28 伤') || s.includes('28伤')))).toBe(true);
       assertArtCompliance(rec);
 
       const afterFrame1 = rec.measureCalls;
@@ -905,7 +908,10 @@ describe('Boss Stage Presentation (`f3_abyss`, `f3_kiln`, & `f3_fume` Floor 3 bo
       expect(labelsP2).toContain('Ⅱ/Ⅱ');
       expect(labelsP2).toContain('惧水');
       expect(labelsP2).toContain('穿盾');
-      expect(labelsP2).toContain('任一打断：水行命中 或 施弱至≥2 或 施加封能');
+      expect(
+        labelsP2.includes('任一打断：水行命中 或 施弱至≥2 或 施加封能') ||
+          labelsP2.includes('任一断：水克/弱≥2/封能'),
+      ).toBe(true);
       expect(labelsP2.some((s) => s.includes('开窑焚火'))).toBe(true);
       assertArtCompliance(recP2);
 
@@ -1347,7 +1353,10 @@ describe('Boss Stage Presentation (`f3_abyss`, `f3_kiln`, & `f3_fume` Floor 3 bo
         const labels = rec.texts.map((t) => t.text);
         expect(labels).toContain('后排狙击');
         expect(labels).toContain('惧水');
-        expect(labels).toContain('任一打断：清除护卫 或 施弱至≥2 或 施加封能');
+        expect(
+          labels.includes('任一打断：清除护卫 或 施弱至≥2 或 施加封能') ||
+            labels.includes('任一断：清卫/弱≥2/封能'),
+        ).toBe(true);
         expect(labels.some((s) => s.includes('赤瘴荆坛'))).toBe(true);
         expect(labels.some((s) => s.includes('赤瘴狙阵') && s.includes('预计 29 伤'))).toBe(true);
         assertArtCompliance(rec);

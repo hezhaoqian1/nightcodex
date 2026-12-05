@@ -2566,6 +2566,8 @@ function handleChooseAltar(
         })
       : undefined;
 
+  const countedNodeIndices = new Set<number>();
+
   const markNodeExplored = (pos: Point): void => {
     if (
       !Number.isInteger(pos.x) ||
@@ -2588,6 +2590,9 @@ function handleChooseAltar(
         nextExplored = [...litFloor.explored];
       }
       nextExplored[idx] = true;
+    }
+    if (preExplored[idx] !== true && !countedNodeIndices.has(idx)) {
+      countedNodeIndices.add(idx);
       revealedNodes += 1;
     }
   };
