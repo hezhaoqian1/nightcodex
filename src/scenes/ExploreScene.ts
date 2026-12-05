@@ -1238,8 +1238,8 @@ export function resolveDuplicateAwarePactReplaceSlot(
       } else if (isFainted !== bestFainted) {
         isBetter = isFainted;
       } else {
-        const curRatioCross = safeHp * bestMaxHp;
-        const bestRatioCross = bestHp * safeMaxHp;
+        const curRatioCross = BigInt(safeHp) * BigInt(bestMaxHp);
+        const bestRatioCross = BigInt(bestHp) * BigInt(safeMaxHp);
         if (curRatioCross !== bestRatioCross) {
           isBetter = curRatioCross < bestRatioCross;
         } else if (rarityRank !== bestRarityRank) {
@@ -6520,11 +6520,15 @@ export class ExploreScene extends Phaser.Scene {
     const targetView = foeView ?? this.currentVm.battle?.foes[livingTargetIdx] ?? null;
     const partyViews = this.currentVm.party;
     const activeIdx = state.party.activeIndex;
+    const rawTargetSpeciesId =
+      typeof targetEnemy?.speciesId === 'string' && targetEnemy.speciesId.trim().length > 0
+        ? targetEnemy.speciesId
+        : targetView?.speciesId;
     const recommendedSlotIndex = resolveDuplicateAwarePactReplaceSlot(
       partyMembers,
       activeIdx,
       SPECIES_RARITY_BY_ID,
-      targetEnemy?.speciesId ?? targetView?.speciesId,
+      rawTargetSpeciesId,
     );
 
     const usedSimIndices = new Set<number>();

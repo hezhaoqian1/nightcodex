@@ -624,6 +624,64 @@ describe('R53 Duplicate-Species Smart Pact Replacement Recommendation', () => {
     ).toBe(2);
   });
 
+  it('5b. BigInt cross-multiplication prevents float64 precision loss within MAX_BOUNDED_UNIT_STAT (99_999_998/99_999_999 vs 99_999_999/100_000_000)', () => {
+    const active = makeCreature('echo_eave', 'ally_0', { row: 'front', hp: 78, maxHp: 78 });
+    // 99_999_998 * 100_000_000 = 9999999800000000n < 99_999_999 * 99_999_999 = 9999999800000001n
+    expect(
+      resolveDuplicateAwarePactReplaceSlot(
+        [
+          active,
+          makeCreature('corrode_moss', 'dup_hi_lower', { hp: 99_999_998, maxHp: 99_999_999 }),
+          makeCreature('corrode_moss', 'dup_hi_higher', { hp: 99_999_999, maxHp: 100_000_000 }),
+        ],
+        0,
+        SPECIES_RARITY_RECORD,
+        'corrode_moss',
+      ),
+    ).toBe(1);
+    expect(
+      resolveDuplicateAwarePactReplaceSlot(
+        [
+          active,
+          makeCreature('corrode_moss', 'dup_hi_higher', { hp: 99_999_999, maxHp: 100_000_000 }),
+          makeCreature('corrode_moss', 'dup_hi_lower', { hp: 99_999_998, maxHp: 99_999_999 }),
+        ],
+        0,
+        SPECIES_RARITY_RECORD,
+        'corrode_moss',
+      ),
+    ).toBe(2);
+  });
+
+  it('5c. BigInt cross-multiplication prevents float64 overflow to Infinity === Infinity (1e160/2e160 vs 1e160/1e160)', () => {
+    const active = makeCreature('echo_eave', 'ally_0', { row: 'front', hp: 78, maxHp: 78 });
+    // 1e160/2e160 (50%) < 1e160/1e160 (100%)
+    expect(
+      resolveDuplicateAwarePactReplaceSlot(
+        [
+          active,
+          makeCreature('corrode_moss', 'dup_huge_half', { hp: 1e160, maxHp: 2e160 }),
+          makeCreature('corrode_moss', 'dup_huge_full', { hp: 1e160, maxHp: 1e160 }),
+        ],
+        0,
+        SPECIES_RARITY_RECORD,
+        'corrode_moss',
+      ),
+    ).toBe(1);
+    expect(
+      resolveDuplicateAwarePactReplaceSlot(
+        [
+          active,
+          makeCreature('corrode_moss', 'dup_huge_full', { hp: 1e160, maxHp: 1e160 }),
+          makeCreature('corrode_moss', 'dup_huge_half', { hp: 1e160, maxHp: 2e160 }),
+        ],
+        0,
+        SPECIES_RARITY_RECORD,
+        'corrode_moss',
+      ),
+    ).toBe(2);
+  });
+
   it('6. Non-duplicate target species or empty/null targetSpeciesId delegates 100% identically to resolveRecommendedPactReplaceSlot', () => {
     const rareSpecies = CONTENT_PACK.species.find((s) => s.rarity === 'rare')!;
     const uncommonSpecies = CONTENT_PACK.species.find((s) => s.rarity === 'uncommon')!;
@@ -926,6 +984,63 @@ describe('R53 ExploreScene.requestAttemptPact() duplicate-aware recommendation i
       expect(req1.slots[2]!.isRecommended).toBe(false);
     } finally {
       scene.dispose();
+    }
+  });
+
+  it('Blank/whitespace targetEnemy.speciesId in ExploreScene falls back cleanly to targetView.speciesId', () => {
+    for (const blankSpeciesId of ['', '   '] as const) {
+      activeEnv = installTestEnv('?new=1&seed=53005');
+      const scene = new ExploreScene({
+        uiContainer: activeEnv.host as unknown as HTMLElement,
+      }) as unknown as ExploreSceneInternals;
+      scene.create();
+
+      try {
+        const m0 = makeCreature('echo_eave', 'ally_0', { row: 'front', hp: 78, maxHp: 78 });
+        const m1 = makeCreature('corrode_moss', 'ally_1', { row: 'back', hp: 84, maxHp: 84 });
+        const m2 = makeCreature('ember_candle', 'ally_2', { row: 'back', hp: 12, maxHp: 84 });
+        const wildMoss = makeCreature('corrode_moss', 'foe_blank_id', {
+          row: 'front',
+          hp: 40,
+          maxHp: 84,
+        });
+
+        scene.runState = makeBattleRunState({
+          seed: 53005,
+          members: [m0, m1, m2],
+          activeIndex: 0,
+          enemies: [wildMoss],
+        });
+        scene.selectedTargetIndex = 0;
+        scene.hasManualTargetSelection = false;
+        // Refresh view model while enemy still has valid speciesId so targetView.speciesId === 'corrode_moss'
+        scene.refreshViewModel();
+        // Inject blank/whitespace speciesId on raw sim targetEnemy to verify fallback to targetView.speciesId
+        scene.runState = {
+          ...scene.runState,
+          battle: {
+            ...scene.runState.battle!,
+            enemies: [{ ...wildMoss, speciesId: blankSpeciesId }],
+          },
+        };
+
+        let capturedRequest: PactReplaceRequest | null = null;
+        vi.spyOn(scene.pactReplaceModal!, 'open').mockImplementation((req) => {
+          capturedRequest = req;
+        });
+
+        scene.requestAttemptPact();
+        expect(capturedRequest).not.toBeNull();
+        const req = capturedRequest!;
+        expect(req.targetSpeciesId).toBe('corrode_moss');
+        expect(req.recommendedSlotIndex).toBe(1);
+        expect(req.slots[1]!.isRecommended).toBe(true);
+        expect(req.slots[2]!.isRecommended).toBe(false);
+      } finally {
+        scene.dispose();
+        activeEnv.restore();
+        activeEnv = null;
+      }
     }
   });
 });
