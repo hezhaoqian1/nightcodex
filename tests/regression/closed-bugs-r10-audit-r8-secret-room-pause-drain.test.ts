@@ -3272,5 +3272,7 @@ describe('Round 10 + Audit R9 Regression Guards (11-Mode Default, Probe Integrit
     expect(stepSyncIdx).toBeGreaterThan(0);
     expect(recordIdx).toBeGreaterThan(stepSyncIdx);
     expect(lastRecordIdx).toBe(recordIdx);
+    // Node v26 strip-only TS loader rejects constructor parameter properties across tools/playtest/*.ts.
+    expect(ptSrc).not.toMatch(/constructor\s*\([^)]*\b(?:public|private|protected|readonly)\s+[A-Za-z_]/);
   });
 });

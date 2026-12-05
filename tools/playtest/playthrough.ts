@@ -1072,10 +1072,13 @@ export interface BattleTurnActionKey {
 }
 
 export class BattleSameActionCadenceTracker {
+  private readonly preset: MotionPreset;
   private lastCommittedAction: BattleTurnActionKey | null = null;
   private lastCommittedAtMs = 0;
 
-  public constructor(private readonly preset: MotionPreset) {}
+  public constructor(preset: MotionPreset) {
+    this.preset = preset;
+  }
 
   public reset(): void {
     this.lastCommittedAction = null;
