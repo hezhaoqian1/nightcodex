@@ -700,7 +700,7 @@ describe('[R62-AUD-1][P1] ExploreScene.drawBackFoeMiniPlate WuXing element emble
         'Expected 12px water WuXing element emblem painted with ELEMENT_COLORS.water',
       ).toBeGreaterThan(0);
 
-      // Plate width stays <= 178px and emblem stays inside left header zone without overlapping stripe or text
+      // Plate width stays <= 178px; Row-1 keeps full R61 header (<=1.08x) and Row-2 docks 12px WuXing emblem cleanly clear of stripe & intent
       const xs = rec.pathPoints.map((p) => p.x);
       const minX = Math.min(...xs);
       const maxX = Math.max(...xs);
@@ -711,6 +711,15 @@ describe('[R62-AUD-1][P1] ExploreScene.drawBackFoeMiniPlate WuXing element emble
       const headerMaxW = headerOp!.maxWidth ?? 164;
       const headerLeft = headerOp!.x - headerMaxW * 0.5;
       const headerRight = headerOp!.x + headerMaxW * 0.5;
+      expect(headerLeft).toBeGreaterThanOrEqual(minX + 4);
+      expect(headerRight).toBeLessThanOrEqual(maxX - 5);
+      const measuredW = Math.ceil(estimateMono12Width(headerOp!.text));
+      expect(measuredW / headerMaxW).toBeLessThanOrEqual(1.08);
+      const intentOp = rec.texts.find((t) => t.op === 'fillText' && t.text.includes('前锋'));
+      expect(intentOp).toBeDefined();
+      const intentMaxW = intentOp!.maxWidth ?? 153;
+      const intentLeft = intentOp!.x - intentMaxW * 0.5;
+      const intentRight = intentOp!.x + intentMaxW * 0.5;
       const backingArc = rec.paintOps.find((p) => p.op === 'arc' && p.r === 5);
       expect(backingArc, 'Expected 5px backing arc behind 12px WuXing emblem').toBeDefined();
       expect(
@@ -718,16 +727,13 @@ describe('[R62-AUD-1][P1] ExploreScene.drawBackFoeMiniPlate WuXing element emble
         '[R62-REAUD-1] 12px emblem must clear left accent stripe [pillX+1..pillX+4]',
       ).toBeGreaterThanOrEqual(minX + 4);
       expect(
-        headerLeft,
-        '[R62-REAUD-1] header text left edge must clear 12px emblem right edge',
+        intentLeft,
+        '[R62-REAUD-1] Row-2 intent text left edge must clear 12px emblem right edge',
       ).toBeGreaterThanOrEqual(backingArc!.x! + 6.5);
       expect(
-        headerRight,
-        '[R62-REAUD-1] header text right edge must keep >= 5px inset from plate border',
+        intentRight,
+        '[R62-REAUD-1] Row-2 intent text right edge must keep >= 5px inset from plate border',
       ).toBeLessThanOrEqual(maxX - 5);
-      const measuredW = Math.ceil(estimateMono12Width(headerOp!.text));
-      expect(measuredW / headerMaxW).toBeLessThanOrEqual(1.12);
-      expect(headerOp!.x).toBeGreaterThan(minX + plateW * 0.5 + 1);
 
       // Frame 2 with identical unit hits fast cache (0 layout cache lookups)
       const layoutGetSpy = vi.spyOn(access.backFoeMiniLayoutCache, 'get');

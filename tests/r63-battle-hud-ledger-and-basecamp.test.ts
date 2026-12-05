@@ -946,7 +946,7 @@ describe('R63-B #2: Relic panel cumulative double-edge downside ledger (.nc-reli
 // =============================================================================
 
 describe('R63-B #3: In-battle target 新种/已入谱 codex badge & Boss [P] locked clarity', () => {
-  it('renders ★ 新种 for unbound target species, ✓ 已入谱 for bound species, hides gracefully when absent, and performs 0 steady-frame writes', () => {
+  it('renders ✦ 新种 for unbound target species, ✓ 已入谱 for bound species, hides gracefully when absent, and performs 0 steady-frame writes', () => {
     activeDom = installFakeDom();
     const hud = mountHud(activeDom.host as unknown as HTMLElement, {
       onUseSkill: vi.fn(),
@@ -975,13 +975,13 @@ describe('R63-B #3: In-battle target 新种/已入谱 codex badge & Boss [P] loc
         bondHint: null,
       };
 
-      // 1. Unbound species -> ★ 新种
+      // 1. Unbound species -> ✦ 新种
       const newVm = makeBattleVm({
         codex: { ...base.codex, entries: [sampleEntry] },
       });
       hud.update(newVm, { isPreview: false });
       expect(codexPill!.hidden).toBe(false);
-      expect(codexPill!.textContent).toBe('★ 新种');
+      expect(codexPill!.textContent).toBe('✦ 新种');
       expect(codexPill!.classList.contains('nc-binding-codex-pill--new')).toBe(true);
       expect(codexPill!.classList.contains('nc-binding-codex-pill--bound')).toBe(false);
       expect(codexPill!.title).toContain('未入兽谱');

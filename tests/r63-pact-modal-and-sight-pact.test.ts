@@ -1112,7 +1112,8 @@ describe('R63-A Deliverable 3: eliteTrialModal facility copy honesty, non-null a
     const eliteSrc = readWorkspaceFile('src/ui/eliteTrialModal.ts');
     const altarSrc = readWorkspaceFile('src/ui/altarOfferModal.ts');
 
-    expect(eliteSrc).toContain('可先寻得憩息火盆、古坛或遗物');
+    expect(eliteSrc).toContain('憩息火盆');
+    expect(eliteSrc).toContain('遗物祭坛（古坛）');
     expect(eliteSrc).not.toContain('灵泉');
     expect(eliteSrc).not.toContain('神龛');
 
@@ -1138,7 +1139,8 @@ describe('R63-A Deliverable 3: eliteTrialModal facility copy honesty, non-null a
       };
       expect(() => trialModal.update(trialView)).not.toThrow();
       const leaveNote = activeHarness.host.findByClass('nc-elite-trial-leave-note')!;
-      expect(leaveNote.textContent).toContain('可先寻得憩息火盆、古坛或遗物');
+      expect(leaveNote.textContent).toContain('憩息火盆');
+      expect(leaveNote.textContent).toContain('遗物祭坛（古坛）');
       expect(leaveNote.textContent).not.toContain('灵泉');
       expect(leaveNote.textContent).not.toContain('神龛');
 

@@ -1794,6 +1794,7 @@ export function mountHud(
   let lastRenderedDownsideLedger = false;
   let lastTopBarKey = '';
   let lastMinimapHidden: boolean | null = null;
+  let lastRelicToastVictory = false;
   let lastMinimapCoordText = '';
   let lastBindingHeaderKey = '';
   let lastBindingCodexKey = 'hidden';
@@ -2247,7 +2248,8 @@ export function mountHud(
 
   relicToastEl.appendChild(relicToastHead);
   relicToastEl.appendChild(relicToastBody);
-  root.appendChild(relicToastEl);
+  const relicToastLayer = createEl('div', 'nc-relic-toast-layer');
+  relicToastLayer.appendChild(relicToastEl);
 
   // =========================================================================
   // 3. Battle Binding Telemetry Bar (contextual: shown only with battle.binding)
@@ -3554,7 +3556,7 @@ export function mountHud(
       battle.livingFoeCount ?? foesList.filter((f) => f != null && f.hp > 0).length;
     currentBattleLivingFoeCount = livingFoeCount;
 
-    // Compact in-battle target Codex status pill (★ 新种 / ✓ 已入谱), memoized for 0 steady-frame writes
+    // Compact in-battle target Codex status pill (✦ 新种 / ✓ 已入谱), memoized for 0 steady-frame writes
     let resolvedTargetSpeciesId =
       typeof binding.targetSpeciesId === 'string' ? binding.targetSpeciesId.trim() : '';
     if (resolvedTargetSpeciesId.length === 0) {
@@ -3595,7 +3597,7 @@ export function mountHud(
         const newTip = `未入兽谱新种「${binding.targetName}」· 成功结契可收录入谱并永久提升兽谱共鸣`;
         bindingCodexPill.hidden = false;
         bindingCodexPill.className = 'nc-binding-codex-pill nc-binding-codex-pill--new';
-        bindingCodexPill.textContent = '★ 新种';
+        bindingCodexPill.textContent = '✦ 新种';
         bindingCodexPill.title = newTip;
         bindingCodexPill.setAttribute('aria-label', newTip);
       } else {
@@ -4633,6 +4635,7 @@ export function mountHud(
   window.addEventListener('resize', onWindowResize);
 
   container.appendChild(root);
+  container.appendChild(relicToastLayer);
 
   // =========================================================================
   // Controller API
@@ -4969,6 +4972,13 @@ export function mountHud(
     if (lastMinimapHidden !== hideMinimapInBattle) {
       lastMinimapHidden = hideMinimapInBattle;
       minimapPanel.hidden = hideMinimapInBattle;
+      root.classList.toggle('nc-hud--battle', hideMinimapInBattle);
+      relicToastLayer.classList.toggle('nc-relic-toast-layer--battle', hideMinimapInBattle);
+    }
+    const isVictoryRelicToast = vm.phase === 'victory';
+    if (lastRelicToastVictory !== isVictoryRelicToast) {
+      lastRelicToastVictory = isVictoryRelicToast;
+      relicToastLayer.classList.toggle('nc-relic-toast-layer--victory', isVictoryRelicToast);
     }
     lastDungeonView = vm.dungeon;
     if (hideMinimapInBattle) {
@@ -5263,6 +5273,7 @@ export function mountHud(
     }
     closeSkillPopover();
     closePartyAffixPopover();
+    relicToastLayer.remove();
     root.remove();
   }
 

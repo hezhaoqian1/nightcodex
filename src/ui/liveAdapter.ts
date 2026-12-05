@@ -10195,7 +10195,7 @@ function formatWhisperForEvent(
         case 'stacks_lost_mid_turn':
           return `${prefix}状态层数被敌方提前清除，技能未消耗取消`;
         case 'pact_condition_invalidated_mid_turn':
-          return `${prefix}敌方血线/状态变动导致结契条件失效，本次结契未消耗次数`;
+          return `${prefix}敌方气血或状态变动导致结契条件失效，本次结契未消耗次数`;
         default:
           return null;
       }

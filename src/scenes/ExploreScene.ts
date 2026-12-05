@@ -2795,6 +2795,24 @@ export class ExploreScene extends Phaser.Scene {
   private stageImage: Phaser.GameObjects.Image | null = null;
   private battleBackdropCanvas: HTMLCanvasElement | null = null;
   private battleBackdropKey = '';
+  private battleBackdropDungeonRef: UiViewModel['dungeon'] | null = null;
+  private battleBackdropSeed: number | string = '';
+  private battleBackdropWidth = 0;
+  private battleBackdropHeight = 0;
+  private battleBackdropSecretRoomsRef: readonly SecretRoomNode[] | undefined = undefined;
+  private battleBackdropSecretBits = 0;
+  private readonly scratchIdleRedrawArgs = {
+    stageDirty: false,
+    hasActiveVfx: false,
+    codexOpen: false,
+    settlementOpen: false,
+    shrineOfferOpen: false,
+    pactReplaceOpen: false,
+    sanctuaryOpen: false,
+    reducedMotion: false,
+    frameAccumSec: 0,
+    intervalSec: STAGE_FRAME_INTERVAL_SEC,
+  };
   private pendingBattleBackdropPrebake = false;
   private battleSpotlightCanvas: HTMLCanvasElement | null = null;
   private gpuWarmupCanvas: HTMLCanvasElement | null = null;
@@ -4411,6 +4429,8 @@ export class ExploreScene extends Phaser.Scene {
       }
       this.battleBackdropCanvas = backdrop;
       this.battleBackdropKey = '';
+    this.battleBackdropDungeonRef = null;
+    this.battleBackdropSecretRoomsRef = undefined;
     }
     (this.vfx as { prewarm?: (w: number, h: number) => void }).prewarm?.(
       VIEWPORT.width,
@@ -4880,6 +4900,8 @@ export class ExploreScene extends Phaser.Scene {
         }
         // Reset backdrop key so the real floor dungeon populates battleBackdropCanvas cleanly
         this.battleBackdropKey = '';
+    this.battleBackdropDungeonRef = null;
+    this.battleBackdropSecretRoomsRef = undefined;
         this.gpuWarmupCanvas = warmCanvas;
         this.gpuWarmupReleaseFrames = 2;
       } else {
@@ -5290,25 +5312,24 @@ export class ExploreScene extends Phaser.Scene {
       this.isBaseCampBlocking();
     this.frameAccumSec += dtSec;
 
-    if (
-      shouldIdleRedrawStage({
-        stageDirty: this.stageDirty,
-        hasActiveVfx,
-        codexOpen:
-          this.codexModal?.isOpen() === true || this.chronicleModal?.isOpen() === true,
-        settlementOpen: settlementOpen && !bossStageActive,
-        shrineOfferOpen: this.shrineOfferModal?.isOpen() === true,
-        pactReplaceOpen: this.pactReplaceModal?.isOpen() === true,
-        sanctuaryOpen:
-          this.sanctuaryModal?.isOpen() === true ||
-          this.vaultOfferModal?.isOpen() === true ||
-          this.altarOfferModal?.isOpen() === true ||
-          this.eliteTrialModal?.isOpen() === true,
-        reducedMotion: this.reducedMotion || this.reducedStimulus,
-        frameAccumSec: this.frameAccumSec,
-        intervalSec: STAGE_FRAME_INTERVAL_SEC,
-      })
-    ) {
+    const redrawArgs = this.scratchIdleRedrawArgs;
+    redrawArgs.stageDirty = this.stageDirty;
+    redrawArgs.hasActiveVfx = hasActiveVfx;
+    redrawArgs.codexOpen =
+      this.codexModal?.isOpen() === true || this.chronicleModal?.isOpen() === true;
+    redrawArgs.settlementOpen = settlementOpen && !bossStageActive;
+    redrawArgs.shrineOfferOpen = this.shrineOfferModal?.isOpen() === true;
+    redrawArgs.pactReplaceOpen = this.pactReplaceModal?.isOpen() === true;
+    redrawArgs.sanctuaryOpen =
+      this.sanctuaryModal?.isOpen() === true ||
+      this.vaultOfferModal?.isOpen() === true ||
+      this.altarOfferModal?.isOpen() === true ||
+      this.eliteTrialModal?.isOpen() === true;
+    redrawArgs.reducedMotion = this.reducedMotion || this.reducedStimulus;
+    redrawArgs.frameAccumSec = this.frameAccumSec;
+    redrawArgs.intervalSec = STAGE_FRAME_INTERVAL_SEC;
+
+    if (shouldIdleRedrawStage(this.scratchIdleRedrawArgs)) {
       this.frameAccumSec = 0;
       this.stageDirty = false;
       this.redrawStage();
@@ -6542,6 +6563,8 @@ export class ExploreScene extends Phaser.Scene {
     this.relicToast = null;
     this.relicToastRemainingSec = 0;
     this.battleBackdropKey = '';
+    this.battleBackdropDungeonRef = null;
+    this.battleBackdropSecretRoomsRef = undefined;
     this.pendingBattleBackdropPrebake = false;
     this.settlementBackdropKey = '';
     this.invalidateSynergyHudBoundsCache(true);
@@ -8071,6 +8094,8 @@ export class ExploreScene extends Phaser.Scene {
       this.relicToast = null;
       this.relicToastRemainingSec = 0;
       this.battleBackdropKey = '';
+    this.battleBackdropDungeonRef = null;
+    this.battleBackdropSecretRoomsRef = undefined;
       this.pendingBattleBackdropPrebake = false;
       this.settlementBackdropKey = '';
       for (const badgeCanvas of this.railSpriteCache.values()) {
@@ -8355,6 +8380,8 @@ export class ExploreScene extends Phaser.Scene {
       } else if (ev.type === 'secret_room_revealed') {
         if (nextState.secretRoomMode === true) {
           this.battleBackdropKey = '';
+    this.battleBackdropDungeonRef = null;
+    this.battleBackdropSecretRoomsRef = undefined;
           this.settlementBackdropKey = '';
           if (
             !this.reducedMotion &&
@@ -8375,6 +8402,8 @@ export class ExploreScene extends Phaser.Scene {
       } else if (ev.type === 'secret_room_claimed') {
         if (nextState.secretRoomMode === true) {
           this.battleBackdropKey = '';
+    this.battleBackdropDungeonRef = null;
+    this.battleBackdropSecretRoomsRef = undefined;
           this.settlementBackdropKey = '';
           if (!this.reducedMotion && nextState.phase === 'explore') {
             const bx = Number.isFinite(ev.pos?.x) ? ev.pos.x : nextState.dungeon.playerPos.x;
@@ -13049,8 +13078,42 @@ export class ExploreScene extends Phaser.Scene {
     return `${seed}|${d.floor}|${d.playerX}|${d.playerY}|${d.exploredPct ?? ''}|${d.width}x${d.height}|${width}x${height}${secretSig}`;
   }
 
+  private computeBackdropSecretBits(secretRooms: readonly SecretRoomNode[] | undefined): number {
+    if (!Array.isArray(secretRooms) || secretRooms.length === 0) {
+      return 0;
+    }
+    let bits = 0;
+    for (let i = 0; i < secretRooms.length; i += 1) {
+      const sr = secretRooms[i];
+      if (sr !== null && sr !== undefined && typeof sr === 'object') {
+        const code = sr.claimed === true ? 2 : sr.revealed === true ? 1 : 0;
+        bits = (bits * 3 + code) | 0;
+      }
+    }
+    return bits;
+  }
+
   private bakeBattleBackdropCanvas(width: number, height: number): void {
     if (typeof document === 'undefined' || typeof document.createElement !== 'function') {
+      return;
+    }
+    const d = this.currentVm.dungeon;
+    const seed = this.runState?.seed ?? '';
+    const secretRooms =
+      this.runState?.secretRoomMode === true ? this.runState.dungeon?.secretRooms : undefined;
+    const secretBits = this.computeBackdropSecretBits(secretRooms);
+    if (
+      this.battleBackdropCanvas !== null &&
+      this.battleBackdropKey !== '' &&
+      this.battleBackdropDungeonRef === d &&
+      this.battleBackdropSeed === seed &&
+      this.battleBackdropWidth === width &&
+      this.battleBackdropHeight === height &&
+      this.battleBackdropCanvas.width === width &&
+      this.battleBackdropCanvas.height === height &&
+      this.battleBackdropSecretRoomsRef === secretRooms &&
+      this.battleBackdropSecretBits === secretBits
+    ) {
       return;
     }
     const key = this.getBackdropDungeonKey(width, height);
@@ -13060,6 +13123,12 @@ export class ExploreScene extends Phaser.Scene {
       this.battleBackdropCanvas.height === height &&
       this.battleBackdropKey === key
     ) {
+      this.battleBackdropDungeonRef = d;
+      this.battleBackdropSeed = seed;
+      this.battleBackdropWidth = width;
+      this.battleBackdropHeight = height;
+      this.battleBackdropSecretRoomsRef = secretRooms;
+      this.battleBackdropSecretBits = secretBits;
       return;
     }
     const cache = this.battleBackdropCanvas ?? document.createElement('canvas');
@@ -13079,6 +13148,12 @@ export class ExploreScene extends Phaser.Scene {
       }
       this.battleBackdropCanvas = cache;
       this.battleBackdropKey = key;
+      this.battleBackdropDungeonRef = d;
+      this.battleBackdropSeed = seed;
+      this.battleBackdropWidth = width;
+      this.battleBackdropHeight = height;
+      this.battleBackdropSecretRoomsRef = secretRooms;
+      this.battleBackdropSecretBits = secretBits;
     }
   }
 
@@ -14511,10 +14586,6 @@ export class ExploreScene extends Phaser.Scene {
             if (isPrimaryOnlyBackSnipe) {
               headerText = `${isSelectedTarget ? '◎ ' : ''}${foe.name} 后·越满 ${safeHp}/${safeMaxHp}${shieldSuffix}`;
               headerW = this.measureMono12CeilWidth(ctx, headerText);
-              if (headerW > 168) {
-                headerText = `${isSelectedTarget ? '◎' : ''}${foe.name} 越满 ${safeHp}/${safeMaxHp}${shieldSuffix}`;
-                headerW = this.measureMono12CeilWidth(ctx, headerText);
-              }
             } else {
               headerText = `${isSelectedTarget ? '◎ ' : ''}${foe.name} ${backSnipeKeyPrefix} 越排满 ${safeHp}/${safeMaxHp}${shieldSuffix}`;
               headerW = this.measureMono12CeilWidth(ctx, headerText);
@@ -14526,18 +14597,10 @@ export class ExploreScene extends Phaser.Scene {
                 headerText = `${isSelectedTarget ? '◎ ' : ''}${foe.name} 后·越满 ${safeHp}/${safeMaxHp}${shieldSuffix}`;
                 headerW = this.measureMono12CeilWidth(ctx, headerText);
               }
-              if (headerW > 168) {
-                headerText = `${isSelectedTarget ? '◎' : ''}${foe.name} 越满 ${safeHp}/${safeMaxHp}${shieldSuffix}`;
-                headerW = this.measureMono12CeilWidth(ctx, headerText);
-              }
             }
           } else {
             headerText = `${isSelectedTarget ? '◎ ' : ''}${foe.name} 后 ${safeHp}/${safeMaxHp}${shieldSuffix}`;
             headerW = this.measureMono12CeilWidth(ctx, headerText);
-            if (isSelectedTarget && headerW > 168) {
-              headerText = `◎${foe.name} 后 ${safeHp}/${safeMaxHp}${shieldSuffix}`;
-              headerW = this.measureMono12CeilWidth(ctx, headerText);
-            }
           }
         }
         const baseTokens = buildBackFoeMiniTokens(foe);
@@ -14581,16 +14644,26 @@ export class ExploreScene extends Phaser.Scene {
           rawTotalW += tokenGap * (rawTokens.length - 1);
         }
 
+        const hasIntent = intentVisual !== null;
         const intentW =
           intentVisual !== null
             ? this.measureMono12CeilWidth(ctx, intentVisual.miniText)
             : 0;
-        const pillW = clamp(Math.max(headerW + 25, intentW + 18, rawTotalW + 18), 148, 178);
+        const hasSecondaryRow = hasIntent || rawTokens.length > 0;
+        const pillW = clamp(
+          Math.max(
+            hasSecondaryRow ? headerW + 14 : headerW + 25,
+            hasIntent ? intentW + 25 : 0,
+            rawTotalW + (!hasIntent && rawTokens.length > 0 ? 25 : 18),
+          ),
+          148,
+          178,
+        );
         const plusBadgeW = this.measureMono12CeilWidth(ctx, '+2');
         const displayTokens = fitBackFoeMiniTokens(
           rawTokens,
           rawWidths,
-          pillW - 16,
+          pillW - (!hasIntent && rawTokens.length > 0 ? 25 : 16),
           tokenGap,
           plusBadgeW,
         );
@@ -14612,7 +14685,6 @@ export class ExploreScene extends Phaser.Scene {
           }
           tokenWidths = fittedWidths;
         }
-        const hasIntent = intentVisual !== null;
         const hasStatuses = displayTokens.length > 0;
         const pillH = (hasIntent ? 42 : 24) + (hasStatuses ? 18 : 0);
         layout = {
@@ -14698,9 +14770,12 @@ export class ExploreScene extends Phaser.Scene {
     ctx.fillStyle = isSelectedTarget ? PALETTE.amberPrimary : PALETTE.foeOchre;
     ctx.fillRect(pillX + 1, pillY + 1, 3, pillH - 2);
 
-    // 12px WuXing element emblem anchored in left header slot with high-contrast backing
+    // 12px WuXing element emblem: docks in Row-2 left slot (intent row, or status row when intent is null) so Row-1 keeps full 164px (R61 <=1.08x) & >=5px inset; falls back to Row-1 only on single-row plates
+    const hasIntentRow = intentVisual !== null;
+    const emblemInStatusRow = !hasIntentRow && hasStatuses;
+    const emblemInHeaderRow = !hasIntentRow && !hasStatuses;
     const emblemCx = pillX + 11;
-    const emblemCy = pillY + 12;
+    const emblemCy = hasIntentRow ? pillY + 32 : emblemInStatusRow ? pillY + 31.5 : pillY + 12;
     const elemColor = ELEMENT_COLORS[foe.element] ?? PALETTE.textPrimary;
     ctx.beginPath();
     ctx.arc(emblemCx, emblemCy, 5, 0, Math.PI * 2);
@@ -14711,8 +14786,8 @@ export class ExploreScene extends Phaser.Scene {
     ctx.stroke();
     drawElementEmblem(ctx, foe.element, emblemCx, emblemCy, 12);
 
-    const headerMaxW = pillW - 25;
-    const headerCenterX = pillX + 19 + headerMaxW * 0.5;
+    const headerMaxW = emblemInHeaderRow ? pillW - 25 : pillW - 14;
+    const headerCenterX = (emblemInHeaderRow ? pillX + 19 : pillX + 8) + headerMaxW * 0.5;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     drawHaloText(
@@ -14734,14 +14809,15 @@ export class ExploreScene extends Phaser.Scene {
       ctx.lineTo(pillX + pillW - 6, nextRowY);
       ctx.stroke();
 
+      const intentMaxW = pillW - 25;
       drawHaloText(
         ctx,
         intentVisual.miniText,
-        pillX + pillW * 0.5 + 1,
+        pillX + 19 + intentMaxW * 0.5,
         nextRowY + 10.5,
         intentVisual.textColor,
         2,
-        pillW - 14,
+        intentMaxW,
       );
       nextRowY += 19;
     }
@@ -14754,7 +14830,13 @@ export class ExploreScene extends Phaser.Scene {
       ctx.lineTo(pillX + pillW - 6, nextRowY);
       ctx.stroke();
 
-      let cursorX = Math.max(pillX + 10, Math.round(pillX + 2 + (pillW - 2 - tokensTotalW) * 0.5));
+      const statusLeftBound = emblemInStatusRow ? pillX + 19 : pillX + 10;
+      const statusSpanW = emblemInStatusRow ? pillW - 25 : pillW - 2;
+      const statusBaseX = emblemInStatusRow ? pillX + 19 : pillX + 2;
+      let cursorX = Math.max(
+        statusLeftBound,
+        Math.round(statusBaseX + (statusSpanW - tokensTotalW) * 0.5),
+      );
       ctx.textAlign = 'left';
       for (let i = 0; i < displayTokens.length; i += 1) {
         const tok = displayTokens[i];
@@ -15768,6 +15850,8 @@ export class ExploreScene extends Phaser.Scene {
       this.battleBackdropCanvas = null;
     }
     this.battleBackdropKey = '';
+    this.battleBackdropDungeonRef = null;
+    this.battleBackdropSecretRoomsRef = undefined;
     if (this.battleSpotlightCanvas !== null) {
       this.battleSpotlightCanvas.width = 0;
       this.battleSpotlightCanvas.height = 0;

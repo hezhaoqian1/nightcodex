@@ -1352,6 +1352,14 @@
     0 10px 26px rgba(11, 15, 26, 0.76);
 }
 
+/* [R63-AUD-1][P1]: In battle, dock .nc-party-affix-popover cleanly in the open right bay beside .nc-binding-bar (0px overlap) */
+.nc-binding-bar:not([hidden]) ~ .nc-bottom-dock .nc-party-affix-popover {
+  left: calc(778px + 12px);
+  right: auto;
+  bottom: calc(100% + 8px);
+  width: min(368px, calc(100vw - 822px));
+}
+
 .nc-party-affix-pop-head {
   display: flex;
   align-items: center;
@@ -2069,6 +2077,11 @@
   overscroll-behavior: contain;
 }
 
+/* [R63-AUD-3][P1]: Reserve vertical clearance for Chromium/Firefox thin horizontal scrollbar (1 + 4 + 19 + 10 = 34px) while preserving baseline R55 rule above */
+.nc-relic-panel > .nc-synergy-strip {
+  max-height: 34px;
+}
+
 .nc-synergy-strip--dense {
   gap: 2px 3px;
 }
@@ -2232,7 +2245,14 @@
   color: var(--nc-text-secondary);
 }
 
-/* ---------- Shrine Relic Acquisition Toast (top-center, non-blocking) ---------- */
+/* ---------- Shrine Relic Acquisition Toast (top-center in explore, top-right bay in battle/victory above z-index:60) ---------- */
+
+.nc-relic-toast-layer {
+  pointer-events: none;
+  position: absolute;
+  inset: 0;
+  z-index: 65;
+}
 
 .nc-relic-toast {
   pointer-events: auto;
@@ -2252,6 +2272,24 @@
   box-shadow:
     inset 0 0 0 1px var(--nc-amber-muted),
     0 10px 28px rgba(11, 15, 26, 0.72);
+}
+
+/* [R63-AUD-2][P1]: During combat, dock .nc-relic-toast in vacated top-right minimap bay (x=936..1264 at 1280x720, 0px overlap with turnOrderRail<=910 & foePrimaryPlate<=914) */
+.nc-relic-toast-layer--battle .nc-relic-toast {
+  top: calc(var(--nc-topbar-h) + 10px);
+  right: var(--nc-safe-pad);
+  left: auto;
+  transform: none;
+  width: min(328px, calc(100vw - 944px));
+}
+
+/* [R63-AUD-2][P1]: On boss victory settlement, float cleanly top-right above z-index:60 settlement backdrop */
+.nc-relic-toast-layer--victory .nc-relic-toast {
+  top: 12px;
+  right: var(--nc-safe-pad);
+  left: auto;
+  transform: none;
+  width: min(320px, calc(100vw - 32px));
 }
 
 .nc-relic-toast--combat {
@@ -4398,7 +4436,7 @@
   margin: 0;
   padding: 1px 6px;
   border-radius: 2px;
-  border: 1px solid var(--nc-border-subtle);
+  border: 1px solid var(--nc-border-strong);
   border-left: 2px solid var(--nc-ally-teal);
   background: var(--nc-ink-deep);
   color: var(--nc-text-secondary);
@@ -5366,7 +5404,7 @@
   padding: 4px 7px;
   border-radius: 2px;
   background: var(--nc-ink-deep);
-  border: 1px solid var(--nc-border-subtle);
+  border: 1px solid var(--nc-border-strong);
   font-size: var(--nc-fs-xs);
   color: var(--nc-amber-bright);
   line-height: 1.35;
@@ -5377,7 +5415,7 @@
   padding: 4px 7px;
   border-radius: 2px;
   background: var(--nc-ink-deep);
-  border: 1px solid var(--nc-border-subtle);
+  border: 1px solid var(--nc-border-strong);
   font-size: var(--nc-fs-xs);
   color: var(--nc-text-secondary);
   line-height: 1.35;
@@ -5388,7 +5426,7 @@
   width: 100%;
   flex-shrink: 0;
   padding-top: 8px;
-  border-top: 1px solid var(--nc-border-subtle);
+  border-top: 1px solid var(--nc-border-strong);
   text-align: center;
   font-size: var(--nc-fs-xs);
   font-weight: 600;
@@ -7511,6 +7549,16 @@
     max-height: 24px;
   }
 
+  /* [R63-AUD-3][P1]: Prevent vertical pill clipping under thin horizontal scrollbar at <=780p while keeping R55 116px/24px baselines intact */
+  .nc-relic-panel.nc-relic-panel--has-synergies {
+    max-height: 124px;
+  }
+
+  .nc-relic-panel > .nc-synergy-strip {
+    padding-top: 2px;
+    max-height: 32px;
+  }
+
   .nc-relic-panel--has-synergies .nc-relic-list {
     max-height: 56px;
   }
@@ -8175,6 +8223,10 @@
   .nc-relic-toast {
     width: min(370px, calc(100% - 420px));
     padding: 7px 10px;
+  }
+
+  .nc-relic-toast-layer--battle .nc-relic-toast {
+    width: min(272px, calc(100vw - 744px));
   }
 
   .nc-coach-strip--explore {
@@ -11035,6 +11087,13 @@
     width: min(324px, calc(100vw - 700px));
     max-width: min(380px, 56vw);
   }
+
+  .nc-binding-bar:not([hidden]) ~ .nc-bottom-dock .nc-party-affix-popover {
+    left: calc(668px + 8px);
+    right: auto;
+    bottom: calc(100% + 8px);
+    width: min(324px, calc(100vw - 700px));
+  }
 }
 
 @media (max-height: 680px) {
@@ -11056,6 +11115,11 @@
 
   .nc-relic-panel--has-synergies .nc-relic-list {
     max-height: 36px;
+  }
+
+  /* [R63-AUD-3][P1]: 1024x640 single clean relic row (2+24+2=28px, 0px Row-2 sliver) while preserving R61 36px baseline match above */
+  .nc-relic-panel--has-synergies > .nc-relic-list {
+    max-height: 28px;
   }
 
   .nc-binding-bar[hidden] + .nc-bottom-dock .nc-relic-popover {
@@ -11112,6 +11176,12 @@
     bottom: 244px;
     width: auto;
     max-width: none;
+  }
+
+  .nc-binding-bar:not([hidden]) ~ .nc-bottom-dock .nc-party-affix-popover {
+    left: 0;
+    bottom: calc(100% + 168px);
+    width: min(368px, 100%);
   }
 }
 

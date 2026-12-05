@@ -43,7 +43,7 @@ const CLAN_TACTICAL_ROLES: Readonly<Record<ClanId, { readonly short: string; rea
   corrode: { short: '侵蚀·削甲', full: '持续侵蚀损血并削弱护甲，适合拉长回合消耗' },
   seal: { short: '叠印·厚盾', full: '叠加刻印降低敌速并筑盾反制，适合稳健控场' },
   echo: { short: '蓄鸣·先手', full: '高速抢先手并积蓄回合末追加回响，适合节奏压制' },
-  ember: { short: '燃血·爆发', full: '以气血或薪火换取高额爆发输出，适合速攻收割' },
+  ember: { short: '燃血·爆发', full: '以气血或薪火换取凌厉重创，适合速决破阵' },
 };
 
 const FLOOR_FILTER_OPTIONS: readonly { readonly value: FloorFilter; readonly label: string }[] = [

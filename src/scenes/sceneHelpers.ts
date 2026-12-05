@@ -2699,7 +2699,7 @@ export function resolveExploreOnboardingHint(
               : undefined) ?? '前置状态';
           text = `「${activeGated.skillName}」需先叠足「${statusLabel}」：先出招铺层后再施放挂弱，或借破盾遗物叠高虚弱（每层 +8% 结契率）后按 [P] 结契！`;
         } else if (activeGated.gate === 'hp_pct') {
-          text = `当前气血不足以发动「${activeGated.skillName}」：先稳住血线或借破盾遗物叠高虚弱（每层 +8% 结契率），再按 [P] 结契！`;
+          text = `当前气血不足以发动「${activeGated.skillName}」：先稳住气血或借破盾遗物叠高虚弱（每层 +8% 结契率），再按 [P] 结契！`;
         } else {
           text = `敌兽尚无虚弱：先创造条件施放「${activeGated.skillName}」或借破盾遗物叠高虚弱（每层 +8% 结契率），再按 [P] 结契！`;
         }

@@ -600,7 +600,7 @@ export function mountEliteTrialModal(
       createEl(
         'p',
         'nc-elite-trial-leave-note',
-        '可先寻得憩息火盆、古坛或遗物整备全队战力，再折返夺取试炼厚赏。',
+        '可先寻得憩息火盆、遗物祭坛（古坛）或藏器宝库整备全队战力，再折返夺取试炼厚赏。',
       ),
     );
     btn.appendChild(downsideBox);
