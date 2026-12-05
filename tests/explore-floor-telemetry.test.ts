@@ -809,7 +809,7 @@ describe('LiveAdapter projectDungeon -> floorTelemetry wiring', () => {
         ...sancFloor,
         sanctuaryMode: true,
         pendingSanctuaryId: firstSanc.id,
-        dungeon: { ...sancFloor.dungeon, explored: seenExplored },
+        dungeon: { ...sancFloor.dungeon, playerPos: firstSanc.pos, explored: seenExplored },
       };
       const seenVm = projectRunStateToViewModel(pendingSancState, { content: CONTENT_PACK });
       expect(seenVm.dungeon.floorTelemetry?.discoveredUnclaimedSanctuaries).toBe(1);

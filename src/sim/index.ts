@@ -26,7 +26,9 @@ import {
 import {
   ELITE_TRIAL_HIGH_BOND_PACT_BONUS_BP,
   applyPostBattleRecovery,
+  resolveBossVictoryRewards,
   resolveEliteTrialVictoryRewards,
+  sumHealEventsSince,
 } from './battle/combat';
 import {
   compactSparseParty,
@@ -2029,6 +2031,12 @@ function handleChooseVault(
   if (hasPendingBattleReward(state)) {
     return withIgnored(state, nextTick, input, 'battle_reward_pending');
   }
+  if (hasPendingShrineOffer(state)) {
+    return withIgnored(state, nextTick, input, 'shrine_offer_pending');
+  }
+  if (hasPendingSanctuary(state)) {
+    return withIgnored(state, nextTick, input, 'sanctuary_choice_pending');
+  }
   if (hasPendingAltar(state)) {
     return withIgnored(state, nextTick, input, 'altar_choice_pending');
   }
@@ -2470,6 +2478,7 @@ function handleChooseAltar(
   }
 
   // altar.kind === 'sight_pact'
+  const preExplored = usedDungeon.explored;
   const currentVision = safeFiniteInt(usedDungeon.visionRadius, MIN_VISION_RADIUS, MAX_SAFE_STAT);
   const boostedVision =
     currentVision >= MAX_VISION_RADIUS
@@ -2486,13 +2495,70 @@ function handleChooseAltar(
       ? applyPatrolLanternVisibility(resizedFloor, state.floorTheme.patrolLanterns)
       : updateFloorVisibility(resizedFloor);
 
+  const width = litFloor.width;
+  const height = litFloor.height;
+  const totalTiles = width * height;
+  let nextExplored: boolean[] | null = null;
+  let revealedNodes = 0;
+
+  const markTileExploredOnly = (pos: Point): void => {
+    if (
+      !Number.isInteger(pos.x) ||
+      !Number.isInteger(pos.y) ||
+      pos.x < 0 ||
+      pos.x >= width ||
+      pos.y < 0 ||
+      pos.y >= height
+    ) {
+      return;
+    }
+    const idx = pos.y * width + pos.x;
+    if (idx < 0 || idx >= totalTiles) {
+      return;
+    }
+    const already =
+      nextExplored !== null ? nextExplored[idx] === true : litFloor.explored[idx] === true;
+    if (!already) {
+      if (nextExplored === null) {
+        nextExplored = [...litFloor.explored];
+      }
+      nextExplored[idx] = true;
+    }
+  };
+
   let revealedTraps = 0;
   let trapsChanged = false;
   const revealedTrapList =
-    litFloor.traps !== undefined
+    state.trapMode === true && Array.isArray(litFloor.traps)
       ? litFloor.traps.map((trap) => {
-          if (trap != null && !trap.visible) {
+          if (trap == null) {
+            return trap;
+          }
+          const wasHiddenFlag = !trap.visible;
+          const isActiveTrap = !trap.triggered && !trap.disarmed;
+          const pos = trap.pos;
+          const hasValidPos =
+            pos != null &&
+            Number.isInteger(pos.x) &&
+            Number.isInteger(pos.y) &&
+            pos.x >= 0 &&
+            pos.x < width &&
+            pos.y >= 0 &&
+            pos.y < height;
+          const trapIdx = hasValidPos ? pos.y * width + pos.x : -1;
+          const wasUnexploredActive =
+            isActiveTrap &&
+            hasValidPos &&
+            trapIdx >= 0 &&
+            trapIdx < totalTiles &&
+            preExplored[trapIdx] !== true;
+          if (wasHiddenFlag || wasUnexploredActive) {
             revealedTraps += 1;
+          }
+          if (isActiveTrap && hasValidPos) {
+            markTileExploredOnly(pos);
+          }
+          if (wasHiddenFlag) {
             trapsChanged = true;
             return { ...trap, visible: true };
           }
@@ -2500,11 +2566,6 @@ function handleChooseAltar(
         })
       : undefined;
 
-  const width = litFloor.width;
-  const height = litFloor.height;
-  const totalTiles = width * height;
-  let nextExplored: boolean[] | null = null;
-  let revealedNodes = 0;
   const markNodeExplored = (pos: Point): void => {
     if (
       !Number.isInteger(pos.x) ||
@@ -2537,14 +2598,18 @@ function handleChooseAltar(
       markNodeExplored(shrine.pos);
     }
   }
-  for (const sanctuary of litFloor.sanctuaries ?? []) {
-    if (sanctuary != null && sanctuary.pos != null) {
-      markNodeExplored(sanctuary.pos);
+  if (state.sanctuaryMode === true) {
+    for (const sanctuary of litFloor.sanctuaries ?? []) {
+      if (sanctuary != null && sanctuary.pos != null) {
+        markNodeExplored(sanctuary.pos);
+      }
     }
   }
-  for (const vault of litFloor.vaults ?? []) {
-    if (vault != null && vault.pos != null) {
-      markNodeExplored(vault.pos);
+  if (state.vaultMode === true) {
+    for (const vault of litFloor.vaults ?? []) {
+      if (vault != null && vault.pos != null) {
+        markNodeExplored(vault.pos);
+      }
     }
   }
   for (const altarNode of litFloor.altars ?? []) {
@@ -2552,9 +2617,22 @@ function handleChooseAltar(
       markNodeExplored(altarNode.pos);
     }
   }
-  for (const trial of litFloor.eliteTrials ?? []) {
-    if (trial != null && trial.pos != null) {
-      markNodeExplored(trial.pos);
+  if (state.eliteTrialMode === true) {
+    for (const trial of litFloor.eliteTrials ?? []) {
+      if (trial != null && trial.pos != null) {
+        markNodeExplored(trial.pos);
+      }
+    }
+  }
+  if (state.secretRoomMode === true) {
+    for (const secretRoom of litFloor.secretRooms ?? []) {
+      if (secretRoom == null || secretRoom.claimed) {
+        continue;
+      }
+      const anchor = secretRoom.revealed ? secretRoom.pos : secretRoom.crackedWallPos;
+      if (anchor != null) {
+        markNodeExplored(anchor);
+      }
     }
   }
 
@@ -2860,6 +2938,12 @@ function handleChooseSanctuary(
   if (hasPendingBattleReward(state)) {
     return withIgnored(state, nextTick, input, 'battle_reward_pending');
   }
+  if (hasPendingShrineOffer(state)) {
+    return withIgnored(state, nextTick, input, 'shrine_offer_pending');
+  }
+  if (hasPendingVault(state)) {
+    return withIgnored(state, nextTick, input, 'vault_choice_pending');
+  }
   if (hasPendingAltar(state)) {
     return withIgnored(state, nextTick, input, 'altar_choice_pending');
   }
@@ -2871,7 +2955,12 @@ function handleChooseSanctuary(
   }
   const sanctuaryId = state.pendingSanctuaryId;
   const sanctuary = state.dungeon.sanctuaries?.find((s) => s != null && s.id === sanctuaryId);
-  if (sanctuary === undefined || sanctuary.used) {
+  if (
+    sanctuary === undefined ||
+    sanctuary.used ||
+    sanctuary.pos.x !== state.dungeon.playerPos.x ||
+    sanctuary.pos.y !== state.dungeon.playerPos.y
+  ) {
     return withIgnored(state, nextTick, input, 'sanctuary_not_found');
   }
 
@@ -3199,19 +3288,40 @@ function claimShrine(
   priorEvents: readonly SimEvent[],
   content?: ContentPack,
 ): RunState {
-  const claimedFloor = markShrineClaimed(floor, shrineId);
-  const events: SimEvent[] = [
-    ...priorEvents,
-    {
-      type: 'shrine_claimed',
-      shrineId,
-      pos: claimedFloor.playerPos,
-    },
-  ];
-  const calmedHostility = Math.max(0, state.floorHostility - SHRINE_HOSTILITY_RELIEF);
-
   if (state.shrineChoiceMode === true) {
+    const encounterStep = advanceEncounters(floor);
+    const movedEncounterEvents = mapEncounterMoves(encounterStep.movedEncounters);
+    if (encounterStep.triggeredEncounterId !== undefined) {
+      const triggered = encounterStep.floor.encounters.find(
+        (e) => e != null && e.id === encounterStep.triggeredEncounterId,
+      );
+      if (triggered !== undefined) {
+        return enterBattle(
+          state,
+          encounterStep.floor,
+          state.rngState,
+          nextTick,
+          nextStepsTaken,
+          triggered,
+          'enemy',
+          [...priorEvents, ...movedEncounterEvents],
+          content,
+        );
+      }
+    }
+
+    const claimedFloor = markShrineClaimed(encounterStep.floor, shrineId);
+    const events: SimEvent[] = [
+      ...priorEvents,
+      {
+        type: 'shrine_claimed',
+        shrineId,
+        pos: claimedFloor.playerPos,
+      },
+    ];
+    const calmedHostility = Math.max(0, state.floorHostility - SHRINE_HOSTILITY_RELIEF);
     const healedParty = healPartyAtShrine(state.party, events);
+    events.push(...movedEncounterEvents);
     const available = collectAvailableShrineRelicIds(state.relics, content);
     if (available.length > 0) {
       const sampled = sampleShrineOfferRelicIds(available, state.rngState);
@@ -3234,21 +3344,31 @@ function claimShrine(
       };
     }
 
-    const shrineState: RunState = {
+    return {
       ...omitPendingShrineOffer(state),
+      tick: nextTick,
+      rngState: state.rngState,
       floorHostility: calmedHostility,
+      dungeon: claimedFloor,
       party: healedParty,
+      stats: {
+        ...state.stats,
+        stepsTaken: nextStepsTaken,
+      },
+      lastEvents: events,
     };
-    return advanceEncountersAndMaybeEngage(
-      shrineState,
-      claimedFloor,
-      state.rngState,
-      nextTick,
-      nextStepsTaken,
-      events,
-      content,
-    );
   }
+
+  const claimedFloor = markShrineClaimed(floor, shrineId);
+  const events: SimEvent[] = [
+    ...priorEvents,
+    {
+      type: 'shrine_claimed',
+      shrineId,
+      pos: claimedFloor.playerPos,
+    },
+  ];
+  const calmedHostility = Math.max(0, state.floorHostility - SHRINE_HOSTILITY_RELIEF);
 
   const blessing = applyShrineBlessing(
     state.party,
@@ -5130,10 +5250,40 @@ function enterBattle(
 
   if (!enemies.some((e) => e.hp > 0)) {
     let resolvedDungeon = markEncounterResolved(dungeon, encounter.id);
+    const recEvIdx = events.length;
     let recoveredParty = applyPostBattleRecovery(nextParty, events);
     let nextRelics = state.relics;
     let nextFloorHostility = state.floorHostility;
-    if (eliteTrialContext !== undefined) {
+    let nextRngState = cursor.getState();
+    if (bossState !== undefined) {
+      const defeatedBossState =
+        bossState.phase < bossState.maxPhases
+          ? { ...bossState, phase: bossState.maxPhases }
+          : bossState;
+      const bossWin = resolveBossVictoryRewards({
+        bossState: defeatedBossState,
+        party: recoveredParty,
+        relics: nextRelics,
+        rngState: nextRngState,
+        floor: state.floor,
+        maxFloors: state.maxFloors,
+        floorHostility: nextFloorHostility,
+        bossPacted: bossState.bossPacted === true,
+        standardHealAmount: sumHealEventsSince(events, recEvIdx),
+        events,
+        content,
+        dungeon: resolvedDungeon,
+        floorThemeMode: state.floorThemeMode === true,
+        floorTheme: state.floorTheme,
+        battleRewardMode: state.battleRewardMode === true,
+        altarMode: state.altarMode === true,
+      });
+      recoveredParty = bossWin.party;
+      nextRelics = bossWin.relics;
+      nextRngState = bossWin.rngState;
+      nextFloorHostility = bossWin.floorHostility;
+      resolvedDungeon = bossWin.dungeon;
+    } else if (eliteTrialContext !== undefined) {
       const trialWin = resolveEliteTrialVictoryRewards({
         battle: {
           eliteTrialId: eliteTrialContext.trial.id,
@@ -5162,7 +5312,7 @@ function enterBattle(
     const wonState: RunState = {
       ...stripExplorePendingAndFalseFlags(state),
       tick: nextTick,
-      rngState: cursor.getState(),
+      rngState: nextRngState,
       phase: 'explore',
       floorHostility: nextFloorHostility,
       dungeon: resolvedDungeon,
@@ -5326,6 +5476,44 @@ function advanceEncountersAndMaybeEngage(
     },
     lastEvents: events,
   };
+}
+
+function advanceEncountersOrOpenPending(
+  state: RunState,
+  dungeon: DungeonFloor,
+  rngState: RngState,
+  nextTick: number,
+  nextStepsTaken: number,
+  baseEvents: readonly SimEvent[],
+  content: ContentPack | undefined,
+  buildPendingState: (floor: DungeonFloor, events: readonly SimEvent[]) => RunState,
+): RunState {
+  const encounterStep = advanceEncounters(dungeon);
+  const events: SimEvent[] = [
+    ...baseEvents,
+    ...mapEncounterMoves(encounterStep.movedEncounters),
+  ];
+
+  if (encounterStep.triggeredEncounterId !== undefined) {
+    const triggered = encounterStep.floor.encounters.find(
+      (e) => e != null && e.id === encounterStep.triggeredEncounterId,
+    );
+    if (triggered !== undefined) {
+      return enterBattle(
+        state,
+        encounterStep.floor,
+        rngState,
+        nextTick,
+        nextStepsTaken,
+        triggered,
+        'enemy',
+        events,
+        content,
+      );
+    }
+  }
+
+  return buildPendingState(encounterStep.floor, events);
 }
 
 function withIgnored(state: RunState, nextTick: number, input: Input, reason: string): RunState {
@@ -5763,6 +5951,7 @@ function stepInternal(state: RunState, input: Input, content?: ContentPack): Run
         state.sanctuaryMode === true &&
         moveResult.sanctuaryId !== undefined
       ) {
+        const sanctuaryId = moveResult.sanctuaryId;
         const movedEvent: SimEvent = {
           type: 'moved',
           dir: input.dir,
@@ -5771,25 +5960,33 @@ function stepInternal(state: RunState, input: Input, content?: ContentPack): Run
           floor: state.floor,
         };
         const themeStep = advanceFloorThemeStep(state, moveResult.floor);
-        return {
-          ...omitPendingSanctuaryId(themeStep.state),
-          tick: nextTick,
-          dungeon: themeStep.dungeon,
-          pendingSanctuaryId: moveResult.sanctuaryId,
-          stats: {
-            ...themeStep.state.stats,
-            stepsTaken: state.stats.stepsTaken + 1,
-          },
-          lastEvents: [
-            movedEvent,
-            ...themeStep.events,
-            {
-              type: 'sanctuary_entered',
-              sanctuaryId: moveResult.sanctuaryId,
-              pos: themeStep.dungeon.playerPos,
+        return advanceEncountersOrOpenPending(
+          themeStep.state,
+          themeStep.dungeon,
+          themeStep.state.rngState,
+          nextTick,
+          state.stats.stepsTaken + 1,
+          [movedEvent, ...themeStep.events],
+          content,
+          (floor, events) => ({
+            ...omitPendingSanctuaryId(themeStep.state),
+            tick: nextTick,
+            dungeon: floor,
+            pendingSanctuaryId: sanctuaryId,
+            stats: {
+              ...themeStep.state.stats,
+              stepsTaken: state.stats.stepsTaken + 1,
             },
-          ],
-        };
+            lastEvents: [
+              ...events,
+              {
+                type: 'sanctuary_entered',
+                sanctuaryId,
+                pos: floor.playerPos,
+              },
+            ],
+          }),
+        );
       }
 
       if (
@@ -5809,26 +6006,34 @@ function stepInternal(state: RunState, input: Input, content?: ContentPack): Run
             floor: state.floor,
           };
           const themeStep = advanceFloorThemeStep(state, moveResult.floor);
-          return {
-            ...omitPendingVaultId(themeStep.state),
-            tick: nextTick,
-            dungeon: themeStep.dungeon,
-            pendingVaultId: matchedVault.id,
-            stats: {
-              ...themeStep.state.stats,
-              stepsTaken: state.stats.stepsTaken + 1,
-            },
-            lastEvents: [
-              movedEvent,
-              ...themeStep.events,
-              {
-                type: 'vault_entered',
-                vaultId: matchedVault.id,
-                pos: themeStep.dungeon.playerPos,
-                alertRadius: matchedVault.alertRadius,
+          return advanceEncountersOrOpenPending(
+            themeStep.state,
+            themeStep.dungeon,
+            themeStep.state.rngState,
+            nextTick,
+            state.stats.stepsTaken + 1,
+            [movedEvent, ...themeStep.events],
+            content,
+            (floor, events) => ({
+              ...omitPendingVaultId(themeStep.state),
+              tick: nextTick,
+              dungeon: floor,
+              pendingVaultId: matchedVault.id,
+              stats: {
+                ...themeStep.state.stats,
+                stepsTaken: state.stats.stepsTaken + 1,
               },
-            ],
-          };
+              lastEvents: [
+                ...events,
+                {
+                  type: 'vault_entered',
+                  vaultId: matchedVault.id,
+                  pos: floor.playerPos,
+                  alertRadius: matchedVault.alertRadius,
+                },
+              ],
+            }),
+          );
         }
       }
 
@@ -5849,27 +6054,35 @@ function stepInternal(state: RunState, input: Input, content?: ContentPack): Run
             floor: state.floor,
           };
           const themeStep = advanceFloorThemeStep(state, moveResult.floor);
-          return {
-            ...omitPendingAltarId(themeStep.state),
-            tick: nextTick,
-            dungeon: themeStep.dungeon,
-            pendingAltarId: matchedAltar.id,
-            stats: {
-              ...themeStep.state.stats,
-              stepsTaken: state.stats.stepsTaken + 1,
-            },
-            lastEvents: [
-              movedEvent,
-              ...themeStep.events,
-              {
-                type: 'altar_entered',
-                altarId: matchedAltar.id,
-                kind: matchedAltar.kind,
-                pos: themeStep.dungeon.playerPos,
-                hpCostPct: matchedAltar.hpCostPct,
+          return advanceEncountersOrOpenPending(
+            themeStep.state,
+            themeStep.dungeon,
+            themeStep.state.rngState,
+            nextTick,
+            state.stats.stepsTaken + 1,
+            [movedEvent, ...themeStep.events],
+            content,
+            (floor, events) => ({
+              ...omitPendingAltarId(themeStep.state),
+              tick: nextTick,
+              dungeon: floor,
+              pendingAltarId: matchedAltar.id,
+              stats: {
+                ...themeStep.state.stats,
+                stepsTaken: state.stats.stepsTaken + 1,
               },
-            ],
-          };
+              lastEvents: [
+                ...events,
+                {
+                  type: 'altar_entered',
+                  altarId: matchedAltar.id,
+                  kind: matchedAltar.kind,
+                  pos: floor.playerPos,
+                  hpCostPct: matchedAltar.hpCostPct,
+                },
+              ],
+            }),
+          );
         }
       }
 
@@ -5890,27 +6103,35 @@ function stepInternal(state: RunState, input: Input, content?: ContentPack): Run
             floor: state.floor,
           };
           const themeStep = advanceFloorThemeStep(state, moveResult.floor);
-          return {
-            ...omitPendingEliteTrialId(themeStep.state),
-            tick: nextTick,
-            dungeon: themeStep.dungeon,
-            pendingEliteTrialId: matchedTrial.id,
-            stats: {
-              ...themeStep.state.stats,
-              stepsTaken: state.stats.stepsTaken + 1,
-            },
-            lastEvents: [
-              movedEvent,
-              ...themeStep.events,
-              {
-                type: 'elite_trial_entered',
-                eliteTrialId: matchedTrial.id,
-                kind: matchedTrial.kind,
-                rewardKind: matchedTrial.rewardKind,
-                pos: themeStep.dungeon.playerPos,
+          return advanceEncountersOrOpenPending(
+            themeStep.state,
+            themeStep.dungeon,
+            themeStep.state.rngState,
+            nextTick,
+            state.stats.stepsTaken + 1,
+            [movedEvent, ...themeStep.events],
+            content,
+            (floor, events) => ({
+              ...omitPendingEliteTrialId(themeStep.state),
+              tick: nextTick,
+              dungeon: floor,
+              pendingEliteTrialId: matchedTrial.id,
+              stats: {
+                ...themeStep.state.stats,
+                stepsTaken: state.stats.stepsTaken + 1,
               },
-            ],
-          };
+              lastEvents: [
+                ...events,
+                {
+                  type: 'elite_trial_entered',
+                  eliteTrialId: matchedTrial.id,
+                  kind: matchedTrial.kind,
+                  rewardKind: matchedTrial.rewardKind,
+                  pos: floor.playerPos,
+                },
+              ],
+            }),
+          );
         }
       }
 

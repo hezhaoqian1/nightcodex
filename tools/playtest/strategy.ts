@@ -319,21 +319,23 @@ function rarityRank(rarity: Rarity | undefined): number {
 }
 
 /**
- * Mirrors `src/scenes/sceneHelpers.ts:resolveRecommendedPactReplaceSlot`,
+ * Mirrors `src/scenes/ExploreScene.ts:resolveDuplicateAwarePactReplaceSlot` +
+ * `src/scenes/sceneHelpers.ts:resolveRecommendedPactReplaceSlot`,
  * returning `-1` (Codex-only `[0]` bind) when a full 3-member squad is alive,
  * healthy (`hp / maxHp >= 0.45`), and strictly higher rarity than `targetSpeciesId`.
+ * Otherwise prefers replacing a non-living-active duplicate-species bench slot
+ * (ranked: fainted > lower exact BigInt HP ratio > lower rarity > higher slotIndex)
+ * before falling back to first fainted / weakest rarity + HP ratio.
  */
 export function resolveRecommendedPactReplaceSlot(
   members: readonly CreatureInstance[],
   activeIndex: number,
   targetSpeciesId?: string,
 ): number {
-  const firstFainted = members.findIndex((m) => m.hp <= 0);
-  if (firstFainted !== -1) {
-    return firstFainted;
-  }
-  if (targetSpeciesId !== undefined && members.length >= 3) {
-    const targetRarity = SPECIES_RARITY_BY_ID.get(targetSpeciesId);
+  const normalizedTarget = typeof targetSpeciesId === 'string' ? targetSpeciesId.trim() : '';
+
+  if (normalizedTarget.length > 0 && members.length >= 3) {
+    const targetRarity = SPECIES_RARITY_BY_ID.get(normalizedTarget);
     if (targetRarity !== undefined) {
       const targetRank = rarityRank(targetRarity);
       const allHealthyHigherRarity = members.every((m) => {
@@ -348,6 +350,66 @@ export function resolveRecommendedPactReplaceSlot(
         return -1;
       }
     }
+  }
+
+  // Mirror `ExploreScene.ts:resolveDuplicateAwarePactReplaceSlot` (`8d3ab77`/`bd037fe`):
+  // prefer replacing a non-living-active duplicate-species slot before generic fainted/weakest fallback.
+  if (normalizedTarget.length > 0) {
+    let bestDupIdx = -1;
+    let bestDupFainted = false;
+    let bestDupHp = 0;
+    let bestDupMaxHp = 1;
+    let bestDupRarityRank = Number.MAX_SAFE_INTEGER;
+
+    for (let idx = 0; idx < members.length; idx += 1) {
+      const member = members[idx];
+      if (member === undefined) continue;
+      if (idx === activeIndex && member.hp > 0) continue;
+      if (member.speciesId !== normalizedTarget) continue;
+
+      const safeMaxHp = Number.isFinite(member.maxHp) ? Math.max(1, Math.floor(member.maxHp)) : 1;
+      const isFainted = !(member.hp > 0);
+      const safeHp = Number.isFinite(member.hp)
+        ? Math.max(0, Math.floor(member.hp))
+        : member.hp === Number.POSITIVE_INFINITY
+          ? safeMaxHp
+          : 0;
+      const rank = rarityRank(SPECIES_RARITY_BY_ID.get(member.speciesId));
+
+      let isBetter = false;
+      if (bestDupIdx === -1) {
+        isBetter = true;
+      } else if (isFainted !== bestDupFainted) {
+        isBetter = isFainted;
+      } else {
+        const curRatioCross = BigInt(safeHp) * BigInt(bestDupMaxHp);
+        const bestRatioCross = BigInt(bestDupHp) * BigInt(safeMaxHp);
+        if (curRatioCross !== bestRatioCross) {
+          isBetter = curRatioCross < bestRatioCross;
+        } else if (rank !== bestDupRarityRank) {
+          isBetter = rank < bestDupRarityRank;
+        } else {
+          isBetter = idx > bestDupIdx;
+        }
+      }
+
+      if (isBetter) {
+        bestDupIdx = idx;
+        bestDupFainted = isFainted;
+        bestDupHp = safeHp;
+        bestDupMaxHp = safeMaxHp;
+        bestDupRarityRank = rank;
+      }
+    }
+
+    if (bestDupIdx !== -1) {
+      return bestDupIdx;
+    }
+  }
+
+  const firstFainted = members.findIndex((m) => m.hp <= 0);
+  if (firstFainted !== -1) {
+    return firstFainted;
   }
   let weakestIdx = -1;
   let weakestRank = Number.MAX_SAFE_INTEGER;
@@ -1664,7 +1726,7 @@ export function decideBattleAction(state: RunState, mirror: BattleUiMirror): Bot
         };
       }
       return {
-        keys: [...prefixKeys, 'KeyP', 'Enter'],
+        keys: [...prefixKeys, 'KeyP', `Digit${replaceSlotIndex + 1}`],
         expectsPactReplaceModal: true,
         simInput: {
           type: 'attempt_pact',

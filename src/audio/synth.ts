@@ -624,7 +624,7 @@ function anchorAndCancelParam(param: AudioParam, now: number, fallback: number):
 }
 
 function getElementFilterMultiplier(element: ElementId | undefined): number {
-  if (element === undefined) {
+  if (!isValidElementId(element)) {
     return 1.0;
   }
   return ELEMENT_FILTER_BIAS[element];

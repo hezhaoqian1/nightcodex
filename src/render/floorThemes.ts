@@ -50,7 +50,7 @@ export interface FloorThemePalette {
   readonly wallShadowInk: string;
   /** Subtle interior bevels, mortar lips, and recessed relief highlights. */
   readonly wallTrimSubtle: string;
-  /** Crisp upper/overhang coping highlights (WCAG 1.4.11 >= 3.0:1 on dark grounds). */
+  /** Crisp upper/overhang coping highlights (WCAG 1.4.11 >= 3.0:1 against wallCap on 2F-5F and dark grounds on all 5 floors; Floor 1 locked to PALETTE.borderStrong). */
   readonly wallTrimStrong: string;
   /** High-contrast moonlit border rim where walls meet walkable corridors. */
   readonly wallRimColor: string;
@@ -142,13 +142,13 @@ export const FLOOR_THEMES: Readonly<Record<FloorNumber, FloorThemeSpec>> = Objec
     englishTitle: 'Broken Stele Cloister',
     motif: 'stele_slab',
     palette: Object.freeze({
-      abyssBg: '#08090B',
+      abyssBg: '#060709',
       abyssGlint: '#2A2C30',
-      floorBase: '#141414',
-      floorWash: '#1E2023',
-      wallFace: '#202225',
-      wallCap: '#383A3E',
-      wallShadowInk: '#101113',
+      floorBase: '#111112',
+      floorWash: '#1B1D20',
+      wallFace: '#212427',
+      wallCap: '#393B3F',
+      wallShadowInk: '#0B0C0E',
       wallTrimSubtle: '#4A4F56',
       wallTrimStrong: '#7E8791',
       wallRimColor: '#BCC3CA',
@@ -168,13 +168,13 @@ export const FLOOR_THEMES: Readonly<Record<FloorNumber, FloorThemeSpec>> = Objec
     englishTitle: "Warden's Seal Court",
     motif: 'seal_grid',
     palette: Object.freeze({
-      abyssBg: '#120C08',
+      abyssBg: '#0E0906',
       abyssGlint: '#37291E',
-      floorBase: '#1F150E',
-      floorWash: '#291E15',
-      wallFace: '#2B2017',
+      floorBase: '#180F08',
+      floorWash: '#251911',
+      wallFace: '#2D2117',
       wallCap: '#48372A',
-      wallShadowInk: '#16100B',
+      wallShadowInk: '#120C08',
       wallTrimSubtle: '#5B4635',
       wallTrimStrong: '#A89072',
       wallRimColor: '#C8B59B',
@@ -194,15 +194,15 @@ export const FLOOR_THEMES: Readonly<Record<FloorNumber, FloorThemeSpec>> = Objec
     englishTitle: 'Corroding Abyss Aqueduct',
     motif: 'aqueduct_grate',
     palette: Object.freeze({
-      abyssBg: '#071212',
+      abyssBg: '#040E0D',
       abyssGlint: '#17302E',
-      floorBase: '#0C1B1A',
-      floorWash: '#112523',
+      floorBase: '#041413',
+      floorWash: '#0F2220',
       wallFace: '#122725',
       wallCap: '#21403C',
-      wallShadowInk: '#091716',
+      wallShadowInk: '#051110',
       wallTrimSubtle: '#2A4F4A',
-      wallTrimStrong: '#528F82',
+      wallTrimStrong: '#589688',
       wallRimColor: '#86BFA8',
       accentDark: '#1F4B43',
       accentMid: PALETTE.jadeMid,
@@ -220,16 +220,16 @@ export const FLOOR_THEMES: Readonly<Record<FloorNumber, FloorThemeSpec>> = Objec
     englishTitle: 'Resonant Bell Gallery',
     motif: 'bell_arc',
     palette: Object.freeze({
-      abyssBg: '#0E0A16',
+      abyssBg: '#0B0812',
       abyssGlint: '#332546',
-      floorBase: '#181222',
-      floorWash: '#241B32',
-      wallFace: '#251C34',
-      wallCap: '#423257',
-      wallShadowInk: '#120D1B',
+      floorBase: '#130D1F',
+      floorWash: '#20172D',
+      wallFace: '#281E38',
+      wallCap: '#433358',
+      wallShadowInk: '#0E0A16',
       wallTrimSubtle: '#4E3B63',
-      wallTrimStrong: '#8E73AB',
-      wallRimColor: '#B8A6CC',
+      wallTrimStrong: '#9C80BB',
+      wallRimColor: '#C2B0D6',
       accentDark: '#4B2F4A',
       accentMid: '#7A5B8F',
       accentBright: PALETTE.clanEcho,
@@ -241,11 +241,21 @@ export const FLOOR_THEMES: Readonly<Record<FloorNumber, FloorThemeSpec>> = Objec
   }),
 });
 
+const THEMED_MINIMAP_WALL_COLORS: Readonly<
+  Record<Exclude<FloorNumber, 1>, { readonly wallVisible: string; readonly wallExplored: string }>
+> = Object.freeze({
+  2: Object.freeze({ wallVisible: '#46494F', wallExplored: '#33363B' }),
+  3: Object.freeze({ wallVisible: '#574333', wallExplored: '#413124' }),
+  4: Object.freeze({ wallVisible: '#294F4A', wallExplored: '#1D3B37' }),
+  5: Object.freeze({ wallVisible: '#523E6B', wallExplored: '#3C2C50' }),
+});
+
 function buildMinimapPalette(floor: FloorNumber, p: FloorThemePalette): FloorMinimapPalette {
+  const wallOverride = floor === 1 ? undefined : THEMED_MINIMAP_WALL_COLORS[floor];
   return Object.freeze({
     bg: p.abyssBg,
-    wallVisible: p.wallCap,
-    wallExplored: p.abyssGlint,
+    wallVisible: wallOverride !== undefined ? wallOverride.wallVisible : p.wallCap,
+    wallExplored: wallOverride !== undefined ? wallOverride.wallExplored : p.abyssGlint,
     floorVisible: p.floorWash,
     floorExplored: p.floorBase,
     wallRim: p.wallRimColor,
