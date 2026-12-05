@@ -13,9 +13,11 @@
  */
 
 import fs from 'node:fs';
+import { stripTypeScriptTypes } from 'node:module';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { CONTENT_PACK } from '../../src/data/content-pack';
+import { resolveEffectiveMotionMode } from '../../src/scenes/sceneHelpers';
 import {
   DEFAULT_BROWSER_RUN_MODE_FLAGS,
   resolveBrowserRunModeFlags,
@@ -39,6 +41,7 @@ import {
   captureTaggedScreenshot,
   isR48PactSetupHint,
   resolveBattleSameActionCadenceWaitMs,
+  resolveLowHzStartupExtraCadenceFrames,
   serializeBattleTurnActionSignature,
   serializeDomCheckpoint,
 } from '../../tools/playtest/playthrough';
@@ -3157,6 +3160,11 @@ describe('Round 10 + Audit R9 Regression Guards (11-Mode Default, Probe Integrit
       serializeBattleTurnActionSignature({ simInput: { type: 'move', dir: 'up' }, keys: ['KeyW'] }),
     ).toBeNull();
 
+    // Audit 2ebedb7e [P0]: Verify ExploreScene effective motion mode parity — `os-reduced` keeps
+    // `reducedMotion === false` (`full` -> 180ms cadence), ONLY `ui-reduced` uses 80ms cadence!
+    expect(resolveEffectiveMotionMode(null, true)).toBe('full');
+    expect(resolveEffectiveMotionMode('reduced', false)).toBe('reduced');
+
     // Consecutive identical turn-advancing actions (same actionSig OR same physical key across auto-promote) wait remaining cadence margin.
     expect(
       resolveBattleSameActionCadenceWaitMs({
@@ -3174,9 +3182,19 @@ describe('Round 10 + Audit R9 Regression Guards (11-Mode Default, Probe Integrit
         elapsedSinceLastDispatchMs: 30,
       }),
     ).toBe(BATTLE_SAME_ACTION_MIN_GAP_NORMAL_MS - 30);
+    // `os-reduced` MUST wait the full NORMAL cadence (`230ms`), NOT `130ms`!
     expect(
       resolveBattleSameActionCadenceWaitMs({
         preset: 'os-reduced',
+        prevAction: pactModal,
+        nextAction: pactCodex,
+        elapsedSinceLastDispatchMs: 30,
+      }),
+    ).toBe(BATTLE_SAME_ACTION_MIN_GAP_NORMAL_MS - 30);
+    // ONLY `ui-reduced` uses the reduced cadence (`130ms`).
+    expect(
+      resolveBattleSameActionCadenceWaitMs({
+        preset: 'ui-reduced',
         prevAction: pactModal,
         nextAction: pactCodex,
         elapsedSinceLastDispatchMs: 30,
@@ -3251,14 +3269,53 @@ describe('Round 10 + Audit R9 Regression Guards (11-Mode Default, Probe Integrit
     normalTracker.reset();
     expect(normalTracker.computePreDispatchWaitMs(skill0J, 200)).toBe(0);
 
-    // Same A -> B (deferred 80ms) -> B guard for reduced preset (130ms > 80ms + 42.3ms 24Hz frame).
-    const reducedTracker = new BattleSameActionCadenceTracker('os-reduced');
-    reducedTracker.recordCommitted(switch2, 10);
-    expect(reducedTracker.computePreDispatchWaitMs(pactCodex, 15)).toBe(0);
-    reducedTracker.recordCommitted(pactCodex, 100);
-    expect(reducedTracker.computePreDispatchWaitMs(pactModal, 105)).toBe(
+    // Same A -> B (deferred 180ms/80ms) -> B guard for `os-reduced` (full 230ms) & `ui-reduced` (130ms).
+    const osReducedTracker = new BattleSameActionCadenceTracker('os-reduced');
+    osReducedTracker.recordCommitted(switch2, 10);
+    expect(osReducedTracker.computePreDispatchWaitMs(pactCodex, 15)).toBe(0);
+    osReducedTracker.recordCommitted(pactCodex, 195);
+    expect(osReducedTracker.computePreDispatchWaitMs(pactModal, 200)).toBe(
+      BATTLE_SAME_ACTION_MIN_GAP_NORMAL_MS - 5,
+    );
+
+    const uiReducedTracker = new BattleSameActionCadenceTracker('ui-reduced');
+    uiReducedTracker.recordCommitted(switch2, 10);
+    expect(uiReducedTracker.computePreDispatchWaitMs(pactCodex, 15)).toBe(0);
+    uiReducedTracker.recordCommitted(pactCodex, 100);
+    expect(uiReducedTracker.computePreDispatchWaitMs(pactModal, 105)).toBe(
       BATTLE_SAME_ACTION_MIN_GAP_REDUCED_MS - 5,
     );
+
+    // Audit 2ebedb7e [P2] #4: Low-Hz (24Hz `--gpu`) Phaser 120-frame startup frame-floor guard
+    // adds 0 frames at 60Hz and covers 12 frames (full/os-reduced) or 6 frames (ui-reduced) at 24Hz.
+    expect(
+      resolveLowHzStartupExtraCadenceFrames({
+        preset: 'normal',
+        measuredRafMs: 16.7,
+        totalElapsedSinceCommitMs: 250,
+      }),
+    ).toBe(0);
+    expect(
+      resolveLowHzStartupExtraCadenceFrames({
+        preset: 'normal',
+        measuredRafMs: 42.3,
+        totalElapsedSinceCommitMs: 254,
+      }),
+    ).toBe(6); // floor(254/42.3) = 6 elapsed -> 12 - 6 = 6 extra frames
+    expect(
+      resolveLowHzStartupExtraCadenceFrames({
+        preset: 'os-reduced',
+        measuredRafMs: 42.3,
+        totalElapsedSinceCommitMs: 254,
+      }),
+    ).toBe(6);
+    expect(
+      resolveLowHzStartupExtraCadenceFrames({
+        preset: 'ui-reduced',
+        measuredRafMs: 42.3,
+        totalElapsedSinceCommitMs: 170,
+      }),
+    ).toBe(2); // floor(170/42.3) = 4 elapsed -> 6 - 4 = 2 extra frames
 
     // Structural anchor invariant: playRunOnPage MUST call battleCadence.recordCommitted strictly
     // AFTER `const stepSync = await waitForDomSync(` and NEVER before it.
@@ -3272,7 +3329,99 @@ describe('Round 10 + Audit R9 Regression Guards (11-Mode Default, Probe Integrit
     expect(stepSyncIdx).toBeGreaterThan(0);
     expect(recordIdx).toBeGreaterThan(stepSyncIdx);
     expect(lastRecordIdx).toBe(recordIdx);
-    // Node v26 strip-only TS loader rejects constructor parameter properties across tools/playtest/*.ts.
-    expect(ptSrc).not.toMatch(/constructor\s*\([^)]*\b(?:public|private|protected|readonly)\s+[A-Za-z_]/);
+
+    // Audit 2ebedb7e [P1] #2: Run Node v26's native `stripTypeScriptTypes` across ALL `tools/playtest/*.ts`
+    // files (7/7) — exact runtime parity, 0 FP on readonly type annotations, 0 FN on parameter properties / enums.
+    expect(() =>
+      stripTypeScriptTypes(
+        'class Good { constructor(opts: { readonly port: number }, items: readonly string[]) {} }',
+      ),
+    ).not.toThrow();
+    expect(() =>
+      stripTypeScriptTypes('class Bad { constructor(cb: () => void, private x: number) {} }'),
+    ).toThrow(/ERR_UNSUPPORTED_TYPESCRIPT_SYNTAX|parameter property/i);
+
+    const playtestDir = path.resolve(process.cwd(), 'tools/playtest');
+    const playtestFiles = fs
+      .readdirSync(playtestDir)
+      .filter((f) => f.endsWith('.ts'))
+      .sort();
+    expect(playtestFiles.length).toBeGreaterThanOrEqual(7);
+    for (const file of playtestFiles) {
+      const src = fs.readFileSync(path.join(playtestDir, file), 'utf8');
+      expect(() => stripTypeScriptTypes(src), `${file} must be Node strip-only compatible`).not.toThrow();
+    }
+  });
+
+  it('Audit 2ebedb7e [P2] #5: after [W8e-1] chaser-interception battle leaves player standing on unresolved Sanctuary or Vault, decideExploreAction recovers via interact (Enter) with zero action_ignored', () => {
+    const f1Run = createShadowRun(42, 5, { browserModes: DEFAULT_BROWSER_RUN_MODE_FLAGS });
+    // Descend to Floor 2 via real sim `step()` to get a genuine generated Sanctuary node.
+    const f2Run = step(
+      {
+        ...f1Run,
+        dungeon: { ...f1Run.dungeon, playerPos: { ...f1Run.dungeon.stairsPos }, stairsUnlocked: true },
+      },
+      { type: 'descend' },
+      CONTENT_PACK,
+    );
+    const sanctuary = (f2Run.dungeon.sanctuaries ?? [])[0];
+    const vault = (f1Run.dungeon.vaults ?? [])[0];
+    expect(sanctuary).toBeDefined();
+    expect(vault).toBeDefined();
+
+    // (a) Post-[W8e-1] standing on unresolved Floor-2 Sanctuary with injured party -> interact opens Sanctuary modal.
+    const injuredMembers = f2Run.party.members.map((m) => ({
+      ...m,
+      hp: Math.max(1, Math.floor(m.maxHp * 0.5)),
+    }));
+    const standingOnUnresolvedSanctuary: RunState = {
+      ...f2Run,
+      phase: 'explore',
+      sanctuaryMode: true,
+      party: { ...f2Run.party, members: injuredMembers },
+      dungeon: {
+        ...f2Run.dungeon,
+        playerPos: { ...sanctuary!.pos },
+        sanctuaries: f2Run.dungeon.sanctuaries!.map((s, idx) =>
+          idx === 0 ? { ...s, used: false } : s,
+        ),
+      },
+    };
+    const sancPlan = decideExploreAction(standingOnUnresolvedSanctuary, {
+      stepsOnFloor: 10,
+      battlesOnFloor: 2,
+      avoidEncounters: true,
+    });
+    expect(sancPlan.simInput).toEqual({ type: 'interact' });
+    expect(sancPlan.keys).toEqual(['Enter']);
+    const afterSanc = step(standingOnUnresolvedSanctuary, sancPlan.simInput, CONTENT_PACK);
+    expect(afterSanc.lastEvents.some((ev) => ev.type === 'action_ignored')).toBe(false);
+    expect(afterSanc.pendingSanctuaryId).toBe(sanctuary!.id);
+
+    // (b) Post-[W8e-1] standing on unopened Floor-1 Vault with healthy party -> interact opens Vault modal.
+    const standingOnUnopenedVault: RunState = {
+      ...f1Run,
+      phase: 'explore',
+      vaultMode: true,
+      dungeon: {
+        ...f1Run.dungeon,
+        playerPos: { ...vault!.pos },
+        vaults: f1Run.dungeon.vaults!.map((v, idx) =>
+          idx === 0 ? { ...v, opened: false } : v,
+        ),
+        shrines: f1Run.dungeon.shrines.map((sh) => ({ ...sh, claimed: true })),
+        encounters: f1Run.dungeon.encounters.map((enc) => ({ ...enc, resolved: true })),
+      },
+    };
+    const vaultPlan = decideExploreAction(standingOnUnopenedVault, {
+      stepsOnFloor: 10,
+      battlesOnFloor: 2,
+      avoidEncounters: true,
+    });
+    expect(vaultPlan.simInput).toEqual({ type: 'interact' });
+    expect(vaultPlan.keys).toEqual(['Enter']);
+    const afterVault = step(standingOnUnopenedVault, vaultPlan.simInput, CONTENT_PACK);
+    expect(afterVault.lastEvents.some((ev) => ev.type === 'action_ignored')).toBe(false);
+    expect(afterVault.pendingVaultId).toBe(vault!.id);
   });
 });
