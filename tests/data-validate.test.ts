@@ -3390,4 +3390,35 @@ describe('CodexDataset static validation', () => {
       'Uncommon relic_hanging_chime vulnerable bonus must stay strictly below Rare relic_splinter_halberd',
     ).toBeLessThan(splinterHalberd.benefit.value);
   });
+
+  // =========================================================================
+  // [R40 #10][R41 #10][Run-1 Unlock 4]: Accurate weakness 5-stack cap & ember copy + Run-1 4th-clan unlock
+  // =========================================================================
+  it('[R40 #10][R41 #10][Run-1 Unlock 4] enforces Run-1 4-bound 4th-clan unlock, exact 5-stack weakness cap disclosure, and zero fictional ember shield cap', () => {
+    const steleRule = SANCTUARY_UNLOCK_RULES.find((r) => r.id === 'starter_seal_stele')!;
+    const lanternRule = SANCTUARY_UNLOCK_RULES.find((r) => r.id === 'relic_start_night_lantern')!;
+    expect(steleRule.condition).toEqual({ kind: 'codex_bound_count', count: 4 });
+    expect(steleRule.conditionLabel).toContain('4 种');
+    expect(lanternRule.condition).toEqual({ kind: 'codex_bound_count', count: 6 });
+    expect(lanternRule.conditionLabel).toContain('6 种');
+
+    const badCopy = CODEX_DATASET.relics
+      .filter((r) => r.benefitText.includes('4~5 层封顶') || r.benefitText.includes('炼盾上限'))
+      .map((r) => `${r.id}: ${r.benefitText}`);
+    expect(badCopy, 'Relics must cite exact 5-stack weakness cap and never invent an ember shield-detonate cap').toEqual([]);
+
+    const missingWeakCapCopy = CODEX_DATASET.relics
+      .filter(
+        (r) =>
+          r.benefit.type === 'clan_status_bonus' &&
+          r.benefit.statusId === 'weakness' &&
+          r.benefit.value >= 3 &&
+          !r.benefitText.includes('5 层'),
+      )
+      .map((r) => `${r.id}: ${r.benefitText}`);
+    expect(
+      missingWeakCapCopy,
+      'Every clan_status_bonus weakness relic with value >= 3 must disclose the 5-stack cap in benefitText',
+    ).toEqual([]);
+  });
 });

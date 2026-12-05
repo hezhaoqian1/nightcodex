@@ -12,9 +12,10 @@
  * - 9 unlockable starting relics forming an exact 3×3 (combat / dungeon / bond × C / U / R) matrix
  *   along the monotonic Codex milestone ladder (6 / 10 / 16 / 20 / 24 / 30 / 36 / 42 / 48).
  * - 3 difficulty tiers: standard (default), ashen (codex 12), abyssal (first 5-floor clear).
- * - Total 36 rules (4 defaults + 32 earnable unlocks); first 20 rules preserved verbatim for 100%
- *   backwards compatibility with M3 campaign saves, extending seamlessly through half-codex (36/72),
- *   endgame Codex cap (48/72), and per-clan mastery ladder (3 / 6 / 9 / 12 of 18 per clan).
+ * - Total 36 rules (4 defaults + 32 earnable unlocks); first 20 rule IDs & ordering preserved for 100%
+ *   backwards compatibility with M3 campaign saves (with starter_seal_stele eased from 5 -> 4 for Run-1
+ *   4th-clan onboarding), extending seamlessly through half-codex (36/72), endgame Codex cap (48/72),
+ *   and per-clan mastery ladder (3 / 6 / 9 / 12 of 18 per clan).
  */
 
 import type { DifficultyDef, UnlockRuleDef } from '../sim/index';
@@ -99,15 +100,15 @@ export const SANCTUARY_UNLOCK_RULES: readonly UnlockRuleDef[] = [
   },
 
   // =========================================================================
-  // Early Progression (Runs ~2–10): 4th Clan Starter + First Relics + Clan Uncommons
+  // Early Progression (Runs ~1–10): 4th Clan Starter + First Relics + Clan Uncommons
   // =========================================================================
   {
     id: 'starter_seal_stele',
     order: 10,
     reward: { kind: 'starter_species', speciesId: 'seal_stele' },
-    condition: { kind: 'codex_bound_count', count: 5 },
+    condition: { kind: 'codex_bound_count', count: 4 },
     title: '碑印兽',
-    conditionLabel: '兽谱累计入谱 5 种夜兽',
+    conditionLabel: '兽谱累计入谱 4 种夜兽',
     detail: '刻印族·土·普通：开场 22 点厚盾与回合末续盾，补齐四族开局防线选择。',
   },
   {
