@@ -462,16 +462,33 @@ export function validateSettlementUnlockContracts(params: {
     );
   }
 
-  // Explicit flagship milestone guards (deduplicated against expectedCrossedRuleIds)
+  // Explicit flagship milestone guards (deduplicated against expectedCrossedRuleIds;
+  // thresholds follow CONTENT_PACK.unlockRules so future @mon-content adjustments stay synced).
+  const resolveCodexBoundTarget = (ruleId: string, fallback: number): number => {
+    const rule = CONTENT_PACK.unlockRules?.find((r) => r.id === ruleId);
+    return rule?.condition.kind === 'codex_bound_count' ? rule.condition.count : fallback;
+  };
+  const steleThreshold = resolveCodexBoundTarget('starter_seal_stele', 4);
+  const lanternThreshold = resolveCodexBoundTarget('relic_start_night_lantern', 6);
   const prevCodexCount = metaBefore?.codex.pactedSpeciesCount ?? 0;
   if (
-    prevCodexCount < 6 &&
-    metaAfter.codex.pactedSpeciesCount >= 6 &&
+    prevCodexCount < steleThreshold &&
+    metaAfter.codex.pactedSpeciesCount >= steleThreshold &&
+    !lastRunUnlockIds.includes('starter_seal_stele') &&
+    !reportedMissingRuleIds.has('starter_seal_stele')
+  ) {
+    errors.push(
+      `[${context}] codex crossed ${steleThreshold} (${prevCodexCount} -> ${metaAfter.codex.pactedSpeciesCount}) but "starter_seal_stele" is missing from meta.lastRunUnlocks=[${lastRunUnlockIds.join(',')}]`,
+    );
+  }
+  if (
+    prevCodexCount < lanternThreshold &&
+    metaAfter.codex.pactedSpeciesCount >= lanternThreshold &&
     !lastRunUnlockIds.includes('relic_start_night_lantern') &&
     !reportedMissingRuleIds.has('relic_start_night_lantern')
   ) {
     errors.push(
-      `[${context}] codex crossed 6 (${prevCodexCount} -> ${metaAfter.codex.pactedSpeciesCount}) but "relic_start_night_lantern" is missing from meta.lastRunUnlocks=[${lastRunUnlockIds.join(',')}]`,
+      `[${context}] codex crossed ${lanternThreshold} (${prevCodexCount} -> ${metaAfter.codex.pactedSpeciesCount}) but "relic_start_night_lantern" is missing from meta.lastRunUnlocks=[${lastRunUnlockIds.join(',')}]`,
     );
   }
   if (

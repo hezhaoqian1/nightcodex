@@ -1039,6 +1039,23 @@ export async function configureMotionPreset(
   };
 }
 
+/**
+ * Returns true ONLY for R48 pact-setup coaching hints on `.nc-pact-hint-strip`,
+ * excluding R61 (`037e2ee`) full-party `[Shift+P]` codex-only shortcut fallbacks.
+ */
+export function isR48PactSetupHint(
+  dom: Pick<DomSnapshot, 'pactHintVisible' | 'pactHintText'>,
+): boolean {
+  if (dom.pactHintVisible !== true) {
+    return false;
+  }
+  const text = (dom.pactHintText ?? '').trim();
+  if (text.length === 0) {
+    return false;
+  }
+  return !text.includes('满编直投') && !text.includes('[Shift+P]');
+}
+
 export async function waitForDomSync(
   page: CdpPage,
   shadow: RunState,
@@ -1534,7 +1551,7 @@ export async function playRunOnPage(options: PlayRunOnPageOptions): Promise<Play
       if (battleSync.dom.battleChasePillVisible) {
         battleChasePillLeaks += 1;
       }
-      if (battleSync.dom.pactHintVisible === true) {
+      if (isR48PactSetupHint(battleSync.dom)) {
         pactHintSeenCount += 1;
       }
       if ((battleSync.dom.relicSynergyActiveCount ?? 0) > maxRelicSynergiesActive) {
@@ -1672,7 +1689,7 @@ export async function playRunOnPage(options: PlayRunOnPageOptions): Promise<Play
         if (stepSync.dom.battleChasePillVisible) {
           battleChasePillLeaks += 1;
         }
-        if (stepSync.dom.pactHintVisible === true) {
+        if (isR48PactSetupHint(stepSync.dom)) {
           pactHintSeenCount += 1;
         }
       }
