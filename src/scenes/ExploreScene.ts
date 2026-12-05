@@ -33,6 +33,7 @@ import {
   type SkillVfxProfile,
 } from '../render/fxSkillCatalog';
 import {
+  ELEMENT_COLORS,
   PALETTE,
   registerAlphaTableHex,
   withAlpha,
@@ -1988,6 +1989,7 @@ interface BackFoeMiniFastCacheEntry {
   weakness: number;
   hostility: number | null;
   name: string;
+  element: ElementId;
   row: UnitView['row'];
   statuses: readonly StatusEffectView[] | undefined;
   bondStatusBadge: UnitView['bondStatusBadge'];
@@ -2669,6 +2671,9 @@ export class ExploreScene extends Phaser.Scene {
   private cachedSynergyHudInBattle = false;
   private lastSynergyHudLayoutSig = '';
   private suppressSyncEliteTrialForceDirty = false;
+  private cachedSynergyDomContainer: HTMLElement | null = null;
+  private cachedSynergyHudEl: Element | null = null;
+  private cachedRelicPanelEl: Element | null = null;
   private pactReplacedMemberName: string | null = null;
   private pactConditionBlockedBinding: BindingTelemetryView | null = null;
   private pactConditionBlockedTargetUid: string | null = null;
@@ -8157,10 +8162,8 @@ export class ExploreScene extends Phaser.Scene {
       this.hasActiveFoeTrail = false;
     }
 
-    if (nextState.phase !== 'explore') {
-      this.relicToast = null;
-      this.relicToastRemainingSec = 0;
-    } else if (
+    const hasRelicGrantEvent =
+      nextState.relics.length > prevState.relics.length &&
       nextState.lastEvents.some(
         (ev) =>
           ev != null &&
@@ -8176,9 +8179,8 @@ export class ExploreScene extends Phaser.Scene {
               typeof ev.relicId === 'string' &&
               ev.relicId.length > 0) ||
             (ev.type === 'boss_defeated' && ev.relicRewardGranted)),
-      ) &&
-      nextState.relics.length > prevState.relics.length
-    ) {
+      );
+    if (hasRelicGrantEvent) {
       const bossDefeatEv = nextState.lastEvents.find(
         (ev) =>
           ev != null &&
@@ -8187,6 +8189,16 @@ export class ExploreScene extends Phaser.Scene {
           typeof ev.relicId === 'string' &&
           ev.relicId.length > 0,
       );
+      const vaultRelicEv =
+        nextState.vaultMode === true
+          ? nextState.lastEvents.find(
+              (ev) =>
+                ev != null &&
+                ev.type === 'vault_resolved' &&
+                typeof ev.relicId === 'string' &&
+                ev.relicId.length > 0,
+            )
+          : undefined;
       const altarRelicEv =
         nextState.altarMode === true
           ? nextState.lastEvents.find(
@@ -8221,6 +8233,7 @@ export class ExploreScene extends Phaser.Scene {
           : undefined;
       const gainedId =
         (bossDefeatEv?.type === 'boss_defeated' ? bossDefeatEv.relicId : undefined) ??
+        (vaultRelicEv?.type === 'vault_resolved' ? vaultRelicEv.relicId : undefined) ??
         (altarRelicEv?.type === 'altar_resolved' ? altarRelicEv.relicId : undefined) ??
         (eliteTrialRelicEv?.type === 'elite_trial_resolved'
           ? eliteTrialRelicEv.relicId
@@ -8241,6 +8254,13 @@ export class ExploreScene extends Phaser.Scene {
         };
         this.relicToastRemainingSec = RELIC_TOAST_DURATION_SEC;
       }
+    } else if (
+      nextState.phase === 'gameover' ||
+      (prevState.phase === 'explore' && nextState.phase !== 'explore') ||
+      this.relicToastRemainingSec <= 0
+    ) {
+      this.relicToast = null;
+      this.relicToastRemainingSec = 0;
     }
 
     if (nextState.battle !== null) {
@@ -13576,6 +13596,38 @@ export class ExploreScene extends Phaser.Scene {
     return this.hasCachedBattleSynergyHudRect ? this.scratchSynergyHudRect : null;
   }
 
+  private resolveCachedSynergyDomEl(kind: 'hud' | 'panel'): Element | null {
+    const container = this.uiContainer;
+    if (container === null || typeof container.querySelector !== 'function') {
+      this.cachedSynergyDomContainer = null;
+      this.cachedSynergyHudEl = null;
+      this.cachedRelicPanelEl = null;
+      return null;
+    }
+    if (this.cachedSynergyDomContainer !== container) {
+      this.cachedSynergyDomContainer = container;
+      this.cachedSynergyHudEl = null;
+      this.cachedRelicPanelEl = null;
+    }
+    const cached = kind === 'hud' ? this.cachedSynergyHudEl : this.cachedRelicPanelEl;
+    if (
+      cached !== null &&
+      cached.isConnected === true &&
+      (typeof container.contains !== 'function' || container.contains(cached))
+    ) {
+      return cached;
+    }
+    const queried = container.querySelector(
+      kind === 'hud' ? '.nc-relic-synergy-hud' : '.nc-relic-panel',
+    );
+    if (kind === 'hud') {
+      this.cachedSynergyHudEl = queried;
+    } else {
+      this.cachedRelicPanelEl = queried;
+    }
+    return queried;
+  }
+
   private resolveBattleRelicSynergyHudBounds(): StageHudRect | null {
     this.battleSynergyHudBoundsDirty = false;
     if (typeof this.uiContainer?.querySelector !== 'function') {
@@ -13583,7 +13635,7 @@ export class ExploreScene extends Phaser.Scene {
       return null;
     }
     let canvasRect: DOMRect | undefined;
-    const hudEl = this.uiContainer.querySelector('.nc-relic-synergy-hud');
+    const hudEl = this.resolveCachedSynergyDomEl('hud');
     if (hudEl !== null && hudEl.getAttribute('data-relic-synergy-hud') === 'active') {
       const hudRect =
         typeof hudEl.getBoundingClientRect === 'function'
@@ -13620,7 +13672,7 @@ export class ExploreScene extends Phaser.Scene {
       }
     }
 
-    const panelEl = this.uiContainer.querySelector('.nc-relic-panel');
+    const panelEl = this.resolveCachedSynergyDomEl('panel');
     if (panelEl === null || (panelEl as { readonly hidden?: boolean }).hidden === true) {
       this.hasCachedBattleSynergyHudRect = false;
       return null;
@@ -14336,6 +14388,7 @@ export class ExploreScene extends Phaser.Scene {
       fast.weakness === safeWeak &&
       fast.hostility === safeHostility &&
       fast.name === foe.name &&
+      fast.element === foe.element &&
       fast.row === foe.row &&
       fast.statuses === foe.statuses &&
       fast.bondStatusBadge === foe.bondStatusBadge
@@ -14370,7 +14423,7 @@ export class ExploreScene extends Phaser.Scene {
       const snipeSig = isBackSnipeActive ? (isPrimaryOnlyBackSnipe ? 'J' : backSnipeKeyPrefix) : '0';
       const intentMiniText = intentVisual !== null ? intentVisual.miniText : '';
       const hostSig = isSelectedTarget && safeHostility !== null ? String(safeHostility) : '';
-      const layoutKey = `${isSelectedTarget ? 1 : 0}|${isFrontCleared ? 1 : 0}|${snipeSig}|${foe.name}|${foe.row}|${safeHp}/${safeMaxHp}+${safeShield}|${intentMiniText}|${safeWeak}|${hostSig}|${bondSig}|${statusSig}`;
+      const layoutKey = `${isSelectedTarget ? 1 : 0}|${isFrontCleared ? 1 : 0}|${snipeSig}|${foe.name}|${foe.element}|${foe.row}|${safeHp}/${safeMaxHp}+${safeShield}|${intentMiniText}|${safeWeak}|${hostSig}|${bondSig}|${statusSig}`;
 
       layout = this.backFoeMiniLayoutCache.get(layoutKey);
       if (layout === undefined) {
@@ -14455,7 +14508,7 @@ export class ExploreScene extends Phaser.Scene {
           intentVisual !== null
             ? this.measureMono12CeilWidth(ctx, intentVisual.miniText)
             : 0;
-        const pillW = clamp(Math.max(headerW, intentW, rawTotalW) + 18, 148, 178);
+        const pillW = clamp(Math.max(headerW + 14, intentW, rawTotalW) + 18, 148, 178);
         const plusBadgeW = this.measureMono12CeilWidth(ctx, '+2');
         const displayTokens = fitBackFoeMiniTokens(
           rawTokens,
@@ -14522,6 +14575,7 @@ export class ExploreScene extends Phaser.Scene {
           weakness: safeWeak,
           hostility: safeHostility,
           name: foe.name,
+          element: foe.element,
           row: foe.row,
           statuses: foe.statuses,
           bondStatusBadge: foe.bondStatusBadge,
@@ -14542,6 +14596,7 @@ export class ExploreScene extends Phaser.Scene {
         fast.weakness = safeWeak;
         fast.hostility = safeHostility;
         fast.name = foe.name;
+        fast.element = foe.element;
         fast.row = foe.row;
         fast.statuses = foe.statuses;
         fast.bondStatusBadge = foe.bondStatusBadge;
@@ -14566,16 +14621,31 @@ export class ExploreScene extends Phaser.Scene {
     ctx.fillStyle = isSelectedTarget ? PALETTE.amberPrimary : PALETTE.foeOchre;
     ctx.fillRect(pillX + 1, pillY + 1, 3, pillH - 2);
 
+    // 12px WuXing element emblem anchored in left header slot with high-contrast backing
+    const emblemCx = pillX + 9;
+    const emblemCy = pillY + 12;
+    const elemColor = ELEMENT_COLORS[foe.element] ?? PALETTE.textPrimary;
+    ctx.beginPath();
+    ctx.arc(emblemCx, emblemCy, 5, 0, Math.PI * 2);
+    ctx.fillStyle = PALETTE.bgAbyss;
+    ctx.fill();
+    ctx.strokeStyle = withAlpha(elemColor, 0.72);
+    ctx.lineWidth = 0.9;
+    ctx.stroke();
+    drawElementEmblem(ctx, foe.element, emblemCx, emblemCy, 12);
+
+    const headerMaxW = pillW - 15;
+    const headerCenterX = pillX + 14 + headerMaxW * 0.5;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     drawHaloText(
       ctx,
       headerText,
-      pillX + pillW * 0.5 + 1,
+      headerCenterX,
       pillY + 12,
       isSelectedTarget ? PALETTE.amberBright : PALETTE.textPrimary,
       2.2,
-      pillW - 14,
+      headerMaxW,
     );
 
     let nextRowY = pillY + 21.5;
@@ -14693,8 +14763,6 @@ export class ExploreScene extends Phaser.Scene {
         break;
       }
     }
-    const slotStride = showSpd ? 84 : 40;
-    const slotsWidth = Math.max(1, turnOrder.length) * slotStride - (showSpd ? 14 : 0);
     const turnLabel = `第 ${safeInt(battle.turn, 1)} 回合`;
     const enemyActsFirst = turnOrder[0]?.side === 'foe';
     const tagLabel =
@@ -14714,6 +14782,12 @@ export class ExploreScene extends Phaser.Scene {
     const tagLabelW = this.measureFontCeilWidth(ctx, FONT_MONO_12_BOLD, tagLabel);
     const leftPad = Math.max(82, turnLabelW + 24);
     const rightPad = Math.max(74, tagLabelW + 28);
+    const slotCount = Math.max(1, turnOrder.length);
+    const maxCenterW = Math.max(80, 540 - leftPad - rightPad);
+    const slotStride = showSpd
+      ? Math.min(94, Math.max(72, Math.floor((maxCenterW + 10) / slotCount)))
+      : Math.min(56, Math.max(46, Math.floor((maxCenterW + 6) / slotCount)));
+    const slotsWidth = slotCount * slotStride - (showSpd ? 10 : 6);
     const railW = Math.min(540, Math.max(264, leftPad + slotsWidth + rightPad));
     const railH = 38;
     const railX = Math.round(anchor.x - railW * 0.5);
@@ -14732,17 +14806,60 @@ export class ExploreScene extends Phaser.Scene {
     ctx.textBaseline = 'middle';
     drawHaloText(ctx, turnLabel, railX + 12, anchor.y + 0.5, PALETTE.amberBright, 2.2);
 
-    // Center: SPD-ordered actor badges (ally teal square / foe ochre diamond + 22px live creature + 速N)
+    // Center: SPD-ordered actor badges (我 jade-teal rounded pill + square frame vs 敌 vermilion-coral chamfered badge + diamond frame)
     const startX = railX + leftPad;
+    const sideBadgeW = 16;
+    const sideBadgeH = 18;
+    const sideBadgeY = Math.round(anchor.y - sideBadgeH * 0.5);
     for (let i = 0; i < turnOrder.length; i += 1) {
       const slot = turnOrder[i];
       if (!slot) continue;
-      const sx = startX + i * slotStride + 14;
+      const slotLeft = startX + i * slotStride;
+      const sx = slotLeft + 32;
       const sy = anchor.y + (slot.isCurrent ? 2 : 0);
       const half = slot.isCurrent ? 13 : 12;
+      const isAllySlot = slot.side === 'ally';
+
+      // High-contrast side badge (我 vs 敌) with shape + luminance + color redundancy
+      ctx.save();
+      if (isAllySlot) {
+        traceRoundedRect(ctx, slotLeft, sideBadgeY, sideBadgeW, sideBadgeH, 3);
+      } else {
+        const bx0 = slotLeft;
+        const bx1 = slotLeft + sideBadgeW;
+        const by0 = sideBadgeY;
+        const by1 = sideBadgeY + sideBadgeH;
+        const ch = 3;
+        ctx.beginPath();
+        ctx.moveTo(bx0 + ch, by0);
+        ctx.lineTo(bx1 - ch, by0);
+        ctx.lineTo(bx1, by0 + ch);
+        ctx.lineTo(bx1, by1 - ch);
+        ctx.lineTo(bx1 - ch, by1);
+        ctx.lineTo(bx0 + ch, by1);
+        ctx.lineTo(bx0, by1 - ch);
+        ctx.lineTo(bx0, by0 + ch);
+        ctx.closePath();
+      }
+      ctx.fillStyle = isAllySlot ? PALETTE.allyTeal : PALETTE.dangerCoral;
+      ctx.fill();
+      ctx.strokeStyle = slot.isCurrent
+        ? PALETTE.amberBright
+        : isAllySlot
+          ? PALETTE.jadeBright
+          : PALETTE.foeOchre;
+      ctx.lineWidth = slot.isCurrent ? 1.5 : 1.1;
+      ctx.stroke();
+
+      ctx.font = FONT_SANS_12_BOLD;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillStyle = PALETTE.textOnAmber;
+      ctx.fillText(isAllySlot ? '我' : '敌', slotLeft + sideBadgeW * 0.5, anchor.y + 0.5);
+      ctx.restore();
 
       ctx.save();
-      if (slot.side === 'ally') {
+      if (isAllySlot) {
         traceRoundedRect(ctx, sx - half, sy - half, half * 2, half * 2, 3);
       } else {
         ctx.beginPath();
@@ -14758,13 +14875,13 @@ export class ExploreScene extends Phaser.Scene {
         ? PALETTE.dangerCoral
         : slot.isCurrent
           ? PALETTE.amberBright
-          : slot.side === 'ally'
+          : isAllySlot
             ? PALETTE.allyTeal
-            : PALETTE.foeOchre;
+            : PALETTE.dangerCoral;
       ctx.lineWidth = slot.isCurrent || slot.isBossUltimateDeferred ? 2 : 1.25;
       ctx.stroke();
 
-      const railFacing = slot.side === 'ally' ? 'right' : 'left';
+      const railFacing = isAllySlot ? 'right' : 'left';
       const railKey = `${slot.speciesId}|${slot.clan}|${slot.element}|${railFacing}`;
       let railBadge = this.railSpriteCache.get(railKey);
       if (railBadge === undefined && typeof document !== 'undefined') {
@@ -14841,11 +14958,11 @@ export class ExploreScene extends Phaser.Scene {
               ? PALETTE.amberBright
               : slot.isCurrent
                 ? PALETTE.amberBright
-                : slot.side === 'ally'
+                : isAllySlot
                   ? PALETTE.allyTeal
                   : PALETTE.textSecondary,
           2,
-          slotStride - 40,
+          Math.max(22, slotStride - 60),
         );
       }
 
@@ -14854,7 +14971,7 @@ export class ExploreScene extends Phaser.Scene {
         ctx.font = FONT_MONO_12;
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
-        const arrowX = showSpd ? sx + slotStride - 18 : sx + slotStride * 0.5;
+        const arrowX = slotLeft + slotStride - (showSpd ? 6 : 5);
         ctx.fillText('›', arrowX, anchor.y + 0.5);
       }
     }
@@ -15380,6 +15497,9 @@ export class ExploreScene extends Phaser.Scene {
 
   private teardownResources(disposeAudio: boolean): void {
     this.invalidateSynergyHudBoundsCache(true);
+    this.cachedSynergyDomContainer = null;
+    this.cachedSynergyHudEl = null;
+    this.cachedRelicPanelEl = null;
     this.pendingBattleBackdropPrebake = false;
     this.events?.off(Phaser.Scenes.Events.SHUTDOWN, this.handleSceneShutdown);
     if (disposeAudio) {
