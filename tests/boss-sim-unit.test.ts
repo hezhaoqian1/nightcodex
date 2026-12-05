@@ -1072,13 +1072,13 @@ describe('sim/boss: f3_kiln (ember_kiln) element shift, pierceShield ultimate & 
     expect(getStatusStacks(cappedTransition.enemies[0]!, STATUS_EMBER)).toBe(99);
     expect(cappedTransition.events.some((ev) => ev.type === 'boss_element_shifted')).toBe(false);
 
-    // Phase 2 charge cadence tightens to every 2 turns with 60 refresh-capped shield and Fire basePower 360.
+    // Phase 2 charge cadence tightens to every 2 turns with 36 refresh-capped shield and Fire basePower 360.
     const p2NoCharge: BossBattleState = { ...transitioned.bossState, charge: null, turnsSinceCharge: 0 };
     const p2t1 = advanceBossTurnEnd({ bossState: p2NoCharge, enemies: transitioned.enemies, battleTurn: 3 });
     expect(p2t1.bossState.charge).toBeNull();
     expect(p2t1.bossState.turnsSinceCharge).toBe(1);
     const p2t2 = advanceBossTurnEnd({ bossState: p2t1.bossState, enemies: p2t1.enemies, battleTurn: 4 });
-    expect(p2t2.enemies[0]!.shield).toBe(60);
+    expect(p2t2.enemies[0]!.shield).toBe(36);
     expect(p2t2.bossState.charge).toMatchObject({
       ultimateId: 'kiln_inferno',
       element: 'fire',
@@ -1094,7 +1094,7 @@ describe('sim/boss: f3_kiln (ember_kiln) element shift, pierceShield ultimate & 
         ultimateId: 'kiln_inferno',
         element: 'fire',
         remainingTurns: 2,
-        shieldGained: 38,
+        shieldGained: 14,
         interruptKinds: ['counter_element', 'min_weakness', 'charge_lock'],
       },
     ]);
