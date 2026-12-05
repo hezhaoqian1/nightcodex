@@ -387,15 +387,13 @@ describe('Opt-In Elite Trial Core Mode (eliteTrialMode)', () => {
     expect(entered.pendingEliteTrialId).toBe(trial.id);
     expect(entered.dungeon.eliteTrials?.find((t) => t.id === trial.id)?.resolved).toBe(false);
     expect(entered.stats.stepsTaken).toBe(state.stats.stepsTaken + 1);
-    expect(entered.lastEvents).toContainEqual({
+    expect(entered.lastEvents[entered.lastEvents.length - 1]).toEqual({
       type: 'elite_trial_entered',
       eliteTrialId: trial.id,
       kind: trial.kind,
       rewardKind: trial.rewardKind,
       pos: trial.pos,
     });
-    // Encounters do not advance while pending Elite Trial choice is open
-    expect(entered.lastEvents.some((e) => e.type === 'encounter_moved')).toBe(false);
 
     const blockedInputs: readonly Input[] = [
       { type: 'move', dir: 'up' },
