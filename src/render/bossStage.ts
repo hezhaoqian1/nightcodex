@@ -110,7 +110,7 @@ interface BossPresentationCatalogEntry {
 export const BOSS_PRESENTATION_CATALOG = {
   f3_abyss: {
     archetypeId: 'f3_abyss' as BossStageArchetypeId, floor: 3 as const, bossName: '渊蚀兽', bossTitle: '渊蚀守坛',
-    warningSummary: '蓄力凝盾 · 击破护盾打断「渊潮覆坛」，半血唤淤蚀兽双线施压',
+    warningSummary: '蓄力凝盾 · 一阶破盾、二阶破盾/土克/封能打断「渊潮覆坛」，半血唤淤蚀兽双线施压',
     entranceSubtitleTag: '第 3 层 · 渊蚀守坛', defeatTitle: '镇守伏诛 · 古庭解封',
     maxPhases: 2 as const, phaseThresholdsBp: [5000] as readonly number[],
     phaseTitles: { 1: '渊潮凝盾', 2: '浊渊唤潮' } as Readonly<Record<1 | 2, string> & Partial<Record<3, string>>>,

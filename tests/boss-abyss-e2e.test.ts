@@ -399,10 +399,10 @@ describe('Floor 3 boss f3_abyss E2E combat loop & save validation', () => {
       charge: null,
     });
 
-    // Boss HP clamped at exactly 29 HP, no premature unit_fainted on boss, refresh-capped 88 shield, spd 15 -> 16.
+    // Boss HP clamped at exactly 29 HP, no premature unit_fainted on boss, refresh-capped 84 shield, spd 15 -> 16.
     const bossP2 = phase2State.battle!.enemies[0]!;
     expect(bossP2.hp).toBe(29);
-    expect(bossP2.shield).toBe(88);
+    expect(bossP2.shield).toBe(84);
     expect(bossP2.spd).toBe(16);
     expect(
       phase2State.lastEvents.some(
@@ -427,7 +427,7 @@ describe('Floor 3 boss f3_abyss E2E combat loop & save validation', () => {
       archetypeId: 'f3_abyss',
       fromPhase: 1,
       toPhase: 2,
-      shieldGained: 88,
+      shieldGained: 84,
       spdDelta: 1,
     });
 

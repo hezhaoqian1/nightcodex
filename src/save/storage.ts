@@ -610,7 +610,7 @@ const REGISTERED_BOSS_SAVE_SPECS: Readonly<Partial<Record<BossArchetypeId, Regis
       summonSpeciesId: 'corrode_silt',
       summonScaleBp: 7200,
       phaseTransitions: {
-        2: { shieldGain: 88, spdDelta: 1, defDelta: 8, fallbackAllShield: 10 },
+        2: { shieldGain: 84, spdDelta: 1, defDelta: 8, fallbackAllShield: 10 },
       },
       phaseCharges: {
         1: {
@@ -636,9 +636,9 @@ const REGISTERED_BOSS_SAVE_SPECS: Readonly<Partial<Record<BossArchetypeId, Regis
           basePower: 210,
           pierceShield: false,
           chargeTurns: 2,
-          chargeShieldGain: 32,
+          chargeShieldGain: 30,
           chargeCadenceTurns: 2,
-          interruptKinds: ['shield_break'],
+          interruptKinds: ['shield_break', 'counter_element', 'charge_lock'],
           backlashDamageBp: 1400,
           backlashWeakness: 2,
           backlashVulnerable: 2,

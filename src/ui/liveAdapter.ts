@@ -3017,7 +3017,7 @@ const BOSS_PHASE_TRANSITION_PREVIEWS: Readonly<
   Partial<Record<BossPreviewArchetypeKey, Readonly<Partial<Record<2 | 3, BossPhaseTransitionPreview>>>>>
 > = {
   f3_abyss: {
-    2: { shieldGain: 88, spdDelta: 1, defDelta: 8, fallbackAllShield: 10 },
+    2: { shieldGain: 84, spdDelta: 1, defDelta: 8, fallbackAllShield: 10 },
   },
   f3_kiln: {
     2: { shieldGain: 22, spdDelta: 9, defDelta: 24, shiftElementTo: 'fire', selfEmberGain: 2 },
@@ -3047,7 +3047,7 @@ const BOSS_CARRIED_CHARGE_PREVIEWS: Readonly<
       targetRow: 'all',
       basePower: 210,
       pierceShield: false,
-      interruptKinds: ['shield_break'],
+      interruptKinds: ['shield_break', 'counter_element', 'charge_lock'],
       backlashDamageBp: 1400,
       backlashWeakness: 2,
       backlashVulnerable: 2,
@@ -6330,7 +6330,7 @@ function simulateUnitSwitchIncoming(
           const transPreview = BOSS_PHASE_TRANSITION_PREVIEWS[bs.archetypeId]?.[nextPhase];
           const phaseShieldGain =
             transPreview?.shieldGain ??
-            (bs.archetypeId === 'f3_abyss' ? 88 : bs.archetypeId === 'f3_kiln' ? 22 : 58);
+            (bs.archetypeId === 'f3_abyss' ? 84 : bs.archetypeId === 'f3_kiln' ? 22 : 58);
           const phaseDefDelta = transPreview?.defDelta ?? 0;
           bossSimNow.shield = Math.max(bossSimNow.shield, phaseShieldGain);
           if (phaseDefDelta > 0) {

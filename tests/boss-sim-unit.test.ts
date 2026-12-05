@@ -658,7 +658,7 @@ describe('sim/boss: threshold clamp, getBossHpFloor, Phase 2 transition, cleanse
     expect(transitioned.summonedSpeciesId).toBe('corrode_silt');
 
     const p2Boss = transitioned.enemies[0]!;
-    expect(p2Boss.shield).toBe(88); // refresh-capped max(4, 88) = 88
+    expect(p2Boss.shield).toBe(84); // refresh-capped max(4, 84) = 84
     expect(p2Boss.spd).toBe(16);
     expect(p2Boss.weakness).toBe(3);
     expect(getStatusStacks(p2Boss, STATUS_VULNERABLE)).toBe(1);
@@ -685,7 +685,7 @@ describe('sim/boss: threshold clamp, getBossHpFloor, Phase 2 transition, cleanse
       type: 'boss_phase_changed',
       fromPhase: 1,
       toPhase: 2,
-      shieldGained: 84,
+      shieldGained: 80,
       spdDelta: 1,
     });
 
@@ -701,16 +701,22 @@ describe('sim/boss: threshold clamp, getBossHpFloor, Phase 2 transition, cleanse
     expect(highShieldP2.enemies[0]!.shield).toBe(100);
     expect(getStatusStacks(highShieldP2.enemies[0]!, STATUS_VULNERABLE)).toBe(0);
 
-    // Phase 2 charge tightens to every 2 turns and refreshes shield to 32 when chipped (NOT additive!).
+    // Phase 2 charge tightens to every 2 turns and refreshes shield to 30 when chipped (NOT additive!).
     const chippedP2Enemies = [
       { ...transitioned.enemies[0]!, shield: 18 },
       ...transitioned.enemies.slice(1),
     ];
     const p2t1 = advanceBossTurnEnd({ bossState: transitioned.bossState, enemies: chippedP2Enemies, battleTurn: 2 });
     const p2t2 = advanceBossTurnEnd({ bossState: p2t1.bossState, enemies: p2t1.enemies, battleTurn: 3 });
-    expect(p2t2.bossState.charge).toMatchObject({ ultimateId: 'abyss_deluge', basePower: 210, remainingTurns: 2, totalTurns: 2 });
-    expect(p2t2.enemies[0]!.shield).toBe(32);
-    expect(p2t2.events[0]).toMatchObject({ type: 'boss_charge_started', shieldGained: 14 });
+    expect(p2t2.bossState.charge).toMatchObject({
+      ultimateId: 'abyss_deluge',
+      basePower: 210,
+      remainingTurns: 2,
+      totalTurns: 2,
+      interruptKinds: ['shield_break', 'counter_element', 'charge_lock'],
+    });
+    expect(p2t2.enemies[0]!.shield).toBe(30);
+    expect(p2t2.events[0]).toMatchObject({ type: 'boss_charge_started', shieldGained: 12 });
 
     // Repeat transition in Phase 2 is a no-op.
     expect(
@@ -731,7 +737,7 @@ describe('sim/boss: threshold clamp, getBossHpFloor, Phase 2 transition, cleanse
     const faintedAdd: CreatureInstance = { ...add1!, uid: 'enemy_fainted', hp: 0, shield: 0 };
     const init = createInitialBossBattleState(3, 'enc_f3_boss_abyss', boss)!;
 
-    // Full living board (3) -> fallback +10 all-shield (boss refresh 5->88 + 10 = 98).
+    // Full living board (3) -> fallback +10 all-shield (boss refresh 5->84 + 10 = 94).
     let seedCalls = 0;
     const fullBoard = applyBossPhaseTransitionIfNeeded({
       bossState: init,
@@ -745,7 +751,7 @@ describe('sim/boss: threshold clamp, getBossHpFloor, Phase 2 transition, cleanse
     });
     expect(seedCalls).toBe(0);
     expect(fullBoard.summonedSpeciesId).toBeNull();
-    expect(fullBoard.enemies[0]!.shield).toBe(98);
+    expect(fullBoard.enemies[0]!.shield).toBe(94);
     expect(fullBoard.enemies[1]!.shield).toBe(add1!.shield + 10);
     expect(fullBoard.enemies[3]!.shield).toBe(0);
 
