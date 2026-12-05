@@ -3738,4 +3738,55 @@ describe('CodexDataset static validation', () => {
       'Every clan_status_bonus weakness relic with value >= 3 must disclose the 5-stack cap in benefitText',
     ).toEqual([]);
   });
+
+  // =========================================================================
+  // [R44 P1-1/P1-2/P2-1/P2-2][R43 P2-4]: Passive trigger honesty, canonical 敌意 copy,
+  // pierce 不剥盾 & 2-stack vulnerable EOT decay notes, and doc merge-lineage sync
+  // =========================================================================
+  it('[R44][R43 P2-4] enforces on_hit HP-damage / on_break non-corrode honesty, canonical 敌意 copy, Batch 8B pierce/vulnerable notes, and doc lineage', () => {
+    const missingOnHitHpNote = CODEX_DATASET.skills
+      .filter(
+        (s) =>
+          s.trigger === 'on_hit' &&
+          !(s.description.includes('扣血') || s.description.includes('气血受损') || s.description.includes('护盾全挡不触发')),
+      )
+      .map((s) => `${s.id}: ${s.description}`);
+    expect(
+      missingOnHitHpNote,
+      'Every on_hit passive must disclose that shield-absorbed hits do not trigger it (effects.ts:603)',
+    ).toEqual([]);
+
+    const sealArchSeal = CODEX_DATASET.skills.find((s) => s.id === 'seal_arch_seal')!;
+    expect(sealArchSeal.description).toContain('受封能阻断');
+    const sealGate = CODEX_DATASET.species.find((sp) => sp.id === 'seal_gate')!;
+    expect(sealGate.playstyleTip).toContain('扣血');
+
+    const missingOnBreakNonCorrode = CODEX_DATASET.skills
+      .filter((s) => s.trigger === 'on_break' && !/腐蚀(?:侵蚀)?破盾.*不触发/.test(s.description))
+      .map((s) => `${s.id}: ${s.description}`);
+    expect(
+      missingOnBreakNonCorrode,
+      'Every on_break passive must disclose 腐蚀破盾不触发 (combat.ts:3640-3644)',
+    ).toEqual([]);
+
+    const badAngerSlang = CODEX_DATASET.skills
+      .filter((s) => /降\s*\d+\s*怒/.test(s.description))
+      .map((s) => `${s.id}: ${s.description}`);
+    expect(badAngerSlang, 'Skills must use canonical 敌意 instead of 降 N 怒').toEqual([]);
+
+    const echoCressetRoar = CODEX_DATASET.skills.find((s) => s.id === 'echo_cresset_roar')!;
+    expect(echoCressetRoar.description).toContain('不剥盾');
+    for (const id of ['echo_anvil_tap', 'echo_cresset_roar', 'echo_cresset_flare'] as const) {
+      const sk = CODEX_DATASET.skills.find((s) => s.id === id)!;
+      expect(sk.description, `${id} applies 2 vulnerable stacks and must note 次轮留 1 层`).toContain('次轮留 1 层');
+    }
+
+    const balanceDoc = readFileSync(resolve(process.cwd(), 'docs/BALANCE.md'), 'utf8');
+    const parityDoc = readFileSync(resolve(process.cwd(), 'docs/PARITY.md'), 'utf8');
+    expect(balanceDoc).not.toContain('736c8a6 + github/main @ 075fd5b');
+    expect(parityDoc).not.toContain('736c8a6 + github/main @ 075fd5b');
+    expect(balanceDoc).toContain('a6116dc');
+    expect(balanceDoc).toContain('bc29ef3');
+    expect(parityDoc).toContain('a6116dc');
+  });
 });
