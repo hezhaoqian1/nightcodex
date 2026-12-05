@@ -3554,7 +3554,7 @@ export const SKILLS: readonly SkillDef[] = [
     ],
     tags: ['payoff', 'breaker', 'shield_break', 'pierce', 'detonate', 'heal', 'ember', 'metal'],
     description:
-      '冷却 2、+1 充能：单体剥 14 盾打 14 穿盾金伤，留薪每层追 6 伤（先扣盾、耗 1 薪；0 薪无追），自愈 5 血。',
+      '冷却 2、+1 充能：单体先剥 14 盾再打 14 穿盾金伤（不剥盾），留薪每层追 6 伤（先扣盾、耗 1 薪；0 薪无追），自愈 5 血。',
   },
   {
     id: 'ember_boil_wave',

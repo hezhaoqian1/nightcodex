@@ -4082,8 +4082,12 @@ describe('CodexDataset static validation', () => {
       ),
     );
     expect(clanWeakRareDrawbacks.size, '[R49-4] 4 clan-weakness Rare relics must use 4 distinct orthogonal drawback types').toBe(4);
-    // [R49-5] Zero legacy anger wording across ALL CODEX_DATASET strings + docs/CODEX.md
-    const legacyAngerRe = /(高怒|降怒|控怒|压怒|消怒|去怒|减怒|零怒|化怒)/;
+    // [R49-5][R52b P1-1/P1-2] Zero legacy anger wording across ALL CODEX_DATASET strings + docs/CODEX.md, and pulse_bracelet hostility_delta >= 6 (-3% bond floor)
+    expect(
+      relicById.get('relic_pulse_bracelet')!.drawback.value,
+      '[R52b P1-2] relic_pulse_bracelet hostility_delta must stay >= 6 (-3.0% bond floor)',
+    ).toBeGreaterThanOrEqual(6);
+    const legacyAngerRe = /(高怒|兽怒|降怒|控怒|压怒|消怒|去怒|减怒|零怒|化怒|(?:降|压|减|控|消|去|化|[-+]\d+|\d+)[^，。；、|]{0,4}怒)/;
     const legacyAngerHits: string[] = [];
     for (const sp of CODEX_DATASET.species) {
       const txt = `${sp.name}|${sp.weaknessNote}|${sp.playstyleTip ?? ''}|${sp.lore}`;

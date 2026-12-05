@@ -721,7 +721,7 @@ export const AFFIXES: readonly AffixDef[] = [
     statMods: { hp: 5, spd: 1, def: -2, atk: -1 },
     bonusTag: 'bond',
     description:
-      '气息平缓安抚兽怒，最大气血 +5、速度 +1，防御 -2、攻击 -1；在场尝试结契时成功率额外 +5%。',
+      '气息平缓安抚敌意，最大气血 +5、速度 +1，防御 -2、攻击 -1；在场尝试结契时成功率额外 +5%。',
   },
   {
     id: 'affix_reed_step',
