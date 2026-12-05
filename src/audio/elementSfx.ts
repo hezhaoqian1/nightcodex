@@ -68,6 +68,7 @@ export interface ElementalCombatVoiceInput extends ProceduralVoiceResources {
 export interface LevelUpVoiceOptions {
   readonly gainScale?: number;
   readonly detuneRatio?: number;
+  readonly reducedStimulus?: boolean;
 }
 
 export type LevelUpVoiceInput = ProceduralVoiceResources;
@@ -1733,11 +1734,13 @@ export function buildLevelUpVoice(
 ): void {
   const { ctx, dest, whiteNoiseBuffer, rng, sources, nodes } = input;
   const t = sanitizeTime(input.startTimeSec);
-  const gainScale = sanitizeGainScale(options?.gainScale);
+  const isCalm = options?.reducedStimulus === true;
+  const gainScale = sanitizeGainScale(options?.gainScale) * (isCalm ? 0.78 : 1.0);
+  const filterCalmMul = isCalm ? 0.72 : 1.0;
   const detuneRatio = sanitizePitchDetuneRatio(options?.detuneRatio);
 
-  const fanfareLp = createTrackedFilter(ctx, nodes, 'lowpass', 3200, 0.85, t);
-  expRampParam(fanfareLp.frequency, sanitizeFrequency(1800, ctx.sampleRate), t + 0.68);
+  const fanfareLp = createTrackedFilter(ctx, nodes, 'lowpass', 3200 * filterCalmMul, 0.85, t);
+  expRampParam(fanfareLp.frequency, sanitizeFrequency(1800 * filterCalmMul, ctx.sampleRate), t + 0.68);
   fanfareLp.connect(dest);
 
   const notes: readonly {
@@ -1797,7 +1800,7 @@ export function buildLevelUpVoice(
         rng,
       );
 
-      const strikeBp = createTrackedFilter(ctx, nodes, 'bandpass', noteFreq * 3.2, 2.8, ti);
+      const strikeBp = createTrackedFilter(ctx, nodes, 'bandpass', noteFreq * 3.2 * filterCalmMul, 2.8, ti);
       const { gainNode: strikeGain } = createTrackedEnvelopeGain(
         ctx,
         nodes,
