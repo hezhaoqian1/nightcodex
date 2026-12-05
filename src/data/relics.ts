@@ -166,10 +166,10 @@ export const RELICS: readonly RelicDef[] = [
     },
     drawback: {
       type: 'damage_mult',
-      value: 0.86,
+      value: 0.85,
     },
     benefitText: '每场战斗开场为首发夜兽赋予 14 点青铜厚盾，稳吃首轮集火并撑起慢热铺垫窗口',
-    drawbackText: '镇尺沉重滞锋，全队直接伤害降低 14%（引爆结算不受此减成），迫使放弃直击抢血、改打盾防与状态引爆',
+    drawbackText: '镇尺沉重滞锋，全队直接伤害降低 15%（引爆结算不受此减成），迫使放弃直击抢血、改打盾防与状态引爆',
     lore: '古观藏经阁镇压残卷的厚重青铜镇尺，落案有定风止浪之势。',
   },
   {
@@ -545,10 +545,10 @@ export const RELICS: readonly RelicDef[] = [
     },
     drawback: {
       type: 'damage_mult',
-      value: 0.89,
+      value: 0.9,
     },
     benefitText: '铜鼎镇气卸去重锋，全队承受的敌方攻击与回声伤害降低 12%，抬高多回合缠斗与首领持久战容错',
-    drawbackText: '鼎重滞兵微敛疾锋，全队直接伤害降低 11%（引爆结算不受此减成），更宜围绕腐蚀毒耗与状态引爆构建铁壁耗战阵',
+    drawbackText: '鼎重滞兵微敛疾锋，全队直接伤害降低 10%（引爆结算不受此减成），更宜围绕腐蚀毒耗与状态引爆构建铁壁耗战阵',
     lore: '三足覆锈的旧朝青铜小鼎，沉浑厚重，置于阵前便如古岳镇潮、稳承烈锋。',
   },
   {
@@ -1453,12 +1453,12 @@ export const RELICS: readonly RelicDef[] = [
     },
     drawback: {
       type: 'incoming_damage_mult',
-      value: 1.09,
+      value: 1.07,
     },
     benefitText:
       '仅对「木行」技能及木行引爆生效、伤害提高 40%（非木行技能不享受加成），全面放大跨族木行拆盾与克土爆发',
     drawbackText:
-      '轻木长剑偏重进袭疏于护体，全队承受的敌方攻击与回声伤害提高 9%，须借厚盾或叠弱兜底',
+      '轻木长剑偏重进袭疏于护体，全队承受的敌方攻击与回声伤害提高 7%，须借厚盾或叠弱兜底',
     lore: '老柏雷击木雕成的古拙仪剑，木纹沉韧如铁，挥斩间草木锐意大盛而守势略疏。',
   },
   {

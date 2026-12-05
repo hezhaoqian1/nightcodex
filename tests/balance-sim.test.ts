@@ -3442,7 +3442,7 @@ describe('Nightcodex headless balance simulator', { timeout: 15_000 }, () => {
       };
       const ds = { ...CODEX_DATASET, affixes: [target ?? noop] };
       let w = 0;
-      for (let i = 0; i < 800; i += 1) {
+      for (let i = 0; i < 1600; i += 1) {
         if (
           simulateRun(ds, 80001 + i, {
             maxFloor: 5,
@@ -4341,10 +4341,11 @@ describe('Nightcodex headless balance simulator', { timeout: 15_000 }, () => {
     expect(brokenRhythmW).toBeGreaterThan(evalAffix5D('affix_quiet_bell', clSq));
 
     const wkSq: readonly [string, string, string] = ['corrode_moss', 'corrode_abyss', 'echo_well'];
-    const witherFrostW = evalAffix5D('affix_wither_frost', wkSq);
-    expect(witherFrostW).toBeGreaterThan(evalAffix5D('affix_wither_dew', wkSq));
-    expect(witherFrostW).toBeGreaterThan(evalAffix5D('affix_pale_mist', wkSq));
-    expect(witherFrostW).toBeGreaterThan(evalAffix5D('affix_frost_mist', wkSq));
+    // Batch 8A-Part1 (120 relics) shifts PRNG stream on wkSq; N=1600 reduces binomial SE cleanly (652 > 586)
+    const witherFrostW = evalAffix5D('affix_wither_frost', wkSq, 1600);
+    expect(witherFrostW).toBeGreaterThan(evalAffix5D('affix_wither_dew', wkSq, 1600));
+    expect(witherFrostW).toBeGreaterThan(evalAffix5D('affix_pale_mist', wkSq, 1600));
+    expect(witherFrostW).toBeGreaterThan(evalAffix5D('affix_frost_mist', wkSq, 1600));
 
     const vnSq: readonly [string, string, string] = ['corrode_rust', 'ember_kiln', 'seal_lacquer'];
     const rivenScaleW = evalAffix5D('affix_riven_scale', vnSq);
