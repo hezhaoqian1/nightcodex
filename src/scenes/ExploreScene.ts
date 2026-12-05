@@ -102,6 +102,7 @@ import {
   type BackFoeMiniToken,
   type MotionMode,
   type NearbyRoamerScoutView,
+  type PactReplaceSlotCandidate,
   type StageBoxRect,
 } from './sceneHelpers';
 import {
@@ -1127,6 +1128,146 @@ export function formatPactConditionBlockedWhisper(
     return `${baseWhisper} · ${targetName}${progressSuffix}：${rawLabel}`;
   }
   return `${baseWhisper}${progressSuffix}：${rawLabel}`;
+}
+
+type SpeciesRarityLookup =
+  | ReadonlyMap<string, Rarity>
+  | Readonly<Record<string, Rarity | undefined>>;
+
+function resolvePactReplaceRarityRank(rarity: Rarity | undefined): number {
+  if (rarity === 'boss') return 4;
+  if (rarity === 'rare') return 3;
+  if (rarity === 'uncommon') return 2;
+  return 1;
+}
+
+function lookupPactReplaceRarity(
+  rarityBySpeciesId: SpeciesRarityLookup | undefined,
+  speciesId: string,
+): Rarity | undefined {
+  if (rarityBySpeciesId == null) {
+    return undefined;
+  }
+  if (
+    rarityBySpeciesId instanceof Map ||
+    typeof (rarityBySpeciesId as { get?: unknown }).get === 'function'
+  ) {
+    return (rarityBySpeciesId as ReadonlyMap<string, Rarity>).get(speciesId);
+  }
+  return Object.prototype.hasOwnProperty.call(rarityBySpeciesId, speciesId)
+    ? (rarityBySpeciesId as Readonly<Record<string, Rarity | undefined>>)[speciesId]
+    : undefined;
+}
+
+function toPactReplaceRarityMap(
+  rarityBySpeciesId: SpeciesRarityLookup | undefined,
+): ReadonlyMap<string, Rarity> | undefined {
+  if (rarityBySpeciesId == null) {
+    return undefined;
+  }
+  if (
+    rarityBySpeciesId instanceof Map ||
+    typeof (rarityBySpeciesId as { get?: unknown }).get === 'function'
+  ) {
+    return rarityBySpeciesId as ReadonlyMap<string, Rarity>;
+  }
+  const map = new Map<string, Rarity>();
+  for (const [speciesId, rarity] of Object.entries(rarityBySpeciesId)) {
+    if (rarity !== undefined) {
+      map.set(speciesId, rarity);
+    }
+  }
+  return map;
+}
+
+/**
+ * Duplicate-species-aware wrapper around `resolveRecommendedPactReplaceSlot`.
+ * When pacting a target whose species already exists on a non-living-active slot,
+ * recommends replacing that duplicate slot instead of sacrificing a distinct role/element.
+ * Ranks duplicate candidates with deterministic integer-only comparisons:
+ * 1) fainted (`hp <= 0`) before living (`hp > 0`),
+ * 2) lower HP ratio (`aHp * bMaxHp < bHp * aMaxHp`),
+ * 3) lower rarity (`common < uncommon < rare < boss`),
+ * 4) higher `slotIndex` on ties.
+ * Never recommends a living active member (`slotIdx === activeIndex && member.hp > 0`).
+ * Falls back identically to `resolveRecommendedPactReplaceSlot` when no duplicate
+ * non-living-active slot exists or `targetSpeciesId` is absent.
+ */
+export function resolveDuplicateAwarePactReplaceSlot(
+  members: readonly (PactReplaceSlotCandidate | null | undefined)[],
+  activeIndex: number,
+  rarityBySpeciesId?: SpeciesRarityLookup,
+  targetSpeciesId?: string | null,
+): number {
+  const normalizedTargetSpeciesId =
+    typeof targetSpeciesId === 'string' ? targetSpeciesId.trim() : '';
+
+  if (normalizedTargetSpeciesId.length > 0) {
+    let bestIdx = -1;
+    let bestFainted = false;
+    let bestHp = 0;
+    let bestMaxHp = 1;
+    let bestRarityRank = Number.MAX_SAFE_INTEGER;
+
+    for (let slotIdx = 0; slotIdx < members.length; slotIdx += 1) {
+      const member = members[slotIdx];
+      if (member == null) {
+        continue;
+      }
+      if (slotIdx === activeIndex && member.hp > 0) {
+        continue;
+      }
+      if (member.speciesId !== normalizedTargetSpeciesId) {
+        continue;
+      }
+
+      const safeMaxHp = Number.isFinite(member.maxHp) ? Math.max(1, Math.floor(member.maxHp)) : 1;
+      const isFainted = !(member.hp > 0);
+      const safeHp = Number.isFinite(member.hp)
+        ? Math.max(0, Math.floor(member.hp))
+        : member.hp === Number.POSITIVE_INFINITY
+          ? safeMaxHp
+          : 0;
+      const rarityRank = resolvePactReplaceRarityRank(
+        lookupPactReplaceRarity(rarityBySpeciesId, member.speciesId),
+      );
+
+      let isBetter = false;
+      if (bestIdx === -1) {
+        isBetter = true;
+      } else if (isFainted !== bestFainted) {
+        isBetter = isFainted;
+      } else {
+        const curRatioCross = safeHp * bestMaxHp;
+        const bestRatioCross = bestHp * safeMaxHp;
+        if (curRatioCross !== bestRatioCross) {
+          isBetter = curRatioCross < bestRatioCross;
+        } else if (rarityRank !== bestRarityRank) {
+          isBetter = rarityRank < bestRarityRank;
+        } else {
+          isBetter = slotIdx > bestIdx;
+        }
+      }
+
+      if (isBetter) {
+        bestIdx = slotIdx;
+        bestFainted = isFainted;
+        bestHp = safeHp;
+        bestMaxHp = safeMaxHp;
+        bestRarityRank = rarityRank;
+      }
+    }
+
+    if (bestIdx !== -1) {
+      return bestIdx;
+    }
+  }
+
+  return resolveRecommendedPactReplaceSlot(
+    members as readonly PactReplaceSlotCandidate[],
+    activeIndex,
+    toPactReplaceRarityMap(rarityBySpeciesId),
+  );
 }
 
 const EXPLORE_PRESERVED_OUTCOME_EVENTS: ReadonlySet<SimEvent['type']> = new Set([
@@ -6379,10 +6520,11 @@ export class ExploreScene extends Phaser.Scene {
     const targetView = foeView ?? this.currentVm.battle?.foes[livingTargetIdx] ?? null;
     const partyViews = this.currentVm.party;
     const activeIdx = state.party.activeIndex;
-    const recommendedSlotIndex = resolveRecommendedPactReplaceSlot(
+    const recommendedSlotIndex = resolveDuplicateAwarePactReplaceSlot(
       partyMembers,
       activeIdx,
       SPECIES_RARITY_BY_ID,
+      targetEnemy?.speciesId ?? targetView?.speciesId,
     );
 
     const usedSimIndices = new Set<number>();
