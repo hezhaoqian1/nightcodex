@@ -678,6 +678,88 @@ describe('R53 Live Playtest Regression — Failed [Shift+P] + Same-Tick EOT Kill
     expect(resolveExploreLatestEventLine(staleNonTransitionExplore, '#169 护盾碎裂！破绽大开')).toBeNull();
   });
 
+  it('guards malformed speciesId (undefined/null/whitespace) and non-finite/missing chanceBp on pact_resolved battle-exit whispers', () => {
+    const baseExplore = createRun(53002, {
+      starterParty: [
+        { speciesId: 'echo_eave' },
+        { speciesId: 'corrode_moss' },
+        { speciesId: 'ember_candle' },
+      ],
+      content: CONTENT_PACK,
+      maxFloors: 5,
+    });
+
+    // 1. Succeeded pact with malformed speciesId (undefined / null / blank) + non-finite/missing chanceBp
+    const malformedSuccessCases: ReadonlyArray<{
+      readonly label: string;
+      readonly speciesId: unknown;
+      readonly chanceBp: unknown;
+      readonly expectedName: string;
+      readonly expectedPct: string;
+    }> = [
+      { label: 'undefined speciesId + valid chanceBp', speciesId: undefined, chanceBp: 5200, expectedName: '未知异兽', expectedPct: '（52%）· ' },
+      { label: 'null speciesId + NaN chanceBp', speciesId: null, chanceBp: Number.NaN, expectedName: '未知异兽', expectedPct: ' · ' },
+      { label: 'whitespace speciesId + missing chanceBp', speciesId: '   ', chanceBp: undefined, expectedName: '未知异兽', expectedPct: ' · ' },
+      { label: 'padded valid speciesId + valid chanceBp', speciesId: '  seal_tile  ', chanceBp: 4800, expectedName: '瓦印兽', expectedPct: '（48%）· ' },
+    ];
+
+    for (const tc of malformedSuccessCases) {
+      const state: RunState = {
+        ...baseExplore,
+        tick: 170,
+        phase: 'explore',
+        battle: null,
+        lastEvents: [
+          {
+            type: 'pact_resolved',
+            speciesId: tc.speciesId as string,
+            succeeded: true,
+            chanceBp: tc.chanceBp as number,
+            enraged: false,
+          },
+          { type: 'shield_broken', targetUid: 'enemy_tile_1' },
+          { type: 'phase_changed', from: 'battle', to: 'explore' },
+        ],
+      };
+      const line = resolveExploreLatestEventLine(state, '#170 护盾碎裂！破绽大开') ?? '';
+      expect(line, tc.label).toBe(
+        `#170 结契成功！${tc.expectedName} 已结契入谱${tc.expectedPct}胜出脱战 · 继续探索夜墟`,
+      );
+      expect(line, tc.label).not.toContain('undefined');
+      expect(line, tc.label).not.toContain('null');
+      expect(line, tc.label).not.toContain('NaN');
+      expect(line, tc.label).not.toMatch(/\s{2,}/);
+      expect(findForbiddenTerm(line), tc.label).toBeNull();
+    }
+
+    // 2. Failed pact with NaN / missing chanceBp omits pct cleanly without NaN or double spaces
+    for (const badChanceBp of [Number.NaN, undefined] as const) {
+      const state: RunState = {
+        ...baseExplore,
+        tick: 171,
+        phase: 'explore',
+        battle: null,
+        lastEvents: [
+          {
+            type: 'pact_resolved',
+            speciesId: undefined as unknown as string,
+            succeeded: false,
+            chanceBp: badChanceBp as unknown as number,
+            enraged: true,
+          },
+          { type: 'shield_broken', targetUid: 'enemy_tile_0' },
+          { type: 'phase_changed', from: 'battle', to: 'explore' },
+        ],
+      };
+      const line = resolveExploreLatestEventLine(state, '#171 护盾碎裂！破绽大开') ?? '';
+      expect(line).toBe('#171 结契未果 · 胜出脱战 · 继续探索夜墟');
+      expect(line).not.toContain('undefined');
+      expect(line).not.toContain('NaN');
+      expect(line).not.toMatch(/\s{2,}/);
+      expect(findForbiddenTerm(line)).toBeNull();
+    }
+  });
+
   it('reproduces real [Shift+P] in ExploreScene with echo_eave EOT passive breaking seal_tile shield & ending battle without leaking 护盾碎裂！破绽大开', () => {
     activeEnv = installTestEnv('?new=1&seed=5301');
     const scene = new ExploreScene({

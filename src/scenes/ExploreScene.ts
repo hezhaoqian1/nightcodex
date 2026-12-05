@@ -1386,7 +1386,14 @@ export function resolveExploreLatestEventLine(
         ? `胜出脱战 · 休整回复 +${postBattleHeal} 气血`
         : '胜出脱战 · 继续探索夜墟';
     if (lastSucceededPactEv !== null) {
-      const name = SPECIES_NAME_BY_ID.get(lastSucceededPactEv.speciesId) ?? lastSucceededPactEv.speciesId;
+      const rawSpeciesId =
+        typeof lastSucceededPactEv.speciesId === 'string'
+          ? lastSucceededPactEv.speciesId.trim()
+          : '';
+      const name =
+        rawSpeciesId.length > 0
+          ? (SPECIES_NAME_BY_ID.get(rawSpeciesId) ?? rawSpeciesId)
+          : '未知异兽';
       const pctSuffix = Number.isFinite(lastSucceededPactEv.chanceBp)
         ? `（${Math.max(0, Math.min(100, Math.round(lastSucceededPactEv.chanceBp / 100)))}%）`
         : '';
