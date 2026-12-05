@@ -179,8 +179,43 @@ class FakeElement extends FakeNode {
     if (idx >= 0) this.listeners.splice(idx, 1);
   }
 
-  public focus(): void {}
-  public blur(): void {}
+  public focus(): void {
+    const doc = (globalThis as { document?: { activeElement?: unknown } }).document;
+    if (doc) {
+      doc.activeElement = this;
+    }
+  }
+  public blur(): void {
+    const doc = (globalThis as { document?: { activeElement?: unknown } }).document;
+    if (doc && doc.activeElement === this) {
+      doc.activeElement = null;
+    }
+  }
+  public findByClass(token: string): FakeElement | null {
+    if (this.classList.contains(token)) {
+      return this;
+    }
+    for (const child of this.children) {
+      const found = child.findByClass(token);
+      if (found !== null) {
+        return found;
+      }
+    }
+    return null;
+  }
+  public findAllByClass(token: string): FakeElement[] {
+    const out: FakeElement[] = [];
+    const walk = (node: FakeElement): void => {
+      if (node.classList.contains(token)) {
+        out.push(node);
+      }
+      for (const child of node.children) {
+        walk(child);
+      }
+    };
+    walk(this);
+    return out;
+  }
   public getContext(): null {
     return null;
   }
@@ -218,6 +253,7 @@ const ENV_GLOBALS = [
 
 interface TestEnv {
   readonly host: FakeElement;
+  readonly doc: { activeElement: unknown };
   restore(): void;
 }
 
@@ -282,6 +318,7 @@ function installTestEnv(search = ''): TestEnv {
 
   return {
     host,
+    doc,
     restore(): void {
       for (const key of ENV_GLOBALS) {
         const desc = prev.get(key);
@@ -457,39 +494,173 @@ describe('R53 Duplicate-Species Smart Pact Replacement Recommendation', () => {
     ).toBe(2);
   });
 
-  it('3. Living active is the duplicate: NEVER recommends living active slot 0; falls back cleanly to resolveRecommendedPactReplaceSlot', () => {
+  it('3. Living active is the SOLE duplicate: returns -1 (recommends [0] 仅结契入谱 instead of sacrificing a distinct bench species)', () => {
     const members = [
       makeCreature('corrode_moss', 'ally_0', { row: 'front', hp: 84, maxHp: 84 }),
       makeCreature('echo_eave', 'ally_1', { row: 'back', hp: 78, maxHp: 78 }),
       makeCreature('ember_candle', 'ally_2', { row: 'back', hp: 20, maxHp: 84 }),
     ];
 
-    const fallback = resolveRecommendedPactReplaceSlot(members, 0, SPECIES_RARITY_MAP);
-    expect(fallback).toBe(2);
+    // Baseline species-unaware helper would sacrifice low-HP bench slot 2
+    expect(resolveRecommendedPactReplaceSlot(members, 0, SPECIES_RARITY_MAP)).toBe(2);
 
-    const recommended = resolveDuplicateAwarePactReplaceSlot(
-      members,
-      0,
-      SPECIES_RARITY_RECORD,
-      'corrode_moss',
-    );
-    expect(recommended).not.toBe(0);
-    expect(recommended).toBe(fallback);
+    // R63 contract: living active is the sole duplicate -> returns -1 (Record, Map & trimmed target)
+    expect(
+      resolveDuplicateAwarePactReplaceSlot(members, 0, SPECIES_RARITY_RECORD, 'corrode_moss'),
+    ).toBe(-1);
+    expect(
+      resolveDuplicateAwarePactReplaceSlot(members, 0, SPECIES_RARITY_MAP, 'corrode_moss'),
+    ).toBe(-1);
+    expect(
+      resolveDuplicateAwarePactReplaceSlot(members, 0, SPECIES_RARITY_RECORD, '  corrode_moss  '),
+    ).toBe(-1);
 
-    // If active duplicate is FAINTED (hp <= 0), it is non-living-active and IS eligible
-    const faintedActiveDup = [
-      makeCreature('corrode_moss', 'ally_0', { row: 'front', hp: 0, maxHp: 84 }),
-      makeCreature('echo_eave', 'ally_1', { row: 'back', hp: 78, maxHp: 78 }),
+    // Even when a distinct bench species is fainted (hp === 0), sole living active duplicate still recommends -1
+    const withFaintedDistinctBench = [
+      makeCreature('corrode_moss', 'ally_0', { row: 'front', hp: 84, maxHp: 84 }),
+      makeCreature('echo_eave', 'ally_1', { row: 'back', hp: 0, maxHp: 78 }),
       makeCreature('ember_candle', 'ally_2', { row: 'back', hp: 20, maxHp: 84 }),
     ];
     expect(
       resolveDuplicateAwarePactReplaceSlot(
-        faintedActiveDup,
+        withFaintedDistinctBench,
         0,
         SPECIES_RARITY_RECORD,
         'corrode_moss',
       ),
+    ).toBe(-1);
+  });
+
+  it('3b. Living active duplicate + non-living-active bench duplicate: bench duplicate slot STILL wins over -1', () => {
+    // Bench duplicate AFTER living active: [corrode_moss(active), corrode_moss(bench), ember_candle] -> slot 1
+    const benchAfterActive = [
+      makeCreature('corrode_moss', 'ally_0', { row: 'front', hp: 84, maxHp: 84 }),
+      makeCreature('corrode_moss', 'ally_1', { row: 'back', hp: 84, maxHp: 84 }),
+      makeCreature('ember_candle', 'ally_2', { row: 'back', hp: 10, maxHp: 84 }),
+    ];
+    expect(
+      resolveDuplicateAwarePactReplaceSlot(
+        benchAfterActive,
+        0,
+        SPECIES_RARITY_RECORD,
+        'corrode_moss',
+      ),
+    ).toBe(1);
+    expect(
+      resolveDuplicateAwarePactReplaceSlot(benchAfterActive, 0, SPECIES_RARITY_MAP, 'corrode_moss'),
+    ).toBe(1);
+
+    // Bench duplicate BEFORE living active: [corrode_moss(bench 0), corrode_moss(active 1), ember_candle(bench 2)] -> slot 0
+    const benchBeforeActive = [
+      makeCreature('corrode_moss', 'ally_0', { row: 'back', hp: 84, maxHp: 84 }),
+      makeCreature('corrode_moss', 'ally_1', { row: 'front', hp: 84, maxHp: 84 }),
+      makeCreature('ember_candle', 'ally_2', { row: 'back', hp: 10, maxHp: 84 }),
+    ];
+    expect(
+      resolveDuplicateAwarePactReplaceSlot(
+        benchBeforeActive,
+        1,
+        SPECIES_RARITY_RECORD,
+        'corrode_moss',
+      ),
     ).toBe(0);
+
+    // Living active duplicate + two bench duplicates -> lowest HP ratio bench duplicate wins
+    const livingActivePlusTwoBenchDups = [
+      makeCreature('corrode_moss', 'ally_0', { row: 'front', hp: 84, maxHp: 84 }),
+      makeCreature('corrode_moss', 'ally_1', { row: 'back', hp: 20, maxHp: 84 }),
+      makeCreature('corrode_moss', 'ally_2', { row: 'back', hp: 60, maxHp: 84 }),
+    ];
+    expect(
+      resolveDuplicateAwarePactReplaceSlot(
+        livingActivePlusTwoBenchDups,
+        0,
+        SPECIES_RARITY_RECORD,
+        'corrode_moss',
+      ),
+    ).toBe(1);
+  });
+
+  it('3c. Fainted/non-positive/NaN active duplicate is non-living-active and STILL returns activeIndex', () => {
+    for (const nonPositiveHp of [0, -5, Number.NaN, Number.NEGATIVE_INFINITY]) {
+      const faintedActiveDup = [
+        makeCreature('corrode_moss', 'ally_0', { row: 'front', hp: nonPositiveHp, maxHp: 84 }),
+        makeCreature('echo_eave', 'ally_1', { row: 'back', hp: 78, maxHp: 78 }),
+        makeCreature('ember_candle', 'ally_2', { row: 'back', hp: 20, maxHp: 84 }),
+      ];
+      expect(
+        resolveDuplicateAwarePactReplaceSlot(
+          faintedActiveDup,
+          0,
+          SPECIES_RARITY_RECORD,
+          'corrode_moss',
+        ),
+        `active hp=${String(nonPositiveHp)}`,
+      ).toBe(0);
+    }
+
+    // Fainted active duplicate at non-zero index 1 -> returns 1
+    const faintedActiveAtOne = [
+      makeCreature('echo_eave', 'ally_0', { row: 'back', hp: 78, maxHp: 78 }),
+      makeCreature('corrode_moss', 'ally_1', { row: 'front', hp: 0, maxHp: 84 }),
+      makeCreature('ember_candle', 'ally_2', { row: 'back', hp: 10, maxHp: 84 }),
+    ];
+    expect(
+      resolveDuplicateAwarePactReplaceSlot(
+        faintedActiveAtOne,
+        1,
+        SPECIES_RARITY_RECORD,
+        'corrode_moss',
+      ),
+    ).toBe(1);
+  });
+
+  it('3d. Edge cases: sparse/null arrays with living active duplicate at non-zero index & hp: Infinity living active duplicate return -1', () => {
+    // Sparse array [null, dupActive, other1, other2] with activeIndex 1 -> -1
+    const sparseLeadingNull = [
+      null,
+      makeCreature('corrode_moss', 'ally_1', { row: 'front', hp: 84, maxHp: 84 }),
+      makeCreature('echo_eave', 'ally_2', { row: 'back', hp: 78, maxHp: 78 }),
+      makeCreature('ember_candle', 'ally_3', { row: 'back', hp: 10, maxHp: 84 }),
+    ];
+    expect(
+      resolveDuplicateAwarePactReplaceSlot(
+        sparseLeadingNull,
+        1,
+        SPECIES_RARITY_RECORD,
+        'corrode_moss',
+      ),
+    ).toBe(-1);
+
+    // Sparse array [other0, null, dupActive, other3] with activeIndex 2 -> -1
+    const sparseMidNull = [
+      makeCreature('echo_eave', 'ally_0', { row: 'back', hp: 78, maxHp: 78 }),
+      null,
+      makeCreature('corrode_moss', 'ally_2', { row: 'front', hp: 84, maxHp: 84 }),
+      makeCreature('ember_candle', 'ally_3', { row: 'back', hp: 0, maxHp: 84 }),
+    ];
+    expect(
+      resolveDuplicateAwarePactReplaceSlot(sparseMidNull, 2, SPECIES_RARITY_RECORD, 'corrode_moss'),
+    ).toBe(-1);
+
+    // hp: Infinity is strictly > 0 -> living active duplicate -> returns -1
+    const infHpActiveDup = [
+      makeCreature('corrode_moss', 'ally_0', {
+        row: 'front',
+        hp: Number.POSITIVE_INFINITY,
+        maxHp: 84,
+      }),
+      makeCreature('echo_eave', 'ally_1', { row: 'back', hp: 78, maxHp: 78 }),
+      makeCreature('ember_candle', 'ally_2', { row: 'back', hp: 10, maxHp: 84 }),
+    ];
+    expect(
+      resolveDuplicateAwarePactReplaceSlot(
+        infHpActiveDup,
+        0,
+        SPECIES_RARITY_RECORD,
+        'corrode_moss',
+      ),
+    ).toBe(-1);
   });
 
   it('4. Sparse full party [null, m1(active), dupM2, otherM3] returns exact raw sim index 2 (never shifted)', () => {
@@ -752,6 +923,46 @@ describe('R53 Duplicate-Species Smart Pact Replacement Recommendation', () => {
         activeIndex: 0,
         targetSpeciesId: '   ',
       },
+      {
+        name: 'empty-string targetSpeciesId',
+        members: [
+          makeCreature('corrode_moss', 'a0', { row: 'front', hp: 84, maxHp: 84 }),
+          makeCreature('echo_eave', 'a1', { row: 'back', hp: 78, maxHp: 78 }),
+          makeCreature('ember_candle', 'a2', { row: 'back', hp: 20, maxHp: 84 }),
+        ],
+        activeIndex: 0,
+        targetSpeciesId: '',
+      },
+      {
+        name: 'out-of-bounds negative activeIndex with non-matching target',
+        members: [
+          makeCreature('echo_eave', 'a0', { row: 'front', hp: 78, maxHp: 78 }),
+          makeCreature('corrode_moss', 'a1', { row: 'back', hp: 20, maxHp: 84 }),
+          makeCreature('ember_candle', 'a2', { row: 'back', hp: 84, maxHp: 84 }),
+        ],
+        activeIndex: -1,
+        targetSpeciesId: 'seal_stele',
+      },
+      {
+        name: 'out-of-bounds high activeIndex with non-matching target',
+        members: [
+          makeCreature('echo_eave', 'a0', { row: 'front', hp: 78, maxHp: 78 }),
+          makeCreature('corrode_moss', 'a1', { row: 'back', hp: 20, maxHp: 84 }),
+          makeCreature('ember_candle', 'a2', { row: 'back', hp: 84, maxHp: 84 }),
+        ],
+        activeIndex: 99,
+        targetSpeciesId: 'seal_stele',
+      },
+      {
+        name: 'NaN activeIndex with non-matching target',
+        members: [
+          makeCreature('echo_eave', 'a0', { row: 'front', hp: 78, maxHp: 78 }),
+          makeCreature('corrode_moss', 'a1', { row: 'back', hp: 20, maxHp: 84 }),
+          makeCreature('ember_candle', 'a2', { row: 'back', hp: 84, maxHp: 84 }),
+        ],
+        activeIndex: Number.NaN,
+        targetSpeciesId: 'seal_stele',
+      },
     ];
 
     for (const tc of cases) {
@@ -779,6 +990,36 @@ describe('R53 Duplicate-Species Smart Pact Replacement Recommendation', () => {
         `${tc.name} (Map lookup)`,
       ).toBe(expected);
     }
+
+    // activeIndex pointing to null with non-matching target -> falls back identically to resolveRecommendedPactReplaceSlot
+    const nullActiveMembers = [
+      null,
+      makeCreature('echo_eave', 'a1', { row: 'back', hp: 78, maxHp: 78 }),
+      makeCreature('ember_candle', 'a2', { row: 'back', hp: 15, maxHp: 84 }),
+    ];
+    const expectedNullActive = resolveRecommendedPactReplaceSlot(
+      nullActiveMembers as unknown as readonly CreatureInstance[],
+      0,
+      SPECIES_RARITY_MAP,
+    );
+    expect(
+      resolveDuplicateAwarePactReplaceSlot(
+        nullActiveMembers,
+        0,
+        SPECIES_RARITY_RECORD,
+        'seal_stele',
+      ),
+    ).toBe(expectedNullActive);
+
+    // activeIndex pointing to null with matching non-active member -> returns that member's index (NOT -1)
+    expect(
+      resolveDuplicateAwarePactReplaceSlot(
+        nullActiveMembers,
+        0,
+        SPECIES_RARITY_RECORD,
+        'echo_eave',
+      ),
+    ).toBe(1);
   });
 });
 
@@ -931,7 +1172,7 @@ describe('R53 ExploreScene.requestAttemptPact() duplicate-aware recommendation i
     }
   });
 
-  it('Living active duplicate in ExploreScene never recommends slot 0 and switches recommendation cleanly by targeted enemy species', () => {
+  it('R63 living active duplicate in ExploreScene passes recommendedSlotIndex: -1 (zero recommended slots), lights up ◆ 推荐仅入谱 & duplicate-lead note, and switches cleanly to bench duplicate', () => {
     activeEnv = installTestEnv('?new=1&seed=53004');
     const scene = new ExploreScene({
       uiContainer: activeEnv.host as unknown as HTMLElement,
@@ -953,35 +1194,110 @@ describe('R53 ExploreScene.requestAttemptPact() duplicate-aware recommendation i
       });
 
       const capturedRequests: PactReplaceRequest[] = [];
+      const realOpen = scene.pactReplaceModal!.open.bind(scene.pactReplaceModal!);
       vi.spyOn(scene.pactReplaceModal!, 'open').mockImplementation((req) => {
         capturedRequests.push(req);
+        realOpen(req);
       });
 
-      // Targeting foe 0 (corrode_moss, matches living active slot 0) -> falls back to lowest-HP bench slot 2
+      // Targeting foe 0 (corrode_moss, matches ONLY living active slot 0) -> recommendedSlotIndex: -1 & codex-only UI lit up!
       scene.selectedTargetIndex = 0;
       scene.hasManualTargetSelection = true;
       scene.refreshViewModel();
       scene.requestAttemptPact();
 
-      // Targeting foe 1 (echo_eave, matches bench slot 1) -> recommends bench duplicate slot 1
+      expect(capturedRequests).toHaveLength(1);
+      const req0 = capturedRequests[0]!;
+      expect(req0.targetSpeciesId).toBe('corrode_moss');
+      expect(req0.recommendedSlotIndex).toBe(-1);
+      expect(req0.slots[0]!.isLivingActive).toBe(true);
+      expect(req0.slots.every((s) => s.isRecommended === false)).toBe(true);
+
+      // Verify real mounted @mon-ui pactReplaceModal DOM highlights ◆ 推荐仅入谱 & duplicate-lead note
+      const codexOnlyBtn = activeEnv.host.findByClass('nc-pact-replace-codex-btn')!;
+      const recommendNote = activeEnv.host.findByClass('nc-pact-replace-recommend-note')!;
+      const slotButtons0 = activeEnv.host.findAllByClass('nc-pact-replace-slot');
+      expect(codexOnlyBtn).not.toBeNull();
+      expect(codexOnlyBtn.classList.contains('nc-pact-replace-codex-btn--recommended')).toBe(true);
+      expect(codexOnlyBtn.getAttribute('aria-current')).toBe('true');
+      expect(codexOnlyBtn.textContent).toContain('◆ 推荐仅入谱');
+      expect(activeEnv.doc.activeElement).toBe(codexOnlyBtn);
+      expect(recommendNote).not.toBeNull();
+      expect(recommendNote.hidden).toBe(false);
+      expect(recommendNote.textContent).toContain('队内已有同名夜兽，建议 [0] 仅结契入谱不换位');
+      expect(
+        slotButtons0.filter((b) => b.classList.contains('nc-pact-replace-slot--recommended')),
+      ).toHaveLength(0);
+
+      // Targeting foe 1 (echo_eave, matches bench slot 1) -> recommends bench duplicate slot 1 and clears codex-only state
+      scene.pactReplaceModal!.close();
       scene.selectedTargetIndex = 1;
       scene.hasManualTargetSelection = true;
       scene.refreshViewModel();
       scene.requestAttemptPact();
 
       expect(capturedRequests).toHaveLength(2);
-      const req0 = capturedRequests[0]!;
-      expect(req0.recommendedSlotIndex).toBe(2);
-      expect(req0.slots[0]!.isLivingActive).toBe(true);
-      expect(req0.slots[0]!.isRecommended).toBe(false);
-      expect(req0.slots[2]!.isRecommended).toBe(true);
-
       const req1 = capturedRequests[1]!;
+      expect(req1.targetSpeciesId).toBe('echo_eave');
       expect(req1.recommendedSlotIndex).toBe(1);
       expect(req1.slots[0]!.isLivingActive).toBe(true);
       expect(req1.slots[0]!.isRecommended).toBe(false);
       expect(req1.slots[1]!.isRecommended).toBe(true);
       expect(req1.slots[2]!.isRecommended).toBe(false);
+
+      expect(codexOnlyBtn.classList.contains('nc-pact-replace-codex-btn--recommended')).toBe(false);
+      expect(codexOnlyBtn.getAttribute('aria-current')).toBeNull();
+      expect(recommendNote.hidden).toBe(true);
+      const slotButtons1 = activeEnv.host.findAllByClass('nc-pact-replace-slot');
+      expect(slotButtons1[1]!.classList.contains('nc-pact-replace-slot--recommended')).toBe(true);
+      expect(activeEnv.doc.activeElement).toBe(slotButtons1[1]);
+    } finally {
+      scene.dispose();
+    }
+  });
+
+  it('R63 living active duplicate + bench duplicate in ExploreScene still recommends bench duplicate slot 1 (not -1)', () => {
+    activeEnv = installTestEnv('?new=1&seed=53006');
+    const scene = new ExploreScene({
+      uiContainer: activeEnv.host as unknown as HTMLElement,
+    }) as unknown as ExploreSceneInternals;
+    scene.create();
+
+    try {
+      const m0 = makeCreature('corrode_moss', 'ally_0', { row: 'front', hp: 84, maxHp: 84 });
+      const m1 = makeCreature('corrode_moss', 'ally_1', { row: 'back', hp: 84, maxHp: 84 });
+      const m2 = makeCreature('ember_candle', 'ally_2', { row: 'back', hp: 14, maxHp: 84 });
+      const wildMoss = makeCreature('corrode_moss', 'foe_moss', { row: 'front', hp: 40, maxHp: 84 });
+
+      scene.runState = makeBattleRunState({
+        seed: 53006,
+        members: [m0, m1, m2],
+        activeIndex: 0,
+        enemies: [wildMoss],
+      });
+      scene.selectedTargetIndex = 0;
+      scene.hasManualTargetSelection = false;
+      scene.refreshViewModel();
+
+      let capturedRequest: PactReplaceRequest | null = null;
+      const realOpen = scene.pactReplaceModal!.open.bind(scene.pactReplaceModal!);
+      vi.spyOn(scene.pactReplaceModal!, 'open').mockImplementation((req) => {
+        capturedRequest = req;
+        realOpen(req);
+      });
+
+      scene.requestAttemptPact();
+      expect(capturedRequest).not.toBeNull();
+      const req = capturedRequest!;
+      expect(req.targetSpeciesId).toBe('corrode_moss');
+      expect(req.recommendedSlotIndex).toBe(1);
+      expect(req.slots[0]!.isLivingActive).toBe(true);
+      expect(req.slots[0]!.isRecommended).toBe(false);
+      expect(req.slots[1]!.isRecommended).toBe(true);
+      expect(req.slots[2]!.isRecommended).toBe(false);
+
+      const codexOnlyBtn = activeEnv.host.findByClass('nc-pact-replace-codex-btn')!;
+      expect(codexOnlyBtn.classList.contains('nc-pact-replace-codex-btn--recommended')).toBe(false);
     } finally {
       scene.dispose();
     }

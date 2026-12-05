@@ -1235,8 +1235,11 @@ function toPactReplaceRarityMap(
  * 3) lower rarity (`common < uncommon < rare < boss`),
  * 4) higher `slotIndex` on ties.
  * Never recommends a living active member (`slotIdx === activeIndex && member.hp > 0`).
- * Falls back identically to `resolveRecommendedPactReplaceSlot` when no duplicate
- * non-living-active slot exists or `targetSpeciesId` is absent.
+ * When the living active member matches `targetSpeciesId` and no non-living-active
+ * duplicate exists in `members`, returns `-1` (recommending `[0] 仅结契入谱` instead
+ * of sacrificing a distinct bench species).
+ * Falls back identically to `resolveRecommendedPactReplaceSlot` when no member matches
+ * `targetSpeciesId` or `targetSpeciesId` is absent.
  */
 export function resolveDuplicateAwarePactReplaceSlot(
   members: readonly (PactReplaceSlotCandidate | null | undefined)[],
@@ -1253,16 +1256,18 @@ export function resolveDuplicateAwarePactReplaceSlot(
     let bestHp = 0;
     let bestMaxHp = 1;
     let bestRarityRank = Number.MAX_SAFE_INTEGER;
+    let hasLivingActiveDuplicate = false;
 
     for (let slotIdx = 0; slotIdx < members.length; slotIdx += 1) {
       const member = members[slotIdx];
       if (member == null) {
         continue;
       }
-      if (slotIdx === activeIndex && member.hp > 0) {
+      if (member.speciesId !== normalizedTargetSpeciesId) {
         continue;
       }
-      if (member.speciesId !== normalizedTargetSpeciesId) {
+      if (slotIdx === activeIndex && member.hp > 0) {
+        hasLivingActiveDuplicate = true;
         continue;
       }
 
@@ -1305,6 +1310,9 @@ export function resolveDuplicateAwarePactReplaceSlot(
 
     if (bestIdx !== -1) {
       return bestIdx;
+    }
+    if (hasLivingActiveDuplicate) {
+      return -1;
     }
   }
 
