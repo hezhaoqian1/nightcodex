@@ -2171,10 +2171,10 @@ describe('Dynamic floor-rule visuals (4F corrodeTide, 3F patrolLanterns, 5F twil
       }
     }
 
-    // 1b. Explored walkable (2,6) renders quiet static corner ticks (accentBright@0.40) identically across calm/warning/surge.
+    // 1b. Explored walkable (2,6) renders quiet static corner ticks (accentBright@0.50) identically across calm/warning/surge.
     const exploredAndBlockedMask = [...hiddenOrWallMask];
     exploredAndBlockedMask[6 * width + 2] = true; // explored walkable
-    const exploredTideStyle = withAlpha(p4.accentBright, 0.4);
+    const exploredTideStyle = withAlpha(p4.accentBright, 0.5);
     let refExploredOps: readonly RecordedOp[] | null = null;
     for (const phase of ['calm', 'warning', 'surge'] as const) {
       const rec = createRecordingCtx();
@@ -2520,7 +2520,7 @@ describe('Dynamic floor-rule visuals (4F corrodeTide, 3F patrolLanterns, 5F twil
     const surgeFillAlpha = parseRgbaAlpha(surgeFillOp.style);
     const surgeSolidRimAlpha = parseRgbaAlpha(surgeRimOp.style);
 
-    expect(calmRenderedAlpha).toBeCloseTo(0.54, 4);
+    expect(calmRenderedAlpha).toBeCloseTo(0.58, 4);
     expect(warningTroughFillAlpha).toBeCloseTo(0.07, 4);
     expect(warningPeakFillAlpha).toBeCloseTo(0.12, 4);
     expect(warningTroughRimAlpha).toBeCloseTo(0.6, 4);
@@ -2552,7 +2552,7 @@ describe('Dynamic floor-rule visuals (4F corrodeTide, 3F patrolLanterns, 5F twil
       ['floorBase', p4.floorBase],
       ['floorWash', p4.floorWash],
     ] as const) {
-      // 'calm' outer ticks (accentBright@0.54) must clear WCAG 1.4.11 >= 3.0:1 over both 4F floorBase & floorWash.
+      // 'calm' outer ticks (accentBright@0.58) must clear WCAG 1.4.11 >= 3.0:1 over both 4F floorBase & floorWash.
       const calmComp = blendHex(p4.accentBright, groundHex, calmRenderedAlpha);
       const calmCr = lumContrastRatio(rgbLuminance(calmComp.r, calmComp.g, calmComp.b), relativeLuminance(groundHex));
       expect(calmCr, `4F calm ticks over ${groundName} CR=${calmCr.toFixed(2)}:1`).toBeGreaterThanOrEqual(3.0);
@@ -3371,8 +3371,12 @@ describe('Dynamic floor-rule visuals (4F corrodeTide, 3F patrolLanterns, 5F twil
       surge: [withAlpha(p4.accentMid, 0.2), withAlpha(p4.accentBright, 0.82), p4.accentBright],
     };
 
-    // 1. Direct fallback mode: for every phase, flooded static seals (relic, encounter, vault, altar, entrance)
-    // AND animated seals (exit, boss) MUST appear strictly AFTER the last corrodeTide overlay op!
+    // 1. Direct fallback mode:
+    //    - On 'warning'/'surge' (which paint a center flood wash): flooded static seals (relic, encounter, vault, altar, entrance)
+    //      re-stamp strictly AFTER the last corrodeTide overlay op!
+    //    - On 'calm' (outer corner L-ticks only, strictly disjoint from seals): static seals draw ONCE in the static pass
+    //      (never double-composited after corrodeTide!).
+    //    - Across ALL 3 phases: flooded animated 'exit' & 'boss' seals render ONCE in Pass 2b strictly AFTER corrodeTide!
     for (const phase of ['calm', 'warning', 'surge'] as const) {
       const rec = createRecordingCtx();
       drawDungeonViewport(rec.ctx, buildFloodedSealsView(phase), VIEWPORT.width, VIEWPORT.height, 0.35, {
@@ -3392,33 +3396,40 @@ describe('Dynamic floor-rule visuals (4F corrodeTide, 3F patrolLanterns, 5F twil
       expect(lastTideIdx, `phase=${phase}: corrodeTide ops must be present`).toBeGreaterThan(-1);
 
       const afterTideOps = rec.ops.slice(lastTideIdx + 1);
+      const shouldRestampStatic = phase !== 'calm';
       expect(
         afterTideOps.some((o) => o.op === 'stroke' && o.style === PALETTE.jadeBright),
-        `phase=${phase}: flooded relic seal stroke must paint strictly AFTER corrodeTide`,
-      ).toBe(true);
+        `phase=${phase}: flooded relic seal stroke post-tide re-stamp=${shouldRestampStatic}`,
+      ).toBe(shouldRestampStatic);
       expect(
         afterTideOps.some((o) => o.op === 'stroke' && o.style === PALETTE.foeOchre),
-        `phase=${phase}: flooded encounter seal stroke must paint strictly AFTER corrodeTide`,
-      ).toBe(true);
+        `phase=${phase}: flooded encounter seal stroke post-tide re-stamp=${shouldRestampStatic}`,
+      ).toBe(shouldRestampStatic);
       expect(
         afterTideOps.some((o) => o.op === 'strokeRect' && o.style === PALETTE.amberBright),
-        `phase=${phase}: flooded vault seal stroke must paint strictly AFTER corrodeTide`,
-      ).toBe(true);
+        `phase=${phase}: flooded vault seal stroke post-tide re-stamp=${shouldRestampStatic}`,
+      ).toBe(shouldRestampStatic);
       expect(
         afterTideOps.some((o) => o.op === 'stroke' && o.style === PALETTE.weaknessViolet),
-        `phase=${phase}: flooded altar seal stroke must paint strictly AFTER corrodeTide`,
-      ).toBe(true);
+        `phase=${phase}: flooded altar seal stroke post-tide re-stamp=${shouldRestampStatic}`,
+      ).toBe(shouldRestampStatic);
       expect(
         afterTideOps.some((o) => o.op === 'stroke' && o.style === PALETTE.textPrimary),
-        `phase=${phase}: flooded entrance seal stroke must paint strictly AFTER corrodeTide`,
-      ).toBe(true);
-      // Flooded animated 'exit' and 'boss' seals draw exactly ONCE after tide (in Pass 2b), never double-drawn!
+        `phase=${phase}: flooded entrance seal stroke post-tide re-stamp=${shouldRestampStatic}`,
+      ).toBe(shouldRestampStatic);
+      if (phase === 'calm') {
+        // Static seals must draw ONCE total on 'calm' (no double-compositing!).
+        expect(rec.ops.filter((o) => o.op === 'stroke' && o.style === PALETTE.jadeBright)).toHaveLength(1);
+        expect(rec.ops.filter((o) => o.op === 'strokeRect' && o.style === PALETTE.amberBright)).toHaveLength(1);
+      }
+      // Flooded animated 'exit' and 'boss' inner full-opacity emblem strokes (alpha === 1) draw ONCE after tide (in Pass 2b)!
+      // On 'warning'/'surge' vault clasp adds 1 full-opacity amberBright stroke (total 3); on 'calm' only exit's 2 render post-tide.
       expect(
-        afterTideOps.filter((o) => o.op === 'stroke' && o.style === PALETTE.amberBright),
+        afterTideOps.filter((o) => o.op === 'stroke' && o.style === PALETTE.amberBright && (o.alpha ?? 1) === 1),
         `phase=${phase}: flooded animated exit seal must render once in Pass 2b without double-draw`,
-      ).toHaveLength(3); // 1 vault clasp stroke + 2 exit strokes (arch + steps)
+      ).toHaveLength(shouldRestampStatic ? 3 : 2);
       expect(
-        afterTideOps.filter((o) => o.op === 'stroke' && o.style === PALETTE.dangerCoral),
+        afterTideOps.filter((o) => o.op === 'stroke' && o.style === PALETTE.dangerCoral && (o.alpha ?? 1) === 1),
         `phase=${phase}: flooded animated boss seal must render once in Pass 2b without double-draw`,
       ).toHaveLength(2); // hex frame + horns
       // Dry 'sanctuary' seal (allyTeal) must NOT be redundantly redrawn after corrodeTide.
@@ -22133,7 +22144,7 @@ describe('[Audit 393795a1 Finding #4 P1] 4F Corrode Tide explored-fog visibility
       expect(py).toBeLessThanOrEqual(tile26Y0 + tileSize);
     }
 
-    // Verify explored contrast >= 2.0:1 over 50%-abyssBg-veiled floorWash & floorBase across Normal + P/D/T.
+    // Verify explored contrast >= 3.0:1 over 50%-abyssBg-veiled floorWash & floorBase across Normal + P/D/T.
     const expColor = parseRenderedStrokeColor(expStrokeOp.style, expStrokeOp.alpha);
     const cvdModes = [
       ['Protanopia', MACHADO_PROTAN],
@@ -22152,8 +22163,8 @@ describe('[Audit 393795a1 Finding #4 P1] 4F Corrode Tide explored-fog visibility
       );
       expect(
         normalCr,
-        `4F explored tide over veiled ${groundName} Normal CR=${normalCr.toFixed(2)}:1 must clear >= 2.0:1`,
-      ).toBeGreaterThanOrEqual(2.0);
+        `4F explored tide over veiled ${groundName} Normal CR=${normalCr.toFixed(2)}:1 must clear >= 3.0:1`,
+      ).toBeGreaterThanOrEqual(3.0);
       for (const [modeName, matrix] of cvdModes) {
         const cvdCr = lumContrastRatio(
           simulatedLuminanceRgb(comp.r, comp.g, comp.b, matrix),
@@ -22161,13 +22172,35 @@ describe('[Audit 393795a1 Finding #4 P1] 4F Corrode Tide explored-fog visibility
         );
         expect(
           cvdCr,
-          `4F explored tide over veiled ${groundName} [${modeName}] CR=${cvdCr.toFixed(2)}:1 must clear >= 2.0:1`,
-        ).toBeGreaterThanOrEqual(2.0);
+          `4F explored tide over veiled ${groundName} [${modeName}] CR=${cvdCr.toFixed(2)}:1 must clear >= 3.0:1`,
+        ).toBeGreaterThanOrEqual(3.0);
       }
     }
 
-    // 5. Explored flooded tile with a static room seal ('sanctuary') re-stamps strictly ABOVE the explored tide stroke
-    //    and remains static across timeSec (zero animation in fog!).
+    // 5. Explored flooded tile with a static room seal ('sanctuary') renders ONCE at 0.78 alpha (baked in StaticDungeonCache,
+    //    strictly disjoint from outer explored tide corner ticks, never double-composited on main canvas) with zero animation across timeSec!
+    const directExpSealRec = createRecordingCtx();
+    drawDungeonViewport(
+      directExpSealRec.ctx,
+      buildAudit4FTideView({
+        exploredSealAt26: 'sanctuary',
+        corrodeTide: { phase: 'surge', floodedMask: exploredOnlyMask },
+      }),
+      VIEWPORT.width,
+      VIEWPORT.height,
+      0.0,
+      { skipPlayerToken: true },
+    );
+    const sanctuaryRingStyle = withAlpha(PALETTE.jadeBright, 0.48);
+    const directSanctuaryRings = directExpSealRec.ops.filter(
+      (o) => o.op === 'stroke' && o.style === sanctuaryRingStyle,
+    );
+    expect(
+      directSanctuaryRings,
+      'explored room seal on flooded tile must render ONCE at 0.78 alpha (never double-composited)',
+    ).toHaveLength(1);
+    expect(directSanctuaryRings[0]!.alpha).toBeCloseTo(0.78, 4);
+
     activeDom = installSpyDom();
     const expSealRecA = createRecordingCtx();
     drawDungeonViewport(
@@ -22195,19 +22228,21 @@ describe('[Audit 393795a1 Finding #4 P1] 4F Corrode Tide explored-fog visibility
     );
     expect(expSealRecA.getSaveDepth()).toBe(0);
     expect(expSealRecB.ops).toEqual(expSealRecA.ops);
-    const exploredTideStrokeIdx = expSealRecA.ops.findIndex(
-      (o) => o.op === 'stroke' && o.style === expStrokeOp.style,
-    );
-    const sanctuaryRingStyle = withAlpha(PALETTE.jadeBright, 0.48);
-    const sanctuaryRingIdx = expSealRecA.ops.findIndex(
+    const staticCanvas = activeDom.findStaticDungeonCanvas()!;
+    expect(staticCanvas).toBeDefined();
+    const staticSanctuaryRings = staticCanvas.ctxHandle.ops.filter(
       (o) => o.op === 'stroke' && o.style === sanctuaryRingStyle,
     );
-    expect(exploredTideStrokeIdx, 'explored tide stroke must be emitted on main canvas').toBeGreaterThan(-1);
+    expect(staticSanctuaryRings, 'explored seal baked once on StaticDungeonCache at 0.78 alpha').toHaveLength(1);
+    expect(staticSanctuaryRings[0]!.alpha).toBeCloseTo(0.78, 4);
     expect(
-      sanctuaryRingIdx,
-      'explored room seal on flooded tile must re-stamp strictly AFTER explored tide stroke',
-    ).toBeGreaterThan(exploredTideStrokeIdx);
-    expect(expSealRecA.ops[sanctuaryRingIdx]!.alpha).toBeCloseTo(0.78, 4);
+      expSealRecA.ops.some((o) => o.op === 'stroke' && o.style === expStrokeOp.style),
+      'explored tide stroke must be emitted on main canvas',
+    ).toBe(true);
+    expect(
+      expSealRecA.ops.filter((o) => o.op === 'stroke' && o.style === sanctuaryRingStyle),
+      'explored room seal must NOT be double-composited on main canvas',
+    ).toHaveLength(0);
   });
 
   it('clears WCAG 1.4.11 >= 3.0:1 for visible 4F calm ticks and >= 3.2:1 for warning trough brackets across Normal + Machado P/D/T CVD while preserving strict monotonic escalation and grate rivet clearance', () => {

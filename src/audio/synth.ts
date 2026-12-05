@@ -483,6 +483,15 @@ const UNIT_SWAP_TICK_FREQ_HZ: Readonly<Record<ElementId, number>> = Object.freez
 const CALM_COMBAT_GAIN_SCALE = 0.78;
 const CALM_COMBAT_FILTER_SCALE = 0.72;
 const CALM_SHIELD_BREAK_LP_SCALE = 0.55;
+/** Nocturnal ambience bed & guqin harmonic targets for normal vs calm (`reducedStimulus`) mode. */
+const AMBIENCE_FILTER_CENTER_HZ = 300;
+const AMBIENCE_BED_GAIN_NORMAL = 0.035;
+const AMBIENCE_BED_GAIN_CALM = 0.015;
+const AMBIENCE_LFO_DEPTH_NORMAL_HZ = 120;
+const AMBIENCE_LFO_DEPTH_CALM_HZ = 0;
+const AMBIENCE_GUQIN_LP_NORMAL_HZ = 1800;
+const AMBIENCE_GUQIN_CALM_GAIN_SCALE = 0.45;
+const AMBIENCE_CALM_RAMP_SEC = 0.25;
 /** WuXing-tinted jade-bell lowpass base cutoff and hard ceiling for `heal` (Hz). */
 const HEAL_BASE_LP_HZ = 1800;
 const HEAL_MAX_LP_HZ = 2200;
@@ -651,8 +660,8 @@ function getElementFilterMultiplier(element: ElementId | undefined): number {
 function clampFilterHz(ctx: AudioContext, hz: number): number {
   const sr = ctx.sampleRate;
   const nyqCap = Number.isFinite(sr) && sr > 0 ? Math.min(18000, sr * 0.45) : 18000;
-  const safeHz = Number.isFinite(hz) ? hz : 1000;
-  return Math.max(20, Math.min(nyqCap, safeHz));
+  const safeHz = Number.isFinite(hz) && hz > 0 ? hz : 1000;
+  return Math.max(MIN_EXP_GAIN, Math.min(nyqCap, Math.max(20, safeHz)));
 }
 
 function createDefaultAudioContext(): AudioContext | null {
@@ -1005,7 +1014,12 @@ export class NightcodexAudio {
   }
 
   public setReducedStimulus(enabled: boolean): void {
-    this.reducedStimulus = Boolean(enabled);
+    const next = Boolean(enabled);
+    if (this.reducedStimulus === next) {
+      return;
+    }
+    this.reducedStimulus = next;
+    this.applyAmbienceReducedStimulus();
   }
 
   public isReducedStimulus(): boolean {
@@ -1068,17 +1082,23 @@ export class NightcodexAudio {
         case 'ui-click':
           this.playUiClick(this.ctx, this.sfxGain, effectiveSec, variant, isCalm);
           break;
-        case 'hit-light':
+        case 'hit-light': {
+          const onset = this.resolveCombatOnsetMicroStagger(effectiveSec, nowCtx);
+          const hitLightGainScale = onset.collided
+            ? stackPlan.gainScale * HORIZON_COLLISION_GAIN_SCALE
+            : stackPlan.gainScale;
           this.playHitLight(
             this.ctx,
             this.sfxGain,
-            effectiveSec,
+            onset.effectiveSec,
             element,
-            stackPlan.gainScale,
+            hitLightGainScale,
             stackPlan.detuneRatio,
             isCalm,
           );
+          this.recordCombatCueOnset(onset.effectiveSec, nowCtx);
           break;
+        }
         case 'hit-heavy':
           this.playHitHeavy(
             this.ctx,
@@ -1336,7 +1356,7 @@ export class NightcodexAudio {
         : 0;
     const scheduledSec = nowCtx + delaySec;
 
-    const stagger = this.resolveElementalOnsetMicroStagger(scheduledSec, nowCtx);
+    const stagger = this.resolveCombatOnsetMicroStagger(scheduledSec, nowCtx);
     const effectiveSec = stagger.effectiveSec;
     const priority = resolveCombatPriority(params);
     const acquisition = this.combatLimiter.tryAcquire(
@@ -1365,7 +1385,7 @@ export class NightcodexAudio {
           calmGain.gain.value = CALM_COMBAT_GAIN_SCALE;
           setParamValue(calmGain.gain, CALM_COMBAT_GAIN_SCALE, effectiveSec);
           calmLp.type = 'lowpass';
-          const calmCutoffHz = CALM_ELEMENTAL_LOWPASS_HZ[params.element];
+          const calmCutoffHz = clampFilterHz(ctx, CALM_ELEMENTAL_LOWPASS_HZ[params.element]);
           calmLp.frequency.value = calmCutoffHz;
           setParamValue(calmLp.frequency, calmCutoffHz, effectiveSec);
           calmLp.Q.value = 0.707;
@@ -1609,23 +1629,29 @@ export class NightcodexAudio {
       filter = ctx.createBiquadFilter();
       filter.type = 'bandpass';
       filter.Q.value = 1.4;
-      filter.frequency.value = 300;
-      setParamValue(filter.frequency, 300, now);
+      const bedCenterHz = clampFilterHz(ctx, AMBIENCE_FILTER_CENTER_HZ);
+      filter.frequency.value = bedCenterHz;
+      setParamValue(filter.frequency, bedCenterHz, now);
 
-      // 14-second slow sine LFO sweeping bandpass cleanly across 180–420Hz (300 ± 120Hz)
+      // 14-second slow sine LFO sweeping bandpass cleanly across 180–420Hz (300 ± 120Hz);
+      // dampened to 0Hz under reducedStimulus to eliminate continuous filter wobble.
       lfo = ctx.createOscillator();
       lfo.type = 'sine';
       lfo.frequency.value = 1 / 14;
       setParamValue(lfo.frequency, 1 / 14, now);
 
+      const lfoDepthHz = this.resolveAmbienceLfoDepthHz(ctx, bedCenterHz);
       lfoGain = ctx.createGain();
-      lfoGain.gain.value = 120;
-      setParamValue(lfoGain.gain, 120, now);
+      lfoGain.gain.value = lfoDepthHz;
+      setParamValue(lfoGain.gain, lfoDepthHz, now);
 
+      const targetBedGain = this.reducedStimulus
+        ? AMBIENCE_BED_GAIN_CALM
+        : AMBIENCE_BED_GAIN_NORMAL;
       bedGain = ctx.createGain();
       bedGain.gain.value = MIN_EXP_GAIN;
       setParamValue(bedGain.gain, MIN_EXP_GAIN, now);
-      linearRampParam(bedGain.gain, 0.035, now + 0.6);
+      linearRampParam(bedGain.gain, targetBedGain, now + 0.6);
 
       lfo.connect(lfoGain);
       lfoGain.connect(filter.frequency);
@@ -1703,22 +1729,22 @@ export class NightcodexAudio {
   }
 
   /**
-   * Stops all running ambience timers/nodes, disconnects all active ephemeral voices
-   * and persistent bus nodes, and closes the underlying `AudioContext`.
+   * Immediately stops and disconnects all active SFX and secret-reveal voices and resets
+   * transient burst, onset, throttle, anti-stack, and ambience-ducking lookahead queues
+   * without disturbing persistent ambience managed by `stopAmbience()`.
+   * Safe and idempotent across null, closed, or disposed contexts.
    */
-  public dispose(): void {
-    if (this.disposed) {
-      return;
-    }
-    this.disposed = true;
-    this.unlocked = false;
-
-    this.stopAmbience();
-
-    for (const voice of this.activeVoices) {
+  public stopAllSfx(): void {
+    for (const voice of [...this.activeVoices]) {
+      if (this.ambienceVoices.has(voice)) {
+        continue;
+      }
       this.disposeVoice(voice);
+      this.activeVoices.delete(voice);
     }
-    this.activeVoices.clear();
+    this.disposeAllSecretRevealVoices();
+
+    const hadAmbienceDucking = this.ambienceDuckKnots.length > 0;
     this.lastCueTime.clear();
     this.cueStackEntries.clear();
     this.lastCueStackCtxSec = 0;
@@ -1732,7 +1758,38 @@ export class NightcodexAudio {
     this.lastDuckCtxSec = 0;
     this.recentSecretRevealTimesSec.length = 0;
     this.lastSecretRevealCtxSec = 0;
-    this.disposeAllSecretRevealVoices();
+
+    if (
+      hadAmbienceDucking &&
+      !this.disposed &&
+      this.ctx !== null &&
+      this.ctx.state !== 'closed' &&
+      this.ambienceGain !== null
+    ) {
+      try {
+        const now = this.getSafeCurrentTime(this.ctx);
+        const base = AUDIO_GAIN_DEFAULTS.ambience;
+        anchorAndCancelParam(this.ambienceGain.gain, now, base);
+        linearRampParam(this.ambienceGain.gain, base, now + 0.015);
+      } catch {
+        // Non-fatal: transient queues are already cleared; never throw during teardown.
+      }
+    }
+  }
+
+  /**
+   * Stops all running ambience timers/nodes, disconnects all active ephemeral voices
+   * and persistent bus nodes, and closes the underlying `AudioContext`.
+   */
+  public dispose(): void {
+    if (this.disposed) {
+      return;
+    }
+    this.disposed = true;
+    this.unlocked = false;
+
+    this.stopAmbience();
+    this.stopAllSfx();
 
     this.teardownGraph();
 
@@ -1870,6 +1927,43 @@ export class NightcodexAudio {
 
     anchorAndCancelParam(param, now, target);
     linearRampParam(param, target, now + 0.015);
+  }
+
+  private resolveAmbienceLfoDepthHz(ctx: AudioContext, bedCenterHz: number): number {
+    if (this.reducedStimulus) {
+      return AMBIENCE_LFO_DEPTH_CALM_HZ;
+    }
+    const sr = ctx.sampleRate;
+    const nyqCap = Number.isFinite(sr) && sr > 0 ? Math.min(18000, sr * 0.45) : 18000;
+    const maxSafeSwing = Math.max(0, Math.min(bedCenterHz - 20, nyqCap - bedCenterHz));
+    return Math.min(AMBIENCE_LFO_DEPTH_NORMAL_HZ, maxSafeSwing);
+  }
+
+  private applyAmbienceReducedStimulus(): void {
+    if (
+      !this.ambienceRunning ||
+      this.ambienceBed === null ||
+      this.ctx === null ||
+      this.ctx.state === 'closed'
+    ) {
+      return;
+    }
+    const now = this.getSafeCurrentTime(this.ctx);
+    const targetBedGain = this.reducedStimulus
+      ? AMBIENCE_BED_GAIN_CALM
+      : AMBIENCE_BED_GAIN_NORMAL;
+    const bedCenterHz = clampFilterHz(this.ctx, AMBIENCE_FILTER_CENTER_HZ);
+    const targetLfoDepth = this.resolveAmbienceLfoDepthHz(this.ctx, bedCenterHz);
+
+    try {
+      anchorAndCancelParam(this.ambienceBed.bedGain.gain, now, targetBedGain);
+      linearRampParam(this.ambienceBed.bedGain.gain, targetBedGain, now + AMBIENCE_CALM_RAMP_SEC);
+
+      anchorAndCancelParam(this.ambienceBed.lfoGain.gain, now, targetLfoDepth);
+      linearRampParam(this.ambienceBed.lfoGain.gain, targetLfoDepth, now + AMBIENCE_CALM_RAMP_SEC);
+    } catch {
+      // Non-fatal: keep reducedStimulus flag updated even if param automation fails.
+    }
   }
 
   private canScheduleSfxNow(): boolean {
@@ -2285,7 +2379,7 @@ export class NightcodexAudio {
     return false;
   }
 
-  private resolveElementalOnsetMicroStagger(
+  private resolveCombatOnsetMicroStagger(
     scheduledSec: number,
     nowCtx: number,
   ): { readonly effectiveSec: number; readonly collided: boolean } {
@@ -2520,6 +2614,36 @@ export class NightcodexAudio {
 
     const maxHorizonSec = nowCtx + MAX_SFX_DELAY_SEC + 1e-6;
     let effectiveSec = scheduledSec;
+    let bindStaggered = false;
+    if (cue === 'unlock-chime') {
+      const bindEntries = this.cueStackEntries.get('bind-success');
+      if (bindEntries !== undefined && bindEntries.length > 0) {
+        let maxBindTargetSec = effectiveSec;
+        for (let i = 0; i < bindEntries.length; i++) {
+          const bindEntry = bindEntries[i];
+          if (bindEntry === undefined) {
+            continue;
+          }
+          const deltaReq = scheduledSec - bindEntry.scheduledSec;
+          const deltaCur = maxBindTargetSec - bindEntry.scheduledSec;
+          if (
+            (deltaReq >= -0.12 && deltaReq < 0.25) ||
+            (deltaCur >= -0.12 && deltaCur < 0.25)
+          ) {
+            const staggeredSec = Math.min(
+              nowCtx + MAX_SFX_DELAY_SEC,
+              bindEntry.scheduledSec + 0.26,
+            );
+            if (staggeredSec > maxBindTargetSec) {
+              maxBindTargetSec = staggeredSec;
+            }
+            bindStaggered = true;
+          }
+        }
+        effectiveSec = maxBindTargetSec;
+      }
+    }
+    const baseEffectiveSec = effectiveSec;
     let horizonCollided = false;
     if (entries !== undefined && entries.length > 0) {
       let resolved = false;
@@ -2541,7 +2665,7 @@ export class NightcodexAudio {
         }
         const nextEffective = effectiveSec + policy.staggerStepSec;
         if (nextEffective > maxHorizonSec) {
-          effectiveSec = scheduledSec;
+          effectiveSec = baseEffectiveSec;
           horizonCollided = true;
           resolved = true;
           break;
@@ -2616,9 +2740,17 @@ export class NightcodexAudio {
 
     let gainScale = cueGainScale;
     if (policy.registersCombatAccent) {
-      const burstScale = this.combatLimiter.getAccentGainScale(effectiveSec, nowCtx);
+      const burstScale = bindStaggered
+        ? Math.min(
+            this.combatLimiter.getAccentGainScale(scheduledSec, nowCtx),
+            this.combatLimiter.getAccentGainScale(effectiveSec, nowCtx),
+          )
+        : this.combatLimiter.getAccentGainScale(effectiveSec, nowCtx);
       gainScale =
         cue === 'level-up' ? cueGainScale * burstScale : Math.min(cueGainScale, burstScale);
+    }
+    if (bindStaggered) {
+      gainScale *= 0.85;
     }
     if (horizonCollided) {
       gainScale *= HORIZON_COLLISION_GAIN_SCALE;
@@ -2986,7 +3118,7 @@ export class NightcodexAudio {
       const triLp = ctx.createBiquadFilter();
       nodes.push(triLp);
       triLp.type = 'lowpass';
-      const triLpFreq = 1900 * elMul * filterCalmMul;
+      const triLpFreq = clampFilterHz(ctx, 1900 * elMul * filterCalmMul);
       triLp.frequency.value = triLpFreq;
       setParamValue(triLp.frequency, triLpFreq, t);
       triLp.Q.value = 0.7;
@@ -3010,7 +3142,7 @@ export class NightcodexAudio {
         const clickBp = ctx.createBiquadFilter();
         nodes.push(clickBp);
         clickBp.type = 'bandpass';
-        const clickBpFreq = 1200 * pitch * elMul * filterCalmMul;
+        const clickBpFreq = clampFilterHz(ctx, 1200 * pitch * elMul * filterCalmMul);
         clickBp.frequency.value = clickBpFreq;
         setParamValue(clickBp.frequency, clickBpFreq, t);
         clickBp.Q.value = 3.0;
@@ -3069,7 +3201,10 @@ export class NightcodexAudio {
       nodes.push(lp);
       lp.type = 'lowpass';
       const baseLpFreq = 650 * elMul;
-      const lpFreq = reducedStimulus ? baseLpFreq * CALM_COMBAT_FILTER_SCALE : baseLpFreq;
+      const lpFreq = clampFilterHz(
+        ctx,
+        reducedStimulus ? baseLpFreq * CALM_COMBAT_FILTER_SCALE : baseLpFreq,
+      );
       lp.frequency.value = lpFreq;
       setParamValue(lp.frequency, lpFreq, t);
       lp.Q.value = 0.9;
@@ -3143,9 +3278,10 @@ export class NightcodexAudio {
       nodes.push(chimeLp);
       chimeLp.type = 'lowpass';
       const baseChimeLpFreq = Math.min(1800, 1800 * elMul);
-      const chimeLpFreq = reducedStimulus
-        ? baseChimeLpFreq * CALM_COMBAT_FILTER_SCALE
-        : baseChimeLpFreq;
+      const chimeLpFreq = clampFilterHz(
+        ctx,
+        reducedStimulus ? baseChimeLpFreq * CALM_COMBAT_FILTER_SCALE : baseChimeLpFreq,
+      );
       chimeLp.frequency.value = chimeLpFreq;
       setParamValue(chimeLp.frequency, chimeLpFreq, t);
       chimeLp.Q.value = 0.8;
@@ -3313,7 +3449,10 @@ export class NightcodexAudio {
       nodes.push(lp);
       lp.type = 'lowpass';
       const baseLpFreq = Math.min(700, 700 * elMul);
-      const lpFreq = reducedStimulus ? baseLpFreq * CALM_COMBAT_FILTER_SCALE : baseLpFreq;
+      const lpFreq = clampFilterHz(
+        ctx,
+        reducedStimulus ? baseLpFreq * CALM_COMBAT_FILTER_SCALE : baseLpFreq,
+      );
       lp.frequency.value = lpFreq;
       setParamValue(lp.frequency, lpFreq, t);
       lp.Q.value = 1.0;
@@ -3387,7 +3526,7 @@ export class NightcodexAudio {
         const ng = ctx.createGain();
         nodes.push(bp, ng);
         bp.type = 'bandpass';
-        const scaledBp = bpFreqHz * filterCalmMul;
+        const scaledBp = clampFilterHz(ctx, bpFreqHz * filterCalmMul);
         bp.frequency.value = scaledBp;
         setParamValue(bp.frequency, scaledBp, t);
         bp.Q.value = q;
@@ -3403,7 +3542,7 @@ export class NightcodexAudio {
 
       switch (clanKey) {
         case 'clan-echo': {
-          const lpFreq = Math.min(2200, 2200 * elMul) * filterCalmMul;
+          const lpFreq = clampFilterHz(ctx, Math.min(2200, 2200 * elMul) * filterCalmMul);
           lp.frequency.value = lpFreq;
           setParamValue(lp.frequency, lpFreq, t);
 
@@ -3440,7 +3579,7 @@ export class NightcodexAudio {
           break;
         }
         case 'clan-ember': {
-          const lpFreq = Math.min(1250, 1250 * elMul) * filterCalmMul;
+          const lpFreq = clampFilterHz(ctx, Math.min(1250, 1250 * elMul) * filterCalmMul);
           lp.frequency.value = lpFreq;
           setParamValue(lp.frequency, lpFreq, t);
 
@@ -3464,7 +3603,7 @@ export class NightcodexAudio {
           break;
         }
         case 'clan-corrode': {
-          const lpFreq = Math.min(980, 980 * elMul) * filterCalmMul;
+          const lpFreq = clampFilterHz(ctx, Math.min(980, 980 * elMul) * filterCalmMul);
           lp.frequency.value = lpFreq;
           setParamValue(lp.frequency, lpFreq, t);
 
@@ -3489,7 +3628,7 @@ export class NightcodexAudio {
           break;
         }
         case 'clan-seal': {
-          const lpFreq = Math.min(1100, 1100 * elMul) * filterCalmMul;
+          const lpFreq = clampFilterHz(ctx, Math.min(1100, 1100 * elMul) * filterCalmMul);
           lp.frequency.value = lpFreq;
           setParamValue(lp.frequency, lpFreq, t);
 
@@ -3554,7 +3693,8 @@ export class NightcodexAudio {
     const effectiveGainScale = reducedStimulus ? gainScale * CALM_COMBAT_GAIN_SCALE : gainScale;
     const filterCalmMul = reducedStimulus ? CALM_COMBAT_FILTER_SCALE : 1.0;
     const baseLpFreq = Math.min(HEAL_MAX_LP_HZ, HEAL_BASE_LP_HZ * elMul);
-    const lpFreq = baseLpFreq * filterCalmMul;
+    const lpFreq = clampFilterHz(ctx, baseLpFreq * filterCalmMul);
+    const lpTailFreq = clampFilterHz(ctx, lpFreq * 0.68);
 
     this.runTrackedVoice((sources, nodes) => {
       const healLp = ctx.createBiquadFilter();
@@ -3564,7 +3704,7 @@ export class NightcodexAudio {
       healLp.frequency.value = lpFreq;
       setParamValue(healLp.frequency, lpFreq, t);
       setParamValue(healLp.frequency, lpFreq, t + 0.068);
-      expRampParam(healLp.frequency, lpFreq * 0.68, t + 0.47);
+      expRampParam(healLp.frequency, lpTailFreq, t + 0.47);
       healLp.connect(dest);
 
       // Gentle ascending jade-canopy vitality shimmer routed strictly through `healLp`
@@ -3585,8 +3725,8 @@ export class NightcodexAudio {
 
         shimmerBp.type = 'bandpass';
         shimmerBp.Q.value = reducedStimulus ? 1.4 : 1.9;
-        const shimmerStartHz = 1180 * elMul * filterCalmMul;
-        const shimmerEndHz = 1760 * elMul * filterCalmMul;
+        const shimmerStartHz = clampFilterHz(ctx, 1180 * elMul * filterCalmMul);
+        const shimmerEndHz = clampFilterHz(ctx, 1760 * elMul * filterCalmMul);
         shimmerBp.frequency.value = shimmerStartHz;
         setParamValue(shimmerBp.frequency, shimmerStartHz, tShimmer);
         expRampParam(
@@ -3679,8 +3819,8 @@ export class NightcodexAudio {
         nodes.push(bp);
         bp.type = 'bandpass';
         bp.Q.value = reducedStimulus ? 1.6 : 2.2;
-        const sweepStartHz = Math.round(320 * filterBias);
-        const sweepEndHz = Math.round(980 * filterBias);
+        const sweepStartHz = clampFilterHz(ctx, Math.round(320 * filterBias));
+        const sweepEndHz = clampFilterHz(ctx, Math.round(980 * filterBias));
         bp.frequency.value = sweepStartHz;
         setParamValue(bp.frequency, sweepStartHz, t);
         expRampParam(bp.frequency, sweepEndHz, t + 0.072);
@@ -3809,7 +3949,7 @@ export class NightcodexAudio {
       const lp = ctx.createBiquadFilter();
       nodes.push(lp);
       lp.type = 'lowpass';
-      const lpFreq = reducedStimulus ? 620 * CALM_COMBAT_FILTER_SCALE : 620;
+      const lpFreq = clampFilterHz(ctx, reducedStimulus ? 620 * CALM_COMBAT_FILTER_SCALE : 620);
       lp.frequency.value = lpFreq;
       setParamValue(lp.frequency, lpFreq, t);
       lp.Q.value = 1.1;
@@ -3882,9 +4022,11 @@ export class NightcodexAudio {
       nodes.push(lp);
       lp.type = 'lowpass';
       lp.Q.value = 1.05;
-      lp.frequency.value = 300 * filterCalmMul;
-      setParamValue(lp.frequency, 300 * filterCalmMul, t);
-      expRampParam(lp.frequency, 1400 * filterCalmMul, t + 0.42);
+      const lpStartHz = clampFilterHz(ctx, 300 * filterCalmMul);
+      const lpEndHz = clampFilterHz(ctx, 1400 * filterCalmMul);
+      lp.frequency.value = lpStartHz;
+      setParamValue(lp.frequency, lpStartHz, t);
+      expRampParam(lp.frequency, lpEndHz, t + 0.42);
 
       const swellGain = ctx.createGain();
       nodes.push(swellGain);
@@ -4052,7 +4194,7 @@ export class NightcodexAudio {
   ): void {
     const effectiveGainScale = reducedStimulus ? gainScale * CALM_COMBAT_GAIN_SCALE : gainScale;
     const filterCalmMul = reducedStimulus ? CALM_COMBAT_FILTER_SCALE : 1.0;
-    const lpFreq = 480 * filterCalmMul;
+    const lpFreq = clampFilterHz(ctx, 480 * filterCalmMul);
     this.runTrackedVoice((sources, nodes) => {
       // Strict Lowpass 480Hz (Q=1.5) ensures zero harsh highs survive
       const strictLp = ctx.createBiquadFilter();
@@ -4139,9 +4281,9 @@ export class NightcodexAudio {
     reducedStimulus = false,
   ): void {
     const effectiveGainScale = reducedStimulus ? gainScale * CALM_COMBAT_GAIN_SCALE : gainScale;
-    const lpStartHz = reducedStimulus ? 200 : 240;
-    const lpPeakHz = reducedStimulus ? 760 : 1100;
-    const lpTailHz = reducedStimulus ? 240 : 320;
+    const lpStartHz = clampFilterHz(ctx, reducedStimulus ? 200 : 240);
+    const lpPeakHz = clampFilterHz(ctx, reducedStimulus ? 760 : 1100);
+    const lpTailHz = clampFilterHz(ctx, reducedStimulus ? 240 : 320);
     this.runTrackedVoice((sources, nodes) => {
       const gongLp = ctx.createBiquadFilter();
       nodes.push(gongLp);
@@ -4386,9 +4528,11 @@ export class NightcodexAudio {
         nodes.push(crunchBp);
         crunchBp.type = 'bandpass';
         crunchBp.Q.value = 1.8;
-        crunchBp.frequency.value = 1100 * filterCalmMul;
-        setParamValue(crunchBp.frequency, 1100 * filterCalmMul, t);
-        expRampParam(crunchBp.frequency, 380 * filterCalmMul, t + 0.09);
+        const crunchStartHz = clampFilterHz(ctx, 1100 * filterCalmMul);
+        const crunchEndHz = clampFilterHz(ctx, 380 * filterCalmMul);
+        crunchBp.frequency.value = crunchStartHz;
+        setParamValue(crunchBp.frequency, crunchStartHz, t);
+        expRampParam(crunchBp.frequency, crunchEndHz, t + 0.09);
 
         const crunchGain = ctx.createGain();
         nodes.push(crunchGain);
@@ -4407,8 +4551,9 @@ export class NightcodexAudio {
       const slabLp = ctx.createBiquadFilter();
       nodes.push(slabLp);
       slabLp.type = 'lowpass';
-      slabLp.frequency.value = 420 * filterCalmMul;
-      setParamValue(slabLp.frequency, 420 * filterCalmMul, t);
+      const slabLpHz = clampFilterHz(ctx, 420 * filterCalmMul);
+      slabLp.frequency.value = slabLpHz;
+      setParamValue(slabLp.frequency, slabLpHz, t);
       slabLp.Q.value = 0.9;
       slabLp.connect(dest);
 
@@ -4438,9 +4583,11 @@ export class NightcodexAudio {
       const shimmerLp = ctx.createBiquadFilter();
       nodes.push(shimmerLp);
       shimmerLp.type = 'lowpass';
-      shimmerLp.frequency.value = 2600 * filterCalmMul;
-      setParamValue(shimmerLp.frequency, 2600 * filterCalmMul, tShimmer1);
-      expRampParam(shimmerLp.frequency, 1600 * filterCalmMul, tShimmer2 + 0.285);
+      const shimmerStartHz = clampFilterHz(ctx, 2600 * filterCalmMul);
+      const shimmerEndHz = clampFilterHz(ctx, 1600 * filterCalmMul);
+      shimmerLp.frequency.value = shimmerStartHz;
+      setParamValue(shimmerLp.frequency, shimmerStartHz, tShimmer1);
+      expRampParam(shimmerLp.frequency, shimmerEndHz, tShimmer2 + 0.285);
       shimmerLp.Q.value = 0.85;
       shimmerLp.connect(dest);
 
@@ -4540,16 +4687,26 @@ export class NightcodexAudio {
     return chosen;
   }
 
-  /** Sparse nocturnal guqin harmonic: attack 30ms, decay 1400ms, gain 0.05 */
+  /** Sparse nocturnal guqin harmonic: attack 30ms, decay 1400ms, gain 0.05 (softened & fundamental-only under reducedStimulus) */
   private playAmbienceGuqinHarmonic(ctx: AudioContext, dest: GainNode): void {
     const t = this.getSafeCurrentTime(ctx);
     const freq = this.pickAmbienceNoteHz();
+    const isCalm = this.reducedStimulus;
+    const lpHz = clampFilterHz(
+      ctx,
+      isCalm
+        ? AMBIENCE_GUQIN_LP_NORMAL_HZ * CALM_COMBAT_FILTER_SCALE
+        : AMBIENCE_GUQIN_LP_NORMAL_HZ,
+    );
+    const gainScale = isCalm ? AMBIENCE_GUQIN_CALM_GAIN_SCALE : 1.0;
+    const attackSec = isCalm ? 0.05 : 0.03;
+
     this.runTrackedVoice((sources, nodes) => {
       const lp = ctx.createBiquadFilter();
       nodes.push(lp);
       lp.type = 'lowpass';
-      lp.frequency.value = 1800;
-      setParamValue(lp.frequency, 1800, t);
+      lp.frequency.value = lpHz;
+      setParamValue(lp.frequency, lpHz, t);
       lp.Q.value = 0.7;
       lp.connect(dest);
 
@@ -4563,32 +4720,34 @@ export class NightcodexAudio {
       nodes.push(fundGain);
       fundGain.gain.value = MIN_EXP_GAIN;
       setParamValue(fundGain.gain, MIN_EXP_GAIN, t);
-      linearRampParam(fundGain.gain, 0.043, t + 0.03);
-      expRampParam(fundGain.gain, MIN_EXP_GAIN, t + 1.43);
+      linearRampParam(fundGain.gain, 0.043 * gainScale, t + attackSec);
+      expRampParam(fundGain.gain, MIN_EXP_GAIN, t + attackSec + 1.4);
 
       fund.connect(fundGain);
       fundGain.connect(lp);
       fund.start(t);
-      fund.stop(t + 1.44);
+      fund.stop(t + attackSec + 1.41);
 
-      // Delicate 2nd harmonic bloom (guqin 泛音 shimmer)
-      const harm = ctx.createOscillator();
-      sources.push(harm);
-      harm.type = 'sine';
-      harm.frequency.value = freq * 2;
-      setParamValue(harm.frequency, freq * 2, t);
+      // Delicate 2nd harmonic bloom (guqin 泛音 shimmer) — omitted in reducedStimulus calm mode
+      if (!isCalm) {
+        const harm = ctx.createOscillator();
+        sources.push(harm);
+        harm.type = 'sine';
+        harm.frequency.value = freq * 2;
+        setParamValue(harm.frequency, freq * 2, t);
 
-      const harmGain = ctx.createGain();
-      nodes.push(harmGain);
-      harmGain.gain.value = MIN_EXP_GAIN;
-      setParamValue(harmGain.gain, MIN_EXP_GAIN, t);
-      linearRampParam(harmGain.gain, 0.007, t + 0.03);
-      expRampParam(harmGain.gain, MIN_EXP_GAIN, t + 0.85);
+        const harmGain = ctx.createGain();
+        nodes.push(harmGain);
+        harmGain.gain.value = MIN_EXP_GAIN;
+        setParamValue(harmGain.gain, MIN_EXP_GAIN, t);
+        linearRampParam(harmGain.gain, 0.007, t + 0.03);
+        expRampParam(harmGain.gain, MIN_EXP_GAIN, t + 0.85);
 
-      harm.connect(harmGain);
-      harmGain.connect(lp);
-      harm.start(t);
-      harm.stop(t + 0.86);
+        harm.connect(harmGain);
+        harmGain.connect(lp);
+        harm.start(t);
+        harm.stop(t + 0.86);
+      }
     }, true);
   }
 }

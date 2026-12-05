@@ -14,6 +14,7 @@ import {
   CANONICAL_MIN_60HZ,
   DEFAULT_VITE_PORT,
   LOW_HZ_NON_COMPARABLE_TAG,
+  SHOTS_ON_NON_COMPARABLE_TAG,
   attachMeasuredHzToEnvironment,
   effectiveHzFromMedianMs,
   launchManagedChrome,
@@ -906,12 +907,14 @@ export function hasConstituentLowHz(
 export function formatFramePacingLine(
   fp: FramePacingSummary,
   constituentLowHz = false,
+  screenshotsEnabled = false,
 ): string {
   const lowHzSuffix =
     constituentLowHz || (fp.effectiveHz > 0 && fp.effectiveHz < CANONICAL_MIN_60HZ)
       ? ` ${LOW_HZ_NON_COMPARABLE_TAG}`
       : '';
-  return `  rAF: frames=${fp.totalFrames} medianMs=${fp.medianMs}ms effectiveHz=${fp.effectiveHz}Hz max=${fp.maxFrameMs}ms p95=${fp.p95Ms}ms p99=${fp.p99Ms}ms >20ms=${fp.over20ms} >33.3ms=${fp.over33ms} >50ms=${fp.over50ms}${lowHzSuffix} | relJank: dropped(>1.5xMedian)=${fp.droppedFramesVsMedian} maxExcessOverMedian=${fp.maxExcessOverMedianMs}ms (bootMax=${fp.bootMaxFrameMs}ms)`;
+  const shotsSuffix = screenshotsEnabled ? ` ${SHOTS_ON_NON_COMPARABLE_TAG}` : '';
+  return `  rAF: frames=${fp.totalFrames} medianMs=${fp.medianMs}ms effectiveHz=${fp.effectiveHz}Hz max=${fp.maxFrameMs}ms p95=${fp.p95Ms}ms p99=${fp.p99Ms}ms >20ms=${fp.over20ms} >33.3ms=${fp.over33ms} >50ms=${fp.over50ms}${lowHzSuffix}${shotsSuffix} | relJank: dropped(>1.5xMedian)=${fp.droppedFramesVsMedian} maxExcessOverMedian=${fp.maxExcessOverMedianMs}ms (bootMax=${fp.bootMaxFrameMs}ms)`;
 }
 
 export function formatBattleEntryLine(
@@ -925,7 +928,7 @@ export function formatBattleEntryLine(
     | 'battleEntryFramesOver50ms'
     | 'framePacing'
     | 'reloadSegments'
-  >,
+  > & { readonly screenshotsEnabled?: boolean },
 ): string {
   const entryDurations = r.battleEntries
     .map((e) => `${e.entranceDurationMs}ms(max=${e.maxFrameMs}ms)`)
@@ -934,7 +937,8 @@ export function formatBattleEntryLine(
   const coldLabel = r.battleEntries.length > 0 ? `${r.battleEntryColdMaxFrameMs}ms` : 'N/A';
   const steadyLabel = hasSteady ? `${r.battleEntrySteadyMaxFrameMs}ms` : 'N/A';
   const lowHzSuffix = hasConstituentLowHz(r) ? ` ${LOW_HZ_NON_COMPARABLE_TAG}` : '';
-  return `  battleEntry: count=${r.battleEntries.length} maxFrameMs=${r.battleEntryMaxFrameMs}ms (coldB1=${coldLabel} steady=${steadyLabel}) >33.3ms=${r.battleEntryFramesOver33ms} >50ms=${r.battleEntryFramesOver50ms}${lowHzSuffix}${entryDurations ? ` | perBattle=[${entryDurations}]` : ''}`;
+  const shotsSuffix = r.screenshotsEnabled === true ? ` ${SHOTS_ON_NON_COMPARABLE_TAG}` : '';
+  return `  battleEntry: count=${r.battleEntries.length} maxFrameMs=${r.battleEntryMaxFrameMs}ms (coldB1=${coldLabel} steady=${steadyLabel}) >33.3ms=${r.battleEntryFramesOver33ms} >50ms=${r.battleEntryFramesOver50ms}${lowHzSuffix}${shotsSuffix}${entryDurations ? ` | perBattle=[${entryDurations}]` : ''}`;
 }
 
 export function formatReloadSegmentsLine(
@@ -1074,7 +1078,7 @@ function printPlaythroughSummary(r: PlaythroughSummary): void {
   console.log(
     `  outcome=${r.outcome} phase=${r.finalPhase} floor=${r.finalFloor}/${r.floors} (maxReached=${r.floorReached})${r.deathCause !== null ? ` death=${r.deathCause}@F${String(r.deathFloor)}` : ''} steps=${r.stepsTaken} battles=${r.battlesWon}/${r.battlesEntered} pacts=${r.pactsSucceeded}/${r.pactsAttempted} relics=${r.relicsCollected}${r.vaultsResolved > 0 ? ` vaults=${r.vaultsResolved}` : ''}${(r.altarsResolved ?? 0) > 0 ? ` altars=${r.altarsResolved}` : ''}${(r.eliteTrialsResolved ?? 0) > 0 ? ` trials=${r.eliteTrialsResolved}` : ''}${(r.secretRoomsRevealed ?? 0) > 0 || (r.secretRoomsClaimed ?? 0) > 0 ? ` secretRooms=${r.secretRoomsClaimed ?? 0}/${r.secretRoomsRevealed ?? 0}` : ''}${(r.maxRelicSynergiesActive ?? 0) > 0 ? ` synergies=${r.maxRelicSynergiesActive}` : ''}${r.trapsTriggered > 0 ? ` traps=${r.trapsTriggered}` : ''}${r.floorThemeRulesSeen.length > 0 ? ` themes=[${r.floorThemeRulesSeen.join(',')}]` : ''}${r.corrodeTideSurges > 0 ? ` tideSurges=${r.corrodeTideSurges}(-${r.corrodeTideDamage}hp)` : ''}${r.pactHintSeenCount > 0 ? ` pactHints=${r.pactHintSeenCount}` : ''} hash=${r.finalStateHash} domDigest=${r.browserDomDigest} wall=${r.wallDurationMs}ms gameplayWall=${r.gameplayWallDurationMs}ms${r.screenshotPausedMs > 0 ? ` shotPause=${r.screenshotPausedMs}ms` : ''}${(r.canvasCheckPausedMs ?? 0) > 0 ? ` canvasPause=${r.canvasCheckPausedMs}ms` : ''}${r.reloadPausedMs > 0 ? ` reloadPause=${r.reloadPausedMs}ms` : ''}`,
   );
-  console.log(formatFramePacingLine(r.framePacing, constituentLowHz));
+  console.log(formatFramePacingLine(r.framePacing, constituentLowHz, r.screenshotsEnabled));
   console.log(formatBattleEntryLine(r));
   console.log(
     `  longTasks: gameplay=${r.longTasks.gameplayCount} (max=${r.longTasks.gameplayMaxMs}ms, total=${r.longTasks.gameplayTotalMs}ms) | boot=${r.longTasks.bootCount} (max=${r.longTasks.bootMaxMs}ms)`,
@@ -1654,16 +1658,14 @@ async function main(): Promise<void> {
         requireCanonical60Hz,
       }),
     );
-    const perfComparabilityNotes = validateCrossRunPerfComparability(
-      [
-        ...runs,
-        ...walkBursts.map((wb) => ({
-          runLabel: `walkBurst(seed=${wb.seed},${wb.motion})`,
-          screenshotsEnabled: wb.screenshotsEnabled,
-        })),
-      ],
-      'playtest-suite',
-    );
+    const runPerfComparabilityErrors = validateCrossRunPerfComparability(runs, 'playtest-suite');
+    failureReasons.push(...runPerfComparabilityErrors);
+    const perfComparabilityNotes: string[] = [...runPerfComparabilityErrors];
+    if (opts.screenshotsDir !== null) {
+      perfComparabilityNotes.push(
+        `playtest-suite: playthrough runs captured screenshots ${SHOTS_ON_NON_COMPARABLE_TAG} while walkBursts ran with screenshotsEnabled=false — run without --screenshots for canonical perf comparisons`,
+      );
+    }
     const positiveHzValues = suiteHzSamples
       .map((s) => s.effectiveHz)
       .filter((hz) => Number.isFinite(hz) && hz > 0);

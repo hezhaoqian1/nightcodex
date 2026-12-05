@@ -254,27 +254,27 @@ const THEMED_MINIMAP_CELL_COLORS: Readonly<
 > = Object.freeze({
   2: Object.freeze({
     floorExplored: '#1B1E22',
-    floorVisible: '#24272C',
-    wallExplored: '#3A3E44',
-    wallVisible: '#4E525A',
+    floorVisible: '#25292E',
+    wallExplored: '#393D43',
+    wallVisible: '#4A4E56',
   }),
   3: Object.freeze({
     floorExplored: '#281D13',
-    floorVisible: '#332519',
+    floorVisible: '#34261A',
     wallExplored: '#4C392B',
-    wallVisible: '#614A38',
+    wallVisible: '#5F4837',
   }),
   4: Object.freeze({
     floorExplored: '#0F2421',
-    floorVisible: '#152E2B',
+    floorVisible: '#16302D',
     wallExplored: '#21423E',
     wallVisible: '#2C544E',
   }),
   5: Object.freeze({
     floorExplored: '#231932',
-    floorVisible: '#2D213F',
+    floorVisible: '#2F2242',
     wallExplored: '#46355E',
-    wallVisible: '#5B4578',
+    wallVisible: '#594475',
   }),
 });
 

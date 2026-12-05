@@ -23,6 +23,7 @@ export const DEFAULT_TMP_ROOT = resolveTmpRoot();
 
 export const CANONICAL_MIN_60HZ = 50;
 export const LOW_HZ_NON_COMPARABLE_TAG = '[LOW-HZ / NON-COMPARABLE WITH 60Hz]';
+export const SHOTS_ON_NON_COMPARABLE_TAG = '[SHOTS=ON / NON-COMPARABLE WITH CLEAN PERF]';
 
 export function effectiveHzFromMedianMs(medianMs: number): number {
   if (!Number.isFinite(medianMs) || medianMs <= 0) {

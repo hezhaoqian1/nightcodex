@@ -4209,6 +4209,24 @@ export class ExploreScene extends Phaser.Scene {
     const calm = this.reducedMotion || this.reducedStimulus;
     if (calm) {
       this.playerWallBump = null;
+      if (this.shrineBurst !== null) {
+        this.shrineBurst.durationSec = Math.min(
+          this.shrineBurst.durationSec,
+          SHRINE_BURST_REDUCED_DURATION_SEC,
+        );
+      }
+      if (this.trapBurst !== null) {
+        this.trapBurst.durationSec = Math.min(
+          this.trapBurst.durationSec,
+          TRAP_BURST_REDUCED_DURATION_SEC,
+        );
+      }
+      if (this.tideSurgeBurst !== null) {
+        this.tideSurgeBurst.durationSec = Math.min(
+          this.tideSurgeBurst.durationSec,
+          TIDE_SURGE_BURST_REDUCED_DURATION_SEC,
+        );
+      }
       if (this.altarBurst !== null) {
         this.altarBurst.durationSec = Math.min(
           this.altarBurst.durationSec,
@@ -4253,8 +4271,8 @@ export class ExploreScene extends Phaser.Scene {
     if (!this.isPreview) {
       saveStoredMotionMode(next);
     }
-    this.audio.playCue('ui-click', { variant: 'confirm' });
     this.syncMotionStimulusMode();
+    this.audio.playCue('ui-click', { variant: 'confirm' });
   }
 
   constructor(options?: ExploreSceneOptions) {
@@ -7012,6 +7030,7 @@ export class ExploreScene extends Phaser.Scene {
     this.invalidateSynergyHudBoundsCache(true);
     this.pendingBattleBackdropPrebake = false;
     this.vfx.clear();
+    this.audio.stopAllSfx?.();
     this.stageSwitchLockRemainingSec = 0;
     this.hud?.clearSkillInspect?.();
     this.ensureBaseCampMeta();
@@ -7299,6 +7318,7 @@ export class ExploreScene extends Phaser.Scene {
     this.railSpriteCache.clear();
     this.prewarmedFloorTag = '';
     this.vfx.clear();
+    this.audio.stopAllSfx?.();
     this.bossStageDirector?.reset();
     this.clearPendingBossCeremonies();
     this.battleEntrance.reset();
@@ -8897,6 +8917,7 @@ export class ExploreScene extends Phaser.Scene {
       if (input.type === 'restart') {
         this.baseCampOpen = false;
         this.openBaseCampOnCreate = false;
+        this.audio.stopAllSfx?.();
       }
       this.battleEntrance.reset();
       this.bossStageDirector.reset();
@@ -9322,6 +9343,7 @@ export class ExploreScene extends Phaser.Scene {
       this.clearDeferredBattleTurnAction(true);
       this.stageSwitchLockRemainingSec = 0;
       this.bossStageDirector.reset();
+      this.vfx.clearPendingExternalFlashes?.();
       this.battleEntrance.start({
         isBoss: nextState.battle.isBoss,
         reducedMotion: this.reducedMotion,
@@ -9349,10 +9371,12 @@ export class ExploreScene extends Phaser.Scene {
         }
         if (!keepVictoryBossBanner && !keepUltWipeBanner) {
           this.bossStageDirector.reset();
+          this.vfx.clearPendingExternalFlashes?.();
         }
       } else if (nextState.phase === 'gameover' || nextState.phase === 'victory') {
         this.clearPendingBossCeremonies();
         this.bossStageDirector.reset();
+        this.vfx.clearPendingExternalFlashes?.();
       }
       this.battleEntranceExploreVm = null;
       this.battleEntranceExploreDungeonView = null;
@@ -10437,6 +10461,32 @@ export class ExploreScene extends Phaser.Scene {
               bossUltShieldAbsorbed = true;
             }
 
+            let fallbackBindTargetId: string | undefined;
+            let fallbackBindElement: ElementId | undefined;
+            if (battleEv.kind === 'bind_success' || battleEv.kind === 'bind_fail_rage') {
+              const resolvedSimEv = simIdx >= 0 ? state.lastEvents[simIdx] : undefined;
+              if (resolvedSimEv != null && resolvedSimEv.type === 'pact_resolved') {
+                const speciesDef = CONTENT_PACK.species.find(
+                  (s) => s.id === resolvedSimEv.speciesId,
+                );
+                if (speciesDef !== undefined) {
+                  fallbackBindElement = speciesDef.element;
+                }
+              }
+              if (battleEv.targetId === null) {
+                const scanStart = simIdx > 0 ? simIdx - 1 : state.lastEvents.length - 1;
+                for (let j = scanStart; j >= 0; j -= 1) {
+                  const prevEv = state.lastEvents[j];
+                  if (prevEv != null && prevEv.type === 'pact_attempted') {
+                    if (typeof prevEv.targetUid === 'string' && prevEv.targetUid.length > 0) {
+                      fallbackBindTargetId = prevEv.targetUid;
+                    }
+                    break;
+                  }
+                }
+              }
+            }
+
             this.triggerBattleEventFeedback(
               battleEv,
               layoutBattle,
@@ -10465,6 +10515,8 @@ export class ExploreScene extends Phaser.Scene {
               deferBeatAudioBeat,
               deferBeatAudioPriority,
               eventIdx,
+              fallbackBindTargetId,
+              fallbackBindElement,
             );
             if (mappedCue === 'boss-gong' && !skipAudio) {
               playedBossGong = true;
@@ -10616,6 +10668,7 @@ export class ExploreScene extends Phaser.Scene {
         }
         if (firstPhaseChangedIdx >= 0 || hasBossDefeatedEvent || hasBossUltimateUnleashedEvent) {
           this.bossStageDirector.clearStalePriorTurnBanners();
+          this.vfx.clearPendingExternalFlashes?.();
         }
         const firstPhaseChangedEv =
           firstPhaseChangedIdx >= 0 ? state.lastEvents[firstPhaseChangedIdx] : undefined;
@@ -10956,10 +11009,10 @@ export class ExploreScene extends Phaser.Scene {
                   ? Math.max(maxDefeatDelayMs, bindSuccessDelayMs)
                   : maxDefeatDelayMs;
               if (this.battleOutroRemainingSec > 0 && bossDefeatCueDelayMs > 0) {
-                const clampedBossDefeatDelaySec = Math.min(1.2, bossDefeatCueDelayMs / 1000);
+                const scheduledBossDefeatDelaySec = Math.min(1.2, bossDefeatCueDelayMs / 1000);
                 this.battleOutroRemainingSec = Math.max(
                   this.battleOutroRemainingSec,
-                  clampedBossDefeatDelaySec + 0.08,
+                  scheduledBossDefeatDelaySec + 0.42,
                 );
               }
               const defeatPayload = {
@@ -11282,10 +11335,16 @@ export class ExploreScene extends Phaser.Scene {
     deferBeatAudioBeat?: number,
     deferBeatAudioPriority = 2,
     deferBeatAudioEventIdx = 0,
+    fallbackBindTargetId?: string,
+    fallbackBindElement?: ElementId,
   ): void {
     const resolvedSourcePosMap = sourcePosById ?? posById;
     const resolvedSourceFallbackMap = sourceFallbackPosById ?? fallbackPosById;
     const isSwap = battleEv.kind === 'swap';
+    const isBindEvent =
+      battleEv.kind === 'bind_attempt' ||
+      battleEv.kind === 'bind_success' ||
+      battleEv.kind === 'bind_fail_rage';
     const sourcePos = isSwap
       ? BATTLE_FIXED_ANCHORS.swapLanding
       : battleEv.sourceId !== null
@@ -11294,6 +11353,7 @@ export class ExploreScene extends Phaser.Scene {
         : undefined;
     const effectiveTargetId =
       battleEv.targetId ??
+      fallbackBindTargetId ??
       (battleEv.kind === 'bind_success' || battleEv.kind === 'bind_fail_rage'
         ? (battle.binding?.targetInstanceId ?? null)
         : null);
@@ -11302,11 +11362,13 @@ export class ExploreScene extends Phaser.Scene {
       : effectiveTargetId !== null
         ? (posById.get(effectiveTargetId) ?? fallbackPosById.get(effectiveTargetId))
         : undefined;
-    const element = isSwap
-      ? (effectiveTargetId !== null ? elemById.get(effectiveTargetId) : undefined) ??
-        (battleEv.sourceId !== null ? elemById.get(battleEv.sourceId) : undefined)
-      : (battleEv.sourceId !== null ? elemById.get(battleEv.sourceId) : undefined) ??
-        (effectiveTargetId !== null ? elemById.get(effectiveTargetId) : undefined);
+    const element =
+      isSwap || isBindEvent
+        ? (effectiveTargetId !== null ? elemById.get(effectiveTargetId) : undefined) ??
+          fallbackBindElement ??
+          (battleEv.sourceId !== null ? elemById.get(battleEv.sourceId) : undefined)
+        : (battleEv.sourceId !== null ? elemById.get(battleEv.sourceId) : undefined) ??
+          (effectiveTargetId !== null ? elemById.get(effectiveTargetId) : undefined);
     const resolvedElement = skillProfile?.element ?? element;
 
     const codexButtonPos =
@@ -16701,6 +16763,7 @@ export class ExploreScene extends Phaser.Scene {
       this.audioDisposed = true;
     } else {
       this.audio.stopAmbience();
+      this.audio.stopAllSfx?.();
     }
     disposeTileCaches();
     disposeCreatureCaches();
