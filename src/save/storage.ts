@@ -2683,17 +2683,79 @@ function skillGrantsShield(skill: SkillDef): boolean {
   );
 }
 
+function skillGrantsAllyAllShield(skill: SkillDef): boolean {
+  if (skill.target !== 'ally_all') {
+    return false;
+  }
+  if (skill.effect === 'shield') {
+    return true;
+  }
+  const effects = skill.effects ?? [];
+  return effects.some((eff) => eff.kind === 'shield');
+}
+
+function partyCanDamageEnemyAtDepth0(
+  partyMembers: readonly ValidatedCreatureShape[],
+  skillsById: ReadonlyMap<string, SkillDef> = KNOWN_SKILLS_BY_ID,
+): boolean {
+  return partyMembers.some((member) =>
+    member.skillIds.some((skillId) => {
+      const skill = skillsById.get(skillId);
+      return skill !== undefined && skill.trigger === 'on_enter' && skillCanDealHpDamage(skill);
+    }),
+  );
+}
+
+/**
+ * Returns true iff the party can deal HP damage to an enemy at passive depth 0 or 1 on Turn 1,
+ * which is required for an enemy's `on_hit` passive to trigger within `MAX_PASSIVE_DEPTH = 2`.
+ */
+function partyCanTriggerEnemyOnHitOnTurn1(
+  partyMembers: readonly ValidatedCreatureShape[],
+  enemies: readonly ValidatedCreatureShape[],
+  skillsById: ReadonlyMap<string, SkillDef> = KNOWN_SKILLS_BY_ID,
+): boolean {
+  if (partyCanDamageEnemyAtDepth0(partyMembers, skillsById)) {
+    return true;
+  }
+  const partyOnHitAtDepth1 = anyEnemyCanDamagePartyOnEnter(enemies, skillsById);
+  for (const member of partyMembers) {
+    let hasOnEnterBreak = false;
+    let hasOnBreakDamage = false;
+    for (const skillId of member.skillIds) {
+      const skill = skillsById.get(skillId);
+      if (skill === undefined) {
+        continue;
+      }
+      if (skill.trigger === 'on_enter' && skillCanBreakShield(skill)) {
+        hasOnEnterBreak = true;
+      } else if (partyOnHitAtDepth1 && skill.trigger === 'on_hit' && skillCanDealHpDamage(skill)) {
+        return true;
+      } else if (skill.trigger === 'on_break' && skillCanDealHpDamage(skill)) {
+        hasOnBreakDamage = true;
+      }
+    }
+    if (hasOnEnterBreak && hasOnBreakDamage) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function enemyHasTurn1ShieldBreakPassive(
   enemy: ValidatedCreatureShape,
+  canTriggerEnemyOnHitAtDepth1: boolean,
   skillsById: ReadonlyMap<string, SkillDef> = KNOWN_SKILLS_BY_ID,
 ): boolean {
   for (const skillId of enemy.skillIds) {
     const skill = skillsById.get(skillId);
-    if (
-      skill !== undefined &&
-      (skill.trigger === 'on_enter' || skill.trigger === 'on_hit') &&
-      skillCanBreakShield(skill)
-    ) {
+    if (skill === undefined || !skillCanBreakShield(skill)) {
+      continue;
+    }
+    if (skill.trigger === 'on_enter') {
+      return true;
+    }
+    if (canTriggerEnemyOnHitAtDepth1 && skill.trigger === 'on_hit') {
       return true;
     }
   }
@@ -2703,45 +2765,155 @@ function enemyHasTurn1ShieldBreakPassive(
 function enemyCanRegainShieldOnTurn1(
   enemy: ValidatedCreatureShape,
   allEnemies: readonly ValidatedCreatureShape[],
+  partyMembers: readonly ValidatedCreatureShape[] = [],
   bossState?: BossBattleState,
   skillsById: ReadonlyMap<string, SkillDef> = KNOWN_SKILLS_BY_ID,
 ): boolean {
   if (bossState !== undefined && bossState.phase >= 2) {
     return true;
   }
+  const partyDamagesAtDepth0 = partyCanDamageEnemyAtDepth0(partyMembers, skillsById);
+  const partyCanTriggerEnemyOnHit = partyCanTriggerEnemyOnHitOnTurn1(
+    partyMembers,
+    allEnemies,
+    skillsById,
+  );
   let hasOnBreakShield = false;
   for (const skillId of enemy.skillIds) {
     const skill = skillsById.get(skillId);
     if (skill === undefined) {
       continue;
     }
-    if ((skill.trigger === 'on_enter' || skill.trigger === 'on_hit') && skillGrantsShield(skill)) {
+    if (skill.trigger === 'on_enter' && skillGrantsShield(skill)) {
+      return true;
+    }
+    if (partyCanTriggerEnemyOnHit && skill.trigger === 'on_hit' && skillGrantsShield(skill)) {
       return true;
     }
     if (skill.trigger === 'on_break' && skillGrantsShield(skill)) {
       hasOnBreakShield = true;
     }
   }
-  if (hasOnBreakShield && enemyHasTurn1ShieldBreakPassive(enemy, skillsById)) {
+  if (
+    hasOnBreakShield &&
+    enemyHasTurn1ShieldBreakPassive(enemy, partyDamagesAtDepth0, skillsById)
+  ) {
     return true;
   }
   for (const ally of allEnemies) {
     if (ally.uid === enemy.uid) {
       continue;
     }
+    let allyHasOnBreakAllyShield = false;
     for (const skillId of ally.skillIds) {
       const skill = skillsById.get(skillId);
-      if (
-        skill !== undefined &&
-        skill.trigger === 'on_enter' &&
-        skill.target === 'ally_all' &&
-        skillGrantsShield(skill)
-      ) {
+      if (skill === undefined || !skillGrantsAllyAllShield(skill)) {
+        continue;
+      }
+      if (skill.trigger === 'on_enter') {
         return true;
       }
+      if (partyCanTriggerEnemyOnHit && skill.trigger === 'on_hit') {
+        return true;
+      }
+      if (skill.trigger === 'on_break') {
+        allyHasOnBreakAllyShield = true;
+      }
+    }
+    if (
+      allyHasOnBreakAllyShield &&
+      enemyHasTurn1ShieldBreakPassive(ally, partyDamagesAtDepth0, skillsById)
+    ) {
+      return true;
     }
   }
   return false;
+}
+
+/**
+ * Counts the maximum additional enemy shields that can be granted during Turn-1 passives
+ * (before post-enter boss transitions) and re-broken within `MAX_PASSIVE_DEPTH = 2`.
+ */
+function computeExtraTurn1PassiveEnemyShields(
+  partyMembers: readonly ValidatedCreatureShape[],
+  enemies: readonly ValidatedCreatureShape[],
+  canBreakAfterEnemyOnEnter: boolean,
+  skillsById: ReadonlyMap<string, SkillDef> = KNOWN_SKILLS_BY_ID,
+): number {
+  const enemyCount = Math.max(1, enemies.length);
+  const partyCount = Math.max(1, partyMembers.length);
+  const partyDamagesAtDepth0 = partyCanDamageEnemyAtDepth0(partyMembers, skillsById);
+  const partyCanTriggerEnemyOnHit = partyCanTriggerEnemyOnHitOnTurn1(
+    partyMembers,
+    enemies,
+    skillsById,
+  );
+  let extraShields = 0;
+
+  for (const enemy of enemies) {
+    let onHitAllyAll = false;
+    let onHitSelf = false;
+    let onEnterAllyAll = false;
+    let onEnterSelf = false;
+    let onBreakAllyAll = false;
+    let onBreakSelf = false;
+
+    for (const skillId of enemy.skillIds) {
+      const skill = skillsById.get(skillId);
+      if (skill === undefined || !skillGrantsShield(skill)) {
+        continue;
+      }
+      const isAllyAll = skillGrantsAllyAllShield(skill);
+      if (skill.trigger === 'on_hit') {
+        if (isAllyAll) onHitAllyAll = true;
+        else onHitSelf = true;
+      } else if (skill.trigger === 'on_enter') {
+        if (isAllyAll) onEnterAllyAll = true;
+        else onEnterSelf = true;
+      } else if (skill.trigger === 'on_break') {
+        if (isAllyAll) onBreakAllyAll = true;
+        else onBreakSelf = true;
+      }
+    }
+
+    // Enemy `on_hit` fires at most once per enemy on Turn 1 (`onHitTriggeredUids`).
+    if (partyCanTriggerEnemyOnHit) {
+      if (onHitAllyAll) {
+        extraShields += enemyCount;
+      } else if (onHitSelf) {
+        extraShields += 1;
+      }
+    }
+
+    // Enemy `on_enter` shields run AFTER active party `on_enter`, so they only create
+    // re-breakable shields when a party member can still break shields after enemy `on_enter`.
+    if (canBreakAfterEnemyOnEnter) {
+      if (onEnterAllyAll) {
+        extraShields += enemyCount;
+      } else if (onEnterSelf) {
+        extraShields += 1;
+      }
+    }
+
+    // Enemy `on_break` shields require that enemy to break a party shield on Turn 1.
+    const enemyCanBreakPartyForReBreak =
+      (canBreakAfterEnemyOnEnter &&
+        enemyHasTurn1ShieldBreakPassive(enemy, partyDamagesAtDepth0, skillsById)) ||
+      (partyDamagesAtDepth0 &&
+        enemy.skillIds.some((skillId) => {
+          const skill = skillsById.get(skillId);
+          return skill !== undefined && skill.trigger === 'on_hit' && skillCanBreakShield(skill);
+        }));
+    if (enemyCanBreakPartyForReBreak) {
+      if (onBreakAllyAll) {
+        extraShields += enemyCount * partyCount;
+      } else if (onBreakSelf) {
+        extraShields += partyCount;
+      }
+    }
+  }
+
+  return extraShields;
 }
 
 function computeMaxTurn1AdvantageHits(
@@ -2753,7 +2925,7 @@ function computeMaxTurn1AdvantageHits(
   const partyOnHitAtDepth1 = anyEnemyCanDamagePartyOnEnter(enemies, skillsById);
   const partyCanTriggerOnHit =
     partyOnHitAtDepth1 || anyEnemyCanDamagePartyAtDepth1(partyMembers, enemies, skillsById);
-  const breakScale = Math.max(1, enemies.length);
+  const baseBreakScale = Math.max(1, enemies.length);
   let maxHits = 0;
 
   for (const member of partyMembers) {
@@ -2788,12 +2960,23 @@ function computeMaxTurn1AdvantageHits(
     maxHits += bestOnHitAdvHits;
 
     if (memberCanBreakForOnBreak || onHitCanBreakForOnBreak) {
+      const memberCanBreakAfterEnemyOnEnter =
+        onHitCanBreakForOnBreak ||
+        (partyMembers.length > 1 && partyCanTriggerOnHit && memberCanBreakForOnBreak);
+      const memberBreakScale =
+        baseBreakScale +
+        computeExtraTurn1PassiveEnemyShields(
+          partyMembers,
+          enemies,
+          memberCanBreakAfterEnemyOnEnter,
+          skillsById,
+        );
       for (const skillId of member.skillIds) {
         const skill = skillsById.get(skillId);
         if (skill === undefined || skill.trigger !== 'on_break') {
           continue;
         }
-        maxHits += countSkillAdvantageHits(skill, targetEnemy.element) * breakScale;
+        maxHits += countSkillAdvantageHits(skill, targetEnemy.element) * memberBreakScale;
       }
     }
   }
@@ -4625,6 +4808,7 @@ function isValidRunStateShape(
               !enemyCanRegainShieldOnTurn1(
                 enemy,
                 validatedEnemies,
+                validatedPartyMembers,
                 validatedBossState,
                 effectiveSkillsById,
               ))
