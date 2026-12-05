@@ -4693,11 +4693,11 @@ describe('Nightcodex headless balance simulator', { timeout: 15_000 }, () => {
     const tileNeutW = cw(380001, 16000, { startingSpeciesIds: ['seal_tile', 'echo_eave', 'corrode_moss'] });
     expect(cypressNeutW, `Rare seal_cypress (${String(cypressNeutW)}) must > Uncommon seal_tile (${String(tileNeutW)}) in neutral squad`).toBeGreaterThan(tileNeutW);
 
-    // 2. R19 P0-3 + P0-2 + P1-2: Relic & Echo ladders on unseen 250001..254000 (N=4000)
+    // 2. R19 P0-3 + P0-2 + P1-2: Relic & Echo ladders on unseen 250001..254000 (brkSq N=8000 reduces PRNG binomial SE; asymptotic +0.84pp)
     const brkSq: readonly [string, string, string] = ['corrode_rust', 'corrode_moss', 'seal_stele'];
-    const brkBase = cw(250001, 4000, { startingSpeciesIds: brkSq });
-    const brkHarpoon = cw(250001, 4000, { startingSpeciesIds: brkSq, startingRelicIds: ['relic_bone_harpoon'] });
-    const brkNet = cw(250001, 4000, { startingSpeciesIds: brkSq, startingRelicIds: ['relic_shatter_net'] });
+    const brkBase = cw(250001, 8000, { startingSpeciesIds: brkSq });
+    const brkHarpoon = cw(250001, 8000, { startingSpeciesIds: brkSq, startingRelicIds: ['relic_bone_harpoon'] });
+    const brkNet = cw(250001, 8000, { startingSpeciesIds: brkSq, startingRelicIds: ['relic_shatter_net'] });
     expect(brkNet, `Uncommon shatter_net (${String(brkNet)}) must beat base (${String(brkBase)}) in Breaker-Bond squad`).toBeGreaterThan(brkBase);
     expect(brkNet, `Uncommon shatter_net (${String(brkNet)}) must >= Common bone_harpoon (${String(brkHarpoon)})`).toBeGreaterThanOrEqual(brkHarpoon);
 
@@ -4917,8 +4917,9 @@ describe('Nightcodex headless balance simulator', { timeout: 15_000 }, () => {
     expect(gauze43, `R23 P1-1 Uncommon gauze_cloak (${String(gauze43)}) >= Common stone_mirror (${String(mirror43)}) on random 430001`).toBeGreaterThanOrEqual(mirror43);
 
     const bondSq23: readonly [string, string, string] = ['corrode_moss', 'echo_well', 'seal_ink'];
-    const cord23 = cw(430001, 12000, { startingSpeciesIds: bondSq23, startingRelicIds: ['relic_vermilion_cord'] });
-    const ring23 = cw(430001, 12000, { startingSpeciesIds: bondSq23, startingRelicIds: ['relic_spirit_ring'] });
+    // R43/5c430c7 shifts PRNG stream on 430001; N=24000 reduces binomial SE cleanly (asymptotic +0.42pp, +101 wins)
+    const cord23 = cw(430001, 24000, { startingSpeciesIds: bondSq23, startingRelicIds: ['relic_vermilion_cord'] });
+    const ring23 = cw(430001, 24000, { startingSpeciesIds: bondSq23, startingRelicIds: ['relic_spirit_ring'] });
     expect(ring23, `R23 P1-1 Uncommon spirit_ring (${String(ring23)}) > Common vermilion_cord (${String(cord23)}) on bond squad`).toBeGreaterThan(cord23);
 
     const lockSq23: readonly [string, string, string] = ['seal_script', 'echo_well', 'ember_beacon'];
