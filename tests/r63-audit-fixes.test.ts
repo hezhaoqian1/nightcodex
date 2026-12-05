@@ -535,6 +535,16 @@ describe('[R63-AUD-2][P1] .nc-relic-toast docks top-right during battle (0px sta
     expect(compactBlock).toMatch(
       /\.nc-relic-toast-layer--victory\s+\.nc-relic-toast\s*\{[^}]*width:\s*min\(\s*160px\s*,\s*calc\(\s*50vw\s*-\s*350px\s*\)\s*\)/,
     );
+    // [R63-REAUD-4] Inside 160px (139px inner) victory toast at 1024x640, header & tag wrap cleanly without colliding with 知道了
+    expect(compactBlock).toMatch(
+      /\.nc-relic-toast-layer--victory\s+\.nc-relic-toast-head\s*\{[^}]*flex-wrap:\s*wrap/,
+    );
+    expect(compactBlock).toMatch(
+      /\.nc-relic-toast-layer--victory\s+\.nc-relic-toast-tag\s*\{[^}]*white-space:\s*normal/,
+    );
+    expect(compactBlock).toMatch(
+      /\.nc-relic-toast-layer--victory\s+\.nc-relic-toast-name\s*\{[^}]*overflow-wrap:\s*anywhere/,
+    );
   });
 });
 

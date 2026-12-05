@@ -8246,6 +8246,22 @@
     width: min(160px, calc(50vw - 350px));
   }
 
+  /* [R63-REAUD-4][P2]: Wrap compact victory toast header & tag cleanly inside 139px inner width so tag never collides with dismiss button */
+  .nc-relic-toast-layer--victory .nc-relic-toast-head {
+    flex-wrap: wrap;
+    gap: 4px 6px;
+  }
+
+  .nc-relic-toast-layer--victory .nc-relic-toast-tag {
+    padding: 1px 4px;
+    max-width: 100%;
+    white-space: normal;
+  }
+
+  .nc-relic-toast-layer--victory .nc-relic-toast-name {
+    overflow-wrap: anywhere;
+  }
+
   .nc-coach-strip--explore {
     top: calc(var(--nc-topbar-h) + 4px);
     bottom: auto;
