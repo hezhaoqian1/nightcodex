@@ -32,8 +32,10 @@ import { projectRunStateToViewModel } from '../../src/ui/liveAdapter';
 import type { CdpPage } from '../../tools/playtest/cdp';
 import {
   captureTaggedScreenshot,
+  isR48PactSetupHint,
   serializeDomCheckpoint,
 } from '../../tools/playtest/playthrough';
+import { validateSettlementUnlockContracts } from '../../tools/playtest/campaign';
 import {
   PASSIVE_PROBE_SCRIPT,
   pausePerfRecording,
@@ -51,6 +53,7 @@ import {
   decideBattleAction,
   decideExploreAction,
   findFloor1WalkCorridor,
+  resolveRecommendedPactReplaceSlot,
   serializeBrowserRunModeQuery,
   shouldAcceptBloodPactAltar,
   verifyDomMatchesShadow,
@@ -2759,5 +2762,267 @@ describe('Round 10 + Audit R9 Regression Guards (11-Mode Default, Probe Integrit
     expect(chooseBestShrineOptionIndex(['relic_hanging_chime'], starterParty)).toBe(-1);
     expect(chooseBestShrineOptionIndex(['relic_hanging_chime'], sealVulnParty)).toBe(0);
     expect(chooseBestShrineOptionIndex(['relic_hush_talisman'], [makeUnit('p_moss', 'corrode_moss', 'front')])).toBe(0);
+  });
+
+  it('Post-363ac35 Audit #1/#2/#4: duplicate-aware pact replace + explicit Digit key, R61 [Shift+P] pactHint exclusion, Batch 8B v2 84/180/150 passives & Run-1 seal_stele@4 contract', () => {
+    const base = createShadowRun(42, 5);
+    const makeMember = (
+      uid: string,
+      speciesId: string,
+      row: 'front' | 'back',
+      overrides?: Partial<CreatureInstance>,
+    ): CreatureInstance => {
+      const sp = CONTENT_PACK.species.find((s) => s.id === speciesId)!;
+      return {
+        uid,
+        speciesId: sp.id,
+        element: sp.element,
+        clan: sp.clan,
+        level: 2,
+        maxHp: sp.baseStats.maxHp,
+        hp: sp.baseStats.maxHp,
+        atk: sp.baseStats.atk,
+        def: sp.baseStats.def,
+        spd: sp.baseStats.spd,
+        shield: 0,
+        weakness: 0,
+        charge: 1,
+        maxCharge: 4,
+        hostility: sp.baseHostility,
+        row,
+        statuses: [],
+        affixes: [],
+        skillIds: [...sp.skillIds],
+        ...overrides,
+      };
+    };
+
+    // (a) Audit #1 [P1]: Duplicate-species priority matches `ExploreScene.ts:resolveDuplicateAwarePactReplaceSlot`
+    // Party: [echo_eave (active), corrode_moss (slot 1, full HP), ember_candle (slot 2, low HP)] pacting `corrode_moss` ->
+    // MUST pick slot 1 (duplicate bench slot), NOT slot 2 (lowest HP)!
+    const dupParty: CreatureInstance[] = [
+      makeMember('m0', 'echo_eave', 'front', { hp: 80, maxHp: 80 }),
+      makeMember('m1', 'corrode_moss', 'back', { hp: 90, maxHp: 90 }),
+      makeMember('m2', 'ember_candle', 'back', { hp: 20, maxHp: 80 }),
+    ];
+    expect(resolveRecommendedPactReplaceSlot(dupParty, 0, 'corrode_moss')).toBe(1);
+
+    // And `decideBattleAction` emits explicit `Digit2` (NOT fragile `'Enter'`) when replacing slot 1!
+    const unboundMossFoe = makeMember('e_moss', 'corrode_moss', 'front', {
+      hp: 40,
+      maxHp: 90,
+      weakness: 3,
+      hostility: 0,
+    });
+    const pactReplaceState: RunState = {
+      ...base,
+      tick: 30,
+      phase: 'battle',
+      codex: { ...base.codex, entries: {} },
+      party: { ...base.party, activeIndex: 0, maxSize: 3, members: dupParty },
+      lastEvents: [
+        {
+          type: 'encounter_triggered',
+          encounterId: 'enc-1-0',
+          speciesId: 'corrode_moss',
+          tier: 'common',
+          initiatedBy: 'player',
+        },
+      ],
+      battle: {
+        encounterId: 'enc-1-0',
+        isBoss: false,
+        allowEvade: true,
+        enemies: [unboundMossFoe],
+        enemyIntents: [
+          {
+            actorUid: unboundMossFoe.uid,
+            skillId: unboundMossFoe.skillIds[0]!,
+            targetSide: 'player',
+            targetRow: 'front',
+            estimatedDamage: 8,
+          },
+        ],
+        turn: 2,
+        awaitingAction: 'player',
+        pactAttempts: 0,
+        maxPactAttempts: 3,
+        enemyEnrageStacks: 0,
+        enemyShieldBroken: false,
+        brokenEnemyUids: [],
+        enemyAdvantageHits: 0,
+        enemyAdvantageHitsByUid: {},
+        skillCooldowns: {},
+        pactTargetUid: unboundMossFoe.uid,
+        pactFactors: {
+          weakness: 3,
+          sameClanCount: 1,
+          hostility: 0,
+          chanceBp: 7200,
+          breakdown: { baseBp: 2200, weaknessBp: 3600, sameClanBp: 1400, hostilityPenaltyBp: 0 },
+          bondCondition: null,
+          conditionMet: true,
+        },
+      },
+    };
+    const pactPlan = decideBattleAction(pactReplaceState, new BattleUiMirror());
+    expect(pactPlan.simInput).toEqual({
+      type: 'attempt_pact',
+      targetIndex: 0,
+      replaceSlotIndex: 1,
+    });
+    expect(pactPlan.keys).toEqual(['KeyP', 'Digit2']);
+
+    // (b) Audit #2 [P2]: R61 `.nc-pact-hint-strip` `[Shift+P]` fallback MUST NOT count as an R48 coaching hint!
+    mountedEnv = installMountedUiEnv();
+    const hud = mountHud(mountedEnv.root as unknown as HTMLElement, {
+      onUseSkill: () => {},
+      onAttemptPact: () => {},
+      onFlee: () => {},
+      onCycleTarget: () => {},
+    });
+    activeHud = hud;
+    const vmFullPartyCanPact = projectRunStateToViewModel(pactReplaceState, { content: CONTENT_PACK });
+    expect(vmFullPartyCanPact.battle?.binding).toBeDefined();
+    hud.update({
+      ...vmFullPartyCanPact,
+      battle: {
+        ...vmFullPartyCanPact.battle!,
+        binding: { ...vmFullPartyCanPact.battle!.binding!, pactSetupHint: undefined },
+      },
+    });
+    const domShiftPFallback = mountedEnv.readDom();
+    expect(domShiftPFallback.pactHintVisible).toBe(true);
+    expect(domShiftPFallback.pactHintText).toContain('[Shift+P]');
+    expect(isR48PactSetupHint(domShiftPFallback)).toBe(false);
+    expect(
+      isR48PactSetupHint({
+        pactHintVisible: true,
+        pactHintText: '◇ 提契：切「苔蚀兽」施放「苔露蚀」叠弱降敌意',
+      }),
+    ).toBe(true);
+
+    // (c) Audit #4 [P1]: Batch 8B v2 `84/180/150` + 4 new passives cleanly supported in `CONTENT_PACK` & `strategy.ts`
+    const passiveIds = ['corrode_niter_flare', 'seal_arch_seal', 'echo_xiao_lull', 'ember_steam_surge'];
+    for (const pid of passiveIds) {
+      expect(CONTENT_PACK.skills.some((sk) => sk.id === pid && sk.trigger !== 'active')).toBe(true);
+    }
+    const batch8bPassiveOwners = ['corrode_niter', 'seal_gate', 'echo_xiao', 'ember_billow'] as const;
+    for (const activeSid of batch8bPassiveOwners) {
+      const soloActive = { ...makeMember(`b8b_front_${activeSid}`, activeSid, 'front'), charge: 2 };
+      const b8bState: RunState = {
+        ...pactReplaceState,
+        party: { ...pactReplaceState.party, members: [soloActive], activeIndex: 0 },
+        battle: {
+          ...pactReplaceState.battle!,
+          pactAttempts: pactReplaceState.battle!.maxPactAttempts,
+        },
+      };
+      const b8bPlan = decideBattleAction(b8bState, new BattleUiMirror());
+      expect(b8bPlan.simInput.type).toBe('use_skill');
+      if (b8bPlan.simInput.type !== 'use_skill') {
+        throw new Error(`Expected use_skill for ${activeSid}, got ${b8bPlan.simInput.type}`);
+      }
+      const chosenSkillId = soloActive.skillIds[b8bPlan.simInput.skillIndex];
+      expect(chosenSkillId).toBeDefined();
+      expect(passiveIds).not.toContain(chosenSkillId);
+      expect(b8bPlan.keys).toHaveLength(1);
+      expect(['KeyJ', 'KeyK']).toContain(b8bPlan.keys[0]);
+      const stepped = step(b8bState, b8bPlan.simInput, CONTENT_PACK);
+      expect(stepped.lastEvents.some((ev) => ev.type === 'action_ignored')).toBe(false);
+    }
+
+    // (d) Audit #4 [P1]: `validateSettlementUnlockContracts` enforces Run-1 `starter_seal_stele` at `4` bound species (`a6116dc`)
+    const unlockCheck = validateSettlementUnlockContracts({
+      settlement: {
+        open: true,
+        outcome: 'gameover',
+        title: '止步第 2/5 层',
+        unrevealedCardCount: 0,
+        revealedCardCount: 1,
+        unlockBannerVisible: false,
+        unlockBannerDing: false,
+        unlockBannerText: '',
+        baseCampBtnVisible: true,
+      },
+      metaBefore: null,
+      metaAfter: {
+        schemaVersion: 2,
+        savedAt: 1,
+        metaHash: '0000000000000000',
+        codex: {
+          entries: {
+            echo_eave: { speciesId: 'echo_eave', seenCount: 1, pactedCount: 1, discoveredAffixes: [] },
+            corrode_moss: { speciesId: 'corrode_moss', seenCount: 1, pactedCount: 1, discoveredAffixes: [] },
+            ember_candle: { speciesId: 'ember_candle', seenCount: 1, pactedCount: 1, discoveredAffixes: [] },
+            seal_ink: { speciesId: 'seal_ink', seenCount: 1, pactedCount: 1, discoveredAffixes: [] },
+          },
+          pactedSpeciesCount: 4,
+          totalSpeciesCount: CONTENT_PACK.species.length,
+          globalBonusBp: 50,
+        },
+        unlockedRelicIds: [],
+        bestFloor: 2,
+        runsCompleted: 0,
+        runsAttempted: 1,
+        unlockedStarterIds: ['echo_eave', 'corrode_moss', 'ember_candle'],
+        unlockedStartingRelicIds: [],
+        unlockedDifficultyIds: ['standard'],
+        unlockedRuleIds: [],
+        lastRunUnlocks: [],
+        selectedStarterIds: ['echo_eave', 'corrode_moss', 'ember_candle'],
+        selectedStartingRelicId: null,
+        selectedDifficultyId: 'standard',
+        lastRunSummary: null,
+      },
+      outcome: 'gameover',
+      context: 'audit-4-stele-at-4',
+    });
+    expect(unlockCheck.errors.some((e) => e.includes('starter_seal_stele'))).toBe(true);
+
+    // Also verify the explicit flagship guard triggers on `pactedSpeciesCount >= 4` even when `entries` lags
+    const explicitGuardCheck = validateSettlementUnlockContracts({
+      settlement: {
+        open: true,
+        outcome: 'gameover',
+        title: '止步第 2/5 层',
+        unrevealedCardCount: 0,
+        revealedCardCount: 1,
+        unlockBannerVisible: false,
+        unlockBannerDing: false,
+        unlockBannerText: '',
+        baseCampBtnVisible: true,
+      },
+      metaBefore: null,
+      metaAfter: {
+        schemaVersion: 2,
+        savedAt: 1,
+        metaHash: '0000000000000000',
+        codex: {
+          entries: {},
+          pactedSpeciesCount: 4,
+          totalSpeciesCount: CONTENT_PACK.species.length,
+          globalBonusBp: 50,
+        },
+        unlockedRelicIds: [],
+        bestFloor: 2,
+        runsCompleted: 0,
+        runsAttempted: 1,
+        unlockedStarterIds: ['echo_eave', 'corrode_moss', 'ember_candle'],
+        unlockedStartingRelicIds: [],
+        unlockedDifficultyIds: ['standard'],
+        unlockedRuleIds: [],
+        lastRunUnlocks: [],
+        selectedStarterIds: ['echo_eave', 'corrode_moss', 'ember_candle'],
+        selectedStartingRelicId: null,
+        selectedDifficultyId: 'standard',
+        lastRunSummary: null,
+      },
+      outcome: 'gameover',
+      context: 'audit-4-stele-flagship-guard',
+    });
+    expect(
+      explicitGuardCheck.errors.some((e) => e.includes('codex crossed 4') && e.includes('starter_seal_stele')),
+    ).toBe(true);
   });
 });

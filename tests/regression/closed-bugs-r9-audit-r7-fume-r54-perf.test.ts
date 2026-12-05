@@ -1101,13 +1101,13 @@ describe('Round 9 Regression Guards — Audit R7 (#1–#5: R54 Real-DOM Settleme
     expect(reloadSegErrs.some((e) => e.includes('postReload') && e.includes('> 50ms'))).toBe(true);
   });
 
-  it('Batch 7A + 6C (>=72 species / >=156 skills / >=126 unique encounters incl. enc_f3_boss_fume) sanity guard', () => {
-    expect(CONTENT_PACK.species.length).toBeGreaterThanOrEqual(72);
-    expect(CONTENT_PACK.skills.length).toBeGreaterThanOrEqual(156);
+  it('Batch 8B v2 (>=84 species / >=180 skills / >=150 unique encounters incl. enc_f3_boss_fume) sanity guard', () => {
+    expect(CONTENT_PACK.species.length).toBeGreaterThanOrEqual(84);
+    expect(CONTENT_PACK.skills.length).toBeGreaterThanOrEqual(180);
     const uniqueEncounterIds = new Set(
       CONTENT_PACK.encounters.map((e) => e.encounterId).filter((id): id is string => Boolean(id)),
     );
-    expect(uniqueEncounterIds.size).toBeGreaterThanOrEqual(126);
+    expect(uniqueEncounterIds.size).toBeGreaterThanOrEqual(150);
     expect(uniqueEncounterIds.has('enc_f3_boss_fume')).toBe(true);
   });
 
