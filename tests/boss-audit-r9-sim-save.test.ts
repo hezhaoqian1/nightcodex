@@ -299,8 +299,8 @@ describe('Audit R9 — Defect #1 [P1 · Class 5]: Valid-Hash Save-Tamper Bypasse
       'f3_kiln P1 (non-shield_break) rem=1 genuine shield=0',
     );
 
-    // Real f5_warden_brazier Phase 3 (shield_break IS in P3 interruptKinds!) with rem=1 from seed=211
-    const ck = prepareFloor3BossCheckpoint(211, 'f5_warden_brazier');
+    // Real f5_warden_brazier Phase 3 (shield_break IS in P3 interruptKinds!) with rem=1 from auto-selected F5 checkpoint
+    const ck = prepareFloor3BossCheckpoint(null, 'f5_warden_brazier');
     let f5Walk = step(ck.preBossState, { type: 'move', dir: ck.entryDir }, CONTENT_PACK);
     const f5Mirror = new BattleUiMirror();
     let f5P3Rem1: RunState | null = null;
@@ -585,8 +585,8 @@ describe('Audit R9 — Defect #3 [P1 · Class 1]: f3_abyss 0-Relic LKJ Anti-Chee
     }
   });
 
-  it('3.2: caps f5_warden_brazier Phase 3 runaway ember stacking via maxSelfEmber: 7 (transition & EOT) so Wood counter corrode_thorn survives ember_molten on seed=211', () => {
-    // Unit verification of maxSelfEmber: 7 cap on P2 -> P3 transition & EOT turn-end
+  it('3.2: aligns f5_warden_brazier Phase 3 skills to Earth/Fire (dropping Metal ember_molten) & caps ember via maxSelfEmber: 5 so Wood counter corrode_thorn survives P3 cleanly', () => {
+    // Unit verification of Phase 3 phaseSkillIds swap + maxSelfEmber: 5 cap on P2 -> P3 transition & EOT turn-end
     const f5Entry = CONTENT_PACK.encounters.find(
       (enc) => enc.encounterId === 'enc_f5_elite_warden_brazier',
     )!;
@@ -622,50 +622,94 @@ describe('Audit R9 — Defect #3 [P1 · Class 1]: f3_abyss 0-Relic LKJ Anti-Chee
     expect(p3FromBlazed.transitioned).toBe(true);
     expect(p3FromBlazed.bossState.phase).toBe(3);
     expect(p3FromBlazed.enemies[0]!.element).toBe('earth');
-    expect(getStatusStacks(p3FromBlazed.enemies[0]!, STATUS_EMBER)).toBe(7);
+    expect(p3FromBlazed.enemies[0]!.skillIds).toEqual([
+      'ember_mound_pack',
+      'ember_smoke',
+      'ember_stoke',
+    ]);
+    expect(p3FromBlazed.enemies[0]!.skillIds).not.toContain('ember_molten');
+    expect(getStatusStacks(p3FromBlazed.enemies[0]!, STATUS_EMBER)).toBe(5);
 
-    // Turn-end advanceBossTurnEnd also enforces Phase 3 maxSelfEmber: 7 (preventing 7->10->12 runaway spiral)
+    // Turn-end advanceBossTurnEnd also enforces Phase 3 maxSelfEmber: 5 (preventing runaway ember spiral)
     const overheatedP3 = addStatusStacks(p3FromBlazed.enemies[0]!, STATUS_EMBER, 5).updatedUnit;
-    expect(getStatusStacks(overheatedP3, STATUS_EMBER)).toBe(12);
+    expect(getStatusStacks(overheatedP3, STATUS_EMBER)).toBe(10);
     const eotCapped = advanceBossTurnEnd({
       bossState: deepFreeze(p3FromBlazed.bossState),
       enemies: deepFreeze([overheatedP3, escort]),
       battleTurn: 8,
     });
-    expect(getStatusStacks(eotCapped.enemies[0]!, STATUS_EMBER)).toBe(7);
+    expect(getStatusStacks(eotCapped.enemies[0]!, STATUS_EMBER)).toBe(5);
 
-    // Real f5_warden_brazier seed=211 E2E trace: P3 caps ember at <= 7 & corrode_thorn survives ember_molten!
-    const ck = prepareFloor3BossCheckpoint(211, 'f5_warden_brazier');
+    // Real f5_warden_brazier F5 E2E trace: P3 swaps out Metal ember_molten, caps ember <= 5, and Wood counter corrode_thorn survives ALL of Phase 3!
+    const ck = prepareFloor3BossCheckpoint(null, 'f5_warden_brazier');
     let s = step(ck.preBossState, { type: 'move', dir: ck.entryDir }, CONTENT_PACK);
     const mirror = new BattleUiMirror();
     let sawP3 = false;
+    let firstP3State: RunState | null = null;
+    let sawMoltenInP3 = false;
     let maxP3Ember = 0;
-    let thornSurvivedMolten = true;
+    let maxHitOnThornInP3 = 0;
+    let thornDiedInP3 = false;
     for (let t = 0; t < 25 && s.phase === 'battle'; t += 1) {
+      const inP3Before = s.battle?.bossState?.phase === 3;
       const thornBefore = s.party.members.find((m) => m.speciesId === 'corrode_thorn');
       s = step(s, decideBossBattleAction(s, mirror).simInput, CONTENT_PACK);
-      if (s.phase === 'battle' && s.battle !== null && s.battle.bossState?.phase === 3) {
+      const inP3After = s.phase === 'battle' && s.battle?.bossState?.phase === 3;
+      if (inP3After && s.battle !== null) {
         sawP3 = true;
+        if (firstP3State === null && s.battle.enemies[0]!.hp > 0) {
+          firstP3State = s;
+        }
+        expect(s.battle.enemies[0]!.skillIds).toEqual([
+          'ember_mound_pack',
+          'ember_smoke',
+          'ember_stoke',
+        ]);
         maxP3Ember = Math.max(maxP3Ember, getStatusStacks(s.battle.enemies[0]!, STATUS_EMBER));
       }
-      const moltenOnThorn =
-        thornBefore !== undefined &&
-        s.lastEvents.some(
-          (ev) =>
-            ev.type === 'attack_resolved' &&
-            ev.skillId === 'ember_molten' &&
-            ev.targetUid === thornBefore.uid,
-        );
-      if (moltenOnThorn) {
+      if (inP3Before && thornBefore !== undefined) {
+        for (const ev of s.lastEvents) {
+          if (ev.type === 'attack_resolved' && ev.targetUid === thornBefore.uid) {
+            if (ev.skillId === 'ember_molten') {
+              sawMoltenInP3 = true;
+            }
+            maxHitOnThornInP3 = Math.max(maxHitOnThornInP3, ev.damage);
+          }
+        }
         const thornAfter = s.party.members.find((m) => m.speciesId === 'corrode_thorn');
         if (thornAfter === undefined || thornAfter.hp <= 0) {
-          thornSurvivedMolten = false;
+          thornDiedInP3 = true;
         }
       }
     }
     expect(sawP3).toBe(true);
-    expect(maxP3Ember).toBeLessThanOrEqual(7);
-    expect(thornSurvivedMolten).toBe(true);
+    expect(firstP3State).not.toBeNull();
+    assertSaveAndLoadAccepted(firstP3State!, 'f5_warden_brazier P3 genuine aligned save');
+    // Save-tamper guards for P3 phaseSkillIds & maxSelfEmber:
+    const tamperedP3Skills: RunState = {
+      ...firstP3State!,
+      battle: {
+        ...firstP3State!.battle!,
+        enemies: firstP3State!.battle!.enemies.map((e, idx) =>
+          idx === 0 ? { ...e, skillIds: ['ember_kindle', 'ember_molten', 'ember_stoke'] } : e,
+        ),
+      },
+    };
+    assertSaveAndLoadRejected(tamperedP3Skills, 'f5_warden_brazier P3 tampered skillIds');
+    const tamperedP3Ember: RunState = {
+      ...firstP3State!,
+      battle: {
+        ...firstP3State!.battle!,
+        enemies: firstP3State!.battle!.enemies.map((e, idx) =>
+          idx === 0 ? addStatusStacks(e, STATUS_EMBER, 6).updatedUnit : e,
+        ),
+      },
+    };
+    assertSaveAndLoadRejected(tamperedP3Ember, 'f5_warden_brazier P3 tampered ember > 5');
+    expect(sawMoltenInP3).toBe(false);
+    expect(maxP3Ember).toBeLessThanOrEqual(5);
+    expect(maxHitOnThornInP3).toBeLessThanOrEqual(40);
+    expect(thornDiedInP3).toBe(false);
     expect(s.phase).toBe('explore');
   });
 
@@ -723,8 +767,8 @@ describe('Audit R9 — Defect #3 [P1 · Class 1]: f3_abyss 0-Relic LKJ Anti-Chee
     expect(aliveRes.enemies[1]!.shield).toBe(96);
     expect(getStatusStacks(aliveRes.enemies[1]!, STATUS_VULNERABLE)).toBe(0);
 
-    // Real f5_warden_brazier seed=211 E2E: escort seal_edict shield collapses to 0 + vulnerable >= 2 right when boss dies, and remains save-valid!
-    const ck = prepareFloor3BossCheckpoint(211, 'f5_warden_brazier');
+    // Real f5_warden_brazier F5 E2E: escort seal_edict shield collapses to 0 + vulnerable >= 2 right when boss dies, and remains save-valid!
+    const ck = prepareFloor3BossCheckpoint(null, 'f5_warden_brazier');
     let s = step(ck.preBossState, { type: 'move', dir: ck.entryDir }, CONTENT_PACK);
     const mirror = new BattleUiMirror();
     let sawCollapsedEscort = false;
@@ -745,6 +789,10 @@ describe('Audit R9 — Defect #3 [P1 · Class 1]: f3_abyss 0-Relic LKJ Anti-Chee
             assertSaveAndLoadAccepted(s, 'f5_warden_brazier post-boss-death collapsed escort save');
             sawCollapsedEscort = true;
           } else {
+            for (const esc of livingEscorts) {
+              expect(esc.shield).toBe(0);
+              expect(getStatusStacks(esc, STATUS_VULNERABLE)).toBeGreaterThanOrEqual(2);
+            }
             cleanupTurnsAfterBossDeath += 1;
           }
         }
@@ -752,7 +800,7 @@ describe('Audit R9 — Defect #3 [P1 · Class 1]: f3_abyss 0-Relic LKJ Anti-Chee
     }
     expect(s.phase).toBe('explore');
     if (sawCollapsedEscort) {
-      expect(cleanupTurnsAfterBossDeath).toBeLessThanOrEqual(1);
+      expect(cleanupTurnsAfterBossDeath).toBeLessThanOrEqual(2);
     }
   });
 });

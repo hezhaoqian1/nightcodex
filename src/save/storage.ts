@@ -583,6 +583,8 @@ interface RegisteredBossPhaseTransitionSaveSpec {
   readonly spdDelta: number;
   readonly defDelta?: number;
   readonly fallbackAllShield?: number;
+  readonly phaseSkillIds?: readonly string[];
+  readonly maxSelfEmber?: number;
 }
 
 interface RegisteredBossSaveSpec {
@@ -754,7 +756,13 @@ const REGISTERED_BOSS_SAVE_SPECS: Readonly<Partial<Record<BossArchetypeId, Regis
       phaseElements: { 1: 'metal', 2: 'fire', 3: 'earth' },
       phaseTransitions: {
         2: { shieldGain: 40, spdDelta: 7, defDelta: 10, fallbackAllShield: 10 },
-        3: { shieldGain: 36, spdDelta: 2, defDelta: 18 },
+        3: {
+          shieldGain: 36,
+          spdDelta: 2,
+          defDelta: 24,
+          phaseSkillIds: ['ember_mound_pack', 'ember_smoke', 'ember_stoke'],
+          maxSelfEmber: 5,
+        },
       },
       phaseCharges: {
         1: {
@@ -800,7 +808,7 @@ const REGISTERED_BOSS_SAVE_SPECS: Readonly<Partial<Record<BossArchetypeId, Regis
           chargeShieldGain: 90,
           chargeCadenceTurns: 2,
           interruptKinds: ['counter_element', 'shield_break', 'charge_lock'],
-          backlashDamageBp: 1000,
+          backlashDamageBp: 300,
           backlashWeakness: 2,
           backlashVulnerable: 2,
           applyVulnerable: 2,
@@ -1663,6 +1671,7 @@ interface ValidatedCreatureShape {
   readonly hostility: number;
   readonly skillIds: readonly string[];
   readonly affixes: readonly string[];
+  readonly statuses: readonly { readonly id: string; readonly stacks: number; readonly duration: number }[];
   readonly powerScaleBp?: number;
 }
 
@@ -2122,6 +2131,26 @@ function isValidBossBattleStateForSave(
     return false;
   }
 
+  const activePhaseTr = phase >= 2 ? spec.phaseTransitions?.[phase as 2 | 3] : undefined;
+  if (
+    bossPacted !== true &&
+    activePhaseTr?.phaseSkillIds !== undefined &&
+    (bossEnemy.skillIds.length !== activePhaseTr.phaseSkillIds.length ||
+      !activePhaseTr.phaseSkillIds.every((id, idx) => bossEnemy.skillIds[idx] === id))
+  ) {
+    return false;
+  }
+  if (
+    bossPacted !== true &&
+    bossEnemy.hp > 0 &&
+    activePhaseTr?.maxSelfEmber !== undefined
+  ) {
+    const emberEntry = bossEnemy.statuses.find((st) => st.id === 'ember');
+    if (emberEntry !== undefined && emberEntry.stacks > activePhaseTr.maxSelfEmber) {
+      return false;
+    }
+  }
+
   const maxAllowedSummons = spec.maxSummonsByPhase[phase as 1 | 2 | 3] ?? 0;
   const expectedSummonScaleBp =
     spec.summonScaleBp !== undefined
@@ -2264,10 +2293,7 @@ function isValidBossBattleStateForSave(
       secondThresholdBp !== undefined && safeMaxHp > 1
         ? Math.max(1, Math.floor((safeMaxHp * secondThresholdBp) / 10000))
         : null;
-    if (
-      secondThresholdHp !== null &&
-      bossEnemy.hp > secondThresholdHp + 8 * Math.max(0, battleTurn - 1)
-    ) {
+    if (secondThresholdHp !== null && bossEnemy.hp > secondThresholdHp) {
       return false;
     }
   }

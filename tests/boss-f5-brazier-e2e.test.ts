@@ -983,11 +983,12 @@ describe('Floor 5 climax 3-phase boss f5_warden_brazier (ember_brazier) E2E comb
     expect(p3Boss.element).toBe('earth');
     expect(p3Boss.shield).toBe(40); // 36 transition refresh + 4 ember_stoke EOT passive!
     expect(p3Boss.spd).toBe(17); // 15 + 2
-    expect(p3Boss.def).toBe(35); // 17 + 18
+    expect(p3Boss.def).toBe(41); // 17 + 24
+    expect(p3Boss.skillIds).toEqual(['ember_mound_pack', 'ember_smoke', 'ember_stoke']);
     expect(getStatusStacks(p3Boss, 'echo')).toBe(0);
-    // P3 adds +2 ember and caps runaway ember stacking via maxSelfEmber: 7!
-    expect(getStatusStacks(p3Boss, 'ember')).toBeGreaterThanOrEqual(Math.min(7, p2EmberBefore + 2));
-    expect(getStatusStacks(p3Boss, 'ember')).toBeLessThanOrEqual(7);
+    // P3 adds +2 ember and caps runaway ember stacking via maxSelfEmber: 5!
+    expect(getStatusStacks(p3Boss, 'ember')).toBeGreaterThanOrEqual(Math.min(5, p2EmberBefore + 2));
+    expect(getStatusStacks(p3Boss, 'ember')).toBeLessThanOrEqual(5);
 
     expect(p3State.lastEvents).toContainEqual({
       type: 'boss_phase_changed',
@@ -1015,7 +1016,7 @@ describe('Floor 5 climax 3-phase boss f5_warden_brazier (ember_brazier) E2E comb
       remainingTurns: 1,
       totalTurns: 2,
       interruptKinds: ['counter_element', 'shield_break', 'charge_lock'],
-      backlashDamageBp: 1000,
+      backlashDamageBp: 300,
       backlashWeakness: 2,
       backlashVulnerable: 2,
       applyVulnerable: 2,
@@ -1055,7 +1056,7 @@ describe('Floor 5 climax 3-phase boss f5_warden_brazier (ember_brazier) E2E comb
       bossUid,
       ultimateId: 'brazier_cataclysm',
       reason: 'counter_element',
-      selfDamage: 7, // floor(76 * 1000 / 10000)
+      selfDamage: 2, // floor(76 * 300 / 10000)
       weaknessApplied: 2,
       vulnerableApplied: 2,
       phase: 3,
@@ -1338,24 +1339,27 @@ describe('Floor 5 climax 3-phase boss f5_warden_brazier (ember_brazier) E2E comb
       CONTENT_PACK,
     );
 
-    // P3 after ember_kindle self-heal (hp > 22 threshold) MUST still pass save/load!
-    const p3KindleHealed = step(
+    // P3 uses Earth/Fire phaseSkillIds (ember_mound_pack / ember_smoke / ember_stoke — no self-heal!), so HP stays <= 22 & ember <= 5 and MUST pass save/load!
+    const p3PostAction = step(
       {
         ...p3Shifted,
         battle: {
           ...p3Shifted.battle!,
           bossState: { ...p3Shifted.battle!.bossState!, charge: null, turnsSinceCharge: 0 },
           enemies: p3Shifted.battle!.enemies.map((e, idx) =>
-            idx === 0
-              ? { ...e, hp: 22, skillIds: ['ember_kindle'], statuses: [] }
-              : { ...e, hp: 0, shield: 0 },
+            idx === 0 ? { ...e, hp: 22, statuses: [] } : { ...e, hp: 0, shield: 0 },
           ),
         },
       },
       { type: 'switch_active', memberIndex: 1 },
       CONTENT_PACK,
     );
-    expect(p3KindleHealed.battle!.enemies[0]!.hp).toBeGreaterThan(22);
+    expect(p3PostAction.battle!.enemies[0]!.hp).toBeLessThanOrEqual(22);
+    expect(p3PostAction.battle!.enemies[0]!.skillIds).toEqual([
+      'ember_mound_pack',
+      'ember_smoke',
+      'ember_stoke',
+    ]);
 
     // P3 slain victory (5-floor run)
     const p3SlainVictory = step(
@@ -1524,7 +1528,7 @@ describe('Floor 5 climax 3-phase boss f5_warden_brazier (ember_brazier) E2E comb
       ['p2_kindle_healed', p2KindleHealed],
       ['p3_shifted_charging', p3Shifted],
       ['p3_unleashed', p3Unleashed],
-      ['p3_kindle_healed', p3KindleHealed],
+      ['p3_post_action', p3PostAction],
       ['p3_slain_victory', p3SlainVictory],
       ['multi_mode_f5_terminal_victory', multiModeWin],
     ] as const) {

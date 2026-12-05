@@ -36,6 +36,7 @@ export interface BossPhaseTransitionSpec {
   readonly defDelta?: number;
   readonly cleanseDebuffs: boolean;
   readonly shiftElementTo?: Element;
+  readonly phaseSkillIds?: readonly string[];
   readonly selfEmberGain?: number;
   readonly maxSelfEmber?: number;
   readonly summon?: BossSummonSpec;
@@ -286,7 +287,7 @@ const F5_WARDEN_BRAZIER_SPEC: BossArchetypeSpec = {
       chargeCadenceTurns: 2,
       firstChargeTurn: 1,
       interruptKinds: ['counter_element', 'shield_break', 'charge_lock'],
-      backlashDamageBp: 1000,
+      backlashDamageBp: 300,
       backlashWeakness: 2,
       backlashVulnerable: 2,
       applyVulnerable: 2,
@@ -312,11 +313,12 @@ const F5_WARDEN_BRAZIER_SPEC: BossArchetypeSpec = {
       phase: 3,
       shieldGain: 36,
       spdDelta: 2,
-      defDelta: 18,
+      defDelta: 24,
       cleanseDebuffs: true,
       shiftElementTo: 'earth',
+      phaseSkillIds: ['ember_mound_pack', 'ember_smoke', 'ember_stoke'],
       selfEmberGain: 2,
-      maxSelfEmber: 7,
+      maxSelfEmber: 5,
     },
   ],
 };

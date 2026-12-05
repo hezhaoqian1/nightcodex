@@ -696,6 +696,12 @@ export function applyBossPhaseTransitionIfNeeded(
     };
   }
 
+  if (transition.phaseSkillIds !== undefined && transition.phaseSkillIds.length > 0) {
+    updatedBoss = {
+      ...updatedBoss,
+      skillIds: [...transition.phaseSkillIds],
+    };
+  }
   if (transition.selfEmberGain !== undefined && transition.selfEmberGain > 0) {
     const emberGain = clampNonNegInt(transition.selfEmberGain, MAX_VALID_STATUS_STACKS);
     if (emberGain > 0) {

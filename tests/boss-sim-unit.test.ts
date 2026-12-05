@@ -1793,8 +1793,9 @@ describe('sim/boss: f5_warden_brazier (ember_brazier) 3-phase climax (Metal -> F
     expect(p3Boss.element).toBe('earth');
     expect(p3Boss.shield).toBe(36);
     expect(p3Boss.spd).toBe(17); // 15 + 2
-    expect(p3Boss.def).toBe(35); // 17 + 18
-    expect(getStatusStacks(p3Boss, STATUS_EMBER)).toBe(4); // 2 + 2 (capped at <= 6 via maxSelfEmber: 6)
+    expect(p3Boss.def).toBe(41); // 17 + 24
+    expect(p3Boss.skillIds).toEqual(['ember_mound_pack', 'ember_smoke', 'ember_stoke']);
+    expect(getStatusStacks(p3Boss, STATUS_EMBER)).toBe(4); // 2 + 2 (capped at <= 5 via maxSelfEmber: 5)
     expect(getStatusStacks(p3Boss, STATUS_VULNERABLE)).toBe(2);
     expect(getStatusStacks(p3Boss, STATUS_ECHO)).toBe(0);
     expect(p3.events).toEqual([
@@ -1824,7 +1825,7 @@ describe('sim/boss: f5_warden_brazier (ember_brazier) 3-phase climax (Metal -> F
       remainingTurns: 2,
       totalTurns: 2,
       interruptKinds: ['counter_element', 'shield_break', 'charge_lock'],
-      backlashDamageBp: 1000,
+      backlashDamageBp: 300,
       backlashWeakness: 2,
       backlashVulnerable: 2,
       applyVulnerable: 2,
@@ -1853,17 +1854,17 @@ describe('sim/boss: f5_warden_brazier (ember_brazier) 3-phase climax (Metal -> F
     });
     expect(p3t2.events[0]).toMatchObject({ type: 'boss_charge_started', shieldGained: 86 });
 
-    // P3 backlash (1000 bp = 7 dmg) can kill boss when hp <= 7; repeat transition in P3 is a no-op!
+    // P3 backlash (300 bp = 2 dmg) can kill boss when hp <= 2; repeat transition in P3 is a no-op!
     const lethalP3 = evaluateBossChargeInterrupt({
       bossState: p3t2.bossState,
-      enemies: [{ ...p3t2.enemies[0]!, hp: 5, shield: 0 }, escort!, candle],
+      enemies: [{ ...p3t2.enemies[0]!, hp: 2, shield: 0 }, escort!, candle],
       bossShieldBrokenThisAction: true,
       counterElementHitThisAction: false,
     });
     expect(lethalP3.interrupted).toBe(true);
-    expect(lethalP3.selfDamage).toBe(5);
+    expect(lethalP3.selfDamage).toBe(2);
     expect(lethalP3.enemies[0]!.hp).toBe(0);
-    expect(lethalP3.events[0]).toMatchObject({ phase: 3, selfDamage: 5 });
+    expect(lethalP3.events[0]).toMatchObject({ phase: 3, selfDamage: 2 });
     expect(
       applyBossPhaseTransitionIfNeeded({
         bossState: p3.bossState,
