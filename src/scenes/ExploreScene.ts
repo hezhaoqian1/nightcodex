@@ -142,7 +142,6 @@ import {
   resolveBrowserRunModeFlags,
   type BrowserRunModeFlags,
 } from '../save/browserModes';
-import { getBossArchetypeSpec, resolveBossArchetype } from '../sim/boss/registry';
 import {
   createRun,
   step,
@@ -2553,6 +2552,101 @@ const PREWARM_ELITE_TRIAL_FALLBACK_PAIRS: Readonly<
   echo_duel: ['wild_echo_01', 'wild_seal_01'],
 };
 
+interface PrewarmBossSummonSpec {
+  readonly archetypeId: string;
+  readonly floor: number;
+  readonly minFloor?: number;
+  readonly encounterIds: readonly string[];
+  readonly leadSpeciesIds: readonly string[];
+  readonly summonSpeciesIds: readonly string[];
+}
+
+// Read-only mirror of src/sim/boss/registry.ts summon species (enforced by tests/r57-floor-prewarm-perf.test.ts)
+// to avoid forbidden deep imports into ../sim/boss/* from src/scenes/ExploreScene.ts.
+const PREWARM_BOSS_SUMMON_SPECS: readonly PrewarmBossSummonSpec[] = [
+  {
+    archetypeId: 'f3_abyss',
+    floor: 3,
+    encounterIds: ['enc_f3_boss_abyss'],
+    leadSpeciesIds: ['corrode_abyss'],
+    summonSpeciesIds: ['corrode_silt'],
+  },
+  {
+    archetypeId: 'f3_fume',
+    floor: 3,
+    encounterIds: ['enc_f3_boss_fume'],
+    leadSpeciesIds: ['corrode_fume'],
+    summonSpeciesIds: ['corrode_moss'],
+  },
+  {
+    archetypeId: 'f5_warden_brazier',
+    floor: 5,
+    minFloor: 5,
+    encounterIds: ['enc_f5_elite_warden_brazier', 'enc_f5_boss_warden_brazier'],
+    leadSpeciesIds: ['ember_brazier'],
+    summonSpeciesIds: ['ember_candle'],
+  },
+];
+
+function matchesPrewarmBossFloor(spec: PrewarmBossSummonSpec, floor: number): boolean {
+  if (spec.minFloor !== undefined) {
+    return floor >= spec.minFloor;
+  }
+  return spec.floor === floor;
+}
+
+function resolvePrewarmBossSummonsByArchetypeId(archetypeId: unknown): readonly string[] {
+  if (typeof archetypeId !== 'string') {
+    return [];
+  }
+  const normalized = archetypeId.trim();
+  if (normalized.length === 0) {
+    return [];
+  }
+  for (const spec of PREWARM_BOSS_SUMMON_SPECS) {
+    if (spec.archetypeId === normalized) {
+      return spec.summonSpeciesIds;
+    }
+  }
+  return [];
+}
+
+function resolvePrewarmBossSummons(
+  floor: number,
+  encounterId: string,
+  leadSpeciesId: string,
+): readonly string[] {
+  if (!Number.isSafeInteger(floor) || floor < 1) {
+    return [];
+  }
+  const normalizedEncounterId = encounterId.trim();
+  const normalizedLeadSpeciesId = leadSpeciesId.trim();
+
+  if (normalizedEncounterId.length > 0) {
+    for (const spec of PREWARM_BOSS_SUMMON_SPECS) {
+      if (
+        matchesPrewarmBossFloor(spec, floor) &&
+        spec.encounterIds.includes(normalizedEncounterId)
+      ) {
+        return spec.summonSpeciesIds;
+      }
+    }
+  }
+
+  if (normalizedLeadSpeciesId.length > 0) {
+    for (const spec of PREWARM_BOSS_SUMMON_SPECS) {
+      if (
+        matchesPrewarmBossFloor(spec, floor) &&
+        spec.leadSpeciesIds.includes(normalizedLeadSpeciesId)
+      ) {
+        return spec.summonSpeciesIds;
+      }
+    }
+  }
+
+  return [];
+}
+
 function comparePrewarmCodeUnits(a: string, b: string): number {
   return a < b ? -1 : a > b ? 1 : 0;
 }
@@ -2885,16 +2979,9 @@ export function collectFloorPrewarmCreatureSpecs(
     });
   };
 
-  const addBossArchetypeSummons = (
-    archetype: ReturnType<typeof resolveBossArchetype>,
-  ): void => {
-    if (archetype === undefined) {
-      return;
-    }
-    for (const transition of archetype.phaseTransitions) {
-      if (transition?.summon?.speciesId !== undefined) {
-        addSpeciesSpec(transition.summon.speciesId, 'left', false);
-      }
+  const addBossSummonSpeciesIds = (summonSpeciesIds: readonly string[]): void => {
+    for (const summonSpeciesId of summonSpeciesIds) {
+      addSpeciesSpec(summonSpeciesId, 'left', false);
     }
   };
 
@@ -2936,13 +3023,17 @@ export function collectFloorPrewarmCreatureSpecs(
       }
       if (battle.isBoss === true) {
         if (battle.bossState?.archetypeId !== undefined) {
-          addBossArchetypeSummons(getBossArchetypeSpec(battle.bossState.archetypeId));
+          addBossSummonSpeciesIds(
+            resolvePrewarmBossSummonsByArchetypeId(battle.bossState.archetypeId),
+          );
         }
         const leadEnemySpecies =
           typeof battle.enemies[0]?.speciesId === 'string' ? battle.enemies[0].speciesId : '';
         const battleEncounterId =
           typeof battle.encounterId === 'string' ? battle.encounterId : '';
-        addBossArchetypeSummons(resolveBossArchetype(floor, battleEncounterId, leadEnemySpecies));
+        addBossSummonSpeciesIds(
+          resolvePrewarmBossSummons(floor, battleEncounterId, leadEnemySpecies),
+        );
       }
     }
 
@@ -2983,13 +3074,13 @@ export function collectFloorPrewarmCreatureSpecs(
         if (encIsBoss) {
           const defEncounterId =
             typeof encDef.encounterId === 'string' ? encDef.encounterId : '';
-          addBossArchetypeSummons(resolveBossArchetype(floor, defEncounterId, leadId));
+          addBossSummonSpeciesIds(resolvePrewarmBossSummons(floor, defEncounterId, leadId));
         }
       }
       if (encIsBoss) {
         const nodeId = typeof enc.id === 'string' ? enc.id : '';
-        addBossArchetypeSummons(resolveBossArchetype(floor, nodeId, leadId));
-        addBossArchetypeSummons(resolveBossArchetype(floor, '', leadId));
+        addBossSummonSpeciesIds(resolvePrewarmBossSummons(floor, nodeId, leadId));
+        addBossSummonSpeciesIds(resolvePrewarmBossSummons(floor, '', leadId));
       }
     }
 
@@ -7003,6 +7094,7 @@ export class ExploreScene extends Phaser.Scene {
       badgeCanvas.height = 0;
     }
     this.railSpriteCache.clear();
+    this.prewarmedFloorTag = '';
     this.vfx.clear();
     this.bossStageDirector?.reset();
     this.clearPendingBossCeremonies();
@@ -8525,6 +8617,7 @@ export class ExploreScene extends Phaser.Scene {
         badgeCanvas.height = 0;
       }
       this.railSpriteCache.clear();
+      this.prewarmedFloorTag = '';
       this.tideSurgeBurst = null;
       this.altarBurst = null;
       this.secretRevealBurst = null;

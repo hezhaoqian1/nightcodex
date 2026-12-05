@@ -46,8 +46,14 @@ vi.mock('../src/render/creatures', async (importOriginal) => {
 
 import { CONTENT_PACK } from '../src/data/content-pack';
 import type { CreatureRenderSpec } from '../src/render/creatures';
-import { ExploreScene } from '../src/scenes/ExploreScene';
-import { resolveBossArchetype } from '../src/sim/boss/registry';
+import {
+  ExploreScene,
+  collectFloorPrewarmCreatureSpecs,
+} from '../src/scenes/ExploreScene';
+import {
+  BOSS_ARCHETYPE_REGISTRY,
+  resolveBossArchetype,
+} from '../src/sim/boss/registry';
 import {
   createRun,
   step,
@@ -689,6 +695,124 @@ describe('R57 Floor Prewarm Performance & railSpriteCache Completeness', () => {
       expect(resumedKeys.has('corrode_silt|left|0')).toBe(true);
       expect(resumed.railKeys.has(makeRailKey('corrode_silt', 'left'))).toBe(true);
       expect(resumed.specs.length).toBeLessThan(32);
+    } finally {
+      scene.dispose();
+    }
+  });
+
+  it('stays strictly synced with every summon-capable archetype in BOSS_ARCHETYPE_REGISTRY (and repopulates railSpriteCache on same-seed restart)', () => {
+    const baseF1 = descendToFloor(20261210, 1, { eliteTrialMode: false });
+    const baseEnc = baseF1.dungeon.encounters[0]!;
+    const registeredSpecs = Object.values(BOSS_ARCHETYPE_REGISTRY).filter(
+      (spec): spec is NonNullable<typeof spec> => spec !== undefined,
+    );
+    expect(registeredSpecs.length).toBeGreaterThanOrEqual(4);
+
+    let verifiedSummonCount = 0;
+    for (const arch of registeredSpecs) {
+      const expectedSummons = arch.phaseTransitions
+        .map((tr) => tr.summon?.speciesId)
+        .filter((id): id is string => typeof id === 'string' && id.trim().length > 0);
+      if (expectedSummons.length === 0) {
+        continue;
+      }
+      const testFloors =
+        arch.minFloor !== undefined ? [arch.minFloor, arch.minFloor + 1] : [arch.floor];
+
+      for (const testFloor of testFloors) {
+        // 1. Explore-floor boss node lookup by leadSpeciesId
+        for (const leadSpeciesId of arch.leadSpeciesIds) {
+          const floorBossState: RunState = {
+            ...baseF1,
+            floor: testFloor,
+            battle: null,
+            dungeon: {
+              ...baseF1.dungeon,
+              encounters: [{ ...baseEnc, id: `boss_${arch.archetypeId}`, speciesId: leadSpeciesId, tier: 'boss', resolved: false }],
+              eliteTrials: [],
+            },
+          };
+          const specs = collectFloorPrewarmCreatureSpecs(floorBossState, null, CONTENT_PACK);
+          const keys = new Set(specs.map((s) => `${s.speciesId}|${s.facing}|${s.isBoss ? 1 : 0}`));
+          for (const summonId of expectedSummons) {
+            expect(
+              keys.has(`${summonId}|left|0`),
+              `archetype ${arch.archetypeId} (lead=${leadSpeciesId}, F${testFloor}) must prewarm summon ${summonId}`,
+            ).toBe(true);
+            verifiedSummonCount += 1;
+          }
+        }
+
+        // 2. Explore-floor boss node lookup by encounterId (e.g., F5 promoted co-guardian lead)
+        for (const encounterId of arch.encounterIds) {
+          const encIdBossState: RunState = {
+            ...baseF1,
+            floor: testFloor,
+            battle: null,
+            dungeon: {
+              ...baseF1.dungeon,
+              encounters: [{ ...baseEnc, id: encounterId, speciesId: 'seal_edict', tier: 'boss', resolved: false }],
+              eliteTrials: [],
+            },
+          };
+          const specs = collectFloorPrewarmCreatureSpecs(encIdBossState, null, CONTENT_PACK);
+          const keys = new Set(specs.map((s) => `${s.speciesId}|${s.facing}|${s.isBoss ? 1 : 0}`));
+          for (const summonId of expectedSummons) {
+            expect(
+              keys.has(`${summonId}|left|0`),
+              `archetype ${arch.archetypeId} (encounterId=${encounterId}, F${testFloor}) must prewarm summon ${summonId}`,
+            ).toBe(true);
+          }
+        }
+
+        // 3. Mid-battle resume lookup by bossState.archetypeId
+        const activeBossBattle = enterEncounterBattle(baseF1, baseEnc);
+        const resumedArchState: RunState = {
+          ...activeBossBattle,
+          floor: testFloor,
+          dungeon: { ...activeBossBattle.dungeon, encounters: [], eliteTrials: [] },
+          battle: {
+            ...activeBossBattle.battle!,
+            isBoss: true,
+            encounterId: 'synthetic_boss_resume',
+            bossState: {
+              archetypeId: arch.archetypeId,
+              bossUid: activeBossBattle.battle!.enemies[0]!.uid,
+              phase: 1,
+              maxPhases: arch.maxPhases,
+              phaseThresholdsBp: [...arch.phaseThresholdsBp],
+              turnsSinceCharge: 0,
+              summonCount: 0,
+              charge: null,
+            },
+          },
+        };
+        const resumedSpecs = collectFloorPrewarmCreatureSpecs(resumedArchState, null, CONTENT_PACK);
+        const resumedKeys = new Set(
+          resumedSpecs.map((s) => `${s.speciesId}|${s.facing}|${s.isBoss ? 1 : 0}`),
+        );
+        for (const summonId of expectedSummons) {
+          expect(
+            resumedKeys.has(`${summonId}|left|0`),
+            `mid-battle bossState.archetypeId=${arch.archetypeId} (F${testFloor}) must prewarm summon ${summonId}`,
+          ).toBe(true);
+        }
+      }
+    }
+    expect(verifiedSummonCount).toBeGreaterThanOrEqual(4);
+
+    // 4. Regression check: clearing railSpriteCache + resetting prewarmedFloorTag on same-seed F1 restart repopulates cache
+    installStubCanvasDom();
+    const scene = new ExploreScene() as unknown as PrewarmSceneAccess;
+    scene.stageCtx = createNoopCanvas2DContext();
+    try {
+      const first = runPrewarmForState(scene, baseF1);
+      expect(first.railKeys.size).toBeGreaterThan(0);
+      // Simulate same-seed restart path clearing railSpriteCache + prewarmedFloorTag then prewarming again
+      scene.railSpriteCache.clear();
+      scene.prewarmedFloorTag = '';
+      scene.prewarmFloorAssets();
+      expect(scene.railSpriteCache.size).toBe(first.railKeys.size);
     } finally {
       scene.dispose();
     }
