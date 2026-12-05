@@ -12,6 +12,8 @@
  *   real-DOM `mountHud` + `verifyDomMatchesShadow` + `decideBattleAction` parity.
  */
 
+import fs from 'node:fs';
+import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { CONTENT_PACK } from '../../src/data/content-pack';
 import {
@@ -31,8 +33,13 @@ import { mountHud } from '../../src/ui/hud';
 import { projectRunStateToViewModel } from '../../src/ui/liveAdapter';
 import type { CdpPage } from '../../tools/playtest/cdp';
 import {
+  BATTLE_SAME_ACTION_MIN_GAP_NORMAL_MS,
+  BATTLE_SAME_ACTION_MIN_GAP_REDUCED_MS,
+  BattleSameActionCadenceTracker,
   captureTaggedScreenshot,
   isR48PactSetupHint,
+  resolveBattleSameActionCadenceWaitMs,
+  serializeBattleTurnActionSignature,
   serializeDomCheckpoint,
 } from '../../tools/playtest/playthrough';
 import { validateSettlementUnlockContracts } from '../../tools/playtest/campaign';
@@ -2282,15 +2289,28 @@ describe('Round 10 + Audit R9 Regression Guards (11-Mode Default, Probe Integrit
       ...m,
       hp: idx === 0 ? Math.max(1, Math.floor(m.maxHp * 0.15)) : 0,
     }));
-    const noEvadeBattle: RunState = {
+    // Branch A (strategy.ts:1376-1407): 1F tactical elite retreat — positive control (`allowEvade: true` -> flee)
+    // vs negative guard (`allowEvade: false` -> MUST NOT flee, zero `action_ignored`).
+    const f1EliteNode = base.dungeon.encounters.find((e) => e.tier === 'elite');
+    const f1Template = base.dungeon.encounters[0]!;
+    const f1EliteEncId = f1EliteNode?.id ?? f1Template.id;
+    const f1Encounters =
+      f1EliteNode !== undefined
+        ? base.dungeon.encounters
+        : base.dungeon.encounters.map((enc, idx) =>
+            idx === 0 ? { ...enc, tier: 'elite' as const } : enc,
+          );
+    const f1EliteCanEvade: RunState = {
       ...base,
       phase: 'battle',
-      floor: 5,
+      floor: 1,
+      floorHostility: 0,
+      dungeon: { ...base.dungeon, encounters: f1Encounters },
       party: { ...base.party, members: criticalParty, activeIndex: 0 },
       battle: {
-        encounterId: 'enc_f5_no_evade',
+        encounterId: f1EliteEncId,
         isBoss: false,
-        allowEvade: false,
+        allowEvade: true,
         turn: 1,
         enemies: [enemyUnit],
         enemyIntents: [],
@@ -2315,10 +2335,68 @@ describe('Round 10 + Audit R9 Regression Guards (11-Mode Default, Probe Integrit
         },
       },
     };
+    const planF1CanEvade = decideBattleAction(f1EliteCanEvade, new BattleUiMirror());
+    expect(planF1CanEvade.simInput.type).toBe('flee');
+    expect(planF1CanEvade.reason).toBe('flee_floor1_elite_tactical');
+
+    const f1EliteNoEvade: RunState = {
+      ...f1EliteCanEvade,
+      battle: { ...f1EliteCanEvade.battle!, allowEvade: false },
+    };
+    const planF1NoEvade = decideBattleAction(f1EliteNoEvade, new BattleUiMirror());
+    expect(planF1NoEvade.simInput.type).not.toBe('flee');
+    const f1StepRes = step(f1EliteNoEvade, planF1NoEvade.simInput, CONTENT_PACK);
+    expect(f1StepRes.lastEvents.some((ev) => ev.type === 'action_ignored')).toBe(false);
+
+    // Branch B (strategy.ts:2311-2321): 5F zero-castable-skill fallback (all active skills on cooldown, no living bench)
+    // — positive control (`allowEvade: true` -> `flee_no_castable_skill`) vs negative guard (`allowEvade: false` -> NOT `flee`).
+    const allLockedCooldowns: Record<string, number> = {};
+    for (const skId of criticalParty[0]!.skillIds) {
+      allLockedCooldowns[`${criticalParty[0]!.uid}:${skId}`] = 2;
+    }
+    const f5LockedCanEvade: RunState = {
+      ...base,
+      phase: 'battle',
+      floor: 5,
+      party: { ...base.party, members: criticalParty, activeIndex: 0 },
+      battle: {
+        encounterId: 'enc_f5_no_evade',
+        isBoss: false,
+        allowEvade: true,
+        turn: 1,
+        enemies: [enemyUnit],
+        enemyIntents: [],
+        awaitingAction: 'player',
+        pactAttempts: 3,
+        maxPactAttempts: 3,
+        enemyEnrageStacks: 0,
+        enemyShieldBroken: false,
+        brokenEnemyUids: [],
+        enemyAdvantageHits: 0,
+        enemyAdvantageHitsByUid: {},
+        skillCooldowns: allLockedCooldowns,
+        pactTargetUid: enemyUnit.uid,
+        pactFactors: {
+          weakness: 0,
+          sameClanCount: 0,
+          hostility: 80,
+          chanceBp: 0,
+          breakdown: { baseBp: 0, weaknessBp: 0, sameClanBp: 0, hostilityPenaltyBp: -8000 },
+          bondCondition: null,
+          conditionMet: false,
+        },
+      },
+    };
+    const planF5CanEvade = decideBattleAction(f5LockedCanEvade, new BattleUiMirror());
+    expect(planF5CanEvade.simInput.type).toBe('flee');
+    expect(planF5CanEvade.reason).toBe('flee_no_castable_skill');
+
+    const noEvadeBattle: RunState = {
+      ...f5LockedCanEvade,
+      battle: { ...f5LockedCanEvade.battle!, allowEvade: false },
+    };
     const planNoEvade = decideBattleAction(noEvadeBattle, new BattleUiMirror());
     expect(planNoEvade.simInput.type).not.toBe('flee');
-    const stepRes = step(noEvadeBattle, planNoEvade.simInput, CONTENT_PACK);
-    expect(stepRes.lastEvents.some((ev) => ev.type === 'action_ignored')).toBe(false);
 
     // Real mountHud + PASSIVE_PROBE_SCRIPT extracts `battleFleeDisabled` accurately when interactive battle actions are mounted
     // (true on Boss/Elite Trial, false on fleeable regular fight; and null when battle actions are hidden/non-interactive)
@@ -3024,5 +3102,175 @@ describe('Round 10 + Audit R9 Regression Guards (11-Mode Default, Probe Integrit
     expect(
       explicitGuardCheck.errors.some((e) => e.includes('codex crossed 4') && e.includes('starter_seal_stele')),
     ).toBe(true);
+  });
+
+  it('Core [00:10] Same-Key Double-Tap Discard Alignment: playthrough battle cadence wait strictly clears ExploreScene 0.18s/0.08s window on 60Hz & 24Hz without delaying distinct actions', () => {
+    // Parse ExploreScene live cadence constants without importing Phaser into Node test env.
+    const exploreSrc = fs.readFileSync(
+      path.resolve(process.cwd(), 'src/scenes/ExploreScene.ts'),
+      'utf8',
+    );
+    const normalMatch = exploreSrc.match(/export const BATTLE_TURN_CADENCE_SEC\s*=\s*([0-9.]+)/);
+    const reducedMatch = exploreSrc.match(/export const BATTLE_TURN_CADENCE_REDUCED_SEC\s*=\s*([0-9.]+)/);
+    expect(normalMatch).not.toBeNull();
+    expect(reducedMatch).not.toBeNull();
+    const exploreNormalMs = Math.round(Number(normalMatch![1]) * 1000);
+    const exploreReducedMs = Math.round(Number(reducedMatch![1]) * 1000);
+    // Margins must strictly exceed ExploreScene live cadence by >= 50ms (> 42.3ms 24Hz --gpu single frame).
+    expect(BATTLE_SAME_ACTION_MIN_GAP_NORMAL_MS).toBeGreaterThanOrEqual(exploreNormalMs + 50);
+    expect(BATTLE_SAME_ACTION_MIN_GAP_REDUCED_MS).toBeGreaterThanOrEqual(exploreReducedMs + 50);
+
+    // Signatures cover all 3 cadence-guarded turn-advancing battle actions (including Tab-prefixed skills & Shift+P/P) and exclude flee/explore.
+    const skill0J = serializeBattleTurnActionSignature({
+      simInput: { type: 'use_skill', skillIndex: 0, targetIndex: 0 },
+      keys: ['Tab', 'KeyJ'],
+    });
+    const skill1J = serializeBattleTurnActionSignature({
+      simInput: { type: 'use_skill', skillIndex: 1, targetIndex: 0 },
+      keys: ['KeyJ'],
+    });
+    const skill1K = serializeBattleTurnActionSignature({
+      simInput: { type: 'use_skill', skillIndex: 1, targetIndex: 1 },
+      keys: ['KeyK'],
+    });
+    const switch2 = serializeBattleTurnActionSignature({
+      simInput: { type: 'switch_active', memberIndex: 2 },
+      keys: ['Digit3'],
+    });
+    const pactModal = serializeBattleTurnActionSignature({
+      simInput: { type: 'attempt_pact', targetIndex: 0, replaceSlotIndex: 1 },
+      keys: ['KeyP', 'Digit2'],
+    });
+    const pactCodex = serializeBattleTurnActionSignature({
+      simInput: { type: 'attempt_pact', targetIndex: 0, replaceSlotIndex: -1 },
+      keys: ['Shift+KeyP'],
+    });
+    expect(skill0J).toEqual({ actionSig: 'skill:0', primaryKey: 'KeyJ' });
+    expect(skill1K).toEqual({ actionSig: 'skill:1', primaryKey: 'KeyK' });
+    expect(switch2).toEqual({ actionSig: 'switch:2', primaryKey: 'Digit3' });
+    expect(pactModal).toEqual({ actionSig: 'pact', primaryKey: 'KeyP' });
+    expect(pactCodex).toEqual({ actionSig: 'pact', primaryKey: 'KeyP' });
+    expect(
+      serializeBattleTurnActionSignature({ simInput: { type: 'flee' }, keys: ['KeyF'] }),
+    ).toBeNull();
+    expect(
+      serializeBattleTurnActionSignature({ simInput: { type: 'move', dir: 'up' }, keys: ['KeyW'] }),
+    ).toBeNull();
+
+    // Consecutive identical turn-advancing actions (same actionSig OR same physical key across auto-promote) wait remaining cadence margin.
+    expect(
+      resolveBattleSameActionCadenceWaitMs({
+        preset: 'normal',
+        prevAction: skill0J,
+        nextAction: skill0J,
+        elapsedSinceLastDispatchMs: 25,
+      }),
+    ).toBe(BATTLE_SAME_ACTION_MIN_GAP_NORMAL_MS - 25);
+    expect(
+      resolveBattleSameActionCadenceWaitMs({
+        preset: 'normal',
+        prevAction: skill0J,
+        nextAction: skill1J,
+        elapsedSinceLastDispatchMs: 30,
+      }),
+    ).toBe(BATTLE_SAME_ACTION_MIN_GAP_NORMAL_MS - 30);
+    expect(
+      resolveBattleSameActionCadenceWaitMs({
+        preset: 'os-reduced',
+        prevAction: pactModal,
+        nextAction: pactCodex,
+        elapsedSinceLastDispatchMs: 30,
+      }),
+    ).toBe(BATTLE_SAME_ACTION_MIN_GAP_REDUCED_MS - 30);
+    expect(
+      resolveBattleSameActionCadenceWaitMs({
+        preset: 'ui-reduced',
+        prevAction: switch2,
+        nextAction: switch2,
+        elapsedSinceLastDispatchMs: BATTLE_SAME_ACTION_MIN_GAP_REDUCED_MS,
+      }),
+    ).toBe(0);
+
+    // Distinct actions, first turn (`prevAction: null`), flee (`nextAction: null`), and elapsed >= minGap never wait.
+    expect(
+      resolveBattleSameActionCadenceWaitMs({
+        preset: 'normal',
+        prevAction: skill0J,
+        nextAction: skill1K,
+        elapsedSinceLastDispatchMs: 10,
+      }),
+    ).toBe(0);
+    expect(
+      resolveBattleSameActionCadenceWaitMs({
+        preset: 'normal',
+        prevAction: null,
+        nextAction: skill0J,
+        elapsedSinceLastDispatchMs: 0,
+      }),
+    ).toBe(0);
+    expect(
+      resolveBattleSameActionCadenceWaitMs({
+        preset: 'normal',
+        prevAction: skill0J,
+        nextAction: null,
+        elapsedSinceLastDispatchMs: 0,
+      }),
+    ).toBe(0);
+    expect(
+      resolveBattleSameActionCadenceWaitMs({
+        preset: 'normal',
+        prevAction: skill0J,
+        nextAction: skill0J,
+        elapsedSinceLastDispatchMs: Number.NaN,
+      }),
+    ).toBe(BATTLE_SAME_ACTION_MIN_GAP_NORMAL_MS);
+    expect(
+      resolveBattleSameActionCadenceWaitMs({
+        preset: 'normal',
+        prevAction: skill0J,
+        nextAction: skill0J,
+        elapsedSinceLastDispatchMs: -50,
+      }),
+    ).toBe(BATTLE_SAME_ACTION_MIN_GAP_NORMAL_MS);
+
+    // Audit d3b265f7 [P0]/[P1]: A -> B (deferred ~180ms by ExploreScene) -> B sequence MUST anchor
+    // B's cooldown strictly AFTER waitForDomSync commits B, NOT when B was initially pressed.
+    const normalTracker = new BattleSameActionCadenceTracker('normal');
+    // Turn 1: A (skill1K) committed at t=20ms.
+    expect(normalTracker.computePreDispatchWaitMs(skill1K, 0)).toBe(0);
+    normalTracker.recordCommitted(skill1K, 20);
+    // Turn 2: Distinct B (skill0J) pressed at t=25ms -> 0 wait, ExploreScene defers B until t=183ms,
+    // waitForDomSync observes B's committed turn at t=195ms.
+    expect(normalTracker.computePreDispatchWaitMs(skill0J, 25)).toBe(0);
+    normalTracker.recordCommitted(skill0J, 195);
+    // Turn 3: Same B (skill0J) at t=198ms -> MUST wait full remaining 227ms (NOT 74ms from t=42ms!).
+    expect(normalTracker.computePreDispatchWaitMs(skill0J, 198)).toBe(
+      BATTLE_SAME_ACTION_MIN_GAP_NORMAL_MS - 3,
+    );
+    // Leaving battle / reset clears anchor immediately so next battle Turn 1 never waits.
+    normalTracker.reset();
+    expect(normalTracker.computePreDispatchWaitMs(skill0J, 200)).toBe(0);
+
+    // Same A -> B (deferred 80ms) -> B guard for reduced preset (130ms > 80ms + 42.3ms 24Hz frame).
+    const reducedTracker = new BattleSameActionCadenceTracker('os-reduced');
+    reducedTracker.recordCommitted(switch2, 10);
+    expect(reducedTracker.computePreDispatchWaitMs(pactCodex, 15)).toBe(0);
+    reducedTracker.recordCommitted(pactCodex, 100);
+    expect(reducedTracker.computePreDispatchWaitMs(pactModal, 105)).toBe(
+      BATTLE_SAME_ACTION_MIN_GAP_REDUCED_MS - 5,
+    );
+
+    // Structural anchor invariant: playRunOnPage MUST call battleCadence.recordCommitted strictly
+    // AFTER `const stepSync = await waitForDomSync(` and NEVER before it.
+    const ptSrc = fs.readFileSync(
+      path.resolve(process.cwd(), 'tools/playtest/playthrough.ts'),
+      'utf8',
+    );
+    const stepSyncIdx = ptSrc.indexOf('const stepSync = await waitForDomSync(');
+    const recordIdx = ptSrc.indexOf('battleCadence.recordCommitted(');
+    const lastRecordIdx = ptSrc.lastIndexOf('battleCadence.recordCommitted(');
+    expect(stepSyncIdx).toBeGreaterThan(0);
+    expect(recordIdx).toBeGreaterThan(stepSyncIdx);
+    expect(lastRecordIdx).toBe(recordIdx);
   });
 });

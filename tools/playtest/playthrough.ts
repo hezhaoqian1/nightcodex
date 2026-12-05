@@ -37,6 +37,7 @@ import {
   hashShadow,
   stepShadow,
   verifyDomMatchesShadow,
+  type BotActionPlan,
 } from './strategy';
 
 export type MotionPreset = 'normal' | 'os-reduced' | 'ui-reduced';
@@ -1056,6 +1057,101 @@ export function isR48PactSetupHint(
   return !text.includes('满编直投') && !text.includes('[Shift+P]');
 }
 
+/**
+ * Minimum inter-dispatch spacing for consecutive identical turn-advancing battle
+ * actions so `ExploreScene.ts` same-key double-tap discard (`0.18s` normal /
+ * `0.08s` reduced, `@mon-core` `tmp-r56-battle-feel-polish`) never drops an
+ * intentional sequential bot turn on either 60Hz (`16.7ms/f`) or 24Hz `--gpu` (`42.3ms/f`).
+ */
+export const BATTLE_SAME_ACTION_MIN_GAP_NORMAL_MS = 230;
+export const BATTLE_SAME_ACTION_MIN_GAP_REDUCED_MS = 130;
+
+export interface BattleTurnActionKey {
+  readonly actionSig: string;
+  readonly primaryKey: string;
+}
+
+export class BattleSameActionCadenceTracker {
+  private lastCommittedAction: BattleTurnActionKey | null = null;
+  private lastCommittedAtMs = 0;
+
+  public constructor(private readonly preset: MotionPreset) {}
+
+  public reset(): void {
+    this.lastCommittedAction = null;
+    this.lastCommittedAtMs = 0;
+  }
+
+  public computePreDispatchWaitMs(
+    nextAction: BattleTurnActionKey | null,
+    nowMs: number,
+  ): number {
+    return resolveBattleSameActionCadenceWaitMs({
+      preset: this.preset,
+      prevAction: this.lastCommittedAction,
+      nextAction,
+      elapsedSinceLastDispatchMs: nowMs - this.lastCommittedAtMs,
+    });
+  }
+
+  public recordCommitted(
+    committedAction: BattleTurnActionKey | null,
+    committedAtMs: number,
+  ): void {
+    if (committedAction === null) {
+      this.reset();
+      return;
+    }
+    this.lastCommittedAction = committedAction;
+    this.lastCommittedAtMs = committedAtMs;
+  }
+}
+
+export function serializeBattleTurnActionSignature(
+  plan: Pick<BotActionPlan, 'simInput' | 'keys'>,
+): BattleTurnActionKey | null {
+  switch (plan.simInput.type) {
+    case 'use_skill': {
+      const nonTabKey = [...plan.keys].reverse().find((k) => k !== 'Tab') ?? `skill:${plan.simInput.skillIndex}`;
+      return { actionSig: `skill:${plan.simInput.skillIndex}`, primaryKey: nonTabKey };
+    }
+    case 'switch_active':
+      return {
+        actionSig: `switch:${plan.simInput.memberIndex}`,
+        primaryKey: `Digit${plan.simInput.memberIndex + 1}`,
+      };
+    case 'attempt_pact':
+      return { actionSig: 'pact', primaryKey: 'KeyP' };
+    default:
+      return null;
+  }
+}
+
+export function resolveBattleSameActionCadenceWaitMs(params: {
+  readonly preset: MotionPreset;
+  readonly prevAction: BattleTurnActionKey | null;
+  readonly nextAction: BattleTurnActionKey | null;
+  readonly elapsedSinceLastDispatchMs: number;
+}): number {
+  if (params.prevAction === null || params.nextAction === null) {
+    return 0;
+  }
+  const sameAction =
+    params.prevAction.actionSig === params.nextAction.actionSig ||
+    params.prevAction.primaryKey === params.nextAction.primaryKey;
+  if (!sameAction) {
+    return 0;
+  }
+  const minGapMs =
+    params.preset === 'normal'
+      ? BATTLE_SAME_ACTION_MIN_GAP_NORMAL_MS
+      : BATTLE_SAME_ACTION_MIN_GAP_REDUCED_MS;
+  const safeElapsed = Number.isFinite(params.elapsedSinceLastDispatchMs)
+    ? Math.max(0, params.elapsedSinceLastDispatchMs)
+    : 0;
+  return Math.max(0, Math.ceil(minGapMs - safeElapsed));
+}
+
 export async function waitForDomSync(
   page: CdpPage,
   shadow: RunState,
@@ -1279,6 +1375,7 @@ export async function playRunOnPage(options: PlayRunOnPageOptions): Promise<Play
   let verifiedBattleCanvas = false;
   const capturedFloors = new Set<number>([shadow.floor]);
   let midRunReloadTriggered = false;
+  const battleCadence = new BattleSameActionCadenceTracker(options.preset);
   let outcome: PlaythroughSummary['outcome'] = 'max_steps';
   const recentExplorePos: string[] = [];
   const battleLog: BattleLogEntry[] = [];
@@ -1332,6 +1429,7 @@ export async function playRunOnPage(options: PlayRunOnPageOptions): Promise<Play
       capturePreReloadSegment,
     });
     reloadPausedMs += Math.max(0, Date.now() - reloadStart);
+    battleCadence.reset();
     if (!capturedPreReload) {
       desyncErrors.push(
         `[${options.runLabel}/mid-run-f5-${trigger}] midRunReloadOnce returned without invoking capturePreReloadSegment() before reload (refusing to capture post-reload telemetry as a duplicate preReloadSegment)`,
@@ -1391,6 +1489,19 @@ export async function playRunOnPage(options: PlayRunOnPageOptions): Promise<Play
         speciesId: nextShadow.battle?.enemies[0]?.speciesId ?? '',
         expectedInputUnlockMs,
       });
+    }
+
+    const nextBattleAction =
+      shadow.phase === 'battle' ? serializeBattleTurnActionSignature(plan) : null;
+    if (nextBattleAction !== null) {
+      const cadenceWaitMs = battleCadence.computePreDispatchWaitMs(
+        nextBattleAction,
+        performance.now(),
+      );
+      if (cadenceWaitMs > 0) {
+        await sleep(cadenceWaitMs);
+        await page.waitAnimationFrame();
+      }
     }
 
     if (plan.expectsPactReplaceModal === true) {
@@ -1477,6 +1588,7 @@ export async function playRunOnPage(options: PlayRunOnPageOptions): Promise<Play
       battlesEntered += 1;
       battlesOnFloor += 1;
       mirror.reset();
+      battleCadence.reset();
       const encounterId = nextShadow.battle?.encounterId ?? '';
       const encNode = prevShadow.dungeon.encounters.find((e) => e.id === encounterId);
       const tier: 'common' | 'elite' | 'boss' =
@@ -1561,6 +1673,7 @@ export async function playRunOnPage(options: PlayRunOnPageOptions): Promise<Play
       domCheckpoints.push(serializeDomCheckpoint(`battle-enter#${battlesEntered}`, battleSync.dom));
     } else if (leavingBattle) {
       mirror.reset();
+      battleCadence.reset();
       if (activeBattleTracker !== null) {
         let pactedSpeciesId = activeBattleTracker.pactedSpeciesId;
         let fled = false;
@@ -1626,6 +1739,9 @@ export async function playRunOnPage(options: PlayRunOnPageOptions): Promise<Play
       }
       await runMidRunReloadHookIfDue('battle_exit');
     } else {
+      if (endedBattleToTerminal) {
+        battleCadence.reset();
+      }
       if (endedBattleToTerminal && activeBattleTracker !== null) {
         let pactedSpeciesId = activeBattleTracker.pactedSpeciesId;
         for (const ev of shadow.lastEvents) {
@@ -1685,6 +1801,10 @@ export async function playRunOnPage(options: PlayRunOnPageOptions): Promise<Play
         context: `${options.runLabel}/act#${actionsTaken}/${plan.reason}`,
       });
       if (shadow.phase === 'battle') {
+        // Anchor battle same-action cadence strictly AFTER waitForDomSync confirms
+        // ExploreScene actually committed the turn and re-armed armBattleTurnCadence()
+        // (prevents A -> B(deferred) -> B premature countdown).
+        battleCadence.recordCommitted(nextBattleAction, performance.now());
         battleCheckpointsChecked += 1;
         if (stepSync.dom.battleChasePillVisible) {
           battleChasePillLeaks += 1;
