@@ -972,7 +972,7 @@ function resolveSpeciesRarityRank(speciesId: string, content?: ContentPack): num
   return 1;
 }
 
-function selectFullPartyReplacementSlot(
+export function selectFullPartyReplacementSlot(
   partyMembers: readonly CreatureInstance[],
   activeIndex: number,
   target: CreatureInstance,
@@ -986,51 +986,51 @@ function selectFullPartyReplacementSlot(
     replaceSlotIndex >= 0 && replaceSlotIndex < partyMembers.length
   ) {
     const activeMember = partyMembers[activeIndex];
-    if (replaceSlotIndex !== activeIndex || (activeMember !== undefined && activeMember.hp <= 0)) {
+    if (replaceSlotIndex !== activeIndex || (activeMember != null && !(activeMember.hp > 0))) {
       return replaceSlotIndex;
     }
   }
 
-  const firstFaintedIdx = partyMembers.findIndex((member) => member.hp <= 0);
+  const firstFaintedIdx = partyMembers.findIndex((member) => member != null && !(member.hp > 0));
   if (firstFaintedIdx !== -1) {
     return firstFaintedIdx;
   }
 
   let weakestBenchIdx = -1;
   let weakestRank = Number.MAX_SAFE_INTEGER;
-  let weakestHpRatioBp = Number.MAX_SAFE_INTEGER;
-
+  let weakestHp = 1n;
+  let weakestMaxHp = 1n;
   for (let idx = 0; idx < partyMembers.length; idx += 1) {
     if (idx === activeIndex) {
       continue;
     }
     const member = partyMembers[idx];
-    if (member === undefined) {
+    if (member == null) {
       continue;
     }
     const rank = resolveSpeciesRarityRank(member.speciesId, content);
-    const safeMaxHp = Math.max(1, Math.floor(member.maxHp));
-    const safeHp = Math.max(0, Math.floor(member.hp));
-    const hpRatioBp = Math.floor((safeHp * 10000) / safeMaxHp);
-
+    const safeMaxHp = Number.isFinite(member.maxHp) ? Math.max(1, Math.floor(member.maxHp)) : 1;
+    const safeHp = Number.isFinite(member.hp) ? Math.max(0, Math.floor(member.hp)) : (member.hp === Number.POSITIVE_INFINITY ? safeMaxHp : 0);
+    const hpBig = BigInt(safeHp);
+    const maxHpBig = BigInt(safeMaxHp);
+    const ratioCmp = weakestBenchIdx === -1 ? -1n : hpBig * weakestMaxHp - weakestHp * maxHpBig;
     const isLowerPriority =
       weakestBenchIdx === -1 ||
       rank < weakestRank ||
-      (rank === weakestRank && hpRatioBp < weakestHpRatioBp) ||
-      (rank === weakestRank && hpRatioBp === weakestHpRatioBp && idx > weakestBenchIdx);
+      (rank === weakestRank && ratioCmp < 0n) ||
+      (rank === weakestRank && ratioCmp === 0n && idx > weakestBenchIdx);
     if (isLowerPriority) {
       weakestBenchIdx = idx;
       weakestRank = rank;
-      weakestHpRatioBp = hpRatioBp;
+      weakestHp = hpBig;
+      weakestMaxHp = maxHpBig;
     }
   }
-
   if (weakestBenchIdx === -1) {
     return -1;
   }
-
   const targetRank = resolveSpeciesRarityRank(target.speciesId, content);
-  const alreadyOwned = partyMembers.some((member) => member.speciesId === target.speciesId);
+  const alreadyOwned = partyMembers.some((member) => member != null && member.speciesId === target.speciesId);
   if (targetRank > weakestRank || (targetRank === weakestRank && !alreadyOwned)) {
     return weakestBenchIdx;
   }
@@ -4975,7 +4975,7 @@ function applyEnemyCorrodeWithBossClamp(
   };
 }
 
-function sumHealEventsSince(events: readonly SimEvent[], startIdx: number): number {
+export function sumHealEventsSince(events: readonly SimEvent[], startIdx: number): number {
   let total = 0;
   for (let i = startIdx; i < events.length; i += 1) {
     const ev = events[i];
@@ -5078,7 +5078,7 @@ interface ResolveBossVictoryRewardsResult {
   readonly dungeon: DungeonFloor;
 }
 
-function resolveBossVictoryRewards(
+export function resolveBossVictoryRewards(
   params: ResolveBossVictoryRewardsParams,
 ): ResolveBossVictoryRewardsResult {
   let party = params.party;
