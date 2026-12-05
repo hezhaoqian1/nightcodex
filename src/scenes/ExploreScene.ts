@@ -9145,7 +9145,13 @@ export class ExploreScene extends Phaser.Scene {
             if (isBossUltChildAudio) {
               skipAudio = true;
             } else if (mappedCue === 'weakness-add') {
-              const weaknessCueKey = `${battleEv.kind}:${exchangeBeat}`;
+              const weaknessDedupKind =
+                battleEv.kind === 'weakness_add' &&
+                typeof battleEv.label === 'string' &&
+                battleEv.label.trimStart().startsWith('印')
+                  ? 'clan_seal'
+                  : battleEv.kind;
+              const weaknessCueKey = `${weaknessDedupKind}:${exchangeBeat}`;
               if (this.scratchWeaknessCueKeys.has(weaknessCueKey)) {
                 skipAudio = true;
               } else {
