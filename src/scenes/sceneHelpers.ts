@@ -2574,7 +2574,7 @@ export function resolveExploreOnboardingHint(
     return {
       mode: 'explore',
       stepTag: '初入夜墟 · 1/2',
-      text: '按 WASD / 方向键提灯探路，靠近游荡异兽开战；踩上石阶按 [E] 下探，右上 [C] 查兽谱',
+      text: '按 WASD / 方向键或点击格提灯探路，靠近游荡异兽开战；踩上石阶按 [E] 下探，右上 [C] 查兽谱',
       highlightAction: null,
     };
   }

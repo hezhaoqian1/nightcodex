@@ -829,6 +829,7 @@ interface PartySlotRefs {
   readonly wrap: HTMLDivElement;
   readonly button: HTMLButtonElement;
   readonly activeSeal: HTMLSpanElement;
+  readonly activeMatchupBadge: HTMLSpanElement;
   readonly contentWrap: HTMLDivElement;
   readonly emptyLabel: HTMLSpanElement;
   readonly portraitCanvas: HTMLCanvasElement;
@@ -862,6 +863,7 @@ interface PartySlotRefs {
   shieldDpr: number;
   weakDrawn: boolean;
   chargeKey: string;
+  activeMatchupKey: string;
   switchForecastKey: string;
   eotWarningKey: string;
   statusKey: string;
@@ -881,6 +883,10 @@ function buildPartySlot(index: number, onSelect: (idx: number) => void): PartySl
   const activeSeal = createEl('span', 'nc-active-seal', '主战');
   activeSeal.hidden = true;
   button.appendChild(activeSeal);
+
+  const activeMatchupBadge = createEl('span', 'nc-active-matchup-badge nc-num');
+  activeMatchupBadge.hidden = true;
+  button.appendChild(activeMatchupBadge);
 
   const emptyLabel = createEl('span', undefined, `空位 ${index + 1}`);
   button.appendChild(emptyLabel);
@@ -1000,6 +1006,7 @@ function buildPartySlot(index: number, onSelect: (idx: number) => void): PartySl
     wrap,
     button,
     activeSeal,
+    activeMatchupBadge,
     contentWrap,
     emptyLabel,
     portraitCanvas,
@@ -1033,6 +1040,7 @@ function buildPartySlot(index: number, onSelect: (idx: number) => void): PartySl
     shieldDpr: 0,
     weakDrawn: false,
     chargeKey: '',
+    activeMatchupKey: '',
     switchForecastKey: '',
     eotWarningKey: '',
     statusKey: '',
@@ -1069,13 +1077,153 @@ function formatSwitchBadgeTooltip(
   }
 }
 
+const HUD_WUXING_ADVANTAGE_TARGET: Readonly<Record<ElementId, ElementId>> = {
+  metal: 'wood',
+  wood: 'earth',
+  earth: 'water',
+  water: 'fire',
+  fire: 'metal',
+};
+
+function isKnownElementId(value: string | null | undefined): value is ElementId {
+  return (
+    typeof value === 'string' &&
+    Object.prototype.hasOwnProperty.call(HUD_WUXING_ADVANTAGE_TARGET, value)
+  );
+}
+
+function resolveBattleTargetElement(
+  phase: UiViewModel['phase'],
+  battle: BattleView | null,
+): ElementId | null {
+  if (phase !== 'battle' || battle === null) {
+    return null;
+  }
+  const foes = Array.isArray(battle.foes) ? battle.foes : [];
+  const binding = battle.binding;
+  if (binding !== null && binding !== undefined) {
+    const byId = foes.find(
+      (f) => f && f.instanceId === binding.targetInstanceId && safeInt(f.hp, 0) > 0,
+    );
+    if (byId !== undefined && isKnownElementId(byId.element)) {
+      return byId.element;
+    }
+    if (
+      typeof binding.targetHp === 'number' &&
+      safeInt(binding.targetHp, 0) > 0 &&
+      isKnownElementId(binding.targetElement)
+    ) {
+      return binding.targetElement;
+    }
+  }
+  const frontFoe = foes.find((f) => f && f.row === 'front' && safeInt(f.hp, 0) > 0);
+  if (frontFoe !== undefined && isKnownElementId(frontFoe.element)) {
+    return frontFoe.element;
+  }
+  const firstLiving = foes.find((f) => f && safeInt(f.hp, 0) > 0);
+  if (firstLiving !== undefined && isKnownElementId(firstLiving.element)) {
+    return firstLiving.element;
+  }
+  return null;
+}
+
+function resolveActiveMatchup(
+  allyElement: ElementId,
+  targetElement: ElementId | null,
+): 'advantage' | 'disadvantage' | null {
+  if (targetElement === null || !isKnownElementId(allyElement)) {
+    return null;
+  }
+  if (HUD_WUXING_ADVANTAGE_TARGET[allyElement] === targetElement) {
+    return 'advantage';
+  }
+  if (HUD_WUXING_ADVANTAGE_TARGET[targetElement] === allyElement) {
+    return 'disadvantage';
+  }
+  return null;
+}
+
+function setCssCustomProperty(el: HTMLElement, name: string, value: string): void {
+  const style = el.style;
+  if (typeof style.setProperty === 'function') {
+    if (value.length > 0) {
+      style.setProperty(name, value);
+    } else if (typeof style.removeProperty === 'function') {
+      style.removeProperty(name);
+    } else {
+      style.setProperty(name, '');
+    }
+    return;
+  }
+  const record = style as unknown as Record<string, string>;
+  if (value.length > 0) {
+    record[name] = value;
+  } else {
+    delete record[name];
+  }
+}
+
+function computePartyAffixPopoverLeft(
+  slotIndex: number,
+  slotWrap: HTMLElement | undefined,
+  stripEl: HTMLElement,
+  popoverEl: HTMLElement,
+): string {
+  const safeIdx = Math.max(0, Math.min(PARTY_SLOT_COUNT - 1, Math.floor(slotIndex)));
+  const stripWidth = Number.isFinite(stripEl.clientWidth) ? stripEl.clientWidth : 0;
+  const rawPopW =
+    Number.isFinite(popoverEl.offsetWidth) && popoverEl.offsetWidth > 0
+      ? popoverEl.offsetWidth
+      : Number.isFinite(popoverEl.clientWidth)
+        ? popoverEl.clientWidth
+        : 0;
+  if (stripWidth > 0) {
+    const popWidth = rawPopW > 0 ? rawPopW : Math.min(368, stripWidth);
+    const slotLeft =
+      slotWrap !== undefined && Number.isFinite(slotWrap.offsetLeft) ? slotWrap.offsetLeft : 0;
+    const maxLeft = Math.max(0, stripWidth - popWidth);
+    const clamped = Math.round(Math.max(0, Math.min(maxLeft, slotLeft)));
+    return `${clamped}px`;
+  }
+  if (safeIdx <= 0) {
+    return '0px';
+  }
+  const pct = safeIdx === 1 ? '33.33%' : '66.67%';
+  return `min(${pct}, max(0px, 100% - 368px))`;
+}
+
+function clearPartySlotActiveMatchupBadge(slot: PartySlotRefs): void {
+  if (slot.activeMatchupKey === '' && slot.activeMatchupBadge.hidden) {
+    return;
+  }
+  slot.activeMatchupKey = '';
+  slot.activeMatchupBadge.hidden = true;
+  slot.activeMatchupBadge.textContent = '';
+  slot.activeMatchupBadge.title = '';
+  slot.activeMatchupBadge.removeAttribute('aria-label');
+  slot.activeMatchupBadge.className = 'nc-active-matchup-badge nc-num';
+}
+
 function formatEotBadgeTooltip(eot: UnitEotWarningView, rawTooltip: string): string {
   if (rawTooltip.length > 0) {
     return rawTooltip;
   }
   const total = safeInt(eot.totalDamage, 0);
   const net = safeInt(eot.netHpDamage, 0);
-  return `回合末持续伤害预计受创 ${total}，净损 ${net} 气血${eot.lethalRisk ? '（致死风险）' : ''}`;
+  const corrode = safeInt(eot.corrodeDamage, 0);
+  const echo = safeInt(eot.echoDamage, 0);
+  const sourceText =
+    corrode > 0 && echo > 0
+      ? `回合末预计受创 ${total}（侵蚀 ${corrode} + 敌方余响 ${echo}）`
+      : corrode > 0
+        ? `回合末侵蚀预计受创 ${total}`
+        : echo > 0
+          ? `回合末敌方余响预计受创 ${total}`
+          : `回合末持续伤害预计受创 ${total}`;
+  const absorbed = Math.max(0, total - net);
+  const netText =
+    absorbed > 0 ? `护盾抵消 ${absorbed}，净损 ${net} 气血` : `净损 ${net} 气血`;
+  return `${sourceText} · ${netText}${eot.lethalRisk ? '（致死风险）' : ''}`;
 }
 
 function clearPartySlotSwitchBadge(slot: PartySlotRefs): void {
@@ -1106,6 +1254,7 @@ function computePartySlotSignature(
   unit: UnitView | undefined,
   index: number,
   dpr = getHiDpiRatio(),
+  activeTargetElement: ElementId | null = null,
 ): string {
   if (!unit) {
     return `empty\u001f${index}`;
@@ -1129,7 +1278,7 @@ function computePartySlotSignature(
 
   const eot = unit.eotWarning;
   const eotSig = eot
-    ? `${eot.totalDamage}\u001d${eot.netHpDamage}\u001d${eot.lethalRisk ? 1 : 0}\u001d${eot.badgeLabel}\u001d${eot.tooltip}`
+    ? `${eot.corrodeDamage}\u001d${eot.echoDamage}\u001d${eot.totalDamage}\u001d${eot.netHpDamage}\u001d${eot.lethalRisk ? 1 : 0}\u001d${eot.badgeLabel}\u001d${eot.tooltip}`
     : '';
 
   let statusSig = '';
@@ -1148,9 +1297,11 @@ function computePartySlotSignature(
     ? `${tel.corrodeDefShred}\u001d${tel.corrodeEotDamage}\u001d${tel.sealSlow}\u001d${Number.isFinite(tel.emberBonusPct) ? Math.floor(tel.emberBonusPct) : 0}`
     : '';
 
+  const activeMatchupSig = unit.isActive ? (activeTargetElement ?? '') : '';
+
   return (
     `${index}\u001f${dpr}\u001f${unit.instanceId}\u001f${unit.speciesId}\u001f${unit.name}\u001f${unit.clan}\u001f${unit.element}\u001f${unit.row}` +
-    `\u001f${unit.isActive ? 1 : 0}\u001f${unit.isBoss ? 1 : 0}` +
+    `\u001f${unit.isActive ? 1 : 0}\u001f${unit.isBoss ? 1 : 0}\u001f${activeMatchupSig}` +
     `\u001f${safeHp}/${safeMaxHp}+${safeShield}\u001f${safeCharge}/${safeMaxCharge}` +
     `\u001f${affixSig}\u001f${fcSig}\u001f${eotSig}\u001f${statusSig}\u001f${telSig}`
   );
@@ -1161,6 +1312,7 @@ function updatePartySlot(
   unit: UnitView | undefined,
   index: number,
   dpr = getHiDpiRatio(),
+  activeTargetElement: ElementId | null = null,
 ): void {
   if (!unit) {
     slot.wrap.className = 'nc-party-slot-wrap nc-party-slot-wrap--empty';
@@ -1193,6 +1345,7 @@ function updatePartySlot(
     slot.shieldBar.hidden = true;
     slot.weaknessBadge.hidden = true;
     slot.weaknessText.textContent = '';
+    clearPartySlotActiveMatchupBadge(slot);
     clearPartySlotSwitchBadge(slot);
     clearPartySlotEotBadge(slot);
     if (slot.statusKey !== '') {
@@ -1280,6 +1433,25 @@ function updatePartySlot(
     slot.wrap.removeAttribute('aria-label');
   }
   slot.activeSeal.hidden = !unit.isActive;
+  const activeMatchup =
+    !isFainted && unit.isActive ? resolveActiveMatchup(unit.element, activeTargetElement) : null;
+  if (activeMatchup !== null) {
+    const label = activeMatchup === 'advantage' ? '克敌 ▲' : '遭克 ▼';
+    const tip =
+      activeMatchup === 'advantage'
+        ? '主战五行克制目标（1.35×）'
+        : '主战遭目标五行克制（受击 1.35×），可考虑换阵';
+    if (slot.activeMatchupKey !== activeMatchup) {
+      slot.activeMatchupKey = activeMatchup;
+      slot.activeMatchupBadge.hidden = false;
+      slot.activeMatchupBadge.className = `nc-active-matchup-badge nc-active-matchup-badge--${activeMatchup} nc-num`;
+      slot.activeMatchupBadge.textContent = label;
+      slot.activeMatchupBadge.title = tip;
+      slot.activeMatchupBadge.setAttribute('aria-label', tip);
+    }
+  } else {
+    clearPartySlotActiveMatchupBadge(slot);
+  }
   slot.emptyLabel.hidden = true;
   slot.contentWrap.style.display = 'flex';
 
@@ -1567,16 +1739,18 @@ function updatePartySlot(
     `|t:${clanTelemetry?.corrodeDefShred ?? 0}:${clanTelemetry?.corrodeEotDamage ?? 0}:${clanTelemetry?.sealSlow ?? 0}:${emberBonusPct}|a:${unit.isActive ? 1 : 0}|m:${maxVisibleStatusChips}`;
   if (slot.statusKey !== nextStatusKey) {
     slot.statusKey = nextStatusKey;
-    const formatChipText = (st: (typeof validStatuses)[number]): string => {
+    const formatChipDisplay = (
+      st: (typeof validStatuses)[number],
+    ): { readonly text: string; readonly decayArrow: boolean } => {
       const label = st.shortLabel.trim();
       const stacks = Math.floor(st.stacks);
       if (st.id === 'seal' && (clanTelemetry?.sealSlow ?? 0) > 0) {
-        return `${label}${stacks}↓`;
+        return { text: `${label}${stacks}`, decayArrow: true };
       }
       if (st.id === 'ember' && emberBonusPct > 0) {
-        return `${label}${stacks}+${emberBonusPct}%`;
+        return { text: `${label}${stacks}+${emberBonusPct}%`, decayArrow: false };
       }
-      return `${label}${stacks}`;
+      return { text: `${label}${stacks}`, decayArrow: false };
     };
     const describeStatus = (st: (typeof validStatuses)[number]): string => {
       const label = st.shortLabel.trim();
@@ -1621,18 +1795,24 @@ function updatePartySlot(
       readonly id: string;
       readonly tone: string;
       readonly text: string;
+      readonly decayArrow: boolean;
       readonly title: string;
-    }> = validStatuses.map((st) => ({
-      id: st.id,
-      tone: st.tone,
-      text: formatChipText(st),
-      title: describeStatus(st),
-    }));
+    }> = validStatuses.map((st) => {
+      const formatted = formatChipDisplay(st);
+      return {
+        id: st.id,
+        tone: st.tone,
+        text: formatted.text,
+        decayArrow: formatted.decayArrow,
+        title: describeStatus(st),
+      };
+    });
     if (!hasEmberStatus && emberBonusPct > 0) {
       displayChips.unshift({
         id: 'ember_bonus',
         tone: 'ember',
         text: `燃+${emberBonusPct}%`,
+        decayArrow: false,
         title: `残薪增伤 +${emberBonusPct}%（按已损气血与烬层累加）`,
       });
     }
@@ -1654,8 +1834,13 @@ function updatePartySlot(
         const chip = createEl(
           'span',
           `nc-status-badge nc-status-badge--${item.tone} nc-num`,
-          item.text,
         );
+        if (item.decayArrow) {
+          chip.appendChild(createEl('span', undefined, item.text));
+          chip.appendChild(createEl('span', 'nc-status-decay-arrow', '↓'));
+        } else {
+          chip.textContent = item.text;
+        }
         chip.title = item.title;
         chip.setAttribute('aria-label', item.title);
         slot.statusPillsWrap.appendChild(chip);
@@ -1942,6 +2127,7 @@ export function mountHud(
   let hasRenderedRelics = false;
   let hasRenderedParty = false;
   let lastPartyUnits: readonly UnitView[] = [];
+  let lastActiveTargetElement: ElementId | null = null;
   let lastMinimapSignature = '';
   let lastFloorTelemetrySignature = '';
   let lastFloorTelemetryRef: FloorTelemetryView | undefined;
@@ -1987,6 +2173,8 @@ export function mountHud(
   let lastCoachKey = 'hidden';
   let inspectedPartySlot: number | null = null;
   let lastPartyAffixPopoverKey = '';
+  let lastPartyAffixAnchorKey = '';
+  let lastPartyAffixPopLeft = '';
   const lastPartySlotSigs: string[] = Array.from({ length: PARTY_SLOT_COUNT }, () => '');
 
   const root = createEl('div', 'nc-hud');
@@ -2921,6 +3109,11 @@ export function mountHud(
 
   function closePartyAffixPopover(): void {
     inspectedPartySlot = null;
+    lastPartyAffixAnchorKey = '';
+    if (lastPartyAffixPopLeft !== '') {
+      lastPartyAffixPopLeft = '';
+      setCssCustomProperty(partyStrip, '--nc-party-pop-left', '');
+    }
     if (!partyAffixPopover.hidden || lastPartyAffixPopoverKey !== '') {
       lastPartyAffixPopoverKey = '';
       partyAffixPopover.hidden = true;
@@ -2985,6 +3178,30 @@ export function mountHud(
     if (partyAffixPopover.hidden) {
       partyAffixPopover.hidden = false;
       root.classList.add('nc-hud--party-affix-open');
+    }
+    const viewportW =
+      typeof window !== 'undefined' && Number.isFinite(window.innerWidth) && window.innerWidth > 0
+        ? Math.round(window.innerWidth)
+        : 1280;
+    const isBattleDocked = !bindingBar.hidden;
+    const shouldAnchor = viewportW > 960 && (!isBattleDocked || viewportW > 1120);
+    const nextAnchorKey = shouldAnchor
+      ? `${inspectedPartySlot}@${viewportW}:${isBattleDocked ? 1 : 0}`
+      : 'docked';
+    if (lastPartyAffixAnchorKey !== nextAnchorKey) {
+      lastPartyAffixAnchorKey = nextAnchorKey;
+      const nextLeft = shouldAnchor
+        ? computePartyAffixPopoverLeft(
+            inspectedPartySlot,
+            partySlots[inspectedPartySlot]?.wrap,
+            partyStrip,
+            partyAffixPopover,
+          )
+        : '';
+      if (lastPartyAffixPopLeft !== nextLeft) {
+        lastPartyAffixPopLeft = nextLeft;
+        setCssCustomProperty(partyStrip, '--nc-party-pop-left', nextLeft);
+      }
     }
   }
 
@@ -4889,19 +5106,23 @@ export function mountHud(
     return `${safeFloor}|${dungeon.width}x${dungeon.height}|${safePlayerX},${safePlayerY}|${dungeon.exploredPct ?? ''}|${safeChasing}|${dungeon.stairsUnlocked === false ? 0 : 1}|${cellsHash}|${mmSize.w}x${mmSize.h}@${dpr}`;
   };
 
-  const syncPartySlots = (party: readonly UnitView[], dpr: number): void => {
+  const syncPartySlots = (
+    party: readonly UnitView[],
+    dpr: number,
+    activeTargetElement: ElementId | null,
+  ): void => {
     for (let i = 0; i < PARTY_SLOT_COUNT; i++) {
       const slot = partySlots[i];
       if (!slot) {
         continue;
       }
       const unit = party[i];
-      const nextSlotSig = computePartySlotSignature(unit, i, dpr);
+      const nextSlotSig = computePartySlotSignature(unit, i, dpr, activeTargetElement);
       if (lastPartySlotSigs[i] === nextSlotSig) {
         continue;
       }
       lastPartySlotSigs[i] = nextSlotSig;
-      updatePartySlot(slot, unit, i, dpr);
+      updatePartySlot(slot, unit, i, dpr, activeTargetElement);
     }
   };
 
@@ -4919,8 +5140,12 @@ export function mountHud(
         renderRelics(currentRelics, dpr);
       }
       if (hasRenderedParty) {
-        syncPartySlots(lastPartyUnits, dpr);
+        syncPartySlots(lastPartyUnits, dpr, lastActiveTargetElement);
       }
+    }
+    if (inspectedPartySlot !== null) {
+      lastPartyAffixAnchorKey = '';
+      syncPartyAffixPopover();
     }
     if (
       mmSize.w === lastMinimapW &&
@@ -4949,6 +5174,10 @@ export function mountHud(
     }
     if (currentActiveSynergies.length > 0 && !synergyStrip.hidden) {
       syncSynergyStripOverflow();
+    }
+    if (inspectedPartySlot !== null) {
+      lastPartyAffixAnchorKey = '';
+      syncPartyAffixPopover();
     }
     const mmSize = getMinimapCssSize();
     const dpr = getHiDpiRatio();
@@ -5446,12 +5675,11 @@ export function mountHud(
     }
 
     // Party 3 fixed slots (per-slot signature memoization skips redundant DOM writes when unchanged)
+    const activeTargetElement = resolveBattleTargetElement(vm.phase, vm.battle);
     hasRenderedParty = true;
     lastPartyUnits = vm.party;
-    syncPartySlots(vm.party, dpr);
-    if (inspectedPartySlot !== null) {
-      syncPartyAffixPopover();
-    }
+    lastActiveTargetElement = activeTargetElement;
+    syncPartySlots(vm.party, dpr, activeTargetElement);
 
     // Relics & Active Relic Synergy Pills
     renderRelics(vm.relics, dpr);
@@ -5465,6 +5693,9 @@ export function mountHud(
 
     // Contextual Battle Binding Telemetry & Actions (suppress pact hint while Battle-1 coach is visible)
     renderBinding(vm.battle, isBattleCoach, vm.codex);
+    if (inspectedPartySlot !== null) {
+      syncPartyAffixPopover();
+    }
 
     // Shrine relic acquisition toast (non-blocking top-center banner; suppressed while explore blocking modals are open; memoized)
     const activeRelicToast = hasExploreBlockingModal ? null : (vm.relicToast ?? null);
@@ -5633,6 +5864,7 @@ export function mountHud(
     lastMinimapDungeonRef = null;
     hasRenderedParty = false;
     lastPartyUnits = [];
+    lastActiveTargetElement = null;
     lastVaultLegendVisible = false;
     lastTrapLegendVisible = false;
     lastAltarLegendVisible = false;
@@ -5650,6 +5882,7 @@ export function mountHud(
       releaseCanvas(canvas);
     }
     for (const slot of partySlots) {
+      clearPartySlotActiveMatchupBadge(slot);
       clearPartySlotSwitchBadge(slot);
       clearPartySlotEotBadge(slot);
       releaseCanvas(slot.portraitCanvas);

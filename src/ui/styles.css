@@ -1397,6 +1397,7 @@
 /* Party Strip */
 
 .nc-party-strip {
+  --nc-party-pop-left: 0px;
   position: relative;
   pointer-events: auto;
   flex: 0 0 auto;
@@ -1427,7 +1428,7 @@
 
 .nc-party-affix-popover {
   position: absolute;
-  left: 0;
+  left: var(--nc-party-pop-left, 0px);
   bottom: calc(100% + 8px);
   z-index: 49;
   width: min(368px, 100%);
@@ -1456,7 +1457,7 @@
 .nc-hud--party-affix-open .nc-binding-bar[hidden] ~ .nc-bottom-dock .nc-party-strip::before {
   content: '';
   position: absolute;
-  left: 0;
+  left: var(--nc-party-pop-left, 0px);
   bottom: 100%;
   width: min(368px, 100%);
   height: 10px;
@@ -1630,6 +1631,42 @@
   font-size: var(--nc-fs-xs);
   font-weight: 700;
   letter-spacing: 0.04em;
+}
+
+/* [R66-2][P1 UX]: Active front-row ally WuXing matchup ribbon mirrored opposite .nc-active-seal (colorblind-safe) */
+.nc-active-matchup-badge {
+  position: absolute;
+  top: 0;
+  right: 0;
+  height: 17px;
+  padding: 0 6px;
+  border-radius: 0 2px 0 3px;
+  display: inline-flex;
+  align-items: center;
+  font-size: var(--nc-fs-xs);
+  font-weight: 700;
+  line-height: 1;
+  white-space: nowrap;
+  border-left: 1px solid var(--nc-border-strong);
+  border-bottom: 1px solid var(--nc-border-strong);
+  background: var(--nc-ink-deep);
+  color: var(--nc-text-secondary);
+}
+
+.nc-active-matchup-badge--advantage {
+  border-left-style: solid;
+  border-bottom-style: solid;
+  border-color: var(--nc-ally-teal);
+  background: rgba(14, 34, 38, 0.96);
+  color: var(--nc-jade-bright);
+}
+
+.nc-active-matchup-badge--disadvantage {
+  border-left-style: dashed;
+  border-bottom-style: dashed;
+  border-color: var(--nc-danger-coral);
+  background: rgba(42, 20, 28, 0.96);
+  color: var(--nc-danger-coral);
 }
 
 .nc-slot-header {
@@ -1934,6 +1971,17 @@
   border-style: dashed;
   border-color: var(--nc-clan-seal);
   color: var(--nc-amber-bright);
+}
+
+/* [R66-3][P2 Readability]: Separate seal slow glyph ↓ from adjacent stack digits (prevents `印4↓` fusing into `印44` at 12px) */
+.nc-status-decay-arrow {
+  display: inline-block;
+  margin-left: 1px;
+  font-family: var(--nc-font-sans);
+  font-size: var(--nc-fs-xs);
+  font-weight: 700;
+  line-height: 1;
+  letter-spacing: 0;
 }
 
 .nc-status-badge--echo {
@@ -6867,6 +6915,12 @@
   color: var(--nc-text-secondary);
 }
 
+/* [R66-4][P2 Visual]: Keep full-width delta clause `（+N，含首发首次入谱 M 种）` balanced without leaving a dangling `（+N，` at line end */
+.nc-settlement-sub-clause {
+  display: inline-block;
+  max-width: 100%;
+}
+
 .nc-settlement-growth-box {
   padding: 9px 12px;
   border-radius: var(--nc-radius);
@@ -7077,6 +7131,11 @@
     height: 16px;
     line-height: 16px;
     padding: 0 6px;
+  }
+
+  .nc-active-matchup-badge {
+    height: 16px;
+    padding: 0 5px;
   }
 
   .nc-slot-portrait {
@@ -11148,6 +11207,11 @@
     padding: 0 5px;
   }
 
+  .nc-active-matchup-badge {
+    height: 15px;
+    padding: 0 5px;
+  }
+
   .nc-slot-portrait {
     width: 30px;
     height: 30px;
@@ -11428,6 +11492,14 @@
     bottom: 244px;
     width: auto;
     max-width: none;
+  }
+
+  .nc-party-affix-popover {
+    left: 0;
+  }
+
+  .nc-hud--party-affix-open .nc-binding-bar[hidden] ~ .nc-bottom-dock .nc-party-strip::before {
+    left: 0;
   }
 
   .nc-binding-bar:not([hidden]) ~ .nc-bottom-dock .nc-party-affix-popover {
