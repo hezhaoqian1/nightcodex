@@ -825,6 +825,15 @@ const SECRET_REVEAL_BURST_REDUCED_DURATION_SEC = 0.22;
 const SECRET_REVEAL_SHAKE_DURATION_SEC = 0.18;
 const CLICK_TILE_FEEDBACK_DURATION_SEC = 0.2;
 const CLICK_TILE_FEEDBACK_REDUCED_DURATION_SEC = 0.14;
+const AUTOWALK_CRUMB_INK_FULL = withAlpha(PALETTE.inkDeep, 0.72);
+const AUTOWALK_CRUMB_DOT_FULL = withAlpha(PALETTE.amberBright, 0.56);
+const AUTOWALK_CRUMB_HALO_FULL = withAlpha(PALETTE.amberPrimary, 0.24);
+const AUTOWALK_CRUMB_INK_CALM = withAlpha(PALETTE.inkDeep, 0.68);
+const AUTOWALK_CRUMB_DOT_CALM = withAlpha(PALETTE.amberPrimary, 0.52);
+const AUTOWALK_DEST_INK_FULL = withAlpha(PALETTE.inkDeep, 0.78);
+const AUTOWALK_DEST_BRACKET_FULL = withAlpha(PALETTE.amberBright, 0.72);
+const AUTOWALK_DEST_INK_CALM = withAlpha(PALETTE.inkDeep, 0.74);
+const AUTOWALK_DEST_BRACKET_CALM = withAlpha(PALETTE.amberPrimary, 0.58);
 const ALTAR_RING_INK_BACKING = withAlpha(PALETTE.inkDeep, 0.82);
 const ALTAR_RING_EXPLORED_STROKE = withAlpha(PALETTE.weaknessViolet, 0.78);
 const ALTAR_RING_INNER_AMBER_VIS = withAlpha(PALETTE.amberBright, 0.84);
@@ -1825,6 +1834,315 @@ export function resolveExploreClickAction(
     return { type: 'move', dir: secondaryDir };
   }
   return { type: 'move', dir: primaryDir };
+}
+
+export const MAX_EXPLORE_AUTOWALK_STEPS = 128;
+export const EXPLORE_AUTOWALK_DIR_UP = 0;
+export const EXPLORE_AUTOWALK_DIR_DOWN = 1;
+export const EXPLORE_AUTOWALK_DIR_LEFT = 2;
+export const EXPLORE_AUTOWALK_DIR_RIGHT = 3;
+
+const EXPLORE_AUTOWALK_CODE_TO_DIR: readonly Direction[] = ['up', 'down', 'left', 'right'];
+const EXPLORE_AUTOWALK_DX = new Int8Array([0, 0, -1, 1]);
+const EXPLORE_AUTOWALK_DY = new Int8Array([-1, 1, 0, 0]);
+
+export function exploreAutoWalkDirCodeToDirection(code: number): Direction | null {
+  return code === 0 || code === 1 || code === 2 || code === 3
+    ? EXPLORE_AUTOWALK_CODE_TO_DIR[code]!
+    : null;
+}
+
+export interface ExploreAutoWalkDungeonLike {
+  readonly width: number;
+  readonly height: number;
+  readonly tiles: readonly TileKind[];
+  readonly explored: readonly boolean[];
+  readonly visible?: readonly boolean[] | null;
+  readonly playerPos: Point;
+  readonly traps?: readonly TrapNode[] | null;
+  readonly encounters?: readonly EncounterNode[] | null;
+}
+
+// Pre-allocated zero-GC BFS scratch buffers (resized once only if grid exceeds 4096 cells).
+let autoWalkBfsCapacity = 4096;
+let autoWalkBfsVisitedStamp = new Uint32Array(autoWalkBfsCapacity);
+let autoWalkBfsHazardStamp = new Uint32Array(autoWalkBfsCapacity);
+let autoWalkBfsQueue = new Int32Array(autoWalkBfsCapacity);
+let autoWalkBfsParentIdx = new Int32Array(autoWalkBfsCapacity);
+let autoWalkBfsParentDir = new Uint8Array(autoWalkBfsCapacity);
+let autoWalkBfsDist = new Uint16Array(autoWalkBfsCapacity);
+let autoWalkBfsVisitToken = 0;
+let autoWalkBfsHazardToken = 0;
+
+function ensureAutoWalkBfsCapacity(requiredCells: number): void {
+  if (requiredCells <= autoWalkBfsCapacity) {
+    return;
+  }
+  let nextCap = autoWalkBfsCapacity;
+  while (nextCap < requiredCells) {
+    nextCap *= 2;
+  }
+  autoWalkBfsCapacity = nextCap;
+  autoWalkBfsVisitedStamp = new Uint32Array(nextCap);
+  autoWalkBfsHazardStamp = new Uint32Array(nextCap);
+  autoWalkBfsQueue = new Int32Array(nextCap);
+  autoWalkBfsParentIdx = new Int32Array(nextCap);
+  autoWalkBfsParentDir = new Uint8Array(nextCap);
+  autoWalkBfsDist = new Uint16Array(nextCap);
+  autoWalkBfsVisitToken = 0;
+  autoWalkBfsHazardToken = 0;
+}
+
+/**
+ * Pure zero-GC cardinal BFS pathfinder over explored, safe dungeon tiles.
+ *
+ * - Fog-of-War Honesty: Only traverses tiles where `explored[idx] === true` AND `tiles[idx] !== 'wall'`.
+ * - Hazard & Encounter Avoidance: Never routes through intermediate tiles with an active visible trap
+ *   (`!triggered && !disarmed && visible !== false`) or undefeated encounter (`!resolved`), unless
+ *   that tile is the exact clicked destination `(targetX, targetY)` itself.
+ * - Writes step direction codes (`0=up, 1=down, 2=left, 3=right`) into `outDirCodes` and optional
+ *   step coordinates into `outStepX`/`outStepY`. Returns step count (`0` if unreachable/invalid/capped).
+ */
+export function computeExploreAutoWalkPath(
+  dungeon: ExploreAutoWalkDungeonLike | null | undefined,
+  targetX: number,
+  targetY: number,
+  outDirCodes: Uint8Array,
+  outStepX?: Int16Array | null,
+  outStepY?: Int16Array | null,
+  maxSteps = MAX_EXPLORE_AUTOWALK_STEPS,
+): number {
+  if (
+    dungeon === null ||
+    dungeon === undefined ||
+    typeof dungeon !== 'object' ||
+    !(outDirCodes instanceof Uint8Array) ||
+    outDirCodes.length <= 0
+  ) {
+    return 0;
+  }
+  const width = dungeon.width;
+  const height = dungeon.height;
+  if (
+    !Number.isInteger(width) ||
+    !Number.isInteger(height) ||
+    width <= 0 ||
+    height <= 0
+  ) {
+    return 0;
+  }
+  const totalCells = width * height;
+  if (
+    !Number.isSafeInteger(totalCells) ||
+    totalCells <= 0 ||
+    !Array.isArray(dungeon.tiles) ||
+    dungeon.tiles.length < totalCells ||
+    !Array.isArray(dungeon.explored) ||
+    dungeon.explored.length < totalCells
+  ) {
+    return 0;
+  }
+  const playerPos = dungeon.playerPos;
+  if (
+    playerPos === null ||
+    playerPos === undefined ||
+    !Number.isInteger(playerPos.x) ||
+    !Number.isInteger(playerPos.y) ||
+    playerPos.x < 0 ||
+    playerPos.x >= width ||
+    playerPos.y < 0 ||
+    playerPos.y >= height
+  ) {
+    return 0;
+  }
+  if (
+    !Number.isInteger(targetX) ||
+    !Number.isInteger(targetY) ||
+    targetX < 0 ||
+    targetX >= width ||
+    targetY < 0 ||
+    targetY >= height
+  ) {
+    return 0;
+  }
+  const px = playerPos.x;
+  const py = playerPos.y;
+  if (targetX === px && targetY === py) {
+    return 0;
+  }
+
+  let effectiveMaxSteps =
+    typeof maxSteps === 'number' && Number.isFinite(maxSteps)
+      ? Math.floor(maxSteps)
+      : MAX_EXPLORE_AUTOWALK_STEPS;
+  if (effectiveMaxSteps > MAX_EXPLORE_AUTOWALK_STEPS) {
+    effectiveMaxSteps = MAX_EXPLORE_AUTOWALK_STEPS;
+  }
+  if (effectiveMaxSteps > outDirCodes.length) {
+    effectiveMaxSteps = outDirCodes.length;
+  }
+  if (outStepX != null && effectiveMaxSteps > outStepX.length) {
+    effectiveMaxSteps = outStepX.length;
+  }
+  if (outStepY != null && effectiveMaxSteps > outStepY.length) {
+    effectiveMaxSteps = outStepY.length;
+  }
+  if (effectiveMaxSteps <= 0) {
+    return 0;
+  }
+
+  const startIdx = py * width + px;
+  const targetIdx = targetY * width + targetX;
+  const tiles = dungeon.tiles;
+  const explored = dungeon.explored;
+
+  // Target itself must be explored and non-wall
+  if (explored[targetIdx] !== true || tiles[targetIdx] === 'wall') {
+    return 0;
+  }
+
+  ensureAutoWalkBfsCapacity(totalCells);
+
+  autoWalkBfsVisitToken += 1;
+  if (autoWalkBfsVisitToken >= 0xfffffff0) {
+    autoWalkBfsVisitedStamp.fill(0);
+    autoWalkBfsVisitToken = 1;
+  }
+  const visitToken = autoWalkBfsVisitToken;
+
+  autoWalkBfsHazardToken += 1;
+  if (autoWalkBfsHazardToken >= 0xfffffff0) {
+    autoWalkBfsHazardStamp.fill(0);
+    autoWalkBfsHazardToken = 1;
+  }
+  const hazardToken = autoWalkBfsHazardToken;
+
+  // Mark intermediate active visible traps as impassable (destination tile remains allowed)
+  const traps = dungeon.traps;
+  if (Array.isArray(traps)) {
+    for (let i = 0; i < traps.length; i += 1) {
+      const trap = traps[i];
+      if (
+        trap != null &&
+        trap.triggered !== true &&
+        trap.disarmed !== true &&
+        trap.visible !== false &&
+        trap.pos != null &&
+        Number.isInteger(trap.pos.x) &&
+        Number.isInteger(trap.pos.y) &&
+        trap.pos.x >= 0 &&
+        trap.pos.x < width &&
+        trap.pos.y >= 0 &&
+        trap.pos.y < height
+      ) {
+        const idx = trap.pos.y * width + trap.pos.x;
+        if (idx !== startIdx && idx !== targetIdx) {
+          autoWalkBfsHazardStamp[idx] = hazardToken;
+        }
+      }
+    }
+  }
+
+  // Mark intermediate undefeated encounters as impassable (destination tile remains allowed)
+  const encounters = dungeon.encounters;
+  if (Array.isArray(encounters)) {
+    for (let i = 0; i < encounters.length; i += 1) {
+      const enc = encounters[i];
+      if (
+        enc != null &&
+        enc.resolved !== true &&
+        enc.pos != null &&
+        Number.isInteger(enc.pos.x) &&
+        Number.isInteger(enc.pos.y) &&
+        enc.pos.x >= 0 &&
+        enc.pos.x < width &&
+        enc.pos.y >= 0 &&
+        enc.pos.y < height
+      ) {
+        const idx = enc.pos.y * width + enc.pos.x;
+        if (idx !== startIdx && idx !== targetIdx) {
+          autoWalkBfsHazardStamp[idx] = hazardToken;
+        }
+      }
+    }
+  }
+
+  // Standard 4-directional shortest-path BFS using module-level typed arrays
+  let qHead = 0;
+  let qTail = 0;
+  autoWalkBfsVisitedStamp[startIdx] = visitToken;
+  autoWalkBfsDist[startIdx] = 0;
+  autoWalkBfsParentIdx[startIdx] = -1;
+  autoWalkBfsQueue[qTail] = startIdx;
+  qTail += 1;
+
+  let found = false;
+  while (qHead < qTail) {
+    const curIdx = autoWalkBfsQueue[qHead]!;
+    qHead += 1;
+    const curDist = autoWalkBfsDist[curIdx]!;
+    if (curDist >= effectiveMaxSteps) {
+      continue;
+    }
+    const cx = curIdx % width;
+    const cy = (curIdx - cx) / width;
+    const nextDist = curDist + 1;
+
+    for (let dirCode = 0; dirCode < 4; dirCode += 1) {
+      const nx = cx + EXPLORE_AUTOWALK_DX[dirCode]!;
+      const ny = cy + EXPLORE_AUTOWALK_DY[dirCode]!;
+      if (nx < 0 || nx >= width || ny < 0 || ny >= height) {
+        continue;
+      }
+      const nIdx = ny * width + nx;
+      if (autoWalkBfsVisitedStamp[nIdx] === visitToken) {
+        continue;
+      }
+      if (explored[nIdx] !== true || tiles[nIdx] === 'wall') {
+        continue;
+      }
+      if (autoWalkBfsHazardStamp[nIdx] === hazardToken) {
+        continue;
+      }
+      autoWalkBfsVisitedStamp[nIdx] = visitToken;
+      autoWalkBfsParentIdx[nIdx] = curIdx;
+      autoWalkBfsParentDir[nIdx] = dirCode;
+      autoWalkBfsDist[nIdx] = nextDist;
+      if (nIdx === targetIdx) {
+        found = true;
+        break;
+      }
+      if (nextDist < effectiveMaxSteps) {
+        autoWalkBfsQueue[qTail] = nIdx;
+        qTail += 1;
+      }
+    }
+    if (found) {
+      break;
+    }
+  }
+
+  if (!found) {
+    return 0;
+  }
+
+  const pathLen = autoWalkBfsDist[targetIdx]!;
+  if (pathLen <= 0 || pathLen > effectiveMaxSteps) {
+    return 0;
+  }
+
+  let cur = targetIdx;
+  for (let i = pathLen - 1; i >= 0; i -= 1) {
+    outDirCodes[i] = autoWalkBfsParentDir[cur]!;
+    if (outStepX != null) {
+      outStepX[i] = cur % width;
+    }
+    if (outStepY != null) {
+      outStepY[i] = ((cur - (cur % width)) / width) | 0;
+    }
+    cur = autoWalkBfsParentIdx[cur]!;
+  }
+  return pathLen;
 }
 
 function resolvePatrolLanternRenderItems(
@@ -3702,6 +4020,18 @@ export class ExploreScene extends Phaser.Scene {
   private clickTileFeedbackDurationSec = CLICK_TILE_FEEDBACK_DURATION_SEC;
   private scratchExploreClickTileX = -1;
   private scratchExploreClickTileY = -1;
+  private exploreAutoWalkDirs = new Uint8Array(MAX_EXPLORE_AUTOWALK_STEPS);
+  private exploreAutoWalkStepX = new Int16Array(MAX_EXPLORE_AUTOWALK_STEPS);
+  private exploreAutoWalkStepY = new Int16Array(MAX_EXPLORE_AUTOWALK_STEPS);
+  private exploreAutoWalkHead = 0;
+  private exploreAutoWalkLen = 0;
+  private exploreAutoWalkCooldownSec = 0;
+  private exploreAutoWalkRunFloor = -1;
+  private exploreAutoWalkFloor = -1;
+  private exploreAutoWalkExpectedX = -1;
+  private exploreAutoWalkExpectedY = -1;
+  private exploreAutoWalkTargetX = -1;
+  private exploreAutoWalkTargetY = -1;
   private readonly encounterGlides = new Map<
     string,
     {
@@ -3902,6 +4232,7 @@ export class ExploreScene extends Phaser.Scene {
   };
 
   private readonly handleWindowBlur = (): void => {
+    this.clearExploreAutoWalkPath();
     this.clearHeldMovement();
     this.clearBufferedBattleEntranceAction();
     this.clearDeferredBattleTurnAction(true);
@@ -4199,6 +4530,202 @@ export class ExploreScene extends Phaser.Scene {
     this.clickTileFeedbackDurationSec = durationSec;
     this.clickTileFeedbackRemainingSec = durationSec;
     this.stageDirty = true;
+  }
+
+  private hasActiveExploreAutoWalk(): boolean {
+    return (
+      typeof this.exploreAutoWalkHead === 'number' &&
+      typeof this.exploreAutoWalkLen === 'number' &&
+      this.exploreAutoWalkLen > 0 &&
+      this.exploreAutoWalkHead >= 0 &&
+      this.exploreAutoWalkHead < this.exploreAutoWalkLen &&
+      this.exploreAutoWalkDirs != null &&
+      this.exploreAutoWalkStepX != null &&
+      this.exploreAutoWalkStepY != null
+    );
+  }
+
+  private ensureExploreAutoWalkBuffers(): void {
+    if (this.exploreAutoWalkDirs == null) {
+      this.exploreAutoWalkDirs = new Uint8Array(MAX_EXPLORE_AUTOWALK_STEPS);
+    }
+    if (this.exploreAutoWalkStepX == null) {
+      this.exploreAutoWalkStepX = new Int16Array(MAX_EXPLORE_AUTOWALK_STEPS);
+    }
+    if (this.exploreAutoWalkStepY == null) {
+      this.exploreAutoWalkStepY = new Int16Array(MAX_EXPLORE_AUTOWALK_STEPS);
+    }
+  }
+
+  private clearExploreAutoWalkPath(markDirty = true): void {
+    const hadActive = this.hasActiveExploreAutoWalk();
+    this.exploreAutoWalkHead = 0;
+    this.exploreAutoWalkLen = 0;
+    this.exploreAutoWalkCooldownSec = 0;
+    this.exploreAutoWalkRunFloor = -1;
+    this.exploreAutoWalkFloor = -1;
+    this.exploreAutoWalkExpectedX = -1;
+    this.exploreAutoWalkExpectedY = -1;
+    this.exploreAutoWalkTargetX = -1;
+    this.exploreAutoWalkTargetY = -1;
+    if (hadActive) {
+      if (markDirty) {
+        this.stageDirty = true;
+      }
+      if (
+        this.runSaveDirty === true &&
+        this.persistRun === true &&
+        this.cleanedUp !== true &&
+        this.runState != null &&
+        this.runState.phase === 'explore' &&
+        typeof this.scheduleDebouncedRunSave === 'function'
+      ) {
+        this.scheduleDebouncedRunSave();
+      }
+    }
+  }
+
+  private isExploreAutoWalkNextStepBlockedByHazard(
+    dungeon: DungeonFloor,
+    nextX: number,
+    nextY: number,
+    isFinalStep: boolean,
+  ): boolean {
+    if (
+      nextX < 0 ||
+      nextX >= dungeon.width ||
+      nextY < 0 ||
+      nextY >= dungeon.height
+    ) {
+      return true;
+    }
+    const idx = nextY * dungeon.width + nextX;
+    if (dungeon.tiles[idx] === 'wall' || dungeon.explored[idx] !== true) {
+      return true;
+    }
+    if (isFinalStep) {
+      return false;
+    }
+    if (Array.isArray(dungeon.traps)) {
+      for (let i = 0; i < dungeon.traps.length; i += 1) {
+        const trap = dungeon.traps[i];
+        if (
+          trap != null &&
+          trap.triggered !== true &&
+          trap.disarmed !== true &&
+          trap.visible !== false &&
+          trap.pos != null &&
+          trap.pos.x === nextX &&
+          trap.pos.y === nextY
+        ) {
+          return true;
+        }
+      }
+    }
+    if (Array.isArray(dungeon.encounters)) {
+      for (let i = 0; i < dungeon.encounters.length; i += 1) {
+        const enc = dungeon.encounters[i];
+        if (
+          enc != null &&
+          enc.resolved !== true &&
+          enc.pos != null &&
+          enc.pos.x === nextX &&
+          enc.pos.y === nextY
+        ) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  private tryStartExploreAutoWalkFromStageClick(
+    stageX: number,
+    stageY: number,
+  ): Direction | null {
+    if (!Number.isFinite(stageX) || !Number.isFinite(stageY)) {
+      return null;
+    }
+    const state = this.runState;
+    if (
+      state === null ||
+      state.phase !== 'explore' ||
+      this.stageDungeonView.width <= 0 ||
+      this.stageDungeonView.height <= 0
+    ) {
+      return null;
+    }
+    const floor = state.dungeon;
+    const playerPos = floor.playerPos;
+    const isStepGliding =
+      this.playerGlideFrom !== null &&
+      this.playerGlideTo !== null &&
+      samePoint(this.playerGlideTo, playerPos);
+    const cameraPos = isStepGliding ? this.getCurrentPlayerVisualPos(playerPos) : playerPos;
+    const metrics = computeViewportMetrics(
+      this.stageDungeonView,
+      VIEWPORT.width,
+      VIEWPORT.height,
+      cameraPos,
+      SCRATCH_VIEWPORT_METRICS,
+    );
+    if (!Number.isFinite(metrics.tileSize) || metrics.tileSize <= 0) {
+      return null;
+    }
+    const tileX = Math.floor((stageX - metrics.originX) / metrics.tileSize);
+    const tileY = Math.floor((stageY - metrics.originY) / metrics.tileSize);
+    if (
+      !Number.isInteger(tileX) ||
+      !Number.isInteger(tileY) ||
+      tileX < 0 ||
+      tileY < 0 ||
+      tileX >= floor.width ||
+      tileY >= floor.height
+    ) {
+      return null;
+    }
+    if (
+      this.secretRevealBurst !== null &&
+      this.secretRevealBurst.x === tileX &&
+      this.secretRevealBurst.y === tileY
+    ) {
+      return null;
+    }
+    // Self-tile (dist=0) and adjacent tile (dist=1) preserve 100% identical R68 single-step behavior
+    const dist = Math.abs(tileX - playerPos.x) + Math.abs(tileY - playerPos.y);
+    if (dist < 2) {
+      return null;
+    }
+    this.ensureExploreAutoWalkBuffers();
+    const pathLen = computeExploreAutoWalkPath(
+      floor,
+      tileX,
+      tileY,
+      this.exploreAutoWalkDirs,
+      this.exploreAutoWalkStepX,
+      this.exploreAutoWalkStepY,
+      MAX_EXPLORE_AUTOWALK_STEPS,
+    );
+    if (pathLen < 2) {
+      return null;
+    }
+    const firstDir = exploreAutoWalkDirCodeToDirection(this.exploreAutoWalkDirs[0]!);
+    if (firstDir === null) {
+      return null;
+    }
+    this.exploreAutoWalkHead = 1;
+    this.exploreAutoWalkLen = pathLen;
+    this.exploreAutoWalkCooldownSec = HOLD_MOVE_INTERVAL_SEC;
+    this.exploreAutoWalkRunFloor = state.floor;
+    this.exploreAutoWalkFloor = floor.floorIndex;
+    this.exploreAutoWalkExpectedX = this.exploreAutoWalkStepX[0]!;
+    this.exploreAutoWalkExpectedY = this.exploreAutoWalkStepY[0]!;
+    this.exploreAutoWalkTargetX = tileX;
+    this.exploreAutoWalkTargetY = tileY;
+    this.scratchExploreClickTileX = tileX;
+    this.scratchExploreClickTileY = tileY;
+    this.stageDirty = true;
+    return firstDir;
   }
 
   private resolveExploreStageClickAction(
@@ -4607,6 +5134,7 @@ export class ExploreScene extends Phaser.Scene {
       (pointer.button !== undefined && pointer.button !== 0) ||
       (typeof pointer.rightButtonDown === 'function' && pointer.rightButtonDown())
     ) {
+      this.clearExploreAutoWalkPath();
       return;
     }
     const rawTarget = (pointer.event as { target?: unknown } | undefined)?.target;
@@ -4615,6 +5143,7 @@ export class ExploreScene extends Phaser.Scene {
       return;
     }
     if (this.isBattleEntranceInputLocked()) {
+      this.clearExploreAutoWalkPath();
       this.clearBufferedBattleEntranceAction();
       this.clearDeferredBattleTurnAction(true);
       this.clearBattleStageHover(false);
@@ -4622,6 +5151,17 @@ export class ExploreScene extends Phaser.Scene {
       return;
     }
     if (this.canInteractWithExploreStage()) {
+      this.clearExploreAutoWalkPath();
+      const autoWalkDir = this.tryStartExploreAutoWalkFromStageClick(pointer.x, pointer.y);
+      if (autoWalkDir !== null) {
+        this.setStageCanvasCursor('');
+        this.triggerExploreClickTileFeedback(
+          this.scratchExploreClickTileX,
+          this.scratchExploreClickTileY,
+        );
+        this.dispatch({ type: 'move', dir: autoWalkDir }, false, 0);
+        return;
+      }
       const clickAction = this.resolveExploreStageClickAction(pointer.x, pointer.y);
       if (clickAction !== null) {
         this.setStageCanvasCursor('');
@@ -4673,6 +5213,7 @@ export class ExploreScene extends Phaser.Scene {
 
   private readonly handleVisibilityChange = (): void => {
     if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+      this.clearExploreAutoWalkPath();
       this.clearHeldMovement();
       this.clearBufferedBattleEntranceAction();
       this.clearDeferredBattleTurnAction(true);
@@ -6177,7 +6718,8 @@ export class ExploreScene extends Phaser.Scene {
     // Spatial walk & roamer glides ALWAYS run smoothly even when OS prefers-reduced-motion is active
     if (this.playerGlideFrom !== null && this.playerGlideTo !== null) {
       this.playerGlideElapsedSec += dtSec;
-      const graceSec = this.heldMoveDirs.length > 0 ? MAX_DELTA_SEC : 0;
+      const graceSec =
+        this.heldMoveDirs.length > 0 || this.hasActiveExploreAutoWalk() ? MAX_DELTA_SEC : 0;
       if (this.playerGlideElapsedSec >= this.playerGlideDurationSec + graceSec) {
         this.playerGlideFrom = null;
         this.playerGlideTo = null;
@@ -6324,6 +6866,62 @@ export class ExploreScene extends Phaser.Scene {
         eliteTrialActive)
     ) {
       this.clearHeldMovement();
+    }
+
+    // Fixed-cadence explore click-to-path auto-walk (shares crisp HOLD_MOVE_INTERVAL_SEC cadence)
+    if (this.hasActiveExploreAutoWalk()) {
+      const state = this.runState;
+      if (
+        !this.canInteractWithExploreStage() ||
+        this.heldMoveDirs.length > 0 ||
+        state === null ||
+        state.floor !== this.exploreAutoWalkRunFloor ||
+        state.dungeon.floorIndex !== this.exploreAutoWalkFloor ||
+        state.dungeon.playerPos.x !== this.exploreAutoWalkExpectedX ||
+        state.dungeon.playerPos.y !== this.exploreAutoWalkExpectedY
+      ) {
+        this.clearExploreAutoWalkPath();
+      } else {
+        this.exploreAutoWalkCooldownSec -= dtSec;
+        if (this.exploreAutoWalkCooldownSec <= 0) {
+          const carryoverSec = clamp(
+            -this.exploreAutoWalkCooldownSec,
+            0,
+            HOLD_MOVE_INTERVAL_SEC * 0.5,
+          );
+          const stepIdx = this.exploreAutoWalkHead;
+          const dirCode = this.exploreAutoWalkDirs[stepIdx]!;
+          const nextX = this.exploreAutoWalkStepX[stepIdx]!;
+          const nextY = this.exploreAutoWalkStepY[stepIdx]!;
+          const dir = exploreAutoWalkDirCodeToDirection(dirCode);
+          const isFinalStep = stepIdx + 1 >= this.exploreAutoWalkLen;
+          if (
+            dir === null ||
+            this.isExploreAutoWalkNextStepBlockedByHazard(
+              state.dungeon,
+              nextX,
+              nextY,
+              isFinalStep,
+            )
+          ) {
+            this.clearExploreAutoWalkPath();
+          } else {
+            this.exploreAutoWalkHead = stepIdx + 1;
+            this.exploreAutoWalkExpectedX = nextX;
+            this.exploreAutoWalkExpectedY = nextY;
+            if (isFinalStep) {
+              this.clearExploreAutoWalkPath(false);
+              this.stageDirty = true;
+            } else {
+              this.exploreAutoWalkCooldownSec = Math.max(
+                0.02,
+                HOLD_MOVE_INTERVAL_SEC - carryoverSec,
+              );
+            }
+            this.dispatch({ type: 'move', dir }, true, carryoverSec);
+          }
+        }
+      }
     }
 
     let hasActiveTrailEase = false;
@@ -6946,7 +7544,10 @@ export class ExploreScene extends Phaser.Scene {
       if (!this.runSaveDirty || this.cleanedUp || this.runState === null || !this.persistRun) {
         return;
       }
-      if (this.heldMoveDirs.length > 0 && this.runState.phase === 'explore') {
+      if (
+        (this.heldMoveDirs.length > 0 || this.hasActiveExploreAutoWalk()) &&
+        this.runState.phase === 'explore'
+      ) {
         return;
       }
       this.runSaveDirty = false;
@@ -7243,6 +7844,9 @@ export class ExploreScene extends Phaser.Scene {
       this.clearBufferedBattleEntranceAction();
       this.clearDeferredBattleTurnAction(true);
     }
+    if (!this.canInteractWithExploreStage()) {
+      this.clearExploreAutoWalkPath();
+    }
     const nextShrineOffer = this.currentVm.shrineOffer ?? null;
     if (nextShrineOffer !== null) {
       this.clearHeldMovement();
@@ -7438,6 +8042,7 @@ export class ExploreScene extends Phaser.Scene {
       return;
     }
     this.hud?.clearSkillInspect?.();
+    this.clearExploreAutoWalkPath();
     this.clearHeldMovement();
     this.clearBufferedBattleEntranceAction();
     this.clearDeferredBattleTurnAction(true);
@@ -7558,6 +8163,7 @@ export class ExploreScene extends Phaser.Scene {
     this.clearDeferredBattleTurnAction(true);
     this.clearBattleStageHover();
     this.clearExploreClickTileFeedback();
+    this.clearExploreAutoWalkPath(false);
     this.clearPendingBossCeremonies();
     this.bossStageDirector.reset();
     this.clearBattleOutroState();
@@ -7846,6 +8452,7 @@ export class ExploreScene extends Phaser.Scene {
     this.altarBurst = null;
     this.secretRevealBurst = null;
     this.clearExploreClickTileFeedback();
+    this.clearExploreAutoWalkPath(false);
     this.encounterGlides.clear();
     this.relicToast = null;
     this.relicToastRemainingSec = 0;
@@ -7927,6 +8534,7 @@ export class ExploreScene extends Phaser.Scene {
       return;
     }
     this.hud?.clearSkillInspect?.();
+    this.clearExploreAutoWalkPath();
     this.clearHeldMovement();
     this.clearBufferedBattleEntranceAction();
     this.clearDeferredBattleTurnAction(true);
@@ -8133,14 +8741,18 @@ export class ExploreScene extends Phaser.Scene {
   }
 
   private clearHeldMovement(): void {
-    this.heldMoveDirs.length = 0;
+    if (Array.isArray(this.heldMoveDirs)) {
+      this.heldMoveDirs.length = 0;
+    }
     this.heldMoveCooldownSec = 0;
+    this.clearExploreAutoWalkPath();
     if (
-      this.runSaveDirty &&
-      this.persistRun &&
-      !this.cleanedUp &&
-      this.runState !== null &&
-      this.runState.phase === 'explore'
+      this.runSaveDirty === true &&
+      this.persistRun === true &&
+      this.cleanedUp !== true &&
+      this.runState != null &&
+      this.runState.phase === 'explore' &&
+      typeof this.scheduleDebouncedRunSave === 'function'
     ) {
       this.scheduleDebouncedRunSave();
     }
@@ -8258,6 +8870,19 @@ export class ExploreScene extends Phaser.Scene {
     }
     if (isEditableTarget(event.target)) {
       return;
+    }
+
+    if (
+      event.code !== 'ShiftLeft' &&
+      event.code !== 'ShiftRight' &&
+      event.code !== 'ControlLeft' &&
+      event.code !== 'ControlRight' &&
+      event.code !== 'AltLeft' &&
+      event.code !== 'AltRight' &&
+      event.code !== 'MetaLeft' &&
+      event.code !== 'MetaRight'
+    ) {
+      this.clearExploreAutoWalkPath();
     }
 
     this.unlockAudioIfNeeded();
@@ -9475,6 +10100,7 @@ export class ExploreScene extends Phaser.Scene {
       this.altarBurst = null;
       this.secretRevealBurst = null;
       this.clearExploreClickTileFeedback();
+      this.clearExploreAutoWalkPath(false);
       if (input.type === 'restart') {
         this.baseCampOpen = false;
         this.openBaseCampOnCreate = false;
@@ -9490,68 +10116,154 @@ export class ExploreScene extends Phaser.Scene {
       this.pendingBattleStartFeedback = null;
       this.vfx.clear();
       this.prewarmFloorAssets();
-    } else if (
-      prevState.phase === 'explore' &&
-      nextState.phase === 'explore' &&
-      nextState.pendingShrineOffer == null &&
-      !nextHasPendingBattleReward &&
-      !nextHasPendingSanctuary &&
-      !nextHasPendingVault &&
-      !nextHasPendingAltar &&
-      !nextHasPendingEliteTrial &&
-      manhattan(prevState.dungeon.playerPos, nextState.dungeon.playerPos) === 1
-    ) {
-      // Chain smoothly from the currently drawn visual position and lock velocity <= 1 / PLAYER_STEP_GLIDE_SEC
-      const curVisual = this.getCurrentPlayerVisualPos(prevState.dungeon.playerPos);
-      const segDist = Math.hypot(
-        nextState.dungeon.playerPos.x - curVisual.x,
-        nextState.dungeon.playerPos.y - curVisual.y,
-      );
-      const glideDurationSec =
-        segDist > 1.001 ? PLAYER_STEP_GLIDE_SEC * segDist : PLAYER_STEP_GLIDE_SEC;
-      this.playerWallBump = null;
-      this.playerGlideFrom = { x: curVisual.x, y: curVisual.y };
-      this.playerGlideTo = { ...nextState.dungeon.playerPos };
-      this.playerGlideDurationSec = glideDurationSec;
-      this.playerGlideElapsedSec = clamp(glideCarryoverSec, 0, glideDurationSec * 0.5);
-      this.playerGlideLinear = this.heldMoveDirs.length > 0;
-      if (this.heldMoveDirs.length > 0 && glideDurationSec > PLAYER_STEP_GLIDE_SEC + 0.0005) {
-        this.heldMoveCooldownSec = Math.max(0.02, glideDurationSec - this.playerGlideElapsedSec);
+    } else {
+      // Validate active explore auto-walk BEFORE configuring step glide so any interrupted
+      // step cancels cleanly, eases to a stop, and draws zero stale breadcrumbs.
+      if (this.hasActiveExploreAutoWalk()) {
+        let shouldCancelAutoWalk =
+          input.type !== 'move' ||
+          nextState.phase !== 'explore' ||
+          nextState.floor !== this.exploreAutoWalkRunFloor ||
+          nextState.dungeon.floorIndex !== this.exploreAutoWalkFloor ||
+          nextState.pendingShrineOffer != null ||
+          nextHasPendingBattleReward ||
+          nextHasPendingSanctuary ||
+          nextHasPendingVault ||
+          nextHasPendingAltar ||
+          nextHasPendingEliteTrial ||
+          nextState.dungeon.playerPos.x !== this.exploreAutoWalkExpectedX ||
+          nextState.dungeon.playerPos.y !== this.exploreAutoWalkExpectedY;
+
+        if (!shouldCancelAutoWalk && Array.isArray(nextState.lastEvents)) {
+          for (let i = 0; i < nextState.lastEvents.length; i += 1) {
+            const ev = nextState.lastEvents[i];
+            if (ev == null) {
+              continue;
+            }
+            if (
+              ev.type === 'encounter_triggered' ||
+              ev.type === 'trap_triggered' ||
+              ev.type === 'corrode_tide_surge' ||
+              ev.type === 'move_blocked' ||
+              ev.type === 'action_ignored' ||
+              ev.type === 'floor_descended' ||
+              ev.type === 'phase_changed' ||
+              ev.type === 'shrine_claimed' ||
+              ev.type === 'sanctuary_entered' ||
+              ev.type === 'vault_entered' ||
+              ev.type === 'altar_entered' ||
+              ev.type === 'elite_trial_entered' ||
+              ev.type === 'secret_room_revealed' ||
+              ev.type === 'secret_room_claimed' ||
+              ev.type === 'unit_fainted' ||
+              ev.type === 'status_damage'
+            ) {
+              shouldCancelAutoWalk = true;
+              break;
+            }
+          }
+        }
+
+        if (!shouldCancelAutoWalk) {
+          const prevMembers = prevState.party?.members;
+          const nextMembers = nextState.party?.members;
+          if (Array.isArray(prevMembers) && Array.isArray(nextMembers)) {
+            let prevTotalHp = 0;
+            for (let i = 0; i < prevMembers.length; i += 1) {
+              const m = prevMembers[i];
+              if (m != null && Number.isFinite(m.hp)) {
+                prevTotalHp += m.hp;
+              }
+            }
+            let nextTotalHp = 0;
+            for (let i = 0; i < nextMembers.length; i += 1) {
+              const m = nextMembers[i];
+              if (m != null && Number.isFinite(m.hp)) {
+                nextTotalHp += m.hp;
+              }
+            }
+            if (nextTotalHp < prevTotalHp) {
+              shouldCancelAutoWalk = true;
+            }
+          }
+        }
+
+        if (shouldCancelAutoWalk) {
+          this.clearExploreAutoWalkPath();
+        }
       }
-    } else if (
-      nextState.phase !== 'explore' ||
-      nextState.pendingShrineOffer != null ||
-      nextHasPendingBattleReward ||
-      nextHasPendingSanctuary ||
-      nextHasPendingVault ||
-      nextHasPendingAltar ||
-      nextHasPendingEliteTrial ||
-      !samePoint(prevState.dungeon.playerPos, nextState.dungeon.playerPos)
-    ) {
+
       if (
+        prevState.phase === 'explore' &&
+        nextState.phase === 'explore' &&
+        nextState.pendingShrineOffer == null &&
+        !nextHasPendingBattleReward &&
+        !nextHasPendingSanctuary &&
+        !nextHasPendingVault &&
+        !nextHasPendingAltar &&
+        !nextHasPendingEliteTrial &&
+        manhattan(prevState.dungeon.playerPos, nextState.dungeon.playerPos) === 1
+      ) {
+        // Chain smoothly from the currently drawn visual position and lock velocity <= 1 / PLAYER_STEP_GLIDE_SEC
+        const curVisual = this.getCurrentPlayerVisualPos(prevState.dungeon.playerPos);
+        const segDist = Math.hypot(
+          nextState.dungeon.playerPos.x - curVisual.x,
+          nextState.dungeon.playerPos.y - curVisual.y,
+        );
+        const glideDurationSec =
+          segDist > 1.001 ? PLAYER_STEP_GLIDE_SEC * segDist : PLAYER_STEP_GLIDE_SEC;
+        const continuousWalk = this.heldMoveDirs.length > 0 || this.hasActiveExploreAutoWalk();
+        this.playerWallBump = null;
+        this.playerGlideFrom = { x: curVisual.x, y: curVisual.y };
+        this.playerGlideTo = { ...nextState.dungeon.playerPos };
+        this.playerGlideDurationSec = glideDurationSec;
+        this.playerGlideElapsedSec = clamp(glideCarryoverSec, 0, glideDurationSec * 0.5);
+        this.playerGlideLinear = continuousWalk;
+        if (continuousWalk && glideDurationSec > PLAYER_STEP_GLIDE_SEC + 0.0005) {
+          const syncedCooldownSec = Math.max(0.02, glideDurationSec - this.playerGlideElapsedSec);
+          if (this.heldMoveDirs.length > 0) {
+            this.heldMoveCooldownSec = syncedCooldownSec;
+          }
+          if (this.hasActiveExploreAutoWalk()) {
+            this.exploreAutoWalkCooldownSec = syncedCooldownSec;
+          }
+        }
+      } else if (
         nextState.phase !== 'explore' ||
         nextState.pendingShrineOffer != null ||
         nextHasPendingBattleReward ||
         nextHasPendingSanctuary ||
         nextHasPendingVault ||
         nextHasPendingAltar ||
-        nextHasPendingEliteTrial
+        nextHasPendingEliteTrial ||
+        !samePoint(prevState.dungeon.playerPos, nextState.dungeon.playerPos)
       ) {
-        this.clearHeldMovement();
-        this.encounterGlides.clear();
-        this.playerWallBump = null;
-        this.shrineBurst = null;
-        this.trapBurst = null;
-        this.tideSurgeBurst = null;
-        this.altarBurst = null;
-        this.secretRevealBurst = null;
-        this.clearExploreClickTileFeedback();
+        if (
+          nextState.phase !== 'explore' ||
+          nextState.pendingShrineOffer != null ||
+          nextHasPendingBattleReward ||
+          nextHasPendingSanctuary ||
+          nextHasPendingVault ||
+          nextHasPendingAltar ||
+          nextHasPendingEliteTrial
+        ) {
+          this.clearHeldMovement();
+          this.encounterGlides.clear();
+          this.playerWallBump = null;
+          this.shrineBurst = null;
+          this.trapBurst = null;
+          this.tideSurgeBurst = null;
+          this.altarBurst = null;
+          this.secretRevealBurst = null;
+          this.clearExploreClickTileFeedback();
+          this.clearExploreAutoWalkPath(false);
+        }
+        this.playerGlideFrom = null;
+        this.playerGlideTo = null;
+        this.playerGlideElapsedSec = 0;
+        this.playerGlideDurationSec = PLAYER_STEP_GLIDE_SEC;
+        this.playerGlideLinear = false;
       }
-      this.playerGlideFrom = null;
-      this.playerGlideTo = null;
-      this.playerGlideElapsedSec = 0;
-      this.playerGlideDurationSec = PLAYER_STEP_GLIDE_SEC;
-      this.playerGlideLinear = false;
     }
 
     // Seed enemy trailing damage bars from pre-step HP so damage chunks slide down smoothly
@@ -9799,7 +10511,7 @@ export class ExploreScene extends Phaser.Scene {
             toY: ev.to.y,
             elapsedSec: clamp(glideCarryoverSec, 0, ENCOUNTER_STEP_GLIDE_SEC * 0.5),
             durationSec: ENCOUNTER_STEP_GLIDE_SEC,
-            linear: this.heldMoveDirs.length > 0,
+            linear: this.heldMoveDirs.length > 0 || this.hasActiveExploreAutoWalk(),
           });
         }
         if (ev.aiState === 'chasing') {
@@ -12430,6 +13142,112 @@ export class ExploreScene extends Phaser.Scene {
     // Pass A: Chasing beast movement trails (strictly clipped to currently visible tiles)
     if (this.runState !== null) {
       this.drawChasingTrails(ctx, this.runState.dungeon, metrics);
+    }
+
+    // Pass A1.5: Subtle zero-GC warm-lantern breadcrumbs & destination corner brackets for active click-to-path auto-walk
+    if (
+      entranceOpts === undefined &&
+      this.hasActiveExploreAutoWalk() &&
+      Number.isFinite(tileSize) &&
+      tileSize > 0 &&
+      Number.isFinite(originX) &&
+      Number.isFinite(originY)
+    ) {
+      const calmCrumb = this.reducedMotion || this.reducedStimulus;
+      const head = this.exploreAutoWalkHead;
+      const len = this.exploreAutoWalkLen;
+      const lastIdx = len - 1;
+      const stepX = this.exploreAutoWalkStepX;
+      const stepY = this.exploreAutoWalkStepY;
+      ctx.save();
+      try {
+        ctx.setLineDash(DASH_EMPTY);
+        ctx.lineCap = 'round';
+        ctx.lineJoin = 'round';
+        const haloR = tileSize * 0.13;
+        const inkR = tileSize * (calmCrumb ? 0.08 : 0.085);
+        const dotR = tileSize * (calmCrumb ? 0.058 : 0.065);
+        for (let i = head; i < lastIdx; i += 1) {
+          const tx = stepX[i]!;
+          const ty = stepY[i]!;
+          const cx = originX + (tx + 0.5) * tileSize;
+          const cy = originY + (ty + 0.5) * tileSize;
+          if (
+            !Number.isFinite(cx) ||
+            !Number.isFinite(cy) ||
+            cx + tileSize < 0 ||
+            cx - tileSize > width ||
+            cy + tileSize < 0 ||
+            cy - tileSize > height
+          ) {
+            continue;
+          }
+          if (!calmCrumb) {
+            ctx.beginPath();
+            ctx.arc(cx, cy, haloR, 0, Math.PI * 2);
+            ctx.fillStyle = AUTOWALK_CRUMB_HALO_FULL;
+            ctx.fill();
+          }
+          ctx.beginPath();
+          ctx.arc(cx, cy, inkR, 0, Math.PI * 2);
+          ctx.fillStyle = calmCrumb ? AUTOWALK_CRUMB_INK_CALM : AUTOWALK_CRUMB_INK_FULL;
+          ctx.fill();
+          ctx.beginPath();
+          ctx.arc(cx, cy, dotR, 0, Math.PI * 2);
+          ctx.fillStyle = calmCrumb ? AUTOWALK_CRUMB_DOT_CALM : AUTOWALK_CRUMB_DOT_FULL;
+          ctx.fill();
+        }
+
+        // Destination corner bracket + subtle center pip on final target tile
+        const destX = stepX[lastIdx]!;
+        const destY = stepY[lastIdx]!;
+        const fx = originX + destX * tileSize;
+        const fy = originY + destY * tileSize;
+        if (
+          Number.isFinite(fx) &&
+          Number.isFinite(fy) &&
+          fx + tileSize >= 0 &&
+          fx <= width &&
+          fy + tileSize >= 0 &&
+          fy <= height
+        ) {
+          const inset = tileSize * 0.15;
+          const arm = tileSize * 0.17;
+          const x0 = fx + inset;
+          const y0 = fy + inset;
+          const x1 = fx + tileSize - inset;
+          const y1 = fy + tileSize - inset;
+          ctx.beginPath();
+          ctx.moveTo(x0, y0 + arm);
+          ctx.lineTo(x0, y0);
+          ctx.lineTo(x0 + arm, y0);
+          ctx.moveTo(x1 - arm, y0);
+          ctx.lineTo(x1, y0);
+          ctx.lineTo(x1, y0 + arm);
+          ctx.moveTo(x0, y1 - arm);
+          ctx.lineTo(x0, y1);
+          ctx.lineTo(x0 + arm, y1);
+          ctx.moveTo(x1 - arm, y1);
+          ctx.lineTo(x1, y1);
+          ctx.lineTo(x1, y1 - arm);
+          ctx.strokeStyle = calmCrumb ? AUTOWALK_DEST_INK_CALM : AUTOWALK_DEST_INK_FULL;
+          ctx.lineWidth = 2.6;
+          ctx.stroke();
+          ctx.strokeStyle = calmCrumb ? AUTOWALK_DEST_BRACKET_CALM : AUTOWALK_DEST_BRACKET_FULL;
+          ctx.lineWidth = 1.45;
+          ctx.stroke();
+
+          const dcx = fx + tileSize * 0.5;
+          const dcy = fy + tileSize * 0.5;
+          ctx.beginPath();
+          ctx.arc(dcx, dcy, tileSize * 0.055, 0, Math.PI * 2);
+          ctx.fillStyle = calmCrumb ? AUTOWALK_CRUMB_DOT_CALM : AUTOWALK_CRUMB_DOT_FULL;
+          ctx.fill();
+        }
+      } finally {
+        ctx.setLineDash(DASH_EMPTY);
+        ctx.restore();
+      }
     }
 
     // Pass A2: Subtle zero-GC lantern corner bracket / ring tap feedback for explore click-to-move
@@ -16001,6 +16819,7 @@ export class ExploreScene extends Phaser.Scene {
     this.lastDungeonSource = null;
     this.lastFloorThemeSource = undefined;
     this.lastSecretRoomsSource = undefined;
+    this.clearExploreAutoWalkPath(false);
   }
 
   private measureMono12CeilWidth(ctx: CanvasRenderingContext2D, text: string): number {
@@ -17495,6 +18314,7 @@ export class ExploreScene extends Phaser.Scene {
     this.altarBurst = null;
     this.secretRevealBurst = null;
     this.clearExploreClickTileFeedback();
+    this.clearExploreAutoWalkPath(false);
     SCRATCH_EXPLORE_CLICK_PARAMS.dungeon = null;
     this.hasManualTargetSelection = false;
     this.clearBattleStageHover(false);
