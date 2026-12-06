@@ -2650,9 +2650,7 @@ export function classifyExploreHoverTileKind(
     typeof corrodeTide === 'object' &&
     Array.isArray(corrodeTide.floodedMask) &&
     corrodeTide.floodedMask[idx] === true &&
-    (willCorrodeTideSurgeOnNextStep(corrodeTide, params.floorThemeTurn) ||
-      (effectiveSteps > 1 &&
-        willCorrodeTideSurgeAfterSteps(corrodeTide, effectiveSteps, params.floorThemeTurn)))
+    willCorrodeTideSurgeAfterSteps(corrodeTide, effectiveSteps, params.floorThemeTurn)
   ) {
     return 'hazard';
   }
@@ -5565,7 +5563,8 @@ export class ExploreScene extends Phaser.Scene {
           enc.pos != null &&
           enc.pos.x === nextX &&
           enc.pos.y === nextY &&
-          (!hasVisibleMask || dungeon.visible[idx] === true)
+          hasVisibleMask &&
+          dungeon.visible[idx] === true
         ) {
           if (!isFinalStep || this.exploreAutoWalkDestHadVisibleEncounter !== true) {
             return true;
@@ -5663,6 +5662,7 @@ export class ExploreScene extends Phaser.Scene {
       this.exploreAutoWalkStepY,
       MAX_EXPLORE_AUTOWALK_STEPS,
       activeCorrodeTide,
+      true,
     );
     if (pathLen < 2) {
       return null;
@@ -5674,7 +5674,7 @@ export class ExploreScene extends Phaser.Scene {
     const destIdx = tileY * floor.width + tileX;
     const hasVisibleMask = Array.isArray(floor.visible);
     let destHadVisibleEncounter = false;
-    if (Array.isArray(floor.encounters) && (!hasVisibleMask || floor.visible[destIdx] === true)) {
+    if (Array.isArray(floor.encounters) && hasVisibleMask && floor.visible[destIdx] === true) {
       for (let i = 0; i < floor.encounters.length; i += 1) {
         const enc = floor.encounters[i];
         if (

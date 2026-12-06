@@ -2143,4 +2143,119 @@ describe('R73 Audit R1 Regression Fixes ([P1-1], [P2-1], [P2-2], [P2-3])', () =>
       scene.dispose();
     }
   });
+
+  it('[Audit R73-1] does not false-positive tint multi-step calm-arrival flooded tiles as hazard during warning turn', () => {
+    const classify = getClassifyHoverHelper();
+    const floor = buildControlledRunState({
+      width: 11,
+      height: 5,
+      playerPos: { x: 1, y: 2 },
+    }).dungeon;
+    const floodedMask = new Array<boolean>(floor.width * floor.height).fill(false);
+    floodedMask[2 * floor.width + 2] = true; // dist 1 -> arrival turn 3 (surge)
+    floodedMask[2 * floor.width + 3] = true; // dist 2 -> arrival turn 4 (calm)
+    floodedMask[2 * floor.width + 4] = true; // dist 3 -> arrival turn 5 (calm)
+    floodedMask[2 * floor.width + 6] = true; // dist 5 -> arrival turn 7 (surge)
+
+    // Period 4, turn 2 (warning): only steps arriving on surge (turn % 4 === 3) should be 'hazard'
+    const tideWarning: ExploreAutoWalkCorrodeTideLike = { period: 4, turn: 2, floodedMask };
+    expect(
+      classify({ dungeon: floor, tileX: 2, tileY: 2, corrodeTide: tideWarning }),
+    ).toBe('hazard');
+    expect(
+      classify({ dungeon: floor, tileX: 3, tileY: 2, pathLen: 2, corrodeTide: tideWarning }),
+    ).toBe('safe');
+    expect(
+      classify({ dungeon: floor, tileX: 4, tileY: 2, pathLen: 3, corrodeTide: tideWarning }),
+    ).toBe('safe');
+    expect(
+      classify({ dungeon: floor, tileX: 6, tileY: 2, pathLen: 5, corrodeTide: tideWarning }),
+    ).toBe('hazard');
+    // Phase-only fallback without period: dist 1 stays hazard, multi-step without known period stays safe
+    expect(
+      classify({
+        dungeon: floor,
+        tileX: 2,
+        tileY: 2,
+        corrodeTide: { phase: 'warning', floodedMask },
+      }),
+    ).toBe('hazard');
+    expect(
+      classify({
+        dungeon: floor,
+        tileX: 3,
+        tileY: 2,
+        pathLen: 2,
+        corrodeTide: { phase: 'warning', floodedMask },
+      }),
+    ).toBe('safe');
+  });
+
+  it('[Audit R73-2] keeps hover ghost path and live click auto-walk path in parity when floor.visible is missing or non-array', () => {
+    const openState = buildControlledRunState({
+      width: 9,
+      height: 7,
+      playerPos: { x: 1, y: 3 },
+      encounters: [makeEncounter('enc_mid_click', 3, 3)],
+    });
+    const missingVisibleVariants: readonly unknown[] = [undefined, null, { bad: true }];
+
+    const { scene } = mountHeadlessScene();
+    const walkAccess = scene as unknown as {
+      exploreAutoWalkLen: number;
+      exploreAutoWalkStepX: Int16Array;
+      exploreAutoWalkStepY: Int16Array;
+      clearExploreAutoWalkPath(markDirty?: boolean): void;
+      isExploreAutoWalkNextStepBlockedByHazard(
+        dungeon: DungeonFloor,
+        nextX: number,
+        nextY: number,
+        isFinalStep: boolean,
+      ): boolean;
+    };
+    try {
+      for (const rawVisible of missingVisibleVariants) {
+        walkAccess.clearExploreAutoWalkPath(false);
+        const noVisFloor = {
+          ...openState.dungeon,
+          visible: rawVisible as unknown as boolean[],
+        };
+        scene.runState = {
+          ...openState,
+          dungeon: noVisFloor,
+        };
+        scene.refreshViewModel();
+        const destPt = computeTileCenterInViewport(scene.stageDungeonView, 5, 3);
+
+        // Hover preview goes straight (len 4 through (3,3))
+        scene.handleStagePointerMove({
+          x: destPt.x,
+          y: destPt.y,
+          event: { target: mockCanvasObj },
+        });
+        expect(scene.exploreHoverPathLen).toBe(4);
+
+        // Left-clicking the same tile must match the hover path (len 4, NOT 6 detour!)
+        scene.handleStagePointerDown({
+          x: destPt.x,
+          y: destPt.y,
+          button: 0,
+          event: { target: mockCanvasObj },
+        });
+        expect(walkAccess.exploreAutoWalkLen).toBe(4);
+        const walkSteps: string[] = [];
+        for (let i = 0; i < walkAccess.exploreAutoWalkLen; i += 1) {
+          walkSteps.push(`${walkAccess.exploreAutoWalkStepX[i]},${walkAccess.exploreAutoWalkStepY[i]}`);
+        }
+        expect(walkSteps).toContain('3,3');
+
+        // Mid-walk hazard guard also fails closed on missing visible mask
+        expect(
+          walkAccess.isExploreAutoWalkNextStepBlockedByHazard(noVisFloor, 3, 3, false),
+        ).toBe(false);
+      }
+    } finally {
+      scene.dispose();
+    }
+  });
 });
