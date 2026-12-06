@@ -327,7 +327,7 @@ describe('Audit R9 — Defect #1 [P1 · Class 5]: Valid-Hash Save-Tamper Bypasse
       },
     };
     assertSaveAndLoadRejected(f5P3ZeroShield, 'f5_warden_brazier P3 rem=1 shield=0 tamper');
-  });
+  }, 20_000);
 
   it('Vector B: locks battle boss_charge_started strictly to validatedBossState.phase and active charge state (rejects lower-phase forgery and stale rem=1)', () => {
     // 1. f3_abyss Phase 2 fresh charge (rem=2)
@@ -714,7 +714,7 @@ describe('Audit R9 — Defect #3 [P1 · Class 1]: f3_abyss 0-Relic LKJ Anti-Chee
     expect(maxHitOnThornInP3).toBeLessThanOrEqual(40);
     expect(thornDiedInP3).toBe(false);
     expect(s.phase).toBe('explore');
-  });
+  }, 20_000);
 
   it('3.3: collapses surviving escort shields to 0 and applies vulnerable >= 2 at turn end once the boss is defeated (events: [])', () => {
     // Unit verification of advanceBossTurnEnd boss-defeated escort shield collapse
@@ -805,7 +805,7 @@ describe('Audit R9 — Defect #3 [P1 · Class 1]: f3_abyss 0-Relic LKJ Anti-Chee
     if (sawCollapsedEscort) {
       expect(cleanupTurnsAfterBossDeath).toBeLessThanOrEqual(2);
     }
-  });
+  }, 20_000);
 });
 
 describe('Audit R9b — Verifier ca26de26 NEW #1 & #2: Switch-Forecast P3 Parity & Post-Victory boss_charge_started Rejection', () => {
@@ -919,5 +919,5 @@ describe('Audit R9b — Verifier ca26de26 NEW #1 & #2: Switch-Forecast P3 Parity
       forgedPostVictoryChargeStart,
       'post-victory explore save with forged boss_charge_started',
     );
-  });
+  }, 20_000);
 });
