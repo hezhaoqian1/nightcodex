@@ -5760,9 +5760,9 @@ describe('audit f7c00a77 [P1] Defect #1: advanceEncounters active static POI avo
       readonly resolveAtTick10: boolean;
     }> = [
       { seed: 80995, floorIndex: 3, useFloorProfile: false, resolveAtTick10: true },
-      // Replaced seed 351810 whose Boss Hall corridor gash was sealed by Audit 58015cfb #1;
-      // seed 41 exercises the identical 5F profile chasing-boss-enters-elite-room path.
-      { seed: 41, floorIndex: 5, useFloorProfile: true, resolveAtTick10: false },
+      // Replaced seed 41 whose Step 6 sole-doorway guard shifted under Audit 0358735e #3;
+      // seed 51 exercises the identical 5F profile chasing-boss-enters-elite-room path.
+      { seed: 51, floorIndex: 5, useFloorProfile: true, resolveAtTick10: false },
       { seed: 461261, floorIndex: 3, useFloorProfile: false, resolveAtTick10: true },
     ];
 
