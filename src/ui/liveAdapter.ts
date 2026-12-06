@@ -63,6 +63,7 @@ import type {
   AltarKindView,
   AltarOfferMemberCostPreview,
   AltarOfferView,
+  AudioMixerView,
   BattleEventView,
   BattleView,
   BindingTelemetryView,
@@ -112,6 +113,7 @@ import {
 export interface LiveAdapterOptions {
   readonly content?: ContentPack;
   readonly getAudioMuted?: () => boolean;
+  readonly getAudioMixer?: () => AudioMixerView | undefined;
   readonly getSelectedTargetIndex?: () => number | undefined;
   readonly getMetaProgress?: () => SettlementUnlockGoalMeta | null;
 }
@@ -13129,6 +13131,40 @@ function computePartyUnchangedOnPact(prevState: RunState | null, nextState: RunS
   return true;
 }
 
+function normalizeAudioMixer(mixer: AudioMixerView | undefined): AudioMixerView | undefined {
+  if (!isRecord(mixer)) {
+    return undefined;
+  }
+  const clampUnit = (raw: unknown, fallback: number): number => {
+    if (typeof raw !== 'number' || !Number.isFinite(raw)) {
+      return fallback;
+    }
+    return Math.max(0, Math.min(1, raw));
+  };
+  return {
+    masterVolume: clampUnit(mixer.masterVolume, 0.55),
+    sfxVolume: clampUnit(mixer.sfxVolume, 1),
+    ambienceVolume: clampUnit(mixer.ambienceVolume, 1),
+  };
+}
+
+function isSameAudioMixer(
+  a: AudioMixerView | undefined,
+  b: AudioMixerView | undefined,
+): boolean {
+  if (a === b) {
+    return true;
+  }
+  if (a === undefined || b === undefined) {
+    return false;
+  }
+  return (
+    Object.is(a.masterVolume, b.masterVolume) &&
+    Object.is(a.sfxVolume, b.sfxVolume) &&
+    Object.is(a.ambienceVolume, b.ambienceVolume)
+  );
+}
+
 function projectWithIndex(
   state: RunState,
   index: ContentIndex,
@@ -13140,6 +13176,7 @@ function projectWithIndex(
   meta?: SettlementUnlockGoalMeta | null,
   lastBattleEnemies?: readonly CreatureInstance[],
   partyUnchangedOnPact = false,
+  audioMixer?: AudioMixerView,
 ): UiViewModel {
   const rawBattleEnemies =
     state.phase === 'battle' && isRecord(state.battle) ? state.battle.enemies : undefined;
@@ -13217,6 +13254,7 @@ function projectWithIndex(
     battle: projectBattle(state, party, index, selectedTargetIndex),
     settlement: projectSettlement(state, codex, index, meta, lastBattleEnemies),
     audioMuted,
+    ...(audioMixer !== undefined ? { audioMixer } : {}),
     latestEventLine: formatLatestWhisper(state, index, partyUnchangedOnPact),
     ...(shrineOffer !== null ? { shrineOffer } : {}),
     ...(sanctuaryPrompt !== null ? { sanctuaryPrompt } : {}),
@@ -13231,6 +13269,7 @@ export function projectRunStateToViewModel(
   options?: {
     readonly content?: ContentPack;
     readonly audioMuted?: boolean;
+    readonly audioMixer?: AudioMixerView;
     readonly selectedTargetIndex?: number;
     readonly meta?: SettlementUnlockGoalMeta | null;
     readonly lastBattleEnemies?: readonly CreatureInstance[];
@@ -13246,6 +13285,8 @@ export function projectRunStateToViewModel(
     undefined,
     options?.meta,
     options?.lastBattleEnemies,
+    false,
+    normalizeAudioMixer(options?.audioMixer),
   );
 }
 
@@ -13283,6 +13324,7 @@ export function createLiveViewModelSource(
   let lastVmContentRef: ContentPack | undefined = undefined;
   let lastVmTargetIndex: number | undefined = undefined;
   let lastVmAudioMuted = false;
+  let lastVmAudioMixer: AudioMixerView | undefined = undefined;
   let lastVmMetaRef: SettlementUnlockGoalMeta | null = null;
   let lastVmBattleEnemiesRef: readonly CreatureInstance[] | undefined = undefined;
   let lastPactPartyUnchanged = false;
@@ -13307,6 +13349,7 @@ export function createLiveViewModelSource(
       const state = getState();
       const currentContent = options?.content;
       const audioMuted = Boolean(options?.getAudioMuted?.());
+      const audioMixer = normalizeAudioMixer(options?.getAudioMixer?.());
       const rawSelectedTargetIndex = options?.getSelectedTargetIndex?.();
       const isTerminalPhase = state.phase === 'gameover' || state.phase === 'victory';
       const currentMeta = isTerminalPhase ? (options?.getMetaProgress?.() ?? null) : null;
@@ -13337,15 +13380,33 @@ export function createLiveViewModelSource(
         (!isTerminalPhase ||
           (currentMeta === lastVmMetaRef && terminalBattleEnemies === lastVmBattleEnemiesRef))
       ) {
-        if (audioMuted === lastVmAudioMuted) {
+        const sameAudioMixer = isSameAudioMixer(audioMixer, lastVmAudioMixer);
+        if (audioMuted === lastVmAudioMuted && sameAudioMixer) {
           return cachedViewModel;
         }
-        const nextVm: UiViewModel = {
-          ...cachedViewModel,
-          audioMuted,
-        };
+        const resolvedAudioMixer = sameAudioMixer ? lastVmAudioMixer : audioMixer;
+        let nextVm: UiViewModel;
+        if (resolvedAudioMixer !== undefined) {
+          nextVm = {
+            ...cachedViewModel,
+            audioMuted,
+            audioMixer: resolvedAudioMixer,
+          };
+        } else if (cachedViewModel.audioMixer !== undefined) {
+          const { audioMixer: _omitted, ...rest } = cachedViewModel;
+          nextVm = {
+            ...rest,
+            audioMuted,
+          };
+        } else {
+          nextVm = {
+            ...cachedViewModel,
+            audioMuted,
+          };
+        }
         cachedViewModel = nextVm;
         lastVmAudioMuted = audioMuted;
+        lastVmAudioMixer = resolvedAudioMixer;
         return nextVm;
       }
 
@@ -13471,11 +13532,13 @@ export function createLiveViewModelSource(
         currentMeta,
         terminalBattleEnemies,
         lastPactPartyUnchanged,
+        audioMixer,
       );
       lastVmStateRef = state;
       lastVmContentRef = currentContent;
       lastVmTargetIndex = effectiveTargetIndex;
       lastVmAudioMuted = audioMuted;
+      lastVmAudioMixer = audioMixer;
       lastVmMetaRef = currentMeta;
       lastVmBattleEnemiesRef = terminalBattleEnemies;
       cachedViewModel = nextVm;

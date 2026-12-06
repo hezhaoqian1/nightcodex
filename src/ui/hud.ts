@@ -72,6 +72,10 @@ const MINIMAP_DESKTOP_H = 126;
 const MINIMAP_COMPACT_W = 152;
 const MINIMAP_COMPACT_H = 112;
 const PARTY_SLOT_COUNT = 3;
+const DEFAULT_MIXER_MASTER_VOLUME = 0.55;
+const DEFAULT_MIXER_SFX_VOLUME = 1;
+const DEFAULT_MIXER_AMBIENCE_VOLUME = 1;
+let nextAudioMixerInstanceId = 1;
 
 const MINIMAP_GRID_FRAME_STROKE = withAlpha(PALETTE.borderStrong, 0.85);
 const MINIMAP_CORNER_OUTER_STROKE = PALETTE.borderStrong;
@@ -331,6 +335,19 @@ function clampPct(value: number): number {
     return 0;
   }
   return Math.max(0, Math.min(100, value));
+}
+
+function volumeToPct(value: number | undefined, fallback: number): number {
+  const raw = typeof value === 'number' && Number.isFinite(value) ? value : fallback;
+  return clampPct(Math.round(raw * 100));
+}
+
+function parseSliderPct(rawValue: string, fallbackPct: number): number {
+  const parsed = Number.parseFloat(rawValue);
+  if (!Number.isFinite(parsed)) {
+    return fallbackPct;
+  }
+  return clampPct(Math.round(parsed));
 }
 
 function formatScaleRatio(ratio: number): number {
@@ -1977,6 +1994,12 @@ export function mountHud(
   let lastRenderedDownsideLedger = false;
   let lastRenderedRelicPopoverContentKey = '';
   let lastTopBarKey = '';
+  let lastAudioMixerKey = '';
+  let lastAudioMuted = false;
+  let mixerOpen = false;
+  let mixerMasterPct = volumeToPct(undefined, DEFAULT_MIXER_MASTER_VOLUME);
+  let mixerSfxPct = volumeToPct(undefined, DEFAULT_MIXER_SFX_VOLUME);
+  let mixerAmbiencePct = volumeToPct(undefined, DEFAULT_MIXER_AMBIENCE_VOLUME);
   let lastMinimapHidden: boolean | null = null;
   let lastRelicToastVictory = false;
   let lastMinimapCoordText = '';
@@ -2055,15 +2078,182 @@ export function mountHud(
   muteBtn.setAttribute('aria-pressed', 'false');
   muteBtn.textContent = '♪ 音效 [M]';
 
+  const mixerInstanceId = nextAudioMixerInstanceId++;
+  const mixerPopoverId = `nc-audio-mixer-popover-${mixerInstanceId}`;
+
+  const mixerToggleBtn = createEl('button', 'nc-btn nc-audio-mixer-toggle', '调音');
+  mixerToggleBtn.type = 'button';
+  mixerToggleBtn.setAttribute('aria-expanded', 'false');
+  mixerToggleBtn.setAttribute('aria-haspopup', 'dialog');
+  mixerToggleBtn.setAttribute('aria-controls', mixerPopoverId);
+  mixerToggleBtn.setAttribute('aria-label', '打开混音设置');
+  mixerToggleBtn.title = '打开混音设置（主音量 / 音效 / 环境音）';
+
   topRight.appendChild(previewBadge);
   topRight.appendChild(saveBtn);
   topRight.appendChild(codexBtn);
   topRight.appendChild(motionBtn);
   topRight.appendChild(muteBtn);
+  topRight.appendChild(mixerToggleBtn);
 
   topBar.appendChild(topLeft);
   topBar.appendChild(topRight);
   root.appendChild(topBar);
+
+  // Compact Top-Right Audio Mixer Popover (hidden by default; anchored below topbar right edge)
+  const mixerPopover = createEl('div', 'nc-audio-mixer-popover nc-panel-frame');
+  mixerPopover.id = mixerPopoverId;
+  mixerPopover.setAttribute('id', mixerPopoverId);
+  mixerPopover.setAttribute('role', 'dialog');
+  mixerPopover.setAttribute('aria-label', '混音设置');
+  mixerPopover.hidden = true;
+
+  const mixerHead = createEl('div', 'nc-audio-mixer-head');
+  const mixerTitle = createEl('span', 'nc-audio-mixer-title', '夜庭混音');
+  const mixerHeadActions = createEl('div', 'nc-audio-mixer-head-actions');
+
+  const mixerMuteBtn = createEl('button', 'nc-btn nc-audio-mixer-mute', '静音 [M]');
+  mixerMuteBtn.type = 'button';
+  mixerMuteBtn.setAttribute('aria-pressed', 'false');
+  mixerMuteBtn.setAttribute('aria-label', '切换静音状态');
+
+  const mixerCloseBtn = createEl('button', 'nc-btn nc-audio-mixer-close', '×');
+  mixerCloseBtn.type = 'button';
+  mixerCloseBtn.setAttribute('aria-label', '关闭混音设置');
+  mixerCloseBtn.title = '关闭混音设置 [Esc]';
+
+  mixerHeadActions.appendChild(mixerMuteBtn);
+  mixerHeadActions.appendChild(mixerCloseBtn);
+  mixerHead.appendChild(mixerTitle);
+  mixerHead.appendChild(mixerHeadActions);
+
+  interface MixerSliderRefs {
+    readonly row: HTMLDivElement;
+    readonly input: HTMLInputElement;
+    readonly valueEl: HTMLSpanElement;
+  }
+
+  const buildMixerSliderRow = (
+    channel: 'master' | 'sfx' | 'ambience',
+    labelText: string,
+    initialPct: number,
+  ): MixerSliderRefs => {
+    const inputId = `nc-audio-mixer-${channel}-${mixerInstanceId}`;
+    const row = createEl('div', 'nc-audio-mixer-row');
+    const label = createEl('label', 'nc-audio-mixer-label', labelText);
+    label.htmlFor = inputId;
+    label.setAttribute('for', inputId);
+
+    const input = createEl('input', 'nc-audio-mixer-slider');
+    input.id = inputId;
+    input.setAttribute('id', inputId);
+    input.type = 'range';
+    input.setAttribute('type', 'range');
+    input.min = '0';
+    input.max = '100';
+    input.step = '1';
+    input.value = String(initialPct);
+    input.setAttribute('min', '0');
+    input.setAttribute('max', '100');
+    input.setAttribute('step', '1');
+    input.setAttribute('aria-label', labelText);
+    input.setAttribute('aria-valuemin', '0');
+    input.setAttribute('aria-valuemax', '100');
+    input.setAttribute('aria-valuenow', String(initialPct));
+    input.setAttribute('aria-valuetext', `${initialPct}%`);
+    input.dataset.mixerChannel = channel;
+
+    const valueEl = createEl('span', 'nc-audio-mixer-val nc-num', `${initialPct}%`);
+    valueEl.dataset.mixerValue = channel;
+
+    row.appendChild(label);
+    row.appendChild(input);
+    row.appendChild(valueEl);
+    return { row, input, valueEl };
+  };
+
+  const mixerRows = createEl('div', 'nc-audio-mixer-rows');
+  const masterSliderRow = buildMixerSliderRow('master', '主音量', mixerMasterPct);
+  const sfxSliderRow = buildMixerSliderRow('sfx', '音效', mixerSfxPct);
+  const ambienceSliderRow = buildMixerSliderRow('ambience', '环境音', mixerAmbiencePct);
+  mixerRows.appendChild(masterSliderRow.row);
+  mixerRows.appendChild(sfxSliderRow.row);
+  mixerRows.appendChild(ambienceSliderRow.row);
+
+  mixerPopover.appendChild(mixerHead);
+  mixerPopover.appendChild(mixerRows);
+  root.appendChild(mixerPopover);
+
+  function applyMixerSliderDom(refs: MixerSliderRefs, pct: number): void {
+    const pctStr = String(pct);
+    const pctLabel = `${pct}%`;
+    refs.input.value = pctStr;
+    refs.input.setAttribute('aria-valuenow', pctStr);
+    refs.input.setAttribute('aria-valuetext', pctLabel);
+    refs.valueEl.textContent = pctLabel;
+  }
+
+  function syncAudioMixerDom(
+    muted: boolean,
+    masterPct: number,
+    sfxPct: number,
+    ambiencePct: number,
+  ): void {
+    lastAudioMuted = muted;
+    mixerMasterPct = masterPct;
+    mixerSfxPct = sfxPct;
+    mixerAmbiencePct = ambiencePct;
+
+    if (mixerPopover.hidden !== !mixerOpen) {
+      mixerPopover.hidden = !mixerOpen;
+    }
+    mixerPopover.classList.toggle('nc-audio-mixer-popover--muted', muted);
+    root.classList.toggle('nc-hud--mixer-open', mixerOpen);
+
+    const nextToggleClass = mixerOpen
+      ? 'nc-btn nc-audio-mixer-toggle nc-btn--active'
+      : 'nc-btn nc-audio-mixer-toggle';
+    if (mixerToggleBtn.className !== nextToggleClass) {
+      mixerToggleBtn.className = nextToggleClass;
+    }
+    mixerToggleBtn.setAttribute('aria-expanded', mixerOpen ? 'true' : 'false');
+    mixerToggleBtn.setAttribute('aria-label', mixerOpen ? '关闭混音设置' : '打开混音设置');
+
+    const nextMuteText = muted ? '✕ 已静音 [M]' : '静音 [M]';
+    const nextMuteClass = muted
+      ? 'nc-btn nc-audio-mixer-mute nc-btn--active'
+      : 'nc-btn nc-audio-mixer-mute';
+    if (mixerMuteBtn.textContent !== nextMuteText) {
+      mixerMuteBtn.textContent = nextMuteText;
+    }
+    if (mixerMuteBtn.className !== nextMuteClass) {
+      mixerMuteBtn.className = nextMuteClass;
+    }
+    mixerMuteBtn.setAttribute('aria-pressed', String(muted));
+
+    applyMixerSliderDom(masterSliderRow, masterPct);
+    applyMixerSliderDom(sfxSliderRow, sfxPct);
+    applyMixerSliderDom(ambienceSliderRow, ambiencePct);
+  }
+
+  function setMixerOpen(
+    nextOpen: boolean,
+    opts?: { readonly playSound?: boolean; readonly restoreFocus?: boolean },
+  ): void {
+    if (mixerOpen === nextOpen) {
+      return;
+    }
+    mixerOpen = nextOpen;
+    lastAudioMixerKey =
+      `${lastAudioMuted ? 1 : 0}|${mixerMasterPct}|${mixerSfxPct}|${mixerAmbiencePct}|${mixerOpen ? 1 : 0}`;
+    syncAudioMixerDom(lastAudioMuted, mixerMasterPct, mixerSfxPct, mixerAmbiencePct);
+    if (opts?.playSound === true) {
+      handlers?.onUiSound?.('focus');
+    }
+    if (!nextOpen && opts?.restoreFocus === true && typeof mixerToggleBtn.focus === 'function') {
+      mixerToggleBtn.focus();
+    }
+  }
 
   // Subtle single-line live event whisper anchored top-left beneath topbar (hidden when empty)
   const whisperBar = createEl('div', 'nc-whisper-bar');
@@ -3580,6 +3770,7 @@ export function mountHud(
       pinnedRelicId = relicId;
     }
     syncRelicPopover();
+    handlers?.onUiSound?.('focus');
     handlers?.onSelectRelic?.(relicId);
   };
 
@@ -3614,6 +3805,7 @@ export function mountHud(
       pinnedSynergyTag = tag;
     }
     syncRelicPopover();
+    handlers?.onUiSound?.('focus');
   };
 
   const onSynergyPointerOver = (event: MouseEvent): void => {
@@ -3653,6 +3845,7 @@ export function mountHud(
       pinnedDownsideLedger = true;
     }
     syncRelicPopover();
+    handlers?.onUiSound?.('focus');
   };
 
   const onDownsidePointerOver = (): void => {
@@ -4584,6 +4777,52 @@ export function mountHud(
     handlers?.onToggleMute?.();
   };
 
+  const onMixerToggleClick = (): void => {
+    mixerToggleBtn.blur();
+    setMixerOpen(!mixerOpen, { playSound: true });
+  };
+
+  const onMixerMuteClick = (): void => {
+    mixerMuteBtn.blur();
+    handlers?.onToggleMute?.();
+  };
+
+  const onMixerCloseClick = (): void => {
+    mixerCloseBtn.blur();
+    setMixerOpen(false, { playSound: true, restoreFocus: true });
+  };
+
+  const onMasterSliderInput = (): void => {
+    const pct = parseSliderPct(masterSliderRow.input.value, mixerMasterPct);
+    mixerMasterPct = pct;
+    applyMixerSliderDom(masterSliderRow, pct);
+    lastAudioMixerKey =
+      `${lastAudioMuted ? 1 : 0}|${mixerMasterPct}|${mixerSfxPct}|${mixerAmbiencePct}|${mixerOpen ? 1 : 0}`;
+    handlers?.onSetMasterVolume?.(pct / 100);
+  };
+
+  const onSfxSliderInput = (): void => {
+    const pct = parseSliderPct(sfxSliderRow.input.value, mixerSfxPct);
+    mixerSfxPct = pct;
+    applyMixerSliderDom(sfxSliderRow, pct);
+    lastAudioMixerKey =
+      `${lastAudioMuted ? 1 : 0}|${mixerMasterPct}|${mixerSfxPct}|${mixerAmbiencePct}|${mixerOpen ? 1 : 0}`;
+    handlers?.onSetSfxVolume?.(pct / 100);
+  };
+
+  const onAmbienceSliderInput = (): void => {
+    const pct = parseSliderPct(ambienceSliderRow.input.value, mixerAmbiencePct);
+    mixerAmbiencePct = pct;
+    applyMixerSliderDom(ambienceSliderRow, pct);
+    lastAudioMixerKey =
+      `${lastAudioMuted ? 1 : 0}|${mixerMasterPct}|${mixerSfxPct}|${mixerAmbiencePct}|${mixerOpen ? 1 : 0}`;
+    handlers?.onSetAmbienceVolume?.(pct / 100);
+  };
+
+  const onMixerSliderChange = (): void => {
+    handlers?.onUiSound?.('focus');
+  };
+
   const readBtnSkillIndex = (btn: HTMLButtonElement, fallback: number): number => {
     const raw = btn.dataset.skillIndex;
     if (raw !== undefined) {
@@ -4775,7 +5014,12 @@ export function mountHud(
 
   const onSkillInspectClick = (): void => {
     skillInspectBtn.blur();
+    const hasSkills =
+      countInspectableActiveSkills() > 0 && !bindingBar.hidden && !battleActions.hidden;
     cycleSkillInspect();
+    if (hasSkills) {
+      handlers?.onUiSound?.('focus');
+    }
   };
 
   const onPactClick = (): void => {
@@ -4801,6 +5045,14 @@ export function mountHud(
   };
 
   const onDocumentPointerDown = (event: MouseEvent): void => {
+    if (mixerOpen) {
+      const clickedInsideMixer =
+        event.target instanceof Node &&
+        (mixerPopover.contains(event.target) || mixerToggleBtn.contains(event.target));
+      if (!clickedInsideMixer) {
+        setMixerOpen(false, { playSound: true });
+      }
+    }
     if (!pinnedRelicId && !pinnedSynergyTag && !pinnedDownsideLedger) {
       return;
     }
@@ -4821,6 +5073,17 @@ export function mountHud(
       return;
     }
     if (event.ctrlKey || event.metaKey || event.altKey) {
+      return;
+    }
+    const targetInMixer =
+      event.target instanceof Node && mixerPopover.contains(event.target);
+    if (
+      event.key === 'Escape' &&
+      mixerOpen &&
+      (!isEditableEventTarget(event.target) || targetInMixer)
+    ) {
+      event.preventDefault();
+      setMixerOpen(false, { playSound: true, restoreFocus: true });
       return;
     }
     if (isEditableEventTarget(event.target)) {
@@ -4992,6 +5255,15 @@ export function mountHud(
   saveBtn.addEventListener('click', onSaveClick);
   motionBtn.addEventListener('click', onMotionClick);
   muteBtn.addEventListener('click', onMuteClick);
+  mixerToggleBtn.addEventListener('click', onMixerToggleClick);
+  mixerMuteBtn.addEventListener('click', onMixerMuteClick);
+  mixerCloseBtn.addEventListener('click', onMixerCloseClick);
+  masterSliderRow.input.addEventListener('input', onMasterSliderInput);
+  masterSliderRow.input.addEventListener('change', onMixerSliderChange);
+  sfxSliderRow.input.addEventListener('input', onSfxSliderInput);
+  sfxSliderRow.input.addEventListener('change', onMixerSliderChange);
+  ambienceSliderRow.input.addEventListener('input', onAmbienceSliderInput);
+  ambienceSliderRow.input.addEventListener('change', onMixerSliderChange);
   skillBtn0.addEventListener('click', onSkill0Click);
   skillBtn1.addEventListener('click', onSkill1Click);
   skillBtn2.addEventListener('click', onSkill2Click);
@@ -5303,6 +5575,20 @@ export function mountHud(
       muteBtn.className = vm.audioMuted ? 'nc-btn nc-btn--active' : 'nc-btn';
     }
 
+    // Audio Mixer Popover (memoized separately so steady frames incur 0 DOM writes)
+    const nextMasterPct = volumeToPct(vm.audioMixer?.masterVolume, DEFAULT_MIXER_MASTER_VOLUME);
+    const nextSfxPct = volumeToPct(vm.audioMixer?.sfxVolume, DEFAULT_MIXER_SFX_VOLUME);
+    const nextAmbiencePct = volumeToPct(
+      vm.audioMixer?.ambienceVolume,
+      DEFAULT_MIXER_AMBIENCE_VOLUME,
+    );
+    const nextAudioMixerKey =
+      `${vm.audioMuted ? 1 : 0}|${nextMasterPct}|${nextSfxPct}|${nextAmbiencePct}|${mixerOpen ? 1 : 0}`;
+    if (nextAudioMixerKey !== lastAudioMixerKey) {
+      lastAudioMixerKey = nextAudioMixerKey;
+      syncAudioMixerDom(vm.audioMuted, nextMasterPct, nextSfxPct, nextAmbiencePct);
+    }
+
     const hasExploreBlockingModal =
       vm.shrineOffer != null ||
       vm.sanctuaryPrompt != null ||
@@ -5534,6 +5820,15 @@ export function mountHud(
     saveBtn.removeEventListener('click', onSaveClick);
     motionBtn.removeEventListener('click', onMotionClick);
     muteBtn.removeEventListener('click', onMuteClick);
+    mixerToggleBtn.removeEventListener('click', onMixerToggleClick);
+    mixerMuteBtn.removeEventListener('click', onMixerMuteClick);
+    mixerCloseBtn.removeEventListener('click', onMixerCloseClick);
+    masterSliderRow.input.removeEventListener('input', onMasterSliderInput);
+    masterSliderRow.input.removeEventListener('change', onMixerSliderChange);
+    sfxSliderRow.input.removeEventListener('input', onSfxSliderInput);
+    sfxSliderRow.input.removeEventListener('change', onMixerSliderChange);
+    ambienceSliderRow.input.removeEventListener('input', onAmbienceSliderInput);
+    ambienceSliderRow.input.removeEventListener('change', onMixerSliderChange);
     skillBtn0.removeEventListener('click', onSkill0Click);
     skillBtn1.removeEventListener('click', onSkill1Click);
     skillBtn2.removeEventListener('click', onSkill2Click);
@@ -5602,6 +5897,11 @@ export function mountHud(
     lastSynergyStripDense = false;
     lastSynergyStripOverflow = false;
     lastTopBarKey = '';
+    lastAudioMixerKey = '';
+    lastAudioMuted = false;
+    mixerOpen = false;
+    mixerPopover.hidden = true;
+    root.classList.remove('nc-hud--mixer-open');
     lastMinimapHidden = null;
     lastMinimapCoordText = '';
     lastBindingHeaderKey = '';
