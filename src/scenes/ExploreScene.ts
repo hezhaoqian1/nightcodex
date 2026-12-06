@@ -6059,14 +6059,25 @@ export class ExploreScene extends Phaser.Scene {
   private resolveSelectedTargetIndex(battle: BattleView | null): number {
     if (battle === null || battle.foes.length === 0) {
       this.selectedTargetIndex = 0;
+      this.hasManualTargetSelection = false;
       return 0;
     }
+    let livingFoeCount = 0;
+    for (let i = 0; i < battle.foes.length; i += 1) {
+      const f = battle.foes[i];
+      if (f != null && f.hp > 0) {
+        livingFoeCount += 1;
+      }
+    }
+    if (livingFoeCount < 2) {
+      this.hasManualTargetSelection = false;
+    }
     const current = battle.foes[this.selectedTargetIndex];
-    if (current !== undefined && current.hp > 0) {
+    if (current != null && current.hp > 0) {
       return this.selectedTargetIndex;
     }
-    const livingFrontIdx = battle.foes.findIndex((f) => f.hp > 0 && f.row === 'front');
-    const firstLivingIdx = battle.foes.findIndex((f) => f.hp > 0);
+    const livingFrontIdx = battle.foes.findIndex((f) => f != null && f.hp > 0 && f.row === 'front');
+    const firstLivingIdx = battle.foes.findIndex((f) => f != null && f.hp > 0);
     const nextIdx = livingFrontIdx >= 0 ? livingFrontIdx : firstLivingIdx >= 0 ? firstLivingIdx : 0;
     this.selectedTargetIndex = nextIdx;
     this.hasManualTargetSelection = false;
@@ -6086,6 +6097,8 @@ export class ExploreScene extends Phaser.Scene {
       }
     }
     if (livingIndices.length < 2) {
+      this.hasManualTargetSelection = false;
+      this.selectedTargetIndex = livingIndices[0] ?? 0;
       return;
     }
     const curPos = livingIndices.indexOf(this.selectedTargetIndex);
@@ -14064,14 +14077,13 @@ export class ExploreScene extends Phaser.Scene {
         livingFoeCount += 1;
       }
     }
-    const selectedTargetIdx =
-      !isWarmup &&
-      !this.isPreview &&
-      this.currentVm.phase === 'battle' &&
-      !hidePrimaryFoePlate &&
-      livingFoeCount >= 2
-        ? this.resolveSelectedTargetIndex(battle)
-        : -1;
+    let selectedTargetIdx = -1;
+    if (!isWarmup && !this.isPreview && this.currentVm.phase === 'battle' && !hidePrimaryFoePlate) {
+      const resolvedTargetIdx = this.resolveSelectedTargetIndex(battle);
+      if (livingFoeCount >= 2) {
+        selectedTargetIdx = resolvedTargetIdx;
+      }
+    }
     const backSnipeKeys = resolveBackRowSnipeKeys(battle.activeSkills);
     const hasBackSnipe = backSnipeKeys.length > 0;
     let backSnipeTargetIdx: number | null = null;
