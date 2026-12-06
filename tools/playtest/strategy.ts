@@ -1183,7 +1183,7 @@ export function decideBattleAction(rawState: RunState, mirror: BattleUiMirror): 
     if (preview.phase !== 'battle') {
       return true;
     }
-    const postBoss = preview.battle?.enemies.find((e) => e.uid === bossUid);
+    const postBoss = preview.battle?.enemies.find((e) => e != null && e.uid === bossUid);
     return postBoss === undefined || postBoss.hp <= 0;
   };
 
@@ -1308,7 +1308,7 @@ export function decideBattleAction(rawState: RunState, mirror: BattleUiMirror): 
         for (const slot of activeSlots) {
           const bossPreview = previewSkillCast(state, slot, activeBossCharge.bossIndex, true);
           if (bossPreview === null || bossPreview.phase === 'gameover') continue;
-          const postBoss = bossPreview.battle?.enemies.find((e) => e.uid === bossUid);
+          const postBoss = bossPreview.battle?.enemies.find((e) => e != null && e.uid === bossUid);
           if (
             activeBossCharge.charge.interruptKinds.includes('min_weakness') &&
             postBoss !== undefined &&
@@ -1328,11 +1328,11 @@ export function decideBattleAction(rawState: RunState, mirror: BattleUiMirror): 
         }
         if (!hasDirectBossProgress) {
           const soleAdd = battle.enemies[soleAddIdx];
-          if (soleAdd !== undefined) {
+          if (soleAdd != null) {
             for (const slot of activeSlots) {
               const addPreview = previewSkillCast(state, slot, soleAddIdx, true);
               if (addPreview === null || addPreview.phase === 'gameover') continue;
-              const postAdd = addPreview.battle?.enemies.find((e) => e.uid === soleAdd.uid);
+              const postAdd = addPreview.battle?.enemies.find((e) => e != null && e.uid === soleAdd.uid);
               const dealt =
                 postAdd === undefined || postAdd.hp < soleAdd.hp || postAdd.shield < soleAdd.shield;
               if (dealt) {
@@ -1372,7 +1372,7 @@ export function decideBattleAction(rawState: RunState, mirror: BattleUiMirror): 
             anyAutoInterruptWithoutManual = true;
             continue;
           }
-          const autoBoss = autoPreview?.battle?.enemies.find((e) => e.uid === bossUid);
+          const autoBoss = autoPreview?.battle?.enemies.find((e) => e != null && e.uid === bossUid);
           const autoKillsBoss =
             autoPreview !== null &&
             autoPreview.phase !== 'gameover' &&
@@ -1383,7 +1383,7 @@ export function decideBattleAction(rawState: RunState, mirror: BattleUiMirror): 
             }
             continue;
           }
-          const manualBoss = manualPreview.battle?.enemies.find((e) => e.uid === bossUid);
+          const manualBoss = manualPreview.battle?.enemies.find((e) => e != null && e.uid === bossUid);
           const manualKillsBoss =
             manualPreview.phase !== 'battle' || manualBoss === undefined || manualBoss.hp <= 0;
           if (autoKillsBoss && !manualKillsBoss) {
@@ -1559,7 +1559,7 @@ export function decideBattleAction(rawState: RunState, mirror: BattleUiMirror): 
         activeBossCharge.boss.shield > 0
       ) {
         const previewBoss = preview.battle?.enemies.find(
-          (e) => e.uid === activeBossCharge.boss.uid,
+          (e) => e != null && e.uid === activeBossCharge.boss.uid,
         );
         const shieldDmg =
           preview.phase === 'battle' && previewBoss !== undefined && previewBoss.hp > 0
@@ -2017,8 +2017,9 @@ export function decideBattleAction(rawState: RunState, mirror: BattleUiMirror): 
   ) {
     const deepStalemate = battle.turn >= 16;
     const memberMaxDirectPower = (member: CreatureInstance): number => {
+      const skillIds = Array.isArray(member.skillIds) ? member.skillIds : [];
       let maxPow = 0;
-      for (const sid of member.skillIds) {
+      for (const sid of skillIds) {
         const def = SKILL_BY_ID.get(sid);
         if (
           def === undefined ||
@@ -2044,7 +2045,7 @@ export function decideBattleAction(rawState: RunState, mirror: BattleUiMirror): 
       return maxPow;
     };
     const memberHasStripShield = (member: CreatureInstance): boolean =>
-      member.skillIds.some((sid) => {
+      (Array.isArray(member.skillIds) ? member.skillIds : []).some((sid) => {
         const def = SKILL_BY_ID.get(sid);
         if (
           def === undefined ||
@@ -2237,7 +2238,7 @@ export function decideBattleAction(rawState: RunState, mirror: BattleUiMirror): 
         const setup = getSkillPactSetupInfo(def, active, effTarget);
 
         // Score weakness/calm pact setup whenever unbound foe has chanceBp < 6500 AND skill won't kill it.
-        const previewEffTarget = preview.battle?.enemies.find((e) => e.uid === effTarget.uid);
+        const previewEffTarget = preview.battle?.enemies.find((e) => e != null && e.uid === effTarget.uid);
         const killsEffTarget =
           preview.phase !== 'battle' || previewEffTarget === undefined || previewEffTarget.hp <= 0;
         const effEnemyHostility = Math.max(0, effTarget.hostility ?? 0);
@@ -2381,7 +2382,7 @@ export function decideBattleAction(rawState: RunState, mirror: BattleUiMirror): 
         activeBossCharge.boss.shield > 0
       ) {
         const previewBoss = preview.battle?.enemies.find(
-          (e) => e.uid === activeBossCharge.boss.uid,
+          (e) => e != null && e.uid === activeBossCharge.boss.uid,
         );
         const killsBoss =
           preview.phase !== 'battle' || previewBoss === undefined || previewBoss.hp <= 0;
@@ -2402,7 +2403,7 @@ export function decideBattleAction(rawState: RunState, mirror: BattleUiMirror): 
         !slotInterruptsBossCharge
       ) {
         const previewBoss = preview.battle?.enemies.find(
-          (e) => e.uid === activeBossCharge.boss.uid,
+          (e) => e != null && e.uid === activeBossCharge.boss.uid,
         );
         if (preview.phase === 'battle' && previewBoss !== undefined && previewBoss.hp > 0) {
           const needed = bossMinWeaknessTarget - activeBossCharge.boss.weakness;
@@ -2643,12 +2644,13 @@ export function chooseBestShrineOptionIndex(
         el: Element,
         requireDamage: boolean,
       ): 'primary' | 'secondary' | 'none' => {
-        if (member.skillIds.length === 0) {
+        const skillIds = Array.isArray(member.skillIds) ? member.skillIds : [];
+        if (skillIds.length === 0) {
           return member.element === el ? 'primary' : 'none';
         }
         let hasAnyMatchingSkill = false;
         let hasZeroCostMatchingSkill = false;
-        for (const sid of member.skillIds) {
+        for (const sid of skillIds) {
           const sk = SKILL_BY_ID.get(sid);
           if (
             sk !== undefined &&
@@ -2681,7 +2683,7 @@ export function chooseBestShrineOptionIndex(
         return member.element === el || hasZeroCostMatchingSkill ? 'primary' : 'secondary';
       };
       const memberAppliesStatus = (member: CreatureInstance, statusId: string): boolean =>
-        member.skillIds.some((sid) => {
+        (Array.isArray(member.skillIds) ? member.skillIds : []).some((sid) => {
           const sk = SKILL_BY_ID.get(sid);
           if (sk === undefined) return false;
           if (
@@ -3939,43 +3941,49 @@ export function verifyDomMatchesShadow(
     }
   }
 
-  // Party slots: species name (against CONTENT_PACK.species), HP & active index
+  // Party slots: species name (against CONTENT_PACK.species), HP & active index.
+  // Align with `src/ui/liveAdapter.ts:projectRunStateToViewModel`: skip null/non-object entries,
+  // compact valid members onto contiguous DOM slots `0..compactMembers.length-1`, and compare each
+  // member's original `rawIndex` against `shadow.party.activeIndex` to verify `isActive`.
   const shadowMembers = Array.isArray(shadow.party?.members) ? shadow.party.members : [];
-  for (let i = 0; i < shadowMembers.length; i += 1) {
-    const member = shadowMembers[i];
-    const domSlot = dom.partySlots[i];
-    if (member == null) {
-      if (domSlot !== undefined && !domSlot.empty) {
-        errors.push(`${prefix}party slot ${i} unexpectedly occupied in DOM ("${domSlot.name}") for empty shadow slot`);
-      }
-      continue;
+  const activePartyIndex =
+    typeof shadow.party?.activeIndex === 'number' ? shadow.party.activeIndex : -1;
+  const compactMembers: Array<{ readonly member: CreatureInstance; readonly rawIndex: number }> = [];
+  for (let rawIndex = 0; rawIndex < shadowMembers.length; rawIndex += 1) {
+    const member = shadowMembers[rawIndex];
+    if (typeof member === 'object' && member !== null && !Array.isArray(member)) {
+      compactMembers.push({ member, rawIndex });
     }
+  }
+  for (let compactIdx = 0; compactIdx < compactMembers.length; compactIdx += 1) {
+    const { member, rawIndex } = compactMembers[compactIdx]!;
+    const domSlot = dom.partySlots[compactIdx];
     if (domSlot === undefined || domSlot.empty) {
-      errors.push(`${prefix}party slot ${i} missing/empty in DOM (shadow species=${member.speciesId})`);
+      errors.push(`${prefix}party slot ${compactIdx} missing/empty in DOM (shadow species=${member.speciesId})`);
       continue;
     }
     const expectedName = SPECIES_NAME_BY_ID.get(member.speciesId);
     if (expectedName !== undefined && domSlot.name !== expectedName) {
       errors.push(
-        `${prefix}party slot ${i} name mismatch: DOM="${domSlot.name}" vs shadow="${expectedName}" (${member.speciesId})`,
+        `${prefix}party slot ${compactIdx} name mismatch: DOM="${domSlot.name}" vs shadow="${expectedName}" (${member.speciesId})`,
       );
     }
     if (domSlot.hp !== member.hp || domSlot.maxHp !== member.maxHp) {
       errors.push(
-        `${prefix}party slot ${i} HP mismatch: DOM=${String(domSlot.hp)}/${String(domSlot.maxHp)} ("${domSlot.hpText}") vs shadow=${member.hp}/${member.maxHp}`,
+        `${prefix}party slot ${compactIdx} HP mismatch: DOM=${String(domSlot.hp)}/${String(domSlot.maxHp)} ("${domSlot.hpText}") vs shadow=${member.hp}/${member.maxHp}`,
       );
     }
-    const expectedActive = i === shadow.party.activeIndex;
+    const expectedActive = rawIndex === activePartyIndex;
     if (domSlot.active !== expectedActive) {
       errors.push(
-        `${prefix}party slot ${i} active flag mismatch: DOM=${String(domSlot.active)} vs shadow=${String(expectedActive)}`,
+        `${prefix}party slot ${compactIdx} active flag mismatch: DOM=${String(domSlot.active)} vs shadow=${String(expectedActive)}`,
       );
     }
   }
-  for (let i = shadowMembers.length; i < dom.partySlots.length; i += 1) {
-    const extraSlot = dom.partySlots[i];
+  for (let compactIdx = compactMembers.length; compactIdx < dom.partySlots.length; compactIdx += 1) {
+    const extraSlot = dom.partySlots[compactIdx];
     if (extraSlot !== undefined && !extraSlot.empty) {
-      errors.push(`${prefix}party slot ${i} expected empty in DOM, got "${extraSlot.name}"`);
+      errors.push(`${prefix}party slot ${compactIdx} expected empty in DOM, got "${extraSlot.name}"`);
     }
   }
 

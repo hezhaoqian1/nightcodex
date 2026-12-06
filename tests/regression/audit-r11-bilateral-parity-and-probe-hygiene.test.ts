@@ -53,6 +53,7 @@ import {
   type Rarity,
   type RunState,
 } from '../../src/sim/index';
+import { mountHud } from '../../src/ui/hud';
 import { projectRunStateToViewModel } from '../../src/ui/liveAdapter';
 import type { BattleView } from '../../src/ui/viewModel';
 import { SHOTS_ON_NON_COMPARABLE_TAG, type CdpPage } from '../../tools/playtest/cdp';
@@ -70,7 +71,10 @@ import {
   type ProbeTelemetrySegment,
   type UiLayoutOverflowSample,
 } from '../../tools/playtest/probe';
-import { validateRunPerfBudget } from '../../tools/playtest/playthrough';
+import {
+  resolveBattleAutoScreenshotName,
+  validateRunPerfBudget,
+} from '../../tools/playtest/playthrough';
 import { formatReloadSegmentsLine, parseCliArgs } from '../../tools/playtest/run';
 import {
   BattleUiMirror,
@@ -261,10 +265,409 @@ function installControlledProbeEnv(): ControlledProbeEnv {
   };
 }
 
+function createNoopCanvas2dContext(): CanvasRenderingContext2D {
+  const base: Record<string, unknown> = {
+    measureText: () => ({ width: 8 }),
+    createLinearGradient: () => ({ addColorStop() {} }),
+    createRadialGradient: () => ({ addColorStop() {} }),
+    globalAlpha: 1,
+    fillStyle: '#000',
+    strokeStyle: '#000',
+    lineWidth: 1,
+    font: '12px sans-serif',
+    textAlign: 'left',
+    textBaseline: 'top',
+    lineCap: 'butt',
+    lineJoin: 'miter',
+    shadowColor: 'transparent',
+    shadowBlur: 0,
+  };
+  return new Proxy(base, {
+    get(target, prop) {
+      if (prop in target) return target[prop as string];
+      return () => {};
+    },
+    set(target, prop, value) {
+      target[prop as string] = value;
+      return true;
+    },
+  }) as unknown as CanvasRenderingContext2D;
+}
+
+function camelToKebab(prop: string): string {
+  return prop.replace(/[A-Z]/g, (m) => `-${m.toLowerCase()}`);
+}
+
+function kebabToCamel(attr: string): string {
+  return attr.replace(/-([a-z])/g, (_, ch: string) => ch.toUpperCase());
+}
+
+class MiniElement {
+  public readonly tagName: string;
+  public parentNode: MiniElement | null = null;
+  public readonly children: MiniElement[] = [];
+  public id = '';
+  public hidden = false;
+  public disabled = false;
+  public tabIndex = 0;
+  public type = '';
+  public title = '';
+  public width = 0;
+  public height = 0;
+  public clientWidth = 0;
+  public scrollWidth = 0;
+  public clientHeight = 0;
+  public scrollHeight = 0;
+  public readonly style: Record<string, string> = {};
+  private _textContent = '';
+  private readonly _classes = new Set<string>();
+  private readonly _attrs = new Map<string, string>();
+  private readonly _datasetRaw: Record<string, string> = {};
+  public readonly dataset: Record<string, string>;
+  public readonly classList: {
+    add(...tokens: string[]): void;
+    remove(...tokens: string[]): void;
+    toggle(token: string, force?: boolean): boolean;
+    contains(token: string): boolean;
+  };
+
+  constructor(tag: string) {
+    this.tagName = tag.toUpperCase();
+    const self = this;
+    this.classList = {
+      add(...tokens: string[]) {
+        for (const t of tokens) {
+          for (const part of t.split(/\s+/)) {
+            if (part.length > 0) self._classes.add(part);
+          }
+        }
+      },
+      remove(...tokens: string[]) {
+        for (const t of tokens) self._classes.delete(t);
+      },
+      toggle(token: string, force?: boolean) {
+        const next = force ?? !self._classes.has(token);
+        if (next) self._classes.add(token);
+        else self._classes.delete(token);
+        return next;
+      },
+      contains(token: string) {
+        return self._classes.has(token);
+      },
+    };
+    this.dataset = new Proxy(this._datasetRaw, {
+      get(target, prop) {
+        if (typeof prop !== 'string') return undefined;
+        return target[prop];
+      },
+      set(target, prop, value) {
+        if (typeof prop === 'string') {
+          const str = String(value);
+          target[prop] = str;
+          self._attrs.set(`data-${camelToKebab(prop)}`, str);
+        }
+        return true;
+      },
+      deleteProperty(target, prop) {
+        if (typeof prop === 'string') {
+          delete target[prop];
+          self._attrs.delete(`data-${camelToKebab(prop)}`);
+        }
+        return true;
+      },
+    });
+  }
+
+  public get className(): string {
+    return Array.from(this._classes).join(' ');
+  }
+
+  public set className(value: string) {
+    this._classes.clear();
+    for (const part of String(value ?? '').split(/\s+/)) {
+      if (part.length > 0) this._classes.add(part);
+    }
+  }
+
+  public get textContent(): string {
+    if (this.children.length === 0) return this._textContent;
+    return this.children.map((c) => c.textContent).join('');
+  }
+
+  public set textContent(value: string | null) {
+    this.children.length = 0;
+    this._textContent = value ?? '';
+  }
+
+  public appendChild<T extends MiniElement>(child: T): T {
+    if (child.parentNode) {
+      const idx = child.parentNode.children.indexOf(child);
+      if (idx >= 0) child.parentNode.children.splice(idx, 1);
+    }
+    child.parentNode = this;
+    this.children.push(child);
+    return child;
+  }
+
+  public replaceChildren(...nodes: MiniElement[]): void {
+    for (const c of this.children) c.parentNode = null;
+    this.children.length = 0;
+    this._textContent = '';
+    for (const n of nodes) this.appendChild(n);
+  }
+
+  public remove(): void {
+    if (this.parentNode) {
+      const idx = this.parentNode.children.indexOf(this);
+      if (idx >= 0) this.parentNode.children.splice(idx, 1);
+      this.parentNode = null;
+    }
+  }
+
+  public setAttribute(name: string, value: string): void {
+    this._attrs.set(name, String(value));
+    if (name === 'id') this.id = String(value);
+    if (name === 'hidden') this.hidden = true;
+    if (name.startsWith('data-')) {
+      this._datasetRaw[kebabToCamel(name.slice(5))] = String(value);
+    }
+  }
+
+  public getAttribute(name: string): string | null {
+    if (name === 'hidden') return this.hidden ? '' : null;
+    return this._attrs.get(name) ?? null;
+  }
+
+  public removeAttribute(name: string): void {
+    this._attrs.delete(name);
+    if (name === 'hidden') this.hidden = false;
+    if (name.startsWith('data-')) {
+      delete this._datasetRaw[kebabToCamel(name.slice(5))];
+    }
+  }
+
+  public addEventListener(): void {}
+  public removeEventListener(): void {}
+  public focus(): void {}
+  public blur(): void {}
+  public getBoundingClientRect() {
+    return { left: 0, top: 0, width: 100, height: 32, right: 100, bottom: 32 };
+  }
+  public getContext(type: string): CanvasRenderingContext2D | null {
+    return type === '2d' ? createNoopCanvas2dContext() : null;
+  }
+
+  public contains(other: unknown): boolean {
+    if (other === this) return true;
+    for (const c of this.children) {
+      if (c.contains(other)) return true;
+    }
+    return false;
+  }
+
+  public matchesSimple(part: string): boolean {
+    let rest = part.trim();
+    if (rest.length === 0) return false;
+    const notRe = /:not\(([^)]+)\)/g;
+    let notMatch: RegExpExecArray | null;
+    while ((notMatch = notRe.exec(rest)) !== null) {
+      if (this.matches(notMatch[1]!)) return false;
+    }
+    rest = rest.replace(notRe, '');
+    if (rest.includes(':')) {
+      throw new Error(`Unsupported pseudo-selector in MiniElement harness: "${part}"`);
+    }
+    const attrRe = /\[([^\]=]+)(?:=["']?([^\]"']+)["']?)?\]/g;
+    let m: RegExpExecArray | null;
+    while ((m = attrRe.exec(rest)) !== null) {
+      const attrName = m[1]!;
+      const expected = m[2];
+      const actual = this.getAttribute(attrName);
+      if (actual === null) return false;
+      if (expected !== undefined && actual !== expected) return false;
+    }
+    rest = rest.replace(attrRe, '');
+    const classes: string[] = [];
+    rest = rest.replace(/\.([a-zA-Z0-9_-]+)/g, (_, cls: string) => {
+      classes.push(cls);
+      return '';
+    });
+    for (const cls of classes) {
+      if (!this._classes.has(cls)) return false;
+    }
+    if (rest.length > 0 && rest !== '*') {
+      if (this.tagName !== rest.toUpperCase()) return false;
+    }
+    return true;
+  }
+
+  private matchesSingleSelector(selector: string): boolean {
+    const tokens = selector
+      .trim()
+      .replace(/\s*>\s*/g, ' > ')
+      .split(/\s+/)
+      .filter((t) => t.length > 0);
+    if (tokens.length === 0) return false;
+    let idx = tokens.length - 1;
+    if (!this.matchesSimple(tokens[idx]!)) return false;
+    idx -= 1;
+    let cur: MiniElement | null = this.parentNode;
+    while (idx >= 0) {
+      if (tokens[idx] === '>') {
+        idx -= 1;
+        if (idx < 0 || cur === null || !cur.matchesSimple(tokens[idx]!)) {
+          return false;
+        }
+        cur = cur.parentNode;
+        idx -= 1;
+      } else {
+        const targetPart = tokens[idx]!;
+        let found = false;
+        while (cur !== null) {
+          if (cur.matchesSimple(targetPart)) {
+            found = true;
+            cur = cur.parentNode;
+            break;
+          }
+          cur = cur.parentNode;
+        }
+        if (!found) return false;
+        idx -= 1;
+      }
+    }
+    return true;
+  }
+
+  public matches(selector: string): boolean {
+    return selector
+      .split(',')
+      .map((s) => s.trim())
+      .filter((s) => s.length > 0)
+      .some((branch) => this.matchesSingleSelector(branch));
+  }
+
+  public closest(selector: string): MiniElement | null {
+    let cur: MiniElement | null = this;
+    while (cur !== null) {
+      if (cur.matches(selector)) return cur;
+      cur = cur.parentNode;
+    }
+    return null;
+  }
+
+  public querySelectorAll(selector: string): MiniElement[] {
+    const out: MiniElement[] = [];
+    const walk = (node: MiniElement): void => {
+      for (const c of node.children) {
+        if (c.matches(selector)) out.push(c);
+        walk(c);
+      }
+    };
+    walk(this);
+    return out;
+  }
+
+  public querySelector(selector: string): MiniElement | null {
+    return this.querySelectorAll(selector)[0] ?? null;
+  }
+}
+
+interface MountedUiEnv {
+  readonly root: MiniElement;
+  readonly readDom: () => DomSnapshot;
+  readonly restore: () => void;
+}
+
+function installMountedUiEnv(): MountedUiEnv {
+  const g = globalThis as Record<string, unknown>;
+  const prevDoc = g.document;
+  const prevWin = g.window;
+  const prevPerf = g.performance;
+  const prevRaf = g.requestAnimationFrame;
+  const prevHtmlEl = g.HTMLElement;
+  const prevHtmlBtn = g.HTMLButtonElement;
+  const prevCanvas = g.HTMLCanvasElement;
+
+  const docEl = new MiniElement('html');
+  const root = new MiniElement('div');
+  docEl.appendChild(root);
+
+  const doc = {
+    activeElement: null as MiniElement | null,
+    documentElement: docEl,
+    createElement: (tag: string) => new MiniElement(tag),
+    querySelector: (sel: string) => root.querySelector(sel),
+    querySelectorAll: (sel: string) => root.querySelectorAll(sel),
+    addEventListener: () => {},
+    removeEventListener: () => {},
+  };
+  const win: Record<string, unknown> = {
+    document: doc,
+    addEventListener: () => {},
+    removeEventListener: () => {},
+    matchMedia: () => ({ matches: false }),
+    requestAnimationFrame: () => 0,
+    getComputedStyle: (el: MiniElement) => ({
+      overflowX: el?.style?.overflowX || 'visible',
+      overflowY: el?.style?.overflowY || 'visible',
+    }),
+    HTMLElement: MiniElement,
+    HTMLButtonElement: MiniElement,
+    HTMLCanvasElement: MiniElement,
+    CanvasRenderingContext2D: undefined,
+  };
+
+  g.document = doc;
+  g.window = win;
+  g.HTMLElement = MiniElement;
+  g.HTMLButtonElement = MiniElement;
+  g.HTMLCanvasElement = MiniElement;
+  g.requestAnimationFrame = () => 0;
+  if (!g.performance) {
+    g.performance = { now: () => 1000 };
+  }
+
+  new Function(PASSIVE_PROBE_SCRIPT)();
+  const probe = win.__ncPlaytestProbe as {
+    readonly readDom: () => DomSnapshot;
+  };
+
+  return {
+    root,
+    readDom: () => probe.readDom(),
+    restore() {
+      if (prevDoc === undefined) delete g.document;
+      else g.document = prevDoc;
+      if (prevWin === undefined) delete g.window;
+      else g.window = prevWin;
+      if (prevPerf === undefined) delete g.performance;
+      else g.performance = prevPerf;
+      if (prevRaf === undefined) delete g.requestAnimationFrame;
+      else g.requestAnimationFrame = prevRaf;
+      if (prevHtmlEl === undefined) delete g.HTMLElement;
+      else g.HTMLElement = prevHtmlEl;
+      if (prevHtmlBtn === undefined) delete g.HTMLButtonElement;
+      else g.HTMLButtonElement = prevHtmlBtn;
+      if (prevCanvas === undefined) delete g.HTMLCanvasElement;
+      else g.HTMLCanvasElement = prevCanvas;
+    },
+  };
+}
+
 describe('Audit R11: Bilateral ExploreScene Parity, Zero-Reflow Polling, Embark Anchor & Tail LongTask Symmetry', () => {
   let probeEnv: ControlledProbeEnv | null = null;
+  let mountedEnv: MountedUiEnv | null = null;
+  let activeHud: { destroy(): void } | null = null;
 
   afterEach(() => {
+    if (activeHud !== null) {
+      activeHud.destroy();
+      activeHud = null;
+    }
+    if (mountedEnv !== null) {
+      mountedEnv.restore();
+      mountedEnv = null;
+    }
     if (probeEnv !== null) {
       probeEnv.restore();
       probeEnv = null;
@@ -699,7 +1102,7 @@ describe('Audit R11: Bilateral ExploreScene Parity, Zero-Reflow Polling, Embark 
   });
 
   it(
-    'Core [R66-3a/3b] + cycleBattleTarget Bilateral Parity + Default-11 maxSteps=1200 + 100% 5F Boss (f5_abyss_fume): sparse/non-array ExploreScene===BattleUiMirror, living-order Tab cycle & playthrough-aligned seed=7 termination',
+    'Core [R66-3a/3b] + cycleBattleTarget Bilateral Parity + Default-11 maxSteps=1200 + 100% 5F Boss (f5_warden_brazier): sparse/non-array ExploreScene===BattleUiMirror, living-order Tab cycle & playthrough-aligned seed=7 termination',
     () => {
       // (1) True bilateral [R66-3a/3b]: ExploreScene.resolveSelectedTargetIndex === BattleUiMirror on non-array & sparse/null enemies
       const scene = new ExploreScene() as unknown as ExploreSceneTargetAccess;
@@ -807,7 +1210,7 @@ describe('Audit R11: Bilateral ExploreScene Parity, Zero-Reflow Polling, Embark 
       expect(() => parseCliArgs(['--campaign', '--seed=42'])).toThrow(/--campaign/i);
       expect(() => parseCliArgs(['--campaign', '--seeds=1,2'])).toThrow(/--campaign/i);
 
-      // (4) Exact playthrough.ts-aligned explore loop on seed=7: reaches 5F `f5_abyss_fume` with 0 action_ignored within default maxSteps
+      // (4) Exact playthrough.ts-aligned explore loop on seed=7: deterministically reaches 5F `f5_warden_brazier` under the 120-relic pool with 0 action_ignored within default maxSteps
       let st = createShadowRun(7, 5);
       const runMirror = new BattleUiMirror();
       const recentExplorePos: string[] = [];
@@ -858,7 +1261,7 @@ describe('Audit R11: Bilateral ExploreScene Parity, Zero-Reflow Polling, Embark 
       expect(st.phase === 'victory' || st.phase === 'gameover').toBe(true);
       expect(st.floor).toBe(5);
       expect(acts).toBeLessThan(defaultOpts.maxSteps);
-      expect(['f5_warden_brazier', 'f5_abyss_fume']).toContain(saw5FBossArchetype);
+      expect(saw5FBossArchetype).toBe('f5_warden_brazier');
     },
     15_000,
   );
@@ -1683,5 +2086,297 @@ describe('Audit R11: Bilateral ExploreScene Parity, Zero-Reflow Polling, Embark 
     expect(setupPlan.keys).toEqual(['Digit2']);
     expect(setupMirror.selectedTargetIndex).toBe(0);
     expect(setupMirror.hasManualTargetSelection).toBe(false);
+  });
+
+  it('Red-Team [P1] playthrough.ts: F5 first boss battle captures boss-battle-f5 immediately on entry without skipping or mislabeling', () => {
+    // Reload / direct entry into F5 boss as the very first boss battle -> MUST return 'boss-battle-f5'!
+    expect(
+      resolveBattleAutoScreenshotName({
+        isBossBattle: true,
+        floor: 5,
+        flags: { capturedBattleShot: true, capturedBossShot: false, capturedFinalBossShot: false },
+      }),
+    ).toBe('boss-battle-f5');
+
+    // Second F5 boss battle after final boss shot already captured -> MUST NOT fall back to 'boss-battle'!
+    expect(
+      resolveBattleAutoScreenshotName({
+        isBossBattle: true,
+        floor: 5,
+        flags: { capturedBattleShot: true, capturedBossShot: false, capturedFinalBossShot: true },
+      }),
+    ).toBeNull();
+
+    // Standard 5-floor run sequence: F1 normal -> F3 boss -> F5 boss
+    expect(
+      resolveBattleAutoScreenshotName({
+        isBossBattle: false,
+        floor: 1,
+        flags: { capturedBattleShot: false, capturedBossShot: false, capturedFinalBossShot: false },
+      }),
+    ).toBe('battle-ready');
+    expect(
+      resolveBattleAutoScreenshotName({
+        isBossBattle: true,
+        floor: 3,
+        flags: { capturedBattleShot: true, capturedBossShot: false, capturedFinalBossShot: false },
+      }),
+    ).toBe('boss-battle');
+    expect(
+      resolveBattleAutoScreenshotName({
+        isBossBattle: true,
+        floor: 5,
+        flags: { capturedBattleShot: true, capturedBossShot: true, capturedFinalBossShot: false },
+      }),
+    ).toBe('boss-battle-f5');
+  });
+
+  it('Red-Team [P1] strategy.ts verifyDomMatchesShadow: sparse [m0, null, m2] projected via liveAdapter + mountHud + readDom compacts cleanly with exact activeIndex parity', () => {
+    mountedEnv = installMountedUiEnv();
+    const hud = mountHud(mountedEnv.root as unknown as HTMLElement);
+    activeHud = hud;
+
+    const base = createShadowRun(42, 5);
+    const m0 = mkUnit('sp_m0', 'echo_eave', 'front', { hp: 62, maxHp: 78 });
+    const m2 = mkUnit('sp_m2', 'corrode_moss', 'back', { hp: 71, maxHp: 84 });
+
+    const renderAndRead = (state: RunState): DomSnapshot => {
+      const vm = projectRunStateToViewModel(state, { content: CONTENT_PACK });
+      hud.update(vm);
+      return mountedEnv!.readDom();
+    };
+
+    // Case 1: activeIndex === 0 on sparse [m0, null, m2]
+    const sparseActive0: RunState = {
+      ...base,
+      party: {
+        activeIndex: 0,
+        maxSize: 3,
+        members: [m0, null, m2] as unknown as CreatureInstance[],
+      },
+    };
+    const dom0 = renderAndRead(sparseActive0);
+    expect(dom0.partySlots.length).toBe(3);
+    expect(dom0.partySlots[0]?.empty).toBe(false);
+    expect(dom0.partySlots[0]?.active).toBe(true);
+    expect(dom0.partySlots[1]?.empty).toBe(false);
+    expect(dom0.partySlots[1]?.active).toBe(false);
+    expect(dom0.partySlots[2]?.empty).toBe(true);
+    expect(verifyDomMatchesShadow(dom0, sparseActive0)).toEqual([]);
+
+    // Case 2: activeIndex === 2 on sparse [m0, null, m2] -> DOM compacted slot 1 MUST be active!
+    const sparseActive2: RunState = {
+      ...sparseActive0,
+      party: {
+        ...sparseActive0.party,
+        activeIndex: 2,
+      },
+    };
+    const dom2 = renderAndRead(sparseActive2);
+    expect(dom2.partySlots[0]?.active).toBe(false);
+    expect(dom2.partySlots[1]?.active).toBe(true);
+    expect(dom2.partySlots[2]?.empty).toBe(true);
+    expect(verifyDomMatchesShadow(dom2, sparseActive2)).toEqual([]);
+
+    // Negative controls: extra occupied slot beyond compacted count OR wrong active flag MUST fail!
+    const corruptedExtraDom: DomSnapshot = {
+      ...dom0,
+      partySlots: [
+        dom0.partySlots[0]!,
+        dom0.partySlots[1]!,
+        { ...dom0.partySlots[2]!, empty: false, name: '幽灵单位' },
+      ],
+    };
+    expect(
+      verifyDomMatchesShadow(corruptedExtraDom, sparseActive0).some((e) =>
+        e.includes('party slot 2 expected empty'),
+      ),
+    ).toBe(true);
+    const corruptedActiveDom: DomSnapshot = {
+      ...dom2,
+      partySlots: [
+        dom2.partySlots[0]!,
+        { ...dom2.partySlots[1]!, active: false },
+        dom2.partySlots[2]!,
+      ],
+    };
+    expect(
+      verifyDomMatchesShadow(corruptedActiveDom, sparseActive2).some((e) =>
+        e.includes('party slot 1 active flag mismatch'),
+      ),
+    ).toBe(true);
+  });
+
+  it('Red-Team [P1] strategy.ts decideBattleAction & chooseBestShrineOptionIndex: turn=16 null skillIds never throws TypeError', () => {
+    const base = createShadowRun(42, 5);
+
+    // Case A: Turn >= 16 deep stalemate with non-array member.skillIds (hits L2021 & L2047)
+    const shieldFoe = mkUnit('sh0', 'seal_stele', 'front', { hp: 120, maxHp: 120, shield: 30 });
+    const nullSkillsActive = mkUnit('ns_a0', 'echo_eave', 'front', {
+      hp: 78,
+      maxHp: 78,
+      skillIds: null as unknown as string[],
+    });
+    const nullSkillsBench = mkUnit('ns_a1', 'corrode_moss', 'back', {
+      hp: 84,
+      maxHp: 84,
+      skillIds: null as unknown as string[],
+    });
+    const turn16State: RunState = {
+      ...base,
+      phase: 'battle',
+      party: {
+        activeIndex: 0,
+        maxSize: 3,
+        members: [nullSkillsActive, nullSkillsBench],
+      },
+      battle: {
+        encounterId: 'enc_redteam_turn16_null_skills',
+        isBoss: false,
+        turn: 16,
+        enemies: [shieldFoe],
+        enemyIntents: [],
+        pactTargetUid: shieldFoe.uid,
+        pactFactors: {
+          weakness: 0,
+          sameClanCount: 0,
+          hostility: 20,
+          chanceBp: 1500,
+          breakdown: { baseBp: 2000, weaknessBp: 0, sameClanBp: 0, hostilityPenaltyBp: 500 },
+          bondCondition: null,
+          conditionMet: true,
+        },
+        pactAttempts: 0,
+        maxPactAttempts: 3,
+        enemyShieldBroken: false,
+        enemyAdvantageHits: 0,
+        enemyEnrageStacks: 0,
+        awaitingAction: 'player',
+        skillCooldowns: {},
+      },
+    };
+    expect(() => decideBattleAction(turn16State, new BattleUiMirror())).not.toThrow();
+
+    // Also guard chooseBestShrineOptionIndex with member.skillIds = null
+    const elemRelic = CONTENT_PACK.relics.find((r) =>
+      r.effects.some((ef) => ef.elementFilter !== undefined || ef.triggerStatusId !== undefined),
+    )!;
+    expect(() =>
+      chooseBestShrineOptionIndex([elemRelic.id], [nullSkillsActive, nullSkillsBench]),
+    ).not.toThrow();
+  });
+
+  it('Red-Team [P1] strategy.ts decideBattleAction: sparse [null, chargingBoss, backAdd] never throws TypeError in boss-charge / preview .enemies.find branches', () => {
+    const base = createShadowRun(42, 5);
+
+    // Sparse `[null, chargingBoss, backAdd]` with malformed rngState so previewSkillCast
+    // returns sparse `preview.battle.enemies` intact, exercising L1186/L1311/L1335/L1375/L1386/L1561/L2240/L2383/L2404!
+    const fumeSpec = getBossArchetypeSpec('f3_fume')!;
+    const fumeChargeSpec = fumeSpec.phaseCharges[1]!;
+    const chargingBoss = mkUnit('sp_boss', 'corrode_fume', 'front', {
+      hp: 180,
+      maxHp: 200,
+      shield: 40,
+      weakness: 0,
+    });
+    const backAdd = mkUnit('sp_add', 'corrode_thorn', 'back', {
+      hp: 60,
+      maxHp: 60,
+      shield: 0,
+    });
+    const backSniperActive = mkUnit('sp_sniper', 'ember_candle', 'front', {
+      hp: 90,
+      maxHp: 90,
+      skillIds: ['ember_wisp', 'basic_strike'],
+    });
+    const mkSparseChargingBossState = (
+      enemiesArr: CreatureInstance[],
+      interruptKinds: BossChargeState['interruptKinds'],
+    ): RunState => ({
+      ...base,
+      rngState: null as unknown as RunState['rngState'],
+      floor: 3,
+      phase: 'battle',
+      party: { activeIndex: 0, maxSize: 3, members: [backSniperActive] },
+      battle: {
+        encounterId: 'enc_redteam_sparse_boss',
+        isBoss: true,
+        turn: 2,
+        enemies: enemiesArr,
+        enemyIntents: [],
+        pactTargetUid: chargingBoss.uid,
+        pactFactors: {
+          weakness: 0,
+          sameClanCount: 0,
+          hostility: 20,
+          chanceBp: 1500,
+          breakdown: { baseBp: 2000, weaknessBp: 0, sameClanBp: 0, hostilityPenaltyBp: 500 },
+          bondCondition: null,
+          conditionMet: false,
+        },
+        pactAttempts: 0,
+        maxPactAttempts: 3,
+        enemyShieldBroken: false,
+        enemyAdvantageHits: 0,
+        enemyEnrageStacks: 0,
+        awaitingAction: 'player',
+        skillCooldowns: {},
+        bossState: {
+          archetypeId: 'f3_fume',
+          bossUid: chargingBoss.uid,
+          phase: 1,
+          maxPhases: 2,
+          phaseThresholdsBp: [5000],
+          turnsSinceCharge: 0,
+          summonCount: 1,
+          charge: {
+            ultimateId: fumeChargeSpec.ultimateId,
+            element: fumeChargeSpec.element,
+            remainingTurns: 2,
+            totalTurns: fumeChargeSpec.chargeTurns,
+            interruptKinds,
+            targetRow: fumeChargeSpec.targetRow,
+            basePower: fumeChargeSpec.basePower,
+            pierceShield: fumeChargeSpec.pierceShield,
+            backlashDamageBp: fumeChargeSpec.backlashDamageBp,
+            backlashWeakness: fumeChargeSpec.backlashWeakness,
+            backlashVulnerable: fumeChargeSpec.backlashVulnerable,
+          },
+        },
+      },
+    });
+
+    // Subcase B1: clear_adds + shield_break + min_weakness with [null, chargingBoss, backAdd]
+    expect(() =>
+      decideBattleAction(
+        mkSparseChargingBossState(
+          [null, chargingBoss, backAdd] as unknown as CreatureInstance[],
+          ['clear_adds', 'shield_break', 'min_weakness'],
+        ),
+        new BattleUiMirror(),
+      ),
+    ).not.toThrow();
+
+    // Subcase B2: shield_break + min_weakness with [null, chargingBoss, backAdd] (hits rowTarget='back' lockTargetOnChargingBoss L1375/L1386 + L1561/L2240/L2383/L2404)
+    expect(() =>
+      decideBattleAction(
+        mkSparseChargingBossState(
+          [null, chargingBoss, backAdd] as unknown as CreatureInstance[],
+          ['shield_break', 'min_weakness'],
+        ),
+        new BattleUiMirror(),
+      ),
+    ).not.toThrow();
+
+    // Subcase B3: sole sparse [null, chargingBoss]
+    expect(() =>
+      decideBattleAction(
+        mkSparseChargingBossState(
+          [null, chargingBoss] as unknown as CreatureInstance[],
+          ['shield_break', 'min_weakness'],
+        ),
+        new BattleUiMirror(),
+      ),
+    ).not.toThrow();
   });
 });
