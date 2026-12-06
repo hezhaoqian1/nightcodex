@@ -245,6 +245,8 @@ function parseIntArg(raw: string, name: string, min: number, max: number): numbe
 export function parseCliArgs(argv: readonly string[]): CliOptions {
   let seed = 42;
   let seeds: number[] | null = null;
+  let hasSeedArg = false;
+  let hasSeedsArg = false;
   let floors = 5;
   let stopAfterFloor: number | null = null;
   let targetFloor: number | null = null;
@@ -319,8 +321,10 @@ export function parseCliArgs(argv: readonly string[]): CliOptions {
     } else if (arg === '--json') {
       json = true;
     } else if (arg.startsWith('--seed=')) {
+      hasSeedArg = true;
       seed = parseIntArg(arg.slice('--seed='.length), '--seed', 0, 0x7fffffff);
     } else if (arg.startsWith('--seeds=')) {
+      hasSeedsArg = true;
       const parts = arg
         .slice('--seeds='.length)
         .split(',')
@@ -364,6 +368,12 @@ export function parseCliArgs(argv: readonly string[]): CliOptions {
     } else {
       throw new Error(`Unknown CLI argument: ${arg}`);
     }
+  }
+
+  if (campaign && (hasSeedArg || hasSeedsArg)) {
+    throw new Error(
+      'Cannot combine --campaign with --seed or --seeds (--campaign uses canonical Base Camp seeds 20261128 -> 20261129)',
+    );
   }
 
   const browserModes = resolveBrowserRunModeFlags(
@@ -444,7 +454,10 @@ async function openFreshGamePage(
     await waitForAppReady(page);
     const motionVerification = await configureMotionPreset(page, preset);
     await sleep(60);
-    await markGameplayReadyAndAnchor(page);
+    const anchored = await markGameplayReadyAndAnchor(page);
+    if (!anchored) {
+      throw new Error(`markGameplayReadyAndAnchor timed out on boot for seed=${seed} preset=${preset}`);
+    }
     return { page, motionVerification, bootUrl: url };
   } catch (err) {
     await page.close();
