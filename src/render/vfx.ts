@@ -2551,6 +2551,30 @@ export class BattleVfxDirector {
       // pending unleash flash under setReducedStimulus(true)) so unrendered flashes
       // never commit into the <3Hz global flash clock later.
       this.pendingExternalFlashClocksMs.length = 0;
+      for (let i = 0; i < this.stageEffects.length; i++) {
+        const fx = this.stageEffects[i];
+        if (fx !== undefined) {
+          fx.suppressCoreFlare = true;
+        }
+      }
+      for (let i = 0; i < this.particles.length; i++) {
+        const p = this.particles[i];
+        if (p !== undefined && p.active) {
+          p.suppressCoreFlare = true;
+          if (p.color === WARM_IVORY_GLOW) {
+            p.color =
+              p.accentColor !== PALETTE.inkDeep && p.accentColor !== WARM_IVORY_GLOW
+                ? p.accentColor
+                : PALETTE.amberPrimary;
+          }
+          if (p.accentColor === WARM_IVORY_GLOW) {
+            p.accentColor = PALETTE.inkDeep;
+          }
+          if (p.alpha > 0.65) {
+            p.alpha = 0.65;
+          }
+        }
+      }
     }
   }
 
@@ -5462,6 +5486,7 @@ export class BattleVfxDirector {
         label: '',
         isHeavy: false,
         isBackRow: isBack,
+        suppressCoreFlare: this.isReducedStimulus(),
       });
     } else if (customLabel.startsWith('印')) {
       const isBack = isBackRowX(targetPos.x);
@@ -5487,6 +5512,7 @@ export class BattleVfxDirector {
         label: '',
         isHeavy: stacks >= 2,
         isBackRow: isBack,
+        suppressCoreFlare: this.isReducedStimulus(),
       });
     } else if (customLabel.startsWith('蚀')) {
       const rowScale = targetRowScale(targetPos);
@@ -5511,6 +5537,7 @@ export class BattleVfxDirector {
         label: '',
         isHeavy: false,
         isBackRow: isBackRowX(targetPos.x),
+        suppressCoreFlare: this.isReducedStimulus(),
       });
     } else if (customLabel.startsWith('鸣') || customLabel.startsWith('余响')) {
       const rowScale = targetRowScale(targetPos);
@@ -5535,6 +5562,7 @@ export class BattleVfxDirector {
         label: '',
         isHeavy: false,
         isBackRow: isBackRowX(targetPos.x),
+        suppressCoreFlare: this.isReducedStimulus(),
       });
     } else if (customLabel.startsWith('烬')) {
       const isBack = isBackRowX(targetPos.x);
@@ -5561,6 +5589,7 @@ export class BattleVfxDirector {
         label: '',
         isHeavy: false,
         isBackRow: isBack,
+        suppressCoreFlare: this.isReducedStimulus(),
       });
     }
 
@@ -5667,6 +5696,7 @@ export class BattleVfxDirector {
       label: '',
       isHeavy: true,
       isBackRow: isBackRowX(targetPos.x),
+      suppressCoreFlare: this.isReducedStimulus(),
     });
 
     // 9 emerald acid droplets dissolving and dripping off the corroded target
@@ -5737,8 +5767,13 @@ export class BattleVfxDirector {
   ): void {
     const safeDelay = Number.isFinite(delayMs) ? clamp(delayMs, 0, 800) : 0;
     const startAge = safeDelay > 0 ? -safeDelay : 0;
+    const echoNum =
+      event.value === null
+        ? extractLabelNumberSum(event.label)
+        : extractPositiveInt(event.value);
+    const isHeavyEcho = echoNum === null || echoNum >= 10;
     this.scheduleHitstop(VFX_TIMING_MS.hitstopLight, safeDelay);
-    this.addCameraShake(2.8, 130, rng, safeDelay);
+    this.addCameraShake(isHeavyEcho ? 2.8 : 1.8, isHeavyEcho ? 130 : 100, rng, safeDelay);
 
     if (event.targetId) {
       this.setUnitHitFlash(event.targetId, VFX_TIMING_MS.hitFlash, safeDelay);
@@ -5772,17 +5807,18 @@ export class BattleVfxDirector {
       color: PALETTE.clanEcho,
       secondaryColor: PALETTE.jadeBright,
       angle: Math.atan2(dir.y, dir.x),
-      scale: 1.15 * echoRowScale,
+      scale: (isHeavyEcho ? 1.15 : 0.96) * echoRowScale,
       seedPhase: rng() * Math.PI * 2,
       bindChancePct: 0,
       targetId: event.targetId,
       label: '',
-      isHeavy: true,
+      isHeavy: isHeavyEcho,
       isBackRow: isBackRowX(targetPos.x),
+      suppressCoreFlare: this.isReducedStimulus(),
     });
 
-    // 10 moonlit lunar-chime diamond resonance shards radiating symmetrically
-    const echoShardCount = this.resolveParticleBurstCount(10);
+    // Moonlit lunar-chime diamond resonance shards radiating symmetrically (10 heavy / 6 routine)
+    const echoShardCount = this.resolveParticleBurstCount(isHeavyEcho ? 10 : 6);
     for (let i = 0; i < echoShardCount; i++) {
       const slot = this.acquireParticleSlot();
       if (!slot) break;
@@ -5806,10 +5842,6 @@ export class BattleVfxDirector {
       slot.freezeDuringHitstop = true;
     }
 
-    const echoNum =
-      event.value === null
-        ? extractLabelNumberSum(event.label)
-        : extractPositiveInt(event.value);
     const valStr = formatCalloutNumber(event.value);
     const text = this.calloutClarity
       ? echoNum !== null
@@ -5889,6 +5921,7 @@ export class BattleVfxDirector {
       label: '',
       isHeavy: true,
       isBackRow: isBack,
+      suppressCoreFlare: this.isReducedStimulus(),
     });
 
     // 8 ascending warm ember sparks lifting from the caster's brazier
@@ -9598,8 +9631,15 @@ export class BattleVfxDirector {
     ctx.save();
     ctx.translate(effect.x, effect.y);
 
+    const suppressFlare = effect.suppressCoreFlare === true;
+    const coreColor = suppressFlare
+      ? effect.secondaryColor !== WARM_IVORY_GLOW
+        ? effect.secondaryColor
+        : PALETTE.amberPrimary
+      : WARM_IVORY_GLOW;
+
     // Tight target-localized warm ivory-gold & elemental radial core burst (NEVER full-screen; cached per-ctx)
-    if (typeof ctx.createRadialGradient === 'function') {
+    if (!suppressFlare && typeof ctx.createRadialGradient === 'function') {
       const grad = getCachedImpactFlashGradient(ctx, effect.secondaryColor, effect.color);
       const prevAlpha = Number.isFinite(ctx.globalAlpha) ? clamp(ctx.globalAlpha, 0, 1) : 1;
       ctx.save();
@@ -9610,17 +9650,17 @@ export class BattleVfxDirector {
       ctx.fillStyle = grad;
       ctx.fill();
       ctx.restore();
-    } else {
+    } else if (!suppressFlare) {
       ctx.beginPath();
       ctx.arc(0, 0, coreR * 0.65, 0, Math.PI * 2);
-      ctx.fillStyle = withAlpha(WARM_IVORY_GLOW, alpha * 0.45);
+      ctx.fillStyle = withAlpha(coreColor, alpha * 0.45);
       ctx.fill();
     }
 
     // Crisp bright inner core ring
     ctx.beginPath();
     ctx.arc(0, 0, Math.max(2, coreR * 0.42), 0, Math.PI * 2);
-    ctx.strokeStyle = withAlpha(WARM_IVORY_GLOW, alpha * 0.88);
+    ctx.strokeStyle = withAlpha(coreColor, alpha * (suppressFlare ? 0.52 : 0.88));
     ctx.lineWidth = Math.max(1.1, (effect.isHeavy ? 2.6 : 1.8) * (1 - t * 0.5));
     ctx.stroke();
 
@@ -9631,7 +9671,7 @@ export class BattleVfxDirector {
     ctx.lineTo(streak, 0);
     ctx.moveTo(0, -streak * 0.62);
     ctx.lineTo(0, streak * 0.62);
-    ctx.strokeStyle = withAlpha(WARM_IVORY_GLOW, alpha * 0.82);
+    ctx.strokeStyle = withAlpha(coreColor, alpha * (suppressFlare ? 0.48 : 0.82));
     ctx.lineWidth = Math.max(1, (effect.isHeavy ? 2.2 : 1.5) * (1 - t * 0.45));
     ctx.lineCap = 'round';
     ctx.stroke();
@@ -10630,9 +10670,11 @@ export class BattleVfxDirector {
     const hasFiniteDrop = Number.isFinite(effect.sourceY) && Number.isFinite(effect.auxY);
     const curY =
       calm || !hasFiniteDrop ? effect.y : effect.sourceY + effect.auxY * easeOutCubic(dropT);
-    const s = effect.scale;
+    const backRow = effect.isBackRow ?? isBackRowX(effect.x);
+    const maxGlyphR = backRow ? 18 : 26;
+    const r = Math.min(maxGlyphR, 16 * effect.scale);
+    const s = r / 16;
     const crackSplit = (calm ? 4 : 2.5 + 3.5 * easeOutQuad(dropT)) * s;
-    const r = 16 * s;
 
     ctx.save();
     ctx.translate(effect.x, curY);
@@ -10672,6 +10714,33 @@ export class BattleVfxDirector {
     ctx.strokeStyle = effect.secondaryColor;
     ctx.lineWidth = 1.8;
     ctx.stroke();
+
+    // Full-mode only (+1 ctx.stroke()): symmetric flanking chevron registration brackets
+    // giving standard weakness glyphs a crisp crisp-edged silhouette strictly bounded within
+    // |y| <= r (0 fills, 0 ivory/white, 0 curves, honors suppressCoreFlare).
+    if (!calm) {
+      const suppressFlare = effect.suppressCoreFlare === true;
+      const dropEase = easeOutQuad(dropT);
+      const sideOuter = Math.min(
+        backRow ? 34 : 42,
+        r + crackSplit * 0.4 + (6.4 - 1.8 * dropEase) * s,
+      );
+      const accentY = Math.min(r * 0.72, 9.5 * s);
+      ctx.globalAlpha = suppressFlare ? Math.min(0.45, alpha * 0.5) : alpha * 0.88;
+      ctx.lineWidth = Math.max(1.1, 1.55 * (1 - dropT * 0.15));
+      ctx.lineCap = 'butt';
+      ctx.lineJoin = 'miter';
+      ctx.strokeStyle = effect.color;
+      ctx.beginPath();
+      const wingX = sideOuter - 4.5 * s;
+      ctx.moveTo(-wingX, -accentY);
+      ctx.lineTo(-sideOuter, 0);
+      ctx.lineTo(-wingX, accentY);
+      ctx.moveTo(wingX, -accentY);
+      ctx.lineTo(sideOuter, 0);
+      ctx.lineTo(wingX, accentY);
+      ctx.stroke();
+    }
 
     ctx.restore();
   }
@@ -10738,12 +10807,15 @@ export class BattleVfxDirector {
 
     // Full-mode crisp radial acid-etch fracture ticks (stroke-only; skipped in calm modes)
     if (!calm) {
+      const suppressFlare = effect.suppressCoreFlare === true;
       const tickCount = effect.isHeavy ? 4 : 3;
       const span = Math.PI * 0.78;
       const startAng = baseAngle + 0.44;
       const innerR = r * 0.84;
       const outerR = r * (effect.isHeavy ? 1.18 : 1.13);
-      ctx.strokeStyle = effect.secondaryColor;
+      ctx.strokeStyle = suppressFlare
+        ? withAlpha(effect.color, 0.45)
+        : effect.secondaryColor;
       ctx.lineWidth = Math.max(1, (effect.isHeavy ? 1.85 : 1.45) * (1 - t * 0.38));
       ctx.lineCap = 'butt';
       ctx.beginPath();
@@ -10757,7 +10829,7 @@ export class BattleVfxDirector {
         ctx.moveTo(ca * innerR, sa * innerR);
         ctx.lineTo(x1, y1);
         if (effect.isHeavy) {
-          const barbLen = 4.2 * effect.scale * (1 - t * 0.35);
+          const barbLen = Math.min(backRow ? 4.8 : 8, 4.2 * effect.scale * (1 - t * 0.35));
           const ba = ang + 0.62;
           ctx.moveTo(x1, y1);
           ctx.lineTo(x1 - Math.cos(ba) * barbLen, y1 - Math.sin(ba) * barbLen);
@@ -10796,9 +10868,13 @@ export class BattleVfxDirector {
     const hasFiniteDrop = Number.isFinite(effect.sourceY) && Number.isFinite(effect.auxY);
     const curY =
       calm || !hasFiniteDrop ? effect.y : effect.sourceY + effect.auxY * easeOutCubic(dropT);
+    const backRow = effect.isBackRow ?? isBackRowX(effect.x);
     const s = effect.scale;
-    const half = (effect.isHeavy ? 20 : 17) * s * (calm ? 1 : 1.16 - 0.16 * easeOutCubic(dropT));
-    const cham = 5 * s;
+    const half = Math.min(
+      backRow ? 18 : 28,
+      (effect.isHeavy ? 20 : 17) * s * (calm ? 1 : 1.16 - 0.16 * easeOutCubic(dropT)),
+    );
+    const cham = Math.min(half * 0.4, 5 * s);
 
     ctx.save();
     ctx.translate(effect.x, curY);
@@ -10828,10 +10904,13 @@ export class BattleVfxDirector {
 
     // Full-mode engraved outer registration corner brackets locking onto seal rim (stroke-only; skipped in calm modes)
     if (!calm) {
+      const suppressFlare = effect.suppressCoreFlare === true;
       const lockEase = easeOutCubic(dropT);
-      const bHalf = half + (6.2 - 3.0 * lockEase) * s;
-      const arm = (effect.isHeavy ? 6.2 : 5.0) * s;
-      ctx.strokeStyle = effect.secondaryColor;
+      const bHalf = Math.min(backRow ? 22 : 34, half + (6.2 - 3.0 * lockEase) * s);
+      const arm = Math.min(bHalf * 0.45, (effect.isHeavy ? 6.2 : 5.0) * s);
+      ctx.strokeStyle = suppressFlare
+        ? withAlpha(effect.secondaryColor, 0.45)
+        : effect.secondaryColor;
       ctx.lineWidth = effect.isHeavy ? 1.75 : 1.45;
       ctx.lineCap = 'butt';
       ctx.lineJoin = 'miter';
@@ -10877,21 +10956,31 @@ export class BattleVfxDirector {
     if (alpha <= 0.01) return;
 
     ctx.save();
-    // Subtle harmonic tether line from caster to target on echo discharge
+    // Subtle acoustic directional tether from caster to target on both heavy (<=0.58, lw 2, t<0.6)
+    // and routine/non-heavy (<=0.36, lw 1.3, t<0.55, full-mode only so calm stays coordinate-frozen) echo discharge.
     const hasFiniteSource = Number.isFinite(effect.sourceX) && Number.isFinite(effect.sourceY);
     const tetherDx = hasFiniteSource ? effect.sourceX - effect.x : 0;
     const tetherDy = hasFiniteSource ? effect.sourceY - effect.y : 0;
     const tetherDist = Math.hypot(tetherDx, tetherDy);
+    const tetherFadeEnd = effect.isHeavy ? 0.6 : 0.55;
+    const suppressFlare = effect.suppressCoreFlare === true;
     const showTether =
       hasFiniteSource &&
-      effect.isHeavy &&
-      t < 0.6 &&
+      t < tetherFadeEnd &&
       Number.isFinite(tetherDist) &&
-      tetherDist > 24;
+      tetherDist > 24 &&
+      (effect.isHeavy || !calm);
     if (showTether) {
-      const tetherAlpha = (1 - t / 0.6) * 0.58 * alphaScale;
+      const tetherBaseAlpha = effect.isHeavy
+        ? !calm && suppressFlare
+          ? 0.32
+          : 0.58
+        : suppressFlare
+          ? 0.24
+          : 0.34;
+      const tetherAlpha = (1 - t / tetherFadeEnd) * tetherBaseAlpha * alphaScale;
       ctx.strokeStyle = withAlpha(effect.color, tetherAlpha);
-      ctx.lineWidth = 2;
+      ctx.lineWidth = effect.isHeavy ? 2 : 1.3;
       setLineDashSafe(ctx, DASH_BIND_SEAL);
       ctx.beginPath();
       ctx.moveTo(effect.sourceX, effect.sourceY);
@@ -10919,12 +11008,24 @@ export class BattleVfxDirector {
     ctx.arc(0, 0, rInner, 0, Math.PI * 2);
     ctx.stroke();
 
-    // Full-mode cardinal harmonic chime node diamonds + tether midpoint tick (stroke-only; skipped in calm modes)
+    // Full-mode only (+1 ctx.stroke()): cardinal harmonic chime node diamonds +
+    // twin opposing resonance arc-brackets outside rInner + tether midpoint tuning-node tick
+    // (0 fills, 0 ivory/white, strictly bounded within maxEchoOuterR, honors suppressCoreFlare).
     if (!calm) {
-      const nodeR = (effect.isHeavy ? 5.2 : 3.8) * effect.scale * (1 - t * 0.35);
-      ctx.strokeStyle = withAlpha(effect.secondaryColor, alpha * 0.88);
-      ctx.lineWidth = Math.max(1, 1.55 * (1 - t * 0.35));
+      const nodeR = Math.min(
+        maxEchoOuterR * 0.14,
+        (effect.isHeavy ? 5.2 : 3.8) * effect.scale * (1 - t * 0.35),
+      );
+      const accentAlpha = suppressFlare
+        ? Math.min(0.45, alpha * 0.52)
+        : alpha * (effect.isHeavy ? 0.88 : 0.78);
+      ctx.strokeStyle = withAlpha(
+        suppressFlare ? effect.color : effect.secondaryColor,
+        accentAlpha,
+      );
+      ctx.lineWidth = Math.max(1, (effect.isHeavy ? 1.55 : 1.35) * (1 - t * 0.35));
       ctx.lineJoin = 'miter';
+      ctx.lineCap = 'butt';
       ctx.beginPath();
       for (let i = 0; i < 4; i += 1) {
         const ang = i * (Math.PI * 0.5);
@@ -10936,10 +11037,30 @@ export class BattleVfxDirector {
         ctx.lineTo(nx - nodeR, ny);
         ctx.closePath();
       }
+      const rBracket = Math.min(
+        maxEchoOuterR,
+        Math.min(rOuter, rInner + Math.max(2.5 * effect.scale, (rOuter - rInner) * 0.54)),
+      );
+      if (rBracket > rInner + 0.5) {
+        const waveAngle = Number.isFinite(effect.angle) ? effect.angle : 0;
+        const bracketHalfSpan = effect.isHeavy ? 0.56 : 0.46;
+        const a0Start = waveAngle - bracketHalfSpan;
+        const a0End = waveAngle + bracketHalfSpan;
+        ctx.moveTo(Math.cos(a0Start) * rBracket, Math.sin(a0Start) * rBracket);
+        ctx.arc(0, 0, rBracket, a0Start, a0End);
+        const a1Start = waveAngle + Math.PI - bracketHalfSpan;
+        const a1End = waveAngle + Math.PI + bracketHalfSpan;
+        ctx.moveTo(Math.cos(a1Start) * rBracket, Math.sin(a1Start) * rBracket);
+        ctx.arc(0, 0, rBracket, a1Start, a1End);
+      }
       if (showTether) {
         const mx = tetherDx * 0.5;
         const my = tetherDy * 0.5;
-        const midR = 5.4 * effect.scale * (1 - t / 0.6);
+        const midBase = effect.isHeavy ? 5.4 : 4.0;
+        const midR = Math.min(
+          backRow ? 5.5 : 8,
+          midBase * effect.scale * (1 - t / tetherFadeEnd),
+        );
         if (midR > 0.8) {
           ctx.moveTo(mx, my - midR);
           ctx.lineTo(mx + midR, my);
@@ -11010,11 +11131,15 @@ export class BattleVfxDirector {
 
     // Full-mode twin ascending cinder-diamond outline sparks flanking the spire (stroke-only; skipped in calm modes)
     if (!calm) {
-      const sideX = (12 + 7 * e) * effect.scale;
-      const dHalf = (4.2 - 1.2 * t) * effect.scale;
+      const suppressFlare = effect.suppressCoreFlare === true;
+      const sideX = Math.min(maxEmberRx * 0.78, (12 + 7 * e) * effect.scale);
+      const dHalf = Math.min(backRow ? 5.5 : 8, (4.2 - 1.2 * t) * effect.scale);
       const leftY = liftY - spireH * 0.48;
       const rightY = liftY - spireH * 0.64;
-      ctx.strokeStyle = withAlpha(effect.color, alpha * 0.9);
+      ctx.strokeStyle = withAlpha(
+        effect.color,
+        suppressFlare ? Math.min(0.45, alpha * 0.5) : alpha * 0.9,
+      );
       ctx.lineWidth = Math.max(1, 1.55 * (1 - t * 0.35));
       ctx.lineJoin = 'miter';
       ctx.beginPath();

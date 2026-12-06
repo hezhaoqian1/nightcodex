@@ -428,12 +428,14 @@ describe('R21 P1: Multi-floor encounter reachability & weighted selection parity
             expect(bossBattle.battle?.enemies[1]?.powerScaleBp).toBeGreaterThanOrEqual(5000);
           }
           if (explicitF5Bosses.length === 0) {
-            // Historical elite-fallback pin remains exact until explicit F5 `tier: 'boss'` entries land
-            expect(bossNode?.speciesId).toBe('seal_edict');
+            // R65: Registered 5F Boss archetype (`f5_warden_brazier`) canonicalizes `seal_edict` -> `ember_brazier`
+            // so `ember_brazier` stays in front (`enemies[0]`) with full boss scaling & active 3-phase `bossState`.
+            expect(bossNode?.speciesId).toBe('ember_brazier');
+            expect(bossBattle.battle?.enemies[0]?.speciesId).toBe('ember_brazier');
             expect(bossBattle.battle?.enemies[0]?.powerScaleBp).toBe(6100);
-            expect(bossBattle.battle?.enemies[0]?.shield).toBe(27);
-            expect(bossBattle.battle?.enemies[1]?.speciesId).toBe('ember_brazier');
+            expect(bossBattle.battle?.enemies[1]?.speciesId).toBe('seal_edict');
             expect(bossBattle.battle?.enemies[1]?.powerScaleBp).toBe(5200);
+            expect(bossBattle.battle?.bossState?.archetypeId).toBe('f5_warden_brazier');
           }
         }
 
