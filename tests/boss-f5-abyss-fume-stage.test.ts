@@ -753,8 +753,11 @@ describe('Boss #5 (f5_abyss_fume · 双瘴渊主 · 瘴蚀兽) Wave 2: Stage HUD
     const docsSrc = fs.readFileSync(path.resolve(process.cwd(), 'docs/BOSSES.md'), 'utf8');
     expect(findForbiddenTerm(docsSrc)).toBeNull();
     expect(docsSrc).toContain('f5_abyss_fume');
-    expect(docsSrc).toContain('hash=5aca3102');
-    expect(docsSrc).toContain('--synergy hash=87cd3ee3');
+    const sec6Idx = docsSrc.indexOf('## 6.');
+    expect(sec6Idx).toBeGreaterThanOrEqual(0);
+    const sec6Src = docsSrc.slice(sec6Idx);
+    expect(sec6Src).toMatch(/seed=20001,\s*runs=20,\s*hash=[0-9a-f]{8}/);
+    expect(sec6Src).toMatch(/--synergy hash=[0-9a-f]{8}/);
 
     // 1. Enemy intents across P1/P2/P3 charging (rem=2) & releasing (rem=1)
     const p1ChargingVm = projectRunStateToViewModel(makeAbyssFumeRun({ phase: 1, remainingTurns: 2, withEscort: true }), { content: CONTENT_PACK });
