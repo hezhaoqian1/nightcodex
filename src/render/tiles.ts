@@ -1075,8 +1075,14 @@ function drawFloorRoomSeal(
     }
 
     // Centered shared room emblem (omit color override so multi-tone emblems like boss keep their amber core).
-    SCRATCH_ROOM_MARKER_OPTS.lineWidth = Math.max(1.35, 1.7 * scale);
-    drawRoomMarker(ctx, tile.marker, cx, cy, size * 0.48, SCRATCH_ROOM_MARKER_OPTS);
+    // Mirror drawWallRoomSeal's compact scaling guard when rawEmblemSize < 12 (emblems.ts expands coordinates
+    // in compact mode) and relax the 1.35px stroke floor for small tiles (< 28px) while keeping >= 28px bit-identical.
+    const rawEmblemSize = size * 0.48;
+    const isCompactFloorEmblem = rawEmblemSize < 12;
+    const emblemSize = isCompactFloorEmblem ? size * 0.35 : rawEmblemSize;
+    SCRATCH_ROOM_MARKER_OPTS.lineWidth =
+      size < 28 ? Math.max(0.9, 1.7 * scale) : Math.max(1.35, 1.7 * scale);
+    drawRoomMarker(ctx, tile.marker, cx, cy, emblemSize, SCRATCH_ROOM_MARKER_OPTS);
   } finally {
     ctx.restore();
   }
@@ -1288,7 +1294,7 @@ function drawWallRoomSeal(
     // diameter & stroke so every marker (including square 'vault' & 'secret') clears inlayR at 20..38px.
     const rawEmblemSize = r * 1.48;
     const isCompactWallEmblem = rawEmblemSize < 12;
-    const emblemSize = isCompactWallEmblem ? r * 1.1 : rawEmblemSize;
+    const emblemSize = isCompactWallEmblem ? (size < 20 ? r * 0.98 : r * 1.1) : rawEmblemSize;
     SCRATCH_ROOM_MARKER_OPTS.lineWidth = isCompactWallEmblem
       ? Math.max(0.85, 1.4 * scale)
       : Math.max(1.0, 1.4 * scale);
@@ -5097,6 +5103,19 @@ const CORRODE_TICK_SEAL_CLEAR_RADIUS_FACTOR = 0.41;
  */
 const SURGE_RIM_SMALL_TILE_CLEAR_RADIUS_FACTOR = 0.4025;
 
+/**
+ * Computes the conservative clearance radius for a `'boss'` floor room seal, enclosing its peak
+ * pulsing segmented amber outer crest arcs (`ringR * 1.20 + halfStroke`) plus a small positive pad.
+ */
+function computeCorrodeBossClearRadius(tileSize: number): number {
+  const scale = tileSize / TILE_METRICS.size;
+  const bossOuterR = Math.min(tileSize * 0.46, tileSize * 0.34 * 1.2);
+  const bossArcHalfLw = Math.max(1, 1.2 * scale) * 0.5;
+  const bossClear = bossOuterR + bossArcHalfLw + tileSize * 0.005;
+  const baseClear = tileSize * CORRODE_TICK_SEAL_CLEAR_RADIUS_FACTOR;
+  return bossClear > baseClear ? bossClear : baseClear;
+}
+
 function clampCorrodeTickArm(
   baseArm: number,
   distAlong: number,
@@ -5139,6 +5158,7 @@ export function traceCorrodeTideCornerTicks(
   sillInset: number,
   halfLw: number,
   edgeMask: number,
+  clearRadiusOverride?: number,
 ): void {
   if (
     !Number.isFinite(tx) ||
@@ -5149,6 +5169,8 @@ export function traceCorrodeTideCornerTicks(
     !Number.isFinite(sillInset) ||
     !Number.isFinite(halfLw) ||
     !Number.isFinite(edgeMask) ||
+    (clearRadiusOverride !== undefined &&
+      (!Number.isFinite(clearRadiusOverride) || clearRadiusOverride < 0)) ||
     tileSize <= 0 ||
     inset < 0 ||
     sillInset < 0 ||
@@ -5157,6 +5179,11 @@ export function traceCorrodeTideCornerTicks(
   ) {
     return;
   }
+  const baseClearRadius = tileSize * CORRODE_TICK_SEAL_CLEAR_RADIUS_FACTOR;
+  const clearRadius =
+    clearRadiusOverride !== undefined && clearRadiusOverride > baseClearRadius
+      ? clearRadiusOverride
+      : baseClearRadius;
   const maskedEdges = edgeMask & 0x0f;
   const activeMask = tileSize >= DOORWAY_THRESHOLD_MIN_TILE_SIZE ? maskedEdges : 0;
   const effInset = inset >= halfLw ? inset : halfLw;
@@ -5169,7 +5196,6 @@ export function traceCorrodeTideCornerTicks(
       const span = x1 - x0;
       const maxSpanTick = tick <= span ? tick : span;
       const dist = tileSize * 0.5 - effInset;
-      const clearRadius = tileSize * CORRODE_TICK_SEAL_CLEAR_RADIUS_FACTOR;
       const arm = clampCorrodeTickArm(maxSpanTick, dist, dist, halfLw, clearRadius);
       if (arm > 0) {
         ctx.moveTo(x0, y0 + arm);
@@ -5201,7 +5227,6 @@ export function traceCorrodeTideCornerTicks(
     const tickX = Math.min(tick, Math.max(0, (x1 - x0) * 0.36));
     const tickY = Math.min(tick, Math.max(0, (y1 - y0) * 0.36));
     const halfTile = tileSize * 0.5;
-    const clearRadius = tileSize * CORRODE_TICK_SEAL_CLEAR_RADIUS_FACTOR;
     const dxL = halfTile - insetW;
     const dxR = halfTile - insetE;
     const dyT = halfTile - insetN;
@@ -5321,6 +5346,7 @@ export function traceCorrodeTideSurgeRim(
   rimSillInset: number,
   halfLw: number,
   edgeMask: number,
+  clearRadiusOverride?: number,
 ): void {
   if (
     !Number.isFinite(tx) ||
@@ -5330,6 +5356,8 @@ export function traceCorrodeTideSurgeRim(
     !Number.isFinite(rimSillInset) ||
     !Number.isFinite(halfLw) ||
     !Number.isFinite(edgeMask) ||
+    (clearRadiusOverride !== undefined &&
+      (!Number.isFinite(clearRadiusOverride) || clearRadiusOverride < 0)) ||
     tileSize <= 0 ||
     rimInset < 0 ||
     rimSillInset < 0 ||
@@ -5338,13 +5366,22 @@ export function traceCorrodeTideSurgeRim(
     return;
   }
   const halfTile = tileSize * 0.5;
+  const baseClearRadius = tileSize * CORRODE_TICK_SEAL_CLEAR_RADIUS_FACTOR;
+  const clearRadius =
+    clearRadiusOverride !== undefined && clearRadiusOverride > baseClearRadius
+      ? clearRadiusOverride
+      : baseClearRadius;
+  const baseSmallClear = tileSize * SURGE_RIM_SMALL_TILE_CLEAR_RADIUS_FACTOR;
+  const minClearDist =
+    clearRadiusOverride !== undefined && clearRadiusOverride > baseSmallClear
+      ? clearRadiusOverride
+      : baseSmallClear;
   const maskedEdges = edgeMask & 0x0f;
   const activeMask = tileSize >= DOORWAY_THRESHOLD_MIN_TILE_SIZE ? maskedEdges : 0;
   if (activeMask === 0) {
     if (rimInset >= halfTile) {
       return;
     }
-    const minClearDist = tileSize * SURGE_RIM_SMALL_TILE_CLEAR_RADIUS_FACTOR;
     if (
       tileSize >= 20 &&
       rimInset >= halfLw &&
@@ -5375,7 +5412,6 @@ export function traceCorrodeTideSurgeRim(
     if (sRx1 > sRx0 && sRy1 > sRy0) {
       const cx = tx + halfTile;
       const cy = ty + halfTile;
-      const clearRadius = tileSize * CORRODE_TICK_SEAL_CLEAR_RADIUS_FACTOR;
       traceCorrodeSurgeHorizEdge(ctx, sRx0, sRx1, sRy0, cx, cy, halfLw, clearRadius);
       traceCorrodeSurgeHorizEdge(ctx, sRx0, sRx1, sRy1, cx, cy, halfLw, clearRadius);
       traceCorrodeSurgeVertEdge(ctx, sRx0, sRy0, sRy1, cx, cy, halfLw, clearRadius);
@@ -5396,7 +5432,6 @@ export function traceCorrodeTideSurgeRim(
   if (rx1 > rx0 && ry1 > ry0) {
     const cx = tx + halfTile;
     const cy = ty + halfTile;
-    const clearRadius = tileSize * CORRODE_TICK_SEAL_CLEAR_RADIUS_FACTOR;
     traceCorrodeSurgeHorizEdge(ctx, rx0, rx1, ry0, cx, cy, halfLw, clearRadius);
     traceCorrodeSurgeHorizEdge(ctx, rx0, rx1, ry1, cx, cy, halfLw, clearRadius);
     traceCorrodeSurgeVertEdge(ctx, rx0, ry0, ry1, cx, cy, halfLw, clearRadius);
@@ -5687,6 +5722,7 @@ function drawCorrodeTideOverlayInternal(
       const exploredLw = Math.max(1.0, 1.28 * scale);
       const sillInset = sillClearBase + exploredLw * 0.5;
       ctx.strokeStyle = withAlpha(p.accentBright, 0.5);
+      const bossClearRadius = computeCorrodeBossClearRadius(tileSize);
       ctx.lineWidth = exploredLw;
       ctx.lineCap = 'square';
       ctx.lineJoin = 'miter';
@@ -5712,6 +5748,7 @@ function drawCorrodeTideOverlayInternal(
             sillInset,
             exploredLw * 0.5,
             edgeMask,
+            cell.marker === 'boss' ? bossClearRadius : undefined,
           );
         }
       }
@@ -5722,6 +5759,7 @@ function drawCorrodeTideOverlayInternal(
       return;
     }
 
+    const visibleBossClearRadius = computeCorrodeBossClearRadius(tileSize);
     if (phase === 'calm') {
       // Crisp outer corner L-ticks well outside dry grates (0.17/0.20), clearing WCAG 1.4.11 >= 3.0:1 (Normal + P/D/T CVD)
       // on both 4F floorBase & floorWash via accentBright @ 0.58 alpha.
@@ -5759,6 +5797,7 @@ function drawCorrodeTideOverlayInternal(
               sillInset,
               calmLw * 0.5,
               edgeMask,
+              cell.marker === 'boss' ? visibleBossClearRadius : undefined,
             );
           }
         }
@@ -5839,6 +5878,7 @@ function drawCorrodeTideOverlayInternal(
               bracketSillInset,
               warnLw * 0.5,
               edgeMask,
+              cell.marker === 'boss' ? visibleBossClearRadius : undefined,
             );
           }
         }
@@ -5903,19 +5943,24 @@ function drawCorrodeTideOverlayInternal(
             rimSillInset,
             rimHalfLw,
             edgeMask,
+            cell.marker === 'boss' ? visibleBossClearRadius : undefined,
           );
         }
       }
       ctx.stroke();
 
       // Layer 3: Stronger animated horizontal liquid ripples wrapped strictly inside [tx + pad, tx + tileSize - pad]
-      // (and inset further inside sill-bearing doorway edges so round endcaps strictly clear both the 0.13*tileSize sill and inset rim).
-      const pad = tileSize * 0.14;
+      // (and inset further inside sill-bearing doorway edges so round endcaps strictly clear both the 0.13*tileSize sill and inset rim;
+      // on tiny tiles < 16px, clamp pad >= rimInner + rippleHalfLw so ripples stay strictly inside/disjoint from the L2 surge rim).
+      const rippleLw = Math.max(1.0, 1.25 * scale);
+      const rippleHalfLw = rippleLw * 0.5;
+      const basePad = tileSize * 0.14;
+      const isTinyRippleTile = tileSize < DOORWAY_THRESHOLD_MIN_TILE_SIZE;
+      const tinyRimInner = Math.max(rimInset, rimHalfLw) + rimHalfLw;
+      const pad = isTinyRippleTile ? Math.max(basePad, tinyRimInner + rippleHalfLw) : basePad;
       const span = tileSize - pad * 2;
       if (span > 2) {
         const ripplePulse = 0.5 + 0.5 * Math.sin(safeT * 3.8);
-        const rippleLw = Math.max(1.0, 1.25 * scale);
-        const rippleHalfLw = rippleLw * 0.5;
         const rippleClearRadius = tileSize * CORRODE_TICK_SEAL_CLEAR_RADIUS_FACTOR;
         const rippleHalfTile = tileSize * 0.5;
         const rippleSillPad = rimSillInset + surgeRimLw * 0.5 + rippleHalfLw;
@@ -5946,15 +5991,21 @@ function drawCorrodeTideOverlayInternal(
             }
             const minRippleY =
               edgeMask === 0
-                ? ty
+                ? isTinyRippleTile
+                  ? ty + pad
+                  : ty
                 : ty + ((edgeMask & DOORWAY_EDGE_NORTH) !== 0 ? rippleSillPad : pad);
             const maxRippleY =
               edgeMask === 0
-                ? ty + tileSize
+                ? isTinyRippleTile
+                  ? ty + tileSize - pad
+                  : ty + tileSize
                 : ty + tileSize - ((edgeMask & DOORWAY_EDGE_SOUTH) !== 0 ? rippleSillPad : pad);
             const tilePhase = cell.x * 0.9 + cell.y * 1.3;
             const hasRoomSeal =
               typeof cell.marker === 'string' && hasKnownRoomMarkerStyle(cell.marker);
+            const cellClearRadius =
+              cell.marker === 'boss' ? visibleBossClearRadius : rippleClearRadius;
             const cx = tx + rippleHalfTile;
             const cy = ty + rippleHalfTile;
 
@@ -5962,7 +6013,7 @@ function drawCorrodeTideOverlayInternal(
               const rowFrac = r === 0 ? 0.28 : r === 1 ? 0.52 : 0.74;
               const rawRy = ty + tileSize * rowFrac;
               const ry =
-                edgeMask === 0
+                edgeMask === 0 && !isTinyRippleTile
                   ? rawRy
                   : rawRy < minRippleY
                     ? minRippleY
@@ -5985,7 +6036,7 @@ function drawCorrodeTideOverlayInternal(
                     cx,
                     cy,
                     rippleHalfLw,
-                    rippleClearRadius,
+                    cellClearRadius,
                   );
                 } else {
                   ctx.moveTo(x0, ry);
@@ -6002,7 +6053,7 @@ function drawCorrodeTideOverlayInternal(
                       cx,
                       cy,
                       rippleHalfLw,
-                      rippleClearRadius,
+                      cellClearRadius,
                     );
                   } else {
                     ctx.moveTo(x0, ry);
@@ -6020,7 +6071,7 @@ function drawCorrodeTideOverlayInternal(
                       cx,
                       cy,
                       rippleHalfLw,
-                      rippleClearRadius,
+                      cellClearRadius,
                     );
                   } else {
                     ctx.moveTo(innerLeft, ry);
@@ -6196,7 +6247,7 @@ function traceOctagon(
   ctx.closePath();
 }
 
-function drawPatrolLanternBeacon(
+export function drawPatrolLanternBeacon(
   ctx: CanvasRenderingContext2D,
   cx: number,
   cy: number,
@@ -6206,14 +6257,50 @@ function drawPatrolLanternBeacon(
   idx: number,
   beaconScale = 1,
 ): void {
+  if (
+    ctx == null ||
+    typeof ctx !== 'object' ||
+    theme == null ||
+    typeof theme !== 'object' ||
+    theme.palette == null ||
+    typeof theme.palette !== 'object' ||
+    !Number.isFinite(cx) ||
+    !Number.isFinite(cy) ||
+    !Number.isFinite(tileSize) ||
+    tileSize <= 0 ||
+    !Number.isFinite(t) ||
+    !Number.isFinite(idx) ||
+    !Number.isFinite(beaconScale) ||
+    beaconScale <= 0
+  ) {
+    return;
+  }
   const p = theme.palette;
+  if (
+    typeof p.abyssBg !== 'string' ||
+    p.abyssBg.length === 0 ||
+    typeof p.wallTrimStrong !== 'string' ||
+    p.wallTrimStrong.length === 0
+  ) {
+    return;
+  }
   const effSize = tileSize * beaconScale;
+  const bobPhase = t * 3.1 + idx * 1.7;
+  const breathPhase = t * 2.6 + idx * 1.9;
+  if (
+    !Number.isFinite(effSize) ||
+    effSize <= 0 ||
+    !Number.isFinite(bobPhase) ||
+    !Number.isFinite(breathPhase)
+  ) {
+    return;
+  }
   const scale = effSize / TILE_METRICS.size;
   const isCompactHover = effSize < 20;
   const compactClamp = Math.min(1, tileSize / TILE_METRICS.size);
   const bobAmp = effSize * 0.045;
-  const bob = Math.sin(t * 3.1 + idx * 1.7) * bobAmp;
-  const breath = 0.5 + 0.5 * Math.sin(t * 2.6 + idx * 1.9);
+  const bob = Math.sin(bobPhase) * bobAmp;
+  const breath = 0.5 + 0.5 * Math.sin(breathPhase);
   const ly = cy + bob;
   const r = effSize * 0.24;
   const rx = r;
@@ -6241,12 +6328,34 @@ function drawPatrolLanternBeacon(
     }
 
     // 2. Outer warm breathing aura disc (ctx.globalAlpha + PALETTE.amberPrimary -> zero withAlpha churn).
+    //    When corner-hovering (beaconScale < 1), tighten the aura peak so it clears the pulsing 'boss'
+    //    outer crest arc across all tile sizes while preserving visible breathing and keeping centered beacons bit-identical.
+    let auraR = r * (1.42 + 0.1 * breath);
+    if (beaconScale < 1 && r > 0) {
+      const hoverDx = (PATROL_LANTERN_MARKER_OFFSET_X - 0.5) * tileSize;
+      const hoverDyDown = (PATROL_LANTERN_MARKER_OFFSET_Y - 0.5) * tileSize + bobAmp;
+      const hoverBossDist = Math.hypot(hoverDx, hoverDyDown);
+      const bossCrestLimit =
+        Math.min(tileSize * 0.46, tileSize * 0.34 * 1.2) +
+        Math.max(1, 1.2 * (tileSize / TILE_METRICS.size)) * 0.5;
+      const hoverAuraCap = Math.max(
+        0,
+        hoverBossDist - bossCrestLimit - Math.max(0.02, tileSize * 0.001),
+      );
+      const peakAura = r * 1.52;
+      if (hoverAuraCap < peakAura) {
+        const rawBlend = (1 - beaconScale) / (1 - PATROL_LANTERN_MARKER_SCALE);
+        const hoverBlend = rawBlend >= 1 ? 1 : rawBlend;
+        const capRatio = hoverAuraCap / peakAura;
+        auraR *= 1 + (capRatio - 1) * hoverBlend;
+      }
+    }
     ctx.save();
     try {
       ctx.globalAlpha = baseAlpha * (0.14 + 0.08 * breath);
       ctx.fillStyle = PALETTE.amberPrimary;
       ctx.beginPath();
-      ctx.arc(cx, ly, r * (1.42 + 0.1 * breath), 0, Math.PI * 2);
+      ctx.arc(cx, ly, auraR, 0, Math.PI * 2);
       ctx.fill();
     } finally {
       ctx.restore();
@@ -6255,7 +6364,10 @@ function drawPatrolLanternBeacon(
 
     // 3. Hanging bronze bail ring (top) & lower bronze finial drop (ink outline + antique bronze).
     const bailY = ly - ry * 1.12;
-    const bailR = Math.max(1.5 * beaconScale, r * 0.22);
+    const bailR =
+      beaconScale < 1 && isCompactHover && tileSize < 17
+        ? Math.max(1.5 * beaconScale * compactClamp, r * 0.22)
+        : Math.max(1.5 * beaconScale, r * 0.22);
     const finialTopY = ly + ry * 0.92;
     const finialBotY = ly + ry * 1.28;
 
