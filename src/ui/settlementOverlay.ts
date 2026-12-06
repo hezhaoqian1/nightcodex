@@ -306,6 +306,11 @@ export function mountSettlementOverlay(
   nextHook.hidden = true;
   card.appendChild(nextHook);
 
+  // Actionable defeat postmortem takeaway (reuses .nc-settlement-next-hook styling)
+  const postmortemEl = createEl('div', 'nc-settlement-next-hook nc-settlement-postmortem');
+  postmortemEl.hidden = true;
+  card.appendChild(postmortemEl);
+
   // Action footer
   const footer = createEl('div', 'nc-settlement-actions');
   const baseCampBtn = createEl(
@@ -526,6 +531,8 @@ export function mountSettlementOverlay(
     if (settlement === null) {
       openState = false;
       backdrop.hidden = true;
+      postmortemEl.hidden = true;
+      postmortemEl.textContent = '';
       lastRenderSignature = null;
       lastBoundSignature = null;
       unlockHighlightFiredForOpen = false;
@@ -577,6 +584,10 @@ export function mountSettlementOverlay(
       .map((name) => name.trim())
       .filter((name) => name.length > 0);
     const hintText = settlement.nextTargetHint ?? codex.nextTarget?.summary ?? '';
+    const postmortemText =
+      !isVictory && typeof settlement.defeatPostmortem === 'string'
+        ? settlement.defeatPostmortem.trim()
+        : '';
     const reducedMotion = Boolean(options?.reducedMotion);
     const immediateReveal = isPreview || reducedMotion || typeof window === 'undefined';
     const baseCampDisabled = isPreview || !hasBaseCamp;
@@ -623,7 +634,7 @@ export function mountSettlementOverlay(
       `${SIG_FIELD}${battlesWon}${SIG_FIELD}${pactsSucc}${SIG_FIELD}${pactsAtt}${SIG_FIELD}${relics}` +
       `${SIG_FIELD}${boundCount}${SIG_FIELD}${prevBoundCount}${SIG_FIELD}${hasExplicitDiscovered ? discoveredCount : ''}${SIG_FIELD}${totalSpecies}` +
       `${SIG_FIELD}${safeBonusPct}${SIG_FIELD}${bonusLabel}${SIG_FIELD}${deltaLabel}${SIG_FIELD}${milestoneLabel}` +
-      `${SIG_FIELD}${deathCause}${SIG_FIELD}${hintText}` +
+      `${SIG_FIELD}${deathCause}${SIG_FIELD}${hintText}${SIG_FIELD}${postmortemText}` +
       `${SIG_FIELD}${baseCampDisabled ? '1' : '0'}${SIG_FIELD}${restartDisabled ? '1' : '0'}` +
       `${SIG_FIELD}${codexHidden ? '1' : '0'}${SIG_FIELD}${isPreview ? '1' : '0'}${SIG_FIELD}${reducedMotion ? '1' : '0'}` +
       `${SIG_GROUP}${carryoverLines.length}`;
@@ -954,6 +965,14 @@ export function mountSettlementOverlay(
       nextHook.textContent = `◎ 下一夜追寻建议：${hintText}`;
     } else {
       nextHook.hidden = true;
+    }
+
+    if (!isVictory && postmortemText.length > 0) {
+      postmortemEl.hidden = false;
+      postmortemEl.textContent = postmortemText;
+    } else {
+      postmortemEl.hidden = true;
+      postmortemEl.textContent = '';
     }
 
     const baseCampIsPrimary = hasBaseCamp && !baseCampDisabled;
