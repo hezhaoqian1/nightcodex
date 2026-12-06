@@ -1804,7 +1804,7 @@ function getSkillCooldownRemaining(
   skillId: string,
 ): number {
   const key = makeSkillCooldownKey(actorUid, skillId);
-  if (!Object.prototype.hasOwnProperty.call(cooldowns, key)) {
+  if (cooldowns == null || typeof cooldowns !== 'object' || Array.isArray(cooldowns) || !Object.prototype.hasOwnProperty.call(cooldowns, key)) {
     return 0;
   }
   const raw = cooldowns[key];
@@ -1816,7 +1816,7 @@ function advanceSkillCooldownsBatch(
   newlyApplied: ReadonlyMap<string, number>,
 ): Readonly<Record<string, number>> {
   const next: Record<string, number> = {};
-  for (const key of Object.keys(cooldowns)) {
+  for (const key of cooldowns != null && typeof cooldowns === 'object' && !Array.isArray(cooldowns) ? Object.keys(cooldowns) : []) {
     if (newlyApplied.has(key)) {
       continue;
     }
@@ -1839,9 +1839,9 @@ function mergeActiveCooldowns(
   newlyApplied: ReadonlyMap<string, number>,
 ): Readonly<Record<string, number>> {
   if (newlyApplied.size === 0) {
-    return baseCooldowns;
+    return baseCooldowns != null && typeof baseCooldowns === 'object' && !Array.isArray(baseCooldowns) ? baseCooldowns : {};
   }
-  const merged: Record<string, number> = { ...baseCooldowns };
+  const merged: Record<string, number> = baseCooldowns != null && typeof baseCooldowns === 'object' && !Array.isArray(baseCooldowns) ? { ...baseCooldowns } : {};
   for (const [key, turns] of newlyApplied.entries()) {
     if (Number.isFinite(turns) && turns > 0) {
       merged[key] = Math.floor(turns);
@@ -5173,7 +5173,7 @@ function pruneSkillCooldownsToParticipants(
   partyMembers: readonly CreatureInstance[],
   enemies: readonly CreatureInstance[],
 ): Readonly<Record<string, number>> {
-  const keys = Object.keys(cooldowns);
+  if (cooldowns == null || typeof cooldowns !== 'object' || Array.isArray(cooldowns)) { return {}; } const keys = Object.keys(cooldowns);
   if (keys.length === 0) {
     return cooldowns;
   }

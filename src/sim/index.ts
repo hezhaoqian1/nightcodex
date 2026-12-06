@@ -5739,8 +5739,70 @@ function withUnknownInputIgnored(state: RunState, nextTick: number): RunState {
   return withIgnored(state, nextTick, { type: 'wait' }, 'unknown_input');
 }
 
+function isValidGridPoint(point: unknown): point is Point {
+  return (
+    point !== null &&
+    typeof point === 'object' &&
+    typeof (point as Point).x === 'number' &&
+    Number.isFinite((point as Point).x) &&
+    typeof (point as Point).y === 'number' &&
+    Number.isFinite((point as Point).y)
+  );
+}
+
+function isValidRngState(rngState: unknown): rngState is RngState {
+  if (!Array.isArray(rngState) || rngState.length < 4) {
+    return false;
+  }
+  const r0: unknown = rngState[0];
+  const r1: unknown = rngState[1];
+  const r2: unknown = rngState[2];
+  const r3: unknown = rngState[3];
+  if (
+    typeof r0 !== 'number' ||
+    !Number.isFinite(r0) ||
+    typeof r1 !== 'number' ||
+    !Number.isFinite(r1) ||
+    typeof r2 !== 'number' ||
+    !Number.isFinite(r2) ||
+    typeof r3 !== 'number' ||
+    !Number.isFinite(r3)
+  ) {
+    return false;
+  }
+  return ((r0 >>> 0) | (r1 >>> 0) | (r2 >>> 0) | (r3 >>> 0)) !== 0;
+}
+
+function hasValidDungeonCore(dungeon: unknown): dungeon is DungeonFloor {
+  if (dungeon === null || typeof dungeon !== 'object' || Array.isArray(dungeon)) {
+    return false;
+  }
+  const candidate = dungeon as DungeonFloor;
+  return (
+    isValidGridPoint(candidate.playerPos) &&
+    isValidGridPoint(candidate.stairsPos) &&
+    Array.isArray(candidate.tiles) &&
+    Array.isArray(candidate.encounters)
+  );
+}
+
+function hasValidStatsCore(stats: unknown): stats is RunStats {
+  return stats !== null && typeof stats === 'object' && !Array.isArray(stats);
+}
+
+function hasValidCodexCore(codex: unknown): codex is CodexSnapshot {
+  if (codex === null || typeof codex !== 'object' || Array.isArray(codex)) {
+    return false;
+  }
+  const entries = (codex as CodexSnapshot).entries;
+  return entries !== null && typeof entries === 'object' && !Array.isArray(entries);
+}
+
 function isStandingOnStairs(dungeon: DungeonFloor): boolean {
   return (
+    dungeon != null &&
+    isValidGridPoint(dungeon.playerPos) &&
+    isValidGridPoint(dungeon.stairsPos) &&
     dungeon.playerPos.x === dungeon.stairsPos.x &&
     dungeon.playerPos.y === dungeon.stairsPos.y
   );
@@ -5997,28 +6059,45 @@ function sanitizeStepOutput(state: RunState): RunState {
       },
     };
   }
-  if (next.battle !== null && hasMalformedPartyMember(next.battle.enemies)) {
+  if (next.battle != null && hasMalformedPartyMember(next.battle.enemies)) {
     next = sanitizeBattleEnemiesState(next).state;
   }
   return next;
 }
 
 export function step(rawState: RunState, input: Input, content?: ContentPack): RunState {
+  if (rawState == null || typeof rawState !== 'object') {
+    return rawState;
+  }
   if (input == null || typeof input !== 'object') {
     const state =
       rawState.phase === 'explore' ? sanitizeExplorePartyState(rawState) : rawState;
-    return sanitizeStepOutput(withUnknownInputIgnored(state, state.tick + 1));
+    const baseTick = Number.isFinite(state.tick) ? state.tick : 0;
+    return sanitizeStepOutput(withUnknownInputIgnored(state, baseTick + 1));
+  }
+  if (input.type === 'restart') {
+    if (input.seed === undefined && !isValidRngState(rawState.rngState)) {
+      return rawState;
+    }
+    return sanitizeStepOutput(stepInternal(rawState, input, content));
+  }
+  if (
+    !hasValidDungeonCore(rawState.dungeon) ||
+    !hasValidStatsCore(rawState.stats) ||
+    !isValidRngState(rawState.rngState) ||
+    !hasValidCodexCore(rawState.codex)
+  ) {
+    return rawState;
   }
   const preSanitizeExplore =
     rawState.phase === 'explore' &&
-    input.type !== 'restart' &&
     input.type !== 'switch_active';
   const state = preSanitizeExplore ? sanitizeExplorePartyState(rawState) : rawState;
   return sanitizeStepOutput(stepInternal(state, input, content));
 }
 
 function stepInternal(state: RunState, input: Input, content?: ContentPack): RunState {
-  const nextTick = state.tick + 1;
+  const nextTick = Number.isFinite(state.tick) ? state.tick + 1 : 1;
 
   switch (input.type) {
     case 'move': {
@@ -7049,12 +7128,15 @@ function stepInternal(state: RunState, input: Input, content?: ContentPack): Run
 
       const restartContentCount =
         content !== undefined && content.species.length >= 2 ? content.species.length : undefined;
-      const restartSourceCodex: CodexSnapshot =
-        restartContentCount !== undefined &&
-        state.codex.totalSpeciesCount > 0 &&
-        state.codex.totalSpeciesCount !== restartContentCount
+      const hasValidRestartCodex = hasValidCodexCore(state.codex);
+      const restartSourceCodex: CodexSnapshot | undefined = hasValidRestartCodex
+        ? restartContentCount !== undefined &&
+          Number.isFinite(state.codex.totalSpeciesCount) &&
+          state.codex.totalSpeciesCount > 0 &&
+          state.codex.totalSpeciesCount !== restartContentCount
           ? computeCodexSummary(state.codex.entries, restartContentCount)
-          : state.codex;
+          : state.codex
+        : undefined;
       const carriedCodexBonusBp = resolveCarriedCodexBonusBp(
         restartSourceCodex,
         content?.species.length,
@@ -7144,11 +7226,17 @@ function stepInternal(state: RunState, input: Input, content?: ContentPack): Run
 
       const useFloorTheme = state.floorThemeMode === true;
       const dedupeEncounters = state.dedupeFloorEncounters === true;
+      const restartMaxFloors =
+        typeof state.maxFloors === 'number' &&
+        Number.isInteger(state.maxFloors) &&
+        state.maxFloors >= 1
+          ? state.maxFloors
+          : difficulty.maxFloors ?? DEFAULT_MAX_FLOORS;
       const rawDungeon = generateDungeonFloor(
         cursor,
         buildDungeonConfig(
           1,
-          state.maxFloors,
+          restartMaxFloors,
           content,
           cursor,
           restartRelicProfile.visionRadiusDelta,
@@ -7179,7 +7267,7 @@ function stepInternal(state: RunState, input: Input, content?: ContentPack): Run
         rngState: cursor.getState(),
         phase: 'explore',
         floor: 1,
-        maxFloors: state.maxFloors,
+        maxFloors: restartMaxFloors,
         floorHostility: initialFloorHostility,
         dungeon,
         party,
