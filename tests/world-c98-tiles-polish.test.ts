@@ -7,6 +7,7 @@ import {
   drawDungeonViewport,
   drawPlayerToken,
   disposeTileCaches,
+  traceCorrodeTideCornerTicks,
   type DungeonRenderCell,
   type DungeonRenderView,
 } from '../src/render/tiles';
@@ -18,8 +19,10 @@ interface RecordedOp {
   readonly style?: string;
   readonly alpha: number;
   readonly lineWidth: number;
+  readonly lineCap?: CanvasLineCap;
   readonly xs?: readonly number[];
   readonly ys?: readonly number[];
+  readonly segments?: readonly (readonly [number, number, number, number])[];
 }
 
 function createOpRecorder(opts?: { readonly throwOnFill?: boolean }) {
@@ -34,6 +37,9 @@ function createOpRecorder(opts?: { readonly throwOnFill?: boolean }) {
   let lineJoin: CanvasLineJoin = 'miter';
   let pendingXs: number[] = [];
   let pendingYs: number[] = [];
+  let pendingSegments: Array<readonly [number, number, number, number]> = [];
+  let curX = 0;
+  let curY = 0;
   const stack: Array<{
     fillStyle: string;
     strokeStyle: string;
@@ -105,16 +111,22 @@ function createOpRecorder(opts?: { readonly throwOnFill?: boolean }) {
     beginPath() {
       pendingXs = [];
       pendingYs = [];
+      pendingSegments = [];
     },
     closePath() {},
     clip() {},
     moveTo(x: number, y: number) {
       pendingXs.push(x);
       pendingYs.push(y);
+      curX = x;
+      curY = y;
     },
     lineTo(x: number, y: number) {
       pendingXs.push(x);
       pendingYs.push(y);
+      pendingSegments.push([curX, curY, x, y]);
+      curX = x;
+      curY = y;
     },
     rect(x: number, y: number, w: number, h: number) {
       pendingXs.push(x, x + w);
@@ -140,7 +152,16 @@ function createOpRecorder(opts?: { readonly throwOnFill?: boolean }) {
       ops.push({ op: 'fill', style: String(fillStyle), alpha: globalAlpha, lineWidth, xs: [...pendingXs], ys: [...pendingYs] });
     },
     stroke() {
-      ops.push({ op: 'stroke', style: String(strokeStyle), alpha: globalAlpha, lineWidth, xs: [...pendingXs], ys: [...pendingYs] });
+      ops.push({
+        op: 'stroke',
+        style: String(strokeStyle),
+        alpha: globalAlpha,
+        lineWidth,
+        lineCap,
+        xs: [...pendingXs],
+        ys: [...pendingYs],
+        segments: [...pendingSegments],
+      });
     },
     createRadialGradient() {
       return {
@@ -491,7 +512,7 @@ describe('Commit 98 tiles.ts & floorThemes.ts polish (Audit a5978c61 #1/#2/#3, 9
       floorExplored: PALETTE.bgIndigo,
       wallRim: PALETTE.textMuted,
       wallRimExplored: withAlpha(PALETTE.textMuted, 0.88),
-      floorLantern: withAlpha(PALETTE.amberPrimary, 0.24),
+      floorLantern: withAlpha(PALETTE.amberPrimary, 0.09),
     });
 
     const deutanMat = CVD_MODES.find(([name]) => name === 'Deuteranopia')![1];
@@ -696,5 +717,457 @@ describe('Commit 98 tiles.ts & floorThemes.ts polish (Audit a5978c61 #1/#2/#3, 9
     const fnEnd = src.indexOf('\nfunction ', fnStart + 1);
     const fnBody = src.slice(fnStart, fnEnd > fnStart ? fnEnd : src.length);
     expect(fnBody).not.toMatch(/withAlpha\([^)]*peakAlpha[^)]*\)/);
+  });
+
+  it('[9f73 #4 P1] 4F corrodeTide explored & calm doorway corner L-ticks stay strictly outside 0.40*tileSize room seal bounds while preserving sill clearance & zero double-compositing', () => {
+    const DOORWAY_WEST = 2;
+    const DOORWAY_EAST = 1;
+    const DOORWAY_NORTH = 4;
+    const DOORWAY_SOUTH = 8;
+
+    const buildDoorway3x3 = (
+      mask: number,
+      fog: 'explored' | 'visible',
+      marker: DungeonRenderCell['marker'] = 'none',
+    ): readonly DungeonRenderCell[] => {
+      const cells: DungeonRenderCell[] = [];
+      const isHoriz = (mask & (DOORWAY_EAST | DOORWAY_WEST)) !== 0;
+      const isVert = (mask & (DOORWAY_NORTH | DOORWAY_SOUTH)) !== 0;
+      for (let y = 0; y < 3; y += 1) {
+        for (let x = 0; x < 3; x += 1) {
+          if (x === 1 && y === 1) {
+            cells.push({ x, y, walkable: true, fog, marker, hasLantern: false, isCorridor: mask !== 0 });
+          } else if (mask === 0) {
+            cells.push({ x, y, walkable: true, fog, marker: 'none', hasLantern: false, isCorridor: false });
+          } else if (isHoriz) {
+            if (y === 0 || y === 2) {
+              cells.push({ x, y, walkable: false, fog, marker: 'none', hasLantern: false });
+            } else if (x === 0) {
+              cells.push({
+                x,
+                y,
+                walkable: true,
+                fog,
+                marker: 'none',
+                hasLantern: false,
+                isCorridor: (mask & DOORWAY_WEST) === 0,
+              });
+            } else {
+              cells.push({
+                x,
+                y,
+                walkable: true,
+                fog,
+                marker: 'none',
+                hasLantern: false,
+                isCorridor: (mask & DOORWAY_EAST) === 0,
+              });
+            }
+          } else if (isVert) {
+            if (x === 0 || x === 2) {
+              cells.push({ x, y, walkable: false, fog, marker: 'none', hasLantern: false });
+            } else if (y === 0) {
+              cells.push({
+                x,
+                y,
+                walkable: true,
+                fog,
+                marker: 'none',
+                hasLantern: false,
+                isCorridor: (mask & DOORWAY_NORTH) === 0,
+              });
+            } else {
+              cells.push({
+                x,
+                y,
+                walkable: true,
+                fog,
+                marker: 'none',
+                hasLantern: false,
+                isCorridor: (mask & DOORWAY_SOUTH) === 0,
+              });
+            }
+          }
+        }
+      }
+      return cells;
+    };
+
+    const minPaintedSegmentDistFromCenter = (
+      seg: readonly [number, number, number, number],
+      hw: number,
+      cx: number,
+      cy: number,
+    ): { readonly exact: number; readonly conservative: number } => {
+      const [x0, y0, x1, y1] = seg;
+      const minX = Math.min(x0, x1) - hw;
+      const maxX = Math.max(x0, x1) + hw;
+      const minY = Math.min(y0, y1) - hw;
+      const maxY = Math.max(y0, y1) + hw;
+      const px = Math.max(minX, Math.min(cx, maxX));
+      const py = Math.max(minY, Math.min(cy, maxY));
+      const exact = Math.hypot(cx - px, cy - py);
+      const isHorizSeg = Math.abs(y0 - y1) <= 1e-6;
+      const conservative = isHorizSeg
+        ? Math.min(Math.hypot(cx - minX, cy - y0), Math.hypot(cx - maxX, cy - y0)) - hw
+        : Math.min(Math.hypot(cx - x0, cy - minY), Math.hypot(cx - x0, cy - maxY)) - hw;
+      return { exact, conservative };
+    };
+
+    const centerFloodMask = [false, false, false, false, true, false, false, false, false];
+    const physicalMasks = [
+      DOORWAY_EAST,
+      DOORWAY_WEST,
+      DOORWAY_EAST | DOORWAY_WEST,
+      DOORWAY_NORTH,
+      DOORWAY_SOUTH,
+      DOORWAY_NORTH | DOORWAY_SOUTH,
+    ] as const;
+    const sampleTileSizes = [12, 16, 20, 24, 32, 48, 64] as const;
+
+    // 1. Standalone drawCorrodeTideOverlay across all 6 doorway masks x 7 tileSizes x ['explored', 'calm']
+    for (const tileSize of sampleTileSizes) {
+      const sillBand = tileSize * 0.13;
+      const minClearR = tileSize * 0.4;
+      const tx = tileSize;
+      const ty = tileSize;
+      const cx = tx + tileSize * 0.5;
+      const cy = ty + tileSize * 0.5;
+
+      for (const mode of ['explored', 'calm'] as const) {
+        const fog = mode === 'explored' ? 'explored' : 'visible';
+        // Baseline edgeMask === 0 control must remain bit-exact outer L-ticks (inset=0.08, tick=0.14)
+        const baseRec = createOpRecorder();
+        const baseCells = buildDoorway3x3(0, fog);
+        drawCorrodeTideOverlay(
+          baseRec.ctx,
+          { phase: 'calm', floodedMask: centerFloodMask },
+          3,
+          3,
+          baseCells,
+          0,
+          0,
+          tileSize,
+          FLOOR_THEMES[4],
+          0.25,
+          baseCells,
+          null,
+        );
+        expect(baseRec.getSaveDepth()).toBe(0);
+        const baseStroke = baseRec.ops.find((o) => o.op === 'stroke');
+        expect(baseStroke).toBeDefined();
+        expect(baseStroke?.xs?.[1]).toBeCloseTo(tx + tileSize * 0.08, 6);
+        expect(baseStroke?.xs?.[2]).toBeCloseTo(tx + tileSize * 0.22, 6);
+
+        for (const mask of physicalMasks) {
+          const cells = buildDoorway3x3(mask, fog);
+          const rec = createOpRecorder();
+          drawCorrodeTideOverlay(
+            rec.ctx,
+            { phase: 'calm', floodedMask: centerFloodMask },
+            3,
+            3,
+            cells,
+            0,
+            0,
+            tileSize,
+            FLOOR_THEMES[4],
+            0.25,
+            cells,
+            null,
+          );
+          expect(rec.getSaveDepth()).toBe(0);
+          const strokeOp = rec.ops.find((o) => o.op === 'stroke');
+          expect(strokeOp, `standalone ${mode} ts=${tileSize} mask=${mask} must stroke L-ticks`).toBeDefined();
+          const segs = strokeOp?.segments ?? [];
+          expect(segs.length, `standalone ${mode} ts=${tileSize} mask=${mask} must emit 8 L-tick segments`).toBe(8);
+          const hw = (strokeOp?.lineWidth ?? 0) * 0.5;
+
+          for (const seg of segs) {
+            const { exact, conservative } = minPaintedSegmentDistFromCenter(seg, hw, cx, cy);
+            expect(
+              exact,
+              `standalone ${mode} ts=${tileSize} mask=${mask} painted stroke exact dist (${(exact / tileSize).toFixed(4)}*ts) must stay strictly > 0.40*ts`,
+            ).toBeGreaterThan(minClearR);
+            expect(
+              conservative,
+              `standalone ${mode} ts=${tileSize} mask=${mask} painted stroke conservative dist (${(conservative / tileSize).toFixed(4)}*ts) must stay strictly > 0.40*ts`,
+            ).toBeGreaterThan(minClearR);
+
+            if (tileSize >= 16) {
+              const minX = Math.min(seg[0], seg[2]) - hw;
+              const maxX = Math.max(seg[0], seg[2]) + hw;
+              const minY = Math.min(seg[1], seg[3]) - hw;
+              const maxY = Math.max(seg[1], seg[3]) + hw;
+              if ((mask & DOORWAY_WEST) !== 0) {
+                expect(minX, `ts=${tileSize} mask=${mask} clears West sill`).toBeGreaterThan(tx + sillBand);
+              }
+              if ((mask & DOORWAY_EAST) !== 0) {
+                expect(maxX, `ts=${tileSize} mask=${mask} clears East sill`).toBeLessThan(tx + tileSize - sillBand);
+              }
+              if ((mask & DOORWAY_NORTH) !== 0) {
+                expect(minY, `ts=${tileSize} mask=${mask} clears North sill`).toBeGreaterThan(ty + sillBand);
+              }
+              if ((mask & DOORWAY_SOUTH) !== 0) {
+                expect(maxY, `ts=${tileSize} mask=${mask} clears South sill`).toBeLessThan(ty + tileSize - sillBand);
+              }
+            }
+          }
+        }
+      }
+    }
+
+    // 2. drawDungeonViewport on flooded doorway-threshold tiles bearing static room seals ('sanctuary'/'relic'):
+    //    verifies 0 tide strokes intrude inside 0.40*tileSize, doorway sills stay cleared, AND seals draw ONCE!
+    const p4 = FLOOR_THEMES[4].palette;
+    for (const [vpW, vpH, expectedTs] of [
+      [200, 180, 48],
+      [300, 260, 64],
+    ] as const) {
+      for (const mode of ['explored', 'calm'] as const) {
+        const fog = mode === 'explored' ? 'explored' : 'visible';
+        const marker = mode === 'explored' ? 'sanctuary' : 'relic';
+        for (const mask of physicalMasks) {
+          const cells = buildDoorway3x3(mask, fog, marker);
+          const view: DungeonRenderView = {
+            width: 3,
+            height: 3,
+            floor: 4,
+            playerX: Number.NaN,
+            playerY: Number.NaN,
+            cells,
+            corrodeTide: { phase: 'calm', floodedMask: centerFloodMask },
+          };
+          const rec = createOpRecorder();
+          drawDungeonViewport(rec.ctx, view, vpW, vpH, 0.25, { skipPlayerToken: true });
+          expect(rec.getSaveDepth()).toBe(0);
+
+          const originX = Math.round(vpW * 0.5 - 1.5 * expectedTs);
+          const originY = Math.round(vpH * 0.5 - 1.5 * expectedTs);
+          const tx = originX + expectedTs;
+          const ty = originY + expectedTs;
+          const cx = tx + expectedTs * 0.5;
+          const cy = ty + expectedTs * 0.5;
+          const sillBand = expectedTs * 0.13;
+
+          const tideStroke = rec.ops.find(
+            (o) =>
+              o.op === 'stroke' &&
+              o.lineCap === 'square' &&
+              (o.segments?.length ?? 0) === 8 &&
+              (mode === 'explored'
+                ? o.style === withAlpha(p4.accentBright, 0.5)
+                : o.style === p4.accentBright && Math.abs(o.alpha - 0.58) < 1e-4),
+          );
+          expect(tideStroke, `viewport ${expectedTs}px ${mode} mask=${mask} must emit tide L-ticks`).toBeDefined();
+          const hw = (tideStroke?.lineWidth ?? 0) * 0.5;
+          for (const seg of tideStroke?.segments ?? []) {
+            const { exact, conservative } = minPaintedSegmentDistFromCenter(seg, hw, cx, cy);
+            expect(exact, `viewport ${expectedTs}px ${mode} mask=${mask} exact clearance > 0.40*ts`).toBeGreaterThan(
+              expectedTs * 0.4,
+            );
+            expect(
+              conservative,
+              `viewport ${expectedTs}px ${mode} mask=${mask} conservative clearance > 0.40*ts`,
+            ).toBeGreaterThan(expectedTs * 0.4);
+            if ((mask & DOORWAY_WEST) !== 0) {
+              expect(Math.min(seg[0], seg[2]) - hw).toBeGreaterThan(tx + sillBand);
+            }
+            if ((mask & DOORWAY_EAST) !== 0) {
+              expect(Math.max(seg[0], seg[2]) + hw).toBeLessThan(tx + expectedTs - sillBand);
+            }
+            if ((mask & DOORWAY_NORTH) !== 0) {
+              expect(Math.min(seg[1], seg[3]) - hw).toBeGreaterThan(ty + sillBand);
+            }
+            if ((mask & DOORWAY_SOUTH) !== 0) {
+              expect(Math.max(seg[1], seg[3]) + hw).toBeLessThan(ty + expectedTs - sillBand);
+            }
+          }
+
+          // Static room seal on doorway tile must draw ONCE (never double-composited!)
+          if (mode === 'explored') {
+            const expSealStrokes = rec.ops.filter(
+              (o) => o.op === 'stroke' && o.style === withAlpha(PALETTE.jadeBright, 0.48) && o.alpha < 0.9,
+            );
+            expect(expSealStrokes, `viewport ${expectedTs}px explored mask=${mask} sanctuary seal draws ONCE`).toHaveLength(1);
+          } else {
+            const visSealStrokes = rec.ops.filter((o) => o.op === 'stroke' && o.style === PALETTE.jadeBright);
+            expect(visSealStrokes, `viewport ${expectedTs}px calm mask=${mask} relic seal draws ONCE`).toHaveLength(1);
+          }
+        }
+      }
+    }
+
+    // 3. Exhaustive sweep across ALL 15 non-zero edgeMask in [1..15] x ALL integer tileSize in [12..64] x ['explored', 'calm']:
+    //    verifies every square-capped corner L-tick segment clears > 0.40*tileSize (both exact & conservative),
+    //    clears every active doorway sill on tileSize >= 16, emits non-zero arms, and keeps edgeMask === 0 bit-identical!
+    for (let tileSize = 12; tileSize <= 64; tileSize += 1) {
+      const scale = tileSize / 48;
+      const inset = tileSize * 0.08;
+      const tick = tileSize * 0.14;
+      const sillBase = tileSize * 0.14;
+      const sillBand = tileSize * 0.13;
+      const tx = 100;
+      const ty = 200;
+      const cx = tx + tileSize * 0.5;
+      const cy = ty + tileSize * 0.5;
+      for (const [mode, lw] of [
+        ['explored', Math.max(1.0, 1.28 * scale)],
+        ['calm', Math.max(1.1, 1.35 * scale)],
+      ] as const) {
+        const hw = lw * 0.5;
+        const sillInset = sillBase + hw;
+        for (let edgeMask = 1; edgeMask <= 15; edgeMask += 1) {
+          const rec = createOpRecorder();
+          rec.ctx.lineWidth = lw;
+          rec.ctx.lineCap = 'square';
+          rec.ctx.beginPath();
+          traceCorrodeTideCornerTicks(rec.ctx, tx, ty, tileSize, inset, tick, sillInset, hw, edgeMask);
+          rec.ctx.stroke();
+          const strokeOp = rec.ops[0];
+          expect(strokeOp, `${mode} ts=${tileSize} mask=${edgeMask} emits stroke`).toBeDefined();
+          const segs = strokeOp?.segments ?? [];
+          expect(segs, `${mode} ts=${tileSize} mask=${edgeMask} emits 8 segments`).toHaveLength(8);
+          for (const seg of segs) {
+            const len = Math.hypot(seg[2] - seg[0], seg[3] - seg[1]);
+            expect(len, `${mode} ts=${tileSize} mask=${edgeMask} non-zero arm length`).toBeGreaterThan(0);
+            const { exact, conservative } = minPaintedSegmentDistFromCenter(seg, hw, cx, cy);
+            expect(
+              exact,
+              `${mode} ts=${tileSize} mask=${edgeMask} exact clearance (${(exact / tileSize).toFixed(4)}*ts) > 0.40*ts`,
+            ).toBeGreaterThan(tileSize * 0.4);
+            expect(
+              conservative,
+              `${mode} ts=${tileSize} mask=${edgeMask} conservative clearance (${(conservative / tileSize).toFixed(4)}*ts) > 0.40*ts`,
+            ).toBeGreaterThan(tileSize * 0.4);
+            if (tileSize >= 16) {
+              const minX = Math.min(seg[0], seg[2]) - hw;
+              const maxX = Math.max(seg[0], seg[2]) + hw;
+              const minY = Math.min(seg[1], seg[3]) - hw;
+              const maxY = Math.max(seg[1], seg[3]) + hw;
+              if ((edgeMask & DOORWAY_WEST) !== 0) {
+                expect(minX, `${mode} ts=${tileSize} mask=${edgeMask} clears West sill`).toBeGreaterThan(tx + sillBand);
+              }
+              if ((edgeMask & DOORWAY_EAST) !== 0) {
+                expect(maxX, `${mode} ts=${tileSize} mask=${edgeMask} clears East sill`).toBeLessThan(
+                  tx + tileSize - sillBand,
+                );
+              }
+              if ((edgeMask & DOORWAY_NORTH) !== 0) {
+                expect(minY, `${mode} ts=${tileSize} mask=${edgeMask} clears North sill`).toBeGreaterThan(ty + sillBand);
+              }
+              if ((edgeMask & DOORWAY_SOUTH) !== 0) {
+                expect(maxY, `${mode} ts=${tileSize} mask=${edgeMask} clears South sill`).toBeLessThan(
+                  ty + tileSize - sillBand,
+                );
+              }
+            }
+          }
+        }
+      }
+    }
+    // 4. [aafaf523 P2] Defensive [R47-4c] hardening of exported traceCorrodeTideCornerTicks:
+    //    must no-op (0 segments) on non-finite / non-positive / negative metrics, mask edgeMask to 4 bits,
+    //    and skip corners pushed strictly inside clearRadius (0 zero-length square-cap dots).
+    const malformedCases: readonly (readonly [number, number, number, number, number, number, number, number])[] = [
+      [Number.NaN, 0, 48, 3.84, 6.72, 7.6, 0.9, 1],
+      [0, Number.POSITIVE_INFINITY, 48, 3.84, 6.72, 7.6, 0.9, 1],
+      [0, 0, Number.POSITIVE_INFINITY, 3.84, 6.72, 7.6, 0.9, 0],
+      [0, 0, Number.POSITIVE_INFINITY, 3.84, 6.72, 7.6, 0.9, 1],
+      [0, 0, 48, 3.84, Number.NaN, 7.6, 0.9, 0],
+      [0, 0, 48, 3.84, Number.POSITIVE_INFINITY, 7.6, 0.9, 1],
+      [0, 0, 0, -5, 6.72, 7.6, 0.9, 0],
+      [0, 0, -10, -8, 6.72, 7.6, 0.9, 1],
+      [0, 0, 48, 3.84, -10, 7.6, 0.9, 0],
+      [0, 0, 48, 3.84, -10, 7.6, 0.9, 1],
+      [0, 0, 48, 3.84, 0, 7.6, 0.9, 1],
+      [0, 0, 48, -1, 6.72, 7.6, 0.9, 0],
+      [0, 0, 48, 3.84, 6.72, -1, 0.9, 1],
+      [0, 0, 48, 3.84, 6.72, 7.6, Number.NaN, 1],
+      [0, 0, 48, 3.84, 6.72, 7.6, -0.5, 1],
+      [0, 0, 48, 3.84, 6.72, 7.6, 0.9, Number.NaN],
+    ];
+    for (const [tx, ty, ts, ins, tk, sIns, hLw, mask] of malformedCases) {
+      const mRec = createOpRecorder();
+      mRec.ctx.beginPath();
+      traceCorrodeTideCornerTicks(mRec.ctx, tx, ty, ts, ins, tk, sIns, hLw, mask);
+      mRec.ctx.stroke();
+      expect(
+        (mRec.ops[0]?.segments ?? []).length,
+        `malformed traceCorrodeTideCornerTicks(${tx},${ty},${ts},${ins},${tk},${sIns},${hLw},${mask}) must emit 0 segments`,
+      ).toBe(0);
+    }
+
+    // 4-bit edgeMask masking: edgeMask=16 has (16 & 0x0f) === 0 and must match edgeMask=0 bit-identically.
+    const mask0Rec = createOpRecorder();
+    mask0Rec.ctx.beginPath();
+    traceCorrodeTideCornerTicks(mask0Rec.ctx, 0, 0, 48, 3.84, 6.72, 7.6, 0.9, 0);
+    mask0Rec.ctx.stroke();
+    const mask16Rec = createOpRecorder();
+    mask16Rec.ctx.beginPath();
+    traceCorrodeTideCornerTicks(mask16Rec.ctx, 0, 0, 48, 3.84, 6.72, 7.6, 0.9, 16);
+    mask16Rec.ctx.stroke();
+    expect(mask16Rec.ops[0]?.segments ?? []).toEqual(mask0Rec.ops[0]?.segments ?? []);
+
+    // Zero-arm corner skip: corner pushed inside clearRadius (sillInset=20 on ts=48, mask=15) emits 0 strokes.
+    const insideRec = createOpRecorder();
+    insideRec.ctx.beginPath();
+    traceCorrodeTideCornerTicks(insideRec.ctx, 0, 0, 48, 3.84, 6.72, 20, 1, 15);
+    insideRec.ctx.stroke();
+    expect((insideRec.ops[0]?.segments ?? []).length, 'corners inside clearRadius must emit 0 zero-length dots').toBe(0);
+  });
+
+  it('[9f73 #5 P1] Floor 1 minimap floorLantern preserves monotonic luminance polarity L(floorVisible) < L(floorLantern) < L(wallVisible) and >= 1.15:1 separation + >= 4.0:1 marker legibility across Normal & Machado P/D/T', () => {
+    const f1 = getFloorMinimapPalette(1);
+    expect(getFloorMinimapPalette(undefined)).toBe(f1);
+
+    // FLOOR_THEMES[1].palette stays 100% locked to PALETTE.* tokens (zero hex drift!)
+    const p1 = FLOOR_THEMES[1].palette;
+    expect(p1.floorWash).toBe(PALETTE.bgPanel);
+    expect(p1.wallCap).toBe(PALETTE.inkWash);
+    expect(p1.lanternCorePrimary).toBe(PALETTE.amberPrimary);
+
+    const parsedLantern = parseStyleColor(f1.floorLantern, 1);
+    const floorVisRgb = hexToRgb(f1.floorVisible);
+    const wallVisRgb = hexToRgb(f1.wallVisible);
+    const compLantern = blendRgb(parsedLantern.rgb, floorVisRgb, parsedLantern.alpha);
+
+    const normalFloorL = rgbLum(floorVisRgb);
+    const normalLanternL = rgbLum(compLantern);
+    const normalWallL = rgbLum(wallVisRgb);
+    expect(normalFloorL, '1F Normal L(floorVisible) < L(floorLantern)').toBeLessThan(normalLanternL);
+    expect(normalLanternL, '1F Normal L(floorLantern) < L(wallVisible)').toBeLessThan(normalWallL);
+    expect(cr(normalWallL, normalLanternL), '1F Normal CR(wallVisible, floorLantern) >= 1.15').toBeGreaterThanOrEqual(1.15);
+    expect(cr(normalLanternL, normalFloorL), '1F Normal CR(floorLantern, floorVisible) >= 1.15').toBeGreaterThanOrEqual(1.15);
+    expect(f1.floorLantern).toBe(withAlpha(PALETTE.amberPrimary, 0.09));
+
+    const minimapMarkers: readonly (readonly [string, string])[] = [
+      ['entrance(textPrimary)', PALETTE.textPrimary],
+      ['encounter/elite(foeOchre)', PALETTE.foeOchre],
+      ['relic/secret(jadeBright)', PALETTE.jadeBright],
+      ['sanctuary(allyTeal)', PALETTE.allyTeal],
+      ['exit/vault(amberBright)', PALETTE.amberBright],
+      ['boss/trap(dangerCoral)', PALETTE.dangerCoral],
+      ['altar(weaknessViolet)', PALETTE.weaknessViolet],
+    ];
+
+    for (const [label, hex] of minimapMarkers) {
+      const mkRgb = hexToRgb(hex);
+      expect(cr(rgbLum(mkRgb), normalLanternL), `1F Normal CR(${label}, floorLantern) >= 4.0`).toBeGreaterThanOrEqual(4.0);
+    }
+
+    for (const [mode, mat] of CVD_MODES) {
+      const simFloorL = simLum(floorVisRgb, mat);
+      const simLanternL = simLum(compLantern, mat);
+      const simWallL = simLum(wallVisRgb, mat);
+      expect(simFloorL, `1F ${mode} L(floorVisible) < L(floorLantern)`).toBeLessThan(simLanternL);
+      expect(simLanternL, `1F ${mode} L(floorLantern) < L(wallVisible)`).toBeLessThan(simWallL);
+      expect(cr(simWallL, simLanternL), `1F ${mode} CR(wallVisible, floorLantern) >= 1.15`).toBeGreaterThanOrEqual(1.15);
+      expect(cr(simLanternL, simFloorL), `1F ${mode} CR(floorLantern, floorVisible) >= 1.15`).toBeGreaterThanOrEqual(1.15);
+      for (const [label, hex] of minimapMarkers) {
+        const mkRgb = hexToRgb(hex);
+        expect(cr(simLum(mkRgb, mat), simLanternL), `1F ${mode} CR(${label}, floorLantern) >= 4.0`).toBeGreaterThanOrEqual(4.0);
+      }
+    }
   });
 });
