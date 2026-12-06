@@ -37,6 +37,7 @@ import {
   hashShadow,
   stepShadow,
   verifyDomMatchesShadow,
+  type BotActionPlan,
 } from './strategy';
 
 export type MotionPreset = 'normal' | 'os-reduced' | 'ui-reduced';
@@ -684,12 +685,13 @@ export function validateBattleEntries(
 ): readonly string[] {
   const requireCanonical60Hz = options?.requireCanonical60Hz === true;
   const errors: string[] = [];
-  if (motionOption === 'both') {
+  if (runs.length >= 2) {
     const withShots = runs.filter((r) => r.screenshotsEnabled === true);
     const withoutShots = runs.filter((r) => r.screenshotsEnabled === false);
     if (withShots.length > 0 && withoutShots.length > 0) {
+      const prefix = motionOption === 'both' ? 'motion=both' : 'battleEntries';
       errors.push(
-        `motion=both: mixed screenshotsEnabled runs ([ON: ${withShots.map((r) => r.runLabel).join(', ')}] vs [OFF: ${withoutShots.map((r) => r.runLabel).join(', ')}]) — cannot mix screenshot-enabled and screenshot-disabled runs in cross-motion comparison`,
+        `${prefix}: mixed screenshotsEnabled runs ([ON: ${withShots.map((r) => r.runLabel).join(', ')}] vs [OFF: ${withoutShots.map((r) => r.runLabel).join(', ')}]) — cannot mix screenshot-enabled and screenshot-disabled runs in cross-run comparison`,
       );
     }
   }
@@ -1039,6 +1041,286 @@ export async function configureMotionPreset(
   };
 }
 
+/**
+ * Returns true ONLY for R48 pact-setup coaching hints on `.nc-pact-hint-strip`,
+ * excluding R61 (`037e2ee`) full-party `[Shift+P]` codex-only shortcut fallbacks.
+ */
+export function isR48PactSetupHint(
+  dom: Pick<DomSnapshot, 'pactHintVisible' | 'pactHintText'>,
+): boolean {
+  if (dom.pactHintVisible !== true) {
+    return false;
+  }
+  const text = (dom.pactHintText ?? '').trim();
+  if (text.length === 0) {
+    return false;
+  }
+  return !text.includes('满编直投') && !text.includes('[Shift+P]');
+}
+
+/**
+ * Minimum inter-dispatch spacing for consecutive identical turn-advancing battle
+ * actions so `ExploreScene.ts` same-key double-tap discard (`0.18s` normal /
+ * `0.08s` reduced, `@mon-core` `tmp-r56-battle-feel-polish`) never drops an
+ * intentional sequential bot turn on either 60Hz (`16.7ms/f`) or 24Hz `--gpu` (`42.3ms/f`).
+ */
+export const BATTLE_SAME_ACTION_MIN_GAP_NORMAL_MS = 230;
+export const BATTLE_SAME_ACTION_MIN_GAP_REDUCED_MS = 130;
+
+export interface BattleTurnActionKey {
+  readonly actionSig: string;
+  readonly primaryKey: string;
+}
+
+export class BattleSameActionCadenceTracker {
+  private readonly preset: MotionPreset;
+  private lastCommittedAction: BattleTurnActionKey | null = null;
+  private lastCommittedAtMs = 0;
+  private lastCommittedRafSeq: number | null = null;
+
+  public constructor(preset: MotionPreset) {
+    this.preset = preset;
+  }
+
+  public reset(): void {
+    this.lastCommittedAction = null;
+    this.lastCommittedAtMs = 0;
+    this.lastCommittedRafSeq = null;
+  }
+
+  public isSameAction(nextAction: BattleTurnActionKey | null): boolean {
+    if (this.lastCommittedAction === null || nextAction === null) {
+      return false;
+    }
+    return (
+      this.lastCommittedAction.actionSig === nextAction.actionSig ||
+      this.lastCommittedAction.primaryKey === nextAction.primaryKey
+    );
+  }
+
+  public getElapsedSinceCommitMs(nowMs: number): number {
+    if (this.lastCommittedAction === null) {
+      return Number.POSITIVE_INFINITY;
+    }
+    const delta = nowMs - this.lastCommittedAtMs;
+    return Number.isFinite(delta) ? Math.max(0, delta) : 0;
+  }
+
+  public getLastCommittedRafSeq(): number | null {
+    return this.lastCommittedRafSeq;
+  }
+
+  public computePreDispatchWaitMs(
+    nextAction: BattleTurnActionKey | null,
+    nowMs: number,
+  ): number {
+    return resolveBattleSameActionCadenceWaitMs({
+      preset: this.preset,
+      prevAction: this.lastCommittedAction,
+      nextAction,
+      elapsedSinceLastDispatchMs: nowMs - this.lastCommittedAtMs,
+    });
+  }
+
+  public recordCommitted(
+    committedAction: BattleTurnActionKey | null,
+    committedAtMs: number,
+    committedRafSeq: number | null = null,
+  ): void {
+    if (committedAction === null) {
+      this.reset();
+      return;
+    }
+    this.lastCommittedAction = committedAction;
+    this.lastCommittedAtMs = committedAtMs;
+    this.lastCommittedRafSeq =
+      committedRafSeq !== null && Number.isFinite(committedRafSeq) ? committedRafSeq : null;
+  }
+}
+
+/**
+ * Covers Phaser's initial ~120-frame startup `dt=16.67ms` clamp with a 40-frame safety margin.
+ * Because `probe.ts` resets `rafSeq` to `0` on every initial boot AND every `page.reload()`,
+ * gating on `rafSeq < PHASER_STARTUP_COOLDOWN_RAF_LIMIT` protects initial Battle #1, early
+ * Battle #2+, AND post-F5 reload battles uniformly.
+ */
+export const PHASER_STARTUP_COOLDOWN_RAF_LIMIT = 160;
+
+/**
+ * Computes the median positive rAF interval from >=3 samples so a single compressed
+ * vsync tick (<30ms after a late frame) cannot defeat low-Hz startup detection.
+ */
+export function computeMedianRafPeriodMs(deltas: readonly number[]): number {
+  const valid = deltas
+    .filter((d) => Number.isFinite(d) && d > 0)
+    .sort((a, b) => a - b);
+  if (valid.length === 0) {
+    return 0;
+  }
+  const mid = Math.floor(valid.length / 2);
+  if (valid.length % 2 === 1) {
+    return valid[mid]!;
+  }
+  return (valid[mid - 1]! + valid[mid]!) / 2;
+}
+
+/**
+ * During Phaser's initial ~120-frame startup cooldown, `dt` is clamped to `16.67ms`
+ * even when `--gpu` runs at `24Hz` (`~42.3ms/frame`), so `0.18s` takes `11` frames
+ * (`~465ms` wall time) and `0.08s` takes `5` frames (`~212ms`). Returns `0` at 60Hz
+ * (`measuredRafMs < 30`) or past `PHASER_STARTUP_COOLDOWN_RAF_LIMIT`, and the exact
+ * remaining safety frames at low-Hz.
+ */
+export function resolveLowHzStartupExtraCadenceFrames(params: {
+  readonly preset: MotionPreset;
+  readonly measuredRafMs: number;
+  readonly totalElapsedSinceCommitMs: number;
+  readonly currentRafSeq?: number | null;
+  readonly lastCommittedRafSeq?: number | null;
+}): number {
+  if (
+    params.currentRafSeq !== undefined &&
+    params.currentRafSeq !== null &&
+    Number.isFinite(params.currentRafSeq) &&
+    params.currentRafSeq >= PHASER_STARTUP_COOLDOWN_RAF_LIMIT
+  ) {
+    return 0;
+  }
+  if (!Number.isFinite(params.measuredRafMs) || params.measuredRafMs < 30) {
+    return 0;
+  }
+  const minStartupFrames = params.preset === 'ui-reduced' ? 6 : 12;
+  if (
+    params.currentRafSeq !== undefined &&
+    params.currentRafSeq !== null &&
+    params.lastCommittedRafSeq !== undefined &&
+    params.lastCommittedRafSeq !== null &&
+    Number.isFinite(params.currentRafSeq) &&
+    Number.isFinite(params.lastCommittedRafSeq) &&
+    params.currentRafSeq >= params.lastCommittedRafSeq
+  ) {
+    const exactFramesElapsed = Math.floor(params.currentRafSeq - params.lastCommittedRafSeq);
+    return Math.max(0, minStartupFrames - exactFramesElapsed);
+  }
+  const safeElapsed = Number.isFinite(params.totalElapsedSinceCommitMs)
+    ? Math.max(0, params.totalElapsedSinceCommitMs)
+    : 0;
+  const approxFramesElapsed = Math.floor(safeElapsed / params.measuredRafMs);
+  return Math.max(0, minStartupFrames - approxFramesElapsed);
+}
+
+export interface BattleSameActionCadenceWaitAdapter {
+  readonly preset: MotionPreset;
+  readonly cadence: BattleSameActionCadenceTracker;
+  readonly nextAction: BattleTurnActionKey | null;
+  readonly readRafSeq: () => Promise<number | null>;
+  readonly sampleThreeRafDeltas: () => Promise<readonly number[]>;
+  readonly waitAnimationFrame: () => Promise<void>;
+  readonly sleepMs: (ms: number) => Promise<void>;
+  readonly nowMs: () => number;
+  readonly getCachedStartupRafPeriodMs: () => number | null;
+  readonly setCachedStartupRafPeriodMs: (ms: number) => void;
+}
+
+export async function waitForBattleSameActionCadence(
+  adapter: BattleSameActionCadenceWaitAdapter,
+): Promise<{ readonly sleptMs: number; readonly extraFramesWaited: number; readonly measuredRafMs: number }> {
+  if (adapter.nextAction === null || !adapter.cadence.isSameAction(adapter.nextAction)) {
+    return { sleptMs: 0, extraFramesWaited: 0, measuredRafMs: 0 };
+  }
+  const cadenceWaitMs = adapter.cadence.computePreDispatchWaitMs(
+    adapter.nextAction,
+    adapter.nowMs(),
+  );
+  if (cadenceWaitMs > 0) {
+    await adapter.sleepMs(cadenceWaitMs);
+  }
+  const preRafSeq = await adapter.readRafSeq();
+  const inPhaserStartupWindow =
+    preRafSeq !== null && preRafSeq < PHASER_STARTUP_COOLDOWN_RAF_LIMIT;
+  if (inPhaserStartupWindow) {
+    let measuredRafMs = adapter.getCachedStartupRafPeriodMs();
+    if (measuredRafMs === null) {
+      const deltas = await adapter.sampleThreeRafDeltas();
+      measuredRafMs = computeMedianRafPeriodMs(deltas);
+      if (measuredRafMs > 0) {
+        adapter.setCachedStartupRafPeriodMs(measuredRafMs);
+      }
+    }
+    const afterSampleRafSeq = await adapter.readRafSeq();
+    const extraFrames = resolveLowHzStartupExtraCadenceFrames({
+      preset: adapter.preset,
+      measuredRafMs,
+      totalElapsedSinceCommitMs: adapter.cadence.getElapsedSinceCommitMs(adapter.nowMs()),
+      currentRafSeq: afterSampleRafSeq,
+      lastCommittedRafSeq: adapter.cadence.getLastCommittedRafSeq(),
+    });
+    let framesWaited = 0;
+    for (let f = 0; f < extraFrames; f += 1) {
+      await adapter.waitAnimationFrame();
+      framesWaited += 1;
+    }
+    if (cadenceWaitMs > 0 && framesWaited === 0) {
+      await adapter.waitAnimationFrame();
+      framesWaited += 1;
+    }
+    return { sleptMs: cadenceWaitMs, extraFramesWaited: framesWaited, measuredRafMs };
+  }
+  if (cadenceWaitMs > 0) {
+    await adapter.waitAnimationFrame();
+    return { sleptMs: cadenceWaitMs, extraFramesWaited: 1, measuredRafMs: 0 };
+  }
+  return { sleptMs: 0, extraFramesWaited: 0, measuredRafMs: 0 };
+}
+
+export function serializeBattleTurnActionSignature(
+  plan: Pick<BotActionPlan, 'simInput' | 'keys'>,
+): BattleTurnActionKey | null {
+  switch (plan.simInput.type) {
+    case 'use_skill': {
+      const nonTabKey = [...plan.keys].reverse().find((k) => k !== 'Tab') ?? `skill:${plan.simInput.skillIndex}`;
+      return { actionSig: `skill:${plan.simInput.skillIndex}`, primaryKey: nonTabKey };
+    }
+    case 'switch_active':
+      return {
+        actionSig: `switch:${plan.simInput.memberIndex}`,
+        primaryKey: `Digit${plan.simInput.memberIndex + 1}`,
+      };
+    case 'attempt_pact':
+      return { actionSig: 'pact', primaryKey: 'KeyP' };
+    default:
+      return null;
+  }
+}
+
+export function resolveBattleSameActionCadenceWaitMs(params: {
+  readonly preset: MotionPreset;
+  readonly prevAction: BattleTurnActionKey | null;
+  readonly nextAction: BattleTurnActionKey | null;
+  readonly elapsedSinceLastDispatchMs: number;
+}): number {
+  if (params.prevAction === null || params.nextAction === null) {
+    return 0;
+  }
+  const sameAction =
+    params.prevAction.actionSig === params.nextAction.actionSig ||
+    params.prevAction.primaryKey === params.nextAction.primaryKey;
+  if (!sameAction) {
+    return 0;
+  }
+  // Mirror `sceneHelpers.ts:resolveEffectiveMotionMode` + `ExploreScene.ts:getBattleTurnCadenceSec`:
+  // `os-reduced` keeps `reducedMotion === false` (`data-nc-motion="full"`, 0.18s cadence);
+  // ONLY `ui-reduced` sets `reducedMotion === true` (0.08s cadence).
+  const minGapMs =
+    params.preset === 'ui-reduced'
+      ? BATTLE_SAME_ACTION_MIN_GAP_REDUCED_MS
+      : BATTLE_SAME_ACTION_MIN_GAP_NORMAL_MS;
+  const safeElapsed = Number.isFinite(params.elapsedSinceLastDispatchMs)
+    ? Math.max(0, params.elapsedSinceLastDispatchMs)
+    : 0;
+  return Math.max(0, Math.ceil(minGapMs - safeElapsed));
+}
+
 export async function waitForDomSync(
   page: CdpPage,
   shadow: RunState,
@@ -1262,6 +1544,19 @@ export async function playRunOnPage(options: PlayRunOnPageOptions): Promise<Play
   let verifiedBattleCanvas = false;
   const capturedFloors = new Set<number>([shadow.floor]);
   let midRunReloadTriggered = false;
+  const battleCadence = new BattleSameActionCadenceTracker(options.preset);
+  let cachedStartupRafPeriodMs: number | null = null;
+  const readProbeRafSeq = async (): Promise<number | null> => {
+    const seq = await page.evaluate<number | null>(
+      'window.__ncPlaytestProbe && typeof window.__ncPlaytestProbe.getBlitStatus === "function" ? window.__ncPlaytestProbe.getBlitStatus().rafSeq : null',
+    );
+    return typeof seq === 'number' && Number.isFinite(seq) ? seq : null;
+  };
+  const sampleThreeRafDeltas = async (): Promise<readonly number[]> =>
+    page.evaluate<number[]>(
+      'new Promise((r) => window.requestAnimationFrame((t1) => window.requestAnimationFrame((t2) => window.requestAnimationFrame((t3) => window.requestAnimationFrame((t4) => r([Math.max(0, t2 - t1), Math.max(0, t3 - t2), Math.max(0, t4 - t3)]))))))',
+      true,
+    );
   let outcome: PlaythroughSummary['outcome'] = 'max_steps';
   const recentExplorePos: string[] = [];
   const battleLog: BattleLogEntry[] = [];
@@ -1315,6 +1610,8 @@ export async function playRunOnPage(options: PlayRunOnPageOptions): Promise<Play
       capturePreReloadSegment,
     });
     reloadPausedMs += Math.max(0, Date.now() - reloadStart);
+    battleCadence.reset();
+    cachedStartupRafPeriodMs = null;
     if (!capturedPreReload) {
       desyncErrors.push(
         `[${options.runLabel}/mid-run-f5-${trigger}] midRunReloadOnce returned without invoking capturePreReloadSegment() before reload (refusing to capture post-reload telemetry as a duplicate preReloadSegment)`,
@@ -1375,6 +1672,23 @@ export async function playRunOnPage(options: PlayRunOnPageOptions): Promise<Play
         expectedInputUnlockMs,
       });
     }
+
+    const nextBattleAction =
+      shadow.phase === 'battle' ? serializeBattleTurnActionSignature(plan) : null;
+    await waitForBattleSameActionCadence({
+      preset: options.preset,
+      cadence: battleCadence,
+      nextAction: nextBattleAction,
+      readRafSeq: readProbeRafSeq,
+      sampleThreeRafDeltas,
+      waitAnimationFrame: () => page.waitAnimationFrame(),
+      sleepMs: sleep,
+      nowMs: () => performance.now(),
+      getCachedStartupRafPeriodMs: () => cachedStartupRafPeriodMs,
+      setCachedStartupRafPeriodMs: (ms: number) => {
+        cachedStartupRafPeriodMs = ms;
+      },
+    });
 
     if (plan.expectsPactReplaceModal === true) {
       for (const key of plan.keys) {
@@ -1460,6 +1774,7 @@ export async function playRunOnPage(options: PlayRunOnPageOptions): Promise<Play
       battlesEntered += 1;
       battlesOnFloor += 1;
       mirror.reset();
+      battleCadence.reset();
       const encounterId = nextShadow.battle?.encounterId ?? '';
       const encNode = prevShadow.dungeon.encounters.find((e) => e.id === encounterId);
       const tier: 'common' | 'elite' | 'boss' =
@@ -1534,7 +1849,7 @@ export async function playRunOnPage(options: PlayRunOnPageOptions): Promise<Play
       if (battleSync.dom.battleChasePillVisible) {
         battleChasePillLeaks += 1;
       }
-      if (battleSync.dom.pactHintVisible === true) {
+      if (isR48PactSetupHint(battleSync.dom)) {
         pactHintSeenCount += 1;
       }
       if ((battleSync.dom.relicSynergyActiveCount ?? 0) > maxRelicSynergiesActive) {
@@ -1544,6 +1859,7 @@ export async function playRunOnPage(options: PlayRunOnPageOptions): Promise<Play
       domCheckpoints.push(serializeDomCheckpoint(`battle-enter#${battlesEntered}`, battleSync.dom));
     } else if (leavingBattle) {
       mirror.reset();
+      battleCadence.reset();
       if (activeBattleTracker !== null) {
         let pactedSpeciesId = activeBattleTracker.pactedSpeciesId;
         let fled = false;
@@ -1609,6 +1925,9 @@ export async function playRunOnPage(options: PlayRunOnPageOptions): Promise<Play
       }
       await runMidRunReloadHookIfDue('battle_exit');
     } else {
+      if (endedBattleToTerminal) {
+        battleCadence.reset();
+      }
       if (endedBattleToTerminal && activeBattleTracker !== null) {
         let pactedSpeciesId = activeBattleTracker.pactedSpeciesId;
         for (const ev of shadow.lastEvents) {
@@ -1668,11 +1987,16 @@ export async function playRunOnPage(options: PlayRunOnPageOptions): Promise<Play
         context: `${options.runLabel}/act#${actionsTaken}/${plan.reason}`,
       });
       if (shadow.phase === 'battle') {
+        // Anchor battle same-action cadence strictly AFTER waitForDomSync confirms
+        // ExploreScene actually committed the turn and re-armed armBattleTurnCadence()
+        // (prevents A -> B(deferred) -> B premature countdown).
+        const committedRafSeq = await readProbeRafSeq();
+        battleCadence.recordCommitted(nextBattleAction, performance.now(), committedRafSeq);
         battleCheckpointsChecked += 1;
         if (stepSync.dom.battleChasePillVisible) {
           battleChasePillLeaks += 1;
         }
-        if (stepSync.dom.pactHintVisible === true) {
+        if (isR48PactSetupHint(stepSync.dom)) {
           pactHintSeenCount += 1;
         }
       }

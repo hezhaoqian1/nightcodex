@@ -583,6 +583,8 @@ interface RegisteredBossPhaseTransitionSaveSpec {
   readonly spdDelta: number;
   readonly defDelta?: number;
   readonly fallbackAllShield?: number;
+  readonly phaseSkillIds?: readonly string[];
+  readonly maxSelfEmber?: number;
 }
 
 interface RegisteredBossSaveSpec {
@@ -610,7 +612,7 @@ const REGISTERED_BOSS_SAVE_SPECS: Readonly<Partial<Record<BossArchetypeId, Regis
       summonSpeciesId: 'corrode_silt',
       summonScaleBp: 7200,
       phaseTransitions: {
-        2: { shieldGain: 88, spdDelta: 1, defDelta: 8, fallbackAllShield: 10 },
+        2: { shieldGain: 84, spdDelta: 1, defDelta: 16, fallbackAllShield: 10 },
       },
       phaseCharges: {
         1: {
@@ -636,10 +638,10 @@ const REGISTERED_BOSS_SAVE_SPECS: Readonly<Partial<Record<BossArchetypeId, Regis
           basePower: 210,
           pierceShield: false,
           chargeTurns: 2,
-          chargeShieldGain: 32,
+          chargeShieldGain: 30,
           chargeCadenceTurns: 2,
-          interruptKinds: ['shield_break'],
-          backlashDamageBp: 1400,
+          interruptKinds: ['shield_break', 'counter_element', 'charge_lock'],
+          backlashDamageBp: 2000,
           backlashWeakness: 2,
           backlashVulnerable: 2,
           applyCorrode: 2,
@@ -682,7 +684,7 @@ const REGISTERED_BOSS_SAVE_SPECS: Readonly<Partial<Record<BossArchetypeId, Regis
           basePower: 360,
           pierceShield: true,
           chargeTurns: 2,
-          chargeShieldGain: 60,
+          chargeShieldGain: 36,
           chargeCadenceTurns: 2,
           interruptKinds: ['counter_element', 'min_weakness', 'charge_lock'],
           interruptMinWeakness: 2,
@@ -754,7 +756,13 @@ const REGISTERED_BOSS_SAVE_SPECS: Readonly<Partial<Record<BossArchetypeId, Regis
       phaseElements: { 1: 'metal', 2: 'fire', 3: 'earth' },
       phaseTransitions: {
         2: { shieldGain: 40, spdDelta: 7, defDelta: 10, fallbackAllShield: 10 },
-        3: { shieldGain: 36, spdDelta: 2, defDelta: 18 },
+        3: {
+          shieldGain: 36,
+          spdDelta: 2,
+          defDelta: 24,
+          phaseSkillIds: ['ember_mound_pack', 'ember_smoke', 'ember_stoke'],
+          maxSelfEmber: 5,
+        },
       },
       phaseCharges: {
         1: {
@@ -800,7 +808,7 @@ const REGISTERED_BOSS_SAVE_SPECS: Readonly<Partial<Record<BossArchetypeId, Regis
           chargeShieldGain: 90,
           chargeCadenceTurns: 2,
           interruptKinds: ['counter_element', 'shield_break', 'charge_lock'],
-          backlashDamageBp: 1000,
+          backlashDamageBp: 300,
           backlashWeakness: 2,
           backlashVulnerable: 2,
           applyVulnerable: 2,
@@ -1663,6 +1671,7 @@ interface ValidatedCreatureShape {
   readonly hostility: number;
   readonly skillIds: readonly string[];
   readonly affixes: readonly string[];
+  readonly statuses: readonly { readonly id: string; readonly stacks: number; readonly duration: number }[];
   readonly powerScaleBp?: number;
 }
 
@@ -1671,6 +1680,7 @@ function isValidCreatureInstance(
   allowFallbackStarters = false,
   allowFallbackEncounters = false,
   allowedElements?: ReadonlySet<string>,
+  skillsById: ReadonlyMap<string, SkillDef> = KNOWN_SKILLS_BY_ID,
 ): value is ValidatedCreatureShape {
   if (!isPlainRecord(value) || !hasOnlyAllowedKeys(value, VALID_CREATURE_KEYS)) {
     return false;
@@ -1722,7 +1732,7 @@ function isValidCreatureInstance(
           !value['skillIds'].every((id) => id === 'basic_strike')
         : value['skillIds'].length < 1 ||
           value['skillIds'].length > 8 ||
-          !value['skillIds'].every((id) => id === 'basic_strike' || KNOWN_SKILLS_BY_ID.has(id))) ||
+          !value['skillIds'].every((id) => id === 'basic_strike' || skillsById.has(id))) ||
     !isValidSafeIdArray(value['affixes'], true) ||
     (isFallbackEncounter && value['affixes'].length !== 0) ||
     !value['affixes'].every((id) => KNOWN_AFFIX_IDS.has(id)) ||
@@ -1762,6 +1772,7 @@ function isValidEnemyIntent(
     readonly targetRow: 'front' | 'back' | 'all';
     readonly remainingTurns: number;
   },
+  skillsById: ReadonlyMap<string, SkillDef> = KNOWN_SKILLS_BY_ID,
 ): boolean {
   if (!isPlainRecord(value) || !hasOnlyAllowedKeys(value, VALID_ENEMY_INTENT_KEYS)) {
     return false;
@@ -1785,7 +1796,7 @@ function isValidEnemyIntent(
   return (
     isValidNonEmptyId(actorUid) &&
     isValidNonEmptyId(skillId) &&
-    (skillId === 'basic_strike' || KNOWN_SKILLS_BY_ID.has(skillId)) &&
+    (skillId === 'basic_strike' || skillsById.has(skillId)) &&
     (targetSide === 'player' || targetSide === 'enemy') &&
     (targetRow === 'front' || targetRow === 'back' || targetRow === 'all') &&
     isBoundedNonNegInt(value['estimatedDamage'])
@@ -2122,6 +2133,26 @@ function isValidBossBattleStateForSave(
     return false;
   }
 
+  const activePhaseTr = phase >= 2 ? spec.phaseTransitions?.[phase as 2 | 3] : undefined;
+  if (
+    bossPacted !== true &&
+    activePhaseTr?.phaseSkillIds !== undefined &&
+    (bossEnemy.skillIds.length !== activePhaseTr.phaseSkillIds.length ||
+      !activePhaseTr.phaseSkillIds.every((id, idx) => bossEnemy.skillIds[idx] === id))
+  ) {
+    return false;
+  }
+  if (
+    bossPacted !== true &&
+    bossEnemy.hp > 0 &&
+    activePhaseTr?.maxSelfEmber !== undefined
+  ) {
+    const emberEntry = bossEnemy.statuses.find((st) => st.id === 'ember');
+    if (emberEntry !== undefined && emberEntry.stacks > activePhaseTr.maxSelfEmber) {
+      return false;
+    }
+  }
+
   const maxAllowedSummons = spec.maxSummonsByPhase[phase as 1 | 2 | 3] ?? 0;
   const expectedSummonScaleBp =
     spec.summonScaleBp !== undefined
@@ -2264,10 +2295,7 @@ function isValidBossBattleStateForSave(
       secondThresholdBp !== undefined && safeMaxHp > 1
         ? Math.max(1, Math.floor((safeMaxHp * secondThresholdBp) / 10000))
         : null;
-    if (
-      secondThresholdHp !== null &&
-      bossEnemy.hp > secondThresholdHp + 8 * Math.max(0, battleTurn - 1)
-    ) {
+    if (secondThresholdHp !== null && bossEnemy.hp > secondThresholdHp) {
       return false;
     }
   }
@@ -2294,6 +2322,11 @@ function isValidBossBattleStateForSave(
       charge.remainingTurns === expectedChargeSpec.chargeTurns &&
       bossEnemy.shield < expectedChargeSpec.chargeShieldGain
     ) {
+      return false;
+    }
+    // Any action reducing boss shield to 0 while a shield_break-interruptible charge is active
+    // immediately interrupts the charge (setting charge = null), so shield <= 0 is unreachable.
+    if (expectedChargeSpec.interruptKinds.includes('shield_break') && bossEnemy.shield <= 0) {
       return false;
     }
   } else if (bossEnemy.hp > 0 && bossPacted !== true) {
@@ -2382,6 +2415,7 @@ function computeExpectedPactBonusBp(
   relics: readonly { readonly id: string; readonly active: boolean }[],
   activeMember: ValidatedCreatureShape | undefined,
   relicSynergyMode = false,
+  relicsById: ReadonlyMap<string, RelicDef> = KNOWN_RELICS_BY_ID,
 ): number {
   let pactBonusBp = 0;
   if (activeMember !== undefined && activeMember.hp > 0) {
@@ -2398,7 +2432,7 @@ function computeExpectedPactBonusBp(
     if (!relic.active) {
       continue;
     }
-    const def = KNOWN_RELICS_BY_ID.get(relic.id);
+    const def = relicsById.get(relic.id);
     if (def === undefined) {
       continue;
     }
@@ -2502,39 +2536,167 @@ function isWuXingAdvantageSave(attackerEl: string, defenderEl: string): boolean 
 function skillCanBreakShield(skill: SkillDef): boolean {
   const effects = skill.effects ?? [];
   return effects.some(
-    (eff) => eff.kind === 'strip_shield' || (eff.kind === 'damage' && eff.pierceShield !== true),
+    (eff) =>
+      eff.kind === 'strip_shield' ||
+      (eff.kind === 'damage' && eff.pierceShield !== true) ||
+      (eff.kind === 'detonate_status' && eff.bonusEffect !== 'shield'),
   );
 }
 
-function skillCanBreakShieldOnEnter(skillId: string): boolean {
-  const skill = KNOWN_SKILLS_BY_ID.get(skillId);
-  if (skill === undefined || skill.trigger !== 'on_enter') {
-    return false;
-  }
-  return skillCanBreakShield(skill);
+function skillCanDealHpDamage(skill: SkillDef): boolean {
+  const effects = skill.effects ?? [];
+  return effects.some(
+    (eff) =>
+      eff.kind === 'damage' ||
+      (eff.kind === 'detonate_status' && eff.bonusEffect !== 'shield'),
+  );
 }
 
-function partyCanBreakShieldOnEnter(members: readonly ValidatedCreatureShape[]): boolean {
-  for (const member of members) {
-    if (member.skillIds.some(skillCanBreakShieldOnEnter)) {
-      return true;
+function countSkillAdvantageHits(skill: SkillDef, targetElement: string): number {
+  if (!isWuXingAdvantageSave(skill.element, targetElement)) {
+    return 0;
+  }
+  let hits = 0;
+  for (const eff of skill.effects ?? []) {
+    if (eff.kind === 'damage') {
+      hits +=
+        eff.hits !== undefined && Number.isFinite(eff.hits) && eff.hits > 1
+          ? Math.min(10, Math.floor(eff.hits))
+          : 1;
+    } else if (eff.kind === 'detonate_status' && eff.bonusEffect !== 'shield') {
+      hits += 1;
+    }
+  }
+  return hits;
+}
+
+function anyEnemyCanDamagePartyOnEnter(
+  enemies: readonly ValidatedCreatureShape[],
+  skillsById: ReadonlyMap<string, SkillDef> = KNOWN_SKILLS_BY_ID,
+): boolean {
+  for (const enemy of enemies) {
+    for (const skillId of enemy.skillIds) {
+      const skill = skillsById.get(skillId);
+      if (skill !== undefined && skill.trigger === 'on_enter' && skillCanDealHpDamage(skill)) {
+        return true;
+      }
     }
   }
   return false;
 }
 
-function skillCanDamageOnEnter(skillId: string): boolean {
-  const skill = KNOWN_SKILLS_BY_ID.get(skillId);
-  if (skill === undefined || skill.trigger !== 'on_enter') {
-    return false;
+function anyEnemyCanDamagePartyAtDepth1(
+  partyMembers: readonly ValidatedCreatureShape[],
+  enemies: readonly ValidatedCreatureShape[],
+  skillsById: ReadonlyMap<string, SkillDef> = KNOWN_SKILLS_BY_ID,
+): boolean {
+  // Path B: enemy `on_enter` breaks a party member's shield (depth 0) -> same enemy's `on_break` deals HP damage (depth 1)
+  for (const enemy of enemies) {
+    let hasOnEnterBreak = false;
+    let hasOnBreakDamage = false;
+    for (const skillId of enemy.skillIds) {
+      const skill = skillsById.get(skillId);
+      if (skill === undefined) {
+        continue;
+      }
+      if (skill.trigger === 'on_enter' && skillCanBreakShield(skill)) {
+        hasOnEnterBreak = true;
+      }
+      if (skill.trigger === 'on_break' && skillCanDealHpDamage(skill)) {
+        hasOnBreakDamage = true;
+      }
+    }
+    if (hasOnEnterBreak && hasOnBreakDamage) {
+      return true;
+    }
   }
-  const effects = skill.effects ?? [];
-  return effects.some((eff) => eff.kind === 'damage' || eff.kind === 'detonate_status');
+
+  // Path C: party `on_enter` deals HP damage to an enemy (depth 0) -> enemy `on_hit` deals HP damage back (depth 1)
+  const partyHasDirectOnEnterDamage = partyMembers.some((member) =>
+    member.skillIds.some((skillId) => {
+      const skill = skillsById.get(skillId);
+      return skill !== undefined && skill.trigger === 'on_enter' && skillCanDealHpDamage(skill);
+    }),
+  );
+  if (partyHasDirectOnEnterDamage) {
+    for (const enemy of enemies) {
+      for (const skillId of enemy.skillIds) {
+        const skill = skillsById.get(skillId);
+        if (skill !== undefined && skill.trigger === 'on_hit' && skillCanDealHpDamage(skill)) {
+          return true;
+        }
+      }
+    }
+  }
+
+  return false;
 }
 
-function partyCanDamageOnEnter(members: readonly ValidatedCreatureShape[]): boolean {
+function partyCanBreakShieldOnEnter(
+  members: readonly ValidatedCreatureShape[],
+  enemies: readonly ValidatedCreatureShape[] = [],
+  skillsById: ReadonlyMap<string, SkillDef> = KNOWN_SKILLS_BY_ID,
+): boolean {
   for (const member of members) {
-    if (member.skillIds.some(skillCanDamageOnEnter)) {
+    for (const skillId of member.skillIds) {
+      const skill = skillsById.get(skillId);
+      if (skill !== undefined && skill.trigger === 'on_enter' && skillCanBreakShield(skill)) {
+        return true;
+      }
+    }
+  }
+  const partyCanTriggerOnHit =
+    anyEnemyCanDamagePartyOnEnter(enemies, skillsById) ||
+    anyEnemyCanDamagePartyAtDepth1(members, enemies, skillsById);
+  if (partyCanTriggerOnHit) {
+    for (const member of members) {
+      for (const skillId of member.skillIds) {
+        const skill = skillsById.get(skillId);
+        if (skill !== undefined && skill.trigger === 'on_hit' && skillCanBreakShield(skill)) {
+          return true;
+        }
+      }
+    }
+  }
+  return false;
+}
+
+function partyCanDamageOnEnter(
+  members: readonly ValidatedCreatureShape[],
+  enemies: readonly ValidatedCreatureShape[] = [],
+  skillsById: ReadonlyMap<string, SkillDef> = KNOWN_SKILLS_BY_ID,
+): boolean {
+  const partyOnHitAtDepth1 = anyEnemyCanDamagePartyOnEnter(enemies, skillsById);
+  const partyCanTriggerOnHit =
+    partyOnHitAtDepth1 || anyEnemyCanDamagePartyAtDepth1(members, enemies, skillsById);
+  for (const member of members) {
+    let hasOnEnterBreak = false;
+    let hasDepth1OnHitBreak = false;
+    let hasOnBreakDamage = false;
+    for (const skillId of member.skillIds) {
+      const skill = skillsById.get(skillId);
+      if (skill === undefined) {
+        continue;
+      }
+      if (skill.trigger === 'on_enter') {
+        if (skillCanDealHpDamage(skill)) {
+          return true;
+        }
+        if (skillCanBreakShield(skill)) {
+          hasOnEnterBreak = true;
+        }
+      } else if (partyCanTriggerOnHit && skill.trigger === 'on_hit') {
+        if (skillCanDealHpDamage(skill)) {
+          return true;
+        }
+        if (partyOnHitAtDepth1 && skillCanBreakShield(skill)) {
+          hasDepth1OnHitBreak = true;
+        }
+      } else if (skill.trigger === 'on_break' && skillCanDealHpDamage(skill)) {
+        hasOnBreakDamage = true;
+      }
+    }
+    if ((hasOnEnterBreak || hasDepth1OnHitBreak) && hasOnBreakDamage) {
       return true;
     }
   }
@@ -2553,14 +2715,79 @@ function skillGrantsShield(skill: SkillDef): boolean {
   );
 }
 
-function enemyHasTurn1ShieldBreakPassive(enemy: ValidatedCreatureShape): boolean {
+function skillGrantsAllyAllShield(skill: SkillDef): boolean {
+  if (skill.target !== 'ally_all') {
+    return false;
+  }
+  if (skill.effect === 'shield') {
+    return true;
+  }
+  const effects = skill.effects ?? [];
+  return effects.some((eff) => eff.kind === 'shield');
+}
+
+function partyCanDamageEnemyAtDepth0(
+  partyMembers: readonly ValidatedCreatureShape[],
+  skillsById: ReadonlyMap<string, SkillDef> = KNOWN_SKILLS_BY_ID,
+): boolean {
+  return partyMembers.some((member) =>
+    member.skillIds.some((skillId) => {
+      const skill = skillsById.get(skillId);
+      return skill !== undefined && skill.trigger === 'on_enter' && skillCanDealHpDamage(skill);
+    }),
+  );
+}
+
+/**
+ * Returns true iff the party can deal HP damage to an enemy at passive depth 0 or 1 on Turn 1,
+ * which is required for an enemy's `on_hit` passive to trigger within `MAX_PASSIVE_DEPTH = 2`.
+ */
+function partyCanTriggerEnemyOnHitOnTurn1(
+  partyMembers: readonly ValidatedCreatureShape[],
+  enemies: readonly ValidatedCreatureShape[],
+  skillsById: ReadonlyMap<string, SkillDef> = KNOWN_SKILLS_BY_ID,
+): boolean {
+  if (partyCanDamageEnemyAtDepth0(partyMembers, skillsById)) {
+    return true;
+  }
+  const partyOnHitAtDepth1 = anyEnemyCanDamagePartyOnEnter(enemies, skillsById);
+  for (const member of partyMembers) {
+    let hasOnEnterBreak = false;
+    let hasOnBreakDamage = false;
+    for (const skillId of member.skillIds) {
+      const skill = skillsById.get(skillId);
+      if (skill === undefined) {
+        continue;
+      }
+      if (skill.trigger === 'on_enter' && skillCanBreakShield(skill)) {
+        hasOnEnterBreak = true;
+      } else if (partyOnHitAtDepth1 && skill.trigger === 'on_hit' && skillCanDealHpDamage(skill)) {
+        return true;
+      } else if (skill.trigger === 'on_break' && skillCanDealHpDamage(skill)) {
+        hasOnBreakDamage = true;
+      }
+    }
+    if (hasOnEnterBreak && hasOnBreakDamage) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function enemyHasTurn1ShieldBreakPassive(
+  enemy: ValidatedCreatureShape,
+  canTriggerEnemyOnHitAtDepth1: boolean,
+  skillsById: ReadonlyMap<string, SkillDef> = KNOWN_SKILLS_BY_ID,
+): boolean {
   for (const skillId of enemy.skillIds) {
-    const skill = KNOWN_SKILLS_BY_ID.get(skillId);
-    if (
-      skill !== undefined &&
-      (skill.trigger === 'on_enter' || skill.trigger === 'on_hit') &&
-      skillCanBreakShield(skill)
-    ) {
+    const skill = skillsById.get(skillId);
+    if (skill === undefined || !skillCanBreakShield(skill)) {
+      continue;
+    }
+    if (skill.trigger === 'on_enter') {
+      return true;
+    }
+    if (canTriggerEnemyOnHitAtDepth1 && skill.trigger === 'on_hit') {
       return true;
     }
   }
@@ -2570,99 +2797,229 @@ function enemyHasTurn1ShieldBreakPassive(enemy: ValidatedCreatureShape): boolean
 function enemyCanRegainShieldOnTurn1(
   enemy: ValidatedCreatureShape,
   allEnemies: readonly ValidatedCreatureShape[],
+  partyMembers: readonly ValidatedCreatureShape[] = [],
   bossState?: BossBattleState,
+  skillsById: ReadonlyMap<string, SkillDef> = KNOWN_SKILLS_BY_ID,
 ): boolean {
   if (bossState !== undefined && bossState.phase >= 2) {
     return true;
   }
+  const partyDamagesAtDepth0 = partyCanDamageEnemyAtDepth0(partyMembers, skillsById);
+  const partyCanTriggerEnemyOnHit = partyCanTriggerEnemyOnHitOnTurn1(
+    partyMembers,
+    allEnemies,
+    skillsById,
+  );
   let hasOnBreakShield = false;
   for (const skillId of enemy.skillIds) {
-    const skill = KNOWN_SKILLS_BY_ID.get(skillId);
+    const skill = skillsById.get(skillId);
     if (skill === undefined) {
       continue;
     }
-    if ((skill.trigger === 'on_enter' || skill.trigger === 'on_hit') && skillGrantsShield(skill)) {
+    if (skill.trigger === 'on_enter' && skillGrantsShield(skill)) {
+      return true;
+    }
+    if (partyCanTriggerEnemyOnHit && skill.trigger === 'on_hit' && skillGrantsShield(skill)) {
       return true;
     }
     if (skill.trigger === 'on_break' && skillGrantsShield(skill)) {
       hasOnBreakShield = true;
     }
   }
-  if (hasOnBreakShield && enemyHasTurn1ShieldBreakPassive(enemy)) {
+  if (
+    hasOnBreakShield &&
+    enemyHasTurn1ShieldBreakPassive(enemy, partyDamagesAtDepth0, skillsById)
+  ) {
     return true;
   }
   for (const ally of allEnemies) {
     if (ally.uid === enemy.uid) {
       continue;
     }
+    let allyHasOnBreakAllyShield = false;
     for (const skillId of ally.skillIds) {
-      const skill = KNOWN_SKILLS_BY_ID.get(skillId);
-      if (
-        skill !== undefined &&
-        skill.trigger === 'on_enter' &&
-        skill.target === 'ally_all' &&
-        skillGrantsShield(skill)
-      ) {
+      const skill = skillsById.get(skillId);
+      if (skill === undefined || !skillGrantsAllyAllShield(skill)) {
+        continue;
+      }
+      if (skill.trigger === 'on_enter') {
         return true;
       }
+      if (partyCanTriggerEnemyOnHit && skill.trigger === 'on_hit') {
+        return true;
+      }
+      if (skill.trigger === 'on_break') {
+        allyHasOnBreakAllyShield = true;
+      }
+    }
+    if (
+      allyHasOnBreakAllyShield &&
+      enemyHasTurn1ShieldBreakPassive(ally, partyDamagesAtDepth0, skillsById)
+    ) {
+      return true;
     }
   }
   return false;
 }
 
-function computeMaxTurn1AdvantageHits(
+/**
+ * Counts the maximum additional enemy shields that can be granted during Turn-1 passives
+ * (before post-enter boss transitions) and re-broken within `MAX_PASSIVE_DEPTH = 2`.
+ */
+function computeExtraTurn1PassiveEnemyShields(
   partyMembers: readonly ValidatedCreatureShape[],
-  targetEnemy: ValidatedCreatureShape,
-  enemyCount: number,
+  enemies: readonly ValidatedCreatureShape[],
+  canBreakAfterEnemyOnEnter: boolean,
+  skillsById: ReadonlyMap<string, SkillDef> = KNOWN_SKILLS_BY_ID,
 ): number {
-  let maxHits = 0;
-  let canBreak = false;
-  for (const member of partyMembers) {
-    for (const skillId of member.skillIds) {
-      const skill = KNOWN_SKILLS_BY_ID.get(skillId);
-      if (skill === undefined || skill.trigger !== 'on_enter') {
+  const enemyCount = Math.max(1, enemies.length);
+  const partyCount = Math.max(1, partyMembers.length);
+  const partyDamagesAtDepth0 = partyCanDamageEnemyAtDepth0(partyMembers, skillsById);
+  const partyCanTriggerEnemyOnHit = partyCanTriggerEnemyOnHitOnTurn1(
+    partyMembers,
+    enemies,
+    skillsById,
+  );
+  let extraShields = 0;
+
+  for (const enemy of enemies) {
+    let onHitAllyAll = false;
+    let onHitSelf = false;
+    let onEnterAllyAll = false;
+    let onEnterSelf = false;
+    let onBreakAllyAll = false;
+    let onBreakSelf = false;
+
+    for (const skillId of enemy.skillIds) {
+      const skill = skillsById.get(skillId);
+      if (skill === undefined || !skillGrantsShield(skill)) {
         continue;
       }
-      const effects = skill.effects ?? [];
-      for (const eff of effects) {
-        if (eff.kind === 'strip_shield' || (eff.kind === 'damage' && eff.pierceShield !== true)) {
-          canBreak = true;
-        }
-        if (eff.kind === 'damage' && isWuXingAdvantageSave(skill.element, targetEnemy.element)) {
-          const hits =
-            eff.hits !== undefined && Number.isFinite(eff.hits) && eff.hits > 1
-              ? Math.floor(eff.hits)
-              : 1;
-          maxHits += hits;
-        }
+      const isAllyAll = skillGrantsAllyAllShield(skill);
+      if (skill.trigger === 'on_hit') {
+        if (isAllyAll) onHitAllyAll = true;
+        else onHitSelf = true;
+      } else if (skill.trigger === 'on_enter') {
+        if (isAllyAll) onEnterAllyAll = true;
+        else onEnterSelf = true;
+      } else if (skill.trigger === 'on_break') {
+        if (isAllyAll) onBreakAllyAll = true;
+        else onBreakSelf = true;
+      }
+    }
+
+    // Enemy `on_hit` fires at most once per enemy on Turn 1 (`onHitTriggeredUids`).
+    if (partyCanTriggerEnemyOnHit) {
+      if (onHitAllyAll) {
+        extraShields += enemyCount;
+      } else if (onHitSelf) {
+        extraShields += 1;
+      }
+    }
+
+    // Enemy `on_enter` shields run AFTER active party `on_enter`, so they only create
+    // re-breakable shields when a party member can still break shields after enemy `on_enter`.
+    if (canBreakAfterEnemyOnEnter) {
+      if (onEnterAllyAll) {
+        extraShields += enemyCount;
+      } else if (onEnterSelf) {
+        extraShields += 1;
+      }
+    }
+
+    // Enemy `on_break` shields require that enemy to break a party shield on Turn 1.
+    const enemyCanBreakPartyForReBreak =
+      (canBreakAfterEnemyOnEnter &&
+        enemyHasTurn1ShieldBreakPassive(enemy, partyDamagesAtDepth0, skillsById)) ||
+      (partyDamagesAtDepth0 &&
+        enemy.skillIds.some((skillId) => {
+          const skill = skillsById.get(skillId);
+          return skill !== undefined && skill.trigger === 'on_hit' && skillCanBreakShield(skill);
+        }));
+    if (enemyCanBreakPartyForReBreak) {
+      if (onBreakAllyAll) {
+        extraShields += enemyCount * partyCount;
+      } else if (onBreakSelf) {
+        extraShields += partyCount;
       }
     }
   }
-  if (canBreak) {
-    const breakScale = Math.max(1, enemyCount);
-    for (const member of partyMembers) {
+
+  return extraShields;
+}
+
+function computeMaxTurn1AdvantageHits(
+  partyMembers: readonly ValidatedCreatureShape[],
+  enemies: readonly ValidatedCreatureShape[],
+  targetEnemy: ValidatedCreatureShape,
+  skillsById: ReadonlyMap<string, SkillDef> = KNOWN_SKILLS_BY_ID,
+): number {
+  const partyOnHitAtDepth1 = anyEnemyCanDamagePartyOnEnter(enemies, skillsById);
+  const partyCanTriggerOnHit =
+    partyOnHitAtDepth1 || anyEnemyCanDamagePartyAtDepth1(partyMembers, enemies, skillsById);
+  const baseBreakScale = Math.max(1, enemies.length);
+  let maxHits = 0;
+
+  for (const member of partyMembers) {
+    let memberCanBreakForOnBreak = false;
+    let bestOnHitAdvHits = 0;
+    let onHitCanBreakForOnBreak = false;
+
+    for (const skillId of member.skillIds) {
+      const skill = skillsById.get(skillId);
+      if (skill === undefined) {
+        continue;
+      }
+      if (skill.trigger === 'on_enter') {
+        if (skillCanBreakShield(skill)) {
+          memberCanBreakForOnBreak = true;
+        }
+        maxHits += countSkillAdvantageHits(skill, targetEnemy.element);
+      } else if (partyCanTriggerOnHit && skill.trigger === 'on_hit') {
+        // Per-unit once-per-turn `on_hit` guardrail (`passives.ts` `onHitTriggeredUids`):
+        // at most one `on_hit` skill can fire per party member on Turn 1.
+        const advHits = countSkillAdvantageHits(skill, targetEnemy.element);
+        if (advHits > bestOnHitAdvHits) {
+          bestOnHitAdvHits = advHits;
+        }
+        // Only depth-1 `on_hit` breaks can cascade into `on_break` at depth 2 (MAX_PASSIVE_DEPTH = 2).
+        if (partyOnHitAtDepth1 && skillCanBreakShield(skill)) {
+          onHitCanBreakForOnBreak = true;
+        }
+      }
+    }
+
+    maxHits += bestOnHitAdvHits;
+
+    if (memberCanBreakForOnBreak || onHitCanBreakForOnBreak) {
+      const memberCanBreakAfterEnemyOnEnter =
+        onHitCanBreakForOnBreak ||
+        (partyMembers.length > 1 && partyCanTriggerOnHit && memberCanBreakForOnBreak);
+      const memberBreakScale =
+        baseBreakScale +
+        computeExtraTurn1PassiveEnemyShields(
+          partyMembers,
+          enemies,
+          memberCanBreakAfterEnemyOnEnter,
+          skillsById,
+        );
       for (const skillId of member.skillIds) {
-        const skill = KNOWN_SKILLS_BY_ID.get(skillId);
+        const skill = skillsById.get(skillId);
         if (skill === undefined || skill.trigger !== 'on_break') {
           continue;
         }
-        const effects = skill.effects ?? [];
-        for (const eff of effects) {
-          if (eff.kind === 'damage' && isWuXingAdvantageSave(skill.element, targetEnemy.element)) {
-            const hits =
-              eff.hits !== undefined && Number.isFinite(eff.hits) && eff.hits > 1
-                ? Math.floor(eff.hits)
-                : 1;
-            maxHits += hits * breakScale;
-          }
-        }
+        maxHits += countSkillAdvantageHits(skill, targetEnemy.element) * memberBreakScale;
       }
     }
   }
+
   return maxHits;
 }
 
-function isValidRelicInstance(value: unknown): boolean {
+function isValidRelicInstance(
+  value: unknown,
+  relicsById: ReadonlyMap<string, RelicDef> = KNOWN_RELICS_BY_ID,
+): boolean {
   if (!isPlainRecord(value) || !hasOnlyAllowedKeys(value, VALID_RELIC_INSTANCE_KEYS)) {
     return false;
   }
@@ -2670,7 +3027,7 @@ function isValidRelicInstance(value: unknown): boolean {
   const maxCharges = value['maxCharges'];
   return (
     isValidNonEmptyId(id) &&
-    KNOWN_RELICS_BY_ID.has(id) &&
+    relicsById.has(id) &&
     typeof value['active'] === 'boolean' &&
     isBoundedNonNegInt(value['charges']) &&
     (maxCharges === null || isBoundedNonNegInt(maxCharges)) &&
@@ -3301,6 +3658,7 @@ function isValidCanonicalOnceKeyEntry(
   key: string,
   heldRelicIds: ReadonlySet<string>,
   participantAffixesByUid: ReadonlyMap<string, ReadonlySet<string>>,
+  relicsById: ReadonlyMap<string, RelicDef> = KNOWN_RELICS_BY_ID,
 ): boolean {
   const parts = key.split(':');
   if (parts.length === 3) {
@@ -3314,7 +3672,7 @@ function isValidCanonicalOnceKeyEntry(
     ) {
       return false;
     }
-    const relicDef = KNOWN_RELICS_BY_ID.get(relicId);
+    const relicDef = relicsById.get(relicId);
     if (relicDef === undefined) {
       return false;
     }
@@ -3359,6 +3717,7 @@ function isValidCanonicalOnceKeys(
   value: unknown,
   heldRelicIds: ReadonlySet<string>,
   participantAffixesByUid: ReadonlyMap<string, ReadonlySet<string>>,
+  relicsById: ReadonlyMap<string, RelicDef> = KNOWN_RELICS_BY_ID,
 ): boolean {
   if (!Array.isArray(value) || value.length === 0 || value.length > MAX_ONCE_KEYS) {
     return false;
@@ -3368,7 +3727,7 @@ function isValidCanonicalOnceKeys(
     const key = value[i];
     if (
       !isValidNonEmptyId(key) ||
-      !isValidCanonicalOnceKeyEntry(key, heldRelicIds, participantAffixesByUid)
+      !isValidCanonicalOnceKeyEntry(key, heldRelicIds, participantAffixesByUid, relicsById)
     ) {
       return false;
     }
@@ -3386,6 +3745,7 @@ function computeExpectedMaxVisionRadiusForSave(
   altarMode: boolean,
   relics: readonly { readonly id: string; readonly active: boolean }[],
   altars: unknown,
+  relicsById: ReadonlyMap<string, RelicDef> = KNOWN_RELICS_BY_ID,
 ): number {
   const baseVision = floorThemeMode && floor === 2 ? 5 : 7;
   let relicVisionDelta = 0;
@@ -3393,7 +3753,7 @@ function computeExpectedMaxVisionRadiusForSave(
     if (!relic.active) {
       continue;
     }
-    const delta = KNOWN_RELICS_BY_ID.get(relic.id)?.dungeonMod?.visionRadiusDelta;
+    const delta = relicsById.get(relic.id)?.dungeonMod?.visionRadiusDelta;
     if (delta !== undefined && Number.isFinite(delta)) {
       const clampedSingle = Math.max(-3, Math.min(3, Math.floor(delta)));
       relicVisionDelta += clampedSingle;
@@ -3420,6 +3780,7 @@ function isValidPendingShrineOffer(
   }[],
   playerPos: { readonly x: number; readonly y: number },
   heldRelicIds: ReadonlySet<string>,
+  relicsById: ReadonlyMap<string, RelicDef> = KNOWN_RELICS_BY_ID,
 ): boolean {
   if (!isPlainRecord(value) || !hasOnlyAllowedKeys(value, VALID_SHRINE_OFFER_KEYS)) {
     return false;
@@ -3447,7 +3808,7 @@ function isValidPendingShrineOffer(
     return false;
   }
   for (const id of relicIds) {
-    if (heldRelicIds.has(id) || !KNOWN_RELICS_BY_ID.has(id)) {
+    if (heldRelicIds.has(id) || !relicsById.has(id)) {
       return false;
     }
   }
@@ -3509,9 +3870,10 @@ function deriveExpectedBattleRewardRelicIds(
   source: 'elite' | 'boss',
   heldRelicIds: ReadonlySet<string>,
   rarePreferred = false,
+  relicsList: readonly RelicDef[] = CONTENT_PACK.relics,
 ): readonly string[] {
   const rawEntries: { readonly id: string; readonly rarity: RelicDef['rarity'] }[] = [];
-  for (const relic of CONTENT_PACK.relics) {
+  for (const relic of relicsList) {
     const trimmed = relic.id.trim();
     if (trimmed.length === 0 || isUnsafeKey(trimmed) || heldRelicIds.has(trimmed)) {
       continue;
@@ -3602,6 +3964,8 @@ function isValidPendingBattleReward(
     readonly rewardKind: EliteTrialRewardKind;
     readonly resolved: boolean;
   }[],
+  relicsById: ReadonlyMap<string, RelicDef> = KNOWN_RELICS_BY_ID,
+  relicsList: readonly RelicDef[] = CONTENT_PACK.relics,
 ): value is {
   readonly encounterId: string;
   readonly source: 'elite' | 'boss';
@@ -3660,7 +4024,7 @@ function isValidPendingBattleReward(
     return false;
   }
   for (const id of relicIds) {
-    if (heldRelicIds.has(id) || !KNOWN_RELICS_BY_ID.has(id)) {
+    if (heldRelicIds.has(id) || !relicsById.has(id)) {
       return false;
     }
   }
@@ -3671,6 +4035,7 @@ function isValidPendingBattleReward(
     typedSource,
     heldRelicIds,
     rarePreferred,
+    relicsList,
   );
   if (expected.length !== relicIds.length) {
     return false;
@@ -3830,11 +4195,37 @@ function isValidRunStateShape(
   options?: {
     readonly requireExplicitPactBonusBp?: boolean;
     readonly allowAllFaintedMembers?: boolean;
+    readonly content?: ContentPack;
   },
 ): value is RunState {
   if (!isPlainRecord(value) || !hasOnlyAllowedKeys(value, VALID_RUN_STATE_KEYS)) {
     return false;
   }
+  const hasCustomContent =
+    options?.content !== undefined && options.content !== CONTENT_PACK;
+  const effectiveSkillsById: ReadonlyMap<string, SkillDef> = hasCustomContent
+    ? new Map(options.content!.skills.map((s) => [s.id, s]))
+    : KNOWN_SKILLS_BY_ID;
+  const effectiveRelicsById: ReadonlyMap<string, RelicDef> = hasCustomContent
+    ? new Map(options.content!.relics.map((r) => [r.id, r]))
+    : KNOWN_RELICS_BY_ID;
+  const effectiveRelicsList: readonly RelicDef[] = hasCustomContent
+    ? options.content!.relics
+    : CONTENT_PACK.relics;
+  const effectiveStartingRelicIds: ReadonlySet<string> = hasCustomContent
+    ? new Set(
+        [...resolvePackUnlockRules(options.content!), ...DEFAULT_UNLOCK_RULES]
+          .filter(
+            (
+              rule,
+            ): rule is UnlockRuleDef & {
+              readonly reward: { readonly kind: 'starting_relic'; readonly relicId: string };
+            } => rule.reward.kind === 'starting_relic',
+          )
+          .map((rule) => rule.reward.relicId)
+          .filter((id) => effectiveRelicsById.has(id)),
+      )
+    : KNOWN_STARTING_RELIC_IDS;
   if (
     value['version'] !== 1 ||
     !isNonNegSafeInt(value['seed']) ||
@@ -4062,7 +4453,15 @@ function isValidRunStateShape(
   const allowFallbackEncountersInParty = allowFallbackEncounters && !hasKnownEncounterSpecies;
   const seenPartyUids = new Set<string>();
   for (const member of members) {
-    if (!isValidCreatureInstance(member, isPureFallbackParty, allowFallbackEncountersInParty)) {
+    if (
+      !isValidCreatureInstance(
+        member,
+        isPureFallbackParty,
+        allowFallbackEncountersInParty,
+        undefined,
+        effectiveSkillsById,
+      )
+    ) {
       return false;
     }
     if (seenPartyUids.has(member.uid)) {
@@ -4134,7 +4533,7 @@ function isValidRunStateShape(
   if (
     !Array.isArray(relics) ||
     relics.length > MAX_RELICS ||
-    !relics.every(isValidRelicInstance) ||
+    !relics.every((r) => isValidRelicInstance(r, effectiveRelicsById)) ||
     !isValidCodexSnapshot(
       value['codex'],
       undefined,
@@ -4158,6 +4557,7 @@ function isValidRunStateShape(
     value['altarMode'] === true,
     relics as readonly { readonly id: string; readonly active: boolean }[],
     dungeon['altars'],
+    effectiveRelicsById,
   );
   if ((dungeon['visionRadius'] as number) > expectedMaxVisionRadius) {
     return false;
@@ -4216,6 +4616,7 @@ function isValidRunStateShape(
           false,
           allowFallbackBattleEnemies,
           idx === 0 ? leadBossAllowedElements : undefined,
+          effectiveSkillsById,
         ),
       ) ||
       !(battle['enemies'] as readonly { readonly hp: number }[]).some((e) => e.hp > 0) ||
@@ -4275,6 +4676,7 @@ function isValidRunStateShape(
           battle['triggeredOnceKeys'],
           seenRelicIds,
           participantAffixesByUid,
+          effectiveRelicsById,
         )
       ) {
         return false;
@@ -4369,7 +4771,9 @@ function isValidRunStateShape(
           }
         : undefined;
     if (
-      !battle['enemyIntents'].every((intent) => isValidEnemyIntent(intent, allowedBossUltimate))
+      !battle['enemyIntents'].every((intent) =>
+        isValidEnemyIntent(intent, allowedBossUltimate, effectiveSkillsById),
+      )
     ) {
       return false;
     }
@@ -4433,13 +4837,23 @@ function isValidRunStateShape(
       }
       const maxTotalTurn1Hits = validatedEnemies.reduce(
         (sum, enemy) =>
-          sum + computeMaxTurn1AdvantageHits(validatedPartyMembers, enemy, validatedEnemies.length),
+          sum +
+          computeMaxTurn1AdvantageHits(
+            validatedPartyMembers,
+            validatedEnemies,
+            enemy,
+            effectiveSkillsById,
+          ),
         0,
       );
       if (enemyAdvantageHits > Math.max(4, maxTotalTurn1Hits)) {
         return false;
       }
-      const canBreakOnEnter = partyCanBreakShieldOnEnter(validatedPartyMembers);
+      const canBreakOnEnter = partyCanBreakShieldOnEnter(
+        validatedPartyMembers,
+        validatedEnemies,
+        effectiveSkillsById,
+      );
       for (const enemy of validatedEnemies) {
         const enemySpec = KNOWN_SPECIES_BY_ID.get(enemy.speciesId);
         const isBossLead = battle['isBoss'] === true && validatedEnemies[0]?.uid === enemy.uid;
@@ -4457,7 +4871,13 @@ function isValidRunStateShape(
           if (
             !canBreakOnEnter ||
             (enemy.shield > 0 &&
-              !enemyCanRegainShieldOnTurn1(enemy, validatedEnemies, validatedBossState))
+              !enemyCanRegainShieldOnTurn1(
+                enemy,
+                validatedEnemies,
+                validatedPartyMembers,
+                validatedBossState,
+                effectiveSkillsById,
+              ))
           ) {
             return false;
           }
@@ -4470,7 +4890,12 @@ function isValidRunStateShape(
               : 0;
           if (
             perEnemyHits >
-            computeMaxTurn1AdvantageHits(validatedPartyMembers, enemy, validatedEnemies.length)
+            computeMaxTurn1AdvantageHits(
+              validatedPartyMembers,
+              validatedEnemies,
+              enemy,
+              effectiveSkillsById,
+            )
           ) {
             return false;
           }
@@ -4532,6 +4957,7 @@ function isValidRunStateShape(
         validatedRelics,
         activeBattleMember,
         value['relicSynergyMode'] === true,
+        effectiveRelicsById,
       ) + eliteTrialPactBonusBp,
       -MAX_PACT_BONUS_BP_SAVE,
       MAX_PACT_BONUS_BP_SAVE,
@@ -4596,7 +5022,7 @@ function isValidRunStateShape(
       const cdVal = cooldowns[key];
       if (
         !participantUids.has(actorUid) ||
-        !(skillId === 'basic_strike' || KNOWN_SKILLS_BY_ID.has(skillId)) ||
+        !(skillId === 'basic_strike' || effectiveSkillsById.has(skillId)) ||
         !isPositiveSafeInt(cdVal) ||
         cdVal > MAX_SKILL_COOLDOWN_TURNS
       ) {
@@ -4659,7 +5085,7 @@ function isValidRunStateShape(
   if (
     !Array.isArray(value['lastEvents']) ||
     value['lastEvents'].length > MAX_LAST_EVENTS ||
-    !value['lastEvents'].every(isValidSimEvent)
+    !value['lastEvents'].every((ev) => isValidSimEvent(ev, effectiveRelicsById))
   ) {
     return false;
   }
@@ -4677,7 +5103,15 @@ function isValidRunStateShape(
     const heldRelicIds = new Set(
       (relics as readonly { readonly id: string }[]).map((r) => r.id),
     );
-    if (!isValidPendingShrineOffer(pendingShrineOffer, shrines, playerPos, heldRelicIds)) {
+    if (
+      !isValidPendingShrineOffer(
+        pendingShrineOffer,
+        shrines,
+        playerPos,
+        heldRelicIds,
+        effectiveRelicsById,
+      )
+    ) {
       return false;
     }
   }
@@ -4809,7 +5243,8 @@ function isValidRunStateShape(
           (enc) =>
             !enc.resolved &&
             enc.aiState === 'idle' &&
-            ((stats['encountersAvoided'] as number) === 0 || enc.tier === 'boss') &&
+            ((!node.opened && (stats['encountersAvoided'] as number) === 0) ||
+              enc.tier === 'boss') &&
             enc.pos.x === node.pos.x &&
             enc.pos.y === node.pos.y,
         )
@@ -4943,7 +5378,8 @@ function isValidRunStateShape(
           (enc) =>
             !enc.resolved &&
             enc.aiState === 'idle' &&
-            ((stats['encountersAvoided'] as number) === 0 || enc.tier === 'boss') &&
+            ((!node.used && (stats['encountersAvoided'] as number) === 0) ||
+              enc.tier === 'boss') &&
             enc.pos.x === node.pos.x &&
             enc.pos.y === node.pos.y,
         )
@@ -5103,7 +5539,8 @@ function isValidRunStateShape(
           (enc) =>
             !enc.resolved &&
             enc.aiState === 'idle' &&
-            ((stats['encountersAvoided'] as number) === 0 || enc.tier === 'boss') &&
+            ((!node.resolved && (stats['encountersAvoided'] as number) === 0) ||
+              enc.tier === 'boss') &&
             enc.pos.x === node.pos.x &&
             enc.pos.y === node.pos.y,
         )
@@ -5291,7 +5728,10 @@ function isValidRunStateShape(
           (enc) =>
             !enc.resolved &&
             enc.aiState === 'idle' &&
-            ((stats['encountersAvoided'] as number) === 0 || enc.tier === 'boss') &&
+            ((!node.triggered &&
+              !node.disarmed &&
+              (stats['encountersAvoided'] as number) === 0) ||
+              enc.tier === 'boss') &&
             enc.pos.x === node.pos.x &&
             enc.pos.y === node.pos.y,
         )
@@ -5716,6 +6156,8 @@ function isValidRunStateShape(
         seenRelicIds,
         eliteTrialMode === true,
         validEliteTrials,
+        effectiveRelicsById,
+        effectiveRelicsList,
       )
     ) {
       return false;
@@ -6179,7 +6621,11 @@ function isValidRunStateShape(
       }
       if (
         validatedBossState.phase !== 2 ||
-        !partyCanDamageOnEnter(members as readonly ValidatedCreatureShape[]) ||
+        !partyCanDamageOnEnter(
+          members as readonly ValidatedCreatureShape[],
+          validatedBattleEnemies ?? [],
+          effectiveSkillsById,
+        ) ||
         (stats['damageDealt'] as number) <= 0 ||
         activeBossEnemy === undefined ||
         (expectedT1Tr !== undefined && activeBossEnemy.shield < expectedT1Tr.shieldGain) ||
@@ -6306,7 +6752,7 @@ function isValidRunStateShape(
           battleRewardMode === true ||
           runFloor >= (value['maxFloors'] as number) ||
           typeof evRelicId !== 'string' ||
-          !KNOWN_RELIC_IDS.has(evRelicId) ||
+          !effectiveRelicsById.has(evRelicId) ||
           !seenRelicIds.has(evRelicId)
         ) {
           return false;
@@ -6446,7 +6892,12 @@ function isValidRunStateShape(
         return false;
       }
       if (evType === 'boss_charge_started') {
+        if (phase !== 'battle' || !isPlainRecord(battle)) {
+          return false;
+        }
         const evKinds = ev['interruptKinds'] as readonly BossInterruptKind[];
+        const activeBossPhase =
+          phase === 'battle' && isPlainRecord(battle) ? validatedBossState?.phase : undefined;
         const matchesChargeStartSpec = (
           spec: RegisteredBossSaveSpec,
           maxPhaseLimit?: number,
@@ -6455,7 +6906,9 @@ function isValidRunStateShape(
             const pNum = Number(phaseKey);
             if (
               c === undefined ||
-              (maxPhaseLimit !== undefined && pNum > maxPhaseLimit) ||
+              (activeBossPhase !== undefined
+                ? pNum !== activeBossPhase
+                : maxPhaseLimit !== undefined && pNum > maxPhaseLimit) ||
               c.ultimateId !== ev['ultimateId'] ||
               c.element !== ev['element'] ||
               (ev['remainingTurns'] as number) !== c.chargeTurns ||
@@ -6465,13 +6918,19 @@ function isValidRunStateShape(
             ) {
               continue;
             }
-            if (
-              phase === 'battle' &&
-              isPlainRecord(battle) &&
-              ((battle['turn'] as number) < (c.firstChargeTurn ?? 1) + 1 ||
-                validatedBossState?.charge == null)
-            ) {
-              continue;
+            if (phase === 'battle' && isPlainRecord(battle)) {
+              const activeCharge = validatedBossState?.charge;
+              if (
+                (battle['turn'] as number) < (c.firstChargeTurn ?? 1) + 1 ||
+                activeCharge == null ||
+                activeCharge.ultimateId !== ev['ultimateId'] ||
+                activeCharge.element !== ev['element'] ||
+                activeCharge.remainingTurns !== c.chargeTurns ||
+                activeCharge.interruptKinds.length !== evKinds.length ||
+                !activeCharge.interruptKinds.every((k, idx) => k === evKinds[idx])
+              ) {
+                continue;
+              }
             }
             return true;
           }
@@ -6792,7 +7251,7 @@ function isValidRunStateShape(
               if (
                 battleRewardMode === true ||
                 typeof evRelicId !== 'string' ||
-                !KNOWN_RELIC_IDS.has(evRelicId) ||
+                !effectiveRelicsById.has(evRelicId) ||
                 !seenRelicIds.has(evRelicId)
               ) {
                 return false;
@@ -7096,6 +7555,7 @@ function isValidRunStateShape(
           evSource,
           priorHeldRelicIds,
           isRarePreferredTrialReward,
+          effectiveRelicsList,
         );
         if (!expectedBeforeClaim.includes(evRelicId)) {
           return false;
@@ -7122,8 +7582,8 @@ function isValidRunStateShape(
       startingRelicIds.length > MAX_STARTING_RELICS ||
       !startingRelicIds.every(
         (id) =>
-          KNOWN_RELICS_BY_ID.has(id) &&
-          KNOWN_STARTING_RELIC_IDS.has(id) &&
+          effectiveRelicsById.has(id) &&
+          effectiveStartingRelicIds.has(id) &&
           seenRelicIds.has(id),
       )
     ) {
@@ -7134,7 +7594,10 @@ function isValidRunStateShape(
   return true;
 }
 
-function isValidSimEvent(value: unknown): boolean {
+function isValidSimEvent(
+  value: unknown,
+  relicsById: ReadonlyMap<string, RelicDef> = KNOWN_RELICS_BY_ID,
+): boolean {
   if (!isPlainRecord(value) || typeof value['type'] !== 'string') {
     return false;
   }
@@ -7225,7 +7688,7 @@ function isValidSimEvent(value: unknown): boolean {
       const relicId = value['relicId'];
       if (
         relicId !== undefined &&
-        (!isValidNonEmptyId(relicId) || !KNOWN_RELICS_BY_ID.has(relicId))
+        (!isValidNonEmptyId(relicId) || !relicsById.has(relicId))
       ) {
         return false;
       }
@@ -7341,7 +7804,7 @@ function isValidSimEvent(value: unknown): boolean {
         if (effect === 'charge_and_relic') {
           return (
             isValidNonEmptyId(relicId) &&
-            KNOWN_RELICS_BY_ID.has(relicId) &&
+            relicsById.has(relicId) &&
             maxHpBonus === undefined &&
             atkBonus === undefined &&
             visionRadius === undefined &&
@@ -7415,7 +7878,7 @@ function isValidSimEvent(value: unknown): boolean {
         }
         return (
           relicId === undefined ||
-          (isValidNonEmptyId(relicId) && KNOWN_RELICS_BY_ID.has(relicId))
+          (isValidNonEmptyId(relicId) && relicsById.has(relicId))
         );
       }
       return (
@@ -7458,7 +7921,7 @@ function isValidSimEvent(value: unknown): boolean {
       const hostilityDelta = value['hostilityDelta'];
       if (
         relicId !== undefined &&
-        (!isValidNonEmptyId(relicId) || !KNOWN_RELICS_BY_ID.has(relicId))
+        (!isValidNonEmptyId(relicId) || !relicsById.has(relicId))
       ) {
         return false;
       }
@@ -7643,7 +8106,7 @@ function isValidSimEvent(value: unknown): boolean {
         isValidSafeIdArray(relicIds, true) &&
         relicIds.length >= 1 &&
         relicIds.length <= maxChoices &&
-        relicIds.every((id) => KNOWN_RELICS_BY_ID.has(id))
+        relicIds.every((id) => relicsById.has(id))
       );
     }
     case 'battle_reward_claimed': {
@@ -7657,7 +8120,7 @@ function isValidSimEvent(value: unknown): boolean {
         typeof source === 'string' &&
         VALID_BATTLE_REWARD_SOURCES.has(source) &&
         isValidNonEmptyId(relicId) &&
-        KNOWN_RELICS_BY_ID.has(relicId)
+        relicsById.has(relicId)
       );
     }
     case 'battle_reward_skipped': {
@@ -7772,7 +8235,7 @@ function isValidSimEvent(value: unknown): boolean {
         return false;
       }
       if (relicRewardGranted) {
-        return isValidNonEmptyId(relicId) && KNOWN_RELIC_IDS.has(relicId);
+        return isValidNonEmptyId(relicId) && relicsById.has(relicId);
       }
       return relicId === undefined;
     }
@@ -8490,7 +8953,11 @@ const VALID_PRE_RUN_BASELINE_KEYS = new Set([
   'unboundStarterIds',
 ]);
 
-function isValidRunPreRunBaseline(value: unknown, state: RunState): value is RunPreRunBaseline {
+function isValidRunPreRunBaseline(
+  value: unknown,
+  state: RunState,
+  allowedRelicIds: ReadonlySet<string> = KNOWN_RELIC_IDS,
+): value is RunPreRunBaseline {
   if (!isPlainRecord(value)) {
     return false;
   }
@@ -8511,7 +8978,7 @@ function isValidRunPreRunBaseline(value: unknown, state: RunState): value is Run
   ) {
     return false;
   }
-  if (!unlockedRelicIds.every((id) => KNOWN_RELIC_IDS.has(id))) {
+  if (!unlockedRelicIds.every((id) => allowedRelicIds.has(id))) {
     return false;
   }
   const codexEntries = state.codex.entries;
@@ -8529,6 +8996,7 @@ function isValidRunPreRunBaseline(value: unknown, state: RunState): value is Run
 function sanitizeRunPreRunBaseline(
   baseline: RunPreRunBaseline | undefined,
   state: RunState,
+  allowedRelicIds: ReadonlySet<string> = KNOWN_RELIC_IDS,
 ): RunPreRunBaseline | undefined {
   if (baseline === undefined || !isPlainRecord(baseline)) {
     return undefined;
@@ -8542,7 +9010,7 @@ function sanitizeRunPreRunBaseline(
       if (
         trimmed.length > 0 &&
         !isUnsafeKey(trimmed) &&
-        KNOWN_RELIC_IDS.has(trimmed) &&
+        allowedRelicIds.has(trimmed) &&
         !unlockedRelicIds.includes(trimmed) &&
         unlockedRelicIds.length < MAX_RELICS
       ) {
@@ -8581,7 +9049,7 @@ export function saveRunState(
   state: RunState,
   storage?: StorageLike | null,
   now?: () => number,
-  options?: { readonly preRunBaseline?: RunPreRunBaseline },
+  options?: { readonly preRunBaseline?: RunPreRunBaseline; readonly content?: ContentPack },
 ): SaveWriteResult {
   const target = getStorage(storage);
   if (
@@ -8615,6 +9083,7 @@ export function saveRunState(
     !isValidRunStateShape(state, {
       requireExplicitPactBonusBp: true,
       allowAllFaintedMembers: true,
+      ...(options?.content !== undefined ? { content: options.content } : {}),
     })
   ) {
     return { ok: false, reason: 'invalid_run_fields' };
@@ -8633,7 +9102,15 @@ export function saveRunState(
   }
   try {
     const hash = stateHash(state);
-    const cleanBaseline = sanitizeRunPreRunBaseline(options?.preRunBaseline, state);
+    const baselineAllowedRelicIds =
+      options?.content !== undefined && options.content !== CONTENT_PACK
+        ? new Set(options.content.relics.map((r) => r.id))
+        : KNOWN_RELIC_IDS;
+    const cleanBaseline = sanitizeRunPreRunBaseline(
+      options?.preRunBaseline,
+      state,
+      baselineAllowedRelicIds,
+    );
     const payload: RunSavePayload = {
       schemaVersion: SAVE_SCHEMA_VERSION,
       savedAt: safeTimestamp(now),
@@ -8657,7 +9134,10 @@ export function saveRunState(
   }
 }
 
-export function loadRunSave(storage?: StorageLike | null): LoadResult<RunSavePayload> {
+export function loadRunSave(
+  storage?: StorageLike | null,
+  options?: { readonly content?: ContentPack },
+): LoadResult<RunSavePayload> {
   const target = getStorage(storage);
   if (target === null) {
     return { status: 'empty', reason: 'storage_unavailable' };
@@ -8709,14 +9189,21 @@ export function loadRunSave(storage?: StorageLike | null): LoadResult<RunSavePay
   const rawState = parsed['state'];
   const rawBaseline = parsed['preRunBaseline'];
   const rawBaselineHash = parsed['baselineHash'];
+  const baselineAllowedRelicIds =
+    options?.content !== undefined && options.content !== CONTENT_PACK
+      ? new Set(options.content.relics.map((r) => r.id))
+      : KNOWN_RELIC_IDS;
   if (
     !isNonNegSafeInt(savedAt) ||
     typeof expectedHash !== 'string' ||
     expectedHash.length === 0 ||
-    !isValidRunStateShape(rawState) ||
+    !isValidRunStateShape(
+      rawState,
+      options?.content !== undefined ? { content: options.content } : undefined,
+    ) ||
     (rawBaseline === undefined && rawBaselineHash !== undefined) ||
     (rawBaseline !== undefined &&
-      (!isValidRunPreRunBaseline(rawBaseline, rawState) ||
+      (!isValidRunPreRunBaseline(rawBaseline, rawState, baselineAllowedRelicIds) ||
         typeof rawBaselineHash !== 'string' ||
         rawBaselineHash.length === 0))
   ) {

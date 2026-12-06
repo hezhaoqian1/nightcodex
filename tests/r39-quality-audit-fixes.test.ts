@@ -554,37 +554,42 @@ describe('R39 Strict 5-Pillar Quality Audit Fixes', () => {
     const scene = new ExploreScene() as unknown as Record<string, unknown>;
     const canvas = (scene.game as { canvas: unknown }).canvas;
     const dispatched: unknown[] = [];
-    let nowMs = 1000;
-    const nowSpy = vi.spyOn(Date, 'now').mockImplementation(() => nowMs);
-    try {
-      scene.battleEntrance = { isActive: () => false };
-      scene.currentVm = { battle: { phase: 'battle' } };
-      scene.unlockAudioIfNeeded = () => {};
-      scene.canInteractWithBattleStage = () => true;
-      scene.clearBattleStageHover = () => {};
-      scene.hitTestStageBackAllyPartyIndex = () => 1;
-      scene.hitTestStageClickableFoeSlotIndex = () => null;
-      scene.dispatch = (input: unknown) => {
-        dispatched.push(input);
-      };
+    scene.battleEntrance = {
+      isActive: () => false,
+      getSnapshot: () => ({ active: false, renderScene: 'battle', phase: 'idle', hudAlpha: 1 }),
+      update: () => false,
+    };
+    scene.currentVm = { phase: 'battle', battle: { phase: 'battle', foes: [] } };
+    scene.unlockAudioIfNeeded = () => {};
+    scene.canInteractWithBattleStage = () => true;
+    scene.clearBattleStageHover = () => {};
+    scene.hitTestStageBackAllyPartyIndex = () => 1;
+    scene.hitTestStageClickableFoeSlotIndex = () => null;
+    scene.redrawStage = () => {};
+    scene.dispatch = (input: unknown) => {
+      dispatched.push(input);
+    };
 
-      const pointer = { button: 0, x: 196, y: 222, event: { target: canvas } };
-      const handler = scene.handleStagePointerDown as (p: unknown) => void;
+    const pointer = { button: 0, x: 196, y: 222, event: { target: canvas } };
+    const handler = scene.handleStagePointerDown as (p: unknown) => void;
+    const update = (scene.update as (time: number, delta: number) => void).bind(scene);
 
-      // Click 1 -> switches to slot 1
-      handler(pointer);
-      // Rapid double-click 120ms later on same pedestal coordinates -> MUST be ignored!
-      nowMs += 120;
-      handler(pointer);
-      expect(dispatched).toHaveLength(1);
+    // Click 1 -> switches to slot 1
+    handler(pointer);
+    // Rapid double-click 120ms later (monotonic dtSec) on same pedestal coordinates -> MUST be ignored!
+    update(50, 50);
+    update(100, 50);
+    update(120, 20);
+    handler(pointer);
+    expect(dispatched).toHaveLength(1);
 
-      // Click after 320ms cooldown -> allowed!
-      nowMs += 320;
-      handler(pointer);
-      expect(dispatched).toHaveLength(2);
-    } finally {
-      nowSpy.mockRestore();
-    }
+    // Click after 320ms total monotonic cooldown -> allowed!
+    update(170, 50);
+    update(220, 50);
+    update(270, 50);
+    update(320, 50);
+    handler(pointer);
+    expect(dispatched).toHaveLength(2);
   });
 
   it('R39 P1-6 + P2-7 + P2-10: sole squad member disables remove, synergy wraps cleanly with title, and keyboard focus survives click re-render', () => {

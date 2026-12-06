@@ -545,22 +545,29 @@ export function buildBaseCampView(input: BuildBaseCampViewInput): BaseCampView {
   const runsAttempted = safeNonNegInt(meta.runsAttempted, 0);
   const runsCompleted = safeNonNegInt(meta.runsCompleted, 0);
 
-  const codexTotalSpecies = Math.max(
-    content.species.length,
-    safeNonNegInt(meta.codex?.totalSpeciesCount, 0),
-  );
+  const rawMetaTotalSpecies = safeNonNegInt(meta.codex?.totalSpeciesCount, 0);
+  const codexTotalSpecies = Math.max(content.species.length, rawMetaTotalSpecies);
   const codexBoundCount = Math.min(
     codexTotalSpecies,
     Math.max(boundSet.size, safeNonNegInt(meta.codex?.pactedSpeciesCount, 0)),
   );
 
-  // Project global bonus strictly from CodexSnapshot bp (fallback only if mock meta omitted bp)
+  // Project global bonus from CodexSnapshot bp; defensively recompute against expanded
+  // catalog totalSpecies when a legacy save carries a stale smaller totalSpeciesCount
+  // (e.g. legacy 48/48 save with 1000 bp booting directly into an 84-species Base Camp).
   const rawBp = meta.codex?.globalBonusBp;
-  let effectiveBp =
-    typeof rawBp === 'number' && Number.isFinite(rawBp) && rawBp >= 0
+  const hasStaleCodexDenominator =
+    codexTotalSpecies > 0 &&
+    rawMetaTotalSpecies > 0 &&
+    rawMetaTotalSpecies < codexTotalSpecies &&
+    (boundSet.size > 0 || codexBoundCount >= rawMetaTotalSpecies);
+  let effectiveBp = hasStaleCodexDenominator
+    ? Math.min(1000, Math.floor((codexBoundCount * 1000) / codexTotalSpecies))
+    : typeof rawBp === 'number' && Number.isFinite(rawBp) && rawBp >= 0
       ? Math.min(1000, Math.floor(rawBp))
       : 0;
   if (
+    !hasStaleCodexDenominator &&
     effectiveBp === 0 &&
     codexBoundCount > 0 &&
     codexTotalSpecies > 0 &&
@@ -906,7 +913,8 @@ export function buildLiveBaseCampView(input: BuildLiveBaseCampViewInput): BaseCa
         });
       }
     }
-    const totalSpecies = Math.max(1, content.species.length, meta.codex.totalSpeciesCount);
+    const rawMetaTotalAfter = safeNonNegInt(meta.codex.totalSpeciesCount, 0);
+    const totalSpecies = Math.max(1, content.species.length, rawMetaTotalAfter);
     const boundAfter = Math.min(totalSpecies, safeNonNegInt(meta.codex.pactedSpeciesCount, 0));
     const rawBefore =
       typeof input.previousCodexBoundCount === 'number' &&
@@ -918,8 +926,10 @@ export function buildLiveBaseCampView(input: BuildLiveBaseCampViewInput): BaseCa
           : Math.max(0, boundAfter - newlyBoundBeasts.length);
     const boundBefore = Math.min(boundAfter, rawBefore);
     const rawBpAfter = meta.codex.globalBonusBp;
-    const bpAfter =
-      typeof rawBpAfter === 'number' && Number.isFinite(rawBpAfter)
+    const hasStaleLastRunDenominator = rawMetaTotalAfter > 0 && rawMetaTotalAfter < totalSpecies;
+    const bpAfter = hasStaleLastRunDenominator
+      ? Math.min(1000, Math.floor((boundAfter * 1000) / totalSpecies))
+      : typeof rawBpAfter === 'number' && Number.isFinite(rawBpAfter)
         ? Math.max(0, Math.min(1000, Math.floor(rawBpAfter)))
         : Math.min(1000, Math.floor((boundAfter * 1000) / totalSpecies));
     const bpBefore =

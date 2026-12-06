@@ -12,12 +12,22 @@
  *   real-DOM `mountHud` + `verifyDomMatchesShadow` + `decideBattleAction` parity.
  */
 
+import fs from 'node:fs';
+import { stripTypeScriptTypes } from 'node:module';
+import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { CONTENT_PACK } from '../../src/data/content-pack';
+import { resolveEffectiveMotionMode } from '../../src/scenes/sceneHelpers';
 import {
   DEFAULT_BROWSER_RUN_MODE_FLAGS,
   resolveBrowserRunModeFlags,
 } from '../../src/save/browserModes';
+import {
+  buildHubRunLoadout,
+  createDefaultMetaProgress,
+  evaluateMetaProgress,
+} from '../../src/save/progression';
+import { getBossArchetypeSpec } from '../../src/sim/boss/registry';
 import {
   step,
   type CreatureInstance,
@@ -27,17 +37,33 @@ import {
   type RunState,
   type SecretRoomNode,
 } from '../../src/sim/index';
+import { mountAltarOfferModal } from '../../src/ui/altarOfferModal';
 import { mountHud } from '../../src/ui/hud';
 import { projectRunStateToViewModel } from '../../src/ui/liveAdapter';
+import { mountSanctuaryModal } from '../../src/ui/sanctuaryModal';
+import { mountShrineOfferModal } from '../../src/ui/shrineOfferModal';
+import { mountVaultOfferModal } from '../../src/ui/vaultOfferModal';
 import type { CdpPage } from '../../tools/playtest/cdp';
 import {
+  BATTLE_SAME_ACTION_MIN_GAP_NORMAL_MS,
+  BATTLE_SAME_ACTION_MIN_GAP_REDUCED_MS,
+  BattleSameActionCadenceTracker,
+  PHASER_STARTUP_COOLDOWN_RAF_LIMIT,
   captureTaggedScreenshot,
+  computeMedianRafPeriodMs,
+  isR48PactSetupHint,
+  resolveBattleSameActionCadenceWaitMs,
+  resolveLowHzStartupExtraCadenceFrames,
+  serializeBattleTurnActionSignature,
   serializeDomCheckpoint,
+  waitForBattleSameActionCadence,
 } from '../../tools/playtest/playthrough';
+import { validateSettlementUnlockContracts } from '../../tools/playtest/campaign';
 import {
   PASSIVE_PROBE_SCRIPT,
   pausePerfRecording,
   resumePerfRecording,
+  resumePerfRecordingWithStatus,
   type BattleEntryMetric,
   type DomSnapshot,
   type FramePacingSummary,
@@ -51,6 +77,7 @@ import {
   decideBattleAction,
   decideExploreAction,
   findFloor1WalkCorridor,
+  resolveRecommendedPactReplaceSlot,
   serializeBrowserRunModeQuery,
   shouldAcceptBloodPactAltar,
   verifyDomMatchesShadow,
@@ -471,6 +498,7 @@ interface ProbeRuntimeHarness {
       readonly skipGameplayRafRemaining: number;
       readonly pauseActive: boolean;
       readonly pauseWindowCount: number;
+      readonly resumeTimeoutCount?: number;
     };
   };
 }
@@ -479,6 +507,7 @@ function createProbeRuntimeHarness(options?: {
   readonly autoTickRafOnScreenshot?: boolean;
   readonly screenshotDurationMs?: number;
   readonly autoTickRafIntervalMs?: number;
+  readonly rafTimestampOffsetMs?: number;
   readonly stallRaf?: boolean;
   readonly onScreenshotCapture?: () => void;
 }): ProbeRuntimeHarness {
@@ -544,12 +573,13 @@ function createProbeRuntimeHarness(options?: {
   );
   install(fakeWin, fakeDoc, fakePerformance, fakeRaf, FakePerformanceObserver, setTimeout, clearTimeout);
 
+  const rafTimestampOffsetMs = options?.rafTimestampOffsetMs ?? 0;
   const tickRaf = (deltaMs: number): void => {
     nowMs += deltaMs;
     const batch = rafQueue;
     rafQueue = [];
     for (const cb of batch) {
-      cb(nowMs);
+      cb(nowMs + rafTimestampOffsetMs);
     }
   };
 
@@ -728,19 +758,22 @@ describe('Round 10 + Audit R9 Regression Guards (11-Mode Default, Probe Integrit
     expect(probe.getPerfPauseState!().skipGameplayRafRemaining).toBe(0);
     expect(probe.getPerfPauseState!().pauseActive).toBe(false);
 
-    // QA-R9-06 [P0] repro: rAF stalls across pause + 600ms timeout -> deterministic fake timer triggers failsafe!
+    // QA-R9-06 [P0] + Audit a7ef3e7f #2/#4: rAF stalls across pause + 600ms timeout -> deterministic
+    // fake timer triggers failsafe, surfaces drainedByRaf=false AND increments resumeTimeoutCount!
     const stalled = createProbeRuntimeHarness({ stallRaf: true, autoTickRafOnScreenshot: false });
     await pausePerfRecording(stalled.page);
     stalled.advanceNow(600);
-    const resumePromise = resumePerfRecording(stalled.page, 600);
+    const resumePromise = resumePerfRecordingWithStatus(stalled.page, 600);
     await vi.advanceTimersByTimeAsync(600);
-    await resumePromise;
+    const drainedByRaf = await resumePromise;
+    expect(drainedByRaf).toBe(false);
 
     const stState = stalled.getProbe().getPerfPauseState!();
     expect(stState.pauseDepth).toBe(0);
     expect(stState.skipGameplayRafRemaining).toBe(0);
     expect(stState.pauseActive).toBe(false);
     expect(stState.pauseWindowCount).toBe(1);
+    expect(stState.resumeTimeoutCount).toBe(1);
 
     // Next rAF after recovery (10ms later, then steady 16.67ms): MUST NOT synthesize a 610ms+ fake stall!
     stalled.tickRaf(10);
@@ -748,6 +781,79 @@ describe('Round 10 + Audit R9 Regression Guards (11-Mode Default, Probe Integrit
     const fp = stalled.getProbe().getTelemetry().framePacing;
     expect(fp.over50ms).toBe(0);
     expect(fp.maxFrameMs).toBeLessThan(25);
+  });
+
+  it('Audit cea7679f #3 & a7ef3e7f #2/#4 [P1]: single-rAF resume drain preserves immediate live frame & LongTask, clock-skew ts < performance.now() still filters pause LongTasks, pre-pause LongTask ending 0.1ms past pauseStart is NOT erased, and boundary-spanning LongTask counts as gameplay', async () => {
+    // (a) Clock skew (BeginMainFrame ts lags performance.now() by -15ms):
+    //     Pause LongTask inside [pauseStart, resumeNow] MUST still be filtered via performance.now() domain,
+    //     while a real pre-pause gameplay LongTask ending 0.1ms past pauseStart MUST NOT be erased,
+    //     AND the very FIRST unpaused live frame (rAF #2) after single-frame skip MUST record stalls & LongTasks!
+    const h = createProbeRuntimeHarness({
+      autoTickRafOnScreenshot: false,
+      screenshotDurationMs: 100,
+      rafTimestampOffsetMs: -15,
+    });
+    const probe = h.getProbe();
+
+    const pauseStart = h.getNow();
+    // Pre-pause real gameplay LongTask ending 0.1ms past pauseStart (59.9ms before pause, 0.1ms overlap): MUST be kept!
+    h.emitLongTask(pauseStart - 59.9, 60);
+
+    await pausePerfRecording(h.page);
+    h.advanceNow(100);
+    // Genuine screenshot-pause LongTask strictly inside [pauseStart, resumeNow]: MUST be filtered!
+    h.emitLongTask(pauseStart + 15, 70);
+
+    // Call raw resumePerfRecording() directly so we control rAF #1 (pause-spanning) vs rAF #2 (first live frame!)
+    await h.page.evaluate('window.__ncPlaytestProbe.resumePerfRecording()');
+    expect(probe.getPerfPauseState!().skipGameplayRafRemaining).toBe(1);
+    expect(probe.getPerfPauseState!().pauseActive).toBe(true);
+
+    // rAF #1 skips ONLY the 100ms pause-spanning delta and closes the window at max(pauseStart, resumeNow, ts1)
+    h.tickRaf(16.67);
+    expect(probe.getPerfPauseState!().skipGameplayRafRemaining).toBe(0);
+    expect(probe.getPerfPauseState!().pauseActive).toBe(false);
+    expect(probe.getPerfPauseState!().pauseWindowCount).toBe(1);
+    // rAF #2 is a REAL 78ms live stall + 68ms LongTask -> MUST be recorded!
+    const postResumeLtStart = h.getNow() + 1;
+    h.tickRaf(78);
+    h.emitLongTask(postResumeLtStart, 68);
+
+    const tel = probe.getTelemetry();
+    expect(tel.framePacing.over50ms).toBe(1);
+    expect(tel.framePacing.maxFrameMs).toBeGreaterThanOrEqual(78);
+    expect(tel.framePacing.maxFrameMs).toBeLessThan(100);
+    // Both pre-pause 60ms LongTask AND immediate post-resume 68ms LongTask MUST be kept (pause 70ms filtered)
+    expect(tel.longTasks.gameplayCount).toBe(2);
+    expect(tel.longTasks.gameplayMaxMs).toBe(68);
+
+    // (b) Boundary-spanning LongTask (`startTime < gameplayReadyTs < startTime + duration`) MUST classify as gameplay!
+    probe.resetPerfBuffers();
+    const resetNow = h.getNow();
+    h.emitLongTask(resetNow + 5, 80); // spans [resetNow+5, resetNow+85]
+    h.advanceNow(20); // now = resetNow + 20
+    probe.markGameplayReady(); // gameplayReadyTs = resetNow + 20 (< resetNow + 85!)
+    h.tickRaf(16.67);
+    const boundaryTel = probe.getTelemetry();
+    expect(boundaryTel.longTasks.gameplayCount).toBe(1);
+    expect(boundaryTel.longTasks.gameplayMaxMs).toBe(80);
+    expect(boundaryTel.longTasks.bootCount).toBe(0);
+
+    // (c) `ui-reduced` awaitFinalHudFrame MUST update entranceFinishedAtMs to include the post-HUD paint stall!
+    probe.beginBattleEntry(220, 120, {
+      floor: 1,
+      isBoss: false,
+      speciesId: 'echo_eave',
+      expectedInputUnlockMs: 80,
+    });
+    h.fireKeydown();
+    h.tickRaf(90); // pre-HUD frame >= 80ms so effectiveRemainingAfterHudMs === 0 -> sets awaitFinalHudFrame = true
+    h.setBattleHudVisible(true);
+    h.tickRaf(65); // post-HUD paint stall captured by awaitFinalHudFrame!
+    const reducedEntry = probe.endBattleEntry();
+    expect(reducedEntry).not.toBeNull();
+    expect(reducedEntry!.maxFrameMs).toBeGreaterThanOrEqual(65);
+    expect(reducedEntry!.entranceDurationMs).toBeGreaterThanOrEqual(150);
   });
 
   it('QA-R9-07 [P1]: captureTaggedScreenshot runs settleBeforeMs BEFORE pausePerfRecording so post-floor-transition / post-VFX live frames & LongTasks are NOT blacked out', async () => {
@@ -1107,7 +1213,14 @@ describe('Round 10 + Audit R9 Regression Guards (11-Mode Default, Probe Integrit
   });
 
   it('QA-R9-03 [P1]: shouldAcceptBloodPactAltar avoids over-sacrificing HP under default 11-mode (sight_pact & early-floor boss-unresolved guards)', () => {
-    const base = createShadowRun(42, 5);
+    const baseRaw = createShadowRun(42, 5);
+    const base: RunState = {
+      ...baseRaw,
+      party: {
+        ...baseRaw.party,
+        members: baseRaw.party.members.map((m) => ({ ...m, affixes: [] })),
+      },
+    };
     const makeStateAtHpPct = (
       hpRatio: number,
       opts?: { readonly floor?: number; readonly hasSanctuary?: boolean; readonly hasLantern?: boolean },
@@ -1172,7 +1285,14 @@ describe('Round 10 + Audit R9 Regression Guards (11-Mode Default, Probe Integrit
   });
 
   it('Finding #2 [P1]: findFloor1WalkCorridor treats unrevealed crackedWallPos overshoot as a hazard so runWalkBurst never desyncs stepsTaken', () => {
-    const base = createShadowRun(42, 5);
+    const baseRaw = createShadowRun(42, 5);
+    const base: RunState = {
+      ...baseRaw,
+      party: {
+        ...baseRaw.party,
+        members: baseRaw.party.members.map((m) => ({ ...m, affixes: [] })),
+      },
+    };
     const width = 9;
     const height = 9;
     const tiles: RunState['dungeon']['tiles'][number][] = new Array(width * height).fill('wall');
@@ -1313,7 +1433,14 @@ describe('Round 10 + Audit R9 Regression Guards (11-Mode Default, Probe Integrit
     mountedEnv = installMountedUiEnv();
     const hud = mountHud(mountedEnv.root as unknown as HTMLElement);
     activeHud = hud;
-    const base = createShadowRun(42, 5);
+    const baseRaw = createShadowRun(42, 5);
+    const base: RunState = {
+      ...baseRaw,
+      party: {
+        ...baseRaw.party,
+        members: baseRaw.party.members.map((m) => ({ ...m, affixes: [] })),
+      },
+    };
     const bossSpecies = CONTENT_PACK.species.find((s) => s.id === 'corrode_abyss')!;
     const addSpecies = CONTENT_PACK.species.find((s) => s.id === 'corrode_rust')!;
 
@@ -1520,7 +1647,7 @@ describe('Round 10 + Audit R9 Regression Guards (11-Mode Default, Probe Integrit
     }
   });
 
-  it('Live Default-11 Regression (seed=101 Battle #15): 4b deep stalemate breaker switches out low-power support for high-offense bench striker without oscillating or ignoring actions', () => {
+  it('Live Default-11 Smoke Regression (seed=101): clean termination, zero action_ignored, <35t max battle turns, and <=2 stalemate switches', () => {
     let s = createShadowRun(101, 5);
     const mirror = new BattleUiMirror();
     let stepsOnFloor = 0;
@@ -1837,7 +1964,14 @@ describe('Round 10 + Audit R9 Regression Guards (11-Mode Default, Probe Integrit
   });
 
   it('Post-713198e Audit #1 [P1]: verifyDomMatchesShadow matches R58-A strict 4-mode telemetry & modal gating (sanctuary/vault/trap/altar off with POIs/pending IDs present)', () => {
-    const base = createShadowRun(42, 5);
+    const baseRaw = createShadowRun(42, 5);
+    const base: RunState = {
+      ...baseRaw,
+      party: {
+        ...baseRaw.party,
+        members: baseRaw.party.members.map((m) => ({ ...m, affixes: [] })),
+      },
+    };
     const width = base.dungeon.width;
     const height = base.dungeon.height;
     const allExplored = new Array<boolean>(width * height).fill(true);
@@ -1898,73 +2032,102 @@ describe('Round 10 + Audit R9 Regression Guards (11-Mode Default, Probe Integrit
     mountedEnv = installMountedUiEnv();
     const hud = mountHud(mountedEnv.root as unknown as HTMLElement);
     activeHud = hud;
-    const vmOff = projectRunStateToViewModel(modesOffState, { content: CONTENT_PACK });
-    hud.update(vmOff);
-    const domOff = mountedEnv.readDom();
-    expect(vmOff.sanctuaryPrompt ?? null).toBeNull();
-    expect(vmOff.pendingVault ?? null).toBeNull();
-    expect(vmOff.altarOffer ?? null).toBeNull();
-    expect(domOff.sanctuaryOpen).toBe(false);
-    expect(domOff.vaultOpen).toBe(false);
-    expect(domOff.altarOpen).toBe(false);
-    expect(domOff.floorTelemetryVaultCount).toBe(0);
-    expect(domOff.floorTelemetryTrapCount).toBe(0);
-    expect(domOff.floorTelemetryAltarCount).toBe(0);
-    expect(verifyDomMatchesShadow(domOff, modesOffState)).toEqual([]);
-
-    // Case B: Modes ON (`true`), but pending IDs reference already-used/opened nodes -> modals MUST stay closed!
-    const staleUsedModalState: RunState = {
-      ...modesOffState,
-      sanctuaryMode: true,
-      vaultMode: true,
-      trapMode: true,
-      altarMode: true,
-      dungeon: {
-        ...modesOffState.dungeon,
-        sanctuaries: [{ ...syntheticSanctuary, used: true }],
-        vaults: [{ ...syntheticVault, opened: true }],
-        altars: [{ ...syntheticAltar, used: true }],
-      },
+    const sanctuaryModal = mountSanctuaryModal(mountedEnv.root as unknown as HTMLElement, {
+      onChoose: () => {},
+    });
+    const vaultModal = mountVaultOfferModal(mountedEnv.root as unknown as HTMLElement, {
+      onChoose: () => {},
+    });
+    const altarModal = mountAltarOfferModal(mountedEnv.root as unknown as HTMLElement, {
+      onChoose: () => {},
+    });
+    const renderAll = (state: RunState) => {
+      const vm = projectRunStateToViewModel(state, { content: CONTENT_PACK });
+      hud.update(vm);
+      sanctuaryModal.update(vm.sanctuaryPrompt ?? null);
+      vaultModal.update(vm.pendingVault ?? null);
+      altarModal.update(vm.altarOffer ?? null);
+      return { vm, dom: mountedEnv!.readDom() };
     };
-    const vmStaleUsed = projectRunStateToViewModel(staleUsedModalState, { content: CONTENT_PACK });
-    hud.update(vmStaleUsed);
-    const domStaleUsed = mountedEnv.readDom();
-    expect(vmStaleUsed.sanctuaryPrompt ?? null).toBeNull();
-    expect(vmStaleUsed.pendingVault ?? null).toBeNull();
-    expect(vmStaleUsed.altarOffer ?? null).toBeNull();
-    expect(domStaleUsed.sanctuaryOpen).toBe(false);
-    expect(domStaleUsed.vaultOpen).toBe(false);
-    expect(domStaleUsed.altarOpen).toBe(false);
-    expect(verifyDomMatchesShadow(domStaleUsed, staleUsedModalState)).toEqual([]);
+    try {
+      const { vm: vmOff, dom: domOff } = renderAll(modesOffState);
+      expect(vmOff.sanctuaryPrompt ?? null).toBeNull();
+      expect(vmOff.pendingVault ?? null).toBeNull();
+      expect(vmOff.altarOffer ?? null).toBeNull();
+      expect(domOff.sanctuaryOpen).toBe(false);
+      expect(domOff.vaultOpen).toBe(false);
+      expect(domOff.altarOpen).toBe(false);
+      expect(domOff.floorTelemetryVaultCount).toBe(0);
+      expect(domOff.floorTelemetryTrapCount).toBe(0);
+      expect(domOff.floorTelemetryAltarCount).toBe(0);
+      expect(verifyDomMatchesShadow(domOff, modesOffState)).toEqual([]);
 
-    // Case C (positive control): Modes ON with active unused/unopened POIs -> telemetry counts = 1 and vaultPrompt projects!
-    const modesOnState: RunState = {
-      ...modesOffState,
-      sanctuaryMode: true,
-      vaultMode: true,
-      trapMode: true,
-      altarMode: true,
-      pendingSanctuaryId: undefined,
-      pendingVaultId: syntheticVault.id,
-      pendingAltarId: undefined,
-    };
-    const vmOn = projectRunStateToViewModel(modesOnState, { content: CONTENT_PACK });
-    hud.update(vmOn);
-    const domOn = mountedEnv.readDom();
-    expect(vmOn.pendingVault ?? null).not.toBeNull();
-    expect(domOn.floorTelemetryVaultCount).toBe(1);
-    expect(domOn.floorTelemetryTrapCount).toBe(1);
-    expect(domOn.floorTelemetryAltarCount).toBe(1);
-    expect(
-      verifyDomMatchesShadow(
-        { ...domOn, vaultOpen: (vmOn.pendingVault ?? null) !== null, vaultOptionCount: 2, whisperBarVisible: false },
-        modesOnState,
-      ),
-    ).toEqual([]);
+      // Case B: Modes ON (`true`), but pending IDs reference already-used/opened nodes -> modals MUST stay closed!
+      const staleUsedModalState: RunState = {
+        ...modesOffState,
+        sanctuaryMode: true,
+        vaultMode: true,
+        trapMode: true,
+        altarMode: true,
+        dungeon: {
+          ...modesOffState.dungeon,
+          sanctuaries: [{ ...syntheticSanctuary, used: true }],
+          vaults: [{ ...syntheticVault, opened: true }],
+          altars: [{ ...syntheticAltar, used: true }],
+        },
+      };
+      const { vm: vmStaleUsed, dom: domStaleUsed } = renderAll(staleUsedModalState);
+      expect(vmStaleUsed.sanctuaryPrompt ?? null).toBeNull();
+      expect(vmStaleUsed.pendingVault ?? null).toBeNull();
+      expect(vmStaleUsed.altarOffer ?? null).toBeNull();
+      expect(domStaleUsed.sanctuaryOpen).toBe(false);
+      expect(domStaleUsed.vaultOpen).toBe(false);
+      expect(domStaleUsed.altarOpen).toBe(false);
+      expect(verifyDomMatchesShadow(domStaleUsed, staleUsedModalState)).toEqual([]);
+
+      // Case C (positive control with REAL mounted modals — zero synthetic DOM overrides!):
+      // Modes ON with active unused/unopened Vault -> real mountVaultOfferModal opens in DOM!
+      const modesOnState: RunState = {
+        ...modesOffState,
+        sanctuaryMode: true,
+        vaultMode: true,
+        trapMode: true,
+        altarMode: true,
+        pendingSanctuaryId: undefined,
+        pendingVaultId: syntheticVault.id,
+        pendingAltarId: undefined,
+      };
+      const { vm: vmOn, dom: domOn } = renderAll(modesOnState);
+      expect(vmOn.pendingVault ?? null).not.toBeNull();
+      expect(domOn.vaultOpen).toBe(true);
+      expect(domOn.vaultOptionCount).toBe(2);
+      expect(domOn.whisperBarVisible).toBe(false);
+      expect(domOn.floorTelemetryVaultCount).toBe(1);
+      expect(domOn.floorTelemetryTrapCount).toBe(1);
+      expect(domOn.floorTelemetryAltarCount).toBe(1);
+      expect(verifyDomMatchesShadow(domOn, modesOnState)).toEqual([]);
+      // Negative control: mutating real mounted DOM to pretend vault is closed MUST fail!
+      expect(
+        verifyDomMatchesShadow({ ...domOn, vaultOpen: false }, modesOnState).some((e) =>
+          e.includes('vault modal mismatch'),
+        ),
+      ).toBe(true);
+    } finally {
+      sanctuaryModal.destroy();
+      vaultModal.destroy();
+      altarModal.destroy();
+    }
   });
 
   it('Post-713198e Audit #2 [P1]: decideExploreAction gates sanctuary interact & all 4 pending modal dispatches on *Mode === true (zero action_ignored loops)', () => {
-    const base = createShadowRun(42, 5);
+    const baseRaw = createShadowRun(42, 5);
+    const base: RunState = {
+      ...baseRaw,
+      party: {
+        ...baseRaw.party,
+        members: baseRaw.party.members.map((m) => ({ ...m, affixes: [] })),
+      },
+    };
     const p = base.dungeon.playerPos;
     const hurtParty = {
       ...base.party,
@@ -2074,7 +2237,14 @@ describe('Round 10 + Audit R9 Regression Guards (11-Mode Default, Probe Integrit
   });
 
   it('Post-c156017 Audit QA-1 [P1]: pendingBattleReward gated strictly on battleRewardMode === true & non-empty valid relicIds in decideExploreAction and verifyDomMatchesShadow', () => {
-    const base = createShadowRun(42, 5);
+    const baseRaw = createShadowRun(42, 5);
+    const base: RunState = {
+      ...baseRaw,
+      party: {
+        ...baseRaw.party,
+        members: baseRaw.party.members.map((m) => ({ ...m, affixes: [] })),
+      },
+    };
     const staleRewardState: RunState = {
       ...base,
       phase: 'explore',
@@ -2090,42 +2260,72 @@ describe('Round 10 + Audit R9 Regression Guards (11-Mode Default, Probe Integrit
     const nextDisabled = step(staleRewardState, planDisabled.simInput, CONTENT_PACK);
     expect(nextDisabled.lastEvents.some((ev) => ev.type === 'action_ignored')).toBe(false);
 
-    // Verify verifyDomMatchesShadow agrees shrine modal is NOT expected when battleRewardMode=false or relicIds is empty
+    // Verify REAL mountShrineOfferModal + verifyDomMatchesShadow agree shrine modal stays closed when
+    // battleRewardMode=false or relicIds is empty, and OPENS when battleRewardMode=true (zero fake overrides!).
     mountedEnv = installMountedUiEnv();
     const hud = mountHud(mountedEnv.root as unknown as HTMLElement);
     activeHud = hud;
-    hud.update(projectRunStateToViewModel(staleRewardState, { content: CONTENT_PACK }));
-    const domDisabled = mountedEnv.readDom();
-    expect(verifyDomMatchesShadow({ ...domDisabled, shrineOpen: false }, staleRewardState)).toEqual([]);
-
-    const emptyOfferState: RunState = {
-      ...base,
-      phase: 'explore',
-      battleRewardMode: true,
-      pendingShrineOffer: { shrineId: 'shrine-empty', relicIds: [] },
-      pendingBattleReward: { encounterId: 'enc-empty', source: 'elite', relicIds: [] },
+    const shrineModal = mountShrineOfferModal(mountedEnv.root as unknown as HTMLElement, {
+      onPick: () => {},
+      onSkip: () => {},
+    });
+    const renderShrine = (state: RunState) => {
+      const vm = projectRunStateToViewModel(state, { content: CONTENT_PACK });
+      hud.update(vm);
+      shrineModal.update(vm.shrineOffer ?? null);
+      return { vm, dom: mountedEnv!.readDom() };
     };
-    const planEmpty = decideExploreAction(emptyOfferState, { stepsOnFloor: 0, battlesOnFloor: 0 });
-    expect(planEmpty.simInput.type).not.toBe('choose_reward');
-    expect(verifyDomMatchesShadow({ ...domDisabled, shrineOpen: false }, emptyOfferState)).toEqual([]);
+    try {
+      const { vm: vmDisabled, dom: domDisabled } = renderShrine(staleRewardState);
+      expect(vmDisabled.shrineOffer ?? null).toBeNull();
+      expect(domDisabled.shrineOpen).toBe(false);
+      expect(verifyDomMatchesShadow(domDisabled, staleRewardState)).toEqual([]);
 
-    // Positive control: battleRewardMode: true with valid relicIds DOES dispatch choose_reward
-    // and verifyDomMatchesShadow flags missing shrine modal!
-    const validRewardState: RunState = {
-      ...staleRewardState,
-      battleRewardMode: true,
-    };
-    const planValid = decideExploreAction(validRewardState, { stepsOnFloor: 0, battlesOnFloor: 0 });
-    expect(planValid.simInput.type).toBe('choose_reward');
-    expect(
-      verifyDomMatchesShadow({ ...domDisabled, shrineOpen: false }, validRewardState).some((e) =>
-        e.includes('shrine modal mismatch'),
-      ),
-    ).toBe(true);
+      const emptyOfferState: RunState = {
+        ...base,
+        phase: 'explore',
+        battleRewardMode: true,
+        pendingShrineOffer: { shrineId: 'shrine-empty', relicIds: [] },
+        pendingBattleReward: { encounterId: 'enc-empty', source: 'elite', relicIds: [] },
+      };
+      const planEmpty = decideExploreAction(emptyOfferState, { stepsOnFloor: 0, battlesOnFloor: 0 });
+      expect(planEmpty.simInput.type).not.toBe('choose_reward');
+      const { vm: vmEmpty, dom: domEmpty } = renderShrine(emptyOfferState);
+      expect(vmEmpty.shrineOffer ?? null).toBeNull();
+      expect(domEmpty.shrineOpen).toBe(false);
+      expect(verifyDomMatchesShadow(domEmpty, emptyOfferState)).toEqual([]);
+
+      // Positive control: battleRewardMode: true with valid relicIds DOES dispatch choose_reward,
+      // real mountShrineOfferModal opens in DOM, and faking shrineOpen=false fails verifyDomMatchesShadow!
+      const validRewardState: RunState = {
+        ...staleRewardState,
+        battleRewardMode: true,
+      };
+      const planValid = decideExploreAction(validRewardState, { stepsOnFloor: 0, battlesOnFloor: 0 });
+      expect(planValid.simInput.type).toBe('choose_reward');
+      const { vm: vmValid, dom: domValid } = renderShrine(validRewardState);
+      expect(vmValid.shrineOffer ?? null).not.toBeNull();
+      expect(domValid.shrineOpen).toBe(true);
+      expect(verifyDomMatchesShadow(domValid, validRewardState)).toEqual([]);
+      expect(
+        verifyDomMatchesShadow({ ...domValid, shrineOpen: false }, validRewardState).some((e) =>
+          e.includes('shrine modal mismatch'),
+        ),
+      ).toBe(true);
+    } finally {
+      shrineModal.destroy();
+    }
   });
 
   it('Post-c156017 Audit QA-2 [P1]: chooseBestShrineOptionIndex honors triggerStatusId, skill-level elementFilter, scaled add_damage_bp, and modify_echo_ratio_bp on 108 relics', () => {
-    const base = createShadowRun(42, 5);
+    const baseRaw = createShadowRun(42, 5);
+    const base: RunState = {
+      ...baseRaw,
+      party: {
+        ...baseRaw.party,
+        members: baseRaw.party.members.map((m) => ({ ...m, affixes: [] })),
+      },
+    };
     const starterParty = base.party.members; // [echo_eave (metal + earth echo_shatter), corrode_moss (wood), ember_candle (fire)]
 
     // (a) `triggerStatusId` mismatch: starter party has 0 `vulnerable` skills -> MUST skip pure self-nerf `relic_serrated_pike`!
@@ -2252,7 +2452,14 @@ describe('Round 10 + Audit R9 Regression Guards (11-Mode Default, Probe Integrit
   });
 
   it('Post-c156017 Audit QA-3 [P2]: allowEvade === false blocks flee in decideBattleAction and PASSIVE_PROBE_SCRIPT extracts battleFleeDisabled from real mountHud', () => {
-    const base = createShadowRun(42, 5);
+    const baseRaw = createShadowRun(42, 5);
+    const base: RunState = {
+      ...baseRaw,
+      party: {
+        ...baseRaw.party,
+        members: baseRaw.party.members.map((m) => ({ ...m, affixes: [] })),
+      },
+    };
     const foe = CONTENT_PACK.species.find((s) => s.id === 'seal_edict')!;
     const enemyUnit: CreatureInstance = {
       uid: 'e_f5_noevade',
@@ -2279,15 +2486,28 @@ describe('Round 10 + Audit R9 Regression Guards (11-Mode Default, Probe Integrit
       ...m,
       hp: idx === 0 ? Math.max(1, Math.floor(m.maxHp * 0.15)) : 0,
     }));
-    const noEvadeBattle: RunState = {
+    // Branch A (strategy.ts:1376-1407): 1F tactical elite retreat — positive control (`allowEvade: true` -> flee)
+    // vs negative guard (`allowEvade: false` -> MUST NOT flee, zero `action_ignored`).
+    const f1EliteNode = base.dungeon.encounters.find((e) => e.tier === 'elite');
+    const f1Template = base.dungeon.encounters[0]!;
+    const f1EliteEncId = f1EliteNode?.id ?? f1Template.id;
+    const f1Encounters =
+      f1EliteNode !== undefined
+        ? base.dungeon.encounters
+        : base.dungeon.encounters.map((enc, idx) =>
+            idx === 0 ? { ...enc, tier: 'elite' as const } : enc,
+          );
+    const f1EliteCanEvade: RunState = {
       ...base,
       phase: 'battle',
-      floor: 5,
+      floor: 1,
+      floorHostility: 0,
+      dungeon: { ...base.dungeon, encounters: f1Encounters },
       party: { ...base.party, members: criticalParty, activeIndex: 0 },
       battle: {
-        encounterId: 'enc_f5_no_evade',
+        encounterId: f1EliteEncId,
         isBoss: false,
-        allowEvade: false,
+        allowEvade: true,
         turn: 1,
         enemies: [enemyUnit],
         enemyIntents: [],
@@ -2312,10 +2532,68 @@ describe('Round 10 + Audit R9 Regression Guards (11-Mode Default, Probe Integrit
         },
       },
     };
+    const planF1CanEvade = decideBattleAction(f1EliteCanEvade, new BattleUiMirror());
+    expect(planF1CanEvade.simInput.type).toBe('flee');
+    expect(planF1CanEvade.reason).toBe('flee_floor1_elite_tactical');
+
+    const f1EliteNoEvade: RunState = {
+      ...f1EliteCanEvade,
+      battle: { ...f1EliteCanEvade.battle!, allowEvade: false },
+    };
+    const planF1NoEvade = decideBattleAction(f1EliteNoEvade, new BattleUiMirror());
+    expect(planF1NoEvade.simInput.type).not.toBe('flee');
+    const f1StepRes = step(f1EliteNoEvade, planF1NoEvade.simInput, CONTENT_PACK);
+    expect(f1StepRes.lastEvents.some((ev) => ev.type === 'action_ignored')).toBe(false);
+
+    // Branch B (strategy.ts:2311-2321): 5F zero-castable-skill fallback (all active skills on cooldown, no living bench)
+    // — positive control (`allowEvade: true` -> `flee_no_castable_skill`) vs negative guard (`allowEvade: false` -> NOT `flee`).
+    const allLockedCooldowns: Record<string, number> = {};
+    for (const skId of criticalParty[0]!.skillIds) {
+      allLockedCooldowns[`${criticalParty[0]!.uid}:${skId}`] = 2;
+    }
+    const f5LockedCanEvade: RunState = {
+      ...base,
+      phase: 'battle',
+      floor: 5,
+      party: { ...base.party, members: criticalParty, activeIndex: 0 },
+      battle: {
+        encounterId: 'enc_f5_no_evade',
+        isBoss: false,
+        allowEvade: true,
+        turn: 1,
+        enemies: [enemyUnit],
+        enemyIntents: [],
+        awaitingAction: 'player',
+        pactAttempts: 3,
+        maxPactAttempts: 3,
+        enemyEnrageStacks: 0,
+        enemyShieldBroken: false,
+        brokenEnemyUids: [],
+        enemyAdvantageHits: 0,
+        enemyAdvantageHitsByUid: {},
+        skillCooldowns: allLockedCooldowns,
+        pactTargetUid: enemyUnit.uid,
+        pactFactors: {
+          weakness: 0,
+          sameClanCount: 0,
+          hostility: 80,
+          chanceBp: 0,
+          breakdown: { baseBp: 0, weaknessBp: 0, sameClanBp: 0, hostilityPenaltyBp: -8000 },
+          bondCondition: null,
+          conditionMet: false,
+        },
+      },
+    };
+    const planF5CanEvade = decideBattleAction(f5LockedCanEvade, new BattleUiMirror());
+    expect(planF5CanEvade.simInput.type).toBe('flee');
+    expect(planF5CanEvade.reason).toBe('flee_no_castable_skill');
+
+    const noEvadeBattle: RunState = {
+      ...f5LockedCanEvade,
+      battle: { ...f5LockedCanEvade.battle!, allowEvade: false },
+    };
     const planNoEvade = decideBattleAction(noEvadeBattle, new BattleUiMirror());
     expect(planNoEvade.simInput.type).not.toBe('flee');
-    const stepRes = step(noEvadeBattle, planNoEvade.simInput, CONTENT_PACK);
-    expect(stepRes.lastEvents.some((ev) => ev.type === 'action_ignored')).toBe(false);
 
     // Real mountHud + PASSIVE_PROBE_SCRIPT extracts `battleFleeDisabled` accurately when interactive battle actions are mounted
     // (true on Boss/Elite Trial, false on fleeable regular fight; and null when battle actions are hidden/non-interactive)
@@ -2378,7 +2656,14 @@ describe('Round 10 + Audit R9 Regression Guards (11-Mode Default, Probe Integrit
   });
 
   it('Core b39afbc Battle Input-Buffer Support: PASSIVE_PROBE_SCRIPT extracts battleTurn & whisperTick from real mountHud and verifyDomMatchesShadow catches stale turn/tick', () => {
-    const base = createShadowRun(42, 5);
+    const baseRaw = createShadowRun(42, 5);
+    const base: RunState = {
+      ...baseRaw,
+      party: {
+        ...baseRaw.party,
+        members: baseRaw.party.members.map((m) => ({ ...m, affixes: [] })),
+      },
+    };
     const foe = CONTENT_PACK.species.find((s) => s.id === 'seal_ink')!;
     const enemyUnit: CreatureInstance = {
       uid: 'e_turn_lockstep',
@@ -2454,9 +2739,11 @@ describe('Round 10 + Audit R9 Regression Guards (11-Mode Default, Probe Integrit
     expect(domSynced.whisperTick).toBe(42);
     expect(verifyDomMatchesShadow(domSynced, turn3Battle)).toEqual([]);
 
-    // Stale battleTurn (e.g. buffered next-frame input has not committed turn 3 yet) MUST fail verifyDomMatchesShadow
+    // Stale or missing battleTurn (e.g. buffered next-frame input has not committed turn 3 yet) MUST fail verifyDomMatchesShadow
     const staleTurnErrs = verifyDomMatchesShadow({ ...domSynced, battleTurn: 2 }, turn3Battle);
     expect(staleTurnErrs.some((e) => e.includes('battle turn mismatch'))).toBe(true);
+    const missingTurnErrs = verifyDomMatchesShadow({ ...domSynced, battleTurn: null }, turn3Battle);
+    expect(missingTurnErrs.some((e) => e.includes('battle turn mismatch'))).toBe(true);
 
     // Stale whisperTick (same-turn or delayed buffered battle input still on tick 41) MUST fail verifyDomMatchesShadow
     const staleTickErrs = verifyDomMatchesShadow({ ...domSynced, whisperTick: 41 }, turn3Battle);
@@ -2467,5 +2754,1145 @@ describe('Round 10 + Audit R9 Regression Guards (11-Mode Default, Probe Integrit
     const domSaveNotice = mountedEnv.readDom();
     expect(domSaveNotice.whisperTick).toBeNull();
     expect(verifyDomMatchesShadow(domSaveNotice, turn3Battle)).toEqual([]);
+  });
+
+  it('5F 3-phase Boss #4 f5_warden_brazier (44122ae) & R39 relics (3943d00): 3-phase DOM pact lock, P2 bench water interrupt past earth add, P3 lethal kill & gameover avoidance', () => {
+    const baseRaw = createShadowRun(42, 5);
+    const base: RunState = {
+      ...baseRaw,
+      party: {
+        ...baseRaw.party,
+        members: baseRaw.party.members.map((m) => ({ ...m, affixes: [] })),
+      },
+    };
+    const makeUnit = (
+      uid: string,
+      speciesId: string,
+      row: 'front' | 'back',
+      overrides?: Partial<CreatureInstance>,
+    ): CreatureInstance => {
+      const sp = CONTENT_PACK.species.find((s) => s.id === speciesId)!;
+      return {
+        uid,
+        speciesId: sp.id,
+        element: sp.element,
+        clan: sp.clan,
+        level: 5,
+        maxHp: sp.baseStats.maxHp + 40,
+        hp: sp.baseStats.maxHp + 40,
+        atk: sp.baseStats.atk + 6,
+        def: sp.baseStats.def + 4,
+        spd: sp.baseStats.spd,
+        shield: 0,
+        weakness: 0,
+        charge: 2,
+        maxCharge: 4,
+        hostility: sp.baseHostility,
+        row,
+        statuses: [],
+        affixes: [],
+        skillIds: [...sp.skillIds],
+        ...overrides,
+      };
+    };
+
+    const brazierP1 = makeUnit('boss_brazier', 'ember_brazier', 'front', {
+      element: 'metal',
+      maxHp: 220,
+      hp: 200,
+      shield: 20,
+      hostility: 50,
+    });
+    const edictBack = makeUnit('add_edict', 'seal_edict', 'back', {
+      element: 'earth',
+      maxHp: 110,
+      hp: 110,
+    });
+    const activeMetal = makeUnit('ally_0', 'echo_eave', 'front', { hp: 120, maxHp: 120, charge: 1 });
+    const benchWater = makeUnit('ally_1', 'echo_well', 'back', { hp: 130, maxHp: 130, charge: 3 });
+    const benchWood = makeUnit('ally_2', 'corrode_moss', 'back', { hp: 120, maxHp: 120, charge: 2 });
+
+    const makeBrazierRun = (
+      phase: 1 | 2 | 3,
+      bossOverrides: Partial<CreatureInstance>,
+      charge: NonNullable<NonNullable<RunState['battle']>['bossState']>['charge'],
+      partyMembers: readonly CreatureInstance[] = [activeMetal, benchWater, benchWood],
+      activeIndex = 0,
+      enemies: readonly CreatureInstance[] = [
+        { ...brazierP1, ...bossOverrides },
+        edictBack,
+      ],
+    ): RunState => {
+      const bossUnit = enemies[0]!;
+      const condMet = bossUnit.hp * 100 < bossUnit.maxHp * 50;
+      return {
+        ...base,
+        tick: 90,
+        phase: 'battle',
+        party: {
+          ...base.party,
+          activeIndex,
+          members: [...partyMembers],
+        },
+        lastEvents: [
+          {
+            type: 'encounter_triggered',
+            encounterId: 'enc-5-0',
+            speciesId: 'ember_brazier',
+            tier: 'boss',
+            initiatedBy: 'player',
+          },
+        ],
+        battle: {
+          encounterId: 'enc-5-0',
+          isBoss: true,
+          allowEvade: false,
+          enemies: [...enemies],
+          enemyIntents: [
+            {
+              actorUid: bossUnit.uid,
+              skillId: charge ? charge.ultimateId : bossUnit.skillIds[0]!,
+              targetSide: 'player',
+              targetRow: charge ? charge.targetRow : 'front',
+              estimatedDamage: charge ? 60 : 16,
+            },
+            ...(enemies[1]
+              ? [
+                  {
+                    actorUid: enemies[1].uid,
+                    skillId: enemies[1].skillIds[0]!,
+                    targetSide: 'player' as const,
+                    targetRow: 'front' as const,
+                    estimatedDamage: 12,
+                  },
+                ]
+              : []),
+          ],
+          turn: phase + 2,
+          awaitingAction: 'player',
+          pactAttempts: 0,
+          maxPactAttempts: 3,
+          enemyEnrageStacks: 0,
+          enemyShieldBroken: false,
+          brokenEnemyUids: [],
+          enemyAdvantageHits: 0,
+          enemyAdvantageHitsByUid: {},
+          skillCooldowns: {},
+          pactTargetUid: bossUnit.uid,
+          pactFactors: {
+            weakness: 0,
+            sameClanCount: 0,
+            hostility: bossUnit.hostility,
+            chanceBp: 500,
+            breakdown: { baseBp: 1900, weaknessBp: 0, sameClanBp: 0, hostilityPenaltyBp: -2500 },
+            bondCondition: { kind: 'hp_below_pct', value: 50 },
+            conditionMet: condMet,
+          },
+          bossState: {
+            archetypeId: 'f5_warden_brazier',
+            bossUid: bossUnit.uid,
+            phase,
+            maxPhases: 3,
+            phaseThresholdsBp: [6500, 3000],
+            turnsSinceCharge: charge ? 0 : 1,
+            summonCount: phase >= 2 ? 1 : 0,
+            charge,
+          },
+        },
+      };
+    };
+
+    // (a) Real mountHud + verifyDomMatchesShadow 3-phase pact lock:
+    // P1 (1/3) & P2 (2/3 even with 30% < hp < 50% where hp_below_pct(50) is met!) MUST stay 'unmet'; P3 (3/3) unlocks to 'met'.
+    mountedEnv = installMountedUiEnv();
+    const hud = mountHud(mountedEnv.root as unknown as HTMLElement);
+    activeHud = hud;
+
+    const p1State = makeBrazierRun(1, { element: 'metal', hp: 180 }, null);
+    hud.update(projectRunStateToViewModel(p1State, { content: CONTENT_PACK }));
+    const domP1 = mountedEnv.readDom();
+    expect(domP1.conditionPillState).toBe('unmet');
+    expect(verifyDomMatchesShadow(domP1, p1State)).toEqual([]);
+
+    const p2LockedState = makeBrazierRun(2, { element: 'fire', hp: 88, shield: 10 }, null);
+    hud.update(projectRunStateToViewModel(p2LockedState, { content: CONTENT_PACK }));
+    const domP2 = mountedEnv.readDom();
+    expect(domP2.conditionPillState).toBe('unmet');
+    expect(verifyDomMatchesShadow(domP2, p2LockedState)).toEqual([]);
+
+    const p3UnlockedState = makeBrazierRun(3, { element: 'earth', hp: 50, shield: 0 }, null);
+    hud.update(projectRunStateToViewModel(p3UnlockedState, { content: CONTENT_PACK }));
+    const domP3 = mountedEnv.readDom();
+    expect(domP3.conditionPillState).toBe('met');
+    expect(verifyDomMatchesShadow(domP3, p3UnlockedState)).toEqual([]);
+
+    // (b) Audit Cat-1 #1 [P1]: P2 `f5_warden_brazier` (fire, charging `brazier_cataclysm` 2t) with `seal_edict` (earth) alive:
+    // Bot MUST NOT let earth add's WuXing advantage veto switching in `echo_well` (water) to counter-interrupt!
+    const p2ChargingState = makeBrazierRun(
+      2,
+      { element: 'fire', hp: 120, shield: 36, spd: 12 },
+      {
+        ultimateId: 'brazier_cataclysm',
+        element: 'fire',
+        targetRow: 'all',
+        basePower: 280,
+        pierceShield: true,
+        remainingTurns: 2,
+        totalTurns: 2,
+        interruptKinds: ['counter_element', 'min_weakness', 'charge_lock'],
+        interruptMinWeakness: 2,
+        backlashDamageBp: 1200,
+        backlashWeakness: 2,
+        backlashVulnerable: 2,
+      },
+      [
+        makeUnit('ally_metal', 'echo_eave', 'front', { hp: 110, maxHp: 120, charge: 1 }),
+        makeUnit('ally_water', 'echo_well', 'back', { hp: 130, maxHp: 130, charge: 3 }),
+      ],
+      0,
+    );
+    const p2Plan = decideBattleAction(p2ChargingState, new BattleUiMirror());
+    expect(p2Plan.simInput).toEqual({ type: 'switch_active', memberIndex: 1 });
+    expect(p2Plan.reason).toContain('boss_charge_interrupter');
+
+    // (c) Audit Cat-1 #2 [P1]: P3 `f5_warden_brazier` (earth, HP=8, shield=0, chanceBp=500 < 3800):
+    // Active `corrode_moss` MUST finish the boss with lethal wood attack instead of stalling with `uni_moss_dew`
+    // BOTH solo (`preview.phase === 'explore'`) AND with a living back-row add (`preview.phase === 'battle'`)!
+    const p3LowHpBoss = makeUnit('boss_brazier', 'ember_brazier', 'front', {
+      element: 'earth',
+      maxHp: 220,
+      hp: 8,
+      shield: 0,
+      hostility: 50,
+    });
+    const p3KillState = makeBrazierRun(
+      3,
+      {},
+      null,
+      [makeUnit('ally_moss', 'corrode_moss', 'front', { hp: 100, maxHp: 110, charge: 2 })],
+      0,
+      [p3LowHpBoss],
+    );
+    const p3KillPlan = decideBattleAction(p3KillState, new BattleUiMirror());
+    expect(p3KillPlan.simInput.type).toBe('use_skill');
+    const p3KillNext = step(p3KillState, p3KillPlan.simInput, CONTENT_PACK);
+    expect(p3KillNext.phase).toBe('explore');
+
+    const p3KillWithAddState = makeBrazierRun(
+      3,
+      {},
+      null,
+      [makeUnit('ally_moss', 'corrode_moss', 'front', { hp: 100, maxHp: 110, charge: 2 })],
+      0,
+      [p3LowHpBoss, edictBack],
+    );
+    const p3KillWithAddPlan = decideBattleAction(p3KillWithAddState, new BattleUiMirror());
+    expect(p3KillWithAddPlan.simInput.type).toBe('use_skill');
+    const p3KillWithAddNext = step(p3KillWithAddState, p3KillWithAddPlan.simInput, CONTENT_PACK);
+    expect(p3KillWithAddNext.phase).toBe('battle');
+    expect(p3KillWithAddNext.battle?.enemies.find((e) => e.uid === 'boss_brazier')?.hp ?? 0).toBeLessThanOrEqual(0);
+
+    // (c2) Section 6 `preview.phase === 'gameover'` `-5000` avoidance:
+    // Last survivor `seal_stele` (hp=8, shield=12 so `seal_bulwark` scores below attack without `-5000`) vs `ember_brazier` (atk=28, charge=0):
+    // `seal_etch` (slot 0) ends in `gameover`, while `seal_bulwark` (slot 1, +22 shield) survives!
+    const survivalBoss = makeUnit('boss_brazier', 'ember_brazier', 'front', {
+      element: 'earth',
+      maxHp: 220,
+      hp: 180,
+      atk: 28,
+      spd: 8,
+      shield: 0,
+      charge: 0,
+    });
+    const lastSurvivorStele = makeUnit('ally_stele_surv', 'seal_stele', 'front', {
+      hp: 8,
+      maxHp: 110,
+      def: 10,
+      spd: 18,
+      shield: 12,
+      charge: 2,
+    });
+    const rawSurviveState = makeBrazierRun(3, {}, null, [lastSurvivorStele], 0, [survivalBoss]);
+    const surviveOrDieState: RunState = {
+      ...rawSurviveState,
+      codex: {
+        ...rawSurviveState.codex,
+        entries: {
+          ...rawSurviveState.codex.entries,
+          ember_brazier: {
+            speciesId: 'ember_brazier',
+            seenCount: 1,
+            pactedCount: 1,
+            discoveredAffixes: [],
+          },
+        },
+      },
+    };
+    const etchPreview = step(
+      surviveOrDieState,
+      { type: 'use_skill', skillIndex: 0, targetIndex: 0 },
+      CONTENT_PACK,
+    );
+    const bulwarkPreview = step(
+      surviveOrDieState,
+      { type: 'use_skill', skillIndex: 1, targetIndex: 0 },
+      CONTENT_PACK,
+    );
+    expect(etchPreview.phase).toBe('gameover');
+    expect(bulwarkPreview.phase).not.toBe('gameover');
+    const survPlan = decideBattleAction(surviveOrDieState, new BattleUiMirror());
+    const survAfter = step(surviveOrDieState, survPlan.simInput, CONTENT_PACK);
+    expect(survAfter.phase).not.toBe('gameover');
+
+    // (d) R39 calibrated relics (`3943d00`): `relic_hush_talisman`, `relic_stone_mirror`, `relic_hanging_chime`
+    const starterParty = base.party.members;
+    const sealVulnParty = [makeUnit('p_seal_v', 'seal_gouge', 'front')];
+    expect(chooseBestShrineOptionIndex(['relic_stone_mirror'], starterParty)).toBe(0);
+    expect(chooseBestShrineOptionIndex(['relic_hanging_chime'], starterParty)).toBe(-1);
+    expect(chooseBestShrineOptionIndex(['relic_hanging_chime'], sealVulnParty)).toBe(0);
+    expect(chooseBestShrineOptionIndex(['relic_hush_talisman'], [makeUnit('p_moss', 'corrode_moss', 'front')])).toBe(0);
+  });
+
+  it('Post-363ac35 Audit #1/#2/#4: duplicate-aware pact replace + explicit Digit key, R61 [Shift+P] pactHint exclusion, Batch 8B v2 84/180/150 passives & Run-1 seal_stele@4 contract', () => {
+    const baseRaw = createShadowRun(42, 5);
+    const base: RunState = {
+      ...baseRaw,
+      party: {
+        ...baseRaw.party,
+        members: baseRaw.party.members.map((m) => ({ ...m, affixes: [] })),
+      },
+    };
+    const makeMember = (
+      uid: string,
+      speciesId: string,
+      row: 'front' | 'back',
+      overrides?: Partial<CreatureInstance>,
+    ): CreatureInstance => {
+      const sp = CONTENT_PACK.species.find((s) => s.id === speciesId)!;
+      return {
+        uid,
+        speciesId: sp.id,
+        element: sp.element,
+        clan: sp.clan,
+        level: 2,
+        maxHp: sp.baseStats.maxHp,
+        hp: sp.baseStats.maxHp,
+        atk: sp.baseStats.atk,
+        def: sp.baseStats.def,
+        spd: sp.baseStats.spd,
+        shield: 0,
+        weakness: 0,
+        charge: 1,
+        maxCharge: 4,
+        hostility: sp.baseHostility,
+        row,
+        statuses: [],
+        affixes: [],
+        skillIds: [...sp.skillIds],
+        ...overrides,
+      };
+    };
+
+    // (a) Audit #1 [P1]: Duplicate-species priority matches `ExploreScene.ts:resolveDuplicateAwarePactReplaceSlot`
+    // Party: [echo_eave (active), corrode_moss (slot 1, full HP), ember_candle (slot 2, low HP)] pacting `corrode_moss` ->
+    // MUST pick slot 1 (duplicate bench slot), NOT slot 2 (lowest HP)!
+    const dupParty: CreatureInstance[] = [
+      makeMember('m0', 'echo_eave', 'front', { hp: 80, maxHp: 80 }),
+      makeMember('m1', 'corrode_moss', 'back', { hp: 90, maxHp: 90 }),
+      makeMember('m2', 'ember_candle', 'back', { hp: 20, maxHp: 80 }),
+    ];
+    expect(resolveRecommendedPactReplaceSlot(dupParty, 0, 'corrode_moss')).toBe(1);
+
+    // And `decideBattleAction` emits explicit `Digit2` (NOT fragile `'Enter'`) when replacing slot 1!
+    const unboundMossFoe = makeMember('e_moss', 'corrode_moss', 'front', {
+      hp: 40,
+      maxHp: 90,
+      weakness: 3,
+      hostility: 0,
+    });
+    const pactReplaceState: RunState = {
+      ...base,
+      tick: 30,
+      phase: 'battle',
+      codex: { ...base.codex, entries: {} },
+      party: { ...base.party, activeIndex: 0, maxSize: 3, members: dupParty },
+      lastEvents: [
+        {
+          type: 'encounter_triggered',
+          encounterId: 'enc-1-0',
+          speciesId: 'corrode_moss',
+          tier: 'common',
+          initiatedBy: 'player',
+        },
+      ],
+      battle: {
+        encounterId: 'enc-1-0',
+        isBoss: false,
+        allowEvade: true,
+        enemies: [unboundMossFoe],
+        enemyIntents: [
+          {
+            actorUid: unboundMossFoe.uid,
+            skillId: unboundMossFoe.skillIds[0]!,
+            targetSide: 'player',
+            targetRow: 'front',
+            estimatedDamage: 8,
+          },
+        ],
+        turn: 2,
+        awaitingAction: 'player',
+        pactAttempts: 0,
+        maxPactAttempts: 3,
+        enemyEnrageStacks: 0,
+        enemyShieldBroken: false,
+        brokenEnemyUids: [],
+        enemyAdvantageHits: 0,
+        enemyAdvantageHitsByUid: {},
+        skillCooldowns: {},
+        pactTargetUid: unboundMossFoe.uid,
+        pactFactors: {
+          weakness: 3,
+          sameClanCount: 1,
+          hostility: 0,
+          chanceBp: 7200,
+          breakdown: { baseBp: 2200, weaknessBp: 3600, sameClanBp: 1400, hostilityPenaltyBp: 0 },
+          bondCondition: null,
+          conditionMet: true,
+        },
+      },
+    };
+    const pactPlan = decideBattleAction(pactReplaceState, new BattleUiMirror());
+    expect(pactPlan.simInput).toEqual({
+      type: 'attempt_pact',
+      targetIndex: 0,
+      replaceSlotIndex: 1,
+    });
+    expect(pactPlan.keys).toEqual(['KeyP', 'Digit2']);
+
+    // (b) Audit #2 [P2]: R61 `.nc-pact-hint-strip` `[Shift+P]` fallback MUST NOT count as an R48 coaching hint!
+    mountedEnv = installMountedUiEnv();
+    const hud = mountHud(mountedEnv.root as unknown as HTMLElement, {
+      onUseSkill: () => {},
+      onAttemptPact: () => {},
+      onFlee: () => {},
+      onCycleTarget: () => {},
+    });
+    activeHud = hud;
+    const vmFullPartyCanPact = projectRunStateToViewModel(pactReplaceState, { content: CONTENT_PACK });
+    expect(vmFullPartyCanPact.battle?.binding).toBeDefined();
+    hud.update({
+      ...vmFullPartyCanPact,
+      battle: {
+        ...vmFullPartyCanPact.battle!,
+        binding: { ...vmFullPartyCanPact.battle!.binding!, pactSetupHint: undefined },
+      },
+    });
+    const domShiftPFallback = mountedEnv.readDom();
+    expect(domShiftPFallback.pactHintVisible).toBe(true);
+    expect(domShiftPFallback.pactHintText).toContain('[Shift+P]');
+    expect(isR48PactSetupHint(domShiftPFallback)).toBe(false);
+    expect(
+      isR48PactSetupHint({
+        pactHintVisible: true,
+        pactHintText: '◇ 提契：切「苔蚀兽」施放「苔露蚀」叠弱降敌意',
+      }),
+    ).toBe(true);
+
+    // (c) Audit #4 [P1]: Batch 8B v2 `84/180/150` + 4 new passives cleanly supported in `CONTENT_PACK` & `strategy.ts`
+    const passiveIds = ['corrode_niter_flare', 'seal_arch_seal', 'echo_xiao_lull', 'ember_steam_surge'];
+    for (const pid of passiveIds) {
+      expect(CONTENT_PACK.skills.some((sk) => sk.id === pid && sk.trigger !== 'active')).toBe(true);
+    }
+    const batch8bPassiveOwners = ['corrode_niter', 'seal_gate', 'echo_xiao', 'ember_billow'] as const;
+    for (const activeSid of batch8bPassiveOwners) {
+      const soloActive = { ...makeMember(`b8b_front_${activeSid}`, activeSid, 'front'), charge: 2 };
+      const b8bState: RunState = {
+        ...pactReplaceState,
+        party: { ...pactReplaceState.party, members: [soloActive], activeIndex: 0 },
+        battle: {
+          ...pactReplaceState.battle!,
+          pactAttempts: pactReplaceState.battle!.maxPactAttempts,
+        },
+      };
+      const b8bPlan = decideBattleAction(b8bState, new BattleUiMirror());
+      expect(b8bPlan.simInput.type).toBe('use_skill');
+      if (b8bPlan.simInput.type !== 'use_skill') {
+        throw new Error(`Expected use_skill for ${activeSid}, got ${b8bPlan.simInput.type}`);
+      }
+      const chosenSkillId = soloActive.skillIds[b8bPlan.simInput.skillIndex];
+      expect(chosenSkillId).toBeDefined();
+      expect(passiveIds).not.toContain(chosenSkillId);
+      expect(b8bPlan.keys).toHaveLength(1);
+      expect(['KeyJ', 'KeyK']).toContain(b8bPlan.keys[0]);
+      const stepped = step(b8bState, b8bPlan.simInput, CONTENT_PACK);
+      expect(stepped.lastEvents.some((ev) => ev.type === 'action_ignored')).toBe(false);
+    }
+
+    // (d) Audit #4 [P1]: `validateSettlementUnlockContracts` enforces Run-1 `starter_seal_stele` at `4` bound species (`a6116dc`)
+    const unlockCheck = validateSettlementUnlockContracts({
+      settlement: {
+        open: true,
+        outcome: 'gameover',
+        title: '止步第 2/5 层',
+        unrevealedCardCount: 0,
+        revealedCardCount: 1,
+        unlockBannerVisible: false,
+        unlockBannerDing: false,
+        unlockBannerText: '',
+        baseCampBtnVisible: true,
+      },
+      metaBefore: null,
+      metaAfter: {
+        schemaVersion: 2,
+        savedAt: 1,
+        metaHash: '0000000000000000',
+        codex: {
+          entries: {
+            echo_eave: { speciesId: 'echo_eave', seenCount: 1, pactedCount: 1, discoveredAffixes: [] },
+            corrode_moss: { speciesId: 'corrode_moss', seenCount: 1, pactedCount: 1, discoveredAffixes: [] },
+            ember_candle: { speciesId: 'ember_candle', seenCount: 1, pactedCount: 1, discoveredAffixes: [] },
+            seal_ink: { speciesId: 'seal_ink', seenCount: 1, pactedCount: 1, discoveredAffixes: [] },
+          },
+          pactedSpeciesCount: 4,
+          totalSpeciesCount: CONTENT_PACK.species.length,
+          globalBonusBp: 50,
+        },
+        unlockedRelicIds: [],
+        bestFloor: 2,
+        runsCompleted: 0,
+        runsAttempted: 1,
+        unlockedStarterIds: ['echo_eave', 'corrode_moss', 'ember_candle'],
+        unlockedStartingRelicIds: [],
+        unlockedDifficultyIds: ['standard'],
+        unlockedRuleIds: [],
+        lastRunUnlocks: [],
+        selectedStarterIds: ['echo_eave', 'corrode_moss', 'ember_candle'],
+        selectedStartingRelicId: null,
+        selectedDifficultyId: 'standard',
+        lastRunSummary: null,
+      },
+      outcome: 'gameover',
+      context: 'audit-4-stele-at-4',
+    });
+    expect(unlockCheck.errors.some((e) => e.includes('starter_seal_stele'))).toBe(true);
+
+    // Also verify the explicit flagship guard triggers on `pactedSpeciesCount >= 4` even when `entries` lags
+    const explicitGuardCheck = validateSettlementUnlockContracts({
+      settlement: {
+        open: true,
+        outcome: 'gameover',
+        title: '止步第 2/5 层',
+        unrevealedCardCount: 0,
+        revealedCardCount: 1,
+        unlockBannerVisible: false,
+        unlockBannerDing: false,
+        unlockBannerText: '',
+        baseCampBtnVisible: true,
+      },
+      metaBefore: null,
+      metaAfter: {
+        schemaVersion: 2,
+        savedAt: 1,
+        metaHash: '0000000000000000',
+        codex: {
+          entries: {},
+          pactedSpeciesCount: 4,
+          totalSpeciesCount: CONTENT_PACK.species.length,
+          globalBonusBp: 50,
+        },
+        unlockedRelicIds: [],
+        bestFloor: 2,
+        runsCompleted: 0,
+        runsAttempted: 1,
+        unlockedStarterIds: ['echo_eave', 'corrode_moss', 'ember_candle'],
+        unlockedStartingRelicIds: [],
+        unlockedDifficultyIds: ['standard'],
+        unlockedRuleIds: [],
+        lastRunUnlocks: [],
+        selectedStarterIds: ['echo_eave', 'corrode_moss', 'ember_candle'],
+        selectedStartingRelicId: null,
+        selectedDifficultyId: 'standard',
+        lastRunSummary: null,
+      },
+      outcome: 'gameover',
+      context: 'audit-4-stele-flagship-guard',
+    });
+    expect(
+      explicitGuardCheck.errors.some((e) => e.includes('codex crossed 4') && e.includes('starter_seal_stele')),
+    ).toBe(true);
+  });
+
+  it('Core [00:10] Same-Key Double-Tap Discard Alignment: playthrough battle cadence wait strictly clears ExploreScene 0.18s/0.08s window on 60Hz & 24Hz without delaying distinct actions', async () => {
+    // Parse ExploreScene live cadence constants without importing Phaser into Node test env.
+    const exploreSrc = fs.readFileSync(
+      path.resolve(process.cwd(), 'src/scenes/ExploreScene.ts'),
+      'utf8',
+    );
+    const normalMatch = exploreSrc.match(/export const BATTLE_TURN_CADENCE_SEC\s*=\s*([0-9.]+)/);
+    const reducedMatch = exploreSrc.match(/export const BATTLE_TURN_CADENCE_REDUCED_SEC\s*=\s*([0-9.]+)/);
+    expect(normalMatch).not.toBeNull();
+    expect(reducedMatch).not.toBeNull();
+    const exploreNormalMs = Math.round(Number(normalMatch![1]) * 1000);
+    const exploreReducedMs = Math.round(Number(reducedMatch![1]) * 1000);
+    // Margins must strictly exceed ExploreScene live cadence by >= 50ms (> 42.3ms 24Hz --gpu single frame).
+    expect(BATTLE_SAME_ACTION_MIN_GAP_NORMAL_MS).toBeGreaterThanOrEqual(exploreNormalMs + 50);
+    expect(BATTLE_SAME_ACTION_MIN_GAP_REDUCED_MS).toBeGreaterThanOrEqual(exploreReducedMs + 50);
+
+    // Signatures cover all 3 cadence-guarded turn-advancing battle actions (including Tab-prefixed skills & Shift+P/P) and exclude flee/explore.
+    const skill0J = serializeBattleTurnActionSignature({
+      simInput: { type: 'use_skill', skillIndex: 0, targetIndex: 0 },
+      keys: ['Tab', 'KeyJ'],
+    });
+    const skill1J = serializeBattleTurnActionSignature({
+      simInput: { type: 'use_skill', skillIndex: 1, targetIndex: 0 },
+      keys: ['KeyJ'],
+    });
+    const skill1K = serializeBattleTurnActionSignature({
+      simInput: { type: 'use_skill', skillIndex: 1, targetIndex: 1 },
+      keys: ['KeyK'],
+    });
+    const switch2 = serializeBattleTurnActionSignature({
+      simInput: { type: 'switch_active', memberIndex: 2 },
+      keys: ['Digit3'],
+    });
+    const pactModal = serializeBattleTurnActionSignature({
+      simInput: { type: 'attempt_pact', targetIndex: 0, replaceSlotIndex: 1 },
+      keys: ['KeyP', 'Digit2'],
+    });
+    const pactCodex = serializeBattleTurnActionSignature({
+      simInput: { type: 'attempt_pact', targetIndex: 0, replaceSlotIndex: -1 },
+      keys: ['Shift+KeyP'],
+    });
+    expect(skill0J).toEqual({ actionSig: 'skill:0', primaryKey: 'KeyJ' });
+    expect(skill1K).toEqual({ actionSig: 'skill:1', primaryKey: 'KeyK' });
+    expect(switch2).toEqual({ actionSig: 'switch:2', primaryKey: 'Digit3' });
+    expect(pactModal).toEqual({ actionSig: 'pact', primaryKey: 'KeyP' });
+    expect(pactCodex).toEqual({ actionSig: 'pact', primaryKey: 'KeyP' });
+    expect(
+      serializeBattleTurnActionSignature({ simInput: { type: 'flee' }, keys: ['KeyF'] }),
+    ).toBeNull();
+    expect(
+      serializeBattleTurnActionSignature({ simInput: { type: 'move', dir: 'up' }, keys: ['KeyW'] }),
+    ).toBeNull();
+
+    // Audit 2ebedb7e [P0]: Verify ExploreScene effective motion mode parity — `os-reduced` keeps
+    // `reducedMotion === false` (`full` -> 180ms cadence), ONLY `ui-reduced` uses 80ms cadence!
+    expect(resolveEffectiveMotionMode(null, true)).toBe('full');
+    expect(resolveEffectiveMotionMode('reduced', false)).toBe('reduced');
+
+    // Consecutive identical turn-advancing actions (same actionSig OR same physical key across auto-promote) wait remaining cadence margin.
+    expect(
+      resolveBattleSameActionCadenceWaitMs({
+        preset: 'normal',
+        prevAction: skill0J,
+        nextAction: skill0J,
+        elapsedSinceLastDispatchMs: 25,
+      }),
+    ).toBe(BATTLE_SAME_ACTION_MIN_GAP_NORMAL_MS - 25);
+    expect(
+      resolveBattleSameActionCadenceWaitMs({
+        preset: 'normal',
+        prevAction: skill0J,
+        nextAction: skill1J,
+        elapsedSinceLastDispatchMs: 30,
+      }),
+    ).toBe(BATTLE_SAME_ACTION_MIN_GAP_NORMAL_MS - 30);
+    // `os-reduced` MUST wait the full NORMAL cadence (`230ms`), NOT `130ms`!
+    expect(
+      resolveBattleSameActionCadenceWaitMs({
+        preset: 'os-reduced',
+        prevAction: pactModal,
+        nextAction: pactCodex,
+        elapsedSinceLastDispatchMs: 30,
+      }),
+    ).toBe(BATTLE_SAME_ACTION_MIN_GAP_NORMAL_MS - 30);
+    // ONLY `ui-reduced` uses the reduced cadence (`130ms`).
+    expect(
+      resolveBattleSameActionCadenceWaitMs({
+        preset: 'ui-reduced',
+        prevAction: pactModal,
+        nextAction: pactCodex,
+        elapsedSinceLastDispatchMs: 30,
+      }),
+    ).toBe(BATTLE_SAME_ACTION_MIN_GAP_REDUCED_MS - 30);
+    expect(
+      resolveBattleSameActionCadenceWaitMs({
+        preset: 'ui-reduced',
+        prevAction: switch2,
+        nextAction: switch2,
+        elapsedSinceLastDispatchMs: BATTLE_SAME_ACTION_MIN_GAP_REDUCED_MS,
+      }),
+    ).toBe(0);
+
+    // Distinct actions, first turn (`prevAction: null`), flee (`nextAction: null`), and elapsed >= minGap never wait.
+    expect(
+      resolveBattleSameActionCadenceWaitMs({
+        preset: 'normal',
+        prevAction: skill0J,
+        nextAction: skill1K,
+        elapsedSinceLastDispatchMs: 10,
+      }),
+    ).toBe(0);
+    expect(
+      resolveBattleSameActionCadenceWaitMs({
+        preset: 'normal',
+        prevAction: null,
+        nextAction: skill0J,
+        elapsedSinceLastDispatchMs: 0,
+      }),
+    ).toBe(0);
+    expect(
+      resolveBattleSameActionCadenceWaitMs({
+        preset: 'normal',
+        prevAction: skill0J,
+        nextAction: null,
+        elapsedSinceLastDispatchMs: 0,
+      }),
+    ).toBe(0);
+    expect(
+      resolveBattleSameActionCadenceWaitMs({
+        preset: 'normal',
+        prevAction: skill0J,
+        nextAction: skill0J,
+        elapsedSinceLastDispatchMs: Number.NaN,
+      }),
+    ).toBe(BATTLE_SAME_ACTION_MIN_GAP_NORMAL_MS);
+    expect(
+      resolveBattleSameActionCadenceWaitMs({
+        preset: 'normal',
+        prevAction: skill0J,
+        nextAction: skill0J,
+        elapsedSinceLastDispatchMs: -50,
+      }),
+    ).toBe(BATTLE_SAME_ACTION_MIN_GAP_NORMAL_MS);
+
+    // Audit d3b265f7 [P0]/[P1]: A -> B (deferred ~180ms by ExploreScene) -> B sequence MUST anchor
+    // B's cooldown strictly AFTER waitForDomSync commits B, NOT when B was initially pressed.
+    const normalTracker = new BattleSameActionCadenceTracker('normal');
+    // Turn 1: A (skill1K) committed at t=20ms.
+    expect(normalTracker.computePreDispatchWaitMs(skill1K, 0)).toBe(0);
+    normalTracker.recordCommitted(skill1K, 20);
+    // Turn 2: Distinct B (skill0J) pressed at t=25ms -> 0 wait, ExploreScene defers B until t=183ms,
+    // waitForDomSync observes B's committed turn at t=195ms.
+    expect(normalTracker.computePreDispatchWaitMs(skill0J, 25)).toBe(0);
+    normalTracker.recordCommitted(skill0J, 195);
+    // Turn 3: Same B (skill0J) at t=198ms -> MUST wait full remaining 227ms (NOT 74ms from t=42ms!).
+    expect(normalTracker.computePreDispatchWaitMs(skill0J, 198)).toBe(
+      BATTLE_SAME_ACTION_MIN_GAP_NORMAL_MS - 3,
+    );
+    // Leaving battle / reset clears anchor immediately so next battle Turn 1 never waits.
+    normalTracker.reset();
+    expect(normalTracker.computePreDispatchWaitMs(skill0J, 200)).toBe(0);
+
+    // Same A -> B (deferred 180ms/80ms) -> B guard for `os-reduced` (full 230ms) & `ui-reduced` (130ms).
+    const osReducedTracker = new BattleSameActionCadenceTracker('os-reduced');
+    osReducedTracker.recordCommitted(switch2, 10);
+    expect(osReducedTracker.computePreDispatchWaitMs(pactCodex, 15)).toBe(0);
+    osReducedTracker.recordCommitted(pactCodex, 195);
+    expect(osReducedTracker.computePreDispatchWaitMs(pactModal, 200)).toBe(
+      BATTLE_SAME_ACTION_MIN_GAP_NORMAL_MS - 5,
+    );
+
+    const uiReducedTracker = new BattleSameActionCadenceTracker('ui-reduced');
+    uiReducedTracker.recordCommitted(switch2, 10);
+    expect(uiReducedTracker.computePreDispatchWaitMs(pactCodex, 15)).toBe(0);
+    uiReducedTracker.recordCommitted(pactCodex, 100);
+    expect(uiReducedTracker.computePreDispatchWaitMs(pactModal, 105)).toBe(
+      BATTLE_SAME_ACTION_MIN_GAP_REDUCED_MS - 5,
+    );
+
+    // Audit 2ebedb7e [P2] #4: Low-Hz (24Hz `--gpu`) Phaser 120-frame startup frame-floor guard
+    // adds 0 frames at 60Hz and covers 12 frames (full/os-reduced) or 6 frames (ui-reduced) at 24Hz.
+    expect(
+      resolveLowHzStartupExtraCadenceFrames({
+        preset: 'normal',
+        measuredRafMs: 16.7,
+        totalElapsedSinceCommitMs: 250,
+      }),
+    ).toBe(0);
+    expect(
+      resolveLowHzStartupExtraCadenceFrames({
+        preset: 'normal',
+        measuredRafMs: 42.3,
+        totalElapsedSinceCommitMs: 254,
+      }),
+    ).toBe(6); // floor(254/42.3) = 6 elapsed -> 12 - 6 = 6 extra frames
+    expect(
+      resolveLowHzStartupExtraCadenceFrames({
+        preset: 'os-reduced',
+        measuredRafMs: 42.3,
+        totalElapsedSinceCommitMs: 254,
+      }),
+    ).toBe(6);
+    expect(
+      resolveLowHzStartupExtraCadenceFrames({
+        preset: 'ui-reduced',
+        measuredRafMs: 42.3,
+        totalElapsedSinceCommitMs: 170,
+      }),
+    ).toBe(2); // floor(170/42.3) = 4 elapsed -> 6 - 4 = 2 extra frames
+
+    // Audit cea7679f #2 & #5 [P1]: Real behavioral cadence helper verification (replaces brittle indexOf!)
+    // 1. Median of 3 rAF deltas resists single compressed <30ms vsync jitter tick
+    expect(computeMedianRafPeriodMs([24.5, 42.3, 42.6])).toBeCloseTo(42.3, 2);
+    expect(computeMedianRafPeriodMs([16.6, 16.7, 33.4])).toBeCloseTo(16.7, 2);
+
+    // 2. Exact rafSeq gating covers initial boot, early Battle #2+, AND post-F5 reload (rafSeq resets to 0)
+    expect(
+      resolveLowHzStartupExtraCadenceFrames({
+        preset: 'normal',
+        measuredRafMs: 42.3,
+        totalElapsedSinceCommitMs: 254,
+        currentRafSeq: 40, // early Battle #2 (< 160)
+        lastCommittedRafSeq: 34, // 6 frames elapsed -> needs 6 more to hit 12!
+      }),
+    ).toBe(6);
+    expect(
+      resolveLowHzStartupExtraCadenceFrames({
+        preset: 'normal',
+        measuredRafMs: 42.3,
+        totalElapsedSinceCommitMs: 254,
+        currentRafSeq: PHASER_STARTUP_COOLDOWN_RAF_LIMIT, // >= 160: past Phaser startup clamp -> 0 overhead!
+        lastCommittedRafSeq: PHASER_STARTUP_COOLDOWN_RAF_LIMIT - 4,
+      }),
+    ).toBe(0);
+
+    // 3. Simulated post-F5 reload (`rafSeq` resets 220 -> 5, cached period cleared) MUST re-arm 24Hz startup floor!
+    const reloadTracker = new BattleSameActionCadenceTracker('normal');
+    let simNow = 1000;
+    let simRafSeq = 220;
+    let cachedRafPeriod: number | null = 42.3;
+    let sampleCount = 0;
+    // Before reload (rafSeq=220 >= 160): steady-state needs only wall wait + 1 rAF (0 startup sampling!)
+    reloadTracker.recordCommitted(skill0J, simNow, simRafSeq);
+    simNow += 100;
+    simRafSeq += 2;
+    const preReloadWait = await waitForBattleSameActionCadence({
+      preset: 'normal',
+      cadence: reloadTracker,
+      nextAction: skill0J,
+      readRafSeq: async () => simRafSeq,
+      sampleThreeRafDeltas: async () => {
+        sampleCount += 1;
+        return [24.0, 42.3, 42.6];
+      },
+      waitAnimationFrame: async () => {
+        simRafSeq += 1;
+        simNow += 42.3;
+      },
+      sleepMs: async (ms) => {
+        simNow += ms;
+        simRafSeq += Math.floor(ms / 42.3);
+      },
+      nowMs: () => simNow,
+      getCachedStartupRafPeriodMs: () => cachedRafPeriod,
+      setCachedStartupRafPeriodMs: (ms) => {
+        cachedRafPeriod = ms;
+      },
+    });
+    expect(sampleCount).toBe(0);
+    expect(preReloadWait.extraFramesWaited).toBe(1);
+
+    // Mid-run F5 reload resets Phaser (`rafSeq = 5`), tracker, and cached period!
+    reloadTracker.reset();
+    cachedRafPeriod = null;
+    simRafSeq = 5;
+    reloadTracker.recordCommitted(skill0J, simNow, simRafSeq);
+    simNow += 40;
+    simRafSeq += 1;
+    const postReloadWait = await waitForBattleSameActionCadence({
+      preset: 'normal',
+      cadence: reloadTracker,
+      nextAction: skill0J,
+      readRafSeq: async () => simRafSeq,
+      sampleThreeRafDeltas: async () => {
+        sampleCount += 1;
+        simRafSeq += 3; // 3 rAFs elapsed while sampling (with 1 jittered <30ms frame!)
+        simNow += 24.0 + 42.3 + 42.6;
+        return [24.0, 42.3, 42.6];
+      },
+      waitAnimationFrame: async () => {
+        simRafSeq += 1;
+        simNow += 42.3;
+      },
+      sleepMs: async (ms) => {
+        simNow += ms;
+        simRafSeq += Math.floor(ms / 42.3);
+      },
+      nowMs: () => simNow,
+      getCachedStartupRafPeriodMs: () => cachedRafPeriod,
+      setCachedStartupRafPeriodMs: (ms) => {
+        cachedRafPeriod = ms;
+      },
+    });
+    expect(sampleCount).toBe(1);
+    expect(cachedRafPeriod).toBeCloseTo(42.3, 2);
+    expect(simRafSeq - 5).toBeGreaterThanOrEqual(12); // Guaranteed >=12 frames across post-F5 startup!
+    expect(postReloadWait.extraFramesWaited).toBeGreaterThan(0);
+
+    // Audit 2ebedb7e [P1] #2: Run Node v26's native `stripTypeScriptTypes` across ALL `tools/playtest/*.ts`
+    // files (7/7) — exact runtime parity, 0 FP on readonly type annotations, 0 FN on parameter properties / enums.
+    expect(() =>
+      stripTypeScriptTypes(
+        'class Good { constructor(opts: { readonly port: number }, items: readonly string[]) {} }',
+      ),
+    ).not.toThrow();
+    expect(() =>
+      stripTypeScriptTypes('class Bad { constructor(cb: () => void, private x: number) {} }'),
+    ).toThrow(/ERR_UNSUPPORTED_TYPESCRIPT_SYNTAX|parameter property/i);
+
+    const playtestDir = path.resolve(process.cwd(), 'tools/playtest');
+    const playtestFiles = fs
+      .readdirSync(playtestDir)
+      .filter((f) => f.endsWith('.ts'))
+      .sort();
+    expect(playtestFiles.length).toBeGreaterThanOrEqual(7);
+    for (const file of playtestFiles) {
+      const src = fs.readFileSync(path.join(playtestDir, file), 'utf8');
+      expect(() => stripTypeScriptTypes(src), `${file} must be Node strip-only compatible`).not.toThrow();
+    }
+  });
+
+  it('Audit 2ebedb7e [P2] #5: after [W8e-1] chaser-interception battle leaves player standing on unresolved Sanctuary or Vault, decideExploreAction recovers via interact (Enter) with zero action_ignored', () => {
+    // Scan deterministic seeds 1..64 instead of hardcoding seed=42 so dungeon-gen RNG changes never flake.
+    let f1Run: RunState | null = null;
+    let f2Run: RunState | null = null;
+    for (let seed = 1; seed <= 64; seed += 1) {
+      const cand1 = createShadowRun(seed, 5, { browserModes: DEFAULT_BROWSER_RUN_MODE_FLAGS });
+      if ((cand1.dungeon.vaults ?? []).length === 0) continue;
+      const cand2 = step(
+        {
+          ...cand1,
+          dungeon: { ...cand1.dungeon, playerPos: { ...cand1.dungeon.stairsPos }, stairsUnlocked: true },
+        },
+        { type: 'descend' },
+        CONTENT_PACK,
+      );
+      if ((cand2.dungeon.sanctuaries ?? []).length > 0) {
+        f1Run = cand1;
+        f2Run = cand2;
+        break;
+      }
+    }
+    expect(f1Run).not.toBeNull();
+    expect(f2Run).not.toBeNull();
+    const sanctuary = (f2Run!.dungeon.sanctuaries ?? [])[0];
+    const vault = (f1Run!.dungeon.vaults ?? [])[0];
+    expect(sanctuary).toBeDefined();
+    expect(vault).toBeDefined();
+
+    // (a) Post-[W8e-1] standing on unresolved Floor-2 Sanctuary with injured party -> interact opens Sanctuary modal.
+    const injuredMembers = f2Run!.party.members.map((m) => ({
+      ...m,
+      hp: Math.max(1, Math.floor(m.maxHp * 0.5)),
+    }));
+    const standingOnUnresolvedSanctuary: RunState = {
+      ...f2Run!,
+      phase: 'explore',
+      sanctuaryMode: true,
+      party: { ...f2Run!.party, members: injuredMembers },
+      dungeon: {
+        ...f2Run!.dungeon,
+        playerPos: { ...sanctuary!.pos },
+        sanctuaries: f2Run!.dungeon.sanctuaries!.map((s, idx) =>
+          idx === 0 ? { ...s, used: false } : s,
+        ),
+      },
+    };
+    const sancPlan = decideExploreAction(standingOnUnresolvedSanctuary, {
+      stepsOnFloor: 10,
+      battlesOnFloor: 2,
+      avoidEncounters: true,
+    });
+    expect(sancPlan.simInput).toEqual({ type: 'interact' });
+    expect(sancPlan.keys).toEqual(['Enter']);
+    const afterSanc = step(standingOnUnresolvedSanctuary, sancPlan.simInput, CONTENT_PACK);
+    expect(afterSanc.lastEvents.some((ev) => ev.type === 'action_ignored')).toBe(false);
+    expect(afterSanc.pendingSanctuaryId).toBe(sanctuary!.id);
+
+    // (b) Post-[W8e-1] standing on unopened Floor-1 Vault with healthy party -> interact opens Vault modal.
+    const standingOnUnopenedVault: RunState = {
+      ...f1Run!,
+      phase: 'explore',
+      vaultMode: true,
+      dungeon: {
+        ...f1Run!.dungeon,
+        playerPos: { ...vault!.pos },
+        vaults: f1Run!.dungeon.vaults!.map((v, idx) =>
+          idx === 0 ? { ...v, opened: false } : v,
+        ),
+        shrines: f1Run!.dungeon.shrines.map((sh) => ({ ...sh, claimed: true })),
+        encounters: f1Run!.dungeon.encounters.map((enc) => ({ ...enc, resolved: true })),
+      },
+    };
+    const vaultPlan = decideExploreAction(standingOnUnopenedVault, {
+      stepsOnFloor: 10,
+      battlesOnFloor: 2,
+      avoidEncounters: true,
+    });
+    expect(vaultPlan.simInput).toEqual({ type: 'interact' });
+    expect(vaultPlan.keys).toEqual(['Enter']);
+    const afterVault = step(standingOnUnopenedVault, vaultPlan.simInput, CONTENT_PACK);
+    expect(afterVault.lastEvents.some((ev) => ev.type === 'action_ignored')).toBe(false);
+    expect(afterVault.pendingVaultId).toBe(vault!.id);
+  });
+
+  it('Audit a7ef3e7f #5 [P1]: newly merged main commits (53c2a34 f3_kiln P2 60->36, af6369e target-switch cadence clear, b79f767 stale 72->84 meta codex healing) stay locked', () => {
+    // (1) 53c2a34: f3_kiln Phase-2 chargeShieldGain === 36 prevents 35-turn shield stalemate under decideBattleAction
+    const kilnSpec = getBossArchetypeSpec('f3_kiln');
+    expect(kilnSpec?.phaseCharges[2]?.chargeShieldGain).toBe(36);
+    const baseRaw = createShadowRun(42, 5);
+    const kilnSp = CONTENT_PACK.species.find((s) => s.id === 'ember_kiln')!;
+    const vermSp = CONTENT_PACK.species.find((s) => s.id === 'seal_vermilion')!;
+    const mkUnit = (
+      uid: string,
+      spId: string,
+      row: 'front' | 'back',
+      overrides: Partial<CreatureInstance>,
+    ): CreatureInstance => {
+      const sp = CONTENT_PACK.species.find((s) => s.id === spId)!;
+      return {
+        uid,
+        speciesId: sp.id,
+        clan: sp.clan,
+        element: sp.element,
+        row,
+        level: 3,
+        maxHp: sp.baseStats.maxHp,
+        hp: sp.baseStats.maxHp,
+        atk: sp.baseStats.atk,
+        def: sp.baseStats.def,
+        spd: sp.baseStats.spd,
+        shield: 0,
+        weakness: 0,
+        charge: 0,
+        maxCharge: 4,
+        hostility: 0,
+        skillIds: [...sp.skillIds],
+        statuses: [],
+        affixes: [],
+        ...overrides,
+      };
+    };
+    const kilnParty = [
+      mkUnit('p_echo', 'echo_eave', 'front', { level: 3, maxHp: 118, hp: 118, atk: 24, def: 14, spd: 16 }),
+      mkUnit('p_abyss', 'corrode_abyss', 'front', { level: 3, maxHp: 124, hp: 124, atk: 25, def: 15, spd: 13 }),
+      mkUnit('p_moss', 'corrode_moss', 'front', { level: 3, maxHp: 114, hp: 114, atk: 22, def: 13, spd: 14 }),
+    ];
+    // Start with shield=0, charge=null, turnsSinceCharge=1 so live `step()` -> `advanceBossTurnEnd`
+    // genuinely arms Phase-2 `kiln_inferno` from `F3_KILN_SPEC` with `chargeShieldGain === 36`!
+    let kilnState: RunState = {
+      ...baseRaw,
+      phase: 'battle',
+      floor: 3,
+      relics: [
+        { id: 'relic_corrode_censer', active: true, charges: 0, maxCharges: null, triggeredCount: 0 },
+        { id: 'relic_ember_flint', active: true, charges: 0, maxCharges: null, triggeredCount: 0 },
+      ],
+      party: { activeIndex: 0, maxSize: 3, members: kilnParty },
+      battle: {
+        encounterId: 'enc_f3_boss_kiln',
+        isBoss: true,
+        turn: 1,
+        enemies: [
+          mkUnit('boss_kiln', kilnSp.id, 'front', {
+            maxHp: 220,
+            hp: 105,
+            atk: 26,
+            def: 26,
+            spd: 14,
+            shield: 0,
+            weakness: 0,
+          }),
+          mkUnit('add_verm', vermSp.id, 'back', {
+            maxHp: 64,
+            hp: 0,
+          }),
+        ],
+        enemyIntents: [],
+        pactTargetUid: 'boss_kiln',
+        pactFactors: {
+          weakness: 0,
+          sameClanCount: 0,
+          hostility: 0,
+          chanceBp: 2500,
+          breakdown: { baseBp: 1500, weaknessBp: 0, sameClanBp: 0, hostilityPenaltyBp: 0 },
+          bondCondition: null,
+          conditionMet: false,
+        },
+        pactAttempts: 0,
+        maxPactAttempts: 3,
+        enemyShieldBroken: false,
+        enemyAdvantageHits: 0,
+        enemyEnrageStacks: 0,
+        awaitingAction: 'player',
+        skillCooldowns: {},
+        bossState: {
+          archetypeId: 'f3_kiln',
+          bossUid: 'boss_kiln',
+          phase: 2,
+          maxPhases: 2,
+          phaseThresholdsBp: [5000],
+          turnsSinceCharge: 1,
+          summonCount: 1,
+          charge: null,
+        },
+      },
+    };
+    const kilnMirror = new BattleUiMirror();
+    let kilnActions = 0;
+    let kilnIgnored = 0;
+    let sawLiveP2Charge36 = false;
+    while (kilnState.phase === 'battle' && kilnActions < 25) {
+      const plan = decideBattleAction(kilnState, kilnMirror);
+      const next = step(kilnState, plan.simInput, CONTENT_PACK);
+      if (next.lastEvents.some((ev) => ev.type === 'action_ignored')) {
+        kilnIgnored += 1;
+      }
+      if (
+        next.phase === 'battle' &&
+        next.lastEvents.some((ev) => ev.type === 'boss_charge_started')
+      ) {
+        const liveBoss = next.battle?.enemies.find((e) => e.uid === 'boss_kiln');
+        expect(next.battle?.bossState?.charge?.ultimateId).toBe(
+          kilnSpec?.phaseCharges[2]?.ultimateId,
+        );
+        expect(liveBoss?.shield).toBe(36);
+        sawLiveP2Charge36 = true;
+      }
+      kilnState = next;
+      kilnActions += 1;
+    }
+    expect(kilnIgnored).toBe(0);
+    expect(sawLiveP2Charge36).toBe(true);
+    expect(kilnState.phase).toBe('explore'); // Genuine boss victory (never gameover or 35-turn stalemate!)
+
+    // (2) af6369e: ExploreScene clears lastDispatchedBattleTurnAction on explicit manual target change
+    const exploreSrc = fs.readFileSync(
+      path.resolve(process.cwd(), 'src/scenes/ExploreScene.ts'),
+      'utf8',
+    );
+    expect(exploreSrc).toMatch(/if\s*\(\s*targetChanged\s*\)\s*\{\s*this\.lastDispatchedBattleTurnAction\s*=\s*null;/);
+    const retargetAction = serializeBattleTurnActionSignature({
+      simInput: { type: 'use_skill', skillIndex: 0 },
+      keys: ['Tab', 'KeyJ'],
+    });
+    expect(retargetAction).toEqual({ actionSig: 'skill:0', primaryKey: 'KeyJ' });
+
+    // (3) b79f767: stale totalSpeciesCount=72 heals cleanly to live CONTENT_PACK.species.length (84)
+    const defaultMeta = createDefaultMetaProgress(CONTENT_PACK);
+    const stale72Meta = {
+      ...defaultMeta,
+      codex: {
+        ...defaultMeta.codex,
+        totalSpeciesCount: 72,
+      },
+    };
+    const evaluated = evaluateMetaProgress(stale72Meta, CONTENT_PACK);
+    expect(evaluated.unlockedStarterIds.length).toBeGreaterThanOrEqual(3);
+    const loadout = buildHubRunLoadout(stale72Meta, CONTENT_PACK);
+    expect(loadout.codex?.totalSpeciesCount).toBe(CONTENT_PACK.species.length);
+    expect(loadout.codex?.totalSpeciesCount).toBeGreaterThanOrEqual(84);
+    expect(loadout.starterParty.length).toBe(3);
   });
 });

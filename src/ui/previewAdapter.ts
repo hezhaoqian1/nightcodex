@@ -221,6 +221,7 @@ const PREVIEW_DUNGEON_FLOOR_2: DungeonView = {
   playerX: 5,
   playerY: 4,
   turn: 14,
+  floorHostility: 18,
   cells: PREVIEW_MINIMAP_CELLS,
 };
 
@@ -233,6 +234,7 @@ const PREVIEW_DUNGEON_FLOOR_5: DungeonView = {
   playerX: 9,
   playerY: 1,
   turn: 42,
+  floorHostility: 34,
   cells: PREVIEW_MINIMAP_CELLS_FLOOR_5,
 };
 
@@ -467,7 +469,7 @@ function buildPreviewCodexData(): { readonly codex: CodexView; readonly totalSpe
       makeAffix('afx_moon_reverb', '月弦重响', '技能命中后于下回合初再次触发回声伤害', 'positive'),
     ],
     corrode_rust: [
-      makeAffix('afx_rust_edge', '剥铜刃', '普攻无视目标 30% 护盾', 'positive'),
+      makeAffix('afx_rust_edge', '剥铜刃', '基础击无视目标 30% 护盾', 'positive'),
     ],
   };
 
@@ -625,6 +627,7 @@ const PREVIEW_BATTLE_FOES: readonly UnitView[] = [
     hostility: 24,
     charge: 2,
     maxCharge: 4,
+    spd: 16,
     affixes: [
       makeAffix('afx_moon_reverb', '月弦重响', '技能命中后于下回合初再次触发 40% 回声伤害', 'positive'),
       makeAffix('afx_glass_harmonic', '脆鸣', '护盾被击破时立刻额外获得 2 层虚弱', 'tradeoff'),
@@ -647,8 +650,9 @@ const PREVIEW_BATTLE_FOES: readonly UnitView[] = [
     hostility: 10,
     charge: 1,
     maxCharge: 4,
+    spd: 11,
     affixes: [
-      makeAffix('afx_rust_edge', '剥铜刃', '普攻无视目标 30% 护盾', 'positive'),
+      makeAffix('afx_rust_edge', '剥铜刃', '基础击无视目标 30% 护盾', 'positive'),
     ],
   },
 ];
@@ -687,10 +691,118 @@ const PREVIEW_BATTLE: BattleView = {
   turn: 4,
   allies: PREVIEW_PARTY,
   foes: PREVIEW_BATTLE_FOES,
+  selectedTargetName: '檐鸣兽',
+  selectedTargetRow: 'front',
+  activeSkills: [
+    {
+      id: 'corrode_spore',
+      name: '蚀苔吐雾',
+      keyHint: 'J',
+      skillIndex: 0,
+      costTag: null,
+      castable: true,
+      description: '无耗、+1 充能：喷吐冷苔浊雾击打单体，施加 2 层「腐蚀」。',
+      impactPreview: {
+        targetSummary: '檐鸣兽（前锋）',
+        matchupTag: '木受金克',
+        matchupTone: 'disadvantage',
+        effectSummary: '约 9 伤 · 蚀+2 · 充+1',
+      },
+    },
+    {
+      id: 'corrode_bloom',
+      name: '腐渊溃爆',
+      keyHint: 'K',
+      skillIndex: 1,
+      costTag: '蚀×2',
+      castable: false,
+      blockedReason: '需目标 2 层腐蚀',
+      description: '引爆目标全部「腐蚀」造成木行爆发并叠加虚弱。',
+      impactPreview: {
+        targetSummary: '檐鸣兽（前锋）',
+        matchupTag: '木受金克',
+        matchupTone: 'disadvantage',
+        effectSummary: '需目标 2 层腐蚀方可引爆',
+      },
+    },
+    {
+      id: 'uni_moss_dew',
+      name: '冷苔润契',
+      keyHint: 'L',
+      skillIndex: 2,
+      costTag: '冷2',
+      cooldownRemaining: 0,
+      castable: true,
+      description: '零伤保契：压低目标 2 层「虚弱」、平息 10 点敌意并自愈 12 点气血。',
+      impactPreview: {
+        targetSummary: '檐鸣兽（前锋）',
+        matchupTag: null,
+        matchupTone: 'neutral',
+        effectSummary: '零伤 · 虚弱+2 · 敌意-10 · 自愈+12',
+      },
+    },
+  ],
+  enemyIntents: [
+    {
+      actorUid: 'foe_01',
+      targetRow: 'back',
+      estimatedDamage: 14,
+      kind: 'snipe',
+      skillName: '檐铃惊夜',
+      label: '袭后排[2] · 预计 14 伤',
+      shortLabel: '▲ 袭后[2] 14伤',
+    },
+    {
+      actorUid: 'foe_02',
+      targetRow: 'front',
+      estimatedDamage: 16,
+      kind: 'attack',
+      skillName: '锈牙裂甲',
+      label: '破盾 · 预计 16 伤',
+      shortLabel: '▶ 破盾 16伤',
+    },
+  ],
+  turnOrder: [
+    {
+      instanceId: 'foe_01',
+      speciesId: 'echo_eave',
+      name: '檐鸣兽',
+      side: 'foe',
+      clan: 'echo',
+      element: 'metal',
+      isCurrent: false,
+      spd: 16,
+    },
+    {
+      instanceId: 'party_01',
+      speciesId: 'corrode_moss',
+      name: '苔蚀兽',
+      side: 'ally',
+      clan: 'corrode',
+      element: 'wood',
+      isCurrent: true,
+      spd: 14,
+    },
+    {
+      instanceId: 'foe_02',
+      speciesId: 'corrode_rust',
+      name: '锈蚀兽',
+      side: 'foe',
+      clan: 'corrode',
+      element: 'metal',
+      isCurrent: false,
+      spd: 11,
+    },
+  ],
   binding: {
     targetInstanceId: 'foe_01',
     targetSpeciesId: 'echo_eave',
     targetName: '檐鸣兽',
+    targetElement: 'metal',
+    targetRow: 'front',
+    targetHp: 46,
+    targetMaxHp: 78,
+    targetShield: 0,
     chancePct: 62,
     breakdown: {
       basePct: 50,
@@ -701,9 +813,22 @@ const PREVIEW_BATTLE: BattleView = {
     },
     bondConditionLabel: '需先击破其护盾',
     conditionMet: true,
+    attemptsRemaining: 2,
+    maxAttempts: 3,
+    effectiveHostility: 24,
   },
   recentEvents: PREVIEW_BATTLE_EVENTS,
 };
+
+// Expose `livingFoeCount` on the frozen preview battle snapshot while keeping it non-enumerable
+// so downstream test clones that spread `{ ...battle, foes: [singleFoe] }` derive the live count
+// from their overridden `foes` array instead of inheriting a stale `2`.
+Object.defineProperty(PREVIEW_BATTLE, 'livingFoeCount', {
+  value: 2,
+  enumerable: false,
+  writable: false,
+  configurable: false,
+});
 
 const PREVIEW_SETTLEMENT: SettlementView = {
   outcome: 'victory',

@@ -1619,16 +1619,26 @@ describe('M3 E2E Pillar 4 — Cross-Layer Anti-Tamper & Valid Meta Recovery via 
     const storage = new MemoryStorage();
     const defaultQuery = parseBootQuery('');
 
-    // Legitimate 0-clear meta with 5 bound species (only seal_stele unlocked; 0 starting relics; only standard difficulty)
+    // Legitimate 0-clear meta just below relic_start_night_lantern threshold (0 starting relics; only standard difficulty)
+    const lanternRule = SANCTUARY_UNLOCK_RULES.find((r) => r.id === 'relic_start_night_lantern');
+    if (!lanternRule || lanternRule.condition.kind !== 'codex_bound_count') {
+      throw new Error('Expected codex_bound_count rule: relic_start_night_lantern');
+    }
+    const lanternTarget = lanternRule.condition.count;
+    const preLanternBoundCount = Math.max(3, lanternTarget - 1);
+    const preLanternCandidateSpecies = [
+      'echo_eave',
+      'corrode_moss',
+      'ember_candle',
+      'seal_stele',
+      'corrode_salt',
+      'seal_ink',
+      'echo_bamboo',
+      'ember_pine',
+    ];
     const zeroClearMeta: MetaProgress = {
       ...createDefaultMetaProgress(CONTENT_PACK),
-      codex: buildCodexFromPacted([
-        'echo_eave',
-        'corrode_moss',
-        'ember_candle',
-        'seal_stele',
-        'corrode_salt',
-      ]),
+      codex: buildCodexFromPacted(preLanternCandidateSpecies.slice(0, preLanternBoundCount)),
       bestFloor: 3,
       runsCompleted: 0,
       runsAttempted: 2,
@@ -1671,7 +1681,7 @@ describe('M3 E2E Pillar 4 — Cross-Layer Anti-Tamper & Valid Meta Recovery via 
     writeSignedMeta({ unlockedDifficultyIds: ['standard', 'abyssal'] });
     expect(loadMetaSave(storage)).toEqual({ status: 'corrupted', reason: 'tampered_meta_unlocks' });
 
-    // 4. Forging unowned starting relic on 5-bound meta EVEN WITH recomputed valid metaHash -> tampered_meta_unlocks
+    // 4. Forging unowned starting relic on pre-lantern meta EVEN WITH recomputed valid metaHash -> tampered_meta_unlocks
     writeSignedMeta({ selectedStartingRelicId: 'relic_obsidian_jade' });
     expect(loadMetaSave(storage)).toEqual({ status: 'corrupted', reason: 'tampered_meta_unlocks' });
 

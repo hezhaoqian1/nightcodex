@@ -4,6 +4,7 @@ import { VIEWPORT, type FogState, type RoomMarker } from '../src/render/coords';
 import { FLOOR_THEMES, type FloorNumber } from '../src/render/floorThemes';
 import { PALETTE, contrastRatio, hexToRgb, withAlpha } from '../src/render/palette';
 import {
+  EXPLORED_WALL_FOG_ALPHA,
   disposeTileCaches,
   drawDungeonTile,
   drawDungeonViewport,
@@ -858,6 +859,65 @@ function compositeHexOverHex(fgHex: string, alpha: number, bgHex: string): strin
   return `#${toHex(r)}${toHex(g)}${toHex(b)}`;
 }
 
+type MachadoMatrix = readonly [
+  readonly [number, number, number],
+  readonly [number, number, number],
+  readonly [number, number, number],
+];
+
+const MACHADO_PROTAN: MachadoMatrix = [
+  [0.152286, 1.052583, -0.204868],
+  [0.114503, 0.786281, 0.099216],
+  [-0.003882, -0.048116, 1.051998],
+];
+
+const MACHADO_DEUTAN: MachadoMatrix = [
+  [0.367322, 0.860646, -0.227968],
+  [0.280085, 0.672501, 0.047413],
+  [-0.01182, 0.04294, 0.968881],
+];
+
+const MACHADO_TRITAN: MachadoMatrix = [
+  [1.255528, -0.076749, -0.178779],
+  [-0.078411, 0.930809, 0.147602],
+  [0.004733, 0.691367, 0.3039],
+];
+
+function channelToLinear(channel: number): number {
+  const c = channel / 255;
+  return c <= 0.03928 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
+}
+
+function rgbLuminance(r: number, g: number, b: number): number {
+  return 0.2126 * channelToLinear(r) + 0.7152 * channelToLinear(g) + 0.0722 * channelToLinear(b);
+}
+
+function simulatedLuminanceRgb(r: number, g: number, b: number, m: MachadoMatrix): number {
+  const lr = channelToLinear(r);
+  const lg = channelToLinear(g);
+  const lb = channelToLinear(b);
+  const nr = Math.max(0, Math.min(1, m[0][0] * lr + m[0][1] * lg + m[0][2] * lb));
+  const ng = Math.max(0, Math.min(1, m[1][0] * lr + m[1][1] * lg + m[1][2] * lb));
+  const nb = Math.max(0, Math.min(1, m[2][0] * lr + m[2][1] * lg + m[2][2] * lb));
+  return 0.2126 * nr + 0.7152 * ng + 0.0722 * nb;
+}
+
+function blendRgbOverRgb(
+  fg: { readonly r: number; readonly g: number; readonly b: number },
+  alpha: number,
+  bg: { readonly r: number; readonly g: number; readonly b: number },
+): { readonly r: number; readonly g: number; readonly b: number } {
+  return {
+    r: fg.r * alpha + bg.r * (1 - alpha),
+    g: fg.g * alpha + bg.g * (1 - alpha),
+    b: fg.b * alpha + bg.b * (1 - alpha),
+  };
+}
+
+function lumContrastRatio(la: number, lb: number): number {
+  return (Math.max(la, lb) + 0.05) / (Math.min(la, lb) + 0.05);
+}
+
 /**
  * Finds a wall grid coordinate on `floor` where `marker: 'none'` draws decorative wall-cap relief
  * (detected by the characteristic `lineCap === 'square'` relief strokes inside the coping cap).
@@ -1203,7 +1263,7 @@ describe('Track V2: Wall-mounted secret cracked wall seal rendering & StaticDung
       const visCr = contrastRatio(PALETTE.jadeBright, recessedBackingHex);
       expect(visCr, `${floor}F visible secret emblem contrast on wall-seal backing CR=${visCr.toFixed(2)}`).toBeGreaterThanOrEqual(4.5);
 
-      const exploredWallCap = compositeHexOverHex(p.abyssBg, 0.5, p.wallCap);
+      const exploredWallCap = compositeHexOverHex(p.abyssBg, EXPLORED_WALL_FOG_ALPHA, p.wallCap);
       const exploredBacking = compositeHexOverHex(p.abyssBg, 0.78 * 0.56, exploredWallCap);
       const exploredEmblem = compositeHexOverHex(PALETTE.jadeBright, 0.78, exploredBacking);
       const expCr = contrastRatio(exploredEmblem, exploredBacking);
@@ -1253,7 +1313,7 @@ describe('Track V2: Wall-mounted secret cracked wall seal rendering & StaticDung
         }
 
         // Check fog veil ordering and 0.78 alpha on explored vs 1.0 on visible
-        const veilStyle = withAlpha(theme.palette.abyssBg, 0.5);
+        const veilStyle = withAlpha(theme.palette.abyssBg, EXPLORED_WALL_FOG_ALPHA);
         const veilIdx = spy.paints.findIndex((p) => p.op === 'fillRect' && p.style === veilStyle);
         const firstEmblemPaint = firstEmblemIdx !== undefined ? spy.paints[firstEmblemIdx] : undefined;
         expect(firstEmblemPaint).toBeDefined();
@@ -1319,7 +1379,7 @@ describe('Track V2: Wall-mounted secret cracked wall seal rendering & StaticDung
         ).toBeGreaterThan(lastVisSconce);
       }
 
-      // Explored wall tile (5,1) is baked in Pass 1: sconce -> 0.5 abyssBg veil -> 0.78-alpha wall secret seal
+      // Explored wall tile (5,1) is baked in Pass 1: sconce -> EXPLORED_WALL_FOG_ALPHA abyssBg veil -> 0.78-alpha wall secret seal
       const expWallX = originX + 5 * tileSize;
       const expWallY = originY + 1 * tileSize;
       const expWallPaints = vpSpy.paints.filter(
@@ -1331,7 +1391,7 @@ describe('Track V2: Wall-mounted secret cracked wall seal rendering & StaticDung
       );
       const expSconceIdx = findSconcePaintIndices(expWallPaints, floor);
       const expEmblemIdx = findSecretEmblemPaintIndices(expWallPaints);
-      const expVeilStyle = withAlpha(theme.palette.abyssBg, 0.5);
+      const expVeilStyle = withAlpha(theme.palette.abyssBg, EXPLORED_WALL_FOG_ALPHA);
       const expVeilIdx = expWallPaints.findIndex((p) => p.op === 'fillRect' && p.style === expVeilStyle);
       expect(expSconceIdx.length, `${floor}F viewport explored wall: sconce must render`).toBeGreaterThanOrEqual(2);
       expect(expEmblemIdx.length, `${floor}F viewport explored wall: secret emblem must not double-composite`).toBe(2);
@@ -2258,9 +2318,18 @@ describe('Track V2: Wall-mounted secret cracked wall seal rendering & StaticDung
     }
   });
 
-  it('[f41e2cf2 Defect #3B] etches secret wall fissures with widened dark cleft + luminous jade glint meeting >= 4.5:1 visible and >= 3.0:1 explored contrast across all 5 floors', () => {
+  it('[f41e2cf2 Defect #3B] etches secret wall fissures with widened dark cleft + luminous jade glint meeting >= 4.5:1 visible and >= 3.0:1 explored Normal + Machado P/D/T contrast across all 5 floors', () => {
+    const cvdModes = [
+      ['Protanopia', MACHADO_PROTAN],
+      ['Deuteranopia', MACHADO_DEUTAN],
+      ['Tritanopia', MACHADO_TRITAN],
+    ] as const;
+    const jadeRgb = hexToRgb(PALETTE.jadeBright);
+
     for (const floor of ALL_FLOORS) {
       const p = FLOOR_THEMES[floor].palette;
+      const capRgb = hexToRgb(p.wallCap);
+      const abyssRgb = hexToRgb(p.abyssBg);
       for (const fog of ['visible', 'explored'] as const) {
         const spy = createGeometrySpyCtx();
         drawDungeonTile(
@@ -2272,7 +2341,8 @@ describe('Track V2: Wall-mounted secret cracked wall seal rendering & StaticDung
           0.3,
         );
         const expectedCleft = withAlpha(p.crackInk, 0.94);
-        const expectedGlint = withAlpha(PALETTE.jadeBright, fog === 'visible' ? 0.78 : 0.62);
+        const expectedGlintAlpha = fog === 'visible' ? 0.78 : 0.66;
+        const expectedGlint = withAlpha(PALETTE.jadeBright, expectedGlintAlpha);
         const cleftStrokes = spy.paints.filter(
           (pt) => pt.op === 'stroke' && pt.style === expectedCleft && pt.maxY < 48 * 0.55,
         );
@@ -2300,9 +2370,10 @@ describe('Track V2: Wall-mounted secret cracked wall seal rendering & StaticDung
             `${floor}F visible jade fissure glint vs dark cleft must meet WCAG AAA >= 7.0:1`,
           ).toBeGreaterThanOrEqual(7.0);
         } else {
-          const exploredCap = compositeHexOverHex(p.abyssBg, 0.5, p.wallCap);
+          expect(expectedGlintAlpha, 'explored fissure glint must stay dimmer than visible 0.78').toBeLessThan(0.78);
+          const exploredCap = compositeHexOverHex(p.abyssBg, EXPLORED_WALL_FOG_ALPHA, p.wallCap);
           const cleftExp = compositeHexOverHex(p.crackInk, 0.94 * 0.78, exploredCap);
-          const glintExp = compositeHexOverHex(PALETTE.jadeBright, 0.62 * 0.78, exploredCap);
+          const glintExp = compositeHexOverHex(PALETTE.jadeBright, 0.66 * 0.78, exploredCap);
           expect(
             contrastRatio(glintExp, exploredCap),
             `${floor}F explored jade fissure glint vs dimmed wallCap must meet >= 3.0:1`,
@@ -2311,6 +2382,28 @@ describe('Track V2: Wall-mounted secret cracked wall seal rendering & StaticDung
             contrastRatio(glintExp, cleftExp),
             `${floor}F explored jade fissure glint vs dimmed dark cleft must meet >= 3.5:1`,
           ).toBeGreaterThanOrEqual(3.5);
+
+          // Exact float compositing across Normal + Machado Protanopia / Deuteranopia / Tritanopia >= 3.0:1
+          const expCapRgb = blendRgbOverRgb(abyssRgb, EXPLORED_WALL_FOG_ALPHA, capRgb);
+          const expGlintRgb = blendRgbOverRgb(jadeRgb, 0.66 * 0.78, expCapRgb);
+          const normalCr = lumContrastRatio(
+            rgbLuminance(expGlintRgb.r, expGlintRgb.g, expGlintRgb.b),
+            rgbLuminance(expCapRgb.r, expCapRgb.g, expCapRgb.b),
+          );
+          expect(
+            normalCr,
+            `${floor}F explored jade fissure glint (0.66) vs explored wallCap [Normal] = ${normalCr.toFixed(3)}:1 must clear >= 3.0:1`,
+          ).toBeGreaterThanOrEqual(3.0);
+          for (const [modeName, matrix] of cvdModes) {
+            const cvdCr = lumContrastRatio(
+              simulatedLuminanceRgb(expGlintRgb.r, expGlintRgb.g, expGlintRgb.b, matrix),
+              simulatedLuminanceRgb(expCapRgb.r, expCapRgb.g, expCapRgb.b, matrix),
+            );
+            expect(
+              cvdCr,
+              `${floor}F explored jade fissure glint (0.66) vs explored wallCap [${modeName}] = ${cvdCr.toFixed(3)}:1 must clear >= 3.0:1`,
+            ).toBeGreaterThanOrEqual(3.0);
+          }
         }
       }
     }

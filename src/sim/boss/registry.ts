@@ -36,7 +36,9 @@ export interface BossPhaseTransitionSpec {
   readonly defDelta?: number;
   readonly cleanseDebuffs: boolean;
   readonly shiftElementTo?: Element;
+  readonly phaseSkillIds?: readonly string[];
   readonly selfEmberGain?: number;
+  readonly maxSelfEmber?: number;
   readonly summon?: BossSummonSpec;
 }
 
@@ -84,11 +86,11 @@ const F3_ABYSS_SPEC: BossArchetypeSpec = {
       basePower: 210,
       pierceShield: false,
       chargeTurns: 2,
-      chargeShieldGain: 32,
+      chargeShieldGain: 30,
       chargeCadenceTurns: 2,
       firstChargeTurn: 1,
-      interruptKinds: ['shield_break'],
-      backlashDamageBp: 1400,
+      interruptKinds: ['shield_break', 'counter_element', 'charge_lock'],
+      backlashDamageBp: 2000,
       backlashWeakness: 2,
       backlashVulnerable: 2,
       applyCorrode: 2,
@@ -98,9 +100,9 @@ const F3_ABYSS_SPEC: BossArchetypeSpec = {
   phaseTransitions: [
     {
       phase: 2,
-      shieldGain: 88,
+      shieldGain: 84,
       spdDelta: 1,
-      defDelta: 8,
+      defDelta: 16,
       cleanseDebuffs: true,
       summon: {
         speciesId: 'corrode_silt',
@@ -144,7 +146,7 @@ const F3_KILN_SPEC: BossArchetypeSpec = {
       basePower: 360,
       pierceShield: true,
       chargeTurns: 2,
-      chargeShieldGain: 60,
+      chargeShieldGain: 36,
       chargeCadenceTurns: 2,
       firstChargeTurn: 1,
       interruptKinds: ['counter_element', 'min_weakness', 'charge_lock'],
@@ -285,7 +287,7 @@ const F5_WARDEN_BRAZIER_SPEC: BossArchetypeSpec = {
       chargeCadenceTurns: 2,
       firstChargeTurn: 1,
       interruptKinds: ['counter_element', 'shield_break', 'charge_lock'],
-      backlashDamageBp: 1000,
+      backlashDamageBp: 300,
       backlashWeakness: 2,
       backlashVulnerable: 2,
       applyVulnerable: 2,
@@ -311,10 +313,12 @@ const F5_WARDEN_BRAZIER_SPEC: BossArchetypeSpec = {
       phase: 3,
       shieldGain: 36,
       spdDelta: 2,
-      defDelta: 18,
+      defDelta: 24,
       cleanseDebuffs: true,
       shiftElementTo: 'earth',
+      phaseSkillIds: ['ember_mound_pack', 'ember_smoke', 'ember_stoke'],
       selfEmberGain: 2,
+      maxSelfEmber: 5,
     },
   ],
 };

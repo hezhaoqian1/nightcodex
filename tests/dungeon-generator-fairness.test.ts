@@ -475,9 +475,58 @@ describe('dungeon generator fairness & safety regressions (audit 143d2654)', () 
             const baseJson = JSON.stringify(baseFloor);
             expect(JSON.stringify(disabledFloor)).toBe(baseJson);
 
-            // includeSanctuary: bit-identical non-sanctuary state
-            const { sanctuaries: _s, ...sanctuaryRest } = withSanctuary;
-            expect(JSON.stringify(sanctuaryRest)).toBe(baseJson);
+            // includeSanctuary: bit-identical non-sanctuary/non-encounter state + strict eviction parity
+            const {
+              sanctuaries: _s,
+              encounters: sancEncounters,
+              ...sanctuaryNonEncRest
+            } = withSanctuary;
+            const { encounters: baseEncounters, ...baseNonEncRest } = baseFloor;
+            expect(JSON.stringify(sanctuaryNonEncRest)).toBe(JSON.stringify(baseNonEncRest));
+            expect(sancEncounters.length).toBe(baseEncounters.length);
+
+            const sanctuaryList = withSanctuary.sanctuaries ?? [];
+            const sanctuaryRooms = sanctuaryList
+              .map((s) => withSanctuary.rooms.find((r) => pointInRoom(s.pos, r)))
+              .filter((r): r is Room => r !== undefined);
+            const isCompactNoEvict = width <= 18 && height <= 14;
+
+            for (let ei = 0; ei < baseEncounters.length; ei++) {
+              const baseEnc = baseEncounters[ei];
+              const sancEnc = sancEncounters[ei];
+              expect(baseEnc).toBeDefined();
+              expect(sancEnc).toBeDefined();
+              if (baseEnc === undefined || sancEnc === undefined) continue;
+
+              const { pos: _basePos, ...baseMeta } = baseEnc;
+              const { pos: _sancPos, ...sancMeta } = sancEnc;
+              expect(sancMeta).toEqual(baseMeta);
+
+              const wasSanctuaryResident =
+                !baseEnc.resolved &&
+                baseEnc.tier !== 'boss' &&
+                sanctuaryRooms.some((r) => pointInRoom(baseEnc.pos, r));
+
+              if (!wasSanctuaryResident || isCompactNoEvict) {
+                expect(sancEnc.pos).toEqual(baseEnc.pos);
+              } else {
+                for (const sr of sanctuaryRooms) {
+                  expect(pointInRoom(sancEnc.pos, sr)).toBe(false);
+                }
+                for (const s of sanctuaryList) {
+                  expect(manhattan(sancEnc.pos, s.pos)).toBeGreaterThanOrEqual(3);
+                }
+              }
+            }
+
+            if (!isCompactNoEvict) {
+              for (const sr of sanctuaryRooms) {
+                const remainingResidents = sancEncounters.filter(
+                  (e) => !e.resolved && e.tier !== 'boss' && pointInRoom(e.pos, sr),
+                );
+                expect(remainingResidents.length).toBe(0);
+              }
+            }
 
             // includeTraps: bit-identical non-trap state
             const { traps: _t, ...trapsRest } = withTraps;
@@ -967,7 +1016,11 @@ describe('dungeon generator fairness & safety regressions (audit 143d2654)', () 
         const isCenterSafeDist = (r: Room): boolean =>
           floor.encounters.every((e) => e.resolved || manhattan(r.center, e.pos) >= 3);
 
-        // Check on sanctuary-only floor (no Step 9 sentinel relocation) for exact Step 8 oracle
+        // Check on pre-Step-8 base floor (before Step 8 evicted residents) & sanctuary-only floor
+        const baseFloor = generateDungeonFloor(createTestRng(seed), {
+          floorIndex,
+          useFloorProfile,
+        });
         const sanctuaryOnlyFloor = generateDungeonFloor(createTestRng(seed), {
           floorIndex,
           useFloorProfile,
@@ -979,26 +1032,26 @@ describe('dungeon generator fairness & safety regressions (audit 143d2654)', () 
         // Sanctuary position must be identical before & after Step 9/10!
         expect(sanctuary.pos).toEqual(sOnly.pos);
 
-        const normalRoomsStep8 = sanctuaryOnlyFloor.rooms.filter((r) => r.kind === 'normal');
-        const isRoomFreeStep8 = (r: Room): boolean =>
-          sanctuaryOnlyFloor.encounters.every((e) => e.resolved || !pointInRoom(e.pos, r));
-        const isCenterSpacedStep8 = (r: Room, minDist: number): boolean =>
-          sanctuaryOnlyFloor.encounters.every(
+        const normalRoomsPreStep8 = baseFloor.rooms.filter((r) => r.kind === 'normal');
+        const isRoomFreePreStep8 = (r: Room): boolean =>
+          baseFloor.encounters.every((e) => e.resolved || !pointInRoom(e.pos, r));
+        const isCenterSpacedPreStep8 = (r: Room, minDist: number): boolean =>
+          baseFloor.encounters.every(
             (e) => e.resolved || manhattan(r.center, e.pos) >= minDist,
           );
-        // Matches Step 8's 4-tier selectPreferredRoomCenters priority:
+        // Matches pre-Step-8 room availability tiers before resident eviction:
         // Tier 1: encounter-free & manhattan(center, enc) >= 3
         // Tier 2: encounter-free & manhattan(center, enc) >= 2
         // Tier 3: encounter-occupied allowed & manhattan(center, enc) >= 3
         // Tier 4: encounter-occupied allowed & manhattan(center, enc) >= 2
-        const tier1Rooms = normalRoomsStep8.filter(
-          (r) => isRoomFreeStep8(r) && isCenterSpacedStep8(r, 3),
+        const tier1Rooms = normalRoomsPreStep8.filter(
+          (r) => isRoomFreePreStep8(r) && isCenterSpacedPreStep8(r, 3),
         );
-        const tier2Rooms = normalRoomsStep8.filter(
-          (r) => isRoomFreeStep8(r) && isCenterSpacedStep8(r, 2),
+        const tier2Rooms = normalRoomsPreStep8.filter(
+          (r) => isRoomFreePreStep8(r) && isCenterSpacedPreStep8(r, 2),
         );
-        const tier3Rooms = normalRoomsStep8.filter((r) => isCenterSpacedStep8(r, 3));
-        const tier4Rooms = normalRoomsStep8.filter((r) => isCenterSpacedStep8(r, 2));
+        const tier3Rooms = normalRoomsPreStep8.filter((r) => isCenterSpacedPreStep8(r, 3));
+        const tier4Rooms = normalRoomsPreStep8.filter((r) => isCenterSpacedPreStep8(r, 2));
 
         const sRoomStep8 = sanctuaryOnlyFloor.rooms.find((r) => pointInRoom(sOnly.pos, r));
         const sInNormalRoomStep8 = sRoomStep8 !== undefined && sRoomStep8.kind === 'normal';
@@ -1059,27 +1112,41 @@ describe('dungeon generator fairness & safety regressions (audit 143d2654)', () 
           }
         } else if (tier3Rooms.length > 0) {
           floorsWithTier3Option++;
-          if (!sInNormalRoomStep8 || sCloseStep8) {
+          if (!sInNormalRoomStep8 || sOccupiedStep8 || sCloseStep8) {
             tier3Violations++;
             if (violationSamples.length < 10) {
               violationSamples.push(
-                `seed=${seed} F${floorIndex} profile=${String(useFloorProfile)} tier3Normal=${String(sInNormalRoomStep8)} close=${String(sCloseStep8)}`,
+                `seed=${seed} F${floorIndex} profile=${String(useFloorProfile)} tier3Normal=${String(sInNormalRoomStep8)} occupied=${String(sOccupiedStep8)} close=${String(sCloseStep8)}`,
               );
             }
-          } else if (finalMinDist < 3) {
-            finalFloorRegressions++;
+          } else {
+            const finalSRoom = floor.rooms.find((r) => pointInRoom(sanctuary.pos, r));
+            if (
+              finalSRoom === undefined ||
+              !isRoomFreeOfEncounters(finalSRoom) ||
+              finalMinDist < 3
+            ) {
+              finalFloorRegressions++;
+            }
           }
         } else if (tier4Rooms.length > 0) {
           floorsWithTier4Option++;
-          if (!sInNormalRoomStep8 || sMinDistStep8 < 2) {
+          if (!sInNormalRoomStep8 || sOccupiedStep8 || sMinDistStep8 < 2) {
             tier4Violations++;
             if (violationSamples.length < 10) {
               violationSamples.push(
-                `seed=${seed} F${floorIndex} profile=${String(useFloorProfile)} tier4Normal=${String(sInNormalRoomStep8)} minDist=${sMinDistStep8}`,
+                `seed=${seed} F${floorIndex} profile=${String(useFloorProfile)} tier4Normal=${String(sInNormalRoomStep8)} occupied=${String(sOccupiedStep8)} minDist=${sMinDistStep8}`,
               );
             }
-          } else if (finalMinDist < 2) {
-            finalFloorRegressions++;
+          } else {
+            const finalSRoom = floor.rooms.find((r) => pointInRoom(sanctuary.pos, r));
+            if (
+              finalSRoom === undefined ||
+              !isRoomFreeOfEncounters(finalSRoom) ||
+              finalMinDist < 2
+            ) {
+              finalFloorRegressions++;
+            }
           }
         }
       };

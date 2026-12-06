@@ -11,7 +11,7 @@
  *   while maintaining WCAG 2.1 AA contrast against all foreground HUD/creature/marker tokens.
  */
 
-import { PALETTE, withAlpha } from './palette';
+import { PALETTE, registerAlphaTableHexes, withAlpha } from './palette';
 import { TILE_METRICS, hashVisualSeed } from './coords';
 
 export type FloorNumber = 1 | 2 | 3 | 4 | 5;
@@ -50,7 +50,7 @@ export interface FloorThemePalette {
   readonly wallShadowInk: string;
   /** Subtle interior bevels, mortar lips, and recessed relief highlights. */
   readonly wallTrimSubtle: string;
-  /** Crisp upper/overhang coping highlights (WCAG 1.4.11 >= 3.0:1 on dark grounds). */
+  /** Crisp upper/overhang coping highlights (WCAG 1.4.11 >= 3.0:1 against wallCap on 2F-5F and dark grounds on all 5 floors; Floor 1 locked to PALETTE.borderStrong). */
   readonly wallTrimStrong: string;
   /** High-contrast moonlit border rim where walls meet walkable corridors. */
   readonly wallRimColor: string;
@@ -142,15 +142,15 @@ export const FLOOR_THEMES: Readonly<Record<FloorNumber, FloorThemeSpec>> = Objec
     englishTitle: 'Broken Stele Cloister',
     motif: 'stele_slab',
     palette: Object.freeze({
-      abyssBg: '#08090B',
+      abyssBg: '#060709',
       abyssGlint: '#2A2C30',
-      floorBase: '#141414',
-      floorWash: '#1E2023',
-      wallFace: '#202225',
-      wallCap: '#383A3E',
-      wallShadowInk: '#101113',
+      floorBase: '#111112',
+      floorWash: '#1B1D20',
+      wallFace: '#212427',
+      wallCap: '#393B3F',
+      wallShadowInk: '#0B0C0E',
       wallTrimSubtle: '#4A4F56',
-      wallTrimStrong: '#7E8791',
+      wallTrimStrong: '#858E99',
       wallRimColor: '#BCC3CA',
       accentDark: '#2C423B',
       accentMid: '#587A6D',
@@ -168,13 +168,13 @@ export const FLOOR_THEMES: Readonly<Record<FloorNumber, FloorThemeSpec>> = Objec
     englishTitle: "Warden's Seal Court",
     motif: 'seal_grid',
     palette: Object.freeze({
-      abyssBg: '#120C08',
+      abyssBg: '#0E0906',
       abyssGlint: '#37291E',
-      floorBase: '#1F150E',
-      floorWash: '#291E15',
-      wallFace: '#2B2017',
+      floorBase: '#180F08',
+      floorWash: '#251911',
+      wallFace: '#2D2117',
       wallCap: '#48372A',
-      wallShadowInk: '#16100B',
+      wallShadowInk: '#120C08',
       wallTrimSubtle: '#5B4635',
       wallTrimStrong: '#A89072',
       wallRimColor: '#C8B59B',
@@ -194,15 +194,15 @@ export const FLOOR_THEMES: Readonly<Record<FloorNumber, FloorThemeSpec>> = Objec
     englishTitle: 'Corroding Abyss Aqueduct',
     motif: 'aqueduct_grate',
     palette: Object.freeze({
-      abyssBg: '#071212',
+      abyssBg: '#040E0D',
       abyssGlint: '#17302E',
-      floorBase: '#0C1B1A',
-      floorWash: '#112523',
+      floorBase: '#041413',
+      floorWash: '#0F2220',
       wallFace: '#122725',
       wallCap: '#21403C',
-      wallShadowInk: '#091716',
+      wallShadowInk: '#051110',
       wallTrimSubtle: '#2A4F4A',
-      wallTrimStrong: '#528F82',
+      wallTrimStrong: '#599789',
       wallRimColor: '#86BFA8',
       accentDark: '#1F4B43',
       accentMid: PALETTE.jadeMid,
@@ -220,16 +220,16 @@ export const FLOOR_THEMES: Readonly<Record<FloorNumber, FloorThemeSpec>> = Objec
     englishTitle: 'Resonant Bell Gallery',
     motif: 'bell_arc',
     palette: Object.freeze({
-      abyssBg: '#0E0A16',
+      abyssBg: '#0B0812',
       abyssGlint: '#332546',
-      floorBase: '#181222',
-      floorWash: '#241B32',
-      wallFace: '#251C34',
-      wallCap: '#423257',
-      wallShadowInk: '#120D1B',
+      floorBase: '#130D1F',
+      floorWash: '#20172D',
+      wallFace: '#281E38',
+      wallCap: '#433358',
+      wallShadowInk: '#0E0A16',
       wallTrimSubtle: '#4E3B63',
-      wallTrimStrong: '#8E73AB',
-      wallRimColor: '#B8A6CC',
+      wallTrimStrong: '#9C80BB',
+      wallRimColor: '#C2B0D6',
       accentDark: '#4B2F4A',
       accentMid: '#7A5B8F',
       accentBright: PALETTE.clanEcho,
@@ -241,13 +241,72 @@ export const FLOOR_THEMES: Readonly<Record<FloorNumber, FloorThemeSpec>> = Objec
   }),
 });
 
+const THEMED_MINIMAP_CELL_COLORS: Readonly<
+  Record<
+    Exclude<FloorNumber, 1>,
+    {
+      readonly floorExplored: string;
+      readonly floorVisible: string;
+      readonly wallVisible: string;
+      readonly wallExplored: string;
+    }
+  >
+> = Object.freeze({
+  2: Object.freeze({
+    floorExplored: '#1B1E22',
+    floorVisible: '#25292E',
+    wallExplored: '#393D43',
+    wallVisible: '#4A4E56',
+  }),
+  3: Object.freeze({
+    floorExplored: '#281D13',
+    floorVisible: '#34261A',
+    wallExplored: '#4C392B',
+    wallVisible: '#5F4837',
+  }),
+  4: Object.freeze({
+    floorExplored: '#0F2421',
+    floorVisible: '#16302D',
+    wallExplored: '#21423E',
+    wallVisible: '#2C544E',
+  }),
+  5: Object.freeze({
+    floorExplored: '#231932',
+    floorVisible: '#2F2242',
+    wallExplored: '#46355E',
+    wallVisible: '#594475',
+  }),
+});
+
+// Pre-register every unique Floor 2-5 palette & minimap hex into Tier-1 PALETTE_ALPHA_TABLES
+// before buildMinimapPalette runs so all Floor 2-5 withAlpha() lookups bypass Tier-2 LRU churn.
+{
+  const uniqueThemeHexes = new Set<string>();
+  for (const floor of [2, 3, 4, 5] as const) {
+    const paletteValues = Object.values(FLOOR_THEMES[floor].palette);
+    for (let i = 0; i < paletteValues.length; i += 1) {
+      const hex = paletteValues[i];
+      if (hex !== undefined) {
+        uniqueThemeHexes.add(hex);
+      }
+    }
+    const cellOverride = THEMED_MINIMAP_CELL_COLORS[floor];
+    uniqueThemeHexes.add(cellOverride.floorExplored);
+    uniqueThemeHexes.add(cellOverride.floorVisible);
+    uniqueThemeHexes.add(cellOverride.wallVisible);
+    uniqueThemeHexes.add(cellOverride.wallExplored);
+  }
+  registerAlphaTableHexes(Array.from(uniqueThemeHexes));
+}
+
 function buildMinimapPalette(floor: FloorNumber, p: FloorThemePalette): FloorMinimapPalette {
+  const cellOverride = floor === 1 ? undefined : THEMED_MINIMAP_CELL_COLORS[floor];
   return Object.freeze({
     bg: p.abyssBg,
-    wallVisible: p.wallCap,
-    wallExplored: p.abyssGlint,
-    floorVisible: p.floorWash,
-    floorExplored: p.floorBase,
+    wallVisible: cellOverride !== undefined ? cellOverride.wallVisible : p.wallCap,
+    wallExplored: cellOverride !== undefined ? cellOverride.wallExplored : p.abyssGlint,
+    floorVisible: cellOverride !== undefined ? cellOverride.floorVisible : p.floorWash,
+    floorExplored: cellOverride !== undefined ? cellOverride.floorExplored : p.floorBase,
     wallRim: p.wallRimColor,
     wallRimExplored: withAlpha(p.wallRimColor, floor === 1 ? 0.88 : 0.72),
     floorLantern: withAlpha(p.lanternCorePrimary, 0.24),
@@ -261,6 +320,10 @@ const FLOOR_MINIMAP_PALETTES: Readonly<Record<FloorNumber, FloorMinimapPalette>>
   4: buildMinimapPalette(4, FLOOR_THEMES[4].palette),
   5: buildMinimapPalette(5, FLOOR_THEMES[5].palette),
 });
+
+for (const floor of [2, 3, 4, 5] as const) {
+  registerAlphaTableHexes(Object.values(FLOOR_MINIMAP_PALETTES[floor]));
+}
 
 /**
  * Normalizes any raw floor index into the canonical 5-floor campaign range `1..5`.
@@ -791,6 +854,103 @@ function drawSteleCloisterCorridor(
   }
   ctx.stroke();
 
+  // 3b. Restrained celadon-lichen mortar patina ticks tucked along the recessed curb seams
+  //     (size >= 12; reuses corridor accentDark@0.20 + accentMid@0.06 so unique corridor rgba stays <= 24;
+  //     stacked floorWash -> accentDark@0.20 -> accentMid@0.06 stays strictly L = 0.021258 <= 0.022
+  //     < L(wallCap) with worst Machado CVD foeOchre/Protan = 4.566:1 >= 4.5:1;
+  //     clears (0.14, 0.86) doorway sills and gates inner ticks clear of railStrong & fillet).
+  if (size >= 12) {
+    const curbDarkLW = Math.min(0.88 * scale, size * 0.04);
+    const curbMidLW = Math.min(0.72 * scale, size * 0.03);
+    const patinaMinA = Math.max(size * 0.17, size * 0.14 + curbDarkLW * 0.5 + 0.34);
+    const patinaMaxA = Math.min(size * 0.83, size * 0.86 - curbDarkLW * 0.5 - 0.34);
+    const darkHalf = size * 0.04;
+    const midHalf = size * 0.02;
+    const curbInner0 = size * 0.22;
+    const curbInner1 = size * 0.78;
+    const drawInnerCurb =
+      curbInner0 - curbDarkLW * 0.5 > runnerStart + lipOff + railStrongLW * 0.5 &&
+      curbInner0 + curbDarkLW * 0.5 < innerA - filletLW * 0.5;
+    const oppJointA = size - jointA;
+    const oppJointB = size - jointB;
+
+    const dA0 = clampCoord(jointA - darkHalf, patinaMinA, patinaMaxA);
+    const dA1 = clampCoord(jointA + darkHalf, patinaMinA, patinaMaxA);
+    const dB0 = clampCoord(jointB - darkHalf, patinaMinA, patinaMaxA);
+    const dB1 = clampCoord(jointB + darkHalf, patinaMinA, patinaMaxA);
+    const dIA0 = clampCoord(oppJointA - darkHalf, patinaMinA, patinaMaxA);
+    const dIA1 = clampCoord(oppJointA + darkHalf, patinaMinA, patinaMaxA);
+    const dIB0 = clampCoord(oppJointB - darkHalf, patinaMinA, patinaMaxA);
+    const dIB1 = clampCoord(oppJointB + darkHalf, patinaMinA, patinaMaxA);
+
+    if (dA1 > dA0 + 0.25 && dB1 > dB0 + 0.25) {
+      ctx.strokeStyle = withAlpha(p.accentDark, 0.2);
+      ctx.lineWidth = curbDarkLW;
+      ctx.beginPath();
+      if (horiz) {
+        ctx.moveTo(x + dA0, y + runnerStart);
+        ctx.lineTo(x + dA1, y + runnerStart);
+        ctx.moveTo(x + dB0, y + runnerEnd);
+        ctx.lineTo(x + dB1, y + runnerEnd);
+        if (drawInnerCurb) {
+          ctx.moveTo(x + dIA0, y + curbInner0);
+          ctx.lineTo(x + dIA1, y + curbInner0);
+          ctx.moveTo(x + dIB0, y + curbInner1);
+          ctx.lineTo(x + dIB1, y + curbInner1);
+        }
+      } else {
+        ctx.moveTo(x + runnerStart, y + dA0);
+        ctx.lineTo(x + runnerStart, y + dA1);
+        ctx.moveTo(x + runnerEnd, y + dB0);
+        ctx.lineTo(x + runnerEnd, y + dB1);
+        if (drawInnerCurb) {
+          ctx.moveTo(x + curbInner0, y + dIA0);
+          ctx.lineTo(x + curbInner0, y + dIA1);
+          ctx.moveTo(x + curbInner1, y + dIB0);
+          ctx.lineTo(x + curbInner1, y + dIB1);
+        }
+      }
+      ctx.stroke();
+
+      const mA0 = clampCoord(jointA - midHalf, patinaMinA, patinaMaxA);
+      const mA1 = clampCoord(jointA + midHalf, patinaMinA, patinaMaxA);
+      const mB0 = clampCoord(jointB - midHalf, patinaMinA, patinaMaxA);
+      const mB1 = clampCoord(jointB + midHalf, patinaMinA, patinaMaxA);
+      const mIA0 = clampCoord(oppJointA - midHalf, patinaMinA, patinaMaxA);
+      const mIA1 = clampCoord(oppJointA + midHalf, patinaMinA, patinaMaxA);
+      const mIB0 = clampCoord(oppJointB - midHalf, patinaMinA, patinaMaxA);
+      const mIB1 = clampCoord(oppJointB + midHalf, patinaMinA, patinaMaxA);
+
+      ctx.strokeStyle = withAlpha(p.accentMid, 0.06);
+      ctx.lineWidth = curbMidLW;
+      ctx.beginPath();
+      if (horiz) {
+        ctx.moveTo(x + mA0, y + runnerStart);
+        ctx.lineTo(x + mA1, y + runnerStart);
+        ctx.moveTo(x + mB0, y + runnerEnd);
+        ctx.lineTo(x + mB1, y + runnerEnd);
+        if (drawInnerCurb) {
+          ctx.moveTo(x + mIA0, y + curbInner0);
+          ctx.lineTo(x + mIA1, y + curbInner0);
+          ctx.moveTo(x + mIB0, y + curbInner1);
+          ctx.lineTo(x + mIB1, y + curbInner1);
+        }
+      } else {
+        ctx.moveTo(x + runnerStart, y + mA0);
+        ctx.lineTo(x + runnerStart, y + mA1);
+        ctx.moveTo(x + runnerEnd, y + mB0);
+        ctx.lineTo(x + runnerEnd, y + mB1);
+        if (drawInnerCurb) {
+          ctx.moveTo(x + curbInner0, y + mIA0);
+          ctx.lineTo(x + curbInner0, y + mIA1);
+          ctx.moveTo(x + curbInner1, y + mIB0);
+          ctx.lineTo(x + curbInner1, y + mIB1);
+        }
+      }
+      ctx.stroke();
+    }
+  }
+
   // 4. Layer A Architectural Details per Variant (all non-continuous ornaments strictly inside [0.14..0.86]).
   const hiOff = Math.min(Math.max(0.65, 0.85 * scale), size * 0.03);
   const veinOff = Math.min(Math.max(0.42, 0.55 * scale), size * 0.02);
@@ -1295,6 +1455,51 @@ function drawSteleInlaidPlaque(
   const tabW = bedW - gap * 2;
   const tabH = bedH - gap * 2;
   const bev = Math.max((outlineLW + bevelLW) * 0.5 + 0.12, 0.9 * scale);
+
+  // 3b. Restrained celadon-lichen corner moss crevices & recessed mortise bezel groove (size >= 12;
+  //     stacked floorWash -> accentDark@0.16 -> accentMid@0.08 stays strictly L = 0.021626 <= 0.022
+  //     < L(wallCap) with worst Machado CVD foeOchre/Protan = 4.543:1 >= 4.5:1 across all 9 foregrounds).
+  if (size >= 12) {
+    const moatX = gap * 0.5;
+    const moatY = isUpright || size < 40 ? gap * 0.5 : gap * 0.4;
+    const mX0 = bedX + moatX;
+    const mY0 = bedY + moatY;
+    const mX1 = bedX + bedW - moatX;
+    const mY1 = bedY + bedH - moatY;
+    const mSpanX = mX1 - mX0;
+    const mSpanY = mY1 - mY0;
+    if (mSpanX > 1 && mSpanY > 1) {
+      const mossW = Math.min(mSpanX * 0.5, size * 0.16);
+      const mossH = Math.min(mSpanY * 0.5, size * 0.16);
+      ctx.fillStyle = withAlpha(p.accentDark, 0.16);
+      ctx.fillRect(mX0, mY0, mossW, mossH);
+      ctx.fillRect(mX1 - mossW, mY1 - mossH, mossW, mossH);
+      if (!isUpright) {
+        const chasmX = Math.max(mX0 + mossW, x + size * 0.46);
+        const chasmW = Math.min(mX1 - mossW - chasmX, size * 0.16);
+        if (chasmW > 0) {
+          ctx.fillRect(chasmX, mY0, chasmW, mSpanY);
+        }
+      }
+
+      const openMoat = gap - (borderLW + outlineLW) * 0.5 - 0.04;
+      if (openMoat >= 0.16) {
+        const bezelMossLW = Math.min(Math.max(0.45, 0.72 * scale), openMoat);
+        const armX = mSpanX * 0.25;
+        const armY = mSpanY * 0.25;
+        ctx.strokeStyle = withAlpha(p.accentMid, 0.08);
+        ctx.lineWidth = bezelMossLW;
+        ctx.beginPath();
+        ctx.moveTo(mX0, mY0 + armY);
+        ctx.lineTo(mX0, mY0);
+        ctx.lineTo(mX0 + armX, mY0);
+        ctx.moveTo(mX1 - armX, mY1);
+        ctx.lineTo(mX1, mY1);
+        ctx.lineTo(mX1, mY1 - armY);
+        ctx.stroke();
+      }
+    }
+  }
 
   if (isUpright) {
     // Variant A: Upright notched-crown ancient stele plaque (碑首嵌板).
@@ -5958,35 +6163,20 @@ function traceThemedWallCapReliefPath(
   ctx.beginPath();
   switch (motif) {
     case 'stele_slab': {
-      if (variant === 0) {
-        // Carved memorial stele tablet frame + 3 vertical epitaph inscription columns.
-        ctx.rect(rx + dx, ry + dy, rw, rh);
-        const col1 = rx + rw * 0.28 + dx;
-        const col2 = rx + rw * 0.5 + dx;
-        const col3 = rx + rw * 0.72 + dx;
-        const top = ry + rh * 0.2 + dy;
-        const bot = ry + rh * 0.82 + dy;
-        ctx.moveTo(col1, top);
-        ctx.lineTo(col1, bot);
-        ctx.moveTo(col2, top);
-        ctx.lineTo(col2, bot - rh * 0.14);
-        ctx.moveTo(col3, top);
-        ctx.lineTo(col3, bot);
-      } else {
-        // Twin flanking stele plinth pillars framing a recessed central diamond notch.
-        const cx = rx + rw * 0.5 + dx;
-        const cy = ry + rh * 0.5 + dy;
-        const dr = Math.min(rw, rh) * 0.28;
-        ctx.moveTo(rx + dx, ry + dy);
-        ctx.lineTo(rx + dx, ry + rh + dy);
-        ctx.moveTo(rx + rw + dx, ry + dy);
-        ctx.lineTo(rx + rw + dx, ry + rh + dy);
-        ctx.moveTo(cx, cy - dr);
-        ctx.lineTo(cx + dr, cy);
-        ctx.lineTo(cx, cy + dr);
-        ctx.lineTo(cx - dr, cy);
-        ctx.closePath();
-      }
+      // Carved memorial stele tablet frame + 3 vertical epitaph inscription columns
+      // (variant !== 0 is dispatched to drawSteleCloisterWallCapPedimentRelief above).
+      ctx.rect(rx + dx, ry + dy, rw, rh);
+      const col1 = rx + rw * 0.28 + dx;
+      const col2 = rx + rw * 0.5 + dx;
+      const col3 = rx + rw * 0.72 + dx;
+      const top = ry + rh * 0.2 + dy;
+      const bot = ry + rh * 0.82 + dy;
+      ctx.moveTo(col1, top);
+      ctx.lineTo(col1, bot);
+      ctx.moveTo(col2, top);
+      ctx.lineTo(col2, bot - rh * 0.14);
+      ctx.moveTo(col3, top);
+      ctx.lineTo(col3, bot);
       break;
     }
 
@@ -6211,6 +6401,203 @@ function drawCourtyardWallCapNicheRelief(
 }
 
 /**
+ * 2F · 残碑回廊 wall-cap `variant !== 0` carved architectural relief:
+ * "残碑青苔碑首" (Carved Celadon-Lichen Broken-Stele Pediment) — a recessed dark arched
+ * stele-crown pediment backing (`wallShadowInk@0.42`) with stepped tablet ears/shoulders,
+ * weathered celadon-lichen patina wash & inscribed horizontal crown bar (`accentDark@0.38`,
+ * `accentMid@0.34`, subtle `accentBright@0.28` catchlight), and a crisp diagonal cleavage
+ * notch across the upper-right shoulder (`crackInk@0.52` + subtle `wallTrimSubtle` bevel).
+ * Strictly zero-allocation, restores all mutated Canvas2D state in `try/finally` with
+ * `saveDepth === 0`, and keeps every painted pixel strictly inside `[rx, rx+rw] x [ry, ry+rh]`.
+ */
+function drawSteleCloisterWallCapPedimentRelief(
+  ctx: CanvasRenderingContext2D,
+  p: FloorThemePalette,
+  rx: number,
+  ry: number,
+  rw: number,
+  rh: number,
+  scale: number,
+): void {
+  const prevLineCap = ctx.lineCap;
+  const prevLineJoin = ctx.lineJoin;
+  const prevLineWidth = ctx.lineWidth;
+  const prevStrokeStyle = ctx.strokeStyle;
+  const prevFillStyle = ctx.fillStyle;
+  const prevGlobalAlpha = ctx.globalAlpha;
+
+  try {
+    const grooveW = Math.max(0.9, 1.06 * scale);
+    const strokeW = Math.min(grooveW, rw * 0.11, rh * 0.16);
+    const patinaW = Math.min(Math.max(0.68, 0.86 * scale), strokeW * 0.86);
+    const catchW = Math.min(Math.max(0.6, 0.76 * scale), strokeW * 0.78);
+    const cleaveW = Math.min(Math.max(0.74, 0.94 * scale), strokeW * 0.92);
+    const bevelW = Math.min(Math.max(0.58, 0.72 * scale), strokeW * 0.72);
+    const halfS = strokeW * 0.5;
+
+    const x0 = rx + halfS;
+    const x1 = rx + rw - halfS;
+    const y0 = ry + halfS;
+    const y1 = ry + rh - halfS;
+    const innerW = x1 - x0;
+    const innerH = y1 - y0;
+    if (innerW <= 1 || innerH <= 1) {
+      return;
+    }
+
+    const cx = rx + rw * 0.5;
+    const crownR = Math.min(innerW * 0.24, innerH * 0.42);
+    const springY = y0 + crownR;
+    const earL = x0 + innerW * 0.13;
+    const earR = x1 - innerW * 0.13;
+    const plinthY = y1 - innerH * 0.23;
+    const shoulderSpan = Math.max(0, earR - (cx + crownR));
+    const bodySpan = Math.max(0, plinthY - springY);
+    const chipX = shoulderSpan * 0.56;
+    const chipY = bodySpan * 0.54;
+
+    ctx.lineCap = 'butt';
+    ctx.lineJoin = 'miter';
+
+    // 1. Recessed dark arched stele-crown pediment backing (wallShadowInk@0.42).
+    ctx.fillStyle = withAlpha(p.wallShadowInk, 0.42);
+    ctx.beginPath();
+    ctx.moveTo(x0, y1);
+    ctx.lineTo(x0, plinthY);
+    ctx.lineTo(earL, plinthY);
+    ctx.lineTo(earL, springY);
+    ctx.lineTo(cx - crownR, springY);
+    ctx.arc(cx, springY, crownR, Math.PI, 0, false);
+    ctx.lineTo(earR - chipX, springY);
+    ctx.lineTo(earR, springY + chipY);
+    ctx.lineTo(earR, plinthY);
+    ctx.lineTo(x1, plinthY);
+    ctx.lineTo(x1, y1);
+    ctx.closePath();
+    ctx.fill();
+
+    // 2. Weathered celadon-lichen patina wash nested inside the stepped pediment basin (accentDark@0.38).
+    const washInset = halfS * 0.72;
+    const washLeft = earL + washInset;
+    const washRight = earR - washInset;
+    const washTop = springY + washInset;
+    const washBot = y1 - washInset;
+    if (washRight > washLeft + 0.6 && washBot > washTop + 0.6) {
+      const washMidX = washLeft + (washRight - washLeft) * 0.64;
+      const washSlopeY = washTop + (washBot - washTop) * 0.34;
+      ctx.fillStyle = withAlpha(p.accentDark, 0.38);
+      ctx.beginPath();
+      ctx.moveTo(washLeft, washBot);
+      ctx.lineTo(washLeft, washTop);
+      ctx.lineTo(washMidX, washTop);
+      ctx.lineTo(washRight, washSlopeY);
+      ctx.lineTo(washRight, washBot);
+      ctx.closePath();
+      ctx.fill();
+    }
+
+    // 3. Inscribed celadon-lichen crown bar & nested pediment vault accent (accentMid@0.34).
+    const barPadX = halfS + patinaW * 0.5 + innerW * 0.04;
+    const barX0 = earL + barPadX;
+    const barX1 = earR - Math.max(barPadX, chipX * 0.92 + patinaW * 0.5);
+    const barY = springY + bodySpan * 0.44;
+    const innerCrownR = crownR - halfS - patinaW * 0.5 - Math.max(0.22, crownR * 0.14);
+    const canDrawCrown = innerCrownR > patinaW * 0.5 + 0.2;
+    const canDrawBar = barX1 > barX0 + 0.6 && barY - patinaW * 0.5 > y0 && barY + patinaW * 0.5 < y1;
+    if (canDrawCrown || canDrawBar) {
+      ctx.strokeStyle = withAlpha(p.accentMid, 0.34);
+      ctx.lineWidth = patinaW;
+      ctx.beginPath();
+      if (canDrawCrown) {
+        ctx.moveTo(cx - innerCrownR, springY);
+        ctx.arc(cx, springY, innerCrownR, Math.PI, 0, false);
+      }
+      if (canDrawBar) {
+        ctx.moveTo(barX0, barY);
+        ctx.lineTo(barX1, barY);
+      }
+      ctx.stroke();
+    }
+
+    // 4. Subtle celadon mineral catchlight along the recessed pediment ledge & left ear plinth (accentBright@0.28).
+    const glX0 = earL + halfS + catchW * 0.5 + innerW * 0.06;
+    const glX1 = cx + crownR * 0.46;
+    const glY = plinthY - Math.max(catchW * 0.72, bodySpan * 0.18);
+    const earGlX0 = x0 + halfS + catchW * 0.5 + innerW * 0.02;
+    const earGlX1 = earL - halfS * 0.4;
+    const earGlY = plinthY + (y1 - plinthY) * 0.46;
+    if (glX1 > glX0 + 0.5 && glY - catchW * 0.5 > y0 && glY + catchW * 0.5 < y1) {
+      ctx.strokeStyle = withAlpha(p.accentBright, 0.28);
+      ctx.lineWidth = catchW;
+      ctx.beginPath();
+      ctx.moveTo(glX0, glY);
+      ctx.lineTo(glX1, glY);
+      if (earGlX1 > earGlX0 + 0.4 && earGlY - catchW * 0.5 > y0 && earGlY + catchW * 0.5 < y1) {
+        ctx.moveTo(earGlX0, earGlY);
+        ctx.lineTo(earGlX1, earGlY);
+      }
+      ctx.stroke();
+    }
+
+    // 5. Carved outer stepped-shoulder broken-stele pediment frame (wallShadowInk@0.72).
+    ctx.strokeStyle = withAlpha(p.wallShadowInk, 0.72);
+    ctx.lineWidth = strokeW;
+    ctx.beginPath();
+    ctx.moveTo(x0, y1);
+    ctx.lineTo(x0, plinthY);
+    ctx.lineTo(earL, plinthY);
+    ctx.lineTo(earL, springY);
+    ctx.lineTo(cx - crownR, springY);
+    ctx.arc(cx, springY, crownR, Math.PI, 0, false);
+    ctx.lineTo(earR - chipX, springY);
+    ctx.lineTo(earR, springY + chipY);
+    ctx.lineTo(earR, plinthY);
+    ctx.lineTo(x1, plinthY);
+    ctx.lineTo(x1, y1);
+    ctx.closePath();
+    ctx.stroke();
+
+    // 6. Crisp diagonal cleavage notch across the upper-right shoulder (crackInk@0.52 + subtle wallTrimSubtle bevel).
+    const clInset = Math.max(cleaveW, bevelW) * 0.65;
+    const clX0 = Math.min(x1 - clInset, earR - chipX * 0.38);
+    const clY0 = Math.max(y0 + clInset, springY + chipY * 0.38);
+    const clX1 = Math.max(cx + crownR * 0.36, clX0 - innerW * 0.14);
+    const clY1 = Math.min(plinthY - clInset, clY0 + Math.max(chipY * 0.92, bodySpan * 0.42));
+    if (clX0 > clX1 + 0.45 && clY1 > clY0 + 0.45) {
+      const bevOff = Math.min(0.68 * scale, Math.max(0.28, clX0 - clX1) * 0.34);
+      const bevHalf = bevelW * 0.5;
+      if (
+        clX0 + bevOff * 0.5 + bevHalf <= x1 &&
+        clX1 + bevOff * 0.5 - bevHalf >= x0 &&
+        clY0 + bevOff - bevHalf >= y0 &&
+        clY1 + bevOff + bevHalf <= y1
+      ) {
+        ctx.strokeStyle = withAlpha(p.wallTrimSubtle, 0.44);
+        ctx.lineWidth = bevelW;
+        ctx.beginPath();
+        ctx.moveTo(clX0 + bevOff * 0.5, clY0 + bevOff);
+        ctx.lineTo(clX1 + bevOff * 0.5, clY1 + bevOff);
+        ctx.stroke();
+      }
+
+      ctx.strokeStyle = withAlpha(p.crackInk, 0.52);
+      ctx.lineWidth = cleaveW;
+      ctx.beginPath();
+      ctx.moveTo(clX0, clY0);
+      ctx.lineTo(clX1, clY1);
+      ctx.stroke();
+    }
+  } finally {
+    ctx.lineCap = prevLineCap;
+    ctx.lineJoin = prevLineJoin;
+    ctx.lineWidth = prevLineWidth;
+    ctx.strokeStyle = prevStrokeStyle;
+    ctx.fillStyle = prevFillStyle;
+    ctx.globalAlpha = prevGlobalAlpha;
+  }
+}
+
+/**
  * Draws floor-specific carved architectural relief onto the top wall coping cap across all 5 floors.
  * All 10 variants (Floors 1–5 x variant 0 | 1) are mutually distinct even in pure 1-bit grayscale.
  */
@@ -6258,6 +6645,10 @@ export function drawThemedWallCapRelief(
       // 1.06*scale (vs 1.05*scale) keeps rx + halfS clear of exact .xx5 centipixel ties across 48..64px,
       // preserving bit-for-bit StaticDungeonCache scroll-shift parity regardless of canvas origin offset.
       drawCourtyardWallCapNicheRelief(ctx, p, rx, ry, rw, rh, scale, Math.max(0.9, 1.06 * scale));
+      return;
+    }
+    if (theme.motif === 'stele_slab' && variant !== 0) {
+      drawSteleCloisterWallCapPedimentRelief(ctx, p, rx, ry, rw, rh, scale);
       return;
     }
 

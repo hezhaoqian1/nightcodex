@@ -10,6 +10,7 @@ import { mountEliteTrialModal } from '../../src/ui/eliteTrialModal';
 import { mountHud } from '../../src/ui/hud';
 import { projectRunStateToViewModel } from '../../src/ui/liveAdapter';
 import { mountSettlementOverlay } from '../../src/ui/settlementOverlay';
+import { SHOTS_ON_NON_COMPARABLE_TAG } from '../../tools/playtest/cdp';
 import {
   PASSIVE_PROBE_SCRIPT,
   type BattleEntryMetric,
@@ -25,6 +26,8 @@ import {
 } from '../../tools/playtest/playthrough';
 import {
   evaluateWalkBurstMetrics,
+  formatBattleEntryLine,
+  formatFramePacingLine,
   validateBattleEntries,
   validateWalkBurstPerf,
   type BattleEntryValidationTarget,
@@ -579,13 +582,22 @@ describe('Round 9 Regression Guards — Audit R7 (#1–#5: R54 Real-DOM Settleme
       });
       settlementOverlay = mountSettlementOverlay(mountedEnv.root as unknown as HTMLElement);
 
-      // Build a real 9-mode run with 2 active `corrode` relics (1 active synergy) + explored pending Elite Trial
-      const base9 = createShadowRun(42, 5);
-      const trial = (base9.dungeon.eliteTrials ?? [])[0];
+      // Build a real 11-mode run with 2 active `corrode` relics (1 active synergy) + explored pending Elite Trial
+      // Scan deterministic seeds 1..64 instead of hardcoding seed=42 so dungeon-gen RNG changes never flake.
+      let base9: RunState | null = null;
+      for (let seed = 1; seed <= 64; seed += 1) {
+        const cand = createShadowRun(seed, 5);
+        if ((cand.dungeon.eliteTrials ?? []).length > 0) {
+          base9 = cand;
+          break;
+        }
+      }
+      expect(base9).not.toBeNull();
+      const trial = (base9!.dungeon.eliteTrials ?? [])[0];
       expect(trial).toBeDefined();
-      const explored = [...base9.dungeon.explored];
-      const visible = [...base9.dungeon.visible];
-      const trialIdx = trial!.pos.y * base9.dungeon.width + trial!.pos.x;
+      const explored = [...base9!.dungeon.explored];
+      const visible = [...base9!.dungeon.visible];
+      const trialIdx = trial!.pos.y * base9!.dungeon.width + trial!.pos.x;
       explored[trialIdx] = true;
       visible[trialIdx] = true;
       const activeRelics = [
@@ -593,11 +605,11 @@ describe('Round 9 Regression Guards — Audit R7 (#1–#5: R54 Real-DOM Settleme
         { id: 'relic_shatter_net', active: true, charges: 0, maxCharges: null, triggeredCount: 0 },
       ];
       const exploreState: RunState = {
-        ...base9,
+        ...base9!,
         relics: activeRelics,
         pendingEliteTrialId: trial!.id,
         dungeon: {
-          ...base9.dungeon,
+          ...base9!.dungeon,
           explored,
           visible,
           playerPos: { ...trial!.pos },
@@ -671,15 +683,24 @@ describe('Round 9 Regression Guards — Audit R7 (#1–#5: R54 Real-DOM Settleme
         ),
       ).toBe(true);
 
-      // (1c) R55 (`9fe4af0`) `[Tab]` non-default target pact parity: 2pc `bond` + `high_bond_sigil`
-      //      Compute expected base & boosted chances dynamically from live `step()` (zero hardcoded balance constants)
-      //      to lock 3-way parity: live sim `step()` === mounted HUD DOM === `verifyDomMatchesShadow`.
+      // (1c) R55 (`9fe4af0`) `[Tab]` non-default target pact parity: 2pc `bond` + `high_bond_sigil`.
+      //      Strip random starter affixes on `party.members` so expanding the affix pool
+      //      (96 -> 132 -> 144+) can never roll a `+bond` starter affix onto `seed=42`, contaminate
+      //      `baseTabBattleState`, or hit the 95% pact chance clamp before comparing raw bonus diff.
+      //      Compute expected base & boosted chances dynamically from live `step()` (zero hardcoded
+      //      balance constants) to lock 3-way parity: live sim `step()` === mounted HUD DOM === `verifyDomMatchesShadow`.
+      const cleanParty = {
+        ...battleState.party,
+        members: battleState.party.members.map((m) => ({ ...m, affixes: [] })),
+      };
       const baseTabBattleState: RunState = {
         ...battleState,
+        party: cleanParty,
         relics: [],
       };
       const tabBattleState: RunState = {
         ...battleState,
+        party: cleanParty,
         relics: [
           { id: 'relic_seal_tablet', active: true, charges: 0, maxCharges: null, triggeredCount: 0 },
           { id: 'relic_well_chime', active: true, charges: 0, maxCharges: null, triggeredCount: 0 },
@@ -703,13 +724,17 @@ describe('Round 9 Regression Guards — Audit R7 (#1–#5: R54 Real-DOM Settleme
       ).lastEvents.find((ev) => ev.type === 'pact_attempted');
       expect(basePactEvt).toBeDefined();
       expect(boostedPactEvt).toBeDefined();
-      const expectedBaseChancePct = Math.round(
-        (basePactEvt as Extract<typeof basePactEvt, { type: 'pact_attempted' }>).chanceBp / 100,
-      );
-      const expectedBoostedChancePct = Math.round(
-        (boostedPactEvt as Extract<typeof boostedPactEvt, { type: 'pact_attempted' }>).chanceBp / 100,
-      );
-      const expectedBonusPct = expectedBoostedChancePct - expectedBaseChancePct;
+      const baseChanceBp = (basePactEvt as Extract<typeof basePactEvt, { type: 'pact_attempted' }>)
+        .chanceBp;
+      const boostedChanceBp = (
+        boostedPactEvt as Extract<typeof boostedPactEvt, { type: 'pact_attempted' }>
+      ).chanceBp;
+      const expectedBaseChancePct = Math.round(baseChanceBp / 100);
+      const expectedBoostedChancePct = Math.round(boostedChanceBp / 100);
+      const rawBoostedBonusBp = boostedChanceBp - baseChanceBp;
+      const expectedBonusPct = Math.round(rawBoostedBonusBp / 100);
+      expect(expectedBaseChancePct).toBeGreaterThan(5);
+      expect(expectedBoostedChancePct).toBeLessThan(95);
       expect(expectedBonusPct).toBeGreaterThan(0);
       expect(expectedBoostedChancePct).toBeGreaterThan(expectedBaseChancePct);
 
@@ -743,6 +768,156 @@ describe('Round 9 Regression Guards — Audit R7 (#1–#5: R54 Real-DOM Settleme
             checkBindingChance: true,
           },
         ).some((e) => e.includes('binding chance mismatch')),
+      ).toBe(true);
+
+      // (1d) `+bond` affix inclusion + clamped 95% ceiling parity (`@mon-content [04:22]` regression lock):
+      //      1. When starter carries a `+bond` affix (like `affix_clear_dew` under 132/144 affixes),
+      //         the HUD bonus chip MUST include the affix's `pactBonusBp` alongside `2pc bond + high_bond_sigil`.
+      //      2. When `weakness: 4` + 2 `+bond` affixes push `base + totalBonus > 95%`, the effective
+      //         pact chance clamps to `95%`, while the HUD bonus chip MUST still display the
+      //         exact `bonusBp` sum (clamped only by `MAX_PACT_BONUS_BP = 5000`, NOT `95 - base`),
+      //         matching `verifyDomMatchesShadow`.
+      const MAX_PACT_BONUS_BP = 5000;
+      const bondAffixes = CONTENT_PACK.affixes
+        .filter((a) => Number.isFinite(a.statMod?.pactBonusBp) && (a.statMod?.pactBonusBp ?? 0) >= 100)
+        .slice(0, 2);
+      expect(bondAffixes.length).toBeGreaterThanOrEqual(2);
+      const activeIdx = tabBattleState.party.activeIndex;
+
+      // (1d-i) Unclamped 1 `+bond` affix case (`base + 2pc bond + high_bond_sigil + 1 bond affix < 95%`)
+      const singleAffix = bondAffixes[0]!;
+      const singleAffixBp = Math.min(
+        MAX_PACT_BONUS_BP,
+        Math.floor(singleAffix.statMod?.pactBonusBp ?? 0),
+      );
+      const affixTabBattleState: RunState = {
+        ...tabBattleState,
+        party: {
+          ...tabBattleState.party,
+          members: tabBattleState.party.members.map((m, idx) =>
+            idx === activeIdx ? { ...m, affixes: [singleAffix.id] } : m,
+          ),
+        },
+      };
+      const affixPactEvt = step(
+        affixTabBattleState,
+        { type: 'attempt_pact', targetIndex: 1 },
+        CONTENT_PACK,
+      ).lastEvents.find((ev) => ev.type === 'pact_attempted');
+      expect(affixPactEvt).toBeDefined();
+      const expectedAffixChancePct = Math.round(
+        (affixPactEvt as Extract<typeof affixPactEvt, { type: 'pact_attempted' }>).chanceBp / 100,
+      );
+      const expectedAffixBonusPct = Math.round(
+        Math.min(MAX_PACT_BONUS_BP, rawBoostedBonusBp + singleAffixBp) / 100,
+      );
+      expect(expectedAffixChancePct).toBeLessThan(95);
+      expect(expectedAffixBonusPct).toBeGreaterThan(expectedBonusPct);
+      const affixTabVm = projectRunStateToViewModel(affixTabBattleState, {
+        content: CONTENT_PACK,
+        selectedTargetIndex: 1,
+      });
+      hud.update(affixTabVm);
+      const affixTabDom = mountedEnv!.readDom();
+      expect(affixTabDom.bindingChancePct).toBe(expectedAffixChancePct);
+      expect(affixTabDom.bindingBonusPct).toBe(expectedAffixBonusPct);
+      expect(
+        verifyDomMatchesShadow(affixTabDom, affixTabBattleState, {
+          selectedTargetIndex: 1,
+          checkBindingChance: true,
+        }),
+      ).toEqual([]);
+      // Negative control: omitting the starter `+bond` affix from `bindingBonusPct` MUST fail!
+      expect(
+        verifyDomMatchesShadow(
+          { ...affixTabDom, bindingBonusPct: expectedBonusPct },
+          affixTabBattleState,
+          {
+            selectedTargetIndex: 1,
+            checkBindingChance: true,
+          },
+        ).some((e) => e.includes('binding bonusBp chip mismatch')),
+      ).toBe(true);
+
+      // (1d-ii) Clamped 95% ceiling case (`weakness: 4` + 2 `+bond` affixes push chance past 95%)
+      const bondAffixIds = bondAffixes.map((a) => a.id);
+      const bondAffixBpSum = bondAffixes.reduce(
+        (sum, a) => sum + Math.min(MAX_PACT_BONUS_BP, Math.floor(a.statMod?.pactBonusBp ?? 0)),
+        0,
+      );
+      const weakEnemies = tabBattleState.battle!.enemies.map((e, idx) =>
+        idx === 1 ? { ...e, weakness: 4 } : e,
+      );
+      const cappedBaseState: RunState = {
+        ...baseTabBattleState,
+        battle: {
+          ...baseTabBattleState.battle!,
+          enemies: weakEnemies,
+        },
+      };
+      const cappedBaseEvt = step(
+        cappedBaseState,
+        { type: 'attempt_pact', targetIndex: 1 },
+        CONTENT_PACK,
+      ).lastEvents.find((ev) => ev.type === 'pact_attempted');
+      expect(cappedBaseEvt).toBeDefined();
+      const expectedCappedBasePct = Math.round(
+        (cappedBaseEvt as Extract<typeof cappedBaseEvt, { type: 'pact_attempted' }>).chanceBp / 100,
+      );
+      const cappedTabBattleState: RunState = {
+        ...tabBattleState,
+        party: {
+          ...tabBattleState.party,
+          members: tabBattleState.party.members.map((m, idx) =>
+            idx === activeIdx ? { ...m, affixes: bondAffixIds } : m,
+          ),
+        },
+        battle: {
+          ...tabBattleState.battle!,
+          enemies: weakEnemies,
+        },
+      };
+      const cappedPactEvt = step(
+        cappedTabBattleState,
+        { type: 'attempt_pact', targetIndex: 1 },
+        CONTENT_PACK,
+      ).lastEvents.find((ev) => ev.type === 'pact_attempted');
+      expect(cappedPactEvt).toBeDefined();
+      const expectedCappedChancePct = Math.round(
+        (cappedPactEvt as Extract<typeof cappedPactEvt, { type: 'pact_attempted' }>).chanceBp / 100,
+      );
+      const expectedCappedBonusPct = Math.round(
+        Math.min(MAX_PACT_BONUS_BP, rawBoostedBonusBp + bondAffixBpSum) / 100,
+      );
+      expect(expectedCappedBasePct).toBeLessThan(95);
+      expect(expectedCappedChancePct).toBe(95);
+      expect(expectedCappedBonusPct).toBeGreaterThan(
+        expectedCappedChancePct - expectedCappedBasePct,
+      );
+      const cappedTabVm = projectRunStateToViewModel(cappedTabBattleState, {
+        content: CONTENT_PACK,
+        selectedTargetIndex: 1,
+      });
+      hud.update(cappedTabVm);
+      const cappedTabDom = mountedEnv!.readDom();
+      expect(cappedTabDom.bindingChancePct).toBe(expectedCappedChancePct);
+      expect(cappedTabDom.bindingBonusPct).toBe(expectedCappedBonusPct);
+      expect(
+        verifyDomMatchesShadow(cappedTabDom, cappedTabBattleState, {
+          selectedTargetIndex: 1,
+          checkBindingChance: true,
+        }),
+      ).toEqual([]);
+      // Negative control: using clamped `95 - base` as `bindingBonusPct` MUST be rejected!
+      expect(
+        verifyDomMatchesShadow(
+          { ...cappedTabDom, bindingBonusPct: expectedCappedChancePct - expectedCappedBasePct },
+          cappedTabBattleState,
+          {
+            selectedTargetIndex: 1,
+            checkBindingChance: true,
+          },
+        ).some((e) => e.includes('binding bonusBp chip mismatch')),
       ).toBe(true);
 
       // (2) Settlement (`victory` AND `gameover`) with active synergies (Finding #1 [P0]!):
@@ -1101,13 +1276,13 @@ describe('Round 9 Regression Guards — Audit R7 (#1–#5: R54 Real-DOM Settleme
     expect(reloadSegErrs.some((e) => e.includes('postReload') && e.includes('> 50ms'))).toBe(true);
   });
 
-  it('Batch 7A + 6C (>=72 species / >=156 skills / >=126 unique encounters incl. enc_f3_boss_fume) sanity guard', () => {
-    expect(CONTENT_PACK.species.length).toBeGreaterThanOrEqual(72);
-    expect(CONTENT_PACK.skills.length).toBeGreaterThanOrEqual(156);
+  it('Batch 8B v2 (>=84 species / >=180 skills / >=150 unique encounters incl. enc_f3_boss_fume) sanity guard', () => {
+    expect(CONTENT_PACK.species.length).toBeGreaterThanOrEqual(84);
+    expect(CONTENT_PACK.skills.length).toBeGreaterThanOrEqual(180);
     const uniqueEncounterIds = new Set(
       CONTENT_PACK.encounters.map((e) => e.encounterId).filter((id): id is string => Boolean(id)),
     );
-    expect(uniqueEncounterIds.size).toBeGreaterThanOrEqual(126);
+    expect(uniqueEncounterIds.size).toBeGreaterThanOrEqual(150);
     expect(uniqueEncounterIds.has('enc_f3_boss_fume')).toBe(true);
   });
 
@@ -1197,6 +1372,47 @@ describe('Round 9 Regression Guards — Audit R7 (#1–#5: R54 Real-DOM Settleme
     expect(mixedErrs.some((e) => e.includes('motion=both:') && e.includes('screenshotsEnabled'))).toBe(
       true,
     );
+    // Audit cea7679f #4 [P1]: mixed shots=ON vs shots=OFF MUST ALSO fail under motion=normal / multi-seed!
+    const normalMixedErrs = validateBattleEntries(
+      [
+        makeTarget('seed42-normal-run1', 'normal', true),
+        makeTarget('seed99-normal-run1', 'normal', false),
+      ],
+      'normal',
+      { requireCanonical60Hz: true },
+    );
+    expect(
+      normalMixedErrs.some((e) => e.includes('battleEntries:') && e.includes('screenshotsEnabled')),
+    ).toBe(true);
+
+    // Audit a7ef3e7f #7 [P2]: shots=ON runs stamp explicit SHOTS_ON_NON_COMPARABLE_TAG on rAF & battleEntry lines
+    expect(formatFramePacingLine(clean60HzPacing, false, true)).toContain(SHOTS_ON_NON_COMPARABLE_TAG);
+    expect(formatFramePacingLine(clean60HzPacing, false, false)).not.toContain(
+      SHOTS_ON_NON_COMPARABLE_TAG,
+    );
+    const shotEntryLine = formatBattleEntryLine({
+      battleEntries: [makeEntry(1120, 1080)],
+      battleEntryMaxFrameMs: 17.2,
+      battleEntryColdMaxFrameMs: 17.2,
+      battleEntrySteadyMaxFrameMs: 0,
+      battleEntryFramesOver33ms: 0,
+      battleEntryFramesOver50ms: 0,
+      framePacing: clean60HzPacing,
+      screenshotsEnabled: true,
+    });
+    expect(shotEntryLine).toContain(SHOTS_ON_NON_COMPARABLE_TAG);
+    expect(
+      formatBattleEntryLine({
+        battleEntries: [makeEntry(1120, 1080)],
+        battleEntryMaxFrameMs: 17.2,
+        battleEntryColdMaxFrameMs: 17.2,
+        battleEntrySteadyMaxFrameMs: 0,
+        battleEntryFramesOver33ms: 0,
+        battleEntryFramesOver50ms: 0,
+        framePacing: clean60HzPacing,
+        screenshotsEnabled: false,
+      }),
+    ).not.toContain(SHOTS_ON_NON_COMPARABLE_TAG);
 
     // Uniform shots=ON, uniform shots=OFF, and omitted (undefined) MUST all pass!
     expect(
