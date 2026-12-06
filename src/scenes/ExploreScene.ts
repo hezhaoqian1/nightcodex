@@ -10712,6 +10712,7 @@ export class ExploreScene extends Phaser.Scene {
         let firstPhaseChangedIdx = -1;
         let hasBossDefeatedEvent = false;
         let hasBossUltimateUnleashedEvent = false;
+        let hasBossInterruptEvent = false;
         for (let i = 0; i < state.lastEvents.length; i += 1) {
           const evType = state.lastEvents[i]?.type;
           if (evType === 'boss_phase_changed' && firstPhaseChangedIdx < 0) {
@@ -10720,9 +10721,16 @@ export class ExploreScene extends Phaser.Scene {
             hasBossDefeatedEvent = true;
           } else if (evType === 'boss_ultimate_unleashed') {
             hasBossUltimateUnleashedEvent = true;
+          } else if (evType === 'boss_charge_interrupted') {
+            hasBossInterruptEvent = true;
           }
         }
-        if (firstPhaseChangedIdx >= 0 || hasBossDefeatedEvent || hasBossUltimateUnleashedEvent) {
+        if (
+          firstPhaseChangedIdx >= 0 ||
+          hasBossDefeatedEvent ||
+          hasBossUltimateUnleashedEvent ||
+          hasBossInterruptEvent
+        ) {
           this.bossStageDirector.clearStalePriorTurnBanners();
           this.vfx.clearPendingExternalFlashes?.();
         }

@@ -585,6 +585,7 @@ interface RegisteredBossPhaseTransitionSaveSpec {
   readonly fallbackAllShield?: number;
   readonly phaseSkillIds?: readonly string[];
   readonly maxSelfEmber?: number;
+  readonly chargeOnEnter?: boolean;
 }
 
 interface RegisteredBossSaveSpec {
@@ -827,14 +828,14 @@ const REGISTERED_BOSS_SAVE_SPECS: Readonly<Partial<Record<BossArchetypeId, Regis
       minPowerScaleBp: 6100,
       leadSpeciesIds: ['corrode_fume'],
       maxPhases: 3,
-      phaseThresholdsBp: [6500, 3500],
+      phaseThresholdsBp: [7000, 4500],
       maxSummonsByPhase: { 1: 0, 2: 1, 3: 1 },
       summonSpeciesId: 'corrode_moss',
       summonScaleBp: 4800,
       phaseElements: { 1: 'fire', 2: 'water', 3: 'wood' },
       phaseTransitions: {
         2: {
-          shieldGain: 28,
+          shieldGain: 40,
           spdDelta: 2,
           defDelta: 10,
           fallbackAllShield: 10,
@@ -843,8 +844,9 @@ const REGISTERED_BOSS_SAVE_SPECS: Readonly<Partial<Record<BossArchetypeId, Regis
         3: {
           shieldGain: 24,
           spdDelta: 2,
-          defDelta: 6,
+          defDelta: 18,
           phaseSkillIds: ['corrode_briar', 'corrode_gall', 'corrode_bloom'],
+          chargeOnEnter: true,
         },
       },
       phaseCharges: {
@@ -852,10 +854,10 @@ const REGISTERED_BOSS_SAVE_SPECS: Readonly<Partial<Record<BossArchetypeId, Regis
           ultimateId: 'abyss_fume_cataclysm',
           element: 'fire',
           targetRow: 'back',
-          basePower: 340,
+          basePower: 480,
           pierceShield: false,
           chargeTurns: 2,
-          chargeShieldGain: 48,
+          chargeShieldGain: 56,
           chargeCadenceTurns: 2,
           interruptKinds: ['clear_adds', 'counter_element'],
           backlashDamageBp: 800,
@@ -871,12 +873,12 @@ const REGISTERED_BOSS_SAVE_SPECS: Readonly<Partial<Record<BossArchetypeId, Regis
           basePower: 480,
           pierceShield: false,
           chargeTurns: 2,
-          chargeShieldGain: 92,
-          chargeCadenceTurns: 1,
+          chargeShieldGain: 52,
+          chargeCadenceTurns: 2,
           interruptKinds: ['counter_element', 'shield_break'],
           backlashDamageBp: 1400,
           backlashWeakness: 2,
-          backlashVulnerable: 2,
+          backlashVulnerable: 0,
           applyCorrode: 2,
           applyWeakness: 1,
         },
@@ -884,15 +886,15 @@ const REGISTERED_BOSS_SAVE_SPECS: Readonly<Partial<Record<BossArchetypeId, Regis
           ultimateId: 'abyss_fume_cataclysm',
           element: 'wood',
           targetRow: 'all',
-          basePower: 440,
+          basePower: 500,
           pierceShield: true,
           chargeTurns: 2,
-          chargeShieldGain: 44,
+          chargeShieldGain: 68,
           chargeCadenceTurns: 2,
           interruptKinds: ['counter_element', 'shield_break'],
-          backlashDamageBp: 600,
+          backlashDamageBp: 750,
           backlashWeakness: 2,
-          backlashVulnerable: 2,
+          backlashVulnerable: 0,
           applyCorrode: 3,
           applyVulnerable: 2,
         },
@@ -7137,14 +7139,34 @@ function isValidRunStateShape(
         const isBattleTurnCheck = phase === 'battle' && isPlainRecord(battle);
         const battleTurnForUlt = isBattleTurnCheck ? (battle['turn'] as number) : undefined;
         if (isBattleTurnCheck && validatedBossState !== undefined && validatedBossState.charge !== null) {
-          const hasLaterChargeStart = rawLastEvents
-            .slice(evIdx + 1)
-            .some(
-              (laterEv) =>
-                laterEv['type'] === 'boss_charge_started' &&
-                laterEv['bossUid'] === validatedBossState.bossUid,
-            );
-          if (!hasLaterChargeStart) {
+          const activePhaseChargeSpec =
+            pinnedBossSpec?.phaseCharges[validatedBossState.phase];
+          const laterEvents = rawLastEvents.slice(evIdx + 1);
+          const chargeStartRelIdx = laterEvents.findIndex(
+            (laterEv) =>
+              laterEv['type'] === 'boss_charge_started' &&
+              laterEv['bossUid'] === validatedBossState.bossUid,
+          );
+          const activePhaseNum = validatedBossState.phase;
+          const activePhaseTransition =
+            activePhaseNum === 2 || activePhaseNum === 3
+              ? pinnedBossSpec?.phaseTransitions?.[activePhaseNum]
+              : undefined;
+          const hasChargeOnEnterTransition =
+            chargeStartRelIdx > 0 &&
+            activePhaseTransition?.chargeOnEnter === true &&
+            laterEvents
+              .slice(0, chargeStartRelIdx)
+              .some(
+                (midEv) =>
+                  midEv['type'] === 'boss_phase_changed' &&
+                  midEv['bossUid'] === validatedBossState.bossUid &&
+                  midEv['toPhase'] === activePhaseNum,
+              );
+          if (
+            chargeStartRelIdx < 0 ||
+            (activePhaseChargeSpec?.chargeCadenceTurns !== 1 && !hasChargeOnEnterTransition)
+          ) {
             return false;
           }
         }
@@ -7201,55 +7223,169 @@ function isValidRunStateShape(
       }
       if (evType === 'boss_charge_interrupted') {
         if (
-          ev['reason'] === 'clear_adds' &&
           phase === 'battle' &&
+          isPlainRecord(battle) &&
           validatedBossState !== undefined &&
           validatedBattleEnemies !== undefined
         ) {
-          const hasPrecedingAddCleared = rawLastEvents
-            .slice(0, evIdx)
-            .some(
+          const bossUidForInt = validatedBossState.bossUid;
+          const activeBossEnemy = validatedBattleEnemies.find((enemy) => enemy.uid === bossUidForInt);
+          const priorEvents = rawLastEvents.slice(0, evIdx);
+          const intReason = ev['reason'];
+          if (intReason === 'shield_break') {
+            const brokenEnemyUids = Array.isArray(battle['brokenEnemyUids'])
+              ? (battle['brokenEnemyUids'] as unknown[])
+              : undefined;
+            const hasPrecedingBossShieldBreak = priorEvents.some(
               (prevEv) =>
-                (prevEv['type'] === 'unit_fainted' &&
-                  prevEv['side'] === 'enemy' &&
-                  typeof prevEv['uid'] === 'string' &&
-                  prevEv['uid'] !== validatedBossState.bossUid &&
-                  validatedBattleEnemies.some(
-                    (enemy) => enemy.uid === prevEv['uid'] && enemy.hp === 0,
-                  )) ||
-                (prevEv['type'] === 'pact_resolved' &&
-                  prevEv['succeeded'] === true &&
-                  validatedBossState.bossPacted !== true &&
-                  (stats['pactsSucceeded'] as number) >= 1 &&
-                  (stats['pactsAttempted'] as number) >= 1 &&
-                  isPlainRecord(battle) &&
-                  (battle['pactAttempts'] as number) >= 1 &&
-                  typeof prevEv['speciesId'] === 'string' &&
-                  validatedBattleEnemies.some(
-                    (enemy) =>
-                      enemy.uid !== validatedBossState.bossUid &&
-                      enemy.hp === 0 &&
-                      enemy.shield === 0 &&
-                      enemy.speciesId === prevEv['speciesId'],
-                  )),
+                prevEv['type'] === 'shield_broken' && prevEv['targetUid'] === bossUidForInt,
             );
-          if (!hasPrecedingAddCleared) {
-            return false;
-          }
-          const laterSummonedUids = new Set<string>();
-          for (const laterEv of rawLastEvents.slice(evIdx + 1)) {
-            if (laterEv['type'] === 'boss_summoned' && typeof laterEv['summonedUid'] === 'string') {
-              laterSummonedUids.add(laterEv['summonedUid']);
+            if (
+              battle['enemyShieldBroken'] !== true ||
+              (brokenEnemyUids !== undefined && !brokenEnemyUids.includes(bossUidForInt)) ||
+              !hasPrecedingBossShieldBreak
+            ) {
+              return false;
             }
-          }
-          const hasLivingNonSummonedAdd = validatedBattleEnemies.some(
-            (enemy) =>
-              enemy.uid !== validatedBossState.bossUid &&
-              enemy.hp > 0 &&
-              !laterSummonedUids.has(enemy.uid),
-          );
-          if (hasLivingNonSummonedAdd) {
-            return false;
+          } else if (intReason === 'counter_element') {
+            const advHitsTotal = battle['enemyAdvantageHits'];
+            const advByUid = isPlainRecord(battle['enemyAdvantageHitsByUid'])
+              ? (battle['enemyAdvantageHitsByUid'] as Record<string, unknown>)
+              : undefined;
+            const hasPrecedingAdvantageHit = priorEvents.some(
+              (prevEv) =>
+                prevEv['type'] === 'attack_resolved' &&
+                prevEv['targetUid'] === bossUidForInt &&
+                prevEv['relation'] === 'advantage',
+            );
+            if (
+              typeof advHitsTotal !== 'number' ||
+              advHitsTotal < 1 ||
+              (advByUid !== undefined &&
+                (typeof advByUid[bossUidForInt] !== 'number' ||
+                  (advByUid[bossUidForInt] as number) < 1)) ||
+              !hasPrecedingAdvantageHit
+            ) {
+              return false;
+            }
+          } else if (intReason === 'min_weakness') {
+            const evPhaseForWeak = ev['phase'];
+            const minWeakSpec =
+              pinnedBossSpec !== undefined &&
+              (evPhaseForWeak === 1 || evPhaseForWeak === 2 || evPhaseForWeak === 3)
+                ? (pinnedBossSpec.phaseCharges[evPhaseForWeak]?.interruptMinWeakness ?? 2)
+                : 2;
+            const hasPrecedingWeaknessEvidence =
+              priorEvents.some(
+                (prevEv) =>
+                  prevEv['type'] === 'weakness_applied' && prevEv['targetUid'] === bossUidForInt,
+              ) ||
+              (activeBossEnemy !== undefined &&
+                activeBossEnemy.weakness >= 5 &&
+                priorEvents.some(
+                  (prevEv) =>
+                    (prevEv['type'] === 'attack_resolved' || prevEv['type'] === 'status_applied') &&
+                    prevEv['targetUid'] === bossUidForInt,
+                ));
+            if (
+              activeBossEnemy === undefined ||
+              activeBossEnemy.weakness < minWeakSpec ||
+              !hasPrecedingWeaknessEvidence
+            ) {
+              return false;
+            }
+          } else if (intReason === 'charge_lock') {
+            const hasPrecedingChargeLock = priorEvents.some(
+              (prevEv) =>
+                prevEv['type'] === 'status_applied' &&
+                prevEv['targetUid'] === bossUidForInt &&
+                prevEv['statusId'] === 'charge_lock',
+            );
+            if (!hasPrecedingChargeLock) {
+              return false;
+            }
+          } else if (intReason === 'clear_adds') {
+            const rawCodex = value['codex'];
+            const codexEntries =
+              isPlainRecord(rawCodex) && isPlainRecord(rawCodex['entries'])
+                ? (rawCodex['entries'] as Record<string, unknown>)
+                : undefined;
+            const hasPrecedingAddCleared = priorEvents.some((prevEv, prevIdx) => {
+              if (
+                prevEv['type'] === 'unit_fainted' &&
+                prevEv['side'] === 'enemy' &&
+                typeof prevEv['uid'] === 'string' &&
+                prevEv['uid'] !== bossUidForInt &&
+                validatedBattleEnemies.some(
+                  (enemy) => enemy.uid === prevEv['uid'] && enemy.hp === 0,
+                )
+              ) {
+                const addUid = prevEv['uid'];
+                const hasPriorDamageOnAdd = priorEvents
+                  .slice(0, prevIdx)
+                  .some(
+                    (dmgEv) =>
+                      (dmgEv['type'] === 'attack_resolved' ||
+                        dmgEv['type'] === 'status_damage') &&
+                      dmgEv['targetUid'] === addUid,
+                  );
+                return (stats['damageDealt'] as number) > 0 && hasPriorDamageOnAdd;
+              }
+              if (
+                prevEv['type'] === 'pact_resolved' &&
+                prevEv['succeeded'] === true &&
+                prevEv['enraged'] !== true &&
+                validatedBossState.bossPacted !== true &&
+                (stats['pactsSucceeded'] as number) >= 1 &&
+                (stats['pactsAttempted'] as number) >= 1 &&
+                (battle['pactAttempts'] as number) >= 1 &&
+                typeof prevEv['speciesId'] === 'string' &&
+                validatedBattleEnemies.some(
+                  (enemy) =>
+                    enemy.uid !== bossUidForInt &&
+                    enemy.hp === 0 &&
+                    enemy.shield === 0 &&
+                    enemy.speciesId === prevEv['speciesId'],
+                )
+              ) {
+                const spId = prevEv['speciesId'];
+                const hasPriorPactAttempt = priorEvents
+                  .slice(0, prevIdx)
+                  .some(
+                    (paEv) => paEv['type'] === 'pact_attempted' && paEv['speciesId'] === spId,
+                  );
+                const codexEntry =
+                  codexEntries !== undefined &&
+                  Object.prototype.hasOwnProperty.call(codexEntries, spId) &&
+                  isPlainRecord(codexEntries[spId])
+                    ? (codexEntries[spId] as Record<string, unknown>)
+                    : undefined;
+                const pactedCount =
+                  codexEntry !== undefined && typeof codexEntry['pactedCount'] === 'number'
+                    ? (codexEntry['pactedCount'] as number)
+                    : 0;
+                return hasPriorPactAttempt && pactedCount >= 1;
+              }
+              return false;
+            });
+            if (!hasPrecedingAddCleared) {
+              return false;
+            }
+            const laterSummonedUids = new Set<string>();
+            for (const laterEv of rawLastEvents.slice(evIdx + 1)) {
+              if (laterEv['type'] === 'boss_summoned' && typeof laterEv['summonedUid'] === 'string') {
+                laterSummonedUids.add(laterEv['summonedUid']);
+              }
+            }
+            const hasLivingNonSummonedAdd = validatedBattleEnemies.some(
+              (enemy) =>
+                enemy.uid !== bossUidForInt &&
+                enemy.hp > 0 &&
+                !laterSummonedUids.has(enemy.uid),
+            );
+            if (hasLivingNonSummonedAdd) {
+              return false;
+            }
           }
         }
         if (
@@ -7258,14 +7394,34 @@ function isValidRunStateShape(
           validatedBossState !== undefined &&
           validatedBossState.charge !== null
         ) {
-          const hasLaterChargeStart = rawLastEvents
-            .slice(evIdx + 1)
-            .some(
-              (laterEv) =>
-                laterEv['type'] === 'boss_charge_started' &&
-                laterEv['bossUid'] === validatedBossState.bossUid,
-            );
-          if (!hasLaterChargeStart) {
+          const activePhaseChargeSpec =
+            pinnedBossSpec?.phaseCharges[validatedBossState.phase];
+          const laterEvents = rawLastEvents.slice(evIdx + 1);
+          const chargeStartRelIdx = laterEvents.findIndex(
+            (laterEv) =>
+              laterEv['type'] === 'boss_charge_started' &&
+              laterEv['bossUid'] === validatedBossState.bossUid,
+          );
+          const activePhaseNum = validatedBossState.phase;
+          const activePhaseTransition =
+            activePhaseNum === 2 || activePhaseNum === 3
+              ? pinnedBossSpec?.phaseTransitions?.[activePhaseNum]
+              : undefined;
+          const hasChargeOnEnterTransition =
+            chargeStartRelIdx > 0 &&
+            activePhaseTransition?.chargeOnEnter === true &&
+            laterEvents
+              .slice(0, chargeStartRelIdx)
+              .some(
+                (midEv) =>
+                  midEv['type'] === 'boss_phase_changed' &&
+                  midEv['bossUid'] === validatedBossState.bossUid &&
+                  midEv['toPhase'] === activePhaseNum,
+              );
+          if (
+            chargeStartRelIdx < 0 ||
+            (activePhaseChargeSpec?.chargeCadenceTurns !== 1 && !hasChargeOnEnterTransition)
+          ) {
             return false;
           }
         }
