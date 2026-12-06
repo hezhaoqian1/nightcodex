@@ -654,7 +654,7 @@ function evaluateBondConditionForEnemy(
     return true;
   }
   if (condition.kind === 'shield_broken') {
-    if (battle.brokenEnemyUids !== undefined) {
+    if (Array.isArray(battle.brokenEnemyUids)) {
       return battle.brokenEnemyUids.includes(enemy.uid);
     }
     return battle.enemyShieldBroken;
@@ -671,7 +671,7 @@ function evaluateBondConditionForEnemy(
   if (condition.kind === 'advantage_hits') {
     const req = Math.max(1, Math.floor(condition.value ?? 1));
     const byUid = battle.enemyAdvantageHitsByUid;
-    if (byUid !== undefined) {
+    if (byUid != null && typeof byUid === 'object' && !Array.isArray(byUid)) {
       const cur = Object.prototype.hasOwnProperty.call(byUid, enemy.uid) ? (byUid[enemy.uid] ?? 0) : 0;
       return cur >= req;
     }
@@ -1567,11 +1567,11 @@ export function decideBattleAction(rawState: RunState, mirror: BattleUiMirror): 
         activeBossCharge.charge.interruptKinds.includes('shield_break') &&
         activeBossCharge.boss.shield > 0
       ) {
-        const previewBoss = preview.battle?.enemies.find(
-          (e) => e.uid === activeBossCharge.boss.uid,
-        );
+        const previewBoss = Array.isArray(preview.battle?.enemies)
+          ? preview.battle.enemies.find((e) => e != null && e.uid === activeBossCharge.boss.uid)
+          : undefined;
         const shieldDmg =
-          preview.phase === 'battle' && previewBoss !== undefined && previewBoss.hp > 0
+          preview.phase === 'battle' && previewBoss != null && previewBoss.hp > 0
             ? Math.max(0, activeBossCharge.boss.shield - previewBoss.shield)
             : slotInterrupts
               ? activeBossCharge.boss.shield
@@ -2247,9 +2247,11 @@ export function decideBattleAction(rawState: RunState, mirror: BattleUiMirror): 
         const setup = getSkillPactSetupInfo(def, active, effTarget);
 
         // Score weakness/calm pact setup whenever unbound foe has chanceBp < 6500 AND skill won't kill it.
-        const previewEffTarget = preview.battle?.enemies.find((e) => e.uid === effTarget.uid);
+        const previewEffTarget = Array.isArray(preview.battle?.enemies)
+          ? preview.battle.enemies.find((e) => e != null && e.uid === effTarget.uid)
+          : undefined;
         const killsEffTarget =
-          preview.phase !== 'battle' || previewEffTarget === undefined || previewEffTarget.hp <= 0;
+          preview.phase !== 'battle' || previewEffTarget == null || previewEffTarget.hp <= 0;
         const effEnemyHostility = Math.max(0, effTarget.hostility ?? 0);
         if (effFactors.chanceBp < 6500 && !killsEffTarget) {
           const usefulWeak =
@@ -2711,11 +2713,33 @@ export function chooseBestShrineOptionIndex(
           }
           return false;
         });
+      const memberHasEchoSkill = (member: CreatureInstance): boolean => {
+        const skillIds = Array.isArray(member.skillIds) ? member.skillIds : [];
+        if (skillIds.length === 0) {
+          return member.clan === 'echo';
+        }
+        return skillIds.some((sid) => {
+          const sk = SKILL_BY_ID.get(sid);
+          return sk?.effects?.some((e) => e.kind === 'damage' && (e.echoRatioBp ?? 0) > 0) === true;
+        });
+      };
+      const memberHasHpPctSkill = (member: CreatureInstance): boolean =>
+        (Array.isArray(member.skillIds) ? member.skillIds : []).some((sid) => {
+          const sk = SKILL_BY_ID.get(sid);
+          return sk?.cost?.type === 'hp_pct';
+        });
       for (const eff of def.effects) {
+        const isEchoOnly =
+          (eff.hook === 'on_turn_end' && eff.op.op === 'add_damage_bp' && eff.op.value > 0) ||
+          (eff.op.op === 'modify_echo_ratio_bp' && eff.op.value > 0);
+        const isHpCostOnly =
+          eff.op.op === 'modify_self_hp_cost_bp' && eff.op.value < 0;
         const hasFilter =
           eff.clanFilter !== undefined ||
           eff.elementFilter !== undefined ||
-          eff.triggerStatusId !== undefined;
+          eff.triggerStatusId !== undefined ||
+          isEchoOnly ||
+          isHpCostOnly;
         const requireDamageForElement = eff.op.op === 'add_damage_bp';
         let fullMatches = 0;
         let partialMatches = 0;
@@ -2730,7 +2754,9 @@ export function chooseBestShrineOptionIndex(
             const statusOk =
               eff.triggerStatusId === undefined ||
               memberAppliesStatus(member, eff.triggerStatusId);
-            if (clanOk && statusOk) {
+            const echoOk = !isEchoOnly || memberHasEchoSkill(member);
+            const hpCostOk = !isHpCostOnly || memberHasHpPctSkill(member);
+            if (clanOk && statusOk && echoOk && hpCostOk) {
               if (elStrength === 'primary') {
                 fullMatches += 1;
               } else if (elStrength === 'secondary') {

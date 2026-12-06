@@ -64,13 +64,18 @@ import {
   pausePerfRecording,
   resetPerfBuffers,
   resumePerfRecordingWithStatus,
+  type BaseCampSnapshot,
   type DomSnapshot,
   type FramePacingSummary,
   type LongTaskSummary,
   type ProbeTelemetrySegment,
   type UiLayoutOverflowSample,
 } from '../../tools/playtest/probe';
-import { validateRunPerfBudget } from '../../tools/playtest/playthrough';
+import {
+  computeBaseCampRevealTimeoutMs,
+  validateRunPerfBudget,
+  waitForBaseCampOpen,
+} from '../../tools/playtest/playthrough';
 import { formatReloadSegmentsLine, parseCliArgs } from '../../tools/playtest/run';
 import {
   BattleUiMirror,
@@ -1884,5 +1889,236 @@ describe('Audit R11: Bilateral ExploreScene Parity, Zero-Reflow Polling, Embark 
         new BattleUiMirror(),
       ),
     ).not.toThrow();
+  });
+
+  it('Live 5f10966 M1A Flake Fix + R15 [P1-1]/[P2-1]: waitForBaseCampOpen scales revealTimeoutMs & outer deadline dynamically for 26-card / 17-pill 5F harvest stagger (timeoutMs<revealMs & NaN revealTimeoutMs)', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(100_000);
+
+    // Pure formula checks (edge cases & 26-card Ship #6 5F first-night run)
+    expect(computeBaseCampRevealTimeoutMs(4500, 0)).toBe(4500);
+    expect(computeBaseCampRevealTimeoutMs(4500, 5)).toBe(4500);
+    expect(computeBaseCampRevealTimeoutMs(4500, 26)).toBe(26 * 320 + 2000);
+    expect(computeBaseCampRevealTimeoutMs(Number.NaN, -3)).toBe(4500);
+
+    // Simulate exact live BaseCampOverlay timing (HARVEST_CARD_STAGGER_MS=260, UNLOCK_DING_POST_FLIP_MS=220):
+    // 26 newly bound cards -> card #26 flips at 6760ms, 17 unlock pills --ding at 6980ms (> hardcoded 4500ms
+    // AND strictly > caller timeoutMs=6000ms so deleting outer `deadline = revealDeadline + 1000` fails!).
+    const make26CardPage = (t0: number): CdpPage =>
+      ({
+        evaluate: async (expr: string) => {
+          if (expr.includes('readDom')) {
+            return { baseCampOpen: true };
+          }
+          const elapsed = Date.now() - t0;
+          const revealed = Math.min(26, Math.floor(elapsed / 260));
+          const sealed = 26 - revealed;
+          const dinged = elapsed >= 26 * 260 + 220;
+          const snap: BaseCampSnapshot = {
+            open: true,
+            careerPillText: '已出征 1 夜',
+            resonanceText: '总鸣响 29 / 84',
+            harvestSummaryText: '上局归来',
+            sealedHarvestCount: sealed,
+            revealedHarvestCount: revealed,
+            unlockPills: Array.from({ length: 17 }, (_, idx) => ({
+              id: `u_${idx}`,
+              title: `unlock_${idx}`,
+              ding: dinged,
+            })),
+            squadSlots: [
+              { slotNumber: 1, speciesId: 'echo_eave', canPromote: false, canRemove: true },
+              { slotNumber: 2, speciesId: 'corrode_moss', canPromote: true, canRemove: true },
+              { slotNumber: 3, speciesId: 'ember_candle', canPromote: true, canRemove: true },
+            ],
+            squadSpeciesIds: ['echo_eave', 'corrode_moss', 'ember_candle'],
+            difficultyChips: [],
+            selectedDifficultyId: 'standard',
+            relicChips: [],
+            selectedRelicId: null,
+            loadoutDetailText: '首发阵容已就绪',
+            unlockedNonSelectedStarterIds: [],
+            rosterUnlockedCards: [],
+            lockedStarterIds: [],
+            lockedStarterCount: 0,
+            startBtnText: '入夜出征',
+            startBtnDisabled: false,
+            hasEmojiLock: false,
+          };
+          return snap;
+        },
+      }) as unknown as CdpPage;
+
+    // 1. Caller timeoutMs=6000 (< 6980ms full reveal) MUST extend outer deadline and finish all 26 cards + 17 dings.
+    const waitPromise = waitForBaseCampOpen(make26CardPage(Date.now()), {
+      waitHarvestReveal: true,
+      timeoutMs: 6000,
+      revealTimeoutMs: 4500,
+    });
+    await vi.advanceTimersByTimeAsync(7500);
+    const snap = await waitPromise;
+    expect(snap.sealedHarvestCount).toBe(0);
+    expect(snap.revealedHarvestCount).toBe(26);
+    expect(snap.unlockPills.length).toBe(17);
+    expect(snap.unlockPills.every((p) => p.ding)).toBe(true);
+
+    // 2. [R15 P2-1] Non-finite revealTimeoutMs (NaN) MUST initialize effectiveRevealTimeoutMs via
+    // computeBaseCampRevealTimeoutMs(base, 0) instead of NaN (where `scaledRevealMs > NaN` is false!).
+    const nanWaitPromise = waitForBaseCampOpen(make26CardPage(Date.now()), {
+      waitHarvestReveal: true,
+      timeoutMs: 6000,
+      revealTimeoutMs: Number.NaN,
+    });
+    await vi.advanceTimersByTimeAsync(7500);
+    const nanSnap = await nanWaitPromise;
+    expect(nanSnap.sealedHarvestCount).toBe(0);
+    expect(nanSnap.revealedHarvestCount).toBe(26);
+    expect(nanSnap.unlockPills.every((p) => p.ding)).toBe(true);
+
+    // 3. [R15 P2-1] Timeout error reports real elapsed ms + baseTimeoutMs + effectiveRevealTimeoutMs.
+    const neverOpenPage = {
+      evaluate: async () => ({ baseCampOpen: false }),
+    } as unknown as CdpPage;
+    const errPromise = waitForBaseCampOpen(neverOpenPage, {
+      waitHarvestReveal: true,
+      timeoutMs: 1200,
+      revealTimeoutMs: Number.NaN,
+    }).catch((err: unknown) => err);
+    await vi.advanceTimersByTimeAsync(1500);
+    const timeoutErr = await errPromise;
+    expect(timeoutErr).toBeInstanceOf(Error);
+    expect((timeoutErr as Error).message).toContain('baseTimeoutMs=1200');
+    expect((timeoutErr as Error).message).toContain('effectiveRevealTimeoutMs=4500');
+  });
+
+  it('R15 [P1-2]/[P2-2]: chooseBestShrineOptionIndex gates Ship #6 unfiltered echo/hp_pct relics on real party skills & evaluateBondConditionForEnemy survives null/malformed brokenEnemyUids/enemyAdvantageHitsByUid', () => {
+    const base = createShadowRun(42, 5);
+    const makePartyUnit = (speciesId: string): CreatureInstance => {
+      const sp = CONTENT_PACK.species.find((s) => s.id === speciesId)!;
+      return {
+        ...base.party.members[0]!,
+        uid: `u_${speciesId}`,
+        speciesId: sp.id,
+        clan: sp.clan,
+        element: sp.element,
+        skillIds: [...sp.skillIds],
+      };
+    };
+
+    // Non-Echo, non-hp_pct party: corrode_moss (corrode/wood) + seal_stele (seal/earth)
+    const nonEchoNonHpCostParty: CreatureInstance[] = [
+      makePartyUnit('corrode_moss'),
+      makePartyUnit('seal_stele'),
+    ];
+    // Echo party (echo_eave has echo_bell with echoRatioBp > 0)
+    const echoParty: CreatureInstance[] = [makePartyUnit('echo_eave')];
+    // HP-cost party (ember_candle has ember_sear with cost.type === 'hp_pct')
+    const hpCostParty: CreatureInstance[] = [makePartyUnit('ember_candle')];
+
+    // 1. Ship #6 unfiltered echo relics (`relic_mist_lantern`, `relic_threshold_buckler`):
+    //    0-Echo party MUST skip (-1) both standalone and under relicSynergyMode=true, while Echo party picks (0)!
+    for (const echoRelicId of ['relic_mist_lantern', 'relic_threshold_buckler'] as const) {
+      expect(chooseBestShrineOptionIndex([echoRelicId], nonEchoNonHpCostParty)).toBe(-1);
+      expect(
+        chooseBestShrineOptionIndex([echoRelicId], nonEchoNonHpCostParty, undefined, {
+          ownedRelics: [],
+          relicSynergyMode: true,
+        }),
+      ).toBe(-1);
+      expect(chooseBestShrineOptionIndex([echoRelicId], echoParty)).toBe(0);
+    }
+    // Against a real universal relic (`relic_stone_mirror`), 0-Echo party MUST prefer `relic_stone_mirror` (index 1)!
+    expect(
+      chooseBestShrineOptionIndex(['relic_mist_lantern', 'relic_stone_mirror'], nonEchoNonHpCostParty),
+    ).toBe(1);
+
+    // 2. Unfiltered `modify_self_hp_cost_bp` relics (`relic_blood_wick_bowl`, `relic_crimson_chalice`, `relic_ash_ladle`):
+    //    0-hp_pct party MUST skip (-1) both standalone and under relicSynergyMode=true, while HP-cost party picks (0)!
+    for (const hpRelicId of [
+      'relic_blood_wick_bowl',
+      'relic_crimson_chalice',
+      'relic_ash_ladle',
+    ] as const) {
+      expect(chooseBestShrineOptionIndex([hpRelicId], nonEchoNonHpCostParty)).toBe(-1);
+      expect(
+        chooseBestShrineOptionIndex([hpRelicId], nonEchoNonHpCostParty, undefined, {
+          ownedRelics: [],
+          relicSynergyMode: true,
+        }),
+      ).toBe(-1);
+      expect(chooseBestShrineOptionIndex([hpRelicId], hpCostParty)).toBe(0);
+    }
+    expect(
+      chooseBestShrineOptionIndex(['relic_blood_wick_bowl', 'relic_stone_mirror'], nonEchoNonHpCostParty),
+    ).toBe(1);
+
+    // 3. [R15 P2-2]: Core R71 parity — brokenEnemyUids=null & enemyAdvantageHitsByUid=null/array MUST NOT throw
+    //    when evaluating `shield_broken` & `advantage_hits` pact conditions in decideBattleAction!
+    //    Force `pactTargetUid !== enemy.uid` so `computeEffectivePactFactorsForTarget` -> `evaluateBondConditionForEnemy` executes.
+    const shieldCondSpecies = CONTENT_PACK.species.find(
+      (s) => s.bondCondition?.kind === 'shield_broken',
+    )!;
+    const advCondSpecies = CONTENT_PACK.species.find(
+      (s) => s.bondCondition?.kind === 'advantage_hits',
+    )!;
+    expect(shieldCondSpecies).toBeDefined();
+    expect(advCondSpecies).toBeDefined();
+    const mkBattleWithEnemy = (speciesId: string): RunState => {
+      const sp = CONTENT_PACK.species.find((s) => s.id === speciesId)!;
+      const enemy: CreatureInstance = {
+        ...base.party.members[0]!,
+        uid: `e_${speciesId}`,
+        speciesId: sp.id,
+        clan: sp.clan,
+        element: sp.element,
+        skillIds: [...sp.skillIds],
+        hp: Math.max(1, Math.floor(base.party.members[0]!.maxHp * 0.4)),
+        shield: 0,
+      };
+      return {
+        ...base,
+        phase: 'battle',
+        battle: {
+          encounterId: `enc_r15_${speciesId}`,
+          isBoss: false,
+          turn: 2,
+          enemies: [enemy],
+          enemyIntents: [],
+          pactTargetUid: 'stale_uid_force_recompute',
+          pactFactors: {
+            weakness: 0,
+            sameClanCount: 0,
+            hostility: 0,
+            chanceBp: 2500,
+            breakdown: { baseBp: 2500, weaknessBp: 0, sameClanBp: 0, hostilityPenaltyBp: 0 },
+            bondCondition: null,
+            conditionMet: true,
+          },
+          pactAttempts: 0,
+          maxPactAttempts: 3,
+          enemyShieldBroken: true,
+          brokenEnemyUids: null as unknown as readonly string[],
+          enemyAdvantageHits: 2,
+          enemyAdvantageHitsByUid: null as unknown as Record<string, number>,
+          enemyEnrageStacks: 0,
+          awaitingAction: 'player',
+          skillCooldowns: {},
+        },
+      };
+    };
+
+    expect(() =>
+      decideBattleAction(mkBattleWithEnemy(shieldCondSpecies.id), new BattleUiMirror()),
+    ).not.toThrow();
+    const advNullBattle = mkBattleWithEnemy(advCondSpecies.id);
+    expect(() => decideBattleAction(advNullBattle, new BattleUiMirror())).not.toThrow();
+    const advArrayBattle: RunState = {
+      ...advNullBattle,
+      battle: {
+        ...advNullBattle.battle!,
+        enemyAdvantageHitsByUid: [1, 2] as unknown as Record<string, number>,
+      },
+    };
+    expect(() => decideBattleAction(advArrayBattle, new BattleUiMirror())).not.toThrow();
   });
 });
