@@ -409,10 +409,11 @@ function collectActiveRelics(
 }
 
 function collectRelicEffects(def: RelicDef): readonly TriggeredEffect[] {
+  const effects = Array.isArray(def.effects) ? def.effects : [];
   if (def.downside === undefined) {
-    return def.effects;
+    return effects;
   }
-  return [...def.effects, def.downside];
+  return [...effects, def.downside];
 }
 
 function addSafeShield(current: number, delta: number): number {
@@ -456,13 +457,15 @@ export function computeRelicCombatProfile(
   content?: ContentPack,
   relicSynergyMode?: boolean,
 ): RelicCombatProfile {
-  if (content === undefined) {
+  if (content == null || typeof content !== 'object') {
     return EMPTY_RELIC_COMBAT_PROFILE;
   }
+  const contentAffixes = Array.isArray(content.affixes) ? content.affixes : [];
+  const contentRelics = Array.isArray(content.relics) ? content.relics : [];
 
   let pactBonusBp = 0;
   const activeMember =
-    party !== undefined && Array.isArray(party.members)
+    party != null && typeof party === 'object' && Array.isArray(party.members)
       ? party.members[party.activeIndex]
       : undefined;
   const activeAffixes = Array.isArray(activeMember?.affixes) ? activeMember.affixes : [];
@@ -471,10 +474,10 @@ export function computeRelicCombatProfile(
     Number.isFinite(activeMember.hp) &&
     activeMember.hp > 0 &&
     activeAffixes.length > 0 &&
-    content.affixes.length > 0
+    contentAffixes.length > 0
   ) {
     for (const affixId of activeAffixes) {
-      const affixDef = content.affixes.find((a) => a.id === affixId);
+      const affixDef = contentAffixes.find((a) => a != null && a.id === affixId);
       const bonus = affixDef?.statMod?.pactBonusBp;
       if (bonus !== undefined && Number.isFinite(bonus)) {
         pactBonusBp += clampInt(bonus, -MAX_PACT_BONUS_BP, MAX_PACT_BONUS_BP);
@@ -483,7 +486,7 @@ export function computeRelicCombatProfile(
   }
 
   const activeRelics = collectActiveRelics(relics);
-  if (activeRelics.length === 0 || content.relics.length === 0) {
+  if (activeRelics.length === 0 || contentRelics.length === 0) {
     if (pactBonusBp === 0) {
       return EMPTY_RELIC_COMBAT_PROFILE;
     }
@@ -518,7 +521,7 @@ export function computeRelicCombatProfile(
   const battleStartStatusesEnemy: RelicStatusOp[] = [];
 
   for (const relic of activeRelics) {
-    const def = content.relics.find((r) => r.id === relic.id);
+    const def = contentRelics.find((r) => r != null && r.id === relic.id);
     if (def === undefined) {
       continue;
     }
@@ -775,14 +778,21 @@ export function resolveAttackerRelicModifiers(
   triggeredOnceKeys?: ReadonlySet<string>,
   relicSynergyMode?: boolean,
 ): AttackerRelicModifiers {
-  if (content === undefined || attacker === undefined) {
+  if (
+    content == null ||
+    typeof content !== 'object' ||
+    attacker == null ||
+    typeof attacker !== 'object'
+  ) {
     return EMPTY_ATTACKER_RELIC_MODIFIERS;
   }
 
+  const contentAffixes = Array.isArray(content.affixes) ? content.affixes : [];
+  const contentRelics = Array.isArray(content.relics) ? content.relics : [];
   const activeRelics = collectActiveRelics(relics);
   const attackerAffixes = Array.isArray(attacker.affixes) ? attacker.affixes : [];
-  const hasAffixes = attackerAffixes.length > 0 && content.affixes.length > 0;
-  if ((activeRelics.length === 0 || content.relics.length === 0) && !hasAffixes) {
+  const hasAffixes = attackerAffixes.length > 0 && contentAffixes.length > 0;
+  if ((activeRelics.length === 0 || contentRelics.length === 0) && !hasAffixes) {
     return EMPTY_ATTACKER_RELIC_MODIFIERS;
   }
 
@@ -813,9 +823,9 @@ export function resolveAttackerRelicModifiers(
   let onHitHealBp = 0;
   let onHitDrainBp = 0;
 
-  if (activeRelics.length > 0 && content.relics.length > 0) {
+  if (activeRelics.length > 0 && contentRelics.length > 0) {
     for (const relic of activeRelics) {
-      const def = content.relics.find((r) => r.id === relic.id);
+      const def = contentRelics.find((r) => r != null && r.id === relic.id);
       if (def === undefined) {
         continue;
       }
@@ -913,7 +923,7 @@ export function resolveAttackerRelicModifiers(
 
   if (hasAffixes) {
     for (const affixId of attackerAffixes) {
-      const def = content.affixes.find((a) => a.id === affixId);
+      const def = contentAffixes.find((a) => a != null && a.id === affixId);
       if (def?.effects === undefined) {
         continue;
       }
@@ -1205,10 +1215,34 @@ export function applyRelicPickupMaxHpMod(
   relicId: string,
   content?: ContentPack,
 ): PartyState {
-  if (content === undefined || content.relics.length === 0) {
+  if (party == null || typeof party !== 'object' || !Array.isArray(party.members)) {
+    return {
+      activeIndex:
+        party != null &&
+        typeof party === 'object' &&
+        Number.isInteger(party.activeIndex) &&
+        party.activeIndex >= 0
+          ? party.activeIndex
+          : 0,
+      maxSize:
+        party != null &&
+        typeof party === 'object' &&
+        Number.isInteger(party.maxSize) &&
+        party.maxSize > 0
+          ? party.maxSize
+          : 3,
+      members: [],
+    };
+  }
+  if (
+    content == null ||
+    typeof content !== 'object' ||
+    !Array.isArray(content.relics) ||
+    content.relics.length === 0
+  ) {
     return party;
   }
-  const def = content.relics.find((r) => r.id === relicId);
+  const def = content.relics.find((r) => r != null && r.id === relicId);
   if (def === undefined) {
     return party;
   }
@@ -1408,26 +1442,52 @@ export function applyBattleStartRelicAndAffixHooks(params: {
   readonly party: PartyState;
   readonly enemies: readonly CreatureInstance[];
 } {
-  const { content, events } = params;
-  if (content === undefined) {
-    return { party: params.party, enemies: params.enemies };
+  if (params == null || typeof params !== 'object') {
+    return { party: { activeIndex: 0, maxSize: 3, members: [] }, enemies: [] };
   }
+  const safeParty: PartyState =
+    params.party != null && typeof params.party === 'object' && Array.isArray(params.party.members)
+      ? params.party
+      : {
+          activeIndex:
+            params.party != null &&
+            typeof params.party === 'object' &&
+            Number.isInteger(params.party.activeIndex) &&
+            params.party.activeIndex >= 0
+              ? params.party.activeIndex
+              : 0,
+          maxSize:
+            params.party != null &&
+            typeof params.party === 'object' &&
+            Number.isInteger(params.party.maxSize) &&
+            params.party.maxSize > 0
+              ? params.party.maxSize
+              : 3,
+          members: [],
+        };
+  const safeEnemies = Array.isArray(params.enemies) ? params.enemies : [];
+  const events = Array.isArray(params.events) ? params.events : [];
+  const content = params.content;
+  if (content == null || typeof content !== 'object') {
+    return { party: safeParty, enemies: safeEnemies };
+  }
+  const contentAffixes = Array.isArray(content.affixes) ? content.affixes : [];
 
   const profile = computeRelicCombatProfile(
     params.relics,
-    params.party,
+    safeParty,
     content,
     params.relicSynergyMode,
   );
-  const hasAnyPartyAffix = params.party.members.some(
+  const hasAnyPartyAffix = safeParty.members.some(
     (m) => m != null && Array.isArray(m.affixes) && m.affixes.length > 0,
   );
   if (!profile.hasActiveEffects && !hasAnyPartyAffix) {
-    return { party: params.party, enemies: params.enemies };
+    return { party: safeParty, enemies: safeEnemies };
   }
 
   let partyChanged = false;
-  const nextMembers = params.party.members.map((member, idx) => {
+  const nextMembers = safeParty.members.map((member, idx) => {
     if (!isAliveUnit(member)) {
       return member;
     }
@@ -1435,10 +1495,10 @@ export function applyBattleStartRelicAndAffixHooks(params: {
 
     // 1. Creature affix battle-start shields (`on_battle_start` `add_shield`)
     const updatedAffixes = Array.isArray(updated.affixes) ? updated.affixes : [];
-    if (updatedAffixes.length > 0 && content.affixes.length > 0) {
+    if (updatedAffixes.length > 0 && contentAffixes.length > 0) {
       let affixShield = 0;
       for (const affixId of updatedAffixes) {
-        const affixDef = content.affixes.find((a) => a.id === affixId);
+        const affixDef = contentAffixes.find((a) => a != null && a.id === affixId);
         if (affixDef?.effects === undefined) continue;
         for (const trig of affixDef.effects) {
           if (trig.hook === 'on_battle_start' && trig.op.op === 'add_shield') {
@@ -1452,7 +1512,7 @@ export function applyBattleStartRelicAndAffixHooks(params: {
     }
 
     // 2. Relic battle-start shield on active front ally
-    if (idx === params.party.activeIndex && profile.battleStartShieldActive > 0) {
+    if (idx === safeParty.activeIndex && profile.battleStartShieldActive > 0) {
       updated = {
         ...updated,
         shield: addSafeShield(updated.shield, profile.battleStartShieldActive),
@@ -1460,7 +1520,7 @@ export function applyBattleStartRelicAndAffixHooks(params: {
     }
 
     // 3. Relic battle-start statuses on active front ally (e.g. charge_lock / weakness)
-    if (idx === params.party.activeIndex && profile.battleStartStatusesSelf.length > 0) {
+    if (idx === safeParty.activeIndex && profile.battleStartStatusesSelf.length > 0) {
       for (const st of profile.battleStartStatusesSelf) {
         const res = addStatusStacks(updated, st.statusId, st.stacks, st.duration);
         if (res.addedStacks > 0) {
@@ -1505,7 +1565,7 @@ export function applyBattleStartRelicAndAffixHooks(params: {
     }
     const memberHpAfterHeal = safePositiveHp(updated);
     if (
-      idx === params.party.activeIndex &&
+      idx === safeParty.activeIndex &&
       profile.battleStartDrainActiveBp > 0 &&
       safeMemberMaxHp > 0 &&
       memberHpAfterHeal > 1
@@ -1530,7 +1590,7 @@ export function applyBattleStartRelicAndAffixHooks(params: {
   const shouldMutateEnemies =
     profile.battleStartHostilityDelta !== 0 || profile.battleStartStatusesEnemy.length > 0;
   const nextEnemies = shouldMutateEnemies
-    ? params.enemies.map((enemy) => {
+    ? safeEnemies.map((enemy) => {
         if (!isAliveUnit(enemy)) {
           return enemy;
         }
@@ -1563,10 +1623,10 @@ export function applyBattleStartRelicAndAffixHooks(params: {
         }
         return updatedEnemy;
       })
-    : params.enemies;
+    : safeEnemies;
 
   return {
-    party: partyChanged ? { ...params.party, members: nextMembers } : params.party,
-    enemies: enemiesChanged ? nextEnemies : params.enemies,
+    party: partyChanged ? { ...safeParty, members: nextMembers } : safeParty,
+    enemies: enemiesChanged ? nextEnemies : safeEnemies,
   };
 }
