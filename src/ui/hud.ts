@@ -1868,6 +1868,7 @@ export function mountHud(
   let hoveredDownsideLedger = false;
   let pinnedDownsideLedger = false;
   let lastRenderedDownsideLedger = false;
+  let lastRenderedRelicPopoverContentKey = '';
   let lastTopBarKey = '';
   let lastMinimapHidden: boolean | null = null;
   let lastRelicToastVictory = false;
@@ -2990,6 +2991,21 @@ export function mountHud(
       relicDownsideBadge.setAttribute('aria-expanded', showDownside ? 'true' : 'false');
     }
 
+    const nextContentKey = relic
+      ? `relic:${relic.id}|${lastRelicSignature}`
+      : synergy
+        ? `synergy:${synergy.tag}|${lastRelicSynergySignature}`
+        : showDownside
+          ? `downside:${lastRelicDownsideKey}`
+          : '';
+    if (
+      nextContentKey !== '' &&
+      nextContentKey === lastRenderedRelicPopoverContentKey &&
+      !relicPopover.hidden
+    ) {
+      return;
+    }
+
     if (relic) {
       popName.textContent = relic.name;
       popCat.textContent = RELIC_CATEGORY_LABELS[relic.category];
@@ -3025,6 +3041,7 @@ export function mountHud(
       lastRenderedRelicPopoverId = relic.id;
       lastRenderedSynergyPopoverTag = null;
       lastRenderedDownsideLedger = false;
+      lastRenderedRelicPopoverContentKey = nextContentKey;
       return;
     }
 
@@ -3057,6 +3074,7 @@ export function mountHud(
       lastRenderedRelicPopoverId = null;
       lastRenderedSynergyPopoverTag = synergy.tag;
       lastRenderedDownsideLedger = false;
+      lastRenderedRelicPopoverContentKey = nextContentKey;
       return;
     }
 
@@ -3082,6 +3100,7 @@ export function mountHud(
       lastRenderedRelicPopoverId = null;
       lastRenderedSynergyPopoverTag = null;
       lastRenderedDownsideLedger = true;
+      lastRenderedRelicPopoverContentKey = nextContentKey;
       return;
     }
 
@@ -3091,6 +3110,7 @@ export function mountHud(
     lastRenderedRelicPopoverId = null;
     lastRenderedSynergyPopoverTag = null;
     lastRenderedDownsideLedger = false;
+    lastRenderedRelicPopoverContentKey = '';
   }
 
   function computeRelicSignature(relics: readonly RelicView[], dpr = getHiDpiRatio()): string {
@@ -3203,6 +3223,7 @@ export function mountHud(
       pills.push(pill);
     }
     synergyStrip.replaceChildren(...pills);
+    lastRenderedRelicPopoverContentKey = '';
     if (clearedStaleSynergy || hoveredSynergyTag !== null || pinnedSynergyTag !== null) {
       syncRelicPopover();
     }
@@ -3216,6 +3237,7 @@ export function mountHud(
     relicButtonById.clear();
     relicList.replaceChildren();
     lastRenderedRelicPopoverId = null;
+    lastRenderedRelicPopoverContentKey = '';
   }
 
   function renderRelics(relics: readonly RelicView[], dpr = getHiDpiRatio()): void {
@@ -5323,6 +5345,7 @@ export function mountHud(
     pinnedDownsideLedger = false;
     hoveredDownsideLedger = false;
     lastRenderedDownsideLedger = false;
+    lastRenderedRelicPopoverContentKey = '';
     lastRelicPanelHasSynergies = false;
     lastSynergyStripDense = false;
     lastTopBarKey = '';
