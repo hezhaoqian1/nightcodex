@@ -375,6 +375,21 @@ export function parseCliArgs(argv: readonly string[]): CliOptions {
       'Cannot combine --campaign with --seed or --seeds (--campaign uses canonical Base Camp seeds 20261128 -> 20261129)',
     );
   }
+  if (campaign && verifyDeterminism) {
+    throw new Error(
+      'Cannot combine --campaign with --verify-determinism (campaign mode executes a single persistent 2-night sequence per motion preset)',
+    );
+  }
+  if (campaign && stopAfterFloor !== null) {
+    throw new Error(
+      'Cannot combine --campaign with --stop-after-floor / --stop-after-floors (campaign runs require full settlement progression)',
+    );
+  }
+  if (campaign && targetFloor !== null) {
+    throw new Error(
+      'Cannot combine --campaign with --target-floor (campaign runs require full settlement progression)',
+    );
+  }
 
   const browserModes = resolveBrowserRunModeFlags(
     modeQueryParts.length > 0 ? `?${modeQueryParts.join('&')}` : '',
@@ -956,18 +971,23 @@ export function formatBattleEntryLine(
 
 export function formatReloadSegmentsLine(
   segs: NonNullable<PlaythroughSummary['reloadSegments']>,
-  drift?: { readonly segmentHzDriftPct?: number; readonly segmentHzDriftWarning?: string },
+  drift?: {
+    readonly segmentHzDriftPct?: number;
+    readonly segmentHzDriftWarning?: string;
+    readonly screenshotsEnabled?: boolean;
+  },
 ): string {
   const pre = segs.preReload;
   const post = segs.postReload;
   const preLowHz = pre.effectiveHz > 0 && pre.effectiveHz < CANONICAL_MIN_60HZ;
   const postLowHz = post.effectiveHz > 0 && post.effectiveHz < CANONICAL_MIN_60HZ;
   const lowHzSuffix = preLowHz || postLowHz ? ` ${LOW_HZ_NON_COMPARABLE_TAG}` : '';
+  const shotsSuffix = drift?.screenshotsEnabled === true ? ` ${SHOTS_ON_NON_COMPARABLE_TAG}` : '';
   const driftPart =
     drift?.segmentHzDriftPct !== undefined ? ` | hzDrift=${drift.segmentHzDriftPct}%` : '';
   const driftWarnPart =
     drift?.segmentHzDriftWarning !== undefined ? ` | WARNING: ${drift.segmentHzDriftWarning}` : '';
-  return `  reloadSegments: preReload(frames=${pre.frames}, median=${pre.medianMs}ms/${pre.effectiveHz}Hz, p95=${pre.p95Ms}ms, p99=${pre.p99Ms}ms, >50ms=${pre.over50ms}, dropped=${pre.droppedFramesVsMedian}, max=${pre.maxFrameMs}ms, bootMax=${pre.bootMaxFrameMs}ms, lt=${pre.gameplayLongTasks}/${pre.bootLongTasks}) | postReload(frames=${post.frames}, median=${post.medianMs}ms/${post.effectiveHz}Hz, p95=${post.p95Ms}ms, p99=${post.p99Ms}ms, >50ms=${post.over50ms}, dropped=${post.droppedFramesVsMedian}, max=${post.maxFrameMs}ms, bootMax=${post.bootMaxFrameMs}ms, lt=${post.gameplayLongTasks}/${post.bootLongTasks})${lowHzSuffix}${driftPart}${driftWarnPart}`;
+  return `  reloadSegments: preReload(frames=${pre.frames}, median=${pre.medianMs}ms/${pre.effectiveHz}Hz, p95=${pre.p95Ms}ms, p99=${pre.p99Ms}ms, >50ms=${pre.over50ms}, dropped=${pre.droppedFramesVsMedian}, max=${pre.maxFrameMs}ms, bootMax=${pre.bootMaxFrameMs}ms, lt=${pre.gameplayLongTasks}/${pre.bootLongTasks}) | postReload(frames=${post.frames}, median=${post.medianMs}ms/${post.effectiveHz}Hz, p95=${post.p95Ms}ms, p99=${post.p99Ms}ms, >50ms=${post.over50ms}, dropped=${post.droppedFramesVsMedian}, max=${post.maxFrameMs}ms, bootMax=${post.bootMaxFrameMs}ms, lt=${post.gameplayLongTasks}/${post.bootLongTasks})${lowHzSuffix}${shotsSuffix}${driftPart}${driftWarnPart}`;
 }
 
 export function formatPlaythroughIntegrityLine(
@@ -1089,7 +1109,7 @@ function printPlaythroughSummary(r: PlaythroughSummary): void {
     `[${r.runLabel}] seed=${r.seed} motion=${r.motion} (HUD="${r.motionVerification.motionBtnText}", osReduced=${r.motionVerification.osReducedMedia}, attr=${String(r.motionVerification.motionAttr)})`,
   );
   console.log(
-    `  outcome=${r.outcome} phase=${r.finalPhase} floor=${r.finalFloor}/${r.floors} (maxReached=${r.floorReached})${r.deathCause !== null ? ` death=${r.deathCause}@F${String(r.deathFloor)}` : ''} steps=${r.stepsTaken} battles=${r.battlesWon}/${r.battlesEntered} pacts=${r.pactsSucceeded}/${r.pactsAttempted} relics=${r.relicsCollected}${r.vaultsResolved > 0 ? ` vaults=${r.vaultsResolved}` : ''}${(r.altarsResolved ?? 0) > 0 ? ` altars=${r.altarsResolved}` : ''}${(r.eliteTrialsResolved ?? 0) > 0 ? ` trials=${r.eliteTrialsResolved}` : ''}${(r.secretRoomsRevealed ?? 0) > 0 || (r.secretRoomsClaimed ?? 0) > 0 ? ` secretRooms=${r.secretRoomsClaimed ?? 0}/${r.secretRoomsRevealed ?? 0}` : ''}${(r.maxRelicSynergiesActive ?? 0) > 0 ? ` synergies=${r.maxRelicSynergiesActive}` : ''}${r.trapsTriggered > 0 ? ` traps=${r.trapsTriggered}` : ''}${r.floorThemeRulesSeen.length > 0 ? ` themes=[${r.floorThemeRulesSeen.join(',')}]` : ''}${r.corrodeTideSurges > 0 ? ` tideSurges=${r.corrodeTideSurges}(-${r.corrodeTideDamage}hp)` : ''}${r.pactHintSeenCount > 0 ? ` pactHints=${r.pactHintSeenCount}` : ''} hash=${r.finalStateHash} domDigest=${r.browserDomDigest} wall=${r.wallDurationMs}ms gameplayWall=${r.gameplayWallDurationMs}ms${r.screenshotPausedMs > 0 ? ` shotPause=${r.screenshotPausedMs}ms` : ''}${(r.canvasCheckPausedMs ?? 0) > 0 ? ` canvasPause=${r.canvasCheckPausedMs}ms` : ''}${r.reloadPausedMs > 0 ? ` reloadPause=${r.reloadPausedMs}ms` : ''}`,
+    `  outcome=${r.outcome} phase=${r.finalPhase} floor=${r.finalFloor}/${r.floors} (maxReached=${r.floorReached})${r.deathCause !== null ? ` death=${r.deathCause}@F${String(r.deathFloor)}` : ''} steps=${r.stepsTaken} battles=${r.battlesWon}/${r.battlesEntered} pacts=${r.pactsSucceeded}/${r.pactsAttempted} relics=${r.relicsCollected}${r.vaultsResolved > 0 ? ` vaults=${r.vaultsResolved}` : ''}${(r.altarsResolved ?? 0) > 0 ? ` altars=${r.altarsResolved}` : ''}${(r.eliteTrialsResolved ?? 0) > 0 ? ` trials=${r.eliteTrialsResolved}` : ''}${(r.secretRoomsRevealed ?? 0) > 0 || (r.secretRoomsClaimed ?? 0) > 0 ? ` secretRooms=${r.secretRoomsClaimed ?? 0}/${r.secretRoomsRevealed ?? 0}` : ''}${(r.maxRelicSynergiesActive ?? 0) > 0 ? ` synergies=${r.maxRelicSynergiesActive}` : ''}${r.trapsTriggered > 0 ? ` traps=${r.trapsTriggered}` : ''}${r.floorThemeRulesSeen.length > 0 ? ` themes=[${r.floorThemeRulesSeen.join(',')}]` : ''}${r.corrodeTideSurges > 0 ? ` tideSurges=${r.corrodeTideSurges}(-${r.corrodeTideDamage}hp)` : ''}${r.pactHintSeenCount > 0 ? ` pactHints=${r.pactHintSeenCount}` : ''} hash=${r.finalStateHash} domDigest=${r.browserDomDigest} wall=${r.wallDurationMs}ms gameplayWall=${r.gameplayWallDurationMs}ms${r.screenshotPausedMs > 0 ? ` shotPause=${r.screenshotPausedMs}ms` : ''}${(r.canvasCheckPausedMs ?? 0) > 0 ? ` canvasPause=${r.canvasCheckPausedMs}ms` : ''}${(r.layoutCheckPausedMs ?? 0) > 0 ? ` layoutPause=${r.layoutCheckPausedMs}ms` : ''}${r.reloadPausedMs > 0 ? ` reloadPause=${r.reloadPausedMs}ms` : ''}`,
   );
   console.log(formatFramePacingLine(r.framePacing, constituentLowHz, r.screenshotsEnabled));
   console.log(formatBattleEntryLine(r));
@@ -1103,6 +1123,7 @@ function printPlaythroughSummary(r: PlaythroughSummary): void {
         ...(r.segmentHzDriftWarning !== undefined
           ? { segmentHzDriftWarning: r.segmentHzDriftWarning }
           : {}),
+        screenshotsEnabled: r.screenshotsEnabled,
       }),
     );
   }
@@ -1494,10 +1515,18 @@ async function main(): Promise<void> {
       }
 
       const requireCanonical60Hz = environment.gpuDisabled === true;
+      const allCampaignRuns = campaigns
+        .flatMap((c) => [c.run1, c.run2])
+        .filter((r): r is PlaythroughSummary => r !== null);
+      const campaignPerfComparabilityErrors =
+        campaigns.length > 1
+          ? validateCrossRunPerfComparability(allCampaignRuns, 'campaign-suite (cross-motion)')
+          : [];
       const crossMotionErrors = [
         ...validateCampaignCrossMotionBattleEntries(campaigns, opts.motion, {
           requireCanonical60Hz,
         }),
+        ...campaignPerfComparabilityErrors,
         ...(campaigns.length > 1
           ? validateCrossRunHzComparability(
               collectCampaignHzSamples(campaigns),
@@ -1506,6 +1535,12 @@ async function main(): Promise<void> {
             )
           : []),
       ];
+      const campaignPerfComparabilityNotes: string[] = [...campaignPerfComparabilityErrors];
+      if (campaigns.length > 1 && opts.screenshotsDir !== null) {
+        campaignPerfComparabilityNotes.push(
+          `campaign-suite (cross-motion): screenshotsEnabled=true ${SHOTS_ON_NON_COMPARABLE_TAG} — run without --screenshots for canonical perf comparisons`,
+        );
+      }
       const campaignMinHz = resolveCampaignMeasuredHz(
         ...campaigns.flatMap((c) => [c.run1, c.run2]),
       );
@@ -1527,6 +1562,9 @@ async function main(): Promise<void> {
                 floors: opts.floors,
                 motionOption: opts.motion,
                 campaigns,
+                ...(campaignPerfComparabilityNotes.length > 0
+                  ? { perfComparabilityNotes: campaignPerfComparabilityNotes }
+                  : {}),
                 failureReasons: combinedFailures,
               };
         console.log(JSON.stringify(jsonPayload, null, 2));
