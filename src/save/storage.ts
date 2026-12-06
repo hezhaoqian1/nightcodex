@@ -6948,9 +6948,14 @@ function isValidRunStateShape(
           const skill = effectiveSkillsById.get(skillId);
           return skill !== undefined && skill.cost.type === 'hp_pct' && skill.cost.amount > 0;
         });
+        const hadPossiblePartyReplacement =
+          validatedMembersForP3.length === 3 &&
+          (battle['pactAttempts'] as number) >= 1 &&
+          (stats['pactsSucceeded'] as number) >= 1 &&
+          (battle['enemyEnrageStacks'] as number) < (battle['pactAttempts'] as number);
         const requiresP2ShieldBreak =
           p2ShieldGain > 0 &&
-          (battle['pactAttempts'] as number) === 0 &&
+          !hadPossiblePartyReplacement &&
           !partyHasPierceShieldDamage &&
           !bossP2HasHpPctSkill;
         if (

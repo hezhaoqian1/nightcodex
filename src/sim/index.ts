@@ -1903,7 +1903,7 @@ function claimSecretRoom(
     const chosenId = candidates.length > 0 ? candidates[drawHash % candidates.length] : undefined;
     if (chosenId !== undefined) {
       nextRelics = [
-        ...(safeRelics.some((r) => r == null) ? safeRelics.filter((r) => r != null) : safeRelics),
+        ...safeRelics.filter((r): r is RelicInstance => r != null),
         {
           id: chosenId,
           active: true,
@@ -1972,7 +1972,7 @@ function claimSecretRoom(
     const chosenId = candidates.length > 0 ? candidates[drawHash % candidates.length] : undefined;
     if (chosenId !== undefined) {
       nextRelics = [
-        ...(safeRelics.some((r) => r == null) ? safeRelics.filter((r) => r != null) : safeRelics),
+        ...safeRelics.filter((r): r is RelicInstance => r != null),
         {
           id: chosenId,
           active: true,
@@ -2176,7 +2176,7 @@ function handleChooseVault(
     if (chosenId !== undefined) {
       awardedRelicId = chosenId;
       nextRelics = [
-        ...(safeRelics.some((r) => r == null) ? safeRelics.filter((r) => r != null) : safeRelics),
+        ...safeRelics.filter((r): r is RelicInstance => r != null),
         {
           id: chosenId,
           active: true,
@@ -3346,7 +3346,7 @@ function applyShrineBlessing(
     const chosenId = available[draw.value % available.length];
     if (chosenId !== undefined) {
       nextRelics = [
-        ...(safeRelics.some((r) => r == null) ? safeRelics.filter((r) => r != null) : safeRelics),
+        ...safeRelics.filter((r): r is RelicInstance => r != null),
         {
           id: chosenId,
           active: true,

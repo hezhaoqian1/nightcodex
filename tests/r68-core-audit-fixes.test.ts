@@ -28,6 +28,7 @@ import {
   RUN_STORAGE_KEY,
   SAVE_SCHEMA_VERSION,
   loadRunSave,
+  saveRunState,
   type StorageLike,
 } from '../src/save/storage';
 import { ExploreScene } from '../src/scenes/ExploreScene';
@@ -669,6 +670,64 @@ describe('[R68-1][P1] legal Turn-1 Phase-3 5F boss saves + Turn-2 non-advancing 
     writeHashValidSave(unbrokenStore, forgedUnbroken);
     expect(loadRunSave(unbrokenStore).status).toBe('corrupted');
   });
+
+  it('[P2-1] rejects unbroken P2 shield bypass via failed pact (pactsSucceeded===0, enemyEnrageStacks===1) or non-replacing append (members.length < 3)', () => {
+    // 1. Failed pact on 3-member party (pactAttempts: 1, pactsSucceeded: 0, enemyEnrageStacks: 1, floorHostility + 5)
+    const start3 = enterF5Boss(20001, 'corrode_fume', ['echo_well', 'seal_stele', 'corrode_rust']);
+    const base3 = buildSynthesizedF5AbyssFumeTurn2P3Save(start3, {
+      damageDealt: 100,
+      enemyShieldBroken: false,
+    });
+    const enragedHostility = base3.floorHostility + 5;
+    const boss3 = base3.battle!.enemies[0]!;
+    const pfFailedPact = computePactFactors(
+      boss3,
+      base3.party,
+      enragedHostility,
+      true,
+      false,
+      base3.battle!.enemies.filter((e) => e.hp > 0).length,
+      CONTENT_PACK,
+      0,
+      0,
+      [],
+      {},
+      isBossPhaseLockedForPact(base3.battle!.bossState!, boss3),
+    );
+    const failedPactBypass: RunState = {
+      ...base3,
+      floorHostility: enragedHostility,
+      stats: { ...base3.stats, pactsAttempted: 1, pactsSucceeded: 0 },
+      battle: {
+        ...base3.battle!,
+        pactAttempts: 1,
+        enemyEnrageStacks: 1,
+        pactFactors: pfFailedPact,
+      },
+    };
+    const failedPactStore = new MemoryStorage();
+    writeHashValidSave(failedPactStore, failedPactBypass);
+    expect(loadRunSave(failedPactStore).status).toBe('corrupted');
+
+    // 2. Non-replacing pact append when members.length < 3 (cannot have replaced a Turn-1 pierceShield unit)
+    const start2 = enterF5Boss(20001, 'corrode_fume', ['echo_well', 'seal_stele']);
+    const base2 = buildSynthesizedF5AbyssFumeTurn2P3Save(start2, {
+      damageDealt: 100,
+      enemyShieldBroken: false,
+    });
+    const nonReplacingBypass: RunState = {
+      ...base2,
+      stats: { ...base2.stats, pactsAttempted: 1, pactsSucceeded: 1 },
+      battle: {
+        ...base2.battle!,
+        pactAttempts: 1,
+        enemyEnrageStacks: 0,
+      },
+    };
+    const nonReplacingStore = new MemoryStorage();
+    writeHashValidSave(nonReplacingStore, nonReplacingBypass);
+    expect(loadRunSave(nonReplacingStore).status).toBe('corrupted');
+  });
 });
 
 // =============================================================================
@@ -1096,6 +1155,139 @@ describe('[R69-4b][P1] normalizes non-array state.relics in secret rooms, vaults
     expect(next.relics.length).toBe(1);
     expect(next.lastEvents.some((ev) => ev.type === 'shrine_claimed')).toBe(true);
     expect(stateHash(next)).toMatch(/^[0-9a-f]{32}$/);
+  });
+
+  it('[P2-2] compacts sparse-array holes in state.relics across secret rooms (relic_cache & lore_vault), choose_vault, and direct shrine blessing so saveRunState/loadRunSave succeed', () => {
+    const validRelic: RelicInstance = {
+      id: CONTENT_PACK.relics[0]!.id,
+      active: true,
+      charges: 0,
+      maxCharges: null,
+      triggeredCount: 0,
+    };
+    const makeSparseRelics = (): readonly RelicInstance[] => {
+      const sp = new Array<RelicInstance>(2);
+      sp[1] = validRelic;
+      return sp;
+    };
+    const assertCompactTwoRelics = (relics: readonly RelicInstance[]): void => {
+      expect(Array.isArray(relics)).toBe(true);
+      expect(relics).toHaveLength(2);
+      expect(0 in relics).toBe(true);
+      expect(1 in relics).toBe(true);
+      expect(relics[0]).toEqual(validRelic);
+      expect(relics[1]).toBeDefined();
+      expect(relics.every((r) => r != null && typeof r.id === 'string')).toBe(true);
+    };
+
+    // 1. Direct shrine blessing with genuinely generated floor -> full saveRunState / loadRunSave round-trip
+    const shrineBase = createRun(69404, {
+      starterParty: [{ speciesId: 'echo_eave' }],
+      content: CONTENT_PACK,
+      shrineChoiceMode: false,
+    });
+    const shrine = shrineBase.dungeon.shrines[0]!;
+    expect(shrine).toBeDefined();
+    const shrineNext = step(
+      {
+        ...shrineBase,
+        relics: makeSparseRelics(),
+        dungeon: {
+          ...shrineBase.dungeon,
+          playerPos: shrine.pos,
+          encounters: shrineBase.dungeon.encounters.map((e) => ({ ...e, resolved: true })),
+          shrines: shrineBase.dungeon.shrines.map((s) =>
+            s.id === shrine.id ? { ...s, claimed: false } : { ...s, claimed: true },
+          ),
+        },
+      },
+      { type: 'interact' },
+      CONTENT_PACK,
+    );
+    assertCompactTwoRelics(shrineNext.relics);
+    const shrineStore = new MemoryStorage();
+    expect(saveRunState(shrineNext, shrineStore).ok).toBe(true);
+    expect(loadRunSave(shrineStore).status).toBe('ok');
+
+    // 2. Secret room relic_cache & lore_vault
+    for (const kind of ['relic_cache', 'lore_vault'] as const) {
+      const srBase = createRun(69405, {
+        starterParty: [{ speciesId: 'echo_eave' }],
+        content: CONTENT_PACK,
+        secretRoomMode: true,
+      });
+      const pos = srBase.dungeon.playerPos;
+      const room: SecretRoomNode = {
+        id: `sr_r69_sparse_${kind}`,
+        kind,
+        pos,
+        crackedWallPos: { x: Math.max(0, pos.x - 1), y: pos.y },
+        chamberTiles: [pos],
+        revealed: true,
+        claimed: false,
+      };
+      const srNext = step(
+        {
+          ...srBase,
+          secretRoomMode: true,
+          relics: makeSparseRelics(),
+          dungeon: {
+            ...srBase.dungeon,
+            encounters: srBase.dungeon.encounters.map((e) => ({ ...e, resolved: true })),
+            shrines: srBase.dungeon.shrines.map((s) => ({ ...s, claimed: true })),
+            secretRooms: [room],
+          },
+        },
+        { type: 'interact' },
+        CONTENT_PACK,
+      );
+      assertCompactTwoRelics(srNext.relics);
+      expect(JSON.parse(JSON.stringify(srNext.relics)).every((r: unknown) => r !== null)).toBe(true);
+    }
+
+    // 3. Vault choose_vault with genuinely generated vault -> full saveRunState / loadRunSave round-trip
+    let vaultBase: RunState | null = null;
+    for (let seed = 69410; seed < 69440; seed += 1) {
+      const cand = createRun(seed, {
+        starterParty: [{ speciesId: 'echo_eave' }],
+        content: CONTENT_PACK,
+        vaultMode: true,
+      });
+      if ((cand.dungeon.vaults?.length ?? 0) > 0) {
+        vaultBase = cand;
+        break;
+      }
+    }
+    expect(vaultBase).not.toBeNull();
+    const realVault = vaultBase!.dungeon.vaults![0]!;
+    const vaultMove = findAdjacentMoveToTarget(vaultBase!.dungeon, realVault.pos);
+    const atVault = step(
+      {
+        ...vaultBase!,
+        dungeon: {
+          ...vaultBase!.dungeon,
+          playerPos: vaultMove.from,
+          encounters: vaultBase!.dungeon.encounters.map((e) =>
+            e.tier === 'boss' ? e : { ...e, resolved: true },
+          ),
+        },
+      },
+      { type: 'move', dir: vaultMove.dir },
+      CONTENT_PACK,
+    );
+    expect(atVault.pendingVaultId).toBe(realVault.id);
+    const vaultNext = step(
+      {
+        ...atVault,
+        relics: makeSparseRelics(),
+      },
+      { type: 'choose_vault', choice: 'skim' },
+      CONTENT_PACK,
+    );
+    assertCompactTwoRelics(vaultNext.relics);
+    const vaultStore = new MemoryStorage();
+    expect(saveRunState(vaultNext, vaultStore).ok).toBe(true);
+    expect(loadRunSave(vaultStore).status).toBe('ok');
   });
 });
 
