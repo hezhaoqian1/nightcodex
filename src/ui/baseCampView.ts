@@ -210,7 +210,8 @@ function resolveBaseCampCodexMetrics(
 ): ResolvedBaseCampCodexMetrics {
   const discoveredSet = new Set<string>();
   const boundSet = new Set<string>();
-  const codex = isPlainObject(meta.codex) ? meta.codex : null;
+  const safeMeta = isPlainObject(meta) ? meta : null;
+  const codex = safeMeta !== null && isPlainObject(safeMeta.codex) ? safeMeta.codex : null;
   const rawEntries = codex !== null && isPlainObject(codex.entries) ? codex.entries : null;
 
   if (rawEntries !== null) {
@@ -523,7 +524,10 @@ function deepFreeze<T>(value: T): T {
  * Pure, deterministic Base Camp ViewModel projection.
  */
 export function buildBaseCampView(input: BuildBaseCampViewInput): BaseCampView {
-  const { content, meta } = input;
+  const { content } = input;
+  const meta: BaseCampMetaInput = isPlainObject(input.meta)
+    ? input.meta
+    : ({} as BaseCampMetaInput);
   const lastRun = input.lastRun ?? null;
   const maxPartySize = MAX_BASE_CAMP_PARTY_SIZE;
 
@@ -937,7 +941,10 @@ export interface BuildLiveBaseCampViewInput {
  * and post-run harvest / `"叮"` unlock notices).
  */
 export function buildLiveBaseCampView(input: BuildLiveBaseCampViewInput): BaseCampView {
-  const { content, meta } = input;
+  const { content } = input;
+  const meta: MetaProgress = isPlainObject(input.meta)
+    ? (input.meta as MetaProgress)
+    : ({} as MetaProgress);
   const evaluation = evaluateMetaProgress(meta, content);
   const defaultStarters = resolveDefaultStarterSpeciesIds(content);
   const defaultStarterSet = new Set(defaultStarters);

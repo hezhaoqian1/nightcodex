@@ -25,7 +25,10 @@ import {
   withAlpha,
 } from '../src/render/palette';
 import { createDefaultMetaProgress } from '../src/save/storage';
-import { resolveBossBattleTacticalHint } from '../src/scenes/sceneHelpers';
+import {
+  resolveBattleFrontAllyIndex,
+  resolveBossBattleTacticalHint,
+} from '../src/scenes/sceneHelpers';
 import {
   createRun,
   step,
@@ -60,6 +63,7 @@ import type {
   RelicView,
   SettlementView,
   UiViewModel,
+  UnitView,
   VaultPromptView,
 } from '../src/ui/viewModel';
 
@@ -1476,5 +1480,47 @@ describe('R65-C CSS structural integrity & redlines', () => {
     // Borders against --nc-bg-panel (#192238)
     checkAllModes(PALETTE.borderStrong, PALETTE.bgPanel, 3.0, '.nc-altar-net-preview border');
     checkAllModes(PALETTE.allyTeal, PALETTE.bgPanel, 3.0, '.nc-altar-net-preview--gain border');
+  });
+
+  it('[R68-2b][P1] resolveBattleFrontAllyIndex guards null/non-array and sparse battle.allies without throwing', () => {
+    expect(resolveBattleFrontAllyIndex(null as unknown as readonly UnitView[])).toBe(-1);
+    expect(resolveBattleFrontAllyIndex(undefined as unknown as readonly UnitView[])).toBe(-1);
+    expect(resolveBattleFrontAllyIndex([null, undefined] as unknown as readonly UnitView[])).toBe(-1);
+    const fainted = { isActive: false, hp: 0 } as unknown as UnitView;
+    const living = { isActive: false, hp: 18 } as unknown as UnitView;
+    const activeFainted = { isActive: true, hp: 0 } as unknown as UnitView;
+    expect(resolveBattleFrontAllyIndex([null, activeFainted, living] as unknown as readonly UnitView[])).toBe(1);
+    expect(resolveBattleFrontAllyIndex([undefined, fainted, living] as unknown as readonly UnitView[])).toBe(2);
+    expect(resolveBattleFrontAllyIndex([null, fainted] as unknown as readonly UnitView[])).toBe(1);
+  });
+
+  it('[R68-5][P2] buildBaseCampView and buildLiveBaseCampView normalize top-level meta: null | undefined without throwing', () => {
+    for (const badMeta of [null, undefined, 'corrupt', 42, []]) {
+      expect(() =>
+        buildBaseCampView({
+          content: CONTENT_PACK,
+          meta: badMeta as unknown as ReturnType<typeof createDefaultMetaProgress>,
+        }),
+      ).not.toThrow();
+      const baseView = buildBaseCampView({
+        content: CONTENT_PACK,
+        meta: badMeta as unknown as ReturnType<typeof createDefaultMetaProgress>,
+      });
+      expect(baseView.codexTotalSpecies).toBe(CONTENT_PACK.species.length);
+      expect(baseView.codexBoundCount).toBe(0);
+
+      expect(() =>
+        buildLiveBaseCampView({
+          content: CONTENT_PACK,
+          meta: badMeta as unknown as ReturnType<typeof createDefaultMetaProgress>,
+        }),
+      ).not.toThrow();
+      const liveView = buildLiveBaseCampView({
+        content: CONTENT_PACK,
+        meta: badMeta as unknown as ReturnType<typeof createDefaultMetaProgress>,
+      });
+      expect(liveView.codexTotalSpecies).toBe(CONTENT_PACK.species.length);
+      expect(liveView.selectedStarterIds.length).toBeGreaterThan(0);
+    }
   });
 });
