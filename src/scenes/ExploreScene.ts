@@ -1247,6 +1247,9 @@ export function resolveDuplicateAwarePactReplaceSlot(
   rarityBySpeciesId?: SpeciesRarityLookup,
   targetSpeciesId?: string | null,
 ): number {
+  if (!Array.isArray(members)) {
+    return -1;
+  }
   const normalizedTargetSpeciesId =
     typeof targetSpeciesId === 'string' ? targetSpeciesId.trim() : '';
 

@@ -1021,6 +1021,50 @@ describe('R53 Duplicate-Species Smart Pact Replacement Recommendation', () => {
       ),
     ).toBe(1);
   });
+
+  it('7. [R64-Main-3][P2] returns -1 without throwing on null, undefined, or non-array members (both with non-empty targetSpeciesId and absent targetSpeciesId)', () => {
+    const nonArrayInputs: readonly unknown[] = [null, undefined, {}, 'abc'];
+
+    for (const badMembers of nonArrayInputs) {
+      // With non-empty targetSpeciesId (e.g. 'corrode_moss')
+      expect(() =>
+        resolveDuplicateAwarePactReplaceSlot(
+          badMembers as unknown as readonly CreatureInstance[],
+          0,
+          SPECIES_RARITY_RECORD,
+          'corrode_moss',
+        ),
+      ).not.toThrow();
+      expect(
+        resolveDuplicateAwarePactReplaceSlot(
+          badMembers as unknown as readonly CreatureInstance[],
+          0,
+          SPECIES_RARITY_RECORD,
+          'corrode_moss',
+        ),
+      ).toBe(-1);
+
+      // With absent targetSpeciesId (undefined / null / '')
+      for (const emptyTarget of [undefined, null, ''] as const) {
+        expect(() =>
+          resolveDuplicateAwarePactReplaceSlot(
+            badMembers as unknown as readonly CreatureInstance[],
+            0,
+            SPECIES_RARITY_RECORD,
+            emptyTarget,
+          ),
+        ).not.toThrow();
+        expect(
+          resolveDuplicateAwarePactReplaceSlot(
+            badMembers as unknown as readonly CreatureInstance[],
+            0,
+            SPECIES_RARITY_RECORD,
+            emptyTarget,
+          ),
+        ).toBe(-1);
+      }
+    }
+  });
 });
 
 // =============================================================================
