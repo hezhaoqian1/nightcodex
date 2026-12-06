@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { VIEWPORT } from '../src/render/coords';
+import { VIEWPORT, hashVisualSeed } from '../src/render/coords';
 import {
   FLOOR_THEMES,
   drawThemedFloorSurface,
@@ -2118,6 +2118,94 @@ describe('[Audit 393795a1 Finding #4 P1] 4F explored corrodeTide hardening', () 
       );
     } finally {
       dom.restore();
+    }
+  });
+
+  it('[6b89 #4 P1 / R69-8] hashVisualSeed never throws on null/undefined/Symbol/null-proto/throwing objects, hashes non-string primitives distinctly, and keeps all strings bit-identical to FNV-1a 32-bit', () => {
+    const fnv1a32 = (s: string): number => {
+      let h = 0x811c9dc5;
+      for (let i = 0; i < s.length; i += 1) {
+        h ^= s.charCodeAt(i);
+        h = Math.imul(h, 0x01000193);
+      }
+      return h >>> 0;
+    };
+    const isUint32 = (v: number): boolean =>
+      typeof v === 'number' && Number.isInteger(v) && v >= 0 && v <= 0xffffffff;
+
+    // 1. Adversarial non-string runtime inputs must NEVER throw and must return valid deterministic uint32.
+    const throwingObj = {
+      toString(): string {
+        throw new Error('boom');
+      },
+      valueOf(): string {
+        throw new Error('boom-value');
+      },
+    };
+    const nullProtoObj: unknown = Object.create(null);
+    const emptyHash = fnv1a32('');
+    const unsafeInputs: readonly unknown[] = [
+      null,
+      undefined,
+      Symbol('x'),
+      nullProtoObj,
+      throwingObj,
+      {},
+      [1, 2, 3],
+    ];
+    for (const bad of unsafeInputs) {
+      let result = -1;
+      expect(() => {
+        result = hashVisualSeed(bad as unknown as string);
+      }).not.toThrow();
+      expect(isUint32(result)).toBe(true);
+      expect(result).toBe(emptyHash);
+      expect(hashVisualSeed(bad as unknown as string)).toBe(result);
+    }
+
+    // 2. Non-string primitives (number, boolean, bigint) must produce distinct deterministic uint32 hashes.
+    const h123 = hashVisualSeed(123 as unknown as string);
+    const h456 = hashVisualSeed(456 as unknown as string);
+    expect(isUint32(h123)).toBe(true);
+    expect(isUint32(h456)).toBe(true);
+    expect(h123).not.toBe(h456);
+    expect(h123).not.toBe(emptyHash);
+    expect(h123).toBe(fnv1a32('123'));
+    expect(h456).toBe(fnv1a32('456'));
+
+    const hTrue = hashVisualSeed(true as unknown as string);
+    const hFalse = hashVisualSeed(false as unknown as string);
+    expect(isUint32(hTrue)).toBe(true);
+    expect(isUint32(hFalse)).toBe(true);
+    expect(hTrue).not.toBe(hFalse);
+    expect(hTrue).toBe(fnv1a32('true'));
+    expect(hFalse).toBe(fnv1a32('false'));
+
+    const h1n = hashVisualSeed(1n as unknown as string);
+    const h2n = hashVisualSeed(2n as unknown as string);
+    expect(isUint32(h1n)).toBe(true);
+    expect(isUint32(h2n)).toBe(true);
+    expect(h1n).not.toBe(h2n);
+    expect(h1n).toBe(fnv1a32('1'));
+    expect(h2n).toBe(fnv1a32('2'));
+
+    // Edge numbers (NaN, Infinity, -0) stay safe & deterministic
+    expect(hashVisualSeed(Number.NaN as unknown as string)).toBe(fnv1a32('NaN'));
+    expect(hashVisualSeed(Number.POSITIVE_INFINITY as unknown as string)).toBe(fnv1a32('Infinity'));
+    expect(hashVisualSeed((-0) as unknown as string)).toBe(fnv1a32('0'));
+
+    // 3. Normal string inputs stay 100% bit-identical to FNV-1a 32-bit (zero drift).
+    const strings: readonly string[] = [
+      '',
+      'enc-1-0',
+      'evt-42',
+      'ink_corrode_01',
+      'jade_seal_02',
+      '夜灵志-4F-蚀潮-🌊',
+      '\u0000\uffff',
+    ];
+    for (const s of strings) {
+      expect(hashVisualSeed(s), `FNV-1a parity for ${JSON.stringify(s)}`).toBe(fnv1a32(s));
     }
   });
 });
