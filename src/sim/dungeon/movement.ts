@@ -1245,6 +1245,36 @@ const DEFAULT_FALLBACK_AGGRO_RADIUS = 6;
 const LEASH_AGGRO_BUFFER = 6;
 const MIN_LEASH_RADIUS = 12;
 const WALK_LEASH_BUFFER = 4;
+const DEFAULT_VAULT_ALERT_RADIUS = 9;
+const MAX_EXPANDED_VAULT_ALERT_RADIUS = 64;
+const EXPANDED_VAULT_LEASH_BUFFER = 4;
+
+function computeOpenedVaultLeashFloor(floor: DungeonFloor): number {
+  if (!Array.isArray(floor.vaults)) {
+    return 0;
+  }
+  let leashFloor = 0;
+  for (const vault of floor.vaults) {
+    if (
+      !isPlainObject(vault) ||
+      vault.opened !== true ||
+      typeof vault.alertRadius !== 'number' ||
+      !Number.isFinite(vault.alertRadius) ||
+      vault.alertRadius <= DEFAULT_VAULT_ALERT_RADIUS
+    ) {
+      continue;
+    }
+    const clampedRadius = Math.min(
+      Math.floor(vault.alertRadius),
+      MAX_EXPANDED_VAULT_ALERT_RADIUS,
+    );
+    const candidateLeash = clampedRadius + EXPANDED_VAULT_LEASH_BUFFER;
+    if (candidateLeash > leashFloor) {
+      leashFloor = candidateLeash;
+    }
+  }
+  return leashFloor;
+}
 
 function computeLeashRadius(aggroRadius: number): number {
   const effAggroRadius =
@@ -1452,6 +1482,7 @@ export function advanceEncounters(floor: DungeonFloor): AdvanceEncountersResult 
   const nextEncounters: EncounterNode[] = floor.encounters.slice();
   const movedEncounters: EncounterStepEvent[] = [];
   let changed = false;
+  const openedVaultLeashFloor = computeOpenedVaultLeashFloor(floor);
 
   const floorTraps = floor.traps;
   let activeTrapMask: Uint8Array | null = null;
@@ -1536,8 +1567,15 @@ export function advanceEncounters(floor: DungeonFloor): AdvanceEncountersResult 
       // leashRadius, breaks wall-free geometric sightline, AND no static
       // obstacle-safe walkable path exists within walkLeash (ignoring dynamic
       // encounter positions for array-order invariance), calm back to 'idle'.
+      // When an opened expanded-radius Vault (alertRadius > 9) is active on
+      // the floor, raise the floor leash to alertRadius + 4 so alerted
+      // sentinels persist chasing as the player leaves the Vault room (0
+      // behavioral change for standard alertRadius <= 9 Vaults).
       if (!wokeThisTurn && enc.tier !== 'boss') {
-        const leashRadius = computeLeashRadius(enc.aggroRadius);
+        const leashRadius = Math.max(
+          computeLeashRadius(enc.aggroRadius),
+          openedVaultLeashFloor,
+        );
         if (dist > leashRadius) {
           if (fullLos === null) {
             fullLos = computeVisible(

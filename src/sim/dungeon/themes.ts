@@ -383,6 +383,122 @@ interface BfsTree {
   readonly parent: Int32Array;
 }
 
+const UNOCCUPIED_PATROL_TILE_COST = 1;
+const OCCUPIED_PATROL_TILE_COST = 4;
+const WEIGHTED_PATROL_BUCKET_COUNT = OCCUPIED_PATROL_TILE_COST + 1;
+const MIN_LANTERN2_UNIQUE_TILES = 4;
+
+interface WeightedSearchTree {
+  readonly dist: Int32Array;
+  readonly steps: Int32Array;
+  readonly parent: Int32Array;
+}
+
+function runWalkableWeightedSearch(
+  floor: DungeonFloor,
+  startIdx: number,
+  occupiedRouteTiles: Uint8Array,
+  blockedMask?: Uint8Array,
+): WeightedSearchTree {
+  const width = floor.width;
+  const height = floor.height;
+  const total = width * height;
+  const dist = new Int32Array(total).fill(-1);
+  const steps = new Int32Array(total).fill(-1);
+  const parent = new Int32Array(total).fill(-1);
+
+  if (startIdx < 0 || startIdx >= total) {
+    return { dist, steps, parent };
+  }
+  const startTile = floor.tiles[startIdx];
+  if (isWallOrMissingTile(startTile)) {
+    return { dist, steps, parent };
+  }
+  if (blockedMask !== undefined && blockedMask[startIdx] === 1) {
+    return { dist, steps, parent };
+  }
+
+  dist[startIdx] = 0;
+  steps[startIdx] = 0;
+
+  // Dial's algorithm with exact integer weights {1, 4} over 5 cyclic buckets:
+  // deterministic cardinal expansion, O(V + E), zero floating-point math.
+  const buckets: number[][] = [];
+  const heads: number[] = [];
+  for (let b = 0; b < WEIGHTED_PATROL_BUCKET_COUNT; b++) {
+    buckets.push([]);
+    heads.push(0);
+  }
+  const startBucket = buckets[0];
+  if (startBucket !== undefined) {
+    startBucket.push(startIdx);
+  }
+  let remaining = 1;
+  let curDist = 0;
+
+  while (remaining > 0) {
+    const bucketIdx = curDist % WEIGHTED_PATROL_BUCKET_COUNT;
+    const bucket = buckets[bucketIdx];
+    const head = heads[bucketIdx] ?? 0;
+    if (bucket === undefined || head >= bucket.length) {
+      if (bucket !== undefined && bucket.length > 0) {
+        bucket.length = 0;
+        heads[bucketIdx] = 0;
+      }
+      curDist += 1;
+      continue;
+    }
+
+    const cur = bucket[head];
+    heads[bucketIdx] = head + 1;
+    remaining -= 1;
+    if (cur === undefined) {
+      continue;
+    }
+    if ((dist[cur] ?? -1) !== curDist) {
+      continue;
+    }
+
+    const cx = cur % width;
+    const cy = (cur - cx) / width;
+    const curSteps = steps[cur] ?? 0;
+
+    for (const [dx, dy] of CARDINAL_DIRS) {
+      const nx = cx + dx;
+      const ny = cy + dy;
+      if (nx < 0 || nx >= width || ny < 0 || ny >= height) {
+        continue;
+      }
+      const nextIdx = ny * width + nx;
+      if (blockedMask !== undefined && blockedMask[nextIdx] === 1) {
+        continue;
+      }
+      const tile = floor.tiles[nextIdx];
+      if (isWallOrMissingTile(tile)) {
+        continue;
+      }
+      const stepCost =
+        occupiedRouteTiles[nextIdx] === 1
+          ? OCCUPIED_PATROL_TILE_COST
+          : UNOCCUPIED_PATROL_TILE_COST;
+      const nextDist = curDist + stepCost;
+      const prevDist = dist[nextIdx] ?? -1;
+      if (prevDist === -1 || nextDist < prevDist) {
+        dist[nextIdx] = nextDist;
+        steps[nextIdx] = curSteps + 1;
+        parent[nextIdx] = cur;
+        const targetBucket = buckets[nextDist % WEIGHTED_PATROL_BUCKET_COUNT];
+        if (targetBucket !== undefined) {
+          targetBucket.push(nextIdx);
+          remaining += 1;
+        }
+      }
+    }
+  }
+
+  return { dist, steps, parent };
+}
+
 function runWalkableBfs(
   floor: DungeonFloor,
   startIdx: number,
@@ -723,40 +839,66 @@ function selectLongestConnectedAnchorPair(
 
   const width = floor.width;
   let bestUnique = -1;
-  let bestDist = 0;
+  let bestDist = occupiedRouteTiles !== undefined ? Number.MAX_SAFE_INTEGER : 0;
   let bestStart = -1;
   let bestGoal = -1;
-  let bestBfs: BfsTree | null = null;
+  let bestParent: Int32Array | null = null;
 
   for (let i = 0; i < candidates.length - 1; i++) {
     const startIdx = candidates[i];
     if (startIdx === undefined) {
       continue;
     }
-    const bfs = runWalkableBfs(floor, startIdx, blockedMask);
+    const weighted =
+      occupiedRouteTiles !== undefined
+        ? runWalkableWeightedSearch(
+            floor,
+            startIdx,
+            occupiedRouteTiles,
+            blockedMask,
+          )
+        : null;
+    const bfs =
+      weighted === null
+        ? runWalkableBfs(floor, startIdx, blockedMask)
+        : null;
+    const stepLookup = weighted !== null ? weighted.steps : bfs?.dist;
+    const parentLookup = weighted !== null ? weighted.parent : bfs?.parent;
+    if (stepLookup === undefined || parentLookup === undefined) {
+      continue;
+    }
     for (let j = i + 1; j < candidates.length; j++) {
       const goalIdx = candidates[j];
       if (goalIdx === undefined) {
         continue;
       }
-      const d = bfs.dist[goalIdx] ?? -1;
+      const d = stepLookup[goalIdx] ?? -1;
       if (d <= 0) {
         continue;
       }
       const uniqueTiles =
         occupiedRouteTiles !== undefined
           ? countUniqueTilesAlongBfsPath(
-              bfs.parent,
+              parentLookup,
               startIdx,
               goalIdx,
               occupiedRouteTiles,
             )
           : -1;
+      if (occupiedRouteTiles !== undefined) {
+        const pathTileCount = d + 1;
+        if (
+          uniqueTiles < MIN_LANTERN2_UNIQUE_TILES ||
+          uniqueTiles * 20 < pathTileCount * 7
+        ) {
+          continue;
+        }
+      }
       const isBetter =
         occupiedRouteTiles !== undefined
           ? uniqueTiles > bestUnique ||
             (uniqueTiles === bestUnique &&
-              (d > bestDist ||
+              (d < bestDist ||
                 (d === bestDist &&
                   (startIdx < bestStart ||
                     (startIdx === bestStart && goalIdx < bestGoal)))))
@@ -769,16 +911,16 @@ function selectLongestConnectedAnchorPair(
         bestDist = d;
         bestStart = startIdx;
         bestGoal = goalIdx;
-        bestBfs = bfs;
+        bestParent = parentLookup;
       }
     }
   }
 
-  if (bestBfs === null || bestStart === -1 || bestGoal === -1) {
+  if (bestParent === null || bestStart === -1 || bestGoal === -1) {
     return null;
   }
 
-  const path = reconstructPathFromBfs(width, bestBfs.parent, bestStart, bestGoal);
+  const path = reconstructPathFromBfs(width, bestParent, bestStart, bestGoal);
   const route = buildClosedBackAndForthRoute(path);
   if (route.length < 2) {
     return null;
@@ -1003,6 +1145,7 @@ export function createPatrolLanterns(floor: DungeonFloor): readonly PatrolLanter
   const avoidBossOnlyMask = new Uint8Array(totalTiles);
   let hasAvoidedBossAndSpawn = false;
   let hasAvoidedBossOnly = false;
+  let hasAvoidedSpawn = false;
   for (const room of sortedRooms) {
     const isBossRoom = floor.isBossFloor === true && room.kind === 'stairs';
     const isSpawnRoom = room.kind === 'spawn';
@@ -1022,6 +1165,9 @@ export function createPatrolLanterns(floor: DungeonFloor): readonly PatrolLanter
           avoidBossOnlyMask[rowOffset + x] = 1;
           hasAvoidedBossOnly = true;
         }
+        if (isSpawnRoom) {
+          hasAvoidedSpawn = true;
+        }
       }
     }
   }
@@ -1029,6 +1175,8 @@ export function createPatrolLanterns(floor: DungeonFloor): readonly PatrolLanter
   const selectWithRoomAvoidance = (
     pool: readonly number[],
     occupiedRouteTiles?: Uint8Array,
+    allowBossFallback = true,
+    allowSpawnFallback = true,
   ): AnchorPairSelection | null => {
     if (hasAvoidedBossAndSpawn) {
       const avoidedBoth = selectLongestConnectedAnchorPair(
@@ -1042,7 +1190,7 @@ export function createPatrolLanterns(floor: DungeonFloor): readonly PatrolLanter
         return avoidedBoth;
       }
     }
-    if (hasAvoidedBossOnly) {
+    if (hasAvoidedBossOnly && hasAvoidedSpawn && allowSpawnFallback) {
       const avoidedBoss = selectLongestConnectedAnchorPair(
         floor,
         pool,
@@ -1053,6 +1201,12 @@ export function createPatrolLanterns(floor: DungeonFloor): readonly PatrolLanter
       if (avoidedBoss !== null) {
         return avoidedBoss;
       }
+    }
+    if (
+      (hasAvoidedBossOnly && !allowBossFallback) ||
+      (hasAvoidedSpawn && !allowSpawnFallback)
+    ) {
+      return null;
     }
     return selectLongestConnectedAnchorPair(
       floor,
@@ -1098,6 +1252,8 @@ export function createPatrolLanterns(floor: DungeonFloor): readonly PatrolLanter
     const secondSelection = selectWithRoomAvoidance(
       secondPool,
       occupiedRouteTiles,
+      false,
+      false,
     );
     if (secondSelection !== null) {
       const firstStart = firstSelection.route[0];
