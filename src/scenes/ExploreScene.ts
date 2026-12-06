@@ -834,6 +834,28 @@ const AUTOWALK_DEST_INK_FULL = withAlpha(PALETTE.inkDeep, 0.78);
 const AUTOWALK_DEST_BRACKET_FULL = withAlpha(PALETTE.amberBright, 0.72);
 const AUTOWALK_DEST_INK_CALM = withAlpha(PALETTE.inkDeep, 0.74);
 const AUTOWALK_DEST_BRACKET_CALM = withAlpha(PALETTE.amberPrimary, 0.58);
+const HOVER_PATH_DOT_INK_FULL = withAlpha(PALETTE.inkDeep, 0.52);
+const HOVER_PATH_DOT_INK_CALM = withAlpha(PALETTE.inkDeep, 0.44);
+const HOVER_PATH_DOT_SAFE_FULL = withAlpha(PALETTE.amberPrimary, 0.36);
+const HOVER_PATH_DOT_SAFE_CALM = withAlpha(PALETTE.amberPrimary, 0.28);
+const HOVER_PATH_DOT_SAFE_HALO = withAlpha(PALETTE.amberPrimary, 0.14);
+const HOVER_PATH_DOT_INTERACT_FULL = withAlpha(PALETTE.amberBright, 0.42);
+const HOVER_PATH_DOT_INTERACT_CALM = withAlpha(PALETTE.amberBright, 0.32);
+const HOVER_PATH_DOT_INTERACT_HALO = withAlpha(PALETTE.amberBright, 0.16);
+const HOVER_PATH_DOT_HAZARD_FULL = withAlpha(PALETTE.dangerCoral, 0.4);
+const HOVER_PATH_DOT_HAZARD_CALM = withAlpha(PALETTE.dangerCoral, 0.3);
+const HOVER_PATH_DOT_HAZARD_HALO = withAlpha(PALETTE.dangerCoral, 0.15);
+const HOVER_RETICLE_INK_FULL = withAlpha(PALETTE.inkDeep, 0.62);
+const HOVER_RETICLE_INK_CALM = withAlpha(PALETTE.inkDeep, 0.52);
+const HOVER_RETICLE_SAFE_FULL = withAlpha(PALETTE.amberPrimary, 0.5);
+const HOVER_RETICLE_SAFE_CALM = withAlpha(PALETTE.amberPrimary, 0.4);
+const HOVER_RETICLE_SAFE_FILL = withAlpha(PALETTE.amberPrimary, 0.08);
+const HOVER_RETICLE_INTERACT_FULL = withAlpha(PALETTE.amberBright, 0.62);
+const HOVER_RETICLE_INTERACT_CALM = withAlpha(PALETTE.amberBright, 0.48);
+const HOVER_RETICLE_INTERACT_FILL = withAlpha(PALETTE.amberBright, 0.1);
+const HOVER_RETICLE_HAZARD_FULL = withAlpha(PALETTE.dangerCoral, 0.6);
+const HOVER_RETICLE_HAZARD_CALM = withAlpha(PALETTE.dangerCoral, 0.48);
+const HOVER_RETICLE_HAZARD_FILL = withAlpha(PALETTE.dangerCoral, 0.1);
 const ALTAR_RING_INK_BACKING = withAlpha(PALETTE.inkDeep, 0.82);
 const ALTAR_RING_EXPLORED_STROKE = withAlpha(PALETTE.weaknessViolet, 0.78);
 const ALTAR_RING_INNER_AMBER_VIS = withAlpha(PALETTE.amberBright, 0.84);
@@ -1100,7 +1122,21 @@ function manhattan(a: Point, b: Point): number {
 }
 
 function isTileVisible(floor: DungeonFloor, pos: Point): boolean {
-  if (pos.x < 0 || pos.y < 0 || pos.x >= floor.width || pos.y >= floor.height) {
+  if (
+    floor == null ||
+    pos == null ||
+    !Array.isArray(floor.visible) ||
+    !Number.isInteger(floor.width) ||
+    !Number.isInteger(floor.height) ||
+    floor.width <= 0 ||
+    floor.height <= 0 ||
+    !Number.isInteger(pos.x) ||
+    !Number.isInteger(pos.y) ||
+    pos.x < 0 ||
+    pos.y < 0 ||
+    pos.x >= floor.width ||
+    pos.y >= floor.height
+  ) {
     return false;
   }
   return floor.visible[pos.y * floor.width + pos.x] === true;
@@ -1607,6 +1643,128 @@ function isExploreStepWalkable(
   return isWalkableExploreTileKind(tiles[sy * width + sx]);
 }
 
+function resolveExploreLandmarkActionAtTile(
+  dungeon: ExploreClickDungeonLike,
+  tileX: number,
+  tileY: number,
+  sanctuaryEnabled: boolean,
+  vaultEnabled: boolean,
+  altarEnabled: boolean,
+  eliteTrialEnabled: boolean,
+  secretRoomEnabled: boolean,
+): 'descend' | 'interact' | null {
+  const stairsPos = dungeon.stairsPos;
+  if (
+    dungeon.stairsUnlocked === true &&
+    stairsPos !== null &&
+    stairsPos !== undefined &&
+    Number.isInteger(stairsPos.x) &&
+    Number.isInteger(stairsPos.y) &&
+    stairsPos.x === tileX &&
+    stairsPos.y === tileY
+  ) {
+    return 'descend';
+  }
+  if (Array.isArray(dungeon.shrines)) {
+    for (let i = 0; i < dungeon.shrines.length; i += 1) {
+      const shrine = dungeon.shrines[i];
+      if (
+        shrine !== null &&
+        shrine !== undefined &&
+        !shrine.claimed &&
+        shrine.pos !== null &&
+        shrine.pos !== undefined &&
+        shrine.pos.x === tileX &&
+        shrine.pos.y === tileY
+      ) {
+        return 'interact';
+      }
+    }
+  }
+  if (sanctuaryEnabled && Array.isArray(dungeon.sanctuaries)) {
+    for (let i = 0; i < dungeon.sanctuaries.length; i += 1) {
+      const sanc = dungeon.sanctuaries[i];
+      if (
+        sanc !== null &&
+        sanc !== undefined &&
+        !sanc.used &&
+        sanc.pos !== null &&
+        sanc.pos !== undefined &&
+        sanc.pos.x === tileX &&
+        sanc.pos.y === tileY
+      ) {
+        return 'interact';
+      }
+    }
+  }
+  if (vaultEnabled && Array.isArray(dungeon.vaults)) {
+    for (let i = 0; i < dungeon.vaults.length; i += 1) {
+      const vault = dungeon.vaults[i];
+      if (
+        vault !== null &&
+        vault !== undefined &&
+        !vault.opened &&
+        vault.pos !== null &&
+        vault.pos !== undefined &&
+        vault.pos.x === tileX &&
+        vault.pos.y === tileY
+      ) {
+        return 'interact';
+      }
+    }
+  }
+  if (altarEnabled && Array.isArray(dungeon.altars)) {
+    for (let i = 0; i < dungeon.altars.length; i += 1) {
+      const altar = dungeon.altars[i];
+      if (
+        altar !== null &&
+        altar !== undefined &&
+        !altar.used &&
+        altar.pos !== null &&
+        altar.pos !== undefined &&
+        altar.pos.x === tileX &&
+        altar.pos.y === tileY
+      ) {
+        return 'interact';
+      }
+    }
+  }
+  if (eliteTrialEnabled && Array.isArray(dungeon.eliteTrials)) {
+    for (let i = 0; i < dungeon.eliteTrials.length; i += 1) {
+      const trial = dungeon.eliteTrials[i];
+      if (
+        trial !== null &&
+        trial !== undefined &&
+        !trial.resolved &&
+        trial.pos !== null &&
+        trial.pos !== undefined &&
+        trial.pos.x === tileX &&
+        trial.pos.y === tileY
+      ) {
+        return 'interact';
+      }
+    }
+  }
+  if (secretRoomEnabled && Array.isArray(dungeon.secretRooms)) {
+    for (let i = 0; i < dungeon.secretRooms.length; i += 1) {
+      const sr = dungeon.secretRooms[i];
+      if (
+        sr !== null &&
+        sr !== undefined &&
+        sr.revealed === true &&
+        sr.claimed !== true &&
+        sr.pos !== null &&
+        sr.pos !== undefined &&
+        sr.pos.x === tileX &&
+        sr.pos.y === tileY
+      ) {
+        return 'interact';
+      }
+    }
+  }
+  return null;
+}
+
 export function resolveExploreClickAction(
   params: ResolveExploreClickActionParams,
 ): ExploreClickAction | null {
@@ -1671,116 +1829,17 @@ export function resolveExploreClickAction(
 
   // Case A: Clicked player's own tile -> descend on unlocked stairs, or interact on active landmark
   if (tx === px && ty === py) {
-    const stairsPos = dungeon.stairsPos;
-    if (
-      dungeon.stairsUnlocked === true &&
-      stairsPos !== null &&
-      stairsPos !== undefined &&
-      Number.isInteger(stairsPos.x) &&
-      Number.isInteger(stairsPos.y) &&
-      stairsPos.x === px &&
-      stairsPos.y === py
-    ) {
-      return { type: 'descend' };
-    }
-    if (Array.isArray(dungeon.shrines)) {
-      for (let i = 0; i < dungeon.shrines.length; i += 1) {
-        const shrine = dungeon.shrines[i];
-        if (
-          shrine !== null &&
-          shrine !== undefined &&
-          !shrine.claimed &&
-          shrine.pos !== null &&
-          shrine.pos !== undefined &&
-          shrine.pos.x === px &&
-          shrine.pos.y === py
-        ) {
-          return { type: 'interact' };
-        }
-      }
-    }
-    if (params.sanctuaryMode !== false && Array.isArray(dungeon.sanctuaries)) {
-      for (let i = 0; i < dungeon.sanctuaries.length; i += 1) {
-        const sanc = dungeon.sanctuaries[i];
-        if (
-          sanc !== null &&
-          sanc !== undefined &&
-          !sanc.used &&
-          sanc.pos !== null &&
-          sanc.pos !== undefined &&
-          sanc.pos.x === px &&
-          sanc.pos.y === py
-        ) {
-          return { type: 'interact' };
-        }
-      }
-    }
-    if (params.vaultMode !== false && Array.isArray(dungeon.vaults)) {
-      for (let i = 0; i < dungeon.vaults.length; i += 1) {
-        const vault = dungeon.vaults[i];
-        if (
-          vault !== null &&
-          vault !== undefined &&
-          !vault.opened &&
-          vault.pos !== null &&
-          vault.pos !== undefined &&
-          vault.pos.x === px &&
-          vault.pos.y === py
-        ) {
-          return { type: 'interact' };
-        }
-      }
-    }
-    if (params.altarMode !== false && Array.isArray(dungeon.altars)) {
-      for (let i = 0; i < dungeon.altars.length; i += 1) {
-        const altar = dungeon.altars[i];
-        if (
-          altar !== null &&
-          altar !== undefined &&
-          !altar.used &&
-          altar.pos !== null &&
-          altar.pos !== undefined &&
-          altar.pos.x === px &&
-          altar.pos.y === py
-        ) {
-          return { type: 'interact' };
-        }
-      }
-    }
-    if (params.eliteTrialMode !== false && Array.isArray(dungeon.eliteTrials)) {
-      for (let i = 0; i < dungeon.eliteTrials.length; i += 1) {
-        const trial = dungeon.eliteTrials[i];
-        if (
-          trial !== null &&
-          trial !== undefined &&
-          !trial.resolved &&
-          trial.pos !== null &&
-          trial.pos !== undefined &&
-          trial.pos.x === px &&
-          trial.pos.y === py
-        ) {
-          return { type: 'interact' };
-        }
-      }
-    }
-    if (params.secretRoomMode !== false && Array.isArray(dungeon.secretRooms)) {
-      for (let i = 0; i < dungeon.secretRooms.length; i += 1) {
-        const sr = dungeon.secretRooms[i];
-        if (
-          sr !== null &&
-          sr !== undefined &&
-          sr.revealed === true &&
-          sr.claimed !== true &&
-          sr.pos !== null &&
-          sr.pos !== undefined &&
-          sr.pos.x === px &&
-          sr.pos.y === py
-        ) {
-          return { type: 'interact' };
-        }
-      }
-    }
-    return null;
+    const landmarkAction = resolveExploreLandmarkActionAtTile(
+      dungeon,
+      px,
+      py,
+      params.sanctuaryMode !== false,
+      params.vaultMode !== false,
+      params.altarMode !== false,
+      params.eliteTrialMode !== false,
+      params.secretRoomMode !== false,
+    );
+    return landmarkAction !== null ? { type: landmarkAction } : null;
   }
 
   // Case B: Clicked another tile -> 1-step cardinal move toward (tx, ty)
@@ -1924,6 +1983,39 @@ function willCorrodeTideSurgeOnNextStep(
     return computeExploreCorrodeTidePhase(clampedTurn + 1, normalizedPeriod) === 'surge';
   }
   return corrodeTide.phase === 'warning';
+}
+
+function willCorrodeTideSurgeAfterSteps(
+  corrodeTide: ExploreAutoWalkCorrodeTideLike | null | undefined,
+  steps: number,
+  floorThemeTurn?: number,
+): boolean {
+  if (
+    corrodeTide == null ||
+    typeof corrodeTide !== 'object' ||
+    !Number.isInteger(steps) ||
+    steps <= 0
+  ) {
+    return false;
+  }
+  const rawPeriod = corrodeTide.period;
+  if (typeof rawPeriod === 'number' && Number.isFinite(rawPeriod)) {
+    const normalizedPeriod = Math.floor(rawPeriod);
+    if (normalizedPeriod <= 1 || !Number.isSafeInteger(normalizedPeriod)) {
+      return false;
+    }
+    const rawTurn =
+      typeof floorThemeTurn === 'number' && Number.isFinite(floorThemeTurn)
+        ? floorThemeTurn
+        : typeof corrodeTide.turn === 'number' && Number.isFinite(corrodeTide.turn)
+          ? corrodeTide.turn
+          : 0;
+    const clampedTurn = Math.max(0, Math.floor(rawTurn));
+    const arrivalMod =
+      ((clampedTurn % normalizedPeriod) + (steps % normalizedPeriod)) % normalizedPeriod;
+    return computeExploreCorrodeTidePhase(arrivalMod, normalizedPeriod) === 'surge';
+  }
+  return steps === 1 && corrodeTide.phase === 'warning';
 }
 
 // Pre-allocated zero-GC BFS scratch buffers (resized atomically up to MAX_EXPLORE_AUTOWALK_GRID_CELLS).
@@ -2273,6 +2365,305 @@ export function computeExploreAutoWalkPath(
     cur = autoWalkBfsParentIdx[cur]!;
   }
   return pathLen;
+}
+
+export type ExploreHoverTileKind = 'none' | 'safe' | 'interact' | 'hazard';
+
+export interface ExploreHoverDungeonLike extends ExploreClickDungeonLike {
+  readonly traps?: readonly TrapNode[] | null;
+  readonly encounters?: readonly EncounterNode[] | null;
+}
+
+export interface ClassifyExploreHoverTileParams {
+  readonly dungeon: ExploreHoverDungeonLike | null | undefined;
+  readonly tileX: number;
+  readonly tileY: number;
+  readonly canAct?: boolean;
+  readonly isAutoWalkActive?: boolean;
+  readonly pathLen?: number;
+  readonly sanctuaryMode?: boolean;
+  readonly vaultMode?: boolean;
+  readonly altarMode?: boolean;
+  readonly eliteTrialMode?: boolean;
+  readonly secretRoomMode?: boolean;
+  readonly corrodeTide?: ExploreAutoWalkCorrodeTideLike | null;
+  readonly floorThemeTurn?: number;
+}
+
+interface MutableExploreHoverParams {
+  dungeon: ExploreHoverDungeonLike | null;
+  tileX: number;
+  tileY: number;
+  canAct: boolean;
+  isAutoWalkActive: boolean;
+  pathLen: number | undefined;
+  sanctuaryMode: boolean;
+  vaultMode: boolean;
+  altarMode: boolean;
+  eliteTrialMode: boolean;
+  secretRoomMode: boolean;
+  corrodeTide: ExploreAutoWalkCorrodeTideLike | null;
+  floorThemeTurn: number | undefined;
+}
+
+const SCRATCH_EXPLORE_HOVER_PARAMS: MutableExploreHoverParams = {
+  dungeon: null,
+  tileX: -1,
+  tileY: -1,
+  canAct: false,
+  isAutoWalkActive: false,
+  pathLen: undefined,
+  sanctuaryMode: false,
+  vaultMode: false,
+  altarMode: false,
+  eliteTrialMode: false,
+  secretRoomMode: false,
+  corrodeTide: null,
+  floorThemeTurn: undefined,
+};
+
+const SCRATCH_HOVER_CLASSIFY_DIRS = new Uint8Array(MAX_EXPLORE_AUTOWALK_STEPS);
+
+function hashExploreHoverSteps(
+  stepX: Int16Array,
+  stepY: Int16Array,
+  len: number,
+): number {
+  let hash = 2166136261;
+  for (let i = 0; i < len; i += 1) {
+    hash = Math.imul(hash ^ (stepX[i]! & 0xffff), 16777619);
+    hash = Math.imul(hash ^ (stepY[i]! & 0xffff), 16777619);
+  }
+  return hash >>> 0;
+}
+
+/**
+ * Pure, zero-GC classifier for Explore canvas hover tile reticles (`R73`).
+ * Enforces strict FOV honesty: never leaks unseen (`visible[idx] !== true`) encounters,
+ * unrevealed secret rooms, or hidden (`visible === false`) traps.
+ */
+export function classifyExploreHoverTileKind(
+  params: ClassifyExploreHoverTileParams | null | undefined,
+): ExploreHoverTileKind {
+  if (
+    params == null ||
+    typeof params !== 'object' ||
+    params.canAct === false ||
+    params.isAutoWalkActive === true
+  ) {
+    return 'none';
+  }
+  const dungeon = params.dungeon;
+  if (dungeon == null || typeof dungeon !== 'object') {
+    return 'none';
+  }
+  const width = dungeon.width;
+  const height = dungeon.height;
+  if (
+    !Number.isInteger(width) ||
+    !Number.isInteger(height) ||
+    width <= 0 ||
+    height <= 0 ||
+    width > MAX_EXPLORE_AUTOWALK_GRID_DIM ||
+    height > MAX_EXPLORE_AUTOWALK_GRID_DIM
+  ) {
+    return 'none';
+  }
+  const totalCells = width * height;
+  if (
+    !Number.isSafeInteger(totalCells) ||
+    totalCells <= 0 ||
+    totalCells > MAX_EXPLORE_AUTOWALK_GRID_CELLS ||
+    !Array.isArray(dungeon.tiles) ||
+    dungeon.tiles.length < totalCells
+  ) {
+    return 'none';
+  }
+  const hasExplored = Array.isArray(dungeon.explored);
+  if (dungeon.explored != null && (!hasExplored || dungeon.explored.length < totalCells)) {
+    return 'none';
+  }
+  const playerPos = dungeon.playerPos;
+  if (
+    playerPos == null ||
+    !Number.isInteger(playerPos.x) ||
+    !Number.isInteger(playerPos.y) ||
+    playerPos.x < 0 ||
+    playerPos.x >= width ||
+    playerPos.y < 0 ||
+    playerPos.y >= height
+  ) {
+    return 'none';
+  }
+  const tileX = params.tileX;
+  const tileY = params.tileY;
+  if (
+    !Number.isInteger(tileX) ||
+    !Number.isInteger(tileY) ||
+    tileX < 0 ||
+    tileX >= width ||
+    tileY < 0 ||
+    tileY >= height
+  ) {
+    return 'none';
+  }
+
+  const sanctuaryEnabled = params.sanctuaryMode !== false;
+  const vaultEnabled = params.vaultMode !== false;
+  const altarEnabled = params.altarMode !== false;
+  const eliteTrialEnabled = params.eliteTrialMode !== false;
+  const secretRoomEnabled = params.secretRoomMode !== false;
+
+  const px = playerPos.x;
+  const py = playerPos.y;
+  const dist = Math.abs(tileX - px) + Math.abs(tileY - py);
+
+  // Own tile: mirror resolveExploreClickAction ('descend' | 'interact')
+  if (dist === 0) {
+    return resolveExploreLandmarkActionAtTile(
+      dungeon,
+      px,
+      py,
+      sanctuaryEnabled,
+      vaultEnabled,
+      altarEnabled,
+      eliteTrialEnabled,
+      secretRoomEnabled,
+    ) !== null
+      ? 'interact'
+      : 'none';
+  }
+
+  const idx = tileY * width + tileX;
+  const tile = dungeon.tiles[idx];
+  const hasVisible = Array.isArray(dungeon.visible);
+
+  // Adjacent visible unrevealed unclaimed cracked secret wall -> 'interact'
+  if (dist === 1 && tile === 'wall') {
+    if (
+      secretRoomEnabled &&
+      hasVisible &&
+      dungeon.visible[idx] === true &&
+      Array.isArray(dungeon.secretRooms)
+    ) {
+      for (let i = 0; i < dungeon.secretRooms.length; i += 1) {
+        const sr = dungeon.secretRooms[i];
+        if (
+          sr != null &&
+          typeof sr === 'object' &&
+          sr.revealed === false &&
+          sr.claimed === false &&
+          isInBoundsGridPoint(sr.crackedWallPos, width, height) &&
+          sr.crackedWallPos.x === tileX &&
+          sr.crackedWallPos.y === tileY
+        ) {
+          return 'interact';
+        }
+      }
+    }
+    return 'none';
+  }
+
+  // Must be explored and a valid walkable TileKind
+  if (!isWalkableExploreTileKind(tile) || !hasExplored || dungeon.explored![idx] !== true) {
+    return 'none';
+  }
+
+  // Determine step count / reachability for multi-tile destinations
+  let effectiveSteps = 1;
+  if (dist >= 2) {
+    if (params.pathLen !== undefined) {
+      if (
+        typeof params.pathLen !== 'number' ||
+        !Number.isInteger(params.pathLen) ||
+        params.pathLen < 2 ||
+        params.pathLen > MAX_EXPLORE_AUTOWALK_STEPS
+      ) {
+        return 'none';
+      }
+      effectiveSteps = params.pathLen;
+    } else {
+      const computedLen = computeExploreAutoWalkPath(
+        dungeon as ExploreAutoWalkDungeonLike,
+        tileX,
+        tileY,
+        SCRATCH_HOVER_CLASSIFY_DIRS,
+        null,
+        null,
+        MAX_EXPLORE_AUTOWALK_STEPS,
+        params.corrodeTide,
+      );
+      if (computedLen < 2) {
+        return 'none';
+      }
+      effectiveSteps = computedLen;
+    }
+  }
+
+  // Priority 1: Hazard (visible unresolved encounter, explored visible active trap, or surging 4F tide)
+  if (hasVisible && dungeon.visible[idx] === true && Array.isArray(dungeon.encounters)) {
+    for (let i = 0; i < dungeon.encounters.length; i += 1) {
+      const enc = dungeon.encounters[i];
+      if (
+        enc != null &&
+        enc.resolved !== true &&
+        enc.pos != null &&
+        enc.pos.x === tileX &&
+        enc.pos.y === tileY
+      ) {
+        return 'hazard';
+      }
+    }
+  }
+
+  if (Array.isArray(dungeon.traps)) {
+    for (let i = 0; i < dungeon.traps.length; i += 1) {
+      const trap = dungeon.traps[i];
+      if (
+        trap != null &&
+        trap.triggered !== true &&
+        trap.disarmed !== true &&
+        trap.visible !== false &&
+        trap.pos != null &&
+        trap.pos.x === tileX &&
+        trap.pos.y === tileY
+      ) {
+        return 'hazard';
+      }
+    }
+  }
+
+  const corrodeTide = params.corrodeTide;
+  if (
+    corrodeTide != null &&
+    typeof corrodeTide === 'object' &&
+    Array.isArray(corrodeTide.floodedMask) &&
+    corrodeTide.floodedMask[idx] === true &&
+    (willCorrodeTideSurgeOnNextStep(corrodeTide, params.floorThemeTurn) ||
+      (effectiveSteps > 1 &&
+        willCorrodeTideSurgeAfterSteps(corrodeTide, effectiveSteps, params.floorThemeTurn)))
+  ) {
+    return 'hazard';
+  }
+
+  // Priority 2: Explored unlocked stairs / active landmark
+  if (
+    resolveExploreLandmarkActionAtTile(
+      dungeon,
+      tileX,
+      tileY,
+      sanctuaryEnabled,
+      vaultEnabled,
+      altarEnabled,
+      eliteTrialEnabled,
+      secretRoomEnabled,
+    ) !== null
+  ) {
+    return 'interact';
+  }
+
+  // Priority 3: Reachable safe floor/corridor tile
+  return 'safe';
 }
 
 function resolvePatrolLanternRenderItems(
@@ -4165,6 +4556,22 @@ export class ExploreScene extends Phaser.Scene {
   private exploreAutoWalkDestHadVisibleEncounter = false;
   private exploreAutoWalkDestHadVisibleTrap = false;
   private exploreAutoWalkDestWasImminentSurge = false;
+  private exploreHoverTileX = -1;
+  private exploreHoverTileY = -1;
+  private exploreHoverKind: ExploreHoverTileKind = 'none';
+  private exploreHoverPathLen = 0;
+  private exploreHoverOriginX = -1;
+  private exploreHoverOriginY = -1;
+  private exploreHoverRunFloor = -1;
+  private exploreHoverFloor = -1;
+  private exploreHoverTick = -1;
+  private exploreHoverThemeTurn = -1;
+  private exploreHoverModeMask = -1;
+  private exploreHoverMissTileX = -1;
+  private exploreHoverMissTileY = -1;
+  private exploreHoverDirs = new Uint8Array(MAX_EXPLORE_AUTOWALK_STEPS);
+  private exploreHoverStepX = new Int16Array(MAX_EXPLORE_AUTOWALK_STEPS);
+  private exploreHoverStepY = new Int16Array(MAX_EXPLORE_AUTOWALK_STEPS);
   private readonly encounterGlides = new Map<
     string,
     {
@@ -4366,6 +4773,7 @@ export class ExploreScene extends Phaser.Scene {
 
   private readonly handleWindowBlur = (): void => {
     this.clearExploreAutoWalkPath();
+    this.clearExploreHoverPreview();
     this.clearHeldMovement();
     this.clearBufferedBattleEntranceAction();
     this.clearDeferredBattleTurnAction(true);
@@ -4724,6 +5132,312 @@ export class ExploreScene extends Phaser.Scene {
     }
   }
 
+  private hasActiveExploreHoverPreview(): boolean {
+    const kind = this.exploreHoverKind;
+    if (kind !== 'safe' && kind !== 'interact' && kind !== 'hazard') {
+      return false;
+    }
+    if (
+      !Number.isInteger(this.exploreHoverTileX) ||
+      !Number.isInteger(this.exploreHoverTileY) ||
+      this.exploreHoverTileX < 0 ||
+      this.exploreHoverTileY < 0
+    ) {
+      return false;
+    }
+    const len = this.exploreHoverPathLen;
+    if (!Number.isInteger(len) || len < 0) {
+      return false;
+    }
+    if (len > 0) {
+      return (
+        this.exploreHoverDirs instanceof Uint8Array &&
+        this.exploreHoverStepX instanceof Int16Array &&
+        this.exploreHoverStepY instanceof Int16Array &&
+        len <= this.exploreHoverDirs.length &&
+        len <= this.exploreHoverStepX.length &&
+        len <= this.exploreHoverStepY.length
+      );
+    }
+    return true;
+  }
+
+  private ensureExploreHoverBuffers(): void {
+    if (!(this.exploreHoverDirs instanceof Uint8Array)) {
+      this.exploreHoverDirs = new Uint8Array(MAX_EXPLORE_AUTOWALK_STEPS);
+    }
+    if (!(this.exploreHoverStepX instanceof Int16Array)) {
+      this.exploreHoverStepX = new Int16Array(MAX_EXPLORE_AUTOWALK_STEPS);
+    }
+    if (!(this.exploreHoverStepY instanceof Int16Array)) {
+      this.exploreHoverStepY = new Int16Array(MAX_EXPLORE_AUTOWALK_STEPS);
+    }
+  }
+
+  private clearExploreHoverPreview(markDirty = true, clearCursor = true): void {
+    const hadActive = this.hasActiveExploreHoverPreview();
+    this.exploreHoverTileX = -1;
+    this.exploreHoverTileY = -1;
+    this.exploreHoverKind = 'none';
+    this.exploreHoverPathLen = 0;
+    this.exploreHoverOriginX = -1;
+    this.exploreHoverOriginY = -1;
+    this.exploreHoverRunFloor = -1;
+    this.exploreHoverFloor = -1;
+    this.exploreHoverTick = -1;
+    this.exploreHoverThemeTurn = -1;
+    this.exploreHoverModeMask = -1;
+    this.exploreHoverMissTileX = -1;
+    this.exploreHoverMissTileY = -1;
+    if (clearCursor && (hadActive || this.stagePointerCursor === 'pointer')) {
+      const battleHoverActive =
+        this.hoveredBackAllyPartyIndex != null || this.hoveredClickableFoeSlotIndex != null;
+      if (!battleHoverActive) {
+        this.setStageCanvasCursor('');
+      }
+    }
+    if (hadActive && markDirty) {
+      this.stageDirty = true;
+    }
+  }
+
+  private updateExploreHoverPreview(stageX: number, stageY: number): void {
+    if (!Number.isFinite(stageX) || !Number.isFinite(stageY)) {
+      this.clearExploreHoverPreview();
+      return;
+    }
+    const state = this.runState;
+    if (
+      state == null ||
+      state.phase !== 'explore' ||
+      state.dungeon == null ||
+      typeof state.dungeon !== 'object' ||
+      state.dungeon.playerPos == null ||
+      !Number.isInteger(state.dungeon.playerPos.x) ||
+      !Number.isInteger(state.dungeon.playerPos.y) ||
+      !Number.isInteger(state.dungeon.width) ||
+      !Number.isInteger(state.dungeon.height) ||
+      state.dungeon.width <= 0 ||
+      state.dungeon.height <= 0 ||
+      this.stageDungeonView == null ||
+      !Number.isFinite(this.stageDungeonView.width) ||
+      !Number.isFinite(this.stageDungeonView.height) ||
+      this.stageDungeonView.width <= 0 ||
+      this.stageDungeonView.height <= 0
+    ) {
+      this.clearExploreHoverPreview();
+      return;
+    }
+    if (this.hasActiveExploreAutoWalk()) {
+      const autoWalkMatchesState =
+        state.floor === this.exploreAutoWalkRunFloor &&
+        state.dungeon.floorIndex === this.exploreAutoWalkFloor &&
+        state.dungeon.playerPos.x === this.exploreAutoWalkExpectedX &&
+        state.dungeon.playerPos.y === this.exploreAutoWalkExpectedY;
+      if (autoWalkMatchesState) {
+        this.clearExploreHoverPreview();
+        return;
+      }
+      this.clearExploreAutoWalkPath();
+    }
+    const floor = state.dungeon;
+    const playerPos = floor.playerPos;
+    const isStepGliding =
+      this.playerGlideFrom != null &&
+      this.playerGlideTo != null &&
+      samePoint(this.playerGlideTo, playerPos);
+    const cameraPos = isStepGliding ? this.getCurrentPlayerVisualPos(playerPos) : playerPos;
+    const metrics = computeViewportMetrics(
+      this.stageDungeonView,
+      VIEWPORT.width,
+      VIEWPORT.height,
+      cameraPos,
+      SCRATCH_VIEWPORT_METRICS,
+    );
+    if (!Number.isFinite(metrics.tileSize) || metrics.tileSize <= 0) {
+      this.clearExploreHoverPreview();
+      return;
+    }
+    const tileX = Math.floor((stageX - metrics.originX) / metrics.tileSize);
+    const tileY = Math.floor((stageY - metrics.originY) / metrics.tileSize);
+    if (
+      !Number.isInteger(tileX) ||
+      !Number.isInteger(tileY) ||
+      tileX < 0 ||
+      tileY < 0 ||
+      tileX >= floor.width ||
+      tileY >= floor.height
+    ) {
+      this.clearExploreHoverPreview();
+      return;
+    }
+    if (
+      this.secretRevealBurst != null &&
+      this.secretRevealBurst.x === tileX &&
+      this.secretRevealBurst.y === tileY
+    ) {
+      this.clearExploreHoverPreview();
+      return;
+    }
+
+    const px = playerPos.x;
+    const py = playerPos.y;
+    const runFloor =
+      typeof state.floor === 'number' && Number.isInteger(state.floor) ? state.floor : -1;
+    const floorIndex =
+      typeof floor.floorIndex === 'number' && Number.isInteger(floor.floorIndex)
+        ? floor.floorIndex
+        : -1;
+    const tick =
+      typeof state.tick === 'number' && Number.isFinite(state.tick) ? Math.floor(state.tick) : -1;
+    const rawThemeTurn = state.floorTheme?.turn;
+    const themeTurn =
+      typeof rawThemeTurn === 'number' && Number.isFinite(rawThemeTurn)
+        ? Math.floor(rawThemeTurn)
+        : -1;
+    const sanctuaryEnabled = state.sanctuaryMode === true;
+    const vaultEnabled = state.vaultMode === true;
+    const altarEnabled = state.altarMode === true;
+    const eliteTrialEnabled = state.eliteTrialMode === true;
+    const secretRoomEnabled = state.secretRoomMode === true;
+    const modeMask =
+      (sanctuaryEnabled ? 1 : 0) |
+      (vaultEnabled ? 2 : 0) |
+      (altarEnabled ? 4 : 0) |
+      (eliteTrialEnabled ? 8 : 0) |
+      (secretRoomEnabled ? 16 : 0);
+
+    const sameContext =
+      px === this.exploreHoverOriginX &&
+      py === this.exploreHoverOriginY &&
+      runFloor === this.exploreHoverRunFloor &&
+      floorIndex === this.exploreHoverFloor &&
+      tick === this.exploreHoverTick &&
+      themeTurn === this.exploreHoverThemeTurn &&
+      modeMask === this.exploreHoverModeMask;
+
+    const hadActive = this.hasActiveExploreHoverPreview();
+    if (sameContext) {
+      if (hadActive && tileX === this.exploreHoverTileX && tileY === this.exploreHoverTileY) {
+        if (this.stagePointerCursor !== 'pointer') {
+          this.setStageCanvasCursor('pointer');
+        }
+        return;
+      }
+      if (!hadActive && tileX === this.exploreHoverMissTileX && tileY === this.exploreHoverMissTileY) {
+        if (this.stagePointerCursor !== '') {
+          this.setStageCanvasCursor('');
+        }
+        return;
+      }
+    }
+
+    const prevTileX = this.exploreHoverTileX;
+    const prevTileY = this.exploreHoverTileY;
+    const prevKind = this.exploreHoverKind;
+    const prevPathLen = this.exploreHoverPathLen;
+    const prevPathHash =
+      hadActive && prevTileX === tileX && prevTileY === tileY && prevPathLen >= 2
+        ? hashExploreHoverSteps(this.exploreHoverStepX, this.exploreHoverStepY, prevPathLen)
+        : 0;
+
+    const dist = Math.abs(tileX - px) + Math.abs(tileY - py);
+    const activeCorrodeTide = this.getActiveExploreCorrodeTide(state);
+    let nextPathLen = 0;
+    if (dist >= 2) {
+      const idx = tileY * floor.width + tileX;
+      if (
+        Array.isArray(floor.tiles) &&
+        Array.isArray(floor.explored) &&
+        floor.explored[idx] === true &&
+        isWalkableExploreTileKind(floor.tiles[idx])
+      ) {
+        this.ensureExploreHoverBuffers();
+        nextPathLen = computeExploreAutoWalkPath(
+          floor,
+          tileX,
+          tileY,
+          this.exploreHoverDirs,
+          this.exploreHoverStepX,
+          this.exploreHoverStepY,
+          MAX_EXPLORE_AUTOWALK_STEPS,
+          activeCorrodeTide,
+        );
+      }
+    }
+
+    SCRATCH_EXPLORE_HOVER_PARAMS.dungeon = floor;
+    SCRATCH_EXPLORE_HOVER_PARAMS.tileX = tileX;
+    SCRATCH_EXPLORE_HOVER_PARAMS.tileY = tileY;
+    SCRATCH_EXPLORE_HOVER_PARAMS.canAct = true;
+    SCRATCH_EXPLORE_HOVER_PARAMS.isAutoWalkActive = false;
+    SCRATCH_EXPLORE_HOVER_PARAMS.pathLen = dist >= 2 ? nextPathLen : undefined;
+    SCRATCH_EXPLORE_HOVER_PARAMS.sanctuaryMode = sanctuaryEnabled;
+    SCRATCH_EXPLORE_HOVER_PARAMS.vaultMode = vaultEnabled;
+    SCRATCH_EXPLORE_HOVER_PARAMS.altarMode = altarEnabled;
+    SCRATCH_EXPLORE_HOVER_PARAMS.eliteTrialMode = eliteTrialEnabled;
+    SCRATCH_EXPLORE_HOVER_PARAMS.secretRoomMode = secretRoomEnabled;
+    SCRATCH_EXPLORE_HOVER_PARAMS.corrodeTide = activeCorrodeTide;
+    SCRATCH_EXPLORE_HOVER_PARAMS.floorThemeTurn = state.floorTheme?.turn;
+    let nextKind: ExploreHoverTileKind;
+    try {
+      nextKind = classifyExploreHoverTileKind(SCRATCH_EXPLORE_HOVER_PARAMS);
+    } finally {
+      SCRATCH_EXPLORE_HOVER_PARAMS.dungeon = null;
+      SCRATCH_EXPLORE_HOVER_PARAMS.corrodeTide = null;
+    }
+
+    if (nextKind === 'none') {
+      this.clearExploreHoverPreview();
+      this.exploreHoverOriginX = px;
+      this.exploreHoverOriginY = py;
+      this.exploreHoverRunFloor = runFloor;
+      this.exploreHoverFloor = floorIndex;
+      this.exploreHoverTick = tick;
+      this.exploreHoverThemeTurn = themeTurn;
+      this.exploreHoverModeMask = modeMask;
+      this.exploreHoverMissTileX = tileX;
+      this.exploreHoverMissTileY = tileY;
+      return;
+    }
+
+    const storedPathLen = dist >= 2 ? nextPathLen : 0;
+    const nextPathHash =
+      hadActive &&
+      prevTileX === tileX &&
+      prevTileY === tileY &&
+      prevPathLen >= 2 &&
+      storedPathLen === prevPathLen
+        ? hashExploreHoverSteps(this.exploreHoverStepX, this.exploreHoverStepY, storedPathLen)
+        : 0;
+
+    this.exploreHoverTileX = tileX;
+    this.exploreHoverTileY = tileY;
+    this.exploreHoverKind = nextKind;
+    this.exploreHoverPathLen = storedPathLen;
+    this.exploreHoverOriginX = px;
+    this.exploreHoverOriginY = py;
+    this.exploreHoverRunFloor = runFloor;
+    this.exploreHoverFloor = floorIndex;
+    this.exploreHoverTick = tick;
+    this.exploreHoverThemeTurn = themeTurn;
+    this.exploreHoverModeMask = modeMask;
+    this.exploreHoverMissTileX = -1;
+    this.exploreHoverMissTileY = -1;
+    this.setStageCanvasCursor('pointer');
+
+    if (
+      !hadActive ||
+      prevTileX !== tileX ||
+      prevTileY !== tileY ||
+      prevKind !== nextKind ||
+      prevPathLen !== storedPathLen ||
+      prevPathHash !== nextPathHash
+    ) {
+      this.stageDirty = true;
+    }
+  }
+
   private getActiveExploreCorrodeTide(
     state: RunState | null | undefined,
   ): ExploreAutoWalkCorrodeTideLike | null {
@@ -4962,6 +5676,7 @@ export class ExploreScene extends Phaser.Scene {
     const destWasImminentSurge =
       destWasFlooded && willCorrodeTideSurgeOnNextStep(activeCorrodeTide, state.floorTheme?.turn);
 
+    this.clearExploreHoverPreview(false);
     this.exploreAutoWalkHead = 1;
     this.exploreAutoWalkLen = pathLen;
     this.exploreAutoWalkCooldownSec = HOLD_MOVE_INTERVAL_SEC;
@@ -5182,7 +5897,7 @@ export class ExploreScene extends Phaser.Scene {
     if (Math.abs(dx) + Math.abs(dy) !== 1) {
       return null;
     }
-    if (!isTileVisible(floor, { x: tileX, y: tileY })) {
+    if (!Array.isArray(floor.visible) || floor.visible[tileY * floor.width + tileX] !== true) {
       return null;
     }
     if (floor.tiles[tileY * floor.width + tileX] !== 'wall') {
@@ -5237,7 +5952,18 @@ export class ExploreScene extends Phaser.Scene {
       return;
     }
     if (!this.canInteractWithBattleStage() || this.currentVm.battle === null) {
-      this.clearBattleStageHover(false);
+      const keepExploreHoverCursor =
+        this.hasActiveExploreHoverPreview() && this.canInteractWithExploreStage();
+      if (
+        this.hoveredBackAllyPartyIndex !== null ||
+        this.hoveredClickableFoeSlotIndex !== null ||
+        !keepExploreHoverCursor
+      ) {
+        this.clearBattleStageHover(false);
+        if (keepExploreHoverCursor) {
+          this.setStageCanvasCursor('pointer');
+        }
+      }
       return;
     }
     if (this.hoveredBackAllyPartyIndex !== null) {
@@ -5372,12 +6098,14 @@ export class ExploreScene extends Phaser.Scene {
 
   private readonly handleStagePointerMove = (pointer: Phaser.Input.Pointer): void => {
     if (!pointer) {
+      this.clearExploreHoverPreview();
       this.clearBattleStageHover();
       return;
     }
     const rawTarget = (pointer.event as { target?: unknown } | undefined)?.target;
     const canvas = this.game?.canvas;
     if (rawTarget !== undefined && rawTarget !== null && canvas && rawTarget !== canvas) {
+      this.clearExploreHoverPreview();
       this.clearBattleStageHover();
       return;
     }
@@ -5386,15 +6114,14 @@ export class ExploreScene extends Phaser.Scene {
         if (this.hoveredBackAllyPartyIndex !== null || this.hoveredClickableFoeSlotIndex !== null) {
           this.clearBattleStageHover();
         }
-        const secretDir = this.resolveExploreAdjacentSecretWallClickDir(pointer.x, pointer.y);
-        const selfInteractable =
-          secretDir === null && this.isHoveringExploreSelfTileAction(pointer.x, pointer.y);
-        this.setStageCanvasCursor(secretDir !== null || selfInteractable ? 'pointer' : '');
+        this.updateExploreHoverPreview(pointer.x, pointer.y);
         return;
       }
+      this.clearExploreHoverPreview();
       this.clearBattleStageHover();
       return;
     }
+    this.clearExploreHoverPreview(true, false);
     const nextHoveredBackAlly = this.hitTestStageBackAllyPartyIndex(
       pointer.x,
       pointer.y,
@@ -5415,6 +6142,7 @@ export class ExploreScene extends Phaser.Scene {
   };
 
   private readonly handleStagePointerOut = (): void => {
+    this.clearExploreHoverPreview();
     this.clearBattleStageHover();
   };
 
@@ -5428,6 +6156,7 @@ export class ExploreScene extends Phaser.Scene {
       (typeof pointer.rightButtonDown === 'function' && pointer.rightButtonDown())
     ) {
       this.clearExploreAutoWalkPath();
+      this.clearExploreHoverPreview();
       return;
     }
     const rawTarget = (pointer.event as { target?: unknown } | undefined)?.target;
@@ -5437,6 +6166,7 @@ export class ExploreScene extends Phaser.Scene {
     }
     if (this.isBattleEntranceInputLocked()) {
       this.clearExploreAutoWalkPath();
+      this.clearExploreHoverPreview();
       this.clearBufferedBattleEntranceAction();
       this.clearDeferredBattleTurnAction(true);
       this.clearBattleStageHover(false);
@@ -5445,6 +6175,7 @@ export class ExploreScene extends Phaser.Scene {
     }
     if (this.canInteractWithExploreStage()) {
       this.clearExploreAutoWalkPath();
+      this.clearExploreHoverPreview();
       const autoWalkDir = this.tryStartExploreAutoWalkFromStageClick(pointer.x, pointer.y);
       if (autoWalkDir !== null) {
         this.setStageCanvasCursor('');
@@ -5507,6 +6238,7 @@ export class ExploreScene extends Phaser.Scene {
   private readonly handleVisibilityChange = (): void => {
     if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
       this.clearExploreAutoWalkPath();
+      this.clearExploreHoverPreview();
       this.clearHeldMovement();
       this.clearBufferedBattleEntranceAction();
       this.clearDeferredBattleTurnAction(true);
@@ -7232,6 +7964,12 @@ export class ExploreScene extends Phaser.Scene {
         }
       }
     }
+    if (
+      this.hasActiveExploreHoverPreview() &&
+      (!this.canInteractWithExploreStage() || this.hasActiveExploreAutoWalk())
+    ) {
+      this.clearExploreHoverPreview();
+    }
 
     let hasActiveTrailEase = false;
     const activeBattleForTrail = this.currentVm.battle ?? this.battleOutroView;
@@ -8141,6 +8879,7 @@ export class ExploreScene extends Phaser.Scene {
         nextFloorTheme,
         nextSecretRooms,
       );
+      this.clearExploreHoverPreview();
     }
     if (this.pendingBattleBackdropPrebake) {
       this.pendingBattleBackdropPrebake = false;
@@ -8156,6 +8895,7 @@ export class ExploreScene extends Phaser.Scene {
     }
     if (!this.canInteractWithExploreStage()) {
       this.clearExploreAutoWalkPath();
+      this.clearExploreHoverPreview();
     }
     const nextShrineOffer = this.currentVm.shrineOffer ?? null;
     if (nextShrineOffer !== null) {
@@ -8353,6 +9093,7 @@ export class ExploreScene extends Phaser.Scene {
     }
     this.hud?.clearSkillInspect?.();
     this.clearExploreAutoWalkPath();
+    this.clearExploreHoverPreview();
     this.clearHeldMovement();
     this.clearBufferedBattleEntranceAction();
     this.clearDeferredBattleTurnAction(true);
@@ -8474,6 +9215,7 @@ export class ExploreScene extends Phaser.Scene {
     this.clearBattleStageHover();
     this.clearExploreClickTileFeedback();
     this.clearExploreAutoWalkPath(false);
+    this.clearExploreHoverPreview(false);
     this.clearPendingBossCeremonies();
     this.bossStageDirector.reset();
     this.clearBattleOutroState();
@@ -8763,6 +9505,7 @@ export class ExploreScene extends Phaser.Scene {
     this.secretRevealBurst = null;
     this.clearExploreClickTileFeedback();
     this.clearExploreAutoWalkPath(false);
+    this.clearExploreHoverPreview(false);
     this.encounterGlides.clear();
     this.relicToast = null;
     this.relicToastRemainingSec = 0;
@@ -8845,6 +9588,7 @@ export class ExploreScene extends Phaser.Scene {
     }
     this.hud?.clearSkillInspect?.();
     this.clearExploreAutoWalkPath();
+    this.clearExploreHoverPreview();
     this.clearHeldMovement();
     this.clearBufferedBattleEntranceAction();
     this.clearDeferredBattleTurnAction(true);
@@ -9056,6 +9800,7 @@ export class ExploreScene extends Phaser.Scene {
     }
     this.heldMoveCooldownSec = 0;
     this.clearExploreAutoWalkPath();
+    this.clearExploreHoverPreview();
     if (
       this.runSaveDirty === true &&
       this.persistRun === true &&
@@ -9193,6 +9938,7 @@ export class ExploreScene extends Phaser.Scene {
       event.code !== 'MetaRight'
     ) {
       this.clearExploreAutoWalkPath();
+      this.clearExploreHoverPreview();
     }
 
     this.unlockAudioIfNeeded();
@@ -10411,6 +11157,7 @@ export class ExploreScene extends Phaser.Scene {
       this.secretRevealBurst = null;
       this.clearExploreClickTileFeedback();
       this.clearExploreAutoWalkPath(false);
+      this.clearExploreHoverPreview(false);
       if (input.type === 'restart') {
         this.baseCampOpen = false;
         this.openBaseCampOnCreate = false;
@@ -10570,6 +11317,7 @@ export class ExploreScene extends Phaser.Scene {
           this.secretRevealBurst = null;
           this.clearExploreClickTileFeedback();
           this.clearExploreAutoWalkPath(false);
+          this.clearExploreHoverPreview(false);
         }
         this.playerGlideFrom = null;
         this.playerGlideTo = null;
@@ -13552,6 +14300,150 @@ export class ExploreScene extends Phaser.Scene {
           ctx.arc(dcx, dcy, tileSize * 0.055, 0, Math.PI * 2);
           ctx.fillStyle = calmCrumb ? AUTOWALK_CRUMB_DOT_CALM : AUTOWALK_CRUMB_DOT_FULL;
           ctx.fill();
+        }
+      } finally {
+        ctx.setLineDash(DASH_EMPTY);
+        ctx.restore();
+      }
+    }
+
+    // Pass A1.5b: Subtle zero-GC ghost path preview & semantic hover tile reticle (R73)
+    if (
+      entranceOpts === undefined &&
+      !this.hasActiveExploreAutoWalk() &&
+      this.hasActiveExploreHoverPreview() &&
+      this.canInteractWithExploreStage() &&
+      Number.isFinite(tileSize) &&
+      tileSize > 0 &&
+      Number.isFinite(originX) &&
+      Number.isFinite(originY)
+    ) {
+      const calmHover = this.reducedMotion || this.reducedStimulus;
+      const hoverKind = this.exploreHoverKind;
+      const hoverLen = this.exploreHoverPathLen;
+      const dotInkColor = calmHover ? HOVER_PATH_DOT_INK_CALM : HOVER_PATH_DOT_INK_FULL;
+      const dotFillColor =
+        hoverKind === 'hazard'
+          ? calmHover
+            ? HOVER_PATH_DOT_HAZARD_CALM
+            : HOVER_PATH_DOT_HAZARD_FULL
+          : hoverKind === 'interact'
+            ? calmHover
+              ? HOVER_PATH_DOT_INTERACT_CALM
+              : HOVER_PATH_DOT_INTERACT_FULL
+            : calmHover
+              ? HOVER_PATH_DOT_SAFE_CALM
+              : HOVER_PATH_DOT_SAFE_FULL;
+      const dotHaloColor =
+        hoverKind === 'hazard'
+          ? HOVER_PATH_DOT_HAZARD_HALO
+          : hoverKind === 'interact'
+            ? HOVER_PATH_DOT_INTERACT_HALO
+            : HOVER_PATH_DOT_SAFE_HALO;
+      const reticleInkColor = calmHover ? HOVER_RETICLE_INK_CALM : HOVER_RETICLE_INK_FULL;
+      const reticleStrokeColor =
+        hoverKind === 'hazard'
+          ? calmHover
+            ? HOVER_RETICLE_HAZARD_CALM
+            : HOVER_RETICLE_HAZARD_FULL
+          : hoverKind === 'interact'
+            ? calmHover
+              ? HOVER_RETICLE_INTERACT_CALM
+              : HOVER_RETICLE_INTERACT_FULL
+            : calmHover
+              ? HOVER_RETICLE_SAFE_CALM
+              : HOVER_RETICLE_SAFE_FULL;
+      const reticleWashColor =
+        hoverKind === 'hazard'
+          ? HOVER_RETICLE_HAZARD_FILL
+          : hoverKind === 'interact'
+            ? HOVER_RETICLE_INTERACT_FILL
+            : HOVER_RETICLE_SAFE_FILL;
+
+      ctx.save();
+      try {
+        ctx.setLineDash(DASH_EMPTY);
+        ctx.lineCap = 'round';
+        ctx.lineJoin = 'round';
+
+        if (hoverLen >= 2) {
+          const stepX = this.exploreHoverStepX;
+          const stepY = this.exploreHoverStepY;
+          const lastIdx = hoverLen - 1;
+          const haloR = tileSize * 0.095;
+          const inkR = tileSize * (calmHover ? 0.056 : 0.062);
+          const dotR = tileSize * (calmHover ? 0.04 : 0.045);
+          for (let i = 0; i < lastIdx; i += 1) {
+            const tx = stepX[i]!;
+            const ty = stepY[i]!;
+            const cx = originX + (tx + 0.5) * tileSize;
+            const cy = originY + (ty + 0.5) * tileSize;
+            if (
+              !Number.isFinite(cx) ||
+              !Number.isFinite(cy) ||
+              cx + tileSize < 0 ||
+              cx - tileSize > width ||
+              cy + tileSize < 0 ||
+              cy - tileSize > height
+            ) {
+              continue;
+            }
+            if (!calmHover) {
+              ctx.beginPath();
+              ctx.arc(cx, cy, haloR, 0, Math.PI * 2);
+              ctx.fillStyle = dotHaloColor;
+              ctx.fill();
+            }
+            ctx.beginPath();
+            ctx.arc(cx, cy, inkR, 0, Math.PI * 2);
+            ctx.fillStyle = dotInkColor;
+            ctx.fill();
+            ctx.beginPath();
+            ctx.arc(cx, cy, dotR, 0, Math.PI * 2);
+            ctx.fillStyle = dotFillColor;
+            ctx.fill();
+          }
+        }
+
+        const fx = originX + this.exploreHoverTileX * tileSize;
+        const fy = originY + this.exploreHoverTileY * tileSize;
+        if (
+          Number.isFinite(fx) &&
+          Number.isFinite(fy) &&
+          fx + tileSize >= 0 &&
+          fx <= width &&
+          fy + tileSize >= 0 &&
+          fy <= height
+        ) {
+          const inset = tileSize * 0.14;
+          const arm = tileSize * 0.16;
+          const x0 = fx + inset;
+          const y0 = fy + inset;
+          const x1 = fx + tileSize - inset;
+          const y1 = fy + tileSize - inset;
+          if (!calmHover) {
+            ctx.fillStyle = reticleWashColor;
+            ctx.fillRect(x0, y0, x1 - x0, y1 - y0);
+          }
+          ctx.beginPath();
+          ctx.moveTo(x0, y0 + arm);
+          ctx.lineTo(x0, y0);
+          ctx.lineTo(x0 + arm, y0);
+          ctx.moveTo(x1 - arm, y0);
+          ctx.lineTo(x1, y0);
+          ctx.lineTo(x1, y0 + arm);
+          ctx.moveTo(x0, y1 - arm);
+          ctx.lineTo(x0, y1);
+          ctx.lineTo(x0 + arm, y1);
+          ctx.moveTo(x1 - arm, y1);
+          ctx.lineTo(x1, y1);
+          ctx.lineTo(x1, y1 - arm);
+          ctx.strokeStyle = reticleInkColor;
+          ctx.lineWidth = calmHover ? 1.9 : 2.2;
+          ctx.stroke();
+          ctx.strokeStyle = reticleStrokeColor;
+          ctx.lineWidth = calmHover ? 1.05 : 1.2;
+          ctx.stroke();
         }
       } finally {
         ctx.setLineDash(DASH_EMPTY);
@@ -17138,7 +18030,10 @@ export class ExploreScene extends Phaser.Scene {
     this.lastFloorThemeSource = undefined;
     this.lastSecretRoomsSource = undefined;
     SCRATCH_EXPLORE_CLICK_PARAMS.dungeon = null;
+    SCRATCH_EXPLORE_HOVER_PARAMS.dungeon = null;
+    SCRATCH_EXPLORE_HOVER_PARAMS.corrodeTide = null;
     this.clearExploreAutoWalkPath(false);
+    this.clearExploreHoverPreview(false);
   }
 
   private measureMono12CeilWidth(ctx: CanvasRenderingContext2D, text: string): number {
@@ -18634,7 +19529,10 @@ export class ExploreScene extends Phaser.Scene {
     this.secretRevealBurst = null;
     this.clearExploreClickTileFeedback();
     this.clearExploreAutoWalkPath(false);
+    this.clearExploreHoverPreview(false);
     SCRATCH_EXPLORE_CLICK_PARAMS.dungeon = null;
+    SCRATCH_EXPLORE_HOVER_PARAMS.dungeon = null;
+    SCRATCH_EXPLORE_HOVER_PARAMS.corrodeTide = null;
     this.hasManualTargetSelection = false;
     this.clearBattleStageHover(false);
     this.backAllyHitTargetsScratch.length = 0;
