@@ -658,6 +658,12 @@ type ComputeExploreAutoWalkPathFn = (
   outStepX?: Int16Array | null,
   outStepY?: Int16Array | null,
   maxSteps?: number,
+  corrodeTide?: {
+    readonly period?: number;
+    readonly turn?: number;
+    readonly phase?: 'calm' | 'warning' | 'surge';
+    readonly floodedMask: readonly boolean[];
+  } | null,
 ) => number;
 
 type DirCodeToDirectionFn = (code: number) => Direction | null;
@@ -718,6 +724,23 @@ interface ExploreSceneR70Access {
   dispatch(input: Input, isRepeat?: boolean, glideCarryoverSec?: number): void;
   hasActiveExploreAutoWalk(): boolean;
   clearExploreAutoWalkPath(markDirty?: boolean): void;
+  tryStartExploreAutoWalkFromStageClick(stageX: number, stageY: number): Direction | null;
+  isExploreAutoWalkNextStepBlockedByHazard(
+    dungeon: DungeonFloor,
+    nextX: number,
+    nextY: number,
+    isFinalStep: boolean,
+    corrodeTide?: {
+      readonly period?: number;
+      readonly turn?: number;
+      readonly phase?: 'calm' | 'warning' | 'surge';
+      readonly floodedMask: readonly boolean[];
+    } | null,
+    floorThemeTurn?: number,
+  ): boolean;
+  resolveExploreStageClickAction(stageX: number, stageY: number): unknown;
+  isHoveringExploreSelfTileAction(stageX: number, stageY: number): boolean;
+  resolveExploreAdjacentSecretWallClickDir(stageX: number, stageY: number): Direction | null;
   clearHeldMovement(): void;
   clearTransientFloorAndBattleRefs(): void;
   openBaseCampFromSettlement(): void;
@@ -730,6 +753,10 @@ interface ExploreSceneR70Access {
   reducedMotion: boolean;
   reducedStimulus: boolean;
   baseCampOpen: boolean;
+  heldMoveDirs: Array<{ readonly code: string; readonly dir: Direction }>;
+  exploreAutoWalkDirs: Uint8Array;
+  exploreAutoWalkStepX: Int16Array;
+  exploreAutoWalkStepY: Int16Array;
   exploreAutoWalkHead: number;
   exploreAutoWalkLen: number;
   exploreAutoWalkTargetX: number;
@@ -1428,7 +1455,7 @@ describe('R70 ExploreScene Auto-Walk Integration', () => {
     }
   });
 
-  it('remains 100% stub-safe on bare Object.create(ExploreScene.prototype) instances', () => {
+  it('remains 100% stub-safe on bare Object.create(ExploreScene.prototype) instances across all R70 & R68 click helpers ([P1-4], [R69-2])', () => {
     const bareStub = Object.create(ExploreScene.prototype) as ExploreSceneR70Access;
     expect(() => bareStub.hasActiveExploreAutoWalk()).not.toThrow();
     expect(bareStub.hasActiveExploreAutoWalk()).toBe(false);
@@ -1436,10 +1463,66 @@ describe('R70 ExploreScene Auto-Walk Integration', () => {
     expect(() => bareStub.clearExploreAutoWalkPath(false)).not.toThrow();
     expect(() => bareStub.clearTransientFloorAndBattleRefs()).not.toThrow();
     expect(() => bareStub.clearHeldMovement()).not.toThrow();
+    expect(() => bareStub.tryStartExploreAutoWalkFromStageClick(640, 360)).not.toThrow();
+    expect(bareStub.tryStartExploreAutoWalkFromStageClick(640, 360)).toBeNull();
+    expect(() =>
+      bareStub.isExploreAutoWalkNextStepBlockedByHazard(
+        undefined as unknown as DungeonFloor,
+        1,
+        1,
+        false,
+      ),
+    ).not.toThrow();
+    expect(
+      bareStub.isExploreAutoWalkNextStepBlockedByHazard(
+        undefined as unknown as DungeonFloor,
+        1,
+        1,
+        false,
+      ),
+    ).toBe(true);
+    expect(() => bareStub.resolveExploreStageClickAction(640, 360)).not.toThrow();
+    expect(bareStub.resolveExploreStageClickAction(640, 360)).toBeNull();
+    expect(() => bareStub.isHoveringExploreSelfTileAction(640, 360)).not.toThrow();
+    expect(bareStub.isHoveringExploreSelfTileAction(640, 360)).toBe(false);
+    expect(() => bareStub.resolveExploreAdjacentSecretWallClickDir(640, 360)).not.toThrow();
+    expect(bareStub.resolveExploreAdjacentSecretWallClickDir(640, 360)).toBeNull();
+
+    // Partial malformed runState (null dungeon / missing playerPos / non-integer coords / null stageDungeonView)
+    bareStub.runState = { phase: 'explore', dungeon: null } as unknown as RunState;
+    expect(bareStub.tryStartExploreAutoWalkFromStageClick(640, 360)).toBeNull();
+    expect(bareStub.resolveExploreStageClickAction(640, 360)).toBeNull();
+    expect(bareStub.isHoveringExploreSelfTileAction(640, 360)).toBe(false);
+    bareStub.runState = {
+      phase: 'explore',
+      secretRoomMode: true,
+      dungeon: { width: 5, height: 5, tiles: [], secretRooms: [{}], playerPos: null },
+    } as unknown as RunState;
+    expect(bareStub.tryStartExploreAutoWalkFromStageClick(640, 360)).toBeNull();
+    expect(bareStub.resolveExploreStageClickAction(640, 360)).toBeNull();
+    expect(bareStub.isHoveringExploreSelfTileAction(640, 360)).toBe(false);
+    expect(bareStub.resolveExploreAdjacentSecretWallClickDir(640, 360)).toBeNull();
+
+    // hasActiveExploreAutoWalk rejects fractional, NaN, out-of-range len, and non-TypedArray buffers
+    bareStub.exploreAutoWalkDirs = new Uint8Array(4);
+    bareStub.exploreAutoWalkStepX = new Int16Array(4);
+    bareStub.exploreAutoWalkStepY = new Int16Array(4);
+    bareStub.exploreAutoWalkHead = 0.5;
+    bareStub.exploreAutoWalkLen = 2;
+    expect(bareStub.hasActiveExploreAutoWalk()).toBe(false);
+    bareStub.exploreAutoWalkHead = 0;
+    bareStub.exploreAutoWalkLen = Number.NaN;
+    expect(bareStub.hasActiveExploreAutoWalk()).toBe(false);
+    bareStub.exploreAutoWalkLen = 5; // exceeds buffer length 4
+    expect(bareStub.hasActiveExploreAutoWalk()).toBe(false);
+    bareStub.exploreAutoWalkLen = 2;
+    bareStub.exploreAutoWalkDirs = [0, 1] as unknown as Uint8Array;
+    expect(bareStub.hasActiveExploreAutoWalk()).toBe(false);
+    bareStub.clearExploreAutoWalkPath(false);
     expect(bareStub.hasActiveExploreAutoWalk()).toBe(false);
   });
 
-  it('renders subtle zero-GC breadcrumbs cleanly in full motion, reducedMotion, and reducedStimulus, and leaks zero listeners on dispose()', () => {
+  it('renders non-vacuous subtle zero-GC breadcrumbs (halo count delta & exact drop on clear) and leaks zero listeners on dispose() ([P2-3])', () => {
     const { scene, spyCtx, env } = mountHeadlessScene({ reducedMotion: false });
     try {
       scene.runState = buildControlledRunState({
@@ -1449,6 +1532,7 @@ describe('R70 ExploreScene Auto-Walk Integration', () => {
       });
       scene.refreshViewModel();
 
+      // Click (7, 3) from (1, 3): 6 total steps -> step 0 immediately -> 5 remaining tiles (4 intermediate + 1 dest)
       const destPt = computeTileCenterInViewport(scene.stageDungeonView, 7, 3);
       scene.handleStagePointerDown({
         x: destPt.x,
@@ -1457,31 +1541,36 @@ describe('R70 ExploreScene Auto-Walk Integration', () => {
         event: { target: mockCanvasObj },
       });
       expect(scene.hasActiveExploreAutoWalk()).toBe(true);
+      expect(scene.exploreAutoWalkLen - scene.exploreAutoWalkHead).toBe(5);
 
-      // Full motion render with active breadcrumbs
+      // Full motion: 4 intermediate * 3 arcs (halo+ink+dot) + 1 dest pip = 13 breadcrumb arcs (+ 1 tap feedback ring in full motion)
       spyCtx.reset();
       scene.redrawStage();
       expect(spyCtx.nonFinite).toEqual([]);
-      expect(spyCtx.arcCount()).toBeGreaterThan(0);
-      expect(spyCtx.strokeCount()).toBeGreaterThan(0);
+      const fullMotionArcs = spyCtx.arcCount();
+      const fullMotionStrokes = spyCtx.strokeCount();
+      expect(fullMotionArcs).toBeGreaterThan(0);
+      expect(fullMotionStrokes).toBeGreaterThan(0);
 
-      // Reduced motion render (static muted dots, finite geometry)
+      // Reduced motion: 4 intermediate * 2 arcs (ink+dot, NO halos) + 1 dest pip = 9 breadcrumb arcs
       scene.reducedMotion = true;
       spyCtx.reset();
       scene.redrawStage();
       expect(spyCtx.nonFinite).toEqual([]);
-      expect(spyCtx.arcCount()).toBeGreaterThan(0);
-      expect(spyCtx.strokeCount()).toBeGreaterThan(0);
+      const reducedMotionArcs = spyCtx.arcCount();
+      expect(reducedMotionArcs).toBeGreaterThan(0);
+      expect(fullMotionArcs).toBeGreaterThan(reducedMotionArcs);
 
-      // Reduced stimulus render (static muted dots, finite geometry)
+      // Reduced stimulus: matches reduced motion (no halos)
       scene.reducedMotion = false;
       scene.reducedStimulus = true;
       spyCtx.reset();
       scene.redrawStage();
       expect(spyCtx.nonFinite).toEqual([]);
-      expect(spyCtx.arcCount()).toBeGreaterThan(0);
+      const reducedStimulusArcs = spyCtx.arcCount();
+      expect(reducedStimulusArcs).toBe(reducedMotionArcs);
 
-      // Clearing marks stageDirty and removes active state cleanly
+      // Clear auto-walk under same reducedStimulus state -> exact drop of 4*2 + 1 = 9 breadcrumb arcs
       scene.stageDirty = false;
       scene.clearExploreAutoWalkPath();
       expect(scene.hasActiveExploreAutoWalk()).toBe(false);
@@ -1490,6 +1579,8 @@ describe('R70 ExploreScene Auto-Walk Integration', () => {
       spyCtx.reset();
       scene.redrawStage();
       expect(spyCtx.nonFinite).toEqual([]);
+      const afterClearArcs = spyCtx.arcCount();
+      expect(reducedStimulusArcs - afterClearArcs).toBe(9);
     } finally {
       scene.dispose();
     }
@@ -1498,5 +1589,582 @@ describe('R70 ExploreScene Auto-Walk Integration', () => {
     expect(mockInputListeners.length).toBe(0);
     expect(env.windowListeners.length).toBe(0);
     expect(env.documentListeners.length).toBe(0);
+  });
+});
+
+// =============================================================================
+// 3. Audit R1 Regression Suite ([P1-1]..[P1-4], [P2-1]..[P2-3], [R69-2], [R69-3])
+// =============================================================================
+
+describe('R70 Audit Regression Fixes ([P1-1]..[P1-4], [P2-1]..[P2-3], [R69-2], [R69-3])', () => {
+  it('[P1-1] enforces hard grid cell/dimension caps, validates outStepX/outStepY instanceof Int16Array, and resists partial-resize corruption on RangeError', () => {
+    const { compute, maxSteps } = getComputeExploreAutoWalkPath();
+    const mod = ExploreSceneModule as unknown as {
+      MAX_EXPLORE_AUTOWALK_GRID_CELLS?: number;
+      MAX_EXPLORE_AUTOWALK_GRID_DIM?: number;
+    };
+    expect(mod.MAX_EXPLORE_AUTOWALK_GRID_CELLS).toBe(65536);
+    expect(mod.MAX_EXPLORE_AUTOWALK_GRID_DIM).toBe(32767);
+
+    const outDirs = new Uint8Array(maxSteps);
+    const outX = new Int16Array(maxSteps);
+    const outY = new Int16Array(maxSteps);
+
+    // Non-Int16Array outStepX / outStepY rejected cleanly without mutation
+    const fakeArrX: number[] = [999, 999];
+    const fakeArrY: number[] = [888, 888];
+    const tiles5 = new Array<TileKind>(25).fill('floor');
+    const exp5 = new Array<boolean>(25).fill(true);
+    expect(
+      compute(
+        { width: 5, height: 5, tiles: tiles5, explored: exp5, playerPos: { x: 0, y: 0 } },
+        2,
+        0,
+        outDirs,
+        fakeArrX as unknown as Int16Array,
+        outY,
+      ),
+    ).toBe(0);
+    expect(fakeArrX).toEqual([999, 999]);
+    expect(
+      compute(
+        { width: 5, height: 5, tiles: tiles5, explored: exp5, playerPos: { x: 0, y: 0 } },
+        2,
+        0,
+        outDirs,
+        outX,
+        fakeArrY as unknown as Int16Array,
+      ),
+    ).toBe(0);
+    expect(fakeArrY).toEqual([888, 888]);
+
+    // Grid exceeding 65536 cells rejected cleanly (returns 0 without throwing/OOM)
+    const hugeFakeTiles: TileKind[] = [];
+    hugeFakeTiles.length = 65537;
+    hugeFakeTiles[0] = 'floor';
+    hugeFakeTiles[2] = 'floor';
+    const hugeFakeExp: boolean[] = [];
+    hugeFakeExp.length = 65537;
+    hugeFakeExp[0] = true;
+    hugeFakeExp[2] = true;
+    expect(
+      compute(
+        { width: 257, height: 256, tiles: hugeFakeTiles, explored: hugeFakeExp, playerPos: { x: 0, y: 0 } },
+        2,
+        0,
+        outDirs,
+        outX,
+        outY,
+      ),
+    ).toBe(0);
+
+    // Width or height > 32767 (even with totalCells <= 65536, e.g. 32768 x 1) rejected cleanly so Int16Array never wraps
+    const wideTiles = new Array<TileKind>(32768).fill('floor');
+    const wideExp = new Array<boolean>(32768).fill(true);
+    expect(
+      compute(
+        { width: 32768, height: 1, tiles: wideTiles, explored: wideExp, playerPos: { x: 32765, y: 0 } },
+        32767,
+        0,
+        outDirs,
+        outX,
+        outY,
+      ),
+    ).toBe(0);
+    expect(
+      compute(
+        { width: 1, height: 32768, tiles: wideTiles, explored: wideExp, playerPos: { x: 0, y: 32765 } },
+        0,
+        32767,
+        outDirs,
+        outX,
+        outY,
+      ),
+    ).toBe(0);
+
+    // Partial-resize atomicity: if Uint16Array throws RangeError mid-resize, static buffers stay uncorrupted!
+    const origUint16 = globalThis.Uint16Array;
+    const medW = 200;
+    const medH = 200; // 40000 cells > 4900/8192 triggers resize
+    const medTiles = new Array<TileKind>(medW * medH).fill('floor');
+    const medExp = new Array<boolean>(medW * medH).fill(true);
+    try {
+      globalThis.Uint16Array = class FailingUint16Array {
+        constructor() {
+          throw new RangeError('simulated OOM mid-resize');
+        }
+      } as unknown as Uint16ArrayConstructor;
+      expect(
+        compute(
+          { width: medW, height: medH, tiles: medTiles, explored: medExp, playerPos: { x: 0, y: 0 } },
+          3,
+          0,
+          outDirs,
+          outX,
+          outY,
+        ),
+      ).toBe(0);
+    } finally {
+      globalThis.Uint16Array = origUint16;
+    }
+
+    // Subsequent valid call on small AND medium grids must succeed cleanly with zero corrupted capacity!
+    expect(
+      compute(
+        { width: 5, height: 5, tiles: tiles5, explored: exp5, playerPos: { x: 0, y: 0 } },
+        3,
+        0,
+        outDirs,
+        outX,
+        outY,
+      ),
+    ).toBe(3);
+    expect(
+      compute(
+        { width: medW, height: medH, tiles: medTiles, explored: medExp, playerPos: { x: 0, y: 0 } },
+        3,
+        0,
+        outDirs,
+        outX,
+        outY,
+      ),
+    ).toBe(3);
+  });
+
+  it('[P1-2] does NOT leak unseen encounters in explored-but-dark fog when dungeon.visible array is present', () => {
+    const { compute, codeToDir, maxSteps } = getComputeExploreAutoWalkPath();
+    const width = 7;
+    const height = 5;
+    const tiles = new Array<TileKind>(width * height).fill('floor');
+    const explored = new Array<boolean>(width * height).fill(true);
+    const visible = new Array<boolean>(width * height).fill(false);
+    // Player sees only their local area around (1, 2); (3, 2) is explored but DARK (visible = false)
+    visible[2 * width + 1] = true;
+    visible[2 * width + 2] = true;
+
+    const unseenEnc: EncounterNode = {
+      id: 'dark_enc',
+      speciesId: 'corrode_moss',
+      pos: { x: 3, y: 2 },
+      tier: 'common',
+      aiState: 'idle',
+      aggroRadius: 3,
+      resolved: false,
+    };
+
+    const outDirs = new Uint8Array(maxSteps);
+    // Unseen encounter MUST NOT force a detour (straight length 4 from (1,2) to (5,2))
+    const darkLen = compute(
+      {
+        width,
+        height,
+        tiles,
+        explored,
+        visible,
+        playerPos: { x: 1, y: 2 },
+        encounters: [unseenEnc],
+      },
+      5,
+      2,
+      outDirs,
+    );
+    expect(darkLen).toBe(4);
+    expect(replayPath({ x: 1, y: 2 }, outDirs, darkLen, codeToDir).some((p) => p.x === 3 && p.y === 2)).toBe(
+      true,
+    );
+
+    // Once (3, 2) IS visible (LOS), BFS cleanly detours around it (length 6)
+    visible[2 * width + 3] = true;
+    const litLen = compute(
+      {
+        width,
+        height,
+        tiles,
+        explored,
+        visible,
+        playerPos: { x: 1, y: 2 },
+        encounters: [unseenEnc],
+      },
+      5,
+      2,
+      outDirs,
+    );
+    expect(litLen).toBe(6);
+    expect(replayPath({ x: 1, y: 2 }, outDirs, litLen, codeToDir).some((p) => p.x === 3 && p.y === 2)).toBe(
+      false,
+    );
+  });
+
+  it('[P1-3] avoids 4F corrode_tide intermediate flooded tiles, halts before imminent surge on calmly-clicked flooded destinations, and permits deliberate surge-warning clicks', () => {
+    const { compute, codeToDir, maxSteps } = getComputeExploreAutoWalkPath();
+    const width = 7;
+    const height = 5;
+    const tiles = new Array<TileKind>(width * height).fill('floor');
+    const explored = new Array<boolean>(width * height).fill(true);
+    const floodedMask = new Array<boolean>(width * height).fill(false);
+    floodedMask[2 * width + 3] = true; // (3, 2) flooded
+
+    const outDirs = new Uint8Array(maxSteps);
+    const tide = { period: 4, turn: 1, phase: 'calm' as const, floodedMask };
+
+    // 1. Pure BFS prefers dry route around flooded (3, 2) from (1, 2) to (5, 2) -> length 6
+    const dryLen = compute(
+      { width, height, tiles, explored, playerPos: { x: 1, y: 2 } },
+      5,
+      2,
+      outDirs,
+      null,
+      null,
+      maxSteps,
+      tide,
+    );
+    expect(dryLen).toBe(6);
+    expect(replayPath({ x: 1, y: 2 }, outDirs, dryLen, codeToDir).some((p) => p.x === 3 && p.y === 2)).toBe(
+      false,
+    );
+
+    // 2. Clicking directly ON flooded tile (3, 2) -> allowed in BFS (length 2)
+    const toFloodLen = compute(
+      { width, height, tiles, explored, playerPos: { x: 1, y: 2 } },
+      3,
+      2,
+      outDirs,
+      null,
+      null,
+      maxSteps,
+      tide,
+    );
+    expect(toFloodLen).toBe(2);
+
+    // 3. Scene integration: clicking flooded destination (4, 3) 3 steps away when tide is CALM (turn 0, period 4):
+    //    Step 0 (turn 0->1 calm): (1,3)->(2,3)
+    //    Step 1 (turn 1->2 warning): (2,3)->(3,3)
+    //    Step 2 (turn 2->3 SURGE!): landing on (4,3) would surge! Must halt safely at (3,3) with zero HP lost!
+    const { scene } = mountHeadlessScene();
+    try {
+      const base = buildControlledRunState({ width: 9, height: 7, playerPos: { x: 1, y: 3 } });
+      const mask = new Array<boolean>(9 * 7).fill(false);
+      mask[3 * 9 + 4] = true;
+      const startHp = base.party.members[0]!.hp;
+      scene.runState = {
+        ...base,
+        floorThemeMode: true,
+        floorTheme: {
+          ruleId: 'corrode_tide',
+          turn: 0,
+          corrodeTide: { period: 4, turn: 0, phase: 'calm', floodedMask: mask },
+        },
+      };
+      scene.refreshViewModel();
+      const destPt = computeTileCenterInViewport(scene.stageDungeonView, 4, 3);
+      scene.handleStagePointerDown({ x: destPt.x, y: destPt.y, button: 0, event: { target: mockCanvasObj } });
+      for (let i = 0; i < 20; i += 1) scene.update(50 * (i + 1), 50);
+      expect(scene.runState?.dungeon.playerPos).toEqual({ x: 3, y: 3 });
+      expect(scene.hasActiveExploreAutoWalk()).toBe(false);
+      expect(scene.runState?.party.members[0]!.hp).toBe(startHp);
+
+      // 4. Intermediate flooded tile on imminent surge turn -> isExploreAutoWalkNextStepBlockedByHazard returns true
+      expect(
+        scene.isExploreAutoWalkNextStepBlockedByHazard(
+          scene.runState!.dungeon,
+          4,
+          3,
+          false,
+          { period: 4, turn: 2, phase: 'warning', floodedMask: mask },
+          2,
+        ),
+      ).toBe(true);
+
+      // 5. Deliberately clicking flooded destination (3, 3) from (1, 3) while tide is ALREADY warning (period 2, turn 0 -> step0 turn 1 surge, step1 turn 2 warning; or period 4 warning):
+      //    With period 2, turn 0 is 'warning' (next step 1 is 'surge'). Test 2-step click with period 2 where player clicks during warning:
+      const base2 = buildControlledRunState({ width: 9, height: 7, playerPos: { x: 1, y: 3 } });
+      const mask2 = new Array<boolean>(9 * 7).fill(false);
+      mask2[3 * 9 + 3] = true;
+      scene.runState = {
+        ...base2,
+        floorThemeMode: true,
+        floorTheme: {
+          ruleId: 'corrode_tide',
+          turn: 2, // period 4: turn 2 is 'warning' (imminent surge at click time!)
+          corrodeTide: { period: 4, turn: 2, phase: 'warning', floodedMask: mask2 },
+        },
+      };
+      scene.refreshViewModel();
+      const warnDestPt = computeTileCenterInViewport(scene.stageDungeonView, 3, 3);
+      scene.handleStagePointerDown({
+        x: warnDestPt.x,
+        y: warnDestPt.y,
+        button: 0,
+        event: { target: mockCanvasObj },
+      });
+      // Advance next step while manually keeping turn=2 (warning -> surge on arrival) to verify deliberate flag allows entry
+      scene.runState = {
+        ...scene.runState!,
+        floorTheme: {
+          ruleId: 'corrode_tide',
+          turn: 2,
+          corrodeTide: { period: 4, turn: 2, phase: 'warning', floodedMask: mask2 },
+        },
+      };
+      for (let i = 0; i < 6; i += 1) scene.update(1200 + 50 * (i + 1), 50);
+      expect(scene.runState?.dungeon.playerPos).toEqual({ x: 3, y: 3 });
+      expect(scene.hasActiveExploreAutoWalk()).toBe(false);
+    } finally {
+      scene.dispose();
+    }
+  });
+
+  it('[P2-1] rejects sparse/undefined/invalid tiles holes as unwalkable in BFS and mid-walk hazard check', () => {
+    const { compute, maxSteps } = getComputeExploreAutoWalkPath();
+    const width = 5;
+    const height = 3;
+    const tiles = new Array<TileKind>(width * height);
+    // Fill floor except leaving a sparse hole at (2, 1) and invalid string at (3, 1)
+    for (let i = 0; i < width * height; i += 1) {
+      tiles[i] = 'floor';
+    }
+    delete tiles[1 * width + 2]; // sparse undefined hole!
+    tiles[1 * width + 3] = 'bogus_tile' as unknown as TileKind;
+    const explored = new Array<boolean>(width * height).fill(true);
+    const outDirs = new Uint8Array(maxSteps);
+
+    // Target is sparse hole -> returns 0
+    expect(
+      compute({ width, height, tiles, explored, playerPos: { x: 0, y: 1 } }, 2, 1, outDirs),
+    ).toBe(0);
+    // Target is bogus string -> returns 0
+    expect(
+      compute({ width, height, tiles, explored, playerPos: { x: 0, y: 1 } }, 3, 1, outDirs),
+    ).toBe(0);
+    // Path from (0, 1) to (4, 1) must detour around both (2, 1) and (3, 1) -> length 6
+    expect(
+      compute({ width, height, tiles, explored, playerPos: { x: 0, y: 1 } }, 4, 1, outDirs),
+    ).toBe(6);
+
+    const bareStub = Object.create(ExploreScene.prototype) as ExploreSceneR70Access;
+    expect(
+      bareStub.isExploreAutoWalkNextStepBlockedByHazard(
+        { width, height, tiles, explored } as unknown as DungeonFloor,
+        2,
+        1,
+        false,
+      ),
+    ).toBe(true);
+    expect(
+      bareStub.isExploreAutoWalkNextStepBlockedByHazard(
+        { width, height, tiles, explored } as unknown as DungeonFloor,
+        3,
+        1,
+        false,
+      ),
+    ).toBe(true);
+  });
+
+  it('[P2-2] halts 1 tile short if a roaming encounter steps onto an originally-empty destination tile mid-walk', () => {
+    const { scene } = mountHeadlessScene();
+    try {
+      scene.runState = buildControlledRunState({
+        width: 9,
+        height: 7,
+        playerPos: { x: 1, y: 3 },
+      });
+      scene.refreshViewModel();
+
+      // Click empty floor tile (4, 3): step 0 moves to (2, 3), remaining queue: (3, 3), (4, 3)
+      const destPt = computeTileCenterInViewport(scene.stageDungeonView, 4, 3);
+      scene.handleStagePointerDown({
+        x: destPt.x,
+        y: destPt.y,
+        button: 0,
+        event: { target: mockCanvasObj },
+      });
+      expect(scene.runState?.dungeon.playerPos).toEqual({ x: 2, y: 3 });
+      expect(scene.hasActiveExploreAutoWalk()).toBe(true);
+
+      // Simulate a roaming enemy moving onto originally-empty destination (4, 3) mid-walk!
+      scene.runState = {
+        ...scene.runState!,
+        dungeon: {
+          ...scene.runState!.dungeon,
+          encounters: [
+            {
+              id: 'roam_on_dest',
+              speciesId: CONTENT_PACK.species[0]!.id,
+              pos: { x: 4, y: 3 },
+              tier: 'common',
+              aiState: 'idle',
+              aggroRadius: 0,
+              resolved: false,
+            },
+          ],
+        },
+      };
+
+      for (let i = 0; i < 16; i += 1) {
+        scene.update(50 * (i + 1), 50);
+      }
+
+      // Must advance safely to (3, 3) and HALT 1 tile short instead of ambushing player into battle!
+      expect(scene.runState?.dungeon.playerPos).toEqual({ x: 3, y: 3 });
+      expect(scene.runState?.phase).toBe('explore');
+      expect(scene.hasActiveExploreAutoWalk()).toBe(false);
+    } finally {
+      scene.dispose();
+    }
+  });
+
+  it('[P2-3] cancels on window blur, chronicleModal, launchHubRun, openBaseCampFromSettlement, and clamps huge/negative/NaN delta spikes', () => {
+    const { scene, env } = mountHeadlessScene();
+    try {
+      const startWalk = () => {
+        scene.runState = buildControlledRunState({ width: 11, height: 7, playerPos: { x: 1, y: 3 } });
+        scene.refreshViewModel();
+        const pt = computeTileCenterInViewport(scene.stageDungeonView, 8, 3);
+        scene.handleStagePointerDown({ x: pt.x, y: pt.y, button: 0, event: { target: mockCanvasObj } });
+        expect(scene.runState?.dungeon.playerPos).toEqual({ x: 2, y: 3 });
+        expect(scene.hasActiveExploreAutoWalk()).toBe(true);
+      };
+
+      // window blur
+      startWalk();
+      env.fireWindowEvent('blur', {});
+      expect(scene.hasActiveExploreAutoWalk()).toBe(false);
+
+      // chronicleModal open
+      startWalk();
+      scene.chronicleModal?.open(scene.getCurrentChronicleSummary());
+      scene.update(50, 50);
+      expect(scene.hasActiveExploreAutoWalk()).toBe(false);
+      scene.chronicleModal?.close();
+
+      // openBaseCampFromSettlement
+      startWalk();
+      scene.openBaseCampFromSettlement();
+      expect(scene.hasActiveExploreAutoWalk()).toBe(false);
+      scene.baseCampOpen = false;
+
+      // launchHubRun
+      startWalk();
+      scene.launchHubRun({ ensureMeta: false });
+      expect(scene.hasActiveExploreAutoWalk()).toBe(false);
+
+      // Delta spikes: negative, NaN, and 5000ms spike must NOT teleport across path!
+      startWalk();
+      scene.update(100, -100);
+      scene.update(100, Number.NaN);
+      expect(scene.runState?.dungeon.playerPos).toEqual({ x: 2, y: 3 });
+      scene.update(5100, 5000); // clamped to MAX_DELTA_SEC = 50ms < 140ms cooldown
+      expect(scene.runState?.dungeon.playerPos).toEqual({ x: 2, y: 3 });
+      expect(scene.hasActiveExploreAutoWalk()).toBe(true);
+
+      // Partial update() stub check: missing heldMoveDirs array cancels/handles cleanly without throw
+      scene.heldMoveDirs = undefined as unknown as Array<{ readonly code: string; readonly dir: Direction }>;
+      expect(() => scene.update(5150, 50)).not.toThrow();
+      scene.heldMoveDirs = [];
+    } finally {
+      scene.dispose();
+    }
+  });
+
+  it('[R69-3] resolveExploreClickAction rejects sparse/undefined tiles and truncated/sparse visible & explored arrays while keeping omitted defaults', () => {
+    const resolve = ExploreSceneModule.resolveExploreClickAction;
+    const tileSize = 56;
+    const originX = 0;
+    const originY = 0;
+    const pt = (tx: number, ty: number) => ({
+      stageX: originX + (tx + 0.5) * tileSize,
+      stageY: originY + (ty + 0.5) * tileSize,
+    });
+
+    const width = 5;
+    const height = 5;
+    const tiles = new Array<TileKind>(width * height).fill('floor');
+    delete tiles[2 * width + 3]; // adjacent sparse hole at (3, 2)
+    delete tiles[2 * width + 4]; // distant sparse hole at (4, 2)
+    tiles[1 * width + 2] = 'wall'; // adjacent wall at (2, 1)
+
+    // Adjacent sparse hole -> null
+    expect(
+      resolve({
+        ...pt(3, 2),
+        tileSize,
+        originX,
+        originY,
+        dungeon: { width, height, tiles, playerPos: { x: 2, y: 2 } },
+        canAct: true,
+      }),
+    ).toBeNull();
+
+    // Distant sparse hole -> null
+    expect(
+      resolve({
+        ...pt(4, 2),
+        tileSize,
+        originX,
+        originY,
+        dungeon: { width, height, tiles, playerPos: { x: 2, y: 2 } },
+        canAct: true,
+      }),
+    ).toBeNull();
+
+    // Diagonal corner fallback treats sparse hole at primary (3, 2) as UNWALKABLE and falls back to 'down' (2, 3)
+    expect(
+      resolve({
+        ...pt(3, 3),
+        tileSize,
+        originX,
+        originY,
+        dungeon: { width, height, tiles, playerPos: { x: 2, y: 2 } },
+        canAct: true,
+      }),
+    ).toEqual({ type: 'move', dir: 'down' });
+
+    // Truncated visible array: adjacent wall at (2, 1) (idx=7) has visible[7] === undefined !== true -> null
+    expect(
+      resolve({
+        ...pt(2, 1),
+        tileSize,
+        originX,
+        originY,
+        dungeon: { width, height, tiles, visible: [], playerPos: { x: 2, y: 2 } },
+        canAct: true,
+      }),
+    ).toBeNull();
+
+    // Omitted visible array (undefined): adjacent wall bump still allowed (preserves R68 default)
+    expect(
+      resolve({
+        ...pt(2, 1),
+        tileSize,
+        originX,
+        originY,
+        dungeon: { width, height, tiles, playerPos: { x: 2, y: 2 } },
+        canAct: true,
+      }),
+    ).toEqual({ type: 'move', dir: 'up' });
+
+    // Truncated explored array: distant floor at (0, 0) has explored[0] === undefined !== true -> null
+    expect(
+      resolve({
+        ...pt(0, 0),
+        tileSize,
+        originX,
+        originY,
+        dungeon: { width, height, tiles, explored: [], playerPos: { x: 2, y: 2 } },
+        canAct: true,
+      }),
+    ).toBeNull();
+
+    // Omitted explored array (undefined): distant floor click still allowed (preserves R68 default)
+    expect(
+      resolve({
+        ...pt(0, 0),
+        tileSize,
+        originX,
+        originY,
+        dungeon: { width, height, tiles, playerPos: { x: 2, y: 2 } },
+        canAct: true,
+      }),
+    ).toEqual({ type: 'move', dir: 'left' });
   });
 });

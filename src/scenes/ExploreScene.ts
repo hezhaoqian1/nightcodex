@@ -1504,14 +1504,14 @@ function computeViewportMetrics(
     Math.min((width * 0.72) / dungeon.width, (height * 0.76) / dungeon.height),
   );
   const tileSize = Math.max(48, Math.min(64, rawTileSize));
-  const fx = focusPos !== undefined && Number.isFinite(focusPos.x) ? focusPos.x : dungeon.playerX;
-  const fy = focusPos !== undefined && Number.isFinite(focusPos.y) ? focusPos.y : dungeon.playerY;
+  const fx = focusPos != null && Number.isFinite(focusPos.x) ? focusPos.x : dungeon.playerX;
+  const fy = focusPos != null && Number.isFinite(focusPos.y) ? focusPos.y : dungeon.playerY;
   const isResting = Math.abs(fx - Math.round(fx)) < 1e-4 && Math.abs(fy - Math.round(fy)) < 1e-4;
   const rawOriginX = width * 0.5 - (fx + 0.5) * tileSize;
   const rawOriginY = height * 0.5 - (fy + 0.5) * tileSize;
   const originX = isResting ? Math.round(rawOriginX) : rawOriginX;
   const originY = isResting ? Math.round(rawOriginY) : rawOriginY;
-  if (out !== undefined) {
+  if (out != null) {
     out.tileSize = tileSize;
     out.originX = originX;
     out.originY = originY;
@@ -1587,6 +1587,10 @@ const SCRATCH_EXPLORE_CLICK_PARAMS: MutableExploreClickParams = {
   secretRoomMode: false,
 };
 
+function isWalkableExploreTileKind(tile: unknown): boolean {
+  return tile === 'floor' || tile === 'corridor' || tile === 'stairs_down';
+}
+
 function isExploreStepWalkable(
   tiles: readonly TileKind[],
   width: number,
@@ -1600,7 +1604,7 @@ function isExploreStepWalkable(
   if (sx < 0 || sx >= width || sy < 0 || sy >= height) {
     return false;
   }
-  return tiles[sy * width + sx] !== 'wall';
+  return isWalkableExploreTileKind(tiles[sy * width + sx]);
 }
 
 export function resolveExploreClickAction(
@@ -1788,24 +1792,27 @@ export function resolveExploreClickAction(
   const clickedTile = dungeon.tiles[clickedIdx];
 
   if (absDx + absDy === 1) {
-    if (
-      clickedTile === 'wall' &&
-      Array.isArray(dungeon.visible) &&
-      dungeon.visible[clickedIdx] === false
-    ) {
+    if (typeof clickedTile !== 'string') {
+      return null;
+    }
+    if (clickedTile === 'wall') {
+      if (Array.isArray(dungeon.visible) && dungeon.visible[clickedIdx] !== true) {
+        return null;
+      }
+    } else if (!isWalkableExploreTileKind(clickedTile)) {
       return null;
     }
     const dir: Direction = dx === 1 ? 'right' : dx === -1 ? 'left' : dy === 1 ? 'down' : 'up';
     return { type: 'move', dir };
   }
 
-  // Non-adjacent clicks (|dx| + |dy| > 1): ignore solid walls and unexplored/unlit void tiles
-  if (clickedTile === 'wall') {
+  // Non-adjacent clicks (|dx| + |dy| > 1): ignore solid walls, sparse/invalid tiles, and unexplored/unlit void tiles
+  if (!isWalkableExploreTileKind(clickedTile)) {
     return null;
   }
   if (
     Array.isArray(dungeon.explored) &&
-    dungeon.explored[clickedIdx] === false &&
+    dungeon.explored[clickedIdx] !== true &&
     (!Array.isArray(dungeon.visible) || dungeon.visible[clickedIdx] !== true)
   ) {
     return null;
@@ -1837,6 +1844,8 @@ export function resolveExploreClickAction(
 }
 
 export const MAX_EXPLORE_AUTOWALK_STEPS = 128;
+export const MAX_EXPLORE_AUTOWALK_GRID_CELLS = 65536;
+export const MAX_EXPLORE_AUTOWALK_GRID_DIM = 32767;
 export const EXPLORE_AUTOWALK_DIR_UP = 0;
 export const EXPLORE_AUTOWALK_DIR_DOWN = 1;
 export const EXPLORE_AUTOWALK_DIR_LEFT = 2;
@@ -1852,6 +1861,13 @@ export function exploreAutoWalkDirCodeToDirection(code: number): Direction | nul
     : null;
 }
 
+export interface ExploreAutoWalkCorrodeTideLike {
+  readonly period?: number;
+  readonly turn?: number;
+  readonly phase?: 'calm' | 'warning' | 'surge';
+  readonly floodedMask: readonly boolean[];
+}
+
 export interface ExploreAutoWalkDungeonLike {
   readonly width: number;
   readonly height: number;
@@ -1863,7 +1879,54 @@ export interface ExploreAutoWalkDungeonLike {
   readonly encounters?: readonly EncounterNode[] | null;
 }
 
-// Pre-allocated zero-GC BFS scratch buffers (resized once only if grid exceeds 4096 cells).
+function computeExploreCorrodeTidePhase(
+  turn: number,
+  period: number,
+): 'calm' | 'warning' | 'surge' {
+  if (!Number.isFinite(turn) || !Number.isFinite(period)) {
+    return 'calm';
+  }
+  const normalizedPeriod = Math.floor(period);
+  if (normalizedPeriod <= 1 || !Number.isSafeInteger(normalizedPeriod)) {
+    return 'calm';
+  }
+  const normalizedTurn = Math.floor(turn);
+  const mod = ((normalizedTurn % normalizedPeriod) + normalizedPeriod) % normalizedPeriod;
+  if (mod === normalizedPeriod - 1) {
+    return 'surge';
+  }
+  if (mod === normalizedPeriod - 2) {
+    return 'warning';
+  }
+  return 'calm';
+}
+
+function willCorrodeTideSurgeOnNextStep(
+  corrodeTide: ExploreAutoWalkCorrodeTideLike | null | undefined,
+  floorThemeTurn?: number,
+): boolean {
+  if (corrodeTide == null || typeof corrodeTide !== 'object') {
+    return false;
+  }
+  const rawPeriod = corrodeTide.period;
+  if (typeof rawPeriod === 'number' && Number.isFinite(rawPeriod)) {
+    const normalizedPeriod = Math.floor(rawPeriod);
+    if (normalizedPeriod <= 1 || !Number.isSafeInteger(normalizedPeriod)) {
+      return false;
+    }
+    const rawTurn =
+      typeof floorThemeTurn === 'number' && Number.isFinite(floorThemeTurn)
+        ? floorThemeTurn
+        : typeof corrodeTide.turn === 'number' && Number.isFinite(corrodeTide.turn)
+          ? corrodeTide.turn
+          : 0;
+    const clampedTurn = Math.max(0, Math.floor(rawTurn));
+    return computeExploreCorrodeTidePhase(clampedTurn + 1, normalizedPeriod) === 'surge';
+  }
+  return corrodeTide.phase === 'warning';
+}
+
+// Pre-allocated zero-GC BFS scratch buffers (resized atomically up to MAX_EXPLORE_AUTOWALK_GRID_CELLS).
 let autoWalkBfsCapacity = 4096;
 let autoWalkBfsVisitedStamp = new Uint32Array(autoWalkBfsCapacity);
 let autoWalkBfsHazardStamp = new Uint32Array(autoWalkBfsCapacity);
@@ -1874,31 +1937,58 @@ let autoWalkBfsDist = new Uint16Array(autoWalkBfsCapacity);
 let autoWalkBfsVisitToken = 0;
 let autoWalkBfsHazardToken = 0;
 
-function ensureAutoWalkBfsCapacity(requiredCells: number): void {
+function ensureAutoWalkBfsCapacity(requiredCells: number): boolean {
+  if (
+    !Number.isInteger(requiredCells) ||
+    requiredCells <= 0 ||
+    requiredCells > MAX_EXPLORE_AUTOWALK_GRID_CELLS
+  ) {
+    return false;
+  }
   if (requiredCells <= autoWalkBfsCapacity) {
-    return;
+    return true;
   }
   let nextCap = autoWalkBfsCapacity;
-  while (nextCap < requiredCells) {
+  while (nextCap < requiredCells && nextCap < MAX_EXPLORE_AUTOWALK_GRID_CELLS) {
     nextCap *= 2;
   }
-  autoWalkBfsCapacity = nextCap;
-  autoWalkBfsVisitedStamp = new Uint32Array(nextCap);
-  autoWalkBfsHazardStamp = new Uint32Array(nextCap);
-  autoWalkBfsQueue = new Int32Array(nextCap);
-  autoWalkBfsParentIdx = new Int32Array(nextCap);
-  autoWalkBfsParentDir = new Uint8Array(nextCap);
-  autoWalkBfsDist = new Uint16Array(nextCap);
-  autoWalkBfsVisitToken = 0;
-  autoWalkBfsHazardToken = 0;
+  if (nextCap > MAX_EXPLORE_AUTOWALK_GRID_CELLS) {
+    nextCap = MAX_EXPLORE_AUTOWALK_GRID_CELLS;
+  }
+  try {
+    // Allocate all 6 buffers into locals first so a thrown RangeError never corrupts static state.
+    const nextVisitedStamp = new Uint32Array(nextCap);
+    const nextHazardStamp = new Uint32Array(nextCap);
+    const nextQueue = new Int32Array(nextCap);
+    const nextParentIdx = new Int32Array(nextCap);
+    const nextParentDir = new Uint8Array(nextCap);
+    const nextDist = new Uint16Array(nextCap);
+    autoWalkBfsVisitedStamp = nextVisitedStamp;
+    autoWalkBfsHazardStamp = nextHazardStamp;
+    autoWalkBfsQueue = nextQueue;
+    autoWalkBfsParentIdx = nextParentIdx;
+    autoWalkBfsParentDir = nextParentDir;
+    autoWalkBfsDist = nextDist;
+    autoWalkBfsCapacity = nextCap;
+    autoWalkBfsVisitToken = 0;
+    autoWalkBfsHazardToken = 0;
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 /**
  * Pure zero-GC cardinal BFS pathfinder over explored, safe dungeon tiles.
  *
- * - Fog-of-War Honesty: Only traverses tiles where `explored[idx] === true` AND `tiles[idx] !== 'wall'`.
+ * - Safety caps: Rejects grids with `width > 32767`, `height > 32767`, or `width * height > 65536`,
+ *   and rejects non-`Int16Array` `outStepX`/`outStepY` buffers without mutation.
+ * - Fog-of-War Honesty: Only traverses tiles where `explored[idx] === true` AND `isWalkableExploreTileKind(tiles[idx])`.
+ *   When `Array.isArray(dungeon.visible)`, only unresolved encounters on currently visible tiles
+ *   (`visible[idx] === true`) are avoided so unseen monsters in dark explored rooms are never leaked.
  * - Hazard & Encounter Avoidance: Never routes through intermediate tiles with an active visible trap
- *   (`!triggered && !disarmed && visible !== false`) or undefeated encounter (`!resolved`), unless
+ *   (`!triggered && !disarmed && visible !== false`), a visible undefeated encounter (`!resolved`), or
+ *   an active 4F `corrode_tide` flooded tile (so guaranteed dry connectivity is preferred), unless
  *   that tile is the exact clicked destination `(targetX, targetY)` itself.
  * - Writes step direction codes (`0=up, 1=down, 2=left, 3=right`) into `outDirCodes` and optional
  *   step coordinates into `outStepX`/`outStepY`. Returns step count (`0` if unreachable/invalid/capped).
@@ -1911,13 +2001,16 @@ export function computeExploreAutoWalkPath(
   outStepX?: Int16Array | null,
   outStepY?: Int16Array | null,
   maxSteps = MAX_EXPLORE_AUTOWALK_STEPS,
+  corrodeTide?: ExploreAutoWalkCorrodeTideLike | null,
 ): number {
   if (
     dungeon === null ||
     dungeon === undefined ||
     typeof dungeon !== 'object' ||
     !(outDirCodes instanceof Uint8Array) ||
-    outDirCodes.length <= 0
+    outDirCodes.length <= 0 ||
+    (outStepX != null && !(outStepX instanceof Int16Array)) ||
+    (outStepY != null && !(outStepY instanceof Int16Array))
   ) {
     return 0;
   }
@@ -1927,7 +2020,9 @@ export function computeExploreAutoWalkPath(
     !Number.isInteger(width) ||
     !Number.isInteger(height) ||
     width <= 0 ||
-    height <= 0
+    height <= 0 ||
+    width > MAX_EXPLORE_AUTOWALK_GRID_DIM ||
+    height > MAX_EXPLORE_AUTOWALK_GRID_DIM
   ) {
     return 0;
   }
@@ -1935,6 +2030,7 @@ export function computeExploreAutoWalkPath(
   if (
     !Number.isSafeInteger(totalCells) ||
     totalCells <= 0 ||
+    totalCells > MAX_EXPLORE_AUTOWALK_GRID_CELLS ||
     !Array.isArray(dungeon.tiles) ||
     dungeon.tiles.length < totalCells ||
     !Array.isArray(dungeon.explored) ||
@@ -1995,13 +2091,18 @@ export function computeExploreAutoWalkPath(
   const targetIdx = targetY * width + targetX;
   const tiles = dungeon.tiles;
   const explored = dungeon.explored;
+  const visible: readonly boolean[] | null = Array.isArray(dungeon.visible)
+    ? dungeon.visible
+    : null;
 
-  // Target itself must be explored and non-wall
-  if (explored[targetIdx] !== true || tiles[targetIdx] === 'wall') {
+  // Target itself must be explored and a valid walkable TileKind (rejects walls & sparse holes)
+  if (explored[targetIdx] !== true || !isWalkableExploreTileKind(tiles[targetIdx])) {
     return 0;
   }
 
-  ensureAutoWalkBfsCapacity(totalCells);
+  if (!ensureAutoWalkBfsCapacity(totalCells)) {
+    return 0;
+  }
 
   autoWalkBfsVisitToken += 1;
   if (autoWalkBfsVisitToken >= 0xfffffff0) {
@@ -2021,7 +2122,7 @@ export function computeExploreAutoWalkPath(
   const traps = dungeon.traps;
   if (Array.isArray(traps)) {
     for (let i = 0; i < traps.length; i += 1) {
-      const trap = traps[i];
+      const trap: TrapNode | null | undefined = traps[i];
       if (
         trap != null &&
         trap.triggered !== true &&
@@ -2043,11 +2144,12 @@ export function computeExploreAutoWalkPath(
     }
   }
 
-  // Mark intermediate undefeated encounters as impassable (destination tile remains allowed)
+  // Mark intermediate visible undefeated encounters as impassable (destination tile remains allowed;
+  // when `dungeon.visible` is present, unseen dark-room encounters are skipped to preserve fog honesty).
   const encounters = dungeon.encounters;
   if (Array.isArray(encounters)) {
     for (let i = 0; i < encounters.length; i += 1) {
-      const enc = encounters[i];
+      const enc: EncounterNode | null | undefined = encounters[i];
       if (
         enc != null &&
         enc.resolved !== true &&
@@ -2060,9 +2162,36 @@ export function computeExploreAutoWalkPath(
         enc.pos.y < height
       ) {
         const idx = enc.pos.y * width + enc.pos.x;
-        if (idx !== startIdx && idx !== targetIdx) {
+        if (
+          idx !== startIdx &&
+          idx !== targetIdx &&
+          (visible === null || visible[idx] === true)
+        ) {
           autoWalkBfsHazardStamp[idx] = hazardToken;
         }
+      }
+    }
+  }
+
+  // Mark explored intermediate 4F corrode_tide flooded tiles so dry connectivity is preferred
+  // (destination tile itself remains allowed so deliberate clicks onto flooded tiles succeed).
+  if (
+    corrodeTide != null &&
+    typeof corrodeTide === 'object' &&
+    Array.isArray(corrodeTide.floodedMask) &&
+    (corrodeTide.period === undefined ||
+      (Number.isFinite(corrodeTide.period) && Math.floor(corrodeTide.period) > 1))
+  ) {
+    const floodedMask = corrodeTide.floodedMask;
+    const limit = Math.min(totalCells, floodedMask.length);
+    for (let idx = 0; idx < limit; idx += 1) {
+      if (
+        idx !== startIdx &&
+        idx !== targetIdx &&
+        explored[idx] === true &&
+        floodedMask[idx] === true
+      ) {
+        autoWalkBfsHazardStamp[idx] = hazardToken;
       }
     }
   }
@@ -2098,7 +2227,7 @@ export function computeExploreAutoWalkPath(
       if (autoWalkBfsVisitedStamp[nIdx] === visitToken) {
         continue;
       }
-      if (explored[nIdx] !== true || tiles[nIdx] === 'wall') {
+      if (explored[nIdx] !== true || !isWalkableExploreTileKind(tiles[nIdx])) {
         continue;
       }
       if (autoWalkBfsHazardStamp[nIdx] === hazardToken) {
@@ -2134,11 +2263,12 @@ export function computeExploreAutoWalkPath(
   let cur = targetIdx;
   for (let i = pathLen - 1; i >= 0; i -= 1) {
     outDirCodes[i] = autoWalkBfsParentDir[cur]!;
+    const remX = cur % width;
     if (outStepX != null) {
-      outStepX[i] = cur % width;
+      outStepX[i] = remX;
     }
     if (outStepY != null) {
-      outStepY[i] = ((cur - (cur % width)) / width) | 0;
+      outStepY[i] = (cur - remX) / width;
     }
     cur = autoWalkBfsParentIdx[cur]!;
   }
@@ -4032,6 +4162,9 @@ export class ExploreScene extends Phaser.Scene {
   private exploreAutoWalkExpectedY = -1;
   private exploreAutoWalkTargetX = -1;
   private exploreAutoWalkTargetY = -1;
+  private exploreAutoWalkDestHadVisibleEncounter = false;
+  private exploreAutoWalkDestHadVisibleTrap = false;
+  private exploreAutoWalkDestWasImminentSurge = false;
   private readonly encounterGlides = new Map<
     string,
     {
@@ -4534,25 +4667,28 @@ export class ExploreScene extends Phaser.Scene {
 
   private hasActiveExploreAutoWalk(): boolean {
     return (
-      typeof this.exploreAutoWalkHead === 'number' &&
-      typeof this.exploreAutoWalkLen === 'number' &&
+      Number.isInteger(this.exploreAutoWalkHead) &&
+      Number.isInteger(this.exploreAutoWalkLen) &&
       this.exploreAutoWalkLen > 0 &&
       this.exploreAutoWalkHead >= 0 &&
       this.exploreAutoWalkHead < this.exploreAutoWalkLen &&
-      this.exploreAutoWalkDirs != null &&
-      this.exploreAutoWalkStepX != null &&
-      this.exploreAutoWalkStepY != null
+      this.exploreAutoWalkDirs instanceof Uint8Array &&
+      this.exploreAutoWalkStepX instanceof Int16Array &&
+      this.exploreAutoWalkStepY instanceof Int16Array &&
+      this.exploreAutoWalkLen <= this.exploreAutoWalkDirs.length &&
+      this.exploreAutoWalkLen <= this.exploreAutoWalkStepX.length &&
+      this.exploreAutoWalkLen <= this.exploreAutoWalkStepY.length
     );
   }
 
   private ensureExploreAutoWalkBuffers(): void {
-    if (this.exploreAutoWalkDirs == null) {
+    if (!(this.exploreAutoWalkDirs instanceof Uint8Array)) {
       this.exploreAutoWalkDirs = new Uint8Array(MAX_EXPLORE_AUTOWALK_STEPS);
     }
-    if (this.exploreAutoWalkStepX == null) {
+    if (!(this.exploreAutoWalkStepX instanceof Int16Array)) {
       this.exploreAutoWalkStepX = new Int16Array(MAX_EXPLORE_AUTOWALK_STEPS);
     }
-    if (this.exploreAutoWalkStepY == null) {
+    if (!(this.exploreAutoWalkStepY instanceof Int16Array)) {
       this.exploreAutoWalkStepY = new Int16Array(MAX_EXPLORE_AUTOWALK_STEPS);
     }
   }
@@ -4568,6 +4704,9 @@ export class ExploreScene extends Phaser.Scene {
     this.exploreAutoWalkExpectedY = -1;
     this.exploreAutoWalkTargetX = -1;
     this.exploreAutoWalkTargetY = -1;
+    this.exploreAutoWalkDestHadVisibleEncounter = false;
+    this.exploreAutoWalkDestHadVisibleTrap = false;
+    this.exploreAutoWalkDestWasImminentSurge = false;
     if (hadActive) {
       if (markDirty) {
         this.stageDirty = true;
@@ -4585,13 +4724,52 @@ export class ExploreScene extends Phaser.Scene {
     }
   }
 
+  private getActiveExploreCorrodeTide(
+    state: RunState | null | undefined,
+  ): ExploreAutoWalkCorrodeTideLike | null {
+    if (
+      state == null ||
+      state.floorThemeMode !== true ||
+      state.floorTheme == null ||
+      state.floorTheme.ruleId !== 'corrode_tide' ||
+      state.floorTheme.corrodeTide == null ||
+      !Array.isArray(state.floorTheme.corrodeTide.floodedMask)
+    ) {
+      return null;
+    }
+    return state.floorTheme.corrodeTide;
+  }
+
+  /**
+   * Checks whether stepping onto `(nextX, nextY)` during auto-walk should halt safely:
+   * - Rejects invalid/stub dungeons, out-of-bounds, unexplored, wall, or sparse/invalid `tiles` holes.
+   * - Intermediate steps (`isFinalStep === false`): ALWAYS halt before active visible traps,
+   *   visible unresolved encounters (respecting `dungeon.visible`), or flooded tiles surging on arrival.
+   * - Final step (`isFinalStep === true`): Allows entry onto a visible encounter/trap ONLY if it was
+   *   already visibly present on the clicked destination at path start (halting 1 tile short if a
+   *   roamer stepped onto an originally-empty tile or a dark-room foe/trap became visible mid-walk).
+   *   For 4F `corrode_tide`, halts 1 tile short if the arrival turn surges unless the player
+   *   deliberately clicked that flooded destination while surge warning was already imminent.
+   */
   private isExploreAutoWalkNextStepBlockedByHazard(
     dungeon: DungeonFloor,
     nextX: number,
     nextY: number,
     isFinalStep: boolean,
+    corrodeTide?: ExploreAutoWalkCorrodeTideLike | null,
+    floorThemeTurn?: number,
   ): boolean {
     if (
+      dungeon == null ||
+      typeof dungeon !== 'object' ||
+      !Number.isInteger(dungeon.width) ||
+      !Number.isInteger(dungeon.height) ||
+      dungeon.width <= 0 ||
+      dungeon.height <= 0 ||
+      !Array.isArray(dungeon.tiles) ||
+      !Array.isArray(dungeon.explored) ||
+      !Number.isInteger(nextX) ||
+      !Number.isInteger(nextY) ||
       nextX < 0 ||
       nextX >= dungeon.width ||
       nextY < 0 ||
@@ -4600,11 +4778,14 @@ export class ExploreScene extends Phaser.Scene {
       return true;
     }
     const idx = nextY * dungeon.width + nextX;
-    if (dungeon.tiles[idx] === 'wall' || dungeon.explored[idx] !== true) {
+    if (
+      idx < 0 ||
+      idx >= dungeon.tiles.length ||
+      idx >= dungeon.explored.length ||
+      !isWalkableExploreTileKind(dungeon.tiles[idx]) ||
+      dungeon.explored[idx] !== true
+    ) {
       return true;
-    }
-    if (isFinalStep) {
-      return false;
     }
     if (Array.isArray(dungeon.traps)) {
       for (let i = 0; i < dungeon.traps.length; i += 1) {
@@ -4618,10 +4799,13 @@ export class ExploreScene extends Phaser.Scene {
           trap.pos.x === nextX &&
           trap.pos.y === nextY
         ) {
-          return true;
+          if (!isFinalStep || this.exploreAutoWalkDestHadVisibleTrap !== true) {
+            return true;
+          }
         }
       }
     }
+    const hasVisibleMask = Array.isArray(dungeon.visible);
     if (Array.isArray(dungeon.encounters)) {
       for (let i = 0; i < dungeon.encounters.length; i += 1) {
         const enc = dungeon.encounters[i];
@@ -4630,10 +4814,24 @@ export class ExploreScene extends Phaser.Scene {
           enc.resolved !== true &&
           enc.pos != null &&
           enc.pos.x === nextX &&
-          enc.pos.y === nextY
+          enc.pos.y === nextY &&
+          (!hasVisibleMask || dungeon.visible[idx] === true)
         ) {
-          return true;
+          if (!isFinalStep || this.exploreAutoWalkDestHadVisibleEncounter !== true) {
+            return true;
+          }
         }
+      }
+    }
+    if (
+      corrodeTide != null &&
+      typeof corrodeTide === 'object' &&
+      Array.isArray(corrodeTide.floodedMask) &&
+      corrodeTide.floodedMask[idx] === true &&
+      willCorrodeTideSurgeOnNextStep(corrodeTide, floorThemeTurn)
+    ) {
+      if (!isFinalStep || this.exploreAutoWalkDestWasImminentSurge !== true) {
+        return true;
       }
     }
     return false;
@@ -4648,8 +4846,16 @@ export class ExploreScene extends Phaser.Scene {
     }
     const state = this.runState;
     if (
-      state === null ||
+      state == null ||
       state.phase !== 'explore' ||
+      state.dungeon == null ||
+      typeof state.dungeon !== 'object' ||
+      state.dungeon.playerPos == null ||
+      !Number.isInteger(state.dungeon.playerPos.x) ||
+      !Number.isInteger(state.dungeon.playerPos.y) ||
+      this.stageDungeonView == null ||
+      !Number.isFinite(this.stageDungeonView.width) ||
+      !Number.isFinite(this.stageDungeonView.height) ||
       this.stageDungeonView.width <= 0 ||
       this.stageDungeonView.height <= 0
     ) {
@@ -4658,8 +4864,8 @@ export class ExploreScene extends Phaser.Scene {
     const floor = state.dungeon;
     const playerPos = floor.playerPos;
     const isStepGliding =
-      this.playerGlideFrom !== null &&
-      this.playerGlideTo !== null &&
+      this.playerGlideFrom != null &&
+      this.playerGlideTo != null &&
       samePoint(this.playerGlideTo, playerPos);
     const cameraPos = isStepGliding ? this.getCurrentPlayerVisualPos(playerPos) : playerPos;
     const metrics = computeViewportMetrics(
@@ -4685,7 +4891,7 @@ export class ExploreScene extends Phaser.Scene {
       return null;
     }
     if (
-      this.secretRevealBurst !== null &&
+      this.secretRevealBurst != null &&
       this.secretRevealBurst.x === tileX &&
       this.secretRevealBurst.y === tileY
     ) {
@@ -4696,6 +4902,7 @@ export class ExploreScene extends Phaser.Scene {
     if (dist < 2) {
       return null;
     }
+    const activeCorrodeTide = this.getActiveExploreCorrodeTide(state);
     this.ensureExploreAutoWalkBuffers();
     const pathLen = computeExploreAutoWalkPath(
       floor,
@@ -4705,6 +4912,7 @@ export class ExploreScene extends Phaser.Scene {
       this.exploreAutoWalkStepX,
       this.exploreAutoWalkStepY,
       MAX_EXPLORE_AUTOWALK_STEPS,
+      activeCorrodeTide,
     );
     if (pathLen < 2) {
       return null;
@@ -4713,6 +4921,47 @@ export class ExploreScene extends Phaser.Scene {
     if (firstDir === null) {
       return null;
     }
+    const destIdx = tileY * floor.width + tileX;
+    const hasVisibleMask = Array.isArray(floor.visible);
+    let destHadVisibleEncounter = false;
+    if (Array.isArray(floor.encounters) && (!hasVisibleMask || floor.visible[destIdx] === true)) {
+      for (let i = 0; i < floor.encounters.length; i += 1) {
+        const enc = floor.encounters[i];
+        if (
+          enc != null &&
+          enc.resolved !== true &&
+          enc.pos != null &&
+          enc.pos.x === tileX &&
+          enc.pos.y === tileY
+        ) {
+          destHadVisibleEncounter = true;
+          break;
+        }
+      }
+    }
+    let destHadVisibleTrap = false;
+    if (Array.isArray(floor.traps)) {
+      for (let i = 0; i < floor.traps.length; i += 1) {
+        const trap = floor.traps[i];
+        if (
+          trap != null &&
+          trap.triggered !== true &&
+          trap.disarmed !== true &&
+          trap.visible !== false &&
+          trap.pos != null &&
+          trap.pos.x === tileX &&
+          trap.pos.y === tileY
+        ) {
+          destHadVisibleTrap = true;
+          break;
+        }
+      }
+    }
+    const destWasFlooded =
+      activeCorrodeTide !== null && activeCorrodeTide.floodedMask[destIdx] === true;
+    const destWasImminentSurge =
+      destWasFlooded && willCorrodeTideSurgeOnNextStep(activeCorrodeTide, state.floorTheme?.turn);
+
     this.exploreAutoWalkHead = 1;
     this.exploreAutoWalkLen = pathLen;
     this.exploreAutoWalkCooldownSec = HOLD_MOVE_INTERVAL_SEC;
@@ -4722,6 +4971,9 @@ export class ExploreScene extends Phaser.Scene {
     this.exploreAutoWalkExpectedY = this.exploreAutoWalkStepY[0]!;
     this.exploreAutoWalkTargetX = tileX;
     this.exploreAutoWalkTargetY = tileY;
+    this.exploreAutoWalkDestHadVisibleEncounter = destHadVisibleEncounter;
+    this.exploreAutoWalkDestHadVisibleTrap = destHadVisibleTrap;
+    this.exploreAutoWalkDestWasImminentSurge = destWasImminentSurge;
     this.scratchExploreClickTileX = tileX;
     this.scratchExploreClickTileY = tileY;
     this.stageDirty = true;
@@ -4737,8 +4989,16 @@ export class ExploreScene extends Phaser.Scene {
     }
     const state = this.runState;
     if (
-      state === null ||
+      state == null ||
       state.phase !== 'explore' ||
+      state.dungeon == null ||
+      typeof state.dungeon !== 'object' ||
+      state.dungeon.playerPos == null ||
+      !Number.isInteger(state.dungeon.playerPos.x) ||
+      !Number.isInteger(state.dungeon.playerPos.y) ||
+      this.stageDungeonView == null ||
+      !Number.isFinite(this.stageDungeonView.width) ||
+      !Number.isFinite(this.stageDungeonView.height) ||
       this.stageDungeonView.width <= 0 ||
       this.stageDungeonView.height <= 0
     ) {
@@ -4747,8 +5007,8 @@ export class ExploreScene extends Phaser.Scene {
     const floor = state.dungeon;
     const playerPos = floor.playerPos;
     const isStepGliding =
-      this.playerGlideFrom !== null &&
-      this.playerGlideTo !== null &&
+      this.playerGlideFrom != null &&
+      this.playerGlideTo != null &&
       samePoint(this.playerGlideTo, playerPos);
     const cameraPos = isStepGliding ? this.getCurrentPlayerVisualPos(playerPos) : playerPos;
     const metrics = computeViewportMetrics(
@@ -4764,7 +5024,7 @@ export class ExploreScene extends Phaser.Scene {
     const tileX = Math.floor((stageX - metrics.originX) / metrics.tileSize);
     const tileY = Math.floor((stageY - metrics.originY) / metrics.tileSize);
     if (
-      this.secretRevealBurst !== null &&
+      this.secretRevealBurst != null &&
       this.secretRevealBurst.x === tileX &&
       this.secretRevealBurst.y === tileY
     ) {
@@ -4782,8 +5042,12 @@ export class ExploreScene extends Phaser.Scene {
     SCRATCH_EXPLORE_CLICK_PARAMS.altarMode = state.altarMode === true;
     SCRATCH_EXPLORE_CLICK_PARAMS.eliteTrialMode = state.eliteTrialMode === true;
     SCRATCH_EXPLORE_CLICK_PARAMS.secretRoomMode = state.secretRoomMode === true;
-    const action = resolveExploreClickAction(SCRATCH_EXPLORE_CLICK_PARAMS);
-    SCRATCH_EXPLORE_CLICK_PARAMS.dungeon = null;
+    let action: ExploreClickAction | null;
+    try {
+      action = resolveExploreClickAction(SCRATCH_EXPLORE_CLICK_PARAMS);
+    } finally {
+      SCRATCH_EXPLORE_CLICK_PARAMS.dungeon = null;
+    }
     if (action !== null) {
       this.scratchExploreClickTileX = tileX;
       this.scratchExploreClickTileY = tileY;
@@ -4797,8 +5061,16 @@ export class ExploreScene extends Phaser.Scene {
     }
     const state = this.runState;
     if (
-      state === null ||
+      state == null ||
       state.phase !== 'explore' ||
+      state.dungeon == null ||
+      typeof state.dungeon !== 'object' ||
+      state.dungeon.playerPos == null ||
+      !Number.isInteger(state.dungeon.playerPos.x) ||
+      !Number.isInteger(state.dungeon.playerPos.y) ||
+      this.stageDungeonView == null ||
+      !Number.isFinite(this.stageDungeonView.width) ||
+      !Number.isFinite(this.stageDungeonView.height) ||
       this.stageDungeonView.width <= 0 ||
       this.stageDungeonView.height <= 0
     ) {
@@ -4807,8 +5079,8 @@ export class ExploreScene extends Phaser.Scene {
     const floor = state.dungeon;
     const playerPos = floor.playerPos;
     const isStepGliding =
-      this.playerGlideFrom !== null &&
-      this.playerGlideTo !== null &&
+      this.playerGlideFrom != null &&
+      this.playerGlideTo != null &&
       samePoint(this.playerGlideTo, playerPos);
     const cameraPos = isStepGliding ? this.getCurrentPlayerVisualPos(playerPos) : playerPos;
     const metrics = computeViewportMetrics(
@@ -4838,8 +5110,12 @@ export class ExploreScene extends Phaser.Scene {
     SCRATCH_EXPLORE_CLICK_PARAMS.altarMode = state.altarMode === true;
     SCRATCH_EXPLORE_CLICK_PARAMS.eliteTrialMode = state.eliteTrialMode === true;
     SCRATCH_EXPLORE_CLICK_PARAMS.secretRoomMode = state.secretRoomMode === true;
-    const action = resolveExploreClickAction(SCRATCH_EXPLORE_CLICK_PARAMS);
-    SCRATCH_EXPLORE_CLICK_PARAMS.dungeon = null;
+    let action: ExploreClickAction | null;
+    try {
+      action = resolveExploreClickAction(SCRATCH_EXPLORE_CLICK_PARAMS);
+    } finally {
+      SCRATCH_EXPLORE_CLICK_PARAMS.dungeon = null;
+    }
     return action !== null;
   }
 
@@ -4851,13 +5127,30 @@ export class ExploreScene extends Phaser.Scene {
       return null;
     }
     const state = this.runState;
-    if (state === null || state.phase !== 'explore' || state.secretRoomMode !== true) {
+    if (
+      state == null ||
+      state.phase !== 'explore' ||
+      state.secretRoomMode !== true ||
+      state.dungeon == null ||
+      typeof state.dungeon !== 'object' ||
+      state.dungeon.playerPos == null ||
+      !Number.isInteger(state.dungeon.playerPos.x) ||
+      !Number.isInteger(state.dungeon.playerPos.y)
+    ) {
       return null;
     }
     const floor = state.dungeon;
     if (
+      !Number.isInteger(floor.width) ||
+      !Number.isInteger(floor.height) ||
+      floor.width <= 0 ||
+      floor.height <= 0 ||
+      !Array.isArray(floor.tiles) ||
       !Array.isArray(floor.secretRooms) ||
       floor.secretRooms.length === 0 ||
+      this.stageDungeonView == null ||
+      !Number.isFinite(this.stageDungeonView.width) ||
+      !Number.isFinite(this.stageDungeonView.height) ||
       this.stageDungeonView.width <= 0 ||
       this.stageDungeonView.height <= 0
     ) {
@@ -4865,8 +5158,8 @@ export class ExploreScene extends Phaser.Scene {
     }
     const playerPos = floor.playerPos;
     const isStepGliding =
-      this.playerGlideFrom !== null &&
-      this.playerGlideTo !== null &&
+      this.playerGlideFrom != null &&
+      this.playerGlideTo != null &&
       samePoint(this.playerGlideTo, playerPos);
     const cameraPos = isStepGliding ? this.getCurrentPlayerVisualPos(playerPos) : playerPos;
     const metrics = computeViewportMetrics(
@@ -6716,10 +7009,13 @@ export class ExploreScene extends Phaser.Scene {
       }
     }
     // Spatial walk & roamer glides ALWAYS run smoothly even when OS prefers-reduced-motion is active
-    if (this.playerGlideFrom !== null && this.playerGlideTo !== null) {
+    if (this.playerGlideFrom != null && this.playerGlideTo != null) {
       this.playerGlideElapsedSec += dtSec;
       const graceSec =
-        this.heldMoveDirs.length > 0 || this.hasActiveExploreAutoWalk() ? MAX_DELTA_SEC : 0;
+        (Array.isArray(this.heldMoveDirs) && this.heldMoveDirs.length > 0) ||
+        this.hasActiveExploreAutoWalk()
+          ? MAX_DELTA_SEC
+          : 0;
       if (this.playerGlideElapsedSec >= this.playerGlideDurationSec + graceSec) {
         this.playerGlideFrom = null;
         this.playerGlideTo = null;
@@ -6831,8 +7127,9 @@ export class ExploreScene extends Phaser.Scene {
     const eliteTrialActive =
       this.eliteTrialModal?.isOpen() === true || this.hasPendingEliteTrialOffer();
     const baseCampBlocking = this.isBaseCampBlocking();
+    const hasHeldMoveDirs = Array.isArray(this.heldMoveDirs) && this.heldMoveDirs.length > 0;
     if (
-      this.heldMoveDirs.length > 0 &&
+      hasHeldMoveDirs &&
       !this.isPreview &&
       this.runState?.phase === 'explore' &&
       !baseCampBlocking &&
@@ -6856,7 +7153,7 @@ export class ExploreScene extends Phaser.Scene {
         }
       }
     } else if (
-      this.heldMoveDirs.length > 0 &&
+      hasHeldMoveDirs &&
       (this.runState?.phase !== 'explore' ||
         baseCampBlocking ||
         shrineOfferActive ||
@@ -6871,10 +7168,14 @@ export class ExploreScene extends Phaser.Scene {
     // Fixed-cadence explore click-to-path auto-walk (shares crisp HOLD_MOVE_INTERVAL_SEC cadence)
     if (this.hasActiveExploreAutoWalk()) {
       const state = this.runState;
+      const autoWalkHeldMove = Array.isArray(this.heldMoveDirs) && this.heldMoveDirs.length > 0;
       if (
         !this.canInteractWithExploreStage() ||
-        this.heldMoveDirs.length > 0 ||
-        state === null ||
+        autoWalkHeldMove ||
+        state == null ||
+        state.dungeon == null ||
+        typeof state.dungeon !== 'object' ||
+        state.dungeon.playerPos == null ||
         state.floor !== this.exploreAutoWalkRunFloor ||
         state.dungeon.floorIndex !== this.exploreAutoWalkFloor ||
         state.dungeon.playerPos.x !== this.exploreAutoWalkExpectedX ||
@@ -6895,6 +7196,7 @@ export class ExploreScene extends Phaser.Scene {
           const nextY = this.exploreAutoWalkStepY[stepIdx]!;
           const dir = exploreAutoWalkDirCodeToDirection(dirCode);
           const isFinalStep = stepIdx + 1 >= this.exploreAutoWalkLen;
+          const activeCorrodeTide = this.getActiveExploreCorrodeTide(state);
           if (
             dir === null ||
             this.isExploreAutoWalkNextStepBlockedByHazard(
@@ -6902,6 +7204,8 @@ export class ExploreScene extends Phaser.Scene {
               nextX,
               nextY,
               isFinalStep,
+              activeCorrodeTide,
+              state.floorTheme?.turn,
             )
           ) {
             this.clearExploreAutoWalkPath();
@@ -7545,7 +7849,8 @@ export class ExploreScene extends Phaser.Scene {
         return;
       }
       if (
-        (this.heldMoveDirs.length > 0 || this.hasActiveExploreAutoWalk()) &&
+        ((Array.isArray(this.heldMoveDirs) && this.heldMoveDirs.length > 0) ||
+          this.hasActiveExploreAutoWalk()) &&
         this.runState.phase === 'explore'
       ) {
         return;
@@ -10123,6 +10428,8 @@ export class ExploreScene extends Phaser.Scene {
         let shouldCancelAutoWalk =
           input.type !== 'move' ||
           nextState.phase !== 'explore' ||
+          nextState.dungeon == null ||
+          nextState.dungeon.playerPos == null ||
           nextState.floor !== this.exploreAutoWalkRunFloor ||
           nextState.dungeon.floorIndex !== this.exploreAutoWalkFloor ||
           nextState.pendingShrineOffer != null ||
@@ -10212,7 +10519,8 @@ export class ExploreScene extends Phaser.Scene {
         );
         const glideDurationSec =
           segDist > 1.001 ? PLAYER_STEP_GLIDE_SEC * segDist : PLAYER_STEP_GLIDE_SEC;
-        const continuousWalk = this.heldMoveDirs.length > 0 || this.hasActiveExploreAutoWalk();
+        const hasHeldDirs = Array.isArray(this.heldMoveDirs) && this.heldMoveDirs.length > 0;
+        const continuousWalk = hasHeldDirs || this.hasActiveExploreAutoWalk();
         this.playerWallBump = null;
         this.playerGlideFrom = { x: curVisual.x, y: curVisual.y };
         this.playerGlideTo = { ...nextState.dungeon.playerPos };
@@ -10221,7 +10529,7 @@ export class ExploreScene extends Phaser.Scene {
         this.playerGlideLinear = continuousWalk;
         if (continuousWalk && glideDurationSec > PLAYER_STEP_GLIDE_SEC + 0.0005) {
           const syncedCooldownSec = Math.max(0.02, glideDurationSec - this.playerGlideElapsedSec);
-          if (this.heldMoveDirs.length > 0) {
+          if (hasHeldDirs) {
             this.heldMoveCooldownSec = syncedCooldownSec;
           }
           if (this.hasActiveExploreAutoWalk()) {
@@ -10511,7 +10819,9 @@ export class ExploreScene extends Phaser.Scene {
             toY: ev.to.y,
             elapsedSec: clamp(glideCarryoverSec, 0, ENCOUNTER_STEP_GLIDE_SEC * 0.5),
             durationSec: ENCOUNTER_STEP_GLIDE_SEC,
-            linear: this.heldMoveDirs.length > 0 || this.hasActiveExploreAutoWalk(),
+            linear:
+              (Array.isArray(this.heldMoveDirs) && this.heldMoveDirs.length > 0) ||
+              this.hasActiveExploreAutoWalk(),
           });
         }
         if (ev.aiState === 'chasing') {
@@ -16819,6 +17129,7 @@ export class ExploreScene extends Phaser.Scene {
     this.lastDungeonSource = null;
     this.lastFloorThemeSource = undefined;
     this.lastSecretRoomsSource = undefined;
+    SCRATCH_EXPLORE_CLICK_PARAMS.dungeon = null;
     this.clearExploreAutoWalkPath(false);
   }
 
