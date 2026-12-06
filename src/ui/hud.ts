@@ -9,6 +9,7 @@
  *   diagonal stripes, and explicit Chinese text labels.
  */
 
+import { CONTENT_PACK } from '../data/content-pack';
 import { SPRITE_SIZES } from '../render/coords';
 import { drawCreature } from '../render/creatures';
 import {
@@ -24,6 +25,8 @@ import {
   ELEMENT_LABELS,
   PALETTE,
   withAlpha,
+  type ClanId,
+  type ElementId,
 } from '../render/palette';
 import type {
   BattleView,
@@ -77,8 +80,21 @@ const MINIMAP_PLAYER_HALO_FILL = withAlpha(PALETTE.amberPrimary, 0.28);
 const MINIMAP_PLAYER_BEACON_STROKE = withAlpha(PALETTE.amberBright, 0.50);
 const MINIMAP_WALL_VISIBLE_STROKE = PALETTE.textMuted;
 const MINIMAP_WALL_EXPLORED_STROKE = withAlpha(PALETTE.borderStrong, 1);
-const MINIMAP_LANTERN_TINT_FILL = withAlpha(PALETTE.amberPrimary, 0.22);
+const MINIMAP_LANTERN_TINT_FILL = withAlpha(PALETTE.amberPrimary, 0.06);
 const MINIMAP_CHASING_HALO_FILL = withAlpha(PALETTE.foeOchre, 0.28);
+const MINIMAP_BACKING_DISC_MARKERS: ReadonlySet<string> = new Set([
+  'encounter',
+  'boss',
+  'vault',
+  'relic',
+  'shrine',
+  'sanctuary',
+  'altar',
+  'elite',
+  'elite_trial',
+  'secret',
+  'secret_room',
+]);
 
 let minimapWalkableGridScratch = new Uint8Array(0);
 const minimapMarkedCellsScratch: MinimapCellView[] = [];
@@ -148,6 +164,86 @@ const DEFAULT_SKILL_FALLBACKS: readonly { readonly key: string; readonly name: s
   { key: 'J', name: '基础击' },
   { key: 'K', name: '压制破绽' },
 ];
+
+function isValidElementId(value: unknown): value is ElementId {
+  return typeof value === 'string' && Object.prototype.hasOwnProperty.call(ELEMENT_LABELS, value);
+}
+
+function isValidClanId(value: unknown): value is ClanId {
+  return typeof value === 'string' && Object.prototype.hasOwnProperty.call(CLAN_LABELS, value);
+}
+
+function getSafeElementLabel(element: unknown): string {
+  return isValidElementId(element) ? ELEMENT_LABELS[element] : '';
+}
+
+function getSafeClanShortLabel(clan: unknown): string {
+  return isValidClanId(clan) ? CLAN_LABELS[clan].short : '';
+}
+
+function getSafeAffixPolarityGlyph(polarity: unknown): string {
+  if (
+    typeof polarity === 'string' &&
+    Object.prototype.hasOwnProperty.call(AFFIX_POLARITY_GLYPHS, polarity)
+  ) {
+    return AFFIX_POLARITY_GLYPHS[polarity as UnitView['affixes'][number]['polarity']];
+  }
+  return '◆';
+}
+
+function getSafeAffixPolarityLabel(polarity: unknown): string {
+  if (
+    typeof polarity === 'string' &&
+    Object.prototype.hasOwnProperty.call(AFFIX_POLARITY_LABELS, polarity)
+  ) {
+    return AFFIX_POLARITY_LABELS[polarity as UnitView['affixes'][number]['polarity']];
+  }
+  return '词条';
+}
+
+function getSafeRelicCategoryLabel(category: unknown): string {
+  if (
+    typeof category === 'string' &&
+    Object.prototype.hasOwnProperty.call(RELIC_CATEGORY_LABELS, category)
+  ) {
+    return RELIC_CATEGORY_LABELS[category as RelicView['category']];
+  }
+  return '遗物';
+}
+
+function getSafeFloorThemeToneClass(tone: unknown): string {
+  if (
+    typeof tone === 'string' &&
+    Object.prototype.hasOwnProperty.call(FLOOR_THEME_TONE_CLASSES, tone)
+  ) {
+    return FLOOR_THEME_TONE_CLASSES[tone as FloorThemeTone];
+  }
+  return FLOOR_THEME_TONE_CLASSES.neutral;
+}
+
+const SKILL_ELEMENT_BY_ID: ReadonlyMap<string, ElementId> = new Map(
+  CONTENT_PACK.skills
+    .filter(
+      (sk): sk is (typeof CONTENT_PACK.skills)[number] & { readonly element: ElementId } =>
+        typeof sk.id === 'string' && isValidElementId(sk.element),
+    )
+    .map((sk) => [sk.id, sk.element]),
+);
+
+const SKILL_IS_OFFENSIVE_BY_ID: ReadonlyMap<string, boolean> = new Map(
+  CONTENT_PACK.skills.map((sk) => [
+    sk.id,
+    sk.effect === 'damage' ||
+      sk.effect === 'strip_shield' ||
+      (Array.isArray(sk.effects) &&
+        sk.effects.some(
+          (eff) =>
+            eff.kind === 'damage' ||
+            eff.kind === 'strip_shield' ||
+            (eff.kind === 'detonate_status' && eff.bonusEffect !== 'shield'),
+        )),
+  ]),
+);
 
 function getMinimapCssSize(): { readonly w: number; readonly h: number } {
   if (typeof window !== 'undefined') {
@@ -655,6 +751,7 @@ function renderMinimap(canvas: HTMLCanvasElement, dungeon: DungeonView): void {
     strokeWallFogLayer(1, wallExploredStroke);
     strokeWallFogLayer(2, wallVisibleStroke);
 
+    const markerBackingFill = withAlpha(mm.bg, 0.88);
     // Pass 2: Draw all collected room markers & chasing rings cleanly ON TOP of all terrain & wall rims
     for (let i = 0; i < minimapMarkedCellsScratch.length; i += 1) {
       const cell = minimapMarkedCellsScratch[i]!;
@@ -665,6 +762,23 @@ function renderMinimap(canvas: HTMLCanvasElement, dungeon: DungeonView): void {
       const markerSize = Math.min(Math.max(9, cellSize * 1.6), 14);
       ctx.save();
       try {
+        if (cell.chasing === true && cell.fog === 'visible') {
+          ctx.fillStyle = MINIMAP_CHASING_HALO_FILL;
+          ctx.beginPath();
+          ctx.arc(cx, cy, Math.max(4.5, markerSize * 0.68), 0, Math.PI * 2);
+          ctx.fill();
+          ctx.strokeStyle = PALETTE.amberBright;
+          ctx.lineWidth = 1.25;
+          ctx.beginPath();
+          ctx.arc(cx, cy, Math.max(4.2, markerSize * 0.62), 0, Math.PI * 2);
+          ctx.stroke();
+        }
+        if (MINIMAP_BACKING_DISC_MARKERS.has(cell.marker)) {
+          ctx.fillStyle = markerBackingFill;
+          ctx.beginPath();
+          ctx.arc(cx, cy, markerSize * 0.54, 0, Math.PI * 2);
+          ctx.fill();
+        }
         if (cell.fog === 'explored' && cell.marker === 'encounter') {
           ctx.globalAlpha = 0.86;
           const rimR = markerSize * 0.48;
@@ -676,17 +790,6 @@ function renderMinimap(canvas: HTMLCanvasElement, dungeon: DungeonView): void {
           ctx.lineTo(cx, cy + rimR);
           ctx.lineTo(cx - rimR, cy);
           ctx.closePath();
-          ctx.stroke();
-        }
-        if (cell.chasing === true && cell.fog === 'visible') {
-          ctx.fillStyle = MINIMAP_CHASING_HALO_FILL;
-          ctx.beginPath();
-          ctx.arc(cx, cy, Math.max(4.5, markerSize * 0.68), 0, Math.PI * 2);
-          ctx.fill();
-          ctx.strokeStyle = PALETTE.amberBright;
-          ctx.lineWidth = 1.25;
-          ctx.beginPath();
-          ctx.arc(cx, cy, Math.max(4.2, markerSize * 0.62), 0, Math.PI * 2);
           ctx.stroke();
         }
         if ((cell.marker as string) === 'vault') {
@@ -1124,7 +1227,7 @@ function updatePartySlot(
       ? unit.affixes
           .map(
             (a) =>
-              `${AFFIX_POLARITY_GLYPHS[a.polarity]}${a.name}（${AFFIX_POLARITY_LABELS[a.polarity]}：${a.summary}）`,
+              `${getSafeAffixPolarityGlyph(a.polarity)}${a.name}（${getSafeAffixPolarityLabel(a.polarity)}：${a.summary}）`,
           )
           .join('；')
       : '';
@@ -1210,27 +1313,29 @@ function updatePartySlot(
   slot.rowChip.className =
     unit.row === 'front' ? 'nc-row-chip nc-row-chip--front' : 'nc-row-chip';
 
-  // 16px WuXing & Clan emblems (memoized with DPR invalidation)
+  // 16px WuXing & Clan emblems (memoized with DPR invalidation & own-property prototype-key guard)
   const embSize = SPRITE_SIZES.emblemSmall;
-  const nextElementKey = `${unit.element}@${dpr}`;
+  const safeUnitElement = isValidElementId(unit.element) ? unit.element : null;
+  const nextElementKey = `${safeUnitElement ?? ''}@${dpr}`;
   if (slot.elementKey !== nextElementKey) {
     slot.elementKey = nextElementKey;
     const elCtx = prepareCanvas(slot.elementCanvas, embSize, embSize);
-    if (elCtx) {
-      drawElementEmblem(elCtx, unit.element, embSize / 2, embSize / 2, embSize);
+    if (elCtx && safeUnitElement !== null) {
+      drawElementEmblem(elCtx, safeUnitElement, embSize / 2, embSize / 2, embSize);
     }
   }
-  slot.elementLabel.textContent = ELEMENT_LABELS[unit.element];
+  slot.elementLabel.textContent = getSafeElementLabel(unit.element);
 
-  const nextClanKey = `${unit.clan}@${dpr}`;
+  const safeUnitClan = isValidClanId(unit.clan) ? unit.clan : null;
+  const nextClanKey = `${safeUnitClan ?? ''}@${dpr}`;
   if (slot.clanKey !== nextClanKey) {
     slot.clanKey = nextClanKey;
     const clanCtx = prepareCanvas(slot.clanCanvas, embSize, embSize);
-    if (clanCtx) {
-      drawClanEmblem(clanCtx, unit.clan, embSize / 2, embSize / 2, embSize);
+    if (clanCtx && safeUnitClan !== null) {
+      drawClanEmblem(clanCtx, safeUnitClan, embSize / 2, embSize / 2, embSize);
     }
   }
-  slot.clanLabel.textContent = CLAN_LABELS[unit.clan].short;
+  slot.clanLabel.textContent = getSafeClanShortLabel(unit.clan);
 
   // Compact rolled affix short tag(s) in emblems row (0px extra card height; non-color polarity glyph + full tooltip)
   const nextAffixKey = unit.affixes
@@ -1244,7 +1349,7 @@ function updatePartySlot(
       const affixListText = unit.affixes
         .map(
           (a) =>
-            `${AFFIX_POLARITY_GLYPHS[a.polarity]} ${a.name}（${AFFIX_POLARITY_LABELS[a.polarity]}）：${a.summary}`,
+            `${getSafeAffixPolarityGlyph(a.polarity)} ${a.name}（${getSafeAffixPolarityLabel(a.polarity)}）：${a.summary}`,
         )
         .join('；');
       const fullTooltip =
@@ -1253,7 +1358,7 @@ function updatePartySlot(
       const primaryChip = createEl(
         'span',
         `nc-affix-chip nc-affix-chip--${first.polarity}`,
-        `${AFFIX_POLARITY_GLYPHS[first.polarity]}${first.name}`,
+        `${getSafeAffixPolarityGlyph(first.polarity)}${first.name}`,
       );
       primaryChip.title = fullTooltip;
       primaryChip.setAttribute('aria-label', fullTooltip);
@@ -1863,6 +1968,7 @@ export function mountHud(
   let lastRenderedSynergyPopoverTag: string | null = null;
   let lastRelicPanelHasSynergies = false;
   let lastSynergyStripDense = false;
+  let lastSynergyStripOverflow = false;
   let currentActiveDownsides: readonly RelicView[] = [];
   let lastRelicDownsideKey = 'hidden';
   let hoveredDownsideLedger = false;
@@ -2266,7 +2372,7 @@ export function mountHud(
     }
 
     if (validTheme !== undefined) {
-      const toneClass = FLOOR_THEME_TONE_CLASSES[themeTone];
+      const toneClass = getSafeFloorThemeToneClass(themeTone);
       floorThemeChip.hidden = false;
       floorThemeChip.className = `nc-floor-chip nc-floor-chip--theme ${toneClass} nc-num`;
       floorThemeChip.textContent = themeChipLabel;
@@ -2521,6 +2627,7 @@ export function mountHud(
 
   const skillSlotRefs = [skillSlot0, skillSlot1, skillSlot2] as const;
   let currentActiveSkills: readonly (SkillSlotView | null | undefined)[] = [];
+  let currentActiveAllyElement: ElementId | null = null;
   let currentBattleLivingFoeCount = 0;
   let inspectedSkillSlot: number | null = null;
   let inspectedSkillPinned = false;
@@ -2624,13 +2731,35 @@ export function mountHud(
     }
     const inspectableCount = countInspectableActiveSkills();
     const impact = sk.impactPreview;
+    const skillEl = SKILL_ELEMENT_BY_ID.get(sk.id);
+    const isCrossEl =
+      skillEl !== undefined &&
+      SKILL_IS_OFFENSIVE_BY_ID.get(sk.id) === true &&
+      currentActiveAllyElement !== null &&
+      skillEl !== currentActiveAllyElement;
     const nextPopKey =
-      `${sk.id}|${sk.keyHint}|${sk.name}|${sk.rowTarget ?? ''}|${sk.costTag ?? ''}|${sk.castable === false ? 0 : 1}|${sk.blockedReason ?? ''}|${sk.description ?? ''}|${currentBattleLivingFoeCount >= 2 ? 2 : 1}|${inspectableCount > 1 ? 1 : 0}|` +
+      `${sk.id}|${sk.keyHint}|${sk.name}|${skillEl ?? ''}|${isCrossEl ? 1 : 0}|${currentActiveAllyElement ?? ''}|${sk.rowTarget ?? ''}|${sk.costTag ?? ''}|${sk.castable === false ? 0 : 1}|${sk.blockedReason ?? ''}|${sk.description ?? ''}|${currentBattleLivingFoeCount >= 2 ? 2 : 1}|${inspectableCount > 1 ? 1 : 0}|` +
       `${impact?.targetSummary ?? ''}|${impact?.matchupTag ?? ''}|${impact?.matchupTone ?? ''}|${impact?.effectSummary ?? ''}`;
     if (lastSkillPopoverKey !== nextPopKey) {
       lastSkillPopoverKey = nextPopKey;
       skillPopTitle.textContent = `[${sk.keyHint}] ${sk.name}`;
       skillPopBadges.replaceChildren();
+      if (skillEl !== undefined) {
+        const elLabel = ELEMENT_LABELS[skillEl];
+        const elBadge = createEl(
+          'span',
+          `nc-skill-pop-badge nc-skill-pop-badge--el nc-skill-pop-badge--el-${skillEl}`,
+          `${elLabel}行`,
+        );
+        elBadge.dataset.skillElement = skillEl;
+        if (isCrossEl && currentActiveAllyElement !== null) {
+          elBadge.dataset.crossElement = '1';
+          elBadge.title = `跨行招式：本技按「${elLabel}行」结算五行克制（主战为${ELEMENT_LABELS[currentActiveAllyElement]}行）`;
+        } else {
+          elBadge.title = `本技按「${elLabel}行」结算五行克制`;
+        }
+        skillPopBadges.appendChild(elBadge);
+      }
       if (sk.rowTarget === 'back') {
         skillPopBadges.appendChild(
           createEl(
@@ -2817,7 +2946,7 @@ export function mountHud(
         const tag = createEl(
           'span',
           `nc-party-affix-pop-tag nc-party-affix-pop-tag--${a.polarity}`,
-          `${AFFIX_POLARITY_GLYPHS[a.polarity]} ${a.name} · ${AFFIX_POLARITY_LABELS[a.polarity]}`,
+          `${getSafeAffixPolarityGlyph(a.polarity)} ${a.name} · ${getSafeAffixPolarityLabel(a.polarity)}`,
         );
         const desc = createEl('span', 'nc-party-affix-pop-desc', a.summary.trim() || a.name);
         row.appendChild(tag);
@@ -3009,7 +3138,7 @@ export function mountHud(
 
     if (relic) {
       popName.textContent = relic.name;
-      popCat.textContent = RELIC_CATEGORY_LABELS[relic.category];
+      popCat.textContent = getSafeRelicCategoryLabel(relic.category);
       popUpsideRow.hidden = false;
       popUpsideTag.textContent = '▲ 增益';
       popUpsideDesc.textContent = relic.upside;
@@ -3152,6 +3281,11 @@ export function mountHud(
     if (lastSynergyStripDense !== isDenseSynergies) {
       lastSynergyStripDense = isDenseSynergies;
       synergyStrip.classList.toggle('nc-synergy-strip--dense', isDenseSynergies);
+    }
+    const isOverflowSynergies = active.length >= 5;
+    if (lastSynergyStripOverflow !== isOverflowSynergies) {
+      lastSynergyStripOverflow = isOverflowSynergies;
+      synergyStrip.classList.toggle('nc-synergy-strip--overflow', isOverflowSynergies);
     }
     if (active.length === 0) {
       synergyButtonByTag.clear();
@@ -3349,7 +3483,7 @@ export function mountHud(
         Array.isArray(relic.synergyTags) && relic.synergyTags.length > 0
           ? `，共鸣：${relic.synergyTags.map((t) => t.label).join('/')}`
           : '';
-      const ariaDesc = `${relic.name}（${RELIC_CATEGORY_LABELS[relic.category]} · ${stateDesc}），增益：${relic.upside}，代价：${relic.downside}${synergySuffix}`;
+      const ariaDesc = `${relic.name}（${getSafeRelicCategoryLabel(relic.category)} · ${stateDesc}），增益：${relic.upside}，代价：${relic.downside}${synergySuffix}`;
       btn.setAttribute('aria-label', ariaDesc);
       btn.title = ariaDesc;
 
@@ -3574,6 +3708,7 @@ export function mountHud(
         bindingBar.hidden = true;
       }
       currentActiveSkills = [];
+      currentActiveAllyElement = null;
       currentBattleLivingFoeCount = 0;
       lastBattleTargetKey = '';
       lastBindingHeaderKey = '';
@@ -3765,12 +3900,13 @@ export function mountHud(
           : hasBackSnipe
             ? `back_snipe:${backSnipeKeysLabel}`
             : 'back_guarded';
-    const nextTargetMetaKey = `${binding.targetName}|${metaEl ?? ''}|${metaRow ?? ''}|${backMetaMode}|${metaShield ?? ''}|${metaHp ?? ''}|${metaMaxHp ?? ''}`;
+    const safeMetaElLabel = getSafeElementLabel(metaEl);
+    const nextTargetMetaKey = `${binding.targetName}|${safeMetaElLabel}|${metaRow ?? ''}|${backMetaMode}|${metaShield ?? ''}|${metaHp ?? ''}|${metaMaxHp ?? ''}`;
     if (lastBindingTargetMetaKey !== nextTargetMetaKey) {
       lastBindingTargetMetaKey = nextTargetMetaKey;
       const metaParts: string[] = [];
-      if (metaEl !== undefined) {
-        metaParts.push(`${ELEMENT_LABELS[metaEl]}行`);
+      if (safeMetaElLabel.length > 0) {
+        metaParts.push(`${safeMetaElLabel}行`);
       }
       if (metaRow !== undefined) {
         if (metaRow === 'back') {
@@ -3798,7 +3934,7 @@ export function mountHud(
             ? 'nc-binding-target-meta nc-binding-target-meta--back nc-num'
             : 'nc-binding-target-meta nc-num';
         const tipParts: string[] = [binding.targetName];
-        if (metaEl !== undefined) tipParts.push(`${ELEMENT_LABELS[metaEl]}行`);
+        if (safeMetaElLabel.length > 0) tipParts.push(`${safeMetaElLabel}行`);
         if (metaRow !== undefined) {
           tipParts.push(
             metaRow === 'back'
@@ -3875,6 +4011,11 @@ export function mountHud(
         }
       }
     }
+    const activeAllyElement: ElementId | null =
+      activeAllyUnit !== undefined && isValidElementId(activeAllyUnit.element)
+        ? activeAllyUnit.element
+        : null;
+    currentActiveAllyElement = activeAllyElement;
     const activeAllyAlive =
       validAllyCount === 0 ? false : activeAllyUnit === undefined || activeAllyUnit.hp > 0;
     const attemptsExhausted = attemptsRem !== undefined && attemptsRem <= 0;
@@ -4146,6 +4287,8 @@ export function mountHud(
             btn.title = '';
             btn.removeAttribute('aria-description');
             delete btn.dataset.skillIndex;
+            delete btn.dataset.skillElement;
+            delete btn.dataset.crossElement;
           }
           if (inspectedSkillSlot === i) {
             closeSkillPopover();
@@ -4155,6 +4298,15 @@ export function mountHud(
         visibleSkillCount += 1;
         const keyLabel = sk?.keyHint ?? fallback?.key ?? String(i + 1);
         const nameLabel = sk?.name ?? fallback?.name ?? '秘技';
+        const skillEl = sk !== undefined ? SKILL_ELEMENT_BY_ID.get(sk.id) : undefined;
+        const isOffensiveSkill = sk !== undefined && SKILL_IS_OFFENSIVE_BY_ID.get(sk.id) === true;
+        const crossEl: ElementId | null =
+          skillEl !== undefined &&
+          isOffensiveSkill &&
+          activeAllyElement !== null &&
+          skillEl !== activeAllyElement
+            ? skillEl
+            : null;
         const backSuffix =
           sk?.rowTarget === 'back' && livingFoeCount >= 2 ? '·后' : '';
         const costSuffix =
@@ -4171,13 +4323,30 @@ export function mountHud(
         const rowTarget = sk?.rowTarget ?? '';
         const skillIndexStr = String(sk?.skillIndex ?? i);
         const nextSlotKey =
-          `v\u0000${keyLabel}\u0000${nameLabel}\u0000${backSuffix}\u0000${costSuffix}\u0000${blocked ? 1 : 0}\u0000${skillIndexStr}\u0000${rowTarget}\u0000${blockedMsg}\u0000${impact !== undefined ? 1 : 0}\u0000${impactTarget}\u0000${impactMatchup}\u0000${impactEffect}\u0000${skillDesc}`;
+          `v\u0000${keyLabel}\u0000${nameLabel}\u0000${skillEl ?? ''}\u0000${crossEl ?? ''}\u0000${activeAllyElement ?? ''}\u0000${backSuffix}\u0000${costSuffix}\u0000${blocked ? 1 : 0}\u0000${skillIndexStr}\u0000${rowTarget}\u0000${blockedMsg}\u0000${impact !== undefined ? 1 : 0}\u0000${impactTarget}\u0000${impactMatchup}\u0000${impactEffect}\u0000${skillDesc}`;
         if (lastSkillSlotKeys[i] !== nextSlotKey) {
           lastSkillSlotKeys[i] = nextSlotKey;
           wrap.hidden = false;
           btn.hidden = false;
           btn.textContent = `[${keyLabel}] ${nameLabel}${backSuffix}${costSuffix}${blocked ? ' ✕' : ''}`;
           btn.disabled = blocked;
+          if (skillEl !== undefined) {
+            btn.dataset.skillElement = skillEl;
+          } else {
+            delete btn.dataset.skillElement;
+          }
+          if (crossEl !== null) {
+            btn.dataset.crossElement = crossEl;
+            const elTag = createEl(
+              'span',
+              `nc-skill-el-tag nc-skill-el-tag--${crossEl}`,
+              `·${ELEMENT_LABELS[crossEl]}`,
+            );
+            elTag.dataset.skillElement = crossEl;
+            btn.appendChild(elTag);
+          } else {
+            delete btn.dataset.crossElement;
+          }
           wrap.classList.toggle('nc-skill-slot--disabled', blocked);
           let impactTip = '';
           if (impact !== undefined) {
@@ -4191,6 +4360,10 @@ export function mountHud(
               impactTip = impactTip.length > 0 ? `${impactTip} · ${impactEffect}` : impactEffect;
             }
           }
+          const crossElTip =
+            crossEl !== null && activeAllyElement !== null
+              ? `跨行招式：${ELEMENT_LABELS[crossEl]}行（主战为${ELEMENT_LABELS[activeAllyElement]}行）`
+              : '';
           const backTip =
             rowTarget === 'back'
               ? '自动越排锁定后排敌兽（按 [Tab] 或点击敌兽可手动指定目标）'
@@ -4198,6 +4371,9 @@ export function mountHud(
           let tipText = '';
           if (blockedMsg.length > 0) {
             tipText = blockedMsg;
+          }
+          if (crossElTip.length > 0) {
+            tipText = tipText.length > 0 ? `${tipText} · ${crossElTip}` : crossElTip;
           }
           if (impactTip.length > 0) {
             tipText = tipText.length > 0 ? `${tipText} · ${impactTip}` : impactTip;
@@ -5265,7 +5441,7 @@ export function mountHud(
       if (hasRelicToast) {
         relicToastEl.hidden = false;
         relicToastEl.className = `nc-relic-toast nc-relic-toast--${activeRelicToast.category} nc-panel-frame`;
-        relicToastTag.textContent = `❖ 启封遗物 · ${RELIC_CATEGORY_LABELS[activeRelicToast.category]}`;
+        relicToastTag.textContent = `❖ 启封遗物 · ${getSafeRelicCategoryLabel(activeRelicToast.category)}`;
         relicToastName.textContent = `「${activeRelicToast.name.trim()}」`;
         relicToastCount.textContent = `第 ${safeInt(activeRelicToast.totalRelics, 1)} 件`;
         relicToastUpside.textContent = `▲ 增益：${activeRelicToast.upside}`;
@@ -5367,6 +5543,7 @@ export function mountHud(
     lastRelicSynergySignature = '';
     synergyStrip.hidden = true;
     synergyStrip.classList.remove('nc-synergy-strip--dense');
+    synergyStrip.classList.remove('nc-synergy-strip--overflow');
     synergyStrip.replaceChildren();
     synergyButtonByTag.clear();
     currentActiveSynergies = [];
@@ -5386,6 +5563,7 @@ export function mountHud(
     lastRenderedRelicPopoverContentKey = '';
     lastRelicPanelHasSynergies = false;
     lastSynergyStripDense = false;
+    lastSynergyStripOverflow = false;
     lastTopBarKey = '';
     lastMinimapHidden = null;
     lastMinimapCoordText = '';
@@ -5427,6 +5605,7 @@ export function mountHud(
     lastPartySlotSigs.fill('');
     currentRelics = [];
     currentActiveSkills = [];
+    currentActiveAllyElement = null;
     releaseCanvas(minimapCanvas);
     releaseCanvas(factorWeakCanvas);
     releaseCanvas(factorHostCanvas);

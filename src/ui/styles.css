@@ -410,6 +410,56 @@
   text-overflow: ellipsis;
 }
 
+.nc-battle-action-btn[data-cross-element="metal"] {
+  border-left: 2px solid var(--nc-el-metal);
+}
+
+.nc-battle-action-btn[data-cross-element="wood"] {
+  border-left: 2px solid var(--nc-el-wood);
+}
+
+.nc-battle-action-btn[data-cross-element="water"] {
+  border-left: 2px solid var(--nc-el-water);
+}
+
+.nc-battle-action-btn[data-cross-element="fire"] {
+  border-left: 2px solid var(--nc-el-fire);
+}
+
+.nc-battle-action-btn[data-cross-element="earth"] {
+  border-left: 2px solid var(--nc-el-earth);
+}
+
+.nc-skill-el-tag {
+  display: inline;
+  margin-left: 2px;
+  padding: 0 3px;
+  border-radius: 2px;
+  background: var(--nc-ink-deep);
+  font-size: var(--nc-fs-xs);
+  font-weight: 700;
+}
+
+.nc-skill-el-tag--metal {
+  color: var(--nc-el-metal);
+}
+
+.nc-skill-el-tag--wood {
+  color: var(--nc-el-wood);
+}
+
+.nc-skill-el-tag--water {
+  color: var(--nc-el-water);
+}
+
+.nc-skill-el-tag--fire {
+  color: var(--nc-el-fire);
+}
+
+.nc-skill-el-tag--earth {
+  color: var(--nc-el-earth);
+}
+
 .nc-battle-actions--dense .nc-battle-action-btn {
   padding: 3px 3px;
   letter-spacing: -0.015em;
@@ -914,6 +964,35 @@
   border-color: var(--nc-amber-primary);
   color: var(--nc-amber-bright);
   background: rgba(226, 164, 79, 0.14);
+}
+
+.nc-skill-pop-badge--el {
+  background: var(--nc-ink-deep);
+}
+
+.nc-skill-pop-badge--el-metal {
+  border-color: var(--nc-el-metal);
+  color: var(--nc-el-metal);
+}
+
+.nc-skill-pop-badge--el-wood {
+  border-color: var(--nc-el-wood);
+  color: var(--nc-el-wood);
+}
+
+.nc-skill-pop-badge--el-water {
+  border-color: var(--nc-el-water);
+  color: var(--nc-el-water);
+}
+
+.nc-skill-pop-badge--el-fire {
+  border-color: var(--nc-el-fire);
+  color: var(--nc-el-fire);
+}
+
+.nc-skill-pop-badge--el-earth {
+  border-color: var(--nc-el-earth);
+  color: var(--nc-el-earth);
 }
 
 .nc-skill-pop-desc {
@@ -2119,6 +2198,16 @@
   font-family: var(--nc-font-sans);
   letter-spacing: -0.02em;
   line-height: 1.2;
+}
+
+.nc-synergy-strip--overflow {
+  padding-right: 14px;
+  box-shadow: inset -14px 0 12px -10px rgba(226, 164, 79, 0.34);
+  background-image: linear-gradient(
+    90deg,
+    rgba(14, 20, 34, 0) calc(100% - 22px),
+    rgba(226, 164, 79, 0.16) 100%
+  );
 }
 
 .nc-synergy-pill {

@@ -400,7 +400,7 @@ export function mountShrineOfferModal(
         const sigBonus = typeof preview.bonusSummary === 'string' ? preview.bonusSummary.trim() : '';
         const sigTeaser =
           typeof preview.teaserBonusSummary === 'string' ? preview.teaserBonusSummary.trim() : '';
-        signature += `${SIG_FIELD}${preview.tag}:${preview.willActivateTier ?? 0}:${preview.currentCount}:${preview.nextCount}:${preview.threshold}:${sigChip}:${sigBonus}:${sigTeaser}`;
+        signature += `${SIG_FIELD}${preview.tag}:${preview.willActivateTier ?? 0}:${preview.nextTier ?? 'u'}:${preview.currentCount}:${preview.nextCount}:${preview.threshold}:${sigChip}:${sigBonus}:${sigTeaser}`;
       }
     }
 
@@ -506,15 +506,19 @@ export function mountShrineOfferModal(
             typeof preview.bonusSummary === 'string' && preview.bonusSummary.trim().length > 0
               ? preview.bonusSummary.trim()
               : '';
-          const explicitTeaser =
+          const isZeroToOneTeaserEligible =
             !isActivating &&
-            preview.nextTier === 0 &&
+            (preview.nextTier === 0 ||
+              (preview.nextTier === undefined &&
+                preview.currentCount === 0 &&
+                preview.nextCount === 1));
+          const explicitTeaser =
+            isZeroToOneTeaserEligible &&
             typeof preview.teaserBonusSummary === 'string'
               ? preview.teaserBonusSummary.trim()
               : '';
           const fallbackTeaser =
-            !isActivating &&
-            preview.nextTier === 0 &&
+            isZeroToOneTeaserEligible &&
             explicitTeaser.length === 0 &&
             bonusText.length === 0
               ? getRelicSynergyTier1BonusSummary(preview.tag)
