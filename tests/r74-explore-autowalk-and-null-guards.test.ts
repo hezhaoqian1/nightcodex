@@ -559,6 +559,12 @@ interface ExploreSceneR74Access {
     prevBattleView: BattleView | null,
     glideCarryoverSec?: number,
   ): void;
+  triggerFeedbackForStep(
+    state: RunState,
+    vm: UiViewModel,
+    prevBattleView: BattleView | null,
+    isDeferredBattleStartFlush?: boolean,
+  ): void;
   scheduleDebouncedRunSave(): void;
   handleStagePointerDown(pointer: {
     x: number;
@@ -569,6 +575,7 @@ interface ExploreSceneR74Access {
   }): void;
   runState: RunState | null;
   currentVm: UiViewModel | null | undefined;
+  metaProgress: { readonly unlockedRelicIds: readonly string[]; readonly bestFloor: number } | null;
   stageDungeonView: DungeonRenderView;
   stageDirty: boolean;
   reducedMotion: boolean;
@@ -1236,6 +1243,273 @@ describe('[R74-5][P1] Null/sparse guards in ExploreScene methods', () => {
         ),
       ).not.toThrow();
       expect(scene.relicToast).toBeNull();
+    } finally {
+      scene.dispose();
+    }
+  });
+
+  it('[P1-1] guards triggerFeedbackForStep against lastEvents: null and [null, ...] (boss_charge_interrupted/boss_defeated), malformed enemies/foes/relics, and null party.members', () => {
+    const { scene } = mountHeadlessScene();
+    try {
+      const base = buildControlledRunState({ playerPos: { x: 1, y: 3 } });
+      scene.refreshViewModel();
+      const baseVm = scene.currentVm!;
+
+      // 1. state.lastEvents = null & undefined must not throw
+      for (const badEvents of [null, undefined]) {
+        const st = { ...base, lastEvents: badEvents } as unknown as RunState;
+        expect(() => scene.triggerFeedbackForStep(st, baseVm, null)).not.toThrow();
+      }
+
+      // 2. state.lastEvents = [null, boss_charge_interrupted, boss_defeated] + malformed enemies/foes/relics + null party.members
+      //    Include a hit recentEvent targeting boss_1 so scratchLastHitDelayMsByUid is populated (exercising L13275 state.party.members)
+      const hitRecentEv = {
+        id: 't1-e0',
+        kind: 'hit',
+        sourceId: 'ally_1',
+        targetId: 'boss_1',
+        amount: 8,
+        label: '-8',
+        element: 'fire',
+      };
+      const malformedBattleVm = {
+        ...baseVm,
+        phase: 'battle' as const,
+        battle: {
+          turn: 2,
+          isBoss: true,
+          allies: [],
+          foes: [null],
+          activeSkills: [],
+          pactAttemptsLeft: 1,
+          maxPactAttempts: 1,
+          canPact: false,
+          binding: null,
+          recentEvents: [hitRecentEv],
+        } as unknown as BattleView,
+      } as unknown as UiViewModel;
+      const malformedPrevBattle = {
+        turn: 1,
+        isBoss: true,
+        allies: [],
+        foes: [null],
+        activeSkills: [],
+        pactAttemptsLeft: 1,
+        maxPactAttempts: 1,
+        canPact: false,
+        binding: null,
+        recentEvents: [],
+      } as unknown as BattleView;
+
+      const bossEventsWithNull = [
+        null,
+        {
+          type: 'boss_charge_interrupted',
+          bossUid: 'boss_1',
+          ultimateId: 'kiln_inferno',
+          selfDamage: 6,
+          vulnerableApplied: true,
+          interruptKind: 'break',
+        },
+        {
+          type: 'boss_defeated',
+          bossUid: 'boss_1',
+          archetypeId: 'f3_brazier',
+          finalPhase: 2,
+          outcome: 'slain',
+          partyHealAmount: 10,
+          relicRewardGranted: true,
+        },
+        {
+          type: 'floor_descended',
+          floor: 4,
+          isBossFloor: false,
+        },
+      ];
+
+      const bossState = {
+        ...base,
+        phase: 'battle' as const,
+        party: { ...base.party, members: null },
+        battle: {
+          encounterId: 'boss_enc',
+          isBoss: true,
+          turn: 2,
+          enemies: [null],
+          pactTargetUid: null,
+          pactAttempts: 0,
+          maxPactAttempts: 1,
+        },
+        relics: null,
+        lastEvents: bossEventsWithNull,
+      } as unknown as RunState;
+
+      expect(() =>
+        scene.triggerFeedbackForStep(bossState, malformedBattleVm, malformedPrevBattle),
+      ).not.toThrow();
+
+      // Also verify with non-array enemies/foes/[null] relics
+      const bossStateNullEnemies = {
+        ...bossState,
+        battle: { ...bossState.battle, enemies: null },
+        relics: [null],
+      } as unknown as RunState;
+      const vmNullFoes = {
+        ...malformedBattleVm,
+        battle: { ...malformedBattleVm.battle!, foes: null },
+      } as unknown as UiViewModel;
+      expect(() =>
+        scene.triggerFeedbackForStep(bossStateNullEnemies, vmNullFoes, {
+          ...malformedPrevBattle,
+          foes: null,
+        } as unknown as BattleView),
+      ).not.toThrow();
+    } finally {
+      scene.dispose();
+    }
+  });
+
+  it('[P1-1/P2-1] guards persistProgressAfterStep and updatePresentationState against lastEvents: null/[null], undefined battle/prevBattleView, and null party.members', () => {
+    const { scene } = mountHeadlessScene();
+    try {
+      const base = buildControlledRunState({ playerPos: { x: 1, y: 3 } });
+
+      // 1. persistProgressAfterStep + updatePresentationState with lastEvents: null and [null]
+      for (const badEvents of [null, [null]]) {
+        const nextSt = { ...base, tick: base.tick + 1, lastEvents: badEvents } as unknown as RunState;
+        expect(() =>
+          scene.persistProgressAfterStep(base, nextSt, { type: 'move', dir: 'right' }),
+        ).not.toThrow();
+        expect(() =>
+          scene.updatePresentationState({ type: 'move', dir: 'right' }, base, nextSt, null),
+        ).not.toThrow();
+      }
+
+      // 2. explore -> battle with nextState.battle = undefined (must check != null, not !== null)
+      const undefinedBattleNext = {
+        ...base,
+        phase: 'battle' as const,
+        battle: undefined,
+        lastEvents: [],
+      } as unknown as RunState;
+      expect(() =>
+        scene.updatePresentationState({ type: 'move', dir: 'right' }, base, undefinedBattleNext, null),
+      ).not.toThrow();
+
+      // 3. battle -> explore with prevBattleView = undefined & unit_fainted (must check != null, not !== null)
+      const prevBattleState = {
+        ...base,
+        phase: 'battle' as const,
+        battle: {
+          encounterId: 'enc_u',
+          isBoss: false,
+          turn: 1,
+          enemies: [],
+          pactTargetUid: null,
+          pactAttempts: 0,
+          maxPactAttempts: 1,
+        },
+      } as unknown as RunState;
+      const exploreAfterFaint = {
+        ...base,
+        phase: 'explore' as const,
+        battle: null,
+        lastEvents: [{ type: 'unit_fainted', uid: 'foe_u', side: 'enemy' }],
+      } as unknown as RunState;
+      expect(() =>
+        scene.updatePresentationState(
+          { type: 'use_skill', skillIndex: 0 },
+          prevBattleState,
+          exploreAfterFaint,
+          undefined as unknown as BattleView | null,
+        ),
+      ).not.toThrow();
+
+      // 4. pact_resolved succeeded with null party.members on both prevState and nextState
+      const prevNullParty = {
+        ...prevBattleState,
+        party: { ...base.party, members: null },
+      } as unknown as RunState;
+      const nextPactNullParty = {
+        ...base,
+        phase: 'explore' as const,
+        battle: null,
+        party: { ...base.party, members: null },
+        lastEvents: [
+          {
+            type: 'pact_resolved',
+            succeeded: true,
+            speciesId: CONTENT_PACK.species[0]!.id,
+            chanceBp: 10000,
+          },
+        ],
+      } as unknown as RunState;
+      expect(() =>
+        scene.updatePresentationState(
+          { type: 'attempt_pact', targetIndex: 0 },
+          prevNullParty,
+          nextPactNullParty,
+          null,
+        ),
+      ).not.toThrow();
+    } finally {
+      scene.dispose();
+    }
+  });
+
+  it('[P2-1] persists valid relic from sparse [, validRelic] into metaProgress.unlockedRelicIds while rejecting [null, { id: "" }] and [{ id: "" }] without perpetual meta writes', () => {
+    const { scene, env } = mountHeadlessScene();
+    try {
+      const validRelic = CONTENT_PACK.relics[0]!;
+      const base = buildControlledRunState({ floor: 1, playerPos: { x: 1, y: 3 } });
+      scene.persistRun = false;
+      scene.persistMeta = true;
+      scene.metaProgress = {
+        ...(scene.metaProgress as unknown as Record<string, unknown>),
+        unlockedRelicIds: [],
+        bestFloor: 1,
+      } as unknown as ExploreSceneR74Access['metaProgress'];
+      env.storage.clear();
+
+      // 1. Sparse [, validRelic] must persist validRelic.id into metaProgress.unlockedRelicIds
+      const sparseRelics = new Array(2);
+      sparseRelics[1] = validRelic;
+      const nextSparse = {
+        ...base,
+        tick: base.tick + 1,
+        relics: sparseRelics,
+        lastEvents: [],
+      } as unknown as RunState;
+
+      scene.persistProgressAfterStep(base, nextSparse, { type: 'move', dir: 'right' });
+      expect(scene.metaProgress?.unlockedRelicIds).toContain(validRelic.id);
+      expect(env.storage.has('nightcodex.meta.v1')).toBe(true);
+
+      // 2. [null, { id: '' }] and [{ id: '' }] must NOT trigger perpetual meta saves
+      let metaWriteCount = 0;
+      const origSetItem = globalThis.localStorage.setItem;
+      globalThis.localStorage.setItem = (k: string, v: string) => {
+        if (k === 'nightcodex.meta.v1') metaWriteCount += 1;
+        origSetItem(k, v);
+      };
+
+      const emptyIdShapes: unknown[] = [
+        [null, { id: '' }],
+        [{ id: '' }],
+        [{ id: '   ' }],
+      ];
+      for (const relicsShape of emptyIdShapes) {
+        const st = {
+          ...base,
+          tick: base.tick + 2,
+          relics: relicsShape,
+          lastEvents: [],
+        } as unknown as RunState;
+        scene.persistProgressAfterStep(base, st, { type: 'move', dir: 'right' });
+        scene.persistProgressAfterStep(base, st, { type: 'move', dir: 'right' });
+      }
+
+      expect(metaWriteCount).toBe(0);
     } finally {
       scene.dispose();
     }
