@@ -326,14 +326,20 @@ function getVisualPhase(tag: VisualPhaseTag, gridX: number, gridY: number): numb
   return (seed % 6283) / 1000;
 }
 
-function getLanternAnchor(walkable: boolean, x: number, y: number, size: number): Anchor2D {
+function getLanternAnchor(
+  walkable: boolean,
+  x: number,
+  y: number,
+  size: number,
+  hasMarker = false,
+): Anchor2D {
   if (walkable) {
-    SCRATCH_LANTERN_ANCHOR.x = x + size * 0.84;
-    SCRATCH_LANTERN_ANCHOR.y = y + size * 0.17;
+    SCRATCH_LANTERN_ANCHOR.x = x + size * (hasMarker ? 0.905 : 0.84);
+    SCRATCH_LANTERN_ANCHOR.y = y + size * (hasMarker ? 0.095 : 0.17);
     return SCRATCH_LANTERN_ANCHOR;
   }
   SCRATCH_LANTERN_ANCHOR.x = x + size * 0.5;
-  SCRATCH_LANTERN_ANCHOR.y = y + size * 0.66;
+  SCRATCH_LANTERN_ANCHOR.y = y + size * (hasMarker && size < 24 ? 0.7 : 0.66);
   return SCRATCH_LANTERN_ANCHOR;
 }
 
@@ -1079,9 +1085,17 @@ function drawFloorRoomSeal(
     // in compact mode) and relax the 1.35px stroke floor for small tiles (< 28px) while keeping >= 28px bit-identical.
     const rawEmblemSize = size * 0.48;
     const isCompactFloorEmblem = rawEmblemSize < 12;
-    const emblemSize = isCompactFloorEmblem ? size * 0.35 : rawEmblemSize;
+    const emblemSize = isCompactFloorEmblem
+      ? size < 16
+        ? size * 0.31
+        : size * 0.35
+      : rawEmblemSize;
     SCRATCH_ROOM_MARKER_OPTS.lineWidth =
-      size < 28 ? Math.max(0.9, 1.7 * scale) : Math.max(1.35, 1.7 * scale);
+      size < 16
+        ? Math.max(0.7, 1.7 * scale)
+        : size < 28
+          ? Math.max(0.9, 1.7 * scale)
+          : Math.max(1.35, 1.7 * scale);
     drawRoomMarker(ctx, tile.marker, cx, cy, emblemSize, SCRATCH_ROOM_MARKER_OPTS);
   } finally {
     ctx.restore();
@@ -1294,9 +1308,17 @@ function drawWallRoomSeal(
     // diameter & stroke so every marker (including square 'vault' & 'secret') clears inlayR at 20..38px.
     const rawEmblemSize = r * 1.48;
     const isCompactWallEmblem = rawEmblemSize < 12;
-    const emblemSize = isCompactWallEmblem ? (size < 20 ? r * 0.98 : r * 1.1) : rawEmblemSize;
+    const emblemSize = isCompactWallEmblem
+      ? size < 16
+        ? r * 0.86
+        : size < 20
+          ? r * 0.98
+          : r * 1.1
+      : rawEmblemSize;
     SCRATCH_ROOM_MARKER_OPTS.lineWidth = isCompactWallEmblem
-      ? Math.max(0.85, 1.4 * scale)
+      ? size < 16
+        ? Math.max(0.62, 1.4 * scale)
+        : Math.max(0.85, 1.4 * scale)
       : Math.max(1.0, 1.4 * scale);
     drawRoomMarker(ctx, tile.marker, cx, cy, emblemSize, SCRATCH_ROOM_MARKER_OPTS);
   } finally {
@@ -1316,19 +1338,24 @@ function drawLanternSconce(
   const theme = getFloorTheme(floor);
   const p = theme.palette;
   const scale = size / TILE_METRICS.size;
-  const anchor = getLanternAnchor(tile.walkable, x, y, size);
+  const hasMarker = hasKnownRoomMarkerStyle(tile.marker);
+  const compactMarkedFloor = tile.walkable && hasMarker;
+  const anchor = getLanternAnchor(tile.walkable, x, y, size, hasMarker);
   const isVisible = tile.fog === 'visible';
   const phase = getVisualPhase('lantern', tile.gridX, tile.gridY);
   const breath = isVisible ? Math.sin(timeSec * 2.4 + phase) : 0;
 
   const lx = anchor.x;
   const ly = anchor.y;
-  const halfW = size * 0.088;
-  const halfH = size * 0.088;
+  const halfW = size * (compactMarkedFloor ? 0.056 : 0.088);
+  const halfH = size * (compactMarkedFloor ? 0.056 : 0.088);
 
   // Compact local warm ember halo inside the tile (reuses cached glow sprite when available).
   if (isVisible) {
-    const glowR = Math.max(1, size * (0.24 + 0.025 * breath));
+    const glowR = Math.max(
+      1,
+      size * (compactMarkedFloor ? 0.12 + 0.01 * breath : 0.24 + 0.025 * breath),
+    );
     drawLanternLightPool(ctx, lx, ly, glowR, 0.36 + 0.05 * breath);
   }
 
@@ -1336,18 +1363,21 @@ function drawLanternSconce(
   ctx.fillStyle = withAlpha(p.abyssBg, 0.62);
   fillScaledEllipse(ctx, lx, ly + halfH * 0.95, halfW * 1.12, halfH * 0.45);
 
+  const housingLw = compactMarkedFloor ? Math.max(0.45, 0.65 * scale) : Math.max(0.8, 0.95 * scale);
+  const roofLw = compactMarkedFloor ? Math.max(0.45, 0.6 * scale) : Math.max(0.8, 0.9 * scale);
+
   // Carved dark stone plinth base.
   ctx.fillStyle = p.wallShadowInk;
   ctx.fillRect(lx - halfW * 0.96, ly + halfH * 0.46, halfW * 1.92, halfH * 0.48);
   ctx.strokeStyle = withAlpha(p.wallTrimSubtle, 0.72);
-  ctx.lineWidth = Math.max(0.8, 0.95 * scale);
+  ctx.lineWidth = housingLw;
   ctx.strokeRect(lx - halfW * 0.96, ly + halfH * 0.46, halfW * 1.92, halfH * 0.48);
 
   // Carved stone lantern housing box (uses raised wallCap on Floors 2-5 for crisp relief against south wallFace).
   ctx.fillStyle = floor === 1 ? PALETTE.bgElevated : p.wallCap;
   ctx.fillRect(lx - halfW * 0.74, ly - halfH * 0.46, halfW * 1.48, halfH * 0.94);
   ctx.strokeStyle = withAlpha(p.wallTrimStrong, 0.75);
-  ctx.lineWidth = Math.max(0.8, 0.95 * scale);
+  ctx.lineWidth = housingLw;
   ctx.strokeRect(lx - halfW * 0.74, ly - halfH * 0.46, halfW * 1.48, halfH * 0.94);
 
   // Miniature upturned Eastern stone pavilion eaves cap.
@@ -1359,13 +1389,27 @@ function drawLanternSconce(
   ctx.closePath();
   ctx.fill();
   ctx.strokeStyle = withAlpha(p.wallTrimStrong, 0.78);
-  ctx.lineWidth = Math.max(0.8, 0.9 * scale);
-  ctx.stroke();
+  ctx.lineWidth = roofLw;
+  if (compactMarkedFloor) {
+    const prevJoin = ctx.lineJoin;
+    ctx.lineJoin = 'round';
+    try {
+      ctx.stroke();
+    } finally {
+      ctx.lineJoin = prevJoin;
+    }
+  } else {
+    ctx.stroke();
+  }
 
   // Glowing warm amber core: amberBright inside amberPrimary.
   const coreScale = 0.94 + 0.08 * breath;
-  const outerCoreR = Math.max(1.2, size * 0.056 * coreScale);
-  const innerCoreR = Math.max(0.8, size * 0.03 * coreScale);
+  const outerCoreR = compactMarkedFloor
+    ? Math.max(0.55, size * 0.036 * coreScale)
+    : Math.max(1.2, size * 0.056 * coreScale);
+  const innerCoreR = compactMarkedFloor
+    ? Math.max(0.35, size * 0.02 * coreScale)
+    : Math.max(0.8, size * 0.03 * coreScale);
 
   ctx.fillStyle = isVisible ? p.lanternCorePrimary : p.lanternCoreMuted;
   ctx.beginPath();
@@ -5124,7 +5168,7 @@ function clampCorrodeTickArm(
   clearRadius: number,
 ): number {
   const perp = distPerp - halfLw;
-  if (perp >= clearRadius) {
+  if (clearRadius <= 0 || perp >= clearRadius) {
     return baseArm;
   }
   const safePerp = perp > 0 ? perp : 0;
@@ -5181,9 +5225,11 @@ export function traceCorrodeTideCornerTicks(
   }
   const baseClearRadius = tileSize * CORRODE_TICK_SEAL_CLEAR_RADIUS_FACTOR;
   const clearRadius =
-    clearRadiusOverride !== undefined && clearRadiusOverride > baseClearRadius
-      ? clearRadiusOverride
-      : baseClearRadius;
+    clearRadiusOverride === 0
+      ? 0
+      : clearRadiusOverride !== undefined && clearRadiusOverride > baseClearRadius
+        ? clearRadiusOverride
+        : baseClearRadius;
   const maskedEdges = edgeMask & 0x0f;
   const activeMask = tileSize >= DOORWAY_THRESHOLD_MIN_TILE_SIZE ? maskedEdges : 0;
   const effInset = inset >= halfLw ? inset : halfLw;
@@ -5275,7 +5321,7 @@ function traceCorrodeSurgeHorizEdge(
   clearRadius: number,
 ): void {
   const perp = Math.abs(y - cy) - halfLw;
-  if (perp >= clearRadius) {
+  if (clearRadius <= 0 || perp >= clearRadius) {
     ctx.moveTo(x0, y);
     ctx.lineTo(x1, y);
     return;
@@ -5306,7 +5352,7 @@ function traceCorrodeSurgeVertEdge(
   clearRadius: number,
 ): void {
   const perp = Math.abs(x - cx) - halfLw;
-  if (perp >= clearRadius) {
+  if (clearRadius <= 0 || perp >= clearRadius) {
     ctx.moveTo(x, y0);
     ctx.lineTo(x, y1);
     return;
@@ -5368,14 +5414,18 @@ export function traceCorrodeTideSurgeRim(
   const halfTile = tileSize * 0.5;
   const baseClearRadius = tileSize * CORRODE_TICK_SEAL_CLEAR_RADIUS_FACTOR;
   const clearRadius =
-    clearRadiusOverride !== undefined && clearRadiusOverride > baseClearRadius
-      ? clearRadiusOverride
-      : baseClearRadius;
+    clearRadiusOverride === 0
+      ? 0
+      : clearRadiusOverride !== undefined && clearRadiusOverride > baseClearRadius
+        ? clearRadiusOverride
+        : baseClearRadius;
   const baseSmallClear = tileSize * SURGE_RIM_SMALL_TILE_CLEAR_RADIUS_FACTOR;
   const minClearDist =
-    clearRadiusOverride !== undefined && clearRadiusOverride > baseSmallClear
-      ? clearRadiusOverride
-      : baseSmallClear;
+    clearRadiusOverride === 0
+      ? 0
+      : clearRadiusOverride !== undefined && clearRadiusOverride > baseSmallClear
+        ? clearRadiusOverride
+        : baseSmallClear;
   const maskedEdges = edgeMask & 0x0f;
   const activeMask = tileSize >= DOORWAY_THRESHOLD_MIN_TILE_SIZE ? maskedEdges : 0;
   if (activeMask === 0) {
@@ -5748,7 +5798,11 @@ function drawCorrodeTideOverlayInternal(
             sillInset,
             exploredLw * 0.5,
             edgeMask,
-            cell.marker === 'boss' ? bossClearRadius : undefined,
+            cell.marker === 'boss'
+              ? bossClearRadius
+              : edgeMask === 15 && !hasKnownRoomMarkerStyle(cell.marker)
+                ? 0
+                : undefined,
           );
         }
       }
@@ -5797,7 +5851,11 @@ function drawCorrodeTideOverlayInternal(
               sillInset,
               calmLw * 0.5,
               edgeMask,
-              cell.marker === 'boss' ? visibleBossClearRadius : undefined,
+              cell.marker === 'boss'
+                ? visibleBossClearRadius
+                : edgeMask === 15 && !hasKnownRoomMarkerStyle(cell.marker)
+                  ? 0
+                  : undefined,
             );
           }
         }
@@ -5878,7 +5936,11 @@ function drawCorrodeTideOverlayInternal(
               bracketSillInset,
               warnLw * 0.5,
               edgeMask,
-              cell.marker === 'boss' ? visibleBossClearRadius : undefined,
+              cell.marker === 'boss'
+                ? visibleBossClearRadius
+                : edgeMask === 15 && !hasKnownRoomMarkerStyle(cell.marker)
+                  ? 0
+                  : undefined,
             );
           }
         }
@@ -5943,7 +6005,11 @@ function drawCorrodeTideOverlayInternal(
             rimSillInset,
             rimHalfLw,
             edgeMask,
-            cell.marker === 'boss' ? visibleBossClearRadius : undefined,
+            cell.marker === 'boss'
+              ? visibleBossClearRadius
+              : edgeMask === 15 && !hasKnownRoomMarkerStyle(cell.marker)
+                ? 0
+                : undefined,
           );
         }
       }
@@ -6298,11 +6364,18 @@ export function drawPatrolLanternBeacon(
   const scale = effSize / TILE_METRICS.size;
   const isCompactHover = effSize < 20;
   const compactClamp = Math.min(1, tileSize / TILE_METRICS.size);
+  let tinyHoverFactor = 1;
+  if (beaconScale < 1 && tileSize < 16) {
+    const rawBlend = (1 - beaconScale) / (1 - PATROL_LANTERN_MARKER_SCALE);
+    const hoverBlend = rawBlend >= 1 ? 1 : rawBlend;
+    tinyHoverFactor = 1 - 0.22 * hoverBlend;
+  }
+  const hoverCompactClamp = compactClamp * tinyHoverFactor;
   const bobAmp = effSize * 0.045;
   const bob = Math.sin(bobPhase) * bobAmp;
   const breath = 0.5 + 0.5 * Math.sin(breathPhase);
   const ly = cy + bob;
-  const r = effSize * 0.24;
+  const r = effSize * 0.24 * tinyHoverFactor;
   const rx = r;
   const ry = r * 1.06;
 
@@ -6366,7 +6439,7 @@ export function drawPatrolLanternBeacon(
     const bailY = ly - ry * 1.12;
     const bailR =
       beaconScale < 1 && isCompactHover && tileSize < 17
-        ? Math.max(1.5 * beaconScale * compactClamp, r * 0.22)
+        ? Math.max(1.5 * beaconScale * hoverCompactClamp, r * 0.22)
         : Math.max(1.5 * beaconScale, r * 0.22);
     const finialTopY = ly + ry * 0.92;
     const finialBotY = ly + ry * 1.28;
@@ -6375,7 +6448,7 @@ export function drawPatrolLanternBeacon(
     ctx.lineJoin = 'round';
     ctx.strokeStyle = p.abyssBg;
     ctx.lineWidth = isCompactHover
-      ? Math.max(1.25 * compactClamp, 2.7 * scale)
+      ? Math.max(1.25 * hoverCompactClamp, 2.7 * scale)
       : Math.max(2.2 * beaconScale, 2.7 * scale);
     ctx.beginPath();
     ctx.arc(cx, bailY, bailR, 0, Math.PI * 2);
@@ -6385,7 +6458,7 @@ export function drawPatrolLanternBeacon(
 
     ctx.strokeStyle = p.wallTrimStrong;
     ctx.lineWidth = isCompactHover
-      ? Math.max(0.85 * compactClamp, 1.45 * scale)
+      ? Math.max(0.85 * hoverCompactClamp, 1.45 * scale)
       : Math.max(1.15 * beaconScale, 1.45 * scale);
     ctx.beginPath();
     ctx.arc(cx, bailY, bailR, 0, Math.PI * 2);
@@ -6398,7 +6471,7 @@ export function drawPatrolLanternBeacon(
     ctx.arc(
       cx,
       finialBotY,
-      isCompactHover ? Math.max(0.75 * compactClamp, r * 0.12) : Math.max(1.1 * beaconScale, r * 0.12),
+      isCompactHover ? Math.max(0.75 * hoverCompactClamp, r * 0.12) : Math.max(1.1 * beaconScale, r * 0.12),
       0,
       Math.PI * 2,
     );
@@ -6410,14 +6483,14 @@ export function drawPatrolLanternBeacon(
     ctx.fill();
     ctx.strokeStyle = p.abyssBg;
     ctx.lineWidth = isCompactHover
-      ? Math.max(1.35 * compactClamp, 3.2 * scale)
+      ? Math.max(1.35 * hoverCompactClamp, 3.2 * scale)
       : Math.max(2.6 * beaconScale, 3.2 * scale);
     ctx.lineJoin = 'miter';
     ctx.stroke();
 
     ctx.strokeStyle = p.wallTrimStrong;
     ctx.lineWidth = isCompactHover
-      ? Math.max(0.9 * compactClamp, 1.95 * scale)
+      ? Math.max(0.9 * hoverCompactClamp, 1.95 * scale)
       : Math.max(1.55 * beaconScale, 1.95 * scale);
     ctx.stroke();
 
@@ -6435,7 +6508,7 @@ export function drawPatrolLanternBeacon(
       cx,
       ly,
       isCompactHover
-        ? Math.max(1.65 * compactClamp, r * (0.44 + 0.05 * breath))
+        ? Math.max(1.65 * hoverCompactClamp, r * (0.44 + 0.05 * breath))
         : Math.max(1.8 * beaconScale, r * (0.44 + 0.05 * breath)),
       0,
       Math.PI * 2,
@@ -6448,7 +6521,7 @@ export function drawPatrolLanternBeacon(
       cx,
       ly,
       isCompactHover
-        ? Math.max(1.05 * compactClamp, r * (0.26 + 0.03 * breath))
+        ? Math.max(1.05 * hoverCompactClamp, r * (0.26 + 0.03 * breath))
         : Math.max(1.2 * beaconScale, r * (0.26 + 0.03 * breath)),
       0,
       Math.PI * 2,
@@ -6460,7 +6533,7 @@ export function drawPatrolLanternBeacon(
     ctx.arc(
       cx,
       ly,
-      isCompactHover ? Math.max(0.65 * compactClamp, r * 0.1) : Math.max(0.85 * beaconScale, r * 0.1),
+      isCompactHover ? Math.max(0.65 * hoverCompactClamp, r * 0.1) : Math.max(0.85 * beaconScale, r * 0.1),
       0,
       Math.PI * 2,
     );
@@ -6501,7 +6574,13 @@ function drawLightPoolsForClip(
       if (lanternCell === undefined || lanternCell === null) continue;
       const tx = originX + lanternCell.x * tileSize;
       const ty = originY + lanternCell.y * tileSize;
-      const anchor = getLanternAnchor(lanternCell.walkable, tx, ty, tileSize);
+      const anchor = getLanternAnchor(
+        lanternCell.walkable,
+        tx,
+        ty,
+        tileSize,
+        hasKnownRoomMarkerStyle(lanternCell.marker),
+      );
       const phase = getVisualPhase('lantern', lanternCell.x, lanternCell.y);
       const breath = Math.sin(t * 2.4 + phase);
       const radius = tileSize * TILE_METRICS.lanternRadiusTiles * (0.96 + 0.04 * breath);

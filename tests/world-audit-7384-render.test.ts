@@ -1427,11 +1427,11 @@ describe('Audit 7384 #2 [P1] + #6 [P2] render geometry regressions', () => {
     baseTick.ctx.beginPath();
     traceCorrodeTideCornerTicks(baseTick.ctx, 0, 0, 48, 3.84, 9.6, 8.6, 0.8, 3);
     baseTick.ctx.stroke();
-    const zeroTick = createSpyCtx();
-    zeroTick.ctx.beginPath();
-    traceCorrodeTideCornerTicks(zeroTick.ctx, 0, 0, 48, 3.84, 9.6, 8.6, 0.8, 3, 0);
-    zeroTick.ctx.stroke();
-    expect(zeroTick.paints).toEqual(baseTick.paints);
+    const smallPosTick = createSpyCtx();
+    smallPosTick.ctx.beginPath();
+    traceCorrodeTideCornerTicks(smallPosTick.ctx, 0, 0, 48, 3.84, 9.6, 8.6, 0.8, 3, 1);
+    smallPosTick.ctx.stroke();
+    expect(smallPosTick.paints).toEqual(baseTick.paints);
 
     // (c) Exhaustive edgeMask = 0..15 boss clearance sweep across ts = 16..64
     for (let ts = 16; ts <= 64; ts += 1) {
