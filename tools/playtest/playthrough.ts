@@ -29,12 +29,14 @@ import {
   type LongTaskSummary,
   type ProbeTelemetrySegment,
   type SettlementSnapshot,
+  type UiLayoutOverflowSample,
 } from './probe';
 import {
   BattleUiMirror,
   decideBattleAction,
   decideExploreAction,
   hashShadow,
+  resolveEngineExpectedPactReplaceSlot,
   stepShadow,
   verifyDomMatchesShadow,
   type BotActionPlan,
@@ -59,11 +61,54 @@ export interface BattleLogEntry {
   readonly encounterId: string;
   readonly tier: 'common' | 'elite' | 'boss';
   readonly enemySpeciesIds: readonly string[];
+  readonly hasBossState?: boolean;
+  readonly bossArchetypeId?: string | null;
   readonly turns: number;
   readonly partyHpBefore: readonly number[];
   readonly partyHpAfter: readonly number[];
   readonly outcome: 'won' | 'pacted' | 'fled' | 'lost' | 'aborted';
   readonly pactedSpeciesId: string | null;
+}
+
+export interface UiLayoutWarning {
+  readonly kind: UiLayoutOverflowSample['kind'];
+  readonly selector: string;
+  readonly axis: 'x' | 'y';
+  readonly maxScrollPx: number;
+  readonly minClientPx: number;
+  readonly count: number;
+  readonly firstCheckpoint: string;
+  readonly sampleText: string;
+}
+
+/**
+ * Returns the DOM sync timeout for a post-action step. Terminal battle outcomes
+ * (`victory` / `gameover`) use a generous `5000ms` window (matching `leavingBattle`
+ * outro polling) so extended boss-defeat / pact outros never trip the `1500ms` default.
+ */
+export function resolveStepSyncTimeoutMs(endedBattleToTerminal: boolean): number {
+  return endedBattleToTerminal ? 5000 : 1500;
+}
+
+/**
+ * Verifies that an open `pactReplaceModal`'s `[aria-current="true"][data-slot-index]`
+ * matches the engine-expected default replacement slot. Unlike `undefined` (legacy mock
+ * snapshots without the field), an explicit `null` on an open modal indicates the
+ * expected recommendation marker is missing from DOM and MUST be reported as a mismatch.
+ */
+export function verifyPactReplaceRecommendedSlot(
+  domRecommendedSlot: number | null | undefined,
+  expectedEngineSlot: number,
+  context: string,
+  targetSpeciesId?: string,
+): string | null {
+  if (domRecommendedSlot === undefined) {
+    return null;
+  }
+  if (domRecommendedSlot !== expectedEngineSlot) {
+    return `[${context}] pactReplaceModal recommendedSlotIndex mismatch: DOM=${String(domRecommendedSlot)} vs engine=${expectedEngineSlot} (target=${String(targetSpeciesId)})`;
+  }
+  return null;
 }
 
 export interface ReloadSegmentMetrics {
@@ -246,6 +291,7 @@ export interface PlaythroughSummary {
   readonly errors: readonly BrowserErrorEvent[];
   readonly warnings: readonly BrowserErrorEvent[];
   readonly desyncErrors: readonly string[];
+  readonly uiLayoutWarnings?: readonly UiLayoutWarning[];
   readonly screenshotsEnabled: boolean;
   readonly screenshots: readonly string[];
 }
@@ -1502,6 +1548,46 @@ export async function playRunOnPage(options: PlayRunOnPageOptions): Promise<Play
     desyncErrors.push(`[${options.runLabel}/boot] Main game canvas appears blank at explore-start`);
   }
   const domCheckpoints: string[] = [serializeDomCheckpoint('initial-explore', bootSync.dom)];
+  const uiLayoutWarningMap = new Map<
+    string,
+    {
+      readonly kind: UiLayoutOverflowSample['kind'];
+      readonly selector: string;
+      readonly axis: 'x' | 'y';
+      maxScrollPx: number;
+      minClientPx: number;
+      count: number;
+      readonly firstCheckpoint: string;
+      readonly sampleText: string;
+    }
+  >();
+  const recordUiLayoutOverflows = (checkpoint: string, dom: DomSnapshot): void => {
+    const samples = dom.uiLayoutOverflows;
+    if (!samples || samples.length === 0) {
+      return;
+    }
+    for (const s of samples) {
+      const key = `${s.kind}|${s.selector}|${s.axis}`;
+      const existing = uiLayoutWarningMap.get(key);
+      if (existing === undefined) {
+        uiLayoutWarningMap.set(key, {
+          kind: s.kind,
+          selector: s.selector,
+          axis: s.axis,
+          maxScrollPx: s.scrollPx,
+          minClientPx: s.clientPx,
+          count: 1,
+          firstCheckpoint: checkpoint,
+          sampleText: s.sampleText,
+        });
+      } else {
+        existing.count += 1;
+        if (s.scrollPx > existing.maxScrollPx) existing.maxScrollPx = s.scrollPx;
+        if (s.clientPx < existing.minClientPx) existing.minClientPx = s.clientPx;
+      }
+    }
+  };
+  recordUiLayoutOverflows('initial-explore', bootSync.dom);
   await maybeShot('explore-start');
 
   let actionsTaken = 0;
@@ -1566,6 +1652,8 @@ export async function playRunOnPage(options: PlayRunOnPageOptions): Promise<Play
     readonly encounterId: string;
     readonly tier: 'common' | 'elite' | 'boss';
     readonly enemySpeciesIds: readonly string[];
+    readonly hasBossState: boolean;
+    readonly bossArchetypeId: string | null;
     readonly partyHpBefore: readonly number[];
     turns: number;
     pactedSpeciesId: string | null;
@@ -1701,10 +1789,12 @@ export async function playRunOnPage(options: PlayRunOnPageOptions): Promise<Play
       await page.waitAnimationFrame();
       const modalDeadline = Date.now() + 1500;
       let modalOpened = false;
+      let openedModalDom: DomSnapshot | null = null;
       while (Date.now() < modalDeadline) {
         const domMid = await readDomSnapshot(page);
         if (domMid.pactReplaceOpen) {
           modalOpened = true;
+          openedModalDom = domMid;
           break;
         }
         await sleep(20);
@@ -1715,6 +1805,28 @@ export async function playRunOnPage(options: PlayRunOnPageOptions): Promise<Play
         );
         outcome = 'desync_aborted';
         break;
+      }
+      if (openedModalDom !== null) {
+        recordUiLayoutOverflows(`pact-replace#act${actionsTaken}`, openedModalDom);
+        if (prevShadow.battle !== null) {
+          const targetIdx =
+            plan.simInput.type === 'attempt_pact' ? (plan.simInput.targetIndex ?? 0) : 0;
+          const targetSpeciesId = prevShadow.battle.enemies[targetIdx]?.speciesId;
+          const expectedEngineRecSlot = resolveEngineExpectedPactReplaceSlot(
+            prevShadow.party.members,
+            prevShadow.party.activeIndex,
+            targetSpeciesId,
+          );
+          const mismatch = verifyPactReplaceRecommendedSlot(
+            openedModalDom.pactReplaceRecommendedSlot,
+            expectedEngineRecSlot,
+            `${options.runLabel}/act#${actionsTaken}`,
+            targetSpeciesId,
+          );
+          if (mismatch !== null) {
+            desyncErrors.push(mismatch);
+          }
+        }
       }
       const confirmKey = plan.keys[plan.keys.length - 1] ?? 'Enter';
       await page.pressKey(confirmKey);
@@ -1790,6 +1902,8 @@ export async function playRunOnPage(options: PlayRunOnPageOptions): Promise<Play
         encounterId,
         tier,
         enemySpeciesIds: (nextShadow.battle?.enemies ?? []).map((e) => e.speciesId),
+        hasBossState: nextShadow.battle?.bossState != null,
+        bossArchetypeId: nextShadow.battle?.bossState?.archetypeId ?? null,
         partyHpBefore: prevShadow.party.members.map((m) => m.hp),
         turns: nextShadow.battle?.turn ?? 1,
         pactedSpeciesId: null,
@@ -1856,6 +1970,7 @@ export async function playRunOnPage(options: PlayRunOnPageOptions): Promise<Play
         maxRelicSynergiesActive = battleSync.dom.relicSynergyActiveCount ?? 0;
       }
       desyncErrors.push(...battleSync.errors);
+      recordUiLayoutOverflows(`battle-enter#${battlesEntered}`, battleSync.dom);
       domCheckpoints.push(serializeDomCheckpoint(`battle-enter#${battlesEntered}`, battleSync.dom));
     } else if (leavingBattle) {
       mirror.reset();
@@ -1876,6 +1991,8 @@ export async function playRunOnPage(options: PlayRunOnPageOptions): Promise<Play
           encounterId: activeBattleTracker.encounterId,
           tier: activeBattleTracker.tier,
           enemySpeciesIds: activeBattleTracker.enemySpeciesIds,
+          hasBossState: activeBattleTracker.hasBossState,
+          bossArchetypeId: activeBattleTracker.bossArchetypeId,
           turns: activeBattleTracker.turns,
           partyHpBefore: activeBattleTracker.partyHpBefore,
           partyHpAfter: shadow.party.members.map((m) => m.hp),
@@ -1914,6 +2031,7 @@ export async function playRunOnPage(options: PlayRunOnPageOptions): Promise<Play
         maxRelicSynergiesActive = postBattleSync.dom.relicSynergyActiveCount ?? 0;
       }
       desyncErrors.push(...postBattleSync.errors);
+      recordUiLayoutOverflows(`battle-exit#${battlesEntered}`, postBattleSync.dom);
       domCheckpoints.push(serializeDomCheckpoint(`battle-exit#${battlesEntered}`, postBattleSync.dom));
       if (
         !capturedBattleRewardShot &&
@@ -1941,6 +2059,8 @@ export async function playRunOnPage(options: PlayRunOnPageOptions): Promise<Play
           encounterId: activeBattleTracker.encounterId,
           tier: activeBattleTracker.tier,
           enemySpeciesIds: activeBattleTracker.enemySpeciesIds,
+          hasBossState: activeBattleTracker.hasBossState,
+          bossArchetypeId: activeBattleTracker.bossArchetypeId,
           turns: activeBattleTracker.turns,
           partyHpBefore: activeBattleTracker.partyHpBefore,
           partyHpAfter: shadow.party.members.map((m) => m.hp),
@@ -1980,12 +2100,18 @@ export async function playRunOnPage(options: PlayRunOnPageOptions): Promise<Play
         shadow.phase === 'battle' && shadow.battle !== null && mirror.hasManualTargetSelection
           ? mirror.resolveSelectedTargetIndex(shadow.battle)
           : undefined;
-      const stepSync = await waitForDomSync(page, shadow, {
-        checkCoords: shadow.phase === 'explore',
-        checkBindingChance: shadow.phase === 'battle',
-        ...(selectedTargetIdx !== undefined ? { selectedTargetIndex: selectedTargetIdx } : {}),
-        context: `${options.runLabel}/act#${actionsTaken}/${plan.reason}`,
-      });
+      const stepSync = await waitForDomSync(
+        page,
+        shadow,
+        {
+          checkCoords: shadow.phase === 'explore',
+          checkBindingChance: shadow.phase === 'battle',
+          ...(selectedTargetIdx !== undefined ? { selectedTargetIndex: selectedTargetIdx } : {}),
+          context: `${options.runLabel}/act#${actionsTaken}/${plan.reason}`,
+        },
+        resolveStepSyncTimeoutMs(endedBattleToTerminal),
+      );
+      recordUiLayoutOverflows(`act#${actionsTaken}/${plan.reason}`, stepSync.dom);
       if (shadow.phase === 'battle') {
         // Anchor battle same-action cadence strictly AFTER waitForDomSync confirms
         // ExploreScene actually committed the turn and re-armed armBattleTurnCadence()
@@ -2094,6 +2220,7 @@ export async function playRunOnPage(options: PlayRunOnPageOptions): Promise<Play
 
   await sleep(60);
   const finalDom = await readDomSnapshot(page);
+  recordUiLayoutOverflows('final-dom', finalDom);
   domCheckpoints.push(serializeDomCheckpoint('final-dom', finalDom));
   const browserDomDigest = computeBrowserDomDigest(domCheckpoints);
   await maybeShot('final');
@@ -2141,6 +2268,8 @@ export async function playRunOnPage(options: PlayRunOnPageOptions): Promise<Play
       encounterId: activeBattleTracker.encounterId,
       tier: activeBattleTracker.tier,
       enemySpeciesIds: activeBattleTracker.enemySpeciesIds,
+      hasBossState: activeBattleTracker.hasBossState,
+      bossArchetypeId: activeBattleTracker.bossArchetypeId,
       turns: activeBattleTracker.turns,
       partyHpBefore: activeBattleTracker.partyHpBefore,
       partyHpAfter: shadow.party.members.map((m) => m.hp),
@@ -2216,6 +2345,9 @@ export async function playRunOnPage(options: PlayRunOnPageOptions): Promise<Play
     errors: telemetry.errors,
     warnings: telemetry.warnings,
     desyncErrors,
+    ...(uiLayoutWarningMap.size > 0
+      ? { uiLayoutWarnings: Array.from(uiLayoutWarningMap.values()) }
+      : {}),
     screenshotsEnabled: options.screenshotsDir !== null,
     screenshots,
   };
