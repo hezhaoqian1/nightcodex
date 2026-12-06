@@ -7037,8 +7037,8 @@ function stepInternal(state: RunState, input: Input, content?: ContentPack): Run
             { type: 'reward_chosen', optionIndex: normalizedIdx },
             {
               type: 'battle_reward_claimed',
-              encounterId: offer.encounterId,
-              source: offer.source,
+              encounterId: typeof offer.encounterId === 'string' ? offer.encounterId : '',
+              source: offer.source === 'boss' ? 'boss' : 'elite',
               relicId: chosenId,
             },
           ],

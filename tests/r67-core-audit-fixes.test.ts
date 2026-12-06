@@ -621,6 +621,75 @@ describe('[R67-3][P1] choose_reward safely guards null/non-array pendingBattleRe
     expect(claimedShrine.pendingShrineOffer).toBeUndefined();
     expect(claimedShrine.relics.some((r) => r.id === firstRelicId)).toBe(true);
   });
+
+  it('sanitizes malformed encounterId/source/shrineId symmetrically across battle_reward_claimed, battle_reward_skipped, and shrine_claimed events', () => {
+    const baseRun = createRun(67303, {
+      starterParty: DEFAULT_STARTERS,
+      content: CONTENT_PACK,
+      battleRewardMode: true,
+      shrineChoiceMode: true,
+    });
+    const firstRelicId = CONTENT_PACK.relics[0]!.id;
+
+    const corruptBattleOffer = {
+      encounterId: null,
+      source: 'corrupt',
+      relicIds: [firstRelicId],
+    } as unknown as BattleRewardOffer;
+    const stateWithCorruptBattleOffer: RunState = {
+      ...baseRun,
+      pendingBattleReward: corruptBattleOffer,
+    };
+
+    const claimed = step(
+      stateWithCorruptBattleOffer,
+      { type: 'choose_reward', optionIndex: 0 },
+      CONTENT_PACK,
+    );
+    expect(claimed.pendingBattleReward).toBeUndefined();
+    expect(claimed.lastEvents).toEqual([
+      { type: 'reward_chosen', optionIndex: 0 },
+      {
+        type: 'battle_reward_claimed',
+        encounterId: '',
+        source: 'elite',
+        relicId: firstRelicId,
+      },
+    ]);
+
+    const skipped = step(
+      stateWithCorruptBattleOffer,
+      { type: 'choose_reward', optionIndex: -1 },
+      CONTENT_PACK,
+    );
+    expect(skipped.pendingBattleReward).toBeUndefined();
+    expect(skipped.lastEvents).toEqual([
+      {
+        type: 'battle_reward_skipped',
+        encounterId: '',
+        source: 'elite',
+      },
+    ]);
+
+    const corruptShrineOffer = {
+      shrineId: null,
+      relicIds: [firstRelicId],
+    } as unknown as ShrineOffer;
+    const claimedShrine = step(
+      { ...baseRun, pendingShrineOffer: corruptShrineOffer },
+      { type: 'choose_reward', optionIndex: 0 },
+      CONTENT_PACK,
+    );
+    expect(claimedShrine.pendingShrineOffer).toBeUndefined();
+    expect(claimedShrine.lastEvents).toEqual([
+      { type: 'reward_chosen', optionIndex: 0 },
+      {
+        type: 'shrine_claimed',
+        shrineId: '',
+        pos: claimedShrine.dungeon.playerPos,
+      },
+    ]);
+  });
 });
 
 // =============================================================================
