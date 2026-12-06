@@ -284,6 +284,7 @@ interface ParticleSlot {
   alpha: number;
   freezeDuringHitstop: boolean;
   suppressCoreFlare: boolean;
+  isLevelUpMote: boolean;
 }
 
 type StageEffectKind =
@@ -465,9 +466,10 @@ function clamp(value: number, min: number, max: number): number {
   return value;
 }
 
-function isFinitePoint(point: Point2D | undefined): point is Point2D {
+function isFinitePoint(point: Point2D | null | undefined): point is Point2D {
   return (
-    point !== undefined &&
+    point != null &&
+    typeof point === 'object' &&
     Number.isFinite(point.x) &&
     Number.isFinite(point.y)
   );
@@ -540,6 +542,7 @@ function createEmptyParticleSlot(): ParticleSlot {
     alpha: 1,
     freezeDuringHitstop: false,
     suppressCoreFlare: false,
+    isLevelUpMote: false,
   };
 }
 
@@ -570,7 +573,7 @@ function extractPositiveInt(value: number | null): number | null {
 }
 
 function extractLabelNumberSum(label: string | undefined): number | null {
-  if (!label) {
+  if (typeof label !== 'string' || label.length === 0) {
     return null;
   }
   const matches = label.match(CALLOUT_POSITIVE_NUM_RE);
@@ -588,7 +591,7 @@ function extractLabelNumberSum(label: string | undefined): number | null {
 }
 
 function normalizeCompactStatusToken(raw: string): string {
-  const trimmed = raw.trim();
+  const trimmed = typeof raw === 'string' ? raw.trim() : '';
   const match = CLARITY_STATUS_TOKEN_RE.exec(trimmed);
   if (match === null) {
     return trimmed;
@@ -732,6 +735,29 @@ function traceChamferedRect(
   ctx.lineTo(-halfW, halfH - c);
   ctx.lineTo(-halfW, -halfH + c);
   ctx.closePath();
+}
+
+function tracePlainHitContactNotch(
+  ctx: CanvasRenderingContext2D,
+  dirAngle: number,
+  ease: number,
+  scale: number,
+  backRow: boolean,
+): void {
+  const notchS = Math.min(scale, backRow ? 0.85 : 1.15);
+  const fx = Math.cos(dirAngle);
+  const fy = Math.sin(dirAngle);
+  const px = -fy;
+  const py = fx;
+  const innerF = (6.5 + 4 * ease) * notchS;
+  const outerF = (2.0 + 4 * ease) * notchS;
+  const innerP = (3.2 + 2.0 * ease) * notchS;
+  const outerP = (9.5 + 5.5 * ease) * notchS;
+
+  ctx.moveTo(fx * innerF + px * innerP, fy * innerF + py * innerP);
+  ctx.lineTo(fx * outerF + px * outerP, fy * outerF + py * outerP);
+  ctx.moveTo(fx * innerF - px * innerP, fy * innerF - py * innerP);
+  ctx.lineTo(fx * outerF - px * outerP, fy * outerF - py * outerP);
 }
 
 function getStageEffectPriority(kind: StageEffectKind): number {
@@ -1526,6 +1552,7 @@ export class BattleVfxDirector {
   private readonly hitFlashes: UnitHitFlash[] = [];
   private readonly pendingExternalFlashClocksMs: number[] = [];
   private readonly pendingDroppedFlashClocksMs: number[] = [];
+  private readonly pendingDroppedGlobalFlashClocksMs: number[] = [];
 
   private hasRelicSynergyHudBounds = false;
   private relicSynergyHudMinX = 0;
@@ -1687,6 +1714,28 @@ export class BattleVfxDirector {
     this.pendingDroppedFlashClocksMs.push(clockMs);
   }
 
+  private recordPendingDroppedGlobalFlashClock(clockMs: number): void {
+    if (this.reducedMotion || !Number.isFinite(clockMs)) {
+      return;
+    }
+    if (clockMs <= this.elapsedClockMs + TIME_EPSILON_MS) {
+      this.recordGlobalFlashClock(clockMs);
+      return;
+    }
+    for (let i = 0; i < this.pendingDroppedGlobalFlashClocksMs.length; i++) {
+      if (Math.abs(this.pendingDroppedGlobalFlashClocksMs[i]! - clockMs) <= TIME_EPSILON_MS) {
+        return;
+      }
+    }
+    if (
+      this.pendingDroppedGlobalFlashClocksMs.length >=
+      BattleVfxDirector.MAX_PENDING_DROPPED_FLASH_CLOCKS
+    ) {
+      this.pendingDroppedGlobalFlashClocksMs.shift();
+    }
+    this.pendingDroppedGlobalFlashClocksMs.push(clockMs);
+  }
+
   private isAllowedByGlobalFlashClock(effectiveClockMs: number): boolean {
     if (this.lastShownGlobalFlashClockMs === Number.NEGATIVE_INFINITY) {
       return true;
@@ -1828,6 +1877,13 @@ export class BattleVfxDirector {
         return false;
       }
     }
+    for (let j = 0; j < this.pendingDroppedGlobalFlashClocksMs.length; j++) {
+      const dropClock = this.pendingDroppedGlobalFlashClocksMs[j]!;
+      const diffMs = Math.abs(effectiveClockMs - dropClock);
+      if (diffMs > UNIT_HIT_FLASH_SAME_BEAT_MS && diffMs < IMPACT_FLASH_MIN_INTERVAL_MS) {
+        return false;
+      }
+    }
     return true;
   }
 
@@ -1902,7 +1958,25 @@ export class BattleVfxDirector {
         return false;
       }
     }
+    for (let j = 0; j < this.pendingDroppedGlobalFlashClocksMs.length; j++) {
+      const dropClock = this.pendingDroppedGlobalFlashClocksMs[j]!;
+      const diffMs = Math.abs(effectiveClockMs - dropClock);
+      if (diffMs > UNIT_HIT_FLASH_SAME_BEAT_MS && diffMs < IMPACT_FLASH_MIN_INTERVAL_MS) {
+        return false;
+      }
+    }
     return true;
+  }
+
+  private resolveCoalescedSuppressCoreFlare(
+    existingSuppress: boolean | undefined,
+    effectSuppress: boolean | undefined,
+    mergedAgeMs: number,
+  ): boolean {
+    if (this.isReducedStimulus() || (existingSuppress === true && effectSuppress === true)) {
+      return true;
+    }
+    return this.wouldExceedFlashRateAt(Math.max(0, -mergedAgeMs));
   }
 
   private pushStageEffect(effect: StageEffect): void {
@@ -1929,9 +2003,13 @@ export class BattleVfxDirector {
           existing.durationMs = Math.max(existing.durationMs, effect.durationMs);
           existing.isHeavy = existing.isHeavy || effect.isHeavy;
           existing.isDetonate = existing.isDetonate === true || effect.isDetonate === true;
-          existing.suppressCoreFlare =
-            existing.suppressCoreFlare === true && effect.suppressCoreFlare === true;
-          existing.ageMs = mergeCoalescedAgeMs(existing.ageMs, effect.ageMs);
+          const mergedAgeMs = mergeCoalescedAgeMs(existing.ageMs, effect.ageMs);
+          existing.suppressCoreFlare = this.resolveCoalescedSuppressCoreFlare(
+            existing.suppressCoreFlare,
+            effect.suppressCoreFlare,
+            mergedAgeMs,
+          );
+          existing.ageMs = mergedAgeMs;
           return;
         }
       }
@@ -2083,6 +2161,36 @@ export class BattleVfxDirector {
                     }
                   }
                 }
+                if (this.activeParticleCount > 0) {
+                  for (let j = 0; j < this.particleCapacity; j++) {
+                    const p = this.particles[j];
+                    if (p === undefined || !p.active || p.ageMs >= 0) {
+                      continue;
+                    }
+                    if (
+                      Math.abs(p.ageMs - prevAgeMs) <= UNIT_HIT_FLASH_SAME_BEAT_MS &&
+                      Math.abs(p.ageMs - existing.ageMs) > UNIT_HIT_FLASH_SAME_BEAT_MS
+                    ) {
+                      const pdx = p.x - existing.x;
+                      const pdy = p.y - existing.y;
+                      if (pdx * pdx + pdy * pdy <= 72 * 72) {
+                        p.suppressCoreFlare = true;
+                        if (p.color === WARM_IVORY_GLOW) {
+                          p.color =
+                            p.accentColor !== PALETTE.inkDeep && p.accentColor !== WARM_IVORY_GLOW
+                              ? p.accentColor
+                              : PALETTE.amberPrimary;
+                        }
+                        if (p.accentColor === WARM_IVORY_GLOW) {
+                          p.accentColor = PALETTE.amberPrimary;
+                        }
+                        if (p.alpha > 0.65) {
+                          p.alpha = 0.65;
+                        }
+                      }
+                    }
+                  }
+                }
               }
             }
           } else {
@@ -2147,9 +2255,13 @@ export class BattleVfxDirector {
           existing.durationMs = Math.max(existing.durationMs, effect.durationMs);
           existing.isHeavy = existing.isHeavy || effect.isHeavy;
           existing.isDetonate = existing.isDetonate === true || effect.isDetonate === true;
-          existing.suppressCoreFlare =
-            existing.suppressCoreFlare === true && effect.suppressCoreFlare === true;
-          existing.ageMs = mergeCoalescedAgeMs(existing.ageMs, effect.ageMs);
+          const mergedAgeMs = mergeCoalescedAgeMs(existing.ageMs, effect.ageMs);
+          existing.suppressCoreFlare = this.resolveCoalescedSuppressCoreFlare(
+            existing.suppressCoreFlare,
+            effect.suppressCoreFlare,
+            mergedAgeMs,
+          );
+          existing.ageMs = mergedAgeMs;
           return;
         }
       }
@@ -2276,9 +2388,13 @@ export class BattleVfxDirector {
           existing.durationMs = Math.max(existing.durationMs, effect.durationMs);
           existing.isHeavy = existing.isHeavy || effect.isHeavy;
           existing.isDetonate = existing.isDetonate === true || effect.isDetonate === true;
-          existing.suppressCoreFlare =
-            existing.suppressCoreFlare === true && effect.suppressCoreFlare === true;
-          existing.ageMs = mergeCoalescedAgeMs(existing.ageMs, effect.ageMs);
+          const mergedAgeMs = mergeCoalescedAgeMs(existing.ageMs, effect.ageMs);
+          existing.suppressCoreFlare = this.resolveCoalescedSuppressCoreFlare(
+            existing.suppressCoreFlare,
+            effect.suppressCoreFlare,
+            mergedAgeMs,
+          );
+          existing.ageMs = mergedAgeMs;
           return;
         }
       }
@@ -2346,9 +2462,13 @@ export class BattleVfxDirector {
           existing.durationMs = Math.max(existing.durationMs, effect.durationMs);
           existing.isHeavy = existing.isHeavy || effect.isHeavy;
           existing.isDetonate = existing.isDetonate === true || effect.isDetonate === true;
-          existing.suppressCoreFlare =
-            existing.suppressCoreFlare === true && effect.suppressCoreFlare === true;
-          existing.ageMs = mergeCoalescedAgeMs(existing.ageMs, effect.ageMs);
+          const mergedAgeMs = mergeCoalescedAgeMs(existing.ageMs, effect.ageMs);
+          existing.suppressCoreFlare = this.resolveCoalescedSuppressCoreFlare(
+            existing.suppressCoreFlare,
+            effect.suppressCoreFlare,
+            mergedAgeMs,
+          );
+          existing.ageMs = mergedAgeMs;
           if (
             existing.isCrit === true ||
             existing.isHeavy === true ||
@@ -2392,9 +2512,13 @@ export class BattleVfxDirector {
           existing.durationMs = Math.max(existing.durationMs, effect.durationMs);
           existing.isHeavy = existing.isHeavy || effect.isHeavy;
           existing.isDetonate = existing.isDetonate === true || effect.isDetonate === true;
-          existing.suppressCoreFlare =
-            existing.suppressCoreFlare === true && effect.suppressCoreFlare === true;
-          existing.ageMs = mergeCoalescedAgeMs(existing.ageMs, effect.ageMs);
+          const mergedAgeMs = mergeCoalescedAgeMs(existing.ageMs, effect.ageMs);
+          existing.suppressCoreFlare = this.resolveCoalescedSuppressCoreFlare(
+            existing.suppressCoreFlare,
+            effect.suppressCoreFlare,
+            mergedAgeMs,
+          );
+          existing.ageMs = mergedAgeMs;
           return;
         }
         if (existing.ageMs >= 0 && effect.ageMs >= 0) {
@@ -2507,18 +2631,27 @@ export class BattleVfxDirector {
           } else {
             this.recordPendingDroppedFlashClock(this.elapsedClockMs - effect.ageMs);
           }
+        } else if (
+          (effect.kind === 'level_up' || effect.kind === 'bind_success') &&
+          effect.ageMs < 0 &&
+          effect.suppressCoreFlare !== true &&
+          !this.isReducedStimulus()
+        ) {
+          this.recordPendingDroppedGlobalFlashClock(this.elapsedClockMs - effect.ageMs);
         }
         return;
       }
       const evicted = this.stageEffects[evictIdx];
       this.stageEffects.splice(evictIdx, 1);
-      if (
-        evicted !== undefined &&
-        evicted.kind === 'impact_flash' &&
-        evicted.ageMs < 0 &&
-        evicted.suppressCoreFlare !== true
-      ) {
-        this.recordPendingDroppedFlashClock(this.elapsedClockMs - evicted.ageMs);
+      if (evicted !== undefined && evicted.ageMs < 0 && evicted.suppressCoreFlare !== true) {
+        if (evicted.kind === 'impact_flash') {
+          this.recordPendingDroppedFlashClock(this.elapsedClockMs - evicted.ageMs);
+        } else if (
+          (evicted.kind === 'level_up' || evicted.kind === 'bind_success') &&
+          !this.isReducedStimulus()
+        ) {
+          this.recordPendingDroppedGlobalFlashClock(this.elapsedClockMs - evicted.ageMs);
+        }
       }
     }
 
@@ -2572,6 +2705,7 @@ export class BattleVfxDirector {
       this.stageEffects.length = stageWrite;
       this.pendingExternalFlashClocksMs.length = 0;
       this.pendingDroppedFlashClocksMs.length = 0;
+      this.pendingDroppedGlobalFlashClocksMs.length = 0;
       // Drop queued future shakes immediately while keeping already-started shakes
       // non-destructively muted until the next reduced-motion frame tick (preserving
       // same-frame setReducedMotion(true)->setReducedMotion(false) toggle parity).
@@ -2590,6 +2724,8 @@ export class BattleVfxDirector {
           if (slot !== undefined) {
             slot.active = false;
             slot.ageMs = 0;
+            slot.suppressCoreFlare = false;
+            slot.isLevelUpMote = false;
           }
         }
         this.activeParticleCount = 0;
@@ -2606,6 +2742,7 @@ export class BattleVfxDirector {
       // never commit into the <3Hz global flash clock later.
       this.pendingExternalFlashClocksMs.length = 0;
       this.pendingDroppedFlashClocksMs.length = 0;
+      this.pendingDroppedGlobalFlashClocksMs.length = 0;
       for (let i = 0; i < this.stageEffects.length; i++) {
         const fx = this.stageEffects[i];
         if (fx !== undefined) {
@@ -2642,15 +2779,19 @@ export class BattleVfxDirector {
   }
 
   public setRelicSynergyHudBounds(
-    rect: {
-      readonly x: number;
-      readonly y: number;
-      readonly width: number;
-      readonly height: number;
-    } | null,
+    rect:
+      | {
+          readonly x: number;
+          readonly y: number;
+          readonly width: number;
+          readonly height: number;
+        }
+      | null
+      | undefined,
   ): void {
     if (
-      rect !== null &&
+      rect != null &&
+      typeof rect === 'object' &&
       Number.isFinite(rect.x) &&
       Number.isFinite(rect.y) &&
       Number.isFinite(rect.width) &&
@@ -2729,6 +2870,13 @@ export class BattleVfxDirector {
         return true;
       }
     }
+    for (let j = 0; j < this.pendingDroppedGlobalFlashClocksMs.length; j++) {
+      const dropClock = this.pendingDroppedGlobalFlashClocksMs[j]!;
+      const diffMs = Math.abs(effectiveClockMs - dropClock);
+      if (diffMs > UNIT_HIT_FLASH_SAME_BEAT_MS && diffMs < IMPACT_FLASH_MIN_INTERVAL_MS) {
+        return true;
+      }
+    }
     return false;
   }
 
@@ -2799,6 +2947,19 @@ export class BattleVfxDirector {
       }
       this.pendingDroppedFlashClocksMs.length = dropWrite;
     }
+    if (this.pendingDroppedGlobalFlashClocksMs.length > 0) {
+      let dropGlobalWrite = 0;
+      for (let i = 0; i < this.pendingDroppedGlobalFlashClocksMs.length; i++) {
+        const dropClock = this.pendingDroppedGlobalFlashClocksMs[i]!;
+        const diffMs = Math.abs(dropClock - flashClockMs);
+        if (diffMs > UNIT_HIT_FLASH_SAME_BEAT_MS && diffMs < IMPACT_FLASH_MIN_INTERVAL_MS) {
+          continue;
+        }
+        this.pendingDroppedGlobalFlashClocksMs[dropGlobalWrite] = dropClock;
+        dropGlobalWrite += 1;
+      }
+      this.pendingDroppedGlobalFlashClocksMs.length = dropGlobalWrite;
+    }
 
     let flashWrite = 0;
     for (let i = 0; i < this.hitFlashes.length; i++) {
@@ -2852,7 +3013,10 @@ export class BattleVfxDirector {
   }
 
   public trigger(event: BattleEventView, ctx?: VfxTriggerContext): void {
-    const rng = createVisualRng(hashVisualSeed(event.id));
+    if (event == null || typeof event !== 'object') {
+      return;
+    }
+    const rng = createVisualRng(hashVisualSeed(typeof event.id === 'string' ? event.id : ''));
     const kind: BattleEventKind = event.kind;
     const sourcePos = isFinitePoint(ctx?.sourcePos)
       ? ctx.sourcePos
@@ -3070,6 +3234,23 @@ export class BattleVfxDirector {
         this.pendingDroppedFlashClocksMs.length = dropWrite;
       }
     }
+    if (this.pendingDroppedGlobalFlashClocksMs.length > 0) {
+      if (this.reducedMotion) {
+        this.pendingDroppedGlobalFlashClocksMs.length = 0;
+      } else {
+        let dropGlobalWrite = 0;
+        for (let i = 0; i < this.pendingDroppedGlobalFlashClocksMs.length; i++) {
+          const dropClock = this.pendingDroppedGlobalFlashClocksMs[i]!;
+          if (dropClock <= this.elapsedClockMs + TIME_EPSILON_MS) {
+            this.recordGlobalFlashClock(dropClock);
+          } else {
+            this.pendingDroppedGlobalFlashClocksMs[dropGlobalWrite] = dropClock;
+            dropGlobalWrite += 1;
+          }
+        }
+        this.pendingDroppedGlobalFlashClocksMs.length = dropGlobalWrite;
+      }
+    }
     this.frameFreezeStarts.length = 0;
     this.frameFreezeEnds.length = 0;
 
@@ -3198,6 +3379,7 @@ export class BattleVfxDirector {
     this.lastShownUnitHitFlashMs.clear();
     this.pendingExternalFlashClocksMs.length = 0;
     this.pendingDroppedFlashClocksMs.length = 0;
+    this.pendingDroppedGlobalFlashClocksMs.length = 0;
     this.hitstopRemainingMs = 0;
     this.pendingHitstops.length = 0;
     this.frameFreezeStarts.length = 0;
@@ -3223,6 +3405,7 @@ export class BattleVfxDirector {
         slot.active = false;
         slot.ageMs = 0;
         slot.suppressCoreFlare = false;
+        slot.isLevelUpMote = false;
       }
     }
     this.activeParticleCount = 0;
@@ -3606,17 +3789,17 @@ export class BattleVfxDirector {
       for (let i = 0; i < defeatCount; i++) {
         const slot = this.acquireParticleSlot();
         if (!slot) break;
-        const spreadX = ((i / defeatDenom) - 0.5) * 64 + (rng() - 0.5) * 10;
+        const spreadX = (((i / defeatDenom) - 0.5) * 64 + (rng() - 0.5) * 10) * rowScale;
         slot.kind = i % 2 === 0 ? 'shard' : 'ink_drop';
         slot.ageMs = startAge;
         slot.durationMs = 440;
         slot.x = pos.x + spreadX;
-        slot.y = pos.y + 8 + (rng() - 0.5) * 26;
-        slot.vx = (rng() - 0.5) * 32;
-        slot.vy = -(44 + rng() * 68);
-        slot.ay = -26;
+        slot.y = pos.y + 8 * rowScale + (rng() - 0.5) * 26 * rowScale;
+        slot.vx = (rng() - 0.5) * 32 * rowScale;
+        slot.vy = -(44 + rng() * 68) * rowScale;
+        slot.ay = -26 * rowScale;
         slot.drag = 1.6;
-        slot.size = 4.0 + rng() * 3.0;
+        slot.size = (4.0 + rng() * 3.0) * rowScale;
         slot.angle = rng() * Math.PI * 2;
         slot.spin = (rng() - 0.5) * 4.5;
         slot.color =
@@ -3646,7 +3829,22 @@ export class BattleVfxDirector {
       hashVisualSeed(`level_up:${safeLevel}:${Math.round(safeAnchor.x)}:${Math.round(safeAnchor.y)}`),
     );
 
-    // Replace any prior active level_up effect & callouts so repeated calls never double-stack beams or stale banners
+    // Replace any prior active/queued level_up effect, motes, & callouts so repeated calls never double-stack beams, 28 motes, or stale banners
+    if (this.activeParticleCount > 0) {
+      for (let i = 0; i < this.particleCapacity; i++) {
+        const p = this.particles[i];
+        if (p !== undefined && p.active && p.isLevelUpMote) {
+          p.active = false;
+          p.ageMs = 0;
+          p.suppressCoreFlare = false;
+          p.isLevelUpMote = false;
+          this.activeParticleCount--;
+        }
+      }
+      if (this.activeParticleCount < 0) {
+        this.activeParticleCount = 0;
+      }
+    }
     compactInPlace(this.stageEffects, isNotLevelUp);
     const prevCalloutCount = this.callouts.length;
     compactInPlace(this.callouts, isNotLevelUpCallout);
@@ -3715,6 +3913,7 @@ export class BattleVfxDirector {
       slot.alpha = suppressCoreFlare ? 0.65 : 0.96;
       slot.freezeDuringHitstop = false;
       slot.suppressCoreFlare = suppressCoreFlare;
+      slot.isLevelUpMote = true;
     }
 
     this.spawnCallout(
@@ -3847,6 +4046,7 @@ export class BattleVfxDirector {
       this.pendingExternalFlashClocksMs.length = extWrite;
     }
     this.pendingDroppedFlashClocksMs.length = 0;
+    this.pendingDroppedGlobalFlashClocksMs.length = 0;
     compactInPlace(this.stageEffects, isStartedTimedItem);
     compactInPlace(this.shakes, isStartedTimedItem);
     compactInPlace(this.hitFlashes, isStartedTimedItem);
@@ -3858,6 +4058,7 @@ export class BattleVfxDirector {
           slot.active = false;
           slot.ageMs = 0;
           slot.suppressCoreFlare = false;
+          slot.isLevelUpMote = false;
           this.activeParticleCount--;
         }
       }
@@ -3922,6 +4123,9 @@ export class BattleVfxDirector {
     height: number,
     layer: 'all' | 'world' | 'overlay' = 'all',
   ): void {
+    if (ctx == null || typeof ctx !== 'object') {
+      return;
+    }
     if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) {
       return;
     }
@@ -4834,11 +5038,12 @@ export class BattleVfxDirector {
         },
       );
     } else {
+      const rawLabel = typeof event.label === 'string' ? event.label.trim() : '';
       const neutralText =
         valStr ||
         (this.calloutClarity && event.value !== null && positiveHitVal === null
           ? '命中'
-          : event.label || '命中');
+          : rawLabel || '命中');
       this.spawnCallout(
         targetPos.x,
         calloutBaseY,
@@ -5483,19 +5688,19 @@ export class BattleVfxDirector {
       if (!slot) break;
 
       const angle = (i / shardCount) * Math.PI * 2 + (rng() - 0.5) * 0.22;
-      const speed = 135 + rng() * 255;
+      const speed = (135 + rng() * 255) * rowScale;
       const isWater = i % 2 === 0;
 
       slot.kind = 'hex_shard';
       slot.ageMs = startAge;
       slot.durationMs = 460;
-      slot.x = targetPos.x + Math.cos(angle) * (24 + rng() * 22);
-      slot.y = targetPos.y + Math.sin(angle) * (24 + rng() * 22);
+      slot.x = targetPos.x + Math.cos(angle) * (24 + rng() * 22) * rowScale;
+      slot.y = targetPos.y + Math.sin(angle) * (24 + rng() * 22) * rowScale;
       slot.vx = Math.cos(angle) * speed;
-      slot.vy = Math.sin(angle) * speed - 38;
-      slot.ay = 225;
+      slot.vy = Math.sin(angle) * speed - 38 * rowScale;
+      slot.ay = 225 * rowScale;
       slot.drag = 2.2;
-      slot.size = 6.5 + rng() * 5.0;
+      slot.size = (6.5 + rng() * 5.0) * rowScale;
       slot.angle = rng() * Math.PI * 2;
       slot.spin = (rng() - 0.5) * 11;
       slot.color =
@@ -5547,7 +5752,8 @@ export class BattleVfxDirector {
       event.value !== null && Number.isFinite(event.value)
         ? Math.max(1, Math.round(event.value))
         : 1;
-    const customLabel = event.label?.trim() ?? '';
+    const rawLabel = typeof event.label === 'string' ? event.label : '';
+    const customLabel = rawLabel.trim();
     let matchedStatusColor: string | undefined;
     for (let i = 0; i < STATUS_COLOR_MAP.length; i += 1) {
       const entry = STATUS_COLOR_MAP[i]!;
@@ -5559,10 +5765,10 @@ export class BattleVfxDirector {
     const isWeakness = matchedStatusColor === undefined;
     const calloutText = isWeakness ? `弱+${stacks}` : customLabel;
     const statusColor = matchedStatusColor ?? PALETTE.weaknessViolet;
+    const isBack = isBackRowX(targetPos.x);
+    const rowScale = targetRowScale(targetPos);
 
     if (isWeakness) {
-      const isBack = isBackRowX(targetPos.x);
-      const rowScale = targetRowScale(targetPos);
       this.pushStageEffect({
         kind: 'weakness_glyph',
         ageMs: startAge,
@@ -5587,8 +5793,6 @@ export class BattleVfxDirector {
         suppressCoreFlare: this.isReducedStimulus(),
       });
     } else if (customLabel.startsWith('印')) {
-      const isBack = isBackRowX(targetPos.x);
-      const rowScale = targetRowScale(targetPos);
       this.pushStageEffect({
         kind: 'seal_stamp',
         ageMs: startAge,
@@ -5613,7 +5817,6 @@ export class BattleVfxDirector {
         suppressCoreFlare: this.isReducedStimulus(),
       });
     } else if (customLabel.startsWith('蚀')) {
-      const rowScale = targetRowScale(targetPos);
       this.pushStageEffect({
         kind: 'corrode_burst',
         ageMs: startAge,
@@ -5634,11 +5837,10 @@ export class BattleVfxDirector {
         targetId: event.targetId,
         label: '',
         isHeavy: false,
-        isBackRow: isBackRowX(targetPos.x),
+        isBackRow: isBack,
         suppressCoreFlare: this.isReducedStimulus(),
       });
     } else if (customLabel.startsWith('鸣') || customLabel.startsWith('余响')) {
-      const rowScale = targetRowScale(targetPos);
       this.pushStageEffect({
         kind: 'echo_wave',
         ageMs: startAge,
@@ -5659,12 +5861,10 @@ export class BattleVfxDirector {
         targetId: event.targetId,
         label: '',
         isHeavy: false,
-        isBackRow: isBackRowX(targetPos.x),
+        isBackRow: isBack,
         suppressCoreFlare: this.isReducedStimulus(),
       });
     } else if (customLabel.startsWith('烬')) {
-      const isBack = isBackRowX(targetPos.x);
-      const rowScale = targetRowScale(targetPos);
       const groundOffsetY = Math.round(24 * rowScale);
       this.pushStageEffect({
         kind: 'ember_flare',
@@ -5693,22 +5893,23 @@ export class BattleVfxDirector {
 
     // 6 status-tinted micro-diamonds
     const statusParticleCount = this.resolveParticleBurstCount(6);
+    const statusAnchorY = isBack ? targetPos.y - 2 : targetPos.y - 34;
     for (let i = 0; i < statusParticleCount; i++) {
       const slot = this.acquireParticleSlot();
       if (!slot) break;
 
       const angle = (i / statusParticleCount) * Math.PI * 2 + (rng() - 0.5) * 0.35;
-      const speed = 55 + rng() * 75;
+      const speed = (55 + rng() * 75) * rowScale;
       slot.kind = 'diamond';
       slot.ageMs = startAge;
       slot.durationMs = 300;
-      slot.x = targetPos.x + (rng() - 0.5) * 10;
-      slot.y = targetPos.y - 34 + (rng() - 0.5) * 8;
+      slot.x = targetPos.x + (rng() - 0.5) * 10 * rowScale;
+      slot.y = statusAnchorY + (rng() - 0.5) * 8 * rowScale;
       slot.vx = Math.cos(angle) * speed;
-      slot.vy = Math.sin(angle) * speed + 18;
-      slot.ay = 90;
+      slot.vy = Math.sin(angle) * speed + 18 * rowScale;
+      slot.ay = 90 * rowScale;
       slot.drag = 3.0;
-      slot.size = 3.2 + rng() * 2.4;
+      slot.size = (3.2 + rng() * 2.4) * rowScale;
       slot.angle = angle;
       slot.spin = (rng() - 0.5) * 7;
       slot.color = statusColor;
@@ -5812,8 +6013,8 @@ export class BattleVfxDirector {
       slot.x = targetPos.x + spreadX;
       slot.y = corrodeDropBaseY + (rng() - 0.5) * 28 * corrodeRowScale;
       slot.vx = (rng() - 0.5) * 38 * corrodeRowScale;
-      slot.vy = 45 + rng() * 85;
-      slot.ay = 220;
+      slot.vy = (45 + rng() * 85) * corrodeRowScale;
+      slot.ay = 220 * corrodeRowScale;
       slot.drag = 1.6;
       slot.size = (4.2 + rng() * 3.0) * corrodeRowScale;
       slot.angle = Math.PI * 0.5;
@@ -5824,16 +6025,17 @@ export class BattleVfxDirector {
       slot.freezeDuringHitstop = false;
     }
 
+    const rawLabel = typeof event.label === 'string' ? event.label : '';
     const corrodeNum =
       event.value === null
-        ? extractLabelNumberSum(event.label)
+        ? extractLabelNumberSum(rawLabel)
         : extractPositiveInt(event.value);
     const valStr = formatCalloutNumber(event.value);
     const text = this.calloutClarity
       ? corrodeNum !== null
         ? `蚀 -${corrodeNum}`
         : '蚀'
-      : event.label?.trim() || (valStr ? `蚀 -${valStr}` : '蚀');
+      : rawLabel.trim() || (valStr ? `蚀 -${valStr}` : '蚀');
     this.spawnCallout(
       targetPos.x,
       targetPos.y + BATTLE_FIXED_ANCHORS.calloutOffsetY - 4,
@@ -5867,9 +6069,10 @@ export class BattleVfxDirector {
   ): void {
     const safeDelay = Number.isFinite(delayMs) ? clamp(delayMs, 0, 800) : 0;
     const startAge = safeDelay > 0 ? -safeDelay : 0;
+    const rawLabel = typeof event.label === 'string' ? event.label : '';
     const echoNum =
       event.value === null
-        ? extractLabelNumberSum(event.label)
+        ? extractLabelNumberSum(rawLabel)
         : extractPositiveInt(event.value);
     const isHeavyEcho = echoNum === null || echoNum >= 10;
     this.scheduleHitstop(VFX_TIMING_MS.hitstopLight, safeDelay);
@@ -5919,21 +6122,22 @@ export class BattleVfxDirector {
 
     // Moonlit lunar-chime diamond resonance shards radiating symmetrically (10 heavy / 6 routine)
     const echoShardCount = this.resolveParticleBurstCount(isHeavyEcho ? 10 : 6);
+    const echoSpawnRadius = 16 * echoRowScale;
     for (let i = 0; i < echoShardCount; i++) {
       const slot = this.acquireParticleSlot();
       if (!slot) break;
       const angle = (i / echoShardCount) * Math.PI * 2 + (rng() - 0.5) * 0.2;
-      const speed = 115 + rng() * 140;
+      const speed = (115 + rng() * 140) * echoRowScale;
       slot.kind = 'diamond';
       slot.ageMs = startAge;
       slot.durationMs = 380;
-      slot.x = targetPos.x + Math.cos(angle) * 16;
-      slot.y = targetPos.y + Math.sin(angle) * 16;
+      slot.x = targetPos.x + Math.cos(angle) * echoSpawnRadius;
+      slot.y = targetPos.y + Math.sin(angle) * echoSpawnRadius;
       slot.vx = Math.cos(angle) * speed;
       slot.vy = Math.sin(angle) * speed;
       slot.ay = 0;
       slot.drag = 3.4;
-      slot.size = 4.0 + rng() * 3.0;
+      slot.size = (4.0 + rng() * 3.0) * echoRowScale;
       slot.angle = angle;
       slot.spin = (rng() - 0.5) * 8;
       slot.color = i % 2 === 0 ? PALETTE.clanEcho : PALETTE.jadeBright;
@@ -5947,7 +6151,7 @@ export class BattleVfxDirector {
       ? echoNum !== null
         ? `回声 ${echoNum}`
         : '回声'
-      : event.label?.trim() || (valStr ? `余响 ${valStr}` : '余响');
+      : rawLabel.trim() || (valStr ? `余响 ${valStr}` : '余响');
     this.spawnCallout(
       targetPos.x,
       targetPos.y + BATTLE_FIXED_ANCHORS.calloutOffsetY - 6,
@@ -6027,20 +6231,21 @@ export class BattleVfxDirector {
     // 8 ascending warm ember sparks lifting from the caster's brazier
     const emberSparkCount = this.resolveParticleBurstCount(8);
     const emberDenom = Math.max(1, emberSparkCount - 1);
+    const emberBaseY = targetPos.y + groundOffsetY - 4 * rowScale;
     for (let i = 0; i < emberSparkCount; i++) {
       const slot = this.acquireParticleSlot();
       if (!slot) break;
-      const spreadX = ((i / emberDenom) - 0.5) * 58 + (rng() - 0.5) * 8;
+      const spreadX = (((i / emberDenom) - 0.5) * 58 + (rng() - 0.5) * 8) * rowScale;
       slot.kind = 'shard';
       slot.ageMs = startAge;
       slot.durationMs = 390;
       slot.x = targetPos.x + spreadX;
-      slot.y = targetPos.y + 26 - rng() * 18;
-      slot.vx = (rng() - 0.5) * 34;
-      slot.vy = -(95 + rng() * 90);
-      slot.ay = -25;
+      slot.y = emberBaseY - rng() * 18 * rowScale;
+      slot.vx = (rng() - 0.5) * 34 * rowScale;
+      slot.vy = -(95 + rng() * 90) * rowScale;
+      slot.ay = -25 * rowScale;
       slot.drag = 1.6;
-      slot.size = 3.8 + rng() * 2.8;
+      slot.size = (3.8 + rng() * 2.8) * rowScale;
       slot.angle = -Math.PI * 0.5;
       slot.spin = (rng() - 0.5) * 5;
       slot.color = i % 3 === 0 ? PALETTE.amberBright : PALETTE.clanEmber;
@@ -6049,9 +6254,10 @@ export class BattleVfxDirector {
       slot.freezeDuringHitstop = false;
     }
 
+    const rawLabel = typeof event.label === 'string' ? event.label : '';
     const emberNum = extractPositiveInt(event.value);
     const valStr = formatCalloutNumber(event.value);
-    const text = event.label?.trim() || (valStr ? `燃血 -${valStr}` : '燃血');
+    const text = rawLabel.trim() || (valStr ? `燃血 -${valStr}` : '燃血');
     this.spawnCallout(
       targetPos.x,
       targetPos.y + BATTLE_FIXED_ANCHORS.calloutOffsetY - 2,
@@ -6134,17 +6340,17 @@ export class BattleVfxDirector {
       const slot = this.acquireParticleSlot();
       if (!slot) break;
 
-      const spreadX = ((i / healDenom) - 0.5) * 62 + (rng() - 0.5) * 10;
+      const spreadX = (((i / healDenom) - 0.5) * 62 + (rng() - 0.5) * 10) * rowScale;
       slot.kind = 'diamond';
       slot.ageMs = startAge;
       slot.durationMs = 360;
       slot.x = targetPos.x + spreadX;
-      slot.y = targetPos.y + 30 - rng() * 24;
-      slot.vx = (rng() - 0.5) * 18;
-      slot.vy = -(75 + rng() * 65);
-      slot.ay = -20;
+      slot.y = targetPos.y + (30 - rng() * 24) * rowScale;
+      slot.vx = (rng() - 0.5) * 18 * rowScale;
+      slot.vy = -(75 + rng() * 65) * rowScale;
+      slot.ay = -20 * rowScale;
       slot.drag = 1.2;
-      slot.size = 3.6 + rng() * 2.6;
+      slot.size = (3.6 + rng() * 2.6) * rowScale;
       slot.angle = 0;
       slot.spin = 0;
       slot.color = i % 3 === 0 ? PALETTE.allyTeal : PALETTE.jadeBright;
@@ -6321,6 +6527,9 @@ export class BattleVfxDirector {
           : 60;
     const visualChancePct = clamp(rawChancePct, 0, 100);
 
+    const backRow = isBackRowX(targetPos.x);
+    const rowScale = targetRowScale(targetPos);
+
     this.pushStageEffect({
       kind: 'bind_attempt',
       ageMs: 0,
@@ -6341,7 +6550,7 @@ export class BattleVfxDirector {
       targetId: event.targetId,
       label: '',
       isHeavy: false,
-      isBackRow: isBackRowX(targetPos.x),
+      isBackRow: backRow,
     });
 
     if (event.targetId) {
@@ -6367,16 +6576,17 @@ export class BattleVfxDirector {
       PALETTE.allyTeal,
     ] as const;
     const convergeCount = this.resolveParticleBurstCount(12);
+    const endRadius = 28 * rowScale;
     for (let i = 0; i < convergeCount; i++) {
       const slot = this.acquireParticleSlot();
       if (!slot) break;
 
       const angle = (i / convergeCount) * Math.PI * 2 + (rng() - 0.5) * 0.25;
-      const startRadius = 110 + rng() * 44;
+      const startRadius = backRow ? 29 + rng() * 9 : 110 + rng() * 44;
       const sx = targetPos.x + Math.cos(angle) * startRadius;
       const sy = targetPos.y + Math.sin(angle) * startRadius;
       const perpAngle = angle + Math.PI * 0.5;
-      const curveBend = (i % 2 === 0 ? 1 : -1) * (24 + rng() * 18);
+      const curveBend = (i % 2 === 0 ? 1 : -1) * (24 + rng() * 18) * rowScale;
 
       slot.kind = 'converge_spark';
       slot.ageMs = 0;
@@ -6385,15 +6595,15 @@ export class BattleVfxDirector {
       slot.startY = sy;
       slot.ctrlX = (sx + targetPos.x) * 0.5 + Math.cos(perpAngle) * curveBend;
       slot.ctrlY = (sy + targetPos.y) * 0.5 + Math.sin(perpAngle) * curveBend;
-      slot.endX = targetPos.x + Math.cos(angle) * 28;
-      slot.endY = targetPos.y + Math.sin(angle) * 28;
+      slot.endX = targetPos.x + Math.cos(angle) * endRadius;
+      slot.endY = targetPos.y + Math.sin(angle) * endRadius;
       slot.x = sx;
       slot.y = sy;
       slot.vx = 0;
       slot.vy = 0;
       slot.ay = 0;
       slot.drag = 0;
-      slot.size = 3.5 + rng() * 2.2;
+      slot.size = (3.5 + rng() * 2.2) * rowScale;
       slot.angle = angle;
       slot.spin = 6;
       slot.color = factorColors[i % factorColors.length] ?? PALETTE.amberBright;
@@ -6430,6 +6640,9 @@ export class BattleVfxDirector {
       !this.wouldExceedFlashRateAt(safeDelay);
     const suppressCoreFlare = !flashAllowed;
 
+    const backRow = isBackRowX(targetPos.x);
+    const rowScale = targetRowScale(targetPos);
+
     this.pushStageEffect({
       kind: 'bind_success',
       ageMs: startAge,
@@ -6450,7 +6663,7 @@ export class BattleVfxDirector {
       targetId: resolvedTargetId,
       label: '',
       isHeavy: true,
-      isBackRow: isBackRowX(targetPos.x),
+      isBackRow: backRow,
       suppressCoreFlare,
     });
 
@@ -6477,17 +6690,17 @@ export class BattleVfxDirector {
       if (!slot) break;
 
       const angle = (i / bindMoteCount) * Math.PI * 2 + (rng() - 0.5) * 0.24;
-      const speed = 64 + rng() * 110;
+      const speed = (64 + rng() * 110) * rowScale;
       slot.kind = 'diamond';
       slot.ageMs = startAge;
       slot.durationMs = VFX_TIMING_MS.bindSuccessTotal;
-      slot.x = targetPos.x + Math.cos(angle) * 12;
-      slot.y = targetPos.y + Math.sin(angle) * 12;
+      slot.x = targetPos.x + Math.cos(angle) * 12 * rowScale;
+      slot.y = targetPos.y + Math.sin(angle) * 12 * rowScale;
       slot.vx = Math.cos(angle) * speed;
-      slot.vy = Math.sin(angle) * speed - 26;
-      slot.ay = -22;
+      slot.vy = Math.sin(angle) * speed - 26 * rowScale;
+      slot.ay = -22 * rowScale;
       slot.drag = 2.1;
-      slot.size = 4.4 + rng() * 3.2;
+      slot.size = (4.4 + rng() * 3.2) * rowScale;
       slot.angle = angle;
       slot.spin = (rng() - 0.5) * 6;
       slot.color =
@@ -6505,8 +6718,8 @@ export class BattleVfxDirector {
       if (!slot) break;
 
       const spreadAngle = (i / bindShardCount) * Math.PI * 2 + rng() * 0.28;
-      const sx = targetPos.x + Math.cos(spreadAngle) * (12 + rng() * 24);
-      const sy = targetPos.y + Math.sin(spreadAngle) * (12 + rng() * 24);
+      const sx = targetPos.x + Math.cos(spreadAngle) * (12 + rng() * 24) * rowScale;
+      const sy = targetPos.y + Math.sin(spreadAngle) * (12 + rng() * 24) * rowScale;
       const midX = (sx + codexPos.x) * 0.5 + (rng() - 0.5) * 145;
       const midY = Math.min(sy, codexPos.y) - (68 + rng() * 98);
 
@@ -6525,7 +6738,7 @@ export class BattleVfxDirector {
       slot.vy = 0;
       slot.ay = 0;
       slot.drag = 0;
-      slot.size = 5.0 + rng() * 2.6;
+      slot.size = (5.0 + rng() * 2.6) * rowScale;
       slot.angle = Math.atan2(midY - sy, midX - sx);
       slot.spin = 8;
       slot.color =
@@ -6580,6 +6793,9 @@ export class BattleVfxDirector {
     }
     this.addCameraShake(4, 140, rng, safeDelay);
 
+    const backRow = isBackRowX(targetPos.x);
+    const rowScale = targetRowScale(targetPos);
+
     this.pushStageEffect({
       kind: 'bind_fail_rage',
       ageMs: startAge,
@@ -6600,7 +6816,7 @@ export class BattleVfxDirector {
       targetId: resolvedTargetId,
       label: '',
       isHeavy: true,
-      isBackRow: isBackRowX(targetPos.x),
+      isBackRow: backRow,
     });
 
     if (resolvedTargetId) {
@@ -6627,17 +6843,17 @@ export class BattleVfxDirector {
       if (!slot) break;
 
       const angle = -Math.PI * 0.85 + (i / rageDenom) * Math.PI * 0.7 + (rng() - 0.5) * 0.16;
-      const speed = 110 + rng() * 145;
+      const speed = (110 + rng() * 145) * rowScale;
       slot.kind = 'shard';
       slot.ageMs = startAge;
       slot.durationMs = 380;
-      slot.x = targetPos.x + (rng() - 0.5) * 34;
-      slot.y = targetPos.y + (rng() - 0.5) * 20;
+      slot.x = targetPos.x + (rng() - 0.5) * 34 * rowScale;
+      slot.y = targetPos.y + (rng() - 0.5) * 20 * rowScale;
       slot.vx = Math.cos(angle) * speed;
-      slot.vy = Math.sin(angle) * speed - 40;
-      slot.ay = 80;
+      slot.vy = Math.sin(angle) * speed - 40 * rowScale;
+      slot.ay = 80 * rowScale;
       slot.drag = 2.0;
-      slot.size = 4.6 + rng() * 3.4;
+      slot.size = (4.6 + rng() * 3.4) * rowScale;
       slot.angle = angle;
       slot.spin = (rng() - 0.5) * 9;
       slot.color = i % 2 === 0 ? PALETTE.dangerCoral : PALETTE.amberBright;
@@ -6691,7 +6907,7 @@ export class BattleVfxDirector {
       seedPhase: rng() * Math.PI * 2,
       bindChancePct: 0,
       targetId: event.targetId,
-      label: event.label.trim() || '镇庭首领',
+      label: typeof event.label === 'string' ? event.label.trim() || '镇庭首领' : '镇庭首领',
       isHeavy: true,
     });
   }
@@ -6781,7 +6997,10 @@ export class BattleVfxDirector {
     }
 
     while (this.hitFlashes.length >= BattleVfxDirector.MAX_HIT_FLASHES) {
-      this.hitFlashes.shift();
+      const evicted = this.hitFlashes.shift();
+      if (evicted !== undefined && evicted.ageMs < 0) {
+        this.recordPendingDroppedGlobalFlashClock(this.elapsedClockMs - evicted.ageMs);
+      }
     }
     this.hitFlashes.push({
       unitId,
@@ -6928,6 +7147,7 @@ export class BattleVfxDirector {
         const slot = this.particles[i];
         if (slot !== undefined && slot.active && slot.kind === 'converge_spark') {
           slot.active = false;
+          slot.isLevelUpMote = false;
           this.activeParticleCount--;
         }
       }
@@ -8472,6 +8692,7 @@ export class BattleVfxDirector {
         slot.active = true;
         slot.ageMs = 0;
         slot.suppressCoreFlare = false;
+        slot.isLevelUpMote = false;
         this.activeParticleCount++;
         this.particleCursor = (idx + 1) % this.particleCapacity;
         return slot;
@@ -8500,6 +8721,7 @@ export class BattleVfxDirector {
     recycled.active = true;
     recycled.ageMs = 0;
     recycled.suppressCoreFlare = false;
+    recycled.isLevelUpMote = false;
     this.particleCursor = (oldestIdx + 1) % this.particleCapacity;
     return recycled;
   }
@@ -8739,6 +8961,7 @@ export class BattleVfxDirector {
 
       if (p.ageMs + TIME_EPSILON_MS >= p.durationMs) {
         p.active = false;
+        p.isLevelUpMote = false;
         this.activeParticleCount--;
         continue;
       }
@@ -9359,6 +9582,10 @@ export class BattleVfxDirector {
             const arcEase = rs ? 0.45 : e;
             const arcR = (16 + 14 * arcEase) * s;
             const halfSweep = 0.31;
+            const drawContactNotch =
+              !calm &&
+              t < 0.55 &&
+              (effect.skillTier === undefined || effect.skillTier === 'light');
             if (effect.element === 'metal') {
               const wingR = arcR * 0.92;
               const tipR = arcR * 1.12;
@@ -9377,6 +9604,9 @@ export class BattleVfxDirector {
                 ctx.moveTo(lx, ly);
                 ctx.lineTo(tx, ty);
                 ctx.lineTo(rx, ry);
+                if (drawContactNotch) {
+                  tracePlainHitContactNotch(ctx, dirAngle, e, s, backRow);
+                }
                 ctx.strokeStyle = withAlpha(PALETTE.inkDeep, arcAlpha * 0.82);
                 ctx.lineWidth = Math.max(2.0, 3.6 * (1 - t * 0.45));
                 ctx.stroke();
@@ -9385,22 +9615,31 @@ export class BattleVfxDirector {
               ctx.moveTo(lx, ly);
               ctx.lineTo(tx, ty);
               ctx.lineTo(rx, ry);
+              if (drawContactNotch) {
+                tracePlainHitContactNotch(ctx, dirAngle, e, s, backRow);
+              }
               ctx.strokeStyle = withAlpha(accentColor, arcAlpha);
-              ctx.lineWidth = Math.max(1.1, (rs ? 1.4 : 2.0) * (1 - t * 0.45));
+              ctx.lineWidth = Math.max(1.1, (rs ? 1.8 : 2.0) * (1 - t * 0.45));
               ctx.stroke();
             } else {
               ctx.lineCap = 'round';
               if (!rs && isElemental) {
                 ctx.beginPath();
                 ctx.arc(0, 0, arcR, dirAngle - halfSweep, dirAngle + halfSweep);
+                if (drawContactNotch) {
+                  tracePlainHitContactNotch(ctx, dirAngle, e, s, backRow);
+                }
                 ctx.strokeStyle = withAlpha(PALETTE.inkDeep, arcAlpha * 0.82);
                 ctx.lineWidth = Math.max(2.0, 3.7 * (1 - t * 0.45));
                 ctx.stroke();
               }
               ctx.beginPath();
               ctx.arc(0, 0, arcR, dirAngle - halfSweep, dirAngle + halfSweep);
+              if (drawContactNotch) {
+                tracePlainHitContactNotch(ctx, dirAngle, e, s, backRow);
+              }
               ctx.strokeStyle = withAlpha(accentColor, arcAlpha);
-              ctx.lineWidth = Math.max(1.1, (rs ? 1.4 : 2.1) * (1 - t * 0.45));
+              ctx.lineWidth = Math.max(1.1, (rs ? 1.8 : 2.1) * (1 - t * 0.45));
               ctx.stroke();
             }
           }

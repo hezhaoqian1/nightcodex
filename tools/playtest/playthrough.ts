@@ -262,7 +262,9 @@ export interface PlaythroughSummary {
   readonly gameplayWallDurationMs: number;
   readonly screenshotPausedMs: number;
   readonly canvasCheckPausedMs?: number;
+  readonly layoutCheckPausedMs?: number;
   readonly reloadPausedMs: number;
+  readonly resumeTimeoutCount?: number;
   readonly motionVerification: MotionVerification;
   readonly framePacing: FramePacingSummary;
   readonly longTasks: LongTaskSummary;
@@ -626,7 +628,8 @@ export function validateRunPerfBudget(
   run: Pick<
     PlaythroughSummary,
     'runLabel' | 'framePacing' | 'longTasks' | 'segmentHzDriftWarning' | 'reloadSegments'
-  >,
+  > &
+    Partial<Pick<PlaythroughSummary, 'resumeTimeoutCount'>>,
   reloadSegmentsOverride?: {
     readonly preReload: ReloadSegmentMetrics;
     readonly postReload: ReloadSegmentMetrics;
@@ -637,6 +640,15 @@ export function validateRunPerfBudget(
   const errors: string[] = [];
   if (run.segmentHzDriftWarning !== undefined) {
     errors.push(`${run.runLabel}: ${run.segmentHzDriftWarning}`);
+  }
+  if (
+    typeof run.resumeTimeoutCount === 'number' &&
+    Number.isFinite(run.resumeTimeoutCount) &&
+    run.resumeTimeoutCount > 0
+  ) {
+    errors.push(
+      `${run.runLabel}: probe pause-resume rAF drain timed out ${run.resumeTimeoutCount} time(s) (possible >=600ms post-resume stall)`,
+    );
   }
   if (run.longTasks.gameplayCount > 0) {
     errors.push(
@@ -1487,6 +1499,7 @@ export async function playRunOnPage(options: PlayRunOnPageOptions): Promise<Play
   const wallStart = Date.now();
   let screenshotPausedMs = 0;
   let canvasCheckPausedMs = 0;
+  let layoutCheckPausedMs = 0;
   let reloadPausedMs = 0;
   const desyncErrors: string[] = [];
   const screenshots: string[] = [];
@@ -1597,6 +1610,7 @@ export async function playRunOnPage(options: PlayRunOnPageOptions): Promise<Play
     if (options.screenshotsDir === null) {
       return;
     }
+    const start = Date.now();
     let paused = false;
     try {
       await pausePerfRecording(page);
@@ -1613,6 +1627,7 @@ export async function playRunOnPage(options: PlayRunOnPageOptions): Promise<Play
           // Ignore resume errors on closed/navigating page
         }
       }
+      layoutCheckPausedMs += Math.max(0, Date.now() - start);
     }
   };
   await sampleVisualCheckpointLayout('initial-explore');
@@ -1626,6 +1641,7 @@ export async function playRunOnPage(options: PlayRunOnPageOptions): Promise<Play
   let battleChasePillLeaks = 0;
   let capturedBattleShot = false;
   let capturedBossShot = false;
+  let capturedFinalBossShot = false;
   let capturedShrineShot = false;
   let capturedBattleRewardShot = false;
   let capturedVaultShot = false;
@@ -1977,6 +1993,9 @@ export async function playRunOnPage(options: PlayRunOnPageOptions): Promise<Play
       if (isBossBattle && !capturedBossShot) {
         capturedBossShot = true;
         await maybeShot('boss-battle');
+      } else if (isBossBattle && shadow.floor >= 5 && !capturedFinalBossShot) {
+        capturedFinalBossShot = true;
+        await maybeShot('boss-battle-f5');
       } else if (!isBossBattle && !capturedBattleShot) {
         capturedBattleShot = true;
         await maybeShot('battle-ready');
@@ -2324,7 +2343,7 @@ export async function playRunOnPage(options: PlayRunOnPageOptions): Promise<Play
   const wallDurationMs = Date.now() - wallStart;
   const gameplayWallDurationMs = Math.max(
     0,
-    wallDurationMs - screenshotPausedMs - canvasCheckPausedMs - reloadPausedMs,
+    wallDurationMs - screenshotPausedMs - canvasCheckPausedMs - layoutCheckPausedMs - reloadPausedMs,
   );
 
   return {
@@ -2356,7 +2375,9 @@ export async function playRunOnPage(options: PlayRunOnPageOptions): Promise<Play
     gameplayWallDurationMs,
     screenshotPausedMs,
     canvasCheckPausedMs,
+    ...(layoutCheckPausedMs > 0 ? { layoutCheckPausedMs } : {}),
     reloadPausedMs,
+    resumeTimeoutCount: telemetry.resumeTimeoutCount ?? 0,
     motionVerification: options.motionVerification,
     framePacing: telemetry.framePacing,
     longTasks: telemetry.longTasks,

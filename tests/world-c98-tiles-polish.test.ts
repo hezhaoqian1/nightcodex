@@ -2289,7 +2289,12 @@ describe('Commit 98 tiles.ts & floorThemes.ts polish (Audit a5978c61 #1/#2/#3, 9
       tileSize: number,
       safeT: number,
     ): readonly (readonly [number, number, number, number])[] => {
-      const pad = tileSize * 0.14;
+      const basePad = tileSize * 0.14;
+      const scale = tileSize / 48;
+      const rimHalfLw = Math.max(1.5, 1.85 * scale) * 0.5;
+      const rimInner = Math.max(tileSize * 0.06, rimHalfLw) + rimHalfLw;
+      const rippleHalfLw = Math.max(1.0, 1.25 * scale) * 0.5;
+      const pad = tileSize < 16 ? Math.max(basePad, rimInner + rippleHalfLw) : basePad;
       const span = tileSize - pad * 2;
       const tx = originX + cellX * tileSize;
       const ty = originY + cellY * tileSize;

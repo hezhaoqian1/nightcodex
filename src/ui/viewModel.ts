@@ -376,6 +376,7 @@ export interface AltarOfferView {
   readonly hpCostPct: number;
   readonly livingCount: number;
   readonly totalHpSacrificed: number;
+  readonly totalHpHealed?: number;
   readonly anyClampedToOneHp: boolean;
   readonly memberPreviews: readonly AltarOfferMemberCostPreview[];
   readonly blessingHeadline: string;

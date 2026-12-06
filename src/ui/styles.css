@@ -306,10 +306,10 @@
 
 .nc-whisper-bar {
   position: absolute;
-  top: calc(var(--nc-topbar-h) + 10px);
+  top: calc(var(--nc-topbar-h) + 3px);
   left: var(--nc-safe-pad);
   max-width: min(372px, calc(50% - 268px));
-  padding: 4px 10px;
+  padding: 2px 9px;
   border-radius: var(--nc-radius);
   background: rgba(11, 16, 30, 0.88);
   border: 1px solid var(--nc-border-strong);
@@ -317,11 +317,20 @@
   color: var(--nc-text-secondary);
   font-family: var(--nc-font-mono);
   font-size: var(--nc-fs-xs);
-  line-height: 1.35;
-  white-space: nowrap;
+  line-height: 1.25;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
   overflow: hidden;
   text-overflow: ellipsis;
   pointer-events: auto;
+}
+
+.nc-whisper-bar[hidden] {
+  display: none;
 }
 
 .nc-whisper-bar--saved {
@@ -2109,6 +2118,11 @@
   font-weight: 700;
 }
 
+.nc-relic-downside-badge--stacked.nc-relic-downside-badge--selected {
+  border-color: var(--nc-amber-bright);
+  background: rgba(54, 24, 32, 0.98);
+}
+
 .nc-relic-panel--empty .nc-relic-count {
   display: inline-flex;
   align-items: center;
@@ -2201,7 +2215,7 @@
 }
 
 .nc-synergy-strip--overflow {
-  padding-right: 14px;
+  padding-right: 20px;
   -webkit-mask-image: linear-gradient(
     90deg,
     var(--nc-ink-deep) calc(100% - 18px),
@@ -5565,6 +5579,28 @@
   font-size: var(--nc-fs-xs);
   color: var(--nc-amber-bright);
   line-height: 1.35;
+}
+
+.nc-altar-net-preview {
+  margin: 0;
+  padding: 4px 7px;
+  border-radius: 2px;
+  background: var(--nc-ink-deep);
+  border: 1px solid var(--nc-border-strong);
+  font-size: var(--nc-fs-xs);
+  font-weight: 600;
+  color: var(--nc-text-primary);
+  line-height: 1.35;
+}
+
+.nc-altar-net-preview--gain {
+  border-color: var(--nc-ally-teal);
+  color: var(--nc-jade-bright);
+}
+
+.nc-altar-net-preview--loss {
+  border-color: var(--nc-border-strong);
+  color: var(--nc-amber-bright);
 }
 
 .nc-altar-leave-note {

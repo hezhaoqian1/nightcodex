@@ -1159,7 +1159,7 @@ describe('[R69-4b][P1] normalizes non-array state.relics in secret rooms, vaults
 
   it('[P2-2] compacts sparse-array holes in state.relics across secret rooms (relic_cache & lore_vault), choose_vault, and direct shrine blessing so saveRunState/loadRunSave succeed', () => {
     const validRelic: RelicInstance = {
-      id: CONTENT_PACK.relics[0]!.id,
+      id: 'relic_wayfarer_pack',
       active: true,
       charges: 0,
       maxCharges: null,

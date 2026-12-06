@@ -384,6 +384,31 @@ function isValidElement(value: unknown): value is Element {
   return typeof value === 'string' && Object.prototype.hasOwnProperty.call(ELEMENT_LABELS, value);
 }
 
+function getSafeClanName(clan: unknown): string {
+  return isValidClan(clan) ? CLAN_LABELS[clan].name : '未知族系';
+}
+
+function getSafeDirLabel(dir: unknown): string {
+  return typeof dir === 'string' && Object.prototype.hasOwnProperty.call(DIR_LABELS, dir)
+    ? DIR_LABELS[dir as Direction]
+    : '';
+}
+
+function readSkillCooldownRaw(
+  skillCooldowns: Readonly<Record<string, number>> | null | undefined,
+  cdKey: string,
+): number {
+  if (
+    skillCooldowns != null &&
+    typeof skillCooldowns === 'object' &&
+    Object.prototype.hasOwnProperty.call(skillCooldowns, cdKey)
+  ) {
+    const val = skillCooldowns[cdKey];
+    return typeof val === 'number' ? val : 0;
+  }
+  return 0;
+}
+
 function sanitizeClan(rawClan: unknown, speciesId: unknown, index?: ContentIndex): Clan {
   if (isValidClan(rawClan)) {
     return rawClan;
@@ -812,10 +837,7 @@ function projectUnitSkills(
     }
 
     const cdKey = `${unit.uid}:${skillId}`;
-    const rawCd =
-      skillCooldowns !== undefined && Object.prototype.hasOwnProperty.call(skillCooldowns, cdKey)
-        ? (skillCooldowns[cdKey] ?? 0)
-        : 0;
+    const rawCd = readSkillCooldownRaw(skillCooldowns, cdKey);
     const cooldownRemaining = Number.isFinite(rawCd) && rawCd > 0 ? Math.floor(rawCd) : 0;
 
     let costTag: string | null = null;
@@ -3330,11 +3352,7 @@ function simulateUnitSwitchIncoming(
         return false;
       }
       const cdKey = `${foe.uid}:${def.id}`;
-      const rawCd =
-        battle.skillCooldowns !== undefined &&
-        Object.prototype.hasOwnProperty.call(battle.skillCooldowns, cdKey)
-          ? (battle.skillCooldowns[cdKey] ?? 0)
-          : 0;
+      const rawCd = readSkillCooldownRaw(battle.skillCooldowns, cdKey);
       if (Number.isFinite(rawCd) && rawCd > 0) {
         return false;
       }
@@ -5385,11 +5403,7 @@ function simulateUnitSwitchIncoming(
         return false;
       }
       const cdKey = `${simEnemy.unit.uid}:${skillId}`;
-      const rawCd =
-        battle.skillCooldowns !== undefined &&
-        Object.prototype.hasOwnProperty.call(battle.skillCooldowns, cdKey)
-          ? (battle.skillCooldowns[cdKey] ?? 0)
-          : 0;
+      const rawCd = readSkillCooldownRaw(battle.skillCooldowns, cdKey);
       if (Number.isFinite(rawCd) && rawCd > 0) {
         return false;
       }
@@ -8937,6 +8951,7 @@ function projectAltarOffer(state: RunState, index: ContentIndex): AltarOfferView
     hpCostPct,
     livingCount,
     totalHpSacrificed,
+    ...(kind === 'vitality_pact' ? { totalHpHealed: totalVitalityHealGain } : {}),
     anyClampedToOneHp,
     memberPreviews,
     blessingHeadline,
@@ -9322,7 +9337,7 @@ function projectCodex(state: RunState, index: ContentIndex): CodexView {
     const floorLabel = nextUnbound.habitatLabel ?? (nextUnbound.minFloor ? `第 ${nextUnbound.minFloor} 层` : '深层夜墟');
     const summary = nextUnbound.discovered
       ? `${floorLabel}可遇「${nextUnbound.name}」（曾遭遇未结契，战中按 [P] 结契）`
-      : `${floorLabel}可寻「未知${CLAN_LABELS[nextUnbound.clan].name} · ${ELEMENT_LABELS[nextUnbound.element]}行」`;
+      : `${floorLabel}可寻「未知${getSafeClanName(nextUnbound.clan)} · ${getElementLabelSafe(nextUnbound.element) ?? '未知'}行」`;
     nextTarget = {
       speciesId: nextUnbound.speciesId,
       floorLabel,
@@ -10307,22 +10322,25 @@ function formatWhisperForEvent(
           : isRecord(state.battle) && state.battle.allowEvade === false
             ? `${prefix}此战绝路封锁，不可撤退`
             : `${prefix}镇守不可撤退`;
-    case 'moved':
+    case 'moved': {
+      const dirLabel = getSafeDirLabel(ev.dir);
       return isFinitePoint(ev.to)
-        ? `${prefix}向${DIR_LABELS[ev.dir] ?? ''}行至 (${ev.to.x}, ${ev.to.y})`
-        : `${prefix}向${DIR_LABELS[ev.dir] ?? ''}前行`;
+        ? `${prefix}向${dirLabel}行至 (${ev.to.x}, ${ev.to.y})`
+        : `${prefix}向${dirLabel}前行`;
+    }
     case 'move_blocked':
-      return `${prefix}${DIR_LABELS[ev.dir]}侧石壁阻路`;
+      return `${prefix}${getSafeDirLabel(ev.dir)}侧石壁阻路`;
     case 'waited':
       return `${prefix}原地敛息等待一回合`;
     case 'run_started':
     case 'run_restarted': {
-      const bound = safeNonNegInt(state.codex.pactedSpeciesCount, 0);
+      const rawCodex = isRecord(state.codex) ? state.codex : null;
+      const bound = safeNonNegInt(rawCodex !== null ? rawCodex.pactedSpeciesCount : 0, 0);
       const total = Math.max(
-        safeNonNegInt(state.codex.totalSpeciesCount, 0),
+        safeNonNegInt(rawCodex !== null ? rawCodex.totalSpeciesCount : 0, 0),
         index.speciesById.size,
       );
-      const bonusTenths = bpToTenths(state.codex.globalBonusBp);
+      const bonusTenths = bpToTenths(rawCodex !== null ? rawCodex.globalBonusBp : 0);
       if (bound > 0 && total > 0 && bonusTenths > 0) {
         const pctLabel = formatTenthsPct(bonusTenths);
         return ev.type === 'run_restarted'
@@ -11504,10 +11522,7 @@ function isSkillImmediatelyCastable(
     return false;
   }
   const cdKey = `${unit.uid}:${skillId}`;
-  const rawCd =
-    skillCooldowns !== undefined && Object.prototype.hasOwnProperty.call(skillCooldowns, cdKey)
-      ? (skillCooldowns[cdKey] ?? 0)
-      : 0;
+  const rawCd = readSkillCooldownRaw(skillCooldowns, cdKey);
   const normalizedCd = Number.isFinite(rawCd) && rawCd > 0 ? Math.floor(rawCd) : 0;
   const effectiveCd = turnAdvance ? Math.max(0, normalizedCd - 1) : normalizedCd;
   if (effectiveCd > 0) {
@@ -12977,7 +12992,7 @@ function projectSettlement(
     state.phase === 'victory' ? 1 : 0,
     safeNonNegInt(meta?.runsCompleted ?? 0, 0),
   );
-  const nextUnlockGoal = resolveNextSettlementUnlockGoal(state.codex, index.content, {
+  const nextUnlockGoal = resolveNextSettlementUnlockGoal(rawCodex, index.content, {
     bestFloor: careerBestFloor,
     runsCompleted: careerRunsCompleted,
   });

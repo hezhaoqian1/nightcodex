@@ -1418,7 +1418,7 @@ function formatNonShieldBossBondGuidance(
     bondConditionLabel.includes('生命') ||
     bondConditionLabel.includes('气血')
   ) {
-    return `先将气血压线满足结契条件（${bondConditionLabel}）`;
+    return `先压低气血满足结契条件（${bondConditionLabel}）`;
   }
   return `先满足结契条件（${bondConditionLabel}）`;
 }
@@ -3203,15 +3203,18 @@ export const FAINTED_RESTING_POSE = Object.freeze({
  * `switch_active`.
  */
 export function resolveBattleFrontAllyIndex(allies: readonly UnitView[]): number {
-  if (allies.length === 0) {
+  if (!Array.isArray(allies) || allies.length === 0) {
     return -1;
   }
-  const activeIdx = allies.findIndex((u) => u.isActive);
+  const activeIdx = allies.findIndex((u) => u != null && u.isActive === true);
   if (activeIdx >= 0) {
     return activeIdx;
   }
-  const firstLivingIdx = allies.findIndex((u) => u.hp > 0);
-  return firstLivingIdx >= 0 ? firstLivingIdx : 0;
+  const firstLivingIdx = allies.findIndex((u) => u != null && Number.isFinite(u.hp) && u.hp > 0);
+  if (firstLivingIdx >= 0) {
+    return firstLivingIdx;
+  }
+  return allies.findIndex((u) => u != null);
 }
 
 /**
