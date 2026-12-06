@@ -1576,6 +1576,80 @@ function placeBossHallSymmetricPillars(
     { x: room.x + 2, y: room.y + room.height - 2 },
     { x: room.x + room.width - 3, y: room.y + room.height - 2 },
   ];
+
+  // On 3F ceremonial_axis, deterministically vary symmetric pillar archetypes across
+  // seeds (zero extra RNG) using room geometry hash while guaranteeing >= 4 symmetric
+  // interior pillars and full doorway/center/stairs clearance.
+  if (bossHallSpec.layout === 'ceremonial_axis') {
+    const corner4: readonly Point[] = [
+      { x: room.x + 1, y: room.y + 1 },
+      { x: room.x + room.width - 2, y: room.y + 1 },
+      { x: room.x + 1, y: room.y + room.height - 2 },
+      { x: room.x + room.width - 2, y: room.y + room.height - 2 },
+    ];
+    const archetypeHash =
+      (Math.imul(room.x, 73856093) ^
+        Math.imul(room.y, 19349663) ^
+        Math.imul(room.width, 83492791) ^
+        Math.imul(room.height, 2971215073)) >>>
+      0;
+    const archetype = archetypeHash % 3;
+
+    const commitGroup = (group: readonly Point[]): boolean => {
+      if (!canPlaceSymmetricGroup(group)) {
+        return false;
+      }
+      for (const c of group) {
+        tiles[c.y * width + c.x] = 'wall';
+      }
+      return true;
+    };
+
+    if (archetype === 1) {
+      if (commitGroup(corner4)) {
+        return;
+      }
+    } else if (archetype === 2) {
+      const isNorthSouth = anchorSide === 'north' || anchorSide === 'south';
+      const nave4: readonly Point[] = [
+        { x: room.x + 3, y: room.y + 1 },
+        { x: room.x + room.width - 4, y: room.y + 1 },
+        { x: room.x + 3, y: room.y + room.height - 2 },
+        { x: room.x + room.width - 4, y: room.y + room.height - 2 },
+      ];
+      if (isNorthSouth) {
+        if (room.height >= 7 && room.height % 2 === 1) {
+          const midY = room.y + Math.floor(room.height / 2);
+          const flankPair: readonly Point[] = [
+            { x: room.x + 1, y: midY },
+            { x: room.x + room.width - 2, y: midY },
+          ];
+          if (commitGroup(corner4)) {
+            commitGroup(flankPair);
+            return;
+          }
+        } else if (room.width >= 10 && commitGroup(nave4)) {
+          return;
+        }
+      } else if (room.width >= 11 && room.width % 2 === 1) {
+        const midX = room.x + Math.floor(room.width / 2);
+        const centerPair: readonly Point[] = [
+          { x: midX, y: room.y + 1 },
+          { x: midX, y: room.y + room.height - 2 },
+        ];
+        if (commitGroup(colonnade4)) {
+          commitGroup(centerPair);
+          return;
+        }
+      } else if (room.width >= 10 && commitGroup(nave4)) {
+        return;
+      }
+    }
+
+    commitGroup(colonnade4);
+    return;
+  }
+
   if (canPlaceSymmetricGroup(colonnade4)) {
     for (const c of colonnade4) {
       tiles[c.y * width + c.x] = 'wall';
@@ -3159,20 +3233,43 @@ export function generateDungeonFloor(
   }
   shuffleInPlace(chokepointCandidates, rng);
 
+  // Under floor-profile mode, avoid plugging the sole doorway of any single-doorway room
+  // during Step 6 corridor placement (preserving legacy useFloorProfile: false bit-identically).
+  const singleDoorwayRooms: readonly MutableRoom[] =
+    profile !== null
+      ? rooms.filter((r) => countRoomDoorways(tiles, width, height, r) === 1)
+      : [];
+  const isAdjacentToSingleDoorwayRoom = (p: Point): boolean =>
+    singleDoorwayRooms.some((r) => isOrthogonallyAdjacentToRoom(p, r));
+
   // Two-tier corridor safety predicates:
   // - Strict: never orthogonally adjacent to spawnRoom, never in Turn-0 LOS, never within aggroRadius.
   // - Compact fallback: still strictly forbids spawnRoom doorways AND simultaneous Turn-0 LOS + aggroRadius.
-  const isStrictSafeChokepoint = (p: Point, targetAggroRadius: number): boolean => {
+  const isStrictSafeChokepoint = (
+    p: Point,
+    targetAggroRadius: number,
+    forbidSingleDoorway = false,
+  ): boolean => {
     const idx = p.y * width + p.x;
+    if (forbidSingleDoorway && isAdjacentToSingleDoorwayRoom(p)) {
+      return false;
+    }
     return (
       !isOrthogonallyAdjacentToRoom(p, spawnRoom) &&
       !isTurn0VisibleForAggro(idx, targetAggroRadius) &&
       manhattan(p, playerPos) > targetAggroRadius
     );
   };
-  const isCompactSafeChokepoint = (p: Point, targetAggroRadius: number): boolean => {
+  const isCompactSafeChokepoint = (
+    p: Point,
+    targetAggroRadius: number,
+    forbidSingleDoorway = false,
+  ): boolean => {
     const idx = p.y * width + p.x;
     if (isOrthogonallyAdjacentToRoom(p, spawnRoom)) {
+      return false;
+    }
+    if (forbidSingleDoorway && isAdjacentToSingleDoorwayRoom(p)) {
       return false;
     }
     return !(
@@ -3185,13 +3282,16 @@ export function generateDungeonFloor(
     allowCompactFallback: boolean,
     allowRelaxedSpacing = false,
   ): Point | undefined => {
-    const pickWithStairsPolicy = (requireStairsSpaced: boolean): Point | undefined => {
+    const pickWithPolicies = (
+      requireStairsSpaced: boolean,
+      forbidSingleDoorway: boolean,
+    ): Point | undefined => {
       const stairsOk = (p: Point): boolean => !requireStairsSpaced || isStairsSpaced(p);
       const strictSpacedPick = chokepointCandidates.find(
         (p) =>
           isAvailableTile(p) &&
           stairsOk(p) &&
-          isStrictSafeChokepoint(p, targetAggroRadius) &&
+          isStrictSafeChokepoint(p, targetAggroRadius, forbidSingleDoorway) &&
           encounters.every((e) => manhattan(p, e.pos) >= 3),
       );
       if (strictSpacedPick !== undefined) {
@@ -3202,7 +3302,7 @@ export function generateDungeonFloor(
           (p) =>
             isAvailableTile(p) &&
             stairsOk(p) &&
-            isStrictSafeChokepoint(p, targetAggroRadius),
+            isStrictSafeChokepoint(p, targetAggroRadius, forbidSingleDoorway),
         );
         if (strictUnspacedPick !== undefined) {
           return strictUnspacedPick;
@@ -3212,7 +3312,7 @@ export function generateDungeonFloor(
         return undefined;
       }
       const isUnseenCompactSafe = (p: Point): boolean =>
-        isCompactSafeChokepoint(p, targetAggroRadius) &&
+        isCompactSafeChokepoint(p, targetAggroRadius, forbidSingleDoorway) &&
         !isTurn0VisibleForAggro(p.y * width + p.x, targetAggroRadius);
       const compactSpacedPick =
         chokepointCandidates.find(
@@ -3226,7 +3326,7 @@ export function generateDungeonFloor(
           (p) =>
             isAvailableTile(p) &&
             stairsOk(p) &&
-            isCompactSafeChokepoint(p, targetAggroRadius) &&
+            isCompactSafeChokepoint(p, targetAggroRadius, forbidSingleDoorway) &&
             encounters.every((e) => manhattan(p, e.pos) >= 3),
         );
       if (compactSpacedPick !== undefined || !allowRelaxedSpacing) {
@@ -3240,14 +3340,28 @@ export function generateDungeonFloor(
           (p) =>
             isAvailableTile(p) &&
             stairsOk(p) &&
-            isCompactSafeChokepoint(p, targetAggroRadius),
+            isCompactSafeChokepoint(p, targetAggroRadius, forbidSingleDoorway),
         )
       );
     };
-    if (!enforceStep7StairsSpacing) {
-      return pickWithStairsPolicy(false);
+    const stairsPolicies: readonly boolean[] = enforceStep7StairsSpacing
+      ? [true, false]
+      : [false];
+    const soleDoorPolicies: readonly boolean[] =
+      profile !== null
+        ? allowCompactFallback
+          ? ([true, false] as const)
+          : ([true] as const)
+        : ([false] as const);
+    for (const forbidSingleDoorway of soleDoorPolicies) {
+      for (const requireStairsSpaced of stairsPolicies) {
+        const picked = pickWithPolicies(requireStairsSpaced, forbidSingleDoorway);
+        if (picked !== undefined) {
+          return picked;
+        }
+      }
     }
-    return pickWithStairsPolicy(true) ?? pickWithStairsPolicy(false);
+    return undefined;
   };
 
   // Under floor-profile mode, roll/guarantee corridor chokepoint ambushers BEFORE
@@ -3395,26 +3509,38 @@ export function generateDungeonFloor(
     const isUnseenCompactSafeChokepoint = (
       p: Point,
       targetAggroRadius: number,
+      forbidSingleDoorway = false,
     ): boolean =>
-      isCompactSafeChokepoint(p, targetAggroRadius) &&
+      isCompactSafeChokepoint(p, targetAggroRadius, forbidSingleDoorway) &&
       !isTurn0VisibleForAggro(p.y * width + p.x, targetAggroRadius);
 
     const stairsPolicies: readonly boolean[] = enforceStep7StairsSpacing
       ? [true, false]
       : [false];
     const bossHallPolicies: readonly boolean[] = isBossFloor ? [false, true] : [true];
+    const extraSoleDoorPolicies: readonly boolean[] =
+      singleDoorwayRooms.length > 0 ? [true, false] : [false];
     for (const allowBossHall of bossHallPolicies) {
       if (remainingTiers.length === 0) break;
-      for (const requireStairsSpaced of stairsPolicies) {
-        // Tier 1: spaced (>= 3) & Turn-0-safe room floors + strict-safe corridors.
-        placeExtraPass(true, isStrictSafeChokepoint, isTurn0SafeRoomTile, requireStairsSpaced, allowBossHall);
-        // Tier 2: relax spacing on compact maps while preserving Turn-0-safe rooms & strict-safe corridors.
-        placeExtraPass(false, isStrictSafeChokepoint, isTurn0SafeRoomTile, requireStairsSpaced, allowBossHall);
-        // Tier 3: compact fallback preferring unseen compact-safe corridors before visible ones.
-        placeExtraPass(true, isUnseenCompactSafeChokepoint, isTurn0SafeRoomTile, requireStairsSpaced, allowBossHall);
-        placeExtraPass(true, isCompactSafeChokepoint, isTurn0SafeRoomTile, requireStairsSpaced, allowBossHall);
-        placeExtraPass(false, isUnseenCompactSafeChokepoint, isTurn0SafeRoomTile, requireStairsSpaced, allowBossHall);
-        placeExtraPass(false, isCompactSafeChokepoint, isTurn0SafeRoomTile, requireStairsSpaced, allowBossHall);
+      for (const forbidSingleDoorway of extraSoleDoorPolicies) {
+        if (remainingTiers.length === 0) break;
+        const strictCorr = (p: Point, r: number): boolean =>
+          isStrictSafeChokepoint(p, r, forbidSingleDoorway);
+        const unseenCompactCorr = (p: Point, r: number): boolean =>
+          isUnseenCompactSafeChokepoint(p, r, forbidSingleDoorway);
+        const compactCorr = (p: Point, r: number): boolean =>
+          isCompactSafeChokepoint(p, r, forbidSingleDoorway);
+        for (const requireStairsSpaced of stairsPolicies) {
+          // Tier 1: spaced (>= 3) & Turn-0-safe room floors + strict-safe corridors.
+          placeExtraPass(true, strictCorr, isTurn0SafeRoomTile, requireStairsSpaced, allowBossHall);
+          // Tier 2: relax spacing on compact maps while preserving Turn-0-safe rooms & strict-safe corridors.
+          placeExtraPass(false, strictCorr, isTurn0SafeRoomTile, requireStairsSpaced, allowBossHall);
+          // Tier 3: compact fallback preferring unseen compact-safe corridors before visible ones.
+          placeExtraPass(true, unseenCompactCorr, isTurn0SafeRoomTile, requireStairsSpaced, allowBossHall);
+          placeExtraPass(true, compactCorr, isTurn0SafeRoomTile, requireStairsSpaced, allowBossHall);
+          placeExtraPass(false, unseenCompactCorr, isTurn0SafeRoomTile, requireStairsSpaced, allowBossHall);
+          placeExtraPass(false, compactCorr, isTurn0SafeRoomTile, requireStairsSpaced, allowBossHall);
+        }
       }
     }
     // Tier 4: last-resort fallback ONLY if every Turn-0-safe non-spawn tile
@@ -3744,6 +3870,18 @@ export function generateDungeonFloor(
 
   // Pure deterministic planner (zero mutation, zero RNG) shared by Step 8 Sanctuary
   // and Step 9.5/9.6 `breaksVaultGuard` candidate verification and actual relocation.
+  const isSoleDoorwayCorridorPlug = (
+    enc: EncounterNode,
+    room: Room,
+    isSingleDoorway?: boolean,
+  ): boolean =>
+    !enc.resolved &&
+    enc.tier !== 'boss' &&
+    tiles[enc.pos.y * width + enc.pos.x] === 'corridor' &&
+    !pointInRoom(enc.pos, room) &&
+    isOrthogonallyAdjacentToRoom(enc.pos, room) &&
+    (isSingleDoorway ?? countRoomDoorways(tiles, width, height, room) === 1);
+
   const planResidentEncounterRelocations = (
     chosenRoom: Room,
     avoidOptionalRoomIds: ReadonlySet<number>,
@@ -3751,7 +3889,10 @@ export function generateDungeonFloor(
     pendingPoiPos?: Point,
     pendingPoiMinDist = 2,
     preferEuclideanTieBreak = false,
+    avoidChosenRoomCorridorNeck = false,
   ): EncounterRelocationPlan => {
+    const chosenRoomSingleDoorway =
+      countRoomDoorways(tiles, width, height, chosenRoom) === 1;
     const residentIndices: number[] = [];
     for (let ei = 0; ei < encounters.length; ei++) {
       const enc = encounters[ei];
@@ -3759,7 +3900,8 @@ export function generateDungeonFloor(
         enc !== undefined &&
         !enc.resolved &&
         enc.tier !== 'boss' &&
-        pointInRoom(enc.pos, chosenRoom)
+        (pointInRoom(enc.pos, chosenRoom) ||
+          isSoleDoorwayCorridorPlug(enc, chosenRoom, chosenRoomSingleDoorway))
       ) {
         residentIndices.push(ei);
       }
@@ -3902,6 +4044,7 @@ export function generateDungeonFloor(
       let bestRoomTier = Number.MAX_SAFE_INTEGER;
       let bestDoorwayFloorPen = Number.MAX_SAFE_INTEGER;
       let bestAnyVaultPen = Number.MAX_SAFE_INTEGER;
+      let bestEliteNeckPen = Number.MAX_SAFE_INTEGER;
       let bestDistMetric = Number.MAX_SAFE_INTEGER;
       let bestSqDistFromOrig = Number.MAX_SAFE_INTEGER;
       let bestSpatialHash = Number.MAX_SAFE_INTEGER;
@@ -4054,6 +4197,24 @@ export function generateDungeonFloor(
             guardedVaults.some((ctx) => isExternalVaultGuardPos(p, ctx))
               ? 0
               : 1;
+          let eliteNeckPen = 0;
+          if (avoidChosenRoomCorridorNeck && tile === 'corridor') {
+            const dxBox =
+              p.x < chosenRoom.x
+                ? chosenRoom.x - p.x
+                : p.x >= chosenRoom.x + chosenRoom.width
+                  ? p.x - (chosenRoom.x + chosenRoom.width - 1)
+                  : 0;
+            const dyBox =
+              p.y < chosenRoom.y
+                ? chosenRoom.y - p.y
+                : p.y >= chosenRoom.y + chosenRoom.height
+                  ? p.y - (chosenRoom.y + chosenRoom.height - 1)
+                  : 0;
+            if (dxBox + dyBox <= 3) {
+              eliteNeckPen = 1;
+            }
+          }
           const distMetric =
             firstSoleVault !== undefined && soleVaultPen === 0
               ? Math.abs((firstSoleVault.distFromVault[tIdx] ?? 6) - 6)
@@ -4089,6 +4250,8 @@ export function generateDungeonFloor(
               isBetter = doorwayFloorPen < bestDoorwayFloorPen;
             } else if (anyVaultPen !== bestAnyVaultPen) {
               isBetter = anyVaultPen < bestAnyVaultPen;
+            } else if (eliteNeckPen !== bestEliteNeckPen) {
+              isBetter = eliteNeckPen < bestEliteNeckPen;
             } else if (distMetric !== bestDistMetric) {
               isBetter = distMetric < bestDistMetric;
             } else if (sqDistFromOrig !== bestSqDistFromOrig) {
@@ -4112,6 +4275,7 @@ export function generateDungeonFloor(
             bestRoomTier = roomTier;
             bestDoorwayFloorPen = doorwayFloorPen;
             bestAnyVaultPen = anyVaultPen;
+            bestEliteNeckPen = eliteNeckPen;
             bestDistMetric = distMetric;
             bestSqDistFromOrig = sqDistFromOrig;
             bestSpatialHash = spatialHash;
@@ -4166,6 +4330,7 @@ export function generateDungeonFloor(
     pendingPoiPos?: Point,
     pendingPoiMinDist = 2,
     preferEuclideanTieBreak = false,
+    avoidChosenRoomCorridorNeck = false,
   ): boolean => {
     const plan = planResidentEncounterRelocations(
       chosenRoom,
@@ -4174,6 +4339,7 @@ export function generateDungeonFloor(
       pendingPoiPos,
       pendingPoiMinDist,
       preferEuclideanTieBreak,
+      avoidChosenRoomCorridorNeck,
     );
     if (plan.breaksVaultGuard || plan.unplacedCount > 0) {
       return false;
@@ -4290,24 +4456,36 @@ export function generateDungeonFloor(
         return hasResidentWildAtTile;
       };
 
+      const hasRoomSoleDoorwayPlug = (r: Room): boolean => {
+        const singleDoorway = countRoomDoorways(tiles, width, height, r) === 1;
+        return (
+          singleDoorway &&
+          encounters.some((e) => isSoleDoorwayCorridorPlug(e, r, singleDoorway))
+        );
+      };
       const isRoomEncounterFree = (r: Room): boolean =>
-        encounters.every((e) => e.resolved || !pointInRoom(e.pos, r));
+        encounters.every((e) => e.resolved || !pointInRoom(e.pos, r)) &&
+        !hasRoomSoleDoorwayPlug(r);
       const hasRoomResidentWild = (r: Room): boolean =>
-        encounters.some((e) => !e.resolved && e.tier !== 'boss' && pointInRoom(e.pos, r));
+        encounters.some((e) => !e.resolved && e.tier !== 'boss' && pointInRoom(e.pos, r)) ||
+        hasRoomSoleDoorwayPlug(r);
       const isPointSpacedFromEncounters = (p: Point, minDist: number): boolean =>
         minDist <= 0 || encounters.every((e) => e.resolved || manhattan(p, e.pos) >= minDist);
       const isPointSpacedFromExternalEncounters = (
         p: Point,
         room: Room,
         minDist: number,
-      ): boolean =>
-        minDist <= 0 ||
-        encounters.every(
+      ): boolean => {
+        if (minDist <= 0) return true;
+        const singleDoorway = countRoomDoorways(tiles, width, height, room) === 1;
+        return encounters.every(
           (e) =>
             e.resolved ||
             (e.tier !== 'boss' && pointInRoom(e.pos, room)) ||
+            isSoleDoorwayCorridorPlug(e, room, singleDoorway) ||
             manhattan(p, e.pos) >= minDist,
         );
+      };
       const pickMedianRoomCenter = (candidates: readonly Room[]): Point | undefined => {
         if (candidates.length === 0) return undefined;
         const sortedCenters = [...candidates].sort((a, b) => {
@@ -5160,6 +5338,7 @@ export function generateDungeonFloor(
       // while bosses and sole stairsRoom guards remain strictly protected.
       type CompactVaultSentinelFallback =
         | 'none'
+        | 'visible_outside_aggro'
         | 'behind_wall_corridor'
         | 'stairs_room_floor';
 
@@ -5392,10 +5571,13 @@ export function generateDungeonFloor(
                       )) ||
                     (blockStairsDoorway &&
                       isOrthogonallyAdjacentToRoom(p, stairsRoom)));
+                const allowVisibleOutsideAggro =
+                  compactLastResort === 'visible_outside_aggro';
                 const allowBehindWallWithinAggro =
                   compactLastResort === 'behind_wall_corridor';
                 if (
-                  isTurn0VisibleForAggro(tIdx, movingEnc.aggroRadius) ||
+                  (!allowVisibleOutsideAggro &&
+                    isTurn0VisibleForAggro(tIdx, movingEnc.aggroRadius)) ||
                   (!allowBehindWallWithinAggro &&
                     manhattan(p, playerPos) <= movingEnc.aggroRadius) ||
                   spawnDist < 5 ||
@@ -6001,6 +6183,72 @@ export function generateDungeonFloor(
             }
           }
 
+          // 4.55. Profiled non-ambush guardability rescue (runs ONLY when Tiers 1..4.5 all
+          //       failed and no top-tier candidate already has an in-room encounter; zero
+          //       legacy useFloorProfile: false drift, zero extra RNG, zero Boss Hall wilds):
+          //       (a) Allow Turn-0-visible tiles strictly outside aggroRadius (`manhattan >
+          //           movingEnc.aggroRadius && spawnDist >= 5`, zero Turn-1 aggro) under the
+          //           exact non-single-doorway severity cascade ('none' -> multiDoorFallbacks).
+          //       (b) On non-compact profiled maps, if still unguarded, allow Turn-0-invisible
+          //           behind-wall corridor tiles (`!isTurn0VisibleForAggro && spawnDist >= 5`)
+          //           under the same non-single-doorway cascade (never Boss Hall).
+          if (guardedSelection === null && profile !== null) {
+            const rescuePools: readonly (readonly VaultCandidate[])[] =
+              altCandidates.length > 0 ? [candidates, altCandidates] : [candidates];
+            const nonSingleDoorModes: readonly CorridorDoorwayFallback[] = [
+              'none',
+              ...multiDoorFallbacks,
+            ];
+            for (const fallbackMode of nonSingleDoorModes) {
+              for (const pool of rescuePools) {
+                for (const [allowElite, allowStairsMate] of sentinelPasses) {
+                  guardedSelection = selectBestGuardable(
+                    fallbackMode,
+                    false,
+                    allowElite,
+                    allowStairsMate,
+                    pool,
+                    'visible_outside_aggro',
+                  );
+                  if (guardedSelection !== null) {
+                    break;
+                  }
+                }
+                if (guardedSelection !== null) {
+                  break;
+                }
+              }
+              if (guardedSelection !== null) {
+                break;
+              }
+            }
+            if (guardedSelection === null && !compactMap) {
+              for (const fallbackMode of nonSingleDoorModes) {
+                for (const pool of rescuePools) {
+                  for (const [allowElite, allowStairsMate] of sentinelPasses) {
+                    guardedSelection = selectBestGuardable(
+                      fallbackMode,
+                      false,
+                      allowElite,
+                      allowStairsMate,
+                      pool,
+                      'behind_wall_corridor',
+                    );
+                    if (guardedSelection !== null) {
+                      break;
+                    }
+                  }
+                  if (guardedSelection !== null) {
+                    break;
+                  }
+                }
+                if (guardedSelection !== null) {
+                  break;
+                }
+              }
+            }
+          }
+
           // 4.6. Compact-map last-resort guardability rescue (width <= 24 && height <= 18 ONLY):
           //      runs ONLY when Tiers 1..4.5 all failed and no top-tier candidate already has an
           //      in-room encounter.
@@ -6267,14 +6515,20 @@ export function generateDungeonFloor(
         continue;
       }
 
+      const doorways = countRoomDoorways(tiles, width, height, room);
+      const isSingleDoorway = doorways === 1;
       const hasEncounter = encounters.some(
-        (e) => !e.resolved && e.tier !== 'boss' && pointInRoom(e.pos, room),
+        (e) =>
+          !e.resolved &&
+          e.tier !== 'boss' &&
+          (pointInRoom(e.pos, room) ||
+            isSoleDoorwayCorridorPlug(e, room, isSingleDoorway)),
       );
       const isStrictlyOptional = isStrictlyOptionalSideChamber(
         room,
         altarRequiredOptionalTargets,
       );
-      const flankable = countRoomDoorways(tiles, width, height, room) >= 2;
+      const flankable = doorways >= 2;
       const tier = centerIdeal ? (flankable ? 0 : 1) : flankable ? 2 : 3;
       const walkDist = distFromSpawn[candidatePos.y * width + candidatePos.x] ?? 0;
       // Exact integer form of 5 * |walkDist - 0.60 * maxWalkDist|
@@ -6558,7 +6812,11 @@ export function generateDungeonFloor(
       const doorways = countRoomDoorways(tiles, width, height, room);
       const isSingleDoorway = doorways === 1;
       const roomHasEncounter = encounters.some(
-        (e) => !e.resolved && e.tier !== 'boss' && pointInRoom(e.pos, room),
+        (e) =>
+          !e.resolved &&
+          e.tier !== 'boss' &&
+          (pointInRoom(e.pos, room) ||
+            isSoleDoorwayCorridorPlug(e, room, isSingleDoorway)),
       );
       const tier = centerIdeal
         ? isSingleDoorway
@@ -6584,6 +6842,9 @@ export function generateDungeonFloor(
             new Set<number>(),
             eliteVaultContexts,
             candidatePos,
+            2,
+            false,
+            profile !== null,
           )
         : undefined;
       const breaksVaultGuard = relocationPlan?.breaksVaultGuard ?? false;
@@ -6636,6 +6897,9 @@ export function generateDungeonFloor(
             new Set<number>(),
             eliteVaultContexts,
             chosenTrial.pos,
+            2,
+            false,
+            profile !== null,
           )
         : true;
       if (relocationOk) {

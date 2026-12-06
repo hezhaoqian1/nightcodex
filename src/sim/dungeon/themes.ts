@@ -917,7 +917,10 @@ export function createPatrolLanterns(floor: DungeonFloor): readonly PatrolLanter
       continue;
     }
     seenAnchors.add(idx);
-    if (room.kind === 'spawn') {
+    if (
+      room.kind === 'spawn' ||
+      (floor.isBossFloor === true && room.kind === 'stairs')
+    ) {
       spawnAnchors.push(idx);
     } else {
       nonSpawnAnchors.push(idx);

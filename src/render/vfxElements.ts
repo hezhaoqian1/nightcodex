@@ -1850,7 +1850,7 @@ export function drawWoodStrike(
   }
 
   // Swirling petal whorl ring framing the lash strike (frozen rotation in reducedMotion || reducedStimulus)
-  const whorlR = Math.min(backRow ? 46 : 64, (26 + 18 * safeE) * s);
+  const whorlR = Math.min(backRow ? 36 : 64, (26 + 18 * safeE) * s);
   const spinA = calm ? seedPhase : seedPhase + safeT * 1.6 * motionMul;
   ctx.strokeStyle = withAlpha(PALETTE.elWood, safeAlpha * (rm ? 0.38 : 0.72 * strokeMul));
   ctx.lineWidth = 1.6;
@@ -1862,7 +1862,7 @@ export function drawWoodStrike(
     ctx.strokeStyle = withAlpha(PALETTE.jadeBright, safeAlpha * (rm ? 0.38 : 0.78 * strokeMul));
     ctx.lineWidth = 1.8;
     ctx.beginPath();
-    ctx.arc(0, 0, Math.min(backRow ? 58 : 82, whorlR * 1.26), spinB, spinB + Math.PI * 1.15);
+    ctx.arc(0, 0, Math.min(backRow ? 44 : 82, whorlR * 1.26), spinB, spinB + Math.PI * 1.15);
     ctx.stroke();
   }
   ctx.restore();
@@ -2015,10 +2015,10 @@ export function drawEarthStrike(
 
   // 1. Heavy downward seismic slam crush monolith plunging onto target (frozen under reducedMotion || reducedStimulus)
   const slamProgress = calm ? 1 : clamp(safeT / 0.28, 0, 1);
-  const slamY = calm ? 0 : -24 * sClamp * (1 - easeOutCubic(slamProgress));
+  const slamY = calm ? 0 : -(backRow ? 16 : 24) * sClamp * (1 - easeOutCubic(slamProgress));
   const monoMul = isUltimate ? 1.12 : effect.skillTier === 'heavy' ? 1.06 : 1;
   const slamW = Math.min(backRow ? 28 : 38, (22 + 5 * (1 - (calm ? 0.45 : safeT))) * s * monoMul);
-  const slamH = Math.min(backRow ? 52 : 72, (40 + 8 * (1 - (calm ? 0.45 : safeT))) * s * monoMul);
+  const slamH = Math.min(backRow ? 36 : 72, (40 + 8 * (1 - (calm ? 0.45 : safeT))) * s * monoMul);
   const tilt = resolveStrikeTiltOffset(effect);
   if (Math.abs(tilt) > 0.0001) {
     ctx.save();
@@ -2296,13 +2296,19 @@ export function drawElementResidue(
     case 'metal': {
       // Lingering diagonal metallic slash-scar gleam lines slowly cooling & vanishing (0 beziers, 0 arcs!)
       const scarCount = isUlt ? 4 : isHeavyTier ? 3 : 2;
-      const scarColor =
-        t < 0.35 ? WARM_IVORY_GLOW : t < 0.7 ? PALETTE.elMetal : PALETTE.borderStrong;
-      const scarAlpha =
-        scarColor === WARM_IVORY_GLOW
-          ? resolveIvoryAlpha(alpha * 0.82 * coreFlareMul, opts)
-          : alpha * 0.82 * strokeMul;
-      const tickIvoryAlpha = resolveIvoryAlpha(alpha * 0.65 * coreFlareMul, opts);
+      const useIvoryScar = !opts.reducedStimulus && !suppressFlare && t < 0.35;
+      const scarColor = useIvoryScar
+        ? WARM_IVORY_GLOW
+        : t < 0.7
+          ? PALETTE.elMetal
+          : PALETTE.borderStrong;
+      const scarAlpha = useIvoryScar
+        ? resolveIvoryAlpha(alpha * 0.82 * coreFlareMul, opts)
+        : alpha * 0.82 * strokeMul;
+      const tickIvoryAlpha =
+        opts.reducedStimulus || suppressFlare
+          ? 0
+          : resolveIvoryAlpha(alpha * 0.65 * coreFlareMul, opts);
       for (let i = 0; i < scarCount; i++) {
         const ang =
           angle +
@@ -2884,7 +2890,7 @@ export function drawAoeSweepEffect(
       ctx.stroke();
 
       // Foaming crescent crest highlight
-      if (ivoryAlpha > 0.005) {
+      if (!suppressFlare && ivoryAlpha > 0.005) {
         ctx.beginPath();
         ctx.moveTo(tailX + segLen * 0.08, -upY * 2 * s);
         if (hasQuad) {
@@ -3001,7 +3007,7 @@ export function drawAoeSweepEffect(
         ctx.fill();
       }
 
-      if (ivoryAlpha > 0.005) {
+      if (!suppressFlare && ivoryAlpha > 0.005) {
         ctx.beginPath();
         ctx.moveTo(tailX + segLen * 0.1, 0);
         if (hasBezier) {
