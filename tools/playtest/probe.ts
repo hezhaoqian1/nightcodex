@@ -446,12 +446,12 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
     if (!(wEnd > wStart)) {
       return false;
     }
-    if (startMs >= wStart && startMs < wEnd) {
-      return true;
+    if (!(durationMs > 0)) {
+      return startMs >= wStart && startMs < wEnd;
     }
     const endMs = startMs + durationMs;
     const overlapMs = Math.max(0, Math.min(endMs, wEnd) - Math.max(startMs, wStart));
-    return durationMs > 0 && overlapMs > durationMs * 0.5;
+    return overlapMs > durationMs * 0.5;
   };
 
   const isInPerfPauseWindow = (startMs, durationMs) => {
@@ -829,7 +829,103 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
     };
   };
 
-  const readDom = () => {
+  const readUiLayoutOverflows = () => {
+    const uiLayoutOverflows = [];
+    const checkOverflowEl = (kind, selector, el, axis, sampleText) => {
+      if (!el || el.hidden) return;
+      if (typeof el.closest === 'function' && el.closest('[hidden]')) return;
+      if (typeof window !== 'undefined' && typeof window.getComputedStyle === 'function') {
+        try {
+          const cs = window.getComputedStyle(el);
+          if (cs) {
+            const ov = axis === 'x' ? cs.overflowX : cs.overflowY;
+            if (ov === 'auto' || ov === 'scroll') {
+              return;
+            }
+          }
+        } catch {
+          // Ignore computed style errors in minimal headless environments
+        }
+      }
+      const clientPx = axis === 'x' ? Number(el.clientWidth || 0) : Number(el.clientHeight || 0);
+      const scrollPx = axis === 'x' ? Number(el.scrollWidth || 0) : Number(el.scrollHeight || 0);
+      if (clientPx > 0 && scrollPx > clientPx + 2) {
+        uiLayoutOverflows.push({
+          kind,
+          selector,
+          axis,
+          scrollPx: Math.round(scrollPx),
+          clientPx: Math.round(clientPx),
+          sampleText: String(sampleText || '').trim().slice(0, 48),
+        });
+      }
+    };
+    const whisperBarEl = document.querySelector('.nc-whisper-bar');
+    const whisperBarVisible = Boolean(
+      whisperBarEl &&
+        !whisperBarEl.hidden &&
+        !(typeof whisperBarEl.closest === 'function' && whisperBarEl.closest('[hidden]')),
+    );
+    if (whisperBarVisible && whisperBarEl) {
+      checkOverflowEl('whisper_overflow', '.nc-whisper-bar', whisperBarEl, 'x', whisperBarEl.textContent);
+    }
+    const synergyStripEl = document.querySelector('.nc-synergy-strip');
+    if (synergyStripEl) {
+      const stripHidden = Boolean(
+        synergyStripEl.hidden ||
+          (typeof synergyStripEl.closest === 'function' && synergyStripEl.closest('[hidden]')),
+      );
+      const activePills = !stripHidden ? synergyStripEl.querySelectorAll('.nc-synergy-pill').length : 0;
+      if (activePills > 0) {
+        // Horizontal scroll is skipped automatically when styles.css sets overflow-x: auto;
+        // vertical clipping (axis='y') is always flagged.
+        checkOverflowEl(
+          'synergy_strip_overflow',
+          '.nc-synergy-strip',
+          synergyStripEl,
+          'x',
+          activePills + ' pills',
+        );
+        checkOverflowEl(
+          'synergy_strip_overflow',
+          '.nc-synergy-strip',
+          synergyStripEl,
+          'y',
+          activePills + ' pills',
+        );
+      }
+    }
+    const pactBackdrop = document.querySelector('.nc-pact-replace-backdrop');
+    const pactReplaceOpen = Boolean(
+      pactBackdrop &&
+        !pactBackdrop.hidden &&
+        !(typeof pactBackdrop.closest === 'function' && pactBackdrop.closest('[hidden]')),
+    );
+    if (pactReplaceOpen) {
+      const affixEls = document.querySelectorAll('.nc-pact-replace-backdrop .nc-pact-replace-affix-summary');
+      for (let i = 0; i < affixEls.length; i += 1) {
+        const aEl = affixEls[i];
+        checkOverflowEl('pact_replace_affix_clipped', '.nc-pact-replace-affix-summary', aEl, 'y', aEl.textContent);
+        checkOverflowEl('pact_replace_affix_clipped', '.nc-pact-replace-affix-summary', aEl, 'x', aEl.textContent);
+      }
+    }
+    const floorTelemetryEl = document.querySelector('.nc-floor-telemetry');
+    const floorTelemetryVisible = Boolean(
+      floorTelemetryEl &&
+        !floorTelemetryEl.hidden &&
+        !(typeof floorTelemetryEl.closest === 'function' && floorTelemetryEl.closest('[hidden]')),
+    );
+    if (floorTelemetryVisible) {
+      const chipEls = document.querySelectorAll('.nc-floor-telemetry .nc-floor-chip');
+      for (let i = 0; i < chipEls.length; i += 1) {
+        const cEl = chipEls[i];
+        checkOverflowEl('floor_chip_overflow', '.nc-floor-chip', cEl, 'x', cEl.textContent);
+      }
+    }
+    return uiLayoutOverflows;
+  };
+
+  const readDom = (includeLayoutCheck = false) => {
     const floorEl = document.querySelector('.nc-floor-badge');
     const floorBadgeText = floorEl ? String(floorEl.textContent || '').trim() : '';
     const floorMatch = /第\\s*(\\d+)\\s*\\/\\s*(\\d+)\\s*层/.exec(floorBadgeText);
@@ -1100,51 +1196,9 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
       }
     }
 
-    // Passive checkpoint-only DOM overflow diagnostics (NEVER runs inside onRaf -> 0.0ms rAF cost).
-    const uiLayoutOverflows = [];
-    const checkOverflowEl = (kind, selector, el, axis, sampleText) => {
-      if (!el || el.hidden) return;
-      if (typeof el.closest === 'function' && el.closest('[hidden]')) return;
-      const clientPx = axis === 'x' ? Number(el.clientWidth || 0) : Number(el.clientHeight || 0);
-      const scrollPx = axis === 'x' ? Number(el.scrollWidth || 0) : Number(el.scrollHeight || 0);
-      if (clientPx > 0 && scrollPx > clientPx + 2) {
-        uiLayoutOverflows.push({
-          kind,
-          selector,
-          axis,
-          scrollPx: Math.round(scrollPx),
-          clientPx: Math.round(clientPx),
-          sampleText: String(sampleText || '').trim().slice(0, 48),
-        });
-      }
-    };
-    if (whisperBarVisible && whisperBarEl) {
-      checkOverflowEl('whisper_overflow', '.nc-whisper-bar', whisperBarEl, 'x', whisperBarEl.textContent);
-    }
-    if (synergyStripEl && relicSynergyActiveCount > 0) {
-      checkOverflowEl(
-        'synergy_strip_overflow',
-        '.nc-synergy-strip',
-        synergyStripEl,
-        'x',
-        relicSynergyActiveCount + ' pills',
-      );
-    }
-    if (pactReplaceOpen) {
-      const affixEls = document.querySelectorAll('.nc-pact-replace-backdrop .nc-pact-replace-affix-summary');
-      for (let i = 0; i < affixEls.length; i += 1) {
-        const aEl = affixEls[i];
-        checkOverflowEl('pact_replace_affix_clipped', '.nc-pact-replace-affix-summary', aEl, 'y', aEl.textContent);
-        checkOverflowEl('pact_replace_affix_clipped', '.nc-pact-replace-affix-summary', aEl, 'x', aEl.textContent);
-      }
-    }
-    if (floorTelemetryVisible) {
-      const chipEls = document.querySelectorAll('.nc-floor-telemetry .nc-floor-chip');
-      for (let i = 0; i < chipEls.length; i += 1) {
-        const cEl = chipEls[i];
-        checkOverflowEl('floor_chip_overflow', '.nc-floor-chip', cEl, 'x', cEl.textContent);
-      }
-    }
+    // Layout overflow diagnostics are strictly opt-in (includeLayoutCheck=true or readUiLayoutOverflows())
+    // so hot polling in runWalkBurst / waitForDomSync / outroDeadline NEVER triggers forced synchronous layouts.
+    const uiLayoutOverflows = includeLayoutCheck === true ? readUiLayoutOverflows() : undefined;
     const settlementOpen = isBackdropOpen('.nc-settlement-backdrop');
     const settlementCard = document.querySelector('.nc-settlement-card');
     const settlementOutcome =
@@ -1238,6 +1292,44 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
         gameplayReadyTs = performance.now();
       }
       return gameplayReadyTs;
+    },
+
+    awaitGameplayRafAnchor(timeoutMs) {
+      const limitMs = typeof timeoutMs === 'number' && timeoutMs > 0 ? timeoutMs : 500;
+      if (gameplayReadyTs === null) {
+        gameplayReadyTs = performance.now();
+      }
+      if (prevRafTs !== null && prevRafTs >= gameplayReadyTs) {
+        return Promise.resolve(true);
+      }
+      return new Promise((resolve) => {
+        const startedAt = performance.now();
+        let settled = false;
+        const finish = (ok) => {
+          if (settled) return;
+          settled = true;
+          resolve(ok);
+        };
+        const timer = setTimeout(
+          () => finish(prevRafTs !== null && prevRafTs >= gameplayReadyTs),
+          limitMs,
+        );
+        const poll = () => {
+          if (settled) return;
+          if (prevRafTs !== null && prevRafTs >= gameplayReadyTs) {
+            clearTimeout(timer);
+            finish(true);
+            return;
+          }
+          if (performance.now() - startedAt >= limitMs) {
+            clearTimeout(timer);
+            finish(false);
+            return;
+          }
+          requestAnimationFrame(poll);
+        };
+        requestAnimationFrame(poll);
+      });
     },
 
     pausePerfRecording() {
@@ -1620,6 +1712,7 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
     },
 
     readDom,
+    readUiLayoutOverflows,
 
     getRawFrameDeltas() {
       return {
@@ -1662,6 +1755,23 @@ export async function markGameplayReady(page: CdpPage): Promise<void> {
   await page.evaluate<number>('window.__ncPlaytestProbe.markGameplayReady()');
 }
 
+/**
+ * Marks gameplay ready AND waits for at least one probe `onRaf(ts)` tick with
+ * `prevRafTs >= gameplayReadyTs` so the immediately following live gameplay action
+ * (e.g., Base Camp `[Enter]` Run 2 embark after `resetPerfBuffers`) can NEVER be
+ * dropped (`prevRafTs === null`) or misrouted into unbudgeted `bootFrameDeltas`.
+ */
+export async function markGameplayReadyAndAnchor(
+  page: CdpPage,
+  timeoutMs = 500,
+): Promise<boolean> {
+  const safeTimeoutMs = Number.isFinite(timeoutMs) && timeoutMs > 0 ? Math.floor(timeoutMs) : 500;
+  return page.evaluate<boolean>(
+    `window.__ncPlaytestProbe ? (window.__ncPlaytestProbe.markGameplayReady(), typeof window.__ncPlaytestProbe.awaitGameplayRafAnchor === 'function' ? window.__ncPlaytestProbe.awaitGameplayRafAnchor(${safeTimeoutMs}) : true) : false`,
+    true,
+  );
+}
+
 export async function resetPerfBuffers(page: CdpPage): Promise<void> {
   await page.evaluate<boolean>('window.__ncPlaytestProbe.resetPerfBuffers()');
 }
@@ -1687,6 +1797,19 @@ export async function resumePerfRecording(page: CdpPage, maxDrainMs = 600): Prom
 
 export async function readDomSnapshot(page: CdpPage): Promise<DomSnapshot> {
   return page.evaluate<DomSnapshot>('window.__ncPlaytestProbe.readDom()');
+}
+
+/**
+ * Explicit opt-in layout overflow diagnostic check. Must NEVER be called inside
+ * unpaused hot-polling loops (`runWalkBurst`, `waitForDomSync`, `outroDeadline`)
+ * because reading `clientWidth`/`scrollWidth` forces synchronous Blink layout reflow.
+ */
+export async function readUiLayoutOverflows(
+  page: CdpPage,
+): Promise<readonly UiLayoutOverflowSample[]> {
+  return page.evaluate<readonly UiLayoutOverflowSample[]>(
+    'window.__ncPlaytestProbe && typeof window.__ncPlaytestProbe.readUiLayoutOverflows === "function" ? window.__ncPlaytestProbe.readUiLayoutOverflows() : []',
+  );
 }
 
 /**

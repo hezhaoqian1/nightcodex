@@ -1,0 +1,678 @@
+/**
+ * Audit R11 Regression Guards (closing strict 4-category Red-Team audit `a6d0f823` Findings #1–#5):
+ * 1. [P0/#1 + P1/#2] True bilateral engine-mirror parity directly against live `ExploreScene.ts`:
+ *    - `ExploreScene.resolveDuplicateAwarePactReplaceSlot` === `strategy.resolveEngineExpectedPactReplaceSlot`
+ *      across living-active duplicate (`-1`), bench duplicate, fainted active, BigInt HP tiebreak,
+ *      non-array, sparse/null member, and NaN/Infinity HP.
+ *    - `ExploreScene.resolveSelectedTargetIndex` === `BattleUiMirror.resolveSelectedTargetIndex`
+ *      across 2-foe manual lock -> escort kill (`livingFoeCount < 2` clears `hasManualTargetSelection`)
+ *      -> Phase-2 summon back-row add (stays auto-snipe `false`) -> dead-target fallback -> empty/null battle.
+ * 2. [P1/#3] Zero Forced Synchronous Layout Reflow in default `PASSIVE_PROBE_SCRIPT.readDom()`:
+ *    - Getter spy proves default `readDom()` performs 0 geometry reads (`clientWidth`/`scrollWidth`/etc.)
+ *      while explicit `readUiLayoutOverflows()` skips intentional `overflow-x: auto` (verified against
+ *      real `src/ui/styles.css`) and still catches real clipping.
+ * 3. [P1/#4] `markGameplayReadyAndAnchor(page)` after `resetPerfBuffers(page)` anchors `prevRafTs >= gameplayReadyTs`
+ *    even under BeginMainFrame clock skew (`ts < performance.now()`), ensuring an immediate Run 2 `[Enter]`
+ *    embark stall lands in `gameplayFrameDeltas` (never dropped and never misrouted into `bootFrameDeltas`).
+ * 4. [P2/#5] Symmetric `matchesPerfPauseRange` tail boundary: a gameplay LongTask starting `0.5ms` before
+ *    `wEnd` and running `79.5ms` into live gameplay MUST NOT be erased, while pause-dominated LongTasks ARE filtered.
+ */
+
+import fs from 'node:fs';
+import path from 'node:path';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+
+vi.mock('phaser', () => ({
+  default: {
+    Scene: class MockPhaserScene {
+      public readonly sys = {};
+      public readonly textures = { exists: () => false, remove: () => {}, createCanvas: () => null };
+      public readonly add = { image: () => null };
+      public readonly input = {
+        on: () => {},
+        off: () => {},
+        keyboard: { on: () => {}, off: () => {} },
+      };
+      public readonly events = { off: () => {}, once: () => {} };
+      public readonly game = { canvas: null };
+      constructor(_cfg?: unknown) {}
+    },
+    Scenes: { Events: { SHUTDOWN: 'shutdown', DESTROY: 'destroy' } },
+  },
+}));
+
+import { CONTENT_PACK } from '../../src/data/content-pack';
+import {
+  ExploreScene,
+  resolveDuplicateAwarePactReplaceSlot,
+} from '../../src/scenes/ExploreScene';
+import {
+  type CreatureInstance,
+  type Rarity,
+  type RunState,
+} from '../../src/sim/index';
+import { projectRunStateToViewModel } from '../../src/ui/liveAdapter';
+import type { BattleView } from '../../src/ui/viewModel';
+import type { CdpPage } from '../../tools/playtest/cdp';
+import {
+  PASSIVE_PROBE_SCRIPT,
+  markGameplayReady,
+  markGameplayReadyAndAnchor,
+  pausePerfRecording,
+  resetPerfBuffers,
+  resumePerfRecordingWithStatus,
+  type FramePacingSummary,
+  type LongTaskSummary,
+  type UiLayoutOverflowSample,
+} from '../../tools/playtest/probe';
+import {
+  BattleUiMirror,
+  createShadowRun,
+  resolveEngineExpectedPactReplaceSlot,
+} from '../../tools/playtest/strategy';
+
+interface ExploreSceneTargetAccess {
+  selectedTargetIndex: number;
+  hasManualTargetSelection: boolean;
+  resolveSelectedTargetIndex(battle: BattleView | null): number;
+}
+
+const RARITY_BY_SPECIES: ReadonlyMap<string, Rarity> = new Map(
+  CONTENT_PACK.species.map((s) => [s.id, s.rarity]),
+);
+
+function mkUnit(
+  uid: string,
+  speciesId: string,
+  row: 'front' | 'back',
+  overrides: Partial<CreatureInstance> = {},
+): CreatureInstance {
+  const sp = CONTENT_PACK.species.find((s) => s.id === speciesId);
+  if (!sp) {
+    throw new Error(`Unknown speciesId in test fixture: ${speciesId}`);
+  }
+  return {
+    uid,
+    speciesId: sp.id,
+    clan: sp.clan,
+    element: sp.element,
+    row,
+    level: 2,
+    maxHp: sp.baseStats.maxHp,
+    hp: sp.baseStats.maxHp,
+    atk: sp.baseStats.atk,
+    def: sp.baseStats.def,
+    spd: sp.baseStats.spd,
+    shield: 0,
+    weakness: 0,
+    charge: 0,
+    maxCharge: 4,
+    hostility: 0,
+    skillIds: [...sp.skillIds],
+    statuses: [],
+    affixes: [],
+    ...overrides,
+  };
+}
+
+interface ControlledProbeEnv {
+  readonly page: CdpPage;
+  readonly tickRaf: (deltaMs: number, tsOverride?: number) => void;
+  readonly emitLongTask: (startTime: number, duration: number) => void;
+  readonly advanceNow: (ms: number) => void;
+  readonly getNow: () => number;
+  readonly getTelemetry: () => {
+    readonly framePacing: FramePacingSummary;
+    readonly longTasks: LongTaskSummary;
+  };
+  readonly getRawFrames: () => {
+    readonly gameplayFrameDeltas: readonly number[];
+    readonly bootFrameDeltas: readonly number[];
+  };
+  readonly restore: () => void;
+}
+
+function installControlledProbeEnv(): ControlledProbeEnv {
+  const g = globalThis as Record<string, unknown>;
+  const prevWin = g.window;
+  const prevDoc = g.document;
+  const prevPerf = g.performance;
+  const prevRaf = g.requestAnimationFrame;
+  const prevPerfObs = g.PerformanceObserver;
+
+  let nowMs = 1000;
+  let rafQueue: Array<(ts: number) => void> = [];
+  let ltCallback: ((list: { getEntries: () => Array<{ startTime: number; duration: number; name?: string }> }) => void) | null =
+    null;
+
+  class FakePerformanceObserver {
+    private readonly cb: (list: { getEntries: () => Array<{ startTime: number; duration: number; name?: string }> }) => void;
+    constructor(cb: (list: { getEntries: () => Array<{ startTime: number; duration: number; name?: string }> }) => void) {
+      this.cb = cb;
+    }
+    observe(opts: { type?: string; entryTypes?: readonly string[] }): void {
+      if (opts.type === 'longtask' || opts.entryTypes?.includes('longtask')) {
+        ltCallback = this.cb;
+      }
+    }
+  }
+
+  const fakeDoc = {
+    querySelector: () => null,
+    querySelectorAll: () => [],
+  };
+  const fakePerf = { now: () => nowMs };
+  const fakeRaf = (cb: (ts: number) => void): number => {
+    rafQueue.push(cb);
+    return rafQueue.length;
+  };
+  const fakeWin: Record<string, unknown> = {
+    document: fakeDoc,
+    performance: fakePerf,
+    requestAnimationFrame: fakeRaf,
+    PerformanceObserver: FakePerformanceObserver,
+    addEventListener: () => {},
+    removeEventListener: () => {},
+  };
+
+  g.window = fakeWin;
+  g.document = fakeDoc;
+  g.performance = fakePerf;
+  g.requestAnimationFrame = fakeRaf;
+  g.PerformanceObserver = FakePerformanceObserver;
+
+  new Function(PASSIVE_PROBE_SCRIPT)();
+
+  const page = {
+    evaluate: async <T>(expression: string, awaitPromise = false): Promise<T> => {
+      const fn = new Function(`return (${expression});`);
+      const res = fn();
+      return awaitPromise ? await res : res;
+    },
+  } as unknown as CdpPage;
+
+  const probe = fakeWin.__ncPlaytestProbe as {
+    readonly getTelemetry: () => {
+      readonly framePacing: FramePacingSummary;
+      readonly longTasks: LongTaskSummary;
+    };
+    readonly getRawFrameDeltas: () => {
+      readonly gameplayFrameDeltas: readonly number[];
+      readonly bootFrameDeltas: readonly number[];
+    };
+  };
+
+  return {
+    page,
+    tickRaf(deltaMs: number, tsOverride?: number) {
+      nowMs += deltaMs;
+      const batch = rafQueue;
+      rafQueue = [];
+      const ts = tsOverride ?? nowMs;
+      for (const cb of batch) {
+        cb(ts);
+      }
+    },
+    emitLongTask(startTime: number, duration: number) {
+      if (ltCallback) {
+        ltCallback({ getEntries: () => [{ startTime, duration, name: 'self' }] });
+      }
+    },
+    advanceNow(ms: number) {
+      nowMs += ms;
+    },
+    getNow: () => nowMs,
+    getTelemetry: () => probe.getTelemetry(),
+    getRawFrames: () => probe.getRawFrameDeltas(),
+    restore() {
+      if (prevWin === undefined) delete g.window;
+      else g.window = prevWin;
+      if (prevDoc === undefined) delete g.document;
+      else g.document = prevDoc;
+      if (prevPerf === undefined) delete g.performance;
+      else g.performance = prevPerf;
+      if (prevRaf === undefined) delete g.requestAnimationFrame;
+      else g.requestAnimationFrame = prevRaf;
+      if (prevPerfObs === undefined) delete g.PerformanceObserver;
+      else g.PerformanceObserver = prevPerfObs;
+    },
+  };
+}
+
+describe('Audit R11: Bilateral ExploreScene Parity, Zero-Reflow Polling, Embark Anchor & Tail LongTask Symmetry', () => {
+  let probeEnv: ControlledProbeEnv | null = null;
+
+  afterEach(() => {
+    if (probeEnv !== null) {
+      probeEnv.restore();
+      probeEnv = null;
+    }
+    vi.useRealTimers();
+  });
+
+  it('Finding #1/#2 [P0/P1]: strategy.resolveEngineExpectedPactReplaceSlot matches live ExploreScene.resolveDuplicateAwarePactReplaceSlot 1:1 across full matrix', () => {
+    const rareThree = CONTENT_PACK.species.filter((s) => s.rarity === 'rare').slice(0, 3);
+    expect(rareThree.length).toBe(3);
+
+    const cases: ReadonlyArray<{
+      readonly label: string;
+      readonly members: readonly CreatureInstance[];
+      readonly activeIndex: number;
+      readonly targetSpeciesId?: string;
+      readonly expected: number;
+    }> = [
+      {
+        label: 'living-active duplicate ONLY -> -1 ([0] codex only)',
+        members: [
+          mkUnit('m0', 'echo_eave', 'front', { hp: 78, maxHp: 78 }),
+          mkUnit('m1', 'corrode_moss', 'back', { hp: 80, maxHp: 84 }),
+          mkUnit('m2', 'ember_candle', 'back', { hp: 70, maxHp: 84 }),
+        ],
+        activeIndex: 0,
+        targetSpeciesId: 'echo_eave',
+        expected: -1,
+      },
+      {
+        label: 'living active + bench duplicate -> bench duplicate slot 2',
+        members: [
+          mkUnit('m0', 'echo_eave', 'front', { hp: 78, maxHp: 78 }),
+          mkUnit('m1', 'corrode_moss', 'back', { hp: 80, maxHp: 84 }),
+          mkUnit('m2', 'echo_eave', 'back', { hp: 78, maxHp: 78 }),
+        ],
+        activeIndex: 0,
+        targetSpeciesId: 'echo_eave',
+        expected: 2,
+      },
+      {
+        label: 'fainted active duplicate -> slot 0',
+        members: [
+          mkUnit('m0', 'echo_eave', 'front', { hp: 0, maxHp: 78 }),
+          mkUnit('m1', 'corrode_moss', 'back', { hp: 80, maxHp: 84 }),
+          mkUnit('m2', 'ember_candle', 'back', { hp: 70, maxHp: 84 }),
+        ],
+        activeIndex: 0,
+        targetSpeciesId: 'echo_eave',
+        expected: 0,
+      },
+      {
+        label: 'two bench duplicates -> exact BigInt lower HP ratio wins',
+        members: [
+          mkUnit('m0', 'seal_stele', 'front', { hp: 90, maxHp: 90 }),
+          mkUnit('m1', 'echo_eave', 'back', { hp: 31, maxHp: 100 }),
+          mkUnit('m2', 'echo_eave', 'back', { hp: 30, maxHp: 100 }),
+        ],
+        activeIndex: 0,
+        targetSpeciesId: 'echo_eave',
+        expected: 2,
+      },
+      {
+        label: 'no duplicate, all alive -> lower rarity bench wins',
+        members: [
+          mkUnit('m0', 'seal_stele', 'front', { hp: 90, maxHp: 90 }),
+          mkUnit('m1', rareThree[0]!.id, 'back', { hp: 40, maxHp: 100 }),
+          mkUnit('m2', 'echo_eave', 'back', { hp: 78, maxHp: 78 }),
+        ],
+        activeIndex: 0,
+        targetSpeciesId: 'corrode_moss',
+        expected: 2,
+      },
+      {
+        label: 'non-array members -> -1',
+        members: null as unknown as CreatureInstance[],
+        activeIndex: 0,
+        targetSpeciesId: 'echo_eave',
+        expected: -1,
+      },
+      {
+        label: 'sparse/null bench slot -> skips null without throwing',
+        members: [
+          mkUnit('m0', rareThree[0]!.id, 'front', { hp: 100, maxHp: 100 }),
+          null as unknown as CreatureInstance,
+          mkUnit('m2', rareThree[1]!.id, 'back', { hp: 100, maxHp: 100 }),
+        ],
+        activeIndex: 0,
+        targetSpeciesId: 'echo_eave',
+        expected: 2,
+      },
+      {
+        label: 'NaN/Infinity hp boundary -> NaN active treated as fainted first',
+        members: [
+          mkUnit('m0', rareThree[0]!.id, 'front', { hp: Number.NaN, maxHp: 100 }),
+          mkUnit('m1', rareThree[1]!.id, 'back', { hp: Number.POSITIVE_INFINITY, maxHp: Number.NaN }),
+          mkUnit('m2', rareThree[2]!.id, 'back', { hp: 100, maxHp: 100 }),
+        ],
+        activeIndex: 0,
+        targetSpeciesId: 'echo_eave',
+        expected: 0,
+      },
+    ];
+
+    for (const c of cases) {
+      const engineSlot = resolveDuplicateAwarePactReplaceSlot(
+        c.members,
+        c.activeIndex,
+        RARITY_BY_SPECIES,
+        c.targetSpeciesId,
+      );
+      const strategySlot = resolveEngineExpectedPactReplaceSlot(
+        c.members,
+        c.activeIndex,
+        c.targetSpeciesId,
+      );
+      expect(engineSlot, `${c.label} (ExploreScene)`).toBe(c.expected);
+      expect(strategySlot, `${c.label} (strategy === ExploreScene)`).toBe(engineSlot);
+    }
+  });
+
+  it('Finding #1/#2 [P0/P1]: BattleUiMirror.resolveSelectedTargetIndex stays 1:1 synced with live ExploreScene.resolveSelectedTargetIndex through R64-1 boss summon lifecycle', () => {
+    const scene = new ExploreScene() as unknown as ExploreSceneTargetAccess;
+    const mirror = new BattleUiMirror();
+    const base = createShadowRun(42, 5);
+
+    const buildBattleState = (enemies: readonly CreatureInstance[]): RunState => ({
+      ...base,
+      phase: 'battle',
+      battle: {
+        encounterId: 'enc_f3_boss_fume',
+        isBoss: true,
+        turn: 2,
+        enemies: [...enemies],
+        enemyIntents: [],
+        pactTargetUid: enemies[0]?.uid ?? '',
+        pactFactors: {
+          weakness: 0,
+          sameClanCount: 0,
+          hostility: 0,
+          chanceBp: 3000,
+          breakdown: { baseBp: 3000, weaknessBp: 0, sameClanBp: 0, hostilityPenaltyBp: 0 },
+          bondCondition: null,
+          conditionMet: true,
+        },
+        pactAttempts: 0,
+        maxPactAttempts: 3,
+        enemyShieldBroken: false,
+        enemyAdvantageHits: 0,
+        enemyEnrageStacks: 0,
+        awaitingAction: 'player',
+        skillCooldowns: {},
+      },
+    });
+
+    const assertSynced = (state: RunState | null, label: string): void => {
+      const battleView =
+        state === null
+          ? null
+          : projectRunStateToViewModel(state, { content: CONTENT_PACK }).battle;
+      const sceneIdx = scene.resolveSelectedTargetIndex(battleView);
+      const mirrorIdx = mirror.resolveSelectedTargetIndex(state?.battle ?? null);
+      expect(mirrorIdx, `${label}: selectedTargetIndex`).toBe(sceneIdx);
+      expect(mirror.hasManualTargetSelection, `${label}: hasManualTargetSelection`).toBe(
+        scene.hasManualTargetSelection,
+      );
+    };
+
+    // Step 1: 2 living foes -> player manually [Tab]-locks front boss idx=0
+    scene.selectedTargetIndex = 0;
+    scene.hasManualTargetSelection = true;
+    mirror.selectedTargetIndex = 0;
+    mirror.hasManualTargetSelection = true;
+
+    const twoLiving = buildBattleState([
+      mkUnit('boss0', 'corrode_fume', 'front', { hp: 120, maxHp: 120 }),
+      mkUnit('add1', 'corrode_thorn', 'back', { hp: 50, maxHp: 50 }),
+    ]);
+    assertSynced(twoLiving, '2 living foes manual lock preserved');
+    expect(scene.hasManualTargetSelection).toBe(true);
+
+    // Step 2: Back-row escort dies -> livingFoeCount === 1 < 2 -> BOTH clear manual lock!
+    const escortDead = buildBattleState([
+      mkUnit('boss0', 'corrode_fume', 'front', { hp: 90, maxHp: 120 }),
+      mkUnit('add1', 'corrode_thorn', 'back', { hp: 0, maxHp: 50 }),
+    ]);
+    assertSynced(escortDead, '1 living foe clears stale manual lock (R64-1)');
+    expect(scene.hasManualTargetSelection).toBe(false);
+    expect(mirror.hasManualTargetSelection).toBe(false);
+
+    // Step 3: Phase-2 boss summons a fresh back-row add -> BOTH remain unlocked (auto-back-snipe restored!)
+    const phase2Summon = buildBattleState([
+      mkUnit('boss0', 'corrode_fume', 'front', { hp: 60, maxHp: 120 }),
+      mkUnit('add2', 'corrode_thorn', 'back', { hp: 60, maxHp: 60 }),
+    ]);
+    assertSynced(phase2Summon, 'Phase-2 summon stays unlocked');
+    expect(scene.hasManualTargetSelection).toBe(false);
+    expect(mirror.hasManualTargetSelection).toBe(false);
+
+    // Step 4: Manual lock on dead target with 2+ living others -> BOTH fall back to first living & clear lock
+    scene.selectedTargetIndex = 1;
+    scene.hasManualTargetSelection = true;
+    mirror.selectedTargetIndex = 1;
+    mirror.hasManualTargetSelection = true;
+    const deadTargetFallback = buildBattleState([
+      mkUnit('boss0', 'corrode_fume', 'front', { hp: 60, maxHp: 120 }),
+      mkUnit('add2', 'corrode_thorn', 'back', { hp: 0, maxHp: 60 }),
+      mkUnit('add3', 'corrode_moss', 'back', { hp: 40, maxHp: 40 }),
+    ]);
+    assertSynced(deadTargetFallback, 'dead locked target falls back to index 0 and clears lock');
+    expect(mirror.selectedTargetIndex).toBe(0);
+    expect(mirror.hasManualTargetSelection).toBe(false);
+
+    // Step 5: Null battle resets both cleanly
+    scene.hasManualTargetSelection = true;
+    mirror.hasManualTargetSelection = true;
+    assertSynced(null, 'null battle clears manual lock');
+    expect(mirror.hasManualTargetSelection).toBe(false);
+  });
+
+  it('Finding #3 [P1]: default PASSIVE_PROBE_SCRIPT.readDom() performs 0 layout geometry reads (zero forced reflow), while readUiLayoutOverflows() honors styles.css overflow-x: auto', () => {
+    const stylesCss = fs.readFileSync(
+      path.resolve(process.cwd(), 'src/ui/styles.css'),
+      'utf8',
+    );
+    const synergyRule = /\.nc-synergy-strip\s*\{[\s\S]*?\}/.exec(stylesCss);
+    expect(synergyRule).not.toBeNull();
+    expect(synergyRule![0]).toMatch(/overflow-x:\s*auto/);
+
+    const g = globalThis as Record<string, unknown>;
+    const prevWin = g.window;
+    const prevDoc = g.document;
+    const prevPerf = g.performance;
+    const prevRaf = g.requestAnimationFrame;
+
+    let layoutReads = 0;
+    const makeTrackedEl = (opts: {
+      readonly textContent?: string;
+      readonly clientWidth: number;
+      readonly scrollWidth: number;
+      readonly clientHeight: number;
+      readonly scrollHeight: number;
+      readonly overflowX?: string;
+      readonly overflowY?: string;
+      readonly pills?: number;
+    }) => {
+      const el: Record<string, unknown> = {
+        hidden: false,
+        textContent: opts.textContent ?? 'sample',
+        style: {
+          overflowX: opts.overflowX ?? 'hidden',
+          overflowY: opts.overflowY ?? 'hidden',
+        },
+        classList: { contains: () => false },
+        closest: () => null,
+        getAttribute: () => null,
+        querySelector: () => null,
+        querySelectorAll: (sel: string) =>
+          sel === '.nc-synergy-pill' ? new Array(opts.pills ?? 0).fill({}) : [],
+      };
+      for (const prop of ['clientWidth', 'scrollWidth', 'clientHeight', 'scrollHeight'] as const) {
+        Object.defineProperty(el, prop, {
+          get() {
+            layoutReads += 1;
+            return opts[prop];
+          },
+        });
+      }
+      return el;
+    };
+
+    const whisperEl = makeTrackedEl({
+      textContent: '长低语文案溢出检测',
+      clientWidth: 360,
+      scrollWidth: 440,
+      clientHeight: 24,
+      scrollHeight: 24,
+      overflowX: 'hidden',
+    });
+    const synergyEl = makeTrackedEl({
+      clientWidth: 410,
+      scrollWidth: 540,
+      clientHeight: 28,
+      scrollHeight: 28,
+      overflowX: 'auto', // matches src/ui/styles.css!
+      overflowY: 'hidden',
+      pills: 8,
+    });
+    const floorTelemetryEl = {
+      hidden: false,
+      closest: () => null,
+      querySelector: () => null,
+      querySelectorAll: () => [],
+    };
+    const chipEl = makeTrackedEl({
+      textContent: '秘境 1/1',
+      clientWidth: 50,
+      scrollWidth: 64,
+      clientHeight: 20,
+      scrollHeight: 20,
+      overflowX: 'hidden',
+    });
+
+    try {
+      const fakeDoc = {
+        querySelector: (sel: string) => {
+          if (sel === '.nc-whisper-bar') return whisperEl;
+          if (sel === '.nc-synergy-strip') return synergyEl;
+          if (sel === '.nc-floor-telemetry') return floorTelemetryEl;
+          return null;
+        },
+        querySelectorAll: (sel: string) => {
+          if (sel === '.nc-floor-telemetry .nc-floor-chip') return [chipEl];
+          return [];
+        },
+      };
+      const fakeWin: Record<string, unknown> = {
+        document: fakeDoc,
+        performance: { now: () => 1000 },
+        requestAnimationFrame: () => 0,
+        addEventListener: () => {},
+        removeEventListener: () => {},
+        getComputedStyle: (el: { style?: { overflowX?: string; overflowY?: string } }) => ({
+          overflowX: el?.style?.overflowX ?? 'visible',
+          overflowY: el?.style?.overflowY ?? 'visible',
+        }),
+      };
+      g.window = fakeWin;
+      g.document = fakeDoc;
+      g.performance = fakeWin.performance;
+      g.requestAnimationFrame = fakeWin.requestAnimationFrame;
+
+      new Function(PASSIVE_PROBE_SCRIPT)();
+      const probe = fakeWin.__ncPlaytestProbe as {
+        readonly readDom: (includeLayoutCheck?: boolean) => { readonly uiLayoutOverflows?: readonly UiLayoutOverflowSample[] };
+        readonly readUiLayoutOverflows: () => readonly UiLayoutOverflowSample[];
+      };
+
+      // Default readDom() (used by runWalkBurst / waitForDomSync / outroDeadline) MUST do ZERO geometry reads!
+      const domDefault = probe.readDom();
+      expect(domDefault.uiLayoutOverflows).toBeUndefined();
+      expect(layoutReads).toBe(0);
+
+      // Explicit readUiLayoutOverflows() catches whisper & floor chip, and SKIPS .nc-synergy-strip overflow-x: auto!
+      const samples = probe.readUiLayoutOverflows();
+      expect(layoutReads).toBeGreaterThan(0);
+      const kinds = samples.map((s) => s.kind);
+      expect(kinds).toContain('whisper_overflow');
+      expect(kinds).toContain('floor_chip_overflow');
+      expect(kinds).not.toContain('synergy_strip_overflow');
+    } finally {
+      if (prevWin === undefined) delete g.window;
+      else g.window = prevWin;
+      if (prevDoc === undefined) delete g.document;
+      else g.document = prevDoc;
+      if (prevPerf === undefined) delete g.performance;
+      else g.performance = prevPerf;
+      if (prevRaf === undefined) delete g.requestAnimationFrame;
+      else g.requestAnimationFrame = prevRaf;
+    }
+  });
+
+  it('Finding #4 [P1]: markGameplayReadyAndAnchor after resetPerfBuffers handles BeginMainFrame clock skew so immediate Run 2 [Enter] embark stall lands in gameplayFrameDeltas', async () => {
+    vi.useFakeTimers();
+    probeEnv = installControlledProbeEnv();
+
+    // Base Camp F5 frames accumulate before Run 2 embark
+    probeEnv.tickRaf(16.7);
+    probeEnv.tickRaf(16.7);
+
+    // Mirror campaign.ts:1364-1365 right before pressing [Enter]
+    await resetPerfBuffers(probeEnv.page);
+    let anchorSettled = false;
+    const anchorPromise = markGameplayReadyAndAnchor(probeEnv.page, 500).then((ok) => {
+      anchorSettled = true;
+      return ok;
+    });
+
+    // With 0 rAFs since resetPerfBuffers (prevRafTs === null), anchor MUST remain pending!
+    await vi.advanceTimersByTimeAsync(0);
+    expect(anchorSettled).toBe(false);
+
+    // Frame 1 suffers Chromium BeginMainFrame clock skew (ts = gameplayReadyTs - 1.5ms):
+    // must STILL remain pending because prevRafTs < gameplayReadyTs would misroute embark into bootFrameDeltas!
+    const skewedTs = probeEnv.getNow() - 1.5;
+    probeEnv.tickRaf(16.7, skewedTs);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(anchorSettled).toBe(false);
+
+    // Frame 2 advances ts >= gameplayReadyTs: anchor MUST now settle true
+    probeEnv.tickRaf(16.7);
+    await expect(anchorPromise).resolves.toBe(true);
+    expect(anchorSettled).toBe(true);
+
+    // Now simulate pressing [Enter] to embark Run 2 -> 68ms embark stall frame!
+    probeEnv.tickRaf(68.0);
+
+    const raw = probeEnv.getRawFrames();
+    expect(raw.gameplayFrameDeltas.some((d) => d >= 67.5)).toBe(true);
+    expect(raw.bootFrameDeltas.every((d) => d < 50)).toBe(true);
+    expect(probeEnv.getTelemetry().framePacing.maxFrameMs).toBeGreaterThanOrEqual(68);
+  });
+
+  it('Finding #5 [P2]: matchesPerfPauseRange tail boundary is symmetric — live gameplay LongTask starting 0.5ms before wEnd is preserved while pause-dominated LongTask is filtered', async () => {
+    vi.useFakeTimers();
+    probeEnv = installControlledProbeEnv();
+
+    await markGameplayReady(probeEnv.page);
+    probeEnv.tickRaf(16.7);
+
+    // Pause perf recording around a simulated screenshot capture
+    await pausePerfRecording(probeEnv.page); // wStart = 1016.7
+    const pauseStart = probeEnv.getNow();
+
+    // Emit a genuine 80ms screenshot readback LongTask fully inside the pause window
+    probeEnv.emitLongTask(pauseStart + 10, 80);
+    probeEnv.advanceNow(100);
+
+    const resumePromise = resumePerfRecordingWithStatus(probeEnv.page, 600);
+    // Single post-pause rAF closes the pause window at wEnd = 1133.4
+    probeEnv.tickRaf(16.7);
+    const wEnd = probeEnv.getNow();
+    await expect(resumePromise).resolves.toBe(true);
+
+    // Emit a real 80ms gameplay LongTask that starts 0.5ms before wEnd and runs 79.5ms in live gameplay!
+    // Overlap with pause window is 0.5ms / 80ms = 0.625% <= 50% -> MUST be preserved as gameplay LongTask!
+    probeEnv.emitLongTask(wEnd - 0.5, 80);
+
+    const lt = probeEnv.getTelemetry().longTasks;
+    expect(lt.gameplayCount).toBe(1);
+    expect(lt.gameplayMaxMs).toBe(80);
+  });
+});
