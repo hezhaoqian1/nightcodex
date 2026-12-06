@@ -99,6 +99,50 @@ const WUXING_WEAK_TO: Readonly<Record<ElementId, ElementId>> = {
 
 const NON_WEAKNESS_DESC_SKILL_IDS: ReadonlySet<string> = new Set(['corrode_dissolve']);
 
+const UNKNOWN_CLAN_META = { name: '未知族系', short: '未', motif: '' } as const;
+const UNKNOWN_CLAN_ROLE = { short: '未知定位', full: '未知族系特性' } as const;
+
+function resolveSafeClanId(clan: unknown): ClanId | null {
+  return typeof clan === 'string' && Object.prototype.hasOwnProperty.call(CLAN_LABELS, clan)
+    ? (clan as ClanId)
+    : null;
+}
+
+function resolveSafeElementId(element: unknown): ElementId | null {
+  return typeof element === 'string' && Object.prototype.hasOwnProperty.call(ELEMENT_LABELS, element)
+    ? (element as ElementId)
+    : null;
+}
+
+function getSafeClanMeta(clan: unknown): {
+  readonly name: string;
+  readonly short: string;
+  readonly motif: string;
+} {
+  const safe = resolveSafeClanId(clan);
+  return safe !== null ? CLAN_LABELS[safe] : UNKNOWN_CLAN_META;
+}
+
+function getSafeClanRole(clan: unknown): { readonly short: string; readonly full: string } {
+  const safe = resolveSafeClanId(clan);
+  return safe !== null ? CLAN_TACTICAL_ROLES[safe] : UNKNOWN_CLAN_ROLE;
+}
+
+function getSafeElementLabel(element: unknown): string {
+  const safe = resolveSafeElementId(element);
+  return safe !== null ? ELEMENT_LABELS[safe] : '未知';
+}
+
+function getSafePolarityLabel(polarity: unknown): string {
+  if (
+    typeof polarity === 'string' &&
+    Object.prototype.hasOwnProperty.call(POLARITY_LABELS, polarity)
+  ) {
+    return POLARITY_LABELS[polarity as keyof typeof POLARITY_LABELS];
+  }
+  return '词条';
+}
+
 function entryHasWeaknessSkill(entry: CodexEntryView): boolean {
   const revealed = entry.discovered || safeInt(entry.boundCount, 0) > 0;
   if (!revealed || !Array.isArray(entry.skills) || entry.skills.length === 0) {
@@ -137,8 +181,8 @@ function entryMatchesSearchQuery(entry: CodexEntryView, normalizedQuery: string)
     return true;
   }
   const revealed = entry.discovered || safeInt(entry.boundCount, 0) > 0;
-  const clanName = CLAN_LABELS[entry.clan].name;
-  const elementLabel = `${ELEMENT_LABELS[entry.element]}行`;
+  const clanName = getSafeClanMeta(entry.clan).name;
+  const elementLabel = `${getSafeElementLabel(entry.element)}行`;
   const habitat = entry.habitatLabel ?? '';
   const compactQuery = normalizedQuery.replace(/\s+/g, '');
 
@@ -466,22 +510,24 @@ export function mountCodexModal(
   function paintCachedCardCanvases(cached: CachedCodexCard): void {
     cached.portraitDrawn = true;
     drawEntryCreature(cached.portraitCanvas, cached.entry, SPRITE_SIZES.card);
+    const safeClan = resolveSafeClanId(cached.entry.clan);
     const clanCtx = prepareCanvas(cached.clanCanvas, SPRITE_SIZES.emblemSmall);
-    if (clanCtx) {
+    if (clanCtx && safeClan !== null) {
       drawClanEmblem(
         clanCtx,
-        cached.entry.clan,
+        safeClan,
         SPRITE_SIZES.emblemSmall / 2,
         SPRITE_SIZES.emblemSmall / 2,
         SPRITE_SIZES.emblemSmall,
         { monochrome: !cached.revealed },
       );
     }
+    const safeElement = resolveSafeElementId(cached.entry.element);
     const elCtx = prepareCanvas(cached.elCanvas, SPRITE_SIZES.emblemSmall);
-    if (elCtx) {
+    if (elCtx && safeElement !== null) {
       drawElementEmblem(
         elCtx,
-        cached.entry.element,
+        safeElement,
         SPRITE_SIZES.emblemSmall / 2,
         SPRITE_SIZES.emblemSmall / 2,
         SPRITE_SIZES.emblemSmall,
@@ -828,7 +874,7 @@ export function mountCodexModal(
       (candidate.minFloor ? `第 ${candidate.minFloor} 层` : '深层夜墟');
     const summary = candidate.discovered
       ? `${floorLabel}可遇「${candidate.name}」（曾遭遇未结契，战中按 [P] 结契）`
-      : `${floorLabel}可寻「未知${CLAN_LABELS[candidate.clan].name} · ${ELEMENT_LABELS[candidate.element]}行」`;
+      : `${floorLabel}可寻「未知${getSafeClanMeta(candidate.clan).name} · ${getSafeElementLabel(candidate.element)}行」`;
     return { speciesId: candidate.speciesId, floorLabel, summary };
   }
 
@@ -984,9 +1030,11 @@ export function mountCodexModal(
     const isSkipped = boundCount <= 0 && skippedSpeciesIds.has(entry.speciesId);
     const isSeen = boundCount <= 0 && !isSkipped && entry.discovered;
     const displayName = revealed ? entry.name : '未知之兽';
-    const clanMeta = CLAN_LABELS[entry.clan];
-    const roleMeta = CLAN_TACTICAL_ROLES[entry.clan];
-    const elementText = ELEMENT_LABELS[entry.element];
+    const safeClan = resolveSafeClanId(entry.clan);
+    const safeElement = resolveSafeElementId(entry.element);
+    const clanMeta = getSafeClanMeta(safeClan);
+    const roleMeta = getSafeClanRole(safeClan);
+    const elementText = getSafeElementLabel(safeElement);
 
     // Compact horizontal hero block so bond conditions & lore stay above the fold at 1280x720
     const hero = createEl('div', 'nc-detail-hero');
@@ -1028,10 +1076,10 @@ export function mountCodexModal(
     const clanPill = createEl('span', 'nc-detail-pill');
     const clanCanvas = createEl('canvas', 'nc-canvas-icon');
     const clanCtx = prepareCanvas(clanCanvas, SPRITE_SIZES.emblemSmall);
-    if (clanCtx) {
+    if (clanCtx && safeClan !== null) {
       drawClanEmblem(
         clanCtx,
-        entry.clan,
+        safeClan,
         SPRITE_SIZES.emblemSmall / 2,
         SPRITE_SIZES.emblemSmall / 2,
         SPRITE_SIZES.emblemSmall,
@@ -1044,10 +1092,10 @@ export function mountCodexModal(
     const elPill = createEl('span', 'nc-detail-pill');
     const elCanvas = createEl('canvas', 'nc-canvas-icon');
     const elCtx = prepareCanvas(elCanvas, SPRITE_SIZES.emblemSmall);
-    if (elCtx) {
+    if (elCtx && safeElement !== null) {
       drawElementEmblem(
         elCtx,
-        entry.element,
+        safeElement,
         SPRITE_SIZES.emblemSmall / 2,
         SPRITE_SIZES.emblemSmall / 2,
         SPRITE_SIZES.emblemSmall,
@@ -1076,10 +1124,8 @@ export function mountCodexModal(
             : '◇ 尚未遭遇',
     );
 
-    const counterEl = WUXING_ADVANTAGE[entry.element];
-    const weakToEl = WUXING_WEAK_TO[entry.element];
-    const counterText = ELEMENT_LABELS[counterEl];
-    const weakToText = ELEMENT_LABELS[weakToEl];
+    const counterText = safeElement !== null ? ELEMENT_LABELS[WUXING_ADVANTAGE[safeElement]] : '未知';
+    const weakToText = safeElement !== null ? ELEMENT_LABELS[WUXING_WEAK_TO[safeElement]] : '未知';
     const wuxingPill = createEl('span', 'nc-detail-pill nc-codex-wuxing-pill');
     wuxingPill.title = `五行相克：克制${counterText}行（×1.35），惧怕${weakToText}行（×1.35）`;
     wuxingPill.setAttribute('aria-label', wuxingPill.title);
@@ -1314,7 +1360,7 @@ export function mountCodexModal(
           createEl(
             'span',
             `nc-affix-polarity nc-affix-polarity--${affix.polarity}`,
-            POLARITY_LABELS[affix.polarity],
+            getSafePolarityLabel(affix.polarity),
           ),
         );
         card.appendChild(head);
@@ -1429,11 +1475,14 @@ export function mountCodexModal(
     }
 
     const displayName = revealed ? entry.name : '未知之兽';
+    const cardClanMeta = getSafeClanMeta(entry.clan);
+    const cardRoleMeta = getSafeClanRole(entry.clan);
+    const cardElementLabel = getSafeElementLabel(entry.element);
     const ariaParts = [
       displayName,
-      CLAN_LABELS[entry.clan].name,
-      CLAN_TACTICAL_ROLES[entry.clan].short,
-      `${ELEMENT_LABELS[entry.element]}行`,
+      cardClanMeta.name,
+      cardRoleMeta.short,
+      `${cardElementLabel}行`,
       entry.habitatLabel?.trim() ?? '',
       boundCount > 0
         ? `已结契 ${boundCount} 次`
@@ -1494,7 +1543,7 @@ export function mountCodexModal(
     clanCanvas.style.width = `${SPRITE_SIZES.emblemSmall}px`;
     clanCanvas.style.height = `${SPRITE_SIZES.emblemSmall}px`;
     clanTag.appendChild(clanCanvas);
-    clanTag.appendChild(createEl('span', undefined, CLAN_LABELS[entry.clan].short));
+    clanTag.appendChild(createEl('span', undefined, cardClanMeta.short));
 
     const elTag = createEl('span', 'nc-emblem-tag');
     const elCanvas = createEl('canvas', 'nc-canvas-icon');
@@ -1503,7 +1552,7 @@ export function mountCodexModal(
     elCanvas.style.width = `${SPRITE_SIZES.emblemSmall}px`;
     elCanvas.style.height = `${SPRITE_SIZES.emblemSmall}px`;
     elTag.appendChild(elCanvas);
-    elTag.appendChild(createEl('span', undefined, ELEMENT_LABELS[entry.element]));
+    elTag.appendChild(createEl('span', undefined, cardElementLabel));
 
     metaRow.appendChild(clanTag);
     metaRow.appendChild(elTag);
@@ -1515,7 +1564,7 @@ export function mountCodexModal(
       createEl(
         'span',
         'nc-codex-card-role',
-        entry.bondHint ? `✦ ${CLAN_TACTICAL_ROLES[entry.clan].short}` : CLAN_TACTICAL_ROLES[entry.clan].short,
+        entry.bondHint ? `✦ ${cardRoleMeta.short}` : cardRoleMeta.short,
       ),
     );
     if (entry.habitatLabel) {

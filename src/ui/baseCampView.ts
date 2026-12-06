@@ -210,7 +210,8 @@ function resolveBaseCampCodexMetrics(
 ): ResolvedBaseCampCodexMetrics {
   const discoveredSet = new Set<string>();
   const boundSet = new Set<string>();
-  const codex = isPlainObject(meta.codex) ? meta.codex : null;
+  const safeMeta = isPlainObject(meta) ? meta : null;
+  const codex = safeMeta !== null && isPlainObject(safeMeta.codex) ? safeMeta.codex : null;
   const rawEntries = codex !== null && isPlainObject(codex.entries) ? codex.entries : null;
 
   if (rawEntries !== null) {
@@ -475,11 +476,15 @@ function deriveLockedCondition(
   }
 
   if (minFloor > bestFloor) {
+    const safeClanName =
+      typeof species.clan === 'string' && Object.prototype.hasOwnProperty.call(CLAN_LABELS, species.clan)
+        ? CLAN_LABELS[species.clan as ClanId].name
+        : '未知族系';
     const targetPhrase = discovered
       ? `并结契录谱「${species.name}」`
       : species.rarity === 'boss'
-        ? `击败镇守并结契此${CLAN_LABELS[species.clan].name}首领`
-        : `遭遇并结契此${CLAN_LABELS[species.clan].name}夜兽`;
+        ? `击败镇守并结契此${safeClanName}首领`
+        : `遭遇并结契此${safeClanName}夜兽`;
     return {
       conditionLabel: `差：抵达第 ${minFloor} 层${targetPhrase}（最高第 ${bestFloor}/${minFloor} 层）`,
       progressLabel: `第 ${bestFloor}/${minFloor} 层`,
@@ -519,7 +524,10 @@ function deepFreeze<T>(value: T): T {
  * Pure, deterministic Base Camp ViewModel projection.
  */
 export function buildBaseCampView(input: BuildBaseCampViewInput): BaseCampView {
-  const { content, meta } = input;
+  const { content } = input;
+  const meta: BaseCampMetaInput = isPlainObject(input.meta)
+    ? input.meta
+    : ({} as BaseCampMetaInput);
   const lastRun = input.lastRun ?? null;
   const maxPartySize = MAX_BASE_CAMP_PARTY_SIZE;
 
@@ -776,7 +784,15 @@ export function buildBaseCampView(input: BuildBaseCampViewInput): BaseCampView {
     if (a.view.minFloor !== b.view.minFloor) {
       return a.view.minFloor - b.view.minFloor;
     }
-    const clanDiff = CLAN_SORT_ORDER[a.view.clan] - CLAN_SORT_ORDER[b.view.clan];
+    const orderA =
+      typeof a.view.clan === 'string' && Object.prototype.hasOwnProperty.call(CLAN_SORT_ORDER, a.view.clan)
+        ? CLAN_SORT_ORDER[a.view.clan as ClanId]
+        : 99;
+    const orderB =
+      typeof b.view.clan === 'string' && Object.prototype.hasOwnProperty.call(CLAN_SORT_ORDER, b.view.clan)
+        ? CLAN_SORT_ORDER[b.view.clan as ClanId]
+        : 99;
+    const clanDiff = orderA - orderB;
     if (clanDiff !== 0) {
       return clanDiff;
     }
@@ -925,7 +941,10 @@ export interface BuildLiveBaseCampViewInput {
  * and post-run harvest / `"叮"` unlock notices).
  */
 export function buildLiveBaseCampView(input: BuildLiveBaseCampViewInput): BaseCampView {
-  const { content, meta } = input;
+  const { content } = input;
+  const meta: MetaProgress = isPlainObject(input.meta)
+    ? (input.meta as MetaProgress)
+    : ({} as MetaProgress);
   const evaluation = evaluateMetaProgress(meta, content);
   const defaultStarters = resolveDefaultStarterSpeciesIds(content);
   const defaultStarterSet = new Set(defaultStarters);
