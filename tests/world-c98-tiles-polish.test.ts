@@ -22,13 +22,14 @@ interface RecordedOp {
   readonly ys?: readonly number[];
 }
 
-function createOpRecorder() {
+function createOpRecorder(opts?: { readonly throwOnFill?: boolean }) {
   const ops: RecordedOp[] = [];
   const gradStops: string[] = [];
   let fillStyle = '#000000';
   let strokeStyle = '#000000';
   let lineWidth = 1;
   let globalAlpha = 1;
+  let globalCompositeOperation: GlobalCompositeOperation = 'source-over';
   let lineCap: CanvasLineCap = 'butt';
   let lineJoin: CanvasLineJoin = 'miter';
   let pendingXs: number[] = [];
@@ -38,6 +39,7 @@ function createOpRecorder() {
     strokeStyle: string;
     lineWidth: number;
     globalAlpha: number;
+    globalCompositeOperation: GlobalCompositeOperation;
     lineCap: CanvasLineCap;
     lineJoin: CanvasLineJoin;
   }> = [];
@@ -67,6 +69,12 @@ function createOpRecorder() {
     set globalAlpha(v: number) {
       globalAlpha = v;
     },
+    get globalCompositeOperation() {
+      return globalCompositeOperation;
+    },
+    set globalCompositeOperation(v: GlobalCompositeOperation) {
+      globalCompositeOperation = v;
+    },
     get lineCap() {
       return lineCap;
     },
@@ -80,7 +88,7 @@ function createOpRecorder() {
       lineJoin = v;
     },
     save() {
-      stack.push({ fillStyle, strokeStyle, lineWidth, globalAlpha, lineCap, lineJoin });
+      stack.push({ fillStyle, strokeStyle, lineWidth, globalAlpha, globalCompositeOperation, lineCap, lineJoin });
     },
     restore() {
       const prev = stack.pop();
@@ -89,6 +97,7 @@ function createOpRecorder() {
         strokeStyle = prev.strokeStyle;
         lineWidth = prev.lineWidth;
         globalAlpha = prev.globalAlpha;
+        globalCompositeOperation = prev.globalCompositeOperation;
         lineCap = prev.lineCap;
         lineJoin = prev.lineJoin;
       }
@@ -125,6 +134,9 @@ function createOpRecorder() {
       ops.push({ op: 'strokeRect', style: String(strokeStyle), alpha: globalAlpha, lineWidth, xs: [x, x + w], ys: [y, y + h] });
     },
     fill() {
+      if (opts?.throwOnFill === true) {
+        throw new Error('simulated ctx.fill failure');
+      }
       ops.push({ op: 'fill', style: String(fillStyle), alpha: globalAlpha, lineWidth, xs: [...pendingXs], ys: [...pendingYs] });
     },
     stroke() {
@@ -534,5 +546,155 @@ describe('Commit 98 tiles.ts & floorThemes.ts polish (Audit a5978c61 #1/#2/#3, 9
         }
       }
     }
+  });
+
+  it('[43eced51 #1 P1] drawLanternLightPool radial-gradient fallback (when getLanternGlowSprite() is null) uses constant stops + ctx.globalAlpha with 0 dynamic rgba churn across 20 frames and exception-safe save/restore', () => {
+    const cells: DungeonRenderCell[] = [];
+    for (let y = 0; y < 5; y += 1) {
+      for (let x = 0; x < 5; x += 1) {
+        const isWall = x === 0 || y === 0 || x === 4 || y === 4;
+        cells.push({
+          x,
+          y,
+          walkable: !isWall,
+          fog: 'visible',
+          marker: 'none',
+          hasLantern: (x === 1 && y === 1) || (x === 2 && y === 0),
+        });
+      }
+    }
+    const view: DungeonRenderView = {
+      width: 5,
+      height: 5,
+      floor: 3,
+      playerX: 2,
+      playerY: 2,
+      cells,
+      patrolLanterns: [{ x: 3, y: 3, lightRadius: 3 }],
+    };
+
+    const rec = createOpRecorder();
+    // Warm up static Tier-1 alpha slots and ctx-keyed caches on frame 0.
+    drawDungeonViewport(rec.ctx, view, 400, 320, 0);
+    drawDungeonTile(
+      rec.ctx,
+      { floor: 1, gridX: 2, gridY: 2, walkable: true, fog: 'visible', marker: 'none', hasLantern: true },
+      0,
+      0,
+      48,
+      0,
+    );
+    expect(rec.getSaveDepth()).toBe(0);
+
+    const expectedLightPoolStops = new Set([
+      withAlpha(PALETTE.amberBright, 1),
+      withAlpha(PALETTE.amberPrimary, 0.68),
+      withAlpha(PALETTE.amberMuted, 0.28),
+      withAlpha(PALETTE.amberMuted, 0),
+    ]);
+
+    const setSpy = vi.spyOn(Map.prototype, 'set');
+    const delSpy = vi.spyOn(Map.prototype, 'delete');
+    const seenRgba = new Set<string>();
+    const seenSconceStops = new Set<string>();
+    const seenPoolAlphas = new Set<string>();
+    let firstFrameRgbaCount = 0;
+
+    try {
+      for (let k = 1; k <= 20; k += 1) {
+        const t = k * 0.2371;
+        rec.ops.length = 0;
+        rec.gradStops.length = 0;
+        rec.ctx.globalAlpha = 0.85;
+
+        drawDungeonViewport(rec.ctx, view, 400, 320, t);
+        expect(rec.getSaveDepth(), `viewport frame ${k} saveDepth`).toBe(0);
+        expect(rec.ctx.globalAlpha, `viewport frame ${k} globalAlpha`).toBeCloseTo(0.85, 6);
+
+        for (const op of rec.ops) {
+          if (op.style !== undefined && op.style.startsWith('rgba(')) {
+            seenRgba.add(op.style);
+          }
+          if (op.op === 'fill' && op.style === '[object Object]' && op.alpha < 0.84) {
+            seenPoolAlphas.add(op.alpha.toFixed(4));
+          }
+        }
+        for (const stop of rec.gradStops) {
+          if (stop.startsWith('rgba(')) {
+            seenRgba.add(stop);
+          }
+        }
+
+        // Also isolate standalone drawDungeonTile -> drawLanternSconce -> drawLanternLightPool fallback
+        // and verify its exact bounded 4-stop set.
+        const sconceStart = rec.gradStops.length;
+        drawDungeonTile(
+          rec.ctx,
+          { floor: 1, gridX: 2, gridY: 2, walkable: true, fog: 'visible', marker: 'none', hasLantern: true },
+          0,
+          0,
+          48,
+          t,
+        );
+        expect(rec.getSaveDepth(), `sconce frame ${k} saveDepth`).toBe(0);
+        expect(rec.ctx.globalAlpha, `sconce frame ${k} globalAlpha`).toBeCloseTo(0.85, 6);
+        const sconceStops = rec.gradStops.slice(sconceStart);
+        expect(sconceStops.length, `sconce frame ${k} must emit 4 radial-gradient fallback stops`).toBe(4);
+        for (const stop of sconceStops) {
+          seenSconceStops.add(stop);
+          seenRgba.add(stop);
+          expect(
+            expectedLightPoolStops.has(stop),
+            `drawLanternLightPool fallback stop ${stop} must belong to exact constant 4-stop set`,
+          ).toBe(true);
+        }
+
+        if (k === 1) {
+          firstFrameRgbaCount = seenRgba.size;
+        }
+      }
+
+      expect(setSpy, '20 frames of fallback lantern pools must cause 0 Map.set writes').not.toHaveBeenCalled();
+      expect(delSpy, '20 frames of fallback lantern pools must cause 0 Map.delete calls').not.toHaveBeenCalled();
+      expect(
+        seenRgba.size,
+        `20 frames must emit 0 new rgba(...) strings beyond frame 1 (frame1=${firstFrameRgbaCount}, total=${seenRgba.size})`,
+      ).toBe(firstFrameRgbaCount);
+      expect(seenSconceStops).toEqual(expectedLightPoolStops);
+      expect(
+        seenPoolAlphas.size,
+        'fallback lantern light pools must still animate peakAlpha via ctx.globalAlpha',
+      ).toBeGreaterThanOrEqual(15);
+    } finally {
+      setSpy.mockRestore();
+      delSpy.mockRestore();
+    }
+
+    // Exception safety: when ctx.fill() throws inside drawLanternLightPool fallback,
+    // saveDepth returns to 0 and caller globalAlpha + fillStyle are restored!
+    const errRec = createOpRecorder({ throwOnFill: true });
+    errRec.ctx.globalAlpha = 0.77;
+    errRec.ctx.fillStyle = '#123456';
+    expect(() =>
+      drawDungeonTile(
+        errRec.ctx,
+        { floor: 1, gridX: 2, gridY: 2, walkable: true, fog: 'visible', marker: 'none', hasLantern: true },
+        0,
+        0,
+        48,
+        0.5,
+      ),
+    ).toThrow('simulated ctx.fill failure');
+    expect(errRec.getSaveDepth()).toBe(0);
+    expect(errRec.ctx.globalAlpha).toBeCloseTo(0.77, 6);
+    expect(errRec.ctx.fillStyle).toBe('#123456');
+
+    // Static check: drawLanternLightPool must never pass dynamic peakAlpha into withAlpha(...)
+    const src = readFileSync(resolve('src/render/tiles.ts'), 'utf8');
+    const fnStart = src.indexOf('function drawLanternLightPool(');
+    expect(fnStart).toBeGreaterThan(-1);
+    const fnEnd = src.indexOf('\nfunction ', fnStart + 1);
+    const fnBody = src.slice(fnStart, fnEnd > fnStart ? fnEnd : src.length);
+    expect(fnBody).not.toMatch(/withAlpha\([^)]*peakAlpha[^)]*\)/);
   });
 });

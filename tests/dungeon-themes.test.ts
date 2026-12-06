@@ -1281,13 +1281,15 @@ describe('3F Patrol Lanterns (镇印巡灯)', () => {
     gSep.carveCorridorH(4, 23, 13);
     gSep.carveCorridorV(26, 2, 5);
     gSep.carveCorridorV(26, 10, 10);
-    const sepFloor = deepFreeze(
-      gSep.buildFloor({
+    // Non-boss 3F fixture so all 4 non-spawn rooms (rA..rD) stay eligible for dual-lantern separation.
+    const sepFloor = deepFreeze({
+      ...gSep.buildFloor({
         floorIndex: 3,
         playerPos: sSpawn.center,
         stairsPos: rD.center,
       }),
-    );
+      isBossFloor: false,
+    });
     expect(rA.center.y).toBe(rB.center.y);
     expect(rC.center.x).toBeGreaterThan(20);
     const sepLanterns = createPatrolLanterns(sepFloor);
