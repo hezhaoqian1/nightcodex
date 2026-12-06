@@ -1684,4 +1684,205 @@ describe('Audit R11: Bilateral ExploreScene Parity, Zero-Reflow Polling, Embark 
     expect(setupMirror.selectedTargetIndex).toBe(0);
     expect(setupMirror.hasManualTargetSelection).toBe(false);
   });
+
+  it('Core [R74-3][P1] + [R74-4][P1]: waitResumeSettled & awaitGameplayRafAnchor cancel pending pollRafId on timeout, and strategy guards dungeon=null, relics=null/[null] & sanctuaries=[null]', async () => {
+    // (1) [R74-3][P1]: verify cancelAnimationFrame is called for both waitResumeSettled and awaitGameplayRafAnchor timeouts
+    vi.useFakeTimers();
+    probeEnv = installControlledProbeEnv();
+    const cancelledIds: number[] = [];
+    const g = globalThis as Record<string, unknown>;
+    const win = g.window as Record<string, unknown>;
+    const hadGlobalCancelRaf = Object.prototype.hasOwnProperty.call(g, 'cancelAnimationFrame');
+    const prevCancelRaf = g.cancelAnimationFrame;
+    const hadWinCancelRaf = Object.prototype.hasOwnProperty.call(win, 'cancelAnimationFrame');
+    const prevWinCancelRaf = win.cancelAnimationFrame;
+    const cancelSpy = (id: number) => {
+      cancelledIds.push(id);
+    };
+    g.cancelAnimationFrame = cancelSpy;
+    win.cancelAnimationFrame = cancelSpy;
+    try {
+      await markGameplayReady(probeEnv.page);
+      probeEnv.tickRaf(16.7);
+      await pausePerfRecording(probeEnv.page);
+      probeEnv.advanceNow(10);
+      const resumeWait = resumePerfRecordingWithStatus(probeEnv.page, 50);
+      await vi.advanceTimersByTimeAsync(60);
+      await expect(resumeWait).resolves.toBe(false);
+      expect(cancelledIds.length).toBeGreaterThanOrEqual(1);
+
+      const countBeforeAnchor = cancelledIds.length;
+      await resetPerfBuffers(probeEnv.page);
+      probeEnv.tickRaf(16.7);
+      probeEnv.advanceNow(5);
+      const anchorWait = markGameplayReadyAndAnchor(probeEnv.page, 50);
+      await vi.advanceTimersByTimeAsync(60);
+      await expect(anchorWait).resolves.toBe(false);
+      expect(cancelledIds.length).toBeGreaterThan(countBeforeAnchor);
+    } finally {
+      if (hadGlobalCancelRaf) {
+        g.cancelAnimationFrame = prevCancelRaf;
+      } else {
+        delete g.cancelAnimationFrame;
+      }
+      if (hadWinCancelRaf) {
+        win.cancelAnimationFrame = prevWinCancelRaf;
+      } else {
+        delete win.cancelAnimationFrame;
+      }
+    }
+
+    // (2) [R74-4][P1]: null/sparse dungeon, relics, sanctuaries, altar/trial/party across strategy entrypoints
+    const base = createShadowRun(42, 5);
+    const altarArg = { kind: 'vitality_pact', hpCostPct: 20 } as Parameters<typeof shouldAcceptBloodPactAltar>[1];
+    const trialArg = { kind: 'iron_gauntlet', rewardKind: 'rare_relic', resolved: false } as const;
+
+    expect(shouldAcceptBloodPactAltar(base, null as unknown as typeof altarArg)).toBe(false);
+    expect(
+      shouldAcceptBloodPactAltar({ ...base, dungeon: null as unknown as RunState['dungeon'] }, altarArg),
+    ).toBe(false);
+    expect(
+      shouldAcceptBloodPactAltar(
+        {
+          ...base,
+          relics: null as unknown as RunState['relics'],
+          dungeon: { ...base.dungeon, sanctuaries: [null] as unknown as RunState['dungeon']['sanctuaries'] },
+        },
+        altarArg,
+      ),
+    ).toBe(true);
+    expect(
+      shouldAcceptBloodPactAltar(
+        {
+          ...base,
+          relics: [null] as unknown as RunState['relics'],
+        },
+        altarArg,
+      ),
+    ).toBe(true);
+    expect(
+      shouldAcceptEliteTrial({ ...base, dungeon: null as unknown as RunState['dungeon'] }, trialArg),
+    ).toBe(false);
+    expect(
+      shouldAcceptEliteTrial({ ...base, relics: null as unknown as RunState['relics'] }, trialArg),
+    ).toBe(false);
+    expect(
+      shouldAcceptEliteTrial({ ...base, relics: [null] as unknown as RunState['relics'] }, trialArg),
+    ).toBe(false);
+    expect(() =>
+      decideExploreAction(
+        { ...base, dungeon: null as unknown as RunState['dungeon'], party: null as unknown as RunState['party'] },
+        { stepsOnFloor: 0, battlesOnFloor: 0 },
+      ),
+    ).not.toThrow();
+
+    // [R14 P1-1]: decideExploreAction with non-null dungeon, F1 elite, relics=null/[null] & sparse [null] node arrays
+    const f1ExploreElite = {
+      id: 'enc_f1_elite_explore',
+      tier: 'elite' as const,
+      pos: { x: base.dungeon.stairsPos.x, y: base.dungeon.stairsPos.y },
+      speciesIds: ['ember_candle', 'corrode_moss'],
+      resolved: false,
+      alerted: false,
+    };
+    const sparseExploreDungeon: RunState['dungeon'] = {
+      ...base.dungeon,
+      encounters: [null, f1ExploreElite] as unknown as RunState['dungeon']['encounters'],
+      shrines: [null, ...base.dungeon.shrines] as unknown as RunState['dungeon']['shrines'],
+      sanctuaries: [null, ...(base.dungeon.sanctuaries ?? [])] as unknown as RunState['dungeon']['sanctuaries'],
+      vaults: [null, ...(base.dungeon.vaults ?? [])] as unknown as RunState['dungeon']['vaults'],
+      secretRooms: [null, ...(base.dungeon.secretRooms ?? [])] as unknown as RunState['dungeon']['secretRooms'],
+      altars: [null, ...(base.dungeon.altars ?? [])] as unknown as RunState['dungeon']['altars'],
+      eliteTrials: [null, ...(base.dungeon.eliteTrials ?? [])] as unknown as RunState['dungeon']['eliteTrials'],
+      traps: [null, ...(base.dungeon.traps ?? [])] as unknown as RunState['dungeon']['traps'],
+    };
+    expect(() =>
+      decideExploreAction(
+        { ...base, floor: 1, relics: null as unknown as RunState['relics'], dungeon: sparseExploreDungeon },
+        { stepsOnFloor: 2, battlesOnFloor: 0, avoidEncounters: true },
+      ),
+    ).not.toThrow();
+    expect(() =>
+      decideExploreAction(
+        { ...base, floor: 1, relics: [null] as unknown as RunState['relics'], dungeon: sparseExploreDungeon },
+        { stepsOnFloor: 2, battlesOnFloor: 0, avoidEncounters: true },
+      ),
+    ).not.toThrow();
+
+    // [R14 P1-3]: chooseBestShrineOptionIndex survives partyMembers=null, relicIds=null & ownedRelics=null/[null]
+    const anyRelicId = CONTENT_PACK.relics[0]!.id;
+    expect(chooseBestShrineOptionIndex(null as unknown as readonly string[], base.party.members)).toBe(-1);
+    expect(() =>
+      chooseBestShrineOptionIndex(
+        [anyRelicId],
+        null as unknown as readonly CreatureInstance[],
+        undefined,
+        { ownedRelics: null as unknown as RunState['relics'], relicSynergyMode: true },
+      ),
+    ).not.toThrow();
+    expect(() =>
+      chooseBestShrineOptionIndex(
+        [anyRelicId],
+        null as unknown as readonly CreatureInstance[],
+        undefined,
+        { ownedRelics: [null] as unknown as RunState['relics'], relicSynergyMode: true },
+      ),
+    ).not.toThrow();
+
+    // decideBattleAction F1 elite flee + [R14 P1-2] computeRelicAndAffixPactBonusBp with relics=null/[null] & pactTargetUid !== foe.uid
+    const f1Elite = {
+      id: 'enc_f1_elite_null_relics',
+      tier: 'elite' as const,
+      pos: { x: 1, y: 1 },
+      speciesIds: ['ember_candle', 'corrode_moss'],
+      resolved: false,
+      alerted: false,
+    };
+    const active = mkUnit('a0', 'echo_eave', 'front', { hp: 30, maxHp: 78 });
+    const fainted = mkUnit('a1', 'corrode_moss', 'back', { hp: 0, maxHp: 84 });
+    const foe = mkUnit('e0', 'ember_candle', 'front', { hp: 60, maxHp: 84 });
+    const f1NullRelicBattle: RunState = {
+      ...base,
+      floor: 1,
+      floorHostility: 0,
+      phase: 'battle',
+      relics: null as unknown as RunState['relics'],
+      dungeon: {
+        ...base.dungeon,
+        encounters: [null, f1Elite] as unknown as RunState['dungeon']['encounters'],
+      },
+      party: { activeIndex: 0, maxSize: 3, members: [active, fainted] },
+      battle: {
+        encounterId: f1Elite.id,
+        isBoss: false,
+        turn: 1,
+        enemies: [foe],
+        enemyIntents: [],
+        pactTargetUid: 'other_target_uid', // forces computeEffectivePactFactorsForTarget -> computeRelicAndAffixPactBonusBp!
+        pactFactors: {
+          weakness: 0,
+          sameClanCount: 0,
+          hostility: 0,
+          chanceBp: 2500,
+          breakdown: { baseBp: 2500, weaknessBp: 0, sameClanBp: 0, hostilityPenaltyBp: 0 },
+          bondCondition: null,
+          conditionMet: true,
+        },
+        pactAttempts: 0,
+        maxPactAttempts: 3,
+        enemyShieldBroken: false,
+        enemyAdvantageHits: 0,
+        enemyEnrageStacks: 0,
+        awaitingAction: 'player',
+        skillCooldowns: {},
+      },
+    };
+    expect(() => decideBattleAction(f1NullRelicBattle, new BattleUiMirror())).not.toThrow();
+    expect(() =>
+      decideBattleAction(
+        { ...f1NullRelicBattle, relics: [null] as unknown as RunState['relics'] },
+        new BattleUiMirror(),
+      ),
+    ).not.toThrow();
+  });
 });
