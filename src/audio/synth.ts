@@ -203,6 +203,14 @@ type ClanPayoffCueKey = 'clan-echo' | 'clan-ember' | 'clan-corrode' | 'clan-seal
 
 type AntiStackCueKey = SfxCueId | 'level-up' | 'clan-payoff';
 
+const HERO_ANTI_STACK_KEYS: readonly AntiStackCueKey[] = Object.freeze([
+  'boss-gong',
+  'level-up',
+  'bind-success',
+  'unlock-chime',
+  'unit-defeat',
+]);
+
 const CLAN_PAYOFF_ANTI_STACK_POLICY: CueAntiStackPolicy = Object.freeze({
   collisionWindowSec: 0.045,
   capWindowSec: 0.18,
@@ -1085,6 +1093,7 @@ export class NightcodexAudio {
       return false;
     }
     const effectiveSec = stackPlan.effectiveSec;
+    let recordedThrottleSec = scheduledSec;
 
     try {
       switch (cue) {
@@ -1096,6 +1105,10 @@ export class NightcodexAudio {
           break;
         case 'hit-light': {
           const onset = this.resolveCombatOnsetMicroStagger(effectiveSec, nowCtx);
+          if (shouldThrottle && this.isCueThrottled(cue, onset.effectiveSec, nowCtx)) {
+            return false;
+          }
+          recordedThrottleSec = onset.effectiveSec;
           const hitLightGainScale = onset.collided
             ? stackPlan.gainScale * HORIZON_COLLISION_GAIN_SCALE
             : stackPlan.gainScale;
@@ -1260,7 +1273,7 @@ export class NightcodexAudio {
         }
       }
       if (shouldThrottle) {
-        this.recordCueTime(cue, scheduledSec, nowCtx);
+        this.recordCueTime(cue, recordedThrottleSec, nowCtx);
       }
       if (stackPlan.policy !== undefined) {
         this.commitCueAntiStack(cue, stackPlan, nowCtx);
@@ -2806,17 +2819,12 @@ export class NightcodexAudio {
       cue === 'boss-gong' ||
       cue === 'level-up' ||
       cue === 'bind-success' ||
-      cue === 'unlock-chime'
+      cue === 'unlock-chime' ||
+      cue === 'unit-defeat'
     ) {
       let concurrentOtherHeroCount = 0;
-      const heroKeys: readonly AntiStackCueKey[] = [
-        'boss-gong',
-        'level-up',
-        'bind-success',
-        'unlock-chime',
-      ];
-      for (let hk = 0; hk < heroKeys.length; hk++) {
-        const otherKey = heroKeys[hk]!;
+      for (let hk = 0; hk < HERO_ANTI_STACK_KEYS.length; hk++) {
+        const otherKey = HERO_ANTI_STACK_KEYS[hk]!;
         if (otherKey === cue) {
           continue;
         }
@@ -3428,6 +3436,13 @@ export class NightcodexAudio {
     const elMul = getElementFilterMultiplier(element);
     const effectiveGainScale = reducedStimulus ? gainScale * CALM_COMBAT_GAIN_SCALE : gainScale;
     this.runTrackedVoice((sources, nodes) => {
+      let chimeDest: AudioNode = dest;
+      const baseSoftCapFreq = Math.min(8200, 7200 * elMul);
+      const softCapFreq = clampFilterHz(
+        ctx,
+        reducedStimulus ? baseSoftCapFreq * CALM_SHIELD_BREAK_LP_SCALE : baseSoftCapFreq,
+      );
+
       if (this.whiteNoiseBuffer !== null) {
         const { source, offset } = this.createNoiseSource(ctx, this.whiteNoiseBuffer, 0.1);
         sources.push(source);
@@ -3442,11 +3457,6 @@ export class NightcodexAudio {
         const softCap = ctx.createBiquadFilter();
         nodes.push(softCap);
         softCap.type = 'lowpass';
-        const baseSoftCapFreq = Math.min(8200, 7200 * elMul);
-        const softCapFreq = clampFilterHz(
-          ctx,
-          reducedStimulus ? baseSoftCapFreq * CALM_SHIELD_BREAK_LP_SCALE : baseSoftCapFreq,
-        );
         softCap.frequency.value = softCapFreq;
         setParamValue(softCap.frequency, softCapFreq, t);
         softCap.Q.value = 0.7;
@@ -3459,10 +3469,26 @@ export class NightcodexAudio {
         expRampParam(shatterGain.gain, MIN_EXP_GAIN, t + 0.093);
 
         source.connect(hp);
-        hp.connect(softCap);
-        softCap.connect(shatterGain);
-        shatterGain.connect(dest);
+        if (reducedStimulus) {
+          hp.connect(shatterGain);
+          shatterGain.connect(softCap);
+          softCap.connect(dest);
+          chimeDest = softCap;
+        } else {
+          hp.connect(softCap);
+          softCap.connect(shatterGain);
+          shatterGain.connect(dest);
+        }
         source.start(t, offset, 0.1);
+      } else if (reducedStimulus) {
+        const softCap = ctx.createBiquadFilter();
+        nodes.push(softCap);
+        softCap.type = 'lowpass';
+        softCap.frequency.value = softCapFreq;
+        setParamValue(softCap.frequency, softCapFreq, t);
+        softCap.Q.value = 0.7;
+        softCap.connect(dest);
+        chimeDest = softCap;
       }
 
       const chimes: readonly number[] = [
@@ -3491,27 +3517,29 @@ export class NightcodexAudio {
         expRampParam(fundGain.gain, MIN_EXP_GAIN, ti + 0.364);
 
         fund.connect(fundGain);
-        fundGain.connect(dest);
+        fundGain.connect(chimeDest);
         fund.start(ti);
         fund.stop(ti + 0.37);
 
-        // Subtle 2nd harmonic for jade shimmer
-        const harm = ctx.createOscillator();
-        sources.push(harm);
-        harm.type = 'sine';
-        setParamValue(harm.frequency, freq * 2 * detuneRatio, ti);
+        // Subtle 2nd harmonic for jade shimmer — omitted in reducedStimulus calm mode
+        if (!reducedStimulus) {
+          const harm = ctx.createOscillator();
+          sources.push(harm);
+          harm.type = 'sine';
+          setParamValue(harm.frequency, freq * 2 * detuneRatio, ti);
 
-        const harmGain = ctx.createGain();
-        nodes.push(harmGain);
-        harmGain.gain.value = MIN_EXP_GAIN;
-        setParamValue(harmGain.gain, MIN_EXP_GAIN, ti);
-        linearRampParam(harmGain.gain, 0.008 * effectiveGainScale, ti + 0.004);
-        expRampParam(harmGain.gain, MIN_EXP_GAIN, ti + 0.21);
+          const harmGain = ctx.createGain();
+          nodes.push(harmGain);
+          harmGain.gain.value = MIN_EXP_GAIN;
+          setParamValue(harmGain.gain, MIN_EXP_GAIN, ti);
+          linearRampParam(harmGain.gain, 0.008 * effectiveGainScale, ti + 0.004);
+          expRampParam(harmGain.gain, MIN_EXP_GAIN, ti + 0.21);
 
-        harm.connect(harmGain);
-        harmGain.connect(dest);
-        harm.start(ti);
-        harm.stop(ti + 0.216);
+          harm.connect(harmGain);
+          harmGain.connect(dest);
+          harm.start(ti);
+          harm.stop(ti + 0.216);
+        }
       }
     });
     if (shouldDuck) {

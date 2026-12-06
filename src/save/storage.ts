@@ -590,6 +590,7 @@ interface RegisteredBossPhaseTransitionSaveSpec {
 interface RegisteredBossSaveSpec {
   readonly floor: number;
   readonly minFloor?: number;
+  readonly minPowerScaleBp: number;
   readonly leadSpeciesIds: readonly string[];
   readonly maxPhases: 2 | 3;
   readonly phaseThresholdsBp: readonly number[];
@@ -605,6 +606,7 @@ const REGISTERED_BOSS_SAVE_SPECS: Readonly<Partial<Record<BossArchetypeId, Regis
   {
     f3_abyss: {
       floor: 3,
+      minPowerScaleBp: 5900,
       leadSpeciesIds: ['corrode_abyss'],
       maxPhases: 2,
       phaseThresholdsBp: [5000],
@@ -651,6 +653,7 @@ const REGISTERED_BOSS_SAVE_SPECS: Readonly<Partial<Record<BossArchetypeId, Regis
     },
     f3_kiln: {
       floor: 3,
+      minPowerScaleBp: 5900,
       leadSpeciesIds: ['ember_kiln'],
       maxPhases: 2,
       phaseThresholdsBp: [5000],
@@ -698,6 +701,7 @@ const REGISTERED_BOSS_SAVE_SPECS: Readonly<Partial<Record<BossArchetypeId, Regis
     },
     f3_fume: {
       floor: 3,
+      minPowerScaleBp: 6000,
       leadSpeciesIds: ['corrode_fume'],
       maxPhases: 2,
       phaseThresholdsBp: [5000],
@@ -747,6 +751,7 @@ const REGISTERED_BOSS_SAVE_SPECS: Readonly<Partial<Record<BossArchetypeId, Regis
     f5_warden_brazier: {
       floor: 5,
       minFloor: 5,
+      minPowerScaleBp: 6100,
       leadSpeciesIds: ['ember_brazier'],
       maxPhases: 3,
       phaseThresholdsBp: [6500, 3000],
@@ -813,6 +818,83 @@ const REGISTERED_BOSS_SAVE_SPECS: Readonly<Partial<Record<BossArchetypeId, Regis
           backlashVulnerable: 2,
           applyVulnerable: 2,
           applySelfEmber: 2,
+        },
+      },
+    },
+    f5_abyss_fume: {
+      floor: 5,
+      minFloor: 5,
+      minPowerScaleBp: 6100,
+      leadSpeciesIds: ['corrode_fume'],
+      maxPhases: 3,
+      phaseThresholdsBp: [6500, 3500],
+      maxSummonsByPhase: { 1: 0, 2: 1, 3: 1 },
+      summonSpeciesId: 'corrode_moss',
+      summonScaleBp: 4800,
+      phaseElements: { 1: 'fire', 2: 'water', 3: 'wood' },
+      phaseTransitions: {
+        2: {
+          shieldGain: 28,
+          spdDelta: 2,
+          defDelta: 10,
+          fallbackAllShield: 10,
+          phaseSkillIds: ['corrode_spout', 'seal_frost_mark', 'corrode_miasma'],
+        },
+        3: {
+          shieldGain: 24,
+          spdDelta: 2,
+          defDelta: 6,
+          phaseSkillIds: ['corrode_briar', 'corrode_gall', 'corrode_bloom'],
+        },
+      },
+      phaseCharges: {
+        1: {
+          ultimateId: 'abyss_fume_cataclysm',
+          element: 'fire',
+          targetRow: 'back',
+          basePower: 340,
+          pierceShield: false,
+          chargeTurns: 2,
+          chargeShieldGain: 48,
+          chargeCadenceTurns: 2,
+          interruptKinds: ['clear_adds', 'counter_element'],
+          backlashDamageBp: 800,
+          backlashWeakness: 2,
+          backlashVulnerable: 2,
+          applyCorrode: 2,
+          applyVulnerable: 2,
+        },
+        2: {
+          ultimateId: 'abyss_fume_cataclysm',
+          element: 'water',
+          targetRow: 'all',
+          basePower: 480,
+          pierceShield: false,
+          chargeTurns: 2,
+          chargeShieldGain: 92,
+          chargeCadenceTurns: 1,
+          interruptKinds: ['counter_element', 'shield_break'],
+          backlashDamageBp: 1400,
+          backlashWeakness: 2,
+          backlashVulnerable: 2,
+          applyCorrode: 2,
+          applyWeakness: 1,
+        },
+        3: {
+          ultimateId: 'abyss_fume_cataclysm',
+          element: 'wood',
+          targetRow: 'all',
+          basePower: 440,
+          pierceShield: true,
+          chargeTurns: 2,
+          chargeShieldGain: 44,
+          chargeCadenceTurns: 2,
+          interruptKinds: ['counter_element', 'shield_break'],
+          backlashDamageBp: 600,
+          backlashWeakness: 2,
+          backlashVulnerable: 2,
+          applyCorrode: 3,
+          applyVulnerable: 2,
         },
       },
     },
@@ -1664,6 +1746,7 @@ interface ValidatedCreatureShape {
   readonly hp: number;
   readonly maxHp: number;
   readonly shield: number;
+  readonly atk: number;
   readonly def: number;
   readonly spd: number;
   readonly row: string;
@@ -2064,6 +2147,7 @@ function isValidBossBattleStateForSave(
   floor: number,
   battleTurn: number,
   rawLastEvents?: unknown,
+  hasCustomContent = false,
 ): value is BossBattleState {
   if (!isPlainRecord(value) || !hasOnlyAllowedRecordKeys(value, VALID_BOSS_STATE_KEYS)) {
     return false;
@@ -2134,13 +2218,49 @@ function isValidBossBattleStateForSave(
   }
 
   const activePhaseTr = phase >= 2 ? spec.phaseTransitions?.[phase as 2 | 3] : undefined;
-  if (
-    bossPacted !== true &&
-    activePhaseTr?.phaseSkillIds !== undefined &&
-    (bossEnemy.skillIds.length !== activePhaseTr.phaseSkillIds.length ||
-      !activePhaseTr.phaseSkillIds.every((id, idx) => bossEnemy.skillIds[idx] === id))
-  ) {
-    return false;
+  const bossSpeciesDef = KNOWN_SPECIES_BY_ID.get(bossEnemy.speciesId);
+  let overriddenPhaseSkillIds: readonly string[] | undefined;
+  for (let p = phase; p >= 2; p -= 1) {
+    const trSkills = spec.phaseTransitions?.[p as 2 | 3]?.phaseSkillIds;
+    if (trSkills !== undefined && trSkills.length > 0) {
+      overriddenPhaseSkillIds = trSkills;
+      break;
+    }
+  }
+  if (bossPacted !== true) {
+    if (overriddenPhaseSkillIds !== undefined) {
+      if (
+        bossEnemy.skillIds.length !== overriddenPhaseSkillIds.length ||
+        !overriddenPhaseSkillIds.every((id, idx) => bossEnemy.skillIds[idx] === id)
+      ) {
+        return false;
+      }
+    } else if (!hasCustomContent && bossSpeciesDef !== undefined && bossSpeciesDef.skillIds.length > 0) {
+      if (phase === 1) {
+        if (
+          bossEnemy.skillIds.length !== bossSpeciesDef.skillIds.length ||
+          !bossSpeciesDef.skillIds.every((id, idx) => bossEnemy.skillIds[idx] === id)
+        ) {
+          return false;
+        }
+      } else {
+        const allowedBaseSkills = new Set(bossSpeciesDef.skillIds);
+        const seenBossSkills = new Set<string>();
+        if (
+          bossEnemy.skillIds.length < 1 ||
+          bossEnemy.skillIds.length > bossSpeciesDef.skillIds.length ||
+          !bossEnemy.skillIds.every((id) => {
+            if (!allowedBaseSkills.has(id) || seenBossSkills.has(id)) {
+              return false;
+            }
+            seenBossSkills.add(id);
+            return true;
+          })
+        ) {
+          return false;
+        }
+      }
+    }
   }
   if (
     bossPacted !== true &&
@@ -2184,29 +2304,44 @@ function isValidBossBattleStateForSave(
     cumulativeSpdDelta += spec.phaseTransitions?.[p as 2 | 3]?.spdDelta ?? 0;
     cumulativeDefDelta += spec.phaseTransitions?.[p as 2 | 3]?.defDelta ?? 0;
   }
-  if (cumulativeSpdDelta > 0 || cumulativeDefDelta > 0) {
-    const bossSpeciesDef = KNOWN_SPECIES_BY_ID.get(bossEnemy.speciesId);
-    if (bossSpeciesDef !== undefined) {
-      const clampedScale = Math.min(10000, Math.max(1000, bossEnemy.powerScaleBp ?? 10000));
-      if (cumulativeSpdDelta > 0 && Number.isFinite(bossSpeciesDef.baseStats.spd)) {
-        const baseSpd = Math.max(1, Math.floor(bossSpeciesDef.baseStats.spd));
-        const minSpawnSpd = Math.min(
-          baseSpd,
-          Math.max(2, Math.floor((baseSpd * (9000 + Math.floor(clampedScale / 10)) + 5000) / 10000)),
-        );
-        if (bossEnemy.spd < minSpawnSpd + cumulativeSpdDelta) {
-          return false;
-        }
+  if (bossPacted !== true && bossSpeciesDef !== undefined) {
+    const rawPowerScaleBp = bossEnemy.powerScaleBp ?? 10000;
+    if (!hasCustomContent && rawPowerScaleBp < spec.minPowerScaleBp) {
+      return false;
+    }
+    const clampedScale = Math.min(10000, Math.max(1000, rawPowerScaleBp));
+    if (!hasCustomContent && Number.isFinite(bossSpeciesDef.baseStats.maxHp)) {
+      const baseMaxHp = Math.max(1, Math.floor(bossSpeciesDef.baseStats.maxHp));
+      const minSpawnMaxHp = Math.max(20, Math.floor((baseMaxHp * clampedScale + 5000) / 10000));
+      if (bossEnemy.maxHp < minSpawnMaxHp) {
+        return false;
       }
-      if (cumulativeDefDelta > 0 && Number.isFinite(bossSpeciesDef.baseStats.def)) {
-        const baseDef = Math.max(0, Math.floor(bossSpeciesDef.baseStats.def));
-        const minSpawnDef = Math.max(
-          0,
-          Math.floor((baseDef * clampedScale) / 10000) - 1,
-        );
-        if (bossEnemy.def < minSpawnDef + cumulativeDefDelta) {
-          return false;
-        }
+    }
+    if (!hasCustomContent && Number.isFinite(bossSpeciesDef.baseStats.atk)) {
+      const baseAtk = Math.max(1, Math.floor(bossSpeciesDef.baseStats.atk));
+      const minSpawnAtk = Math.max(4, Math.floor((baseAtk * clampedScale + 5000) / 10000));
+      if (bossEnemy.atk < minSpawnAtk) {
+        return false;
+      }
+    }
+    if ((cumulativeSpdDelta > 0 || !hasCustomContent) && Number.isFinite(bossSpeciesDef.baseStats.spd)) {
+      const baseSpd = Math.max(1, Math.floor(bossSpeciesDef.baseStats.spd));
+      const minSpawnSpd = Math.min(
+        baseSpd,
+        Math.max(2, Math.floor((baseSpd * (9000 + Math.floor(clampedScale / 10)) + 5000) / 10000)),
+      );
+      if (bossEnemy.spd < minSpawnSpd + cumulativeSpdDelta) {
+        return false;
+      }
+    }
+    if ((cumulativeDefDelta > 0 || !hasCustomContent) && Number.isFinite(bossSpeciesDef.baseStats.def)) {
+      const baseDef = Math.max(0, Math.floor(bossSpeciesDef.baseStats.def));
+      const minSpawnDef = Math.max(
+        2,
+        Math.floor((baseDef * clampedScale + 5000) / 10000),
+      );
+      if (bossEnemy.def < minSpawnDef + cumulativeDefDelta) {
+        return false;
       }
     }
   }
@@ -2275,7 +2410,7 @@ function isValidBossBattleStateForSave(
     // Enforce Phase 2 HP <= firstThresholdHp for bosses with no self/ally healing,
     // and bound ember_kindle self-healing (+8 HP per resolved turn) on f3_kiln & f5_warden_brazier.
     if (
-      (archetypeId === 'f3_abyss' || archetypeId === 'f3_fume') &&
+      (archetypeId === 'f3_abyss' || archetypeId === 'f3_fume' || archetypeId === 'f5_abyss_fume') &&
       phase === 2 &&
       bossEnemy.hp > firstThresholdHp
     ) {
@@ -2289,7 +2424,7 @@ function isValidBossBattleStateForSave(
       return false;
     }
   }
-  if (archetypeId === 'f5_warden_brazier' && phase === 3) {
+  if ((archetypeId === 'f5_warden_brazier' || archetypeId === 'f5_abyss_fume') && phase === 3) {
     const secondThresholdBp = spec.phaseThresholdsBp[1];
     const secondThresholdHp =
       secondThresholdBp !== undefined && safeMaxHp > 1
@@ -2697,6 +2832,34 @@ function partyCanDamageOnEnter(
       }
     }
     if ((hasOnEnterBreak || hasDepth1OnHitBreak) && hasOnBreakDamage) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function partyCanTriggerMultiBossPhaseOnTurn1(
+  members: readonly ValidatedCreatureShape[],
+  activeIndex: number,
+  enemies: readonly ValidatedCreatureShape[] = [],
+  skillsById: ReadonlyMap<string, SkillDef> = KNOWN_SKILLS_BY_ID,
+): boolean {
+  if (partyCanDamageOnEnter(members, enemies, skillsById)) {
+    return true;
+  }
+  const activeMember = members[activeIndex];
+  if (activeMember === undefined) {
+    return false;
+  }
+  for (const skillId of activeMember.skillIds) {
+    const skill = skillsById.get(skillId);
+    if (skill === undefined) {
+      continue;
+    }
+    if (
+      (skill.trigger === 'on_turn_end' || skill.trigger === 'on_hit') &&
+      skillCanDealHpDamage(skill)
+    ) {
       return true;
     }
   }
@@ -4752,6 +4915,7 @@ function isValidRunStateShape(
           battleFloor,
           battle['turn'] as number,
           value['lastEvents'],
+          hasCustomContent,
         )
       ) {
         return false;
@@ -6637,7 +6801,32 @@ function isValidRunStateShape(
     }
     if (battleTurnNow === 2 && validatedBossState.phase === 3) {
       if (isNonAdvancingBossEv) {
-        if ((stats['damageDealt'] as number) <= 0) {
+        const p3ThresholdBp = activeBossSpec.phaseThresholdsBp[1];
+        const p3ThresholdHp =
+          activeBossEnemy !== undefined && p3ThresholdBp !== undefined && activeBossEnemy.maxHp > 1
+            ? Math.max(
+                1,
+                Math.floor((Math.min(1_000_000, activeBossEnemy.maxHp) * p3ThresholdBp) / 10000),
+              )
+            : null;
+        const minPhase3DamageDealt =
+          activeBossEnemy !== undefined
+            ? Math.max(
+                1,
+                activeBossEnemy.maxHp - activeBossEnemy.hp,
+                p3ThresholdHp !== null ? activeBossEnemy.maxHp - p3ThresholdHp : 1,
+              )
+            : 1;
+        if (
+          activeBossEnemy === undefined ||
+          (stats['damageDealt'] as number) < minPhase3DamageDealt ||
+          !partyCanTriggerMultiBossPhaseOnTurn1(
+            members as readonly ValidatedCreatureShape[],
+            activeIndex as number,
+            validatedBattleEnemies ?? [],
+            effectiveSkillsById,
+          )
+        ) {
           return false;
         }
       } else {
@@ -7011,6 +7200,58 @@ function isValidRunStateShape(
         }
       }
       if (evType === 'boss_charge_interrupted') {
+        if (
+          ev['reason'] === 'clear_adds' &&
+          phase === 'battle' &&
+          validatedBossState !== undefined &&
+          validatedBattleEnemies !== undefined
+        ) {
+          const hasPrecedingAddCleared = rawLastEvents
+            .slice(0, evIdx)
+            .some(
+              (prevEv) =>
+                (prevEv['type'] === 'unit_fainted' &&
+                  prevEv['side'] === 'enemy' &&
+                  typeof prevEv['uid'] === 'string' &&
+                  prevEv['uid'] !== validatedBossState.bossUid &&
+                  validatedBattleEnemies.some(
+                    (enemy) => enemy.uid === prevEv['uid'] && enemy.hp === 0,
+                  )) ||
+                (prevEv['type'] === 'pact_resolved' &&
+                  prevEv['succeeded'] === true &&
+                  validatedBossState.bossPacted !== true &&
+                  (stats['pactsSucceeded'] as number) >= 1 &&
+                  (stats['pactsAttempted'] as number) >= 1 &&
+                  isPlainRecord(battle) &&
+                  (battle['pactAttempts'] as number) >= 1 &&
+                  typeof prevEv['speciesId'] === 'string' &&
+                  validatedBattleEnemies.some(
+                    (enemy) =>
+                      enemy.uid !== validatedBossState.bossUid &&
+                      enemy.hp === 0 &&
+                      enemy.shield === 0 &&
+                      enemy.speciesId === prevEv['speciesId'],
+                  )),
+            );
+          if (!hasPrecedingAddCleared) {
+            return false;
+          }
+          const laterSummonedUids = new Set<string>();
+          for (const laterEv of rawLastEvents.slice(evIdx + 1)) {
+            if (laterEv['type'] === 'boss_summoned' && typeof laterEv['summonedUid'] === 'string') {
+              laterSummonedUids.add(laterEv['summonedUid']);
+            }
+          }
+          const hasLivingNonSummonedAdd = validatedBattleEnemies.some(
+            (enemy) =>
+              enemy.uid !== validatedBossState.bossUid &&
+              enemy.hp > 0 &&
+              !laterSummonedUids.has(enemy.uid),
+          );
+          if (hasLivingNonSummonedAdd) {
+            return false;
+          }
+        }
         if (
           phase === 'battle' &&
           isPlainRecord(battle) &&

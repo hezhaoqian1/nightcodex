@@ -309,7 +309,7 @@ function buildMinimapPalette(floor: FloorNumber, p: FloorThemePalette): FloorMin
     floorExplored: cellOverride !== undefined ? cellOverride.floorExplored : p.floorBase,
     wallRim: p.wallRimColor,
     wallRimExplored: withAlpha(p.wallRimColor, floor === 1 ? 0.88 : 0.72),
-    floorLantern: withAlpha(p.lanternCorePrimary, floor === 1 ? 0.24 : 0.14),
+    floorLantern: withAlpha(p.lanternCorePrimary, floor === 1 ? 0.09 : 0.14),
   });
 }
 

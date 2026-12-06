@@ -5081,6 +5081,144 @@ export interface DungeonViewportOptions {
   readonly cameraY?: number;
 }
 
+/**
+ * Minimum center-to-stroke clearance radius (fraction of tileSize) enforced on
+ * 4F corrode-tide `explored`, `calm`, and `warning` doorway-threshold corner L-ticks/L-brackets so
+ * square-capped strokes stay strictly outside room seals (`<= 0.40 * tileSize`)
+ * across all 15 non-zero doorway bitmasks (`1..15`) and all `tileSize >= 16`.
+ */
+const CORRODE_TICK_SEAL_CLEAR_RADIUS_FACTOR = 0.41;
+
+function clampCorrodeTickArm(
+  baseArm: number,
+  distAlong: number,
+  distPerp: number,
+  halfLw: number,
+  clearRadius: number,
+): number {
+  const perp = distPerp - halfLw;
+  if (perp >= clearRadius) {
+    return baseArm;
+  }
+  const safePerp = perp > 0 ? perp : 0;
+  const radSq = clearRadius * clearRadius - safePerp * safePerp;
+  const minAlong = radSq > 0 ? Math.sqrt(radSq) : 0;
+  const maxArm = distAlong - halfLw - minAlong;
+  if (maxArm <= 0) {
+    return 0;
+  }
+  return maxArm < baseArm ? maxArm : baseArm;
+}
+
+/**
+ * Traces the four outer corner L-ticks/L-brackets of a single 4F corrode-tide `explored`, `calm`,
+ * or `warning` tile onto `ctx`'s active path. When `edgeMask === 0` (or
+ * `tileSize < DOORWAY_THRESHOLD_MIN_TILE_SIZE`), emits exact bit-identical `inset`/`tick` outer
+ * corner arms; when `edgeMask !== 0`, clamps each corner's horizontal and vertical arms independently
+ * so square-capped strokes stay strictly outside room seal bounds (`0.40 * tileSize`) across all 15
+ * non-zero doorway bitmasks (`1..15`).
+ */
+export function traceCorrodeTideCornerTicks(
+  ctx: CanvasRenderingContext2D,
+  tx: number,
+  ty: number,
+  tileSize: number,
+  inset: number,
+  tick: number,
+  sillInset: number,
+  halfLw: number,
+  edgeMask: number,
+): void {
+  if (
+    !Number.isFinite(tx) ||
+    !Number.isFinite(ty) ||
+    !Number.isFinite(tileSize) ||
+    !Number.isFinite(inset) ||
+    !Number.isFinite(tick) ||
+    !Number.isFinite(sillInset) ||
+    !Number.isFinite(halfLw) ||
+    !Number.isFinite(edgeMask) ||
+    tileSize <= 0 ||
+    inset < 0 ||
+    sillInset < 0 ||
+    tick <= 0 ||
+    halfLw < 0
+  ) {
+    return;
+  }
+  const maskedEdges = edgeMask & 0x0f;
+  const activeMask = tileSize >= DOORWAY_THRESHOLD_MIN_TILE_SIZE ? maskedEdges : 0;
+  if (activeMask === 0) {
+    const x0 = tx + inset;
+    const y0 = ty + inset;
+    const x1 = tx + tileSize - inset;
+    const y1 = ty + tileSize - inset;
+    if (x1 > x0 && y1 > y0) {
+      ctx.moveTo(x0, y0 + tick);
+      ctx.lineTo(x0, y0);
+      ctx.lineTo(x0 + tick, y0);
+      ctx.moveTo(x1 - tick, y0);
+      ctx.lineTo(x1, y0);
+      ctx.lineTo(x1, y0 + tick);
+      ctx.moveTo(x0, y1 - tick);
+      ctx.lineTo(x0, y1);
+      ctx.lineTo(x0 + tick, y1);
+      ctx.moveTo(x1 - tick, y1);
+      ctx.lineTo(x1, y1);
+      ctx.lineTo(x1, y1 - tick);
+    }
+    return;
+  }
+  const insetW = (activeMask & DOORWAY_EDGE_WEST) !== 0 ? sillInset : inset;
+  const insetN = (activeMask & DOORWAY_EDGE_NORTH) !== 0 ? sillInset : inset;
+  const insetE = (activeMask & DOORWAY_EDGE_EAST) !== 0 ? sillInset : inset;
+  const insetS = (activeMask & DOORWAY_EDGE_SOUTH) !== 0 ? sillInset : inset;
+  const x0 = tx + insetW;
+  const y0 = ty + insetN;
+  const x1 = tx + tileSize - insetE;
+  const y1 = ty + tileSize - insetS;
+  if (x1 > x0 && y1 > y0) {
+    const tickX = Math.min(tick, Math.max(0, (x1 - x0) * 0.36));
+    const tickY = Math.min(tick, Math.max(0, (y1 - y0) * 0.36));
+    const halfTile = tileSize * 0.5;
+    const clearRadius = tileSize * CORRODE_TICK_SEAL_CLEAR_RADIUS_FACTOR;
+    const dxL = halfTile - insetW;
+    const dxR = halfTile - insetE;
+    const dyT = halfTile - insetN;
+    const dyB = halfTile - insetS;
+
+    const tlX = clampCorrodeTickArm(tickX, dxL, dyT, halfLw, clearRadius);
+    const tlY = clampCorrodeTickArm(tickY, dyT, dxL, halfLw, clearRadius);
+    const trX = clampCorrodeTickArm(tickX, dxR, dyT, halfLw, clearRadius);
+    const trY = clampCorrodeTickArm(tickY, dyT, dxR, halfLw, clearRadius);
+    const blX = clampCorrodeTickArm(tickX, dxL, dyB, halfLw, clearRadius);
+    const blY = clampCorrodeTickArm(tickY, dyB, dxL, halfLw, clearRadius);
+    const brX = clampCorrodeTickArm(tickX, dxR, dyB, halfLw, clearRadius);
+    const brY = clampCorrodeTickArm(tickY, dyB, dxR, halfLw, clearRadius);
+
+    if (tlX > 0 || tlY > 0) {
+      ctx.moveTo(x0, y0 + tlY);
+      ctx.lineTo(x0, y0);
+      ctx.lineTo(x0 + tlX, y0);
+    }
+    if (trX > 0 || trY > 0) {
+      ctx.moveTo(x1 - trX, y0);
+      ctx.lineTo(x1, y0);
+      ctx.lineTo(x1, y0 + trY);
+    }
+    if (blX > 0 || blY > 0) {
+      ctx.moveTo(x0, y1 - blY);
+      ctx.lineTo(x0, y1);
+      ctx.lineTo(x0 + blX, y1);
+    }
+    if (brX > 0 || brY > 0) {
+      ctx.moveTo(x1 - brX, y1);
+      ctx.lineTo(x1, y1);
+      ctx.lineTo(x1, y1 - brY);
+    }
+  }
+}
+
 export function drawCorrodeTideOverlay(
   ctx: CanvasRenderingContext2D,
   corrodeTide: CorrodeTideRenderState,
@@ -5379,20 +5517,17 @@ function drawCorrodeTideOverlayInternal(
         const x1 = tx + tileSize - ((edgeMask & DOORWAY_EDGE_EAST) !== 0 ? sillInset : inset);
         const y1 = ty + tileSize - ((edgeMask & DOORWAY_EDGE_SOUTH) !== 0 ? sillInset : inset);
         if (x1 > x0 && y1 > y0) {
-          const tickX = edgeMask === 0 ? tick : Math.min(tick, Math.max(0, (x1 - x0) * 0.36));
-          const tickY = edgeMask === 0 ? tick : Math.min(tick, Math.max(0, (y1 - y0) * 0.36));
-          ctx.moveTo(x0, y0 + tickY);
-          ctx.lineTo(x0, y0);
-          ctx.lineTo(x0 + tickX, y0);
-          ctx.moveTo(x1 - tickX, y0);
-          ctx.lineTo(x1, y0);
-          ctx.lineTo(x1, y0 + tickY);
-          ctx.moveTo(x0, y1 - tickY);
-          ctx.lineTo(x0, y1);
-          ctx.lineTo(x0 + tickX, y1);
-          ctx.moveTo(x1 - tickX, y1);
-          ctx.lineTo(x1, y1);
-          ctx.lineTo(x1, y1 - tickY);
+          traceCorrodeTideCornerTicks(
+            ctx,
+            tx,
+            ty,
+            tileSize,
+            inset,
+            tick,
+            sillInset,
+            exploredLw * 0.5,
+            edgeMask,
+          );
         }
       }
       ctx.stroke();
@@ -5429,20 +5564,17 @@ function drawCorrodeTideOverlayInternal(
           const x1 = tx + tileSize - ((edgeMask & DOORWAY_EDGE_EAST) !== 0 ? sillInset : inset);
           const y1 = ty + tileSize - ((edgeMask & DOORWAY_EDGE_SOUTH) !== 0 ? sillInset : inset);
           if (x1 > x0 && y1 > y0) {
-            const tickX = edgeMask === 0 ? tick : Math.min(tick, Math.max(0, (x1 - x0) * 0.36));
-            const tickY = edgeMask === 0 ? tick : Math.min(tick, Math.max(0, (y1 - y0) * 0.36));
-            ctx.moveTo(x0, y0 + tickY);
-            ctx.lineTo(x0, y0);
-            ctx.lineTo(x0 + tickX, y0);
-            ctx.moveTo(x1 - tickX, y0);
-            ctx.lineTo(x1, y0);
-            ctx.lineTo(x1, y0 + tickY);
-            ctx.moveTo(x0, y1 - tickY);
-            ctx.lineTo(x0, y1);
-            ctx.lineTo(x0 + tickX, y1);
-            ctx.moveTo(x1 - tickX, y1);
-            ctx.lineTo(x1, y1);
-            ctx.lineTo(x1, y1 - tickY);
+            traceCorrodeTideCornerTicks(
+              ctx,
+              tx,
+              ty,
+              tileSize,
+              inset,
+              tick,
+              sillInset,
+              calmLw * 0.5,
+              edgeMask,
+            );
           }
         }
         ctx.stroke();
@@ -5512,20 +5644,17 @@ function drawCorrodeTideOverlayInternal(
           const by1 =
             ty + tileSize - ((edgeMask & DOORWAY_EDGE_SOUTH) !== 0 ? bracketSillInset : bracketInset);
           if (bx1 > bx0 && by1 > by0) {
-            const lenX = edgeMask === 0 ? bracketLen : Math.min(bracketLen, Math.max(0, (bx1 - bx0) * 0.36));
-            const lenY = edgeMask === 0 ? bracketLen : Math.min(bracketLen, Math.max(0, (by1 - by0) * 0.36));
-            ctx.moveTo(bx0, by0 + lenY);
-            ctx.lineTo(bx0, by0);
-            ctx.lineTo(bx0 + lenX, by0);
-            ctx.moveTo(bx1 - lenX, by0);
-            ctx.lineTo(bx1, by0);
-            ctx.lineTo(bx1, by0 + lenY);
-            ctx.moveTo(bx0, by1 - lenY);
-            ctx.lineTo(bx0, by1);
-            ctx.lineTo(bx0 + lenX, by1);
-            ctx.moveTo(bx1 - lenX, by1);
-            ctx.lineTo(bx1, by1);
-            ctx.lineTo(bx1, by1 - lenY);
+            traceCorrodeTideCornerTicks(
+              ctx,
+              tx,
+              ty,
+              tileSize,
+              bracketInset,
+              bracketLen,
+              bracketSillInset,
+              warnLw * 0.5,
+              edgeMask,
+            );
           }
         }
         ctx.stroke();
@@ -6642,9 +6771,10 @@ export function drawDungeonViewport(
       );
       // Re-stamp non-animated room seals on flooded visible tiles strictly above the tide overlay
       // when the phase draws a center flood wash ('warning' or 'surge'); 'calm' draws only outer corner
-      // L-ticks strictly outside max seal radius (0.40 * tileSize), avoiding double-compositing.
+      // L-ticks strictly outside max seal radius (0.40 * tileSize; >= 0.41 * tileSize even on doorway
+      // threshold tiles via per-corner arm clamping), avoiding double-compositing.
       // Explored room seals are already baked once at 0.78 alpha in StaticDungeonCache and remain
-      // strictly disjoint from outer explored corner L-ticks (>= 0.5048 * tileSize).
+      // strictly disjoint from outer explored corner L-ticks (>= 0.41 * tileSize across all edgeMasks).
       // Animated 'exit'/'boss' seals render immediately next in Pass 2b across all phases.
       if (dungeon.corrodeTide.phase !== 'calm') {
         let hasFloodedStaticSeal = false;

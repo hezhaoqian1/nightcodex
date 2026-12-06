@@ -511,16 +511,17 @@ export class BattleUiMirror {
   }
 
   public resolveSelectedTargetIndex(battle: BattleState | null): number {
-    if (battle === null || battle.enemies.length === 0) {
+    if (battle === null || !Array.isArray(battle.enemies) || battle.enemies.length === 0) {
       this.selectedTargetIndex = 0;
       this.hasManualTargetSelection = false;
       return 0;
     }
-    // Mirror `@mon-core [R64-1]`: when fewer than 2 living enemies remain (e.g. boss escort killed),
-    // clear stale manual target lock so subsequent Phase-2/3 boss summons restore auto-back-snipe.
+    // Mirror `@mon-core [R64-1]` + `[R66-3b]`: guard sparse/null enemy entries and clear stale
+    // manual target lock when fewer than 2 living foes remain (so Phase-2/3 boss summons restore auto-snipe).
     let livingFoeCount = 0;
-    for (const foe of battle.enemies) {
-      if (foe.hp > 0) {
+    for (let i = 0; i < battle.enemies.length; i += 1) {
+      const foe = battle.enemies[i];
+      if (foe != null && foe.hp > 0) {
         livingFoeCount += 1;
       }
     }
@@ -528,11 +529,11 @@ export class BattleUiMirror {
       this.hasManualTargetSelection = false;
     }
     const current = battle.enemies[this.selectedTargetIndex];
-    if (current !== undefined && current.hp > 0) {
+    if (current != null && current.hp > 0) {
       return this.selectedTargetIndex;
     }
-    const livingFrontIdx = battle.enemies.findIndex((e) => e.hp > 0 && e.row === 'front');
-    const firstLivingIdx = battle.enemies.findIndex((e) => e.hp > 0);
+    const livingFrontIdx = battle.enemies.findIndex((e) => e != null && e.hp > 0 && e.row === 'front');
+    const firstLivingIdx = battle.enemies.findIndex((e) => e != null && e.hp > 0);
     const nextIdx = livingFrontIdx >= 0 ? livingFrontIdx : firstLivingIdx >= 0 ? firstLivingIdx : 0;
     this.selectedTargetIndex = nextIdx;
     this.hasManualTargetSelection = false;
