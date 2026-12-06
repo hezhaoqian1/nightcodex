@@ -489,7 +489,9 @@ describe('dungeon generator fairness & safety regressions (audit 143d2654)', () 
             const sanctuaryRooms = sanctuaryList
               .map((s) => withSanctuary.rooms.find((r) => pointInRoom(s.pos, r)))
               .filter((r): r is Room => r !== undefined);
-            const isCompactNoEvict = width <= 18 && height <= 14;
+            const isCompactSub24 = width <= 18 && height <= 14;
+            const isLegacyCompactNoEvict = isCompactSub24 && !useFloorProfile;
+            const isProfiledCompactOpportunistic = isCompactSub24 && useFloorProfile;
 
             for (let ei = 0; ei < baseEncounters.length; ei++) {
               const baseEnc = baseEncounters[ei];
@@ -506,10 +508,12 @@ describe('dungeon generator fairness & safety regressions (audit 143d2654)', () 
                 !baseEnc.resolved &&
                 baseEnc.tier !== 'boss' &&
                 sanctuaryRooms.some((r) => pointInRoom(baseEnc.pos, r));
+              const encMoved =
+                sancEnc.pos.x !== baseEnc.pos.x || sancEnc.pos.y !== baseEnc.pos.y;
 
-              if (!wasSanctuaryResident || isCompactNoEvict) {
+              if (!wasSanctuaryResident || isLegacyCompactNoEvict) {
                 expect(sancEnc.pos).toEqual(baseEnc.pos);
-              } else {
+              } else if (!isProfiledCompactOpportunistic || encMoved) {
                 for (const sr of sanctuaryRooms) {
                   expect(pointInRoom(sancEnc.pos, sr)).toBe(false);
                 }
@@ -519,7 +523,7 @@ describe('dungeon generator fairness & safety regressions (audit 143d2654)', () 
               }
             }
 
-            if (!isCompactNoEvict) {
+            if (!isCompactSub24) {
               for (const sr of sanctuaryRooms) {
                 const remainingResidents = sancEncounters.filter(
                   (e) => !e.resolved && e.tier !== 'boss' && pointInRoom(e.pos, sr),

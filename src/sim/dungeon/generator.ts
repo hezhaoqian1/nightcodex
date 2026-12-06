@@ -4407,6 +4407,7 @@ export function generateDungeonFloor(
     pendingPoiMinDist = 2,
     preferEuclideanTieBreak = false,
     avoidChosenRoomCorridorNeck = false,
+    roomFloorOnly = false,
   ): EncounterRelocationPlan => {
     const chosenRoomSingleDoorway =
       countRoomDoorways(tiles, width, height, chosenRoom) === 1;
@@ -4571,7 +4572,7 @@ export function generateDungeonFloor(
         for (let x = 1; x < width - 1; x++) {
           const tIdx = rowOffset + x;
           const tile = tiles[tIdx];
-          if (tile !== 'floor' && tile !== 'corridor') {
+          if (roomFloorOnly ? tile !== 'floor' : tile !== 'floor' && tile !== 'corridor') {
             continue;
           }
           if (occupied[tIdx] !== 0 || claimedDestTiles.has(tIdx)) {
@@ -4848,6 +4849,7 @@ export function generateDungeonFloor(
     pendingPoiMinDist = 2,
     preferEuclideanTieBreak = false,
     avoidChosenRoomCorridorNeck = false,
+    roomFloorOnly = false,
   ): boolean => {
     const plan = planResidentEncounterRelocations(
       chosenRoom,
@@ -4857,6 +4859,7 @@ export function generateDungeonFloor(
       pendingPoiMinDist,
       preferEuclideanTieBreak,
       avoidChosenRoomCorridorNeck,
+      roomFloorOnly,
     );
     if (plan.breaksVaultGuard || plan.unplacedCount > 0) {
       return false;
@@ -5049,7 +5052,12 @@ export function generateDungeonFloor(
           ]
         : normalRoomsForSanctuary;
 
-      const allowSanctuaryEviction = width >= 24 && height >= 18;
+      const allowSanctuaryEviction =
+        (width >= 24 && height >= 18) || profile !== null;
+      // On sub-24x18 compact profiled floors (e.g. 18x14), relocate Sanctuary wilds
+      // opportunistically to other room floor tiles only so cramped corridor loops
+      // stay open for Step 10 traps, Step 9.7 secret-room entries, and sole-room fallback.
+      const sanctuaryEvictRoomFloorOnly = width < 24 || height < 18;
       const canEvictSanctuaryRoom = (room: Room, poiPos: Point, minDist: number): boolean => {
         if (!hasRoomResidentWild(room)) {
           return true;
@@ -5064,6 +5072,8 @@ export function generateDungeonFloor(
           poiPos,
           Math.max(3, minDist),
           true,
+          false,
+          sanctuaryEvictRoomFloorOnly,
         );
         return plan.unplacedCount === 0;
       };
@@ -5348,6 +5358,8 @@ export function generateDungeonFloor(
             chosenSanctuaryPos,
             3,
             true,
+            false,
+            sanctuaryEvictRoomFloorOnly,
           );
         }
         occupied[chosenSanctuaryPos.y * width + chosenSanctuaryPos.x] = 1;
@@ -5549,13 +5561,13 @@ export function generateDungeonFloor(
       while (head < tail) {
         const cur = ctx.bfsQueue[head++];
         if (cur === undefined) break;
-        const cx = cur % width;
-        const cy = Math.trunc(cur / width);
+        const cx: number = cur % width;
+        const cy: number = Math.trunc(cur / width);
         for (const d of CARDINAL_DIRS) {
-          const nx = cx + d.x;
-          const ny = cy + d.y;
+          const nx: number = cx + d.x;
+          const ny: number = cy + d.y;
           if (nx < 0 || nx >= width || ny < 0 || ny >= height) continue;
-          const nIdx = ny * width + nx;
+          const nIdx: number = ny * width + nx;
           if (
             nIdx === tileEntry.idx ||
             ctx.bfsVisited[nIdx] === 1 ||
@@ -7369,6 +7381,134 @@ export function generateDungeonFloor(
         }
       }
 
+      // Compact profiled doorway-threshold rescue (Audit 6b89 #2):
+      // on compact maps (`width <= 24 && height <= 18`) under floor profiles,
+      // strictly prefer an unoccupied non-doorway interior floor tile inside
+      // `chosen.room` over a corridor-adjacent doorway tile whenever one exists,
+      // while preserving Vault guardability (in-room guard, default-radius
+      // external guard, or minimum expanded `vaultAlertRadius`). Zero legacy
+      // `useFloorProfile: false` drift and zero extra RNG.
+      if (
+        profile !== null &&
+        compactMap &&
+        isAdjacentToCorridor(chosen.pos)
+      ) {
+        const room = chosen.room;
+        const relocEncIdx = chosenRelocation !== null ? chosenRelocation.encIndex : -1;
+        const relocOrigPos =
+          relocEncIdx >= 0 ? encounters[relocEncIdx]?.pos : undefined;
+        const relocDestPos = chosenRelocation !== null ? chosenRelocation.dest : undefined;
+        let bestInteriorPos: Point | undefined;
+        let bestInteriorSafe = false;
+        let bestInteriorCenterDist = Number.MAX_SAFE_INTEGER;
+        let bestInteriorEncDist = -1;
+        for (let y = room.y; y < room.y + room.height; y += 1) {
+          for (let x = room.x; x < room.x + room.width; x += 1) {
+            const idx = y * width + x;
+            if (tiles[idx] !== 'floor' || (distFromSpawn[idx] ?? -1) < 0) {
+              continue;
+            }
+            const vacatedByReloc =
+              relocOrigPos !== undefined &&
+              relocOrigPos.x === x &&
+              relocOrigPos.y === y;
+            const claimedByReloc =
+              relocDestPos !== undefined &&
+              relocDestPos.x === x &&
+              relocDestPos.y === y;
+            if (claimedByReloc || (occupied[idx] !== 0 && !vacatedByReloc)) {
+              continue;
+            }
+            const p: Point = { x, y };
+            if (isAdjacentToCorridor(p)) {
+              continue;
+            }
+            let encDist = Number.MAX_SAFE_INTEGER;
+            for (let ei = 0; ei < encounters.length; ei += 1) {
+              const enc = encounters[ei];
+              if (enc === undefined || enc.resolved) continue;
+              const ePos = ei === relocEncIdx && relocDestPos !== undefined ? relocDestPos : enc.pos;
+              const d = manhattan(p, ePos);
+              if (d < encDist) encDist = d;
+            }
+            const safe = encDist >= 2;
+            const centerDist = manhattan(p, room.center);
+            if (
+              bestInteriorPos === undefined ||
+              (safe && !bestInteriorSafe) ||
+              (safe === bestInteriorSafe &&
+                (centerDist < bestInteriorCenterDist ||
+                  (centerDist === bestInteriorCenterDist && encDist > bestInteriorEncDist)))
+            ) {
+              bestInteriorPos = p;
+              bestInteriorSafe = safe;
+              bestInteriorCenterDist = centerDist;
+              bestInteriorEncDist = encDist;
+            }
+          }
+        }
+        if (bestInteriorPos !== undefined) {
+          const interiorPos = bestInteriorPos;
+          chosen = {
+            ...chosen,
+            pos: interiorPos,
+            centerFree:
+              interiorPos.x === room.center.x && interiorPos.y === room.center.y,
+            safeFromEnc: bestInteriorSafe,
+            nonDoorway: true,
+          };
+          let hasPostInRoom = false;
+          for (let ei = 0; ei < encounters.length; ei += 1) {
+            const enc = encounters[ei];
+            if (enc === undefined || enc.resolved) continue;
+            const ePos =
+              ei === relocEncIdx && relocDestPos !== undefined ? relocDestPos : enc.pos;
+            if (pointInRoom(ePos, room)) {
+              hasPostInRoom = true;
+              break;
+            }
+          }
+          if (!hasPostInRoom) {
+            const distFromInterior = computeGridDistances(
+              tiles,
+              width,
+              height,
+              interiorPos,
+            );
+            let minRequiredAlertRadius = Number.MAX_SAFE_INTEGER;
+            for (let ei = 0; ei < encounters.length; ei += 1) {
+              const enc = encounters[ei];
+              if (
+                enc === undefined ||
+                enc.resolved ||
+                enc.tier === 'boss' ||
+                enc.aiState !== 'idle'
+              ) {
+                continue;
+              }
+              const ePos =
+                ei === relocEncIdx && relocDestPos !== undefined ? relocDestPos : enc.pos;
+              const walkDist = distFromInterior[ePos.y * width + ePos.x] ?? -1;
+              if (walkDist < 0) continue;
+              const neededRadius = Math.max(
+                VAULT_ALERT_RADIUS,
+                manhattan(ePos, interiorPos),
+                walkDist - VAULT_ALERT_WALK_SLACK,
+              );
+              if (neededRadius < minRequiredAlertRadius) {
+                minRequiredAlertRadius = neededRadius;
+              }
+            }
+            if (
+              minRequiredAlertRadius >= VAULT_ALERT_RADIUS &&
+              minRequiredAlertRadius <= MAX_VAULT_ALERT_RADIUS
+            ) {
+              vaultAlertRadius = minRequiredAlertRadius;
+            }
+          }
+        }
+      }
+
       occupied[chosen.pos.y * width + chosen.pos.x] = 1;
       outputRooms = finalizedRooms.map((r) =>
         r.id === chosen.room.id ? { ...r, kind: 'vault' } : r,
@@ -8584,11 +8724,374 @@ export function generateDungeonFloor(
 
     trapCandidates.sort(compareTrapCandidates);
 
+    // Profiled Vault-to-sentinel direct chase corridor protection (Audit 6b89 #1):
+    // precompute each placed Vault's alerted unresolved idle non-boss sentinels and
+    // their shortest paths so Step 10 corridor traps prefer candidates that keep all
+    // alerted sentinels within `alertRadius + VAULT_ALERT_WALK_SLACK` (no +10 spike)
+    // and strictly reject breaking the last alerted sentinel of a Vault with 0
+    // in-room sentinels. Zero legacy `useFloorProfile: false` drift and zero extra RNG.
+    type VaultTrapPolicy = 'unrestricted' | 'strict' | 'no_sever' | 'non_breaking';
+    interface VaultSentinelChaseEntry {
+      readonly encIdx: number;
+      readonly rawWalkDist: number;
+      readonly baseFullSafeWalkDist: number;
+      readonly hadDirectFullSafe: boolean;
+      curTrapSafe: number;
+      curFullSafe: number;
+    }
+    interface VaultChaseContext {
+      readonly vaultIdx: number;
+      readonly maxWalk: number;
+      readonly maxBfsLimit: number;
+      readonly inRoomSentinels: number;
+      readonly sentinels: readonly VaultSentinelChaseEntry[];
+    }
+    const vaultChaseContexts: VaultChaseContext[] = [];
+    let staticPoiBlocked: Uint8Array | null = null;
+    let vaultPathMask: Uint8Array | null = null;
+    let vaultBfsStamp: Int32Array | null = null;
+    let vaultBfsDist: Int32Array | null = null;
+    let vaultBfsParent: Int32Array | null = null;
+    let vaultBfsQueue: Int32Array | null = null;
+    let vaultBfsEpoch = 0;
+
+    const runBoundedVaultBfs = (
+      startCell: number,
+      maxLimit: number,
+      extraBlockedIdx: number,
+      useStaticPoiMask: boolean,
+      recordParents: boolean,
+    ): number => {
+      const stamp = vaultBfsStamp;
+      const distBuf = vaultBfsDist;
+      const queue = vaultBfsQueue;
+      const parentBuf = vaultBfsParent;
+      if (stamp === null || distBuf === null || queue === null) {
+        return 0;
+      }
+      vaultBfsEpoch += 1;
+      const epoch = vaultBfsEpoch;
+      let head = 0;
+      let tail = 0;
+      stamp[startCell] = epoch;
+      distBuf[startCell] = 0;
+      if (recordParents && parentBuf !== null) {
+        parentBuf[startCell] = -1;
+      }
+      queue[tail++] = startCell;
+
+      while (head < tail) {
+        const cur: number | undefined = queue[head++];
+        if (cur === undefined) break;
+        const curDist: number = distBuf[cur] ?? 0;
+        if (curDist >= maxLimit) continue;
+        const cx: number = cur % width;
+        const cy: number = Math.trunc(cur / width);
+        for (const d of CARDINAL_DIRS) {
+          const nx: number = cx + d.x;
+          const ny: number = cy + d.y;
+          if (nx < 0 || nx >= width || ny < 0 || ny >= height) continue;
+          const nIdx: number = ny * width + nx;
+          if (
+            stamp[nIdx] === epoch ||
+            nIdx === extraBlockedIdx ||
+            trapBlocked[nIdx] === 1
+          ) {
+            continue;
+          }
+          if (
+            useStaticPoiMask &&
+            staticPoiBlocked !== null &&
+            staticPoiBlocked[nIdx] === 1 &&
+            nIdx !== startCell
+          ) {
+            continue;
+          }
+          const nt = tiles[nIdx];
+          if (nt === undefined || nt === 'wall') continue;
+          stamp[nIdx] = epoch;
+          distBuf[nIdx] = curDist + 1;
+          if (recordParents && parentBuf !== null) {
+            parentBuf[nIdx] = cur;
+          }
+          queue[tail++] = nIdx;
+        }
+      }
+      return epoch;
+    };
+
+    const refreshVaultChasePaths = (): void => {
+      if (
+        vaultPathMask === null ||
+        vaultBfsStamp === null ||
+        vaultBfsDist === null ||
+        vaultBfsParent === null
+      ) {
+        return;
+      }
+      vaultPathMask.fill(0);
+      for (const ctx of vaultChaseContexts) {
+        const trapEpoch = runBoundedVaultBfs(
+          ctx.vaultIdx,
+          ctx.maxBfsLimit,
+          -1,
+          false,
+          true,
+        );
+        for (const s of ctx.sentinels) {
+          if (vaultBfsStamp[s.encIdx] === trapEpoch) {
+            s.curTrapSafe = vaultBfsDist[s.encIdx] ?? -1;
+            let trace = s.encIdx;
+            while (trace >= 0 && trace !== ctx.vaultIdx) {
+              vaultPathMask[trace] = 1;
+              trace = vaultBfsParent[trace] ?? -1;
+            }
+          } else {
+            s.curTrapSafe = -1;
+          }
+        }
+        const fullEpoch = runBoundedVaultBfs(
+          ctx.vaultIdx,
+          ctx.maxBfsLimit,
+          -1,
+          true,
+          true,
+        );
+        for (const s of ctx.sentinels) {
+          if (vaultBfsStamp[s.encIdx] === fullEpoch) {
+            s.curFullSafe = vaultBfsDist[s.encIdx] ?? -1;
+            let trace = s.encIdx;
+            while (trace >= 0 && trace !== ctx.vaultIdx) {
+              vaultPathMask[trace] = 1;
+              trace = vaultBfsParent[trace] ?? -1;
+            }
+          } else {
+            s.curFullSafe = -1;
+          }
+        }
+      }
+    };
+
+    if (profile !== null && vaults !== undefined && vaults.length > 0) {
+      const poiMask = new Uint8Array(totalTiles);
+      const stIdx = stairsPos.y * width + stairsPos.x;
+      if (stIdx >= 0 && stIdx < totalTiles) poiMask[stIdx] = 1;
+      for (const sh of shrines) {
+        if (!sh.claimed) {
+          const i = sh.pos.y * width + sh.pos.x;
+          if (i >= 0 && i < totalTiles) poiMask[i] = 1;
+        }
+      }
+      if (sanctuaries !== undefined) {
+        for (const sc of sanctuaries) {
+          if (!sc.used) {
+            const i = sc.pos.y * width + sc.pos.x;
+            if (i >= 0 && i < totalTiles) poiMask[i] = 1;
+          }
+        }
+      }
+      if (altars !== undefined) {
+        for (const a of altars) {
+          if (!a.used) {
+            const i = a.pos.y * width + a.pos.x;
+            if (i >= 0 && i < totalTiles) poiMask[i] = 1;
+          }
+        }
+      }
+      if (eliteTrials !== undefined) {
+        for (const et of eliteTrials) {
+          if (!et.resolved) {
+            const i = et.pos.y * width + et.pos.x;
+            if (i >= 0 && i < totalTiles) poiMask[i] = 1;
+          }
+        }
+      }
+      for (const v of vaults) {
+        if (!v.opened) {
+          const i = v.pos.y * width + v.pos.x;
+          if (i >= 0 && i < totalTiles) poiMask[i] = 1;
+        }
+      }
+      staticPoiBlocked = poiMask;
+      vaultBfsStamp = new Int32Array(totalTiles);
+      vaultBfsDist = new Int32Array(totalTiles);
+      vaultBfsParent = new Int32Array(totalTiles);
+      vaultBfsQueue = new Int32Array(totalTiles);
+
+      for (const vault of vaults) {
+        const maxWalk = vault.alertRadius + VAULT_ALERT_WALK_SLACK;
+        const vaultIdx = vault.pos.y * width + vault.pos.x;
+        const vaultRoom = outputRooms.find((r) => pointInRoom(vault.pos, r));
+        let inRoomSentinels = 0;
+        if (vaultRoom !== undefined) {
+          for (const enc of encounters) {
+            if (
+              !enc.resolved &&
+              enc.tier !== 'boss' &&
+              pointInRoom(enc.pos, vaultRoom)
+            ) {
+              inRoomSentinels += 1;
+            }
+          }
+        }
+        const rawDist = computeGridDistances(tiles, width, height, vault.pos, maxWalk);
+        const rawEntries: { readonly encIdx: number; readonly rawWalkDist: number }[] = [];
+        let maxRaw = 0;
+        for (const enc of encounters) {
+          if (enc.resolved || enc.tier === 'boss' || enc.aiState !== 'idle') {
+            continue;
+          }
+          if (manhattan(enc.pos, vault.pos) > vault.alertRadius) {
+            continue;
+          }
+          const encIdx = enc.pos.y * width + enc.pos.x;
+          const d = rawDist[encIdx] ?? -1;
+          if (d >= 0 && d <= maxWalk) {
+            rawEntries.push({ encIdx, rawWalkDist: d });
+            if (d > maxRaw) maxRaw = d;
+          }
+        }
+        if (rawEntries.length === 0) continue;
+        const maxBfsLimit = Math.max(maxWalk, maxRaw + 9);
+        const fullEpoch = runBoundedVaultBfs(vaultIdx, maxBfsLimit, -1, true, false);
+        const sentinels: VaultSentinelChaseEntry[] = rawEntries.map((entry) => {
+          const baseFull =
+            vaultBfsStamp !== null &&
+            vaultBfsDist !== null &&
+            vaultBfsStamp[entry.encIdx] === fullEpoch
+              ? (vaultBfsDist[entry.encIdx] ?? -1)
+              : -1;
+          return {
+            encIdx: entry.encIdx,
+            rawWalkDist: entry.rawWalkDist,
+            baseFullSafeWalkDist: baseFull,
+            hadDirectFullSafe: baseFull >= 0 && baseFull <= maxWalk,
+            curTrapSafe: entry.rawWalkDist,
+            curFullSafe: baseFull,
+          };
+        });
+        vaultChaseContexts.push({
+          vaultIdx,
+          maxWalk,
+          maxBfsLimit,
+          inRoomSentinels,
+          sentinels,
+        });
+      }
+
+      if (vaultChaseContexts.length > 0) {
+        vaultPathMask = new Uint8Array(totalTiles);
+        refreshVaultChasePaths();
+      }
+    }
+
+    const passesVaultChasePolicy = (
+      candIdx: number,
+      policy: VaultTrapPolicy,
+    ): boolean => {
+      if (
+        policy === 'unrestricted' ||
+        vaultChaseContexts.length === 0 ||
+        vaultPathMask === null ||
+        vaultBfsStamp === null ||
+        vaultBfsDist === null ||
+        vaultPathMask[candIdx] === 0
+      ) {
+        return true;
+      }
+      for (const ctx of vaultChaseContexts) {
+        const trapEpoch = runBoundedVaultBfs(
+          ctx.vaultIdx,
+          ctx.maxBfsLimit,
+          candIdx,
+          false,
+          false,
+        );
+        let prevTrapDirect = 0;
+        let nextTrapDirect = 0;
+        let anySever = false;
+        let anySpike = false;
+        let anyInflated = false;
+
+        for (const s of ctx.sentinels) {
+          if (s.curTrapSafe >= 0 && s.curTrapSafe <= ctx.maxWalk) {
+            prevTrapDirect += 1;
+          }
+          const nextTrap =
+            vaultBfsStamp[s.encIdx] === trapEpoch
+              ? (vaultBfsDist[s.encIdx] ?? -1)
+              : -1;
+          if (nextTrap >= 0 && nextTrap <= ctx.maxWalk) {
+            nextTrapDirect += 1;
+          } else {
+            anySever = true;
+          }
+          if (nextTrap < 0 || nextTrap >= s.rawWalkDist + 10) {
+            anySpike = true;
+          }
+          if (nextTrap < 0 || nextTrap > s.rawWalkDist) {
+            anyInflated = true;
+          }
+        }
+        if (ctx.inRoomSentinels === 0 && prevTrapDirect > 0 && nextTrapDirect === 0) {
+          return false;
+        }
+        if (policy === 'strict' && (anySever || anySpike || anyInflated)) {
+          return false;
+        }
+        if (policy === 'no_sever' && (anySever || anySpike)) {
+          return false;
+        }
+
+        const fullEpoch = runBoundedVaultBfs(
+          ctx.vaultIdx,
+          ctx.maxBfsLimit,
+          candIdx,
+          true,
+          false,
+        );
+        let prevFullDirect = 0;
+        let nextFullDirect = 0;
+        for (const s of ctx.sentinels) {
+          if (!s.hadDirectFullSafe) continue;
+          if (s.curFullSafe >= 0 && s.curFullSafe <= ctx.maxWalk) {
+            prevFullDirect += 1;
+          }
+          const nextFull =
+            vaultBfsStamp[s.encIdx] === fullEpoch
+              ? (vaultBfsDist[s.encIdx] ?? -1)
+              : -1;
+          if (nextFull >= 0 && nextFull <= ctx.maxWalk) {
+            nextFullDirect += 1;
+          } else {
+            anySever = true;
+          }
+          if (nextFull < 0 || nextFull >= s.rawWalkDist + 10) {
+            anySpike = true;
+          }
+          if (nextFull < 0 || nextFull > s.baseFullSafeWalkDist) {
+            anyInflated = true;
+          }
+        }
+        if (ctx.inRoomSentinels === 0 && prevFullDirect > 0 && nextFullDirect === 0) {
+          return false;
+        }
+        if (policy === 'strict' && (anySever || anySpike || anyInflated)) {
+          return false;
+        }
+        if (policy === 'no_sever' && (anySever || anySpike)) {
+          return false;
+        }
+      }
+      return true;
+    };
+
     const tryCommitCandidatesFrom = (
       candidatesList: readonly TrapCandidate[],
       minSpawnDist: number,
       maxSpawnDist: number,
       maxTraps: number = targetTraps,
+      vaultPolicy: VaultTrapPolicy = 'unrestricted',
     ): void => {
       for (const cand of candidatesList) {
         if (placedTraps.length >= maxTraps) {
@@ -8608,6 +9111,9 @@ export function generateDungeonFloor(
           }
         }
         if (!wellSpaced) {
+          continue;
+        }
+        if (!passesVaultChasePolicy(cand.idx, vaultPolicy)) {
           continue;
         }
         if (!preservesTrapFreeConnectivity(cand.pos.x, cand.pos.y)) {
@@ -8641,22 +9147,64 @@ export function generateDungeonFloor(
           disarmed: false,
           visible: true,
         });
+        if (vaultPathMask !== null && vaultPathMask[cand.idx] === 1) {
+          refreshVaultChasePaths();
+        }
       }
     };
 
+    const hasVaultChaseGuard = vaultChaseContexts.length > 0;
+    const isCompactMap = width <= 24 && height <= 18;
+
     // Pass 1: Standard spacing from spawn (>= 5 steps), real shortcut savings (detourDist >= 4),
     // and strict avoidance of protected-room doorways & encounter-adjacent ambush stacking.
-    tryCommitCandidatesFrom(trapCandidates, 5, Number.MAX_SAFE_INTEGER);
+    if (hasVaultChaseGuard) {
+      tryCommitCandidatesFrom(trapCandidates, 5, Number.MAX_SAFE_INTEGER, targetTraps, 'strict');
+      if (placedTraps.length < targetTraps) {
+        tryCommitCandidatesFrom(
+          trapCandidates,
+          5,
+          Number.MAX_SAFE_INTEGER,
+          targetTraps,
+          'no_sever',
+        );
+      }
+    } else {
+      tryCommitCandidatesFrom(trapCandidates, 5, Number.MAX_SAFE_INTEGER);
+    }
 
     // Pass 2: Relax spawn distance to 3..4 on genuinely compact maps (both dimensions compact)
     // or if Pass 1 placed 0 traps, still strictly enforcing all doorway, sanctuary, encounter,
     // and detour-savings invariants.
-    const isCompactMap = width <= 24 && height <= 18;
     if (
       placedTraps.length === 0 ||
       (isCompactMap && placedTraps.length < targetTraps)
     ) {
-      tryCommitCandidatesFrom(trapCandidates, 3, 4, isCompactMap ? targetTraps : 1);
+      const pass2Max = isCompactMap ? targetTraps : 1;
+      if (hasVaultChaseGuard) {
+        tryCommitCandidatesFrom(trapCandidates, 3, 4, pass2Max, 'strict');
+        if (placedTraps.length < pass2Max) {
+          tryCommitCandidatesFrom(trapCandidates, 3, 4, pass2Max, 'no_sever');
+        }
+      } else {
+        tryCommitCandidatesFrom(trapCandidates, 3, 4, pass2Max);
+      }
+    }
+
+    // Pass 2.5: Zero-trap Vault fallback when no non-severing candidate exists anywhere in
+    // Passes 1-2: allows at most 1 trap that inflates a secondary sentinel while still
+    // strictly forbidding breaking a Vault's last direct sentinel (`non_breaking`).
+    if (hasVaultChaseGuard && placedTraps.length === 0) {
+      tryCommitCandidatesFrom(
+        trapCandidates,
+        5,
+        Number.MAX_SAFE_INTEGER,
+        1,
+        'non_breaking',
+      );
+      if (placedTraps.length === 0) {
+        tryCommitCandidatesFrom(trapCandidates, 3, 4, 1, 'non_breaking');
+      }
     }
 
     // Pass 3: Zero-trap emergency fallback ONLY when Pass 1 + Pass 2 placed 0 traps.
@@ -8665,14 +9213,31 @@ export function generateDungeonFloor(
     // stairs, shrine, sanctuary, vault, elite, single-doorway rooms, and encounter-adjacent tiles.
     if (placedTraps.length === 0 && multiDoorAltarFallbackCandidates.length > 0) {
       multiDoorAltarFallbackCandidates.sort(compareTrapCandidates);
-      tryCommitCandidatesFrom(
-        multiDoorAltarFallbackCandidates,
-        5,
-        Number.MAX_SAFE_INTEGER,
-        1,
-      );
-      if (placedTraps.length === 0) {
-        tryCommitCandidatesFrom(multiDoorAltarFallbackCandidates, 3, 4, 1);
+      if (hasVaultChaseGuard) {
+        const policies: readonly VaultTrapPolicy[] = ['strict', 'no_sever', 'non_breaking'];
+        for (const policy of policies) {
+          if (placedTraps.length > 0) break;
+          tryCommitCandidatesFrom(
+            multiDoorAltarFallbackCandidates,
+            5,
+            Number.MAX_SAFE_INTEGER,
+            1,
+            policy,
+          );
+          if (placedTraps.length === 0) {
+            tryCommitCandidatesFrom(multiDoorAltarFallbackCandidates, 3, 4, 1, policy);
+          }
+        }
+      } else {
+        tryCommitCandidatesFrom(
+          multiDoorAltarFallbackCandidates,
+          5,
+          Number.MAX_SAFE_INTEGER,
+          1,
+        );
+        if (placedTraps.length === 0) {
+          tryCommitCandidatesFrom(multiDoorAltarFallbackCandidates, 3, 4, 1);
+        }
       }
     }
 
@@ -8884,9 +9449,9 @@ export function generateDungeonFloor(
           const mainRoom =
             mainRoomIdx >= 0 ? outputRooms[mainRoomIdx] : undefined;
           if (
-            outputRooms.length >= 2 &&
             mainRoom !== undefined &&
-            mainRoom.id === spawnRoom.id
+            ((outputRooms.length >= 2 && mainRoom.id === spawnRoom.id) ||
+              (isBossFloor && mainRoom.id === stairsRoom.id))
           ) {
             continue;
           }
@@ -9061,7 +9626,10 @@ export function generateDungeonFloor(
       }
     }
 
-    if (bestCandidate !== undefined) {
+    if (
+      bestCandidate !== undefined &&
+      (outputRooms.length < 2 || bestCandidate.entryUnoccupied === 0)
+    ) {
       const chamberTiles: Point[] = [];
       let rewardPos: Point | undefined;
       let maxRewardDist = -1;
