@@ -7509,6 +7509,22 @@ function isValidRunStateShape(
         }
       }
     }
+    if (evType === 'floor_descended' && ev['floor'] !== value['floor']) {
+      return false;
+    }
+    if (evType === 'sanctuary_resolved') {
+      if (sanctuaryMode !== true) {
+        return false;
+      }
+      const evSanctuaryId = ev['sanctuaryId'];
+      if (
+        validSanctuaries === undefined ||
+        typeof evSanctuaryId !== 'string' ||
+        !validSanctuaries.some((s) => s.id === evSanctuaryId)
+      ) {
+        return false;
+      }
+    }
     if (evType === 'vault_entered' || evType === 'vault_resolved') {
       if (vaultMode !== true) {
         return false;
@@ -8026,7 +8042,8 @@ function isValidSimEvent(
         typeof value['from'] === 'string' &&
         VALID_RUN_PHASES.has(value['from']) &&
         typeof value['to'] === 'string' &&
-        VALID_RUN_PHASES.has(value['to'])
+        VALID_RUN_PHASES.has(value['to']) &&
+        value['from'] !== value['to']
       );
     case 'moved':
       return (
@@ -8070,7 +8087,8 @@ function isValidSimEvent(
         VALID_SANCTUARY_CHOICES.has(value['choice']) &&
         isSafeInt(value['hostilityDelta']) &&
         value['hostilityDelta'] >= -MAX_BOUNDED_RUN_INT &&
-        value['hostilityDelta'] <= MAX_BOUNDED_RUN_INT
+        value['hostilityDelta'] <= MAX_BOUNDED_RUN_INT &&
+        (value['choice'] !== 'leave' || value['hostilityDelta'] === 0)
       );
     case 'vault_entered':
       return (
@@ -8468,7 +8486,11 @@ function isValidSimEvent(
         isBoundedNonNegInt(value['stacks'], MAX_PENDING_ECHO_STACKS_SAVE)
       );
     case 'active_switched':
-      return isBoundedNonNegInt(value['fromIndex'], 2) && isBoundedNonNegInt(value['toIndex'], 2);
+      return (
+        isBoundedNonNegInt(value['fromIndex'], 2) &&
+        isBoundedNonNegInt(value['toIndex'], 2) &&
+        value['fromIndex'] !== value['toIndex']
+      );
     case 'pact_attempted':
       return (
         isValidNonEmptyId(value['speciesId']) &&
