@@ -508,28 +508,36 @@ export function mountShrineOfferModal(
               : '';
           const isZeroToOneTeaserEligible =
             !isActivating &&
-            (preview.nextTier === 0 ||
-              (preview.nextTier === undefined &&
-                preview.currentCount === 0 &&
-                preview.nextCount === 1));
+            (preview.nextTier === 0 || preview.nextTier === undefined) &&
+            preview.currentCount === 0 &&
+            preview.nextCount === 1;
           const explicitTeaser =
             isZeroToOneTeaserEligible &&
             typeof preview.teaserBonusSummary === 'string'
               ? preview.teaserBonusSummary.trim()
               : '';
+          const bonusFallbackTeaser =
+            isZeroToOneTeaserEligible && explicitTeaser.length === 0 ? bonusText : '';
           const fallbackTeaser =
             isZeroToOneTeaserEligible &&
             explicitTeaser.length === 0 &&
-            bonusText.length === 0
+            bonusFallbackTeaser.length === 0
               ? getRelicSynergyTier1BonusSummary(preview.tag)
               : '';
-          const teaserText = explicitTeaser.length > 0 ? explicitTeaser : fallbackTeaser;
+          const teaserText =
+            explicitTeaser.length > 0
+              ? explicitTeaser
+              : bonusFallbackTeaser.length > 0
+                ? bonusFallbackTeaser
+                : fallbackTeaser;
           chip.title =
-            bonusText.length > 0
+            isActivating && bonusText.length > 0
               ? `${chipText}：${bonusText}`
               : teaserText.length > 0
                 ? `${chipText}：2件：${teaserText}`
-                : chipText;
+                : bonusText.length > 0
+                  ? `${chipText}：${bonusText}`
+                  : chipText;
           synergyRow.appendChild(chip);
 
           // Keyboard-visible inline bonus cue when picking this relic activates/upgrades a synergy tier,

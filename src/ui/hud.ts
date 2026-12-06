@@ -85,6 +85,7 @@ const MINIMAP_CHASING_HALO_FILL = withAlpha(PALETTE.foeOchre, 0.28);
 const MINIMAP_BACKING_DISC_MARKERS: ReadonlySet<string> = new Set([
   'encounter',
   'boss',
+  'trap',
   'vault',
   'relic',
   'shrine',
@@ -2760,16 +2761,23 @@ export function mountHud(
         }
         skillPopBadges.appendChild(elBadge);
       }
+      const hasCostTag = Boolean(sk.costTag && sk.costTag.trim().length > 0);
       if (sk.rowTarget === 'back') {
+        const backLabel =
+          currentBattleLivingFoeCount >= 2
+            ? skillEl !== undefined && hasCostTag
+              ? '越排·锁后'
+              : '越排 · 默认锁后排'
+            : '越排技';
         skillPopBadges.appendChild(
           createEl(
             'span',
             'nc-skill-pop-badge nc-skill-pop-badge--back',
-            currentBattleLivingFoeCount >= 2 ? '越排 · 默认锁后排' : '越排技',
+            backLabel,
           ),
         );
       }
-      if (sk.costTag && sk.costTag.trim().length > 0) {
+      if (hasCostTag && sk.costTag) {
         skillPopBadges.appendChild(
           createEl('span', 'nc-skill-pop-badge nc-skill-pop-badge--cost nc-num', sk.costTag),
         );
@@ -4328,7 +4336,10 @@ export function mountHud(
           lastSkillSlotKeys[i] = nextSlotKey;
           wrap.hidden = false;
           btn.hidden = false;
-          btn.textContent = `[${keyLabel}] ${nameLabel}${backSuffix}${costSuffix}${blocked ? ' ✕' : ''}`;
+          btn.textContent =
+            crossEl !== null
+              ? `[${keyLabel}] ${nameLabel}${backSuffix}${costSuffix}`
+              : `[${keyLabel}] ${nameLabel}${backSuffix}${costSuffix}${blocked ? ' ✕' : ''}`;
           btn.disabled = blocked;
           if (skillEl !== undefined) {
             btn.dataset.skillElement = skillEl;
@@ -4344,6 +4355,9 @@ export function mountHud(
             );
             elTag.dataset.skillElement = crossEl;
             btn.appendChild(elTag);
+            if (blocked) {
+              btn.appendChild(createEl('span', 'nc-skill-blocked-mark', ' ✕'));
+            }
           } else {
             delete btn.dataset.crossElement;
           }

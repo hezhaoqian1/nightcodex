@@ -2202,11 +2202,15 @@
 
 .nc-synergy-strip--overflow {
   padding-right: 14px;
-  box-shadow: inset -14px 0 12px -10px rgba(226, 164, 79, 0.34);
-  background-image: linear-gradient(
+  -webkit-mask-image: linear-gradient(
     90deg,
-    rgba(14, 20, 34, 0) calc(100% - 22px),
-    rgba(226, 164, 79, 0.16) 100%
+    var(--nc-ink-deep) calc(100% - 18px),
+    rgba(14, 20, 34, 0.22) 100%
+  );
+  mask-image: linear-gradient(
+    90deg,
+    var(--nc-ink-deep) calc(100% - 18px),
+    rgba(14, 20, 34, 0.22) 100%
   );
 }
 
@@ -11276,6 +11280,14 @@
     bottom: 0;
     width: min(324px, calc(100vw - 700px));
     max-width: min(380px, 56vw);
+  }
+
+  .nc-binding-bar > .nc-skill-popover .nc-skill-pop-badges {
+    gap: 3px;
+  }
+
+  .nc-binding-bar > .nc-skill-popover .nc-skill-pop-badge {
+    padding: 0 3px;
   }
 
   .nc-binding-bar:not([hidden]) ~ .nc-bottom-dock .nc-party-affix-popover {

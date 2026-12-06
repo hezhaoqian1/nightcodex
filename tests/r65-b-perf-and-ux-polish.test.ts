@@ -928,8 +928,75 @@ describe('[R65-B3][P1] Cross-element skill WuXing indicator, Shrine 0->1 teaser 
       expect(elBadge1!.textContent).toBe('土行');
       expect(elBadge1!.classList.contains('nc-skill-pop-badge--el-earth')).toBe(true);
 
-      // CSS WCAG AA >= 4.5:1 check for all 5 WuXing skill popover element badges
+      // [R65-B AUD P2-1] Blocked cross-element skill button renders ·土 BEFORE trailing ✕ (never ✕·土)
+      const blockedCrossVm: UiViewModel = {
+        ...vm,
+        battle: {
+          ...vm.battle!,
+          activeSkills: [
+            {
+              ...vm.battle!.activeSkills![0]!,
+            },
+            {
+              ...vm.battle!.activeSkills![1]!,
+              castable: false,
+              blockedReason: '需 2 充能',
+            },
+          ],
+        },
+      };
+      hud.update(blockedCrossVm, { isPreview: false, battleHudAlpha: 1 });
+      expect(skillBtns[1]!.textContent).toContain('·土 ✕');
+      expect(skillBtns[1]!.textContent.endsWith(' ✕')).toBe(true);
+      expect(skillBtns[1]!.textContent).not.toContain('✕·土');
+
+      // [R65-B AUD P1-2] Back-row + cost + element skill (e.g. echo_snap [K] 断弦绝响) uses concise
+      // 越排·锁后 badge and compact <=1120px popover badge spacing so 4-char title clears >=88px at 1024x640
+      const crowdedBackCostVm: UiViewModel = {
+        ...vm,
+        battle: {
+          ...vm.battle!,
+          activeSkills: [
+            {
+              id: 'echo_bell',
+              name: '檐铃惊夜',
+              keyHint: 'J',
+              skillIndex: 0,
+              rowTarget: 'back',
+              castable: true,
+              description: '金行越排技',
+            },
+            {
+              id: 'echo_snap',
+              name: '断弦绝响',
+              keyHint: 'K',
+              skillIndex: 1,
+              rowTarget: 'back',
+              costTag: '鸣×2',
+              castable: true,
+              description: '火行越排重击',
+            },
+          ],
+        },
+      };
+      hud.update(crowdedBackCostVm, { isPreview: false, battleHudAlpha: 1 });
+      // Inspect slot 1 (currently on slot 1 from earlier cycle; refresh via close+cycle)
+      expect(hud.cycleSkillInspect!()).toBeNull();
+      expect(hud.cycleSkillInspect!()).toBe(0);
+      expect(hud.cycleSkillInspect!()).toBe(1);
+      const backBadgeCrowded = popBadges.findByClass('nc-skill-pop-badge--back');
+      expect(backBadgeCrowded).not.toBeNull();
+      expect(backBadgeCrowded!.textContent).toBe('越排·锁后');
+
+      // CSS WCAG AA >= 4.5:1 check for all 5 WuXing skill popover element badges + <=1120px compact badges
       const css = stripComments(readWorkspaceFile('src/ui/styles.css'));
+      const compact1024Match = /@media\s*\(min-width:\s*961px\)\s*and\s*\(max-width:\s*1120px\)\s*\{([\s\S]*?)\n\}/.exec(
+        css,
+      );
+      expect(compact1024Match, 'Missing 961-1120px media query').not.toBeNull();
+      expect(compact1024Match![1]).toMatch(/\.nc-skill-pop-badges[\s\S]*gap:\s*3px/);
+      expect(compact1024Match![1]).toMatch(/\.nc-skill-pop-badge\s*\{[^}]*padding:\s*0\s+3px/);
+
       const inkDeep = resolveCssHexVar(css, '--nc-ink-deep');
       for (const el of ['metal', 'wood', 'water', 'fire', 'earth'] as const) {
         const rule = extractStandaloneRuleBlock(css, `.nc-skill-pop-badge--el-${el}`);
@@ -1008,6 +1075,67 @@ describe('[R65-B3][P1] Cross-element skill WuXing indicator, Shrine 0->1 teaser 
       expect(teasers).toHaveLength(2);
       expect(teasers[0]!.textContent).toBe('2件：命中回血 +2% · 过层休整 +8%');
       expect(teasers[1]!.textContent).toBe('2件：结契率 +7%');
+
+      // [R65-B AUD P2-2 + 06b visual catch]:
+      // 1) 1->1 already-owned duplicate (nextTier: 0, currentCount: 1, nextCount: 1) MUST NOT render a 2件 teaser
+      // 2) 0->1 preview carrying bonusSummary (06b Card [3] 过层回血 +6%) MUST render 2件：过层回血 +6%
+      const edgeOffer: ShrineOfferView = {
+        shrineId: 'shrine_r65b_p2_2_edges',
+        source: 'elite',
+        options: [
+          {
+            id: 'rel_dup_1_to_1',
+            name: '已藏锈印',
+            category: 'combat',
+            upside: '已持有同名遗物',
+            downside: '无',
+            charges: null,
+            active: true,
+            synergyPreviews: [
+              {
+                tag: 'corrode' as RelicSynergyTag,
+                tagLabel: '蚀渊',
+                currentCount: 1,
+                nextCount: 1,
+                currentTier: 0,
+                nextTier: 0,
+                willActivateTier: null,
+                threshold: 2,
+                chipLabel: '蚀渊 1→1（已持有）',
+                bonusSummary: '',
+              } satisfies RelicOfferSynergyPreview,
+            ],
+          },
+          {
+            id: 'rel_06b_bonus_summary',
+            name: '回春药囊',
+            category: 'dungeon',
+            upside: '过层回血 +6%',
+            downside: '无',
+            charges: null,
+            active: true,
+            synergyPreviews: [
+              {
+                tag: 'sustain' as RelicSynergyTag,
+                tagLabel: '续命',
+                currentCount: 0,
+                nextCount: 1,
+                currentTier: 0,
+                nextTier: undefined as unknown as 0,
+                willActivateTier: null,
+                threshold: 2,
+                chipLabel: '续命 0→1（差1共鸣）',
+                bonusSummary: '过层回血 +6%',
+              } satisfies RelicOfferSynergyPreview,
+            ],
+          },
+        ],
+      };
+      modal.update(edgeOffer);
+      const edgeTeasers = activeEnv.host.findAllByClass('nc-shrine-synergy-bonus--teaser');
+      expect(edgeTeasers).toHaveLength(1);
+      expect(edgeTeasers[0]!.dataset.synergyTag).toBe('sustain');
+      expect(edgeTeasers[0]!.textContent).toBe('2件：过层回血 +6%');
     } finally {
       modal.destroy();
     }
@@ -1065,7 +1193,7 @@ describe('[R65-B4][P2] Minimap 1F lantern monotonicity (0.06), dark marker backi
       expect(relativeLuminance(wallVisRgb)).toBeGreaterThan(relativeLuminance(lantern06Rgb));
       expect(relativeLuminance(lantern06Rgb)).toBeGreaterThan(relativeLuminance(floorVisRgb));
 
-      // 2. Runtime 1F minimap uses 0.06 lantern fill (not 0.22) and draws 0.88 backing disc behind encounter/boss/vault/relic/sanctuary/altar/elite/secret
+      // 2. Runtime 1F minimap uses 0.06 lantern fill (not 0.22) and draws 0.88 backing disc behind encounter/boss/vault/relic/sanctuary/altar/elite/secret/trap
       const baseVm = createPreviewViewModelSource('dungeon').getSnapshot();
       const cells: MinimapCellView[] = [
         { x: 0, y: 0, walkable: false, fog: 'visible', marker: 'none', hasLantern: false },
@@ -1073,6 +1201,7 @@ describe('[R65-B4][P2] Minimap 1F lantern monotonicity (0.06), dark marker backi
         { x: 2, y: 0, walkable: true, fog: 'visible', marker: 'boss', hasLantern: false },
         { x: 3, y: 0, walkable: true, fog: 'visible', marker: 'vault', hasLantern: false },
         { x: 4, y: 0, walkable: true, fog: 'visible', marker: 'relic', hasLantern: false },
+        { x: 0, y: 1, walkable: true, fog: 'visible', marker: 'trap', hasLantern: false },
         { x: 1, y: 1, walkable: true, fog: 'visible', marker: 'sanctuary', hasLantern: false },
         { x: 2, y: 1, walkable: true, fog: 'visible', marker: 'altar', hasLantern: false },
         { x: 3, y: 1, walkable: true, fog: 'visible', marker: 'elite', hasLantern: false },
@@ -1101,12 +1230,13 @@ describe('[R65-B4][P2] Minimap 1F lantern monotonicity (0.06), dark marker backi
       const backingDiscsF1 = spy.ops.filter(
         (o) => o.kind === 'fill' && o.fillStyle === expectedBackingF1 && o.r !== undefined && o.r > 4,
       );
-      expect(backingDiscsF1.length).toBe(8);
+      expect(backingDiscsF1.length).toBe(9);
 
-      // 3. Floors 2-5 backing disc contrast >= 3.0:1 across Normal/Prot/Deut over bright wallVisible
+      // 3. Floors 2-5 backing disc contrast >= 3.0:1 across Normal/Prot/Deut over bright wallVisible (including trap!)
       const markerColors: readonly [string, string][] = [
         ['encounter', PALETTE.foeOchre],
         ['boss', PALETTE.dangerCoral],
+        ['trap', PALETTE.dangerCoral],
         ['vault', PALETTE.amberBright],
         ['relic', PALETTE.jadeBright],
         ['sanctuary', PALETTE.allyTeal],
@@ -1125,7 +1255,7 @@ describe('[R65-B4][P2] Minimap 1F lantern monotonicity (0.06), dark marker backi
         const discs = spy.ops.filter(
           (o) => o.kind === 'fill' && o.fillStyle === expectedBacking && o.r !== undefined && o.r > 4,
         );
-        expect(discs.length, `Floor ${floor} must draw 8 dark backing discs`).toBe(8);
+        expect(discs.length, `Floor ${floor} must draw 9 dark backing discs`).toBe(9);
 
         const discOverWall = blendRgbaOver(toRgb(mm.bg), 0.88, toRgb(mm.wallVisible));
         for (const [name, colorHex] of markerColors) {
@@ -1176,10 +1306,13 @@ describe('[R65-B4][P2] Minimap 1F lantern monotonicity (0.06), dark marker backi
       hud.update({ ...baseVm, relicSynergies: sixSynergies.slice(0, 3) }, { isPreview: false });
       expect(strip.classList.contains('nc-synergy-strip--overflow')).toBe(false);
 
-      // CSS overflow affordance check (zero blur, zero transition)
+      // [R65-B AUD P2-3] CSS overflow affordance uses visible mask-image right-edge fade over child pills (zero blur, zero transition, zero occluded background-image)
       const css = stripComments(readWorkspaceFile('src/ui/styles.css'));
       const overflowRule = extractStandaloneRuleBlock(css, '.nc-synergy-strip--overflow');
       expect(overflowRule.length, 'Missing .nc-synergy-strip--overflow CSS rule').toBeGreaterThan(0);
+      expect(overflowRule).toMatch(/mask-image:\s*linear-gradient\(/i);
+      expect(overflowRule).toMatch(/-webkit-mask-image:\s*linear-gradient\(/i);
+      expect(overflowRule).not.toMatch(/background-image:/i);
       expect(overflowRule).not.toMatch(/backdrop-filter/i);
       expect(overflowRule).not.toMatch(/\btransition\b/i);
     } finally {
