@@ -2302,9 +2302,9 @@ function hasCappedMinWeaknessEvidenceForSave(params: {
     (prevEv) => prevEv['type'] === 'shield_broken' && prevEv['targetUid'] === bossUid,
   );
   if (hasPriorBossBreak) {
-    let breakerTagCount = 0;
+    const seenBreakerRelicIds = new Set<string>();
     for (const r of relics) {
-      if (!isPlainRecord(r) || typeof r['id'] !== 'string') {
+      if (!isPlainRecord(r) || r['active'] !== true || typeof r['id'] !== 'string') {
         continue;
       }
       const def = effectiveRelicsById.get(r['id']);
@@ -2312,10 +2312,9 @@ function hasCappedMinWeaknessEvidenceForSave(params: {
         continue;
       }
       if (
-        Array.isArray(def.effects) &&
         def.effects.some(
           (eff) =>
-            eff.trigger === 'on_break' &&
+            eff.hook === 'on_break' &&
             eff.op.op === 'apply_weakness' &&
             eff.op.target === 'enemy' &&
             eff.op.stacks > 0,
@@ -2323,9 +2322,13 @@ function hasCappedMinWeaknessEvidenceForSave(params: {
       ) {
         return true;
       }
-      if (relicSynergyMode && Array.isArray(def.synergyTags) && def.synergyTags.includes('breaker')) {
-        breakerTagCount += 1;
-        if (breakerTagCount >= 2) {
+      if (
+        relicSynergyMode &&
+        !seenBreakerRelicIds.has(r['id']) &&
+        def.synergyTags.includes('breaker')
+      ) {
+        seenBreakerRelicIds.add(r['id']);
+        if (seenBreakerRelicIds.size >= 2) {
           return true;
         }
       }
@@ -2340,13 +2343,20 @@ function hasCappedMinWeaknessEvidenceForSave(params: {
     }
   }
 
-  // (B) Preceding switch / forced replacement with an on_enter weakness passive
-  const hasPriorSwitch = priorEvents.some((prevEv) => prevEv['type'] === 'active_switched');
+  // (B) Preceding switch / forced replacement with an on_enter weakness passive on the entered member
+  const priorSwitches = priorEvents.filter((prevEv) => prevEv['type'] === 'active_switched');
+  const hasPriorSwitch = priorSwitches.length > 0;
   if (hasPriorSwitch) {
-    for (const m of memberRecords) {
+    for (const swEv of priorSwitches) {
+      const toIdx = swEv['toIndex'];
+      if (typeof toIdx !== 'number' || !Number.isInteger(toIdx)) {
+        continue;
+      }
+      const enteredRec = partyMembers[toIdx];
       if (
-        Array.isArray(m['skillIds']) &&
-        memberHasPassiveWeaknessTriggerForSave(m['skillIds'], 'on_enter', effectiveSkillsById)
+        isPlainRecord(enteredRec) &&
+        Array.isArray(enteredRec['skillIds']) &&
+        memberHasPassiveWeaknessTriggerForSave(enteredRec['skillIds'], 'on_enter', effectiveSkillsById)
       ) {
         return true;
       }
@@ -2397,19 +2407,20 @@ function hasCappedMinWeaknessEvidenceForSave(params: {
   if (isPlainRecord(activeRec) && typeof activeRec['uid'] === 'string') {
     candidateActorUids.add(activeRec['uid']);
   }
-  for (const anyEv of allEvents) {
+  const postInterruptEvents = allEvents.slice(priorEvents.length + 1);
+  for (const postEv of postInterruptEvents) {
     if (
-      anyEv['type'] === 'unit_fainted' &&
-      anyEv['side'] === 'player' &&
-      typeof anyEv['uid'] === 'string'
+      postEv['type'] === 'unit_fainted' &&
+      postEv['side'] === 'player' &&
+      typeof postEv['uid'] === 'string'
     ) {
-      candidateActorUids.add(anyEv['uid']);
+      candidateActorUids.add(postEv['uid']);
     } else if (
-      anyEv['type'] === 'active_switched' &&
-      typeof anyEv['fromIndex'] === 'number' &&
-      Number.isInteger(anyEv['fromIndex'])
+      postEv['type'] === 'active_switched' &&
+      typeof postEv['fromIndex'] === 'number' &&
+      Number.isInteger(postEv['fromIndex'])
     ) {
-      const prevRec = partyMembers[anyEv['fromIndex']];
+      const prevRec = partyMembers[postEv['fromIndex']];
       if (isPlainRecord(prevRec) && typeof prevRec['uid'] === 'string') {
         candidateActorUids.add(prevRec['uid']);
       }
