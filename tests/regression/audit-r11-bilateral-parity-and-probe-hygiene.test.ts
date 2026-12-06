@@ -55,27 +55,35 @@ import {
 } from '../../src/sim/index';
 import { projectRunStateToViewModel } from '../../src/ui/liveAdapter';
 import type { BattleView } from '../../src/ui/viewModel';
-import type { CdpPage } from '../../tools/playtest/cdp';
+import { SHOTS_ON_NON_COMPARABLE_TAG, type CdpPage } from '../../tools/playtest/cdp';
 import {
   PASSIVE_PROBE_SCRIPT,
+  aggregateProbeTelemetry,
   markGameplayReady,
   markGameplayReadyAndAnchor,
   pausePerfRecording,
   resetPerfBuffers,
   resumePerfRecordingWithStatus,
+  type DomSnapshot,
   type FramePacingSummary,
   type LongTaskSummary,
+  type ProbeTelemetrySegment,
   type UiLayoutOverflowSample,
 } from '../../tools/playtest/probe';
-import { parseCliArgs } from '../../tools/playtest/run';
+import { validateRunPerfBudget } from '../../tools/playtest/playthrough';
+import { formatReloadSegmentsLine, parseCliArgs } from '../../tools/playtest/run';
 import {
   BattleUiMirror,
+  chooseBestShrineOptionIndex,
   createShadowRun,
   decideBattleAction,
   decideExploreAction,
+  getActiveSkillSlots,
   resolveEngineExpectedPactReplaceSlot,
   shouldAcceptBloodPactAltar,
+  shouldAcceptEliteTrial,
   stepShadow,
+  verifyDomMatchesShadow,
 } from '../../tools/playtest/strategy';
 
 interface ExploreSceneTargetAccess {
@@ -136,6 +144,8 @@ interface ControlledProbeEnv {
   readonly getTelemetry: () => {
     readonly framePacing: FramePacingSummary;
     readonly longTasks: LongTaskSummary;
+    readonly resumeTimeoutCount?: number;
+    readonly battleEntries?: readonly { readonly entranceDurationMs: number }[];
   };
   readonly getRawFrames: () => {
     readonly gameplayFrameDeltas: readonly number[];
@@ -1069,17 +1079,36 @@ describe('Audit R11: Bilateral ExploreScene Parity, Zero-Reflow Polling, Embark 
     expect(pauseState.resumeTimeoutCount).toBe(0);
 
     // Also guard stale waitResumeSettled timer from pause #A expiring after pause #B starts (pauseEpoch):
+    const beforeStaleCount = (
+      await probeEnv.page.evaluate<{ readonly pauseWindowCount: number }>(
+        'window.__ncPlaytestProbe.getPerfPauseState()',
+      )
+    ).pauseWindowCount;
     await pausePerfRecording(probeEnv.page);
     const staleResumeA = resumePerfRecordingWithStatus(probeEnv.page, 50);
-    await pausePerfRecording(probeEnv.page); // increments pauseEpoch!
+    await pausePerfRecording(probeEnv.page); // increments pauseEpoch and flushes pause #A!
     await probeEnv.page.evaluate('window.__ncPlaytestProbe.resumePerfRecording()');
     await vi.advanceTimersByTimeAsync(60); // pause #A timer fires during pause #B's drain wait
     await expect(staleResumeA).resolves.toBe(true);
-    const afterStaleState = await probeEnv.page.evaluate<{ readonly resumeTimeoutCount: number }>(
-      'window.__ncPlaytestProbe.getPerfPauseState()',
-    );
+    const afterStaleState = await probeEnv.page.evaluate<{
+      readonly resumeTimeoutCount: number;
+      readonly skipGameplayRafRemaining: number;
+      readonly pauseActive: boolean;
+      readonly pauseWindowCount: number;
+    }>('window.__ncPlaytestProbe.getPerfPauseState()');
     expect(afterStaleState.resumeTimeoutCount).toBe(0);
+    expect(afterStaleState.skipGameplayRafRemaining).toBe(1);
+    expect(afterStaleState.pauseActive).toBe(true);
+    expect(afterStaleState.pauseWindowCount).toBe(beforeStaleCount + 1);
     probeEnv.tickRaf(16.7);
+    const afterDrainB = await probeEnv.page.evaluate<{
+      readonly skipGameplayRafRemaining: number;
+      readonly pauseActive: boolean;
+      readonly pauseWindowCount: number;
+    }>('window.__ncPlaytestProbe.getPerfPauseState()');
+    expect(afterDrainB.skipGameplayRafRemaining).toBe(0);
+    expect(afterDrainB.pauseActive).toBe(false);
+    expect(afterDrainB.pauseWindowCount).toBe(beforeStaleCount + 2);
 
     // (2) [R68-6]: BattleUiMirror.resolveSelectedTargetIndex accepts undefined (matches ExploreScene battle == null)
     const mirror = new BattleUiMirror();
@@ -1164,5 +1193,381 @@ describe('Audit R11: Bilateral ExploreScene Parity, Zero-Reflow Polling, Embark 
       },
     };
     expect(shouldAcceptBloodPactAltar(sparsePartyState, altarArg)).toBe(false);
+  });
+
+  it('Audit R13 [#1][P1] + [#2][P1] + [#4][P2] + [#5][P2] + [#6][P2]: post-resume LongTask preservation without pause #2, resumeTimeoutCount telemetry & budget failure, merged pause overlap, living-active sparse party guards, validPartyCount/isBossTargetEnemy parity & --campaign CLI rejections', async () => {
+    // (1) [#1][P1]: pause -> resume (NO pause #2!) -> genuine 55ms post-resume gameplay LongTask
+    //     MUST be preserved before onRaf AND after waitResumeSettled timeout (keeping normal 1-rAF compositor drain contract)!
+    vi.useFakeTimers();
+    probeEnv = installControlledProbeEnv();
+    await markGameplayReady(probeEnv.page);
+    probeEnv.tickRaf(16.7); // now = 1016.7
+
+    await pausePerfRecording(probeEnv.page); // pause [1016.7, 1026.7]
+    probeEnv.advanceNow(10); // 1026.7
+    await probeEnv.page.evaluate('window.__ncPlaytestProbe.resumePerfRecording()');
+    probeEnv.emitLongTask(1040, 55); // strictly AFTER resumeTs = 1026.7!
+    probeEnv.advanceNow(73.3); // now = 1100
+
+    // Before onRaf: getTelemetry() MUST NOT swallow [1040, 1095] (activeEnd clamped to activePerfResumeTs=1026.7)!
+    expect(probeEnv.getTelemetry().longTasks.gameplayCount).toBe(1);
+    expect(probeEnv.getTelemetry().longTasks.gameplayMaxMs).toBe(55);
+
+    // Wait-resume timeout (600ms stalled rAF): close window at resumeFloor (NOT +600ms now),
+    // preserving genuine post-resume 70ms freeze LongTask AND exporting resumeTimeoutCount=1!
+    await resetPerfBuffers(probeEnv.page);
+    await markGameplayReady(probeEnv.page);
+    probeEnv.tickRaf(16.7); // 1116.7
+    await pausePerfRecording(probeEnv.page); // 1116.7
+    probeEnv.advanceNow(10); // 1126.7
+    const primaryWait = resumePerfRecordingWithStatus(probeEnv.page, 600);
+    // Nit B: redundant shorter waiter while already waiting on the same epoch MUST share primaryWait (never fire at 50ms!)
+    const redundantWait = resumePerfRecordingWithStatus(probeEnv.page, 50);
+    await vi.advanceTimersByTimeAsync(60);
+    expect(probeEnv.getTelemetry().resumeTimeoutCount).toBe(0);
+
+    probeEnv.emitLongTask(1200, 70); // genuine freeze inside [1126.7, 1726.7]
+    probeEnv.advanceNow(600); // 1726.7
+    await vi.advanceTimersByTimeAsync(550);
+    await expect(primaryWait).resolves.toBe(false);
+    await expect(redundantWait).resolves.toBe(false);
+    const afterTimeoutTel = probeEnv.getTelemetry();
+    expect(afterTimeoutTel.resumeTimeoutCount).toBe(1);
+    expect(afterTimeoutTel.longTasks.gameplayCount).toBe(1);
+    expect(afterTimeoutTel.longTasks.gameplayMaxMs).toBe(70);
+
+    // aggregateProbeTelemetry sums resumeTimeoutCount across segments & validateRunPerfBudget rejects > 0!
+    const mkSeg = (rtc: number): ProbeTelemetrySegment => ({
+      errors: [],
+      warnings: [],
+      framePacing: {
+        totalFrames: 10,
+        medianMs: 16.7,
+        effectiveHz: 60,
+        maxFrameMs: 16.8,
+        p95Ms: 16.8,
+        p99Ms: 16.8,
+        over20ms: 0,
+        over33ms: 0,
+        over50ms: 0,
+        droppedFramesVsMedian: 0,
+        maxExcessOverMedianMs: 0.1,
+        bootFrames: 0,
+        bootMaxFrameMs: 0,
+      },
+      longTasks: {
+        supported: true,
+        bootCount: 0,
+        bootMaxMs: 0,
+        gameplayCount: 0,
+        gameplayMaxMs: 0,
+        gameplayTotalMs: 0,
+        totalCount: 0,
+        maxDurationMs: 0,
+      },
+      battleEntries: [],
+      resumeTimeoutCount: rtc,
+      rawFrames: { gameplayFrameDeltas: [16.7, 16.7, 16.7], bootFrameDeltas: [] },
+    });
+    const agg = aggregateProbeTelemetry([mkSeg(1), mkSeg(2)]);
+    expect(agg.resumeTimeoutCount).toBe(3);
+    const budgetErrs = validateRunPerfBudget({
+      runLabel: 'r13-timeout-check',
+      framePacing: agg.framePacing,
+      longTasks: agg.longTasks,
+      resumeTimeoutCount: agg.resumeTimeoutCount,
+    });
+    expect(budgetErrs.some((e) => e.includes('timed out 3 time(s)'))).toBe(true);
+
+    // (2) [#5][P2]: Adjacent pauses summed (60/80 = 75% > 50% -> filtered), overlapping pauses merged (no double-subtraction),
+    //     and non-finite NaN duration NOT falsely matched!
+    await resetPerfBuffers(probeEnv.page);
+    await markGameplayReady(probeEnv.page);
+    probeEnv.tickRaf(16.7);
+    const tBase = probeEnv.getNow();
+    // Two adjacent pauses [tBase, tBase+30] (closed via back-to-back flush at resumeTs) + [tBase+35, tBase+65]
+    await pausePerfRecording(probeEnv.page); // [tBase, tBase+30]
+    probeEnv.advanceNow(30);
+    await probeEnv.page.evaluate('window.__ncPlaytestProbe.resumePerfRecording()');
+    probeEnv.advanceNow(5); // tBase+35 (gap = 5ms)
+    await pausePerfRecording(probeEnv.page); // flushes [tBase, tBase+30], opens [tBase+35, tBase+65]
+    probeEnv.advanceNow(30); // tBase+65
+    await probeEnv.page.evaluate('window.__ncPlaytestProbe.resumePerfRecording()');
+    probeEnv.advanceNow(15); // tBase+80 (before onRaf -> activeEnd clamped to tBase+65)
+    probeEnv.emitLongTask(tBase, 80); // 30ms + 30ms = 60ms paused / 80ms = 75% (each alone 37.5% <= 50%!) -> MUST be filtered!
+    expect(probeEnv.getTelemetry().longTasks.gameplayCount).toBe(0);
+
+    // NaN duration must NOT be classified as a 0ms paused point inside [tBase, tBase+30]!
+    probeEnv.emitLongTask(tBase + 5, Number.NaN);
+    expect(probeEnv.getTelemetry().longTasks.totalCount).toBe(1);
+
+    // Positive Chromium vsync skew overlapping pauses inside a 100ms battle entry:
+    // Pause #1 [b0+20, b0+40] drains via onRaf with positive-skew ts = b0+50 -> window [b0+20, b0+50] (30ms)
+    // Pause #2 opens at now = b0+42, resumes at b0+60 -> window [b0+42, b0+60] (18ms)
+    // Merged union = [b0+20, b0+60] = 40ms -> unpaused = 60ms (NOT 100 - 30 - 18 = 52ms!)
+    probeEnv.tickRaf(1); // drain pause #2 above cleanly
+    const b0 = probeEnv.getNow();
+    await probeEnv.page.evaluate('window.__ncPlaytestProbe.beginBattleEntry()');
+    probeEnv.advanceNow(20); // b0+20
+    await pausePerfRecording(probeEnv.page);
+    probeEnv.advanceNow(20); // b0+40
+    await probeEnv.page.evaluate('window.__ncPlaytestProbe.resumePerfRecording()');
+    probeEnv.tickRaf(2, b0 + 50); // now = b0+42, positive-skew rAF ts = b0+50 -> closes [b0+20, b0+50]
+    await pausePerfRecording(probeEnv.page); // opens at b0+42
+    probeEnv.advanceNow(18); // b0+60
+    await probeEnv.page.evaluate('window.__ncPlaytestProbe.resumePerfRecording()');
+    probeEnv.advanceNow(40); // b0+100 (also verifies post-resume unpaused gap [b0+60, b0+100] is NOT swallowed before onRaf!)
+    const entryMetric = await probeEnv.page.evaluate<{ readonly entranceDurationMs: number }>(
+      'window.__ncPlaytestProbe.endBattleEntry()',
+    );
+    expect(entryMetric.entranceDurationMs).toBe(60);
+
+    // Nit C: awaitGameplayRafAnchor MUST NOT return true via `prevRafTs >= null` after resetPerfBuffers()
+    await resetPerfBuffers(probeEnv.page);
+    probeEnv.tickRaf(16.7);
+    probeEnv.advanceNow(5); // gameplayReadyTs = prevRafTs + 5 -> anchorPromise is genuinely pending
+    const anchorPromise = markGameplayReadyAndAnchor(probeEnv.page, 50);
+    await resetPerfBuffers(probeEnv.page); // resets gameplayReadyTs = null
+    probeEnv.tickRaf(16.7); // prevRafTs is now non-null while gameplayReadyTs === null!
+    await vi.advanceTimersByTimeAsync(60);
+    await expect(anchorPromise).resolves.toBe(false);
+
+    // (3) [#2][P1] + [#4][P2] + Nit D: Living-active sparse party & enemy guards across all deep branches!
+    const base = createShadowRun(42, 5);
+    const livingActive = mkUnit('a0', 'echo_eave', 'front', { hp: 70, maxHp: 78, charge: 1 });
+    const livingBench = mkUnit('a2', 'corrode_moss', 'back', { hp: 80, maxHp: 84, charge: 2 });
+    const sparseE1 = mkUnit('e1', 'ember_candle', 'front', { hp: 80, maxHp: 84, weakness: 0, hostility: 20 });
+    const sparseE2 = mkUnit('e2', 'seal_ink', 'back', { hp: 70, maxHp: 80, weakness: 1, hostility: 10 });
+    const mkSparseBattle = (overrides: Partial<NonNullable<RunState['battle']>> = {}, partyOverrides?: Partial<RunState['party']>): RunState => ({
+      ...base,
+      phase: 'battle',
+      party: {
+        activeIndex: 0,
+        maxSize: 3,
+        members: [livingActive, null, livingBench] as unknown as CreatureInstance[],
+        ...partyOverrides,
+      },
+      battle: {
+        encounterId: 'enc_r13_sparse',
+        isBoss: false,
+        turn: 1,
+        enemies: [null, sparseE1, sparseE2] as unknown as CreatureInstance[],
+        enemyIntents: [],
+        pactTargetUid: sparseE2.uid, // forces computeEffectivePactFactorsForTarget recomputation on sparseE1!
+        pactFactors: {
+          weakness: 1,
+          sameClanCount: 0,
+          hostility: 10,
+          chanceBp: 2800,
+          breakdown: { baseBp: 2500, weaknessBp: 800, sameClanBp: 0, hostilityPenaltyBp: 500 },
+          bondCondition: null,
+          conditionMet: true,
+        },
+        pactAttempts: 0,
+        maxPactAttempts: 3,
+        enemyShieldBroken: false,
+        enemyAdvantageHits: 0,
+        enemyEnrageStacks: 0,
+        awaitingAction: 'player',
+        skillCooldowns: {},
+        ...overrides,
+      },
+    });
+
+    // (a) Turn 1 findBenchPactSetupMember + computeEffectivePactFactorsForTarget
+    expect(() => decideBattleAction(mkSparseBattle(), new BattleUiMirror())).not.toThrow();
+    // (b) Low-HP switch loop (active hpRatio = 0.25)
+    expect(() =>
+      decideBattleAction(
+        mkSparseBattle({}, { members: [{ ...livingActive, hp: 18 }, null, livingBench] as unknown as CreatureInstance[] }),
+        new BattleUiMirror(),
+      ),
+    ).not.toThrow();
+    // (c) Turn-12 stalemate breaker loop
+    expect(() => decideBattleAction(mkSparseBattle({ turn: 12 }), new BattleUiMirror())).not.toThrow();
+    // (d) Charging boss (plannedBossSwitchIdx remainingTurns=2 & urgentBossOnEnterSwitchIdx remainingTurns=1)
+    const kilnSpec = getBossArchetypeSpec('f3_kiln')!;
+    const kilnChargeSpec = kilnSpec.phaseCharges[2]!;
+    const sparseBossCharge: BossChargeState = {
+      ultimateId: kilnChargeSpec.ultimateId,
+      element: kilnChargeSpec.element,
+      remainingTurns: 2,
+      totalTurns: kilnChargeSpec.chargeTurns,
+      interruptKinds: [...kilnChargeSpec.interruptKinds],
+      targetRow: kilnChargeSpec.targetRow,
+      basePower: kilnChargeSpec.basePower,
+      pierceShield: kilnChargeSpec.pierceShield,
+      backlashDamageBp: kilnChargeSpec.backlashDamageBp,
+      backlashWeakness: kilnChargeSpec.backlashWeakness,
+      backlashVulnerable: kilnChargeSpec.backlashVulnerable,
+    };
+    const mkBossState = (remainingTurns: number) =>
+      mkSparseBattle({
+        isBoss: true,
+        bossState: {
+          archetypeId: 'f3_kiln',
+          bossUid: sparseE1.uid,
+          phase: 1,
+          maxPhases: 2,
+          phaseThresholdsBp: [5000],
+          turnsSinceCharge: 0,
+          summonCount: 0,
+          charge: { ...sparseBossCharge, remainingTurns },
+        },
+      });
+    expect(() => decideBattleAction(mkBossState(2), new BattleUiMirror())).not.toThrow();
+    expect(() => decideBattleAction(mkBossState(1), new BattleUiMirror())).not.toThrow();
+
+    // (e) chooseBestShrineOptionIndex with filtered relic + sparse party, shouldAcceptEliteTrial(null), decideExploreAction sparse
+    const filteredRelic = CONTENT_PACK.relics.find((r) =>
+      r.effects.some((ef) => ef.clanFilter !== undefined || ef.elementFilter !== undefined),
+    )!;
+    const sparseMembers = [livingActive, null, livingBench] as unknown as CreatureInstance[];
+    expect(() => chooseBestShrineOptionIndex([filteredRelic.id], sparseMembers)).not.toThrow();
+    expect(
+      shouldAcceptEliteTrial(
+        null as unknown as RunState,
+        { kind: 'blood_duel', rewardKind: 'relic', resolved: false } as unknown as Parameters<typeof shouldAcceptEliteTrial>[1],
+      ),
+    ).toBe(false);
+    expect(
+      shouldAcceptEliteTrial(
+        base,
+        null as unknown as Parameters<typeof shouldAcceptEliteTrial>[1],
+      ),
+    ).toBe(false);
+    expect(() =>
+      decideExploreAction(
+        {
+          ...base,
+          party: {
+            activeIndex: 0,
+            maxSize: 3,
+            members: [{ ...livingActive, hp: 10 }, null, livingBench] as unknown as CreatureInstance[],
+          },
+        },
+        { stepsOnFloor: 1, battlesOnFloor: 0, avoidEncounters: false },
+      ),
+    ).not.toThrow();
+
+    // Nit D: getActiveSkillSlots tolerates non-array / empty / non-string skillIds
+    expect(
+      getActiveSkillSlots({ ...livingActive, skillIds: null as unknown as string[] }).map((s) => s.skillId),
+    ).toEqual(['basic_strike', 'probe_weakness']);
+    expect(
+      getActiveSkillSlots({ ...livingActive, skillIds: ['', null as unknown as string, 'basic_strike'] }).map(
+        (s) => s.skillId,
+      ),
+    ).toEqual(['basic_strike']);
+
+    // (4) [#4][P2]: validPartyCount === 2 (< maxSize 3) on sparse [active, null, bench] -> direct KeyP, NO replace modal!
+    const highPactSparse = mkSparseBattle({
+      enemies: [null, sparseE2] as unknown as CreatureInstance[],
+      pactTargetUid: sparseE2.uid,
+      pactFactors: {
+        weakness: 4,
+        sameClanCount: 1,
+        hostility: 0,
+        chanceBp: 8500,
+        breakdown: { baseBp: 4500, weaknessBp: 3200, sameClanBp: 800, hostilityPenaltyBp: 0 },
+        bondCondition: null,
+        conditionMet: true,
+      },
+    });
+    const highPactPlan = decideBattleAction(highPactSparse, new BattleUiMirror());
+    expect(highPactPlan.expectsPactReplaceModal).toBe(false);
+    expect(highPactPlan.keys).toEqual(['KeyP']);
+    expect(highPactPlan.simInput).toEqual({ type: 'attempt_pact', targetIndex: 1 });
+
+    // [#4][P2]: isBossTargetEnemy parity on sparse boss `[null, bossWithoutBondCond]` -> requires `shield_broken` (`unmet`)!
+    const noCondSpecies = CONTENT_PACK.species.find((s) => s.bondCondition === undefined)!;
+    const sparseBossUnit = mkUnit('boss_at_1', noCondSpecies.id, 'front', { hp: 90, maxHp: 120, weakness: 4 });
+    const sparseBossState = mkSparseBattle({
+      isBoss: true,
+      enemies: [null, sparseBossUnit] as unknown as CreatureInstance[],
+      pactTargetUid: 'other_uid', // force recomputation via computeEffectivePactFactorsForTarget
+      enemyShieldBroken: false,
+      brokenEnemyUids: [],
+    });
+    const dummyDom: DomSnapshot = {
+      ready: true,
+      floorBadgeText: '第 1/5 层',
+      floor: 1,
+      maxFloors: 5,
+      stepCount: 0,
+      relicCount: 0,
+      relicIds: [],
+      codexPactedCount: 3,
+      minimapHidden: true,
+      floorTelemetryVisible: false,
+      playerX: null,
+      playerY: null,
+      motionBtnText: '动画：完整',
+      motionBtnTitle: '',
+      motionAttr: 'full',
+      osReducedMedia: false,
+      bindingBarVisible: true,
+      bindingTargetName: noCondSpecies.name,
+      bindingChancePct: 57,
+      conditionPillState: 'unmet',
+      battleChasePillVisible: false,
+      baseCampOpen: false,
+      shrineOpen: false,
+      sanctuaryOpen: false,
+      pactReplaceOpen: false,
+      settlementOpen: false,
+      settlementOutcome: null,
+      partySlots: [],
+    };
+    const bossCondErrors = verifyDomMatchesShadow(dummyDom, sparseBossState, {
+      selectedTargetIndex: 1,
+      checkBindingChance: false,
+    });
+    expect(bossCondErrors.filter((e) => e.includes('condition pill state'))).toEqual([]);
+    // Negative control: reverting isBossTargetEnemy or passing 'hidden' MUST trigger 'condition pill state mismatch'!
+    expect(
+      verifyDomMatchesShadow({ ...dummyDom, conditionPillState: 'hidden' }, sparseBossState, {
+        selectedTargetIndex: 1,
+        checkBindingChance: false,
+      }).some((e) => e.includes('condition pill state mismatch')),
+    ).toBe(true);
+    // [R2-#2]: verifyDomMatchesShadow survives party=null / members=null across BOTH party-slot loops
+    expect(() =>
+      verifyDomMatchesShadow(
+        dummyDom,
+        { ...sparseBossState, party: { activeIndex: 0, maxSize: 3, members: null as unknown as CreatureInstance[] } },
+        { selectedTargetIndex: 1, checkBindingChance: false },
+      ),
+    ).not.toThrow();
+
+    // (5) [#6][P2] + Nit F: --campaign rejects ignored CLI flags & formatReloadSegmentsLine stamps SHOTS_ON tag!
+    expect(() => parseCliArgs(['--campaign', '--verify-determinism'])).toThrow(/--campaign/i);
+    expect(() => parseCliArgs(['--campaign', '--stop-after-floor=2'])).toThrow(/--campaign/i);
+    expect(() => parseCliArgs(['--campaign', '--stop-after-floors=2'])).toThrow(/--campaign/i);
+    expect(() => parseCliArgs(['--campaign', '--target-floor=2'])).toThrow(/--campaign/i);
+
+    const sampleSeg = {
+      frames: 100,
+      medianMs: 16.7,
+      effectiveHz: 60,
+      maxFrameMs: 16.8,
+      p95Ms: 16.8,
+      p99Ms: 16.8,
+      over50ms: 0,
+      droppedFramesVsMedian: 0,
+      bootMaxFrameMs: 50,
+      gameplayLongTasks: 0,
+      bootLongTasks: 0,
+    };
+    const shotReloadLine = formatReloadSegmentsLine(
+      { preReload: sampleSeg, postReload: sampleSeg },
+      { screenshotsEnabled: true },
+    );
+    expect(shotReloadLine).toContain(SHOTS_ON_NON_COMPARABLE_TAG);
+    const cleanReloadLine = formatReloadSegmentsLine(
+      { preReload: sampleSeg, postReload: sampleSeg },
+      { screenshotsEnabled: false },
+    );
+    expect(cleanReloadLine).not.toContain(SHOTS_ON_NON_COMPARABLE_TAG);
   });
 });
