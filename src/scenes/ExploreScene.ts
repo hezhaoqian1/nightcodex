@@ -6059,25 +6059,14 @@ export class ExploreScene extends Phaser.Scene {
   private resolveSelectedTargetIndex(battle: BattleView | null): number {
     if (battle === null || battle.foes.length === 0) {
       this.selectedTargetIndex = 0;
-      this.hasManualTargetSelection = false;
       return 0;
     }
-    let livingFoeCount = 0;
-    for (let i = 0; i < battle.foes.length; i += 1) {
-      const f = battle.foes[i];
-      if (f != null && f.hp > 0) {
-        livingFoeCount += 1;
-      }
-    }
-    if (livingFoeCount < 2) {
-      this.hasManualTargetSelection = false;
-    }
     const current = battle.foes[this.selectedTargetIndex];
-    if (current != null && current.hp > 0) {
+    if (current !== undefined && current.hp > 0) {
       return this.selectedTargetIndex;
     }
-    const livingFrontIdx = battle.foes.findIndex((f) => f != null && f.hp > 0 && f.row === 'front');
-    const firstLivingIdx = battle.foes.findIndex((f) => f != null && f.hp > 0);
+    const livingFrontIdx = battle.foes.findIndex((f) => f.hp > 0 && f.row === 'front');
+    const firstLivingIdx = battle.foes.findIndex((f) => f.hp > 0);
     const nextIdx = livingFrontIdx >= 0 ? livingFrontIdx : firstLivingIdx >= 0 ? firstLivingIdx : 0;
     this.selectedTargetIndex = nextIdx;
     this.hasManualTargetSelection = false;
@@ -6097,8 +6086,6 @@ export class ExploreScene extends Phaser.Scene {
       }
     }
     if (livingIndices.length < 2) {
-      this.hasManualTargetSelection = false;
-      this.selectedTargetIndex = livingIndices[0] ?? 0;
       return;
     }
     const curPos = livingIndices.indexOf(this.selectedTargetIndex);
@@ -14077,13 +14064,14 @@ export class ExploreScene extends Phaser.Scene {
         livingFoeCount += 1;
       }
     }
-    let selectedTargetIdx = -1;
-    if (!isWarmup && !this.isPreview && this.currentVm.phase === 'battle' && !hidePrimaryFoePlate) {
-      const resolvedTargetIdx = this.resolveSelectedTargetIndex(battle);
-      if (livingFoeCount >= 2) {
-        selectedTargetIdx = resolvedTargetIdx;
-      }
-    }
+    const selectedTargetIdx =
+      !isWarmup &&
+      !this.isPreview &&
+      this.currentVm.phase === 'battle' &&
+      !hidePrimaryFoePlate &&
+      livingFoeCount >= 2
+        ? this.resolveSelectedTargetIndex(battle)
+        : -1;
     const backSnipeKeys = resolveBackRowSnipeKeys(battle.activeSkills);
     const hasBackSnipe = backSnipeKeys.length > 0;
     let backSnipeTargetIdx: number | null = null;
@@ -14398,7 +14386,7 @@ export class ExploreScene extends Phaser.Scene {
         ctx.translate(0, entrance.plateOffsetY);
         ctx.globalAlpha *= entrance.plateAlpha;
       }
-      this.drawFixedTurnOrderRail(ctx, battle, primaryFoe);
+      this.drawFixedTurnOrderRail(ctx, battle, primaryFoe, isWarmup);
       if (showBossHudBar && !hidePrimaryFoePlate && battle.bossStage !== undefined) {
         const calm = this.reducedMotion || this.reducedStimulus;
         drawBossHudBar(ctx, battle.bossStage, this.elapsedSec, calm, width);
@@ -15459,7 +15447,8 @@ export class ExploreScene extends Phaser.Scene {
       const snipeSig = isBackSnipeActive ? (isPrimaryOnlyBackSnipe ? 'J' : backSnipeKeyPrefix) : '0';
       const intentMiniText = intentVisual !== null ? intentVisual.miniText : '';
       const hostSig = isSelectedTarget && safeHostility !== null ? String(safeHostility) : '';
-      const layoutKey = `${isSelectedTarget ? 1 : 0}|${isFrontCleared ? 1 : 0}|${snipeSig}|${foe.name}|${foe.element}|${foe.row}|${safeHp}/${safeMaxHp}+${safeShield}|${intentMiniText}|${safeWeak}|${hostSig}|${bondSig}|${statusSig}`;
+      const safeElementSig = typeof foe.element === 'string' ? foe.element : '';
+      const layoutKey = `${isSelectedTarget ? 1 : 0}|${isFrontCleared ? 1 : 0}|${snipeSig}|${foe.name}|${safeElementSig}|${foe.row}|${safeHp}/${safeMaxHp}+${safeShield}|${intentMiniText}|${safeWeak}|${hostSig}|${bondSig}|${statusSig}`;
 
       layout = this.backFoeMiniLayoutCache.get(layoutKey);
       if (layout === undefined) {
@@ -15672,7 +15661,9 @@ export class ExploreScene extends Phaser.Scene {
     const emblemInHeaderRow = !hasIntentRow && !hasStatuses;
     const emblemCx = pillX + 11;
     const emblemCy = hasIntentRow ? pillY + 32 : emblemInStatusRow ? pillY + 31.5 : pillY + 12;
-    const hasOwnElemColor = Object.prototype.hasOwnProperty.call(ELEMENT_COLORS, foe.element);
+    const hasOwnElemColor =
+      typeof foe.element === 'string' &&
+      Object.prototype.hasOwnProperty.call(ELEMENT_COLORS, foe.element);
     const elemColor = hasOwnElemColor ? ELEMENT_COLORS[foe.element] : PALETTE.textPrimary;
     ctx.beginPath();
     ctx.arc(emblemCx, emblemCy, 5, 0, Math.PI * 2);
@@ -15768,6 +15759,7 @@ export class ExploreScene extends Phaser.Scene {
     ctx: CanvasRenderingContext2D,
     battle: BattleView,
     primaryFoe: UnitView | null,
+    isWarmup = false,
   ): void {
     const anchor = BATTLE_FIXED_ANCHORS.turnOrderRail;
     const isBoss = battle.isBoss === true || primaryFoe?.isBoss === true;
@@ -15775,7 +15767,7 @@ export class ExploreScene extends Phaser.Scene {
     let turnOrder: readonly TurnOrderSlotView[];
     if (battle.turnOrder && battle.turnOrder.length > 0) {
       turnOrder = battle.turnOrder;
-    } else if (this.cachedFallbackTurnOrderBattle === battle) {
+    } else if (!isWarmup && this.cachedFallbackTurnOrderBattle === battle) {
       turnOrder = this.cachedFallbackTurnOrder;
     } else {
       const built: TurnOrderSlotView[] = [];
@@ -15809,8 +15801,10 @@ export class ExploreScene extends Phaser.Scene {
           });
         }
       }
-      this.cachedFallbackTurnOrderBattle = battle;
-      this.cachedFallbackTurnOrder = built;
+      if (!isWarmup) {
+        this.cachedFallbackTurnOrderBattle = battle;
+        this.cachedFallbackTurnOrder = built;
+      }
       turnOrder = built;
     }
 
@@ -15940,37 +15934,40 @@ export class ExploreScene extends Phaser.Scene {
       ctx.stroke();
 
       const railFacing = isAllySlot ? 'right' : 'left';
-      const railKey = `${slot.speciesId}|${slot.clan}|${slot.element}|${railFacing}`;
-      let railBadge = this.railSpriteCache.get(railKey);
-      if (railBadge === undefined && typeof document !== 'undefined') {
-        if (this.railSpriteCache.size >= 32) {
-          for (const oldCanvas of this.railSpriteCache.values()) {
-            oldCanvas.width = 0;
-            oldCanvas.height = 0;
+      let railBadge: HTMLCanvasElement | undefined;
+      if (!isWarmup) {
+        const railKey = `${slot.speciesId}|${slot.clan}|${slot.element}|${railFacing}`;
+        railBadge = this.railSpriteCache.get(railKey);
+        if (railBadge === undefined && typeof document !== 'undefined') {
+          if (this.railSpriteCache.size >= 32) {
+            for (const oldCanvas of this.railSpriteCache.values()) {
+              oldCanvas.width = 0;
+              oldCanvas.height = 0;
+            }
+            this.railSpriteCache.clear();
           }
-          this.railSpriteCache.clear();
-        }
-        const badgeCanvas = document.createElement('canvas');
-        badgeCanvas.width = 28;
-        badgeCanvas.height = 28;
-        const badgeCtx = badgeCanvas.getContext('2d');
-        if (badgeCtx) {
-          drawCreatureScratch(
-            badgeCtx,
-            slot.speciesId,
-            slot.clan,
-            slot.element,
-            undefined,
-            false,
-            railFacing,
-            0,
-            14,
-            14,
-            22,
-            0,
-          );
-          this.railSpriteCache.set(railKey, badgeCanvas);
-          railBadge = badgeCanvas;
+          const badgeCanvas = document.createElement('canvas');
+          badgeCanvas.width = 28;
+          badgeCanvas.height = 28;
+          const badgeCtx = badgeCanvas.getContext('2d');
+          if (badgeCtx) {
+            drawCreatureScratch(
+              badgeCtx,
+              slot.speciesId,
+              slot.clan,
+              slot.element,
+              undefined,
+              false,
+              railFacing,
+              0,
+              14,
+              14,
+              22,
+              0,
+            );
+            this.railSpriteCache.set(railKey, badgeCanvas);
+            railBadge = badgeCanvas;
+          }
         }
       }
       if (railBadge !== undefined && typeof ctx.drawImage === 'function') {
