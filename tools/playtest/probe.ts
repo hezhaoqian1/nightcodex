@@ -99,6 +99,19 @@ export interface DomPartySlotSnapshot {
   readonly maxHp: number | null;
 }
 
+export interface UiLayoutOverflowSample {
+  readonly kind:
+    | 'whisper_overflow'
+    | 'synergy_strip_overflow'
+    | 'pact_replace_affix_clipped'
+    | 'floor_chip_overflow';
+  readonly selector: string;
+  readonly axis: 'x' | 'y';
+  readonly scrollPx: number;
+  readonly clientPx: number;
+  readonly sampleText: string;
+}
+
 export interface DomSnapshot {
   readonly ready: boolean;
   readonly floorBadgeText: string;
@@ -147,6 +160,8 @@ export interface DomSnapshot {
   readonly eliteTrialOptionCount?: number;
   readonly relicSynergyActiveCount?: number;
   readonly pactReplaceOpen: boolean;
+  readonly pactReplaceRecommendedSlot?: number | null;
+  readonly uiLayoutOverflows?: readonly UiLayoutOverflowSample[];
   readonly settlementOpen: boolean;
   readonly settlementOutcome: 'victory' | 'gameover' | null;
   readonly partySlots: readonly DomPartySlotSnapshot[];
@@ -1072,6 +1087,64 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
           : 0;
     }
     const pactReplaceOpen = isBackdropOpen('.nc-pact-replace-backdrop');
+    let pactReplaceRecommendedSlot = null;
+    if (pactReplaceOpen) {
+      const recEl = document.querySelector(
+        '.nc-pact-replace-backdrop [aria-current="true"][data-slot-index]',
+      );
+      if (recEl && typeof recEl.getAttribute === 'function') {
+        const parsedRec = Number.parseInt(String(recEl.getAttribute('data-slot-index') || ''), 10);
+        if (Number.isFinite(parsedRec)) {
+          pactReplaceRecommendedSlot = parsedRec;
+        }
+      }
+    }
+
+    // Passive checkpoint-only DOM overflow diagnostics (NEVER runs inside onRaf -> 0.0ms rAF cost).
+    const uiLayoutOverflows = [];
+    const checkOverflowEl = (kind, selector, el, axis, sampleText) => {
+      if (!el || el.hidden) return;
+      if (typeof el.closest === 'function' && el.closest('[hidden]')) return;
+      const clientPx = axis === 'x' ? Number(el.clientWidth || 0) : Number(el.clientHeight || 0);
+      const scrollPx = axis === 'x' ? Number(el.scrollWidth || 0) : Number(el.scrollHeight || 0);
+      if (clientPx > 0 && scrollPx > clientPx + 2) {
+        uiLayoutOverflows.push({
+          kind,
+          selector,
+          axis,
+          scrollPx: Math.round(scrollPx),
+          clientPx: Math.round(clientPx),
+          sampleText: String(sampleText || '').trim().slice(0, 48),
+        });
+      }
+    };
+    if (whisperBarVisible && whisperBarEl) {
+      checkOverflowEl('whisper_overflow', '.nc-whisper-bar', whisperBarEl, 'x', whisperBarEl.textContent);
+    }
+    if (synergyStripEl && relicSynergyActiveCount > 0) {
+      checkOverflowEl(
+        'synergy_strip_overflow',
+        '.nc-synergy-strip',
+        synergyStripEl,
+        'x',
+        relicSynergyActiveCount + ' pills',
+      );
+    }
+    if (pactReplaceOpen) {
+      const affixEls = document.querySelectorAll('.nc-pact-replace-backdrop .nc-pact-replace-affix-summary');
+      for (let i = 0; i < affixEls.length; i += 1) {
+        const aEl = affixEls[i];
+        checkOverflowEl('pact_replace_affix_clipped', '.nc-pact-replace-affix-summary', aEl, 'y', aEl.textContent);
+        checkOverflowEl('pact_replace_affix_clipped', '.nc-pact-replace-affix-summary', aEl, 'x', aEl.textContent);
+      }
+    }
+    if (floorTelemetryVisible) {
+      const chipEls = document.querySelectorAll('.nc-floor-telemetry .nc-floor-chip');
+      for (let i = 0; i < chipEls.length; i += 1) {
+        const cEl = chipEls[i];
+        checkOverflowEl('floor_chip_overflow', '.nc-floor-chip', cEl, 'x', cEl.textContent);
+      }
+    }
     const settlementOpen = isBackdropOpen('.nc-settlement-backdrop');
     const settlementCard = document.querySelector('.nc-settlement-card');
     const settlementOutcome =
@@ -1151,6 +1224,8 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
       eliteTrialOptionCount,
       relicSynergyActiveCount,
       pactReplaceOpen,
+      pactReplaceRecommendedSlot,
+      uiLayoutOverflows,
       settlementOpen,
       settlementOutcome,
       partySlots,

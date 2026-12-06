@@ -319,53 +319,41 @@ function rarityRank(rarity: Rarity | undefined): number {
 }
 
 /**
- * Mirrors `src/scenes/ExploreScene.ts:resolveDuplicateAwarePactReplaceSlot` +
- * `src/scenes/sceneHelpers.ts:resolveRecommendedPactReplaceSlot`,
- * returning `-1` (Codex-only `[0]` bind) when a full 3-member squad is alive,
- * healthy (`hp / maxHp >= 0.45`), and strictly higher rarity than `targetSpeciesId`.
- * Otherwise prefers replacing a non-living-active duplicate-species bench slot
- * (ranked: fainted > lower exact BigInt HP ratio > lower rarity > higher slotIndex)
- * before falling back to first fainted / weakest rarity + HP ratio.
+ * Exact 1:1 mirror of `src/scenes/ExploreScene.ts:resolveDuplicateAwarePactReplaceSlot` (`eb25a0a`)
+ * + `src/scenes/sceneHelpers.ts:resolveRecommendedPactReplaceSlot`:
+ * 1. If a non-living-active duplicate of `targetSpeciesId` exists, pick the best duplicate
+ *    (fainted > lower exact BigInt HP ratio > lower rarity > higher slotIndex).
+ * 2. Else if ONLY the living active combatant matches `targetSpeciesId`, return `-1`
+ *    (`[0] 仅结契入谱` — never sacrifice a distinct bench species for an active duplicate).
+ * 3. Else pick first fainted slot, else weakest bench slot (lowest rarity, lowest exact
+ *    BigInt HP ratio, highest slotIndex).
  */
-export function resolveRecommendedPactReplaceSlot(
+export function resolveEngineExpectedPactReplaceSlot(
   members: readonly CreatureInstance[],
   activeIndex: number,
   targetSpeciesId?: string,
 ): number {
+  if (!Array.isArray(members)) {
+    return -1;
+  }
   const normalizedTarget = typeof targetSpeciesId === 'string' ? targetSpeciesId.trim() : '';
 
-  if (normalizedTarget.length > 0 && members.length >= 3) {
-    const targetRarity = SPECIES_RARITY_BY_ID.get(normalizedTarget);
-    if (targetRarity !== undefined) {
-      const targetRank = rarityRank(targetRarity);
-      const allHealthyHigherRarity = members.every((m) => {
-        const safeMaxHp = Math.max(1, m.maxHp);
-        return (
-          m.hp > 0 &&
-          m.hp / safeMaxHp >= 0.45 &&
-          rarityRank(SPECIES_RARITY_BY_ID.get(m.speciesId)) > targetRank
-        );
-      });
-      if (allHealthyHigherRarity) {
-        return -1;
-      }
-    }
-  }
-
-  // Mirror `ExploreScene.ts:resolveDuplicateAwarePactReplaceSlot` (`8d3ab77`/`bd037fe`):
-  // prefer replacing a non-living-active duplicate-species slot before generic fainted/weakest fallback.
   if (normalizedTarget.length > 0) {
     let bestDupIdx = -1;
     let bestDupFainted = false;
     let bestDupHp = 0;
     let bestDupMaxHp = 1;
     let bestDupRarityRank = Number.MAX_SAFE_INTEGER;
+    let hasLivingActiveDuplicate = false;
 
     for (let idx = 0; idx < members.length; idx += 1) {
       const member = members[idx];
-      if (member === undefined) continue;
-      if (idx === activeIndex && member.hp > 0) continue;
+      if (member == null) continue;
       if (member.speciesId !== normalizedTarget) continue;
+      if (idx === activeIndex && member.hp > 0) {
+        hasLivingActiveDuplicate = true;
+        continue;
+      }
 
       const safeMaxHp = Number.isFinite(member.maxHp) ? Math.max(1, Math.floor(member.maxHp)) : 1;
       const isFainted = !(member.hp > 0);
@@ -405,40 +393,107 @@ export function resolveRecommendedPactReplaceSlot(
     if (bestDupIdx !== -1) {
       return bestDupIdx;
     }
+    if (hasLivingActiveDuplicate) {
+      return -1;
+    }
   }
 
-  const firstFainted = members.findIndex((m) => m.hp <= 0);
+  const firstFainted = members.findIndex((m) => m != null && !(m.hp > 0));
   if (firstFainted !== -1) {
     return firstFainted;
   }
   let weakestIdx = -1;
   let weakestRank = Number.MAX_SAFE_INTEGER;
-  let weakestHpRatioBp = Number.MAX_SAFE_INTEGER;
+  let weakestHp = 0;
+  let weakestMaxHp = 1;
 
   for (let idx = 0; idx < members.length; idx += 1) {
     if (idx === activeIndex) {
       continue;
     }
     const member = members[idx];
-    if (member === undefined) {
+    if (member == null) {
       continue;
     }
     const rank = rarityRank(SPECIES_RARITY_BY_ID.get(member.speciesId));
-    const safeMaxHp = Math.max(1, Math.floor(member.maxHp));
-    const safeHp = Math.max(0, Math.floor(member.hp));
-    const hpRatioBp = Math.floor((safeHp * 10000) / safeMaxHp);
-    const isLower =
-      weakestIdx === -1 ||
-      rank < weakestRank ||
-      (rank === weakestRank && hpRatioBp < weakestHpRatioBp) ||
-      (rank === weakestRank && hpRatioBp === weakestHpRatioBp && idx > weakestIdx);
+    const safeMaxHp = Number.isFinite(member.maxHp) ? Math.max(1, Math.floor(member.maxHp)) : 1;
+    const safeHp = Number.isFinite(member.hp)
+      ? Math.max(0, Math.floor(member.hp))
+      : member.hp === Number.POSITIVE_INFINITY
+        ? safeMaxHp
+        : 0;
+    let isLower = false;
+    if (weakestIdx === -1) {
+      isLower = true;
+    } else if (rank !== weakestRank) {
+      isLower = rank < weakestRank;
+    } else {
+      const curRatioCross = BigInt(safeHp) * BigInt(weakestMaxHp);
+      const bestRatioCross = BigInt(weakestHp) * BigInt(safeMaxHp);
+      if (curRatioCross !== bestRatioCross) {
+        isLower = curRatioCross < bestRatioCross;
+      } else {
+        isLower = idx > weakestIdx;
+      }
+    }
     if (isLower) {
       weakestIdx = idx;
       weakestRank = rank;
-      weakestHpRatioBp = hpRatioBp;
+      weakestHp = safeHp;
+      weakestMaxHp = safeMaxHp;
     }
   }
   return weakestIdx;
+}
+
+/**
+ * Bot tactical replacement choice for full-party (3/3) pact replacement modal:
+ * returns `-1` (Codex-only `[0]` bind) when a full 3-member squad is alive,
+ * healthy (`hp / maxHp >= 0.45`), and strictly higher rarity than `targetSpeciesId`;
+ * otherwise mirrors `resolveEngineExpectedPactReplaceSlot` (`eb25a0a` living-active
+ * duplicate -> `-1`, else non-living-active duplicate, else fainted/weakest bench).
+ */
+export function resolveRecommendedPactReplaceSlot(
+  members: readonly CreatureInstance[],
+  activeIndex: number,
+  targetSpeciesId?: string,
+): number {
+  if (!Array.isArray(members)) {
+    return -1;
+  }
+  const normalizedTarget = typeof targetSpeciesId === 'string' ? targetSpeciesId.trim() : '';
+
+  if (normalizedTarget.length > 0 && members.length >= 3) {
+    const targetRarity = SPECIES_RARITY_BY_ID.get(normalizedTarget);
+    if (targetRarity !== undefined) {
+      const targetRank = rarityRank(targetRarity);
+      let allHealthyHigherRarity = true;
+      for (let i = 0; i < members.length; i += 1) {
+        const m = members[i];
+        if (m == null) {
+          allHealthyHigherRarity = false;
+          break;
+        }
+        const safeMaxHp = Number.isFinite(m.maxHp) ? Math.max(1, Math.floor(m.maxHp)) : 1;
+        const safeHp = Number.isFinite(m.hp)
+          ? Math.max(0, Math.floor(m.hp))
+          : m.hp === Number.POSITIVE_INFINITY
+            ? safeMaxHp
+            : 0;
+        if (
+          !(safeHp > 0 && safeHp / safeMaxHp >= 0.45 && rarityRank(SPECIES_RARITY_BY_ID.get(m.speciesId)) > targetRank)
+        ) {
+          allHealthyHigherRarity = false;
+          break;
+        }
+      }
+      if (allHealthyHigherRarity) {
+        return -1;
+      }
+    }
+  }
+
+  return resolveEngineExpectedPactReplaceSlot(members, activeIndex, targetSpeciesId);
 }
 
 /**
@@ -458,7 +513,19 @@ export class BattleUiMirror {
   public resolveSelectedTargetIndex(battle: BattleState | null): number {
     if (battle === null || battle.enemies.length === 0) {
       this.selectedTargetIndex = 0;
+      this.hasManualTargetSelection = false;
       return 0;
+    }
+    // Mirror `@mon-core [R64-1]`: when fewer than 2 living enemies remain (e.g. boss escort killed),
+    // clear stale manual target lock so subsequent Phase-2/3 boss summons restore auto-back-snipe.
+    let livingFoeCount = 0;
+    for (const foe of battle.enemies) {
+      if (foe.hp > 0) {
+        livingFoeCount += 1;
+      }
+    }
+    if (livingFoeCount < 2) {
+      this.hasManualTargetSelection = false;
     }
     const current = battle.enemies[this.selectedTargetIndex];
     if (current !== undefined && current.hp > 0) {
