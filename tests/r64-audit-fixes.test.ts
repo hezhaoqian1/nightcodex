@@ -612,6 +612,12 @@ describe('[R64-AUD-2][P1] Battle .nc-party-affix-popover hides coach strip, clea
     expect(basePopRules[0]!).toMatch(/pointer-events:\s*auto/);
     expect(basePopRules[0]!).not.toMatch(/pointer-events:\s*none/);
 
+    // [R64-REAUD-4] Explore hover bridge scoped strictly to .nc-binding-bar[hidden] so battle bar never overlaps
+    expect(baseCss).toMatch(
+      /\.nc-hud--party-affix-open\s+\.nc-binding-bar\[hidden\]\s*~\s*\.nc-bottom-dock\s+\.nc-party-strip::before\s*\{[^}]*height:\s*10px/,
+    );
+    expect(baseCss).not.toMatch(/\.nc-hud--party-affix-open\s+\.nc-party-strip::before\s*\{/);
+
     // 1920x1080 (>=1680x940): clears 170px .nc-relic-panel--has-synergies above 138px .nc-party-strip (138 + >=38 >= 176 > 170)
     const block1080 = extractMediaBlock(
       css,
@@ -675,10 +681,15 @@ describe('[R64-AUD-2][P1] Battle .nc-party-affix-popover hides coach strip, clea
       expect(popoverEl.tabIndex).toBe(0);
 
       // Hover slot 0 -> opens popover
+      const partyStripEl = activeDom.host.findByClass('nc-party-strip')!;
       slotEl.dispatchEvent({ type: 'mouseover', target: slotEl });
       expect(popoverEl.hidden).toBe(false);
 
-      // Moving pointer from slot 0 into popover MUST keep popover open for scrolling
+      // [R64-REAUD-4] Crossing onto explore ::before hover bridge reports relatedTarget=partyStrip -> MUST stay open
+      slotEl.dispatchEvent({ type: 'mouseout', target: slotEl, relatedTarget: partyStripEl });
+      expect(popoverEl.hidden).toBe(false);
+
+      // Moving pointer from partyStrip/slot 0 into popover MUST keep popover open for scrolling
       slotEl.dispatchEvent({ type: 'mouseout', target: slotEl, relatedTarget: popoverEl });
       expect(popoverEl.hidden).toBe(false);
 
@@ -689,9 +700,9 @@ describe('[R64-AUD-2][P1] Battle .nc-party-affix-popover hides coach strip, clea
       slotEl.dispatchEvent({ type: 'wheel', target: slotEl, deltaY: 40 });
       expect(popoverEl.scrollTop).toBe(40);
 
-      // Moving pointer from popover to outside HUD closes it
+      // Moving pointer from partyStrip/popover to outside HUD closes it
       const outsideEl = new FakeElement('div');
-      popoverEl.dispatchEvent({ type: 'mouseout', target: popoverEl, relatedTarget: outsideEl });
+      partyStripEl.dispatchEvent({ type: 'mouseout', target: partyStripEl, relatedTarget: outsideEl });
       expect(popoverEl.hidden).toBe(true);
     } finally {
       hud.destroy();

@@ -1364,14 +1364,14 @@
   outline-offset: 2px;
 }
 
-/* [R64-REAUD-1][P1]: Invisible hover bridge across the 8px gap between party cards and explore affix popover */
-.nc-hud--party-affix-open .nc-party-strip::before {
+/* [R64-REAUD-1][P1] + [R64-REAUD-4][P2]: Explore-only hover bridge spanning the 8px gap between party cards and explore affix popover (0px battle-bar overlap) */
+.nc-hud--party-affix-open .nc-binding-bar[hidden] ~ .nc-bottom-dock .nc-party-strip::before {
   content: '';
   position: absolute;
   left: 0;
   bottom: 100%;
   width: min(368px, 100%);
-  height: 14px;
+  height: 10px;
   pointer-events: auto;
 }
 

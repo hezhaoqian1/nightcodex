@@ -4473,14 +4473,11 @@ export function mountHud(
   };
 
   const onPartyPointerOut = (event: MouseEvent): void => {
-    const leftSlot = readInspectedPartySlot(event.target) !== null;
-    const leftPopover = isInsidePartyAffixPopover(event.target);
-    if (!leftSlot && !leftPopover) {
-      return;
-    }
+    const related = event.relatedTarget;
     if (
-      readInspectedPartySlot(event.relatedTarget) !== null ||
-      isInsidePartyAffixPopover(event.relatedTarget)
+      related !== null &&
+      (related instanceof Element || (typeof Node !== 'undefined' && related instanceof Node)) &&
+      partyStrip.contains(related as Node)
     ) {
       return;
     }
