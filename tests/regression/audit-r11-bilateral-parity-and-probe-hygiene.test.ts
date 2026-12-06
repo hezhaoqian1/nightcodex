@@ -1570,4 +1570,118 @@ describe('Audit R11: Bilateral ExploreScene Parity, Zero-Reflow Polling, Embark 
     );
     expect(cleanReloadLine).not.toContain(SHOTS_ON_NON_COMPARABLE_TAG);
   });
+
+  it('Core [R72-1][P1] + [R72-6][P2]: bossState.charge.interruptKinds=null does not throw, and switch_pact_setup restores pre-boss focus without bogus Tab prefix', () => {
+    const base = createShadowRun(42, 5);
+    const kilnSpec = getBossArchetypeSpec('f3_kiln')!;
+    const kilnCharge = kilnSpec.phaseCharges[2]!;
+    const active = mkUnit('a0', 'echo_eave', 'front', { hp: 78, maxHp: 78, charge: 0 });
+    const setupBench = mkUnit('a1', 'corrode_moss', 'back', { hp: 84, maxHp: 84, charge: 0 });
+    const boss = mkUnit('b0', 'ember_kiln', 'front', { hp: 160, maxHp: 180, shield: 20 });
+
+    // (1) [R72-1][P1]: malformed `interruptKinds: null` (matches sibling @mon-boss [R71-5] hardening)
+    const nullKindsState: RunState = {
+      ...base,
+      floor: 3,
+      phase: 'battle',
+      party: { activeIndex: 0, maxSize: 3, members: [active, setupBench] },
+      battle: {
+        encounterId: 'enc_r72_null_kinds',
+        isBoss: true,
+        turn: 2,
+        enemies: [boss],
+        enemyIntents: [],
+        pactTargetUid: boss.uid,
+        pactFactors: {
+          weakness: 0,
+          sameClanCount: 0,
+          hostility: 10,
+          chanceBp: 1500,
+          breakdown: { baseBp: 2000, weaknessBp: 0, sameClanBp: 0, hostilityPenaltyBp: 500 },
+          bondCondition: null,
+          conditionMet: false,
+        },
+        pactAttempts: 0,
+        maxPactAttempts: 3,
+        enemyShieldBroken: false,
+        enemyAdvantageHits: 0,
+        enemyEnrageStacks: 0,
+        awaitingAction: 'player',
+        skillCooldowns: {},
+        bossState: {
+          archetypeId: 'f3_kiln',
+          bossUid: boss.uid,
+          phase: 2,
+          maxPhases: 2,
+          phaseThresholdsBp: [5000],
+          turnsSinceCharge: 0,
+          summonCount: 0,
+          charge: {
+            ultimateId: kilnCharge.ultimateId,
+            element: kilnCharge.element,
+            remainingTurns: 2,
+            totalTurns: kilnCharge.chargeTurns,
+            interruptKinds: null as unknown as BossChargeState['interruptKinds'],
+            targetRow: kilnCharge.targetRow,
+            basePower: kilnCharge.basePower,
+            pierceShield: kilnCharge.pierceShield,
+            backlashDamageBp: kilnCharge.backlashDamageBp,
+            backlashWeakness: kilnCharge.backlashWeakness,
+            backlashVulnerable: kilnCharge.backlashVulnerable,
+          },
+        },
+      },
+    };
+    expect(() => decideBattleAction(nullKindsState, new BattleUiMirror())).not.toThrow();
+
+    // (2) [R72-6][P2]: front enemy is already bound in Codex -> Section 2 tabs to unbound back enemy;
+    //     when Section 5 (`switch_pact_setup`) switches in `corrode_moss`, MUST restore pre-focus -> clean ['Digit2']!
+    const boundFront = mkUnit('f0', 'echo_eave', 'front', { element: 'earth', hp: 70, maxHp: 78, weakness: 0 });
+    const unboundBack = mkUnit('f1', 'seal_ink', 'back', { element: 'water', hp: 80, maxHp: 80, weakness: 0, hostility: 45 });
+    const activeNoSetup = mkUnit('a0_ns', 'ember_candle', 'front', {
+      element: 'earth',
+      hp: 120,
+      maxHp: 120,
+      charge: 0,
+      skillIds: ['basic_strike'],
+    });
+    const mossSetup = mkUnit('a1_ms', 'corrode_moss', 'back', { element: 'wood', hp: 200, maxHp: 200, charge: 0 });
+    const setupTabState: RunState = {
+      ...base,
+      floor: 1,
+      phase: 'battle',
+      party: { activeIndex: 0, maxSize: 3, members: [activeNoSetup, mossSetup] },
+      battle: {
+        encounterId: 'enc_r72_setup_tab',
+        isBoss: false,
+        turn: 1,
+        enemies: [boundFront, unboundBack],
+        enemyIntents: [],
+        pactTargetUid: boundFront.uid,
+        pactFactors: {
+          weakness: 0,
+          sameClanCount: 0,
+          hostility: 0,
+          chanceBp: 2500,
+          breakdown: { baseBp: 2500, weaknessBp: 0, sameClanBp: 0, hostilityPenaltyBp: 0 },
+          bondCondition: null,
+          conditionMet: true,
+        },
+        pactAttempts: 0,
+        maxPactAttempts: 3,
+        enemyShieldBroken: false,
+        enemyAdvantageHits: 0,
+        enemyEnrageStacks: 0,
+        awaitingAction: 'player',
+        skillCooldowns: {},
+      },
+    };
+    const setupMirror = new BattleUiMirror();
+    const setupPlan = decideBattleAction(setupTabState, setupMirror);
+    expect(setupPlan.reason).toBe('switch_pact_setup_to_slot_2');
+    expect(setupPlan.simInput).toEqual({ type: 'switch_active', memberIndex: 1 });
+    expect(setupPlan.keys).toEqual(['Digit2']);
+    expect(setupMirror.selectedTargetIndex).toBe(0);
+    expect(setupMirror.hasManualTargetSelection).toBe(false);
+  });
 });

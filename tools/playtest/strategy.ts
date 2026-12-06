@@ -1112,11 +1112,28 @@ export function resolveBackRowDamageMultiplier(input: {
   return 0.6;
 }
 
-export function decideBattleAction(state: RunState, mirror: BattleUiMirror): BotActionPlan {
-  const battle = state?.battle;
-  if (battle == null) {
+export function decideBattleAction(rawState: RunState, mirror: BattleUiMirror): BotActionPlan {
+  const rawBattle = rawState?.battle;
+  if (rawBattle == null) {
     throw new Error('decideBattleAction called without active battle');
   }
+  const rawBossCharge = rawBattle.bossState?.charge;
+  const state: RunState =
+    rawBossCharge != null &&
+    !Array.isArray(rawBossCharge.interruptKinds) &&
+    rawBattle.bossState !== undefined
+      ? {
+          ...rawState,
+          battle: {
+            ...rawBattle,
+            bossState: {
+              ...rawBattle.bossState,
+              charge: { ...rawBossCharge, interruptKinds: [] },
+            },
+          },
+        }
+      : rawState;
+  const battle = state.battle!;
   const enemies = Array.isArray(battle.enemies) ? battle.enemies : [];
   const partyMembers = Array.isArray(state.party?.members) ? state.party.members : [];
   const rawActiveIdx = state.party?.activeIndex;
@@ -2101,6 +2118,7 @@ export function decideBattleAction(state: RunState, mirror: BattleUiMirror): Bot
       }
     }
     if (bestBreakerIdx >= 0) {
+      restorePreBossFocus();
       mirror.lastActionWasSwitch = true;
       return {
         keys: [...prefixKeys, `Digit${bestBreakerIdx + 1}`],
@@ -2138,6 +2156,7 @@ export function decideBattleAction(state: RunState, mirror: BattleUiMirror): Bot
 
   // 5. Tactical switch-in of healthy weakness/calm bench ally for early pact setup.
   if (setupBenchIdx >= 0) {
+    restorePreBossFocus();
     mirror.lastActionWasSwitch = true;
     return {
       keys: [...prefixKeys, `Digit${setupBenchIdx + 1}`],
@@ -2419,6 +2438,7 @@ export function decideBattleAction(state: RunState, mirror: BattleUiMirror): Bot
     if (benchIdx >= 0) {
       const switchPreview = step(state, { type: 'switch_active', memberIndex: benchIdx }, CONTENT_PACK);
       if (!switchPreview.lastEvents.some((ev) => ev.type === 'action_ignored')) {
+        restorePreBossFocus();
         mirror.lastActionWasSwitch = true;
         return {
           keys: [...prefixKeys, `Digit${benchIdx + 1}`],
