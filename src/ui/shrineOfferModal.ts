@@ -517,11 +517,15 @@ export function mountShrineOfferModal(
               ? preview.teaserBonusSummary.trim()
               : '';
           const bonusFallbackTeaser =
-            isZeroToOneTeaserEligible && explicitTeaser.length === 0 ? bonusText : '';
+            isZeroToOneTeaserEligible &&
+            preview.nextTier === undefined &&
+            explicitTeaser.length === 0
+              ? bonusText
+              : '';
           const fallbackTeaser =
             isZeroToOneTeaserEligible &&
             explicitTeaser.length === 0 &&
-            bonusFallbackTeaser.length === 0
+            bonusText.length === 0
               ? getRelicSynergyTier1BonusSummary(preview.tag)
               : '';
           const teaserText =
