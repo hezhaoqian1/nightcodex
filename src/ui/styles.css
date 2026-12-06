@@ -102,7 +102,9 @@
 .nc-chronicle-backdrop,
 .nc-chronicle-backdrop *,
 .nc-pact-replace-backdrop,
-.nc-pact-replace-backdrop * {
+.nc-pact-replace-backdrop *,
+.nc-relic-toast-layer,
+.nc-relic-toast-layer * {
   box-sizing: border-box;
 }
 
@@ -130,7 +132,8 @@
 .nc-settlement-backdrop,
 .nc-basecamp-backdrop,
 .nc-chronicle-backdrop,
-.nc-pact-replace-backdrop {
+.nc-pact-replace-backdrop,
+.nc-relic-toast-layer {
   font-family: var(--nc-font-sans);
   font-size: var(--nc-fs-base);
   line-height: 1.4;
@@ -1340,16 +1343,36 @@
   bottom: calc(100% + 8px);
   z-index: 49;
   width: min(368px, 100%);
+  max-height: 220px;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: var(--nc-border-strong) var(--nc-ink-deep);
   padding: 7px 10px;
   display: flex;
   flex-direction: column;
   gap: 5px;
-  pointer-events: none;
+  pointer-events: auto;
   background: rgba(14, 20, 34, 0.98);
   border-color: var(--nc-amber-primary);
   box-shadow:
     inset 0 0 0 1px var(--nc-border-subtle),
     0 10px 26px rgba(11, 15, 26, 0.76);
+}
+
+.nc-party-affix-popover:focus-visible {
+  outline: 2px solid var(--nc-amber-bright);
+  outline-offset: 2px;
+}
+
+/* [R64-REAUD-1][P1] + [R64-REAUD-4][P2]: Explore-only hover bridge spanning the 8px gap between party cards and explore affix popover (0px battle-bar overlap) */
+.nc-hud--party-affix-open .nc-binding-bar[hidden] ~ .nc-bottom-dock .nc-party-strip::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  bottom: 100%;
+  width: min(368px, 100%);
+  height: 10px;
+  pointer-events: auto;
 }
 
 /* [R63-AUD-1][P1]: In battle, dock .nc-party-affix-popover cleanly in the open right bay beside .nc-binding-bar (0px overlap) */
@@ -2299,6 +2322,21 @@
   left: auto;
   transform: none;
   width: min(244px, calc(50vw - 386px));
+}
+
+/* [R64-AUD-1][P0]: Wrap 244px victory toast header & long synergy tags cleanly at 1280x720 as well as compact viewports */
+.nc-relic-toast-layer--victory .nc-relic-toast-head {
+  flex-wrap: wrap;
+  gap: 4px 6px;
+}
+
+.nc-relic-toast-layer--victory .nc-relic-toast-tag {
+  max-width: 100%;
+  white-space: normal;
+}
+
+.nc-relic-toast-layer--victory .nc-relic-toast-name {
+  overflow-wrap: anywhere;
 }
 
 .nc-relic-toast--combat {
@@ -3340,6 +3378,13 @@
 
 .nc-hud--skill-open .nc-coach-strip--battle,
 .nc-hud--relic-open .nc-coach-strip--battle {
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+}
+
+/* [R64-AUD-2][P1]: Hide battle coach strip when party-affix popover docks in the right battle bay */
+.nc-hud--party-affix-open .nc-coach-strip--battle {
   opacity: 0;
   visibility: hidden;
   pointer-events: none;
@@ -4456,6 +4501,16 @@
   overflow-wrap: anywhere;
 }
 
+.nc-shrine-synergy-bonus--teaser {
+  border: 1px dashed var(--nc-border-strong);
+  border-left: 2px solid var(--nc-border-strong);
+  background: var(--nc-ink-deep);
+  color: var(--nc-text-secondary);
+  font-size: var(--nc-fs-xs);
+  font-weight: 500;
+  line-height: 1.3;
+}
+
 .nc-shrine-synergy-chip .nc-shrine-synergy-bonus {
   padding: 0 0 0 4px;
   border: 0;
@@ -4491,7 +4546,7 @@
   width: 100%;
   flex-shrink: 0;
   padding-top: 8px;
-  border-top: 1px solid var(--nc-border-subtle);
+  border-top: 1px solid var(--nc-border-strong);
   text-align: center;
   font-size: var(--nc-fs-xs);
   font-weight: 600;
@@ -4755,7 +4810,7 @@
 
 .nc-sanctuary-card-cta {
   padding-top: 8px;
-  border-top: 1px solid var(--nc-border-subtle);
+  border-top: 1px solid var(--nc-border-strong);
   text-align: center;
   font-size: var(--nc-fs-xs);
   font-weight: 600;
@@ -5044,7 +5099,7 @@
   width: 100%;
   flex-shrink: 0;
   padding-top: 8px;
-  border-top: 1px solid var(--nc-border-subtle);
+  border-top: 1px solid var(--nc-border-strong);
   text-align: center;
   font-size: var(--nc-fs-xs);
   font-weight: 600;
@@ -5949,7 +6004,7 @@
   width: 100%;
   flex-shrink: 0;
   padding-top: 8px;
-  border-top: 1px solid var(--nc-border-subtle);
+  border-top: 1px solid var(--nc-border-strong);
   text-align: center;
   font-size: var(--nc-fs-xs);
   font-weight: 600;
@@ -7571,6 +7626,12 @@
   .nc-relic-panel--has-synergies .nc-relic-list {
     max-height: 56px;
   }
+
+  /* [R64-AUD-2][P1] + [R64-REAUD-2][P1]: Clear 124px synergy relic panel (112+18=130>124) and 3-row FOE_BACK_SLOTS[0] mini-plate y=444 even on 124px active slot (720-12-124-18-120=446>=444) */
+  .nc-binding-bar:not([hidden]) ~ .nc-bottom-dock .nc-party-affix-popover {
+    bottom: calc(100% + 18px);
+    max-height: 120px;
+  }
 }
 
 /* R56-B Polish #3 + R57 Audit [P2-3]: desktop 720p blocked skill popover width breathing room (preserves <= 1220px, 1024x640 & <= 680px short-wide viewports) */
@@ -8654,9 +8715,10 @@
     width: min(860px, 100%);
   }
 
-  /* [R63-REAUD-3][P2]: At 1920x1080 (>=1680x940), shift battle party-affix popover clear of 860px .nc-binding-bar */
+  /* [R63-REAUD-3][P2] + [R64-AUD-2][P1]: At 1920x1080 (>=1680x940), shift battle party-affix popover clear of 860px .nc-binding-bar & 170px synergy relic panel (138+40=178>170) */
   .nc-binding-bar:not([hidden]) ~ .nc-bottom-dock .nc-party-affix-popover {
     left: calc(860px + 12px);
+    bottom: calc(100% + 40px);
     width: min(380px, calc(100vw - 912px));
   }
 
@@ -11130,7 +11192,7 @@
   .nc-binding-bar:not([hidden]) ~ .nc-bottom-dock .nc-party-affix-popover {
     left: calc(668px + 8px);
     right: auto;
-    bottom: calc(100% + 8px);
+    bottom: calc(100% + 14px);
     width: min(324px, calc(100vw - 700px));
   }
 }
@@ -11138,6 +11200,15 @@
 @media (max-height: 680px) {
   .nc-relic-popover {
     max-height: 122px;
+  }
+
+  .nc-party-affix-popover {
+    max-height: 122px;
+  }
+
+  /* [R64-REAUD-2][P1]: Match (0,4,0) battle selector specificity to override <=780px rule and clear scaled 3-row FOE_BACK_SLOTS[0] y=387.2 (640-6-110-14-118=392>=387.2) */
+  .nc-binding-bar:not([hidden]) ~ .nc-bottom-dock .nc-party-affix-popover {
+    max-height: 118px;
   }
 
   .nc-binding-bar[hidden] + .nc-bottom-dock .nc-relic-popover {

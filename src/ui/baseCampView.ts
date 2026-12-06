@@ -176,6 +176,126 @@ function isUnsafeKey(key: string): boolean {
   return key === '__proto__' || key === 'constructor' || key === 'prototype';
 }
 
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+interface ResolvedBaseCampCodexMetrics {
+  readonly discoveredSet: ReadonlySet<string>;
+  readonly boundSet: ReadonlySet<string>;
+  readonly codexTotalSpecies: number;
+  readonly codexBoundCount: number;
+  readonly effectiveBp: number;
+}
+
+function buildValidSpeciesIdSet(content: ContentPack): ReadonlySet<string> {
+  const validSpeciesIds = new Set<string>();
+  for (const sp of content.species) {
+    if (typeof sp.id === 'string' && sp.id.trim().length > 0 && !isUnsafeKey(sp.id)) {
+      validSpeciesIds.add(sp.id);
+    }
+  }
+  return validSpeciesIds;
+}
+
+/**
+ * Single authoritative Codex resonance projection shared by both `buildBaseCampView`
+ * and `buildLiveBaseCampView`, ensuring header `+X.X% (M/N)` and `lastRun.bonusPctAfter`
+ * never diverge on legacy or malformed saves.
+ */
+function resolveBaseCampCodexMetrics(
+  content: ContentPack,
+  meta: BaseCampMetaInput,
+  validSpeciesIds: ReadonlySet<string>,
+): ResolvedBaseCampCodexMetrics {
+  const discoveredSet = new Set<string>();
+  const boundSet = new Set<string>();
+  const codex = isPlainObject(meta.codex) ? meta.codex : null;
+  const rawEntries = codex !== null && isPlainObject(codex.entries) ? codex.entries : null;
+
+  if (rawEntries !== null) {
+    for (const key of Object.keys(rawEntries)) {
+      if (isUnsafeKey(key) || !Object.prototype.hasOwnProperty.call(rawEntries, key)) {
+        continue;
+      }
+      const entry = rawEntries[key];
+      if (!isPlainObject(entry)) {
+        continue;
+      }
+      const rawId = typeof entry.speciesId === 'string' && entry.speciesId.length > 0 ? entry.speciesId : key;
+      if (!validSpeciesIds.has(rawId)) {
+        continue;
+      }
+      const pacted = safeNonNegInt(entry.pactedCount as number | undefined, 0);
+      const seen = safeNonNegInt(entry.seenCount as number | undefined, 0);
+      if (pacted > 0) {
+        boundSet.add(rawId);
+        discoveredSet.add(rawId);
+      } else if (seen > 0) {
+        discoveredSet.add(rawId);
+      }
+    }
+  }
+
+  if (Array.isArray(meta.boundSpeciesIds)) {
+    for (const rawId of meta.boundSpeciesIds) {
+      if (typeof rawId !== 'string') {
+        continue;
+      }
+      const id = rawId.trim();
+      if (validSpeciesIds.has(id)) {
+        boundSet.add(id);
+        discoveredSet.add(id);
+      }
+    }
+  }
+
+  const rawMetaTotalSpecies = safeNonNegInt(codex?.totalSpeciesCount as number | undefined, 0);
+  const codexTotalSpecies = Math.max(content.species.length, rawMetaTotalSpecies);
+  const rawMetaPactedCount = safeNonNegInt(codex?.pactedSpeciesCount as number | undefined, 0);
+  const codexBoundCount = Math.min(
+    codexTotalSpecies,
+    Math.max(boundSet.size, rawMetaPactedCount),
+  );
+
+  // Project global bonus from CodexSnapshot bp; defensively recompute against expanded
+  // catalog totalSpecies when a legacy save carries a stale smaller totalSpeciesCount
+  // (e.g. legacy 48/48 save with 1000 bp booting directly into an 84-species Base Camp).
+  const rawBp = codex?.globalBonusBp;
+  const hasStaleCodexDenominator =
+    codexTotalSpecies > 0 &&
+    rawMetaTotalSpecies > 0 &&
+    rawMetaTotalSpecies < codexTotalSpecies &&
+    (boundSet.size > 0 || codexBoundCount >= rawMetaTotalSpecies);
+
+  let effectiveBp: number;
+  if (hasStaleCodexDenominator) {
+    effectiveBp = Math.min(1000, Math.floor((codexBoundCount * 1000) / codexTotalSpecies));
+  } else if (typeof rawBp === 'number' && Number.isFinite(rawBp) && rawBp >= 0) {
+    effectiveBp = Math.min(1000, Math.floor(rawBp));
+    if (
+      effectiveBp === 0 &&
+      codexBoundCount > 0 &&
+      codexTotalSpecies > 0 &&
+      rawMetaPactedCount === 0
+    ) {
+      effectiveBp = Math.min(1000, Math.floor((codexBoundCount * 1000) / codexTotalSpecies));
+    }
+  } else if (codexBoundCount > 0 && codexTotalSpecies > 0) {
+    effectiveBp = Math.min(1000, Math.floor((codexBoundCount * 1000) / codexTotalSpecies));
+  } else {
+    effectiveBp = 0;
+  }
+
+  return {
+    discoveredSet,
+    boundSet,
+    codexTotalSpecies,
+    codexBoundCount,
+    effectiveBp,
+  };
+}
+
 function safeNonNegInt(value: number | undefined, fallback = 0): number {
   if (typeof value !== 'number' || !Number.isFinite(value)) {
     return fallback;
@@ -403,16 +523,14 @@ export function buildBaseCampView(input: BuildBaseCampViewInput): BaseCampView {
   const lastRun = input.lastRun ?? null;
   const maxPartySize = MAX_BASE_CAMP_PARTY_SIZE;
 
-  const validSpeciesIds = new Set<string>();
-  for (const sp of content.species) {
-    if (sp.id.trim().length > 0 && !isUnsafeKey(sp.id)) {
-      validSpeciesIds.add(sp.id);
-    }
-  }
+  const validSpeciesIds = buildValidSpeciesIdSet(content);
 
   const ruleBySpeciesId = new Map<string, BaseCampUnlockRuleDef>();
-  if (input.starterUnlockRules) {
+  if (Array.isArray(input.starterUnlockRules)) {
     for (const rule of input.starterUnlockRules) {
+      if (!rule || typeof rule.speciesId !== 'string') {
+        continue;
+      }
       const id = rule.speciesId.trim();
       if (id.length > 0 && !isUnsafeKey(id) && validSpeciesIds.has(id) && !ruleBySpeciesId.has(id)) {
         ruleBySpeciesId.set(id, rule);
@@ -420,40 +538,9 @@ export function buildBaseCampView(input: BuildBaseCampViewInput): BaseCampView {
     }
   }
 
-  // Extract discovered & bound species from CodexSnapshot (+ optional forward-compat boundSpeciesIds)
-  const discoveredSet = new Set<string>();
-  const boundSet = new Set<string>();
-  const rawEntries = meta.codex?.entries ?? {};
-  for (const key of Object.keys(rawEntries)) {
-    if (isUnsafeKey(key) || !Object.prototype.hasOwnProperty.call(rawEntries, key)) {
-      continue;
-    }
-    const entry = rawEntries[key];
-    if (!entry) {
-      continue;
-    }
-    const id = entry.speciesId || key;
-    if (!validSpeciesIds.has(id)) {
-      continue;
-    }
-    const pacted = safeNonNegInt(entry.pactedCount, 0);
-    const seen = safeNonNegInt(entry.seenCount, 0);
-    if (pacted > 0) {
-      boundSet.add(id);
-      discoveredSet.add(id);
-    } else if (seen > 0) {
-      discoveredSet.add(id);
-    }
-  }
-  if (meta.boundSpeciesIds) {
-    for (const rawId of meta.boundSpeciesIds) {
-      const id = rawId.trim();
-      if (validSpeciesIds.has(id)) {
-        boundSet.add(id);
-        discoveredSet.add(id);
-      }
-    }
-  }
+  // Extract discovered, bound species & authoritative Codex bonus via unified helper
+  const codexMetrics = resolveBaseCampCodexMetrics(content, meta, validSpeciesIds);
+  const { discoveredSet, boundSet, codexTotalSpecies, codexBoundCount, effectiveBp } = codexMetrics;
 
   // Resolve default starters (standard 3 + any rule marked defaultUnlocked)
   const defaultStarterList: string[] = [];
@@ -481,8 +568,11 @@ export function buildBaseCampView(input: BuildBaseCampViewInput): BaseCampView {
   // Resolve unlocked starter set
   const unlockedSet = new Set<string>(defaultStarterList);
   const explicitUnlocked = input.unlockedStarterIds ?? meta.unlockedStarterIds;
-  if (explicitUnlocked !== undefined) {
+  if (Array.isArray(explicitUnlocked)) {
     for (const rawId of explicitUnlocked) {
+      if (typeof rawId !== 'string') {
+        continue;
+      }
       const id = rawId.trim();
       if (validSpeciesIds.has(id)) {
         unlockedSet.add(id);
@@ -496,8 +586,11 @@ export function buildBaseCampView(input: BuildBaseCampViewInput): BaseCampView {
 
   // Sanitize selectedStarterIds strictly against unlocked starters (deduped, capped to 3; fallback to defaults if empty)
   const selectedList: string[] = [];
-  if (input.selectedStarterIds !== undefined) {
+  if (Array.isArray(input.selectedStarterIds)) {
     for (const rawId of input.selectedStarterIds) {
+      if (typeof rawId !== 'string') {
+        continue;
+      }
       const id = rawId.trim();
       if (unlockedSet.has(id) && !selectedList.includes(id)) {
         selectedList.push(id);
@@ -528,14 +621,28 @@ export function buildBaseCampView(input: BuildBaseCampViewInput): BaseCampView {
   // Identify newly unlocked starters from lastRun
   const unlockedJustNowSet = new Set<string>();
   if (lastRun !== null) {
-    for (const beast of lastRun.newlyBoundBeasts) {
-      if (unlockedSet.has(beast.speciesId) && !defaultStarterSet.has(beast.speciesId)) {
-        unlockedJustNowSet.add(beast.speciesId);
+    if (Array.isArray(lastRun.newlyBoundBeasts)) {
+      for (const beast of lastRun.newlyBoundBeasts) {
+        if (
+          beast &&
+          typeof beast.speciesId === 'string' &&
+          unlockedSet.has(beast.speciesId) &&
+          !defaultStarterSet.has(beast.speciesId)
+        ) {
+          unlockedJustNowSet.add(beast.speciesId);
+        }
       }
     }
-    for (const notice of lastRun.unlockNotices) {
-      if (notice.kind === 'starter' && notice.speciesId && unlockedSet.has(notice.speciesId)) {
-        unlockedJustNowSet.add(notice.speciesId);
+    if (Array.isArray(lastRun.unlockNotices)) {
+      for (const notice of lastRun.unlockNotices) {
+        if (
+          notice &&
+          notice.kind === 'starter' &&
+          typeof notice.speciesId === 'string' &&
+          unlockedSet.has(notice.speciesId)
+        ) {
+          unlockedJustNowSet.add(notice.speciesId);
+        }
       }
     }
   }
@@ -545,36 +652,6 @@ export function buildBaseCampView(input: BuildBaseCampViewInput): BaseCampView {
   const runsAttempted = safeNonNegInt(meta.runsAttempted, 0);
   const runsCompleted = safeNonNegInt(meta.runsCompleted, 0);
 
-  const rawMetaTotalSpecies = safeNonNegInt(meta.codex?.totalSpeciesCount, 0);
-  const codexTotalSpecies = Math.max(content.species.length, rawMetaTotalSpecies);
-  const codexBoundCount = Math.min(
-    codexTotalSpecies,
-    Math.max(boundSet.size, safeNonNegInt(meta.codex?.pactedSpeciesCount, 0)),
-  );
-
-  // Project global bonus from CodexSnapshot bp; defensively recompute against expanded
-  // catalog totalSpecies when a legacy save carries a stale smaller totalSpeciesCount
-  // (e.g. legacy 48/48 save with 1000 bp booting directly into an 84-species Base Camp).
-  const rawBp = meta.codex?.globalBonusBp;
-  const hasStaleCodexDenominator =
-    codexTotalSpecies > 0 &&
-    rawMetaTotalSpecies > 0 &&
-    rawMetaTotalSpecies < codexTotalSpecies &&
-    (boundSet.size > 0 || codexBoundCount >= rawMetaTotalSpecies);
-  let effectiveBp = hasStaleCodexDenominator
-    ? Math.min(1000, Math.floor((codexBoundCount * 1000) / codexTotalSpecies))
-    : typeof rawBp === 'number' && Number.isFinite(rawBp) && rawBp >= 0
-      ? Math.min(1000, Math.floor(rawBp))
-      : 0;
-  if (
-    !hasStaleCodexDenominator &&
-    effectiveBp === 0 &&
-    codexBoundCount > 0 &&
-    codexTotalSpecies > 0 &&
-    safeNonNegInt(meta.codex?.pactedSpeciesCount, 0) === 0
-  ) {
-    effectiveBp = Math.min(1000, Math.floor((codexBoundCount * 1000) / codexTotalSpecies));
-  }
   const globalBonusPct = bpToTenths(effectiveBp) / 10;
   const formattedBonusPct = formatBonusPctNumber(globalBonusPct);
   const globalBonusSummary =
@@ -898,11 +975,19 @@ export function buildLiveBaseCampView(input: BuildLiveBaseCampViewInput): BaseCa
   );
 
   let lastRun: BaseCampLastRunView | null = input.lastRunOverride ?? null;
-  if (lastRun === null && meta.lastRunSummary !== undefined && meta.lastRunSummary !== null) {
+  if (lastRun === null && isPlainObject(meta.lastRunSummary)) {
     const summary = meta.lastRunSummary;
+    const validSpeciesIds = buildValidSpeciesIdSet(content);
+    const codexMetrics = resolveBaseCampCodexMetrics(content, meta, validSpeciesIds);
     const speciesById = new Map(content.species.map((s) => [s.id, s] as const));
     const newlyBoundBeasts: NewlyBoundBeastView[] = [];
-    for (const spId of summary.newlyPactedSpeciesIds) {
+    const rawNewlyPacted = Array.isArray(summary.newlyPactedSpeciesIds)
+      ? summary.newlyPactedSpeciesIds
+      : [];
+    for (const spId of rawNewlyPacted) {
+      if (typeof spId !== 'string') {
+        continue;
+      }
       const sp = speciesById.get(spId);
       if (sp) {
         newlyBoundBeasts.push({
@@ -913,9 +998,8 @@ export function buildLiveBaseCampView(input: BuildLiveBaseCampViewInput): BaseCa
         });
       }
     }
-    const rawMetaTotalAfter = safeNonNegInt(meta.codex.totalSpeciesCount, 0);
-    const totalSpecies = Math.max(1, content.species.length, rawMetaTotalAfter);
-    const boundAfter = Math.min(totalSpecies, safeNonNegInt(meta.codex.pactedSpeciesCount, 0));
+    const totalSpecies = Math.max(1, codexMetrics.codexTotalSpecies);
+    const boundAfter = codexMetrics.codexBoundCount;
     const rawBefore =
       typeof input.previousCodexBoundCount === 'number' &&
       Number.isFinite(input.previousCodexBoundCount)
@@ -925,13 +1009,7 @@ export function buildLiveBaseCampView(input: BuildLiveBaseCampViewInput): BaseCa
           ? safeNonNegInt(summary.codexBoundBefore, 0)
           : Math.max(0, boundAfter - newlyBoundBeasts.length);
     const boundBefore = Math.min(boundAfter, rawBefore);
-    const rawBpAfter = meta.codex.globalBonusBp;
-    const hasStaleLastRunDenominator = rawMetaTotalAfter > 0 && rawMetaTotalAfter < totalSpecies;
-    const bpAfter = hasStaleLastRunDenominator
-      ? Math.min(1000, Math.floor((boundAfter * 1000) / totalSpecies))
-      : typeof rawBpAfter === 'number' && Number.isFinite(rawBpAfter)
-        ? Math.max(0, Math.min(1000, Math.floor(rawBpAfter)))
-        : Math.min(1000, Math.floor((boundAfter * 1000) / totalSpecies));
+    const bpAfter = codexMetrics.effectiveBp;
     const bpBefore =
       boundBefore >= boundAfter
         ? bpAfter
@@ -942,20 +1020,37 @@ export function buildLiveBaseCampView(input: BuildLiveBaseCampViewInput): BaseCa
     const bonusDeltaLabel =
       deltaTenths > 0 ? `+${formatBonusPctNumber(deltaTenths / 10)}%` : null;
 
-    const unlockNotices: BaseCampUnlockNoticeView[] = (meta.lastRunUnlocks ?? []).map((u) => ({
-      id: u.id,
-      kind: u.kind === 'starter_species' ? 'starter' : 'milestone',
-      title: `✦ ${u.title}`,
-      detail: u.detail,
-      ...(u.speciesId !== undefined ? { speciesId: u.speciesId } : {}),
-    }));
+    const rawUnlocks = Array.isArray(meta.lastRunUnlocks) ? meta.lastRunUnlocks : [];
+    const unlockNotices: BaseCampUnlockNoticeView[] = [];
+    for (const u of rawUnlocks) {
+      if (!isPlainObject(u)) {
+        continue;
+      }
+      const id = typeof u.id === 'string' ? u.id : '';
+      const title = typeof u.title === 'string' ? u.title : '';
+      const detail = typeof u.detail === 'string' ? u.detail : '';
+      if (id.length === 0 && title.length === 0) {
+        continue;
+      }
+      const speciesId = typeof u.speciesId === 'string' ? u.speciesId : undefined;
+      unlockNotices.push({
+        id,
+        kind: u.kind === 'starter_species' ? 'starter' : 'milestone',
+        title: `✦ ${title}`,
+        detail,
+        ...(speciesId !== undefined ? { speciesId } : {}),
+      });
+    }
 
     lastRun = {
       outcome: summary.outcome === 'victory' ? 'victory' : 'defeat',
-      floorReached: safeNonNegInt(summary.floorReached, 1),
-      maxFloor: Math.max(1, safeNonNegInt(summary.maxFloors, 5)),
-      battlesWon: safeNonNegInt(summary.battlesWon, 0),
-      relicsCollected: safeNonNegInt(input.relicsCollected ?? summary.relicsCollected, 0),
+      floorReached: safeNonNegInt(summary.floorReached as number | undefined, 1),
+      maxFloor: Math.max(1, safeNonNegInt(summary.maxFloors as number | undefined, 5)),
+      battlesWon: safeNonNegInt(summary.battlesWon as number | undefined, 0),
+      relicsCollected: safeNonNegInt(
+        (input.relicsCollected ?? summary.relicsCollected) as number | undefined,
+        0,
+      ),
       newlyBoundBeasts,
       codexBoundBefore: boundBefore,
       codexBoundAfter: boundAfter,
@@ -971,7 +1066,9 @@ export function buildLiveBaseCampView(input: BuildLiveBaseCampViewInput): BaseCa
   return buildBaseCampView({
     content,
     meta,
-    selectedStarterIds: meta.selectedStarterIds ?? defaultStarters,
+    selectedStarterIds: Array.isArray(meta.selectedStarterIds)
+      ? meta.selectedStarterIds
+      : defaultStarters,
     unlockedStarterIds: evaluation.unlockedStarterIds,
     starterUnlockRules,
     restrictToStarterPool: true,

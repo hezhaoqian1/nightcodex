@@ -164,6 +164,10 @@ export interface BindingFactorBreakdown {
   readonly sameClanCount: number;
   readonly sameClanBonusPct: number;
   readonly hostilityPenaltyPct: number;
+  /** Optional floor-wide global hostility contributing to effective hostility (projected by liveAdapter). */
+  readonly floorHostility?: number;
+  /** Optional target individual hostility (base + battle enrage - calm, projected by liveAdapter). */
+  readonly targetHostility?: number;
   readonly relicAffixBonusPct?: number;
   readonly relicAffixBonusDetails?: readonly string[];
 }
@@ -296,6 +300,11 @@ export interface RelicOfferSynergyPreview {
   readonly threshold: 2 | 3;
   readonly chipLabel: string;
   readonly bonusSummary: string;
+  /**
+   * Optional 2-piece resonance teaser bonus populated for `0→1（差1共鸣）` previews so players
+   * evaluating their first relic of a tag can immediately see what 2 pieces unlock.
+   */
+  readonly teaserBonusSummary?: string;
 }
 
 export interface RelicView {

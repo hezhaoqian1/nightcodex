@@ -3525,6 +3525,16 @@ export class ExploreScene extends Phaser.Scene {
     frameAccumSec: 0,
     intervalSec: STAGE_FRAME_INTERVAL_SEC,
   };
+  private readonly scratchEntranceFocusPos: { x: number; y: number } = { x: 0, y: 0 };
+  private readonly scratchEntranceExploreOpts: {
+    dungeonView: DungeonRenderView | undefined;
+    cameraOverride: Point2D;
+    spritesOverride: readonly StageEncounterSprite[];
+  } = {
+    dungeonView: undefined,
+    cameraOverride: ZERO_POINT,
+    spritesOverride: EMPTY_STAGE_ENCOUNTER_SPRITES,
+  };
   private pendingBattleBackdropPrebake = false;
   private battleSpotlightCanvas: HTMLCanvasElement | null = null;
   private gpuWarmupCanvas: HTMLCanvasElement | null = null;
@@ -9420,6 +9430,7 @@ export class ExploreScene extends Phaser.Scene {
         prevBattleView !== null &&
         nextState.phase === 'explore' &&
         !hadFlee &&
+        (nextState.pendingBattleReward == null || nextState.pendingBattleReward.source === 'boss') &&
         (pactSucceeded || hadBattleFinishStrike);
       if (keepOutro) {
         const closingEvents = projectSimBattleEvents(
@@ -11611,25 +11622,37 @@ export class ExploreScene extends Phaser.Scene {
       this.battleEntranceExploreVm !== null
     ) {
       const dungeonView = this.battleEntranceExploreDungeonView ?? this.stageDungeonView;
-      const focusPos: Point2D = { x: entSnap.cameraFocusX, y: entSnap.cameraFocusY };
+      const focusPos = this.scratchEntranceFocusPos;
+      focusPos.x = entSnap.cameraFocusX;
+      focusPos.y = entSnap.cameraFocusY;
+      this.scratchEntranceExploreOpts.dungeonView = dungeonView;
+      this.scratchEntranceExploreOpts.cameraOverride = focusPos;
+      this.scratchEntranceExploreOpts.spritesOverride = this.battleEntranceExploreSprites;
       ctx.save();
-      if (entSnap.cameraZoom > 1.0005) {
-        ctx.translate(w * 0.5, h * 0.5);
-        ctx.scale(entSnap.cameraZoom, entSnap.cameraZoom);
-        ctx.translate(-w * 0.5, -h * 0.5);
+      try {
+        if (entSnap.cameraZoom > 1.0005) {
+          ctx.translate(w * 0.5, h * 0.5);
+          ctx.scale(entSnap.cameraZoom, entSnap.cameraZoom);
+          ctx.translate(-w * 0.5, -h * 0.5);
+        }
+        this.renderExploreStage(
+          ctx,
+          this.battleEntranceExploreVm,
+          w,
+          h,
+          this.scratchEntranceExploreOpts,
+        );
+        if (dungeonView.width > 0 && dungeonView.height > 0) {
+          const metrics = computeViewportMetrics(dungeonView, w, h, focusPos);
+          const ex = metrics.originX + (entSnap.enemyWorldPos.x + 0.5) * metrics.tileSize;
+          const ey = metrics.originY + (entSnap.enemyWorldPos.y + 0.5) * metrics.tileSize;
+          this.battleEntrance.drawExploreAlert(ctx, ex, ey, metrics.tileSize, w, h);
+        }
+      } finally {
+        this.scratchEntranceExploreOpts.dungeonView = undefined;
+        this.scratchEntranceExploreOpts.spritesOverride = EMPTY_STAGE_ENCOUNTER_SPRITES;
+        ctx.restore();
       }
-      this.renderExploreStage(ctx, this.battleEntranceExploreVm, w, h, {
-        dungeonView,
-        cameraOverride: focusPos,
-        spritesOverride: this.battleEntranceExploreSprites,
-      });
-      if (dungeonView.width > 0 && dungeonView.height > 0) {
-        const metrics = computeViewportMetrics(dungeonView, w, h, focusPos);
-        const ex = metrics.originX + (entSnap.enemyWorldPos.x + 0.5) * metrics.tileSize;
-        const ey = metrics.originY + (entSnap.enemyWorldPos.y + 0.5) * metrics.tileSize;
-        this.battleEntrance.drawExploreAlert(ctx, ex, ey, metrics.tileSize, w, h);
-      }
-      ctx.restore();
       this.battleEntrance.drawOverlay(ctx, w, h);
     } else if (vm.phase === 'battle' && vm.battle !== null) {
       this.renderBattleStage(ctx, vm.battle, w, h, false, entSnap.active ? entSnap : null);
@@ -11693,7 +11716,7 @@ export class ExploreScene extends Phaser.Scene {
     width: number,
     height: number,
     entranceOpts?: {
-      readonly dungeonView: DungeonRenderView;
+      readonly dungeonView?: DungeonRenderView;
       readonly cameraOverride: Point2D;
       readonly spritesOverride: readonly StageEncounterSprite[];
     },
@@ -14294,19 +14317,23 @@ export class ExploreScene extends Phaser.Scene {
       this.cachedSynergyHudInBattle = true;
       this.vfx.setRelicSynergyHudBounds(activeSynergyHudRect);
     }
+    const isBattleOutroRender =
+      this.battleOutroView !== null && battle === this.battleOutroView;
     if (drawStagePlates) {
       const allyBadgeAlpha = entrance !== null ? entrance.plateAlpha : 1;
       const allyBadgeSlideX = entrance !== null ? entrance.allyBackSlideX : 0;
-      for (let i = 0; i < allies.length; i += 1) {
-        const entry = allies[i];
-        if (entry && !entry.isFront) {
-          const isHovered =
-            allowBackAllyHover &&
-            this.hoveredBackAllyPartyIndex !== null &&
-            !entry.unit.isActive &&
-            entry.unit.hp > 0 &&
-            this.resolveBackAllyPartySlotIndex(entry) === this.hoveredBackAllyPartyIndex;
-          this.drawBackAllyKeyBadge(ctx, entry, allyBadgeSlideX, allyBadgeAlpha, isHovered);
+      if (!isBattleOutroRender) {
+        for (let i = 0; i < allies.length; i += 1) {
+          const entry = allies[i];
+          if (entry && !entry.isFront) {
+            const isHovered =
+              allowBackAllyHover &&
+              this.hoveredBackAllyPartyIndex !== null &&
+              !entry.unit.isActive &&
+              entry.unit.hp > 0 &&
+              this.resolveBackAllyPartySlotIndex(entry) === this.hoveredBackAllyPartyIndex;
+            this.drawBackAllyKeyBadge(ctx, entry, allyBadgeSlideX, allyBadgeAlpha, isHovered);
+          }
         }
       }
 
@@ -14435,6 +14462,7 @@ export class ExploreScene extends Phaser.Scene {
           battle.enemyEnrageStacks ?? 0,
           effectiveHostility,
           isPrimaryTargeted,
+          baseFloorHostility,
         );
       }
       ctx.restore();
@@ -14444,13 +14472,16 @@ export class ExploreScene extends Phaser.Scene {
 
     // Fixed Anchor #1: Invariant Turn Order Rail at BATTLE_FIXED_ANCHORS.turnOrderRail (640, 68)
     // Drawn BEFORE overlay VFX so callouts & boss intro banner never get buried behind drawBossHudBar.
+    // Suppressed during post-pact outro (hidePrimaryFoePlate) so bound foe never lingers alive on the rail.
     if (drawStagePlates) {
       ctx.save();
       if (entrance !== null) {
         ctx.translate(0, entrance.plateOffsetY);
         ctx.globalAlpha *= entrance.plateAlpha;
       }
-      this.drawFixedTurnOrderRail(ctx, battle, primaryFoe, isWarmup);
+      if (!hidePrimaryFoePlate) {
+        this.drawFixedTurnOrderRail(ctx, battle, primaryFoe, isWarmup);
+      }
       if (showBossHudBar && !hidePrimaryFoePlate && battle.bossStage !== undefined) {
         const calm = this.reducedMotion || this.reducedStimulus;
         drawBossHudBar(ctx, battle.bossStage, this.elapsedSec, calm, width);
@@ -15756,7 +15787,7 @@ export class ExploreScene extends Phaser.Scene {
 
     let nextRowY = pillY + 21.5;
     if (intentVisual !== null) {
-      ctx.strokeStyle = withAlpha(PALETTE.borderSubtle, 0.65);
+      ctx.strokeStyle = withAlpha(PALETTE.borderStrong, 0.9);
       ctx.lineWidth = 1;
       ctx.beginPath();
       ctx.moveTo(pillX + 8, nextRowY);
@@ -15777,7 +15808,7 @@ export class ExploreScene extends Phaser.Scene {
     }
 
     if (hasStatuses) {
-      ctx.strokeStyle = withAlpha(PALETTE.borderSubtle, 0.45);
+      ctx.strokeStyle = withAlpha(PALETTE.borderStrong, 0.9);
       ctx.lineWidth = 1;
       ctx.beginPath();
       ctx.moveTo(pillX + 8, nextRowY);
@@ -16116,6 +16147,7 @@ export class ExploreScene extends Phaser.Scene {
     enrageStacks: number,
     effectiveHostility: number,
     isSelectedTarget: boolean,
+    baseFloorHostility = 0,
   ): void {
     const safeHp = safeInt(foe.hp, 0);
     const safeMaxHp = safeInt(foe.maxHp, 1);
@@ -16381,16 +16413,35 @@ export class ExploreScene extends Phaser.Scene {
       2.2,
     );
 
-    const hostilityX = plateX + 142;
+    const safeFloorHostility = Math.max(0, safeInt(baseFloorHostility, 0));
+    const unitHostility = Math.max(0, safeHostility - safeFloorHostility);
+    const showHostilityBreakdown = safeFloorHostility > 0;
+    const hostilityX = showHostilityBreakdown ? plateX + 102 : plateX + 142;
     drawStatusGlyph(ctx, 'hostility', hostilityX + 7, row3Y, 13, STATUS_GLYPH_HOSTILITY_OPTS);
+    const hostilityText = `敌意 ${safeHostility}`;
     drawHaloText(
       ctx,
-      `敌意 ${safeHostility}`,
+      hostilityText,
       hostilityX + 18,
       row3Y + 0.5,
       PALETTE.foeOchre,
       2.2,
     );
+    if (showHostilityBreakdown) {
+      const breakdownX = hostilityX + 18 + this.measureMono12CeilWidth(ctx, hostilityText) + 4;
+      const breakdownMaxW = plateX + plateW - 8 - breakdownX;
+      if (breakdownMaxW >= 36) {
+        drawHaloText(
+          ctx,
+          `(层${safeFloorHostility}+兽${unitHostility})`,
+          breakdownX,
+          row3Y + 0.5,
+          PALETTE.textSecondary,
+          2,
+          breakdownMaxW,
+        );
+      }
+    }
 
     // Row 4: Telegraphed enemy intent strip supporting attack / snipe / sweep / shield / heal / debuff
     if (intent !== null && safeHp > 0) {

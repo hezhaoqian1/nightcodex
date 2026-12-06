@@ -51,7 +51,7 @@ import {
   collectProbeTelemetry,
   endWalkSession,
   installPassiveProbe,
-  markGameplayReady,
+  markGameplayReadyAndAnchor,
   readDomSnapshot,
   waitForBlitStationary,
   type FramePacingSummary,
@@ -444,7 +444,7 @@ async function openFreshGamePage(
     await waitForAppReady(page);
     const motionVerification = await configureMotionPreset(page, preset);
     await sleep(60);
-    await markGameplayReady(page);
+    await markGameplayReadyAndAnchor(page);
     return { page, motionVerification, bootUrl: url };
   } catch (err) {
     await page.close();

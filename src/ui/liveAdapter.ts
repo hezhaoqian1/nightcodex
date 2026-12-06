@@ -376,6 +376,48 @@ const FALLBACK_VISUAL_CLANS: Readonly<
   echo: { clan: 'echo', element: 'metal' },
 };
 
+function isValidClan(value: unknown): value is Clan {
+  return typeof value === 'string' && Object.prototype.hasOwnProperty.call(CLAN_LABELS, value);
+}
+
+function isValidElement(value: unknown): value is Element {
+  return typeof value === 'string' && Object.prototype.hasOwnProperty.call(ELEMENT_LABELS, value);
+}
+
+function sanitizeClan(rawClan: unknown, speciesId: unknown, index?: ContentIndex): Clan {
+  if (isValidClan(rawClan)) {
+    return rawClan;
+  }
+  if (typeof speciesId === 'string') {
+    const fromIndex = index?.speciesById.get(speciesId);
+    if (fromIndex && isValidClan(fromIndex.clan)) {
+      return fromIndex.clan;
+    }
+    const visual = resolveVisualClanForSpecies(speciesId);
+    if (isValidClan(visual.clan)) {
+      return visual.clan;
+    }
+  }
+  return 'corrode';
+}
+
+function sanitizeElement(rawElement: unknown, speciesId: unknown, index?: ContentIndex): Element {
+  if (isValidElement(rawElement)) {
+    return rawElement;
+  }
+  if (typeof speciesId === 'string') {
+    const fromIndex = index?.speciesById.get(speciesId);
+    if (fromIndex && isValidElement(fromIndex.element)) {
+      return fromIndex.element;
+    }
+    const visual = resolveVisualClanForSpecies(speciesId);
+    if (isValidElement(visual.element)) {
+      return visual.element;
+    }
+  }
+  return 'wood';
+}
+
 /**
  * Pure presentation visual-clan lookup for map encounter icons where `EncounterNode`
  * carries `speciesId` without `clan`. Battle units always read `unit.clan` directly from RunState.
@@ -392,7 +434,7 @@ export function resolveVisualClanForSpecies(
     if (cached === undefined) {
       const map = new Map<string, { readonly clan: Clan; readonly element: Element }>();
       for (const sp of content.species) {
-        if (isRecord(sp) && typeof sp.id === 'string') {
+        if (isRecord(sp) && typeof sp.id === 'string' && isValidClan(sp.clan) && isValidElement(sp.element)) {
           map.set(sp.id, { clan: sp.clan, element: sp.element });
         }
       }
@@ -4337,7 +4379,7 @@ function simulateUnitSwitchIncoming(
           simBossCharge !== null &&
           isRecord(battle.bossState) &&
           targetEnemy.unit.uid === battle.bossState.bossUid &&
-          WUXING_ADVANTAGE_TARGET[skillElement] === targetEnemy.element
+          getWuXingAdvantageTarget(skillElement) === targetEnemy.element
         ) {
           bossHitByCounterElementDuringTurn = true;
         }
@@ -7189,12 +7231,13 @@ function projectUnit(
       ? computeUnitEotWarning(unit, isActive, battleForecastState, index)
       : undefined;
 
+  const safeSpeciesId = typeof unit.speciesId === 'string' ? unit.speciesId : '';
   return {
     instanceId: unit.uid,
-    speciesId: unit.speciesId,
-    name: resolveNameWithIndex(unit.speciesId, index),
-    clan: unit.clan,
-    element: unit.element,
+    speciesId: safeSpeciesId,
+    name: resolveNameWithIndex(safeSpeciesId, index),
+    clan: sanitizeClan(unit.clan, safeSpeciesId, index),
+    element: sanitizeElement(unit.element, safeSpeciesId, index),
     side,
     row: unit.row,
     isActive,
@@ -7311,45 +7354,74 @@ function projectFloorTheme(state: RunState): FloorThemeView | undefined {
   }
 }
 
+const MAX_DUNGEON_DIM = 128;
+const MAX_DUNGEON_CELLS = 16384;
+const MAX_DUNGEON_SCRATCH_CELLS = 4096;
+const EMPTY_DUNGEON_U8 = new Uint8Array(0);
+
 let scratchDungeonMarkerGrid: (RoomMarker | undefined)[] = [];
 let scratchDungeonChasingGrid = new Uint8Array(0);
 let scratchDungeonLanternGrid = new Uint8Array(0);
 
 function projectDungeon(state: RunState): DungeonView {
   const rawDungeon = isRecord(state.dungeon) ? state.dungeon : null;
-  const width =
+  const rawWidth =
     rawDungeon !== null &&
     typeof rawDungeon.width === 'number' &&
     Number.isInteger(rawDungeon.width) &&
-    rawDungeon.width > 0
+    rawDungeon.width > 0 &&
+    rawDungeon.width <= MAX_DUNGEON_DIM
       ? rawDungeon.width
       : 0;
-  const height =
+  const rawHeight =
     rawDungeon !== null &&
     typeof rawDungeon.height === 'number' &&
     Number.isInteger(rawDungeon.height) &&
-    rawDungeon.height > 0
+    rawDungeon.height > 0 &&
+    rawDungeon.height <= MAX_DUNGEON_DIM
       ? rawDungeon.height
       : 0;
-  const totalCells = width * height;
+  const rawTotalCells = rawWidth * rawHeight;
+  const validDims =
+    rawWidth > 0 &&
+    rawHeight > 0 &&
+    Number.isSafeInteger(rawTotalCells) &&
+    rawTotalCells <= MAX_DUNGEON_CELLS;
+  const width = validDims ? rawWidth : 0;
+  const height = validDims ? rawHeight : 0;
+  const totalCells = validDims ? rawTotalCells : 0;
 
-  if (scratchDungeonMarkerGrid.length < totalCells) {
-    scratchDungeonMarkerGrid = new Array<RoomMarker | undefined>(totalCells);
-  }
-  scratchDungeonMarkerGrid.fill(undefined, 0, totalCells);
-  const markerGrid = scratchDungeonMarkerGrid;
+  let markerGrid: (RoomMarker | undefined)[];
+  let chasingGrid: Uint8Array;
+  let lanternGrid: Uint8Array;
 
-  if (scratchDungeonChasingGrid.length < totalCells) {
-    scratchDungeonChasingGrid = new Uint8Array(totalCells);
-  }
-  scratchDungeonChasingGrid.fill(0, 0, totalCells);
-  const chasingGrid = scratchDungeonChasingGrid;
+  if (totalCells === 0) {
+    markerGrid = [];
+    chasingGrid = EMPTY_DUNGEON_U8;
+    lanternGrid = EMPTY_DUNGEON_U8;
+  } else if (totalCells <= MAX_DUNGEON_SCRATCH_CELLS) {
+    if (scratchDungeonMarkerGrid.length < totalCells) {
+      scratchDungeonMarkerGrid = new Array<RoomMarker | undefined>(totalCells);
+    }
+    scratchDungeonMarkerGrid.fill(undefined, 0, totalCells);
+    markerGrid = scratchDungeonMarkerGrid;
 
-  if (scratchDungeonLanternGrid.length < totalCells) {
-    scratchDungeonLanternGrid = new Uint8Array(totalCells);
+    if (scratchDungeonChasingGrid.length < totalCells) {
+      scratchDungeonChasingGrid = new Uint8Array(totalCells);
+    }
+    scratchDungeonChasingGrid.fill(0, 0, totalCells);
+    chasingGrid = scratchDungeonChasingGrid;
+
+    if (scratchDungeonLanternGrid.length < totalCells) {
+      scratchDungeonLanternGrid = new Uint8Array(totalCells);
+    }
+    scratchDungeonLanternGrid.fill(0, 0, totalCells);
+    lanternGrid = scratchDungeonLanternGrid;
+  } else {
+    markerGrid = new Array<RoomMarker | undefined>(totalCells);
+    chasingGrid = new Uint8Array(totalCells);
+    lanternGrid = new Uint8Array(totalCells);
   }
-  scratchDungeonLanternGrid.fill(0, 0, totalCells);
-  const lanternGrid = scratchDungeonLanternGrid;
 
   const toCellIdx = (x: unknown, y: unknown): number => {
     if (
@@ -7581,12 +7653,15 @@ function projectDungeon(state: RunState): DungeonView {
     }
   }
 
-  const baseFloorTelemetry = computeFloorTelemetry(rawDungeon as RunState['dungeon'] | null, {
-    sanctuaryMode: state.sanctuaryMode === true,
-    vaultMode: state.vaultMode === true,
-    trapMode: state.trapMode === true,
-    altarMode: state.altarMode === true,
-  });
+  const baseFloorTelemetry = computeFloorTelemetry(
+    validDims ? (rawDungeon as RunState['dungeon']) : null,
+    {
+      sanctuaryMode: state.sanctuaryMode === true,
+      vaultMode: state.vaultMode === true,
+      trapMode: state.trapMode === true,
+      altarMode: state.altarMode === true,
+    },
+  );
   const floorTelemetry: FloorTelemetryView =
     altarUnspent > 0 || eliteTrialUnresolved > 0 || secretRoomUnclaimed > 0
       ? {
@@ -8041,6 +8116,14 @@ function getTierRuleBonusSummary(tag: RelicSynergyTag, tier: RelicSynergyTier): 
   return rule !== undefined ? formatRelicSynergyBonusSummary(rule.bonus) : '';
 }
 
+/**
+ * Pure read-only lookup for a canonical synergy tag's 2-piece (Tier 1) bonus summary,
+ * used by Shrine / Elite-Reward `0→1（差1共鸣）` teaser previews.
+ */
+export function getRelicSynergyTier1BonusSummary(tag: RelicSynergyTag): string {
+  return isCanonicalRelicSynergyTag(tag) ? getTierRuleBonusSummary(tag, 1) : '';
+}
+
 function extractCanonicalRelicSynergyTags(def: RelicDef | undefined): readonly RelicSynergyTagView[] {
   if (!isRecord(def) || !Array.isArray(def.synergyTags) || def.synergyTags.length === 0) {
     return [];
@@ -8157,6 +8240,10 @@ function buildOfferSynergyPreviews(
       willActivateTier === 2 || nextTier === 2
         ? getTierRuleBonusSummary(tag, 2)
         : getTierRuleBonusSummary(tag, 1);
+    const teaserBonusSummary =
+      nextTier === 0 && currentCount === 0 && nextCount === 1
+        ? getTierRuleBonusSummary(tag, 1)
+        : '';
 
     let chipLabel: string;
     if (nextCount === currentCount) {
@@ -8182,6 +8269,7 @@ function buildOfferSynergyPreviews(
       threshold,
       chipLabel,
       bonusSummary,
+      ...(teaserBonusSummary.length > 0 ? { teaserBonusSummary } : {}),
     });
   }
 
@@ -9111,8 +9199,8 @@ function projectCodex(state: RunState, index: ContentIndex): CodexView {
     entries.push({
       speciesId: sp.id,
       name: sp.name,
-      clan: sp.clan,
-      element: sp.element,
+      clan: sanitizeClan(sp.clan, sp.id, index),
+      element: sanitizeElement(sp.element, sp.id, index),
       discovered,
       boundCount: isRecord(rec) ? safeNonNegInt(rec.pactedCount, 0) : 0,
       rarity: sp.rarity,
@@ -9147,8 +9235,8 @@ function projectCodex(state: RunState, index: ContentIndex): CodexView {
     entries.push({
       speciesId,
       name: resolveNameWithIndex(speciesId, index),
-      clan: datasetEntry?.clan ?? visual.clan,
-      element: datasetEntry?.element ?? visual.element,
+      clan: sanitizeClan(datasetEntry?.clan ?? visual.clan, speciesId, index),
+      element: sanitizeElement(datasetEntry?.element ?? visual.element, speciesId, index),
       discovered: rec.seenCount > 0 || rec.pactedCount > 0,
       boundCount: safeNonNegInt(rec.pactedCount, 0),
       rarity: datasetEntry?.rarity ?? 'common',
@@ -9174,8 +9262,8 @@ function projectCodex(state: RunState, index: ContentIndex): CodexView {
     entries.push({
       speciesId: member.speciesId,
       name: resolveNameWithIndex(member.speciesId, index),
-      clan: member.clan,
-      element: member.element,
+      clan: sanitizeClan(member.clan, member.speciesId, index),
+      element: sanitizeElement(member.element, member.speciesId, index),
       discovered: true,
       boundCount: 1,
       rarity: datasetEntry?.rarity ?? 'common',
@@ -9840,9 +9928,11 @@ function formatWhisperForEvent(
         shiftArchId !== undefined
           ? getBossPresentationMeta(shiftArchId, ev.phase).bossTitle
           : '镇守';
-      const fromLabel = ELEMENT_LABELS[ev.fromElement] ?? ev.fromElement;
-      const toLabel = ELEMENT_LABELS[ev.toElement] ?? ev.toElement;
-      const counterLabel = getElementCounterLabel(ev.toElement);
+      const fromLabel = getElementLabelSafe(ev.fromElement) ?? '未知';
+      const toLabel = getElementLabelSafe(ev.toElement) ?? '未知';
+      const counterLabel = isValidElement(ev.toElement)
+        ? getElementCounterLabel(ev.toElement)
+        : '克制五行';
       return `${prefix}「${bossTitle}」五行转相：${fromLabel}行 → ${toLabel}行（现改${counterLabel}）！`;
     }
     case 'boss_defeated': {
@@ -10481,8 +10571,10 @@ function formatLatestWhisper(
           ? `，并开始蓄力「${getBossPresentationMeta(phaseEv.archetypeId, phaseEv.toPhase, chargeStartEv.ultimateId, chargeStartEv.element).ultimateName}」（剩余 ${chargeStartEv.remainingTurns} 回合）`
           : '';
       if (shiftEv !== undefined) {
-        const toLabel = ELEMENT_LABELS[shiftEv.toElement] ?? shiftEv.toElement;
-        const counterLabel = getElementCounterLabel(shiftEv.toElement);
+        const toLabel = getElementLabelSafe(shiftEv.toElement) ?? '未知';
+        const counterLabel = isValidElement(shiftEv.toElement)
+          ? getElementCounterLabel(shiftEv.toElement)
+          : '克制五行';
         const summonClause = summonEvs.length > 0 ? `并召唤${summonNames}入阵` : '';
         return `${prefix}${interruptPrefix}${meta.bossTitle}转入${phaseNum}阶段「${meta.phaseTitle}」${suffix}${summonClause}，五行转为${toLabel}行（改${counterLabel}）${chargeStartClause}！`;
       }
@@ -12120,6 +12212,8 @@ function projectBattle(
     (effectivePactFactors?.bondCondition == null ||
       effectivePactFactors.bondCondition.kind === 'none' ||
       pactBondProgress?.badge.met === true);
+  const safeFloorHostilityForBinding = safeNonNegInt(state.floorHostility, 0);
+  const safeTargetHostilityForBinding = safeNonNegInt(rawPactTarget?.hostility ?? 0, 0);
   const binding: BindingTelemetryView | null =
     pactTarget && effectivePactFactors
       ? {
@@ -12138,6 +12232,8 @@ function projectBattle(
             sameClanCount: effectivePactFactors.sameClanCount,
             sameClanBonusPct: bpToDisplayPct(breakdown?.sameClanBp ?? 0),
             hostilityPenaltyPct: bpToDisplayPct(breakdown?.hostilityPenaltyBp ?? 0),
+            floorHostility: safeFloorHostilityForBinding,
+            targetHostility: safeTargetHostilityForBinding,
             ...(relicAffixBonusPct !== 0 ? { relicAffixBonusPct } : {}),
             ...(relicAffixBonusDetails.length > 0 ? { relicAffixBonusDetails } : {}),
           },
@@ -12320,12 +12416,14 @@ function projectBossStageView(
     return undefined;
   }
   const bossFoeView = foes.find((f) => f.instanceId === bossEnemy.uid);
+  const safeBossClan = sanitizeClan(bossEnemy.clan, bossEnemy.speciesId, index);
+  const safeBossElement = sanitizeElement(bossEnemy.element, bossEnemy.speciesId, index);
   const rawCharge = isRecord(bossState.charge) ? bossState.charge : null;
   const meta = getBossPresentationMeta(
     bossState.archetypeId,
     bossState.phase,
     rawCharge?.ultimateId,
-    bossEnemy.element,
+    safeBossElement,
   );
   const matchingUltimateIntent =
     rawCharge !== null
@@ -12407,14 +12505,14 @@ function projectBossStageView(
             bossState.archetypeId,
             bossState.phase,
             rawCharge.ultimateId,
-            bossEnemy.element,
+            safeBossElement,
           ).ultimateName,
-          element: rawCharge.element,
+          element: isValidElement(rawCharge.element) ? rawCharge.element : safeBossElement,
           targetRow: rawCharge.targetRow,
           remainingTurns: safeNonNegInt(rawCharge.remainingTurns, 0),
           interruptLabel: formatInterruptInstruction(
             rawCharge.interruptKinds,
-            bossEnemy.element,
+            safeBossElement,
             rawCharge.interruptMinWeakness,
             hasLivingAdds,
           ),
@@ -12440,8 +12538,8 @@ function projectBossStageView(
     archetypeId: bossState.archetypeId,
     bossName: resolveNameWithIndex(bossEnemy.speciesId, index),
     bossTitle: meta.bossTitle,
-    clan: bossEnemy.clan,
-    element: bossEnemy.element,
+    clan: safeBossClan,
+    element: safeBossElement,
     hp: safeNonNegInt(bossEnemy.hp, 0),
     maxHp: Math.max(1, safeNonNegInt(bossEnemy.maxHp, 1)),
     shield: safeNonNegInt(bossEnemy.shield, 0),

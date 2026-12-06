@@ -30,7 +30,7 @@ import {
 import {
   deduplicateBrowserErrors,
   installPassiveProbe,
-  markGameplayReady,
+  markGameplayReadyAndAnchor,
   readBaseCampSnapshot,
   readDomSnapshot,
   resetPerfBuffers,
@@ -891,7 +891,7 @@ export async function runBaseCampCampaign(
     await waitForAppReady(page);
     const motion1 = await configureMotionPreset(page, options.preset);
     await sleep(60);
-    await markGameplayReady(page);
+    await markGameplayReadyAndAnchor(page);
 
     const shadowRun1 = createShadowRun(DEFAULT_CAMPAIGN_SEED, options.floors, {
       browserModes: resolvedBrowserModes,
@@ -1362,7 +1362,7 @@ export async function runBaseCampCampaign(
     // and LongTasks are strictly budgeted under gameplay (never dumped into unbudgeted `boot`).
     await drainInterPhaseErrors();
     await resetPerfBuffers(page);
-    await markGameplayReady(page);
+    await markGameplayReadyAndAnchor(page);
 
     const metaBeforeRun2 = postF5MetaRes.data;
     const expectedRun2Seed = deriveExpectedEmbarkSeed(
@@ -1620,7 +1620,7 @@ export async function runBaseCampCampaign(
 
         await sleep(60);
         try {
-          await markGameplayReady(page);
+          await markGameplayReadyAndAnchor(page);
         } catch {
           // Ignore if reload failed and probe is unavailable.
         }

@@ -1265,7 +1265,8 @@ describe('[R62-AUD-3][P1] Party strip affix popover, cursed overflow styling, an
     const popRule = extractStandaloneRuleBlock(css, '.nc-party-affix-popover');
     expect(popRule.length, 'Missing .nc-party-affix-popover rule').toBeGreaterThan(0);
     expect(popRule).toMatch(/position:\s*absolute/);
-    expect(popRule).toMatch(/pointer-events:\s*none/);
+    // [R64-REAUD-1]: interactive scrolling on overflowing affix popovers requires pointer-events: auto
+    expect(popRule).toMatch(/pointer-events:\s*auto/);
   });
 });
 

@@ -719,8 +719,60 @@ describe('M3 Deliverable 3 (R15 #1): alignEncounterSlotsToLead swaps frontline/b
     );
 
     const f3Abyss = f3BossBattle.battle!.enemies[0]!;
-    const f5Abyss = f5BossBattle.battle!.enemies[0]!;
-    const f5Fume = f5BossBattle.battle!.enemies[1]!;
+    const f5Lead = f5BossBattle.battle!.enemies[0]!;
+    const f5Back = f5BossBattle.battle!.enemies[1]!;
+
+    // With 100% 5F Boss archetype coverage (f5_abyss_fume + f5_warden_brazier), entering
+    // enc_f5_elite_abyss_fume with escort speciesId='corrode_abyss' canonicalizes the registered
+    // front Boss lead (`corrode_fume` @ 6100bp) and keeps `corrode_abyss` in back (`5200bp`) with
+    // active 3-phase `f5_abyss_fume` bossState.
+    expect(f5BossBattle.battle!.bossState?.archetypeId).toBe('f5_abyss_fume');
+    expect(f5Lead.speciesId).toBe('corrode_fume');
+    expect(f5Lead.row).toBe('front');
+    expect(f5Lead.powerScaleBp).toBe(6100);
+    expect(f5Back.speciesId).toBe('corrode_abyss');
+    expect(f5Back.row).toBe('back');
+    expect(f5Back.powerScaleBp).toBe(5200);
+
+    // Unregistered F5 encounter (front species not registered in F5 BOSS_ARCHETYPE_REGISTRY) still
+    // promotes secondary lead `corrode_abyss` to front (6100bp > F3) and demotes `corrode_moss` to back (5200bp + extraShield 3).
+    const unregisteredF5Pack: ContentPack = {
+      ...CONTENT_PACK,
+      encounters: [
+        ...CONTENT_PACK.encounters.filter(
+          (e) => !((e.tier === 'boss' || e.tier === 'elite') && e.floorMin <= 5 && e.floorMax >= 5),
+        ),
+        {
+          encounterId: 'enc_f5_unregistered_abyss_scale',
+          floorMin: 5,
+          floorMax: 5,
+          speciesId: 'corrode_abyss',
+          partnerSpeciesId: 'corrode_moss',
+          tier: 'elite',
+          weight: 20,
+          allowEvade: false,
+          enemySlots: [
+            { speciesId: 'corrode_moss', row: 'front', levelScaleBp: 6100, extraShield: 6 },
+            { speciesId: 'corrode_abyss', row: 'back', levelScaleBp: 5200, extraShield: 3 },
+          ],
+        },
+      ],
+    };
+    const unregisteredF5Battle = stepIntoEncounterNode(
+      floor5,
+      {
+        id: 'enc_verify_f5_abyss_unreg',
+        speciesId: 'corrode_abyss',
+        pos: f5Anchor,
+        tier: 'boss',
+        aiState: 'idle',
+        aggroRadius: 5,
+        resolved: false,
+      },
+      unregisteredF5Pack,
+    );
+    const f5Abyss = unregisteredF5Battle.battle!.enemies[0]!;
+    const f5Demoted = unregisteredF5Battle.battle!.enemies[1]!;
 
     expect(f5Abyss.speciesId).toBe('corrode_abyss');
     expect(f5Abyss.row).toBe('front');
@@ -729,14 +781,13 @@ describe('M3 Deliverable 3 (R15 #1): alignEncounterSlotsToLead swaps frontline/b
     expect(f5Abyss.atk).toBeGreaterThanOrEqual(f3Abyss.atk);
     expect(f5Abyss.shield).toBeGreaterThanOrEqual(f3Abyss.shield);
 
-    expect(f5Fume.speciesId).toBe('corrode_fume');
-    expect(f5Fume.row).toBe('back');
-    expect(f5Fume.powerScaleBp).toBe(5200);
-    // corrode_fume base startingShield is 0, so shield equals demoted backline extraShield (3)
-    const fumeSpecies = CONTENT_PACK.species.find((s) => s.id === 'corrode_fume')!;
-    const expectedFumeShield =
-      Math.floor(((fumeSpecies.startingShield ?? 0) * 5200 + 5000) / 10000) + 3;
-    expect(f5Fume.shield).toBe(expectedFumeShield);
+    expect(f5Demoted.speciesId).toBe('corrode_moss');
+    expect(f5Demoted.row).toBe('back');
+    expect(f5Demoted.powerScaleBp).toBe(5200);
+    const demotedSpecies = CONTENT_PACK.species.find((s) => s.id === 'corrode_moss')!;
+    const expectedDemotedShield =
+      Math.floor(((demotedSpecies.startingShield ?? 0) * 5200 + 5000) / 10000) + 3;
+    expect(f5Demoted.shield).toBe(expectedDemotedShield);
   });
 
   it('Floor 5 Boss (seed 42 enc-5-0) aligns with explicit kind:"boss" or elite-fallback pool and preserves frontline 6100/sh+6 & backline 5200/sh+3 scaling', () => {

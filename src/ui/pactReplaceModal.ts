@@ -142,6 +142,136 @@ const AFFIX_POLARITY_GLYPHS: Readonly<Record<UnitView['affixes'][number]['polari
   cursed: '▼',
 };
 
+function resolveSafeClan(clan: unknown): ClanId | null {
+  return typeof clan === 'string' && Object.prototype.hasOwnProperty.call(CLAN_LABELS, clan)
+    ? (clan as ClanId)
+    : null;
+}
+
+function resolveSafeElement(element: unknown): ElementId | null {
+  return typeof element === 'string' && Object.prototype.hasOwnProperty.call(ELEMENT_LABELS, element)
+    ? (element as ElementId)
+    : null;
+}
+
+function formatClanElementLabel(clan: unknown, element: unknown): string {
+  const safeClan = resolveSafeClan(clan);
+  const safeElement = resolveSafeElement(element);
+  const clanName = safeClan !== null ? CLAN_LABELS[safeClan].name : '未知族系';
+  const elementLabel = safeElement !== null ? `${ELEMENT_LABELS[safeElement]}行` : '未知五行';
+  return `${clanName} · ${elementLabel}`;
+}
+
+function resolveSafeAffixPolarity(
+  polarity: unknown,
+): UnitView['affixes'][number]['polarity'] {
+  return typeof polarity === 'string' &&
+    Object.prototype.hasOwnProperty.call(AFFIX_POLARITY_GLYPHS, polarity)
+    ? (polarity as UnitView['affixes'][number]['polarity'])
+    : 'tradeoff';
+}
+
+const AFFIX_STATUS_SHORT_LABELS: Readonly<Record<string, string>> = {
+  corrode: '蚀',
+  seal: '印',
+  echo: '鸣',
+  ember: '烬',
+  weakness: '虚弱',
+  vulnerable: '易伤',
+  charge_lock: '封能',
+};
+
+function formatSignedInt(value: number): string {
+  const n = Math.round(value);
+  return n > 0 ? `+${n}` : String(n);
+}
+
+function formatSignedBpPct(bp: number): string {
+  const pct = Math.round(bp / 10) / 10;
+  const text = Number.isInteger(pct) ? String(pct) : pct.toFixed(1).replace(/\.0$/, '');
+  return pct > 0 ? `+${text}%` : `${text}%`;
+}
+
+function formatCompactStatTerm(
+  label: string,
+  flat: number | undefined,
+  bp: number | undefined,
+): string | null {
+  const hasFlat = typeof flat === 'number' && Number.isFinite(flat) && flat !== 0;
+  const hasBp = typeof bp === 'number' && Number.isFinite(bp) && bp !== 0;
+  if (hasFlat && hasBp) {
+    return `${label}${formatSignedInt(flat)}/${formatSignedBpPct(bp)}`;
+  }
+  if (hasFlat) {
+    return `${label}${formatSignedInt(flat)}`;
+  }
+  if (hasBp) {
+    return `${label}${formatSignedBpPct(bp)}`;
+  }
+  return null;
+}
+
+function buildCompactAffixSummary(def: (typeof CONTENT_PACK.affixes)[number]): string {
+  const parts: string[] = [];
+  if (Array.isArray(def.effects)) {
+    for (const eff of def.effects) {
+      if (eff.hook === 'on_battle_start' && eff.op.op === 'add_shield' && eff.op.amount > 0) {
+        parts.push(`首盾+${Math.round(eff.op.amount)}`);
+      }
+    }
+  }
+  const stat = def.statMod;
+  if (stat !== undefined) {
+    const hpTerm = formatCompactStatTerm('血', stat.hpFlat, stat.maxHpBp);
+    if (hpTerm !== null) parts.push(hpTerm);
+    const atkTerm = formatCompactStatTerm('攻', stat.atkFlat, stat.atkBp);
+    if (atkTerm !== null) parts.push(atkTerm);
+    const defTerm = formatCompactStatTerm('防', stat.defFlat, stat.defBp);
+    if (defTerm !== null) parts.push(defTerm);
+    const spdTerm = formatCompactStatTerm('速', stat.spdFlat, undefined);
+    if (spdTerm !== null) parts.push(spdTerm);
+    if (
+      typeof stat.pactBonusBp === 'number' &&
+      Number.isFinite(stat.pactBonusBp) &&
+      stat.pactBonusBp !== 0
+    ) {
+      parts.push(`结契${formatSignedBpPct(stat.pactBonusBp)}`);
+    }
+  }
+  if (Array.isArray(def.effects)) {
+    for (const eff of def.effects) {
+      if (eff.hook !== 'on_hit') continue;
+      if (eff.op.op === 'apply_weakness' && eff.op.stacks > 0) {
+        parts.push(`首虚弱+${Math.round(eff.op.stacks)}`);
+      } else if (eff.op.op === 'apply_status' && eff.op.stacks > 0) {
+        const statusId = eff.op.statusId;
+        const shortLabel = Object.prototype.hasOwnProperty.call(AFFIX_STATUS_SHORT_LABELS, statusId)
+          ? AFFIX_STATUS_SHORT_LABELS[statusId]
+          : null;
+        if (shortLabel !== null) {
+          parts.push(`首${shortLabel}+${Math.round(eff.op.stacks)}`);
+        }
+      }
+    }
+  }
+  return parts.join(' ');
+}
+
+interface CompactAffixEntry {
+  readonly rawDescription: string;
+  readonly compact: string;
+}
+
+const AFFIX_COMPACT_BY_ID: ReadonlyMap<string, CompactAffixEntry> = new Map(
+  CONTENT_PACK.affixes.map((affix) => [
+    affix.id,
+    {
+      rawDescription: affix.description.trim(),
+      compact: buildCompactAffixSummary(affix),
+    },
+  ]),
+);
+
 const CLAN_TACTICAL_ROLE_SHORT: Readonly<Record<ClanId, string>> = {
   corrode: '侵蚀·削甲',
   seal: '叠印·厚盾',
@@ -613,25 +743,32 @@ export function mountPactReplaceModal(
     const safeChance = clampPct(request.chancePct);
     titleEl.textContent = `满编结契 · 选择替换位（目标：「${request.targetName}」 ${safeChance}%）`;
 
-    if (request.targetClan !== undefined && request.targetElement !== undefined) {
+    const safeTargetClan = resolveSafeClan(request.targetClan);
+    const safeTargetElement = resolveSafeElement(request.targetElement);
+
+    if (safeTargetClan !== null && safeTargetElement !== null) {
       targetMetaBadge.hidden = false;
-      targetMetaBadge.textContent = `${CLAN_LABELS[request.targetClan].name} · ${ELEMENT_LABELS[request.targetElement]}行`;
+      targetMetaBadge.textContent = `${CLAN_LABELS[safeTargetClan].name} · ${ELEMENT_LABELS[safeTargetElement]}行`;
+    } else if (safeTargetClan !== null || safeTargetElement !== null) {
+      targetMetaBadge.hidden = false;
+      targetMetaBadge.textContent = formatClanElementLabel(safeTargetClan, safeTargetElement);
     } else {
       targetMetaBadge.hidden = true;
       targetMetaBadge.textContent = '';
     }
 
     if (
-      request.targetSpeciesId !== undefined &&
-      request.targetClan !== undefined &&
-      request.targetElement !== undefined
+      typeof request.targetSpeciesId === 'string' &&
+      request.targetSpeciesId.trim().length > 0 &&
+      safeTargetClan !== null &&
+      safeTargetElement !== null
     ) {
       targetSpriteCanvas.hidden = false;
       drawMiniSprite(
         targetSpriteCanvas,
         request.targetSpeciesId,
-        request.targetClan,
-        request.targetElement,
+        safeTargetClan,
+        safeTargetElement,
         'left',
       );
     } else {
@@ -646,7 +783,7 @@ export function mountPactReplaceModal(
       normalizedTargetSpeciesId.length > 0
         ? SPECIES_PREVIEW_BY_ID.get(normalizedTargetSpeciesId)
         : undefined;
-    const resolvedClan = request.targetClan ?? speciesPreview?.clan;
+    const resolvedClan = safeTargetClan ?? speciesPreview?.clan;
     const customRole =
       typeof request.targetRoleLabel === 'string' ? request.targetRoleLabel.trim() : '';
     const roleShort =
@@ -810,7 +947,15 @@ export function mountPactReplaceModal(
       const identityRow = createEl('div', 'nc-pact-replace-identity');
       const spriteCanvas = createEl('canvas', 'nc-canvas-icon nc-pact-replace-sprite');
       spriteCanvas.setAttribute('aria-hidden', 'true');
-      drawMiniSprite(spriteCanvas, unit.speciesId, unit.clan, unit.element, 'right');
+      const safeUnitClan = resolveSafeClan(unit.clan);
+      const safeUnitElement = resolveSafeElement(unit.element);
+      drawMiniSprite(
+        spriteCanvas,
+        typeof unit.speciesId === 'string' ? unit.speciesId : '',
+        safeUnitClan ?? 'corrode',
+        safeUnitElement ?? 'metal',
+        'right',
+      );
       renderedSlotCanvases.push(spriteCanvas);
 
       const infoCol = createEl('div', 'nc-pact-replace-info');
@@ -819,7 +964,7 @@ export function mountPactReplaceModal(
         createEl(
           'span',
           'nc-pact-replace-meta',
-          `${CLAN_LABELS[unit.clan].name} · ${ELEMENT_LABELS[unit.element]}行`,
+          formatClanElementLabel(safeUnitClan, safeUnitElement),
         ),
       );
       identityRow.appendChild(spriteCanvas);
@@ -862,31 +1007,71 @@ export function mountPactReplaceModal(
 
       // Affix pills (colorblind-safe polarity glyphs + descriptive tooltips matching hud.ts)
       const affixRow = createEl('div', 'nc-pact-replace-affixes');
-      const affixSummaries: string[] = [];
-      if (unit.affixes.length > 0) {
-        for (const affix of unit.affixes.slice(0, 3)) {
-          const glyph = AFFIX_POLARITY_GLYPHS[affix.polarity] ?? '◆';
-          const pill = createEl(
-            'span',
-            `nc-pact-replace-affix nc-pact-replace-affix--${affix.polarity}`,
-            `${glyph}${affix.name}`,
-          );
-          const summary = affix.summary.trim();
-          pill.title = summary ? `${affix.name}：${summary}` : affix.name;
-          if (summary.length > 0) {
-            affixSummaries.push(`${affix.name}：${summary}`);
-          }
-          affixRow.appendChild(pill);
+      const affixSummaryEntries: Array<{ readonly compactLine: string; readonly fullLine: string }> = [];
+      const unitAffixes = Array.isArray(unit.affixes) ? unit.affixes : [];
+      let renderedAffixCount = 0;
+      for (const affix of unitAffixes) {
+        if (renderedAffixCount >= 3) {
+          break;
         }
-      } else {
+        if (!affix || typeof affix !== 'object') {
+          continue;
+        }
+        const safePolarity = resolveSafeAffixPolarity(affix.polarity);
+        const glyph = AFFIX_POLARITY_GLYPHS[safePolarity];
+        const affixName =
+          typeof affix.name === 'string' && affix.name.trim().length > 0
+            ? affix.name.trim()
+            : '未知词条';
+        const pill = createEl(
+          'span',
+          `nc-pact-replace-affix nc-pact-replace-affix--${safePolarity}`,
+          `${glyph}${affixName}`,
+        );
+        const rawSummary = typeof affix.summary === 'string' ? affix.summary.trim() : '';
+        const compactEntry =
+          typeof affix.id === 'string' ? AFFIX_COMPACT_BY_ID.get(affix.id) : undefined;
+        const compactText =
+          compactEntry !== undefined &&
+          compactEntry.compact.length > 0 &&
+          (rawSummary.length === 0 || rawSummary === compactEntry.rawDescription)
+            ? compactEntry.compact
+            : rawSummary;
+        pill.title = rawSummary ? `${affixName}：${rawSummary}` : affixName;
+        if (compactText.length > 0) {
+          affixSummaryEntries.push({
+            compactLine: `${affixName}：${compactText}`,
+            fullLine: rawSummary.length > 0 ? `${affixName}：${rawSummary}` : `${affixName}：${compactText}`,
+          });
+        }
+        affixRow.appendChild(pill);
+        renderedAffixCount += 1;
+      }
+      if (renderedAffixCount === 0) {
         affixRow.appendChild(createEl('span', 'nc-pact-replace-affix-empty', '无词条'));
       }
       btn.appendChild(affixRow);
 
-      if (affixSummaries.length > 0) {
-        const inlineSummary = affixSummaries.join(' · ');
-        const summaryEl = createEl('div', 'nc-pact-replace-affix-summary', inlineSummary);
-        summaryEl.title = inlineSummary;
+      if (affixSummaryEntries.length > 0) {
+        const summaryEl = createEl('div', 'nc-pact-replace-affix-summary');
+        // Override CSS -webkit-box 2-line clamp so 2-affix allies render every affix on its own readable line.
+        summaryEl.style.display = 'flex';
+        summaryEl.style.flexDirection = 'column';
+        summaryEl.style.gap = '2px';
+        summaryEl.style.overflow = 'visible';
+        summaryEl.style.webkitLineClamp = 'unset';
+        for (let i = 0; i < affixSummaryEntries.length; i += 1) {
+          const entry = affixSummaryEntries[i]!;
+          const lineText =
+            i < affixSummaryEntries.length - 1 ? `${entry.compactLine}\n` : entry.compactLine;
+          const lineEl = createEl('div', 'nc-pact-replace-affix-line', lineText);
+          lineEl.style.lineHeight = '1.3';
+          lineEl.title = entry.fullLine;
+          summaryEl.appendChild(lineEl);
+        }
+        const fullTooltip = affixSummaryEntries.map((entry) => entry.fullLine).join('\n');
+        summaryEl.title = fullTooltip;
+        summaryEl.setAttribute('aria-label', fullTooltip);
         btn.appendChild(summaryEl);
       }
 
