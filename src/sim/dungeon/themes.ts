@@ -383,7 +383,11 @@ interface BfsTree {
   readonly parent: Int32Array;
 }
 
-function runWalkableBfs(floor: DungeonFloor, startIdx: number): BfsTree {
+function runWalkableBfs(
+  floor: DungeonFloor,
+  startIdx: number,
+  blockedMask?: Uint8Array,
+): BfsTree {
   const width = floor.width;
   const height = floor.height;
   const total = width * height;
@@ -395,6 +399,9 @@ function runWalkableBfs(floor: DungeonFloor, startIdx: number): BfsTree {
   }
   const startTile = floor.tiles[startIdx];
   if (isWallOrMissingTile(startTile)) {
+    return { dist, parent };
+  }
+  if (blockedMask !== undefined && blockedMask[startIdx] === 1) {
     return { dist, parent };
   }
 
@@ -419,6 +426,9 @@ function runWalkableBfs(floor: DungeonFloor, startIdx: number): BfsTree {
       }
       const nextIdx = ny * width + nx;
       if (dist[nextIdx] !== -1) {
+        continue;
+      }
+      if (blockedMask !== undefined && blockedMask[nextIdx] === 1) {
         continue;
       }
       const tile = floor.tiles[nextIdx];
@@ -675,10 +685,34 @@ interface AnchorPairSelection {
   readonly route: readonly Point[];
 }
 
+function countUniqueTilesAlongBfsPath(
+  parent: Int32Array,
+  startIdx: number,
+  goalIdx: number,
+  occupiedRouteTiles: Uint8Array,
+): number {
+  let uniqueCount = 0;
+  let cur = goalIdx;
+  let guard = parent.length;
+  while (cur !== -1 && guard > 0) {
+    guard -= 1;
+    if (occupiedRouteTiles[cur] === 0) {
+      uniqueCount += 1;
+    }
+    if (cur === startIdx) {
+      return uniqueCount;
+    }
+    cur = parent[cur] ?? -1;
+  }
+  return 0;
+}
+
 function selectLongestConnectedAnchorPair(
   floor: DungeonFloor,
   anchorIndices: readonly number[],
   excludedIndices: ReadonlySet<number>,
+  blockedMask?: Uint8Array,
+  occupiedRouteTiles?: Uint8Array,
 ): AnchorPairSelection | null {
   const candidates = anchorIndices
     .filter((idx) => !excludedIndices.has(idx))
@@ -688,6 +722,7 @@ function selectLongestConnectedAnchorPair(
   }
 
   const width = floor.width;
+  let bestUnique = -1;
   let bestDist = 0;
   let bestStart = -1;
   let bestGoal = -1;
@@ -698,7 +733,7 @@ function selectLongestConnectedAnchorPair(
     if (startIdx === undefined) {
       continue;
     }
-    const bfs = runWalkableBfs(floor, startIdx);
+    const bfs = runWalkableBfs(floor, startIdx, blockedMask);
     for (let j = i + 1; j < candidates.length; j++) {
       const goalIdx = candidates[j];
       if (goalIdx === undefined) {
@@ -708,11 +743,29 @@ function selectLongestConnectedAnchorPair(
       if (d <= 0) {
         continue;
       }
+      const uniqueTiles =
+        occupiedRouteTiles !== undefined
+          ? countUniqueTilesAlongBfsPath(
+              bfs.parent,
+              startIdx,
+              goalIdx,
+              occupiedRouteTiles,
+            )
+          : -1;
       const isBetter =
-        d > bestDist ||
-        (d === bestDist &&
-          (startIdx < bestStart || (startIdx === bestStart && goalIdx < bestGoal)));
+        occupiedRouteTiles !== undefined
+          ? uniqueTiles > bestUnique ||
+            (uniqueTiles === bestUnique &&
+              (d > bestDist ||
+                (d === bestDist &&
+                  (startIdx < bestStart ||
+                    (startIdx === bestStart && goalIdx < bestGoal)))))
+          : d > bestDist ||
+            (d === bestDist &&
+              (startIdx < bestStart ||
+                (startIdx === bestStart && goalIdx < bestGoal)));
       if (isBetter) {
+        bestUnique = uniqueTiles;
         bestDist = d;
         bestStart = startIdx;
         bestGoal = goalIdx;
@@ -943,16 +996,83 @@ export function createPatrolLanterns(floor: DungeonFloor): readonly PatrolLanter
   const usedEndpoints = new Set<number>();
   const lanterns: PatrolLanternNode[] = [];
 
+  // Build avoidance masks marking Boss Hall and Spawn Room interior tiles so primary
+  // patrol routing avoids cutting across Boss Halls (waking/lighting Boss early) and Spawn.
+  const totalTiles = width * height;
+  const avoidBossAndSpawnMask = new Uint8Array(totalTiles);
+  const avoidBossOnlyMask = new Uint8Array(totalTiles);
+  let hasAvoidedBossAndSpawn = false;
+  let hasAvoidedBossOnly = false;
+  for (const room of sortedRooms) {
+    const isBossRoom = floor.isBossFloor === true && room.kind === 'stairs';
+    const isSpawnRoom = room.kind === 'spawn';
+    if ((!isBossRoom && !isSpawnRoom) || !hasFiniteRoomBounds(room)) {
+      continue;
+    }
+    const minX = Math.max(0, Math.floor(room.x));
+    const maxX = Math.min(width - 1, Math.floor(room.x + room.width) - 1);
+    const minY = Math.max(0, Math.floor(room.y));
+    const maxY = Math.min(height - 1, Math.floor(room.y + room.height) - 1);
+    for (let y = minY; y <= maxY; y++) {
+      const rowOffset = y * width;
+      for (let x = minX; x <= maxX; x++) {
+        avoidBossAndSpawnMask[rowOffset + x] = 1;
+        hasAvoidedBossAndSpawn = true;
+        if (isBossRoom) {
+          avoidBossOnlyMask[rowOffset + x] = 1;
+          hasAvoidedBossOnly = true;
+        }
+      }
+    }
+  }
+
+  const selectWithRoomAvoidance = (
+    pool: readonly number[],
+    occupiedRouteTiles?: Uint8Array,
+  ): AnchorPairSelection | null => {
+    if (hasAvoidedBossAndSpawn) {
+      const avoidedBoth = selectLongestConnectedAnchorPair(
+        floor,
+        pool,
+        usedEndpoints,
+        avoidBossAndSpawnMask,
+        occupiedRouteTiles,
+      );
+      if (avoidedBoth !== null) {
+        return avoidedBoth;
+      }
+    }
+    if (hasAvoidedBossOnly) {
+      const avoidedBoss = selectLongestConnectedAnchorPair(
+        floor,
+        pool,
+        usedEndpoints,
+        avoidBossOnlyMask,
+        occupiedRouteTiles,
+      );
+      if (avoidedBoss !== null) {
+        return avoidedBoss;
+      }
+    }
+    return selectLongestConnectedAnchorPair(
+      floor,
+      pool,
+      usedEndpoints,
+      undefined,
+      occupiedRouteTiles,
+    );
+  };
+
   // Lantern 1: when `playerPos` sits in a playable component (>= 2 connected walkable
   // tiles), strictly stay within that component (falling through to `findFallbackWalkableRoute`
   // if fewer than 2 playable rooms exist, rather than jumping to an unreachable secret wing).
   const reachableFirst = hasPlayablePlayerComponent
-    ? selectLongestConnectedAnchorPair(floor, reachableNonSpawnAnchors, usedEndpoints) ??
+    ? selectWithRoomAvoidance(reachableNonSpawnAnchors) ??
       selectLongestConnectedAnchorPair(floor, reachableAllAnchors, usedEndpoints)
     : null;
   const firstSelection = hasPlayablePlayerComponent
     ? reachableFirst
-    : selectLongestConnectedAnchorPair(floor, nonSpawnAnchors, usedEndpoints) ??
+    : selectWithRoomAvoidance(nonSpawnAnchors) ??
       selectLongestConnectedAnchorPair(floor, allAnchors, usedEndpoints);
 
   if (firstSelection !== null) {
@@ -965,13 +1085,19 @@ export function createPatrolLanterns(floor: DungeonFloor): readonly PatrolLanter
       lightRadius,
     });
 
-    // Lantern 2: spawn a second distinct patrol lantern when at least 2 unused non-spawn rooms exist.
+    // Lantern 2: spawn a second distinct patrol lantern when at least 2 unused non-spawn rooms exist,
+    // maximizing distinct tile coverage outside Lantern 1's route before raw length.
+    const occupiedRouteTiles = new Uint8Array(totalTiles);
+    for (const pt of firstSelection.route) {
+      if (isPointInBounds(width, height, pt)) {
+        occupiedRouteTiles[pt.y * width + pt.x] = 1;
+      }
+    }
     const secondPool =
       reachableFirst !== null ? reachableNonSpawnAnchors : nonSpawnAnchors;
-    const secondSelection = selectLongestConnectedAnchorPair(
-      floor,
+    const secondSelection = selectWithRoomAvoidance(
       secondPool,
-      usedEndpoints,
+      occupiedRouteTiles,
     );
     if (secondSelection !== null) {
       const firstStart = firstSelection.route[0];

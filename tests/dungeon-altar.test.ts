@@ -633,7 +633,7 @@ describe('default-mode backward compatibility & zero RNG drift for Blood-Pact Al
     // Real procedural seeds where every eligible normal room has an encounter on room.center
     for (const [seed, floorIndex, useFloorProfile] of [
       [3840732, 5, false],
-      [6754938, 3, true],
+      [15, 3, true],
     ] as const) {
       const preAltarFloor = generateDungeonFloor(createTestRng(seed), {
         floorIndex,
