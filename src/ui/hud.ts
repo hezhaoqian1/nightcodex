@@ -3434,7 +3434,10 @@ export function mountHud(
       lastRelicDownsideKey = nextDownsideKey;
       if (activeDownsides.length === 0) {
         relicDownsideBadge.hidden = true;
-        relicDownsideBadge.className = 'nc-relic-downside-badge nc-num';
+        relicDownsideBadge.classList.remove(
+          'nc-relic-downside-badge--stacked',
+          'nc-relic-downside-badge--selected',
+        );
         relicDownsideBadge.textContent = '';
         relicDownsideBadge.title = '';
         relicDownsideBadge.removeAttribute('aria-label');
@@ -3448,10 +3451,7 @@ export function mountHud(
         }
         const ledgerTip = `生效遗物代价总览（共 ${count} 项）：${ledgerParts.join('；')}`;
         relicDownsideBadge.hidden = false;
-        relicDownsideBadge.className =
-          count >= 2
-            ? 'nc-relic-downside-badge nc-relic-downside-badge--stacked nc-num'
-            : 'nc-relic-downside-badge nc-num';
+        relicDownsideBadge.classList.toggle('nc-relic-downside-badge--stacked', count >= 2);
         relicDownsideBadge.textContent = `▼ 代价 ×${count}`;
         relicDownsideBadge.title = ledgerTip;
         relicDownsideBadge.setAttribute('aria-label', ledgerTip);

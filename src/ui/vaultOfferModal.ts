@@ -376,9 +376,15 @@ export function mountVaultOfferModal(
 
     const walkLimit = prompt.alertRadius + 4;
     const actualHostilityDelta = Math.max(0, prompt.plunderHostilityAfter - prompt.floorHostility);
+    const safeNearbyCount = Number.isFinite(prompt.nearbyAlertableCount)
+      ? Math.max(0, Math.floor(prompt.nearbyAlertableCount))
+      : 0;
 
     titleEl.textContent = `第 ${prompt.floor} 层 · 藏器宝库`;
-    metaEl.textContent = `本层敌意 ${prompt.floorHostility} · 惊动直距 ${prompt.alertRadius} 格（步距上限 ${walkLimit} 格） · 附近可惊动非首领异兽 ${prompt.nearbyAlertableCount} 只`;
+    metaEl.textContent =
+      safeNearbyCount > 0
+        ? `本层敌意 ${prompt.floorHostility} · 惊动直距 ${prompt.alertRadius} 格（步距上限 ${walkLimit} 格） · 附近可惊动非首领异兽 ${safeNearbyCount} 只`
+        : `本层敌意 ${prompt.floorHostility} · 近邻无游荡敌兽 · 开启不会引动追击`;
 
     clearOptionListeners();
     optionsWrap.replaceChildren();
@@ -397,13 +403,20 @@ export function mountVaultOfferModal(
       actualHostilityDelta > 0
         ? `且本层敌意 +${actualHostilityDelta}（${prompt.floorHostility} → ${prompt.plunderHostilityAfter}）`
         : `且本层敌意维持 ${prompt.plunderHostilityAfter}（已达宝库上限）`;
-    const plunderDownside = `▼ 风险：惊动直距 ${prompt.alertRadius} 格内（步距 ≤ ${walkLimit} 格）共 ${prompt.nearbyAlertableCount} 只非首领异兽，${hostilityNote}；启封后宝匣即空。`;
+    const calmHostilityNote =
+      actualHostilityDelta > 0
+        ? `仅本层敌意 +${actualHostilityDelta}（${prompt.floorHostility} → ${prompt.plunderHostilityAfter}）`
+        : `且本层敌意维持 ${prompt.plunderHostilityAfter}（已达宝库上限）`;
+    const plunderDownside =
+      safeNearbyCount > 0
+        ? `▼ 风险：惊动直距 ${prompt.alertRadius} 格内（步距 ≤ ${walkLimit} 格）共 ${safeNearbyCount} 只非首领异兽，${hostilityNote}；启封后宝匣即空。`
+        : `▼ 权衡：近邻无游荡敌兽，开启不会引动追击，${calmHostilityNote}；启封后宝匣即空。`;
 
     const plunderBtn = buildOptionButton({
       choice: 'plunder',
       modifierClass: 'nc-vault-option--plunder',
       shortcut: '[1]',
-      tag: '高险稀珍',
+      tag: safeNearbyCount > 0 ? '高险稀珍' : '静谧夺珍',
       name: '破印夺珍',
       upsideText: plunderUpside,
       downsideText: plunderDownside,

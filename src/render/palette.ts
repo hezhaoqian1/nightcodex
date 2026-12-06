@@ -125,12 +125,23 @@ function formatQuantizedAlpha(q: number): string {
   return formatted;
 }
 
+const FALLBACK_INK_RGB: Readonly<RgbTuple> = Object.freeze({ r: 14, g: 20, b: 34 });
+const FALLBACK_INK_NUM = 0x0e1422;
+const VALID_BARE_HEX6_RE = /^[0-9A-Fa-f]{6}$/;
+
 export function hexToRgb(hex: string): RgbTuple {
+  if (typeof hex !== 'string') {
+    return FALLBACK_INK_RGB;
+  }
   const cached = HEX_TO_RGB_CACHE.get(hex);
   if (cached !== undefined) {
     return cached;
   }
-  const clean = hex.startsWith('#') ? hex.slice(1) : hex;
+  const trimmed = hex.trim();
+  const clean = trimmed.startsWith('#') ? trimmed.slice(1) : trimmed;
+  if (!VALID_BARE_HEX6_RE.test(clean)) {
+    return FALLBACK_INK_RGB;
+  }
   const num = Number.parseInt(clean, 16);
   const rgb: Readonly<RgbTuple> = Object.freeze({
     r: (num >> 16) & 0xff,
@@ -186,6 +197,9 @@ export function registerAlphaTableHex(hex: string): void {
  * Batch-registers valid `#RRGGBB` colors into Tier-1 `PALETTE_ALPHA_TABLES`.
  */
 export function registerAlphaTableHexes(hexes: readonly string[]): void {
+  if (!Array.isArray(hexes)) {
+    return;
+  }
   for (let i = 0; i < hexes.length; i += 1) {
     const hex = hexes[i];
     if (hex !== undefined) {
@@ -196,8 +210,29 @@ export function registerAlphaTableHexes(hexes: readonly string[]): void {
 
 registerAlphaTableHexes(Object.values(PALETTE));
 
+function formatInkDeepWithQuantizedAlpha(q: number): string {
+  const table = PALETTE_ALPHA_TABLES.get(PALETTE.inkDeep);
+  if (table !== undefined) {
+    const cached = table.slots[q];
+    if (cached !== undefined) {
+      return cached;
+    }
+    const rgba = `${table.rgbPrefix}${formatQuantizedAlpha(q)})`;
+    table.slots[q] = rgba;
+    return rgba;
+  }
+  return `rgba(${FALLBACK_INK_RGB.r}, ${FALLBACK_INK_RGB.g}, ${FALLBACK_INK_RGB.b}, ${formatQuantizedAlpha(q)})`;
+}
+
 export function hexToNumber(hex: string): number {
-  const clean = hex.startsWith('#') ? hex.slice(1) : hex;
+  if (typeof hex !== 'string') {
+    return FALLBACK_INK_NUM;
+  }
+  const trimmed = hex.trim();
+  const clean = trimmed.startsWith('#') ? trimmed.slice(1) : trimmed;
+  if (!VALID_BARE_HEX6_RE.test(clean)) {
+    return FALLBACK_INK_NUM;
+  }
   return Number.parseInt(clean, 16);
 }
 
@@ -210,6 +245,10 @@ export function withAlpha(hex: string, alpha: number): string {
     rounded - scaled === 0.5
       ? Math.round(Number(clamped.toFixed(3)) * ALPHA_QUANT_STEPS)
       : rounded;
+
+  if (typeof hex !== 'string') {
+    return formatInkDeepWithQuantizedAlpha(q);
+  }
 
   // Tier 1: Zero-churn per-hex quantized lookup table for all locked PALETTE tokens
   // (0 Map.delete, 0 Map.set, 0 toFixed() after warm-up, 0 evictions under VFX alpha floods)
@@ -234,6 +273,11 @@ export function withAlpha(hex: string, alpha: number): string {
       WITH_ALPHA_CACHE.set(cacheKey, cached);
     }
     return cached;
+  }
+  const trimmed = hex.trim();
+  const clean = trimmed.startsWith('#') ? trimmed.slice(1) : trimmed;
+  if (!VALID_BARE_HEX6_RE.test(clean)) {
+    return formatInkDeepWithQuantizedAlpha(q);
   }
   const { r, g, b } = hexToRgb(hex);
   const rgba = `rgba(${r}, ${g}, ${b}, ${clampedFixed})`;

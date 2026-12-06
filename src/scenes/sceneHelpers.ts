@@ -1418,7 +1418,7 @@ function formatNonShieldBossBondGuidance(
     bondConditionLabel.includes('生命') ||
     bondConditionLabel.includes('气血')
   ) {
-    return `先将气血压线满足结契条件（${bondConditionLabel}）`;
+    return `先压低气血满足结契条件（${bondConditionLabel}）`;
   }
   return `先满足结契条件（${bondConditionLabel}）`;
 }

@@ -318,7 +318,12 @@
   font-family: var(--nc-font-mono);
   font-size: var(--nc-fs-xs);
   line-height: 1.35;
-  white-space: nowrap;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
   overflow: hidden;
   text-overflow: ellipsis;
   pointer-events: auto;
@@ -2107,6 +2112,11 @@
   background: rgba(46, 18, 26, 0.98);
   color: var(--nc-amber-bright);
   font-weight: 700;
+}
+
+.nc-relic-downside-badge--stacked.nc-relic-downside-badge--selected {
+  border-color: var(--nc-amber-bright);
+  background: rgba(54, 24, 32, 0.98);
 }
 
 .nc-relic-panel--empty .nc-relic-count {
@@ -5565,6 +5575,28 @@
   font-size: var(--nc-fs-xs);
   color: var(--nc-amber-bright);
   line-height: 1.35;
+}
+
+.nc-altar-net-preview {
+  margin: 0;
+  padding: 4px 7px;
+  border-radius: 2px;
+  background: var(--nc-ink-deep);
+  border: 1px solid var(--nc-border-strong);
+  font-size: var(--nc-fs-xs);
+  font-weight: 600;
+  color: var(--nc-text-primary);
+  line-height: 1.35;
+}
+
+.nc-altar-net-preview--gain {
+  border-color: var(--nc-ally-teal);
+  color: var(--nc-jade-bright);
+}
+
+.nc-altar-net-preview--loss {
+  border-color: var(--nc-border-strong);
+  color: var(--nc-amber-bright);
 }
 
 .nc-altar-leave-note {

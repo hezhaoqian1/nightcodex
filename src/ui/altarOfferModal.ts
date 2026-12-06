@@ -28,6 +28,7 @@ export interface AltarOfferModalView {
   readonly hpCostPct: number;
   readonly livingCount: number;
   readonly totalHpSacrificed: number;
+  readonly totalHpHealed?: number;
   readonly anyClampedToOneHp: boolean;
   readonly memberPreviews: readonly AltarOfferMemberCostPreview[];
   readonly blessingHeadline: string;
@@ -97,6 +98,40 @@ function safeInt(value: number, min = 0): number {
   return Math.max(min, Math.round(value));
 }
 
+function computeVitalityPactHealTotal(
+  offer: AltarOfferModalView,
+  previews: readonly AltarOfferMemberCostPreview[],
+): number | null {
+  if (offer.kind !== 'vitality_pact') {
+    return null;
+  }
+  if (
+    typeof offer.totalHpHealed === 'number' &&
+    Number.isFinite(offer.totalHpHealed) &&
+    offer.totalHpHealed >= 0
+  ) {
+    return Math.round(offer.totalHpHealed);
+  }
+  if (previews.length === 0) {
+    return null;
+  }
+  let totalHeal = 0;
+  for (let i = 0; i < previews.length; i += 1) {
+    const member = previews[i];
+    if (!member) {
+      continue;
+    }
+    const maxHp = safeInt(member.maxHp, 1);
+    const hpAfter = safeInt(member.hpAfter, 0);
+    const rawBonus = Math.max(4, Math.floor((maxHp * 15) / 100));
+    const nextMaxHp = Math.min(1_000_000, maxHp + rawBonus);
+    const actualMaxHpBonus = Math.max(0, nextMaxHp - maxHp);
+    const healBack = Math.floor(actualMaxHpBonus / 2);
+    totalHeal += Math.max(0, Math.min(nextMaxHp, hpAfter + healBack) - hpAfter);
+  }
+  return totalHeal;
+}
+
 function buildOfferSignature(offer: AltarOfferModalView): string {
   const previews = Array.isArray(offer.memberPreviews) ? offer.memberPreviews : [];
   const parts: string[] = [
@@ -106,6 +141,7 @@ function buildOfferSignature(offer: AltarOfferModalView): string {
     String(offer.hpCostPct),
     String(offer.livingCount),
     String(offer.totalHpSacrificed),
+    offer.totalHpHealed !== undefined ? String(offer.totalHpHealed) : '',
     offer.anyClampedToOneHp ? '1' : '0',
     offer.blessingHeadline,
     offer.blessingDetail,
@@ -462,6 +498,33 @@ export function mountAltarOfferModal(
         stripEl.title = tooltipParts.join('；');
         downsideBox.appendChild(stripEl);
       }
+    }
+    const resolvedVitalityHeal = computeVitalityPactHealTotal(offer, previews);
+    if (resolvedVitalityHeal !== null && safeLiving > 0) {
+      const netDelta = resolvedVitalityHeal - safeTotalSacrificed;
+      const allFullHp =
+        previews.length > 0 &&
+        previews.every((m) => m != null && safeInt(m.currentHp, 0) >= safeInt(m.maxHp, 1));
+      const netLabel =
+        netDelta > 0
+          ? `净 +${netDelta}`
+          : netDelta === 0
+            ? '净 ±0'
+            : allFullHp
+              ? `满血净 ${netDelta}`
+              : `净 ${netDelta}`;
+      const netModifier =
+        netDelta > 0
+          ? ' nc-altar-net-preview--gain'
+          : netDelta < 0
+            ? ' nc-altar-net-preview--loss'
+            : '';
+      const netEl = createEl(
+        'p',
+        `nc-altar-net-preview${netModifier} nc-num`,
+        `净气血：先损 ${safeTotalSacrificed} · 回 +${resolvedVitalityHeal}（${netLabel}）`,
+      );
+      downsideBox.appendChild(netEl);
     }
     btn.appendChild(downsideBox);
 

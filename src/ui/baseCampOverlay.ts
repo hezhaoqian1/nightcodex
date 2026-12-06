@@ -364,14 +364,43 @@ function drawHarvestBeastPortrait(
   );
 }
 
+const UNKNOWN_CLAN_META = { name: '未知族系', short: '未', motif: '' } as const;
+
+function resolveSafeClanId(clan: unknown): ClanId | null {
+  return typeof clan === 'string' && Object.prototype.hasOwnProperty.call(CLAN_LABELS, clan)
+    ? (clan as ClanId)
+    : null;
+}
+
+function resolveSafeElementId(element: unknown): ElementId | null {
+  return typeof element === 'string' && Object.prototype.hasOwnProperty.call(ELEMENT_LABELS, element)
+    ? (element as ElementId)
+    : null;
+}
+
+function getSafeClanMeta(clan: unknown): {
+  readonly name: string;
+  readonly short: string;
+  readonly motif: string;
+} {
+  const safe = resolveSafeClanId(clan);
+  return safe !== null ? CLAN_LABELS[safe] : UNKNOWN_CLAN_META;
+}
+
+function getSafeElementLabel(element: unknown): string {
+  const safe = resolveSafeElementId(element);
+  return safe !== null ? ELEMENT_LABELS[safe] : '未知';
+}
+
 function drawMiniClan(canvas: HTMLCanvasElement, clan: ClanId): void {
   const ctx = prepareCanvas(canvas, MINI_EMBLEM_CSS_SIZE);
-  if (!ctx) {
+  const safeClan = resolveSafeClanId(clan);
+  if (!ctx || safeClan === null) {
     return;
   }
   drawClanEmblem(
     ctx,
-    clan,
+    safeClan,
     MINI_EMBLEM_CSS_SIZE / 2,
     MINI_EMBLEM_CSS_SIZE / 2,
     MINI_EMBLEM_CSS_SIZE,
@@ -380,12 +409,13 @@ function drawMiniClan(canvas: HTMLCanvasElement, clan: ClanId): void {
 
 function drawMiniElement(canvas: HTMLCanvasElement, element: ElementId): void {
   const ctx = prepareCanvas(canvas, MINI_EMBLEM_CSS_SIZE);
-  if (!ctx) {
+  const safeElement = resolveSafeElementId(element);
+  if (!ctx || safeElement === null) {
     return;
   }
   drawElementEmblem(
     ctx,
-    element,
+    safeElement,
     MINI_EMBLEM_CSS_SIZE / 2,
     MINI_EMBLEM_CSS_SIZE / 2,
     MINI_EMBLEM_CSS_SIZE,
@@ -1277,7 +1307,7 @@ export function mountBaseCampOverlay(
         createEl(
           'span',
           'nc-basecamp-harvest-meta',
-          `${CLAN_LABELS[beast.clan].short} · ${ELEMENT_LABELS[beast.element]}行`,
+          `${getSafeClanMeta(beast.clan).short} · ${getSafeElementLabel(beast.element)}行`,
         ),
       );
 
@@ -1424,7 +1454,7 @@ export function mountBaseCampOverlay(
         usedClanCounts.set(member.clan, clanOcc + 1);
         const clanCanvas = getCachedSquadClanEmblem(member.clan, clanOcc, dpr, activeEmblemKeys);
         moveNodeToParent(clanPill, clanCanvas);
-        clanPill.appendChild(createEl('span', undefined, CLAN_LABELS[member.clan].name));
+        clanPill.appendChild(createEl('span', undefined, getSafeClanMeta(member.clan).name));
 
         const elPill = createEl('span', 'nc-basecamp-pill-el');
         const elOcc = usedElementCounts.get(member.element) ?? 0;
@@ -1436,7 +1466,7 @@ export function mountBaseCampOverlay(
           activeEmblemKeys,
         );
         moveNodeToParent(elPill, elCanvas);
-        elPill.appendChild(createEl('span', undefined, `${ELEMENT_LABELS[member.element]}行`));
+        elPill.appendChild(createEl('span', undefined, `${getSafeElementLabel(member.element)}行`));
 
         pills.appendChild(clanPill);
         pills.appendChild(elPill);
@@ -1527,20 +1557,28 @@ export function mountBaseCampOverlay(
       const clans: ClanId[] = [];
       const clanCounts = new Map<ClanId, number>();
       for (const m of selectedOptions) {
-        if (!elements.includes(m.element)) {
-          elements.push(m.element);
+        const safeEl = resolveSafeElementId(m.element);
+        if (safeEl !== null && !elements.includes(safeEl)) {
+          elements.push(safeEl);
         }
-        if (!clans.includes(m.clan)) {
-          clans.push(m.clan);
+        const safeCl = resolveSafeClanId(m.clan);
+        if (safeCl !== null) {
+          if (!clans.includes(safeCl)) {
+            clans.push(safeCl);
+          }
+          clanCounts.set(safeCl, (clanCounts.get(safeCl) ?? 0) + 1);
         }
-        clanCounts.set(m.clan, (clanCounts.get(m.clan) ?? 0) + 1);
       }
-      const elSummary = elements.map((e) => ELEMENT_LABELS[e]).join(' / ');
-      const clanSummary = clans.map((c) => CLAN_LABELS[c].name.replace('族', '')).join(' / ');
+      const elSummary =
+        elements.length > 0 ? elements.map((e) => getSafeElementLabel(e)).join(' / ') : '未知';
+      const clanSummary =
+        clans.length > 0
+          ? clans.map((c) => getSafeClanMeta(c).name.replace('族', '')).join(' / ')
+          : '未知';
       const pairedClans: string[] = [];
       for (const [clan, count] of clanCounts) {
         if (count >= 2) {
-          pairedClans.push(`${CLAN_LABELS[clan].name}×${count}`);
+          pairedClans.push(`${getSafeClanMeta(clan).name}×${count}`);
         }
       }
       const resonanceHint =
@@ -1552,14 +1590,18 @@ export function mountBaseCampOverlay(
         createEl('span', 'nc-nowrap-token', `五行覆盖：${elSummary}（${elements.length}/5）`),
       );
       synergyEl.appendChild(createEl('span', undefined, ' · '));
-      for (let i = 0; i < clans.length; i += 1) {
-        if (i > 0) {
-          synergyEl.appendChild(createEl('span', undefined, ' / '));
+      if (clans.length === 0) {
+        synergyEl.appendChild(createEl('span', 'nc-nowrap-token', '族系：未知'));
+      } else {
+        for (let i = 0; i < clans.length; i += 1) {
+          if (i > 0) {
+            synergyEl.appendChild(createEl('span', undefined, ' / '));
+          }
+          const clanShort = getSafeClanMeta(clans[i]!).name.replace('族', '');
+          synergyEl.appendChild(
+            createEl('span', 'nc-nowrap-token', i === 0 ? `族系：${clanShort}` : clanShort),
+          );
         }
-        const clanShort = CLAN_LABELS[clans[i]!].name.replace('族', '');
-        synergyEl.appendChild(
-          createEl('span', 'nc-nowrap-token', i === 0 ? `族系：${clanShort}` : clanShort),
-        );
       }
       if (pairedClans.length > 0) {
         synergyEl.appendChild(createEl('span', undefined, ' · '));
@@ -2172,9 +2214,11 @@ export function mountBaseCampOverlay(
         entry.el.dataset.starterState = 'locked';
         entry.habitatEl.textContent = starter.habitatLabel;
         entry.nameEl.textContent = starter.discovered ? starter.name : '未知之兽';
+        const lockedClanMeta = getSafeClanMeta(starter.clan);
+        const lockedElementLabel = getSafeElementLabel(starter.element);
         entry.metaEl.textContent = starter.discovered
-          ? `${CLAN_LABELS[starter.clan].short} · ${ELEMENT_LABELS[starter.element]}行 · ${starter.roleLabel}`
-          : `${CLAN_LABELS[starter.clan].name} · ${ELEMENT_LABELS[starter.element]}行 · ${starter.habitatLabel}`;
+          ? `${lockedClanMeta.short} · ${lockedElementLabel}行 · ${starter.roleLabel}`
+          : `${lockedClanMeta.name} · ${lockedElementLabel}行 · ${starter.habitatLabel}`;
         entry.lockTextEl.textContent = starter.unlockConditionLabel;
         if (starter.unlockProgressLabel) {
           if (entry.lockProgressEl === null) {
@@ -2266,7 +2310,9 @@ export function mountBaseCampOverlay(
       entry.badgeEl.textContent = badgeText;
       entry.habitatEl.textContent = starter.habitatLabel;
       entry.nameEl.textContent = starter.name;
-      entry.metaEl.textContent = `${CLAN_LABELS[starter.clan].short} · ${ELEMENT_LABELS[starter.element]}行 · ${starter.roleLabel}`;
+      const starterClanShort = getSafeClanMeta(starter.clan).short;
+      const starterElementLabel = getSafeElementLabel(starter.element);
+      entry.metaEl.textContent = `${starterClanShort} · ${starterElementLabel}行 · ${starter.roleLabel}`;
       entry.statsEl.textContent = `血${starter.maxHp} 攻${starter.atk} 防${starter.def} 速${starter.spd}`;
 
       const actionHintText = isSoleSelected
@@ -2283,7 +2329,7 @@ export function mountBaseCampOverlay(
           ? `${starter.name}，${badgeText}，出征底线，至少保留 1 只夜兽`
           : isSelected
             ? `${starter.name}，${badgeText}，点击移出出征阵容`
-            : `${starter.name}，${CLAN_LABELS[starter.clan].short}，${ELEMENT_LABELS[starter.element]}行，${actionHintText}`,
+            : `${starter.name}，${starterClanShort}，${starterElementLabel}行，${actionHintText}`,
       );
 
       desiredNodes.push(entry.el);
