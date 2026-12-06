@@ -309,7 +309,7 @@ function buildMinimapPalette(floor: FloorNumber, p: FloorThemePalette): FloorMin
     floorExplored: cellOverride !== undefined ? cellOverride.floorExplored : p.floorBase,
     wallRim: p.wallRimColor,
     wallRimExplored: withAlpha(p.wallRimColor, floor === 1 ? 0.88 : 0.72),
-    floorLantern: withAlpha(p.lanternCorePrimary, 0.24),
+    floorLantern: withAlpha(p.lanternCorePrimary, floor === 1 ? 0.24 : 0.14),
   });
 }
 
@@ -4380,6 +4380,159 @@ function drawCourtyardCorridor(
   }
   ctx.stroke();
 
+  // 4b. Weathered courtyard lantern-gutter patina ticks (size >= 12):
+  //     Grounded dark trough tick (crackInk@0.48) + restrained tarnished-amber over-tick
+  //     (lanternCoreMuted@0.07), strictly staying within 1F corridor rgba budget (<= 24),
+  //     keeping single & stacked L <= 0.022 < L(wallCap) & Normal + Machado P/D/T >= 4.5:1,
+  //     clearing doorway sills (0.14, 0.86) and ALL curb seams, rails, joints, drains, moss & V2 key-stone.
+  if (size >= 12) {
+    const patDarkLW = Math.min(0.84 * scale, size * 0.036);
+    const patAmberLW = Math.min(0.68 * scale, size * 0.028);
+    const patMinA = Math.max(size * 0.156, size * 0.14 + patDarkLW * 0.5 + 0.16);
+    const patMaxA = Math.min(size * 0.844, size * 0.86 - patDarkLW * 0.5 - 0.16);
+    const jointPad = halfMortar + patDarkLW * 0.5 + Math.max(0.18, size * 0.012);
+    const cGutter0 = size * 0.062;
+    const cGutter1 = size * 0.938;
+
+    let gA0 = 0;
+    let gA1 = 0;
+    if (jointA < size * 0.5) {
+      gA1 = jointA - jointPad;
+      gA0 = Math.max(patMinA, gA1 - size * 0.068);
+    } else {
+      gA0 = jointA + jointPad;
+      gA1 = Math.min(patMaxA, gA0 + size * 0.068);
+    }
+    const hasGutter0 = gA1 > gA0 + 0.2;
+
+    let gB0 = 0;
+    let gB1 = 0;
+    if (jointB < size * 0.5) {
+      gB1 = jointB - jointPad;
+      gB0 = Math.max(patMinA, gB1 - size * 0.068);
+    } else {
+      gB0 = jointB + jointPad;
+      gB1 = Math.min(patMaxA, gB0 + size * 0.068);
+    }
+    const hasGutter1 = gB1 > gB0 + 0.2;
+
+    const railStrongInner = curbLine0 + lipOff + bevelStrongLW * 0.5;
+    const railSubtleInner = curbLine1 - lipOff - bevelSubLW * 0.5;
+    const ksLipOuterC = ksC1 + ksLipOff + ksLipLW * 0.5;
+    const crackInkHalf = size >= 16 ? Math.max(0.65, 0.85 * scale) * 0.5 : 0;
+    const cInner0 = size >= 24 ? size * 0.212 : railStrongInner + patDarkLW * 0.5 + 0.2;
+    const cInner1 = size >= 24 ? size * 0.788 : railSubtleInner - patDarkLW * 0.5 - 0.28;
+    const hasInner0 =
+      cInner0 - patDarkLW * 0.5 > railStrongInner + 0.04 &&
+      cInner0 + patDarkLW * 0.5 < size * 0.28 - crackInkHalf - 0.04;
+    const iA0 = size * 0.168;
+    const iA1 = size * 0.224;
+    const mIA0 = size * 0.178;
+    const mIA1 = size * 0.214;
+    let iB0 = size * 0.776;
+    const iB1 = size * 0.832;
+    let mIB0 = size * 0.786;
+    let mIB1 = size * 0.822;
+    if (activeVariant === 1) {
+      const v1BevelClear = course2 + bevelV1Off + bevelV1LW * 0.5 + 0.08;
+      if (v1BevelClear > iB0) {
+        iB0 = v1BevelClear;
+        const clampedSpan = iB1 - iB0;
+        mIB0 = iB0 + clampedSpan * 0.18;
+        mIB1 = iB1 - clampedSpan * 0.18;
+      }
+    }
+    const hasInner1 =
+      cInner1 + patDarkLW * 0.5 < railSubtleInner - 0.04 &&
+      (size < 16 || cInner1 - patDarkLW * 0.5 > ksLipOuterC + 0.1) &&
+      iB1 > iB0 + 0.25 &&
+      mIB1 > mIB0 + 0.08;
+
+    if (hasGutter0 || hasGutter1 || hasInner0 || hasInner1) {
+      ctx.strokeStyle = withAlpha(p.crackInk, 0.48);
+      ctx.lineWidth = patDarkLW;
+      ctx.beginPath();
+      if (horiz) {
+        if (hasGutter0) {
+          ctx.moveTo(x + gA0, y + cGutter0);
+          ctx.lineTo(x + gA1, y + cGutter0);
+        }
+        if (hasGutter1) {
+          ctx.moveTo(x + gB0, y + cGutter1);
+          ctx.lineTo(x + gB1, y + cGutter1);
+        }
+        if (hasInner0) {
+          ctx.moveTo(x + iA0, y + cInner0);
+          ctx.lineTo(x + iA1, y + cInner0);
+        }
+        if (hasInner1) {
+          ctx.moveTo(x + iB0, y + cInner1);
+          ctx.lineTo(x + iB1, y + cInner1);
+        }
+      } else {
+        if (hasGutter0) {
+          ctx.moveTo(x + cGutter0, y + gA0);
+          ctx.lineTo(x + cGutter0, y + gA1);
+        }
+        if (hasGutter1) {
+          ctx.moveTo(x + cGutter1, y + gB0);
+          ctx.lineTo(x + cGutter1, y + gB1);
+        }
+        if (hasInner0) {
+          ctx.moveTo(x + cInner0, y + iA0);
+          ctx.lineTo(x + cInner0, y + iA1);
+        }
+        if (hasInner1) {
+          ctx.moveTo(x + cInner1, y + iB0);
+          ctx.lineTo(x + cInner1, y + iB1);
+        }
+      }
+      ctx.stroke();
+
+      const trimG0 = (gA1 - gA0) * 0.18;
+      const trimG1 = (gB1 - gB0) * 0.18;
+      ctx.strokeStyle = withAlpha(p.lanternCoreMuted, 0.07);
+      ctx.lineWidth = patAmberLW;
+      ctx.beginPath();
+      if (horiz) {
+        if (hasGutter0) {
+          ctx.moveTo(x + gA0 + trimG0, y + cGutter0);
+          ctx.lineTo(x + gA1 - trimG0, y + cGutter0);
+        }
+        if (hasGutter1) {
+          ctx.moveTo(x + gB0 + trimG1, y + cGutter1);
+          ctx.lineTo(x + gB1 - trimG1, y + cGutter1);
+        }
+        if (hasInner0) {
+          ctx.moveTo(x + mIA0, y + cInner0);
+          ctx.lineTo(x + mIA1, y + cInner0);
+        }
+        if (hasInner1) {
+          ctx.moveTo(x + mIB0, y + cInner1);
+          ctx.lineTo(x + mIB1, y + cInner1);
+        }
+      } else {
+        if (hasGutter0) {
+          ctx.moveTo(x + cGutter0, y + gA0 + trimG0);
+          ctx.lineTo(x + cGutter0, y + gA1 - trimG0);
+        }
+        if (hasGutter1) {
+          ctx.moveTo(x + cGutter1, y + gB0 + trimG1);
+          ctx.lineTo(x + cGutter1, y + gB1 - trimG1);
+        }
+        if (hasInner0) {
+          ctx.moveTo(x + cInner0, y + mIA0);
+          ctx.lineTo(x + cInner0, y + mIA1);
+        }
+        if (hasInner1) {
+          ctx.moveTo(x + cInner1, y + mIB0);
+          ctx.lineTo(x + cInner1, y + mIB1);
+        }
+      }
+      ctx.stroke();
+    }
+  }
+
   // 5. Variant 2 inlaid lantern-guide key-stone (引灯中砖) relief: incised perimeter, strictly
   //    disjoint lower-right damp stone lip, and quiet centered axial guide tick (size >= 16).
   if (activeVariant === 2) {
@@ -4719,6 +4872,18 @@ function drawCourtyardPlinthAnchor(
     ctx.lineTo(x + stepCh, y + size - stepPad);
     ctx.stroke();
 
+    // 4b. Upper-left tarnished-amber brazier terrace inlay opposite the moonlit bevel (lanternCoreMuted@0.07).
+    const inlayLW = Math.max(0.42, 0.78 * scale);
+    const trimA = Math.max(0.42, size * 0.022);
+    ctx.strokeStyle = withAlpha(p.lanternCoreMuted, 0.07);
+    ctx.lineWidth = inlayLW;
+    ctx.beginPath();
+    ctx.moveTo(x + stepPad, y + size - stepCh - trimA);
+    ctx.lineTo(x + stepPad, y + stepCh);
+    ctx.lineTo(x + stepCh, y + stepPad);
+    ctx.lineTo(x + size - stepCh - trimA, y + stepPad);
+    ctx.stroke();
+
     // 5. Fine interior detail gated strictly at size >= 16: 4 cardinal tie notches + weathered bronze ring.
     if (size >= 16) {
       const bIn = Math.min(mortarW * 0.9, size * 0.12);
@@ -4768,6 +4933,22 @@ function drawCourtyardPlinthAnchor(
       ctx.lineWidth = ringLW;
       ctx.beginPath();
       ctx.arc(cx, cy, rRing, 0, Math.PI * 2);
+      ctx.stroke();
+
+      // 4 tarnished-amber inner brazier lugs strictly between dowel well & bronze ring (lanternCoreMuted@0.07).
+      const lugR0 = size * 0.078;
+      const lugR1 = size * 0.128;
+      ctx.strokeStyle = withAlpha(p.lanternCoreMuted, 0.07);
+      ctx.lineWidth = inlayLW;
+      ctx.beginPath();
+      ctx.moveTo(cx, cy - lugR1);
+      ctx.lineTo(cx, cy - lugR0);
+      ctx.moveTo(cx, cy + lugR0);
+      ctx.lineTo(cx, cy + lugR1);
+      ctx.moveTo(cx - lugR1, cy);
+      ctx.lineTo(cx - lugR0, cy);
+      ctx.moveTo(cx + lugR0, cy);
+      ctx.lineTo(cx + lugR1, cy);
       ctx.stroke();
 
       // Recessed central lantern-post dowel well strictly clear of the bronze ring.
@@ -4824,8 +5005,38 @@ function drawCourtyardPlinthAnchor(
   ctx.lineTo(x + size - bevCh, y + bevPad);
   ctx.stroke();
 
-  // 6. Fine interior detail gated strictly at size >= 16: incised center compass cross + 4 subtle corner pins.
+  // 5b. Lower-right tarnished-amber bezel inlay strictly inside the plaque clear of outline & pins (lanternCoreMuted@0.07).
+  const inlayLWB = Math.max(0.42, 0.78 * scale);
+  const inlayInsetB = Math.max(size * 0.031, (plaqueLW + inlayLWB) * 0.5 + 0.34);
+  const inPadB = sqPad + inlayInsetB;
+  const inChB = sqCh + inlayInsetB * 0.41421356;
+  const trimB = Math.max(0.38, size * 0.018);
+  ctx.strokeStyle = withAlpha(p.lanternCoreMuted, 0.07);
+  ctx.lineWidth = inlayLWB;
+  ctx.beginPath();
+  ctx.moveTo(x + size - inPadB, y + inChB + trimB);
+  ctx.lineTo(x + size - inPadB, y + size - inChB);
+  ctx.lineTo(x + size - inChB, y + size - inPadB);
+  ctx.lineTo(x + inChB + trimB, y + size - inPadB);
+  ctx.stroke();
+
+  // 6. Fine interior detail gated strictly at size >= 16: incised center compass cross, 4 corner pins & 4 mortise-moat ticks.
   if (size >= 16) {
+    // 4 diagonal tarnished-amber mortise-moat corner ticks strictly clearing mortise rim & square plaque outline.
+    const mA = size * 0.258;
+    const mB = size * 0.318;
+    ctx.strokeStyle = withAlpha(p.lanternCoreMuted, 0.07);
+    ctx.lineWidth = inlayLWB;
+    ctx.beginPath();
+    ctx.moveTo(x + mA, y + mB);
+    ctx.lineTo(x + mB, y + mA);
+    ctx.moveTo(x + size - mB, y + mA);
+    ctx.lineTo(x + size - mA, y + mB);
+    ctx.moveTo(x + mA, y + size - mB);
+    ctx.lineTo(x + mB, y + size - mA);
+    ctx.moveTo(x + size - mB, y + size - mA);
+    ctx.lineTo(x + size - mA, y + size - mB);
+    ctx.stroke();
     const crossArm = size * 0.095;
     const crossLW = Math.max(0.45, 0.85 * scale);
     ctx.strokeStyle = withAlpha(p.wallShadowInk, 0.82);
@@ -6311,93 +6522,152 @@ function drawCourtyardWallCapNicheRelief(
   scale: number,
   grooveW: number,
 ): void {
-  const strokeW = Math.min(grooveW, rw * 0.11, rh * 0.16);
-  const catchW = Math.min(Math.max(0.65, 0.8 * scale), strokeW * 0.85);
-  const halfS = strokeW * 0.5;
-  const halfC = catchW * 0.5;
+  const prevLineCap = ctx.lineCap;
+  const prevLineJoin = ctx.lineJoin;
+  const prevLineWidth = ctx.lineWidth;
+  const prevStrokeStyle = ctx.strokeStyle;
+  const prevFillStyle = ctx.fillStyle;
+  const prevGlobalAlpha = ctx.globalAlpha;
 
-  // Inset outer centerlines by halfS so all mitered/butt painted strokes stay strictly inside [rx..rx+rw] x [ry..ry+rh].
-  const x0 = rx + halfS;
-  const x1 = rx + rw - halfS;
-  const y0 = ry + halfS;
-  const y1 = ry + rh - halfS;
-  const innerW = x1 - x0;
-  const innerH = y1 - y0;
-  const cx = rx + rw * 0.5;
-  const midY = (y0 + y1) * 0.5;
+  try {
+    const strokeW = Math.min(grooveW, rw * 0.11, rh * 0.16);
+    const catchW = Math.min(Math.max(0.65, 0.8 * scale), strokeW * 0.85);
+    const halfS = strokeW * 0.5;
+    const halfC = catchW * 0.5;
 
-  // Centered recessed D-arch lantern niche (semicircular vault + vertical cheek walls + flat stone sill).
-  const archR = Math.min(innerW * 0.23, innerH * 0.62);
-  const cheekH = Math.min(innerH - archR, archR * 1.4);
-  const nicheH = archR + cheekH;
-  const nicheTopY = y0 + (innerH - nicheH) * 0.5;
-  const springY = nicheTopY + archR;
-  const sillY = nicheTopY + nicheH;
+    // Inset outer centerlines by halfS so all mitered/butt painted strokes stay strictly inside [rx..rx+rw] x [ry..ry+rh].
+    const x0 = rx + halfS;
+    const x1 = rx + rw - halfS;
+    const y0 = ry + halfS;
+    const y1 = ry + rh - halfS;
+    const innerW = x1 - x0;
+    const innerH = y1 - y0;
+    const cx = rx + rw * 0.5;
+    const midY = (y0 + y1) * 0.5;
 
-  // Flanking stepped stone parapet jamb shoulders & mid-course mortar notch teeth.
-  const jambArm = innerW * 0.14;
-  const jambMidArm = jambArm * 0.72;
+    // Centered recessed D-arch lantern niche (semicircular vault + vertical cheek walls + flat stone sill).
+    const archR = Math.min(innerW * 0.23, innerH * 0.62);
+    const cheekH = Math.min(innerH - archR, archR * 1.4);
+    const nicheH = archR + cheekH;
+    const nicheTopY = y0 + (innerH - nicheH) * 0.5;
+    const springY = nicheTopY + archR;
+    const sillY = nicheTopY + nicheH;
 
-  ctx.lineCap = 'butt';
-  ctx.lineJoin = 'miter';
+    // Flanking stepped stone parapet jamb shoulders & mid-course mortar notch teeth.
+    const jambArm = innerW * 0.14;
+    const jambMidArm = jambArm * 0.72;
 
-  // 1. Quiet dark recessed arched lantern-niche backing (reuses locked 1F wallShadowInk@0.42).
-  ctx.fillStyle = withAlpha(p.wallShadowInk, 0.42);
-  ctx.beginPath();
-  ctx.moveTo(cx - archR, sillY);
-  ctx.lineTo(cx - archR, springY);
-  ctx.arc(cx, springY, archR, Math.PI, 0, false);
-  ctx.lineTo(cx + archR, sillY);
-  ctx.closePath();
-  ctx.fill();
+    ctx.lineCap = 'butt';
+    ctx.lineJoin = 'miter';
 
-  // 2. Subtle inner coping catchlight strictly nested inside the recessed niche (wallTrimStrong@0.30).
-  const minArchSep = Math.max(0.16, archR * 0.12);
-  const innerArchR = archR - halfS - halfC - minArchSep;
-  const sillAvail = cheekH - halfS;
-  if (innerArchR > halfC + 0.1) {
-    ctx.strokeStyle = withAlpha(p.wallTrimStrong, 0.3);
-    ctx.lineWidth = catchW;
+    // 1. Quiet dark recessed arched lantern-niche cavity backing (reuses locked 1F wallShadowInk@0.42).
+    ctx.fillStyle = withAlpha(p.wallShadowInk, 0.42);
     ctx.beginPath();
-    ctx.moveTo(cx - innerArchR, springY);
-    ctx.arc(cx, springY, innerArchR, Math.PI, 0, false);
-    if (sillAvail >= catchW + 0.36) {
-      const sillGap = Math.min(0.45, (sillAvail - catchW) * 0.45);
+    ctx.moveTo(cx - archR, sillY);
+    ctx.lineTo(cx - archR, springY);
+    ctx.arc(cx, springY, archR, Math.PI, 0, false);
+    ctx.lineTo(cx + archR, sillY);
+    ctx.closePath();
+    ctx.fill();
+
+    // 2. Subtle inner coping catchlight strictly nested inside the recessed niche (wallTrimStrong@0.30),
+    //    paired with a warm antique-bronze lamp-bowl pedestal (lanternCoreMuted@0.34) and a disjoint
+    //    sleeping-ember glow diamond (lanternCorePrimary@0.26) inside the dark niche cavity.
+    const minArchSep = Math.max(0.16, archR * 0.12);
+    const innerArchR = archR - halfS - halfC - minArchSep;
+    const sillAvail = cheekH - halfS;
+    if (innerArchR > halfC + 0.1) {
+      const hasSillCatch = sillAvail >= catchW + 0.36;
+      const sillGap = hasSillCatch ? Math.min(0.45, (sillAvail - catchW) * 0.45) : 0;
       const sillCatchY = sillY - halfS - halfC - sillGap;
-      ctx.moveTo(cx - innerArchR, sillCatchY);
-      ctx.lineTo(cx + innerArchR, sillCatchY);
+
+      ctx.strokeStyle = withAlpha(p.wallTrimStrong, 0.3);
+      ctx.lineWidth = catchW;
+      ctx.beginPath();
+      ctx.moveTo(cx - innerArchR, springY);
+      ctx.arc(cx, springY, innerArchR, Math.PI, 0, false);
+      if (hasSillCatch) {
+        ctx.moveTo(cx - innerArchR, sillCatchY);
+        ctx.lineTo(cx + innerArchR, sillCatchY);
+      }
+      ctx.stroke();
+
+      if (hasSillCatch) {
+        const cavBot = sillCatchY - halfC - Math.max(0.24, cheekH * 0.07);
+        const cavTop = springY - innerArchR + halfC + Math.max(0.32, innerArchR * 0.16);
+        const cavH = cavBot - cavTop;
+        const bowlRimHalf = Math.min(innerArchR * 0.62, innerArchR - halfC - 0.35);
+        const bowlH = Math.min(cavH * 0.36, innerArchR * 0.52);
+        const bowlTopY = cavBot - bowlH;
+        const bowlFootHalf = bowlRimHalf * 0.56;
+        if (bowlRimHalf >= 0.45 && bowlH >= 0.45 && bowlTopY > cavTop) {
+          // Warm antique-bronze lamp-bowl pedestal (CR vs wallRimColor = 3.52:1 Normal / 3.42:1 Deutan).
+          ctx.fillStyle = withAlpha(p.lanternCoreMuted, 0.34);
+          ctx.beginPath();
+          ctx.moveTo(cx - bowlRimHalf, bowlTopY);
+          ctx.lineTo(cx + bowlRimHalf, bowlTopY);
+          ctx.lineTo(cx + bowlFootHalf, cavBot);
+          ctx.lineTo(cx - bowlFootHalf, cavBot);
+          ctx.closePath();
+          ctx.fill();
+
+          // Subtle sleeping-ember glow diamond strictly above the bowl rim inside the dark vault cavity
+          // (CR vs wallRimColor = 3.21:1 Normal / 3.12:1 Deutan; never competes with active sconces).
+          const emberGap = Math.max(0.32, cavH * 0.09);
+          const emberBotY = bowlTopY - emberGap;
+          const emberTopY = Math.max(cavTop, emberBotY - Math.min(cavH * 0.38, bowlRimHalf * 0.92));
+          const emberMidY = (emberTopY + emberBotY) * 0.5;
+          const emberHalfW = Math.min(bowlRimHalf * 0.44, (emberBotY - emberTopY) * 0.48);
+          if (emberBotY - emberTopY >= 0.5 && emberHalfW >= 0.24) {
+            ctx.fillStyle = withAlpha(p.lanternCorePrimary, 0.26);
+            ctx.beginPath();
+            ctx.moveTo(cx, emberTopY);
+            ctx.lineTo(cx + emberHalfW, emberMidY);
+            ctx.lineTo(cx, emberBotY);
+            ctx.lineTo(cx - emberHalfW, emberMidY);
+            ctx.closePath();
+            ctx.fill();
+          }
+        }
+      }
     }
+
+    // 3. Carved dark arched lantern-niche frame + flanking stepped stone jamb notches (wallShadowInk@0.72).
+    ctx.strokeStyle = withAlpha(p.wallShadowInk, 0.72);
+    ctx.lineWidth = strokeW;
+    ctx.beginPath();
+
+    // Left stepped stone jamb pier + mid-course stone notch.
+    ctx.moveTo(x0 + jambArm, y0);
+    ctx.lineTo(x0, y0);
+    ctx.lineTo(x0, y1);
+    ctx.lineTo(x0 + jambArm, y1);
+    ctx.moveTo(x0, midY);
+    ctx.lineTo(x0 + jambMidArm, midY);
+
+    // Right stepped stone jamb pier + mid-course stone notch.
+    ctx.moveTo(x1 - jambArm, y0);
+    ctx.lineTo(x1, y0);
+    ctx.lineTo(x1, y1);
+    ctx.lineTo(x1 - jambArm, y1);
+    ctx.moveTo(x1, midY);
+    ctx.lineTo(x1 - jambMidArm, midY);
+
+    // Central carved recessed arched lantern-niche frame.
+    ctx.moveTo(cx - archR, sillY);
+    ctx.lineTo(cx - archR, springY);
+    ctx.arc(cx, springY, archR, Math.PI, 0, false);
+    ctx.lineTo(cx + archR, sillY);
+    ctx.closePath();
     ctx.stroke();
+  } finally {
+    ctx.lineCap = prevLineCap;
+    ctx.lineJoin = prevLineJoin;
+    ctx.lineWidth = prevLineWidth;
+    ctx.strokeStyle = prevStrokeStyle;
+    ctx.fillStyle = prevFillStyle;
+    ctx.globalAlpha = prevGlobalAlpha;
   }
-
-  // 3. Carved dark arched lantern-niche frame + flanking stepped stone jamb notches (wallShadowInk@0.72).
-  ctx.strokeStyle = withAlpha(p.wallShadowInk, 0.72);
-  ctx.lineWidth = strokeW;
-  ctx.beginPath();
-
-  // Left stepped stone jamb pier + mid-course stone notch.
-  ctx.moveTo(x0 + jambArm, y0);
-  ctx.lineTo(x0, y0);
-  ctx.lineTo(x0, y1);
-  ctx.lineTo(x0 + jambArm, y1);
-  ctx.moveTo(x0, midY);
-  ctx.lineTo(x0 + jambMidArm, midY);
-
-  // Right stepped stone jamb pier + mid-course stone notch.
-  ctx.moveTo(x1 - jambArm, y0);
-  ctx.lineTo(x1, y0);
-  ctx.lineTo(x1, y1);
-  ctx.lineTo(x1 - jambArm, y1);
-  ctx.moveTo(x1, midY);
-  ctx.lineTo(x1 - jambMidArm, midY);
-
-  // Central carved recessed arched lantern-niche frame.
-  ctx.moveTo(cx - archR, sillY);
-  ctx.lineTo(cx - archR, springY);
-  ctx.arc(cx, springY, archR, Math.PI, 0, false);
-  ctx.lineTo(cx + archR, sillY);
-  ctx.closePath();
-  ctx.stroke();
 }
 
 /**

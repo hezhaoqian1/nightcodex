@@ -1247,6 +1247,9 @@ export function resolveDuplicateAwarePactReplaceSlot(
   rarityBySpeciesId?: SpeciesRarityLookup,
   targetSpeciesId?: string | null,
 ): number {
+  if (!Array.isArray(members)) {
+    return -1;
+  }
   const normalizedTargetSpeciesId =
     typeof targetSpeciesId === 'string' ? targetSpeciesId.trim() : '';
 
@@ -6068,14 +6071,25 @@ export class ExploreScene extends Phaser.Scene {
   private resolveSelectedTargetIndex(battle: BattleView | null): number {
     if (battle === null || battle.foes.length === 0) {
       this.selectedTargetIndex = 0;
+      this.hasManualTargetSelection = false;
       return 0;
     }
+    let livingFoeCount = 0;
+    for (let i = 0; i < battle.foes.length; i += 1) {
+      const f = battle.foes[i];
+      if (f != null && f.hp > 0) {
+        livingFoeCount += 1;
+      }
+    }
+    if (livingFoeCount < 2) {
+      this.hasManualTargetSelection = false;
+    }
     const current = battle.foes[this.selectedTargetIndex];
-    if (current !== undefined && current.hp > 0) {
+    if (current != null && current.hp > 0) {
       return this.selectedTargetIndex;
     }
-    const livingFrontIdx = battle.foes.findIndex((f) => f.hp > 0 && f.row === 'front');
-    const firstLivingIdx = battle.foes.findIndex((f) => f.hp > 0);
+    const livingFrontIdx = battle.foes.findIndex((f) => f != null && f.hp > 0 && f.row === 'front');
+    const firstLivingIdx = battle.foes.findIndex((f) => f != null && f.hp > 0);
     const nextIdx = livingFrontIdx >= 0 ? livingFrontIdx : firstLivingIdx >= 0 ? firstLivingIdx : 0;
     this.selectedTargetIndex = nextIdx;
     this.hasManualTargetSelection = false;
@@ -6095,6 +6109,8 @@ export class ExploreScene extends Phaser.Scene {
       }
     }
     if (livingIndices.length < 2) {
+      this.hasManualTargetSelection = false;
+      this.selectedTargetIndex = livingIndices[0] ?? 0;
       return;
     }
     const curPos = livingIndices.indexOf(this.selectedTargetIndex);
@@ -8536,7 +8552,17 @@ export class ExploreScene extends Phaser.Scene {
     const hadOutro = this.battleOutroRemainingSec > 0;
     if (hadOutro) {
       this.boundOutroUnitIds.clear();
+      const preserveBossVictoryOutro =
+        input.type !== 'restart' &&
+        (this.pendingBossCeremonies.some((entry) => entry.isVictoryCeremony) ||
+          (Array.isArray(prevState.lastEvents) &&
+            prevState.lastEvents.some((ev) => ev != null && ev.type === 'boss_defeated')) ||
+          this.battleOutroView?.bossStage !== undefined);
       this.clearBattleOutroState(input.type === 'restart' ? 'clear' : 'preserve');
+      if (!preserveBossVictoryOutro) {
+        this.bossStageDirector?.reset();
+        this.audio.stopAllSfx?.();
+      }
       this.vfx.clear();
     }
 
@@ -8918,8 +8944,8 @@ export class ExploreScene extends Phaser.Scene {
       if (input.type === 'restart') {
         this.baseCampOpen = false;
         this.openBaseCampOnCreate = false;
-        this.audio.stopAllSfx?.();
       }
+      this.audio.stopAllSfx?.();
       this.battleEntrance.reset();
       this.bossStageDirector.reset();
       this.clearPendingBossCeremonies();
@@ -9500,6 +9526,9 @@ export class ExploreScene extends Phaser.Scene {
         this.clearBattleOutroState();
         if (hadBattleOrOutro) {
           this.vfx.clear();
+          if (hadFlee || input.type === 'flee') {
+            this.audio.stopAllSfx?.();
+          }
         }
       }
     }
@@ -14100,14 +14129,13 @@ export class ExploreScene extends Phaser.Scene {
         livingFoeCount += 1;
       }
     }
-    const selectedTargetIdx =
-      !isWarmup &&
-      !this.isPreview &&
-      this.currentVm.phase === 'battle' &&
-      !hidePrimaryFoePlate &&
-      livingFoeCount >= 2
-        ? this.resolveSelectedTargetIndex(battle)
-        : -1;
+    let selectedTargetIdx = -1;
+    if (!isWarmup && !this.isPreview && this.currentVm.phase === 'battle' && !hidePrimaryFoePlate) {
+      const resolvedTargetIdx = this.resolveSelectedTargetIndex(battle);
+      if (livingFoeCount >= 2) {
+        selectedTargetIdx = resolvedTargetIdx;
+      }
+    }
     const backSnipeKeys = resolveBackRowSnipeKeys(battle.activeSkills);
     const hasBackSnipe = backSnipeKeys.length > 0;
     let backSnipeTargetIdx: number | null = null;

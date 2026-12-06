@@ -240,6 +240,21 @@ function installStubCanvasDom(): void {
   });
 }
 
+function makeKey(code: string): KeyboardEvent {
+  return {
+    code,
+    key: code,
+    repeat: false,
+    ctrlKey: false,
+    metaKey: false,
+    altKey: false,
+    shiftKey: false,
+    defaultPrevented: false,
+    preventDefault: () => {},
+    stopPropagation: () => {},
+  } as unknown as KeyboardEvent;
+}
+
 function descendToFloor(
   seed: number,
   targetFloor: number,
@@ -419,6 +434,194 @@ describe('R64 Core UX & Mid-Battle Resume Fixes', () => {
     recordedPrewarmCalls.length = 0;
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
+  });
+
+  // ===========================================================================
+  // [R64-1] Clear stale hasManualTargetSelection when < 2 living foes remain
+  // ===========================================================================
+  describe('[R64-1] Clear stale hasManualTargetSelection when < 2 living foes remain', () => {
+    it('resets hasManualTargetSelection when solo Boss remains after Phase-1 [Tab] lock so Phase-2 summoned back-row Escort[2] restores auto-snipe [J] and [J] 越排满伤 pill', () => {
+      const f3Explore = descendToFloor(20261210, 3);
+      const bossBattle = enterBossBattle(f3Explore, 'corrode_abyss');
+      const bossUnit: CreatureInstance = {
+        ...bossBattle.battle!.enemies[0]!,
+        uid: 'foe_boss',
+        hp: 260,
+        maxHp: 260,
+        shield: 0,
+        row: 'front',
+      };
+      const escort1 = makeEnemyInstance('foe_escort_1', 'corrode_silt', 'back', 80, 80);
+
+      // Phase 1: Boss[0] (front) + Escort[1] (back)
+      const phase1State: RunState = {
+        ...bossBattle,
+        party: {
+          ...bossBattle.party,
+          activeIndex: 0, // echo_eave ([J] echo_bell has rowTarget === 'back')
+          members: bossBattle.party.members.map((m) => ({ ...m, hp: m.maxHp })),
+        },
+        battle: {
+          ...bossBattle.battle!,
+          enemies: [bossUnit, escort1],
+        },
+      };
+
+      const { scene, rec } = createHeadlessScene(phase1State);
+      try {
+        expect(scene.currentVm.battle?.activeSkills?.[0]?.rowTarget).toBe('back');
+        expect(scene.selectedTargetIndex).toBe(0);
+        expect(scene.hasManualTargetSelection).toBe(false);
+
+        // Player [Tab]s 0 -> 1 -> 0 so Boss[0] is manually locked (hasManualTargetSelection = true)
+        scene.onKeyDown(makeKey('Tab'));
+        expect(scene.selectedTargetIndex).toBe(1);
+        expect(scene.hasManualTargetSelection).toBe(true);
+
+        scene.onKeyDown(makeKey('Tab'));
+        expect(scene.selectedTargetIndex).toBe(0);
+        expect(scene.hasManualTargetSelection).toBe(true);
+
+        // Control while livingFoeCount >= 2: manual lock on Boss[0] overrides auto-snipe
+        rec.texts.length = 0;
+        scene.renderBattleStage(rec.ctx, scene.currentVm.battle!, VIEWPORT.width, VIEWPORT.height, false);
+        const phase1LockedText = rec.texts.map((t) => t.text).join(' | ');
+        expect(phase1LockedText).not.toContain('越排满伤');
+        expect(scene.hasManualTargetSelection).toBe(true);
+
+        // Escort[1] dies -> only Boss[0] remains alive (livingFoeCount === 1)
+        const soloBossState: RunState = {
+          ...scene.runState!,
+          battle: {
+            ...scene.runState!.battle!,
+            enemies: [bossUnit, { ...escort1, hp: 0 }],
+          },
+        };
+        scene.runState = soloBossState;
+        scene.refreshViewModel();
+
+        // MUST reset stale hasManualTargetSelection while keeping selectedTargetIndex pointed at Boss[0]
+        expect(scene.selectedTargetIndex).toBe(0);
+        expect(scene.hasManualTargetSelection).toBe(false);
+
+        // Also verify cycleBattleTarget() and renderBattleStage() clear stale flag when < 2 living foes remain
+        scene.hasManualTargetSelection = true;
+        scene.cycleBattleTarget();
+        expect(scene.selectedTargetIndex).toBe(0);
+        expect(scene.hasManualTargetSelection).toBe(false);
+
+        scene.hasManualTargetSelection = true;
+        scene.renderBattleStage(rec.ctx, scene.currentVm.battle!, VIEWPORT.width, VIEWPORT.height, false);
+        expect(scene.selectedTargetIndex).toBe(0);
+        expect(scene.hasManualTargetSelection).toBe(false);
+
+        // Boss enters Phase 2 and summons back-row Escort[2]
+        const escort2 = makeEnemyInstance('foe_escort_2', 'corrode_silt', 'back', 90, 90);
+        const phase2SummonState: RunState = {
+          ...soloBossState,
+          battle: {
+            ...soloBossState.battle!,
+            enemies: [bossUnit, { ...escort1, hp: 0 }, escort2],
+            bossState:
+              soloBossState.battle!.bossState !== undefined
+                ? { ...soloBossState.battle!.bossState, phase: 2, summonCount: 1 }
+                : undefined,
+          },
+        };
+        scene.runState = phase2SummonState;
+        scene.refreshViewModel();
+
+        expect(scene.hasManualTargetSelection).toBe(false);
+
+        // Stage MUST draw the `[J] 越排满伤` back-snipe pill on Escort[2] again!
+        rec.texts.length = 0;
+        scene.renderBattleStage(rec.ctx, scene.currentVm.battle!, VIEWPORT.width, VIEWPORT.height, false);
+        const phase2RenderedText = rec.texts.map((t) => t.text).join(' | ');
+        expect(phase2RenderedText).toContain('[J] 越排满伤');
+
+        // Pressing [J] (`echo_bell`) MUST cleanly auto-snipe back-row Escort[2] (NOT Boss[0])!
+        const escort2HpBefore = scene.runState!.battle!.enemies[2]!.hp;
+        scene.onKeyDown(makeKey('KeyJ'));
+
+        const echoBellHits = scene.runState!.lastEvents.filter(
+          (ev): ev is Extract<SimEvent, { readonly type: 'attack_resolved' }> =>
+            ev.type === 'attack_resolved' && ev.skillId === 'echo_bell',
+        );
+        expect(echoBellHits.length).toBeGreaterThan(0);
+        expect(echoBellHits.every((ev) => ev.targetUid === 'foe_escort_2')).toBe(true);
+        expect(scene.runState!.battle!.enemies[2]!.hp).toBeLessThan(escort2HpBefore);
+
+        // Positive control: with 2 living foes (Boss[0] + Escort[2]), manual [Tab] lock back to Boss[0] overrides auto-snipe again
+        // Advance past battle turn cadence so next [J] fires immediately
+        for (let i = 0; i < 6; i += 1) {
+          scene.update(1000 + i * 50, 50);
+        }
+        scene.onKeyDown(makeKey('Tab')); // 0 -> 2
+        expect(scene.selectedTargetIndex).toBe(2);
+        expect(scene.hasManualTargetSelection).toBe(true);
+        scene.onKeyDown(makeKey('Tab')); // 2 -> 0 (manually locked onto Boss[0])
+        expect(scene.selectedTargetIndex).toBe(0);
+        expect(scene.hasManualTargetSelection).toBe(true);
+
+        rec.texts.length = 0;
+        scene.renderBattleStage(rec.ctx, scene.currentVm.battle!, VIEWPORT.width, VIEWPORT.height, false);
+        expect(rec.texts.map((t) => t.text).join(' | ')).not.toContain('越排满伤');
+
+        scene.onKeyDown(makeKey('KeyJ'));
+        const lockedEchoBellHits = scene.runState!.lastEvents.filter(
+          (ev): ev is Extract<SimEvent, { readonly type: 'attack_resolved' }> =>
+            ev.type === 'attack_resolved' && ev.skillId === 'echo_bell',
+        );
+        expect(lockedEchoBellHits.length).toBeGreaterThan(0);
+        expect(lockedEchoBellHits.every((ev) => ev.targetUid === 'foe_boss')).toBe(true);
+      } finally {
+        scene.dispose();
+      }
+    });
+
+    it('handles sole living foe at non-zero index and 0 living foes cleanly in resolveSelectedTargetIndex', () => {
+      const f1State = descendToFloor(20261210, 1);
+      const { scene } = createHeadlessScene(f1State);
+      try {
+        // Sole living foe at index 1
+        const battleOneLivingAt1 = {
+          turn: 2,
+          isBoss: false,
+          allies: [],
+          foes: [
+            makeMinimalUnitView({ instanceId: 'f0', row: 'front', hp: 0 }),
+            makeMinimalUnitView({ instanceId: 'f1', row: 'back', hp: 30 }),
+          ],
+          recentEvents: [],
+        } as unknown as BattleView;
+
+        scene.selectedTargetIndex = 1;
+        scene.hasManualTargetSelection = true;
+        expect(scene.resolveSelectedTargetIndex(battleOneLivingAt1)).toBe(1);
+        expect(scene.selectedTargetIndex).toBe(1);
+        expect(scene.hasManualTargetSelection).toBe(false);
+
+        // Zero living foes
+        const battleZeroLiving = {
+          turn: 3,
+          isBoss: false,
+          allies: [],
+          foes: [
+            makeMinimalUnitView({ instanceId: 'f0', row: 'front', hp: 0 }),
+            makeMinimalUnitView({ instanceId: 'f1', row: 'back', hp: 0 }),
+          ],
+          recentEvents: [],
+        } as unknown as BattleView;
+
+        scene.selectedTargetIndex = 1;
+        scene.hasManualTargetSelection = true;
+        expect(scene.resolveSelectedTargetIndex(battleZeroLiving)).toBe(0);
+        expect(scene.selectedTargetIndex).toBe(0);
+        expect(scene.hasManualTargetSelection).toBe(false);
+      } finally {
+        scene.dispose();
+      }
+    });
   });
 
   // ===========================================================================

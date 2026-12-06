@@ -11,6 +11,7 @@ import {
   type MetaProgress,
 } from '../src/save/progression';
 import { resolveNextSettlementUnlockGoal } from '../src/save/unlockGoals';
+import { resolveBossArchetype } from '../src/sim/boss';
 import * as simApi from '../src/sim/index';
 import {
   createRun,
@@ -365,19 +366,33 @@ describe('R39 Cross-Team Fix #1: Double-rare non-boss elite enemySlots formation
       ).toBe(true);
     }
 
-    // Positive control: Floor 5 boss pool still rotates across all rare F5 guardians (both front & promoted back)
+    // Positive control: Floor 5 boss pool rotates across all rare F5 guardians, canonicalizing
+    // registered boss archetypes (e.g. `f5_warden_brazier`: `seal_edict` -> `ember_brazier`) to
+    // their authored front lead while unregistered F5 elites still rotate front & back.
     const expectedFloor5BossLeads = new Set(
       CONTENT_PACK.encounters
         .filter((entry) => entry.tier === 'elite' && entry.floorMin <= 5 && entry.floorMax >= 5)
-        .map((entry) => entry.speciesId.trim()),
+        .map((entry) => {
+          const front = entry.enemySlots?.[0];
+          const frontId = front?.row === 'front' ? front.speciesId.trim() : '';
+          const bossSpec =
+            frontId.length > 0
+              ? resolveBossArchetype(5, entry.encounterId ?? '', frontId)
+              : undefined;
+          return bossSpec !== undefined &&
+            (bossSpec.leadSpeciesIds.length === 0 || bossSpec.leadSpeciesIds.includes(frontId))
+            ? frontId
+            : entry.speciesId.trim();
+        }),
     );
-    expect(expectedFloor5BossLeads.size).toBeGreaterThanOrEqual(4);
+    expect(expectedFloor5BossLeads.size).toBeGreaterThanOrEqual(2);
     for (const bossLead of expectedFloor5BossLeads) {
       expect(
         seenFloor5BossLeads.has(bossLead),
         `Floor 5 boss pool must include guardian ${bossLead}`,
       ).toBe(true);
     }
+    expect(seenFloor5BossLeads.has('seal_edict')).toBe(false);
   });
 
   it('still promotes Floor 5 Boss secondary leads to front with boss scaling, guards malformed non-front slot[0] on elites, and keeps deterministic 3-export pure kernel', () => {

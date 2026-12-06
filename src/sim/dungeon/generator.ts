@@ -562,7 +562,7 @@ function measureBossHallBorderImpact(
 
 /**
  * Selects a Boss-Hall-safe corridor route when `originalPts` would carve a
- * `>= 4`-tile perimeter wall gash along `bossRoom`.
+ * `>= 2`-tile perimeter wall gash along `bossRoom`.
  * @internal Exported solely for deterministic unit verification (not re-exported by `dungeon/index.ts`).
  */
 export function chooseBossSafeCorridorPoints(
@@ -585,8 +585,8 @@ export function chooseBossSafeCorridorPoints(
     originalPts,
   );
   // Preserve original corridor routing bit-identically whenever it does not carve
-  // a >= 4-tile perimeter wall gash along the Boss Hall.
-  if (originalImpact.maxRun < 4) {
+  // a >= 2-tile perimeter wall gash along the Boss Hall.
+  if (originalImpact.maxRun < 2) {
     return originalPts;
   }
 
@@ -631,7 +631,7 @@ export function chooseBossSafeCorridorPoints(
   ];
 
   const needsDetour = !options.some(
-    (opt) => opt.meetsMinWalls && opt.maxRun <= 2,
+    (opt) => opt.meetsMinWalls && opt.maxRun <= 1,
   );
   if (needsDetour) {
     const bx0 = bossRoom.x;
@@ -1576,34 +1576,40 @@ function placeBossHallSymmetricPillars(
     { x: room.x + 2, y: room.y + room.height - 2 },
     { x: room.x + room.width - 3, y: room.y + room.height - 2 },
   ];
+  const corner4: readonly Point[] = [
+    { x: room.x + 1, y: room.y + 1 },
+    { x: room.x + room.width - 2, y: room.y + 1 },
+    { x: room.x + 1, y: room.y + room.height - 2 },
+    { x: room.x + room.width - 2, y: room.y + room.height - 2 },
+  ];
+  const nave4: readonly Point[] = [
+    { x: room.x + 3, y: room.y + 1 },
+    { x: room.x + room.width - 4, y: room.y + 1 },
+    { x: room.x + 3, y: room.y + room.height - 2 },
+    { x: room.x + room.width - 4, y: room.y + room.height - 2 },
+  ];
+  const archetypeHash =
+    (Math.imul(room.x, 73856093) ^
+      Math.imul(room.y, 19349663) ^
+      Math.imul(room.width, 83492791) ^
+      Math.imul(room.height, 2971215073)) >>>
+    0;
+
+  const commitGroup = (group: readonly Point[]): boolean => {
+    if (!canPlaceSymmetricGroup(group)) {
+      return false;
+    }
+    for (const c of group) {
+      tiles[c.y * width + c.x] = 'wall';
+    }
+    return true;
+  };
 
   // On 3F ceremonial_axis, deterministically vary symmetric pillar archetypes across
   // seeds (zero extra RNG) using room geometry hash while guaranteeing >= 4 symmetric
   // interior pillars and full doorway/center/stairs clearance.
   if (bossHallSpec.layout === 'ceremonial_axis') {
-    const corner4: readonly Point[] = [
-      { x: room.x + 1, y: room.y + 1 },
-      { x: room.x + room.width - 2, y: room.y + 1 },
-      { x: room.x + 1, y: room.y + room.height - 2 },
-      { x: room.x + room.width - 2, y: room.y + room.height - 2 },
-    ];
-    const archetypeHash =
-      (Math.imul(room.x, 73856093) ^
-        Math.imul(room.y, 19349663) ^
-        Math.imul(room.width, 83492791) ^
-        Math.imul(room.height, 2971215073)) >>>
-      0;
     const archetype = archetypeHash % 3;
-
-    const commitGroup = (group: readonly Point[]): boolean => {
-      if (!canPlaceSymmetricGroup(group)) {
-        return false;
-      }
-      for (const c of group) {
-        tiles[c.y * width + c.x] = 'wall';
-      }
-      return true;
-    };
 
     if (archetype === 1) {
       if (commitGroup(corner4)) {
@@ -1611,12 +1617,6 @@ function placeBossHallSymmetricPillars(
       }
     } else if (archetype === 2) {
       const isNorthSouth = anchorSide === 'north' || anchorSide === 'south';
-      const nave4: readonly Point[] = [
-        { x: room.x + 3, y: room.y + 1 },
-        { x: room.x + room.width - 4, y: room.y + 1 },
-        { x: room.x + 3, y: room.y + room.height - 2 },
-        { x: room.x + room.width - 4, y: room.y + room.height - 2 },
-      ];
       if (isNorthSouth) {
         if (room.height >= 7 && room.height % 2 === 1) {
           const midY = room.y + Math.floor(room.height / 2);
@@ -1650,42 +1650,49 @@ function placeBossHallSymmetricPillars(
     return;
   }
 
-  if (canPlaceSymmetricGroup(colonnade4)) {
-    for (const c of colonnade4) {
-      tiles[c.y * width + c.x] = 'wall';
+  // On 5F twin_wing_gallery, deterministically vary symmetric pillar archetypes across
+  // seeds (zero extra RNG) using room geometry hash (`colonnade4`, `corner4`, `nave4`)
+  // plus optional symmetric center-aisle pairs oriented parallel to the approach axis.
+  if (bossHallSpec.layout === 'twin_wing_gallery') {
+    const archetype = archetypeHash % 3;
+    const isNorthSouth = anchorSide === 'north' || anchorSide === 'south';
+
+    const tryAddOptionalAislePair = (useOuterFlanks: boolean): void => {
+      if (isNorthSouth) {
+        if (room.height >= 7 && room.height % 2 === 1) {
+          const midY = room.y + Math.floor(room.height / 2);
+          const insetX = useOuterFlanks ? 1 : 2;
+          const sidePair: readonly Point[] = [
+            { x: room.x + insetX, y: midY },
+            { x: room.x + room.width - 1 - insetX, y: midY },
+          ];
+          commitGroup(sidePair);
+        }
+      } else if (room.width >= 11 && room.height >= 7 && room.width % 2 === 1) {
+        const midX = room.x + Math.floor(room.width / 2);
+        const centerPair: readonly Point[] = [
+          { x: midX, y: room.y + 1 },
+          { x: midX, y: room.y + room.height - 2 },
+        ];
+        commitGroup(centerPair);
+      }
+    };
+
+    if (archetype === 1 && commitGroup(corner4)) {
+      tryAddOptionalAislePair(true);
+      return;
     }
+    if (archetype === 2 && room.width >= 10 && commitGroup(nave4)) {
+      tryAddOptionalAislePair(true);
+      return;
+    }
+    if (commitGroup(colonnade4)) {
+      tryAddOptionalAislePair(false);
+    }
+    return;
   }
 
-  // On 5F twin_wing_gallery, add symmetric center-aisle flanking pair oriented
-  // parallel to the ceremonial approach axis so the boss lane stays unobstructed.
-  if (bossHallSpec.layout === 'twin_wing_gallery') {
-    const isNorthSouth = anchorSide === 'north' || anchorSide === 'south';
-    if (isNorthSouth) {
-      if (room.height >= 7 && room.height % 2 === 1) {
-        const midY = room.y + Math.floor(room.height / 2);
-        const sidePair: readonly Point[] = [
-          { x: room.x + 2, y: midY },
-          { x: room.x + room.width - 3, y: midY },
-        ];
-        if (canPlaceSymmetricGroup(sidePair)) {
-          for (const c of sidePair) {
-            tiles[c.y * width + c.x] = 'wall';
-          }
-        }
-      }
-    } else if (room.width >= 11 && room.height >= 7 && room.width % 2 === 1) {
-      const midX = room.x + Math.floor(room.width / 2);
-      const centerPair: readonly Point[] = [
-        { x: midX, y: room.y + 1 },
-        { x: midX, y: room.y + room.height - 2 },
-      ];
-      if (canPlaceSymmetricGroup(centerPair)) {
-        for (const c of centerPair) {
-          tiles[c.y * width + c.x] = 'wall';
-        }
-      }
-    }
-  }
+  commitGroup(colonnade4);
 }
 
 function placeRuinedPillars(
@@ -3047,10 +3054,62 @@ export function generateDungeonFloor(
     if (stairsTiles.length > 0) {
       shuffleInPlace(stairsTiles, rng);
       const bossAggroRadius = aggroRadiusForTier('boss');
+      // Zero-RNG Turn-1 echo safety masks solely on bell_echo floors (initialEchoVisible !== null):
+      // prevent compact-grid 5F Boss placement from waking invisibly when the player takes
+      // a single cardinal step while still inside `spawnRoom`.
+      const turn1SpawnStepEchoMasks: readonly {
+        readonly pos: Point;
+        readonly visible: readonly boolean[];
+      }[] = (() => {
+        if (
+          initialEchoVisible === null ||
+          profile === null ||
+          bossAggroRadius <= visionRadius
+        ) {
+          return [];
+        }
+        const echoLosRadius = visionRadius + profile.aggroRadiusDelta;
+        const masks: { readonly pos: Point; readonly visible: readonly boolean[] }[] = [];
+        for (const dir of CARDINAL_DIRS) {
+          const sx = playerPos.x + dir.x;
+          const sy = playerPos.y + dir.y;
+          if (sx < 0 || sx >= width || sy < 0 || sy >= height) {
+            continue;
+          }
+          const stepPos: Point = { x: sx, y: sy };
+          if (!pointInRoom(stepPos, spawnRoom)) {
+            continue;
+          }
+          const stepTile = tiles[sy * width + sx];
+          if (stepTile === undefined || stepTile === 'wall') {
+            continue;
+          }
+          masks.push({
+            pos: stepPos,
+            visible: computeVisible(width, height, tiles, stepPos, echoLosRadius),
+          });
+        }
+        return masks;
+      })();
+      const isTurn1SpawnStepSafeForBoss = (p: Point): boolean => {
+        if (turn1SpawnStepEchoMasks.length === 0) {
+          return true;
+        }
+        const idx = p.y * width + p.x;
+        for (const step of turn1SpawnStepEchoMasks) {
+          if (
+            manhattan(p, step.pos) <= bossAggroRadius &&
+            step.visible[idx] === true
+          ) {
+            return false;
+          }
+        }
+        return true;
+      };
       if (lockedBossHallRoom !== undefined) {
         // Ceremonial axis boss staging: prefer approach side of stairsPos at
         // Manhattan distance 2 (falling back to 1..3), never on stairs or pillars,
-        // and never triggering a Turn-1 boss ambush when a Turn-0-safe tile exists.
+        // and never triggering a Turn-0 ambush (+1000) or Turn-1 spawn-step echo ambush (+500).
         const isVerticalAxis =
           bossHallAnchorSide === 'north' || bossHallAnchorSide === 'south';
         const approachSign = isVerticalAxis
@@ -3065,7 +3124,9 @@ export function generateDungeonFloor(
                 ? 1
                 : -1;
         const bossTileScore = (p: Point): number => {
-          const safetyPenalty = isTurn0SafeRoomTile(p, bossAggroRadius) ? 0 : 1000;
+          const safetyPenalty =
+            (isTurn0SafeRoomTile(p, bossAggroRadius) ? 0 : 1000) +
+            (isTurn1SpawnStepSafeForBoss(p) ? 0 : 500);
           const dist = manhattan(p, stairsPos);
           const axisSigned = isVerticalAxis
             ? (p.y - stairsPos.y) * approachSign
@@ -3086,10 +3147,11 @@ export function generateDungeonFloor(
         };
         stairsTiles.sort((a, b) => bossTileScore(a) - bossTileScore(b));
       } else {
+        const bossSafetyRank = (p: Point): number =>
+          (isTurn0SafeRoomTile(p, bossAggroRadius) ? 0 : 2) +
+          (isTurn1SpawnStepSafeForBoss(p) ? 0 : 1);
         stairsTiles.sort((a, b) => {
-          const safeDiff =
-            (isTurn0SafeRoomTile(a, bossAggroRadius) ? 0 : 1) -
-            (isTurn0SafeRoomTile(b, bossAggroRadius) ? 0 : 1);
+          const safeDiff = bossSafetyRank(a) - bossSafetyRank(b);
           if (safeDiff !== 0) return safeDiff;
           return manhattan(a, stairsPos) - manhattan(b, stairsPos);
         });
