@@ -510,8 +510,8 @@ export class BattleUiMirror {
     this.lastActionWasSwitch = false;
   }
 
-  public resolveSelectedTargetIndex(battle: BattleState | null): number {
-    if (battle === null || !Array.isArray(battle.enemies) || battle.enemies.length === 0) {
+  public resolveSelectedTargetIndex(battle: BattleState | null | undefined): number {
+    if (battle == null || !Array.isArray(battle.enemies) || battle.enemies.length === 0) {
       this.selectedTargetIndex = 0;
       this.hasManualTargetSelection = false;
       return 0;
@@ -933,8 +933,9 @@ function findBenchPactSetupMember(
   selectedTargetIndex: number,
   hasManualTargetSelection: boolean,
 ): number {
-  const backLivingIdx = battle.enemies.findIndex((e) => e.hp > 0 && e.row === 'back');
-  const backLiving = backLivingIdx >= 0 ? battle.enemies[backLivingIdx] : undefined;
+  const setupEnemies = Array.isArray(battle.enemies) ? battle.enemies : [];
+  const backLivingIdx = setupEnemies.findIndex((e) => e != null && e.hp > 0 && e.row === 'back');
+  const backLiving = backLivingIdx >= 0 ? setupEnemies[backLivingIdx] : undefined;
   let bestIdx = -1;
   let bestScore = -Infinity;
   for (let i = 0; i < state.party.members.length; i += 1) {
@@ -1028,7 +1029,7 @@ function scoreBenchCandidate(
 ): number {
   const hpRatio = member.hp / Math.max(1, member.maxHp);
   let matchupScore = 0;
-  const activeFoes = livingEnemies.filter((f) => f.hp > 0);
+  const activeFoes = livingEnemies.filter((f) => f != null && f.hp > 0);
   if (activeFoes.length > 0) {
     // Score each living enemy EXACTLY once (never double-count targetElement):
     // being countered by ANY living enemy carries a dominant -75 penalty so countered
@@ -1063,7 +1064,7 @@ function chooseBestBenchMember(
       continue;
     }
     const m = members[i];
-    if (m === undefined || m.hp <= 0) {
+    if (m == null || m.hp <= 0) {
       continue;
     }
     const score = scoreBenchCandidate(m, targetElement, livingEnemies, targetUid);
@@ -1098,20 +1099,24 @@ export function resolveBackRowDamageMultiplier(input: {
 }
 
 export function decideBattleAction(state: RunState, mirror: BattleUiMirror): BotActionPlan {
-  const battle = state.battle;
-  if (battle === null) {
+  const battle = state?.battle;
+  if (battle == null) {
     throw new Error('decideBattleAction called without active battle');
   }
+  const enemies = Array.isArray(battle.enemies) ? battle.enemies : [];
+  const partyMembers = Array.isArray(state.party?.members) ? state.party.members : [];
+  const rawActiveIdx = state.party?.activeIndex;
+  const activeIndex = Number.isInteger(rawActiveIdx) && (rawActiveIdx as number) >= 0 ? (rawActiveIdx as number) : 0;
   let selectedTargetIndex = mirror.resolveSelectedTargetIndex(battle);
-  const active = state.party.members[state.party.activeIndex];
+  const active = partyMembers[activeIndex];
 
   // 1. Active member fainted -> must switch to best living bench ally.
-  const livingEnemies = battle.enemies.filter((e) => e.hp > 0);
-  if (active === undefined || active.hp <= 0) {
-    const initialTarget = battle.enemies[selectedTargetIndex];
+  const livingEnemies = enemies.filter((e): e is CreatureInstance => e != null && e.hp > 0);
+  if (active == null || active.hp <= 0) {
+    const initialTarget = enemies[selectedTargetIndex];
     const switchIdx = chooseBestBenchMember(
-      state.party.members,
-      state.party.activeIndex,
+      partyMembers,
+      activeIndex,
       initialTarget?.element,
       livingEnemies,
       initialTarget?.uid,
@@ -1122,6 +1127,14 @@ export function decideBattleAction(state: RunState, mirror: BattleUiMirror): Bot
       keys: [`Digit${chosen + 1}`],
       simInput: { type: 'switch_active', memberIndex: chosen },
       reason: `switch_fainted_to_slot_${chosen + 1}`,
+    };
+  }
+  if (livingEnemies.length === 0) {
+    mirror.lastActionWasSwitch = false;
+    return {
+      keys: ['KeyJ'],
+      simInput: { type: 'use_skill', skillIndex: 0 },
+      reason: 'fallback_no_living_enemies',
     };
   }
 
@@ -1151,12 +1164,12 @@ export function decideBattleAction(state: RunState, mirror: BattleUiMirror): Bot
   const bossCharge = battle.bossState?.charge ?? null;
   const resolvedBossIdx =
     battle.bossState?.bossUid !== undefined
-      ? battle.enemies.findIndex((e) => e.uid === battle.bossState!.bossUid)
+      ? enemies.findIndex((e) => e != null && e.uid === battle.bossState!.bossUid)
       : 0;
   const bossIdx = resolvedBossIdx >= 0 ? resolvedBossIdx : 0;
-  const bossUnit = battle.enemies[bossIdx];
+  const bossUnit = enemies[bossIdx];
   const activeBossCharge =
-    bossCharge !== null && bossUnit !== undefined && bossUnit.hp > 0
+    bossCharge !== null && bossUnit != null && bossUnit.hp > 0
       ? { charge: bossCharge, boss: bossUnit, bossIndex: bossIdx }
       : null;
 
@@ -1447,8 +1460,8 @@ export function decideBattleAction(state: RunState, mirror: BattleUiMirror): Bot
       ? computeEffectivePactFactorsForTarget(state, selectedTargetIndex)
       : battle.pactFactors;
   const activeHpRatio = active.hp / Math.max(1, active.maxHp);
-  const backLivingIdx = battle.enemies.findIndex((e) => e.hp > 0 && e.row === 'back');
-  const backLiving = backLivingIdx >= 0 ? battle.enemies[backLivingIdx] : undefined;
+  const backLivingIdx = enemies.findIndex((e) => e != null && e.hp > 0 && e.row === 'back');
+  const backLiving = backLivingIdx >= 0 ? enemies[backLivingIdx] : undefined;
 
   // 2b. Tactical retreat against lethal Floor 1 non-boss elites (capped by BOTH `floorHostility < 5`
   // AND `state.stats.encountersAvoided === 0` so even with 0-cost evade `relic_shadow_compass` the
@@ -1462,7 +1475,7 @@ export function decideBattleAction(state: RunState, mirror: BattleUiMirror): Bot
     const encNode = state.dungeon.encounters.find((e) => e.id === battle.encounterId);
     if (encNode?.tier === 'elite') {
       const hasNightLantern = state.relics.some((r) => r.id === 'relic_night_lantern');
-      const anyFainted = state.party.members.some((m) => m.hp <= 0);
+      const anyFainted = partyMembers.some((m) => m == null || m.hp <= 0);
       const anyFoeCountersActive = livingIndices.some((idx) => {
         const foe = battle.enemies[idx];
         return foe !== undefined && getWuXingMatchup(foe.element, active.element) === 'advantage';
@@ -2116,7 +2129,7 @@ export function decideBattleAction(state: RunState, mirror: BattleUiMirror): Bot
 
   // 6. Pick best legal active skill (KeyJ / KeyK / KeyL).
   const livingCount = livingIndices.length;
-  const frontLiving = battle.enemies.find((e) => e.hp > 0 && e.row === 'front');
+  const frontLiving = enemies.find((e) => e != null && e.hp > 0 && e.row === 'front');
 
   let bestSlot: ActiveSkillSlot | null = null;
   let bestScore = -Infinity;
@@ -2850,27 +2863,40 @@ function getPartyHealthSummary(state: RunState): {
   readonly activeHpRatio: number;
   readonly healthiestSlotIndex: number;
 } {
+  const members = Array.isArray(state?.party?.members) ? state.party.members : [];
+  const rawIdx = state?.party?.activeIndex;
+  const activeIndex = Number.isInteger(rawIdx) && (rawIdx as number) >= 0 ? (rawIdx as number) : 0;
   let sumRatio = 0;
   let faintedCount = 0;
-  let healthiestSlotIndex = state.party.activeIndex;
+  let healthiestSlotIndex = activeIndex;
   let bestRatio = -1;
-  for (let i = 0; i < state.party.members.length; i += 1) {
-    const m = state.party.members[i]!;
-    const ratio = m.hp <= 0 ? 0 : m.hp / Math.max(1, m.maxHp);
+  for (let i = 0; i < members.length; i += 1) {
+    const m = members[i];
+    if (m == null) {
+      faintedCount += 1;
+      continue;
+    }
+    const safeMaxHp = Number.isFinite(m.maxHp) ? Math.max(1, m.maxHp) : 1;
+    const isLiving = m.hp > 0;
+    const ratio = !isLiving ? 0 : Number.isFinite(m.hp) ? m.hp / safeMaxHp : 1;
     sumRatio += ratio;
-    if (m.hp <= 0) {
+    if (!isLiving) {
       faintedCount += 1;
     }
-    if (m.hp > 0 && ratio > bestRatio) {
+    if (isLiving && ratio > bestRatio) {
       bestRatio = ratio;
       healthiestSlotIndex = i;
     }
   }
-  const active = state.party.members[state.party.activeIndex];
+  const active = members[activeIndex];
   const activeHpRatio =
-    active !== undefined && active.hp > 0 ? active.hp / Math.max(1, active.maxHp) : 0;
+    active != null && active.hp > 0
+      ? Number.isFinite(active.hp)
+        ? active.hp / (Number.isFinite(active.maxHp) ? Math.max(1, active.maxHp) : 1)
+        : 1
+      : 0;
   return {
-    avgHpRatio: state.party.members.length > 0 ? sumRatio / state.party.members.length : 0,
+    avgHpRatio: members.length > 0 ? sumRatio / members.length : 0,
     faintedCount,
     activeHpRatio,
     healthiestSlotIndex,
@@ -2885,7 +2911,7 @@ export function shouldAcceptBloodPactAltar(
   state: RunState,
   altar: Pick<AltarNode, 'kind' | 'hpCostPct'>,
 ): boolean {
-  if (state.altarMode !== true) {
+  if (state == null || state.altarMode !== true) {
     return false;
   }
   if (state.dungeon.stairsUnlocked && state.floor === state.maxFloors) {
@@ -2895,7 +2921,8 @@ export function shouldAcceptBloodPactAltar(
   if (health.faintedCount > 0) {
     return false;
   }
-  const living = state.party.members.filter((m) => m.hp > 0);
+  const altarMembers = Array.isArray(state.party?.members) ? state.party.members : [];
+  const living = altarMembers.filter((m): m is CreatureInstance => m != null && m.hp > 0);
   if (living.length === 0) {
     return false;
   }
@@ -2956,8 +2983,9 @@ export function shouldAcceptEliteTrial(
   if (state.dungeon.stairsUnlocked && state.floor === state.maxFloors) {
     return false;
   }
+  const trialMembers = Array.isArray(state?.party?.members) ? state.party.members : [];
   const health = getPartyHealthSummary(state);
-  if (health.faintedCount > 0 || state.party.members.length < 3) {
+  if (health.faintedCount > 0 || trialMembers.length < 3) {
     return false;
   }
   if (health.avgHpRatio < 0.8) {

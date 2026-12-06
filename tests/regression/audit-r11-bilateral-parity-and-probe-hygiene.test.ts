@@ -74,6 +74,7 @@ import {
   decideBattleAction,
   decideExploreAction,
   resolveEngineExpectedPactReplaceSlot,
+  shouldAcceptBloodPactAltar,
   stepShadow,
 } from '../../tools/playtest/strategy';
 
@@ -1032,5 +1033,136 @@ describe('Audit R11: Bilateral ExploreScene Parity, Zero-Reflow Polling, Embark 
     expect(p1Plan.keys).toEqual(['Digit2']);
     expect(p1Mirror.selectedTargetIndex).toBe(0);
     expect(p1Mirror.hasManualTargetSelection).toBe(false);
+  });
+
+  it('Core [R67-4a][P1] + [R68-6][P2] + [R69-7][P2]: back-to-back pausePerfRecording before onRaf preserves unpaused 55ms gameplay LongTask & strategy guards undefined/null/sparse battle/party', async () => {
+    // (1) [R67-4a]: pause #1 -> resume (before onRaf!) -> 55ms unpaused gameplay LongTask -> pause #2 -> resume + onRaf
+    vi.useFakeTimers();
+    probeEnv = installControlledProbeEnv();
+    await markGameplayReady(probeEnv.page);
+    probeEnv.tickRaf(16.7); // prevRafTs = 1016.7
+
+    await pausePerfRecording(probeEnv.page); // pause #1 starts at 1016.7
+    probeEnv.advanceNow(10); // 1026.7
+    // Call raw resumePerfRecording() directly (no onRaf fired yet -> skipGameplayRafRemaining=1, activePerfResumeTs=1026.7)
+    await probeEnv.page.evaluate('window.__ncPlaytestProbe.resumePerfRecording()');
+
+    // Unpaused live gameplay gap [1026.7, 1110]: genuine 55ms LongTask at [1040, 1095]!
+    probeEnv.emitLongTask(1040, 55);
+    probeEnv.advanceNow(83.3); // now = 1110
+
+    // Pause #2 arrives BEFORE any onRaf drained pause #1's skip!
+    await pausePerfRecording(probeEnv.page); // MUST flush pause #1 [1016.7, 1026.7] and open pause #2 at 1110!
+    probeEnv.advanceNow(15); // 1125
+    const resume2 = resumePerfRecordingWithStatus(probeEnv.page, 600);
+    probeEnv.tickRaf(16.7); // closes pause #2 at 1141.7
+    await expect(resume2).resolves.toBe(true);
+
+    const lt = probeEnv.getTelemetry().longTasks;
+    expect(lt.gameplayCount).toBe(1);
+    expect(lt.gameplayMaxMs).toBe(55);
+    const pauseState = await probeEnv.page.evaluate<{
+      readonly pauseWindowCount: number;
+      readonly resumeTimeoutCount: number;
+    }>('window.__ncPlaytestProbe.getPerfPauseState()');
+    expect(pauseState.pauseWindowCount).toBe(2);
+    expect(pauseState.resumeTimeoutCount).toBe(0);
+
+    // Also guard stale waitResumeSettled timer from pause #A expiring after pause #B starts (pauseEpoch):
+    await pausePerfRecording(probeEnv.page);
+    const staleResumeA = resumePerfRecordingWithStatus(probeEnv.page, 50);
+    await pausePerfRecording(probeEnv.page); // increments pauseEpoch!
+    await probeEnv.page.evaluate('window.__ncPlaytestProbe.resumePerfRecording()');
+    await vi.advanceTimersByTimeAsync(60); // pause #A timer fires during pause #B's drain wait
+    await expect(staleResumeA).resolves.toBe(true);
+    const afterStaleState = await probeEnv.page.evaluate<{ readonly resumeTimeoutCount: number }>(
+      'window.__ncPlaytestProbe.getPerfPauseState()',
+    );
+    expect(afterStaleState.resumeTimeoutCount).toBe(0);
+    probeEnv.tickRaf(16.7);
+
+    // (2) [R68-6]: BattleUiMirror.resolveSelectedTargetIndex accepts undefined (matches ExploreScene battle == null)
+    const mirror = new BattleUiMirror();
+    mirror.selectedTargetIndex = 2;
+    mirror.hasManualTargetSelection = true;
+    expect(mirror.resolveSelectedTargetIndex(undefined)).toBe(0);
+    expect(mirror.selectedTargetIndex).toBe(0);
+    expect(mirror.hasManualTargetSelection).toBe(false);
+
+    // (3) [R69-7]: decideBattleAction survives battle.enemies=null & sparse [null, null, unit] party (chooseBestBenchMember),
+    //     and shouldAcceptBloodPactAltar/getPartyHealthSummary return false without throwing on null/sparse party
+    const base = createShadowRun(42, 5);
+    expect(base.altarMode).toBe(true);
+    const nullEnemiesState = {
+      ...base,
+      phase: 'battle' as const,
+      battle: {
+        encounterId: 'enc_null_foes',
+        isBoss: false,
+        turn: 1,
+        enemies: null as unknown as CreatureInstance[],
+        enemyIntents: [],
+        pactTargetUid: '',
+        pactFactors: {
+          weakness: 0,
+          sameClanCount: 0,
+          hostility: 0,
+          chanceBp: 0,
+          breakdown: { baseBp: 0, weaknessBp: 0, sameClanBp: 0, hostilityPenaltyBp: 0 },
+          bondCondition: null,
+          conditionMet: false,
+        },
+        pactAttempts: 0,
+        maxPactAttempts: 3,
+        enemyShieldBroken: false,
+        enemyAdvantageHits: 0,
+        enemyEnrageStacks: 0,
+        awaitingAction: 'player' as const,
+        skillCooldowns: {},
+      },
+    };
+    const fallbackPlan = decideBattleAction(nullEnemiesState, new BattleUiMirror());
+    expect(fallbackPlan.reason).toBe('fallback_no_living_enemies');
+
+    const sparseFaintedPartyBattle: RunState = {
+      ...nullEnemiesState,
+      party: {
+        activeIndex: 0,
+        maxSize: 3,
+        members: [null, null, mkUnit('s2', 'echo_eave', 'back', { hp: 70, maxHp: 78 })] as unknown as CreatureInstance[],
+      },
+      battle: {
+        ...nullEnemiesState.battle,
+        enemies: [null, mkUnit('e1', 'corrode_moss', 'front', { hp: 60, maxHp: 60 })] as unknown as CreatureInstance[],
+      },
+    };
+    const sparseSwitchPlan = decideBattleAction(sparseFaintedPartyBattle, new BattleUiMirror());
+    expect(sparseSwitchPlan.simInput).toEqual({ type: 'switch_active', memberIndex: 2 });
+
+    const nullPartyState = { ...base, party: null as unknown as RunState['party'] };
+    const altarArg = {
+      kind: 'vitality_pact',
+      hpCostPct: 20,
+      offerId: 'alt_null',
+      title: 'test',
+      summary: 'test',
+    } as unknown as Parameters<typeof shouldAcceptBloodPactAltar>[1];
+    expect(shouldAcceptBloodPactAltar(nullPartyState, altarArg)).toBe(false);
+    expect(
+      shouldAcceptBloodPactAltar(
+        { ...base, party: { activeIndex: 0, maxSize: 3, members: null as unknown as CreatureInstance[] } },
+        altarArg,
+      ),
+    ).toBe(false);
+
+    const sparsePartyState: RunState = {
+      ...base,
+      party: {
+        activeIndex: 0,
+        maxSize: 3,
+        members: [null, undefined, mkUnit('s2', 'echo_eave', 'back', { hp: 70, maxHp: 78 })] as unknown as CreatureInstance[],
+      },
+    };
+    expect(shouldAcceptBloodPactAltar(sparsePartyState, altarArg)).toBe(false);
   });
 });
