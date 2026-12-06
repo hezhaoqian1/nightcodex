@@ -6222,4 +6222,97 @@ describe('Nightcodex headless balance simulator', { timeout: 15_000 }, () => {
       expect(alkaliSpike, `[R51 P1-4] Uncommon relic_alkali_spike (${String(alkaliSpike)}) must stay < Rare relic_splinter_halberd (${String(rare)}) on ${label}`).toBeLessThan(rare);
     }
   }, 60_000);
+
+  it('[R54 P0-1/P0-2/P1-1] caps relic_shatter_net & relic_fracture_mirror <= +8.5pp (shatter_net < Rare breach_lock), rescues relic_watch_clapper on charge-control, and eliminates F5 normal > F5 guardian elite mortality inversion', () => {
+    const isoWins = (relicId: string | null, seedStart: number, count: number): number => {
+      let w = 0;
+      for (let i = 0; i < count; i += 1) {
+        if (
+          simulateRun(CODEX_DATASET, seedStart + i, {
+            maxFloor: 5,
+            ...(relicId !== null ? { startingRelicIds: [relicId] } : {}),
+          }).cleared
+        ) {
+          w += 1;
+        }
+      }
+      return w;
+    };
+
+    // [R54 P0-1] Isolated N=4000 on BOTH 10001 and 50001: shatter_net <= +8.5pp (+340) & < Rare breach_lock; fracture_mirror <= +8.5pp
+    for (const seedStart of [10001, 50001] as const) {
+      const base = isoWins(null, seedStart, 4000);
+      const net = isoWins('relic_shatter_net', seedStart, 4000);
+      const lock = isoWins('relic_breach_lock', seedStart, 4000);
+      const mirror = isoWins('relic_fracture_mirror', seedStart, 4000);
+      expect(
+        net - base,
+        `[R54 P0-1] Uncommon relic_shatter_net lift (${String(net - base)}/4000) on ${String(seedStart)} must stay <= +340 (+8.5pp)`,
+      ).toBeLessThanOrEqual(340);
+      expect(
+        net,
+        `[R54 P0-1] Uncommon relic_shatter_net (${String(net)}) must stay < Rare relic_breach_lock (${String(lock)}) on ${String(seedStart)}`,
+      ).toBeLessThan(lock);
+      expect(
+        mirror - base,
+        `[R54 P0-1] Rare relic_fracture_mirror lift (${String(mirror - base)}/4000) on ${String(seedStart)} must stay <= +340 (+8.5pp)`,
+      ).toBeLessThanOrEqual(340);
+    }
+
+    // [R54 P0-2] Common relic_watch_clapper must be genuinely net-positive on charge-control squad and stay < Uncommon relic_night_oil_lamp
+    const countSq = (sq: readonly [string, string, string], relicId: string | undefined, seedStart: number, count: number): number => {
+      let w = 0;
+      for (let i = 0; i < count; i += 1) {
+        if (
+          simulateRun(CODEX_DATASET, seedStart + i, {
+            maxFloor: 5,
+            startingSpeciesIds: sq,
+            ...(relicId !== undefined ? { startingRelicIds: [relicId] } : {}),
+          }).cleared
+        ) {
+          w += 1;
+        }
+      }
+      return w;
+    };
+    const chargeCtrlSq: readonly [string, string, string] = ['seal_script', 'echo_well', 'corrode_abyss'];
+    const ccBase = countSq(chargeCtrlSq, undefined, 50001, 2000);
+    const ccClapper = countSq(chargeCtrlSq, 'relic_watch_clapper', 50001, 2000);
+    const ccLamp = countSq(chargeCtrlSq, 'relic_night_oil_lamp', 50001, 2000);
+    expect(
+      ccClapper,
+      `[R54 P0-2] Common relic_watch_clapper (${String(ccClapper)}) must beat baseline (${String(ccBase)}) on charge-control squad`,
+    ).toBeGreaterThan(ccBase);
+    expect(
+      ccClapper,
+      `[R54 P0-2] Common relic_watch_clapper (${String(ccClapper)}) must stay < Uncommon relic_night_oil_lamp (${String(ccLamp)})`,
+    ).toBeLessThan(ccLamp);
+
+    // [R54 P1-1] F5 normals enc_f5_brazier_jade & enc_f5_kiln_thorn must have strictly lower loss rate than F5 guardian elite enc_f5_elite_warden_brazier (N=8000)
+    const fights = new Map<string, { f: number; l: number }>();
+    for (let i = 0; i < 8000; i += 1) {
+      const run = simulateRun(CODEX_DATASET, 10001 + i, { maxFloor: 5, recordTrace: true });
+      for (const b of run.battles) {
+        if (b.floor !== 5) continue;
+        const cur = fights.get(b.encounterId) ?? { f: 0, l: 0 };
+        cur.f += 1;
+        if (b.outcome !== 'win') cur.l += 1;
+        fights.set(b.encounterId, cur);
+      }
+    }
+    const lossRate = (id: string): number => {
+      const s = fights.get(id)!;
+      expect(s.f, `Encounter ${id} must have sufficient F5 samples`).toBeGreaterThanOrEqual(150);
+      return s.l / s.f;
+    };
+    const wardenRate = lossRate('enc_f5_elite_warden_brazier');
+    expect(
+      lossRate('enc_f5_brazier_jade'),
+      `[R54 P1-1] F5 normal enc_f5_brazier_jade (${(lossRate('enc_f5_brazier_jade') * 100).toFixed(2)}%) must be < F5 elite warden_brazier (${(wardenRate * 100).toFixed(2)}%)`,
+    ).toBeLessThan(wardenRate);
+    expect(
+      lossRate('enc_f5_kiln_thorn'),
+      `[R54 P1-1] F5 normal enc_f5_kiln_thorn (${(lossRate('enc_f5_kiln_thorn') * 100).toFixed(2)}%) must be < F5 elite warden_brazier (${(wardenRate * 100).toFixed(2)}%)`,
+    ).toBeLessThan(wardenRate);
+  }, 60_000);
 });

@@ -4207,4 +4207,76 @@ describe('CodexDataset static validation', () => {
       }
     }
   });
+
+  it('[R54 P1-1/P1-2/P1-4] enforces F5 normal scale/effHp strictly below F5 guardian elites, >=3%/+6 global relic drawback floor, and §3.5 status decay rules', () => {
+    const spMap = new Map(CODEX_DATASET.species.map((s) => [s.id, s]));
+    const liveEffHp = (enc: (typeof CODEX_DATASET.encounters)[number]): number =>
+      enc.enemies.reduce((sum, e) => {
+        const sp = spMap.get(e.speciesId)!;
+        const hp = Math.max(1, Math.round(sp.stats.hp * e.levelScale));
+        const sh = Math.round((sp.startingShield ?? 0) * e.levelScale) + (e.extraShield ?? 0);
+        return sum + hp + sh;
+      }, 0);
+
+    // [R54 P1-1] Every Floor-5 normal must keep front.levelScale <= 0.60 (< 0.61 F5 elite front), back.levelScale <= 0.50 (< 0.52 F5 elite back), and live effHp strictly < F5 guardian warden_brazier (166)
+    const f5Elites = CODEX_DATASET.encounters.filter((e) => e.floorMax === 5 && e.kind === 'elite');
+    const f5EliteMinFront = Math.min(...f5Elites.flatMap((e) => e.enemies.filter((x) => x.row === 'front').map((x) => x.levelScale)));
+    const f5EliteMinBack = Math.min(...f5Elites.flatMap((e) => e.enemies.filter((x) => x.row === 'back').map((x) => x.levelScale)));
+    const wardenEnc = f5Elites.find((e) => e.id === 'enc_f5_elite_warden_brazier')!;
+    expect(f5EliteMinFront).toBe(0.61);
+    expect(f5EliteMinBack).toBe(0.52);
+    expect(liveEffHp(wardenEnc)).toBe(166);
+
+    const f5Normals = CODEX_DATASET.encounters.filter((e) => e.floorMax === 5 && e.kind === 'normal');
+    for (const enc of f5Normals) {
+      for (const e of enc.enemies) {
+        if (e.row === 'front') {
+          expect(
+            e.levelScale,
+            `[R54 P1-1] F5 normal ${enc.id} front.levelScale (${String(e.levelScale)}) must stay <= 0.60 (< F5 elite front ${String(f5EliteMinFront)})`,
+          ).toBeLessThanOrEqual(0.6);
+        } else {
+          expect(
+            e.levelScale,
+            `[R54 P1-1] F5 normal ${enc.id} back.levelScale (${String(e.levelScale)}) must stay <= 0.50 (< F5 elite back ${String(f5EliteMinBack)})`,
+          ).toBeLessThanOrEqual(0.5);
+        }
+      }
+      expect(
+        liveEffHp(enc),
+        `[R54 P1-1] F5 normal ${enc.id} live effHp (${String(liveEffHp(enc))}) must stay <= 148 (<< F5 guardian warden_brazier 166)`,
+      ).toBeLessThanOrEqual(148);
+    }
+
+    // [R54 P1-2] Global >= 3% / hostility_delta >= 6 drawback floor across all 120 relics (except 2 core-locked m3 campaign relics)
+    const coreLockedLegacy = new Set(['relic_echo_bell', 'relic_night_lantern']);
+    const lowFloorViolations: string[] = [];
+    for (const r of CODEX_DATASET.relics) {
+      if (coreLockedLegacy.has(r.id)) continue;
+      const d = r.drawback;
+      if (d.type === 'hostility_delta' && d.value < 6) lowFloorViolations.push(`${r.id}:hostility=${String(d.value)}`);
+      if (d.type === 'bond_rate_bonus' && Math.abs(d.value) < 0.03 - 1e-9) lowFloorViolations.push(`${r.id}:bond=${String(d.value)}`);
+      if (d.type === 'max_hp_mult' && 1 - d.value < 0.03 - 1e-9) lowFloorViolations.push(`${r.id}:hp=${String(d.value)}`);
+      if (d.type === 'damage_mult' && 1 - d.value < 0.03 - 1e-9) lowFloorViolations.push(`${r.id}:dmg=${String(d.value)}`);
+      if (d.type === 'incoming_damage_mult' && d.value - 1 < 0.03 - 1e-9) lowFloorViolations.push(`${r.id}:inc=${String(d.value)}`);
+      if (d.type === 'heal_between_floors' && Math.abs(d.value) < 0.03 - 1e-9) lowFloorViolations.push(`${r.id}:heal=${String(d.value)}`);
+    }
+    expect(lowFloorViolations, '[R54 P1-2] All non-core-locked relics must enforce >= 3% / hostility_delta >= 6 drawback floor').toEqual([]);
+
+    // [R54 P1-4] docs/CODEX.md §3.5 master status table must explicitly document per-turn decay vs persistence for all 7 statuses
+    const codexDoc = readFileSync(resolve(process.cwd(), 'docs/CODEX.md'), 'utf8');
+    const sec35Start = codexDoc.indexOf('### 3.5');
+    const sec4Start = codexDoc.indexOf('## 四、');
+    expect(sec35Start).toBeGreaterThan(0);
+    expect(sec4Start).toBeGreaterThan(sec35Start);
+    const sec35Lines = codexDoc.slice(sec35Start, sec4Start).split(/\r?\n/);
+    for (const decaying of ['corrode', 'vulnerable', 'charge_lock'] as const) {
+      const row = sec35Lines.find((l) => l.includes(`\`${decaying}\``)) ?? '';
+      expect(row, `[R54 P1-4] CODEX.md §3.5 ${decaying} row must disclose 回合末 -1 层 decay`).toContain('回合末 -1 层');
+    }
+    for (const persistent of ['seal', 'echo', 'ember', 'weakness'] as const) {
+      const row = sec35Lines.find((l) => l.includes(`\`${persistent}\``)) ?? '';
+      expect(row, `[R54 P1-4] CODEX.md §3.5 ${persistent} row must disclose 不自动衰减`).toContain('不自动衰减');
+    }
+  });
 });

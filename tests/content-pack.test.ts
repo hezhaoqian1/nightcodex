@@ -3127,8 +3127,10 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     expect(parityDoc, 'docs/PARITY.md must not retain stale 861bbc7a08dde844 Part 1 hash').not.toContain('861bbc7a08dde844');
     expect(parityDoc, 'docs/PARITY.md must not retain stale 495/495 Part 1 frame count').not.toContain('495/495');
     expect(parityDoc, 'docs/PARITY.md must not retain stale d6fdbcff06bd3186 Part 1 hash').not.toContain('d6fdbcff06bd3186');
-    expect(parityDoc, 'docs/PARITY.md must cite current 492/492 Part 1 frame count').toContain('492/492');
-    expect(parityDoc, 'docs/PARITY.md must cite current ce844b4c882c6717 Part 1 hash').toContain('ce844b4c882c6717');
+    expect(parityDoc, 'docs/PARITY.md must not retain stale 492/492 Part 1 frame count').not.toContain('492/492');
+    expect(parityDoc, 'docs/PARITY.md must not retain stale ce844b4c882c6717 Part 1 hash').not.toContain('ce844b4c882c6717');
+    expect(parityDoc, 'docs/PARITY.md must cite current 473/473 Part 1 frame count').toContain('473/473');
+    expect(parityDoc, 'docs/PARITY.md must cite current 0db0e0522fe37217 Part 1 hash').toContain('0db0e0522fe37217');
 
     const unlocksDoc = readFileSync(resolve(process.cwd(), 'docs/UNLOCKS.md'), 'utf8');
     expect(
@@ -3580,8 +3582,8 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     // Decoupled from live-runtime bench200.reportHash so cross-team src/sim/** & src/sim/boss/**
     // upgrades (e.g. dev-boss@b464453, mon-core@80152ad) are not blocked by historical bench hashes;
     // verbatim doc-to-doc hash sync across docs/BALANCE.md and docs/PARITY.md remains enforced below.
-    expect(balanceDoc).toContain('d7dda395');
-    expect(parityDoc).toContain('d7dda395');
+    expect(balanceDoc).toContain('b8c618c5');
+    expect(parityDoc).toContain('b8c618c5');
     expect(parityDoc).toContain(`${String(CODEX_DATASET.encounters.length)} 遭遇`);
     for (const docText of [codexDoc, balanceDoc, parityDoc]) {
       expect(docText).not.toContain('file:///');
@@ -3658,7 +3660,7 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     // 4. Synced verbatim 84-species/180-skill/120-relic/96-affix/150-encounter hashes in PARITY.md & BALANCE.md and zero file:/// links
     const parityDoc = readFileSync(resolve(process.cwd(), 'docs/PARITY.md'), 'utf8');
     const balanceDoc = readFileSync(resolve(process.cwd(), 'docs/BALANCE.md'), 'utf8');
-    for (const hash of ['ce844b4c882c6717', '253a4a01b3122e4e', 'd7dda395', '12d81161', 'caa817b84a4d55b8', 'ec1f755f685a561d', '13063562b79c596a'] as const) {
+    for (const hash of ['0db0e0522fe37217', '253a4a01b3122e4e', 'b8c618c5', '3ca4048a', '5e6071e2be2bc996', 'd39ffeb9ccba0411', 'fc3702027d3c9e82'] as const) {
       expect(parityDoc, `docs/PARITY.md must cite verbatim stacked hash ${hash}`).toContain(hash);
       expect(balanceDoc, `docs/BALANCE.md must cite verbatim stacked hash ${hash}`).toContain(hash);
     }
@@ -3737,8 +3739,8 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     for (const sk of CODEX_DATASET.skills.slice(156, 180)) {
       expect(codexDoc, `docs/CODEX.md must document Batch 8B skill ${sk.id}`).toContain(`\`${sk.id}\``);
     }
-    expect(balanceDoc).toContain('12d81161');
-    expect(parityDoc).toContain('12d81161');
+    expect(balanceDoc).toContain('3ca4048a');
+    expect(parityDoc).toContain('3ca4048a');
     expect(parityDoc).toContain('150 遭遇');
     expect(unlocksDoc).toContain('150 遭遇');
     expect(unlocksDoc).toContain('120 遗物');
@@ -4427,14 +4429,14 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     expect(liveRelicById.get('relic_stone_girdle')?.dungeonMod?.visionRadiusDelta ?? 0).toBe(0);
     expect(liveRelicById.get('relic_threshold_buckler')).toMatchObject({
       category: 'dungeon',
-      effects: [{ hook: 'on_turn_end', op: { op: 'add_damage_bp', value: 4500 } }],
-      dungeonMod: { floorHostilityDelta: 8 },
+      effects: [{ hook: 'on_turn_end', op: { op: 'add_damage_bp', value: 5800 } }],
+      dungeonMod: { floorHostilityDelta: 6 },
     });
     expect(liveRelicById.get('relic_threshold_buckler')?.dungeonMod?.visionRadiusDelta ?? 0).toBe(0);
     expect(liveRelicById.get('relic_mist_lantern')).toMatchObject({
       category: 'dungeon',
-      effects: [{ hook: 'on_turn_end', op: { op: 'add_damage_bp', value: 12000 } }],
-      downside: { hook: 'on_hit', op: { op: 'add_damage_bp', value: -400 } },
+      effects: [{ hook: 'on_turn_end', op: { op: 'add_damage_bp', value: 15500 } }],
+      downside: { hook: 'on_hit', op: { op: 'add_damage_bp', value: -300 } },
     });
     expect(liveRelicById.get('relic_mist_lantern')?.dungeonMod?.visionRadiusDelta ?? 0).toBe(0);
     expect(liveRelicById.get('relic_soothe_chime')).toMatchObject({
