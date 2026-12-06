@@ -1938,29 +1938,6 @@ export interface ExploreAutoWalkDungeonLike {
   readonly encounters?: readonly EncounterNode[] | null;
 }
 
-function computeExploreCorrodeTidePhase(
-  turn: number,
-  period: number,
-): 'calm' | 'warning' | 'surge' {
-  if (!Number.isFinite(turn) || !Number.isFinite(period)) {
-    return 'calm';
-  }
-  const normalizedPeriod = Math.floor(period);
-  if (normalizedPeriod <= 1 || !Number.isSafeInteger(normalizedPeriod)) {
-    return 'calm';
-  }
-  const normalizedTurn = Math.floor(turn);
-  const rem = normalizedTurn % normalizedPeriod;
-  const mod = rem < 0 ? rem + normalizedPeriod : rem === 0 ? 0 : rem;
-  if (mod === normalizedPeriod - 1) {
-    return 'surge';
-  }
-  if (mod === normalizedPeriod - 2) {
-    return 'warning';
-  }
-  return 'calm';
-}
-
 function willCorrodeTideSurgeOnNextStep(
   corrodeTide: ExploreAutoWalkCorrodeTideLike | null | undefined,
   floorThemeTurn?: number,
@@ -2254,28 +2231,17 @@ export function computeExploreAutoWalkPath(
     }
   }
 
-  // Mark explored intermediate 4F corrode_tide flooded tiles so dry connectivity is preferred
-  // (destination tile itself remains allowed so deliberate clicks onto flooded tiles succeed).
-  if (
+  // Avoid explored intermediate 4F corrode_tide flooded tiles lazily during BFS expansion
+  // (O(visited) instead of O(W*H) pre-scan; destination tile itself remains allowed).
+  const activeFloodedMask: readonly boolean[] | null =
     corrodeTide != null &&
     typeof corrodeTide === 'object' &&
     Array.isArray(corrodeTide.floodedMask) &&
     (corrodeTide.period === undefined ||
       (Number.isFinite(corrodeTide.period) && Math.floor(corrodeTide.period) > 1))
-  ) {
-    const floodedMask = corrodeTide.floodedMask;
-    const limit = Math.min(totalCells, floodedMask.length);
-    for (let idx = 0; idx < limit; idx += 1) {
-      if (
-        idx !== startIdx &&
-        idx !== targetIdx &&
-        explored[idx] === true &&
-        floodedMask[idx] === true
-      ) {
-        autoWalkBfsHazardStamp[idx] = hazardToken;
-      }
-    }
-  }
+      ? corrodeTide.floodedMask
+      : null;
+  const activeFloodedMaskLen = activeFloodedMask !== null ? activeFloodedMask.length : 0;
 
   // Standard 4-directional shortest-path BFS using module-level typed arrays
   let qHead = 0;
@@ -2312,6 +2278,14 @@ export function computeExploreAutoWalkPath(
         continue;
       }
       if (autoWalkBfsHazardStamp[nIdx] === hazardToken) {
+        continue;
+      }
+      if (
+        nIdx !== targetIdx &&
+        activeFloodedMask !== null &&
+        nIdx < activeFloodedMaskLen &&
+        activeFloodedMask[nIdx] === true
+      ) {
         continue;
       }
       autoWalkBfsVisitedStamp[nIdx] = visitToken;
@@ -2629,9 +2603,7 @@ export function classifyExploreHoverTileKind(
     typeof corrodeTide === 'object' &&
     Array.isArray(corrodeTide.floodedMask) &&
     corrodeTide.floodedMask[idx] === true &&
-    (willCorrodeTideSurgeOnNextStep(corrodeTide, params.floorThemeTurn) ||
-      (effectiveSteps > 1 &&
-        willCorrodeTideSurgeAfterSteps(corrodeTide, effectiveSteps, params.floorThemeTurn)))
+    willCorrodeTideSurgeAfterSteps(corrodeTide, effectiveSteps, params.floorThemeTurn)
   ) {
     return 'hazard';
   }
@@ -5533,20 +5505,41 @@ export class ExploreScene extends Phaser.Scene {
       }
     }
     const hasVisibleMask = Array.isArray(dungeon.visible);
-    if (Array.isArray(dungeon.encounters)) {
+    if (hasVisibleMask && Array.isArray(dungeon.encounters)) {
+      const visibleMask = dungeon.visible;
       for (let i = 0; i < dungeon.encounters.length; i += 1) {
-        const enc = dungeon.encounters[i];
+        const enc: EncounterNode | null | undefined = dungeon.encounters[i];
         if (
-          enc != null &&
-          enc.resolved !== true &&
-          enc.pos != null &&
-          enc.pos.x === nextX &&
-          enc.pos.y === nextY &&
-          (!hasVisibleMask || dungeon.visible[idx] === true)
+          enc == null ||
+          enc.resolved === true ||
+          enc.pos == null ||
+          !Number.isInteger(enc.pos.x) ||
+          !Number.isInteger(enc.pos.y) ||
+          enc.pos.x < 0 ||
+          enc.pos.x >= dungeon.width ||
+          enc.pos.y < 0 ||
+          enc.pos.y >= dungeon.height
         ) {
-          if (!isFinalStep || this.exploreAutoWalkDestHadVisibleEncounter !== true) {
+          continue;
+        }
+        const encIdx = enc.pos.y * dungeon.width + enc.pos.x;
+        if (visibleMask[encIdx] !== true) {
+          continue;
+        }
+        const sameTile = enc.pos.x === nextX && enc.pos.y === nextY;
+        const isAllowedTargetEnc =
+          isFinalStep && this.exploreAutoWalkDestHadVisibleEncounter === true && sameTile;
+        if (sameTile) {
+          if (!isAllowedTargetEnc) {
             return true;
           }
+          continue;
+        }
+        if (
+          enc.aiState === 'chasing' &&
+          Math.abs(enc.pos.x - nextX) + Math.abs(enc.pos.y - nextY) <= 1
+        ) {
+          return true;
         }
       }
     }
@@ -5640,6 +5633,7 @@ export class ExploreScene extends Phaser.Scene {
       this.exploreAutoWalkStepY,
       MAX_EXPLORE_AUTOWALK_STEPS,
       activeCorrodeTide,
+      true,
     );
     if (pathLen < 2) {
       return null;
@@ -5651,7 +5645,7 @@ export class ExploreScene extends Phaser.Scene {
     const destIdx = tileY * floor.width + tileX;
     const hasVisibleMask = Array.isArray(floor.visible);
     let destHadVisibleEncounter = false;
-    if (Array.isArray(floor.encounters) && (!hasVisibleMask || floor.visible[destIdx] === true)) {
+    if (Array.isArray(floor.encounters) && hasVisibleMask && floor.visible[destIdx] === true) {
       for (let i = 0; i < floor.encounters.length; i += 1) {
         const enc = floor.encounters[i];
         if (
@@ -5686,8 +5680,17 @@ export class ExploreScene extends Phaser.Scene {
     }
     const destWasFlooded =
       activeCorrodeTide !== null && activeCorrodeTide.floodedMask[destIdx] === true;
+    const rawTidePeriod = activeCorrodeTide?.period;
+    const flooredTidePeriod =
+      typeof rawTidePeriod === 'number' && Number.isFinite(rawTidePeriod)
+        ? Math.floor(rawTidePeriod)
+        : 0;
+    const normalizedTidePeriod =
+      flooredTidePeriod > 1 && Number.isSafeInteger(flooredTidePeriod) ? flooredTidePeriod : 0;
     const destWasImminentSurge =
-      destWasFlooded && willCorrodeTideSurgeOnNextStep(activeCorrodeTide, state.floorTheme?.turn);
+      destWasFlooded &&
+      willCorrodeTideSurgeOnNextStep(activeCorrodeTide, state.floorTheme?.turn) &&
+      (normalizedTidePeriod === 0 || pathLen < normalizedTidePeriod);
 
     this.clearExploreHoverPreview(false);
     this.exploreAutoWalkHead = 1;
@@ -6202,6 +6205,44 @@ export class ExploreScene extends Phaser.Scene {
       }
       const clickAction = this.resolveExploreStageClickAction(pointer.x, pointer.y);
       if (clickAction !== null) {
+        if (clickAction.type === 'move') {
+          const state = this.runState;
+          const floor = state?.dungeon;
+          const playerPos = floor?.playerPos;
+          if (
+            state != null &&
+            floor != null &&
+            playerPos != null &&
+            Number.isInteger(playerPos.x) &&
+            Number.isInteger(playerPos.y) &&
+            Number.isInteger(this.scratchExploreClickTileX) &&
+            Number.isInteger(this.scratchExploreClickTileY)
+          ) {
+            const clickDist =
+              Math.abs(this.scratchExploreClickTileX - playerPos.x) +
+              Math.abs(this.scratchExploreClickTileY - playerPos.y);
+            if (clickDist >= 2) {
+              const nextX =
+                playerPos.x +
+                (clickAction.dir === 'right' ? 1 : clickAction.dir === 'left' ? -1 : 0);
+              const nextY =
+                playerPos.y +
+                (clickAction.dir === 'down' ? 1 : clickAction.dir === 'up' ? -1 : 0);
+              if (
+                this.isExploreAutoWalkNextStepBlockedByHazard(
+                  floor,
+                  nextX,
+                  nextY,
+                  false,
+                  this.getActiveExploreCorrodeTide(state),
+                  state.floorTheme?.turn,
+                )
+              ) {
+                return;
+              }
+            }
+          }
+        }
         this.setStageCanvasCursor('');
         this.triggerExploreClickTileFeedback(
           this.scratchExploreClickTileX,
@@ -11250,6 +11291,121 @@ export class ExploreScene extends Phaser.Scene {
             ) {
               shouldCancelAutoWalk = true;
               break;
+            }
+          }
+        }
+
+        if (!shouldCancelAutoWalk) {
+          const nextDungeon = nextState.dungeon;
+          const nextVisible = Array.isArray(nextDungeon.visible) ? nextDungeon.visible : null;
+          const nextEncounters = Array.isArray(nextDungeon.encounters)
+            ? nextDungeon.encounters
+            : null;
+          const nextWidth = nextDungeon.width;
+          const nextHeight = nextDungeon.height;
+          if (
+            nextVisible !== null &&
+            nextEncounters !== null &&
+            nextEncounters.length > 0 &&
+            Number.isInteger(nextWidth) &&
+            Number.isInteger(nextHeight) &&
+            nextWidth > 0 &&
+            nextHeight > 0
+          ) {
+            const prevDungeon = prevState.dungeon;
+            const prevVisible =
+              prevDungeon != null && Array.isArray(prevDungeon.visible)
+                ? prevDungeon.visible
+                : null;
+            const prevEncounters =
+              prevDungeon != null && Array.isArray(prevDungeon.encounters)
+                ? prevDungeon.encounters
+                : null;
+            const prevWidth =
+              prevDungeon != null && Number.isInteger(prevDungeon.width) && prevDungeon.width > 0
+                ? prevDungeon.width
+                : 0;
+            const prevHeight =
+              prevDungeon != null && Number.isInteger(prevDungeon.height) && prevDungeon.height > 0
+                ? prevDungeon.height
+                : 0;
+            const nextPlayerPos = nextDungeon.playerPos;
+
+            for (let i = 0; i < nextEncounters.length; i += 1) {
+              const enc: EncounterNode | null | undefined = nextEncounters[i];
+              if (
+                enc == null ||
+                enc.resolved === true ||
+                enc.pos == null ||
+                !Number.isInteger(enc.pos.x) ||
+                !Number.isInteger(enc.pos.y) ||
+                enc.pos.x < 0 ||
+                enc.pos.x >= nextWidth ||
+                enc.pos.y < 0 ||
+                enc.pos.y >= nextHeight
+              ) {
+                continue;
+              }
+              const nextIdx = enc.pos.y * nextWidth + enc.pos.x;
+              if (nextVisible[nextIdx] !== true) {
+                continue;
+              }
+              if (
+                this.exploreAutoWalkDestHadVisibleEncounter === true &&
+                enc.pos.x === this.exploreAutoWalkTargetX &&
+                enc.pos.y === this.exploreAutoWalkTargetY
+              ) {
+                continue;
+              }
+
+              let prevEnc: EncounterNode | null = null;
+              if (prevEncounters !== null && typeof enc.id === 'string') {
+                for (let j = 0; j < prevEncounters.length; j += 1) {
+                  const candidate = prevEncounters[j];
+                  if (candidate != null && candidate.resolved !== true && candidate.id === enc.id) {
+                    prevEnc = candidate;
+                    break;
+                  }
+                }
+              }
+
+              // Case A: Encounter newly entered current visibility
+              let wasPrevVisible = false;
+              if (
+                prevEnc != null &&
+                prevVisible !== null &&
+                prevWidth > 0 &&
+                prevHeight > 0 &&
+                prevEnc.pos != null &&
+                Number.isInteger(prevEnc.pos.x) &&
+                Number.isInteger(prevEnc.pos.y) &&
+                prevEnc.pos.x >= 0 &&
+                prevEnc.pos.x < prevWidth &&
+                prevEnc.pos.y >= 0 &&
+                prevEnc.pos.y < prevHeight
+              ) {
+                const prevIdx = prevEnc.pos.y * prevWidth + prevEnc.pos.x;
+                wasPrevVisible = prevVisible[prevIdx] === true;
+              }
+              if (!wasPrevVisible) {
+                shouldCancelAutoWalk = true;
+                break;
+              }
+
+              // Case B: Visible encounter turned chasing, moved while chasing, or closed within ambush range
+              if (enc.aiState === 'chasing') {
+                const prevWasChasing = prevEnc != null && prevEnc.aiState === 'chasing';
+                const encMoved =
+                  prevEnc != null &&
+                  prevEnc.pos != null &&
+                  (prevEnc.pos.x !== enc.pos.x || prevEnc.pos.y !== enc.pos.y);
+                const distToPlayer =
+                  Math.abs(enc.pos.x - nextPlayerPos.x) + Math.abs(enc.pos.y - nextPlayerPos.y);
+                if (!prevWasChasing || encMoved || distToPlayer <= 2) {
+                  shouldCancelAutoWalk = true;
+                  break;
+                }
+              }
             }
           }
         }

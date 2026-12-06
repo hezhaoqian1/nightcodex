@@ -759,6 +759,7 @@ interface HeadlessSceneHandle {
   } | null;
   exploreAutoWalkHead: number;
   exploreAutoWalkLen: number;
+  exploreAutoWalkDestHadVisibleEncounter: boolean;
   exploreHoverTileX: number;
   exploreHoverTileY: number;
   exploreHoverKind: ExploreHoverTileKind;
@@ -774,6 +775,7 @@ interface HeadlessSceneHandle {
   dispatch(input: Input, continuous?: boolean, carryoverSec?: number): void;
   hasActiveExploreAutoWalk(): boolean;
   clearExploreAutoWalkPath(markDirty?: boolean): void;
+  tryStartExploreAutoWalkFromStageClick(stageX: number, stageY: number): Direction | null;
   hasActiveExploreHoverPreview(): boolean;
   ensureExploreHoverBuffers(): void;
   clearExploreHoverPreview(markDirty?: boolean, clearCursor?: boolean): void;
@@ -2142,5 +2144,236 @@ describe('R73 Audit R1 Regression Fixes ([P1-1], [P2-1], [P2-2], [P2-3])', () =>
     } finally {
       scene.dispose();
     }
+  });
+});
+
+// =============================================================================
+// 7. Red-Team Audit Regression Fixes ([P1-1], [P1-3], [P2-1])
+// =============================================================================
+
+describe('R73 Red-Team Audit Regression Fixes ([P1-1], [P1-3], [P2-1])', () => {
+  it('[P1-1] does NOT falsely classify a multi-step flooded tile arriving on a calm/warning turn as hazard during an earlier warning turn', () => {
+    const classify = getClassifyHoverHelper();
+    const state = buildControlledRunState({
+      width: 11,
+      height: 5,
+      playerPos: { x: 1, y: 2 },
+    });
+    const floor = state.dungeon;
+    const floodedMask = new Array<boolean>(floor.width * floor.height).fill(false);
+    floodedMask[2 * floor.width + 3] = true; // dist 2 (dry tile at (2, 2))
+    floodedMask[2 * floor.width + 6] = true; // dist 5
+
+    // Period 4, turn 2 (warning):
+    // - step 2 arrives turn 4 (calm) -> MUST be 'safe' (not false-positive 'hazard')
+    // - step 3 arrives turn 5 (calm) -> MUST be 'safe'
+    // - step 4 arrives turn 6 (warning, non-surge) -> MUST be 'safe'
+    // - step 5 arrives turn 7 (surge) -> MUST be 'hazard'
+    const tideWarning: ExploreAutoWalkCorrodeTideLike = {
+      period: 4,
+      turn: 2,
+      phase: 'warning',
+      floodedMask,
+    };
+    expect(
+      classify({
+        dungeon: floor,
+        tileX: 3,
+        tileY: 2,
+        corrodeTide: tideWarning,
+        floorThemeTurn: 2,
+      }),
+    ).toBe('safe');
+    expect(
+      classify({
+        dungeon: floor,
+        tileX: 3,
+        tileY: 2,
+        pathLen: 2,
+        corrodeTide: tideWarning,
+        floorThemeTurn: 2,
+      }),
+    ).toBe('safe');
+    expect(
+      classify({
+        dungeon: floor,
+        tileX: 3,
+        tileY: 2,
+        pathLen: 3,
+        corrodeTide: tideWarning,
+        floorThemeTurn: 2,
+      }),
+    ).toBe('safe');
+    expect(
+      classify({
+        dungeon: floor,
+        tileX: 3,
+        tileY: 2,
+        pathLen: 4,
+        corrodeTide: tideWarning,
+        floorThemeTurn: 2,
+      }),
+    ).toBe('safe');
+    expect(
+      classify({
+        dungeon: floor,
+        tileX: 6,
+        tileY: 2,
+        pathLen: 5,
+        corrodeTide: tideWarning,
+        floorThemeTurn: 2,
+      }),
+    ).toBe('hazard');
+
+    // Live ExploreScene hover over flooded (3, 2) (dist 2, calm arrival) vs (6, 2) (dist 5, surge arrival)
+    const { scene } = mountHeadlessScene();
+    try {
+      const liveMask = new Array<boolean>(floor.width * floor.height).fill(false);
+      liveMask[2 * floor.width + 3] = true;
+      liveMask[2 * floor.width + 6] = true;
+      scene.runState = {
+        ...state,
+        floorThemeMode: true,
+        floorTheme: {
+          ruleId: 'corrode_tide',
+          turn: 2,
+          corrodeTide: { period: 4, turn: 2, phase: 'warning', floodedMask: liveMask },
+        },
+      };
+      scene.refreshViewModel();
+
+      const safeDestPt = computeTileCenterInViewport(scene.stageDungeonView, 3, 2);
+      scene.handleStagePointerMove({
+        x: safeDestPt.x,
+        y: safeDestPt.y,
+        event: { target: mockCanvasObj },
+      });
+      expect(scene.exploreHoverKind).toBe('safe');
+      expect(scene.exploreHoverPathLen).toBe(2);
+
+      // Separate mask with only (6, 2) flooded so (3, 2) doesn't force detour
+      const farMask = new Array<boolean>(floor.width * floor.height).fill(false);
+      farMask[2 * floor.width + 6] = true;
+      scene.runState = {
+        ...state,
+        tick: state.tick + 1,
+        floorThemeMode: true,
+        floorTheme: {
+          ruleId: 'corrode_tide',
+          turn: 2,
+          corrodeTide: { period: 4, turn: 2, phase: 'warning', floodedMask: farMask },
+        },
+      };
+      scene.refreshViewModel();
+
+      const surgeDestPt = computeTileCenterInViewport(scene.stageDungeonView, 6, 2);
+      scene.handleStagePointerMove({
+        x: surgeDestPt.x,
+        y: surgeDestPt.y,
+        event: { target: mockCanvasObj },
+      });
+      expect(scene.exploreHoverKind).toBe('hazard');
+      expect(scene.exploreHoverPathLen).toBe(5);
+    } finally {
+      scene.dispose();
+    }
+  });
+
+  it('[P1-3] keeps hover preview pathLen and click auto-walk pathLen identical when dungeon.visible is missing', () => {
+    const openState = buildControlledRunState({
+      width: 9,
+      height: 7,
+      playerPos: { x: 1, y: 3 },
+      encounters: [makeEncounter('enc_mid_parity', 3, 3, false)],
+    });
+    const { scene } = mountHeadlessScene();
+    try {
+      const missingVisibleVariants: readonly unknown[] = [undefined, null, { bad: true }];
+      for (const rawVisible of missingVisibleVariants) {
+        scene.runState = {
+          ...openState,
+          dungeon: {
+            ...openState.dungeon,
+            visible: rawVisible as unknown as boolean[],
+          },
+        };
+        scene.refreshViewModel();
+
+        const destPt = computeTileCenterInViewport(scene.stageDungeonView, 5, 3);
+        scene.handleStagePointerMove({
+          x: destPt.x,
+          y: destPt.y,
+          event: { target: mockCanvasObj },
+        });
+        expect(scene.exploreHoverKind).toBe('safe');
+        expect(scene.exploreHoverPathLen).toBe(4);
+        const hoverLen = scene.exploreHoverPathLen;
+
+        const firstDir = scene.tryStartExploreAutoWalkFromStageClick(destPt.x, destPt.y);
+        expect(firstDir).toBe('right');
+        expect(scene.exploreAutoWalkLen).toBe(hoverLen);
+        scene.clearExploreAutoWalkPath(false);
+      }
+    } finally {
+      scene.dispose();
+    }
+  });
+
+  it('[P2-1] checks 4F corrode_tide floodedMask lazily during BFS expansion without O(W*H) full-grid pre-scan', () => {
+    const width = 128;
+    const height = 128;
+    const totalCells = width * height;
+    const tiles = new Array<TileKind>(totalCells).fill('floor');
+    const explored = new Array<boolean>(totalCells).fill(true);
+    const backingMask = new Array<boolean>(totalCells).fill(false);
+    // Flood intermediate tile (65, 64) between player (64, 64) and target (66, 64)
+    backingMask[64 * width + 65] = true;
+
+    let indexReadCount = 0;
+    const countingFloodedMask = new Proxy(backingMask, {
+      get(target, prop, receiver) {
+        if (typeof prop === 'string' && /^\d+$/.test(prop)) {
+          indexReadCount += 1;
+        }
+        return Reflect.get(target, prop, receiver);
+      },
+    });
+    expect(Array.isArray(countingFloodedMask)).toBe(true);
+
+    const dirs = new Uint8Array(MAX_EXPLORE_AUTOWALK_STEPS);
+    const stepX = new Int16Array(MAX_EXPLORE_AUTOWALK_STEPS);
+    const stepY = new Int16Array(MAX_EXPLORE_AUTOWALK_STEPS);
+
+    // 2-tile target with flooded intermediate (65, 64): detours in 4 steps and reads only visited neighbors
+    const detourLen = computeExploreAutoWalkPath(
+      { width, height, tiles, explored, playerPos: { x: 64, y: 64 } },
+      66,
+      64,
+      dirs,
+      stepX,
+      stepY,
+      MAX_EXPLORE_AUTOWALK_STEPS,
+      { period: 4, turn: 1, floodedMask: countingFloodedMask },
+    );
+    expect(detourLen).toBe(4);
+    expect(indexReadCount).toBeGreaterThan(0);
+    expect(indexReadCount).toBeLessThan(200);
+
+    // Direct 2-step click onto flooded target (66, 64) when (65, 64) is dry: length 2 and O(visited) reads
+    backingMask[64 * width + 65] = false;
+    backingMask[64 * width + 66] = true;
+    indexReadCount = 0;
+    const directLen = computeExploreAutoWalkPath(
+      { width, height, tiles, explored, playerPos: { x: 64, y: 64 } },
+      66,
+      64,
+      dirs,
+      stepX,
+      stepY,
+      MAX_EXPLORE_AUTOWALK_STEPS,
+      { period: 4, turn: 1, floodedMask: countingFloodedMask },
+    );
+    expect(directLen).toBe(2);
+    expect(indexReadCount).toBeLessThan(200);
   });
 });
