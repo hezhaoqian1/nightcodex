@@ -1641,6 +1641,7 @@ export async function playRunOnPage(options: PlayRunOnPageOptions): Promise<Play
   let battleChasePillLeaks = 0;
   let capturedBattleShot = false;
   let capturedBossShot = false;
+  let capturedFinalBossShot = false;
   let capturedShrineShot = false;
   let capturedBattleRewardShot = false;
   let capturedVaultShot = false;
@@ -1992,6 +1993,9 @@ export async function playRunOnPage(options: PlayRunOnPageOptions): Promise<Play
       if (isBossBattle && !capturedBossShot) {
         capturedBossShot = true;
         await maybeShot('boss-battle');
+      } else if (isBossBattle && shadow.floor >= 5 && !capturedFinalBossShot) {
+        capturedFinalBossShot = true;
+        await maybeShot('boss-battle-f5');
       } else if (!isBossBattle && !capturedBattleShot) {
         capturedBattleShot = true;
         await maybeShot('battle-ready');
