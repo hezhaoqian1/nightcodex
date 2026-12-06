@@ -74,6 +74,7 @@ import { PALETTE, withAlpha } from '../src/render/palette';
 import { disposeTileCaches, type DungeonRenderView } from '../src/render/tiles';
 import * as ExploreSceneModule from '../src/scenes/ExploreScene';
 import {
+  computeExploreAutoWalkPath,
   ExploreScene,
   MAX_EXPLORE_AUTOWALK_STEPS,
   type ExploreAutoWalkCorrodeTideLike,
@@ -1841,5 +1842,305 @@ describe('R73 stub safety on bare Object.create(ExploreScene.prototype)', () => 
     };
     expect(() => bareStub.resolveExploreAdjacentSecretWallClickDir(pt.x, pt.y)).not.toThrow();
     expect(bareStub.resolveExploreAdjacentSecretWallClickDir(pt.x, pt.y)).toBeNull();
+  });
+});
+
+// =============================================================================
+// 6. Audit R1 Regression Fixes ([P1-1], [P2-1], [P2-2], [P2-3])
+// =============================================================================
+
+describe('R73 Audit R1 Regression Fixes ([P1-1], [P2-1], [P2-2], [P2-3])', () => {
+  it('[P1-1] does not leak or detour around encounters when dungeon.visible is undefined, null, or non-array while preserving R70 default', () => {
+    const classify = getClassifyHoverHelper();
+
+    // Narrow 1-tile corridor at y=2 with unresolved encounter at (2, 2)
+    const corridorState = buildControlledRunState({
+      width: 6,
+      height: 5,
+      playerPos: { x: 1, y: 2 },
+      walls: [
+        { x: 2, y: 1 },
+        { x: 2, y: 3 },
+      ],
+      encounters: [makeEncounter('enc_corridor', 2, 2, false)],
+    });
+
+    const missingVisibleVariants: readonly unknown[] = [undefined, null, { bad: true }];
+    for (const rawVisible of missingVisibleVariants) {
+      const blindCorridor = {
+        ...corridorState.dungeon,
+        visible: rawVisible as unknown as boolean[],
+      };
+      // Hover classifier (dist >= 2 without pathLen) MUST NOT block behind unseen encounter
+      expect(classify({ dungeon: blindCorridor, tileX: 4, tileY: 2 })).toBe('safe');
+    }
+
+    // Open room: default R70 computeExploreAutoWalkPath still detours (len 6), while requireVisibleMask=true goes straight (len 4)
+    const openState = buildControlledRunState({
+      width: 9,
+      height: 7,
+      playerPos: { x: 1, y: 3 },
+      encounters: [makeEncounter('enc_mid', 3, 3, false)],
+    });
+    const dirs = new Uint8Array(MAX_EXPLORE_AUTOWALK_STEPS);
+    const stepX = new Int16Array(MAX_EXPLORE_AUTOWALK_STEPS);
+    const stepY = new Int16Array(MAX_EXPLORE_AUTOWALK_STEPS);
+    const openNoVis = { ...openState.dungeon, visible: undefined };
+    expect(computeExploreAutoWalkPath(openNoVis, 5, 3, dirs, stepX, stepY)).toBe(6);
+    const strictCall = computeExploreAutoWalkPath as (
+      dungeon: typeof openNoVis,
+      tx: number,
+      ty: number,
+      outDirs: Uint8Array,
+      outX: Int16Array,
+      outY: Int16Array,
+      maxSteps: number,
+      corrodeTide: ExploreAutoWalkCorrodeTideLike | null,
+      requireVisibleMask: boolean,
+    ) => number;
+    expect(strictCall(openNoVis, 5, 3, dirs, stepX, stepY, MAX_EXPLORE_AUTOWALK_STEPS, null, true)).toBe(4);
+
+    // Live ExploreScene hover preview (updateExploreHoverPreview) passes requireVisibleMask=true
+    const { scene } = mountHeadlessScene();
+    try {
+      for (const rawVisible of missingVisibleVariants) {
+        scene.runState = {
+          ...openState,
+          dungeon: {
+            ...openState.dungeon,
+            visible: rawVisible as unknown as boolean[],
+          },
+        };
+        scene.refreshViewModel();
+        const destPt = computeTileCenterInViewport(scene.stageDungeonView, 5, 3);
+        scene.handleStagePointerMove({
+          x: destPt.x,
+          y: destPt.y,
+          event: { target: mockCanvasObj },
+        });
+        expect(scene.exploreHoverKind).toBe('safe');
+        expect(scene.exploreHoverPathLen).toBe(4);
+        const steps: string[] = [];
+        for (let i = 0; i < scene.exploreHoverPathLen; i += 1) {
+          steps.push(`${scene.exploreHoverStepX[i]},${scene.exploreHoverStepY[i]}`);
+        }
+        expect(steps).toContain('3,3');
+      }
+    } finally {
+      scene.dispose();
+    }
+  });
+
+  it('[P2-1] avoids MAX_SAFE_INTEGER period overflow, rejects explicit non-finite/non-numeric period fallback, and rejects pathLen < dist', () => {
+    const classify = getClassifyHoverHelper();
+    const floor = buildControlledRunState({
+      width: 11,
+      height: 5,
+      playerPos: { x: 1, y: 2 },
+    }).dungeon;
+    const floodedMask = new Array<boolean>(floor.width * floor.height).fill(false);
+    floodedMask[2 * floor.width + 2] = true; // dist 1
+    floodedMask[2 * floor.width + 3] = true; // dist 2
+    floodedMask[2 * floor.width + 5] = true; // dist 4
+
+    const P = Number.MAX_SAFE_INTEGER;
+    // turn = P - 3, steps = 2 -> arrivalMod = P - 1 (surge -> 'hazard')
+    expect(
+      classify({
+        dungeon: floor,
+        tileX: 3,
+        tileY: 2,
+        pathLen: 2,
+        corrodeTide: { period: P, turn: P - 3, floodedMask },
+      }),
+    ).toBe('hazard');
+    // turn = P - 2, dist = 1 -> next step is P - 1 (imminent surge -> 'hazard')
+    expect(
+      classify({
+        dungeon: floor,
+        tileX: 2,
+        tileY: 2,
+        corrodeTide: { period: P, turn: P - 2, floodedMask },
+      }),
+    ).toBe('hazard');
+    // turn = P - 1, dist = 1 -> next step wraps overflow-free to 0 (calm -> 'safe')
+    expect(
+      classify({
+        dungeon: floor,
+        tileX: 2,
+        tileY: 2,
+        corrodeTide: { period: P, turn: P - 1, floodedMask },
+      }),
+    ).toBe('safe');
+    // turn = P - 4, dist = 4 -> wraps overflow-free to 0 (calm -> 'safe')
+    expect(
+      classify({
+        dungeon: floor,
+        tileX: 5,
+        tileY: 2,
+        pathLen: 4,
+        corrodeTide: { period: P, turn: P - 4, floodedMask },
+      }),
+    ).toBe('safe');
+
+    // Explicit non-finite / non-numeric period MUST NOT fall back to phase === 'warning'
+    expect(
+      classify({
+        dungeon: floor,
+        tileX: 2,
+        tileY: 2,
+        corrodeTide: { period: Number.NaN, phase: 'warning', floodedMask },
+      }),
+    ).toBe('safe');
+    expect(
+      classify({
+        dungeon: floor,
+        tileX: 2,
+        tileY: 2,
+        corrodeTide: { period: Number.POSITIVE_INFINITY, phase: 'warning', floodedMask },
+      }),
+    ).toBe('safe');
+    expect(
+      classify({
+        dungeon: floor,
+        tileX: 2,
+        tileY: 2,
+        corrodeTide: { period: '4' as unknown as number, phase: 'warning', floodedMask },
+      }),
+    ).toBe('safe');
+    // Omitted period (undefined) still honors phase === 'warning'
+    expect(
+      classify({
+        dungeon: floor,
+        tileX: 2,
+        tileY: 2,
+        corrodeTide: { phase: 'warning', floodedMask },
+      }),
+    ).toBe('hazard');
+
+    // Caller-supplied pathLen < Manhattan dist must be rejected as 'none'
+    expect(classify({ dungeon: floor, tileX: 5, tileY: 2, pathLen: 2 })).toBe('none');
+  });
+
+  it('[P2-2] clears stale hover reticle and pointer cursor when playerGlide completes', () => {
+    const { scene } = mountHeadlessScene();
+    try {
+      scene.runState = buildControlledRunState({
+        width: 11,
+        height: 7,
+        playerPos: { x: 2, y: 3 },
+      });
+      scene.refreshViewModel();
+
+      // Simulate active step glide from (1, 3) -> (2, 3)
+      const glideAccess = scene as unknown as {
+        playerGlideFrom: Point | null;
+        playerGlideTo: Point | null;
+        playerGlideElapsedSec: number;
+        playerGlideDurationSec: number;
+      };
+      glideAccess.playerGlideFrom = { x: 1, y: 3 };
+      glideAccess.playerGlideTo = { x: 2, y: 3 };
+      glideAccess.playerGlideElapsedSec = 0.02;
+      glideAccess.playerGlideDurationSec = 0.1;
+
+      const pt = computeTileCenterInViewport(scene.stageDungeonView, 5, 3);
+      scene.handleStagePointerMove({
+        x: pt.x,
+        y: pt.y,
+        event: { target: mockCanvasObj },
+      });
+      expect(scene.hasActiveExploreHoverPreview()).toBe(true);
+      expect(mockCanvasStyle.cursor).toBe('pointer');
+
+      // Advance update() past playerGlideDurationSec (clamped per tick to MAX_DELTA_SEC) so glide finishes
+      scene.update(50, 50);
+      scene.update(100, 50);
+      scene.update(150, 50);
+      expect(glideAccess.playerGlideFrom).toBeNull();
+      expect(glideAccess.playerGlideTo).toBeNull();
+      expect(scene.hasActiveExploreHoverPreview()).toBe(false);
+      expect(scene.exploreHoverTileX).toBe(-1);
+      expect(mockCanvasStyle.cursor).toBe('');
+    } finally {
+      scene.dispose();
+    }
+  });
+
+  it('[P2-3] invalidates hover cache on floorThemeMode toggle & corrodeTide.turn fallback, and clears hover on non-canvas left pointerdown', () => {
+    const { scene } = mountHeadlessScene();
+    try {
+      const width = 9;
+      const height = 5;
+      const floodedMask = new Array<boolean>(width * height).fill(false);
+      floodedMask[2 * width + 2] = true; // adjacent tile (2, 2) from player (1, 2)
+
+      const baseTheme = {
+        ruleId: 'corrode_tide',
+        corrodeTide: { period: 4, turn: 2, floodedMask },
+      } as unknown as RunState['floorTheme'];
+
+      const base = buildControlledRunState({
+        width,
+        height,
+        playerPos: { x: 1, y: 2 },
+        tick: 5,
+        floorThemeMode: false,
+        floorTheme: baseTheme,
+      });
+      scene.runState = base;
+      scene.refreshViewModel();
+
+      const floodPt = computeTileCenterInViewport(scene.stageDungeonView, 2, 2);
+      scene.handleStagePointerMove({
+        x: floodPt.x,
+        y: floodPt.y,
+        event: { target: mockCanvasObj },
+      });
+      expect(scene.exploreHoverKind).toBe('safe');
+
+      // Toggle floorThemeMode false -> true on same tick without calling refreshViewModel
+      scene.runState = { ...base, floorThemeMode: true };
+      scene.stageDirty = false;
+      scene.handleStagePointerMove({
+        x: floodPt.x + 1,
+        y: floodPt.y,
+        event: { target: mockCanvasObj },
+      });
+      expect(scene.exploreHoverKind).toBe('hazard');
+      expect(scene.stageDirty).toBe(true);
+
+      // Update corrodeTide.turn fallback (2 -> 0 -> 2) with floorTheme.turn omitted on same tick
+      scene.runState = {
+        ...base,
+        floorThemeMode: true,
+        floorTheme: {
+          ruleId: 'corrode_tide',
+          corrodeTide: { period: 4, turn: 0, floodedMask },
+        } as unknown as RunState['floorTheme'],
+      };
+      scene.stageDirty = false;
+      scene.handleStagePointerMove({
+        x: floodPt.x - 1,
+        y: floodPt.y,
+        event: { target: mockCanvasObj },
+      });
+      expect(scene.exploreHoverKind).toBe('safe');
+      expect(scene.stageDirty).toBe(true);
+
+      // Non-canvas DOM overlay left pointerdown clears active hover preview & cursor
+      scene.stageDirty = false;
+      scene.handleStagePointerDown({
+        x: floodPt.x,
+        y: floodPt.y,
+        button: 0,
+        event: { target: new FakeElement('button') },
+      });
+      expect(scene.hasActiveExploreHoverPreview()).toBe(false);
+      expect(mockCanvasStyle.cursor).toBe('');
+      expect(scene.stageDirty).toBe(true);
+    } finally {
+      scene.dispose();
+    }
   });
 });

@@ -1950,7 +1950,8 @@ function computeExploreCorrodeTidePhase(
     return 'calm';
   }
   const normalizedTurn = Math.floor(turn);
-  const mod = ((normalizedTurn % normalizedPeriod) + normalizedPeriod) % normalizedPeriod;
+  const rem = normalizedTurn % normalizedPeriod;
+  const mod = rem < 0 ? rem + normalizedPeriod : rem === 0 ? 0 : rem;
   if (mod === normalizedPeriod - 1) {
     return 'surge';
   }
@@ -1964,25 +1965,7 @@ function willCorrodeTideSurgeOnNextStep(
   corrodeTide: ExploreAutoWalkCorrodeTideLike | null | undefined,
   floorThemeTurn?: number,
 ): boolean {
-  if (corrodeTide == null || typeof corrodeTide !== 'object') {
-    return false;
-  }
-  const rawPeriod = corrodeTide.period;
-  if (typeof rawPeriod === 'number' && Number.isFinite(rawPeriod)) {
-    const normalizedPeriod = Math.floor(rawPeriod);
-    if (normalizedPeriod <= 1 || !Number.isSafeInteger(normalizedPeriod)) {
-      return false;
-    }
-    const rawTurn =
-      typeof floorThemeTurn === 'number' && Number.isFinite(floorThemeTurn)
-        ? floorThemeTurn
-        : typeof corrodeTide.turn === 'number' && Number.isFinite(corrodeTide.turn)
-          ? corrodeTide.turn
-          : 0;
-    const clampedTurn = Math.max(0, Math.floor(rawTurn));
-    return computeExploreCorrodeTidePhase(clampedTurn + 1, normalizedPeriod) === 'surge';
-  }
-  return corrodeTide.phase === 'warning';
+  return willCorrodeTideSurgeAfterSteps(corrodeTide, 1, floorThemeTurn);
 }
 
 function willCorrodeTideSurgeAfterSteps(
@@ -1993,29 +1976,33 @@ function willCorrodeTideSurgeAfterSteps(
   if (
     corrodeTide == null ||
     typeof corrodeTide !== 'object' ||
-    !Number.isInteger(steps) ||
+    !Number.isSafeInteger(steps) ||
     steps <= 0
   ) {
     return false;
   }
   const rawPeriod = corrodeTide.period;
-  if (typeof rawPeriod === 'number' && Number.isFinite(rawPeriod)) {
-    const normalizedPeriod = Math.floor(rawPeriod);
-    if (normalizedPeriod <= 1 || !Number.isSafeInteger(normalizedPeriod)) {
-      return false;
-    }
-    const rawTurn =
-      typeof floorThemeTurn === 'number' && Number.isFinite(floorThemeTurn)
-        ? floorThemeTurn
-        : typeof corrodeTide.turn === 'number' && Number.isFinite(corrodeTide.turn)
-          ? corrodeTide.turn
-          : 0;
-    const clampedTurn = Math.max(0, Math.floor(rawTurn));
-    const arrivalMod =
-      ((clampedTurn % normalizedPeriod) + (steps % normalizedPeriod)) % normalizedPeriod;
-    return computeExploreCorrodeTidePhase(arrivalMod, normalizedPeriod) === 'surge';
+  if (rawPeriod === undefined) {
+    return steps === 1 && corrodeTide.phase === 'warning';
   }
-  return steps === 1 && corrodeTide.phase === 'warning';
+  if (typeof rawPeriod !== 'number' || !Number.isFinite(rawPeriod)) {
+    return false;
+  }
+  const normalizedPeriod = Math.floor(rawPeriod);
+  if (normalizedPeriod <= 1 || !Number.isSafeInteger(normalizedPeriod)) {
+    return false;
+  }
+  const rawTurn =
+    typeof floorThemeTurn === 'number' && Number.isFinite(floorThemeTurn)
+      ? floorThemeTurn
+      : typeof corrodeTide.turn === 'number' && Number.isFinite(corrodeTide.turn)
+        ? corrodeTide.turn
+        : 0;
+  const clampedTurn = Math.max(0, Math.floor(rawTurn));
+  const a = clampedTurn % normalizedPeriod;
+  const b = steps % normalizedPeriod;
+  const arrivalMod = a >= normalizedPeriod - b ? a - (normalizedPeriod - b) : a + b;
+  return arrivalMod === normalizedPeriod - 1;
 }
 
 // Pre-allocated zero-GC BFS scratch buffers (resized atomically up to MAX_EXPLORE_AUTOWALK_GRID_CELLS).
@@ -2094,6 +2081,7 @@ export function computeExploreAutoWalkPath(
   outStepY?: Int16Array | null,
   maxSteps = MAX_EXPLORE_AUTOWALK_STEPS,
   corrodeTide?: ExploreAutoWalkCorrodeTideLike | null,
+  requireVisibleMask = false,
 ): number {
   if (
     dungeon === null ||
@@ -2237,7 +2225,8 @@ export function computeExploreAutoWalkPath(
   }
 
   // Mark intermediate visible undefeated encounters as impassable (destination tile remains allowed;
-  // when `dungeon.visible` is present, unseen dark-room encounters are skipped to preserve fog honesty).
+  // when `dungeon.visible` is present, unseen dark-room encounters are skipped to preserve fog honesty,
+  // and when `requireVisibleMask` is true, omitted/non-array `dungeon.visible` also fails closed).
   const encounters = dungeon.encounters;
   if (Array.isArray(encounters)) {
     for (let i = 0; i < encounters.length; i += 1) {
@@ -2257,7 +2246,7 @@ export function computeExploreAutoWalkPath(
         if (
           idx !== startIdx &&
           idx !== targetIdx &&
-          (visible === null || visible[idx] === true)
+          (visible !== null ? visible[idx] === true : !requireVisibleMask)
         ) {
           autoWalkBfsHazardStamp[idx] = hazardToken;
         }
@@ -2576,7 +2565,7 @@ export function classifyExploreHoverTileKind(
       if (
         typeof params.pathLen !== 'number' ||
         !Number.isInteger(params.pathLen) ||
-        params.pathLen < 2 ||
+        params.pathLen < dist ||
         params.pathLen > MAX_EXPLORE_AUTOWALK_STEPS
       ) {
         return 'none';
@@ -2592,6 +2581,7 @@ export function classifyExploreHoverTileKind(
         null,
         MAX_EXPLORE_AUTOWALK_STEPS,
         params.corrodeTide,
+        true,
       );
       if (computedLen < 2) {
         return 'none';
@@ -5290,7 +5280,12 @@ export class ExploreScene extends Phaser.Scene {
         : -1;
     const tick =
       typeof state.tick === 'number' && Number.isFinite(state.tick) ? Math.floor(state.tick) : -1;
-    const rawThemeTurn = state.floorTheme?.turn;
+    const floorThemeEnabled = state.floorThemeMode === true;
+    const rawThemeTurn = floorThemeEnabled
+      ? typeof state.floorTheme?.turn === 'number' && Number.isFinite(state.floorTheme.turn)
+        ? state.floorTheme.turn
+        : state.floorTheme?.corrodeTide?.turn
+      : undefined;
     const themeTurn =
       typeof rawThemeTurn === 'number' && Number.isFinite(rawThemeTurn)
         ? Math.floor(rawThemeTurn)
@@ -5305,7 +5300,8 @@ export class ExploreScene extends Phaser.Scene {
       (vaultEnabled ? 2 : 0) |
       (altarEnabled ? 4 : 0) |
       (eliteTrialEnabled ? 8 : 0) |
-      (secretRoomEnabled ? 16 : 0);
+      (secretRoomEnabled ? 16 : 0) |
+      (floorThemeEnabled ? 32 : 0);
 
     const sameContext =
       px === this.exploreHoverOriginX &&
@@ -5362,6 +5358,7 @@ export class ExploreScene extends Phaser.Scene {
           this.exploreHoverStepY,
           MAX_EXPLORE_AUTOWALK_STEPS,
           activeCorrodeTide,
+          true,
         );
       }
     }
@@ -6162,6 +6159,7 @@ export class ExploreScene extends Phaser.Scene {
     const rawTarget = (pointer.event as { target?: unknown } | undefined)?.target;
     const canvas = this.game?.canvas;
     if (rawTarget !== undefined && rawTarget !== null && canvas && rawTarget !== canvas) {
+      this.clearExploreHoverPreview();
       return;
     }
     if (this.isBattleEntranceInputLocked()) {
@@ -7759,6 +7757,7 @@ export class ExploreScene extends Phaser.Scene {
         this.playerGlideElapsedSec = 0;
         this.playerGlideDurationSec = PLAYER_STEP_GLIDE_SEC;
         this.playerGlideLinear = false;
+        this.clearExploreHoverPreview(false);
         this.stageDirty = true;
       }
     }
