@@ -521,8 +521,11 @@ function sanitizeFrequency(hz: number, sampleRate: number): number {
     Number.isFinite(sampleRate) && sampleRate > 0
       ? Math.min(18000, sampleRate * 0.45)
       : 18000;
-  const finiteHz = Number.isFinite(hz) ? hz : 440;
-  return Math.max(20, Math.min(nyquistCap, finiteHz));
+  const finiteHz = Number.isFinite(hz) && hz > 0 ? hz : 440;
+  const clamped = Math.min(nyquistCap, Math.max(20, finiteHz));
+  return nyquistCap <= MIN_EXP_GAIN
+    ? Math.max(Number.MIN_VALUE, nyquistCap)
+    : Math.max(MIN_EXP_GAIN, clamped);
 }
 
 function sanitizeQ(q: number): number {
@@ -556,7 +559,7 @@ function sanitizePitchDetuneRatio(ratio: number | undefined): number {
 }
 
 function detuneFreq(hz: number, pitchDetuneRatio: number, sampleRate: number): number {
-  return pitchDetuneRatio === 1.0 ? hz : sanitizeFrequency(hz * pitchDetuneRatio, sampleRate);
+  return sanitizeFrequency(pitchDetuneRatio === 1.0 ? hz : hz * pitchDetuneRatio, sampleRate);
 }
 
 function safeUnitRandom(rng: () => number): number {
@@ -596,7 +599,7 @@ function expRampParam(param: AudioParam, value: number, endTime: number): void {
   if (!Number.isFinite(value) || !Number.isFinite(endTime)) {
     return;
   }
-  const safeVal = Math.max(MIN_EXP_GAIN, value);
+  const safeVal = value > 0 ? value : MIN_EXP_GAIN;
   if (typeof param.exponentialRampToValueAtTime === 'function') {
     param.exponentialRampToValueAtTime(safeVal, endTime);
   } else {
