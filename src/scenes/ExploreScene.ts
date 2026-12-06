@@ -14478,7 +14478,9 @@ export class ExploreScene extends Phaser.Scene {
             leadIntent = intents[0] ?? null;
           }
         }
-        const frozenFloorHostility = battle.binding?.breakdown?.floorHostility;
+        const frozenFloorHostility = isBattleOutroRender
+          ? battle.binding?.breakdown?.floorHostility
+          : undefined;
         const rawFloorHostility =
           typeof frozenFloorHostility === 'number' && Number.isFinite(frozenFloorHostility)
             ? frozenFloorHostility

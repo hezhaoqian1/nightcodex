@@ -51,6 +51,9 @@ const DEFAULT_STARTERS = [
 interface ExploreSceneR67Access {
   runState: RunState | null;
   currentVm: UiViewModel;
+  battleOutroView: BattleView | null;
+  selectedTargetIndex: number;
+  hasManualTargetSelection: boolean;
   stageCtx: CanvasRenderingContext2D | null;
   stageTexture: { refresh: () => void } | null;
   persistRun: boolean;
@@ -739,6 +742,7 @@ describe('[R67-6][P2] Battle outro dual-hostility breakdown preserves frozen flo
       floorHostility: 10,
     };
     const scene = createHeadlessExploreScene(postVictoryState);
+    scene.battleOutroView = outroBattleView;
     expect(scene.currentVm.dungeon.floorHostility).toBe(10);
 
     const rec = createRecordingCanvasContext();
@@ -784,6 +788,7 @@ describe('[R67-6][P2] Battle outro dual-hostility breakdown preserves frozen flo
       floorHostility: 0,
     };
     const scene = createHeadlessExploreScene(postVictoryState);
+    scene.battleOutroView = outroBattleView;
     expect(scene.currentVm.dungeon.floorHostility).toBe(0);
 
     const rec = createRecordingCanvasContext();
@@ -793,7 +798,7 @@ describe('[R67-6][P2] Battle outro dual-hostility breakdown preserves frozen flo
     expect(rec.texts).toContain('(层10+兽44)');
   });
 
-  it('falls back cleanly to currentVm.dungeon.floorHostility when battle.binding.breakdown.floorHostility is absent or non-finite', () => {
+  it('falls back cleanly to currentVm.dungeon.floorHostility during outro when battle.binding.breakdown.floorHostility is absent or non-finite', () => {
     const battleState = enterFirstBattle(67603);
     const primaryEnemy = battleState.battle!.enemies[0]!;
     const stagedBattleState: RunState = {
@@ -828,6 +833,7 @@ describe('[R67-6][P2] Battle outro dual-hostility breakdown preserves frozen flo
     };
 
     const scene = createHeadlessExploreScene(stagedBattleState);
+    scene.battleOutroView = battleWithoutFrozenFloor;
     const recUndefined = createRecordingCanvasContext();
     scene.renderBattleStage(recUndefined.ctx, battleWithoutFrozenFloor, 1280, 720, false, null, false);
 
@@ -846,10 +852,48 @@ describe('[R67-6][P2] Battle outro dual-hostility breakdown preserves frozen flo
           }
         : null,
     };
+    scene.battleOutroView = battleWithNaNFrozenFloor;
     const recNaN = createRecordingCanvasContext();
     scene.renderBattleStage(recNaN.ctx, battleWithNaNFrozenFloor, 1280, 720, false, null, false);
 
     expect(recNaN.texts).toContain('敌意 42');
     expect(recNaN.texts).toContain('(层12+兽30)');
+  });
+
+  it('keeps active-battle negative floorHostility arithmetic intact (敌意 7, NOT 12) when binding.breakdown.floorHostility is clamped to 0', () => {
+    let multiEnemyBattle: RunState | null = null;
+    for (let seed = 67610; seed < 67640; seed += 1) {
+      const candidate = enterFirstBattle(seed);
+      if ((candidate.battle?.enemies.length ?? 0) >= 2) {
+        multiEnemyBattle = candidate;
+        break;
+      }
+    }
+    expect(multiEnemyBattle).not.toBeNull();
+    const negBattleState: RunState = {
+      ...multiEnemyBattle!,
+      floorHostility: -5,
+      battle: {
+        ...multiEnemyBattle!.battle!,
+        enemies: multiEnemyBattle!.battle!.enemies.map((e, idx) =>
+          idx === 0 ? { ...e, hostility: 12 } : e,
+        ),
+      },
+    };
+    const scene = createHeadlessExploreScene(negBattleState);
+    scene.battleOutroView = null;
+    scene.selectedTargetIndex = 1;
+    scene.hasManualTargetSelection = true;
+    scene.refreshViewModel();
+
+    expect(scene.currentVm.battle).not.toBeNull();
+    expect(scene.currentVm.battle!.binding?.breakdown.floorHostility).toBe(0);
+    expect(scene.currentVm.dungeon.floorHostility).toBe(-5);
+
+    const recActiveNeg = createRecordingCanvasContext();
+    scene.renderBattleStage(recActiveNeg.ctx, scene.currentVm.battle!, 1280, 720, false, null, false);
+
+    expect(recActiveNeg.texts).toContain('敌意 7');
+    expect(recActiveNeg.texts).not.toContain('敌意 12');
   });
 });
