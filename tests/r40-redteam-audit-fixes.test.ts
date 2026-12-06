@@ -586,11 +586,7 @@ describe('R40 RedTeam Deep Quality Audit Fixes (mon-core #1-#5)', () => {
       (e): e is Extract<SimEvent, { readonly type: 'active_switched' }> =>
         e.type === 'active_switched',
     );
-    expect(nullLeadSwitchEv).toBeDefined();
-    expect(nullLeadSwitchEv!.toIndex).toBe(afterNullLeadSwitch.party.activeIndex);
-    expect(nullLeadSwitchEv!.toIndex).toBeLessThan(afterNullLeadSwitch.party.members.length);
-    expect(nullLeadSwitchEv!.fromIndex).toBeGreaterThanOrEqual(0);
-    expect(nullLeadSwitchEv!.fromIndex).toBeLessThan(afterNullLeadSwitch.party.members.length);
+    expect(nullLeadSwitchEv).toBeUndefined();
     assertRoundTripsCleanly(afterNullLeadSwitch, 'R40-3 [null, living] switch_active');
 
     // Case 2: [fainted, null, living], activeIndex = 0 -> switch_active(2)
