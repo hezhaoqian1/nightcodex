@@ -65,10 +65,14 @@ import {
   type LongTaskSummary,
   type UiLayoutOverflowSample,
 } from '../../tools/playtest/probe';
+import { parseCliArgs } from '../../tools/playtest/run';
 import {
   BattleUiMirror,
   createShadowRun,
+  decideBattleAction,
+  decideExploreAction,
   resolveEngineExpectedPactReplaceSlot,
+  stepShadow,
 } from '../../tools/playtest/strategy';
 
 interface ExploreSceneTargetAccess {
@@ -674,5 +678,90 @@ describe('Audit R11: Bilateral ExploreScene Parity, Zero-Reflow Polling, Embark 
     const lt = probeEnv.getTelemetry().longTasks;
     expect(lt.gameplayCount).toBe(1);
     expect(lt.gameplayMaxMs).toBe(80);
+  });
+
+  it('Core [R66-3b] [P2] + Default-11 maxSteps=1200 + 100% 5F Boss (f5_abyss_fume): sparse/non-array BattleUiMirror safety & clean seed=7 5F termination within default maxSteps', () => {
+    // (1) [R66-3b] BattleUiMirror.resolveSelectedTargetIndex safely handles non-array & sparse/null enemies
+    const mirror = new BattleUiMirror();
+    mirror.selectedTargetIndex = 1;
+    mirror.hasManualTargetSelection = true;
+    const nonArrayBattle = {
+      encounterId: 'enc_malformed',
+      isBoss: false,
+      turn: 1,
+      enemies: null as unknown as CreatureInstance[],
+      enemyIntents: [],
+      pactTargetUid: '',
+      pactFactors: {
+        weakness: 0,
+        sameClanCount: 0,
+        hostility: 0,
+        chanceBp: 3000,
+        breakdown: { baseBp: 3000, weaknessBp: 0, sameClanBp: 0, hostilityPenaltyBp: 0 },
+        bondCondition: null,
+        conditionMet: true,
+      },
+      pactAttempts: 0,
+      maxPactAttempts: 3,
+      enemyShieldBroken: false,
+      enemyAdvantageHits: 0,
+      enemyEnrageStacks: 0,
+      awaitingAction: 'player' as const,
+      skillCooldowns: {},
+    };
+    expect(mirror.resolveSelectedTargetIndex(nonArrayBattle)).toBe(0);
+    expect(mirror.hasManualTargetSelection).toBe(false);
+
+    const sparseEnemies = new Array<CreatureInstance>(3);
+    sparseEnemies[0] = null as unknown as CreatureInstance;
+    sparseEnemies[2] = mkUnit('b2', 'corrode_fume', 'front', { hp: 80, maxHp: 80 });
+    mirror.selectedTargetIndex = 0;
+    mirror.hasManualTargetSelection = true;
+    expect(mirror.resolveSelectedTargetIndex({ ...nonArrayBattle, enemies: sparseEnemies })).toBe(2);
+    expect(mirror.hasManualTargetSelection).toBe(false);
+
+    // (2) Default maxSteps raised 900 -> 1200 for Default-11 5F runs (22+ battles + all 11 POIs + 3-phase 5F boss)
+    const defaultOpts = parseCliArgs([]);
+    expect(defaultOpts.maxSteps).toBe(1200);
+
+    // (3) seed=7 reaches 5F f5_abyss_fume with real bossState and terminates cleanly within default maxSteps (was truncated at 900)
+    let st = createShadowRun(7, 5);
+    const runMirror = new BattleUiMirror();
+    const recent: string[] = [];
+    let acts = 0;
+    let stepsOnFloor = 0;
+    let battlesOnFloor = 0;
+    let saw5FBossArchetype: string | null = null;
+    while (acts < defaultOpts.maxSteps && st.phase !== 'victory' && st.phase !== 'gameover') {
+      const curPosKey = `${st.floor}:${st.dungeon.playerPos.x},${st.dungeon.playerPos.y}`;
+      const isOsc = recent.filter((k) => k === curPosKey).length >= 2;
+      const plan =
+        st.phase === 'battle'
+          ? decideBattleAction(st, runMirror)
+          : decideExploreAction(st, { stepsOnFloor, battlesOnFloor, avoidEncounters: !isOsc });
+      if (st.phase === 'explore' && plan.simInput.type === 'move') stepsOnFloor += 1;
+      const next = stepShadow(st, plan.simInput);
+      if (next.phase === 'battle' && st.phase !== 'battle') {
+        battlesOnFloor += 1;
+        if (next.floor === 5 && next.battle?.isBoss) {
+          saw5FBossArchetype = next.battle.bossState?.archetypeId ?? null;
+        }
+      }
+      if (next.floor > st.floor) {
+        stepsOnFloor = 0;
+        battlesOnFloor = 0;
+        recent.length = 0;
+      } else if (next.phase === 'explore' && st.phase === 'explore' && plan.simInput.type === 'move') {
+        recent.push(curPosKey);
+        if (recent.length > 10) recent.shift();
+      }
+      if (next.phase !== 'battle' && st.phase === 'battle') runMirror.reset();
+      st = next;
+      acts += 1;
+    }
+    expect(st.phase === 'victory' || st.phase === 'gameover').toBe(true);
+    expect(st.floor).toBe(5);
+    expect(acts).toBeLessThan(defaultOpts.maxSteps);
+    expect(saw5FBossArchetype).toBeTruthy();
   });
 });
