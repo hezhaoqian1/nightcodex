@@ -2646,6 +2646,7 @@ const PREWARM_BOSS_PHASE_SPECS: readonly PrewarmBossPhaseSpec[] = [
     encounterIds: ['enc_f5_elite_abyss_fume', 'enc_f5_boss_abyss_fume'],
     leadSpeciesIds: ['corrode_fume'],
     summonSpeciesIds: ['corrode_moss'],
+    shiftElements: ['water', 'wood'],
   },
 ];
 
