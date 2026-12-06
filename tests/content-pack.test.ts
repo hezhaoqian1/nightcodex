@@ -3527,8 +3527,8 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     ).toContain(`${String(cCount)} 普通 / ${String(uCount)} 罕见 / ${String(rCount)} 稀有`);
     expect(
       codexDoc,
-      'R24/R36 CODEX.md must sync relic_copper_gong incoming damage +6%',
-    ).toContain('| `relic_copper_gong` | 暗廊铜锣 | 地牢 | 普通 | 每战开场充能 `+1` | 承受伤害 `+6%` |');
+      'R24/R36/R54 CODEX.md must sync relic_copper_gong direct-damage -12% (detonate exempt)',
+    ).toContain('| `relic_copper_gong` | 暗廊铜锣 | 地牢 | 普通 | 每战开场充能 `+1` | 全队直伤 `-12%`（引爆不受减成） |');
   });
 
   // =========================================================================
@@ -3592,8 +3592,8 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     // Decoupled from live-runtime bench200.reportHash so cross-team src/sim/** & src/sim/boss/**
     // upgrades (e.g. dev-boss@b464453, mon-core@80152ad) are not blocked by historical bench hashes;
     // verbatim doc-to-doc hash sync across docs/BALANCE.md and docs/PARITY.md remains enforced below.
-    expect(balanceDoc).toContain('9fdab679');
-    expect(parityDoc).toContain('9fdab679');
+    expect(balanceDoc).toContain('64b60587');
+    expect(parityDoc).toContain('64b60587');
     expect(parityDoc).toContain(`${String(CODEX_DATASET.encounters.length)} 遭遇`);
     for (const docText of [codexDoc, balanceDoc, parityDoc]) {
       expect(docText).not.toContain('file:///');
@@ -3670,7 +3670,7 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     // 4. Synced verbatim 84-species/180-skill/120-relic/96-affix/150-encounter hashes in PARITY.md & BALANCE.md and zero file:/// links
     const parityDoc = readFileSync(resolve(process.cwd(), 'docs/PARITY.md'), 'utf8');
     const balanceDoc = readFileSync(resolve(process.cwd(), 'docs/BALANCE.md'), 'utf8');
-    for (const hash of ['55f5fe4a776249b1', '253a4a01b3122e4e', '9fdab679', '18e4f6cd', '22260cf7458ef3cb', '68c01d168a3e7dd0', '6ded452b95697b21'] as const) {
+    for (const hash of ['55f5fe4a776249b1', '253a4a01b3122e4e', '64b60587', '073ce580', 'f46f4eb9d51fa537', 'f405fde05557643c', 'f8018df50eb0ba15'] as const) {
       expect(parityDoc, `docs/PARITY.md must cite verbatim stacked hash ${hash}`).toContain(hash);
       expect(balanceDoc, `docs/BALANCE.md must cite verbatim stacked hash ${hash}`).toContain(hash);
     }
@@ -3749,8 +3749,8 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     for (const sk of CODEX_DATASET.skills.slice(156, 180)) {
       expect(codexDoc, `docs/CODEX.md must document Batch 8B skill ${sk.id}`).toContain(`\`${sk.id}\``);
     }
-    expect(balanceDoc).toContain('18e4f6cd');
-    expect(parityDoc).toContain('18e4f6cd');
+    expect(balanceDoc).toContain('073ce580');
+    expect(parityDoc).toContain('073ce580');
     expect(parityDoc).toContain('150 遭遇');
     expect(unlocksDoc).toContain('150 遭遇');
     expect(unlocksDoc).toContain('120 遗物');
@@ -3867,7 +3867,7 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
       '寒渊古砚 +30%',
       '玄土镇石 +38%',
       '沉岩石杵 +22%',
-      '巡夜铁牌 +9',
+      '巡夜铁牌 +8',
       '负石行囊',
     ] as const) {
       expect(codexDoc, `docs/CODEX.md §18.1 must cite real relic/value ${exactCitation}`).toContain(exactCitation);
@@ -4434,7 +4434,7 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     expect(liveRelicById.get('relic_stone_girdle')).toMatchObject({
       category: 'dungeon',
       effects: [{ hook: 'on_hit', clanFilter: 'seal', triggerStatusId: 'charge_lock', op: { op: 'apply_status', statusId: 'charge_lock', stacks: 2 } }],
-      downside: { hook: 'on_pact_calc', op: { op: 'modify_pact_bp', value: -400 } },
+      downside: { hook: 'on_pact_calc', op: { op: 'modify_pact_bp', value: -300 } },
     });
     expect(liveRelicById.get('relic_stone_girdle')?.dungeonMod?.visionRadiusDelta ?? 0).toBe(0);
     expect(liveRelicById.get('relic_threshold_buckler')).toMatchObject({

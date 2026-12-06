@@ -320,7 +320,7 @@ export const ENCOUNTERS: readonly EncounterDef[] = [
     floorMin: 4,
     floorMax: 4,
     kind: 'elite',
-    weight: 26,
+    weight: 28,
     enemies: [
       { speciesId: 'seal_edict', row: 'front', levelScale: 0.59, extraShield: 8 },
       { speciesId: 'seal_jade', row: 'back', levelScale: 0.51, extraShield: 4 },
@@ -341,7 +341,7 @@ export const ENCOUNTERS: readonly EncounterDef[] = [
     floorMin: 5,
     floorMax: 5,
     kind: 'normal',
-    weight: 28,
+    weight: 16,
     enemies: [
       { speciesId: 'ember_kiln', row: 'front', levelScale: 0.58, extraShield: 6 },
       { speciesId: 'corrode_thorn', row: 'back', levelScale: 0.5 },
@@ -355,7 +355,7 @@ export const ENCOUNTERS: readonly EncounterDef[] = [
     floorMin: 5,
     floorMax: 5,
     kind: 'normal',
-    weight: 26,
+    weight: 20,
     enemies: [
       { speciesId: 'echo_chime', row: 'front', levelScale: 0.6, extraShield: 14 },
       { speciesId: 'echo_sheng', row: 'back', levelScale: 0.5, extraShield: 6 },
@@ -369,7 +369,7 @@ export const ENCOUNTERS: readonly EncounterDef[] = [
     floorMin: 5,
     floorMax: 5,
     kind: 'normal',
-    weight: 26,
+    weight: 38,
     enemies: [
       { speciesId: 'ember_brazier', row: 'front', levelScale: 0.57, extraShield: 5 },
       { speciesId: 'seal_jade', row: 'back', levelScale: 0.49 },
@@ -607,7 +607,7 @@ export const ENCOUNTERS: readonly EncounterDef[] = [
     floorMin: 5,
     floorMax: 5,
     kind: 'normal',
-    weight: 22,
+    weight: 16,
     enemies: [
       { speciesId: 'seal_brand', row: 'front', levelScale: 0.59, extraShield: 14 },
       { speciesId: 'echo_tide', row: 'back', levelScale: 0.5, extraShield: 6 },
@@ -803,7 +803,7 @@ export const ENCOUNTERS: readonly EncounterDef[] = [
     floorMin: 5,
     floorMax: 5,
     kind: 'normal',
-    weight: 22,
+    weight: 14,
     enemies: [
       { speciesId: 'corrode_ruin', row: 'front', levelScale: 0.6, extraShield: 14 },
       { speciesId: 'echo_torch', row: 'back', levelScale: 0.5, extraShield: 6 },
@@ -817,7 +817,7 @@ export const ENCOUNTERS: readonly EncounterDef[] = [
     floorMin: 5,
     floorMax: 5,
     kind: 'normal',
-    weight: 22,
+    weight: 32,
     enemies: [
       { speciesId: 'ember_locust', row: 'front', levelScale: 0.58, extraShield: 9 },
       { speciesId: 'seal_rime', row: 'back', levelScale: 0.5, extraShield: 3 },
@@ -940,7 +940,7 @@ export const ENCOUNTERS: readonly EncounterDef[] = [
     floorMin: 4,
     floorMax: 4,
     kind: 'normal',
-    weight: 25,
+    weight: 34,
     enemies: [
       { speciesId: 'ember_locust', row: 'front', levelScale: 0.53, extraShield: 3 },
       { speciesId: 'seal_jade', row: 'back', levelScale: 0.46 },
@@ -970,7 +970,7 @@ export const ENCOUNTERS: readonly EncounterDef[] = [
     floorMin: 5,
     floorMax: 5,
     kind: 'normal',
-    weight: 22,
+    weight: 16,
     enemies: [
       { speciesId: 'seal_edict', row: 'front', levelScale: 0.54 },
       { speciesId: 'corrode_abyss', row: 'back', levelScale: 0.46 },

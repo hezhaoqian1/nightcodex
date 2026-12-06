@@ -191,9 +191,9 @@ export const AFFIXES: readonly AffixDef[] = [
     id: 'affix_heavy_claw',
     name: '重爪',
     rarity: 'common',
-    statMods: { atk: 3, hp: 10, spd: -1 },
+    statMods: { atk: 3, hp: 12, spd: -1 },
     bonusTag: 'heavy',
-    description: '利爪沉厚势大力沉，攻击 +3、最大气血 +10，速度 -1，小幅放缓先手换取正面重击。',
+    description: '利爪沉厚势大力沉，攻击 +3、最大气血 +12，速度 -1，小幅放缓先手换取正面重击。',
   },
   {
     id: 'affix_moss_armor',
@@ -824,11 +824,11 @@ export const AFFIXES: readonly AffixDef[] = [
     id: 'affix_clear_resonance',
     name: '清韵',
     rarity: 'rare',
-    statMods: { hp: 10, atk: 3, spd: 3, def: -4 },
+    statMods: { hp: 12, atk: 3, spd: 3, def: -4 },
     statPctMods: { hp: 0.08, atk: 0.08 },
     bonusTag: 'bond',
     description:
-      '灵韵清越疾行通契，最大气血 +10 且 +8%、攻击 +3 且 +8%、速度 +3，防御 -4；在场尝试结契时成功率额外 +5%。',
+      '灵韵清越疾行通契，最大气血 +12 且 +8%、攻击 +3 且 +8%、速度 +3，防御 -4；在场尝试结契时成功率额外 +5%。',
   },
 
   // ==================== Batch 6B 新增普通词条 (common +4 -> 35) ====================
