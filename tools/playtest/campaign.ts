@@ -891,7 +891,10 @@ export async function runBaseCampCampaign(
     await waitForAppReady(page);
     const motion1 = await configureMotionPreset(page, options.preset);
     await sleep(60);
-    await markGameplayReadyAndAnchor(page);
+    const anchoredRun1 = await markGameplayReadyAndAnchor(page);
+    if (!anchoredRun1) {
+      failureReasons.push(`[${label}-run1] markGameplayReadyAndAnchor timed out before Run 1 start`);
+    }
 
     const shadowRun1 = createShadowRun(DEFAULT_CAMPAIGN_SEED, options.floors, {
       browserModes: resolvedBrowserModes,
@@ -1362,7 +1365,10 @@ export async function runBaseCampCampaign(
     // and LongTasks are strictly budgeted under gameplay (never dumped into unbudgeted `boot`).
     await drainInterPhaseErrors();
     await resetPerfBuffers(page);
-    await markGameplayReadyAndAnchor(page);
+    const anchoredRun2Embark = await markGameplayReadyAndAnchor(page);
+    if (!anchoredRun2Embark) {
+      failureReasons.push(`[${label}-run2] markGameplayReadyAndAnchor timed out before Run 2 embark`);
+    }
 
     const metaBeforeRun2 = postF5MetaRes.data;
     const expectedRun2Seed = deriveExpectedEmbarkSeed(
@@ -1585,6 +1591,16 @@ export async function runBaseCampCampaign(
           domSyncedAfterReload = syncRes.errors.length === 0;
           reloadErrors.push(...syncRes.errors);
 
+          // Anchor gameplay perf recording BEFORE live post-F5 manual save interaction so
+          // ExploreScene.manualSave() serialization + localStorage write + HUD redraw are budgeted
+          // under gameplay (never leaked into unbudgeted `boot`).
+          const anchoredPostF5 = await markGameplayReadyAndAnchor(page);
+          if (!anchoredPostF5) {
+            reloadErrors.push(
+              `[${label}-run2/midRunF5/${trigger}] markGameplayReadyAndAnchor timed out before post-F5 manual save`,
+            );
+          }
+
           // Trigger a real post-F5 manual save via .nc-save-pill so ExploreScene re-serializes
           // its in-memory restored preRunBaseline with a strictly newer savedAt timestamp.
           await sleep(10);
@@ -1619,11 +1635,6 @@ export async function runBaseCampCampaign(
         }
 
         await sleep(60);
-        try {
-          await markGameplayReadyAndAnchor(page);
-        } catch {
-          // Ignore if reload failed and probe is unavailable.
-        }
 
         midRunCheck = {
           triggered: true,

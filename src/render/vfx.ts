@@ -676,8 +676,8 @@ function safeFontSize(sizePx: number): number {
   return Math.max(VIEWPORT.minFontPx, Math.round(sizePx));
 }
 
-function computeCalloutFadeStartMs(totalMs: number): number {
-  const fadeDurationMs = Math.min(200, Math.round(totalMs * 0.32));
+function computeCalloutFadeStartMs(totalMs: number, isMinorClarity = false): number {
+  const fadeDurationMs = Math.min(200, Math.round(totalMs * (isMinorClarity ? 0.24 : 0.32)));
   return Math.max(0, totalMs - fadeDurationMs);
 }
 
@@ -781,6 +781,7 @@ const PLAIN_HIT_SPARK_OFFSETS = [0, 0.34, -0.34] as const;
 const SIGN_PAIR = [-1, 1] as const;
 const CALLOUT_SAMPLE_OFFSETS = [0, 25, 55, 80, 120, 200, 320, 480, 600, 720] as const;
 const CALLOUT_PREFER_RIGHT_DX_ORDER = [0, 74, 148, -74, 222, 296, -128, 370] as const;
+const CALLOUT_ALLY_BACK1_DX_ORDER = [50, 44, -52, 0, 74, 148, -74, 222, 296, -128, 370] as const;
 const CALLOUT_FOE_FRONT_DX_ORDER = [
   148, -132, 180, 204, -168, 256, -204, 284, -228, 308, 326, 0, -94, 94,
 ] as const;
@@ -3869,7 +3870,10 @@ export class BattleVfxDirector {
     for (let i = 0; i < this.callouts.length; i++) {
       const callout = this.callouts[i];
       if (callout !== undefined) {
-        const fastFadeStart = computeCalloutFadeStartMs(callout.durationMs);
+        const fastFadeStart = computeCalloutFadeStartMs(
+          callout.durationMs,
+          callout.tier === 'minor' && this.calloutClarity,
+        );
         if (callout.ageMs < fastFadeStart) {
           callout.ageMs = fastFadeStart;
         }
@@ -5769,6 +5773,7 @@ export class BattleVfxDirector {
     this.addCameraShake(1.6, 100, rng, safeDelay);
 
     const corrodeRowScale = targetRowScale(targetPos);
+    const corrodeBackRow = isBackRowX(targetPos.x);
     this.pushStageEffect({
       kind: 'corrode_burst',
       ageMs: startAge,
@@ -5789,27 +5794,28 @@ export class BattleVfxDirector {
       targetId: event.targetId,
       label: '',
       isHeavy: true,
-      isBackRow: isBackRowX(targetPos.x),
+      isBackRow: corrodeBackRow,
       suppressCoreFlare: this.isReducedStimulus(),
     });
 
     // 9 emerald acid droplets dissolving and dripping off the corroded target
     const corrodeDropCount = this.resolveParticleBurstCount(9);
     const corrodeDenom = Math.max(1, corrodeDropCount - 1);
+    const corrodeDropBaseY = targetPos.y - (corrodeBackRow ? 6 : 16);
     for (let i = 0; i < corrodeDropCount; i++) {
       const slot = this.acquireParticleSlot();
       if (!slot) break;
-      const spreadX = ((i / corrodeDenom) - 0.5) * 66 + (rng() - 0.5) * 10;
+      const spreadX = (((i / corrodeDenom) - 0.5) * 66 + (rng() - 0.5) * 10) * corrodeRowScale;
       slot.kind = 'ink_drop';
       slot.ageMs = startAge;
       slot.durationMs = 420;
       slot.x = targetPos.x + spreadX;
-      slot.y = targetPos.y - 16 + (rng() - 0.5) * 28;
-      slot.vx = (rng() - 0.5) * 38;
+      slot.y = corrodeDropBaseY + (rng() - 0.5) * 28 * corrodeRowScale;
+      slot.vx = (rng() - 0.5) * 38 * corrodeRowScale;
       slot.vy = 45 + rng() * 85;
       slot.ay = 220;
       slot.drag = 1.6;
-      slot.size = 4.2 + rng() * 3.0;
+      slot.size = (4.2 + rng() * 3.0) * corrodeRowScale;
       slot.angle = Math.PI * 0.5;
       slot.spin = (rng() - 0.5) * 4;
       slot.color = i % 3 === 0 ? PALETTE.jadeBright : PALETTE.clanCorrode;
@@ -7394,19 +7400,22 @@ export class BattleVfxDirector {
     }
     // Phase 1: stay at or above crown (dy <= 0); route front-foe callouts cleanly into enemy-side right/tight flank sky
     // Phase 2: only fall back below crown (dy > 0) in non-crown lanes if all above-crown lanes are occupied
+    const isAllyBack1Zone = !isLevelUp && clampedX >= 220 && clampedX <= 280;
     const preferRight = clampedX < 280;
     const isFoeFrontZone = !isLevelUp && clampedX >= 640 && clampedX <= 900;
     const dxOrder: readonly number[] = isLevelUp
       ? clampedX + halfW > 1050
         ? CALLOUT_LEVELUP_RIGHT_DX_ORDER
         : CALLOUT_LEVELUP_DEFAULT_DX_ORDER
-      : preferRight
-        ? CALLOUT_PREFER_RIGHT_DX_ORDER
-        : isFoeFrontZone
-          ? CALLOUT_FOE_FRONT_DX_ORDER
-          : clampedX > 900
-            ? CALLOUT_FAR_RIGHT_DX_ORDER
-            : CALLOUT_DEFAULT_DX_ORDER;
+      : isAllyBack1Zone
+        ? CALLOUT_ALLY_BACK1_DX_ORDER
+        : preferRight
+          ? CALLOUT_PREFER_RIGHT_DX_ORDER
+          : isFoeFrontZone
+            ? CALLOUT_FOE_FRONT_DX_ORDER
+            : clampedX > 900
+              ? CALLOUT_FAR_RIGHT_DX_ORDER
+              : CALLOUT_DEFAULT_DX_ORDER;
     for (let pIdx = 0; pIdx < CALLOUT_DY_PHASES.length; pIdx += 1) {
       const dyOrder = CALLOUT_DY_PHASES[pIdx]!;
       for (let xIdx = 0; xIdx < dxOrder.length; xIdx += 1) {
@@ -9474,6 +9483,7 @@ export class BattleVfxDirector {
     t: number,
     alpha: number,
   ): void {
+    if (!isValidElementId(element)) return;
     const tickFade = t <= 0.6 ? 1 : 1 - clamp((t - 0.6) / 0.16, 0, 1);
     const tickAlpha = Math.sqrt(clamp(alpha, 0, 1)) * tickFade * 0.41;
     if (!Number.isFinite(tickAlpha) || tickAlpha <= 0.01) return;
@@ -10862,8 +10872,23 @@ export class BattleVfxDirector {
 
     const baseAngle = Number.isFinite(effect.angle) ? effect.angle : 0;
     const backRow = effect.isBackRow ?? isBackRowX(effect.x);
-    const maxCorrodeR = backRow ? 34 : 54;
+    const maxCorrodeR = backRow ? 30 : 54;
     const r = Math.min(maxCorrodeR, (24 + 34 * e) * effect.scale);
+    const outerArcWidth = backRow
+      ? effect.isHeavy
+        ? 2.5
+        : 1.9
+      : effect.isHeavy
+        ? 3.2
+        : 2.2;
+    const innerArcWidth = backRow
+      ? effect.isHeavy
+        ? 1.7
+        : 1.3
+      : effect.isHeavy
+        ? 2.1
+        : 1.5;
+    const innerRatio = backRow ? 0.78 : 0.72;
     ctx.save();
     ctx.translate(effect.x, effect.y);
     ctx.globalAlpha = alpha;
@@ -10871,15 +10896,15 @@ export class BattleVfxDirector {
 
     // Fractured twin C-crescent acid arcs echoing corrode clan silhouette
     ctx.strokeStyle = effect.color;
-    ctx.lineWidth = Math.max(1, (effect.isHeavy ? 3.2 : 2.2) * (1 - t * 0.4));
+    ctx.lineWidth = Math.max(1, outerArcWidth * (1 - t * 0.4));
     ctx.beginPath();
     ctx.arc(0, 0, r, baseAngle + 0.35, baseAngle + Math.PI * 1.15);
     ctx.stroke();
 
     ctx.strokeStyle = effect.secondaryColor;
-    ctx.lineWidth = effect.isHeavy ? 2.1 : 1.5;
+    ctx.lineWidth = innerArcWidth;
     ctx.beginPath();
-    ctx.arc(0, 0, r * 0.72, baseAngle + Math.PI * 1.35, baseAngle + Math.PI * 2.05);
+    ctx.arc(0, 0, r * innerRatio, baseAngle + Math.PI * 1.35, baseAngle + Math.PI * 2.05);
     ctx.stroke();
 
     // Dissolving erosion beads orbiting rim (skipped in reducedMotion; frozen in reducedStimulus)
@@ -11462,8 +11487,9 @@ export class BattleVfxDirector {
     const sy = auxY + uy * startTrim;
     const ex = sourceX - ux * endTrim;
     const ey = sourceY - uy * endTrim;
-    const innerAccent = element !== null ? ELEMENT_COLORS[element] : PALETTE.amberBright;
-    const outerAnchor = element !== null ? PALETTE.jadeMid : PALETTE.jadeBright;
+    const validElement = isValidElementId(element);
+    const innerAccent = validElement ? ELEMENT_COLORS[element] : PALETTE.amberBright;
+    const outerAnchor = validElement ? PALETTE.jadeMid : PALETTE.jadeBright;
     const isMetal = element === 'metal';
 
     ctx.save();
@@ -12308,7 +12334,7 @@ export class BattleVfxDirector {
     const isAdvantagePop =
       !isClimaxPop &&
       (callout.effectiveness === 'advantage' || callout.fontSize >= 24);
-    const fadeStart = computeCalloutFadeStartMs(total);
+    const fadeStart = computeCalloutFadeStartMs(total, isMinor && this.calloutClarity);
     const yOffset = this.computeCalloutOffsetY(age, total);
     let scale = 1;
     let alpha = 1;
@@ -12396,7 +12422,8 @@ export class BattleVfxDirector {
       alpha *= this.calloutClarity ? CLARITY_MINOR_ALPHA_MUL : 0.90;
     }
 
-    if (alpha <= 0.01) {
+    const minVisibleAlpha = isMinor && this.calloutClarity ? 0.08 : 0.01;
+    if (alpha <= minVisibleAlpha) {
       return;
     }
 
@@ -12478,9 +12505,9 @@ export class BattleVfxDirector {
 
       if (isMinor) {
         // Boost dark-abyss contrast bed behind minor clarity tags while keeping locked text alpha intact
-        ctx.globalAlpha = clamp(alpha * 1.4, 0, 0.88);
+        ctx.globalAlpha = clamp(alpha * 1.62, 0, 0.94);
       }
-      ctx.fillStyle = withAlpha(PALETTE.bgAbyss, isMinor ? 0.84 : 0.78);
+      ctx.fillStyle = withAlpha(PALETTE.bgAbyss, isMinor ? 0.92 : 0.78);
       if (hasPathOps && typeof ctx.fill === 'function') {
         traceChamferedRect(ctx, pillHalfW, pillHalfH, pillChamfer);
         ctx.fill();
@@ -12501,6 +12528,19 @@ export class BattleVfxDirector {
           ctx.strokeStyle = withAlpha(rimColor, rimAlpha);
           ctx.lineWidth = pillRimW;
           ctx.stroke();
+          if (isMinor) {
+            const insetX = Math.max(0, pillHalfW - pillChamfer);
+            const insetY = Math.max(0, pillHalfH - 0.5);
+            ctx.lineCap = 'butt';
+            ctx.beginPath();
+            ctx.moveTo(-insetX, -insetY);
+            ctx.lineTo(insetX, -insetY);
+            ctx.moveTo(-insetX, insetY);
+            ctx.lineTo(insetX, insetY);
+            ctx.strokeStyle = withAlpha(callout.color, 0.64);
+            ctx.lineWidth = pillRimW;
+            ctx.stroke();
+          }
         }
       } else if (typeof ctx.fillRect === 'function') {
         ctx.fillRect(-pillHalfW, -pillHalfH, pillHalfW * 2, pillHalfH * 2);

@@ -978,6 +978,46 @@ describe('Five-floor themes: WCAG 2.1 AA contrast & palette invariants', () => {
       expect(relativeLuminance(m.wallExplored), `${floor}F wallExplored < wallVisible`).toBeLessThan(
         relativeLuminance(m.wallVisible),
       );
+
+      // [2ebd #3 P2] Full 5-tier monotonic minimap luminance hierarchy across Floors 2-5 in Normal + Machado P/D/T:
+      // L(floorExplored) < L(floorVisible) < L(floorLantern) < L(wallExplored) < L(wallVisible).
+      if (floor >= 2) {
+        const lanternOnFloor = blendHex(p.lanternCorePrimary, m.floorVisible, lanternAlpha);
+        const feRgb = hexToRgb(m.floorExplored);
+        const fvRgb = hexToRgb(m.floorVisible);
+        const weRgb = hexToRgb(m.wallExplored);
+        const wvRgb = hexToRgb(m.wallVisible);
+        const lFe = relativeLuminance(m.floorExplored);
+        const lFv = relativeLuminance(m.floorVisible);
+        const lFl = rgbLuminance(lanternOnFloor.r, lanternOnFloor.g, lanternOnFloor.b);
+        const lWe = relativeLuminance(m.wallExplored);
+        const lWv = relativeLuminance(m.wallVisible);
+        expect(lFe, `${floor}F minimap [Normal] L(floorExplored) < L(floorVisible)`).toBeLessThan(lFv);
+        expect(lFv, `${floor}F minimap [Normal] L(floorVisible) < L(floorLantern)`).toBeLessThan(lFl);
+        expect(
+          lFl,
+          `${floor}F minimap [Normal] L(floorLantern=${lFl.toFixed(5)}) must stay strictly < L(wallExplored=${lWe.toFixed(5)})`,
+        ).toBeLessThan(lWe);
+        expect(lWe, `${floor}F minimap [Normal] L(wallExplored) < L(wallVisible)`).toBeLessThan(lWv);
+        for (const [modeName, matrix] of [
+          ['Protanopia', MACHADO_PROTAN],
+          ['Deuteranopia', MACHADO_DEUTAN],
+          ['Tritanopia', MACHADO_TRITAN],
+        ] as const) {
+          const sFe = simulatedLuminanceRgb(feRgb.r, feRgb.g, feRgb.b, matrix);
+          const sFv = simulatedLuminanceRgb(fvRgb.r, fvRgb.g, fvRgb.b, matrix);
+          const sFl = simulatedLuminanceRgb(lanternOnFloor.r, lanternOnFloor.g, lanternOnFloor.b, matrix);
+          const sWe = simulatedLuminanceRgb(weRgb.r, weRgb.g, weRgb.b, matrix);
+          const sWv = simulatedLuminanceRgb(wvRgb.r, wvRgb.g, wvRgb.b, matrix);
+          expect(sFe, `${floor}F minimap [${modeName}] L(floorExplored) < L(floorVisible)`).toBeLessThan(sFv);
+          expect(sFv, `${floor}F minimap [${modeName}] L(floorVisible) < L(floorLantern)`).toBeLessThan(sFl);
+          expect(
+            sFl,
+            `${floor}F minimap [${modeName}] L(floorLantern=${sFl.toFixed(5)}) must stay strictly < L(wallExplored=${sWe.toFixed(5)})`,
+          ).toBeLessThan(sWe);
+          expect(sWe, `${floor}F minimap [${modeName}] L(wallExplored) < L(wallVisible)`).toBeLessThan(sWv);
+        }
+      }
       expect(
         contrastRatio(m.wallVisible, m.floorVisible),
         `${floor}F minimap wallVisible vs floorVisible (>= 1.30)`,
@@ -992,8 +1032,8 @@ describe('Five-floor themes: WCAG 2.1 AA contrast & palette invariants', () => {
       ).toBeGreaterThanOrEqual(1.23);
       expect(
         contrastRatio(m.wallVisible, m.wallExplored),
-        `${floor}F minimap wallVisible vs wallExplored (>= 1.20)`,
-      ).toBeGreaterThanOrEqual(1.2);
+        `${floor}F minimap wallVisible vs wallExplored (>= ${floor >= 2 ? '1.25' : '1.20'})`,
+      ).toBeGreaterThanOrEqual(floor >= 2 ? 1.25 : 1.2);
       expect(contrastRatio(m.wallRim, m.wallVisible), `${floor}F minimap wallRim vs wallVisible`).toBeGreaterThanOrEqual(
         4.0,
       );
