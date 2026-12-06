@@ -184,7 +184,7 @@ function assertArtCompliance(rec: MockCanvas): void {
 
 describe('Boss Stage Presentation (`f3_abyss`, `f3_kiln`, & `f3_fume` Floor 3 bosses)', () => {
   it('exposes f3_abyss, f3_kiln, f3_fume, and f5_warden_brazier catalog metadata with safe fallback for unknown archetypeIds', () => {
-    expect(Object.keys(BOSS_PRESENTATION_CATALOG)).toEqual(['f3_abyss', 'f3_kiln', 'f3_fume', 'f5_warden_brazier']);
+    expect(Object.keys(BOSS_PRESENTATION_CATALOG)).toEqual(['f3_abyss', 'f3_kiln', 'f3_fume', 'f5_warden_brazier', 'f5_abyss_fume']);
     const p1 = getBossPresentationMeta('f3_abyss', 1, 'abyss_deluge', 'water');
     const p2 = getBossPresentationMeta('f3_abyss', 2, 'abyss_deluge', 'water');
     expect(p1).toMatchObject({ bossTitle: '渊蚀守坛', bossName: '渊蚀兽', phaseTitle: '渊潮凝盾', ultimateName: '渊潮覆坛', elementCounterLabel: '惧土' });
