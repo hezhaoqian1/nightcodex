@@ -1270,13 +1270,14 @@ describe('3F Patrol Lanterns (镇印巡灯)', () => {
     //    to pair1's start (rA) while pair2's opposite endpoint (rC) is far away, lantern 2 MUST
     //    flip routeIndex to halfIndex (rC) rather than starting clustered at routeIndex = 0 (rB)
     const gSep = createGridBuilder(30, 16);
-    const sSpawn = gSep.carveRoom(0, 13, 1, 4, 3, 'spawn');
+    const sSpawn = gSep.carveRoom(0, 13, 5, 4, 3, 'spawn');
     const rA = gSep.carveRoom(1, 1, 1, 4, 4, 'normal'); // center (3, 3), idx = 93
     const rB = gSep.carveRoom(2, 6, 1, 4, 4, 'normal'); // center (8, 3), idx = 98 (close to rA!)
     const rC = gSep.carveRoom(3, 24, 6, 4, 4, 'shrine'); // center (26, 8), idx = 266 (far from rA!)
     const rD = gSep.carveRoom(4, 24, 11, 4, 4, 'stairs'); // center (26, 13), idx = 416
     gSep.carveCorridorH(5, 5, 2);
     gSep.carveCorridorH(10, 26, 2);
+    gSep.carveCorridorV(14, 3, 4);
     gSep.carveCorridorV(3, 5, 13);
     gSep.carveCorridorH(4, 23, 13);
     gSep.carveCorridorV(26, 2, 5);
