@@ -38,8 +38,10 @@ import type {
   RelicView,
   RoomMarker,
   SkillSlotView,
+  SwitchBadgeTone,
   UiActionHandlers,
   UiViewModel,
+  UnitEotWarningView,
   UnitView,
 } from './viewModel';
 
@@ -935,6 +937,43 @@ function buildPartySlot(index: number, onSelect: (idx: number) => void): PartySl
   };
 }
 
+function formatFloorHostilityTooltip(floorHostility: number): string {
+  return `本层敌意 ${floorHostility}（全局警戒）：撤退脱战、破印宝库、燃灯疗伤或结契失败会抬高此值，直接叠加入战中每只夜兽的综合敌意（不等同于单只目标自身敌意；约每 2 点压低 1% 结契率，可在憩息火盆敛息降低）`;
+}
+
+function formatSwitchBadgeTooltip(
+  displayBadgeLabel: string,
+  tone: SwitchBadgeTone,
+  isAdvantageHighRisk: boolean,
+  rawTooltip: string,
+): string {
+  if (rawTooltip.length > 0) {
+    return rawTooltip;
+  }
+  if (isAdvantageHighRisk) {
+    return `换阵提示（${displayBadgeLabel}）：五行克制目标但本回合敌方攻势较重，换入后需留意承伤`;
+  }
+  switch (tone) {
+    case 'advantage':
+      return `换阵提示（${displayBadgeLabel}）：五行克制当前敌方，换入出招可享克制增伤`;
+    case 'disadvantage':
+      return `换阵提示（${displayBadgeLabel}）：遭敌方五行克制，换入将承受更高伤害`;
+    case 'lethal':
+      return `换阵提示（${displayBadgeLabel}）：当前气血与护盾不足，换入预计遭敌方击倒`;
+    case 'risk':
+      return `换阵提示（${displayBadgeLabel}）：换入后本回合预计承受较高敌方伤害`;
+  }
+}
+
+function formatEotBadgeTooltip(eot: UnitEotWarningView, rawTooltip: string): string {
+  if (rawTooltip.length > 0) {
+    return rawTooltip;
+  }
+  const total = safeInt(eot.totalDamage, 0);
+  const net = safeInt(eot.netHpDamage, 0);
+  return `回合末持续伤害预计受创 ${total}，净损 ${net} 气血${eot.lethalRisk ? '（致死风险）' : ''}`;
+}
+
 function clearPartySlotSwitchBadge(slot: PartySlotRefs): void {
   if (slot.switchForecastKey === '' && slot.switchBadge.hidden) {
     return;
@@ -943,6 +982,7 @@ function clearPartySlotSwitchBadge(slot: PartySlotRefs): void {
   slot.switchBadge.hidden = true;
   slot.switchBadge.textContent = '';
   slot.switchBadge.title = '';
+  slot.switchBadge.removeAttribute('aria-label');
   slot.switchBadge.className = 'nc-switch-badge nc-num';
 }
 
@@ -954,6 +994,7 @@ function clearPartySlotEotBadge(slot: PartySlotRefs): void {
   slot.eotBadge.hidden = true;
   slot.eotBadge.textContent = '';
   slot.eotBadge.title = '';
+  slot.eotBadge.removeAttribute('aria-label');
   slot.eotBadge.className = 'nc-eot-badge nc-num';
 }
 
@@ -984,7 +1025,7 @@ function computePartySlotSignature(
 
   const eot = unit.eotWarning;
   const eotSig = eot
-    ? `${eot.totalDamage}\u001d${eot.lethalRisk ? 1 : 0}\u001d${eot.badgeLabel}\u001d${eot.tooltip}`
+    ? `${eot.totalDamage}\u001d${eot.netHpDamage}\u001d${eot.lethalRisk ? 1 : 0}\u001d${eot.badgeLabel}\u001d${eot.tooltip}`
     : '';
 
   let statusSig = '';
@@ -1033,6 +1074,10 @@ function updatePartySlot(
     slot.contentWrap.style.display = 'none';
     slot.shieldWrap.hidden = true;
     slot.shieldText.textContent = '';
+    slot.shieldWrap.title = '';
+    slot.shieldWrap.removeAttribute('aria-label');
+    slot.chargeBadge.title = '';
+    slot.chargeBadge.removeAttribute('aria-label');
     if (slot.hpBarTransform !== 'scaleX(0)') {
       slot.hpBarTransform = 'scaleX(0)';
       slot.hpBar.style.transform = 'scaleX(0)';
@@ -1211,6 +1256,7 @@ function updatePartySlot(
         `${AFFIX_POLARITY_GLYPHS[first.polarity]}${first.name}`,
       );
       primaryChip.title = fullTooltip;
+      primaryChip.setAttribute('aria-label', fullTooltip);
       slot.affixWrap.appendChild(primaryChip);
       if (unit.affixes.length > 1) {
         const extraCount = unit.affixes.length - 1;
@@ -1247,6 +1293,9 @@ function updatePartySlot(
   if (!isFainted && safeShield > 0) {
     slot.shieldWrap.hidden = false;
     slot.shieldText.textContent = `+${safeShield}`;
+    const shieldTip = `当前护盾 ${safeShield}：优先抵挡敌方直接伤害与回合末侵蚀`;
+    slot.shieldWrap.title = shieldTip;
+    slot.shieldWrap.setAttribute('aria-label', shieldTip);
     if (slot.shieldDpr !== dpr) {
       slot.shieldDpr = dpr;
       const shCtx = prepareCanvas(slot.shieldCanvas, 12, 12);
@@ -1257,6 +1306,8 @@ function updatePartySlot(
   } else {
     slot.shieldWrap.hidden = true;
     slot.shieldText.textContent = '';
+    slot.shieldWrap.title = '';
+    slot.shieldWrap.removeAttribute('aria-label');
   }
 
   const denom = Math.max(safeMaxHp, safeHp + safeShield);
@@ -1283,6 +1334,8 @@ function updatePartySlot(
   if (isFainted) {
     slot.weaknessBadge.hidden = true;
     slot.chargeBadge.hidden = true;
+    slot.chargeBadge.title = '';
+    slot.chargeBadge.removeAttribute('aria-label');
     clearPartySlotSwitchBadge(slot);
     clearPartySlotEotBadge(slot);
     if (slot.statusKey !== 'fainted') {
@@ -1304,6 +1357,14 @@ function updatePartySlot(
   const isChargeFull = safeMaxCharge !== null && safeCharge >= safeMaxCharge;
   slot.chargeText.textContent =
     safeMaxCharge !== null ? `充能 ${safeCharge}/${safeMaxCharge}` : `充能 ${safeCharge}`;
+  const chargeTip =
+    safeMaxCharge !== null
+      ? isChargeFull
+        ? `充能 ${safeCharge}/${safeMaxCharge}（已满）：可释放消耗充能的高阶招式`
+        : `充能 ${safeCharge}/${safeMaxCharge}：使用基础招式可积攒充能，用于释放高阶招式`
+      : `充能 ${safeCharge}：使用基础招式可积攒充能，用于释放高阶招式`;
+  slot.chargeBadge.title = chargeTip;
+  slot.chargeBadge.setAttribute('aria-label', chargeTip);
   slot.chargeBadge.className = isChargeFull
     ? 'nc-status-badge nc-status-badge--charge-full nc-num'
     : 'nc-status-badge nc-num';
@@ -1335,13 +1396,20 @@ function updatePartySlot(
     const badgeClassName = isAdvantageHighRisk
       ? 'nc-switch-badge nc-switch-badge--advantage nc-switch-badge--high-risk nc-num'
       : `nc-switch-badge nc-switch-badge--${tone} nc-num`;
-    const nextSwitchKey = `${tone}|${isAdvantageHighRisk ? '1' : '0'}|${displayBadgeLabel}|${forecastTooltip}`;
+    const resolvedSwitchTip = formatSwitchBadgeTooltip(
+      displayBadgeLabel,
+      tone,
+      isAdvantageHighRisk,
+      forecastTooltip,
+    );
+    const nextSwitchKey = `${tone}|${isAdvantageHighRisk ? '1' : '0'}|${displayBadgeLabel}|${resolvedSwitchTip}`;
     if (slot.switchForecastKey !== nextSwitchKey) {
       slot.switchForecastKey = nextSwitchKey;
       slot.switchBadge.hidden = false;
       slot.switchBadge.className = badgeClassName;
       slot.switchBadge.textContent = displayBadgeLabel;
-      slot.switchBadge.title = forecastTooltip;
+      slot.switchBadge.title = resolvedSwitchTip;
+      slot.switchBadge.setAttribute('aria-label', resolvedSwitchTip);
     }
   } else {
     clearPartySlotSwitchBadge(slot);
@@ -1351,7 +1419,8 @@ function updatePartySlot(
   const rawEotLabel = eotWarning?.badgeLabel?.trim() ?? '';
   if (eotWarning !== undefined && rawEotLabel.length > 0 && eotWarning.totalDamage > 0) {
     const isEotLethal = eotWarning.lethalRisk === true;
-    const nextEotKey = `${isEotLethal ? '1' : '0'}|${rawEotLabel}|${eotTooltip}`;
+    const resolvedEotTip = formatEotBadgeTooltip(eotWarning, eotTooltip);
+    const nextEotKey = `${isEotLethal ? '1' : '0'}|${rawEotLabel}|${resolvedEotTip}`;
     if (slot.eotWarningKey !== nextEotKey) {
       slot.eotWarningKey = nextEotKey;
       slot.eotBadge.hidden = false;
@@ -1359,7 +1428,8 @@ function updatePartySlot(
         ? 'nc-eot-badge nc-eot-badge--lethal nc-num'
         : 'nc-eot-badge nc-num';
       slot.eotBadge.textContent = rawEotLabel;
-      slot.eotBadge.title = eotTooltip;
+      slot.eotBadge.title = resolvedEotTip;
+      slot.eotBadge.setAttribute('aria-label', resolvedEotTip);
     }
   } else {
     clearPartySlotEotBadge(slot);
@@ -1434,11 +1504,11 @@ function updatePartySlot(
             ? `残薪增伤 +${emberBonusPct}%${durSuffix}（按已损气血与烬 ${stacks} 层累加）`
             : `残薪烬火 ${stacks} 层${durSuffix}：按已损气血与烬层累加增伤`;
         case 'vulnerable':
-          return `${label}×${stacks}${durSuffix}：受到伤害提高`;
+          return `${label}×${stacks}${durSuffix}：受到伤害提高（每层 +12%，最高 +48%）`;
         case 'charge_lock':
           return `${label}×${stacks}${durSuffix}：暂时无法获得充能`;
         default:
-          return `${label}×${stacks}${durSuffix}`;
+          return `${label}×${stacks}${durSuffix}：战斗状态效果`;
       }
     };
     const displayChips: Array<{
@@ -1481,16 +1551,22 @@ function updatePartySlot(
           item.text,
         );
         chip.title = item.title;
+        chip.setAttribute('aria-label', item.title);
         slot.statusPillsWrap.appendChild(chip);
       }
       if (displayChips.length > maxVisibleStatusChips) {
         const hiddenItems = displayChips.slice(maxVisibleStatusChips);
+        const overflowTitle = hiddenItems.map((it) => it.title).join('；');
         const overflowChip = createEl(
           'span',
           'nc-status-badge nc-num',
           `+${hiddenItems.length}`,
         );
-        overflowChip.title = hiddenItems.map((it) => it.title).join('；');
+        overflowChip.title = overflowTitle;
+        overflowChip.setAttribute(
+          'aria-label',
+          `另有 ${hiddenItems.length} 项战斗状态：${overflowTitle}`,
+        );
         slot.statusPillsWrap.appendChild(overflowChip);
       }
     } else {
@@ -1792,6 +1868,7 @@ export function mountHud(
   let hoveredDownsideLedger = false;
   let pinnedDownsideLedger = false;
   let lastRenderedDownsideLedger = false;
+  let lastRenderedRelicPopoverContentKey = '';
   let lastTopBarKey = '';
   let lastMinimapHidden: boolean | null = null;
   let lastRelicToastVictory = false;
@@ -1825,8 +1902,9 @@ export function mountHud(
   const hostilityPill = createEl('span', 'nc-meta-pill nc-hostility-pill');
   const hostilityLabel = createEl('span', undefined, '本层敌意');
   const hostilityValue = createEl('strong', 'nc-num', '0');
-  hostilityPill.title = '本层敌意：影响本层潜行警戒与单战初始敌意，可在憩息火盆敛息降低';
-  hostilityPill.setAttribute('aria-label', '本层敌意 0');
+  const initialHostilityTip = formatFloorHostilityTooltip(0);
+  hostilityPill.title = initialHostilityTip;
+  hostilityPill.setAttribute('aria-label', initialHostilityTip);
   hostilityPill.appendChild(hostilityLabel);
   hostilityPill.appendChild(hostilityValue);
   hostilityPill.hidden = true;
@@ -2682,6 +2760,7 @@ export function mountHud(
   // Lightweight hover/focus Party Affix Popover anchored cleanly above the party strip
   const partyAffixPopover = createEl('div', 'nc-party-affix-popover nc-panel-frame');
   partyAffixPopover.setAttribute('role', 'tooltip');
+  partyAffixPopover.tabIndex = 0;
   partyAffixPopover.hidden = true;
   const partyAffixPopHead = createEl('div', 'nc-party-affix-pop-head');
   const partyAffixPopTitle = createEl('strong', 'nc-party-affix-pop-title', '');
@@ -2885,7 +2964,7 @@ export function mountHud(
         prevBtn.setAttribute('aria-expanded', 'false');
       }
     }
-    if (nextSelectedId !== null) {
+    if (nextSelectedId !== null && prevSelectedId !== nextSelectedId) {
       const nextBtn = relicButtonById.get(nextSelectedId);
       if (nextBtn) {
         nextBtn.classList.add('nc-relic-slot--selected');
@@ -2900,7 +2979,7 @@ export function mountHud(
         prevSynBtn.setAttribute('aria-expanded', 'false');
       }
     }
-    if (nextSelectedSyn !== null) {
+    if (nextSelectedSyn !== null && prevSelectedSyn !== nextSelectedSyn) {
       const nextSynBtn = synergyButtonByTag.get(nextSelectedSyn);
       if (nextSynBtn) {
         nextSynBtn.classList.add('nc-synergy-pill--selected');
@@ -2911,6 +2990,21 @@ export function mountHud(
     if (lastRenderedDownsideLedger !== showDownside) {
       relicDownsideBadge.classList.toggle('nc-relic-downside-badge--selected', showDownside);
       relicDownsideBadge.setAttribute('aria-expanded', showDownside ? 'true' : 'false');
+    }
+
+    const nextContentKey = relic
+      ? `relic:${relic.id}|${lastRelicSignature}`
+      : synergy
+        ? `synergy:${synergy.tag}|${lastRelicSynergySignature}`
+        : showDownside
+          ? `downside:${lastRelicDownsideKey}`
+          : '';
+    if (
+      nextContentKey !== '' &&
+      nextContentKey === lastRenderedRelicPopoverContentKey &&
+      !relicPopover.hidden
+    ) {
+      return;
     }
 
     if (relic) {
@@ -2948,6 +3042,7 @@ export function mountHud(
       lastRenderedRelicPopoverId = relic.id;
       lastRenderedSynergyPopoverTag = null;
       lastRenderedDownsideLedger = false;
+      lastRenderedRelicPopoverContentKey = nextContentKey;
       return;
     }
 
@@ -2980,6 +3075,7 @@ export function mountHud(
       lastRenderedRelicPopoverId = null;
       lastRenderedSynergyPopoverTag = synergy.tag;
       lastRenderedDownsideLedger = false;
+      lastRenderedRelicPopoverContentKey = nextContentKey;
       return;
     }
 
@@ -3005,6 +3101,7 @@ export function mountHud(
       lastRenderedRelicPopoverId = null;
       lastRenderedSynergyPopoverTag = null;
       lastRenderedDownsideLedger = true;
+      lastRenderedRelicPopoverContentKey = nextContentKey;
       return;
     }
 
@@ -3014,6 +3111,7 @@ export function mountHud(
     lastRenderedRelicPopoverId = null;
     lastRenderedSynergyPopoverTag = null;
     lastRenderedDownsideLedger = false;
+    lastRenderedRelicPopoverContentKey = '';
   }
 
   function computeRelicSignature(relics: readonly RelicView[], dpr = getHiDpiRatio()): string {
@@ -3126,6 +3224,8 @@ export function mountHud(
       pills.push(pill);
     }
     synergyStrip.replaceChildren(...pills);
+    lastRenderedSynergyPopoverTag = null;
+    lastRenderedRelicPopoverContentKey = '';
     if (clearedStaleSynergy || hoveredSynergyTag !== null || pinnedSynergyTag !== null) {
       syncRelicPopover();
     }
@@ -3139,6 +3239,7 @@ export function mountHud(
     relicButtonById.clear();
     relicList.replaceChildren();
     lastRenderedRelicPopoverId = null;
+    lastRenderedRelicPopoverContentKey = '';
   }
 
   function renderRelics(relics: readonly RelicView[], dpr = getHiDpiRatio()): void {
@@ -3857,13 +3958,45 @@ export function mountHud(
       factorClanChip.setAttribute('aria-label', clanTip);
     }
 
-    const nextFactorHostKey = `${hostilityPenalty}|${useCompactLabels ? 1 : 0}`;
+    const rawFloorHostility = breakdown.floorHostility;
+    const rawTargetHostility = breakdown.targetHostility;
+    const hasDetailedHostility =
+      (rawFloorHostility !== undefined && Number.isFinite(rawFloorHostility)) ||
+      (rawTargetHostility !== undefined && Number.isFinite(rawTargetHostility));
+    const safeFloorH =
+      rawFloorHostility !== undefined && Number.isFinite(rawFloorHostility)
+        ? safeInt(rawFloorHostility, 0)
+        : null;
+    const safeTargetH =
+      rawTargetHostility !== undefined && Number.isFinite(rawTargetHostility)
+        ? safeInt(rawTargetHostility, 0)
+        : null;
+    const safeEffectiveH =
+      binding.effectiveHostility !== undefined && Number.isFinite(binding.effectiveHostility)
+        ? safeInt(binding.effectiveHostility, 0)
+        : safeFloorH !== null || safeTargetH !== null
+          ? Math.max(0, (safeFloorH ?? 0) + (safeTargetH ?? 0))
+          : null;
+    const nextFactorHostKey = hasDetailedHostility
+      ? `${hostilityPenalty}|${useCompactLabels ? 1 : 0}|d|${safeEffectiveH ?? 'n'}|${safeFloorH ?? 'n'}|${safeTargetH ?? 'n'}`
+      : `${hostilityPenalty}|${useCompactLabels ? 1 : 0}`;
     if (nextFactorHostKey !== lastFactorHostKey) {
       lastFactorHostKey = nextFactorHostKey;
       factorHostText.textContent = useCompactLabels
         ? `▼敌-${hostilityPenalty}%`
         : `▼ 敌意 -${hostilityPenalty}%`;
-      const hostTip = `综合敌意（本层敌意 + 目标自身敌意）带来的结契减益（-${hostilityPenalty}%；结契失败会推高敌意，可通过安抚技或火盆敛息降低）`;
+      let hostTip: string;
+      if (hasDetailedHostility && safeEffectiveH !== null) {
+        const sourceDetail =
+          safeFloorH !== null && safeTargetH !== null
+            ? `目标单体敌意 ${safeTargetH} + 本层敌意 ${safeFloorH}，含初始敌意与战中激怒`
+            : safeTargetH !== null
+              ? `目标单体敌意 ${safeTargetH}，含初始敌意与战中激怒`
+              : `含本层敌意 ${safeFloorH} 与目标自身敌意`;
+        hostTip = `综合敌意 ${safeEffectiveH}（${sourceDetail}），压低结契率 -${hostilityPenalty}%（约每 2 点敌意 -1%）；结契失败会推高敌意，可通过安抚技缓和目标敌意或于憩息火盆敛息降低本层敌意`;
+      } else {
+        hostTip = `综合敌意（本层敌意 + 目标自身敌意）带来的结契减益（-${hostilityPenalty}%；结契失败会推高敌意，可通过安抚技或火盆敛息降低）`;
+      }
       factorHostChip.title = hostTip;
       factorHostChip.setAttribute('aria-label', hostTip);
     }
@@ -4321,6 +4454,15 @@ export function mountHud(
     return Number.isInteger(parsed) && parsed >= 0 && parsed < PARTY_SLOT_COUNT ? parsed : null;
   };
 
+  const isInsidePartyAffixPopover = (target: EventTarget | null): boolean => {
+    if (target === null) {
+      return false;
+    }
+    const isNode =
+      target instanceof Element || (typeof Node !== 'undefined' && target instanceof Node);
+    return isNode && partyAffixPopover.contains(target as Node);
+  };
+
   const onPartyPointerOver = (event: MouseEvent): void => {
     const slotIdx = readInspectedPartySlot(event.target);
     if (slotIdx === null) {
@@ -4331,10 +4473,12 @@ export function mountHud(
   };
 
   const onPartyPointerOut = (event: MouseEvent): void => {
-    if (readInspectedPartySlot(event.target) === null) {
-      return;
-    }
-    if (readInspectedPartySlot(event.relatedTarget) !== null) {
+    const related = event.relatedTarget;
+    if (
+      related !== null &&
+      (related instanceof Element || (typeof Node !== 'undefined' && related instanceof Node)) &&
+      partyStrip.contains(related as Node)
+    ) {
       return;
     }
     closePartyAffixPopover();
@@ -4350,13 +4494,36 @@ export function mountHud(
   };
 
   const onPartyFocusOut = (event: FocusEvent): void => {
-    if (readInspectedPartySlot(event.target) === null) {
+    const leftSlot = readInspectedPartySlot(event.target) !== null;
+    const leftPopover = isInsidePartyAffixPopover(event.target);
+    if (!leftSlot && !leftPopover) {
       return;
     }
-    if (readInspectedPartySlot(event.relatedTarget) !== null) {
+    if (
+      readInspectedPartySlot(event.relatedTarget) !== null ||
+      isInsidePartyAffixPopover(event.relatedTarget)
+    ) {
       return;
     }
     closePartyAffixPopover();
+  };
+
+  const onPartyWheel = (event: WheelEvent): void => {
+    if (partyAffixPopover.hidden) {
+      return;
+    }
+    if (partyAffixPopover.scrollHeight <= partyAffixPopover.clientHeight) {
+      return;
+    }
+    if (isInsidePartyAffixPopover(event.target)) {
+      return;
+    }
+    const maxScroll = Math.max(0, partyAffixPopover.scrollHeight - partyAffixPopover.clientHeight);
+    const nextScroll = Math.max(0, Math.min(maxScroll, partyAffixPopover.scrollTop + event.deltaY));
+    if (nextScroll !== partyAffixPopover.scrollTop) {
+      partyAffixPopover.scrollTop = nextScroll;
+      event.preventDefault();
+    }
   };
 
   const onSkillFocusOut = (event: FocusEvent): void => {
@@ -4624,6 +4791,7 @@ export function mountHud(
   partyStrip.addEventListener('mouseout', onPartyPointerOut);
   partyStrip.addEventListener('focusin', onPartyFocusIn);
   partyStrip.addEventListener('focusout', onPartyFocusOut);
+  partyStrip.addEventListener('wheel', onPartyWheel, { passive: false });
   targetBtn.addEventListener('click', onTargetClick);
   skillInspectBtn.addEventListener('click', onSkillInspectClick);
   pactBtn.addEventListener('click', onPactClick);
@@ -4866,9 +5034,11 @@ export function mountHud(
       floorTitle.textContent = vm.dungeon.floorTitle;
       turnValue.textContent = String(safeTurn);
       if (safeHostility !== null) {
+        const floorHostTip = formatFloorHostilityTooltip(safeHostility);
         hostilityPill.hidden = false;
         hostilityValue.textContent = String(safeHostility);
-        hostilityPill.setAttribute('aria-label', `本层敌意 ${safeHostility}`);
+        hostilityPill.title = floorHostTip;
+        hostilityPill.setAttribute('aria-label', floorHostTip);
       } else {
         hostilityPill.hidden = true;
       }
@@ -5163,6 +5333,7 @@ export function mountHud(
     partyStrip.removeEventListener('mouseout', onPartyPointerOut);
     partyStrip.removeEventListener('focusin', onPartyFocusIn);
     partyStrip.removeEventListener('focusout', onPartyFocusOut);
+    partyStrip.removeEventListener('wheel', onPartyWheel);
     targetBtn.removeEventListener('click', onTargetClick);
     skillInspectBtn.removeEventListener('click', onSkillInspectClick);
     pactBtn.removeEventListener('click', onPactClick);
@@ -5212,6 +5383,7 @@ export function mountHud(
     pinnedDownsideLedger = false;
     hoveredDownsideLedger = false;
     lastRenderedDownsideLedger = false;
+    lastRenderedRelicPopoverContentKey = '';
     lastRelicPanelHasSynergies = false;
     lastSynergyStripDense = false;
     lastTopBarKey = '';

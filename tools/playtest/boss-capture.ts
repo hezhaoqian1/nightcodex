@@ -18,7 +18,7 @@ import { resolveBattleEntranceTimings, waitForAppReady, waitForDomSync } from '.
 import { beginBattleEntry, collectProbeTelemetry, endBattleEntry, getBattleEntryStatus, installPassiveProbe, markGameplayReady, pausePerfRecording, readDomSnapshot, resumePerfRecording, verifyCanvasNonBlank } from './probe';
 import { BattleUiMirror, DIR_TO_KEY, bfsPath, decideExploreAction, getActiveSkillSlots, getWuXingMatchup, resolveSkillDispatchTargetIndex, type BotActionPlan } from './strategy';
 
-type CaptureBossId = 'f3_abyss' | 'f3_kiln' | 'f3_fume' | 'f5_warden_brazier';
+type CaptureBossId = 'f3_abyss' | 'f3_kiln' | 'f3_fume' | 'f5_warden_brazier' | 'f5_abyss_fume';
 interface CaptureBossProfile {
   readonly id: CaptureBossId;
   readonly targetFloor: 3 | 5;
@@ -57,6 +57,12 @@ const CAPTURE_BOSS_PROFILES: Readonly<Record<CaptureBossId, CaptureBossProfile>>
     openerSpeciesId: 'seal_vermilion', exploreLeadSpeciesId: 'echo_well',
     requirePhase3: true, requireSummon: true, expectedSummonSpeciesId: 'ember_candle', requireElementShift: true, shotPrefix: 'boss-f5-brazier',
   },
+  f5_abyss_fume: {
+    id: 'f5_abyss_fume', targetFloor: 5, leadSpeciesId: 'corrode_fume',
+    party: [{ speciesId: 'echo_well' }, { speciesId: 'echo_chime' }, { speciesId: 'corrode_mercury' }],
+    openerSpeciesId: 'echo_well', exploreLeadSpeciesId: 'echo_well',
+    requirePhase3: true, requireSummon: true, expectedSummonSpeciesId: 'corrode_moss', requireElementShift: true, shotPrefix: 'boss-f5-abyss-fume',
+  },
 };
 const DEFAULT_PORT = 16792;
 interface BossMilestones { sawCharge: boolean; sawInterrupt: boolean; sawUltimate: boolean; sawPhase2: boolean; sawPhase3: boolean; sawSummon: boolean; sawElementShift: boolean; sawDefeat: boolean; }
@@ -75,7 +81,7 @@ function parseArgs(argv: readonly string[], repoRoot: string) {
     else if (arg.startsWith('--out-dir=')) outDir = path.resolve(arg.slice(10));
     else if (arg.startsWith('--boss=')) {
       const b = arg.slice(7);
-      if (b !== 'f3_abyss' && b !== 'f3_kiln' && b !== 'f3_fume' && b !== 'f5_warden_brazier') throw new Error(`Unsupported --boss=${b}`);
+      if (b !== 'f3_abyss' && b !== 'f3_kiln' && b !== 'f3_fume' && b !== 'f5_warden_brazier' && b !== 'f5_abyss_fume') throw new Error(`Unsupported --boss=${b}`);
       boss = b;
     }
     else throw new Error(`Unknown CLI argument: ${arg}`);
@@ -539,7 +545,7 @@ async function main(): Promise<void> {
   const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
   const opts = parseArgs(process.argv.slice(2), repoRoot);
   const prof = CAPTURE_BOSS_PROFILES[opts.boss];
-  if (opts.help) { console.log('Usage: node --import ./tools/balance/ts-loader.mjs tools/playtest/boss-capture.ts [--boss=f3_abyss|f3_kiln|f3_fume|f5_warden_brazier] [--port=16792] [--seed=<int>] [--out-dir=docs/screens] [--gpu] [--dry-run] [--json]'); return; }
+  if (opts.help) { console.log('Usage: node --import ./tools/balance/ts-loader.mjs tools/playtest/boss-capture.ts [--boss=f3_abyss|f3_kiln|f3_fume|f5_warden_brazier|f5_abyss_fume] [--port=16792] [--seed=<int>] [--out-dir=docs/screens] [--gpu] [--dry-run] [--json]'); return; }
   const cp = prepareFloor3BossCheckpoint(opts.seed, opts.boss);
   if (opts.dryRun) { console.log(JSON.stringify({ ok: true, dryRun: true, boss: prof.id, floor: prof.targetFloor, seed: cp.seed, entryDir: cp.entryDir, dryRunTurns: cp.dryRunTurns, dryRunInterrupted: cp.dryRunInterrupted, milestones: cp.dryRunMilestones, preBossHash: stateHash(cp.preBossState) }, null, 2)); return; }
 

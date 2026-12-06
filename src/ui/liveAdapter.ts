@@ -3012,7 +3012,7 @@ interface BossCarriedChargePreview {
   readonly applySelfEmber?: number;
 }
 
-type BossPreviewArchetypeKey = BossArchetypeId | 'f5_warden_brazier';
+type BossPreviewArchetypeKey = BossArchetypeId | 'f5_warden_brazier' | 'f5_abyss_fume';
 
 // Read-only Phase 1->2 & Phase 2->3 transition & carried-charge preview tables keyed by BossArchetypeId
 // (stays strictly on the public `../sim/index` import boundary without deep-importing `../sim/boss/*`).
@@ -3058,6 +3058,24 @@ const BOSS_PHASE_TRANSITION_PREVIEWS: Readonly<
       phaseSkillIds: ['ember_mound_pack', 'ember_smoke', 'ember_stoke'],
       selfEmberGain: 2,
       maxSelfEmber: 5,
+    },
+  },
+  f5_abyss_fume: {
+    2: {
+      shieldGain: 28,
+      spdDelta: 2,
+      defDelta: 10,
+      shiftElementTo: 'water',
+      phaseSkillIds: ['corrode_spout', 'seal_frost_mark', 'corrode_miasma'],
+      summonSpeciesId: 'corrode_moss',
+      fallbackAllShield: 10,
+    },
+    3: {
+      shieldGain: 24,
+      spdDelta: 2,
+      defDelta: 6,
+      shiftElementTo: 'wood',
+      phaseSkillIds: ['corrode_briar', 'corrode_gall', 'corrode_bloom'],
     },
   },
 };
@@ -3134,6 +3152,32 @@ const BOSS_CARRIED_CHARGE_PREVIEWS: Readonly<
       backlashVulnerable: 2,
       applyVulnerable: 2,
       applySelfEmber: 2,
+    },
+  },
+  f5_abyss_fume: {
+    2: {
+      element: 'water',
+      targetRow: 'all',
+      basePower: 480,
+      pierceShield: false,
+      interruptKinds: ['counter_element', 'shield_break'],
+      backlashDamageBp: 1400,
+      backlashWeakness: 2,
+      backlashVulnerable: 2,
+      applyCorrode: 2,
+      applyWeakness: 1,
+    },
+    3: {
+      element: 'wood',
+      targetRow: 'all',
+      basePower: 440,
+      pierceShield: true,
+      interruptKinds: ['counter_element', 'shield_break'],
+      backlashDamageBp: 600,
+      backlashWeakness: 2,
+      backlashVulnerable: 2,
+      applyCorrode: 3,
+      applyVulnerable: 2,
     },
   },
 };
@@ -7997,6 +8041,14 @@ function getTierRuleBonusSummary(tag: RelicSynergyTag, tier: RelicSynergyTier): 
   return rule !== undefined ? formatRelicSynergyBonusSummary(rule.bonus) : '';
 }
 
+/**
+ * Pure read-only lookup for a canonical synergy tag's 2-piece (Tier 1) bonus summary,
+ * used by Shrine / Elite-Reward `0→1（差1共鸣）` teaser previews.
+ */
+export function getRelicSynergyTier1BonusSummary(tag: RelicSynergyTag): string {
+  return isCanonicalRelicSynergyTag(tag) ? getTierRuleBonusSummary(tag, 1) : '';
+}
+
 function extractCanonicalRelicSynergyTags(def: RelicDef | undefined): readonly RelicSynergyTagView[] {
   if (!isRecord(def) || !Array.isArray(def.synergyTags) || def.synergyTags.length === 0) {
     return [];
@@ -8113,6 +8165,10 @@ function buildOfferSynergyPreviews(
       willActivateTier === 2 || nextTier === 2
         ? getTierRuleBonusSummary(tag, 2)
         : getTierRuleBonusSummary(tag, 1);
+    const teaserBonusSummary =
+      nextTier === 0 && currentCount === 0 && nextCount === 1
+        ? getTierRuleBonusSummary(tag, 1)
+        : '';
 
     let chipLabel: string;
     if (nextCount === currentCount) {
@@ -8138,6 +8194,7 @@ function buildOfferSynergyPreviews(
       threshold,
       chipLabel,
       bonusSummary,
+      ...(teaserBonusSummary.length > 0 ? { teaserBonusSummary } : {}),
     });
   }
 
@@ -9642,22 +9699,39 @@ function formatWhisperForEvent(
       const bossElement = bossEnemy?.element ?? ev.element;
       const archId =
         bossState?.archetypeId ??
-        (ev.ultimateId === 'brazier_cataclysm'
-          ? 'f5_warden_brazier'
-          : ev.ultimateId === 'fume_blight'
-            ? 'f3_fume'
-            : ev.ultimateId === 'kiln_inferno'
-              ? 'f3_kiln'
-              : 'f3_abyss');
+        (ev.ultimateId === 'abyss_fume_cataclysm'
+          ? 'f5_abyss_fume'
+          : ev.ultimateId === 'brazier_cataclysm'
+            ? 'f5_warden_brazier'
+            : ev.ultimateId === 'fume_blight'
+              ? 'f3_fume'
+              : ev.ultimateId === 'kiln_inferno'
+                ? 'f3_kiln'
+                : 'f3_abyss');
       const hasLivingAdds =
         bossEnemies.length > 0
           ? bossEnemies.some(
               (e) => isRecord(e) && e.uid !== ev.bossUid && Number.isFinite(e.hp) && e.hp > 0,
             )
           : true;
+      const inferredChargePhase: 1 | 2 | 3 =
+        bossState?.phase ??
+        (ev.ultimateId === 'abyss_fume_cataclysm'
+          ? ev.element === 'wood'
+            ? 3
+            : ev.element === 'water'
+              ? 2
+              : 1
+          : ev.ultimateId === 'brazier_cataclysm'
+            ? ev.element === 'earth'
+              ? 3
+              : ev.element === 'fire'
+                ? 2
+                : 1
+            : 1);
       const meta = getBossPresentationMeta(
         archId,
-        bossState?.phase ?? 1,
+        inferredChargePhase,
         ev.ultimateId,
         bossElement,
       );
@@ -9665,10 +9739,12 @@ function formatWhisperForEvent(
       const isPierceUlt =
         (isRecord(bossState?.charge) && bossState.charge.pierceShield === true) ||
         ev.ultimateId === 'kiln_inferno' ||
-        (ev.ultimateId === 'brazier_cataclysm' && (bossState?.phase ?? 1) >= 2);
+        (ev.ultimateId === 'brazier_cataclysm' && inferredChargePhase >= 2) ||
+        (ev.ultimateId === 'abyss_fume_cataclysm' && inferredChargePhase >= 3);
       const isBackRowUlt =
         (isRecord(bossState?.charge) && bossState.charge.targetRow === 'back') ||
-        (ev.ultimateId === 'fume_blight' && (bossState?.phase ?? 1) === 1);
+        ((ev.ultimateId === 'fume_blight' || ev.ultimateId === 'abyss_fume_cataclysm') &&
+          inferredChargePhase === 1);
       const ultTags = `${isPierceUlt ? ' · 穿盾' : ''}${isBackRowUlt ? ' · 后排狙击' : ''}`;
       const interruptHint = formatInterruptInstruction(
         ev.interruptKinds,
@@ -9690,13 +9766,15 @@ function formatWhisperForEvent(
         bossState?.archetypeId ??
         (phaseChangedEv?.type === 'boss_phase_changed' ? phaseChangedEv.archetypeId : undefined) ??
         (bossDefeatedEv?.type === 'boss_defeated' ? bossDefeatedEv.archetypeId : undefined) ??
-        (ev.ultimateId === 'brazier_cataclysm'
-          ? 'f5_warden_brazier'
-          : ev.ultimateId === 'fume_blight'
-            ? 'f3_fume'
-            : ev.ultimateId === 'kiln_inferno'
-              ? 'f3_kiln'
-              : 'f3_abyss');
+        (ev.ultimateId === 'abyss_fume_cataclysm'
+          ? 'f5_abyss_fume'
+          : ev.ultimateId === 'brazier_cataclysm'
+            ? 'f5_warden_brazier'
+            : ev.ultimateId === 'fume_blight'
+              ? 'f3_fume'
+              : ev.ultimateId === 'kiln_inferno'
+                ? 'f3_kiln'
+                : 'f3_abyss');
       const phase =
         ev.phase ??
         (phaseChangedEv?.type === 'boss_phase_changed' ? phaseChangedEv.fromPhase : undefined) ??
@@ -9726,26 +9804,34 @@ function formatWhisperForEvent(
       const archId =
         bossState?.archetypeId ??
         phaseChangedEv?.archetypeId ??
-        (ev.ultimateId === 'brazier_cataclysm'
-          ? 'f5_warden_brazier'
-          : ev.ultimateId === 'fume_blight'
-            ? 'f3_fume'
-            : ev.ultimateId === 'kiln_inferno'
-              ? 'f3_kiln'
-              : 'f3_abyss');
+        (ev.ultimateId === 'abyss_fume_cataclysm'
+          ? 'f5_abyss_fume'
+          : ev.ultimateId === 'brazier_cataclysm'
+            ? 'f5_warden_brazier'
+            : ev.ultimateId === 'fume_blight'
+              ? 'f3_fume'
+              : ev.ultimateId === 'kiln_inferno'
+                ? 'f3_kiln'
+                : 'f3_abyss');
       const phase =
         ev.phase ??
         bossState?.phase ??
         phaseChangedEv?.toPhase ??
-        (ev.ultimateId === 'brazier_cataclysm'
-          ? ev.element === 'earth'
+        (ev.ultimateId === 'abyss_fume_cataclysm'
+          ? ev.element === 'wood'
             ? 3
-            : ev.element === 'fire'
+            : ev.element === 'water'
               ? 2
               : 1
-          : ev.ultimateId === 'fume_blight' && (ev.targetRow === 'all' || ev.targetsHit > 1)
-            ? 2
-            : 1);
+          : ev.ultimateId === 'brazier_cataclysm'
+            ? ev.element === 'earth'
+              ? 3
+              : ev.element === 'fire'
+                ? 2
+                : 1
+            : ev.ultimateId === 'fume_blight' && (ev.targetRow === 'all' || ev.targetsHit > 1)
+              ? 2
+              : 1);
       const meta = getBossPresentationMeta(archId, phase, ev.ultimateId, ev.element);
       return `${prefix}首领倾泻绝技「${meta.ultimateName}」· 命中 ${ev.targetsHit} 兽 · 承伤 ${ev.totalDamage}`;
     }
@@ -9860,16 +9946,22 @@ function formatWhisperForEvent(
       const ultPhase: 1 | 2 | 3 | undefined =
         matchingUltEv !== undefined
           ? (matchingUltEv.phase ??
-            (matchingUltEv.ultimateId === 'brazier_cataclysm'
-              ? matchingUltEv.element === 'earth'
+            (matchingUltEv.ultimateId === 'abyss_fume_cataclysm'
+              ? matchingUltEv.element === 'wood'
                 ? 3
-                : matchingUltEv.element === 'fire'
+                : matchingUltEv.element === 'water'
                   ? 2
                   : 1
-              : matchingUltEv.ultimateId === 'fume_blight' &&
-                  (matchingUltEv.targetRow === 'all' || matchingUltEv.targetsHit > 1)
-                ? 2
-                : undefined))
+              : matchingUltEv.ultimateId === 'brazier_cataclysm'
+                ? matchingUltEv.element === 'earth'
+                  ? 3
+                  : matchingUltEv.element === 'fire'
+                    ? 2
+                    : 1
+                : matchingUltEv.ultimateId === 'fume_blight' &&
+                    (matchingUltEv.targetRow === 'all' || matchingUltEv.targetsHit > 1)
+                  ? 2
+                  : undefined))
           : undefined;
       const attackBossState =
         isRecord(state.battle) && isRecord(state.battle.bossState)
@@ -12041,6 +12133,8 @@ function projectBattle(
     (effectivePactFactors?.bondCondition == null ||
       effectivePactFactors.bondCondition.kind === 'none' ||
       pactBondProgress?.badge.met === true);
+  const safeFloorHostilityForBinding = safeNonNegInt(state.floorHostility, 0);
+  const safeTargetHostilityForBinding = safeNonNegInt(rawPactTarget?.hostility ?? 0, 0);
   const binding: BindingTelemetryView | null =
     pactTarget && effectivePactFactors
       ? {
@@ -12059,6 +12153,8 @@ function projectBattle(
             sameClanCount: effectivePactFactors.sameClanCount,
             sameClanBonusPct: bpToDisplayPct(breakdown?.sameClanBp ?? 0),
             hostilityPenaltyPct: bpToDisplayPct(breakdown?.hostilityPenaltyBp ?? 0),
+            floorHostility: safeFloorHostilityForBinding,
+            targetHostility: safeTargetHostilityForBinding,
             ...(relicAffixBonusPct !== 0 ? { relicAffixBonusPct } : {}),
             ...(relicAffixBonusDetails.length > 0 ? { relicAffixBonusDetails } : {}),
           },
