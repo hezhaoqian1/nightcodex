@@ -7997,6 +7997,14 @@ function getTierRuleBonusSummary(tag: RelicSynergyTag, tier: RelicSynergyTier): 
   return rule !== undefined ? formatRelicSynergyBonusSummary(rule.bonus) : '';
 }
 
+/**
+ * Pure read-only lookup for a canonical synergy tag's 2-piece (Tier 1) bonus summary,
+ * used by Shrine / Elite-Reward `0→1（差1共鸣）` teaser previews.
+ */
+export function getRelicSynergyTier1BonusSummary(tag: RelicSynergyTag): string {
+  return isCanonicalRelicSynergyTag(tag) ? getTierRuleBonusSummary(tag, 1) : '';
+}
+
 function extractCanonicalRelicSynergyTags(def: RelicDef | undefined): readonly RelicSynergyTagView[] {
   if (!isRecord(def) || !Array.isArray(def.synergyTags) || def.synergyTags.length === 0) {
     return [];
@@ -8113,6 +8121,10 @@ function buildOfferSynergyPreviews(
       willActivateTier === 2 || nextTier === 2
         ? getTierRuleBonusSummary(tag, 2)
         : getTierRuleBonusSummary(tag, 1);
+    const teaserBonusSummary =
+      nextTier === 0 && currentCount === 0 && nextCount === 1
+        ? getTierRuleBonusSummary(tag, 1)
+        : '';
 
     let chipLabel: string;
     if (nextCount === currentCount) {
@@ -8138,6 +8150,7 @@ function buildOfferSynergyPreviews(
       threshold,
       chipLabel,
       bonusSummary,
+      ...(teaserBonusSummary.length > 0 ? { teaserBonusSummary } : {}),
     });
   }
 
@@ -12041,6 +12054,8 @@ function projectBattle(
     (effectivePactFactors?.bondCondition == null ||
       effectivePactFactors.bondCondition.kind === 'none' ||
       pactBondProgress?.badge.met === true);
+  const safeFloorHostilityForBinding = safeNonNegInt(state.floorHostility, 0);
+  const safeTargetHostilityForBinding = safeNonNegInt(rawPactTarget?.hostility ?? 0, 0);
   const binding: BindingTelemetryView | null =
     pactTarget && effectivePactFactors
       ? {
@@ -12059,6 +12074,8 @@ function projectBattle(
             sameClanCount: effectivePactFactors.sameClanCount,
             sameClanBonusPct: bpToDisplayPct(breakdown?.sameClanBp ?? 0),
             hostilityPenaltyPct: bpToDisplayPct(breakdown?.hostilityPenaltyBp ?? 0),
+            floorHostility: safeFloorHostilityForBinding,
+            targetHostility: safeTargetHostilityForBinding,
             ...(relicAffixBonusPct !== 0 ? { relicAffixBonusPct } : {}),
             ...(relicAffixBonusDetails.length > 0 ? { relicAffixBonusDetails } : {}),
           },
