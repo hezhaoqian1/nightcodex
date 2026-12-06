@@ -42,6 +42,7 @@ import {
   createInitialBossBattleState,
   getBossHpFloor,
   isBossPhaseLockedForPact,
+  resolveBossArchetype,
 } from './boss';
 import {
   advanceCorrodeTide,
@@ -3698,11 +3699,12 @@ function selectPreferredBossEntries(
 function pickWeightedSpeciesId(
   entries: readonly FloorEncounterEntry[],
   cursor?: RngCursor,
+  resolveSpeciesId?: (entry: FloorEncounterEntry) => string,
 ): string | undefined {
   const sortedEntries = [...entries].sort((a, b) =>
     compareCodeUnits(encounterEntryCanonicalKey(a), encounterEntryCanonicalKey(b)),
   );
-  const weighted: string[] = [];
+  const weighted: FloorEncounterEntry[] = [];
   for (const entry of sortedEntries) {
     const speciesId = entry.speciesId.trim();
     if (speciesId.length === 0 || !Number.isFinite(entry.weight) || entry.weight <= 0) {
@@ -3710,17 +3712,20 @@ function pickWeightedSpeciesId(
     }
     const weight = Math.max(1, Math.min(MAX_ENCOUNTER_ENTRY_WEIGHT, Math.floor(entry.weight)));
     for (let w = 0; w < weight; w += 1) {
-      weighted.push(speciesId);
+      weighted.push(entry);
     }
   }
   const first = weighted[0];
   if (first === undefined) {
     return undefined;
   }
-  if (cursor === undefined || weighted.every((id) => id === first)) {
-    return first;
-  }
-  return weighted[cursor.nextInt(0, weighted.length - 1)] ?? first;
+  const firstSpeciesId = first.speciesId.trim();
+  const chosen =
+    cursor === undefined || weighted.every((item) => item.speciesId.trim() === firstSpeciesId)
+      ? first
+      : (weighted[cursor.nextInt(0, weighted.length - 1)] ?? first);
+  const resolved = resolveSpeciesId !== undefined ? resolveSpeciesId(chosen).trim() : '';
+  return resolved.length > 0 ? resolved : chosen.speciesId.trim();
 }
 
 function resolveEffectiveEncounterFloor(
@@ -3940,6 +3945,7 @@ function buildDungeonConfig(
       bossSpeciesId = pickWeightedSpeciesId(
         selectPreferredBossEntries(preferredTierEntries, rarityById),
         cursor,
+        (entry) => resolveRegisteredBossLeadSpeciesId(floorIndex, entry) ?? entry.speciesId.trim(),
       );
     }
   }
@@ -4328,6 +4334,56 @@ function alignEncounterSlotsToLead(
   return aligned;
 }
 
+function resolveRegisteredBossLeadSpeciesId(
+  floor: number,
+  entry: FloorEncounterEntry,
+): string | undefined {
+  const slots = entry.enemySlots;
+  if (slots === undefined || slots.length === 0) {
+    return undefined;
+  }
+  const encounterId = entry.encounterId?.trim() ?? '';
+  const firstSlot = slots[0];
+  if (firstSlot !== undefined && firstSlot.row === 'front') {
+    const frontSpeciesId = firstSlot.speciesId.trim();
+    if (frontSpeciesId.length > 0) {
+      const spec = resolveBossArchetype(floor, encounterId, frontSpeciesId);
+      if (
+        spec !== undefined &&
+        (spec.leadSpeciesIds.length === 0 || spec.leadSpeciesIds.includes(frontSpeciesId))
+      ) {
+        return frontSpeciesId;
+      }
+    }
+  }
+  if (encounterId.length > 0) {
+    const spec = resolveBossArchetype(floor, encounterId, '');
+    if (spec !== undefined) {
+      const bossLeadSlot = slots.find((slot) => spec.leadSpeciesIds.includes(slot.speciesId.trim()));
+      if (bossLeadSlot !== undefined) {
+        return bossLeadSlot.speciesId.trim();
+      }
+    }
+  }
+  return undefined;
+}
+
+function resolveBossEncounterSlots(
+  floor: number,
+  entry: FloorEncounterEntry,
+  leadSpeciesId: string,
+): readonly FloorEncounterEnemySlot[] {
+  const slots = entry.enemySlots!;
+  const bossLeadSpeciesId = resolveRegisteredBossLeadSpeciesId(floor, entry);
+  if (bossLeadSpeciesId !== undefined) {
+    if (slots[0]?.row === 'front' && slots[0].speciesId.trim() === bossLeadSpeciesId) {
+      return slots;
+    }
+    return alignEncounterSlotsToLead(slots, bossLeadSpeciesId);
+  }
+  return alignEncounterSlotsToLead(slots, leadSpeciesId);
+}
+
 function clampEncounterEntryWeight(weight: number): number {
   if (!Number.isFinite(weight) || weight <= 0) {
     return 0;
@@ -4479,10 +4535,14 @@ function resolveEncounterWithSlots(
     }
     // Preserve authored [front, back] slots on non-boss elite encounters (e.g. double-rare elites)
     // so secondary co-guardian entries never demote the primary frontline attacker into the back row.
-    // Boss encounters (including Floor 5 elite-fallback bosses) and malformed non-front slot[0] entries
-    // still align the announced lead species to enemies[0] (front).
+    // Registered boss encounters keep their registered boss lead in enemies[0] (front) so an escort
+    // species roll never demotes the boss behind its escort and drops bossState. Other boss
+    // encounters and malformed non-front slot[0] entries still align the announced lead to front.
     if (encounter.tier === 'elite' && chosen.enemySlots[0]?.row === 'front') {
       return { entry: chosen, slots: chosen.enemySlots };
+    }
+    if (encounter.tier === 'boss') {
+      return { entry: chosen, slots: resolveBossEncounterSlots(floor, chosen, leadSpeciesId) };
     }
     return { entry: chosen, slots: alignEncounterSlotsToLead(chosen.enemySlots, leadSpeciesId) };
   };
@@ -4490,11 +4550,60 @@ function resolveEncounterWithSlots(
   if (exact !== undefined) {
     return exact;
   }
-  // Promoted Guardian/Boss encounters fall back to elite, then tier-clamped boss, then common entries
+  // Promoted Guardian/Boss encounters check registered boss entries containing a rolled escort
+  // before falling back to elite, tier-clamped boss, then common entries.
   if (encounter.tier === 'boss') {
+    const escortBossEntries = content.encounters.filter(
+      (entry) =>
+        entry.tier === 'boss' &&
+        entry.floorMin <= effectiveFloor &&
+        effectiveFloor <= entry.floorMax &&
+        clampEncounterEntryWeight(entry.weight) > 0 &&
+        entry.enemySlots !== undefined &&
+        entry.enemySlots.length > 0 &&
+        entry.enemySlots.some((slot) => slot.speciesId.trim() === leadSpeciesId) &&
+        resolveRegisteredBossLeadSpeciesId(floor, entry) !== undefined,
+    );
+    const chosenEscortBoss = pickWeightedEncounterEntry(
+      escortBossEntries,
+      seed,
+      floor,
+      encounter.id,
+      'boss',
+    );
+    if (chosenEscortBoss?.enemySlots !== undefined) {
+      return {
+        entry: chosenEscortBoss,
+        slots: resolveBossEncounterSlots(floor, chosenEscortBoss, leadSpeciesId),
+      };
+    }
     const eliteFallback = pickAlignedForTier('elite');
     if (eliteFallback !== undefined) {
       return eliteFallback;
+    }
+    const escortEliteBossEntries = content.encounters.filter(
+      (entry) =>
+        entry.tier === 'elite' &&
+        entry.floorMin <= effectiveFloor &&
+        effectiveFloor <= entry.floorMax &&
+        clampEncounterEntryWeight(entry.weight) > 0 &&
+        entry.enemySlots !== undefined &&
+        entry.enemySlots.length > 0 &&
+        entry.enemySlots.some((slot) => slot.speciesId.trim() === leadSpeciesId) &&
+        resolveRegisteredBossLeadSpeciesId(floor, entry) !== undefined,
+    );
+    const chosenEscortEliteBoss = pickWeightedEncounterEntry(
+      escortEliteBossEntries,
+      seed,
+      floor,
+      encounter.id,
+      'elite',
+    );
+    if (chosenEscortEliteBoss?.enemySlots !== undefined) {
+      return {
+        entry: chosenEscortEliteBoss,
+        slots: resolveBossEncounterSlots(floor, chosenEscortEliteBoss, leadSpeciesId),
+      };
     }
     const clampedBossFloor = resolveEffectiveEncounterFloor(floor, content, 'boss');
     if (clampedBossFloor !== effectiveFloor) {
@@ -4518,7 +4627,7 @@ function resolveEncounterWithSlots(
       if (chosenClamped?.enemySlots !== undefined) {
         return {
           entry: chosenClamped,
-          slots: alignEncounterSlotsToLead(chosenClamped.enemySlots, leadSpeciesId),
+          slots: resolveBossEncounterSlots(floor, chosenClamped, leadSpeciesId),
         };
       }
     }
@@ -4992,8 +5101,13 @@ function enterBattle(
     }
   }
 
+  const bossEncounterId =
+    matchedEncounterEntry?.encounterId !== undefined &&
+    matchedEncounterEntry.encounterId.trim().length > 0
+      ? matchedEncounterEntry.encounterId.trim()
+      : encounter.id;
   let bossState = isBoss
-    ? createInitialBossBattleState(state.floor, encounter.id, enemies[0])
+    ? createInitialBossBattleState(state.floor, bossEncounterId, enemies[0])
     : undefined;
 
   let nextCodex = state.codex;
@@ -5015,7 +5129,7 @@ function enterBattle(
     events.push({
       type: 'boss_appeared',
       encounterId: encounter.id,
-      speciesId: encounter.speciesId,
+      speciesId: enemies[0]?.speciesId ?? encounter.speciesId,
       floor: state.floor,
     });
   }

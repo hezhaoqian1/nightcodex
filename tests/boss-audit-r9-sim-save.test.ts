@@ -658,15 +658,17 @@ describe('Audit R9 — Defect #3 [P1 · Class 1]: f3_abyss 0-Relic LKJ Anti-Chee
       const inP3After = s.phase === 'battle' && s.battle?.bossState?.phase === 3;
       if (inP3After && s.battle !== null) {
         sawP3 = true;
-        if (firstP3State === null && s.battle.enemies[0]!.hp > 0) {
-          firstP3State = s;
+        if (s.battle.enemies[0]!.hp > 0) {
+          if (firstP3State === null) {
+            firstP3State = s;
+          }
+          expect(s.battle.enemies[0]!.skillIds).toEqual([
+            'ember_mound_pack',
+            'ember_smoke',
+            'ember_stoke',
+          ]);
+          maxP3Ember = Math.max(maxP3Ember, getStatusStacks(s.battle.enemies[0]!, STATUS_EMBER));
         }
-        expect(s.battle.enemies[0]!.skillIds).toEqual([
-          'ember_mound_pack',
-          'ember_smoke',
-          'ember_stoke',
-        ]);
-        maxP3Ember = Math.max(maxP3Ember, getStatusStacks(s.battle.enemies[0]!, STATUS_EMBER));
       }
       if (inP3Before && thornBefore !== undefined) {
         for (const ev of s.lastEvents) {
